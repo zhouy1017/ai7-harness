@@ -1,3 +1,4 @@
+import { legacy081 } from './editorial-version.mjs';
 import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { checkRetainedFindingSources } from './retained-finding-sources.mjs';
@@ -840,6 +841,8 @@ async function waitFor(renderer, expression, name, timeout = 60_000) {
 }
 
 async function importSample1(renderer, cancellation, distinct = false) {
+  // The source identity is included when the title screen is built in technical mode.
+  await waitFor(renderer, `document.documentElement.dataset.technicalLayerVisible === 'true'`, 'import-source-identity-mode');
   await click(renderer, '导入稿件', 'import-open');
   try { await waitFor(renderer, `document.querySelector('[data-import-target-choices]')`, 'import-target'); }
   catch (error) {
@@ -3630,6 +3633,21 @@ async function main() {
         await waitFor(renderer, `document.querySelector('.review-synthesis-generate details.dispatch-chooser')?.open===false`, `synthesis-only-${viewport}-chooser-closed`);
         await assertRenderer(renderer, `(() => {const row=document.querySelector('.review-synthesis-generate'),r=row.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth&&!/rvf_|blk_|[0-9a-f]{8}-[0-9a-f]{4}-/u.test(row.textContent);})()`, `synthesis-only-${viewport}-row-fits`);
       }
+      if (!legacy081) {
+        // This run retained the connection whose credential was removed earlier. Refuse it, then
+        // explicitly return to the offline default. Neither refusing nor resetting may create a task.
+        const generator = '.review-synthesis-generate';
+        await pointerClick(renderer, waitFor, generator + ' [data-review-action="generate-synthesis"]', 'synthesis-only-lost');
+        await waitFor(renderer, `document.querySelector('.review-synthesis-generate .task-bar-refusal')?.textContent.includes('现在不能使用')`, 'synthesis-only-refused');
+        requireJourney(synthesisOnlyRequests().task === null, 'synthesis-only-lost-no-task');
+        await pointerClick(renderer, waitFor, generator + ' details.dispatch-chooser > summary', 'synthesis-only-choose-again');
+        const reset = generator + ' .dispatch-chooser-panel > button:not([data-dispatch-reread])';
+        await waitFor(renderer, `document.querySelector(${JSON.stringify(reset)})?.textContent==='恢复默认'`, 'synthesis-only-reset-visible');
+        await pointerClick(renderer, waitFor, reset, 'synthesis-only-reset');
+        await waitFor(renderer, `document.querySelector('.review-synthesis-generate .task-bar-refusal')?.textContent===''`, 'synthesis-only-reset-ready');
+        await pointerClick(renderer, waitFor, generator + ' details.dispatch-chooser > summary', 'synthesis-only-close-reset');
+        requireJourney(synthesisOnlyRequests().task === null, 'synthesis-only-reset-no-task');
+      }
       // The one request, at the gate size the hosted runner uses.
       await pointerClick(renderer, waitFor, '.review-synthesis-generate [data-review-action="generate-synthesis"]', 'synthesis-only-generate');
       await waitFor(renderer, `(() => {const state=document.querySelector('details.review-synthesis')?.dataset.synthesisState;return state==='missing' && document.querySelector('.review-synthesis-generate [data-review-action="generate-synthesis"]')?.disabled===false;})()`, 'synthesis-only-settled', 120_000);
@@ -3836,14 +3854,15 @@ async function main() {
       const box=(node)=>node.getBoundingClientRect(),style=getComputedStyle(card),px=(value)=>parseFloat(value)||0,line=(node)=>{const s=getComputedStyle(node);return px(s.lineHeight)||px(s.fontSize)*1.5;};
       const quote=card.querySelector(':scope > .review-finding-quote'),q=getComputedStyle(quote),sentence=card.querySelector('.fact-card-sentence');
       const parts=['.fact-card-head .fact-card-badge',':scope > .review-finding-quote','.fact-card-sentence','[data-fact-action="fact-workspace"]',
-        '.fact-card-actions [data-review-action="go-to-text"]','.fact-card-actions [data-review-action="ignore-now"]'].map(selector=>(${measureControl})(card.querySelector(selector))?.inside);
+        '.fact-card-actions [data-review-action="go-to-text"]','.fact-card-actions [data-review-action="ignore-now"]',
+        ...(${legacy081} ? [] : ['.fact-card-actions [data-review-action="keep-usage"]'])].map(selector=>(${measureControl})(card.querySelector(selector))?.inside);
       const vertical=(s)=>px(s.paddingTop)+px(s.paddingBottom)+px(s.borderTopWidth)+px(s.borderBottomWidth);
       const bound=vertical(style)+box(card.querySelector('.fact-card-head')).height+2*line(quote)+vertical(q)+px(q.marginTop)+px(q.marginBottom)+line(sentence)+box(card.querySelector('.fact-card-actions')).height+3*px(style.rowGap)+2;
       resolve({width:innerWidth,height:innerHeight,parts,card:box(card).height,bound,quote:box(quote).height,quoteBound:2*line(quote)+vertical(q)+1,
         address:card.textContent.includes(${JSON.stringify(sourced.quote)}) && !card.textContent.includes('http://') && !card.textContent.includes('https://'),badges:card.querySelectorAll('[data-state-term]').length,
         buttons:Array.from(card.querySelectorAll('button'),(button)=>button.textContent)});})))`);
     requireJourney(collapsed.parts.every(Boolean) && collapsed.card <= collapsed.bound && collapsed.quote <= collapsed.quoteBound && collapsed.address && collapsed.badges === 1 &&
-      JSON.stringify(collapsed.buttons) === JSON.stringify(['展开', '回到原文', '忽略']), 'factual-card-ordinary-collapsed', collapsed);
+      JSON.stringify(collapsed.buttons) === JSON.stringify(legacy081 ? ['展开', '回到原文', '忽略'] : ['展开', '回到原文', '忽略', '保留用法']), 'factual-card-ordinary-collapsed', collapsed);
     // The Task Drawer beside or over the card: docked, 展开 stays topmost; overlaid, closing it by pointer gives the card its place back.
     await pressInWindow(renderer, '.review-run-heading > [data-review-action="view-plan"]', 'factual-card-ordinary-open-drawer');
     await waitFor(renderer, `(async () => {const drawer=document.querySelector('#task-drawer');if(drawer?.dataset.taskDrawer!=='open')return false;const before=drawer.getBoundingClientRect().left;await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
@@ -4587,7 +4606,7 @@ async function main() {
         await renderer.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
         await openReviewDestination(renderer, 'dispatch-choice-review');
         await reviewAction(renderer, '[data-review-action="new-review"]', 'dispatch-choice-new');
-        await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true && document.querySelector('dialog.review-sheet .dispatch-chooser select')?.options.length>1`, 'dispatch-choice-sheet');
+        await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true && document.querySelector('dialog.review-sheet .dispatch-chooser select${legacy081 ? '' : '[aria-label="本次任务的模型"]'}')?.options.length>1`, 'dispatch-choice-sheet');
         await renderer.evaluate(`(() => {const sheet=document.querySelector('dialog.review-sheet');
           for(const box of sheet.querySelectorAll('input[name="review-category"]'))if(box.checked!==(box.value==='typos-and-usage')&&!box.disabled)box.click();
           sheet.querySelector('input[name="review-scope"][value="whole"]').click();})()`);
@@ -4601,7 +4620,7 @@ async function main() {
         const unknownLabel = await chooseDispatch(renderer, waitFor, 'dialog.review-sheet .dispatch-chooser', 'dispatch-review-unknown', { model: 'account-future-model', seen: (facts) => { unknownSeen = facts; } });
         requireJourney(unknownLabel.includes('account-future-model') && !unknownLabel.includes('@') && JSON.stringify(unknownSeen.values)==='["off"]' && unknownSeen.selected==='off' &&
           unknownSeen.note===EFFORT_UNKNOWN_SENTENCE && unknownSeen.noteInside===true, 'dispatch-choice-unknown-default-only', unknownSeen);
-        const chosenLabel = (await chooseDispatch(renderer, waitFor, 'dialog.review-sheet .dispatch-chooser', 'dispatch-review-pointer', { model: levelModel.label, effort: level, seen: (facts) => { levelSeen = facts; } })).replace(/^模型 /u,'').replace(/ ▾$/u,'');
+        const chosenLabel = (await chooseDispatch(renderer, waitFor, 'dialog.review-sheet .dispatch-chooser', 'dispatch-review-pointer', { model: levelModel.label, effort: level, seen: (facts) => { levelSeen = facts; } })).replace(legacy081 ? /^模型 /u : /^模型 .+? · /u,'').replace(/ ▾$/u,'');
         // The chooser's summary says the level as this mode shows a frozen label: its word in ordinary mode, its recorded name in developer mode.
         requireJourney(chosenLabel===await frozenModelWords(renderer, `${levelModel.label}@${level}`) && JSON.stringify(levelSeen.values)===JSON.stringify(['off', ...levelModel.levels]) && levelSeen.selected===level && levelSeen.note==='', 'dispatch-choice-model-and-effort', levelSeen);
         await waitFor(renderer, `document.querySelector('dialog.review-sheet [data-review-action="start"]')?.disabled===false`, 'dispatch-choice-selected-ready');

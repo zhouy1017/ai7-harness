@@ -1,3 +1,4 @@
+import { legacy081 } from './editorial-version.mjs';
 import { IMPORT_LANDING } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { withReturnArrival } from './return-arrival.mjs';
@@ -436,6 +437,9 @@ const READ_PANEL = `(() => {
         title: text(card.querySelector('.task-overview-card-title strong')),
         pill: text(card.querySelector('.task-overview-state')),
         reason: text(card.querySelector('.task-overview-card-line')),
+        itemId: card.dataset.taskItem,
+        progress: card.querySelector('.task-overview-progress')?.value,
+        maximum: card.querySelector('.task-overview-progress')?.max,
         usage: text(card.querySelector('.task-overview-usage')),
         actions: Array.from(card.querySelectorAll('[data-task-action]')).filter(button => !button.closest('details')).map((button) => [button.dataset.taskAction, button.textContent, button.disabled ? 'disabled' : 'enabled']),
       })),
@@ -1153,8 +1157,22 @@ async function main() {
     await waitForPanel(renderer, (panel) => statesOf(panel, 'active').includes('analysis-running'), 'panel-direct-running', 120_000);
     await assertRenderer(renderer, `document.querySelector('#task-drawer')?.dataset.taskDrawerView === 'panel'`, 'panel-no-plan-wall');
     at('panel-stop-wording');
+    // A held unit fixes the reading count. The task now reports completed requests separately
+    // and reserves one further step for the result, including on the offline transport.
+    const remaining = SAMPLE1_UNITS - FIRST_HOLD;
     const running = await waitForPanel(renderer, (panel) => statesOf(panel, 'active').join() === 'analysis-running' &&
-      cardsOf(panel, 'active')[0].reason.startsWith(`已完成 ${FIRST_HOLD} / ${SAMPLE1_UNITS} 个阅读范围`), 'panel-running', 180_000);
+      (legacy081 ? cardsOf(panel, 'active')[0].reason.startsWith(`已完成 ${FIRST_HOLD} / ${SAMPLE1_UNITS} 个阅读范围`) :
+        cardsOf(panel, 'active')[0].reason.includes(`分段调用预计还需 ${remaining} 次`)), 'panel-running', 180_000);
+    if (!legacy081) {
+      const [activeCard] = cardsOf(running, 'active');
+      const heldWork = await renderer.evaluate(`window.ai7.inspectGlobalAttention().then(page => page.groups.flatMap(group => group.items)
+        .find(item => item.itemId === ${JSON.stringify(activeCard.itemId)})?.facts.progress)`);
+      requireJourney(heldWork?.stage === 'units' && heldWork.unitsSettled === FIRST_HOLD && heldWork.unitsTotal === SAMPLE1_UNITS &&
+        Number.isInteger(heldWork.completedRequests) && heldWork.completedRequests >= 0 &&
+        activeCard.reason.includes(`已完成 ${heldWork.completedRequests} 次调用`) &&
+        activeCard.progress === Math.max(FIRST_HOLD, heldWork.completedRequests) &&
+        activeCard.maximum === activeCard.progress + remaining + 1, 'panel-running-progress', running);
+    }
     requireJourney(running.running === 'true' && cardsOf(running, 'active')[0].pill === '运行中' && statesOf(running, 'pending').length === 0 &&
       cardsOf(running, 'active')[0].kindLabel === cardsOf(running, 'active')[0].kind &&
       cardsOf(running, 'active')[0].time.startsWith('记录于 ') && cardsOf(running, 'active')[0].reason.length <= 60 &&
@@ -1231,6 +1249,11 @@ async function main() {
     // What the Run read is kept: 已取消 stands first in 最近完成 with the partial revision it formed.
     await pressReachable(renderer, waitFor, requireJourney, '#task-drawer .task-panel .task-overview-card[data-task-state="analysis-running"] [data-task-action="cancel"]', 'panel-cancel');
     await waitFor(renderer, `document.activeElement !== null && document.activeElement === document.querySelector('#task-drawer-cancel-impact h4') && document.querySelector('#task-drawer-cancel-impact [data-task-drawer-control="keep-running"]')?.textContent === '不取消'`, 'panel-cancel-summary');
+    if (!legacy081) {
+      await assertRenderer(renderer, `(() => { const summary = document.querySelector('#task-drawer-cancel-impact');
+        return summary.querySelector('[data-task-drawer-control="confirm-cancel-run"]')?.textContent === '取消并保留部分结果' &&
+          summary.querySelector('[data-task-drawer-control="discard-cancel-run"]')?.textContent === '取消并丢弃部分结果'; })()`, 'panel-cancel-choices');
+    }
     await pressTab(renderer);
     await waitFor(renderer, `document.activeElement?.dataset?.taskDrawerControl === 'confirm-cancel-run' && document.activeElement.matches(':focus-visible')`, 'panel-cancel-confirm-reached');
     await assertReachable(renderer, waitFor, requireJourney, '#task-drawer [data-task-drawer-control="confirm-cancel-run"]', 'panel-cancel-confirm');

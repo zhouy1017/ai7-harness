@@ -1,3 +1,4 @@
+import { legacy081 } from './editorial-version.mjs';
 import { loadSeed } from './finding-feedback.mjs';
 import { pointerClick } from './dispatch-chooser.mjs';
 import { pressEscape } from './ordinary-pages.mjs';
@@ -22,8 +23,12 @@ export function modelComparisonJourney(io, context) {
   const inspect = () => page().evaluate(`window.ai7.inspectModelComparison(${JSON.stringify(identity())})`);
   const part = (action) => `${PANEL} [data-model-comparison="${action}"]`;
   const open = async (name) => {
-    await press(`${card()} .review-card-more > summary`, `${name}-more`);
-    await press(`${card()} [data-model-comparison="entry"]`, `${name}-entry`);
+    if (legacy081) {
+      await press(`${card()} .review-card-more > summary`, `${name}-more`);
+      await press(`${card()} [data-model-comparison="entry"]`, `${name}-entry`);
+    } else {
+      await press(`${card()} .review-finding-actions > [data-model-comparison="entry"]`, `${name}-entry`);
+    }
     await waitFor(page(), `document.querySelector('${PANEL}')?.open===true && document.querySelector('${part('loading')}')===null`, `${name}-open`);
   };
   /** The panel stands at the right edge inside the window, scrolls only within itself and shows no internal word. */

@@ -1,3 +1,4 @@
+import { legacy081 } from './editorial-version.mjs';
 import { IMPORT_LANDING } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { chooseDispatch, pointerClick } from './dispatch-chooser.mjs';
@@ -487,6 +488,7 @@ const READ_DRAWER = `(() => {
     impact: impact === null ? null : {
       heading: impact.querySelector('h4')?.firstChild?.textContent ?? null,
       lines: Array.from(impact.querySelectorAll('li')).map((line) => line.textContent),
+      discard: text(impact.querySelector('[data-task-drawer-control="discard-cancel-run"]')),
       confirm: text(impact.querySelector('[data-task-drawer-control="confirm-cancel-run"]')),
       keep: text(impact.querySelector('[data-task-drawer-control="keep-running"]')),
     },
@@ -915,7 +917,10 @@ async function main() {
       globalThis.b2Elapsed={node:elapsed, text:elapsed.textContent};
       return drawer.querySelector('.state-term[data-busy="true"]') !== null &&
         drawer.querySelector('[data-stage="units"][aria-current="step"]') !== null &&
-        progress?.getAttribute('aria-valuenow')==='2' && progress.getAttribute('aria-valuemax')==='8' &&
+        progress?.getAttribute('aria-valuenow')==='2' &&
+        (${legacy081} ? progress.getAttribute('aria-valuemax')==='8' : (progress.getAttribute('aria-valuemax')==='9' &&
+          drawer.querySelector('.task-plan-activity')?.dataset.taskPlanActivityProgress==='2/8' &&
+          progress.getAttribute('aria-valuetext').includes('分段调用预计还需 6 次'))) &&
         getComputedStyle(elapsed).fontVariantNumeric.includes('tabular-nums');
     })()`, 'drawer-live-motion-state');
     await waitFor(renderer, `(() => { const cell=document.querySelector('#task-drawer [data-task-plan-activity-row="用时"]'); return cell===globalThis.b2Elapsed.node && cell.textContent!==globalThis.b2Elapsed.text; })()`, 'drawer-elapsed-stable', 10_000);
@@ -1005,7 +1010,9 @@ async function main() {
     const summary = await renderer.evaluate(READ_DRAWER);
     const planned = await renderer.evaluate(`window.ai7.inspectTaskPlan({ kind: 'baseline-analysis', ref: ${JSON.stringify(taskIntentId)} })`);
     requireJourney(summary?.impact?.heading === '取消影响摘要' && JSON.stringify(summary.impact.lines) === JSON.stringify(IMPACT) &&
-      JSON.stringify(planned?.runControl?.cancel?.impact) === JSON.stringify(IMPACT) && summary.impact.confirm === '确认取消任务' && summary.impact.keep === '不取消',
+      JSON.stringify(planned?.runControl?.cancel?.impact) === JSON.stringify(IMPACT) &&
+      (legacy081 ? summary.impact.confirm === '确认取消任务' :
+        summary.impact.confirm === '取消并保留部分结果' && summary.impact.discard === '取消并丢弃部分结果') && summary.impact.keep === '不取消',
     'impact-summary', summary?.impact);
     const unrecorded = await renderer.evaluate(`window.ai7.inspectBaselineAnalysis()`);
     requireJourney(unrecorded?.run?.state === 'executing' && unrecorded.run.transitions.length === resumed.run.transitions.length, 'summary-records-nothing');
@@ -1994,7 +2001,11 @@ async function main() {
     at('review-controls-cancel-impact');
     await assertRenderer(renderer, `document.querySelector('#task-drawer [data-task-drawer-control="cancel-run"]')?.textContent==='取消任务'`, 'review-controls-stop-wording');
     await clickSelector(renderer, '#task-drawer [data-task-drawer-control="cancel-run"]', 'review-controls-impact');
-    await waitFor(renderer, `document.querySelector('#task-drawer-cancel-impact') && document.querySelector('#task-drawer [data-task-drawer-control="confirm-cancel-run"]')?.textContent==='确认取消任务'`, 'review-controls-confirm-wording');
+    if (legacy081) {
+      await waitFor(renderer, `document.querySelector('#task-drawer-cancel-impact') && document.querySelector('#task-drawer [data-task-drawer-control="confirm-cancel-run"]')?.textContent==='确认取消任务'`, 'review-controls-confirm-wording');
+    } else {
+      await waitFor(renderer, `document.querySelector('#task-drawer-cancel-impact') && document.querySelector('#task-drawer [data-task-drawer-control="confirm-cancel-run"]')?.textContent==='取消并保留部分结果' && document.querySelector('#task-drawer [data-task-drawer-control="discard-cancel-run"]')?.textContent==='取消并丢弃部分结果'`, 'review-controls-confirm-wording');
+    }
     // The Run still runs with one part of several read: the drawer's bar is filled in proportion, neither empty nor whole (its width
     // set through the style object, as the page's policy requires; a refused style attribute left it as wide as its track).
     await waitFor(renderer, `(() => { const fill=document.querySelector('#task-drawer .task-plan-progress-fill'); if(!fill||!fill.parentElement)return false;
@@ -2093,7 +2104,7 @@ async function main() {
     const chosenReviewModel = (await chooseDispatch(renderer, waitFor, '#task-drawer .dispatch-chooser', 'review-interrupted-model', {
       model: alternateReviewModel, excludeModel: sourceModel.split('@')[0], seen: (facts) => { alternateSeen = facts; },
       press: (surface, wait, selector, name) => pressReachable(surface, wait, requireJourney, selector, name),
-    })).replace(/^模型 /u, '').replace(/ ▾$/u, '');
+    })).replace(legacy081 ? /^模型 /u : /^模型 .+? · /u, '').replace(/ ▾$/u, '');
     requireJourney(chosenReviewModel.split('@')[0] === alternateReviewModel && chosenReviewModel.split('@')[0] !== sourceModel.split('@')[0], 'review-interrupted-changed-model');
     // 0.8.0 stage one: nothing is on record for the hand-typed model, so it offers 模型默认 alone, with its sentence in view, and the
     // interrupted review's own 思考强度 does not move to it.

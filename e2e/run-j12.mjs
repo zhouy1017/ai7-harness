@@ -1,3 +1,4 @@
+import { legacy081 } from './editorial-version.mjs';
 import { IMPORT_LANDING, SAME_START, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { reviewPreferenceLifecycle, inWindowPress } from './review-preferences.mjs';
@@ -1128,7 +1129,8 @@ async function main() {
       await writeFile(markerPath, JSON.stringify({ ...mismatched, schemaRevision: 115 }));
       await launch(undefined,undefined,unreadable);
       await exitProduct(() => pressUpgradeDialog(executable,unreadable,'书库升级','关闭',
-        '升级前的书库会安全保留。|如果备份已完成|请先用 0.7.3 打开。',true));
+        legacy081 ? '升级前的书库会安全保留。|如果备份已完成|请先用 0.7.3 打开。' :
+          '无法核对这份旧书库的格式。|请保留原件，检查是否复制完整，或换用其他备份。',true));
       requireJourney(await marker(unreadable) === 1,'upgrade-failure-keeps-library');
 
       const root = resolve(runRoot,'upgrade-library');
@@ -1953,7 +1955,7 @@ async function main() {
         historicalRoute.revisionId === revisionOne,
       'historical-exact-route-owned',
     );
-    await assertRenderer(primary, `(() => { const view=document.querySelector('.historical-revision-viewer'); const blocks=document.querySelectorAll('.historical-revision-blocks>[data-block-id]'); return view?.dataset.bookId===${JSON.stringify(bookA)} && Number(view.dataset.blockCount)===blocks.length && blocks.length>0 && blocks.length<=32 && !view.textContent.includes(${JSON.stringify(editSuffix)}) && !document.querySelector('[data-testid="manuscript-editor"]') && !document.querySelector('[contenteditable="true"]') && !Array.from(view.querySelectorAll('button')).some((item)=>['保存','撤销','重做','保存为里程碑版本','保存里程碑版本'].includes(item.textContent??'')) && view.querySelector('.lede')?.textContent.endsWith(' · 只读') === true; })()`, 'immutable-readonly-reconstruction');
+    await assertRenderer(primary, `(() => { const view=document.querySelector('.historical-revision-viewer'); const blocks=document.querySelectorAll('.historical-revision-blocks>[data-block-id]'); return view?.dataset.bookId===${JSON.stringify(bookA)} && Number(view.dataset.blockCount)===blocks.length && blocks.length>0 && blocks.length<=32 && !view.textContent.includes(${JSON.stringify(editSuffix)}) && !document.querySelector('[data-testid="manuscript-editor"]') && !document.querySelector('[contenteditable="true"]') && !Array.from(view.querySelectorAll('button')).some((item)=>['保存','撤销','撤销上一步','重做','保存为里程碑版本','保存里程碑版本'].includes(item.textContent??'')) && view.querySelector('.lede')?.textContent.endsWith(' · 只读') === true; })()`, 'immutable-readonly-reconstruction');
     await primary.send('Emulation.setDeviceMetricsOverride', { width: 640, height: 800, deviceScaleFactor: 2, mobile: false });
     await primary.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });
     await assertRenderer(primary, `document.documentElement.scrollWidth<=document.documentElement.clientWidth+2 && document.querySelector('[data-return-to-current-revision]')!==null`, 'j14-zoom-200-reflow');
@@ -2559,7 +2561,7 @@ async function main() {
     requireJourney((await readdir(diagnosticsBundle)).sort().join(',') === 'README.txt,crashes,summary.json', 'diagnostics-allowed-files');
     const diagnosticsSummary = JSON.parse(await readFile(resolve(diagnosticsBundle, 'summary.json'), 'utf8'));
     // 数据版本 and 数据库修订 named apart (Issue #967): the Data Version is 2, the schema revision the store's own.
-    requireJourney(diagnosticsSummary.appVersion === packageVersion && diagnosticsSummary.dataVersion === 2 && diagnosticsSummary.schemaRevision === CREDENTIAL_CLEANUP_SCHEMA_VERSION && diagnosticsSummary.protocol === 213 &&
+    requireJourney(diagnosticsSummary.appVersion === packageVersion && diagnosticsSummary.dataVersion === 2 && diagnosticsSummary.schemaRevision === CREDENTIAL_CLEANUP_SCHEMA_VERSION && diagnosticsSummary.protocol === (legacy081 ? 213 : 214) &&
       diagnosticsSummary.policySetVersion === 'no-policy-lock' && diagnosticsSummary.logs === '无日志文件', 'diagnostics-summary');
     requireJourney((await readFile(resolve(diagnosticsBundle, 'README.txt'), 'utf8')).includes('不含数据库、书稿'), 'diagnostics-exclusions');
     await click(primary, '查看诊断位置', 'diagnostics-reveal');
@@ -3166,10 +3168,15 @@ async function main() {
     await waitFor(primary, `document.querySelector('.database-import-preview')?.dataset.previewId !== undefined`, 'database-import-previewed');
     const previewRows = await primary.evaluate(`Array.from(document.querySelectorAll('.database-import-preview dt')).map((term) => [term.textContent, term.nextElementSibling?.textContent ?? null])`);
     requireJourney(
-      Array.isArray(previewRows) && JSON.stringify(previewRows.map((row) => row[0])) === JSON.stringify(['文件', '来源', '版本', '内容', '完整性']) &&
+      Array.isArray(previewRows) && JSON.stringify(previewRows.map((row) => row[0])) === JSON.stringify(legacy081 ? ['文件', '来源', '版本', '内容', '完整性'] :
+        ['文件', '来源', '版本', '内容', '本书例外与指导', '缺项', '本机备份', '完整性']) &&
         previewRows[0][1].startsWith('「AI7 数据库.ai7db」 · ') && previewRows[1][1].startsWith('导出数据库 · ') &&
         /^数据版本 2 · 与本机相同 · 软件 \d+\.\d+\.\d+/u.test(previewRows[2][1]) && previewRows[3][1].startsWith(`${booksShown} 本图书 · `) &&
-        /^已逐项核对 \d+ 个文件，完整$/u.test(previewRows[4][1]),
+        (legacy081 ? /^已逐项核对 \d+ 个文件，完整$/u.test(previewRows[4][1]) : (
+          /^文件中共 \d+ 条。合并时保留本机的全社设置。$/u.test(previewRows[4][1]) &&
+          previewRows[5][1] === '已合并的图书没有可补回的记录。' &&
+          previewRows[6][1] === '操作前会新建并核对备份。备份失败时，本机数据保持原样。' &&
+          /^已逐项核对 \d+ 个文件，完整$/u.test(previewRows[7][1]))),
       'database-import-preview-words',
       previewRows,
     );
@@ -3372,7 +3379,7 @@ async function main() {
 
     // #1455: reuse the existing local fixture composition for starts; the process network denial remains in force.
     dispatchFixture = true;
-    let rememberedLabel;
+    let defaultLabel, rememberedLabel;
     try {
       for (const [width, height] of [[1280, 800], [1008, 681]]) {
         at(width === 1280 ? 'dispatch-model-wide' : 'dispatch-model-gate');
@@ -3412,10 +3419,17 @@ async function main() {
         await sidebarNavigate(primary, SIDEBAR.section('analysis'), 'dispatch-analysis');
         await waitFor(primary, `document.querySelector('.baseline-analysis-card [data-analysis-action="prepare"]')?.disabled===false`, 'dispatch-analysis-ready');
         await pointerClick(primary, waitFor, '.baseline-analysis-card [data-analysis-action="prepare"]', 'dispatch-open-bar');
-        await waitFor(primary, `document.querySelector('[data-task-launch-kind] [data-task-drawer-control="launch"]')?.disabled===false && document.querySelector('[data-task-launch-kind] .dispatch-chooser select')?.options.length>1`, 'dispatch-bar-ready');
+        await waitFor(primary, `document.querySelector('[data-task-launch-kind] [data-task-drawer-control="launch"]')?.disabled===false && document.querySelector('[data-task-launch-kind] .dispatch-chooser select${legacy081 ? '' : '[aria-label="本次任务的模型"]'}')?.options.length>1`, 'dispatch-bar-ready');
         requireJourney(await primary.evaluate(`window.ai7.inspectBaselineAnalysis().then(reading=>reading.taskIntent===null && reading.run===null)`), 'dispatch-preview-creates-no-task');
         const beforeChoice = await primary.evaluate(`document.querySelector('[data-task-launch-kind] .dispatch-chooser summary').textContent`);
-        if (rememberedLabel !== undefined) requireJourney(beforeChoice === rememberedLabel, 'dispatch-choice-survives-restart');
+        let saved;
+        if (legacy081) {
+          if (rememberedLabel !== undefined) requireJourney(beforeChoice === rememberedLabel, 'dispatch-choice-survives-restart');
+        } else {
+          if (defaultLabel !== undefined) requireJourney(beforeChoice === defaultLabel, 'dispatch-follows-settings-after-restart');
+          saved = await primary.evaluate(`window.ai7.getPreferences().then(p=>JSON.stringify(p.values['model.dispatchChoices']))`);
+          await assertRenderer(primary, `document.querySelector('[data-task-launch-kind] .dispatch-chooser select[aria-label="本次任务的服务商"]')?.selectedIndex >= 0`, 'dispatch-provider-selected');
+        }
         // 0.8.0 stage one: the hand-typed model offers 模型默认 alone, with the sentence in view; the model with levels on record lists its
         // own, 模型默认 is what it shows after the change (no level moves with the model), and the chosen level is the Task's alone.
         const flashLabel = await primary.evaluate(`window.ai7.getModelServiceSettings().then(settings=>settings.channels.find(channel=>channel.route==='deepseek-open-platform').models.find(model=>model.modelId==='deepseek-flash').modelLabel)`);
@@ -3427,13 +3441,21 @@ async function main() {
         if (width === 1280) requireJourney(picked.includes(`${flashLabel}@${EFFORT_WORDS.high}`) && !picked.includes('@high') && JSON.stringify(levelSeen.values) === '["off","low","high","max"]' && JSON.stringify(levelSeen.labels) === JSON.stringify(['off', 'low', 'high', 'max'].map(level => EFFORT_WORDS[level])) &&
           levelSeen.selected === 'high' && levelSeen.shown === EFFORT_WORDS.high && levelSeen.note === '' && levelSeen.noteDisplay === 'none', 'dispatch-chosen-model-and-level', levelSeen);
         const chosen = { label: width===1008 ? await chooseDispatch(primary, waitFor, '[data-task-launch-kind] .dispatch-chooser', 'dispatch-default-pointer', { reset: true }) : picked, focused: true };
-        if (width === 1280) rememberedLabel = chosen.label;
+        if (width === 1280) {
+          if (legacy081) rememberedLabel = chosen.label;
+          else { defaultLabel = beforeChoice; requireJourney(chosen.label !== defaultLabel, 'dispatch-temporary-choice-distinct'); }
+        }
         await launchTaskFromBar(primary, waitFor, 'dispatch-start', { width, height });
         await waitFor(primary, `document.querySelector('.baseline-analysis-card')?.dataset.analysisState==='settled'`, 'dispatch-settled', 180_000);
-        const label = chosen.label.replace(/^模型 /u, '').replace(/ ▾$/u, '');
+        const label = chosen.label.replace(legacy081 ? /^模型 /u : /^模型 .+? · /u, '').replace(/ ▾$/u, '');
         requireJourney(await primary.evaluate(`window.ai7.getModelServiceSettings().then(settings=>JSON.stringify(settings.roles.map(role=>[role.roleId,role.binding])))`) === defaults, 'dispatch-keeps-role-defaults');
         requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(preferences=>JSON.stringify(Object.entries(preferences.values['model.dispatchChoices']).filter(([kind])=>kind!=='baseline-analysis')))` ) === otherKinds, 'dispatch-keeps-other-task-choices');
-        if (width === 1008) requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(preferences=>JSON.stringify(preferences.values['model.dispatchChoices']['baseline-analysis'])==='{}')`), 'dispatch-restores-default');
+        if (legacy081) {
+          if (width === 1008) requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(preferences=>JSON.stringify(preferences.values['model.dispatchChoices']['baseline-analysis'])==='{}')`), 'dispatch-restores-default');
+        } else {
+          requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(p=>JSON.stringify(p.values['model.dispatchChoices']))`) === saved, 'dispatch-does-not-persist-once');
+          if (width === 1008) requireJourney(chosen.label === defaultLabel, 'dispatch-restores-default');
+        }
         await sidebarNavigate(primary, SIDEBAR.destination('tasks'), 'dispatch-tasks');
         await waitFor(primary, `Array.from(document.querySelectorAll('.task-overview-model')).some(node=>node.textContent===${JSON.stringify(label)})`, 'dispatch-frozen-task-row');
         // The card names that model after the word 模型, apart from the time and the working time before it (stage-4/5 R3).
