@@ -1,3 +1,4 @@
+import { denseReportReads } from '../support/dense-report-reads.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -99,6 +100,33 @@ async function reviewWhole(bookId: string) {
   }
   return run;
 }
+
+it('keeps a previous report and dense annotations readable during full review dispatch (#2017)', async () => {
+  let probe: (() => void) | null = null;
+  const failures: unknown[] = [];
+  await close(); await open((request, message, tools) => {
+    try { probe?.(); } catch (error) { failures.push(error); }
+    return wholeAnswer(request, message, tools);
+  });
+  const book = await importReadThroughBook(store, roots.inputRoot);
+  const { readReport, readMarks } = await denseReportReads(store, book, capture.policy, capture.owner, 640);
+  readReport(); readMarks();
+  let turn = 0;
+  probe = () => {
+    switch (++turn) {
+      case 1: readReport(); break;
+      case 2: readMarks(); break;
+      case 3: readReport(); readMarks(); break;
+      case 4: readMarks(); readReport(); break;
+    }
+  };
+  const { reviewRunId } = start(await plan(book.bookId)).projection.run!;
+  await driver.drive(reviewRunId);
+  expect(turn).toBeGreaterThanOrEqual(4);
+  expect(failures).toHaveLength(0);
+  expect(store.inspectReviewWorkspace(book.bookId, reviewRunId).run!.state).toBe('settled');
+  readMarks(); readReport();
+});
 
 it.each(['unchanged after reopening', 'edited', 'reimported'])('settles a second independent 全面审阅 on the same book, %s', async (change) => {
   await close(); await open(wholeAnswer);

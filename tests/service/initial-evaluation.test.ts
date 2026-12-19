@@ -1,3 +1,4 @@
+import { denseReportReads } from '../support/dense-report-reads.js';
 import { ModelRequestGovernor } from '../../src/service/analysis/execution.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -102,7 +103,7 @@ async function withBook(body: (book: Book) => Promise<void>): Promise<void> {
 }
 
 /** 准备 AI7 初评 to its frozen plan, then 开始任务 through the governor, and the Run to its end. */
-async function runInitialEvaluation(book: Book): Promise<string> {
+async function runInitialEvaluation(book: Book, admitted?: () => void): Promise<string> {
   let progress = book.store.createInitialEvaluationPreparationWork(book.bookId, launchPolicy);
   while (!progress.done) progress = book.store.advanceInitialEvaluationPreparationWork(progress.workId!);
   const prepared = progress.projection!;
@@ -110,9 +111,21 @@ async function runInitialEvaluation(book: Book): Promise<string> {
   const authorized = book.store.authorizeInitialEvaluation(book.bookId, prepared.taskIntent!.taskIntentId, prepared.planEnvelope!.digest);
   expect(authorized.dispatchRunRecordId).not.toBeNull();
   expect(book.owner.admitOrQueue(authorized.dispatchRunRecordId!, book.store.initialEvaluationLedger)).toBe('admitted');
+  admitted?.();
   await book.owner.whenIdle();
   return prepared.taskIntent!.taskIntentId;
 }
+
+it('keeps a report from another book and dense annotations readable while evaluation is admitted (#2017)', async () => {
+  await withBook(async book => {
+    const other = await importSample1Book(book.store, roots.codeRoot, '批注与报告');
+    const { readReport, readMarks } = await denseReportReads(book.store, other, launchPolicy, book.owner, 320);
+    readReport(); readMarks();
+    await runInitialEvaluation(book, () => { readMarks(); readReport(); });
+    expect(book.store.inspectInitialEvaluation(book.bookId)?.taskOutcome).toBeTruthy();
+    readReport(); readMarks();
+  });
+});
 
 function adjust(content: EvaluationContent, index: number, score: number, adjustment: EvaluationAdjustment | null): EvaluationContent {
   return { ...content, items: content.items.map((item, at) => (at === index ? { ...item, score, adjustment } : item)) };
