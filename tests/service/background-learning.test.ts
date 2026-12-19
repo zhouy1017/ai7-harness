@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as materialEvents from '../../src/service/learning/material-events.js';
 import { ORDINARY_PRODUCTION_ALLOWED_BINDINGS, resolveSourceCheckoutLaunchPolicySync } from '../../src/service/launch-policy.js';
 import { curationEnvelope } from '../../src/service/house-review-preference.js';
 import { assess, changeMemory, evidenceFor, inspectMemory, memoryHistory } from '../../src/service/learning/governance.js';
@@ -256,6 +257,17 @@ it('shows a House rule its sources across two Books, opens each one’s own entr
   // A rule that rests on fewer proved sources than it recorded is not restored as it stood.
   expect(() => changeMemory(host, { itemId: house.itemId, expectedVersionId: house.versionId, action: 'restore' })).toThrowError(expect.objectContaining({ code: 'LEARNING_MEMORY_EVIDENCE_UNAVAILABLE' }));
   const proved = remember({ kind: 'house' }, refs.slice(0, 2));
+  // A version absent from the catalogue cannot supply evidence or authorize restoration (#1997).
+  const read = materialEvents.readLearningMaterialEvent;
+  const missing = vi.spyOn(materialEvents, 'readLearningMaterialEvent').mockImplementation((db, key, version) =>
+    key === refs[0]!.eventKey ? null : read(db, key, version));
+  try {
+    const prior = memoryHistory(host, { itemId: proved.itemId }).provenance[0]!;
+    expect(prior).toMatchObject({ observations: 2, counted: 1 });
+    expect(prior.sources).toContainEqual(expect.objectContaining({ standing: 'unavailable', reason: 'unproven' }));
+    expect(() => changeMemory(host, { itemId: proved.itemId, expectedVersionId: proved.versionId, action: 'restore' }))
+      .toThrowError(expect.objectContaining({ code: 'LEARNING_MEMORY_EVIDENCE_UNAVAILABLE' }));
+  } finally { missing.mockRestore(); }
   const restored = changeMemory(host, { itemId: proved.itemId, expectedVersionId: proved.versionId, action: 'restore' });
   expect(restored).toMatchObject({ state: 'active', origin: 'editor' });
 

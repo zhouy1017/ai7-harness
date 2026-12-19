@@ -127,6 +127,13 @@ export class EditorialContentState {
     const own = events.filter((event) => event.groupId === id);
     const basis = latest(own, (event) => event.action === 'adopt') ?? latest(own, (event) => event.action !== 'withdraw');
     const held = usable.find((group) => group.version === basis?.version);
+    // A missing edition cannot establish that the replacement preserves the editor's choices.
+    const original = versions.find(group => group.version === basis?.version);
+    if (original?.gaps.length) return { group: original, update: null };
+    if (basis && !original) {
+      const gap = contentGap('FILE_MISSING', id, `原先选用的第${basis.version}版已经不在，请先核对第${newest.version}版再选用。`);
+      return { group: { ...newest, gaps: [gap] }, update: null };
+    }
     if (held === undefined || held.version >= newest.version) return { group: held ?? newest, update: null };
     const conflicts = held.rules.filter((rule) => own.some((event) => event.ruleId === rule.id) &&
       contentDigest(rule) !== contentDigest(newest.rules.find((next) => next.id === rule.id) ?? null)).map((rule) => rule.id);
@@ -190,7 +197,9 @@ export class EditorialContentState {
       schema: 'ai7.editorial-content.pin/1' as const, language: 'zh-CN' as const,
       groups: ready.map(({ group }) => ({ groupId: group.groupId, version: group.version, digest: group.digest })),
       rulesOff: ready.flatMap((entry) => entry.rules.filter((rule) => !rule.enabled).map((rule) => rule.rule.id)),
-      gaps: groups.filter((entry) => entry.state !== 'ready').flatMap((entry) => entry.gaps),
+      gaps: [...groups.filter((entry) => entry.state !== 'ready').flatMap((entry) => entry.gaps),
+        ...EDITORIAL_CONTENT_GROUP_IDS.filter(id => !groups.some(entry => entry.group.groupId === id))
+          .map(id => contentGap('FILE_MISSING', id, `${id}的内置内容已经不在，这部分没有检查。`))],
     };
     return { ...body, digest: sha256Hex(canonicalJson(body)) };
   }
@@ -230,7 +239,7 @@ export class EditorialContentState {
       const old = this.#catalogue.groups.find((item) => item.groupId === entry.groupId && item.version === entry.version);
       const recheckable = usable.has(entry.groupId);
       if (old !== undefined && this.#withdrawn(withdrawn, old)) changes.push({ groupId: entry.groupId, code: 'WITHDRAWN', recheckable, message: `${entry.groupId}第${entry.version}版已经撤回，据它得出的结论回到待核。` });
-      else if (old === undefined || old.digest !== entry.digest) changes.push({ groupId: entry.groupId, code: 'VERSION_UNAVAILABLE', recheckable, message: `${entry.groupId}第${entry.version}版已经不在，原结果不能重新检查。` });
+      else if (old === undefined || old.gaps.length > 0 || old.digest !== entry.digest) changes.push({ groupId: entry.groupId, code: 'VERSION_UNAVAILABLE', recheckable, message: `${entry.groupId}第${entry.version}版已经不在，原结果不能重新检查。` });
       else if (current !== undefined && current.version !== entry.version) changes.push({ groupId: entry.groupId, code: 'VERSION_CHANGED', recheckable, message: `${entry.groupId}现用第${current.version}版，这项结果出自第${entry.version}版。` });
       else if (current === undefined) changes.push({ groupId: entry.groupId, code: 'CHOICES_CHANGED', recheckable, message: `${entry.groupId}现在没有启用。` });
     }
