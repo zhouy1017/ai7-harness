@@ -1050,6 +1050,20 @@ describe('comments command parity and refresh continuity', () => {
       expect(Number.parseFloat(upper.style.top) + height + 10).toBeLessThanOrEqual(Number.parseFloat(node.style.top));
     }
   });
+  it('replaces the old reading line when opening the pane brings a distant revision forward (#1974)', async () => {
+    const reset = vi.fn();
+    const ui = mount(suggestion, [], { onAnchorReveal: reset });
+    let top = -236;
+    ui.block.getBoundingClientRect = () => ({ top, bottom: top + 20, height: 20 } as DOMRect);
+    ui.block.scrollIntoView = () => { top = 30; ui.scroll.scrollTop = 700; };
+    await paint();
+    expect(reset).not.toHaveBeenCalled();
+    await mounted!.revealRevision(suggestion.markId); await paint(); await paint();
+    expect(reset).toHaveBeenCalledOnce();
+    expect(ui.pane.querySelector<HTMLElement>('[data-comment-card="comment"]')?.dataset['active']).toBe('true');
+    await mounted!.revealRevision(suggestion.markId); await paint();
+    expect(reset).toHaveBeenCalledOnce();
+  });
   it('reveals offscreen words when navigation focuses the already selected card (#1661 B1)', async () => {
     const ui = mount(suggestion); await paint();
     Object.assign(ui.block, { getBoundingClientRect: () => ({ top: 300, bottom: 320, height: 20 }) });

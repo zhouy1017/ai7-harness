@@ -267,6 +267,8 @@ interface MountOptions {
   inputMode?(): EditorInputMode;
   /** Open the 批注栏 for a card it should show; `false` where it cannot show now (专注模式), and the card floats instead. */
   revealComments?(): boolean;
+  /** A deliberate jump to the text supersedes the reading line saved before the pane opened. */
+  onAnchorReveal?(): void;
   /**
    * 就选中部分让 AI 修改… and 🔒 锁定 (Issue #1412), on the Book's manuscript and on a derivative document alike: the request, the
    * lock calls and the reload after them are the scoped edit's own; `sectionOf` names the heading whose section holds a block.
@@ -964,11 +966,19 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     const sequence = pressSequence;
     setTimeout(() => { if (pressSequence === sequence) releaseCommentPress(); }, 100);
   };
+  function centerCommentAnchor(mark: EditorialMarkAnchorProjection): boolean {
+    const anchor = commentAnchor(mark);
+    if (!anchor?.scrollIntoView) return false;
+    anchor.scrollIntoView({ block: 'center', behavior: 'instant' });
+    revealScroll = { top: options.scroll.scrollTop };
+    options.onAnchorReveal?.();
+    return true;
+  }
   function focusComment(mark: EditorialMarkAnchorProjection): void {
     if (pressedComment !== undefined) return;
     const rect = commentAnchor(mark)?.getBoundingClientRect();
     const viewport = options.scroll.getBoundingClientRect();
-    if (rect && (rect.bottom < viewport.top || rect.top > viewport.bottom)) commentAnchor(mark)?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    if (rect && (rect.bottom < viewport.top || rect.top > viewport.bottom)) centerCommentAnchor(mark);
     activateComment(mark.markId);
   }
   /** The header counts the Book's pending marks, as the rail last read them; nothing is shown before that first read. */
@@ -1279,7 +1289,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (forward && revealed) { revealed = { markId: revealed.markId, pending: false }; forward.node.focus({ preventScroll: true }); }
     else if (revealed?.pending && !revealScroll) {
       const mark = marks.find(item => item.markId === revealed!.markId);
-      if (mark) { commentAnchor(mark)?.scrollIntoView?.({ block: 'center' }); revealScroll = { top: options.scroll.scrollTop }; scheduleCommentsLayout(); }
+      if (mark && centerCommentAnchor(mark)) scheduleCommentsLayout();
     }
     for (const [index, item] of placed.entries()) {
       item.node.style.top = `${item.top}px`;

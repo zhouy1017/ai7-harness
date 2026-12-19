@@ -3088,6 +3088,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       go: (blockId) => navigate({ kind: 'block', blockId }),
     },
     // ✎ 已改 (Issue #1411): the 批注栏 opens on the revision's card, unless 专注模式 keeps it closed.
+    onAnchorReveal: () => columnMeasure?.resetReadingLine(),
     revealComments: () => {
       if (focusMode.active) return false;
       if (!rightColumn.commentsVisible()) setCommentsOpen(true, false);
