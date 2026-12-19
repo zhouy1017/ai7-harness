@@ -3440,8 +3440,10 @@ describe.each(['development-ci', 'ordinary-production'] as const)('%s launched r
       expect(workspace(session, book, first.reviewRunId).run).toMatchObject({ state: 'cancelled', canContinue: false });
       const next = session.store.launchReviewRun(request, launchPolicy).projection.run!;
       const { reviewAssignments, ...planPreview } = preview;
-      expect(reviewAssignments?.map(line => line.split(' · ')[0])).toEqual(['错别字与规范用语', '体例与格式', '全书审阅统合总结']);
-      expect(reviewAssignments?.every(line => line.includes('opencode-go / deepseek-v4.1-flash'))).toBe(true);
+      if (scope === 'ordinary-production') {
+        expect(reviewAssignments?.map(line => line.split(' · ')[0])).toEqual(['错别字与规范用语', '体例与格式', '全书审阅统合总结']);
+        expect(reviewAssignments?.every(line => line.includes('opencode-go / deepseek-v4.1-flash'))).toBe(true);
+      } else expect(reviewAssignments).toBeUndefined();
       expect({ ...planPreview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
       await session.driver.drive(next.reviewRunId);
     } finally { await close(session); }
@@ -3473,8 +3475,10 @@ describe.each(['development-ci', 'ordinary-production'] as const)('%s launched r
       const next = session.store.launchReviewRun(request, launchPolicy).projection.run!;
       expect(next.reviewRunId).not.toBe(first.reviewRunId);
       const { reviewAssignments, ...planPreview } = preview;
-      expect(reviewAssignments?.map(line => line.split(' · ')[0])).toEqual(['错别字与规范用语', '体例与格式', '全书审阅统合总结']);
-      expect(reviewAssignments?.every(line => line.includes('opencode-go / deepseek-v4.1-flash'))).toBe(true);
+      if (scope === 'ordinary-production') {
+        expect(reviewAssignments?.map(line => line.split(' · ')[0])).toEqual(['错别字与规范用语', '体例与格式', '全书审阅统合总结']);
+        expect(reviewAssignments?.every(line => line.includes('opencode-go / deepseek-v4.1-flash'))).toBe(true);
+      } else expect(reviewAssignments).toBeUndefined();
       expect({ ...planPreview, bookBrief: undefined, startReceipt: undefined }).toEqual(launchPreviewProjection(session.store.inspectTaskPlan({ bookId: book.bookId, kind: 'review-run', ref: next.reviewRunId }), frozenReviewUnits(roots.dataRoot, next.reviewRunId)));
       await session.driver.drive(next.reviewRunId);
     } finally { (gated as GatedOwner | null)?.release(); await close(session); }
