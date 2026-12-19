@@ -1,3 +1,5 @@
+import { trackReadingLine } from './reading-line.js';
+
 /** The surfaces that can temporarily replace the 批注栏 in the one right-hand column. */
 export type RightColumnReplacer = 'navigation' | 'analysis' | 'drawer' | 'workbench';
 
@@ -43,7 +45,7 @@ export function createRightColumn(commentsOpenInitially: boolean): RightColumn {
 }
 
 /** Keep layout state in memory; widths and the minimum measure belong to the stylesheet. */
-export function mountColumnMeasure(workspace: HTMLElement, editor: HTMLElement): { destroy(): void; ownsScroll(): boolean } {
+export function mountColumnMeasure(workspace: HTMLElement, editor: HTMLElement, busy = () => false) {
   const root = document.documentElement;
   const pixels = (value: string, rem: number): number => parseFloat(value) * (value.trim().endsWith('rem') ? rem : 1);
   // The block the editor is on: the selection's paragraph while it is in view, else the one across the middle of the text — or,
@@ -62,17 +64,23 @@ export function mountColumnMeasure(workspace: HTMLElement, editor: HTMLElement):
   // Where that correction rests is this measure's own scroll for the next two frames: at an edge of the loaded text it is not
   // the reader asking for the next page.
   let placed: { top: number } | undefined;
+  const notePlacement = () => {
+    const mark = { top: editor.scrollTop };
+    placed = mark;
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (placed === mark) placed = undefined; }));
+  };
+  const prose = editor.querySelector<HTMLElement>('.ProseMirror');
+  const line = prose && typeof document.caretPositionFromPoint === 'function'
+    ? trackReadingLine(editor, prose, notePlacement, busy) : undefined;
   const apply = (next: string): void => {
     const previous = root.dataset['rightColumn'];
     if (previous === next) return;
-    const block = previous === undefined ? null : readingBlock(), before = block?.getBoundingClientRect().top;
+    const block = line || previous === undefined ? null : readingBlock(), before = block?.getBoundingClientRect().top;
     root.dataset['rightColumn'] = next;
     if (block && before !== undefined) queueMicrotask(() => {
       if (!block.isConnected) return;
       editor.scrollTop += block.getBoundingClientRect().top - before;
-      const mark = { top: editor.scrollTop };
-      placed = mark;
-      requestAnimationFrame(() => requestAnimationFrame(() => { if (placed === mark) placed = undefined; }));
+      notePlacement();
     });
   };
   const update = (): void => {
@@ -102,5 +110,9 @@ export function mountColumnMeasure(workspace: HTMLElement, editor: HTMLElement):
   mutation.observe(root, { attributes: true, attributeFilter: ['style'] });
   window.addEventListener('resize', update);
   update();
-  return { ownsScroll: () => placed !== undefined && editor.scrollTop === placed.top, destroy: () => { resize.disconnect(); mutation.disconnect(); window.removeEventListener('resize', update); delete root.dataset['rightColumn']; } };
+  return {
+    resetReadingLine: () => line?.reset(),
+    ownsScroll: () => placed !== undefined && editor.scrollTop === placed.top,
+    destroy() { line?.destroy(); resize.disconnect(); mutation.disconnect(); window.removeEventListener('resize', update); delete root.dataset['rightColumn']; },
+  };
 }

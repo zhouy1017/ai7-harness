@@ -2864,6 +2864,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     // A window loaded keeps an open composer below its paragraph while it is still there (Issue #423 review, P2-3), and says what
     // loaded it — an authoritative refresh, or a navigation by its target — in the editor's `data-window-loads` (the last 12).
     onWindowLoaded: () => {
+      columnMeasure?.resetReadingLine();
       analysisPositionSource = 'caret';
       localParagraphPanel?.refresh();
       editorialMarks?.reanchor();
@@ -3099,7 +3100,8 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   // 审阅's 回到原文 arrives at a finding's mark: its card opens as a click on it would.
   if (openMarkId !== undefined) void editorialMarks.openMark(openMarkId);
 
-  columnMeasure = mountColumnMeasure(workspace, editorWindow);
+  columnMeasure = mountColumnMeasure(workspace, editorWindow, () =>
+    !!(edgeNavigation || editor?.isComposing() || editor?.isOwnScroll() || editorialMarks?.ownsScroll()));
   if (workbench !== undefined) {
     let ledger = workbench.store.get().ledger;
     workbench.store.subscribe(() => { const next = workbench?.store.get().ledger ?? null; if (next !== ledger) { ledger = next; editorialMarks?.refreshComments(); } });
