@@ -206,6 +206,7 @@ export type DatabasePackageOrigin = 'database-export' | 'scheduled-backup' | 'pr
 export interface DatabaseImportBookProjection {
   readonly bookId: string;
   readonly title: string;
+  readonly missingPreferences?: number;
   /** `new` merges; `present` is this very Book, already here, and is not taken again; `same-title` merges beside it. */
   readonly status: 'new' | 'present' | 'same-title';
   /** Its 内部编号 is already another Book's here, so it merges without one. */
@@ -253,6 +254,8 @@ export interface DatabaseImportPreviewProjection {
   readonly books: ReadonlyArray<DatabaseImportBookProjection>;
   /** How many of its Books merging would take as new, leave as already here, or take beside one of the same title. */
   readonly bookCounts: { readonly new: number; readonly present: number; readonly sameTitle: number };
+  /** Book-scoped editor instructions only. Repair requires the exact archive and a matching applied merge. */
+  readonly bookPreferences: { readonly total: number; readonly missing: number; readonly repairBooks: number; readonly unmatched: number };
   readonly mergeNotices: ReadonlyArray<DatabaseMergeNotice>;
   /**
    * Why merging would be refused over a 资料库 item the Books bring (Issue #434 review; ADR 0079 §1.5), in the editor's words:
@@ -276,6 +279,7 @@ export interface DatabasePendingReplacementProjection {
   readonly mergeBooks: ReadonlyArray<DatabaseImportBookProjection> | null;
   /** How many Books the merge takes; `null` for a replacement. */
   readonly mergeBooksTotal: number | null;
+  readonly repairOnly?: boolean;
   readonly mergeNotices: ReadonlyArray<DatabaseMergeNotice>;
 }
 

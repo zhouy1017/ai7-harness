@@ -84,7 +84,7 @@ export function mountDatabaseImport(options: MountDatabaseImportOptions): void {
       const name = button.dataset['databaseImportAction'];
       button.disabled = value || (name === 'confirm' && button.dataset['chosen'] !== 'true') || (name === 'choose' && (state?.pending ?? null) !== null);
     }
-    for (const input of root.querySelectorAll<HTMLInputElement>('input[name="database-import-choice"]')) input.disabled = value;
+    for (const input of root.querySelectorAll<HTMLInputElement>('input[name="database-import-choice"]')) input.disabled = value || input.dataset['blocked'] === 'true';
   };
 
   const closePreview = (): void => {
@@ -190,7 +190,8 @@ export function mountDatabaseImport(options: MountDatabaseImportOptions): void {
     confirm.disabled = true;
     // A package whose Books are all here offers nothing to merge; one whose 资料库 items could not come as they are says why
     // before anything is chosen (Issue #434 review).
-    const mergeable = file.bookCounts.new + file.bookCounts.sameTitle > 0 && file.mergeRefusal === null;
+    const repair = file.bookPreferences.repairBooks > 0;
+    const mergeable = (repair || file.bookCounts.new + file.bookCounts.sameTitle > 0) && file.mergeRefusal === null;
     const shown: HTMLElement[] = [];
     const option = (value: 'replace' | 'merge', text: string, details: HTMLElement): HTMLLabelElement => {
       const radio = el('input');
@@ -199,6 +200,7 @@ export function mountDatabaseImport(options: MountDatabaseImportOptions): void {
       radio.value = value;
       radio.checked = false;
       radio.disabled = value === 'merge' && !mergeable;
+      radio.dataset['blocked'] = String(radio.disabled);
       details.hidden = true;
       shown.push(details);
       radio.addEventListener('change', () => {
@@ -226,7 +228,8 @@ export function mountDatabaseImport(options: MountDatabaseImportOptions): void {
     // A package of many Books lists its first ones and counts the rest (Issue #434 review).
     const more = databaseImportMoreBooksLine(file.books.length, file.bookCounts.new + file.bookCounts.present + file.bookCounts.sameTitle);
     if (more !== null) books.append(el('li', 'database-merge-books-more', more));
-    mergeDetails.append(el('p', 'attention-note', DATABASE_MERGE_CONSEQUENCE), books);
+    mergeDetails.append(el('p', 'attention-note', repair
+      ? '下次启动时只补回缺少的本书例外与指导，已有稿件、报告、规则和新修改都会保留。' : DATABASE_MERGE_CONSEQUENCE), books);
     if (file.mergeNotices.length > 0) {
       const notices = el('ul');
       for (const notice of file.mergeNotices) notices.append(el('li', 'database-merge-notice', DATABASE_MERGE_NOTICE_LINES[notice]));
@@ -235,7 +238,7 @@ export function mountDatabaseImport(options: MountDatabaseImportOptions): void {
     choices.append(
       el('legend', undefined, DATABASE_IMPORT_CHOICES_LEGEND),
       option('replace', DATABASE_IMPORT_CHOICES.replace, replaceDetails), replaceDetails,
-      option('merge', DATABASE_IMPORT_CHOICES.merge, mergeDetails), mergeDetails,
+      option('merge', repair ? '只补回缺少的本书例外与指导' : DATABASE_IMPORT_CHOICES.merge, mergeDetails), mergeDetails,
     );
     if (file.mergeRefusal !== null) choices.append(el('p', 'attention-note database-merge-refusal', file.mergeRefusal));
     buttons.append(confirm, cancel);

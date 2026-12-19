@@ -46,6 +46,7 @@ const preview: DatabaseImportPreviewProjection = {
   members: 12,
   books: [],
   bookCounts: { new: 0, present: 0, sameTitle: 0 },
+  bookPreferences: { total: 4, missing: 2, repairBooks: 1, unmatched: 1 },
   mergeNotices: [],
   mergeRefusal: null,
 };
@@ -100,6 +101,9 @@ describe('导入数据库\'s words', () => {
       ['来源', '导出数据库 · 〔09-25T02:00〕'],
       ['版本', '数据版本 1 · 与本机相同 · 软件 0.1.0'],
       ['内容', '3 本图书 · 5 个来源版本 · 资料库 2 项 · 书系 1 个'],
+      ['本书例外与指导', '文件中共 4 条。合并时保留本机的全社设置。'],
+      ['缺项', '已合并的 1 本书缺 2 条，可从原文件补回。另有 1 条无法核对来源，请选择上次合并用的原文件。'],
+      ['本机备份', '操作前会新建并核对备份。备份失败时，本机数据保持原样。'],
       ['完整性', '已逐项核对 12 个文件，完整'],
     ]);
     expect(DATABASE_PACKAGE_ORIGIN_LABELS).toEqual({
@@ -107,6 +111,8 @@ describe('导入数据库\'s words', () => {
       'pre-upgrade-backup': '升级前备份',
     });
     expect(databaseImportRefusalLine(preview)).toBeNull();
+    expect(databaseImportBookLine({ bookId: 'one', title: '甲书', status: 'present', internalNumberCleared: false, missingPreferences: 2 }))
+      .toBe('《甲书》 · 仅补回 2 条例外与指导');
   });
 
   it('says why a file that does not fit this AI7 offers no choice', () => {

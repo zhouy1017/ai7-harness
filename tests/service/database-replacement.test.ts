@@ -508,11 +508,15 @@ describe('导入数据库 over the real store', () => {
     try {
       expect(titles(store)).toEqual(['甲书']);
       expect((await store.inspectDatabaseReplacements()).total).toBe(0);
-      // A package whose data is no store: its manifest fits, so the replacement is prepared, and the next open refuses it.
+      // A valid empty library is distinct from a readable archive with no usable Book catalogue.
+      const empty = await EditorialStore.open(join(roots.inputRoot, 'empty'), roots.codeRoot);
+      let path: string;
+      try { path = await exported(empty, '空书库.ai7db'); } finally { empty.close(); }
+      const preview = await store.inspectDatabaseImport(path);
+      expect(preview).toMatchObject({ bookCounts: { new: 0, present: 0, sameTitle: 0 }, mergeRefusal: null });
       const broken = await handmade('坏数据库.ai7db', 2, 1);
-      const preview = await store.inspectDatabaseImport(broken);
-      expect(preview.compatibility).toBe('compatible');
-      await store.prepareDatabaseReplacement(preview.previewId, LATER);
+      await expect(store.inspectDatabaseImport(broken)).rejects.toMatchObject({ code: 'DATABASE_IMPORT_UNREADABLE' });
+      await expect(store.prepareDatabaseReplacement(preview.previewId, LATER)).rejects.toMatchObject({ code: 'DATABASE_IMPORT_PREVIEW_STALE' });
     } finally {
       store.close();
     }
@@ -521,8 +525,8 @@ describe('导入数据库 over the real store', () => {
       expect(titles(store)).toEqual(['甲书']);
       expect(existsSync(replacementStagingFor(roots.dataRoot))).toBe(false);
       const failed = await store.inspectDatabaseReplacements();
-      expect(failed).toMatchObject({ pending: null, total: 1, rollBackOf: null });
-      expect(failed.replacements[0]).toMatchObject({ kind: 'replace', outcome: 'failed', packageFileName: '坏数据库.ai7db', backupFileName: preReplaceBackupFileName(LATER) });
+      expect(failed).toMatchObject({ pending: null, total: 0, rollBackOf: null });
+      expect(existsSync(join(backups(), preReplaceBackupFileName(LATER)))).toBe(false);
     } finally {
       store.close();
     }

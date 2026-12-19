@@ -524,7 +524,7 @@ export async function openWithPendingReplacement<T>(
   const intent = await readIntentAt(staging).catch(() => null);
   // What waits is verified again before anything moves, a merge's as a replacement's: a staging place emptied or changed
   // since the preparation replaces or merges nothing (Issue #434 review).
-  if (phase === null && intent !== null && !(await stagedAsVerified(staging, intent))) {
+  if (phase === null && intent !== null && (!await backupStillPresent(dataRoot, intent) || !await stagedAsVerified(staging, intent))) {
     phase = 'refused';
     await writePhase(staging, phase);
   }
@@ -648,7 +648,8 @@ async function applyPendingMerge<T>(
   }
   if (phase === 'merging') {
     try {
-      mergeIntoStoreFile(dataRoot, join(staging, 'incoming'), books, (db) => writeMergeReceipt(db, intent, new Date()));
+      mergeIntoStoreFile(dataRoot, join(staging, 'incoming'), books, (db) => writeMergeReceipt(db, intent, new Date()),
+        { mergeId: intent.replacementId, packageSha256: intent.packageSha256 });
       phase = 'opening-merge';
     } catch (error) {
       // A list of its Books no longer the one the preparation wrote is what waited having changed, not data that would not open;
@@ -697,6 +698,15 @@ async function applyPendingMerge<T>(
  * before the merge reads the store, so none of it can reach the merge.
  */
 const PACKAGE_STORE_JOURNALS: ReadonlySet<string> = new Set(STORE_JOURNALS.map((suffix) => `${DATABASE_PACKAGE_STORE_MEMBER}${suffix}`));
+
+/** Recheck the verified archive before the first change, even when the editor restarted much later. */
+async function backupStillPresent(root: string, intent: ReplacementIntent): Promise<boolean> {
+  if (!/^AI7 (合并|替换)前备份 \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}\.ai7db$/u.test(intent.backupFileName)) return false;
+  try {
+    const location = await ensureBackupLocation(root);
+    return (await fileDigest(join(location, intent.backupFileName)))?.sha256 === intent.backupSha256;
+  } catch { return false; }
+}
 
 /**
  * Written when a resumed apply put the data back because what waited had changed, or because an open of the data it moved in
@@ -802,6 +812,7 @@ async function convertIncoming(incoming: string, softwareVersion: string): Promi
 
 interface Preview {
   readonly convertible: boolean;
+  readonly repairDigest: string | null;
   readonly previewId: string;
   readonly source: string;
   readonly sha256: string;
@@ -830,8 +841,9 @@ export class DatabaseReplacements {
 
   /** 导入数据库's preview: the package read and verified whole; nothing is taken from it. It replaces the last preview. */
   async preview(source: string): Promise<DatabaseImportPreviewProjection> {
-    requireReplacement(isAbsolute(source), 'DATABASE_IMPORT_SOURCE_INVALID', '所选的文件不可用。');
     this.#preview = null;
+    requireReplacement(isAbsolute(source), 'DATABASE_IMPORT_SOURCE_INVALID', '所选的文件不可用。');
+    const facts = this.#sources.facts();
     // The package's store is kept aside while it is read, for the plan of what merging its Books would take; it goes after.
     const staging = await ensureCanonicalDataDirectory(this.#dataRoot, EXPORT_STAGING_DIRECTORY);
     const copy = join(staging, `${randomUUID()}.import-preview.sqlite`);
@@ -852,24 +864,35 @@ export class DatabaseReplacements {
           handle = undefined;
         },
       });
-      // A store that does not read offers no Book to merge; 替换 finds out at the next open, as it would anyway.
+      // A failed read must never mint a preview that could authorize a replacement.
       try {
-        if (verified.manifest.dataVersion === 1 && verified.manifest.schemaRevision === 116) {
-          const { requireUpgradeSource } = await import('./upgrade-store.js');
-          const db = new DatabaseSync(copy, { readOnly: true, defensive: true });
-          try { requireUpgradeSource(db); convertible = true; } finally { db.close(); }
-        }
-        plan = this.#plan(copy);
+        const { dataVersion, schemaRevision, contents } = verified.manifest;
+        const db = new DatabaseSync(copy, { readOnly: true, defensive: true });
+        try {
+          db.exec('PRAGMA trusted_schema = OFF');
+          if (dataVersion === 1 && schemaRevision === 116) {
+            const { requireUpgradeSource } = await import('./upgrade-store.js');
+            requireUpgradeSource(db);
+            convertible = true;
+          } else if (importCompatibility(verified.manifest, facts.dataVersion, facts.schemaRevision) === 'compatible') {
+            const { isBaselineRevision, requireBaselineSchema } = await import('./baseline-schema.js');
+            if (!isBaselineRevision(schemaRevision)) throw Error();
+            requireBaselineSchema(db, schemaRevision);
+            if (db.prepare('PRAGMA foreign_key_check').get()) throw Error();
+          }
+        } finally { db.close(); }
+        plan = this.#plan(copy, verified.sha256);
+        if (contents.books !== plan.counts.new + plan.counts.present + plan.counts.sameTitle) throw Error();
       } catch {
-        plan = { books: [], counts: { new: 0, present: 0, sameTitle: 0 }, notices: [], refusal: null };
+        throw new DatabaseReplacementError('DATABASE_IMPORT_UNREADABLE',
+          '无法核对这个文件里的书目和记录，不能合并或替换。请重新导出，或选择其他备份。本机数据没有改变。');
       }
     } finally {
       await handle?.close().catch(() => undefined);
       for (const suffix of ['', '-journal', '-wal', '-shm']) await rm(`${copy}${suffix}`, { force: true }).catch(() => undefined);
     }
-    const facts = this.#sources.facts();
     const previewId = randomUUID();
-    this.#preview = { previewId, source, convertible, sha256: verified.sha256, manifest: verified.manifest };
+    this.#preview = { previewId, source, convertible, sha256: verified.sha256, manifest: verified.manifest, repairDigest: plan.repairDigest };
     return {
       previewId,
       fileName: basename(source),
@@ -886,6 +909,7 @@ export class DatabaseReplacements {
       members: verified.manifest.members.length,
       books: plan.books,
       bookCounts: plan.counts,
+      bookPreferences: plan.bookPreferences,
       mergeNotices: plan.notices,
       mergeRefusal: plan.refusal?.message ?? null,
     };
@@ -917,16 +941,18 @@ export class DatabaseReplacements {
       let plan: MergePlan;
       let merging: MergingBooks;
       try {
-        plan = this.#plan(join(incoming, 'store', 'ai7.sqlite'), (book) => writer.add(book));
-        merging = writer.finish();
+        plan = this.#plan(join(incoming, 'store', 'ai7.sqlite'), sha256, (book) => writer.add(book));
+        const listed = writer.finish();
+        merging = plan.repairDigest ? { ...listed, repairDigest: plan.repairDigest } : listed;
       } catch (error) {
         writer.abort();
         throw error;
       }
-      requireReplacement(merging.count > 0, 'DATABASE_MERGE_NOTHING', '这个文件里的图书本机都已经有了。');
       // A 资料库 item the Books bring that could not come as it is refuses the merge now, before anything is backed up
       // (Issue #434 review); the merge asks again as it applies, over the data as it is then.
       if (plan.refusal !== null) throw new DatabaseReplacementError(plan.refusal.code, plan.refusal.message);
+      requireReplacement(plan.repairDigest === preview.repairDigest, 'DATABASE_IMPORT_PREVIEW_STALE', '缺少的例外或指导已经变化，请重新预览。');
+      requireReplacement(merging.count > 0, 'DATABASE_MERGE_NOTHING', '这个文件里的图书本机都已经有了。');
       const packageMembersSha256 = await writeReplacementMembers(this.#dataRoot, await stagedMembers(incoming));
       const backup = await this.#backUp(now, 'pre-merge-backup');
       await writeReplacementIntent(this.#dataRoot, {
@@ -956,7 +982,7 @@ export class DatabaseReplacements {
   }
 
   /** The plan of merging the Books of the store at `path` into this one, each Book it would take handed to `merging`: a read of both. */
-  #plan(path: string, merging?: (book: MergeBookPlan) => void): MergePlan {
+  #plan(path: string, packageSha256: string, merging?: (book: MergeBookPlan) => void): MergePlan {
     // The package's store is supplied from outside and read before anything is confirmed (Issue #644): while it is attached,
     // no function its schema names is trusted. The plan only reads, and nothing else runs on this connection meanwhile.
     const trusted = Number((this.#db.prepare('PRAGMA trusted_schema').get() as SqlRow).trusted_schema) === 1;
@@ -964,7 +990,9 @@ export class DatabaseReplacements {
     try {
       this.#db.prepare('ATTACH DATABASE ? AS src').run(path);
       try {
-        return planMerge(this.#db, MAX_MERGE_BOOKS_LISTED, merging);
+        const plan = planMerge(this.#db, MAX_MERGE_BOOKS_LISTED, merging, packageSha256);
+        if (plan.repairDigest) this.#scan(0); // Verify the receipts and their Book lists before offering repair.
+        return plan;
       } finally {
         this.#db.exec('DETACH DATABASE src');
       }
@@ -1224,6 +1252,7 @@ export class DatabaseReplacements {
         createdAt: now.toISOString(),
         origin,
       }));
+      await verifyDatabasePackage(partial, { dataRoot: this.#dataRoot, expectedSha256: written.sha256 });
       // Only ever a new file (Issue #434 review): the name is taken at the instant the backup is put there, as every export's.
       const taken = await takeFreeName(partial, target);
       requireReplacement(taken !== 'exists', 'DATABASE_REPLACEMENT_BACKUP_EXISTS', '这一刻已经做过一次备份，请稍后再试。');
@@ -1398,6 +1427,7 @@ function pendingProjection(intent: ReplacementIntent, staging: string): Database
     // A waiting merge lists its first Books and counts them all (Issue #434 review).
     mergeBooks: intent.mergeBooks === null ? null : mergingBooksListed(staging, intent.mergeBooks),
     mergeBooksTotal: intent.mergeBooks === null ? null : intent.mergeBooks.count,
+    ...(intent.mergeBooks?.repairDigest ? { repairOnly: true } : {}),
     mergeNotices: intent.mergeNotices,
   };
 }

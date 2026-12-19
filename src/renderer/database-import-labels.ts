@@ -102,11 +102,16 @@ export function databaseImportPreviewRows(
   preview: DatabaseImportPreviewProjection,
   instant: (iso: string) => string,
 ): ReadonlyArray<readonly [string, string]> {
+  const { total, missing, repairBooks, unmatched } = preview.bookPreferences;
+  const repair = missing > 0 ? `已合并的 ${repairBooks} 本书缺 ${missing} 条，可从原文件补回。` : '已合并的图书没有可补回的记录。';
   return [
     ['文件', `「${preview.fileName}」 · ${exportBytesLabel(preview.byteLength)}`],
     ['来源', `${DATABASE_PACKAGE_ORIGIN_LABELS[preview.origin]} · ${instant(preview.createdAt)}`],
     ['版本', databaseImportVersionLine(preview)],
     ['内容', databaseExportContentsLine(preview.contents)],
+    ['本书例外与指导', `文件中共 ${total} 条。合并时保留本机的全社设置。`],
+    ['缺项', repair + (unmatched ? `另有 ${unmatched} 条无法核对来源，请选择上次合并用的原文件。` : '')],
+    ['本机备份', '操作前会新建并核对备份。备份失败时，本机数据保持原样。'],
     ['完整性', `已逐项核对 ${preview.members} 个文件，完整`],
   ];
 }
@@ -123,17 +128,19 @@ export function databaseImportMoreBooksLine(listed: number, total: number): stri
 
 /** One Book of the file, as a merge would take it. */
 export function databaseImportBookLine(book: DatabaseImportBookProjection): string {
+  if (book.missingPreferences) return `《${book.title}》 · 仅补回 ${book.missingPreferences} 条例外与指导`;
   const how = { new: '将导入', 'same-title': '与本机的一本同名，另存为另一本', present: '本机已有，不导入' }[book.status];
   return `《${book.title}》 · ${how}${book.internalNumberCleared ? ' · 导入后不带内部编号' : ''}`;
 }
 
 /** The replacement or merge waiting for AI7's next start, in three lines: what changes, the backup made, and when it completes. */
 export function databasePendingLines(
-  pending: Pick<DatabasePendingReplacementProjection, 'kind' | 'packageFileName' | 'backupFileName' | 'mergeBooksTotal'>,
+  pending: Pick<DatabasePendingReplacementProjection, 'kind' | 'packageFileName' | 'backupFileName' | 'mergeBooksTotal' | 'repairOnly'>,
 ): readonly [string, string, string] {
   if (pending.kind === 'merge') {
     return [
-      `已准备好把「${pending.packageFileName}」里的 ${pending.mergeBooksTotal ?? 0} 本图书合并到本机。`,
+      pending.repairOnly ? `已准备好从「${pending.packageFileName}」补回 ${pending.mergeBooksTotal} 本书缺少的例外与指导。`
+        : `已准备好把「${pending.packageFileName}」里的 ${pending.mergeBooksTotal ?? 0} 本图书合并到本机。`,
       `本机现在的数据已备份为「${pending.backupFileName}」，放在备份位置。`,
       'AI7 下次启动时完成合并；在此之前做的修改都会保留。',
     ];
