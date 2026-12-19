@@ -3166,10 +3166,13 @@ async function main() {
     await waitFor(primary, `document.querySelector('.database-import-preview')?.dataset.previewId !== undefined`, 'database-import-previewed');
     const previewRows = await primary.evaluate(`Array.from(document.querySelectorAll('.database-import-preview dt')).map((term) => [term.textContent, term.nextElementSibling?.textContent ?? null])`);
     requireJourney(
-      Array.isArray(previewRows) && JSON.stringify(previewRows.map((row) => row[0])) === JSON.stringify(['文件', '来源', '版本', '内容', '完整性']) &&
+      Array.isArray(previewRows) && JSON.stringify(previewRows.map((row) => row[0])) === JSON.stringify(['文件', '来源', '版本', '内容', '本书例外与指导', '缺项', '本机备份', '完整性']) &&
         previewRows[0][1].startsWith('「AI7 数据库.ai7db」 · ') && previewRows[1][1].startsWith('导出数据库 · ') &&
         /^数据版本 2 · 与本机相同 · 软件 \d+\.\d+\.\d+/u.test(previewRows[2][1]) && previewRows[3][1].startsWith(`${booksShown} 本图书 · `) &&
-        /^已逐项核对 \d+ 个文件，完整$/u.test(previewRows[4][1]),
+        /^文件中共 \d+ 条。合并时保留本机的全社设置。$/u.test(previewRows[4][1]) &&
+        previewRows[5][1] === '已合并的图书没有可补回的记录。' &&
+        previewRows[6][1] === '操作前会新建并核对备份。备份失败时，本机数据保持原样。' &&
+        /^已逐项核对 \d+ 个文件，完整$/u.test(previewRows[7][1]),
       'database-import-preview-words',
       previewRows,
     );
