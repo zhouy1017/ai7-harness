@@ -28,7 +28,6 @@ import {
 
 export const CAPTURE_ACTION = '将以上工序保存为可复用工序' as const;
 export const CAPTURE_TITLE = '保存为可复用工序' as const;
-export const CAPTURE_CLOSE_NOTE = '关闭这里不会保存任何东西。' as const;
 export const CAPTURE_SOURCE_LEGEND = '工序捕获来源：这次审阅的类别' as const;
 export const CAPTURE_ORDER_NOTE = '保留的步骤按审阅配置的顺序运行，不能调换；未完成的类别不会保存。' as const;
 export const CAPTURE_SCOPE_LEGEND = '运行时的审阅范围' as const;
@@ -85,10 +84,6 @@ export const CAPTURE_NOT_SAVED: ReadonlyArray<string> = [
 ];
 
 const OUTPUT_LABELS = { 'change-suggestion': '修改建议', annotation: '批注' } as const satisfies Record<ReviewCategoryOutputKind, string>;
-
-export function captureOutputLabel(output: ReviewCategoryOutputKind): string {
-  return OUTPUT_LABELS[output];
-}
 
 /** One step in words: what it runs, at which 工序 version, what it yields, and whether it calls a model or a search engine. */
 export function captureStepLine(step: Pick<CapturedProcedureStepProjection, 'label' | 'procedureTitle' | 'procedureVersion' | 'output' | 'model' | 'searchEngine'>): string {

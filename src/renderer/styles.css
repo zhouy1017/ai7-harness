@@ -337,7 +337,6 @@ body { padding-left: var(--sidebar-width); }
 .page-content { min-width: 0; }
 .hero { display: grid; grid-template-columns: 1.3fr .7fr; gap: 3rem; align-items: center; min-height: 420px; }
 .hero h2, .page-content h2 { margin: 0 0 .7rem; font-family: var(--font-serif); font-size: 2rem; }
-.hero-steps { margin: 1.5rem 0; padding-left: 1.25rem; color: var(--text-subdued); line-height: 1.9; }
 .hero-note { border-left: 3px solid var(--boundary); padding: .9rem 1rem; background: var(--surface-subdued); color: var(--text-subdued); }
 .recent-work { grid-column: 1 / -1; border-top: 1px solid var(--boundary); padding-top: 1.25rem; }
 .recent-work h3 { margin: 0; }
