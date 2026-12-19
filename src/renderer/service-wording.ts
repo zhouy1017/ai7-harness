@@ -301,7 +301,7 @@ const EXACT: ReadonlyArray<ExactRule> = [
   // The fallback when a part failed with no classified reason (stage re-check).
   exact('analysis/execution.ts', '适配器失败。', '模型服务没有给出可用的回答。'),
   exact('light-edit.ts', '这次确认已失效，请查看应用凭据或重新预览。', '这次确认已失效，请查看修改记录或重新预览。'),
-  exact('manuscript/editor-steps.ts', '整批修改需要同一份应用凭据。', '整批修改必须记在同一份修改记录里。'),
+  exact('manuscript/step-recording.ts', '整批修改需要同一份应用凭据。', '整批修改必须记在同一份修改记录里。'),
   exact('review/review-runs.ts', '本地检查未能完成；请重新准备。', '本地检查未能完成；请另做一份计划。'),
   exact('review/review-runs.ts', 'AI7 上次关闭时这项任务还在等待空闲，没有开始；请重新准备并开始。', 'AI7 上次关闭时这项任务还在等待空闲，没有开始；请另做一份计划再开始。'),
   exact('review/review-runs.ts', '无法读取的本社审阅偏好记录', '无法读取的审阅偏好记录'),

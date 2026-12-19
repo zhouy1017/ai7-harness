@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeDatabasePackage, databasePackageSources } from '../../src/service/database-exports.js';
+import { ensureBackupLocation } from '../../src/service/scheduled-backups.js';
 import { unzipSync, zipSync } from 'fflate';
 import { fixedArchiveTime } from '../../src/shared/archive-time.js';
 import { MAX_MANIFEST_BYTES } from '../../src/service/database-package-reader.js';
@@ -77,6 +78,22 @@ async function otherPackage(): Promise<{ path: string; sha256: string }> {
   }
 }
 
+// Restart verifies the pre-replacement copy before the first move, even in these file-level tests.
+async function backupDigest(): Promise<string> {
+  const path = join(await ensureBackupLocation(dataRoot), preReplaceBackupFileName(T));
+  if (existsSync(path)) return sha256Hex(readFileSync(path));
+  const database = new DatabaseSync(':memory:');
+  try {
+    database.exec("CREATE TABLE marker (value TEXT) STRICT; INSERT INTO marker VALUES ('original'); PRAGMA user_version = 1;");
+    const backup = await writeDatabasePackage(database, dataRoot, path, () => ({
+      dataVersion: 1, softwareVersion: '0.1.0', schemaRevision: 1, createdAt: T.toISOString(), origin: 'pre-replace-backup',
+    }));
+    return backup.sha256;
+  } finally {
+    database.close();
+  }
+}
+
 async function prepared(): Promise<ReplacementIntent> {
   const { path, sha256 } = await otherPackage();
   const { manifest } = await extractReplacement(dataRoot, path, sha256);
@@ -90,7 +107,7 @@ async function prepared(): Promise<ReplacementIntent> {
     packageOrigin: manifest.origin,
     packageContents: manifest.contents,
     backupFileName: preReplaceBackupFileName(T),
-    backupSha256: 'b'.repeat(64),
+    backupSha256: await backupDigest(),
     preparedAt: T.toISOString(),
     mergeBooks: null,
     mergeNotices: [],
@@ -144,13 +161,22 @@ describe('applying a replacement of the local data', () => {
         replacementId: '5f0c3c1e-9a8b-4c2d-8e1f-0a1b2c3d4e5f', kind: 'replace', packageFileName: 'proxy.ai7db',
         packageSha256: sha256, packageCreatedAt: extracted.manifest.createdAt, packageOrigin: extracted.manifest.origin,
         packageContents: extracted.manifest.contents, packageMembersSha256, preparedAt: T.toISOString(),
-        backupFileName: preReplaceBackupFileName(T), backupSha256: 'b'.repeat(64), mergeBooks: null, mergeNotices: [],
+        backupFileName: preReplaceBackupFileName(T), backupSha256: await backupDigest(), mergeBooks: null, mergeNotices: [],
       };
       await writeReplacementIntent(dataRoot, intent);
       expect((await openWithPendingReplacement(dataRoot, open)).replacement?.outcome).toBe('applied');
       expect(readFileSync(join(dataRoot, 'settings', 'model-service-proxy.json'), 'utf8')).toBe('local setting');
     } finally { log.mockRestore(); }
   });
+  it.each(['missing', 'changed'])('spares the original store when the pre-replacement copy is %s', async (fault) => {
+    const intent = await prepared();
+    const path = join(await ensureBackupLocation(dataRoot), intent.backupFileName);
+    if (fault === 'missing') rmSync(path);
+    else appendFileSync(path, 'altered');
+    expect(await openWithPendingReplacement(dataRoot, open)).toEqual({ store: 'original', replacement: { intent, outcome: 'failed', failure: 'changed' } });
+    expect(readFileSync(join(dataRoot, 'store', 'ai7.sqlite'), 'utf8')).toBe('the store as it is');
+  });
+
   it('moves the data aside, moves the package in, opens it, and keeps the places that are not data', async () => {
     const intent = await prepared();
     expect(await readPendingReplacement(dataRoot)).toEqual(intent);
