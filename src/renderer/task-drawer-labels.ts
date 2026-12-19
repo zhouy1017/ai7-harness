@@ -928,17 +928,19 @@ export function taskBarView(plan: TaskPlanProjection, pendingEdits = 0): TaskBar
       // ranges' requests until the editor has ended this Run.
       if (control.outcomeUnknown?.stopped === true) {
         const continuation = control.continuation;
+        const count = plan.listPages?.['runControl.outcomeUnknown.units']?.total ?? control.outcomeUnknown.units.length;
         return {
           readiness,
           summary,
           statement: null,
           // A kept progress that no longer reads back is never stated as a count.
-          note: continuation === null || continuation.unitsSettled === null
+          note: count === 0 ? '上次发送的结果待核实，缺少分段记录。请先查看运行记录，这项任务不会重发。'
+            : continuation === null || continuation.unitsSettled === null
             ? null
-            : taskBarOutcomeUnknownNote(plan.listPages?.['runControl.outcomeUnknown.units']?.total ?? control.outcomeUnknown.units.length, continuation.unitsSettled, continuation.unitsTotal),
+            : taskBarOutcomeUnknownNote(count, continuation.unitsSettled, continuation.unitsTotal),
           status: stateWords(plan.state),
           actions: [
-            { name: 'view-unconfirmed', label: TASK_BAR_VIEW_UNCONFIRMED, tone: 'primary', disabledReason: null },
+            ...(count ? [{ name: 'view-unconfirmed', label: TASK_BAR_VIEW_UNCONFIRMED, tone: 'primary', disabledReason: null } as const] : []),
             { name: 'cancel-run', label: TASK_BAR_CANCEL_RUN, tone: 'secondary', disabledReason: control.cancel.reason },
             runLink,
           ],

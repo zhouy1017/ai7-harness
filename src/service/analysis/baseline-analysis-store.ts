@@ -3088,10 +3088,6 @@ export class BaselineAnalysisStore {
     return asString(row.state) as BaselineAnalysisRunState;
   }
 
-  /**
-   * The frozen plan of one Run. For an update Task the reuse plan is re-derived from the same inputs
-   * and must digest to the recorded plan component; any drift refuses execution before a model call.
-   */
   /** A progress refresh reads only the manifest pinned by this Run, never current admission or model settings. */
   progressManifest(runRecordId: string): CoverageManifestProjection | null {
     const row = this.#db.prepare(`SELECT p.canonical_json, p.sha256, e.canonical_json envelope, e.sha256 digest
@@ -3108,6 +3104,10 @@ export class BaselineAnalysisStore {
       manifestDigestIsExact(manifest) ? manifest : null;
   }
 
+  /**
+   * The frozen plan of one Run. For an update Task the reuse plan is re-derived from the same inputs
+   * and must digest to the recorded plan component; any drift refuses execution before a model call.
+   */
   loadExecutionPlan(runRecordId: string): ExecutionPlanFacts {
     return executionPlan.loadExecutionPlan(this.#ledgerHost, runRecordId);
   }

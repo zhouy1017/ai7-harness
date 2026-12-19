@@ -268,6 +268,7 @@ describe('暂停 and 续行 over the real store', () => {
       ledger.recordRunState(id, 'executing', { detail: '开始处理' });
       ledger.recordRunState(id, 'resumable', { detail: '结果不明', stopReason: 'outcome-unknown' });
       const plan = store.inspectTaskPlan({ bookId, kind: 'baseline-analysis', ref: taskIntentId });
+      expect(plan.runControl?.outcomeUnknown).toEqual({ units: [], stopped: true });
       expect(plan.runControl?.resume).toBeNull();
       expect(plan.relaunch).toBeNull();
       expect(() => store.continuableBaselineAnalysisRun(bookId, taskIntentId)).toThrow(expect.objectContaining({ code: 'ANALYSIS_RESUME_OUTCOME_UNKNOWN' }));

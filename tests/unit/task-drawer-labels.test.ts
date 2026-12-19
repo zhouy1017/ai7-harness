@@ -987,6 +987,15 @@ describe('结果待确认 in the drawer (S16c)', () => {
     expect(unread.note).toBeNull();
   });
 
+  it('does not claim zero missing results or offer empty details if the old receipt list is missing', () => {
+    const unknown = taskBarView(barOf({ readiness: 'started', planEnvelopeDigest: null }, {
+      state: { key: 'outcome-unknown', label: '结果待确认' }, runControl: { ...control, outcomeUnknown: { units: [], stopped: true } },
+    }));
+    expect(unknown.note).toContain('上次发送的结果待核实');
+    expect(unknown.note).not.toContain('0 处');
+    expect(unknown.actions.map(entry => entry.name)).toEqual(['cancel-run', 'run-link']);
+  });
+
   it('lets a paused Run that holds an unconfirmed range go on with the others, and say which range it holds', () => {
     const paused = taskBarView(barOf({ readiness: 'started', planEnvelopeDigest: null }, {
       state: { key: 'paused', label: '已暂停' },

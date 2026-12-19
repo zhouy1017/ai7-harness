@@ -1605,7 +1605,7 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
     } else parts.push(actions);
 
     const run = next.runControl;
-    if (run !== null && run.outcomeUnknown !== null && unconfirmedShown) parts.push(unconfirmedBlock(run.outcomeUnknown.units));
+    if (run?.outcomeUnknown?.units.length && unconfirmedShown) parts.push(unconfirmedBlock(run.outcomeUnknown.units));
     if (cancelConfirmShown && (run?.cancel.reason === null || betweenReviewCategories(next))) parts.push(cancelImpactBlock(run));
     if (next.redo !== null && next.redo.summary.length > 0 && redoConfirmShown) parts.push(redoSummaryBlock(next.redo));
     bar.replaceChildren(...parts);
