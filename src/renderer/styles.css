@@ -1079,8 +1079,11 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .custom-dimension-card > .button-row > .task-launch-bar { flex: 1 1 min(24rem, 100%); }
 .custom-dimension-card > .button-row > button,
 .custom-dimension-card .task-launch-bar > button,
+.custom-dimension-card .task-launch-model > button,
 .custom-dimension-card .task-launch-estimate > summary > button { padding-block: .3rem; }
-.custom-dimension-card .task-launch-bar > .task-launch-model { flex-basis: 100%; }
+/* Reserve the chooser's own line here. 去设置 belongs with Start, Plan and Stop on the action line. */
+.custom-dimension-card .task-launch-bar > .task-launch-model { display: contents; }
+.custom-dimension-card .task-launch-model > .dispatch-chooser { flex-basis: 100%; block-size: 3.5rem; }
 .custom-dimension-card .task-launch-bar > .task-launch-estimate > summary { padding-block: 0; }
 .custom-dimension-card > .button-row > .task-bar-refusal { order: 1; flex-basis: 100%; }
 .custom-empty { display: grid; gap: .7rem; }
