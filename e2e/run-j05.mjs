@@ -920,7 +920,7 @@ async function main() {
     await openMarkCard(renderer, 'change-suggestion', second, 'drifted-suggestion');
     await assertRenderer(renderer, `(() => { const card = window.__j05.card(); const accept = card.querySelector('[data-mark-action="accept-and-apply"]'); return card.dataset.markAnchor === 'drifted' && accept?.disabled === true && document.getElementById(accept.getAttribute('aria-describedby'))?.textContent.includes('原文已变') && card.querySelector('[data-mark-action="accept-with-edit"]')?.disabled === true && document.querySelector('[data-mark-preview]') === null; })()`, 'drifted-suggestion-cannot-be-applied');
     await press(renderer, 'Escape');
-    await click(renderer, '撤销', 'undo-drift');
+    await click(renderer, '撤销上一步', 'undo-drift');
     await waitFor(renderer, `window.__j05.text(${JSON.stringify(second)}) === window.__j05Original.second && window.__j05.mark('change-suggestion', ${JSON.stringify(second)}).every((mark) => mark.dataset.markAnchor === 'exact')`, 'undo-makes-the-suggestion-exact-again');
     await assertRenderer(renderer, `(async () => { const work = (await window.ai7.listPriorWork()).find((entry) => entry.bookTitle === ${JSON.stringify(EXCERPT.title)}); const page = await window.ai7.getManuscriptWindowAt({ manuscriptId: work.manuscriptId, branchId: work.branchId, target: { kind: 'start' } }); window.__j05Journal = page.journalSequence; return true; })()`, 'journal-read-after-drift');
     // The suggestion leaves the way an undecided one may: as a comment, which is then deleted.
@@ -972,7 +972,7 @@ async function main() {
     await assertRenderer(renderer, `(() => { const card = window.__j05.card(); return card.dataset.markAnchor === 'drifted' && card.querySelector('[data-mark-drifted]')?.textContent.includes('原文已变') && card.querySelector('[data-mark-drifted]').textContent.includes(window.__j05Original.first.slice(${RANGES.annotation[0]}, ${RANGES.annotation[1]})) && card.querySelector('[data-mark-state]').textContent.includes('原文已变') && card.querySelector('[data-mark-action="convert-change-suggestion"]')?.disabled === true; })()`, 'drift-is-disclosed-never-rematched');
     await press(renderer, 'Escape');
     // Undoing the change puts the commented text back, and the comment is exact on it again.
-    await click(renderer, '撤销', 'undo-inside');
+    await click(renderer, '撤销上一步', 'undo-inside');
     await waitFor(renderer, `window.__j05.mark('annotation', ${JSON.stringify(first)}).length > 0 && window.__j05.mark('annotation', ${JSON.stringify(first)}).every((mark) => mark.dataset.markAnchor === 'exact') && window.__j05.markText('annotation', ${JSON.stringify(first)}) === window.__j05Original.first.slice(${RANGES.annotation[0]}, ${RANGES.annotation[1]})`, 'undo-restores-the-anchor');
 
     at('clipboard-commands');
@@ -1269,7 +1269,7 @@ async function main() {
     await press(renderer, 'Backspace');
     await waitFor(renderer, `window.__j05.block(window.__j05Split) === null && window.__j05.text(${JSON.stringify(splitBlock)}) === window.__j05Structure.split`, 'merge-shown-at-once', 10_000);
     await settled(renderer, 'merge-settled');
-    await click(renderer, '撤销', 'undo-merge');
+    await click(renderer, '撤销上一步', 'undo-merge');
     await waitFor(renderer, `window.__j05.text(window.__j05Split) === window.__j05Structure.split.slice(${STRUCTURE_SPLIT_AT}) && window.__j05.text(${JSON.stringify(splitBlock)}) === window.__j05Structure.split.slice(0, ${STRUCTURE_SPLIT_AT})`, 'undo-merge-is-one-step', 15_000);
     await settled(renderer, 'structure-settled');
 

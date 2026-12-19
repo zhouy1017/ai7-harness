@@ -581,7 +581,7 @@ async function main() {
     await click(renderer, '恢复为新版本', 'restore-descendant');
     await waitFor(renderer, `document.querySelector('[data-screen="editor"]') && document.querySelector('.editor-meta')?.textContent.includes('修订版 2')`, 'restored-r2', 120_000);
     await assertRenderer(renderer, `!document.querySelector('.recovered-state-marker')?.hidden && document.querySelector('.recovered-state-marker')?.textContent==='当前为恢复的工作状态'`, 'recovered-marker');
-    await click(renderer, '撤销', 'history-floor-undo');
+    await click(renderer, '撤销上一步', 'history-floor-undo');
     await waitFor(renderer, `document.querySelector('#persistence-status')?.textContent.includes('没有可撤销')`, 'history-floor-enforced');
     await renderer.send('Emulation.setDeviceMetricsOverride', { width: 640, height: 800, deviceScaleFactor: 2, mobile: false });
     await renderer.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });

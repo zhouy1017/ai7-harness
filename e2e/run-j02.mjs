@@ -1324,10 +1324,10 @@ async function runWorkspaceJourney(renderer, dataRoot) {
 
   at('authoritative-mutation-drain');
   const dirtyHistoryObservation = await renderer.observeIpc();
-  await editThenInvokeOnDirty(renderer, '稳', ['保存', '撤销'], 'dirty-saving-undo-start');
+  await editThenInvokeOnDirty(renderer, '稳', ['保存', '撤销上一步'], 'dirty-saving-undo-start');
   await waitForChecks(
     renderer,
-    `(() => { const editor = document.querySelector('[data-testid="manuscript-editor"]'); const host = editor?.parentElement; const journal = ${MANUSCRIPT_JOURNAL_SEQUENCE}; const undo = Array.from(document.querySelectorAll('button')).find((button) => button.getAttribute('aria-label') === '撤销'); const retry = Array.from(document.querySelectorAll('button')).find((button) => button.textContent === '重试权威刷新'); return { journalSequence5: journal === 5, operationUnlocked: editor?.dataset.operationLocked === 'false', editorWritable: editor?.getAttribute('contenteditable') === 'true', ariaWritable: editor?.getAttribute('aria-readonly') === 'false', continuityResolved: editor instanceof HTMLElement && !editor.hasAttribute('tabindex'), authoritativeMutationCleared: host?.dataset.authoritativeMutation === 'false', authoritativeStartCleared: undo instanceof HTMLButtonElement && !undo.disabled, recoveryNotRequired: retry instanceof HTMLButtonElement && retry.hidden }; })()`,
+    `(() => { const editor = document.querySelector('[data-testid="manuscript-editor"]'); const host = editor?.parentElement; const journal = ${MANUSCRIPT_JOURNAL_SEQUENCE}; const undo = Array.from(document.querySelectorAll('button')).find((button) => button.getAttribute('aria-label') === '撤销上一步'); const retry = Array.from(document.querySelectorAll('button')).find((button) => button.textContent === '重试权威刷新'); return { journalSequence5: journal === 5, operationUnlocked: editor?.dataset.operationLocked === 'false', editorWritable: editor?.getAttribute('contenteditable') === 'true', ariaWritable: editor?.getAttribute('aria-readonly') === 'false', continuityResolved: editor instanceof HTMLElement && !editor.hasAttribute('tabindex'), authoritativeMutationCleared: host?.dataset.authoritativeMutation === 'false', authoritativeStartCleared: undo instanceof HTMLButtonElement && !undo.disabled, recoveryNotRequired: retry instanceof HTMLButtonElement && retry.hidden }; })()`,
     'dirty-saving-undo-drained-and-unlocked',
     120_000,
   );
@@ -1518,11 +1518,11 @@ async function runWorkspaceJourney(renderer, dataRoot) {
   at('milestone-authoritative-ready');
   await waitForChecks(
     renderer,
-    `(() => { const editor = document.querySelector('[data-testid="manuscript-editor"]'); const host = editor?.parentElement; const undo = Array.from(document.querySelectorAll('button')).find((button) => button.getAttribute('aria-label') === '撤销'); return { authoritativeMutationCleared: host?.dataset.authoritativeMutation === 'false', operationUnlocked: editor?.dataset.operationLocked === 'false', undoReady: undo instanceof HTMLButtonElement && !undo.disabled }; })()`,
+    `(() => { const editor = document.querySelector('[data-testid="manuscript-editor"]'); const host = editor?.parentElement; const undo = Array.from(document.querySelectorAll('button')).find((button) => button.getAttribute('aria-label') === '撤销上一步'); return { authoritativeMutationCleared: host?.dataset.authoritativeMutation === 'false', operationUnlocked: editor?.dataset.operationLocked === 'false', undoReady: undo instanceof HTMLButtonElement && !undo.disabled }; })()`,
     'milestone-authoritative-ready',
   );
   at('milestone-undo-drain');
-  await clickButton(renderer, '撤销', 'undo');
+  await clickButton(renderer, '撤销上一步', 'undo');
   await waitForChecks(
     renderer,
     `(() => { const editor = document.querySelector('[data-testid="manuscript-editor"]'); const host = editor?.parentElement; const journal = ${MANUSCRIPT_JOURNAL_SEQUENCE}; const retry = Array.from(document.querySelectorAll('button')).find((button) => button.textContent === '重试权威刷新'); return { journalSequence33: journal === 33, authoritativeMutationCleared: host?.dataset.authoritativeMutation === 'false', operationUnlocked: editor?.dataset.operationLocked === 'false', editorWritable: editor?.getAttribute('contenteditable') === 'true', ariaWritable: editor?.getAttribute('aria-readonly') === 'false', recoveryNotRequired: retry instanceof HTMLButtonElement && retry.hidden, closeRiskCleared: document.documentElement.dataset.ai7CloseRisk === 'false' }; })()`,
@@ -2078,7 +2078,7 @@ async function runStructureJourney(renderer) {
   requireJourney(shifted.blockId === tail.blockId && shifted.position === tail.position + 1 && shifted.totalBlocks === tail.totalBlocks + 1, 'structure-tail-shifted');
 
   at('structure-undo-redo');
-  await clickButton(renderer, '撤销', 'structure-undo-split');
+  await clickButton(renderer, '撤销上一步', 'structure-undo-split');
   await waitForChecks(renderer, `(() => { const p = ${STRUCTURE_PROBE}; const s = window.__j02Structure; return { whole: p.text === s.text, gone: p.nextId !== window.__j02Split, oneStep: p.journal === s.journal + 2, bounded: p.blocks <= ${MAX_RENDERER_BLOCKS}, redoReady: p.unlocked && p.redoReady }; })()`, 'structure-undo-is-one-step', 30_000);
   await clickButton(renderer, '重做', 'structure-redo-split');
   await waitForChecks(renderer, `(() => { const p = ${STRUCTURE_PROBE}; const s = window.__j02Structure; return { head: p.text === s.text.slice(0, 12), again: p.nextId === window.__j02Split, oneStep: p.journal === s.journal + 3, unlocked: p.unlocked }; })()`, 'structure-redo-is-one-step', 30_000);
@@ -2112,9 +2112,9 @@ async function runStructureJourney(renderer) {
   await placeStructureCaret(renderer, blockId, headingLength, 'structure-heading-end');
   await pressStructureKey(renderer, 'Enter');
   await waitForChecks(renderer, `(() => { const block = document.querySelector('[data-block-id="' + window.__j02Structure.blockId + '"]'); return { heading: block?.tagName === 'H3', body: block?.nextElementSibling?.tagName === 'P', empty: block?.nextElementSibling?.textContent === '', settled: document.documentElement.dataset.ai7CloseRisk === 'false' }; })()`, 'structure-heading-new-body');
-  await clickButton(renderer, '撤销', 'structure-heading-undo-new-body');
-  await waitFor(renderer, `document.documentElement.dataset.ai7CloseRisk === 'false' && Array.from(document.querySelectorAll('button')).some((button) => button.getAttribute('aria-label') === '撤销' && !button.disabled)`, 'structure-heading-undo-body-settled');
-  await clickButton(renderer, '撤销', 'structure-heading-undo-style');
+  await clickButton(renderer, '撤销上一步', 'structure-heading-undo-new-body');
+  await waitFor(renderer, `document.documentElement.dataset.ai7CloseRisk === 'false' && Array.from(document.querySelectorAll('button')).some((button) => button.getAttribute('aria-label') === '撤销上一步' && !button.disabled)`, 'structure-heading-undo-body-settled');
+  await clickButton(renderer, '撤销上一步', 'structure-heading-undo-style');
   await waitFor(renderer, `document.documentElement.dataset.ai7CloseRisk === 'false' && document.querySelector('[data-block-id="' + window.__j02Structure.blockId + '"]')?.tagName === 'P'`, 'structure-heading-back-to-body');
 }
 
