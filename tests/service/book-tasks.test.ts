@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaselineAnalysisStore } from '../../src/service/analysis/baseline-analysis-store.js';
+import { AnalysisError } from '../../src/service/analysis/canonical.js';
 import { EditorialStore } from '../../src/service/store.js';
 import { resolveSourceCheckoutLaunchPolicy } from '../../src/service/launch-policy.js';
 import { BaselineAnalysisExecutionOwner } from '../../src/service/analysis/execution.js';
@@ -209,7 +210,13 @@ describe('the 任务 panel over the real store on exact sample1', () => {
         issue: { reason: 'report', reportAvailable: false }, report: null,
       });
       expect(taskList().find(row => row.attention.historyIssue)).toMatchObject({ result: null, plan: null });
-      vi.spyOn(BaselineAnalysisStore.prototype, 'frozenPlan').mockImplementation(() => { throw new Error('database unavailable'); });
+      const original = BaselineAnalysisStore.prototype.frozenPlan;
+      const fault = vi.spyOn(BaselineAnalysisStore.prototype, 'frozenPlan').mockImplementation(function (this: BaselineAnalysisStore, id, digest) {
+        if (id === old.categories[0]!.taskIntentId) throw new AnalysisError('ANALYSIS_HISTORY_NOT_SETTLED', 'unknown');
+        return original.call(this, id, digest);
+      });
+      expect(store.inspectReviewWorkspace(bookId, old.reviewRunId).historical?.issue.reason).toBe('unconfirmed');
+      fault.mockImplementation(() => { throw new Error('database unavailable'); });
       expect(taskList).toThrow('database unavailable');
     } finally {
       vi.restoreAllMocks();

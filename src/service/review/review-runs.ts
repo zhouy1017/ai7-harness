@@ -4306,7 +4306,11 @@ export class ReviewRunStore {
       let report: ReviewReportProjection | null = null;
       if (snapshot !== undefined) {
         try { report = this.#reports(snapshot).at(-1) ?? null; }
-        catch (failure) { historyReason(failure); reason = 'report'; }
+        catch (failure) {
+          historyReason(failure);
+          // Losing the report cannot turn an unresolved send or a different manuscript into a restart offer.
+          if (reason !== 'unconfirmed' && reason !== 'binding') reason = 'report';
+        }
       }
       return { issue: { reviewRunId: text(row.review_run_id), ordinal: integer(row.ordinal), reason, reportAvailable: report !== null }, report };
     }
