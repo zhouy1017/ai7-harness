@@ -712,7 +712,7 @@ export function reviewRuleFacts(host: ReviewOperationsHost, bookId: string, revi
       const frozen = bindings[index]?.providerBinding;
       const version = projections[index]?.planEnvelope?.compositionVersion;
       // A child profile requires standard direct authorization at execution, even when its parent kind admits a rule.
-      if (!recipient || !frozen || !launch.live || launch.operationalScope !== 'ordinary-production' ||
+      if (review.scope.kind !== 'whole' || !recipient || !frozen || !launch.live || launch.operationalScope !== 'ordinary-production' ||
         version === 3 || version === 4 || frozen.providerId !== recipient.route || frozen.modelId !== recipient.model ||
         frozen.credentialReference !== recipient.credentialReference || (launch.live.reasoningEffort ?? 'off') !== (recipient.reasoningEffort ?? 'off')) return false;
     }

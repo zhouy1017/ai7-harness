@@ -4300,6 +4300,7 @@ export class ReviewRunStore {
     const driving = this.#bookIsDriving(bookId);
     const workspace: ReviewWorkspaceProjection = {
       bookId,
+      ...(this.#ledgers.baseline().launch.operationalScope === 'ordinary-production' ? { confirmModelStart: true } : {}),
       standardTables: enabledStandardTables(this.#db).filter(pin => pin.kind !== 'common-words').map(({ tableId, kind, name, label }) => ({ tableId, kind, name, label })),
       localBookTerms: (() => {
         const row = this.#db.prepare("SELECT * FROM review_runs WHERE book_id = ? AND json_valid(canonical_json) AND json_type(canonical_json, '$.localPlan.options.tables') = 'object' ORDER BY ordinal DESC LIMIT 1").get(bookId) as SqlRow | undefined;

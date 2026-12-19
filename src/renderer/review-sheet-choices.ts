@@ -30,7 +30,7 @@ export interface SheetState {
   evidenceAssuranceLevel: EvidenceAssuranceLevel;
   estimate?: string;
   /** The request the plan on show was read for, with what that plan named as its recipients. */
-  previewed?: { readonly input: string; readonly receipt: string | undefined };
+  previewed?: { readonly input: string; readonly receipt: string | undefined; readonly summary: string };
   launchInput?: string;
   rememberedChoice?: boolean;
   executionConfig?: RuntimeExecutionConfig;

@@ -3343,7 +3343,9 @@ export class EditorialStore {
   }
 
   quickTaskRule(bookId: string, ruleId: string) {
-    const rule = this.#ruleCall(() => this.#rules.list().find((rule) => (rule.ruleId === ruleId || rule.pattern === ruleId) && rule.bookId === bookId && rule.state === 'active'));
+    const rule = this.#ruleCall(() => this.#rules.list().find((rule) => rule.bookId === bookId && rule.state === 'active' &&
+      (rule.taskKind === 'review-run' && this.#baselineAnalysis.launch.operationalScope === 'ordinary-production'
+        ? rule.version.ruleVersionId === ruleId : rule.ruleId === ruleId || rule.pattern === ruleId)));
     requireStore(rule !== undefined, 'QUICK_TASK_RULE_UNAVAILABLE', '这条快速开始规则已停用或不属于本书。');
     return rule;
   }
@@ -9186,7 +9188,18 @@ export class EditorialStore {
     const overview = composeTaskOverview(attention, capacity, queuePosition, entries, books, queueFrozen, overviewUsage({ taskSummary: (target) => this.#usage.taskSummary(target),
       reviewTaskIntentIds: (bookId, reviewRunId) => this.#reviewRuns.controlTasks(bookId, reviewRunId).map((task) => task.taskIntentId),
       dialogueAttempts: (bookId, dialogueId) => this.inspectDialogue(bookId, dialogueId, 0, () => null).attempts }));
-    const quickStarts = this.inspectDefaultExecutionRules().rules.filter((rule) => rule.state === 'active').map((rule) => ({ bookId: rule.bookId, procedureId: `rule:${rule.pattern}`, label: rule.name }));
+    const quickStarts = this.inspectDefaultExecutionRules().rules.filter((rule) => rule.state === 'active').map((rule) => {
+      const entry = { bookId: rule.bookId, procedureId: `rule:${rule.pattern}`, label: rule.name };
+      if (rule.taskKind !== 'review-run' || this.#baselineAnalysis.launch.operationalScope !== 'ordinary-production') return entry;
+      const { providerId, modelId } = rule.binding.providerBinding;
+      // The quick preparation always reads the whole book. Derive the estimate from the approved reading ranges.
+      const row = this.#authority.prepare(`SELECT canonical_json, sha256 FROM analysis_plan_records
+        WHERE task_intent_id = ? AND component = 'coverage-manifest' AND json_valid(canonical_json) ORDER BY plan_version DESC LIMIT 1`).get(rule.sourceTaskIntentId);
+      const json = row && asString(row.canonical_json);
+      const ranges = json && sha256Hex(json) === row?.sha256 ? (JSON.parse(json) as { units?: unknown[] } | null)?.units : null;
+      const usage = Array.isArray(ranges) ? `预计阅读 ${ranges.length} 个范围 × ${rule.pattern.slice(7).split('+').length} 项` : '预计用量待核对';
+      return { ...entry, ruleVersionId: rule.ruleVersionId, summary: `${providerId} · ${modelId} · 全书 · ${usage}` };
+    });
     return estimateTaskStarts(withRunningProgress({ ...overview, quickStarts }, progress, id => this.#baselineAnalysis.progressManifest(id)));
   }
 

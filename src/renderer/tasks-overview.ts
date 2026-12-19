@@ -133,14 +133,28 @@ export function mountTaskOverview(options: TaskOverviewOptions): TaskOverviewSur
     type.value = procedures.has(defaults.taskProcedure) ? defaults.taskProcedure : PROCEDURES[0][0];
     const added = el('span'); added.dataset['taskOverviewAdded'] = ''; let count = 0;
     const add = el('button', 'primary'); add.dataset['taskOverviewEnqueue'] = '';
-    const countTicked = (): void => { add.textContent = `加入队列（${list.querySelectorAll('input:checked').length} 本）`; };
-    list.addEventListener('change', countTicked); countTicked();
-    add.addEventListener('click', () => { const tasks = [...list.querySelectorAll<HTMLInputElement>('input:checked')].map((input) => ({ bookId: input.value, procedureId: type.value })); if (!tasks.length) { options.setStatus('请先选择图书。', 'error'); return; }
-      add.disabled = true; void rememberActionDefaults({ taskBooks: tasks.map((task) => task.bookId), taskProcedure: type.value }).catch(() => options.setStatus('未能记住任务设置。', 'error'));
+    const detail = el('span');
+    let enqueuing = false;
+    const selected = () => [...list.querySelectorAll<HTMLInputElement>('input:checked')].map(({ value: bookId }) => ({
+      bookId, rule: sheetData.quickStarts?.find(rule => rule.bookId === bookId && rule.procedureId === type.value),
+    }));
+    const countTicked = (): void => {
+      const chosen = selected();
+      const unavailable = type.value.startsWith('rule:') && chosen.some(item => !item.rule);
+      detail.textContent = unavailable ? '所选图书没有这条规则，请先查看计划。' : chosen.map(({ bookId, rule }) =>
+        rule?.summary ? `${books.find(book => book.bookId === bookId)?.title} · ${rule.summary}` : '').filter(Boolean).join('；');
+      add.textContent = `${chosen.some(item => item.rule?.summary) ? '快速开始' : '加入队列'}（${chosen.length} 本）`;
+      add.disabled = unavailable || enqueuing;
+    };
+    type.addEventListener('change', countTicked); list.addEventListener('change', countTicked); countTicked();
+    add.addEventListener('click', () => { const tasks = selected().map(({ bookId, rule }) => ({ bookId, procedureId: rule?.ruleVersionId ? `rule:${rule.ruleVersionId}` : type.value })); if (!tasks.length) { options.setStatus('请先选择图书。', 'error'); return; }
+      enqueuing = add.disabled = true; void rememberActionDefaults({ taskBooks: tasks.map((task) => task.bookId), taskProcedure: type.value }).catch(() => options.setStatus('未能记住任务设置。', 'error'));
       const enqueue = async () => { if (options.beforeStart && !await options.beforeStart()) return null; return options.api.startQuickTasks({ tasks }); };
-      void enqueue().then((result) => { if (result === null) return; count += result.results.length; added.textContent = `已加入 ${count} 项`; options.onChanged?.(); refresh(); }, (error: unknown) => { added.textContent = '未能全部加入，请查看任务列表后继续。'; options.setStatus(rendererErrorMessage(error, '任务未能加入。'), 'error'); refresh(); }).finally(() => { add.disabled = false; }); });
+      void enqueue().then((result) => { if (result === null) return; count += result.started + result.queued;
+        added.textContent = result.results.some(item => item.state === 'prepared') ? '有任务仅准备了计划，请在任务列表核对后开始。' : `已加入 ${count} 项`;
+        options.onChanged?.(); refresh(); }, (error: unknown) => { added.textContent = '未能全部加入，请查看任务列表后继续。'; options.setStatus(rendererErrorMessage(error, '任务未能加入。'), 'error'); refresh(); }).finally(() => { enqueuing = false; countTicked(); }); });
     const close = el('button', 'quiet', '关闭'); close.addEventListener('click', () => sheet.close());
-    const foot = el('div'); foot.append(added, add, close);
+    const foot = el('div'); foot.append(detail, added, add, close);
     const config = el('div', 'button-row'); for (const [label, kind] of [['自定义审阅…', 'review'], ['写作任务说明…', 'writing']] as const) { const link = el('button', 'quiet', label); link.addEventListener('click', () => { const book = list.querySelector<HTMLInputElement>('input:checked')?.value; if (book) { sheet.close(); options.configure?.(book, kind); } }); config.append(link); }
     sheetContent(sheet, el('h2', undefined, '发起任务'), [list, type, config], foot);
   }

@@ -316,11 +316,13 @@ export function mountTaskPanel(options: TaskPanelOptions): TaskPanelSurface {
           goal: choice.goal, update: choice.mode === 'first-baseline' ? null : { mode: choice.mode, selectedRange: null }, quick: null,
         })), choice.available);
     }
-    for (const rule of [{ procedureId: 'initial-evaluation', label: '评估报告' }, ...rules]) {
-      entry(rule.procedureId, rule.label, '为这本书加入一项任务。', () => void perform(async () => {
+    for (const rule of [{ procedureId: 'initial-evaluation', label: '评估报告', summary: undefined, ruleVersionId: undefined }, ...rules]) {
+      entry(rule.procedureId, rule.label, rule.summary ?? '为这本书加入一项任务。', () => void perform(async () => {
         if (options.settle && !await options.settle()) return;
         if (bookId !== book) return;
-        await api.startQuickTasks({ tasks: [{ bookId: book, procedureId: rule.procedureId }] });
+        const procedureId = rule.ruleVersionId ? `rule:${rule.ruleVersionId}` : rule.procedureId;
+        const result = await api.startQuickTasks({ tasks: [{ bookId: book, procedureId }] });
+        if (result.results.some(item => item.state === 'prepared')) options.setStatus('已准备计划，请在任务列表核对后开始。');
         options.onRecorded(book);
       }));
     }

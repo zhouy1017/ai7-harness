@@ -3768,15 +3768,16 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const estimatePanel = primaryActions.querySelector<HTMLDetailsElement>('.task-launch-estimate')!;
     estimatePanel.addEventListener('toggle', () => { if (estimatePanel.open) void startOrEstimateRun(state); });
     // Directly under the bar and outside the part that scrolls, so a refusal is in view at any window height (Issue #1958).
-    actions.append(procedureField, primaryActions, problem, el('small', 'review-management-note', technicalWords('规范文件与工序在知识库里管理；这里只选用', '规范文件在知识库里管理；这里只选用')));
+    const confirmation = el('small'); confirmation.setAttribute('aria-live', 'polite');
+    actions.append(procedureField, confirmation, primaryActions, problem, el('small', 'review-management-note', technicalWords('规范文件与工序在知识库里管理；这里只选用', '规范文件在知识库里管理；这里只选用')));
     const bar = el('div', 'review-sheet-bar'); bar.append(title, close);
     state.brief ??= createBookBrief({ bookId: options.bookId, mode: 'launch', api, setStatus: options.setStatus, errorMessage: options.errorMessage,
-      changed: () => { estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; state.problem = null; if (sheetState === state) sheetUpdate(); } });
+      changed: () => { estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; delete state.previewed; state.problem = null; if (sheetState === state) sheetUpdate(); } });
     form.append(choices.element, localOptions, scopes, state.brief.element, networkNotice, networkSettings, progress, actions);
     form.addEventListener('submit', (event) => event.preventDefault());
     // Input precedes a checkbox's change handler: invalidate the estimate without repainting its not-yet-stored tick.
     for (const event of ['input', 'change']) form.addEventListener(event, (changed) => {
-      estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; delete state.skillLines;
+      estimateGeneration += 1; delete state.clientCommandId; delete state.estimate; delete state.skillLines; delete state.previewed;
       state.brief?.showUse(undefined);
       // The Skill choices clear their own preview when they change; any other change makes the plan they were read under stale.
       if (state.skills !== undefined && !(changed.target instanceof HTMLElement && state.skills.element.contains(changed.target))) state.skills.showPreview(undefined);
@@ -3790,6 +3791,11 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       const selected = offeredCategories.filter((entry) => effective.includes(entry.categoryId));
       const estimate = reviewConsequenceEstimate(selected, state.scope, workspace, { from, to });
       readValue.textContent = estimate.read; sendValue.textContent = estimate.send;
+      const confirm = workspace.confirmModelStart && !localOnly(state);
+      confirmation.hidden = !confirm;
+      confirmation.textContent = confirm ? state.previewed?.summary ?? [estimate.read, estimate.cost].join(' · ') : '';
+      start.textContent = confirm && !state.previewed?.receipt ? '查看计划'
+        : workspace.connectivity === 'offline' && !localOnly(state) ? '联网后开始任务' : confirm ? '确认开始审阅' : '开始审阅';
       notDoValue.textContent = estimate.notDo; costValue.textContent = state.estimate ?? estimate.cost;
       skillPlan.replaceChildren(...(state.skillLines?.lines ?? []).map((line) => el('p', state.skillLines!.problem ? 'attention-note' : 'field-note', line)));
       return selected;
@@ -3836,7 +3842,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       }
       if (local && (invalidTerms || (state.localOptions.punctuation === 'off' && state.localOptions.numerals === 'off' && (state.localOptions.tables?.tableIds?.length === 0 || !state.localOptions.tables?.characters && !state.localOptions.tables?.variantWords) && state.localOptions.tables?.bookTerms.length === 0 && state.localOptions.tables?.houseWordList === null) || (state.localOptions.numerals !== 'off' && !state.localOptions.numeralsConfirmed))) prepare.disabled = true;
       start.disabled = prepare.disabled || state.launchPending === true;
-      start.textContent = workspace.connectivity === 'offline' && !localOnly(state) ? '联网后开始任务' : '开始审阅';
       close.disabled = state.launchPending === true;
 
     }
@@ -3856,7 +3861,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
 
   async function updateExecutionChoice(state: SheetState, config: RuntimeExecutionConfig): Promise<void> {
     state.executionConfig = config; state.rememberedChoice = false;
-    estimateGeneration += 1; delete state.estimate;
+    estimateGeneration += 1; delete state.estimate; delete state.previewed;
     delete state.clientCommandId;
     const ticket = state.choiceTicket = (state.choiceTicket ?? 0) + 1;
     state.choicePending = true;
@@ -3934,22 +3939,29 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       reviewFrom: state.from, reviewTo: state.to }).catch(() => options.setStatus('未能记住本次审阅设置。', 'error'));
     // The 核查力度 in use is kept only when 事实核查 runs, and only by 先看计划 or 开始审阅 (取消 keeps nothing).
     if (categoryIds.includes('factual-review')) void rememberEvidenceAssuranceLevel(state.evidenceAssuranceLevel).catch(() => options.setStatus('未能记住本次审阅设置。', 'error'));
+    const asked = JSON.stringify({ taskInput: launchRequest, executionConfig: state.executionConfig ?? {} });
+    const previewed = state.previewed?.input === asked ? state.previewed.receipt : undefined;
+    const confirm = projection.confirmModelStart && !localOnly(state);
+    if (confirm && !previewed) mode = 'preview';
     const previewGeneration = mode === 'preview' ? ++estimateGeneration : null;
     try {
       if (mode === 'preview') {
+        delete state.previewed;
+        sheetUpdate();
         const preview = await api.previewTaskLaunch({ launch: { operation: 'launchReviewRun', input: {
           ...launchRequest, clientCommandId: crypto.randomUUID(), executionConfig: state.executionConfig ?? {}, rememberedChoice: state.rememberedChoice ?? false,
         } } });
         if (destroyed || state.dismissed || sheetState !== state || previewGeneration !== estimateGeneration) return;
         state.estimate = preview.estimate?.sentence ?? '用时暂无可靠估计。';
-        state.previewed = { input: JSON.stringify({ taskInput: launchRequest, executionConfig: state.executionConfig ?? {} }), receipt: preview.startReceipt };
+        state.previewed = { input: asked, receipt: preview.startReceipt,
+          summary: [preview.send, preview.scope, preview.usage, state.estimate].filter(Boolean).join(' · ') };
         state.brief?.showUse(preview.bookBrief);
         // What the Skill choices come to under this plan; a choice the plan cannot take is said as a problem and never as a start.
         const categoryLabel = (categoryId: string): string | null => projection?.categories.find((entry) => entry.categoryId === categoryId)?.label ?? null;
         state.skills?.showPreview(preview.skills, categoryLabel);
         if (preview.skills === undefined) delete state.skillLines;
         else state.skillLines = { lines: taskSkillPreviewLines(preview.skills, categoryLabel), problem: preview.skills.problem !== null };
-        state.problem = preview.skills?.problem?.message ?? null;
+        state.problem = preview.skills?.problem?.message ?? (confirm && !preview.startReceipt ? '无法核对这次审阅的接收方，请重新查看计划。' : null);
         sheetUpdate();
         options.setStatus('已显示审阅估计。', 'success');
         return;
@@ -3957,8 +3969,6 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       options.setStatus(REVIEW_STATUS_LINES.launching, 'busy');
       state.launchPending = true;
       // The plan on show answers for this start only while the sheet still asks for the same: the service then holds it to its recipients.
-      const asked = JSON.stringify({ taskInput: launchRequest, executionConfig: state.executionConfig ?? {} });
-      const previewed = state.previewed?.input === asked ? state.previewed.receipt : undefined;
       const taskInput = { ...launchRequest, ...(previewed === undefined ? {} : { previewed }) };
       const launchInput = JSON.stringify({ taskInput, executionConfig: state.executionConfig ?? {} });
       if (state.launchInput !== launchInput) delete state.clientCommandId;
@@ -3996,7 +4006,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       // A newer version is on file: it is read and shown, and the next press starts under what is then on screen.
       if (options.errorCode(error) === 'BOOK_BRIEF_CHANGED') void state.brief?.refresh();
       // What the sheet showed is no longer who would receive it: only another 先看计划 says so now.
-      if (options.errorCode(error) === 'REVIEW_PREVIEW_CHANGED') { delete state.estimate; }
+      if (options.errorCode(error) === 'REVIEW_PREVIEW_CHANGED') { delete state.estimate; if (confirm) delete state.previewed; }
       announceReasonOnce(state, options.errorMessage(error, REVIEW_STATUS_LINES.launchFailed), options.setStatus);
       refused();
     }

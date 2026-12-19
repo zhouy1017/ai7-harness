@@ -543,10 +543,11 @@ describe('terminal factual results through the mounted review workspace (#1058 /
   });
 });
 
-async function selectionSheet(composite = false) {
+async function selectionSheet(composite = false, ordinary = false) {
   setTechnicalLayerVisible(false);
   const procedureId = 'ai7-procedure/selection-memory';
   const view = mount('failed', 1, composite ? `${procedureId}@1` : null); const next = workspace(); const available = { available: true, unavailableReason: null };
+  if (ordinary) next.confirmModelStart = true;
   if (composite) view.api.procedureLibrary = vi.fn().mockResolvedValue({ procedures: [{ procedureId, executorKind: 'review',
     versions: [{ procedureId, version: 1, digest: 'a'.repeat(64) }], documents: [{ version: 1, title: '固定顺序工序',
       members: [{ categoryId: 'style-and-format' }, { categoryId: 'typos-and-usage' }] }] }] });
@@ -569,6 +570,23 @@ async function selectionSheet(composite = false) {
 
 describe('configuration selection memory (#1374)', () => {
   afterEach(() => setTechnicalLayerVisible(true));
+  it('previews a first ordinary review and invalidates consent after a change (#1963)', async () => {
+    const view = await selectionSheet(false, true);
+    const preview = vi.fn(async () => ({ send: '服务甲 · 模型一', scope: '全书', usage: '预计阅读两段', startReceipt: 'a'.repeat(64) }));
+    Object.assign(view.api, { previewTaskLaunch: preview });
+    const start = () => view.root.querySelector('[data-review-action="start"]')!;
+    expect(start().textContent).toBe('查看计划');
+    start().click(); await flush();
+    expect(view.prepare).not.toHaveBeenCalled();
+    expect(view.root.textContent).toContain('服务甲 · 模型一 · 全书 · 预计阅读两段');
+    expect(start().textContent).toBe('确认开始审阅');
+    view.change(view.box('style-and-format'), false);
+    start().click(); await flush();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(view.prepare).not.toHaveBeenCalled();
+    start().click(); await flush();
+    expect(view.prepare).toHaveBeenCalledWith(expect.objectContaining({ previewed: 'a'.repeat(64) }));
+  });
   it('expands a category basis without dismissing the sheet or losing its choices (#1526)', async () => {
     const view = await selectionSheet();
     const basis = view.root.querySelector('[data-review-category-option="style-and-format"] .review-category-basis')!;

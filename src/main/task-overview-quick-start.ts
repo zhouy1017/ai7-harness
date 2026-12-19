@@ -17,18 +17,21 @@ export async function enqueueQuickTasks(service: Pick<ServiceClient, 'call'>, in
     const ref = prepared.kind === 'review-run' && job.result && 'run' in job.result && job.result.run && 'reviewRunId' in job.result.run ? job.result.run.reviewRunId
       : job.result && 'taskIntent' in job.result ? job.result.taskIntent?.taskIntentId ?? null : null;
     const plan = await service.call('inspectTaskPlan', { bookId: task.bookId, kind: prepared.kind, ref });
+    if (prepared.kind === 'review-run' && (!prepared.ruleVersionId || plan.start.readiness !== 'ready' || plan.unconfirmed != null || plan.resend != null)) {
+      results.push({ ...task, state: 'prepared' });
+      continue;
+    }
     if (!['ready', 'no-route', 'record-only'].includes(plan.start.readiness)) throw new ServiceCallError('QUICK_TASK_NOT_READY', plan.start.unavailableReason ?? '请先连接模型服务再开始。');
     const common = { bookId: task.bookId, taskIntentId: plan.ref, planEnvelopeDigest: plan.start.planEnvelopeDigest! };
-    await effect(async () => {
+    const fallback = await effect(async () => {
       if (prepared.ruleVersionId) {
         const ruled = { ...common, ruleVersionId: prepared.ruleVersionId };
         const result = prepared.kind === 'review-run'
           ? await service.call('quickStartReviewRun', { bookId: task.bookId, reviewRunId: plan.ref, planEnvelopeDigest: plan.edit.planEnvelopeDigest!, ruleVersionId: prepared.ruleVersionId })
           : prepared.kind === 'writing' ? await service.call('quickStartWritingTask', ruled) : await service.call('quickStartBaselineAnalysis', ruled);
-        if (result.outcome !== 'started') throw new ServiceCallError('QUICK_TASK_NOT_READY', result.reasons.join('；'));
+        if (result.outcome !== 'started') return true;
       } else {
         switch (prepared.kind) {
-          case 'review-run': await service.call('authorizeReviewRun', { bookId: task.bookId, reviewRunId: plan.ref, planDigests: plan.start.categoryDigests }); break;
           case 'baseline-analysis': await service.call('authorizeBaselineAnalysis', common); break;
           case 'initial-evaluation': await service.call('authorizeInitialEvaluation', common); break;
           case 'readers-report': await service.call('authorizeReadersReport', common); break;
@@ -37,7 +40,12 @@ export async function enqueueQuickTasks(service: Pick<ServiceClient, 'call'>, in
           default: throw new ServiceCallError('QUICK_TASK_INVALID', '这类任务请从图书内开始。');
         }
       }
+      return false;
     });
+    if (fallback) {
+      results.push({ ...task, state: 'prepared' });
+      continue;
+    }
     const overview = await service.call('inspectTaskOverview', {});
     const item = overview.groups.flatMap((group) => group.items).find((item) => item.bookId === task.bookId && item.plan?.kind === prepared.kind && item.plan.ref === plan.ref);
     results.push({ ...task, state: item?.state === 'queued' ? 'queued' : item?.state === 'running' || item?.state === 'completed' ? 'started' : 'prepared' });

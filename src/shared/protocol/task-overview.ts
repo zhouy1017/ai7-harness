@@ -104,7 +104,7 @@ export interface TaskOverviewGroupProjection {
 }
 
 export interface TaskOverviewProjection {
-  readonly quickStarts?: ReadonlyArray<{ readonly bookId: string; readonly procedureId: string; readonly label: string }>;
+  readonly quickStarts?: ReadonlyArray<{ readonly bookId: string; readonly procedureId: string; readonly label: string; readonly ruleVersionId?: string; readonly summary?: string }>;
   readonly groups: ReadonlyArray<TaskOverviewGroupProjection>;
   readonly capacity: number;
   readonly queueFrozen: boolean;

@@ -155,6 +155,11 @@ it('requires confirmation before a first ordinary review and rechecks the actual
   const runtime = { credentialReadiness: async () => 'present' as const, connectivity: ALWAYS_ONLINE };
   expect(await store.quickStartReviewRun({ ...first, ruleVersionId: randomUUID() }, runtime)).toMatchObject({ outcome: 'fell-back', dispatch: false });
   const rule = store.setDefaultExecutionRule(bookId, first.reviewRunId, first.planEnvelopeDigest);
+  const entry = store.inspectTaskOverview(() => null, 2, () => null, false).quickStarts!.find(item => item.bookId === bookId)!;
+  expect(entry).toMatchObject({ ruleVersionId: rule.ruleVersionId, summary: expect.stringContaining(store.baselineAnalysisLedger.launch.live!.model) });
+  expect(entry.summary).toMatch(/全书 · 预计阅读 \d+ 个范围 × 1 项/u);
+  expect(() => store.quickTaskRule(bookId, rule.pattern)).toThrow();
+  expect(store.quickTaskRule(bookId, entry.ruleVersionId!).ruleId).toBe(rule.ruleId);
   const input = { ...first, ruleVersionId: rule.ruleVersionId };
   expect(await store.quickStartReviewRun(input, { ...runtime, connectivity: { ...ALWAYS_ONLINE, reading: () => 'offline', reachesNetwork: () => true } }))
     .toMatchObject({ outcome: 'fell-back', dispatch: false });

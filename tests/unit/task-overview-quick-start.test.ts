@@ -3,6 +3,17 @@ import { enqueueQuickTasks } from '../../src/main/task-overview-quick-start.js';
 import type { ServiceClient } from '../../src/main/service-client.js';
 
 describe('task overview cooperative enqueue', () => {
+  it.each(['offline', 'unknown', 'changed', 'first'])('leaves a review at the plan on %s, with no direct approval (#1963)', async scenario => {
+    const call = vi.fn(async (operation: string) => {
+      if (operation === 'startQuickTasks') return { kind: 'review-run', ruleVersionId: scenario === 'first' ? null : 'rule', job: { state: 'completed', result: { run: { reviewRunId: 'run' } } } };
+      if (operation === 'inspectTaskPlan') return { ref: 'run', start: { readiness: scenario === 'offline' ? 'offline' : 'ready' }, edit: { planEnvelopeDigest: 'digest' }, resend: scenario === 'unknown' ? {} : null };
+      if (operation === 'quickStartReviewRun') return { outcome: 'fell-back', reasons: ['条件变化'] };
+      throw new Error(operation);
+    });
+    const result = await enqueueQuickTasks({ call } as unknown as Pick<ServiceClient, 'call'>, { tasks: [{ bookId: 'book', procedureId: 'rule:rule' }] }, operation => operation());
+    expect(result).toMatchObject({ started: 0, queued: 0, results: [{ state: 'prepared' }] });
+    expect(call.mock.calls.some(([op]) => op === 'quickStartReviewRun')).toBe(scenario === 'changed');
+  });
   it('releases the effect lane while preparation is pending, then authorizes the exact prepared plan', async () => {
     let finish!: (value: unknown) => void;
     const polled = new Promise((resolve) => { finish = resolve; });
