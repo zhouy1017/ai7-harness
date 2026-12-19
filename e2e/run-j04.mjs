@@ -3642,7 +3642,7 @@ async function main() {
     const synthesisOnlyAfter = (await renderer.evaluate(`window.ai7.inspectReviewWorkspace()`)).run;
     requireJourney(synthesisOnlySent.task !== null && synthesisOnlySent.runs === 1 && synthesisOnlySent.sent === 1 &&
       synthesisOnlySent.events.filter(state => state === 'dispatched').length === 1 && ['materialized', 'failed'].includes(synthesisOnlySent.events.at(-1)),
-      'synthesis-only-sent-once', synthesisOnlySent);
+      `synthesis-only-sent-once-${synthesisOnlySent.runs}-${synthesisOnlySent.sent??'none'}-${synthesisOnlySent.events.length}-${synthesisOnlyBefore.synthesis.runChoice?'chosen':'default'}-${await renderer.evaluate(`(() => {const t=document.querySelector('.review-synthesis-generate .task-bar-refusal')?.textContent;return !t?'clear':t.includes('现在不能使用')?'lost':'blocked'})()`)}`, synthesisOnlySent);
     requireJourney(synthesisOnlyAfter.synthesis?.state === 'missing' && synthesisOnlyAfter.synthesis.canGenerate === true && synthesisOnlyAfter.state === 'settled' &&
       JSON.stringify(synthesisOnlyAfter.findings) === JSON.stringify(synthesisOnlyBefore.findings), 'synthesis-only-findings-unchanged', { synthesis: synthesisOnlyAfter.synthesis?.state, state: synthesisOnlyAfter.state });
 
