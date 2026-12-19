@@ -256,7 +256,8 @@ describe('the words of the 审阅 destination', () => {
   });
 
   it('reads a finding: where it is, what it proposes, what it rests on, and never a verdict', () => {
-    expect(reviewFindingLocation({ chapterTitle: '第一章', blockPosition: 12 })).toBe('「第一章」 · 段落 12');
+    expect(reviewFindingLocation({ chapterTitle: '第二章 老街', blockPosition: 7 }, 5)).toBe('第二章 老街｜段落 2');
+    expect(reviewFindingLocation({ chapterTitle: '第二章 老街', blockPosition: 7 })).toBe('段落 7');
     expect(reviewFindingLocation({ chapterTitle: null, blockPosition: 12 })).toBe('段落 12');
     expect(reviewFindingLocation({ chapterTitle: null, blockPosition: null })).toBe('所在的段落已不在当前稿件中');
     expect(reviewReplacementLine('他们')).toBe('改为「他们」');
@@ -314,7 +315,7 @@ describe('the words of the 审阅 destination', () => {
 
   it('names the opened Run and says what each action came to', () => {
     expect(reviewRunHeading('第 3 次')).toBe('第 3 次审阅');
-    expect(reviewRunMetaLine('全书', 'r2')).toBe('全书 · 读的是修订版 r2');
+    expect(reviewRunMetaLine('全书', 'r2')).toBe('全书 · 第 2 稿');
     expect(reviewCreatedLine('2026/09/21 18:00:00')).toBe('创建于 2026/09/21 18:00:00');
     expect(reviewAuthorizedLine('2026/09/21 18:01:00')).toBe('授权于 2026/09/21 18:01:00');
     expect(reviewBatchReadyLine(3)).toBe('将把 3 条修改建议写入稿件；请核对后确认应用。');

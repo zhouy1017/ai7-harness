@@ -69,7 +69,7 @@ import {
   type FactualVerificationLensProjection,
   type FactualVerificationResultProjection,
 } from '../shared/protocol.js';
-import { reportExportLabel } from '../shared/report-wording.js';
+import { reportExportLabel, reportLocationIndex } from '../shared/report-wording.js';
 import { applyOnce } from './manuscript-apply.js';
 import { openKeepUsage, RULE_NOTE_WORDS, ruleNoteParts } from './rule-note.js';
 import { AGREED_PLACES_WORDS } from './agreed-places.js';
@@ -2030,7 +2030,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       pillElement(finding.statusLabel, REVIEW_STATUS_PILLS[finding.status]),
     );
     if (finding.riskPoint) heading.append(el('span', 'review-risk-point', REVIEW_RISK_POINT));
-    const location = el('span', 'review-finding-location', reviewFindingLocation(finding));
+    const chapterHeading = projection?.scopeOptions.chapters.chapters.find(chapter => chapter.blockId === finding.chapterBlockId);
+    const location = el('span', 'review-finding-location', reviewFindingLocation(finding, chapterHeading?.position));
     location.id = locationId;
     heading.append(location);
     // A compact two-column card (Issue #1413 cluster 6): the words, the suggestion, why and where it stands on the left; the
@@ -2484,10 +2485,11 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       tbody.append(tr);
     }
     table.append(thead, tbody);
+    const places = reportLocationIndex(record.findings?.entries);
     const must = el('ol', 'review-report-list');
     if (record.mustItems.items.length === 0) must.append(el('li', undefined, REVIEW_REPORT_NO_MUST_ITEMS));
     for (const item of record.mustItems.items) {
-      const line = el('li', undefined, reviewReportMustItemLine({ ...item, locationLabel: item.locationLabel.replaceAll('内容块', '段落') }));
+      const line = el('li', undefined, reviewReportMustItemLine(item, places.get(item.findingId)));
       line.dataset['findingId'] = item.findingId;
       must.append(line);
     }
@@ -2529,7 +2531,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       for (const [index, entry] of record.findings.entries.entries()) {
         const item = el('li');
         item.dataset['findingIds'] = entry.findingIds.join(' ');
-        item.append(el('p', 'review-report-summary-title', reviewReportFindingHeading(index + 1, entry)), ...reviewReportFindingLines({ ...entry, chapterLabel: entry.chapterLabel.replaceAll('内容块', '段落'), locationLabel: entry.locationLabel.replaceAll('内容块', '段落') }).map((line) => el('p', undefined, line)));
+        item.append(el('p', 'review-report-summary-title', reviewReportFindingHeading(index + 1, entry)), ...reviewReportFindingLines(entry).map((line) => el('p', undefined, line)));
         if (entry.sources.length > 0) item.append(findingEvidenceList(entry.sources, options.openSource === undefined ? undefined : (evidenceId) => options.openSource?.(evidenceId), bookId));
         list.append(item);
       }

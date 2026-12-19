@@ -6,7 +6,7 @@ import { buildReviewReport, reportChapterOf, type ReviewReportInput } from '../.
 // Issue #1174 (ADR 0095 §5): a /2 审阅报告 as a file — 章节与类别统计 as a table and each finding's sources as links in
 // Markdown and DOCX, the PDF page through the existing print path, and a /1 record exactly as before. Synthetic text only.
 
-const CHAPTERS = [{ blockId: 'b1', title: '（不写入报告）', level: 1, position: 1, endPosition: 4 }];
+const CHAPTERS = [{ blockId: 'b1', title: '第一章 示例', level: 1, position: 1, endPosition: 4 }];
 const SOURCE = { name: '馆藏说明', url: 'https://example.org/vessel?a=1&b="2"', snippet: '现藏湖北省博物馆', translation: '这件器物现藏湖北省博物馆。',
   note: '已精确取文 · 支持', evidenceId: null };
 const category = (categoryId: string, label: string): ReviewReportInput['categories'][number] => ({
@@ -28,17 +28,31 @@ const input = (record = RECORD): ReportExportInput => ({ bookTitle: '示例书�
 const text = (bytes: Uint8Array | null): string => new TextDecoder().decode(bytes!);
 
 describe('the /2 审阅报告 as a file', () => {
+  it('uses the same chapter-relative places and draft number without rewriting historical positions', () => {
+    const markdown = text(renderReportExport(input(), 'markdown', { emit: true }).bytes);
+    const page = text(renderReportExport(input(), 'pdf', { emit: true }).bytes);
+    const word = strFromU8(unzipSync(renderReportExport(input(), 'docx', { emit: true }).bytes!)['word/document.xml']!);
+    for (const file of [markdown, page, word]) {
+      expect(file).toContain('第一章 示例｜段落 1');
+      expect(file).toContain('章节之外｜段落 7');
+      expect(file).toContain('第 1 稿');
+      expect(file).not.toMatch(/内容块|稿件修订版 r1/u);
+    }
+    expect(markdown.match(/第一章 示例｜段落 1/gu)).toHaveLength(3);
+    expect(RECORD.mustItems.items[0]?.locationLabel).toBe('内容块 2');
+  });
+
   it('writes Markdown with the statistics table, the merged 发现详单 and each source as a link', () => {
     const blocks = text(renderReportExport(input(), 'markdown', { emit: true }).bytes).slice(0, -1).split('\n\n');
     expect(blocks.filter((block) => block.startsWith('## '))).toEqual(['## 概览表', '## 必须处理的事项', '## 章节与类别统计', '## 发现详单', '## 各类别摘要', '## 附录']);
     expect(blocks[blocks.indexOf('## 概览表') + 2]).toBe('全部发现：必须处理 3 · 建议处理 0 · 提示 0 · 待处理 3 · 已处理 0 · 已忽略 0');
     expect(blocks[blocks.indexOf('## 章节与类别统计') + 1]).toBe([
       '| 章节 | 事实核查 | 体例与格式 | 合计 |', '| --- | --- | --- | --- |',
-      '| 章节 1（内容块 1–4） | 1 | 1 | 2 |', '| 章节之外 | 0 | 1 | 1 |', '| 合计 | 1 | 2 | 3 |',
+      '| 章节 1（段落 1–4） | 1 | 1 | 2 |', '| 章节之外 | 0 | 1 | 1 |', '| 合计 | 1 | 2 | 3 |',
     ].join('\n'));
     const findings = blocks.slice(blocks.indexOf('## 发现详单') + 1, blocks.indexOf('## 各类别摘要'));
     expect(findings[0]).toBe('### 第 1 条 · 事实核查、体例与格式 · 必须处理 · 待处理');
-    expect(findings[1]).toBe('章节 1（内容块 1–4） · 内容块 2\\\n引文：「示例引文」\\\n理由：请核对。');
+    expect(findings[1]).toBe('第一章 示例｜段落 1\\\n引文：「示例引文」\\\n理由：请核对。');
     expect(findings[2]).toBe('- [来源：馆藏说明](<https://example.org/vessel?a=1&b="2">)\\\n  已精确取文 · 支持\\\n  摘录：「现藏湖北省博物馆」\\\n  来源译文：这件器物现藏湖北省博物馆。');
     expect(findings.filter((block) => block.startsWith('### '))).toHaveLength(2);
   });

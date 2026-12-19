@@ -1,4 +1,5 @@
 import { SOURCE_TRANSLATION_LABEL } from './protocol.js';
+import type { ReviewReportFindingEntry } from './protocol/review.js';
 import type { ReviewFindingWritten } from './protocol/review-runs.js';
 import type { EvidenceSourceCardProjection, ResearchEvidenceProjection, ReviewEvidenceSource, ReviewFindingCountsProjection, ReviewQuotationProjection } from './protocol.js';
 import { QUOTATION_CHECK_LABEL, QUOTATION_CONTEXT_LABEL, QUOTATION_WITHHELD, quotationLine } from './quotation-wording.js';
@@ -62,9 +63,33 @@ export function reviewReportVersionLine(version: number, generatedAtLabel: strin
   return `第 ${version} 版 · 生成于 ${generatedAtLabel}`;
 }
 
-export function reviewReportMustItemLine(item: { categoryLabel: string; locationLabel: string; quote: string; quotation?: ReviewQuotationProjection; note: string; statusLabel: string }): string {
+/** Keep a named historic revision verbatim. */
+export function reviewDraftLabel(revision: string): string {
+  return revision.replace(/^r(\d+)$/iu, '第 $1 稿');
+}
+
+export function chapterParagraph(title: string, ordinal: number): string {
+  return `${title}｜段落 ${ordinal}`;
+}
+
+export function reportLocation(entry: Pick<ReviewReportFindingEntry, 'chapterTitle' | 'paragraphOrdinal' | 'locationLabel'>): string {
+  if (entry.chapterTitle && entry.paragraphOrdinal != null) return chapterParagraph(entry.chapterTitle, entry.paragraphOrdinal);
+  return entry.locationLabel.replaceAll('内容块', '段落');
+}
+
+/** A merged finding can cover several must-items. Older or paged reports may only have an absolute place. */
+export function reportLocationIndex(entries: readonly ReviewReportFindingEntry[] = []): Map<string, string> {
+  const locations = new Map<string, string>();
+  for (const entry of entries) {
+    const label = reportLocation(entry);
+    for (const id of entry.findingIds) locations.set(id, label);
+  }
+  return locations;
+}
+
+export function reviewReportMustItemLine(item: { categoryLabel: string; locationLabel: string; quote: string; quotation?: ReviewQuotationProjection; note: string; statusLabel: string }, place = reportLocation(item)): string {
   const words = item.quote === '' ? QUOTATION_WITHHELD : `「${item.quote}」${item.quotation?.level === 'candidates' ? '（待选位置）' : ''}`;
-  return `${item.categoryLabel} · ${item.locationLabel} · ${words} · ${item.note} · ${item.statusLabel}`;
+  return `${item.categoryLabel} · ${place} · ${words} · ${item.note} · ${item.statusLabel}`;
 }
 
 export function reviewReportExcludedLine(excluded: number): string {
@@ -144,10 +169,10 @@ export function reviewAdoptedLine(written: ReviewFindingWritten, applied: boolea
 }
 
 /** The lines under a 发现详单 row's heading: place, quotation, suggested text when there is one, and reason. */
-export function reviewReportFindingLines(entry: { chapterLabel: string; locationLabel: string; quote: string; quotation?: ReviewQuotationProjection; suggestedText: string | null; adopted?: string; reason: string }): string[] {
+export function reviewReportFindingLines(entry: { chapterTitle?: string; paragraphOrdinal?: number | null; chapterLabel: string; locationLabel: string; quote: string; quotation?: ReviewQuotationProjection; suggestedText: string | null; adopted?: string; reason: string }): string[] {
   const check = entry.quotation === undefined ? null : quotationLine(entry.quotation);
   return [
-    entry.chapterLabel.length === 0 ? entry.locationLabel : `${entry.chapterLabel} · ${entry.locationLabel}`,
+    reportLocation(entry),
     entry.quote === '' ? `引文：${QUOTATION_WITHHELD}` : `引文：「${entry.quote}」`,
     ...(check === null ? [] : [`${QUOTATION_CHECK_LABEL}：${check}`]),
     ...(entry.quotation?.context === undefined ? [] : [`${QUOTATION_CONTEXT_LABEL}：${entry.quotation.context}`]),

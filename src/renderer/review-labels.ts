@@ -20,7 +20,7 @@ import {
   type ReviewScopeKind,
   type ReviewWorkspaceProjection,
 } from '../shared/protocol.js';
-import { reviewCountsLine, reviewWordingSource } from '../shared/report-wording.js';
+import { chapterParagraph, reviewCountsLine, reviewDraftLabel, reviewWordingSource } from '../shared/report-wording.js';
 import type { ReviewFindingWritten } from '../shared/protocol/review-runs.js';
 import { withoutLocalRuleCounts } from '../shared/review-basis.js';
 import { runningWork } from './running-work.js';
@@ -531,9 +531,10 @@ export function reviewGroupCountLine(shown: number, total: number): string {
 }
 
 /** Where a finding stands in the manuscript now: its chapter and block, or that its block is gone. */
-export function reviewFindingLocation(finding: Pick<ReviewFindingProjection, 'chapterTitle' | 'blockPosition'>): string {
+export function reviewFindingLocation(finding: Pick<ReviewFindingProjection, 'chapterTitle' | 'blockPosition'>, heading?: number): string {
   if (finding.blockPosition === null) return '所在的段落已不在当前稿件中';
-  return finding.chapterTitle === null ? `段落 ${finding.blockPosition}` : `「${finding.chapterTitle}」 · 段落 ${finding.blockPosition}`;
+  return finding.chapterTitle && heading !== undefined
+    ? chapterParagraph(finding.chapterTitle, Math.max(1, finding.blockPosition - heading)) : `段落 ${finding.blockPosition}`;
 }
 
 export function reviewQuote(quote: string): string {
@@ -648,7 +649,7 @@ export function reviewRunHeading(label: string): string {
 }
 
 export function reviewRunMetaLine(scopeLabel: string, revisionLabel: string): string {
-  return `${scopeLabel.replaceAll('内容块', '段落')}${technicalWords(` · 读的是修订版 ${revisionLabel}`)}`;
+  return `${scopeLabel.replaceAll('内容块', '段落')} · ${reviewDraftLabel(revisionLabel)}`;
 }
 
 /** 审阅页首的时间到分 (Issue #1524 6.4): the header dates read to the minute, never to the second. */
