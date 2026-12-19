@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const faults = vi.hoisted(() => ({
   busy: 0, probeCalls: 0, errorCode: '', waits: [] as number[],
+  promotionLocks: 0, promotionCalls: 0, targetAppears: false,
   probe: false, promote: false, rollback: false, cleanup: false, finalExists: false, backedUp: false,
 }));
 vi.mock('node:fs', () => ({
@@ -23,12 +24,19 @@ vi.mock('node:fs/promises', () => ({
   },
   rename: async (from: string, to: string) => {
     if (to.includes('.electron-backup-')) { faults.backedUp = true; faults.finalExists = false; return; }
-    if (from.includes('.electron-staging-') && faults.promote) throw Object.assign(new Error('private promotion path'), { code: 'EACCES' });
+    if (from.includes('.electron-staging-')) {
+      faults.promotionCalls++;
+      if (faults.promote) throw Object.assign(new Error('private promotion path'), { code: 'EACCES' });
+      if (faults.promotionCalls <= faults.promotionLocks) throw Object.assign(new Error('private sharing lock'), { code: 'EPERM' });
+    }
     if (from.includes('.electron-backup-') && faults.rollback) throw Object.assign(new Error('private rollback path'), { code: 'EPERM' });
     faults.finalExists = true;
   },
 }));
-vi.mock('node:timers/promises', () => ({ setTimeout: async (milliseconds: number) => { faults.waits.push(milliseconds); } }));
+vi.mock('node:timers/promises', () => ({ setTimeout: async (milliseconds: number) => {
+  faults.waits.push(milliseconds);
+  if (faults.targetAppears) faults.finalExists = true;
+} }));
 vi.mock('node:child_process', () => ({
   spawnSync: (_executable: string, args: string[]) => {
     if (args[0] !== '-e') return { status: 0 };
@@ -56,7 +64,8 @@ const input = () => ({
   ] },
 });
 afterEach(() => vi.unstubAllGlobals());
-beforeEach(() => Object.assign(faults, { busy: 0, probeCalls: 0, errorCode: '', waits: [], probe: false, promote: false, rollback: false, cleanup: false, finalExists: false, backedUp: false }));
+beforeEach(() => Object.assign(faults, { busy: 0, probeCalls: 0, errorCode: '', waits: [], promotionCalls: 0, promotionLocks: 0, targetAppears: false,
+  probe: false, promote: false, rollback: false, cleanup: false, finalExists: false, backedUp: false }));
 
 it('retains the initiating probe failure when staging cleanup also fails', async () => {
   faults.probe = true;
@@ -80,6 +89,35 @@ it('keeps successful materialization successful', async () => {
   await expect(runtime.materializeElectronRuntime(input())).resolves.toMatchObject({ adapter: process.platform === 'win32' ? 'windows-system-tar' : 'macos-system-ditto' });
 });
 
+it('waits for a brief Windows staging lock without repeating the probe', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  faults.promotionLocks = 2;
+  await runtime.materializeElectronRuntime(input());
+  expect(faults.waits).toEqual([100, 200]);
+  expect(faults.promotionCalls).toBe(3);
+  expect(faults.probeCalls).toBe(1);
+});
+
+it('rolls back on a persistent promotion lock and keeps both failure codes', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  Object.assign(faults, { promotionLocks: 20, finalExists: true, cleanup: true });
+  await expect(runtime.materializeElectronRuntime(input())).rejects.toThrow('ELECTRON_MATERIALIZATION/promote/EPERM ELECTRON_CLEANUP/EBUSY');
+  expect(faults.waits).toEqual([100, 200, 400, 800]);
+  expect(faults.promotionCalls).toBe(5);
+  expect(faults.finalExists).toBe(true);
+});
+
+it('never promotes over a new destination or retries a non-Windows denial', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  Object.assign(faults, { promotionLocks: 1, targetAppears: true });
+  await expect(runtime.materializeElectronRuntime(input())).rejects.toThrow('ELECTRON_MATERIALIZATION/promote/EPERM');
+  expect(faults.promotionCalls).toBe(1);
+  expect(faults.waits).toEqual([100]);
+  vi.stubGlobal('process', { ...process, platform: 'darwin' });
+  Object.assign(faults, { promotionCalls: 0, targetAppears: false, finalExists: false, waits: [] });
+  await expect(runtime.materializeElectronRuntime(input())).rejects.toThrow('ELECTRON_MATERIALIZATION/promote/EPERM');
+  expect(faults.waits).toEqual([]);
+});
 
 it('waits only for Windows spawn-time EBUSY and then verifies the same pinned runtime', async () => {
   vi.stubGlobal('process', { ...process, platform: 'win32' });
