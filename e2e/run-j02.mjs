@@ -2304,7 +2304,13 @@ async function main() {
         try {
           await waitFor(renderer, longClear, `status-bar-long-clear-${form}`, 30_000);
         } catch {
-          requireJourney(false, `status-bar-long-clear-${form}`, { overlaps: await renderer.evaluate(statusBarOverlaps(MANUSCRIPT_CONTROLS)), lastLine: await renderer.evaluate(LAST_LINE_CLEAR) });
+          // Publish only a closed failure category. Geometry stays local, never copy text or selectors into CI output.
+          const overlaps = await renderer.evaluate(statusBarOverlaps(MANUSCRIPT_CONTROLS));
+          const lastLine = await renderer.evaluate(LAST_LINE_CLEAR);
+          const reason = overlaps.over?.length ? (overlaps.over.some(({ selector }) => selector === '.manuscript-comments-pane') ? 'comments' : 'controls')
+            : !await renderer.evaluate(statusBarClear(MANUSCRIPT_CONTROLS)) ? 'bounds' : !lastLine ? 'last-line'
+            : await renderer.evaluate(`document.querySelector('#persistence-status').getBoundingClientRect().height > innerHeight / 4`) ? 'height' : 'scroll';
+          requireJourney(false, `status-bar-long-clear-${form}-${reason}`, { overlaps, lastLine });
         }
         const long = await renderer.evaluate(barLayout);
         const before = form === 'drawer' ? quiet : quietPage;
