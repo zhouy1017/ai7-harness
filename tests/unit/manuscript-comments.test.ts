@@ -259,6 +259,62 @@ describe('comments command parity and refresh continuity', () => {
   function metadataOf(node: MiniElement): unknown[] {
     return [node.title, Object.fromEntries(node.attributes), { ...node.dataset }, ...node.children.flatMap(metadataOf)];
   }
+  it('keeps a dense loaded window bounded to nearby cards over 46,000 paragraphs (#2008)', async () => {
+    const paragraphs = Array.from({ length: 46_000 }, (_, index) => ({ ...windowOf().blocks[0]!, blockId: 'p' + index, position: index + 1 }));
+    const blocks = paragraphs.slice(22_950, 23_050);
+    const cards = Array.from({ length: 2_000 }, (_, index) => ({ ...card, markId: 'dense-' + index, blockId: blocks[index % blocks.length]!.blockId }));
+    const ui = mount();
+    const byId = new Map(cards.map(item => [item.markId, item]));
+    ui.get.mockImplementation(async ({ markId }) => byId.get(markId)!);
+    let start = 0;
+    for (const [index, item] of blocks.entries()) {
+      const node = document.createElement('p');
+      node.dataset['blockId'] = item.blockId;
+      node.getBoundingClientRect = () => ({ top: (index - start) * 500 + 50, bottom: (index - start) * 500 + 180 } as DOMRect);
+      ui.host.append(node);
+    }
+    const scan = vi.spyOn(ui.host, 'querySelector');
+    const draw = async () => { await new Promise<void>(done => setImmediate(done)); frames.splice(0).forEach(fn => fn()); };
+    const t0 = performance.now();
+    ui.setPage({ blocks, marks: cards.map(anchor) });
+    await draw(); await draw();
+    const open = performance.now() - t0, first = ui.get.mock.calls.length;
+    const expanded = performance.now();
+    await mounted!.openMark('dense-0'); await draw();
+    const expand = performance.now() - expanded;
+    const times: number[] = [];
+    for (start = 1; start <= 5; start++) {
+      const t = performance.now();
+      (ui.scroll as unknown as MiniElement).dispatchEvent({ type: 'scroll' });
+      await draw(); await draw();
+      times.push(Math.round(performance.now() - t));
+    }
+    const t = performance.now();
+    start = 5;
+    ui.setEnabled(false); await draw(); ui.setEnabled(true); await draw();
+    console.info('[#2008 benchmark]', JSON.stringify({ open: Math.round(open), first, expand: Math.round(expand), scans: scan.mock.calls.length, times, reads: ui.get.mock.calls.length, reopen: Math.round(performance.now() - t) }));
+    expect(first).toBe(20);
+    expect(ui.get).toHaveBeenCalledTimes(120);
+    expect(scan.mock.calls.length).toBeLessThan(10);
+    expect(ui.pane.querySelector('[data-mark-card="dense-5"]')).not.toBeNull();
+  });
+  it('includes distant loaded comments when a keyword needs their bodies, without drawing them offscreen', async () => {
+    const far = { ...card, markId: 'distant', blockId: 'far', body: '唯一的合成关键词' };
+    const ui = mount(card, [far]);
+    const block = document.createElement('p');
+    block.dataset['blockId'] = 'far';
+    block.getBoundingClientRect = () => ({ top: 900, bottom: 970 } as DOMRect);
+    ui.host.append(block);
+    await paint();
+    expect(ui.get).toHaveBeenCalledTimes(1);
+    const search = ui.pane.querySelector<HTMLInputElement>('[data-mark-search-input]')!;
+    search.value = '合成关键词';
+    (search as unknown as MiniElement).dispatchEvent({ type: 'input' });
+    await paint();
+    expect(ui.get).toHaveBeenCalledTimes(2);
+    expect(ui.pane.querySelector('.editorial-mark-filter-summary')?.textContent).toContain('筛选出 1 条');
+    expect(ui.pane.querySelector('[data-mark-card="distant"]')).toBeNull();
+  });
   it('leaves a judgement’s own card to the review workbench, and opens it from its words on the text (#1886)', async () => {
     vi.stubGlobal('Node', MiniElement); vi.stubGlobal('Element', MiniElement);
     const other = { ...card, markId: 'other' }, open = vi.fn();

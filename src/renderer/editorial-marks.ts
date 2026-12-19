@@ -336,6 +336,9 @@ export class EditorialCardCache {
     for (const read of this.#queuedReads.splice(0)) read.cancel();
   }
   failed(markId: string): boolean { return this.#failed.has(markId); }
+  needsRead(markId: string, retryFailed: boolean): boolean {
+    return this.#due.has(markId) || (retryFailed && this.failed(markId)) || (!this.cards.has(markId) && !this.#reads.has(markId));
+  }
   invalidate(markId: string): void {
     this.cards.delete(markId); this.#reads.delete(markId); this.#failed.delete(markId); this.#due.delete(markId); this.#checks.delete(markId);
     this.#queuedReads = this.#queuedReads.filter(read => { if (read.markId !== markId) return true; read.cancel(); return false; });
@@ -785,7 +788,10 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     filterPopover.style.left = `${Math.max(8, Math.min(rect.right - 280, innerWidth - 288))}px`;
     filterPopover.style.top = `${rect.bottom + 4}px`;
   });
-  filterPopover.addEventListener('toggle', () => filterButton.setAttribute('aria-expanded', String(filterPopover.matches(':popover-open'))));
+  filterPopover.addEventListener('toggle', () => {
+    filterButton.setAttribute('aria-expanded', String(filterPopover.matches(':popover-open')));
+    scheduleCommentsLayout();
+  });
   const disclosureLine = el('p', 'editorial-mark-disclosure', '以下 AI 建议未联网核查');
   disclosureLine.hidden = true;
   disclosureLine.title = disclosureLine.textContent ?? '';
@@ -872,6 +878,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
   /** The pane position a reveal scrolled the text to: this surface's own movement, which never pages the window. */
   let revealScroll: { top: number } | undefined;
   let commentsReading = 0;
+  let retryCards = false;
   let commentCardReads = 0;
   let commentsIdentity = '';
   const commentAnchor = (mark: EditorialMarkAnchorProjection): HTMLElement | null =>
@@ -884,8 +891,12 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
   const activateComment = (markId: string | undefined): void => {
     if (markId !== activeComment) offerNextStep(false);
     if (inlinePreviewId !== undefined && inlinePreviewId !== markId) clearInlinePreview();
+    const previous = activeComment;
     activeComment = markId;
-    for (const [id, entry] of commentNodes) entry.node.dataset['active'] = entry.node.dataset['selected'] = String(id === markId);
+    for (const id of [previous, markId]) {
+      const node = id !== undefined && commentNodes.get(id)?.node;
+      if (node) node.dataset['active'] = node.dataset['selected'] = String(id === markId);
+    }
     editor.setLinkedMark(activeComment ?? null);
     scheduleCommentsLayout();
   };
@@ -1033,7 +1044,8 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     const visible = options.comments?.enabled() === true && options.comments.host.getClientRects().length > 0;
     leaders.replaceChildren();
     if (!visible) { hoverComment(undefined); editor.setVisibleMarkIds(null); return; }
-    const marks = editor.currentWindow().marks;
+    const currentWindow = editor.currentWindow();
+    const marks = currentWindow.marks;
     const comments = marks.filter((mark) => mark.kind !== 'personal-highlight' && options.judged?.holds(mark.markId) !== true);
     const matching = new Set(comments.filter((mark) => matchesEditorialMarkFilter(mark, cardCache.cards.get(mark.markId) ?? commentNodes.get(mark.markId)?.card, markFilter)).map((mark) => mark.markId));
     if (inlinePreviewId !== undefined && !matching.has(inlinePreviewId)) clearInlinePreview();
@@ -1085,18 +1097,38 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (filterSummary.textContent !== summary) filterSummary.textContent = summary;
     filterSummary.title = summary;
     const viewport = options.scroll.getBoundingClientRect();
-    const listed = comments.flatMap(mark => {
-      if (!matching.has(mark.markId)) return [];
-      const anchor = commentAnchor(mark);
-      if (!anchor) return [];
-      const rect = anchor.getBoundingClientRect();
-      return rect.bottom < viewport.top - 200 || rect.top > viewport.bottom + 200 ? [] : [{ mark, rect }];
-    });
+    // Decorations can move after any edit. Index this frame's DOM once, keeping the first fragment in document order.
+    const anchors = new Map<string, HTMLElement>(), blocks = new Map<string, HTMLElement>();
+    for (const node of options.host.querySelectorAll<HTMLElement>('[data-mark-id]')) {
+      const id = node.dataset['markId']!;
+      if (!anchors.has(id)) anchors.set(id, node);
+    }
+    for (const node of options.host.querySelectorAll<HTMLElement>('[data-block-id]')) blocks.set(node.dataset['blockId']!, node);
+    const bounds = new Map<HTMLElement, DOMRect>();
+    const listed = [];
+    for (const mark of comments) {
+      if (!matching.has(mark.markId)) continue;
+      const anchor = anchors.get(mark.markId) ?? blocks.get(mark.blockId);
+      if (!anchor) continue;
+      const rect = bounds.get(anchor) ?? anchor.getBoundingClientRect();
+      bounds.set(anchor, rect);
+      if (rect.bottom >= viewport.top - 200 && rect.top <= viewport.bottom + 200) listed.push({ mark, rect });
+    }
+    // Only the model list and full-text filter need cards outside the neighbourhood of the visible text.
+    if (activeComment !== undefined && matching.has(activeComment)) readComment(currentWindow, activeComment);
+    for (const { mark } of listed) readComment(currentWindow, mark.markId);
+    if (filterButton.getAttribute('aria-expanded') === 'true' || markFilter.selectedModels.size || markFilter.keyword.trim()) {
+      for (const mark of comments) readComment(currentWindow, mark.markId);
+    }
+    retryCards = false;
     disclosureLine.hidden = !listed.some(({ mark }) => {
       const card = cardCache.cards.get(mark.markId) ?? commentNodes.get(mark.markId)?.card;
       return card !== undefined && markDisplayNote(card.suggestion?.rationale ?? card.body).unchecked;
     });
     const base = commentsScroll.getBoundingClientRect();
+    const frameScroll = activeComment === undefined ? commentsFrameScroll : commentsScroll.scrollTop || 0;
+    const pendingNodes = new Map(Array.from(commentsCanvas.querySelectorAll<HTMLElement>('[data-comment-pending]'),
+      node => [node.dataset['commentPending']!, node] as const));
     const items = [];
     const present = new Set<string>();
     for (const { mark, rect } of listed) {
@@ -1105,7 +1137,7 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       const card = freshCard ?? entry?.card;
       if (!card) {
         present.add(mark.markId);
-        let pending = commentsCanvas.querySelector<HTMLElement>(`[data-comment-pending="${CSS.escape(mark.markId)}"]`);
+        let pending = pendingNodes.get(mark.markId);
         if (!pending) {
           pending = el('article', 'manuscript-comments-card manuscript-comments-read');
           pending.tabIndex = 0; pending.dataset['commentPending'] = pending.dataset['commentCard'] = mark.markId;
@@ -1126,10 +1158,10 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
             retry.addEventListener('click', () => refreshComments(true)); pending.append(retry);
           }
         }
-        items.push({ mark, anchor: rect, node: pending, desiredTop: rect.top - base.top + commentsFrameScroll, measuredHeight: pending.getBoundingClientRect().height });
+        items.push({ mark, anchor: rect, node: pending, desiredTop: rect.top - base.top + commentsFrameScroll, measuredHeight: 0 });
         continue;
       }
-      const pending = commentsCanvas.querySelector<HTMLElement>(`[data-comment-pending="${CSS.escape(mark.markId)}"]`);
+      const pending = pendingNodes.get(mark.markId);
       const restoreFocus = pending?.contains(document.activeElement) === true;
       pending?.remove();
       const readState = freshCard ? 'ready' : cardCache.failed(mark.markId) ? 'failed' : 'pending';
@@ -1237,16 +1269,19 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       if (replySend) replySend.disabled = stale || replyForm?.dataset['sending'] === 'true';
       entry.node.hidden = false;
       entry.node.dataset['markCategory'] = mark.categoryKey;
-      items.push({ mark, anchor: rect, node: entry.node, desiredTop: rect.top - base.top + (activeComment === undefined ? commentsFrameScroll : commentsScroll.scrollTop || 0), measuredHeight: entry.node.getBoundingClientRect().height });
+      items.push({ mark, anchor: rect, node: entry.node, desiredTop: rect.top - base.top + frameScroll, measuredHeight: 0 });
     }
+    const retained = new Set(marks.map(mark => mark.markId));
     for (const [id, entry] of commentNodes) {
       if (!present.has(id)) {
         // Offscreen drafts stay in memory only while their mark still belongs to this window.
-        if (editor.currentWindow().marks.some((mark) => mark.markId === id)) entry.node.hidden = true;
+        if (retained.has(id)) entry.node.hidden = true;
         else { if (inlinePreviewId === id) clearInlinePreview(); commentsResize.unobserve(entry.node); entry.node.remove(); commentNodes.delete(id); }
       }
     }
-    for (const pending of commentsCanvas.querySelectorAll<HTMLElement>('[data-comment-pending]')) if (!present.has(pending.dataset['commentPending']!)) pending.remove();
+    for (const [id, pending] of pendingNodes) if (!present.has(id)) pending.remove();
+    // Measure the complete stack together after expanding and replacing rows, before positioning any of them.
+    for (const item of items) item.measuredHeight = item.node.getBoundingClientRect().height;
     const selectedIndex = items.findIndex(item => item.mark.markId === activeComment && item.anchor.bottom >= viewport.top && item.anchor.top <= viewport.bottom);
     const paneTop = commentsScroll.scrollTop || 0;
     const selectedNode = activeComment === undefined ? undefined : commentNodes.get(activeComment)?.node;
@@ -1263,7 +1298,8 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
         bottom = top + item.measuredHeight + 10;
         return { ...item, top };
       });
-      for (const item of items) if (!existing.includes(item)) {
+      const positioned = new Set(existing);
+      for (const item of items) if (!positioned.has(item)) {
         held.push({ ...item, top: bottom }); bottom += item.measuredHeight + 10;
       }
       if (holdingControl) {
@@ -1376,16 +1412,17 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (!paging.restoring()) cardCache.sync(current, !working);
     scheduleCommentsLayout();
     if (!options.comments?.enabled()) { activateComment(undefined); return; }
-    for (const mark of current.marks) {
-      if (mark.kind === 'personal-highlight') continue;
-      commentsReading++;
-      void cardCache.read(mark.markId, () => {
-        commentsCanvas.dataset['cardReads'] = String(++commentCardReads);
-        return api.getEditorialMarkCard({ manuscriptId: current.manuscriptId, branchId: current.branchId, markId: mark.markId });
-      }, retryFailed)
-        .catch((error) => { if (!destroyed && current === editor.currentWindow()) options.setStatus(options.errorMessage(error, '批注内容未能读取。'), 'error'); })
-        .finally(() => { commentsReading--; scheduleCommentsLayout(); });
-    }
+    retryCards ||= retryFailed;
+  }
+  function readComment(current: ManuscriptWindowProjection, markId: string): void {
+    if (!cardCache.needsRead(markId, retryCards)) return;
+    commentsReading++;
+    void cardCache.read(markId, () => {
+      commentsCanvas.dataset['cardReads'] = String(++commentCardReads);
+      return api.getEditorialMarkCard({ manuscriptId: current.manuscriptId, branchId: current.branchId, markId });
+    }, retryCards)
+      .catch((error) => { if (!destroyed && current === editor.currentWindow()) options.setStatus(options.errorMessage(error, '批注内容未能读取。'), 'error'); })
+      .finally(() => { commentsReading--; scheduleCommentsLayout(); });
   }
   const filtering = (): boolean => markFilter.selectedCategories.size > 0 || markFilter.selectedModels.size > 0 || markFilter.status !== 'all' || markFilter.keyword.trim() !== '';
   const passesFilter = (mark: EditorialMarkAnchorProjection, card = cardCache.cards.get(mark.markId) ?? commentNodes.get(mark.markId)?.card): boolean =>
