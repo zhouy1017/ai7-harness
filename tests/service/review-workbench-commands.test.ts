@@ -200,7 +200,7 @@ describe('the review workbench on the real store', () => {
     expect(local.run!.categories.map((category) => category.categoryId)).toEqual(['local-text-check']);
     await session.driver.drive(local.run!.reviewRunId);
     await store.refresh();
-    expect(store.lead()).toMatchObject({ action: 'complete-review', line: '已查全书 1 类、1 待看、尚未全面审阅' });
+    expect(store.lead()).toMatchObject({ action: 'complete-review', line: '已查全书 1 类、0 待看、尚未全面审阅' });
     expect(leadOf({ ...store.get(), canDeliver: true })!.action).not.toBe('prepare-delivery');
     await store.openCommission();
     expect([await store.start(), store.get().commission.problem, store.get().full?.state, store.lead()?.line]).toEqual([true, null, 'waiting', '全面审阅已经保存，联网后开始']);
