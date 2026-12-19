@@ -190,6 +190,7 @@ describe('the editor’s choices over the content', () => {
     const { book, content } = await openBook();
     store!.close(); store = undefined;
     expect(asEarlierRevision(db!, 121)).toContain('editorial_content_events');
+    expect(group(content.inspect(null), 'K02')).toMatchObject({ inheritingBookCount: 1 });
     expect(content.inspect(book.bookId).groups.map((entry) => entry.state)).toEqual(['ready', 'ready', 'ready', 'ready', 'ready']);
     expect(refusal(() => content.choose(choice({}))).code).toBe('EDITORIAL_CONTENT_STATE_UNAVAILABLE');
   });

@@ -1,5 +1,7 @@
-import type { RendererApi } from '../shared/protocol.js';
+import type { BookSummaryCursor, RendererApi } from '../shared/protocol.js';
 import { createButton } from './components/controls.js';
+import { editorialContentPanel } from './editorial-content.js';
+import { navigation } from './navigation-generation.js';
 import { visibleKnowledgeBaseTabs, type KnowledgeBaseTab } from './knowledge-base-labels.js';
 import { houseSavedAt } from './house-word-list-labels.js';
 
@@ -7,6 +9,102 @@ interface Summary {
   count: string;
   latest: string;
   changes?: ReadonlyArray<{ title: string; at: string }>;
+}
+
+/** Keep a single active scope. A window that already owns a Book can only inspect that Book. */
+function ruleIndex(api: RendererApi, open: (tab: KnowledgeBaseTab) => void) {
+  const section = document.createElement('section');
+  const title = document.createElement('h3');
+  title.textContent = '规则索引';
+  const links = document.createElement('div');
+  links.className = 'button-row';
+  const body = document.createElement('div');
+  const page = navigation.read(section);
+  function action(label: string, run: () => void) {
+    const button = createButton();
+    button.classList.add('secondary');
+    button.textContent = label;
+    button.addEventListener('click', () => { if (page.isCurrent() && button.isConnected) run(); });
+    return button;
+  }
+  function show(target: HTMLElement, book: { bookId: string; title: string } | null) {
+    const panel = editorialContentPanel(api, book);
+    target.replaceChildren(panel);
+    panel.open = true;
+  }
+  async function chooseBook() {
+    const status = document.createElement('span');
+    status.setAttribute('role', 'status');
+    status.textContent = '正在读取图书…';
+    body.replaceChildren(status);
+    const current = () => page.isCurrent() && status.isConnected;
+    try {
+      const route = await api.getBookWorkbenchRoute();
+      if (!current()) return;
+      if (route?.kind === 'book') return show(body, { bookId: route.bookId, title: route.bookTitle });
+      if (route !== null) {
+        status.textContent = '当前窗口显示历史版本。请在图书的工作窗口查看本书规则。';
+        return;
+      }
+    } catch {
+      if (current()) status.textContent = '无法确认当前图书，请重新打开本书内置规则。';
+      return;
+    }
+
+    const picker = document.createElement('div');
+    picker.className = 'button-row';
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', '选择图书');
+    const prompt = document.createElement('option');
+    prompt.value = '';
+    prompt.textContent = '选择图书';
+    select.append(prompt);
+    const titles = new Map<string, string>();
+    const selected = document.createElement('div');
+    select.addEventListener('change', () => {
+      if (!current()) return;
+      const title = titles.get(select.value);
+      if (title === undefined) selected.replaceChildren();
+      else show(selected, { bookId: select.value, title });
+    });
+    let after: BookSummaryCursor | null = null;
+    const more = action('更多图书', () => void load());
+    picker.append(select, more, status);
+    body.append(picker, selected);
+    async function load() {
+      if (more.disabled) return;
+      more.disabled = true;
+      status.textContent = '正在读取图书…';
+      try {
+        const books = await api.listBooks({ after });
+        if (!current()) return;
+        for (const book of books.items) {
+          if (titles.has(book.bookId)) continue;
+          titles.set(book.bookId, book.title);
+          const option = document.createElement('option');
+          option.value = book.bookId;
+          option.textContent = [book.title, book.internalNumber, book.people?.authors.join('、')].filter(Boolean).join(' · ');
+          select.append(option);
+        }
+        after = books.nextCursor;
+        more.hidden = after === null;
+        more.textContent = '更多图书';
+        status.textContent = titles.size === 0 ? '还没有图书。' : '';
+      } catch {
+        if (!current()) return;
+        more.textContent = '重新读取图书';
+        status.textContent = '暂时无法读取图书。';
+      } finally {
+        select.disabled = titles.size === 0;
+        more.disabled = false;
+      }
+    }
+    await load();
+  }
+  links.append(action('本书内置规则', () => void chooseBook()), action('全社内置规则', () => show(body, null)),
+    action('导入审阅规范', () => open('guidelines')), action('导入字表与词表', () => open('standard-tables')));
+  section.append(title, links, body);
+  return section;
 }
 
 /** Summaries reuse bounded read projections; a plus sign discloses another page. */
@@ -92,7 +190,7 @@ export function mountKnowledgeBaseHome(root: HTMLElement, api: RendererApi, deve
       list.append(item);
     }
   };
-  root.append(grid, recent);
+  root.append(ruleIndex(api, open), grid, recent);
   const reads = visibleKnowledgeBaseTabs(developer).map((view) => {
     const card = createButton();
     card.classList.add('knowledge-category');

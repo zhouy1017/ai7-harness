@@ -80,6 +80,84 @@ it('opens standard tables in ordinary mode and summarizes the latest table on th
   expect(page.root.querySelector('.knowledge-recent')?.textContent).toContain('字表与词表 · 新字表');
 });
 
+const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+const ruleAction = (root: HTMLElement, name: string) =>
+  Array.from(root.querySelectorAll('button')).find(button => button.textContent === name)!;
+function expandRulePanel(root: HTMLElement) {
+  const panel = root.querySelector<HTMLDetailsElement>('.editorial-content')!;
+  expect(panel.open).toBe(true);
+  panel.dispatchEvent({ type: 'toggle' } as Event);
+}
+
+it('links the ordinary rule index to existing imports and reads only the selected Book or House', async () => {
+  setTechnicalLayerVisible(false);
+  const nextCursor = { bookId: 'a', title: '合成甲' };
+  const listBooks = vi.fn().mockResolvedValueOnce({ items: [nextCursor], nextCursor })
+    .mockResolvedValueOnce({ items: [{ bookId: 'b', title: '合成乙' }], nextCursor: null });
+  const inspectEditorialContent = vi.fn().mockResolvedValue({ groups: [], sources: [] });
+  const chooseEditorialContent = vi.fn();
+  vi.stubGlobal('window', { ai7: { getBookWorkbenchRoute: async () => null, listBooks, inspectEditorialContent, chooseEditorialContent,
+    inspectReviewGuidelines: async () => ({ documents: [] }), inspectStandardTables: async () => ({ tables: [], missingPreinstalledKeys: [] }) } });
+  const page = navigation(); await page.renderKnowledgeBase();
+  expect(listBooks).not.toHaveBeenCalled();
+  ruleAction(page.root, '本书内置规则').click(); await tick();
+  ruleAction(page.root, '更多图书').click(); await tick();
+  expect(listBooks).toHaveBeenLastCalledWith({ after: nextCursor });
+  expect(inspectEditorialContent).not.toHaveBeenCalled();
+  const select = page.root.querySelector('select')!;
+  select.value = 'b'; select.dispatchEvent({ type: 'change' } as Event);
+  expandRulePanel(page.root); await tick();
+  expect(inspectEditorialContent).toHaveBeenCalledExactlyOnceWith({ bookId: 'b' });
+  expect(page.root.textContent).toContain('只用于《合成乙》');
+  ruleAction(page.root, '全社内置规则').click();
+  expandRulePanel(page.root); await tick();
+  expect(inspectEditorialContent).toHaveBeenLastCalledWith({ bookId: null });
+  expect(page.root.textContent).not.toContain('合成乙');
+  expect(chooseEditorialContent).not.toHaveBeenCalled();
+  ruleAction(page.root, '导入审阅规范').click(); await tick();
+  expect(page.root.querySelector('[data-knowledge-tab="guidelines"]')).not.toBeNull();
+  await page.renderKnowledgeBase();
+  ruleAction(page.root, '导入字表与词表').click(); await tick();
+  expect(page.root.querySelector('[data-standard-table-action="import"]')).not.toBeNull();
+});
+
+it('keeps a failed or empty Book list separate from House and retries the same page', async () => {
+  const listBooks = vi.fn().mockRejectedValueOnce(new Error('interrupted')).mockResolvedValue({ items: [], nextCursor: null });
+  const inspectEditorialContent = vi.fn();
+  vi.stubGlobal('window', { ai7: { getBookWorkbenchRoute: async () => null, listBooks, inspectEditorialContent } });
+  const page = navigation(); await page.renderKnowledgeBase();
+  ruleAction(page.root, '本书内置规则').click(); await tick();
+  ruleAction(page.root, '重新读取图书').click(); await tick();
+  expect(listBooks.mock.calls).toEqual([[{ after: null }], [{ after: null }]]);
+  expect(page.root.textContent).toContain('还没有图书');
+  expect(page.root.querySelector('select')?.disabled).toBe(true);
+  expect(inspectEditorialContent).not.toHaveBeenCalled();
+});
+
+it('respects the current Book route, rejects revision windows and ignores a late list after switching to House', async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const listBooks = vi.fn().mockReturnValue(pending.promise);
+  const getBookWorkbenchRoute = vi.fn().mockResolvedValueOnce({ kind: 'book', bookId: 'current', bookTitle: '合成甲' })
+    .mockResolvedValueOnce({ kind: 'revision' }).mockResolvedValue(null);
+  const inspectEditorialContent = vi.fn().mockResolvedValue({ groups: [], sources: [] });
+  vi.stubGlobal('window', { ai7: { getBookWorkbenchRoute, listBooks, inspectEditorialContent } });
+  const page = navigation(); await page.renderKnowledgeBase();
+  const book = ruleAction(page.root, '本书内置规则');
+  book.click(); await tick(); expandRulePanel(page.root); await tick();
+  expect(inspectEditorialContent).toHaveBeenCalledExactlyOnceWith({ bookId: 'current' });
+  book.click(); await tick();
+  expect(page.root.textContent).toContain('历史版本');
+  expect(page.root.querySelector('.editorial-content')).toBeNull();
+  expect(listBooks).not.toHaveBeenCalled();
+  book.click(); await tick();
+  expect(listBooks).toHaveBeenCalledOnce();
+  ruleAction(page.root, '全社内置规则').click();
+  pending.resolve({ items: [{ bookId: 'b', title: '旧回答' }], nextCursor: null }); await tick();
+  expect(page.root.textContent).toContain('本社内置内容');
+  expect(page.root.querySelector('select')).toBeNull();
+  expect(page.root.textContent).not.toContain('旧回答');
+});
+
 it('reports a standard-table load failure without claiming the page opened', async () => {
   vi.stubGlobal('window', { ai7: { inspectStandardTables: async () => { throw new Error('read failed'); } } });
   const page = navigation(); await page.renderKnowledgeBase('standard-tables');

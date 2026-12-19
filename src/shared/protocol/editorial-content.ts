@@ -36,12 +36,16 @@ export interface ContentGap {
 export type ContentRuleLimit = 'batch' | 'single' | 'advisory' | 'guard';
 
 export interface ContentRuleView {
+  /** House inspection only. Books without a choice for this rule, independent of the group switch. */
+  readonly inheritingBookCount?: number;
   readonly ruleId: string; readonly version: number; readonly title: string; readonly limit: ContentRuleLimit;
   readonly enabled: boolean; readonly decidedBy: 'base' | 'house' | 'book';
   readonly applies: string; readonly exclusions: readonly string[];
 }
 
 export interface EditorialContentGroupView {
+  /** House inspection only. Books without a choice for the whole group. */
+  readonly inheritingBookCount?: number;
   readonly groupId: EditorialContentGroupId; readonly version: number; readonly title: string;
   readonly state: 'ready' | 'disabled' | 'withdrawn' | 'isolated';
   readonly digest: string;

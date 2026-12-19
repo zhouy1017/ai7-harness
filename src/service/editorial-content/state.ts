@@ -177,14 +177,29 @@ export class EditorialContentState {
     return EDITORIAL_CONTENT_GROUP_IDS.flatMap((id) => build(id) ?? []);
   }
 
+  /** Like decide(), count an explicit choice even when its value matches the default or the version changed.
+   * A rule and its group have separate switches. Dependencies still govern whether a check runs. */
+  #houseImpact() {
+    const total = Number(this.#db.prepare('SELECT count(*) AS n FROM books').get()!.n);
+    const overrides = this.#present() ? this.#db.prepare(`SELECT group_id, rule_id, count(DISTINCT book_id) AS n
+      FROM editorial_content_events JOIN books USING(book_id)
+      WHERE action IN ('enable', 'disable') GROUP BY group_id, rule_id`).all() : [];
+    return (group: EditorialContentGroupId, rule: string | null) => ({
+      inheritingBookCount: total - Number(overrides.find(row => row.group_id === group && row.rule_id === rule)?.n ?? 0),
+    });
+  }
+
   inspect(bookId: string | null): EditorialContentView {
+    const impact = bookId === null ? this.#houseImpact() : () => ({});
     return {
       language: 'zh-CN', sources: this.#catalogue.sources, sequence: this.sequence(),
       distribution: { cleared: false, gaps: ['签名格式尚未确定。', '安装版与便携版的原包还没有逐项核对。', ...this.#catalogue.sources.filter((source) => !source.cleared).map((source) => `${source.title}：${source.gaps.join('；')}。`)] },
       groups: this.effective(bookId).map(({ group, state, gaps, update, rules }) => ({
+        ...impact(group.groupId, null),
         groupId: group.groupId, version: group.version, title: group.title, state, digest: group.digest, files: group.files, requires: group.requires,
         applicability: group.applicability, exceptions: group.exceptions, gaps, update,
-        rules: rules.map(({ rule, enabled, decidedBy }) => ({ ruleId: rule.id, version: rule.version, title: rule.title, limit: rule.limit, enabled, decidedBy, applies: rule.applies, exclusions: rule.exclusions })),
+        rules: rules.map(({ rule, enabled, decidedBy }) => ({ ...impact(group.groupId, rule.id),
+          ruleId: rule.id, version: rule.version, title: rule.title, limit: rule.limit, enabled, decidedBy, applies: rule.applies, exclusions: rule.exclusions })),
       })),
     };
   }

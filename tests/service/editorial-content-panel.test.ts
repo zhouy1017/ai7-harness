@@ -54,6 +54,28 @@ async function open(bookId: string | null) {
   };
 }
 
+it('counts Books inheriting each default independently, even after repeated choices, without changing the frozen input', async () => {
+  const other = (await importSample1Book(store, roots.codeRoot, '乙书')).bookId;
+  const pin = freezeReadThroughContent(db, first).pin;
+  const book = await open(first);
+  expect(book.root.textContent).toContain('仅影响 1 本书');
+  await book.change('FACT-01');
+  await book.change('FACT-01');
+  expect(freezeReadThroughContent(db, first).pin).toEqual(pin);
+  const house = await open(null);
+  const counts = () => Array.from(house.section('K04').querySelectorAll('.content-impact'), node => node.textContent);
+  expect(counts().slice(0, 2)).toEqual(['2 本书沿用整组默认设置。', '1 本书沿用这条规则的默认设置。']);
+  expect(house.root.textContent).toContain('新准备的任务');
+  await book.change('K04');
+  const second = await open(other);
+  await second.change('FACT-01');
+  await house.refresh();
+  expect(counts().slice(0, 2)).toEqual(['1 本书沿用整组默认设置。', '0 本书沿用这条规则的默认设置。']);
+  expect(house.section('K01').textContent).toContain('2 本书沿用整组默认设置。');
+  expect((await inspect(null)).sequence).toBe(4);
+  expect((await inspect(first)).groups.find(group => group.groupId === 'K04')!.state).toBe('disabled');
+});
+
 it('changes one Book through the actual controls, carries the dependency gaps into reading and delivery, and restores both', async () => {
   const other = (await importSample1Book(store, roots.codeRoot, '乙书')).bookId;
   const content = new EditorialContentService(db);
