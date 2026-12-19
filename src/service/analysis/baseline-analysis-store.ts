@@ -1099,7 +1099,7 @@ export class BaselineAnalysisStore {
     since: string,
     limit: number,
     // A Book's 任务 panel (Issue #423, S77a): that Book alone, and its cancelled Tasks among the outcomes.
-    scope: { bookId: string; cancelled: boolean } | null = null,
+    scope: { bookId: string; cancelled: boolean; taskIntentId?: string } | null = null,
   ): {
     tasks: AnalysisTaskAttentionReading[];
     outcomes: AnalysisOutcomeAttentionReading[];
@@ -1115,18 +1115,18 @@ export class BaselineAnalysisStore {
               ${lastState} last_state,
               (SELECT s.recorded_at FROM analysis_run_states s WHERE s.run_record_id = r.run_record_id ORDER BY s.sequence DESC LIMIT 1) last_state_at,
               (SELECT s.canonical_json FROM analysis_run_states s WHERE s.run_record_id = r.run_record_id ORDER BY s.sequence DESC LIMIT 1) last_state_json,
-              (SELECT 1 FROM analysis_run_authorizations a WHERE a.task_intent_id = t.task_intent_id) has_authorization
+              (SELECT a.start_when FROM analysis_run_authorizations a WHERE a.task_intent_id = t.task_intent_id) start_when
        FROM analysis_task_intents t
        JOIN books b ON b.book_id = t.book_id
        LEFT JOIN analysis_run_records r ON r.task_intent_id = t.task_intent_id
-       WHERE t.kind = ? AND t.rowid = (
+       WHERE t.kind = ? AND ${scope?.taskIntentId ? 't.task_intent_id = ?' : `t.rowid = (
            SELECT t2.rowid FROM analysis_task_intents t2 WHERE t2.book_id = t.book_id AND t2.kind = t.kind
-           ORDER BY t2.created_at DESC, t2.rowid DESC LIMIT 1)
+           ORDER BY t2.created_at DESC, t2.rowid DESC LIMIT 1)`}
          AND EXISTS (SELECT 1 FROM analysis_task_input_checkpoints c WHERE c.task_intent_id = t.task_intent_id)
          AND (r.run_record_id IS NULL OR ${lastState} NOT IN ('completed', 'completed-with-gaps'))
          AND (? IS NULL OR t.book_id = ?)
        ORDER BY t.created_at, t.task_intent_id LIMIT ?`,
-    ).all(kind, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[];
+    ).all(kind, ...(scope?.taskIntentId ? [scope.taskIntentId] : []), scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[];
     const tasks: AnalysisTaskAttentionReading[] = [];
     for (const row of rows) {
       const base = {
@@ -1146,7 +1146,7 @@ export class BaselineAnalysisStore {
           run: {
             runRecordId,
             state,
-            waitingIdle: state === 'authorized' && this.loadExecutionPlan(runRecordId).startWhen === 'idle',
+            waitingIdle: state === 'authorized' && row.start_when === 'idle',
             idleYield: (state === 'paused' || state === 'pausing') && this.#idleYielded(runRecordId),
             stateAt: asString(row.last_state_at),
             recordedAt: asString(row.run_recorded_at),
@@ -1175,9 +1175,11 @@ export class BaselineAnalysisStore {
         });
         continue;
       }
-      if (row.has_authorization !== null) continue;
+      if (row.start_when !== null) continue;
       tasks.push({ ...base, run: null, planRevision: planRevisions.pendingPlanRevision(this.#ledgerHost, row) });
     }
+    // A review control only needs its own in-flight Task, never every earlier outcome of its kind.
+    if (scope?.taskIntentId) return { tasks, outcomes: [] };
     const outcomes = (this.#db.prepare(
       `SELECT o.outcome_id, o.task_intent_id, o.run_record_id, o.classification, o.recorded_at, o.result_set_revision_id,
               o.canonical_json, t.book_id, t.mode, b.title book_title, r.ordinal revision_ordinal
@@ -3090,6 +3092,22 @@ export class BaselineAnalysisStore {
    * The frozen plan of one Run. For an update Task the reuse plan is re-derived from the same inputs
    * and must digest to the recorded plan component; any drift refuses execution before a model call.
    */
+  /** A progress refresh reads only the manifest pinned by this Run, never current admission or model settings. */
+  progressManifest(runRecordId: string): CoverageManifestProjection | null {
+    const row = this.#db.prepare(`SELECT p.canonical_json, p.sha256, e.canonical_json envelope, e.sha256 digest
+      FROM analysis_run_records r JOIN analysis_run_authorizations a USING(authorization_id, task_intent_id)
+      JOIN analysis_plan_versions v USING(task_intent_id, plan_envelope_sha256)
+      JOIN analysis_plan_records e ON e.task_intent_id = r.task_intent_id AND e.plan_version = v.ordinal
+        AND e.component = 'plan-envelope' AND e.sha256 = a.plan_envelope_sha256
+      JOIN analysis_plan_records p ON p.task_intent_id = r.task_intent_id AND p.plan_version = v.ordinal AND p.component = 'coverage-manifest'
+      WHERE r.run_record_id = ?`).get(runRecordId);
+    if (!row || sha256Hex(asString(row.canonical_json)) !== row.sha256 || sha256Hex(asString(row.envelope)) !== row.digest) return null;
+    const manifest = parseCanonicalJson(asString(row.canonical_json)) as CoverageManifestProjection;
+    const envelope = parseCanonicalJson(asString(row.envelope));
+    return isRecord(envelope) && Array.isArray(manifest?.units) && envelope.coverageManifestDigest === manifest.digest &&
+      manifestDigestIsExact(manifest) ? manifest : null;
+  }
+
   loadExecutionPlan(runRecordId: string): ExecutionPlanFacts {
     return executionPlan.loadExecutionPlan(this.#ledgerHost, runRecordId);
   }

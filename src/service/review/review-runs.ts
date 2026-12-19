@@ -5518,8 +5518,8 @@ export class ReviewRunStore {
   // ---- 待我处理 (Issue #424, plan slice S78) ------------------------------------------------------------
 
   /**
-   * What 待我处理 reads of the Review Runs (V2-UX-ATTN-002 to 005): each Book's latest Run — a newer Run
-   * settles an older one's item — and the Runs that put a category on the manuscript since `since`, newest
+   * What 待我处理 reads of the Review Runs (V2-UX-ATTN-002 to 005): each Book's latest Run, earlier
+   * Runs still in flight, and the Runs that put a category on the manuscript since `since`, newest
    * first, of which the reader keeps those that reached it in every category. Each is read as `#runView`
    * reads it, without its findings: a Book's findings belong to its own 发现 (V2-UX-IA-013). A read: a
    * category a stopped service left dispatched is reported as `#runView` derives it, never recorded.
@@ -5551,9 +5551,9 @@ export class ReviewRunStore {
       const selection = blockIds.length === 0 ? null : { manuscriptId: view.snapshot.manuscript.manuscriptId, fromBlockId: blockIds[0]!, toBlockId: blockIds[blockIds.length - 1]! };
       // Every category of a settled Run is written: none of its Tasks is left to pause, continue or answer.
       const control = (view.state === 'settled' ? [] : this.controlTasks(view.snapshot.bookId, view.snapshot.reviewRunId)).flatMap((task) =>
-        task.ledger.attentionReadings(progress, since, limit, { bookId: view.snapshot.bookId, cancelled: false }).tasks
+        task.ledger.attentionReadings(progress, since, limit, { bookId: view.snapshot.bookId, cancelled: false, taskIntentId: task.taskIntentId }).tasks
           .filter((reading) => reading.taskIntentId === task.taskIntentId && reading.run !== null &&
-            (['pausing', 'paused', 'resumable', 'awaiting-clarification', 'cancelling'].includes(reading.run.state) || reading.run.progress !== null)))[0];
+            (['authorized', 'pausing', 'paused', 'resumable', 'awaiting-clarification', 'cancelling'].includes(reading.run.state) || reading.run.progress !== null)))[0];
       return {
         ...(control === undefined ? {} : { control }),
         ...this.#modelAttribution(view.snapshot),
@@ -5598,17 +5598,20 @@ export class ReviewRunStore {
                                 WHERE json_extract(member.value, '$.entry.synthesisKey') IS NOT NULL)))`;
     const categories = `coalesce(json_array_length(${source}, '$.categories'), 0)`;
     const lastEvent = `(SELECT max(e.recorded_at) FROM review_run_category_events e WHERE e.review_run_id = r.review_run_id)`;
-    // Each Book's latest Run, approved and not yet on the manuscript in every category. One that compared deliverables may be
-    // there and still not have compared them all: only its own reading tells, so it is read and dropped when it is done.
+    // A later round of another category supersedes the old card only after its own work stops.
+    const active = `r.review_run_id IN (SELECT value FROM json_each(?)) OR EXISTS (
+      SELECT 1 FROM review_run_category_events e WHERE e.review_run_id = r.review_run_id AND e.state = 'dispatched'
+        AND (SELECT state FROM analysis_run_states s WHERE s.run_record_id = e.run_record_id ORDER BY sequence DESC LIMIT 1)
+          IN ('authorized','awaiting-connectivity','admitted','executing','pausing','paused','resumable','awaiting-clarification','cancelling'))`;
     const latest = (this.#db.prepare(
       `SELECT r.*, b.title book_title, ${materialized} reached, ${categories} members FROM review_runs r JOIN books b ON b.book_id = r.book_id
-       WHERE r.ordinal = (SELECT max(r2.ordinal) FROM review_runs r2 WHERE r2.book_id = r.book_id)
+       WHERE (r.ordinal = (SELECT max(r2.ordinal) FROM review_runs r2 WHERE r2.book_id = r.book_id) OR ${active})
          AND (? = 1 OR EXISTS (SELECT 1 FROM review_run_authorizations a WHERE a.review_run_id = r.review_run_id))
          AND (${categories} = 0 OR ${materialized} < ${categories} OR EXISTS (SELECT 1 FROM json_each(${source}, '$.categories') member
            WHERE json_type(member.value, '$.entry.deliverables') = 'object'))
          AND (? IS NULL OR r.book_id = ?)
        ORDER BY r.created_at, r.review_run_id LIMIT ?`,
-    ).all(scope?.prepared === true ? 1 : 0, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[])
+    ).all(JSON.stringify([...this.#driving.keys()]), scope?.prepared === true ? 1 : 0, scope?.bookId ?? null, scope?.bookId ?? null, limit) as SqlRow[])
       .flatMap(row => read(row).filter(reading => reading.state !== 'settled' || integer(row.reached) < integer(row.members)));
     // Every Run on the manuscript in every category whose last category finished within the window.
     const completed = (this.#db.prepare(

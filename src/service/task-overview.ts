@@ -125,13 +125,14 @@ export function overviewUsage(owners: {
 
 /** A running or queued row's progress: its Run's parts, the one under way, and 已用时 counted from the Run's record, as before. */
 export function withRunningProgress(projection: TaskOverviewProjection, progress: ProgressReader,
-  executionPlan: (runRecordId: string) => { manifest: { units: ReadonlyArray<{ ordinal: number; headingText: string | null }> } }): TaskOverviewProjection {
+  manifestFor: (runRecordId: string) => { units: ReadonlyArray<{ ordinal: number; headingText: string | null }> } | null): TaskOverviewProjection {
   return { ...projection, groups: projection.groups.map((group) => ({ ...group, items: group.items.map((item) => {
     if (item.runRecordId === null || !['running', 'queued'].includes(item.state)) return item;
-    const facts = executionPlan(item.runRecordId);
     const current = progress(item.runRecordId);
-    const unit = facts.manifest.units.find((unit) => unit.ordinal === current?.currentUnitOrdinal);
-    return { ...item, progress: { done: current?.unitsSettled ?? 0, total: facts.manifest.units.length,
+    const manifest = manifestFor(item.runRecordId);
+    if (!manifest && !current) return { ...item, detail: '暂时无法核实任务范围。请稍后刷新进度。' };
+    const unit = manifest?.units.find((unit) => unit.ordinal === current?.currentUnitOrdinal);
+    return { ...item, progress: { done: current?.unitsSettled ?? 0, total: current?.unitsTotal ?? manifest!.units.length,
       currentUnitLabel: unit?.headingText ?? null, elapsedMs: current === null ? null : Math.max(0, Date.now() - Date.parse(item.at)),
       modelWaiting: current?.attemptState === 'awaiting-response' } };
   }) })) };

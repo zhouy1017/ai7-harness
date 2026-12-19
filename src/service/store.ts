@@ -9185,7 +9185,7 @@ export class EditorialStore {
       reviewTaskIntentIds: (bookId, reviewRunId) => this.#reviewRuns.controlTasks(bookId, reviewRunId).map((task) => task.taskIntentId),
       dialogueAttempts: (bookId, dialogueId) => this.inspectDialogue(bookId, dialogueId, 0, () => null).attempts }));
     const quickStarts = this.inspectDefaultExecutionRules().rules.filter((rule) => rule.state === 'active').map((rule) => ({ bookId: rule.bookId, procedureId: `rule:${rule.pattern}`, label: rule.name }));
-    return estimateTaskStarts(withRunningProgress({ ...overview, quickStarts }, progress, (runRecordId) => this.executionLedgerForRun(runRecordId).loadExecutionPlan(runRecordId)));
+    return estimateTaskStarts(withRunningProgress({ ...overview, quickStarts }, progress, id => this.#baselineAnalysis.progressManifest(id)));
   }
 
   /**

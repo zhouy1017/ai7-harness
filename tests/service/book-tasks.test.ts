@@ -129,6 +129,39 @@ function states(projection: BookTasksProjection, key: BookTaskGroupKey): string[
 }
 
 describe('the 任务 panel over the real store on exact sample1', () => {
+  it('keeps in-flight reviews visible across Books and a later round, refreshing progress without any damaged records', async () => {
+    const store = await open(await loadModelFixture(FIXTURES_ROOT, 'sample1-review-cross-chapter-authored'));
+    const start = (bookId: string, categoryId: string) => {
+      let work = store.createReviewRunPreparationWork(bookId, [categoryId], WHOLE, launchPolicy);
+      while (!work.done) work = store.advanceReviewRunPreparationWork(work.workId!);
+      const run = work.projection!.run!;
+      store.authorizeReviewRun(bookId, run.reviewRunId, [{ categoryId, planEnvelopeDigest: run.categories[0]!.planEnvelopeDigest! }]);
+      const steps = store.reviewRunDriveSteps;
+      const { ledger, runRecordId } = steps.start(run.reviewRunId, categoryId)!;
+      ledger.recordRunState(runRecordId, 'admitted', { detail: '已接收' });
+      ledger.recordRunState(runRecordId, 'executing', { detail: '正在执行' });
+      steps.recordDispatch(run.reviewRunId, categoryId, runRecordId);
+      return runRecordId;
+    };
+    try {
+      const first = (await importBook(store, '进行中甲', true)).bookId;
+      const second = (await importBook(store, '进行中乙', false)).bookId;
+      const a = start(first, TYPOS_AND_USAGE.categoryId), b = start(second, TYPOS_AND_USAGE.categoryId);
+      let done = 1;
+      const progress = (id: string) => ({ unitsSettled: id === a ? done : 0, unitsTotal: 8, currentUnitOrdinal: 2,
+        currentUnitStartedAt: null, attemptState: null, completedAttempts: 1, longestSettledUnitMs: null, stage: 'units' as const });
+      const read = () => store.inspectTaskOverview(progress, 3, () => null, false).groups.flatMap(group => group.items);
+      expect(read().find(row => row.runRecordId === a)?.progress?.done).toBe(1);
+      const c = start(first, STYLE_AND_FORMAT.categoryId);
+      done = 3;
+      const tasks = read();
+      expect(tasks.map(row => row.runRecordId).sort()).toEqual([a, b, c].sort());
+      expect(tasks.find(row => row.runRecordId === a)?.progress?.done).toBe(3);
+      expect(store.inspectGlobalAttention(progress, true).groups.find(group => group.key === 'active')?.total).toBe(3);
+      expect(store.inspectBookTasks(second, progress).groups.flatMap(group => group.items).map(row => row.item.book.bookId)).toEqual([second]);
+    } finally { store.close(); }
+  });
+
   it('isolates one unreadable plan across three Books, preserving a later round and only the original verified report', async () => {
     const fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-review-cross-chapter-authored');
     const store = await open(fixture), owner = ownerOf(store, fixture);
