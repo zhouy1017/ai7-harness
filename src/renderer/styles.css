@@ -2261,6 +2261,11 @@ html[data-editing-protection="active"] .editor-save-menu > summary, html[data-ed
    scrolled clear of it; the manuscript keeps its height and its text pane gets that padding instead. */
 body[data-task-drawer="open"] .status-bar { right: max(calc(min(var(--task-drawer-width), 100vw - 1rem) + .75rem), calc(var(--status-area-right, 0px) + .75rem)); }
 :root[data-focus-mode="on"] .status-bar { left: .75rem; }
+/* The overlaid comments pane takes no grid space, so the measured text column
+   includes it. Keep long messages inside the part still available for reading. */
+:root[data-right-column="overlay"]:not([data-focus-mode="on"]) body:has(.editor-workspace > .manuscript-comments-pane:not([hidden])) .status-bar {
+  right: min(calc(var(--status-area-right, 0px) + var(--review-panel-width) + .75rem), calc(100vw - var(--sidebar-width) - 10rem));
+}
 /* Until it has been placed above the page's bottom controls the bar takes no pointer and shows nothing (it stays in the
    accessibility tree, so its words are still said): a press in that instant reaches the control under it, never the ×. Its
    position, the scroll padding and the space above a sticky bar then take effect together. */
