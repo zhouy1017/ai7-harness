@@ -338,6 +338,7 @@ export interface RunProgress {
   readonly inFlightUnits?: ReadonlyArray<AnalysisInFlightUnitProjection>;
   readonly completedAttempts: number;
   readonly completedRequests?: number;
+  readonly recordedTokens?: number;
   readonly longestSettledUnitMs: number | null;
   /** Which declared step of the Run is in flight: the unit loop, the cross-unit reduction, or the sample. */
   readonly stage: RunProgressStage;

@@ -48,13 +48,13 @@ export function unconfirmedOutcomesOf(host: UnconfirmedOutcomesHost, bookId: str
   const outstanding = new Map<string, UnconfirmedOutcomeRecord>();
   let latestKeys: Set<string> | null = null;
   let latestKeysAt = '';
-  // Zero-closure failures have no revision, but their sent requests remain unconfirmed (#1307).
-  const failed = host.db.prepare(
+  // A failed or discarded run has no revision, but its sent requests still need confirmation.
+  const revisionless = host.db.prepare(
     `SELECT o.* FROM analysis_task_outcomes o JOIN analysis_task_intents t ON t.task_intent_id = o.task_intent_id
-       WHERE t.book_id = ? AND t.kind = ? AND o.classification = 'failed' AND o.result_set_revision_id IS NULL
+       WHERE t.book_id = ? AND t.kind = ? AND o.classification IN ('failed', 'cancelled') AND o.result_set_revision_id IS NULL
        ORDER BY o.recorded_at, o.rowid`,
   ).all(bookId, kind) as SqlRow[];
-  for (const row of failed) {
+  for (const row of revisionless) {
     const report = host.outcomeProjection(row).report;
     const unknown = report?.unitRows.filter((unit) => unit.gapCode === 'outcome-unknown') ?? [];
     if (unknown.length === 0) continue;
@@ -63,9 +63,9 @@ export function unconfirmedOutcomesOf(host: UnconfirmedOutcomesHost, bookId: str
     // or interpret another kind's mode through this ledger's definition.
     const envelopeDigest = envelopeDigestOfRun(host, runRecordId);
     const version = envelopeDigest === undefined ? undefined : planVersionByEnvelopeDigest(host, envelopeDigest);
-    requireAnalysis(version !== undefined, 'ANALYSIS_RECORD_INVALID', '失败运行的计划版本缺失。');
+    requireAnalysis(version !== undefined, 'ANALYSIS_RECORD_INVALID', '运行的计划版本缺失。');
     const manifest = inspectPlanRecords(host, asString(row.task_intent_id), 'any', version.ordinal)['coverage-manifest'] as CoverageManifestProjection;
-    requireAnalysis(manifestDigestIsExact(manifest), 'ANALYSIS_RECORD_INVALID', '失败运行的覆盖清单记录无效。');
+    requireAnalysis(manifestDigestIsExact(manifest), 'ANALYSIS_RECORD_INVALID', '运行的覆盖清单记录无效。');
     const keys = unitContentKeys(manifest);
     const recordedAt = asString(row.recorded_at);
     latestKeys = new Set(keys);
@@ -75,7 +75,7 @@ export function unconfirmedOutcomesOf(host: UnconfirmedOutcomesHost, bookId: str
       const contentKey = keys[unit.unitOrdinal - 1]!;
       outstanding.set(contentKey, {
         key: unconfirmedOutcomeKey(kind, runRecordId, { contentKey }), kind, runRecordId,
-        taskIntentId: asString(row.task_intent_id), classification: 'failed', recordedAt,
+        taskIntentId: asString(row.task_intent_id), classification: asString(row.classification), recordedAt,
         unitOrdinal: unit.unitOrdinal, heldAtRevisionId: asString(heldAt.revision_id), contentKey, stage: null,
       });
     }

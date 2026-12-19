@@ -760,6 +760,8 @@ export interface BaselineAnalysisProjection {
       completedAttempts: number;
       /** Includes tool follow-ups counted in settled turns. */
       completedRequests?: number;
+      /** Confirmed usage so far, excluding unreported and in-flight usage. */
+      recordedTokens?: number;
       /** The longest step this Run has actually settled, which the stale case is measured against. */
       longestSettledUnitMs: number | null;
       /**

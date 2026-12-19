@@ -317,6 +317,17 @@ function flushJournalEditInput(insertText: string): InputOf<'flushJournalEdit'> 
 }
 
 describe('decodeRequest accepts well-formed frames', () => {
+  it('binds the partial result choice exclusively to cancellation of a named run', () => {
+    const cancellation = { runRecordId: randomUUID(), partial: 'discard' } as const;
+    const input = { bookId: randomUUID(), ref: randomUUID(), kind: 'baseline-analysis', action: 'cancel', cancellation } as const;
+    const request = { id: randomUUID(), op: 'controlTaskRun', input } satisfies ServiceRequest;
+    expect(decodeRequest(acceptedFrameOf(request))).toEqual(request);
+    for (const change of [{ action: 'resume' }, { cancellation: { ...cancellation, partial: 'delete' } },
+      { cancellation: { ...cancellation, extra: true } }, { cancellation: { partial: 'keep' } }]) {
+      expect(() => decodeRequest(frameOf({ ...request, input: { ...input, ...change } }))).toThrow(ProtocolError);
+    }
+  });
+
   it('routes controls, edits and redo for every planned kind with bounded identities', () => {
     for (const kind of ['review-run', 'writing', 'initial-evaluation', 'readers-report', 'evaluation-rewrite'] as const) {
       const target = { bookId: randomUUID(), kind, ref: randomUUID() };

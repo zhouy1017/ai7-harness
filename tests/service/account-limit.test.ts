@@ -272,7 +272,8 @@ describe('finite-ceiling serial backoff before the safe retry on the declared re
       execution.admitAndDispatch(runId);
       await first;
       await new Promise((resolve) => setTimeout(resolve, 50));
-      store.requestBaselineAnalysisCancel(bookId, taskId);
+      store.requestTaskRunControl({ bookId, ref: taskId, kind: 'baseline-analysis', action: 'cancel',
+        cancellation: { runRecordId: runId, partial: 'discard' } });
       execution.cancelRun(runId);
       await execution.whenIdle();
       expect(calls).toBe(1);

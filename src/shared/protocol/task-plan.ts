@@ -92,7 +92,9 @@ export interface InspectTaskPlanInput {
 /** Controls use the same ledger Run and authorization for every planned task kind. */
 export interface ControlTaskRunInput {
   bookId: string;
-  kind: StartWhenOnlineTaskKind;
+  kind: StartWhenOnlineTaskKind | 'baseline-analysis';
+  /** The exact run whose partial result the editor saw. Legacy callers retain their results. */
+  cancellation?: { runRecordId: string; partial: 'keep' | 'discard' };
   ref: string;
   action: 'pause' | 'resume' | 'cancel';
 }
@@ -151,7 +153,7 @@ export interface TaskPlanRunControlProjection {
   /** 正在暂停: the editor's pause is recorded and the Run stops at the next unit boundary; nothing more is offered. */
   pausing: boolean;
   /** `reason` is `null` while 取消任务 is offered; `impact` is the Cancellation Impact Summary, one line each. */
-  cancel: { reason: string | null; impact: ReadonlyArray<string> };
+  cancel: { reason: string | null; impact: ReadonlyArray<string>; recordedTokens?: number };
   /** `reason` is `null` while 暂停 is offered: a Run executing its units. */
   pause: { reason: string | null };
   /**

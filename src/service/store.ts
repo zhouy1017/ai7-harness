@@ -3262,6 +3262,7 @@ export class EditorialStore {
 
   /** The existing execution owner receives the actual kind ledger, including frozen contract variants. */
   taskRunLedger(input: Pick<ControlTaskRunInput, 'bookId' | 'kind' | 'ref'>): BaselineAnalysisStore {
+    if (input.kind === 'baseline-analysis') return this.#analysisLedgerOfTask(input.bookId, input.ref);
     if (input.kind === 'review-run') {
       const tasks = this.#reviewCall(() => this.#reviewRuns.controlTasks(input.bookId, input.ref));
       const active = tasks.find((task) => {
@@ -3370,7 +3371,7 @@ export class EditorialStore {
     const ref = input.kind === 'review-run' ? this.#analysisCall(() => ledger.inspect(input.bookId)).taskIntent!.taskIntentId : input.ref;
     const runRecordId = this.#analysisCall(() => input.action === 'pause'
       ? ledger.requestPause(input.bookId, ref).runRecordId
-      : input.action === 'cancel' ? ledger.requestCancel(input.bookId, ref).runRecordId
+      : input.action === 'cancel' ? ledger.requestCancel(input.bookId, ref, input.cancellation).runRecordId
         : ledger.continuableRun(input.bookId, ref));
     if (input.kind === 'review-run' && input.action === 'cancel') this.#reviewCall(() => this.#reviewRuns.cancelRemaining(input.bookId, input.ref));
     return { runRecordId, ledger };
@@ -3589,10 +3590,13 @@ export class EditorialStore {
     return this.#analysisCall(() => {
       let unitsSettled: number | null;
       let unitsClosed: number | null;
+      let recordedTokens: number | undefined;
       let waiting: Array<{ unitOrdinal: number; answered: boolean }> = [];
       try {
         const checkpoints = ledger.unitCheckpoints(run.runRecordId);
         unitsSettled = checkpoints.length;
+        const recorded = checkpoints.flatMap(({ observation }) => observation?.usage ?? []);
+        if (recorded.length > 0) recordedTokens = recorded.reduce((sum, usage) => sum + usage.inputTokens + usage.outputTokens, 0);
         unitsClosed = checkpoints.filter((checkpoint) => checkpoint.unit.closed.state === 'closed').length;
         // The units that asked the editor and have not settled since (Issue #422, S76d).
         const settled = new Set(checkpoints.map((checkpoint) => checkpoint.unit.unitOrdinal));
@@ -3614,6 +3618,7 @@ export class EditorialStore {
       const outcomeUnknown = unconfirmed.length === 0 && !unknownStop ? null : { units: unconfirmed, stopped: unknownStop };
       return {
         unitsSettled, unitsClosed, unitsTotal, blockers, bindingHolds, waiting, accountLimit, outcomeUnknown,
+        ...(recordedTokens === undefined ? {} : { recordedTokens }),
         ...(run.stopReason === undefined ? {} : { stopReason: run.stopReason }),
         ...(run.stopReason === undefined || run.resumedAt === undefined ? {} : { stopAt: run.resumedAt }),
       };
@@ -8975,7 +8980,7 @@ export class EditorialStore {
          UNION
          SELECT t.book_id, t.kind FROM analysis_task_outcomes o JOIN analysis_task_intents t ON t.task_intent_id = o.task_intent_id
          WHERE (o.classification IN ('completed', 'completed-with-gaps') AND instr(o.canonical_json, ?) > 0)
-            OR (o.classification = 'failed' AND o.result_set_revision_id IS NULL AND instr(o.canonical_json, '"outcome-unknown"') > 0)
+            OR (o.classification IN ('failed', 'cancelled') AND o.result_set_revision_id IS NULL AND instr(o.canonical_json, '"outcome-unknown"') > 0)
        ) ORDER BY book_id, kind`,
     ).all(OUTCOME_UNKNOWN_NOT_RESENT) as SqlRow[];
   }
@@ -9000,7 +9005,7 @@ export class EditorialStore {
     const kinds = (this.#authority.prepare(
       `SELECT kind FROM analysis_result_sets WHERE book_id = ?
        UNION SELECT t.kind FROM analysis_task_intents t JOIN analysis_task_outcomes o ON o.task_intent_id = t.task_intent_id
-       WHERE t.book_id = ? AND o.classification = 'failed' AND o.result_set_revision_id IS NULL ORDER BY kind`,
+       WHERE t.book_id = ? AND o.classification IN ('failed', 'cancelled') AND o.result_set_revision_id IS NULL ORDER BY kind`,
     ).all(bookId, bookId) as SqlRow[])
       .map((row) => asString(row.kind)).filter((kind) => unconfirmedSurfaceOf(kind) === surface);
     const ranges: UnconfirmedOutcomeRecord[] = [];

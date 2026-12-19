@@ -127,7 +127,7 @@ function withDatabase<T>(readOnly: boolean, operation: (database: DatabaseSync) 
 
 
 describe('取消任务 over the real store', () => {
-  it('keeps an active unknown range distinct from read and unattempted ranges before cancelling', async () => {
+  it.each(['keep', 'discard'] as const)('distinguishes unknown ranges, accounts for late answers and honours %s', async (partial) => {
     fixture = await loadModelFixture(FIXTURES_ROOT, 'sample1-baseline-outcome-unknown');
     const store = await openWithRoute();
     let held = false;
@@ -163,12 +163,33 @@ describe('取消任务 over the real store', () => {
         expect(page.digest).toBe(digest);
       }
       expect(store.inspectBaselineAnalysis(bookId, progress)).toEqual(beforeReads);
-      expect(store.requestBaselineAnalysisCancel(bookId, taskIntentId)).toBe(runRecordId);
+      expect(plan.runControl!.cancel.recordedTokens).toBeGreaterThanOrEqual(0);
+      const input = { bookId, ref: taskIntentId, kind: 'baseline-analysis', action: 'cancel' } as const;
+      const cancellation = { runRecordId, partial };
+      expect(() => store.requestTaskRunControl({ ...input, cancellation: { ...cancellation, runRecordId: bookId } })).toThrow(/运行已经变化/u);
+      expect(store.inspectBaselineAnalysis(bookId, progress)).toEqual(beforeReads);
+      expect(store.requestTaskRunControl({ ...input, cancellation }).runRecordId).toBe(runRecordId);
+      expect(() => store.requestTaskRunControl({ ...input, cancellation: { runRecordId, partial: partial === 'keep' ? 'discard' : 'keep' } })).toThrow(/不能变更/u);
       expect(execution.cancelRun(runRecordId, store.baselineAnalysisLedger)).toBe('stopping');
       releaseHold();
       await execution.whenIdle();
       const cancelled = store.inspectBaselineAnalysis(bookId, progress);
       expect(cancelled.run!.state).toBe('cancelled');
+      const outcome = cancelled.taskOutcome!;
+      expect(outcome.report!.usagePerStage.units.requests).toBe(6);
+      expect(outcome.report!.unitRows.filter(row => row.gapCode === 'outcome-unknown')).toHaveLength(1);
+      expect(store.baselineAnalysisLedger.unconfirmedOutcomesOf(bookId).ranges).toMatchObject([
+        { runRecordId, unitOrdinal: 4, classification: 'cancelled' },
+      ]);
+      expect(store.inspectTaskPlan({ bookId, kind: 'baseline-analysis', ref: taskIntentId }).unconfirmed?.ranges).toHaveLength(1);
+      if (partial === 'discard') {
+        expect(cancelled.resultSetRevision).toBeNull();
+        expect(outcome.resultSetRevisionId).toBeNull();
+        expect(cancelled.run!.transitions.at(-1)?.detail).toContain('丢弃');
+        expect(outcome.safeNextAction).toContain('不会自动重发');
+        store.markCleanShutdown();
+        return;
+      }
       expect(cancelled.resultSetRevision!.coverage.unitsClosed).toBe(5);
       expect(cancelled.resultSetRevision!.gaps.map((gap) => [gap.unitOrdinal, gap.code]))
         .toEqual([[4, 'outcome-unknown'], [7, 'not-attempted'], [8, 'not-attempted']]);
@@ -363,7 +384,8 @@ describe('取消任务 over the real store', () => {
       const queued = store.inspectTaskPlan({ bookId, kind: 'baseline-analysis', ref: taskIntentId }, (id) => execution.progressFor(id));
       expect(queued.state).toEqual({ key: 'running', label: '正在排队' });
       expect(queued.runControl?.cancel.impact).toEqual(['这项任务还没有开始阅读；取消后不会发送任何内容，也不会形成结果集修订版。这项分析不改稿，没有需要撤回的受控动作。']);
-      expect(store.requestBaselineAnalysisCancel(bookId, taskIntentId)).toBe(runRecordId);
+      expect(store.requestTaskRunControl({ bookId, ref: taskIntentId, kind: 'baseline-analysis', action: 'cancel',
+        cancellation: { runRecordId, partial: 'discard' } }).runRecordId).toBe(runRecordId);
       expect(execution.cancelRun(runRecordId, store.baselineAnalysisLedger)).toBe('stopping');
       await execution.whenIdle();
       const cancelled = store.inspectBaselineAnalysis(bookId, () => null);

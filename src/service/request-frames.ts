@@ -1063,9 +1063,14 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
       break;
     }
     case 'controlTaskRun': {
-      const input = requireInput(value.input, ['bookId', 'kind', 'ref', 'action'], tentativeId);
-      if (!validUuid(input.bookId) || !validUuid(input.ref) || !START_WHEN_ONLINE_TASK_KINDS.includes(input.kind as never) ||
+      const input = requireInputWithOptional(value.input, ['bookId', 'kind', 'ref', 'action'], ['cancellation'], tentativeId);
+      if (!validUuid(input.bookId) || !validUuid(input.ref) ||
+          !(START_WHEN_ONLINE_TASK_KINDS.includes(input.kind as never) || (input.kind === 'baseline-analysis' && input.cancellation !== undefined)) ||
           !['pause', 'resume', 'cancel'].includes(input.action as string)) throw new ProtocolError(tentativeId);
+      if (input.cancellation !== undefined) {
+        const choice = requireInput(input.cancellation, ['runRecordId', 'partial'], tentativeId);
+        if (input.action !== 'cancel' || !validUuid(choice.runRecordId) || (choice.partial !== 'keep' && choice.partial !== 'discard')) throw new ProtocolError(tentativeId);
+      }
       break;
     }
     case 'redoTaskPlan': {

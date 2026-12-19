@@ -288,6 +288,28 @@ describe('the status card of a started Task in ordinary mode', () => {
     expect(timer.mock.calls.some((call) => call[1] === 25)).toBe(false);
   });
 
+  it.each([['review-run', 'discard', 'discard-cancel-run'], ['initial-evaluation', 'keep', 'confirm-cancel-run'],
+    ['baseline-analysis', 'discard', 'discard-cancel-run']] as const)('confirms %s with the displayed run and %s', async (kind, partial, button) => {
+    setTechnicalLayerVisible(false);
+    const plan = runningPlan({ kind }, running({ cancel: { reason: null, impact: ['已读完 2 个范围'], recordedTokens: 37 } }));
+    const controlTaskRun = vi.fn(async () => plan);
+    const { root } = await openDrawer(plan, { how: { cancel: true }, api: { controlTaskRun } });
+    expect(text(root, '.task-bar-cancel-lines')).toMatch(/37 tokens.*仍计费.*不会自动重发.*已采纳.*已读完 2/u);
+    root.querySelector('[data-task-drawer-control="keep-running"]')!.click();
+    expect(controlTaskRun).not.toHaveBeenCalled();
+    root.querySelector('[data-task-drawer-control="cancel-run"]')!.click();
+    root.querySelector(`[data-task-drawer-control="${button}"]`)!.click();
+    await vi.waitFor(() => expect(controlTaskRun).toHaveBeenCalledExactlyOnceWith({ kind, ref: plan.ref, action: 'cancel',
+      cancellation: { runRecordId: 'run', partial } }));
+  });
+
+  it('keeps completion counts out of ordinary status', async () => {
+    setTechnicalLayerVisible(false);
+    const { root } = await openDrawer(finishedPlan());
+    expect(text(root, '.task-status-line')).toBe('用时 3 分 12 秒');
+    expect(lines(root).join(' ')).not.toContain('次模型调用');
+  });
+
   it('shows a running Task in at most eight lines: its name, state, progress, stage, model, and its actions', async () => {
     const { root } = await openDrawer(runningPlan());
     await model(root);
@@ -503,7 +525,7 @@ describe('the running card and the times of a Task', () => {
     expect(root.textContent).not.toMatch(/已运行|用时/u);
   });
 
-  it('on completion keeps the work figure and count, without falling back to the report when work is absent', async () => {
+  it('on completion keeps the work figure, without falling back to the report when work is absent', async () => {
     const opened = await openDrawer(runningPlan());
     await model(opened.root);
     opened.inspectTaskOverview.mockImplementation(async () => overviewOf(row('completed')));

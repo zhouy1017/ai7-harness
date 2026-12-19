@@ -2471,11 +2471,18 @@ export class BaselineAnalysisStore {
    * nothing of it ran. A Run already cancelling is named again — the owner that holds it stops it once, and one AI7
    * left behind when it last closed is settled there — and one already cancelled answers as it did.
    */
-  requestCancel(bookId: string, taskIntentId: string): { projection: AnalysisProjection; runRecordId: string | null } {
+  requestCancel(bookId: string, taskIntentId: string, choice?: { runRecordId: string; partial: 'keep' | 'discard' }): { projection: AnalysisProjection; runRecordId: string | null } {
     requireAnalysis(UUID_PATTERN.test(bookId) && UUID_PATTERN.test(taskIntentId), 'ANALYSIS_CANCEL_INVALID', '取消任务的参数无效。');
     const current = this.inspect(bookId);
     const run = current.run;
     requireAnalysis(current.taskIntent?.taskIntentId === taskIntentId && run !== null, 'ANALYSIS_CANCEL_STALE', '这项任务已经变化；无法取消。');
+    if (choice !== undefined) {
+      requireAnalysis(choice.runRecordId === run.runRecordId && (choice.partial === 'keep' || choice.partial === 'discard'),
+        'ANALYSIS_CANCEL_STALE', '这次运行已经变化，请重新查看取消后果。');
+      if (run.state === 'cancelling' || run.state === 'cancelled') {
+        requireAnalysis(choice.partial === this.cancellationDisposition(run.runRecordId), 'ANALYSIS_CANCEL_STALE', '已经确认过取消，不能变更选择。');
+      }
+    }
     if (run.state === 'cancelled') return { projection: current, runRecordId: null };
     if (run.state === 'cancelling') return { projection: current, runRecordId: run.runRecordId };
     requireAnalysis(run.state !== 'awaiting-connectivity' && run.state !== 'authorized', 'ANALYSIS_CANCEL_WAITING', '这项任务还在等待开始；请用等待中的「取消」。');
@@ -2484,8 +2491,22 @@ export class BaselineAnalysisStore {
     requireAnalysis(run.state === 'admitted' || run.state === 'executing' || run.state === 'pausing' || run.state === 'paused' || run.state === 'resumable' ||
       run.state === 'awaiting-clarification',
       'ANALYSIS_CANCEL_NOT_RUNNING', '只有正在运行或暂停中的任务可以取消；它尚未开始或已经结束。');
-    this.recordRunState(run.runRecordId, 'cancelling', { detail: RUN_CANCELLING_DETAIL });
+    this.recordRunState(run.runRecordId, 'cancelling', { detail: RUN_CANCELLING_DETAIL,
+      ...(choice === undefined ? {} : { partialResults: choice.partial }) });
     return { projection: this.inspect(bookId), runRecordId: run.runRecordId };
+  }
+
+  /** Recovery must honour the same decision. Runs predating this choice always kept their results. */
+  cancellationDisposition(runRecordId: string): 'keep' | 'discard' {
+    const row = this.#db.prepare(`SELECT canonical_json, sha256 FROM analysis_run_states WHERE run_record_id = ?
+      AND state = 'cancelling' ORDER BY sequence DESC LIMIT 1`).get(runRecordId) as SqlRow | undefined;
+    if (row === undefined) return 'keep';
+    const json = asString(row.canonical_json);
+    const record = parseCanonicalJson(json);
+    requireAnalysis(sha256Hex(json) === row.sha256 && isRecord(record) && record.runRecordId === runRecordId &&
+      record.state === 'cancelling' && (record.partialResults === undefined || record.partialResults === 'keep' || record.partialResults === 'discard'),
+      'ANALYSIS_RECORD_INVALID', '取消选择无法核对。');
+    return record.partialResults === 'discard' ? 'discard' : 'keep';
   }
 
   /** What settling a cancellation needs of a Run it did not reach through its plan: its Task Intent and its attempt. */

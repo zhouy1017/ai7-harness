@@ -217,6 +217,7 @@ export function repeatTaskRequest(host: TaskRelaunchHost, bookId: string, source
 
 
 export function redoTaskRequest(host: TaskRelaunchHost, input: Pick<ControlTaskRunInput, 'bookId' | 'kind' | 'ref'>) {
+  requireStore(input.kind !== 'baseline-analysis', 'ANALYSIS_REDO_STALE', '请在稿件分析中重新核对计划。');
   if (input.kind === 'review-run') return { kind: input.kind, ...host.reviewRedo(input.bookId, input.ref) };
   const ledger = host.ledger(input);
   const projection = ledger.inspect(input.bookId);

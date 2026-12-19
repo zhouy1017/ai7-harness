@@ -285,6 +285,7 @@ interface ActiveRun {
   readonly runRecordId: string;
   /** The ledger this Run was dispatched from; every read and write of the Run goes through it. */
   readonly ledger: BaselineAnalysisStore;
+  recordedUsage?: { inputTokens: number; outputTokens: number };
   readonly unitActivities: Map<number, import('../../shared/protocol.js').AnalysisInFlightUnitProjection>;
   readonly progress: {
     unitsTotal: number;
@@ -1082,7 +1083,9 @@ export class BaselineAnalysisExecutionOwner {
     if (active !== undefined) {
       const inFlightUnits = [...active.unitActivities.values()].sort((left, right) => left.unitOrdinal - right.unitOrdinal).map((unit) => ({ ...unit }));
       const first = inFlightUnits[0];
-      return { ...active.progress, attemptState: first?.attemptState ?? attemptStateOf(active),
+      return { ...active.progress,
+        ...(active.recordedUsage === undefined ? {} : { recordedTokens: active.recordedUsage.inputTokens + active.recordedUsage.outputTokens }),
+        attemptState: first?.attemptState ?? attemptStateOf(active),
         ...(this.#live() === null ? {} : { inFlightUnits,
           ...(active.progress.stage === 'units' ? { currentUnitOrdinal: first?.unitOrdinal ?? null, currentUnitStartedAt: first?.admittedRequestStartedAt ?? null } : {}) }) };
     }
@@ -2622,6 +2625,7 @@ export class BaselineAnalysisExecutionOwner {
       const unitRecords: UnitResultRecord[] = [];
       const usage = { inputTokens: 0, outputTokens: 0, requests: 0 };
       let reportedUnitCacheReads = 0;
+      active.recordedUsage = usage;
       // The same turns, counted a second time by the stage they belong to (ADR 0066 §Run Report).
       // Both counters move at the same three call sites, so the report's three revision-facing stages
       // sum to the revision's own usage by construction rather than by subtracting one from another.
@@ -4055,7 +4059,10 @@ export class BaselineAnalysisExecutionOwner {
       const noClosedReason = terminalClassification === 'failed'
         ? synthesisUnavailable !== null && reduction.coverage.unitsClosed > 0 ? synthesisUnavailable
           : `未完成：没有单元读成 · ${majorityGapReason(reduction.gaps) ?? '没有收到可用的模型回答。'}` : null;
-      const revision = noClosedReason !== null ? null : ledger.persistRevision({
+      // Discard only the unpublished revision. The run report, usage and earlier decisions remain evidence.
+      const discarded = active.cancelRequested && ledger.cancellationDisposition(facts.runRecordId) === 'discard'
+        ? '已取消并丢弃本次部分结果。已记录的用量、历史结果和已采纳内容保留。' : null;
+      const revision = discarded !== null || noClosedReason !== null ? null : ledger.persistRevision({
         facts,
         attemptId,
         bindingDigest,
@@ -4082,7 +4089,7 @@ export class BaselineAnalysisExecutionOwner {
         : connectionStop !== null ? { ...LIVE_INTERRUPTIONS['model-connection-unavailable'], detail: `${connectionStop.message}已完成的单元保留。`, summary: `${connectionStop.message}已完成的单元保留。` }
         : LIVE_INTERRUPTIONS[interruptionKey];
       ledger.recordRunState(facts.runRecordId, terminalClassification, {
-        detail: noClosedReason ?? (terminalClassification === 'cancelled'
+        detail: discarded ?? noClosedReason ?? (terminalClassification === 'cancelled'
           ? `运行终态：cancelled；按你的取消在阅读范围之间停止，已完成的结果与缺口均已保留，没有读到的阅读范围记为未尝试；结果集修订版 ${revision?.revisionId ?? null}（Revision ${revision?.ordinal ?? null}）。`
           : interruptionKey === 'material-reference-changed' && materialStop !== null
             ? materialInterruptionMessage(materialStop)
@@ -4138,12 +4145,12 @@ export class BaselineAnalysisExecutionOwner {
         runRecordId: facts.runRecordId,
         classification: terminalClassification,
         resultSetRevisionId: revision?.revisionId ?? null,
-        summary: noClosedReason ?? (terminalClassification === 'cancelled'
+        summary: discarded ?? noClosedReason ?? (terminalClassification === 'cancelled'
           ? `已按你的要求取消：${reduction.coverage.label}；${reduction.reducerClosure.label}；${reduction.assurance.label}。`
           : interruption === null
             ? `${reduction.coverage.label}；${reduction.reducerClosure.label}；${reduction.assurance.label}。`
             : `${interruption.summary}${reduction.coverage.label}；${reduction.reducerClosure.label}；${reduction.assurance.label}。`),
-        safeNextAction: interruption === null
+        safeNextAction: discarded !== null ? '可查看运行记录。已发送的请求可能仍会计费，结果未知的请求不会自动重发。' : interruption === null
           ? (definition.safeNextActions ?? SAFE_NEXT_ACTIONS)[terminalClassification]
           : liveInterruption === 'run-budget-ceiling-reached' && (live === null || production !== null) ? BUDGET_REACHED_NEXT_ACTION : interruption.safeNextAction,
         // Run Budget Ceiling Reached, named (Issue #51, S16a; MODEL-016): the ceiling, what the Run used, and what it read.

@@ -837,7 +837,7 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
     }
     // The summary stays open only while there is still a Run 取消任务 can name.
     const cancellable = next.runControl?.cancel.reason === null || betweenReviewCategories(next);
-    if (!cancellable) cancelConfirmShown = false;
+    if (!cancellable || !sameItem || next.runControl?.runRecordId !== plan?.runControl?.runRecordId) cancelConfirmShown = false;
     // …and the unconfirmed list only while the Run stands at 结果待确认.
     if (next.runControl?.outcomeUnknown == null) unconfirmedShown = false;
     // A card's 取消任务 (Issue #423, S77a) opens the summary here, where the cancellation is confirmed; a Run that can no
@@ -2476,17 +2476,25 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
     heading.dataset['taskDrawerControl'] = 'cancel-impact';
     section.setAttribute('aria-labelledby', heading.id);
     const lines = el('ul', 'task-bar-cancel-lines');
-    for (const line of run?.cancel.impact ?? ['这次审阅将结束，已经记录的结果会保留。']) lines.append(el('li', undefined, line));
-    const confirm = control(TASK_BAR_CANCEL_CONFIRM, 'primary', 'confirm-cancel-run');
+    if (run !== null) {
+      const tokens = run.cancel.recordedTokens;
+      const usage = tokens === undefined ? '本次用量尚未核实' : `本次已记录用量 ${tokens} tokens`;
+      lines.append(el('li', undefined, `${usage}。在途请求和重试可能仍计费，结果未知的请求不会自动重发。`));
+      lines.append(el('li', undefined, '丢弃仅影响本次尚未形成成品的部分结果。两种选择都保留历史记录、用量和已采纳内容。'));
+      for (const [index, line] of run.cancel.impact.entries()) lines.append(el('li', undefined, index === 0 ? `选择保留时，${line}` : line));
+    } else lines.append(el('li', undefined, '这次审阅将结束，已经记录的结果会保留。'));
+    const confirm = control(run === null ? TASK_BAR_CANCEL_CONFIRM : '取消并保留部分结果', 'primary', 'confirm-cancel-run');
+    const discard = control('取消并丢弃部分结果', 'secondary', 'discard-cancel-run');
     const keep = control(TASK_BAR_CANCEL_KEEP, 'secondary', 'keep-running');
-    confirm.addEventListener('click', () => void cancelRun());
+    confirm.addEventListener('click', () => void cancelRun(run, 'keep'));
+    discard.addEventListener('click', () => void cancelRun(run, 'discard'));
     keep.addEventListener('click', () => {
       cancelConfirmShown = false;
       if (plan !== null) paintBar(plan);
       bar.querySelector<HTMLElement>('[data-task-drawer-control="cancel-run"]')?.focus();
     });
     const actions = el('div', 'button-row');
-    actions.append(confirm, keep);
+    actions.append(confirm, ...(run === null ? [] : [discard]), keep);
     section.append(heading, lines, actions);
     if (plan !== null && run !== null) {
       const path = 'runControl.cancel.impact';
@@ -2498,7 +2506,7 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
       const more = pageControl(plan, path, TASK_PAGE_NAMES[path]!);
       if (more !== null) section.insertBefore(more, actions);
     }
-    if (working) for (const button of [confirm, keep]) button.disabled = true;
+    if (working) for (const button of [confirm, discard, keep]) button.disabled = true;
     return section;
   }
 
@@ -2639,16 +2647,22 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
     return false;
   }
 
-  async function cancelRun(): Promise<void> {
+  async function cancelRun(shown: TaskPlanRunControlProjection | null, partial: 'keep' | 'discard'): Promise<void> {
     const current = plan;
     const asked = request;
-    if (current === null || (current.runControl === null && !betweenReviewCategories(current)) || !beginWork()) return;
+    if (current === null || !cancelConfirmShown || current.runControl?.runRecordId !== shown?.runRecordId ||
+      (current.runControl === null && !betweenReviewCategories(current)) || !beginWork()) return;
     const generation = statusGeneration;
     options.setStatus('正在取消任务…', 'busy');
     try {
       let cancelling = false;
-      if (betweenReviewCategories(current)) await (options.overviewApiForBook?.(current.bookId) ?? api).cancelReviewRun({ reviewRunId: current.ref });
-      else cancelling = (await controlRun(current, 'cancel')).cancelling;
+      const target = options.overviewApiForBook?.(current.bookId) ?? api;
+      if (betweenReviewCategories(current)) await target.cancelReviewRun({ reviewRunId: current.ref });
+      else if (shown !== null && (current.kind === 'baseline-analysis' || isStartWhenOnlineTaskKind(current.kind))) {
+        const result = await target.controlTaskRun({ kind: current.kind, ref: current.ref, action: 'cancel',
+          cancellation: { runRecordId: shown.runRecordId, partial } });
+        cancelling = result.runControl?.cancelling === true;
+      } else return;
       if (generation !== statusGeneration) return;
       cancelConfirmShown = false;
       // A Run under way stops at its next boundary; one nothing was running settled at once.
