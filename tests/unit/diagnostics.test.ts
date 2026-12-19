@@ -66,7 +66,8 @@ describe('pure diagnostics bundle', () => {
     const versions = /^diagnosticsSummary\.protocol\s*===\s*\(legacy081 \? (\d+) : (\d+)\)$/u.exec(comparison.getText());
     expect(versions?.slice(1)).toEqual(['213', '214']);
     const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-    expect(Number(versions?.[manifest.version === '0.8.1' ? 1 : 2])).toBe(SERVICE_PROTOCOL_VERSION);
+    const requiredProtocol = Number(versions?.[manifest.version === '0.8.1' ? 1 : 2]);
+    expect(requiredProtocol).toBe(SERVICE_PROTOCOL_VERSION);
 
     // Only an unbroken chain of && makes the comparison mandatory for this check.
     let condition = comparison;
