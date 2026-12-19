@@ -2613,8 +2613,8 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     try {
       const result = await runAuthoritativeMutation(() => {
         const current = editor!.currentWindow();
-        const input = { manuscriptId: current.manuscriptId, branchId: current.branchId, expectedWorkingDigest: current.workingDigest, expectedStepId: step.stepId };
-        return action === 'undo' ? api.undoManuscript(input) : api.redoManuscript(input);
+        const input = { manuscriptId: current.manuscriptId, branchId: current.branchId, expectedWorkingDigest: current.workingDigest };
+        return action === 'undo' ? api.undoManuscript({ ...input, expectedStepId: step.stepId }) : api.redoManuscript(input);
       }, async () => {
         await invalidateSearchIfStale('稿件历史状态已变化；先前搜索结果和返回位置已失效。');
         await loadOutline(true);

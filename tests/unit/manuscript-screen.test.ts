@@ -726,6 +726,8 @@ describe('the Manuscript screen lifecycle', () => {
     control.click();
     for (let tick = 0; tick < 60; tick += 1) await Promise.resolve();
     expect(history).toHaveBeenCalledTimes(1);
+    expect(history).toHaveBeenCalledWith({ manuscriptId: initial.manuscriptId, branchId: initial.branchId,
+      expectedWorkingDigest: initial.workingDigest, ...(action === 'undo' ? { expectedStepId: step.stepId } : {}) });
     expect(load.mock.calls.map(([input]) => input.target.kind)).toEqual(['window-start', 'start']);
     expect(status).toHaveBeenLastCalledWith('稿件已刷新。', 'success');
     expect(control.disabled).toBe(false);
