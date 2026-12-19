@@ -3104,7 +3104,7 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   // A just-closed floating card owns two frames for paging only. The reader can open
   // the pane in those same frames. Actual scroll changes already supersede the line.
   columnMeasure = mountColumnMeasure(workspace, editorWindow, () =>
-    !!(edgeNavigation || editor?.isComposing() || editor?.isOwnScroll()));
+    !!(edgeNavigation || editor?.isComposing() || editor?.isOwnScroll('reflow')));
   if (workbench !== undefined) {
     let ledger = workbench.store.get().ledger;
     workbench.store.subscribe(() => { const next = workbench?.store.get().ledger ?? null; if (next !== ledger) { ledger = next; editorialMarks?.refreshComments(); } });

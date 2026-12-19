@@ -77,9 +77,10 @@ export interface BoundedEditor {
    * Whether the scroll container is where this editor itself last put it and the `scroll` event for
    * that has not been seen yet. The surface pages at the pane's edges, and a restored position is not
    * the editor reaching an edge: read as one, it pages away from the window just restored (#474). The
-   * browser revealing the caret when focus enters the text is the same kind of scroll (#485).
+   * browser revealing the caret when focus enters the text is the same kind of scroll for paging
+   * (#485). Focus alone does not move the text when a card returns focus with preventScroll.
    */
-  isOwnScroll(): boolean;
+  isOwnScroll(forAction?: 'paging' | 'reflow'): boolean;
   /**
    * The Editorial Marks this window draws (Issue #407). A window brings its own; a mark command
    * answers with the window's marks and they are set here. They are decorations: the document the
@@ -1365,8 +1366,8 @@ export function mountBoundedEditor(options: MountOptions): BoundedEditor {
       if (!destroyed) view.dispatch(view.state.tr.setMeta(EDITOR_MOTION_META, { blockId, range: { fromGrapheme, toGrapheme } }));
     },
     isComposing: () => composing,
-    isOwnScroll: () =>
-      smoothJump || focusReveal !== undefined || (ownScroll !== undefined && options.scrollContainer.scrollTop === ownScroll.top),
+    isOwnScroll: (forAction = 'paging') =>
+      smoothJump || (forAction === 'paging' && focusReveal !== undefined) || (ownScroll !== undefined && options.scrollContainer.scrollTop === ownScroll.top),
     setMarks: (marks, truncated, page) => {
       if (destroyed) return;
       const { marksPage: _held, ...rest } = windowProjection;

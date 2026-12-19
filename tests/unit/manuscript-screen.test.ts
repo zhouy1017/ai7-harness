@@ -138,7 +138,7 @@ vi.mock('../../src/renderer/editor.js', async (importOriginal) => ({
       currentBlockStyle: () => ({ kind: 'paragraph', level: null }),
       setBlockStyle: vi.fn(),
       isComposing: () => false,
-      isOwnScroll: () => false,
+      isOwnScroll: (purpose = 'paging') => columnScroll.focused && purpose === 'paging',
       protection: () => null,
       destroy: () => children.destroyed.push('editor'),
     };
@@ -622,6 +622,14 @@ describe('the Manuscript screen lifecycle', () => {
     await Promise.resolve();
     expect(load).not.toHaveBeenCalled();
     columnScroll.owned = false;
+    // A card just returned focus to the editor without scrolling. Opening a pane
+    // may keep the line now, but a scroll at the edge must still not page away.
+    columnScroll.focused = true;
+    expect(columnScroll.busy()).toBe(false);
+    pane.dispatchEvent({ type: 'scroll' });
+    await Promise.resolve();
+    expect(load).not.toHaveBeenCalled();
+    columnScroll.focused = false;
     pane.dispatchEvent({ type: 'scroll' });
     await Promise.resolve();
     await Promise.resolve();
@@ -1040,10 +1048,13 @@ describe('a derivative document on 稿件 (Issues #1403–#1405)', () => {
 
 vi.mock('../../src/renderer/right-column.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/renderer/right-column.js')>(),
-  mountColumnMeasure: () => ({ destroy: vi.fn(), resetReadingLine: vi.fn(), beforeColumnChange: vi.fn(), ownsScroll: () => columnScroll.owned }),
+  mountColumnMeasure: (_workspace: HTMLElement, _editor: HTMLElement, busy: () => boolean) => {
+    columnScroll.busy = busy;
+    return { destroy: vi.fn(), resetReadingLine: vi.fn(), beforeColumnChange: vi.fn(), ownsScroll: () => columnScroll.owned };
+  },
 }));
 /** Whether the column measure says the pane's offset is the one it just put the reading block back at. */
-const columnScroll = vi.hoisted(() => ({ owned: false }));
+const columnScroll = vi.hoisted(() => ({ owned: false, focused: false, busy: (): boolean => false }));
 
 /** The shell around the screen with the real drawer, wired as `index.ts` wires them, and in `replaceScreen`'s order. */
 function columnShell() {
