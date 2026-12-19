@@ -4,7 +4,7 @@ import { taskCardView, TASK_PAGE_GROUP_LABELS, TASK_PANEL_GROUP_LABELS } from '.
 import { mountTaskOverview, taskOverviewCard } from '../../src/renderer/tasks-overview.js';
 import { globalAttentionStateLabel } from '../../src/renderer/global-attention-labels.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
-import { composeTaskOverview } from '../../src/service/task-overview.js';
+import { composeTaskOverview, withRunningProgress } from '../../src/service/task-overview.js';
 import type { GlobalAttentionGroupKey, GlobalAttentionItemProjection, GlobalAttentionStateKey, RendererApi, ResumableStopReason, TaskOverviewItemProjection } from '../../src/shared/protocol.js';
 
 /** Every state a task card can carry, with the 待我处理 group the service files it under. */
@@ -42,6 +42,17 @@ beforeEach(() => setTechnicalLayerVisible(false));
 afterEach(() => setTechnicalLayerVisible(true));
 
 describe('the task card view (Issue #1680)', () => {
+  it('keeps the running card and explains an unreadable range until progress recovers', () => {
+    const item = attention('analysis-running', 'active');
+    const projection = composeTaskOverview({ groups: [{ key: 'active', items: [item], total: 1 }],
+      actionableCount: 0, running: true, processing: { state: 'local' } }, 2, () => null);
+    const unavailable = withRunningProgress(projection, () => null, () => null);
+    expect(taskCardView(unavailable.groups.flatMap(group => group.items)[0]!)).toMatchObject({
+      pageGroup: 'running', line: '暂时无法核实任务范围。请稍后刷新进度。',
+    });
+    const recovered = withRunningProgress(projection, () => null, () => ({ units: [{ ordinal: 1, headingText: null }] }));
+    expect(taskCardView(recovered.groups.flatMap(group => group.items)[0]!).line).toContain('已完成约 0%');
+  });
   it('says every state in 待我处理\'s words, places it, and leaves no state without a way on', () => {
     const rows: Array<[string, string, string, string, string]> = [];
     for (const [state, group] of [...CARD_STATES, ...DIALOGUE_STATES]) {

@@ -67,6 +67,9 @@ function clock(at: string): string {
 
 function line(item: TaskOverviewItemProjection, group: TaskPageGroup): string {
   const state = item.attention.state;
+  if ((group === 'running' || group === 'queued') && item.progress === null && item.detail && item.target.kind !== 'dialogue') {
+    return serviceWords(item.detail);
+  }
   if (state === 'analysis-running' || state === 'review-running') {
     // Ordinary mode reads a share of the work, never the reading ranges counted (Issue #1431 item 106).
     return item.progress === null ? '正在处理稿件。' : `${technicalWords(`已完成 ${item.progress.done} / ${item.progress.total} 个阅读范围`, `已完成约 ${item.progress.total === 0 ? 0 : Math.floor((item.progress.done / item.progress.total) * 100)}%`)}${!technicalLayerVisible || item.progress.elapsedMs === null ? '' : `，已用时 ${Math.floor(item.progress.elapsedMs / 60000)} 分钟`}${item.progress.modelWaiting ? '，等待模型回答' : ''}。`;

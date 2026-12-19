@@ -3098,10 +3098,15 @@ export class BaselineAnalysisStore {
       JOIN analysis_plan_records p ON p.task_intent_id = r.task_intent_id AND p.plan_version = v.ordinal AND p.component = 'coverage-manifest'
       WHERE r.run_record_id = ?`).get(runRecordId);
     if (!row || sha256Hex(asString(row.canonical_json)) !== row.sha256 || sha256Hex(asString(row.envelope)) !== row.digest) return null;
-    const manifest = parseCanonicalJson(asString(row.canonical_json)) as CoverageManifestProjection;
-    const envelope = parseCanonicalJson(asString(row.envelope));
-    return isRecord(envelope) && Array.isArray(manifest?.units) && envelope.coverageManifestDigest === manifest.digest &&
-      manifestDigestIsExact(manifest) ? manifest : null;
+    try {
+      const manifest = parseCanonicalJson(asString(row.canonical_json)) as CoverageManifestProjection;
+      const envelope = parseCanonicalJson(asString(row.envelope));
+      return isRecord(envelope) && Array.isArray(manifest?.units) && manifest.units.every(unit => isRecord(unit) && Number.isSafeInteger(unit.ordinal)) &&
+        envelope.coverageManifestDigest === manifest.digest && manifestDigestIsExact(manifest) ? manifest : null;
+    } catch (error) {
+      if (error instanceof AnalysisError && (error.code === 'ANALYSIS_RECORD_INVALID' || error.code === 'ANALYSIS_CANONICAL_INVALID')) return null;
+      throw error;
+    }
   }
 
   /**
