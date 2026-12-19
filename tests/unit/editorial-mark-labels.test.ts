@@ -90,6 +90,9 @@ describe('the wording of the Mark surface', () => {
     // The record keeps the service's level name; ordinary mode says it in the list's word, developer mode shows the record.
     expect(markSourceLine(card)).toBe('模型甲@高 · 任务「润色这段」');
     expect(markSourceLine(card, true)).toContain('raw-model-id@high');
+    const go = { ...card, source: { ...card.source, modelLabel: 'kimi-k3', modelTechnicalLabel: 'OpenCode Go · kimi-k3' } };
+    expect(markSourceLine(go)).toContain('Kimi K3');
+    expect(markSourceLine(go, true)).toContain('OpenCode Go · kimi-k3');
     expect(markSourceLine({ ...card, source: { ...card.source, modelLabel: 'AI7 本地检查' } })).toBe('AI7 本地检查 · 任务「润色这段」');
   });
 

@@ -70,6 +70,8 @@ describe('the 思考强度 list of one model', () => {
 
   it('says a frozen 名称@档位 label in the list’s words, and leaves the record’s own form to developer mode', () => {
     expect(modelEffortWords('模型甲@high')).toBe('模型甲@高');
+    expect(modelEffortWords('kimi-k3@high、other-kimi-k3、kimi-k3-preview')).toBe('Kimi K3@高、other-kimi-k3、kimi-k3-preview');
+    expect(modelEffortWords('kimi-k3@high', true)).toBe('kimi-k3@high');
     expect(modelEffortWords('模型甲@none')).toBe('模型甲@不启用思考');
     expect(modelEffortWords('模型甲@8192')).toBe('模型甲@思考上限 8192');
     // No level, a level with no word of its own, and a name that merely holds an @ are shown as recorded.

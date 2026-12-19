@@ -28,6 +28,16 @@ const input = (record = RECORD): ReportExportInput => ({ bookTitle: '示例书�
 const text = (bytes: Uint8Array | null): string => new TextDecoder().decode(bytes!);
 
 describe('the /2 审阅报告 as a file', () => {
+  it('spells the recorded model consistently without substituting a different model or changing history', () => {
+    const record = { ...RECORD, run: { ...RECORD.run, modelLabel: 'kimi-k3、kimi-k3-custom' } };
+    for (const format of ['markdown', 'pdf', 'docx'] as const) {
+      const bytes = renderReportExport(input(record), format, { emit: true }).bytes!;
+      const file = format === 'docx' ? strFromU8(unzipSync(bytes)['word/document.xml']!) : text(bytes);
+      expect(file).toContain('Kimi K3、kimi-k3-custom');
+    }
+    expect(record.run.modelLabel).toBe('kimi-k3、kimi-k3-custom');
+  });
+
   it('uses the same chapter-relative places and draft number without rewriting historical positions', () => {
     const markdown = text(renderReportExport(input(), 'markdown', { emit: true }).bytes);
     const page = text(renderReportExport(input(), 'pdf', { emit: true }).bytes);

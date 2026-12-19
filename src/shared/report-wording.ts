@@ -63,6 +63,11 @@ export function reviewReportVersionLine(version: number, generatedAtLabel: strin
   return `第 ${version} 版 · 生成于 ${generatedAtLabel}`;
 }
 
+/** Older OpenCode Go runs recorded the model ID. Preserve variants, route labels and any effort suffix. */
+export function recordedModelName(label: string): string {
+  return label.replace(/(^|[、\s])kimi-k3(?=$|[@、\s。；])/gu, '$1Kimi K3');
+}
+
 /** Keep a named historic revision verbatim. */
 export function reviewDraftLabel(revision: string): string {
   return revision.replace(/^r(\d+)$/iu, '第 $1 稿');

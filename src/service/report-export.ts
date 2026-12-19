@@ -15,7 +15,7 @@ import {
   reviewCountsLine,
   reviewReportAppendixLine,
   reviewReportConfigurationLine,
-  reportLocationIndex, reportLocation, reviewDraftLabel,
+  reportLocationIndex, reportLocation, reviewDraftLabel, recordedModelName,
   reviewReportExcludedLine,
   reviewReportFindingHeading,
   REVIEW_ADOPTED_LABEL,
@@ -87,7 +87,7 @@ function layoutOf(input: ReportExportInput): ReportLayout {
   return {
     title: `${input.bookTitle} · ${REVIEW_REPORT_HEADING}`,
     synthesis: record.synthesis === undefined ? [] : ['全书审阅统合总结', ...reviewSynthesisLines(record.synthesis)],
-    meta: `${record.run.label}审阅 · ${record.run.scopeLabel} · ${reviewDraftLabel(record.run.manuscript.revisionLabel)} · 报告${reviewReportVersionLine(input.version, localInstantLabel(input.generatedAt))}${record.run.modelLabel ? ` · ${record.run.modelLabel}` : ''}`,
+    meta: `${record.run.label}审阅 · ${record.run.scopeLabel} · ${reviewDraftLabel(record.run.manuscript.revisionLabel)} · 报告${reviewReportVersionLine(input.version, localInstantLabel(input.generatedAt))}${record.run.modelLabel ? ` · ${recordedModelName(record.run.modelLabel)}` : ''}`,
     overview: {
       title: record.overview.title,
       columns: REVIEW_REPORT_OVERVIEW_COLUMNS,
@@ -396,11 +396,12 @@ function publishedReportDocx(input: ReportExportInput): Uint8Array {
       `<w:spacing w:after="240"/>${center}`, `<w:color w:val="777777"/>${size(19)}`),
     ...(record.synthesis?.summary == null ? [] : [styled('全书审阅统合总结', 'Heading1'),
       // The summary's own source mark: the model 生成统合总结 used when it differs from the Run's (Issue #1506).
-      ...((record.synthesis.modelLabel ?? record.run.modelLabel) === undefined ? [] : [publishedParagraph((record.synthesis.modelLabel ?? record.run.modelLabel)!)]),
+      ...((record.synthesis.modelLabel ?? record.run.modelLabel) === undefined ? [] : [publishedParagraph(recordedModelName((record.synthesis.modelLabel ?? record.run.modelLabel)!))]),
       ...reviewSynthesisLines(record.synthesis).map((line) => publishedParagraph(line))]),
     styled('一、审阅说明', 'Heading1'),
     publishedParagraph(`本次审阅对象为《${input.bookTitle}》${extentLabel === null ? '' : `（${extentLabel}）`}，${reviewDraftLabel(record.run.manuscript.revisionLabel)}，审阅范围：${record.run.scopeLabel}。` +
       (record.compilation === undefined ? '' : `本报告汇总本书 ${record.compilation.runCount} 次审阅的发现，同一问题只列一次。`)),
+    ...(record.run.modelLabel ? [publishedParagraph(`审阅模型：${recordedModelName(record.run.modelLabel)}`)] : []),
     publishedParagraph(`审阅维度：${reviewed.join('、')}。各维度的依据如下：`),
     ...record.categorySummaries.entries.map((entry) => styled(`• ${entry.label}：${entry.basisStatement}`, 'ListParagraph')),
     publishedParagraph('每条问题包含四项：问题简述、问题所对应的原文（与稿件逐字一致，可直接检索定位）、建议修改后的文本、修改建议的原因与理由；知识性/事实性类问题另附“引用来源”，每个来源给出原始网址或出处、相关片段及支持结论的说明。'),
