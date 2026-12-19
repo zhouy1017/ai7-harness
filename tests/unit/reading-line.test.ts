@@ -70,6 +70,38 @@ it('corrects the 66px left by native anchoring before resize, but lets an actual
   p.tracking.destroy();
 });
 
+it('does not restore an edge reached under a floating form when its height disappears', () => {
+  const p = page();
+  p.busy(true);
+  p.editor.scrollTop = p.editor.scrollHeight - p.editor.clientHeight;
+  p.move(3539);
+  p.dispatch('pointerup');
+  p.dispatch('scrollend'); p.paint();
+  vi.advanceTimersByTime(1500); p.paint();
+  expect(p.hit).toHaveBeenCalledTimes(1);
+  p.busy(false);
+  p.editor.scrollHeight -= 240;
+  p.editor.scrollTop -= 240;
+  p.move(3420, 825);
+  expect(p.placed).not.toHaveBeenCalled();
+  expect(p.editor.scrollTop).toBe(4160);
+  p.tracking.destroy();
+});
+
+it('samples the new line once a programmatic jump settles', () => {
+  const p = page();
+  p.busy(true);
+  p.editor.scrollTop += 120;
+  p.dispatch('scrollend'); p.paint();
+  p.move(259);
+  p.busy(false);
+  vi.advanceTimersByTime(150); p.paint();
+  p.move(325);
+  expect(p.editor.scrollTop).toBe(1186);
+  expect(p.placed).toHaveBeenCalledOnce();
+  p.tracking.destroy();
+});
+
 it('keeps the newly visible text when a floating card closes and the pane reopens in the same frame', () => {
   const p = page();
   p.editor.scrollTop = 1080;

@@ -90,7 +90,7 @@ vi.mock('../../src/renderer/editorial-marks.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/renderer/editorial-marks.js')>(),
   mountEditorialMarks: () => {
     const surface = {
-      selectionSpan: vi.fn(), composeProcedures: vi.fn(), openMark: vi.fn(async () => undefined), holdsFloating: () => false,
+      selectionSpan: vi.fn(), composeProcedures: vi.fn(), openMark: vi.fn(async () => undefined), holdsFloating: () => columnScroll.floating,
       ownsScroll: () => false, refreshComments: vi.fn(), reanchor: vi.fn(), destroy: () => children.destroyed.push('marks'),
       quickRevise: vi.fn(() => false), revealRevision: vi.fn(async () => undefined), recordAndApplyEditorRevision: vi.fn(async () => 'mark-applied'),
       stepPending: vi.fn(async () => undefined), bookPendingChanged: vi.fn(),
@@ -624,6 +624,9 @@ describe('the Manuscript screen lifecycle', () => {
     columnScroll.owned = false;
     // A card just returned focus to the editor without scrolling. Opening a pane
     // may keep the line now, but a scroll at the edge must still not page away.
+    columnScroll.floating = true;
+    expect(columnScroll.busy()).toBe(true);
+    columnScroll.floating = false;
     columnScroll.focused = true;
     expect(columnScroll.busy()).toBe(false);
     pane.dispatchEvent({ type: 'scroll' });
@@ -1058,7 +1061,7 @@ vi.mock('../../src/renderer/right-column.js', async (importOriginal) => ({
   },
 }));
 /** Whether the column measure says the pane's offset is the one it just put the reading block back at. */
-const columnScroll = vi.hoisted(() => ({ owned: false, focused: false, busy: (): boolean => false }));
+const columnScroll = vi.hoisted(() => ({ owned: false, focused: false, floating: false, busy: (): boolean => false }));
 
 /** The shell around the screen with the real drawer, wired as `index.ts` wires them, and in `replaceScreen`'s order. */
 function columnShell() {

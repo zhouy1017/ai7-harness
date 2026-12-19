@@ -6,7 +6,7 @@ export function trackReadingLine(editor: HTMLElement, prose: HTMLElement, placed
   let timer: ReturnType<typeof setTimeout> | undefined;
   let frame: number | undefined;
   const sample = () => {
-    if (composing || editor.scrollTop <= 0) return;
+    if (composing || editor.scrollTop <= 0 || busy()) return;
     const view = editor.getBoundingClientRect();
     const glyph = (node: Node | null | undefined, offset: number) => {
       if (node?.nodeType !== Node.TEXT_NODE || !node.nodeValue || !prose.contains(node)) return;
@@ -49,6 +49,9 @@ export function trackReadingLine(editor: HTMLElement, prose: HTMLElement, placed
   };
   const reset = () => { line = undefined; remember(); };
   const settle = () => {
+    // A floating form can put the pane at a page edge. This is not a reading
+    // position to restore after the form and its extra height disappear.
+    if (busy()) { cancelSample(); line = undefined; idle(); return; }
     if (!line || line.scroll !== editor.scrollTop) reset();
   };
   const idle = () => {
@@ -88,7 +91,7 @@ export function trackReadingLine(editor: HTMLElement, prose: HTMLElement, placed
   });
   resize.observe(editor);
   resize.observe(prose);
-  const moving = () => { line = undefined; idle(); };
+  const moving = () => { if (frame !== undefined) cancelSample(); line = undefined; idle(); };
   const listeners = { scrollend: settle, compositionstart: start, compositionend: end,
     input: moving, wheel: moving, touchmove: moving, pointerup: remember, keyup: idle };
   for (const [name, listener] of Object.entries(listeners)) editor.addEventListener(name, listener, { passive: true });
@@ -99,7 +102,7 @@ export function trackReadingLine(editor: HTMLElement, prose: HTMLElement, placed
     // the pending pointerup frame. Sample the still-visible text before hiding it.
     beforeColumnChange() {
       cancelSample();
-      if (!busy()) line = sample();
+      line = sample();
     },
     destroy() {
       cancelSample();
