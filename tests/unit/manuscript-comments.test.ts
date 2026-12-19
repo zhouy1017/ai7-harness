@@ -1741,6 +1741,24 @@ describe('comments command parity and refresh continuity', () => {
       expect(cardIds(ui)).toEqual(['m0', 'm1', 'm2']);
     });
 
+    it('explains an open superseded by 显示更多 and keeps the page and focus where the editor left them', async () => {
+      const ui = await dense();
+      const answer = deferred<EditorialMarkCardProjection>();
+      ui.get.mockImplementationOnce(() => answer.promise);
+      ui.setPage(pageOf([0, 1, 2], 3, 3));
+      await paint();
+      const row = ui.pane.querySelector<HTMLElement>('[data-comment-card="m0"]')!;
+      (row as unknown as MiniElement).dispatchEvent({ type: 'keydown', key: 'Enter' });
+      ui.pageAt.mockResolvedValueOnce(pageOf([3, 4], 2, null));
+      press(ui); await paint();
+      const focus = document.activeElement, scroll = ui.scroll.scrollTop;
+      answer.resolve(cards[0]!); await paint();
+      expect(ui.held()).toHaveLength(5);
+      expect(ui.status).toHaveBeenCalledWith(expect.stringContaining('重新打开这条批注'), 'error');
+      expect(document.activeElement).toBe(focus);
+      expect(ui.scroll.scrollTop).toBe(scroll);
+    });
+
     it.each([0, 73])('keeps the first visible paragraph fixed when earlier applied badges add %i pixels', async shift => {
       const ui = await dense();
       const previous = document.createElement('p');

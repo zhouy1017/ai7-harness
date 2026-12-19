@@ -2982,7 +2982,13 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       const current = editor.currentWindow();
       cardCache.sync(current);
       const card = await cardCache.current(markId, () => api.getEditorialMarkCard({ manuscriptId: current.manuscriptId, branchId: current.branchId, markId }));
-      if (destroyed || !card || editor.currentWindow() !== current || !stillRequested()) return;
+      if (destroyed || !stillRequested()) return;
+      const now = editor.currentWindow();
+      if (now.bookId !== current.bookId || now.manuscriptId !== current.manuscriptId || now.branchId !== current.branchId) return;
+      if (!card || now !== current) {
+        options.setStatus('批注列表已更新，请重新打开这条批注。', 'error');
+        return;
+      }
       scheduleCommentsLayout();
       showCard(card, form ? (cancel) => form(card, cancel) : undefined);
     } catch (error) {
