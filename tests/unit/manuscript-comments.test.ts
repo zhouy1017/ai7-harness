@@ -175,6 +175,7 @@ describe('comments command parity and refresh continuity', () => {
     const create = miniDocument.createElement;
     vi.spyOn(miniDocument, 'createElement').mockImplementation((tag) => {
       const node = create(tag);
+      if (tag === 'textarea') Object.assign(node, { select: () => node.setSelectionRange(0, node.value.length) });
       Object.assign(node, { moveBefore: (child: MiniElement, before: MiniElement | null) => node.insertBefore(child, before) });
       Object.assign(node, { style: {}, clientHeight: 600, getClientRects: () => [node.getBoundingClientRect()], getBoundingClientRect: () => ({ top: 50, bottom: 230, left: 600, right: 920, width: 320, height: 180 }) });
       let hidden = false;
@@ -2101,6 +2102,26 @@ describe('comments command parity and refresh continuity', () => {
       expect(ui.update.mock.calls.at(-1)?.[0]).toMatchObject({ markId: 'm4', action: 'set-status', status: 'resolved' });
     });
   });
+  it.each(['replace-current', 'revise'] as const)('sends only the creation ID of the new %s card for undo (#1973)', async kind => {
+    const ui = mount(suggestion);
+    if (kind === 'replace-current') {
+      await mounted!.recordAndApplyEditorRevision({ blockId: 'block', blockDigest: 'digest', fromGrapheme: 0, toGrapheme: 2, text: '合成' }, '新词');
+    } else {
+      ui.setRange('range');
+      expect(mounted!.quickRevise()).toBe(true);
+      await paint();
+      const form = ui.scroll.querySelector<HTMLFormElement>('[data-mark-composer] form')!;
+      form.querySelector<HTMLTextAreaElement>('[data-mark-field="proposedText"]')!.value = '新词';
+      (form as unknown as MiniElement).dispatchEvent({ type: 'submit' });
+      await paint();
+    }
+    expect(ui.create).toHaveBeenCalledOnce();
+    const clientMarkId = ui.create.mock.calls[0]![0]['clientMarkId'];
+    expect(clientMarkId).toEqual(expect.any(String));
+    expect(ui.apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      markId: 'new', editorRevision: { kind, clientMarkIds: [clientMarkId] },
+    }));
+  });
   it('decides a focused card with A and R through its own buttons, never from a field or while composing, then focuses the next (#1523)', async () => {
     const second = { ...suggestion, markId: 'second', fromGrapheme: 3, toGrapheme: 5 }, third = { ...suggestion, markId: 'third', fromGrapheme: 6, toGrapheme: 8 };
     const ui = mount(suggestion, [second, third]); await paint();
@@ -2122,6 +2143,7 @@ describe('comments command parity and refresh continuity', () => {
     expect(ui.apply).not.toHaveBeenCalled();
     press(first, 'a'); await paint();
     expect(ui.apply).toHaveBeenCalledTimes(1); expect(ui.apply.mock.calls[0]?.[0]).toMatchObject({ markId: 'comment', interaction: 'accept-and-apply' });
+    expect(ui.apply.mock.calls[0]?.[0]).not.toHaveProperty('editorRevision');
     expect(selectedCard(ui.pane)).toBe('second'); expect(document.activeElement).toBe(row(ui.pane, 'second'));
     press(row(ui.pane, 'second'), 'a', { repeat: true }); press(row(ui.pane, 'second'), 'r', { repeat: true }); await paint();
     expect(ui.apply).toHaveBeenCalledTimes(1); expect(ui.decide).not.toHaveBeenCalled();
