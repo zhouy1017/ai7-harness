@@ -280,6 +280,11 @@ export class PlatformToolSession implements PlatformToolOwner {
    */
   get repeatedLookup(): boolean { return this.#breaker.stoppedForRepetition; }
 
+  #lookupStopped() {
+    return refusal(this.repeatedLookup
+      ? '同一检索请求已连续重复三次，本段联网核查未完成。' : '联网核查未完成：本单元的工具往返已达到熔断上限。');
+  }
+
   get unitDisclosure(): '联网核查已完成' | '联网核查未完成' | null {
     if (this.#breaker.state === 'tripped' || this.#unitNativeSearch === 'failed') return '联网核查未完成';
     if (this.#unitNativeSearch === 'answered') return '联网核查已完成';
@@ -690,7 +695,7 @@ export class PlatformToolSession implements PlatformToolOwner {
       this.#unitSearchQuery = digest;
       const reused = this.#runResults.get(digest);
       if (reused !== undefined) {
-        if (this.#observeWeb(this.#dispatchState(call, call.dispatch), digest) === 'tripped') return refusal('联网核查未完成：本单元的工具往返已达到熔断上限。');
+        if (this.#observeWeb(this.#dispatchState(call, call.dispatch), digest) === 'tripped') return this.#lookupStopped();
         this.#unitSearchHasResult = reused.sourceUrl !== null && reused.text !== '[]';
         const kept = this.#searchSnapshots.get(digest);
         if (kept !== undefined) { this.#unitCaptures.push({ tool: 'websearch', snapshot: kept }); this.#unitSearches = 1; }
@@ -699,8 +704,7 @@ export class PlatformToolSession implements PlatformToolOwner {
     }
     const verdict = this.#observeWeb(this.#dispatchState(call, call.dispatch), toolArgumentsDigest(args));
     if (verdict === 'duplicate') return refusal('同一工具调用已在本单元内执行过；不再重复。请使用已有结果。');
-    if (verdict === 'tripped') return refusal(this.repeatedLookup
-      ? '同一检索请求已连续重复三次，本段联网核查未完成。' : '联网核查未完成：本单元的工具往返已达到熔断上限。');
+    if (verdict === 'tripped') return this.#lookupStopped();
     if (args.tool === 'webfetch') {
       if (this.#sourceExcluded(args.url) || this.#claimAccounting?.sourceExcluded(args.url)) return refusal('该来源已被编辑排除；历史记录仍保留。');
       const fetched = this.#fetchedPages.get(args.url);

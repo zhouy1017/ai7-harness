@@ -182,15 +182,21 @@ describe('frozen backend egress and per-Run tool accounting', () => {
     }
   });
 
-  it('still counts cached query round trips toward the unit breaker', async () => {
+  it.each([false, true])('counts cached lookups against both limits (alternating %s)', async alternating => {
     let sends = 0;
     const session = new PlatformToolSession({ binding, scope, broker: new CredentialBroker({ resolve: async () => 'synthetic-key' }),
       purpose: 'provider-free-breaker', admitHost: admitTicketHost, fetch: async () => { sends += 1; return new Response(JSON.stringify({ results: [] })); },
     });
-    for (let n = 0; n < 128; n += 1) await session.execute({ tool: 'websearch', callId: `call-${n}`, arguments: { query: 'public fact' }, signal: new AbortController().signal, dispatch: { token: Symbol(), active: () => true } });
+    // One original plus three consecutive repeats, or 128 mixed cache hits and refusals.
+    const limit = alternating ? 128 : 3;
+    for (let n = 0; n < limit; n += 1) await session.execute({ tool: 'websearch', callId: `call-${n}`,
+      arguments: { query: alternating && n % 2 ? `other fact ${n}` : 'public fact' },
+      signal: new AbortController().signal, dispatch: { token: Symbol(), active: () => true } });
     expect(session.breakerState).toBe('intact');
-    const last = await session.execute({ tool: 'websearch', callId: 'call-128', arguments: { query: 'public fact' }, signal: new AbortController().signal, dispatch: { token: Symbol(), active: () => true } });
+    const last = await session.execute({ tool: 'websearch', callId: 'last', arguments: { query: 'public fact' }, signal: new AbortController().signal, dispatch: { token: Symbol(), active: () => true } });
     expect(last.text).toContain('联网核查未完成');
+    expect(session.repeatedLookup).toBe(!alternating);
+    if (!alternating) expect(last.text).toContain('连续重复三次');
     expect(session.breakerState).toBe('tripped');
     expect(sends).toBe(1);
   });
