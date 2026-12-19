@@ -1770,7 +1770,10 @@ async function runJourney(
     `document.querySelector('[data-screen="review"] [data-source-sha256]')?.textContent === ${JSON.stringify(sourceSha256)} && document.querySelector('[data-screen="review"] [data-source-bytes]')?.textContent === ${JSON.stringify(String(sourceBytes))} && Array.from(document.querySelectorAll('[data-screen="review"] dd')).some((item) => item.textContent === ${JSON.stringify(degraded ? '按上述降级方式新建图书并导入稿件' : '新建图书并导入稿件')})`,
     'review-source-and-action',
   );
-  await assertRenderer(renderer, `document.querySelector('[data-screen="review"] [data-fidelity-category]') === null && document.querySelector('[data-screen="review"] [data-import-structure="offered"]') === null && document.querySelector('[data-screen="review"] [data-import-structure] :is(input,select,button):enabled') === null && !document.querySelector('#accept-import-degradation') && document.querySelector('.commit-bar button')?.disabled === false`, 'review-ready-without-repeated-tables-or-consent');
+  await assertRenderer(renderer, `document.querySelector('[data-screen="review"] [data-fidelity-category]') === null && !document.querySelector('#accept-import-degradation')`, 'review-without-repeated-tables-or-consent');
+  await assertRenderer(renderer, `document.querySelector('[data-screen="review"] [data-import-structure="offered"]') === null`, 'review-no-second-offer');
+  await assertRenderer(renderer, `document.querySelector('[data-screen="review"] [data-import-structure] :is(input,select,button):enabled') === null`, 'review-structure-locked');
+  await assertRenderer(renderer, `document.querySelector('.commit-bar button')?.disabled === false`, 'review-commit-ready');
   if (structure !== null) {
     await assertRenderer(renderer, `(() => { const sections = document.querySelectorAll('[data-screen="review"] [data-import-structure="stated"]');
       const boxes = Array.from(sections[0]?.querySelectorAll('[data-structure-candidate]') ?? []);
