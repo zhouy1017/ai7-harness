@@ -1,3 +1,4 @@
+import { legacy081 } from './editorial-version.mjs';
 import { IMPORT_LANDING, importHistory } from './short-navigation.mjs';
 import { chooseImportTarget } from './import-page.mjs';
 import { rightColumnGeometry } from './comments-pane.mjs';
@@ -1498,6 +1499,15 @@ async function main() {
     await assertRenderer(renderer, `(() => { const action=document.querySelector('[data-task-authorization-action="inspect-foreground-boundary"]'); const controls=Array.from(document.querySelectorAll('#screen button, #screen input')); return action instanceof HTMLButtonElement && action.isConnected && action.disabled && controls.length>0 && controls.every((control)=>control.disabled) && document.querySelector('[data-task-authorization-terminal="recorded-not-dispatched"]')?.textContent==='已记录授权 · 未派发' && !document.querySelector('[data-foreground-execution-state]'); })()`, 'interruption-remains-fail-closed');
     // The drawer beside the card fails closed with the rest of the window (Issue #418).
     await assertRenderer(renderer, `(() => { const controls=Array.from(document.querySelectorAll('#task-drawer button')); return document.querySelector('#task-drawer')?.hidden===false && controls.length>0 && controls.every((control)=>control.disabled); })()`, 'interruption-drawer-fail-closed');
+    if (!legacy081) {
+      await waitFor(renderer, `document.querySelector('#service-recovery')?.textContent.includes('可能尚未保存') &&
+        document.querySelector('#service-recovery')?.textContent.includes('不要重复开始')`, 'interruption-recovery-available');
+      await clickSelector(renderer, '#service-recovery > button', 'interruption-recovery-tuck');
+      await waitFor(renderer, `document.querySelector('#service-recovery-steps')?.hidden === true`, 'interruption-can-read');
+      await clickSelector(renderer, '#service-recovery > button', 'interruption-recovery-open');
+      await waitFor(renderer, `document.querySelector('#service-recovery-steps')?.hidden === false &&
+        document.querySelector('[data-task-authorization-action="inspect-foreground-boundary"]')?.disabled === true`, 'interruption-guidance-without-reauthorizing');
+    }
     requireJourney(loopback.healthy() && loopback.observedRequests() === 0, 'interruption-zero-network');
   } finally {
     finalCleanupRequested = true;
