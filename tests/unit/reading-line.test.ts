@@ -15,8 +15,9 @@ function page(scrollTop = 1000) {
   vi.stubGlobal('requestAnimationFrame', (fn: () => void) => { frame = fn; return 1; });
   vi.stubGlobal('cancelAnimationFrame', () => { frame = undefined; });
   const paint = () => { const fn = frame; frame = undefined; fn?.(); };
+  let width = 525;
   const editor = Object.assign(new EventTarget(), {
-    scrollTop, scrollHeight: 5000, clientHeight: 600, getBoundingClientRect: () => ({ top: 0, bottom: 600 }),
+    scrollTop, scrollHeight: 5000, clientHeight: 600, getBoundingClientRect: () => ({ top: 0, bottom: 600, width }),
   });
   const block = {};
   const text = (nodeValue: string) => ({ nodeType: 3, nodeValue, parentElement: { closest: () => block } });
@@ -37,7 +38,7 @@ function page(scrollTop = 1000) {
   const placed = vi.fn();
   const tracking = trackReadingLine(editor as unknown as HTMLElement, prose as unknown as HTMLElement, placed, () => busy);
   paint();
-  return { tracking, paint, editor, placed, range, hit, move: (top: number) => { y = top; resize(); },
+  return { tracking, paint, editor, placed, range, hit, move: (top: number, next = width) => { y = top; width = next; resize(); },
     busy: (next: boolean) => { busy = next; }, dispatch: (type: string) => editor.dispatchEvent(new Event(type)),
     decorate: () => { words = [text('合成段落'), text('第六个字')]; } };
 }
@@ -53,6 +54,19 @@ it('holds the same character through wrapping, a decoration redraw and a round t
   expect(p.hit).toHaveBeenCalledTimes(1);
   expect(p.editor.scrollTop).toBe(1000);
   expect(p.placed).toHaveBeenCalledTimes(6);
+  p.tracking.destroy();
+});
+
+it('corrects the 66px left by native anchoring before resize, but lets an actual wheel gesture win', () => {
+  const p = page();
+  p.editor.scrollTop = 800;
+  p.move(139 - 266, 825);
+  expect(p.editor.scrollTop).toBe(734);
+  expect(p.range.getBoundingClientRect().top).toBe(139);
+  p.dispatch('wheel');
+  p.editor.scrollTop = 760;
+  p.move(139, 525);
+  expect(p.editor.scrollTop).toBe(760);
   p.tracking.destroy();
 });
 

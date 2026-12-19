@@ -23,7 +23,7 @@ export function trackReadingLine(editor: HTMLElement, prose: HTMLElement, placed
       const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
       let within = index;
       for (let text = walker.nextNode(); text && text !== node; text = walker.nextNode()) within += text.nodeValue!.length;
-      return { block, within, node, range, top: box.top, scroll: editor.scrollTop };
+      return { block, within, node, range, top: box.top, width: view.width, scroll: editor.scrollTop };
     };
     const selection = document.getSelection();
     const caret = glyph(selection?.focusNode, selection?.focusOffset ?? 0);
@@ -59,10 +59,14 @@ export function trackReadingLine(editor: HTMLElement, prose: HTMLElement, placed
   const end = () => { composing = false; idle(); };
   const resize = new ResizeObserver(() => {
     if (!line || composing || busy()) return;
-    // Paging, a jump or a manual scroll already put the text elsewhere. A shorter page
-    // may instead have clamped the old scroll offset to its new maximum.
+    // Chromium can anchor a different paragraph on a width change before delivering
+    // ResizeObserver. In that case correct just the residual movement of our glyph.
+    // A shorter page can also clamp the old scroll offset to its new maximum.
     const max = editor.scrollHeight - editor.clientHeight;
-    if (line.scroll !== editor.scrollTop && !(line.scroll > max && Math.abs(editor.scrollTop - max) < 1)) return;
+    const width = editor.getBoundingClientRect().width;
+    if (width === line.width && line.scroll !== editor.scrollTop && !(line.scroll > max && Math.abs(editor.scrollTop - max) < 1)) return;
+    line.width = width;
+    line.scroll = editor.scrollTop;
     if (!prose.contains(line.block)) { reset(); return; }
     if (!prose.contains(line.node) || line.range.startContainer !== line.node || line.range.collapsed) {
       const walker = document.createTreeWalker(line.block, NodeFilter.SHOW_TEXT);
@@ -84,9 +88,10 @@ export function trackReadingLine(editor: HTMLElement, prose: HTMLElement, placed
   });
   resize.observe(editor);
   resize.observe(prose);
+  const moving = () => { line = undefined; idle(); };
   const listeners = { scrollend: settle, compositionstart: start, compositionend: end,
-    input: () => { line = undefined; idle(); }, pointerup: remember, keyup: idle };
-  for (const [name, listener] of Object.entries(listeners)) editor.addEventListener(name, listener);
+    input: moving, wheel: moving, touchmove: moving, pointerup: remember, keyup: idle };
+  for (const [name, listener] of Object.entries(listeners)) editor.addEventListener(name, listener, { passive: true });
   remember();
   return {
     reset,
