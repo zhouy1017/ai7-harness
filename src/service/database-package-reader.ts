@@ -258,6 +258,7 @@ export interface DatabasePackageReadOptions {
   readonly dataRoot: string;
   readonly expectedSha256?: string;
   readonly signal?: AbortSignal;
+  readonly checkStore?: (copy: ReturnType<typeof openPackageStore>) => void;
 }
 
 async function packageIndex(handle: FileHandle,size: number) {
@@ -381,6 +382,7 @@ export async function verifyDatabasePackage(
       const database = openPackageStore(sqlitePath!);
       try {
         requireIntact(database.prepare('PRAGMA user_version').get()?.user_version === manifest.schemaRevision);
+        options.checkStore?.(database);
       } finally { database.close(); }
       await verifyCopiedPayloads(sqlitePath!, manifest.members, manifest.schemaRevision, signal);
     } catch (error) {

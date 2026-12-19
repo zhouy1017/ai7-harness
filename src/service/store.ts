@@ -759,7 +759,8 @@ import { DATA_VERSION, DATA_VERSION_FROZEN, dataVersionAt, DataVersionError, Dat
 import { DatabaseExportError, DatabaseExports } from './database-exports.js';
 import { DATA_VERSION_MARKER_UNWRITABLE } from '../shared/data-version-labels.js';
 import { ScheduledBackupError, ScheduledBackups, backupLocationFor } from './scheduled-backups.js';
-import { createStoreAtBaseline, isBaselineRevision, upgradeBaselineSchema } from './baseline-schema.js';
+import { createStoreAtBaseline, isBaselineRevision, requireBaselineSchema } from './baseline-schema.js';
+import { upgradeAdditiveStore } from './additive-upgrade.js';
 import { validateBoundedStore } from './bounded-manuscript.js';
 import { validateConnectionRecords } from './store-schema.js';
 import { installAddedPreinstalledProcedures, validateProcedureDefinitions } from './procedures/definition-store.js';
@@ -1944,9 +1945,11 @@ export class EditorialStore {
       const revision = Number(authority.prepare('PRAGMA user_version').get()?.user_version);
       EditorialStore.#refuseOlder(null, revision);
       requireStore(revision === 0 || isBaselineRevision(revision), 'SCHEMA_UNSUPPORTED', '数据库版本不受支持。');
+      if (revision !== 0 && revision < LATEST_SCHEMA_VERSION) {
+        await upgradeAdditiveStore(authority, dataRoot, softwareVersion);
+      } else if (revision !== 0) requireBaselineSchema(authority);
       configureDatabase(authority, 'FILE');
       if (revision === 0) createStoreAtBaseline(authority, softwareVersion, dataVersionAt(LATEST_SCHEMA_VERSION, classes));
-      else upgradeBaselineSchema(authority, revision);
       validateRequestAdmissionRecords(authority, true);
       try {
         validateWordImportRetentionVersion(authority, true);

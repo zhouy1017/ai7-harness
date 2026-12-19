@@ -9,6 +9,11 @@ import { BASELINE_SCHEMA_REVISION, baselineSchemaObjects, upgradeBaselineSchema 
 import { acquireSkillPackage, ImportedSkills } from '../../src/service/imported-skills.js';
 import { DATA_VERSION, DataVersionLedger, dataVersionMarkerPath, readDataVersionMarker, refuseNewerDataVersion, storeRevisionOnDisk } from '../../src/service/data-version.js';
 import { EditorialStore } from '../../src/service/store.js';
+import * as versions from '../../src/service/data-version.js';
+import { backupLocationFor } from '../../src/service/scheduled-backups.js';
+import { beginUpgrade, resumeUpgrade } from '../../src/service/in-app-upgrade.js';
+import { extractReplacement, replacementStagingFor } from '../../src/service/database-replacement.js';
+import { createUpgradeSample1, legacySampleService } from '../support/upgrade-sample1.js';
 import { FOREIGN_DATABASE, olderDataVersionMessage } from '../../src/shared/data-version-labels.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
@@ -99,6 +104,63 @@ async function expectRefusedUntouched(): Promise<void> {
 }
 
 describe('opening the storage baseline', () => {
+  it('restores the pre-upgrade package with 0.7.9 and reads the same SampleBook report on both sides (#1989)', async () => {
+    const { dataRoot, codeRoot } = roots;
+    await createUpgradeSample1(dataRoot, codeRoot);
+    await beginUpgrade(dataRoot);
+    await resumeUpgrade(dataRoot, '0.7.9');
+    const openOld = await legacySampleService(dataRoot, codeRoot, '80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da');
+    const report = (store: EditorialStore) => {
+      try {
+        const reports = store.listBooks(null).items.map(book => store.inspectReviewWorkspace(book.bookId, null).run?.report);
+        const saved = reports.find(value => value != null)!;
+        return { digest: saved.digest, entries: saved.record.findings!.entries.length };
+      } finally { store.close(); }
+    };
+    const expected = report(await openOld(dataRoot));
+    expect(expected.digest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(expected.entries).toBeGreaterThan(0);
+    const location = backupLocationFor(dataRoot);
+    const previous = filesOf(location);
+    expect(report(await EditorialStore.open(dataRoot, codeRoot))).toEqual(expected);
+    const backups = filesOf(location);
+    expect(backups).toMatchObject(previous);
+    const added = Object.keys(backups).filter(name => !(name in previous));
+    expect(added).toHaveLength(1);
+    const original = await extractReplacement(roots.inputRoot, join(location, added[0]!), backups[added[0]!]!);
+    expect(original.manifest).toMatchObject({ origin: 'pre-upgrade-backup', schemaRevision: 120, softwareVersion: '0.7.9' });
+    const restored = join(replacementStagingFor(roots.inputRoot), 'incoming');
+    expect(report(await openOld(restored))).toEqual(expected);
+    await newStore();
+    expect(filesOf(location)).toEqual(backups);
+  }, 120_000);
+
+  it('leaves the old library intact when no new backup can be published (#1989)', async () => {
+    await restoreRevision117Fixture(roots.dataRoot);
+    const before = filesOf(roots.dataRoot);
+    await writeFile(backupLocationFor(roots.dataRoot), 'occupied');
+    await expect(newStore()).rejects.toMatchObject({ code: 'UPGRADE_BACKUP_FAILED' });
+    expect(filesOf(roots.dataRoot)).toEqual(before);
+  });
+
+  it('rolls back interrupted additions, takes a fresh backup on retry and repairs an interrupted marker (#1989)', async () => {
+    await restoreRevision117Fixture(roots.dataRoot);
+    const location = backupLocationFor(roots.dataRoot);
+    const failCommit = vi.spyOn(DataVersionLedger.prototype, 'recordOpen').mockImplementationOnce(() => { throw Error('stopped'); });
+    try { await expect(newStore()).rejects.toThrow('stopped'); } finally { failCommit.mockRestore(); }
+    expect(storeRevisionOnDisk(storePath(roots.dataRoot))).toBe(117);
+    const first = filesOf(location);
+    expect(Object.keys(first)).toHaveLength(1);
+    const failMarker = vi.spyOn(versions, 'writeDataVersionMarker').mockRejectedValueOnce(Error('stopped'));
+    try { await expect(newStore()).rejects.toMatchObject({ code: 'DATA_VERSION_MARKER_UNWRITABLE' }); } finally { failMarker.mockRestore(); }
+    expect(storeRevisionOnDisk(storePath(roots.dataRoot))).toBe(BASELINE_SCHEMA_REVISION);
+    expect((await readDataVersionMarker(roots.dataRoot))?.schemaRevision).toBe(117);
+    await newStore();
+    expect((await readDataVersionMarker(roots.dataRoot))?.schemaRevision).toBe(BASELINE_SCHEMA_REVISION);
+    expect(filesOf(location)).toMatchObject(first);
+    expect(Object.keys(filesOf(location))).toHaveLength(2);
+  });
+
   it('builds an empty Agent Data Root at the latest revision with one Data Version 2 record, its seed and its marker', async () => {
     await newStore();
     await newStore();
