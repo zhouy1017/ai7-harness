@@ -727,6 +727,7 @@ async function refusalOf(staging: string, merge: boolean): Promise<Exclude<Datab
  * that conflicts with what this data holds now — a 资料库 item's, or a reference to a Book not merging. Recorded as `conflict`.
  */
 const MERGE_CONFLICTS: ReadonlySet<string> = new Set([
+  'DATABASE_MERGE_PREFERENCE_CONFLICT',
   'DATABASE_MERGE_BOOK_PRESENT', 'DATABASE_MERGE_CROSS_BOOK', 'DATABASE_MERGE_LIBRARY_DUPLICATE', 'DATABASE_MERGE_LIBRARY_CONFLICT',
 ]);
 

@@ -9,6 +9,7 @@ import { HARNESS_SESSION_LOG_DIRECTORY, harnessSessionLogBytes, harnessSessionLo
 import { importBookContentChoices } from './editorial-content/state.js';
 import { importBookLearningControls } from './learning/ledger.js';
 import { carryPersonEvents } from './people/person-records.js';
+import { appendBookPreferences, planBookPreferences } from './book-preference-merge.js';
 
 /**
  * 只导入其中的图书，与本机合并（重名的另存） (Issue #434, plan slice S86d; V2-UX-DSTO-017; ADR 0079 §1.5). A Book merges with
@@ -414,7 +415,7 @@ export const MERGE_TABLE_POLICY: Readonly<Record<string, MergeTablePolicy>> = {
   global_editorial_memory_items: 'house',
   global_editorial_memory_item_versions: 'house',
   house_review_preference_versions: 'house',
-  learning_supervision_directives: 'house',
+  learning_supervision_directives: 'house', // Book directives are verified and re-chained separately (#1990).
   review_run_preference_pins: 'owned',
   review_finding_dialogue_turns: 'owned',
   review_finding_revisions: 'owned',
@@ -652,7 +653,9 @@ export function planMerge(db: DatabaseSync, listed = MAX_MERGE_BOOKS_LISTED, mer
   if (numberCleared) notices.add('internal-number');
   if (counts.new + counts.sameTitle > 0 && writingExemplarLeftBehind(db)) notices.add('writing-exemplar');
   if (counts.new + counts.sameTitle > 0 && taskMaterialLeftBehind(db)) notices.add('writing-material');
-  const refusal = counts.new + counts.sameTitle === 0 ? null : libraryRefusal(db, `SELECT b.book_id FROM src.books b WHERE ${MERGING_BOOK}`);
+  const preferences = planBookPreferences(db);
+  const refusal: MergeRefusal | null = preferences.refusal !== null ? { code: 'DATABASE_MERGE_PREFERENCE_CONFLICT', message: preferences.refusal }
+    : counts.new + counts.sameTitle === 0 ? null : libraryRefusal(db, `SELECT b.book_id FROM src.books b WHERE ${MERGING_BOOK}`);
   return { books, counts, notices: [...notices].sort(), refusal };
 }
 
@@ -663,7 +666,7 @@ const LIBRARY_OBJECT_KEY = /^sha256\/([0-9a-f]{2})\/([0-9a-f]{64})\.[a-z]+$/u;
 
 /** Why a merge would be refused over a 资料库 item its Books bring, said of that item. */
 export interface MergeRefusal {
-  readonly code: 'DATABASE_MERGE_LIBRARY_DUPLICATE' | 'DATABASE_MERGE_LIBRARY_CONFLICT' | 'DATABASE_MERGE_CROSS_BOOK';
+  readonly code: 'DATABASE_MERGE_LIBRARY_DUPLICATE' | 'DATABASE_MERGE_LIBRARY_CONFLICT' | 'DATABASE_MERGE_CROSS_BOOK' | 'DATABASE_MERGE_PREFERENCE_CONFLICT';
   readonly message: string;
 }
 
@@ -1082,6 +1085,9 @@ function mergeListedBooks(
          AND stable_identity NOT IN (SELECT stable_identity FROM main.books)`,
     ).run().changes;
     requireMerge(Number(seeded) === count, 'DATABASE_MERGE_BOOK_PRESENT', '要合并的图书已在本机，或不在数据库文件里。');
+    const selectedBook = db.prepare('SELECT 1 FROM temp.merge_books WHERE book_id = ?');
+    const preferences = planBookPreferences(db, bookId => selectedBook.get(bookId) !== undefined);
+    if (preferences.refusal) throw new DatabaseMergeError('DATABASE_MERGE_PREFERENCE_CONFLICT', preferences.refusal);
     const pull = (into: string, where: string): number =>
       Number(db.prepare(
         `INSERT OR IGNORE INTO temp.merge_rows (tbl, r) SELECT ?, x.rowid FROM src.${quoted(into)} x WHERE ${where}`,
@@ -1202,9 +1208,9 @@ function mergeListedBooks(
          SELECT ${selected.join(', ')} FROM src.${quoted(table)} x ${owned(table, 'x')} WHERE 1 = 1${absent} ORDER BY x.rowid`,
       ).run().changes);
     }
-    const selectedBook = db.prepare('SELECT 1 FROM temp.merge_books WHERE book_id = ?');
     rows += importBookLearningControls(db, (bookId) => selectedBook.get(bookId) !== undefined);
     rows += appendPersonEvents();
+    rows += appendBookPreferences(db, preferences.additions);
     rows += importBookContentChoices(db, (bookId) => selectedBook.get(bookId) !== undefined);
     // The search index over the working text the Book brought, each row under its block's rowid here (Issue #1654).
     db.prepare(
