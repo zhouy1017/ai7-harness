@@ -167,7 +167,7 @@ describe('primary navigation', () => {
   it('keeps actionable and running counts separate even with both links folded', () => {
     const { sidebar, publish } = mounted();
     const toggle = sidebar.querySelector<HTMLElement>('[data-nav-group="attention"]')!;
-    publish({ kind: 'projection', projection: { groups: [{ key: 'exceptions', items: [{ itemId: 'one' }] }] },
+    publish({ kind: 'projection', projection: { groups: [{ key: 'exceptions', items: [{ itemId: 'one', group: 'exceptions', target: { kind: 'analysis' } }] }] },
       tasks: { groups: [{ items: ['analysis-running', 'review-running'].map((state) => ({ attention: { state } })) }] } } as unknown as GlobalAttentionReading);
     expect(toggle.querySelector('.global-attention-badge')?.textContent).toBe('1');
     expect(toggle.querySelector('.task-navigation-badge')?.textContent).toBe('2');

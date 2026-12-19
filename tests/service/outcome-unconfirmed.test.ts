@@ -317,8 +317,9 @@ describe('结果待确认 a completed Run left (Issue #757)', () => {
       const prepared = work.projection!;
       execution.admitOrQueue(store.authorizeInitialEvaluation(bookId, prepared.taskIntent!.taskIntentId, prepared.planEnvelope!.digest).dispatchRunRecordId!, store.initialEvaluationLedger);
       await execution.whenIdle();
-      expect(store.inspectInitialEvaluation(bookId).taskOutcome?.classification).toBe('failed');
-      expect(store.inspectInitialEvaluation(bookId).resultSetRevision).toBeNull();
+      expect(store.inspectInitialEvaluation(bookId).taskOutcome?.classification).toBe('completed-with-gaps');
+      expect(store.inspectInitialEvaluation(bookId).resultSetRevision?.coverage.unitsClosed).toBeGreaterThan(0);
+      expect(store.inspectEvaluation(bookId, null).initial.latest?.complete).toBe(false);
       expect(unconfirmedItem(store, bookId, 'initial-evaluation')).toMatchObject({ object: { ranges: 1 } });
       const key = store.baselineAnalysisLedger.unconfirmedOutcomesOf(bookId, store.inspectInitialEvaluation(bookId).kind).ranges[0]!.key;
       const digest = store.inspectTaskPlan({ bookId, kind: 'initial-evaluation', ref: null }).unconfirmed!.digest;
