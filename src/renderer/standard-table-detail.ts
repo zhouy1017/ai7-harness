@@ -41,16 +41,20 @@ export function mountStandardTableDetail(root: HTMLElement, initial: StandardTab
     if (!current) root.append(tableNode('p', '此为早期版本，仅供查看。当前版本的未保存修改仍保留。', 'field-note'));
     const entries = tableNode('div', undefined, 'standard-table-entries'); entries.dataset['standardTableEntries'] = '';
     const paintRows = (): void => renderTableRows(entries, inspection.entries, current ? draft : null, inspection.selected.recommended === true);
+    if (current) {
+      const actions = tableActions(
+        tableButton('添加词条', 'add-row', () => {
+          const position = draft.add(); paintRows(); entries.querySelector<HTMLInputElement>(`[data-standard-table-row="${position}"] input`)?.focus();
+        }),
+        tableButton('保存为新版本', 'save-version', () => run(async () => {
+          const result = await api.saveStandardTable({ tableId: inspection.table.tableId, expectedVersionId: inspection.selected.versionId, edits: draft.input() });
+          if (root.isConnected) saved(result);
+        })),
+      );
+      actions.classList.add('standard-table-actions');
+      root.append(actions);
+    }
     paintRows(); root.append(entries, tablePager(inspection.offset, inspection.total, offset => run(() => read(inspection.selected.versionId, offset))));
-    if (current) root.append(tableActions(
-      tableButton('添加词条', 'add-row', () => {
-        const position = draft.add(); paintRows(); entries.querySelector<HTMLInputElement>(`[data-standard-table-row="${position}"] input`)?.focus();
-      }),
-      tableButton('保存为新版本', 'save-version', () => run(async () => {
-        const result = await api.saveStandardTable({ tableId: inspection.table.tableId, expectedVersionId: inspection.selected.versionId, edits: draft.input() });
-        if (root.isConnected) saved(result);
-      })),
-    ));
     if (inspection.selected.sourceFileName || inspection.sourceContent) root.append(tableButton('查看原件', 'view-source', () => run(() => read(inspection.selected.versionId, inspection.offset, 0))));
     if (source) {
       const original = tableNode('section'); original.dataset['standardTableSource'] = '';
