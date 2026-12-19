@@ -62,7 +62,11 @@ describe('pure diagnostics bundle', () => {
     visit(journey);
     expect(comparisons).toHaveLength(1);
     const comparison = comparisons[0]!;
-    const requiredProtocol = Number(/^diagnosticsSummary\.protocol\s*===\s*(\d+)$/u.exec(comparison.getText())?.[1]);
+    // J-12 lands before the product. Both contracts are strict, including the one not running today.
+    const versions = /^diagnosticsSummary\.protocol\s*===\s*\(legacy081 \? (\d+) : (\d+)\)$/u.exec(comparison.getText());
+    expect(versions?.slice(1)).toEqual(['213', '214']);
+    const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+    const requiredProtocol = Number(versions?.[manifest.version === '0.8.1' ? 1 : 2]);
     expect(requiredProtocol).toBe(SERVICE_PROTOCOL_VERSION);
 
     // Only an unbroken chain of && makes the comparison mandatory for this check.

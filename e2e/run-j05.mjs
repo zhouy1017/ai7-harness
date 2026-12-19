@@ -1,3 +1,4 @@
+import { legacy081, undoLabel } from './editorial-version.mjs';
 import { inspectCommission, openLocalSheet, previewLocal, startLocal } from './short-scenes.mjs';
 import { IMPORT_LANDING } from './short-navigation.mjs';
 import { LOCAL_CHECK_CARDS_CARRY_NO_FEEDBACK } from './finding-feedback.mjs';
@@ -831,7 +832,7 @@ async function main() {
     // highlight carries no meaning and draws nothing there (Issue #409).
     await press(renderer, 'Escape');
     await waitFor(renderer, `(() => { const kinds = Array.from(document.querySelectorAll('.rail-marker')).map((marker) => marker.dataset.railKind + ':' + marker.dataset.railLane).sort(); return kinds.join('|') === 'annotation:2|change-suggestion:1|editor-note:3' && document.querySelector('.rail-track').dataset.railMarks === '3'; })()`, 'rail-shows-the-three-kinds', 15_000);
-    await assertRenderer(renderer, `(() => { const track = document.querySelector('.rail-track'); const markers = Array.from(track.querySelectorAll('.rail-marker')); const lefts = new Set(markers.map((marker) => Math.round(marker.getBoundingClientRect().left))); const entries = Array.from(document.querySelectorAll('.edge-entries button')).map((entry) => entry.textContent + ':' + entry.disabled); return lefts.size === 3 && markers.every((marker) => marker.getAttribute('aria-label').includes('处')) && track.dataset.railAnalysed === 'false' && track.querySelectorAll('.rail-gap').length === 0 && entries.join('|') === '目录:false|分析:false|任务:false|批注:false' && document.querySelector('#manuscript-navigation-panel').hidden === true; })()`, 'rail-lanes-and-edge-entries');
+    await assertRenderer(renderer, `(() => { const track = document.querySelector('.rail-track'); const markers = Array.from(track.querySelectorAll('.rail-marker')); const lefts = new Set(markers.map((marker) => Math.round(marker.getBoundingClientRect().left))); const entries = Array.from(document.querySelectorAll('.edge-entries button')).map((entry) => entry.textContent + ':' + entry.disabled); return lefts.size === 3 && markers.every((marker) => marker.getAttribute('aria-label').includes('处')) && track.dataset.railAnalysed === 'false' && track.querySelectorAll('.rail-gap').length === 0 && entries.join('|') === '${legacy081 ? '导航' : '目录'}:false|分析:false|任务:false|批注:false' && document.querySelector('#manuscript-navigation-panel').hidden === true; })()`, 'rail-lanes-and-edge-entries');
     await openMarkCard(renderer, 'change-suggestion', first, 'rail-suggestion-card-again');
 
     at('suggestion-decisions');
@@ -920,7 +921,7 @@ async function main() {
     await openMarkCard(renderer, 'change-suggestion', second, 'drifted-suggestion');
     await assertRenderer(renderer, `(() => { const card = window.__j05.card(); const accept = card.querySelector('[data-mark-action="accept-and-apply"]'); return card.dataset.markAnchor === 'drifted' && accept?.disabled === true && document.getElementById(accept.getAttribute('aria-describedby'))?.textContent.includes('原文已变') && card.querySelector('[data-mark-action="accept-with-edit"]')?.disabled === true && document.querySelector('[data-mark-preview]') === null; })()`, 'drifted-suggestion-cannot-be-applied');
     await press(renderer, 'Escape');
-    await click(renderer, '撤销上一步', 'undo-drift');
+    await click(renderer, undoLabel, 'undo-drift');
     await waitFor(renderer, `window.__j05.text(${JSON.stringify(second)}) === window.__j05Original.second && window.__j05.mark('change-suggestion', ${JSON.stringify(second)}).every((mark) => mark.dataset.markAnchor === 'exact')`, 'undo-makes-the-suggestion-exact-again');
     await assertRenderer(renderer, `(async () => { const work = (await window.ai7.listPriorWork()).find((entry) => entry.bookTitle === ${JSON.stringify(EXCERPT.title)}); const page = await window.ai7.getManuscriptWindowAt({ manuscriptId: work.manuscriptId, branchId: work.branchId, target: { kind: 'start' } }); window.__j05Journal = page.journalSequence; return true; })()`, 'journal-read-after-drift');
     // The suggestion leaves the way an undecided one may: as a comment, which is then deleted.
@@ -972,7 +973,7 @@ async function main() {
     await assertRenderer(renderer, `(() => { const card = window.__j05.card(); return card.dataset.markAnchor === 'drifted' && card.querySelector('[data-mark-drifted]')?.textContent.includes('原文已变') && card.querySelector('[data-mark-drifted]').textContent.includes(window.__j05Original.first.slice(${RANGES.annotation[0]}, ${RANGES.annotation[1]})) && card.querySelector('[data-mark-state]').textContent.includes('原文已变') && card.querySelector('[data-mark-action="convert-change-suggestion"]')?.disabled === true; })()`, 'drift-is-disclosed-never-rematched');
     await press(renderer, 'Escape');
     // Undoing the change puts the commented text back, and the comment is exact on it again.
-    await click(renderer, '撤销上一步', 'undo-inside');
+    await click(renderer, undoLabel, 'undo-inside');
     await waitFor(renderer, `window.__j05.mark('annotation', ${JSON.stringify(first)}).length > 0 && window.__j05.mark('annotation', ${JSON.stringify(first)}).every((mark) => mark.dataset.markAnchor === 'exact') && window.__j05.markText('annotation', ${JSON.stringify(first)}) === window.__j05Original.first.slice(${RANGES.annotation[0]}, ${RANGES.annotation[1]})`, 'undo-restores-the-anchor');
 
     at('clipboard-commands');
@@ -1269,7 +1270,7 @@ async function main() {
     await press(renderer, 'Backspace');
     await waitFor(renderer, `window.__j05.block(window.__j05Split) === null && window.__j05.text(${JSON.stringify(splitBlock)}) === window.__j05Structure.split`, 'merge-shown-at-once', 10_000);
     await settled(renderer, 'merge-settled');
-    await click(renderer, '撤销上一步', 'undo-merge');
+    await click(renderer, undoLabel, 'undo-merge');
     await waitFor(renderer, `window.__j05.text(window.__j05Split) === window.__j05Structure.split.slice(${STRUCTURE_SPLIT_AT}) && window.__j05.text(${JSON.stringify(splitBlock)}) === window.__j05Structure.split.slice(0, ${STRUCTURE_SPLIT_AT})`, 'undo-merge-is-one-step', 15_000);
     await settled(renderer, 'structure-settled');
 
@@ -1361,17 +1362,26 @@ async function main() {
     await waitFor(renderer, `document.querySelector('dialog.review-sheet[open] [data-review-action="start"]')?.disabled===false`, 'local-advisory-ready');
     await assertRenderer(renderer, `(() => {
       const tables = [...document.querySelectorAll('dialog.review-sheet input[data-local-table]')];
-      return tables.length === 3 && tables.every(input => input.checked) && !tables.some(input => input.parentElement.textContent.includes('现代汉语常用词表'));
+      return tables.length === ${legacy081 ? 4 : 3} && tables.every(input => input.checked) && ${legacy081} === tables.some(input => input.parentElement.textContent.includes('现代汉语常用词表'));
     })()`, 'local-enabled-library-tables-selected');
     await startLocal(renderer, { repeat: true });
     await waitFor(renderer, `document.querySelector('[data-local-check="materialized"]') && document.querySelector('.review-workspace-card')?.dataset.reviewState==='settled' && document.querySelector('dialog.review-sheet')?.open===false`, 'local-advisory-complete');
     await assertRenderer(renderer, `(async () => {
       const run = (await window.ai7.inspectReviewWorkspace({reviewRunId:null})).run;
       const note = run.findings.find(f => f.blockId === window.__j05AdvisoryBlock && f.quote === '苹裹');
-      return !note;
-    })()`, 'local-common-word-no-guess');
+      return ${legacy081} ? note?.output === 'annotation' && note.replacement === null && note.note.includes('辞书推荐（建议改）') && note.note.includes('可能是不常用的写法，请核对') : !note;
+    })()`, legacy081 ? 'local-common-word-advisory' : 'local-common-word-no-guess');
 
     const verifyLocalTables = async () => {
+      if (legacy081) {
+        const tableId = await renderer.evaluate(`window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(workspace =>
+          workspace.standardTables.find(table => table.kind === 'common-words')?.tableId ?? null)`);
+        requireJourney(tableId !== null, 'review-triage-common-table-offered');
+        const choice = 'dialog.review-sheet input[data-local-table="' + tableId + '"]';
+        await triageClick(renderer, choice);
+        await waitFor(renderer, `document.querySelector(${JSON.stringify(choice)})?.checked === false`, 'review-triage-common-table-deselected');
+        return;
+      }
       await assertRenderer(renderer, `window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(workspace =>
         workspace.standardTables.length === 3 && !workspace.standardTables.some(table => table.kind === 'common-words'))`, 'review-triage-no-context-guesses');
     };

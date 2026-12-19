@@ -1,3 +1,4 @@
+import { legacy081 } from './editorial-version.mjs';
 import { build } from 'esbuild';
 import { createRequire, isBuiltin } from 'node:module';
 import { realpathSync } from 'node:fs';
@@ -217,13 +218,13 @@ export function findingFeedbackJourney(io, context) {
     async refusedSend() {
       const before = await read();
       // Both 保留用法 and 换模型试读 are directly available before 反馈. This card has no remaining overflow actions.
-      requireJourney(before.status === 'pending' && before.actions.join() === 'go-to-text,accept-apply,reject,keep-usage,entry,toggle' && before.toggle?.text === '反馈' &&
+      requireJourney(before.status === 'pending' && before.actions.join() === (legacy081 ? 'go-to-text,accept-apply,reject,toggle,review-more review-card-more' : 'go-to-text,accept-apply,reject,keep-usage,entry,toggle') && before.toggle?.text === '反馈' &&
         before.toggle.expanded === 'false' && before.toggle.controls && !before.open, 'feedback-entry-beside-actions', { actions: before.actions.length, open: before.open });
       // By keyboard: from the card, Tab passes its own actions first, then reaches 反馈.
       await page().evaluate(`document.querySelector(${JSON.stringify(card())}).focus({ preventScroll: true })`);
       const order = [];
       for (let step = 0; step < 6 && order.at(-1) !== 'toggle'; step += 1) { await pressTab(page()); order.push((await read()).focus); }
-      requireJourney(order.join() === 'go-to-text,accept-apply,reject,keep-usage,entry,toggle', 'feedback-entry-tab-order', { steps: order.length });
+      requireJourney(order.join() === (legacy081 ? 'go-to-text,accept-apply,reject,toggle' : 'go-to-text,accept-apply,reject,keep-usage,entry,toggle'), 'feedback-entry-tab-order', { steps: order.length });
       await enter();
       await waitFor(page(), `(() => { const card=document.querySelector(${JSON.stringify(card())}); return card?.querySelector('[data-finding-feedback="region"]')?.hidden===false && document.activeElement===card.querySelector('[data-finding-feedback="field"]'); })()`, 'feedback-opens-to-field');
       const opened = await read();
