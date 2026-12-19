@@ -2478,7 +2478,7 @@ export function mountTaskDrawer(options: MountTaskDrawerOptions): TaskDrawerSurf
     const lines = el('ul', 'task-bar-cancel-lines');
     if (run !== null) {
       const tokens = run.cancel.recordedTokens;
-      const usage = tokens === undefined ? '本次用量尚未核实' : `本次已记录用量 ${tokens} tokens`;
+      const usage = tokens === undefined ? '本次用量尚未核实' : technicalWords(`本次已记录用量 ${tokens} tokens`, `本次已记录用量 ${tokens} 个计费单位（按模型拆分的文字计算）`);
       lines.append(el('li', undefined, `${usage}。在途请求和重试可能仍计费，结果未知的请求不会自动重发。`));
       lines.append(el('li', undefined, '丢弃仅影响本次尚未形成成品的部分结果。两种选择都保留历史记录、用量和已采纳内容。'));
       for (const [index, line] of run.cancel.impact.entries()) lines.append(el('li', undefined, index === 0 ? `选择保留时，${line}` : line));

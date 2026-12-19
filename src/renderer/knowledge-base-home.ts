@@ -101,7 +101,7 @@ function ruleIndex(api: RendererApi, open: (tab: KnowledgeBaseTab) => void) {
     }
     await load();
   }
-  links.append(action('本书内置规则', () => void chooseBook()), action('全社内置规则', () => show(body, null)),
+  links.append(action('本书内置规则', () => void chooseBook()), action('本社内置规则', () => show(body, null)),
     action('导入审阅规范', () => open('guidelines')), action('导入字表与词表', () => open('standard-tables')));
   section.append(title, links, body);
   return section;

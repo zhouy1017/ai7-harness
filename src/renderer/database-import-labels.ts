@@ -109,7 +109,7 @@ export function databaseImportPreviewRows(
     ['来源', `${DATABASE_PACKAGE_ORIGIN_LABELS[preview.origin]} · ${instant(preview.createdAt)}`],
     ['版本', databaseImportVersionLine(preview)],
     ['内容', databaseExportContentsLine(preview.contents)],
-    ['本书例外与指导', `文件中共 ${total} 条。合并时保留本机的全社设置。`],
+    ['本书例外与指导', `文件中共 ${total} 条。合并时保留本机的本社设置。`],
     ['缺项', repair + (unmatched ? `另有 ${unmatched} 条无法核对来源，请选择上次合并用的原文件。` : '')],
     ['本机备份', '操作前会新建并核对备份。备份失败时，本机数据保持原样。'],
     ['完整性', `已逐项核对 ${preview.members} 个文件，完整`],

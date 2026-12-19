@@ -109,7 +109,7 @@ it('links the ordinary rule index to existing imports and reads only the selecte
   expandRulePanel(page.root); await tick();
   expect(inspectEditorialContent).toHaveBeenCalledExactlyOnceWith({ bookId: 'b' });
   expect(page.root.textContent).toContain('只用于《合成乙》');
-  ruleAction(page.root, '全社内置规则').click();
+  ruleAction(page.root, '本社内置规则').click();
   expandRulePanel(page.root); await tick();
   expect(inspectEditorialContent).toHaveBeenLastCalledWith({ bookId: null });
   expect(page.root.textContent).not.toContain('合成乙');
@@ -151,7 +151,7 @@ it('respects the current Book route, rejects revision windows and ignores a late
   expect(listBooks).not.toHaveBeenCalled();
   book.click(); await tick();
   expect(listBooks).toHaveBeenCalledOnce();
-  ruleAction(page.root, '全社内置规则').click();
+  ruleAction(page.root, '本社内置规则').click();
   pending.resolve({ items: [{ bookId: 'b', title: '旧回答' }], nextCursor: null }); await tick();
   expect(page.root.textContent).toContain('本社内置内容');
   expect(page.root.querySelector('select')).toBeNull();
