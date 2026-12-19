@@ -167,7 +167,13 @@ export function followBottomControls(bar: HTMLElement): void {
   // A page change, the sidebar folding, the right column changing form (#1542) or the Task Drawer opening moves the controls
   // without a scroll or a resize.
   new MutationObserver(schedule).observe(root, { attributes: true, attributeFilter: ['data-sidebar', 'data-focus-mode', 'data-right-column'] });
-  new MutationObserver(schedule).observe(document.body, { attributes: true, attributeFilter: ['data-task-drawer'], childList: true, subtree: true });
+  // A resize can reveal 向后浏览 after the last placement, without another scroll or child insertion.
+  // Only newly visible controls need space. Shrinking it on hide can make the scroll threshold oscillate.
+  new MutationObserver(records => {
+    if (bar.hidden) return;
+    if (records.some(record => record.attributeName !== 'hidden' ||
+      (record.target instanceof HTMLElement && !record.target.hidden && record.target.matches('.window-actions .btn')))) schedule();
+  }).observe(document.body, { attributes: true, attributeFilter: ['data-task-drawer', 'hidden'], childList: true, subtree: true });
 }
 
 /**
