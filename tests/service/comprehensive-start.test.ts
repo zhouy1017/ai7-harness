@@ -189,6 +189,46 @@ it('requires confirmation before a first ordinary review and rechecks the actual
 });
 
 describe('the recipients of the plan the editor read', () => {
+  it('dispatches each check to its reviewed tier and never substitutes a missing or changed match (#2014)', async () => {
+    await close(); await open(wholeAnswer);
+    store.selectMainRoleModel(...PRO);
+    const flash = 'deepseek-v4.1-flash';
+    seedModelEfforts(store, PRO[0], { [PRO[1]]: ['low', 'high'], [flash]: [], 'unknown-effort': [] });
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot);
+    const config = (modelId: string) => ({ modelId, modelConnectionId: store.getModelServiceRouteConnection(PRO[0])!.connectionId, reasoningEffort: 'off' });
+    const tiers = { low: config(flash), high: config(PRO[1]) };
+    const input = { bookId, categoryIds: ['typos-and-usage', 'literary-expression'], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } as const, clientCommandId: randomUUID(), reviewModelTiers: tiers };
+    const read = (reviewModelTiers: Partial<typeof tiers>) => store.previewTaskLaunch({ bookId, launch: { operation: 'launchReviewRun', input: { ...input, reviewModelTiers } } }, capture.policy);
+    const before = written();
+    expect(code(() => read({ low: tiers.low }))).toBe('REVIEW_MATCH_UNCONFIGURED');
+    expect(code(() => read({ ...tiers, high: config('unknown-effort') }))).toBe('REVIEW_MATCH_CAPABILITY');
+    const preview = read(tiers);
+    expect(preview.reviewAssignments).toEqual(expect.arrayContaining([expect.stringMatching(/错别字.*deepseek-v4.1-flash.*外发.*全书.*预计阅读/u), expect.stringMatching(/文学性.*kimi-k3.*外发.*预计阅读/u)]));
+    expect(code(() => start(input))).toBe('REVIEW_PREVIEW_REQUIRED');
+    const approved = { ...input, previewed: preview.startReceipt! };
+    expect(code(() => start({ ...approved, reviewModelTiers: { ...tiers, low: config(PRO[1]) } }))).toBe('REVIEW_PREVIEW_CHANGED');
+    expect(code(() => start({ ...approved, executionConfig: config(PRO[1]) }))).toBe('REVIEW_MATCH_UNAVAILABLE');
+    expect([written(), capture.requests]).toEqual([before, []]);
+    const reference = store.getModelServiceRouteConnection(PRO[0])!.credentialReference;
+    store.setModelServiceCredentialState(reference, 'needs-attention');
+    expect(code(() => start(approved))).toBe('MODEL_CONNECTION_NEEDS_ATTENTION');
+    expect([written(), capture.requests]).toEqual([before, []]);
+    store.setModelServiceCredentialState(reference, 'ready');
+    expect(code(() => start(approved))).toBe('REVIEW_MATCH_CAPABILITY');
+    seedModelEfforts(store, PRO[0], { [PRO[1]]: ['low', 'high'], [flash]: [] });
+    expect(code(() => start(approved))).toBe('REVIEW_PREVIEW_CHANGED');
+    const confirmed = { ...input, previewed: read(tiers).startReceipt! };
+    const { reviewRunId } = start(confirmed).projection.run!;
+    store.selectMainRoleModel('openai-platform', 'gpt-5.6-luna');
+    await driver.drive(reviewRunId);
+    const run = store.inspectReviewWorkspace(bookId, reviewRunId).run!;
+    expect(run.state, run.categories.map(category => category.detail).join(' ')).toBe('settled');
+    const sent = sentFor(bookId, reviewRunId);
+    expect([...new Set(sent.filter(item => item.category === 'typos-and-usage').map(item => item.wire.model))]).toEqual([flash]);
+    expect([...new Set(sent.filter(item => item.category === 'literary-expression').map(item => item.wire.model))]).toEqual([PRO[1]]);
+    expect(start(confirmed).repeated).toBe(true);
+    expect(capture.requests).toHaveLength(sent.length);
+  });
   it('binds the override to one review, rejects a prior receipt and dispatches the next with settings (#2013)', async () => {
     await close(); await open(wholeAnswer);
     store.selectMainRoleModel(...PRO);

@@ -7,7 +7,7 @@ import { MODEL_COMPARISON_OPERATIONS } from '../shared/protocol/model-comparison
 import { validBookFindingsFilters } from './book-findings.js';
 import { EVIDENCE_ASSURANCE_LEVELS } from '../shared/protocol/factual-verification.js';
 import { validLocalOptions } from './review/deterministic/plan.js';
-import { validReasoningEffort, validRuntimeExecutionConfig, validTaskRelaunchSource } from '../shared/runtime-execution-config.js';
+import { validReasoningEffort, validReviewModelTiers, validRuntimeExecutionConfig, validTaskRelaunchSource } from '../shared/runtime-execution-config.js';
 import { canonicalPlanEdits } from './analysis/plan-edits.js';
 import { validStructureChoice } from '../shared/protocol/import-structure.js';
 import { CUSTOM_ANALYSIS_PREPARATION_PURPOSES, type CustomAnalysisPreparationPurpose } from '../shared/protocol/custom-analysis-redo.js';
@@ -1957,7 +1957,8 @@ export function decodeRequest(frame: Uint8Array): ServiceRequest {
     case 'launchReviewRun':
     case 'prepareReviewRun': {
       // A sheet pre-filled from a Captured Procedure (Issue #65, S30) names the exact version and digest it was filled from.
-      const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits', 'skills', 'brief', 'previewed', 'confirmedWithoutChapters'] : [])], tentativeId);
+      const input = requireInputWithOptional(value.input, ['bookId', 'categoryIds', 'scope'], ['capturedProcedure', 'procedureDefinition', 'materialIds', 'seriesId', 'localCheck', 'decisionId', ...(value.op === 'launchReviewRun' ? ['clientCommandId', 'executionConfig', 'reviewModelTiers', 'rememberedChoice', 'evidenceAssuranceLevel', 'startWhen', 'relaunchOf', 'planEdits', 'skills', 'brief', 'previewed', 'confirmedWithoutChapters'] : [])], tentativeId);
+      if (input.reviewModelTiers !== undefined && !validReviewModelTiers(input.reviewModelTiers)) throw new ProtocolError(tentativeId);
       if (!validReviewExecution(input)) throw new ProtocolError(tentativeId);
       if (input.relaunchOf !== undefined && !validTaskRelaunchSource(input.relaunchOf)) throw new ProtocolError(tentativeId);
       if (input.decisionId !== undefined && (!validUuid(input.decisionId) || !Array.isArray(input.categoryIds) || input.categoryIds.length !== 1 || input.categoryIds[0] !== 'factual-review')) throw new ProtocolError(tentativeId);

@@ -2308,6 +2308,7 @@ export class EditorialStore {
       prepareTaskMaterials: this.#prepareTaskMaterials.bind(this),
       resultBinding: this.#resultBinding.bind(this),
       launchChoice: this.#launchChoice.bind(this),
+      modelCatalogue: route => this.getModelServiceModels(route),
       requireRelaunchSource: (bookId, source, preview) => {
         requireTaskRelaunchSource(this.#taskRelaunchHost(), bookId, source, 'review-run', preview);
         if (source) this.#requireReviewOutcomeCheck(bookId, source.ref);

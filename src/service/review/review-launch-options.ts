@@ -4,7 +4,9 @@ import type { EditTaskPlanInput } from '../../shared/protocol.js';
 import type { SwitchedLaunch } from '../task-launch-snapshots.js';
 import { requireStore } from '../store-records.js';
 
-export type ReviewLaunchOptions = Pick<ReviewExecutionLaunchInput, 'planEdits' | 'evidenceAssuranceLevel' | 'startWhen' | 'skills'> & SwitchedLaunch;
+export type ReviewLaunchOptions = Pick<ReviewExecutionLaunchInput, 'planEdits' | 'evidenceAssuranceLevel' | 'startWhen' | 'skills'> & SwitchedLaunch & {
+  readonly members?: ReadonlyMap<string, import('../analysis/baseline-analysis-store.js').LaunchBinding>;
+};
 
 export function requireReviewRetryChoice(edits: { askFirstAdaptations?: ReadonlyArray<string> } | undefined): void {
   requireStore((edits?.askFirstAdaptations?.length ?? 0) === 0, 'REVIEW_RETRY_CHOICE_UNAVAILABLE',

@@ -1360,7 +1360,7 @@ export class ReviewRunStore {
     const modelBacked = this.requiresModel(input.bookId, input.categoryIds);
     const waitingForNetwork = options.startWhen === 'when-online' && modelBacked;
     if (modelBacked) this.#ledgers.baseline().forkForLaunch(execution).checkpointAtLaunch(input.bookId);
-    const work = this.#buildWork(input, execution);
+    const work = this.#buildWork(input, execution, false, options.members);
     let reviewRunId: string;
     const skillTasks: PlannedSkillTask[] = [];
     if ('done' in work) {
@@ -1369,13 +1369,14 @@ export class ReviewRunStore {
     } else {
       for (const planned of work.planned) {
         if (planned.plan.kind === 'leads') { work.prepared.push(this.#snapshotCategory(planned, null)); continue; }
+        const member = options.members?.get(planned.entry.categoryId) ?? execution;
         const ledger = this.#preparationLedger(work, planned);
         const request = this.#ledgerRequest(work, planned.plan.mode, planned.plan.selectedRange, ledger);
         const edits = reviewLaunchEdits(options, planned.entry.categoryId,
           work.composite === undefined ? work.planned.filter(category => category.plan.kind !== 'leads' && category.entry.categoryId !== 'run-synthesis').length : 1,
           planned.entry.synthesisSource?.budgetCeiling, ledger.definition.assurance !== null);
-        const projection = ledger.launchTask({ ...request, reconfirm: false,
-          ...(work.factualDecision === undefined ? {} : { factualDecision: work.factualDecision }) }, snapshotId, execution, true, edits);
+        const projection = ledger.launchTask({ ...request, launchPolicy: member.policy ?? request.launchPolicy, reconfirm: false,
+          ...(work.factualDecision === undefined ? {} : { factualDecision: work.factualDecision }) }, snapshotId, member, true, edits);
         work.prepared.push(this.#snapshotCategory(planned, projection));
         skillTasks.push(...reviewSkillTask(this.#db, ledger, planned.entry.categoryId, projection, false, options.skills));
       }
@@ -1403,7 +1404,7 @@ export class ReviewRunStore {
     requireReview(options.evidenceAssuranceLevel === undefined || input.categoryIds.includes('factual-review'),
       'REVIEW_ASSURANCE_INVALID', '只有事实核查任务可以选择证据保证级别。');
     const execution = this.#ledgers.baseline().withExecutionChoice(binding, input.launchPolicy, options.nativeWebSwitch).launch;
-    const work = this.#buildWork(input, execution, true);
+    const work = this.#buildWork(input, execution, true, options.members);
     requireReview(!('done' in work), 'REVIEW_PLAN_UNAVAILABLE', '审阅未能启动。');
     const projections = new Map<string, { projection: AnalysisProjection; components: Readonly<Record<string, unknown>> }>();
     const budgetMembers = work.composite === undefined ? work.planned.filter(category => category.plan.kind !== 'leads' && category.entry.categoryId !== 'run-synthesis').length : 1;
@@ -1417,10 +1418,11 @@ export class ReviewRunStore {
             ? ceilings.reduce((sum, ceiling) => sum + (ceiling === 'unset' ? 0 : ceiling.maxTotalTokens), 0)
             : Math.max(...ceilings.map(ceiling => ceiling === 'unset' ? 0 : ceiling.maxTotalTokens)) };
       }
-      const ledger = this.#preparationLedger(work, planned).forkForLaunch(execution);
+      const member = options.members?.get(planned.entry.categoryId) ?? execution;
+      const ledger = this.#preparationLedger(work, planned).forkForLaunch(member);
       const captured = {};
       try {
-        ledger.previewLaunch({ ...this.#ledgerRequest(work, planned.plan.mode, planned.plan.selectedRange, ledger), reconfirm: false },
+        ledger.previewLaunch({ ...this.#ledgerRequest(work, planned.plan.mode, planned.plan.selectedRange, ledger), launchPolicy: member.policy ?? work.launchPolicy, reconfirm: false },
           reviewLaunchEdits(options, planned.entry.categoryId, budgetMembers, source?.budgetCeiling, ledger.definition.assurance !== null), (projection, _blocks, components) => {
             projections.set(planned.entry.categoryId, { projection, components });
             work.prepared.push(this.#snapshotCategory(planned, projection));
@@ -1460,10 +1462,20 @@ export class ReviewRunStore {
     const later = new Set(work.composite === undefined ? [] : compositeMembers(work.composite.document).filter((entry) => entry.deferred).map((entry) => entry.member.categoryId));
     const skills = previewLaunchSkills(this.#db, input.bookId, [...projections].map(([categoryId, { projection, components }]) => ({ categoryId, kind: projection.kind, procedure: projection.planEnvelope!.procedure,
       goal: projection.taskIntent!.goal, envelope: components['plan-envelope'], provider: components['provider-resolution-plan'], background: options.startWhen === 'idle' || later.has(categoryId) })), execution, options.skills);
-    return skills === undefined ? shown : { ...shown, skills };
+    const reviewAssignments = execution.operationalScope !== 'ordinary-production' ? undefined : categories.map(category => {
+      const part = projections.get(category.categoryId)?.projection;
+      if (!part) return `${category.label} · 本地处理，不外发，不产生模型用量`;
+      const route = part.providerResolutionPlan!.executionRoute;
+      const target = 'model' in route ? `${route.kind} / ${route.model}` : route.kind;
+      const manifest = part.coverageManifest!;
+      const range = category.categoryId === RUN_SYNTHESIS_CATEGORY ? '符合条件时汇总审阅结果'
+        : `${facts.scope.label}正文和规范条款${facts.materials?.length ? '及所选资料' : ''}`;
+      return `${category.label} · ${target} · 外发${range} · 预计阅读 ${manifest.units.length} 个范围（${manifest.totalGraphemes} 字）`;
+    });
+    return { ...shown, ...(skills === undefined ? {} : { skills }), ...(reviewAssignments === undefined ? {} : { reviewAssignments }) };
   }
 
-  #buildWork(input: Extract<ReviewRunPrepareInput, { phase: 'start' }>, execution?: LaunchBinding, preview = false): PreparationWork | ReviewRunPreparationProgress {
+  #buildWork(input: Extract<ReviewRunPrepareInput, { phase: 'start' }>, execution?: LaunchBinding, preview = false, members?: ReviewLaunchOptions['members']): PreparationWork | ReviewRunPreparationProgress {
     const bookId = input.bookId;
     this.#requireBook(bookId);
     const head = this.#head(bookId);
@@ -1492,7 +1504,7 @@ export class ReviewRunStore {
       }
       if (selected === undefined) return entry;
       requireReview(entry.executor === 'review-category-contract', 'SERIES_SCOPE_UNAVAILABLE', '这个审阅类别本次不能参考书系知识。');
-      requireReview(seriesKnowledgeAllowed(input.launchPolicy, reviewCategoryKindId(entry.categoryId)),
+      requireReview(seriesKnowledgeAllowed(members?.get(entry.categoryId)?.policy ?? input.launchPolicy, reviewCategoryKindId(entry.categoryId)),
         'SERIES_SCOPE_UNAVAILABLE', SERIES_POLICY_CLOSED);
       return { ...entry, seriesScopes: selected };
     }) };
@@ -1514,10 +1526,13 @@ export class ReviewRunStore {
     const planned = configuration.categories
       .filter((entry) => categoryIds.includes(entry.categoryId))
       .map((entry, position): PlannedCategory => {
-        const reading = this.#readCategory(bookId, head, entry, baseline, undefined, execution);
+        const member = members?.get(entry.categoryId) ?? execution;
+        const policy = member?.policy ?? input.launchPolicy;
+        requireReview(!members || members.has(entry.categoryId) || entry.executor === 'baseline-leads', 'REVIEW_MATCH_UNAVAILABLE', '有审阅项目尚未选择模型。');
+        const reading = this.#readCategory(bookId, head, entry, baseline, undefined, member);
         requireReview(reading.unavailableReason === null, 'REVIEW_CATEGORY_UNAVAILABLE', `「${entry.label}」：${reading.unavailableReason ?? ''}`);
-        if ((execution ?? this.#ledgers.baseline().launch).live !== null && entry.executor !== 'baseline-leads') {
-          requireReview(liveReviewRule(input.launchPolicy, entry) !== null, 'REVIEW_CATEGORY_UNAVAILABLE', `「${entry.label}」：${liveReviewUnavailableReason(entry, input.launchPolicy)}`);
+        if ((member ?? this.#ledgers.baseline().launch).live !== null && entry.executor !== 'baseline-leads') {
+          requireReview(liveReviewRule(policy, entry) !== null, 'REVIEW_CATEGORY_UNAVAILABLE', `「${entry.label}」：${liveReviewUnavailableReason(entry, policy)}`);
         }
         const plan = reviewCategoryScopePlan(entry.executor, entry.unavailableReason, scope, reading.facts);
         requireReview(plan.kind !== 'refused', 'REVIEW_SCOPE_UNAVAILABLE', `「${entry.label}」：${plan.kind === 'refused' ? plan.reason : ''}`);
@@ -1540,7 +1555,7 @@ export class ReviewRunStore {
     const offeredPreferences = planned.filter((category) => category.entry.executor === 'review-category-contract' &&
       (category.entry.synthesisSource === undefined || category.entry.synthesisSource.kind.startsWith('editorial-review/'))).map((category) => {
       const ledger = this.#ledgers.ledgerOf(category.entry);
-      return [ledger.definition.kind, this.#ledgers.housePreference?.(bookId, category.entry.synthesisSource?.categoryId ?? category.entry.categoryId, ledger, input.launchPolicy) ?? null] as const;
+      return [ledger.definition.kind, this.#ledgers.housePreference?.(bookId, category.entry.synthesisSource?.categoryId ?? category.entry.categoryId, ledger, members?.get(category.entry.categoryId)?.policy ?? input.launchPolicy) ?? null] as const;
     });
     const usedPreferences = offeredPreferences.flatMap(([kind, offer]) => offer === null || offer === 'closed' ? [] : [[kind, offer] as const]);
     const housePreferences = usedPreferences.length > 0 ? Object.fromEntries(usedPreferences)

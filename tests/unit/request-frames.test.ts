@@ -42,6 +42,12 @@ describe('one-step drawer launch frames (#1455)', () => {
       planEdits: { removedSteps: ['assurance-sampling'], disallowedAdaptations: [], askFirstAdaptations: ['safe-retry'], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 1000 } } };
     const decode = (op: string, input: unknown) => decodeRequest(encoder.encode(JSON.stringify({ id: bookId, op, input })));
     expect(decode('launchReviewRun', input).input).toEqual(input);
+    const low = { modelConnectionId: bookId, modelId: 'model', reasoningEffort: 'off' };
+    const matched = { ...input, reviewModelTiers: { low } };
+    expect(decode('launchReviewRun', matched).input).toEqual(matched);
+    for (const reviewModelTiers of [{ low: { modelId: 'model' } }, { low: { ...low, route: 'extra' } }, { other: low }, []]) {
+      expect(() => decode('launchReviewRun', { ...input, reviewModelTiers })).toThrow(ProtocolError);
+    }
     for (const bad of [{ ...input, startWhen: 'later' }, { ...input, planEdits: { ...input.planEdits, extra: true } },
       { ...input, planEdits: { ...input.planEdits, evidenceAssuranceLevel: 'quick' } }]) expect(() => decode('launchReviewRun', bad)).toThrow(ProtocolError);
     const { bookId: _book, ...review } = input;
