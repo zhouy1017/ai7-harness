@@ -42,7 +42,7 @@ function measuredColumn(paneVisible: boolean, reading?: { top: (state: string | 
   vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('MutationObserver', class { observe() {} disconnect() {} });
-  vi.stubGlobal('getComputedStyle', (node: unknown) => node === root
+  vi.stubGlobal('getComputedStyle', (node: unknown) => node === root || node === workspace
     ? { fontSize: '16px', getPropertyValue: (key: string) => key === '--review-panel-width' && viewport
       ? Math.min(380, Math.max(300, viewport.width * .28)) + 'px' : values[key] ?? '' }
     : node === editor ? { paddingLeft: '20px', paddingRight: '20px' }

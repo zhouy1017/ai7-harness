@@ -93,7 +93,7 @@ export function mountColumnMeasure(workspace: HTMLElement, editor: HTMLElement, 
     const gutter = pixels(style.getPropertyValue('--manuscript-column-gutter') || '1.25rem', rem);
     const minimum = parseFloat(style.getPropertyValue('--manuscript-min-measure')) * parseFloat(getComputedStyle(editor.querySelector('.ProseMirror') ?? editor).fontSize)
       + 2 * gutter;
-    const dock = pixels(style.getPropertyValue('--review-panel-width'), rem);
+    const dock = pixels(getComputedStyle(workspace).getPropertyValue('--review-panel-width'), rem);
     const column = drawer ? pixels(style.getPropertyValue('--task-drawer-width'), rem)
       : panel!.classList.contains('manuscript-navigator') ? pixels(style.getPropertyValue('--supporting-surface-width') || '21rem', rem)
         : Number.isFinite(dock) ? dock : panel!.getBoundingClientRect().width;
