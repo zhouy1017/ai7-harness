@@ -135,9 +135,10 @@ import {
   type RunReportRevisionUsageStageId,
   type RunReportSpan,
   type RunReportUnitObservation,
-  type RunReportUnitRow,
   type RunReportUsage,
 } from './run-report.js';
+import { runReportUnitRows } from './run-report-rows.js';
+export { runReportUnitRows } from './run-report-rows.js';
 
 /**
  * The execution owner: AI7 scheduler admission for one Run per service instance, the attempt
@@ -4692,32 +4693,6 @@ class RunStageClock {
   }
 }
 
-/**
- * The Run Report's unit rows: the revision's own unit records, joined with what the owner observed
- * while it settled each one. A reused unit carries the predecessor's usage and no attempts of its
- * own; a unit an interrupted loop never reached carries its `not-attempted` gap and neither. The rows
- * are therefore exactly the revision's units, which is what lets the report's accounting be checked
- * against the revision's coverage and lineage counts.
- */
-export function runReportUnitRows(
-  records: ReadonlyArray<UnitResultRecord>,
-  observations: ReadonlyMap<number, RunReportUnitObservation>,
-): RunReportUnitRow[] {
-  return records.map((record) => {
-    const observed = observations.get(record.unitOrdinal) ?? null;
-    return {
-      unitOrdinal: record.unitOrdinal,
-      state: record.closed.state,
-      lineage: record.lineage.kind,
-      attempts: observed?.attempts ?? 0,
-      wallMs: observed?.wallMs ?? null,
-      // What the unit cost this Run — both attempts of a retried unit, not just its last — and, for a
-      // unit this Run never submitted, what the predecessor's own record already carried.
-      usage: observed?.usage ?? (record.closed.state === 'closed' ? record.closed.usage : null),
-      gapCode: record.closed.state === 'gap' ? record.closed.gap.code : null,
-    };
-  });
-}
 
 /** The sampling contract a Run would sample under must be the one its plan froze (Issue #826); nothing is sent otherwise. */
 function requireAssuranceContractMatch(definition: AnalysisKindDefinition, frozenDigest: string): void {

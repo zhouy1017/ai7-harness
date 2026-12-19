@@ -13,6 +13,7 @@ import type { SecretResolver } from '../../src/service/provider/credential-broke
 import { ANALYSIS_LEDGER_SCHEMA_SQL, ANALYSIS_LEDGER_TRIGGER_SQL, CLARIFICATION_SCHEMA_VERSION, LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 import { BASELINE_ANALYSIS_MODE_GOALS, BASELINE_ANALYSIS_TASK_GOAL, type AnalysisReusePlanProjection, type BaselineAnalysisProjection, type BaselineAnalysisUpdateRequest, type CoverageManifestProjection, type JournalAcknowledgement, type LaunchPolicyProjection } from '../../src/shared/protocol.js';
 import { canonicalJson, canonicalRecord, parseCanonicalJson, sha256Hex } from '../../src/service/analysis/canonical.js';
+import { readOutcomeAttention, readOutcomeProjection, readRunAdaptations } from '../../src/service/analysis/execution-readers.js';
 import { SAFE_RETRY_REPETITION_DIFFERS } from '../../src/service/analysis/plan-boundary.js';
 import {
   PRE_RUN_REPORT_REASON,
@@ -372,6 +373,22 @@ describe('baseline manuscript analysis over the real store on exact sample1', ()
       // The Run Report (ADR 0066 §Run Report) is inside the outcome, and it is this Run's own facts.
       const report = settled.taskOutcome!.report!;
       expect(settled.taskOutcome!.reportAbsentReason).toBeNull();
+      // History and attention must work without a writer or an execution owner.
+      const history = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
+      try {
+        const outcomeId = settled.taskOutcome!.outcomeId;
+        const row = history.prepare('SELECT o.*, t.kind FROM analysis_task_outcomes o JOIN analysis_task_intents t USING (task_intent_id) WHERE o.outcome_id = ?').get(outcomeId)!;
+        const record = parseCanonicalJson(String(row.canonical_json)) as Record<string, unknown>;
+        const corrupt = { ...row, canonical_json: canonicalJson({ ...record, reportDigest: 'f'.repeat(64) }) };
+        expect(() => readOutcomeProjection(history, corrupt)).toThrow(/运行报告与其记录的摘要不一致/u);
+        expect(readOutcomeProjection(history, row)).toEqual(settled.taskOutcome);
+        expect(readRunAdaptations(history, report.runRecordId)).toEqual(settled.run!.adaptations);
+        const attention = (id: string) => readOutcomeAttention(history, String(row.kind), '', 10, { bookId: id, cancelled: false });
+        expect(attention(bookId)).toMatchObject([{ outcomeId, bookId, revisionId }]);
+        expect(attention(randomUUID())).toEqual([]);
+      } finally {
+        history.close();
+      }
       expect(report).toMatchObject({
         schema: 'ai7.analysis.run-report/1',
         runRecordId: settled.run!.runRecordId,
