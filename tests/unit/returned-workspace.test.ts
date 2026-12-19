@@ -16,7 +16,7 @@ afterEach(() => { made.surface.destroy(); restore(); });
 const bookId = 'book-a';
 const records: ReturnedReviewView = {
   bookId, confirmations: [],
-  deliveries: [{ exportId: 'sent', fileName: '提纲.docx', deliveredAt: '2026-10-01', revisionId: 'old', revisionLabel: '上稿', reviewRunId: 'first' }],
+  deliveries: [{ exportId: 'sent', fileName: '提纲.docx', deliveredAt: '2026-10-01T23:49:00.000Z', revisionId: 'old', revisionLabel: '上稿', reviewRunId: 'first' }],
   returns: [{ reimportRecordId: 'back', fileName: '改稿.docx', importedAt: '2026-10-02', revisionId: 'revision-1', revisionLabel: '新稿', lineageConfirmed: false }],
 };
 const key = { bookId, exportId: 'sent', reimportRecordId: 'back', revisionId: 'revision-1' };
@@ -38,6 +38,7 @@ it.each(['native', 'preact'] as const)('opens the return instead of a second del
   await open({ previewReturnedLink, confirmReturnedLink }, view);
   expect(made.find('[data-lead-action]').textContent).toBe('对照上稿');
   await press('[data-lead-action]');
+  expect(made.find('[data-returned="delivery"]').textContent).not.toContain('T23:49:00');
   expect(previewReturnedLink).not.toHaveBeenCalled();
   expect(made.root.querySelectorAll('[data-workbench-tab]')).toHaveLength(3);
   await press('[data-returned="delivery"]');
@@ -138,6 +139,7 @@ it('takes an empty author preview back to the hidden choices without selecting, 
     readDeliveryDraft: async () => draft, changeDeliveryDraft, chooseAuthorOutlineExport,
     previewAuthorOutline: vi.fn().mockRejectedValue({ code: 'DELIVERY_EMPTY', message: '请至少选入一个有对外措辞的讨论点。' }) });
   for (const name of ['整理交付', '初审提纲', '作者', '仅看已选', '预览作者提纲', '去选问题']) {
+    if (name === '预览作者提纲') expect(made.text()).toContain('作者提纲已选 0 项');
     const button = made.root.querySelectorAll('button').find(el => el.textContent === name);
     expect(button, name).toBeDefined();
     button!.click(); await settled();

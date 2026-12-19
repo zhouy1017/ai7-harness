@@ -537,6 +537,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-scope-stop { display: grid; gap: .4rem; margin-top: .6rem; }
 .review-scope-stop .attention-note, .review-scope-cancel-note { margin: 0; }
 .review-historical-marker { display: grid; gap: .2rem; margin-top: .6rem; padding: .5rem .8rem; border-left: 3px solid var(--status-attention); }
+.review-historical-marker[hidden] { display: none; }
 .review-historical-marker p { margin: 0; overflow-wrap: anywhere; }
 .review-historical-marker-label { font-weight: 700; color: var(--status-attention); }
 /* 为什么会影响这个结果 (Issue #912): closed until asked, one group per category's 本社审阅偏好 version. */

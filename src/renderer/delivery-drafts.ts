@@ -277,6 +277,7 @@ export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: 
 
   function renderExport(d: DeliveryDraft, locked: boolean) {
     if (audience !== 'author' || view !== 'outline') return;
+    body.append(element('p', '作者提纲已选 ' + d.points.filter(point => point.selected).length + ' 项。预览只显示给作者的内容。', 'field-note'));
     if (!locked) body.append(button('预览作者提纲', () => void run(async () => {
       preview = await api.previewAuthorOutline(ref());
     })));
@@ -348,6 +349,7 @@ export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: 
         button('合并为一个讨论点', () => change({ kind: 'merge', ids: [...merge] })));
       body.append(controls);
     }
+    renderExport(draft, blocked || stale);
     const visible = draft.points.map((point, index) => ({ point, index })).filter(row => !selectedOnly || row.point.selected);
     if (offset >= visible.length) offset = 0;
     body.append(button(selectedOnly ? '显示全部' : '仅看已选', () => void run(async () => {
@@ -360,7 +362,6 @@ export function mountDeliveryDrafts({ root, scope, api, resume, errorMessage }: 
     }));
     if (!blocked && !visible.length) body.append(element('p', selectedOnly ? '尚未选入条目。' : '这一视图暂无条目。其他视图仍可查看。'));
     for (const { point, index } of visible.slice(offset, offset + pageSize)) body.append(renderPoint(point, index, blocked || stale));
-    renderExport(draft, blocked || stale);
   }
 
   function refresh() { return run(() => open(view, audience)); }

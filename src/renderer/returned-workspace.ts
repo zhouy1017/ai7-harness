@@ -1,6 +1,6 @@
 import type { ReturnedConfirmation, ReturnedLinkPreview, ReturnedReviewView } from '../shared/protocol/returned-review.js';
 import type { WorkbenchStore } from './workbench/store.js';
-import { button, field, node, note, problem, row, safeProblem, section, toggle, type Action, type ReturnPane } from './returned-workspace-controls.js';
+import { returnTime, button, field, node, note, problem, row, safeProblem, section, toggle, type Action, type ReturnPane } from './returned-workspace-controls.js';
 import { exchanges } from './returned-workspace-exchanges.js';
 import { ContinuationUnconfirmed, rechecks } from './returned-workspace-checks.js';
 
@@ -114,7 +114,7 @@ export function mountReturnedWorkspace(root: HTMLElement, store: WorkbenchStore,
       for (const c of records.confirmations) {
         const origin = records.deliveries.find(d => d.exportId === c.exportId);
         const result = records.returns.find(r => r.reimportRecordId === c.reimportRecordId);
-        history.append(toggle('history', [states[c.state], result?.fileName ?? '原返稿', origin?.fileName ?? '原送达', c.confirmedAt].join(' · '),
+        history.append(toggle('history', [states[c.state], result?.fileName ?? '原返稿', origin?.fileName ?? '原送达', returnTime(c.confirmedAt)].join(' · '),
           link === c, () => run(() => select(c.confirmationId))));
       }
       history.append(button('pair', '核对另一份返稿', () => run(() => select())));
@@ -126,8 +126,8 @@ export function mountReturnedWorkspace(root: HTMLElement, store: WorkbenchStore,
     }
     const delivery = records.deliveries.find(item => item.exportId === link.exportId);
     const returned = records.returns.find(item => item.reimportRecordId === link.reimportRecordId);
-    const summary = section('送达与返稿', note(delivery ? delivery.revisionLabel + ' · ' + delivery.fileName + ' · ' + delivery.deliveredAt : '未找到原送达记录'),
-      note(returned ? returned.revisionLabel + ' · ' + returned.fileName + ' · ' + returned.importedAt : '未找到原返稿记录'));
+    const summary = section('送达与返稿', note(delivery ? delivery.revisionLabel + ' · ' + delivery.fileName + ' · ' + returnTime(delivery.deliveredAt) : '未找到原送达记录'),
+      note(returned ? returned.revisionLabel + ' · ' + returned.fileName + ' · ' + returnTime(returned.importedAt) : '未找到原返稿记录'));
     body.append(summary);
     if (link.problem) summary.append(problem(link.problem.detail + link.problem.recovery));
     if (link.state === 'withdrawn') {
@@ -167,12 +167,12 @@ export function mountReturnedWorkspace(root: HTMLElement, store: WorkbenchStore,
     const area = section('确认这次返稿答复的是哪份提纲', note('尚未确认。两份记录各自保留，请分别选择，再核对关系。'));
     area.append(node('strong', '已送达作者'));
     for (const d of records.deliveries) {
-      area.append(toggle('delivery', [d.fileName, d.revisionLabel, d.deliveredAt].join(' · '), d.exportId === sent,
+      area.append(toggle('delivery', [d.fileName, d.revisionLabel, returnTime(d.deliveredAt)].join(' · '), d.exportId === sent,
         () => run(() => { sent = d.exportId; preview = undefined; })));
     }
     area.append(node('strong', '重新导入的稿件'));
     for (const r of records.returns) {
-      area.append(toggle('return', [r.fileName, r.revisionLabel, r.importedAt].join(' · '), r.reimportRecordId === back,
+      area.append(toggle('return', [r.fileName, r.revisionLabel, returnTime(r.importedAt)].join(' · '), r.reimportRecordId === back,
         () => run(() => { back = r.reimportRecordId; preview = undefined; })));
     }
     const revisionId = records.returns.find(record => record.reimportRecordId === back)?.revisionId;
