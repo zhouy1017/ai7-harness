@@ -1,3 +1,4 @@
+import { unmountScreen } from './screen-lifecycle.js';
 import { leaveReviewReturn } from './review-return.js';
 import { createImportWindow } from './import-window.js';
 import { createLibraryScreen } from './library-screen.js';
@@ -985,27 +986,21 @@ function replaceScreen(state: string, content: HTMLElement, place: ShellPlace | 
   // Where the manuscript was read as it is left (Issue #423, S77a): a jump back into it from another screen returns there.
   const reading = manuscriptOnScreen?.readingPlace() ?? null;
   if (reading !== null) lastReadingPlace = reading;
-  manuscriptOnScreen?.destroy();
+  const leaving = { manuscriptOnScreen, taskResultWindow, reviewWorkspace, deliverablesSurface, derivativesSurface,
+    proposalWorkspaceSurface, agentWorkspaceSurface, proposalConflictSurface, globalAttentionSurface, taskOverviewSurface, keyboardSettingsOff };
+  // Disown the old callbacks first. A disposer may re-enter navigation or fail.
   manuscriptOnScreen = null;
-  taskResultWindow?.close(false);
-  reviewWorkspace?.destroy();
   reviewWorkspace = undefined;
-  deliverablesSurface?.destroy();
   deliverablesSurface = undefined;
-  derivativesSurface?.destroy();
   derivativesSurface = undefined;
-  proposalWorkspaceSurface?.destroy();
   proposalWorkspaceSurface = undefined;
-  agentWorkspaceSurface?.destroy();
   agentWorkspaceSurface = undefined;
-  proposalConflictSurface?.destroy();
   proposalConflictSurface = undefined;
-  globalAttentionSurface?.destroy();
   globalAttentionSurface = undefined;
-  taskOverviewSurface?.destroy();
   taskOverviewSurface = undefined;
-  keyboardSettingsOff?.();
   keyboardSettingsOff = undefined;
+  taskResultWindow = undefined;
+  unmountScreen(leaving);
   leaveGuard = null;
   taskSurfaceRefresh = {};
   screen.dataset['screen'] = state;
