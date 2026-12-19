@@ -1209,6 +1209,12 @@ describe('原建议 locked by an adopted 修正 that was undone (#1770)', () => 
     ordinal, severity: 'must', severityLabel: '必须处理', output: 'change-suggestion', riskPoint: false, status: 'pending', statusLabel: '待处理', statusDetail: '公开合成状态',
     blockId: `blk_${String(ordinal).repeat(24)}`, fromGrapheme: 0, toGrapheme: 6, blockPosition: ordinal, chapterBlockId: null, chapterTitle: null, quote: '公开合成文字', note: '公开合成问题',
     replacement: '公开合成替换', clauseRefs: [], stateLine: null, markId: `m-${name}`, markStatus: 'open', anchorState: 'exact', ignoreReason: null, historicalMarker: null, ...extra });
+  it('puts a same-passage trial directly beside a model finding', async () => {
+    const { article } = await open([free()]);
+    const trial = article('free').querySelector('[data-model-comparison="entry"]')!;
+    expect(trial.textContent).toBe('换模型试读…');
+    expect(trial.closest('.review-card-more')).toBeNull();
+  });
   const free = () => suggestion('free', 1);
   const locked = (name = 'locked', ordinal = 2) => suggestion(name, ordinal, { originalApplyBlockedByRevision: true });
   // Its words changed: left for the editor one by one, as before.

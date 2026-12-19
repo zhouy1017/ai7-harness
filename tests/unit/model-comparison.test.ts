@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setTechnicalLayerVisible, technicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { createModelComparison, type ComparedFinding } from '../../src/renderer/model-comparison.js';
 import { capacityOf, comparePairs, comparisonFailureReason, comparisonConditions, comparisonVerdict, replacementForCard, toolSupportOf, type ComparisonFacts } from '../../src/service/review/model-comparison-conditions.js';
 import { modelProfileFor } from '../../src/service/provider/model-profile.js';
@@ -75,6 +76,21 @@ describe('the side panel', () => {
     return { root, calls, status, start, record, comparison: comparison!, drawn, sheet, notice: () => comparison!.notice('run', CARD) as unknown as MiniElement | null, open: async () => { entry.click(); await settled(); }, find, press, choose, text: () => root.textContent };
   }
 
+  it('limits actual consumption to identified comparisons in developer mode and distinguishes unknown from zero', async () => {
+    const prior = technicalLayerVisible;
+    try {
+      for (const technical of [false, true]) {
+        setTechnicalLayerVisible(technical);
+        const view = panel({ ...RESULT, usage: { inputTokens: 200, outputTokens: 147 } });
+        await view.open();
+        expect(view.text().includes('本次实际用量 347 Token')).toBe(technical);
+      }
+      const missing = panel(RESULT);
+      await missing.open();
+      expect(missing.text()).toContain('本次实际用量未提供');
+    } finally { setTechnicalLayerVisible(prior); }
+  });
+
   it('says what is read, by whom and what differs before it may start, and sends once on the editor’s own press', async () => {
     const view = panel();
     await view.open();
@@ -84,7 +100,7 @@ describe('the side panel', () => {
     expect(view.root.querySelectorAll('option').map((option) => option.textContent)).toEqual(expect.arrayContaining(['请选择', '模型乙 · 合成渠道']));
     expect(view.root.querySelectorAll('option').map((option) => option.textContent)).not.toContain('模型甲 · 合成渠道');
     await view.choose('0');
-    for (const words of ['「合成渠道」的 模型乙', '预计用量：未知', '不可直接比较', '这个模型不支持，不能查']) expect(view.text()).toContain(words);
+    for (const words of ['「合成渠道」的 模型乙', '预计用量：未知', 'Token 是模型计算用量的单位', '不可直接比较', '这个模型不支持，不能查']) expect(view.text()).toContain(words);
     expect(view.calls).toEqual(['inspect', 'preview -', 'preview model-b']);
     await view.press('start');
     view.start.resolve(RESULT);
@@ -132,6 +148,7 @@ describe('the side panel', () => {
     await settled();
     expect(view.calls.slice(3)).toEqual(['start model-b r', 'stop']);
     expect(view.text()).toContain('结果不明：内容可能已经发出');
+    expect(view.find('again')).toBeNull();
     expect(view.status).toEqual([]);
 
     // An earlier trial of the finding is not what was just stopped.

@@ -2279,7 +2279,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     const extras = controls.filter((control) => control !== controls[0] && control !== primary && control.dataset['reviewAction'] !== 'keep-usage'
       && !(direct !== null && control.dataset['reviewAction'] === direct));
     // Only what a model read under a review contract can be read again by another; 事实核查 is checked on the web, claim by claim.
-    if (category.taskIntentId !== null && category.categoryId !== 'factual-review') extras.push(modelComparison.entry(run.reviewRunId, finding));
+    if (category.taskIntentId !== null && category.categoryId !== 'factual-review') actions.append(modelComparison.entry(run.reviewRunId, finding));
     if (extras.length > 0) {
       const more = el('details', 'review-more review-card-more');
       const summary = el('summary', undefined, '⋯');
