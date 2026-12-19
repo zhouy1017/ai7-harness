@@ -3630,6 +3630,19 @@ async function main() {
         await waitFor(renderer, `document.querySelector('.review-synthesis-generate details.dispatch-chooser')?.open===false`, `synthesis-only-${viewport}-chooser-closed`);
         await assertRenderer(renderer, `(() => {const row=document.querySelector('.review-synthesis-generate'),r=row.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth&&!/rvf_|blk_|[0-9a-f]{8}-[0-9a-f]{4}-/u.test(row.textContent);})()`, `synthesis-only-${viewport}-row-fits`);
       }
+      // This run retained the connection whose credential was removed earlier. Refuse it, then
+      // explicitly return to the offline default. Neither refusing nor resetting may create a task.
+      const generator = '.review-synthesis-generate';
+      await pointerClick(renderer, waitFor, generator + ' [data-review-action="generate-synthesis"]', 'synthesis-only-lost');
+      await waitFor(renderer, `document.querySelector('.review-synthesis-generate .task-bar-refusal')?.textContent.includes('现在不能使用')`, 'synthesis-only-refused');
+      requireJourney(synthesisOnlyRequests().task === null, 'synthesis-only-lost-no-task');
+      await pointerClick(renderer, waitFor, generator + ' details.dispatch-chooser > summary', 'synthesis-only-choose-again');
+      const reset = generator + ' .dispatch-chooser-panel button:not([data-dispatch-reread])';
+      await waitFor(renderer, `document.querySelector(${JSON.stringify(reset)})?.textContent==='恢复默认'`, 'synthesis-only-reset-visible');
+      await pointerClick(renderer, waitFor, reset, 'synthesis-only-reset');
+      await waitFor(renderer, `document.querySelector('.review-synthesis-generate .task-bar-refusal')?.textContent===''`, 'synthesis-only-reset-ready');
+      await pointerClick(renderer, waitFor, generator + ' details.dispatch-chooser > summary', 'synthesis-only-close-reset');
+      requireJourney(synthesisOnlyRequests().task === null, 'synthesis-only-reset-no-task');
       // The one request, at the gate size the hosted runner uses.
       await pointerClick(renderer, waitFor, '.review-synthesis-generate [data-review-action="generate-synthesis"]', 'synthesis-only-generate');
       await waitFor(renderer, `(() => {const state=document.querySelector('details.review-synthesis')?.dataset.synthesisState;return state==='missing' && document.querySelector('.review-synthesis-generate [data-review-action="generate-synthesis"]')?.disabled===false;})()`, 'synthesis-only-settled', 120_000);

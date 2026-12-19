@@ -71,4 +71,8 @@ it('refuses a recorded but no longer configured recipient without falling back t
   row.querySelector<HTMLElement>('[data-review-action="generate-synthesis"]')!.click();
   expect(generate).not.toHaveBeenCalled();
   expect(row.querySelector('.task-bar-refusal')!.textContent).toContain('不会改用其他模型');
+  const reset = Array.from(row.querySelectorAll('button')).find(button => button.textContent === '恢复默认')!;
+  reset.click();
+  expect(row.querySelector('.task-bar-refusal')!.textContent).toBe('');
+  expect(generate).not.toHaveBeenCalled();
 });
