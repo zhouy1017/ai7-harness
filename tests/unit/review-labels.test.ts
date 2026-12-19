@@ -131,6 +131,7 @@ describe('the words of the 审阅 destination', () => {
       'trial-apply': '接受并应用',
       'trial-cancel': '取消',
       'ignore-now': '忽略',
+      'keep-usage': '保留用法',
       ignore: '忽略并备注…',
       'ignore-confirm': '确认忽略',
       'ignore-cancel': '取消',

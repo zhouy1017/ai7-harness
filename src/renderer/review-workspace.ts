@@ -72,7 +72,7 @@ import {
 } from '../shared/protocol.js';
 import { reportExportLabel } from '../shared/report-wording.js';
 import { applyOnce } from './manuscript-apply.js';
-import { RULE_NOTE_WORDS, ruleNoteParts } from './rule-note.js';
+import { openKeepUsage, RULE_NOTE_WORDS, ruleNoteParts } from './rule-note.js';
 import { AGREED_PLACES_WORDS } from './agreed-places.js';
 import { AGREEMENT_SETTLED, RULE_NOTE_SENTENCES } from '../shared/protocol/rule-note.js';
 import { mountHouseWordList } from './house-word-list.js';
@@ -256,6 +256,7 @@ type ReviewApi = Partial<Pick<RendererApi, 'inspectBookSeries' | 'inspectHouseWo
   RendererApi,
   'getModelServiceSettings' | 'previewTaskLaunch' | 'launchReviewRun' | 'inspectReviewWorkspace' | 'prepareReviewRun' | 'continueReviewRun' | 'cancelReviewRun' | 'recordReviewFindingDisposition' | 'recordLearningReasonAsk' |
   'getTaskPlanPage' | 'searchReferableMaterials' | 'readAgreement' | 'recordAgreement' |
+  'getBookWorkbenchRoute' | 'recordLearningSupervision' |
   // 模型自带的联网搜索与读取网页：一次运行的记录，以及编辑按下的改用 (Issue #1771).
   'inspectNativeWebSwitch' | 'switchFailedNativeWeb' |
   'generateReviewReport' | 'generateReviewSynthesis' | 'applyChangeSuggestion' | 'applyChangeSuggestionBatch' | 'getManuscriptApplyOutcome' | 'inspectApplyReceipt' |
@@ -558,6 +559,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   live.setAttribute('role', 'status');
   live.setAttribute('aria-live', 'polite');
   const sheet = createSheet('review-sheet');
+  let usage: HTMLDialogElement | undefined;
   const sheetTitleId = uid('sheet-title');
   sheet.setAttribute('aria-labelledby', sheetTitleId);
   host.append(live, sheet);
@@ -2239,7 +2241,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (primary !== undefined) actions.insertBefore(primary, controls[1] ?? null);
     // A 修改建议 keeps 拒绝 direct; one whose words changed (nothing left to accept) keeps 忽略 direct beside its disabled 接受并应用.
     const direct = finding.output !== 'change-suggestion' ? null : finding.markId === null ? 'ignore-now' : 'reject';
-    const extras = controls.filter((control) => control !== controls[0] && control !== primary && !(direct !== null && control.dataset['reviewAction'] === direct));
+    const extras = controls.filter((control) => control !== controls[0] && control !== primary && control.dataset['reviewAction'] !== 'keep-usage'
+      && !(direct !== null && control.dataset['reviewAction'] === direct));
     // Only what a model read under a review contract can be read again by another; 事实核查 is checked on the web, claim by claim.
     if (category.taskIntentId !== null && category.categoryId !== 'factual-review') extras.push(modelComparison.entry(run.reviewRunId, finding));
     if (extras.length > 0) {
@@ -2309,6 +2312,19 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         const ignore = actionButton('ignore', 'quiet', () => openIgnore(finding));
         ignore.setAttribute('aria-expanded', ui.ignore?.findingId === finding.findingId ? 'true' : 'false');
         add(ignore);
+      }
+      if (standing && finding.anchorState === 'exact') {
+        add(actionButton('keep-usage', 'quiet', () => {
+          if (usage?.open) { usage.focus(); return; }
+          const origin = navigation.route();
+          usage = openKeepUsage(host, { bookId, bookTitle: options.bookTitle, api, errorMessage: options.errorMessage,
+            categoryId: finding.categoryId, categoryLabel: finding.categoryLabel, keep: () => keepSettled(run, finding),
+            current: () => !destroyed && !working && origin.isCurrent() && projection?.bookId === bookId &&
+              projection.run?.reviewRunId === run.reviewRunId && projection.run.findings.some(entry =>
+                entry.findingId === finding.findingId && entry.markId === finding.markId && entry.status === 'pending' &&
+                entry.anchorState === 'exact' && entry.markStatus === 'open'),
+          });
+        }));
       }
     }
     return actions;
@@ -3985,6 +4001,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
         scroll: leaveScroll ?? pageScroll(), findingId: focusFindingId, anchor: leaveAnchor });
       releaseAnchor();
       destroyed = true;
+      if (usage?.open) usage.close();
       findingFeedback.destroy();
       modelComparison.destroy();
       if (toastShown) hideToast();

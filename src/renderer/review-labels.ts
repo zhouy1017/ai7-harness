@@ -108,6 +108,7 @@ export const REVIEW_ACTION_LABELS = {
   'convert-confirm': '转为修改建议',
   'convert-cancel': '取消',
   'ignore-now': '忽略',
+  'keep-usage': '保留用法',
   ignore: '忽略并备注…',
   'ignore-confirm': '确认忽略',
   'ignore-cancel': '取消',

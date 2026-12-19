@@ -362,7 +362,7 @@ describe('terminal factual results through the mounted review workspace (#1058 /
 
   });
 
-  it('shows each factual finding once, collapsed to one badge, its wording, one sentence and three controls, expanded 结论 → 来源 → 你的决定 (#1287, #1683)', async () => {
+  it('shows each factual finding once with direct usage guidance, expanded 结论 → 来源 → 你的决定 (#1287, #1683)', async () => {
     const view = mount('settled'); await flush();
     const card = () => view.root.querySelector('li.fact-lens-row article.fact-card')!;
     expect(view.root.querySelectorAll('.fact-lens-row .review-finding').length).toBe(1);
@@ -370,7 +370,7 @@ describe('terminal factual results through the mounted review workspace (#1058 /
     expect(card().querySelectorAll('[data-state-term]').map((node) => [node.dataset['stateTerm'], node.textContent])).toEqual([['事实核查', '证据支持']]);
     expect(card().querySelectorAll('.review-finding-quote').map((node) => node.textContent)).toEqual(['「公开合成核查文字」']);
     expect(card().querySelector('.fact-card-sentence')!.textContent).toBe('有已核对来源；待你决定。');
-    expect(card().querySelectorAll('button').map((node) => node.textContent)).toEqual(['展开', '回到原文', '忽略']);
+    expect(card().querySelectorAll('button').map((node) => node.textContent)).toEqual(['展开', '回到原文', '忽略', '保留用法']);
     expect(card().querySelector('[data-fact-action="fact-workspace"]')!.getAttribute('aria-expanded')).toBe('false');
     expect(view.root.textContent).not.toContain('未外部复核');
     expect(view.inspectEvidenceWorkspace).not.toHaveBeenCalled();
@@ -926,8 +926,9 @@ describe('review triage in place (#1525)', () => {
     expect(root.querySelector('[data-review-action="batch-prepare"]')!.disabled).toBe(false);
     expect(root.querySelectorAll('[data-review-filter] button').every((node) => !node.disabled)).toBe(true);
     expect((inCard(root, 'rvf_s2', 'reject') as MiniElement).disabled).toBe(false);
-    // Card 1 is decided, so it no longer offers 接受并应用 and 拒绝; nothing else stays disabled.
-    expect(enabled()).toBe(before - 2);
+    // Card 1 is decided, so it no longer offers 接受并应用, 拒绝 or 保留用法.
+    expect(root.querySelectorAll('[data-review-action="keep-usage"]')).toHaveLength(1);
+    expect(enabled()).toBe(before - 3);
   });
 
   it('reads the Run again when a decision fails', async () => {

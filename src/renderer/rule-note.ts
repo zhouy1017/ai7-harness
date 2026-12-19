@@ -1,6 +1,7 @@
 import type { RendererApi } from '../shared/protocol.js';
 import type { AgreementRef } from '../shared/protocol/returned-agreement.js';
 import type { RuleNote, RuleNoteEntry } from '../shared/protocol/rule-note.js';
+import { createSheet, sheetContent } from './components/sheet.js';
 
 /** 规则说明 (Issue #1935; editor surfaces §13.9): one sentence says why, `查看来源` opens the rules, and a settled place asks the editor. */
 export const RULE_NOTE_WORDS = {
@@ -29,6 +30,68 @@ function button(action: string, label: string, press: () => void): HTMLButtonEle
   node.type = 'button'; node.dataset['ruleAction'] = action;
   node.addEventListener('click', press);
   return node;
+}
+
+/** The local disposition and a book-scoped written preference are two independent choices. */
+export function openKeepUsage(host: HTMLElement, options: {
+  bookId: string; bookTitle: string; categoryId: string; categoryLabel: string;
+  api: Pick<RendererApi, 'getBookWorkbenchRoute' | 'recordLearningSupervision'>;
+  current(): boolean;
+  keep(): Promise<void>;
+  errorMessage(error: unknown, fallback: string): string;
+}): HTMLDialogElement {
+  const sheet = createSheet('keep-usage-sheet');
+  const title = el('h3', '', '保留用法');
+  sheet.setAttribute('aria-label', title.textContent!);
+  const here = button('keep-here', '本处保留', () => void submit(false));
+  const label = el('label', 'review-field', `本书提醒 · 《${options.bookTitle}》 · ${options.categoryLabel}`);
+  const text = el('textarea');
+  text.rows = 2;
+  text.placeholder = '写下要保留的用法和适用情形';
+  label.append(text);
+  const status = el('p', 'field-note');
+  status.setAttribute('role', 'status');
+  const save = button('save-book-note', '保存本书提醒', () => void submit(true));
+  const close = button('close-usage', '关闭', () => sheet.close());
+  const foot = el('div', 'button-row');
+  foot.append(save, close);
+  sheetContent(sheet, title, [
+    el('p', 'field-note', '本处保留只处理这条意见，原文不变。'), here, label,
+    el('p', 'field-note', '文字提醒仅供本书后续审阅参考。保存提醒不会处理这条意见，也不会锁定原文或强制禁改。'), status,
+  ], foot);
+  let busy = false, saved = false;
+  async function submit(bookNote: boolean): Promise<void> {
+    if (busy || !sheet.open || (bookNote && saved)) return;
+    const value = text.value.trim();
+    if (bookNote && !value) { status.textContent = '请写下本书提醒。'; text.focus(); return; }
+    busy = here.disabled = save.disabled = text.disabled = true;
+    try {
+      const route = await options.api.getBookWorkbenchRoute();
+      if (!sheet.open || !sheet.isConnected || !options.current() || route?.bookId !== options.bookId) {
+        status.textContent = '图书或意见已变化，未保存。请回到当前图书重新打开意见。';
+        return;
+      }
+      if (bookNote) {
+        await options.api.recordLearningSupervision({ operation: 'create', actionId: crypto.randomUUID(), targets: [],
+          categoryId: options.categoryId, scope: { kind: 'book', bookId: options.bookId }, effect: 'guide', text: value });
+        saved = true;
+        status.textContent = '已保存本书提醒。可在知识库的审阅偏好中管理。';
+      } else {
+        await options.keep();
+        sheet.close();
+      }
+    } catch (error) {
+      status.textContent = options.errorMessage(error, bookNote ? '无法确认本书提醒是否已保存，请查看审阅偏好。' : RULE_NOTE_WORDS.keepFailed);
+    } finally {
+      busy = here.disabled = false;
+      save.disabled = text.disabled = saved;
+    }
+  }
+  sheet.addEventListener('close', () => sheet.remove());
+  host.append(sheet);
+  sheet.show();
+  text.focus();
+  return sheet;
 }
 
 /** The rules behind one reason, closed until asked for. */

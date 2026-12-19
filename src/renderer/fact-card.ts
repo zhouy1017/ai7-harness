@@ -171,7 +171,7 @@ export function renderFactCard(options: FactCardOptions): HTMLElement {
   options.hold(toggle);
   if (workspace === undefined) {
     const actions = el('div', 'button-row review-finding-actions fact-card-actions');
-    actions.append(toggle, ...pick(options.actions(), ['go-to-text', 'ignore-now']));
+    actions.append(toggle, ...pick(options.actions(), ['go-to-text', 'ignore-now', 'keep-usage']));
     article.append(head, el('blockquote', 'review-finding-quote', options.quote), el('p', 'fact-card-sentence', factCardSentence(result, finding?.status ?? null)), actions);
   } else {
     head.append(toggle);
@@ -182,7 +182,7 @@ export function renderFactCard(options: FactCardOptions): HTMLElement {
       goToText: () => options.actions().get('go-to-text') ?? null,
       actions: () => {
         const set = options.actions();
-        return { direct: pick(set, ['mark-handled', 'ignore-now']), more: pick(set, ['convert-to-suggestion', 'ignore']) };
+        return { direct: pick(set, ['mark-handled', 'ignore-now', 'keep-usage']), more: pick(set, ['convert-to-suggestion', 'ignore']) };
       },
     });
   }

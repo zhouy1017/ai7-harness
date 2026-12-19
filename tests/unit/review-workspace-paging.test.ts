@@ -822,6 +822,53 @@ describe('the control under a resting pointer stays where it stands when the car
     expect(view.root.querySelector('.review-run > .review-scope-line')?.textContent).toBe('已查全书 1 类、8 待看、尚未全面审阅');
   });
 
+  it('saves only an editor-written reminder for this Book and lets the editor keep the original separately', async () => {
+    const view = mount({ full: reading(['a']), budget: 4 * 1024 * 1024 });
+    const save = vi.fn(), disposition = vi.fn(async () => ({ card: { status: 'rejected' } }));
+    Object.assign(view.api, { getBookWorkbenchRoute: async () => ({ bookId: BOOK }),
+      recordLearningSupervision: save, recordChangeSuggestionDecision: disposition });
+    await flush();
+    const open = view.root.querySelector('[data-review-action="keep-usage"]')!;
+    expect(open.closest('.review-card-more')).toBeNull();
+    open.click(); await flush();
+    const panel = view.root.querySelector('.keep-usage-sheet')!;
+    expect(panel.textContent).toContain('不会锁定原文或强制禁改');
+    const text = panel.querySelector('textarea')!;
+    expect(text.value).toBe('');
+    const submit = panel.querySelector('[data-rule-action="save-book-note"]')!;
+    submit.click(); await flush();
+    expect(save).not.toHaveBeenCalled();
+    text.value = '对话里保留方言';
+    submit.click(); submit.click(); await flush();
+    expect(save).toHaveBeenCalledExactlyOnceWith({ operation: 'create', actionId: expect.any(String), targets: [],
+      categoryId: 'typos-and-usage', scope: { kind: 'book', bookId: BOOK }, effect: 'guide', text: text.value });
+    expect(disposition).not.toHaveBeenCalled();
+    panel.querySelector('[data-rule-action="keep-here"]')!.click(); await flush();
+    expect(disposition).toHaveBeenCalledWith(expect.objectContaining({ markId: 'm-a', disposition: 'rejected' }));
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a stale or switched Book while resolving the reminder without falling back to house scope', async () => {
+    const view = mount({ full: reading(['a']), budget: 4 * 1024 * 1024 });
+    const save = vi.fn(), route = Promise.withResolvers<{ bookId: string }>();
+    const get = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ bookId: 'other' }).mockReturnValue(route.promise);
+    Object.assign(view.api, { getBookWorkbenchRoute: get, recordLearningSupervision: save });
+    await flush();
+    view.root.querySelector('[data-review-action="keep-usage"]')!.click();
+    const panel = view.root.querySelector('.keep-usage-sheet')!;
+    panel.querySelector('textarea')!.value = '合成用法';
+    const submit = panel.querySelector('[data-rule-action="save-book-note"]')!;
+    submit.click(); await flush();
+    expect(panel.textContent).toContain('未保存');
+    submit.click(); await flush();
+    submit.click();
+    view.surface.destroy();
+    route.resolve({ bookId: BOOK });
+    await flush();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it.each(['running', 'settled'] as const)('keeps the same plan position when first findings arrive between hover and press (%s, #1852)', async stateAfter => {
     const state: Stub = { full: reading([]), budget: 4 * 1024 * 1024, opened: [] };
     const view = mount(state); await flush();
