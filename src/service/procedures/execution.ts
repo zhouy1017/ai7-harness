@@ -1,4 +1,3 @@
-import { editorialMemoryBasePromptDigest } from '../learning/editorial-memory.js';
 import { procedureStageUsesModel } from '../../shared/protocol/procedures.js';
 import type { ProcedureDefinitionDocument, ProcedureDefinitionPin } from '../../shared/protocol/procedures.js';
 import type { AnalysisKindDefinition } from '../analysis/kind-definition.js';
@@ -49,7 +48,7 @@ export function procedureStageBudget(document: ProcedureDefinitionDocument, stag
 
 /** Profile stores key the inner contract; procedure and memory remain validated by the plan reader. */
 export function procedureBasePromptDigest(envelope: Record<string, unknown>): string {
-  return String(envelope.basePromptContractDigest ?? editorialMemoryBasePromptDigest(envelope));
+  return String(envelope.basePromptContractDigest ?? envelope.editorialMemoryBasePromptContractDigest ?? envelope.promptContractDigest);
 }
 
 /** Content actually appended by procedureInstruction, including composite member views. */
