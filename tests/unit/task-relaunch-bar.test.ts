@@ -99,19 +99,20 @@ describe('重新开始… (Issue #1680)', () => {
     expect(second).not.toHaveProperty('bookId');
   });
 
-  it('leaves the old Task as it was while the remembered model cannot be used, and goes ahead once it can (#1887)', async () => {
+  it('leaves the old Task as it was while the settings model cannot be used, and goes ahead after reselection (#2013)', async () => {
     const connection = { connectionId: 'c', credentialOperationState: 'needs-attention' };
-    const settings = { channels: [{ channelId: 'opencode-go', channelLabel: '合成渠道', route: 'opencode-go', models: [{ modelId: 'deepseek-v4.1-flash', modelLabel: '合成模型' }] }], roles: [],
+    const settings = { channels: [{ channelId: 'opencode-go', channelLabel: '合成渠道', route: 'opencode-go', models: [{ modelId: 'deepseek-v4.1-flash', modelLabel: '合成模型' }] }], roles: [{ roleId: 'main-editorial', connection, binding: { modelId: 'deepseek-v4.1-flash' } }],
       routeChoice: { routes: [{ route: 'opencode-go', connection }] } };
     const launchWritingTask = vi.fn(async () => ({ taskIntentId: 'new', runRecordId: 'run' }));
     const values = { ...preferenceDefaults(), 'model.dispatchChoices': { writing: { modelConnectionId: 'c', modelId: 'deepseek-v4.1-flash' } } };
     const { api, calls, host } = mount(WRITING, { launchWritingTask, getModelServiceSettings: async () => settings, getPreferences: async () => ({ values }) });
     await vi.waitFor(() => expect(start().disabled).toBe(false));
     start().click();
-    await vi.waitFor(() => expect(host.textContent).toContain('上次为这类任务选的模型现在不能使用：它的渠道没有可用的密钥。'));
+    await vi.waitFor(() => expect(host.textContent).toContain('设置里选的模型现在不能使用：它的渠道没有可用的密钥。'));
     await vi.waitFor(() => expect(start().disabled).toBe(false));
     expect([vi.mocked(api.controlTaskRun).mock.calls, launchWritingTask.mock.calls]).toEqual([[], []]);
     connection.credentialOperationState = 'ready';
+    host.querySelector<HTMLButtonElement>('.dispatch-chooser button')!.click();
     start().click();
     await vi.waitFor(() => expect(calls.openRun).toHaveBeenCalledWith(BOOK, 'writing', 'new', undefined));
     expect(api.controlTaskRun).toHaveBeenCalledOnce();

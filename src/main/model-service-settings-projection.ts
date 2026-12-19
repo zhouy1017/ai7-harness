@@ -42,7 +42,8 @@ export function modelServiceSettingsProjection(state: ModelServiceStoredStatePro
   const attention = (status: ModelRoleStatus, roleId: string): ModelRoleStatus => status === 'available' && refused(roleId) !== null ? 'needs-attention' : status;
   const mainStatus = attention(statusOf(connection), 'foreground-pro');
   const mainStatusLabel = labelOf(mainStatus);
-  const mainBinding = connection?.binding ?? MODEL_SERVICE_ROUTE_BINDINGS[inUseRoute ?? 'opencode-go'];
+  const mainBinding = state.modelRoles.find(role => role.roleId === 'foreground-pro')?.binding
+    ?? connection?.binding ?? MODEL_SERVICE_ROUTE_BINDINGS[inUseRoute ?? 'opencode-go'];
   // The legacy Fast card shows what the Flash roles resolve to (Issue #1620): the chosen Flash model, or 前台 Pro's.
   const flash = state.modelRoles.find((role) => role.roleId === 'foreground-flash');
   const fastConnection = flash?.binding == null ? null : connectionOf(flash.binding.providerId);

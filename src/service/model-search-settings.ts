@@ -398,6 +398,10 @@ export function getConfiguredModelRoleBinding(host: ModelSearchSettingsHost, rol
  */
 export function resolveModelLaunchChoice(host: ModelSearchSettingsHost, scope: TrustedOperationalScope,
   role: 'main-editorial' | 'foreground-flash' | 'fast-interaction', override: RuntimeExecutionConfig, remembered: boolean): LaunchChoice {
+  if (scope === 'developer-live' && role === 'main-editorial') {
+    requireStore(Object.keys(override).length === 0, 'MODEL_ROUTE_NOT_SERVED', '开发者实时模式使用指定连接，不能改选普通任务的模型。');
+    return { binding: null, executionConfig: {} };
+  }
   const { binding, connection, refusal } = resolveModelRole(host, role, override);
   requireStore(scope !== 'ordinary-production' || refusal !== MODEL_EFFORT_STALE_REASON, 'MODEL_EFFORT_INVALID', MODEL_EFFORT_STALE_REASON);
   const unusable = connection === null ? override.modelConnectionId === undefined ? null : CONNECTION_REMOVED : unusableConnection(connection);

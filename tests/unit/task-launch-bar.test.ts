@@ -19,7 +19,7 @@ let uninstall: () => void;
 beforeEach(() => { uninstall = installMiniDom(); vi.stubGlobal('window', { setTimeout, clearTimeout, getSelection: () => null }); });
 afterEach(() => { vi.unstubAllGlobals(); uninstall(); });
 
-it.each(Object.keys(LEDGER_TASK_LAUNCH_KINDS) as LedgerTaskLaunchOperation[])('shows %s a lost remembered choice as itself, starts nothing in its place, and starts once the editor clears it (#1887)', async operation => {
+it.each(Object.keys(LEDGER_TASK_LAUNCH_KINDS) as LedgerTaskLaunchOperation[])('uses settings for %s and ignores stale per-kind preferences (#2013)', async operation => {
   const kind = LEDGER_TASK_LAUNCH_KINDS[operation];
   const remembered = { modelConnectionId: 'previous-instance-connection', modelId: 'previous-model', reasoningEffort: 'high' };
   const values = { ...preferenceDefaults(), 'model.dispatchChoices': { [kind]: remembered, 'review-run': { modelId: 'other-task-model' } } };
@@ -45,8 +45,8 @@ it.each(Object.keys(LEDGER_TASK_LAUNCH_KINDS) as LedgerTaskLaunchOperation[])('s
       : operation === 'launchReadersReport' ? { template: 'author' } : operation === 'launchEvaluationRewrite' ? { recordId: 'record' } : {};
   drawer.openLaunch({ operation, bookId: 'book', title: kind, input } as TaskLaunchRequest, () => null);
   await vi.waitFor(() => expect(miniDocument.querySelector('[data-task-drawer-control="launch"]')?.disabled).toBe(false));
-  expect(miniDocument.querySelector('.dispatch-chooser summary')?.textContent).toBe('模型 previous-model · 现在不能使用 ▾');
-  expect(miniDocument.querySelector('[data-task-drawer-control="launch-settings"]')?.hidden).toBe(false);
+  expect(miniDocument.querySelector('.dispatch-chooser summary')?.textContent).toContain(channel.models[0]!.modelLabel);
+  expect(miniDocument.querySelector('[data-task-drawer-control="launch-settings"]')?.hidden).toBe(true);
   // 会发送 names the model in the list's word in ordinary mode; the plan's own text keeps the level name.
   setTechnicalLayerVisible(false);
   try {
@@ -64,16 +64,8 @@ it.each(Object.keys(LEDGER_TASK_LAUNCH_KINDS) as LedgerTaskLaunchOperation[])('s
   expect(miniDocument.querySelector('.task-launch-estimate')?.textContent).not.toContain('勾选的资料');
   miniDocument.querySelector('[data-task-drawer-control="launch"]')!.click();
   await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
-  await vi.waitFor(() => expect(root.textContent).toContain('所选的模型服务连接已经删除'));
-  expect(setStatus).not.toHaveBeenCalledWith(expect.anything(), 'success');
-  expect(launch.mock.calls[0]![0]).toMatchObject({ rememberedChoice: true, executionConfig: remembered, planEdits: { disallowedAdaptations: ['safe-retry'] } });
+  expect(launch.mock.calls[0]![0]).toMatchObject({ rememberedChoice: false, executionConfig: {}, planEdits: { disallowedAdaptations: ['safe-retry'] } });
   expect(JSON.stringify({ values, roles: settings.roles })).toBe(before);
-  // 恢复默认 is the editor's own step: the plan is read again, and the next start names no model of its own.
-  miniDocument.querySelector('.dispatch-chooser button')!.click();
-  expect(miniDocument.querySelector('.dispatch-chooser summary')?.textContent).toContain(channel.models[0]!.modelLabel);
-  miniDocument.querySelector('[data-task-drawer-control="launch"]')!.click();
-  await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
-  expect(launch.mock.calls[1]![0]).toMatchObject({ rememberedChoice: false, executionConfig: {} });
 });
 
 it('keeps marking the shown plan stale after the service is interrupted, while the launch view is still on screen', async () => {

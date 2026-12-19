@@ -100,7 +100,7 @@ it.each([false, true])('reads the scope and adaptation lines of the plan preview
   } finally { setTechnicalLayerVisible(true); }
 });
 
-it.each(OPERATIONS)('builds the %s input from the run options and the remembered choice, with a fresh clientCommandId after a change', async operation => {
+it.each(OPERATIONS)('builds the %s input from the run options and settings despite a legacy per-task choice, with a fresh clientCommandId after a change', async operation => {
   const kind = LEDGER_TASK_LAUNCH_KINDS[operation];
   const remembered = { modelConnectionId: 'connection', modelId: 'model', reasoningEffort: 'high' };
   const { api, launch, previewTaskLaunch } = launchApi(operation, { values: { 'model.dispatchChoices': { [kind]: remembered } } });
@@ -120,7 +120,7 @@ it.each(OPERATIONS)('builds the %s input from the run options and the remembered
   await bar.start();
   expect(launch).toHaveBeenCalledOnce();
   expect(launch.mock.calls[0]![0]).toEqual({
-    ...inputFor(operation), executionConfig: remembered, rememberedChoice: true, startWhen: 'idle', clientCommandId: latest, previewed: 'a'.repeat(64),
+    ...inputFor(operation), executionConfig: {}, rememberedChoice: false, startWhen: 'idle', clientCommandId: latest, previewed: 'a'.repeat(64),
     planEdits: { removedSteps: [], disallowedAdaptations: ['safe-retry'], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 50_000 } },
   });
   // A custom analysis is read as a baseline-analysis Task; every other launch is read as its own kind.
@@ -595,7 +595,7 @@ it.each(['button', 'programmatic'] as const)('keeps a later %s opening when the 
 });
 
 // Issue #1887: who would receive a task is read before anything is planned or started, and what could not be read is said as itself.
-it.each([['model settings', '模型 没有读到 ▾', '没有读到模型设置'], ['remembered choice', '模型 请重新选择 ▾', '没有读到上次为这类任务选的模型']] as const)(
+it.each([['model settings', '模型 没有读到 ▾', '没有读到模型设置']] as const)(
   'neither plans nor starts while the %s cannot be read, and goes on after 重新读取', async (missing, summary, said) => {
     const { api, launch, previewTaskLaunch } = launchApi('launchBaselineAnalysis'), read = { getModelServiceSettings: api.getModelServiceSettings, getPreferences: api.getPreferences };
     let broken = true;
@@ -617,21 +617,18 @@ it.each([['model settings', '模型 没有读到 ▾', '没有读到模型设置
     expect(launch).toHaveBeenCalledOnce();
   });
 
-it('takes a damaged preference file for an unknown last choice, and starts once the editor clears it by name (#1887)', async () => {
+it('uses settings even when the favourites file cannot be read (#2013)', async () => {
   const { api, launch } = launchApi('launchBaselineAnalysis'), values = preferenceDefaults();
   Object.assign(api, { getPreferences: async () => ({ version: 1, values, notice: '合成：偏好文件有一部分不能读取。' }) });
   const { bar } = await mount(api, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
   await bar.start();
-  expect(launch).not.toHaveBeenCalled();
-  miniDocument.querySelector('.dispatch-chooser button')!.click();
-  await bar.start();
   expect(launch.mock.calls[0]![0]).toMatchObject({ executionConfig: {}, rememberedChoice: false });
 });
 
-it('keeps using a remembered choice that was readable although another part of the file was not (#1887)', async () => {
+it('ignores an old per-kind override in a damaged preference file (#2013)', async () => {
   const remembered = { modelConnectionId: 'c', modelId: 'm' }, { api, launch } = launchApi('launchBaselineAnalysis');
   Object.assign(api, { getPreferences: async () => ({ version: 1, values: { ...preferenceDefaults(), 'model.dispatchChoices': { 'baseline-analysis': remembered } }, notice: '合成：偏好文件有一部分不能读取。' }) });
   const { bar } = await mount(api, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
   await bar.start();
-  expect(launch.mock.calls[0]![0]).toMatchObject({ executionConfig: remembered, rememberedChoice: true });
+  expect(launch.mock.calls[0]![0]).toMatchObject({ executionConfig: {}, rememberedChoice: false });
 });

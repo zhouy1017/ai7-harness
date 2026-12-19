@@ -29,11 +29,12 @@ export function lostDispatchChoice(settings: ModelServiceSettingsProjection, rol
 /** What one start reads before it can say who receives it. `selection` is `null` when the editor's last choice could not be read. */
 export interface DispatchChoiceReading { readonly settings: ModelServiceSettingsProjection; readonly favourites: ModelFavourites; readonly selection: RuntimeExecutionConfig | null }
 
-/** The reading of a kind of task that remembers its last choice. Its own file unread or damaged is not the same as no choice made. */
+/** A new task follows Settings. Only the separate selection-edit shortcut retains its previous choice. */
 export async function rememberedDispatchChoice(kind: DispatchTaskKind, settings: () => Promise<ModelServiceSettingsProjection>,
   preferences: () => Promise<{ readonly values: Pick<PreferenceValues, 'model.favourites' | 'model.dispatchChoices'>; readonly notice: string | null }>): Promise<DispatchChoiceReading> {
   const [read, kept] = await Promise.allSettled([(async () => settings())(), (async () => preferences())()]);
   if (read.status === 'rejected') throw read.reason;
+  if (kind !== 'scoped-ai-edit') return { settings: read.value, favourites: kept.status === 'fulfilled' ? kept.value.values['model.favourites'] : {}, selection: {} };
   if (kept.status === 'rejected') return { settings: read.value, favourites: {}, selection: null };
   const selection = kept.value.values['model.dispatchChoices'][kind] ?? {};
   return { settings: read.value, favourites: kept.value.values['model.favourites'], selection: kept.value.notice != null && Object.keys(selection).length === 0 ? null : selection };
@@ -54,6 +55,9 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
   // The native top layer escapes scrolling start bars and composers without widening their overflow.
   const topLayer = typeof panel.showPopover === 'function';
   if (topLayer) panel.setAttribute('popover', 'manual');
+  const providerLabel = document.createElement('label'); providerLabel.textContent = '服务商';
+  const providers = document.createElement('select'); providers.setAttribute('aria-label', '本次任务的服务商');
+  providerLabel.append(providers); panel.append(providerLabel);
   const modelLabel = document.createElement('label'); modelLabel.textContent = '模型';
   const models = document.createElement('select'); models.setAttribute('aria-label', '本次任务的模型');
   const effortLabel = document.createElement('label'); effortLabel.textContent = '思考强度';
@@ -91,6 +95,17 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
   });
   let settings: ModelServiceSettingsProjection | null = null;
   let choices: Array<{ config: RuntimeExecutionConfig; label: string; route: string; supported: ModelServiceSupportedEfforts | undefined }> = [];
+  const byConnection = new Map<string, { label: string; models: typeof choices; group: HTMLOptGroupElement }>();
+  let pendingModel = false, staleEffort = false;
+  const chooseProvider = (id?: string): void => {
+    const held = byConnection.get(id ?? '');
+    providers.value = held ? id! : '';
+    if (!held) providers.selectedIndex = -1;
+    choices = held?.models ?? [];
+    models.replaceChildren(...(held ? [held.group] : []));
+    models.disabled = !held;
+    models.selectedIndex = -1;
+  };
   let defaultChoice: RuntimeExecutionConfig = {};
   let inherited = true;
   let lost: ReturnType<typeof lostDispatchChoice> = null;
@@ -99,7 +114,7 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
   const leaveUnread = (state: keyof typeof DISPATCH_CHOICE_UNREAD | null): void => {
     unread = state;
     again.hidden = state === null || state === 'reading';
-    modelLabel.hidden = reset.hidden = state === 'settings' || state === 'reading';
+    providerLabel.hidden = modelLabel.hidden = reset.hidden = state === 'settings' || state === 'reading';
     if (state === null) return;
     models.selectedIndex = -1; effortLabel.hidden = true; effortNote.hidden = false; effortNote.textContent = DISPATCH_CHOICE_UNREAD[state];
     summary.textContent = state === 'reading' ? '模型 读取中 ▾' : state === 'settings' ? '模型 没有读到 ▾' : '模型 请重新选择 ▾';
@@ -113,6 +128,8 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
   const show = (selection: RuntimeExecutionConfig): void => {
     models.querySelector('option[data-lost-choice]')?.remove();
     const config = resolveRuntimeExecutionConfig(defaultChoice, selection);
+    pendingModel = false;
+    chooseProvider(config.modelConnectionId);
     const index = choices.findIndex(choice => choice.config.modelConnectionId === config.modelConnectionId && choice.config.modelId === config.modelId);
     lost = index < 0 && settings !== null ? lostDispatchChoice(settings, options.role, selection) : null;
     if (lost !== null) {
@@ -127,6 +144,7 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
    * shown and stays what the Task would use until the editor chooses again; the chooser never replaces it.
    */
   const paint = (effort?: string): void => {
+    staleEffort = false;
     const choice = choices[models.selectedIndex];
     if (choice === undefined && lost !== null) {
       summary.textContent = `模型 ${lost.label} · 现在不能使用 ▾`;
@@ -134,8 +152,10 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
     }
     if (choice === undefined) { summary.textContent = '模型 待设置 ▾'; effortLabel.hidden = true; effortNote.hidden = true; return; }
     effortLabel.hidden = false;
-    paintEffortChoices(efforts, effortNote, effortChoices(choice.supported, effort, choice.route));
-    summary.textContent = `模型 ${efforts.value === MODEL_DEFAULT_EFFORT ? choice.label : modelEffortWords(`${choice.label}@${efforts.value}`)} ▾`;
+    const levels = effortChoices(choice.supported, effort, choice.route);
+    staleEffort = levels.stale;
+    paintEffortChoices(efforts, effortNote, levels);
+    summary.textContent = `模型 ${byConnection.get(providers.value)?.label} · ${efforts.value === MODEL_DEFAULT_EFFORT ? choice.label : modelEffortWords(`${choice.label}@${efforts.value}`)} ▾`;
     placePanel();
   };
   const notify = (): void => {
@@ -143,7 +163,15 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
     const choice = choices[models.selectedIndex];
     if (choice !== undefined) options.changed(inherited ? {} : { ...choice.config, reasoningEffort: efforts.value });
   };
-  models.addEventListener('change', () => { inherited = false; paint(); notify(); });
+  providers.addEventListener('change', () => {
+    chooseProvider(providers.value); pendingModel = true; lost = null; inherited = false;
+    leaveUnread(null); paint(); summary.textContent = '模型 请选择 ▾';
+    effortNote.hidden = false; effortNote.textContent = '请为本次任务选择模型。'; placePanel();
+  });
+  models.addEventListener('change', () => {
+    if (!choices[models.selectedIndex]) return;
+    inherited = false; pendingModel = false; lost = null; paint(); notify();
+  });
   efforts.addEventListener('change', () => { inherited = false; const effort = efforts.value; paint(effort); notify(); });
   reset.addEventListener('click', () => {
     inherited = true; leaveUnread(null);
@@ -169,7 +197,9 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
     /** The role's own default as it stands on screen, which a start without a choice of its own uses; empty when none is set. */
     shownDefault: (): RuntimeExecutionConfig => defaultChoice,
     /** Why no preview or start may go on yet, in the editor's words; `null` once it is known who receives this one. */
-    problem: (): string | null => unread === null ? null : DISPATCH_CHOICE_UNREAD[unread],
+    problem: (): string | null => unread !== null ? DISPATCH_CHOICE_UNREAD[unread]
+      : pendingModel ? '请为本次任务选择模型。' : options.role === 'fast-interaction' ? null
+        : staleEffort ? EFFORT_STALE_NOTE : lost?.note ?? null,
     /**
      * Reads what this start stands on and hands its choice to `apply`. What cannot be read is said as itself: no role default is shown
      * or used in its place, and 重新读取 asks again. A later reading drops the earlier one's answer.
@@ -186,21 +216,31 @@ export function createDispatchChooser(options: { role: DispatchRole; changed(con
     },
     render(next: ModelServiceSettingsProjection, favourites: ModelFavourites = {}, selection: RuntimeExecutionConfig = {}): void {
       leaveUnread(null);
-      settings = next; choices = []; models.replaceChildren();
+      settings = next; choices = []; models.replaceChildren(); providers.replaceChildren(); byConnection.clear();
+      if (next.launchPolicy?.operationalScope === 'developer-live' && options.role === 'main-editorial') {
+        defaultChoice = {}; pendingModel = staleEffort = false; lost = null;
+        providerLabel.hidden = modelLabel.hidden = effortLabel.hidden = reset.hidden = effortNote.hidden = true;
+        summary.textContent = '模型 开发者指定连接'; return;
+      }
       defaultChoice = roleChoice(settings, options.role);
       for (const channel of settings.channels) {
         const connection = settings.routeChoice.routes.find(route => route.route === channel.route)?.connection;
         if (connection?.credentialOperationState !== 'ready' || channel.route === null) continue;
         const group = document.createElement('optgroup'); group.label = channel.channelLabel;
+        const offeredModels: typeof choices = [];
         const starred = favourites[channel.channelId] ?? [];
         const offered = [...channel.models].sort((a, b) => Number(starred.includes(b.modelId)) - Number(starred.includes(a.modelId)));
         for (const model of offered) {
           const runtime = modelServiceRuntimeBinding(channel.route, model.modelId, options.role === 'main-editorial' ? 'main' : 'fast');
           if (runtime === undefined) continue;
-          choices.push({ config: { modelConnectionId: connection.connectionId, modelId: model.modelId }, label: model.modelLabel, route: runtime.route, supported: model.supportedEfforts });
-          const option = document.createElement('option'); option.value = String(choices.length - 1); option.textContent = `${starred.includes(model.modelId) ? '★ ' : ''}${model.modelLabel}`; group.append(option);
+          offeredModels.push({ config: { modelConnectionId: connection.connectionId, modelId: model.modelId }, label: model.modelLabel, route: runtime.route, supported: model.supportedEfforts });
+          const option = document.createElement('option'); option.value = String(offeredModels.length - 1); option.textContent = `${starred.includes(model.modelId) ? '★ ' : ''}${model.modelLabel}`; group.append(option);
         }
-        if (group.children.length > 0) models.append(group);
+        if (offeredModels.length > 0) {
+          byConnection.set(connection.connectionId, { label: channel.channelLabel, models: offeredModels, group });
+          const option = document.createElement('option'); option.value = connection.connectionId; option.textContent = channel.channelLabel;
+          providers.append(option);
+        }
       }
       inherited = Object.keys(selection).length === 0;
       show(selection);

@@ -1867,6 +1867,7 @@ export function registerRendererHandlers(
     }
   };
   const rememberDispatchChoice = (kind: DispatchTaskKind, choice: RuntimeExecutionConfig | undefined, notice?: string): void => {
+    if (kind !== 'scoped-ai-edit') return;
     preferences.save({ key: 'model.dispatchChoices', value: { ...preferences.read().values['model.dispatchChoices'], [kind]: notice === undefined ? choice ?? {} : {} } });
   };
   ipcMain.handle(PREFERENCE_IPC_CHANNELS.getPreferences, (event) =>

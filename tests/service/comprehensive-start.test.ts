@@ -189,6 +189,28 @@ it('requires confirmation before a first ordinary review and rechecks the actual
 });
 
 describe('the recipients of the plan the editor read', () => {
+  it('binds the override to one review, rejects a prior receipt and dispatches the next with settings (#2013)', async () => {
+    await close(); await open(wholeAnswer);
+    store.selectMainRoleModel(...PRO);
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot);
+    const input = { bookId, categoryIds: ['style-and-format'], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null } as const, clientCommandId: randomUUID() };
+    const override = { modelConnectionId: store.getModelServiceRouteConnection(PRO[0])!.connectionId, modelId: 'deepseek-v4.1-flash', reasoningEffort: 'off' };
+    const read = (executionConfig = {}) => {
+      const request = { ...input, clientCommandId: randomUUID(), executionConfig };
+      const preview = store.previewTaskLaunch({ bookId, launch: { operation: 'launchReviewRun', input: request } }, capture.policy);
+      return { ...request, previewed: preview.startReceipt! };
+    };
+    const first = read(override);
+    expect(code(() => start({ ...first, executionConfig: {} }))).toBe('REVIEW_PREVIEW_CHANGED');
+    expect(capture.requests).toHaveLength(0);
+    await driver.drive(start(first).projection.run!.reviewRunId);
+    expect([...new Set(capture.wireRequests.map(request => request.model))]).toEqual([override.modelId]);
+    const count = capture.wireRequests.length;
+    const second = read();
+    expect(second.previewed).not.toBe(first.previewed);
+    await driver.drive(start(second).projection.run!.reviewRunId);
+    expect([...new Set(capture.wireRequests.slice(count).map(request => request.model))]).toEqual([PRO[1]]);
+  });
   it.each([
     ['the default model', () => store.selectMainRoleModel(PRO[0], 'deepseek-v4.1-flash'), () => store.selectMainRoleModel(...PRO)],
     ['the connection', () => store.selectMainRoleModel('openai-platform', 'gpt-5.6-luna'), () => store.selectMainRoleModel(...PRO)],
