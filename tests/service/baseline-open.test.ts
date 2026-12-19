@@ -14,7 +14,7 @@ import { backupLocationFor } from '../../src/service/scheduled-backups.js';
 import { beginUpgrade, resumeUpgrade } from '../../src/service/in-app-upgrade.js';
 import { extractReplacement, replacementStagingFor } from '../../src/service/database-replacement.js';
 import { createUpgradeSample1, legacySampleService } from '../support/upgrade-sample1.js';
-import { FOREIGN_DATABASE, olderDataVersionMessage } from '../../src/shared/data-version-labels.js';
+import { DATA_VERSION_TRANSITION_REQUIRED, FOREIGN_DATABASE, NEWER_LIBRARY, UNREADABLE_LIBRARY, olderDataVersionMessage } from '../../src/shared/data-version-labels.js';
 import { ADMITTED_BASELINE_DOCX, composeRevisedDocx } from '../support/composed-fixture.js';
 import { importSample1Book } from '../support/sample1-baseline.js';
 import { createServiceTestRoots, type ServiceTestRoots } from '../support/temp-data-root.js';
@@ -95,11 +95,9 @@ async function storeStampedAt(revision: number, marker: 'keep' | 'remove' | 'dat
   }
 }
 
-async function expectRefusedUntouched(): Promise<void> {
+async function expectRefusedUntouched(refusal = { code: 'DATA_VERSION_OLDER', message: olderDataVersionMessage(1) }): Promise<void> {
   const before = filesOf(roots.dataRoot);
-  await expect(EditorialStore.open(roots.dataRoot, roots.codeRoot)).rejects.toMatchObject({
-    code: 'DATA_VERSION_OLDER', message: olderDataVersionMessage(1),
-  });
+  await expect(EditorialStore.open(roots.dataRoot, roots.codeRoot)).rejects.toMatchObject(refusal);
   expect(filesOf(roots.dataRoot)).toEqual(before);
 }
 
@@ -250,7 +248,18 @@ describe('opening the storage baseline', () => {
       await writeFile(join(roots.dataRoot, name), bytes);
     }
     expect(storeRevisionOnDisk(storePath(roots.dataRoot))).toBe(115);
-    await expectRefusedUntouched();
+    await expectRefusedUntouched({ code: 'DATA_VERSION_TRANSITION_REQUIRED', message: DATA_VERSION_TRANSITION_REQUIRED });
+  });
+
+  it('explains a newer unmarked library without offering conversion (#1995)', async () => {
+    await storeStampedAt(BASELINE_SCHEMA_REVISION + 1, 'remove');
+    await expectRefusedUntouched({ code: 'SCHEMA_UNSUPPORTED', message: NEWER_LIBRARY });
+  });
+
+  it('does not substitute an empty library for a missing database with a surviving marker (#1995)', async () => {
+    await newStore();
+    await rm(storePath(roots.dataRoot));
+    await expectRefusedUntouched({ code: 'SCHEMA_INVALID', message: UNREADABLE_LIBRARY });
   });
 
   it.each(['baseline header', 'empty header'] as const)('refuses a revision-116 store whose page 1 waits in an uncheckpointed write-ahead log (%s), every file unchanged', async (main) => {

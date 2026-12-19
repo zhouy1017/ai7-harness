@@ -1,5 +1,6 @@
 import type { DatabaseImportPreviewProjection, DatabaseReplacementsProjection, RendererApi } from '../shared/protocol.js';
 import { reportResult } from './notifications.js';
+import { rendererErrorCode } from './error-words.js';
 import {
   DATABASE_IMPORT_ACTIONS,
   DATABASE_IMPORT_CHOICES,
@@ -13,6 +14,7 @@ import {
   DATABASE_REPLACE_CONSEQUENCE,
   DATABASE_REPLACEMENT_NO_RECORDS,
   databaseImportBookLine,
+  databaseImportErrorLine,
   databaseImportMoreBooksLine,
   databaseImportPreviewRows,
   databaseImportRefusalLine,
@@ -61,7 +63,9 @@ export interface MountDatabaseImportOptions {
 }
 
 export function mountDatabaseImport(options: MountDatabaseImportOptions): void {
-  const { root, api, setStatus, errorMessage, instant } = options;
+  const { root, api, setStatus, instant } = options;
+  const errorMessage = (error: unknown, fallback: string) =>
+    databaseImportErrorLine(rendererErrorCode(error)) ?? options.errorMessage(error, fallback);
   root.classList.add('database-import');
   let busy = false;
   let state: DatabaseReplacementsProjection | null = null;

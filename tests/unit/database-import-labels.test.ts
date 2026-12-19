@@ -13,6 +13,7 @@ import {
   DATABASE_REPLACE_CONSEQUENCE,
   DATABASE_REPLACEMENT_NO_RECORDS,
   databaseImportBookLine,
+  databaseImportErrorLine,
   databaseImportMoreBooksLine,
   databaseImportPreviewRows,
   databaseImportRefusalLine,
@@ -122,10 +123,15 @@ describe('导入数据库\'s words', () => {
       databaseImportVersionLine({ ...preview, compatibility: 'newer-schema', softwareVersion: '0.2.0' }),
     ]).toEqual([
       '数据版本 2 · 比本机的数据版本 1 新，请先更新 AI7 · 软件 0.1.0',
-      '数据版本 1 · 比本机的数据版本 2 旧，请先用 0.7.3 导入并重新导出 · 软件 0.1.0',
+      '数据版本 1 · 需要过渡，请先用 AI7 0.7.3 导入并重新导出 · 软件 0.1.0',
       '数据版本 1 · 由更新的 AI7 做成，请先更新 AI7 · 软件 0.2.0',
     ]);
-    expect(databaseImportRefusalLine({ compatibility: 'newer-schema' })).toBe('这个文件的数据版本与本机 AI7 不兼容，不能导入。');
+    expect(databaseImportRefusalLine({ compatibility: 'newer-schema' })).toContain('请先更新 AI7');
+    expect(databaseImportRefusalLine({ compatibility: 'older-data-version' })).toContain('0.7.3');
+    expect(databaseImportVersionLine({ ...preview, localDataVersion: 2 })).toContain('可在导入时升级');
+    expect(databaseImportErrorLine('DATABASE_IMPORT_UNREADABLE')).toContain('不能合并或替换');
+    expect(databaseImportErrorLine('DATABASE_PACKAGE_DAMAGED')).toContain('损坏');
+    expect(databaseImportErrorLine('DATABASE_MERGE_FAILED')).toContain('重新预览');
   });
 
   it('states the replacement waiting, each replacement recorded, and the roll-back', () => {

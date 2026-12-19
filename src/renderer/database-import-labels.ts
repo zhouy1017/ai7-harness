@@ -91,7 +91,7 @@ export function databaseImportVersionLine(preview: Pick<DatabaseImportPreviewPro
   const fit = {
     compatible: preview.dataVersion < preview.localDataVersion ? '可在导入时升级' : '与本机相同',
     'newer-data-version': `比本机的数据版本 ${preview.localDataVersion} 新，请先更新 AI7`,
-    'older-data-version': `比本机的数据版本 ${preview.localDataVersion} 旧，请先用 0.7.3 导入并重新导出`,
+    'older-data-version': '需要过渡，请先用 AI7 0.7.3 导入并重新导出',
     'newer-schema': '由更新的 AI7 做成，请先更新 AI7',
   }[preview.compatibility];
   return `${technicalWords(`数据版本 ${preview.dataVersion} · `)}${fit}${technicalWords(` · 软件 ${preview.softwareVersion}`)}`;
@@ -118,7 +118,26 @@ export function databaseImportPreviewRows(
 
 /** Why a file that does not fit this AI7 offers no choice. */
 export function databaseImportRefusalLine(preview: Pick<DatabaseImportPreviewProjection, 'compatibility'>): string | null {
-  return preview.compatibility === 'compatible' ? null : '这个文件的数据版本与本机 AI7 不兼容，不能导入。';
+  switch (preview.compatibility) {
+    case 'compatible': return null;
+    case 'older-data-version': return '请保留原文件，先用 AI7 0.7.3 在空书库中导入并重新导出，再选择新导出的文件。';
+    case 'newer-data-version':
+    case 'newer-schema': return '这个文件由更新的 AI7 保存。请先更新 AI7，再重新选择文件。本机数据没有改变。';
+  }
+}
+
+/** Storage failures can originate in SQLite or the file system. Keep their details out of the import panel. */
+export function databaseImportErrorLine(code: string | null): string | null {
+  switch (code) {
+    case 'DATABASE_PACKAGE_INVALID': return '请选择 AI7 导出的数据库文件或备份文件。';
+    case 'DATABASE_PACKAGE_DAMAGED': return '文件内容不完整或已损坏。请重新导出，或选择另一份备份。';
+    case 'DATABASE_PACKAGE_UNREADABLE': return '无法读取所选文件。请确认文件已复制完整且可以打开，再重新选择。';
+    case 'DATABASE_IMPORT_UNREADABLE': return '无法核对这个文件里的书目和记录，不能合并或替换。请重新导出，或选择其他备份。本机数据没有改变。';
+    case 'DATABASE_MERGE_FAILED': return '合并未完成。请保留原文件，核对书目和本机备份后重新预览。';
+    case 'DATABASE_REPLACEMENT_BACKUP_UNSUPPORTED':
+    case 'BACKUP_LOCATION_INVALID': return '无法在备份位置新建文件。请检查磁盘空间和写入权限，再重新导入。';
+    default: return null;
+  }
 }
 
 /** What a preview lists past its first Books: `…以及另外 N 本`. */

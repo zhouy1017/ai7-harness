@@ -29,6 +29,8 @@ import {
 } from '../../src/service/data-version.js';
 import { LATEST_SCHEMA_VERSION } from '../../src/service/task-authorization.js';
 import { preUpgradeBackupFileName } from '../../src/service/upgrade-backup.js';
+import { DATA_VERSION_MARKER_UNREADABLE, DATA_VERSION_TRANSITION_REQUIRED, NEWER_LIBRARY,
+  newerDataVersionMessage, olderDataVersionMessage, storageStartupAction } from '../../src/shared/data-version-labels.js';
 
 // Unit suite for 数据版本 (Issue #433, plan slice S85a; V2-UX-DSTO-016; ADR 0079 §1): the Data Version this software reads,
 // frozen at the 1.0.0 development milestone boundary (Issue #967); the software version read from the package it ships in; the latest
@@ -39,6 +41,17 @@ const record = (ordinal: number, softwareVersion: string, dataVersion = 1): Stor
 });
 
 describe('数据版本', () => {
+  it('offers conversion only to directly upgradable libraries, with distinct safe recovery for the rest (#1995)', () => {
+    expect(storageStartupAction('DATA_VERSION_OLDER', olderDataVersionMessage(1))).toEqual({ kind: 'upgrade' });
+    expect(storageStartupAction('DATA_VERSION_TRANSITION_REQUIRED', DATA_VERSION_TRANSITION_REQUIRED))
+      .toMatchObject({ kind: 'close', message: expect.stringContaining('0.7.3') });
+    expect(storageStartupAction('DATA_VERSION_NEWER', newerDataVersionMessage(3, 180)))
+      .toMatchObject({ kind: 'close', message: NEWER_LIBRARY });
+    expect(storageStartupAction('DATA_VERSION_MARKER_UNREADABLE', DATA_VERSION_MARKER_UNREADABLE))
+      .toMatchObject({ kind: 'close', message: expect.stringContaining('核对文件是否复制完整') });
+    expect(storageStartupAction('DATA_VERSION_OLDER', 'C:/private.sqlite')).toBeNull();
+    expect(storageStartupAction('SCHEMA_INVALID', 'SQLITE_ERROR')).toBeNull();
+  });
   it('reads Data Version 2, frozen at the folded baseline as Data Version 1 was at the 1.0.0 boundary (Issue #967, #1634)', () => {
     expect([DATA_VERSION, DATA_VERSION_FROZEN]).toEqual([2, true]);
   });
@@ -107,7 +120,7 @@ describe('数据版本', () => {
 
 describe('数据版本 words', () => {
   it('says what the Data Version promises and whether it is frozen', () => {
-    expect(DATA_VERSION_PROMISE).toBe('数据版本只在旧版软件无法再读取这些数据时才会改变；普通的软件更新保持它不变。');
+    expect(DATA_VERSION_PROMISE).toBe('数据版本相同，旧版 AI7 也可能打不开整理后的书库。需要用旧版打开时，请使用升级前的备份。');
     expect(dataVersionStateLine({ frozen: false, dataVersion: 1 })).toBe('开发阶段：首个正式发布时冻结为数据版本 1；在那之前，开发中的数据可以重建。');
     expect(dataVersionStateLine({ frozen: true, dataVersion: 1 })).toBe('数据版本 1 已冻结。');
   });
@@ -148,10 +161,10 @@ describe('数据版本 words', () => {
   it('says what the latest software update did to the Data Version, and writes each record', () => {
     expect(dataVersionUpdateLine(null)).toBe('这份数据还没有经历过软件更新。');
     const kept = { from: '0.0.9', to: '0.1.0', direction: 'newer' as const, fromDataVersion: 1, toDataVersion: 1, recordedAt: '2026-09-25T00:00:00.000Z' };
-    expect(dataVersionUpdateLine(kept)).toBe('软件从 0.0.9 更新到 0.1.0；数据版本仍为 1，数据无需变更。');
+    expect(dataVersionUpdateLine(kept)).toBe('软件从 0.0.9 更新到 0.1.0。数据版本仍为 1。');
     expect(dataVersionUpdateLine({ ...kept, to: '1.0.0', toDataVersion: 2 })).toBe('软件从 0.0.9 更新到 1.0.0；数据版本从 1 变为 2。');
-    expect(dataVersionUpdateLine({ ...kept, from: '0.2.0', to: '0.1.0', direction: 'earlier' })).toBe('改用较早的软件：从 0.2.0 改为 0.1.0；数据版本仍为 1，数据无需变更。');
-    expect(dataVersionUpdateLine({ ...kept, from: '0.2.0+build.7', to: '0.2.0+build.8', direction: 'same' })).toBe('软件从 0.2.0+build.7 换为 0.2.0+build.8；数据版本仍为 1，数据无需变更。');
+    expect(dataVersionUpdateLine({ ...kept, from: '0.2.0', to: '0.1.0', direction: 'earlier' })).toBe('改用较早的软件：从 0.2.0 改为 0.1.0。数据版本仍为 1。');
+    expect(dataVersionUpdateLine({ ...kept, from: '0.2.0+build.7', to: '0.2.0+build.8', direction: 'same' })).toBe('软件从 0.2.0+build.7 换为 0.2.0+build.8。数据版本仍为 1。');
     expect(storeVersionLine({ softwareVersion: '0.1.0', dataVersion: 1, recordedAt: '2026-09-25T00:00:00.000Z' }, (iso) => `〔${iso.slice(0, 10)}〕`))
       .toBe('〔2026-09-25〕 · 软件 0.1.0 · 数据版本 1');
     // The record of an upgrade names the backup made before it, and whether it is still there (Issue #967).

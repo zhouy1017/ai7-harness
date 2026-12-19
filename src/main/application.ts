@@ -76,8 +76,7 @@ import { DIAGNOSTICS_CHANNELS, writeDiagnosticsBundle } from './diagnostics.js';
 import { journeyClose, journeyStartupRelay, ServiceCallError, ServiceClient } from './service-client.js';
 import {
   DATA_VERSION_STARTUP_CLOSE,
-  DATA_VERSION_STARTUP_TITLE,
-  dataVersionStartupRefusal,
+  storageStartupAction,
 } from '../shared/data-version-labels.js';
 import { readApplicationBuildIdentity } from '../shared/read-build-identity.js';
 import { openProtectedSecretStore, type ProtectedSecretStore } from './protected-secret-store.js';
@@ -3405,7 +3404,7 @@ export async function runApplication(): Promise<void> {
     }
     try { service = await startService(); }
     catch (error) {
-      if (!(error instanceof ServiceCallError && error.code === 'DATA_VERSION_OLDER')) throw error;
+      if (!(error instanceof ServiceCallError && storageStartupAction(error.code, error.message)?.kind === 'upgrade')) throw error;
       if (!(await offerStorageUpgrade(serviceEntry, dataRoot))) { app.quit(); return; }
       service = await startService();
     }
@@ -3964,9 +3963,9 @@ export async function runApplication(): Promise<void> {
     } catch {
       // The product process exits nonzero after best-effort exact-child teardown.
     }
-    const refusal = error instanceof ServiceCallError ? dataVersionStartupRefusal(error.code, error.message) : null;
-    if (refusal !== null) await dialog.showMessageBox({
-      type: 'error', title: DATA_VERSION_STARTUP_TITLE, message: refusal.message, buttons: [DATA_VERSION_STARTUP_CLOSE],
+    const refusal = error instanceof ServiceCallError ? storageStartupAction(error.code, error.message) : null;
+    if (refusal?.kind === 'close') await dialog.showMessageBox({
+      type: 'error', title: refusal.title, message: refusal.message, buttons: [DATA_VERSION_STARTUP_CLOSE],
     }).catch(() => undefined);
     app.exit(1);
   }

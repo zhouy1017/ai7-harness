@@ -15,9 +15,9 @@ export const DATA_VERSION_MEANING = '数据版本说明';
 export const DATA_VERSION_UPDATE = '最近一次软件更新';
 export const DATA_VERSION_RECORDS = '版本记录';
 export const DATA_VERSION_UPGRADE = '最近一次数据升级';
-export const DATA_VERSION_UNAVAILABLE = '无法读取版本。';
+export const DATA_VERSION_UNAVAILABLE = '暂时无法核对书库版本。请重新打开「数据与存储」，核对后再导入或回退。';
 /** What the Data Version is (ADR 0079 §1.1): it changes only when older software could no longer read the data. */
-export const DATA_VERSION_PROMISE = '数据版本只在旧版软件无法再读取这些数据时才会改变；普通的软件更新保持它不变。';
+export const DATA_VERSION_PROMISE = '数据版本相同，旧版 AI7 也可能打不开整理后的书库。需要用旧版打开时，请使用升级前的备份。';
 
 /** Whether the Data Version is frozen yet (ADR 0079 §1.2). */
 export function dataVersionStateLine(projection: Pick<DataVersionProjection, 'frozen' | 'dataVersion'>): string {
@@ -36,7 +36,7 @@ export function dataVersionUpdateLine(update: DataVersionProjection['update']): 
     ? `改用较早的软件：从 ${update.from} 改为 ${update.to}`
     : update.direction === 'same' ? `软件从 ${update.from} 换为 ${update.to}` : `软件从 ${update.from} 更新到 ${update.to}`;
   return update.fromDataVersion === update.toDataVersion
-    ? `${change}；数据版本仍为 ${update.toDataVersion}，数据无需变更。`
+    ? `${change}。数据版本仍为 ${update.toDataVersion}。`
     : `${change}；数据版本从 ${update.fromDataVersion} 变为 ${update.toDataVersion}。`;
 }
 

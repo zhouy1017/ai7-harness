@@ -1,5 +1,6 @@
 import { createCanonicalExternalDataRoot } from '../shared/data-root.js';
 import { readBuiltIdentity } from '../shared/read-build-identity.js';
+import { STORAGE_FAILURES, storageFailureMessage } from '../shared/data-version-labels.js';
 import { beginUpgrade, beginUpgradeRollback, checkUpgradeRollback, resumeUpgrade, upgradePreflight } from './in-app-upgrade.js';
 
 export async function runStorageMaintenance(args: string[], codeRoot: string): Promise<void> {
@@ -30,9 +31,27 @@ export async function runStorageMaintenance(args: string[], codeRoot: string): P
     process.stdout.write(JSON.stringify({ ok: true, ...result }));
   } catch (error) {
     const code = (error as { code?: string } | null)?.code ?? '';
-    const allowed = ['PROCEDURE_RECORD_INVALID', 'UPGRADE_SOURCE_INVALID', 'UPGRADE_SOURCE_CHANGED', 'UPGRADE_SPACE', 'UPGRADE_STORE_MISSING', 'UPGRADE_FILES_INVALID', 'UPGRADE_MISMATCH',
-      'UPGRADE_STATE_INVALID', 'UPGRADE_BACKUP_FAILED', 'UPGRADE_BACKUP_EXISTS', 'UPGRADE_BACKUP_UNSUPPORTED', 'DATABASE_SOURCE_DAMAGED'];
-    const message = error instanceof Error && allowed.includes(code) ? error.message : '';
+    const message = maintenanceFailure(code, error instanceof Error ? error.message : '');
     process.stdout.write(JSON.stringify({ ok: false, message }));
+  }
+}
+
+function maintenanceFailure(code: string, detail: string): string {
+  switch (code) {
+    case 'UPGRADE_SPACE': {
+      const message = storageFailureMessage(detail);
+      return message === STORAGE_FAILURES.interrupted ? STORAGE_FAILURES.space : message;
+    }
+    case 'UPGRADE_SOURCE_INVALID':
+    case 'PROCEDURE_RECORD_INVALID': return STORAGE_FAILURES.source;
+    case 'UPGRADE_SOURCE_CHANGED': return STORAGE_FAILURES.changed;
+    case 'UPGRADE_STORE_MISSING':
+    case 'UPGRADE_FILES_INVALID':
+    case 'UPGRADE_MISMATCH':
+    case 'DATABASE_SOURCE_DAMAGED': return STORAGE_FAILURES.files;
+    case 'UPGRADE_BACKUP_FAILED':
+    case 'UPGRADE_BACKUP_EXISTS':
+    case 'UPGRADE_BACKUP_UNSUPPORTED': return STORAGE_FAILURES.backup;
+    default: return STORAGE_FAILURES.interrupted;
   }
 }

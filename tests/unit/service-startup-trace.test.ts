@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { journeyStartupRelay, ServiceClient, type ServiceStartupStep } from '../../src/main/service-client.js';
 import { SERVICE_PROTOCOL_VERSION, type ServiceReadiness } from '../../src/shared/protocol.js';
 import { DATA_VERSION_MARKER_UNREADABLE, DATA_VERSION_MARKER_UNWRITABLE, FOREIGN_DATABASE, UPGRADE_BACKUP_EXISTS, UPGRADE_BACKUP_FAILED, UPGRADE_BACKUP_UNSUPPORTED, newerDataVersionMessage, olderDataVersionMessage } from '../../src/shared/data-version-labels.js';
+import { DATA_VERSION_TRANSITION_REQUIRED, NEWER_LIBRARY, UNREADABLE_LIBRARY } from '../../src/shared/data-version-labels.js';
 
 const childProcess = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn: childProcess.spawn }));
@@ -119,6 +120,9 @@ describe('the service startup trace (Issue #675)', () => {
   it.each([
     ['DATA_VERSION_NEWER', newerDataVersionMessage(2, 90)],
     ['DATA_VERSION_OLDER', olderDataVersionMessage(1)],
+    ['DATA_VERSION_TRANSITION_REQUIRED', DATA_VERSION_TRANSITION_REQUIRED],
+    ['SCHEMA_UNSUPPORTED', NEWER_LIBRARY],
+    ['SCHEMA_INVALID', UNREADABLE_LIBRARY],
     ['DATA_STORE_FOREIGN', FOREIGN_DATABASE],
     ['DATA_VERSION_MARKER_UNREADABLE', DATA_VERSION_MARKER_UNREADABLE],
     ['DATA_VERSION_MARKER_UNWRITABLE', DATA_VERSION_MARKER_UNWRITABLE],
@@ -138,6 +142,7 @@ describe('the service startup trace (Issue #675)', () => {
 
   it.each([
     'AI7_SERVICE_STOPPED/DATA_VERSION_NEWER/"C:/private/data"',
+    'AI7_SERVICE_STOPPED/DATA_VERSION_TRANSITION_REQUIRED/"C:/private/data"',
     'AI7_SERVICE_STOPPED/DATA_VERSION_NEWER/{"message":"private"}',
     `AI7_SERVICE_STOPPED/DATA_VERSION_NEWER/${JSON.stringify(newerDataVersionMessage(9007199254740992, 90))}`,
     `AI7_SERVICE_STOPPED/UNEXPECTED/${JSON.stringify(DATA_VERSION_MARKER_UNREADABLE)}`,

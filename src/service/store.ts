@@ -757,7 +757,7 @@ import {
 } from '../shared/evaluation-calibration.js';
 import { DATA_VERSION, DATA_VERSION_FROZEN, dataVersionAt, DataVersionError, DataVersionLedger, inspectDataVersionMarker, MAX_STORE_VERSIONS_LISTED, readDataVersionMarker, readSoftwareVersion, refuseNewerDataVersion, refuseOlderDataVersion, SCHEMA_REVISION_CLASSES, storeRevisionOnDisk, writeDataVersionMarker, type DataVersionMarker } from './data-version.js';
 import { DatabaseExportError, DatabaseExports } from './database-exports.js';
-import { DATA_VERSION_MARKER_UNWRITABLE } from '../shared/data-version-labels.js';
+import { DATA_VERSION_MARKER_UNWRITABLE, NEWER_LIBRARY, UNREADABLE_LIBRARY } from '../shared/data-version-labels.js';
 import { ScheduledBackupError, ScheduledBackups, backupLocationFor } from './scheduled-backups.js';
 import { createStoreAtBaseline, isBaselineRevision, requireBaselineSchema } from './baseline-schema.js';
 import { upgradeAdditiveStore } from './additive-upgrade.js';
@@ -1899,7 +1899,10 @@ export class EditorialStore {
         schemaRevision: LATEST_SCHEMA_VERSION,
       });
       // Data an earlier AI7 wrote is refused as it lies, read from its marker and its files without opening SQLite (#1634).
-      EditorialStore.#refuseOlder(marker, storeRevisionOnDisk(join(dataRoot, 'store', 'ai7.sqlite')));
+      const revision = storeRevisionOnDisk(join(dataRoot, 'store', 'ai7.sqlite'));
+      requireStore(revision !== null && !(revision === 0 && marker), 'SCHEMA_INVALID', UNREADABLE_LIBRARY);
+      requireStore(revision <= LATEST_SCHEMA_VERSION, 'SCHEMA_UNSUPPORTED', NEWER_LIBRARY);
+      EditorialStore.#refuseOlder(marker, revision);
     } catch (error) {
       if (error instanceof DataVersionError) throw new StoreError(error.code, error.message);
       throw error;
@@ -1945,9 +1948,14 @@ export class EditorialStore {
       const revision = Number(authority.prepare('PRAGMA user_version').get()?.user_version);
       EditorialStore.#refuseOlder(null, revision);
       requireStore(revision === 0 || isBaselineRevision(revision), 'SCHEMA_UNSUPPORTED', '数据库版本不受支持。');
-      if (revision !== 0 && revision < LATEST_SCHEMA_VERSION) {
-        await upgradeAdditiveStore(authority, dataRoot, softwareVersion);
-      } else if (revision !== 0) requireBaselineSchema(authority);
+      try {
+        if (revision !== 0 && revision < LATEST_SCHEMA_VERSION) {
+          await upgradeAdditiveStore(authority, dataRoot, softwareVersion);
+        } else if (revision !== 0) requireBaselineSchema(authority);
+      } catch (error) {
+        if (error instanceof StoreError && error.code === 'SCHEMA_INVALID') throw new StoreError(error.code, UNREADABLE_LIBRARY);
+        throw error;
+      }
       configureDatabase(authority, 'FILE');
       if (revision === 0) createStoreAtBaseline(authority, softwareVersion, dataVersionAt(LATEST_SCHEMA_VERSION, classes));
       validateRequestAdmissionRecords(authority, true);

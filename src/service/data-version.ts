@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { canonicalJson, canonicalRecord, isRecord, sha256Hex } from './analysis/canonical.js';
 import { readSmallFile, writeAtomic } from './database-replacement.js';
-import { DATA_VERSION_MARKER_UNREADABLE, FOREIGN_DATABASE, newerDataVersionMessage, olderDataVersionMessage } from '../shared/data-version-labels.js';
+import { DATA_VERSION_MARKER_UNREADABLE, DATA_VERSION_TRANSITION_REQUIRED, FOREIGN_DATABASE, newerDataVersionMessage, olderDataVersionMessage } from '../shared/data-version-labels.js';
 import packageMetadata from '../../package.json' with { type: 'json' };
 
 /**
@@ -549,7 +549,13 @@ export function refuseOlderDataVersion(
   const older = marker !== null && marker.dataVersion < reader.dataVersion ? marker.dataVersion
     : revisionOnDisk !== null && revisionOnDisk > 0 && dataVersionAt(revisionOnDisk, classes) < reader.dataVersion
       ? dataVersionAt(revisionOnDisk, classes) : null;
-  if (older !== null) throw new DataVersionError('DATA_VERSION_OLDER', olderDataVersionMessage(older));
+  if (older !== null) {
+    if (revisionOnDisk !== null && revisionOnDisk > 0 && revisionOnDisk < 116) {
+      throw new DataVersionError('DATA_VERSION_TRANSITION_REQUIRED', DATA_VERSION_TRANSITION_REQUIRED);
+    }
+    if (revisionOnDisk !== 116) throw unreadableMarker();
+    throw new DataVersionError('DATA_VERSION_OLDER', olderDataVersionMessage(older));
+  }
 }
 
 const SQLITE_MAGIC = 'SQLite format 3' + String.fromCharCode(0);
