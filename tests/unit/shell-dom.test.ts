@@ -97,6 +97,10 @@ describe('primary navigation', () => {
     app.surface.follow('editor', { ...book, section: 'manuscript' });
     await app.preferences.setCollapsed(true);
     expect(names()).toEqual(routes.map(([name]) => name));
+    const captions = [...app.sidebar.querySelectorAll<HTMLElement>('.sidebar-link .nav-short')];
+    expect(captions).toHaveLength(25);
+    expect(new Set(captions.map(node => node.textContent)).size).toBe(25);
+    for (const caption of captions) expect(caption.textContent).toMatch(/^[\p{Script=Han}]{2,3}$/u);
     for (const [i, [name, destinations]] of routes.entries()) {
       const toggle = groups()[i]!;
       expect(toggle.title).toBe(name);
@@ -215,7 +219,7 @@ describe('mounted shell preferences', () => {
     surface.follow('book-overview', { bookId: 'book-a', title: '甲书', section: 'overview' });
     await vi.waitFor(() => expect(preferences.current['shell.recentBooks'][0]?.section).toBe('overview'));
     const row = sidebar.querySelector<HTMLAnchorElement>('[data-nav-book-group="manuscripts"] [data-nav-agent-workspace="row"]')!;
-    expect(row.textContent).toBe('Agent 工作区');
+    expect(row.querySelector('.nav-label')?.textContent).toBe('Agent 工作区');
     expect(row.getAttribute('data-nav-book-section')).toBeNull();
     row.click();
     expect(openAgentWorkspace).toHaveBeenCalledWith({ bookId: 'book-a', title: '甲书' });
@@ -240,6 +244,37 @@ describe('mounted shell preferences', () => {
 
 // #1319: switching is a direct book row; the library contains the complete catalog.
 describe('sidebar book entries', () => {
+  it('distinguishes overlapping titles across pins and recent Books without changing which Book opens', async () => {
+    const { preferences, sidebar, openBook } = mounted();
+    const titles = ['春天的故事上', '春天的故事下', '春天的故事下'];
+    for (const [index, title] of titles.entries()) await preferences.visit({ bookId: `book-${index}`, title, section: 'review' });
+    await preferences.togglePin({ bookId: 'book-0', title: titles[0]! }, 6);
+    await preferences.setCollapsed(true);
+    const books = [...sidebar.querySelectorAll<HTMLElement>('[data-nav-book]')];
+    expect(new Set(books.map(link => link.querySelector('.nav-short')?.textContent)).size).toBe(3);
+    for (const link of books) {
+      expect(link.getAttribute('aria-label')).toContain('春天的故事');
+      link.click();
+      expect(openBook).toHaveBeenLastCalledWith(link.dataset['navBook']);
+    }
+  });
+
+  it('steps through visible destinations, skipping closed groups and the hidden Book', () => {
+    const { sidebar } = mounted();
+    const step = (key: string) => miniDocument.activeElement!.dispatchEvent({ type: 'keydown', key, bubbles: true });
+    const group = sidebar.querySelector<HTMLElement>('[data-nav-group="collection"]')!;
+    group.focus();
+    step('ArrowDown');
+    expect(document.activeElement).toBe(sidebar.querySelector('[data-nav-group="attention"]'));
+    step('ArrowUp');
+    step('ArrowRight');
+    step('ArrowDown');
+    expect(document.activeElement).toBe(sidebar.querySelector('[data-nav-destination="series"]'));
+    step('End');
+    expect(document.activeElement).toBe(sidebar.querySelector('[data-nav-settings]'));
+    step('Home');
+    expect(document.activeElement).toBe(group);
+  });
   it('reopens the Book from global attention through the library rather than hidden Book sections (#1394 J16)', async () => {
     const { sidebar, preferences, surface, openDestination, openBook } = mounted();
     await preferences.load();

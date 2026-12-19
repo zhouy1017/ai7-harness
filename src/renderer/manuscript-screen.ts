@@ -850,13 +850,13 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   // while it scrolls, so two scrollbars never stand side by side (V2-UX-ED-059).
   const edge = element('aside', 'editor-edge');
   edge.setAttribute('aria-label', '稿件导航');
-  const navigationEntry = button('导航', 'quiet', () => setNavigationOpen(navigator.hidden === true));
+  const navigationEntry = button('目录', 'quiet', () => setNavigationOpen(navigator.hidden === true));
   navigationEntry.dataset['edgeEntry'] = 'navigation';
   navigationEntry.setAttribute('aria-controls', navigator.id);
   navigationEntry.setAttribute('aria-expanded', 'false');
   navigationEntry.dataset['shortcutCommand'] = 'search.find';
-  navigationEntry.dataset['shortcutBase'] = '大纲与全稿查找';
-  navigationEntry.title = `大纲与全稿查找（${shortcutHint('search.find') ?? ''}）`;
+  navigationEntry.dataset['shortcutBase'] = '正文目录与全稿查找';
+  navigationEntry.title = `正文目录与全稿查找（${shortcutHint('search.find') ?? ''}）`;
   let localParagraphPanel: ReturnType<typeof mountParagraphAnalysis> | undefined;
   let analysisPositionSource: 'caret' | 'scroll' = 'caret';
   const analysisEntry = button('分析', 'quiet', () => localParagraphPanel?.toggle());

@@ -208,7 +208,7 @@ button:focus-visible, input:focus-visible {
 
 /* The shell (Issue #934, wave 11 slice 11a; editor-surfaces §0.3): a two-level sidebar fixed on the left, the context
    header above the screen. The page makes room for the sidebar as it does for the Task Drawer on the right; below 760 px,
-   or when the editor collapses it, the sidebar shows SVG icons and Book initials, and
+   or when the editor collapses it, the sidebar shows SVG icons and brief labels, and
    the name stays the row's accessible name. */
 :root { --sidebar-full-width: 14rem; --sidebar-width: var(--sidebar-full-width); --sidebar-icons-width: 56px; }
 :root[data-sidebar="icons"], :root[data-sidebar-overlay] { --sidebar-width: var(--sidebar-icons-width); }
@@ -249,7 +249,8 @@ body { padding-left: var(--sidebar-width); }
 .sidebar-book-row:hover .sidebar-pin, .sidebar-book-row:focus-within .sidebar-pin { opacity: 1; pointer-events: auto; }
 .sidebar-book-row:hover .sidebar-link, .sidebar-book-row:focus-within .sidebar-link { padding-right: var(--pin-space); }
 .sidebar-current-book { margin-bottom: .1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: "Noto Serif SC", serif; letter-spacing: 0; }
-.nav-book-initial { position: absolute; width: 18px; opacity: 0; overflow: hidden; font-family: "Noto Serif SC", serif; text-align: center; }
+.nav-short { display: none; }
+.app-sidebar { scroll-padding-block: 8px 66px; }
 .sidebar-book-menu { position: fixed; inset: auto; margin: 0; padding: .25rem; border: 1px solid var(--boundary); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 4px 16px var(--shadow); }
 .sidebar-book-menu:not(:popover-open) { display: none; }
 .sidebar-pin:hover:not(:disabled) { background: var(--surface-subdued); }
@@ -269,20 +270,23 @@ body { padding-left: var(--sidebar-width); }
 :root[data-sidebar="icons"] .app-sidebar .sidebar-children { padding-inline: 0; border-block: 1px solid var(--boundary); background: var(--surface); }
 :root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle::after { position: absolute; right: 4px; width: 4px; height: 4px; margin: 0; }
 :root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle .global-attention-badge { position: absolute; top: 0; left: 0; font-size: .7rem; }
-:root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle .task-navigation-badge { top: auto; bottom: 0; font-size: .7rem; }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-group-toggle .task-navigation-badge { font-size: .7rem; }
 /* 设置 is pinned by layout, not by a second scroller (#1521): the foot sticks to the bottom edge of the sidebar's own scroll, so it
    is in view at any window height, in the full and in the icon form alike; the rows above it scroll under its background. */
 .sidebar-foot { position: sticky; bottom: 0; z-index: 1; display: grid; flex: 0 0 auto; gap: .1rem; margin-top: auto; padding: .35rem 0 .5rem; border-top: 1px solid var(--boundary); background: var(--shell); }
-/* Icons only: the names leave the row's box but not the accessibility tree. */
+/* The caption underneath each icon is visual only. Keep the full name in the accessibility tree. */
 /* A thin scrollbar and a narrow inset keep the icon column inside the rail when the Book's groups make it scroll. */
 :root[data-sidebar="icons"] .app-sidebar { padding-inline: .15rem; }
-:root[data-sidebar="icons"] .sidebar-link { justify-content: center; padding-inline: 0; }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-link { flex-direction: column; justify-content: center; gap: 2px; min-height: 44px; padding-inline: 0; }
+:root[data-sidebar="icons"] .app-sidebar .nav-short { display: block; font-size: 12px; line-height: 16px; text-align: center; white-space: nowrap; }
+:root[data-sidebar="icons"] .sidebar-book-row .sidebar-link { min-height: 32px; }
+:root[data-sidebar="icons"] .sidebar-book-row .nav-short { font-family: var(--font-serif); font-weight: 700; }
+:root[data-sidebar="icons"] .app-sidebar .sidebar-books > div { overflow: visible; max-height: none; }
 :root[data-sidebar="icons"] .nav-label, :root[data-sidebar="icons"] .nav-state, :root[data-sidebar="icons"] .sidebar-group-label,
 :root[data-sidebar="icons"] .app-sidebar .global-attention-entry-label, :root[data-sidebar="icons"] .sidebar-empty {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
 }
 :root[data-sidebar="icons"] .sidebar-pin { display: none; }
-:root[data-sidebar="icons"] .nav-book-initial { position: static; flex: 0 0 18px; opacity: 1; }
 :root[data-sidebar="icons"] .nav-label, :root[data-sidebar="icons"] .nav-state, :root[data-sidebar="icons"] .global-attention-entry-label { opacity: 0; }
 :root[data-sidebar="icons"] .nav-label, :root[data-sidebar="icons"] .global-attention-entry-label { left: 34px; width: 180px; max-width: 0; height: auto; margin: 0; clip-path: none; pointer-events: none; }
 :root[data-sidebar="icons"] .app-sidebar .global-attention-entry { gap: 0; }

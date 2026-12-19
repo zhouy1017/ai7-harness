@@ -21,24 +21,25 @@ interface NavigationRow<Key extends string> {
   readonly key: Key;
   readonly label: string;
   readonly icon: IconId;
+  readonly short: string;
 }
 
 /** The global groups above the persistent Settings entry (editor-surfaces §14.1). */
 export const SHELL_GLOBAL_GROUPS: ReadonlyArray<NavigationRow<string> & {
   readonly destinations: ReadonlyArray<NavigationRow<ShellDestination>>;
 }> = Object.freeze([
-  { key: 'collection', label: '书库与书系', icon: 'i-bookshelf', destinations: [
-    { key: 'library', label: '书库', icon: 'i-library' },
-    { key: 'series', label: '书系', icon: 'i-series' },
+  { key: 'collection', label: '书库与书系', short: '图书', icon: 'i-bookshelf', destinations: [
+    { key: 'library', label: '书库', short: '书库', icon: 'i-library' },
+    { key: 'series', label: '书系', short: '书系', icon: 'i-series' },
   ] },
-  { key: 'attention', label: '待我处理', icon: 'i-bell', destinations: [
-    { key: 'attention', label: '待我处理', icon: 'i-inbox' },
-    { key: 'tasks', label: '任务', icon: 'i-checklist' },
+  { key: 'attention', label: '待我处理', short: '待处理', icon: 'i-bell', destinations: [
+    { key: 'attention', label: '待我处理', short: '待我办', icon: 'i-inbox' },
+    { key: 'tasks', label: '任务', short: '任务', icon: 'i-checklist' },
   ] },
-  { key: 'practice', label: '编辑经验与规范', icon: 'i-guide', destinations: [
-    { key: 'knowledge', label: '知识库', icon: 'i-kb' },
-    { key: 'quality', label: '质量与学习', icon: 'i-learn' },
-    { key: 'global-agent', label: 'AI 助手', icon: 'i-agent' },
+  { key: 'practice', label: '编辑经验与规范', short: '规范', icon: 'i-guide', destinations: [
+    { key: 'knowledge', label: '知识库', short: '知识库', icon: 'i-kb' },
+    { key: 'quality', label: '质量与学习', short: '学习', icon: 'i-learn' },
+    { key: 'global-agent', label: 'AI 助手', short: '助手', icon: 'i-agent' },
   ] },
 ]);
 
@@ -48,22 +49,22 @@ export const SHELL_DESTINATIONS = SHELL_GLOBAL_GROUPS.flatMap((group) => group.d
 export const SHELL_BOOK_GROUPS: ReadonlyArray<NavigationRow<string> & {
   readonly sections: ReadonlyArray<NavigationRow<ShellBookSection>>;
 }> = Object.freeze([
-  { key: 'manuscripts', label: '文稿', icon: 'i-drafts', sections: [
-    { key: 'manuscript', label: '主稿件', icon: 'i-ms' },
-    { key: 'derivatives', label: '衍生稿件', icon: 'i-derivative' },
+  { key: 'manuscripts', label: '文稿', short: '文稿', icon: 'i-drafts', sections: [
+    { key: 'manuscript', label: '主稿件', short: '主稿件', icon: 'i-ms' },
+    { key: 'derivatives', label: '衍生稿件', short: '衍生稿', icon: 'i-derivative' },
   ] },
-  { key: 'reading', label: '审读与待办', icon: 'i-read', sections: [
-    { key: 'review', label: '审阅', icon: 'i-review' },
-    { key: 'findings', label: '待办汇总', icon: 'i-flag' },
+  { key: 'reading', label: '审读与待办', short: '审读', icon: 'i-read', sections: [
+    { key: 'review', label: '审阅', short: '审阅', icon: 'i-review' },
+    { key: 'findings', label: '待办汇总', short: '待办', icon: 'i-flag' },
   ] },
-  { key: 'delivery', label: '评估与交付', icon: 'i-delivery', sections: [
-    { key: 'evaluation', label: '评估', icon: 'i-star' },
-    { key: 'deliverables', label: '交付物', icon: 'i-box' },
+  { key: 'delivery', label: '评估与交付', short: '交付', icon: 'i-delivery', sections: [
+    { key: 'evaluation', label: '评估', short: '评估', icon: 'i-star' },
+    { key: 'deliverables', label: '交付物', short: '交付物', icon: 'i-box' },
   ] },
-  { key: 'records', label: '书本档案', icon: 'i-folder', sections: [
-    { key: 'analysis', label: '分析', icon: 'i-analysis' },
-    { key: 'sources', label: '来源与证据', icon: 'i-source' },
-    { key: 'overview', label: '工作概览', icon: 'i-overview' },
+  { key: 'records', label: '书本档案', short: '档案', icon: 'i-folder', sections: [
+    { key: 'analysis', label: '分析', short: '分析', icon: 'i-analysis' },
+    { key: 'sources', label: '来源与证据', short: '来源', icon: 'i-source' },
+    { key: 'overview', label: '工作概览', short: '概览', icon: 'i-overview' },
   ] },
 ]);
 
@@ -73,9 +74,9 @@ export const SHELL_BOOK_GROUPS: ReadonlyArray<NavigationRow<string> & {
  * route; it records no recent section, and nothing opens it on its own.
  */
 export const SHELL_AGENT_WORKSPACE_ROW = Object.freeze({ group: 'manuscripts' as const, get label(): string { return technicalWords('Agent 工作区', 'AI 改稿'); },
-  icon: 'i-workspace' as const, state: 'agent-workspace' as const });
+  short: '改稿', icon: 'i-workspace' as const, state: 'agent-workspace' as const });
 
-export const SHELL_SETTINGS = Object.freeze({ label: '设置', icon: 'i-settings' });
+export const SHELL_SETTINGS = Object.freeze({ label: '设置', short: '设置', icon: 'i-settings' });
 
 /** 更多图书 (Issue #1554): a destination of its own, so it no longer borrows 书库's symbol. */
 export const SHELL_MORE_BOOKS_ICON: IconId = 'i-more';
