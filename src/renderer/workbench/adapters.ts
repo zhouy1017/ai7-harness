@@ -47,7 +47,8 @@ export function reviewChoices(request: StartRequest) {
 
 function launchInput(request: StartRequest): Omit<Parameters<WorkbenchApi['launchReviewRun']>[0], 'clientCommandId'> {
   const { plan } = request;
-  return { categoryIds: plan.categoryIds, scope: plan.scope, procedureDefinition: plan.procedure, ...reviewChoices(request) };
+  return { categoryIds: plan.categoryIds, scope: plan.scope, procedureDefinition: plan.procedure, ...reviewChoices(request),
+    ...(request.reviewModelTiers === undefined ? {} : { reviewModelTiers: request.reviewModelTiers }) };
 }
 
 const viewed = ({ version, fields, offeredPeople }: BookBriefProjection): BriefView => ({ version, fields, offeredPeople });

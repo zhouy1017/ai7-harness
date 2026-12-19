@@ -226,6 +226,16 @@ it('does not resend a captured ambiguous ordinary review through a new command o
 });
 
 describe('the recipients of the plan the editor read', () => {
+  it('binds every offered comprehensive review check to an explicit tier (#2014)', async () => {
+    const { bookId } = await importReadThroughBook(store, roots.inputRoot);
+    const flash = 'deepseek-v4.1-flash';
+    seedModelEfforts(store, PRO[0], { [PRO[1]]: ['low', 'high'], [flash]: [] });
+    const high = { modelConnectionId: store.getModelServiceRouteConnection(PRO[0])!.connectionId, modelId: PRO[1], reasoningEffort: 'off' };
+    const reviewModelTiers = { high, medium: high, low: { ...high, modelId: flash } };
+    const offered = await plan(bookId, { reviewModelTiers });
+    expect(code(() => start({ ...offered, reviewModelTiers: { ...reviewModelTiers, low: high } }))).toBe('REVIEW_PREVIEW_CHANGED');
+    expect(start(offered).projection.run?.authorization).not.toBeNull();
+  });
   it('dispatches each check to its reviewed tier and never substitutes a missing or changed match (#2014)', async () => {
     await close(); await open(wholeAnswer);
     store.selectMainRoleModel(...PRO);

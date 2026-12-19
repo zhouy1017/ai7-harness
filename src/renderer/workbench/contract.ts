@@ -41,6 +41,7 @@ export type StartPlan =
   | { readonly state: 'blocked'; readonly problems: ReadonlyArray<ImportProblem> };
 
 export interface StartRequest {
+  readonly reviewModelTiers?: import('../../shared/runtime-execution-config.js').ReviewModelTiers;
   readonly plan: StartReady;
   /** The version the editor read, and what holds for this review alone. */
   readonly brief: BookBriefLaunchChoice | null;

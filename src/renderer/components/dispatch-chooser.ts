@@ -172,6 +172,7 @@ export function createDispatchChooser(options: { role: DispatchRole; tierLabel?:
   providers.addEventListener('change', () => {
     chooseProvider(providers.value); pendingModel = true; lost = null; inherited = false;
     leaveUnread(null); paint(); summary.textContent = '模型 请选择 ▾';
+    options.unread?.('请为本次任务选择模型。');
     effortNote.hidden = false; effortNote.textContent = '请为本次任务选择模型。'; placePanel();
   });
   models.addEventListener('change', () => {

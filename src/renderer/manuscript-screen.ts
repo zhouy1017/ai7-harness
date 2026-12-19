@@ -966,13 +966,40 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
   // derivative document keeps its own toolbar action and its 批注栏.
   if (!isDocument) {
     workbenchMemory ??= localMemory(globalThis.localStorage);
-    const chooser = createDispatchChooser({ role: 'main-editorial', changed: (config) => workbench?.store.setExecution(config, false),
+    const allocation = element('select'); allocation.setAttribute('aria-label', '全面审阅模型分配'); allocation.hidden = true;
+    for (const [value, label] of [['single', '统一指定'], ['smart', '智能分配']] as const) {
+      const option = element('option', undefined, label); option.value = value; allocation.append(option);
+    }
+    let choice: import('../shared/runtime-execution-config.js').RuntimeExecutionConfig = {};
+    const chooser = createDispatchChooser({ role: 'main-editorial', changed: (config) => { choice = config; applyAllocation(); },
       unread: (problem) => { if (!destroyed) workbench?.store.setModelProblem(problem); } });
+    const recipients = element('div'); recipients.append(allocation, chooser.element);
+    function applyAllocation(): void {
+      if (destroyed || !workbench) return;
+      const smart = !allocation.hidden && allocation.value === 'smart';
+      chooser.element.hidden = smart;
+      const problem = chooser.problem();
+      if (smart) workbench.store.setExecution({}, false, async () => {
+        await preferences.load();
+        return preferences.current['model.reviewTiers'] ?? {};
+      });
+      else if (problem) workbench.store.setModelProblem(problem);
+      else workbench.store.setExecution(choice, false);
+    }
+    allocation.addEventListener('change', applyAllocation);
+    const readDefaults = (): void => {
+      allocation.hidden = true; allocation.value = 'single'; chooser.element.hidden = false;
+      workbench?.store.setModelProblem('正在读取模型设置。');
+      void chooser.read(() => rememberedDispatchChoice('review-run', () => api.getModelServiceSettings(),
+        async () => { const notice = await preferences.load(); return { values: preferences.current, notice }; }).then(read => {
+          allocation.hidden = read.settings.launchPolicy?.operationalScope !== 'ordinary-production'; return read;
+        }), config => { choice = config; applyAllocation(); });
+    };
     workbench = mountWorkbench({
       scope: { bookId: initialWindow.bookId, manuscriptId: initialWindow.manuscriptId, branchId: initialWindow.branchId },
       commands: options.workbench?.commands ?? workbenchCommands(api, initialWindow.bookId),
       memory: workbenchMemory,
-      chooser: chooser.element,
+      chooser: recipients,
       column: {
         showWorkbench: () => { focusMode.leave(); taskDrawer.close(false); localParagraphPanel?.close(); setNavigationOpen(false); replaceComments('workbench'); },
         hideWorkbench: () => restoreComments('workbench'),
@@ -986,16 +1013,12 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
         openSettings: () => document.querySelector<HTMLElement>('#app-sidebar [data-nav-settings]')?.click(),
         reimport: purpose => void startNewVersionImport(initialWindow.bookId, undefined, purpose),
         returned: options.workbench?.returned,
-        started: (reviewRunId) => { followReviewMarks(initialWindow.bookId, reviewRunId); void readTaskBadge(); },
+        started: (reviewRunId) => { readDefaults(); followReviewMarks(initialWindow.bookId, reviewRunId); void readTaskBadge(); },
         setStatus, errorMessage: rendererErrorMessage, errorCode: rendererErrorCode,
         ...workbenchParts(),
       },
     });
-    // The chooser states what a start would bind. What cannot be read leaves the start without a recipient, and it says so (#1887).
-    const mounted = workbench;
-    void chooser.read(() => rememberedDispatchChoice('review-run', () => api.getModelServiceSettings(),
-      async () => { const notice = await preferences.load(); return { values: preferences.current, notice }; }),
-      (config, remembered) => { if (!destroyed) mounted.store.setExecution(config, remembered); });
+    readDefaults();
   }
   // A derivative document has its 批注栏 too (Issue #1405); 分析 and 任务 stay the manuscript's.
   edgeEntries.append(navigationEntry, ...(isDocument ? [commentsEntry] : [analysisEntry, tasksEntry, commentsEntry]));

@@ -77,6 +77,24 @@ describe.each(['preact', 'native'] as const)('the commission in the %s view', (v
     expect(made.commands.start).not.toHaveBeenCalled();
     expect(made.commands.continueRun).not.toHaveBeenCalled();
   });
+  it('withdraws a plan while switching provider and shows each smart assignment before approval (#2013, #2014)', async () => {
+    const tiers = { low: { modelConnectionId: 'connection', modelId: 'low-model', reasoningEffort: 'off' } };
+    const previewStart = vi.fn(async () => ({ steps: [], scope: '全书', units: 3, reference: [], send: '合成', usage: '', adaptations: [],
+      reviewAssignments: ['校对 · low-model · 外发全书 · 预计阅读 3 个范围'], startReceipt: RECEIPT }));
+    const made = await open({ view, commands: { previewStart } });
+    await press(made, '[data-lead-action="full-review"]');
+    made.surface.store.setModelProblem('请为本次任务选择模型。');
+    await settled();
+    expect((made.find('[data-commission-action="start"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(await made.surface.store.start()).toBe(false);
+    expect(made.commands.start).not.toHaveBeenCalled();
+    made.surface.store.setExecution({}, false, async () => tiers);
+    await settled();
+    expect(made.text()).toContain('校对 · low-model · 外发全书');
+    expect(previewStart).toHaveBeenLastCalledWith(expect.objectContaining({ reviewModelTiers: tiers }));
+    await press(made, '[data-commission-action="start"]');
+    expect(made.commands.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reviewModelTiers: tiers, previewed: RECEIPT }), expect.any(String));
+  });
   it('opens from the one action beside the text, shows what will be read and sent, and starts exactly once', async () => {
     setTechnicalLayerVisible(false);
     const started = Promise.withResolvers<ReturnType<typeof workspaceOf>>();

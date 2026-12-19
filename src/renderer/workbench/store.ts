@@ -1,7 +1,7 @@
 import type { ReviewRunProjection, ReviewWorkspaceProjection } from '../../shared/protocol.js';
 import type { ReturnedReviewView } from '../../shared/protocol/returned-review.js';
 import type { ReviewLedgerDecisionChoice, ReviewLedgerJudgmentProjection, ReviewLedgerProjection } from '../../shared/protocol/review-ledger.js';
-import type { RuntimeExecutionConfig, TaskLaunchPreviewProjection } from '../../shared/runtime-execution-config.js';
+import type { ReviewModelTiers, RuntimeExecutionConfig, TaskLaunchPreviewProjection } from '../../shared/runtime-execution-config.js';
 import type { BookBriefFields } from '../../shared/protocol/book-brief.js';
 import type { BriefView, ReworkOffer, StartPlan, StartReady, StartRequest, WorkbenchCommands, WorkbenchHost, WorkbenchPartPlace, WorkbenchPartScope, WorkbenchScope } from './contract.js';
 import { briefOverride, explainFeedback, fullReviewCandidates, isFullReview, isUnderWay, judgmentOrder, leadOf, readsCurrentText, sendBlock, rebasedBrief, recordedBrief, type FeedbackAnswer, type Lead } from './facts.js';
@@ -103,6 +103,7 @@ export class WorkbenchStore {
   #waiting: Array<(state: WorkbenchState) => WorkbenchState> = [];
   #reading = 0;
   #previewing = 0;
+  #readTiers: (() => Promise<ReviewModelTiers>) | null = null;
   #poll: ReturnType<typeof setTimeout> | undefined;
   #pollMs = POLL_FIRST_MS;
   #drafts: Map<string, string>;
@@ -335,6 +336,7 @@ export class WorkbenchStore {
     if (!workspace?.manuscript || full && isUnderWay(full) || commission.launching) throw new Error('请先核对正在进行的审阅。');
     if (!workspace.newReview.available) throw new Error(workspace.newReview.unavailableReason ?? '暂时不能新建审阅。');
     if (!commission.modelRead) throw new Error(commission.modelProblem ?? '还没有读到模型设置，请稍后重试。');
+    if (this.#readTiers) throw new Error('续审请先统一指定本次模型，再查看续审计划。');
     if (commands.brief && !this.#state.brief) await this.#readBrief();
     if (this.#destroyed) return null;
     if (commands.brief && !this.#state.brief) throw new Error('没有读到本书编辑简报，请重新读取。');
@@ -385,12 +387,17 @@ export class WorkbenchStore {
     } catch { this.#set((state) => state.brief === null ? state : { ...state, brief: { ...state.brief, saving: false, problem } }); }
   }
 
-  setExecution(executionConfig: RuntimeExecutionConfig, rememberedChoice: boolean): void {
-    this.#commission({ executionConfig, rememberedChoice, modelRead: true, modelProblem: null });
+  setExecution(executionConfig: RuntimeExecutionConfig, rememberedChoice: boolean, readTiers: (() => Promise<ReviewModelTiers>) | null = null): void {
+    this.#previewing += 1;
+    this.#readTiers = readTiers;
+    this.#commission({ executionConfig, rememberedChoice, modelRead: true, modelProblem: null, preview: NOTHING_READ });
     if (this.#state.plan?.state === 'ready' && this.#state.panel === 'tasks' && this.#state.surface === 'commission') void this.preview();
   }
   /** Without the settings or the editor's last choice there is no recipient to plan for: the plan and the start wait, the local check does not. */
-  setModelProblem(modelProblem: string): void { if (!this.#state.commission.modelRead) this.#commission({ modelProblem }); }
+  setModelProblem(modelProblem: string): void {
+    this.#previewing += 1;
+    this.#commission({ modelProblem, modelRead: false, preview: NOTHING_READ });
+  }
   setBudget(maxTotalTokens: number | null): void { this.#commission({ maxTotalTokens }); void this.preview(); }
   async confirmWithoutChapters(): Promise<void> {
     const { plan } = this.#state;
@@ -414,7 +421,10 @@ export class WorkbenchStore {
     this.#commission({ preview: { ...this.#state.commission.preview, state: 'reading', problem: null } });
     try {
       if (!(await this.host.settle())) { if (asked === this.#previewing) this.#commission({ preview: { state: 'failed', value: null, problem: '稿件里还有没写完的字，写完后再读取计划。' } }); return; }
-      const value = await this.options.commands.previewStart(this.#request(plan));
+      const request = this.#request(plan);
+      const reviewModelTiers = await this.#readTiers?.();
+      if (asked !== this.#previewing) return;
+      const value = await this.options.commands.previewStart(reviewModelTiers === undefined ? request : { ...request, reviewModelTiers });
       if (asked !== this.#previewing) return;
       // A plan that names no recipients cannot be held to them, so it is none: the editor is told, and asks for it again.
       this.#commission({ preview: value.startReceipt === undefined ? { state: 'failed', value: null, problem: '这次没有取得有效的计划，还不能开始。你填的内容都在，请重新看计划。' } : { state: 'ready', value, problem: null } });
@@ -427,12 +437,17 @@ export class WorkbenchStore {
     const { plan, commission } = this.#state;
     const previewed = commission.preview.state === 'ready' ? commission.preview.value?.startReceipt : undefined;
     if (sendBlock(this.#state) || plan?.state !== 'ready' || commission.launching || !commission.modelRead || previewed === undefined || plan.checks.some((check) => check.unavailable !== null)) return false;
+    const generation = this.#previewing;
     this.#commission({ launching: true, problem: null });
     try {
       if (!(await this.host.settle())) { this.#commission({ launching: false, problem: '稿件里还有没保存的改动，请先处理再开始。' }); return false; }
+      const reviewModelTiers = await this.#readTiers?.();
+      if (generation !== this.#previewing || this.#destroyed) {
+        this.#commission({ launching: false, problem: '模型选择已变化，请重新查看计划。' }); return false;
+      }
       const refusal = sendBlock(this.#state);
-      if (this.#destroyed || refusal || this.#state.plan !== plan) { this.#commission({ launching: false, problem: refusal ?? '请重新核对计划。' }); return false; }
-      const request = { ...this.#request(plan), previewed };
+      if (refusal || this.#state.plan !== plan) { this.#commission({ launching: false, problem: refusal ?? '请重新核对计划。' }); return false; }
+      const request = { ...this.#request(plan), previewed, ...(reviewModelTiers === undefined ? {} : { reviewModelTiers }) };
       const key = JSON.stringify(request);
       if (this.#start?.key !== key) this.#start = { key, id: crypto.randomUUID() };
       const launched = await this.options.commands.start(request, this.#start.id);

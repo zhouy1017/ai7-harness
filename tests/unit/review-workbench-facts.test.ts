@@ -118,6 +118,11 @@ describe('the workbench over the window’s one API', () => {
     expect(api.procedureLibrary).not.toHaveBeenCalled();
     expect(api.launchReviewRun).toHaveBeenCalledExactlyOnceWith({ procedureDefinition: READY.procedure, categoryIds: READY.categoryIds, scope: READY.scope, localCheck: READY.localCheck, confirmedWithoutChapters: 'c'.repeat(64), previewed: RECEIPT, brief: request.brief, startWhen: 'when-online',
       planEdits: { removedSteps: [], disallowedAdaptations: [], runBudgetCeiling: { kind: 'tokens', maxTotalTokens: 50_000 } }, executionConfig: {}, rememberedChoice: false, clientCommandId: 'command-1' });
+    const reviewModelTiers = { high: { modelConnectionId: 'one', modelId: 'model', reasoningEffort: 'off' } };
+    await commands.previewStart({ ...request, reviewModelTiers });
+    await commands.start({ ...request, reviewModelTiers, previewed: RECEIPT }, 'command-2');
+    expect(api.previewTaskLaunch).toHaveBeenLastCalledWith({ launch: { operation: 'launchReviewRun', input: expect.objectContaining({ reviewModelTiers }) } });
+    expect(api.launchReviewRun).toHaveBeenLastCalledWith(expect.objectContaining({ reviewModelTiers, previewed: RECEIPT }));
   });
 
   it('still reads a ledger that cannot be written, and never one of another revision', async () => {
