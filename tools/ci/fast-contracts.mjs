@@ -165,6 +165,10 @@ const released = '790acbcbde8ca268217b152194f83241d1f13d10';
 const learning = ['2f2d909c916f842afd5ba13f9a72ef9db8e1263a',
   '7bea0e75d2c5de10484f0b0c0f981c051628b662'];
 const history = new Map([
+  // The inherited SampleBook is built by the released service, then reopened by 0.7.9.
+  ['baseline-open', [released, '80e21ec698d0a9e3d762d4ab7b668fda6d3dd2da']],
+  // Check repair after both the 0.8.1 trial and its pre-merge-repair development build.
+  ['database-merge', ['3cca32be5ab30a8cdb95d649ac7bd158cf772cfe', 'c13a5881cdd6f4140694a4a211596cddc0b0b8b8']],
   ['upgrade-rehearsal', [released, '3031f87a1b7cf01899ff25e99fba94867d4ad31c']],
   ['review-synthesis', [released]],
   ['native-web-runs', [learning[1]]],
