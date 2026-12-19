@@ -2287,7 +2287,7 @@ async function main() {
           if (!(event.target instanceof Element) || event.target.closest('[data-task-compose-action="compose"]') === null) return;
           document.removeEventListener('click', arm, true);
           const original = Promise.prototype.then;
-          Promise.prototype.then = function (success, failure) { Promise.prototype.then = original; return original.call(this, () => failure({ code: 'SERVICE_UNAVAILABLE', message: ${JSON.stringify(LONG_FAILURE)} }), failure); };
+          Promise.prototype.then = function (success, failure) { Promise.prototype.then = original; return original.call(this, () => failure(new Error(${JSON.stringify(LONG_FAILURE)})), failure); };
         };
         document.addEventListener('click', arm, true);
         return true;

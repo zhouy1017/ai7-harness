@@ -24,6 +24,22 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); restore(); });
 
+it('lends the review page a labelled rail only while the task drawer needs the space', () => {
+  vi.stubGlobal('window', { matchMedia: (query: string) => ({ matches: query.includes('min-width: 1120px'), addEventListener: () => undefined }) });
+  const { surface, toggle, preferences } = mounted();
+  const root = document.documentElement;
+  document.body.dataset['taskDrawer'] = 'open';
+  surface.follow('book-review', { bookId: 'book-b', title: '乙书', section: 'review' });
+  expect(root.dataset['sidebar']).toBe('icons');
+  toggle.click();
+  expect(root.dataset['sidebarOverlay']).toBe('open');
+  expect(preferences.current['shell.sidebarCollapsed']).toBe(false);
+  document.body.dataset['taskDrawer'] = 'closed';
+  surface.follow('book-review', { bookId: 'book-b', title: '乙书', section: 'review' });
+  expect(root.dataset['sidebarOverlay']).toBeUndefined();
+  expect(root.dataset['sidebar']).toBe('full');
+});
+
 function mounted(notice: string | null = null) {
   let values: PreferenceValues = preferenceDefaults();
   const api: PreferencesRendererApi = {

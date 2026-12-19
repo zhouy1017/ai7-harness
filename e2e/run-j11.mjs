@@ -1454,7 +1454,7 @@ async function main() {
     try {
       for (const [width, height] of [[1280, 800], [1008, 681]]) {
         await renderer.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-        for (const [kind, failure] of [['short', `new Error('read failed')`], ['long', `{ code: 'SERVICE_UNAVAILABLE', message: ${JSON.stringify(LONG_FAILURE)} }`]]) {
+        for (const [kind, failure] of [['short', `new Error('read failed')`], ['long', `new Error(${JSON.stringify(LONG_FAILURE)})`]]) {
           await fill(renderer, '#book-filter-text', '吴二', `library-error-${kind}-words`);
           // The next submit of the book filter has its read rejected, through the Journey's one-shot promise hook.
           await assertRenderer(renderer, `(() => {

@@ -6,6 +6,7 @@ beforeEach(() => setTechnicalLayerVisible(false));
 afterEach(() => setTechnicalLayerVisible(true));
 
 it.each([
+  ['SERVICE_UNAVAILABLE', '本地服务连接中断，无法操作。', '复制未保存'],
   ['TASK_RECORD_INVALID', '任务授权记录不是规范 JSON。', '授权'],
   ['TASK_MATERIAL_RECORD_INVALID', '任务参考资料的提示契约与计划不一致。', '参考资料'],
   ['TASK_PLAN_PAGE_INVALID', '任务计划读取位置无效。', '重新打开'],

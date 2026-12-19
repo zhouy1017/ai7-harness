@@ -342,7 +342,10 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   let overlayOpener: HTMLElement | null = null;
   const root = document.documentElement;
   const narrowQuery = window.matchMedia(`(max-width: ${SIDEBAR_ICONS_ONLY_BELOW_PX - 0.02}px)`);
-  const temporary = (): boolean => narrowQuery.matches || root.dataset['focusMode'] === 'on'
+  // A 500 px dock beside review results would otherwise force their header and filters onto extra rows.
+  const compactReview = window.matchMedia('(min-width: 1120px) and (max-width: 1399.98px)');
+  const temporary = (): boolean => (state === 'book-review' && compactReview.matches && document.body.dataset['taskDrawer'] === 'open')
+    || narrowQuery.matches || root.dataset['focusMode'] === 'on'
     || root.dataset['rightColumn'] === 'icons' || root.dataset['rightColumn'] === 'overlay';
 
   sidebar.setAttribute('aria-label', SHELL_LABELS.navigation);
@@ -728,9 +731,11 @@ export function mountShell(options: MountShellOptions): ShellSurface {
   document.addEventListener('pointerdown', dismissOutside);
   document.addEventListener('focusin', dismissOutside);
   narrowQuery.addEventListener('change', applyMode);
+  compactReview.addEventListener('change', applyMode);
   // The automatic icon form changes with the manuscript screen's measure state, never with a preference write.
   const rightColumnObserver = typeof MutationObserver === 'undefined' ? undefined
     : new MutationObserver(() => applyMode());
+  rightColumnObserver?.observe(document.body, { attributes: true, attributeFilter: ['data-task-drawer'] });
   rightColumnObserver?.observe(root, { attributes: true, attributeFilter: ['data-right-column', 'data-focus-mode'] });
   preferences.subscribe((values) => paintBooks(values));
   paintBooks(preferences.current);

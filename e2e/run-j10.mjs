@@ -1997,7 +1997,7 @@ async function main() {
     at('review-controls-cancel-impact');
     await assertRenderer(renderer, `document.querySelector('#task-drawer [data-task-drawer-control="cancel-run"]')?.textContent==='取消任务'`, 'review-controls-stop-wording');
     await clickSelector(renderer, '#task-drawer [data-task-drawer-control="cancel-run"]', 'review-controls-impact');
-    await waitFor(renderer, `document.querySelector('#task-drawer-cancel-impact') && document.querySelector('#task-drawer [data-task-drawer-control="confirm-cancel-run"]')?.textContent==='确认取消任务'`, 'review-controls-confirm-wording');
+    await waitFor(renderer, `document.querySelector('#task-drawer-cancel-impact') && document.querySelector('#task-drawer [data-task-drawer-control="confirm-cancel-run"]')?.textContent==='取消并保留部分结果' && document.querySelector('#task-drawer [data-task-drawer-control="discard-cancel-run"]')?.textContent==='取消并丢弃部分结果'`, 'review-controls-confirm-wording');
     // The Run still runs with one part of several read: the drawer's bar is filled in proportion, neither empty nor whole (its width
     // set through the style object, as the page's policy requires; a refused style attribute left it as wide as its track).
     await waitFor(renderer, `(() => { const fill=document.querySelector('#task-drawer .task-plan-progress-fill'); if(!fill||!fill.parentElement)return false;
