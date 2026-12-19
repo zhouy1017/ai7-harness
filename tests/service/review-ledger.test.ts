@@ -105,7 +105,11 @@ describe('what a whole review covered and found', () => {
     expect([kept.handling, kept.decision]).toEqual([{ status: 'ignored', detail: '已忽略并说明原因' }, null]);
     const saved = new Map(savedBlocks(db, ledger.key.manuscriptRevisionId).map((block) => [String(block.block_id), block]));
     const exact = ledger.members.filter((member) => member.anchor.state === 'verbatim');
-    expect(exact.length).toBeGreaterThan(60);
+    // The deterministic scan no longer emits guesses that require context (#2011).
+    // Check the exact retained set, including which run supplied each hit.
+    expect(exact).toHaveLength(21);
+    expect(ledger.members.flatMap(member => member.sources.map(s => s.findingId)).sort()).toEqual(
+      findings.map(({ finding }) => finding.findingId).sort());
     for (const { anchor } of exact) {
       const block = saved.get(anchor.blockId!)!;
       expect(anchor.position).toBe(block.position);

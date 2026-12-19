@@ -189,7 +189,7 @@ it('is deliverable from one real 全面审阅 alone, opened and followed by the 
   await driveLaunchedReviewRun(driver, launched);
   ledgers.follow(book.bookId, reviewRunId);
   const ledger = read();
-  expect(ledger.checks.filter((check) => check.required).map((check) => [check.checkId, check.state])).toEqual([['local-text-check', 'done-with-findings'], ['typos-and-usage', 'done-no-findings'],
+  expect(ledger.checks.filter((check) => check.required).map((check) => [check.checkId, check.state])).toEqual([['local-text-check', 'done-no-findings'], ['typos-and-usage', 'done-no-findings'],
     ['style-and-format', 'done-no-findings'], ['plot-consistency', 'done-no-findings'], ['factual-review', 'done-no-findings'], ['read-through', 'done-with-findings']]);
   expect([ledger.complete, ledger.delivery.deliverable, ledger.gaps, ledger.contributors.length]).toEqual([true, true, [], 1]);
   // One check run again by itself is a tool of its own: it neither joins a ledger that owes nothing nor opens another.

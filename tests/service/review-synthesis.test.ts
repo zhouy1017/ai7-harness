@@ -122,7 +122,7 @@ function synthesisOutcome(session: Session, book: Book): string {
   } finally { db.close(); }
 }
 
-it('reads the archived SampleBook report and continues its paused review after an in-app upgrade', async () => {
+it('reads the archived SampleBook report but requires new authorization when policy changed after upgrade (#1993)', async () => {
   await createUpgradeSample1(roots.dataRoot, roots.codeRoot);
   await beginUpgrade(roots.dataRoot);
   await resumeUpgrade(roots.dataRoot,'0.7.9');
@@ -143,7 +143,8 @@ it('reads the archived SampleBook report and continues its paused review after a
         if (entry.originalText !== '') expect([...texts].some((text) => text.includes(entry.originalText!))).toBe(true);
       }
     } finally { archive.close(); }
-    const paused = runs.find(r => r.canContinue)!;
+    const paused = runs.find(r => r.state === 'partial')!;
+    expect(paused).toBeDefined();
     const book = session.store.listBooks(null).items.find(b => session.store.inspectReviewWorkspace(b.bookId,null).run?.reviewRunId === paused.reviewRunId)!;
     const db = new DatabaseSync(join(roots.dataRoot, 'store/ai7.sqlite'), { readOnly: true });
     let runId: string;
@@ -155,9 +156,14 @@ it('reads the archived SampleBook report and continues its paused review after a
     const bound = ledger.executionBindingOf(runId)!;
     expect(bound.binding.policyPin.providerProcessingVersion).toBe('v35');
     expect(ledger.loadExecutionPlan(runId).retainedPolicyPin).toEqual(bound.binding.policyPin);
-    await session.driver.continue(paused.reviewRunId);
+    expect(ledger.currentRunState(runId)).toBe('paused');
+    expect(ledger.preflightDrift(runId)).toEqual(['处理策略与策略集版本']);
+    expect(paused.canContinue).toBe(false);
+    expect(() => session.driver.continue(paused.reviewRunId)).toThrow(expect.objectContaining({ code: 'ANALYSIS_RESUME_BLOCKED' }));
+    expect(session.capture.requests).toHaveLength(0);
     expect(ledger.executionBindingOf(runId)?.bindingDigest).toBe(bound.bindingDigest);
-    expect(session.store.inspectReviewWorkspace(book.bookId,paused.reviewRunId).run?.state).toBe('settled');
+    expect(ledger.currentRunState(runId)).toBe('paused');
+    expect(session.store.inspectReviewWorkspace(book.bookId, paused.reviewRunId).run?.canContinue).toBe(false);
   } finally { await closeCapturedSession(session); }
 },180_000);
 

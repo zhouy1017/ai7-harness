@@ -1122,7 +1122,7 @@ it('sends only selected preference lines, records exact unit/finding versions, e
     expect(output.bytes?.byteLength).toBeGreaterThan(0);
     if (format !== 'docx') {
       const text = new TextDecoder().decode(output.bytes!);
-      expect(text).toContain(`错别字与规范用语 · 内容块 ${finding.blockPosition} · 已参考规则：${rule.text}`); expect(text).toContain(rule.versionId);
+      expect(text).toContain(`错别字与规范用语 · 第 1 部分 · 段落 1–15｜段落 6 · 已参考规则：${rule.text}`); expect(text).toContain(rule.versionId);
     }
   }
   const before = opened.inspectEditQualitySignals(bookId).preferenceAdoption!.find((entry) => entry.versionId === rule.versionId)!;

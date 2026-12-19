@@ -9,7 +9,14 @@ import { LOCAL_CHECK } from '../support/review-ledger.js';
 
 // GF 1001-2001 was issued as a recommendation and reads so (#1935; Owner 2026-12-17; ADR 0106). A library that already holds the table
 // changes nothing in store. `earlier` makes a review as the program before that decision did: the table is told apart from no other.
-const program = vi.hoisted(() => ({ earlier: false }));
+const program = vi.hoisted(() => ({ earlier: false, historicalPlan: false }));
+// The old recommendation on 沈思 is a historical, context-dependent annotation.
+// Keep exercising both wordings with the original checker and prove that /6 omits it.
+vi.mock('../../src/service/review/deterministic/plan.js', async (original) => {
+  const module = await original<typeof import('../../src/service/review/deterministic/plan.js')>();
+  return { ...module, freezeLocalPlanV6: (input: Parameters<typeof module.freezeLocalPlanV6>[0]) =>
+    program.historicalPlan ? module.freezeLocalPlanV5(input) : module.freezeLocalPlanV6(input) };
+});
 vi.mock('../../src/service/standard-tables.js', async (original) => {
   const module = await original<typeof import('../../src/service/standard-tables.js')>();
   return { ...module, isRecommendedTable: (tableId: string) => !program.earlier && module.isRecommendedTable(tableId) };
@@ -20,10 +27,10 @@ beforeEach(async () => {
   session = await CounterexampleReview.open();
   book = await session.importBook('合成词形');
   target = session.paragraphs(book)[0]!.blockId;
-  session.type(book, target, 0, '合成案语与补靪，沈思。');
+  session.type(book, target, 0, '合成。案语，补靪，沈思。');
   await session.milestone(book, '合成定稿');
 });
-afterEach(async () => { program.earlier = false; await session.close(); });
+afterEach(async () => { program.earlier = program.historicalPlan = false; await session.close(); });
 const review = async () => {
   const run = session.store.launchReviewRun({ bookId: book.bookId, clientCommandId: randomUUID(), categoryIds: ['local-text-check'], scope: { kind: 'whole', fromChapterBlockId: null, toChapterBlockId: null },
     localCheck: LOCAL_CHECK }, resolveSourceCheckoutLaunchPolicySync(session.roots.codeRoot)).projection.run!;
@@ -72,6 +79,7 @@ it('still calls it a requirement where 《通用规范汉字表》 is met at the
 
 it('gives the new words to an annotation a repeat review names again, on its card and in an exported manuscript', async () => {
   program.earlier = true;
+  program.historicalPlan = true;
   const before = found(await review(), '沈思');
   expect(before).toMatchObject({ output: 'annotation', note: expect.stringContaining(REQUIRED) });
   program.earlier = false;
@@ -81,6 +89,8 @@ it('gives the new words to an annotation a repeat review names again, on its car
   const comments = strFromU8(unzipSync(await session.export(book, { kind: 'current' }, '合成稿件.docx'))['word/comments.xml']!);
   expect(comments).toContain(`${RECOMMENDED} · GF 1001-2001`);
   expect(comments).not.toContain(`${REQUIRED} · GF 1001-2001`);
+  program.historicalPlan = false;
+  expect(found(await review(), '沈思')).toBeUndefined();
 });
 
 it('still reads as a recommendation after the editor changes a row of it, and stores what it stored before', async () => {

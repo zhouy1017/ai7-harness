@@ -88,7 +88,7 @@ describe('composite procedures and 全文审校 (#1173)', () => {
     const db = new DatabaseSync(join(roots.dataRoot, 'store', 'ai7.sqlite'), { readOnly: true });
     const count = () => db.prepare("SELECT (SELECT count(*) FROM review_runs) reviews, (SELECT count(*) FROM analysis_plan_records) plans, (SELECT count(*) FROM task_launch_snapshots) launches").get();
     try {
-      const before = count(), { bookBrief, startReceipt, ...preview } = target.previewTaskLaunch({ bookId: second, launch: { operation: 'launchReviewRun', input } }, policy);
+      const before = count(), { bookBrief, startReceipt, reviewAssignments, ...preview } = target.previewTaskLaunch({ bookId: second, launch: { operation: 'launchReviewRun', input } }, policy);
       expect(count()).toEqual(before);
       // What each member would carry of the Book's brief (#1872): the local check reads none.
       expect(startReceipt).toMatch(/^[0-9a-f]{64}$/u);
@@ -96,6 +96,12 @@ describe('composite procedures and 全文审校 (#1173)', () => {
       const launched = target.launchReviewRun({ ...input, bookId: second }, policy).projection.run!;
       if (planEdits.runBudgetCeiling !== undefined) expect(frozenReviewCeiling(roots.dataRoot, launched.reviewRunId, 'run-synthesis')).toEqual({ kind: 'tokens', maxTotalTokens: 10000 });
       expect(frozenReviewOptions(roots.dataRoot, launched.reviewRunId)).toEqual(frozenReviewOptions(roots.dataRoot, prepared.reviewRunId));
+      expect(reviewAssignments).toEqual([
+        '确定性检查 · 本地处理，不外发，不产生模型用量',
+        ...['错别字与规范用语', '体例与格式', '情节逻辑与前后一致', '事实核查'].map(title =>
+          `${title} · opencode-go / deepseek-v4.1-flash · 外发全书正文和规范条款 · 预计阅读 8 个范围（8289 字）`),
+        '全书审阅统合总结 · opencode-go / deepseek-v4.1-flash · 外发符合条件时汇总审阅结果 · 预计阅读 8 个范围（8289 字）',
+      ]);
       expect(preview).toEqual(launchPreviewProjection(target.inspectTaskPlan({ bookId: second, kind: 'review-run', ref: launched.reviewRunId }), frozenReviewUnits(roots.dataRoot, launched.reviewRunId)));
     } finally { db.close(); }
   });
