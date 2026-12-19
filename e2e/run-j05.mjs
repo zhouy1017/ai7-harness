@@ -1346,8 +1346,7 @@ async function main() {
     await waitFor(renderer, `document.querySelector('#task-drawer')?.hidden === true`, 'span-drawer-closed', 15_000);
     await settled(renderer, 'span-settled');
 
-    // Finish the excerpt Book with an advisory. Its annotations stay with this Book while the next
-    // Book exercises punctuation decisions, pointer focus and the reading place of a dense paragraph.
+    // Context-sensitive guesses must stay out of a new local-only check (#2011).
     at('local-common-word-check');
     await assertRenderer(renderer, `(() => {
       const block = [...document.querySelectorAll('[data-testid="manuscript-editor"] > p[data-block-id]')].find(p => !p.querySelector('.editorial-mark') && p.textContent.length < 600);
@@ -1362,23 +1361,19 @@ async function main() {
     await waitFor(renderer, `document.querySelector('dialog.review-sheet[open] [data-review-action="start"]')?.disabled===false`, 'local-advisory-ready');
     await assertRenderer(renderer, `(() => {
       const tables = [...document.querySelectorAll('dialog.review-sheet input[data-local-table]')];
-      return tables.length === 4 && tables.every(input => input.checked) && tables.some(input => input.parentElement.textContent.includes('现代汉语常用词表'));
+      return tables.length === 3 && tables.every(input => input.checked) && !tables.some(input => input.parentElement.textContent.includes('现代汉语常用词表'));
     })()`, 'local-enabled-library-tables-selected');
     await startLocal(renderer, { repeat: true });
     await waitFor(renderer, `document.querySelector('[data-local-check="materialized"]') && document.querySelector('.review-workspace-card')?.dataset.reviewState==='settled' && document.querySelector('dialog.review-sheet')?.open===false`, 'local-advisory-complete');
     await assertRenderer(renderer, `(async () => {
       const run = (await window.ai7.inspectReviewWorkspace({reviewRunId:null})).run;
       const note = run.findings.find(f => f.blockId === window.__j05AdvisoryBlock && f.quote === '苹裹');
-      return note?.output === 'annotation' && note.replacement === null && note.note.includes('辞书推荐（建议改）') && note.note.includes('可能是不常用的写法，请核对');
-    })()`, 'local-common-word-advisory');
+      return !note;
+    })()`, 'local-common-word-no-guess');
 
-    const omitCommonWords = async () => {
-      const tableId = await renderer.evaluate(`window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(workspace =>
-        workspace.standardTables.find(table => table.kind === 'common-words')?.tableId ?? null)`);
-      requireJourney(tableId !== null, 'review-triage-common-table-offered');
-      const choice = 'dialog.review-sheet input[data-local-table="' + tableId + '"]';
-      await triageClick(renderer, choice);
-      await waitFor(renderer, `document.querySelector(${JSON.stringify(choice)})?.checked === false`, 'review-triage-common-table-deselected');
+    const verifyLocalTables = async () => {
+      await assertRenderer(renderer, `window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(workspace =>
+        workspace.standardTables.length === 3 && !workspace.standardTables.some(table => table.kind === 'common-words'))`, 'review-triage-no-context-guesses');
     };
 
     // #1119 / F-20a: a distinct local procedure on exact admitted sample1 and tester-authored edits.
@@ -1408,7 +1403,7 @@ async function main() {
           await openLocalSheet(renderer);
           await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true`, 'dispatch-local-sheet');
         }
-        await omitCommonWords();
+        await verifyLocalTables();
         const before=await renderer.evaluate(`window.ai7.inspectReviewWorkspace({reviewRunId:null}).then(workspace=>workspace.runs.length)`);
         await assertRenderer(renderer, `(() => { const sheet=document.querySelector('dialog.review-sheet'), start=sheet.querySelector('[data-review-action="start"]'), estimate=sheet.querySelector('[data-review-action="prepare"]'), chooser=sheet.querySelector('.dispatch-chooser'); if(!start||start.disabled||!estimate||estimate.disabled||!chooser)return false; const bounds=start.getBoundingClientRect(); return bounds.left>=0 && bounds.right<=innerWidth && bounds.top>=0 && bounds.bottom<=innerHeight; })()`, 'dispatch-estimate-read-only');
         const options = { repeat: before > 0 };
@@ -1583,7 +1578,7 @@ async function main() {
         const before=await renderer.evaluate(`document.querySelector('.review-workspace-card')?.dataset.reviewRunId??null`);
         await openLocalSheet(renderer);
         await waitFor(renderer, `document.querySelector('dialog.review-sheet[open] [data-review-action="start"]')?.disabled===false`, 'review-triage-start-ready');
-        await omitCommonWords();
+        await verifyLocalTables();
         await startLocal(renderer, { repeat: before !== null });
         try {
           await waitFor(renderer, `(() => { const card=document.querySelector('.review-workspace-card'); return card?.dataset.reviewRunId!==undefined && card.dataset.reviewRunId!==${JSON.stringify(before)} && card.dataset.reviewState==='settled' && document.querySelectorAll('article.review-finding[data-status="pending"]').length>=3; })()`, 'review-triage-findings');
