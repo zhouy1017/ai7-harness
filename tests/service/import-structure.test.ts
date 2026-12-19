@@ -58,6 +58,8 @@ describe('candidate structure on import (#1205)', () => {
     const headings = source.filter((block) => block.kind === 'heading').map((block) => block.position);
     expect(staged.structure!.headings.map((candidate) => [candidate.position, candidate.rule, candidate.suggestedLevel]))
       .toEqual(headings.map((position) => [position, 'numbered', 1]));
+    expect(staged.structure!.headings[0]!.followingText).toBeTruthy();
+    expect(Array.from(staged.structure!.headings[0]!.followingText!).length).toBeLessThanOrEqual(97);
     const reviewed = review(staged, { headings: [{ position: headings[0]!, level: 1 }, { position: headings[1]!, level: 2 }], longParagraphs: null });
     expect(reviewed.structure!.choice.headings).toHaveLength(2);
     const { book, blocks } = await commit(reviewed);
@@ -76,6 +78,15 @@ describe('candidate structure on import (#1205)', () => {
     expect(blocks().every((block) => block.kind === 'paragraph')).toBe(true);
     expect(blocks().map((block) => block.text)).toEqual((await sourceBlocks()).map((block) => block.text));
   }, 120_000);
+
+  it('shows a bounded opening for unmarked prose and saves no extra choice when skipped (#2012)', async () => {
+    const { staged } = await stage({ ...HEADINGLESS, startBlock: 4, blocks: 4 });
+    expect(staged.structure?.opening).toHaveLength(3);
+    expect(staged.structure?.headings).toEqual([]);
+    const reviewed = review(staged);
+    expect(reviewed.structure).toBeUndefined();
+    expect((await commit(reviewed)).blocks().every(block => block.kind === 'paragraph')).toBe(true);
+  });
 
   it('offers nothing for a file with heading styles', async () => {
     const { staged } = await stage({ source: SOURCE, startBlock: 1, blocks: 30, title: '结构候选组稿' });
