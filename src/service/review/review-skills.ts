@@ -4,7 +4,7 @@ import type { BaselineAnalysisStore, LaunchBinding } from '../analysis/baseline-
 import { isRecord } from '../analysis/canonical.js';
 import { plannedTaskTakesSkills, previewLaunchSkills, type EditorSkillChoices, type PlannedSkillTask } from '../analysis/task-skills.js';
 import { planProcedureSkills } from '../procedures/composite.js';
-import { requireReview } from './review-runs.js';
+import { requireReview } from './review-errors.js';
 
 /** The imported Skills of one 审阅 (Issue #1772): each category on its own frozen plan, under the one approval of the whole Run. */
 
