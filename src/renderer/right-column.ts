@@ -88,16 +88,22 @@ export function mountColumnMeasure(workspace: HTMLElement, editor: HTMLElement, 
     const drawer = document.body.dataset['taskDrawer'] === 'open';
     const panel = workspace.querySelector<HTMLElement>(':scope > .manuscript-comments-pane:not([hidden]), :scope > .manuscript-workbench:not([hidden]), :scope > .manuscript-navigator:not([hidden])');
     if (!drawer && !panel) { apply('none'); return; }
-    const padding = getComputedStyle(editor);
+    // Measure the target layout. The previous overlay can be wider than the dock, and
+    // the closed editor has roomier gutters. Neither is a constraint on the next state.
+    const gutter = pixels(style.getPropertyValue('--manuscript-column-gutter') || '1.25rem', rem);
     const minimum = parseFloat(style.getPropertyValue('--manuscript-min-measure')) * parseFloat(getComputedStyle(editor.querySelector('.ProseMirror') ?? editor).fontSize)
-      + parseFloat(padding.paddingLeft) + parseFloat(padding.paddingRight);
-    const column = drawer ? pixels(style.getPropertyValue('--task-drawer-width'), rem) : panel!.classList.contains('manuscript-navigator') ? pixels(style.getPropertyValue('--supporting-surface-width') || '21rem', rem) : panel!.getBoundingClientRect().width;
+      + 2 * gutter;
+    const dock = pixels(style.getPropertyValue('--review-panel-width'), rem);
+    const column = drawer ? pixels(style.getPropertyValue('--task-drawer-width'), rem)
+      : panel!.classList.contains('manuscript-navigator') ? pixels(style.getPropertyValue('--supporting-surface-width') || '21rem', rem)
+        : Number.isFinite(dock) ? dock : panel!.getBoundingClientRect().width;
     const edge = workspace.querySelector('.editor-edge')!.getBoundingClientRect().width;
     const full = pixels(style.getPropertyValue('--sidebar-full-width'), rem);
     const icons = pixels(style.getPropertyValue('--sidebar-icons-width'), rem);
     const page = getComputedStyle(document.body);
     const area = workspace.getBoundingClientRect().width + parseFloat(page.paddingLeft) + parseFloat(page.paddingRight);
-    const available = area - edge - column - minimum;
+    // Cancel subpixel differences between the grid and animated body padding.
+    const available = Math.round((area - edge - column - minimum) * 16) / 16;
     const next = available >= full ? 'wide' : available >= icons ? 'icons' : 'overlay';
     apply(next);
   };
