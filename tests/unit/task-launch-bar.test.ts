@@ -44,9 +44,12 @@ it.each(Object.keys(LEDGER_TASK_LAUNCH_KINDS) as LedgerTaskLaunchOperation[])('u
     : operation === 'launchCustomAnalysis' ? { dimensionId: 'dimension', update: null } : operation === 'launchWritingTask' ? WRITING_REQUEST
       : operation === 'launchReadersReport' ? { template: 'author' } : operation === 'launchEvaluationRewrite' ? { recordId: 'record' } : {};
   drawer.openLaunch({ operation, bookId: 'book', title: kind, input } as TaskLaunchRequest, () => null);
+  const model = miniDocument.querySelector('.task-launch-model')!;
+  expect(model?.querySelector('.dispatch-chooser summary')?.textContent).toContain('读取中');
   await vi.waitFor(() => expect(miniDocument.querySelector('[data-task-drawer-control="launch"]')?.disabled).toBe(false));
-  expect(miniDocument.querySelector('.dispatch-chooser summary')?.textContent).toContain(channel.models[0]!.modelLabel);
-  expect(miniDocument.querySelector('[data-task-drawer-control="launch-settings"]')?.hidden).toBe(true);
+  expect(miniDocument.querySelector('.task-launch-model')).toBe(model);
+  expect(model.querySelector('.dispatch-chooser summary')?.textContent).toContain(channel.models[0]!.modelLabel);
+  expect(model.querySelector('[data-task-drawer-control="launch-settings"]')?.hidden).toBe(true);
   // 会发送 names the model in the list's word in ordinary mode; the plan's own text keeps the level name.
   setTechnicalLayerVisible(false);
   try {

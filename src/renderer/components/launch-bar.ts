@@ -211,10 +211,14 @@ export function createLaunchBarPresentation(chooser: HTMLElement, start: HTMLBut
     }
     return details;
   };
-  bar.append(chooser);
   const settings = control('去设置', 'quiet', 'launch-settings'); settings.hidden = true;
   settings.addEventListener('click', () => { if (openSettings !== undefined) openSettings(); else document.querySelector<HTMLElement>('#app-sidebar [data-nav-settings]')?.click(); });
-  bar.append(settings);
+  if (chooser.classList.contains('dispatch-chooser')) {
+    // Keep both async outcomes in one flex item, including when 去设置 becomes available.
+    const model = el('div', 'task-launch-model');
+    model.append(chooser, settings);
+    bar.append(model);
+  } else bar.append(chooser, settings);
   if (options !== null) bar.append(disclosure(options.title, options.content, 'task-launch-options'));
   bar.append(start);
   if (plan !== null) bar.append(disclosure('先看计划', plan, 'task-launch-estimate'));

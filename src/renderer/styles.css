@@ -1079,7 +1079,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .custom-dimension-card > .button-row > button,
 .custom-dimension-card .task-launch-bar > button,
 .custom-dimension-card .task-launch-estimate > summary > button { padding-block: .3rem; }
-.custom-dimension-card .task-launch-bar > .dispatch-chooser { flex-basis: 100%; }
+.custom-dimension-card .task-launch-bar > .task-launch-model { flex-basis: 100%; }
 .custom-dimension-card .task-launch-bar > .task-launch-estimate > summary { padding-block: 0; }
 .custom-dimension-card > .button-row > .task-bar-refusal { order: 1; flex-basis: 100%; }
 .custom-empty { display: grid; gap: .7rem; }
@@ -3603,6 +3603,16 @@ html[data-reduced-motion="true"] :is(.ui-select-popover, .ui-menu-panel, .view-m
 
 /* One compact launch bar in page sections and sheet feet (#1526). */
 .task-launch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; min-width: 0; position: relative; }
+/* Reserve two lines before the model settings arrive. A long provider name can scroll without pushing actions onto a new row. */
+.task-launch-model {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  flex: none; inline-size: 19rem; max-inline-size: 100%; block-size: 3.5rem;
+}
+.task-launch-model > .dispatch-chooser > summary {
+  padding: .3rem .5rem; line-height: 1.35; max-block-size: 3.5rem; overflow: auto; scrollbar-width: thin; border-radius: .3rem;
+}
+.task-launch-model > button { white-space: nowrap; }
+.task-launch-model:has(> .dispatch-chooser[hidden]) { display: contents; }
 /* Keep the relaunch options anchor on its row when its label gains the edited indicator. */
 #task-drawer[data-task-relaunch] .task-launch-options { min-inline-size: min(13em, 100%); }
 .task-launch-bar > details { min-width: 0; }

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createLaunchBarPresentation, mountLaunchBar, type LaunchBar } from '../../src/renderer/components/launch-bar.js';
 import { BASELINE_ANALYSIS_TASK_GOAL } from '../../src/shared/protocol.js';
@@ -312,11 +313,20 @@ it('offers the Book\'s enabled Skills on the analysis start only, and sends the 
   expect(Object.keys(plain.launch.mock.calls[0]![0] as object)).not.toContain('skills');
 });
 
+it('reserves the same model space while loading, with a long name or with 去设置 (#1973)', () => {
+  const css = readFileSync('src/renderer/styles.css', 'utf8');
+  const model = /^\.task-launch-model\s*\{([^}]+)\}/mu.exec(css)?.[1];
+  expect(model).toMatch(/\binline-size:\s*[\d.]+rem/u);
+  expect(model).toMatch(/\bblock-size:\s*[\d.]+rem/u);
+  expect(model).toContain('minmax(0, 1fr) auto');
+  expect(css).toMatch(/\.task-launch-model .+summary\s*\{[^}]*overflow:\s*auto/u);
+});
+
 it('keeps 去设置 available beside a missing model after a refused start', async () => {
   const { api } = launchApi('launchBaselineAnalysis', { launch: async () => { throw new Error('missing model'); } });
   const { bar, openSettings } = await mount(api, { operation: 'launchBaselineAnalysis', bookId: 'book', title: '分析', input: inputFor('launchBaselineAnalysis') });
   await bar.start();
-  const settings = miniDocument.querySelector('[data-task-drawer-control="launch-settings"]')!;
+  const settings = miniDocument.querySelector('.task-launch-model [data-task-drawer-control="launch-settings"]')!;
   expect(settings.hidden).toBe(false); settings.click();
   expect(openSettings).toHaveBeenCalledOnce();
   expect(miniDocument.querySelector('[data-task-drawer-control="launch"]')!.disabled).toBe(false);
