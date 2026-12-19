@@ -3375,7 +3375,7 @@ async function main() {
 
     // #1455: reuse the existing local fixture composition for starts; the process network denial remains in force.
     dispatchFixture = true;
-    let rememberedLabel;
+    let defaultLabel;
     try {
       for (const [width, height] of [[1280, 800], [1008, 681]]) {
         at(width === 1280 ? 'dispatch-model-wide' : 'dispatch-model-gate');
@@ -3415,10 +3415,12 @@ async function main() {
         await sidebarNavigate(primary, SIDEBAR.section('analysis'), 'dispatch-analysis');
         await waitFor(primary, `document.querySelector('.baseline-analysis-card [data-analysis-action="prepare"]')?.disabled===false`, 'dispatch-analysis-ready');
         await pointerClick(primary, waitFor, '.baseline-analysis-card [data-analysis-action="prepare"]', 'dispatch-open-bar');
-        await waitFor(primary, `document.querySelector('[data-task-launch-kind] [data-task-drawer-control="launch"]')?.disabled===false && document.querySelector('[data-task-launch-kind] .dispatch-chooser select')?.options.length>1`, 'dispatch-bar-ready');
+        await waitFor(primary, `document.querySelector('[data-task-launch-kind] [data-task-drawer-control="launch"]')?.disabled===false && document.querySelector('[data-task-launch-kind] .dispatch-chooser select[aria-label="本次任务的模型"]')?.options.length>1`, 'dispatch-bar-ready');
         requireJourney(await primary.evaluate(`window.ai7.inspectBaselineAnalysis().then(reading=>reading.taskIntent===null && reading.run===null)`), 'dispatch-preview-creates-no-task');
         const beforeChoice = await primary.evaluate(`document.querySelector('[data-task-launch-kind] .dispatch-chooser summary').textContent`);
-        if (rememberedLabel !== undefined) requireJourney(beforeChoice === rememberedLabel, 'dispatch-choice-survives-restart');
+        if (defaultLabel !== undefined) requireJourney(beforeChoice === defaultLabel, 'dispatch-follows-settings-after-restart');
+        const saved = await primary.evaluate(`window.ai7.getPreferences().then(p=>JSON.stringify(p.values['model.dispatchChoices']))`);
+        await assertRenderer(primary, `document.querySelector('[data-task-launch-kind] .dispatch-chooser select[aria-label="本次任务的服务商"]')?.selectedIndex >= 0`, 'dispatch-provider-selected');
         // 0.8.0 stage one: the hand-typed model offers 模型默认 alone, with the sentence in view; the model with levels on record lists its
         // own, 模型默认 is what it shows after the change (no level moves with the model), and the chosen level is the Task's alone.
         const flashLabel = await primary.evaluate(`window.ai7.getModelServiceSettings().then(settings=>settings.channels.find(channel=>channel.route==='deepseek-open-platform').models.find(model=>model.modelId==='deepseek-flash').modelLabel)`);
@@ -3430,13 +3432,14 @@ async function main() {
         if (width === 1280) requireJourney(picked.includes(`${flashLabel}@${EFFORT_WORDS.high}`) && !picked.includes('@high') && JSON.stringify(levelSeen.values) === '["off","low","high","max"]' && JSON.stringify(levelSeen.labels) === JSON.stringify(['off', 'low', 'high', 'max'].map(level => EFFORT_WORDS[level])) &&
           levelSeen.selected === 'high' && levelSeen.shown === EFFORT_WORDS.high && levelSeen.note === '' && levelSeen.noteDisplay === 'none', 'dispatch-chosen-model-and-level', levelSeen);
         const chosen = { label: width===1008 ? await chooseDispatch(primary, waitFor, '[data-task-launch-kind] .dispatch-chooser', 'dispatch-default-pointer', { reset: true }) : picked, focused: true };
-        if (width === 1280) rememberedLabel = chosen.label;
+        if (width === 1280) { defaultLabel = beforeChoice; requireJourney(chosen.label !== defaultLabel, 'dispatch-temporary-choice-distinct'); }
         await launchTaskFromBar(primary, waitFor, 'dispatch-start', { width, height });
         await waitFor(primary, `document.querySelector('.baseline-analysis-card')?.dataset.analysisState==='settled'`, 'dispatch-settled', 180_000);
         const label = chosen.label.replace(/^模型 /u, '').replace(/ ▾$/u, '');
         requireJourney(await primary.evaluate(`window.ai7.getModelServiceSettings().then(settings=>JSON.stringify(settings.roles.map(role=>[role.roleId,role.binding])))`) === defaults, 'dispatch-keeps-role-defaults');
         requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(preferences=>JSON.stringify(Object.entries(preferences.values['model.dispatchChoices']).filter(([kind])=>kind!=='baseline-analysis')))` ) === otherKinds, 'dispatch-keeps-other-task-choices');
-        if (width === 1008) requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(preferences=>JSON.stringify(preferences.values['model.dispatchChoices']['baseline-analysis'])==='{}')`), 'dispatch-restores-default');
+        requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(p=>JSON.stringify(p.values['model.dispatchChoices']))`) === saved, 'dispatch-does-not-persist-once');
+        if (width === 1008) requireJourney(chosen.label === defaultLabel, 'dispatch-restores-default');
         await sidebarNavigate(primary, SIDEBAR.destination('tasks'), 'dispatch-tasks');
         await waitFor(primary, `Array.from(document.querySelectorAll('.task-overview-model')).some(node=>node.textContent===${JSON.stringify(label)})`, 'dispatch-frozen-task-row');
         // The card names that model after the word 模型, apart from the time and the working time before it (stage-4/5 R3).

@@ -4587,7 +4587,7 @@ async function main() {
         await renderer.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
         await openReviewDestination(renderer, 'dispatch-choice-review');
         await reviewAction(renderer, '[data-review-action="new-review"]', 'dispatch-choice-new');
-        await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true && document.querySelector('dialog.review-sheet .dispatch-chooser select')?.options.length>1`, 'dispatch-choice-sheet');
+        await waitFor(renderer, `document.querySelector('dialog.review-sheet')?.open===true && document.querySelector('dialog.review-sheet .dispatch-chooser select[aria-label="本次任务的模型"]')?.options.length>1`, 'dispatch-choice-sheet');
         await renderer.evaluate(`(() => {const sheet=document.querySelector('dialog.review-sheet');
           for(const box of sheet.querySelectorAll('input[name="review-category"]'))if(box.checked!==(box.value==='typos-and-usage')&&!box.disabled)box.click();
           sheet.querySelector('input[name="review-scope"][value="whole"]').click();})()`);
