@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -30,6 +30,20 @@ async function repository() {
 }
 
 describe('one source/build/runtime identity', () => {
+  it('binds every imported stylesheet before opening the data root', async () => {
+    const pending = new Set(['styles.css']);
+    for (const name of pending) {
+      const css = await readFile(join('src', 'renderer', name), 'utf8');
+      for (const rule of css.matchAll(/@import\s+([^;]+);/gu)) {
+        const local = /^(?:url\()?['"]\.\/([\w-]+\.css)['"]\)?$/u.exec(rule[1]!.trim());
+        if (!local) throw new Error('Expected a local stylesheet import');
+        pending.add(local[1]!);
+      }
+    }
+    expect(IDENTITY_BOUND_OUTPUTS.filter(path => path.endsWith('.css')).sort())
+      .toEqual([...pending].map(name => 'renderer/' + name).sort());
+  });
+
   it('requires the exact manifest shape and never invents a missing identity', () => {
     expect(parseBuildIdentity(identity)).toEqual(identity);
     for (const value of [undefined, null, {}, { ...identity, extra: 1 }, { ...identity, schema: 2 },
