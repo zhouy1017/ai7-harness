@@ -306,12 +306,35 @@ describe('comments command parity and refresh continuity', () => {
     expect(scan.mock.calls.length).toBeLessThan(10);
     expect(ui.pane.querySelector('[data-mark-card="dense-5"]')).not.toBeNull();
   });
+  it('ignores the just-measured card resize but restacks when its content grows', async () => {
+    const callbacks = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(node: Element) { callbacks.set(node, this.callback); }
+      unobserve(node: Element) { callbacks.delete(node); }
+      disconnect() {}
+    });
+    const ui = mount(); await paint();
+    const node = ui.pane.querySelector<HTMLElement>('[data-comment-card]')!;
+    const { width, height } = node.getBoundingClientRect();
+    const notify = (next: number) => callbacks.get(node)!([{ target: node, borderBoxSize: [{ inlineSize: width, blockSize: next }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    const read = vi.spyOn(node, 'getBoundingClientRect');
+    notify(height); await paint();
+    expect(read).not.toHaveBeenCalled();
+    notify(height + 30); await paint();
+    expect(read).toHaveBeenCalled();
+  });
   it('includes distant loaded comments when a keyword needs their bodies, without drawing them offscreen', async () => {
     const far = { ...card, markId: 'distant', blockId: 'far', body: '唯一的合成关键词' };
     const ui = mount(card, [far]);
     const block = document.createElement('p');
     block.dataset['blockId'] = 'far';
     block.getBoundingClientRect = () => ({ top: 900, bottom: 970 } as DOMRect);
+    const words = document.createElement('span');
+    words.dataset['markId'] = far.markId;
+    const measure = vi.fn(block.getBoundingClientRect);
+    words.getBoundingClientRect = measure;
+    block.append(words);
     ui.host.append(block);
     await paint();
     expect(ui.get).toHaveBeenCalledTimes(1);
@@ -322,6 +345,7 @@ describe('comments command parity and refresh continuity', () => {
     expect(ui.get).toHaveBeenCalledTimes(2);
     expect(ui.pane.querySelector('.editorial-mark-filter-summary')?.textContent).toContain('筛选出 1 条');
     expect(ui.pane.querySelector('[data-mark-card="distant"]')).toBeNull();
+    expect(measure).not.toHaveBeenCalled();
   });
   it('leaves a judgement’s own card to the review workbench, and opens it from its words on the text (#1886)', async () => {
     vi.stubGlobal('Node', MiniElement); vi.stubGlobal('Element', MiniElement);

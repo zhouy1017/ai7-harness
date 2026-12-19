@@ -1049,14 +1049,22 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     }
     for (const node of options.host.querySelectorAll<HTMLElement>('[data-block-id]')) blocks.set(node.dataset['blockId']!, node);
     const bounds = new Map<HTMLElement, DOMRect>();
+    const nearby = (node: HTMLElement): DOMRect | undefined => {
+      const rect = bounds.get(node) ?? node.getBoundingClientRect();
+      bounds.set(node, rect);
+      if (rect.bottom >= viewport.top - 200 && rect.top <= viewport.bottom + 200) return rect;
+      return undefined;
+    };
     const listed = [];
     for (const mark of comments) {
       if (!matching.has(mark.markId)) continue;
-      const anchor = anchors.get(mark.markId) ?? blocks.get(mark.blockId);
-      if (!anchor) continue;
-      const rect = bounds.get(anchor) ?? anchor.getBoundingClientRect();
-      bounds.set(anchor, rect);
-      if (rect.bottom >= viewport.top - 200 && rect.top <= viewport.bottom + 200) listed.push({ mark, rect });
+      const block = blocks.get(mark.blockId), anchor = anchors.get(mark.markId);
+      // One distant paragraph may contain hundreds of fragments. A retargeted
+      // decoration outside that paragraph still gets its own measurement.
+      const paragraph = block && nearby(block);
+      if (block && !paragraph && (!anchor || block.contains(anchor))) continue;
+      const rect = anchor ? nearby(anchor) : paragraph;
+      if (rect) listed.push({ mark, rect });
     }
     // Only the model list and full-text filter need cards outside the neighbourhood of the visible text.
     if (activeComment !== undefined && matching.has(activeComment)) readComment(currentWindow, activeComment);
@@ -1202,28 +1210,34 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
       const replyOpen = replyForm !== null && (Boolean(replyInput?.value.length) || replyForm.contains(document.activeElement) || replyForm.dataset['sending'] === 'true' || replyForm.dataset['composing'] === 'true');
       if (replyForm && !replyOpen) replyForm.remove();
       const expanded = mark.markId === activeComment || recoveryCards.has(mark.markId) || workingMarks.has(mark.markId) || replyOpen;
-      setEditorialMarkCardExpanded(entry.node.querySelector<HTMLElement>('.editorial-mark-card')!, expanded);
-      entry.node.dataset['expanded'] = String(expanded);
-      entry.node.dataset['revalidating'] = String(stale);
-      entry.node.setAttribute('aria-busy', String(readState === 'pending'));
+      const panel = entry.node.querySelector<HTMLElement>('.editorial-mark-card')!;
+      if (panel.dataset['expanded'] !== String(expanded)) setEditorialMarkCardExpanded(panel, expanded);
+      if (entry.node.dataset['expanded'] !== String(expanded)) entry.node.dataset['expanded'] = String(expanded);
+      if (entry.node.dataset['revalidating'] !== String(stale)) entry.node.dataset['revalidating'] = String(stale);
+      const loading = String(readState === 'pending');
+      if (entry.node.getAttribute('aria-busy') !== loading) entry.node.setAttribute('aria-busy', loading);
       if (restoreFocus) entry.node.focus({ preventScroll: true });
       const replySend = replyForm?.querySelector<HTMLButtonElement>('[data-mark-action="send-reply"]');
       if (replySend) replySend.disabled = stale || replyForm?.dataset['sending'] === 'true';
-      entry.node.hidden = false;
-      entry.node.dataset['markCategory'] = mark.categoryKey;
+      if (entry.node.hidden) entry.node.hidden = false;
+      if (entry.node.dataset['markCategory'] !== mark.categoryKey) entry.node.dataset['markCategory'] = mark.categoryKey;
       items.push({ mark, anchor: rect, node: entry.node, desiredTop: rect.top - base.top + frameScroll, measuredHeight: 0 });
     }
     const retained = new Set(marks.map(mark => mark.markId));
     for (const [id, entry] of commentNodes) {
       if (!present.has(id)) {
         // Offscreen drafts stay in memory only while their mark still belongs to this window.
-        if (retained.has(id)) entry.node.hidden = true;
+        if (retained.has(id)) { if (!entry.node.hidden) entry.node.hidden = true; }
         else { if (inlinePreviewId === id) clearInlinePreview(); commentsResize.unobserve(entry.node); entry.node.remove(); commentNodes.delete(id); }
       }
     }
     for (const [id, pending] of pendingNodes) if (!present.has(id)) pending.remove();
     // Measure the complete stack together after expanding and replacing rows, before positioning any of them.
-    for (const item of items) item.measuredHeight = item.node.getBoundingClientRect().height;
+    for (const item of items) {
+      const box = item.node.getBoundingClientRect();
+      item.measuredHeight = box.height;
+      measuredCards.set(item.node, box);
+    }
     const selectedIndex = items.findIndex(item => item.mark.markId === activeComment && item.anchor.bottom >= viewport.top && item.anchor.top <= viewport.bottom);
     const paneTop = commentsScroll.scrollTop || 0;
     const selectedNode = activeComment === undefined ? undefined : commentNodes.get(activeComment)?.node;
@@ -1269,8 +1283,9 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     }
     for (const [index, item] of placed.entries()) {
       item.node.style.top = `${item.top}px`;
-      item.node.dataset['active'] = item.node.dataset['selected'] = String(item.mark.markId === activeComment);
-      item.node.dataset['hovered'] = String(item.mark.markId === hoveredComment);
+      const selected = String(item.mark.markId === activeComment), hovered = String(item.mark.markId === hoveredComment);
+      if (item.node.dataset['active'] !== selected) item.node.dataset['active'] = item.node.dataset['selected'] = selected;
+      if (item.node.dataset['hovered'] !== hovered) item.node.dataset['hovered'] = hovered;
       if (item.mark.markId === activeComment) item.node.classList.add('editorial-mark-card-active');
       else item.node.classList.remove('editorial-mark-card-active');
       // A live reply must keep focus, selection and IME when preceding cards leave the buffer.
@@ -1571,7 +1586,17 @@ export function mountEditorialMarks(options: MountOptions): EditorialMarksSurfac
     if (beyond === true) { offerNextStep(true); options.setStatus(COMMENTS_TRIAGE_WORDS.pageEnd, 'success'); }
     else options.setStatus(noFurtherPendingLine('next', filtering()), 'success');
   }
-  const commentsResize = new ResizeObserver(scheduleCommentsLayout);
+  // Expansion has already been measured in the same layout. A notification for
+  // exactly that box need not stack every card again. Fonts, async content and
+  // viewport changes still request layout when they change the measured box.
+  const measuredCards = new WeakMap<Element, DOMRectReadOnly>();
+  const commentsResize = new ResizeObserver(entries => {
+    const changed = entries.some(entry => {
+      const before = measuredCards.get(entry.target), after = entry.borderBoxSize[0];
+      return !before || !after || before.width !== after.inlineSize || before.height !== after.blockSize;
+    });
+    if (changed) scheduleCommentsLayout();
+  });
   commentsResize.observe(options.scroll);
   commentsResize.observe(options.host);
   if (options.comments) commentsResize.observe(commentsScroll);
