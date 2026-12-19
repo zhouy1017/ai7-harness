@@ -3173,7 +3173,7 @@ async function main() {
         previewRows[0][1].startsWith('「AI7 数据库.ai7db」 · ') && previewRows[1][1].startsWith('导出数据库 · ') &&
         /^数据版本 2 · 与本机相同 · 软件 \d+\.\d+\.\d+/u.test(previewRows[2][1]) && previewRows[3][1].startsWith(`${booksShown} 本图书 · `) &&
         (legacy081 ? /^已逐项核对 \d+ 个文件，完整$/u.test(previewRows[4][1]) : (
-          /^文件中共 \d+ 条。合并时保留本机的全社设置。$/u.test(previewRows[4][1]) &&
+          /^文件中共 \d+ 条。合并时保留本机的本社设置。$/u.test(previewRows[4][1]) &&
           previewRows[5][1] === '已合并的图书没有可补回的记录。' &&
           previewRows[6][1] === '操作前会新建并核对备份。备份失败时，本机数据保持原样。' &&
           /^已逐项核对 \d+ 个文件，完整$/u.test(previewRows[7][1]))),
