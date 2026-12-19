@@ -63,10 +63,10 @@ const readCard = (card) => `(() => {
   const region = one('region'), toggle = one('toggle'), field = one('field'), status = one('status'), list = one('history');
   const active = document.activeElement;
   const where = !(active instanceof HTMLElement) || !card.contains(active) ? 'outside' : active === card ? 'card'
-    : active.dataset.findingFeedback ?? active.dataset.reviewAction ?? active.dataset.feedbackKey ?? active.tagName;
+    : active.dataset.findingFeedback ?? active.dataset.reviewAction ?? active.dataset.feedbackKey ?? active.dataset.modelComparison ?? active.tagName;
   return {
     status: card.dataset.status,
-    actions: Array.from(card.querySelectorAll('.review-finding-actions > *')).map((node) => node.dataset.reviewAction ?? node.dataset.findingFeedback ?? node.className),
+    actions: Array.from(card.querySelectorAll('.review-finding-actions > *')).map((node) => node.dataset.reviewAction ?? node.dataset.findingFeedback ?? node.dataset.modelComparison ?? node.className),
     toggle: toggle ? { text: toggle.textContent, expanded: toggle.getAttribute('aria-expanded'), controls: toggle.getAttribute('aria-controls') === region?.id } : null,
     open: shown(region),
     turns: Array.from(card.querySelectorAll('[data-feedback-turn]')).map((node) => node.dataset.outcome),
@@ -217,13 +217,13 @@ export function findingFeedbackJourney(io, context) {
     async refusedSend() {
       const before = await read();
       // The card's own correction is as it was: its actions in their order, 反馈 after them and outside the ⋯ menu.
-      requireJourney(before.status === 'pending' && before.actions.join() === 'go-to-text,accept-apply,reject,toggle,review-more review-card-more' && before.toggle?.text === '反馈' &&
+      requireJourney(before.status === 'pending' && before.actions.join() === 'go-to-text,accept-apply,reject,entry,toggle,review-more review-card-more' && before.toggle?.text === '反馈' &&
         before.toggle.expanded === 'false' && before.toggle.controls && !before.open, 'feedback-entry-beside-actions', { actions: before.actions.length, open: before.open });
       // By keyboard: from the card, Tab passes its own actions first, then reaches 反馈.
       await page().evaluate(`document.querySelector(${JSON.stringify(card())}).focus({ preventScroll: true })`);
       const order = [];
       for (let step = 0; step < 6 && order.at(-1) !== 'toggle'; step += 1) { await pressTab(page()); order.push((await read()).focus); }
-      requireJourney(order.join() === 'go-to-text,accept-apply,reject,toggle', 'feedback-entry-tab-order', { steps: order.length });
+      requireJourney(order.join() === 'go-to-text,accept-apply,reject,entry,toggle', 'feedback-entry-tab-order', { steps: order.length });
       await enter();
       await waitFor(page(), `(() => { const card=document.querySelector(${JSON.stringify(card())}); return card?.querySelector('[data-finding-feedback="region"]')?.hidden===false && document.activeElement===card.querySelector('[data-finding-feedback="field"]'); })()`, 'feedback-opens-to-field');
       const opened = await read();
