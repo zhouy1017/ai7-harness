@@ -103,6 +103,14 @@ const nodeBuild = {
   target: 'node24.18',
 };
 
+// The build and its closed-output check use the same reviewed paths. A new carrier
+// is eligible only once Main binds it before opening a data root.
+const rendererStyles = [
+  'styles.css', 'global-agent.css', 'learning-management.css', 'manuscript-source.css',
+  'finding-feedback.css', 'native-web-suggestions.css', 'review-workbench.css', 'fonts.css',
+  ...(IDENTITY_BOUND_OUTPUTS.includes('renderer/returned-workspace.css') ? ['returned-workspace.css'] : []),
+];
+
 async function ensureClosedOutputs() {
   const expected = new Set([
     'build-identity.json',
@@ -115,14 +123,7 @@ async function ensureClosedOutputs() {
     'notices/THIRD_PARTY_NOTICES.md',
     'renderer/index.html',
     'renderer/renderer.js',
-    'renderer/styles.css',
-    'renderer/global-agent.css',
-    'renderer/learning-management.css',
-    'renderer/manuscript-source.css',
-    'renderer/finding-feedback.css',
-    'renderer/native-web-suggestions.css',
-    'renderer/review-workbench.css',
-    'renderer/fonts.css',
+    ...rendererStyles.map(name => `renderer/${name}`),
     'renderer/fonts/NotoSansSC-Regular.woff2',
     'renderer/fonts/NotoSansSC-Bold.woff2',
     'renderer/fonts/NotoSerifSC-Regular.woff2',
@@ -375,14 +376,9 @@ async function main() {
     target: 'chrome144',
   });
   await copyFile(resolve(ROOT, 'src', 'renderer', 'index.html'), outputPath('renderer', 'index.html'));
-  await copyFile(resolve(ROOT, 'src', 'renderer', 'styles.css'), outputPath('renderer', 'styles.css'));
-  await copyFile(resolve(ROOT, 'src', 'renderer', 'global-agent.css'), outputPath('renderer', 'global-agent.css'));
-  await copyFile(resolve(ROOT, 'src', 'renderer', 'learning-management.css'), outputPath('renderer', 'learning-management.css'));
-  await copyFile(resolve(ROOT, 'src', 'renderer', 'manuscript-source.css'), outputPath('renderer', 'manuscript-source.css'));
-  await copyFile(resolve(ROOT, 'src', 'renderer', 'finding-feedback.css'), outputPath('renderer', 'finding-feedback.css'));
-  await copyFile(resolve(ROOT, 'src', 'renderer', 'native-web-suggestions.css'), outputPath('renderer', 'native-web-suggestions.css'));
-  await copyFile(resolve(ROOT, 'src', 'renderer', 'review-workbench.css'), outputPath('renderer', 'review-workbench.css'));
-  await copyFile(resolve(ROOT, 'src/renderer/fonts.css'), outputPath('renderer', 'fonts.css'));
+  for (const name of rendererStyles) {
+    await copyFile(resolve(ROOT, 'src', 'renderer', name), outputPath('renderer', name));
+  }
   await mkdir(outputPath('renderer', 'fonts'), { recursive: true });
   await mkdir(outputPath('notices', 'fonts'), { recursive: true });
   for (const name of ['NotoSansSC-Regular.woff2', 'NotoSansSC-Bold.woff2', 'NotoSerifSC-Regular.woff2', 'NotoSerifSC-Bold.woff2']) {
