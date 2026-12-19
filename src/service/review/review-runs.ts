@@ -126,7 +126,7 @@ import { graphemeCount, sliceGraphemes } from '../analysis/factual-review-contra
 import type { PackageReviewRunReading } from '../book-delivery-packages.js';
 import type { EditorialMarkStore, ProducedEditorialMarkInput } from '../editorial-marks.js';
 import type { ReviewRunAttentionReading, HistoricalReviewReading } from '../global-attention.js';
-import type { HistoricalReviewIssue, HistoryReason } from '../../shared/protocol/historical-reading.js';
+import { historyReasonForCode, type HistoricalReviewIssue, type HistoryReason } from '../../shared/protocol/historical-reading.js';
 import {
   PROCEDURE_STEP_NOT_CHOSEN,
   capturedVersionStopped,
@@ -507,18 +507,8 @@ export function requireReview(condition: unknown, code: string, message: string)
 /** Only local record validation failures belong to a row. Permission and database failures must still escape. */
 function historyReason(error: unknown): HistoryReason {
   if (error instanceof ReviewRunError || error instanceof AnalysisError) {
-    switch (error.code) {
-      case 'ANALYSIS_CHILD_PROFILE_REFUSED': return 'profile';
-      case 'ANALYSIS_HISTORY_BEHAVIOR_INVALID': return 'behavior';
-      case 'ANALYSIS_HISTORY_CONTRACT_UNKNOWN': return 'contract';
-      case 'ANALYSIS_HISTORY_INCOMPLETE': return 'incomplete';
-      case 'ANALYSIS_HISTORY_BINDING_INVALID': return 'binding';
-      case 'ANALYSIS_HISTORY_NOT_SETTLED': return 'unconfirmed';
-      case 'REVIEW_HISTORY_REPORT_INVALID': return 'report';
-      case 'REVIEW_RECORD_INVALID':
-      case 'ANALYSIS_RECORD_INVALID':
-      case 'ANALYSIS_CANONICAL_INVALID': return 'record';
-    }
+    const reason = historyReasonForCode(error.code);
+    if (reason !== null) return reason;
   }
   throw error;
 }

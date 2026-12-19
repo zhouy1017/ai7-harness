@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMiniDom, miniDocument } from '../support/mini-dom.js';
 import { rendererErrorMessage } from '../../src/renderer/error-words.js';
+import { historyRecovery } from '../../src/renderer/history-recovery.js';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
 import { mountTaskOverview } from '../../src/renderer/tasks-overview.js';
 import type { RendererApi } from '../../src/shared/protocol.js';
@@ -10,6 +11,22 @@ beforeEach(() => setTechnicalLayerVisible(false));
 afterEach(() => setTechnicalLayerVisible(true));
 
 describe('the one error helper (#1519)', () => {
+  it('uses the history cause and verified report availability even when the service messages are identical', () => {
+    const error = (code: string) => rendererErrorMessage({ code, message: '子代理摘要异常 /private/plan' }, '读取失败。');
+    const profile = error('ANALYSIS_CHILD_PROFILE_REFUSED');
+    const behavior = error('ANALYSIS_HISTORY_BEHAVIOR_INVALID');
+    expect(profile).toContain('检查方式');
+    expect(behavior).toContain('检查步骤');
+    expect(error('ANALYSIS_HISTORY_INCOMPLETE')).toContain('缺少');
+    expect(error('ANALYSIS_HISTORY_BINDING_INVALID')).toContain('原稿');
+    expect(error('REVIEW_OUTCOME_UNCONFIRMED')).toContain('重复发送');
+    expect(profile + behavior).not.toMatch(/子代理|摘要|private/u);
+    const issue = { reviewRunId: 'old', ordinal: 3, reportAvailable: false };
+    expect(historyRecovery({ ...issue, reason: 'unconfirmed' })).toMatchObject({ verify: true, restart: false });
+    expect(historyRecovery({ ...issue, reason: 'binding' })).toMatchObject({ backup: true, restart: false });
+    expect(historyRecovery({ ...issue, reason: 'contract', reportAvailable: true })).toMatchObject({ action: '查看原报告', restart: true });
+  });
+
   it('shows a bridge error\'s own sentence and never its code', () => {
     expect(rendererErrorMessage({ code: 'TASK_NOT_FOUND', message: '这项任务已经不在队列里。' }, '任务操作未能完成。')).toBe('这项任务已经不在队列里。');
   });

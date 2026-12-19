@@ -1,6 +1,7 @@
 import { researchUnavailableLine } from '../shared/research-status.js';
 import { serviceWords } from './service-wording.js';
 import { technicalWords } from './technical-layer.js';
+import { historyErrorLine } from './history-recovery.js';
 
 interface RendererErrorData {
   readonly code: string;
@@ -43,6 +44,8 @@ function rawDetail(error: unknown): string | null {
  */
 export function rendererErrorMessage(error: unknown, fallback: string): string {
   const data = rendererErrorData(error);
+  const history = data && historyErrorLine(data.code);
+  if (history !== null && data) return technicalWords(data.message || history, history);
   // The service's message reads in the table's words in ordinary mode (Issue #1531); its code is untouched.
   if (data !== null && data.message !== '') return researchUnavailableLine(data.code, serviceWords(data.message));
   if (data === null && error instanceof Error && isEditorSentence(error.message)) return error.message;
