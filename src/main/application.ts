@@ -3409,8 +3409,8 @@ export async function runApplication(): Promise<void> {
       if (!(await offerStorageUpgrade(serviceEntry, dataRoot))) { app.quit(); return; }
       service = await startService();
     }
-    service.onUnexpectedExit(() => {
-      crashHook(crashes, 'service-exit', () => undefined)({ reason: 'abnormal-exit' });
+    service.onUnexpectedExit((failure) => {
+      crashHook(crashes, 'service-exit', () => undefined)(failure);
       serviceInterrupted = true;
       if (!productReady) {
         terminate();
