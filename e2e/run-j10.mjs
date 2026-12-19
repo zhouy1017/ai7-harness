@@ -2093,7 +2093,7 @@ async function main() {
     const chosenReviewModel = (await chooseDispatch(renderer, waitFor, '#task-drawer .dispatch-chooser', 'review-interrupted-model', {
       model: alternateReviewModel, excludeModel: sourceModel.split('@')[0], seen: (facts) => { alternateSeen = facts; },
       press: (surface, wait, selector, name) => pressReachable(surface, wait, requireJourney, selector, name),
-    })).replace(/^模型 /u, '').replace(/ ▾$/u, '');
+    })).replace(/^模型 .+? · /u, '').replace(/ ▾$/u, '');
     requireJourney(chosenReviewModel.split('@')[0] === alternateReviewModel && chosenReviewModel.split('@')[0] !== sourceModel.split('@')[0], 'review-interrupted-changed-model');
     // 0.8.0 stage one: nothing is on record for the hand-typed model, so it offers 模型默认 alone, with its sentence in view, and the
     // interrupted review's own 思考强度 does not move to it.

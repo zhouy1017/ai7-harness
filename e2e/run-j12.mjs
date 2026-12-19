@@ -3435,7 +3435,7 @@ async function main() {
         if (width === 1280) { defaultLabel = beforeChoice; requireJourney(chosen.label !== defaultLabel, 'dispatch-temporary-choice-distinct'); }
         await launchTaskFromBar(primary, waitFor, 'dispatch-start', { width, height });
         await waitFor(primary, `document.querySelector('.baseline-analysis-card')?.dataset.analysisState==='settled'`, 'dispatch-settled', 180_000);
-        const label = chosen.label.replace(/^模型 /u, '').replace(/ ▾$/u, '');
+        const label = chosen.label.replace(/^模型 .+? · /u, '').replace(/ ▾$/u, '');
         requireJourney(await primary.evaluate(`window.ai7.getModelServiceSettings().then(settings=>JSON.stringify(settings.roles.map(role=>[role.roleId,role.binding])))`) === defaults, 'dispatch-keeps-role-defaults');
         requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(preferences=>JSON.stringify(Object.entries(preferences.values['model.dispatchChoices']).filter(([kind])=>kind!=='baseline-analysis')))` ) === otherKinds, 'dispatch-keeps-other-task-choices');
         requireJourney(await primary.evaluate(`window.ai7.getPreferences().then(p=>JSON.stringify(p.values['model.dispatchChoices']))`) === saved, 'dispatch-does-not-persist-once');
