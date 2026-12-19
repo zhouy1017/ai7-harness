@@ -208,6 +208,9 @@ describe('review triage (#1525)', () => {
     Object.assign(view.api, { undoManuscript: undo, getManuscriptWindowAt: vi.fn(async () => ({ workingDigest: 'd'.repeat(64) })) });
     view.inspectReviewWorkspace.mockResolvedValue(next); view.surface.refresh(); await flush();
     expect(view.root.querySelector('section.review-batch-applied [data-review-action="batch-undo"]')).not.toBeNull();
+    // A newer batch in this same run and category is not the step whose button was shown.
+    view.inspectEditorHistory.mockResolvedValue({ branchId: 'branch-a', redo: null, undo: { stepId: newer, kind: 'accept-batch', label: '又一批',
+      changeCount: 3, paragraph: 1, batch: { reviewRunIds: [RUN], categoryId: 'typos-and-usage' } } });
     view.root.querySelector('[data-review-action="batch-undo"]')!.click(); await flush();
     expect(undo).toHaveBeenCalledWith(expect.objectContaining({ expectedStepId: STEP }));
     expect(view.status).toHaveBeenLastCalledWith('已撤销 3 条。', 'success');
@@ -224,9 +227,9 @@ describe('review triage (#1525)', () => {
     Object.assign(view.api, { applyChangeSuggestionBatch: vi.fn().mockResolvedValue({ card: null }), undoManuscript: undo,
       getManuscriptWindowAt: vi.fn(async () => ({ workingDigest: 'd'.repeat(64) })), getManuscriptApplyOutcome: vi.fn().mockResolvedValue({ state: 'not-committed' }) });
     view.inspectReviewWorkspace.mockResolvedValue(next); view.surface.refresh(); await flush();
-    view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
     view.inspectEditorHistory.mockResolvedValue({ branchId: 'branch-a', redo: null, undo: { stepId: STEP, kind: 'accept-batch', label: '接受本批修改建议（3 条）',
       changeCount: 3, paragraph: 1, batch: { reviewRunIds: [RUN], categoryId: 'typos-and-usage' } } });
+    view.root.querySelector('[data-review-action="batch-prepare"]')!.click(); await flush();
     view.root.querySelector('[data-review-action="batch-undo"]')!.click(); await flush();
     // 撤销本批应用 is Ctrl+Z on exactly the batch's step (Issue #1654).
     expect(undo).toHaveBeenCalledTimes(1);

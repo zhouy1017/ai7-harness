@@ -3570,7 +3570,7 @@ html[data-reduced-motion="true"] :is(.ui-select-popover, .ui-menu-panel, .view-m
 .derivative-menu .ui-menu-panel { min-width: 15rem; }
 .editor-toolbar .editor-history-icon { padding: .1rem .3rem; flex: 0 0 28px; }
 .editor-toolbar .editor-edit-actions { flex: 1 0 auto; }
-.editor-history-undo { margin-left: auto; }
+.editor-toolbar .editor-history-undo { margin-left: auto; flex: 0 0 auto; white-space: nowrap; }
 /* Keep the derivative menu reachable beside the editing controls when the toolbar narrows. */
 @container (max-width: 800px) {
   .editor-toolbar { flex-wrap: wrap; }

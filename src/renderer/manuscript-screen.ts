@@ -407,6 +407,8 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
     control.title = `${label}（${shortcut}）`;
     control.classList.add('editor-history-icon');
   }
+  undo.append('撤销上一步');
+  undo.setAttribute('aria-label', '撤销上一步');
   undo.classList.add('editor-history-undo');
   const paragraphStyle = element('select');
   paragraphStyle.setAttribute('aria-label', '段落样式');
@@ -2598,16 +2600,20 @@ export function mountManuscriptScreen(options: ManuscriptScreenOptions): void {
       // runAuthoritativeMutation below marks them busy again in the same turn, before anything else can run.
       publishAuthoritativeMutationStarting(false);
     }
-    const step = next === null ? undefined : action === 'undo' ? next.undo : next.redo;
+    if (!next) {
+      setStatus('未能核对上一步，稿件没有改动。请重新读取后再试。', 'error');
+      return;
+    }
+    const step = action === 'undo' ? next.undo : next.redo;
     if (step === null) {
       setStatus(`没有可${verb}的修改。`, 'success');
       return;
     }
-    if (step !== undefined && step.changeCount >= LARGE_STEP_CHANGES) setStatus(`正在${verb} ${step.changeCount.toLocaleString('zh-CN')} 处修改…`, 'busy');
+    if (step.changeCount >= LARGE_STEP_CHANGES) setStatus(`正在${verb} ${step.changeCount.toLocaleString('zh-CN')} 处修改…`, 'busy');
     try {
       const result = await runAuthoritativeMutation(() => {
         const current = editor!.currentWindow();
-        const input = { manuscriptId: current.manuscriptId, branchId: current.branchId, expectedWorkingDigest: current.workingDigest };
+        const input = { manuscriptId: current.manuscriptId, branchId: current.branchId, expectedWorkingDigest: current.workingDigest, expectedStepId: step.stepId };
         return action === 'undo' ? api.undoManuscript(input) : api.redoManuscript(input);
       }, async () => {
         await invalidateSearchIfStale('稿件历史状态已变化；先前搜索结果和返回位置已失效。');

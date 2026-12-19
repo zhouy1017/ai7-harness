@@ -657,7 +657,7 @@ describe('the Manuscript screen lifecycle', () => {
     expect(toolbar.textContent).not.toMatch(/分支|%|查看技术详情|保存当前编辑/u);
     expect(toolbar.querySelector('nav') === null).toBe(true);
     expect([...toolbar.querySelectorAll('button')].map((button) => button.textContent))
-      .toEqual(['修订 · 自动应用改动留痕，停笔后自动写入稿件，可逐条撤销。', '修订 · 待我确认改动留痕为待处理的修订卡，由你逐条应用。', '直接改稿 · 不留痕直接改动正文，不生成修订卡。', '让 AI 修改…', '', '', '重试权威刷新', '新建 / 导入衍生稿件…', '管理全部衍生稿件（0）']);
+      .toEqual(['修订 · 自动应用改动留痕，停笔后自动写入稿件，可逐条撤销。', '修订 · 待我确认改动留痕为待处理的修订卡，由你逐条应用。', '直接改稿 · 不留痕直接改动正文，不生成修订卡。', '让 AI 修改…', '撤销上一步', '', '重试权威刷新', '新建 / 导入衍生稿件…', '管理全部衍生稿件（0）']);
     app.showing?.destroy();
   });
 
@@ -671,7 +671,8 @@ describe('the Manuscript screen lifecycle', () => {
     const history = new Proxy({
       platform: 'win32', recordManuscriptEntryPosition: async () => undefined,
       inspectEditorHistory: async () => { calls.push('inspect'); await read; return { branchId: 'branch-main', undo: flushed ? typing : null, redo: null }; },
-      undoManuscript: async () => {
+      undoManuscript: async (input: { expectedStepId?: string }) => {
+        expect(input.expectedStepId).toBe(typing.stepId);
         calls.push('undo');
         return { action: 'undo', branchId: 'branch-main', revisionId: 'rev-2', revisionLabel: 'r2', journalSequence: 6, workingDigest: 'c'.repeat(64), commandGroupId: null,
           canUndo: true, canRedo: true, stepLabel: '编辑文字', anchorBlockId: null, paragraph: 3, ...answers.shift()! };
@@ -689,6 +690,7 @@ describe('the Manuscript screen lifecycle', () => {
     surface.flush.mockImplementation(async () => { calls.push('flush'); flushed = true; editor.onStateChange(state({ journalSequence: 5 })); });
     const undoButton = app.screen.querySelector<HTMLButtonElement>('.editor-history-undo')!;
     const settle = async (): Promise<void> => { for (let index = 0; index < 50; index += 1) await Promise.resolve(); };
+    expect(undoButton.textContent).toContain('撤销上一步');
     undoButton.click();
     await settle();
     // From the press on the controls stand busy, while the edit is saved and the step is read too: no second press starts.
@@ -720,7 +722,7 @@ describe('the Manuscript screen lifecycle', () => {
     } as Record<string | symbol, unknown>, { get: (known, key) => key in known ? known[key] : () => new Promise<never>(() => undefined) }) as unknown as RendererApi);
     const status = vi.fn();
     app.open(initial, { setStatus: status });
-    const control = app.screen.querySelector<HTMLButtonElement>(action === 'undo' ? '[aria-label="撤销"]' : '[aria-label="重做"]')!;
+    const control = app.screen.querySelector<HTMLButtonElement>(action === 'undo' ? '.editor-history-undo' : '[aria-label="重做"]')!;
     control.click();
     for (let tick = 0; tick < 60; tick += 1) await Promise.resolve();
     expect(history).toHaveBeenCalledTimes(1);

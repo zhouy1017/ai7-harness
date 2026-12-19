@@ -502,7 +502,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
   /** Whether 历史 is open: as the fold on screen shows it, or as last kept while none is drawn. */
   const historyShown = (): boolean => card?.querySelector<HTMLDetailsElement>('details.review-history-fold')?.open ?? historyOpen;
   const ui: { ignore: IgnoreForm | null; convert: ConvertForm | null; trial?: TrialForm | null; batch: BatchStrip | null; capabilityFindingId: string | null;
-    applied?: { categoryId: string; count: number; skipped: number; locked?: number } | null; } = {
+    applied?: { stepId: string; categoryId: string; count: number; skipped: number; locked?: number } | null; } = {
     ignore: null,
     convert: null,
     batch: null,
@@ -2986,10 +2986,8 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
     if (!last) return;
     await act(REVIEW_STATUS_LINES.applying, REVIEW_BATCH_UNDO_FAILED, async () => {
       const scope = { manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId };
-      const history = await api.inspectEditorHistory(scope);
-      const step = history.undo !== null && history.undo.batch?.reviewRunIds.includes(run.reviewRunId) === true && history.undo.batch.categoryId === last.categoryId ? history.undo : null;
       const window = await api.getManuscriptWindowAt({ ...scope, target: { kind: 'start' } });
-      const undone = await api.undoManuscript({ ...scope, expectedWorkingDigest: window.workingDigest, ...(step === null ? { expectedStepId: BATCH_STEP_GONE } : { expectedStepId: step.stepId }) });
+      const undone = await api.undoManuscript({ ...scope, expectedWorkingDigest: window.workingDigest, expectedStepId: last.stepId });
       ui.applied = null;
       options.setStatus(undone.blocked ? undone.completionLabel : reviewBatchUndoneLine(last.count), undone.blocked ? 'error' : 'success');
     });
@@ -3010,7 +3008,7 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       if (destroyed || ui.batch !== null || ui.applied != null || projection?.run?.reviewRunId !== run.reviewRunId) return;
       const step = history.undo;
       if (step === null || step.kind !== 'accept-batch' || step.batch?.reviewRunIds.includes(run.reviewRunId) !== true) return;
-      ui.applied = { categoryId: step.batch.categoryId, count: step.changeCount, skipped: 0 };
+      ui.applied = { stepId: step.stepId, categoryId: step.batch.categoryId, count: step.changeCount, skipped: 0 };
       if (projection !== null) renderCard(projection);
     }).catch(() => {});
   }
@@ -3028,7 +3026,14 @@ export function mountReviewWorkspace(options: MountReviewWorkspaceOptions): Revi
       );
       if (applied.acknowledged || applied.outcome?.state === 'committed') {
         ui.batch = null;
-        ui.applied = { categoryId: strip.categoryId, count: strip.items.length, skipped: strip.excluded, locked: strip.locked };
+        // Bind this notice now. Never look up a replacement batch when its undo control is pressed.
+        const history = await Promise.resolve().then(() => api.inspectEditorHistory({
+          manuscriptId: run.manuscript.manuscriptId, branchId: run.manuscript.branchId,
+        })).catch(() => null);
+        const top = history?.undo;
+        const stepId = top?.kind === 'accept-batch' && top.batch?.reviewRunIds.includes(run.reviewRunId) === true &&
+          top.batch.categoryId === strip.categoryId && top.changeCount === strip.items.length ? top.stepId : BATCH_STEP_GONE;
+        ui.applied = { stepId, categoryId: strip.categoryId, count: strip.items.length, skipped: strip.excluded, locked: strip.locked };
         options.setStatus(`${reviewBatchAppliedLine(strip.items.length, !applied.acknowledged)}${strip.excluded > 0 ? reviewBatchExcludedLine(strip.excluded) : ''}${feedbackBatchLockedLine(strip.locked)}`, 'success');
         // The Apply is finished. Read its decisions in bounded pages; optional asks never hold the batch or its next action.
         void (async () => {
