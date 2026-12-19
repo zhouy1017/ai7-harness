@@ -5,10 +5,10 @@ import { homedir } from 'node:os';
 import { createCanonicalProductionDataRoot, defaultProductionDataRoot, ensureCanonicalDataDirectory,
   inspectCanonicalDataFile, readStartupDataChoice } from '../shared/data-root.js';
 import { parseTrustedLaunchForm, type DistributionChannel, type TrustedLaunchForm } from '../shared/protocol.js';
-import { CHANNEL_DESCRIPTIONS, PORTABLE_UNWRITABLE_NOTICE, SYNC_LOCATION_WARNING } from '../renderer/distribution-channel-labels.js';
+import { CHANNEL_DESCRIPTIONS, PORTABLE_UNWRITABLE_NOTICE, SYNC_LOCATION_WARNING } from '../shared/desktop-messages.js';
 import { isSoftwareVersion } from '../shared/build-identity.js';
 
-export { CHANNEL_LABELS } from '../renderer/distribution-channel-labels.js';
+export { CHANNEL_LABELS } from '../shared/desktop-messages.js';
 
 /** The marker is a packaging input, never inferred from the OS or executable name. */
 export function resolveChannel(packaged: boolean, marker: unknown, platform = process.platform): DistributionChannel {

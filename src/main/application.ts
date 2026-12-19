@@ -93,8 +93,8 @@ import {
   type PackagedDataLocation,
 } from './channel.js';
 import { createNotifier, NOTIFICATION_CHANNELS } from './notifications.js';
-import { isOrdinaryOutcome } from '../renderer/notification-labels.js';
-import { STARTUP_LOCATION_LABELS } from '../renderer/onboarding-labels.js';
+import { isOrdinaryOutcome } from '../shared/notification-labels.js';
+import { STARTUP_LOCATION_LABELS } from '../shared/desktop-messages.js';
 import { PREFERENCE_IPC_CHANNELS } from '../shared/preferences.js';
 import { APPEARANCE_IPC_CHANNEL } from '../shared/appearance.js';
 import { firstPaintAppearance, readAppearance } from './appearance.js';

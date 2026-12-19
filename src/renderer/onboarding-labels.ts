@@ -2,19 +2,7 @@
 // chooser main shows before any window, the skippable card on the empty 书库 and the 引导 strip on a sample Book's 工作概览.
 // Every step names the existing page it opens; none of them starts work.
 
-/** The native chooser main shows once, before the first window, on an ordinary-production launch with no stored choice. */
-export const STARTUP_LOCATION_LABELS = Object.freeze({
-  title: '选择数据位置',
-  message: '图书、稿件与历史保存在本机',
-  defaultLocation: (root: string) => `默认位置：${root}\n模型服务密钥由操作系统单独保护。`,
-  useDefault: '使用默认位置',
-  chooseFolder: '选择文件夹…',
-  cancel: '取消',
-  folderTitle: '选择产品数据位置',
-  refusedTitle: '此位置不可用',
-  refusedMessage: '此位置无法用于保存数据。返回后可选择默认位置，或换一个可以保存文件的本机文件夹。',
-  refusedBack: '返回选择',
-});
+export { STARTUP_LOCATION_LABELS } from '../shared/desktop-messages.js';
 
 /** The first-run card inside `data-screen="landing"`, beside (never instead of) 新建图书 and 导入稿件. */
 export const FIRST_RUN_CARD_LABELS = Object.freeze({
