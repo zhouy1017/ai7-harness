@@ -271,6 +271,17 @@ describe('library cards (I-8)', () => {
     expect(view.open).toHaveBeenCalledWith({ kind: 'book', bookId: 'first' }, undefined, undefined, expect.anything());
   });
 
+  it('shows pending decisions even when the separate task read fails, without assuming other Books are clear', async () => {
+    const waiting = { itemId: 'pending', book: { bookId: 'one' }, group: 'decisions', state: 'draft-unfinished', target: { kind: 'task' } };
+    const view = await mount([book('one'), book('two')], [], {
+      inspectGlobalAttention: async () => ({ groups: [{ key: 'decisions', items: [waiting], total: 1 }] }),
+      inspectTaskOverview: async () => { throw new Error('unavailable'); },
+    });
+    const cards = view.screen.querySelectorAll('article');
+    expect(cards[0]!.textContent).toContain('1+ 项待处理');
+    expect(cards[1]!.textContent).toContain('待处理数暂不可用');
+  });
+
   it('keeps navigation and card facts honest when reads fail or finish after leaving', async () => {
     const answer = Promise.withResolvers<{ items: BookSummaryProjection[]; nextCursor: null }>();
     const view = await mount([book('one', 'invalid')], [], {

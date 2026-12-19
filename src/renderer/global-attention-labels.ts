@@ -606,7 +606,7 @@ export interface GlobalAttentionGroupView {
 }
 
 /** The screen as data: the four groups in the projection's fixed order, each item in words. */
-export function globalAttentionView(projection: GlobalAttentionProjection): ReadonlyArray<GlobalAttentionGroupView> {
+export function globalAttentionView(projection: Pick<GlobalAttentionProjection, 'groups'>): ReadonlyArray<GlobalAttentionGroupView> {
   return projection.groups.map((group) => ({
     key: group.key,
     heading: GLOBAL_ATTENTION_GROUP_LABELS[group.key],
