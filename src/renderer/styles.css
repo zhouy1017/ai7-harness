@@ -641,7 +641,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .review-category-options { display: grid; gap: 0; min-width: 0; border: 0; padding: 0; }
 .review-category-options[hidden], .review-local-only-line[hidden] { display: none; }
 .review-scope-options { display: flex; flex-wrap: wrap; gap: .4rem; min-width: 0; border: 0; padding: 0; }
-.review-category-option, .review-local-switch { display: grid; grid-template-columns: 18px minmax(0, 1.35fr) minmax(0, 1fr) max-content; align-items: center; gap: .65rem; padding: .22rem 0; border-bottom: 1px solid var(--boundary); cursor: pointer; }
+.review-category-option, .review-local-switch { display: grid; grid-template-columns: max-content minmax(0, 1.35fr) minmax(0, 1fr) max-content; align-items: center; gap: .65rem; padding: .22rem 0; border-bottom: 1px solid var(--boundary); cursor: pointer; }
 .review-category-option[data-unavailable-reason], .review-local-switch[data-unavailable-reason] { opacity: .55; }
 /* A category takes one line: what is too long for it ends in an ellipsis, and the whole text is on hover and in the page for assistive technology. */
 .review-category-name, .review-category-reason, .review-category-basis { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -664,7 +664,7 @@ button:disabled, .marks-paging > .secondary[aria-disabled="true"] { cursor: not-
 .task-reference-chips > button { border-radius: 999px; }
 .task-reference-chips details { flex-basis: 100%; }
 .task-reference-chips details > label { display: flex; gap: .5rem; margin: .4rem 0; }
-@media (max-width: 620px) { .review-category-option, .review-local-switch { grid-template-columns: 18px minmax(0, 1fr) max-content; } .review-category-basis { grid-column: 2; } .review-category-calls { grid-column: 3; grid-row: 1; } }
+@media (max-width: 620px) { .review-category-option, .review-local-switch { grid-template-columns: max-content minmax(0, 1fr) max-content; } .review-category-basis { grid-column: 2; } .review-category-calls { grid-column: 3; grid-row: 1; } }
 .review-category-option:has(input:checked), .review-scope-option:has(input:checked) { border-color: var(--selection-boundary); box-shadow: inset 0 0 0 1px var(--selection-boundary); background: var(--surface-subdued); }
 .review-category-option:has(input:disabled), .review-local-switch:has(input:disabled), .review-scope-option:has(input:disabled) { background: var(--surface-subdued); cursor: not-allowed; }
 .review-category-option input { flex: none; width: 18px; height: 18px; }

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { preferenceDefaults } from '../../src/shared/preferences.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setTechnicalLayerVisible } from '../../src/renderer/technical-layer.js';
@@ -417,6 +418,10 @@ describe('the mounted new-review form', () => {
     const body = view.dialog();
     const switchInput = body.querySelector('[data-review-local-switch] input')!;
     expect(switchInput.getAttribute('role')).toBe('switch');
+    // Wide and compact rows must reserve the switch's full intrinsic width, including at a larger text scale.
+    const css = readFileSync('src/renderer/styles.css', 'utf8');
+    const controlTracks = [...css.matchAll(/\.review-local-switch\s*\{[^}]*grid-template-columns:\s*(\S+)/gu)];
+    expect(controlTracks.map(match => match[1])).toEqual(['max-content', 'max-content']);
     expect(switchInput.closest('fieldset') === null).toBe(true);
     expect(body.querySelector('.sheet-body')?.firstElementChild?.querySelector('input') === switchInput).toBe(true);
     const fields = Array.from(body.querySelector('.sheet-body')!.children);
