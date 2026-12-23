@@ -10,7 +10,7 @@
 
 - 想知道某项功能要满足什么，先在第 8 节的追踪表里找到它，再去对应的功能需求文件。
 - 想知道“多快、多省、多可靠才算合格”，读 [质量需求](quality.md)。
-- 想知道 0.9 和外界怎样交接、保存哪些数据、每种模型调用花多少，读 [接口与数据](interfaces-and-data.md)。
+- 想知道 0.9 和外界怎样交接、保存哪些数据、每种模型调用用多少次数和字数，读 [接口与数据](interfaces-and-data.md)。
 
 来自 0.8.2 复审的数字都写明测法。新方案的数字在实现和试验之前都是估算，标为【待验】。
 
@@ -24,8 +24,8 @@
 | [功能需求（甲）](functions-a.md) | 书库与数据 `LIB`、稿件 `MS`、审阅 `REV`、任务与用量 `TSK` |
 | [功能需求（乙）](functions-b.md) | 文档 `DOC`、交付 `DLV`、规范与资料 `REF`、技能 `SKL`、学习 `LRN`、书系 `SER`、设置 `SET` |
 | [功能需求（丙）](functions-c.md) | Agent 工作区 `AGT`。本轮新增 |
-| [质量需求](quality.md) | 36 条质量需求：性能、可靠性、数据、安全与隐私、调用成本、兼容与平台、可用性、可观测、可验证 |
-| [接口与数据](interfaces-and-data.md) | 外部接口、通道的请求与事件类别、数据对象、调用成本模型 |
+| [质量需求](quality.md) | 40 条质量需求：性能、可靠性、数据、安全与隐私、调用成本、兼容与平台、可用性、可观测、可验证 |
+| [接口与数据](interfaces-and-data.md) | 外部接口、通道的请求与事件类别、数据对象、调用成本模型（原子算子唯一真理表见 [专项设计](../operators-and-recipes.md)） |
 
 ## 3　系统环境
 
@@ -74,6 +74,7 @@
 16. 学习有两种形式并存，默认开启，后台的学习可以不经逐次确认调用模型；“不悄悄花钱”只约束编辑看得到的前台任务。【已定】主动学习的细则。【待定】（ADR 0019；OQ-70 至 OQ-73）
 17. Agent 的循环、子代理和对话压缩在 Rust 服务里实现，不引入外来的执行框架。【已定】（ADR 0031、0003）
 18. 会发送哪些内容只在开发者模式下显示。【已定】（ADR 0023）
+19. 八个挂载点内部由 26 个纯 Rust 原子算子与不可变声明式配方驱动；头尾安检、密级标签、验讫章、根号总账（仅计输入/输出字数、占原文比例与调用次数）与 `ai7-runtime` 纯函数静态校验门不可绕过；禁运行任何脚本或生成代码；冷启动前默认内置工序须具备足够好效果。【已定：OQ-88 至 OQ-90；数值初值待验】（ADR 0032）
 
 ## 6　假设与依赖
 
@@ -94,7 +95,7 @@
 
 | 属性 | 取值 | 说明 |
 | --- | --- | --- |
-| 编号 | `FR-域-三位序号`、`NFR-类-两位序号` | 功能需求的编号由三个功能需求文件分配，各文件里的条数见各文件；质量需求的 36 个编号已定 |
+| 编号 | `FR-域-三位序号`、`NFR-类-两位序号` | 功能需求的编号由三个功能需求文件分配，各文件里的条数见各文件；质量需求的 40 个编号已定 |
 | 对应的功能 | `F-域-两位序号` | 每条功能需求至少对应一项功能 |
 | 来源 | 【已定】【提议】【待定】【待验】 | 【已定】是 Owner 明确决定的，或在审阅中同意的；【提议】是起草者的设计，还没有经 Owner 确认，包括本轮按反馈新写的内容；【待定】等 Owner 选，写明对应的待决事项；【待验】是数值或效果要靠试验或实测确定。详见 [文档总览](../README.md) |
 | 验证层 | 一、二、三、四、人工、试验 | 见下表 |
@@ -129,19 +130,19 @@
 | F-MS-05 改这段 | functions-a，`MS` | COST-03、UX-01、SEC-03 | 0014、0011 |
 | F-MS-06 提问 | functions-a，`MS` | COST-03、UX-01 | 0014、0011 |
 | F-MS-07 中断保护 | functions-a，`MS` | REL-02、REL-01、REL-04 | 0005、0030 |
-| F-REV-01 全面审阅 | functions-a，`REV` | COST-01、REL-03、COST-05、UX-01 | 0010、0009、0017 |
+| F-REV-01 全面审阅 | functions-a，`REV` | COST-01、COST-06、REL-03、REL-05、SEC-06、COST-05、UX-01 | 0010、0009、0017、0032 |
 | F-REV-02 本地规则检查与模型复审 | functions-a，`REV` | COST-01 | 0016 |
 | F-REV-03 联网事实核查 | functions-a，`REV` | COST-04、REL-04、SEC-03、UX-01 | 0021 |
 | F-REV-04 审阅范围 | functions-a，`REV` | COST-02、REL-03 | 0009、0012 |
-| F-REV-05 批注总览与覆盖 | functions-a，`REV` | PERF-03、PERF-02 | 0026、0009 |
+| F-REV-05 批注总览与覆盖 | functions-a，`REV` | PERF-03、PERF-02、REL-05 | 0026、0009、0032 |
 | F-REV-06 返稿对照 | functions-a，`REV` | COST-02、DATA-04 | 0012、0010 |
-| F-REV-07 审阅方案 | functions-a，`REV` | UX-01 | 0014 |
+| F-REV-07 审阅方案 | functions-a，`REV` | UX-01、SEC-06 | 0014、0032 |
 | F-REV-08 本书档案 | functions-a，`REV` | UX-03、COST-03、SEC-01、DATA-01 | 0011、0012 |
-| F-DOC-01 审稿报告与重写评语 | functions-b，`DOC` | COST-01、COST-03、DATA-01 | 0017、0010、0011 |
+| F-DOC-01 审稿报告与重写评语 | functions-b，`DOC` | COST-01、COST-03、DATA-01、COST-06 | 0017、0010、0011、0032 |
 | F-DOC-02 评估方案与校准 | functions-b，`DOC` | DATA-01 | 0017 |
 | F-DOC-03 给作者的提纲 | functions-b，`DOC` | COST-03 | 0017 |
-| F-DOC-04 衍生文章 | functions-b，`DOC` | COST-03 | 0017、0014 |
-| F-DOC-05 文档与稿件核对 | functions-b，`DOC` | COST-03 | 0017、0011 |
+| F-DOC-04 衍生文章 | functions-b，`DOC` | COST-03、COST-06、SEC-06 | 0017、0014、0032 |
+| F-DOC-05 文档与稿件核对 | functions-b，`DOC` | COST-03、SEC-06 | 0017、0011、0032 |
 | F-DOC-06 文档的版本、编辑与导出 | functions-b，`DOC` | DATA-01、COMPAT-03 | 0017 |
 | F-DOC-07 人物表与设定集（本轮新增） | functions-b，`DOC` | COST-03、UX-03 | 0017、0018、0011 |
 | F-DLV-01 导出 Word | functions-b，`DLV` | COMPAT-03、DATA-04 | 0008 |
@@ -156,12 +157,12 @@
 | F-REF-06 本书简报 | functions-b，`REF` | DATA-01 | 0013 |
 | F-REF-07 作者与责编 | functions-b，`REF` | DATA-03 | 0025 |
 | F-REF-08 来源与证据 | functions-b，`REF` | COST-04、DATA-01 | 0021 |
-| F-SKL-01 技能与挂载点 | functions-b，`SKL` | SEC-05、COST-01 | 0014 |
+| F-SKL-01 技能与挂载点 | functions-b，`SKL` | SEC-05、SEC-06、COST-01 | 0014、0032 |
 | F-SKL-02 内置技能 | functions-b，`SKL` | COST-01 | 0014、0010 |
-| F-SKL-03 技能管理 | functions-b，`SKL` | SEC-05、DATA-01 | 0014、0015 |
+| F-SKL-03 技能管理 | functions-b，`SKL` | SEC-05、SEC-06、DATA-01、REL-05 | 0014、0015、0032 |
 | F-SKL-04 把别人的功能或插件转成技能（本轮新增） | functions-b，`SKL` | SEC-05、SEC-01 | 0015、0014 |
 | F-LRN-01 从卡片反馈到规则建议 | functions-b，`LRN` | COST-04、SEC-01 | 0019、0013 |
-| F-LRN-02 主动学习（本轮新增） | functions-b，`LRN` | COST-04、OBS-01、SEC-01 | 0019 |
+| F-LRN-02 主动学习（本轮新增） | functions-b，`LRN` | COST-04、COST-06、OBS-01、SEC-01、SEC-06、REL-05、VER-04 | 0019、0032 |
 | F-SER-01 书系管理 | functions-b，`SER` | DATA-03 | 0018 |
 | F-SER-02 书系档案 | functions-b，`SER` | UX-03、COST-03 | 0018、0011 |
 | F-SER-03 书系规则 | functions-b，`SER` | DATA-01 | 0013、0018 |
@@ -169,12 +170,12 @@
 | F-SER-05 资料与成果的跨卷复用 | functions-b，`SER` | COST-04 | 0018、0021 |
 | F-SER-06 书系文档 | functions-b，`SER` | COST-03、UX-03 | 0018、0017 |
 | F-AGT-01 Agent 工作区（本轮新增） | functions-c，`AGT` | REL-03、COST-04、COST-05、UX-03、OBS-01 | 0031、0009、0005 |
-| F-AGT-02 子代理与工具（本轮新增） | functions-c，`AGT` | SEC-01、SEC-03、REL-04、COST-05 | 0031、0015、0020 |
-| F-AGT-03 把做成的工作存为技能（本轮新增） | functions-c，`AGT` | SEC-05、DATA-01 | 0031、0014 |
-| F-TSK-01 统一的任务 | functions-a，`TSK` | REL-03、REL-04、UX-01、COST-05 | 0009 |
+| F-AGT-02 子代理与工具（本轮新增） | functions-c，`AGT` | SEC-01、SEC-03、SEC-06、REL-04、COST-05、COST-06 | 0031、0015、0020、0032 |
+| F-AGT-03 把做成的工作存为技能（本轮新增） | functions-c，`AGT` | SEC-05、SEC-06、DATA-01 | 0031、0014、0032 |
+| F-TSK-01 统一的任务 | functions-a，`TSK` | REL-03、REL-04、REL-05、UX-01、COST-05、COST-06 | 0009、0032 |
 | F-TSK-02 任务页 | functions-a，`TSK` | PERF-03 | 0009、0026 |
 | F-TSK-03 后台维护 | functions-a，`TSK` | COST-04、OBS-01 | 0012、0009、0019 |
-| F-TSK-04 用量与上限 | functions-a，`TSK` | OBS-01、COST-04 | 0020、0030 |
+| F-TSK-04 用量与上限 | functions-a，`TSK` | OBS-01、COST-04、COST-06 | 0020、0030、0032 |
 | F-SET-01 模型服务 | functions-b，`SET` | COMPAT-02、SEC-02、SEC-03 | 0020 |
 | F-SET-02 搜索服务 | functions-b，`SET` | COMPAT-02、SEC-02 | 0021 |
 | F-SET-03 外观与操作 | functions-b，`SET` | UX-04 | 0026 |
