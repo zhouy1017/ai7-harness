@@ -18,6 +18,8 @@ ROOT = HERE.parents[1]
 PERMISSIVE = {
     "0BSD", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0",
     "CC0-1.0", "ISC", "MIT", "MIT-0", "Unicode-3.0", "Unlicense", "Zlib",
+    # 原样使用、不改它的源码就行；安装包里要附许可全文和源码地址（T-900）。
+    "MPL-2.0",
 }
 
 

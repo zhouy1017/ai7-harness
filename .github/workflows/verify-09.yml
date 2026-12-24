@@ -55,6 +55,7 @@ jobs:
           corepack enable
           cargo fetch --locked
           pnpm --dir web install --frozen-lockfile
+          pnpm --dir web exec playwright install chromium
 
       - name: 依赖方向
         run: bash scripts/check_deps.sh
@@ -62,16 +63,18 @@ jobs:
       - name: 夹具来源
         run: bash tools/admission/check.sh
 
+      # 壳编译时要用到前端页面和服务程序，先备好。
+      - name: 构建前端和服务
+        run: bash desktop/prepare.sh
+
       - name: 格式和静态检查
         run: |
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           pnpm --dir web exec prettier --check .
 
-      - name: 构建
-        run: |
-          pnpm --dir web build
-          cargo build --locked -p ai7-service -p ai7-desktop
+      - name: 构建壳
+        run: cargo build --locked -p ai7-desktop
 
       # 带上 --include-ignored，标了忽略的测试也照跑，跳过不算通过。
       - name: 一层：包内测试
@@ -79,8 +82,8 @@ jobs:
           cargo test --locked --workspace --exclude ai7-tests --all-targets -- --include-ignored
           cargo test --locked --workspace --exclude ai7-tests --doc
 
-      - name: 一层：协议在前端也读得出来
-        run: pnpm --dir web exec playwright test --project=chromium tests/contract
+      - name: 一层：前端
+        run: pnpm --dir web exec playwright test --project=chromium
 
       - name: 快集
         run: cargo test --locked -p ai7-tests --lib --test fast -- --include-ignored
