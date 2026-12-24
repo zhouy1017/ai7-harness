@@ -131,13 +131,11 @@ mod tests {
         assert_eq!(cut("\u{915}\u{94D}\u{937}"), ["\u{915}\u{94D}\u{937}"]);
     }
 
-    /// 官方全套样例不进仓库，换 Unicode 版本时按 `unicode/make_table.py` 里写的跑一次。
+    /// Unicode 官方的全套样例，和断字表同一版本。
     #[test]
-    #[ignore = "要先下载官方样例"]
     fn official_break_test() {
-        let path = std::env::var("AI7_GRAPHEME_TEST").unwrap();
         let mut cases = 0;
-        for line in std::fs::read_to_string(path).unwrap().lines() {
+        for line in include_str!("../../unicode/GraphemeBreakTest.txt").lines() {
             let line = line.split('#').next().unwrap().trim();
             if line.is_empty() {
                 continue;

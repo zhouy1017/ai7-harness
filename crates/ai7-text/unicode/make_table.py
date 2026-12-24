@@ -4,8 +4,7 @@
 数据目录里要有 https://www.unicode.org/Public/17.0.0/ucd/ 下的四个文件：
 auxiliary/GraphemeBreakProperty.txt、auxiliary/GraphemeBreakTest.txt、
 emoji/emoji-data.txt、DerivedCoreProperties.txt。
-换版本后要用 GraphemeBreakTest.txt 全量核对：
-AI7_GRAPHEME_TEST=<该文件的绝对路径> cargo test -p ai7-text -- --ignored official
+换版本时把 GraphemeBreakTest.txt 一起换到本目录，单元测试拿它全量核对。
 """
 
 import re

@@ -84,6 +84,20 @@ def static_checks(files: list[str]) -> list[str]:
     return cmds
 
 
+SKIPPED = re.compile(r"#\[ignore|\b(?:test|describe)\.(?:skip|fixme|only)\(")
+
+
+def skipped_tests(files: list[str]) -> list[str]:
+    """标成跳过的测试在本机显示通过，托管检查却会照跑，所以交付前就拦下。"""
+    found = []
+    for f in files:
+        if f.startswith("tests/extended/") or not f.endswith((".rs", ".ts", ".tsx")) or not (g.ROOT / f).is_file():
+            continue
+        lines = (g.ROOT / f).read_text(encoding="utf-8").splitlines()
+        found += [f"{f}:{n}" for n, line in enumerate(lines, 1) if SKIPPED.search(line)]
+    return found
+
+
 def no_tests_ran(cmd: str, out: str) -> bool:
     """cargo 的筛选名写错时会“0 条通过”并返回成功，这里按失败处理。"""
     return "cargo test" in cmd and sum(map(int, re.findall(r"test result: ok\. (\d+) passed", out))) == 0
@@ -117,6 +131,9 @@ def main() -> int:
         print(f"[熔断] {task['id']} 已熔断，只有 T1 接管（AI7_TIER=T1_FLAGSHIP）才能继续。", file=sys.stderr)
         return 3
     if subprocess.run([sys.executable, str(g.ROOT / "scripts" / "check_scope.py"), task["id"]]).returncode:
+        return 1
+    if skipped := skipped_tests(sorted(g.changed_files())):
+        print("[静态检查失败] 测试不能标成跳过：" + "、".join(skipped), file=sys.stderr)
         return 1
     env = env_for(task["id"])
     log_path = d / "verify.log"
