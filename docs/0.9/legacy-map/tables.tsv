@@ -1,0 +1,376 @@
+旧表	出现的版本	功能域	去向	阶段	取哪些行	新对象或原因	旧编号	作用域	上级表	说明	状态
+books	全部	图书与人物	导入	core	全部	书	book_id	本库内唯一	-	书名、书号照搬	已定
+book_brief_versions	0.8.1 起	图书与人物	导入	core	全部	本书简报	version_id	本库内唯一	book_id → books	每版一条，按版次排	已定
+book_people_versions	全部	图书与人物	导入	core	全部	作者与责编	version_id	本库内唯一	book_id → books	每版一条，原文照搬；这里只有文字，不推断是谁	提议:P02
+authors	0.8.1 起	图书与人物	导入	rest	全部	作者与责编（作者）	author_id	本库内唯一	-	人物只在这里有编号	提议:P02
+editor_profiles	0.8.1 起	图书与人物	导入	rest	全部	作者与责编（责编）	editor_profile_id	本库内唯一	-	人物只在这里有编号	提议:P02
+book_person_links	0.8.1 起	图书与人物	导入	rest	全部	作者与责编（和书的关系）	link_id	本库内唯一	author_id → authors；book_id → books；editor_profile_id → editor_profiles；from_revision_id → manuscript_revisions；through_revision_id → manuscript_revisions	没确认的仍标没确认；同名不自动当成同一个人（FR-REF-049）	提议:P02
+person_identity_events	0.8.1 起	图书与人物	并入	rest	全部	作者与责编的合并与区分记录	sequence	本库内唯一	-	按先后重放，只追加	提议:P02
+book_dimension_sets	全部	图书与人物	留原件	-	全部	旧任务用的内部维度权重，0.9 的评估方案另算	dimension_set_id	本库内唯一	book_id → books	-	提议:P05
+book_dimensions	全部	图书与人物	留原件	-	全部	旧任务用的内部维度权重，0.9 的评估方案另算	dimension_set_id、dimension_id	dimension_set_id 内	dimension_set_id → book_dimension_sets	-	提议:P05
+workflow_profiles	全部	图书与人物	留原件	-	全部	旧的稿件流程模板，0.9 没有这个功能	profile_id、profile_version	profile_id 内	-	-	提议:P05
+workflow_instances	全部	图书与人物	留原件	-	全部	旧的稿件流程状态，0.9 没有这个功能	workflow_instance_id	本库内唯一	book_id → books；manuscript_id → manuscripts；profile_id、profile_version → workflow_profiles	-	提议:P05
+milestone_signoff_records	全部	图书与人物	并入	core	全部	版本（里程碑上的签过记录）	signoff_record_id	本库内唯一	branch_id → manuscript_branches；manuscript_id → manuscripts；milestone_id → milestone_versions；revision_id → manuscript_revisions；workflow_instance_id → workflow_instances	挂到同一个里程碑：签的人、时间、说明	提议:P05
+native_artifact_installations	全部	图书与人物	留原件	-	全部	旧“编辑工作区方案”的安装记录，0.9 没有这个功能	artifact_id	本库内唯一	-	-	提议:P05
+native_artifact_book_enablements	全部	图书与人物	留原件	-	全部	旧“编辑工作区方案”的安装记录，0.9 没有这个功能	book_id	跟上级表一对一	artifact_id → native_artifact_installations；book_id → books	-	提议:P05
+editorial_workspace_profile_sidecar_revisions	全部	图书与人物	留原件	-	全部	旧“编辑工作区方案”的安装记录，0.9 没有这个功能	sidecar_id、revision	sidecar_id 内	native_artifact_id → native_artifact_installations	-	提议:P05
+editorial_workspace_profile_book_pins	全部	图书与人物	留原件	-	全部	旧“编辑工作区方案”的安装记录，0.9 没有这个功能	book_id、sidecar_id、sidecar_revision	book_id、sidecar_id 内	native_artifact_id、book_id → native_artifact_book_enablements；sidecar_id、sidecar_revision、sidecar_sha256 → editorial_workspace_profile_sidecar_revisions	-	提议:P05
+manuscripts	全部	稿件与版本	导入	core	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'core')	稿件	manuscript_id	本库内唯一	book_id → books	role 为 primary 的是书稿；production-document 的是文档，编号等于 production_documents.document_id	已定
+manuscripts	全部	稿件与版本	导入	reports	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见的正文	manuscript_id	本库内唯一	book_id → books	role 为 primary 的是书稿；production-document 的是文档，编号等于 production_documents.document_id	已定
+manuscripts	全部	稿件与版本	导入	rest	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档的正文	manuscript_id	本库内唯一	book_id → books	role 为 primary 的是书稿；production-document 的是文档，编号等于 production_documents.document_id	已定
+manuscript_branches	全部	稿件与版本	并入	core	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'core')	稿件的当前正文	branch_id	本库内唯一	base_revision_id → manuscript_revisions；manuscript_id → manuscripts	旧库每份稿件只有一条“主分支”，0.9 没有分支	已定
+manuscript_branches	全部	稿件与版本	并入	reports	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见的当前正文	branch_id	本库内唯一	base_revision_id → manuscript_revisions；manuscript_id → manuscripts	旧库每份稿件只有一条“主分支”，0.9 没有分支	已定
+manuscript_branches	全部	稿件与版本	并入	rest	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档的当前正文	branch_id	本库内唯一	base_revision_id → manuscript_revisions；manuscript_id → manuscripts	旧库每份稿件只有一条“主分支”，0.9 没有分支	已定
+branch_working_state	全部	稿件与版本	并入	core	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'core')	稿件的当前正文（核对用）	branch_id	跟上级表一对一	base_revision_id → manuscript_revisions；branch_id → manuscript_branches；manuscript_id → manuscripts	导入前用 total_graphemes 和 working_digest 核对 working_blocks	已定
+branch_working_state	全部	稿件与版本	并入	reports	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见的当前正文（核对用）	branch_id	跟上级表一对一	base_revision_id → manuscript_revisions；branch_id → manuscript_branches；manuscript_id → manuscripts	导入前用 total_graphemes 和 working_digest 核对 working_blocks	已定
+branch_working_state	全部	稿件与版本	并入	rest	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档的当前正文（核对用）	branch_id	跟上级表一对一	base_revision_id → manuscript_revisions；branch_id → manuscript_branches；manuscript_id → manuscripts	导入前用 total_graphemes 和 working_digest 核对 working_blocks	已定
+working_blocks	全部	稿件与版本	导入	core	branch_id IN (SELECT branch_id FROM legacy_branch WHERE stage = 'core')	稿件当前正文的段落	branch_id、block_id	branch_id 内	block_id → manuscript_blocks；branch_id → manuscript_branches	当前正文以这里为准：它含最后一个版本之后的改动	已定
+working_blocks	全部	稿件与版本	导入	reports	branch_id IN (SELECT branch_id FROM legacy_branch WHERE stage = 'reports')	审稿意见当前正文的段落	branch_id、block_id	branch_id 内	block_id → manuscript_blocks；branch_id → manuscript_branches	当前正文以这里为准：它含最后一个版本之后的改动	已定
+working_blocks	全部	稿件与版本	导入	rest	branch_id IN (SELECT branch_id FROM legacy_branch WHERE stage = 'rest')	文档当前正文的段落	branch_id、block_id	branch_id 内	block_id → manuscript_blocks；branch_id → manuscript_branches	当前正文以这里为准：它含最后一个版本之后的改动	已定
+manuscript_revisions	全部	稿件与版本	导入	core	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'core')	版本	revision_id	本库内唯一	branch_id → manuscript_branches；manuscript_id → manuscripts；parent_revision_id → manuscript_revisions；source_version_id → source_versions	每条一个版本；ordinal 在一个分支内排先后	已定
+manuscript_revisions	全部	稿件与版本	导入	reports	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见的历史版本	revision_id	本库内唯一	branch_id → manuscript_branches；manuscript_id → manuscripts；parent_revision_id → manuscript_revisions；source_version_id → source_versions	每条一个版本；ordinal 在一个分支内排先后	已定
+manuscript_revisions	全部	稿件与版本	导入	rest	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档的历史版本	revision_id	本库内唯一	branch_id → manuscript_branches；manuscript_id → manuscripts；parent_revision_id → manuscript_revisions；source_version_id → source_versions	每条一个版本；ordinal 在一个分支内排先后	已定
+manuscript_block_versions	全部	稿件与版本	导入	core	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'core')	版本里的段落	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；revision_id → manuscript_revisions	只写和上一版不同的段落是 0.9 存法的事；对数按旧行数	已定
+manuscript_block_versions	全部	稿件与版本	导入	reports	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'reports')	审稿意见历史版本里的段落	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；revision_id → manuscript_revisions	只写和上一版不同的段落是 0.9 存法的事；对数按旧行数	已定
+manuscript_block_versions	全部	稿件与版本	导入	rest	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'rest')	文档历史版本里的段落	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；revision_id → manuscript_revisions	只写和上一版不同的段落是 0.9 存法的事；对数按旧行数	已定
+manuscript_blocks	全部	稿件与版本	并入	core	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'core')	段落的长期编号	block_id	本库内唯一	created_revision_id → manuscript_revisions；manuscript_id → manuscripts	旧段落编号进导入对照，标记和来源靠它对上	已定
+manuscript_blocks	全部	稿件与版本	并入	reports	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见段落的长期编号	block_id	本库内唯一	created_revision_id → manuscript_revisions；manuscript_id → manuscripts	旧段落编号进导入对照，标记和来源靠它对上	已定
+manuscript_blocks	全部	稿件与版本	并入	rest	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档段落的长期编号	block_id	本库内唯一	created_revision_id → manuscript_revisions；manuscript_id → manuscripts	旧段落编号进导入对照，标记和来源靠它对上	已定
+milestone_versions	全部	稿件与版本	导入	core	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'core')	版本（里程碑）	milestone_id	本库内唯一	branch_id → manuscript_branches；manuscript_id → manuscripts；revision_id → manuscript_revisions	标在同一 revision_id 的版本上	已定
+milestone_versions	全部	稿件与版本	导入	reports	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见的历史版本（里程碑）	milestone_id	本库内唯一	branch_id → manuscript_branches；manuscript_id → manuscripts；revision_id → manuscript_revisions	标在同一 revision_id 的版本上	已定
+milestone_versions	全部	稿件与版本	导入	rest	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档的历史版本（里程碑）	milestone_id	本库内唯一	branch_id → manuscript_branches；manuscript_id → manuscripts；revision_id → manuscript_revisions	标在同一 revision_id 的版本上	已定
+ai_edit_lock_events	全部	稿件与版本	导入	core	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'core') AND locked = 1 AND NOT EXISTS (SELECT 1 FROM ai_edit_lock_events later WHERE later.branch_id = ai_edit_lock_events.branch_id AND later.target_kind = ai_edit_lock_events.target_kind AND later.block_id = ai_edit_lock_events.block_id AND later.sequence > ai_edit_lock_events.sequence)	备注“旧版曾锁定”	event_id	本库内唯一	block_id → manuscript_blocks；branch_id → manuscript_branches；manuscript_id → manuscripts	同一目标最后一条且仍锁着才算；一段一条，整节只在标题一条；审稿意见按 FR-DOC-009 另把对应分节标“编辑改定”	设计提议:OQ-57
+ai_edit_lock_events	全部	稿件与版本	导入	reports	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports') AND locked = 1 AND NOT EXISTS (SELECT 1 FROM ai_edit_lock_events later WHERE later.branch_id = ai_edit_lock_events.branch_id AND later.target_kind = ai_edit_lock_events.target_kind AND later.block_id = ai_edit_lock_events.block_id AND later.sequence > ai_edit_lock_events.sequence)	备注“旧版曾锁定”	event_id	本库内唯一	block_id → manuscript_blocks；branch_id → manuscript_branches；manuscript_id → manuscripts	同一目标最后一条且仍锁着才算；一段一条，整节只在标题一条；审稿意见按 FR-DOC-009 另把对应分节标“编辑改定”	设计提议:OQ-57
+ai_edit_lock_events	全部	稿件与版本	导入	rest	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest') AND locked = 1 AND NOT EXISTS (SELECT 1 FROM ai_edit_lock_events later WHERE later.branch_id = ai_edit_lock_events.branch_id AND later.target_kind = ai_edit_lock_events.target_kind AND later.block_id = ai_edit_lock_events.block_id AND later.sequence > ai_edit_lock_events.sequence)	备注“旧版曾锁定”	event_id	本库内唯一	block_id → manuscript_blocks；branch_id → manuscript_branches；manuscript_id → manuscripts	同一目标最后一条且仍锁着才算；一段一条，整节只在标题一条；审稿意见按 FR-DOC-009 另把对应分节标“编辑改定”	设计提议:OQ-57
+ai_edit_lock_events	全部	稿件与版本	留原件	-	NOT (locked = 1 AND NOT EXISTS (SELECT 1 FROM ai_edit_lock_events later WHERE later.branch_id = ai_edit_lock_events.branch_id AND later.target_kind = ai_edit_lock_events.target_kind AND later.block_id = ai_edit_lock_events.block_id AND later.sequence > ai_edit_lock_events.sequence))	已解除或被后一条覆盖的锁	event_id	本库内唯一	block_id → manuscript_blocks；branch_id → manuscript_branches；manuscript_id → manuscripts	-	设计提议:OQ-57
+manuscript_entry_positions	全部	稿件与版本	并入	core	全部	本机的界面记忆（上次读到哪里）	book_id、revision_id	book_id 内	block_id → manuscript_blocks；book_id → books；branch_id → manuscript_branches；manuscript_id → manuscripts；revision_id → manuscript_revisions	段落已不在当前正文就丢弃	提议:P17
+manuscript_outline	全部	稿件与版本	重建	-	全部	由正文标题算出	branch_id、block_id	branch_id 内	block_id → manuscript_blocks；branch_id → manuscript_branches	-	已定
+working_pages	0.7.9 起	稿件与版本	重建	-	全部	旧程序的分页缓存	branch_id、first_order_key	branch_id 内	branch_id → manuscript_branches	-	已定
+working_offset_nodes	到 0.7.3	稿件与版本	重建	-	全部	旧程序的位置缓存	branch_id、position	branch_id 内	branch_id、position → working_blocks	-	已定
+working_block_search	全部	稿件与版本	重建	-	全部	全文搜索索引	-	没有编号	-	-	已定
+working_block_search_config	全部	稿件与版本	重建	-	全部	全文搜索索引的内部表	k	本库内唯一	-	-	已定
+working_block_search_content	全部	稿件与版本	重建	-	全部	全文搜索索引的内部表	id	本库内唯一	-	-	已定
+working_block_search_data	全部	稿件与版本	重建	-	全部	全文搜索索引的内部表	id	本库内唯一	-	-	已定
+working_block_search_docsize	全部	稿件与版本	重建	-	全部	全文搜索索引的内部表	id	本库内唯一	-	-	已定
+working_block_search_idx	全部	稿件与版本	重建	-	全部	全文搜索索引的内部表	segid、term	segid 内	-	-	已定
+manuscript_block_sources	全部	稿件与版本	并入	core	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'core')	段落在 Word 原件里的位置	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；revision_id → manuscript_revisions；source_version_id → source_versions	部件路径加段落序号；导出回写原件靠它	提议:P20
+manuscript_block_sources	全部	稿件与版本	并入	reports	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'reports')	审稿意见段落在 Word 原件里的位置	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；revision_id → manuscript_revisions；source_version_id → source_versions	部件路径加段落序号；导出回写原件靠它	提议:P20
+manuscript_block_sources	全部	稿件与版本	并入	rest	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'rest')	文档段落在 Word 原件里的位置	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；revision_id → manuscript_revisions；source_version_id → source_versions	部件路径加段落序号；导出回写原件靠它	提议:P20
+manuscript_note_sources	全部	稿件与版本	并入	core	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'core')	脚注、尾注的编号和引用处	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；reference_block_id → manuscript_blocks；revision_id → manuscript_revisions；source_version_id → source_versions	reference_block_id 是引用所在的段落	提议:P20
+manuscript_note_sources	全部	稿件与版本	并入	reports	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'reports')	审稿意见脚注、尾注的编号和引用处	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；reference_block_id → manuscript_blocks；revision_id → manuscript_revisions；source_version_id → source_versions	reference_block_id 是引用所在的段落	提议:P20
+manuscript_note_sources	全部	稿件与版本	并入	rest	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'rest')	文档脚注、尾注的编号和引用处	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；reference_block_id → manuscript_blocks；revision_id → manuscript_revisions；source_version_id → source_versions	reference_block_id 是引用所在的段落	提议:P20
+manuscript_import_lineage	全部	稿件与版本	并入	core	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'core')	段落的拆分来历	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；first_block_id → manuscript_blocks；revision_id → manuscript_revisions	导入时把一个长段拆成几段的记录	提议:P20
+manuscript_import_lineage	全部	稿件与版本	并入	reports	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'reports')	审稿意见段落的拆分来历	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；first_block_id → manuscript_blocks；revision_id → manuscript_revisions	导入时把一个长段拆成几段的记录	提议:P20
+manuscript_import_lineage	全部	稿件与版本	并入	rest	revision_id IN (SELECT revision_id FROM legacy_revision WHERE stage = 'rest')	文档段落的拆分来历	revision_id、block_id	revision_id 内	block_id → manuscript_blocks；first_block_id → manuscript_blocks；revision_id → manuscript_revisions	导入时把一个长段拆成几段的记录	提议:P20
+manuscript_block_lineage	全部	稿件与版本	并入	core	block_id IN (SELECT block_id FROM legacy_block WHERE stage = 'core')	段落的拆分与合并来历	block_id、command_group_id	block_id 内	block_id → manuscript_blocks；command_group_id → manuscript_command_groups；related_block_id → manuscript_blocks	relation 是 split-from 或 merged-into	提议:P20
+manuscript_block_lineage	全部	稿件与版本	并入	reports	block_id IN (SELECT block_id FROM legacy_block WHERE stage = 'reports')	审稿意见段落的拆分与合并来历	block_id、command_group_id	block_id 内	block_id → manuscript_blocks；command_group_id → manuscript_command_groups；related_block_id → manuscript_blocks	relation 是 split-from 或 merged-into	提议:P20
+manuscript_block_lineage	全部	稿件与版本	并入	rest	block_id IN (SELECT block_id FROM legacy_block WHERE stage = 'rest')	文档段落的拆分与合并来历	block_id、command_group_id	block_id 内	block_id → manuscript_blocks；command_group_id → manuscript_command_groups；related_block_id → manuscript_blocks	relation 是 split-from 或 merged-into	提议:P20
+edit_journal_entries	全部	稿件与版本	留原件	-	全部	逐次输入的日志；结果已在 working_blocks	journal_entry_id	本库内唯一	base_revision_id → manuscript_revisions；block_id → manuscript_blocks；branch_id → manuscript_branches；manuscript_id → manuscripts	-	提议:P03
+manuscript_command_groups	全部	稿件与版本	留原件	-	全部	撤销历史	command_group_id	本库内唯一	branch_id → manuscript_branches	-	提议:P03
+manuscript_command_edits	全部	稿件与版本	留原件	-	全部	撤销历史	command_group_id、position	command_group_id 内	block_id → manuscript_blocks；command_group_id → manuscript_command_groups	-	提议:P03
+editor_steps	0.7.9 起	稿件与版本	留原件	-	全部	撤销历史	step_id	本库内唯一	anchor_block_id → manuscript_blocks；branch_id → manuscript_branches；command_group_id → manuscript_command_groups	-	提议:P03
+editor_step_parts	0.7.9 起	稿件与版本	留原件	-	全部	撤销历史	step_id、seq	step_id 内	command_group_id → manuscript_command_groups；inline_mark_id → editorial_marks；slot_step_id → editor_steps；step_id → editor_steps	-	提议:P03
+editor_step_effects	0.7.9 起	稿件与版本	留原件	-	全部	撤销历史	step_id、slot、generation	step_id、slot 内	effect_id → manuscript_effect_intents；step_id → editor_steps；written_by_step_id → editor_steps	-	提议:P03
+editor_step_mark_anchors	0.7.9 起	稿件与版本	留原件	-	全部	撤销历史	step_id、side、mark_id	step_id、side 内	block_id → manuscript_blocks；mark_id → editorial_marks；step_id → editor_steps	-	提议:P03
+editor_step_restore_revisions	0.7.9 起	稿件与版本	留原件	-	全部	撤销历史	step_id	跟上级表一对一	post_revision_id → manuscript_revisions；pre_revision_id → manuscript_revisions；step_id → editor_steps	-	提议:P03
+editor_inline_revision_commands	全部	稿件与版本	留原件	-	全部	撤销历史	command_group_id	跟上级表一对一	command_group_id → manuscript_command_groups	-	提议:P03
+editor_inline_revision_marks	全部	稿件与版本	留原件	-	全部	撤销历史	mark_id	跟上级表一对一	mark_id → editorial_marks	-	提议:P03
+manuscript_effect_intents	全部	稿件与版本	留原件	-	全部	写入正文的内部过程；结果已在正文、版本和处置里	effect_id	本库内唯一	base_revision_id → manuscript_revisions；book_id → books；branch_id → manuscript_branches；manuscript_id → manuscripts；reverses_effect_id → manuscript_effect_intents	-	提议:P03
+manuscript_effect_approvals	全部	稿件与版本	留原件	-	全部	写入正文的内部过程；结果已在正文、版本和处置里	approval_id	本库内唯一	effect_id → manuscript_effect_intents	-	提议:P03
+manuscript_effect_dispatches	全部	稿件与版本	留原件	-	全部	写入正文的内部过程；结果已在正文、版本和处置里	dispatch_id	本库内唯一	approval_id → manuscript_effect_approvals；effect_id → manuscript_effect_intents	-	提议:P03
+manuscript_effect_receipts	全部	稿件与版本	留原件	-	全部	写入正文的内部过程；结果已在正文、版本和处置里	receipt_id	本库内唯一	command_group_id → manuscript_command_groups；dispatch_id → manuscript_effect_dispatches；effect_id → manuscript_effect_intents；resulting_revision_id → manuscript_revisions	-	提议:P03
+manuscript_effect_targets	全部	稿件与版本	留原件	-	全部	写入正文的内部过程；结果已在正文、版本和处置里	effect_id、ordinal	effect_id 内	block_id → manuscript_blocks；decision_id → proposal_item_decisions；effect_id → manuscript_effect_intents；item_id → proposal_change_items	-	提议:P03
+manuscript_outcome_recovery	全部	稿件与版本	留原件	-	全部	写入正文的内部过程；结果已在正文、版本和处置里	client_effect_id、ordinal	client_effect_id 内	branch_id → manuscript_branches；manuscript_id → manuscripts	-	提议:P03
+service_lifetimes	全部	稿件与版本	留原件	-	全部	旧程序每次启停的记录	lifetime_id	本库内唯一	-	-	提议:P04
+service_lifetime_branch_writes	全部	稿件与版本	留原件	-	全部	断电恢复用的内部记录	lifetime_id、branch_id	lifetime_id 内	branch_id → manuscript_branches；checkpoint_revision_id → manuscript_revisions；lifetime_id → service_lifetimes；manuscript_id → manuscripts	-	提议:P04
+recovery_snapshots	全部	稿件与版本	留原件	-	全部	里程碑的恢复副本；同一内容已作为版本导入	snapshot_id	本库内唯一	book_id → books；branch_id → manuscript_branches；manuscript_id → manuscripts；milestone_id → milestone_versions；revision_id → manuscript_revisions	-	提议:P04
+recovery_attention	全部	稿件与版本	留原件	-	全部	没处理完的断电恢复提示；导入报告要写明有几条	attention_id	本库内唯一	book_id → books；branch_id → manuscript_branches；checkpoint_revision_id → manuscript_revisions；interrupted_lifetime_id → service_lifetimes；manuscript_id → manuscripts	-	提议:P04
+recovery_decisions	全部	稿件与版本	留原件	-	全部	断电恢复的内部记录	decision_id	本库内唯一	attention_id → recovery_attention；selected_snapshot_id → recovery_snapshots	-	提议:P04
+recovery_restorations	全部	稿件与版本	留原件	-	全部	断电恢复的内部记录	restoration_id	本库内唯一	attention_id → recovery_attention；checkpoint_candidate_revision_id → manuscript_revisions；decision_id → recovery_decisions；descendant_revision_id → manuscript_revisions；pre_restore_revision_id → manuscript_revisions；selected_snapshot_id → recovery_snapshots；snapshot_candidate_id → recovery_snapshots；source_revision_id → manuscript_revisions	-	提议:P04
+recovery_restore_stages	全部	稿件与版本	留原件	-	全部	断电恢复的内部记录	attention_id	跟上级表一对一	attention_id → recovery_attention；selected_snapshot_id → recovery_snapshots	-	提议:P04
+recovery_restore_stage_blocks	全部	稿件与版本	留原件	-	全部	断电恢复的内部记录	attention_id、position	attention_id 内	attention_id → recovery_restore_stages；block_id → manuscript_blocks	-	提议:P04
+manuscript_recovery_review_status	全部	稿件与版本	留原件	-	全部	断电恢复的内部记录	branch_id	跟上级表一对一	branch_id → manuscript_branches；cleared_by_milestone_id → milestone_versions；recovered_revision_id → manuscript_revisions；restoration_id → recovery_restorations	-	提议:P04
+manuscript_search_sessions	全部	稿件与版本	留原件	-	全部	查找替换的临时结果	search_id	本库内唯一	branch_id → manuscript_branches；manuscript_id → manuscripts；revision_id → manuscript_revisions	-	提议:P22
+manuscript_search_results	全部	稿件与版本	留原件	-	全部	查找替换的临时结果	search_id、ordinal	search_id 内	block_id → manuscript_blocks；search_id → manuscript_search_sessions	-	提议:P22
+manuscript_replacement_previews	全部	稿件与版本	留原件	-	全部	查找替换的临时结果	preview_id	本库内唯一	branch_id → manuscript_branches；manuscript_id → manuscripts；revision_id → manuscript_revisions；search_id → manuscript_search_sessions	-	提议:P22
+manuscript_replacement_matches	全部	稿件与版本	留原件	-	全部	查找替换的临时结果	preview_id、ordinal	preview_id 内	block_id → manuscript_blocks；preview_id → manuscript_replacement_previews	-	提议:P22
+source_versions	全部	稿次与导入	导入	core	全部	稿次（Word 原件）	source_version_id	本库内唯一	book_id → books；object_digest → content_objects；working_object_digest → content_objects	书稿、返稿和文档的原件一次带齐，后面的阶段按编号引用	已定
+content_objects	全部	稿次与导入	并入	core	全部	稿次的原件文件	object_digest	本库内唯一	-	文件在 store 旁的 objects 目录，按 relative_key 找，按 object_digest 核对	已定
+source_provenance	全部	稿次与导入	并入	core	全部	稿次的来历	provenance_id	本库内唯一	source_version_id → source_versions	每个原件一条	已定
+manuscript_import_records	全部	稿次与导入	导入	core	全部	稿次（首次导入）	import_record_id	本库内唯一	book_id → books；degradation_decision_id → import_degradation_decisions；fidelity_review_id → import_fidelity_reviews；manuscript_id → manuscripts；provenance_id → source_provenance；resulting_revision_id → manuscript_revisions；source_version_id → source_versions	连到书、稿件、原件和它产生的版本	已定
+manuscript_reimport_records	全部	稿次与导入	导入	core	全部	稿次（返稿）	reimport_record_id	本库内唯一	book_id → books；branch_id → manuscript_branches；comparison_id → manuscript_reimport_comparisons；degradation_decision_id → import_degradation_decisions；fidelity_review_id → import_fidelity_reviews；lineage_source_version_id → source_versions；manuscript_id → manuscripts；previous_revision_id → manuscript_revisions；provenance_id → source_provenance；resulting_revision_id → manuscript_revisions；source_version_id → source_versions	连到前后两个版本；和首次导入一起按时间排成第几稿	已定
+source_import_records	全部	稿次与导入	并入	core	全部	稿次的来历（导入到已有图书）	source_import_record_id	本库内唯一	book_id → books；provenance_id → source_provenance；source_version_id → source_versions	每条连一个原件	提议:P18
+import_fidelity_reviews	全部	稿次与导入	并入	core	全部	稿次的“导入时的格式说明”	fidelity_review_id	本库内唯一	book_id → books；source_version_id → source_versions	每次导入一条	提议:P18
+import_fidelity_categories	全部	稿次与导入	并入	core	全部	稿次的“导入时的格式说明”（逐类的数量和说明）	fidelity_review_id、category_key	fidelity_review_id 内	fidelity_review_id → import_fidelity_reviews	每条说明若干类	提议:P18
+import_fidelity_choices	全部	稿次与导入	并入	core	全部	稿次的“导入时的格式说明”（编辑当时的选择）	fidelity_review_id、category_key	fidelity_review_id 内	fidelity_review_id → import_fidelity_reviews	-	提议:P18
+import_degradation_decisions	全部	稿次与导入	并入	core	全部	稿次的“导入时的格式说明”（编辑同意降级的记录）	degradation_decision_id	本库内唯一	fidelity_review_id → import_fidelity_reviews	-	提议:P18
+word_revision_sources	全部	稿次与导入	并入	core	全部	稿次（带修订的 Word 稿）	source_version_id	跟上级表一对一	book_id → books；object_digest → content_objects；source_version_id → source_versions	graph_json 是旧程序的内部结构，只取原件和读法	提议:P20
+word_revision_imports	全部	稿次与导入	并入	core	全部	稿次（带修订的 Word 稿按哪种读法进来）	commit_id	跟上级表一对一	book_id → books；commit_id → import_commits；fidelity_review_id → import_fidelity_reviews；revision_id → manuscript_revisions；source_version_id → word_revision_sources	mode 是读法	提议:P20
+word_import_mark_sources	全部	稿次与导入	并入	core	全部	标记的来源（Word 批注或修订的第几处）	commit_id、mark_id、source_ordinal	commit_id、mark_id 内	commit_id → word_revision_imports；mark_id → editorial_marks	一条标记最多一条	提议:P20
+word_manuscript_source_segments	全部	稿次与导入	并入	core	全部	段落在 Word 原件里的位置（带修订的稿）	revision_id、block_id、segment_ordinal	revision_id、block_id 内	block_id → manuscript_blocks；commit_id → word_revision_imports；revision_id → manuscript_revisions；source_version_id → word_revision_sources	一段有若干片	提议:P20
+import_drafts	全部	稿次与导入	留原件	-	全部	导入过程；已完成的结果在稿次里，没完成的不带。selected_path 是本机路径，不得带入新库	draft_id	本库内唯一	object_digest → content_objects；reviewed_branch_id → manuscript_branches；reviewed_checkpoint_revision_id → manuscript_revisions；reviewed_existing_book_id → books；reviewed_lineage_source_version_id → source_versions；reviewed_manuscript_id → manuscripts；reviewed_reuse_source_version_id → source_versions	-	已定
+import_commits	全部	稿次与导入	留原件	-	全部	导入过程的内部记录	commit_id	本库内唯一	draft_id → import_drafts	-	已定
+import_commit_attempts	全部	稿次与导入	留原件	-	全部	导入过程的内部记录	attempt_id	本库内唯一	draft_id → import_drafts	-	已定
+import_ingest_blocks	全部	稿次与导入	留原件	-	全部	没完成的导入	ingest_id、position	ingest_id 内	-	-	已定
+import_abandonment_cleanup_intents	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id	跟上级表一对一	draft_id → import_drafts；object_digest → content_objects	-	已定
+staged_import_snapshots	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id	跟上级表一对一	draft_id → import_drafts	-	已定
+staged_import_blocks	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id、position	draft_id 内	draft_id → staged_import_snapshots	-	已定
+staged_import_block_sources	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id、position	draft_id 内	draft_id → staged_import_snapshots	-	已定
+staged_import_marks	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id、ordinal	draft_id 内	draft_id → staged_import_snapshots	-	已定
+staged_import_note_sources	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id、position	draft_id 内	draft_id → staged_import_snapshots	-	已定
+staged_import_paragraph_pieces	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id、position	draft_id 内	draft_id → staged_import_snapshots	-	已定
+staged_import_structure_choices	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id、choice_key、position	draft_id、choice_key 内	draft_id → staged_import_snapshots	-	已定
+staged_import_text_box_paragraphs	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id、box_ordinal、box_paragraph_ordinal	draft_id、box_ordinal 内	draft_id → staged_import_snapshots	-	已定
+staged_word_revision_intakes	全部	稿次与导入	留原件	-	全部	没完成的导入	draft_id	跟上级表一对一	draft_id → staged_import_snapshots	-	已定
+manuscript_reimport_comparisons	全部	稿次与导入	留原件	-	全部	返稿比对的过程；结果已在稿次、版本和标记里	comparison_id	本库内唯一	branch_id → manuscript_branches；checkpoint_revision_id → manuscript_revisions；draft_id → import_drafts；lineage_revision_id → manuscript_revisions；lineage_source_version_id → source_versions；manuscript_id → manuscripts	-	提议:P19
+manuscript_reimport_group_sets	全部	稿次与导入	留原件	-	全部	返稿比对的过程；结果已在稿次、版本和标记里	comparison_id	跟上级表一对一	comparison_id → manuscript_reimport_comparisons	-	提议:P19
+manuscript_reimport_groups	全部	稿次与导入	留原件	-	全部	返稿比对的过程；结果已在稿次、版本和标记里	group_id	本库内唯一	comparison_id → manuscript_reimport_comparisons	-	提议:P19
+manuscript_reimport_group_members	全部	稿次与导入	留原件	-	全部	返稿比对的过程；结果已在稿次、版本和标记里	group_id、side、member_order	group_id、side 内	group_id → manuscript_reimport_groups；mapping_id → manuscript_reimport_mappings	-	提议:P19
+manuscript_reimport_group_resolutions	全部	稿次与导入	留原件	-	全部	返稿比对的过程；结果已在稿次、版本和标记里	group_id	跟上级表一对一	comparison_id → manuscript_reimport_comparisons；group_id → manuscript_reimport_groups	-	提议:P19
+manuscript_reimport_mappings	全部	稿次与导入	留原件	-	全部	返稿比对的过程；结果已在稿次、版本和标记里	mapping_id	本库内唯一	comparison_id → manuscript_reimport_comparisons；current_block_id → manuscript_blocks；current_revision_id → manuscript_revisions；lineage_block_id → manuscript_blocks；lineage_revision_id → manuscript_revisions	-	提议:P19
+manuscript_reimport_mapping_resolutions	全部	稿次与导入	留原件	-	全部	返稿比对的过程；结果已在稿次、版本和标记里	mapping_id	跟上级表一对一	comparison_id → manuscript_reimport_comparisons；mapping_id → manuscript_reimport_mappings；resolved_current_block_id → manuscript_blocks	-	提议:P19
+manuscript_reimport_mark_outcomes	全部	稿次与导入	留原件	-	全部	返稿后每条标记挪到哪里的过程；标记自己存着现在的位置	reimport_record_id、mark_id	reimport_record_id 内	mark_id → editorial_marks；reimport_record_id → manuscript_reimport_records	-	提议:P19
+editorial_marks	全部	标记与处置	导入	core	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'core')	标记	mark_id	本库内唯一	block_id → manuscript_blocks；book_id → books；branch_id → manuscript_branches；converted_from_mark_id → editorial_marks；manuscript_id → manuscripts；pinned_revision_id → manuscript_revisions	位置是旧的“字”计数，要按 ADR 0008 换算，再用 pinned_text 核对；anchor_state 不是 exact 的进“需要重新定位”	已定
+editorial_marks	全部	标记与处置	导入	reports	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见上的标记	mark_id	本库内唯一	block_id → manuscript_blocks；book_id → books；branch_id → manuscript_branches；converted_from_mark_id → editorial_marks；manuscript_id → manuscripts；pinned_revision_id → manuscript_revisions	位置是旧的“字”计数，要按 ADR 0008 换算，再用 pinned_text 核对；anchor_state 不是 exact 的进“需要重新定位”	已定
+editorial_marks	全部	标记与处置	导入	rest	manuscript_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档上的标记	mark_id	本库内唯一	block_id → manuscript_blocks；book_id → books；branch_id → manuscript_branches；converted_from_mark_id → editorial_marks；manuscript_id → manuscripts；pinned_revision_id → manuscript_revisions	位置是旧的“字”计数，要按 ADR 0008 换算，再用 pinned_text 核对；anchor_state 不是 exact 的进“需要重新定位”	已定
+editorial_mark_replies	全部	标记与处置	导入	core	mark_id IN (SELECT mark_id FROM legacy_mark WHERE stage = 'core')	标记的回复	reply_id	本库内唯一	mark_id → editorial_marks	按 ordinal 排	已定
+editorial_mark_replies	全部	标记与处置	导入	reports	mark_id IN (SELECT mark_id FROM legacy_mark WHERE stage = 'reports')	审稿意见标记的回复	reply_id	本库内唯一	mark_id → editorial_marks	按 ordinal 排	已定
+editorial_mark_replies	全部	标记与处置	导入	rest	mark_id IN (SELECT mark_id FROM legacy_mark WHERE stage = 'rest')	文档标记的回复	reply_id	本库内唯一	mark_id → editorial_marks	按 ordinal 排	已定
+proposal_change_items	全部	标记与处置	并入	core	mark_id IN (SELECT mark_id FROM legacy_mark WHERE stage = 'core')	标记的建议文字和理由	item_id	本库内唯一	mark_id → editorial_marks	一条改动建议一条	已定
+proposal_change_items	全部	标记与处置	并入	reports	mark_id IN (SELECT mark_id FROM legacy_mark WHERE stage = 'reports')	审稿意见标记的建议文字和理由	item_id	本库内唯一	mark_id → editorial_marks	一条改动建议一条	已定
+proposal_change_items	全部	标记与处置	并入	rest	mark_id IN (SELECT mark_id FROM legacy_mark WHERE stage = 'rest')	文档标记的建议文字和理由	item_id	本库内唯一	mark_id → editorial_marks	一条改动建议一条	已定
+proposal_atomic_groups	全部	标记与处置	并入	core	branch_id IN (SELECT branch_id FROM legacy_branch WHERE stage = 'core')	标记的同组关系	group_id	本库内唯一	branch_id → manuscript_branches	同组的建议一起接受或不接受	已定
+proposal_atomic_groups	全部	标记与处置	并入	reports	branch_id IN (SELECT branch_id FROM legacy_branch WHERE stage = 'reports')	审稿意见标记的同组关系	group_id	本库内唯一	branch_id → manuscript_branches	同组的建议一起接受或不接受	已定
+proposal_atomic_groups	全部	标记与处置	并入	rest	branch_id IN (SELECT branch_id FROM legacy_branch WHERE stage = 'rest')	文档标记的同组关系	group_id	本库内唯一	branch_id → manuscript_branches	同组的建议一起接受或不接受	已定
+proposal_item_decisions	全部	标记与处置	导入	core	item_id IN (SELECT item_id FROM legacy_item WHERE stage = 'core')	处置	decision_id	本库内唯一	decided_revision_id → manuscript_revisions；item_id → proposal_change_items；supersedes_decision_id → proposal_item_decisions	只追加；supersedes_decision_id 连成先后	已定
+proposal_item_decisions	全部	标记与处置	导入	reports	item_id IN (SELECT item_id FROM legacy_item WHERE stage = 'reports')	审稿意见标记的处置	decision_id	本库内唯一	decided_revision_id → manuscript_revisions；item_id → proposal_change_items；supersedes_decision_id → proposal_item_decisions	只追加；supersedes_decision_id 连成先后	已定
+proposal_item_decisions	全部	标记与处置	导入	rest	item_id IN (SELECT item_id FROM legacy_item WHERE stage = 'rest')	文档标记的处置	decision_id	本库内唯一	decided_revision_id → manuscript_revisions；item_id → proposal_change_items；supersedes_decision_id → proposal_item_decisions	只追加；supersedes_decision_id 连成先后	已定
+proposal_decision_reasons	全部	标记与处置	并入	core	decision_id IN (SELECT decision_id FROM legacy_decision WHERE stage = 'core')	处置的理由	decision_id	跟上级表一对一	decision_id → proposal_item_decisions	一条处置最多一条	已定
+proposal_decision_reasons	全部	标记与处置	并入	reports	decision_id IN (SELECT decision_id FROM legacy_decision WHERE stage = 'reports')	审稿意见标记处置的理由	decision_id	跟上级表一对一	decision_id → proposal_item_decisions	一条处置最多一条	已定
+proposal_decision_reasons	全部	标记与处置	并入	rest	decision_id IN (SELECT decision_id FROM legacy_decision WHERE stage = 'rest')	文档标记处置的理由	decision_id	跟上级表一对一	decision_id → proposal_item_decisions	一条处置最多一条	已定
+proposal_decision_feedback	全部	标记与处置	并入	core	decision_id IN (SELECT decision_id FROM legacy_decision WHERE stage = 'core')	处置的补充反馈	feedback_id	本库内唯一	decision_id → proposal_item_decisions；supersedes_feedback_id → proposal_decision_feedback	只追加	提议:P06
+proposal_decision_feedback	全部	标记与处置	并入	reports	decision_id IN (SELECT decision_id FROM legacy_decision WHERE stage = 'reports')	审稿意见标记处置的补充反馈	feedback_id	本库内唯一	decision_id → proposal_item_decisions；supersedes_feedback_id → proposal_decision_feedback	只追加	提议:P06
+proposal_decision_feedback	全部	标记与处置	并入	rest	decision_id IN (SELECT decision_id FROM legacy_decision WHERE stage = 'rest')	文档标记处置的补充反馈	feedback_id	本库内唯一	decision_id → proposal_item_decisions；supersedes_feedback_id → proposal_decision_feedback	只追加	提议:P06
+proposal_decision_drafts	全部	标记与处置	留原件	-	全部	没有定下来的处置；导入后标记仍是待处理	draft_id	本库内唯一	item_id → proposal_change_items	-	提议:P06
+proposal_conflict_drafts	全部	标记与处置	留原件	-	全部	没有定下来的冲突处理	draft_id	本库内唯一	mark_id → editorial_marks	-	提议:P06
+proposal_conflict_deferrals	全部	标记与处置	留原件	-	全部	暂缓处理冲突的记录；标记仍是待处理	deferral_id	本库内唯一	mark_id → editorial_marks	-	提议:P06
+proposal_conflict_outcomes	全部	标记与处置	留原件	-	全部	冲突处理的过程；结果已在处置和标记里	outcome_id	本库内唯一	decision_id → proposal_item_decisions；draft_id → proposal_conflict_drafts；mark_id → editorial_marks；new_mark_id → editorial_marks	-	提议:P06
+proposal_review_positions	全部	标记与处置	留原件	-	全部	逐条处理时停在哪一条，临时状态	branch_id、result_key、ordinal	branch_id、result_key 内	branch_id → manuscript_branches	-	提议:P17
+proposal_decisions	全部	标记与处置	留原件	-	全部	对基线分析结果的决定；分析结果不导入	decision_id	本库内唯一	branch_id → manuscript_branches；current_revision_id → manuscript_revisions；supersedes → proposal_decisions	-	提议:P06
+correction_proposals	全部	标记与处置	并入	rest	全部	标记的来源（由哪条核查结论改来）	mark_id	跟上级表一对一	book_id → books；decision_id → factual_review_decisions；mark_id → editorial_marks；result_id → factual_verification_results	标记本身在 core 已导入，这里只补连线	提议:P21
+dialogue_tasks	全部	标记与处置	留原件	-	全部	选段问答；转成批注的已随标记导入	dialogue_id	本库内唯一	book_id → books；branch_id → manuscript_branches；manuscript_id → manuscripts；revision_id → manuscript_revisions	-	设计提议:OQ-01
+dialogue_attempts	全部	标记与处置	留原件	-	全部	选段问答；转成批注的已随标记导入	attempt_id	本库内唯一	dialogue_id → dialogue_tasks；prior_attempt_id → dialogue_attempts	-	设计提议:OQ-01
+dialogue_attempt_outcomes	全部	标记与处置	留原件	-	全部	选段问答；转成批注的已随标记导入	attempt_id	跟上级表一对一	attempt_id → dialogue_attempts	-	设计提议:OQ-01
+dialogue_conversions	全部	标记与处置	留原件	-	全部	选段问答（标记自己写着来源）	conversion_id	本库内唯一	attempt_id → dialogue_attempts；mark_id → editorial_marks	-	设计提议:OQ-01
+dialogue_execution_bindings	全部	标记与处置	留原件	-	全部	选段问答；转成批注的已随标记导入	attempt_id	跟上级表一对一	attempt_id → dialogue_attempts	-	设计提议:OQ-01
+dialogue_harness_spans	全部	标记与处置	留原件	-	全部	选段问答；转成批注的已随标记导入	attempt_id	跟上级表一对一	attempt_id → dialogue_execution_bindings；harness_session_id → dialogue_execution_bindings	-	设计提议:OQ-01
+review_runs	全部	审阅	摘取	core	json_type(canonical_json, '$.localPlan.options.tables') = 'object' AND NOT EXISTS (SELECT 1 FROM review_runs later WHERE later.book_id = review_runs.book_id AND later.ordinal > review_runs.ordinal AND json_type(later.canonical_json, '$.localPlan.options.tables') = 'object')	规则（本书术语）	review_run_id	本库内唯一	book_id → books；branch_id → manuscript_branches；manuscript_id → manuscripts；manuscript_revision_id → manuscript_revisions	旧库没有本书术语的表：每本书只认最近一次带词表的本机检查，词条在 canonical_json 的 localPlan.options.tables.bookTerms（kind、preferred、variants）	已定
+review_runs	全部	审阅	导入	reports	review_run_id IN (SELECT review_run_id FROM review_run_category_events WHERE state = 'materialized') OR review_run_id IN (SELECT review_run_id FROM review_local_stage_artifacts WHERE state = 'completed')	任务的只读历史（审阅）	review_run_id	本库内唯一	book_id → books；branch_id → manuscript_branches；manuscript_id → manuscripts；manuscript_revision_id → manuscript_revisions	至少一类审阅出了结果的；不能续审	已定
+review_runs	全部	审阅	留原件	-	NOT (review_run_id IN (SELECT review_run_id FROM review_run_category_events WHERE state = 'materialized') OR review_run_id IN (SELECT review_run_id FROM review_local_stage_artifacts WHERE state = 'completed'))	没有出结果的审阅，按没完成的任务算	review_run_id	本库内唯一	book_id → books；branch_id → manuscript_branches；manuscript_id → manuscripts；manuscript_revision_id → manuscript_revisions	-	已定
+review_reports	全部	审阅	导入	reports	全部	只读文档（审阅报告）	report_id	本库内唯一	review_run_id → review_runs	注明来自旧版本；连到它的审阅	已定
+review_findings	全部	审阅	导入	reports	全部	原始发现（只读历史）	review_run_id、finding_id	review_run_id 内	block_id → manuscript_blocks；mark_id → editorial_marks；review_run_id → review_runs	mark_id 连到 core 已导入的标记；没有标记的不算待处理（FR-REV-035）	已定
+review_finding_dispositions	全部	审阅	导入	reports	全部	原始发现的处置	disposition_id	本库内唯一	review_run_id、finding_id → review_findings	只追加	提议:P15
+review_excluded_findings	全部	审阅	导入	reports	全部	原始发现（已舍弃，带理由）	review_run_id、category_id、ordinal	review_run_id、category_id 内	result_set_revision_id → analysis_result_set_revisions；review_run_id → review_runs	不生成标记	提议:P15
+review_finding_revisions	0.7.9 起	审阅	并入	reports	全部	原始发现的改写版	revision_id	本库内唯一	review_run_id、finding_id、previous_revision_id → review_finding_revisions；review_run_id、finding_id、turn_id、turn_outcome → review_finding_dialogue_turns	连到同一条发现，按 ordinal 排	提议:P15
+review_finding_adoptions	0.7.9 起	审阅	并入	reports	全部	原始发现的处置（采用了改写版）	review_run_id、finding_id	review_run_id 内	effect_id → manuscript_effect_receipts；review_run_id、finding_id → review_findings；review_run_id、finding_id、revision_id → review_finding_revisions	每条发现最多一条	提议:P15
+review_finding_dialogue_turns	0.7.9 起	审阅	留原件	-	全部	就一条发现的问答过程；改写和采用已带	turn_id	本库内唯一	review_run_id、finding_id → review_findings；review_run_id、finding_id、based_on_revision_id → review_finding_revisions	-	提议:P15
+review_run_synthesis	0.7.3 起	审阅	并入	reports	全部	任务的只读历史（审阅的总结）	review_run_id	跟上级表一对一	review_run_id → review_runs	一次审阅最多一条	提议:P15
+review_run_authorizations	全部	审阅	留原件	-	全部	旧审阅的内部运行记录	review_run_id	跟上级表一对一	review_run_id → review_runs	-	已定
+review_run_category_events	全部	审阅	留原件	-	全部	旧审阅的内部运行记录	event_id	本库内唯一	result_set_revision_id → analysis_result_set_revisions；review_run_id → review_runs；run_record_id → analysis_run_records	-	已定
+review_run_preference_pins	全部	审阅	留原件	-	全部	旧审阅的内部运行记录	review_run_id、task_intent_id	review_run_id 内	review_run_id → review_runs；task_intent_id → analysis_task_intents	-	已定
+review_run_procedure_pins	全部	审阅	留原件	-	全部	旧审阅的内部运行记录	review_run_id	跟上级表一对一	review_run_id → review_runs	-	已定
+review_local_stage_artifacts	全部	审阅	留原件	-	全部	旧审阅的内部运行记录	review_run_id、sequence	review_run_id 内	review_run_id → review_runs	-	已定
+review_ledgers	0.8.1 起	审阅	留原件	-	全部	旧的统一底账	ledger_id	本库内唯一	book_id → books；manuscript_revision_id → manuscript_revisions；primary_review_run_id → review_runs	-	已定
+review_ledger_revisions	0.8.1 起	审阅	留原件	-	全部	旧的统一底账	ledger_id、revision	ledger_id 内	ledger_id → review_ledgers	-	已定
+review_ledger_entries	0.8.1 起	审阅	留原件	-	全部	旧的统一底账	ledger_id、kind、subject_id、revision	ledger_id、kind、subject_id 内	ledger_id、revision → review_ledger_revisions	-	已定
+review_model_comparisons	0.8.1 起	审阅	留原件	-	全部	模型对比	comparison_id	本库内唯一	review_run_id、finding_id → review_findings	-	设计提议:OQ-01
+review_model_comparison_results	0.8.1 起	审阅	留原件	-	全部	模型对比	comparison_id	跟上级表一对一	comparison_id → review_model_comparisons	-	设计提议:OQ-01
+review_guideline_versions	全部	审阅	导入	rest	全部	规范文件	version_id	本库内唯一	-	这里只有编辑改过的版本（ordinal 从 2 起），第 1 版是旧程序自带的	提议:P02
+analysis_task_intents	全部	任务与分析的内部记录	留原件	-	全部	旧任务	task_intent_id	本库内唯一	book_id → books；predecessor_revision_id → analysis_result_set_revisions	-	已定
+analysis_task_input_checkpoints	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	task_intent_id	跟上级表一对一	branch_id → manuscript_branches；manuscript_id → manuscripts；revision_id → manuscript_revisions；task_intent_id → analysis_task_intents	-	已定
+analysis_task_outcomes	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	outcome_id	本库内唯一	result_set_revision_id → analysis_result_set_revisions；run_record_id → analysis_run_records；task_intent_id → analysis_task_intents	-	已定
+analysis_plan_records	全部	任务与分析的内部记录	留原件	-	全部	旧计划	task_intent_id、plan_version、component	task_intent_id、plan_version 内	task_intent_id → analysis_task_intents	-	已定
+analysis_plan_versions	全部	任务与分析的内部记录	留原件	-	全部	旧计划	plan_version_id	本库内唯一	plan_revision_id → analysis_plan_revisions；task_intent_id → analysis_task_intents	-	已定
+analysis_plan_revisions	全部	任务与分析的内部记录	留原件	-	全部	旧计划	plan_revision_id	本库内唯一	prior_plan_version_id → analysis_plan_versions；task_intent_id → analysis_task_intents	-	已定
+analysis_plan_adaptations	全部	任务与分析的内部记录	留原件	-	全部	旧计划	adaptation_id	本库内唯一	attempt_id → analysis_execution_attempts	-	已定
+analysis_run_authorizations	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	authorization_id	本库内唯一	task_intent_id → analysis_task_intents	-	已定
+analysis_run_records	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	run_record_id	本库内唯一	authorization_id → analysis_run_authorizations；task_intent_id → analysis_task_intents	-	已定
+analysis_run_states	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	run_record_id、sequence	run_record_id 内	run_record_id → analysis_run_records	-	已定
+analysis_execution_attempts	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	attempt_id	本库内唯一	run_record_id → analysis_run_records	-	已定
+analysis_execution_bindings	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	attempt_id	跟上级表一对一	attempt_id → analysis_execution_attempts	-	已定
+analysis_harness_spans	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	span_id	本库内唯一	attempt_id → analysis_execution_attempts	-	已定
+analysis_unit_checkpoints	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	run_record_id、unit_ordinal	run_record_id 内	run_record_id → analysis_run_records	-	已定
+analysis_unit_results	全部	任务与分析的内部记录	留原件	-	全部	基线分析的结果	revision_id、unit_ordinal	revision_id 内	revision_id → analysis_result_set_revisions	-	已定
+analysis_result_sets	全部	任务与分析的内部记录	留原件	-	全部	基线分析的结果	result_set_id	本库内唯一	book_id → books	-	已定
+analysis_result_set_revisions	全部	任务与分析的内部记录	留原件	-	全部	基线分析的结果	revision_id	本库内唯一	attempt_id → analysis_execution_attempts；manuscript_revision_id → manuscript_revisions；result_set_id → analysis_result_sets；run_record_id → analysis_run_records；task_intent_id → analysis_task_intents	-	已定
+analysis_outcome_resolutions	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	resolution_id	本库内唯一	book_id → books	-	已定
+analysis_clarification_requests	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	request_id	本库内唯一	run_record_id → analysis_run_records	-	已定
+analysis_clarification_answers	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	answer_id	本库内唯一	request_id → analysis_clarification_requests	-	已定
+analysis_feedback_signals	全部	任务与分析的内部记录	留原件	-	全部	对基线分析结果的评价；分析结果不导入	signal_id	本库内唯一	book_id → books；supersedes_signal_id → analysis_feedback_signals	-	提议:P11
+task_intent_drafts	全部	任务与分析的内部记录	留原件	-	全部	没开始的任务	draft_id	本库内唯一	book_id → books	-	已定
+task_intent_draft_versions	全部	任务与分析的内部记录	留原件	-	全部	没开始的任务	version_id	本库内唯一	draft_id → task_intent_drafts	-	已定
+task_intent_draft_promotions	全部	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	draft_id	跟上级表一对一	draft_id → task_intent_drafts；review_run_id → review_runs；task_intent_id → analysis_task_intents；version_id → task_intent_draft_versions	-	已定
+task_launch_snapshots	0.7.3 起	任务与分析的内部记录	留原件	-	全部	旧任务的内部记录	client_command_id	本库内唯一	-	-	已定
+task_intents	全部	任务与分析的内部记录	留原件	-	全部	更早的任务表，五代样本里都是空的	task_intent_id	本库内唯一	book_id → books	-	已定
+task_artifact_pins	全部	任务与分析的内部记录	留原件	-	全部	更早的任务表，五代样本里都是空的	task_intent_id	跟上级表一对一	task_intent_id → task_intents	-	已定
+task_manuscript_pins	全部	任务与分析的内部记录	留原件	-	全部	更早的任务表，五代样本里都是空的	task_intent_id	跟上级表一对一	task_intent_id → task_intents	-	已定
+task_input_checkpoints	全部	任务与分析的内部记录	留原件	-	全部	更早的任务表，五代样本里都是空的	task_intent_id	跟上级表一对一	branch_id → manuscript_branches；manuscript_id → manuscripts；revision_id → manuscript_revisions；task_intent_id → task_intents	-	已定
+run_authorizations	全部	任务与分析的内部记录	留原件	-	全部	更早的任务表，五代样本里都是空的	authorization_id	本库内唯一	plan_envelope_sha256 → plan_envelopes；task_intent_id → task_intents	-	已定
+run_records	全部	任务与分析的内部记录	留原件	-	全部	更早的任务表，五代样本里都是空的	run_record_id	本库内唯一	authorization_id → run_authorizations；task_intent_id → task_intents	-	已定
+run_source_scopes	全部	任务与分析的内部记录	留原件	-	全部	更早的任务表，五代样本里都是空的	task_intent_id	跟上级表一对一	task_intent_id → task_intents	-	已定
+execution_plans	全部	任务与分析的内部记录	留原件	-	全部	更早的计划表，五代样本里都是空的	task_intent_id	跟上级表一对一	task_intent_id → task_intents	-	已定
+plan_envelopes	全部	任务与分析的内部记录	留原件	-	全部	更早的计划表，五代样本里都是空的	task_intent_id	跟上级表一对一	task_intent_id → task_intents	-	已定
+provider_resolution_plans	全部	任务与分析的内部记录	留原件	-	全部	更早的计划表，五代样本里都是空的	task_intent_id	跟上级表一对一	task_intent_id → task_intents	-	已定
+procedure_plan_pins	全部	任务与分析的内部记录	留原件	-	全部	旧计划	plan_envelope_sha256	跟上级表一对一	plan_envelope_sha256 → analysis_plan_versions；task_intent_id → analysis_task_intents；version_id → procedure_definition_versions	-	已定
+default_execution_rules	全部	任务与分析的内部记录	留原件	-	全部	“以后自动这样做”的授权；0.9 不承接旧授权	rule_id	本库内唯一	book_id → books	-	提议:P09
+default_execution_rule_versions	全部	任务与分析的内部记录	留原件	-	全部	“以后自动这样做”的授权；0.9 不承接旧授权	rule_version_id	本库内唯一	rule_id → default_execution_rules；source_task_intent_id → analysis_task_intents	-	提议:P09
+default_execution_rule_states	全部	任务与分析的内部记录	留原件	-	全部	“以后自动这样做”的授权；0.9 不承接旧授权	rule_id、sequence	rule_id 内	rule_id → default_execution_rules；rule_version_id → default_execution_rule_versions	-	提议:P09
+background_analysis_enrollments	全部	任务与分析的内部记录	留原件	-	全部	后台自动分析的授权；0.9 不承接旧授权	enrollment_id	本库内唯一	book_id → books	-	提议:P09
+background_analysis_enrollment_versions	全部	任务与分析的内部记录	留原件	-	全部	后台自动分析的授权；0.9 不承接旧授权	enrollment_version_id	本库内唯一	enrollment_id → background_analysis_enrollments	-	提议:P09
+background_analysis_enrollment_states	全部	任务与分析的内部记录	留原件	-	全部	后台自动分析的授权；0.9 不承接旧授权	enrollment_id、sequence	enrollment_id 内	enrollment_id → background_analysis_enrollments；enrollment_version_id → background_analysis_enrollment_versions	-	提议:P09
+procedure_definition_versions	全部	工序与技能	导入	rest	version_id IN (SELECT version_id FROM procedure_version_origins)	审阅方案	version_id	本库内唯一	procedure_id → procedure_definitions	能对应的才导入，对不上的逐条列出【待验】	提议:P08
+procedure_definition_versions	全部	工序与技能	留原件	-	NOT (version_id IN (SELECT version_id FROM procedure_version_origins))	旧程序自带的工序，0.9 由内置技能取代	version_id	本库内唯一	procedure_id → procedure_definitions	-	提议:P08
+procedure_definitions	全部	工序与技能	并入	rest	procedure_id IN (SELECT procedure_id FROM procedure_definition_versions WHERE version_id IN (SELECT version_id FROM procedure_version_origins))	审阅方案（名称和归属）	procedure_id	本库内唯一	-	只取有编辑改版的	提议:P08
+procedure_definitions	全部	工序与技能	留原件	-	procedure_id NOT IN (SELECT procedure_id FROM procedure_definition_versions WHERE version_id IN (SELECT version_id FROM procedure_version_origins))	旧程序自带的工序	procedure_id	本库内唯一	-	-	提议:P08
+procedure_version_origins	全部	工序与技能	并入	rest	全部	审阅方案的来历（从哪一版改来）	version_id	跟上级表一对一	version_id → procedure_definition_versions	每个编辑改版一条	提议:P08
+procedure_version_stops	全部	工序与技能	并入	rest	全部	审阅方案的停用状态	version_id	跟上级表一对一	version_id → procedure_definition_versions	停用的保持停用	提议:P08
+procedure_run_choices	全部	工序与技能	留原件	-	全部	每本书下次运行选哪一版，临时选择	book_id、executor_kind	book_id 内	book_id → books；version_id → procedure_definition_versions	-	提议:P08
+captured_procedures	全部	工序与技能	并入	rest	全部	我的技能（由做过的审阅存下的）	procedure_id	本库内唯一	-	名称和归属	已定
+captured_procedure_versions	全部	工序与技能	导入	rest	全部	我的技能的版本	version_id	本库内唯一	procedure_id → captured_procedures；source_book_id → books；source_review_run_id → review_runs	导入为未启用，原来的启用状态只作提示（FR-SKL-029）	已定
+captured_procedure_states	全部	工序与技能	并入	rest	全部	我的技能（原来的启用状态，只作提示）	version_id、sequence	version_id 内	version_id → captured_procedure_versions	按 sequence 取最后一条	已定
+custom_analysis_dimensions	全部	工序与技能	并入	rest	全部	我的技能（未启用草稿）	dimension_id	本库内唯一	-	名称和归属	设计提议:OQ-01
+custom_analysis_dimension_versions	全部	工序与技能	导入	rest	全部	我的技能的版本（未启用草稿）	version_id	本库内唯一	dimension_id → custom_analysis_dimensions	保留版本先后	设计提议:OQ-01
+custom_analysis_dimension_states	全部	工序与技能	并入	rest	全部	我的技能（原来的状态，只作提示）	version_id、sequence	version_id 内	version_id → custom_analysis_dimension_versions	按 sequence 取最后一条	设计提议:OQ-01
+imported_skills	全部	工序与技能	导入	rest	全部	我的技能（外部导入）	skill_id	本库内唯一	-	source_key 是来源标识，不是路径	已定
+imported_skill_revisions	全部	工序与技能	导入	rest	全部	我的技能的版本	revision_id	本库内唯一	previous_revision_id → imported_skill_revisions；skill_id → imported_skills；snapshot_id、skill_id → imported_skill_snapshots	按 ordinal 排	已定
+imported_skill_snapshots	全部	工序与技能	并入	rest	全部	我的技能的原始内容	snapshot_id	本库内唯一	skill_id → imported_skills	canonical_json 里的 sourcePath 是本机路径，不得带入新库	已定
+imported_skill_states	全部	工序与技能	并入	rest	全部	我的技能（原来的启用状态，只作提示）	revision_id、sequence	revision_id 内	book_id → books；revision_id → imported_skill_revisions	按 sequence 取最后一条	已定
+imported_skill_current_selections	全部	工序与技能	并入	rest	全部	我的技能的当前版本	skill_id、sequence	skill_id 内	revision_id → imported_skill_revisions；skill_id → imported_skills	按 sequence 取最后一条	已定
+imported_skill_retirements	0.7.9 起	工序与技能	并入	rest	全部	我的技能（已停用）	skill_id	跟上级表一对一	revision_id → imported_skill_revisions；skill_id → imported_skills	停用的保持停用	已定
+imported_skill_drafts	0.7.9 起	工序与技能	导入	rest	state = 'pending' AND NOT EXISTS (SELECT 1 FROM imported_skill_drafts later WHERE later.draft_id = imported_skill_drafts.draft_id AND later.version > imported_skill_drafts.version)	我的技能（没存成版本的草稿）	draft_id、version	draft_id 内	-	canonical_json 的 files 是整包内容	提议:P27
+imported_skill_drafts	0.7.9 起	工序与技能	留原件	-	NOT (state = 'pending' AND NOT EXISTS (SELECT 1 FROM imported_skill_drafts later WHERE later.draft_id = imported_skill_drafts.draft_id AND later.version > imported_skill_drafts.version))	已存成版本、已放弃或被后一次改动取代的草稿	draft_id、version	draft_id 内	-	-	提议:P27
+imported_skill_update_candidates	全部	工序与技能	留原件	-	全部	来源有新版时的提示；0.9 重新检查	candidate_id、sequence	candidate_id 内	adopted_revision_id → imported_skill_revisions；base_revision_id → imported_skill_revisions；from_snapshot_id → imported_skill_snapshots；rule_id → imported_skill_update_rules；skill_id → imported_skills；to_snapshot_id → imported_skill_snapshots	-	提议:P27
+imported_skill_update_rules	全部	工序与技能	留原件	-	全部	“自动更新”的授权；0.9 不承接旧授权	rule_id	本库内唯一	revokes_rule_id → imported_skill_update_rules；skill_id → imported_skills	-	提议:P27
+imported_skill_execution_events	0.7.9 起	工序与技能	留原件	-	全部	旧任务的内部记录	skill_id、sequence	skill_id 内	revision_id → imported_skill_revisions；skill_id → imported_skills	-	已定
+developer_capability_proposals	全部	工序与技能	留原件	-	全部	给开发者的能力建议，0.9 没有这个功能	proposal_version_id	本库内唯一	-	-	提议:P23
+developer_capability_proposal_exports	全部	工序与技能	留原件	-	全部	给开发者的能力建议，0.9 没有这个功能	export_id	本库内唯一	proposal_version_id → developer_capability_proposals	-	提议:P23
+house_review_preference_versions	全部	规则、词表与学习	导入	core	NOT EXISTS (SELECT 1 FROM house_review_preference_versions later WHERE later.operational_scope = house_review_preference_versions.operational_scope AND later.ordinal > house_review_preference_versions.ordinal)	规则（本社或本书一层）	version_id	本库内唯一	supersedes_version_id → house_review_preference_versions	canonical_json 的 lines 一行一条规则，bookId 有值的归本书；owner.kind 为 editorial-memory 的行和 rest 的习惯同源，只算一次	设计提议:FR-LIB-049
+house_review_preference_versions	全部	规则、词表与学习	留原件	-	NOT (NOT EXISTS (SELECT 1 FROM house_review_preference_versions later WHERE later.operational_scope = house_review_preference_versions.operational_scope AND later.ordinal > house_review_preference_versions.ordinal))	每个范围只有最后一版在用，更早的版本	version_id	本库内唯一	supersedes_version_id → house_review_preference_versions	-	设计提议:FR-LIB-049
+house_word_list_versions	全部	规则、词表与学习	导入	core	全部	词表	version_id	本库内唯一	previous_version_id、previous_sha256 → house_word_list_versions	每版一条，最后一版在用	已定
+learning_supervision_directives	全部	规则、词表与学习	并入	rest	全部	规则的来源（编辑写下的指示）	directive_id	本库内唯一	supersedes → learning_supervision_directives	生效的内容已在偏好的 lines 里，directive_id 对得上；这里补原话和适用范围	提议:P10
+global_editorial_memory_item_versions	全部	规则、词表与学习	导入	rest	全部	学到的习惯	version_id	本库内唯一	item_id → global_editorial_memory_items；supersedes → global_editorial_memory_item_versions	每版一条；内容是写法规则的转为规则；停用的保持停用	设计提议:FR-LIB-049
+global_editorial_memory_items	全部	规则、词表与学习	并入	rest	全部	学到的习惯（归属和来源）	item_id	本库内唯一	source_signal_id → learning_signals	-	设计提议:FR-LIB-049
+background_memory_versions	0.7.9 起	规则、词表与学习	导入	rest	全部	学到的习惯（后台归纳的）	version_id	本库内唯一	book_id → books；item_id、previous_ordinal、previous_version_id → background_memory_versions；synthesis_run_id → analysis_run_records	没生效的作待确认的规则建议	设计提议:FR-LIB-049
+background_memory_evidence	0.7.9 起	规则、词表与学习	并入	rest	全部	学到的习惯的依据	version_id、event_key	version_id 内	event_key、event_version → learning_material_event_versions；version_id → background_memory_versions	-	设计提议:FR-LIB-049
+learning_eligibility_decisions	全部	规则、词表与学习	导入	rest	choice = 'excluded'	排除标记（不用于学习）	decision_id	本库内唯一	book_id → books；supersedes_decision_id → learning_eligibility_decisions	material_key 指明是哪条材料；同一材料以最后一条为准	设计提议:FR-LIB-049
+learning_eligibility_decisions	全部	规则、词表与学习	并入	rest	choice <> 'excluded'	材料的使用范围（本书、本社、以后再说）	decision_id	本库内唯一	book_id → books；supersedes_decision_id → learning_eligibility_decisions	同一材料以最后一条为准	提议:P10
+learning_signals	全部	规则、词表与学习	并入	rest	全部	学到的习惯的依据	signal_id	本库内唯一	book_id → books	没有被任何习惯引用的也留着，当作来源	提议:P10
+quality_signals	全部	规则、词表与学习	并入	rest	全部	学到的习惯的依据（忽略发现的理由）	signal_id	本库内唯一	book_id → books；disposition_id → review_finding_dispositions；mark_id → editorial_marks；review_run_id、finding_id → review_findings	-	提议:P11
+learning_material_events	0.7.9 起	规则、词表与学习	留原件	-	全部	后台归纳的排队记录	event_key	本库内唯一	book_id → books	-	提议:P10
+learning_material_event_versions	0.7.9 起	规则、词表与学习	留原件	-	全部	后台归纳的排队记录	event_key、version	event_key 内	event_key → learning_material_events；event_key、previous_version → learning_material_event_versions	-	提议:P10
+learning_material_event_processing	0.7.9 起	规则、词表与学习	留原件	-	全部	后台归纳的排队记录	event_key、version、sequence	event_key、version 内	event_key、version → learning_material_event_versions；synthesis_run_id → analysis_run_records	-	提议:P10
+learning_synthesis_events	0.7.9 起	规则、词表与学习	留原件	-	全部	后台归纳的排队记录	synthesis_run_id、event_key	synthesis_run_id 内	event_key、event_version → learning_material_event_versions；synthesis_run_id → analysis_run_records	-	提议:P10
+word_tracked_edit_samples	全部	规则、词表与学习	并入	rest	全部	学到的习惯的依据（从带修订的 Word 稿来）	sample_id	本库内唯一	book_id → books；source_version_id → word_revision_sources	-	提议:P10
+word_tracked_edit_sample_imports	全部	规则、词表与学习	并入	rest	全部	学到的习惯的依据（来自哪次导入）	sample_id、commit_id	sample_id 内	commit_id → word_revision_imports；sample_id → word_tracked_edit_samples	-	提议:P10
+editorial_learning_controls	全部	规则、词表与学习	导入	rest	全部	设置（学习开关）和图书的排除标记	entry_id	本库内唯一	book_id → books	kind 为 switch 的是总开关，book 的是单本书；各取最后一条	提议:P12
+editorial_content_events	0.8.1 起	规则、词表与学习	留原件	-	全部	旧程序自带内容的启停；0.9 的自带内容重做过，对不上	event_id	本库内唯一	book_id → books	-	提议:P16
+standard_tables	0.7.9 起	字表	导入	core	origin <> 'preinstalled'	字表（本社导入的）	table_id	本库内唯一	table_id、current_version_id → standard_table_versions	-	已定
+standard_tables	0.7.9 起	字表	并入	core	origin = 'preinstalled'	字表（0.9 自带的同一张）的启停状态	table_id	本库内唯一	table_id、current_version_id → standard_table_versions	按 preinstalled_key 对应，只取 enabled	提议:P24
+standard_table_versions	0.7.9 起	字表	导入	core	ordinal > 1 OR table_id IN (SELECT table_id FROM standard_tables WHERE origin = 'imported')	字表的版本	version_id	本库内唯一	source_object_digest → content_objects；table_id → standard_tables	编辑改过的自带字表从第 2 版起也算本社的；这类字表的 origin 仍是 preinstalled	已定
+standard_table_versions	0.7.9 起	字表	留原件	-	NOT (ordinal > 1 OR table_id IN (SELECT table_id FROM standard_tables WHERE origin = 'imported'))	旧程序自带的字表，0.9 用自己的那份	version_id	本库内唯一	source_object_digest → content_objects；table_id → standard_tables	-	提议:P24
+standard_table_entries	0.7.9 起	字表	导入	core	version_id IN (SELECT version_id FROM standard_table_versions WHERE ordinal > 1 OR table_id IN (SELECT table_id FROM standard_tables WHERE origin = 'imported'))	字表的条目	version_id、position	version_id 内	-	按 position 排	已定
+standard_table_entries	0.7.9 起	字表	留原件	-	version_id NOT IN (SELECT version_id FROM standard_table_versions WHERE ordinal > 1 OR table_id IN (SELECT table_id FROM standard_tables WHERE origin = 'imported'))	旧程序自带的字表，0.9 用自己的那份	version_id、position	version_id 内	-	-	提议:P24
+library_materials	全部	资料库	导入	rest	全部	资料	material_id	本库内唯一	-	原件在 store 旁的 library-objects 目录，按摘要核对	已定
+library_material_decisions	全部	资料库	并入	rest	全部	资料的归属和可用范围	decision_id	本库内唯一	book_id → books；material_id → library_materials	只追加，同一 kind 以最后一条为准	已定
+material_index_builds	全部	资料库	重建	-	全部	由资料原件重新分段	index_id	本库内唯一	material_id → library_materials	-	提议:P26
+material_index_segments	全部	资料库	重建	-	全部	由资料原件重新分段	index_id、ordinal	index_id 内	index_id → material_index_builds	-	提议:P26
+material_index_vectors	到 0.7.3	资料库	重建	-	全部	旧的相似度数据，0.7.9 起已取消	index_id、embedding、ordinal	index_id、embedding 内	index_id → material_index_builds	-	提议:P26
+material_index_translations	全部	资料库	留原件	-	全部	模型译文，和旧分段绑在一起；要用时在 0.9 重译	index_id、ordinal	index_id 内	index_id → material_index_builds	-	提议:P26
+material_translation_attempts	全部	资料库	留原件	-	全部	旧任务的内部记录	attempt_id	本库内唯一	index_id → material_index_builds	-	已定
+series	全部	书系	导入	rest	全部	书系	series_id	本库内唯一	-	-	已定
+series_membership_changes	全部	书系	导入	rest	全部	书系的成员变更	change_id	本库内唯一	book_id → books；series_id → series；supersedes_change_id → series_membership_changes	原样保留；一本书在多个书系时由编辑选一个（FR-SER-007）	已定
+series_knowledge_items	全部	书系	并入	rest	全部	书系一层的规则或词表条目	item_id	本库内唯一	series_id → series	-	已定
+series_knowledge_revisions	全部	书系	导入	rest	全部	书系一层的规则或词表条目的版本	revision_id	本库内唯一	candidate_version_id → series_knowledge_candidates；item_id → series_knowledge_items；source_book_id → books；supersedes_revision_id → series_knowledge_revisions	最后一版在用	已定
+series_knowledge_candidates	全部	书系	导入	rest	candidate_id NOT IN (SELECT candidate_id FROM series_knowledge_promotions) AND NOT EXISTS (SELECT 1 FROM series_knowledge_candidates later WHERE later.candidate_id = series_knowledge_candidates.candidate_id AND later.version > series_knowledge_candidates.version)	规则建议（待确认）	version_id	本库内唯一	series_id → series；source_book_id → books；supersedes_version_id → series_knowledge_candidates；target_item_id → series_knowledge_items	没有决定过的候选的最后一版	已定
+series_knowledge_candidates	全部	书系	并入	rest	NOT (candidate_id NOT IN (SELECT candidate_id FROM series_knowledge_promotions) AND NOT EXISTS (SELECT 1 FROM series_knowledge_candidates later WHERE later.candidate_id = series_knowledge_candidates.candidate_id AND later.version > series_knowledge_candidates.version))	规则的来历	version_id	本库内唯一	series_id → series；source_book_id → books；supersedes_version_id → series_knowledge_candidates；target_item_id → series_knowledge_items	已决定的候选，或被后一版取代的	已定
+series_knowledge_promotions	全部	书系	并入	rest	全部	规则建议的决定	decision_id	本库内唯一	candidate_version_id → series_knowledge_candidates；revision_id → series_knowledge_revisions	只追加	已定
+series_knowledge_conflicts	全部	书系	导入	rest	全部	规则建议（书系内有冲突，待处理）	revision_id、ordinal	revision_id 内	revision_id → series_knowledge_revisions	连到它所在的那一版条目	已定
+series_retrieval_exclusions	全部	书系	导入	rest	全部	“不参与书系”标记	revision_id	本库内唯一	series_id → series；supersedes_revision_id → series_retrieval_exclusions	只追加；同一 exclusion_id 以最后一条为准	已定
+evaluation_records	全部	评估	导入	reports	全部	只读文档（初评、评估记录）	record_id	本库内唯一	book_id → books；manuscript_id → manuscripts；previous_record_id → evaluation_records；revision_id → manuscript_revisions	连到书和稿件版本	已定
+evaluation_record_entries	全部	评估	导入	reports	全部	只读文档的版本（初评、评估记录）	entry_id	本库内唯一	record_id → evaluation_records	编辑锁定或改过的评分项标“编辑改定”，保留原值（FR-DOC-009）	已定
+evaluation_initial_drafts	全部	评估	并入	reports	全部	只读文档的来源（模型初稿）	record_id	跟上级表一对一	analysis_revision_id → analysis_result_set_revisions；record_id → evaluation_records	-	已定
+evaluation_rewrite_decisions	全部	评估	并入	reports	全部	只读文档的版本（采用或不采用重写的评语）	analysis_revision_id	跟上级表一对一	analysis_revision_id → analysis_result_set_revisions；book_id → books；record_id → evaluation_records；task_intent_id → analysis_task_intents	-	已定
+evaluation_rewrite_tasks	全部	评估	留原件	-	全部	旧任务的内部记录	task_intent_id、prompt_contract_sha256	task_intent_id 内	book_id → books；record_id → evaluation_records；task_intent_id → analysis_task_intents	-	已定
+initial_evaluation_tasks	全部	评估	留原件	-	全部	旧任务的内部记录	task_intent_id、prompt_contract_sha256	task_intent_id 内	task_intent_id → analysis_task_intents	-	已定
+evaluation_profile_versions	全部	评估	导入	rest	全部	评估方案	version_id	本库内唯一	previous_version_id → evaluation_profile_versions	每版一条	提议:P02
+evaluation_preferences	全部	评估	并入	rest	全部	设置（评分校准开关）	preference_id	本库内唯一	supersedes_preference_id → evaluation_preferences	取最后一条；0.9 没有的项写进导入报告	提议:P12
+publication_actuals	全部	评估	导入	rest	全部	评估方案的实际结果（定价、首印数）	actual_id	本库内唯一	book_id → books；publication_version_id → publication_versions；supersedes_actual_id → publication_actuals	只追加	提议:P02
+readers_report_drafts	全部	评估	并入	reports	全部	只读文档（审稿意见）的来源	document_id	跟上级表一对一	analysis_revision_id → analysis_result_set_revisions；book_id → books；document_id → production_documents；record_id → evaluation_records；task_intent_id → analysis_task_intents	连文档和评估记录	已定
+readers_report_tasks	全部	评估	留原件	-	全部	旧任务的内部记录	task_intent_id、prompt_contract_sha256	task_intent_id 内	book_id → books；record_id → evaluation_records；task_intent_id → analysis_task_intents	-	已定
+production_documents	全部	文档	导入	reports	document_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见	document_id	跟上级表一对一	book_id → books；document_id → manuscripts；origin_source_version_id → source_versions	正文在 manuscripts 及其下各表，编号相同	已定
+production_documents	全部	文档	导入	rest	document_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档	document_id	跟上级表一对一	book_id → books；document_id → manuscripts；origin_source_version_id → source_versions	正文在 manuscripts 及其下各表，编号相同	已定
+production_document_versions	全部	文档	导入	reports	document_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见的历史版本	document_id、version	document_id 内	document_id → production_documents；revision_id → manuscript_revisions	连到一个 manuscript_revisions	已定
+production_document_versions	全部	文档	导入	rest	document_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档的历史版本	document_id、version	document_id 内	document_id → production_documents；revision_id → manuscript_revisions	连到一个 manuscript_revisions	已定
+production_document_metadata	全部	文档	并入	reports	document_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见的状态（定稿、已删除）	document_id	跟上级表一对一	document_id → production_documents；type_id → production_document_categories	已删除的保持已删除	已定
+production_document_metadata	全部	文档	并入	rest	document_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档的状态（定稿、已删除）	document_id	跟上级表一对一	document_id → production_documents；type_id → production_document_categories	已删除的保持已删除	已定
+production_document_origin_readings	全部	文档	并入	reports	document_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'reports')	审稿意见的来历（从哪份 Word 来、哪种读法）	document_id	跟上级表一对一	document_id → production_documents；source_version_id → source_versions	-	已定
+production_document_origin_readings	全部	文档	并入	rest	document_id IN (SELECT manuscript_id FROM legacy_manuscript WHERE stage = 'rest')	文档的来历（从哪份 Word 来、哪种读法）	document_id	跟上级表一对一	document_id → production_documents；source_version_id → source_versions	-	已定
+production_document_categories	全部	文档	导入	rest	type_id LIKE 'custom-%'	文档类型（编辑自建的）	type_id	本库内唯一	-	按 FR-DOC-045 归入模板	提议:P28
+production_document_categories	全部	文档	留原件	-	type_id NOT LIKE 'custom-%'	旧程序自带的文档类型	type_id	本库内唯一	-	-	提议:P28
+production_document_type_decisions	全部	文档	留原件	-	全部	某本书用不用某类文档，0.9 不分	decision_id	本库内唯一	book_id → books	-	提议:P28
+production_document_workflow_instances	全部	文档	留原件	-	全部	文档的审批阶段，0.9 没有这个功能	document_id	跟上级表一对一	document_id → production_documents	-	提议:P28
+production_document_phase_transitions	全部	文档	留原件	-	全部	文档的审批阶段，0.9 没有这个功能	transition_id	本库内唯一	document_id → production_document_workflow_instances	-	提议:P28
+production_document_deliveries	全部	文档	留原件	-	全部	文档交付记录（FR-LIB-050）	delivery_id	本库内唯一	book_id → books；document_id → production_documents；revision_id → manuscript_revisions	-	已定
+writing_drafts	全部	文档	并入	rest	全部	文档（写作草稿）的来源	document_id	跟上级表一对一	analysis_revision_id → analysis_result_set_revisions；book_id → books；document_id → production_documents；task_intent_id → analysis_task_intents	-	已定
+writing_tasks	全部	文档	留原件	-	全部	旧任务的内部记录	task_intent_id、prompt_contract_sha256	task_intent_id 内	baseline_revision_id → analysis_result_set_revisions；book_id → books；evaluation_record_id → evaluation_records；task_intent_id → analysis_task_intents	-	已定
+earlier_exemplar_versions	全部	文档	导入	rest	全部	范例	revision_id	本库内唯一	book_id → earlier_exemplar_books	-	已定
+earlier_exemplar_books	全部	文档	并入	rest	全部	范例的书名	book_id	本库内唯一	-	-	已定
+earlier_exemplar_eligibility	全部	文档	并入	rest	全部	范例能不能用	decision_id	本库内唯一	revision_id → earlier_exemplar_versions	只追加，以最后一条为准	已定
+delivery_draft_versions	0.8.1 起	文档	导入	rest	全部	文档（给作者的提纲）的版本	draft_id	本库内唯一	book_id → books；revision_id → manuscript_revisions	同一 draft_id 的多行是一份文档的多版	提议:P14
+author_outline_exports	0.8.1 起	文档	留原件	-	全部	提纲的导出记录；destination 是本机路径	export_id	本库内唯一	draft_id → delivery_draft_versions	-	提议:P14
+author_outline_receipts	0.8.1 起	文档	留原件	-	全部	提纲的导出记录	export_id	跟上级表一对一	export_id → author_outline_exports	-	提议:P14
+author_outline_deliveries	0.8.1 起	文档	留原件	-	全部	文档交付记录（FR-LIB-050）	export_id	跟上级表一对一	export_id → author_outline_receipts	-	已定
+returned_agreement_revisions	0.8.1 起	返稿约定	导入	rest	全部	返稿约定	export_id、thread_id、revision	export_id、thread_id 内	export_id → author_outline_deliveries；reply_id、claim_revision → returned_thread_claims	同一 export_id、thread_id 是一条约定的历次改动	已定
+returned_agreement_acknowledgements	0.8.1 起	返稿约定	并入	rest	全部	返稿约定（编辑看过变化）	export_id、thread_id、change_id	export_id、thread_id 内	export_id、thread_id、revision → returned_agreement_revisions	-	提议:P13
+returned_thread_files	0.8.1 起	返稿约定	并入	rest	全部	返稿约定的依据（发给作者的是哪份文件）	export_id	跟上级表一对一	export_id → author_outline_exports	-	提议:P13
+returned_thread_reads	0.8.1 起	返稿约定	并入	rest	全部	返稿约定的依据（作者的回复）	return_id	本库内唯一	export_id → author_outline_deliveries	-	提议:P13
+returned_thread_claims	0.8.1 起	返稿约定	并入	rest	全部	返稿约定的依据（回复是谁写的）	reply_id、revision	reply_id 内	return_id → returned_thread_reads	-	提议:P13
+returned_review_confirmations	0.8.1 起	返稿约定	并入	rest	全部	返稿约定（按哪一稿核过）	confirmation_id	本库内唯一	book_id → books；export_id → author_outline_deliveries；reimport_record_id → manuscript_reimport_records；revision_id → manuscript_revisions	连到返稿的稿次	提议:P13
+returned_review_withdrawals	0.8.1 起	返稿约定	并入	rest	全部	返稿约定（撤回了核过的结论）	confirmation_id	跟上级表一对一	confirmation_id → returned_review_confirmations	-	提议:P13
+publication_versions	全部	发稿与维护	导入	rest	全部	发稿版本	publication_version_id	本库内唯一	book_id → books；branch_id → manuscript_branches；manuscript_id → manuscripts；milestone_id → milestone_versions；revision_id → manuscript_revisions	标在 core 已导入的版本上	提议:P02
+publication_events	全部	发稿与维护	留原件	-	全部	发稿后的提醒记录，没有编辑写的内容	event_id	本库内唯一	book_id → books；publication_version_id → publication_versions	-	提议:P07
+public_release_permissions	全部	发稿与维护	留原件	-	全部	公开发布的许可，0.9 没有这个功能	permission_id	本库内唯一	book_id → books；publication_version_id → publication_versions；revision_id → manuscript_revisions	-	提议:P07
+book_delivery_package_versions	全部	发稿与维护	导入	rest	全部	图书交付包	package_version_id	本库内唯一	book_id → books；prior_version_id → book_delivery_package_versions；publication_version_id → publication_versions	冻结清单，旧版不动	提议:P02
+book_delivery_package_exports	全部	发稿与维护	留原件	-	全部	交付包的导出记录；folder 是本机路径	export_id	本库内唯一	book_id → books；package_version_id → book_delivery_package_versions	-	提议:P22
+book_delivery_package_export_files	全部	发稿与维护	留原件	-	全部	交付包的导出记录	export_id、position	export_id 内	export_id → book_delivery_package_exports；preparation_id → export_preparations	-	提议:P22
+maintenance_cases	全部	发稿与维护	导入	rest	全部	出版后维护记录	case_id	本库内唯一	book_id → books；publication_version_id → publication_versions；revision_id → manuscript_revisions	-	提议:P02
+maintenance_case_revisions	全部	发稿与维护	导入	rest	全部	出版后维护记录的进展	case_id、revision	case_id 内	case_id → maintenance_cases；link_errata_version_id → maintenance_errata_versions；link_mark_id → editorial_marks；link_publication_version_id → publication_versions	只追加	提议:P02
+maintenance_errata_versions	全部	发稿与维护	导入	rest	全部	出版后维护记录的勘误稿	errata_version_id	本库内唯一	case_id → maintenance_cases	每版一条	提议:P02
+export_preparations	全部	发稿与维护	留原件	-	全部	导出记录；destination 是本机路径	preparation_id	本库内唯一	book_id → books；revision_id → manuscript_revisions	-	提议:P22
+export_approvals	全部	发稿与维护	留原件	-	全部	导出记录	approval_id	本库内唯一	preparation_id → export_preparations	-	提议:P22
+export_receipts	全部	发稿与维护	留原件	-	全部	导出记录；final_path 是本机路径	receipt_id	本库内唯一	approval_id → export_approvals；preparation_id → export_preparations	-	提议:P22
+research_evidence	全部	来源与核查	导入	rest	全部	核查证据	evidence_id	本库内唯一	book_id → books；content_sha256 → research_evidence_contents	摘录、网址、取得时间	已定
+research_evidence_contents	全部	来源与核查	并入	rest	全部	核查证据的原文	content_sha256	本库内唯一	-	按 content_sha256 核对，几条证据可以共用一份	已定
+research_evidence_materials	全部	来源与核查	并入	rest	全部	核查证据和资料的连线	evidence_id	跟上级表一对一	evidence_id → research_evidence；material_id → library_materials	-	已定
+research_evidence_units	全部	来源与核查	留原件	-	全部	旧任务的内部记录	run_record_id、unit_ordinal	run_record_id 内	book_id → books	-	已定
+research_evidence_unit_revisions	全部	来源与核查	留原件	-	全部	旧任务的内部记录	run_record_id、unit_ordinal、revision	run_record_id、unit_ordinal 内	book_id → books；run_record_id、unit_ordinal → research_evidence_units	-	已定
+factual_verification_results	全部	来源与核查	导入	rest	全部	断言和核查结论	result_id	本库内唯一	block_id → manuscript_blocks；book_id → books；manuscript_revision_id → manuscript_revisions；review_run_id → review_runs；revision_id → analysis_result_set_revisions；run_record_id → analysis_run_records	同一 assertion_key 的多行是一条断言的历次结论	已定
+factual_review_decisions	全部	来源与核查	导入	rest	全部	核查结论的处置	decision_id	本库内唯一	book_id → books；result_id → factual_verification_results	只追加；bound_version 指明对哪一次结论	已定
+factual_run_assurance	全部	来源与核查	留原件	-	全部	旧任务的内部记录	run_record_id	跟上级表一对一	book_id → books；run_record_id → analysis_run_records；task_intent_id → analysis_task_intents	-	已定
+factual_claim_sessions	全部	来源与核查	留原件	-	全部	旧任务的内部记录	session_id	本库内唯一	run_record_id → analysis_run_records	-	已定
+factual_claim_events	全部	来源与核查	留原件	-	全部	旧任务的内部记录	session_id、sequence	session_id 内	session_id → factual_claim_sessions	-	已定
+factual_claim_ledgers	全部	来源与核查	留原件	-	全部	旧任务的内部记录	run_record_id	跟上级表一对一	run_record_id → analysis_run_records	-	已定
+model_service_connections	全部	设置与库本身	导入	core	全部	模型服务设置	connection_id	本库内唯一	-	不含密钥；credential_reference 是本机保险箱里的条目名	提议:P25
+model_role_choices	0.7.9 起	设置与库本身	并入	core	全部	模型服务设置（各类工作用哪个模型）	role_id	本库内唯一	connection_id → model_service_connections	旧的角色对到 0.9 的低、中、高档；对不上的留空让编辑选	提议:P25
+search_backend_connections	全部	设置与库本身	导入	core	全部	搜索服务设置	backend_id	本库内唯一	-	不含密钥；credential_reference 同上	提议:P25
+search_backend_fallback	全部	设置与库本身	并入	core	全部	搜索服务设置（备用的那一个）	singleton	本库内唯一	-	-	提议:P25
+backup_preferences	全部	设置与库本身	并入	core	全部	设置（自动备份开关）	preference_id	本库内唯一	supersedes_preference_id → backup_preferences	取最后一条	提议:P12
+scheduled_backups	全部	设置与库本身	留原件	-	全部	旧程序做过的自动备份	backup_id	本库内唯一	-	-	提议:P22
+scheduled_backup_removals	全部	设置与库本身	留原件	-	全部	旧程序做过的自动备份	removal_id	本库内唯一	backup_id → scheduled_backups	-	提议:P22
+store_versions	全部	设置与库本身	留原件	-	全部	旧库自己的版本历史；导入报告写明来自哪一版	record_id	本库内唯一	supersedes_record_id → store_versions	-	提议:P22
+database_export_preparations	全部	设置与库本身	留原件	-	全部	整库导出的记录；destination 是本机路径	preparation_id	本库内唯一	-	-	提议:P22
+database_export_approvals	全部	设置与库本身	留原件	-	全部	整库导出的记录	approval_id	本库内唯一	preparation_id → database_export_preparations	-	提议:P22
+database_export_receipts	全部	设置与库本身	留原件	-	全部	整库导出的记录；final_path 是本机路径	receipt_id	本库内唯一	approval_id → database_export_approvals；preparation_id → database_export_preparations	-	提议:P22
+database_merges	全部	设置与库本身	留原件	-	全部	合并其他库的记录；图书已在各表里	merge_id	本库内唯一	-	-	提议:P22
+database_merge_books	全部	设置与库本身	留原件	-	全部	合并其他库的记录	merge_id、ordinal	merge_id 内	merge_id → database_merges	-	提议:P22
+database_replacements	全部	设置与库本身	留原件	-	全部	整库替换的记录	replacement_id	本库内唯一	-	-	提议:P22

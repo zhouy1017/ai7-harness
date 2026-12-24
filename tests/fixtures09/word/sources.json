@@ -1,0 +1,117 @@
+{
+  "format": "ai7.fixture-sources/1",
+  "files": [
+    {
+      "path": "chapters.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "99f21e0fffac10390b26e62b104d3744356f2018e5aeb38b1900cf720697f3fb",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "damaged.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "e16cf7fe2e7892fdce5b2694aa00889cf58df1821d03445e6c08d7c2c0e2fdde",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "embedded-object.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "fdde1b556f0c40731e4d4e961126773533ed94f207e583c30bc8785e891abc72",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "encrypted.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "43cea56d523a8b6f7ea7cb24c639bccee88c8c2b2e2b807207f23c9016301560",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "expected.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "37cacb6dfd709589ff23901a395a8e9401231175153e347cae43dcb158bc7ab6",
+      "basis": "逐项期望，引用的都是自拟文字"
+    },
+    {
+      "path": "external-entity.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "12fae6e33ad612f116821dfdcde0402bc4264fd7863bfbd24843bc85ea1e8638",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "foreign-chunk.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "883280cf2553b2736df6bb32525104bb0a5badd42e4c25a31994cb0d6eb5b679",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "macro.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "d88415108dd60ef86d1669fcfe41b2390777067f6605c77daa9d638989079ac1",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "make.py",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f02c1d2a6bf721988462e16e4b761619961e8ed391f26ba8d5a8e61b1ceb134b",
+      "basis": "生成样例的脚本，文字自拟"
+    },
+    {
+      "path": "old-format.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "0e2d2517cbb84323f43e3e3fe8ba655090c8beff7dd6a16cd3cde003b20d5933",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "oversized.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "09d0af58edffd83cdca69d1f8b2396e71f6368b3f1da0fc30c09ff16a1b3e55b",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "point-comment.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "68f985e18c6ff26e10d3d56a92f2a52540e01f8f3054ffe8cc623f32c0edf207",
+      "basis": "由 make.py 生成，文字自拟"
+    },
+    {
+      "path": "README.md",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "336490f3fd2d97f3f8cd04f7748c267b7463e4cc7718c36da9858a868bd22c0d",
+      "basis": "说明文字，不含书稿内容"
+    },
+    {
+      "path": "revised.docx",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "ce6acfb0e0811b5145ed68a34670b2e196e91411503bbd670f04699665e23f15",
+      "basis": "由 make.py 生成，文字自拟"
+    }
+  ]
+}
