@@ -3,11 +3,12 @@ import { Editor, type Refusal } from "../editor/editor";
 import type { DataVersion } from "../generated/DataVersion";
 import type { ManuscriptSummary } from "../generated/ManuscriptSummary";
 import type { Paragraph } from "../generated/Paragraph";
+import type { ParagraphId } from "../generated/ParagraphId";
 import type { ServiceError } from "../generated/ServiceError";
 import { type Link, ServiceClient } from "../transport/client";
 import { type Host, toFailure } from "../transport/host";
 import { errorText } from "./errorText";
-import "./page.css";
+import { Store } from "./store";
 
 /** 要关窗口时，最多等保存多久。要比壳的 `close_grace` 短，页面才来得及答复。 */
 const CLOSE_WAIT_MS = 3000;
@@ -18,7 +19,27 @@ const REFUSALS: Record<Refusal, string> = {
   drop: "这一版还不能拖动文字，请用剪切和粘贴。稿件没有变。",
 };
 
-type Button = [label: string, act: () => unknown];
+export type Button = [label: string, act: () => unknown];
+
+/** 同一段在两边的文字。`saved` 没有，就是服务里已经没有这一段了。 */
+export interface Difference {
+  paragraph: ParagraphId;
+  saved: string | undefined;
+  draft: string;
+}
+
+export interface Notice {
+  text: string;
+  buttons: Button[];
+  differences?: Difference[];
+}
+
+/** 页面上要显示的全部内容。编辑器自己画的除外。 */
+export interface View {
+  title: string;
+  status: string;
+  notice?: Notice | undefined;
+}
 
 interface Saved {
   paragraphs: Paragraph[];
@@ -32,38 +53,29 @@ interface Opened {
 }
 
 /**
- * 骨架页面：打开第一部稿件，编辑，保存。用原生写法，正式界面做好后整个换掉（T-005 起）；
- * 要留下来的是它用到的 `Editor`、`Drafts` 和 `ServiceClient`。
+ * 一部打开的稿件：连接、草稿、编辑器，都归它，不归页面。页面只把 `view` 画出来，把 `element` 摆上去；
+ * 页面怎么重画、收起来还是拆掉，编辑器都还是这一个。
  */
-export class Page {
+export class Session {
+  readonly view = new Store<View>({ title: "AI7", status: "正在打开…" });
+  /** 编辑器在这里面。 */
+  readonly element = document.createElement("div");
   readonly #host: Host;
   readonly #client: ServiceClient;
-  readonly #title = element("h1", "AI7");
-  readonly #status = element("span", "正在打开…");
-  readonly #notice = element("section");
-  readonly #body = element("main");
   #open: Opened | undefined;
   #loading = false;
   #closing = false;
 
-  constructor(root: HTMLElement, host: Host) {
+  constructor(host: Host) {
     this.#host = host;
-    const bar = element("header");
-    bar.className = "ai7-bar";
-    bar.append(this.#title, this.#status);
-    this.#status.setAttribute("role", "status");
-    this.#notice.className = "ai7-notice";
-    this.#notice.setAttribute("role", "alert");
-    this.#notice.hidden = true;
-    root.replaceChildren(bar, this.#notice, this.#body);
     this.#client = new ServiceClient(host, {
       onLink: (link) => this.#onLink(link),
       onChanged: ({ book, area, version }) => {
         const open = this.#open;
         if (!open || book !== open.summary.book || area !== "text") return;
-        if (version > open.drafts.version) void this.#refresh();
+        if (version > open.drafts.version) void this.refresh();
       },
-      onMissed: () => void this.#refresh(),
+      onMissed: () => void this.refresh(),
       onCloseAsked: () => void this.#close(),
     });
   }
@@ -77,17 +89,17 @@ export class Page {
         if (this.#open) {
           this.#showSaveState(this.#open.drafts.state);
           this.#open.drafts.resume();
-          void this.#refresh();
+          void this.refresh();
         } else {
           void this.#openFirst();
         }
         break;
       case "interrupted":
         this.#hideNotice();
-        this.#status.textContent = "后台服务断开了，正在重新连接…";
+        this.#show({ status: "后台服务断开了，正在重新连接…" });
         break;
       case "stopped":
-        this.#status.textContent = "后台服务已停下";
+        this.#show({ status: "后台服务已停下" });
         this.#showError(link.error, this.#saveCopyButtons());
         break;
     }
@@ -98,7 +110,7 @@ export class Page {
       const list = await this.#client.read({ name: "manuscript.list" });
       const summary = list?.value[0];
       if (!summary) {
-        this.#status.textContent = "还没有稿件";
+        this.#show({ status: "还没有稿件" });
         return;
       }
       const saved = (await this.#readAll(summary))!;
@@ -109,21 +121,20 @@ export class Page {
         (op, id) => this.#client.write(op, id),
         (state) => this.#showSaveState(state),
       );
-      const editor = new Editor(this.#body, saved.paragraphs, {
+      const editor = new Editor(this.element, saved.paragraphs, {
         onEdit: (changes) => drafts.add(changes),
         onPending: () => this.#showSaveState(drafts.state),
         onRefused: (what) => {
           // 正显示着更要紧的事，就不盖掉它。
           const calm = ["saved", "saving"].includes(drafts.state.kind);
           if (calm && this.#client.link.state === "ready") {
-            this.#showNotice(
-              [REFUSALS[what]],
-              [["知道了", () => this.#hideNotice()]],
-            );
+            this.#showNotice(REFUSALS[what], [
+              ["知道了", () => this.#hideNotice()],
+            ]);
           }
         },
       });
-      this.#title.textContent = summary.title;
+      this.#show({ title: summary.title });
       this.#open = { summary, editor, drafts };
       this.#showSaveState(drafts.state);
       editor.focus();
@@ -131,7 +142,7 @@ export class Page {
   }
 
   /** 服务里的内容可能变了。没有草稿就换成新的；有草稿就不动，提交时自然知道过期没有。 */
-  async #refresh(): Promise<void> {
+  async refresh(): Promise<void> {
     const open = this.#open;
     if (!open) return;
     const drafting = () => open.drafts.unsaved || open.editor.hasPending;
@@ -200,15 +211,17 @@ export class Page {
     if (this.#client.link.state !== "ready") return;
     switch (state.kind) {
       case "saved":
-        this.#status.textContent = this.#open?.editor.hasPending
-          ? "有改动，马上保存…"
-          : "已保存";
+        this.#show({
+          status: this.#open?.editor.hasPending
+            ? "有改动，马上保存…"
+            : "已保存",
+        });
         break;
       case "saving":
-        this.#status.textContent = "正在保存…";
+        this.#show({ status: "正在保存…" });
         break;
       case "held": {
-        this.#status.textContent = "还没存好";
+        this.#show({ status: "还没存好" });
         const label =
           state.error.next === "check_result" ? "查一下结果" : "再试一次";
         this.#showError(state.error, [
@@ -224,7 +237,7 @@ export class Page {
         break;
       }
       case "conflict":
-        this.#status.textContent = "没有存进去，草稿还在";
+        this.#show({ status: "没有存进去，草稿还在" });
         this.#showError(state.error, this.#conflictButtons());
         break;
     }
@@ -243,21 +256,16 @@ export class Page {
     await this.#load(async () => {
       const saved = (await this.#readAll(open.summary))!;
       const theirs = new Map(saved.paragraphs.map((one) => [one.id, one.text]));
-      const list = element("dl");
-      list.className = "ai7-compare";
-      for (const { id, text } of open.editor.paragraphs()) {
-        const other = theirs.get(id);
-        if (other === text) continue;
-        list.append(
-          element("dt", "已保存的"),
-          element("dd", other ?? "（这一段已经不在了）"),
-          element("dt", "你的草稿"),
-          element("dd", text),
-        );
-      }
-      if (!list.hasChildNodes()) list.append(element("dt", "两边文字一样。"));
-      this.#notice.querySelector("dl")?.remove();
-      this.#notice.append(list);
+      const differences = open.editor
+        .paragraphs()
+        .map(({ id, text }) => ({
+          paragraph: id,
+          saved: theirs.get(id),
+          draft: text,
+        }))
+        .filter(({ saved, draft }) => saved !== draft);
+      const { notice } = this.view.value;
+      if (notice) this.#show({ notice: { ...notice, differences } });
     });
   }
 
@@ -284,7 +292,7 @@ export class Page {
       .join("");
     try {
       const saved = await this.#host.saveCopy(`${summary.title}.txt`, text);
-      if (saved) this.#status.textContent = "已另存成文件";
+      if (saved) this.#show({ status: "已另存成文件" });
     } catch (caught) {
       this.#showError(toFailure(caught).error, this.#saveCopyButtons());
     }
@@ -308,14 +316,11 @@ export class Page {
         return;
       }
       await this.#host.answerClose(false);
-      this.#showNotice(
-        ["还有文字没有保存，窗口先没有关。"],
-        [
-          ...this.#saveCopyButtons(),
-          ["不保存，直接关", () => this.#host.answerClose(true)],
-          ["先不关", () => this.#afterStaying(open)],
-        ],
-      );
+      this.#showNotice("还有文字没有保存，窗口先没有关。", [
+        ...this.#saveCopyButtons(),
+        ["不保存，直接关", () => this.#host.answerClose(true)],
+        ["先不关", () => this.#afterStaying(open)],
+      ]);
     } finally {
       this.#closing = false;
     }
@@ -331,33 +336,18 @@ export class Page {
 
   #showError(error: ServiceError, buttons: Button[]): void {
     const { what, impact, action } = errorText(error);
-    this.#showNotice([what, impact, action], buttons);
+    this.#showNotice(what + impact + action, buttons);
   }
 
-  #showNotice(lines: string[], buttons: Button[]): void {
-    this.#notice.replaceChildren(
-      element("p", lines.join("")),
-      ...buttons.map(([label, act]) => {
-        const button = element("button", label);
-        button.type = "button";
-        button.addEventListener("click", () => void act());
-        return button;
-      }),
-    );
-    this.#notice.hidden = false;
+  #showNotice(text: string, buttons: Button[]): void {
+    this.#show({ notice: { text, buttons } });
   }
 
   #hideNotice(): void {
-    this.#notice.hidden = true;
-    this.#notice.replaceChildren();
+    this.#show({ notice: undefined });
   }
-}
 
-function element<Tag extends keyof HTMLElementTagNameMap>(
-  tag: Tag,
-  text = "",
-): HTMLElementTagNameMap[Tag] {
-  const made = document.createElement(tag);
-  made.textContent = text;
-  return made;
+  #show(change: Partial<View>): void {
+    this.view.set({ ...this.view.value, ...change });
+  }
 }

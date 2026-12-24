@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
+    "preact": "11.3.0",
     "prosemirror-model": "1.26.0",
     "prosemirror-state": "1.4.4",
     "prosemirror-transform": "1.13.1",

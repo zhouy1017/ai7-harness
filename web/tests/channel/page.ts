@@ -1,6 +1,6 @@
 // 正式的页面，只把壳换成测试进程里的那一个。不进产品。
 
-import { Page } from "../../src/shell/page";
+import { mountPage } from "../../src/shell/page";
 import { type Host, toFailure } from "../../src/transport/host";
 import type { FromPage, ToPage } from "../support/shell";
 
@@ -38,4 +38,4 @@ const host: Host = {
   answerClose: (close) => call({ command: "answer_close", close }),
 };
 
-new Page(document.querySelector<HTMLElement>("#app")!, host);
+mountPage(document.querySelector<HTMLElement>("#app")!, host);
