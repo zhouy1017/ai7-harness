@@ -208,7 +208,8 @@
       ],
       "allowed_write_paths": [
         "web/**",
-        "docs/0.9/adr/0004-rebuild-the-front-end-behind-one-transport.md"
+        "docs/0.9/adr/0004-rebuild-the-front-end-behind-one-transport.md",
+        "tools/deps/web.tsv"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R0-8",
