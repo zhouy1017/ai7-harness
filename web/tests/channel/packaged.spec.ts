@@ -3,6 +3,7 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { build } from "vite";
+import { LINE_END } from "../support/keys";
 import type { FromPage, ToPage } from "../support/shell";
 import { buildShell, DataDir, Shell } from "../support/shell";
 
@@ -50,7 +51,7 @@ test("打包后的页面在正式的限制下能编辑保存，联不了网", as
   await expect(status).toHaveText("已保存");
   const title = page.locator(".ai7-editor p").first();
   await title.click();
-  await page.keyboard.press("End");
+  await page.keyboard.press(LINE_END);
   await page.keyboard.type("，打包后");
   await expect.poll(() => shell.commits.length).toBe(1);
   await expect(status).toHaveText("已保存");

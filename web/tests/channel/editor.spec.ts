@@ -6,6 +6,7 @@ import {
 } from "@playwright/test";
 import type { DataVersion } from "../../src/generated/DataVersion";
 import type { ParagraphId } from "../../src/generated/ParagraphId";
+import { LINE_END, LINE_START } from "../support/keys";
 import { buildShell, DataDir, Shell } from "../support/shell";
 
 // 正式的页面和编辑器、正式的壳逻辑、真的服务进程，一起跑。没有的只是 Tauri 的窗口和它那一层传话。
@@ -39,7 +40,7 @@ const button = (page: Page, name: string) => page.getByRole("button", { name });
 /** 点到这一段的末尾。第 0 段是书名“朝花夕拾”。 */
 async function toEnd(page: Page, index = 0): Promise<void> {
   await paragraph(page, index).click();
-  await page.keyboard.press("End");
+  await page.keyboard.press(LINE_END);
 }
 
 /** 关掉这个壳和服务，另开一套，看存下来的到底是什么。 */
@@ -297,7 +298,7 @@ test.describe("现在还做不了的", () => {
     await page.keyboard.press("Enter");
     await refused();
     await paragraph(page, 1).click();
-    await page.keyboard.press("Home");
+    await page.keyboard.press(LINE_START);
     await page.keyboard.press("Backspace");
     await refused();
     await toEnd(page);
