@@ -103,7 +103,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-001.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-002",
@@ -135,7 +135,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-002.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-003",

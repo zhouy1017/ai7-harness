@@ -59,6 +59,9 @@ jobs:
       - name: 依赖方向
         run: bash scripts/check_deps.sh
 
+      - name: 夹具来源
+        run: bash tools/admission/check.sh
+
       - name: 格式和静态检查
         run: |
           cargo fmt --all --check
