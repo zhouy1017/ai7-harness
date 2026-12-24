@@ -67,7 +67,15 @@
         "docs/0.9/plan.md#R0-1,P-2",
         "docs/0.9/adr/0028-repository-layout-and-document-authority.md#@1,@2,@3",
         "docs/0.9/adr/0029-error-model.md",
-        "docs/0.9/verification.md#§合入门禁"
+        "docs/0.9/verification.md#§合入门禁",
+        "docs/specs/01-storage-and-data.md#§落位",
+        "docs/specs/02-manuscript-and-word.md#§落位",
+        "docs/specs/03-runtime-and-tasks.md#§落位",
+        "docs/specs/04-review-and-documents.md#§落位",
+        "docs/specs/05-knowledge-learning-series.md#§落位",
+        "docs/specs/06-model-channel.md#§落位",
+        "docs/specs/07-front-end.md#§落位",
+        "docs/0.9/plan.md#~提交编辑"
       ],
       "acceptance_cmd": "cargo test --locked --workspace && bash scripts/check_deps.sh && pnpm --dir web install --frozen-lockfile && pnpm --dir web build",
       "card_path": "tasks/cards/T-000.md",
@@ -110,7 +118,9 @@
         "tests/fixtures09/legacy/**",
         "tests/fixtures09/word/**",
         "tests/fast/legacy/**",
-        "docs/0.9/legacy-map/**"
+        "docs/0.9/legacy-map/**",
+        "Cargo.toml",
+        "Cargo.lock"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#P-4",
@@ -118,7 +128,8 @@
         "docs/0.9/srs/functions-a.md#§F-LIB-04",
         "docs/0.9/srs/quality.md#§NFR-DATA-03",
         "docs/0.9/srs/quality.md#§NFR-COMPAT-03",
-        "docs/0.9/verification.md#§数据迁移"
+        "docs/0.9/verification.md#§数据迁移",
+        "docs/0.9/plan.md#§从 0.8.2 带走的素材"
       ],
       "acceptance_cmd": "bash tools/admission/check.sh && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-002.md",
@@ -175,9 +186,10 @@
         "docs/0.9/adr/0003-separate-rust-service-process.md",
         "docs/0.9/adr/0005-private-versioned-channel-with-events.md",
         "docs/0.9/architecture.md#§进程与生命周期",
-        "docs/0.9/srs/quality.md#§NFR-SEC-04"
+        "docs/0.9/srs/quality.md#§NFR-SEC-04",
+        "docs/0.9/plan.md#~提交编辑"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast channel:: && cargo build --locked --manifest-path desktop/Cargo.toml",
+      "acceptance_cmd": "cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast channel:: && bash desktop/prepare.sh && cargo build --locked --manifest-path desktop/Cargo.toml",
       "card_path": "tasks/cards/T-004.md",
       "status": "pending"
     },
@@ -216,7 +228,9 @@
         "desktop/**",
         "tools/desktop-driver/**",
         "tests/desktop/**",
-        "docs/0.9/trials/r0-windows.md"
+        "docs/0.9/trials/r0-windows.md",
+        "Cargo.toml",
+        "Cargo.lock"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R0-2,R0-6,R0-7",
@@ -240,12 +254,16 @@
       "allowed_write_paths": [
         "desktop/**",
         "tools/desktop-driver/**",
-        "docs/0.9/trials/r0-mac.md"
+        "docs/0.9/trials/r0-mac.md",
+        "Cargo.toml",
+        "Cargo.lock",
+        "tests/desktop/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R0-3,R0-7",
         "docs/0.9/adr/0002-tauri-shell-and-two-platform-trial.md",
-        "docs/0.9/srs/quality.md#§NFR-COMPAT-01"
+        "docs/0.9/srs/quality.md#§NFR-COMPAT-01",
+        "docs/0.9/verification.md#§验壳与输入"
       ],
       "acceptance_cmd": "bash tools/desktop-driver/run.sh --platform mac --suite r0",
       "card_path": "tasks/cards/T-007.md",
@@ -305,14 +323,16 @@
         ".gitignore",
         "README.md",
         "PROGRESS.md",
-        "THIRD_PARTY_NOTICES.md"
+        "THIRD_PARTY_NOTICES.md",
+        "e2e/**",
+        "config/**"
       ],
       "read_only_refs": [
         "docs/0.9/adr/0028-repository-layout-and-document-authority.md#@5,@6,@7,@8",
         "docs/0.9/verification.md#§触发、隔离和返工",
         "docs/0.9/plan.md#P-4"
       ],
-      "acceptance_cmd": "bash scripts/check_deps.sh && cargo test --locked --workspace --exclude ai7-tests && pnpm --dir web build && bash tools/admission/check.sh",
+      "acceptance_cmd": "bash scripts/check_deps.sh && bash desktop/prepare.sh && cargo test --locked --workspace --exclude ai7-tests && bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-009.md",
       "status": "pending"
     },
@@ -332,7 +352,9 @@
         "web/src/generated/**",
         "docs/0.9/srs/interfaces-and-data.md",
         "tests/fast/store/**",
-        "tests/extended/store/**"
+        "tests/extended/store/**",
+        "Cargo.toml",
+        "Cargo.lock"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R1-1",
@@ -589,7 +611,8 @@
       "read_only_refs": [
         "docs/0.9/plan.md#E-3,E-6",
         "docs/0.9/srs/quality.md#§NFR-COST-06",
-        "docs/0.9/srs/quality.md#§NFR-COST-05"
+        "docs/0.9/srs/quality.md#§NFR-COST-05",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@12"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-lab",
       "card_path": "tasks/cards/T-303.md",
@@ -610,7 +633,9 @@
         "docs/0.9/trials/e/**",
         "docs/0.9/srs/quality.md",
         "docs/0.9/orca-upstream-mapping.md",
-        "docs/0.9/open-questions.md"
+        "docs/0.9/open-questions.md",
+        "docs/0.9/adr/0012-archive-refresh-rules.md",
+        "docs/0.9/srs/functions-a.md"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#E-5,E-7,E-8,§E",
@@ -638,7 +663,13 @@
         "crates/ai7-store/migrations/**",
         "crates/ai7-service/**",
         "crates/ai7-docx/src/model/**",
-        "web/**"
+        "web/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/ai7-docx/Cargo.toml",
+        "crates/ai7-manuscript/Cargo.toml",
+        "crates/ai7-marks/Cargo.toml",
+        "crates/ai7-store/Cargo.toml"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-9,R2-10",
@@ -881,7 +912,23 @@
         "crates/ai7-service/**",
         "web/src/generated/**",
         "crates/ai7-runtime/src/ops/**",
-        "web/src/shell/**"
+        "web/src/shell/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/ai7-agent/Cargo.toml",
+        "crates/ai7-archive/Cargo.toml",
+        "crates/ai7-documents/Cargo.toml",
+        "crates/ai7-factcheck/Cargo.toml",
+        "crates/ai7-legacy-import/Cargo.toml",
+        "crates/ai7-marks/Cargo.toml",
+        "crates/ai7-model/Cargo.toml",
+        "crates/ai7-reading/Cargo.toml",
+        "crates/ai7-rules/Cargo.toml",
+        "crates/ai7-runtime/Cargo.toml",
+        "crates/ai7-skills/Cargo.toml",
+        "crates/ai7-tasks/Cargo.toml",
+        "web/package.json",
+        "web/pnpm-lock.yaml"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-1",
@@ -1345,7 +1392,8 @@
       "read_only_refs": [
         "docs/0.9/operators-and-recipes.md#§SQLite 增量表",
         "docs/0.9/verification.md#§快集与扩展边界",
-        "docs/0.9/srs/quality.md#§NFR-VER-02"
+        "docs/0.9/srs/quality.md#§NFR-VER-02",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2,@3,@7"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test extended faults::",
       "card_path": "tasks/cards/T-428.md",
@@ -1398,7 +1446,25 @@
         "crates/ai7-store/migrations/**",
         "crates/ai7-service/**",
         "web/src/generated/**",
-        "web/src/shell/**"
+        "web/src/shell/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/ai7-agent/Cargo.toml",
+        "crates/ai7-documents/Cargo.toml",
+        "crates/ai7-factcheck/Cargo.toml",
+        "crates/ai7-learning/Cargo.toml",
+        "crates/ai7-legacy-import/Cargo.toml",
+        "crates/ai7-library/Cargo.toml",
+        "crates/ai7-manuscript/Cargo.toml",
+        "crates/ai7-model/Cargo.toml",
+        "crates/ai7-reading/Cargo.toml",
+        "crates/ai7-rules/Cargo.toml",
+        "crates/ai7-search/Cargo.toml",
+        "crates/ai7-series/Cargo.toml",
+        "crates/ai7-skills/Cargo.toml",
+        "crates/ai7-tasks/Cargo.toml",
+        "web/package.json",
+        "web/pnpm-lock.yaml"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R4a,§R4b,§R4c,§R4d,§R4e,§R4f,~R4 各段之间的交界",

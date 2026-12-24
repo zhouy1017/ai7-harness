@@ -13,7 +13,7 @@
 
 | 用途 | 命令 |
 |---|---|
-| 安装 | `cargo fetch --locked`；`pnpm --dir web install --frozen-lockfile` |
+| 安装 | `cargo fetch --locked`；`pnpm --dir web install --frozen-lockfile`；`pnpm --dir web exec playwright install chromium` |
 | 格式化 | `cargo fmt -p <包>`；`pnpm --dir web exec prettier --write <文件>` |
 | 类型与静态检查 | `cargo clippy --locked --all-targets -p <包> -- -D warnings`；`pnpm --dir web exec tsc --noEmit` |
 | 单元测试 | `cargo test --locked -p <包>` |
@@ -25,7 +25,7 @@
 ## 绝对禁止
 
 1. 改 `allowed_write_paths` 以外的任何文件，包括顺手格式化、改锁文件、改本文件或 `tasks/`。
-2. 在并行任务里新增第三方依赖。需要就走越界申报。
+2. 新增第三方依赖。只有白名单里有锁文件的串行任务可以加，其余走越界申报。
 3. 在子任务里跑全量测试、`--test extended`、真窗口测试或发布构建。只跑卡上的验收命令。
 4. 跳过、删除或放宽测试来过关；`git add -f`；`--no-verify`。
 5. 提交前不跑 `scripts/verify_task.sh`，或没通过却报告完成。
