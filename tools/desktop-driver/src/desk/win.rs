@@ -647,6 +647,16 @@ pub fn launch(program: &Path, args: &[&Path], env: &[(&str, String)]) -> Done<Ru
         .map_err(|error| format!("打不开 {}：{error}", program.display()))
 }
 
+/// 命令行程序都要这样起，不开窗口。开了的话，系统把窗口交给“终端”，它一关，紧接着起的下一个
+/// 有时会被一起关掉（退出码 0xC000013A），看上去像是命令没有做成。
+pub fn hidden(program: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(program);
+    command.creation_flags(NO_WINDOW);
+    command
+}
+
 /// 软件自己的窗口，不算它弹出来的对话框。
 pub fn main_window(pid: u32) -> Option<Window> {
     Window::all_of(pid)

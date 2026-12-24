@@ -4,13 +4,13 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{
     app::{App, Portable, copy_dir},
-    bench::{Bench, names_in, splice},
-    desk::{self, Done, Key, Window, characters, pause, press, text, wait},
+    bench::{Bench, UNVERIFIED, names_in, splice},
+    desk::{self, Done, Key, Window, characters, hidden, pause, press, text, wait},
     screen::Screen,
 };
 const BOOK: &str = "sample1";
@@ -78,7 +78,7 @@ pub fn run(bench: &mut Bench) {
             if runtimes()? != runtime {
                 return Err("系统里的 WebView2 运行库变了".into());
             }
-            Ok(format!(
+            with_reminder(&first, format!(
                 "{first}；没有要管理员权限；装在 Programs 下面自己的文件夹，旧版的稿件文件夹没有动；系统里已有的运行库 {runtime:?} 没有动"
             ))
         },
@@ -118,11 +118,11 @@ pub fn run(bench: &mut Bench) {
         bench.shot("卸载");
         screen.press_button(window, "卸载")?;
         wait("卸载完", 60, || (!official.program().exists()).then_some(()))?;
-        wait("卸载程序做完", 20, || {
+        wait("卸载程序做完", 60, || {
             screen.press_button_now(window, "关闭").ok()
         })?;
         wait("浏览器缓存删掉", 10, || (!official.browser().exists()).then_some(()))?;
-        if official.registered().is_some() {
+        if official.registered()?.is_some() {
             return Err("卸载以后系统里还登记着".into());
         }
         bench.library_is(&official.data(), &wanted)?;
@@ -145,8 +145,7 @@ pub fn run(bench: &mut Bench) {
         let mut wanted = crate::library::read(&bench.service(), &official.data())?;
         edit(&program, "中文路径", &mut wanted)?;
         bench.library_is(&official.data(), &wanted)?;
-        run_and_wait(&place.join("uninstall.exe"), &["/S"])?;
-        wait("卸载完", 60, || (!program.exists()).then_some(()))?;
+        uninstall_from(&place)?;
         install(&bench.package("-setup.exe")?, &[])?;
         official.is_installed("0.9.0")?;
         // 便携版上得到的结果能不能算到安装版头上，看两边的程序是不是同一份。
@@ -258,9 +257,10 @@ pub fn run(bench: &mut Bench) {
             run_and_wait(Path::new("subst"), &["X:", "/D"])?;
             done?;
             bench.library_is(&moved.data(), &wanted)?;
-            Ok(format!(
-                "解压后程序带着标记；{seen}；移动、改名、换盘符后都接着读写原来的稿件"
-            ))
+            with_reminder(
+                &seen,
+                format!("解压后程序带着标记；{seen}；移动、改名、换盘符后都接着读写原来的稿件"),
+            )
         },
     );
 
@@ -311,7 +311,7 @@ pub fn run(bench: &mut Bench) {
                     fs::remove_dir_all(&place).map_err(text)?;
                 }
             }
-            if one.registered().is_some() || !one.shortcuts().is_empty() {
+            if one.registered()?.is_some() || !one.shortcuts().is_empty() {
                 return Err(format!("{} 卸载后还留着登记或快捷方式", one.product));
             }
         }
@@ -322,26 +322,22 @@ pub fn run(bench: &mut Bench) {
 /// 被测程序连不上网时：静默安装、打开、改稿、重开。防火墙规则由 `run.py` 加和撤。
 pub fn offline(bench: &mut Bench) {
     bench.check(5, "断网也能装、能改、能存", |bench| {
-        let reach = |program: &Path| {
-            let done = Command::new(program)
-                .args([
-                    "-s",
-                    "-o",
-                    "NUL",
-                    "-m",
-                    "8",
-                    "http://www.msftconnecttest.com/connecttest.txt",
-                ])
-                .status()
-                .map_err(text)?;
-            Ok::<_, String>(done.success())
+        let until = Instant::now() + Duration::from_secs(50);
+        let no_net = || {
+            Err(format!(
+                "{UNVERIFIED}测试机等了将近一分钟都没有网，证明不了是规则拦住的"
+            ))
         };
         // 先证明规则有用：同一个程序，不拦时连得上，拦了就连不上。
-        if !reach(Path::new("curl.exe"))? {
-            return Err("测试机本来就没有网，证明不了规则有用".into());
+        if !online(until) {
+            return no_net();
         }
-        if reach(&bench.dir.join("blocked").join("curl.exe"))? {
+        if reaches(&bench.dir.join("blocked").join("curl.exe"), 8) {
             return Err("防火墙规则没有起作用".into());
+        }
+        // 刚才连不上，也可能是网正好断了。
+        if !online(until) {
+            return no_net();
         }
         let blocked = bench.dir.join("blocked");
         let setup = blocked.join("setup.exe");
@@ -355,10 +351,31 @@ pub fn offline(bench: &mut Bench) {
             edit(&app.program, words, &mut wanted)?;
             bench.library_is(&app.data(), &wanted)?;
         }
-        run_and_wait(&place.join("uninstall.exe"), &["/S"])?;
-        wait("卸载完", 60, || (!app.program.exists()).then_some(()))?;
+        uninstall_from(&place)?;
         Ok("安装程序、软件、服务和浏览器内核都连不上网，安装、打开、改稿、重开正常".into())
     });
+}
+
+/// 这个程序连不连得上网，最多等几秒。
+fn reaches(curl: &Path, seconds: u64) -> bool {
+    let address = "http://www.msftconnecttest.com/connecttest.txt";
+    hidden(curl)
+        .args(["-s", "-o", "NUL", "-m", &seconds.to_string(), address])
+        .status()
+        .is_ok_and(|done| done.success())
+}
+
+/// 测试机现在有没有网。外网会闪断，到 `until` 为止隔几秒试一次。
+fn online(until: Instant) -> bool {
+    loop {
+        if reaches(Path::new("curl.exe"), 8) {
+            return true;
+        }
+        if Instant::now() > until {
+            return false;
+        }
+        pause(4000);
+    }
 }
 
 /// 打开，在最前面键入，等存好，关上。
@@ -435,6 +452,17 @@ fn runtimes() -> Done<Vec<String>> {
     Ok(all)
 }
 
+/// 测试机没有网时，系统的提醒换成了这一种。
+const NO_NET_REMINDER: &str = "无法访问 SmartScreen";
+
+/// 没有看到平常的那种提醒，就不能说首次打开验证过了，哪怕别的都对。
+fn with_reminder(seen: &str, detail: String) -> Done<String> {
+    if seen.contains(NO_NET_REMINDER) {
+        return Err(format!("{UNVERIFIED}{detail}"));
+    }
+    Ok(detail)
+}
+
 /// 像编辑那样从资源管理器打开下载来的程序，过系统的提醒。返回看到了什么。
 fn open_downloaded(bench: &Bench, screen: &Screen, file: &Path, name: &str) -> Done<String> {
     if !is_marked(file) {
@@ -443,9 +471,9 @@ fn open_downloaded(bench: &Bench, screen: &Screen, file: &Path, name: &str) -> D
     let warning = || {
         Window::all().into_iter().find(|window| {
             window.class() == "ApplicationFrameWindow"
-                && screen
-                    .words(*window)
-                    .is_ok_and(|words| words.contains("已保护你的电脑"))
+                && screen.words(*window).is_ok_and(|words| {
+                    words.contains("已保护你的电脑") || words.contains("无法访问")
+                })
         })
     };
     // 上一次半路断了留下的，会挡在前面。
@@ -455,6 +483,8 @@ fn open_downloaded(bench: &Bench, screen: &Screen, file: &Path, name: &str) -> D
             warning().is_none().then_some(())
         })?;
     }
+    // 提醒要联网才查得出来，先等网通。
+    online(Instant::now() + Duration::from_secs(50));
     Command::new("explorer.exe")
         .arg(file)
         .spawn()
@@ -462,6 +492,12 @@ fn open_downloaded(bench: &Bench, screen: &Screen, file: &Path, name: &str) -> D
     let warning = wait("系统的提醒", 40, warning)?;
     pause(500);
     bench.shot(&format!("系统提醒-{name}"));
+    if screen.words(warning)?.contains("无法访问") {
+        screen.press_button(warning, "运行")?;
+        return Ok(format!(
+            "测试机这时没有网，{name}先出的是“目前{NO_NET_REMINDER}”，点“运行”能继续，没有看到平常的提醒"
+        ));
+    }
     let more = screen.named(warning, "更多信息")?;
     screen.click(warning, &more)?;
     pause(700);
@@ -534,19 +570,39 @@ fn uninstall(what: &Installed) -> Done {
     if !what.program().exists() {
         return Ok(());
     }
-    run_and_wait(&what.program_dir().join("uninstall.exe"), &["/S"])?;
-    // 卸载程序会另起一份自己来做。
-    wait("卸载完", 60, || {
-        (!what.program_dir().exists()).then_some(())
-    })
+    uninstall_from(&what.program_dir())?;
+    if what.program_dir().exists() || what.registered()?.is_some() {
+        return Err("卸载做完了，程序或者登记还在".into());
+    }
+    Ok(())
 }
 
-fn hidden(program: &Path) -> Command {
-    use std::os::windows::process::CommandExt;
-    const NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = Command::new(program);
-    command.creation_flags(NO_WINDOW);
-    command
+/// 静默卸载，等它真的做完。
+///
+/// 卸载程序另起一份自己来做，原来的马上退出。那一份先删程序，再删快捷方式和登记：只等程序没了就
+/// 接着装，新的会装回老地方，刚写的登记也会被它删掉。所以要等那一份退出。
+fn uninstall_from(place: &Path) -> Done {
+    let before = desk::processes();
+    let mut first = hidden(&place.join("uninstall.exe"))
+        .arg("/S")
+        .spawn()
+        .map_err(text)?;
+    let first_pid = first.id();
+    let done = first.wait().map_err(text)?;
+    if !done.success() {
+        return Err(format!("卸载程序报错：{done}"));
+    }
+    wait("卸载程序做完", 60, || {
+        let mut its = desk::processes();
+        // 本来就在的，是以前用过同一个编号的进程拉起来的。
+        its.retain(|one| one.parent == first_pid && before.iter().all(|had| had.pid != one.pid));
+        its.is_empty().then_some(())
+    })?;
+    let program = place.join("AI7.exe");
+    if program.exists() {
+        return Err(format!("卸载做完了，{} 还在", program.display()));
+    }
+    Ok(())
 }
 
 fn run_and_wait(program: &Path, args: &[&str]) -> Done {
@@ -593,20 +649,22 @@ impl Installed {
     }
 
     /// “设置 → 应用”里登记的版本。
-    fn registered(&self) -> Option<String> {
+    fn registered(&self) -> Done<Option<String>> {
         let key = format!(
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{}",
             self.product
         );
-        let found = Command::new("reg")
+        let found = hidden(Path::new("reg"))
             .args(["query", &key, "/v", "DisplayVersion"])
             .output()
-            .ok()?;
+            .map_err(text)?;
         let words = String::from_utf8_lossy(&found.stdout).into_owned();
-        found
-            .status
-            .success()
-            .then(|| words.split_whitespace().last().map(str::to_owned))?
+        // 没有登记时退出码是 1。别的都是没有查成，不能当成没有登记。
+        match (found.status.code(), words.split_whitespace().last()) {
+            (Some(0), Some(version)) => Ok(Some(version.to_owned())),
+            (Some(1), _) => Ok(None),
+            _ => Err(format!("查不了登记：{found:?}")),
+        }
     }
 
     fn shortcuts(&self) -> Vec<PathBuf> {
@@ -634,7 +692,7 @@ impl Installed {
                 names_in(&self.program_dir())?
             ));
         }
-        match self.registered() {
+        match self.registered()? {
             Some(found) if found == version => {}
             found => return Err(format!("登记的版本应当是 {version}，实际是 {found:?}")),
         }

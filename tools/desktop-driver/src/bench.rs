@@ -1,9 +1,10 @@
 //! 一台测试机上的工作目录和检查结果。
 
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::Instant,
 };
 
@@ -16,6 +17,9 @@ use crate::{
 };
 
 const PICTURE: &str = if cfg!(windows) { "png" } else { "txt" };
+
+/// 检查返回的错误用它开头，就记“没能验证”：该有的条件不齐，既不算通过，也不算失败。
+pub const UNVERIFIED: &str = "没能验证：";
 
 /// 六项的编号，见 ADR 0002 决定第 2 条。
 pub type Item = u8;
@@ -55,11 +59,16 @@ impl Bench {
         if self.only.as_ref().is_some_and(|only| !name.contains(only)) {
             return;
         }
+        // 前面通过了的那一项也可能留下一张，例如锁屏时丢开的软件。不清掉就会算到这一项头上。
+        let _ = fs::remove_file(self.dir.join(MIDWAY));
         let begun = Instant::now();
         let ended = run(self);
         let seconds = (begun.elapsed().as_secs_f64() * 10.0).round() / 10.0;
         let (result, detail) = match ended {
             Ok(seen) => ("pass", seen),
+            Err(why) if why.starts_with(UNVERIFIED) => {
+                ("unverified", why[UNVERIFIED.len()..].to_owned())
+            }
             Err(why) => {
                 let to = self.shot_path(&format!("失败-{name}"));
                 if fs::rename(self.dir.join(MIDWAY), to).is_err() {
@@ -237,14 +246,17 @@ impl Bench {
 
 #[cfg(windows)]
 fn unzip(package: &Path, to: &Path) -> Done {
-    let done = Command::new("tar")
+    let done = desk::hidden(Path::new("tar"))
         .arg("-xf")
         .arg(package)
         .arg("-C")
         .arg(to)
-        .status()
+        .output()
         .map_err(text)?;
-    done.success().then_some(()).ok_or("解压不了".into())
+    done.status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("解压不了：{done:?}"))
 }
 
 /// 长短合适、互不相邻的几段，拿来改。

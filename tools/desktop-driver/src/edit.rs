@@ -1,7 +1,7 @@
 //! 用系统键盘鼠标改稿：冷启动、选区、退格、替换、剪贴板、失焦、关闭、重开。
 
 #[cfg(windows)]
-use std::{os::windows::process::CommandExt, process::Command};
+use std::path::Path;
 
 use crate::{
     app::{App, check_cursor},
@@ -244,9 +244,8 @@ fn sockets(app: &App) -> Done<Vec<String>> {
         .iter()
         .map(|one| one.pid.to_string())
         .collect();
-    let listed = Command::new("netstat")
+    let listed = desk::hidden(Path::new("netstat"))
         .arg("-ano")
-        .creation_flags(0x0800_0000)
         .output()
         .map_err(text)?;
     Ok(String::from_utf8_lossy(&listed.stdout)
