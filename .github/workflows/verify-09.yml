@@ -74,7 +74,8 @@ jobs:
           pnpm --dir web exec prettier --check .
 
       - name: 构建壳
-        run: cargo build --locked -p ai7-desktop
+        # 壳的测试要用 examples 里会出毛病的假服务，cargo test --all-targets 不产出它。
+        run: cargo build --locked -p ai7-desktop --bins --examples
 
       # 带上 --include-ignored，标了忽略的测试也照跑，跳过不算通过。
       - name: 一层：包内测试
