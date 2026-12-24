@@ -17,13 +17,13 @@ def main() -> int:
             bad.append(f"  {path}  （不在白名单）")
         elif g.is_hot(dag, path) and task["execution_mode"] == "parallel_worktree":
             bad.append(f"  {path}  （共享热点文件，并行任务不得改）")
-    hidden = [p for p in g.ignored_fixtures() if any(g.covers(a, p) for a in allowed)]
+    hidden = [p for p in g.ignored_deliverables() if any(g.covers(a, p) for a in allowed)]
     if bad:
         print(f"[越界] {task['id']} 改了 {len(bad)} 个不该改的文件：", file=sys.stderr)
         print("\n".join(bad), file=sys.stderr)
         print("请还原这些改动；确实需要改，就停止编码并提交 CONTRACT_CHANGE_REQUEST。", file=sys.stderr)
     if hidden:
-        print("[漏交] 下列素材被 .gitignore 挡住，不会随提交进入仓库：", file=sys.stderr)
+        print("[漏交] 下列文件被 .gitignore 挡住，不会随提交进入仓库：", file=sys.stderr)
         print("\n".join(f"  {p}" for p in hidden), file=sys.stderr)
         print("请提交 CONTRACT_CHANGE_REQUEST 申请忽略规则例外，不要用 git add -f。", file=sys.stderr)
     if bad or hidden:

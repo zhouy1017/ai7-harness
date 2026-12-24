@@ -17,6 +17,7 @@ DAG = ROOT / "tasks" / "dag.json"
 
 # 被忽略规则挡住、但工人可能以为已经提交的素材类型（审计 C6）。
 FIXTURE_SUFFIXES = (".docx", ".doc", ".sqlite", ".db", ".pdf")
+SOURCE_SUFFIXES = (".rs", ".toml", ".sql", ".ts", ".tsx", ".css", ".html", ".json", ".sh", ".py", ".md", ".yml")
 BUILD_DIRS = ("node_modules/", "target/", "dist/", ".runtime/", ".cache/", "web/node_modules/")
 
 
@@ -107,11 +108,11 @@ def changed_files() -> set[str]:
     return files
 
 
-def ignored_fixtures() -> list[str]:
+def ignored_deliverables() -> list[str]:
     out = _z(git("ls-files", "--others", "--ignored", "--exclude-standard", "-z"))
     return sorted(
         p for p in out
-        if p.lower().endswith(FIXTURE_SUFFIXES) and not any(d in f"/{p}" for d in ("/" + b for b in BUILD_DIRS))
+        if p.lower().endswith(FIXTURE_SUFFIXES + SOURCE_SUFFIXES) and not any(d in f"/{p}" for d in ("/" + b for b in BUILD_DIRS))
     )
 
 
