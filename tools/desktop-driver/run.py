@@ -1,12 +1,15 @@
 """在测试机上跑桌面验证，用退出码说结果：0 全部通过，1 有失败，2 没跑起来，64 用法不对。
 
-    bash tools/desktop-driver/run.sh --platform windows --suite r0 [--only <检查名里的几个字>] [--group <组>]
+    bash tools/desktop-driver/run.sh --platform windows|mac --suite r0 [--only <检查名里的几个字>] [--group <组>]
 
 测试机的 ssh 名字从环境变量取，不写进仓库：
 
     AI7_TESTBED_MAIN     桌面 1920×1080
     AI7_TESTBED_RESTART  可以锁屏、注销、重启、装卸软件
     AI7_TESTBED_SMALL    桌面 1024×768
+
+    AI7_MAC              那台 Mac
+    AI7_MAC_DESKTOP=1    已经和 Owner 约好时间，可以占用它的桌面。没有设就只跑不占桌面的，其余写“没能验证”
 
 截图和逐项结果放在 .runtime/<任务号>/desktop/。
 """
@@ -23,6 +26,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import mac
 from remote import Failed, Machine
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -136,7 +140,7 @@ def on_machine(machine, groups, only, out, keep):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--platform", required=True, choices=["windows"])
+    parser.add_argument("--platform", required=True, choices=["windows", "mac"])
     parser.add_argument("--suite", required=True, choices=["r0"])
     parser.add_argument("--only")
     parser.add_argument("--group")
@@ -147,10 +151,21 @@ def main():
     if not task:
         print("没有设 AI7_TASK_ID。", file=sys.stderr)
         return 64
-    missing = [f"AI7_TESTBED_{role}" for role in ROLES if not os.environ.get(f"AI7_TESTBED_{role}")]
+    names = [f"AI7_TESTBED_{role}" for role in ROLES] if options.platform == "windows" else ["AI7_MAC"]
+    missing = [name for name in names if not os.environ.get(name)]
     if missing:
         print(f"没有给测试机的 ssh 名字，先设好：{'、'.join(missing)}", file=sys.stderr)
         return 64
+    begun = time.time()
+    out = ROOT / ".runtime" / task / "desktop"
+    if options.platform == "mac":
+        try:
+            results, packages = mac.run(options, ROOT, task, BOOKS)
+        except (Failed, subprocess.SubprocessError) as error:
+            print(f"没有跑起来：{error}", file=sys.stderr)
+            return 2
+        return report(results, packages, out, begun)
+
     if not options.no_build:
         try:
             build()
@@ -158,30 +173,31 @@ def main():
             print(f"没有编出来：{error}", file=sys.stderr)
             return 2
 
-    out = ROOT / ".runtime" / task / "desktop"
     home = f"{re.sub(r'[^a-z0-9]', '', task.lower())}-desktop"
     jobs = []
     for role, name in ROLES.items():
         groups = [one for one in GROUPS[role] if options.group in (None, one)]
         if groups:
             jobs.append((Machine(name, os.environ[f"AI7_TESTBED_{role}"], home), groups))
-    begun = time.time()
     with ThreadPoolExecutor() as pool:
         running = [pool.submit(on_machine, *job, options.only, out, options.keep) for job in jobs]
         results = [one for job in running for one in job.result()]
+    packages = [f"{digest(one)} {one.stat().st_size} 字节 {one.name}" for one in files()["packages"]]
+    return report(results, packages, out, begun)
 
+
+def report(results, packages, out, begun):
     results.sort(key=lambda one: one["item"])
     marks = {"pass": "通过", "fail": "失败", "unverified": "没能验证"}
     for one in results:
-        print(f"[{marks[one['result']]}] {one['item']} {one['name']}（{one['machine']}机，{one.get('seconds', 0)} 秒）：{one['detail']}")
-    for package in files()["packages"]:
-        print(f"{digest(package)} {package.stat().st_size} 字节 {package.name}")
+        print(f"[{marks[one['result']]}] {one['item']} {one['name']}（{one['machine']}{'机' if one['machine'] in ROLES.values() else ''}，{one.get('seconds', 0)} 秒）：{one['detail']}")
+    print(*packages, sep="\n")
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
     failed = sum(one["result"] == "fail" for one in results)
     passed = sum(one["result"] == "pass" for one in results)
-    print(f"通过 {passed} 项，失败 {failed} 项，用了 {time.time() - begun:.0f} 秒")
-    return 0 if passed and not failed else 1
+    print(f"通过 {passed} 项，失败 {failed} 项，没能验证 {len(results) - passed - failed} 项，用了 {time.time() - begun:.0f} 秒")
+    return 0 if passed and passed == len(results) else 1
 
 
 if __name__ == "__main__":

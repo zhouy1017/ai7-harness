@@ -1,140 +1,31 @@
 //! 看页面里面：状态、文字的位置、收到了哪些事件。只看，不替编辑操作。
 //!
-//! 接的是浏览器内核自带的调试口，由驱动在启动时用环境变量打开，只听本机，端口由系统定。
+//! Windows 接的是浏览器内核自带的调试口，由驱动在启动时用环境变量打开，只听本机，端口由系统定。
 //! 安装包里没有为它留任何东西；不带这个变量打开，就没有这个口（见 `edit.rs` 的“原样打开”）。
+//!
+//! Mac 的内核没有这样的口，只能看带着驱动的测试壳。正式包里没有它，另由 `official.rs` 用读屏
+//! 接口来看。
 
 use std::{
-    fs,
     io::{Read, Write},
     net::TcpStream,
-    path::Path,
     time::Duration,
 };
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::desk::{Done, pause, text, wait};
 
-pub struct Page {
-    stream: TcpStream,
-    next: u64,
-}
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(windows)]
+mod win;
+#[cfg(target_os = "macos")]
+pub use mac::{Page, free_port};
+#[cfg(windows)]
+pub use win::Page;
 
 impl Page {
-    /// 端口写在浏览器数据目录里的一个文件里。
-    pub fn open(browser: &Path) -> Done<Self> {
-        let file = browser.join("EBWebView/DevToolsActivePort");
-        let (address, path) = wait("页面的调试口", 30, || {
-            let port = fs::read_to_string(&file).ok()?;
-            let address = format!("127.0.0.1:{}", port.lines().next()?);
-            let list = get(&address, "/json/list")?;
-            let list: Value = serde_json::from_str(&list).ok()?;
-            let page = list.as_array()?.iter().find(|one| one["type"] == "page")?;
-            let url = page["webSocketDebuggerUrl"].as_str()?;
-            let path = &url[url.find("/devtools")?..];
-            Some((address, path.to_owned()))
-        })?;
-        let mut stream = TcpStream::connect(&address).map_err(text)?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .map_err(text)?;
-        write!(
-            stream,
-            "GET {path} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-             Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-        )
-        .map_err(text)?;
-        let mut answer = Vec::new();
-        while !answer.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            stream.read_exact(&mut byte).map_err(text)?;
-            answer.push(byte[0]);
-        }
-        if !answer.starts_with(b"HTTP/1.1 101") {
-            return Err("调试口不肯接".into());
-        }
-        let mut page = Self { stream, next: 0 };
-        page.eval(LISTEN)?;
-        Ok(page)
-    }
-
-    /// 在页面里算一个表达式。
-    pub fn eval(&mut self, expression: &str) -> Done<Value> {
-        let answer = self.call(
-            "Runtime.evaluate",
-            json!({ "expression": expression, "awaitPromise": true, "returnByValue": true }),
-        )?;
-        if let Some(wrong) = answer.get("exceptionDetails") {
-            return Err(format!("页面里出错：{wrong}"));
-        }
-        Ok(answer["result"]["value"].clone())
-    }
-
-    pub fn call(&mut self, method: &str, params: Value) -> Done<Value> {
-        self.next += 1;
-        let id = self.next;
-        self.write(&json!({ "id": id, "method": method, "params": params }).to_string())?;
-        loop {
-            let answer: Value = serde_json::from_slice(&self.read()?).map_err(text)?;
-            if answer["id"] == id {
-                return match answer.get("error") {
-                    Some(error) => Err(format!("{method}：{error}")),
-                    None => Ok(answer["result"].clone()),
-                };
-            }
-        }
-    }
-
-    /// WebSocket 的一帧。只有本机的短消息，够用就好。
-    fn write(&mut self, message: &str) -> Done {
-        let mut frame = vec![0x81];
-        match message.len() {
-            short @ 0..=125 => frame.push(0x80 | short as u8),
-            middle @ 126..=0xffff => {
-                frame.push(0x80 | 126);
-                frame.extend((middle as u16).to_be_bytes());
-            }
-            long => {
-                frame.push(0x80 | 127);
-                frame.extend((long as u64).to_be_bytes());
-            }
-        }
-        // 掩码是零，内容不变。
-        frame.extend([0; 4]);
-        frame.extend(message.as_bytes());
-        self.stream.write_all(&frame).map_err(text)
-    }
-
-    fn read(&mut self) -> Done<Vec<u8>> {
-        let mut message = Vec::new();
-        loop {
-            let mut head = [0; 2];
-            self.stream.read_exact(&mut head).map_err(text)?;
-            let length = match head[1] & 0x7f {
-                126 => {
-                    let mut size = [0; 2];
-                    self.stream.read_exact(&mut size).map_err(text)?;
-                    u16::from_be_bytes(size).into()
-                }
-                127 => {
-                    let mut size = [0; 8];
-                    self.stream.read_exact(&mut size).map_err(text)?;
-                    u64::from_be_bytes(size)
-                }
-                short => short.into(),
-            };
-            let mut part = vec![0; length as usize];
-            self.stream.read_exact(&mut part).map_err(text)?;
-            // 只收文字和它的后续，别的（例如探活）不理。
-            if matches!(head[0] & 0x0f, 0 | 1) {
-                message.extend(part);
-                if head[0] & 0x80 != 0 {
-                    return Ok(message);
-                }
-            }
-        }
-    }
-
     // ---- 下面按这个页面的样子来看 ----
 
     pub fn status(&mut self) -> Done<String> {
@@ -210,17 +101,21 @@ impl Page {
     }
 }
 
-fn get(address: &str, path: &str) -> Option<String> {
+/// 向本机的一个口发一次 HTTP。只收正文。
+fn http(address: &str, method: &str, path: &str, body: &str) -> Option<String> {
     let mut stream = TcpStream::connect(address).ok()?;
-    let limit = Some(Duration::from_secs(5));
+    let limit = Some(Duration::from_secs(10));
     stream.set_read_timeout(limit).ok()?;
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
     )
     .ok()?;
-    let mut answer = String::new();
-    let _ = stream.read_to_string(&mut answer);
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    let answer = String::from_utf8(answer).ok()?;
     Some(answer.split_once("\r\n\r\n")?.1.to_owned())
 }
 

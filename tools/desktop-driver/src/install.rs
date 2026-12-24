@@ -10,11 +10,9 @@ use std::{
 use crate::{
     app::{App, Portable, copy_dir},
     bench::{Bench, names_in, splice},
-    desk::{self, Done, Window, characters, pause, press, text, wait},
+    desk::{self, Done, Key, Window, characters, pause, press, text, wait},
     screen::Screen,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-
 const BOOK: &str = "sample1";
 
 pub fn run(bench: &mut Bench) {
@@ -188,7 +186,7 @@ pub fn run(bench: &mut Bench) {
         let all = [
             App::open(&official.program(), &[])?,
             App::open(&preview.program(), &[])?,
-            App::open(&portable.program, &[])?,
+            App::open(&portable.program, &portable.env())?,
         ];
         let titles: Vec<_> = all.iter().map(|app| app.window.title()).collect();
         for (app, words) in all.iter().zip(["正式", "预览", "便携"]) {
@@ -405,7 +403,7 @@ fn refused(bench: &Bench, program: &Path, env: &[(&str, &str)], why: &str) -> Do
             return Err(format!("应当说“{why}”，说的是：{words}"));
         }
         notice.bring_forward()?;
-        press(notice, &[], VK_RETURN)?;
+        press(notice, &[], Key::Return)?;
         wait("提示关上以后退出", 10, || {
             child.try_wait().ok().flatten()
         })?;

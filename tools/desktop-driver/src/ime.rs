@@ -1,14 +1,12 @@
-//! 真实拼音：发物理键码，由系统自带的微软拼音组字。不发合成的组字事件。
-
-use serde_json::Value;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
+//! 真实拼音：发物理键码，由系统自带的拼音输入法组字。不发合成的组字事件。
 
 use crate::{
     app::App,
     bench::{Bench, pick, splice},
-    desk::{Done, characters, copy, keys, pause, press, wait},
+    desk::{self, Done, Key, characters, copy, keys, pause, press, wait},
     page::Page,
 };
+use serde_json::Value;
 
 const BOOK: &str = "luxun-nahan";
 const PENDING: &str = "有改动，马上保存…";
@@ -22,7 +20,8 @@ pub fn run(bench: &mut Bench) {
             let places = pick(&wanted, 5);
             let mut seen = Vec::new();
             for round in 1..=3 {
-                let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
+                let (app, mut page) = App::open_watched(&portable)?;
+                desk::pinyin()?;
                 let to = app.window;
 
                 // 前面刚打的字正在存，就开始组字；存好的确认要在组字当中到。
@@ -40,7 +39,7 @@ pub fn run(bench: &mut Bench) {
                 if round == 1 {
                     bench.shot("组字当中");
                 }
-                press(to, &[], VK_SPACE)?;
+                press(to, &[], Key::Space)?;
                 splice(&mut wanted[places[0]], 5, 0, "先你好");
                 page_is(&mut page, &wanted)?;
                 page.wait_saved()?;
@@ -49,7 +48,7 @@ pub fn run(bench: &mut Bench) {
 
                 // 取消。
                 compose(&app, &mut page, "beijing")?;
-                press(to, &[], VK_ESCAPE)?;
+                press(to, &[], Key::Escape)?;
                 wait_not_composing(&mut page)?;
                 page_is(&mut page, &wanted)?;
 
@@ -68,7 +67,7 @@ pub fn run(bench: &mut Bench) {
                 // 按回车把拼音原样留下。不能当成要分段。
                 app.put_cursor(&mut page, places[1], 1)?;
                 compose(&app, &mut page, "pdf")?;
-                press(to, &[], VK_RETURN)?;
+                press(to, &[], Key::Return)?;
                 wait_not_composing(&mut page)?;
                 splice(&mut wanted[places[1]], 1, 0, "pdf");
                 page_is(&mut page, &wanted)?;
@@ -79,11 +78,11 @@ pub fn run(bench: &mut Bench) {
                 // 一模一样的字夹在中间，组出来的还是一样的字，位置不能错。
                 app.put_cursor(&mut page, places[2], 0)?;
                 copy("重复重复重复")?;
-                press(to, &[VK_CONTROL], VK_V)?;
+                press(to, &[Key::Main], Key::Char('v'))?;
                 page.wait_saved()?;
                 app.put_cursor(&mut page, places[2], 4)?;
                 compose(&app, &mut page, "chongfu")?;
-                press(to, &[], VK_SPACE)?;
+                press(to, &[], Key::Space)?;
                 splice(&mut wanted[places[2]], 0, 0, "重复重复重复重复");
                 page_is(&mut page, &wanted)?;
                 crate::app::check_cursor(&mut page, (places[2], 6), (places[2], 6))?;
@@ -92,14 +91,14 @@ pub fn run(bench: &mut Bench) {
                 app.put_cursor(&mut page, places[3], 2)?;
                 app.select_forward(&mut page, 3)?;
                 compose(&app, &mut page, "women")?;
-                press(to, &[], VK_SPACE)?;
+                press(to, &[], Key::Space)?;
                 splice(&mut wanted[places[3]], 2, 3, "我们");
                 page_is(&mut page, &wanted)?;
 
                 // 中文标点：引号自动成对。
                 app.put_cursor(&mut page, places[4], 3)?;
-                press(to, &[VK_SHIFT], VK_OEM_7)?;
-                press(to, &[VK_SHIFT], VK_OEM_7)?;
+                press(to, &[Key::Shift], Key::Char('\''))?;
+                press(to, &[Key::Shift], Key::Char('\''))?;
                 pause(200);
                 splice(&mut wanted[places[4]], 3, 0, "“”");
                 page_is(&mut page, &wanted)?;
@@ -123,7 +122,8 @@ pub fn run(bench: &mut Bench) {
         |bench| {
             let (portable, mut wanted) = bench.portable(BOOK)?;
             let place = pick(&wanted, 1)[0];
-            let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
+            let (app, mut page) = App::open_watched(&portable)?;
+            desk::pinyin()?;
             app.put_cursor(&mut page, place, 5)?;
             characters(app.window, "断前")?;
             compose(&app, &mut page, "nihao")?;
@@ -136,7 +136,7 @@ pub fn run(bench: &mut Bench) {
             if !composing(&mut page)? {
                 return Err("服务断开把组字打断了".into());
             }
-            press(app.window, &[], VK_SPACE)?;
+            press(app.window, &[], Key::Space)?;
             splice(&mut wanted[place], 5, 0, "断前你好");
             page_is(&mut page, &wanted)?;
             page.wait_saved()?;
@@ -149,7 +149,8 @@ pub fn run(bench: &mut Bench) {
     bench.check(1, "组字当中直接关窗口", |bench| {
         let (portable, mut wanted) = bench.portable(BOOK)?;
         let place = pick(&wanted, 1)[0];
-        let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
+        let (app, mut page) = App::open_watched(&portable)?;
+        desk::pinyin()?;
         app.put_cursor(&mut page, place, 5)?;
         characters(app.window, "关前")?;
         compose(&app, &mut page, "nihao")?;
@@ -179,7 +180,7 @@ pub fn compose(app: &App, page: &mut Page, pinyin: &str) -> Done {
     wait("输入法开始组字", 3, || {
         composing(page).ok()?.then_some(())
     })
-    .map_err(|why| format!("{why}（测试机的输入法可能是英文状态）"))?;
+    .map_err(|why| format!("{why}（输入法可能是英文状态）"))?;
     keys(app.window, rest, 90)?;
     pause(250);
     Ok(())

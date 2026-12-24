@@ -15,6 +15,8 @@ use crate::{
     library,
 };
 
+const PICTURE: &str = if cfg!(windows) { "png" } else { "txt" };
+
 /// 六项的编号，见 ADR 0002 决定第 2 条。
 pub type Item = u8;
 
@@ -37,6 +39,19 @@ impl Bench {
 
     /// 做一项检查。返回的话写进报告，是亲眼看到的数字和情形。
     pub fn check(&mut self, item: Item, name: &str, run: impl FnOnce(&Self) -> Done<String>) {
+        self.check_unseen(item, name, |bench| {
+            desk::latin()?;
+            run(bench)
+        });
+    }
+
+    /// 同上，不碰键盘和桌面的。
+    pub fn check_unseen(
+        &mut self,
+        item: Item,
+        name: &str,
+        run: impl FnOnce(&Self) -> Done<String>,
+    ) {
         if self.only.as_ref().is_some_and(|only| !name.contains(only)) {
             return;
         }
@@ -66,18 +81,19 @@ impl Bench {
         fs::write(self.dir.join("out/results.json"), all).unwrap();
     }
 
-    /// 截图。锁屏时截不到，不算错。
+    /// 留下当时的样子：Windows 上是截图，Mac 上是控件清单。锁屏时留不下，不算错。
     pub fn shot(&self, name: &str) {
-        let _ = desk::screenshot(&self.shot_path(name));
+        let _ = desk::picture(&self.shot_path(name));
     }
 
     fn shot_path(&self, name: &str) -> PathBuf {
         let name = name.replace(['/', ':', '：', '“', '”', '，', '、', ' '], "-");
-        self.dir.join("out").join(format!("{name}.png"))
+        self.dir.join("out").join(format!("{name}.{PICTURE}"))
     }
 
     pub fn service(&self) -> PathBuf {
-        self.dir.join("service.exe")
+        self.dir
+            .join(format!("service{}", std::env::consts::EXE_SUFFIX))
     }
 
     pub fn book(&self, name: &str) -> PathBuf {
@@ -96,7 +112,7 @@ impl Bench {
         Ok((seed, serde_json::from_str(&paragraphs).map_err(text)?))
     }
 
-    /// 一份新解压的便携版，里面放好这本样书。返回它和全部段落。
+    /// 一份新的软件，里面放好这本样书。返回它和全部段落。Mac 上是测试壳，看得见页面。
     pub fn portable(&self, book: &str) -> Done<(Portable, Vec<String>)> {
         let (seed, paragraphs) = self.seed(book)?;
         let app = self.empty_portable("便携 版")?;
@@ -104,26 +120,93 @@ impl Bench {
         Ok((app, paragraphs))
     }
 
+    #[cfg(windows)]
     pub fn empty_portable(&self, folder: &str) -> Done<Portable> {
+        let place = self.empty_folder(folder)?;
+        unzip(&self.package("-portable.zip")?, &place)?;
+        Ok(Portable::at(place.join("AI7")))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn empty_portable(&self, folder: &str) -> Done<Portable> {
+        let app = "AI7 测试壳.app";
+        self.copy_of(
+            &self.dir.join("packages").join(app),
+            folder,
+            app,
+            "app.ai7.desktop.testshell",
+        )
+    }
+
+    /// 从 DMG 里拿出来的正式包，换了家目录，不碰使用者自己的稿件。
+    #[cfg(target_os = "macos")]
+    pub fn official(&self, folder: &str) -> Done<Portable> {
+        let app = self.dir.join("dmg/AI7.app");
+        self.copy_of(&app, folder, "AI7.app", "app.ai7.desktop")
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn preview(&self, folder: &str) -> Done<Portable> {
+        let name = "AI7 预览版.app";
+        let app = self.dir.join("preview").join(name);
+        self.copy_of(&app, folder, name, "app.ai7.desktop.preview")
+    }
+
+    #[cfg(target_os = "macos")]
+    fn copy_of(
+        &self,
+        app: &Path,
+        folder: &str,
+        name: &str,
+        identifier: &'static str,
+    ) -> Done<Portable> {
+        let place = self.empty_folder(folder)?;
+        // 连签名用的属性一起，一个字节不差。
+        let done = Command::new("/usr/bin/ditto")
+            .args([app, &place.join(name)])
+            .status()
+            .map_err(text)?;
+        if !done.success() {
+            return Err("拷不出软件".into());
+        }
+        Ok(Portable::at(place, name, identifier))
+    }
+
+    fn empty_folder(&self, folder: &str) -> Done<PathBuf> {
         let place = self.dir.join("work").join(folder);
         if place.exists() {
             // 浏览器内核的进程会比窗口晚一点退出。
             wait("清掉上一次的", 15, || fs::remove_dir_all(&place).ok())?;
         }
         fs::create_dir_all(&place).map_err(text)?;
-        unzip(&self.package("-portable.zip")?, &place)?;
-        Ok(Portable::at(place.join("AI7")))
+        Ok(place)
+    }
+
+    /// 一个不是被测软件的窗口，用来核对“前台不对就不输入”。
+    #[cfg(windows)]
+    pub fn someone_else(&self) -> Done<desk::Running> {
+        desk::launch(Path::new("charmap.exe"), &[], &[])
+    }
+
+    /// Mac 上只准动 AI7，就用正式包，它和测试壳是两个软件。
+    #[cfg(target_os = "macos")]
+    pub fn someone_else(&self) -> Done<desk::Running> {
+        let other = self.official("别的软件")?;
+        desk::launch(&other.program, &[], &other.env())
     }
 
     /// 正式版的包，按名字的结尾找。
+    #[cfg(windows)]
     pub fn package(&self, ending: &str) -> Done<PathBuf> {
         self.packed(|name| name.ends_with(ending) && !name.contains("preview"))
     }
 
+    #[cfg(windows)]
     pub fn preview(&self, number: u32) -> Done<PathBuf> {
         self.packed(|name| name.contains(&format!("preview.{number}-")) && name.ends_with(".exe"))
     }
 
+    #[cfg(windows)]
     fn packed(&self, wanted: impl Fn(&str) -> bool) -> Done<PathBuf> {
         fs::read_dir(self.dir.join("packages"))
             .map_err(text)?
@@ -152,6 +235,7 @@ impl Bench {
     }
 }
 
+#[cfg(windows)]
 fn unzip(package: &Path, to: &Path) -> Done {
     let done = Command::new("tar")
         .arg("-xf")
@@ -192,6 +276,7 @@ pub fn splice(paragraph: &mut String, at: usize, removed: usize, put: &str) {
 }
 
 /// 文件夹里第一层的名字，排好序。
+#[cfg(windows)]
 pub fn names_in(place: &Path) -> Done<Vec<String>> {
     let mut names: Vec<_> = fs::read_dir(place)
         .map_err(text)?

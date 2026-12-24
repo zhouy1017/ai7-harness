@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AI7 测试壳",
+  "mainBinaryName": "AI7-TestShell",
+  "identifier": "app.ai7.desktop.testshell",
+  "app": {
+    "security": {
+      "capabilities": [
+        "main",
+        {
+          "identifier": "test-shell",
+          "windows": ["main"],
+          "permissions": ["wdio-webdriver:default"]
+        }
+      ]
+    }
+  }
+}

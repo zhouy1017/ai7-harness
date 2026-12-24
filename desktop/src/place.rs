@@ -3,10 +3,15 @@
 //! | 版本 | 稿件 | 浏览器缓存 |
 //! |---|---|---|
 //! | 安装版 | `<本机数据目录>/<应用标识>.library` | `<本机数据目录>/<应用标识>` |
-//! | 便携版 | 程序旁边的 `data` | `data/webview` |
+//! | 便携版（只有 Windows） | 程序旁边的 `data` | `data/webview` |
 //!
-//! 本机数据目录在 Windows 上是 `%LOCALAPPDATA%`。预览版、开发版的应用标识不同，所以各放各的。
-//! 稿件不放在 `<应用标识>` 里：卸载程序有一个“删除应用程序数据”的勾，勾上就把那个目录整个删掉。
+//! 本机数据目录在 Windows 上是 `%LOCALAPPDATA%`，在 Mac 上是 `~/Library/Application Support`。
+//! 预览版、开发版的应用标识不同，所以各放各的。
+//! 稿件不放在 `<应用标识>` 里：Windows 的卸载程序有一个“删除应用程序数据”的勾，勾上就把那个
+//! 目录整个删掉；Mac 上的清理软件也按应用标识找东西删。
+//!
+//! Mac 的浏览器内核不让改缓存的位置，由系统放在 `~/Library/WebKit/<应用标识>` 和
+//! `~/Library/Caches/<应用标识>`。`<应用标识>` 目录里只有编好的断网规则。
 
 use std::{
     fmt::Display,
@@ -20,7 +25,8 @@ pub const SERVICE: &str = if cfg!(windows) {
     "ai7-backend"
 };
 
-/// 程序旁边有这个文件，就是便携版。它同时是给编辑看的说明，只放进 ZIP。
+/// 程序旁边有这个文件，就是便携版。它同时是给编辑看的说明，只放进 ZIP。Mac 没有便携版，不认它：
+/// 程序在 `AI7.app` 里面，往里面写东西会弄坏签名，换新版时稿件也会跟着没了。
 const PORTABLE: &str = "portable.txt";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,7 +38,7 @@ pub struct Place {
 
 impl Place {
     pub fn find(program_dir: &Path, local_data: &Path, identifier: &str) -> Self {
-        if program_dir.join(PORTABLE).is_file() {
+        if !cfg!(target_os = "macos") && program_dir.join(PORTABLE).is_file() {
             return Self {
                 portable: true,
                 ..Self::all_in(program_dir.join("data"))
@@ -87,8 +93,12 @@ mod tests {
 
         fs::write(dir.join(PORTABLE), "").unwrap();
         let portable = find("app.ai7.desktop");
-        assert_eq!(portable.data, dir.join("data"));
-        assert!(portable.browser.starts_with(&dir), "移动文件夹时一起走");
+        if cfg!(target_os = "macos") {
+            assert_eq!(portable, installed, "Mac 没有便携版，稿件不能写进程序里");
+        } else {
+            assert_eq!(portable.data, dir.join("data"));
+            assert!(portable.browser.starts_with(&dir), "移动文件夹时一起走");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

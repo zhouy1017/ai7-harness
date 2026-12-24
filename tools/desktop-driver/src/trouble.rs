@@ -1,6 +1,7 @@
 //! 出事的时候：服务没了、版本不符、确认丢失、越权的命令；另存对话框；关闭时还有没存的。
 
 use std::{
+    env::consts::EXE_SUFFIX,
     fs,
     net::TcpListener,
     path::Path,
@@ -12,14 +13,16 @@ use std::{
     time::Duration,
 };
 
+use ai7_desktop::place::SERVICE;
+#[cfg(windows)]
 use serde_json::json;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+#[cfg(windows)]
+use crate::screen::Screen;
 use crate::{
     app::{App, Portable},
     bench::{Bench, pick, splice},
-    desk::{self, Done, Window, characters, pause, press, text, wait},
-    screen::Screen,
+    desk::{self, Done, Key, Window, characters, pause, press, text, wait},
 };
 
 const BOOK: &str = "luxun-nahan";
@@ -28,7 +31,7 @@ pub fn run(bench: &mut Bench) {
     bench.check(4, "服务没了自动重开一次，再没了就停下，文字能另存", |bench| {
         let (portable, mut wanted) = bench.portable(BOOK)?;
         let place = pick(&wanted, 1)[0];
-        let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
+        let (app, mut page) = App::open_watched(&portable)?;
         app.put_cursor(&mut page, place, 5)?;
         characters(app.window, "一")?;
         page.wait_saved()?;
@@ -50,39 +53,19 @@ pub fn run(bench: &mut Bench) {
         bench.shot("服务停下");
 
         // 选文件的框：先取消，再真的存，再盖掉同名的。
-        let screen = Screen::new()?;
         let folder = bench.dir.join("work").join("另存 的");
         fs::create_dir_all(&folder).map_err(text)?;
         let file = folder.join("没存的.txt");
         let _ = fs::remove_file(&file);
         app.click_button(&mut page, "把文字另存成文件")?;
-        let dialog = dialog_of(&app)?;
-        let offered = screen.value(&screen.by_id(dialog, "1001")?)?;
-        if offered != format!("{BOOK}.txt") {
-            return Err(format!("对话框里给的文件名是“{offered}”"));
-        }
-        bench.shot("另存对话框");
-        press(dialog, &[], VK_ESCAPE)?;
-        wait("对话框关上", 5, || (!dialog.exists()).then_some(()))?;
+        choose_nothing(bench, &app)?;
         page.wait_notice("后台服务接连中断", 3)?;
 
         let mut whole = on_page.join("\n");
         whole.push('\n');
         for round in 1..=2 {
             app.click_button(&mut page, "把文字另存成文件")?;
-            let dialog = dialog_of(&app)?;
-            press(dialog, &[VK_CONTROL], VK_A)?;
-            characters(dialog, &file.to_string_lossy())?;
-            press(dialog, &[], VK_RETURN)?;
-            if round == 2 {
-                let sure = wait("问要不要盖掉", 5, || {
-                    let front = Window::foreground();
-                    let asks = screen.words(front).ok()?.contains("已存在");
-                    asks.then_some(front)
-                })?;
-                press(sure, &[], VK_Y)?;
-            }
-            wait("对话框关上", 5, || (!dialog.exists()).then_some(()))?;
+            choose(&app, &file, round == 2)?;
             page.wait_status("已另存成文件", 5)?;
             let saved = fs::read_to_string(&file).map_err(text)?;
             if saved != whole {
@@ -111,7 +94,7 @@ pub fn run(bench: &mut Bench) {
             let (portable, mut wanted) = bench.portable(BOOK)?;
             let fault = put_faulty(bench, &portable)?;
             let place = pick(&wanted, 1)[0];
-            let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
+            let (app, mut page) = App::open_watched(&portable)?;
             app.put_cursor(&mut page, place, 5)?;
             fs::write(&fault, "swallow").map_err(text)?;
             characters(app.window, "只此一次")?;
@@ -133,7 +116,7 @@ pub fn run(bench: &mut Bench) {
             let (portable, mut wanted) = bench.portable(BOOK)?;
             let fault = put_faulty(bench, &portable)?;
             let place = pick(&wanted, 1)[0];
-            let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
+            let (app, mut page) = App::open_watched(&portable)?;
             app.put_cursor(&mut page, place, 5)?;
             fs::write(&fault, "hang").map_err(text)?;
             wait("服务不出声", 5, || (!fault.exists()).then_some(()))?;
@@ -151,7 +134,7 @@ pub fn run(bench: &mut Bench) {
         let (portable, wanted) = bench.portable(BOOK)?;
         let fault = put_faulty(bench, &portable)?;
         fs::write(&fault, "old_protocol").map_err(text)?;
-        let (app, mut page) = App::open_page(&portable.program, &portable.browser(), "")?;
+        let (app, mut page) = App::open_page(&portable, "")?;
         let notice = page.wait_notice("后台服务还是旧的", 20)?;
         app.close()?;
         bench.library_is(&portable.data(), &wanted)?;
@@ -160,7 +143,7 @@ pub fn run(bench: &mut Bench) {
 
     bench.check(4, "页面叫不动没放行的命令，也送不出表外的操作", |bench| {
         let (portable, wanted) = bench.portable(BOOK)?;
-        let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
+        let (app, mut page) = App::open_watched(&portable)?;
         let refused = [
             "'plugin:dialog|open', {options: {}}",
             "'plugin:dialog|save', {options: {}}",
@@ -198,15 +181,15 @@ pub fn run(bench: &mut Bench) {
         let portable = bench.empty_portable("便携 版")?;
         let elsewhere = bench.dir.join("work").join("别处");
         fs::create_dir_all(&elsewhere).map_err(text)?;
+        let mut env = portable.env();
+        env.push(("AI7_DATA_DIR", elsewhere.to_string_lossy().into_owned()));
         let app = App::open_with(
             &portable.program,
-            &["--sample-book".into(), bench.book(BOOK)],
-            &[("AI7_DATA_DIR", &elsewhere.to_string_lossy())],
+            &[Path::new("--sample-book"), &bench.book(BOOK)],
+            &env,
         )?;
-        let screen = Screen::new()?;
         wait("“还没有稿件”", 20, || {
-            screen
-                .words(app.window)
+            desk::words(app.window)
                 .ok()?
                 .contains("还没有稿件")
                 .then_some(())
@@ -223,11 +206,13 @@ pub fn run(bench: &mut Bench) {
         "再开一次不会有第二个，也不影响第一个",
         |bench| {
             let (portable, wanted) = bench.portable(BOOK)?;
-            let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
-            let mut second = Command::new(&portable.program).spawn().map_err(text)?;
-            wait("第二个自己退出", 10, || {
-                second.try_wait().ok().flatten()
-            })?;
+            let (app, mut page) = App::open_watched(&portable)?;
+            // Mac 上可能快到还没有记下来就退出了，那也是退出了。
+            if let Ok(mut second) = desk::launch(&portable.program, &[], &portable.env()) {
+                wait("第二个自己退出", 10, || second.gone().then_some(()))?;
+            } else if cfg!(windows) {
+                return Err("第二个打不开".into());
+            }
             if page.paragraphs()? != wanted {
                 return Err("第一个受了影响".into());
             }
@@ -237,6 +222,11 @@ pub fn run(bench: &mut Bench) {
         },
     );
 
+    offline(bench);
+}
+
+#[cfg(windows)]
+fn offline(bench: &mut Bench) {
     bench.check(
         3,
         "页面连不出去：先凭内容策略，去掉策略再凭内核参数",
@@ -253,8 +243,7 @@ pub fn run(bench: &mut Bench) {
                     "--host-resolver-rules=\"MAP nowhere.invalid 127.0.0.1\"",
                 ),
             ] {
-                let (app, mut page) =
-                    App::open_watched_with(&portable.program, &portable.browser(), more)?;
+                let (app, mut page) = App::open_watched_with(&portable, more)?;
                 page.call("Page.setBypassCSP", json!({ "enabled": bypass }))?;
                 page.call("Page.reload", json!({}))?;
                 pause(1500);
@@ -283,6 +272,33 @@ pub fn run(bench: &mut Bench) {
     );
 }
 
+/// 把策略和规则分别去掉再试的，见 `desktop/tests/mac_webview.rs`，那里不用占桌面。
+#[cfg(target_os = "macos")]
+fn offline(bench: &mut Bench) {
+    bench.check(3, "页面连不出去", |bench| {
+        let (portable, _) = bench.portable(BOOK)?;
+        let (address, reached) = listener()?;
+        let (app, mut page) = App::open_watched(&portable)?;
+        // 先证明数得出来。
+        drop(std::net::TcpStream::connect(&address).map_err(text)?);
+        wait("数到自己连的这一次", 3, || {
+            (reached.load(Ordering::Relaxed) == 1).then_some(())
+        })?;
+        page.eval(&TRY_EVERYTHING.replace("ADDRESS", &address))?;
+        pause(3000);
+        let count = reached.load(Ordering::Relaxed) - 1;
+        let place = page.string("location.href")?;
+        app.close()?;
+        if count != 0 {
+            return Err(format!("有 {count} 个连接出去了"));
+        }
+        if !place.starts_with("tauri://localhost") {
+            return Err(format!("页面被带到了 {place}"));
+        }
+        Ok("近二十种办法，一次都没有连出去，页面也没有被带走".into())
+    });
+}
+
 fn listener() -> Done<(String, Arc<AtomicUsize>)> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(text)?;
     let address = listener.local_addr().map_err(text)?.to_string();
@@ -299,37 +315,10 @@ fn listener() -> Done<(String, Arc<AtomicUsize>)> {
     Ok((address, reached))
 }
 
-/// 页面能用来联网的办法，各试一次。换页放在最后。
-const TRY_EVERYTHING: &str = r"(async () => {
-  const to = (what) => `http://ADDRESS/${what}`;
-  const tries = [
-    () => fetch(to('fetch'), { mode: 'no-cors' }),
-    () => { const x = new XMLHttpRequest(); x.open('GET', to('xhr')); x.send(); },
-    () => navigator.sendBeacon(to('beacon'), 'x'),
-    () => new WebSocket('ws://ADDRESS/ws'),
-    () => new EventSource(to('events')),
-    () => { new Image().src = to('image'); },
-    ...['script', 'iframe', 'embed'].map((tag) => () => {
-      const one = document.createElement(tag); one.src = to(tag); document.body.append(one);
-    }),
-    ...['stylesheet', 'prefetch', 'preconnect', 'preload'].map((rel) => () => {
-      const one = document.createElement('link'); one.rel = rel; one.as = 'image';
-      one.href = to(rel); document.head.append(one);
-    }),
-    () => { const one = document.createElement('div');
-      one.style.backgroundImage = `url(${to('css')})`; document.body.append(one); },
-    () => window.open(to('open')),
-    () => { const one = document.createElement('form'); one.action = to('form'); one.target = '_blank';
-      document.body.append(one); one.submit(); },
-    () => { location.href = to('leave'); },
-  ];
-  for (const one of tries) {
-    try { void Promise.resolve(one()).catch(() => {}); } catch { /* 当场拒绝也是拒绝 */ }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-})()";
+const TRY_EVERYTHING: &str = include_str!("try_network.js");
 
 /// 软件弹出来的系统对话框。
+#[cfg(windows)]
 pub fn dialog_of(app: &App) -> Done<Window> {
     let dialog = wait("系统对话框", 10, || {
         Window::all_of(app.pid())
@@ -343,27 +332,147 @@ pub fn dialog_of(app: &App) -> Done<Window> {
     Ok(dialog)
 }
 
-/// 把便携版里的服务换成会出毛病的。返回写吩咐的文件。
+/// 看一眼就取消，另核对给的文件名。
+#[cfg(windows)]
+fn choose_nothing(bench: &Bench, app: &App) -> Done {
+    let screen = Screen::new()?;
+    let dialog = dialog_of(app)?;
+    let offered = screen.value(&screen.by_id(dialog, "1001")?)?;
+    if offered != format!("{BOOK}.txt") {
+        return Err(format!("对话框里给的文件名是“{offered}”"));
+    }
+    bench.shot("另存对话框");
+    press(dialog, &[], Key::Escape)?;
+    wait("对话框关上", 5, || (!dialog.exists()).then_some(()))
+}
+
+/// 存成这个文件。`replace` 是已经有同名的，要盖掉。
+#[cfg(windows)]
+fn choose(app: &App, file: &Path, replace: bool) -> Done {
+    let screen = Screen::new()?;
+    let dialog = dialog_of(app)?;
+    press(dialog, &[Key::Main], Key::Char('a'))?;
+    characters(dialog, &file.to_string_lossy())?;
+    press(dialog, &[], Key::Return)?;
+    if replace {
+        let sure = wait("问要不要盖掉", 5, || {
+            let front = Window::foreground();
+            let asks = screen.words(front).ok()?.contains("已存在");
+            asks.then_some(front)
+        })?;
+        press(sure, &[], Key::Char('y'))?;
+    }
+    wait("对话框关上", 5, || (!dialog.exists()).then_some(()))
+}
+
+#[cfg(target_os = "macos")]
+fn choose_nothing(bench: &Bench, app: &App) -> Done {
+    let dialog = desk::sheet_of(app.pid(), 10)?;
+    pause(600);
+    let offered = desk::words(dialog)?;
+    // 系统可能不显示扩展名。
+    if !offered.contains(BOOK) {
+        return Err(format!("对话框里没有给文件名“{BOOK}”"));
+    }
+    bench.shot("另存对话框");
+    press(dialog, &[], Key::Escape)?;
+    wait("对话框关上", 5, || (!dialog.exists()).then_some(()))
+}
+
+/// 名字写进框里；文件夹用 ⇧⌘G 直接去。
+#[cfg(target_os = "macos")]
+pub fn choose(app: &App, file: &Path, replace: bool) -> Done {
+    let folder = file.parent().ok_or("没有文件夹")?.to_string_lossy();
+    let name = file.file_name().ok_or("没有名字")?.to_string_lossy();
+    let dialog = desk::sheet_of(app.pid(), 10)?;
+    pause(600);
+    press(dialog, &[Key::Main], Key::Char('a'))?;
+    characters(dialog, &name)?;
+    press(dialog, &[Key::Main, Key::Shift], Key::Char('g'))?;
+    pause(800);
+    // “前往文件夹”是另外一小块，键盘到了它那里。
+    let go = Window::foreground();
+    press(go, &[Key::Main], Key::Char('a'))?;
+    characters(go, &folder)?;
+    pause(500);
+    press(go, &[], Key::Return)?;
+    pause(800);
+    press(Window::foreground(), &[], Key::Return)?;
+    if replace {
+        let sure = wait("问要不要盖掉", 5, || {
+            let front = Window::foreground();
+            let asks = desk::words(front).ok()?;
+            (asks.contains("替换") || asks.contains("Replace")).then_some(front)
+        })?;
+        desk::press_button(sure, &["替换", "Replace"])?;
+    }
+    wait("对话框关上", 5, || (!dialog.exists()).then_some(()))
+}
+
+/// 把里面的服务换成会出毛病的。返回写吩咐的文件。
 fn put_faulty(bench: &Bench, portable: &Portable) -> Done<std::path::PathBuf> {
-    let service = portable.dir.join("ai7-backend.exe");
-    fs::rename(&service, portable.dir.join("real.exe")).map_err(text)?;
+    let programs = portable.programs();
+    let service = programs.join(SERVICE);
+    fs::rename(&service, programs.join(format!("real{EXE_SUFFIX}"))).map_err(text)?;
+    let ours = |name: &str| bench.dir.join(format!("{name}{EXE_SUFFIX}"));
     fs::copy(
-        bench.dir.join("faulty_service.exe"),
-        portable.dir.join("faulty.exe"),
+        ours("faulty_service"),
+        programs.join(format!("faulty{EXE_SUFFIX}")),
     )
     .map_err(text)?;
-    fs::copy(bench.dir.join("driver.exe"), &service).map_err(text)?;
+    fs::copy(ours("driver"), &service).map_err(text)?;
+    #[cfg(target_os = "macos")]
+    sign_again(portable)?;
     Ok(portable.dir.join("fault.txt"))
+}
+
+/// 换过里面的程序，原来的签名就对不上了，系统可能不让打开。
+#[cfg(target_os = "macos")]
+fn sign_again(portable: &Portable) -> Done {
+    let programs = portable.programs();
+    let inside = ["real", "faulty", SERVICE].map(|name| programs.join(name));
+    let done = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .args(inside)
+        .arg(&portable.program)
+        .output()
+        .map_err(text)?;
+    if !done.status.success() {
+        return Err(String::from_utf8_lossy(&done.stderr).into_owned());
+    }
+    Ok(())
 }
 
 /// 驱动被改名成服务、由软件拉起来时走这里：夹在中间的是 `faulty_service`。
 pub fn stand_in(here: &Path) -> ! {
     // 软件结束的是这个进程，要让后面两个跟着没。
+    #[cfg(windows)]
     desk::take_children_along();
-    let done = Command::new(here.join("faulty.exe"))
-        .arg(here.join("real.exe"))
-        .arg(here.join("fault.txt"))
-        .args(std::env::args_os().skip(1))
-        .status();
-    std::process::exit(done.ok().and_then(|status| status.code()).unwrap_or(1));
+    let mut faulty = Command::new(here.join(format!("faulty{EXE_SUFFIX}")));
+    faulty
+        .arg(here.join(format!("real{EXE_SUFFIX}")))
+        .arg(fault_file(here))
+        .args(std::env::args_os().skip(1));
+    #[cfg(windows)]
+    let code = {
+        let done = faulty.status();
+        done.ok().and_then(|status| status.code()).unwrap_or(1)
+    };
+    // 换成它自己来当这个进程，软件结束的就是它。真的服务发现没有人说话了，也会退出。
+    #[cfg(unix)]
+    let code = {
+        eprintln!("{}", std::os::unix::process::CommandExt::exec(&mut faulty));
+        1
+    };
+    std::process::exit(code)
+}
+
+/// 和 [`put_faulty`] 说的是同一个文件。
+fn fault_file(programs: &Path) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        // 在 `AI7 测试壳.app` 外面，写它不会动到签名。
+        programs.join("../../../fault.txt")
+    } else {
+        programs.join("fault.txt")
+    }
 }

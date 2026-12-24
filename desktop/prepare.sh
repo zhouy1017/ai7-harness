@@ -28,4 +28,12 @@ built="${CARGO_TARGET_DIR:-target}/$profile/ai7-service$suffix"
 # 不叫 ai7-service：壳编译时会把它复制到同一个输出目录，重名就会互相覆盖。
 mkdir -p desktop/dist
 cp -f "$built" "desktop/dist/ai7-backend-$target$suffix"
+if [ "$profile" = release ] && [ "$(uname -s)" = Darwin ]; then
+  # 打包时会按 ai7-backend 这个名字再签一次。先照样签好，几种包里的服务才逐字节相同。
+  signed="$(dirname "$built")/signed/ai7-backend"
+  mkdir -p "$(dirname "$signed")"
+  cp -f "$built" "$signed"
+  codesign --force --sign - --options runtime "$signed"
+  cp -f "$signed" "desktop/dist/ai7-backend-$target"
+fi
 echo "备好了：web/dist/ 和 desktop/dist/ai7-backend-$target$suffix"

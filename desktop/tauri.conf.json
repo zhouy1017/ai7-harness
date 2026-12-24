@@ -18,6 +18,9 @@
     "targets": ["nsis", "dmg"],
     "icon": ["icons/icon.ico", "icons/icon.icns", "icons/icon.png"],
     "externalBin": ["dist/ai7-backend"],
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "windows": {
       "webviewInstallMode": { "type": "offlineInstaller", "silent": true },
       "nsis": {
