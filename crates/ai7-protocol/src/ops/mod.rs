@@ -12,6 +12,11 @@ use ts_rs::TS;
 pub enum ReadOp {
     #[serde(rename = "system.status")]
     SystemStatus,
+    /// 版本号随稿件增减而变。
+    #[serde(rename = "manuscript.list")]
+    ManuscriptList,
+    #[serde(rename = "manuscript.paragraphs")]
+    Paragraphs(manuscript::ReadParagraphs),
 }
 
 /// 读操作的结果，名字与操作相同。
@@ -20,6 +25,10 @@ pub enum ReadOp {
 pub enum ReadData {
     #[serde(rename = "system.status")]
     SystemStatus(system::SystemStatus),
+    #[serde(rename = "manuscript.list")]
+    ManuscriptList(Vec<manuscript::ManuscriptSummary>),
+    #[serde(rename = "manuscript.paragraphs")]
+    Paragraphs(manuscript::ParagraphPage),
 }
 
 /// 写操作。结果都是 `WriteReceipt`；新对象的标识由发起方生成，放在参数里。

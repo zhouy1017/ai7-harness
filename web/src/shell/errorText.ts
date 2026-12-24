@@ -57,6 +57,30 @@ const ERROR_TEXTS: {
       action: "看看两边的不同，再决定怎么改。",
     },
   },
+  EDIT_INVALID: {
+    bad_position: {
+      what: "刚才的修改和保存的文字对不上。",
+      impact: "这处修改没有存进去，草稿还在。",
+      action: "看看两边的不同，再决定怎么改。",
+    },
+    no_such_paragraph: {
+      what: "正在改的这一段已经不在稿件里了。",
+      impact: "这处修改没有存进去，草稿还在。",
+      action: "看看两边的不同，再决定怎么改。",
+    },
+    no_changes: {
+      what: "没有要保存的修改。",
+      impact: "稿件没有变。",
+      action: "看看改动还在不在，缺的再改一次。",
+    },
+  },
+  NOT_FOUND: {
+    manuscript: {
+      what: "这部稿件找不到了。",
+      impact: "没有打开，也没有改动别的内容。",
+      action: "回到书目，看看它还在不在。",
+    },
+  },
   WRITE_ID_REUSED: {
     different_params: {
       what: "同一次修改前后送来了两份不同的内容。",
@@ -83,6 +107,35 @@ const ERROR_TEXTS: {
       what: "后台服务断开了。",
       impact: "刚才这一步没有做，什么都没有改动。",
       action: "重新连接后再试一次。",
+    },
+  },
+  SERVICE_STOPPED: {
+    cannot_start: {
+      what: "后台服务打不开。",
+      impact: "暂时不能读稿件，也不能保存。",
+      action: "有没保存的文字就先另存，再重新打开软件；还不行就重新安装。",
+    },
+    keeps_failing: {
+      what: "后台服务接连中断，不再自动重新打开。",
+      impact: "已保存的内容都在；没保存的文字只在这个窗口里。",
+      action: "先把没保存的文字另存，再重新打开软件。",
+    },
+  },
+  STORAGE_FAILED: {
+    nothing_written: {
+      what: "没有存进去。",
+      impact: "已保存的内容没有变，刚才的修改还在窗口里。",
+      action: "看看磁盘还有没有空间，再试一次。",
+    },
+    unreadable: {
+      what: "本机保存的内容读不出来。",
+      impact: "暂时打不开稿件，软件没有去改动它。",
+      action: "重新打开软件；还不行就从备份恢复。",
+    },
+    unknown_format: {
+      what: "这份内容是另一个版本的软件存的。",
+      impact: "为了不弄坏它，这里没有打开。",
+      action: "换成存它的那个版本，或者更新软件。",
     },
   },
   OUTCOME_UNKNOWN: {

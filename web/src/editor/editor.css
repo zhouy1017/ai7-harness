@@ -1,0 +1,17 @@
+.ai7-editor {
+  /* 必须这样：空格和换行才会原样保留，浏览器不会换成别的字符。 */
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  outline: none;
+  max-width: 42em;
+  margin: 0 auto;
+  padding: 2em 1em 40vh;
+  font-family: "Noto Serif SC", "Songti SC", SimSun, serif;
+  font-size: 18px;
+  line-height: 1.9;
+}
+
+.ai7-editor p {
+  margin: 0 0 0.4em;
+  min-height: 1.9em;
+}

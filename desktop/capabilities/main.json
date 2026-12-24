@@ -1,0 +1,11 @@
+{
+  "identifier": "main",
+  "description": "页面能用的全部命令。没有事件，也没有系统自带的命令。",
+  "windows": ["main"],
+  "permissions": [
+    "allow-connect",
+    "allow-send",
+    "allow-save-copy",
+    "allow-answer-close"
+  ]
+}

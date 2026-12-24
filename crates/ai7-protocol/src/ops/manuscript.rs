@@ -4,9 +4,40 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ids::{ManuscriptId, ParagraphId},
+    ids::{BookId, ManuscriptId, ParagraphId},
     message::DataVersion,
 };
+
+/// 库里的一部稿件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ManuscriptSummary {
+    pub id: ManuscriptId,
+    pub book: BookId,
+    pub title: String,
+}
+
+/// 按先后取一部稿件里的段落，一次一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadParagraphs {
+    pub manuscript: ManuscriptId,
+    /// 跳过前面多少段。
+    pub skip: u32,
+}
+
+/// 一页段落。应答里的版本号是“正文与结构”分区的；各页版本不同，说明中途改过，要从头再取。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ParagraphPage {
+    /// 整部稿件的段数。
+    pub total: u32,
+    pub paragraphs: Vec<Paragraph>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Paragraph {
+    pub id: ParagraphId,
+    pub text: String,
+}
 
 /// 提交编辑：一次编辑意图里的全部变更，要么都写下，要么都不写。撤销以它为一步。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

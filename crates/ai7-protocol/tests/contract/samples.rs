@@ -30,6 +30,19 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
             ClientMessage::Hello(Hello {
                 protocol: PROTOCOL_VERSION,
                 client_version: "0.9.0".into(),
+                last_exit: None,
+            }),
+        ),
+        (
+            "hello_after_a_crash",
+            ClientMessage::Hello(Hello {
+                protocol: PROTOCOL_VERSION,
+                client_version: "0.9.0".into(),
+                last_exit: Some(LastExit {
+                    epoch: id(6),
+                    unresponsive: true,
+                    code: None,
+                }),
             }),
         ),
         ("ping", ClientMessage::Ping(Heartbeat { number: 7 })),
@@ -38,6 +51,16 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
             request(Call::Read {
                 op: ReadOp::SystemStatus,
                 known: Some(DataVersion(3)),
+            }),
+        ),
+        (
+            "request_paragraphs",
+            request(Call::Read {
+                op: ReadOp::Paragraphs(ReadParagraphs {
+                    manuscript: id(2),
+                    skip: 200,
+                }),
+                known: None,
             }),
         ),
         (
@@ -125,6 +148,30 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
             }),
         ),
         (
+            "response_manuscripts",
+            response(Outcome::Read {
+                data: ReadData::ManuscriptList(vec![ManuscriptSummary {
+                    id: id(2),
+                    book: id(7),
+                    title: "呐喊".into(),
+                }]),
+                version: DataVersion(1),
+            }),
+        ),
+        (
+            "response_paragraphs",
+            response(Outcome::Read {
+                data: ReadData::Paragraphs(ParagraphPage {
+                    total: 201,
+                    paragraphs: vec![Paragraph {
+                        id: id(3),
+                        text: "秋夜𠮷".into(),
+                    }],
+                }),
+                version: DataVersion(4),
+            }),
+        ),
+        (
             "response_unchanged",
             response(Outcome::Unchanged {
                 version: DataVersion(3),
@@ -145,6 +192,16 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                 base: DataVersion(3),
                 current: DataVersion(4),
             })),
+        ),
+        (
+            "response_edit_invalid",
+            failed(ErrorKind::EditInvalid(EditInvalid::BadPosition {
+                problem: PositionProblem::SplitsSurrogate,
+            })),
+        ),
+        (
+            "response_storage_failed",
+            failed(ErrorKind::StorageFailed(StorageFailed::NothingWritten)),
         ),
         (
             "response_write_id_reused",

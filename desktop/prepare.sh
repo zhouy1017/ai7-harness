@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# 备齐编译壳要用的两样东西：前端页面（web/dist/）和服务程序（desktop/dist/，按平台带后缀）。
+# 新克隆里先跑它，再编译壳。改了前端或服务以后也要重跑。加 --release 就用优化过的服务。
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+profile=debug
+flags=()
+if [ "${1:-}" = "--release" ]; then
+  profile=release
+  flags=(--release)
+fi
+
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+cargo build --locked -p ai7-service ${flags[@]+"${flags[@]}"}
+
+target="$(rustc -vV | sed -n 's/^host: //p')"
+suffix=""
+case "$target" in *windows*) suffix=".exe" ;; esac
+built="${CARGO_TARGET_DIR:-target}/$profile/ai7-service$suffix"
+
+# 不叫 ai7-service：壳编译时会把它复制到同一个输出目录，重名就会互相覆盖。
+mkdir -p desktop/dist
+cp -f "$built" "desktop/dist/ai7-backend-$target$suffix"
+echo "备好了：web/dist/ 和 desktop/dist/ai7-backend-$target$suffix"

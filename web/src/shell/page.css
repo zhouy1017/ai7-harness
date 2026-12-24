@@ -1,0 +1,54 @@
+body {
+  margin: 0;
+  font-family: "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+  color: #26302d;
+  background: #fbf9f4;
+}
+
+.ai7-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 1em;
+  align-items: baseline;
+  padding: 0.6em 1.2em;
+  border-bottom: 1px solid #ddd6c6;
+  background: #f4efe4;
+}
+
+.ai7-bar h1 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.ai7-notice {
+  position: sticky;
+  top: 2.8em;
+  z-index: 1;
+  padding: 0.8em 1.2em;
+  border-bottom: 1px solid #d9b870;
+  background: #fff3d6;
+}
+
+.ai7-notice[hidden] {
+  display: none;
+}
+
+.ai7-notice p {
+  margin: 0 0 0.4em;
+}
+
+.ai7-notice button {
+  margin-right: 0.6em;
+}
+
+.ai7-compare {
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.ai7-compare dd {
+  margin: 0 0 0.6em 1em;
+  white-space: pre-wrap;
+}

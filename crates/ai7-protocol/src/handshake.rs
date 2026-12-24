@@ -16,6 +16,20 @@ use crate::{
 pub struct Hello {
     pub protocol: u32,
     pub client_version: String,
+    /// 上一个服务进程是怎么没的，由看着它的壳告诉新的服务记下来。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_exit: Option<LastExit>,
+}
+
+/// 上一个服务进程的结局。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LastExit {
+    pub epoch: ServiceEpoch,
+    /// 心跳一直没有回应，由壳结束的。
+    pub unresponsive: bool,
+    /// 退出码。被系统结束时可能没有。
+    pub code: Option<i32>,
 }
 
 impl Hello {

@@ -1,0 +1,351 @@
+import {
+  test as base,
+  type CDPSession,
+  expect,
+  type Page,
+} from "@playwright/test";
+import type { DataVersion } from "../../src/generated/DataVersion";
+import type { ParagraphId } from "../../src/generated/ParagraphId";
+import { buildShell, DataDir, Shell } from "../support/shell";
+
+// 正式的页面和编辑器、正式的壳逻辑、真的服务进程，一起跑。没有的只是 Tauri 的窗口和它那一层传话。
+
+const test = base.extend<{ data: DataDir; shell: Shell }>({
+  data: async ({}, use) => {
+    const data = new DataDir();
+    await use(data);
+    data.remove();
+  },
+  shell: async ({ data, page }, use) => {
+    const shell = new Shell(data);
+    await shell.open(page);
+    await expect(status(page)).toHaveText("已保存");
+    await use(shell);
+    await shell.close();
+  },
+});
+
+test.beforeAll(() => {
+  test.setTimeout(600_000);
+  buildShell();
+});
+
+const status = (page: Page) => page.getByRole("status");
+const notice = (page: Page) => page.getByRole("alert");
+const paragraph = (page: Page, index: number) =>
+  page.locator(".ai7-editor p").nth(index);
+const button = (page: Page, name: string) => page.getByRole("button", { name });
+
+/** 点到这一段的末尾。第 0 段是书名“朝花夕拾”。 */
+async function toEnd(page: Page, index = 0): Promise<void> {
+  await paragraph(page, index).click();
+  await page.keyboard.press("End");
+}
+
+/** 关掉这个壳和服务，另开一套，看存下来的到底是什么。 */
+async function savedParagraphs(
+  data: DataDir,
+  page: Page,
+  shell: Shell,
+): Promise<string[]> {
+  await shell.close();
+  const fresh = new Shell(data);
+  const other = await page.context().newPage();
+  try {
+    await fresh.open(other);
+    await expect(status(other)).toHaveText("已保存");
+    return await other.locator(".ai7-editor p").allTextContents();
+  } finally {
+    await other.close();
+    await fresh.close();
+  }
+}
+
+test("打开公开样书，编辑，保存，重开后一致", async ({ data, page, shell }) => {
+  await expect(page.getByRole("heading")).toHaveText("luxun-zhaohua-xishi");
+  await expect(page.locator(".ai7-editor p")).toHaveCount(372);
+  const before = await page.locator(".ai7-editor p").allTextContents();
+
+  await toEnd(page);
+  await page.keyboard.type("，𠮷 👨‍👩‍👧");
+  await expect(status(page)).toHaveText("已保存");
+  await toEnd(page, 1);
+  await page.keyboard.press("Backspace");
+  await expect.poll(() => shell.commits.length).toBe(2);
+  await expect(status(page)).toHaveText("已保存");
+
+  const expected = [...before];
+  expected[0] += "，𠮷 👨‍👩‍👧";
+  expected[1] = expected[1]!.slice(0, -1);
+  expect(await savedParagraphs(data, page, shell)).toEqual(expected);
+});
+
+test("连着打字是一次编辑，换个地方是另一次", async ({ page, shell }) => {
+  await toEnd(page);
+  await page.keyboard.type("甲乙丙");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("丁");
+  await toEnd(page, 1);
+  await page.keyboard.type("戊");
+  await expect(status(page)).toHaveText("已保存");
+  expect(shell.commits.map(({ changes }) => changes)).toEqual([
+    [expect.objectContaining({ start: 4, end: 4, text: "甲乙丁" })],
+    [expect.objectContaining({ text: "戊" })],
+  ]);
+});
+
+test("没有编辑就不去打扰服务", async ({ page, shell }) => {
+  const sent = shell.sent.length;
+  await page.waitForTimeout(1500);
+  expect(shell.sent.length).toBe(sent);
+});
+
+test.describe("组字", () => {
+  const compose = (cdp: CDPSession, text: string) =>
+    cdp.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+
+  test("没结束时不提交，结束后只交最后的字", async ({ data, page, shell }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await toEnd(page);
+    for (const text of ["q", "qi", "qiu", "qiuye"]) await compose(cdp, text);
+    await expect(paragraph(page, 0)).toHaveText("朝花夕拾qiuye");
+    // 比“一直不停手最多攒多久”还长。
+    await page.waitForTimeout(3500);
+    expect(shell.commits).toEqual([]);
+
+    await cdp.send("Input.insertText", { text: "秋夜" });
+    await expect(status(page)).toHaveText("已保存");
+    expect(shell.commits.map(({ changes }) => changes)).toEqual([
+      [expect.objectContaining({ start: 4, end: 4, text: "秋夜" })],
+    ]);
+    const saved = await savedParagraphs(data, page, shell);
+    expect(saved[0]).toBe("朝花夕拾秋夜");
+  });
+
+  test("取消了就当没有这回事", async ({ page, shell }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await toEnd(page);
+    await compose(cdp, "qiu");
+    await compose(cdp, "");
+    await expect(paragraph(page, 0)).toHaveText("朝花夕拾");
+    await expect(status(page)).toHaveText("已保存");
+    expect(shell.commits).toEqual([]);
+  });
+
+  test("组字途中前一次的回执到了，组字不受影响", async ({
+    data,
+    page,
+    shell,
+  }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await toEnd(page);
+    await page.keyboard.type("甲");
+    await compose(cdp, "qiu");
+    // 开始组字时，前面打的就交出去了。
+    await expect.poll(() => shell.commits.length).toBe(1);
+    await page.waitForTimeout(300);
+    await compose(cdp, "qiuye");
+    await expect(paragraph(page, 0)).toHaveText("朝花夕拾甲qiuye");
+    await cdp.send("Input.insertText", { text: "秋夜" });
+    await expect.poll(() => shell.commits.length).toBe(2);
+    await expect(status(page)).toHaveText("已保存");
+    const saved = await savedParagraphs(data, page, shell);
+    expect(saved[0]).toBe("朝花夕拾甲秋夜");
+  });
+});
+
+test.describe("服务出毛病", () => {
+  test("没了就自动重启，打到一半的字一个不少", async ({
+    data,
+    page,
+    shell,
+  }) => {
+    await toEnd(page);
+    await page.keyboard.type("断开前");
+    await expect(status(page)).toHaveText("已保存");
+    shell.order("die");
+    await page.keyboard.type("断开中", { delay: 100 });
+    await expect.poll(() => shell.waiting).toBe(false);
+    await page.keyboard.type("断开后");
+    await expect(paragraph(page, 0)).toHaveText("朝花夕拾断开前断开中断开后");
+    await expect(status(page)).toHaveText("已保存");
+    await expect(notice(page)).toBeHidden();
+    const saved = await savedParagraphs(data, page, shell);
+    expect(saved[0]).toBe("朝花夕拾断开前断开中断开后");
+  });
+
+  test("应答丢了，用原写号取回，只写一次", async ({ data, page, shell }) => {
+    shell.order("swallow");
+    await toEnd(page);
+    await page.keyboard.type("只此一次");
+    await expect.poll(() => shell.commits.length).toBe(2);
+    await expect(status(page)).toHaveText("已保存");
+    const [first, second] = shell.commits;
+    expect(second).toEqual(first);
+    // 接着编辑，依据的版本也是对的。
+    await page.keyboard.type("。");
+    await expect.poll(() => shell.commits.length).toBe(3);
+    await expect(status(page)).toHaveText("已保存");
+    const saved = await savedParagraphs(data, page, shell);
+    expect(saved[0]).toBe("朝花夕拾只此一次。");
+  });
+
+  test("接连没了就停下，没保存的字能另存", async ({ page, shell }) => {
+    shell.order("die");
+    await expect.poll(() => shell.waiting).toBe(false);
+    await expect(status(page)).toHaveText("已保存");
+    shell.order("die");
+    await expect(status(page)).toHaveText("后台服务已停下");
+    await expect(notice(page)).toContainText("不再自动重新打开");
+
+    await toEnd(page);
+    await page.keyboard.type("没存上的");
+    await page.waitForTimeout(600);
+    await expect(paragraph(page, 0)).toHaveText("朝花夕拾没存上的");
+    await expect(status(page)).toHaveText("后台服务已停下");
+    await button(page, "把文字另存成文件").click();
+    await expect(status(page)).toHaveText("已另存成文件");
+    expect(shell.copies[0]!.name).toBe("luxun-zhaohua-xishi.txt");
+    expect(shell.copies[0]!.text.split("\n")[0]).toBe("朝花夕拾没存上的");
+    expect(shell.copies[0]!.text.split("\n")).toHaveLength(373);
+
+    // 关窗口也不会不声不响地丢掉。
+    shell.askToClose();
+    await expect(notice(page)).toContainText("还有文字没有保存");
+    expect(shell.closeAnswers).toEqual([false]);
+    await button(page, "不保存，直接关").click();
+    await expect.poll(() => shell.closeAnswers).toEqual([false, true]);
+  });
+});
+
+test.describe("别处也在改", () => {
+  const elsewhere = async (page: Page, shell: Shell) => {
+    const [id] = await page
+      .locator(".ai7-editor p")
+      .evaluateAll((all) => all.map((one) => (one as HTMLElement).dataset.id));
+    const read = shell.sent.find(
+      (message) =>
+        message.type === "request" &&
+        message.call.mode === "read" &&
+        message.call.op.name === "manuscript.paragraphs",
+    ) as { call: { op: { params: { manuscript: string } } } };
+    return (base: number) =>
+      shell.editElsewhere({
+        manuscript: read.call.op.params.manuscript as never,
+        base: base as DataVersion,
+        changes: [
+          { paragraph: id as ParagraphId, start: 0, end: 0, text: "别处" },
+        ],
+      });
+  };
+
+  test("手里没有草稿，就换成新的", async ({ page, shell }) => {
+    await (
+      await elsewhere(page, shell)
+    )(1);
+    await expect(paragraph(page, 0)).toHaveText("别处朝花夕拾");
+  });
+
+  test("手里有草稿，就留着草稿并说清楚", async ({ data, page, shell }) => {
+    const edit = await elsewhere(page, shell);
+    await toEnd(page);
+    await page.keyboard.type("我的");
+    await edit(1);
+    await expect(notice(page)).toContainText("这段文字在别处已经改过了");
+    await expect(paragraph(page, 0)).toHaveText("朝花夕拾我的");
+    const tried = shell.commits.length;
+
+    // 接着打的也留着，但不再自己去试。
+    await page.keyboard.type("接着写");
+    await page.waitForTimeout(800);
+    expect(shell.commits.length).toBe(tried);
+    await expect(paragraph(page, 0)).toHaveText("朝花夕拾我的接着写");
+
+    await button(page, "比较两边").click();
+    await expect(notice(page).locator("dd")).toHaveText([
+      "别处朝花夕拾",
+      "朝花夕拾我的接着写",
+    ]);
+    await button(page, "丢掉草稿，用已保存的").click();
+    await expect(paragraph(page, 0)).toHaveText("别处朝花夕拾");
+    await expect(notice(page)).toBeHidden();
+
+    // 从新的内容接着编辑，照常保存。
+    await toEnd(page);
+    await page.keyboard.type("。");
+    await expect.poll(() => shell.commits.length).toBe(tried + 1);
+    await expect(status(page)).toHaveText("已保存");
+    const saved = await savedParagraphs(data, page, shell);
+    expect(saved[0]).toBe("别处朝花夕拾。");
+  });
+});
+
+test.describe("现在还做不了的", () => {
+  test("分段、并段、撤销、粘贴几段都不动稿件", async ({ page, shell }) => {
+    const all = page.locator(".ai7-editor p");
+    const before = await all.allTextContents();
+    const refused = async () => {
+      await expect(notice(page)).toContainText("稿件没有变");
+      await button(page, "知道了").click();
+      expect(await all.allTextContents()).toEqual(before);
+    };
+    await toEnd(page);
+    await page.keyboard.press("Enter");
+    await refused();
+    await paragraph(page, 1).click();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Backspace");
+    await refused();
+    await toEnd(page);
+    await page.keyboard.press("Shift+ArrowDown");
+    await page.keyboard.press("Delete");
+    await refused();
+    await paragraph(page, 0).click();
+    await page.keyboard.press("ControlOrMeta+z");
+    await refused();
+    await paste(page, "第一段\n第二段");
+    await refused();
+    await page.waitForTimeout(600);
+    expect(shell.commits).toEqual([]);
+  });
+
+  test("粘贴一段是单独的一次编辑，只要文字", async ({ page, shell }) => {
+    await toEnd(page);
+    await page.keyboard.type("甲");
+    await paste(page, "粘贴的\r\n");
+    await page.keyboard.type("乙");
+    await expect(paragraph(page, 0)).toHaveText("朝花夕拾甲粘贴的乙");
+    await expect(status(page)).toHaveText("已保存");
+    expect(
+      shell.commits.map(({ changes }) => changes.map(({ text }) => text)),
+    ).toEqual([["甲"], ["粘贴的"], ["乙"]]);
+  });
+
+  /** 直接给编辑器一个粘贴事件，不碰这台机器的剪贴板。 */
+  const paste = (page: Page, text: string) =>
+    page.locator(".ai7-editor").evaluate((editor, text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      clipboardData.setData("text/html", `<b>${text}</b>`);
+      editor.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }, text);
+});
+
+test("关窗口前先把没交的交出去", async ({ data, page, shell }) => {
+  await toEnd(page);
+  await page.keyboard.type("刚打完");
+  shell.askToClose();
+  await expect.poll(() => shell.closeAnswers).toEqual([true]);
+  const saved = await savedParagraphs(data, page, shell);
+  expect(saved[0]).toBe("朝花夕拾刚打完");
+});
