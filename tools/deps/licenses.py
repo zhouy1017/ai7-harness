@@ -23,9 +23,7 @@ PERMISSIVE = {
 
 def output(*command):
     program = shutil.which(command[0])
-    text = subprocess.run([program, *command[1:]], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
-    # 一个都没有时，pnpm 回的是一句话而不是 JSON。
-    return {} if text.startswith(b"No licenses") else json.loads(text)
+    return json.loads(subprocess.run([program, *command[1:]], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout)
 
 
 def rust():
@@ -35,18 +33,21 @@ def rust():
 
 
 def web():
-    """`dependencies` 带来的进产品，只由 `devDependencies` 带来的只在构建时用。"""
-    shipped = set(web_packages("--prod"))
-    for package in web_packages("--prod", "--dev"):
-        yield *package, "进产品" if package in shipped else "只在构建时用"
+    """package.json 的 `dependencies` 带来的进产品，其余只在构建时用。"""
+    tree = output("pnpm", "--dir", "web", "list", "--depth", "Infinity", "--json")[0]
+    shipped = set(below(tree.get("dependencies", {})))
+    for license, packages in output("pnpm", "--dir", "web", "licenses", "list", "--json").items():
+        for package in packages:
+            for version in package["versions"]:
+                use = "进产品" if (package["name"], version) in shipped else "只在构建时用"
+                yield package["name"], version, license, use
 
 
-def web_packages(*groups):
-    for group in groups:
-        for license, packages in output("pnpm", "--dir", "web", "licenses", "list", group, "--json").items():
-            for package in packages:
-                for version in package["versions"]:
-                    yield package["name"], version, license
+def below(dependencies):
+    for name, package in dependencies.items():
+        yield name, package["version"]
+        for kind in ("dependencies", "optionalDependencies"):
+            yield from below(package.get(kind, {}))
 
 
 def permissive(expression):
