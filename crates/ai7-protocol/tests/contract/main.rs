@@ -80,6 +80,7 @@ fn a_message_over_the_limit_is_not_sent() {
     let message = ClientMessage::Hello(Hello {
         protocol: PROTOCOL_VERSION,
         client_version: "长".repeat(3 * 1024 * 1024),
+        last_exit: None,
     });
     let error = encode(&message).unwrap_err();
     assert!(matches!(error.kind, ErrorKind::FrameTooLong(_)));
@@ -88,22 +89,27 @@ fn a_message_over_the_limit_is_not_sent() {
 #[test]
 fn a_newer_client_is_told_about_the_version_not_a_broken_message() {
     // 以后版本的握手多带了字段，也要能读出版本号。
-    let bytes = br#"{"type":"hello","protocol":2,"client_version":"1.0","later":true}"#;
+    let bytes = br#"{"type":"hello","protocol":99,"client_version":"1.0","later":true}"#;
     let ClientMessage::Hello(hello) = serde_json::from_slice(bytes).unwrap() else {
         panic!("应当是握手");
     };
     assert_eq!(
         hello.check().unwrap_err().kind,
         ErrorKind::ProtocolMismatch(ProtocolMismatch::ClientNewer {
-            client: 2,
-            service: 1
+            client: 99,
+            service: PROTOCOL_VERSION
         })
     );
 }
 
 #[test]
 fn a_write_without_a_write_id_is_refused() {
-    let text = serde_json::to_string(&client_messages()[3].1).unwrap();
+    let messages = client_messages();
+    let (_, write) = messages
+        .iter()
+        .find(|(name, _)| *name == "request_write")
+        .unwrap();
+    let text = serde_json::to_string(write).unwrap();
     let without = text.replace(r#","write_id":"00000000-0000-4000-8000-000000000004""#, "");
     assert_ne!(text, without);
     assert!(serde_json::from_str::<ClientMessage>(&without).is_err());

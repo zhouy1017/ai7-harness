@@ -22,6 +22,10 @@ pub enum ErrorKind {
     ProtocolMismatch(ProtocolMismatch),
     /// 提交所依据的内容已经变了。
     EditStale(EditStale),
+    /// 提交的修改用不上，一个字也没有写。
+    EditInvalid(EditInvalid),
+    /// 要找的稿件不在。
+    NotFound(NotFound),
     /// 同一个写入标识，前后两次的参数不同。
     WriteIdReused(WriteIdReused),
     /// 被取消。
@@ -30,6 +34,10 @@ pub enum ErrorKind {
     TimedOut(TimedOut),
     /// 服务中断。
     ServiceInterrupted(ServiceInterrupted),
+    /// 服务不会再自动启动。
+    ServiceStopped(ServiceStopped),
+    /// 读写本机保存的数据时出错。
+    StorageFailed(StorageFailed),
     /// 可能写了，也可能没写。
     OutcomeUnknown(OutcomeUnknown),
     /// 操作已登记，还没有实现。
@@ -63,6 +71,17 @@ reasons! {
     EditStale {
         TextChanged { base: DataVersion, current: DataVersion },
     }
+    EditInvalid {
+        /// 位置不能用。`problem` 是 `ai7_text::PositionError` 的错误码。
+        BadPosition { problem: PositionProblem },
+        /// 这部稿件里没有这一段。
+        NoSuchParagraph,
+        /// 一项修改也没有。
+        NoChanges,
+    }
+    NotFound {
+        Manuscript,
+    }
     WriteIdReused {
         DifferentParams,
     }
@@ -75,6 +94,20 @@ reasons! {
     ServiceInterrupted {
         NothingWritten,
     }
+    ServiceStopped {
+        /// 服务程序不在，或者启动不了。
+        CannotStart,
+        /// 自动重启以后又退出了。
+        KeepsFailing,
+    }
+    StorageFailed {
+        /// 没有写成，原来的内容不变。
+        NothingWritten,
+        /// 数据打不开或读不出来。
+        Unreadable,
+        /// 数据是别的版本的软件存的，不去动它。
+        UnknownFormat,
+    }
     OutcomeUnknown {
         /// 写入已经交出去，没等到回执。
         NoReceipt,
@@ -82,6 +115,15 @@ reasons! {
     NotImplemented {
         Stub,
     }
+}
+
+/// 位置为什么不能用。与 `ai7_text::PositionError` 的错误码一一对应。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PositionProblem {
+    Reversed,
+    OutOfBounds,
+    SplitsSurrogate,
 }
 
 /// 编辑现在可以做什么。封闭集合，界面按它给按钮。
@@ -100,6 +142,8 @@ pub enum NextStep {
     RefreshCompare,
     /// 用同一个写入标识再问一次，写过就拿回原来的回执。
     CheckResult,
+    /// 把没保存的文字另存成文件。
+    SaveCopy,
     /// 没有可做的，知道就行。
     Dismiss,
 }
@@ -141,10 +185,15 @@ impl From<ErrorKind> for ServiceError {
             K::FrameMalformed(_) => (N::RestartApp, false, S::Service),
             K::ProtocolMismatch(_) => (N::RestartApp, false, S::Service),
             K::EditStale(_) => (N::RefreshCompare, false, S::Window),
+            K::EditInvalid(_) => (N::RefreshCompare, false, S::Window),
+            K::NotFound(_) => (N::Dismiss, false, S::Window),
             K::WriteIdReused(_) => (N::RefreshCompare, false, S::Request),
             K::Cancelled(_) => (N::Retry, true, S::Request),
             K::TimedOut(_) => (N::Retry, true, S::Request),
             K::ServiceInterrupted(_) => (N::Reconnect, true, S::Service),
+            K::ServiceStopped(_) => (N::SaveCopy, false, S::Service),
+            K::StorageFailed(StorageFailed::NothingWritten) => (N::Retry, true, S::Request),
+            K::StorageFailed(_) => (N::RestartApp, false, S::Service),
             K::OutcomeUnknown(_) => (N::CheckResult, true, S::Request),
             K::NotImplemented(_) => (N::Dismiss, false, S::Request),
         };
