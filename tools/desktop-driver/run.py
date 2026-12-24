@@ -165,7 +165,8 @@ def main():
         except (Failed, subprocess.SubprocessError) as error:
             print(f"没有跑起来：{error}", file=sys.stderr)
             return 2
-        return report(results, packages, out, begun)
+        # 和 Windows 的分开放，两边可以同时跑。
+        return report(results, packages, out / "Mac", begun)
 
     if not options.no_build:
         try:
