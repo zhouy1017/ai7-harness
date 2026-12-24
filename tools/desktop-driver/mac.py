@@ -1,7 +1,7 @@
 """Mac 上的那一半：传代码过去编译、检查包，约好时间以后再占用它的桌面。由 run.py 调用。
 
 那台 Mac 是 Owner 日常用的。只在它的 `~/ai7/` 里放东西；被测的软件在 `~/Library` 里自己建的目录，
-开跑前核对过原来没有，跑完收走。
+由 `mac/booking.sh` 记着账收走，不是这次占用里建的一律不删。
 """
 
 import json
@@ -12,28 +12,15 @@ import time
 
 from remote import SSH, Failed
 
-# 编辑拿到的正式版、预览版，和只供测试的壳。
-IDENTIFIERS = ["app.ai7.desktop", "app.ai7.desktop.preview", "app.ai7.desktop.testshell"]
 UNSEEN = ["package", "refused"]
-# 要 Owner 在场的放在两头：先放行，最后锁屏。中间不用人。
-DESKTOP = ["first-open", "edit", "ime", "layout", "system", "trouble", "official", "locked"]
-# 要先重启那台 Mac，只在点名时跑。
-ASKED = ["restarted"]
+# 要 Owner 在场的，做完就可以离开。同一次占用里做过一次就不再做。
+WITH_OWNER = ["rehearse", "first-open"]
+# 不用人，出了错改好可以反复跑。
+ALONE = ["opened", "edit", "ime", "layout", "system", "trouble", "official"]
+# 也要 Owner 在场，另外约，只在点名时跑：按锁屏；先重启那台 Mac。
+ASKED = ["locked", "restarted"]
 MINUTES = 15
 BOOKED = "AI7_MAC_DESKTOP"
-
-LEFT = f"""
-left() {{
-  for id in {' '.join(IDENTIFIERS)}; do
-    for place in "Application Support/$id" "Application Support/$id.library" "WebKit/$id" "Caches/$id" \\
-      "HTTPStorages/$id" "Saved Application State/$id.savedState" "Preferences/$id.plist"; do
-      [ -e "$HOME/Library/$place" ] && echo "$HOME/Library/$place"
-    done
-  done
-  [ -e /Applications/AI7.app ] && echo /Applications/AI7.app
-  return 0
-}}
-"""
 
 
 class Mac:
@@ -41,6 +28,9 @@ class Mac:
         self.name = name
         self.source = f"$HOME/ai7/work/{source}"
         self.dir = f"$HOME/ai7/work/{home}"
+        # 一次占用桌面的账本：几点开始、放行的是哪一份、Owner 在场时做过的结果。几次运行共用。
+        self.book = f"$HOME/ai7/work/{source}-booking"
+        self.scripts = f"{self.source}/tools/desktop-driver/mac"
 
     def shell(self, script, timeout=120, check=True, data=None):
         """执行一段 bash，返回它写出来的字。`data` 给了就从标准输入送过去。"""
@@ -133,55 +123,88 @@ done""", timeout=60)
             results.append(failed(f"{group} 这一组跑完", ended or f"{MINUTES} 分钟还没做完"))
         return results
 
+    def booking(self, what, *more):
+        return self.shell(f'bash "{self.scripts}/booking.sh" {what} "{self.book}" ' + " ".join(f'"{one}"' for one in more))
+
+    def check_booking(self):
+        """收尾只删自己的：用假目录演一遍。"""
+        name = "收尾只删自己的，不碰 Owner 的稿件"
+        try:
+            said = self.shell(f"""
+bash "{self.scripts}/booking_test.sh" "{self.dir}/假的家" "{self.dir}/dmg/AI7.app" "{self.dir}/preview/AI7 预览版.app" """)
+        except Failed as why:
+            return failed(name, str(why))
+        return {"item": 6, "name": name, "result": "pass", "detail": said}
+
     def take_desk(self):
-        """开始占用桌面。原来就有 AI7 的话不敢动它。"""
-        if had := self.shell(LEFT + "left"):
-            raise Failed(f"这台 Mac 上本来就有这些，不敢动：{had}")
-        # 从这里起，这些地方出现的都是自己的，断在半路下次也敢收。
-        self.shell(f'touch "{self.dir}/mine"; bash "{self.source}/tools/desktop-driver/mac/hands.sh" start "{self.dir}"')
-        print("请在弹出的提示里点“打开系统设置”，把“AI7 测试按键”的开关打开。最多等 10 分钟。", flush=True)
-        said = ""
+        """开始占用桌面，或者接着用没到时的那一次。"""
+        until = int(self.booking("begin"))
+        left = (until - time.time()) / 60
+        if left < MINUTES:
+            raise Failed(f"这次占用只剩 {left:.0f} 分钟，不够跑一组。先用 --finish 收尾，再重新约")
+        self.shell(f'cp "{self.book}/began" "{self.dir}/began"')
+        start = f'bash "{self.scripts}/hands.sh" start "{self.dir}" {until}'
+        self.shell(start)
+        told = False
         for _ in range(200):
+            time.sleep(2)
             said = self.shell(f"""echo '{{"do":"ready"}}' | nc -U -w 1 "{self.dir}/hands.sock" || true""")
             if '"ok"' in said:
+                if told:
+                    # 权限是刚给的，重开一次才样样都认。
+                    self.shell(start)
+                    time.sleep(2)
+                print(f"能输入了。这次占用到 {time.strftime('%H:%M', time.localtime(until))}。", flush=True)
                 return
-            time.sleep(2)
-        raise Failed(json.loads(said)["no"] if said else "无法输入：替驱动按键的程序没有在桌面会话里运行")
+            why = json.loads(said)["no"] if said else ""
+            if why and "权限" not in why:
+                raise Failed(why)
+            if not told:
+                print("请 Owner 在弹出的提示里点“打开系统设置”，把“AI7 测试按键”的开关打开。最多等 10 分钟。", flush=True)
+                told = True
+        raise Failed(why or "无法输入：替驱动按键的程序没有在桌面会话里运行")
 
     def show_download(self):
         """像刚从网上下载好那样打开正式版的 DMG，后面由 Owner 亲手来。"""
+        self.booking("offer", f"{self.dir}/dmg/AI7.app")
         self.shell(f"""
-mkdir -p "{self.dir}/download"
-cp "{self.dir}"/packages/AI7-*-mac-arm64.dmg "{self.dir}/download/"
-rm -f "{self.dir}"/download/*-preview.*
-cd "{self.dir}/download"
+rm -rf "{self.book}/download"
+mkdir -p "{self.book}/download"
+cp "{self.dir}"/packages/AI7-*-mac-arm64.dmg "{self.book}/download/"
+rm -f "{self.book}"/download/*-preview.*
+cd "{self.book}/download"
 xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" *.dmg
 open *.dmg""")
-        print("请把 AI7 拖进“应用程序”，打开它，再去“系统设置 → 隐私与安全性”点“仍要打开”。", flush=True)
+        print("请 Owner 把 AI7 拖进“应用程序”，双击打开它，再去“系统设置 → 隐私与安全性”点“仍要打开”。", flush=True)
 
-    def clean(self):
-        """收走自己的程序和目录，返回还剩下什么。"""
-        return self.shell(LEFT + f"""
-[ -d "{self.dir}" ] || exit 0
-if [ -e "{self.dir}/mine" ]; then
-  bash "{self.source}/tools/desktop-driver/mac/hands.sh" stop 2>&1 || true
-fi
+    def remember(self, group, results):
+        self.shell(f'cat > "{self.book}/{group}.json"', data=json.dumps(results).encode())
+
+    def remembered(self, group):
+        """这次占用里做过、通过了的结果。没有是空的。"""
+        found = self.shell(f'cat "{self.book}/{group}.json" 2>/dev/null || true')
+        return json.loads(found) if found else []
+
+    def clean(self, finish=False):
+        """收走自己的程序和目录，返回还剩下什么。没有说结束，就留着放行过的 AI7 和不让屏幕睡着的小程序。"""
+        if not self.shell(f'[ ! -d "{self.scripts}" ] || echo 在'):
+            return ""
+        self.shell(f"""
+{f'bash "{self.scripts}/hands.sh" stop' if finish else ''}
 # 只认从这个目录里跑起来的。
 pkill -f "^{self.dir}/" || true
 pkill -f "^\\./driver .*--dir {self.dir}" || true
 sleep 1
-for place in "/Volumes/AI7" "{self.dir}/disk"; do
-  if hdiutil info | grep -q "{self.dir}/.*dmg" && mount | grep -q " on $place "; then hdiutil detach "$place" >/dev/null || true; fi
+# 只推出自己的 DMG。
+hdiutil info | awk -v work="{self.dir}/" -v book="{self.book}/" '
+  /^image-path/ {{ ours = index($0, work) || index($0, book) }}
+  ours && $1 ~ "^/dev/disk[0-9]+$" {{ print $1; ours = 0 }}' | while read -r disk; do
+  hdiutil detach "$disk" > /dev/null || true
 done
-if [ -e "{self.dir}/mine" ]; then
-  pkill -f '^/Applications/AI7.app/' || true
-  sleep 1
-  left | while IFS= read -r one; do rm -rf "$one" 2>/dev/null || true; done
-  left
-fi
-if mount | grep -q " on {self.dir}/"; then echo "还挂着 DMG"; exit; fi
+if mount | grep -q " on {self.dir}/"; then echo "推不出 DMG" >&2; exit 1; fi
 rm -rf "{self.dir}"
 """, timeout=180)
+        return self.booking("finish" if finish else "sweep")
 
 
 def failed(name, why):
@@ -192,42 +215,80 @@ def run(options, root, task, books):
     """返回逐项结果和包的摘要。"""
     source = "".join(letter for letter in task.lower() if letter.isalnum())
     mac = Mac(os.environ["AI7_MAC"], source, f"{source}-desktop")
-    out = root / ".runtime" / task / "desktop" / "Mac"
-    wanted = [one for one in UNSEEN + DESKTOP if options.group in (None, one)]
-    if options.group in ASKED:
-        wanted = [options.group]
-    if left := mac.clean():
-        raise Failed(f"Mac 上清不掉上一次的：{left}")
+    if left := mac.clean(options.finish):
+        raise Failed(f"Mac 上还有这些，没有动，请人看过再定：\n{left}")
+    if options.finish:
+        return [{"item": 6, "name": "结束占用", "result": "pass", "detail": "都收走了", "machine": "Mac"}], []
     if not options.no_build:
         mac.send(root)
         mac.build()
     packages = mac.stage(books)
+    out = root / ".runtime" / task / "desktop" / "Mac"
+
+    def wanted(groups):
+        return [one for one in groups if options.group in (None, one)]
 
     results = []
     try:
         # 正式包和预览版是从 DMG 里拿出来的，后面几组要用。
-        for group in ["package", *(one for one in wanted if one in UNSEEN and one != "package")]:
+        results += mac.drive("package", options.only, out / "package")
+        results.append(mac.check_booking())
+        for group in wanted(UNSEEN[1:]):
             results += mac.drive(group, options.only, out / group)
-        desktop = [one for one in wanted if one not in UNSEEN]
+        desktop = wanted(WITH_OWNER + ALONE + ASKED)
         if desktop and os.environ.get(BOOKED) != "1":
-            results += [
-                {"item": 6, "name": f"{one} 这一组", "result": "unverified",
-                 "detail": f"没有约好占用桌面的时间。约好以后设 {BOOKED}=1 再跑"} for one in desktop
-            ]
-            desktop = []
-        if desktop:
+            results += [unverified(one, f"没有约好占用桌面的时间。约好以后设 {BOOKED}=1 再跑") for one in desktop]
+        elif desktop:
             mac.take_desk()
-        for group in desktop:
-            if group == "first-open":
-                mac.show_download()
-            if group == "locked":
-                print("看到 AI7 打开稿件以后，请按 ⌃⌘Q 锁屏。提示出现后两分钟内按都算。", flush=True)
-            results += mac.drive(group, options.only, out / group)
+            on_desk(mac, options, desktop, out, results)
     except Failed as error:
         results.append(failed("跑完全部检查", str(error)))
     finally:
         if not options.keep and (left := mac.clean()):
-            results.append(failed("收尾", f"Mac 上还剩：{left}"))
+            results.append(failed("收尾", f"Mac 上还有这些，没有动：{left}"))
     for one in results:
         one["machine"] = "Mac"
     return results, packages
+
+
+def on_desk(mac, options, desktop, out, results):
+    """占着桌面的几组。结果随做随记进 `results`，半路停下也不丢。"""
+    def drive(group):
+        found = mac.drive(group, options.only, out / group)
+        results.extend(found)
+        passed = bool(found) and all(one["result"] == "pass" for one in found)
+        if passed and not options.only and group in WITH_OWNER + ASKED:
+            mac.remember(group, found)
+        return passed
+
+    def remembered(group):
+        saved = mac.remembered(group)
+        results.extend({**one, "detail": f"{one['detail']}（这次占用里先前做过的）"} for one in saved)
+        return bool(saved)
+
+    waiting, stuck = False, []
+    for group in [one for one in desktop if one in WITH_OWNER]:
+        if remembered(group):
+            continue
+        waiting = True
+        if group == "first-open":
+            mac.show_download()
+        if not drive(group):
+            stuck.append(group)
+    if stuck:
+        raise Failed(f"{'、'.join(stuck)} 没有做成，请 Owner 先别离开")
+    if waiting:
+        print("Owner 可以离开了。屏幕会一直亮着、不锁，请别碰键盘和鼠标。", flush=True)
+
+    for group in [one for one in desktop if one not in WITH_OWNER]:
+        if group in ASKED and options.group != group:
+            if not remembered(group):
+                results.append(unverified(group, f"要 Owner 在场，另外约：--group {group}"))
+            continue
+        if group == "locked":
+            print("请 Owner 看到 AI7 打开稿件以后按 ⌃⌘Q 锁屏，两分钟内按都算。", flush=True)
+        drive(group)
+
+
+def unverified(group, why):
+    return {"item": 6, "name": f"{group} 这一组", "result": "unverified", "detail": why}

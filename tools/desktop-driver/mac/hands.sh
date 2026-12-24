@@ -2,7 +2,8 @@
 # 替驱动按键的“AI7 测试按键”。只在 Mac 上用，由 run.py 经 ssh 调用。
 #
 #   bash hands.sh build           编好放进 ~/ai7/hands/。源码没变就不动它：重编过，辅助功能权限要重开一次
-#   bash hands.sh start <目录>    在图形会话里启动，没有权限时系统会弹出提示。**会占用桌面**
+#   bash hands.sh start <目录> <时刻>
+#                                 在图形会话里重新启动，到这时自己退出。没有权限时系统会弹出提示。**会占用桌面**
 #   bash hands.sh stop            收走
 #
 # 启动用的说明文件也在 ~/ai7/hands/，不放进 ~/Library/LaunchAgents，注销以后就没有了。
@@ -27,13 +28,14 @@ build)
   echo "重编了“AI7 测试按键”，要在“辅助功能”里重新打开它的开关"
   ;;
 start)
-  dir="$(cd "$2" && pwd)"
+  dir="$(cd "$2" && pwd)" until="$3"
+  bash "$0" stop
   cat > "$home/agent.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key><array><string>$program</string><string>$dir</string><string>--ask</string></array>
+  <key>ProgramArguments</key><array><string>$program</string><string>$dir</string><string>--until</string><string>$until</string></array>
   <key>RunAtLoad</key><true/>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
 </dict></plist>

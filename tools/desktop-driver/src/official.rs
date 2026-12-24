@@ -2,7 +2,13 @@
 //!
 //! 看不到页面里的事件，那些由测试壳核对。
 
-use std::{env, fs, net::TcpListener, path::Path, process::Command};
+use std::{
+    env, fs,
+    net::TcpListener,
+    path::Path,
+    process::Command,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use crate::{
     app::{App, Portable, copy_dir},
@@ -183,19 +189,77 @@ pub fn run(bench: &mut Bench) {
     );
 }
 
-/// Owner 从 DMG 里把软件拖进“应用程序”、放行、打开以后，接着核对它真的能用。
+/// 放行过的正式包放在这里。
+const PLACE: &str = "/Applications/AI7.app";
+
+/// Owner 从 DMG 里把软件拖进“应用程序”、放行、打开。
 ///
-/// 稿件这次放在正式的位置。`run.py` 事先核对过那里什么都没有。
+/// 只核对到这里，别的都放在 `opened` 里：那些不用 Owner 在场，出了错改好可以自己重跑。
 pub fn first_open(bench: &mut Bench) {
+    bench.check_unseen(5, "下载的 DMG 由 Owner 放行，能打开", |_| {
+        let pid = wait("Owner 打开“应用程序”里的 AI7", 600, || {
+            desk::opened_by_hand(PLACE)
+        })?;
+        let mark = Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.quarantine", PLACE])
+            .output()
+            .map_err(text)?;
+        if !mark.status.success() {
+            return Err("软件上没有“来自互联网”的标记，这次不算首次打开".into());
+        }
+        let app = App::take(desk::running(pid)?)?;
+        // 关不关得好，由 `opened` 来查，这里不因为它让 Owner 重来。
+        let _ = app.close();
+        Ok("拖进“应用程序”、在系统设置里放行以后，窗口出来了".into())
+    });
+}
+
+/// 趁 Owner 还在，把系统可能弹框问的动作先做一遍：打开、粘贴、打印。两个软件各来一次，问也是分开问的。
+pub fn rehearse(bench: &mut Bench) {
+    bench.check(
+        6,
+        "趁 Owner 在，先做一遍可能弹框问的动作",
+        |bench| {
+            let (mine, mut wanted) = with_book(bench, "正式")?;
+            let app = open(&mine)?;
+            paste_and_print(&app)?;
+            app.close()?;
+            splice(&mut wanted[0], 0, 0, "贴上");
+            bench.library_is(&mine.data(), &wanted)?;
+
+            let (portable, mut wanted) = bench.portable(BOOK)?;
+            let (app, _page) = App::open_watched(&portable)?;
+            paste_and_print(&app)?;
+            app.close()?;
+            splice(&mut wanted[0], 0, 0, "贴上");
+            bench.library_is(&portable.data(), &wanted)?;
+            Ok("正式包和测试壳都能粘贴、能打开打印对话框，没有被别的窗口挡住".into())
+        },
+    );
+}
+
+fn paste_and_print(app: &App) -> Done {
+    desk::copy("贴上")?;
+    press(app.window, &[Key::Main], Key::Char('v'))?;
+    saved(app)?;
+    press(app.window, &[Key::Main], Key::Char('p'))?;
+    let dialog = desk::sheet_of(app.pid(), 20)?;
+    pause(1500);
+    desk::press_button(dialog, &["取消", "Cancel"])?;
+    wait("打印对话框关上", 10, || {
+        (!dialog.exists()).then_some(())
+    })?;
+    app.window.bring_forward()
+}
+
+/// 放行过的那一份，自己再打开。稿件这次在正式的位置。
+pub fn opened(bench: &mut Bench) {
     bench.check(
         5,
-        "下载的 DMG 放行以后能打开、能改、能存",
+        "放行过的那一份再打开，能改、能存",
         |bench| {
-            const PLACE: &str = "/Applications/AI7.app";
-            let pid = wait("Owner 打开“应用程序”里的 AI7", 600, || {
-                desk::opened_by_hand(PLACE)
-            })?;
-            let app = App::take(desk::running(pid)?)?;
+            let program = Path::new(PLACE);
+            let app = App::open(program, &[])?;
             wait("“还没有稿件”", 60, || {
                 desk::words(app.window)
                     .ok()?
@@ -204,33 +268,40 @@ pub fn first_open(bench: &mut Bench) {
             })?;
             app.window.bring_forward()?;
             app.close()?;
-            let mark = Command::new("/usr/bin/xattr")
-                .args(["-p", "com.apple.quarantine", PLACE])
-                .output()
-                .map_err(text)?;
-            if !mark.status.success() {
-                return Err("软件上没有“来自互联网”的标记，这次不算首次打开".into());
-            }
 
             let home = env::var_os("HOME").ok_or("没有家目录")?;
             let data = Path::new(&home).join("Library/Application Support/app.ai7.desktop.library");
-            if !data.is_dir() {
-                return Err(format!("稿件没有放在 {}", data.display()));
-            }
-            // 正式包还没有导入，把样书放到它自己刚建的空库里。
+            // 正式包还没有导入，把样书放到它自己刚建的空库里。原来的挪开，不删。
+            let began = fs::read_to_string(bench.dir.join("began")).map_err(text)?;
+            set_aside(
+                &data,
+                &bench.dir.join("work/刚建的空库"),
+                began.trim().parse().map_err(text)?,
+            )?;
             let (seed, mut wanted) = bench.seed(BOOK)?;
-            fs::remove_dir_all(&data).map_err(text)?;
             copy_dir(&seed, &data)?;
-            let app = App::open(Path::new(PLACE), &[])?;
+            let app = App::open(program, &[])?;
             ready(&app)?;
             characters(app.window, "放行后")?;
             saved(&app)?;
             app.close()?;
             splice(&mut wanted[0], 0, 0, "放行后");
             bench.library_is(&data, &wanted)?;
-            Ok("放行后打开、关上、再打开都正常，改的字存在正式的位置".into())
+            Ok("打开、关上、再打开都正常，没有再问；改的字存在正式的位置".into())
         },
     );
+}
+
+/// 把正式位置的稿件目录挪开。必须是占用桌面以后才建的，不然就是别人的稿件，不动。
+fn set_aside(data: &Path, to: &Path, began: u64) -> Done {
+    let made = fs::metadata(data)
+        .and_then(|found| found.created())
+        .map_err(|why| format!("稿件没有放在 {}：{why}", data.display()))?;
+    if made < UNIX_EPOCH + Duration::from_secs(began) {
+        return Err(format!("{} 不是这次建的，没有动它", data.display()));
+    }
+    fs::create_dir_all(to.parent().ok_or("没有上一级")?).map_err(text)?;
+    fs::rename(data, to).map_err(text)
 }
 
 fn with_book(bench: &Bench, folder: &str) -> Done<(Portable, Vec<String>)> {
@@ -290,4 +361,30 @@ fn sockets(pids: &[u32]) -> Done<Vec<String>> {
         .map_err(text)?;
     let listed = String::from_utf8_lossy(&listed.stdout);
     Ok(listed.lines().skip(1).map(str::to_owned).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use super::*;
+
+    #[test]
+    fn a_library_from_before_is_never_moved() {
+        let dir = ai7_tests::new_data_dir();
+        let (data, to) = (dir.join("library"), dir.join("work/moved"));
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("稿件"), "字").unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+
+        // 占用开始得比它晚。
+        let refused = set_aside(&data, &to, now.as_secs() + 60).unwrap_err();
+        assert!(refused.contains("没有动它"));
+        assert!(data.join("稿件").is_file() && !to.exists());
+
+        set_aside(&data, &to, now.as_secs() - 60).unwrap();
+        assert!(!data.exists() && to.join("稿件").is_file());
+        assert!(set_aside(&data, &to, 0).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

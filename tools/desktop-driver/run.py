@@ -145,6 +145,7 @@ def main():
     parser.add_argument("--only")
     parser.add_argument("--group")
     parser.add_argument("--no-build", action="store_true", help="用上一次编好的")
+    parser.add_argument("--finish", action="store_true", help="只有 Mac：结束这次占用，把测试留下的都收走")
     parser.add_argument("--keep", action="store_true", help="不收尾，留着看")
     options = parser.parse_args()
     task = os.environ.get("AI7_TASK_ID")

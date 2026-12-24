@@ -107,11 +107,10 @@ pub fn run(bench: &mut Bench) {
             let cut: String = wanted[places[2]].chars().skip(2).take(3).collect();
             splice(&mut wanted[places[2]], 2, 3, "");
             // Mac 上看别的软件放进剪贴板的字，系统会弹框问，这里就不看：贴出来对就是对。
-            if cfg!(windows) {
-                wait("剪下来的字", 3, || {
-                    (desk::copied().ok()? == cut).then_some(())
-                })?;
-            }
+            #[cfg(windows)]
+            wait("剪下来的字", 3, || {
+                (desk::copied().ok()? == cut).then_some(())
+            })?;
             app.put_cursor(&mut page, places[3], 1)?;
             press(to, &[Key::Main], Key::Char('v'))?;
             press(to, &[Key::Main], Key::Char('v'))?;

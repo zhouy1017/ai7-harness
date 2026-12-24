@@ -460,9 +460,11 @@ pub fn copy(what: &str) -> Done {
     ask(json!({ "do": "copy", "text": what })).map(|_| ())
 }
 
-pub fn copied() -> Done<String> {
-    let found = ask(json!({ "do": "copied" }))?;
-    Ok(found.as_str().unwrap_or_default().to_owned())
+/// 剪贴板换过几次内容。不看内容：别的软件放进去的，看了系统会弹框问人。
+pub fn copies() -> Done<u64> {
+    ask(json!({ "do": "copies" }))?
+        .as_u64()
+        .ok_or("数不出来".into())
 }
 
 // ---- 屏幕 ----

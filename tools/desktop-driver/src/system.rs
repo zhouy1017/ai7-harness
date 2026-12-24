@@ -62,10 +62,7 @@ pub fn run(bench: &mut Bench) {
         let end = (last, wanted[last].encode_utf16().count());
         crate::app::check_cursor(&mut page, end, end)?;
         press(to, &[Key::Main], Key::Char('a'))?;
-        press(to, &[Key::Main], Key::Char('c'))?;
-        let copied = wait("全选复制的字", 5, || {
-            desk::copied().ok().filter(|copied| copied.len() > 1000)
-        })?;
+        let copied = copy(to, &mut page)?;
         let lines: Vec<_> = copied.lines().filter(|line| !line.is_empty()).collect();
         let kept: Vec<_> = wanted.iter().filter(|one| !one.is_empty()).collect();
         if lines != kept {
@@ -184,7 +181,32 @@ fn printing(bench: &mut Bench) {
     );
 }
 
-/// 对话框是挂在窗口上的一块。这里只看它出来、能取消；存成 PDF 由 Owner 在正式包里点一次。
+/// 按复制，返回剪贴板里的字。
+#[cfg(windows)]
+fn copy(to: Window, _: &mut Page) -> Done<String> {
+    press(to, &[Key::Main], Key::Char('c'))?;
+    wait("全选复制的字", 5, || {
+        desk::copied().ok().filter(|copied| copied.len() > 1000)
+    })
+}
+
+/// 看剪贴板会弹框问人，就在页面里看它放进去的是什么，再核对剪贴板真的换了内容。
+#[cfg(target_os = "macos")]
+fn copy(to: Window, page: &mut Page) -> Done<String> {
+    page.eval(
+        "window.addEventListener('copy', (event) => {
+           window.ai7Copied = event.clipboardData.getData('text/plain');
+         })",
+    )?;
+    let before = desk::copies()?;
+    press(to, &[Key::Main], Key::Char('c'))?;
+    wait("剪贴板换了内容", 5, || {
+        (desk::copies().ok()? > before).then_some(())
+    })?;
+    page.string("window.ai7Copied ?? ''")
+}
+
+/// 对话框是挂在窗口上的一块。这里只看它出来、能取消；存成 PDF 在 `official.rs` 里。
 #[cfg(target_os = "macos")]
 fn printing(bench: &mut Bench) {
     bench.check(

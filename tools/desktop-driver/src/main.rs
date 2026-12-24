@@ -100,7 +100,9 @@ fn run(group: &str, bench: &mut bench::Bench) {
         "system" => system::run(bench),
         "trouble" => trouble::run(bench),
         "official" => official::run(bench),
+        "rehearse" => official::rehearse(bench),
         "first-open" => official::first_open(bench),
+        "opened" => official::opened(bench),
         _ => panic!("没有这一组：{group}"),
     }
 }

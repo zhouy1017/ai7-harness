@@ -3,12 +3,13 @@
 // 它单独成一个程序，是因为权限认的是程序的内容，重新编过就要再开一次。检查写在驱动里，可以随便改；
 // 这里只有最基本的几个动作，定下来就不动。
 //
-//   hands <目录>          在这个目录里开一个 hands.sock，一行一条 JSON 地收话、回话
-//   hands <目录> --ask    同上，另请系统弹出开权限的提示
-//   hands --check         只说现在能不能输入，不弹任何东西
+//   hands <目录>                  在这个目录里开一个 hands.sock，一行一条 JSON 地收话、回话，一小时后自己退出
+//   hands <目录> --until <时刻>   约好的占用桌面的时间，到这时（1970 年起的秒数）退出。这期间不让屏幕睡着，
+//                                 没有权限就请系统弹出提示
+//   hands --check                 只说现在能不能输入，不弹任何东西
 //
 // 只肯往这个目录里的 AI7 和“应用程序”里的 AI7 输入。每一下之前都核对：桌面没有锁、前台就是要输入
-// 的那个窗口。有一样不对就回“无法输入”，一个键也不发。
+// 的那个窗口。有一样不对就回“无法输入”，一个键也不发。剪贴板只写不看：看别的软件放进去的字，系统会弹框问人。
 
 import AppKit
 import ApplicationServices
@@ -21,6 +22,13 @@ func refuse(_ why: String) -> Refused { Refused(why: "无法输入：" + why) }
 // 辅助功能的窗口和系统的窗口编号对得上，靠这一个。没有公开，多年没有变过。
 @_silgen_name("_AXUIElementGetWindow")
 func AXWindowNumber(_ element: AXUIElement, _ number: UnsafeMutablePointer<CGWindowID>) -> AXError
+
+// 这个进程替谁干活。存文件、打印的对话框由系统另开进程来画，靠它认出是替哪个软件开的。也没有公开。
+@_silgen_name("responsibility_get_pid_responsible_for_pid")
+func responsible(_ pid: pid_t) -> pid_t
+
+/// 是这个软件自己，或者系统替它另开的进程。
+func belongs(_ other: pid_t, to pid: pid_t) -> Bool { other > 0 && (other == pid || responsible(other) == pid) }
 
 // ---- 能不能输入 ----
 
@@ -98,9 +106,14 @@ func window(_ pid: pid_t, _ id: CGWindowID) throws -> AXUIElement {
 
 /// 现在收得到键盘的程序和窗口。问系统本身，不用界面库记着的，那个会过时。
 func front() -> (pid: pid_t, window: CGWindowID, name: String) {
-    guard let app = element(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute) else {
-        return (0, 0, "没有")
+    var found: AXUIElement?
+    // 正在换前台的那一瞬间问不到，多问几次。
+    for _ in 0..<5 {
+        found = element(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute)
+        if found != nil { break }
+        usleep(20_000)
     }
+    guard let app = found else { return (0, 0, "没有") }
     var pid: pid_t = 0
     AXUIElementGetPid(app, &pid)
     let id = element(app, kAXFocusedWindowAttribute).map(number) ?? 0
@@ -111,7 +124,9 @@ func takesKeys(_ pid: pid_t, _ id: CGWindowID) throws {
     try ready()
     _ = try target(pid)
     let now = front()
-    guard now.pid == pid && now.window == id else {
+    // 对话框要是由系统另开的进程来画，前台就是那个进程。这时只肯往对话框里输入，不会算到主窗口头上。
+    let dialog = { words((try? window(pid, id)) ?? AXUIElementCreateApplication(pid), kAXRoleAttribute) == "AXSheet" }
+    guard now.pid == pid ? now.window == id : belongs(now.pid, to: pid) && dialog() else {
         // 只说程序名，不看别人的窗口标题。
         throw refuse("前台是“\(now.name)”，不是要输入的那个窗口")
     }
@@ -161,6 +176,18 @@ func owner(at point: CGPoint) -> (pid: pid_t, name: String)? {
     return nil
 }
 
+/// 点下去会到谁那里。上面可能盖着别的软件的透明窗口，鼠标穿得过去，要再问一次辅助功能接口。
+func takesClicks(_ pid: pid_t, _ point: CGPoint) -> Bool {
+    if let top = owner(at: point), belongs(top.pid, to: pid) { return true }
+    var hit: AXUIElement?
+    var there: pid_t = 0
+    let all = AXUIElementCreateSystemWide()
+    guard AXUIElementCopyElementAtPosition(all, Float(point.x), Float(point.y), &hit) == .success, let hit,
+        AXUIElementGetPid(hit, &there) == .success
+    else { return false }
+    return belongs(there, to: pid)
+}
+
 // ---- 做 ----
 
 let source = CGEventSource(stateID: .hidSystemState)
@@ -178,9 +205,13 @@ func press(_ code: CGKeyCode, _ held: [CGKeyCode]) throws {
     var flags: CGEventFlags = []
     func send(_ code: CGKeyCode, _ down: Bool) throws {
         let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
-        // 方向键、向前删除在真键盘上带着这两个标记。
-        let apart: Set<CGKeyCode> = [117, 123, 124, 125, 126, 115, 119, 116, 121]
-        event?.flags = apart.contains(code) ? flags.union([.maskSecondaryFn, .maskNumericPad]) : flags
+        // 真键盘上，方向键带着这两个标记；向前删除、到头到尾、翻页和 F1 到 F12 只带第一个。
+        let arrows: Set<CGKeyCode> = [123, 124, 125, 126]
+        let apart: Set<CGKeyCode> = [
+            117, 115, 119, 116, 121, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
+        ]
+        event?.flags = arrows.contains(code) ? flags.union([.maskSecondaryFn, .maskNumericPad])
+            : apart.contains(code) ? flags.union(.maskSecondaryFn) : flags
         try post(event)
     }
     for key in held {
@@ -188,6 +219,8 @@ func press(_ code: CGKeyCode, _ held: [CGKeyCode]) throws {
         try send(key, true)
     }
     try send(code, true)
+    // 真手指不会一按就抬起来。输入法有时会漏掉太快的。
+    usleep(8_000)
     try send(code, false)
     for key in held.reversed() {
         flags.subtract(masks[key] ?? [])
@@ -209,9 +242,9 @@ func type(_ text: String) throws {
 func aim(_ pid: pid_t, _ point: CGPoint) throws {
     try ready()
     _ = try target(pid)
-    let there = owner(at: point)
-    guard there?.pid == pid else {
-        throw refuse("(\(Int(point.x)), \(Int(point.y))) 这一点上不是要点的窗口，是“\(there?.name ?? "桌面")”")
+    guard takesClicks(pid, point) else {
+        let there = owner(at: point)?.name ?? "桌面"
+        throw refuse("(\(Int(point.x)), \(Int(point.y))) 这一点上不是要点的窗口，是“\(there)”")
     }
     try post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
     usleep(30_000)
@@ -381,15 +414,13 @@ func answer(_ ask: [String: Any]) throws -> Any {
     case "copy":
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.setString(ask["text"] as? String ?? "", forType: .string)
-    case "copied":
-        return NSPasteboard.general.string(forType: .string) ?? ""
     case "copies":
-        // 换过几次内容。不看内容，所以系统不会问编辑让不让看。
+        // 换过几次内容。只数次数，不看内容。
         return NSPasteboard.general.changeCount
     case "input":
         try ready()
         try use(ask["use"] as? String ?? "")
-        return true
+        return identifier(layout())
     case "screen":
         guard let screen = NSScreen.screens.first else { throw refuse("没有屏幕") }
         let (whole, room) = (screen.frame, screen.visibleFrame)
@@ -451,7 +482,7 @@ func serve() -> Never {
         }
     }
     // 忘了收走也不会一直留着。
-    Timer.scheduledTimer(withTimeInterval: 3600, repeats: false) { _ in leave() }
+    Timer.scheduledTimer(withTimeInterval: max(1, until.timeIntervalSinceNow), repeats: false) { _ in leave() }
     // `launchctl bootout` 用这个信号叫它退出。
     signal(SIGTERM, SIG_IGN)
     let told = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -475,11 +506,17 @@ if arguments.first == "--check" {
     exit(0)
 }
 guard let folder = arguments.first else {
-    print("用法：hands <目录> [--ask] 或者 hands --check")
+    print("用法：hands <目录> [--until <时刻>] 或者 hands --check")
     exit(64)
 }
 home = URL(fileURLWithPath: folder).resolvingSymlinksInPath().path
-if arguments.contains("--ask") {
+var until = Date(timeIntervalSinceNow: 3600)
+var awake: NSObjectProtocol?
+if let named = arguments.firstIndex(of: "--until"), let end = arguments[(named + 1)...].first.flatMap(Double.init) {
+    until = Date(timeIntervalSince1970: end)
+    // 屏幕一睡就会锁上，锁上就要有人来解。不改系统设置，退出就失效。
+    awake = ProcessInfo.processInfo.beginActivity(
+        options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled], reason: "AI7 testhands")
     _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
 }
 serve()
