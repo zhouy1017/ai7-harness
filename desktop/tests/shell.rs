@@ -143,8 +143,9 @@ async fn a_lost_answer_is_recovered_with_the_same_write_id() {
 #[tokio::test]
 async fn a_hung_service_is_ended_and_restarted() {
     let bench = Bench::new();
+    // 从启动就开始数心跳。Mac 第一次运行新编的程序要多花约 0.35 秒，这里连着启动两个，要留够。
     let shell = bench.shell(Limits {
-        heartbeat_every: Duration::from_millis(100),
+        heartbeat_every: Duration::from_millis(300),
         ..Limits::default()
     });
     let mut page = Page::open(&shell).await;
