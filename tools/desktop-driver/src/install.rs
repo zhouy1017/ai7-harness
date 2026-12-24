@@ -37,6 +37,7 @@ pub fn run(bench: &mut Bench) {
             }
             // 从这里起装上去的都是自己的，半路断了 `run.py` 会来收。
             fs::write(bench.dir.join("installed"), "").map_err(text)?;
+            let runtime = runtimes()?;
             let screen = Screen::new()?;
             let first = open_downloaded(bench, &screen, &bench.package("-setup.exe")?, "安装包")?;
             let setup = wizard(&screen, "AI7 安装", "下一步")?;
@@ -76,8 +77,11 @@ pub fn run(bench: &mut Bench) {
             wait("关上", 15, || (!desk::alive(pid)).then_some(()))?;
             official.is_installed("0.9.0")?;
             old.untouched()?;
+            if runtimes()? != runtime {
+                return Err("系统里的 WebView2 运行库变了".into());
+            }
             Ok(format!(
-                "{first}；没有要管理员权限；装在 Programs 下面自己的文件夹，旧版的稿件文件夹没有动"
+                "{first}；没有要管理员权限；装在 Programs 下面自己的文件夹，旧版的稿件文件夹没有动；系统里已有的运行库 {runtime:?} 没有动"
             ))
         },
     );
@@ -394,6 +398,8 @@ fn refused(bench: &Bench, program: &Path, env: &[(&str, &str)], why: &str) -> Do
                 .find(|window| window.title() == "AI7 打不开")
         })?;
         let words = screen.words(notice)?;
+        // 等它淡入完。
+        pause(400);
         bench.shot(&format!("打不开-{why}"));
         if !words.contains(why) {
             return Err(format!("应当说“{why}”，说的是：{words}"));
@@ -420,6 +426,15 @@ fn wizard(screen: &Screen, title: &str, words: &str) -> Done<Window> {
     wait(&format!("“{title}”的窗口"), 60, || {
         titled(title).filter(|window| screen.words(*window).is_ok_and(|all| all.contains(words)))
     })
+}
+
+/// 系统里装着的 WebView2 运行库的版本。
+fn runtimes() -> Done<Vec<String>> {
+    let mut all = names_in(Path::new(
+        r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application",
+    ))?;
+    all.retain(|name| name.starts_with(|first: char| first.is_ascii_digit()));
+    Ok(all)
 }
 
 /// 像编辑那样从资源管理器打开下载来的程序，过系统的提醒。返回看到了什么。

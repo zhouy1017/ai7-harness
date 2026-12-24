@@ -12,6 +12,7 @@
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -59,6 +60,11 @@ def files():
     }
 
 
+def digest(file):
+    with file.open("rb") as opened:
+        return hashlib.file_digest(opened, "sha256").hexdigest()
+
+
 def deploy(machine):
     if machine.shell("(Get-ScheduledTask 'ai7-e2e' -ErrorAction SilentlyContinue).State") == "Running":
         raise Failed(f"{machine.role}机上正在跑别的测试（ai7-e2e），等它跑完再来")
@@ -77,6 +83,10 @@ def deploy(machine):
   Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
   if (-not ((Get-Content -LiteralPath $_.FullName -Stream Zone.Identifier) -contains 'ZoneId=3')) {{ throw '标记没有加上' }}
 }}""")
+    # 加了标记以后内容不能变，测的就是打出来的那一份。
+    there = machine.shell(f"Get-FileHash '{machine.dir}/packages/*' | ForEach-Object {{ $_.Hash.ToLower() }}").split()
+    if sorted(there) != sorted(digest(one) for one in packages):
+        raise Failed(f"{machine.role}机上的包和打出来的不是同一份")
     machine.put(all_files["books"], "books")
 
 
@@ -164,6 +174,8 @@ def main():
     marks = {"pass": "通过", "fail": "失败", "unverified": "没能验证"}
     for one in results:
         print(f"[{marks[one['result']]}] {one['item']} {one['name']}（{one['machine']}机，{one.get('seconds', 0)} 秒）：{one['detail']}")
+    for package in files()["packages"]:
+        print(f"{digest(package)} {package.stat().st_size} 字节 {package.name}")
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
     failed = sum(one["result"] == "fail" for one in results)
