@@ -77,7 +77,7 @@ kind: review_report_standalone
 mount: review_report
 channel: internal
 capability_routing: single_turn_bounded        # 两轨皆可
-repeat_guard_note: "同稿次且全书覆盖完整时直接复用已有深读与档案；返稿任一章改动使旧全书深读失效，须重读或显式标“沿用旧稿结论，未复核”且不扣分"
+repeat_guard_note: "同稿次且全书覆盖完整时直接复用已有深读与档案；稿件改动后旧结论分三档：保留、按改动更新、重做；没更新的标“沿用旧稿结论，未复核”且不扣分"
 head_guards: [guard.channel]
 steps:
   - { id: arch,  op: fetch.archive, params: { layers: [book_overview, chapter_summaries, eval_notes] } }

@@ -566,7 +566,8 @@
         "docs/0.9/plan.md#E-4",
         "docs/0.9/open-questions.md#OQ-87",
         "docs/0.9/adr/0022-recording-replay-and-evaluation.md",
-        "docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md"
+        "docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@3,@7"
       ],
       "acceptance_cmd": "bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-302.md",
@@ -614,7 +615,8 @@
         "docs/0.9/plan.md#E-5,E-7,E-8,§E",
         "docs/0.9/verification.md#§真实调用只在当前开发机",
         "docs/0.9/adr/0020-model-channel-and-providers.md",
-        "docs/0.9/adr/0024-four-layers-of-verification.md"
+        "docs/0.9/adr/0024-four-layers-of-verification.md",
+        "docs/0.9/open-questions.md#OQ-94"
       ],
       "acceptance_cmd": "cargo run --locked -p ai7-lab -- report-check docs/0.9/trials/e",
       "card_path": "tasks/cards/T-304.md",
@@ -909,7 +911,8 @@
         "docs/0.9/srs/quality.md#§NFR-COST-02",
         "docs/0.9/srs/quality.md#§NFR-COST-06",
         "docs/0.9/srs/quality.md#§NFR-SEC-06",
-        "docs/0.9/operators-and-recipes.md#§授权与写权限围栏,§防重复哨兵,§运行轻门、黄金隔离"
+        "docs/0.9/operators-and-recipes.md#§授权与写权限围栏,§防重复哨兵,§运行轻门、黄金隔离",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@7,@12"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast runtime::",
       "card_path": "tasks/cards/T-401.md",
@@ -1139,7 +1142,8 @@
         "docs/0.9/srs/functions-b.md#§F-DOC-04",
         "docs/0.9/adr/0017-one-kind-of-document.md",
         "docs/0.9/srs/functions-b.md#FR-DOC-039",
-        "docs/0.9/srs/functions-b.md#FR-DOC-052"
+        "docs/0.9/srs/functions-b.md#FR-DOC-052",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@5,@6,@7,@12"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-documents core:: && cargo test --locked -p ai7-tests --test fast documents::",
       "card_path": "tasks/cards/T-415.md",
@@ -1169,7 +1173,8 @@
         "docs/0.9/srs/functions-a.md#§F-REV-04",
         "docs/0.9/adr/0010-one-reading-two-passes.md",
         "docs/0.9/srs/quality.md#§NFR-COST-01",
-        "docs/0.9/srs/quality.md#§NFR-COST-02"
+        "docs/0.9/srs/quality.md#§NFR-COST-02",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@3,@5,@6,@12"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading && cargo test --locked -p ai7-tests --test fast reading::",
       "card_path": "tasks/cards/T-416.md",
@@ -1288,7 +1293,8 @@
       "read_only_refs": [
         "docs/0.9/srs/functions-b.md#§F-DOC-06",
         "docs/0.9/srs/functions-b.md#FR-DOC-064..FR-DOC-071",
-        "docs/0.9/verification.md#§从样稿提取的回归规则"
+        "docs/0.9/verification.md#§从样稿提取的回归规则",
+        "docs/0.9/srs/functions-b.md#FR-DOC-044"
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/documents",
       "card_path": "tasks/cards/T-422.md",
@@ -1419,7 +1425,8 @@
         "docs/0.9/srs/functions-b.md#§F-DOC-03",
         "docs/0.9/srs/functions-b.md#§F-DOC-05",
         "docs/0.9/srs/functions-b.md#§F-DOC-07",
-        "docs/0.9/operators-and-recipes.md#§6 种密级"
+        "docs/0.9/operators-and-recipes.md#§6 种密级",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@5,@12"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-documents && cargo test --locked -p ai7-tests --test fast document_kinds::",
       "card_path": "tasks/cards/T-510.md",
@@ -1662,7 +1669,8 @@
         "docs/0.9/srs/functions-b.md#§F-SER-04",
         "docs/0.9/srs/functions-b.md#§F-SER-05",
         "docs/0.9/srs/functions-b.md#§F-SER-06",
-        "docs/0.9/adr/0018-series-archive-reconcile-and-reuse.md"
+        "docs/0.9/adr/0018-series-archive-reconcile-and-reuse.md",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@5"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-series && cargo test --locked -p ai7-tests --test fast series::",
       "card_path": "tasks/cards/T-532.md",
@@ -1711,7 +1719,7 @@
       "read_only_refs": [
         "docs/0.9/srs/functions-a.md#§F-REV-06",
         "docs/0.9/srs/quality.md#§NFR-COST-02",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@4",
+        "docs/0.9/adr/0012-archive-refresh-rules.md",
         "docs/0.9/srs/functions-a.md#FR-REV-068"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript returned:: && cargo test --locked -p ai7-tests --test fast returned::",
