@@ -23,7 +23,9 @@ PERMISSIVE = {
 
 def output(*command):
     program = shutil.which(command[0])
-    return json.loads(subprocess.run([program, *command[1:]], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout)
+    text = subprocess.run([program, *command[1:]], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
+    # 一个都没有时，pnpm 回的是一句话而不是 JSON。
+    return {} if text.startswith(b"No licenses") else json.loads(text)
 
 
 def rust():
@@ -33,10 +35,18 @@ def rust():
 
 
 def web():
-    for license, packages in output("pnpm", "--dir", "web", "licenses", "list", "--json").items():
-        for package in packages:
-            for version in package["versions"]:
-                yield package["name"], version, license
+    """`dependencies` 带来的进产品，只由 `devDependencies` 带来的只在构建时用。"""
+    shipped = set(web_packages("--prod"))
+    for package in web_packages("--prod", "--dev"):
+        yield *package, "进产品" if package in shipped else "只在构建时用"
+
+
+def web_packages(*groups):
+    for group in groups:
+        for license, packages in output("pnpm", "--dir", "web", "licenses", "list", group, "--json").items():
+            for package in packages:
+                for version in package["versions"]:
+                    yield package["name"], version, license
 
 
 def permissive(expression):
@@ -47,9 +57,13 @@ def permissive(expression):
     return any(all(part.strip() in PERMISSIVE for part in option.split(" AND ")) for option in expression.split(" OR "))
 
 
-for name, rows in [("rust.tsv", sorted(set(rust()))), ("web.tsv", sorted(set(web())))]:
-    lines = ["\t".join(row) + "\n" for row in rows]
-    (HERE / name).write_text("库\t版本\t许可\n" + "".join(lines), encoding="utf-8", newline="\n")
+for name, header, found in [
+    ("rust.tsv", ("库", "版本", "许可"), rust()),
+    ("web.tsv", ("库", "版本", "许可", "用途"), web()),
+]:
+    rows = sorted(set(found))
+    lines = ["\t".join(row) + "\n" for row in [header, *rows]]
+    (HERE / name).write_text("".join(lines), encoding="utf-8", newline="\n")
     others = [row for row in rows if not permissive(row[2])]
     print(f"{name}：{len(rows)} 个；名单外的许可 {len(others)} 个")
     for row in others:
