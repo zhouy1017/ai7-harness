@@ -30,12 +30,12 @@ AI7_MAC_DESKTOP=1 bash tools/desktop-driver/run.sh --platform mac --suite r0 --n
 ## 环境和包
 
 - M4，10 核，16 GB，macOS 27.2.1（26B131），屏幕 1920×1080 点、两倍精度，系统自带的简体拼音。
-- 一次构建出来的包如下。每次构建的摘要都不同，复跑时以屏幕上打出来的为准。
+- 提交 `aacf08d1b` 构建出来的包如下。每次构建的摘要都不同，复跑时以屏幕上打出来的为准。
 
 | 包 | 大小（字节） | SHA-256 |
 |---|---|---|
-| `AI7-0.9.0-mac-arm64.dmg` | 4,873,718 | `4b772f37b6c6da67e80d8ffd1c2ec00eb6ff3c2541c9afc241594e923f369c3d` |
-| `AI7-0.9.0-preview.1-mac-arm64.dmg` | 4,873,975 | `df0b899f30c17c1b3fa798a7f6afbda69075cb8390530815461cf9dbe5d908e9` |
+| `AI7-0.9.0-mac-arm64.dmg` | 4,873,714 | `ed06d82c559680b77f13bbb5d769a91f13e130a10e4ad1a00cfecaa2f8e3ccf7` |
+| `AI7-0.9.0-preview.1-mac-arm64.dmg` | 4,873,981 | `636f1f0827961b04ace5d930e60960a1fe304970ffc998f3f4b4dd6387bbfea7` |
 
 ## 三种证据，分开记
 
