@@ -1,0 +1,45 @@
+{
+  "format": "ai7.fixture-sources/1",
+  "files": [
+    {
+      "path": "pairing.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "dd41be6698255309aed0721a2de4c1116dd1ba8c21d6f70fff62a6c36106f094",
+      "basis": "配对样例和期望，文字自拟"
+    },
+    {
+      "path": "positions.expected.txt",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "053bb183fb7a756626756654c8598ac0fc05ccac2b699ae6b919f11e60acb3b2",
+      "basis": "位置样例的期望结果"
+    },
+    {
+      "path": "positions.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "6b37b42291818697724fa1d56e6f1127191814c5abcfc66bc4c5803a813ec4fa",
+      "basis": "位置样例，文字自拟"
+    },
+    {
+      "path": "README.md",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f94a4927472c0cca4e2237cee6246ff7f0553ac32fdae2515ffc4f74fad4dab5",
+      "basis": "说明文字，不含书稿内容"
+    },
+    {
+      "path": "words.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "7d63ce53ea1d89c2ae615170faf4ce2a9122506dfc06525bef5e66b49aa42222",
+      "basis": "分词和关键词样例，文字自拟"
+    }
+  ]
+}
