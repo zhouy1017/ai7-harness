@@ -1,0 +1,62 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "desktop", "tests"]
+
+[workspace.package]
+version = "0.9.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+ai7-agent = { path = "crates/ai7-agent" }
+ai7-archive = { path = "crates/ai7-archive" }
+ai7-documents = { path = "crates/ai7-documents" }
+ai7-docx = { path = "crates/ai7-docx" }
+ai7-factcheck = { path = "crates/ai7-factcheck" }
+ai7-lab = { path = "crates/ai7-lab" }
+ai7-learning = { path = "crates/ai7-learning" }
+ai7-legacy-import = { path = "crates/ai7-legacy-import" }
+ai7-library = { path = "crates/ai7-library" }
+ai7-manuscript = { path = "crates/ai7-manuscript" }
+ai7-marks = { path = "crates/ai7-marks" }
+ai7-model = { path = "crates/ai7-model" }
+ai7-protocol = { path = "crates/ai7-protocol" }
+ai7-reading = { path = "crates/ai7-reading" }
+ai7-replay = { path = "crates/ai7-replay" }
+ai7-rules = { path = "crates/ai7-rules" }
+ai7-runtime = { path = "crates/ai7-runtime" }
+ai7-search = { path = "crates/ai7-search" }
+ai7-series = { path = "crates/ai7-series" }
+ai7-service = { path = "crates/ai7-service" }
+ai7-skills = { path = "crates/ai7-skills" }
+ai7-store = { path = "crates/ai7-store" }
+ai7-tasks = { path = "crates/ai7-tasks" }
+ai7-text = { path = "crates/ai7-text" }
+ai7-tests = { path = "tests" }
+
+aho-corasick = "1.1.5"
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+ctor = { version = "1.0.15", default-features = false, features = ["proc_macro", "std"] }
+jieba-rs = "0.12.1"
+keyring-core = "1.1.0"
+quick-xml = "0.43.0"
+# 用系统自带的 TLS：认系统证书，不另编一套加密库。
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls", "system-proxy"] }
+rusqlite = { version = "0.44.0", features = ["backup", "bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+similar = "3.3.0"
+tokio = "1.55.0"
+ts-rs = { version = "12.0.1", features = ["no-serde-warnings"] }
+uuid = { version = "1.30.0", features = ["serde", "v4"] }
+windows-native-keyring-store = "1.1.0"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+# 依赖先按架构声明、锁定，代码随后才写，这期间的“没用到”不是问题。
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+
+[profile.dev]
+debug = "line-tables-only"

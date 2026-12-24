@@ -58,3 +58,9 @@ test-results/
 
 # Host-native unsigned distribution output (Issue #966)
 release/
+
+# 0.9 test fixtures: the only place these formats are admitted. What may be
+# added there is checked by tools/admission/.
+!/tests/fixtures09/**/*.docx
+!/tests/fixtures09/**/*.sqlite
+!/tests/fixtures09/**/*.db

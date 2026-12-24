@@ -1,0 +1,20 @@
+[package]
+name = "ai7-tasks"
+description = "根任务、工作单、取消和定时继续。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai7-model.workspace = true
+ai7-protocol.workspace = true
+ai7-runtime.workspace = true
+ai7-store.workspace = true
+ai7-text.workspace = true
+
+[dev-dependencies]
+ai7-tests.workspace = true
+
+[lints]
+workspace = true

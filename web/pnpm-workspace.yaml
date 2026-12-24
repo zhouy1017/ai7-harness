@@ -1,0 +1,5 @@
+# 有这个文件，web/ 就是独立的工作区，不受仓库根目录 0.8.2 的设置和锁文件影响。
+engineStrict: true
+savePrefix: ""
+strictDepBuilds: true
+strictPeerDependencies: true

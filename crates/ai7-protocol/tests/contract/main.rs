@@ -1,0 +1,208 @@
+//! 协议在两端一致：字节样例读得出来，`web/src/generated/` 与 Rust 的类型相同。
+//!
+//! 改了协议后重新生成：`AI7_REGENERATE=1 cargo test --locked -p ai7-protocol --test contract`
+
+mod samples;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    fs,
+    path::Path,
+};
+
+use ai7_protocol::{
+    PROTOCOL_VERSION,
+    error::{ErrorKind, ProtocolMismatch, ServiceError},
+    frame::{FrameDecoder, HEADER_BYTES, MAX_FRAME_BYTES, encode},
+    handshake::Hello,
+    ids,
+    message::{ClientMessage, ServerMessage},
+};
+use ai7_tests as _;
+use samples::{broken_frames, client_messages, server_messages};
+use serde::{Serialize, de::DeserializeOwned};
+use ts_rs::{Config, TS};
+
+fn check_round_trip<T>(messages: Vec<(&'static str, T)>)
+where
+    T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    for (name, message) in messages {
+        let bytes = encode(&message).unwrap();
+        let (last, rest) = bytes.split_last().unwrap();
+        // 一个字节一个字节地喂，最后一个字节到齐前都不该有消息。
+        let mut decoder = FrameDecoder::default();
+        for byte in rest {
+            decoder.push(&[*byte]);
+            assert_eq!(decoder.next_message::<T>().unwrap(), None, "{name}");
+        }
+        decoder.push(&[*last]);
+        assert_eq!(decoder.next_message().unwrap(), Some(message), "{name}");
+        decoder.finish().unwrap();
+    }
+}
+
+#[test]
+fn every_message_survives_the_wire() {
+    check_round_trip(client_messages());
+    check_round_trip(server_messages());
+}
+
+#[test]
+fn broken_frames_give_their_errors() {
+    for (name, bytes, kind) in broken_frames() {
+        let mut decoder = FrameDecoder::default();
+        decoder.push(&bytes);
+        let error = match decoder.next_message::<ServerMessage>() {
+            Err(error) => error,
+            Ok(None) => decoder.finish().unwrap_err(),
+            Ok(Some(message)) => panic!("{name} 不该读得出来：{message:?}"),
+        };
+        assert_eq!(error, ServiceError::from(kind), "{name}");
+    }
+}
+
+#[test]
+fn two_messages_in_one_read_come_out_in_order() {
+    let mut decoder = FrameDecoder::default();
+    let messages: Vec<_> = client_messages().into_iter().map(|(_, m)| m).collect();
+    let bytes: Vec<u8> = messages.iter().flat_map(|m| encode(m).unwrap()).collect();
+    decoder.push(&bytes);
+    for message in messages {
+        assert_eq!(decoder.next_message().unwrap(), Some(message));
+    }
+    assert_eq!(decoder.next_message::<ClientMessage>().unwrap(), None);
+}
+
+#[test]
+fn a_message_over_the_limit_is_not_sent() {
+    let message = ClientMessage::Hello(Hello {
+        protocol: PROTOCOL_VERSION,
+        client_version: "长".repeat(3 * 1024 * 1024),
+    });
+    let error = encode(&message).unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::FrameTooLong(_)));
+}
+
+#[test]
+fn a_newer_client_is_told_about_the_version_not_a_broken_message() {
+    // 以后版本的握手多带了字段，也要能读出版本号。
+    let bytes = br#"{"type":"hello","protocol":2,"client_version":"1.0","later":true}"#;
+    let ClientMessage::Hello(hello) = serde_json::from_slice(bytes).unwrap() else {
+        panic!("应当是握手");
+    };
+    assert_eq!(
+        hello.check().unwrap_err().kind,
+        ErrorKind::ProtocolMismatch(ProtocolMismatch::ClientNewer {
+            client: 2,
+            service: 1
+        })
+    );
+}
+
+#[test]
+fn a_write_without_a_write_id_is_refused() {
+    let text = serde_json::to_string(&client_messages()[3].1).unwrap();
+    let without = text.replace(r#","write_id":"00000000-0000-4000-8000-000000000004""#, "");
+    assert_ne!(text, without);
+    assert!(serde_json::from_str::<ClientMessage>(&without).is_err());
+}
+
+#[test]
+fn web_types_and_samples_are_up_to_date() {
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/generated");
+    if std::env::var_os("AI7_REGENERATE").is_some() {
+        write_generated(&committed);
+    }
+    let fresh = Path::new(env!("CARGO_TARGET_TMPDIR")).join("generated");
+    write_generated(&fresh);
+
+    let (committed, fresh) = (read_files(&committed), read_files(&fresh));
+    let stale: BTreeSet<_> = committed
+        .keys()
+        .chain(fresh.keys())
+        .filter(|name| committed.get(*name) != fresh.get(*name))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "web/src/generated/ 与协议不一致：{stale:?}。\
+         重新生成：AI7_REGENERATE=1 cargo test --locked -p ai7-protocol --test contract"
+    );
+}
+
+const HEADER: &str = "// 由 crates/ai7-protocol/tests/contract/ 生成，不要手改。\n";
+
+fn write_generated(dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
+    let cfg = Config::new().with_out_dir(dir).with_large_int("number");
+    ClientMessage::export_all(&cfg).unwrap();
+    ServerMessage::export_all(&cfg).unwrap();
+    ids::export_all(&cfg).unwrap();
+
+    let constants = format!(
+        "{HEADER}\
+         export const PROTOCOL_VERSION = {PROTOCOL_VERSION};\n\
+         export const HEADER_BYTES = {HEADER_BYTES};\n\
+         export const MAX_FRAME_BYTES = {MAX_FRAME_BYTES};\n"
+    );
+    fs::write(dir.join("constants.ts"), constants).unwrap();
+
+    let mut text = HEADER.to_owned();
+    write_samples(
+        &mut text,
+        "CLIENT_SAMPLES",
+        "message",
+        encoded(client_messages()),
+    );
+    write_samples(
+        &mut text,
+        "SERVER_SAMPLES",
+        "message",
+        encoded(server_messages()),
+    );
+    let broken = broken_frames()
+        .into_iter()
+        .map(|(name, bytes, kind)| (name, bytes, ServiceError::from(kind)))
+        .collect();
+    write_samples(&mut text, "BROKEN_SAMPLES", "error", broken);
+    fs::write(dir.join("samples.ts"), text).unwrap();
+}
+
+fn encoded<T: Serialize>(messages: Vec<(&'static str, T)>) -> Vec<(&'static str, Vec<u8>, T)> {
+    messages
+        .into_iter()
+        .map(|(name, message)| (name, encode(&message).unwrap(), message))
+        .collect()
+}
+
+fn write_samples<T: Serialize>(
+    text: &mut String,
+    list: &str,
+    expected: &str,
+    samples: Vec<(&'static str, Vec<u8>, T)>,
+) {
+    writeln!(text, "\nexport const {list} = [").unwrap();
+    for (name, bytes, value) in samples {
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let value = serde_json::to_string(&value).unwrap();
+        writeln!(
+            text,
+            "  {{ name: \"{name}\", hex: \"{hex}\", {expected}: {value} }},"
+        )
+        .unwrap();
+    }
+    text.push_str("] as const;\n");
+}
+
+fn read_files(dir: &Path) -> BTreeMap<String, String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, fs::read_to_string(path).unwrap())
+        })
+        .collect()
+}

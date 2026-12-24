@@ -1,3 +1,5 @@
 # Normalize line endings so Markdown-only design documents do not churn
 # between Windows and hosted CI checkouts.
 * text=auto eol=lf
+# 0.9 fixtures are compared by digest and byte by byte, so they are stored as is.
+/tests/fixtures09/** -text

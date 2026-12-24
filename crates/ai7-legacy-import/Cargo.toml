@@ -1,0 +1,43 @@
+[package]
+name = "ai7-legacy-import"
+description = "只读升迁 0.8.2 及更早的旧库。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# 到旧版的默认位置找旧库。只在出包时打开；测试构建里没有这段代码。
+default-locations = []
+
+[dependencies]
+ai7-agent.workspace = true
+ai7-archive.workspace = true
+ai7-documents.workspace = true
+ai7-docx.workspace = true
+ai7-factcheck.workspace = true
+ai7-learning.workspace = true
+ai7-library.workspace = true
+ai7-manuscript.workspace = true
+ai7-marks.workspace = true
+ai7-model.workspace = true
+ai7-protocol.workspace = true
+ai7-reading.workspace = true
+ai7-rules.workspace = true
+ai7-runtime.workspace = true
+ai7-search.workspace = true
+ai7-series.workspace = true
+ai7-skills.workspace = true
+ai7-store.workspace = true
+ai7-tasks.workspace = true
+ai7-text.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+ai7-tests.workspace = true
+
+[lints]
+workspace = true

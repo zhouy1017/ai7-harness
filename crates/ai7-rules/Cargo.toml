@@ -1,0 +1,21 @@
+[package]
+name = "ai7-rules"
+description = "规则、字表、规范文件和本书简报。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai7-protocol.workspace = true
+ai7-store.workspace = true
+ai7-text.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ai7-tests.workspace = true
+
+[lints]
+workspace = true
