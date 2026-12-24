@@ -1,0 +1,90 @@
+普通汉字 5
+  0..0 ok
+  0..5 ok 4ed6 63a8 5f00 95e8 3002
+  1..3 ok 63a8 5f00
+  5..5 ok
+  0..6 out_of_bounds
+  6..6 out_of_bounds
+  3..1 reversed
+  9..8 reversed
+补充平面汉字 7
+  0..2 ok d842 dfb7
+  0..1 splits_surrogate
+  1..2 splits_surrogate
+  1..1 splits_surrogate
+  2..3 ok 7530
+  3..5 ok d844 de3d
+  4..5 splits_surrogate
+  5..7 ok d842 dfb7
+  0..7 ok d842 dfb7 7530 d844 de3d d842 dfb7
+  0..8 out_of_bounds
+  6..8 out_of_bounds
+组合符号 6
+  0..1 ok 0065
+  0..2 ok 0065 0301
+  1..2 ok 0301
+  1..1 ok
+  2..3 ok 0061
+  3..4 ok 0323
+  4..5 ok 0302
+  5..6 ok 3002
+  2..2 ok
+合成表情 10
+  1..9 ok d83d dc68 200d d83d dc69 200d d83d dc67
+  1..3 ok d83d dc68
+  1..2 splits_surrogate
+  3..4 ok 200d
+  4..6 ok d83d dc69
+  9..10 ok 7b11
+  0..10 ok 5979 d83d dc68 200d d83d dc69 200d d83d dc67 7b11
+  2..9 splits_surrogate
+肤色和旗帜 12
+  0..2 ok d83d dc4d
+  2..4 ok d83c dffd
+  4..6 ok d83c dde8
+  6..8 ok d83c ddf3
+  4..8 ok d83c dde8 d83c ddf3
+  8..12 ok d83c ddeb d83c ddf7
+  1..4 splits_surrogate
+  3..12 splits_surrogate
+异体字选择符 4
+  0..1 ok 845b
+  1..3 ok db40 dd00
+  0..3 ok 845b db40 dd00
+  0..2 splits_surrogate
+  3..4 ok 57ce
+零宽字符和全角半角 6
+  0..1 ok ff21
+  1..2 ok 0031
+  2..3 ok 200b
+  1..3 ok 0031 200b
+  3..4 ok ff11
+  4..5 ok feff
+  0..6 ok ff21 0031 200b ff11 feff 3002
+换行和制表 5
+  1..2 ok 000d
+  2..3 ok 000a
+  1..3 ok 000d 000a
+  3..4 ok 0009
+  0..5 ok 4e00 000d 000a 0009 4e8c
+谚文字母 4
+  0..1 ok 1112
+  1..2 ok 1161
+  0..3 ok 1112 1161 11ab
+  3..4 ok ae00
+空段 0
+  0..0 ok
+  0..1 out_of_bounds
+  1..1 out_of_bounds
+  1..0 reversed
+超长段 120000
+  0..3 ok 5929 d842 dfb7
+  119994..119997 ok 5929 d842 dfb7
+  119995..119997 ok d842 dfb7
+  119996..119998 splits_surrogate
+  119997..119998 ok 0065
+  59998..60003 ok 0301 3002 5929 d842 dfb7
+  120000..120000 ok
+  119999..120000 ok 3002
+  119999..120001 out_of_bounds
+  120001..120001 out_of_bounds

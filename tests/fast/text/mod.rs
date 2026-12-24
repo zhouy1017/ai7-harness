@@ -1,6 +1,20 @@
-//! 占位。做这一块的任务把它换成真的测试。
+//! 文字位置与身份规则（T-003）。样例在 `tests/fixtures09/text/`，前端读同一份 `positions.json`。
 
-#[test]
-fn placeholder() {
-    assert!(ai7_tests::task_id().is_some());
+mod pairing;
+mod positions;
+mod words;
+
+use serde_json::Value;
+
+fn json(name: &str) -> Value {
+    let path = ai7_tests::fixture("text").join(name);
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn list(value: &Value) -> &[Value] {
+    value.as_array().unwrap()
+}
+
+fn string(value: &Value) -> &str {
+    value.as_str().unwrap()
 }
