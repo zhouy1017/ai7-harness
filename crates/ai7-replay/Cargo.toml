@@ -1,0 +1,22 @@
+[package]
+name = "ai7-replay"
+description = "回放录好的模型应答。只用于测试和实验台，不进发布包。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai7-model.workspace = true
+ai7-protocol.workspace = true
+ai7-runtime.workspace = true
+ai7-text.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+ai7-tests.workspace = true
+
+[lints]
+workspace = true

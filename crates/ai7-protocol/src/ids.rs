@@ -1,0 +1,114 @@
+//! 每种对象一个独立的标识类型，值是随机的全局标识。
+//!
+//! 不同对象的标识不能互相赋值：
+//!
+//! ```compile_fail,E0308
+//! use ai7_protocol::ids::{BookId, ManuscriptId};
+//! let book: BookId = ManuscriptId::random();
+//! ```
+
+macro_rules! ids {
+    ($($(#[doc = $doc:literal])+ $name:ident;)+) => {$(
+        $(#[doc = $doc])+
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+            serde::Serialize, serde::Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(uuid::Uuid);
+
+        impl $name {
+            pub fn random() -> Self {
+                Self(uuid::Uuid::new_v4())
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = uuid::Error;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                text.parse().map(Self)
+            }
+        }
+
+        // 手写而不用派生：前端的类型也要带上各自的名字，才不能互相赋值。
+        impl ts_rs::TS for $name {
+            type WithoutGenerics = Self;
+            type OptionInnerType = Self;
+
+            fn docs() -> Option<String> {
+                Some(format!("/**\n *{}\n */\n", concat!($($doc),+)))
+            }
+
+            fn name(_: &ts_rs::Config) -> String {
+                stringify!($name).to_owned()
+            }
+
+            fn inline(_: &ts_rs::Config) -> String {
+                format!("string & {{ readonly __id: \"{}\" }}", stringify!($name))
+            }
+
+            fn decl(cfg: &ts_rs::Config) -> String {
+                format!("type {} = {};", Self::name(cfg), Self::inline(cfg))
+            }
+
+            fn decl_concrete(cfg: &ts_rs::Config) -> String {
+                Self::decl(cfg)
+            }
+
+            fn output_path() -> Option<std::path::PathBuf> {
+                Some(concat!(stringify!($name), ".ts").into())
+            }
+        }
+    )+
+
+        /// 把全部标识类型写给前端，包括眼下还没有消息用到的。
+        pub fn export_all(cfg: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
+            $(<$name as ts_rs::TS>::export(cfg)?;)+
+            Ok(())
+        }
+    };
+}
+
+ids! {
+    /// 一本书。
+    BookId;
+    /// 一个书系。
+    SeriesId;
+    /// 一部稿件。
+    ManuscriptId;
+    /// 一个稿次。
+    RoundId;
+    /// 稿件的一个版本。
+    VersionId;
+    /// 稿件里的一段。
+    ParagraphId;
+    /// 一条原始发现。
+    FindingId;
+    /// 稿面上的一个标记。
+    MarkId;
+    /// 一条规则。
+    RuleId;
+    /// 资料库里的一份资料。
+    MaterialId;
+    /// 一项技能。
+    SkillId;
+    /// 一份文档，如审稿报告。
+    DocumentId;
+    /// 一个根任务。
+    TaskId;
+    /// 一次长操作。
+    OperationId;
+    /// 一次请求。重发时换新的。
+    RequestId;
+    /// 一次写入。重发时不换，服务靠它认出已经写过的。
+    WriteId;
+    /// 服务进程的代号。每次启动换新的，前端靠它丢掉上一个进程的事件。
+    ServiceEpoch;
+}

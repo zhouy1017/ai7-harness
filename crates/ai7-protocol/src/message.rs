@@ -1,0 +1,149 @@
+//! 请求、应答、事件、取消。
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{
+    error::ServiceError,
+    handshake::{Heartbeat, Hello, Refused, Welcome},
+    ids::{BookId, OperationId, RequestId, ServiceEpoch, WriteId},
+    operation::Operation,
+    ops::{ReadData, ReadOp, WriteOp},
+};
+
+/// 客户端发给服务的消息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    Hello(Hello),
+    Ping(Heartbeat),
+    Request(ServiceRequest),
+    Cancel(Cancel),
+}
+
+/// 服务发给客户端的消息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    Welcome(Welcome),
+    Refused(Refused),
+    Pong(Heartbeat),
+    Response(ServiceResponse),
+    Event(ServiceEvent),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceRequest {
+    pub id: RequestId,
+    /// 时限。超时只取消这一个请求。
+    pub timeout_ms: u32,
+    pub call: Call,
+}
+
+/// 读和写分道处理。写入一定带写入标识。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Call {
+    Read {
+        op: ReadOp,
+        /// 手里数据的版本号。没变就只回 `Unchanged`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        known: Option<DataVersion>,
+    },
+    Write {
+        op: WriteOp,
+        write_id: WriteId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Cancel {
+    pub target: CancelTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum CancelTarget {
+    Request(RequestId),
+    Operation(OperationId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ServiceResponse {
+    pub id: RequestId,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Outcome {
+    /// 读到了数据。
+    Read {
+        data: ReadData,
+        version: DataVersion,
+    },
+    /// 手里的数据就是最新的。
+    Unchanged {
+        version: DataVersion,
+    },
+    /// 已经写稳。
+    Written {
+        receipt: WriteReceipt,
+    },
+    Failed {
+        error: ServiceError,
+    },
+}
+
+/// 写入的回执，与业务数据在同一个事务里存下。同一个写入标识再来，原样返回它。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WriteReceipt {
+    pub write_id: WriteId,
+    /// 受影响的分区和它们的新版本号。
+    pub changed: Vec<PartitionVersion>,
+}
+
+/// 数据分区的版本号，每次写入加一。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(transparent)]
+pub struct DataVersion(pub u64);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PartitionVersion {
+    pub book: BookId,
+    pub area: Area,
+    pub version: DataVersion,
+}
+
+/// 一本书的数据按什么分区。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Area {
+    /// 正文与结构。
+    Text,
+    /// 标记与处置。
+    Marks,
+    /// 稿次与版本。
+    Versions,
+}
+
+/// 服务推给前端的事件。代号不同的丢掉；序号不连续说明漏了，要重新读数据。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ServiceEvent {
+    pub epoch: ServiceEpoch,
+    /// 在同一个进程代号里从 1 起，每条加一。
+    pub seq: u64,
+    pub body: EventBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum EventBody {
+    /// 某个分区变了，前端按需再读。
+    DataChanged(PartitionVersion),
+    /// 长操作的进度或状态变了。
+    Operation(Operation),
+}

@@ -1,0 +1,100 @@
+# 0.9 的合入门禁：Windows 和 Mac 各构建一遍，跑一层检查和快集。不接真实服务商，不用任何密钥。
+# 分支保护只认最后的 “AI7 0.9 Gate”。
+name: verify-09
+
+on:
+  pull_request:
+    branches: ["0.9"]
+  push:
+    branches: ["0.9"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-09-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AI7_TASK_ID: ci
+  CARGO_TERM_COLOR: never
+
+jobs:
+  verify:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+
+      - name: 记下环境
+        run: |
+          uname -a
+          echo "映像 ${ImageOS:-} ${ImageVersion:-}，架构 $RUNNER_ARCH"
+          rustc -vV
+          if [ "$RUNNER_OS" = macOS ]; then xcrun --show-sdk-version; fi
+          echo "AI7_DATA_DIR=$RUNNER_TEMP/ai7-data" >> "$GITHUB_ENV"
+
+      - name: 安装
+        run: |
+          corepack enable
+          cargo fetch --locked
+          pnpm --dir web install --frozen-lockfile
+
+      - name: 依赖方向
+        run: bash scripts/check_deps.sh
+
+      - name: 格式和静态检查
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          pnpm --dir web exec prettier --check .
+
+      - name: 构建
+        run: |
+          pnpm --dir web build
+          cargo build --locked -p ai7-service -p ai7-desktop
+
+      # 带上 --include-ignored，标了忽略的测试也照跑，跳过不算通过。
+      - name: 一层：包内测试
+        run: |
+          cargo test --locked --workspace --exclude ai7-tests --all-targets -- --include-ignored
+          cargo test --locked --workspace --exclude ai7-tests --doc
+
+      - name: 一层：协议在前端也读得出来
+        run: pnpm --dir web exec playwright test --project=chromium tests/contract
+
+      - name: 快集
+        run: cargo test --locked -p ai7-tests --lib --test fast -- --include-ignored
+
+      - name: 检查没有改动文件
+        run: git diff --exit-code
+
+  gate:
+    name: AI7 0.9 Gate
+    if: always()
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 两端都要成功；缺、跳过、取消都不算
+        env:
+          RESULT: ${{ needs.verify.result }}
+        run: |
+          echo "verify: $RESULT"
+          [ "$RESULT" = success ]

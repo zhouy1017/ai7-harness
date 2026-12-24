@@ -1,0 +1,19 @@
+[package]
+name = "ai7-protocol"
+description = "壳、前端和服务共用的消息、错误、标识和操作类型。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ts-rs.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ai7-tests.workspace = true
+
+[lints]
+workspace = true

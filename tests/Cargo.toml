@@ -1,0 +1,62 @@
+[package]
+name = "ai7-tests"
+description = "测试基座和跨包测试。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+# 本目录里还有 0.8.2 的测试，不让 Cargo 自动找目标。
+autobenches = false
+autobins = false
+autoexamples = false
+autotests = false
+
+[lib]
+path = "fast/support/lib.rs"
+
+[[test]]
+name = "fast"
+path = "fast/main.rs"
+
+[[test]]
+name = "extended"
+path = "extended/main.rs"
+
+[dependencies]
+ctor.workspace = true
+keyring-core.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ai7-agent.workspace = true
+ai7-archive.workspace = true
+ai7-documents.workspace = true
+ai7-docx.workspace = true
+ai7-factcheck.workspace = true
+ai7-lab.workspace = true
+ai7-learning.workspace = true
+ai7-legacy-import.workspace = true
+ai7-library.workspace = true
+ai7-manuscript.workspace = true
+ai7-marks.workspace = true
+ai7-model.workspace = true
+ai7-protocol.workspace = true
+ai7-reading.workspace = true
+ai7-replay.workspace = true
+ai7-rules.workspace = true
+ai7-runtime.workspace = true
+ai7-search.workspace = true
+ai7-series.workspace = true
+ai7-service.workspace = true
+ai7-skills.workspace = true
+ai7-store.workspace = true
+ai7-tasks.workspace = true
+ai7-text.workspace = true
+quick-xml.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+zip.workspace = true
+
+[lints]
+workspace = true

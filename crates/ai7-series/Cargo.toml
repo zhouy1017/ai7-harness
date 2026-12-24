@@ -1,0 +1,30 @@
+[package]
+name = "ai7-series"
+description = "书系成员、汇总和跨卷核对。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai7-archive.workspace = true
+ai7-docx.workspace = true
+ai7-library.workspace = true
+ai7-manuscript.workspace = true
+ai7-marks.workspace = true
+ai7-model.workspace = true
+ai7-protocol.workspace = true
+ai7-reading.workspace = true
+ai7-rules.workspace = true
+ai7-runtime.workspace = true
+ai7-search.workspace = true
+ai7-skills.workspace = true
+ai7-store.workspace = true
+ai7-tasks.workspace = true
+ai7-text.workspace = true
+
+[dev-dependencies]
+ai7-tests.workspace = true
+
+[lints]
+workspace = true

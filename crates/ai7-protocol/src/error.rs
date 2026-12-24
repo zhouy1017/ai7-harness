@@ -1,0 +1,167 @@
+//! 三要素错误：错误码、原因、下一步。
+//!
+//! 服务不写给编辑看的句子，文案由前端按“错误码加原因”查表（`web/src/shell/errorText.ts`）。
+//! 加一个原因而没有补文案，前端编译不过。参数和技术细节里不得有稿件文字、提示词和模型应答。
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::message::DataVersion;
+
+/// 错误码和原因。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "code", content = "reason", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorKind {
+    /// 一帧没收完，连接就断了。
+    FrameTruncated(FrameTruncated),
+    /// 一帧超过上限。
+    FrameTooLong(FrameTooLong),
+    /// 收完整了，但读不懂。
+    FrameMalformed(FrameMalformed),
+    /// 两边的协议版本不同。
+    ProtocolMismatch(ProtocolMismatch),
+    /// 提交所依据的内容已经变了。
+    EditStale(EditStale),
+    /// 同一个写入标识，前后两次的参数不同。
+    WriteIdReused(WriteIdReused),
+    /// 被取消。
+    Cancelled(Cancelled),
+    /// 超过时限。
+    TimedOut(TimedOut),
+    /// 服务中断。
+    ServiceInterrupted(ServiceInterrupted),
+    /// 可能写了，也可能没写。
+    OutcomeUnknown(OutcomeUnknown),
+    /// 操作已登记，还没有实现。
+    NotImplemented(NotImplemented),
+}
+
+macro_rules! reasons {
+    ($($name:ident { $($body:tt)+ })+) => {$(
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        pub enum $name { $($body)+ }
+    )+};
+}
+
+reasons! {
+    FrameTruncated {
+        ConnectionClosed { expected: u32, received: u32 },
+    }
+    FrameTooLong {
+        OverLimit { length: u32, limit: u32 },
+    }
+    FrameMalformed {
+        NotUtf8,
+        /// 不是 JSON，或者不是认得的消息。
+        UnknownMessage,
+    }
+    ProtocolMismatch {
+        ClientOlder { client: u32, service: u32 },
+        ClientNewer { client: u32, service: u32 },
+    }
+    EditStale {
+        TextChanged { base: DataVersion, current: DataVersion },
+    }
+    WriteIdReused {
+        DifferentParams,
+    }
+    Cancelled {
+        NothingWritten,
+    }
+    TimedOut {
+        NothingWritten { limit_ms: u32 },
+    }
+    ServiceInterrupted {
+        NothingWritten,
+    }
+    OutcomeUnknown {
+        /// 写入已经交出去，没等到回执。
+        NoReceipt,
+    }
+    NotImplemented {
+        Stub,
+    }
+}
+
+/// 编辑现在可以做什么。封闭集合，界面按它给按钮。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum NextStep {
+    /// 重试。
+    Retry,
+    /// 重新连接服务。
+    Reconnect,
+    /// 重新打开软件。
+    RestartApp,
+    /// 分几次做。
+    SplitContent,
+    /// 保留草稿，刷新后比较。
+    RefreshCompare,
+    /// 用同一个写入标识再问一次，写过就拿回原来的回执。
+    CheckResult,
+    /// 没有可做的，知道就行。
+    Dismiss,
+}
+
+/// 错误影响的范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorScope {
+    Request,
+    Window,
+    Task,
+    Book,
+    Service,
+}
+
+/// 服务返回的错误。用 `ErrorKind` 转换得到，下一步等属性由错误码定，不能各处自填。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ServiceError {
+    #[serde(flatten)]
+    pub kind: ErrorKind,
+    pub next: NextStep,
+    /// 能否原样重试。写入重试时写入标识不变。
+    pub retryable: bool,
+    pub scope: ErrorScope,
+    /// 技术细节，只在开发者模式显示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
+}
+
+impl From<ErrorKind> for ServiceError {
+    fn from(kind: ErrorKind) -> Self {
+        use ErrorKind as K;
+        use ErrorScope as S;
+        use NextStep as N;
+        let (next, retryable, scope) = match &kind {
+            K::FrameTruncated(_) => (N::Reconnect, true, S::Service),
+            K::FrameTooLong(_) => (N::SplitContent, false, S::Request),
+            K::FrameMalformed(_) => (N::RestartApp, false, S::Service),
+            K::ProtocolMismatch(_) => (N::RestartApp, false, S::Service),
+            K::EditStale(_) => (N::RefreshCompare, false, S::Window),
+            K::WriteIdReused(_) => (N::RefreshCompare, false, S::Request),
+            K::Cancelled(_) => (N::Retry, true, S::Request),
+            K::TimedOut(_) => (N::Retry, true, S::Request),
+            K::ServiceInterrupted(_) => (N::Reconnect, true, S::Service),
+            K::OutcomeUnknown(_) => (N::CheckResult, true, S::Request),
+            K::NotImplemented(_) => (N::Dismiss, false, S::Request),
+        };
+        Self {
+            kind,
+            next,
+            retryable,
+            scope,
+            detail: None,
+        }
+    }
+}
+
+impl std::fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.kind)
+    }
+}
+
+impl std::error::Error for ServiceError {}

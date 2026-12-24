@@ -1,0 +1,33 @@
+//! 按功能域列出的操作。一个域一个文件，读和写分开登记。
+
+pub mod manuscript;
+pub mod system;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// 读操作。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "name", content = "params", deny_unknown_fields)]
+pub enum ReadOp {
+    #[serde(rename = "system.status")]
+    SystemStatus,
+}
+
+/// 读操作的结果，名字与操作相同。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "name", content = "value")]
+pub enum ReadData {
+    #[serde(rename = "system.status")]
+    SystemStatus(system::SystemStatus),
+}
+
+/// 写操作。结果都是 `WriteReceipt`；新对象的标识由发起方生成，放在参数里。
+///
+/// 同一个写入标识再来时，用 `==` 比参数：相同就返回原回执，不同就报 `WRITE_ID_REUSED`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "name", content = "params", deny_unknown_fields)]
+pub enum WriteOp {
+    #[serde(rename = "manuscript.commit_edit")]
+    CommitEdit(manuscript::CommitEdit),
+}
