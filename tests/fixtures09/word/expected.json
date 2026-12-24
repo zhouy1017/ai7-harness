@@ -583,8 +583,8 @@
    ]
   },
   "embedded-object.docx": {
-   "verdict": "拒绝",
-   "result": "整个文件不导入：里面嵌着别的程序的文件。不打开、不运行嵌入的文件",
+   "verdict": "提示转换",
+   "result": "文字照常导入；嵌入的文件不进稿件，回执写明在哪一段。不打开、不运行嵌入的文件",
    "old": "整个文件不导入",
    "parts": [
     "[Content_Types].xml",
@@ -593,6 +593,9 @@
     "word/document.xml",
     "word/styles.xml",
     "word/embeddings/object1.bin"
+   ],
+   "clean": [
+    "嵌入的表格：就在上面。"
    ]
   },
   "macro.docx": {
@@ -644,7 +647,7 @@
   },
   "old-format.docx": {
    "verdict": "提示转换",
-   "result": "这是改了扩展名的旧版 .doc：按内容认出来，提示先转换；本机转不了就说明原因",
+   "result": "这是改了扩展名的旧版 .doc：按内容认出来，由程序转换后导入；转不了就说明原因",
    "old": "整个文件不导入，只说认不出格式"
   }
  }

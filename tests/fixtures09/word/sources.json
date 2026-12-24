@@ -38,7 +38,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "37cacb6dfd709589ff23901a395a8e9401231175153e347cae43dcb158bc7ab6",
+      "sha256": "dfd02776bce6f7a6881dc5433cf11f1dc57d7ceea5ccb1b270ce7ea7f8c1b48f",
       "basis": "逐项期望，引用的都是自拟文字"
     },
     {
@@ -102,7 +102,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "336490f3fd2d97f3f8cd04f7748c267b7463e4cc7718c36da9858a868bd22c0d",
+      "sha256": "0a9a31eb507788ae3e1af434af3056199a55a3e9b50c46be52b965c168b96b8e",
       "basis": "说明文字，不含书稿内容"
     },
     {

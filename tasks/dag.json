@@ -135,7 +135,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-002.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-003",
@@ -162,7 +162,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && pnpm --dir web exec playwright test --project=chromium tests/text",
       "card_path": "tasks/cards/T-003.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-004",
@@ -504,7 +504,8 @@
         "docs/0.9/adr/0007-import-and-upgrade-old-databases.md",
         "docs/0.9/srs/functions-a.md#§F-LIB-04",
         "docs/0.9/srs/quality.md#§NFR-DATA-03",
-        "docs/0.9/verification.md#§数据迁移"
+        "docs/0.9/verification.md#§数据迁移",
+        "docs/0.9/legacy-map/README.md"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import core:: && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-105.md",
@@ -738,13 +739,15 @@
         "web/src/pages/import/**",
         "web/tests/import/**",
         "tests/fast/word_import/**",
-        "tests/extended/word_import/**"
+        "tests/extended/word_import/**",
+        "tests/fixtures09/word-doc/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-1",
         "docs/0.9/srs/functions-a.md#§F-LIB-02",
         "docs/0.9/srs/interfaces-and-data.md#§Word 文件",
-        "docs/0.9/srs/quality.md#§NFR-COMPAT-03"
+        "docs/0.9/srs/quality.md#§NFR-COMPAT-03",
+        "tests/fixtures09/word/README.md"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx import:: && cargo test --locked -p ai7-tests --test fast word_import:: && pnpm --dir web exec playwright test --project=chromium tests/import",
       "card_path": "tasks/cards/T-202.md",
@@ -1291,7 +1294,8 @@
         "docs/0.9/plan.md#R3-11",
         "docs/0.9/srs/functions-a.md#§F-LIB-04",
         "docs/0.9/srs/functions-b.md#FR-DOC-017",
-        "docs/0.9/srs/functions-b.md#FR-DOC-009"
+        "docs/0.9/srs/functions-b.md#FR-DOC-009",
+        "docs/0.9/legacy-map/README.md"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import reports:: && cargo test --locked -p ai7-tests --test fast legacy_reports::",
       "card_path": "tasks/cards/T-418.md",
@@ -2147,7 +2151,8 @@
         "docs/0.9/srs/quality.md#§NFR-DATA-03",
         "docs/0.9/srs/functions-b.md#FR-LRN-010",
         "docs/0.9/srs/functions-b.md#FR-SER-023",
-        "docs/0.9/srs/functions-b.md#FR-REF-010"
+        "docs/0.9/srs/functions-b.md#FR-REF-010",
+        "docs/0.9/legacy-map/README.md"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import rest:: && cargo test --locked -p ai7-tests --test fast legacy_rest::",
       "card_path": "tasks/cards/T-570.md",
