@@ -14,9 +14,13 @@ fi
 
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
+target="$(rustc -vV | sed -n 's/^host: //p')"
+# 交付的服务把微软 C++ 运行库编进自己里面。新装的 Windows 没有它，服务会打不开。
+if [ "$profile" = release ]; then
+  case "$target" in *windows-msvc) export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" ;; esac
+fi
 cargo build --locked -p ai7-service ${flags[@]+"${flags[@]}"}
 
-target="$(rustc -vV | sed -n 's/^host: //p')"
 suffix=""
 case "$target" in *windows*) suffix=".exe" ;; esac
 built="${CARGO_TARGET_DIR:-target}/$profile/ai7-service$suffix"
