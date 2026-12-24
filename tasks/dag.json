@@ -79,7 +79,7 @@
       ],
       "acceptance_cmd": "cargo test --locked --workspace && bash scripts/check_deps.sh && pnpm --dir web install --frozen-lockfile && pnpm --dir web build",
       "card_path": "tasks/cards/T-000.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-001",
@@ -103,7 +103,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-001.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-002",
