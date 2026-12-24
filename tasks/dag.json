@@ -144,7 +144,8 @@
         "docs/0.9/plan.md#R0-5",
         "docs/0.9/adr/0008-text-positions-owned-by-the-service.md",
         "docs/0.9/srs/quality.md#§NFR-DATA-04",
-        "docs/0.9/architecture.md#§文字与位置"
+        "docs/0.9/architecture.md#§文字与位置",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2,@14"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && pnpm --dir web exec playwright test --project=chromium tests/text",
       "card_path": "tasks/cards/T-003.md",
@@ -616,7 +617,8 @@
         "docs/0.9/verification.md#§真实调用只在当前开发机",
         "docs/0.9/adr/0020-model-channel-and-providers.md",
         "docs/0.9/adr/0024-four-layers-of-verification.md",
-        "docs/0.9/open-questions.md#OQ-94"
+        "docs/0.9/open-questions.md#OQ-94",
+        "docs/0.9/open-questions.md#OQ-95"
       ],
       "acceptance_cmd": "cargo run --locked -p ai7-lab -- report-check docs/0.9/trials/e",
       "card_path": "tasks/cards/T-304.md",
@@ -1174,7 +1176,7 @@
         "docs/0.9/adr/0010-one-reading-two-passes.md",
         "docs/0.9/srs/quality.md#§NFR-COST-01",
         "docs/0.9/srs/quality.md#§NFR-COST-02",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@3,@5,@6,@12"
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@3,@5,@6,@12,@13"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading && cargo test --locked -p ai7-tests --test fast reading::",
       "card_path": "tasks/cards/T-416.md",
