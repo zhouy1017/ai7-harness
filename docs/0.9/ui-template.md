@@ -4,22 +4,27 @@
 
 ## 样稿在哪
 
-P-7 入库前，样稿冻结在仓库外。开发与测试直接读[测试与发布](verification.md)第 2、3 节，含 39 条操作次序、判定与主责层。
+样稿已按原字节存进仓库的 [`ui-prototype/final/`](ui-prototype/final/index.html)（P-7）。开发与测试直接读[测试与发布](verification.md)第 2、3 节，含 39 条操作次序、判定与主责层。
 
-| 文件 | 用处 |
+| 文件（在 `ui-prototype/final/` 下） | 用处 |
 | --- | --- |
-| `index.html`、`css/`、`js/` | 样稿本身，用浏览器直接打开 |
+| `index.html`、`css/`、`js/` | 样稿本身 |
 | `CHECK.md` | 验收记录；第十节是 39 条操作规则和“开发时注意” |
-| `shots/` | 63 张截图，1440×900 与 1024×720 |
 
-非截图文件指纹，2026-12-24 在冻结的 `final/` 下以 Git Bash 复核。固定字节排序和二进制标记，文件名与行尾均算入。
+样稿引用的样书节选在 `ui-prototype/assets/samples.js`，逐段核过，都出自公开样书。用浏览器直接打开 `final/index.html` 就能看。
+
+没有入库的是 63 张截图。样稿用的四个字体文件与仓库根目录 `assets/fonts/` 里的相同，不另存一份；直接打开时用系统字体代替，要看准确字形就把那个目录临时复制到 `ui-prototype/assets/fonts/`，不要提交。
+
+非截图文件指纹，在 `ui-prototype/final/` 下以 Git Bash 复算（2026-12-24 冻结时记录，入库后在提交出来的文件上复算一致）。固定字节排序和二进制标记，文件名与行尾均算入。
 
 ```
 find . -type f -not -path './shots/*' | LC_ALL=C sort | xargs sha256sum -b | sha256sum -b
 c489a8f2af957621fbf38e91baec8324ed1b02df3e0ce4c1f4e67806ff42a5de
 ```
 
-P-7 核来源后入库。此前不要让工单依赖仓库外的绝对路径。
+`ui-prototype/.gitattributes` 让这些文件不做行尾转换。不要改、不要格式化 `final/` 里的文件，也不要往里加文件。
+
+入库前核过文字来源：引用的稿件原文能在 `SampleBooks/` 的公开样书里逐字找到，其余是样稿自拟的说明、批注和界面文字。
 
 ## 怎么参照
 
