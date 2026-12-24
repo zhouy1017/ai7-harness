@@ -127,6 +127,8 @@ flowchart TB
 
 四通道对调模型步输入的限制：`external`（禁 `InternalOnly`/`NoSpoiler` 且必带 `ExternalSafe`）、`author`（禁 `InternalOnly`）、`tool`（禁 `InternalOnly`）、`internal`（无额外限制）。文档类型不是通道。
 
+**给作者的提纲**【提议，OQ-93】：`fetch.marks` 只在编辑发起提纲、范围为“要和作者谈的”时，把每条发现拆成两份材料。位置、逐字原文、问题说明和建议不贴 `InternalOnly`，可进 `author` 通道；内部分析、把握程度、评估笔记和差评照贴，由 `guard.channel` 整条剔除。拆分按字段由程序完成，不靠模型，也不摘已贴的标签。提纲经编辑看过才能导出（FR-DOC-018、019）。
+
 ### 3.3　6 枚验讫章（`Seal`，改写即清）
 
 每枚验讫章记录 `(seal_kind, target_digest, source_revision, checker_version)`。材料一旦再经任何 `llm.*` 或 `control.repair_once`，身上全部验讫章自动清空；交稿时摘要对不上即无效。
@@ -135,7 +137,7 @@ flowchart TB
 | --- | --- | --- |
 | `QuoteVerified` | `check.quote_verify` | 全部 `emit.*`；`check.score_compute` |
 | `SeamChecked` | `check.seam_splice` | `emit.marks`（含替换建议时） |
-| `FactScanned` | `check.fact_scan` | `emit.document`（`external` / `author` 通道） |
+| `FactScanned` | `check.fact_scan` | M4、M5 的 `emit.document`（不分通道）；M8 走 `external` / `author` 通道的 `emit.document`。程序同源渲染的条目式专项报告不经此章 |
 | `SpoilerScanned` | `check.spoiler_scan` | `emit.document`（`external` 通道） |
 | `Scored` | `check.score_compute` | `emit.score_evidence`；M4 的 `emit.document` |
 | `Ranked` | `check.risk_rank` | `emit.marks` |
@@ -150,14 +152,14 @@ flowchart TB
 
 | # | `op_id` | 中文名 | 输入 | 输出 | 语义与安全约束（无客户端硬顶） | 调模型与轨道要求 | 可用挂载点 | 失败语义 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | `fetch.archive` | 取档案 | — | `ArchiveView` | 指定合法切面与范围；超出物理窗口时分批接力，**绝不悄悄截断** | 否 | M2–M8 | 乙 |
+| 1 | `fetch.archive` | 取档案 | — | `ArchiveView` | 指定合法切面与范围；超出物理窗口时分批接力，**绝不悄悄截断**；M1 只在常规细查时读本章底账 | 否 | 全部 | 乙 |
 | 2 | `fetch.paragraphs` | 按位置取原文 | 可选带 `para_id` 材料 | `ParagraphSet`（含句号编号） | `select`（`window/selection/by_refs/book_local`）；`book_local` 仅许本机消费不出站 | 否 | 全部 | 丁/戊/乙 |
 | 3 | `fetch.chapter_sample` | 按条件抽样章节 | —（本机确定性选章） | `ChapterSample` | `policy` 不含紧贴禁剧透区的 `pre_ending`；`external` 强制 `exclude_spoiler_zone=true` | 否 | M4 M5 M7 M8 | 丁 |
 | 4 | `fetch.sentence_scan` | 词表捞取全书句表 | 可选 `RuleSlice` | `ParagraphSet` | 零花费本机按词表/规则全书检索，服务精编与临时专项摸底 | 否 | M1–M5 M7 M8 | 丁 |
 | 5 | `fetch.rules` | 规则与字表切片 | 可选 `ParagraphSet` | `RuleSlice` | 按相关性匹配三层规则/字表/保留用法/简报，按需分批不硬截 | 否 | 全部 | 乙 |
 | 6 | `fetch.reference` | 资料库与范例检索 | 可选 `Outline/EditorBrief` | `ReferenceSlice` | 精确取证；`cross_book` 默认关，开启须符合逐卷授权 | 否 | M3–M8 | 丁/戊 |
 | 7 | `fetch.experience` | 经验快照取样 | — | `ExperienceSlice` | 贴粘性 `TasteExperience`，严禁流入 `FindErrors`/`Judge` | 否 | 全部 | 戊 |
-| 8 | `fetch.marks` | 取标记与发现摘要 | — | `FindingList` | 按范围与状态读取，贴 `InternalOnly` | 否 | M3 M4 M5 M7 M8 | 乙 |
+| 8 | `fetch.marks` | 取标记与发现摘要 | — | `FindingList` | 按范围与状态读取，贴 `InternalOnly`；唯一例外见 3.2 节“给作者的提纲” | 否 | M3 M4 M5 M7 M8 | 乙 |
 | 9 | `guard.channel` | 通道与密级挡板 | 任何材料 | 同类型 | **只许在 `head_guards`**，按四通道整条剔除 `InternalOnly / NoSpoiler` | 否 | 全部（头部焊死） | 乙 |
 | 10 | `guard.taste_isolation` | 找错口味隔离 | 任何材料 | 同类型 | **只许在 `head_guards`**，阻断 `TasteExperience` 进入找错与判定 | 否 | M1 M2 M3（头部焊死） | 乙 |
 | 11 | `llm.run_skill` | 执行技能 | 按技能 `io` 声明 | 按技能 `io` 声明 | 锁技能版本；同角色同产出且 `mergeable` 可 `merge_with`；受档位与权限围栏约束 | 是（单轮有界两轨皆可；带多轮工具循环或外接搜索须**接口直连**） | 全部 | 甲 / 乙 |
@@ -173,7 +175,7 @@ flowchart TB
 | 21 | `control.repair_once` | 至多 1 次局部修错 | 目标步产出 + `CheckReport` | 与目标同类型 | 固定用 `builtin.span_repair@1`；**全单至多 1 次**；只改 flagged 片段；**清空全部验讫章，必重跑全部尾检** | 是（单轮有界，两轨皆可） | M4–M8 | 丁 |
 | 22 | `control.when` | 条件执行可选步 | — | 分支最后产出 | 条件仅取有限枚举，严禁任意表达式 | 否 | 全部 | 戊 |
 | 23 | `emit.marks` | 输出发现与标记 | `FindingList` | — | 原始发现先落独立 `findings` 表；仅已核且需落稿条目须齐备 `QuoteVerified`、`Ranked`（含替换另需 `SeamChecked`）并经不可变 `finding_id` 写入 `marks`；**M1 单轮专项模式只落 `findings`，不自动落稿改正文** | 否 | M1 M2 M3 M6 M8 | 乙 |
-| 24 | `emit.document` | 输出文档版本 | `DraftDoc`（M4 另收 `ScoreEvidence`） | — | 核对通道必备章及最终稿摘要；存为未定稿新版本，不覆盖手改版；支持同源条目式专项报告 | 否 | M4 M5 M7 M8 | 乙 |
+| 24 | `emit.document` | 输出文档版本 | `DraftDoc`（M4 另收 `ScoreEvidence`；条目式专项报告直接收 `FindingList`） | — | 核对通道必备章及最终稿摘要；存为未定稿新版本，不覆盖手改版；支持同源条目式专项报告。M1 只在单轮专项模式可用，且只能写条目式专项报告 | 否 | M1（限专项） M4 M5 M8 | 乙 |
 | 25 | `emit.score_evidence` | 输出评分证据与分数 | `ScoreEvidence` | — | 须 `QuoteVerified` + `Scored`，与 M4 `emit.document` 同事务提交 | 否 | M4 | 乙 |
 | 26 | `emit.archive` | 写档案与核查队列 | `ArchiveView`、可选 `FindingList` | — | 写章条目、口语豁免、评估笔记、全书概况、事实表与核查队列；M1 单轮专项禁止调用 | 否 | M2 M3 | 乙 |
 
@@ -310,5 +312,5 @@ flowchart TB
 1. **重复归零与黄金隔离**：并发撞单仅发一份、换 `account_id` 不能绕过 `RepeatGuard` 或洗掉“结果不明”、把 `UsageJournal` 与 `QuotaSnapshot` 放大百倍/改满/清空/写失败后全部自动决定一字不变、`RepeatGuard` 写失败立即停发；
 2. **三步发送态与崩溃补投**：在“已登记 / 可能已出站 / 回执落盘后通知前”三点强杀，重启后未出站可接管、已出站结果不明绝不自动重发、已落盘回执只做本机补投不重发；
 3. **五类服务端拒单与定时继续**：窗口限额排程同事务落盘、双定时与手动重试抢同池锁不重复探路、跨重启核对遗留 `触发中（旧进程代号）`、关闭或取消计划下手动重试不悄悄重开自动继续；
-4. **安全与权限围栏**：子技能藏环/错类型/伪造 `ExternalSafe`/拿旧核对交差、M1 找错口味隔离、M1 单轮专项禁写档案与正文、官方客户端环境变量清零 `*_API_KEY`/`*_BASE_URL`、在途任务拒绝升级客户端；
+4. **安全与权限围栏**：子技能藏环/错类型/伪造 `ExternalSafe`/拿旧核对交差、M1 找错口味隔离、M1 单轮专项禁写档案与正文、官方客户端环境变量清零 `*_API_KEY`/`*_BASE_URL`（在途任务拒绝升级客户端随 R4e 的升级功能验）；
 5. **退版与返稿失效**：双卡同代竞态、独立撤销代退版拦截迟到回报并保住人工稿、返稿改一章使旧全书深读与报告失去“本稿已核”资格。
