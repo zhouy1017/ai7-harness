@@ -8,7 +8,7 @@
 
 use std::{ops::Range, sync::LazyLock};
 
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, MatchKind};
 use jieba_rs::Jieba;
 
 use crate::{
@@ -19,33 +19,53 @@ use crate::{
     sentences,
 };
 
-/// 出现就算否定的字。所在的词列在 [`NOT_NEGATION`] 里的除外。
+/// 出现就算否定的字。所在的词列在下面三张表里的除外。
 const NEGATIVE: &str = "不没未无非勿沒無";
 
-/// 带着否定字、但不表示否定的词。漏列一个只会多核对一次，错列一个会漏掉改反的意思，所以只收拿得准的。
+/// 从不表示否定的词。它们夹在更长的词里（“非常重视”“无论谁”）也一样不算。
+///
+/// 漏列一个只会多核对一次，错列一个会漏掉改反的意思。所以这里只收拿得准的：
+/// 否定字单独加上或去掉时意思不会反过来。拿不准的放进后面两张表。
 #[rustfmt::skip]
 const NOT_NEGATION: &[&str] = &[
-    "不但", "不光", "不单", "不仅", "不仅仅", "不独", "不断", "接连不断", "连续不断", "源源不断",
-    "不管", "不管怎样", "不论", "不论是", "不过", "只不过", "不久", "不久前", "前不久", "不时",
-    "时不时", "不多时", "不一会", "不一会儿", "不禁", "不由", "不由得", "不由自主", "不料",
-    "不妨", "不惜", "不愧", "不愧为", "不免", "不然", "要不然", "要不是", "动不动", "差不多",
-    "大不了", "了不起", "了不得", "不得了", "对不起", "对不住", "好不容易", "说不定", "怪不得",
-    "恨不得", "巴不得", "冷不防", "不好意思", "不列颠", "大不列颠", "美索不达米亚", "那不勒斯",
-    "不锈钢", "不动产", "没收", "淹没", "淹没区", "出没", "出没无常", "神出鬼没", "全军覆没",
-    "覆没", "沉没", "吞没", "没落", "没入", "隐没", "湮没", "埋没", "掩没", "陷没", "浸没",
-    "辱没", "籍没", "抄没", "罚没", "罚没款", "没药", "没食子酸", "没顶", "没齿难忘", "没齿不忘",
-    "未来", "未来主义", "未来派", "未来学", "未免", "未婚妻", "未婚夫", "未央", "未央宫",
-    "未名湖", "未名湖畔", "己未", "乙未", "癸未", "丁未", "辛未", "雷克雅未克", "无论", "无论是",
-    "无论如何", "无非", "无比", "无产阶级", "无产者", "无线", "无线电", "无线电波", "无线电通信",
-    "无锡", "无锡市", "无名指", "非常", "非常少", "非洲", "非洲人", "非洲杯", "非洲狮", "非洲鳄",
-    "黑非洲", "南非", "北非", "东非", "西非", "中非", "亚非", "亚非拉", "西南非", "南非共和国",
-    "中非共和国", "东非大裂谷", "索非亚", "苏非", "韩非", "韩非子", "阿非利加", "是非",
-    "是非曲直", "大是大非", "是是非非", "搬弄是非", "惹是生非", "无事生非", "似是而非",
-    "啼笑皆非", "想入非非", "胡作非为", "为非作歹", "除非", "莫非", "非但", "非得", "非凡",
-    "热闹非凡", "勿忘我", "勿忘草", "勿吉",
+    "不但", "接连不断", "连续不断", "源源不断", "不论什么", "不论如何", "不论怎么", "不论怎样",
+    "不论是", "不论是谁", "前不久", "时不时", "不一会", "不一会儿", "不由自主", "要不然",
+    "了不起", "了不得", "好不容易", "巴不得", "冷不防", "不列颠", "美索不达米亚", "那不勒斯",
+    "不锈钢", "出没无常", "神出鬼没", "全军覆没", "覆没", "隐没", "湮没", "辱没", "籍没",
+    "没食子酸", "没齿难忘", "没齿不忘", "未婚妻", "未婚夫", "未央", "未名湖", "雷克雅未克",
+    "无论", "无非", "无比", "无锡", "无名指", "非常", "非洲", "亚非", "索非亚", "苏非", "韩非",
+    "阿非利加", "似是而非", "啼笑皆非", "想入非非", "胡作非为", "为非作歹", "除非", "莫非",
+    "非但", "勿忘草", "勿吉",
 ];
 
-/// “别”和“否”多半不表示否定，只认这些词。
+/// 有歧义的词：可以是固定的词，也可以是否定字加别的字（“被没收”和“没收钱”），分词分不出。
+/// 单看一段文字不算否定；一次改动只动了其中的否定字时算，见 [`Lexicon::touched`]。
+///
+/// 这一张里的词夹在更长的词里也一样（“无线电视”）。
+#[rustfmt::skip]
+const AMBIGUOUS_ANYWHERE: &[&str] = &[
+    "对不起", "对不住", "差不多", "不好意思", "不动产", "没收", "没落", "出没", "淹没", "沉没",
+    "埋没", "吞没", "罚没", "抄没", "浸没", "陷没", "掩没", "未来", "未免", "己未", "乙未",
+    "癸未", "丁未", "辛未", "无线", "无产阶级", "无产者", "是非", "东非", "西非", "南非", "北非",
+    "中非", "非凡",
+];
+
+/// 同上，但只在单独成词时有歧义；更长的词里多半就是否定（“撒手不管”“不过关”），照常算。
+#[rustfmt::skip]
+const AMBIGUOUS_ALONE: &[&str] = &[
+    "不管", "不管怎样", "不管怎么", "不管是谁", "不管一二", "不管三七", "不管三七二十一", "不断",
+    "不断丰富", "不断创新", "不断前进", "不断加强", "不断完善", "不断扩大", "不断改进",
+    "不断更新", "不断涌现", "不断深入", "不断进取", "不断进步", "不由", "不由得", "不过",
+    "不过如此", "不过尔尔", "只不过", "再好不过", "不论", "不光", "不光会", "不单", "不单是",
+    "不单单是", "不仅", "不仅仅", "不仅如此", "不独", "不久", "不久前", "不久以后", "时隔不久",
+    "相隔不久", "不久任", "不久包", "不久周", "不久回", "不久天", "不久张", "不久汪", "不久程",
+    "不久章", "不久重", "不时", "不多时", "不禁", "不料", "不妨", "不妨一试", "不惜", "不惜一切",
+    "不惜一战", "不惜代价", "不惜工本", "不惜成本", "不惜牺牲", "不惜重金", "不愧", "不愧为",
+    "不免", "不免有些", "不然", "不然的话", "再不然", "若不然", "如若不然", "要不是", "动不动",
+    "大不了", "不得了", "说不定", "怪不得", "恨不得", "没入", "没药", "没顶", "非得", "勿忘我",
+];
+
+/// 另外要算的词：“别”和“否”多半不表示否定，只认这里的；“非常规”是“非”加“常规”，不是“非常”。
 #[rustfmt::skip]
 const NEGATION: &[&str] = &[
     "别", "別", "千万别", "可别", "快别", "别说", "别提", "别管", "别动", "别吵", "别哭", "别碰",
@@ -53,8 +73,12 @@ const NEGATION: &[&str] = &[
     "别忘记", "别打我", "别找我", "别跟我", "别当真", "别着急", "别睡了", "别去了", "别喝了",
     "别傻了", "别生气", "别老是", "别胡说", "别误会", "别谦虚", "别过来", "别出去", "别上去",
     "别上来", "别下去", "别下", "别错过", "别难过", "别搞", "别搬", "别挤", "别揍", "别踢",
-    "别跑", "别闹", "别逃", "别睡", "别走", "别拿", "否", "否认", "矢口否认", "否定", "全盘否定",
-    "彻底否定", "否定一切", "否决",
+    "别跑", "别闹", "别逃", "否", "否认", "矢口否认", "否定", "全盘否定", "彻底否定", "否定一切",
+    "否决", "别伤", "别关", "别加", "别吓人", "别太重", "别套", "别守", "别弹", "别恋", "别念",
+    "别抡剑", "别拍", "别拔", "别拿洋", "别排", "别教", "别收", "别数", "别替", "别省", "别答",
+    "别讨", "别记", "别试", "别谈", "别赏", "别费", "别趴下", "别输", "别说出", "别说起", "别办",
+    "别存", "别刻", "别骑", "别支", "别介", "别价", "别练", "别露", "非常任", "非常规", "非常态",
+    "非常设",
 ];
 
 const CHINESE_DIGITS: &str =
@@ -69,6 +93,13 @@ const MEASURES: &str = "个個位名次回遍只条張张件块块本册页章�
 const NOT_NUMBER: &[&str] = &["一一", "万一", "十分", "一时", "一点", "千万", "万千"];
 
 static DICTIONARY: LazyLock<Jieba> = LazyLock::new(Jieba::new);
+/// [`NOT_NEGATION`] 和 [`AMBIGUOUS_ANYWHERE`]，前一张表在前。
+static EXEMPT: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    AhoCorasick::builder()
+        .match_kind(MatchKind::LeftmostLongest)
+        .build(NOT_NEGATION.iter().chain(AMBIGUOUS_ANYWHERE))
+        .expect("固定的词表总能建成查找表")
+});
 
 /// 关键词的种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -150,6 +181,8 @@ impl Lexicon {
     ///
     /// - 名称、数字：改掉或加进的字里有它，或者改动落在它中间。同一段别处有，不算。
     /// - 否定词：同一句改前改后的个数不同才算，列出这一句前后全部的否定词；整句新写或删掉的不算。
+    /// - “不管”“没收”这类有歧义的词不计个数；改动只加进、删掉或换掉其中的否定字，其余的字原样都在时算
+    ///   （“管孩子”改成“不管孩子”），列出这个词。整个词一起加进或删掉的不算。
     pub fn touched(&self, old: &str, new: &str) -> Vec<Touch> {
         if old == new {
             return Vec::new();
@@ -211,20 +244,76 @@ impl Lexicon {
             if old_group.is_empty() || new_group.is_empty() {
                 continue;
             }
-            let before = old_cut.negations(self, old_group);
-            let after = new_cut.negations(self, new_group);
-            let count = |found: &[(TextRange, usize)]| found.iter().map(|one| one.1).sum::<usize>();
-            if count(&before) == count(&after) {
+            let (before, after) = (old_cut.part(old_group), new_cut.part(new_group));
+            if before.0 == after.0 {
                 continue;
             }
-            let before = before.into_iter().map(|one| (Version::Old, one.0));
-            let after = after.into_iter().map(|one| (Version::New, one.0));
-            touches.extend(before.chain(after).map(|(version, range)| Touch {
-                version,
-                range,
-                kind: KeywordKind::Negation,
+            let mut found = self.flipped(before, after);
+            let (olds, news) = (self.negative_words(before.0), self.negative_words(after.0));
+            let count =
+                |words: &[(Range<usize>, usize)]| words.iter().map(|one| one.1).sum::<usize>();
+            if count(&olds) != count(&news) {
+                for (version, text, words) in [
+                    (Version::Old, before.0, olds),
+                    (Version::New, after.0, news),
+                ] {
+                    let units = Units::new(text);
+                    found.extend(words.into_iter().map(|one| (version, units.range(one.0))));
+                }
+            }
+            touches.extend(found.into_iter().map(|(version, range)| {
+                let start = match version {
+                    Version::Old => before.1,
+                    Version::New => after.1,
+                };
+                Touch {
+                    version,
+                    range: TextRange::new(range.start + start, range.end + start),
+                    kind: KeywordKind::Negation,
+                }
             }));
         }
+    }
+
+    /// 有歧义的词里，否定字是这次才加上、去掉或换掉的，其余的字原样都在。
+    /// 词没动、但中间插过或删过字的也算：“不但管”改成“不管”。
+    fn flipped(&self, old: (&str, u32), new: (&str, u32)) -> Vec<(Version, TextRange)> {
+        let edits = diff(old.0, new.0);
+        let mut found = Vec::new();
+        for (version, text) in [(Version::Old, old.0), (Version::New, new.0)] {
+            let spans = edits.iter().map(|edit| match version {
+                Version::Old => edit.old,
+                Version::New => edit.new,
+            });
+            let spans: Vec<TextRange> = spans.collect();
+            let units = Units::new(text);
+            for (word, name) in self.cut(text) {
+                if name || !ambiguous(&text[word.clone()]) {
+                    continue;
+                }
+                let range = units.range(word.clone());
+                let inserted = spans.iter().any(|span| {
+                    span.is_empty() && range.start < span.start && span.end < range.end
+                });
+                let (mut negative_changed, mut rest_kept) = (false, true);
+                for (at, c) in text[word.clone()].char_indices() {
+                    let start = word.start + at;
+                    let one = units.range(start..start + c.len_utf8());
+                    let changed = spans
+                        .iter()
+                        .any(|span| span.start < one.end && one.start < span.end);
+                    if NEGATIVE.contains(c) {
+                        negative_changed |= changed;
+                    } else {
+                        rest_kept &= !changed;
+                    }
+                }
+                if rest_kept && (negative_changed || inserted) {
+                    found.push((version, range));
+                }
+            }
+        }
+        found
     }
 
     /// 词和“是不是名称”，按字节位置。
@@ -275,49 +364,56 @@ impl Lexicon {
             .filter(|(_, name)| !name)
             .filter_map(|(range, _)| {
                 let word = &text[range.clone()];
-                let count = if NOT_NEGATION.contains(&word) {
-                    0
-                } else {
-                    word.chars().filter(|&c| NEGATIVE.contains(c)).count()
-                        + usize::from(NEGATION.contains(&word))
-                };
+                let count = negative_count(word);
                 (count > 0).then_some((range, count))
             })
             .collect()
     }
 }
 
+fn negative_count(word: &str) -> usize {
+    if AMBIGUOUS_ALONE.contains(&word) {
+        return 0;
+    }
+    let negative = |text: &str| text.chars().filter(|&c| NEGATIVE.contains(c)).count();
+    let exempt: usize = EXEMPT
+        .find_iter(word)
+        .map(|hit| negative(&word[hit.range()]))
+        .sum();
+    negative(word) - exempt + usize::from(NEGATION.contains(&word))
+}
+
+fn ambiguous(word: &str) -> bool {
+    let within = |hit: aho_corasick::Match| hit.pattern().as_usize() >= NOT_NEGATION.len();
+    AMBIGUOUS_ALONE.contains(&word) || EXEMPT.find_iter(word).any(within)
+}
+
 /// 一段文字和它的分句。
 struct Sentences<'a> {
+    text: &'a str,
     ranges: Vec<TextRange>,
-    texts: Vec<&'a str>,
 }
 
 impl<'a> Sentences<'a> {
     fn new(text: &'a str) -> Self {
         let ranges = sentences(text);
-        let texts = ranges
-            .iter()
-            .map(|range| range.slice(text).unwrap_or_default())
-            .collect();
-        Self { ranges, texts }
+        Self { text, ranges }
+    }
+
+    fn slice(&self, range: TextRange) -> &'a str {
+        range.slice(self.text).unwrap_or_default()
     }
 
     fn items(&self) -> Vec<Item<'a>> {
-        self.texts.iter().map(|text| Item::new(text)).collect()
+        let texts = self.ranges.iter().map(|&range| self.slice(range));
+        texts.map(Item::new).collect()
     }
 
-    fn negations(&self, lexicon: &Lexicon, group: Range<usize>) -> Vec<(TextRange, usize)> {
-        let mut found = Vec::new();
-        for at in group {
-            let units = Units::new(self.texts[at]);
-            for (word, count) in lexicon.negative_words(self.texts[at]) {
-                let (range, start) = (units.range(word), self.ranges[at].start);
-                let range = TextRange::new(range.start + start, range.end + start);
-                found.push((range, count));
-            }
-        }
-        found
+    /// 相连的几句合起来的文字，和它在整段里的起点。`group` 不能是空的。
+    fn part(&self, group: Range<usize>) -> (&'a str, u32) {
+        let start = self.ranges[group.start].start;
+        let end = self.ranges[group.end - 1].end;
+        (self.slice(TextRange::new(start, end)), start)
     }
 }
 
@@ -375,4 +471,32 @@ fn counts_something(text: &str, word: &Range<usize>) -> bool {
         && counted
             .chars()
             .all(|c| beside(Some(c), &[CHINESE_DIGITS, UNITS, MEASURES]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 表里每个词都过一遍：整个词一起加进不算；有歧义的只加进、只删掉否定字都算。
+    #[test]
+    fn every_listed_word_behaves_as_its_table_says() {
+        let lexicon = Lexicon::new([""; 0]);
+        let negation = |old: &str, new: &str| {
+            let touches = lexicon.touched(old, new);
+            touches.iter().any(|one| one.kind == KeywordKind::Negation)
+        };
+        let ambiguous = || AMBIGUOUS_ANYWHERE.iter().chain(AMBIGUOUS_ALONE);
+        for word in NOT_NEGATION.iter().chain(ambiguous()) {
+            let (without, with) = ("孩子来了。", format!("{word}孩子来了。"));
+            assert!(!negation(without, &with), "{word}");
+            assert!(!negation(&with, without), "{word}");
+            assert!(lexicon.negations(word).is_empty(), "{word}");
+        }
+        for word in ambiguous() {
+            let rest: String = word.chars().filter(|&c| !NEGATIVE.contains(c)).collect();
+            let (without, with) = (format!("他{rest}这样。"), format!("他{word}这样。"));
+            assert!(negation(&without, &with), "{word}");
+            assert!(negation(&with, &without), "{word}");
+        }
+    }
 }

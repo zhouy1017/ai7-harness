@@ -41,6 +41,7 @@ fn numbers_are_fixed() {
 
 #[test]
 fn only_touched_keywords_count() {
+    let mut wrong = Vec::new();
     for case in list(&json("words.json")["touched"]) {
         let (old, new) = (string(&case["old"]), string(&case["new"]));
         let names: Vec<_> = list(&case["names"]).iter().map(string).collect();
@@ -61,8 +62,14 @@ fn only_touched_keywords_count() {
             })
             .collect();
         let expected: Vec<_> = list(&case["hits"]).iter().map(string).collect();
-        assert_eq!(hits, expected, "{}", case["name"]);
+        if hits != expected {
+            wrong.push(format!(
+                "{} {old} {new}：期望 {expected:?}，得到 {hits:?}",
+                case["name"]
+            ));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
