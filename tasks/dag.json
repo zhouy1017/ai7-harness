@@ -218,7 +218,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/framework",
       "card_path": "tasks/cards/T-005.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-006",
@@ -247,7 +247,7 @@
       ],
       "acceptance_cmd": "bash tools/desktop-driver/run.sh --platform windows --suite r0",
       "card_path": "tasks/cards/T-006.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-007",
