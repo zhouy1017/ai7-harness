@@ -89,4 +89,5 @@ T1 用 `governance/prompts/escalate-t1.md` 接手，设 `AI7_TIER=T1_FLAGSHIP` �
 - 先用现有的模块，再考虑新建。不为将来可能的需要加抽象、开关或兼容层。
 - 错误带错误码、原因、下一步。给编辑看的文字用大白话，不露工程术语。
 - 测试针对会出事的地方：错写、丢稿、泄露、重发。不为凑数写测试。
+- 前端测试在 Windows 和 Mac 上都会跑。光标到行首、行末用 `web/tests/support/keys.ts`，不直接按 Home、End。
 - 向 Owner 汇报用大白话中文，先说结论。

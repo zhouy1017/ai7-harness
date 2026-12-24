@@ -1,4 +1,5 @@
 import { type CDPSession, expect, type Page, test } from "@playwright/test";
+import { LINE_START } from "../support/keys";
 
 // 正式的页面、会话和编辑器，配假的服务。看的是界面框架会不会打搅编辑器。
 // 组字用浏览器调试协议模拟，不等于真的输入法。
@@ -47,7 +48,7 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator(".rail article")).toHaveCount(20);
   // 不用第一段：刚聚焦的 200 毫秒里光标跑到全文开头，编辑器会当成浏览器的毛病改回去。
   await paragraph(page, 1).click();
-  await page.keyboard.press("Home");
+  await page.keyboard.press(LINE_START);
   await expect.poll(() => caret(page)).toBe(0);
 });
 
@@ -161,7 +162,7 @@ test.describe("切走再切回", () => {
         view.scrollTop = 3000;
       });
     await paragraph(page, 60).click();
-    await page.keyboard.press("Home");
+    await page.keyboard.press(LINE_START);
     for (let n = 0; n < 3; n++) await page.keyboard.press("Shift+ArrowRight");
     await expect
       .poll(async () => {
