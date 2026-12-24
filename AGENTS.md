@@ -1,34 +1,92 @@
-# AI7 Harness Project
+# AI7 0.9 开发规则
 
-`AGENTS.md` is the mandatory entry point. Root `CLAUDE.md` is exactly `@AGENTS.md`. Each rule has one linked owner; update this router only when routing changes.
+根目录 `CLAUDE.md` 只有一行 `@AGENTS.md`。Owner 当场的话优先于本文件。
 
-## Session instructions and defaults
+## 从哪里读起
 
-Owner session instructions, including a delegated Commander dispatch, take precedence over repository dispatch, model, branch, scope and verification conventions without an exemption record. For Wave 23, first read the Owner's [#1279](https://github.com/zhouy1017/ai7-harness/issues/1279) intent guide, then the assigned Issue. [Orca dispatch](docs/agents/orca-dispatch.md) owns the defaults; protected material, secrets, provider-free CI and separate `main`/release authority remain intact.
+- 有任务号：只读本文件、`tasks/cards/<任务号>.md` 和卡里列的 `read_only_refs`。`python scripts/show_refs.py <任务号>` 直接打印引用到的条目。不通读仓库，不通读整份设计文档。
+- 主指挥：另读 `tasks/dag.json`、`governance/assumptions.md`、`docs/0.9/plan.md`。
+- 设计以 `docs/0.9/` 为准，`docs/specs/` 是它的索引。`docs/` 下其余内容和根目录的旧文档属于 0.8.2，不作依据。
+- 档位按本项目的新定义：`T1_FLAGSHIP` 最强，`T3_FAST` 最快，`T0_SCRIPT` 不用模型。旧文件 `docs/agents/orca-dispatch.md` 的档位方向相反，不要套用。
 
-## Lines and design truth
+## 标准命令
 
-- `dev` is the implementation-facing integration baseline; `main` advances only through separate exact Owner promotion authorization. Wave and slice branches follow [development lines](docs/agents/development-lines.md).
-- Accepted ADRs, Policy Documents and context definitions supply the design baseline. Current Owner instructions and the assigned Issue govern authorized changes, including removal of historical ADR/UI ceremony; record affected owners with the implementation. [Design authority](docs/agents/design-authority.md) resolves status and conflicts at the intended target.
-- Implementation status lives in [PROGRESS](PROGRESS.md) and [E2E journeys](docs/development/e2e-journeys.md); delivery order lives in the [development plan](docs/development/development-plan.md).
+| 用途 | 命令 |
+|---|---|
+| 安装 | `cargo fetch --locked`；`pnpm --dir web install --frozen-lockfile` |
+| 格式化 | `cargo fmt -p <包>`；`pnpm --dir web exec prettier --write <文件>` |
+| 类型与静态检查 | `cargo clippy --locked --all-targets -p <包> -- -D warnings`；`pnpm --dir web exec tsc --noEmit` |
+| 单元测试 | `cargo test --locked -p <包>` |
+| 集成测试 | `cargo test --locked -p ai7-tests --test fast <模块>::`；`pnpm --dir web exec playwright test --project=chromium <路径>` |
+| 完工检查 | `scripts/verify_task.sh <任务号>` |
 
-## Protected material
+`crates/`、`web/` 由 T-000 建立，在它完成之前上表前五行还不能用。0.8.2 的根目录 `pnpm` 命令不用于 0.9。
 
-Never place a manuscript or derivative in a repository, worktree, hosted CI input, log, artifact, fixture, corpus or distribution. The admitted exceptions are the Owner-designated Public SampleBooks under exact root `SampleBooks/` ([ADR 0043](docs/adr/0043-allow-public-samplebooks-in-repository-and-ci.md)) and exact `sample1`'s reviewed-fixture path ([ADR 0044](docs/adr/0044-use-sample1-as-compatibility-and-recording-baseline.md)). Development tests transmit only admitted Public SampleBooks, including a tester's edits of `sample1`; another manuscript pasted into it remains protected. Ordinary production handles the editor's own manuscripts under its applicable policy ([ADR 0088](docs/adr/0088-carry-the-editorial-dialogue-under-developer-live.md)).
+## 绝对禁止
 
-Never read, print, copy or commit secret values. The untracked development credential file at the main checkout root (`*.key.txt`) is read only by the enrollment helper. Necessary autonomous development calls and development-result reuse follow [ADR 0089](docs/adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md) and [ADR 0067](docs/adr/0067-authorize-the-opencode-go-development-credential-with-live-once-testing.md); current execution still requires the active policy and admitted binding. Ordinary CI and the Gate stay provider-free. Read only the implicated sections of [project constraints](docs/agents/project-constraints.md).
+1. 改 `allowed_write_paths` 以外的任何文件，包括顺手格式化、改锁文件、改本文件或 `tasks/`。
+2. 在并行任务里新增第三方依赖。需要就走越界申报。
+3. 在子任务里跑全量测试、`--test extended`、真窗口测试或发布构建。只跑卡上的验收命令。
+4. 跳过、删除或放宽测试来过关；`git add -f`；`--no-verify`。
+5. 提交前不跑 `scripts/verify_task.sh`，或没通过却报告完成。
 
-## Session entry
+## 书稿、密钥和授权
 
-1. Record exact `HEAD`, branch or detached state, worktree and intended target.
-2. For repository work, read [Orca dispatch](docs/agents/orca-dispatch.md), the assigned Issue and its recorded baseline. The Commander also reads PROGRESS, the development plan and the [Dispatch Register](docs/agents/dispatch-register.md). Verify the assigned role, actual workspace and current writer before editing.
-3. Load only relevant rows from the [agent document router](docs/agents/README.md).
-4. Exclude `docs/archive/` from ordinary reading; retrieve superseded rules from Git only for a named historical question.
+- 书稿及其衍生内容不得进仓库、工作区、托管检查、日志、产物、夹具或安装包。例外只有 `SampleBooks/` 里已准入的公开样书和自拟的合成内容。开发测试只传这些内容。
+- 测试不得扫描旧版书库的默认位置，那里可能有真书稿。只认显式传入的夹具路径。
+- 不读、不打印、不复制、不提交任何密钥值。主检出根目录的 `*.key.txt` 只由登记工具读取。
+- 任务里不调用真实模型或搜索服务，测试用回放和假客户端。卡上写明“真实调用”的，由主指挥确认授权后串行执行。
+- 普通检查和合入门禁不接真实服务商。
+- 仓库里不写个人路径、用户名、邮箱。
+- 推送 `dev`、`main`，改分支保护，打标签，发布：每项都要 Owner 单独明确同意。
 
-## Development
+## 分支和提交
 
-- [Orca dispatch](docs/agents/orca-dispatch.md) owns repository dispatch (including Owner manual per-Issue dispatch and wave dispatch), slice merge and final dev integration under [ADR 0089](docs/adr/0089-adopt-orca-dispatch-and-value-first-live-model-delivery.md). Mandatory cross-provider review is retired: repair is required only when E2E or CI tests fail.
-- Follow [incremental development](docs/agents/incremental-development.md): one bounded outcome, existing owners before new ones, no defensive ceremony or test bloat.
-- Select verification from the [four-layer triggers](docs/agents/ci-test-boundaries.md#four-layer-triggers). Follow [ADR 0083](docs/adr/0083-run-every-agent-s-electron-journeys-on-the-background-test-guests.md) for agent-run Electron Journeys on background test guests through the host runner. Keep the existing provider-free Gate and create no additional hosted gate. Do not query or consider Actions usage ([ADR 0058](docs/adr/0058-remove-actions-usage-observation-from-development-gating.md)).
-- Git: [conventions](docs/agents/git-conventions.md). Issues: [tracker rules](docs/agents/issue-tracker.md) and [Change Brief](docs/agents/change-brief.md). Documents: [lifecycle](docs/agents/document-lifecycle.md).
-- Domain work starts at [CONTEXT-MAP](CONTEXT-MAP.md); GLOSSARY is a bilingual index, not a definition owner ([domain rules](docs/agents/domain.md)).
+- 集成分支是 `0.9`。每个任务从它的最新提交拉出 `task/<任务号>`，用独立工作区，一次会话只做一个任务。
+- 任务分支不合并别的任务分支。要用别人的成果，等它进了 `0.9` 再开工。
+- `tasks/dag.json` 的状态只由主指挥在 `0.9` 上改。越界检查读的是基线提交里的权限，改自己工作区那份没有用。
+- 提交说明写做了什么和为什么，带任务号。
+
+## 越界申报
+
+要改白名单以外的文件、契约、依赖或忽略规则时，立即停止编码，不要先改后报。输出下面这一段然后结束会话：
+
+```text
+CONTRACT_CHANGE_REQUEST <任务号>
+要改什么：<文件或契约，写到字段>
+为什么：<卡上的哪一条做不到，贴出证据>
+建议改法：<一种，写明兼容影响>
+受影响任务：<任务号，不清楚就写不清楚>
+当前状态：<已完成什么，工作区能否编译>
+```
+
+主指挥裁决后更新契约、`dag.json` 和任务卡，再重新派发。
+
+## 熔断
+
+同一条验收命令连续失败两次就停，不试第三次。脚本会把任务卡、报错尾部和 diff 收进 `.runtime/<任务号>/escalation.md`。输出下面这一段然后结束：
+
+```text
+CIRCUIT_BREAKER <任务号>
+失败命令：<原样>
+两次分别试了什么：<各一句>
+现在的判断：<最可能的原因，没把握就写没把握>
+升级包：.runtime/<任务号>/escalation.md
+```
+
+T1 用 `governance/prompts/escalate-t1.md` 接手，设 `AI7_TIER=T1_FLAGSHIP` 后才能再跑检查。
+
+## 运行时隔离
+
+- `verify_task.sh` 会设好 `AI7_TASK_ID`、`AI7_DATA_DIR`、临时目录和编译线程数。手动跑测试时先设 `AI7_TASK_ID`；没设时测试会拒绝启动。
+- 数据库、日志、临时文件都放在 `.runtime/<任务号>/`。每个工作区用自己的 `target/`。
+- 端口一律由系统分配，不写死。凭据测试用内存假实现。
+- 真窗口、输入法和安装包测试全机同时只跑一个，由主指挥排到后台测试机。
+- 本机的 `claude`、`codex`、`agy` 登录状态正在被开发代理使用，测试不得读取或改动。
+
+## 写法
+
+- 先用现有的模块，再考虑新建。不为将来可能的需要加抽象、开关或兼容层。
+- 错误带错误码、原因、下一步。给编辑看的文字用大白话，不露工程术语。
+- 测试针对会出事的地方：错写、丢稿、泄露、重发。不为凑数写测试。
+- 向 Owner 汇报用大白话中文，先说结论。

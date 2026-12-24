@@ -43,6 +43,8 @@
 # Generated dependencies, builds, caches, business stores, and diagnostics.
 node_modules/
 dist/
+target/
+__pycache__/
 .cache/
 .runtime/
 .pnpm-store/
