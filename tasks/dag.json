@@ -247,7 +247,7 @@
       ],
       "acceptance_cmd": "bash tools/desktop-driver/run.sh --platform windows --suite r0",
       "card_path": "tasks/cards/T-006.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-007",
@@ -272,11 +272,12 @@
         "docs/0.9/plan.md#R0-3,R0-7",
         "docs/0.9/adr/0002-tauri-shell-and-two-platform-trial.md",
         "docs/0.9/srs/quality.md#§NFR-COMPAT-01",
-        "docs/0.9/verification.md#§验壳与输入"
+        "docs/0.9/verification.md#§验壳与输入",
+        "docs/0.9/trials/r0-windows.md"
       ],
       "acceptance_cmd": "bash tools/desktop-driver/run.sh --platform mac --suite r0",
       "card_path": "tasks/cards/T-007.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-008",
@@ -300,7 +301,8 @@
         "docs/0.9/srs/quality.md#§NFR-PERF-03",
         "docs/0.9/srs/quality.md#§NFR-PERF-04",
         "docs/0.9/srs/quality.md#§NFR-PERF-05",
-        "docs/0.9/verification.md#§性能验收"
+        "docs/0.9/verification.md#§性能验收",
+        "docs/0.9/trials/r0-windows.md"
       ],
       "acceptance_cmd": "bash tools/perf/run.sh --suite r0",
       "card_path": "tasks/cards/T-008.md",
@@ -506,7 +508,8 @@
         "docs/0.9/srs/functions-a.md#§F-LIB-04",
         "docs/0.9/srs/quality.md#§NFR-DATA-03",
         "docs/0.9/verification.md#§数据迁移",
-        "docs/0.9/legacy-map/README.md"
+        "docs/0.9/legacy-map/README.md",
+        "docs/0.9/trials/r0-windows.md#§定下的规则"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import core:: && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-105.md",
@@ -2303,7 +2306,8 @@
       "read_only_refs": [
         "docs/0.9/adr/0027-platforms-packaging-and-release.md",
         "docs/0.9/verification.md#§从预览到撤回,§三包证据",
-        "docs/0.9/srs/quality.md#§NFR-COMPAT-01"
+        "docs/0.9/srs/quality.md#§NFR-COMPAT-01",
+        "docs/0.9/trials/r0-windows.md#§定下的规则"
       ],
       "acceptance_cmd": "bash tools/package/verify.sh --dry-run",
       "card_path": "tasks/cards/T-900.md",
