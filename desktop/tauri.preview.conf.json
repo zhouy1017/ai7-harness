@@ -1,0 +1,6 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AI7 预览版",
+  "mainBinaryName": "AI7-Preview",
+  "identifier": "app.ai7.desktop.preview"
+}

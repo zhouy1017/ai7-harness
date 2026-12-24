@@ -71,12 +71,16 @@ version = "0.9.0"
 dependencies = [
  "ai7-protocol",
  "ai7-tests",
+ "png",
+ "rfd",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tokio",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, File},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process,
     sync::{Arc, Mutex},
     time::Instant,
@@ -22,9 +22,11 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 
 use crate::{
+    browser,
     close::{CloseGate, OnClose},
     copy::write_copy,
     limits::Limits,
+    place::{Place, SERVICE},
     shell::{Launch, Shell},
 };
 
@@ -156,11 +158,15 @@ pub fn context<R: Runtime>() -> Context<R> {
 pub fn run() {
     let app = assemble(Builder::default())
         .setup(|app| {
-            let start = Start::new(app.handle())?;
-            app.manage(Host::new(start.launch(), Limits::default()));
-            open_window(app.handle(), &start.data_dir)?;
-            // 一直占到退出。
-            app.manage(start.lock);
+            if let Err(why) = start(app.handle()) {
+                // 正式版没有控制台，不弹出来编辑就只看到“点了没反应”。
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("AI7 打不开")
+                    .set_description(why.to_string())
+                    .show();
+                process::exit(1);
+            }
             Ok(())
         })
         .build(context())
@@ -172,23 +178,48 @@ pub fn run() {
     });
 }
 
-/// 这次启动用的数据目录和参数。
+fn start<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
+    let start = Start::new(app)?;
+    browser::installed()?;
+    app.manage(Host::new(start.launch(), Limits::default()));
+    open_window(app, &start.place)?;
+    // 一直占到退出。
+    app.manage(start.lock);
+    Ok(())
+}
+
+/// 这次启动用的程序、数据目录和参数。
 struct Start {
-    data_dir: PathBuf,
+    service: PathBuf,
+    place: Place,
     sample_book: Option<OsString>,
     lock: File,
 }
 
 impl Start {
     fn new<R: Runtime>(app: &AppHandle<R>) -> Result<Self, Box<dyn std::error::Error>> {
-        let (mut data_dir, mut sample_book) = (app.path().app_data_dir()?, None);
+        let program = env::current_exe()?;
+        let program_dir = program.parent().ok_or("找不到程序所在的文件夹。")?;
+        let service = program_dir.join(SERVICE);
+        // 在压缩包里直接双击，系统只取出这一个文件。这时别的都不能动，更不能去用安装版的稿件。
+        if !service.is_file() {
+            return Err("程序文件不全。\n\n如果是在压缩包里直接打开的，请先把整个压缩包解压出来，再打开解压后的 AI7。如果是安装的，请重新安装一次，稿件不受影响。".into());
+        }
+        let (mut place, mut sample_book) = (
+            Place::find(
+                program_dir,
+                &app.path().local_data_dir()?,
+                &app.config().identifier,
+            ),
+            None,
+        );
         // 正式版没有这两个入口。
         if tauri::is_dev() {
             if let Some(chosen) = env::var_os("AI7_DATA_DIR").map(PathBuf::from) {
                 if !chosen.is_absolute() {
                     return Err("AI7_DATA_DIR 要写绝对路径".into());
                 }
-                data_dir = chosen;
+                place = Place::all_in(chosen);
             }
             let mut args = env::args_os().skip(1);
             while let Some(arg) = args.next() {
@@ -198,48 +229,90 @@ impl Start {
                 sample_book = Some(args.next().ok_or("--sample-book 后面要写文件")?);
             }
         }
-        fs::create_dir_all(&data_dir)?;
-        let lock = File::create(data_dir.join("shell.lock"))?;
+        let lock = fs::create_dir_all(&place.data)
+            .and_then(|()| File::create(place.data.join("shell.lock")))
+            .map_err(|error| place.unusable(&error))?;
         if lock.try_lock().is_err() {
             eprintln!("已经开着一个了，用的是同一个数据目录。");
             process::exit(0);
         }
         Ok(Self {
-            data_dir,
+            service,
+            place,
             sample_book,
             lock,
         })
     }
 
     fn launch(&self) -> Launch {
-        let mut args = vec!["--data-dir".into(), self.data_dir.clone().into()];
+        let mut args = vec!["--data-dir".into(), self.place.data.clone().into()];
         if let Some(book) = &self.sample_book {
             args.extend(["--sample-book".into(), book.clone()]);
         }
-        let program = env::current_exe()
-            .unwrap_or_default()
-            .with_file_name(format!("ai7-backend{}", env::consts::EXE_SUFFIX));
         Launch {
-            program,
+            program: self.service.clone(),
             args,
-            log: self.data_dir.join("log.txt"),
+            log: self.place.data.join("log.txt"),
         }
     }
 }
 
-fn open_window<R: Runtime>(app: &AppHandle<R>, data_dir: &Path) -> tauri::Result<()> {
+/// 窗口里面那一块平常多大，最小多大。
+const USUAL: (f64, f64) = (1280.0, 800.0);
+const LEAST: (f64, f64) = (1024.0, 720.0);
+
+/// 屏幕除去任务栏还有这么大时，窗口最小多大，放不放得下平常的大小。
+///
+/// 1080p 的笔记本放大到 150%，除去任务栏只剩 1280×672，连最小的也放不下。硬撑着，
+/// 窗口底下一截就在屏幕外面。放不下就占满屏幕，最小尺寸也跟着让。
+fn fit(width: f64, height: f64) -> ((f64, f64), bool) {
+    // 标题栏和边框占的。
+    let (width, height) = (width - 16.0, height - 40.0);
+    let least = (LEAST.0.min(width), LEAST.1.min(height));
+    (least, width >= USUAL.0 && height >= USUAL.1)
+}
+
+fn open_window<R: Runtime>(app: &AppHandle<R>, place: &Place) -> tauri::Result<()> {
     let title = if tauri::is_dev() {
         concat!("AI7 开发版 ", env!("AI7_DEV_NAME"))
     } else {
-        "AI7"
+        // 正式版是 AI7，预览版是 AI7 预览版。
+        app.config().product_name.as_deref().unwrap_or("AI7")
     };
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+    let ((least_width, least_height), roomy) = match app.primary_monitor()? {
+        Some(screen) => {
+            let room = screen.work_area().size.to_logical(screen.scale_factor());
+            fit(room.width, room.height)
+        }
+        None => (LEAST, true),
+    };
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
         .title(title)
-        .inner_size(1280.0, 800.0)
-        .min_inner_size(1024.0, 720.0)
-        .data_directory(data_dir.join("webview"))
+        .inner_size(USUAL.0, USUAL.1)
+        .min_inner_size(least_width, least_height)
+        // 不居中的话，系统每次往右下挪一点，挪几次底边就到任务栏底下了。
+        .center()
+        .maximized(!roomy)
+        .data_directory(place.browser.clone())
+        .additional_browser_args(browser::ARGUMENTS)
+        // 浏览器自带的刷新会丢掉还没交的字，自带的查找和打印也不归稿件管，一律不要。
+        // 复制、粘贴、移动光标不受影响。
+        .browser_accelerator_keys(false)
         // 页面只能是随程序带的这一份，不能走到别处去。
         .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
         .build()?;
-    Ok(())
+    browser::attach(&window)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_screen_still_shows_the_whole_window() {
+        assert_eq!(fit(1920.0, 1032.0), (LEAST, true));
+        assert_eq!(fit(1366.0, 720.0), ((1024.0, 680.0), false));
+        assert_eq!(fit(1280.0, 672.0), ((1024.0, 632.0), false));
+        assert_eq!(fit(1024.0, 720.0), ((1008.0, 680.0), false));
+    }
 }

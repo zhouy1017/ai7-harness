@@ -9,8 +9,10 @@
 //! - 关窗口和另存：先让页面把没交的文字交出去；服务用不了也能把文字存成文件。
 
 pub mod app;
+mod browser;
 pub mod close;
 pub mod copy;
 pub mod limits;
+pub mod place;
 mod service;
 pub mod shell;
