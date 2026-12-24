@@ -1,0 +1,199 @@
+{
+  "format": "ai7.fixture-sources/1",
+  "files": [
+    {
+      "path": "0.7.0.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "sample1"
+        ]
+      },
+      "sha256": "4feab728745466195ab133c8d63be465b31df3fb9d315b3af0f9ae572f6ebac6",
+      "basis": "用旧版本的服务代码导入 sample1 和自拟短稿生成的库；应答是旧仓库自带的回放和假数据"
+    },
+    {
+      "path": "0.7.3.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "sample1"
+        ]
+      },
+      "sha256": "603998d321e012665908a5a9f329d6da9e09b1026a38b52133513aa5614d18de",
+      "basis": "用旧版本的服务代码导入 sample1 和自拟短稿生成的库；应答是旧仓库自带的回放和假数据"
+    },
+    {
+      "path": "0.7.9.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "sample1"
+        ]
+      },
+      "sha256": "a59c04f6da63bf7f5132059cf2ed0ffaacf9733adac7661213a6c4a27f079f7b",
+      "basis": "用旧版本的服务代码导入 sample1 和自拟短稿生成的库；应答是旧仓库自带的回放和假数据"
+    },
+    {
+      "path": "0.8.1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "sample1"
+        ]
+      },
+      "sha256": "67cce710358c2b5ccb273838985ecd3ffc666d65d09f43c56f18fb17cdaa45f1",
+      "basis": "用旧版本的服务代码导入 sample1 和自拟短稿生成的库；应答是旧仓库自带的回放和假数据"
+    },
+    {
+      "path": "0.8.2-interrupted.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "sample1"
+        ]
+      },
+      "sha256": "ddaacb04909487adea8ffafda85055c4abfdb4cc5191a1b9a99eea4968533ccd",
+      "basis": "用旧版本的服务代码导入 sample1 和自拟短稿生成的库；应答是旧仓库自带的回放和假数据"
+    },
+    {
+      "path": "0.8.2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "sample1"
+        ]
+      },
+      "sha256": "7eaa5300191f9fddde20ca6d029a5f87e7ca5da92a16c35fa0cabb365d323e9b",
+      "basis": "用旧版本的服务代码导入 sample1 和自拟短稿生成的库；应答是旧仓库自带的回放和假数据"
+    },
+    {
+      "path": "generator/build.mjs",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "94131faf6a62ca1b452f2eed1fdb23bb7dfa9285975b57ddda74467c90b06bc5",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/extra.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "65dafe0834a9a6974ef876334de973ba0c9ef3249121c5cb1681c837264437b2",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/factual.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f08a83d17070afc7419b53d15a52d63f001aa2a580df1cf1801f2d0a85a65754",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/guard.cjs",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "b5fae2a5ebb8d7a8af74a9be162c3f9df2e2b313d96a69c155f795bd28aa2d0b",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/library.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "5999ec62a85c397087e184393d78b9f82611ac0cb3f02f90ca6ce21973798b7c",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/more.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "ba35358f2b6863775aed51d1ca33f36e5a492806f9761af53f1ef65c261b02e1",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/pack.py",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "207b3ce4569098052c44784f3a0b252b34e9bf43b85e00ebe2b255e960a60c1a",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/reopen.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "00a839ecd92d00aa21a94c2936ead73b75bab4233621182386a7fbab1832bfbc",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/returned.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "b144740e215f2b071f8fc5f0525d9779398b5d3fe7ed07554818a20036055fb5",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/run.sh",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "9fa9053710d546a920bf34beedaffe5054749ee45470aa82c35d81bd9de181ac",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/tally.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "43e30059f3c5080388e68b25d0497d84c39034461072224d209c40d7208ba51d",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/upgrade.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "bbf2da5a0718bfee817d72fc875a4ae86ffa1832c10d2e7aefc36982a17a09f8",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/vitest-shim.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "9db142cafce274d42306ee5e54cb273bef6f3ed80569e2cb52d993465857c8fc",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "generator/word.ts",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "eea8ffda1b774f945f784797b43565543631572d41bf0cb4eb181b1fe71e583a",
+      "basis": "生成样本的脚本，不含书稿内容"
+    },
+    {
+      "path": "manifest.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "064e2b2a6558ed9430a5bb377dcd2698656ae8ca09b7f1e356e8eaa8a9e2d477",
+      "basis": "样本的说明：摘要、行数和关系，不含书稿文字"
+    },
+    {
+      "path": "README.md",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "7dead3201b1919f78564ffc3c323e4a28165655007df4e53027ccf89412f8f59",
+      "basis": "说明文字，不含书稿内容"
+    }
+  ]
+}

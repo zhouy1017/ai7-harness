@@ -1,0 +1,651 @@
+{
+ "format": "ai7.word-expectations/1",
+ "positions": "段落从 0 数起，不含空段；from、to、at 是段内的 UTF-16 码元数",
+ "verdicts": {
+  "保留": "内容进稿件，没改过的部分导出时不变",
+  "提示转换": "内容或样子会变，导入时要告诉编辑变了什么；原件保留",
+  "拒绝": "不导入，说明原因和下一步"
+ },
+ "files": {
+  "revised.docx": {
+   "verdict": "保留",
+   "result": "能导入；下面逐项写明",
+   "old": "能导入，两种读法都读得出",
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "word/_rels/document.xml.rels",
+    "word/document.xml",
+    "word/styles.xml",
+    "word/numbering.xml",
+    "word/footnotes.xml",
+    "word/endnotes.xml",
+    "word/comments.xml",
+    "word/commentsExtended.xml",
+    "word/header1.xml",
+    "word/footer1.xml",
+    "word/media/pixel.png"
+   ],
+   "styles": [
+    {
+     "id": "Title",
+     "name": "Title",
+     "paragraphs": [
+      0
+     ],
+     "verdict": "保留",
+     "result": "书名"
+    },
+    {
+     "id": "Heading1",
+     "name": "heading 1",
+     "paragraphs": [
+      1
+     ],
+     "verdict": "保留",
+     "result": "一级标题"
+    },
+    {
+     "id": "Heading2",
+     "name": "heading 2",
+     "paragraphs": [
+      12
+     ],
+     "verdict": "保留",
+     "result": "二级标题"
+    },
+    {
+     "id": "YinWen",
+     "name": "引文",
+     "paragraphs": [
+      3
+     ],
+     "verdict": "保留",
+     "result": "正文段落，导出时样式不变"
+    },
+    {
+     "id": "ShuMing",
+     "name": "书名",
+     "paragraphs": [
+      2
+     ],
+     "verdict": "保留",
+     "result": "字符样式，导出时不变"
+    }
+   ],
+   "clean": [
+    "样例书",
+    "第一章　码头",
+    "清晨的码头上，老船工把缆绳绕了三圈，嘴里念着行船旧闻里的句子。",
+    "潮水记得每一条船。",
+    "灯塔建于光绪年间，后来重修过两次。",
+    "他看了看怀表，差一刻六点。",
+    "第一条船靠岸了。",
+    "第二条船还在雾里。",
+    "雾散得很慢。",
+    "他点起一袋烟，等船都回来。",
+    "孩子们跑过来问今天有没有鱼。",
+    "桐油的气味还在。",
+    "第一节　归航",
+    "傍晚船队回来。缆绳是新换的。",
+    "这句话只改了格式。",
+    "甲👩‍👩‍👧乙é丙𠮷丁👍🏽戊。",
+    "带缆泊船\n换行之后 制表之后。",
+    "船有三种：",
+    "渔船",
+    "货船",
+    "见码头一节，或查港务公告；本页第1页。",
+    "船名",
+    "归港",
+    "顺风号",
+    "六点",
+    "图一　码头示意图",
+    "岸边立着牌子。",
+    "潮差为。",
+    "控件里的一段。",
+    "横排的一节。"
+   ],
+   "original": [
+    "样例书",
+    "第一章　码头",
+    "清晨的码头上，老船工把缆绳绕了三圈，嘴里念着行船旧闻里的句子。",
+    "潮水记得每一条船。",
+    "灯塔建于光绪年间，后来重修过两次。",
+    "他看了看表，差一刻六点。",
+    "第一条船靠岸了。",
+    "第二条船还在雾里。",
+    "雾散得很慢。",
+    "他点起一袋烟，",
+    "等船都回来。",
+    "这一段是多余的。",
+    "缆绳是新换的。桐油的气味还在。",
+    "第一节　归航",
+    "傍晚船队回来。",
+    "这句话只改了格式。",
+    "甲👩‍👩‍👧乙é丙𠮷丁👍🏽戊。",
+    "带缆泊船\n换行之后 制表之后。",
+    "船有三种：",
+    "渔船",
+    "货船",
+    "见码头一节，或查港务公告；本页第1页。",
+    "船名",
+    "归港",
+    "顺风号",
+    "六点",
+    "图一　码头示意图",
+    "岸边立着牌子。",
+    "潮差为。",
+    "控件里的一段。",
+    "横排的一节。"
+   ],
+   "notes": [
+    {
+     "kind": "footnote",
+     "id": "2",
+     "part": "word/footnotes.xml",
+     "text": "据自拟的县志。",
+     "paragraph": 4,
+     "at": 8,
+     "verdict": "保留",
+     "result": "注文可以编辑，知道引用在哪一段的哪个位置"
+    },
+    {
+     "kind": "endnote",
+     "id": "2",
+     "part": "word/endnotes.xml",
+     "text": "两次重修都没有留下图纸。",
+     "paragraph": 4,
+     "at": 16,
+     "verdict": "保留",
+     "result": "同上"
+    }
+   ],
+   "revisions": [
+    {
+     "ids": [
+      "101",
+      "102"
+     ],
+     "kind": "替换",
+     "part": "word/document.xml",
+     "author": "样例编辑",
+     "verdict": "保留",
+     "result": "转成一条修改建议，把“表”改成“怀表”；并入正文时直接采用"
+    },
+    {
+     "ids": [
+      "103"
+     ],
+     "kind": "合并段落",
+     "part": "word/document.xml",
+     "author": "样例编辑",
+     "verdict": "提示转换",
+     "result": "转成批注，说明这里要和下一段合并；并入正文时两段合成一段"
+    },
+    {
+     "ids": [
+      "104",
+      "105"
+     ],
+     "kind": "插入整段",
+     "part": "word/document.xml",
+     "author": "样例作者",
+     "verdict": "保留",
+     "result": "转成一条修改建议，插入这一段；并入正文时直接采用"
+    },
+    {
+     "ids": [
+      "106",
+      "107"
+     ],
+     "kind": "删除整段",
+     "part": "word/document.xml",
+     "author": "样例编辑",
+     "verdict": "提示转换",
+     "result": "转成批注，说明整段要删；并入正文时去掉这一段"
+    },
+    {
+     "ids": [
+      "109",
+      "111"
+     ],
+     "kind": "移动",
+     "part": "word/document.xml",
+     "author": "样例编辑",
+     "verdict": "提示转换",
+     "result": "转成批注，说明从哪里移到哪里，不拆成互不相干的一删一插；并入正文时按移动后的位置"
+    },
+    {
+     "ids": [
+      "112"
+     ],
+     "kind": "改文字格式",
+     "part": "word/document.xml",
+     "author": "样例编辑",
+     "verdict": "提示转换",
+     "result": "不成为修改建议，导入回执里写明有几处；文字不变，原件保留"
+    },
+    {
+     "ids": [
+      "113"
+     ],
+     "kind": "改段落格式",
+     "part": "word/document.xml",
+     "author": "样例编辑",
+     "verdict": "提示转换",
+     "result": "同上"
+    }
+   ],
+   "comments": [
+    {
+     "id": "0",
+     "part": "word/comments.xml",
+     "author": "样例编辑",
+     "body": "怀表还是手表？前文写过手表。",
+     "resolved": false,
+     "clean": [
+      {
+       "paragraph": 5,
+       "from": 1,
+       "to": 8,
+       "text": "看了看怀表，差"
+      }
+     ],
+     "original": [
+      {
+       "paragraph": 5,
+       "from": 1,
+       "to": 7,
+       "text": "看了看表，差"
+      }
+     ],
+     "verdict": "保留",
+     "result": "批注"
+    },
+    {
+     "id": "1",
+     "part": "word/comments.xml",
+     "author": "样例作者",
+     "body": "是怀表，前文改了。",
+     "replyTo": "0",
+     "resolved": false,
+     "clean": [],
+     "original": [],
+     "verdict": "保留",
+     "result": "批注 0 的回复"
+    },
+    {
+     "id": "2",
+     "part": "word/comments.xml",
+     "author": "样例编辑",
+     "body": "两条船的先后要和下一章对上。",
+     "resolved": true,
+     "clean": [
+      {
+       "paragraph": 6,
+       "from": 4,
+       "to": 8,
+       "text": "靠岸了。"
+      },
+      {
+       "paragraph": 7,
+       "from": 0,
+       "to": 4,
+       "text": "第二条船"
+      }
+     ],
+     "original": [
+      {
+       "paragraph": 6,
+       "from": 4,
+       "to": 8,
+       "text": "靠岸了。"
+      },
+      {
+       "paragraph": 7,
+       "from": 0,
+       "to": 4,
+       "text": "第二条船"
+      }
+     ],
+     "verdict": "提示转换",
+     "result": "跨两段，每段各挂一条，注明是同一条批注的第几部分；“已解决”的状态带过来"
+    },
+    {
+     "id": "3",
+     "part": "word/comments.xml",
+     "author": "样例编辑",
+     "body": "这个范围按字数是三个字。",
+     "resolved": false,
+     "clean": [
+      {
+       "paragraph": 15,
+       "from": 12,
+       "to": 19,
+       "text": "𠮷丁👍🏽"
+      }
+     ],
+     "original": [
+      {
+       "paragraph": 16,
+       "from": 12,
+       "to": 19,
+       "text": "𠮷丁👍🏽"
+      }
+     ],
+     "verdict": "保留",
+     "result": "批注；位置按 UTF-16 数，范围里有扩展区汉字和带肤色的表情"
+    }
+   ],
+   "items": [
+    {
+     "name": "粗体、颜色、着重号等行内格式",
+     "part": "word/document.xml",
+     "verdict": "保留",
+     "result": "稿件里只编辑文字；没改过的段落导出时格式不变"
+    },
+    {
+     "name": "组合字",
+     "part": "word/document.xml",
+     "verdict": "提示转换",
+     "result": "e 加组合符号合成一个 é，之后都用合成后的文字"
+    },
+    {
+     "name": "注音",
+     "part": "word/document.xml",
+     "verdict": "提示转换",
+     "result": "只取正字“泊”，注音不进正文，回执写明；没改过的段落导出时注音还在"
+    },
+    {
+     "name": "换行符",
+     "part": "word/document.xml",
+     "verdict": "保留",
+     "result": "段内换行"
+    },
+    {
+     "name": "制表符",
+     "part": "word/document.xml",
+     "verdict": "提示转换",
+     "result": "变成一个空格"
+    },
+    {
+     "name": "自动编号",
+     "part": "word/numbering.xml",
+     "verdict": "保留",
+     "result": "“1.”“2.”不进正文，导出时仍自动编号"
+    },
+    {
+     "name": "书签",
+     "part": "word/document.xml",
+     "verdict": "保留",
+     "result": "不显示，导出时还在"
+    },
+    {
+     "name": "超链接",
+     "part": "word/document.xml",
+     "verdict": "提示转换",
+     "result": "只留显示的文字；没改过的段落导出时链接还在"
+    },
+    {
+     "name": "页码等域",
+     "part": "word/document.xml",
+     "verdict": "提示转换",
+     "result": "只留当前显示的文字，之后不更新；没改过的段落导出时仍是域"
+    },
+    {
+     "name": "表格",
+     "part": "word/document.xml",
+     "verdict": "提示转换",
+     "result": "单元格文字按顺序作为段落进稿件；导出时表格还在"
+    },
+    {
+     "name": "图片",
+     "part": "word/media/pixel.png",
+     "verdict": "提示转换",
+     "result": "稿件里不能编辑图片，回执写明；导出时图片还在"
+    },
+    {
+     "name": "文本框",
+     "part": "word/document.xml",
+     "verdict": "提示转换",
+     "result": "框里的字“框里的字：风大勿近。”不进正文，回执写明；导出时文本框还在"
+    },
+    {
+     "name": "公式",
+     "part": "word/document.xml",
+     "verdict": "提示转换",
+     "result": "公式不进正文，回执写明；导出时公式还在"
+    },
+    {
+     "name": "内容控件",
+     "part": "word/document.xml",
+     "verdict": "保留",
+     "result": "里面的段落照常进稿件，导出时控件还在"
+    },
+    {
+     "name": "分节和横排页面",
+     "part": "word/document.xml",
+     "verdict": "保留",
+     "result": "稿件里不分节，导出时还在"
+    },
+    {
+     "name": "页眉",
+     "part": "word/header1.xml",
+     "verdict": "保留",
+     "result": "不进正文，导出时逐字节相同"
+    },
+    {
+     "name": "页脚",
+     "part": "word/footer1.xml",
+     "verdict": "保留",
+     "result": "不进正文，导出时逐字节相同"
+    }
+   ]
+  },
+  "chapters.docx": {
+   "verdict": "保留",
+   "result": "能导入；预览要指出下面的问题",
+   "old": "能导入，不指出章号问题",
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "word/_rels/document.xml.rels",
+    "word/document.xml",
+    "word/styles.xml"
+   ],
+   "clean": [
+    "样例书二",
+    "第一章　出海",
+    "天还没亮，船就出了港。",
+    "第二章　起风",
+    "风从东南来。",
+    "第二章　收帆",
+    "帆收得很慢。",
+    "第四章　靠岸",
+    "第五章　卸货",
+    "鱼都卸在岸上，第五章里写过的那条也在。",
+    "第六章　过秤",
+    "秤杆翘得很高���。"
+   ],
+   "chapters": [
+    {
+     "paragraph": 1,
+     "title": "第一章　出海",
+     "styled": true
+    },
+    {
+     "paragraph": 3,
+     "title": "第二章　起风",
+     "styled": true
+    },
+    {
+     "paragraph": 5,
+     "title": "第二章　收帆",
+     "styled": true
+    },
+    {
+     "paragraph": 7,
+     "title": "第四章　靠岸",
+     "styled": true
+    },
+    {
+     "paragraph": 8,
+     "title": "第五章　卸货",
+     "styled": false
+    },
+    {
+     "paragraph": 10,
+     "title": "第六章　过秤",
+     "styled": true
+    }
+   ],
+   "problems": [
+    {
+     "kind": "重号",
+     "paragraph": 5
+    },
+    {
+     "kind": "缺章",
+     "paragraph": 7,
+     "missing": "第三章"
+    },
+    {
+     "kind": "空章",
+     "paragraph": 7
+    },
+    {
+     "kind": "乱码",
+     "paragraph": 11
+    }
+   ]
+  },
+  "point-comment.docx": {
+   "verdict": "保留",
+   "result": "能导入",
+   "old": "能导入，批注挂在引用点后面那个字上",
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "word/_rels/document.xml.rels",
+    "word/document.xml",
+    "word/styles.xml",
+    "word/comments.xml"
+   ],
+   "clean": [
+    "雾散得很慢。"
+   ],
+   "original": [
+    "雾散得很慢。"
+   ],
+   "comments": [
+    {
+     "id": "0",
+     "part": "word/comments.xml",
+     "author": "样例编辑",
+     "body": "这里可以更具体。",
+     "resolved": false,
+     "clean": [
+      {
+       "paragraph": 0,
+       "from": 5,
+       "to": 5,
+       "text": ""
+      }
+     ],
+     "original": [
+      {
+       "paragraph": 0,
+       "from": 5,
+       "to": 5,
+       "text": ""
+      }
+     ],
+     "verdict": "提示转换",
+     "result": "批注没有范围，只有一个引用点；挂在引用点后面那个字上"
+    }
+   ]
+  },
+  "foreign-chunk.docx": {
+   "verdict": "提示转换",
+   "result": "前后两段照常导入；中间的外来内容块不读，回执写明这里有一块没有进来",
+   "old": "能导入，但不说漏了一块",
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "word/_rels/document.xml.rels",
+    "word/document.xml",
+    "word/styles.xml",
+    "word/chunk1.html"
+   ],
+   "clean": [
+    "前一段。",
+    "后一段。"
+   ]
+  },
+  "embedded-object.docx": {
+   "verdict": "拒绝",
+   "result": "整个文件不导入：里面嵌着别的程序的文件。不打开、不运行嵌入的文件",
+   "old": "整个文件不导入",
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "word/_rels/document.xml.rels",
+    "word/document.xml",
+    "word/styles.xml",
+    "word/embeddings/object1.bin"
+   ]
+  },
+  "macro.docx": {
+   "verdict": "拒绝",
+   "result": "整个文件不导入：带宏。不运行宏",
+   "old": "整个文件不导入",
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "word/_rels/document.xml.rels",
+    "word/document.xml",
+    "word/styles.xml",
+    "word/vbaProject.bin"
+   ]
+  },
+  "external-entity.docx": {
+   "verdict": "拒绝",
+   "result": "整个文件不导入：正文引用了文件外的内容。不去读那个位置",
+   "old": "整个文件不导入",
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "word/_rels/document.xml.rels",
+    "word/document.xml",
+    "word/styles.xml"
+   ]
+  },
+  "oversized.docx": {
+   "verdict": "拒绝",
+   "result": "整个文件不导入：解开后超过上限。边解边数，到上限就停",
+   "old": "整个文件不导入",
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "word/_rels/document.xml.rels",
+    "word/document.xml",
+    "word/styles.xml"
+   ]
+  },
+  "damaged.docx": {
+   "verdict": "拒绝",
+   "result": "整个文件不导入：文件损坏",
+   "old": "整个文件不导入，但报的是内部错误"
+  },
+  "encrypted.docx": {
+   "verdict": "拒绝",
+   "result": "整个文件不导入：文件有密码，请在 Word 里去掉密码再导入",
+   "old": "整个文件不导入，但只说认不出格式"
+  },
+  "old-format.docx": {
+   "verdict": "提示转换",
+   "result": "这是改了扩展名的旧版 .doc：按内容认出来，提示先转换；本机转不了就说明原因",
+   "old": "整个文件不导入，只说认不出格式"
+  }
+ }
+}
