@@ -15,6 +15,34 @@ impl fmt::Debug for Text {
     }
 }
 
+/// 服务商拒单时的原话，里面可能夹着稿件文字。
+///
+/// 不能序列化，打印时只露字节数，所以进不了日志、用量账和发送记录。只有调用方能取出来。
+#[derive(Clone, PartialEq, Eq)]
+pub struct RefusalText(String);
+
+/// 原话最多留这么多字节。
+const REFUSAL_TEXT_LIMIT: usize = 4 * 1024;
+
+impl RefusalText {
+    /// 超长的截掉后面。什么都没有就是没有。
+    pub(crate) fn new(mut text: String) -> Option<Self> {
+        text.truncate(text.floor_char_boundary(REFUSAL_TEXT_LIMIT));
+        (!text.is_empty()).then_some(Self(text))
+    }
+
+    /// 取出原话。拿到的文字按稿件对待，只许放在放稿件的地方。
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RefusalText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RefusalText({} 字节)", self.0.len())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
     pub text: Text,

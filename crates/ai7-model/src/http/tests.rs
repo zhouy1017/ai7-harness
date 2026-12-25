@@ -111,6 +111,7 @@ fn request(format: Format, endpoint: &str) -> Request {
         text: MANUSCRIPT.into(),
         max_output_tokens: 100,
         timeouts: Timeouts::default(),
+        session: None,
     }
 }
 
@@ -767,4 +768,124 @@ fn debug_output_hides_manuscript_key_and_address() {
     for hidden in [HEADER_KEY, MANUSCRIPT, "example.com", "account-1"] {
         assert!(!shown.contains(hidden), "{shown}");
     }
+}
+
+/// 请求头逐项列出来，名字按字母排。
+fn sent_headers(request: &str) -> Vec<(String, String)> {
+    let (head, _) = request.split_once("\r\n\r\n").unwrap();
+    let mut headers: Vec<_> = head
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let (name, value) = line.split_once(": ").unwrap();
+            (name.to_ascii_lowercase(), value.to_owned())
+        })
+        // 这两项每次不同。
+        .filter(|(name, _)| name != "host" && name != "content-length")
+        .collect();
+    headers.sort();
+    headers
+}
+
+#[tokio::test]
+async fn a_request_carries_these_headers_and_nothing_else() {
+    let program = concat!("ai7/", env!("CARGO_PKG_VERSION"));
+    let id = Session::random_id();
+    assert_ne!(id, Session::random_id());
+    for format in [Format::ChatCompletions, Format::AnthropicMessages] {
+        for with in [false, true] {
+            let server = Server::start(String::new(), Then::Close).await;
+            let session = with.then(|| Session::new("x-opencode-session", &id).unwrap());
+            send(Request {
+                session,
+                ..request(format, &server.address)
+            })
+            .await;
+            let mut expected = vec![
+                ("accept", "text/event-stream".to_owned()),
+                ("content-type", "application/json".to_owned()),
+                ("user-agent", program.to_owned()),
+            ];
+            match format {
+                Format::ChatCompletions => {
+                    expected.push(("authorization", format!("Bearer {HEADER_KEY}")));
+                }
+                Format::AnthropicMessages => {
+                    expected.push(("x-api-key", HEADER_KEY.to_owned()));
+                    expected.push(("anthropic-version", anthropic::VERSION.to_owned()));
+                }
+            }
+            if with {
+                expected.push(("x-opencode-session", id.clone()));
+            }
+            let mut expected: Vec<_> = expected
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect();
+            expected.sort();
+            assert_eq!(sent_headers(&server.requests()[0]), expected);
+        }
+    }
+}
+
+#[test]
+fn a_session_cannot_carry_book_text_or_take_over_other_headers() {
+    let long = "a".repeat(65);
+    for id in ["", "书名", "a b", "a\r\nx: y", &long] {
+        assert_eq!(Session::new("x-opencode-session", id), None, "{id}");
+    }
+    assert_eq!(Session::new("authorization", "a"), None);
+    assert_eq!(Session::new("x- y", "a"), None);
+}
+
+#[tokio::test]
+async fn refusal_words_reach_the_caller_and_nothing_printable() {
+    // 合成。服务商把稿件和密钥都回显了。
+    let body = format!("{MANUSCRIPT} {HEADER_KEY} {}", "长".repeat(3000));
+    let settled = receive(Format::ChatCompletions, error(400, "", &body)).await;
+    assert_eq!(settled.outcome, Outcome::Refused(other(400)));
+    let said = settled.refusal_text.as_ref().unwrap().reveal();
+    assert!(said.starts_with(MANUSCRIPT));
+    assert!(!said.contains(HEADER_KEY));
+    assert!(said.len() <= 4096 && said.len() > 4090, "{}", said.len());
+    for shown in [
+        format!("{settled:?}"),
+        serde_json::to_string(&settled.usage).unwrap(),
+        serde_json::to_string(&settled.outcome).unwrap(),
+    ] {
+        assert!(!shown.contains("镇纸"), "{shown}");
+    }
+    assert_eq!(settled.usage.first_byte_ms, None);
+    let empty = receive(Format::ChatCompletions, error(307, "", "")).await;
+    assert_eq!(empty.refusal_text, None);
+}
+
+#[tokio::test]
+async fn first_byte_is_the_first_piece_of_content() {
+    for (format, reply) in [
+        (Format::ChatCompletions, stream(&chat("好", "stop"))),
+        (
+            Format::AnthropicMessages,
+            stream(&anthropic("好", "end_turn")),
+        ),
+    ] {
+        let settled = receive(format, reply).await;
+        let first = settled.usage.first_byte_ms.unwrap();
+        assert!(first <= settled.usage.elapsed_ms);
+        assert_eq!(settled.refusal_text, None);
+    }
+    // 只来了开头的空消息，内容一直没到。
+    let head = chat("好", "stop");
+    let head = &head[..head.find("\n\n").unwrap() + 2];
+    let server = Server::start(stream(head), Then::Hang).await;
+    let settled = send(Request {
+        timeouts: Timeouts {
+            silence: Duration::from_millis(200),
+            ..Timeouts::default()
+        },
+        ..request(Format::ChatCompletions, &server.address)
+    })
+    .await;
+    assert_eq!(why(&settled), UnknownReason::SilenceTimeout);
+    assert_eq!(settled.usage.first_byte_ms, None);
 }

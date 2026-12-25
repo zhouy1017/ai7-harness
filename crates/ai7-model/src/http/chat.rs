@@ -114,6 +114,10 @@ impl Read for Reader {
         }
     }
 
+    fn has_content(&self) -> bool {
+        !self.text.is_empty() || self.tokens.thinking_chars > Some(0)
+    }
+
     fn tokens(mut self) -> Tokens {
         self.tokens.received_chars = Some(chars(&self.text));
         self.tokens

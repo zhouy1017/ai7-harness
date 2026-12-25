@@ -139,6 +139,10 @@ impl Read for Reader {
         by_stop_reason(stop, self.text.clone(), self.model.take())
     }
 
+    fn has_content(&self) -> bool {
+        !self.text.is_empty() || self.thinking_chars > Some(0)
+    }
+
     fn tokens(self) -> Tokens {
         Tokens {
             received_chars: Some(chars(&self.text)),

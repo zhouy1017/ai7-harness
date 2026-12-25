@@ -134,6 +134,7 @@ pub(crate) mod tests {
             text: String::new(),
             max_output_tokens: 1,
             timeouts: Default::default(),
+            session: None,
         };
         assert!(http::prepare(request).is_ok());
         let error = secret(&vault, "anthropic-claude").await.unwrap_err();
