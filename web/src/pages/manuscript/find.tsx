@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Cursor } from "../../generated/Cursor";
 import type { DataVersion } from "../../generated/DataVersion";
 import type { FindText } from "../../generated/FindText";
@@ -32,8 +32,11 @@ export function FindBar({ session }: { session: Session }) {
   const [at, setAt] = useState<number | undefined>(undefined);
   const [sure, setSure] = useState(false);
   const pages = useRef<Pages | undefined>(undefined);
+  /** 还没找完就按了回车：找到以后去第一处。 */
+  const wanted = useRef(false);
 
-  useEffect(() => field.current!.focus(), []);
+  // 栏一出来就在这里，不等画完：马上打的字不能落到稿件里。
+  useLayoutEffect(() => field.current!.focus(), []);
   useEffect(() => {
     const timer = setTimeout(() => setAsked(text), PAUSE_MS);
     return () => clearTimeout(timer);
@@ -47,7 +50,8 @@ export function FindBar({ session }: { session: Session }) {
   } as const;
   const { value, version, error } = useRead(asked ? op : undefined);
   const total = value?.total ?? 0;
-  useEffect(() => {
+  // 和处数一起换好，不等画完：编辑看见处数就按，按的时候这里得已经是新的。
+  useLayoutEffect(() => {
     session.editor?.highlight(undefined);
     setAt(undefined);
     setSure(false);
@@ -56,6 +60,9 @@ export function FindBar({ session }: { session: Session }) {
       items: value.page.items,
       next: value.page.next,
     };
+    if (!value || !wanted.current) return;
+    wanted.current = false;
+    if (total > 0) void show(firstAfterCaret);
   }, [value]);
 
   /** 第几处。后面的页没读到就接着读；中途稿件变了就没有。 */
@@ -92,13 +99,10 @@ export function FindBar({ session }: { session: Session }) {
     }
     return 0;
   };
-  const go = async (step: 1 | -1): Promise<void> => {
-    if (total === 0 || !session.editor) return;
+  const show = async (which: () => Promise<number>): Promise<void> => {
+    if (!session.editor) return;
     try {
-      const nth =
-        at === undefined
-          ? await firstAfterCaret()
-          : (at + step + total) % total;
+      const nth = await which();
       const one = await itemAt(nth);
       if (!one || !session.editor?.reveal(one.position)) return;
       session.editor.highlight(one.position);
@@ -106,6 +110,12 @@ export function FindBar({ session }: { session: Session }) {
     } catch (caught) {
       session.fail(caught);
     }
+  };
+  const go = (step: 1 | -1): void => {
+    if (total === 0) return;
+    void show(async () =>
+      at === undefined ? firstAfterCaret() : (at + step + total) % total,
+    );
   };
   /** 换眼前这一处。它和找到时不一样了，就不换。 */
   const replaceOne = (): void => {
@@ -160,7 +170,7 @@ export function FindBar({ session }: { session: Session }) {
       role="search"
       onSubmit={(event) => {
         event.preventDefault();
-        void go(1);
+        go(1);
       }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !event.isComposing) close();
@@ -171,7 +181,20 @@ export function FindBar({ session }: { session: Session }) {
         aria-label="查找内容"
         placeholder="查找"
         value={text}
-        onInput={(event) => setText(event.currentTarget.value)}
+        onInput={(event) => {
+          wanted.current = false;
+          setText(event.currentTarget.value);
+        }}
+        onKeyDown={(event) => {
+          // 选字时的回车归输入法；Mac 的窗口里，它来时组字已经算结束了，只认得出 229。
+          if (event.key !== "Enter" || event.isComposing) return;
+          if (event.keyCode === 229) return;
+          // 眼前的处数就是这个词的，照常去下一处；还没找、还在找的先记着。
+          if (!text || (asked === text && value)) return;
+          event.preventDefault();
+          wanted.current = true;
+          setAsked(text);
+        }}
       />
       <label>
         <input
@@ -181,7 +204,7 @@ export function FindBar({ session }: { session: Session }) {
         />
         分大小写
       </label>
-      <button type="button" disabled={total === 0} onClick={() => void go(-1)}>
+      <button type="button" disabled={total === 0} onClick={() => go(-1)}>
         上一处
       </button>
       <button type="submit" disabled={total === 0}>

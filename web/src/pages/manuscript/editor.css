@@ -1,3 +1,8 @@
+:root {
+  /* 正在读的那一行由 `readingLine.ts` 留住。Mac 的窗口本来就没有这一样，关掉才两边一样。 */
+  overflow-anchor: none;
+}
+
 .ai7-tools {
   position: sticky;
   top: var(--bar-height);
