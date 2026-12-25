@@ -2,6 +2,8 @@
 //!
 //! 头一次用到一本书才打开它，要换新格式就报进度；这期间来的读写按先后排着，不耽误别的书。
 //! 久不用的关掉，下次用到时再开。有人在用的不会关。
+//!
+//! 编辑离开一本书（换到另一本、停手一阵、关闭软件）时，把它的字数更新到书目上，见 `counts.rs`。
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -14,14 +16,16 @@ use std::{
 use ai7_protocol::{
     error::{ErrorKind, ServiceError, ServiceInterrupted},
     ids::BookId,
+    message::{Area, PartitionVersion},
 };
 use ai7_store::{
-    queue::{Store, Write},
+    queue::{Store, Write, version},
     shelf::Shelf,
 };
 use tokio::sync::oneshot;
 
 use crate::{
+    counts,
     events::Events,
     log::{self, Entry as Line},
     startup::upgrading,
@@ -39,15 +43,28 @@ pub(crate) struct Books {
 struct State {
     /// 用到过的书。
     homes: HashMap<BookId, Home>,
+    /// 编辑现在在用的那一本。
+    current: Option<BookId>,
     closed: bool,
 }
 
 struct Home {
-    /// 正在开或者正在关，来的都排在这里。平时是 `None`。
+    /// 正在开、正在关或者正在数字数，来的都排在这里。平时是 `None`。
     waiting: Option<Vec<Work>>,
     open: bool,
     users: usize,
     last_used: Instant,
+}
+
+impl Home {
+    /// 让后来的先排着。已经有人这样做了就不行。做完要叫 [`Books::settle`]。
+    fn pause(&mut self) -> bool {
+        let free = self.waiting.is_none();
+        if free {
+            self.waiting = Some(Vec::new());
+        }
+        free
+    }
 }
 
 type Work = Box<dyn FnOnce(Result<Using, ServiceError>) + Send>;
@@ -61,6 +78,11 @@ pub(crate) struct Using {
 impl Using {
     pub(crate) fn store(&self) -> Arc<Store> {
         self.books.shelf.book(self.book)
+    }
+
+    /// 是编辑在用这本书，不是服务自己。
+    pub(crate) fn visit(&self) {
+        self.books.visit(self.book);
     }
 }
 
@@ -135,6 +157,53 @@ impl Books {
         told.await.expect("开得成开不成都会说")
     }
 
+    /// 编辑在用这本书。刚换过来的，记下时间，并更新刚离开的那一本的字数。
+    fn visit(self: &Arc<Self>, book: BookId) {
+        let mut state = self.state.lock().unwrap();
+        if state.closed || state.current == Some(book) {
+            return;
+        }
+        // 已经关掉的，关的时候数过了。
+        let left = state.current.replace(book).filter(|left| {
+            let home = state.homes.get_mut(left);
+            home.is_some_and(|home| home.open && home.pause())
+        });
+        drop(state);
+        let key = Some(book.to_string());
+        self.shelf.library().low("book.opened", key, move |write| {
+            ai7_manuscript::tally::opened(write, book)
+        });
+        if let Some(left) = left {
+            let books = self.clone();
+            thread::Builder::new()
+                .name("count-book".into())
+                .spawn(move || {
+                    books.count(left);
+                    books.settle(left, Ok(()));
+                })
+                .expect("系统开不出线程");
+        }
+    }
+
+    /// 更新书目上的字数，变了就通知。这本书要开着。
+    fn count(&self, book: BookId) {
+        let library = self.shelf.library();
+        let changed = counts::settle(library, &self.shelf.book(book), book).and_then(|changed| {
+            changed
+                .then(|| version(&*library.read()?, None, Area::Catalog))
+                .transpose()
+        });
+        match changed {
+            Ok(Some(version)) => self.events.data_changed(PartitionVersion {
+                book: None,
+                area: Area::Catalog,
+                version,
+            }),
+            Ok(None) => {}
+            Err(error) => log::write(&Line::NotCounted(Some(book), &error)),
+        }
+    }
+
     /// `Shelf` 自己开库时不报进度，所以先开一次：要换格式的在这时换好，随后就关掉。
     fn open(self: &Arc<Self>, book: BookId) {
         let dir = self.shelf.dir();
@@ -177,22 +246,23 @@ impl Books {
         let mut state = self.state.lock().unwrap();
         let mut due = Vec::new();
         for (book, home) in &mut state.homes {
-            let busy = home.users > 0 || home.waiting.is_some();
-            if home.open && !busy && home.last_used.elapsed() >= idle {
+            let idle = home.users == 0 && home.last_used.elapsed() >= idle;
+            if home.open && idle && home.pause() {
                 home.open = false;
-                home.waiting = Some(Vec::new());
                 due.push(*book);
             }
         }
+        state.current = state.current.filter(|book| !due.contains(book));
         drop(state);
         for book in due {
+            self.count(book);
             self.shelf.book(book).close();
             log::write(&Line::BookClosed(book));
             self.settle(book, Ok(()));
         }
     }
 
-    /// 不再开新的。等正在开的开好、排着的写入都做完，做完 `last`，全部关掉。
+    /// 不再开新的。等正在开的开好、排着的写入都做完、字数更新好，做完 `last`，全部关掉。
     pub(crate) fn close(
         &self,
         last: impl Fn(&mut Write<'_>) -> Result<(), ServiceError> + Send + 'static,
@@ -200,7 +270,13 @@ impl Books {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
         let busy = |state: &mut State| state.homes.values().any(|home| home.waiting.is_some());
-        drop(self.settled.wait_while(state, busy).unwrap());
+        let state = self.settled.wait_while(state, busy).unwrap();
+        let open = state.homes.iter().filter(|(_, home)| home.open);
+        let open: Vec<_> = open.map(|(book, _)| *book).collect();
+        drop(state);
+        for book in open {
+            self.count(book);
+        }
         self.shelf.close(last)
     }
 }
