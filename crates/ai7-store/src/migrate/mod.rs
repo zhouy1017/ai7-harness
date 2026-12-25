@@ -44,7 +44,7 @@ pub const LIBRARY: Format = Format {
     application_id: i32::from_be_bytes(*b"AI7L"),
     migrations: migrations! {
         "0001_common" "0002_library" "0003_rules" "0004_legacy" "0005_runs"
-        "0011_titles_and_names"
+        "0011_titles_and_names" "0016_history_cleanup" "0018_library_filters"
     },
 };
 
@@ -56,6 +56,7 @@ pub const BOOK: Format = Format {
         "0001_common" "0003_rules" "0004_legacy"
         "0006_manuscript" "0007_versions" "0008_marks" "0009_edits" "0010_exports"
         "0012_restores" "0013_mark_columns" "0014_edit_steps" "0015_export_ledger"
+        "0016_history_cleanup" "0017_conflicts_and_shifts"
     },
 };
 

@@ -11,7 +11,7 @@ use std::ops::Range;
 
 pub use ai7_protocol::ops::{
     import::{HiddenWhy, ImportHow, ImportWhat},
-    manuscript::Part,
+    manuscript::{ImageType, NotShownWhy, OriginalImage, Part, TableCell},
 };
 
 pub use lay_out::{Laid, Place, View};
@@ -54,6 +54,8 @@ pub struct Paragraph {
     pub para_id: Option<String>,
     /// 是哪一条注文的，写注的编号 `w:id`。正文没有。
     pub note: Option<String>,
+    /// 在哪个表格的哪一格。表格里再套的表格，按外层的那一格。
+    pub cell: Option<TableCell>,
     pub style: Option<String>,
     /// 标题层级，0 是普通段落。
     pub level: u32,
@@ -101,6 +103,8 @@ pub enum Anchor {
         part: Part,
         id: String,
     },
+    /// 图片，`source` 是 `r:embed` 或 `r:link` 的编号，在这一部分自己的关系表里查。
+    /// 是哪一份原件，到写进稿件时才加上。
     Image {
         source: String,
     },

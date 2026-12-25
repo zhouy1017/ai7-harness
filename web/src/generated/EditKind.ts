@@ -3,4 +3,4 @@
 /**
  * 一步做的是什么，撤销按钮上要写。库里存的就是这些名字。
  */
-export type EditKind = "type" | "replace_all" | "decide" | "undo";
+export type EditKind = "type" | "replace_all" | "decide" | "mark" | "undo";

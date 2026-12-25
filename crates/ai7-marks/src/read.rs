@@ -20,8 +20,10 @@ pub enum Filter<'a> {
     On(&'a [ParagraphId]),
     /// 某种状态的某一类，按编号。
     Of(State, Kind),
-    /// 全部待重定位的，按编号。改稿以后没有叫 [`recheck`](crate::recheck) 的不在里面。
+    /// 全部待重定位的，按编号，不含冲突的。改稿以后没有叫 [`recheck`](crate::recheck) 的不在里面。
     Unplaced,
+    /// 还没处置、和已经接受的另一条冲突的，按编号。
+    Conflicts,
     /// 旧库带来、没经过复审的本地检查结果，按编号。别的取法和各项计数都不算它们（FR-REV-035）。
     Unreviewed,
 }
@@ -30,7 +32,7 @@ macro_rules! mark_columns {
     () => {
         "SELECT m.id, m.kind, m.paragraph, m.range_start, m.range_end, m.placed, m.quote,
                 m.replacement, m.body, m.state, m.finding, m.round, m.source, m.created_at,
-                m.format, p.text, m.bundle, m.bundle_place"
+                m.format, p.text, m.bundle, m.bundle_place, m.conflict"
     };
 }
 
@@ -54,7 +56,14 @@ const UNPLACED: &str = concat!(
     mark_columns!(),
     " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE m.manuscript = ?1 AND m.placed = 0 AND m.id > ?2
-         AND NOT m.unreviewed
+         AND m.conflict IS NULL AND NOT m.unreviewed
+     ORDER BY m.id LIMIT ?3"
+);
+const CONFLICTS: &str = concat!(
+    mark_columns!(),
+    " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
+     WHERE m.manuscript = ?1 AND m.conflict IS NOT NULL AND m.id > ?2
+         AND m.state = 'open' AND NOT m.unreviewed
      ORDER BY m.id LIMIT ?3"
 );
 const UNREVIEWED: &str = concat!(
@@ -95,7 +104,7 @@ pub fn page(
                     FETCH
                 ])
                 .map_err(unreadable)?;
-            let key = |row: &Row<'_>| Ok((row.get::<_, i64>(18)?, row.get::<_, i64>(3)?, id(row)?));
+            let key = |row: &Row<'_>| Ok((row.get::<_, i64>(19)?, row.get::<_, i64>(3)?, id(row)?));
             record::page(rows, read, key, |_| 0)?
         }
         Filter::Of(state, kind) => {
@@ -106,17 +115,14 @@ pub fn page(
                 .map_err(unreadable)?;
             record::page(rows, read, id, |_| 0)?
         }
-        Filter::Unplaced => {
+        Filter::Unplaced | Filter::Conflicts | Filter::Unreviewed => {
+            let sql = match filter {
+                Filter::Unplaced => UNPLACED,
+                Filter::Conflicts => CONFLICTS,
+                _ => UNREVIEWED,
+            };
             let last = record::from(after, String::new())?;
-            let mut query = now.prepare_cached(UNPLACED).map_err(unreadable)?;
-            let rows = query
-                .query(params![manuscript, last, FETCH])
-                .map_err(unreadable)?;
-            record::page(rows, read, id, |_| 0)?
-        }
-        Filter::Unreviewed => {
-            let last = record::from(after, String::new())?;
-            let mut query = now.prepare_cached(UNREVIEWED).map_err(unreadable)?;
+            let mut query = now.prepare_cached(sql).map_err(unreadable)?;
             let rows = query
                 .query(params![manuscript, last, FETCH])
                 .map_err(unreadable)?;
@@ -150,6 +156,7 @@ fn read(row: &Row<'_>) -> Result<Mark, ServiceError> {
             end: row.get(4).map_err(unreadable)?,
         },
         placed: placed && there(row, 3, 4, 6, 15).map_err(unreadable)?,
+        conflict: maybe(18)?.as_deref().map(parse).transpose()?,
         quote: text(6)?,
         replacement: maybe(7)?,
         body: maybe(8)?,
@@ -204,13 +211,17 @@ pub struct Counts {
     pub marks: Vec<(State, Kind, Option<Origin>, u32)>,
     /// 其中待重定位的，和 [`Filter::Unplaced`] 是同一批。
     pub unplaced: u32,
-    /// 没经过复审、上面两项都没算进去的，和 [`Filter::Unreviewed`] 是同一批。
+    /// 其中冲突的，和 [`Filter::Conflicts`] 是同一批。
+    pub conflicts: u32,
+    /// 没经过复审、上面几项都没算进去的，和 [`Filter::Unreviewed`] 是同一批。
     pub unreviewed: u32,
 }
 
-/// 三项计数一遍数完，只走 `marks_by_count` 索引，不碰标记本身。
-const COUNTS: &str = "SELECT state, kind, origin, unreviewed, placed = 0, count(*) FROM marks
-     WHERE manuscript = ?1 GROUP BY state, kind, origin, unreviewed, placed";
+/// 几项计数一遍数完，只走 `marks_by_count` 索引，不碰标记本身。
+const COUNTS: &str = "SELECT state, kind, origin, unreviewed, placed = 0, count(*),
+         conflict IS NOT NULL
+     FROM marks
+     WHERE manuscript = ?1 GROUP BY state, kind, origin, unreviewed, placed, conflict IS NOT NULL";
 
 pub fn counts(
     connection: &mut Connection,
@@ -223,7 +234,7 @@ pub fn counts(
     let mut query = now.prepare_cached(COUNTS).map_err(unreadable)?;
     let mut rows = query.query([&id]).map_err(unreadable)?;
     let mut marks: Vec<(State, Kind, Option<Origin>, u32)> = Vec::new();
-    let (mut unplaced, mut unreviewed) = (0, 0);
+    let (mut unplaced, mut conflicts, mut unreviewed) = (0, 0, 0);
     while let Some(row) = rows.next().map_err(unreadable)? {
         let text = |at: usize| row.get::<_, String>(at).map_err(unreadable);
         let flag = |at: usize| row.get::<_, bool>(at).map_err(unreadable);
@@ -232,14 +243,17 @@ pub fn counts(
             unreviewed += count;
             continue;
         }
-        if flag(4)? {
-            unplaced += count;
+        let state = named(&text(0)?);
+        match (flag(6)?, flag(4)?) {
+            (true, _) if state == Ok(State::Open) => conflicts += count,
+            (false, true) => unplaced += count,
+            _ => {}
         }
         let origin: Option<String> = row.get(2).map_err(unreadable)?;
         let origin = origin.and_then(|origin| named(&origin).ok());
         // 状态坏了的，列出来时会说是哪一条，这里数不进任何一类。
-        if let (Ok(state), Ok(kind)) = (named(&text(0)?), named(&text(1)?)) {
-            // 同样的按放没放好分成了两行，挨在一起。
+        if let (Ok(state), Ok(kind)) = (state, named(&text(1)?)) {
+            // 同样的按放没放好、冲不冲突分成了几行，挨在一起。
             match marks.last_mut() {
                 Some(last) if (last.0, last.1, last.2) == (state, kind, origin) => last.3 += count,
                 _ => marks.push((state, kind, origin, count)),
@@ -250,6 +264,7 @@ pub fn counts(
         Counts {
             marks,
             unplaced,
+            conflicts,
             unreviewed,
         },
         version,
@@ -315,5 +330,5 @@ pub fn replies(
 
 #[cfg(test)]
 pub(crate) const QUERIES: &[&str] = &[
-    ON, OF, UNPLACED, UNREVIEWED, ONE, BEFORE, COUNTS, DECISIONS, REPLIES,
+    ON, OF, UNPLACED, CONFLICTS, UNREVIEWED, ONE, BEFORE, COUNTS, DECISIONS, REPLIES,
 ];

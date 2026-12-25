@@ -19,8 +19,10 @@ use ai7_protocol::{
     ids::*,
     message::{Area, DataVersion, WriteReceipt},
     ops::{
-        library::ReadBooks,
-        manuscript::{Anchor, Anchored, CommitEdit, EditChange, ReadParagraphs, TextChange},
+        library::{self, BookFilter, Credited, ReadBooks},
+        manuscript::{
+            Anchor, Anchored, CommitEdit, EditChange, ReadParagraphs, TableCell, TextChange,
+        },
     },
 };
 use ai7_store::{
@@ -552,11 +554,16 @@ fn a_broken_record_hides_only_itself() {
 fn a_book_is_changed_only_from_the_latest_version() {
     let fixture = Fixture::new(&[]);
     let library = fixture.shelf.library();
+    let series = SeriesId::random();
+    let add = format!("INSERT INTO series (id, name) VALUES ('{series}', '自拟书系')");
+    library
+        .run(move |write| write.execute_batch(&add).map_err(not_written))
+        .unwrap();
     let info = BookInfo {
         id: fixture.id,
         title: "改名".into(),
         number: Some("甲-7".into()),
-        series: None,
+        series: Some(series),
         volume: Some(2),
         stage: Some(Stage::Published),
     };
@@ -578,16 +585,15 @@ fn a_book_is_changed_only_from_the_latest_version() {
         stale(Area::Catalog, 1, 2)
     );
     let read = books::get(&library.read().unwrap(), fixture.id).unwrap();
-    let found = read.summary.info;
-    assert_eq!(
-        (found.title, found.number, found.volume, found.stage),
-        (
-            info.title.clone(),
-            info.number.clone(),
-            info.volume,
-            info.stage
-        )
-    );
+    let expected = library::BookInfo {
+        title: info.title.clone(),
+        number: info.number.clone(),
+        series: info.series,
+        volume: info.volume,
+        stage: info.stage,
+    };
+    assert_eq!(read.summary.info, expected);
+    assert_eq!(read.summary.series_name.as_deref(), Some("自拟书系"));
     let nobody = BookInfo {
         id: BookId::random(),
         ..info
@@ -596,6 +602,53 @@ fn a_book_is_changed_only_from_the_latest_version() {
         change(2, &nobody).unwrap_err().kind,
         ErrorKind::NotFound(NotFound::Book)
     );
+}
+
+/// 还没有做的筛选照实说，不能当成没有给：编辑会以为书库里全是这位作者的书。
+#[test]
+fn a_filter_is_never_quietly_ignored() {
+    let fixture = Fixture::new(&[]);
+    let mut library = fixture.shelf.library().read().unwrap();
+    let person = PersonId::random();
+    for filter in [
+        BookFilter {
+            author: Some(Credited::Person { person }),
+            ..Default::default()
+        },
+        BookFilter {
+            series: Some(SeriesId::random()),
+            ..Default::default()
+        },
+    ] {
+        let request = ReadBooks {
+            filter,
+            ..ReadBooks::default()
+        };
+        let error = books::page(&mut library, &request).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotImplemented(NotImplemented::Stub));
+    }
+}
+
+/// 撤销历史的版本，正文变了、只有标记变了，都要变；没有变就不变。
+#[test]
+fn the_history_is_newer_after_either_the_text_or_a_mark() {
+    let paragraph = Paragraph::body("秋夜");
+    let fixture = Fixture::new(std::slice::from_ref(&paragraph));
+    let now = || edit::history_version(&fixture.book.read().unwrap()).unwrap();
+    let before = now();
+    assert_eq!(now(), before);
+    let book = fixture.id;
+    let mut seen = vec![before];
+    for area in [Area::Marks, Area::Text, Area::Marks] {
+        let touch = move |write: &mut Write<'_>| write.touch(book, area);
+        fixture.book.run(touch).unwrap();
+        seen.push(now());
+    }
+    assert!(seen.is_sorted_by(|one, next| one < next), "{seen:?}");
+    // 别的分区不算。
+    let touch = move |write: &mut Write<'_>| write.touch(book, Area::Versions);
+    fixture.book.run(touch).unwrap();
+    assert_eq!(now(), seen[3]);
 }
 
 /// 书目一页带齐一行要显示的：书系、作者、责编，还没拆成人的是旧库那一段原文。
@@ -655,6 +708,16 @@ fn a_window_brings_the_chapters_and_what_sits_between_the_words() {
         what: Anchored::Field { end: 7 },
     };
     all[2].set_anchors(&[note.clone(), field.clone()]).unwrap();
+    let cell = TableCell {
+        table: 0,
+        rows: 2,
+        columns: 3,
+        row: 1,
+        column: 0,
+        row_span: 1,
+        column_span: 2,
+    };
+    all[2].set_cell(Some(&cell)).unwrap();
     let fixture = Fixture::new(&all);
     let read = |part, skip| {
         let request = ReadParagraphs {
@@ -670,6 +733,8 @@ fn a_window_brings_the_chapters_and_what_sits_between_the_words() {
     assert_eq!(page.paragraphs[0].chapter, all[1].chapter);
     assert_eq!(page.paragraphs[0].level, 1);
     assert_eq!(page.paragraphs[1].anchors, [note, field]);
+    let cells: Vec<_> = page.paragraphs.iter().map(|one| one.cell).collect();
+    assert_eq!(cells, [None, Some(cell), None, None]);
     let notes = read(Part::Footnote, 0);
     assert_eq!((notes.total, notes.paragraphs[0].id), (1, all[5].id));
 
@@ -685,7 +750,9 @@ fn a_window_brings_the_chapters_and_what_sits_between_the_words() {
         })],
     };
     submit!(&fixture.book, WriteId::random(), edit, edit::commit_edit).unwrap();
-    let moved = &read(Part::Body, 2).paragraphs[0].anchors;
+    let changed = &read(Part::Body, 2).paragraphs[0];
+    assert_eq!(changed.cell, Some(cell), "改字不把它挪出那一格");
+    let moved = &changed.anchors;
     let places: Vec<_> = moved.iter().map(|one| one.at).collect();
     assert_eq!(places, [4, 6]);
     assert_eq!(moved[1].what, Anchored::Field { end: 8 });

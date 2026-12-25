@@ -3,6 +3,7 @@ import type { FindingId } from "./FindingId";
 import type { MarkBundle } from "./MarkBundle";
 import type { MarkId } from "./MarkId";
 import type { MarkKind } from "./MarkKind";
+import type { MarkReturned } from "./MarkReturned";
 import type { MarkSource } from "./MarkSource";
 import type { MarkState } from "./MarkState";
 import type { Position } from "./Position";
@@ -14,6 +15,11 @@ export type Mark = { id: MarkId, kind: MarkKind,
  */
 position: Position, placed: boolean, 
 /**
+ * 冲突：这处文字已经照另一条建议改了，是哪一条。它的 `placed` 是假的，但不算“位置待确认”：
+ * 文字去了哪里是知道的，要编辑定的是这一条还要不要。重新定位以后就没有了。
+ */
+conflict: MarkId | null, 
+/**
  * 当时的原文。
  */
 quote: string, 
@@ -22,9 +28,9 @@ quote: string,
  */
 replacement: string | null, body: string | null, state: MarkState, source: MarkSource, finding: FindingId | null, round: RoundId | null, bundle: MarkBundle | null, 
 /**
- * 接受过，恢复旧版时文字退回了，所以又等着处置。再处置一次就没有了。
+ * 恢复旧版时退回来的，所以又等着处置。再处置一次，或者从那次恢复返回，就没有了。
  */
-returned: boolean, 
+returned: MarkReturned | null, 
 /**
  * 下面有几条回复。
  */

@@ -33,6 +33,7 @@ type Value<N extends Name> =
   Extract<ReadData | ActData, { name: N }> extends { value: infer V }
     ? V
     : void;
+type Request = Extract<ClientMessage, { type: "request" }>;
 /** 照着答。要答成失败，就抛 `failure(…)`。 */
 type Answer<N extends Name> = (params: Params<N>) => Value<N>;
 
@@ -67,6 +68,7 @@ export function madeUpBook(
       level: 0,
       chapter: null,
       anchors: [],
+      cell: null,
     })),
   };
 }
@@ -103,9 +105,9 @@ export class FakeService implements Host {
   /** 编辑在系统对话框里选的。空着就是取消了。 */
   picked: Picked | undefined;
   readonly #answers = new Map<Name, (params: never) => unknown>();
-  readonly #held = new Set<Name>();
-  /** 收到了还没答的。 */
-  readonly #waiting = new Map<Extract<ClientMessage, { type: "request" }>, 0>();
+  readonly #held = new Map<Name, { answered: boolean }>();
+  /** 收到了还没答的，和已经定下来的答复。 */
+  readonly #waiting = new Map<Request, Outcome | undefined>();
   readonly #versions = new Map<string, number>();
   readonly #written = new Set<WriteId>();
   readonly #operations: OperationReport[] = [];
@@ -141,9 +143,12 @@ export class FakeService implements Host {
     this.#answers.set(name, answer as (params: never) => unknown);
   }
 
-  /** 这个操作先收着不答，直到 `release`。 */
-  hold(name: Name): void {
-    this.#held.add(name);
+  /**
+   * 这个操作先收着不答，直到 `release`。`answered` 是收到时就做完了，只是答复还在路上：
+   * 读到的是那一刻的样子，写的也已经写下。
+   */
+  hold(name: Name, { answered = false } = {}): void {
+    this.#held.set(name, { answered });
   }
 
   release(name: Name): void {
@@ -244,8 +249,11 @@ export class FakeService implements Host {
     if (message.type === "cancel") this.cancelled.push(message.target);
     if (message.type !== "request") return;
     this.calls.push(message.call);
-    this.#waiting.set(message, 0);
-    if (!this.#held.has(message.call.op.name)) this.#respond(message);
+    const held = this.#held.get(message.call.op.name);
+    // 照样拷一份：答复里的段落，后来可能又被改了。
+    const done = held?.answered && structuredClone(this.#outcome(message.call));
+    this.#waiting.set(message, done || undefined);
+    if (!held) this.#respond(message);
   }
 
   async saveCopy(_name: string, text: string): Promise<boolean> {
@@ -260,20 +268,22 @@ export class FakeService implements Host {
     this.closeAnswers.push(close);
   }
 
-  #respond(request: Extract<ClientMessage, { type: "request" }>): void {
+  #respond(request: Request): void {
+    const outcome = this.#waiting.get(request) ?? this.#outcome(request.call);
     this.#waiting.delete(request);
-    const { id, call } = request;
-    let outcome: Outcome;
-    try {
-      outcome = this.#outcome(call);
-    } catch (caught) {
-      if (!(caught instanceof ServiceFailure)) throw caught;
-      outcome = { status: "failed", error: caught.error };
-    }
-    this.#send({ type: "response", id, outcome });
+    this.#send({ type: "response", id: request.id, outcome });
   }
 
   #outcome(call: Call): Outcome {
+    try {
+      return this.#done(call);
+    } catch (caught) {
+      if (!(caught instanceof ServiceFailure)) throw caught;
+      return { status: "failed", error: caught.error };
+    }
+  }
+
+  #done(call: Call): Outcome {
     const { name } = call.op;
     const answer = this.#answers.get(name);
     if (!answer) {

@@ -117,7 +117,10 @@ pub fn change(write: &mut Write<'_>, change: &ChangeMarks) -> Result<(), Service
                 let (range, quote) = pick(write, change.manuscript, position)?;
                 let done = write.execute(
                     "UPDATE marks SET paragraph = ?3, range_start = ?4, range_end = ?5,
-                            quote = ?6, placed = 1 WHERE id = ?1 AND manuscript = ?2",
+                            quote = ?6, placed = 1,
+                            source = CASE WHEN conflict IS NULL THEN source
+                                          ELSE json_remove(source, '$.conflict') END
+                     WHERE id = ?1 AND manuscript = ?2",
                     params![
                         mark.to_string(),
                         manuscript,
@@ -283,6 +286,31 @@ pub fn follow(write: &mut Write<'_>, edited: &Edited) -> Result<Vec<MarkStep>, S
     }
     if !steps.is_empty() {
         write.touch(book, Area::Marks)?;
+    }
+    Ok(steps)
+}
+
+/// 接受一条修改建议、改完稿以后：[`follow`] 交出的这几条里，还没处置、原文因此没有了的修改建议，
+/// 记成和它冲突，不算待重定位（FR-MS-025）。`with` 是接受的那一条。
+///
+/// 在同一次写入里，紧跟着 `follow` 叫，把返回的交给 `ai7_manuscript::edit::log`，撤销就一起退回去。
+/// 批注不会和建议冲突，原文没有了仍是待重定位；早先就对不上的，不怪这一条。
+pub fn clash(
+    write: &mut Write<'_>,
+    with: MarkId,
+    mut steps: Vec<MarkStep>,
+) -> Result<Vec<MarkStep>, ServiceError> {
+    for step in steps.iter_mut().filter(|step| step.mark != with) {
+        let changed = write
+            .execute(
+                "UPDATE marks SET source = json_set(source, '$.conflict', ?2)
+                 WHERE id = ?1 AND kind = 'suggestion' AND state = 'open' AND placed = 0",
+                [step.mark.to_string(), with.to_string()],
+            )
+            .map_err(not_written)?;
+        if changed > 0 {
+            step.after = snapshot(write, step.mark)?;
+        }
     }
     Ok(steps)
 }

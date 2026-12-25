@@ -72,8 +72,12 @@ export class Session {
   shown = false;
   #open: Opened | undefined;
   #loading = false;
-  /** 正读着的时候又变了，读完要再核对一次。 */
+  /**
+   * 该核对、还没有核对：正读着，或者有草稿。读完了、草稿存好了，再核对。
+   * `#stale` 是说不清哪一版；`#told` 是通知说过的最新的一版，自己存出来的那一版不用再去读。
+   */
   #stale = false;
+  #told = 0 as DataVersion;
 
   constructor(app: App, book: BookSummary) {
     this.app = app;
@@ -148,26 +152,44 @@ export class Session {
   /** 这本书的某个分区变了。 */
   changed({ area, version }: PartitionVersion): void {
     if (area !== "text") return;
-    if (this.#loading) this.#stale = true;
-    else if (this.#open && version > this.#open.drafts.version) this.missed();
+    if (version > this.#told) this.#told = version;
+    this.#checkAgain();
   }
 
   /** 可能漏了通知。收起来的不去读，回来时会核对。 */
   missed(): void {
-    if (this.shown) void this.refresh();
+    this.#stale = true;
+    this.#checkAgain();
   }
 
-  /**
-   * 向服务核对一次，还没装好的接着装。没有草稿就换成新的；有草稿就不动，提交时自然知道过期没有。
-   */
+  /** 向服务核对一次，还没装好的接着装。正读着就不用了：读的途中变了的，另外记着。 */
   async refresh(): Promise<void> {
+    if (this.#loading) return;
+    this.#stale = false;
+    this.#told = 0 as DataVersion;
     const open = this.#open;
-    if (!open) return this.#load(() => this.#openEditor());
-    await this.#load(async () => {
-      if (this.unsaved) return;
+    return this.#load(
+      open ? () => this.#check(open) : () => this.#openEditor(),
+    );
+  }
+
+  /** 该核对而还没有核对的，现在能不能做。每次读完、每次存好都来问一次。 */
+  #checkAgain(): void {
+    if (!this.shown || this.#loading) return;
+    if (!this.#stale && this.#told <= (this.version ?? 0)) return;
+    // 有草稿就先不读：等存好了再来；依据过期的，提交时自然知道。
+    if (this.unsaved) return;
+    void this.refresh();
+  }
+
+  /** 没有草稿就换成新的。有草稿就不动，留到存好以后。 */
+  async #check(open: Opened): Promise<void> {
+    if (!this.unsaved) {
       const saved = await this.#readAll(open.drafts.version);
-      if (saved && !this.unsaved) this.#replace(open, saved);
-    });
+      if (!saved) return;
+      if (!this.unsaved) return this.#replace(open, saved);
+    }
+    this.#stale = true;
   }
 
   /** 编辑要关窗口，可是还有字没存上。 */
@@ -190,11 +212,17 @@ export class Session {
       id,
       saved.version,
       (op, write) => client.write(op, write),
-      (state) => this.#showSaveState(state),
+      (state) => {
+        this.#showSaveState(state);
+        this.#checkAgain();
+      },
     );
     const events: EditorEvents = {
       onEdit: (changes) => drafts.add(changes),
-      onPending: () => this.#showSaveState(drafts.state),
+      onPending: () => {
+        this.#showSaveState(drafts.state);
+        this.#checkAgain();
+      },
       onRefused: (what) => {
         // 正显示着更要紧的事，就不盖掉它。
         const calm = ["saved", "saving"].includes(drafts.state.kind);
@@ -212,7 +240,12 @@ export class Session {
     if (this.shown) editor.focus();
   }
 
+  /**
+   * 换成服务里的。读的途中这边又存好了字的，读到的那份比手里的旧，不能拿它盖掉新写的字，
+   * 也不能把依据的版本往回调；存好的那一版别处没有再动过，手里的就是最新的。
+   */
   #replace({ editor, drafts }: Opened, saved: Saved): void {
+    if (saved.version < drafts.version) return;
     editor.load(saved.paragraphs);
     drafts.restart(saved.version);
   }
@@ -233,10 +266,7 @@ export class Session {
       }
     } finally {
       this.#loading = false;
-      if (this.#stale) {
-        this.#stale = false;
-        this.missed();
-      }
+      this.#checkAgain();
     }
   }
 

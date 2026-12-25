@@ -9,45 +9,71 @@ import { Store } from "./store";
 /** 读到的样子。两样都没有就是还在读；两样都有，是手里这份还能看，但没能核对成新的。 */
 export interface Reading<Value> {
   value?: Value;
+  /** `value` 是第几版。写操作要带“看到的是哪一版”时用它。 */
+  version?: DataVersion;
   error?: ServiceError;
 }
 
-/** 应答里的版本号属于哪个分区。没有的，服务不会通知它变了，每次重新用到都要再问一次。 */
-const AREAS: Record<ReadOp["name"], Area | undefined> = {
+/** 哪几个分区变了就过期。空的是永远不过期。 */
+type Areas = readonly Area[];
+
+/**
+ * 每种读操作跟着哪些分区走，和应答里的版本号是一回事。
+ * 没有的，服务不会通知它变了，每次重新用到都要再问一次。
+ */
+const AREAS: Record<
+  Exclude<ReadOp["name"], "versions.compare" | "versions.compare_chapter">,
+  Areas | undefined
+> = {
   "system.status": undefined,
-  "library.books": "catalog",
-  "library.book": "catalog",
-  "library.people": "catalog",
+  "library.books": ["catalog"],
+  "library.book": ["catalog"],
+  "library.people": ["catalog"],
+  "library.credits": ["catalog"],
+  "library.series": ["catalog"],
   "library.removal": undefined,
-  "manuscript.paragraphs": "text",
-  "manuscript.changes": "text",
-  "manuscript.outline": "text",
-  "manuscript.find": "text",
-  "manuscript.history": "text",
-  "versions.list": "versions",
-  "versions.rounds": "versions",
-  "versions.text": "versions",
-  "versions.compare": "versions",
-  "versions.compare_chapter": "versions",
-  "versions.restores": "versions",
+  "manuscript.paragraphs": ["text"],
+  "manuscript.changes": ["text"],
+  "manuscript.outline": ["text"],
+  "manuscript.find": ["text"],
+  // 最后一步可能只动了标记，那也是一步。
+  "manuscript.history": ["text", "marks"],
+  "manuscript.image": [],
+  "versions.list": ["versions"],
+  "versions.rounds": ["versions"],
+  "versions.text": [],
+  "versions.restores": ["versions"],
   "versions.restore_preview": undefined,
   "versions.return_preview": undefined,
   "versions.round_removal": undefined,
-  "marks.page": "marks",
-  "marks.next": "marks",
-  "marks.counts": "marks",
-  "marks.decisions": "marks",
-  "marks.replies": "marks",
+  "marks.page": ["marks"],
+  "marks.next": ["marks"],
+  "marks.counts": ["marks"],
+  "marks.decisions": ["marks"],
+  "marks.replies": ["marks"],
   "import.chapters": undefined,
   "import.issues": undefined,
   "import.text": undefined,
-  "import.receipt": "versions",
+  "import.receipt": ["versions"],
   "export.preview": undefined,
   "merge.books": undefined,
   "merge.conflicts": undefined,
   "credential.status": undefined,
   "legacy.find": undefined,
 };
+
+function areasOf(op: ReadOp): Areas | undefined {
+  switch (op.name) {
+    case "versions.compare":
+    case "versions.compare_chapter": {
+      // 存下的版本不会变；有一边是现在的稿件，就跟着稿件走。
+      const { old, new: now } = op.params;
+      return [old, now].some(({ at }) => at === "now") ? ["text"] : [];
+    }
+    default:
+      return AREAS[op.name];
+  }
+}
 
 /** 现在没有人看的，最多留几份。初值。 */
 const UNUSED = 200;
@@ -87,7 +113,7 @@ export class Cache {
   /** 这个分区变了。不按书细分：多核对一次只是一个很短的来回。 */
   changed(area: Area): void {
     for (const entry of this.#entries.values()) {
-      if (AREAS[entry.name] === area) entry.outdated();
+      if (entry.areas?.includes(area)) entry.outdated();
     }
   }
 
@@ -105,19 +131,25 @@ export class Cache {
     op: Extract<ReadOp, { name: Name }>,
   ): Entry<ReadResult<Name>> {
     const key = JSON.stringify(op);
-    const known = this.#entries.get(key) as Entry<ReadResult<Name>> | undefined;
+    const known = this.#entries.get(key) as unknown as
+      Entry<ReadResult<Name>> | undefined;
     const entry =
       known ??
-      new Entry<ReadResult<Name>>(op.name, (version) =>
+      new Entry<ReadResult<Name>>(op.name, areasOf(op), (version) =>
         this.#client.read<Name>(op, version),
       );
     // 重新放一次，排到最近用过的那一头。
     this.#entries.delete(key);
-    this.#entries.set(key, entry as Entry<unknown>);
+    this.#entries.set(key, entry as unknown as Entry<unknown>);
     return entry;
   }
 
   #trim(): void {
+    for (const [key, entry] of this.#entries) {
+      // 一张图可以有几兆，不看了就不留。
+      const large = entry.name === "manuscript.image";
+      if (large && !entry.watched) this.#entries.delete(key);
+    }
     const unused = [...this.#entries].filter(([, entry]) => !entry.watched);
     for (const [key] of unused.slice(0, -UNUSED)) this.#entries.delete(key);
   }
@@ -135,6 +167,7 @@ class Entry<Value> {
 
   constructor(
     readonly name: ReadOp["name"],
+    readonly areas: Areas | undefined,
     private readonly ask: (
       known: DataVersion | undefined,
     ) => Promise<{ value: Value; version: DataVersion } | undefined>,
@@ -152,7 +185,7 @@ class Entry<Value> {
     return () => {
       stop();
       this.#watchers -= 1;
-      if (!this.watched && !AREAS[this.name]) this.#old = true;
+      if (!this.watched && !this.areas) this.#old = true;
     };
   }
 
@@ -186,9 +219,10 @@ class Entry<Value> {
       const fresh = await this.ask(this.#version);
       if (fresh) {
         this.#version = fresh.version;
-        this.#store.set({ value: fresh.value });
+        this.#store.set(fresh);
       } else if (this.#store.value.error) {
-        this.#store.set({ value: this.#store.value.value! });
+        const { value, version } = this.#store.value;
+        this.#store.set({ value: value!, version: version! });
       }
       return true;
     } catch (caught) {

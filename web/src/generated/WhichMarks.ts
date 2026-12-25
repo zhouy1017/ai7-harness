@@ -5,4 +5,4 @@ import type { ParagraphId } from "./ParagraphId";
 /**
  * 要哪些标记。除了最后一种，都不含没经过复审的。
  */
-export type WhichMarks = { "by": "paragraphs", paragraphs: Array<ParagraphId>, } | { "by": "matching", filter: MarkFilter, } | { "by": "unplaced" } | { "by": "unreviewed" };
+export type WhichMarks = { "by": "paragraphs", paragraphs: Array<ParagraphId>, } | { "by": "matching", filter: MarkFilter, } | { "by": "unplaced" } | { "by": "conflicts" } | { "by": "unreviewed" };

@@ -22,7 +22,7 @@ pub use ai7_protocol::ops::marks::{
     ModelTier as Tier,
 };
 pub use read::{Counts, Filter, before, counts, decisions, get, page, replies};
-pub use write::{add, bundle, change, follow, put_back, recheck, snapshot};
+pub use write::{add, bundle, change, clash, follow, put_back, recheck, snapshot};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
@@ -31,6 +31,8 @@ pub struct Mark {
     /// `placed` 为假时，是最后一次认得的位置，不能拿来改稿。
     pub position: Position,
     pub placed: bool,
+    /// 冲突：接受了另一条建议，这处文字照它改掉了，是哪一条。由 [`clash`] 记下。
+    pub conflict: Option<MarkId>,
     /// 当时的原文。
     pub quote: String,
     /// 修改建议才有：换成什么。
@@ -107,7 +109,7 @@ pub enum MarkChange {
         replacement: Option<String>,
         body: Option<String>,
     },
-    /// 重新定位。原文跟着换成新位置上的。`text` 是给位置时看到的“正文与结构”分区版本。
+    /// 重新定位。原文跟着换成新位置上的，冲突也就没有了。`text` 是给位置时看到的“正文与结构”分区版本。
     Place {
         mark: MarkId,
         position: Position,

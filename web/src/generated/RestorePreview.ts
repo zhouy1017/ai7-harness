@@ -11,6 +11,10 @@ paragraphs: number,
  */
 reopened: number, 
 /**
+ * 编辑自己改过、改的字要退掉，会转回待处置的。改的字留在恢复以前那一版。
+ */
+edited: number, 
+/**
  * 找不到原文，会变成位置待确认的。
  */
 unplaced: number, };

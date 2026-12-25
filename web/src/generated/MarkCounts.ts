@@ -10,10 +10,14 @@ export type MarkCounts = {
  */
 marks: Array<MarkCount>, 
 /**
- * 其中位置待确认的。
+ * 其中位置待确认的，不含冲突的。
  */
 unplaced: number, 
 /**
- * 没经过复审、上面两项都没算进去的。
+ * 其中还没处置、和已经接受的另一条冲突的。
+ */
+conflicts: number, 
+/**
+ * 没经过复审、上面几项都没算进去的。
  */
 unreviewed: number, };

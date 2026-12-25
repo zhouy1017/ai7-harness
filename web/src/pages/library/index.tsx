@@ -1,14 +1,11 @@
-import type { ReadOp } from "../../generated/ReadOp";
 import { useApp, useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
+import { RECENT_BOOKS } from "../../shell/recentBooks";
 
 /** 书库。现在只有一页书目，点一本打开；搜索、作者责编、恢复和合并由 T-206 做。 */
 export function LibraryPage() {
   const app = useApp();
-  const op = {
-    name: "library.books",
-    params: { search: null, order: "recent", shelf: "in_use", after: null },
-  } satisfies ReadOp;
+  const op = RECENT_BOOKS;
   const { value, error } = useRead(op);
   return (
     <div class="ai7-sheet">

@@ -2,6 +2,7 @@
 import type { Anchor } from "./Anchor";
 import type { Chapter } from "./Chapter";
 import type { ParagraphId } from "./ParagraphId";
+import type { TableCell } from "./TableCell";
 
 export type Paragraph = { id: ParagraphId, text: string, 
 /**
@@ -15,4 +16,8 @@ chapter: Chapter | null,
 /**
  * 夹在文字中间、编辑器不能改的东西，按位置排。改字以后由服务挪，前端不用报。
  */
-anchors: Array<Anchor>, };
+anchors: Array<Anchor>, 
+/**
+ * 在哪个表格的哪一格。空的是不在表格里。表格只读，改它报 `EDIT_INVALID` 的 `read_only`。
+ */
+cell: TableCell | null, };

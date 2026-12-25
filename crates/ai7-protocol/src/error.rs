@@ -95,6 +95,8 @@ reasons! {
         VersionsChanged { base: DataVersion, current: DataVersion },
         RulesChanged { base: DataVersion, current: DataVersion },
         CatalogChanged { base: DataVersion, current: DataVersion },
+        /// 撤销用：正文或者标记变了，最后一步可能已经不是看到的那一步。
+        HistoryChanged { base: DataVersion, current: DataVersion },
     }
     EditInvalid {
         /// 位置不能用。`problem` 是 `ai7_text::PositionError` 的错误码。
@@ -103,6 +105,8 @@ reasons! {
         NoSuchParagraph,
         /// 一项修改也没有。
         NoChanges,
+        /// 这一段在表格里，只能看。
+        ReadOnly,
     }
     PositionInvalid {
         BadRange { problem: PositionProblem },
@@ -339,6 +343,7 @@ impl From<ErrorKind> for ServiceError {
             K::FrameMalformed(_) => (N::RestartApp, false, S::Service),
             K::ProtocolMismatch(_) => (N::RestartApp, false, S::Service),
             K::EditStale(_) => (N::RefreshCompare, false, S::Window),
+            K::EditInvalid(EditInvalid::ReadOnly) => (N::Dismiss, false, S::Window),
             K::EditInvalid(_) => (N::RefreshCompare, false, S::Window),
             K::PositionInvalid(_) => (N::RefreshCompare, false, S::Window),
             K::NotFound(NotFound::File | NotFound::Import) => {

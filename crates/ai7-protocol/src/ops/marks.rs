@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::{
     ids::{
         BundleId, DecisionId, FindingId, IntentId, ManuscriptId, MarkId, ParagraphId, ReplyId,
-        RoundId,
+        RoundId, VersionId,
     },
     message::DataVersion,
     page::Cursor,
@@ -75,6 +75,9 @@ pub struct Mark {
     /// `placed` 为假时是最后一次认得的位置，不能拿来改稿。
     pub position: Position,
     pub placed: bool,
+    /// 冲突：这处文字已经照另一条建议改了，是哪一条。它的 `placed` 是假的，但不算“位置待确认”：
+    /// 文字去了哪里是知道的，要编辑定的是这一条还要不要。重新定位以后就没有了。
+    pub conflict: Option<MarkId>,
     /// 当时的原文。
     pub quote: String,
     /// 修改建议才有：换成什么。
@@ -85,12 +88,29 @@ pub struct Mark {
     pub finding: Option<FindingId>,
     pub round: Option<RoundId>,
     pub bundle: Option<MarkBundle>,
-    /// 接受过，恢复旧版时文字退回了，所以又等着处置。再处置一次就没有了。
-    pub returned: bool,
+    /// 恢复旧版时退回来的，所以又等着处置。再处置一次，或者从那次恢复返回，就没有了。
+    pub returned: Option<MarkReturned>,
     /// 下面有几条回复。
     pub replies: u32,
     /// Unix 秒。
     pub created_at: i64,
+}
+
+/// 处置过的一条，为什么又等着处置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MarkReturned {
+    pub why: ReturnedWhy,
+    /// 当时的文字留在哪一版，就是恢复以前那一版。
+    pub kept: VersionId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnedWhy {
+    /// 接受过，改上去的文字退回了。
+    Accepted,
+    /// 编辑自己改过这一处，改的字退掉了。
+    Edited,
 }
 
 /// 同一组的一起处置，处置其中一条就是处置整组。
@@ -120,8 +140,10 @@ pub enum WhichMarks {
     Paragraphs { paragraphs: Vec<ParagraphId> },
     /// 按条件，按在稿件里的先后。
     Matching { filter: MarkFilter },
-    /// 位置待确认的。
+    /// 位置待确认的，不含冲突的。
     Unplaced,
+    /// 还没处置、和已经接受的另一条冲突的。
+    Conflicts,
     /// 旧版带来、没经过复审的本地检查结果。
     Unreviewed,
 }
@@ -156,9 +178,11 @@ pub struct ReadMarkCounts {
 pub struct MarkCounts {
     /// 没有的不列。
     pub marks: Vec<MarkCount>,
-    /// 其中位置待确认的。
+    /// 其中位置待确认的，不含冲突的。
     pub unplaced: u32,
-    /// 没经过复审、上面两项都没算进去的。
+    /// 其中还没处置、和已经接受的另一条冲突的。
+    pub conflicts: u32,
+    /// 没经过复审、上面几项都没算进去的。
     pub unreviewed: u32,
 }
 

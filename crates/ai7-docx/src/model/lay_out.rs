@@ -4,7 +4,7 @@
 
 use ai7_text::utf16_len;
 
-use super::{Anchor, Document, Inline, Paragraph, Part, Revised};
+use super::{Anchor, Document, Inline, Paragraph, Part, Revised, TableCell};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -31,6 +31,8 @@ pub struct Laid {
     /// 有字留下的是原件的哪几段，是 [`Document::paragraphs`] 里的第几个，按先后。通常只有一个。
     pub from: Vec<usize>,
     pub level: u32,
+    /// 在哪个表格的哪一格。
+    pub cell: Option<TableCell>,
     pub text: String,
     /// 在第几个 UTF-16 码元以前，按位置排；同一个位置的照原件的先后。
     pub anchors: Vec<(u32, Anchor)>,
@@ -53,10 +55,11 @@ impl Document {
         let mut all = Vec::new();
         let mut open: Option<Laid> = None;
         for (nth, paragraph) in self.paragraphs.iter().enumerate() {
-            // 段落标记没有了，就和后一段连成一段；不同的注各是各的，连不起来。
+            // 段落标记没有了，就和后一段连成一段；不同的注、不同的格子各是各的，连不起来。
             let continues = open.as_ref().is_some_and(|laid| {
                 let before = &self.paragraphs[laid.from[laid.from.len() - 1]];
-                (before.part, &before.note) == (paragraph.part, &paragraph.note)
+                (before.part, &before.note, before.cell)
+                    == (paragraph.part, &paragraph.note, paragraph.cell)
             });
             if !continues {
                 all.extend(open.take());
@@ -70,6 +73,7 @@ impl Document {
                 },
                 from: Vec::new(),
                 level: 0,
+                cell: paragraph.cell,
                 text: String::new(),
                 anchors: Vec::new(),
             });
@@ -198,6 +202,41 @@ mod tests {
         let span = |laid: &Laid| [laid.anchors[0].0, laid.anchors[1].0];
         assert_eq!(span(&clean[0]), [5, 7]);
         assert_eq!(span(&original[0]), [5, 6]);
+    }
+
+    /// 一格里最后一段的标记删掉了，字也不会跑进后一格。
+    #[test]
+    fn cells_never_run_into_each_other() {
+        let cell = |column| TableCell {
+            table: 0,
+            rows: 1,
+            columns: 2,
+            row: 0,
+            column,
+            row_span: 1,
+            column_span: 1,
+        };
+        let within = |number, column, words, mark| Paragraph {
+            cell: Some(cell(column)),
+            ..paragraph(number, vec![text(words, Revised::default())], mark)
+        };
+        let document = Document {
+            paragraphs: vec![
+                within(0, 0, "年", DELETED),
+                within(1, 0, "份", DELETED),
+                within(2, 1, "事", DELETED),
+                paragraph(3, vec![text("表外", Revised::default())], DELETED),
+            ],
+            ..Default::default()
+        };
+        let clean = document.lay_out(View::Clean);
+        let found: Vec<_> = clean.iter().map(|one| (&*one.text, one.cell)).collect();
+        let expected = [
+            ("年份", Some(cell(0))),
+            ("事", Some(cell(1))),
+            ("表外", None),
+        ];
+        assert_eq!(found, expected);
     }
 
     #[test]

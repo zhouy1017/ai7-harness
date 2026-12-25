@@ -1,4 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
+import type { Area } from "../../src/generated/Area";
+import type { ReadOp } from "../../src/generated/ReadOp";
+import type { VersionSide } from "../../src/generated/VersionSide";
 
 // 服务变慢、断开、说依据过期、漏了通知的时候，页面怎么办。
 
@@ -89,6 +92,7 @@ test("同一份数据几处同时要，只问一次；没变就不重画", async
       name: "library.books" as const,
       params: {
         search: "桂",
+        filter: { author: null, editor: null, series: null },
         order: "recent" as const,
         shelf: "in_use" as const,
         after: null,
@@ -173,6 +177,199 @@ test("别处先改了，草稿留着，两边都看得到", async ({ page }) => 
     "别处改过的一段。",
   );
   await expect(alert(page).locator("dd").nth(1)).toContainText("我的");
+});
+
+/** 看得见的那本书的第一段。收起来的书也还在页面里。 */
+const top = (page: Page) => page.locator(".ai7-editor:visible p").first();
+/** 打开“渡口”，只有两段，一次就读完。在开头打字。 */
+const openShort = async (page: Page) => {
+  await button(page, "书库").click();
+  await button(page, "渡口").click();
+  await expect(top(page)).toHaveText("渡口的灯还亮着。");
+};
+const typeAtStart = async (page: Page, words: string) => {
+  await top(page).click();
+  await page.keyboard.press("ControlOrMeta+ArrowUp");
+  await page.keyboard.type(words);
+};
+const versions = (page: Page) =>
+  page.evaluate(() => [
+    window.app.session("second" as never)!.version,
+    window.fake.version("text", "second"),
+  ]);
+/** 通知漏了一条：说不清是哪一样变了。 */
+const loseNotice = (page: Page) =>
+  page.evaluate(() =>
+    window.fake.event(
+      {
+        kind: "data_changed",
+        value: { book: null, area: "rules", version: 9 as never },
+      },
+      { lost: 1 },
+    ),
+  );
+
+test("整份重读比存字答得晚，不盖掉刚存好的字", async ({ page }) => {
+  await openShort(page);
+  await page.evaluate(() => {
+    const { fake } = window;
+    const { paragraphs } = fake.books[1]!;
+    // 别处改了另一段。这一次提交不和它相干，服务收下了。
+    paragraphs[1]!.text = "船又来了。";
+    fake.change("text", "second", false);
+    fake.on("manuscript.commit_edit", ({ changes }) => {
+      const [change] = changes;
+      if (change?.kind !== "text") throw new Error("只该有改字");
+      paragraphs[0]!.text = change.text + paragraphs[0]!.text;
+      fake.change("text", "second", false);
+    });
+    fake.hold("manuscript.paragraphs", { answered: true });
+    void window.app.session("second" as never)!.refresh();
+  });
+  await expect.poll(() => reads(page)).toContain("manuscript.paragraphs");
+  await typeAtStart(page, "新写的");
+  await expect(status(page)).toHaveText("已保存");
+  await expect.poll(() => versions(page)).toEqual([3, 3]);
+  await page.evaluate(() => window.fake.release("manuscript.paragraphs"));
+  await page.waitForTimeout(200);
+  await expect(top(page)).toHaveText("新写的渡口的灯还亮着。");
+  expect(await versions(page)).toEqual([3, 3]);
+});
+
+test("正读着的时候漏了通知，读完再核对一次", async ({ page }) => {
+  await openShort(page);
+  await page.evaluate(() => {
+    window.fake.change("marks", "second");
+    window.fake.hold("manuscript.paragraphs", { answered: true });
+    void window.app.session("second" as never)!.refresh();
+  });
+  // 问的时候还没变，答的是“没变”；等它答的途中变了。
+  await page.waitForTimeout(50);
+  await page.evaluate(() => {
+    window.fake.books[1]!.paragraphs[0]!.text = "灯灭了。";
+    window.fake.change("text", "second", false);
+  });
+  await loseNotice(page);
+  await page.waitForTimeout(50);
+  await page.evaluate(() => window.fake.release("manuscript.paragraphs"));
+  await expect(top(page)).toHaveText("灯灭了。");
+});
+
+test("有草稿时别处又改了，草稿存好以后跟上", async ({ page }) => {
+  await openShort(page);
+  await page.evaluate(() =>
+    window.fake.hold("manuscript.commit_edit", { answered: true }),
+  );
+  await typeAtStart(page, "我的");
+  await expect(status(page)).toHaveText("正在保存…");
+  await expect.poll(() => versions(page)).toEqual([1, 2]);
+  // 服务已经写下了，回执还在路上，别处接着又改了一段。
+  const from = await asked(page);
+  await page.evaluate(() => {
+    window.fake.books[1]!.paragraphs[1]!.text = "船又走了。";
+    window.fake.change("text", "second");
+  });
+  await page.waitForTimeout(100);
+  expect(await reads(page, from)).toEqual([]);
+  await page.evaluate(() => window.fake.release("manuscript.commit_edit"));
+  const editor = page.locator(".ai7-editor:visible p");
+  await expect(editor).toHaveText(["我的渡口的灯还亮着。", "船又走了。"]);
+  expect(await versions(page)).toEqual([3, 3]);
+});
+
+test("自己存出来的那一版，不再去读一遍", async ({ page }) => {
+  await openShort(page);
+  await page.evaluate(() =>
+    window.fake.hold("manuscript.commit_edit", { answered: true }),
+  );
+  await typeAtStart(page, "我的");
+  await expect.poll(() => versions(page)).toEqual([1, 2]);
+  const from = await asked(page);
+  // 通知比回执先到。
+  await page.evaluate(() =>
+    window.fake.event({
+      kind: "data_changed",
+      value: { book: "second" as never, area: "text", version: 2 as never },
+    }),
+  );
+  await page.evaluate(() => window.fake.release("manuscript.commit_edit"));
+  await expect(status(page)).toHaveText("已保存");
+  await page.waitForTimeout(100);
+  expect(await reads(page, from)).toEqual([]);
+});
+
+/** 看着一份数据，数它问过几次。 */
+const follow = (page: Page, op: ReadOp) =>
+  page.evaluate((op) => {
+    window.fake.on(op.name, () => ({ items: [], undo: null }) as never);
+    window.app.cache.watch(op as never, () => {});
+  }, op);
+const compare = (other: VersionSide): ReadOp => ({
+  name: "versions.compare",
+  params: {
+    manuscript: "first-manuscript" as never,
+    old: { at: "version", version: "one" as never },
+    new: other,
+    after: null,
+  },
+});
+
+for (const [what, op, areas] of [
+  ["和现在的稿件比", compare({ at: "now" }), ["text"]],
+  ["两个存下的版本比", compare({ at: "version", version: "two" as never }), []],
+  [
+    "撤销历史",
+    {
+      name: "manuscript.history",
+      params: { manuscript: "first-manuscript" as never },
+    },
+    ["text", "marks"],
+  ],
+] satisfies [string, ReadOp, Area[]][]) {
+  test(`${what}：${areas.length ? "变了才重读" : "什么变了都不重读"}`, async ({
+    page,
+  }) => {
+    await follow(page, op);
+    const times = async () =>
+      (await reads(page)).filter((name) => name === op.name).length;
+    await expect.poll(times).toBe(1);
+    let expected = 1;
+    for (const area of ["text", "marks", "versions"] as const) {
+      await page.evaluate((area) => window.fake.change(area, "first"), area);
+      await page.waitForTimeout(100);
+      if ((areas as Area[]).includes(area)) expected += 1;
+      expect(await times(), area).toBe(expected);
+    }
+  });
+}
+
+test("原件里的图不看了就不留，别的读过的还留着", async ({ page }) => {
+  const manuscript = "first-manuscript" as never;
+  const image: ReadOp = {
+    name: "manuscript.image",
+    params: { manuscript, original: "a" as never, part: "body", source: "1" },
+  };
+  const outline: ReadOp = {
+    name: "manuscript.outline",
+    params: { manuscript, after: null },
+  };
+  for (const [op, times] of [
+    [image, 2],
+    [outline, 1],
+  ] satisfies [ReadOp, number][]) {
+    await page.evaluate(async (op) => {
+      window.fake.on(op.name, () => ({ items: [] }) as never);
+      for (let nth = 0; nth < 2; nth += 1) {
+        await new Promise<void>((resolve) => {
+          const stop = window.app.cache.watch(op as never, ({ value }) => {
+            if (value) setTimeout(() => (stop(), resolve()));
+          });
+        });
+      }
+    }, op);
+    const asked = (await reads(page)).filter((name) => name === op.name);
+    expect(asked.length, op.name).toBe(times);
+  }
 });
 
 test("书库没读成，说清楚，点了再试", async ({ page }) => {
