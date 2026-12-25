@@ -1018,7 +1018,8 @@
         "web/tests/library/**",
         "tests/fast/restore/**",
         "tests/extended/restore/**",
-        "crates/ai7-store/src/shelf.rs"
+        "crates/ai7-store/src/shelf.rs",
+        "tests/fast/manuscript/mod.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-6",

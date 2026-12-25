@@ -33,12 +33,16 @@ pub struct BackupPreview {
     pub missing: Vec<BackupDamage>,
     /// 现在库里有、包里没有的书。恢复整个库时会换掉。
     pub only_here: Vec<BackupBook>,
+    /// 现在的总库读不出来：`only_here` 不全，逐本的比较也做不了，只能整库恢复。
+    pub library_unreadable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BackupPreviewBook {
     pub book: BackupBook,
     pub here: BookHere,
+    /// 现在收在“删掉的书”里。恢复会让它回到书库。
+    pub removed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -53,6 +57,8 @@ pub enum BookHere {
     NewerInPackage,
     /// 两边都改过。
     BothChanged,
+    /// 现在库里有这一本，但是读不出来，没法比。
+    Unreadable,
 }
 
 /// 用包里的换掉现在的。`Library` 换整个库，`Book` 只换这一本。
@@ -145,7 +151,14 @@ pub struct MergeBook {
 pub enum MergeBookResult {
     Added,
     Same,
+    /// 会取包里的新改动。
     Updated,
+    /// 只有这边改过或删过，保持不动。
+    Kept,
+    /// 包里删掉了，这边没有改过：合并以后收进“删掉的书”。
+    Removed,
+    /// 现在库里的这一本读不出来，不动它。
+    Unreadable,
     Conflicts {
         count: u32,
     },

@@ -2,4 +2,8 @@
 import type { BackupBook } from "./BackupBook";
 import type { BookHere } from "./BookHere";
 
-export type BackupPreviewBook = { book: BackupBook, here: BookHere, };
+export type BackupPreviewBook = { book: BackupBook, here: BookHere, 
+/**
+ * 现在收在“删掉的书”里。恢复会让它回到书库。
+ */
+removed: boolean, };
