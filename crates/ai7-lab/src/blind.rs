@@ -480,7 +480,7 @@ pub(crate) fn known_command(args: &Args) -> Result<()> {
     let (pool, gold) = known(
         &materials.items,
         &materials,
-        &args.standards()?,
+        &args.standards()?.0,
         args.number("each", 30)?,
     );
     report::save(&work.join("known-pool.json"), &pool)?;

@@ -27,6 +27,7 @@ pub mod shim;
 pub mod standard;
 pub mod stats;
 pub mod update;
+pub mod uses;
 
 #[cfg(test)]
 use ai7_tests as _;

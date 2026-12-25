@@ -30,11 +30,13 @@ const LEVELS: [&str; 3] = ["原貌保留", "轻度规范", "当代标准"];
 /// 合乎当时写法、按今天的规范容易误报的三类陷阱。
 const PERIOD: [&str; 3] = ["旧时用字", "方言口语", "文言专名"];
 /// 用字、漏多字、标点、语法：审阅标准管得着的四类。
-const WORDING: [&str; 4] = ["A", "B", "C", "D"];
+pub(crate) const WORDING: [&str; 4] = ["A", "B", "C", "D"];
 /// 开头连着取这么多字，再在全书里均匀取这么多处，每处取这么多字。
 const OPENING: usize = 800;
 const PLACES: usize = 12;
 const EACH: usize = 250;
+/// 截短的标准最多这么多字。
+const SHORT: usize = 150;
 
 /// 一本书的来历，写在 `trials/standard-books.json`。`expect` 只用来对答案，不给模型看。
 #[derive(Deserialize)]
@@ -107,15 +109,63 @@ impl Determined {
         }
         Some(text)
     }
+
+    /// 截短的一份：档位、写作年代、前五条容许的写法，不超过 [`SHORT`] 字。例子和说明不带。
+    fn short(&self) -> Option<String> {
+        let mut text = format!("【本书标准】{}。", self.level()?);
+        if let Some(year) = self.said["写作年代"].as_str() {
+            text += &format!("写作年代：{}。", head(year));
+        }
+        let mut listed = String::new();
+        for one in self.allowed().into_iter().take(5) {
+            let next = format!(
+                "{}{}",
+                if listed.is_empty() {
+                    "容许："
+                } else {
+                    "；"
+                },
+                head(one)
+            );
+            // 最后要留一个句号。
+            if (text.chars().count() + listed.chars().count() + next.chars().count()) < SHORT {
+                listed += &next;
+            }
+        }
+        if !listed.is_empty() {
+            text += &format!("{listed}。");
+        }
+        Some(text)
+    }
 }
 
-/// 读判断结果，只要给了书名作者的那一遍。没判断出来的书不在里面，审阅会停下。
-pub(crate) fn read(path: &str) -> Result<BTreeMap<String, String>> {
-    Ok(read_all(Path::new(path))?
-        .iter()
-        .filter(|one| one.named)
-        .filter_map(|one| Some((one.book.clone(), one.shown()?)))
-        .collect())
+/// 引号外第一个逗号、括号或句号以前的那一截。
+fn head(text: &str) -> &str {
+    let mut depth = 0;
+    for (at, c) in text.char_indices() {
+        match c {
+            '“' | '‘' | '「' | '『' => depth += 1,
+            '”' | '’' | '」' | '』' => depth -= 1,
+            '，' | '（' | '。' | '；' if depth <= 0 && at > 0 => return &text[..at],
+            _ => {}
+        }
+    }
+    text
+}
+
+/// 每本书一份，写成给模型看的样子。
+pub(crate) type Shown = BTreeMap<String, String>;
+
+/// 读判断结果，只要给了书名作者的那一遍：整份的和截短的。没判断出来的书不在里面，审阅会停下。
+pub(crate) fn read(path: &str) -> Result<(Shown, Shown)> {
+    let all = read_all(Path::new(path))?;
+    let each = |show: fn(&Determined) -> Option<String>| -> Shown {
+        all.iter()
+            .filter(|one| one.named)
+            .filter_map(|one| Some((one.book.clone(), show(one)?)))
+            .collect()
+    };
+    Ok((each(Determined::shown), each(Determined::short)))
 }
 
 fn read_all(path: &Path) -> Result<Vec<Determined>> {
@@ -307,25 +357,28 @@ pub(crate) async fn determine_command(args: &Args, vault: &Vault) -> Result<()> 
 }
 
 /// 一边的发现：正经说错的，和列为待对底本的。
-struct Arm {
-    firm: Scored,
+pub(crate) struct Arm {
+    pub firm: Scored,
     /// 只列为待对底本、没有别的发现说中的埋错。
-    aside: BTreeSet<String>,
+    pub aside: BTreeSet<String>,
     held_back: Vec<Finding>,
+    /// 待对底本的意见里没对上的。
+    pub aside_pending: Vec<Finding>,
 }
 
-fn arm(materials: &Materials, findings: &[Finding], said: &Judgments) -> Arm {
+pub(crate) fn arm(materials: &Materials, findings: &[Finding], said: &Judgments) -> Arm {
     let (aside, firm): (Vec<Finding>, Vec<Finding>) = findings
         .iter()
         .filter(|one| materials.reads(&one.book, &one.variant, one.paragraph))
         .cloned()
         .partition(|one| one.check_source);
     let firm = score(&materials.items, &firm, said);
-    let mut listed = score(&materials.items, &aside, said).hits;
-    listed.retain(|id| !firm.hits.contains(id));
+    let mut listed = score(&materials.items, &aside, said);
+    listed.hits.retain(|id| !firm.hits.contains(id));
     Arm {
         firm,
-        aside: listed,
+        aside: listed.hits,
+        aside_pending: listed.pending,
         held_back: aside,
     }
 }
@@ -625,6 +678,22 @@ mod tests {
         let text = standard("原貌保留", &["的底地混用"]).shown().unwrap();
         assert!(text.contains("原貌保留") && text.contains("的底地混用"));
         assert!(!text.contains("不外传"), "依据不进审阅请求");
+    }
+
+    #[test]
+    fn the_short_standard_keeps_five_usages_without_examples() {
+        let long = "“著”作助词，如“搭著凉棚”，不改";
+        let mut one = standard("原貌保留", &[long, "甚么（并存）", "丙", "丁", "戊", "己"]);
+        one.said["写作年代"] = json!("1903 年（据正文）");
+        one.said["从严的项"] = json!(["标点统一"]);
+        assert_eq!(
+            one.short().unwrap(),
+            "【本书标准】原貌保留。写作年代：1903 年。容许：“著”作助词；甚么；丙；丁；戊。"
+        );
+        let wordy = "字".repeat(100);
+        let one = standard("当代标准", &[&wordy, &wordy, "短的"]);
+        let short = one.short().unwrap();
+        assert!(short.chars().count() <= SHORT && short.contains("短的"));
     }
 
     #[test]

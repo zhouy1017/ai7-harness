@@ -20,6 +20,8 @@ use crate::{
 
 /// 带着审阅标准审的，拿不准是当时的写法还是错字就写这个。
 pub const CHECK_SOURCE: &str = "待对底本";
+/// 带短标准审的，照报但在“说明”里注明这几个字。
+const MAYBE_PERIOD: &str = "当时写法";
 
 /// 规则和检查技能：(编号, 正文)。
 #[derive(Default)]
@@ -30,6 +32,8 @@ pub struct Extras {
     pub given: Option<Vec<Finding>>,
     /// 每本书的审阅标准，已经写成给模型看的样子。
     pub standards: BTreeMap<String, String>,
+    /// 截短的那一份。
+    pub short: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, serde::Serialize, Deserialize)]
@@ -63,6 +67,8 @@ pub(crate) struct Answered {
     pub marks: Vec<Value>,
     #[serde(default, rename = "判定")]
     pub verdicts: Vec<Value>,
+    #[serde(default, rename = "复核")]
+    pub checks: Vec<Value>,
     /// 夹在里面读不懂、丢开的条数。
     #[serde(skip)]
     pub unreadable: u64,
@@ -82,6 +88,8 @@ pub(crate) struct RawFinding {
     category: String,
     #[serde(default, rename = "把握")]
     confidence: String,
+    #[serde(default, rename = "说明")]
+    remark: Value,
     #[serde(default, rename = "另一处")]
     other: Option<RawPlace>,
 }
@@ -226,6 +234,11 @@ impl Book<'_> {
             Some(other) => Some(self.locate(other.paragraph, &other.quote, None)?),
             None => None,
         };
+        let check_source = raw.action == CHECK_SOURCE
+            || raw
+                .remark
+                .as_str()
+                .is_some_and(|said| said.contains(MAYBE_PERIOD));
         let mut finding = Finding {
             id: String::new(),
             book: self.book.to_owned(),
@@ -240,8 +253,8 @@ impl Book<'_> {
             } else {
                 raw.category.clone()
             },
-            must_fix: raw.action != "提醒" && raw.action != CHECK_SOURCE,
-            check_source: raw.action == CHECK_SOURCE,
+            must_fix: raw.action != "提醒" && !check_source,
+            check_source,
             unsure: raw.confidence == "低",
             confidence: if ["高", "中", "低"].contains(&raw.confidence.as_str()) {
                 raw.confidence.clone()
@@ -253,6 +266,26 @@ impl Book<'_> {
         };
         finding.make_id();
         Some(finding)
+    }
+
+    /// 交去复核的一条。不带原来报的处理和把握，免得跟着它答。
+    fn asked(&self, number: usize, finding: &Finding) -> Value {
+        let mut said = serde_json::json!({
+            "编号": number,
+            "段": finding.paragraph + SHOWN_FIRST,
+            "引文": finding.quote,
+            "类别": finding.category,
+        });
+        if !finding.replacement.is_empty() {
+            said["改为"] = finding.replacement.clone().into();
+        }
+        if let Some((at, start, end)) = finding.other {
+            // 位置按 UTF-16 数。
+            let units: Vec<u16> = self.paragraphs[at].encode_utf16().collect();
+            let quote = units.get(start as usize..end as usize).unwrap_or_default();
+            said["另一处"] = serde_json::json!({"段": at + SHOWN_FIRST, "引文": String::from_utf16_lossy(quote)});
+        }
+        said
     }
 
     /// 把一条发现写回模型看得懂的样子。
@@ -424,6 +457,22 @@ async fn draft_step(
     Ok(())
 }
 
+/// 这本书的审阅标准，照配方要整份的还是截短的。
+fn standard_for<'a>(extras: &'a Extras, book: &Book<'_>, step: &Step) -> Result<&'a str> {
+    let held = if step.attach == "standard-short" {
+        &extras.short
+    } else {
+        &extras.standards
+    };
+    held.get(book.book).map(String::as_str).ok_or_else(|| {
+        crate::Error::new(
+            "LAB_NO_STANDARD",
+            format!("{} 还没有定审阅标准", book.book),
+            "先跑 standard，再用 --standards 给它写出的文件",
+        )
+    })
+}
+
 async fn window_step(
     engine: &mut Engine,
     book: &Book<'_>,
@@ -438,17 +487,17 @@ async fn window_step(
         "skills" => &extras.skills,
         _ => &[],
     };
-    let standard = if step.attach == "standard" {
-        let held = extras.standards.get(book.book).ok_or_else(|| {
-            crate::Error::new(
-                "LAB_NO_STANDARD",
-                format!("{} 还没有定审阅标准", book.book),
-                "先跑 standard，再用 --standards 给它写出的文件",
-            )
-        })?;
-        format!("{held}\n{}\n", prompt("standard_use")?.trim())
-    } else {
-        String::new()
+    let usage = match step.attach.as_str() {
+        "standard" => Some("standard_use"),
+        "standard-short" => Some("standard_short"),
+        _ => None,
+    };
+    let standard = match usage {
+        Some(usage) => {
+            let held = standard_for(extras, book, step)?;
+            format!("{held}\n{}\n", prompt(usage)?.trim())
+        }
+        None => String::new(),
     };
     if !step.attach.is_empty() && standard.is_empty() && attached.is_empty() {
         return Err(crate::Error::new(
@@ -668,6 +717,7 @@ async fn verify_step(
                 quote: x.quote.clone(),
                 replacement: None,
                 action: "应改".into(),
+                remark: Value::Null,
                 category: "F".into(),
                 confidence: "中".into(),
                 other: Some(RawPlace {
@@ -725,6 +775,78 @@ async fn unsure_step(
         // 票没问齐时保留原发现，不能因为没问到就当没有。
         if lost || yes * 2 > votes {
             kept.push(finding);
+        }
+    }
+    state.batches = vec![kept];
+    Ok(())
+}
+
+/// 照审阅标准复核已有的发现：合乎标准的去掉，待对底本的单列，没答上来的照旧留着。
+async fn check_step(
+    engine: &mut Engine,
+    book: &Book<'_>,
+    step: &Step,
+    tag: &str,
+    extras: &Extras,
+    state: &mut State,
+    out: &mut RunOutput,
+) -> Result<()> {
+    if state.batches.is_empty() {
+        return Err(crate::Error::new(
+            "LAB_NO_ATTACHMENT",
+            "这个配方接着别的试验往下问，没有给那一次的结果",
+            "用 --from 给 result-….json",
+        ));
+    }
+    let asked = |one: &Finding| {
+        step.only.is_empty() || !one.category.is_empty() && step.only.contains(&one.category)
+    };
+    let (mut waiting, mut kept): (Vec<Finding>, Vec<Finding>) =
+        state.findings().into_iter().partition(asked);
+    waiting.sort_by_key(|one| (one.paragraph, one.start));
+    let standard = standard_for(extras, book, step)?;
+    for (i, group) in waiting.chunks(step.size.max(1)).enumerate() {
+        let mut shown = BTreeSet::new();
+        for one in group {
+            shown.insert(one.paragraph);
+            shown.extend(one.other.map(|(at, _, _)| at));
+        }
+        let passages: String = shown
+            .into_iter()
+            .map(|at| numbered(book.paragraphs, at..at + 1))
+            .collect();
+        let listed: String = group
+            .iter()
+            .enumerate()
+            .map(|(n, one)| format!("{}\n", book.asked(n + 1, one)))
+            .collect();
+        let text = format!("{standard}\n【原文】\n{passages}【意见】\n{listed}");
+        let one = job(step, format!("{tag}.c{i}"), text, vec![passages])?;
+        let checks = ask(engine, one, "复核", out)
+            .await?
+            .map(|answered| answered.checks)
+            .unwrap_or_default();
+        for (n, finding) in group.iter().enumerate() {
+            let number = (n + 1).to_string();
+            let said = checks
+                .iter()
+                .find(|one| one["编号"].to_string().trim_matches('"') == number)
+                .and_then(|one| one["结论"].as_str());
+            let mut finding = finding.clone();
+            let (counted, stays) = match said {
+                Some("真错") => ("复核·真错", true),
+                Some("合乎本书标准") => ("复核·合乎本书标准", false),
+                Some(CHECK_SOURCE) => {
+                    finding.check_source = true;
+                    finding.must_fix = false;
+                    ("复核·待对底本", true)
+                }
+                _ => ("复核·没答，照旧保留", true),
+            };
+            *out.quotes.entry(counted.into()).or_default() += 1;
+            if stays {
+                kept.push(finding);
+            }
         }
     }
     state.batches = vec![kept];
@@ -824,6 +946,9 @@ pub async fn run_once(
                     verify_step(engine, &book, materials, step, &tag, state, out).await?;
                 }
                 Unit::Unsure => unsure_step(engine, &book, step, &tag, state, out).await?,
+                Unit::Check => {
+                    check_step(engine, &book, step, &tag, extras, state, out).await?;
+                }
                 Unit::Update | Unit::Judge | Unit::Standard => {
                     return Err(crate::Error::new(
                         "LAB_WRONG_COMMAND",

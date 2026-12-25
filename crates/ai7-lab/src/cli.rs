@@ -21,7 +21,7 @@ use crate::{
     report::{self, Plan, RunResult, Scope, Sides},
     run::{self, Extras, PoolEntry},
     score::{Finding, Judgments, candidate, score},
-    standard, update,
+    standard, update, uses,
 };
 
 const USAGE: &str = "子命令：
@@ -39,6 +39,7 @@ const USAGE: &str = "子命令：
   judge    --pool --plan --work [通道]
   standard --group --plan --books 书目.json --manuscripts --work --out [通道]   开工前判断每本书的审阅标准，写 standards.json
   standard-compare --without 细查3000.json --with 带标准.json --standards --manuscripts --out [--judgments]
+  standard-uses --base 细查3000.json（两遍各一份） --arm 要比的.json（可多次，取平均） --manuscripts --out [--judgments]   标准怎么用才不丢真错
   update   --group --plan --pairs 目录 --work --out [--repeats 3] [通道]
   capacity --group --plan --manuscripts --sizes 100000,300000 --work --out [通道]
   client   --group --plan --manuscripts --sizes … --work --out [通道]   官方客户端四条
@@ -145,10 +146,10 @@ impl Args {
         }
     }
 
-    /// 每本书的审阅标准，没给就是空的。
-    pub(crate) fn standards(&self) -> Result<BTreeMap<String, String>> {
+    /// 每本书的审阅标准，整份的和截短的，没给就是空的。
+    pub(crate) fn standards(&self) -> Result<(standard::Shown, standard::Shown)> {
         let path = self.all("standards").last();
-        path.map_or_else(|| Ok(BTreeMap::new()), |path| standard::read(path))
+        path.map_or_else(|| Ok(Default::default()), |path| standard::read(path))
     }
 
     fn extras(&self) -> Result<Extras> {
@@ -158,11 +159,13 @@ impl Args {
                 .map(|path| read_pairs(path))
                 .transpose()
         };
+        let (standards, short) = self.standards()?;
         Ok(Extras {
             rules: read("rules")?.unwrap_or_default(),
             skills: read("skills")?.unwrap_or_default(),
             given: None,
-            standards: self.standards()?,
+            standards,
+            short,
         })
     }
 }
@@ -387,10 +390,23 @@ async fn run_command(args: &Args, vault: &Vault) -> Result<()> {
     let repeats: u32 = args.number("repeats", 3)?;
     let materials = args.materials()?;
     let mut extras = args.extras()?;
-    let given = match args.all("from").last() {
+    let mut given = match args.all("from").last() {
         Some(path) => Some(RunResult::read(Path::new(path))?),
         None => None,
     };
+    // 复核可以接着在更多稿件上跑出来的发现问，只取这次要读的那些章。
+    if let Some(given) = &mut given
+        && recipe
+            .steps
+            .iter()
+            .all(|step| step.unit == recipe::Unit::Check)
+    {
+        for one in &mut given.repeats {
+            one.findings
+                .retain(|f| materials.reads(&f.book, &f.variant, f.paragraph));
+        }
+        given.list_digest.clone_from(&materials.list_digest);
+    }
     if given
         .as_ref()
         .is_some_and(|one| one.list_digest != materials.list_digest)
@@ -484,7 +500,7 @@ fn entry(
 fn pool_command(args: &Args) -> Result<()> {
     let materials = args.materials()?;
     let said = judgments(args)?;
-    let standards = args.standards()?;
+    let standards = args.standards()?.0;
     let limit: usize = args.number("limit", usize::MAX)?;
     let mut entries = BTreeMap::new();
     for path in args.all("result") {
@@ -803,6 +819,7 @@ async fn dispatch(words: Vec<String>, vault: &Vault) -> Result<()> {
         "judge" => judge_command(&args, vault).await,
         "standard" => standard::determine_command(&args, vault).await,
         "standard-compare" => standard::compare_command(&args),
+        "standard-uses" => uses::command(&args),
         "update" => update_command(&args, vault).await,
         "repeats" => {
             let report = repeats::run(&args.work()?).await?;

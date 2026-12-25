@@ -32,6 +32,8 @@ prompts![
     "judge",
     "determine_standard",
     "standard_use",
+    "standard_short",
+    "check_standard",
     "draft_ours",
     "draft_native",
     "deliver_edit",
@@ -55,6 +57,8 @@ pub enum Unit {
     Verify,
     /// 拿不准的发现再问几票。
     Unsure,
+    /// 把已有的发现照审阅标准复核一遍。
+    Check,
     /// 写成文的交稿，拿去盲评。
     Draft,
     /// 只用于改稿后更新旧结论。
@@ -71,7 +75,7 @@ pub struct Step {
     pub unit: Unit,
     #[serde(default)]
     pub prompt: String,
-    /// `window`：每块多少字；`group`：几份一组；`unsure`：最多几票。
+    /// `window`：每块多少字；`group`：几份一组；`unsure`：最多几票；`check`：几条一次。
     #[serde(default)]
     pub size: usize,
     /// 把上一块的交接单带给下一块。
@@ -80,16 +84,19 @@ pub struct Step {
     /// 带上账本（章记录和事实）。
     #[serde(default)]
     pub ledger: bool,
-    /// 每次附带 `rules`、`skills` 或 `standard`（这本书的审阅标准）。
+    /// 每次附带 `rules`、`skills`、`standard`（这本书的审阅标准）或 `standard-short`（截短的）。
     #[serde(default)]
     pub attach: String,
     /// 每次最多附带几条，多出的另分一批。
     #[serde(default)]
     pub per_request: usize,
     /// `verify`：候选从哪来。`found` 是前面步骤产出的；`list` 是清单里的跨章条目和陷阱。
-    /// `unsure`：`given` 是接着别的试验的发现问。
+    /// `unsure`、`check`：`given` 是接着别的试验的发现问。
     #[serde(default)]
     pub source: String,
+    /// `check`：只复核这几类，空着是全部。
+    #[serde(default)]
+    pub only: String,
     /// `verify`：两端分开问。
     #[serde(default)]
     pub separate: bool,
