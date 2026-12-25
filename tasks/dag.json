@@ -991,7 +991,14 @@
         "crates/ai7-marks/**",
         "web/src/features/marks/**",
         "web/tests/marks/**",
-        "tests/fast/marks/**"
+        "tests/fast/marks/**",
+        "crates/ai7-manuscript/src/edit/reads.rs",
+        "crates/ai7-manuscript/src/edit/history.rs",
+        "tests/fast/edit/**",
+        "web/tests/channel/editor.spec.ts",
+        "web/tests/framework/framework.spec.ts",
+        "web/tests/manuscript/drafts.spec.ts",
+        "web/tests/shell/pages.spec.ts"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-4",
@@ -1001,7 +1008,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && pnpm --dir web exec playwright test --project=chromium tests/marks",
       "card_path": "tasks/cards/T-205.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-206",
