@@ -10,7 +10,8 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::{
     Failed,
-    compose::Comment,
+    marks::Comment,
+    write::unwritable,
     xml::{El, Part, Patches, W, W14, attribute, escape},
 };
 
@@ -208,7 +209,7 @@ impl<'a> Package<'a> {
         });
         let entry = format!(
             "<Relationship Id=\"{id}\" Type=\"{relationship}\" Target=\"/{}\"/>",
-            attribute(target)?
+            attribute(target).map_err(unwritable)?
         );
         let table = append(table, &[], &entry)?;
         self.write(&name, table)?;
@@ -218,7 +219,7 @@ impl<'a> Package<'a> {
             .ok_or_else(|| Failed::broken("原件缺内容类型表"))?;
         let entry = format!(
             "<Override PartName=\"/{}\" ContentType=\"{content_type}\"/>",
-            attribute(target)?
+            attribute(target).map_err(unwritable)?
         );
         let types = append(types, &[], &entry)?;
         self.write(TYPES, types)
@@ -280,8 +281,8 @@ impl<'a> Package<'a> {
         Ok(out.finish().map_err(zipped)?.into_inner())
     }
 
-    /// 记下导出号。
-    pub(super) fn number(&mut self, number: &str) -> Result<(), Failed> {
+    /// 记下导出号。空的是不留：原来有的也去掉。
+    pub(super) fn number(&mut self, number: Option<&str>) -> Result<(), Failed> {
         let rel = self.rels("")?;
         let rel = rel.iter().find(|one| one.kind == "custom-properties");
         let name = rel
@@ -289,6 +290,10 @@ impl<'a> Package<'a> {
             .to_string();
         let existing = self.text(&name)?;
         let fresh = existing.is_none();
+        let listed = existing.as_ref().is_some_and(|one| one.contains(PROPERTY));
+        if number.is_none() && !listed {
+            return Ok(());
+        }
         let source = existing.unwrap_or_else(|| {
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Properties \
              xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\" \
@@ -306,6 +311,9 @@ impl<'a> Package<'a> {
             }
         }
         let source = patches.apply(&part.source, 0..part.source.len())?;
+        let Some(number) = number else {
+            return self.write(&name, source);
+        };
         let property = format!(
             "<property fmtid=\"{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}\" pid=\"{next}\" \
              name=\"{PROPERTY}\"><vt:lpwstr xmlns:vt=\"http://schemas.openxmlformats.org/\
@@ -328,7 +336,7 @@ impl<'a> Package<'a> {
 /// 批注部件要改的。
 pub(super) struct Comments<'a> {
     pub new: &'a [Comment],
-    pub dropped: &'a HashSet<String>,
+    pub dropped: HashSet<String>,
     /// 原有批注的号、段号和“已解决”要改成什么。
     pub done: HashMap<String, bool>,
     /// 原有批注里要带出新回复、却没有段号的：号到给它的段号。
@@ -353,21 +361,21 @@ fn comment_xml(comment: &Comment) -> Result<String, Failed> {
     let mut out = format!(
         "<w:comment w:id=\"{}\" w:author=\"{}\"",
         comment.number,
-        attribute(&comment.signer)?
+        attribute(&comment.signer).map_err(unwritable)?
     );
     let id = format!("{:08X}", comment.number);
     let _ = write!(
         out,
         " w:date=\"{}\"><w:p w14:paraId=\"{id}\" w14:textId=\"77777777\"><w:r><w:annotationRef/>\
          </w:r><w:r>",
-        attribute(&comment.date)?
+        attribute(&comment.date).map_err(unwritable)?
     );
     for (nth, line) in comment.text.split('\n').enumerate() {
         if nth > 0 {
             out.push_str("<w:br/>");
         }
         out.push_str("<w:t xml:space=\"preserve\">");
-        escape(line, &mut out)?;
+        escape(line, &mut out).map_err(unwritable)?;
         out.push_str("</w:t>");
     }
     out.push_str("</w:r></w:p></w:comment>");
@@ -574,6 +582,23 @@ pub(super) fn comments(
         package.write(&name, source)?;
         if fresh {
             package.register(main, &name, &relationship, &content_type)?;
+        }
+    }
+    // 删掉的批注在这里按 durableId 记着时间。
+    if let Some(rel) = find("commentsExtensible").filter(|_| !durable.is_empty())
+        && let Some(bytes) = package.read(&rel.target)?
+    {
+        let part = Part::parse(bytes)?;
+        let mut patches = Patches::default();
+        for one in &part.root.kids {
+            let id = one.attrs.iter().find(|one| one.0.ends_with(":durableId"));
+            if id.is_some_and(|id| durable.contains(&id.1)) {
+                patches.replace(one.range(), "");
+            }
+        }
+        if !patches.is_empty() {
+            let source = patches.apply(&part.source, 0..part.source.len())?;
+            package.write(&rel.target, source)?;
         }
     }
     Ok(())

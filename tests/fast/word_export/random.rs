@@ -1,0 +1,535 @@
+//! 随机拼的稿子随机改，三种选项各导一遍。种子固定，失败了照种子重来。
+//!
+//! 该是什么从现稿直接算，文件用 [`reader`] 自己的读法读：字、注号和图的位置、批注圈着哪几个字。
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use ai7_docx::{
+    export::{Built, ExportOptions, Failed, Mark},
+    import::RevisionChoice::{AsMarks, IntoText},
+};
+use ai7_protocol::{
+    ids::ParagraphId,
+    ops::{
+        manuscript::{Anchor, Anchored, Part},
+        marks::{MarkKind, MarkState},
+    },
+};
+
+use super::{
+    Book,
+    make::{bold, docx, para, plain, run},
+    reader::{self, Line, View},
+};
+
+const SEEDS: std::ops::Range<u64> = 0..200;
+const BODY: &str = "word/document.xml";
+
+/// 固定种子的小随机数。
+struct Dice(u64);
+
+impl Dice {
+    fn under(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) as usize) % n.max(1)
+    }
+
+    fn words(&mut self, count: usize) -> String {
+        let all: Vec<char> = "潮水记得每一条船灯塔建于光绪年间雾散很慢的是了，。"
+            .chars()
+            .collect();
+        (0..count).map(|_| all[self.under(all.len())]).collect()
+    }
+}
+
+/// 随机拼一份：批注、脚注、图、空行、挨着的两个人的修订、作者并过和拆过的段。
+struct Maker {
+    dice: Dice,
+    id: u32,
+    notes: String,
+    comments: String,
+    count: u32,
+}
+
+impl Maker {
+    fn next(&mut self) -> u32 {
+        self.id += 1;
+        self.id
+    }
+
+    fn revision(&mut self, name: &str, who: &str) -> String {
+        let id = self.next();
+        format!("w:{name} w:id=\"{id}\" w:author=\"{who}\" w:date=\"2026-01-01T00:00:00Z\"")
+    }
+
+    fn inserted(&mut self, who: &str) -> String {
+        let open = self.revision("ins", who);
+        let count = 1 + self.dice.under(4);
+        format!("<{open}>{}</w:ins>", run(&self.dice.words(count)))
+    }
+
+    fn deleted(&mut self, who: &str) -> String {
+        let open = self.revision("del", who);
+        let count = 1 + self.dice.under(4);
+        let words = self.dice.words(count);
+        format!("<{open}><w:r><w:delText>{words}</w:delText></w:r></w:del>")
+    }
+
+    fn piece(&mut self) -> String {
+        let count = 1 + self.dice.under(6);
+        let words = run(&self.dice.words(count));
+        match self.dice.under(18) {
+            0 | 1 => {
+                let id = self.next();
+                let text = plain(&format!("注{id}。"));
+                self.notes += &format!("<w:footnote w:id=\"{id}\">{text}</w:footnote>");
+                format!("{words}<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
+            }
+            2 | 3 => {
+                let id = self.next();
+                format!(
+                    "<w:r><w:drawing><a:blip xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" r:embed=\"rI{id}\"/></w:drawing></w:r>"
+                )
+            }
+            4 => self.inserted("甲") + &self.inserted("乙"),
+            5 => self.inserted("甲") + &self.deleted("乙"),
+            6 => self.deleted("甲") + &self.inserted("甲"),
+            7 => self.inserted("甲"),
+            8 => self.deleted("乙"),
+            9..=11 => {
+                let id = self.count;
+                self.count += 1;
+                let text = plain(&format!("原批{id}。"));
+                self.comments += &format!(
+                    "<w:comment w:id=\"{id}\" w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\">{text}</w:comment>"
+                );
+                format!(
+                    "<w:commentRangeStart w:id=\"{id}\"/>{words}<w:commentRangeEnd w:id=\"{id}\"/>\
+                     <w:r><w:commentReference w:id=\"{id}\"/></w:r>"
+                )
+            }
+            12 => format!(
+                "<w:hyperlink w:anchor=\"a\">{words}{}</w:hyperlink>",
+                bold("链")
+            ),
+            _ => words,
+        }
+    }
+
+    fn paragraph(&mut self) -> String {
+        let count = 1 + self.dice.under(4);
+        let inner: String = (0..count).map(|_| self.piece()).collect();
+        let mark = match self.dice.under(12) {
+            0 => format!("<w:rPr><{}/></w:rPr>", self.revision("del", "甲")),
+            1 => format!("<w:rPr><{}/></w:rPr>", self.revision("ins", "甲")),
+            _ => String::new(),
+        };
+        para(&format!("<w:pPr>{mark}</w:pPr>{inner}"))
+    }
+
+    fn body(&mut self) -> String {
+        let count = 4 + self.dice.under(7);
+        let one = |_| match self.dice.under(6) {
+            0 => "<w:p/>".to_string(),
+            _ => self.paragraph(),
+        };
+        (0..count).map(one).collect::<String>() + &plain("末段。")
+    }
+}
+
+fn length(book: &Book, at: usize) -> usize {
+    Book::units(&book.paragraphs[at].text) as usize
+}
+
+/// 改一下。只动正文。
+fn edit(book: &mut Book, dice: &mut Dice) {
+    let count = bodies(book);
+    let at = dice.under(count);
+    let size = length(book, at);
+    match dice.under(8) {
+        0..=2 => {
+            let start = dice.under(size + 1);
+            let end = (start + dice.under(4)).min(size);
+            let new = dice.under(4);
+            let new = dice.words(new);
+            book.change(at, start as u32, end as u32, &new);
+        }
+        3 | 4 => drop(book.cut(at, dice.under(size + 1) as u32)),
+        5 if at + 1 < count => book.merge(at),
+        6 if count > 3 => book.remove(at),
+        7 => book.shift(at, dice.under(count)),
+        _ => {
+            let new = dice.words(4);
+            book.insert(at, &new);
+            book.paragraphs[at].part = Part::Body;
+        }
+    }
+}
+
+fn bodies(book: &Book) -> usize {
+    let mut all = book.paragraphs.iter();
+    all.position(|one| one.part != Part::Body)
+        .unwrap_or(book.paragraphs.len())
+}
+
+/// 作者的建议处置几条，再添几条建议和批注。
+fn mark(book: &mut Book, dice: &mut Dice) {
+    for at in 0..book.marks.len() {
+        let one = book.marks[at].clone();
+        if one.kind != MarkKind::Suggestion || !one.placed {
+            continue;
+        }
+        match dice.under(4) {
+            0 => book.marks[at].state = MarkState::Rejected,
+            1 => {
+                let paragraph = book.paragraphs.iter().position(|p| p.id == one.paragraph);
+                let words = one.replacement.unwrap();
+                book.marks[at].state = MarkState::Accepted;
+                book.change(paragraph.unwrap(), one.start, one.end, &words);
+            }
+            _ => {}
+        }
+    }
+    for nth in 0..dice.under(4) {
+        let at = dice.under(bodies(book));
+        let size = length(book, at);
+        if size < 2 {
+            continue;
+        }
+        let start = dice.under(size) as u32;
+        let end = (start + 1 + dice.under(3) as u32).min(size as u32);
+        let id = book.paragraphs[at].id;
+        let new = dice.words(2);
+        let mark = match nth % 2 {
+            0 if touching(book, id, start, end) => continue,
+            0 => book.suggest(at, "", &new),
+            _ => book.comment(at, "", &format!("新批{nth}。")),
+        };
+        (mark.start, mark.end) = (start, end);
+    }
+}
+
+fn open_in(book: &Book, id: ParagraphId) -> impl Iterator<Item = &Mark> {
+    let all = book.marks.iter().filter(move |one| one.paragraph == id);
+    all.filter(|one| one.placed && one.kind == MarkKind::Suggestion && one.state == MarkState::Open)
+}
+
+/// 有建议挨着这一截。
+fn touching(book: &Book, id: ParagraphId, start: u32, end: u32) -> bool {
+    open_in(book, id).any(|one| one.start <= end && one.end >= start)
+}
+
+/// 一样东西在第几个字以前：最早、最晚。
+type Spot = (usize, usize);
+
+/// 一段该读出来的：字，注号和图。
+struct Wanted {
+    id: ParagraphId,
+    text: Vec<char>,
+    /// 同一个位置上的几条插入：从第几个字起，各是什么。谁在前都算对。
+    ties: Vec<(usize, Vec<Vec<char>>)>,
+    things: Vec<(Spot, String)>,
+    /// 用过的建议，照先后：起、止、换上的字数。
+    swaps: Vec<(usize, usize, usize)>,
+}
+
+/// 这几截排成某一种先后，正好是这些字。
+fn shuffled(text: &[char], left: &[Vec<char>]) -> bool {
+    let first = |nth: usize| {
+        let mut rest = left.to_vec();
+        let one = rest.remove(nth);
+        text.strip_prefix(&*one)
+            .is_some_and(|after| shuffled(after, &rest))
+    };
+    text.is_empty() && left.is_empty() || (0..left.len()).any(first)
+}
+
+impl Wanted {
+    fn reads(&self, found: &[char]) -> bool {
+        let mut at = 0;
+        let ties = self.ties.iter().all(|(from, parts)| {
+            let to = from + parts.iter().map(Vec::len).sum::<usize>();
+            let same = found.get(at..*from) == Some(&self.text[at..*from]);
+            at = to;
+            same && found
+                .get(*from..to)
+                .is_some_and(|text| shuffled(text, parts))
+        });
+        ties && found.get(at..) == Some(&self.text[at..])
+    }
+
+    /// 现稿第几个字，用过建议以后在第几个字以前。挨着的建议，换上的字在前在后都算对。
+    fn spot(&self, at: usize) -> Spot {
+        let mut shift = 0;
+        let mut near: Option<Spot> = None;
+        for &(start, end, size) in self.swaps.iter().take_while(|one| one.0 <= at) {
+            let from = (start as isize + shift) as usize;
+            if end >= at {
+                near = Some((near.map_or(from, |one| one.0), from + size));
+            }
+            shift += size as isize - (end - start) as isize;
+        }
+        let here = (at as isize + shift) as usize;
+        near.unwrap_or((here, here))
+    }
+}
+
+/// 现稿的正文，`suggested` 是用上哪几条建议。
+fn wanted(book: &Book, suggested: &HashSet<ai7_protocol::ids::MarkId>) -> Vec<Wanted> {
+    let mut numbers = HashMap::new();
+    for one in &book.paragraphs {
+        if one.part == Part::Footnote {
+            // 注文写着自己的号：“注12。”
+            let number: String = one.text.chars().filter(char::is_ascii_digit).collect();
+            numbers.insert(one.id, number);
+        }
+    }
+    let name = |one: &Anchor| match &one.what {
+        Anchored::Note { note } => format!("[{}]", numbers[note]),
+        Anchored::Image { source, .. } => format!("[{source}]"),
+        other => panic!("没有拼过这种：{other:?}"),
+    };
+    let mut out = Vec::new();
+    for one in book.paragraphs.iter().filter(|one| one.part == Part::Body) {
+        let old: Vec<char> = one.text.chars().collect();
+        let mut mine: Vec<&Mark> = open_in(book, one.id)
+            .filter(|one| suggested.contains(&one.id))
+            .collect();
+        mine.sort_by_key(|one| (one.start, one.end));
+        let (mut text, mut at) = (Vec::new(), 0);
+        let (mut swaps, mut ties) = (Vec::new(), Vec::new());
+        // 稿件里全是一个码元的字。
+        for mark in mine {
+            let (start, end) = (mark.start as usize, mark.end as usize);
+            let new: Vec<char> = mark.replacement.as_deref().unwrap().chars().collect();
+            text.extend(&old[at..start]);
+            if start == end {
+                match swaps.last() {
+                    Some(&(from, to, _)) if (from, to) == (start, end) => {}
+                    _ => ties.push((text.len(), Vec::new())),
+                }
+                ties.last_mut().unwrap().1.push(new.clone());
+            }
+            swaps.push((start, end, new.len()));
+            text.extend(new);
+            at = end;
+        }
+        text.extend(&old[at..]);
+        let mut one = Wanted {
+            id: one.id,
+            text,
+            ties,
+            things: Vec::new(),
+            swaps,
+        };
+        let anchors = book.paragraphs.iter().find(|p| p.id == one.id).unwrap();
+        for anchor in &anchors.anchors {
+            let spot = one.spot(anchor.at as usize);
+            one.things.push((spot, name(anchor)));
+        }
+        out.push(one);
+    }
+    out
+}
+
+/// 字对得上，注号和图落在该在的地方。`optional` 里的（作者自己删掉的）可以没有。
+fn compare(found: &[Line], wanted: &[Wanted], optional: &HashSet<String>) -> Result<(), String> {
+    let gone = |one: &&Wanted| {
+        one.text.is_empty() && one.things.iter().all(|one| optional.contains(&one.1))
+    };
+    let still: Vec<&Wanted> = wanted.iter().filter(|one| !gone(one)).collect();
+    let solid =
+        |one: &&Line| !one.text.is_empty() || one.things.iter().any(|one| one.1.starts_with('['));
+    let found: Vec<&Line> = found.iter().filter(solid).collect();
+    let show = |all: &[char]| all.iter().collect::<String>();
+    if found.len() != still.len() {
+        let found: Vec<String> = found.iter().map(|one| show(&one.text)).collect();
+        let still: Vec<String> = still.iter().map(|one| show(&one.text)).collect();
+        return Err(format!("段数：{found:?}\n该是 {still:?}"));
+    }
+    for (found, wanted) in found.iter().zip(still) {
+        if !wanted.reads(&found.text) {
+            return Err(format!("{}\n该是 {}", found.show(), show(&wanted.text)));
+        }
+        let things = found.things.iter().filter(|one| one.1.starts_with('['));
+        let mut things: BTreeMap<&str, usize> = things.map(|one| (&*one.1, one.0)).collect();
+        for (spot, name) in &wanted.things {
+            match things.remove(&**name) {
+                Some(at) if at >= spot.0 && at <= spot.1 => {}
+                None if optional.contains(name) => {}
+                at => return Err(format!("{}：{name} 该在 {spot:?}，在 {at:?}", found.show())),
+            }
+        }
+        if !things.is_empty() {
+            return Err(format!("{}：多出 {things:?}", found.show()));
+        }
+    }
+    Ok(())
+}
+
+/// 位置认准的批注，一条条看圈着哪一段的哪几个字。
+fn covers(book: &Book, built: &Built, found: &[Line], wanted: &[Wanted]) -> Result<(), String> {
+    let mut numbers: HashMap<String, String> = HashMap::new();
+    for row in &built.ledger {
+        let one = row.comment.as_ref().filter(|_| row.removed.is_none());
+        if let Some(one) = one {
+            numbers.insert(format!("{:?}", row.mark), one.number.to_string());
+        }
+    }
+    for mark in &book.marks {
+        let body = mark.body.as_deref().unwrap_or_default();
+        if mark.kind != MarkKind::Comment || !mark.placed {
+            continue;
+        }
+        // 原有的批注文里写着自己的号：“原批3。”
+        let id = match body.strip_prefix("原批") {
+            Some(rest) => rest.trim_end_matches('。').to_string(),
+            None => match numbers.get(&format!("{:?}", mark.id)) {
+                Some(number) => number.clone(),
+                // 按作者的修订写的说明，那处修订原样还在，就不用再写。
+                None if !body.starts_with("新批") => continue,
+                None => return Err(format!("批注没有进账：{:?}", built.left_out)),
+            },
+        };
+        let paragraph = wanted.iter().position(|one| one.id == mark.paragraph);
+        let paragraph = paragraph.ok_or("批注的段不在了")?;
+        let place = |name: String| {
+            found.iter().enumerate().find_map(|(line, one)| {
+                let at = one.things.iter().find(|one| one.1 == name)?.0;
+                Some((line, at))
+            })
+        };
+        let wrong = |why: &str| {
+            let lines: Vec<String> = found.iter().map(Line::show).collect();
+            Err(format!(
+                "批注 {id} {why}：{lines:#?}\n该在 {:?} {}..{}",
+                wanted[paragraph].text.iter().collect::<String>(),
+                mark.start,
+                mark.end
+            ))
+        };
+        let (Some(start), Some(end)) = (place(format!("‹{id}")), place(format!("{id}›")))
+        else {
+            return wrong("没有");
+        };
+        // 同一段：前面有字的段一样多。
+        let filled = |at: usize| {
+            found[..at]
+                .iter()
+                .filter(|one| !one.text.is_empty())
+                .count()
+        };
+        let before = wanted[..paragraph]
+            .iter()
+            .filter(|one| !one.text.is_empty())
+            .count();
+        if start.0 != end.0 || filled(start.0) != before {
+            return wrong("不在那一段");
+        }
+        let (low, high) = (
+            wanted[paragraph].spot(mark.start as usize),
+            wanted[paragraph].spot(mark.end as usize),
+        );
+        if start.1 < low.0 || start.1 > low.1 || end.1 < high.0 || end.1 > high.1 {
+            return wrong("圈错了字");
+        }
+    }
+    Ok(())
+}
+
+fn lines(bytes: &[u8], view: View) -> Vec<Line> {
+    reader::lines(&reader::parse(&reader::unzip(bytes)[BODY]), view)
+}
+
+/// 只看字、注号和图，不看批注。
+fn plainly(all: Vec<Line>) -> Vec<String> {
+    let all = all.into_iter().map(|mut one| {
+        one.things.retain(|one| one.1.starts_with('['));
+        one.show()
+    });
+    all.filter(|one| !one.is_empty()).collect()
+}
+
+fn check(book: &Book, options: ExportOptions, built: &Built) -> Result<(), String> {
+    reader::sound(&built.bytes);
+    reader::lawful(&built.bytes);
+    let left: HashSet<_> = built.left_out.iter().map(|one| one.0).collect();
+    let suggested = match options.suggestions {
+        true => {
+            let all = book.marks.iter().map(|one| one.id);
+            all.filter(|one| !left.contains(one)).collect()
+        }
+        false => HashSet::new(),
+    };
+    // 原件里作者删掉的注号和图。
+    let names = |view| -> HashSet<String> {
+        let all = lines(&book.original, view).into_iter();
+        all.flat_map(|one| one.things).map(|one| one.1).collect()
+    };
+    let optional = &names(View::Reject) - &names(View::Accept);
+    let accepted = lines(&built.bytes, View::Accept);
+    let wanted_now = wanted(book, &suggested);
+    compare(&accepted, &wanted_now, &optional)?;
+    if options.comments {
+        covers(book, built, &accepted, &wanted_now)?;
+    }
+    let rejected = lines(&built.bytes, View::Reject);
+    if options.show_edits {
+        // 全部拒绝就是原件。
+        let (found, original) = (
+            plainly(rejected),
+            plainly(lines(&book.original, View::Reject)),
+        );
+        return match found == original {
+            true => Ok(()),
+            false => Err(format!("拒绝以后 {found:?}\n该是 {original:?}")),
+        };
+    }
+    // 不记修订：全部拒绝就是没用建议的现稿。作者插的注号拒绝以后可以没有。
+    let author = &names(View::Accept) - &names(View::Reject);
+    let optional = &optional | &author;
+    compare(&rejected, &wanted(book, &HashSet::new()), &optional)
+}
+
+#[test]
+fn any_mess_of_edits_reads_back_as_the_manuscript() {
+    let shown = ExportOptions {
+        suggestions: true,
+        comments: true,
+        notes: false,
+        show_edits: true,
+    };
+    let hidden = ExportOptions {
+        show_edits: false,
+        ..shown
+    };
+    for seed in SEEDS {
+        let mut maker = Maker {
+            dice: Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            id: 1,
+            notes: String::new(),
+            comments: String::new(),
+            count: 0,
+        };
+        let body = maker.body();
+        let parts = [("footnotes", &*maker.notes), ("comments", &*maker.comments)];
+        let choice = [IntoText, AsMarks][maker.dice.under(2)];
+        let mut book = Book::open(docx(&body, &parts), choice);
+        for _ in 0..maker.dice.under(7) {
+            edit(&mut book, &mut maker.dice);
+        }
+        mark(&mut book, &mut maker.dice);
+        for options in [shown, hidden, ExportOptions::CLEAN] {
+            let why = match book.build(options) {
+                Ok(built) => check(&book, options, &built).err(),
+                Err(Failed::Blocked(blocked)) => Some(format!("{blocked:?}")),
+                Err(other) => Some(format!("{other:?}")),
+            };
+            if let Some(why) = why {
+                panic!("种子 {seed} {choice:?} {options:?}：{why}\n{body}");
+            }
+        }
+    }
+}

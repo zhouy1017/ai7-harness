@@ -4,6 +4,8 @@ mod book;
 mod edits;
 mod make;
 mod marks;
+mod places;
+mod random;
 mod reader;
 mod round_trip;
 

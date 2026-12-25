@@ -92,8 +92,12 @@ fn words(text: &str, dice: &mut Dice) -> Option<String> {
 
 fn mess(book: &mut Book, dice: &mut Dice) {
     for _ in 0..1 + dice.under(8) {
-        let count = book.paragraphs.len();
-        let at = dice.under(count);
+        // 表格里的段一动就整份拒绝，另有用例。
+        let free = |one: &usize| book.paragraphs[*one].cell.is_none();
+        let free: Vec<usize> = (0..book.paragraphs.len()).filter(free).collect();
+        let Some(&at) = free.get(dice.under(free.len())) else {
+            return;
+        };
         let same = |book: &Book, other: usize| {
             book.paragraphs.get(other).is_some_and(|one| {
                 (one.part, one.cell) == (book.paragraphs[at].part, book.paragraphs[at].cell)
@@ -113,17 +117,11 @@ fn mess(book: &mut Book, dice: &mut Dice) {
             (2, _) if same(book, at + 1) => book.merge(at),
             (3, _) if same(book, at + 1) || (at > 0 && same(book, at - 1)) => {
                 if book.paragraphs[at].anchors.is_empty() {
-                    book.paragraphs.remove(at);
+                    book.remove(at);
                 }
             }
-            (4, _) => {
-                book.insert(at + 1, "新添的一段。");
-                book.paragraphs[at + 1].cell = book.paragraphs[at].cell;
-            }
-            (5, _) if same(book, at + 1) && book.paragraphs[at].anchors.is_empty() => {
-                let moved = book.paragraphs.remove(at);
-                book.paragraphs.insert(at + 1, moved);
-            }
+            (4, _) => book.insert(at + 1, "新添的一段。"),
+            (5, _) if same(book, at + 1) => book.shift(at, at + 1),
             (6, _) => book.paragraphs[at].level = dice.under(4) as u32,
             _ => {}
         }
@@ -141,7 +139,7 @@ fn every_sample_edited_at_random() {
         "SampleBooks/sample1.docx",
         "SampleBooks/luxun-zhaohua-xishi.docx",
     ];
-    let mut refused = std::collections::BTreeMap::new();
+    let mut refused = Vec::new();
     let mut wrong = Vec::new();
     let mut tried = 0;
     for (number, name) in samples.iter().enumerate() {
@@ -184,13 +182,15 @@ fn every_sample_edited_at_random() {
                 tried += 1;
                 let built = match book.build(options) {
                     Ok(built) => built,
-                    Err(Failed::Refused { detail, .. }) => {
-                        refused.entry(detail).or_insert((name, choice, seed, 0)).3 += 1;
+                    Err(Failed::Cancelled) => unreachable!(),
+                    Err(why) => {
+                        let why = format!("{why:?}");
+                        refused.push((name, choice, seed, why));
                         continue;
                     }
-                    Err(Failed::Cancelled) => unreachable!(),
                 };
                 reader::sound(&built.bytes);
+                reader::lawful(&built.bytes);
                 // 独立读法再对一遍原稿：记修订时全部拒绝就是原件。
                 if choice == RevisionChoice::IntoText && options.show_edits {
                     for (_, part) in PARTS {
@@ -212,13 +212,6 @@ fn every_sample_edited_at_random() {
         }
     }
     println!("试了 {tried} 次");
-    // 眼下唯一拒得有道理的一种：原件里由几段连成的一段又被挪了地方。
-    assert!(
-        refused.keys().all(|one| one.contains("由几段连成")),
-        "{refused:?}"
-    );
-    for (detail, (name, choice, seed, count)) in &refused {
-        println!("拒绝 {count} 次：{detail}（例：{name} {choice:?} 种子 {seed}）");
-    }
+    assert!(refused.is_empty(), "{refused:?}");
     assert!(wrong.is_empty(), "{wrong:?}");
 }

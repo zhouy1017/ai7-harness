@@ -2,7 +2,7 @@
 //!
 //! 只改要改的地方，别的字节照抄。“要改”的比对对象是用同一版 [`PARSER`] 重读原件得到的稿件，
 //! 不是库里另记的东西。写好以后自检：全部接受修订等于现在的稿件（带建议的，加上那些建议），
-//! 全部拒绝等于原稿；对不上就不交文件。
+//! 全部拒绝等于原稿，注号、图片和批注都落在该在的地方；对不上就不交文件。
 //!
 //! 不碰数据库：要的东西由 [`Request`] 交进来，导出账作为数据交出去。入口是 [`build`]，
 //! 写盘是 [`save`]。
@@ -11,10 +11,12 @@ mod build;
 mod check;
 mod compose;
 mod flatten;
+mod leaves;
+mod marks;
 mod package;
+mod pair;
 mod plan;
 mod save;
-mod units;
 mod write;
 mod xml;
 
@@ -57,6 +59,7 @@ pub struct Origin {
 
 /// 一条标记。稿件里还在的都交进来，处置过的、位置待确认的也交：
 /// 原作者的批注没有交进来，就当编辑删掉了，从文件里去掉。
+/// 原作者的批注和建议靠署名、内容和位置认回原件里的那一条。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
     pub id: MarkId,
@@ -99,6 +102,9 @@ pub struct Request<'a> {
     pub options: ExportOptions,
     /// 导出的时间，Unix 秒。写在编辑的修订上。
     pub at: i64,
+    /// 编辑所在的地方比世界时早几秒，国内是 28800。Word 自己就把当地时间写成带 `Z` 的，
+    /// 照它的写法，不然审阅窗格里显示的时间差几个小时。只管写进文件的时间，账里仍是 Unix 秒。
+    pub offset: i32,
 }
 
 /// 写好并核对过的文件和它的账。
@@ -176,6 +182,77 @@ pub enum Failed {
         why: ExportFailed,
         detail: String,
     },
+    /// 稿件里有一处写不回 Word。再导一次还是这样，编辑得先改那一段。
+    Blocked(Blocked),
+}
+
+/// 稿件里的哪一处写不回去。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocked {
+    pub why: BlockedWhy,
+    /// 已经不在稿件里的段没有号；毛病在批注里的也没有。
+    pub paragraph: Option<ParagraphId>,
+    /// 那一段开头的几个字。空的是没有字的段。
+    pub words: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockedWhy {
+    /// 表格里的段改过、删过、挪过，或者往表格里加了段。
+    Table,
+    /// Word 存不下的控制字符。
+    Character(char),
+    /// 有一处注号、图片或公式，原件里没有这一个。
+    Stranger,
+    /// 只改了一半的地方和图或注号是一个整体，拆不开。
+    Mixed,
+    /// 注文里新加了段，原件里却没有这种注。
+    Nowhere,
+    /// 写出来核对，这一段和稿件对不上。带着哪一样对不上，给日志看。
+    Mismatch(&'static str),
+}
+
+impl Blocked {
+    fn new(why: BlockedWhy, paragraph: Option<ParagraphId>, text: &str) -> Self {
+        let words = text.trim().chars().take(12);
+        let words = words.map(|one| if one.is_control() { ' ' } else { one });
+        Self {
+            why,
+            paragraph,
+            words: words.collect(),
+        }
+    }
+
+    /// 给编辑看的：哪一段、出了什么事、怎么绕开。
+    pub fn message(&self) -> String {
+        let place = match (&*self.words, self.paragraph) {
+            ("", None) => "有一条批注、回复或者署名".to_string(),
+            ("", _) => "一个没有字的段落".to_string(),
+            (words, Some(_)) => format!("“{words}”开头的那一段"),
+            (words, None) => format!("原来“{words}”开头的那一段"),
+        };
+        match self.why {
+            BlockedWhy::Table => format!(
+                "{place}在表格里，表格里的字现在写不回 Word。请把这一格恢复成原来的样子，想改的地方写成批注，再导出。"
+            ),
+            BlockedWhy::Character(one) => format!(
+                "{place}里有一个 Word 存不下的控制字符（U+{:04X}）。请删掉它，再导出。",
+                u32::from(one)
+            ),
+            BlockedWhy::Stranger => format!(
+                "{place}里有一处注号、图片或公式，在 Word 原件里找不到。请撤销这一段最近的改动，或者删掉那一处，再导出。"
+            ),
+            BlockedWhy::Mixed => format!(
+                "{place}里改到了一处带图或注号的特殊排版，拆不开。请撤销这一处改动，或者把整处删掉重打，再导出。"
+            ),
+            BlockedWhy::Nowhere => format!(
+                "{place}是新加的注文，Word 原件里没有这种注。请把它移到正文里或者写成批注，再导出。"
+            ),
+            BlockedWhy::Mismatch(_) => format!(
+                "{place}写进 Word 以后和稿件对不上，没有交出文件。请撤销这一段最近的改动，或者把改动写成批注，再导出。"
+            ),
+        }
+    }
 }
 
 impl Failed {
@@ -195,10 +272,12 @@ impl Failed {
         Self::refused(ExportFailed::OriginalMissing, detail)
     }
 
-    fn unwritable(one: char) -> Self {
-        Self::broken(format!(
-            "稿件里有 Word 存不下的控制字符 U+{:04X}",
-            u32::from(one)
-        ))
+    /// 协议里最接近的那一种。
+    pub fn why(&self) -> Option<ExportFailed> {
+        match self {
+            Self::Cancelled => None,
+            Self::Refused { why, .. } => Some(why.clone()),
+            Self::Blocked(_) => Some(ExportFailed::CheckFailed),
+        }
     }
 }

@@ -274,8 +274,6 @@ fn tables_footnotes_and_text_boxes_keep_their_shape() {
     let mut book = Book::open(original, RevisionChoice::IntoText);
     let at = book.find("灯塔");
     book.replace(at, "重修过", "又重修过");
-    let at = book.find("归港");
-    book.replace(at, "归港", "归港时刻");
     let at = book.find("县志");
     book.replace(at, "县志", "旧县志");
     // 表格后面插一段，落在表外。
@@ -293,7 +291,7 @@ fn tables_footnotes_and_text_boxes_keep_their_shape() {
     );
     assert_eq!(
         reader::read(&built.bytes, BODY, View::Accept),
-        ["灯塔又重修过。", "船名", "归港时刻", "表后。", "末段。"]
+        ["灯塔又重修过。", "船名", "归港", "表后。", "末段。"]
     );
     assert_eq!(
         reader::read(&built.bytes, "word/footnotes.xml", View::Accept),

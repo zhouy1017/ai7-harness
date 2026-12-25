@@ -1,0 +1,1658 @@
+//! 建议和批注：哪些带、哪些作者的原样留着、写在哪几个字上，和导出账。
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use ai7_protocol::{
+    ids::MarkId,
+    ops::marks::{MarkKind, MarkSource, MarkState, ModelTier},
+};
+use ai7_text::fingerprint;
+
+use super::{
+    BlockedWhy, Entry, Failed, LeftOut, Mark, Request, Written,
+    compose::{Alive, Book, Live, Region},
+    leaves::{Kind, Leaves, Role, is_deletion, is_insertion},
+    pair::{self, Had, Has},
+    plan::{At, Ed, Item, Sg, What, characters},
+    xml::El,
+};
+use crate::{
+    import::Annotation,
+    model::{self, Document, Inline, RevisionKind},
+};
+
+/// 编辑自己署的名。
+const EDITOR: &str = "编辑";
+/// 批注号落在这一段里：避开别的软件从小往大编的号。
+const LOW: u32 = 0x1000_0000;
+const HIGH: u32 = 0x7FFF_FFFE;
+
+/// 修订的署名和时间。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Signer {
+    pub name: String,
+    pub date: String,
+}
+
+/// 要写进文件的一条批注。
+#[derive(Debug, Clone)]
+pub(super) struct Comment {
+    pub number: u32,
+    /// 回的是哪一条批注的号。
+    pub parent: Option<String>,
+    pub signer: String,
+    pub date: String,
+    pub text: String,
+    pub resolved: bool,
+}
+
+/// 写成修订的一条建议。
+pub(super) struct Suggested<'a> {
+    pub mark: &'a Mark,
+    /// 现稿第几段的第几个字到第几个字。
+    pub paragraph: usize,
+    pub start: usize,
+    pub end: usize,
+    pub replacement: &'a str,
+    /// 作者的：原件重读出来的第几条。
+    base: Option<usize>,
+    /// 作者的：那一处修订在原件里排第几。别的排在最后。
+    turn: usize,
+    /// 原件里的那一处修订原样留着：哪个单元的第几处。
+    pub alive: Option<(usize, usize)>,
+}
+
+/// 写成批注的一条。
+struct Thread<'a> {
+    mark: &'a Mark,
+    from: At,
+    to: At,
+    text: String,
+}
+
+/// 原件自带、还留着的一条批注。
+struct Held<'a> {
+    /// 原件的第几条。
+    comment: usize,
+    /// 现稿里盖着哪里。有一部分没有着落的没有。
+    span: Option<(At, At)>,
+    /// 回复挂在头一部分上。
+    first: &'a Mark,
+    note: &'a Annotation,
+}
+
+/// 写出来以后批注该落在哪里，自检用。
+pub(super) struct Placed {
+    /// 批注的 `w:id`。
+    pub id: String,
+    pub from: At,
+    pub to: At,
+    /// 原件里就没有圈着字，导入时扩成了旁边的一个字。
+    pub point: bool,
+}
+
+pub(super) struct Marks<'a> {
+    /// 头一个是编辑自己。
+    pub signers: Vec<Signer>,
+    pub suggested: Vec<Suggested<'a>>,
+    pub live: Live,
+    threads: Vec<Thread<'a>>,
+    /// 按作者的修订写的说明：那一处的修订原样还在的，不用再写。
+    echoes: Vec<Thread<'a>>,
+    held: Vec<Held<'a>>,
+    /// 位置变过，写好以前要看一眼的。
+    moved: Vec<usize>,
+    /// 现稿哪几段、原件哪几个单元要重写。
+    pub needs: HashSet<usize>,
+    pub touched: HashSet<usize>,
+    /// 每条原有批注的起止和引用在原件的哪几段。
+    spots: Vec<Vec<usize>>,
+    /// 哪几条有范围，不只是一个引用点。
+    ranged: HashSet<usize>,
+    /// 每条原有批注归到最上面的哪一条。
+    tops: Vec<usize>,
+    pub dropped: HashSet<usize>,
+    /// 起止挪了地方、另写的原有批注。
+    pub moved_away: HashSet<usize>,
+    /// 原有批注新加的回复。
+    pub replies: HashMap<u32, Vec<u32>>,
+    pub done: Vec<(usize, bool)>,
+    pub comments: Vec<Comment>,
+    pub placed: Vec<Placed>,
+    pub ledger: Vec<Entry>,
+    pub left_out: Vec<(MarkId, LeftOut)>,
+    pub number: String,
+}
+
+fn name_of(source: &MarkSource) -> String {
+    match source {
+        MarkSource::Editor => EDITOR,
+        MarkSource::Model { tier, .. } => match tier {
+            Some(ModelTier::Low) => "AI7（低档模型）",
+            Some(ModelTier::Medium) => "AI7（中档模型）",
+            Some(ModelTier::High) => "AI7（高档模型）",
+            None => "AI7（模型）",
+        },
+        MarkSource::Author { name } => signed(name),
+    }
+    .to_string()
+}
+
+fn signed(name: &str) -> &str {
+    if name.is_empty() { "作者" } else { name }
+}
+
+/// Unix 秒写成 Word 用的时间。`offset` 是当地时间早几秒。
+fn time(at: i64, offset: i32) -> String {
+    let at = at.saturating_add(i64::from(offset));
+    let (days, seconds) = (at.div_euclid(86_400), at.rem_euclid(86_400));
+    // 公历换算：以三月为一年的开头，四百年一轮。
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day = z.rem_euclid(146_097);
+    let year = (day - day / 1460 + day / 36524 - day / 146_096) / 365;
+    let of_year = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let date = of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{date:02}T{:02}:{:02}:{:02}Z",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+/// 导出号：由原件、稿子、标记和选项算出，同样的东西号相同。
+fn export_number(request: &Request<'_>) -> String {
+    let mut sum = fingerprint(&format!("{:?}{:?}", request.options, request.choice));
+    let mut add = |text: &str| sum = fingerprint(&format!("{sum:032x}{text}"));
+    let original = request.original;
+    let halves = original.chunks(1 << 16).map(|chunk| {
+        let spelled: String = chunk.iter().map(|&byte| char::from(byte)).collect();
+        fingerprint(&spelled)
+    });
+    add(&halves
+        .fold(0_u128, |all, one| all.rotate_left(7) ^ one)
+        .to_string());
+    for one in request.paragraphs {
+        add(&format!(
+            "{}{}{:?}{}",
+            one.id, one.level, one.anchors, one.text
+        ));
+    }
+    for one in request.marks {
+        add(&format!(
+            "{}{:?}{:?}{}{}{}{:?}{:?}{:?}",
+            one.id,
+            one.kind,
+            one.state,
+            one.paragraph,
+            one.start,
+            one.end,
+            one.replacement,
+            one.body,
+            one.replies
+        ));
+    }
+    format!("{sum:032x}")
+}
+
+/// 取过的号。
+struct Numbers(HashSet<u32>);
+
+impl Numbers {
+    fn new(doc: &Document) -> Self {
+        let decimal = doc.comments.iter().filter_map(|one| one.id.parse().ok());
+        let hex = doc
+            .comments
+            .iter()
+            .flat_map(|one| [&one.para_id, &one.durable_id])
+            .chain(doc.paragraphs.iter().map(|one| &one.para_id))
+            .filter_map(|one| u32::from_str_radix(one.as_deref()?, 16).ok());
+        Self(decimal.chain(hex).collect())
+    }
+
+    fn take(&mut self, of: &str) -> u32 {
+        let span = u128::from(HIGH - LOW + 1);
+        let mut number = LOW + (fingerprint(of) % span) as u32;
+        while !self.0.insert(number) {
+            number = if number >= HIGH { LOW } else { number + 1 };
+        }
+        number
+    }
+}
+
+/// 每条批注归到最上面那一条。绕成圈的停在圈里。
+fn tops(comments: &[model::Comment]) -> Vec<usize> {
+    let mut known: Vec<Option<usize>> = vec![None; comments.len()];
+    let mut seen = vec![usize::MAX; comments.len()];
+    for start in 0..comments.len() {
+        let mut path = Vec::new();
+        let mut at = start;
+        let top = loop {
+            if let Some(top) = known[at] {
+                break top;
+            }
+            seen[at] = start;
+            path.push(at);
+            match comments[at].parent {
+                Some(parent) if parent < comments.len() && seen[parent] != start => at = parent,
+                _ => break at,
+            }
+        };
+        for one in path {
+            known[one] = Some(top);
+        }
+    }
+    let all = known.into_iter().enumerate();
+    all.map(|(at, top)| top.unwrap_or(at)).collect()
+}
+
+/// 原件的每一条建议是哪个单元的第几处修订。和导入数得一样；移动成不了原样留着的，没有。
+fn revisions(book: &Book<'_>) -> Vec<Option<(usize, usize)>> {
+    #[derive(Default)]
+    struct Change {
+        start: u32,
+        end: u32,
+        removed: String,
+        added: String,
+    }
+    let base = book.base;
+    let mut found = vec![None; base.suggestions.len()];
+    let mut at = 0;
+    while at < base.suggestions.len() {
+        let unit = book.unit_of[base.suggestions[at].paragraph];
+        let laids = &book.units[unit].laids;
+        let end = at + base.suggestions[at..].partition_point(|one| one.paragraph < laids.end);
+        let mut changes: BTreeMap<usize, Change> = BTreeMap::new();
+        let mut place = 0;
+        for paragraph in book.units[unit].paragraphs.clone() {
+            for inline in &book.doc.paragraphs[paragraph].content {
+                let Inline::Text(run) = inline else { continue };
+                let length = ai7_text::utf16_len(&run.text);
+                let entry = |changes: &mut BTreeMap<usize, Change>, revision| {
+                    changes.entry(revision).or_insert(Change {
+                        start: place,
+                        end: place,
+                        ..Default::default()
+                    });
+                };
+                match (run.revised.inserted, run.revised.deleted) {
+                    (None, None) => place += length,
+                    (None, Some(revision)) => {
+                        entry(&mut changes, revision);
+                        place += length;
+                        if let Some(change) = changes.get_mut(&revision) {
+                            change.removed.push_str(&run.text);
+                            change.end = place;
+                        }
+                    }
+                    (Some(revision), None) => {
+                        entry(&mut changes, revision);
+                        if let Some(change) = changes.get_mut(&revision) {
+                            change.added.push_str(&run.text);
+                        }
+                    }
+                    (Some(_), Some(_)) => {}
+                }
+            }
+        }
+        for (one, found) in base.suggestions[at..end].iter().zip(&mut found[at..end]) {
+            let start = base.paragraphs[one.paragraph].place.starts_at + one.start;
+            let same = changes.iter().find(|(revision, change)| {
+                book.doc.revisions[**revision].kind != RevisionKind::Move
+                    && (change.start, change.end - change.start) == (start, one.end - one.start)
+                    && change.removed == one.quote
+                    && change.added == one.replacement
+            });
+            if let Some(revision) = same.map(|one| *one.0) {
+                changes.remove(&revision);
+                *found = Some((unit, revision));
+            }
+        }
+        at = end;
+    }
+    found
+}
+
+/// 段落里有没有插入、删除的修订。文本框和公式里的不算，那归 `flatten` 管。
+fn revised(element: &El) -> bool {
+    element.kids.iter().any(|one| match one.name.as_str() {
+        "w:txbxContent" | "m:oMath" | "m:oMathPara" => false,
+        name => is_insertion(name) || is_deletion(name) || revised(one),
+    })
+}
+
+/// 原件里的一条批注导进来分成的几截：第几截、现在在现稿第几段、现在的样子。
+type Parts<'a> = BTreeMap<usize, Vec<(usize, Option<usize>, &'a Mark)>>;
+
+/// 是不是建议、署名和内容都一样的：原件里的第几条，现在的第几条。
+type Alike<'a> = HashMap<(bool, &'a str, &'a str), (Vec<usize>, Vec<usize>)>;
+
+impl<'a> Marks<'a> {
+    pub(super) fn new(book: &Book<'a>, elements: &[(&El, (bool, bool))]) -> Self {
+        let doc = book.doc;
+        let request = book.request;
+        let mut out = Self {
+            signers: vec![Signer {
+                name: EDITOR.to_string(),
+                date: time(request.at, request.offset),
+            }],
+            suggested: Vec::new(),
+            live: Live::new(),
+            threads: Vec::new(),
+            echoes: Vec::new(),
+            held: Vec::new(),
+            moved: Vec::new(),
+            needs: HashSet::new(),
+            touched: HashSet::new(),
+            spots: vec![Vec::new(); doc.comments.len()],
+            ranged: HashSet::new(),
+            tops: tops(&doc.comments),
+            dropped: HashSet::new(),
+            moved_away: HashSet::new(),
+            replies: HashMap::new(),
+            done: Vec::new(),
+            comments: Vec::new(),
+            placed: Vec::new(),
+            ledger: Vec::new(),
+            left_out: Vec::new(),
+            number: export_number(request),
+        };
+        if !doc.comments.is_empty() {
+            out.find_spots(doc, elements);
+        }
+        out.sort(book);
+        out.touch(book, elements);
+        out
+    }
+
+    fn find_spots(&mut self, doc: &Document, elements: &[(&El, (bool, bool))]) {
+        let numbers: HashMap<&str, usize> = doc
+            .comments
+            .iter()
+            .enumerate()
+            .map(|(at, one)| (&*one.id, at))
+            .collect();
+        for (at, (element, _)) in elements.iter().enumerate() {
+            element.walk(&mut |one| {
+                if matches!(
+                    one.name.as_str(),
+                    "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference"
+                ) && let Some(&comment) = one.attr("w:id").and_then(|id| numbers.get(id))
+                {
+                    self.spots[comment].push(at);
+                    if one.name == "w:commentRangeEnd" {
+                        self.ranged.insert(comment);
+                    }
+                }
+            });
+        }
+    }
+
+    /// 标记分开：写成修订的、写成批注的、原件自带的。
+    fn sort(&mut self, book: &Book<'a>) {
+        let request = book.request;
+        let options = request.options;
+        let base = book.base;
+        let sides = book.sides();
+        let wanted: Vec<&'a Mark> = request
+            .marks
+            .iter()
+            .filter(|mark| match mark.kind {
+                MarkKind::Suggestion => options.suggestions && mark.state == MarkState::Open,
+                MarkKind::Comment => {
+                    matches!(mark.state, MarkState::Open | MarkState::Resolved)
+                }
+                MarkKind::Note => {
+                    options.notes && matches!(mark.state, MarkState::Open | MarkState::Resolved)
+                }
+                MarkKind::Highlight => false,
+            })
+            .collect();
+
+        // 作者的那些是原件里的哪一条。
+        let mut olds: Alike<'_> = HashMap::new();
+        if book.marked {
+            for (at, one) in base.suggestions.iter().enumerate() {
+                let key = (true, signed(&one.author), &*one.replacement);
+                olds.entry(key).or_default().0.push(at);
+            }
+            for (at, one) in base.comments.iter().enumerate() {
+                let key = (false, signed(&one.author), &*one.body);
+                olds.entry(key).or_default().0.push(at);
+            }
+        }
+        for (nth, mark) in wanted.iter().enumerate() {
+            let MarkSource::Author { name } = &mark.source else {
+                continue;
+            };
+            let (first, words) = match mark.kind {
+                MarkKind::Suggestion => (true, &mark.replacement),
+                _ => (false, &mark.body),
+            };
+            let key = (first, signed(name), words.as_deref().unwrap_or_default());
+            if let Some(group) = olds.get_mut(&key) {
+                group.1.push(nth);
+            }
+        }
+        let mut originals: Vec<Option<usize>> = vec![None; wanted.len()];
+        for ((suggestion, ..), (olds, news)) in &olds {
+            let had: Vec<Had> = olds
+                .iter()
+                .map(|&at| match suggestion {
+                    true => {
+                        let one = &base.suggestions[at];
+                        (one.paragraph, one.start, one.end)
+                    }
+                    false => {
+                        let one = &base.comments[at];
+                        (one.paragraph, one.start, one.end)
+                    }
+                })
+                .map(|(laid, start, end)| Had { laid, start, end })
+                .collect();
+            let has: Vec<Has> = news
+                .iter()
+                .map(|&nth| Has {
+                    paragraph: book.index.get(&wanted[nth].paragraph).copied(),
+                    start: wanted[nth].start,
+                    end: wanted[nth].end,
+                })
+                .collect();
+            for (&nth, found) in news.iter().zip(pair::same_words(&sides, &had, &has)) {
+                originals[nth] = found.map(|one| olds[one]);
+            }
+        }
+
+        let mut parts: Parts<'a> = BTreeMap::new();
+        for (mark, original) in wanted.into_iter().zip(originals) {
+            let current = book.index.get(&mark.paragraph).copied();
+            let current = current.filter(|_| mark.placed);
+            // 原件自带的批注，位置认不准也照原样留着。
+            if mark.kind == MarkKind::Comment
+                && let Some(at) = original
+                && let Some(comment) = base.comments[at].comment
+            {
+                let all = parts.entry(comment).or_default();
+                all.push((at, current, mark));
+                continue;
+            }
+            if mark.kind == MarkKind::Comment && !options.comments {
+                continue;
+            }
+            let Some(current) = current else {
+                self.left_out.push((mark.id, LeftOut::NoParagraph));
+                continue;
+            };
+            let text = &book.paragraph(current).text;
+            let start = characters(text, mark.start);
+            let end = characters(text, mark.end).max(start);
+            let body = mark.body.as_deref().unwrap_or_default();
+            let thread = |text: String| Thread {
+                mark,
+                from: (current, start),
+                to: (current, end),
+                text,
+            };
+            match mark.kind {
+                MarkKind::Suggestion => self.suggested.push(Suggested {
+                    mark,
+                    paragraph: current,
+                    start,
+                    end,
+                    replacement: mark.replacement.as_deref().unwrap_or_default(),
+                    base: original,
+                    turn: usize::MAX,
+                    alive: None,
+                }),
+                MarkKind::Note => self.threads.push(thread(format!("备注：{body}"))),
+                _ if original.is_some() => self.echoes.push(thread(body.to_string())),
+                _ => self.threads.push(thread(body.to_string())),
+            }
+        }
+        self.hold(book, parts);
+        self.settle(book);
+    }
+
+    /// 原件自带的批注：留着的、删掉的、改了“已解决”的。
+    fn hold(&mut self, book: &Book<'a>, parts: Parts<'a>) {
+        let doc = book.doc;
+        let base = book.base;
+        let options = book.request.options;
+        let mut count: HashMap<usize, usize> = HashMap::new();
+        for one in base.comments.iter().filter_map(|one| one.comment) {
+            *count.entry(one).or_default() += 1;
+        }
+        for (at, &top) in self.tops.iter().enumerate() {
+            let gone = book.marked && count.contains_key(&top) && !parts.contains_key(&top);
+            if !options.comments || gone {
+                self.dropped.insert(at);
+            }
+        }
+        if !options.comments {
+            return;
+        }
+        for (comment, mut all) in parts {
+            all.sort_by_key(|one| one.0);
+            let (at, _, first) = all[0];
+            let held = self.held.len();
+            let mut same = all.len() == count[&comment];
+            let mut span: Option<(At, At)> = None;
+            let mut whole = same;
+            for &(at, current, mark) in &all {
+                let note = &base.comments[at];
+                let Some(current) = current else {
+                    (whole, same) = (false, false);
+                    continue;
+                };
+                let text = &book.paragraph(current).text;
+                let from = characters(text, mark.start);
+                let to = characters(text, mark.end).max(from);
+                let (from, to) = ((current, from), (current, to));
+                span = Some(span.map_or((from, to), |one| (one.0.min(from), one.1.max(to))));
+                same &= book.places[current] == Some(note.paragraph)
+                    && *text == base.paragraphs[note.paragraph].text
+                    && (mark.start, mark.end) == (note.start, note.end);
+            }
+            let span = span.filter(|_| whole);
+            if !same {
+                self.moved.push(held);
+                self.touch_comment(book, comment);
+                self.needs
+                    .extend(span.iter().flat_map(|one| [one.0.0, one.1.0]));
+            }
+            self.held.push(Held {
+                comment,
+                span,
+                first,
+                note: &base.comments[at],
+            });
+            let resolved = first.state == MarkState::Resolved;
+            let changed = resolved != doc.comments[comment].resolved;
+            if first.placed && changed {
+                self.done.push((comment, resolved));
+            } else if !first.placed && (changed || !new_replies(&self.held[held]).is_empty()) {
+                // 位置待确认的照原样留着，编辑的回复和“已解决”没有带出去。
+                self.left_out.push((first.id, LeftOut::NoParagraph));
+            }
+        }
+    }
+
+    /// 一条原有批注（连同它的回复）的起止和引用所在的单元，都要重写。
+    fn touch_comment(&mut self, book: &Book<'_>, comment: usize) {
+        for at in 0..self.tops.len() {
+            if self.tops[at] == comment {
+                let units = self.spots[at].iter().map(|&one| unit_with(book, one));
+                self.touched.extend(units);
+            }
+        }
+    }
+
+    /// 重叠的建议：作者原样留着的优先，再按先来的写成修订，后来的改成批注。
+    fn settle(&mut self, book: &Book<'a>) {
+        let options = book.request.options;
+        if self.suggested.is_empty() {
+            return;
+        }
+        let known = match book.marked {
+            true => revisions(book),
+            false => Vec::new(),
+        };
+        // 导入时一处一处的先后不一定是原件里的先后。
+        let mut turns: HashMap<usize, usize> = HashMap::new();
+        for inline in book.doc.paragraphs.iter().flat_map(|one| &one.content) {
+            let Inline::Text(run) = inline else { continue };
+            for one in run.revised.inserted.into_iter().chain(run.revised.deleted) {
+                let next = turns.len();
+                turns.entry(one).or_insert(next);
+            }
+        }
+        for one in &mut self.suggested {
+            let Some(at) = one.base else { continue };
+            let turn = known[at].and_then(|one| turns.get(&one.1));
+            one.turn = turn.copied().unwrap_or(usize::MAX);
+            let base = &book.base.suggestions[at];
+            let text = &book.paragraph(one.paragraph).text;
+            let quote = text.chars().take(one.end).skip(one.start);
+            if book.places[one.paragraph] == Some(base.paragraph)
+                && quote.eq(base.quote.chars())
+                && let Some(found) = known[at]
+            {
+                one.alive = Some(found);
+            }
+        }
+        let mut all = std::mem::take(&mut self.suggested);
+        all.sort_by_key(|one| {
+            let first = (one.alive.is_none(), one.base.is_none());
+            (
+                one.paragraph,
+                first,
+                one.start,
+                one.base,
+                one.mark.at,
+                one.mark.id,
+            )
+        });
+        // 占住的范围：起点到终点；空的是一处插入，记着是不是作者的。
+        let mut paragraph = usize::MAX;
+        let mut ranges: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut points: BTreeMap<usize, bool> = BTreeMap::new();
+        for one in all {
+            if one.paragraph != paragraph {
+                paragraph = one.paragraph;
+                ranges.clear();
+                points.clear();
+            }
+            let (start, end) = (one.start, one.end);
+            let imported = one.base.is_some();
+            let clash = if start == end {
+                let around = ranges.range(..start).next_back();
+                around.is_some_and(|range| *range.1 > start)
+                    || points
+                        .get(&start)
+                        .is_some_and(|authors| !(*authors && imported))
+            } else {
+                let before = ranges.range(..end).next_back();
+                before.is_some_and(|range| *range.1 > start)
+                    || points.range(start + 1..end).next().is_some()
+            };
+            if !clash {
+                match start == end {
+                    true => {
+                        points.insert(start, imported);
+                    }
+                    false => {
+                        ranges.insert(start, end);
+                    }
+                }
+                if let Some(revision) = one.alive {
+                    self.live.insert(
+                        revision,
+                        Alive {
+                            paragraph,
+                            start,
+                            end,
+                        },
+                    );
+                }
+                if options.comments
+                    && let Some(body) = one.mark.body.as_ref().filter(|body| !body.is_empty())
+                {
+                    self.threads.push(Thread {
+                        mark: one.mark,
+                        from: (paragraph, start),
+                        to: (paragraph, end),
+                        text: body.clone(),
+                    });
+                }
+                self.suggested.push(one);
+                continue;
+            }
+            if !options.comments {
+                self.left_out.push((one.mark.id, LeftOut::Overlapping));
+                continue;
+            }
+            self.left_out.push((one.mark.id, LeftOut::AsComment));
+            let what = match one.replacement {
+                "" => "建议删掉这几个字。".to_string(),
+                words => format!("建议改为“{words}”。"),
+            };
+            self.threads.push(Thread {
+                mark: one.mark,
+                from: (paragraph, start),
+                to: (paragraph, end),
+                text: what + one.mark.body.as_deref().unwrap_or_default(),
+            });
+        }
+        self.order();
+    }
+
+    /// 同一个位置上谁在前：作者原样留着的插入，别的插入，再是换字的。
+    fn order(&mut self) {
+        self.suggested.sort_by_key(|one| {
+            (
+                one.paragraph,
+                one.start,
+                one.start < one.end,
+                one.alive.is_none(),
+                one.turn,
+                one.mark.at,
+                one.mark.id,
+            )
+        });
+    }
+
+    /// 哪几段非重写不可。
+    fn touch(&mut self, book: &Book<'a>, elements: &[(&El, (bool, bool))]) {
+        for one in &self.suggested {
+            // 作者的修订还在原处的，那一段不用动。
+            let still = one.base.is_some_and(|at| {
+                let base = &book.base.suggestions[at];
+                one.alive.is_some() && (one.mark.start, one.mark.end) == (base.start, base.end)
+            });
+            if !still {
+                self.needs.insert(one.paragraph);
+            }
+        }
+        for thread in &self.threads {
+            self.needs.extend([thread.from.0, thread.to.0]);
+        }
+        if book.marked {
+            let kept: HashSet<usize> = self
+                .suggested
+                .iter()
+                .filter(|one| one.alive.is_some())
+                .filter_map(|one| one.base)
+                .collect();
+            for (at, one) in book.base.suggestions.iter().enumerate() {
+                if !kept.contains(&at) {
+                    self.touched.insert(book.unit_of[one.paragraph]);
+                }
+            }
+        }
+        if book.strip.is_some() {
+            for (at, (element, _)) in elements.iter().enumerate() {
+                if revised(element) {
+                    self.touched.insert(unit_with(book, at));
+                }
+            }
+        }
+        for nth in 0..self.held.len() {
+            let held = &self.held[nth];
+            if held.first.placed && !new_replies(held).is_empty() {
+                self.touch_comment(book, held.comment);
+            }
+        }
+    }
+
+    /// 各处排好以后，把建议和批注写上去。
+    pub(super) fn write(
+        &mut self,
+        book: &Book<'a>,
+        leaves: &Leaves<'_>,
+        regions: &mut [Region],
+    ) -> Result<(), Failed> {
+        let mut home = HashMap::new();
+        for (nth, region) in regions.iter().enumerate() {
+            for item in &region.items {
+                if let Some((paragraph, _)) = item.at {
+                    home.entry(paragraph).or_insert(nth);
+                }
+            }
+        }
+        // 作者的修订没留在该在的地方的，照建议的字另写。
+        for region in regions.iter() {
+            for one in misplaced(&region.items, leaves, book, &self.live) {
+                self.live.remove(&one);
+            }
+        }
+        for one in &mut self.suggested {
+            one.alive = one.alive.filter(|one| self.live.contains_key(one));
+        }
+        self.order();
+        for echo in std::mem::take(&mut self.echoes) {
+            if home.contains_key(&echo.from.0) {
+                self.threads.push(echo);
+            }
+        }
+
+        let live = std::mem::take(&mut self.live);
+        let mut overlay: Vec<Overlay> = regions
+            .iter()
+            .map(|region| Overlay::new(&region.items, leaves, book, &live))
+            .collect();
+        self.write_suggestions(book, &home, &mut overlay)?;
+        let numbers = &mut Numbers::new(book.doc);
+        let mut code = 0;
+        self.write_replies(book, numbers, &mut code);
+        self.write_threads(book, &home, &mut overlay, numbers, &mut code)?;
+        self.rest(book, &home, &mut overlay)?;
+        let inserts: Vec<_> = overlay.into_iter().map(Overlay::finish).collect();
+        for (region, changes) in regions.iter_mut().zip(inserts) {
+            changes.apply(&mut region.items);
+        }
+        self.live = live;
+        Ok(())
+    }
+
+    fn write_suggestions(
+        &mut self,
+        book: &Book<'a>,
+        home: &HashMap<usize, usize>,
+        overlay: &mut [Overlay<'_, '_>],
+    ) -> Result<(), Failed> {
+        let offset = book.request.offset;
+        let mut signers: HashMap<(String, String), u32> = HashMap::new();
+        for nth in 0..self.suggested.len() {
+            let one = &self.suggested[nth];
+            let (quote, before, after) = quote(book, one.paragraph, one.start, one.end);
+            self.ledger.push(Entry {
+                mark: one.mark.id,
+                paragraph: one.mark.paragraph,
+                comment: None,
+                removed: Some(quote.clone()),
+                inserted: Some(one.replacement.to_string()),
+                quote,
+                before,
+                after,
+            });
+            // 原样留着的，已经在文件里。
+            if one.alive.is_some() {
+                continue;
+            }
+            // 作者自己的修订，时间照原件写的。
+            let date = match one.base {
+                Some(at) => book.base.suggestions[at].at.clone().unwrap_or_default(),
+                None => time(one.mark.at, offset),
+            };
+            let name = name_of(&one.mark.source);
+            let signer = *signers
+                .entry((name.clone(), date.clone()))
+                .or_insert_with(|| {
+                    self.signers.push(Signer { name, date });
+                    self.signers.len() as u32 - 1
+                });
+            let sg = Sg {
+                signer,
+                mark: nth as u32,
+                add: false,
+            };
+            let place = home.get(&one.paragraph);
+            let place = place.ok_or_else(|| Failed::broken("有一条建议没有地方写"))?;
+            overlay[*place]
+                .suggest(one, sg)
+                .map_err(|why| book.blocked(why, one.paragraph))?;
+        }
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        numbers: &mut Numbers,
+        code: &mut u32,
+        key: &str,
+        comment: Comment,
+        at: i64,
+        row: usize,
+    ) -> u32 {
+        *code += 1;
+        let number = numbers.take(key);
+        self.ledger[row].comment = Some(Written {
+            number,
+            code: code.to_string(),
+            signed_by: comment.signer.clone(),
+            signed_at: at,
+            digest: Vec::new(),
+        });
+        self.comments.push(Comment {
+            number,
+            text: format!("{}〔{code}〕", comment.text),
+            ..comment
+        });
+        number
+    }
+
+    fn row(&mut self, mark: &Mark, words: (String, String, String)) -> usize {
+        self.ledger.push(Entry {
+            mark: mark.id,
+            paragraph: mark.paragraph,
+            comment: None,
+            quote: words.0,
+            before: words.1,
+            after: words.2,
+            removed: None,
+            inserted: None,
+        });
+        self.ledger.len() - 1
+    }
+
+    /// 原有批注新加的回复。
+    fn write_replies(&mut self, book: &Book<'a>, numbers: &mut Numbers, code: &mut u32) {
+        for nth in 0..self.held.len() {
+            let held = &self.held[nth];
+            if !held.first.placed {
+                continue;
+            }
+            let (mark, comment, quote) = (held.first, held.comment, held.note.quote.clone());
+            for (nth, reply) in new_replies(held).into_iter().enumerate() {
+                let words = (quote.clone(), String::new(), String::new());
+                let row = self.row(mark, words);
+                let one = Comment {
+                    number: 0,
+                    parent: Some(book.doc.comments[comment].id.clone()),
+                    signer: reply.author.clone(),
+                    date: time(reply.at, book.request.offset),
+                    text: reply.body.clone(),
+                    resolved: false,
+                };
+                let key = format!("{}{}+{nth}", self.number, mark.id);
+                let number = self.finish(numbers, code, &key, one, reply.at, row);
+                let all = self.replies.entry(comment as u32).or_default();
+                all.push(number);
+            }
+        }
+    }
+
+    fn write_threads(
+        &mut self,
+        book: &Book<'a>,
+        home: &HashMap<usize, usize>,
+        overlay: &mut [Overlay<'_, '_>],
+        numbers: &mut Numbers,
+        code: &mut u32,
+    ) -> Result<(), Failed> {
+        let offset = book.request.offset;
+        // 跨段的一组批注写成一条。
+        let mut threads = std::mem::take(&mut self.threads);
+        threads.sort_by_key(|one| (one.from, one.mark.id));
+        let mut merged: Vec<Thread<'a>> = Vec::new();
+        let mut groups = HashMap::new();
+        for thread in threads {
+            match thread.mark.group.and_then(|group| groups.get(&group)) {
+                Some(&at) => {
+                    let first: &mut Thread<'_> = &mut merged[at];
+                    first.to = first.to.max(thread.to);
+                }
+                None => {
+                    if let Some(group) = thread.mark.group {
+                        groups.insert(group, merged.len());
+                    }
+                    merged.push(thread);
+                }
+            }
+        }
+        // 建议已经在账里的，说明记在同一行。
+        let rows: HashMap<MarkId, usize> = self
+            .ledger
+            .iter()
+            .enumerate()
+            .filter(|one| one.1.comment.is_none())
+            .map(|(row, one)| (one.mark, row))
+            .collect();
+        let suggested: HashMap<MarkId, usize> = self
+            .suggested
+            .iter()
+            .enumerate()
+            .map(|(nth, one)| (one.mark.id, nth))
+            .collect();
+        for thread in merged {
+            let mark = thread.mark;
+            let (current, start) = thread.from;
+            let end = match thread.to.0 == current {
+                true => thread.to.1,
+                false => book.paragraph(current).text.chars().count(),
+            };
+            let row = match rows.get(&mark.id) {
+                Some(&row) => row,
+                None => self.row(mark, quote(book, current, start, end)),
+            };
+            let top = Comment {
+                number: 0,
+                parent: None,
+                signer: name_of(&mark.source),
+                date: time(mark.at, offset),
+                text: thread.text,
+                resolved: mark.state == MarkState::Resolved,
+            };
+            let key = format!("{}{}", self.number, mark.id);
+            let number = self.finish(numbers, code, &key, top, mark.at, row);
+            let mut ids = vec![number.to_string()];
+            for (nth, reply) in mark.replies.iter().enumerate() {
+                let row = self.row(mark, Default::default());
+                let one = Comment {
+                    number: 0,
+                    parent: Some(ids[0].clone()),
+                    signer: reply.author.clone(),
+                    date: time(reply.at, offset),
+                    text: reply.body.clone(),
+                    resolved: false,
+                };
+                let key = format!("{key}:{nth}");
+                let number = self.finish(numbers, code, &key, one, reply.at, row);
+                ids.push(number.to_string());
+            }
+            let nth = suggested.get(&mark.id).copied();
+            let nth = nth.filter(|_| thread.from == thread.to);
+            self.surround(home, overlay, &ids, (thread.from, thread.to), nth)?;
+            self.placed.push(Placed {
+                id: ids.swap_remove(0),
+                from: thread.from,
+                to: thread.to,
+                point: false,
+            });
+        }
+        Ok(())
+    }
+
+    /// 起止和引用各写一处。`ids` 是批注和它的回复。
+    fn surround(
+        &self,
+        home: &HashMap<usize, usize>,
+        overlay: &mut [Overlay<'_, '_>],
+        ids: &[String],
+        (from, to): (At, At),
+        suggestion: Option<usize>,
+    ) -> Result<(), Failed> {
+        let starts: String = ids
+            .iter()
+            .map(|id| format!("<w:commentRangeStart w:id=\"{id}\"/>"))
+            .collect();
+        let ends: String = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    "<w:commentRangeEnd w:id=\"{id}\"/><w:r><w:commentReference w:id=\"{id}\"/></w:r>"
+                )
+            })
+            .collect();
+        let (Some(&one), Some(&two)) = (home.get(&from.0), home.get(&to.0)) else {
+            return Err(Failed::broken("有一条批注没有地方挂"));
+        };
+        overlay[one].start(from, to, starts, suggestion);
+        overlay[two].end(from, to, ends, suggestion);
+        Ok(())
+    }
+
+    /// 原件自带的批注：字挪了、删了以后，记号还在不在该在的地方。
+    fn rest(
+        &mut self,
+        book: &Book<'a>,
+        home: &HashMap<usize, usize>,
+        overlay: &mut [Overlay<'_, '_>],
+    ) -> Result<(), Failed> {
+        let mut covers: HashMap<u32, Cover> = HashMap::new();
+        for one in overlay.iter() {
+            one.covers(&self.ranged, &mut covers);
+        }
+        for nth in std::mem::take(&mut self.moved) {
+            let held = &self.held[nth];
+            let Some((from, to)) = held.span else {
+                continue;
+            };
+            let comment = held.comment;
+            let cover = covers.get(&(comment as u32));
+            if cover.is_some_and(|one| one.is(from, to)) {
+                continue;
+            }
+            let family = |at: &usize| self.tops[*at] == comment && !self.spots[*at].is_empty();
+            let mut ids: Vec<usize> = (0..self.tops.len()).filter(family).collect();
+            if ids.is_empty() {
+                continue;
+            }
+            ids.sort_by_key(|&at| at != comment);
+            let new = self.replies.remove(&(comment as u32)).unwrap_or_default();
+            let names: Vec<String> = ids
+                .iter()
+                .map(|&at| book.doc.comments[at].id.clone())
+                .chain(new.iter().map(u32::to_string))
+                .collect();
+            self.surround(home, overlay, &names, (from, to), None)?;
+            self.moved_away.extend(ids);
+        }
+        for held in &self.held {
+            if let Some((from, to)) = held.span {
+                let cover = covers.get(&(held.comment as u32));
+                self.placed.push(Placed {
+                    id: book.doc.comments[held.comment].id.clone(),
+                    from,
+                    to,
+                    point: cover.is_none_or(|one| one.first.is_none() && !one.emptied),
+                });
+            }
+        }
+        // 不记修订时，字删光了的批注没有东西可批，一起删掉，说一声。
+        if !book.track {
+            let mut emptied: Vec<u32> = covers
+                .into_iter()
+                .filter(|one| one.1.emptied)
+                .map(|one| one.0)
+                .collect();
+            emptied.sort_unstable();
+            for comment in emptied {
+                let top = self.tops[comment as usize];
+                if self.moved_away.contains(&top) || top != comment as usize {
+                    continue;
+                }
+                let family = (0..self.tops.len()).filter(|&at| self.tops[at] == top);
+                self.dropped.extend(family);
+                let held = self.held.iter().position(|one| one.comment == top);
+                if let Some(held) = held {
+                    let held = self.held.swap_remove(held);
+                    let left = (held.first.id, LeftOut::NoParagraph);
+                    if !self.left_out.contains(&left) {
+                        self.left_out.push(left);
+                    }
+                    let id = &book.doc.comments[top].id;
+                    self.placed.retain(|one| one.id != *id);
+                    self.done.retain(|one| one.0 != top);
+                    let new = self.replies.remove(&comment).unwrap_or_default();
+                    self.comments.retain(|one| !new.contains(&one.number));
+                    self.ledger.retain(|row| {
+                        let number = row.comment.as_ref().map(|one| one.number);
+                        number.is_none_or(|one| !new.contains(&one))
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 作者那条批注导入以后编辑新加的回复。
+fn new_replies<'a>(held: &Held<'a>) -> Vec<&'a super::Reply> {
+    let mut old: Vec<(&str, &str)> = held
+        .note
+        .replies
+        .iter()
+        .map(|one| (&*one.author, &*one.body))
+        .collect();
+    let mut new = Vec::new();
+    for reply in &held.first.replies {
+        let same = old
+            .iter()
+            .position(|one| *one == (&*reply.author, &*reply.body));
+        match same {
+            Some(found) => {
+                old.remove(found);
+            }
+            None => new.push(reply),
+        }
+    }
+    new
+}
+
+fn unit_with(book: &Book<'_>, paragraph: usize) -> usize {
+    let units = &book.units;
+    units.partition_point(|one| one.paragraphs.end <= paragraph)
+}
+
+fn quote(book: &Book<'_>, current: usize, start: usize, end: usize) -> (String, String, String) {
+    let text: Vec<char> = book.paragraph(current).text.chars().collect();
+    let collect = |from: usize, to: usize| text[from..to].iter().collect::<String>();
+    (
+        collect(start, end),
+        collect(start.saturating_sub(12), start),
+        collect(end, text.len().min(end + 12)),
+    )
+}
+
+/// 原件的一个记号，不管在原处还是抄过来的。
+fn token(item: &Item) -> Option<u32> {
+    match item.what {
+        What::Orig(tok) | What::Copy(tok) => Some(tok),
+        _ => None,
+    }
+}
+
+/// 占现稿里一个位置的：字、分段、切口。注号和图不算。
+fn counts(item: &Item, leaves: &Leaves<'_>) -> bool {
+    let anchor = |tok: u32| matches!(leaves.toks[tok as usize].kind, Kind::Anchor(_));
+    item.at.is_some() && !token(item).is_some_and(anchor)
+}
+
+/// 哪几处作者的修订没落在现稿说的位置上。
+fn misplaced(
+    items: &[Item],
+    leaves: &Leaves<'_>,
+    book: &Book<'_>,
+    live: &Live,
+) -> Vec<(usize, usize)> {
+    let mut wrong = HashSet::new();
+    let mut kept: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut last: Option<At> = None;
+    let mut waiting: Vec<(usize, usize)> = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let revised = token(item).and_then(|tok| {
+            let tok = leaves.toks[tok as usize];
+            let leaf = leaves.leaves.get(tok.leaf as usize)?;
+            let unit = unit_with(book, tok.paragraph as usize);
+            let revision = match tok.kind {
+                Kind::Unread => leaf.revised.inserted?,
+                Kind::Char(_) => leaf.revised.deleted?,
+                _ => return None,
+            };
+            let key = (unit, revision);
+            Some((key, tok.kind, *live.get(&key)?))
+        });
+        if let Some((key, kind, alive)) = revised {
+            seen.insert(key);
+            if kind == Kind::Unread {
+                if last.is_some_and(|at| at >= (alive.paragraph, alive.end)) {
+                    wrong.insert(key);
+                }
+                waiting.push(key);
+            } else {
+                let within = item.ed == Ed::Kept
+                    && item.at.is_some_and(|at| {
+                        at.0 == alive.paragraph && at.1 >= alive.start && at.1 < alive.end
+                    });
+                match within {
+                    true => *kept.entry(key).or_default() += 1,
+                    false => {
+                        wrong.insert(key);
+                    }
+                }
+            }
+        }
+        if counts(item, leaves) {
+            last = item.at;
+            for key in waiting.drain(..) {
+                let alive = live[&key];
+                if item.at < Some((alive.paragraph, alive.start)) {
+                    wrong.insert(key);
+                }
+            }
+        }
+    }
+    for key in seen {
+        let alive = live[&key];
+        if kept.get(&key).copied().unwrap_or_default() != alive.end - alive.start {
+            wrong.insert(key);
+        }
+    }
+    wrong.into_iter().collect()
+}
+
+/// 一条原有批注现在盖着的头一个字和最后一个字。
+#[derive(Default)]
+struct Cover {
+    first: Option<At>,
+    last: Option<At>,
+    /// 空的范围：后面、前面最近的字。
+    next: Option<At>,
+    before: Option<At>,
+    /// 原来有字，现在一个也没有了。
+    emptied: bool,
+}
+
+impl Cover {
+    fn is(&self, from: At, to: At) -> bool {
+        let end = (to.0, to.1.wrapping_sub(1));
+        match (self.first, self.last) {
+            (Some(first), Some(last)) => first == from && last == end,
+            // 原来圈着的字都没有了。
+            _ if self.emptied => from == to,
+            // 没有宽度的，导入时扩成后面那个字，段末取前面那个。
+            _ => match self.next.filter(|one| one.0 == from.0) {
+                Some(next) => next == from,
+                None => self.before == Some(end),
+            },
+        }
+    }
+}
+
+/// 往一处排好的里面加东西。先都记下来，最后一次插进去。
+struct Overlay<'i, 'a> {
+    book: &'i Book<'a>,
+    live: &'i Live,
+    items: &'i [Item],
+    /// 一个位置上的字（或者分段）是第几项。
+    places: HashMap<At, usize>,
+    /// 第几项属于哪一个拆不开的元素。
+    whole: HashMap<usize, u32>,
+    changes: Changes,
+    leaves: &'i Leaves<'i>,
+}
+
+#[derive(Default)]
+struct Changes {
+    marked: Vec<(usize, Sg)>,
+    taken: HashSet<usize>,
+    /// 放在第几项以前、同一处的先后、东西。
+    inserts: Vec<(usize, u8, Item)>,
+}
+
+/// 同一处放好几样时的先后：换上的字、圈到这里为止的、没有宽度的、从这里圈起的。
+const WORDS: u8 = 1;
+const ENDS: u8 = 2;
+const POINT: u8 = 3;
+const STARTS: u8 = 4;
+
+impl Changes {
+    fn apply(mut self, items: &mut Vec<Item>) {
+        for (at, sg) in self.marked {
+            items[at].sg = Some(sg);
+        }
+        if self.inserts.is_empty() {
+            return;
+        }
+        self.inserts.sort_by_key(|one| (one.0, one.1));
+        let mut out = Vec::with_capacity(items.len() + self.inserts.len());
+        let mut inserts = self.inserts.into_iter().peekable();
+        for (at, item) in std::mem::take(items).into_iter().enumerate() {
+            while let Some(one) = inserts.next_if(|one| one.0 <= at) {
+                out.push(one.2);
+            }
+            out.push(item);
+        }
+        out.extend(inserts.map(|one| one.2));
+        *items = out;
+    }
+}
+
+impl<'i, 'a> Overlay<'i, 'a> {
+    fn new(items: &'i [Item], leaves: &'i Leaves<'i>, book: &'i Book<'a>, live: &'i Live) -> Self {
+        let mut places = HashMap::new();
+        let mut whole = HashMap::new();
+        for (nth, item) in items.iter().enumerate() {
+            if counts(item, leaves)
+                && let Some(at) = item.at
+            {
+                places.insert(at, nth);
+            }
+            if let Some(tok) = token(item) {
+                let leaf = leaves.toks[tok as usize].leaf;
+                let several = leaves
+                    .leaves
+                    .get(leaf as usize)
+                    .is_some_and(|one| !one.text && one.toks.len() > 1);
+                if several {
+                    whole.insert(nth, leaf);
+                }
+            }
+        }
+        Self {
+            book,
+            live,
+            items,
+            places,
+            whole,
+            changes: Changes::default(),
+            leaves,
+        }
+    }
+
+    fn finish(self) -> Changes {
+        self.changes
+    }
+
+    fn place(&self, at: At) -> usize {
+        self.places.get(&at).copied().unwrap_or(self.items.len())
+    }
+
+    /// 这一项所在的拆不开的元素，从第几项到第几项。
+    fn around(&self, at: usize) -> std::ops::Range<usize> {
+        let Some(leaf) = self.whole.get(&at) else {
+            return at..at + 1;
+        };
+        let same = |one: &usize| self.whole.get(one) == Some(leaf);
+        let first = (0..at).rev().take_while(same).last().unwrap_or(at);
+        let last = (at..self.items.len()).take_while(same).last().unwrap_or(at);
+        first..last + 1
+    }
+
+    /// 没有宽度的位置：停在那里的注号后面，下一个字前面。
+    fn point(&self, at: At) -> usize {
+        let stop = self.place(at);
+        let before = self.items[..stop].iter().rev();
+        let gap = before.take_while(|item| !counts(item, self.leaves)).count();
+        let after = |item: &Item| {
+            let Some(tok) = token(item) else { return false };
+            let one = self.leaves.toks[tok as usize];
+            match one.kind {
+                Kind::Anchor(_) => item.at.is_some(),
+                Kind::End(_) => true,
+                Kind::Unread => {
+                    let leaf = &self.leaves.leaves[one.leaf as usize];
+                    let unit = unit_with(self.book, one.paragraph as usize);
+                    let revision = leaf.revised.inserted;
+                    let alive = revision.and_then(|one| self.live.get(&(unit, one)));
+                    alive.is_some_and(|one| one.end <= at.1)
+                }
+                _ => {
+                    let leaf = self.leaves.leaves.get(one.leaf as usize);
+                    leaf.is_some_and(|leaf| {
+                        matches!(
+                            leaf.role,
+                            Role::FieldEnds
+                                | Role::CommentEnd(_)
+                                | Role::CommentMark(_)
+                                | Role::RangeEnd
+                        )
+                    })
+                }
+            }
+        };
+        let last = self.items[stop - gap..stop].iter().rposition(after);
+        stop - gap + last.map_or(0, |nth| nth + 1)
+    }
+
+    fn insert(&mut self, at: usize, phase: u8, item: Item) {
+        self.changes.inserts.push((at, phase, item));
+    }
+
+    fn suggest(&mut self, one: &Suggested<'_>, sg: Sg) -> Result<(), BlockedWhy> {
+        let (paragraph, start, end) = (one.paragraph, one.start, one.end);
+        let mut words = one.replacement.to_string();
+        let stop = self.place((paragraph, start));
+        let mut first = stop;
+        let mut last = match start < end {
+            true => self.place((paragraph, end - 1)),
+            false => stop,
+        };
+        // 注音这类拆不开的只盖到一半：整个换掉，没盖到的字补回去。
+        let letters = |range: std::ops::Range<usize>| -> String {
+            let each = self.items[range].iter().filter_map(|item| {
+                let kind = self.leaves.toks[token(item)? as usize].kind;
+                match kind {
+                    Kind::Char(one) => Some(one),
+                    _ => None,
+                }
+            });
+            each.collect()
+        };
+        let anchored = |range: std::ops::Range<usize>| {
+            self.items[range]
+                .iter()
+                .filter_map(token)
+                .any(|tok| matches!(self.leaves.toks[tok as usize].kind, Kind::Anchor(_)))
+        };
+        let (left, right) = (self.around(first), self.around(last));
+        let split = left.start < first && (start < end || self.whole.contains_key(&first));
+        let mut covers = start < end;
+        if split || start < end && right.end > last + 1 {
+            if anchored(left.clone()) || anchored(right.clone()) {
+                return Err(BlockedWhy::Mixed);
+            }
+            let tail = if start < end { last + 1 } else { last };
+            words = letters(left.start..first) + &words + &letters(tail..right.end);
+            (first, last) = (left.start, right.end - 1);
+            covers = true;
+        }
+        let place = if covers {
+            let mut words_at = None;
+            let mut before = first;
+            for at in first..=last {
+                if counts(&self.items[at], self.leaves) {
+                    if !self.changes.taken.insert(at) {
+                        return Err(BlockedWhy::Mixed);
+                    }
+                    self.changes.marked.push((at, sg));
+                    before = at + 1;
+                } else if at > first && self.items[at].at.is_some() {
+                    // 圈在里面的注号和图留着，换上的字写在头一个前面。
+                    words_at.get_or_insert(before);
+                }
+            }
+            (words_at.unwrap_or(last + 1), WORDS)
+        } else {
+            (self.point((paragraph, start)), POINT)
+        };
+        for letter in words.chars() {
+            let mut item = Item::new(What::New(letter), Ed::Kept);
+            item.sg = Some(Sg { add: true, ..sg });
+            self.insert(place.0, place.1, item);
+        }
+        Ok(())
+    }
+
+    /// `suggestion` 是这条批注说的那一处插入，它的字已经排在这个位置上。
+    fn start(&mut self, from: At, to: At, xml: String, suggestion: Option<usize>) {
+        let item = Item::new(What::Marker(xml), Ed::Kept);
+        if from < to {
+            let place = self.place(from);
+            let place = self.around(place).start;
+            self.insert(place, STARTS, item);
+            return;
+        }
+        self.at_point(from, item, suggestion, true);
+    }
+
+    fn end(&mut self, from: At, to: At, xml: String, suggestion: Option<usize>) {
+        let item = Item::new(What::Marker(xml), Ed::Kept);
+        if from == to {
+            self.at_point(from, item, suggestion, false);
+            return;
+        }
+        if to.1 == 0 {
+            let place = self.place(to);
+            self.insert(place, ENDS, item);
+            return;
+        }
+        let last = self.place((to.0, to.1 - 1));
+        let mut place = self.around(last).end;
+        // 作者在范围里换上的字紧跟在后面的，也圈进去。
+        let mut ahead = place;
+        while let Some(one) = self.items.get(ahead)
+            && let Some(tok) = token(one)
+        {
+            let tok = self.leaves.toks[tok as usize];
+            match tok.kind {
+                Kind::Hidden => ahead += 1,
+                Kind::Unread => {
+                    let leaf = &self.leaves.leaves[tok.leaf as usize];
+                    let unit = unit_with(self.book, tok.paragraph as usize);
+                    let revision = leaf.revised.inserted;
+                    let alive = revision.and_then(|one| self.live.get(&(unit, one)));
+                    let mine = alive.is_some_and(|one| {
+                        (one.paragraph, one.end) == to
+                            && one.start < one.end
+                            && (one.paragraph, one.start) >= from
+                    });
+                    if !mine {
+                        break;
+                    }
+                    ahead += 1;
+                    place = ahead;
+                }
+                _ => break,
+            }
+        }
+        self.insert(place, ENDS, item);
+    }
+
+    /// 没有宽度的批注：起、止挨着放；它说的是一处插入的，把插入的字圈在里面。
+    fn at_point(&mut self, at: At, item: Item, suggestion: Option<usize>, opens: bool) {
+        let own = |one: &(usize, u8, Item)| {
+            suggestion.is_some_and(|nth| one.2.sg.is_some_and(|sg| sg.mark == nth as u32))
+        };
+        let inserts = &mut self.changes.inserts;
+        let found = match opens {
+            true => inserts.iter().position(own),
+            false => inserts.iter().rposition(own).map(|nth| nth + 1),
+        };
+        if let Some(nth) = found {
+            let near = if opens { nth } else { nth - 1 };
+            let (place, phase, _) = inserts[near];
+            inserts.insert(nth, (place, phase, item));
+            return;
+        }
+        let place = self.point(at);
+        self.insert(place, POINT, item);
+    }
+
+    /// 每条原有批注的记号现在圈着哪几个字。
+    fn covers(&self, ranged: &HashSet<usize>, out: &mut HashMap<u32, Cover>) {
+        let (leaves, book) = (self.leaves, self.book);
+        let mut lengths: HashMap<usize, usize> = HashMap::new();
+        for (paragraph, _) in self.items.iter().filter_map(|item| item.at) {
+            let length = || book.paragraph(paragraph).text.chars().count();
+            lengths.entry(paragraph).or_insert_with(length);
+        }
+        // 看得见的字：现稿里有位置、不是段末的。
+        let letter = |item: &Item| -> Option<At> {
+            let at = item.at.filter(|_| counts(item, leaves))?;
+            (at.1 < lengths[&at.0]).then_some(at)
+        };
+        let mut starts: HashMap<u32, usize> = HashMap::new();
+        let mut spans: Vec<(u32, usize, usize)> = Vec::new();
+        for (nth, item) in self.items.iter().enumerate() {
+            let Some(tok) = token(item) else { continue };
+            let leaf = leaves.toks[tok as usize].leaf;
+            match leaves.leaves.get(leaf as usize).map(|one| one.role) {
+                Some(Role::CommentStart(comment)) => {
+                    starts.insert(comment, nth);
+                }
+                Some(Role::CommentEnd(comment)) => {
+                    if let Some(start) = starts.remove(&comment) {
+                        spans.push((comment, start, nth));
+                    }
+                }
+                Some(Role::CommentMark(comment)) if !ranged.contains(&(comment as usize)) => {
+                    spans.push((comment, nth, nth));
+                }
+                _ => {}
+            }
+        }
+        if spans.is_empty() {
+            return;
+        }
+        let count = self.items.len();
+        let mut before: Vec<Option<At>> = vec![None; count + 1];
+        let mut after = before.clone();
+        let old = |tok: u32| {
+            matches!(
+                leaves.toks[tok as usize].kind,
+                Kind::Char(_) | Kind::Anchor(_)
+            )
+        };
+        // 现在还有的东西累计到第几个。
+        let mut totals = vec![0_u32; count + 1];
+        for (nth, item) in self.items.iter().enumerate() {
+            before[nth + 1] = letter(item).or(before[nth]);
+            let old = token(item).is_some_and(old);
+            let now = item.at.is_some() && (letter(item).is_some() || old);
+            totals[nth + 1] = totals[nth] + u32::from(now);
+        }
+        for (nth, item) in self.items.iter().enumerate().rev() {
+            after[nth] = letter(item).or(after[nth + 1]);
+        }
+        for (comment, start, end) in spans {
+            let (first, last) = (after[start], before[end]);
+            let some = first.is_some() && first <= last;
+            let gone = match start == end {
+                // 只有一个点的：它那一段一个字也不剩。
+                true => {
+                    let tok = token(&self.items[start]).unwrap_or_default();
+                    let paragraph = leaves.toks[tok as usize].paragraph;
+                    let mine = |item: &&Item| {
+                        token(item).is_some_and(|tok| {
+                            let tok = leaves.toks[tok as usize];
+                            tok.paragraph == paragraph && matches!(tok.kind, Kind::Char(_))
+                        })
+                    };
+                    let mut all = self.items.iter().filter(mine).peekable();
+                    all.peek().is_some() && all.all(|item| item.ed == Ed::Deleted)
+                }
+                false => {
+                    let tok = |at: usize| token(&self.items[at]).unwrap_or_default();
+                    totals[end] == totals[start] && (tok(start)..tok(end)).any(old)
+                }
+            };
+            out.insert(
+                comment,
+                Cover {
+                    first: first.filter(|_| some),
+                    last: last.filter(|_| some),
+                    next: after[end],
+                    before: before[start],
+                    emptied: gone,
+                },
+            );
+        }
+    }
+}

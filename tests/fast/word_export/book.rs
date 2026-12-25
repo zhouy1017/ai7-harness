@@ -18,6 +18,9 @@ use ai7_protocol::{
 /// 2026-12-25 前后的一个时刻。
 pub const AT: i64 = 1_798_156_800;
 
+/// 东八区。
+pub const OFFSET: i32 = 28_800;
+
 pub struct Book {
     pub original: Vec<u8>,
     pub choice: RevisionChoice,
@@ -152,6 +155,7 @@ impl Book {
             marks: &self.marks,
             options,
             at,
+            offset: OFFSET,
         }
     }
 
@@ -171,17 +175,26 @@ impl Book {
             .unwrap_or_else(|| panic!("没有这一段：{words}"))
     }
 
-    fn units(text: &str) -> u32 {
+    pub fn units(text: &str) -> u32 {
         text.encode_utf16().count() as u32
     }
 
-    /// 把一段里头一处 `old` 换成 `new`，锚点照服务的做法挪。
+    /// 把一段里头一处 `old` 换成 `new`，锚点和标记照服务的做法挪。
     pub fn replace(&mut self, at: usize, old: &str, new: &str) {
+        let text = &self.paragraphs[at].text;
+        let start = Self::units(&text[..text.find(old).expect(old)]);
+        self.change(at, start, start + Self::units(old), new);
+    }
+
+    /// 把一段里 `start..end`（UTF-16 码元）换成 `new`。
+    pub fn change(&mut self, at: usize, start: u32, end: u32, new: &str) {
         let paragraph = &mut self.paragraphs[at];
-        let byte = paragraph.text.find(old).expect(old);
-        let start = Self::units(&paragraph.text[..byte]);
-        let (end, after) = (start + Self::units(old), start + Self::units(new));
-        paragraph.text.replace_range(byte..byte + old.len(), new);
+        let units: Vec<u16> = paragraph.text.encode_utf16().collect();
+        let (from, to) = (start as usize, end as usize);
+        let new: Vec<u16> = new.encode_utf16().collect();
+        paragraph.text =
+            String::from_utf16([&units[..from], &new, &units[to..]].concat().as_slice()).unwrap();
+        let after = start + new.len() as u32;
         for anchor in &mut paragraph.anchors {
             anchor.at = match anchor.at {
                 one if one <= start => one,
@@ -189,14 +202,37 @@ impl Book {
                 _ => after,
             };
         }
+        let id = paragraph.id;
+        let mine = self.marks.iter_mut().filter(|one| one.paragraph == id);
+        for mark in mine.filter(|one| one.placed) {
+            if mark.end <= start && (mark.start < mark.end || mark.start < start) {
+                continue;
+            }
+            if mark.start >= end {
+                mark.start = mark.start - end + after;
+                mark.end = mark.end - end + after;
+            } else if mark.start <= start && mark.end >= end && mark.kind != MarkKind::Suggestion {
+                mark.end = mark.end - end + after;
+                mark.placed = mark.start < mark.end;
+            } else {
+                mark.placed = false;
+            }
+        }
     }
 
     /// 在 `before` 前面拆成两段，前一半留原来的号。返回新的那一段。
     pub fn split(&mut self, at: usize, before: &str) -> usize {
+        let text = &self.paragraphs[at].text;
+        let cut = Self::units(&text[..text.find(before).expect(before)]);
+        self.cut(at, cut)
+    }
+
+    /// 在第几个 UTF-16 码元前面拆成两段。
+    pub fn cut(&mut self, at: usize, cut: u32) -> usize {
         let paragraph = &mut self.paragraphs[at];
-        let byte = paragraph.text.find(before).expect(before);
-        let cut = Self::units(&paragraph.text[..byte]);
-        let rest = paragraph.text.split_off(byte);
+        let units: Vec<u16> = paragraph.text.encode_utf16().collect();
+        let rest = String::from_utf16(&units[cut as usize..]).unwrap();
+        paragraph.text = String::from_utf16(&units[..cut as usize]).unwrap();
         let (front, back): (Vec<_>, Vec<_>) =
             paragraph.anchors.drain(..).partition(|one| one.at <= cut);
         paragraph.anchors = front;
@@ -213,15 +249,30 @@ impl Book {
                 .collect(),
             ..paragraph.clone()
         };
+        let (old, second) = (paragraph.id, new.id);
         self.paragraphs.insert(at + 1, new);
+        let mine = self.marks.iter_mut().filter(|one| one.paragraph == old);
+        for mark in mine.filter(|one| one.placed && one.end > cut) {
+            if mark.start >= cut {
+                mark.paragraph = second;
+                mark.start -= cut;
+                mark.end -= cut;
+            } else {
+                mark.placed = false;
+            }
+        }
         at + 1
     }
 
-    /// 和后一段并起来。
+    /// 和后一段并起来。前一段是空的，就留后一段的号。
     pub fn merge(&mut self, at: usize) {
-        let rear = self.paragraphs.remove(at + 1);
+        let mut rear = self.paragraphs.remove(at + 1);
         let front = &mut self.paragraphs[at];
         let length = Self::units(&front.text);
+        if front.text.is_empty() {
+            std::mem::swap(&mut front.id, &mut rear.id);
+            front.level = rear.level;
+        }
         front.text.push_str(&rear.text);
         front
             .anchors
@@ -229,6 +280,26 @@ impl Book {
                 at: one.at + length,
                 ..one
             }));
+        let kept = front.id;
+        for mark in self.marks.iter_mut().filter(|one| one.paragraph == rear.id) {
+            mark.paragraph = kept;
+            mark.start += length;
+            mark.end += length;
+        }
+    }
+
+    /// 删掉一段。批在上面的标记没有地方了。
+    pub fn remove(&mut self, at: usize) {
+        let gone = self.paragraphs.remove(at).id;
+        for mark in self.marks.iter_mut().filter(|one| one.paragraph == gone) {
+            mark.placed = false;
+        }
+    }
+
+    /// 挪动一段，排到第几段。
+    pub fn shift(&mut self, at: usize, to: usize) {
+        let moved = self.paragraphs.remove(at);
+        self.paragraphs.insert(to, moved);
     }
 
     pub fn insert(&mut self, at: usize, text: &str) {

@@ -1,76 +1,85 @@
 //! 从头到尾做一次导出：重读原件、排记号、改写部件、装包、自检。
 
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    ops::Range,
-};
-
-use ai7_protocol::ops::import::RevisionChoice;
+use std::collections::{HashMap, HashSet};
 
 use super::{
-    Built, Failed, Request, check,
-    compose::{self, Composed},
+    Built, Failed, Request,
+    check::{self, Stream},
+    compose::{Book, Original, Place, Region},
     flatten::{self, How},
+    leaves::{Kind, Leaves, is_deletion, is_insertion},
+    marks::Marks,
     package::{self, Package, Rel},
-    units::{self, Reading, Tok, Unit},
-    write::{self, Cursor, Like, Original, Rendered, Shared, Source},
+    plan::{Ed, What},
+    write::{Source, Writer},
     xml::{self, El, Patches},
 };
 use crate::{
     import::{self, Preview},
-    model::{self, Document, PARSER, View},
+    model::{Document, PARSER, View},
 };
 
 /// 一个原件段落在部件的树里哪儿。
 #[derive(Clone, Copy)]
-struct Place<'a> {
+struct Located<'a> {
     part: usize,
     element: &'a El,
     parent: &'a El,
     nth: usize,
     /// 最外层的那张表。
     table: Option<&'a El>,
+    /// 段落外面套着插入、删除的修订。
+    outer: (bool, bool),
 }
 
-fn places<'a>(
+fn locate<'a>(
     element: &'a El,
     part: usize,
     table: Option<&'a El>,
-    out: &mut HashMap<(usize, usize), Place<'a>>,
+    outer: (bool, bool),
+    out: &mut HashMap<(usize, usize), Located<'a>>,
 ) {
     for (nth, one) in element.kids.iter().enumerate() {
         if one.name == "w:p" {
-            let place = Place {
+            let place = Located {
                 part,
                 element: one,
                 parent: element,
                 nth,
                 table,
+                outer,
             };
             out.insert((part, one.start), place);
         }
-        let outer = table.or((one.name == "w:tbl").then_some(one));
-        places(one, part, outer, out);
+        let table = table.or((one.name == "w:tbl").then_some(one));
+        let outer = (
+            outer.0 || is_insertion(&one.name),
+            outer.1 || is_deletion(&one.name),
+        );
+        locate(one, part, table, outer, out);
     }
 }
 
 /// 紧挨着的两段：同一个父元素，中间只有范围记号。
-fn adjacent(one: &Place<'_>, two: &Place<'_>) -> bool {
+fn adjacent(one: &Located<'_>, two: &Located<'_>) -> bool {
     one.part == two.part
         && std::ptr::eq(one.parent, two.parent)
         && one.nth < two.nth
-        && one.parent.kids[one.nth + 1..two.nth].iter().all(|between| {
-            matches!(
-                between.name.as_str(),
-                "w:bookmarkStart"
-                    | "w:bookmarkEnd"
-                    | "w:commentRangeStart"
-                    | "w:commentRangeEnd"
-                    | "w:proofErr"
-                    | "w:permStart"
-                    | "w:permEnd"
-            )
-        })
+        && one.parent.kids[one.nth + 1..two.nth].iter().all(marker)
+}
+
+/// 段落之间可以有的范围记号。
+fn marker(element: &El) -> bool {
+    matches!(
+        element.name.as_str(),
+        "w:bookmarkStart"
+            | "w:bookmarkEnd"
+            | "w:commentRangeStart"
+            | "w:commentRangeEnd"
+            | "w:proofErr"
+            | "w:permStart"
+            | "w:permEnd"
+    )
 }
 
 fn go_on(cancelled: &dyn Fn() -> bool) -> Result<(), Failed> {
@@ -102,191 +111,137 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
 
     // 读出正文和注文这几个部件。
     let mut package = Package::open(request.original)?;
-    let main = package
-        .rels("")?
-        .into_iter()
-        .find(|one| one.kind == "officeDocument" && !one.external)
-        .map_or_else(|| "word/document.xml".to_string(), |one| one.target);
+    let main = main_part(&mut package)?;
     let rels = package.rels(&main)?;
-    let related =
-        |kind: &str| -> Option<&Rel> { rels.iter().find(|one| one.kind == kind && !one.external) };
-    let names = [
-        Some(main.clone()),
-        related("footnotes").map(|one| one.target.clone()),
-        related("endnotes").map(|one| one.target.clone()),
-    ];
-    let mut parts = Vec::new();
+    let texts = Texts::read(&mut package, &main, &rels)?;
     let mut prefixes = Vec::new();
-    for name in &names {
-        let part = match name {
-            Some(name) => package.read(name)?.map(xml::Part::parse).transpose()?,
-            None => None,
-        };
-        let prefix = match &part {
+    for part in &texts.parts {
+        prefixes.push(match part {
             Some(part) => part
                 .prefix(xml::W)
                 .filter(|one| one.len() > 1)
                 .ok_or_else(|| Failed::broken("原件的写法不常见，写不回去"))?,
             None => String::new(),
-        };
-        parts.push(part);
-        prefixes.push(prefix);
+        });
     }
-    let mut found = HashMap::new();
-    for (number, part) in parts.iter().enumerate() {
-        if let Some(part) = part {
-            places(&part.root, number, None, &mut found);
-        }
-    }
-    let number_of = |part: model::Part| match part {
-        model::Part::Body => 0,
-        model::Part::Footnote => 1,
-        model::Part::Endnote => 2,
-    };
-    let located: Vec<Place<'_>> = doc
-        .paragraphs
-        .iter()
-        .map(|one| {
-            found
-                .get(&(number_of(one.part), one.bytes.start))
-                .copied()
-                .ok_or_else(|| Failed::broken("原件里的段落找不到了"))
-        })
-        .collect::<Result<_, _>>()?;
+    let located = texts.located(doc)?;
+    let elements: Vec<_> = located.iter().map(|one| (one.element, one.outer)).collect();
+    let before = Stream::read(doc, &elements, View::Original, &|_| false)?;
     go_on(cancelled)?;
 
-    // 原件拆成记号。
-    let view = match request.choice {
-        RevisionChoice::IntoText => View::Clean,
-        RevisionChoice::AsMarks => View::Original,
-    };
-    let last: HashSet<usize> = compose::units_of(&base.paragraphs)
-        .iter()
-        .filter_map(|(paragraphs, _)| paragraphs.last().copied())
-        .collect();
-    let mut toks: Vec<Tok> = Vec::new();
-    let mut tokens: Vec<Range<usize>> = Vec::with_capacity(doc.paragraphs.len());
-    let mut units: HashMap<(usize, usize), Vec<Unit>> = HashMap::new();
-    let mut field_ends = HashMap::new();
-    for (at, paragraph) in doc.paragraphs.iter().enumerate() {
-        let start = toks.len();
-        let place = &located[at];
-        let mut own = HashMap::new();
-        let mut reading = Reading {
-            view,
-            toks: &mut toks,
-            units: &mut own,
-            field_ends: &mut field_ends,
-        };
-        units::read(&mut reading, place.element, paragraph)?;
-        units.extend(own.into_iter().map(|(at, one)| ((place.part, at), one)));
-        if last.contains(&at) {
-            toks.push(Tok::Break);
-        }
-        tokens.push(start..toks.len());
-    }
-
-    let original = compose::Original {
+    // 对起来，排好先后。
+    let deleted: Vec<bool> = before.all.iter().map(|one| one.1).collect();
+    let original = Original {
         doc,
         base: &base,
-        toks: &toks,
-        tokens: &tokens,
+        elements: &elements,
+        deleted: &deleted,
         adjacent: &|one, two| adjacent(&located[one], &located[two]),
     };
-    let composed = compose::compose(request, &original)?;
+    let book = Book::new(request, original)?;
+    // 不带作者的修订：他新敲的回车，稿件里断开了的就是断开的。
+    let before = match book.marked && book.strip.is_some() {
+        true => Stream::read(doc, &elements, View::Original, &|at| book.breaks(at))?,
+        false => before,
+    };
+    let mut marks = Marks::new(&book, &elements);
+    let mut leaves = Leaves::default();
+    let mut regions = book.regions(
+        original,
+        &marks.needs,
+        &marks.touched,
+        &mut leaves,
+        &marks.live,
+    )?;
+    let edits = match book.track {
+        true => count_edits(&regions, &leaves),
+        false => 0,
+    };
+    marks.write(&book, &leaves, &mut regions)?;
     go_on(cancelled)?;
 
-    let options = request.options;
-    let strip_all =
-        !options.show_edits || request.choice == RevisionChoice::AsMarks && !options.suggestions;
+    // 拼成段落。
+    let away: HashSet<String> = marks
+        .dropped
+        .iter()
+        .chain(&marks.moved_away)
+        .map(|&at| doc.comments[at].id.clone())
+        .collect();
     let how = How {
-        revisions: strip_all.then_some(view == View::Clean),
-        dropped: &composed.dropped,
+        revisions: book.strip,
+        records: book.records,
+        moves: !book.marked && book.track,
+        dropped: &away,
     };
-    let mut cleaned = HashMap::new();
-    if strip_all {
-        for (number, part) in parts.iter().enumerate() {
-            if let Some(part) = part {
-                flatten::boxes(part, number, &part.root, how, &mut cleaned)?;
-            }
-        }
-    }
-
-    let mut shared = Shared {
-        toks: &toks,
-        units: &units,
-        field_ends: &field_ends,
-        styles: &doc.styles,
-        signers: &composed.signers,
-        editor: 0,
-        track: options.show_edits,
-        view,
-        dropped: &composed.dropped,
-        cleaned: &cleaned,
-        replies: &composed.replies,
-        next_id: highest_id(&parts) + 1,
-    };
-    let sources: Vec<Option<Source<'_>>> = parts
+    let sources: Vec<Option<Source<'_>>> = texts
+        .parts
         .iter()
         .zip(&prefixes)
-        .enumerate()
-        .map(|(number, (part, prefix))| {
-            part.as_ref().map(|part| Source {
-                part,
-                number,
-                prefix,
-            })
-        })
+        .map(|(part, prefix)| part.as_ref().map(|part| Source { part, prefix }))
         .collect();
-    let patches = rewrite(
-        &mut shared,
-        &composed,
-        doc,
-        &located,
-        &sources,
-        &tokens,
-        cancelled,
-    )?;
+    let next_id = highest_id(&texts.parts) + 1;
+    let mut writer = Writer::new(&book, &leaves, &marks, &sources, &elements, how, next_id);
+    let mut rewritten: HashMap<usize, String> = HashMap::new();
+    let mut patches: [Vec<_>; 3] = Default::default();
+    for (nth, region) in regions.iter().enumerate() {
+        if nth % 1000 == 0 {
+            go_on(cancelled)?;
+        }
+        let written = writer.region(region)?;
+        rewritten.extend(written.paragraphs);
+        if !written.fresh.is_empty() {
+            let (paragraph, outside, after) = match region.place {
+                Place::Before { paragraph, table } => (paragraph, table, false),
+                Place::After { paragraph, table } => (paragraph, table, true),
+                Place::There => return Err(Failed::broken("新段落没有地方放")),
+            };
+            let place = &located[paragraph];
+            let element = place.table.filter(|_| outside).unwrap_or(place.element);
+            let at = if after { element.end } else { element.start };
+            patches[place.part].push((at..at, written.fresh));
+        }
+    }
+    drop(leaves);
+    keep_containers(&located, &sources, &mut rewritten);
+    let mut owned: [HashSet<usize>; 3] = Default::default();
+    for (at, xml) in rewritten {
+        let place = &located[at];
+        owned[place.part].insert(place.element.start);
+        patches[place.part].push((place.element.range(), xml));
+    }
 
-    // 段落以外的：整行、节和表的记录、页眉页脚。
-    let owned: Vec<HashSet<usize>> = (0..3)
-        .map(|number| {
-            let mine = located.iter().filter(|one| one.part == number);
-            mine.map(|one| one.element.start).collect()
-        })
-        .collect();
-    for (number, (source, mut patches)) in sources.iter().zip(patches).enumerate() {
-        let (Some(source), Some(name)) = (source, &names[number]) else {
+    // 没重写的地方：整行、节和表的记录、段落的格式记录、页眉页脚。
+    for (number, mut inner) in patches.into_iter().enumerate() {
+        let (Some(source), Some(name)) = (sources[number], &texts.names[number]) else {
             continue;
         };
         let part = source.part;
         let mut removed = Vec::new();
         let mut outer = Patches::default();
-        if how.revisions.is_some() || !how.dropped.is_empty() {
-            flatten::flatten(
-                part,
-                &part.root,
-                how,
-                &owned[number],
-                &mut outer,
-                &mut removed,
-            );
+        if !how.idle() {
+            let owned = &owned[number];
+            flatten::flatten(part, &part.root, how, owned, &mut outer, &mut removed);
         }
-        patches.retain(|(range, _)| {
-            !removed
-                .iter()
-                .any(|gone| gone.start <= range.start && range.end <= gone.end)
+        inner.retain(|(range, _)| {
+            let gone = |gone: &std::ops::Range<usize>| {
+                gone.start <= range.start && range.end <= gone.end && *gone != *range
+            };
+            !removed.iter().any(gone)
         });
-        for (range, with) in patches {
+        // 同一个地方的几处新段落照先后；新段落排在从这里起的替换前面。
+        for (range, with) in inner {
             outer.replace(range, with);
         }
-        if outer.is_empty() {
-            continue;
+        if !outer.is_empty() {
+            let written = outer.apply(&part.source, 0..part.source.len())?;
+            package.write(name, written)?;
         }
-        let written = outer.apply(&part.source, 0..part.source.len())?;
-        package.write(name, written)?;
     }
-    if strip_all || !composed.dropped.is_empty() {
+    let aside = How {
+        revisions: how.revisions.map(|_| true),
+        ..how
+    };
+    if !aside.idle() {
         for rel in &rels {
             if rel.external || !matches!(rel.kind.as_str(), "header" | "footer") {
                 continue;
@@ -296,15 +251,12 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
             };
             let part = xml::Part::parse(bytes)?;
             let mut patches = Patches::default();
-            let how = How {
-                revisions: strip_all.then_some(true),
-                ..how
-            };
+            let none = HashSet::new();
             flatten::flatten(
                 &part,
                 &part.root,
-                how,
-                &HashSet::new(),
+                aside,
+                &none,
                 &mut patches,
                 &mut Vec::new(),
             );
@@ -316,15 +268,18 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
     }
     go_on(cancelled)?;
 
-    comments(&mut package, &main, &rels, doc, &composed, request)?;
-    package.number(&composed.number)?;
+    // 什么也不带的净稿，不留批注的部件，也不写导出号。
+    let options = request.options;
+    let bare = !options.show_edits && !options.suggestions && !options.comments && !options.notes;
+    comments(&mut package, &main, doc, &marks, bare)?;
+    package.number((!bare).then_some(&*marks.number))?;
     let bytes = package.finish()?;
     go_on(cancelled)?;
 
-    let digests = verify(&bytes, doc, &parts, &composed, request)?;
+    let digests = verify(&bytes, &book, &marks, &before)?;
     go_on(cancelled)?;
 
-    let mut ledger = composed.ledger;
+    let mut ledger = std::mem::take(&mut marks.ledger);
     for entry in &mut ledger {
         if let Some(written) = &mut entry.comment {
             written.digest = digests
@@ -333,19 +288,145 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
                 .ok_or_else(|| Failed::broken("有一条批注没有写进去"))?;
         }
     }
+    let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
     Ok(Built {
         bytes,
-        number: composed.number,
-        suggestions: composed.suggestions,
-        comments: u32::try_from(composed.comments.len()).unwrap_or(u32::MAX),
-        edits: if options.show_edits {
-            composed.edits
-        } else {
-            0
-        },
-        left_out: composed.left_out,
+        number: marks.number,
+        suggestions: count(marks.suggested.len()),
+        comments: count(marks.comments.len()),
+        edits,
+        left_out: marks.left_out,
         ledger,
     })
+}
+
+fn main_part(package: &mut Package<'_>) -> Result<String, Failed> {
+    let found = package
+        .rels("")?
+        .into_iter()
+        .find(|one| one.kind == "officeDocument" && !one.external);
+    Ok(found.map_or_else(|| "word/document.xml".to_string(), |one| one.target))
+}
+
+/// 正文、脚注、尾注三个部件。
+struct Texts {
+    names: [Option<String>; 3],
+    parts: Vec<Option<xml::Part>>,
+}
+
+impl Texts {
+    fn read(package: &mut Package<'_>, main: &str, rels: &[Rel]) -> Result<Self, Failed> {
+        let related = |kind: &str| {
+            let found = rels.iter().find(|one| one.kind == kind && !one.external);
+            found.map(|one| one.target.clone())
+        };
+        let names = [
+            Some(main.to_string()),
+            related("footnotes"),
+            related("endnotes"),
+        ];
+        let mut parts = Vec::new();
+        for name in &names {
+            parts.push(match name {
+                Some(name) => package.read(name)?.map(xml::Part::parse).transpose()?,
+                None => None,
+            });
+        }
+        Ok(Self { names, parts })
+    }
+
+    /// 导入读出来的每一段在树里哪儿。
+    fn located(&self, doc: &Document) -> Result<Vec<Located<'_>>, Failed> {
+        let mut found = HashMap::new();
+        for (number, part) in self.parts.iter().enumerate() {
+            if let Some(part) = part {
+                locate(&part.root, number, None, (false, false), &mut found);
+            }
+        }
+        doc.paragraphs
+            .iter()
+            .map(|one| {
+                let number = usize::from(super::compose::rank(one.part));
+                found
+                    .get(&(number, one.bytes.start))
+                    .copied()
+                    .ok_or_else(|| Failed::broken("原件里的段落找不到了"))
+            })
+            .collect()
+    }
+}
+
+/// 编辑改过几处：连在一起的算一处。
+fn count_edits(regions: &[Region], leaves: &Leaves<'_>) -> u32 {
+    let mut count = 0;
+    for region in regions {
+        let mut editing = false;
+        for item in &region.items {
+            let quiet = match item.what {
+                What::Orig(tok) => {
+                    matches!(leaves.toks[tok as usize].kind, Kind::Hidden | Kind::Unread)
+                }
+                What::Seam => true,
+                _ => false,
+            };
+            if quiet {
+                continue;
+            }
+            let changed = item.ed != Ed::Kept;
+            count += u32::from(changed && !editing);
+            editing = changed;
+        }
+    }
+    count
+}
+
+/// 格子、注文这些地方至少要有一段，两张表中间、表格后面也要有：全删光了的，留一个空段。
+fn keep_containers(
+    located: &[Located<'_>],
+    sources: &[Option<Source<'_>>],
+    rewritten: &mut HashMap<usize, String>,
+) {
+    let mut removed: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut parents: HashMap<(usize, usize), &El> = HashMap::new();
+    for (&at, xml) in rewritten.iter() {
+        if xml.is_empty() {
+            let place = &located[at];
+            removed.insert((place.part, place.element.start), at);
+            parents.insert((place.part, place.parent.start), place.parent);
+        }
+    }
+    for ((part, _), parent) in parents {
+        // 前面留下的是不是一段：开头和表格后面都不是。
+        let mut settled = false;
+        let mut spare = None;
+        let mut revive = Vec::new();
+        for one in &parent.kids {
+            if let Some(&at) = removed.get(&(part, one.start)) {
+                spare = Some(at);
+            } else if one.name == "w:tbl" {
+                if !settled {
+                    // 一开头就是表格的，不用留。
+                    revive.extend(spare.take().filter(|_| settled_before(parent, one)));
+                }
+                (settled, spare) = (false, None);
+            } else if one.name == "w:p" {
+                (settled, spare) = (true, None);
+            }
+        }
+        if !settled {
+            revive.extend(spare);
+        }
+        for at in revive {
+            let prefix = sources[part].map_or("w:", |one| one.prefix);
+            rewritten.insert(at, format!("<{prefix}p/>"));
+        }
+    }
+}
+
+/// 这张表前面还有一张表。
+fn settled_before(parent: &El, table: &El) -> bool {
+    let before = parent.kids.iter().take_while(|one| one.start < table.start);
+    before.filter(|one| one.name == "w:tbl").count() > 0
 }
 
 /// 修订号从原件里最大的往上排。批注的大号不算。
@@ -364,175 +445,16 @@ fn highest_id(parts: &[Option<xml::Part>]) -> u64 {
     highest
 }
 
-type Edits = Vec<(Range<usize>, String)>;
-
-/// 一段一段改写，拼回部件里。返回每个部件要换掉的几截。
-fn rewrite<'a>(
-    shared: &mut Shared<'_>,
-    composed: &Composed,
-    doc: &'a Document,
-    located: &'a [Place<'a>],
-    sources: &'a [Option<Source<'a>>],
-    tokens: &'a [Range<usize>],
-    cancelled: &dyn Fn() -> bool,
-) -> Result<[Edits; 3], Failed> {
-    let source_of = |at: usize| sources[located[at].part].expect("段落所在的部件读过了");
-    let originals = move |at: usize| Original {
-        source: source_of(at),
-        element: located[at].element,
-        tokens: tokens[at].clone(),
-        level: doc.paragraphs[at].level,
-    };
-    let mut cursor = Cursor::new(&composed.items);
-    let mut out: [Edits; 3] = Default::default();
-    // 并到下一段去的内容。
-    let mut carried: Option<(usize, Rendered)> = None;
-    for at in 0..located.len() {
-        if at % 1000 == 0 {
-            go_on(cancelled)?;
-        }
-        let original = originals(at);
-        let strip = composed.strip[at];
-        let mut rendered = write::render(shared, &mut cursor, &original, &originals, strip, false)?;
-        let place = &located[at];
-        // 要收拾修订时，标记不在稿件里的那种（并段的删除、拆段的插入）要真的并起来。
-        let paragraph = &doc.paragraphs[at];
-        let gone_mark = match shared.view {
-            View::Clean => paragraph.mark.deleted.is_some(),
-            View::Original => paragraph.mark.inserted.is_some(),
-        };
-        if strip && gone_mark && tokens[at].end > 0 {
-            let real = !tokens[at].is_empty() && shared.toks[tokens[at].end - 1] == Tok::Break;
-            rendered.join_next |= !real;
-            rendered.changed |= !real;
-        }
-        if let Some((from, mut before)) = carried.take() {
-            rendered.before = before.before + &before.after + &rendered.before;
-            let (_, tail) = before.pieces.pop().unwrap_or_default();
-            rendered.pieces[0].1.insert_str(0, &tail);
-            rendered.pieces.splice(0..0, before.pieces);
-            rendered.changed = true;
-            out[located[from].part].push((located[from].element.range(), String::new()));
-        }
-        if rendered.join_next {
-            let next = located.get(at + 1);
-            if next.is_some_and(|next| adjacent(place, next))
-                && place
-                    .element
-                    .child("w:pPr")
-                    .is_none_or(|one| one.child("w:sectPr").is_none())
-            {
-                carried = Some((at, rendered));
-                continue;
-            }
-            // 没有下一段可并：空了的整段拿掉，格子和注文里唯一的一段留着。
-            let only = place
-                .parent
-                .kids
-                .iter()
-                .filter(|one| one.name == "w:p")
-                .count()
-                == 1
-                && place.parent.name != "w:body";
-            let section = place
-                .element
-                .child("w:pPr")
-                .is_some_and(|one| one.child("w:sectPr").is_some());
-            let visible = rendered
-                .pieces
-                .iter()
-                .any(|one| one.1.contains(":r>") || one.1.contains(":r "));
-            let empty = rendered.emptied && rendered.pieces.len() == 1 && !visible;
-            if empty && !only && !section {
-                let whole = rendered.before + &rendered.after;
-                out[place.part].push((place.element.range(), whole));
-                continue;
-            }
-        }
-        if rendered.changed {
-            let source = source_of(at);
-            out[place.part].push((
-                place.element.range(),
-                assemble(source, place.element, rendered),
-            ));
-        }
-    }
-    if cursor.at != composed.items.len() || carried.is_some() {
-        return Err(Failed::broken("稿件没有写全"));
-    }
-
-    // 不挨着改动段落的新段落。
-    for one in &composed.insertions {
-        let place = &located[one.paragraph];
-        let element = match place.table.filter(|_| one.outside_table) {
-            Some(table) => table,
-            None => place.element,
-        };
-        let like = Like {
-            source: source_of(one.paragraph),
-            element: place.element,
-            level: doc.paragraphs[one.paragraph].level,
-            originals: &originals,
-        };
-        let written = write::insertion(shared, &one.items, like)?;
-        let at = if one.after {
-            element.end
-        } else {
-            element.start
-        };
-        out[place.part].push((at..at, written));
-    }
-    Ok(out)
-}
-
-fn assemble(source: Source<'_>, element: &El, rendered: Rendered) -> String {
-    let part = source.part;
-    let name = part.raw_name(element);
-    let open = part.open_tag(element);
-    let open = format!("{}>", open.trim_end_matches('>').trim_end_matches('/'));
-    let mut out = rendered.before;
-    let count = rendered.pieces.len();
-    for (nth, (properties, body)) in rendered.pieces.into_iter().enumerate() {
-        if properties == write::WHOLE {
-            out.push_str(&body);
-            continue;
-        }
-        // 段落编号只给带着原来段落标记的最后一截。
-        match nth + 1 == count {
-            true => out.push_str(&open),
-            false => {
-                out.push('<');
-                out.push_str(name);
-                out.push('>');
-            }
-        }
-        out.push_str(&properties);
-        out.push_str(&body);
-        out.push_str("</");
-        out.push_str(name);
-        out.push('>');
-    }
-    out + &rendered.after
-}
-
 /// 批注部件：原有的删改、新的写进去。
 fn comments(
     package: &mut Package<'_>,
     main: &str,
-    rels: &[Rel],
     doc: &Document,
-    composed: &Composed,
-    request: &Request<'_>,
+    marks: &Marks<'_>,
+    bare: bool,
 ) -> Result<(), Failed> {
-    let options = request.options;
-    let strip_all = !options.show_edits && !options.suggestions;
-    let bare = strip_all && !options.comments && !options.notes;
-    let has = rels.iter().any(|one| one.kind == "comments");
-    if composed.comments.is_empty()
-        && composed.dropped.is_empty()
-        && composed.done.is_empty()
-        && !(bare && (has || rels.iter().any(|one| one.kind == "people")))
-    {
+    let idle = marks.comments.is_empty() && marks.dropped.is_empty() && marks.done.is_empty();
+    if idle && !bare {
         return Ok(());
     }
     let mut paragraphs: HashMap<String, String> = doc
@@ -541,8 +463,14 @@ fn comments(
         .filter_map(|one| Some((one.id.clone(), one.para_id.clone()?)))
         .collect();
     let mut unnamed = HashMap::new();
-    let replied = composed.replies.keys().cloned();
-    let marked = composed
+    let replied = marks.comments.iter().filter_map(|one| one.parent.clone());
+    let own: HashSet<String> = marks
+        .comments
+        .iter()
+        .map(|one| one.number.to_string())
+        .collect();
+    let replied = replied.filter(|id| !own.contains(id));
+    let marked = marks
         .done
         .iter()
         .map(|&(at, _)| doc.comments[at].id.clone());
@@ -557,10 +485,11 @@ fn comments(
             unnamed.insert(id, name);
         }
     }
+    let dropped = marks.dropped.iter();
     let what = package::Comments {
-        new: &composed.comments,
-        dropped: &composed.dropped,
-        done: composed
+        new: &marks.comments,
+        dropped: dropped.map(|&at| doc.comments[at].id.clone()).collect(),
+        done: marks
             .done
             .iter()
             .map(|&(at, done)| (doc.comments[at].id.clone(), done))
@@ -575,52 +504,34 @@ fn comments(
 /// 自检。返回写出来的每条批注按导入读出来的摘要。
 fn verify(
     bytes: &[u8],
-    original: &Document,
-    parts: &[Option<xml::Part>],
-    composed: &Composed,
-    request: &Request<'_>,
+    book: &Book<'_>,
+    marks: &Marks<'_>,
+    original: &Stream,
 ) -> Result<HashMap<String, Vec<u8>>, Failed> {
     let written =
         import::open("导出.docx", bytes).map_err(|_| Failed::broken("写出来的文件读不回来"))?;
     let document = written.document();
-    let options = request.options;
-    check::text(document, original, composed, options.show_edits)?;
-
     let mut package = Package::open(bytes)?;
-    let main = package
-        .rels("")?
-        .into_iter()
-        .find(|one| one.kind == "officeDocument" && !one.external)
-        .map_or_else(|| "word/document.xml".to_string(), |one| one.target);
+    let main = main_part(&mut package)?;
     let rels = package.rels(&main)?;
-    let mut found: [BTreeMap<String, usize>; 2] = Default::default();
-    let mut names = vec![(main.clone(), true)];
-    for rel in rels.iter().filter(|one| !one.external) {
-        match rel.kind.as_str() {
-            "footnotes" | "endnotes" => names.push((rel.target.clone(), true)),
-            "header" | "footer" => names.push((rel.target.clone(), false)),
-            _ => {}
-        }
-    }
+    let texts = Texts::read(&mut package, &main, &rels)?;
+    let options = book.request.options;
     // 不带修订的净稿：原有的和编辑的修订都不该在；只去掉原有的那种情况另有建议。
     let revisions = options.show_edits || options.suggestions;
     let comments = options.comments || options.notes;
-    for (name, manuscript) in names {
-        let Some(bytes) = package.read(&name)? else {
-            continue;
-        };
-        let part = xml::Part::parse(bytes)?;
-        if manuscript {
-            check::anchors(&part.root, false, &mut found);
-        }
+    for part in texts.parts.iter().flatten() {
         check::traces(&part.root, revisions, comments)?;
     }
-    let mut before: [BTreeMap<String, usize>; 2] = Default::default();
-    for part in parts.iter().flatten() {
-        check::anchors(&part.root, false, &mut before);
+    for rel in rels.iter().filter(|one| !one.external) {
+        if matches!(rel.kind.as_str(), "header" | "footer")
+            && let Some(bytes) = package.read(&rel.target)?
+        {
+            check::traces(&xml::Part::parse(bytes)?.root, revisions, comments)?;
+        }
     }
-    check::kept(&found[0], &composed.anchors, &before[1])?;
-
+    let located = texts.located(document)?;
+    let elements: Vec<_> = located.iter().map(|one| (one.element, one.outer)).collect();
+    check::check(book, marks, original, document, &elements)?;
     Ok(document
         .comments
         .iter()

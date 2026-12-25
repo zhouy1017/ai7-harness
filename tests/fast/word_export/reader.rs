@@ -222,3 +222,155 @@ pub fn sound(docx: &[u8]) {
         assert_eq!(ids.len(), count, "{name} 里关系号重复");
     }
 }
+
+/// 一段连着里面的东西：第几个字以前有什么。注号写成 `[2]`，图写成 `[rI3]`，公式写成 `{x}`，
+/// 批注的起、止、引用写成 `‹0`、`0›`、`^0`。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub text: Vec<char>,
+    pub things: Vec<(usize, String)>,
+}
+
+impl Line {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.things.is_empty()
+    }
+
+    /// 排成一行字，断言里好认。
+    pub fn show(&self) -> String {
+        let mut out = String::new();
+        let mut things = self.things.iter().peekable();
+        for at in 0..=self.text.len() {
+            while let Some((_, thing)) = things.next_if(|one| one.0 == at) {
+                out.push_str(thing);
+            }
+            out.extend(self.text.get(at));
+        }
+        out
+    }
+
+    fn put(&mut self, thing: String) {
+        self.things.push((self.text.len(), thing));
+    }
+
+    /// `gone`：套在不要了的修订里，只有批注的记号还算。
+    fn fill(&mut self, element: &Node, view: View, hidden: bool) {
+        for one in &element.kids {
+            let id = || one.attr("w:id").unwrap_or_default();
+            let hidden = hidden || gone(&one.name, view);
+            match one.name.as_str() {
+                "w:commentRangeStart" => self.put(format!("‹{}", id())),
+                "w:commentRangeEnd" => self.put(format!("{}›", id())),
+                "w:commentReference" => self.put(format!("^{}", id())),
+                "w:pPr" | "w:rPr" | "mc:Fallback" | "w:instrText" | "w:delInstrText" => {}
+                _ if hidden => self.fill(one, view, true),
+                "w:footnoteReference" | "w:endnoteReference" => self.put(format!("[{}]", id())),
+                "w:drawing" | "w:pict" | "w:object" => {
+                    let mut found = None;
+                    for inner in one.every("a:blip") {
+                        found = inner.attr("r:embed").or(found);
+                    }
+                    self.put(format!("[{}]", found.unwrap_or("图形")));
+                }
+                "m:oMath" => {
+                    let letters = one.every("m:t");
+                    let letters: String = letters.iter().map(|one| &*one.text).collect();
+                    self.put(format!("{{{letters}}}"));
+                }
+                "w:t" | "w:delText" => self.text.extend(one.text.chars()),
+                "w:tab" => self.text.push(' '),
+                "w:br" if matches!(one.attr("w:type"), Some("page" | "column")) => {}
+                "w:br" | "w:cr" => self.text.push('\n'),
+                _ => self.fill(one, view, false),
+            }
+        }
+    }
+}
+
+/// 部件里的各段，连着注号、图和批注的位置。没有字也没有东西的段不算。
+pub fn lines(part: &Node, view: View) -> Vec<Line> {
+    fn walk(element: &Node, view: View, open: &mut Line, out: &mut Vec<Line>) {
+        for one in &element.kids {
+            if one.name != "w:p" {
+                walk(one, view, open, out);
+                if matches!(one.name.as_str(), "w:tc" | "w:footnote" | "w:endnote") {
+                    out.push(std::mem::take(open));
+                }
+                continue;
+            }
+            open.fill(one, view, false);
+            let mark = one.child("w:pPr").and_then(|one| one.child("w:rPr"));
+            if !mark.is_some_and(|mark| mark.kids.iter().any(|one| gone(&one.name, view))) {
+                out.push(std::mem::take(open));
+            }
+        }
+    }
+    let (mut open, mut out) = (Line::default(), Vec::new());
+    walk(part, view, &mut open, &mut out);
+    out.push(open);
+    out.retain(|one| !one.is_empty());
+    out
+}
+
+/// 正文里各段排成的字。
+pub fn laid(docx: &[u8], view: View) -> Vec<String> {
+    let body = parse(&unzip(docx)["word/document.xml"]);
+    lines(&body, view).iter().map(Line::show).collect()
+}
+
+/// 正文写得合规矩：修订号不重复，修订的套法对，删掉的字用删掉的写法，格子以段落收尾，
+/// 批注的起、止、引用成一套，先后没有颠倒。
+pub fn lawful(docx: &[u8]) {
+    fn walk(one: &Node, within: &mut Vec<String>, ids: &mut Vec<String>, seen: &mut Vec<String>) {
+        let inside = |name: &str| within.iter().any(|one| one == name);
+        let id = || one.attr("w:id").unwrap_or_default().to_string();
+        match one.name.as_str() {
+            "w:ins" | "w:del" => {
+                assert!(!inside(&one.name), "{} 里又套了一层", one.name);
+                assert!(one.name == "w:del" || !inside("w:del"), "删掉的里面有插入");
+                ids.push(id());
+            }
+            "w:pPrChange" | "w:rPrChange" | "w:sectPrChange" => ids.push(id()),
+            "w:t" => assert!(!inside("w:del"), "删掉的字写成了留着的：{}", one.text),
+            "w:delText" => assert!(inside("w:del"), "留着的字写成了删掉的：{}", one.text),
+            "w:tc" => assert_eq!(one.kids.last().map(|one| &*one.name), Some("w:p")),
+            "w:commentRangeStart" => seen.push(format!("起{}", id())),
+            "w:commentRangeEnd" => seen.push(format!("止{}", id())),
+            "w:commentReference" => seen.push(format!("引{}", id())),
+            _ => {}
+        }
+        within.push(one.name.clone());
+        for kid in &one.kids {
+            walk(kid, within, ids, seen);
+        }
+        within.pop();
+    }
+    let parts = unzip(docx);
+    let (mut ids, mut seen) = (Vec::new(), Vec::new());
+    walk(
+        &parse(&parts["word/document.xml"]),
+        &mut Vec::new(),
+        &mut ids,
+        &mut seen,
+    );
+    let count = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), count, "修订号重复");
+    let part = parts.get("word/comments.xml").map(|one| parse(one));
+    let listed = part.iter().flat_map(|part| &part.kids);
+    let listed: Vec<&str> = listed.map(|one| one.attr("w:id").unwrap()).collect();
+    for id in &listed {
+        let own: Vec<&str> = seen
+            .iter()
+            .filter(|one| one.strip_prefix(['起', '止', '引']) == Some(*id))
+            .map(|one| &one[..3])
+            .collect();
+        assert!(
+            own == ["起", "止", "引"] || own == ["引"],
+            "批注 {id}：{own:?}"
+        );
+    }
+    let marks = seen.iter().filter(|one| one.starts_with('引')).count();
+    assert_eq!(marks, listed.len(), "正文里有没登记的批注");
+}

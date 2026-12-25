@@ -74,6 +74,10 @@ fn every_sample_survives_an_edit_in_every_body_paragraph() {
             let mut book = Book::open(sample(name), choice);
             let count = book.paragraphs.len();
             for at in 0..count {
+                // 表格里的字改了不让导，另有用例。
+                if book.paragraphs[at].cell.is_some() {
+                    continue;
+                }
                 let text = book.paragraphs[at].text.clone();
                 let Some(first) = text.chars().next() else {
                     continue;
@@ -145,6 +149,7 @@ fn every_other_fixture_is_either_refused_or_kept_as_it_was() {
                 marks: &[],
                 options: ExportOptions::default(),
                 at: super::AT,
+                offset: 0,
             };
             assert!(
                 ai7_docx::export::build(&request, &|| false).is_err(),

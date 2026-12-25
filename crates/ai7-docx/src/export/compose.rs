@@ -1,668 +1,585 @@
-//! 把现在的稿件、标记和原件重读出来的稿件对起来，排成 [`Item`] 和要写的批注。
+//! 把现在的稿件和原件重读出来的稿件对起来：哪几处要重写，重写的地方按什么先后放什么。
+//!
+//! 原件的段落归成单元（一段稿件由哪几个 `w:p` 连成），一个字没动的单元不碰。动了的连着邻居成一处，
+//! 每一处排成一串 [`Item`]，交给 [`write`](super::write) 拼成段落。
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
 };
 
 use ai7_protocol::{
-    ids::{MarkId, ParagraphId},
+    ids::ParagraphId,
     ops::{
         import::RevisionChoice,
         manuscript::{Anchored, Part},
-        marks::{MarkKind, MarkSource, MarkState, ModelTier},
     },
 };
-use ai7_text::{fingerprint, utf16_len};
+use ai7_text::utf16_len;
 
 use super::{
-    Entry, Failed, LeftOut, Mark, Request, Written,
-    plan::{self, Current, Ed, Item, Marker, What, characters},
-    units::{Tok, model_key},
-    write::Signer,
+    Blocked, BlockedWhy, Failed, Paragraph, Request,
+    leaves::{End, Kind, Leaves, Reading, Role, kept, model_key},
+    pair::{self, Anchors, Side},
+    plan::{self, Ed, Fresh, Item, New, Old, What},
+    xml::El,
 };
 use crate::{
-    import::{Annotation, Manuscript},
-    model::{Document, Inline, Laid},
+    import::Manuscript,
+    model::{Anchor, Document, Inline, Laid, Revised, RevisionKind, View},
 };
 
-/// 编辑自己署的名。
-const EDITOR: &str = "编辑";
-/// 批注号落在这一段里：避开别的软件从小往大编的号。
-const LOW: u32 = 0x1000_0000;
-const HIGH: u32 = 0x7FFF_FFFE;
-
 /// 原件这一边。
+#[derive(Clone, Copy)]
 pub(super) struct Original<'a> {
     pub doc: &'a Document,
     pub base: &'a Manuscript,
-    pub toks: &'a [Tok],
-    /// 每个原件段落的记号。
-    pub tokens: &'a [Range<usize>],
+    /// 每个原件段落在部件里的样子，和段落外面有没有套着插入、删除的修订。
+    pub elements: &'a [(&'a El, (bool, bool))],
+    /// 每个注号和图是不是作者删掉的。
+    pub deleted: &'a [bool],
     /// 两个原件段落在 XML 里是不是紧挨着的兄弟。
     pub adjacent: &'a dyn Fn(usize, usize) -> bool,
 }
 
-/// 要写进文件的一条批注。
+/// 原件里连在一起的几个段落，和稿件里由它们排出来的几段。空段自己是一个单元，没有稿件段落。
 #[derive(Debug, Clone)]
-pub(super) struct Comment {
-    pub number: u32,
-    /// 回的是哪一条：号和段号。
-    pub parent: Option<String>,
-    pub signer: String,
-    pub date: String,
-    pub text: String,
-    pub resolved: bool,
-    /// 导出账里的第几行。
-    pub row: usize,
+pub(super) struct Unit {
+    pub paragraphs: Range<usize>,
+    pub laids: Range<usize>,
 }
 
-/// 不挨着任何改动段落的几段新段落，放在某一段前面或后面。
-pub(super) struct Insertion {
-    pub paragraph: usize,
-    pub after: bool,
-    /// 新段落在表格外面，而挨着它的那一段在表格里。
-    pub outside_table: bool,
+/// 要重写的一处。
+pub(super) struct Region {
+    /// 第几个单元到第几个单元。只插新段落的是空的。
+    pub units: Range<usize>,
+    pub place: Place,
     pub items: Vec<Item>,
 }
 
-/// 稿件里应该读出来的一段。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Expected {
-    pub part: Part,
-    pub text: String,
-    pub level: u32,
+/// 只插新段落的放在哪里。`table`：放在整张表外面。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    There,
+    Before { paragraph: usize, table: bool },
+    After { paragraph: usize, table: bool },
 }
 
-#[derive(Default)]
-pub(super) struct Composed {
-    pub items: Vec<Item>,
-    /// 排记号时按原件单元一块块放着，记号往块里加，最后才接成 `items`。
-    chunks: Vec<Vec<Item>>,
-    /// 现稿第几段在第几块。
-    home: HashMap<usize, usize>,
-    pub insertions: Vec<Insertion>,
-    /// 这个原件段落里原有的修订要收拾掉。
-    pub strip: Vec<bool>,
-    pub signers: Vec<Signer>,
-    pub comments: Vec<Comment>,
-    pub dropped: HashSet<String>,
-    pub replies: HashMap<String, Vec<u32>>,
-    /// 原有批注改成已解决或者重新打开：段号到状态。
-    pub done: Vec<(usize, bool)>,
-    pub ledger: Vec<Entry>,
-    pub suggestions: u32,
-    pub edits: u32,
-    pub left_out: Vec<(MarkId, LeftOut)>,
-    pub number: String,
-    /// 全部接受以后应该是什么。
-    pub accepted: Vec<Expected>,
-    /// 不把编辑改过的地方记成修订时，全部拒绝以后应该是什么。
-    pub unsuggested: Vec<Expected>,
-    /// 现在稿件里的图和注号。
-    pub anchors: Vec<String>,
-}
-
-impl Composed {
-    /// 这一段所在的那一块；不挨着原件段落的新段不在任何一块里。
-    fn chunk(&mut self, current: usize) -> Option<&mut Vec<Item>> {
-        let at = *self.home.get(&current)?;
-        self.chunks.get_mut(at)
-    }
-}
-
-fn entry_name(source: &MarkSource) -> String {
-    match source {
-        MarkSource::Editor => EDITOR.to_string(),
-        MarkSource::Model { tier, .. } => match tier {
-            Some(ModelTier::Low) => "AI7（低档模型）",
-            Some(ModelTier::Medium) => "AI7（中档模型）",
-            Some(ModelTier::High) => "AI7（高档模型）",
-            None => "AI7（模型）",
-        }
-        .to_string(),
-        MarkSource::Author { name } if name.is_empty() => "作者".to_string(),
-        MarkSource::Author { name } => name.clone(),
-    }
-}
-
-/// Unix 秒写成 Word 用的时间。
-pub(super) fn time(at: i64) -> String {
-    let (days, seconds) = (at.div_euclid(86_400), at.rem_euclid(86_400));
-    // 公历换算：以三月为一年的开头，四百年一轮。
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day = z.rem_euclid(146_097);
-    let year = (day - day / 1460 + day / 36524 - day / 146_096) / 365;
-    let of_year = day - (365 * year + year / 4 - year / 100);
-    let month = (5 * of_year + 2) / 153;
-    let date = of_year - (153 * month + 2) / 5 + 1;
-    let month = if month < 10 { month + 3 } else { month - 9 };
-    let year = year + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{date:02}T{:02}:{:02}:{:02}Z",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
-}
-
-/// 导出号：由原件、稿子、标记和选项算出，同样的东西号相同。
-fn export_number(request: &Request<'_>) -> String {
-    let mut sum = fingerprint(&format!(
-        "{:?}{:?}",
-        request.options,
-        request.choice == RevisionChoice::AsMarks
-    ));
-    let mut add = |text: &str| sum = fingerprint(&format!("{sum:032x}{text}"));
-    let original = request.original;
-    let halves = original.chunks(1 << 16).map(|chunk| {
-        let spelled: String = chunk.iter().map(|&byte| char::from(byte)).collect();
-        fingerprint(&spelled)
-    });
-    add(&halves
-        .fold(0_u128, |all, one| all.rotate_left(7) ^ one)
-        .to_string());
-    for one in request.paragraphs {
-        add(&format!(
-            "{}{}{:?}{}",
-            one.id, one.level, one.anchors, one.text
-        ));
-    }
-    for one in request.marks {
-        add(&format!(
-            "{}{:?}{:?}{}{}{}{:?}{:?}{:?}",
-            one.id,
-            one.kind,
-            one.state,
-            one.paragraph,
-            one.start,
-            one.end,
-            one.replacement,
-            one.body,
-            one.replies
-        ));
-    }
-    format!("{sum:032x}")
-}
-
-/// 取过的号。
-struct Numbers(HashSet<u32>);
-
-impl Numbers {
-    fn new(doc: &Document) -> Self {
-        let decimal = doc.comments.iter().filter_map(|one| one.id.parse().ok());
-        let hex = doc
-            .comments
-            .iter()
-            .flat_map(|one| [&one.para_id, &one.durable_id])
-            .chain(doc.paragraphs.iter().map(|one| &one.para_id))
-            .filter_map(|one| u32::from_str_radix(one.as_deref()?, 16).ok());
-        Self(decimal.chain(hex).collect())
-    }
-
-    fn take(&mut self, of: &str) -> u32 {
-        let span = u128::from(HIGH - LOW + 1);
-        let mut number = LOW + (fingerprint(of) % span) as u32;
-        while !self.0.insert(number) {
-            number = if number >= HIGH { LOW } else { number + 1 };
-        }
-        number
-    }
-}
-
-/// 现稿一段里的锚点：第几个字以前、是什么。
-type Placed = Vec<(usize, String)>;
-
-struct Work<'a> {
-    request: &'a Request<'a>,
-    original: &'a Original<'a>,
+/// 一次导出里到处要用的。
+pub(super) struct Book<'a> {
+    pub request: &'a Request<'a>,
+    pub doc: &'a Document,
+    pub base: &'a Manuscript,
+    pub view: View,
+    /// 作者的修订是转成建议带进来的。
+    pub marked: bool,
+    /// 编辑改过的地方写成修订。
+    pub track: bool,
+    /// 作者的修订要收拾掉：真是全部采纳，假是全部不采纳。
+    pub strip: Option<bool>,
+    /// 原件里的格式修订照留。
+    pub records: bool,
+    pub units: Vec<Unit>,
+    /// 原件稿件的第几段在第几个单元。
+    pub unit_of: Vec<usize>,
     /// 现稿每一段对着原件稿件里的第几段。
-    base_of: Vec<Option<usize>>,
-    anchors: Vec<Placed>,
-    index: HashMap<ParagraphId, usize>,
-    /// 原件稿件里每一段属于第几个单元。
-    unit_of: Vec<usize>,
-    units: Vec<Unit>,
+    pub base_of: Vec<Option<usize>>,
+    /// 其中没挪过的。
+    pub places: Vec<Option<usize>>,
+    pub index: HashMap<ParagraphId, usize>,
+    pub known: Anchors,
+    /// 现稿每一段的锚点：第几个 UTF-16 码元以前、是全书第几个。
+    pub anchors: Vec<Vec<(u32, u32)>>,
+    /// 每个注号和图是不是作者删掉的。
+    deleted: &'a [bool],
+    /// 作者记在这些段落标记上的修订要写成普通的：留着，接受或拒绝时会把稿件里分开的两段连起来。
+    pub settled: HashSet<usize>,
 }
 
-/// 原件里连在一起的几个段落，和稿件里由它们排出来的几段。
-struct Unit {
-    paragraphs: Vec<usize>,
-    laids: Range<usize>,
-}
-
-impl Unit {
-    fn tokens(&self, original: &Original<'_>) -> Range<usize> {
-        let first = self.paragraphs[0];
-        let last = self.paragraphs[self.paragraphs.len() - 1];
-        original.tokens[first].start..original.tokens[last].end
-    }
-}
-
-/// 原件稿件里的段落按共用的原件段落归成单元。
-pub(super) fn units_of(base: &[Laid]) -> Vec<(Vec<usize>, Range<usize>)> {
-    let mut all: Vec<(Vec<usize>, Range<usize>)> = Vec::new();
+/// 原件稿件里的段落按共用的原件段落归成单元，空段填在中间。
+fn units_of(base: &[Laid], count: usize) -> Vec<Unit> {
+    let mut all: Vec<Unit> = Vec::new();
+    let blanks = |all: &mut Vec<Unit>, upto: usize, laid: usize| {
+        let next = all.last().map_or(0, |one| one.paragraphs.end);
+        all.extend((next..upto).map(|at| Unit {
+            paragraphs: at..at + 1,
+            laids: laid..laid,
+        }));
+    };
     for (at, laid) in base.iter().enumerate() {
+        let (first, last) = (laid.from[0], laid.from[laid.from.len() - 1]);
         match all.last_mut() {
-            Some((paragraphs, laids))
-                if laid
-                    .from
-                    .first()
-                    .is_some_and(|first| paragraphs.last().is_some_and(|last| first <= last)) =>
-            {
-                laids.end = at + 1;
-                for &one in &laid.from {
-                    if paragraphs.last().is_some_and(|&last| one > last) {
-                        paragraphs.push(one);
-                    }
-                }
+            Some(unit) if first < unit.paragraphs.end => {
+                unit.laids.end = at + 1;
+                unit.paragraphs.end = unit.paragraphs.end.max(last + 1);
             }
-            _ => all.push((laid.from.clone(), at..at + 1)),
+            _ => {
+                blanks(&mut all, first, at);
+                all.push(Unit {
+                    paragraphs: first..last + 1,
+                    laids: at..at + 1,
+                });
+            }
         }
     }
+    blanks(&mut all, count, base.len());
     all
 }
 
-impl Work<'_> {
-    fn level(&self, current: usize) -> u32 {
-        self.request.paragraphs[current].level
-    }
+impl<'a> Book<'a> {
+    pub(super) fn new(request: &'a Request<'a>, original: Original<'a>) -> Result<Self, Failed> {
+        let Original { doc, base, .. } = original;
+        let laids = &base.paragraphs;
+        let options = request.options;
+        let marked = request.choice == RevisionChoice::AsMarks;
+        let units = units_of(laids, doc.paragraphs.len());
+        let mut unit_of = vec![0; laids.len()];
+        for (nth, unit) in units.iter().enumerate() {
+            unit_of[unit.laids.clone()].fill(nth);
+        }
+        let mut known = Anchors {
+            first: vec![0],
+            ..Default::default()
+        };
+        for (at, laid) in laids.iter().enumerate() {
+            for (place, anchor) in &laid.anchors {
+                if let Some(key) = model_key(anchor) {
+                    known.keys.push(key);
+                    known.laid.push(at);
+                    known.at.push(*place);
+                }
+            }
+            known.first.push(known.keys.len() as u32);
+        }
 
-    /// `two` 是不是和 `one` 同一个原件段落切出来的下一截；是的话中间空不空着一个软回车。
-    fn joined(&self, one: usize, two: usize) -> Option<bool> {
-        let (first, second) = (self.base_of[one]?, self.base_of[two]?);
-        let laid = &self.original.base.paragraphs;
-        let (before, after) = (&laid[first], &laid[second]);
-        let same = second == first + 1
-            && after.place.piece == before.place.piece + 1
-            && (after.part, after.place.number) == (before.part, before.place.number)
-            && self.level(one) == self.level(two);
-        let end = before.place.starts_at + utf16_len(&before.text);
-        same.then(|| after.place.starts_at == end + 1)
-    }
-
-    /// 现稿这几段排成记号。
-    fn current(&self, all: &[usize], moved: &HashSet<usize>, orig: &[usize]) -> Vec<Current> {
-        // 同一个位置上的几个锚点，照原件里的先后排。
-        let mut rank = HashMap::new();
-        for (nth, &token) in orig.iter().enumerate() {
-            if let Tok::Anchor(key) = &self.original.toks[token] {
-                rank.entry(key.clone()).or_insert(nth);
+        let places: HashMap<_, _> = laids
+            .iter()
+            .enumerate()
+            .map(|(at, one)| ((one.part, one.place.number, one.place.piece), at))
+            .collect();
+        let mut index = HashMap::new();
+        for (at, paragraph) in request.paragraphs.iter().enumerate() {
+            if index.insert(paragraph.id, at).is_some() {
+                return Err(Failed::broken("稿件里有两段用了同一个段号"));
             }
         }
-        let mut out = Vec::new();
-        for (nth, &current) in all.iter().enumerate() {
-            let paragraph = &self.request.paragraphs[current];
-            let level = paragraph.level;
-            let mut push = |tok, at| {
-                out.push(Current {
-                    tok,
-                    at: (current, at),
-                    level,
-                });
+        let mut base_of = vec![None; request.paragraphs.len()];
+        let mut note_ids: HashMap<ParagraphId, usize> = HashMap::new();
+        for origin in request.origins {
+            let key = (origin.part, origin.number, origin.piece);
+            let found = places
+                .get(&key)
+                .copied()
+                .filter(|&at| laids[at].place.starts_at == origin.starts_at);
+            let Some(at) = found else {
+                return Err(Failed::original("原件重读出来的段落和导入时记的对不上"));
             };
-            let length = paragraph.text.chars().count();
-            if moved.contains(&current) {
-                push(Tok::Moved(current), 0);
-                push(Tok::Break, length);
-                continue;
-            }
-            let mut anchors = self.anchors[current].clone();
-            anchors.sort_by_key(|(at, key)| (*at, rank.get(key).copied().unwrap_or(usize::MAX)));
-            let mut anchors = anchors.into_iter().peekable();
-            for (at, one) in paragraph.text.chars().enumerate() {
-                while let Some((_, key)) = anchors.next_if(|one| one.0 <= at) {
-                    push(Tok::Anchor(key), at);
+            note_ids.insert(origin.paragraph, at);
+            if let Some(&current) = index.get(&origin.paragraph) {
+                if request.paragraphs[current].part != origin.part {
+                    return Err(Failed::broken("有一段换了地方：正文和注文之间不能挪"));
                 }
-                push(Tok::Char(one), at);
+                base_of[current].get_or_insert(at);
             }
-            for (_, key) in anchors {
-                push(Tok::Anchor(key), length);
+        }
+
+        let mut book = Self {
+            request,
+            doc,
+            base,
+            view: if marked { View::Original } else { View::Clean },
+            marked,
+            track: options.show_edits,
+            strip: match marked {
+                true => (!options.suggestions).then_some(false),
+                false => (!options.show_edits).then_some(true),
+            },
+            records: options.show_edits && (!marked || options.suggestions),
+            units,
+            unit_of,
+            places: Vec::new(),
+            base_of,
+            index,
+            known,
+            anchors: Vec::new(),
+            deleted: original.deleted,
+            settled: HashSet::new(),
+        };
+        book.pair_anchors(&note_ids)?;
+        book.places = book.in_place();
+        // 记修订的，拒绝以后就该是原稿，连起来是对的。
+        if book.strip.is_none() {
+            book.settled = match (marked, book.track) {
+                (true, false) => book.settled(),
+                (true, true) => HashSet::new(),
+                (false, _) => book.followed(),
+            };
+        }
+        Ok(book)
+    }
+
+    fn pair_anchors(&mut self, note_ids: &HashMap<ParagraphId, usize>) -> Result<(), Failed> {
+        let mut now = Vec::with_capacity(self.request.paragraphs.len());
+        for (at, paragraph) in self.request.paragraphs.iter().enumerate() {
+            let end = utf16_len(&paragraph.text);
+            let mut placed = Vec::new();
+            for anchor in &paragraph.anchors {
+                let key = match &anchor.what {
+                    Anchored::Note { note } => {
+                        let found = note_ids.get(note);
+                        let found =
+                            found.map(|&at| &self.doc.paragraphs[self.base.paragraphs[at].from[0]]);
+                        let Some((part, Some(id))) =
+                            found.map(|one| (one.part, one.note.as_deref()))
+                        else {
+                            return Err(self.blocked(BlockedWhy::Stranger, at));
+                        };
+                        let kind = if part == Part::Endnote { 'e' } else { 'f' };
+                        format!("n:{kind}:{id}")
+                    }
+                    Anchored::Image { source, .. } => format!("i:{source}"),
+                    Anchored::Other { source } => format!("o:{source}"),
+                    _ => continue,
+                };
+                placed.push((anchor.at.min(end), key));
             }
-            match all
-                .get(nth + 1)
-                .and_then(|&next| self.joined(current, next))
-            {
-                Some(true) => push(Tok::Char('\n'), length),
-                Some(false) => {}
-                None => push(Tok::Break, length),
+            placed.sort_by_key(|one| one.0);
+            now.push(placed);
+        }
+        let ids = pair::anchors(&self.known, &self.sides(), &now)
+            .map_err(|at| self.blocked(BlockedWhy::Stranger, at))?;
+        self.anchors = now
+            .into_iter()
+            .zip(ids)
+            .map(|(places, ids)| places.into_iter().map(|one| one.0).zip(ids).collect())
+            .collect();
+        Ok(())
+    }
+
+    pub(super) fn sides(&self) -> Vec<Side<'a>> {
+        let all = self.request.paragraphs.iter().zip(&self.base_of);
+        all.map(|(paragraph, &base)| Side {
+            base,
+            old: base.map_or("", |base| &self.base.paragraphs[base].text),
+            new: &paragraph.text,
+        })
+        .collect()
+    }
+
+    pub(super) fn paragraph(&self, current: usize) -> &'a Paragraph {
+        &self.request.paragraphs[current]
+    }
+
+    /// 导不出来，毛病在现稿的这一段。
+    pub(super) fn blocked(&self, why: BlockedWhy, current: usize) -> Failed {
+        let paragraph = self.paragraph(current);
+        Failed::Blocked(Blocked::new(why, Some(paragraph.id), &paragraph.text))
+    }
+
+    /// 作者删掉的段落标记里，原来后面没有段可连、现在可能跟上了新段的那些。
+    fn followed(&self) -> HashSet<usize> {
+        let mut out = HashSet::new();
+        // 前面最近的没挪过的一段在哪个单元，后面跟没跟着新段。
+        let mut last: Option<(usize, bool)> = None;
+        let ends = self.places.iter().map(|one| one.map(|at| self.unit_of[at]));
+        for unit in ends.chain([Some(self.units.len())]) {
+            let Some(unit) = unit else {
+                last = last.map(|one| (one.0, true));
+                continue;
+            };
+            if let Some((from, true)) = last {
+                let filled = self.units[from..unit]
+                    .iter()
+                    .filter(|one| !one.laids.is_empty());
+                let marks = filled.map(|one| one.paragraphs.end - 1);
+                out.extend(marks.filter(|&at| self.doc.paragraphs[at].mark.deleted.is_some()));
             }
+            last = Some((unit, false));
         }
         out
     }
 
-    fn compare(
-        &self,
-        orig: &[usize],
-        current: &[Current],
-        deletable: &HashSet<usize>,
-    ) -> Vec<Item> {
-        let old: Vec<_> = orig
-            .iter()
-            .map(|&token| (token, self.original.toks[token].clone()))
-            .collect();
-        plan::compare(&old, current, |token| deletable.contains(&token))
-    }
-}
-
-pub(super) fn compose(request: &Request<'_>, original: &Original<'_>) -> Result<Composed, Failed> {
-    let base = &original.base.paragraphs;
-    let doc = original.doc;
-    let options = request.options;
-    let marked = request.choice == RevisionChoice::AsMarks;
-    let strip_all = !options.show_edits || marked && !options.suggestions;
-
-    // 原件这一边：按单元归好，按位置找得到。
-    let mut unit_of = vec![0; base.len()];
-    let units: Vec<Unit> = units_of(base)
-        .into_iter()
-        .enumerate()
-        .map(|(nth, (paragraphs, laids))| {
-            unit_of[laids.clone()].fill(nth);
-            Unit { paragraphs, laids }
-        })
-        .collect();
-    let places: HashMap<_, _> = base
-        .iter()
-        .enumerate()
-        .map(|(at, one)| ((one.part, one.place.number, one.place.piece), at))
-        .collect();
-
-    // 现稿这一边。
-    let mut index = HashMap::new();
-    for (at, paragraph) in request.paragraphs.iter().enumerate() {
-        if index.insert(paragraph.id, at).is_some() {
-            return Err(Failed::broken("稿件里有两段用了同一个段号"));
-        }
-    }
-    let mut base_of = vec![None; request.paragraphs.len()];
-    let mut note_ids: HashMap<ParagraphId, usize> = HashMap::new();
-    for origin in request.origins {
-        let key = (origin.part, origin.number, origin.piece);
-        let found = places
-            .get(&key)
-            .copied()
-            .filter(|&at| base[at].place.starts_at == origin.starts_at);
-        let Some(at) = found else {
-            return Err(Failed::original("原件重读出来的段落和导入时记的对不上"));
-        };
-        note_ids.insert(origin.paragraph, at);
-        if let Some(&current) = index.get(&origin.paragraph) {
-            if request.paragraphs[current].part != origin.part {
-                return Err(Failed::broken("有一段换了地方：正文和注文之间不能挪"));
+    /// 作者插的段落标记里，拒绝以后会把现稿两段有东西的连成一段的那些。
+    fn settled(&self) -> HashSet<usize> {
+        let inserted = |at: usize| self.doc.paragraphs[at].mark.inserted.is_some();
+        let level = |at: usize| self.doc.paragraphs[at].level;
+        // 段没有了、并掉了或者挪走了的，段落标记可能收着别的段的尾。
+        let still: HashSet<usize> = self.places.iter().flatten().copied().collect();
+        let gone = |one: &&Unit| !one.laids.is_empty() && !still.contains(&(one.laids.end - 1));
+        let units = self.units.iter().filter(gone);
+        let mut out: HashSet<usize> = units.map(|one| one.paragraphs.end - 1).collect();
+        // 前面有没有东西、只隔着作者插的哪一个段落标记；中间插着新段的看 `near`。
+        let mut filled = false;
+        let (mut bridge, mut near) = (None, None);
+        for (current, place) in self.places.iter().enumerate() {
+            let solid =
+                !self.paragraph(current).text.is_empty() || !self.anchors[current].is_empty();
+            if solid && filled {
+                out.extend(if place.is_some() { bridge } else { near });
             }
-            base_of[current].get_or_insert(at);
-        }
-    }
-
-    let mut anchors: Vec<Placed> = Vec::with_capacity(request.paragraphs.len());
-    for paragraph in request.paragraphs {
-        let mut placed = Placed::new();
-        for anchor in &paragraph.anchors {
-            let key = match &anchor.what {
-                Anchored::Note { note } => {
-                    let paragraph = note_ids
-                        .get(note)
-                        .map(|&at| &doc.paragraphs[base[at].from[0]]);
-                    let Some((part, Some(id))) =
-                        paragraph.map(|one| (one.part, one.note.as_deref()))
-                    else {
-                        return Err(Failed::broken("有一处注号找不到它的注文"));
-                    };
-                    let kind = if part == Part::Endnote { 'e' } else { 'f' };
-                    Some(format!("n:{kind}:{id}"))
-                }
-                Anchored::Image { source, .. } => Some(format!("i:{source}")),
-                Anchored::Other { source } => Some(format!("o:{source}")),
-                _ => None,
-            };
-            if let Some(key) = key {
-                placed.push((characters(&paragraph.text, anchor.at), key));
+            filled |= solid;
+            // 新的一段可能是拆出来的，原来的段落标记在它后面。
+            let Some(at) = *place else { continue };
+            // 连成一段以后层级照后一段的，也不行。
+            if filled && bridge.is_some_and(|last| level(last) != self.base.paragraphs[at].level) {
+                out.extend(bridge);
             }
-        }
-        anchors.push(placed);
-    }
-
-    let work = Work {
-        request,
-        original,
-        base_of,
-        anchors,
-        index,
-        unit_of,
-        units,
-    };
-    work.compose(strip_all, marked)
-}
-
-/// 一条要写的批注和它的回复。
-struct Thread<'a> {
-    mark: &'a Mark,
-    /// 起点和终点：现稿第几段第几个字。
-    from: (usize, usize),
-    to: (usize, usize),
-    /// 改成批注的建议。
-    text: String,
-}
-
-impl Work<'_> {
-    #[allow(clippy::too_many_lines)]
-    fn compose(&self, strip_all: bool, marked: bool) -> Result<Composed, Failed> {
-        let request = self.request;
-        let original = self.original;
-        let options = request.options;
-        let doc = original.doc;
-        let base = &original.base.paragraphs;
-        let mut out = Composed {
-            number: export_number(request),
-            signers: vec![Signer {
-                name: EDITOR.to_string(),
-                date: time(request.at),
-            }],
-            strip: vec![strip_all; doc.paragraphs.len()],
-            ..Default::default()
-        };
-        let characters_of =
-            |current: usize, at: u32| characters(&request.paragraphs[current].text, at);
-
-        // 标记分开：原件自带的批注、按修订写的说明、要写的建议和批注。
-        let mut suggestions: Vec<(usize, usize, usize, &Mark)> = Vec::new();
-        let mut threads: Vec<Thread<'_>> = Vec::new();
-        let mut echoes: Vec<Thread<'_>> = Vec::new();
-        let mut used = HashSet::new();
-        let mut kept = HashSet::new();
-        for mark in request.marks {
-            let wanted = match mark.kind {
-                MarkKind::Suggestion => mark.state == MarkState::Open,
-                MarkKind::Comment | MarkKind::Note => {
-                    matches!(mark.state, MarkState::Open | MarkState::Resolved)
-                }
-                MarkKind::Highlight => false,
-            };
-            if !wanted {
+            let unit = self.unit_of[at];
+            if at + 1 < self.units[unit].laids.end {
+                (bridge, near) = (None, None);
                 continue;
             }
-            let found = self.index.get(&mark.paragraph).filter(|_| mark.placed);
-            let Some(&current) = found else {
-                // 挂不上地方的原作者批注没法改写，原件里那一条照留。
-                if let (MarkKind::Comment, MarkSource::Author { name }) = (mark.kind, &mark.source)
-                    && marked
-                {
-                    let body = mark.body.as_deref().unwrap_or_default();
-                    let all = original.base.comments.iter().enumerate();
-                    let same = all
-                        .filter(|one| one.1.body == body && one.1.author == *name)
-                        .find(|one| !used.contains(&one.0));
-                    if let Some((at, annotation)) = same {
-                        used.insert(at);
-                        kept.extend(annotation.comment);
-                    }
-                }
-                out.left_out.push((mark.id, LeftOut::NoParagraph));
-                continue;
-            };
-            let start = characters_of(current, mark.start);
-            let end = characters_of(current, mark.end).max(start);
-            let thread = |text: String| Thread {
-                mark,
-                from: (current, start),
-                to: (current, end),
-                text,
-            };
-            let body = mark.body.clone().unwrap_or_default();
-            match (mark.kind, &mark.source) {
-                (MarkKind::Suggestion, _) if options.suggestions => {
-                    suggestions.push((current, start, end, mark));
-                }
-                (MarkKind::Comment, MarkSource::Author { name }) if marked => {
-                    let same = |one: &(usize, &Annotation)| {
-                        one.1.body == body && one.1.author == *name && !used.contains(&one.0)
-                    };
-                    let here = self.base_of[current];
-                    let all = original.base.comments.iter().enumerate();
-                    let found = all
-                        .clone()
-                        .filter(|one| same(one))
-                        .find(|one| Some(one.1.paragraph) == here)
-                        .or_else(|| all.clone().find(|one| same(one)));
-                    match found {
-                        Some((at, annotation)) => {
-                            used.insert(at);
-                            match annotation.comment {
-                                Some(of) => {
-                                    kept.insert(of);
-                                    if options.comments
-                                        && annotation.part_of.is_none_or(|p| p.0 == 1)
-                                    {
-                                        self.original_thread(&mut out, mark, of, annotation);
-                                    }
-                                }
-                                None if options.comments => echoes.push(thread(body)),
-                                None => {}
-                            }
-                        }
-                        None if options.comments => threads.push(thread(body)),
-                        None => {}
-                    }
-                }
-                (MarkKind::Comment, _) if options.comments => threads.push(thread(body)),
-                (MarkKind::Note, _) if options.notes => {
-                    threads.push(thread(format!("备注：{body}")));
-                }
-                _ => {}
-            }
-        }
-
-        // 删掉了的原有批注。
-        let annotated: HashSet<usize> = original
-            .base
-            .comments
-            .iter()
-            .filter_map(|one| one.comment)
-            .collect();
-        for (at, comment) in doc.comments.iter().enumerate() {
-            let mut top = at;
-            for _ in 0..doc.comments.len() {
-                match doc.comments[top].parent {
-                    Some(parent) => top = parent,
-                    None => break,
-                }
-            }
-            let gone = marked && annotated.contains(&top) && !kept.contains(&top);
-            if !options.comments && !options.notes || !options.comments || gone {
-                out.dropped.insert(comment.id.clone());
-            }
-        }
-
-        // 重叠的建议：先来的写成修订，后来的改成批注。
-        suggestions.sort_by_key(|one| (one.0, one.1, one.3.at, one.3.id));
-        let mut accepted: Vec<(usize, usize, usize, &Mark)> = Vec::new();
-        for one in suggestions {
-            let (current, start, end, mark) = one;
-            let clash = accepted
+            let last = self.units[unit].paragraphs.end - 1;
+            let blank = self.units[unit + 1..]
                 .iter()
-                .rev()
-                .take_while(|other| other.0 == current)
-                .any(|other| start == other.1 || start < other.2 && other.1 < end);
-            if !clash {
-                accepted.push(one);
-                continue;
+                .take_while(|one| one.laids.is_empty());
+            let mut chain = blank.flat_map(|one| one.paragraphs.clone());
+            near = inserted(last).then_some(last);
+            let end = near.and_then(|_| chain.find(|&at| !inserted(at)));
+            if filled && end.is_some_and(|end| level(end) != level(last)) {
+                out.insert(last);
             }
-            if !options.comments {
-                out.left_out.push((mark.id, LeftOut::Overlapping));
-                continue;
-            }
-            out.left_out.push((mark.id, LeftOut::AsComment));
-            let replacement = mark.replacement.clone().unwrap_or_default();
-            let what = match replacement.is_empty() {
-                true => "建议删掉这几个字。".to_string(),
-                false => format!("建议改为“{replacement}”。"),
-            };
-            threads.push(Thread {
-                mark,
-                from: (current, start),
-                to: (current, end),
-                text: what + mark.body.as_deref().unwrap_or_default(),
-            });
+            bridge = near.filter(|_| end.is_none());
+            filled &= near.is_some();
         }
-        for &(current, start, end, mark) in &accepted {
-            if let Some(body) = mark.body.as_ref().filter(|body| !body.is_empty())
-                && options.comments
-            {
-                threads.push(Thread {
-                    mark,
-                    from: (current, start),
-                    to: (current, end),
-                    text: body.clone(),
-                });
-            }
-        }
+        out
+    }
 
-        // 原位置没挪的段。
-        let weights: Vec<(usize, usize)> = self
+    /// 接受了作者全部修订的样子，和接受了全部建议的样子，对不对得上。对不上的，
+    /// 是里面有建议表达不了的修订：并段、删整段。移动一律算。
+    fn structural(&self, unit: &Unit) -> bool {
+        let moves = |one: Revised| {
+            let mut all = one.inserted.into_iter().chain(one.deleted);
+            all.any(|one| self.doc.revisions[one].kind == RevisionKind::Move)
+        };
+        // 一行里有几个注号和图没有删掉，不管在哪个字旁边。
+        const FIXED: char = '\u{fffc}';
+        let mut anchor = self.known.first[unit.laids.start] as usize;
+        let mut fixed = |inline: &Inline| {
+            let known = matches!(inline, Inline::Anchor(one) if model_key(one).is_some());
+            anchor += usize::from(known);
+            usize::from(known && !self.deleted[anchor - 1])
+        };
+        let mut waiting = 0;
+        let mut clean = String::new();
+        for at in unit.paragraphs.clone() {
+            let paragraph = &self.doc.paragraphs[at];
+            if moves(paragraph.mark) {
+                return true;
+            }
+            for inline in &paragraph.content {
+                waiting += fixed(inline);
+                let Inline::Text(run) = inline else { continue };
+                if moves(run.revised) {
+                    return true;
+                }
+                if run.revised.deleted.is_none() {
+                    clean.push_str(&run.text);
+                }
+            }
+            if paragraph.mark.deleted.is_none() {
+                clean.extend((0..std::mem::take(&mut waiting)).map(|_| FIXED));
+                clean.push('\0');
+                clean.extend(char::from_digit(paragraph.level, 36));
+                clean.push('\0');
+            }
+        }
+        clean.extend((0..waiting).map(|_| FIXED));
+        let mut suggested = String::new();
+        let mut waiting = 0;
+        for laid in unit.laids.clone() {
+            waiting += self
+                .known
+                .of(laid)
+                .filter(|&id| !self.deleted[id as usize])
+                .count();
+            let one = &self.base.paragraphs[laid];
+            let first = self
+                .base
+                .suggestions
+                .partition_point(|s| s.paragraph < laid);
+            let mut at = 0;
+            let text: Vec<u16> = one.text.encode_utf16().collect();
+            let mut out: Vec<u16> = Vec::new();
+            let mine = self.base.suggestions[first..].iter();
+            for one in mine.take_while(|s| s.paragraph == laid) {
+                out.extend(&text[at..(one.start as usize).max(at)]);
+                out.extend(one.replacement.encode_utf16());
+                at = (one.end as usize).max(at);
+            }
+            out.extend(&text[at..]);
+            suggested.push_str(&String::from_utf16_lossy(&out));
+            match self.base.paragraphs.get(laid + 1) {
+                Some(next) if unit.laids.contains(&(laid + 1)) => {
+                    let end = one.place.starts_at + utf16_len(&one.text);
+                    if next.place.starts_at == end + 1 {
+                        suggested.push('\n');
+                    }
+                }
+                _ => {
+                    suggested.extend((0..std::mem::take(&mut waiting)).map(|_| FIXED));
+                    suggested.push('\0');
+                    suggested.extend(char::from_digit(one.level, 36));
+                    suggested.push('\0');
+                }
+            }
+        }
+        // 每段是字、层级两截。没有字的段不算，有字的段断没断开要算。
+        fn words(text: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
+            let mut all = text.split('\0');
+            std::iter::from_fn(move || Some((all.next()?, all.next())))
+                .filter(|one| !one.0.is_empty())
+        }
+        !words(&clean).eq(words(&suggested))
+    }
+
+    /// `two` 是不是和 `one` 同一个原件段落切出来的下一截；是的话中间空不空着一个软回车。
+    pub(super) fn joined(&self, one: usize, two: usize) -> Option<bool> {
+        let (first, second) = (self.base_of[one]?, self.base_of[two]?);
+        let laid = &self.base.paragraphs;
+        let (before, after) = (&laid[first], &laid[second]);
+        let same = second == first + 1
+            && after.place.piece == before.place.piece + 1
+            && (after.part, after.place.number) == (before.part, before.place.number)
+            && self.paragraph(one).level == self.paragraph(two).level;
+        let end = before.place.starts_at + utf16_len(&before.text);
+        same.then(|| after.place.starts_at == end + 1)
+    }
+
+    /// 稿件里在这个原件段落后面断开了，不管段落标记是不是作者插的。
+    pub(super) fn breaks(&self, paragraph: usize) -> bool {
+        let nth = self
+            .units
+            .partition_point(|one| one.paragraphs.end <= paragraph);
+        let unit = &self.units[nth];
+        !unit.laids.is_empty() && paragraph + 1 == unit.paragraphs.end
+    }
+
+    fn rank(&self, unit: &Unit) -> u8 {
+        rank(self.doc.paragraphs[unit.paragraphs.start].part)
+    }
+
+    /// 原件的这一段，段落标记在稿件里算什么。
+    fn end_of(&self, unit: &Unit, at: usize) -> End {
+        let mark = self.doc.paragraphs[at].mark;
+        if at + 1 < unit.paragraphs.end {
+            End::Joined
+        } else if !unit.laids.is_empty() {
+            End::Real
+        } else if kept(self.view, mark.inserted.is_some(), mark.deleted.is_some()) {
+            End::Blank
+        } else {
+            End::Joined
+        }
+    }
+
+    /// 没挪过的段，各在原件稿件的第几段；挪过的和新的没有。
+    fn in_place(&self) -> Vec<Option<usize>> {
+        let based: Vec<(usize, usize)> = self
             .base_of
             .iter()
             .enumerate()
             .filter_map(|(current, base)| Some((current, (*base)?)))
             .collect();
-        let chosen = plan::in_order(
-            &weights
-                .iter()
-                .map(|&(current, at)| {
-                    let paragraph = &request.paragraphs[current];
-                    // 带图带注的尽量留在原处。
-                    let weight =
-                        paragraph.text.len() as u64 + 1 + 100_000 * paragraph.anchors.len() as u64;
-                    (at, weight)
-                })
-                .collect::<Vec<_>>(),
-        );
-        let mut in_place = vec![None; request.paragraphs.len()];
-        let mut moved = HashSet::new();
-        for (nth, &(current, at)) in weights.iter().enumerate() {
-            match chosen.contains(&nth) {
-                true => in_place[current] = Some(at),
-                false => {
-                    moved.insert(current);
+        let weights: Vec<(usize, u64)> = based
+            .iter()
+            .map(|&(current, at)| {
+                let laid = &self.base.paragraphs[at];
+                let unit = &self.units[self.unit_of[at]];
+                // 带着批注、注号和图的，几段连成的，尽量留在原处；表格一定不动。
+                let held = laid.anchors.len() + self.anchors[current].len();
+                let held = held + 10 * (unit.paragraphs.len() - 1);
+                let table = u64::from(laid.cell.is_some()) << 40;
+                let text = self.paragraph(current).text.len() as u64 + 1;
+                (at, text + 100_000 * held as u64 + table)
+            })
+            .collect();
+        let chosen = plan::in_order(&weights);
+        let mut places = vec![None; self.request.paragraphs.len()];
+        for (nth, (current, at)) in based.into_iter().enumerate() {
+            places[current] = chosen.contains(&nth).then_some(at);
+        }
+        places
+    }
+
+    /// 表格里的段一处也没动过。动过的不导：格子里拆段、删段写不稳，会把字写到别的格子里去。
+    fn tables(&self, places: &[Option<usize>]) -> Result<(), Failed> {
+        let laids = &self.base.paragraphs;
+        let mut still = HashSet::new();
+        // 前面最近的一段在哪张表里。
+        let mut table = None;
+        for (current, paragraph) in self.request.paragraphs.iter().enumerate() {
+            let laid = places[current].map(|at| (at, &laids[at]));
+            let cell = laid.and_then(|one| one.1.cell);
+            let refuse = || Err(self.blocked(BlockedWhy::Table, current));
+            match laid {
+                Some((at, laid)) if cell.is_some() => {
+                    if paragraph.text != laid.text
+                        || paragraph.level != laid.level
+                        || !self.anchors_kept(current, at)
+                    {
+                        return refuse();
+                    }
+                    still.insert(at);
+                }
+                _ if paragraph.cell.is_some() => return refuse(),
+                Some(_) => {}
+                // 新段夹在同一张表的两格中间。
+                None => {
+                    let next = places[current..].iter().flatten().next();
+                    let next = next.and_then(|&at| laids[at].cell).map(|one| one.table);
+                    if table.is_some() && table == next {
+                        return refuse();
+                    }
                 }
             }
+            if laid.is_some() {
+                table = cell.map(|one| one.table);
+            }
         }
+        for (at, laid) in laids.iter().enumerate() {
+            if laid.cell.is_some() && !still.contains(&at) {
+                return Err(Failed::Blocked(Blocked::new(
+                    BlockedWhy::Table,
+                    None,
+                    &laid.text,
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn anchors_kept(&self, current: usize, at: usize) -> bool {
+        let before = self.known.of(at);
+        let before = before.map(|id| (self.known.at[id as usize], id));
+        before.eq(self.anchors[current].iter().copied())
+    }
+
+    /// 排出要重写的各处。`needs` 是现稿里哪几段另有东西要写，`touched` 是哪几个单元非重写不可。
+    pub(super) fn regions<'x>(
+        &self,
+        original: Original<'x>,
+        needs: &HashSet<usize>,
+        touched: &HashSet<usize>,
+        leaves: &mut Leaves<'x>,
+        live: &Live,
+    ) -> Result<Vec<Region>, Failed> {
+        let request = self.request;
+        let places = &self.places;
+        self.tables(places)?;
+        let moved: HashSet<usize> = (0..places.len())
+            .filter(|&at| self.base_of[at].is_some() && places[at].is_none())
+            .collect();
 
         // 每个单元手里有哪几段，后面跟着哪几段新的。
         let count = self.units.len();
         let mut owners = vec![Vec::new(); count];
         let mut extras = vec![Vec::new(); count];
         let mut heads: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
-        let rank = |part: Part| match part {
-            Part::Body => 0_u8,
-            Part::Footnote => 1,
-            Part::Endnote => 2,
-        };
         let mut last: HashMap<u8, usize> = HashMap::new();
         for (current, paragraph) in request.paragraphs.iter().enumerate() {
             let part = rank(paragraph.part);
-            match in_place[current] {
+            match places[current] {
                 Some(at) => {
                     let unit = self.unit_of[at];
                     owners[unit].push(current);
@@ -674,681 +591,930 @@ impl Work<'_> {
                 },
             }
         }
-
-        let part_of = |unit: &Unit| rank(doc.paragraphs[unit.paragraphs[0]].part);
-        let mut needs = vec![false; request.paragraphs.len()];
-        for one in &accepted {
-            needs[one.0] = true;
-        }
-        for one in &threads {
-            needs[one.from.0] = true;
-            needs[one.to.0] = true;
-        }
-        let dirty: Vec<bool> = (0..count)
+        let mut dirty: Vec<bool> = (0..count)
             .map(|at| {
                 let unit = &self.units[at];
                 let mine = &owners[at];
-                let changed = mine.len() != unit.laids.len()
+                touched.contains(&at)
+                    || mine.len() != unit.laids.len()
                     || mine.iter().zip(unit.laids.clone()).any(|(&current, laid)| {
-                        let paragraph = &request.paragraphs[current];
-                        let one = &base[laid];
-                        let mut keys: Vec<(u32, String)> = one
-                            .anchors
-                            .iter()
-                            .filter_map(|(at, anchor)| Some((*at, model_key(anchor)?)))
-                            .collect();
-                        keys.sort();
-                        let mut now: Vec<(u32, String)> = self.anchors[current]
-                            .iter()
-                            .map(|(at, key)| {
-                                let text = paragraph.text.chars().take(*at).collect::<String>();
-                                (utf16_len(&text), key.clone())
-                            })
-                            .collect();
-                        now.sort();
-                        in_place[current] != Some(laid)
-                            || paragraph.text != one.text
-                            || paragraph.level != one.level
-                            || keys != now
+                        let (now, one) = (self.paragraph(current), &self.base.paragraphs[laid]);
+                        places[current] != Some(laid)
+                            || now.text != one.text
+                            || now.level != one.level
+                            || !self.anchors_kept(current, laid)
+                            || needs.contains(&current)
                     })
-                    || mine.windows(2).any(|two| two[1] != two[0] + 1);
-                if marked {
-                    changed
-                        || self.differs(at, mine, &accepted, strip_all)
-                        || mine.iter().any(|&current| {
-                            threads
-                                .iter()
-                                .any(|one| one.from.0 == current || one.to.0 == current)
-                        })
-                } else {
-                    changed || mine.iter().any(|&current| needs[current])
-                }
+                    || mine.windows(2).any(|two| two[1] != two[0] + 1)
+                    || self.marked && self.structural(unit)
+                    || unit
+                        .paragraphs
+                        .clone()
+                        .any(|one| self.settled.contains(&one))
             })
             .collect();
 
-        // AI7 按作者的修订写的说明：那一段没动，修订原样还在，不用再写。
-        for echo in echoes {
-            let unit = self.base_of[echo.from.0].map(|at| self.unit_of[at]);
-            if unit.is_none_or(|unit| dirty[unit]) {
-                threads.push(echo);
+        // 相邻的改动单元能不能连着比：有一边整个没了，才可能是拆段并段。空段隔着也算相邻。
+        let filled = |at: usize| !self.units[at].laids.is_empty();
+        let mut after = vec![count; count];
+        for at in (0..count.saturating_sub(1)).rev() {
+            after[at] = if filled(at + 1) {
+                at + 1
+            } else {
+                after[at + 1]
+            };
+        }
+        let adjacent = |one: usize, two: usize| {
+            (one..two).all(|at| {
+                let (first, second) = (&self.units[at], &self.units[at + 1]);
+                self.rank(first) == self.rank(second)
+                    && (original.adjacent)(first.paragraphs.end - 1, second.paragraphs.start)
+            })
+        };
+        // 不记修订时整段删掉、里面却有批注或书签的一头：前后得有一段一起重写，好把它放过去。
+        if !self.track {
+            for at in (0..count).filter(|&at| owners[at].is_empty() && filled(at)) {
+                let laids = &self.base.paragraphs[self.units[at].laids.clone()];
+                let mut anchors = laids.iter().flat_map(|one| &one.anchors);
+                if anchors.all(|one| model_key(&one.1).is_some()) {
+                    continue;
+                }
+                let before = (0..at).rev().find(|&one| filled(one));
+                match before.filter(|&one| !owners[one].is_empty() && adjacent(one, at)) {
+                    Some(one) => dirty[one] = true,
+                    None if after[at] < count && adjacent(at, after[at]) => dirty[after[at]] = true,
+                    None => {}
+                }
             }
         }
-
-        // 相邻的改动单元能不能连着比：有一边整个没了，才可能是拆段并段。
-        let adjacent = |one: usize, two: usize| {
-            let (first, second) = (&self.units[one], &self.units[two]);
-            part_of(first) == part_of(second)
-                && (original.adjacent)(
-                    first.paragraphs[first.paragraphs.len() - 1],
-                    second.paragraphs[0],
-                )
-        };
         let followed: Vec<bool> = extras.iter().map(|one| !one.is_empty()).collect();
         let glued = |one: usize, two: usize| {
             dirty[one]
                 && dirty[two]
-                && adjacent(one, two)
                 && (owners[one].is_empty() && !followed[one] || owners[two].is_empty())
+                && adjacent(one, two)
         };
         // 排在没动的单元后面的新段：能并进下一个改动单元的并进去，不能的单独插。
         let mut prefix = vec![Vec::new(); count];
-        let mut lone: Vec<(usize, bool, Vec<usize>)> = Vec::new();
-        for at in 0..count {
-            // 表格最后一段后面的表外新段：插在整张表后面，改没改过那一段都一样。
-            let cell = |one: usize| doc.paragraphs[one].cell;
-            let tail = self.units[at].paragraphs.last().copied().and_then(cell);
-            let leaves = at + 1 == count || cell(self.units[at + 1].paragraphs[0]).is_none();
-            if dirty[at] && tail.is_some() && leaves {
-                let stay = extras[at]
-                    .iter()
-                    .rposition(|&one| request.paragraphs[one].cell.is_some())
-                    .map_or(0, |last| last + 1);
-                let out_of_table = extras[at].split_off(stay);
-                if !out_of_table.is_empty() {
-                    lone.push((at, true, out_of_table));
-                }
+        let mut lone: Vec<(Place, Vec<usize>)> = Vec::new();
+        let cell = |one: usize| self.doc.paragraphs[one].cell;
+        for at in (0..count).filter(|&at| filled(at)) {
+            if extras[at].is_empty() {
+                continue;
             }
-            if !dirty[at] && !extras[at].is_empty() {
-                let next = at + 1;
-                if next < count && dirty[next] && adjacent(at, next) {
-                    prefix[next] = std::mem::take(&mut extras[at]);
+            // 表格后面的新段插在整张表外面，改没改过那一段都一样。
+            let paragraph = self.units[at].paragraphs.end - 1;
+            let table = cell(paragraph).is_some();
+            let next = after[at];
+            if table || !dirty[at] {
+                let new = std::mem::take(&mut extras[at]);
+                if !table && next < count && next == at + 1 && dirty[next] && adjacent(at, next) {
+                    prefix[next] = new;
                 } else {
-                    lone.push((at, true, std::mem::take(&mut extras[at])));
+                    lone.push((Place::After { paragraph, table }, new));
                 }
             }
         }
         for (part, head) in heads {
-            let Some(first) = (0..count).find(|&at| part_of(&self.units[at]) == part) else {
-                return Err(Failed::broken("新段落没有地方放"));
+            let of_part = |at: &usize| self.rank(&self.units[*at]) == part;
+            let first = (0..count).filter(|&at| filled(at)).find(of_part);
+            let Some(first) = first.or_else(|| (0..count).find(of_part)) else {
+                return Err(self.blocked(BlockedWhy::Nowhere, head[0]));
             };
-            match dirty[first] {
+            let paragraph = self.units[first].paragraphs.start;
+            let table = cell(paragraph).is_some();
+            match dirty[first] && !table && filled(first) {
                 true => prefix[first].splice(0..0, head).for_each(drop),
-                false => lone.push((first, false, head)),
+                false => lone.push((Place::Before { paragraph, table }, head)),
             }
         }
 
+        // 一处一处。
+        let mut spans: Vec<(Range<usize>, Vec<usize>)> = Vec::new();
         let mut at = 0;
         while at < count {
-            let unit = &self.units[at];
             if !dirty[at] {
-                let kept = unit.tokens(original).map(Item::kept).collect();
-                out.chunks.push(kept);
                 at += 1;
                 continue;
             }
             let mut end = at + 1;
-            while end < count && glued(end - 1, end) {
-                end += 1;
-            }
-            let mut orig = Vec::new();
-            let mut current = Vec::new();
-            let mut deletable = HashSet::new();
-            for one in at..end {
-                let unit = &self.units[one];
-                let tokens = unit.tokens(original);
-                // 整段不在了，或者搬走了，原处的图和注号才跟着删。
-                if owners[one].is_empty() {
-                    deletable.extend(tokens.clone());
+            if filled(at) {
+                let mut tail = at;
+                while after[tail] < count && glued(tail, after[tail]) {
+                    tail = after[tail];
                 }
-                orig.extend(tokens);
-                current.extend(prefix[one].iter().copied());
-                current.extend(owners[one].iter().copied());
-                current.extend(extras[one].iter().copied());
+                end = tail + 1;
+            }
+            let mut current = Vec::new();
+            for one in at..end {
+                current.extend_from_slice(&prefix[one]);
+                current.extend_from_slice(&owners[one]);
+                current.extend_from_slice(&extras[one]);
             }
             // 插在同一个原件段落两截中间的新段，要排回两截中间。
             current.sort_unstable();
-            if marked {
-                for one in &self.units[at..end] {
-                    for &paragraph in &one.paragraphs {
-                        out.strip[paragraph] = true;
-                    }
-                }
-            }
-            let tokens = self.current(&current, &moved, &orig);
-            let mut items = self.compare(&orig, &tokens, &deletable);
-            if !options.show_edits {
-                let mark = |token: usize| self.original.toks[token] == Tok::Break;
-                plan::breaks_before_removed(&mut items, mark);
-            }
-            self.fill_moved(&mut items, &moved)?;
-            out.home
-                .extend(current.iter().map(|&one| (one, out.chunks.len())));
-            out.chunks.push(items);
+            spans.push((at..end, current));
             at = end;
         }
-        for (unit, after, current) in lone {
-            let unit = &self.units[unit];
-            let paragraph = match after {
-                true => unit.paragraphs[unit.paragraphs.len() - 1],
-                false => unit.paragraphs[0],
-            };
-            let cell = doc.paragraphs[paragraph].cell;
-            let outside = cell.is_some()
-                && current
-                    .iter()
-                    .any(|&one| request.paragraphs[one].cell.is_none());
-            let tokens = self.current(&current, &moved, &[]);
-            let mut items = self.compare(&[], &tokens, &HashSet::new());
-            self.fill_moved(&mut items, &moved)?;
-            out.insertions.push(Insertion {
-                paragraph,
-                after,
-                outside_table: outside,
+
+        self.read(original, leaves, &spans, &lone)?;
+        let sheet = Sheet::new(self, leaves, &moved, live);
+        let mut regions = Vec::new();
+        let mut gone = HashSet::new();
+        for (units, current) in spans {
+            let items = sheet.region(units.clone(), &current, &mut gone)?;
+            regions.push(Region {
+                units,
+                place: Place::There,
                 items,
             });
         }
-
-        // 编辑改过几处。
-        let mut editing = false;
-        for item in out.chunks.iter().flatten() {
-            let changed = item.ed != Ed::Kept;
-            out.edits += u32::from(changed && !editing);
-            editing = changed;
+        for (place, current) in lone {
+            regions.push(Region {
+                units: 0..0,
+                place,
+                items: sheet.region(0..0, &current, &mut gone)?,
+            });
         }
-        out.edits += out.insertions.len() as u32;
+        for region in &mut regions {
+            let stays = |item: &Item| !matches!(item.what, What::Orig(tok) if gone.contains(&tok));
+            region.items.retain(stays);
+        }
+        Ok(regions)
+    }
 
-        self.expected(&mut out, &accepted, &moved);
-        // 原样留着的段上的建议就是作者自己的修订，已经在文件里。
-        let untouched: HashSet<usize> = (0..count)
-            .filter(|&at| !dirty[at])
-            .flat_map(|at| owners[at].iter().copied())
-            .collect();
-        self.write_suggestions(&mut out, &accepted, &untouched)?;
-        self.write_threads(&mut out, threads, &accepted)?;
-        out.items = std::mem::take(&mut out.chunks)
-            .into_iter()
-            .flatten()
-            .collect();
-        out.anchors = self
-            .anchors
+    /// 用得着的单元拆成片。
+    fn read<'x>(
+        &self,
+        original: Original<'x>,
+        leaves: &mut Leaves<'x>,
+        spans: &[(Range<usize>, Vec<usize>)],
+        lone: &[(Place, Vec<usize>)],
+    ) -> Result<(), Failed> {
+        let mut wanted: BTreeSet<usize> = spans.iter().flat_map(|one| one.0.clone()).collect();
+        let all = spans.iter().map(|one| &one.1);
+        for &current in all.chain(lone.iter().map(|one| &one.1)).flatten() {
+            let ids = self.anchors[current].iter().map(|one| one.1);
+            wanted.extend(ids.map(|id| self.unit_of[self.known.laid[id as usize]]));
+        }
+        let comments: HashMap<&str, u32> = original
+            .doc
+            .comments
             .iter()
-            .flatten()
-            .map(|(_, key)| key.clone())
+            .enumerate()
+            .map(|(at, one)| (&*one.id, at as u32))
             .collect();
-        out.anchors.sort();
-        Ok(out)
-    }
-
-    /// 带修订的稿子：这个单元上的建议和导入时的一样不一样，原样留着时全部接受又是不是现稿。
-    fn differs(
-        &self,
-        unit: usize,
-        mine: &[usize],
-        accepted: &[(usize, usize, usize, &Mark)],
-        strip_all: bool,
-    ) -> bool {
-        let original = self.original;
-        let unit = &self.units[unit];
-        let mut now = Vec::new();
-        for (nth, &current) in mine.iter().enumerate() {
-            let first = accepted.partition_point(|one| one.0 < current);
-            for one in accepted[first..].iter().take_while(|one| one.0 == current) {
-                let replacement = one.3.replacement.clone().unwrap_or_default();
-                now.push((nth, one.1, one.2, replacement, entry_name(&one.3.source)));
+        for unit in wanted {
+            let unit = &self.units[unit];
+            let mut anchor = self.known.first[unit.laids.start];
+            let mut reading = Reading::new(leaves, self.view, &comments, &mut anchor);
+            for at in unit.paragraphs.clone() {
+                let (element, outer) = original.elements[at];
+                let end = self.end_of(unit, at);
+                reading.read(at, element, &original.doc.paragraphs[at], outer, end)?;
             }
-        }
-        let mut imported = Vec::new();
-        for one in &original.base.suggestions {
-            if !unit.laids.contains(&one.paragraph) {
-                continue;
-            }
-            let text = &original.base.paragraphs[one.paragraph].text;
-            let author = match one.author.is_empty() {
-                true => "作者".to_string(),
-                false => one.author.clone(),
-            };
-            imported.push((
-                one.paragraph - unit.laids.start,
-                characters(text, one.start),
-                characters(text, one.end),
-                one.replacement.clone(),
-                author,
-            ));
-        }
-        imported.sort();
-        now.sort();
-        if now != imported || strip_all && !now.is_empty() {
-            return true;
-        }
-        // 移动这类修订成不了建议：原样留着的话，全部接受就不是现稿了。
-        let mut clean = String::new();
-        for &at in &unit.paragraphs {
-            let paragraph = &original.doc.paragraphs[at];
-            for inline in &paragraph.content {
-                if let Inline::Text(run) = inline
-                    && run.revised.deleted.is_none()
-                {
-                    clean.push_str(&run.text);
-                }
-            }
-            if paragraph.mark.deleted.is_none() {
-                clean.push('\0');
-            }
-        }
-        let mut suggested = String::new();
-        for (nth, &current) in mine.iter().enumerate() {
-            suggested.push_str(&self.suggested(current, accepted));
-            match mine
-                .get(nth + 1)
-                .and_then(|&next| self.joined(current, next))
-            {
-                Some(true) => suggested.push('\n'),
-                Some(false) => {}
-                None => suggested.push('\0'),
-            }
-        }
-        // 没有字的段不算，有字的段断没断开要算。
-        let words = |text: &str| -> Vec<String> {
-            text.split_inclusive('\0')
-                .filter(|one| *one != "\0")
-                .map(str::to_string)
-                .collect()
-        };
-        words(&clean) != words(&suggested)
-    }
-
-    /// 一段接受了全部带出去的建议以后的字。
-    fn suggested(&self, current: usize, accepted: &[(usize, usize, usize, &Mark)]) -> String {
-        let text: Vec<char> = self.request.paragraphs[current].text.chars().collect();
-        let first = accepted.partition_point(|one| one.0 < current);
-        let mut out = String::new();
-        let mut at = 0;
-        for one in accepted[first..].iter().take_while(|one| one.0 == current) {
-            out.extend(&text[at..one.1.max(at)]);
-            out.push_str(one.3.replacement.as_deref().unwrap_or_default());
-            at = one.2.max(at);
-        }
-        out.extend(&text[at..]);
-        out
-    }
-
-    /// 全部接受、全部拒绝以后该读出什么。直接从交进来的稿件算，不经过比对。
-    fn expected(
-        &self,
-        out: &mut Composed,
-        accepted: &[(usize, usize, usize, &Mark)],
-        moved: &HashSet<usize>,
-    ) {
-        let all = &self.request.paragraphs;
-        let mut join: Option<bool> = None;
-        for (current, paragraph) in all.iter().enumerate() {
-            let now = (paragraph.part, paragraph.level);
-            let texts = [
-                (&mut out.accepted, self.suggested(current, accepted)),
-                (&mut out.unsuggested, paragraph.text.clone()),
-            ];
-            for (list, text) in texts {
-                match (join, list.last_mut()) {
-                    (Some(gap), Some(last)) => {
-                        if gap {
-                            last.text.push('\n');
-                        }
-                        last.text.push_str(&text);
-                    }
-                    _ => list.push(Expected {
-                        part: now.0,
-                        level: now.1,
-                        text,
-                    }),
-                }
-            }
-            let next = current + 1;
-            join = (next < all.len() && !moved.contains(&current) && !moved.contains(&next))
-                .then(|| self.joined(current, next))
-                .flatten();
-        }
-    }
-
-    /// 挪过来的段照原来那一段抄：把它和原来的字比出来。
-    fn fill_moved(&self, items: &mut [Item], moved: &HashSet<usize>) -> Result<(), Failed> {
-        for item in items {
-            let What::New(Tok::Moved(current)) = item.what else {
-                continue;
-            };
-            let Some(at) = self.base_of[current].filter(|_| moved.contains(&current)) else {
-                return Err(Failed::broken("挪过的段找不到原处"));
-            };
-            let laid = &self.original.base.paragraphs[at];
-            let unit = &self.units[self.unit_of[at]];
-            // 几截里的一截：按字数找到它在单元里的那一段。
-            let tokens: Vec<usize> = unit.tokens(self.original).collect();
-            let (mut units, mut from, mut to) = (0, None, 0);
-            let end = laid.place.starts_at + utf16_len(&laid.text);
-            for (nth, &token) in tokens.iter().enumerate() {
-                if units >= laid.place.starts_at && from.is_none() {
-                    from = Some(nth);
-                }
-                if let Tok::Char(one) = &self.original.toks[token] {
-                    if units >= end {
-                        break;
-                    }
-                    units += utf16_len(one.encode_utf8(&mut [0; 4]));
-                }
-                if self.original.toks[token] != Tok::Break {
-                    to = nth + 1;
-                }
-            }
-            let mut own = tokens[from.unwrap_or(to).min(to)..to].to_vec();
-            own.extend(tokens.last().copied());
-            let paragraph = &self.request.paragraphs[current];
-            let mut now = self.current(&[current], &HashSet::new(), &own);
-            if let Some(last) = now.last_mut() {
-                last.level = paragraph.level;
-            }
-            let inner = self.compare(&own, &now, &HashSet::new());
-            let source = unit
-                .paragraphs
-                .iter()
-                .copied()
-                .find(|&one| !self.original.tokens[one].is_empty())
-                .unwrap_or(unit.paragraphs[0]);
-            if unit.paragraphs.len() > 1 {
-                return Err(Failed::broken("挪过的段落在原件里由几段连成，没法照抄"));
-            }
-            item.what = What::Moved {
-                source,
-                items: inner,
-            };
         }
         Ok(())
     }
+}
 
-    fn quote(&self, current: usize, start: usize, end: usize) -> (String, String, String) {
-        let text: Vec<char> = self.request.paragraphs[current].text.chars().collect();
-        let collect = |range: Range<usize>| text[range].iter().collect::<String>();
-        (
-            collect(start..end),
-            collect(start.saturating_sub(12)..start),
-            collect(end..text.len().min(end + 12)),
+pub(super) fn rank(part: Part) -> u8 {
+    match part {
+        Part::Body => 0,
+        Part::Footnote => 1,
+        Part::Endnote => 2,
+    }
+}
+
+/// 作者还没处置的一处修订，照原件的写法原样留着：在现稿的哪里。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Alive {
+    pub paragraph: usize,
+    /// 第几个字。
+    pub start: usize,
+    pub end: usize,
+}
+
+/// 哪个单元里的第几处修订，到它现在的位置。
+pub(super) type Live = HashMap<(usize, usize), Alive>;
+
+/// 排一处时手里拿着的。
+struct Sheet<'s, 'a, 'x> {
+    book: &'s Book<'a>,
+    leaves: &'s Leaves<'x>,
+    moved: &'s HashSet<usize>,
+    live: &'s Live,
+    /// 锚点是第几个记号。
+    anchor_toks: HashMap<u32, u32>,
+    /// 有头有尾的域里的记号。
+    fielded: HashSet<u32>,
+}
+
+impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
+    fn new(
+        book: &'s Book<'a>,
+        leaves: &'s Leaves<'x>,
+        moved: &'s HashSet<usize>,
+        live: &'s Live,
+    ) -> Self {
+        let anchor_toks = leaves
+            .toks
+            .iter()
+            .enumerate()
+            .filter_map(|(at, tok)| match tok.kind {
+                Kind::Anchor(id) => Some((id, at as u32)),
+                _ => None,
+            })
+            .collect();
+        // 域一层套一层，用前后差记深浅。
+        let mut depth = vec![0_i32; leaves.toks.len() + 1];
+        for &(from, to) in &leaves.fields {
+            depth[from as usize] += 1;
+            depth[to as usize] -= 1;
+        }
+        let mut now = 0;
+        let mut fielded = HashSet::new();
+        for (at, change) in depth.into_iter().enumerate() {
+            now += change;
+            if now > 0 {
+                fielded.insert(at as u32);
+            }
+        }
+        Self {
+            book,
+            leaves,
+            moved,
+            live,
+            anchor_toks,
+            fielded,
+        }
+    }
+
+    fn kind(&self, tok: u32) -> Kind {
+        self.leaves.toks[tok as usize].kind
+    }
+
+    fn role(&self, tok: u32) -> Role {
+        let leaf = self.leaves.toks[tok as usize].leaf;
+        self.leaves
+            .leaves
+            .get(leaf as usize)
+            .map_or(Role::Plain, |leaf| leaf.role)
+    }
+
+    /// 稿件里数得着的：字、锚点和真的段落标记。
+    fn counted(&self, tok: u32) -> bool {
+        matches!(
+            self.kind(tok),
+            Kind::Char(_) | Kind::Anchor(_) | Kind::End(End::Real)
         )
     }
 
-    fn write_suggestions(
-        &self,
-        out: &mut Composed,
-        accepted: &[(usize, usize, usize, &Mark)],
-        untouched: &HashSet<usize>,
-    ) -> Result<(), Failed> {
-        let original = self.original;
-        for &(current, start, end, mark) in accepted {
-            let (quote, before, after) = self.quote(current, start, end);
-            let replacement = mark.replacement.clone().unwrap_or_default();
-            let name = entry_name(&mark.source);
-            // 作者自己的修订，时间照原件写的。
-            let imported = original.base.suggestions.iter().find(|one| {
-                matches!(mark.source, MarkSource::Author { .. })
-                    && one.author == name
-                    && one.replacement == replacement
-                    && one.quote == quote
-            });
-            let date =
-                imported.map_or_else(|| time(mark.at), |one| one.at.clone().unwrap_or_default());
-            let signer = Signer { name, date };
-            let found = out.signers.iter().position(|one| *one == signer);
-            let signer = found.unwrap_or_else(|| {
-                out.signers.push(signer);
-                out.signers.len() - 1
-            });
-            let anchor = |token: usize| matches!(original.toks[token], Tok::Anchor(_));
-            let put = |items: &mut Vec<Item>| {
-                plan::suggest(items, current, start, end, &replacement, signer, &anchor)
-            };
-            let done = untouched.contains(&current)
-                || out.chunk(current).is_some_and(put)
-                || out.insertions.iter_mut().any(|one| put(&mut one.items));
-            if !done {
-                return Err(Failed::broken("有一条建议没有地方写"));
-            }
-            out.suggestions += 1;
-            out.ledger.push(Entry {
-                mark: mark.id,
-                paragraph: mark.paragraph,
-                comment: None,
-                removed: Some(quote.clone()),
-                inserted: Some(replacement),
-                quote,
-                before,
-                after,
-            });
-        }
-        Ok(())
-    }
-
-    /// 原件自带、还留着的批注：改了“已解决”、新加的回复。
-    fn original_thread(&self, out: &mut Composed, mark: &Mark, of: usize, note: &Annotation) {
-        let doc = self.original.doc;
-        let comment = &doc.comments[of];
-        let resolved = mark.state == MarkState::Resolved;
-        if resolved != comment.resolved {
-            out.done.push((of, resolved));
-        }
-        let mut old: Vec<(&str, &str)> = note
-            .replies
-            .iter()
-            .map(|one| (&*one.author, &*one.body))
-            .collect();
-        for reply in &mark.replies {
-            match old
-                .iter()
-                .position(|one| *one == (&*reply.author, &*reply.body))
-            {
-                Some(found) => {
-                    old.remove(found);
-                }
-                None => {
-                    let row = out.ledger.len();
-                    out.ledger.push(Entry {
-                        mark: mark.id,
-                        paragraph: mark.paragraph,
-                        comment: None,
-                        quote: note.quote.clone(),
-                        before: String::new(),
-                        after: String::new(),
-                        removed: None,
-                        inserted: None,
-                    });
-                    out.comments.push(Comment {
-                        number: 0,
-                        parent: Some(comment.id.clone()),
-                        signer: reply.author.clone(),
-                        date: time(reply.at),
-                        text: reply.body.clone(),
-                        resolved: false,
-                        row,
-                    });
-                }
-            }
-        }
-    }
-
-    fn write_threads(
-        &self,
-        out: &mut Composed,
-        mut threads: Vec<Thread<'_>>,
-        accepted: &[(usize, usize, usize, &Mark)],
-    ) -> Result<(), Failed> {
-        let doc = self.original.doc;
-        let mut numbers = Numbers::new(doc);
-        // 跨段的一组批注写成一条。
-        threads.sort_by_key(|one| (one.from, one.mark.id));
-        let mut merged: Vec<Thread<'_>> = Vec::new();
-        let mut groups = HashMap::new();
-        for thread in threads {
-            match thread.mark.group.and_then(|group| groups.get(&group)) {
-                Some(&at) => {
-                    let first: &mut Thread<'_> = &mut merged[at];
-                    first.to = first.to.max(thread.to);
-                }
-                None => {
-                    if let Some(group) = thread.mark.group {
-                        groups.insert(group, merged.len());
-                    }
-                    merged.push(thread);
-                }
-            }
-        }
-        let mut code = 0;
-        let mut finish = |numbers: &mut Numbers, comment: &mut Comment, key: &str| {
-            code += 1;
-            comment.number = numbers.take(key);
-            comment.text = format!("{}〔{code}〕", comment.text);
-            code
+    fn toks(&self, units: Range<usize>) -> Range<u32> {
+        let units = &self.book.units[units];
+        let (Some(first), Some(last)) = (units.first(), units.last()) else {
+            return 0..0;
         };
-        // 先给原有批注的新回复编号。
-        let waiting = std::mem::take(&mut out.comments);
-        let mut codes = HashMap::new();
-        for (nth, mut comment) in waiting.into_iter().enumerate() {
-            let key = format!("{}{}{nth}", out.number, out.ledger[comment.row].mark);
-            let code = finish(&mut numbers, &mut comment, &key);
-            codes.insert(comment.number, code);
-            if let Some(parent) = &comment.parent {
-                out.replies
-                    .entry(parent.clone())
-                    .or_default()
-                    .push(comment.number);
-            }
-            out.comments.push(comment);
-        }
-        let prefix_free = |text: &str, id: u32| text.replace('#', &id.to_string());
-        for thread in merged {
-            let mark = thread.mark;
-            let (current, start) = thread.from;
-            let end = match thread.to.0 == current {
-                true => thread.to.1,
-                false => self.request.paragraphs[current].text.chars().count(),
-            };
-            let (quote, before, after) = self.quote(current, start, end);
-            // 建议已经在账里的，批注记在同一行。
-            let existing = out
-                .ledger
-                .iter()
-                .position(|one| one.mark == mark.id && one.comment.is_none())
-                .filter(|_| accepted.iter().any(|one| one.3.id == mark.id));
-            let row = existing.unwrap_or_else(|| {
-                out.ledger.push(Entry {
-                    mark: mark.id,
-                    paragraph: mark.paragraph,
-                    comment: None,
-                    quote,
-                    before,
-                    after,
-                    removed: None,
-                    inserted: None,
-                });
-                out.ledger.len() - 1
+        let range = |at: usize| self.leaves.paragraphs[&at].clone();
+        range(first.paragraphs.start).start..range(last.paragraphs.end - 1).end
+    }
+
+    fn old(&self, toks: Range<u32>) -> Vec<Old> {
+        toks.filter(|&tok| self.counted(tok))
+            .map(|tok| Old {
+                tok,
+                letter: match self.kind(tok) {
+                    Kind::Char(one) => Some(one),
+                    Kind::End(_) => Some('\0'),
+                    _ => None,
+                },
+                home: 0,
+            })
+            .collect()
+    }
+
+    /// 现稿的一段排成一串。末尾是什么由调用方加。
+    fn fresh(&self, current: usize, out: &mut Vec<New>) {
+        let paragraph = self.book.paragraph(current);
+        let mut push = |what, at| {
+            out.push(New {
+                what,
+                at: (current, at),
             });
-            let signer = entry_name(&mark.source);
-            let mut top = Comment {
-                number: 0,
-                parent: None,
-                signer,
-                date: time(mark.at),
-                text: thread.text,
-                resolved: mark.state == MarkState::Resolved,
-                row,
-            };
-            let code = finish(
-                &mut numbers,
-                &mut top,
-                &format!("{}{}", out.number, mark.id),
-            );
-            codes.insert(top.number, code);
-            let mut all = vec![top];
-            for (nth, reply) in mark.replies.iter().enumerate() {
-                let row = out.ledger.len();
-                out.ledger.push(Entry {
-                    mark: mark.id,
-                    paragraph: mark.paragraph,
-                    comment: None,
-                    quote: String::new(),
-                    before: String::new(),
-                    after: String::new(),
-                    removed: None,
-                    inserted: None,
-                });
-                let mut one = Comment {
-                    number: 0,
-                    parent: Some(all[0].number.to_string()),
-                    signer: reply.author.clone(),
-                    date: time(reply.at),
-                    text: reply.body.clone(),
-                    resolved: false,
-                    row,
-                };
-                let key = format!("{}{}:{nth}", out.number, mark.id);
-                let code = finish(&mut numbers, &mut one, &key);
-                codes.insert(one.number, code);
-                all.push(one);
+        };
+        let mut anchors = self.gathered(current).into_iter().peekable();
+        let (mut units, mut count) = (0, 0);
+        for one in paragraph.text.chars() {
+            while let Some((_, id)) = anchors.next_if(|one| one.0 <= units) {
+                push(Fresh::Anchor(id), count);
             }
-            let starts: String = all
-                .iter()
-                .map(|one| prefix_free("<w:commentRangeStart w:id=\"#\"/>", one.number))
-                .collect();
-            let ends: String = all
-                .iter()
-                .map(|one| {
-                    prefix_free(
-                        "<w:commentRangeEnd w:id=\"#\"/><w:r><w:commentReference w:id=\"#\"/></w:r>",
-                        one.number,
+            push(Fresh::Char(one), count);
+            units += one.len_utf16() as u32;
+            count += 1;
+        }
+        for (_, id) in anchors {
+            push(Fresh::Anchor(id), count);
+        }
+    }
+
+    /// 一段的锚点。同一个图形里的几样（文本框和图）是一个元素，拆不开，靠到头一样那里。
+    fn gathered(&self, current: usize) -> Vec<(u32, u32)> {
+        let leaf = |id: u32| self.leaves.toks[self.anchor_toks[&id] as usize].leaf;
+        let mut all = self.book.anchors[current].clone();
+        let mut first = HashMap::new();
+        for one in &mut all {
+            one.0 = *first.entry(leaf(one.1)).or_insert(one.0);
+        }
+        all.sort_by_key(|one| one.0);
+        all
+    }
+
+    /// `gone` 收下跟着挪走的段走了的批注记号，原处不再放。
+    fn region(
+        &self,
+        units: Range<usize>,
+        all: &[usize],
+        gone: &mut HashSet<u32>,
+    ) -> Result<Vec<Item>, Failed> {
+        let toks = self.toks(units.clone());
+        let mut old = self.old(toks.clone());
+        // 稿件的每一段还在不在：没有了的，字该在哪一截里。
+        let mut vanished = Vec::new();
+        for laid in units
+            .clone()
+            .flat_map(|one| self.book.units[one].laids.clone())
+        {
+            let toks = self.laid(laid);
+            let from = old.partition_point(|one| one.tok < toks.start);
+            let to = old.partition_point(|one| one.tok < toks.end);
+            match all.iter().find(|&&one| self.book.places[one] == Some(laid)) {
+                Some(&home) => old[from..to].iter_mut().for_each(|one| one.home = home),
+                None => vanished.push((laid, from..to)),
+            }
+        }
+        let mut new = Vec::new();
+        let mut same = Vec::new();
+        for (nth, &current) in all.iter().enumerate() {
+            if self.moved.contains(&current) {
+                new.push(New {
+                    what: Fresh::Moved,
+                    at: (current, 0),
+                });
+                continue;
+            }
+            let start = new.len();
+            self.fresh(current, &mut new);
+            self.same(current, &old, &new, start, &mut same);
+            let next = all.get(nth + 1).filter(|next| !self.moved.contains(next));
+            let what = match next.and_then(|&next| self.book.joined(current, next)) {
+                Some(true) => Fresh::Char('\n'),
+                Some(false) => Fresh::Seam,
+                None => Fresh::Break,
+            };
+            let length = self.book.paragraph(current).text.chars().count();
+            new.push(New {
+                what,
+                at: (current, length),
+            });
+        }
+        // 整段搬走的，字都在新地方，不和留下的比。
+        let away: HashSet<usize> = self
+            .moved
+            .iter()
+            .filter_map(|&one| self.book.base_of[one])
+            .collect();
+        for (_, range) in vanished.iter().filter(|one| away.contains(&one.0)) {
+            old[range.clone()]
+                .iter_mut()
+                .for_each(|one| one.letter = None);
+        }
+        let mut items = self.compare(&old, &new, &same);
+        // 没有了的一段，字留下不到一半，留下的字也没有自成一段：是整段删掉的，
+        // 碰巧一样的几个字不算它的。
+        let mut again = false;
+        for (_, range) in vanished {
+            let mine = old[range.clone()].iter().map(|one| one.tok);
+            let mine: HashSet<u32> = mine.collect();
+            let mut stay: HashMap<usize, usize> = HashMap::new();
+            for item in items.iter().filter(|item| item.ed == Ed::Kept) {
+                if let (What::Orig(tok), Some(at)) = (&item.what, item.at)
+                    && mine.contains(tok)
+                {
+                    *stay.entry(at.0).or_default() += 1;
+                }
+            }
+            let own = stay.iter().any(|(&current, &count)| {
+                let length = self.book.paragraph(current).text.chars().count();
+                self.book.places[current].is_none() && count * 2 >= length
+            });
+            let count: usize = stay.values().sum();
+            if !own && count > 0 && count * 2 < range.len() {
+                old[range].iter_mut().for_each(|one| one.letter = None);
+                again = true;
+            }
+        }
+        if again {
+            items = self.compare(&old, &new, &same);
+        }
+        let items = self.whole_elements(items)?;
+        let mut items = self.interleave(items, toks.clone());
+        self.settle(&mut items, units, toks);
+        let items = self.tuck(items);
+
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            match item.what {
+                What::Moved(current) => out.extend(self.moved(current, gone)?),
+                _ => out.push(item),
+            }
+        }
+        Ok(out)
+    }
+
+    /// 没挪的一段，开头和它自己原来一样的字直接对上，不和前后段里碰巧一样的字比；
+    /// 前面拆走了、并进来了、改过了的，对末尾。
+    fn same(
+        &self,
+        current: usize,
+        old: &[Old],
+        new: &[New],
+        start: usize,
+        out: &mut Vec<(usize, usize)>,
+    ) {
+        let Some(at) = self.book.places[current] else {
+            return;
+        };
+        let toks = self.laid(at);
+        let from = old.partition_point(|one| one.tok < toks.start);
+        let to = old.partition_point(|one| one.tok < toks.end);
+        let mine = (from..to).filter_map(|nth| Some((nth, old[nth].letter?)));
+        let before: Vec<(usize, char)> = mine.collect();
+        let after: Vec<(usize, char)> = (start..new.len())
+            .filter_map(|nth| match new[nth].what {
+                Fresh::Char(letter) => Some((nth, letter)),
+                _ => None,
+            })
+            .collect();
+        let agree = |one: &(&(usize, char), &(usize, char))| one.0.1 == one.1.1;
+        let size = before.len().min(after.len());
+        let head = before.iter().zip(&after).take_while(agree).count();
+        let ends = before.iter().rev().zip(after.iter().rev());
+        let (head, tail) = match ends.take_while(agree).count() {
+            all if all == size && head < size => (0, size),
+            // 末尾一样的不到一半，说不准是不是碰巧。
+            some if some * 2 < size => (head, 0),
+            some => (head, some.min(size - head)),
+        };
+        let fore = before.iter().zip(&after).take(head);
+        let rear = before[before.len() - tail..]
+            .iter()
+            .zip(&after[after.len() - tail..]);
+        let pairs = fore.chain(rear);
+        out.extend(pairs.map(|(one, two)| (one.0, two.0)));
+    }
+
+    fn compare(&self, old: &[Old], new: &[New], same: &[(usize, usize)]) -> Vec<Item> {
+        let mut items = plan::compare(old, new, same, |tok| match self.kind(tok) {
+            Kind::Anchor(id) => Some(id),
+            _ => None,
+        });
+        for item in &mut items {
+            if let What::Copy(id) = item.what {
+                item.what = What::Copy(self.anchor_toks[&id]);
+            }
+        }
+        items
+    }
+
+    /// 注音这类一个元素里有几个字的，要么整个留，要么整个换：动了一半的，留下的那几个字另写。
+    fn whole_elements(&self, mut items: Vec<Item>) -> Result<Vec<Item>, Failed> {
+        let several = |item: &Item| match item.what {
+            What::Orig(tok) => {
+                let at = self.leaves.toks[tok as usize].leaf;
+                let leaf = self.leaves.leaves.get(at as usize)?;
+                let count = leaf.toks.clone().filter(|&one| self.counted(one)).count();
+                (!leaf.text && count > 1).then_some((at, count))
+            }
+            _ => None,
+        };
+        let mut at = 0;
+        while at < items.len() {
+            let Some((leaf, count)) = several(&items[at]) else {
+                at += 1;
+                continue;
+            };
+            let same = |item: &Item| several(item).is_some_and(|one| one.0 == leaf);
+            let run = items[at..].iter().take_while(|one| same(one)).count();
+            let ed = items[at].ed;
+            if run == count && items[at..at + count].iter().all(|one| one.ed == ed) {
+                at += count;
+                continue;
+            }
+            // 原来的整个删掉，排在头一个那里；留下的字原地重写。
+            let mut left = count;
+            let mut nth = at;
+            let mut deleted = Vec::new();
+            while left > 0 && nth < items.len() {
+                if same(&items[nth]) {
+                    left -= 1;
+                    let What::Orig(tok) = items[nth].what else {
+                        unreachable!()
+                    };
+                    deleted.push(Item::new(What::Orig(tok), Ed::Deleted));
+                    match (items[nth].ed, self.kind(tok)) {
+                        (Ed::Deleted, _) => {
+                            items.remove(nth);
+                            continue;
+                        }
+                        (_, Kind::Char(one)) => {
+                            items[nth].what = What::New(one);
+                            items[nth].ed = Ed::Inserted;
+                        }
+                        // 里面有图或者注号：再抄一份会连字带来，写不对。
+                        _ => {
+                            let current = items[nth].at.map_or(0, |one| one.0);
+                            return Err(self.book.blocked(BlockedWhy::Mixed, current));
+                        }
+                    }
+                }
+                nth += 1;
+            }
+            items.splice(at..at, deleted);
+            at += count;
+        }
+        Ok(items)
+    }
+
+    /// 作者插入的字现在该在哪个字以前。
+    fn unread(&self, tok: u32) -> Option<(usize, usize)> {
+        let one = &self.leaves.toks[tok as usize];
+        let leaf = &self.leaves.leaves[one.leaf as usize];
+        let revision = leaf.revised.inserted?;
+        let unit = self.unit_with(one.paragraph as usize);
+        let alive = self.live.get(&(unit, revision))?;
+        // 删一处插一处合成的，插在删掉的字后面的，算在末尾。
+        let before = (leaf.toks.start..self.toks(unit..unit + 1).end)
+            .find(|&next| self.deleted_by(next) == Some(revision));
+        let at = if before.is_some() {
+            alive.start
+        } else {
+            alive.end
+        };
+        Some((alive.paragraph, at))
+    }
+
+    fn deleted_by(&self, tok: u32) -> Option<usize> {
+        let one = &self.leaves.toks[tok as usize];
+        let leaf = self.leaves.leaves.get(one.leaf as usize)?;
+        matches!(one.kind, Kind::Char(_))
+            .then_some(leaf.revised.deleted)
+            .flatten()
+    }
+
+    fn unit_with(&self, paragraph: usize) -> usize {
+        let units = &self.book.units;
+        units.partition_point(|one| one.paragraphs.end <= paragraph)
+    }
+
+    /// 看不见的和稿件里没有的，按原来的先后插回去。新字夹在里面时，收尾的（批注、域的末尾）
+    /// 跟着前面的字，开头的跟着后面的字；换掉的字是批注里的最后几个，换上的也算批注里的。
+    fn interleave(&self, items: Vec<Item>, toks: Range<u32>) -> Vec<Item> {
+        let mut out = Vec::with_capacity(items.len());
+        let mut next = toks.start;
+        let keep = |tok: u32| Item::new(What::Orig(tok), Ed::Kept);
+        let gap = |from: u32| -> u32 {
+            (from..toks.end)
+                .find(|&tok| self.counted(tok))
+                .unwrap_or(toks.end)
+        };
+        let mut fresh = false;
+        // 前一个原字是删掉的：新字是换上去的，还算在里面，到新分段为止。
+        let mut replaced = false;
+        // 还没放的收尾记号，到第几个。
+        let mut closing = None;
+        let mut until = 0;
+        for item in items {
+            if let What::Orig(tok) = item.what {
+                out.extend((next..tok).map(keep));
+                next = tok + 1;
+                fresh = false;
+                replaced = item.ed == Ed::Deleted;
+                closing = None;
+                out.push(item);
+                continue;
+            }
+            if !fresh {
+                fresh = true;
+                until = gap(next);
+                let ends = |&tok: &u32| {
+                    matches!(
+                        self.role(tok),
+                        Role::FieldEnds
+                            | Role::CommentEnd(_)
+                            | Role::CommentMark(_)
+                            | Role::RangeEnd
                     )
-                })
-                .collect();
-            let mut put = |xml: String, opens: bool, (paragraph, at): (usize, usize)| {
-                let marker = Marker { xml, opens };
-                out.chunk(paragraph)
-                    .is_some_and(|items| plan::mark(items, paragraph, at, marker.clone()))
-                    || out
-                        .insertions
-                        .iter_mut()
-                        .any(|one| plan::mark(&mut one.items, paragraph, at, marker.clone()))
+                };
+                let line = (next..until).take_while(|&tok| !matches!(self.kind(tok), Kind::End(_)));
+                closing = line.filter(ends).last();
+            }
+            let apart = matches!(item.what, What::Break(_) | What::Moved(_));
+            if let Some(last) = closing.filter(|_| !replaced || apart) {
+                out.extend((next..=last).map(keep));
+                next = next.max(last + 1);
+                closing = None;
+            }
+            if let Some(at) = item.at {
+                let before = |&tok: &u32| {
+                    self.kind(tok) == Kind::Unread
+                        && self.unread(tok).is_some_and(|place| place <= at)
+                };
+                if let Some(last) = (next..until).rfind(before) {
+                    out.extend((next..=last).map(keep));
+                    next = last + 1;
+                }
+            }
+            out.push(item);
+        }
+        out.extend((next..toks.end).map(keep));
+        out
+    }
+
+    /// 字删光了，跟着它的看不见的东西去留：整个域、整段。空段夹在并起来的两段中间的，跟着没有。
+    fn settle(&self, items: &mut [Item], units: Range<usize>, toks: Range<u32>) {
+        let size = toks.len();
+        let place = |tok: u32| (tok - toks.start) as usize;
+        // 数得着的、删掉的，各累计到第几个。
+        let mut counts = vec![(0_u32, 0_u32); size + 1];
+        for item in items.iter() {
+            if let What::Orig(tok) = item.what
+                && self.counted(tok)
+            {
+                counts[place(tok) + 1] = (1, u32::from(item.ed == Ed::Deleted));
+            }
+        }
+        for at in 0..size {
+            counts[at + 1].0 += counts[at].0;
+            counts[at + 1].1 += counts[at].1;
+        }
+        let emptied = |range: Range<u32>| {
+            let (from, to) = (counts[place(range.start)], counts[place(range.end)]);
+            to.0 > from.0 && to.0 - from.0 == to.1 - from.1
+        };
+        let mut gone = vec![0_i32; size + 1];
+        let mut drop = |range: Range<u32>| {
+            gone[place(range.start)] += 1;
+            gone[place(range.end)] -= 1;
+        };
+        let first = self
+            .leaves
+            .fields
+            .partition_point(|one| one.1 <= toks.start);
+        for &(from, to) in &self.leaves.fields[first..] {
+            if from >= toks.end {
+                break;
+            }
+            if from >= toks.start && to <= toks.end && emptied(from..to) {
+                drop(from..to);
+            }
+        }
+        for unit in units {
+            let mine = self.toks(unit..unit + 1);
+            if emptied(mine.clone()) {
+                drop(mine);
+            }
+        }
+        for at in 0..size {
+            gone[at + 1] += gone[at];
+        }
+
+        // 这一段里已经有留下的字了，还没到它的段落标记。
+        let mut open = false;
+        for item in items {
+            let What::Orig(tok) = item.what else {
+                match item.what {
+                    What::Break(_) | What::Moved(_) => open = false,
+                    What::New(_) | What::Copy(_) => open = true,
+                    _ => {}
+                }
+                continue;
             };
-            if !put(starts, true, thread.from) || !put(ends, false, thread.to) {
-                return Err(Failed::broken("有一条批注没有地方挂"));
-            }
-            out.comments.extend(all);
-        }
-        for comment in &out.comments {
-            out.ledger[comment.row].comment = Some(Written {
-                number: comment.number,
-                code: codes[&comment.number].to_string(),
-                signed_by: comment.signer.clone(),
-                signed_at: 0,
-                digest: Vec::new(),
-            });
-        }
-        // 署名时间。
-        for comment in &out.comments {
-            let mark = out.ledger[comment.row].mark;
-            let at = self
-                .request
-                .marks
-                .iter()
-                .find(|one| one.id == mark)
-                .map_or(0, |one| one.at);
-            if let Some(written) = &mut out.ledger[comment.row].comment {
-                written.signed_at = at;
+            match self.kind(tok) {
+                Kind::Char(_) | Kind::Anchor(_) => open |= item.ed == Ed::Kept,
+                Kind::Unread => open |= self.unread(tok).is_some(),
+                Kind::End(End::Real) => open &= item.ed != Ed::Kept,
+                Kind::End(End::Blank) if open => item.ed = Ed::Deleted,
+                Kind::Hidden if gone[place(tok)] > 0 => {
+                    let leaf = self.leaves.toks[tok as usize].leaf as usize;
+                    let role = self.role(tok);
+                    let code = matches!(role, Role::FieldOpens | Role::FieldEnds);
+                    if self.leaves.leaves[leaf].run != super::leaves::NONE
+                        && (role == Role::Plain || code && self.fielded.contains(&tok))
+                    {
+                        item.ed = Ed::Deleted;
+                    }
+                }
+                _ => {}
             }
         }
-        Ok(())
+    }
+
+    /// 批注的起记号和它圈着的头一个字在同一段，止记号和最后一个字在同一段：中间只隔着
+    /// 删掉的字和分段的，挪过去。一个字也没圈着的不动。
+    fn tuck(&self, items: Vec<Item>) -> Vec<Item> {
+        let role = |item: &Item| match item.what {
+            What::Orig(tok) => self.role(tok),
+            _ => Role::Plain,
+        };
+        let live = |item: &Item| match item.what {
+            What::New(_) | What::Copy(_) => true,
+            What::Orig(tok) => match self.kind(tok) {
+                Kind::Char(_) | Kind::Anchor(_) => item.ed == Ed::Kept,
+                Kind::Unread => self.unread(tok).is_some(),
+                _ => false,
+            },
+            _ => false,
+        };
+        let breaks = |item: &Item| match item.what {
+            What::Break(_) | What::Moved(_) => true,
+            What::Orig(tok) => {
+                item.ed == Ed::Kept && matches!(self.kind(tok), Kind::End(End::Real | End::Blank))
+            }
+            _ => false,
+        };
+        // 往后看：下一个还在的字、它以前最后一处分段。
+        let mut lands: Vec<(usize, usize)> = Vec::new();
+        let mut ends: HashMap<u32, usize> = HashMap::new();
+        let (mut next, mut after) = (items.len(), None);
+        for (nth, item) in items.iter().enumerate().rev() {
+            if live(item) {
+                (next, after) = (nth, None);
+            } else if breaks(item) {
+                after = after.or(Some(nth + 1));
+            }
+            match role(item) {
+                Role::CommentEnd(one) => drop(ends.insert(one, nth)),
+                Role::CommentStart(one) => {
+                    let some = ends.get(&one).is_none_or(|&end| end > next);
+                    lands.extend(
+                        after
+                            .filter(|_| some && next < items.len())
+                            .map(|at| (nth, at)),
+                    );
+                }
+                _ => {}
+            }
+        }
+        // 往前看：上一个还在的字、它以后头一处分段。
+        let mut starts: HashMap<u32, usize> = HashMap::new();
+        let mut closed: HashMap<u32, usize> = HashMap::new();
+        let (mut last, mut before) = (None, None);
+        for (nth, item) in items.iter().enumerate() {
+            if live(item) {
+                (last, before) = (Some(nth), None);
+            } else if breaks(item) {
+                before = before.or(Some(nth));
+            }
+            match role(item) {
+                Role::CommentStart(one) => drop(starts.insert(one, nth)),
+                Role::CommentEnd(one) => {
+                    let some = starts
+                        .get(&one)
+                        .is_none_or(|start| Some(start) < last.as_ref());
+                    if let Some(at) = before.filter(|_| some && last.is_some()) {
+                        lands.push((nth, at));
+                        closed.insert(one, at);
+                    }
+                }
+                Role::CommentMark(one) => lands.extend(closed.get(&one).map(|&at| (nth, at))),
+                _ => {}
+            }
+        }
+        if lands.is_empty() {
+            return items;
+        }
+        let away: HashSet<usize> = lands.iter().map(|one| one.0).collect();
+        lands.sort_by_key(|one| (one.1, one.0));
+        let moved: Vec<(usize, Item)> = lands
+            .into_iter()
+            .map(|(from, to)| (to, items[from].clone()))
+            .collect();
+        let mut moved = moved.into_iter().peekable();
+        let mut out = Vec::with_capacity(items.len());
+        for (nth, item) in items.into_iter().enumerate() {
+            while let Some((_, one)) = moved.next_if(|one| one.0 == nth) {
+                out.push(one);
+            }
+            if !away.contains(&nth) {
+                out.push(item);
+            }
+        }
+        out.extend(moved.map(|one| one.1));
+        out
+    }
+
+    /// 稿件里的一段在原件里占哪几个记号，不含段落标记。
+    fn laid(&self, laid: usize) -> Range<u32> {
+        let unit = self.book.unit_of[laid];
+        let mut toks = self.toks(unit..unit + 1);
+        toks.end -= 1;
+        if self.book.units[unit].laids.len() == 1 {
+            return toks;
+        }
+        let one = &self.book.base.paragraphs[laid];
+        let (start, end) = (
+            one.place.starts_at,
+            one.place.starts_at + utf16_len(&one.text),
+        );
+        let mut units = 0;
+        let mut mine = Vec::new();
+        for tok in toks {
+            match self.kind(tok) {
+                Kind::Char(one) => {
+                    if units >= start && units < end {
+                        mine.push(tok);
+                    }
+                    units += one.len_utf16() as u32;
+                }
+                Kind::Anchor(id) if self.book.known.laid[id as usize] == laid => mine.push(tok),
+                _ => {}
+            }
+        }
+        match (mine.first(), mine.last()) {
+            (Some(&first), Some(&last)) => first..last + 1,
+            _ => 0..0,
+        }
+    }
+
+    /// 挪过来的一段：照原来那一段抄，改过的地方写新的。
+    fn moved(&self, current: usize, gone: &mut HashSet<u32>) -> Result<Vec<Item>, Failed> {
+        let Some(base) = self.book.base_of[current] else {
+            return Err(Failed::broken("挪过的段找不到原处"));
+        };
+        let toks = self.laid(base);
+        let whole = self.book.units[self.book.unit_of[base]].laids.len() == 1;
+        let mut new = Vec::new();
+        self.fresh(current, &mut new);
+        let items = self.compare(&self.old(toks.clone()), &new, &[]);
+        let items = self.interleave(self.whole_elements(items)?, toks.clone());
+
+        // 起止都在这一段里的批注跟着走；跨段的留在原处，起止的先后才不会乱。
+        let laid = &self.book.base.paragraphs[base];
+        let point = |comment: u32| {
+            let same = |one: &(u32, Anchor)| one.1 == Anchor::CommentPoint(comment as usize);
+            laid.anchors.iter().any(same)
+        };
+        let mut held: HashMap<u32, [bool; 2]> = HashMap::new();
+        for tok in toks.clone() {
+            match self.role(tok) {
+                Role::CommentStart(one) => held.entry(one).or_default()[0] = true,
+                Role::CommentEnd(one) => held.entry(one).or_default()[1] = true,
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for mut item in items {
+            let What::Orig(tok) = item.what else {
+                out.push(item);
+                continue;
+            };
+            let counted = self.counted(tok);
+            if counted && item.ed == Ed::Deleted {
+                continue;
+            }
+            let goes = match (self.kind(tok), self.role(tok)) {
+                _ if counted => true,
+                // 作者没处置的修订在这里另写，不抄。
+                (Kind::Unread, _) => false,
+                (_, Role::CommentStart(one) | Role::CommentEnd(one) | Role::CommentMark(one)) => {
+                    held.get(&one)
+                        .map_or_else(|| point(one), |both| both[0] && both[1])
+                }
+                (_, Role::FieldOpens | Role::FieldEnds) => self.fielded.contains(&tok),
+                (Kind::Hidden, Role::Plain) => {
+                    let leaf = self.leaves.toks[tok as usize].leaf;
+                    whole && self.leaves.leaves[leaf as usize].run != super::leaves::NONE
+                }
+                _ => false,
+            };
+            if !goes {
+                continue;
+            }
+            // 批注在原处就没有了；别的在原处按删掉写。
+            if matches!(
+                self.role(tok),
+                Role::CommentStart(_) | Role::CommentEnd(_) | Role::CommentMark(_)
+            ) {
+                gone.insert(tok);
+            }
+            item.what = What::Copy(tok);
+            item.ed = Ed::Inserted;
+            out.push(item);
+        }
+        let mut end = Item::new(What::Break(current), Ed::Inserted);
+        let length = self.book.paragraph(current).text.chars().count();
+        end.at = Some((current, length));
+        out.push(end);
+        Ok(out)
     }
 }

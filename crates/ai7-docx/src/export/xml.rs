@@ -257,22 +257,23 @@ pub(super) fn writable(one: char) -> bool {
     matches!(one, '\t' | '\n') || !(one < ' ' || matches!(one, '\u{fffe}' | '\u{ffff}'))
 }
 
-pub(super) fn escape(text: &str, out: &mut String) -> Result<(), Failed> {
+/// 写不了的，返回是哪一个字。
+pub(super) fn escape(text: &str, out: &mut String) -> Result<(), char> {
     for one in text.chars() {
         match one {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            '\r' => return Err(Failed::unwritable(one)),
+            '\r' => out.push_str("&#13;"),
             one if writable(one) => out.push(one),
-            one => return Err(Failed::unwritable(one)),
+            one => return Err(one),
         }
     }
     Ok(())
 }
 
-pub(super) fn attribute(text: &str) -> Result<String, Failed> {
+pub(super) fn attribute(text: &str) -> Result<String, char> {
     let mut out = String::new();
     escape(text, &mut out)?;
     // 属性值里的换行和制表符，读回来会变成空格。
