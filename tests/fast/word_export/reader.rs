@@ -1,0 +1,388 @@
+//! 测试自己的 Word 读法：不用产品的导入器，直接从 XML 里数字。
+
+use std::{
+    collections::BTreeMap,
+    io::{Cursor, Read as _},
+};
+
+use quick_xml::{
+    Reader, XmlVersion,
+    escape::resolve_predefined_entity,
+    events::{BytesStart, Event},
+};
+
+/// 解开的包：部件名到内容。
+pub fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    (0..zip.len())
+        .map(|at| {
+            let mut file = zip.by_index(at).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut content = Vec::new();
+            file.read_to_end(&mut content).unwrap();
+            (name, content)
+        })
+        .collect()
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Node {
+    pub name: String,
+    pub attrs: Vec<(String, String)>,
+    pub kids: Vec<Node>,
+    pub text: String,
+}
+
+impl Node {
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        let found = self.attrs.iter().find(|one| one.0 == name);
+        found.map(|one| &*one.1)
+    }
+
+    pub fn child(&self, name: &str) -> Option<&Node> {
+        self.kids.iter().find(|one| one.name == name)
+    }
+
+    pub fn all<'a>(&'a self, name: &str, found: &mut Vec<&'a Node>) {
+        for one in &self.kids {
+            if one.name == name {
+                found.push(one);
+            }
+            one.all(name, found);
+        }
+    }
+
+    pub fn every(&self, name: &str) -> Vec<&Node> {
+        let mut found = Vec::new();
+        self.all(name, &mut found);
+        found
+    }
+}
+
+/// 解析整个部件。写法不合规就当场失败。
+pub fn parse(bytes: &[u8]) -> Node {
+    let text = std::str::from_utf8(bytes).unwrap();
+    let mut reader = Reader::from_str(text.trim_start_matches('\u{feff}'));
+    let element = |tag: &BytesStart<'_>| Node {
+        name: tag.name().as_ref().to_string(),
+        attrs: tag
+            .attributes()
+            .map(|attr| {
+                let attr = attr.unwrap();
+                let value = attr.normalized_value(XmlVersion::Implicit1_0).unwrap();
+                (attr.key.as_ref().to_string(), value.into_owned())
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut open = vec![Node::default()];
+    loop {
+        match reader.read_event().unwrap() {
+            Event::Start(tag) => open.push(element(&tag)),
+            Event::Empty(tag) => {
+                let one = element(&tag);
+                open.last_mut().unwrap().kids.push(one);
+            }
+            Event::End(_) => {
+                let one = open.pop().unwrap();
+                open.last_mut().unwrap().kids.push(one);
+            }
+            Event::Text(part) => open
+                .last_mut()
+                .unwrap()
+                .text
+                .push_str(&part.xml10_content()),
+            Event::GeneralRef(part) => {
+                let one = match part.resolve_char_ref().unwrap() {
+                    Some(one) => one.to_string(),
+                    None => resolve_predefined_entity(&part).unwrap().to_string(),
+                };
+                open.last_mut().unwrap().text.push_str(&one);
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    assert_eq!(open.len(), 1, "标签没有配对");
+    let mut all = open.pop().unwrap().kids;
+    assert_eq!(all.len(), 1);
+    all.pop().unwrap()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum View {
+    Accept,
+    Reject,
+}
+
+fn gone(name: &str, view: View) -> bool {
+    match view {
+        View::Accept => matches!(name, "w:del" | "w:moveFrom"),
+        View::Reject => matches!(name, "w:ins" | "w:moveTo"),
+    }
+}
+
+/// 一段里照这种读法看得见的字。
+fn words(element: &Node, view: View, out: &mut String) {
+    for one in &element.kids {
+        match one.name.as_str() {
+            "w:t" | "w:delText" => out.push_str(&one.text.replace(['\t', '\n'], " ")),
+            "w:tab" => out.push(' '),
+            "w:br" if matches!(one.attr("w:type"), Some("page" | "column")) => {}
+            "w:br" | "w:cr" => out.push('\n'),
+            "w:pPr" | "w:rPr" | "w:rt" | "w:txbxContent" | "mc:Fallback" | "w:instrText"
+            | "w:delInstrText" => {}
+            name if gone(name, view) => {}
+            _ => words(one, view, out),
+        }
+    }
+}
+
+/// 照这种读法排出来的各段：没了段落标记的和后一段连着。空段不算。
+pub fn paragraphs(part: &Node, view: View) -> Vec<String> {
+    fn walk(element: &Node, view: View, open: &mut String, out: &mut Vec<String>) {
+        for one in &element.kids {
+            if one.name == "w:p" {
+                words(one, view, open);
+                let mark = one
+                    .child("w:pPr")
+                    .and_then(|properties| properties.child("w:rPr"));
+                let joined =
+                    mark.is_some_and(|mark| mark.kids.iter().any(|one| gone(&one.name, view)));
+                if !joined {
+                    out.push(std::mem::take(open));
+                }
+            } else if !matches!(one.name.as_str(), "w:txbxContent" | "mc:Fallback") {
+                walk(one, view, open, out);
+                if matches!(one.name.as_str(), "w:tc" | "w:footnote" | "w:endnote")
+                    && !open.is_empty()
+                {
+                    out.push(std::mem::take(open));
+                }
+            }
+        }
+    }
+    let (mut open, mut out) = (String::new(), Vec::new());
+    walk(part, view, &mut open, &mut out);
+    out.push(open);
+    // 测试样例里只有这一处拆开写的字母，导入时合上了。
+    out.iter()
+        .map(|one| one.replace("e\u{301}", "é"))
+        .filter(|one| !one.is_empty())
+        .collect()
+}
+
+/// 正文、脚注或尾注部件里的各段。
+pub fn read(docx: &[u8], part: &str, view: View) -> Vec<String> {
+    let parts = unzip(docx);
+    parts
+        .get(part)
+        .map_or_else(Vec::new, |bytes| paragraphs(&parse(bytes), view))
+}
+
+/// 包是完整的：每个关系指着的部件都在、每个部件都登记了类型、每个 XML 部件读得出来。
+pub fn sound(docx: &[u8]) {
+    let parts = unzip(docx);
+    let types = parse(&parts["[Content_Types].xml"]);
+    for (name, bytes) in &parts {
+        if name.ends_with(".xml") || name.ends_with(".rels") {
+            parse(bytes);
+        }
+        let listed = types.kids.iter().any(|one| {
+            one.attr("PartName") == Some(&format!("/{name}"))
+                || one
+                    .attr("Extension")
+                    .is_some_and(|extension| name.ends_with(&format!(".{extension}")))
+        });
+        assert!(listed || name.ends_with('/'), "没有登记类型：{name}");
+    }
+    for one in types.kids.iter().filter_map(|one| one.attr("PartName")) {
+        assert!(parts.contains_key(&one[1..]), "登记了不存在的部件 {one}");
+    }
+    for (name, bytes) in parts.iter().filter(|one| one.0.ends_with(".rels")) {
+        let folder = name.split("_rels/").next().unwrap().trim_end_matches('/');
+        let table = parse(bytes);
+        let mut ids = Vec::new();
+        for one in &table.kids {
+            ids.push(one.attr("Id").unwrap().to_string());
+            if one.attr("TargetMode") == Some("External") {
+                continue;
+            }
+            let target = one.attr("Target").unwrap();
+            let path = match target.strip_prefix('/') {
+                Some(absolute) => absolute.to_string(),
+                None if folder.is_empty() => target.to_string(),
+                None => format!("{folder}/{target}"),
+            };
+            assert!(parts.contains_key(&path), "{name} 指向没有的 {target}");
+        }
+        let count = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "{name} 里关系号重复");
+    }
+}
+
+/// 一段连着里面的东西：第几个字以前有什么。注号写成 `[2]`，图写成 `[rI3]`，公式写成 `{x}`，
+/// 批注的起、止、引用写成 `‹0`、`0›`、`^0`。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub text: Vec<char>,
+    pub things: Vec<(usize, String)>,
+}
+
+impl Line {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.things.is_empty()
+    }
+
+    /// 排成一行字，断言里好认。
+    pub fn show(&self) -> String {
+        let mut out = String::new();
+        let mut things = self.things.iter().peekable();
+        for at in 0..=self.text.len() {
+            while let Some((_, thing)) = things.next_if(|one| one.0 == at) {
+                out.push_str(thing);
+            }
+            out.extend(self.text.get(at));
+        }
+        out
+    }
+
+    fn put(&mut self, thing: String) {
+        self.things.push((self.text.len(), thing));
+    }
+
+    /// `gone`：套在不要了的修订里，只有批注的记号还算。
+    fn fill(&mut self, element: &Node, view: View, hidden: bool) {
+        for one in &element.kids {
+            let id = || one.attr("w:id").unwrap_or_default();
+            let hidden = hidden || gone(&one.name, view);
+            match one.name.as_str() {
+                "w:commentRangeStart" => self.put(format!("‹{}", id())),
+                "w:commentRangeEnd" => self.put(format!("{}›", id())),
+                "w:commentReference" => self.put(format!("^{}", id())),
+                // 注音不是正文的字，文本框里是另外的段落。
+                "w:pPr" | "w:rPr" | "mc:Fallback" | "w:instrText" | "w:delInstrText" | "w:rt"
+                | "w:txbxContent" => {}
+                _ if hidden => self.fill(one, view, true),
+                "w:footnoteReference" | "w:endnoteReference" => self.put(format!("[{}]", id())),
+                "w:drawing" | "w:pict" | "w:object" => {
+                    let mut found = None;
+                    for inner in one.every("a:blip") {
+                        found = inner.attr("r:embed").or(found);
+                    }
+                    self.put(format!("[{}]", found.unwrap_or("图形")));
+                }
+                "m:oMath" => {
+                    let letters = one.every("m:t");
+                    let letters: String = letters.iter().map(|one| &*one.text).collect();
+                    self.put(format!("{{{letters}}}"));
+                }
+                "w:t" | "w:delText" => self.text.extend(one.text.chars()),
+                "w:tab" => self.text.push(' '),
+                "w:br" if matches!(one.attr("w:type"), Some("page" | "column")) => {}
+                "w:br" | "w:cr" => self.text.push('\n'),
+                _ => self.fill(one, view, false),
+            }
+        }
+    }
+}
+
+/// 部件里的各段，连着注号、图和批注的位置。没有字也没有东西的段不算。
+pub fn lines(part: &Node, view: View) -> Vec<Line> {
+    fn walk(element: &Node, view: View, open: &mut Line, out: &mut Vec<Line>) {
+        for one in &element.kids {
+            if one.name != "w:p" {
+                walk(one, view, open, out);
+                if matches!(one.name.as_str(), "w:tc" | "w:footnote" | "w:endnote") {
+                    out.push(std::mem::take(open));
+                }
+                continue;
+            }
+            open.fill(one, view, false);
+            let mark = one.child("w:pPr").and_then(|one| one.child("w:rPr"));
+            if !mark.is_some_and(|mark| mark.kids.iter().any(|one| gone(&one.name, view))) {
+                out.push(std::mem::take(open));
+            }
+        }
+    }
+    let (mut open, mut out) = (Line::default(), Vec::new());
+    walk(part, view, &mut open, &mut out);
+    out.push(open);
+    out.retain(|one| !one.is_empty());
+    out
+}
+
+/// 正文里各段排成的字。
+pub fn laid(docx: &[u8], view: View) -> Vec<String> {
+    let body = parse(&unzip(docx)["word/document.xml"]);
+    lines(&body, view).iter().map(Line::show).collect()
+}
+
+/// 正文和注文写得合规矩：每个部件里修订号不重复，修订的套法对，删掉的字用删掉的写法，格子以段落收尾，
+/// 批注的起、止、引用成一套，先后没有颠倒。
+pub fn lawful(docx: &[u8]) {
+    fn walk(one: &Node, within: &mut Vec<String>, ids: &mut Vec<String>, seen: &mut Vec<String>) {
+        let inside = |name: &str| within.iter().any(|one| one == name);
+        let id = || one.attr("w:id").unwrap_or_default().to_string();
+        match one.name.as_str() {
+            "w:ins" | "w:del" => {
+                assert!(!inside(&one.name), "{} 里又套了一层", one.name);
+                assert!(one.name == "w:del" || !inside("w:del"), "删掉的里面有插入");
+                ids.push(id());
+            }
+            "w:pPrChange" | "w:rPrChange" | "w:sectPrChange" => ids.push(id()),
+            "w:t" => assert!(!inside("w:del"), "删掉的字写成了留着的：{}", one.text),
+            "w:delText" => assert!(inside("w:del"), "留着的字写成了删掉的：{}", one.text),
+            "w:tc" => assert_eq!(one.kids.last().map(|one| &*one.name), Some("w:p")),
+            "w:commentRangeStart" => seen.push(format!("起{}", id())),
+            "w:commentRangeEnd" => seen.push(format!("止{}", id())),
+            "w:commentReference" => seen.push(format!("引{}", id())),
+            _ => {}
+        }
+        // 文本框里是另外一套段落（ISO/IEC 29500-1 §17.17.1）。删的是整个对象，它里面的字没有单独删过，
+        // Word 自己也照原样写；§17.3.3.7 的 `w:delText` 说的是删除区里那些 run 的字。
+        if one.name == "w:txbxContent" {
+            for kid in &one.kids {
+                walk(kid, &mut Vec::new(), ids, seen);
+            }
+            return;
+        }
+        within.push(one.name.clone());
+        for kid in &one.kids {
+            walk(kid, within, ids, seen);
+        }
+        within.pop();
+    }
+    let parts = unzip(docx);
+    // 批注也可以在脚注、尾注里。
+    let mut seen = Vec::new();
+    for name in ["document", "footnotes", "endnotes"] {
+        let Some(bytes) = parts.get(&format!("word/{name}.xml")) else {
+            continue;
+        };
+        let mut ids = Vec::new();
+        walk(&parse(bytes), &mut Vec::new(), &mut ids, &mut seen);
+        let count = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "{name} 里修订号重复");
+    }
+    let part = parts.get("word/comments.xml").map(|one| parse(one));
+    let listed = part.iter().flat_map(|part| &part.kids);
+    let listed: Vec<&str> = listed.map(|one| one.attr("w:id").unwrap()).collect();
+    for id in &listed {
+        let own: Vec<&str> = seen
+            .iter()
+            .filter(|one| one.strip_prefix(['起', '止', '引']) == Some(*id))
+            .map(|one| &one[..3])
+            .collect();
+        assert!(
+            own == ["起", "止", "引"] || own == ["引"],
+            "批注 {id}：{own:?}"
+        );
+    }
+    let marks = seen.iter().filter(|one| one.starts_with('引')).count();
+    assert_eq!(marks, listed.len(), "正文里有没登记的批注");
+}
