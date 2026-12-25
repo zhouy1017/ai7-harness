@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-# 本目录里还有 0.8.2 的测试，不让 Cargo 自动找目标。
+# 目标都在下面写明，不让 Cargo 自动找。
 autobenches = false
 autobins = false
 autoexamples = false

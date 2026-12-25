@@ -20,7 +20,7 @@
 | 集成测试 | `cargo test --locked -p ai7-tests --test fast <模块>::`；`pnpm --dir web exec playwright test --project=chromium <路径>` |
 | 完工检查 | `scripts/verify_task.sh <任务号>` |
 
-`crates/`、`web/` 由 T-000 建立，在它完成之前上表前五行还不能用。0.8.2 的根目录 `pnpm` 命令不用于 0.9。
+根目录的 `package.json` 只给 `tools/` 里两个脚本用，产品的前端命令一律带 `--dir web`。跑 `ai7-desktop` 的测试前先 `bash desktop/prepare.sh` 和 `cargo build --locked -p ai7-desktop --bins --examples`，不然壳会连到旧服务。0.8.2 的代码已撤下，从提交 `91f00a357` 取。
 
 ## 绝对禁止
 
