@@ -1,0 +1,118 @@
+.ai7-library {
+  overflow-wrap: anywhere;
+}
+
+.ai7-library h2 {
+  font-size: 18px;
+}
+
+.ai7-library h3 {
+  font-size: 15px;
+}
+
+.ai7-library input:not([type="radio"]),
+.ai7-library select {
+  padding: 3px 8px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ai7-find {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+
+.ai7-find input {
+  width: min(100%, 320px);
+}
+
+.ai7-find select {
+  max-width: 200px;
+  margin-left: 4px;
+}
+
+.ai7-library .ai7-books li > div {
+  flex: 1;
+}
+
+.ai7-library .ai7-books small {
+  display: block;
+  color: var(--text-subdued);
+}
+
+.ai7-library .ai7-title {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 700;
+  text-align: left;
+}
+
+.ai7-fields > label {
+  display: block;
+  padding: 4px 0;
+}
+
+.ai7-fields > label > input,
+.ai7-fields > label > select {
+  display: block;
+  width: min(100%, 420px);
+}
+
+.ai7-people,
+.ai7-add ul {
+  padding: 0;
+  list-style: none;
+}
+
+.ai7-people li,
+.ai7-add li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 0;
+}
+
+.ai7-library .ai7-attention {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--status-attention);
+  background: var(--status-attention-surface);
+}
+
+.ai7-library .ai7-path {
+  color: var(--text-subdued);
+}
+
+.ai7-library table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.ai7-library th,
+.ai7-library td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--boundary-soft);
+  text-align: left;
+  vertical-align: top;
+}
+
+.ai7-library fieldset {
+  margin: 8px 0;
+  border: 1px solid var(--boundary);
+  border-radius: 8px;
+}
+
+.ai7-side-text {
+  white-space: pre-wrap;
+}
+
+/* 右下角浮着长操作，最后一块要能滚到它上面。 */
+.ai7-library > :last-child {
+  margin-bottom: 120px;
+}

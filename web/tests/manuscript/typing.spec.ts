@@ -9,6 +9,7 @@ import {
   notice,
   numbers,
   open,
+  painted,
   paste,
   redo,
   right,
@@ -93,6 +94,24 @@ test("停一会儿、换个地方、粘贴，各是一步", async ({ page }) => 
   }
   await redo(page);
   await expect(line(page, 2)).toHaveText("他把信又看了一遍。丁");
+  await same(page);
+});
+
+test("停了手再打，页面忙得顾不上计时，也还是两步", async ({ page }) => {
+  await caret(page, 1, "end");
+  await painted(page);
+  await page.evaluate(async () => {
+    document.execCommand("insertText", false, "甲");
+    await Promise.resolve();
+    // 一口气忙这么久，中间定时的事一件也轮不到。
+    const until = performance.now() + 900;
+    while (performance.now() < until);
+    document.execCommand("insertText", false, "乙");
+  });
+  await expect(line(page, 1)).toHaveText(`${FIRST}甲乙`);
+  await same(page);
+  await undo(page);
+  await expect(line(page, 1)).toHaveText(`${FIRST}甲`);
   await same(page);
 });
 
@@ -254,6 +273,11 @@ test.describe("组字", () => {
     expect(await drafts(page)).toEqual([]);
     await cdp.send("Input.insertText", { text: "秋夜" });
     expect((await same(page))[1]).toBe(`${FIRST}前秋夜`);
+    // 停得再久，拼音也没有单独交过。
+    expect((await commits(page)).flatMap(({ changes }) => changes)).toEqual([
+      expect.objectContaining({ text: "前" }),
+      expect.objectContaining({ text: "秋夜" }),
+    ]);
   });
 
   test("途中回执到了、别处改了、服务断了，都不打断", async ({ page }) => {
