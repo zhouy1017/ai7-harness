@@ -72,6 +72,7 @@ fn run(group: &str, bench: &mut bench::Bench) {
         "ime" => ime::run(bench),
         "install" => install::run(bench),
         "offline" => install::offline(bench),
+        "no-runtime" => install::no_runtime(bench),
         "layout" => layout::run(bench),
         "small" => layout::small(bench),
         "system" => system::run(bench),

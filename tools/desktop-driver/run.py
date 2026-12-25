@@ -34,6 +34,8 @@ sys.stderr.reconfigure(encoding="utf-8")
 ROOT = Path(__file__).resolve().parents[2]
 ROLES = {"MAIN": "主", "RESTART": "重启", "SMALL": "小屏"}
 BOOKS = ["sample1", "luxun-nahan", "wujingzi-rulin-waishi"]
+# 点名才跑：会卸掉那台机器的 WebView2，跑之前要 Owner 留好快照。
+ASKED = {"RESTART": ["no-runtime"]}
 GROUPS = {"MAIN": ["edit", "ime", "system", "layout"], "RESTART": ["locked", "restarted", "install", "offline"], "SMALL": ["small", "trouble"]}
 
 
@@ -121,6 +123,8 @@ def on_machine(machine, groups, only, out, keep):
                     machine.restart()
                 if group == "offline":
                     machine.cut_off()
+                if group == "no-runtime":
+                    machine.drop_runtime()
                 machine.drive(group, only)
             except Failed as error:
                 results.append({"item": 6, "name": f"{group} 这一组跑完", "result": "fail", "detail": str(error)})
@@ -131,6 +135,8 @@ def on_machine(machine, groups, only, out, keep):
     except Failed as error:
         results.append({"item": 6, "name": "跑完全部检查", "result": "fail", "detail": str(error)})
     finally:
+        if "no-runtime" in groups:
+            machine.net_back()
         if not keep and (left := machine.clean()):
             results.append({"item": 6, "name": "收尾", "result": "fail", "detail": f"测试机上还剩：{left}"})
     for one in results:
@@ -179,6 +185,7 @@ def main():
     jobs = []
     for role, name in ROLES.items():
         groups = [one for one in GROUPS[role] if options.group in (None, one)]
+        groups += [one for one in ASKED.get(role, []) if options.group == one]
         if groups:
             jobs.append((Machine(name, os.environ[f"AI7_TESTBED_{role}"], home), groups))
     with ThreadPoolExecutor() as pool:

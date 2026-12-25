@@ -356,6 +356,112 @@ pub fn offline(bench: &mut Bench) {
     });
 }
 
+/// 真的没有 WebView2、也真的没有网的电脑：便携版说得出原因，点开安装包就补上了。
+/// 运行库由 `run.py` 卸，外网也由它断。
+pub fn no_runtime(bench: &mut Bench) {
+    bench.check(5, "没有 WebView2 的电脑，断着网用安装包补上", |bench| {
+        let nothing = registered_runtimes()?;
+        if !nothing.is_empty() {
+            return Err(format!("{UNVERIFIED}这台电脑上还有运行库：{nothing:?}"));
+        }
+        let no_net = || !reaches(Path::new("curl.exe"), 8);
+        if !no_net() {
+            return Err(format!("{UNVERIFIED}这台电脑还连得上网"));
+        }
+        let official = Installed::new("AI7", "app.ai7.desktop");
+        if let Some(had) = official.places().into_iter().find(|place| place.exists()) {
+            return Err(format!("这台机器上本来就有 {}，不敢动它", had.display()));
+        }
+        let (seed, mut wanted) = bench.seed(BOOK)?;
+        let (portable, mut in_portable) = bench.portable(BOOK)?;
+        let said = refused(bench, &portable.program, &[], "缺少 WebView2 运行库")?;
+        bench.library_is(&portable.data(), &in_portable)?;
+
+        fs::write(bench.dir.join("installed"), "").map_err(text)?;
+        let screen = Screen::new()?;
+        let first = open_downloaded(bench, &screen, &bench.package("-setup.exe")?, "安装包")?;
+        let setup = wizard(&screen, "AI7 安装", "下一步")?;
+        setup.bring_forward()?;
+        screen.press_button(setup, "下一步")?;
+        pause(600);
+        screen.press_button(setup, "下一步")?;
+        let begun = Instant::now();
+        pause(3000);
+        bench.shot("正在补运行库");
+        wait("装完", 600, || {
+            screen.press_button_now(setup, "下一步").ok()
+        })?;
+        let took = begun.elapsed().as_secs();
+        pause(600);
+        bench.shot("补完装完");
+        screen.press_button(setup, "完成")?;
+        let window = wait("装完自动打开的 AI7", 60, || {
+            titled("AI7").filter(|window| window.pid() != setup.pid())
+        })?;
+        wait("“还没有稿件”", 60, || {
+            screen
+                .words(window)
+                .ok()?
+                .contains("还没有稿件")
+                .then_some(())
+        })?;
+        bench.shot("补好后打开");
+        let pid = window.pid();
+        window.close();
+        wait("关上", 15, || (!desk::alive(pid)).then_some(()))?;
+        official.is_installed("0.9.0")?;
+        let now = registered_runtimes()?;
+        if now.is_empty() {
+            return Err("AI7 打开了，系统里却没有登记运行库".into());
+        }
+
+        let _ = fs::remove_dir_all(official.data());
+        copy_dir(&seed, &official.data())?;
+        for words in ["补好一", "补好二"] {
+            edit(&official.program(), words, &mut wanted)?;
+            bench.library_is(&official.data(), &wanted)?;
+        }
+        // 先前打不开的便携版，现在也能用了。
+        edit(&portable.program, "也能开", &mut in_portable)?;
+        bench.library_is(&portable.data(), &in_portable)?;
+        if !no_net() {
+            return Err(format!("{UNVERIFIED}中途网又通了，证明不了是离线补上的"));
+        }
+        uninstall(&official)?;
+        if registered_runtimes()? != now {
+            return Err("卸载 AI7 时把运行库也带走了".into());
+        }
+        Ok(format!(
+            "便携版{said}，稿件没动；{first}；安装用了 {took} 秒，没有要管理员权限，补上的是 {now:?}；打开、改稿、重开正常，便携版也能开了；卸载 AI7 不带走运行库"
+        ))
+    });
+}
+
+/// 登记着的 WebView2 运行库：给整台电脑装的，和只给这个用户装的。软件也是看这两处。
+fn registered_runtimes() -> Done<Vec<String>> {
+    let mut found = Vec::new();
+    for (whose, root) in [
+        ("整台电脑", r"HKLM\SOFTWARE\WOW6432Node"),
+        ("这个用户", r"HKCU\Software"),
+    ] {
+        let key = format!(
+            r"{root}\Microsoft\EdgeUpdate\Clients\{{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}}"
+        );
+        let asked = hidden(Path::new("reg"))
+            .args(["query", &key, "/v", "pv"])
+            .output()
+            .map_err(text)?;
+        let words = String::from_utf8_lossy(&asked.stdout).into_owned();
+        // 没有登记时退出码是 1。别的都是没有查成。
+        match (asked.status.code(), words.split_whitespace().last()) {
+            (Some(0), Some("0.0.0.0" | "pv" | "REG_SZ")) | (Some(1), _) => {}
+            (Some(0), Some(version)) => found.push(format!("{whose} {version}")),
+            _ => return Err(format!("查不了运行库的登记：{asked:?}")),
+        }
+    }
+    Ok(found)
+}
+
 /// 这个程序连不连得上网，最多等几秒。
 fn reaches(curl: &Path, seconds: u64) -> bool {
     let address = "http://www.msftconnecttest.com/connecttest.txt";
