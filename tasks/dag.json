@@ -380,7 +380,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-tests --test fast store::",
       "card_path": "tasks/cards/T-010.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-100",
