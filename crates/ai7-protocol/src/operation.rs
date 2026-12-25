@@ -26,6 +26,39 @@ pub enum OperationKind {
     /// 上次没有正常关闭，在后台看看数据有没有损坏。不耽误使用，可以取消。
     #[serde(rename = "store.check")]
     CheckStore { book: Option<BookId> },
+    /// 写备份包。可以取消，什么也不留下。
+    #[serde(rename = "backup.write")]
+    BackupWrite,
+    /// 核对备份包。可以取消。
+    #[serde(rename = "backup.verify")]
+    BackupVerify,
+    /// 导入旧库以前的预览。可以取消，什么也不留下。总数不知道。
+    #[serde(rename = "legacy.preview")]
+    LegacyPreview,
+    /// 导入旧库。可以叫停，再开始接着做。进度只增不减，总数不知道。
+    #[serde(rename = "legacy.import")]
+    LegacyImport,
+    /// 读一个 Word 文件，做出导入的预览。可以取消，什么也不留下。
+    #[serde(rename = "import.open")]
+    ImportOpen,
+    /// 把确认过的导入写进书库。写成以前可以取消，什么也不留下。
+    #[serde(rename = "import.confirm")]
+    ImportConfirm,
+    /// 导出 Word。可以取消，不留下写了一半的文件。
+    #[serde(rename = "export.word")]
+    ExportWord,
+    /// 打开备份包，和现在的库比一比。可以取消。
+    #[serde(rename = "backup.open")]
+    BackupOpen,
+    /// 从备份恢复。换上去以前可以取消，现在的库不变。
+    #[serde(rename = "backup.restore")]
+    BackupRestore,
+    /// 比出合并会改什么。可以取消。
+    #[serde(rename = "merge.open")]
+    MergeOpen,
+    /// 合并。换上去以前可以取消，现在的库不变。
+    #[serde(rename = "merge.apply")]
+    MergeApply,
 }
 
 impl OperationKind {
@@ -34,6 +67,17 @@ impl OperationKind {
         match self {
             Self::UpgradeStore { .. } => "store.upgrade",
             Self::CheckStore { .. } => "store.check",
+            Self::BackupWrite => "backup.write",
+            Self::BackupVerify => "backup.verify",
+            Self::LegacyPreview => "legacy.preview",
+            Self::LegacyImport => "legacy.import",
+            Self::ImportOpen => "import.open",
+            Self::ImportConfirm => "import.confirm",
+            Self::ExportWord => "export.word",
+            Self::BackupOpen => "backup.open",
+            Self::BackupRestore => "backup.restore",
+            Self::MergeOpen => "merge.open",
+            Self::MergeApply => "merge.apply",
         }
     }
 }

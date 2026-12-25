@@ -10,11 +10,16 @@ use ai7_protocol::{
     ids::*,
     message::*,
     operation::{Operation, OperationEnd, OperationKind, OperationStatus},
-    ops::{ReadData, ReadOp, manuscript::ReadParagraphs, system::DataState},
+    ops::{
+        ReadData, ReadOp,
+        library::ReadBooks,
+        manuscript::{Part, ReadParagraphs},
+        system::DataState,
+    },
 };
 use ai7_service::Options;
 use ai7_store::migrate::{self, BOOK, Format, LIBRARY, Target};
-use rusqlite::Connection;
+use rusqlite::{Connection, config::DbConfig};
 
 use super::{
     Opened, changed_version,
@@ -32,8 +37,12 @@ async fn a_slow_read_is_stopped_alone() {
     book.client = Client::open_with(slow).await;
     let client = &mut book.client;
 
-    let late = client.send_read(ReadOp::ManuscriptList, 1500).await;
-    let cancelled = client.send_read(ReadOp::ManuscriptList, 600_000).await;
+    let late = client
+        .send_read(ReadOp::Books(ReadBooks::default()), 1500)
+        .await;
+    let cancelled = client
+        .send_read(ReadOp::Books(ReadBooks::default()), 600_000)
+        .await;
     client.ping(7).await;
     assert_eq!(client.next_pong().await, 7);
     assert_eq!(book.texts().await, ["秋夜"]);
@@ -71,7 +80,7 @@ async fn closing_stops_reads_and_finishes_writes() {
     slow.trial.slow_list = Some(Duration::from_secs(600));
     book.client = Client::open_with(slow).await;
     book.texts().await;
-    let list = ReadOp::ManuscriptList;
+    let list = ReadOp::Books(ReadBooks::default());
     book.client.send_read(list, 600_000).await;
     let op = book.edit(0, 0, 0, "甲");
     book.client.send_write(WriteId::random(), op, 60_000).await;
@@ -115,14 +124,16 @@ async fn upgrades_report_progress_and_nobody_times_out() {
     let sample = client::small_book(&dir, &["秋夜"]);
     let busy = hold(&library(&dir));
     let mut client = Client::open(&dir, Some(sample.clone())).await;
-    let list = client.send_read(ReadOp::ManuscriptList, LIMIT).await;
+    let list = client
+        .send_read(ReadOp::Books(ReadBooks::default()), LIMIT)
+        .await;
     tokio::time::sleep(HELD).await;
     client.ping(1).await;
     assert_eq!(client.next_pong().await, 1);
     assert_eq!(data_state(&mut client).await, DataState::Preparing);
     drop(busy);
     let Outcome::Read {
-        data: ReadData::ManuscriptList(all),
+        data: ReadData::Books(all),
         ..
     } = client.response(list).await
     else {
@@ -133,31 +144,26 @@ async fn upgrades_report_progress_and_nobody_times_out() {
         .whole_operation(OperationKind::UpgradeStore { book: None })
         .await;
     assert_whole(&whole);
-    let (book, manuscript) = (all[0].book, all[0].id);
+    let (book, manuscript) = (all.items[0].id, all.items[0].manuscript);
     let (before, version) = client.paragraphs(manuscript).await;
     client.close().await;
 
     // 书库退回上一个格式。
     let path = client::book(&dir, book);
-    let last = BOOK.migrations[BOOK.migrations.len() - 2].0;
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch(&format!(
-            "DROP TABLE export_entries; DROP TABLE exports; PRAGMA user_version = {last};"
-        ))
-        .unwrap();
+    make_older(&path);
     let busy = hold(&path);
     let mut client = Client::open(&dir, Some(sample)).await;
     let op = super::edit(manuscript, version, &[(before[0].id, 0, 0, "甲")]);
     let write = client.send_write(WriteId::random(), op, LIMIT).await;
     let read = ReadOp::Paragraphs(ReadParagraphs {
         manuscript,
+        part: Part::Body,
         skip: 0,
     });
     let read = client.send_read(read, LIMIT).await;
     tokio::time::sleep(HELD).await;
     // 一本书在升级，别的照常。
-    assert_eq!(client.first_manuscript().await.id, manuscript);
+    assert_eq!(client.first_book().await.manuscript, manuscript);
     drop(busy);
     let written = client.response(write).await;
     assert!(matches!(written, Outcome::Written { .. }), "{written:?}");
@@ -167,6 +173,65 @@ async fn upgrades_report_progress_and_nobody_times_out() {
     assert_whole(&client.whole_operation(kind).await);
     assert_eq!(client.paragraphs(manuscript).await.0[0].text, "甲秋夜");
     client.close().await;
+}
+
+/// 把一本书换成上一个格式的：按旧格式新建一个库，把两边都有的列一行一行搬过去。
+///
+/// 不从现在的库里往回删：以后的迁移改了什么，这里都不用跟着改。
+fn make_older(path: &Path) {
+    const OLDER: Format = Format {
+        migrations: BOOK.migrations.split_at(BOOK.migrations.len() - 1).0,
+        ..BOOK
+    };
+    let names = |connection: &Connection, sql: &str| -> Vec<String> {
+        let mut statement = connection.prepare(sql).unwrap();
+        let rows = statement.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let current = path.with_extension("current");
+    let now = Connection::open(path).unwrap();
+    // 日志并回去，搬走的才是全部。
+    now.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))
+        .unwrap();
+    drop(now);
+    std::fs::rename(path, &current).unwrap();
+    let target = Target {
+        path,
+        copies: &path.with_extension("copies"),
+        low_water: 0,
+    };
+    let older = migrate::open(&target, &OLDER, Some("搬来以前"), &mut |_| {}).unwrap();
+    older
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
+        .unwrap();
+    older.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    older
+        .execute("ATTACH ?1 AS current", [current.to_str().unwrap()])
+        .unwrap();
+    let tables = names(
+        &older,
+        "SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    );
+    for table in tables {
+        // `table_info` 不列算出来的列，它们也不能写。
+        let columns = names(
+            &older,
+            &format!(
+                "SELECT name FROM pragma_table_info('{table}', 'main')
+                 INTERSECT SELECT name FROM pragma_table_info('{table}', 'current')"
+            ),
+        );
+        let columns = columns.join(", ");
+        older
+            .execute_batch(&format!(
+                "DELETE FROM main.{table};
+                 INSERT INTO main.{table} ({columns}) SELECT {columns} FROM current.{table};"
+            ))
+            .unwrap_or_else(|error| panic!("{table}: {error}"));
+    }
+    older.execute_batch("DETACH current").unwrap();
+    drop(older);
+    std::fs::remove_file(current).unwrap();
 }
 
 /// 占着写锁，升级就得等着。

@@ -1,9 +1,9 @@
 use ai7_manuscript::{
     books::book_of,
-    record::{self, Cursor, FETCH, Page, corrupt, json, known_format, name, named, refused},
+    record::{self, Cursor, FETCH, Page, corrupt, json, known_format, name, named},
 };
 use ai7_protocol::{
-    error::ServiceError,
+    error::{ErrorKind, NotFound, ServiceError},
     ids::{ManuscriptId, MarkId, ParagraphId},
     message::{Area, DataVersion},
     position::Position,
@@ -11,7 +11,7 @@ use ai7_protocol::{
 use ai7_store::{parse, queue::version, unreadable};
 use rusqlite::{Connection, Row, params};
 
-use crate::{Decision, Kind, Mark, Reply, State, still_there, text_ids};
+use crate::{Bundle, Decision, Kind, Mark, Origin, Reply, State, still_there, text_ids};
 
 /// 要哪些标记。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,15 +20,19 @@ pub enum Filter<'a> {
     On(&'a [ParagraphId]),
     /// 某种状态的某一类，按编号。
     Of(State, Kind),
-    /// 全部待重定位的，按编号。改稿以后没有叫 [`recheck`](crate::recheck) 的不在里面。
+    /// 全部待重定位的，按编号，不含冲突的。改稿以后没有叫 [`recheck`](crate::recheck) 的不在里面。
     Unplaced,
+    /// 还没处置、和已经接受的另一条冲突的，按编号。
+    Conflicts,
+    /// 旧库带来、没经过复审的本地检查结果，按编号。别的取法和各项计数都不算它们（FR-REV-035）。
+    Unreviewed,
 }
 
 macro_rules! mark_columns {
     () => {
         "SELECT m.id, m.kind, m.paragraph, m.range_start, m.range_end, m.placed, m.quote,
                 m.replacement, m.body, m.state, m.finding, m.round, m.source, m.created_at,
-                m.format, p.text"
+                m.format, p.text, m.bundle, m.bundle_place, m.conflict"
     };
 }
 
@@ -38,18 +42,34 @@ const ON: &str = concat!(
      CROSS JOIN marks AS m ON m.paragraph = wanted.value
      LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE m.manuscript = ?1 AND (wanted.key, m.range_start, m.id) > (?3, ?4, ?5)
+         AND NOT m.unreviewed
      ORDER BY wanted.key, m.range_start, m.id LIMIT ?6"
 );
 const OF: &str = concat!(
     mark_columns!(),
     " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE m.manuscript = ?1 AND m.state = ?2 AND m.kind = ?3 AND m.id > ?4
+         AND NOT m.unreviewed
      ORDER BY m.id LIMIT ?5"
 );
 const UNPLACED: &str = concat!(
     mark_columns!(),
     " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE m.manuscript = ?1 AND m.placed = 0 AND m.id > ?2
+         AND m.conflict IS NULL AND NOT m.unreviewed
+     ORDER BY m.id LIMIT ?3"
+);
+const CONFLICTS: &str = concat!(
+    mark_columns!(),
+    " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
+     WHERE m.manuscript = ?1 AND m.conflict IS NOT NULL AND m.id > ?2
+         AND m.state = 'open' AND NOT m.unreviewed
+     ORDER BY m.id LIMIT ?3"
+);
+const UNREVIEWED: &str = concat!(
+    mark_columns!(),
+    " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
+     WHERE m.manuscript = ?1 AND m.id > ?2 AND m.unreviewed
      ORDER BY m.id LIMIT ?3"
 );
 const ONE: &str = concat!(
@@ -71,7 +91,8 @@ pub fn page(
     let id = |row: &Row<'_>| row.get::<_, String>(0);
     let page = match filter {
         Filter::On(paragraphs) => {
-            let (nth, start, last): (i64, i64, String) = Cursor::or(after, (-1, 0, String::new()))?;
+            let (nth, start, last): (i64, i64, String) =
+                record::from(after, (-1, 0, String::new()))?;
             let mut query = now.prepare_cached(ON).map_err(unreadable)?;
             let rows = query
                 .query(params![
@@ -83,20 +104,25 @@ pub fn page(
                     FETCH
                 ])
                 .map_err(unreadable)?;
-            let key = |row: &Row<'_>| Ok((row.get::<_, i64>(16)?, row.get::<_, i64>(3)?, id(row)?));
+            let key = |row: &Row<'_>| Ok((row.get::<_, i64>(19)?, row.get::<_, i64>(3)?, id(row)?));
             record::page(rows, read, key, |_| 0)?
         }
         Filter::Of(state, kind) => {
-            let last = Cursor::or(after, String::new())?;
+            let last = record::from(after, String::new())?;
             let mut query = now.prepare_cached(OF).map_err(unreadable)?;
             let rows = query
                 .query(params![manuscript, name(&state), name(&kind), last, FETCH])
                 .map_err(unreadable)?;
             record::page(rows, read, id, |_| 0)?
         }
-        Filter::Unplaced => {
-            let last = Cursor::or(after, String::new())?;
-            let mut query = now.prepare_cached(UNPLACED).map_err(unreadable)?;
+        Filter::Unplaced | Filter::Conflicts | Filter::Unreviewed => {
+            let sql = match filter {
+                Filter::Unplaced => UNPLACED,
+                Filter::Conflicts => CONFLICTS,
+                _ => UNREVIEWED,
+            };
+            let last = record::from(after, String::new())?;
+            let mut query = now.prepare_cached(sql).map_err(unreadable)?;
             let rows = query
                 .query(params![manuscript, last, FETCH])
                 .map_err(unreadable)?;
@@ -112,7 +138,7 @@ pub fn get(connection: &Connection, mark: MarkId) -> Result<Mark, ServiceError> 
     let mut rows = query.query([mark.to_string()]).map_err(unreadable)?;
     match rows.next().map_err(unreadable)? {
         Some(row) => read(row),
-        None => Err(refused("no such mark")),
+        None => Err(ErrorKind::NotFound(NotFound::Mark).into()),
     }
 }
 
@@ -130,6 +156,7 @@ fn read(row: &Row<'_>) -> Result<Mark, ServiceError> {
             end: row.get(4).map_err(unreadable)?,
         },
         placed: placed && there(row, 3, 4, 6, 15).map_err(unreadable)?,
+        conflict: maybe(18)?.as_deref().map(parse).transpose()?,
         quote: text(6)?,
         replacement: maybe(7)?,
         body: maybe(8)?,
@@ -137,12 +164,30 @@ fn read(row: &Row<'_>) -> Result<Mark, ServiceError> {
         finding: maybe(10)?.as_deref().map(parse).transpose()?,
         round: maybe(11)?.as_deref().map(parse).transpose()?,
         source: json(&text(12)?)?,
+        bundle: match maybe(16)? {
+            Some(id) => Some(Bundle {
+                id: parse(&id)?,
+                place: row.get(17).map_err(unreadable)?,
+            }),
+            None => None,
+        },
         created_at: row.get(13).map_err(unreadable)?,
     };
     if (mark.kind == Kind::Suggestion) != mark.replacement.is_some() {
         return Err(corrupt());
     }
     Ok(mark)
+}
+
+const BEFORE: &str = "SELECT CASE WHEN json_valid(source) THEN
+         nullif(json_extract(source, '$.legacy.before'), quote) END FROM marks WHERE id = ?1";
+
+/// 改前的原文。只有旧库带来、[`Mark::quote`] 记的已经是改后文字的建议才有：旧版把写进稿件的建议的原文
+/// 改记成了改后的。别的标记，改前的原文就是 `quote`。
+pub fn before(connection: &Connection, mark: MarkId) -> Result<Option<String>, ServiceError> {
+    connection
+        .query_row(BEFORE, [mark.to_string()], |row| row.get(0))
+        .map_err(unreadable)
 }
 
 /// 这一行的原文，在这一行带着的段落文字里还对不对得上。给出各自在第几列；段落停用了就对不上。
@@ -162,15 +207,21 @@ pub(crate) fn there(
 /// 标记栏上的各项计数。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Counts {
-    /// 每种状态每一类各几条，没有的不列。
-    pub marks: Vec<(State, Kind, u32)>,
+    /// 每种状态、每一类、谁提的各几条，没有的不列。来源读不出来的，谁提的是空的。
+    pub marks: Vec<(State, Kind, Option<Origin>, u32)>,
     /// 其中待重定位的，和 [`Filter::Unplaced`] 是同一批。
     pub unplaced: u32,
+    /// 其中冲突的，和 [`Filter::Conflicts`] 是同一批。
+    pub conflicts: u32,
+    /// 没经过复审、上面几项都没算进去的，和 [`Filter::Unreviewed`] 是同一批。
+    pub unreviewed: u32,
 }
 
-const COUNTS: &str =
-    "SELECT state, kind, count(*) FROM marks WHERE manuscript = ?1 GROUP BY state, kind";
-const UNPLACED_COUNT: &str = "SELECT count(*) FROM marks WHERE manuscript = ?1 AND placed = 0";
+/// 几项计数一遍数完，只走 `marks_by_count` 索引，不碰标记本身。
+const COUNTS: &str = "SELECT state, kind, origin, unreviewed, placed = 0, count(*),
+         conflict IS NOT NULL
+     FROM marks
+     WHERE manuscript = ?1 GROUP BY state, kind, origin, unreviewed, placed, conflict IS NOT NULL";
 
 pub fn counts(
     connection: &mut Connection,
@@ -182,18 +233,42 @@ pub fn counts(
     let id = manuscript.to_string();
     let mut query = now.prepare_cached(COUNTS).map_err(unreadable)?;
     let mut rows = query.query([&id]).map_err(unreadable)?;
-    let mut marks = Vec::new();
+    let mut marks: Vec<(State, Kind, Option<Origin>, u32)> = Vec::new();
+    let (mut unplaced, mut conflicts, mut unreviewed) = (0, 0, 0);
     while let Some(row) = rows.next().map_err(unreadable)? {
         let text = |at: usize| row.get::<_, String>(at).map_err(unreadable);
+        let flag = |at: usize| row.get::<_, bool>(at).map_err(unreadable);
+        let count: u32 = row.get(5).map_err(unreadable)?;
+        if flag(3)? {
+            unreviewed += count;
+            continue;
+        }
+        let state = named(&text(0)?);
+        match (flag(6)?, flag(4)?) {
+            (true, _) if state == Ok(State::Open) => conflicts += count,
+            (false, true) => unplaced += count,
+            _ => {}
+        }
+        let origin: Option<String> = row.get(2).map_err(unreadable)?;
+        let origin = origin.and_then(|origin| named(&origin).ok());
         // 状态坏了的，列出来时会说是哪一条，这里数不进任何一类。
-        if let (Ok(state), Ok(kind)) = (named(&text(0)?), named(&text(1)?)) {
-            marks.push((state, kind, row.get(2).map_err(unreadable)?));
+        if let (Ok(state), Ok(kind)) = (state, named(&text(1)?)) {
+            // 同样的按放没放好、冲不冲突分成了几行，挨在一起。
+            match marks.last_mut() {
+                Some(last) if (last.0, last.1, last.2) == (state, kind, origin) => last.3 += count,
+                _ => marks.push((state, kind, origin, count)),
+            }
         }
     }
-    let unplaced = now
-        .query_row(UNPLACED_COUNT, [&id], |row| row.get(0))
-        .map_err(unreadable)?;
-    Ok((Counts { marks, unplaced }, version))
+    Ok((
+        Counts {
+            marks,
+            unplaced,
+            conflicts,
+            unreviewed,
+        },
+        version,
+    ))
 }
 
 const DECISIONS: &str = "SELECT id, mark, decision, reason, applied, at, format, seq
@@ -205,7 +280,7 @@ pub fn decisions(
     mark: MarkId,
     after: Option<&Cursor>,
 ) -> Result<Page<Decision>, ServiceError> {
-    let seq: i64 = Cursor::or(after, 0)?;
+    let seq: i64 = record::from(after, 0)?;
     let mut query = connection.prepare_cached(DECISIONS).map_err(unreadable)?;
     let rows = query
         .query(params![mark.to_string(), seq, FETCH])
@@ -234,7 +309,7 @@ pub fn replies(
     mark: MarkId,
     after: Option<&Cursor>,
 ) -> Result<Page<Reply>, ServiceError> {
-    let seq: i64 = Cursor::or(after, 0)?;
+    let seq: i64 = record::from(after, 0)?;
     let mut query = connection.prepare_cached(REPLIES).map_err(unreadable)?;
     let rows = query
         .query(params![mark.to_string(), seq, FETCH])
@@ -255,12 +330,5 @@ pub fn replies(
 
 #[cfg(test)]
 pub(crate) const QUERIES: &[&str] = &[
-    ON,
-    OF,
-    UNPLACED,
-    ONE,
-    COUNTS,
-    UNPLACED_COUNT,
-    DECISIONS,
-    REPLIES,
+    ON, OF, UNPLACED, CONFLICTS, UNREVIEWED, ONE, BEFORE, COUNTS, DECISIONS, REPLIES,
 ];

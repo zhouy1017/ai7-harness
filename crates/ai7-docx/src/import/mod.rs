@@ -1,12 +1,76 @@
-//! Word 到中间结构。
+//! Word 到中间结构、章节预览和问题清单。
 //!
-//! 现在只有 [`plain_paragraphs`]：骨架要有一本真书可以打开，就按先后取出正文各段的文字。
-//! 它不认标题、表格、脚注、批注和修订，也不设大小上限，正式导入（T-202）做好后删掉。
+//! 只在内存里读交进来的字节：不改原件，不写盘，不联网，不解析外部实体，不运行任何东西。
+//! 读不了的照 [`ImportRefused`] 说原因。出错时不带文件内容。
+//!
+//! 入口是 [`open`]：得到一份 [`Preview`]，看章节、改章节，确认时用 [`Preview::manuscript`]
+//! 取要存的样子。丢掉 `Preview` 就是取消。写库由服务做。
+//!
+//! 另有 [`plain_paragraphs`]，是骨架时期的简单读法，服务和实验工具还在用。
 
-use std::io::{Read, Seek};
+mod chapters;
+mod combine;
+mod doc;
+mod fields;
+mod image;
+mod marks;
+mod numbering;
+mod numerals;
+mod own;
+mod package;
+mod preview;
+mod read;
+mod split;
+mod styles;
+mod xml;
+
+use std::{
+    io::{Read, Seek},
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 use quick_xml::{Reader, escape::resolve_predefined_entity, events::Event};
 use zip::ZipArchive;
+
+pub use ai7_protocol::{
+    error::ImportRefused,
+    ops::{
+        import::{HiddenWhy, ImportChange, ImportHow, ImportIssueKind, ImportWhat, RevisionChoice},
+        manuscript::{ImageType, NotShownWhy as ImageNotShown, OriginalImage, Part},
+    },
+};
+pub use image::image;
+pub use marks::{Annotation, Concealed, Manuscript, Opening, Reply, Suggestion};
+pub use own::Exported;
+pub use preview::{NoSuchParagraph, Preview};
+
+/// 交进来的文件最大多少。初值。
+pub const MAX_FILE_MB: u32 = 512;
+
+/// 旧版 .doc 和加了密的 docx 都装在这种容器里。
+const COMPOUND: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+
+/// 读一份稿件文件。按内容认格式，不看扩展名；`file_name` 只用来建议书名和给编辑看。
+pub fn open(file_name: &str, bytes: &[u8]) -> Result<Preview, ImportRefused> {
+    if bytes.len() > (MAX_FILE_MB as usize) << 20 {
+        return Err(ImportRefused::TooLarge {
+            limit_mb: MAX_FILE_MB,
+        });
+    }
+    // 解析别人给的文件，哪一步想不到的写法都不能拖垮服务。
+    catch_unwind(AssertUnwindSafe(|| {
+        if bytes.starts_with(&COMPOUND) {
+            let converted = doc::convert(bytes)?;
+            let loaded = read::read(&converted.docx)?;
+            Preview::new(file_name, loaded, Some(converted.docx), converted.lost)
+        } else if bytes.starts_with(b"PK") {
+            Preview::new(file_name, read::read(bytes)?, None, Vec::new())
+        } else {
+            Err(ImportRefused::NotWord)
+        }
+    }))
+    .unwrap_or(Err(ImportRefused::Damaged))
+}
 
 /// 不是读得懂的 Word 文件。里面不带文件内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

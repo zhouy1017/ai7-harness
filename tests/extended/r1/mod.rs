@@ -1,6 +1,9 @@
-//! 占位。做这一块的任务把它换成真的测试。
+//! R1 出口条件里慢的几条：五代样本逐个走完整条路、大量标记下的读写、大库换格式要多久。
 
-#[test]
-fn placeholder() {
-    assert!(ai7_tests::task_id().is_some());
-}
+mod large;
+mod marks;
+mod samples;
+
+#[allow(dead_code)]
+#[path = "../../fast/r1/client.rs"]
+mod client;

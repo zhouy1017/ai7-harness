@@ -6,7 +6,8 @@ use std::{
 };
 
 use ai7_manuscript::{
-    books::{self, Book, BookInfo, ChangeBook, NewBook, Stage},
+    books::{self, BookInfo, ChangeBook, NewBook, Stage},
+    edit,
     paragraphs::{self, ChangeParagraphs, Chapter, Paragraph, ParagraphChange, Part},
     versions::{
         self, Content, NewVersion, VersionInfo, VersionKind,
@@ -17,6 +18,12 @@ use ai7_protocol::{
     error::*,
     ids::*,
     message::{Area, DataVersion, WriteReceipt},
+    ops::{
+        library::{self, BookFilter, Credited, ReadBooks},
+        manuscript::{
+            Anchor, Anchored, CommitEdit, EditChange, ReadParagraphs, TableCell, TextChange,
+        },
+    },
 };
 use ai7_store::{
     not_written,
@@ -129,11 +136,8 @@ pub fn send(
     Ok(done.receipt.expect("带写号的都有回执"))
 }
 
-pub fn stale(base: u64, current: u64) -> ErrorKind {
-    ErrorKind::EditStale(EditStale::TextChanged {
-        base: DataVersion(base),
-        current: DataVersion(current),
-    })
+pub fn stale(area: Area, base: u64, current: u64) -> ErrorKind {
+    ErrorKind::EditStale(EditStale::of(area, DataVersion(base), DataVersion(current)))
 }
 
 /// 有前言、两章、层级、格式和脚注的一部稿件。
@@ -182,8 +186,8 @@ fn what_goes_in_comes_out_unchanged() {
     let book = books::get(&library, fixture.id).unwrap();
     // 脚注不算字数。
     let characters: usize = all[..5].iter().map(|one| one.text.chars().count()).sum();
-    assert_eq!(book.characters, Some(characters as u32));
-    assert_eq!(book.paragraphs, Some(5));
+    assert_eq!(book.summary.characters, Some(characters as u32));
+    assert_eq!(book.summary.paragraphs, Some(5));
 }
 
 #[test]
@@ -205,7 +209,7 @@ fn a_write_returns_the_new_version_and_a_late_one_changes_nothing() {
     assert_eq!(changed.book, Some(fixture.id));
 
     let late = fixture.change(1, edit("盖掉")).unwrap_err();
-    assert_eq!(late.kind, stale(1, 2));
+    assert_eq!(late.kind, stale(Area::Text, 1, 2));
     let (now, version) = fixture.all(Part::Body);
     assert_eq!((texts(&now), version), (vec!["秋夜改过"], DataVersion(2)));
 
@@ -339,11 +343,12 @@ fn a_round_stays_as_received_and_needs_no_other_store() {
         new.info.name = Some("初稿".into());
         new.received_at = Some(1_700_000_000);
         new.info.source = Some(Source {
-            id: "原件一".into(),
+            id: SourceId::random(),
             original: [7; 32],
             converted: Some([8; 32]),
             name: "自拟.doc".into(),
             detail: source,
+            parser: Some(3),
         });
         // 原件里一段，导入时拆成了两段。
         new.origins = [(1, 0), (2, 7)]
@@ -459,8 +464,14 @@ fn a_version_saves_what_the_editor_saw_and_stores_it_once() {
     fixture
         .change(1, vec![ParagraphChange::Replace(edited)])
         .unwrap();
-    assert_eq!(save(1, current(1)).unwrap_err().kind, stale(1, 2));
-    assert_eq!(save(0, current(2)).unwrap_err().kind, stale(0, 1));
+    assert_eq!(
+        save(1, current(1)).unwrap_err().kind,
+        stale(Area::Text, 1, 2)
+    );
+    assert_eq!(
+        save(0, current(2)).unwrap_err().kind,
+        stale(Area::Versions, 0, 1)
+    );
     let second = save(1, current(2)).unwrap();
     assert_eq!(
         (count("paragraph_contents"), count("chapter_lists")),
@@ -543,11 +554,16 @@ fn a_broken_record_hides_only_itself() {
 fn a_book_is_changed_only_from_the_latest_version() {
     let fixture = Fixture::new(&[]);
     let library = fixture.shelf.library();
+    let series = SeriesId::random();
+    let add = format!("INSERT INTO series (id, name) VALUES ('{series}', '自拟书系')");
+    library
+        .run(move |write| write.execute_batch(&add).map_err(not_written))
+        .unwrap();
     let info = BookInfo {
         id: fixture.id,
         title: "改名".into(),
         number: Some("甲-7".into()),
-        series: None,
+        series: Some(series),
         volume: Some(2),
         stage: Some(Stage::Published),
     };
@@ -564,17 +580,210 @@ fn a_book_is_changed_only_from_the_latest_version() {
         title: "盖掉".into(),
         ..info.clone()
     };
-    assert_eq!(change(1, &late).unwrap_err().kind, stale(1, 2));
-    let read: Book = books::get(&library.read().unwrap(), fixture.id).unwrap();
-    assert_eq!(read.info, info);
+    assert_eq!(
+        change(1, &late).unwrap_err().kind,
+        stale(Area::Catalog, 1, 2)
+    );
+    let read = books::get(&library.read().unwrap(), fixture.id).unwrap();
+    let expected = library::BookInfo {
+        title: info.title.clone(),
+        number: info.number.clone(),
+        series: info.series,
+        volume: info.volume,
+        stage: info.stage,
+    };
+    assert_eq!(read.summary.info, expected);
+    assert_eq!(read.summary.series_name.as_deref(), Some("自拟书系"));
     let nobody = BookInfo {
         id: BookId::random(),
         ..info
     };
     assert_eq!(
         change(2, &nobody).unwrap_err().kind,
-        ErrorKind::NotFound(NotFound::Manuscript)
+        ErrorKind::NotFound(NotFound::Book)
     );
+}
+
+/// 还没有做的筛选照实说，不能当成没有给：编辑会以为书库里全是这位作者的书。
+#[test]
+fn a_filter_is_never_quietly_ignored() {
+    let fixture = Fixture::new(&[]);
+    let mut library = fixture.shelf.library().read().unwrap();
+    let person = PersonId::random();
+    for filter in [
+        BookFilter {
+            author: Some(Credited::Person { person }),
+            ..Default::default()
+        },
+        BookFilter {
+            series: Some(SeriesId::random()),
+            ..Default::default()
+        },
+    ] {
+        let request = ReadBooks {
+            filter,
+            ..ReadBooks::default()
+        };
+        let error = books::page(&mut library, &request).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotImplemented(NotImplemented::Stub));
+    }
+}
+
+/// 撤销历史的版本，正文变了、只有标记变了，都要变；没有变就不变。
+#[test]
+fn the_history_is_newer_after_either_the_text_or_a_mark() {
+    let paragraph = Paragraph::body("秋夜");
+    let fixture = Fixture::new(std::slice::from_ref(&paragraph));
+    let now = || edit::history_version(&fixture.book.read().unwrap()).unwrap();
+    let before = now();
+    assert_eq!(now(), before);
+    let book = fixture.id;
+    let mut seen = vec![before];
+    for area in [Area::Marks, Area::Text, Area::Marks] {
+        let touch = move |write: &mut Write<'_>| write.touch(book, area);
+        fixture.book.run(touch).unwrap();
+        seen.push(now());
+    }
+    assert!(seen.is_sorted_by(|one, next| one < next), "{seen:?}");
+    // 别的分区不算。
+    let touch = move |write: &mut Write<'_>| write.touch(book, Area::Versions);
+    fixture.book.run(touch).unwrap();
+    assert_eq!(now(), seen[3]);
+}
+
+/// 书目一页带齐一行要显示的：书系、作者、责编，还没拆成人的是旧库那一段原文。
+#[test]
+fn a_page_of_books_says_who_and_which_series() {
+    let fixture = Fixture::new(&[Paragraph::body("秋夜")]);
+    let raw = Fixture::new(&[]);
+    let fill = |fixture: &Fixture, sql: &str| {
+        let sql = sql.replace("{书}", &fixture.id.to_string());
+        let run = move |write: &mut Write<'_>| write.execute_batch(&sql).map_err(not_written);
+        fixture.shelf.library().run(run).unwrap();
+    };
+    let person = |nth: u8| format!("00000000-0000-4000-8000-00000000000{nth}");
+    let (one, two) = (person(1), person(2));
+    let series = SeriesId::random();
+    fill(
+        &fixture,
+        &format!(
+            "INSERT INTO series (id, name) VALUES ('{series}', '自拟书系');
+             UPDATE books SET series = '{series}';
+             INSERT INTO people (id, name) VALUES ('{one}', '甲某'), ('{two}', '乙某');
+             INSERT INTO book_people (id, book, person, role, place)
+             VALUES ('一', '{{书}}', '{one}', 'author', 2), ('二', '{{书}}', '{two}', 'author', 1),
+                    ('三', '{{书}}', '{one}', 'editor', 1)"
+        ),
+    );
+    fill(
+        &raw,
+        "INSERT INTO book_credits (id, book, authors, editors)
+         VALUES ('一', '{书}', '丙某、丁某 著', '')",
+    );
+    let first = |fixture: &Fixture| {
+        let mut library = fixture.shelf.library().read().unwrap();
+        let (page, _) = books::page(&mut library, &ReadBooks::default()).unwrap();
+        assert_eq!((page.items.len(), page.unreadable.len()), (1, 0));
+        page.items.into_iter().next().unwrap()
+    };
+    let book = first(&fixture);
+    assert_eq!(book.series_name.as_deref(), Some("自拟书系"));
+    assert_eq!(book.authors, ["乙某", "甲某"]);
+    assert_eq!(book.editors, ["甲某"]);
+    let book = first(&raw);
+    assert_eq!(book.authors, ["丙某、丁某 著"]);
+    assert_eq!(book.editors, [""; 0]);
+}
+
+/// 页面按第几段取：章、层级和锚点都带着，脚注另取；改字以后锚点还在原来那个字后面。
+#[test]
+fn a_window_brings_the_chapters_and_what_sits_between_the_words() {
+    let mut all = manuscript();
+    let note = Anchor {
+        at: 3,
+        what: Anchored::Note { note: all[5].id },
+    };
+    let field = Anchor {
+        at: 5,
+        what: Anchored::Field { end: 7 },
+    };
+    all[2].set_anchors(&[note.clone(), field.clone()]).unwrap();
+    let cell = TableCell {
+        table: 0,
+        rows: 2,
+        columns: 3,
+        row: 1,
+        column: 0,
+        row_span: 1,
+        column_span: 2,
+    };
+    all[2].set_cell(Some(&cell)).unwrap();
+    let fixture = Fixture::new(&all);
+    let read = |part, skip| {
+        let request = ReadParagraphs {
+            manuscript: fixture.manuscript,
+            part,
+            skip,
+        };
+        let mut book = fixture.book.read().unwrap();
+        books::paragraphs(&mut book, &request).unwrap().0
+    };
+    let page = read(Part::Body, 1);
+    assert_eq!((page.total, page.paragraphs.len()), (5, 4));
+    assert_eq!(page.paragraphs[0].chapter, all[1].chapter);
+    assert_eq!(page.paragraphs[0].level, 1);
+    assert_eq!(page.paragraphs[1].anchors, [note, field]);
+    let cells: Vec<_> = page.paragraphs.iter().map(|one| one.cell).collect();
+    assert_eq!(cells, [None, Some(cell), None, None]);
+    let notes = read(Part::Footnote, 0);
+    assert_eq!((notes.total, notes.paragraphs[0].id), (1, all[5].id));
+
+    let edit = CommitEdit {
+        manuscript: fixture.manuscript,
+        base: DataVersion(1),
+        intent: IntentId::random(),
+        changes: vec![EditChange::Text(TextChange {
+            paragraph: all[2].id,
+            start: 0,
+            end: 2,
+            text: "吉吉吉".into(),
+        })],
+    };
+    submit!(&fixture.book, WriteId::random(), edit, edit::commit_edit).unwrap();
+    let changed = &read(Part::Body, 2).paragraphs[0];
+    assert_eq!(changed.cell, Some(cell), "改字不把它挪出那一格");
+    let moved = &changed.anchors;
+    let places: Vec<_> = moved.iter().map(|one| one.at).collect();
+    assert_eq!(places, [4, 6]);
+    assert_eq!(moved[1].what, Anchored::Field { end: 8 });
+}
+
+/// 定稿看的是谁没有被顶替，不是谁最后写进来：合并会把另一台更早定的补在后面。
+#[test]
+fn a_final_version_merged_in_late_does_not_win() {
+    let fixture = Fixture::new(&[]);
+    let made: Vec<_> = (0..3)
+        .map(|base| {
+            let new = version(fixture.manuscript, base, Content::Given(vec![]));
+            let id = new.info.id;
+            let save = move |write: &mut Write<'_>| versions::save(write, &new);
+            fixture.book.run(save).unwrap();
+            id
+        })
+        .collect();
+    let now = || versions::final_version(&fixture.book.read().unwrap()).unwrap();
+    assert_eq!(now(), None);
+    let [one, two, three] = [made[0], made[1], made[2]];
+    fixture.sql(&format!(
+        "INSERT INTO final_versions (id, version, at) VALUES ('甲', '{one}', 5);
+         INSERT INTO final_versions (id, version, at, replaces) VALUES ('乙', '{two}', 9, '甲');"
+    ));
+    assert_eq!(now(), Some(two));
+    // 另一台在 7 时定的，合并后排在最后一行：用后定的那一版。
+    fixture.sql(&format!(
+        "INSERT INTO final_versions (id, version, at, replaces) VALUES ('丙', '{three}', 7, '甲')"
+    ));
+    assert_eq!(now(), Some(two));
 }
 
 /// 给已有的书添一份原件：先登记，再放文件；放两次和放一次一样。

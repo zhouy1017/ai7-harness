@@ -1,56 +1,244 @@
 @import "./fonts.css";
 
+:root {
+  --nav-width: 72px;
+  --bar-height: 48px;
+  --side-width: 320px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
-  font-family: "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif;
-  color: #26302d;
-  background: #fbf9f4;
+  font: 14px/1.6 var(--font-sans);
+  color: var(--text);
+  background: var(--shell);
+}
+
+::selection {
+  color: var(--selection-text);
+  background: var(--selection);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  padding: 3px 12px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--boundary-strong);
+}
+
+button.primary {
+  border-color: var(--action-primary);
+  color: var(--action-primary-text);
+  background: var(--action-primary);
+}
+
+button.primary:hover {
+  background: var(--action-primary-hover);
+}
+
+.ai7-shell {
+  display: grid;
+  grid-template-columns: var(--nav-width) minmax(0, 1fr);
+}
+
+.ai7-nav {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  height: 100vh;
+  padding: 10px 6px;
+  border-right: 1px solid var(--boundary);
+}
+
+.ai7-nav button {
+  padding: 10px 0;
+  border-color: transparent;
+  color: var(--text-subdued);
+  background: none;
+}
+
+.ai7-nav button[aria-current],
+.ai7-tools button[aria-pressed="true"] {
+  border-color: var(--boundary);
+  color: var(--focus);
+  background: var(--surface);
+  font-weight: 700;
 }
 
 .ai7-bar {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
   display: flex;
-  gap: 1em;
-  align-items: baseline;
-  padding: 0.6em 1.2em;
-  border-bottom: 1px solid #ddd6c6;
-  background: #f4efe4;
+  gap: 16px;
+  align-items: center;
+  height: var(--bar-height);
+  padding: 0 20px;
+  border-bottom: 1px solid var(--boundary);
+  background: var(--surface);
 }
 
 .ai7-bar h1 {
+  overflow: hidden;
   margin: 0;
-  font-size: 1rem;
+  font: 700 16px/1.4 var(--font-sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai7-bar nav {
+  display: flex;
+  flex: none;
+  align-self: stretch;
+}
+
+.ai7-bar nav button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-subdued);
+  background: none;
+}
+
+.ai7-bar nav button[aria-current] {
+  border-bottom-color: var(--focus);
+  color: var(--text);
+  font-weight: 700;
+}
+
+.ai7-bar [role="status"] {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-subdued);
 }
 
 .ai7-notice {
   position: sticky;
-  top: 2.8em;
-  z-index: 1;
-  padding: 0.8em 1.2em;
-  border-bottom: 1px solid #d9b870;
-  background: #fff3d6;
-}
-
-.ai7-notice[hidden] {
-  display: none;
+  top: var(--bar-height);
+  z-index: 2;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--boundary);
+  color: var(--status-attention);
+  background: var(--status-attention-surface);
 }
 
 .ai7-notice p {
-  margin: 0 0 0.4em;
+  margin: 0 0 6px;
 }
 
 .ai7-notice button {
-  margin-right: 0.6em;
+  margin-right: 8px;
 }
 
 .ai7-compare {
-  max-height: 40vh;
   overflow: auto;
+  max-height: 40vh;
 }
 
 .ai7-compare dd {
-  margin: 0 0 0.6em 1em;
+  margin: 0 0 10px 14px;
   white-space: pre-wrap;
+}
+
+.ai7-sheet {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px 32px;
+}
+
+.ai7-sheet fieldset label {
+  display: block;
+  padding: 4px 0;
+}
+
+.ai7-books {
+  padding: 0;
+  list-style: none;
+}
+
+.ai7-books li {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 6px 0;
+}
+
+.ai7-soon {
+  padding: 20px;
+  color: var(--text-faint);
+}
+
+.ai7-corner {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 3;
+  display: grid;
+  gap: 8px;
+  width: 300px;
+}
+
+.ai7-corner section {
+  padding: 10px 14px;
+  border: 1px solid var(--boundary);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 20px var(--shadow);
+}
+
+.ai7-corner p {
+  margin: 0 0 6px;
+}
+
+.ai7-corner progress {
+  width: 100%;
+  accent-color: var(--status-progress);
+}
+
+/* 只印稿件：外框、提示、工具栏和右栏都不要，正文占满纸。 */
+@media print {
+  .ai7-nav,
+  .ai7-bar,
+  .ai7-notice,
+  .ai7-corner,
+  .ai7-tools,
+  .ai7-side {
+    display: none !important;
+  }
+
+  body {
+    background: none;
+  }
+
+  .ai7-shell,
+  .ai7-columns {
+    display: block !important;
+  }
 }

@@ -1,4 +1,7 @@
+import type { ActData } from "../generated/ActData";
+import type { ActOp } from "../generated/ActOp";
 import type { Call } from "../generated/Call";
+import type { CancelTarget } from "../generated/CancelTarget";
 import type { DataVersion } from "../generated/DataVersion";
 import type { Operation } from "../generated/Operation";
 import type { Outcome } from "../generated/Outcome";
@@ -19,6 +22,8 @@ import { randomId } from "./id";
 /** 每个请求的时限。初值，由 R0 实测校准（ADR 0005 第 13 条）。 */
 const READ_LIMIT_MS = 10_000;
 const WRITE_LIMIT_MS = 10_000;
+/** 办事没有时限，服务不看这个数：要停就取消。 */
+const NO_LIMIT = 0;
 
 export type Link =
   | { state: "connecting" }
@@ -35,14 +40,20 @@ export interface ClientEvents {
   /** 漏了通知，手里的数据可能都旧了。 */
   onMissed(): void;
   /** 服务里的长操作有了进展或者结束了，比如换新格式、异常退出后的核对。 */
-  onOperation?(operation: Operation): void;
+  onOperation(operation: Operation): void;
   onCloseAsked(): void;
 }
 
-type ReadResult<Name extends ReadData["name"]> = Extract<
+export type ReadResult<Name extends ReadData["name"]> = Extract<
   ReadData,
   { name: Name }
 >["value"];
+
+/** 办成以后带回来的。有的操作没有。 */
+export type ActResult<Name extends ActData["name"]> =
+  Extract<ActData, { name: Name }> extends { value: infer Value }
+    ? Value
+    : undefined;
 
 /** 前端和服务说话的唯一出口。出错一律抛 `ServiceFailure`。 */
 export class ServiceClient {
@@ -86,6 +97,31 @@ export class ServiceClient {
     );
     if (outcome.status !== "written") throw toFailure("应答对不上请求");
     return outcome.receipt;
+  }
+
+  /**
+   * 办一件事：备份、导入、导出、密钥。办完才回来，可能要几分钟，进度走 `onOperation`。
+   *
+   * 页面刷新以后回话就没有人收了，那时从 `system.status` 的长操作里看结果。
+   */
+  async act<Name extends ActOp["name"]>(
+    op: Extract<ActOp, { name: Name }>,
+  ): Promise<ActResult<Name>> {
+    const outcome = await this.#call({ mode: "act", op }, NO_LIMIT);
+    if (outcome.status !== "done" || outcome.data.name !== op.name) {
+      throw toFailure("应答对不上请求");
+    }
+    const { data } = outcome;
+    return ("value" in data ? data.value : undefined) as ActResult<Name>;
+  }
+
+  /** 叫停。停下没有，看那个请求的应答或者那个长操作的终态。 */
+  async cancel(target: CancelTarget): Promise<void> {
+    try {
+      await this.#host.send(encodeFrame({ type: "cancel", target }));
+    } catch {
+      // 服务已经没了，那件事也就停了。
+    }
   }
 
   async #call(
@@ -160,7 +196,7 @@ export class ServiceClient {
         if (message.body.kind === "data_changed") {
           this.#events.onChanged(message.body.value);
         } else {
-          this.#events.onOperation?.(message.body.value);
+          this.#events.onOperation(message.body.value);
         }
         break;
       }

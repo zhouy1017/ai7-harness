@@ -17,7 +17,7 @@ use rusqlite::{
     ffi, params,
 };
 
-use crate::{digest, files, history, not_written, unreadable};
+use crate::{digest, files, history, not_written, title, unreadable};
 
 /// 迁移前的副本，每个库留最近几份。
 const KEPT_COPIES: usize = 3;
@@ -44,6 +44,7 @@ pub const LIBRARY: Format = Format {
     application_id: i32::from_be_bytes(*b"AI7L"),
     migrations: migrations! {
         "0001_common" "0002_library" "0003_rules" "0004_legacy" "0005_runs"
+        "0011_titles_and_names" "0016_history_cleanup" "0018_library_filters"
     },
 };
 
@@ -54,6 +55,8 @@ pub const BOOK: Format = Format {
     migrations: migrations! {
         "0001_common" "0003_rules" "0004_legacy"
         "0006_manuscript" "0007_versions" "0008_marks" "0009_edits" "0010_exports"
+        "0012_restores" "0013_mark_columns" "0014_edit_steps" "0015_export_ledger"
+        "0016_history_cleanup" "0017_conflicts_and_shifts"
     },
 };
 
@@ -137,6 +140,7 @@ pub fn open(
 /// 写连接的设置。都不存在库里，每条写连接都要设。
 fn configure(connection: &Connection) -> rusqlite::Result<()> {
     digest::register(connection)?;
+    title::register(connection)?;
     // 每次提交都落到盘上才返回。Mac 上普通的同步只到硬盘缓存，`fullfsync` 那两项让它真正写到盘上；
     // 别的系统上能设能读，不起作用。
     connection.execute_batch(

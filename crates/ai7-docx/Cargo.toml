@@ -9,8 +9,10 @@ publish.workspace = true
 [dependencies]
 ai7-protocol.workspace = true
 ai7-text.workspace = true
+cfb.workspace = true
 quick-xml.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

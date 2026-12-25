@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use ai7_protocol::{
     ids::WriteId,
     message::Outcome,
-    ops::{ReadData, ReadOp},
+    ops::{ReadData, ReadOp, library::ReadBooks},
 };
 
 #[allow(dead_code)]
@@ -20,14 +20,16 @@ async fn a_minute_long_read_holds_nothing_up() {
     let dir = ai7_tests::new_data_dir();
     let sample = small_book(&dir, &["秋夜"]);
     let mut client = Client::open(&dir, Some(sample)).await;
-    let manuscript = client.first_manuscript().await.id;
+    let manuscript = client.first_book().await.manuscript;
     client.close().await;
 
     let mut slow = options(&dir, None);
     slow.trial.slow_list = Some(SLOW);
     let mut client = Client::open_with(slow).await;
     let begun = Instant::now();
-    let list = client.send_read(ReadOp::ManuscriptList, 180_000).await;
+    let list = client
+        .send_read(ReadOp::Books(ReadBooks::default()), 180_000)
+        .await;
     let (mut beats, mut longest) = (0, Duration::ZERO);
     while begun.elapsed() < SLOW - Duration::from_secs(2) {
         let asked = Instant::now();
@@ -43,13 +45,13 @@ async fn a_minute_long_read_holds_nothing_up() {
     let outcome = client.response(list).await;
     assert!(begun.elapsed() >= SLOW);
     let Outcome::Read {
-        data: ReadData::ManuscriptList(all),
+        data: ReadData::Books(all),
         ..
     } = outcome
     else {
         panic!("慢的读没有读完：{outcome:?}");
     };
-    assert_eq!(all[0].id, manuscript);
+    assert_eq!(all.items[0].manuscript, manuscript);
     println!("心跳 {beats} 次，每次连同一读一写最久 {longest:?}");
     assert!(longest < Duration::from_secs(5));
     client.close().await;

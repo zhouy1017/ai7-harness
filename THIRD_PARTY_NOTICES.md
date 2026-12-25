@@ -20,7 +20,7 @@ AI7 是专有软件。下面的部分归各自的作者，按各自的许可使�
 | `prosemirror-model`、`prosemirror-state`、`prosemirror-transform`、`prosemirror-view` | MIT；Copyright (C) 2015-2017 by Marijn Haverbeke <marijn@haverbeke.berlin> and others |
 | `orderedmap` | MIT；Copyright (C) 2016 by Marijn Haverbeke <marijn@haverbeke.berlin> and others |
 
-`rusqlite` 把 SQLite 编进程序，SQLite 本身属于公有领域。`jieba-rs` 自带分词词典，随它按 MIT 许可。
+`rusqlite` 把 SQLite 编进程序，SQLite 本身属于公有领域。`jieba-rs` 自带分词词典，随它按 MIT 许可。`pinyin`（MIT）自带汉字读音表，用来按拼音排书名。
 
 ## 随包字体
 

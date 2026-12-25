@@ -247,6 +247,7 @@ phf_generator	0.14.0	MIT
 phf_macros	0.14.0	MIT
 phf_shared	0.14.0	MIT
 pin-project-lite	0.2.19	Apache-2.0 OR MIT
+pinyin	0.11.0	MIT
 pkg-config	0.3.34	MIT OR Apache-2.0
 plist	1.11.0	MIT
 png	0.18.1	MIT OR Apache-2.0

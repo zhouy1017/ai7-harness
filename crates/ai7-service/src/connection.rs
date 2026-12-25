@@ -9,23 +9,30 @@ use ai7_protocol::{
     handshake::{Hello, Refused, Welcome},
     ids::ServiceEpoch,
     message::{
-        Call, CancelTarget, ClientMessage, Outcome, ServerMessage, ServiceRequest, ServiceResponse,
+        Call, CancelTarget, ClientMessage, Outcome, OwnMessage, ServerMessage, ServiceRequest,
+        ServiceResponse, ShellMessage,
     },
 };
 use ai7_store::{
     queue::{DataDir, DataDirError},
     runs::{Detail, LastRun},
 };
+use serde::de::DeserializeOwned;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{mpsc, oneshot, watch},
     time::{MissedTickBehavior, interval, sleep, timeout},
 };
 
+use ai7_model::vault::Vault;
+
 use crate::{
+    act::Acts,
     activity::Activity,
     books::Books,
     events::Events,
+    files::Files,
+    machine::Machine,
     reads::{Reads, Ready},
     trial::Trial,
     writes::{self, Order},
@@ -42,6 +49,10 @@ pub struct Options {
     pub activity: Activity,
     pub idle_book: Duration,
     pub trial: Trial,
+    /// 系统保险箱，整个服务就这一个。没有的话，凡是要它的操作都报用不了。
+    pub vault: Option<Arc<Vault>>,
+    /// 旧版默认放数据的地方，找旧库时看一眼。空的就哪里也不看。
+    pub old_libraries: Vec<PathBuf>,
 }
 
 impl Options {
@@ -51,6 +62,8 @@ impl Options {
             activity: Activity::default(),
             idle_book: IDLE_BOOK,
             trial: Trial::default(),
+            vault: None,
+            old_libraries: Vec::new(),
         }
     }
 }
@@ -128,25 +141,54 @@ async fn talk(
     });
     let closing_idle = tokio::spawn(close_idle(ready.clone(), options.idle_book));
     let (busy, mut reading) = mpsc::channel(1);
-    let reads = Reads { ready, trial, busy };
+    let machine = Arc::new(Machine {
+        vault: options.vault,
+        old_libraries: options.old_libraries,
+    });
+    let files = Arc::new(Files::default());
+    let (acting, mut acted) = mpsc::channel(1);
+    let acts = Acts {
+        ready: ready.clone(),
+        events: events.clone(),
+        trial: trial.clone(),
+        machine: machine.clone(),
+        files: files.clone(),
+        busy: acting,
+    };
+    let reads = Reads {
+        ready,
+        events: events.clone(),
+        trial,
+        machine,
+        busy,
+    };
 
     let ended = loop {
-        match incoming.next().await {
-            Ok(Some(ClientMessage::Ping(heartbeat))) => {
+        let message = match incoming.next().await {
+            Ok(Some(ShellMessage::Page(message))) => message,
+            Ok(Some(ShellMessage::Own(OwnMessage::File(grant)))) => {
+                files.grant(grant);
+                continue;
+            }
+            Ok(None) => break Ok(()),
+            Err(stopped) => break Err(stopped),
+        };
+        match message {
+            ClientMessage::Ping(heartbeat) => {
                 events.send(ServerMessage::Pong(heartbeat));
             }
-            Ok(Some(ClientMessage::Cancel(cancel))) => match cancel.target {
+            ClientMessage::Cancel(cancel) => match cancel.target {
                 CancelTarget::Request(id) => activity.cancel(id),
                 CancelTarget::Operation(id) => {
                     let activity = activity.clone();
                     tokio::spawn(async move { activity.cancel_own(id).await });
                 }
             },
-            Ok(Some(ClientMessage::Request(ServiceRequest {
+            ClientMessage::Request(ServiceRequest {
                 id,
                 timeout_ms,
                 call,
-            }))) => {
+            }) => {
                 let stop = activity.begin(id, &call, timeout_ms);
                 let events = events.clone();
                 match call {
@@ -155,6 +197,9 @@ async fn talk(
                         tokio::spawn(async move {
                             events.answer(id, reads.run(op, known, stop).await);
                         });
+                    }
+                    Call::Act { op, .. } => {
+                        tokio::spawn(acts.clone().run(id, op, stop));
                     }
                     Call::Write { op, write_id } => {
                         let (job, waiting) = writes::Job::new(id, write_id, op);
@@ -167,9 +212,7 @@ async fn talk(
                     }
                 }
             }
-            Ok(Some(ClientMessage::Hello(_))) => break Err(out_of_order()),
-            Ok(None) => break Ok(()),
-            Err(stopped) => break Err(stopped),
+            ClientMessage::Hello(_) => break Err(out_of_order()),
         }
     };
     // 这时在做什么，是断开那一刻的，不是收尾以后的。
@@ -177,7 +220,11 @@ async fn talk(
     activity.stop_reads();
     closing_idle.abort();
     drop(reads);
+    drop(acts);
     let _ = timeout(GRACE, reading.recv()).await;
+    // 办到一半的事要停稳了才能关库：导入和备份还在往里写。停得慢的，壳到时会结束进程，
+    // 两样都经得起中断。
+    let _ = acted.recv().await;
     // 自己出错停下的不算正常关闭：原因由壳按退出码说明。
     let _ = orders.send(Order::Close(ended.is_ok().then_some(detail)));
     tokio::task::spawn_blocking(move || dispatching.join())
@@ -237,7 +284,7 @@ impl<R: AsyncRead + Unpin> Incoming<R> {
     }
 
     /// 下一条消息。对方正常断开时是 `None`。
-    async fn next(&mut self) -> Result<Option<ClientMessage>, Stopped> {
+    async fn next<T: DeserializeOwned>(&mut self) -> Result<Option<T>, Stopped> {
         loop {
             if let Some(message) = self.decoder.next_message().map_err(Stopped::Broken)? {
                 return Ok(Some(message));

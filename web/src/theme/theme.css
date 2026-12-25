@@ -1,0 +1,75 @@
+/* 颜色照界面样稿（docs/0.9/ui-prototype/final/）。页面里只用这里的变量，不直接写颜色。 */
+:root {
+  color-scheme: light;
+  --shell: #e5ebe4;
+  --surface: #f3f6f1;
+  --surface-subdued: #d9e2d9;
+  --manuscript: #f5f8f3;
+  --text: #1b2420;
+  --text-subdued: #4b5850;
+  --text-faint: #59665e;
+  --boundary: #c2cec4;
+  --boundary-soft: #d6dfd6;
+  --boundary-strong: #65756b;
+  --focus: #12432f;
+  --selection: #c4d9cc;
+  --selection-text: #0e2c20;
+  --status-good: #3e5810;
+  --status-good-surface: #e7efc9;
+  --status-attention: #6e4c0d;
+  --status-attention-surface: #f9ebc6;
+  --status-blocked: #7d2b24;
+  --status-blocked-surface: #f3e1dc;
+  --status-progress: #27496b;
+  --status-progress-surface: #dee9f4;
+  --action-primary: #12432f;
+  --action-primary-hover: #0c3324;
+  --action-primary-text: #f3f6f1;
+  --action-text: #12432f;
+  --action-danger: #7d2b24;
+  --shadow: rgb(20 36 28 / 12%);
+  --mark-suggestion: #c4566a;
+  --mark-suggestion-fill: #fbe3e7;
+  --mark-annotation: #3b6ea8;
+  --mark-annotation-fill: #dde9f8;
+  --mark-note: #7a5fb0;
+  --mark-note-fill: #ebe4f7;
+  --highlight-1: #fff1a8;
+  --highlight-2: #ffe0c2;
+  --highlight-3: #d2eedb;
+  --inserted: #3e5810;
+  --inserted-fill: #e7efc9;
+  --deleted: #a83f55;
+  --font-sans:
+    "Noto Sans SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  --font-serif: "Noto Serif SC", "Songti SC", SimSun, serif;
+}
+
+:root[data-theme="paper"] {
+  --shell: #f3f0ea;
+  --surface: #faf8f5;
+  --surface-subdued: #ebe6dd;
+  --manuscript: #fbf9f4;
+  --text: #23201c;
+  --text-subdued: #5c5346;
+  --text-faint: #6f6557;
+  --boundary: #d5cec2;
+  --boundary-soft: #e4ded3;
+  --boundary-strong: #7b7062;
+  --focus: #7a3e28;
+  --selection: #f2e4dc;
+  --selection-text: #3b2016;
+  --status-good: #245237;
+  --status-good-surface: #e4f0e6;
+  --status-attention-surface: #fcedcc;
+  --status-blocked-surface: #f3e2de;
+  --status-progress: #2b4a68;
+  --status-progress-surface: #e2ecf5;
+  --action-primary: #7a3e28;
+  --action-primary-hover: #612f1d;
+  --action-primary-text: #faf8f5;
+  --action-text: #7a3e28;
+  --shadow: rgb(35 32 28 / 12%);
+  --inserted: #245237;
+  --inserted-fill: #e4f0e6;
+}

@@ -35,6 +35,9 @@ const host: Host = {
   },
   send: (frame) => call({ command: "send", frame: Array.from(frame) }),
   saveCopy: (name, text) => call({ command: "save_copy", name, text }),
+  // 选文件的对话框在真的窗口里才有，这里当作编辑取消了。
+  pickFile: async () => undefined,
+  pickSave: async () => undefined,
   answerClose: (close) => call({ command: "answer_close", close }),
 };
 

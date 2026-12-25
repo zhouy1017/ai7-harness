@@ -1,20 +1,21 @@
-// 正式的页面放进可以切换的外框里，旁边加一栏标记卡片。服务是假的。不进产品。
+// 正式的稿件页放进可以切换的外框里，旁边加一栏标记卡片。服务是假的。不进产品。
 
 import { EditorView } from "prosemirror-view";
 import { render } from "preact";
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Paragraph } from "../../src/generated/Paragraph";
-import { Page } from "../../src/shell/page";
-import { Session } from "../../src/shell/session";
+import { useState } from "preact/hooks";
+import { ManuscriptPage } from "../../src/pages/manuscript";
+import { App } from "../../src/shell/app";
+import { AppContext, ShownContext } from "../../src/shell/context";
+import { Bar, NoticePlace } from "../../src/shell/page";
 import { useStore } from "../../src/shell/store";
-import { FakeHost } from "./fakeHost";
+import { FakeService, madeUpBook } from "../support/fakeService";
 import { type Card, cards, removeMark, setMarks } from "./marks";
 import "./page.css";
 
 declare global {
   interface Window {
     harness: {
-      calls: FakeHost["calls"];
+      calls: FakeService["calls"];
       setMarks(total: number): void;
       /** 不经编辑，让框架把卡片全部重画一遍。 */
       redraw(): void;
@@ -40,18 +41,15 @@ const SENTENCES = [
   "灯灭了以后，屋里只剩下钟的声音。",
 ];
 
-function madeUp(): Paragraph[] {
-  return Array.from({ length: 400 }, (_, index) => ({
-    id: `p${index}` as never,
-    text: Array.from(
-      { length: 1 + (index % 7) },
-      (_, at) => SENTENCES[(index + at) % SENTENCES.length],
-    ).join(""),
-  }));
-}
+const texts = Array.from({ length: 400 }, (_, index) =>
+  Array.from(
+    { length: 1 + (index % 7) },
+    (_, at) => SENTENCES[(index + at) % SENTENCES.length],
+  ).join(""),
+);
 
-const host = new FakeHost(madeUp());
-const session = new Session(host);
+const host = new FakeService([madeUpBook("book", "样稿", texts)]);
+const app = new App(host);
 window.harness = {
   calls: host.calls,
   setMarks: (total) => setMarks(editor, total),
@@ -62,13 +60,13 @@ window.harness = {
   },
 };
 
-function App() {
+function Frame() {
   const [shown, show] = useState<"稿件" | "总览">("稿件");
   return (
     <>
       <nav>
         <button type="button" onClick={() => show("稿件")}>
-          稿件
+          回稿件
         </button>
         <button type="button" onClick={() => show("总览")}>
           总览
@@ -82,23 +80,22 @@ function App() {
   );
 }
 
-/** 切走只是收起来；切回来接着用，向服务核对一次。 */
+/** 切走只是收起来。切回来以后做什么，由正式的稿件页自己管。 */
 function Manuscript({ shown }: { shown: boolean }) {
-  const first = useRef(true);
-  useLayoutEffect(() => {
-    if (first.current) {
-      first.current = false;
-    } else if (shown) {
-      editor.focus();
-      void session.refresh();
-    }
-  }, [shown]);
+  useStore(app.route);
+  const session = app.current;
   return (
     <div class="view" hidden={!shown}>
       <div class="columns">
-        <div>
-          <Page session={session} />
-        </div>
+        <AppContext.Provider value={app}>
+          <ShownContext.Provider value={shown}>
+            <div>
+              <Bar />
+              <NoticePlace />
+              {session && <ManuscriptPage session={session} />}
+            </div>
+          </ShownContext.Provider>
+        </AppContext.Provider>
         <Rail />
       </div>
     </div>
@@ -146,4 +143,4 @@ function Overview() {
   return <input aria-label="查找" placeholder={`在 ${total} 条里找`} />;
 }
 
-render(<App />, document.querySelector<HTMLElement>("#app")!);
+render(<Frame />, document.querySelector<HTMLElement>("#app")!);

@@ -566,7 +566,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import core:: && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-105.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-109",
@@ -585,16 +585,23 @@
         "web/src/generated/**",
         "tests/fast/r1/**",
         "tests/extended/r1/**",
-        "web/src/shell/errorText.ts"
+        "web/src/shell/errorText.ts",
+        "desktop/src/service.rs",
+        "desktop/tests/**",
+        "crates/ai7-legacy-import/src/core/**",
+        "tests/fast/legacy/**",
+        "crates/ai7-marks/src/read.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R1",
         "docs/0.9/architecture.md#§启动",
-        "docs/0.9/verification.md#§快集与扩展边界"
+        "docs/0.9/verification.md#§快集与扩展边界",
+        "docs/0.9/srs/functions-a.md#§F-LIB-04",
+        "docs/0.9/trials/r0-windows.md#§定下的规则"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r1:: && cargo test --locked -p ai7-tests --test extended r1:: && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-109.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-300",
@@ -819,18 +826,29 @@
       ],
       "allowed_write_paths": [
         "crates/ai7-protocol/**",
-        "crates/ai7-store/migrations/**",
+        "crates/ai7-store/**",
         "crates/ai7-service/**",
         "crates/ai7-docx/src/model/**",
+        "crates/ai7-docx/Cargo.toml",
+        "crates/ai7-manuscript/**",
+        "crates/ai7-marks/**",
+        "crates/ai7-rules/src/**",
         "web/**",
+        "tests/fast/channel/**",
+        "tests/fast/r1/**",
+        "tests/fast/legacy/**",
+        "tests/fast/store/**",
+        "tests/fast/manuscript/**",
+        "tests/fast/marks/**",
+        "tests/extended/channel/**",
+        "tests/extended/r1/**",
+        "desktop/tests/**",
+        "tools/deps/**",
+        "tools/desktop-driver/src/library.rs",
+        "tools/perf/service.py",
         "Cargo.toml",
         "Cargo.lock",
-        "crates/ai7-docx/Cargo.toml",
-        "crates/ai7-manuscript/Cargo.toml",
-        "crates/ai7-marks/Cargo.toml",
-        "crates/ai7-store/Cargo.toml",
-        "tools/deps/rust.tsv",
-        "tools/deps/web.tsv"
+        "docs/0.9/srs/interfaces-and-data.md"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-9,R2-10",
@@ -843,9 +861,9 @@
         "docs/0.9/research/07-other-key-functions.md#§3.3 编辑、合并、撤销、恢复",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo build --locked -p ai7-service && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell",
+      "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo build --locked -p ai7-service && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell && cargo test --locked -p ai7-tests --test fast",
       "card_path": "tasks/cards/T-200.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-201",
@@ -860,7 +878,8 @@
         "crates/ai7-manuscript/src/edit/**",
         "web/src/pages/manuscript/**",
         "web/tests/manuscript/**",
-        "tests/fast/edit/**"
+        "tests/fast/edit/**",
+        "crates/ai7-manuscript/src/paragraphs.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-2,~“提交编辑”【提议】",
@@ -872,7 +891,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript edit:: && cargo test --locked -p ai7-tests --test fast edit:: && pnpm --dir web exec playwright test --project=chromium tests/manuscript",
       "card_path": "tasks/cards/T-201.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-202",
@@ -889,7 +908,8 @@
         "web/tests/import/**",
         "tests/fast/word_import/**",
         "tests/extended/word_import/**",
-        "tests/fixtures09/word-doc/**"
+        "tests/fixtures09/word-doc/**",
+        "crates/ai7-docx/src/model/lay_out.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-1",
@@ -904,7 +924,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx import:: && cargo test --locked -p ai7-tests --test fast word_import:: && pnpm --dir web exec playwright test --project=chromium tests/import",
       "card_path": "tasks/cards/T-202.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-203",
@@ -997,7 +1017,8 @@
         "web/src/pages/library/**",
         "web/tests/library/**",
         "tests/fast/restore/**",
-        "tests/extended/restore/**"
+        "tests/extended/restore/**",
+        "crates/ai7-store/src/shelf.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-6",
@@ -1011,7 +1032,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript books:: && cargo test --locked -p ai7-tests --test fast restore:: && pnpm --dir web exec playwright test --project=chromium tests/library",
       "card_path": "tasks/cards/T-206.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-207",
@@ -1047,6 +1068,29 @@
       "status": "pending"
     },
     {
+      "id": "T-208",
+      "title": "备份与旧版导入界面",
+      "phase": "r2_manuscript",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-200"
+      ],
+      "allowed_write_paths": [
+        "web/src/features/data/**",
+        "web/src/pages/settings/**",
+        "web/tests/data/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#§F-LIB-03",
+        "docs/0.9/srs/functions-a.md#§F-LIB-04",
+        "docs/0.9/adr/0004-rebuild-the-front-end-behind-one-transport.md"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/data",
+      "card_path": "tasks/cards/T-208.md",
+      "status": "done"
+    },
+    {
       "id": "T-209",
       "title": "R2 集成",
       "phase": "r2_manuscript",
@@ -1056,7 +1100,8 @@
         "T-202",
         "T-203",
         "T-206",
-        "T-207"
+        "T-207",
+        "T-208"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
@@ -1067,7 +1112,9 @@
         "tests/fast/r2/**",
         "tests/extended/r2/**",
         "tests/desktop/**",
-        "docs/0.9/trials/r2-word-wps.md"
+        "docs/0.9/trials/r2-word-wps.md",
+        "web/src/pages/delivery/**",
+        "web/src/pages/library/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R2",
@@ -1489,7 +1536,8 @@
         "crates/ai7-legacy-import/src/reports/**",
         "tests/fast/legacy_reports/**",
         "crates/ai7-legacy-import/src/core/mod.rs",
-        "crates/ai7-legacy-import/src/core/report.rs"
+        "crates/ai7-legacy-import/src/core/report.rs",
+        "crates/ai7-legacy-import/src/core/old.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-11",

@@ -20,7 +20,14 @@ use ai7_protocol::{
     handshake::{Heartbeat, Hello},
     ids::*,
     message::*,
-    ops::{ReadData, ReadOp, WriteOp, manuscript::*},
+    ops::{
+        ActOp, ReadData, ReadOp, WriteOp,
+        backup::{BackupScope, WriteBackup},
+        credential::CredentialAccount,
+        legacy::LegacyFolder,
+        library::ReadBooks,
+        manuscript::*,
+    },
 };
 use tokio::sync::mpsc;
 
@@ -157,7 +164,7 @@ async fn a_hung_service_is_ended_and_restarted() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let id = page.ask(Call::Read {
-        op: ReadOp::ManuscriptList,
+        op: ReadOp::Books(ReadBooks::default()),
         known: None,
     });
     assert_eq!(
@@ -172,8 +179,67 @@ async fn a_hung_service_is_ended_and_restarted() {
     assert!(bench.log().contains("没有回应，被壳结束"));
     shell.close().await;
     // 壳说的原因，新的服务记进了库里。
-    let recorded = r#"{"last_op":"manuscript.list","in_flight":["manuscript.list"],"silent_ms":"#;
+    let recorded = r#"{"last_op":"library.books","in_flight":["library.books"],"silent_ms":"#;
     assert!(bench.library_has(recorded));
+    bench.finish();
+}
+
+/// 办事类请求交出去以后服务没了：回“不知道办到哪一步”，不说什么都没有改动。
+#[tokio::test]
+async fn a_lost_act_is_never_reported_as_nothing_changed() {
+    let bench = Bench::new();
+    let shell = bench.shell(Limits {
+        heartbeat_every: Duration::from_millis(300),
+        ..Limits::default()
+    });
+    let mut page = Page::open(&shell).await;
+    page.first_page().await;
+    // 真的服务先没掉，下面这几件到不了它那里，不会真的去碰保险箱和磁盘。
+    bench.order("hang");
+    while bench.fault.exists() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let account = AccountId::random();
+    let asked = [
+        (
+            ActOp::CredentialDelete(CredentialAccount { account }),
+            ErrorKind::CredentialFailed(CredentialFailed::Unconfirmed),
+            NextStep::CheckStatus,
+        ),
+        (
+            ActOp::BackupWrite(WriteBackup {
+                to: bench.dir.join("backup").to_string_lossy().into_owned(),
+                back_up_damaged: false,
+                scope: BackupScope::Library,
+            }),
+            ErrorKind::OutcomeUnknown(OutcomeUnknown::Unanswered),
+            NextStep::CheckStatus,
+        ),
+        (
+            ActOp::LegacyImport(LegacyFolder {
+                folder: bench.dir.join("old").to_string_lossy().into_owned(),
+            }),
+            ErrorKind::OutcomeUnknown(OutcomeUnknown::ImportUnfinished),
+            NextStep::Retry,
+        ),
+    ];
+    let ids: Vec<_> = asked
+        .iter()
+        .map(|(op, ..)| {
+            page.ask(Call::Act {
+                op: op.clone(),
+                known: None,
+            })
+        })
+        .collect();
+    for (id, (op, kind, next)) in ids.into_iter().zip(asked) {
+        let Outcome::Failed { error } = page.outcome(id).await else {
+            panic!("{}: 应当是失败", op.name());
+        };
+        assert_eq!((error.kind, error.next), (kind, next), "{}", op.name());
+    }
+    page.wait_for_loss().await;
+    shell.close().await;
     bench.finish();
 }
 
@@ -201,7 +267,7 @@ async fn a_slow_read_is_not_taken_for_a_hang() {
     let mut page = Page::open(&shell).await;
     let id = page.ask_within(
         Call::Read {
-            op: ReadOp::ManuscriptList,
+            op: ReadOp::Books(ReadBooks::default()),
             known: None,
         },
         u32::MAX,
@@ -576,12 +642,14 @@ impl<'s> Page<'s> {
     }
 
     async fn first_page(&mut self) -> (ManuscriptId, Vec<Paragraph>, DataVersion) {
-        let (ReadData::ManuscriptList(list), _) = self.read(ReadOp::ManuscriptList).await else {
+        let (ReadData::Books(list), _) = self.read(ReadOp::Books(ReadBooks::default())).await
+        else {
             panic!("应当是稿件");
         };
-        let manuscript = list[0].id;
+        let manuscript = list.items[0].manuscript;
         let op = ReadOp::Paragraphs(ReadParagraphs {
             manuscript,
+            part: Part::Body,
             skip: 0,
         });
         let (ReadData::Paragraphs(page), version) = self.read(op).await else {
@@ -603,11 +671,12 @@ fn insert(manuscript: ManuscriptId, base: DataVersion, into: &[Paragraph], text:
     WriteOp::CommitEdit(CommitEdit {
         manuscript,
         base,
-        changes: vec![TextChange {
+        intent: IntentId::random(),
+        changes: vec![EditChange::Text(TextChange {
             paragraph: into[0].id,
             start: 0,
             end: 0,
             text: text.into(),
-        }],
+        })],
     })
 }

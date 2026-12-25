@@ -11,12 +11,17 @@
 #[cfg(test)]
 use ai7_tests as _;
 
+mod act;
 mod activity;
+mod backup;
 mod books;
 mod connection;
 mod counts;
 mod events;
+mod files;
+mod legacy;
 pub mod log;
+mod machine;
 mod reads;
 mod startup;
 mod trial;
@@ -25,4 +30,5 @@ mod writes;
 pub use activity::Activity;
 pub use ai7_store::queue::DataDirError;
 pub use connection::{Options, Stopped, serve};
+pub use legacy::default_old_libraries;
 pub use trial::Trial;

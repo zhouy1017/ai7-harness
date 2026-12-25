@@ -25,8 +25,10 @@ CREATE TEMP VIEW legacy_block AS
 SELECT b.block_id, m.stage
 FROM main.manuscript_blocks b JOIN legacy_manuscript m ON m.manuscript_id = b.manuscript_id;
 
+-- 编辑在旧版删掉的、已转成别的标记的旧标记单独一档 left：连同回复、建议和处置都留原件。
 CREATE TEMP VIEW legacy_mark AS
-SELECT k.mark_id, m.stage
+SELECT k.mark_id,
+       CASE WHEN k.status IN ('removed', 'converted') THEN 'left' ELSE m.stage END AS stage
 FROM main.editorial_marks k JOIN legacy_manuscript m ON m.manuscript_id = k.manuscript_id;
 
 CREATE TEMP VIEW legacy_item AS

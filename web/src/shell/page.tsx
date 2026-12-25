@@ -1,28 +1,147 @@
 import { render } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
+import type { Difference, Notice, Session } from "../pages/manuscript/session";
+import { wearLast } from "../theme/theme";
 import type { Host } from "../transport/host";
+import { App } from "./app";
+import { AppContext, ShownContext, useApp } from "./context";
+import { OperationsCorner } from "./corner";
 import "./page.css";
-import { type Difference, type Notice, Session } from "./session";
-import { useStore } from "./store";
+import {
+  BOOK_PAGES,
+  type BookPage,
+  GLOBAL_PAGES,
+  type GlobalPage,
+  keyOf,
+  type Route,
+} from "./routes";
+import { Store, useStore } from "./store";
 
-export function mountPage(root: HTMLElement, host: Host): void {
-  render(<Page session={new Session(host)} />, root);
+export function mountPage(root: HTMLElement, host: Host): App {
+  wearLast();
+  const app = new App(host);
+  render(<Shell app={app} />, root);
+  return app;
 }
 
-/** 骨架页面：一部稿件，一行状态，一条提示。 */
-export function Page({ session }: { session: Session }) {
-  const { title, status, notice } = useStore(session.view);
+/** 外框：左边是全局的入口，上面是书名、书内的工作区和保存状态，下面是现在这一页。 */
+export function Shell({ app }: { app: App }) {
   return (
-    <>
-      <header class="ai7-bar">
-        <h1>{title}</h1>
-        <span role="status">{status}</span>
-      </header>
-      <section class="ai7-notice" role="alert" hidden={!notice}>
-        {notice && <NoticeBody {...notice} />}
-      </section>
-      <EditorPlace element={session.element} />
-    </>
+    <AppContext.Provider value={app}>
+      <div class="ai7-shell">
+        <GlobalNav />
+        <div class="ai7-main">
+          <Bar />
+          <NoticePlace />
+          <Pages />
+        </div>
+      </div>
+      <OperationsCorner />
+    </AppContext.Provider>
+  );
+}
+
+function GlobalNav() {
+  const app = useApp();
+  const route = useStore(app.route);
+  const page = route && !("book" in route) ? route.page : undefined;
+  return (
+    <nav class="ai7-nav" aria-label="全局">
+      {(Object.keys(GLOBAL_PAGES) as GlobalPage[])
+        .filter((name) => !GLOBAL_PAGES[name].under)
+        .map((name) => (
+          <button
+            key={name}
+            type="button"
+            aria-current={
+              page && (page === name || GLOBAL_PAGES[page].under === name)
+                ? "page"
+                : undefined
+            }
+            onClick={() => app.go({ page: name })}
+          >
+            {GLOBAL_PAGES[name].title}
+          </button>
+        ))}
+    </nav>
+  );
+}
+
+/** 标题栏。 */
+export function Bar() {
+  const app = useApp();
+  const route = useStore(app.route);
+  const session = app.current;
+  if (route && "book" in route && session) {
+    return <BookBar session={session} page={route.page} />;
+  }
+  const title = route && !("book" in route) && GLOBAL_PAGES[route.page].title;
+  return (
+    <header class="ai7-bar">
+      <h1>{title || "AI7"}</h1>
+      <LinkStatus />
+    </header>
+  );
+}
+
+function BookBar({ session, page }: { session: Session; page: BookPage }) {
+  const app = useApp();
+  const book = useStore(session.book);
+  const status = useStore(session.status);
+  return (
+    <header class="ai7-bar">
+      <h1>{book.info.title}</h1>
+      <nav aria-label="书内">
+        {(Object.keys(BOOK_PAGES) as BookPage[]).map((name) => (
+          <button
+            key={name}
+            type="button"
+            aria-current={name === page ? "page" : undefined}
+            onClick={() => app.go({ page: name, book: book.id })}
+          >
+            {BOOK_PAGES[name].title}
+          </button>
+        ))}
+      </nav>
+      <span role="status">{status}</span>
+    </header>
+  );
+}
+
+function LinkStatus() {
+  const app = useApp();
+  const { state } = useStore(app.link);
+  const opened = useStore(app.route);
+  const words = {
+    connecting: "正在打开…",
+    ready: opened ? "" : "正在打开…",
+    interrupted: "后台服务断开了，正在重新连接…",
+    stopped: "后台服务已停下",
+  };
+  return <span role="status">{words[state]}</span>;
+}
+
+const NOTHING = new Store<Notice | undefined>(undefined);
+
+/** 提示：整个窗口的在前，然后是这本书的。关掉以后，光标回到稿件。 */
+export function NoticePlace() {
+  const app = useApp();
+  useStore(app.route);
+  const { current } = app;
+  const ours = useStore(app.notice);
+  const theirs = useStore(current?.notice ?? NOTHING);
+  const notice: Notice | undefined = ours ?? theirs;
+  const had = useRef(false);
+  useLayoutEffect(() => {
+    // 按钮跟着提示没了，焦点就掉在页面上。编辑正在别处打字的，不去抢。
+    const lost = document.activeElement === document.body;
+    if (had.current && !notice && lost && current?.shown) current.focus();
+    had.current = !!notice;
+  });
+  return (
+    <section class="ai7-notice" role="alert" hidden={!notice}>
+      {notice && <NoticeBody {...notice} />}
+    </section>
   );
 }
 
@@ -56,9 +175,40 @@ function Differences({ all }: { all: Difference[] }) {
   );
 }
 
-/** 给编辑器留的位置。里面的东西归编辑器管，这里只放进去一次，以后重画也不碰。 */
-function EditorPlace({ element }: { element: HTMLElement }) {
-  const place = useRef<HTMLElement>(null);
-  useLayoutEffect(() => place.current!.replaceChildren(element), [element]);
-  return <main ref={place} />;
+/**
+ * 去过的页都在，只看得见现在这一页。
+ *
+ * 滚的是整个窗口，不是每页自己一个滚动框：打印、系统的滚动和触控板都照常。
+ * 所以换页时由这里把各页滚到的地方放回去。
+ */
+function Pages() {
+  const app = useApp();
+  const visited = useStore(app.visited);
+  const route = useStore(app.route);
+  const key = route && keyOf(route);
+  useLayoutEffect(() => {
+    if (route) scrollTo(0, app.scrollOf(route));
+  }, [key]);
+  return (
+    <>
+      {visited.map((one) => (
+        <ShownContext.Provider key={keyOf(one)} value={keyOf(one) === key}>
+          <div class="ai7-page" hidden={keyOf(one) !== key}>
+            <Content route={one} />
+          </div>
+        </ShownContext.Provider>
+      ))}
+    </>
+  );
+}
+
+function Content({ route }: { route: Route }) {
+  const app = useApp();
+  if (!("book" in route)) {
+    const { Page } = GLOBAL_PAGES[route.page];
+    return <Page />;
+  }
+  const session = app.session(route.book);
+  const { Page } = BOOK_PAGES[route.page];
+  return session ? <Page session={session} /> : null;
 }

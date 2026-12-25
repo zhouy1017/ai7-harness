@@ -1,8 +1,12 @@
 //! 写入被打断时怎么回话：已提交的不能报成未写，说不准的不能报成没写。
 
 use crate::{
-    error::{Cancelled, ErrorKind, OutcomeUnknown, ServiceInterrupted, TimedOut},
+    error::{
+        Cancelled, CredentialFailed, ErrorKind, OutcomeUnknown, ServiceError, ServiceInterrupted,
+        TimedOut,
+    },
     message::{Outcome, WriteReceipt},
+    ops::ActOp,
 };
 
 /// 打断发生时，写入走到了哪一步。
@@ -38,6 +42,31 @@ pub fn interrupted_write(progress: WriteProgress, why: Interruption) -> Outcome 
         }
     };
     Outcome::Failed { error: kind.into() }
+}
+
+/// 办事类请求交出去了，服务没了：办到哪一步不知道，不能说什么都没有改动。
+pub fn interrupted_act(op: &ActOp) -> ServiceError {
+    let kind = match op {
+        ActOp::CredentialWrite(_) | ActOp::CredentialReplace(_) | ActOp::CredentialDelete(_) => {
+            ErrorKind::CredentialFailed(CredentialFailed::Unconfirmed)
+        }
+        ActOp::LegacyImport(_) => ErrorKind::OutcomeUnknown(OutcomeUnknown::ImportUnfinished),
+        ActOp::CreateBook(_)
+        | ActOp::ImportOpen(_)
+        | ActOp::ImportAdjust(_)
+        | ActOp::ImportConfirm(_)
+        | ActOp::ImportClose(_)
+        | ActOp::ExportWord(_)
+        | ActOp::BackupWrite(_)
+        | ActOp::BackupVerify(_)
+        | ActOp::BackupOpen(_)
+        | ActOp::BackupRestore(_)
+        | ActOp::BackupClose(_)
+        | ActOp::MergeOpen(_)
+        | ActOp::MergeApply(_)
+        | ActOp::LegacyPreview(_) => ErrorKind::OutcomeUnknown(OutcomeUnknown::Unanswered),
+    };
+    kind.into()
 }
 
 #[cfg(test)]

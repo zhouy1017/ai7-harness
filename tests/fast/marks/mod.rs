@@ -1,16 +1,20 @@
 //! 标记的读写：位置和原文由稿件说了算，对不上就待重定位，不猜、不丢。
 
-use ai7_manuscript::paragraphs::{Paragraph, ParagraphChange};
+use ai7_manuscript::{
+    edit,
+    paragraphs::{Paragraph, ParagraphChange},
+};
 use ai7_marks::*;
 use ai7_protocol::{
     error::*,
     ids::*,
     message::{Area, DataVersion, WriteReceipt},
+    ops::manuscript::{CommitEdit, EditChange, TextChange},
     position::Position,
 };
 use rusqlite::Connection;
 
-use super::manuscript::{Fixture, stale, submit};
+use super::manuscript::{Fixture, send, stale, submit};
 
 fn at(paragraph: &Paragraph, start: u32, end: u32) -> Position {
     Position {
@@ -119,6 +123,7 @@ fn a_mark_keeps_the_place_and_the_real_words() {
         kind: Kind::Suggestion,
         position: at(&paragraph, 8, 10),
         placed: true,
+        conflict: None,
         quote: "不去".into(),
         replacement: suggestion.replacement,
         body: suggestion.body,
@@ -126,6 +131,7 @@ fn a_mark_keeps_the_place_and_the_real_words() {
         finding: suggestion.finding,
         round: None,
         source: suggestion.source,
+        bundle: None,
         created_at: 1_700_000_000,
     };
     assert_eq!(fixture.mark(suggestion.id), expected);
@@ -220,13 +226,128 @@ fn a_mark_whose_words_are_gone_says_so_and_is_never_guessed() {
     };
     assert_eq!(
         fixture.change_marks(2, place(1)).unwrap_err().kind,
-        stale(1, 4)
+        stale(Area::Text, 1, 4)
     );
     fixture.change_marks(2, place(4)).unwrap();
     let found = fixture.mark(ids[0]);
     assert!(found.placed);
     assert_eq!(found.quote, "后园");
     assert_eq!(fixture.unplaced(), (vec![ids[2]], 1));
+}
+
+/// 改稿和挪标记在同一次写入里：没碰到的跟着走，碰到的说待重定位；记下的前后样子足够整步退回去。
+#[test]
+fn marks_follow_an_edit_and_can_be_put_back() {
+    let all = ["秋夜的后园", "两株枣树"].map(Paragraph::body);
+    let fixture = Fixture::new(&all);
+    let marks = [
+        comment(&all[0], 0, 2),
+        comment(&all[0], 3, 5),
+        comment(&all[1], 0, 2),
+    ];
+    let ids = marks.each_ref().map(|one| one.id);
+    fixture.add(1, marks.to_vec()).unwrap();
+    let before = ids.map(|id| fixture.mark(id));
+
+    let change = |start, end, text: &str| {
+        EditChange::Text(TextChange {
+            paragraph: all[0].id,
+            start,
+            end,
+            text: text.into(),
+        })
+    };
+    let edit = CommitEdit {
+        manuscript: fixture.manuscript,
+        base: DataVersion(1),
+        intent: IntentId::random(),
+        // 前面加字，再改掉第一条标着的字。
+        changes: vec![change(0, 0, "很冷的"), change(3, 4, "春")],
+    };
+    let (keep, kept) = std::sync::mpsc::channel();
+    let intent = edit.intent.to_string();
+    let params = serde_json::to_value(&edit).unwrap();
+    let receipt = send(&fixture.book, WriteId::random(), params, move |write| {
+        let edited = edit::commit_edit(write, &edit)?;
+        let steps = follow(write, &edited)?;
+        edit::log(write, &edited, &steps)?;
+        keep.send(steps).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let areas: Vec<_> = receipt.changed.iter().map(|one| one.area).collect();
+    assert_eq!(areas, [Area::Text, Area::Marks]);
+    let steps = kept.recv().unwrap();
+    assert_eq!(steps.len(), 2);
+    let after = ids.map(|id| fixture.mark(id));
+    assert_eq!((after[0].placed, after[0].quote.as_str()), (false, "秋夜"));
+    assert_eq!(after[1].position, at(&all[0], 6, 8));
+    assert!(after[1].placed);
+    assert_eq!(after[2], before[2]);
+
+    // 日志里是一步，字和标记都在。
+    let logged: Vec<(String, String)> = {
+        let reader = fixture.book.read().unwrap();
+        let mut query = reader
+            .prepare(
+                "SELECT e.intent, s.kind FROM edits AS e JOIN edit_steps AS s ON s.edit = e.seq
+                 ORDER BY s.step",
+            )
+            .unwrap();
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    let kinds: Vec<_> = logged.iter().map(|one| one.1.as_str()).collect();
+    assert_eq!(kinds, ["text", "text", "mark", "mark"]);
+    assert!(logged.iter().all(|one| one.0 == intent));
+
+    fixture.rewrite(2, &all[0], "秋夜的后园");
+    let manuscript = fixture.manuscript;
+    let again = fixture
+        .book
+        .run(move |write| put_back(write, manuscript, &steps))
+        .unwrap();
+    assert_eq!(ids.map(|id| fixture.mark(id)), before);
+    // 再退一次就是重做。
+    fixture.rewrite(3, &all[0], "很冷的春夜的后园");
+    fixture
+        .book
+        .run(move |write| put_back(write, manuscript, &again))
+        .unwrap();
+    assert_eq!(ids.map(|id| fixture.mark(id)), after);
+}
+
+/// 一条批注跨两段：每段各挂一条，记着是同一条的第几部分。旧库带来的组也认得。
+#[test]
+fn marks_that_belong_together_say_so() {
+    let all = ["秋夜的后园", "两株枣树"].map(Paragraph::body);
+    let fixture = Fixture::new(&all);
+    let marks = [
+        comment(&all[0], 3, 5),
+        comment(&all[1], 0, 4),
+        comment(&all[1], 1, 2),
+    ];
+    let ids = marks.each_ref().map(|one| one.id);
+    fixture.add(1, marks.to_vec()).unwrap();
+    let (manuscript, id) = (fixture.manuscript, BundleId::random());
+    let together = [(ids[0], Some(1)), (ids[1], Some(2))];
+    fixture
+        .book
+        .run(move |write| bundle(write, manuscript, id, &together))
+        .unwrap();
+    let old = BundleId::random();
+    fixture.sql(&format!(
+        "UPDATE marks SET source = json_set(source, '$.legacy', json('{{\"group\":{{\"id\":\"{old}\"}}}}'))
+         WHERE id = '{}'",
+        ids[2]
+    ));
+    let found = ids.map(|id| fixture.mark(id).bundle);
+    let part = |id, place| Some(Bundle { id, place });
+    assert_eq!(
+        found,
+        [part(id, Some(1)), part(id, Some(2)), part(old, None)]
+    );
+    assert_eq!(fixture.mark(ids[0]).source, Source::Editor);
 }
 
 /// 旧库带来的标记自带原文：对得上的放好，对不上的、段已经不在的，收下待重定位。
@@ -281,16 +402,18 @@ fn a_late_change_is_a_conflict_and_changes_nothing() {
         .unwrap();
     assert_eq!(receipt.changed[0].version, DataVersion(2));
     let late = fixture.change_marks(1, vec![decide(State::Rejected, "盖掉")]);
-    assert_eq!(late.unwrap_err().kind, stale(1, 2));
+    assert_eq!(late.unwrap_err().kind, stale(Area::Marks, 1, 2));
     // 稿件改过，按旧稿给的位置也不收。
     fixture.rewrite(1, &paragraph, "春夜");
     let old = fixture.add(1, vec![comment(&paragraph, 0, 1)]);
-    assert_eq!(old.unwrap_err().kind, stale(1, 2));
+    assert_eq!(old.unwrap_err().kind, stale(Area::Text, 1, 2));
     // 一条不在，同一次里的都不写。
     let nobody = MarkChange::Remove(MarkId::random());
-    fixture
-        .change_marks(2, vec![decide(State::Open, "重开"), nobody])
-        .unwrap_err();
+    let missing = ErrorKind::NotFound(NotFound::Mark);
+    let refused = fixture.change_marks(2, vec![decide(State::Open, "重开"), nobody]);
+    assert_eq!(refused.unwrap_err().kind, missing);
+    let read = get(&fixture.book.read().unwrap(), MarkId::random());
+    assert_eq!(read.unwrap_err().kind, missing);
     assert_eq!(fixture.mark(mark.id).state, State::Resolved);
     let reader = fixture.book.read().unwrap();
     let history = decisions(&reader, mark.id, None).unwrap().items;
@@ -305,7 +428,7 @@ fn a_comment_can_be_answered_turned_into_a_suggestion_and_removed() {
     let mark = comment(&paragraph, 0, 2);
     fixture.add(1, vec![mark.clone()]).unwrap();
     let reply = Reply {
-        id: "回复一".into(),
+        id: ReplyId::random().to_string(),
         mark: mark.id,
         author: "自拟作者".into(),
         body: "改成春夜吧".into(),
@@ -377,7 +500,10 @@ fn a_window_is_read_page_by_page_in_reading_order() {
     assert_eq!(ids.len(), 435);
 
     let (counts, _) = counts(&mut reader, fixture.manuscript).unwrap();
-    assert_eq!(counts.marks, [(State::Open, Kind::Comment, 450)]);
+    assert_eq!(
+        counts.marks,
+        [(State::Open, Kind::Comment, Some(Origin::Editor), 450)]
+    );
 }
 
 /// 坏一条只少一条；只拿走这一个书库，标记的来源照样看得懂。
@@ -418,4 +544,105 @@ fn a_mark_needs_no_other_store_and_a_broken_one_hides_only_itself() {
     );
     let expected: Vec<_> = broken.iter().map(|one| one.id.to_string()).collect();
     assert_eq!(page.unreadable, expected);
+}
+
+/// 两条建议改同一处，接受一条，另一条说得出和谁冲突；撤销接受就不冲突了，重新定位也是。
+#[test]
+fn the_other_suggestion_for_the_same_words_is_in_conflict() {
+    let paragraph = Paragraph::body("秋夜的后园里有两株树");
+    let fixture = Fixture::new(std::slice::from_ref(&paragraph));
+    let suggest = |start, end| NewMark {
+        kind: Kind::Suggestion,
+        replacement: Some("改".into()),
+        ..comment(&paragraph, start, end)
+    };
+    let (taken, rival, far) = (suggest(0, 2), suggest(1, 3), suggest(8, 10));
+    let (remark, refused) = (comment(&paragraph, 0, 2), suggest(0, 1));
+    let [taken_id, rival_id, far_id, remark_id, refused_id] =
+        [&taken, &rival, &far, &remark, &refused].map(|one| one.id);
+    fixture
+        .add(1, vec![taken, rival, far, remark, refused])
+        .unwrap();
+    let decide = |mark, state| {
+        MarkChange::Decide(Decision {
+            id: DecisionId::random(),
+            mark,
+            state,
+            reason: None,
+            applied: None,
+            at: None,
+        })
+    };
+    let reject = decide(refused_id, State::Rejected);
+    fixture.change_marks(1, vec![reject]).unwrap();
+
+    let edit = CommitEdit {
+        manuscript: fixture.manuscript,
+        base: DataVersion(1),
+        intent: IntentId::random(),
+        changes: vec![EditChange::Text(TextChange {
+            paragraph: paragraph.id,
+            start: 0,
+            end: 2,
+            text: "冬天".into(),
+        })],
+    };
+    let steps = fixture
+        .book
+        .run(move |write| {
+            let edited = edit::commit_edit(write, &edit)?;
+            let moved = follow(write, &edited)?;
+            clash(write, taken_id, moved)
+        })
+        .unwrap();
+    let state = |id| {
+        let mark = fixture.mark(id);
+        (mark.placed, mark.conflict)
+    };
+    assert_eq!(state(rival_id), (false, Some(taken_id)));
+    assert_eq!(state(far_id), (true, None));
+    assert_eq!(state(remark_id), (false, None), "批注是待重定位");
+    assert_eq!(state(refused_id), (false, None), "处置过的不再冲突");
+    assert_eq!(state(taken_id).1, None);
+    assert_eq!(fixture.mark(rival_id).source, Source::Editor);
+    let listed = |fixture: &Fixture| {
+        let (counts, _) = counts(&mut fixture.book.read().unwrap(), fixture.manuscript).unwrap();
+        let unplaced = fixture.unplaced();
+        assert_eq!(unplaced.0.len(), unplaced.1 as usize);
+        assert!(!unplaced.0.contains(&rival_id));
+        (fixture.list(Filter::Conflicts), counts.conflicts)
+    };
+    assert_eq!(listed(&fixture), (vec![rival_id], 1));
+    // 记进日志的“之后”就是现在的样子，撤销以后还能重做回来。
+    let logged = steps.iter().find(|step| step.mark == rival_id).unwrap();
+    let after = logged.after.as_ref().unwrap()["source"].as_str().unwrap();
+    assert!(after.contains(&taken_id.to_string()), "{after}");
+
+    let manuscript = fixture.manuscript;
+    let undone = fixture
+        .book
+        .run(move |write| put_back(write, manuscript, &steps))
+        .unwrap();
+    assert_eq!(fixture.mark(rival_id).conflict, None);
+    assert_eq!(listed(&fixture), (vec![], 0));
+    fixture
+        .book
+        .run(move |write| put_back(write, manuscript, &undone))
+        .unwrap();
+    assert_eq!(state(rival_id), (false, Some(taken_id)));
+
+    let version = |area| {
+        let reader = fixture.book.read().unwrap();
+        ai7_store::queue::version(&reader, None, area).unwrap()
+    };
+    let place = MarkChange::Place {
+        mark: rival_id,
+        position: at(&paragraph, 0, 2),
+        text: version(Area::Text),
+    };
+    fixture
+        .change_marks(version(Area::Marks).0, vec![place])
+        .unwrap();
+    assert_eq!(state(rival_id), (true, None));
+    assert_eq!(listed(&fixture), (vec![], 0));
 }

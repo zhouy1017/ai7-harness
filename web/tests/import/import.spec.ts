@@ -1,0 +1,317 @@
+// 导入页：对着假服务走选文件、看预览、改章节、确认，和几种中断。
+
+import { expect, type Page, test } from "@playwright/test";
+
+const button = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+const chapters = (page: Page) => page.getByRole("textbox", { name: /项章名/ });
+const calls = (page: Page, name: string) =>
+  page.evaluate(
+    (name) =>
+      window.fake.calls
+        .filter((call) => call.op.name === name)
+        .map((call) => ("params" in call.op ? call.op.params : null)),
+    name,
+  );
+
+/** 假服务里的一份导入：六段，三章，按改动算章节。 */
+function serve(): void {
+  window.beforeOpen = (fake) => {
+    const texts = [
+      "第一章 出海",
+      "天还没亮，船就出了港。",
+      "第二章 起风",
+      "风从东南来。",
+      "第二章 收帆",
+      "帆收得很慢。",
+    ];
+    const opens = new Map([
+      [0, texts[0]!],
+      [2, texts[2]!],
+      [4, texts[4]!],
+    ]);
+    const preview = (id: never) => ({
+      import: id,
+      file_name: "样稿.docx",
+      title: "样稿",
+      converted: false,
+      chapters: opens.size,
+      paragraphs: texts.length,
+      characters: 40,
+      revisions: 2,
+      comments: 1,
+      own_comments: 0,
+      issues: 1,
+      items: [{ what: "ruby" as const, how: "changed" as const, count: 1 }],
+    });
+    let current: ReturnType<typeof preview>;
+    fake.picked = { token: "t-1" as never, path: "C:/样稿.docx" };
+    fake.on("import.open", ({ import: id }) => {
+      current = preview(id as never);
+      return current;
+    });
+    // 章节一次给两章，页面要接着取。
+    fake.on("import.chapters", ({ after }) => {
+      const all = [...opens]
+        .sort(([a], [b]) => a - b)
+        .map(([paragraph, title]) => ({
+          paragraph,
+          title,
+          paragraphs: 2,
+          characters: 10,
+          styled: true,
+        }));
+      return after === null && all.length > 2
+        ? { items: all.slice(0, 2), unreadable: [], next: "2" as never }
+        : { items: all.slice(after ? 2 : 0), unreadable: [], next: null };
+    });
+    fake.on("import.issues", () => ({
+      items: opens.has(4)
+        ? [
+            {
+              paragraph: 4,
+              kind: "repeated_chapter" as const,
+              first: 2,
+              excerpt: "第二章 收帆",
+            },
+          ]
+        : [],
+      unreadable: [],
+      next: null,
+    }));
+    fake.on("import.text", () => ({
+      total: texts.length,
+      paragraphs: texts.map((text, index) => ({
+        text,
+        level: 0,
+        opens: opens.has(index),
+      })),
+    }));
+    fake.on("import.adjust", ({ import: id, changes }) => {
+      for (const change of changes) {
+        if (change.kind === "join") opens.delete(change.paragraph);
+        if (change.kind === "open") {
+          opens.set(change.paragraph, texts[change.paragraph]!);
+        }
+        if (change.kind === "rename") {
+          opens.set(change.paragraph, change.title);
+        }
+      }
+      current = preview(id as never);
+      return current;
+    });
+    fake.on("import.close", () => {});
+    fake.on("import.confirm", ({ into }) => {
+      const id = into.kind === "new_book" ? into.book : ("x" as never);
+      const title = into.kind === "new_book" ? into.title : "";
+      fake.books.push({
+        summary: {
+          ...fake.books[1]!.summary,
+          id,
+          manuscript: into.manuscript,
+          info: { ...fake.books[1]!.summary.info, title },
+        },
+        paragraphs: fake.books[1]!.paragraphs,
+      });
+      return {
+        book: id,
+        manuscript: into.manuscript,
+        round: "r-1" as never,
+        chapters: opens.size,
+        paragraphs: 6,
+        characters: 40,
+        suggestions: 2,
+        comments: 1,
+        items: [],
+      };
+    });
+    fake.on("library.book", ({ book }) => ({
+      summary: fake.books.find((one) => one.summary.id === book)!.summary,
+      people: [],
+      credits: null,
+      created_at: 0,
+    }));
+  };
+}
+
+async function toImport(page: Page): Promise<void> {
+  await button(page, "书库").click();
+  await button(page, "导入新书").click();
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(serve);
+  await page.goto("/tests/support/app.html");
+  await expect(page.getByRole("status")).toHaveText("已保存");
+  await toImport(page);
+});
+
+test("看预览、合拆改章节、确认、打开新书", async ({ page }) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await expect(page.getByText("章号和第 3 段的重复")).toBeVisible();
+  await expect(page.getByText("注音（1 处）")).toBeVisible();
+  expect(await calls(page, "import.confirm")).toEqual([]);
+
+  await button(page, "并到上一章").last().click();
+  await expect(chapters(page)).toHaveCount(2);
+  await expect(page.getByText("章号和第 3 段的重复")).toHaveCount(0);
+  await button(page, "从这里分章").nth(1).click();
+  await expect(chapters(page)).toHaveCount(3);
+  await chapters(page).first().fill("启程");
+  await page.getByLabel("书名").fill("出海记");
+  await page.getByLabel("修改直接并进正文，批注不带").check();
+  await button(page, "确认导入").click();
+
+  await expect(page.getByText("导进来了")).toBeVisible();
+  expect(await calls(page, "import.adjust")).toMatchObject([
+    { changes: [{ kind: "join", paragraph: 4 }] },
+    { changes: [{ kind: "open", paragraph: 3 }] },
+    { changes: [{ kind: "rename", paragraph: 0, title: "启程" }] },
+  ]);
+  expect(await calls(page, "import.confirm")).toMatchObject([
+    { into: { kind: "new_book", title: "出海记" }, revisions: "into_text" },
+  ]);
+  await button(page, "打开这本书").click();
+  await expect(page.locator(".ai7-bar h1")).toHaveText("出海记");
+});
+
+test("确认没成再点一次，书号稿号不变", async ({ page }) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await page.evaluate(() => {
+    let once = true;
+    window.fake.on("import.confirm", ({ into }) => {
+      if (once) {
+        once = false;
+        throw window.failure(
+          { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
+          { next: "retry", retryable: true },
+        );
+      }
+      return {
+        book: into.kind === "new_book" ? into.book : ("x" as never),
+        manuscript: into.manuscript,
+        round: "r-1" as never,
+        chapters: 3,
+        paragraphs: 6,
+        characters: 40,
+        suggestions: 0,
+        comments: 0,
+        items: [],
+      };
+    });
+  });
+  await button(page, "确认导入").click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await button(page, "确认导入").click();
+  await expect(page.getByText("导进来了")).toBeVisible();
+  const sent = await calls(page, "import.confirm");
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+});
+
+test("取消就放弃这一份，什么都不确认", async ({ page }) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await button(page, "取消").click();
+  await expect(button(page, "选择文件")).toBeVisible();
+  expect(await calls(page, "import.close")).toHaveLength(1);
+  expect(await calls(page, "import.confirm")).toEqual([]);
+});
+
+test("读到一半不导了，晚到的结果不冒出来", async ({ page }) => {
+  await page.evaluate(() => window.fake.hold("import.open"));
+  await button(page, "选择文件").click();
+  await expect(page.getByText("正在读稿件文件…").first()).toBeVisible();
+  await button(page, "不导了").click();
+  await page.evaluate(() => window.fake.release("import.open"));
+  await page.waitForTimeout(200);
+  await expect(button(page, "选择文件")).toBeVisible();
+  await expect(chapters(page)).toHaveCount(0);
+});
+
+test("文件读不了，说原因，可以换一个", async ({ page }) => {
+  await page.evaluate(() =>
+    window.fake.on("import.open", () => {
+      throw window.failure(
+        { code: "IMPORT_REFUSED", reason: { kind: "encrypted" } },
+        { next: "choose_another_file" },
+      );
+    }),
+  );
+  await button(page, "选择文件").click();
+  await expect(page.getByRole("alert")).toContainText("没有导进来");
+  await expect(button(page, "换一个文件")).toBeVisible();
+  await expect(button(page, "选择文件")).toBeVisible();
+});
+
+test("页面刷新以后，读好的预览从长操作里取回来", async ({ page }) => {
+  await page.addInitScript(() => {
+    const before = window.beforeOpen!;
+    window.beforeOpen = (fake) => {
+      before(fake);
+      fake.operation(
+        "op-1",
+        {
+          kind: { name: "import.open" },
+          status: { state: "ended", end: { result: "succeeded" } },
+        },
+        {
+          name: "import.open",
+          value: {
+            import: "i-1" as never,
+            file_name: "刷新前.docx",
+            title: "刷新前",
+            converted: false,
+            chapters: 3,
+            paragraphs: 6,
+            characters: 40,
+            revisions: 0,
+            comments: 0,
+            own_comments: 0,
+            issues: 1,
+            items: [],
+          },
+        },
+      );
+    };
+  });
+  await page.reload();
+  await expect(page.getByRole("status")).toHaveText("已保存");
+  await toImport(page);
+  await expect(page.getByText("刷新前.docx")).toBeVisible();
+  await expect(chapters(page)).toHaveCount(3);
+});
+
+test("调用方指定了空书，就导进那一本，不问书名", async ({ page }) => {
+  await page.goto("/tests/import/target.html");
+  await page.evaluate(() => {
+    window.fake.on("import.confirm", ({ into }) => ({
+      book: window.fake.books[1]!.summary.id,
+      manuscript: into.manuscript,
+      round: "r-1" as never,
+      chapters: 3,
+      paragraphs: 6,
+      characters: 40,
+      suggestions: 0,
+      comments: 0,
+      items: [],
+    }));
+  });
+  await expect(page.getByText("导进《渡口》")).toBeVisible();
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await expect(page.getByLabel("书名")).toHaveCount(0);
+  await button(page, "确认导入").click();
+  await expect(page.getByText("导进来了")).toBeVisible();
+  await expect(button(page, "再导一本")).toHaveCount(0);
+  const manuscript = await page.evaluate(
+    () => window.fake.books[1]!.summary.manuscript,
+  );
+  expect(await calls(page, "import.confirm")).toMatchObject([
+    { into: { kind: "empty_book", manuscript } },
+  ]);
+  await button(page, "打开这本书").click();
+  await expect(page.locator(".ai7-bar h1")).toHaveText("渡口");
+});

@@ -5,11 +5,12 @@
 //! 调试时编的另外认三个测试用的参数，见 [`Trial`]：`--sample-book <docx>`、`--slow-list <毫秒>`、
 //! `--panic-on-edit`。正式的服务里没有它们。
 
-use std::{ffi::OsString, path::PathBuf, process, time::Duration};
+use std::{ffi::OsString, path::PathBuf, process, sync::Arc, time::Duration};
 
+use ai7_model::vault::Vault;
 use ai7_protocol::exit;
 use ai7_service::{
-    DataDirError, Options, Stopped, Trial,
+    DataDirError, Options, Stopped, Trial, default_old_libraries,
     log::{self, Entry},
     serve,
 };
@@ -28,10 +29,14 @@ fn main() {
         }
         process::exit(exit::UNHANDLED_ERROR);
     }));
-    let Some(options) = options else {
+    let Some(mut options) = options else {
         eprintln!("用法：ai7-service --data-dir <目录>");
         process::exit(exit::USAGE);
     };
+    #[cfg(target_os = "macos")]
+    allow_more_files();
+    options.vault = Some(Arc::new(Vault::system()));
+    options.old_libraries = default_old_libraries();
     let runtime = tokio::runtime::Runtime::new().expect("系统开不出线程");
     let ended = runtime.block_on(serve(tokio::io::stdin(), tokio::io::stdout(), options));
     // 不等读标准输入的那个线程，它停不下来。
@@ -47,6 +52,27 @@ fn main() {
             }
         }
     });
+}
+
+/// Mac 默认一个程序只能同时开 256 个文件，整库备份一本书要占三个左右，八十多本就不够了。
+/// 提到系统给一般程序的上限；提不上去也照常启动，书少的时候够用。
+#[cfg(target_os = "macos")]
+fn allow_more_files() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    /// `OPEN_MAX`：软上限超过它，系统不收，哪怕硬上限写的是不限。
+    const MOST: u64 = 10240;
+    let now = getrlimit(Resource::Nofile);
+    let wanted = now.maximum.map_or(MOST, |hard| hard.min(MOST));
+    if now.current.is_some_and(|soft| soft < wanted) {
+        let _ = setrlimit(
+            Resource::Nofile,
+            Rlimit {
+                current: Some(wanted),
+                maximum: now.maximum,
+            },
+        );
+    }
 }
 
 /// `trial` 是认不认测试用的参数。不认得的参数一律不启动。

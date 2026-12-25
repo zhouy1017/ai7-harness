@@ -1,0 +1,80 @@
+.ai7-import h2 {
+  font-size: 15px;
+}
+
+.ai7-import-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.ai7-import-title input {
+  flex: 1;
+}
+
+.ai7-import input:not([type]) {
+  padding: 3px 8px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ai7-import q {
+  margin-left: 8px;
+  color: var(--text-subdued);
+}
+
+.ai7-chapters li {
+  padding: 4px 0;
+}
+
+.ai7-chapters li > * {
+  margin-right: 8px;
+}
+
+.ai7-chapters input {
+  width: min(360px, 100%);
+}
+
+.ai7-import small {
+  color: var(--text-faint);
+}
+
+.ai7-import-text > div {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+  padding: 2px 0;
+}
+
+.ai7-import-text > div[data-opens] {
+  margin-top: 16px;
+  border-top: 2px solid var(--boundary-strong);
+}
+
+.ai7-import-text p {
+  margin: 0;
+  font-family: var(--font-serif);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ai7-import-text p[data-level] {
+  font-weight: 700;
+}
+
+.ai7-import-text button {
+  margin-left: 4px;
+  font-size: 12px;
+}
+
+.ai7-import-end {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 8px;
+  padding: 12px 0;
+  background: var(--shell);
+}
