@@ -76,6 +76,11 @@ const ERROR_TEXTS: {
       impact: "刚才的修改没有存进去。",
       action: "看看现在的书目，再改一次。",
     },
+    history_changed: {
+      what: "稿件刚刚又有了新的改动。",
+      impact: "没有撤销，稿件没有变。",
+      action: "看看最后改了什么，再撤销一次。",
+    },
   },
   EDIT_INVALID: {
     bad_position: {
@@ -92,6 +97,11 @@ const ERROR_TEXTS: {
       what: "没有要保存的修改。",
       impact: "稿件没有变。",
       action: "看看改动还在不在，缺的再改一次。",
+    },
+    read_only: {
+      what: "这处文字在表格里，现在只能看，不能改。",
+      impact: "这处修改没有存进去，表格没有变。",
+      action: "导出以后，在文字处理软件里改。",
     },
   },
   POSITION_INVALID: {

@@ -123,6 +123,7 @@ fn a_mark_keeps_the_place_and_the_real_words() {
         kind: Kind::Suggestion,
         position: at(&paragraph, 8, 10),
         placed: true,
+        conflict: None,
         quote: "不去".into(),
         replacement: suggestion.replacement,
         body: suggestion.body,
@@ -543,4 +544,105 @@ fn a_mark_needs_no_other_store_and_a_broken_one_hides_only_itself() {
     );
     let expected: Vec<_> = broken.iter().map(|one| one.id.to_string()).collect();
     assert_eq!(page.unreadable, expected);
+}
+
+/// 两条建议改同一处，接受一条，另一条说得出和谁冲突；撤销接受就不冲突了，重新定位也是。
+#[test]
+fn the_other_suggestion_for_the_same_words_is_in_conflict() {
+    let paragraph = Paragraph::body("秋夜的后园里有两株树");
+    let fixture = Fixture::new(std::slice::from_ref(&paragraph));
+    let suggest = |start, end| NewMark {
+        kind: Kind::Suggestion,
+        replacement: Some("改".into()),
+        ..comment(&paragraph, start, end)
+    };
+    let (taken, rival, far) = (suggest(0, 2), suggest(1, 3), suggest(8, 10));
+    let (remark, refused) = (comment(&paragraph, 0, 2), suggest(0, 1));
+    let [taken_id, rival_id, far_id, remark_id, refused_id] =
+        [&taken, &rival, &far, &remark, &refused].map(|one| one.id);
+    fixture
+        .add(1, vec![taken, rival, far, remark, refused])
+        .unwrap();
+    let decide = |mark, state| {
+        MarkChange::Decide(Decision {
+            id: DecisionId::random(),
+            mark,
+            state,
+            reason: None,
+            applied: None,
+            at: None,
+        })
+    };
+    let reject = decide(refused_id, State::Rejected);
+    fixture.change_marks(1, vec![reject]).unwrap();
+
+    let edit = CommitEdit {
+        manuscript: fixture.manuscript,
+        base: DataVersion(1),
+        intent: IntentId::random(),
+        changes: vec![EditChange::Text(TextChange {
+            paragraph: paragraph.id,
+            start: 0,
+            end: 2,
+            text: "冬天".into(),
+        })],
+    };
+    let steps = fixture
+        .book
+        .run(move |write| {
+            let edited = edit::commit_edit(write, &edit)?;
+            let moved = follow(write, &edited)?;
+            clash(write, taken_id, moved)
+        })
+        .unwrap();
+    let state = |id| {
+        let mark = fixture.mark(id);
+        (mark.placed, mark.conflict)
+    };
+    assert_eq!(state(rival_id), (false, Some(taken_id)));
+    assert_eq!(state(far_id), (true, None));
+    assert_eq!(state(remark_id), (false, None), "批注是待重定位");
+    assert_eq!(state(refused_id), (false, None), "处置过的不再冲突");
+    assert_eq!(state(taken_id).1, None);
+    assert_eq!(fixture.mark(rival_id).source, Source::Editor);
+    let listed = |fixture: &Fixture| {
+        let (counts, _) = counts(&mut fixture.book.read().unwrap(), fixture.manuscript).unwrap();
+        let unplaced = fixture.unplaced();
+        assert_eq!(unplaced.0.len(), unplaced.1 as usize);
+        assert!(!unplaced.0.contains(&rival_id));
+        (fixture.list(Filter::Conflicts), counts.conflicts)
+    };
+    assert_eq!(listed(&fixture), (vec![rival_id], 1));
+    // 记进日志的“之后”就是现在的样子，撤销以后还能重做回来。
+    let logged = steps.iter().find(|step| step.mark == rival_id).unwrap();
+    let after = logged.after.as_ref().unwrap()["source"].as_str().unwrap();
+    assert!(after.contains(&taken_id.to_string()), "{after}");
+
+    let manuscript = fixture.manuscript;
+    let undone = fixture
+        .book
+        .run(move |write| put_back(write, manuscript, &steps))
+        .unwrap();
+    assert_eq!(fixture.mark(rival_id).conflict, None);
+    assert_eq!(listed(&fixture), (vec![], 0));
+    fixture
+        .book
+        .run(move |write| put_back(write, manuscript, &undone))
+        .unwrap();
+    assert_eq!(state(rival_id), (false, Some(taken_id)));
+
+    let version = |area| {
+        let reader = fixture.book.read().unwrap();
+        ai7_store::queue::version(&reader, None, area).unwrap()
+    };
+    let place = MarkChange::Place {
+        mark: rival_id,
+        position: at(&paragraph, 0, 2),
+        text: version(Area::Text),
+    };
+    fixture
+        .change_marks(version(Area::Marks).0, vec![place])
+        .unwrap();
+    assert_eq!(state(rival_id), (true, None));
+    assert_eq!(listed(&fixture), (vec![], 0));
 }

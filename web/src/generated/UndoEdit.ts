@@ -6,7 +6,12 @@ import type { ManuscriptId } from "./ManuscriptId";
 /**
  * 撤销一整步。撤销自己也是一步，再撤销它就是重做。
  */
-export type UndoEdit = { manuscript: ManuscriptId, base: DataVersion, 
+export type UndoEdit = { manuscript: ManuscriptId, 
+/**
+ * 读 [`EditHistory`] 时的版本号。对不上就报 `EDIT_STALE` 的 `history_changed`：
+ * 只动标记的一步也算，不会把编辑没打算撤的那一步撤掉。
+ */
+base: DataVersion, 
 /**
  * 这一次撤销自己的号。
  */

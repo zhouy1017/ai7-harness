@@ -11,8 +11,8 @@ use ai7_protocol::{
     message::{Area, DataVersion},
     ops::{
         library::{
-            self, BookCredits, BookDetail, BookOrder, BookPerson, BookShelf, BookSummary,
-            PersonRole, ReadBooks,
+            self, BookCredits, BookDetail, BookFilter, BookOrder, BookPerson, BookShelf,
+            BookSummary, PersonRole, ReadBooks,
         },
         manuscript::{Paragraph, ParagraphPage, ReadParagraphs},
     },
@@ -213,12 +213,13 @@ const BY_TITLE: &str = concat!(
 );
 const ONE: &str = concat!(book_columns!(), "WHERE b.id = ?1 AND b.state = 'ready'");
 
-/// 一页书目，读本社库。搜索和删掉的书由 T-206 做。
+/// 一页书目，读本社库。搜索、筛选和删掉的书由 T-206 做，在那以前照实说还没有做，不当成没有给。
 pub fn page(
     library: &mut Connection,
     request: &ReadBooks,
 ) -> Result<(Page<BookSummary>, DataVersion), ServiceError> {
-    if request.search.is_some() || request.shelf == BookShelf::Removed {
+    let narrowed = request.search.is_some() || request.filter != BookFilter::default();
+    if narrowed || request.shelf == BookShelf::Removed {
         return Err(ErrorKind::NotImplemented(NotImplemented::Stub).into());
     }
     let after = request.after.as_ref();
@@ -351,6 +352,7 @@ pub fn paragraphs(
         found.push(Paragraph {
             id: one.id,
             anchors: one.anchors()?,
+            cell: one.cell()?,
             level: one.level,
             chapter: one.chapter,
             text: one.text,

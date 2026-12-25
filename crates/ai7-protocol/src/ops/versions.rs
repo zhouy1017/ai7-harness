@@ -36,6 +36,8 @@ pub struct Version {
     pub note: Option<String>,
     /// 属于哪一稿。
     pub round: Option<RoundId>,
+    /// 现在定为发稿的就是这一版。
+    pub is_final: bool,
     pub characters: u32,
     pub paragraphs: u32,
     /// Unix 秒。
@@ -89,6 +91,9 @@ pub struct ReadVersionText {
 }
 
 /// 拿来比的一边。
+///
+/// 两种比较的应答里，只要有一边是现在的稿件，版本号就是“正文与结构”分区的，稿件一改就过期；
+/// 两边都是存下的版本，恒为 0，永远不过期。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "at", rename_all = "snake_case")]
 pub enum VersionSide {
@@ -202,6 +207,8 @@ pub struct RestorePreview {
     pub paragraphs: u32,
     /// 接受过、文字要退回，会转回待处置的。
     pub reopened: u32,
+    /// 编辑自己改过、改的字要退掉，会转回待处置的。改的字留在恢复以前那一版。
+    pub edited: u32,
     /// 找不到原文，会变成位置待确认的。
     pub unplaced: u32,
 }

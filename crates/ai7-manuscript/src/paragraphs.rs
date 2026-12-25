@@ -8,7 +8,7 @@ use ai7_protocol::{
     error::{EditInvalid, ErrorKind, PositionInvalid, ServiceError},
     ids::{ManuscriptId, ParagraphId},
     message::{Area, DataVersion},
-    ops::manuscript::Anchor,
+    ops::manuscript::{Anchor, TableCell},
 };
 use ai7_store::{
     digest::{Digest, Hash},
@@ -17,7 +17,7 @@ use ai7_store::{
     unreadable,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -31,6 +31,7 @@ const PLACE_STEP: i64 = 1 << 32;
 const CROWDED_STEP: i64 = 1 << 16;
 
 const ANCHORS: &str = "anchors";
+const CELL: &str = "cell";
 
 pub(crate) const PARTS: [Part; 3] = [Part::Body, Part::Footnote, Part::Endnote];
 
@@ -41,8 +42,9 @@ pub struct Paragraph {
     /// 标题层级，0 是普通段落。
     pub level: u32,
     pub text: String,
-    /// 一个 JSON 对象，原样存取。认得的只有 `anchors`：脚注、图片、域等在段里的位置，是
-    /// [`Anchor`] 的列表，用 [`anchors`](Self::anchors) 读。
+    /// 一个 JSON 对象，原样存取。认得的只有两样：`anchors`，脚注、图片、域等在段里的位置，是
+    /// [`Anchor`] 的列表，用 [`anchors`](Self::anchors) 读；`cell`，在哪个表格的哪一格，用
+    /// [`cell`](Self::cell) 读。
     pub attrs: String,
     /// 从这一段开始的那一章。
     pub chapter: Option<Chapter>,
@@ -63,19 +65,36 @@ impl Paragraph {
 
     /// 夹在文字中间的锚点，按位置排。没有写就是没有。
     pub fn anchors(&self) -> Result<Vec<Anchor>, ServiceError> {
-        let mut attrs: Map<String, Value> = record::json(&self.attrs)?;
-        attrs.remove(ANCHORS).map_or(Ok(Vec::new()), |anchors| {
-            serde_json::from_value(anchors).map_err(|_| record::corrupt())
-        })
+        Ok(self.attr(ANCHORS)?.unwrap_or_default())
     }
 
     pub fn set_anchors(&mut self, anchors: &[Anchor]) -> Result<(), ServiceError> {
+        self.set_attr(ANCHORS, (!anchors.is_empty()).then_some(anchors))
+    }
+
+    /// 在哪个表格的哪一格。没有写就是不在表格里。
+    pub fn cell(&self) -> Result<Option<TableCell>, ServiceError> {
+        self.attr(CELL)
+    }
+
+    pub fn set_cell(&mut self, cell: Option<&TableCell>) -> Result<(), ServiceError> {
+        self.set_attr(CELL, cell)
+    }
+
+    fn attr<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, ServiceError> {
         let mut attrs: Map<String, Value> = record::json(&self.attrs)?;
-        if anchors.is_empty() {
-            attrs.remove(ANCHORS);
-        } else {
-            let anchors = serde_json::to_value(anchors).expect("锚点都能写成 JSON");
-            attrs.insert(ANCHORS.to_owned(), anchors);
+        let value = attrs.remove(name).map(serde_json::from_value).transpose();
+        value.map_err(|_| record::corrupt())
+    }
+
+    fn set_attr(&mut self, name: &str, value: Option<impl Serialize>) -> Result<(), ServiceError> {
+        let mut attrs: Map<String, Value> = record::json(&self.attrs)?;
+        match value {
+            Some(value) => {
+                let value = serde_json::to_value(value).expect("都能写成 JSON");
+                attrs.insert(name.to_owned(), value);
+            }
+            None => drop(attrs.remove(name)),
         }
         self.attrs = Value::Object(attrs).to_string();
         Ok(())

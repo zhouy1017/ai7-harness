@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ids::{BookId, ChapterId, IntentId, ManuscriptId, ParagraphId, WriteId},
+    ids::{BookId, ChapterId, IntentId, ManuscriptId, ParagraphId, SourceId, WriteId},
     message::DataVersion,
     page::{Cursor, Page},
     position::Position,
@@ -49,6 +49,27 @@ pub struct Paragraph {
     pub chapter: Option<Chapter>,
     /// 夹在文字中间、编辑器不能改的东西，按位置排。改字以后由服务挪，前端不用报。
     pub anchors: Vec<Anchor>,
+    /// 在哪个表格的哪一格。空的是不在表格里。表格只读，改它报 `EDIT_INVALID` 的 `read_only`。
+    pub cell: Option<TableCell>,
+}
+
+/// 表格里的一格。同一格的几段，这里都一样；表格的几段在稿件里总是挨着的。
+///
+/// 没有字也没有图的格子不成段，所以这里带着表格一共几行几列，前端照着把空格子补上。
+/// 表格里再套的表格，不另算，按外层的那一格。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct TableCell {
+    /// 原件的这一部分里第几个表格，从 0 起。
+    pub table: u32,
+    pub rows: u32,
+    pub columns: u32,
+    /// 第几行、第几列，从 0 起。合并过的格子，是左上角那一格。
+    pub row: u32,
+    pub column: u32,
+    /// 占几行、几列，没有合并的是 1。
+    pub row_span: u32,
+    pub column_span: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -75,9 +96,10 @@ pub enum Anchored {
     Note {
         note: ParagraphId,
     },
-    /// 图片。
+    /// 图片。`original` 是在哪一份原件里：稿次不止一个时，各稿的编号会重。内容用 [`ReadImage`] 取。
     Image {
         source: String,
+        original: SourceId,
     },
     /// 域，如页码、目录。`end` 以前是它显示的文字。
     Field {
@@ -101,6 +123,98 @@ pub enum Anchored {
     Other {
         source: String,
     },
+}
+
+/// 从收下的原件里取一张图。只读那一张，不解开别的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadImage {
+    pub manuscript: ManuscriptId,
+    /// 和 `source` 一起，照锚点里的给。
+    pub original: SourceId,
+    /// 锚点所在的那一段属于哪一部分：正文和脚注的图各编各的号。
+    pub part: Part,
+    pub source: String,
+}
+
+/// 一张图最大多少字节。写成 base64 以后，连同外面的几个字，还装得进一帧。
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
+/// 显示不了不算出错：稿件照样能看能改，图的位置写一句为什么，导出时原样保留。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OriginalImage {
+    /// `data` 是 base64，前端拼成 `data:` 地址就能显示。
+    Shown {
+        media_type: ImageType,
+        data: String,
+    },
+    NotShown {
+        why: NotShownWhy,
+    },
+}
+
+/// 页面能直接显示的几种。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum ImageType {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/gif")]
+    Gif,
+    #[serde(rename = "image/bmp")]
+    Bmp,
+    #[serde(rename = "image/webp")]
+    Webp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum NotShownWhy {
+    /// 超过 [`MAX_IMAGE_BYTES`]。
+    TooLarge,
+    /// 不是页面能显示的那几种，如 WMF、EMF。
+    Format,
+    /// 图不在文件里，只记着一个地址。没有去取。
+    Outside,
+    /// 原件里找不到这张图。
+    Missing,
+}
+
+impl OriginalImage {
+    /// 太大的不装进来，说明原因。
+    pub fn of(media_type: ImageType, bytes: &[u8]) -> Self {
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Self::NotShown {
+                why: NotShownWhy::TooLarge,
+            };
+        }
+        Self::Shown {
+            media_type,
+            data: base64(bytes),
+        }
+    }
+}
+
+/// 只有这一处用，不为它加依赖。
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let bits = (0..3).fold(0, |bits, nth| {
+            bits << 8 | u32::from(three.get(nth).copied().unwrap_or(0))
+        });
+        for nth in 0..4 {
+            let digit = DIGITS[(bits >> (18 - 6 * nth)) as usize & 63];
+            text.push(if nth <= three.len() {
+                digit as char
+            } else {
+                '='
+            });
+        }
+    }
+    text
 }
 
 /// 提交编辑：要么都写下，要么都不写。
@@ -187,6 +301,8 @@ pub struct NewParagraph {
 #[serde(deny_unknown_fields)]
 pub struct UndoEdit {
     pub manuscript: ManuscriptId,
+    /// 读 [`EditHistory`] 时的版本号。对不上就报 `EDIT_STALE` 的 `history_changed`：
+    /// 只动标记的一步也算，不会把编辑没打算撤的那一步撤掉。
     pub base: DataVersion,
     /// 这一次撤销自己的号。
     pub intent: IntentId,
@@ -200,7 +316,10 @@ pub struct ReadEditHistory {
     pub manuscript: ManuscriptId,
 }
 
-/// 现在能撤销什么、能重做什么。应答里的版本号是“正文与结构”分区的。
+/// 现在能撤销什么、能重做什么。
+///
+/// 应答里的版本号是“正文与结构”和“标记与处置”两个分区的版本之和：两个都只增不减，
+/// 哪个动了它都会变，和没变时一定不同。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct EditHistory {
     pub undo: Option<EditStep>,
@@ -224,6 +343,8 @@ pub enum EditKind {
     ReplaceAll,
     /// 处置标记，一条或者一批。
     Decide,
+    /// 加上、改动或者删掉标记。
+    Mark,
     Undo,
 }
 
@@ -345,4 +466,36 @@ pub struct LocalDraft {
 pub struct DraftParagraph {
     pub id: ParagraphId,
     pub text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_written_as_base64() {
+        for (bytes, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"\xfb\xff\xfe\x00", "+//+AA=="),
+        ] {
+            assert_eq!(base64(bytes), text);
+        }
+    }
+
+    /// 最大的一张也装得进一帧，再大一个字节就不装。
+    #[test]
+    fn the_largest_image_fits_in_a_frame() {
+        let mut bytes = vec![0xff; MAX_IMAGE_BYTES];
+        let largest = OriginalImage::of(ImageType::Png, &bytes);
+        assert!(matches!(largest, OriginalImage::Shown { .. }));
+        let frame = crate::frame::encode(&largest).unwrap();
+        assert!(frame.len() + 1024 < crate::frame::MAX_FRAME_BYTES as usize);
+        bytes.push(0);
+        let why = NotShownWhy::TooLarge;
+        let over = OriginalImage::of(ImageType::Png, &bytes);
+        assert_eq!(over, OriginalImage::NotShown { why });
+    }
 }

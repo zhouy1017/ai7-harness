@@ -12,7 +12,7 @@
 use ai7_protocol::{
     error::{EditInvalid, ErrorKind, NotImplemented, ServiceError},
     ids::{EditId, IntentId, ManuscriptId, MarkId, ParagraphId},
-    message::Area,
+    message::{Area, DataVersion},
     ops::manuscript::{Anchored, CommitEdit, EditChange, EditKind, TextChange},
     position::Position,
 };
@@ -21,7 +21,7 @@ use ai7_store::{
     queue::{Write, version},
 };
 use ai7_text::{Edit, PositionError, TextRange, carry};
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use crate::{
@@ -102,6 +102,18 @@ impl Step {
         let end = start + removed.encode_utf16().count() as u32;
         Edit::replace(TextRange::new(*start, end), inserted)
     }
+}
+
+/// 撤销历史现在是第几版：正文和标记两个分区的版本之和。读 `manuscript.history` 时答的，和撤销时要核对的，
+/// 都是它。
+///
+/// 只看正文不够：打了字，再成批拒绝几条建议，正文没有变，最后一步却已经是拒绝，照旧的历史撤销会撤掉打的字。
+/// 不用操作日志的行号，因为前端得知道什么时候该重读，通知里只有各个分区的版本。
+pub fn history_version(connection: &Connection) -> Result<DataVersion, ServiceError> {
+    let text = version(connection, None, Area::Text)?;
+    Ok(DataVersion(
+        text.0 + version(connection, None, Area::Marks)?.0,
+    ))
 }
 
 /// 核对依据版本，再按顺序做完全部改动。任何一项用不上就报错，由调用方退回整个事务。

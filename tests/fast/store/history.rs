@@ -1,7 +1,10 @@
 //! 来历、删除记号和停用的段号，由库自己记，业务代码忘不掉。
 
 use ai7_protocol::error::{ErrorKind, StorageFailed};
-use ai7_store::{history, not_written, queue::Store};
+use ai7_store::{
+    history, not_written,
+    queue::{Store, Write},
+};
 use ai7_text::{Half, Seam, TextRange};
 use rusqlite::params;
 
@@ -345,6 +348,148 @@ fn append_only_tables_refuse_to_be_rewritten() {
             "{sql}"
         );
     }
+}
+
+/// 把稿件里的字依次改成这几样。
+fn revise(fixture: &Fixture, texts: &[&str]) {
+    for text in texts {
+        let sql = format!("UPDATE paragraphs SET text = '{text}'");
+        fixture.sql(&sql).unwrap();
+    }
+}
+
+/// 一小段一小段清完。
+fn clean(fixture: &Fixture, rows: u32) {
+    let mut after = Some(0);
+    while let Some(seq) = after {
+        let next =
+            move |write: &mut Write<'_>| history::clean(write, seq, rows).map_err(not_written);
+        after = fixture.book.run(next).unwrap();
+    }
+}
+
+fn note(fixture: &Fixture) {
+    let last = fixture.one("SELECT max(seq) FROM record_history");
+    let note = move |write: &mut Write<'_>| history::note_copy(write, last).map_err(not_written);
+    fixture.book.run(note).unwrap();
+}
+
+/// 清来历只清副本里不会有的；硬删不该删的，库不答应。一次清几行，结果都一样。
+#[test]
+fn only_revisions_no_copy_can_hold_are_cleaned() {
+    for rows in [1, 2, 1000] {
+        let fixture = Fixture::new(&["秋夜"]);
+        let id = fixture.paragraphs[0].to_string();
+        revise(&fixture, &["甲", "乙"]);
+        // 离开过的一份停在“乙”。
+        note(&fixture);
+        let away: Vec<u8> = fixture.one("SELECT rev FROM paragraphs");
+        revise(&fixture, &["丙", "丁"]);
+        fixture.sql("DELETE FROM paragraphs").unwrap();
+        clean(&fixture, rows);
+
+        let left = steps(&fixture, &id);
+        let kept: Vec<_> = left.iter().map(|step| (step.1.clone(), step.2)).collect();
+        let gone: Vec<u8> = fixture.one("SELECT rev FROM tombstones");
+        assert_eq!(kept, [(away, false), (gone, true)], "一次 {rows} 行");
+        clean(&fixture, rows);
+        assert_eq!(steps(&fixture, &id).len(), 2, "再清一遍没有可清的");
+        for seq in ["min", "max"] {
+            let sql = format!(
+                "DELETE FROM record_history WHERE seq = (SELECT {seq}(seq) FROM record_history)"
+            );
+            fixture.sql(&sql).unwrap_err();
+        }
+    }
+}
+
+/// 清前清后，和一份旧副本比，谁新谁旧、是不是都改过，说法不变。
+#[test]
+fn cleaning_does_not_change_what_a_merge_decides() {
+    let ours = Fixture::new(&["秋夜"]);
+    let id = ours.paragraphs[0].to_string();
+    revise(&ours, &["甲", "乙"]);
+    note(&ours);
+    let old = Fixture::new(&[]);
+    take(&old, &ours, &id, false);
+    let rev = |fixture: &Fixture| -> Vec<u8> { fixture.one("SELECT rev FROM paragraphs") };
+    let knows = |fixture: &Fixture, rev: &[u8]| {
+        steps(fixture, &id).iter().any(|(_, known, _)| known == rev)
+    };
+    revise(&ours, &["丙", "丁"]);
+    let followed = |ours: &Fixture, old: &Fixture| (knows(ours, &rev(old)), knows(old, &rev(ours)));
+    for change_there in [false, true] {
+        if change_there {
+            revise(&old, &["戊"]);
+        }
+        let before = followed(&ours, &old);
+        clean(&ours, 1000);
+        clean(&old, 1000);
+        assert_eq!(followed(&ours, &old), before);
+        assert_eq!(before, (!change_there, false));
+    }
+}
+
+/// 抄来的、存着内容的，以及合并时选了自己的、后面只跟着抄来的行的，都不清。
+#[test]
+fn borrowed_rows_and_kept_wording_are_never_cleaned() {
+    let fixture = Fixture::new(&["秋夜"]);
+    let id = fixture.paragraphs[0].to_string();
+    fixture
+        .sql(&format!(
+            "INSERT INTO record_history (record, kind, rev, borrowed) VALUES
+                 ('{id}', 'paragraph', x'01', 1), ('{id}', 'paragraph', x'02', 1);
+             INSERT INTO rules (id, layer, kind, text) VALUES ('规', 'book', 'style', '用“的”');
+             UPDATE rules SET text = '用“地”';"
+        ))
+        .unwrap();
+    let now: Vec<u8> = fixture.one("SELECT rev FROM paragraphs");
+    clean(&fixture, 1000);
+    let left = steps(&fixture, &id);
+    assert_eq!(left.len(), 3);
+    assert_eq!(left[0].1, now, "编辑留下的仍是自己的这一版");
+    assert_eq!(steps(&fixture, "规").len(), 2);
+    for refused in ["borrowed = 1", "content IS NOT NULL", "borrowed = 0"] {
+        let sql = format!("DELETE FROM record_history WHERE {refused}");
+        fixture.sql(&sql).unwrap_err();
+    }
+    // 这边又改了：自己的那一行可以清，抄来的仍留着。
+    revise(&fixture, &["甲"]);
+    clean(&fixture, 1000);
+    let left = steps(&fixture, &id);
+    assert_eq!(left.len(), 3);
+    assert!(left.iter().all(|step| step.1 != now));
+}
+
+/// 给别的段腾位置不算改了这一段；编辑自己挪的仍然算。
+#[test]
+fn making_room_is_not_a_change_but_a_move_is() {
+    let fixture = Fixture::new(&["秋夜", "影的告别"]);
+    let id = fixture.paragraphs[1].to_string();
+    let rev =
+        || -> Vec<u8> { fixture.one(&format!("SELECT rev FROM paragraphs WHERE id = '{id}'")) };
+    let before = rev();
+    let shift = "UPDATE paragraphs SET place = place + 65536, shifts = shifts + 1";
+    fixture.sql(shift).unwrap();
+    assert_eq!((steps(&fixture, &id).len(), rev()), (1, before));
+    // 腾位置的同时改了字，照样算。
+    fixture
+        .sql(&format!("{shift}, text = '求乞者' WHERE id = '{id}'"))
+        .unwrap();
+    fixture
+        .sql(&format!(
+            "UPDATE paragraphs SET place = 1 WHERE id = '{id}'"
+        ))
+        .unwrap();
+    assert_eq!(steps(&fixture, &id).len(), 3);
+    // 停用的段也能让，不留来历。
+    fixture
+        .sql(&format!(
+            "DELETE FROM paragraphs WHERE id = '{id}';
+             UPDATE retired_paragraphs SET place = place + 65536;"
+        ))
+        .unwrap();
+    assert_eq!(steps(&fixture, &id).len(), 4);
 }
 
 /// 规则每改一次成一个新版，旧版的内容要读得到。本社库和书库里的规则表是同一个样子。

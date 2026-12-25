@@ -6,13 +6,17 @@
 
 import json
 import random
+import re
 import shutil
 import subprocess
 import time
 import uuid
 import zipfile
+from pathlib import Path
 
-PROTOCOL = 4
+# 每次改协议都会变，从源码里取，免得这里忘了跟着改。
+PROTOCOL = int(re.search(r"PROTOCOL_VERSION: u32 = (\d+);",
+                         (Path(__file__).parents[2] / "crates/ai7-protocol/src/lib.rs").read_text("utf-8"))[1])
 STARTS = 10
 SAVES = 40
 # 自拟的句子，拼成任意长的合成稿。
@@ -88,7 +92,7 @@ class Service:
 
     def usable(self):
         """书库能用了：书目读得出来。返回那部稿件，和从启动到现在的毫秒数。"""
-        outcome, _, _ = self.read("library.books", {"search": None, "order": "recent", "shelf": "in_use", "after": None})
+        outcome, _, _ = self.read("library.books", {"search": None, "filter": {}, "order": "recent", "shelf": "in_use", "after": None})
         return outcome["data"]["value"]["items"][0]["manuscript"], (time.perf_counter() - self.began) * 1000
 
     def close(self):

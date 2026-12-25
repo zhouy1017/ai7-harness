@@ -6,6 +6,7 @@ import { type Host, toFailure } from "../transport/host";
 import { Cache } from "./cache";
 import { errorNotice, type Notice, type Steps } from "./nextStep";
 import { Operations } from "./operations";
+import { RECENT_BOOKS } from "./recentBooks";
 import { keyOf, type Route } from "./routes";
 import { Store } from "./store";
 
@@ -148,10 +149,7 @@ export class App {
     if (this.#opening) return;
     this.#opening = true;
     try {
-      const books = await this.client.read({
-        name: "library.books",
-        params: { search: null, order: "recent", shelf: "in_use", after: null },
-      });
+      const books = await this.client.read(RECENT_BOOKS);
       const last = books?.value.items[0];
       if (this.route.value) return;
       if (last) this.open(last);

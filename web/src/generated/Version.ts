@@ -7,7 +7,11 @@ export type Version = { id: VersionId, kind: VersionKind, name: string, note: st
 /**
  * 属于哪一稿。
  */
-round: RoundId | null, characters: number, paragraphs: number, 
+round: RoundId | null, 
+/**
+ * 现在定为发稿的就是这一版。
+ */
+is_final: boolean, characters: number, paragraphs: number, 
 /**
  * Unix 秒。
  */

@@ -3,6 +3,7 @@ import type { BookDetail } from "./BookDetail";
 import type { BookSummary } from "./BookSummary";
 import type { ChapterDifference } from "./ChapterDifference";
 import type { CredentialStatus } from "./CredentialStatus";
+import type { Credit } from "./Credit";
 import type { EditHistory } from "./EditHistory";
 import type { ExportPreview } from "./ExportPreview";
 import type { FoundInManuscript } from "./FoundInManuscript";
@@ -17,6 +18,7 @@ import type { MarkDecision } from "./MarkDecision";
 import type { MarkReply } from "./MarkReply";
 import type { MergeBook } from "./MergeBook";
 import type { MergeConflict } from "./MergeConflict";
+import type { OriginalImage } from "./OriginalImage";
 import type { OutlineItem } from "./OutlineItem";
 import type { Page } from "./Page";
 import type { Paragraph } from "./Paragraph";
@@ -29,6 +31,7 @@ import type { Restored } from "./Restored";
 import type { ReturnPreview } from "./ReturnPreview";
 import type { Round } from "./Round";
 import type { RoundRemoval } from "./RoundRemoval";
+import type { Series } from "./Series";
 import type { SystemStatus } from "./SystemStatus";
 import type { TextChanges } from "./TextChanges";
 import type { Version } from "./Version";
@@ -36,4 +39,4 @@ import type { Version } from "./Version";
 /**
  * 读操作的结果，名字与操作相同。
  */
-export type ReadData = { "name": "system.status", "value": SystemStatus } | { "name": "library.books", "value": Page<BookSummary> } | { "name": "library.book", "value": BookDetail } | { "name": "library.people", "value": Page<Person> } | { "name": "library.removal", "value": RemovalImpact } | { "name": "manuscript.paragraphs", "value": ParagraphPage } | { "name": "manuscript.changes", "value": TextChanges } | { "name": "manuscript.outline", "value": Page<OutlineItem> } | { "name": "manuscript.find", "value": FoundInManuscript } | { "name": "manuscript.history", "value": EditHistory } | { "name": "versions.list", "value": Page<Version> } | { "name": "versions.rounds", "value": Page<Round> } | { "name": "versions.text", "value": Page<Paragraph> } | { "name": "versions.compare", "value": Page<ChapterDifference> } | { "name": "versions.compare_chapter", "value": Page<ParagraphDifference> } | { "name": "versions.restores", "value": Array<Restored> } | { "name": "versions.restore_preview", "value": RestorePreview } | { "name": "versions.return_preview", "value": ReturnPreview } | { "name": "versions.round_removal", "value": RoundRemoval } | { "name": "marks.page", "value": Page<Mark> } | { "name": "marks.next", "value": Mark | null } | { "name": "marks.counts", "value": MarkCounts } | { "name": "marks.decisions", "value": Page<MarkDecision> } | { "name": "marks.replies", "value": Page<MarkReply> } | { "name": "import.chapters", "value": Page<ImportChapter> } | { "name": "import.issues", "value": Page<ImportIssue> } | { "name": "import.text", "value": ImportText } | { "name": "import.receipt", "value": ImportReceipt } | { "name": "export.preview", "value": ExportPreview } | { "name": "merge.books", "value": Page<MergeBook> } | { "name": "merge.conflicts", "value": Page<MergeConflict> } | { "name": "credential.status", "value": CredentialStatus } | { "name": "legacy.find", "value": LegacyFound };
+export type ReadData = { "name": "system.status", "value": SystemStatus } | { "name": "library.books", "value": Page<BookSummary> } | { "name": "library.book", "value": BookDetail } | { "name": "library.people", "value": Page<Person> } | { "name": "library.credits", "value": Page<Credit> } | { "name": "library.series", "value": Page<Series> } | { "name": "library.removal", "value": RemovalImpact } | { "name": "manuscript.paragraphs", "value": ParagraphPage } | { "name": "manuscript.changes", "value": TextChanges } | { "name": "manuscript.outline", "value": Page<OutlineItem> } | { "name": "manuscript.find", "value": FoundInManuscript } | { "name": "manuscript.history", "value": EditHistory } | { "name": "manuscript.image", "value": OriginalImage } | { "name": "versions.list", "value": Page<Version> } | { "name": "versions.rounds", "value": Page<Round> } | { "name": "versions.text", "value": Page<Paragraph> } | { "name": "versions.compare", "value": Page<ChapterDifference> } | { "name": "versions.compare_chapter", "value": Page<ParagraphDifference> } | { "name": "versions.restores", "value": Array<Restored> } | { "name": "versions.restore_preview", "value": RestorePreview } | { "name": "versions.return_preview", "value": ReturnPreview } | { "name": "versions.round_removal", "value": RoundRemoval } | { "name": "marks.page", "value": Page<Mark> } | { "name": "marks.next", "value": Mark | null } | { "name": "marks.counts", "value": MarkCounts } | { "name": "marks.decisions", "value": Page<MarkDecision> } | { "name": "marks.replies", "value": Page<MarkReply> } | { "name": "import.chapters", "value": Page<ImportChapter> } | { "name": "import.issues", "value": Page<ImportIssue> } | { "name": "import.text", "value": ImportText } | { "name": "import.receipt", "value": ImportReceipt } | { "name": "export.preview", "value": ExportPreview } | { "name": "merge.books", "value": Page<MergeBook> } | { "name": "merge.conflicts", "value": Page<MergeConflict> } | { "name": "credential.status", "value": CredentialStatus } | { "name": "legacy.find", "value": LegacyFound };

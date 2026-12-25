@@ -60,6 +60,8 @@ operations! {
         "library.books" Books(library::ReadBooks),
         "library.book" Book(library::ReadBook),
         "library.people" People(library::ReadPeople),
+        "library.credits" Credits(library::ReadCredits),
+        "library.series" SeriesList(library::ReadSeries),
         "library.removal" BookRemoval(library::ReadBook),
 
         "manuscript.paragraphs" Paragraphs(manuscript::ReadParagraphs),
@@ -68,6 +70,8 @@ operations! {
         "manuscript.outline" Outline(manuscript::ReadOutline),
         "manuscript.find" Find(manuscript::FindInManuscript),
         "manuscript.history" EditHistory(manuscript::ReadEditHistory),
+        /// 原件里的一张图。原件收下就不改，版本号恒为 0。
+        "manuscript.image" Image(manuscript::ReadImage),
 
         "versions.list" Versions(versions::ReadVersions),
         "versions.rounds" Rounds(versions::ReadRounds),
@@ -112,6 +116,8 @@ results! {
         "library.books" Books(Page<library::BookSummary>),
         "library.book" Book(library::BookDetail),
         "library.people" People(Page<library::Person>),
+        "library.credits" Credits(Page<library::Credit>),
+        "library.series" SeriesList(Page<library::Series>),
         "library.removal" BookRemoval(library::RemovalImpact),
 
         "manuscript.paragraphs" Paragraphs(manuscript::ParagraphPage),
@@ -119,6 +125,7 @@ results! {
         "manuscript.outline" Outline(Page<manuscript::OutlineItem>),
         "manuscript.find" Find(manuscript::FoundInManuscript),
         "manuscript.history" EditHistory(manuscript::EditHistory),
+        "manuscript.image" Image(manuscript::OriginalImage),
 
         "versions.list" Versions(Page<versions::Version>),
         "versions.rounds" Rounds(Page<versions::Round>),

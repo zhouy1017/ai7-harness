@@ -15,10 +15,34 @@ use crate::{
 pub struct ReadBooks {
     /// 书名、作者、责编（包括以前用过的名字）、书系里有这几个字的。空的是全部。
     pub search: Option<String>,
+    /// 筛选。和搜索一起给，两样都要符合。
+    pub filter: BookFilter,
     pub order: BookOrder,
     /// 要在用的，还是删掉以后还能恢复的。
     pub shelf: BookShelf,
     pub after: Option<Cursor>,
+}
+
+/// 只要符合的书，给了几项就都要符合。空的是不筛。能选的从 `library.credits` 和 `library.series` 取。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct BookFilter {
+    pub author: Option<Credited>,
+    pub editor: Option<Credited>,
+    pub series: Option<SeriesId>,
+}
+
+/// 书目上署着的一个名字。同名的两个人是两条。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum Credited {
+    Person {
+        person: PersonId,
+    },
+    /// 旧版带来、还没拆成人的那一段文字，一字不差。拆成人的书不再算在里面。
+    Text {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
@@ -163,6 +187,45 @@ pub struct Person {
     pub name: String,
     pub former_names: Vec<String>,
     /// 参与了几本书。
+    pub books: u32,
+}
+
+/// 在用的书上署着哪些作者，或者哪些责编，供筛选时选。按名字排，一次一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadCredits {
+    pub role: CreditRole,
+    pub after: Option<Cursor>,
+}
+
+/// 能按哪一种人筛选。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CreditRole {
+    Author,
+    Editor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Credit {
+    pub who: Credited,
+    pub name: String,
+    /// 有几本在用的书。
+    pub books: u32,
+}
+
+/// 有哪些书系，按名字排，一次一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadSeries {
+    pub after: Option<Cursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Series {
+    pub id: SeriesId,
+    pub name: String,
+    /// 有几本在用的书。
     pub books: u32,
 }
 

@@ -182,11 +182,59 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
             request(Call::Read {
                 op: ReadOp::Books(ReadBooks {
                     search: Some("朝花".into()),
+                    filter: BookFilter {
+                        author: Some(Credited::Person { person: id(31) }),
+                        editor: Some(Credited::Text {
+                            text: "李四、王五".into(),
+                        }),
+                        series: Some(id(27)),
+                    },
                     order: BookOrder::Title,
                     shelf: BookShelf::InUse,
                     after: Some(Cursor("后一页".into())),
                 }),
                 known: None,
+            }),
+        ),
+        (
+            "request_credits",
+            request(Call::Read {
+                op: ReadOp::Credits(ReadCredits {
+                    role: CreditRole::Editor,
+                    after: None,
+                }),
+                known: None,
+            }),
+        ),
+        (
+            "request_series",
+            request(Call::Read {
+                op: ReadOp::SeriesList(ReadSeries { after: None }),
+                known: None,
+            }),
+        ),
+        (
+            "request_image",
+            request(Call::Read {
+                op: ReadOp::Image(ReadImage {
+                    manuscript: id(2),
+                    original: id(32),
+                    part: Part::Body,
+                    source: "rId5".into(),
+                }),
+                known: None,
+            }),
+        ),
+        (
+            "request_undo",
+            request(Call::Write {
+                op: WriteOp::Undo(UndoEdit {
+                    manuscript: id(2),
+                    base: DataVersion(7),
+                    intent: id(33),
+                    undoes: id(9),
+                }),
+                write_id: id(4),
             }),
         ),
         (
@@ -430,6 +478,75 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
             }),
         ),
         (
+            "response_credits",
+            response(Outcome::Read {
+                data: ReadData::Credits(Page {
+                    items: vec![
+                        Credit {
+                            who: Credited::Person { person: id(31) },
+                            name: "李四".into(),
+                            books: 2,
+                        },
+                        Credit {
+                            who: Credited::Text {
+                                text: "李四、王五".into(),
+                            },
+                            name: "李四、王五".into(),
+                            books: 1,
+                        },
+                    ],
+                    unreadable: vec![],
+                    next: None,
+                }),
+                version: DataVersion(1),
+            }),
+        ),
+        (
+            "response_series",
+            response(Outcome::Read {
+                data: ReadData::SeriesList(Page {
+                    items: vec![Series {
+                        id: id(27),
+                        name: "鲁迅作品".into(),
+                        books: 3,
+                    }],
+                    unreadable: vec![],
+                    next: None,
+                }),
+                version: DataVersion(1),
+            }),
+        ),
+        (
+            "response_image",
+            response(Outcome::Read {
+                data: ReadData::Image(OriginalImage::of(ImageType::Png, b"\x89PNG")),
+                version: DataVersion(0),
+            }),
+        ),
+        (
+            "response_image_not_shown",
+            response(Outcome::Read {
+                data: ReadData::Image(OriginalImage::NotShown {
+                    why: NotShownWhy::Format,
+                }),
+                version: DataVersion(0),
+            }),
+        ),
+        (
+            "response_history",
+            response(Outcome::Read {
+                data: ReadData::EditHistory(EditHistory {
+                    undo: Some(EditStep {
+                        intent: id(9),
+                        kind: EditKind::Mark,
+                        at: 1_766_620_800,
+                    }),
+                    redo: None,
+                }),
+                version: DataVersion(7),
+            }),
+        ),
+        (
             "response_paragraphs",
             response(Outcome::Read {
                 data: ReadData::Paragraphs(ParagraphPage {
@@ -455,7 +572,23 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                                 at: 4,
                                 what: Anchored::CommentEnd { source: "4".into() },
                             },
+                            Anchor {
+                                at: 4,
+                                what: Anchored::Image {
+                                    source: "rId5".into(),
+                                    original: id(32),
+                                },
+                            },
                         ],
+                        cell: Some(TableCell {
+                            table: 0,
+                            rows: 3,
+                            columns: 2,
+                            row: 1,
+                            column: 0,
+                            row_span: 1,
+                            column_span: 2,
+                        }),
                     }],
                 }),
                 version: DataVersion(4),
@@ -480,7 +613,8 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                             start: 0,
                             end: 2,
                         },
-                        placed: true,
+                        placed: false,
+                        conflict: Some(id(23)),
                         quote: "秋夜".into(),
                         replacement: None,
                         body: Some("跨两段".into()),
@@ -496,7 +630,10 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                             place: Some(1),
                             size: 2,
                         }),
-                        returned: false,
+                        returned: Some(MarkReturned {
+                            why: ReturnedWhy::Edited,
+                            kept: id(11),
+                        }),
                         replies: 0,
                         created_at: 1_766_620_800,
                     }],
@@ -504,6 +641,19 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                     next: None,
                 }),
                 version: DataVersion(3),
+            }),
+        ),
+        (
+            "response_restore_preview",
+            response(Outcome::Read {
+                data: ReadData::RestorePreview(RestorePreview {
+                    basis: basis(),
+                    paragraphs: 3,
+                    reopened: 2,
+                    edited: 1,
+                    unplaced: 0,
+                }),
+                version: DataVersion(2),
             }),
         ),
         (
@@ -643,6 +793,13 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                 DataVersion(3),
                 DataVersion(4),
             ))),
+        ),
+        (
+            "response_history_stale",
+            failed(ErrorKind::EditStale(EditStale::HistoryChanged {
+                base: DataVersion(7),
+                current: DataVersion(8),
+            })),
         ),
         (
             "response_undo_refused",

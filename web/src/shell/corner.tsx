@@ -4,6 +4,7 @@ import type { OperationKind } from "../generated/OperationKind";
 import { useApp, useRead } from "./context";
 import { errorText } from "./errorText";
 import type { Shown } from "./operations";
+import { RECENT_BOOKS } from "./recentBooks";
 import { useStore } from "./store";
 
 /** 多久没有动静，就换一句话，免得编辑以为卡住了。导入旧书最久停过约 1.2 秒。 */
@@ -115,10 +116,7 @@ function said({ operation, result, late }: Shown): string | undefined {
 function BookName({ book }: { book: BookId }) {
   const app = useApp();
   const opened = app.session(book)?.book.value;
-  const { value } = useRead({
-    name: "library.books",
-    params: { search: null, order: "recent", shelf: "in_use", after: null },
-  });
+  const { value } = useRead(RECENT_BOOKS);
   const found = opened ?? value?.items.find(({ id }) => id === book);
   return <b>{found ? `《${found.info.title}》：` : "有一本书："}</b>;
 }
