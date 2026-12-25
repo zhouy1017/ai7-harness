@@ -353,6 +353,11 @@ fn author_marks_kept_as_marks_are_answered_one_by_one() {
     assert!(written[1].1.starts_with("改过了。〔"));
     assert!(xml(&built.bytes, "word/commentsExtended.xml").contains("w15:done=\"1\""));
 
+    // 位置待确认的作者批注：原件里那一条照留。
+    book.marks[2].placed = false;
+    let built = book.export(ExportOptions::default());
+    assert_eq!(comments(&built.bytes).len(), 1);
+
     // 删掉作者的批注。
     book.marks.pop();
     let built = book.export(ExportOptions::default());

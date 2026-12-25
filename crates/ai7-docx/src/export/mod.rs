@@ -55,13 +55,16 @@ pub struct Origin {
     pub paragraph: ParagraphId,
 }
 
-/// 一条标记。位置待确认的不要交进来。
+/// 一条标记。稿件里还在的都交进来，处置过的、位置待确认的也交：
+/// 原作者的批注没有交进来，就当编辑删掉了，从文件里去掉。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
     pub id: MarkId,
     pub kind: MarkKind,
     pub state: MarkState,
     pub paragraph: ParagraphId,
+    /// 位置是认准的。没认准的不往外写；原件自带的批注照原样留着。
+    pub placed: bool,
     /// UTF-16 码元。
     pub start: u32,
     pub end: u32,
@@ -119,7 +122,7 @@ pub enum LeftOut {
     AsComment,
     /// 和另一条建议改的是同一处，又没有带批注，没有带出去。
     Overlapping,
-    /// 所在的段落已经不在了。
+    /// 所在的段落已经不在了，或者位置待确认。
     NoParagraph,
 }
 

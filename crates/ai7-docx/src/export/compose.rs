@@ -483,7 +483,22 @@ impl Work<'_> {
             if !wanted {
                 continue;
             }
-            let Some(&current) = self.index.get(&mark.paragraph) else {
+            let found = self.index.get(&mark.paragraph).filter(|_| mark.placed);
+            let Some(&current) = found else {
+                // 挂不上地方的原作者批注没法改写，原件里那一条照留。
+                if let (MarkKind::Comment, MarkSource::Author { name }) = (mark.kind, &mark.source)
+                    && marked
+                {
+                    let body = mark.body.as_deref().unwrap_or_default();
+                    let all = original.base.comments.iter().enumerate();
+                    let same = all
+                        .filter(|one| one.1.body == body && one.1.author == *name)
+                        .find(|one| !used.contains(&one.0));
+                    if let Some((at, annotation)) = same {
+                        used.insert(at);
+                        kept.extend(annotation.comment);
+                    }
+                }
                 out.left_out.push((mark.id, LeftOut::NoParagraph));
                 continue;
             };
