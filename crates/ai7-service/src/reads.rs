@@ -130,7 +130,9 @@ impl Reads {
                     ai7_manuscript::books::find(&*library.shelf.library().read()?, manuscript)
                 });
                 let book = book.await.expect("读线程出了未处理的错误")?;
-                Ok(Found::Paragraphs(books.get(book).await?, request))
+                let using = books.get(book).await?;
+                using.visit();
+                Ok(Found::Paragraphs(using, request))
             }
         }
     }

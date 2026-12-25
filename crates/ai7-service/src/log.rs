@@ -27,6 +27,8 @@ pub enum Entry<'a> {
     Operation(OperationKind, Duration, &'a OperationEnd),
     /// 久不用，关掉了它的库。
     BookClosed(BookId),
+    /// 书目上的字数没能更新，下次再试。没有书号的是连该看哪些书都没查出来。
+    NotCounted(Option<BookId>, &'a ServiceError),
     NotRecorded(&'a ServiceError),
     Stopped(&'a Stopped),
     /// 没处理的错误：在哪里，当时在做什么。错误说明里可能引用稿件文字，所以不记。
@@ -65,6 +67,13 @@ impl Display for Entry<'_> {
                 }
             }
             Self::BookClosed(book) => write!(f, "久不用，关掉 {book}"),
+            Self::NotCounted(book, error) => {
+                f.write_str("没能更新字数 ")?;
+                if let Some(book) = book {
+                    write!(f, "{book} ")?;
+                }
+                code(f, error)
+            }
             Self::NotRecorded(error) => {
                 f.write_str("没能记下正常关闭 ")?;
                 code(f, error)

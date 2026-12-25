@@ -14,6 +14,7 @@ use ai7_tests as _;
 mod activity;
 mod books;
 mod connection;
+mod counts;
 mod events;
 pub mod log;
 mod reads;

@@ -1,6 +1,598 @@
-//! 占位。做这一块的任务把它换成真的测试。
+//! 书、段落、稿次和版本的读写：过期不覆盖，存下的不走样，坏一条只少一条。
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+};
+
+use ai7_manuscript::{
+    books::{self, Book, BookInfo, ChangeBook, NewBook, Stage},
+    paragraphs::{self, ChangeParagraphs, Chapter, Paragraph, ParagraphChange, Part},
+    versions::{
+        self, Content, NewVersion, VersionInfo, VersionKind,
+        rounds::{self, NewRound, Origin, RoundInfo, Source},
+    },
+};
+use ai7_protocol::{
+    error::*,
+    ids::*,
+    message::{Area, DataVersion, WriteReceipt},
+};
+use ai7_store::{
+    not_written,
+    queue::{DataDir, Request, Store, Write},
+    shelf::Shelf,
+};
+use rusqlite::Connection;
+use serde_json::{Map, Value};
+
+pub struct Fixture {
+    pub path: PathBuf,
+    pub shelf: Shelf,
+    pub book: Arc<Store>,
+    pub id: BookId,
+    pub manuscript: ManuscriptId,
+}
+
+impl Fixture {
+    pub fn new(paragraphs: &[Paragraph]) -> Self {
+        Self::with(paragraphs, |_, _| Ok(()))
+    }
+
+    /// 建书时在同一个事务里再做 `more`，和导入一样。
+    pub fn with(
+        paragraphs: &[Paragraph],
+        more: impl FnOnce(&mut Write<'_>, ManuscriptId) -> Result<(), ServiceError>,
+    ) -> Self {
+        let path = ai7_tests::new_data_dir();
+        let shelf = Shelf::open(Arc::new(DataDir::lock(&path).unwrap()), |_| Ok(()));
+        let (id, manuscript) = (BookId::random(), ManuscriptId::random());
+        let new = NewBook {
+            info: BookInfo {
+                id,
+                title: "自拟".into(),
+                number: None,
+                series: None,
+                volume: None,
+                stage: None,
+            },
+            manuscript,
+            paragraphs,
+            original: None,
+        };
+        books::create_with(&shelf, &new, |write| more(write, manuscript)).unwrap();
+        Self {
+            book: shelf.book(id),
+            path,
+            shelf,
+            id,
+            manuscript,
+        }
+    }
+
+    pub fn change(
+        &self,
+        base: u64,
+        changes: Vec<ParagraphChange>,
+    ) -> Result<WriteReceipt, ServiceError> {
+        let change = ChangeParagraphs {
+            manuscript: self.manuscript,
+            base: DataVersion(base),
+            changes,
+        };
+        submit!(&self.book, WriteId::random(), change, paragraphs::change)
+    }
+
+    fn all(&self, part: Part) -> (Vec<Paragraph>, DataVersion) {
+        let mut reader = self.book.read().unwrap();
+        let (page, version) = paragraphs::page(&mut reader, self.manuscript, part, None).unwrap();
+        assert_eq!((page.unreadable, page.next), (vec![], None));
+        (page.items, version)
+    }
+
+    pub fn sql(&self, sql: &str) {
+        let sql = sql.to_owned();
+        let done = self
+            .book
+            .run(move |write| write.execute_batch(&sql).map_err(not_written));
+        done.unwrap();
+    }
+}
+
+/// 照服务的样子带写号写一次，等回执：`submit!(库, 写号, 参数, 写函数)`。
+macro_rules! submit {
+    ($store:expr, $id:expr, $op:expr, $change:path $(,)?) => {{
+        let op = $op;
+        let params = serde_json::to_value(&op).unwrap();
+        $crate::manuscript::send($store, $id, params, move |write| {
+            $change(write, &op).map(drop)
+        })
+    }};
+}
+pub(crate) use submit;
+
+pub fn send(
+    store: &Store,
+    write_id: WriteId,
+    op: Value,
+    change: impl Fn(&mut Write<'_>) -> Result<(), ServiceError> + Send + 'static,
+) -> Result<WriteReceipt, ServiceError> {
+    let (tell, told) = mpsc::channel();
+    store.write(Request {
+        write_id,
+        op: &op,
+        claim: Box::new(|| true),
+        change: Box::new(change),
+        done: Box::new(move |done| tell.send(done).unwrap()),
+    });
+    let done = told.recv().unwrap()?;
+    Ok(done.receipt.expect("带写号的都有回执"))
+}
+
+pub fn stale(base: u64, current: u64) -> ErrorKind {
+    ErrorKind::EditStale(EditStale::TextChanged {
+        base: DataVersion(base),
+        current: DataVersion(current),
+    })
+}
+
+/// 有前言、两章、层级、格式和脚注的一部稿件。
+fn manuscript() -> Vec<Paragraph> {
+    let chapter = |title: Option<&str>| {
+        Some(Chapter {
+            id: ChapterId::random(),
+            title: title.map(Into::into),
+        })
+    };
+    vec![
+        Paragraph::body("前言里的一段。"),
+        Paragraph {
+            level: 1,
+            chapter: chapter(None),
+            ..Paragraph::body("第一章\u{3000}秋夜")
+        },
+        Paragraph {
+            attrs: r#"{"style":"正文","notes":[{"at":3}]}"#.into(),
+            ..Paragraph::body("𠮷田说：“不去。”e\u{301}")
+        },
+        Paragraph {
+            level: 1,
+            chapter: chapter(Some("雪")),
+            ..Paragraph::body("第二章")
+        },
+        Paragraph::body(""),
+        Paragraph {
+            part: Part::Footnote,
+            ..Paragraph::body("脚注一。")
+        },
+    ]
+}
+
+fn texts(paragraphs: &[Paragraph]) -> Vec<&str> {
+    paragraphs.iter().map(|one| one.text.as_str()).collect()
+}
 
 #[test]
-fn placeholder() {
-    assert!(ai7_tests::task_id().is_some());
+fn what_goes_in_comes_out_unchanged() {
+    let all = manuscript();
+    let fixture = Fixture::new(&all);
+    assert_eq!(fixture.all(Part::Body), (all[..5].to_vec(), DataVersion(1)));
+    assert_eq!(fixture.all(Part::Footnote).0, all[5..]);
+    let library = fixture.shelf.library().read().unwrap();
+    let book = books::get(&library, fixture.id).unwrap();
+    // 脚注不算字数。
+    let characters: usize = all[..5].iter().map(|one| one.text.chars().count()).sum();
+    assert_eq!(book.characters, Some(characters as u32));
+    assert_eq!(book.paragraphs, Some(5));
+}
+
+#[test]
+fn a_write_returns_the_new_version_and_a_late_one_changes_nothing() {
+    let fixture = Fixture::new(&[Paragraph::body("秋夜")]);
+    let paragraph = fixture.all(Part::Body).0.remove(0);
+    let edit = |text: &str| {
+        vec![ParagraphChange::Replace(Paragraph {
+            text: text.into(),
+            ..paragraph.clone()
+        })]
+    };
+    let receipt = fixture.change(1, edit("秋夜改过")).unwrap();
+    let changed = &receipt.changed[0];
+    assert_eq!(
+        (changed.area, changed.version),
+        (Area::Text, DataVersion(2))
+    );
+    assert_eq!(changed.book, Some(fixture.id));
+
+    let late = fixture.change(1, edit("盖掉")).unwrap_err();
+    assert_eq!(late.kind, stale(1, 2));
+    let (now, version) = fixture.all(Part::Body);
+    assert_eq!((texts(&now), version), (vec!["秋夜改过"], DataVersion(2)));
+
+    // 同一个写号重发，拿回原来的回执，不写第二遍。
+    let again = ChangeParagraphs {
+        manuscript: fixture.manuscript,
+        base: DataVersion(2),
+        changes: vec![ParagraphChange::Insert {
+            after: None,
+            paragraphs: vec![Paragraph::body("只加一次")],
+        }],
+    };
+    let id = WriteId::random();
+    let first = submit!(&fixture.book, id, again.clone(), paragraphs::change).unwrap();
+    let second = submit!(&fixture.book, id, again, paragraphs::change).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(fixture.all(Part::Body).0.len(), 2);
+}
+
+/// 一项用不上，前面几项也不写。
+#[test]
+fn a_change_is_all_or_nothing() {
+    let all = manuscript();
+    let fixture = Fixture::new(&all);
+    let good = ParagraphChange::Remove(all[0].id);
+    let insert = |after, paragraph| ParagraphChange::Insert {
+        after: Some(after),
+        paragraphs: vec![paragraph],
+    };
+    let missing = ErrorKind::EditInvalid(EditInvalid::NoSuchParagraph);
+    let refused = ErrorKind::StorageFailed(StorageFailed::NothingWritten);
+    for (bad, expected) in [
+        (ParagraphChange::Remove(all[0].id), missing.clone()),
+        (
+            insert(ParagraphId::random(), Paragraph::body("无处可放")),
+            missing,
+        ),
+        // 正文不能排到脚注后面。
+        (insert(all[5].id, Paragraph::body("错位")), refused.clone()),
+        // 段号还在用。
+        (insert(all[1].id, all[2].clone()), refused.clone()),
+        (
+            ParagraphChange::Replace(Paragraph {
+                attrs: "不是 JSON".into(),
+                ..all[1].clone()
+            }),
+            refused,
+        ),
+    ] {
+        let error = fixture.change(1, vec![good.clone(), bad]).unwrap_err();
+        assert_eq!(error.kind, expected);
+    }
+    assert_eq!(fixture.change(1, vec![]).unwrap_err().kind, {
+        ErrorKind::EditInvalid(EditInvalid::NoChanges)
+    });
+    assert_eq!(fixture.all(Part::Body), (all[..5].to_vec(), DataVersion(1)));
+}
+
+#[test]
+fn a_removed_paragraph_takes_its_chapter_and_can_come_back() {
+    let all = manuscript();
+    let fixture = Fixture::new(&all);
+    let heading = all[3].clone();
+    fixture
+        .change(1, vec![ParagraphChange::Remove(heading.id)])
+        .unwrap();
+    let reader = fixture.book.read().unwrap();
+    let gone = paragraphs::get(&reader, heading.id).unwrap_err();
+    assert_eq!(
+        gone.kind,
+        ErrorKind::PositionInvalid(PositionInvalid::NoSuchParagraph)
+    );
+    drop(reader);
+    let (now, _) = fixture.all(Part::Body);
+    assert_eq!(now.iter().filter(|one| one.chapter.is_some()).count(), 1);
+
+    let back = ParagraphChange::Insert {
+        after: Some(all[2].id),
+        paragraphs: vec![heading],
+    };
+    fixture.change(2, vec![back]).unwrap();
+    assert_eq!(fixture.all(Part::Body).0, all[..5]);
+
+    // 一章改从别的段开始，不会一章开始两次。
+    let moved = ParagraphChange::Replace(Paragraph {
+        chapter: all[3].chapter.clone(),
+        ..all[4].clone()
+    });
+    fixture.change(3, vec![moved]).unwrap();
+    let (now, _) = fixture.all(Part::Body);
+    assert_eq!(now[3].chapter, None);
+    assert_eq!(now[4].chapter, all[3].chapter);
+}
+
+fn round(manuscript: ManuscriptId, base: u64, content: Content) -> NewRound {
+    NewRound {
+        manuscript,
+        base: DataVersion(base),
+        info: RoundInfo {
+            id: RoundId::random(),
+            name: None,
+            source: None,
+            version: VersionId::random(),
+            report: Map::new(),
+        },
+        number: None,
+        content,
+        received_at: None,
+        origins: vec![],
+    }
+}
+
+fn content(book: &Connection, version: VersionId) -> Vec<Paragraph> {
+    let page = versions::content(book, version, None).unwrap();
+    assert_eq!((page.unreadable, page.next), (vec![], None));
+    page.items
+}
+
+/// 收到的稿子原样留着，后来怎么改都不变；只把这个书库拿走，也读得全。
+#[test]
+fn a_round_stays_as_received_and_needs_no_other_store() {
+    let all = manuscript();
+    let text = Content::Current {
+        text: DataVersion(1),
+    };
+    let mut source = Map::new();
+    source.insert("format".into(), "docx".into());
+    let mut first = None;
+    let fixture = Fixture::with(&all, |write, manuscript| {
+        let mut new = round(manuscript, 0, text);
+        new.info.name = Some("初稿".into());
+        new.received_at = Some(1_700_000_000);
+        new.info.source = Some(Source {
+            id: "原件一".into(),
+            original: [7; 32],
+            converted: Some([8; 32]),
+            name: "自拟.doc".into(),
+            detail: source,
+        });
+        // 原件里一段，导入时拆成了两段。
+        new.origins = [(1, 0), (2, 7)]
+            .map(|(piece, starts_at)| Origin {
+                part: "body".into(),
+                number: 4,
+                piece,
+                starts_at,
+                paragraph: all[piece as usize].id,
+            })
+            .to_vec();
+        rounds::add(write, &new)?;
+        first = Some(new);
+        Ok(())
+    });
+    let first = first.unwrap();
+
+    // 旧库来的一稿，内容是给出来的，和现在的稿件没有关系。
+    let old = vec![Paragraph::body("旧稿"), all[2].clone()];
+    let second = round(fixture.manuscript, 1, Content::Given(old.clone()));
+    submit!(
+        &fixture.book,
+        WriteId::random(),
+        second.clone(),
+        rounds::add,
+    )
+    .unwrap();
+    let changes = [1, 2, 3].map(|at: usize| ParagraphChange::Remove(all[at].id));
+    fixture.change(1, changes.to_vec()).unwrap();
+
+    fixture.shelf.close(|_| Ok(())).unwrap();
+    let alone = fixture.path.join("只拿走这一个.sqlite");
+    std::fs::copy(
+        fixture.path.join(format!("books/{}.sqlite", fixture.id)),
+        &alone,
+    )
+    .unwrap();
+    let mut book = Connection::open(alone).unwrap();
+    let (page, version) = rounds::page(&mut book, fixture.manuscript, None).unwrap();
+    assert_eq!(version, DataVersion(2));
+    let [one, two] = &page.items[..] else {
+        panic!("应当有两稿：{page:?}");
+    };
+    assert_eq!(one.info, first.info);
+    assert_eq!((one.number, one.received_at), (1, 1_700_000_000));
+    assert_eq!((two.number, &two.info), (2, &second.info));
+    assert_eq!(content(&book, first.info.version), all);
+    assert_eq!(content(&book, second.info.version), old);
+
+    let origins = rounds::origins(&book, first.info.id, None).unwrap().items;
+    let found: Vec<_> = origins.iter().map(|(origin, _)| origin.clone()).collect();
+    assert_eq!(found, first.origins);
+    assert_eq!(origins[1].1, all[2].content_hash());
+
+    let (saved, _) = versions::page(&mut book, fixture.manuscript, None).unwrap();
+    let kinds: Vec<_> = saved.items.iter().map(|one| one.info.kind).collect();
+    assert_eq!(kinds, [VersionKind::Received; 2]);
+    assert_eq!(saved.items[1].info.name, "初稿");
+    assert_eq!(saved.items[1].paragraphs, 5);
+}
+
+fn version(manuscript: ManuscriptId, base: u64, content: Content) -> NewVersion {
+    NewVersion {
+        manuscript,
+        base: DataVersion(base),
+        info: VersionInfo {
+            id: VersionId::random(),
+            kind: VersionKind::Milestone,
+            name: "送审".into(),
+            note: Some("给主编看的".into()),
+            previous: Some(VersionId::random()),
+            round: None,
+            detail: Map::new(),
+        },
+        content,
+        created_at: None,
+    }
+}
+
+#[test]
+fn a_version_saves_what_the_editor_saw_and_stores_it_once() {
+    let all = manuscript();
+    let fixture = Fixture::new(&all);
+    let save = |base, content| {
+        let new = version(fixture.manuscript, base, content);
+        submit!(
+            &fixture.book,
+            WriteId::random(),
+            new.clone(),
+            versions::save,
+        )
+        .map(|_| new)
+    };
+    let current = |text| Content::Current {
+        text: DataVersion(text),
+    };
+    let count = |table: &str| -> i64 {
+        let reader = fixture.book.read().unwrap();
+        let sql = format!("SELECT count(*) FROM {table}");
+        reader.query_row(&sql, [], |row| row.get(0)).unwrap()
+    };
+    let first = save(0, current(1)).unwrap();
+    assert_eq!(
+        (count("paragraph_contents"), count("chapter_lists")),
+        (6, 3)
+    );
+
+    // 只改第一章里的一段：多存一段内容、一章清单。
+    let edited = Paragraph {
+        text: "改过".into(),
+        ..all[2].clone()
+    };
+    fixture
+        .change(1, vec![ParagraphChange::Replace(edited)])
+        .unwrap();
+    assert_eq!(save(1, current(1)).unwrap_err().kind, stale(1, 2));
+    assert_eq!(save(0, current(2)).unwrap_err().kind, stale(0, 1));
+    let second = save(1, current(2)).unwrap();
+    assert_eq!(
+        (count("paragraph_contents"), count("chapter_lists")),
+        (7, 4)
+    );
+
+    let mut reader = fixture.book.read().unwrap();
+    assert_eq!(content(&reader, first.info.id), all);
+    assert_eq!(content(&reader, second.info.id)[2].text, "改过");
+    let (page, _) = versions::page(&mut reader, fixture.manuscript, None).unwrap();
+    let infos: Vec<_> = page.items.into_iter().map(|one| one.info).collect();
+    assert_eq!(infos, [second.info, first.info], "新的在前");
+}
+
+/// 整本公开样书大小的内容分页取，跨章不重不漏。
+#[test]
+fn a_long_version_is_read_page_by_page() {
+    let long: Vec<_> = (0..1000)
+        .map(|number| Paragraph {
+            chapter: (number % 150 == 149).then(|| Chapter {
+                id: ChapterId::random(),
+                title: None,
+            }),
+            ..Paragraph::body(format!("第{number}段"))
+        })
+        .collect();
+    let mut id = None;
+    let fixture = Fixture::with(&long, |write, manuscript| {
+        let new = version(manuscript, 0, Content::Given(long.clone()));
+        id = Some(new.info.id);
+        versions::save(write, &new)
+    });
+    let reader = fixture.book.read().unwrap();
+    let (mut got, mut after, mut pages) = (Vec::new(), None, 0);
+    loop {
+        let page = versions::content(&reader, id.unwrap(), after.as_ref()).unwrap();
+        got.extend(page.items);
+        pages += 1;
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!((got, pages), (long, 5));
+}
+
+#[test]
+fn a_broken_record_hides_only_itself() {
+    let all = manuscript();
+    let fixture = Fixture::with(&all, |write, manuscript| {
+        // 同一个事务里写两次，后一次依据的是前一次写完的版本。
+        for base in 0..2 {
+            let new = round(manuscript, base, Content::Given(all.clone()));
+            rounds::add(write, &new)?;
+        }
+        Ok(())
+    });
+    let broken = all[1].id;
+    fixture.sql(&format!(
+        "UPDATE rounds SET report = '不是 JSON' WHERE number = 1;
+         UPDATE paragraphs SET format = 99 WHERE id = '{broken}';"
+    ));
+    let mut reader = fixture.book.read().unwrap();
+    let (page, _) = rounds::page(&mut reader, fixture.manuscript, None).unwrap();
+    assert_eq!((page.items.len(), page.unreadable.len()), (1, 1));
+    let body = Part::Body;
+    let (page, _) = paragraphs::page(&mut reader, fixture.manuscript, body, None).unwrap();
+    assert_eq!(page.items.len(), 4);
+    assert_eq!(page.unreadable, [broken.to_string()]);
+    drop(reader);
+    // 有读不出来的段，就不存版本：不能悄悄少一段。
+    let current = Content::Current {
+        text: DataVersion(1),
+    };
+    let new = version(fixture.manuscript, 1, current);
+    submit!(&fixture.book, WriteId::random(), new, versions::save).unwrap_err();
+}
+
+#[test]
+fn a_book_is_changed_only_from_the_latest_version() {
+    let fixture = Fixture::new(&[]);
+    let library = fixture.shelf.library();
+    let info = BookInfo {
+        id: fixture.id,
+        title: "改名".into(),
+        number: Some("甲-7".into()),
+        series: None,
+        volume: Some(2),
+        stage: Some(Stage::Published),
+    };
+    let change = |base, info: &BookInfo| {
+        let change = ChangeBook {
+            base: DataVersion(base),
+            info: info.clone(),
+        };
+        submit!(library, WriteId::random(), change, books::change)
+    };
+    let receipt = change(1, &info).unwrap();
+    assert_eq!(receipt.changed[0].version, DataVersion(2));
+    let late = BookInfo {
+        title: "盖掉".into(),
+        ..info.clone()
+    };
+    assert_eq!(change(1, &late).unwrap_err().kind, stale(1, 2));
+    let read: Book = books::get(&library.read().unwrap(), fixture.id).unwrap();
+    assert_eq!(read.info, info);
+    let nobody = BookInfo {
+        id: BookId::random(),
+        ..info
+    };
+    assert_eq!(
+        change(2, &nobody).unwrap_err().kind,
+        ErrorKind::NotFound(NotFound::Manuscript)
+    );
+}
+
+/// 给已有的书添一份原件：先登记，再放文件；放两次和放一次一样。
+#[test]
+fn an_original_is_registered_before_it_is_kept() {
+    let fixture = Fixture::new(&[]);
+    let from = fixture.path.join("返稿.docx");
+    std::fs::write(&from, "自拟的内容").unwrap();
+    let hash: ai7_store::digest::Hash = {
+        use sha2::Digest;
+        sha2::Sha256::digest("自拟的内容").into()
+    };
+    for _ in 0..2 {
+        books::keep_original(&fixture.shelf, fixture.id, &from, &hash).unwrap();
+    }
+    let kept = std::fs::read(fixture.shelf.dir().original(&hash)).unwrap();
+    assert_eq!(kept, "自拟的内容".as_bytes());
+    let nobody = books::keep_original(&fixture.shelf, BookId::random(), &from, &[1; 32]);
+    nobody.unwrap_err();
+    assert!(!fixture.shelf.dir().original(&[1; 32]).exists());
 }
