@@ -18,7 +18,7 @@ use ai7_store::{
 use std::sync::Arc;
 
 use super::*;
-use crate::record::PAGE;
+use crate::{paragraphs::Paragraph, record::PAGE};
 
 struct Library {
     shelf: Shelf,
@@ -321,4 +321,50 @@ fn pages_are_bounded_and_creating_twice_makes_one_book() {
     let detail = get(&db, request.book).unwrap();
     assert_eq!(detail.summary.paragraphs, Some(0));
     assert_eq!(detail.people.len(), 1);
+}
+
+/// 自动留的版本以后可能会清，有一个一样的也照存；已经起名存过或者合并时存过的，不重存。
+#[test]
+fn a_text_kept_only_by_an_automatic_version_is_kept_again() {
+    let library = Library::new();
+    let new = NewBook {
+        info: super::BookInfo {
+            id: BookId::random(),
+            title: "自拟".into(),
+            number: None,
+            series: None,
+            volume: None,
+            stage: None,
+        },
+        manuscript: ManuscriptId::random(),
+        paragraphs: &[Paragraph::body("灯还亮着。")],
+        original: None,
+    };
+    create_with(&library.shelf, &new, |_| Ok(())).unwrap();
+    let (id, manuscript) = (new.info.id, new.manuscript);
+    let book = library.shelf.book(id);
+    let path = library.shelf.dir().book(id);
+    let keep = || -> i64 {
+        let path = path.clone();
+        book.run(move |write| {
+            let from = rusqlite::Connection::open(&path).unwrap();
+            keep_text(write, &from, manuscript, "合并以前的")
+        })
+        .unwrap();
+        let reader = book.read().unwrap();
+        reader
+            .query_row("SELECT count(*) FROM versions", [], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(keep(), 1);
+    assert_eq!(keep(), 1);
+    book.run(|write| {
+        write
+            .execute("UPDATE versions SET kind = 'before_replace'", [])
+            .map(drop)
+            .map_err(not_written)
+    })
+    .unwrap();
+    assert_eq!(keep(), 2);
+    assert_eq!(keep(), 2);
 }

@@ -597,10 +597,10 @@ impl BookDiff {
         self.records.changes() || self.body.changes()
     }
 
-    /// 这本书的正文里，哪一边有编辑没选上的：这边、包里。
-    pub fn passed_over(&self, book: BookId, chosen: &HashMap<String, MergeSide>) -> [bool; 2] {
+    /// 哪一边的整本正文要存成版本：这边合并以前的、包里的。
+    pub fn to_keep(&self, book: BookId, chosen: &HashMap<String, MergeSide>) -> [bool; 2] {
         self.body
-            .passed_over(chosen, |id| record(Some(book), "paragraphs", id))
+            .to_keep(chosen, |id| record(Some(book), "paragraphs", id))
     }
 }
 

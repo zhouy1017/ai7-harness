@@ -1,4 +1,4 @@
-//! 合并备份时，没有选上的那份正文存成一个版本。
+//! 合并备份时，没有选上的、和别处掺在一起以前的正文存成一个版本。
 
 use ai7_protocol::{
     error::ServiceError,
@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// 把 `from` 那个书库里这部稿件现在的正文、脚注和分章，存成 `write` 这个书库的一个版本。
-/// 一个字也没有的、和已有的版本一样的不存。给 [`BookWork`](ai7_store::restore::BookWork) 用。
+/// 一个字也没有的、已经起名存过或者合并时存过一样的，不存。给 [`BookWork`](ai7_store::restore::BookWork) 用。
 pub fn keep_text(
     write: &mut Write<'_>,
     from: &Connection,
@@ -49,7 +49,7 @@ pub fn keep_text(
     versions::save(write, &new)
 }
 
-/// 有没有一个版本和它一模一样。只逐段比字数和段数都相同的那几个。
+/// 有没有一个版本和它一模一样。自动留的以后可能会清，不算。只逐段比字数和段数都相同的那几个。
 fn kept(
     connection: &Connection,
     manuscript: ManuscriptId,
@@ -58,7 +58,8 @@ fn kept(
     let (characters, count) = paragraphs::count(text);
     let versions: Vec<String> = connection
         .prepare(
-            "SELECT id FROM versions WHERE manuscript = ?1 AND characters = ?2 AND paragraphs = ?3",
+            "SELECT id FROM versions WHERE manuscript = ?1 AND characters = ?2 AND paragraphs = ?3
+                 AND kind = 'milestone'",
         )
         .and_then(|mut query| {
             query

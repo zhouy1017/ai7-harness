@@ -414,27 +414,39 @@ fn conflicts_that_read_the_same_say_what_differs() {
 }
 
 /// 另一台给空书导进了整部稿件：几千段也很快。旧的做法随段数的三次方增长，五千段要一分多钟。
+///
+/// 只比两种段数差几倍，不看几秒：机器忙，两种一起慢。段数四倍，三次方的要六十四倍的时间。
+/// 两种交替着各量三次，各取最快的，一阵子忙不会只落在一种上。
 #[test]
 fn a_whole_imported_book_merges_quickly() {
-    let mut here = Machine::empty();
-    here.add_book(0, "长篇", &[]);
-    let there = here.copy();
-    let rows: Vec<_> = (0..5000_i64)
-        .map(|nth| format!("('段0-{nth}', '稿0', {}, '第 {nth} 段。')", (nth + 1) << 32))
-        .collect();
-    there.edit(
-        0,
-        &format!(
-            "INSERT INTO paragraphs (id, manuscript, place, text) VALUES {}",
-            rows.join(",")
-        ),
-    );
-    let package = there.backup(Scope::Library);
-    let start = Instant::now();
-    here.merge(&package, None);
-    let took = start.elapsed();
-    assert_eq!(here.texts(0).len(), 5000);
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    let merge = |count: i64| {
+        let mut here = Machine::empty();
+        here.add_book(0, "长篇", &[]);
+        let there = here.copy();
+        let rows: Vec<_> = (0..count)
+            .map(|nth| format!("('段0-{nth}', '稿0', {}, '第 {nth} 段。')", (nth + 1) << 32))
+            .collect();
+        there.edit(
+            0,
+            &format!(
+                "INSERT INTO paragraphs (id, manuscript, place, text) VALUES {}",
+                rows.join(",")
+            ),
+        );
+        let package = there.backup(Scope::Library);
+        let start = Instant::now();
+        here.merge(&package, None);
+        let took = start.elapsed();
+        assert_eq!(here.texts(0).len() as i64, count);
+        took
+    };
+    let [mut few, mut many] = [Duration::MAX; 2];
+    for _ in 0..3 {
+        few = few.min(merge(1250));
+        many = many.min(merge(5000));
+    }
+    println!("1250 段 {few:?}，5000 段 {many:?}");
+    assert!(many < few * 12, "1250 段 {few:?}，5000 段 {many:?}");
 }
 
 /// 这次没要那边的改法，以后自己又改成一模一样的：这是新的改动，那边再改别处时不能把它当成旧的盖掉。
@@ -516,12 +528,14 @@ fn a_sentence_cut_into_another_paragraph_can_be_found_in_a_version() {
         here.texts(0),
         ["甲句。", "乙句（改）。", "丙句（那边改）。"]
     );
-    assert_eq!(here.version_texts(0), [theirs]);
+    // 别的段取了那边的，合成的样子两边都没有过：自己的也存。
+    let ours = [start[0], "乙句（改）。", start[2]];
+    assert_eq!(here.version_texts(0), [ours, theirs]);
     assert!(!here.preview(&package).changes);
     // 那一台也找得到。
     there.merge(&here.backup(Scope::Library), None);
     assert_eq!(there.texts(0), here.texts(0));
-    assert_eq!(there.version_texts(0), [theirs]);
+    assert_eq!(there.version_texts(0), [ours, theirs]);
 
     // 选那边的，存自己的。
     let (mut here, _, package) = scene("1", "乙句（改）。");
@@ -545,6 +559,125 @@ fn a_sentence_cut_into_another_paragraph_can_be_found_in_a_version() {
     let mut expected = [[start[0], "乙句（改）。", "丙句（改）。"], theirs];
     expected.sort();
     assert_eq!(kept, expected);
+}
+
+/// 两台各从同一段剪走同一句、贴到不同的段：不用问，合成两遍。编辑两边各删一处，再合又不用问，
+/// 那句就从正文里没了。它总要能在正文或者某个版本里找到。
+#[test]
+fn a_sentence_pasted_in_two_places_and_deleted_from_each_can_still_be_found() {
+    let mut here = Machine::empty();
+    here.add_book(0, "秋夜集", &["甲句。要挪的话。", "乙句。", "丙句。"]);
+    let mut there = here.copy();
+    here.edit(0, &write("0", "甲句。"));
+    here.edit(0, &write("1", "乙句。要挪的话。"));
+    there.edit(0, &write("0", "甲句。"));
+    there.edit(0, &write("2", "丙句。要挪的话。"));
+    let ours = here.texts(0);
+    let found = |machine: &Machine| {
+        let mut all = machine.version_texts(0);
+        all.push(machine.texts(0));
+        all.iter().flatten().any(|text| text.contains("要挪的话。"))
+    };
+
+    let package = there.backup(Scope::Library);
+    assert_eq!(conflicts(&here, &package), []);
+    here.merge(&package, None);
+    assert_eq!(
+        here.texts(0),
+        ["甲句。", "乙句。要挪的话。", "丙句。要挪的话。"]
+    );
+    assert_eq!(here.version_texts(0), [ours]);
+    there.merge(&here.backup(Scope::Library), None);
+    assert_eq!(there.texts(0), here.texts(0));
+
+    here.edit(0, &write("1", "乙句。"));
+    there.edit(0, &write("2", "丙句。"));
+    let package = there.backup(Scope::Library);
+    assert_eq!(conflicts(&here, &package), []);
+    here.merge(&package, None);
+    assert_eq!(here.texts(0), ["甲句。", "乙句。", "丙句。"]);
+    assert!(found(&here));
+    assert!(!here.preview(&package).changes);
+    there.merge(&here.backup(Scope::Library), None);
+    assert_eq!(there.texts(0), here.texts(0));
+    assert!(found(&there));
+}
+
+/// 合成的样子和这边原来的字一样，就没有什么要存的：那边只动了批注，或者只有一边改过字。
+#[test]
+fn no_version_is_kept_when_the_words_do_not_mix() {
+    let (mut here, there) = two();
+    here.edit(0, REWRITE_B);
+    there.edit(0, NOTE_ON_C);
+    here.merge(&there.backup(Scope::Library), None);
+    assert_eq!(here.texts(0), ["甲", "乙（这边改）", "丙", "丁"]);
+    assert_eq!(here.version_texts(0).len(), 0);
+
+    let (mut here, there) = two();
+    here.edit(0, NOTE_ON_C);
+    there.edit(0, REWRITE_B);
+    here.merge(&there.backup(Scope::Library), None);
+    assert_eq!(here.texts(0), ["甲", "乙（这边改）", "丙", "丁"]);
+    assert_eq!(here.version_texts(0).len(), 0);
+}
+
+/// 两边都没有了的段，这边的删除记号是后来的：包里那个旧的不能盖掉它，不然这边以后的改动会被当成旧的。
+#[test]
+fn an_older_tombstone_does_not_replace_a_newer_one() {
+    const GONE: &str = "SELECT hex(rev) FROM tombstones WHERE record = '段0-3'";
+    const DROP_D: &str = "DELETE FROM paragraphs WHERE id = '段0-3'";
+    for ours_changed in [false, true] {
+        let (here, mut there) = two();
+        here.edit(0, DROP_D);
+        there.merge(&here.backup(Scope::Library), None);
+        // 这边撤销了删除，后来又删掉。
+        here.edit(
+            0,
+            "INSERT INTO paragraphs (id, manuscript, place, text)
+                 VALUES ('段0-3', '稿0', 1 << 40, '丁')",
+        );
+        here.edit(0, DROP_D);
+        there.edit(0, &write("0", "甲（那边改）"));
+        if ours_changed {
+            here.edit(0, REWRITE_B);
+        }
+        let mut here = here;
+        let newer = here.in_book(0, GONE);
+        assert_ne!(newer, there.in_book(0, GONE));
+        let package = there.backup(Scope::Library);
+        assert_eq!(conflicts(&here, &package), []);
+        here.merge(&package, None);
+        assert_eq!(here.texts(0)[0], "甲（那边改）");
+        assert_eq!(here.in_book(0, GONE), newer, "{ours_changed}");
+        assert!(!here.preview(&package).changes);
+        // 反过来，新的要收下。
+        there.merge(&here.backup(Scope::Library), None);
+        if ours_changed {
+            assert_eq!(there.in_book(0, GONE), newer);
+        }
+    }
+}
+
+/// 正文没有什么要取的，这本书别的地方合了：那边删除记号的来历也收下，以后认得出谁先谁后。
+#[test]
+fn the_other_sides_history_is_taken_even_when_the_text_is_not() {
+    let (mut here, there) = two();
+    here.edit(0, &write("3", "丁丁"));
+    for machine in [&here, &there] {
+        machine.edit(0, "DELETE FROM paragraphs WHERE id = '段0-3'");
+    }
+    there.edit(
+        0,
+        "INSERT INTO versions (id, manuscript, kind, name, characters, paragraphs)
+             VALUES ('版', '稿0', 'milestone', '那边存的', 4, 4)",
+    );
+    let gone = there.in_book(0, "SELECT hex(rev) FROM tombstones WHERE record = '段0-3'");
+    here.merge(&there.backup(Scope::Library), None);
+    let known = here.in_book(
+        0,
+        "SELECT hex(rev) FROM record_history WHERE record = '段0-3'",
+    );
+    assert!(known.contains(&gone[0]));
 }
 
 /// 两台各选各的，来来回回：内容一样的版本只存一份。

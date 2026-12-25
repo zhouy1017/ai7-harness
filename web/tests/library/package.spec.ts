@@ -341,3 +341,45 @@ test("书库在比较以后又改过：不合并，重新比一遍", async ({ pa
     .toBe(2);
   await expect(button(page, "开始合并")).toBeDisabled();
 });
+
+test("不用选也会把两边改的字合到一起：说明合并以前的正文存在哪里", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  const lines = (updated: number, kept: number) => [
+    { what: "text" as const, added: 0, same: 2, updated, kept, conflicts: 0 },
+  ];
+  const mixes = async (updated: number, kept: number) => {
+    await page.evaluate(
+      (lines) => {
+        window.fake.on("merge.open", ({ package: id }) => ({
+          package: id,
+          lines,
+          conflicts: 0,
+          left_out: [],
+        }));
+        window.fake.on("merge.apply", () => ({
+          lines,
+          replaced: "D:/数据/backups/换库前的备份.zip",
+          restarting: true,
+        }));
+      },
+      lines(updated, kept),
+    );
+    await button(page, "合并进现在的书库").click();
+    await expect(button(page, "开始合并")).toBeEnabled();
+  };
+  const said = page.getByText("合并以前的整本正文也会存成那本书的一个版本");
+  await button(page, "从备份恢复或合并").click();
+  await button(page, "选择备份包").click();
+  await mixes(1, 0);
+  await expect(said).toBeHidden();
+  await button(page, "先不合并").click();
+  await mixes(1, 1);
+  await expect(said).toBeVisible();
+  await button(page, "开始合并").click();
+  await expect(page.getByText("合并好了。")).toBeVisible();
+  await expect(
+    page.getByText("合并以前的整本正文在那本书的版本里能找到"),
+  ).toBeVisible();
+});

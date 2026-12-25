@@ -833,19 +833,19 @@ impl Package {
                 Ok(())
             })
         };
-        let [ours_unchosen, theirs_unchosen] = diff.passed_over(book, chosen);
+        let [keep_ours, keep_theirs] = diff.to_keep(book, chosen);
         let before = self.folder.join("before.sqlite");
-        if ours_unchosen {
+        if keep_ours {
             files::remove(&before).map_err(files::failed)?;
             fs::copy(path, &before).map_err(files::failed)?;
         }
         let changed = merge::apply_book(path, &theirs, book, diff, chosen)?;
-        // 没选上的那边整本正文存成一个版本。合完再存，包里带来的版本里已经有一样的就不用存了。
+        // 合完再存，包里带来的版本里已经有一样的就不用存了。
         // 名字跟着书走到别的电脑上，所以不说“这台”。
-        if ours_unchosen {
-            keep(&before, "合并备份时没有选上的正文（合并以前的）")?;
+        if keep_ours {
+            keep(&before, "合并备份以前的正文")?;
         }
-        if theirs_unchosen {
+        if keep_theirs {
             keep(&theirs, "合并备份时没有选上的正文（备份包里的）")?;
         }
         if changed {
