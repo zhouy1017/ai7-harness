@@ -131,14 +131,10 @@ impl Window {
         self.now().map(|one| rect(one.place)).unwrap_or_default()
     }
 
-    /// 页面那一块（不算标题栏）在屏幕上的位置。
+    /// 看得见页面的那一块（不算标题栏）在屏幕上的位置。
     pub fn inside(self) -> Rect {
         let controls = self.controls(40).unwrap_or_default();
-        controls
-            .iter()
-            .find(|one| one.role == "AXWebArea")
-            .map(|one| rect(one.place))
-            .unwrap_or_default()
+        seen_part(&controls).unwrap_or_default()
     }
 
     pub fn hidden_frame(self) -> i32 {
@@ -270,6 +266,15 @@ pub fn sheet_of(pid: u32, seconds: u64) -> Done<Window> {
     })
 }
 
+/// `AXWebArea` 是整篇稿子，有几十万点高；看得见的是装着它的那个滚动区。
+fn seen_part(all: &[Control]) -> Option<Rect> {
+    let page = all.iter().position(|one| one.role == "AXWebArea")?;
+    let around = all[..page]
+        .iter()
+        .rfind(|one| one.depth < all[page].depth)?;
+    (around.role == "AXScrollArea").then(|| rect(around.place))
+}
+
 fn rect([x, y, width, height]: [i32; 4]) -> Rect {
     Rect {
         left: x,
@@ -320,7 +325,26 @@ pub fn open_menu(pid: u32) -> Done<Vec<String>> {
     Ok(menu_items(&controls(pid, 0, ALL)?))
 }
 
+/// 点现在开着的菜单里的一项。
+pub fn choose(window: Window, name: &str) -> Done {
+    let all = controls(window.pid, 0, ALL)?;
+    let item = below_bar(&all)
+        .into_iter()
+        .find(|one| one.role == "AXMenuItem" && one.name == name)
+        .ok_or_else(|| format!("菜单里没有“{name}”"))?;
+    click_control(window, item, Button::Left)
+}
+
 fn menu_items(all: &[Control]) -> Vec<String> {
+    below_bar(all)
+        .into_iter()
+        .filter(|one| one.role == "AXMenuItem" && !one.name.is_empty())
+        .map(|one| one.name.clone())
+        .collect()
+}
+
+/// 菜单栏以外的控件。
+fn below_bar(all: &[Control]) -> Vec<&Control> {
     let mut in_bar = None;
     let mut found = Vec::new();
     for one in all {
@@ -330,22 +354,11 @@ fn menu_items(all: &[Control]) -> Vec<String> {
         if one.role == "AXMenuBar" {
             in_bar = Some(one.depth);
         }
-        if in_bar.is_none() && one.role == "AXMenuItem" && !one.name.is_empty() {
-            found.push(one.name.clone());
+        if in_bar.is_none() {
+            found.push(one);
         }
     }
     found
-}
-
-/// 在开着的菜单里点名字带着这几个字的一项。
-pub fn choose_menu(window: Window, part: &str) -> Done {
-    let item = wait(&format!("菜单里的“{part}”"), 5, || {
-        let all = controls(window.pid, 0, ALL).ok()?;
-        let wanted =
-            |one: &Control| one.role == "AXMenuItem" && one.enabled && one.name.contains(part);
-        all.into_iter().rfind(wanted)
-    })?;
-    click_control(window, &item, Button::Left)
 }
 
 /// 点得动的按钮，用鼠标点它的正中间。名字给几种写法，碰到哪个算哪个。
@@ -508,10 +521,11 @@ pub fn scale() -> u32 {
 }
 
 /// 不录屏，不要那个权限。记下最前面那个 AI7 窗口里有哪些控件，出错时够看。
+/// 不记菜单栏：苹果菜单里有 Owner 最近打开的文件。
 pub fn picture(to: &Path) -> Done {
     let all = controls(Window::foreground().pid, 0, ALL)?;
-    let lines: Vec<_> = all
-        .iter()
+    let lines: Vec<_> = below_bar(&all)
+        .into_iter()
         .filter(|one| !(one.name.is_empty() && one.value.is_empty()) || one.focused)
         .map(|one| {
             format!(
@@ -758,5 +772,30 @@ mod tests {
             control(3, "AXMenuItem", ""),
         ];
         assert_eq!(menu_items(&all), ["拷贝"]);
+        // 菜单栏里有 Owner 最近打开的文件，留证据时也不能带上。
+        assert!(below_bar(&all).iter().all(|one| one.name != "文件"));
+    }
+
+    #[test]
+    fn a_long_page_is_only_as_big_as_the_window_shows() {
+        let control = |depth, role: &str, place| Control {
+            depth,
+            role: role.into(),
+            name: String::new(),
+            value: String::new(),
+            enabled: true,
+            focused: false,
+            place,
+        };
+        let mut all = vec![
+            control(1, "AXWindow", [320, 114, 1280, 801]),
+            control(3, "AXGroup", [320, 146, 1280, 769]),
+            control(4, "AXScrollArea", [320, 146, 1280, 769]),
+            control(5, "AXWebArea", [320, -26524, 1280, 82384]),
+        ];
+        assert_eq!(seen_part(&all), Some(rect([320, 146, 1280, 769])));
+        // 打印对话框开着时没有滚动区，不能拿整篇稿子充数。
+        all.remove(2);
+        assert_eq!(seen_part(&all), None);
     }
 }

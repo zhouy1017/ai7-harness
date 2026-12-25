@@ -4,13 +4,14 @@ use std::{path::Path, sync::OnceLock};
 
 use block2::RcBlock;
 use objc2::{
-    MainThreadMarker,
+    ClassType, MainThreadMarker,
     ffi::class_addMethod,
+    msg_send,
     rc::Retained,
-    runtime::{AnyObject, Imp, Sel},
+    runtime::{AnyClass, AnyObject, Imp, Sel},
     sel,
 };
-use objc2_app_kit::{NSApplication, NSApplicationTerminateReply, NSPrintInfo};
+use objc2_app_kit::{NSApplication, NSApplicationTerminateReply, NSEvent, NSMenu, NSPrintInfo};
 use objc2_foundation::{
     NSCopying, NSDictionary, NSError, NSNumber, NSString, NSURL, NSUserDefaults,
 };
@@ -39,6 +40,44 @@ pub const MENU_ONLY_WHERE_EDITABLE: &str = r#"window.addEventListener("contextme
   const at = event.target instanceof Element ? event.target : event.target?.parentElement;
   if (!at?.isContentEditable && !at?.closest("input, textarea")) event.preventDefault();
 }, true);"#;
+
+/// 右键菜单里只留这三样，和“编辑”那一栏的是同一个动作。
+///
+/// 系统自带的菜单有“用Google搜索”“翻译”“共享”“服务”，点一下选中的书稿就送出去了；
+/// 还有“自动纠正拼写”“将文本转换为简体中文”，会改稿件里的字。所以整个换掉，不是挑出来删。
+/// 还没做完：系统在这之后又接上“自动填充”和“服务”，正式包的检查因此不过。
+pub fn only_edit_menu(webview: &WKWebView) {
+    extern "C-unwind" fn will_open(this: &AnyObject, _: Sel, menu: &NSMenu, event: &NSEvent) {
+        unsafe {
+            let _: () =
+                msg_send![super(this, WKWebView::class()), willOpenMenu: menu, withEvent: event];
+        }
+        menu.removeAllItems();
+        for (name, action) in [
+            ("剪切", sel!(cut:)),
+            ("拷贝", sel!(copy:)),
+            ("粘贴", sel!(paste:)),
+        ] {
+            let name = NSString::from_str(name);
+            unsafe {
+                menu.addItemWithTitle_action_keyEquivalent(&name, Some(action), &NSString::new());
+            }
+        }
+    }
+    // 界面库的网页类自己没有这一个，给它补上。
+    unsafe {
+        let class: &AnyClass = msg_send![webview, class];
+        let open: Imp = std::mem::transmute(
+            will_open as extern "C-unwind" fn(&'static _, _, &'static _, &'static _),
+        );
+        class_addMethod(
+            std::ptr::from_ref(class).cast_mut(),
+            sel!(willOpenMenu:withEvent:),
+            open,
+            c"v@:@@".as_ptr(),
+        );
+    }
+}
 
 /// 系统会照编辑在“系统设置”里的习惯，边打边改：纠拼写、换引号、连字符变破折号、展开缩写。
 /// 稿件里的字只能由编辑改，在这个软件里一律关掉。要在开窗口之前说，内核只在开头看一次。
@@ -82,7 +121,9 @@ pub fn attach<R: Runtime>(window: &WebviewWindow<R>, place: &Place) -> tauri::Re
     let rules = place.browser.join("rules");
     let asked = window.clone();
     window.with_webview(move |webview| {
-        refuse_network(unsafe { &*webview.inner().cast() }, &rules, |done| {
+        let page: &WKWebView = unsafe { &*webview.inner().cast() };
+        only_edit_menu(page);
+        refuse_network(page, &rules, |done| {
             // 内容策略还在，照常能用。
             if let Err(why) = done {
                 eprintln!("第二层断网没有装上：{why}");

@@ -89,6 +89,10 @@ pub fn run(bench: &mut Bench) {
         if !outside.is_empty() {
             return Err(format!("稿件外不该有菜单，却有：{outside:?}"));
         }
+        #[cfg(target_os = "macos")]
+        if inside != crate::official::MENU {
+            return Err(format!("稿件里的菜单不对：{inside:?}"));
+        }
         if inside.is_empty()
             || inside
                 .iter()
@@ -292,21 +296,39 @@ fn fonts(bench: &mut Bench) {
     });
 }
 
-/// Mac 的内核说不出每个字用的是哪种字体，只看随包的字体装上了没有。
+/// 随包的字体要真的装上。Mac 的内核说不出每个字用的是哪种字体，就把同一行字分别用正文要的那一串
+/// 和每一种单独画一遍，画出来一点不差的就是它。
 #[cfg(target_os = "macos")]
 fn fonts(bench: &mut Bench) {
+    const DRAWN: &str = r#"((at) => {
+      const draw = (font) => {
+        const to = document.createElement('canvas');
+        to.width = 900; to.height = 60;
+        const pen = to.getContext('2d');
+        pen.font = `32px ${font}`;
+        pen.fillText('编辑部里“落日”永远骨直，AaGg 0123', 4, 42);
+        return to.toDataURL();
+      };
+      const asked = getComputedStyle(document.querySelector(at)).fontFamily;
+      const none = draw('"没有这种字体"');
+      const same = asked.split(',').map((one) => one.trim())
+        .filter((one) => draw(one) !== none && draw(one) === draw(asked));
+      return `要的是 ${asked}，用上的是 ${same[0] ?? '说不出是哪一种'}`;
+    })"#;
     bench.check(3, "字体：随包的装上了", |bench| {
         let (portable, _) = bench.portable(BOOK)?;
         let (app, mut page) = App::open_watched(&portable)?;
         let loaded = page.string(
             "[...new Set([...document.fonts].filter((one) => one.status === 'loaded').map((one) => one.family))].join('、')",
         )?;
-        let asked = page.string("getComputedStyle(document.querySelector('.ai7-editor p')).fontFamily")?;
+        let text = page.string(&format!("{DRAWN}('.ai7-editor p')"))?;
+        let bar = page.string(&format!("{DRAWN}('[role=status]')"))?;
         app.close()?;
+        let seen = format!("正文{text}；状态栏{bar}");
         if loaded.is_empty() {
-            return Err(format!("一种都没有装上，正文要的是 {asked}"));
+            return Err(format!("软件没有带字体，一种都没有装上。{seen}"));
         }
-        Ok(format!("装上了 {loaded}；正文要的是 {asked}"))
+        Ok(format!("装上了 {loaded}。{seen}"))
     });
 }
 

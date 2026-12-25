@@ -7,11 +7,11 @@ use std::{
     process::Command,
 };
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{
     app::App,
-    bench::Bench,
+    bench::{Bench, UNVERIFIED},
     desk::{self, Done, text},
     library,
 };
@@ -109,6 +109,9 @@ pub fn refused(bench: &mut Bench) {
                 .output()
                 .map_err(text)?;
             let said = String::from_utf8_lossy(&done.stdout).trim().to_owned();
+            if done.status.success() && said == "能输入" {
+                return Err(allowed()?);
+            }
             if done.status.success() || !said.starts_with("无法输入") {
                 return Err(format!("应当说无法输入，却说“{said}”"));
             }
@@ -120,28 +123,60 @@ pub fn refused(bench: &mut Bench) {
         6,
         "从 ssh 里起代按的程序，每一样都拒绝",
         |bench| {
-            let mut hands = Command::new(bench.dir.join("hands"))
-                .arg(&bench.dir)
-                .spawn()
-                .map_err(text)?;
-            let tried = desk::wait("代按的程序开好", 10, || {
-                desk::connect(&bench.dir).ok()
+            with_hands(bench, || {
+                if desk::ready().is_ok() {
+                    return Err(allowed()?);
+                }
+                let app = bench.dir.join("packages/AI7 测试壳.app");
+                let mut all = on_others(&app);
+                all.push(json!({ "do": "ready" }));
+                all.push(json!({ "do": "input", "use": desk::LATIN }));
+                refuses_all(&all)
             })
-            .and_then(|()| refuses_all(&bench.dir));
-            let _ = hands.kill();
-            let _ = hands.wait();
-            desk::disconnect();
-            tried
         },
     );
+
+    // 有没有权限都要这样。
+    bench.check_unseen(6, "不是 AI7 的程序，一样也不肯动", |bench| {
+        with_hands(bench, || {
+            refuses_all(&on_others(Path::new("/System/Applications/Calculator.app")))
+        })
+    });
 }
 
-/// 接得上，可是没有权限或者锁着屏：看窗口、打开、按键、打字、点鼠标、换输入法，一样也不能做。
-fn refuses_all(dir: &Path) -> Done<String> {
-    let app = dir.join("packages/AI7 测试壳.app");
-    let mut why = String::new();
-    let all = [
-        json!({ "do": "ready" }),
+/// 代按的程序说能输入。屏幕锁着还这么说就是错的；没有锁，那是 Owner 开过权限，这一项的前提不在，
+/// 不算通过。锁没锁另问系统，不听它自己的。
+fn allowed() -> Done<String> {
+    let session = say("/usr/sbin/ioreg", |command| {
+        command.args(["-n", "Root", "-d", "1", "-w", "0"])
+    })?;
+    if session.contains("\"CGSSessionScreenIsLocked\"=Yes") {
+        return Err("屏幕锁着，代按的程序却说能输入".into());
+    }
+    Ok(format!(
+        "{UNVERIFIED}“辅助功能”权限开着，屏幕也没有锁，本来就能输入。要在没开权限或者锁着屏时跑"
+    ))
+}
+
+/// 从 ssh 里起一个代按的程序，接上，用完收走。
+fn with_hands(bench: &Bench, run: impl FnOnce() -> Done<String>) -> Done<String> {
+    let mut hands = Command::new(bench.dir.join("hands"))
+        .arg(&bench.dir)
+        .spawn()
+        .map_err(text)?;
+    let tried = desk::wait("代按的程序开好", 10, || {
+        desk::connect(&bench.dir).ok()
+    })
+    .and_then(|()| run());
+    let _ = hands.kill();
+    let _ = hands.wait();
+    desk::disconnect();
+    tried
+}
+
+/// 打开、看窗口、按键、打字、点鼠标，对象是 `app` 和一个不是 AI7 的进程。
+fn on_others(app: &Path) -> Vec<Value> {
+    vec![
         json!({ "do": "open", "app": app }),
         json!({ "do": "windows", "pid": 1 }),
         json!({ "do": "tree", "pid": 1 }),
@@ -151,15 +186,21 @@ fn refuses_all(dir: &Path) -> Done<String> {
         json!({ "do": "type", "pid": 1, "text": "字" }),
         json!({ "do": "click", "pid": 1, "x": 1, "y": 1 }),
         json!({ "do": "wheel", "pid": 1, "x": 1, "y": 1 }),
-        json!({ "do": "input", "use": desk::LATIN }),
-    ];
-    for what in &all {
-        why = match desk::ask(what.clone()) {
-            Err(why) if why.starts_with("无法输入") => why,
+    ]
+}
+
+fn refuses_all(all: &[Value]) -> Done<String> {
+    let mut said = Vec::new();
+    for what in all {
+        match desk::ask(what.clone()) {
+            Err(why) if why.starts_with("无法输入") => said.push(why),
             other => return Err(format!("{what} 应当拒绝，却是 {other:?}")),
-        };
+        }
     }
-    Ok(format!("{} 样动作都说：{why}", all.len()))
+    let count = said.len();
+    said.sort();
+    said.dedup();
+    Ok(format!("{count} 样动作都拒绝：{}", said.join("；")))
 }
 
 /// 把 DMG 只读挂在自己的目录里，拷出软件，再推出。不会打开访达窗口。

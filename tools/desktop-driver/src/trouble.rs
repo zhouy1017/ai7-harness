@@ -379,34 +379,51 @@ fn choose_nothing(bench: &Bench, app: &App) -> Done {
     wait("对话框关上", 5, || (!dialog.exists()).then_some(()))
 }
 
-/// 名字写进框里；文件夹用 ⇧⌘G 直接去。
 #[cfg(target_os = "macos")]
-pub fn choose(app: &App, file: &Path, replace: bool) -> Done {
-    let folder = file.parent().ok_or("没有文件夹")?.to_string_lossy();
+fn choose(app: &App, file: &Path, replace: bool) -> Done {
+    save_to(desk::sheet_of(app.pid(), 10)?, file, replace)
+}
+
+/// 存文件的对话框里选文件夹的那一项。
+#[cfg(target_os = "macos")]
+pub fn where_to(one: &desk::Control) -> bool {
+    one.role == "AXPopUpButton"
+        && ["位置", "Where"]
+            .iter()
+            .any(|name| one.name.starts_with(name))
+}
+
+/// 名字写进框里；文件夹用 ⇧⌘G 直接去。`dialog` 是存文件的对话框，或者它挂着的那个对话框。
+#[cfg(target_os = "macos")]
+pub fn save_to(dialog: Window, file: &Path, replace: bool) -> Done {
+    let folder = file.parent().ok_or("没有文件夹")?;
     let name = file.file_name().ok_or("没有名字")?.to_string_lossy();
-    let dialog = desk::sheet_of(app.pid(), 10)?;
     pause(600);
-    press(dialog, &[Key::Main], Key::Char('a'))?;
-    characters(dialog, &name)?;
-    press(dialog, &[Key::Main, Key::Shift], Key::Char('g'))?;
+    let to = Window::foreground();
+    press(to, &[Key::Main], Key::Char('a'))?;
+    characters(to, &name)?;
+    press(to, &[Key::Main, Key::Shift], Key::Char('g'))?;
     pause(800);
     // “前往文件夹”是另外一小块，键盘到了它那里。
     let go = Window::foreground();
     press(go, &[Key::Main], Key::Char('a'))?;
-    characters(go, &folder)?;
+    characters(go, &folder.to_string_lossy())?;
     pause(500);
     press(go, &[], Key::Return)?;
-    pause(800);
+    // 一开始指着 Owner 的“文稿”。没有真的换到自己的文件夹，就不按保存。
+    let own = folder.file_name().ok_or("没有名字")?.to_string_lossy();
+    let mut at = String::new();
+    wait("", 5, || {
+        let all = dialog.controls(5000).ok()?;
+        at = all.into_iter().find(where_to)?.value;
+        (at == own).then_some(())
+    })
+    .map_err(|_| format!("应当存到“{own}”，对话框指着“{at}”，没有存"))?;
     press(Window::foreground(), &[], Key::Return)?;
     if replace {
-        let sure = wait("问要不要盖掉", 5, || {
-            let front = Window::foreground();
-            let asks = desk::words(front).ok()?;
-            (asks.contains("替换") || asks.contains("Replace")).then_some(front)
-        })?;
-        desk::press_button(sure, &["替换", "Replace"])?;
+        desk::press_button(dialog, &["替换", "Replace"])?;
     }
-    wait("对话框关上", 5, || (!dialog.exists()).then_some(()))
+    wait("对话框关上", 10, || (!dialog.exists()).then_some(()))
 }
 
 /// 把里面的服务换成会出毛病的。返回写吩咐的文件。

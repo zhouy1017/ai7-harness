@@ -29,7 +29,10 @@ mod mac {
         rc::Retained,
         runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
     };
-    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent,
+        NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
+    };
     use objc2_foundation::*;
     use objc2_web_kit::*;
 
@@ -48,6 +51,7 @@ mod mac {
         the_system_never_rewrites_text();
         the_page_cannot_reach_the_network(here, &dir);
         the_menu_appears_only_where_text_can_be_edited(here);
+        the_menu_is_replaced(here);
         quitting_asks_first(here, &app);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -223,6 +227,31 @@ mod mac {
         passed("能写字的地方以外没有右键菜单");
     }
 
+    fn the_menu_is_replaced(here: MainThreadMarker) {
+        let page: Retained<Page> = unsafe { msg_send![Page::alloc(here), init] };
+        only_edit_menu(&page);
+        let menu = NSMenu::new(here);
+        for name in ["用Google搜索“累”", "拷贝", "服务"] {
+            menu.addItem(&NSMenuItem::new(here));
+            menu.itemArray()
+                .lastObject()
+                .unwrap()
+                .setTitle(&NSString::from_str(name));
+        }
+        let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined, NSPoint::ZERO, NSEventModifierFlags::empty(), 0.0, 0, None, 0, 0, 0,
+        ).unwrap();
+        page.willOpenMenu_withEvent(&menu, &event);
+        let left: Vec<_> = menu
+            .itemArray()
+            .iter()
+            .map(|one| one.title().to_string())
+            .collect();
+        assert_eq!(left, ["剪切", "拷贝", "粘贴"]);
+        // 系统随后自己接上去的，这里看不到，由桌面上的检查看。
+        passed("网页内核给的右键菜单换成了剪切、拷贝、粘贴");
+    }
+
     fn quitting_asks_first(here: MainThreadMarker, app: &NSApplication) {
         // 和界面库一样：先有一个不答这一问的代理。
         let delegate = Silent::new(here);
@@ -350,6 +379,13 @@ mod mac {
             unsafe { msg_send![super(this), init] }
         }
     }
+
+    define_class!(
+        /// 和界面库一样，在系统的网页类上再套一层。
+        #[unsafe(super(WKWebView))]
+        #[thread_kind = MainThreadOnly]
+        struct Page;
+    );
 
     define_class!(
         #[unsafe(super(NSObject))]

@@ -14,10 +14,14 @@ use crate::{
     app::{App, Portable, copy_dir},
     bench::{Bench, splice},
     desk::{self, Button, Done, Key, characters, family, keys, pause, press, text, wait},
-    trouble::choose,
+    library,
+    trouble::{save_to, where_to},
 };
 
 const BOOK: &str = "sample1";
+
+/// 系统自带的那些，有的把书稿送出去，有的会改字，一样都不许有。
+pub const MENU: [&str; 3] = ["剪切", "拷贝", "粘贴"];
 
 pub fn run(bench: &mut Bench) {
     bench.check(
@@ -116,13 +120,39 @@ pub fn run(bench: &mut Bench) {
         let [inside, outside] = &menus[..] else {
             unreachable!()
         };
-        if inside.is_empty() || inside.iter().any(|one| one.contains("新载入")) {
-            return Err(format!("稿件里的菜单不对：{inside:?}"));
+        if inside != &MENU {
+            return Err(format!("稿件里的菜单应当只有 {MENU:?}，却是：{inside:?}"));
         }
         if !outside.is_empty() {
             return Err(format!("稿件外不该有菜单，却有：{outside:?}"));
         }
         Ok(format!("稿件里：{}；稿件外没有菜单", inside.join("、")))
+    });
+
+    bench.check(3, "正式包右键菜单里的剪切、粘贴", |bench| {
+        let (mine, before) = with_book(bench, "正式")?;
+        let mut after = Vec::new();
+        // 点右键会选中底下的那个词。
+        for name in ["剪切", "粘贴"] {
+            let app = open(&mine)?;
+            let area = app.window.inside();
+            let (x, y) = ((area.left + area.right) / 2, (area.top + area.bottom) / 2);
+            desk::click(app.window, x, y, Button::Right)?;
+            pause(900);
+            desk::choose(app.window, name)?;
+            pause(300);
+            saved(&app)?;
+            app.close()?;
+            after.push(library::read(&bench.service(), &mine.data())?.concat());
+        }
+        let before = before.concat();
+        let word = taken_out(&before, &after[0])
+            .ok_or("点了“剪切”，稿件里没有正好少掉一个词".to_owned())?;
+        let count = |text: &str| text.matches(&word).count();
+        if count(&after[1]) != count(&after[0]) + 1 {
+            return Err(format!("点了“粘贴”，“{word}”没有回到稿件里"));
+        }
+        Ok(format!("剪掉“{word}”，再贴回来，库里都对"))
     });
 
     bench.check(3, "正式包存成 PDF", |bench| {
@@ -138,11 +168,18 @@ pub fn run(bench: &mut Bench) {
                 .find(|one| one.role.ends_with("Button") && one.name.contains("PDF"))
         })?;
         desk::click_control(dialog, &button, Button::Left)?;
-        pause(600);
-        desk::choose_menu(dialog, "PDF")?;
+        // 按钮左边大的一半直接就是“存储为 PDF”，在打印对话框上再挂出一块。
+        wait("存 PDF 的对话框", 10, || {
+            dialog
+                .controls(2000)
+                .ok()?
+                .iter()
+                .any(where_to)
+                .then_some(())
+        })?;
         let file = bench.dir.join("out/打印 出来的.pdf");
         let _ = fs::remove_file(&file);
-        choose(&app, &file, false)?;
+        save_to(dialog, &file, false)?;
         let pdf = wait("PDF 写完", 60, || {
             let pdf = fs::read(&file).ok()?;
             pdf.trim_ascii_end().ends_with(b"%%EOF").then_some(pdf)
@@ -362,6 +399,22 @@ fn sockets(pids: &[u32]) -> Done<Vec<String>> {
         .map_err(text)?;
     let listed = String::from_utf8_lossy(&listed.stdout);
     Ok(listed.lines().skip(1).map(str::to_owned).collect())
+}
+
+/// `after` 比 `before` 正好少掉连着的一截的话，是哪一截。
+fn taken_out(before: &str, after: &str) -> Option<String> {
+    let before: Vec<char> = before.chars().collect();
+    let after: Vec<char> = after.chars().collect();
+    let gone = before
+        .len()
+        .checked_sub(after.len())
+        .filter(|one| *one > 0)?;
+    let start = before
+        .iter()
+        .zip(&after)
+        .take_while(|(a, b)| a == b)
+        .count();
+    (before[start + gone..] == after[start..]).then(|| before[start..start + gone].iter().collect())
 }
 
 #[cfg(test)]
