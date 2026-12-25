@@ -218,11 +218,14 @@ fn headers(
 }
 
 fn body(request: &Request) -> Value {
-    let mut body = json!({
-        "model": request.model,
-        "max_tokens": request.max_output_tokens,
-        "stream": true,
-    });
+    let mut body = json!({"model": request.model, "stream": true});
+    // OpenAI 自家的新模型不认 `max_tokens`，退回 400；别家的对话接口多半只认它。
+    let limit = if served_by(&request.endpoint, "openai.com") {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    body[limit] = json!(request.max_output_tokens);
     let user = json!({"role": "user", "content": request.text});
     match request.format {
         Format::ChatCompletions => {

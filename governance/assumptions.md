@@ -75,3 +75,4 @@
 54. OpenCode Go（2026-12-25 查官方文档）：现在要求每个对话带固定的 `x-opencode-session`，并报自己的程序名，不带就用不了；文档说这个套餐是给 OpenCode 和同类编程代理用的。同一家的按量付费接口不要求。实测走哪一种由 Owner 定；请求头由 T-307 补。
 55. 进度清单（2026-12-25，Owner 要求）：GitHub issue 2026，由 `scripts/progress_issue.py` 从 `tasks/dag.json` 生成，`0.9` 上任务状态一变就由 `progress` 检查自动刷新，不手改正文。欠着的真机检查和等 Owner 定的事写在 `tasks/progress-notes.md`，主指挥每次改任务状态时顺手核对。
 56. 真实调用用 Claude（2026-12-25，Owner 定）：用本机 0.8.2 已存的 Claude 接口密钥，取代第 54 条里待定的 OpenCode。低档 Haiku 5.5、高档 Opus 5.5。为找到是哪一条，只读过旧库的模型服务连接表，没有碰书稿。ADR 0020 第 17 条的低档代表模型在这轮实验里改为 Haiku，产品支持哪些服务商不变。T-307 采用。
+57. T-304 真实调用的三项（2026-12-25，Owner 定）：上限 30 美元，我按“含裁判在内的总数”执行；裁判用 OpenAI，沿用 0.8.2 已存的密钥，先用 `gpt-6.1-terra`；人标小样由 Owner 标。试连时发现 OpenAI 新模型不认 `max_tokens`，直连通道已改。

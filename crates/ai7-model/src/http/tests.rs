@@ -829,6 +829,27 @@ async fn a_request_carries_these_headers_and_nothing_else() {
 }
 
 #[test]
+fn only_openai_itself_gets_the_new_name_for_the_output_limit() {
+    for (endpoint, name) in [
+        (
+            "https://api.openai.com/v1/chat/completions",
+            "max_completion_tokens",
+        ),
+        ("https://api.deepseek.com/chat/completions", "max_tokens"),
+        // 域名里带这几个字的别家不算。
+        ("https://notopenai.com/v1/chat/completions", "max_tokens"),
+    ] {
+        let body = body(&request(Format::ChatCompletions, endpoint));
+        let sent: Vec<_> = ["max_tokens", "max_completion_tokens"]
+            .into_iter()
+            .filter(|name| !body[*name].is_null())
+            .collect();
+        assert_eq!(sent, [name], "{endpoint}");
+        assert_eq!(body[name], 100);
+    }
+}
+
+#[test]
 fn a_session_cannot_carry_book_text_or_take_over_other_headers() {
     let long = "a".repeat(65);
     for id in ["", "书名", "a b", "a\r\nx: y", &long] {
