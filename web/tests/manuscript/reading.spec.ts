@@ -5,7 +5,10 @@ import {
   line,
   notice,
   open,
+  painted,
+  resize,
   same,
+  slowDown,
   status,
   undo,
 } from "./support";
@@ -17,14 +20,23 @@ const count = (page: Page) => search(page).locator("[aria-live]");
 
 test.beforeEach(async ({ page }) => {
   await open(page);
-  await page.evaluate(() => {
-    // Chromium 自己会留住一部分，Mac 的窗口不会。关掉它，两边就一样了。
-    document.documentElement.style.overflowAnchor = "none";
-    return document.fonts.ready;
-  });
+  await page.evaluate(() => document.fonts.ready);
+  // Chromium 自己会留住一部分，Mac 的窗口不会。产品里关掉了，这里过了，两边就都过。
+  const anchored = await page.evaluate(
+    () =>
+      CSS.supports("overflow-anchor", "none") &&
+      getComputedStyle(document.documentElement).overflowAnchor !== "none",
+  );
+  expect(anchored).toBe(false);
 });
 
-test("查找：先说一共几处，从光标往后一处一处看", async ({ page }) => {
+test("查找：先说一共几处，从光标往后一处一处看", ({ page }) => looked(page));
+test("机器慢八倍，查找照样一处一处看", async ({ page }) => {
+  await slowDown(page, 8);
+  await looked(page);
+});
+
+async function looked(page: Page): Promise<void> {
   await caret(page, 8, "start");
   await button(page, "查找替换").click();
   await page.getByLabel("查找内容").fill("河水");
@@ -44,6 +56,62 @@ test("查找：先说一共几处，从光标往后一处一处看", async ({ pa
   await expect(search(page)).toHaveCount(0);
   await expect(page.locator(".ai7-found")).toHaveCount(0);
   await expect(page.locator(".ai7-editor")).toBeFocused();
+}
+
+test("查找栏一出来就能打字，不会打到稿件里", async ({ page }) => {
+  const focused = await page.evaluate(async () => {
+    window.app.current!.finding.set(true);
+    // 栏一画上就看，页面别的事都还没有轮到。
+    await new Promise<void>((done) => {
+      const seen = new MutationObserver(() => {
+        if (!document.querySelector("[role=search]")) return;
+        seen.disconnect();
+        done();
+      });
+      seen.observe(document.body, { subtree: true, childList: true });
+    });
+    return document.activeElement?.getAttribute("aria-label");
+  });
+  expect(focused).toBe("查找内容");
+});
+
+test("处数刚显示出来就按下一处，按的算数", async ({ page }) => {
+  await caret(page, 8, "start");
+  await button(page, "查找替换").click();
+  await page.evaluate(() => {
+    const bar = document.querySelector<HTMLFormElement>("[role=search]")!;
+    // 字一换上就按，页面别的事都还没有轮到。
+    const seen = new MutationObserver(() => {
+      if (!bar.textContent!.includes("一共 150 处")) return;
+      seen.disconnect();
+      bar.requestSubmit();
+    });
+    seen.observe(bar, { subtree: true, childList: true, characterData: true });
+  });
+  await page.getByLabel("查找内容").fill("河水");
+  await expect(count(page)).toHaveText("第 7 处，一共 150 处");
+  await expect(page.locator(".ai7-found")).toHaveText("河水");
+});
+
+test("还没找完就按回车，找到以后跳过去；换了词的不去旧的", async ({ page }) => {
+  await caret(page, 8, "start");
+  await button(page, "查找替换").click();
+  const field = page.getByLabel("查找内容");
+  await field.fill("河水");
+  await field.press("Enter");
+  await expect(count(page)).toHaveText("第 7 处，一共 150 处");
+  await expect(page.locator(".ai7-found")).toHaveText("河水");
+  // 第 1 段里只有一处，光标在它后面，绕回去。
+  await field.fill("桂花");
+  await field.press("Enter");
+  await expect(count(page)).toHaveText("第 1 处，一共 1 处");
+  await expect(page.locator(".ai7-found")).toHaveText("桂花");
+  // 按过又改了词的，那一次不算。
+  await field.fill("钟");
+  await field.press("Enter");
+  await field.fill("灯灭");
+  await expect(count(page)).toHaveText("一共 150 处");
+  await expect(page.locator(".ai7-found")).toHaveCount(0);
 });
 
 test("标出来的那一处跟着前面的改动挪；改到它就不标", async ({ page }) => {
@@ -144,8 +212,7 @@ test("目录：点了跳过去，放在最上面，不再跳回来", async ({ pa
   expect(y).toBeLessThan(160);
   await expect(page.locator(".ai7-editor")).toBeFocused();
   // 刚跳过去就改宽窄，也不会回到原来读的地方。
-  await page.setViewportSize({ width: 1024, height: 720 });
-  await page.waitForTimeout(300);
+  await resize(page, 1024);
   expect(Math.abs((await place()) - y)).toBeLessThan(35);
 });
 
@@ -163,11 +230,26 @@ test("跳过去和改宽窄赶在同一帧，也不跳走", async ({ page }) => 
   expect(top).toBeLessThan(160);
 });
 
-test("改窗口宽窄会重新折行，正在读的那一行不动", async ({ page }) => {
+test("改窗口宽窄会重新折行，正在读的那一行不动", ({ page }) => narrowed(page));
+test("机器慢八倍、画面又跟不上，改宽窄也不动", async ({ page }) => {
+  await slowDown(page, 8);
+  // 每一帧都另有一大堆事要做。
+  await page.evaluate(() => {
+    const busy = (): void => {
+      const until = performance.now() + 120;
+      while (performance.now() < until);
+      requestAnimationFrame(busy);
+    };
+    busy();
+  });
+  await narrowed(page);
+});
+
+async function narrowed(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 800 });
   await line(page, 40).evaluate((one) => one.scrollIntoView());
   await page.evaluate(() => scrollBy(0, 37));
-  await page.waitForTimeout(100);
+  await painted(page);
   /** 标题栏下面第一行是哪一段的第几个字。 */
   const reading = () =>
     page.evaluate(() => {
@@ -185,15 +267,44 @@ test("改窗口宽窄会重新折行，正在读的那一行不动", async ({ pa
     );
   const before = await reading();
   for (const width of [1024, 1280, 1024]) {
-    await page.setViewportSize({ width, height: 720 });
-    await page.waitForTimeout(200);
-    expect(Math.abs((await now()) - before), `${width}`).toBeLessThan(35);
+    await resize(page, width);
+    // 头一次画出来就是对的，再过一帧也没有又挪走。
+    for (const when of ["头一帧", "下一帧"]) {
+      const by = Math.abs((await now()) - before);
+      expect(by, `${width} ${when}`).toBeLessThan(35);
+      await painted(page);
+    }
   }
+}
+
+test("提示和查找栏冒出来、收起来，正在读的那一行不动", async ({ page }) => {
+  await line(page, 40).evaluate((one) => one.scrollIntoView());
+  await painted(page);
+  const place = async () => {
+    await painted(page);
+    return (await line(page, 42).boundingBox())!.y;
+  };
+  const before = await place();
+  const stays = async () => {
+    expect(Math.abs((await place()) - before)).toBeLessThan(2);
+  };
+  await page.evaluate(() => window.app.current!.say("说一句"));
+  await expect(notice(page)).toBeVisible();
+  await stays();
+  await button(page, "知道了").click();
+  await expect(notice(page)).toBeHidden();
+  await stays();
+  await button(page, "查找替换").click();
+  await expect(search(page)).toBeVisible();
+  await stays();
+  await page.keyboard.press("Escape");
+  await expect(search(page)).toHaveCount(0);
+  await stays();
 });
 
 test("上面的段落在别处变长了，正在读的那一行不动", async ({ page }) => {
   await line(page, 40).evaluate((one) => one.scrollIntoView());
-  await page.waitForTimeout(100);
+  await painted(page);
   const place = async () => (await line(page, 42).boundingBox())!.y;
   const before = await place();
   await page.evaluate(() => {
@@ -209,7 +320,7 @@ test("上面的段落在别处变长了，正在读的那一行不动", async ({
     window.service.elsewhere([{ ...change, text }], true);
   });
   await expect(line(page, 1)).toContainText("别处加了很多字");
-  await page.waitForTimeout(200);
+  await painted(page);
   expect(Math.abs((await place()) - before)).toBeLessThan(35);
   // 只取了变了的那一段，没有整本重读。
   const asked = await page.evaluate(
