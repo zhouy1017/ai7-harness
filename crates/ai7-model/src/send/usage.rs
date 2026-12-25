@@ -13,6 +13,8 @@ pub struct UsageEntry {
     pub ended: Ended,
     pub sent_chars: u64,
     pub elapsed_ms: u64,
+    /// 从发出到第一段内容（正文或思考）到达。没等到、或者这条轨量不到，留空。
+    pub first_byte_ms: Option<u64>,
     #[serde(flatten)]
     pub tokens: Tokens,
 }
@@ -58,10 +60,15 @@ impl UsageEntry {
                 Outcome::Refused(_) => Ended::Refused,
             },
             sent_chars,
-            elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
+            elapsed_ms: millis(elapsed),
+            first_byte_ms: None,
             tokens,
         }
     }
+}
+
+pub(super) fn millis(time: Duration) -> u64 {
+    time.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
 pub(crate) fn chars(text: &str) -> u64 {

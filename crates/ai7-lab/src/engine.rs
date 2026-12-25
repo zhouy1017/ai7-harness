@@ -4,15 +4,20 @@
 //! 编排手里只有用量的写入口（[`Journal`]），读不到用量和额度，所以它们影响不了任何决定。
 
 use std::{
-    collections::BTreeSet, ffi::OsString, fs::OpenOptions, io::Write, path::PathBuf, time::Duration,
+    collections::BTreeSet,
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Write},
+    path::PathBuf,
+    time::Duration,
 };
 
 use ai7_model::{
     cli::{self, OfficialClient},
-    http::{self, Format, Secret},
+    http::{self, Format, Secret, Session},
     send::{
-        Arrived, Attempt, LedgerError, Outcome, Refusal, SendKey, Stage, Timeouts, UnknownReason,
-        UsageEntry, register,
+        Arrived, Attempt, LedgerError, Outcome, Refusal, RefusalText, SendKey, Stage, Timeouts,
+        UnknownReason, UsageEntry, register,
     },
 };
 use ai7_replay::{Parts, Player, RequestSnapshot};
@@ -24,6 +29,10 @@ use crate::{Error, Result, digest, ledger::FileLedger};
 const RATE_LIMIT_RETRIES: usize = 1;
 /// 同一种非瞬时错误连着出现这么多次，整条分支停下。初值，待验。
 pub const SAME_ERROR_LIMIT: u32 = 2;
+
+/// 只有这家的通道带会话编号。
+const SESSION_DOMAIN: &str = "opencode.ai";
+const SESSION_HEADER: &str = "x-opencode-session";
 
 /// 用量只进不出。写不进去也不许影响别的事。
 pub trait Journal {
@@ -128,6 +137,8 @@ pub struct Engine {
     /// 这次问过的结果键，记账时按它挑记录。
     pub keys: BTreeSet<String>,
     last: String,
+    /// 开张时的分组名。会话编号按它存，一次运行一个。
+    run: String,
 }
 
 fn storage_fault() -> Error {
@@ -179,6 +190,7 @@ impl Engine {
             decisions: Vec::new(),
             keys: BTreeSet::new(),
             last: String::new(),
+            run: group.to_owned(),
         };
         // 重启后失败记录照旧。
         let records = engine.ledger.records();
@@ -233,6 +245,44 @@ impl Engine {
         if self.streak.1 >= SAME_ERROR_LIMIT {
             self.stopped = Some(class);
         }
+    }
+
+    /// 这条通道要带的会话编号。头一回用时生成，存在工作目录里，续跑读回原来那个。
+    fn session(&self, endpoint: &str) -> Result<Option<Session>> {
+        if !http::served_by(endpoint, SESSION_DOMAIN) {
+            return Ok(None);
+        }
+        let name = format!("session-{}.id", &digest(&self.run)[..16]);
+        let path = self.ledger.path().with_file_name(name);
+        match fs::read_to_string(&path) {
+            Ok(id) => {
+                if let Some(session) = Session::new(SESSION_HEADER, &id) {
+                    return Ok(Some(session));
+                }
+                // 读不成样子的只会是没写完就断了，那时还没有请求带它出去。
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::io("读会话编号", &error)),
+        }
+        let id = Session::random_id();
+        File::create(&path)
+            .and_then(|mut file| {
+                file.write_all(id.as_bytes())?;
+                file.sync_all()
+            })
+            .map_err(|error| Error::io("记会话编号", &error))?;
+        Ok(Session::new(SESSION_HEADER, &id))
+    }
+
+    /// 拒单原话可能夹着稿件文字，只留在工作目录里，不进报告。写不进去不影响别的事。
+    fn keep_refusal(&self, step: &str, number: u32, said: &RefusalText) {
+        let line = json!({"step": step, "number": number, "text": said.reveal()});
+        let path = self.ledger.path().with_file_name("refusals.jsonl");
+        let _ = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "{line}"));
     }
 
     fn result_key(&self, job: &Job, again: u32) -> String {
@@ -402,22 +452,25 @@ impl Engine {
     /// 走一遍三步发送态。`None` 表示这个键不许发。
     async fn send(&mut self, job: &Job, attempt: Attempt) -> Result<Option<Outcome>> {
         enum Ready {
-            Served(Box<ai7_replay::Served>, http::Request),
+            Served(Box<ai7_replay::Served>, Box<http::Request>),
             Http(Box<http::Prepared>),
             Cli(Box<cli::Prepared>),
         }
         let not_sendable =
             |why: String| Error::new("LAB_NOT_SENDABLE", why, "改通道配置；什么都还没发出去");
-        let request = |format, endpoint: &str, key: Secret, model: &str, max| http::Request {
-            format,
-            endpoint: endpoint.to_owned(),
-            key,
-            model: model.to_owned(),
-            fixed: job.fixed.clone(),
-            text: job.text.clone(),
-            max_output_tokens: max,
-            timeouts: Timeouts::default(),
-        };
+        let number = attempt.number;
+        let request =
+            |format, endpoint: &str, key: Secret, model: &str, max, session| http::Request {
+                format,
+                endpoint: endpoint.to_owned(),
+                key,
+                model: model.to_owned(),
+                fixed: job.fixed.clone(),
+                text: job.text.clone(),
+                max_output_tokens: max,
+                timeouts: Timeouts::default(),
+                session,
+            };
         // 发不了的在登记之前就要知道。
         let ready = match &self.channel {
             Channel::Replay { player, model } => {
@@ -444,8 +497,9 @@ impl Engine {
                     Secret::new(String::new()),
                     model,
                     8192,
+                    None,
                 );
-                Ready::Served(Box::new(served), unused)
+                Ready::Served(Box::new(served), Box::new(unused))
             }
             Channel::Http {
                 format,
@@ -461,6 +515,7 @@ impl Engine {
                     key.clone(),
                     model,
                     *max_output_tokens,
+                    self.session(endpoint)?,
                 ))
                 .map_err(|why| not_sendable(format!("{why:?}")))?,
             )),
@@ -499,7 +554,7 @@ impl Engine {
         };
         let arrived: Arrived<'_, FileLedger> = match ready {
             Ready::Served(served, unused) => served
-                .send(unused, departure)
+                .send(*unused, departure)
                 .await
                 .map_err(|error| Error::io("回放", &error))?,
             Ready::Http(prepared) => prepared.send(departure).await,
@@ -508,9 +563,56 @@ impl Engine {
         match arrived.settle().await {
             Ok(settled) => {
                 self.journal.record(&settled.usage);
+                if let Some(said) = &settled.refusal_text {
+                    self.keep_refusal(&self.last, number, said);
+                }
                 Ok(Some(settled.outcome))
             }
             Err(_) => Err(storage_fault()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ai7_replay::Player;
+
+    use super::*;
+
+    /// 只问编号，什么都不发。
+    fn engine(work: &std::path::Path, group: &str) -> Engine {
+        let channel = Channel::Replay {
+            player: Box::new(Player::new(
+                ai7_replay::Library::default(),
+                ai7_replay::FakeClock::at(1),
+            )),
+            model: "m".into(),
+        };
+        let journal = Box::new(FileJournal(work.join("usage.jsonl")));
+        Engine::new(FileLedger::open(work).unwrap(), channel, journal, group, 1)
+    }
+
+    #[test]
+    fn only_opencode_gets_a_session_and_a_resumed_run_keeps_it() {
+        const GO: &str = "https://opencode.ai/zen/go/v1/chat/completions";
+        let work = ai7_tests::new_data_dir();
+        let first = {
+            let mut engine = engine(&work, "real:a");
+            for elsewhere in [
+                "https://api.deepseek.com/chat/completions",
+                "https://notopencode.ai/v1",
+                "https://opencode.ai.example.com/v1",
+                "http://127.0.0.1:1/v1",
+            ] {
+                assert_eq!(engine.session(elsewhere).unwrap(), None, "{elsewhere}");
+            }
+            let first = engine.session(GO).unwrap().unwrap();
+            // 同一次运行里换第几遍，编号不变。
+            engine.group = "real:a:2".into();
+            assert_eq!(engine.session(GO).unwrap().unwrap(), first);
+            first
+        };
+        assert_eq!(engine(&work, "real:a").session(GO).unwrap().unwrap(), first);
+        assert_ne!(engine(&work, "real:b").session(GO).unwrap().unwrap(), first);
     }
 }

@@ -13,18 +13,26 @@ mod tests;
 
 pub(crate) use anthropic::{by_stop_reason, tokens as anthropic_tokens};
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
+use ai7_protocol::ids::RequestId;
 use reqwest::{
     Client, Url,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER},
+    header::{
+        ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER,
+        USER_AGENT,
+    },
     redirect, retry,
 };
 use serde_json::{Value, json};
 
 use crate::send::{
-    Arrived, Departure, Outcome, Refusal, Timeouts, Tokens, UnknownReason, Watch, chars, unix_now,
+    Arrived, Departure, Outcome, Refusal, RefusalText, Timeouts, Tokens, UnknownReason, Watch,
+    chars, unix_now,
 };
+
+/// 报给服务商的程序名。
+const PROGRAM: &str = concat!("ai7/", env!("CARGO_PKG_VERSION"));
 
 /// 报错的应答最多读这么多。
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
@@ -54,6 +62,45 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// 会话编号，和带它用的请求头。同一件事的几次请求用同一个。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    header: HeaderName,
+    id: HeaderValue,
+}
+
+impl Session {
+    /// 一个新的随机编号。不许拿书名、书号、任务号去算。
+    pub fn random_id() -> String {
+        RequestId::random().to_string()
+    }
+
+    /// `header` 是服务商认的请求头，只收 `x-` 开头的。
+    /// 编号只许字母、数字和 `-`，最长 64，书名之类的混不进来。
+    pub fn new(header: &str, id: &str) -> Option<Self> {
+        let plain = !id.is_empty()
+            && id.len() <= 64
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !(plain && header.starts_with("x-")) {
+            return None;
+        }
+        Some(Self {
+            header: HeaderName::from_bytes(header.as_bytes()).ok()?,
+            id: HeaderValue::from_str(id).ok()?,
+        })
+    }
+}
+
+/// 这个接口地址是不是 `domain` 或它的子域名。
+pub fn served_by(endpoint: &str, domain: &str) -> bool {
+    Url::parse(endpoint).is_ok_and(|url| {
+        url.host_str().is_some_and(|host| {
+            host.strip_suffix(domain)
+                .is_some_and(|left| left.is_empty() || left.ends_with('.'))
+        })
+    })
+}
+
 pub struct Request {
     pub format: Format,
     /// 完整的接口地址，含路径。
@@ -67,6 +114,8 @@ pub struct Request {
     pub text: String,
     pub max_output_tokens: u32,
     pub timeouts: Timeouts,
+    /// 给了才带。
+    pub session: Option<Session>,
 }
 
 /// 还没发就能看出发不了。这时什么都没登记，也没有出站。
@@ -88,6 +137,8 @@ pub struct Prepared {
     model: String,
     sent_chars: u64,
     timeouts: Timeouts,
+    /// 拒单原话里万一回显了密钥，要抹掉。
+    key: Secret,
 }
 
 impl fmt::Debug for Prepared {
@@ -118,7 +169,11 @@ pub fn prepare(request: Request) -> Result<Prepared, NotSendable> {
     let client = builder.build().map_err(|_| NotSendable::NoNetworkStack)?;
     let built = client
         .post(url)
-        .headers(headers(request.format, &request.key)?)
+        .headers(headers(
+            request.format,
+            &request.key,
+            request.session.as_ref(),
+        )?)
         .body(body(&request).to_string())
         .build()
         .map_err(|_| NotSendable::BadAddress)?;
@@ -129,11 +184,21 @@ pub fn prepare(request: Request) -> Result<Prepared, NotSendable> {
         model: request.model,
         sent_chars: chars(&request.fixed) + chars(&request.text),
         timeouts: request.timeouts,
+        key: request.key,
     })
 }
 
-fn headers(format: Format, key: &Secret) -> Result<HeaderMap, NotSendable> {
+fn headers(
+    format: Format,
+    key: &Secret,
+    session: Option<&Session>,
+) -> Result<HeaderMap, NotSendable> {
     let mut headers = HeaderMap::new();
+    // 放在最前面，下面固定的几项盖得过它。
+    if let Some(session) = session {
+        headers.insert(session.header.clone(), session.id.clone());
+    }
+    headers.insert(USER_AGENT, HeaderValue::from_static(PROGRAM));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
     let (name, value) = match format {
@@ -188,15 +253,18 @@ impl Prepared {
     pub async fn send<L>(self, departure: Departure<'_, L>) -> Arrived<'_, L> {
         let sent_chars = self.sent_chars;
         let mut watch = Watch::start(self.timeouts);
-        let (outcome, tokens) = self.exchange(&mut watch).await;
+        let mut aside = Aside::default();
+        let (outcome, tokens) = self.exchange(&mut watch, &mut aside).await;
         let tokens = Tokens {
             internal_requests: Some(1),
             ..tokens
         };
-        departure.arrive(outcome, sent_chars, watch.elapsed(), tokens)
+        departure
+            .arrive(outcome, sent_chars, watch.elapsed(), tokens)
+            .heard(aside.first_content, aside.refusal_text)
     }
 
-    async fn exchange(self, watch: &mut Watch) -> (Outcome, Tokens) {
+    async fn exchange(self, watch: &mut Watch, aside: &mut Aside) -> (Outcome, Tokens) {
         let nothing = |reason| (Outcome::unknown(reason), Tokens::default());
         let response = match watch.next(self.client.execute(self.request)).await {
             Ok(Ok(response)) => response,
@@ -208,6 +276,11 @@ impl Prepared {
         if status != 200 {
             return match read_refusal(response, watch).await {
                 Ok((retry_after, body)) => {
+                    let mut said = String::from_utf8_lossy(&body).into_owned();
+                    if !self.key.0.is_empty() {
+                        said = said.replace(&self.key.0, "（密钥已抹掉）");
+                    }
+                    aside.refusal_text = RefusalText::new(said);
                     let refusal =
                         refusal::classify(self.format, status, retry_after, &body, unix_now());
                     (Outcome::Refused(refusal), Tokens::default())
@@ -217,13 +290,21 @@ impl Prepared {
         }
         match self.format {
             Format::ChatCompletions => {
-                read_stream(response, watch, chat::Reader::new(self.model)).await
+                read_stream(response, watch, aside, chat::Reader::new(self.model)).await
             }
             Format::AnthropicMessages => {
-                read_stream(response, watch, anthropic::Reader::new(self.model)).await
+                let reader = anthropic::Reader::new(self.model);
+                read_stream(response, watch, aside, reader).await
             }
         }
     }
+}
+
+/// 结局和用量之外，顺路记下的。
+#[derive(Default)]
+struct Aside {
+    first_content: Option<Duration>,
+    refusal_text: Option<RefusalText>,
 }
 
 async fn read_refusal(
@@ -255,12 +336,15 @@ trait Read {
     fn event(&mut self, data: &str) -> Result<bool, UnknownReason>;
     /// 已经见到结尾，判定结局。
     fn outcome(&mut self) -> Outcome;
+    /// 模型写的内容（正文或思考）到过没有。
+    fn has_content(&self) -> bool;
     fn tokens(self) -> Tokens;
 }
 
 async fn read_stream<R: Read>(
     mut response: reqwest::Response,
     watch: &mut Watch,
+    aside: &mut Aside,
     mut reader: R,
 ) -> (Outcome, Tokens) {
     let mut events = sse::Events::default();
@@ -271,7 +355,11 @@ async fn read_stream<R: Read>(
             Ok(Ok(None) | Err(_)) => break Err(UnknownReason::NoEnding),
             Err(reason) => break Err(reason),
         };
-        match events.push(&piece, &mut reader) {
+        let pushed = events.push(&piece, &mut reader);
+        if aside.first_content.is_none() && reader.has_content() {
+            aside.first_content = Some(watch.elapsed());
+        }
+        match pushed {
             Ok(false) => {}
             Ok(true) => break Ok(()),
             Err(reason) => break Err(reason),

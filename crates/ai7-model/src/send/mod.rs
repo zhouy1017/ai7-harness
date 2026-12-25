@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use lines::Lines;
 pub(crate) use outcome::same_model;
-pub use outcome::{Answer, Outcome, Refusal, Retry, Text, UnknownReason};
+pub use outcome::{Answer, Outcome, Refusal, RefusalText, Retry, Text, UnknownReason};
 pub use subscription::{Delivery, Subscription, anyone_waiting};
 pub use timeouts::Timeouts;
 pub(crate) use timeouts::{Watch, unix_now};
@@ -142,6 +142,7 @@ pub struct Arrived<'a, L> {
     attempt: Attempt,
     outcome: Outcome,
     usage: UsageEntry,
+    refusal_text: Option<RefusalText>,
 }
 
 /// 回执已经落盘。
@@ -150,6 +151,8 @@ pub struct Settled {
     pub outcome: Outcome,
     /// 只供记账。重试、换线、续做都不许看它。
     pub usage: UsageEntry,
+    /// 服务商拒单时的原话。不落盘，见 [`RefusalText`]。
+    pub refusal_text: Option<RefusalText>,
 }
 
 pub async fn register<L: Ledger>(
@@ -192,7 +195,21 @@ impl<'a, L> Departure<'a, L> {
             attempt: self.attempt,
             outcome,
             usage,
+            refusal_text: None,
         }
+    }
+}
+
+impl<L> Arrived<'_, L> {
+    /// 只有接口直连量得到、读得到的两样。
+    pub(crate) fn heard(
+        mut self,
+        first_byte: Option<Duration>,
+        refusal_text: Option<RefusalText>,
+    ) -> Self {
+        self.usage.first_byte_ms = first_byte.map(usage::millis);
+        self.refusal_text = refusal_text;
+        self
     }
 }
 
@@ -203,6 +220,7 @@ impl<'a, L: Ledger> Arrived<'a, L> {
             Ok(()) => Ok(Settled {
                 outcome: self.outcome,
                 usage: self.usage,
+                refusal_text: self.refusal_text,
             }),
             Err(error) => Err((error, Box::new(self))),
         }
