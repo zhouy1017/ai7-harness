@@ -601,7 +601,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r1:: && cargo test --locked -p ai7-tests --test extended r1:: && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-109.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-300",
@@ -852,7 +852,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo build --locked -p ai7-service && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell",
       "card_path": "tasks/cards/T-200.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-201",
