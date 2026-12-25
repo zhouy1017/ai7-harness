@@ -353,13 +353,42 @@
       "status": "pending"
     },
     {
+      "id": "T-010",
+      "title": "文字规则与写库修补",
+      "phase": "r0_shell",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-008"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-text/**",
+        "crates/ai7-store/src/queue/**",
+        "tests/fast/text/**",
+        "tests/fast/store/**",
+        "tests/fixtures09/text/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/plan.md#R0-9",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2,@3,@14",
+        "docs/0.9/adr/0008-text-positions-owned-by-the-service.md#@7,@10",
+        "docs/0.9/research/01-chunking-and-grounding.md#§返稿配对,§引文回原文",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.1 存储",
+        "docs/0.9/verification.md#§未做整机断电实测",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-tests --test fast store::",
+      "card_path": "tasks/cards/T-010.md",
+      "status": "pending"
+    },
+    {
       "id": "T-100",
       "title": "R1 契约：首迁移、单写队列与两库边界",
       "phase": "r1_storage",
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-008"
+        "T-010"
       ],
       "allowed_write_paths": [
         "crates/ai7-store/**",
@@ -380,7 +409,10 @@
         "docs/0.9/adr/0006-new-store-with-separate-read-and-write-paths.md",
         "docs/0.9/architecture.md#§读写分道与写队列,§版本号",
         "docs/specs/01-storage-and-data.md",
-        "docs/0.9/verification.md#§未做整机断电实测"
+        "docs/0.9/verification.md#§未做整机断电实测",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.1 存储",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store::",
       "card_path": "tasks/cards/T-100.md",
@@ -439,7 +471,9 @@
         "docs/0.9/adr/0008-text-positions-owned-by-the-service.md",
         "docs/0.9/srs/functions-a.md#§F-MS-03",
         "docs/0.9/srs/functions-b.md#FR-REF-001..FR-REF-003",
-        "docs/0.9/srs/quality.md#§NFR-DATA-01"
+        "docs/0.9/srs/quality.md#§NFR-DATA-01",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§三层规则怎么选进请求",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-marks && cargo test --locked -p ai7-rules && cargo test --locked -p ai7-tests --test fast manuscript::",
       "card_path": "tasks/cards/T-102.md",
@@ -486,7 +520,9 @@
         "docs/0.9/srs/interfaces-and-data.md#§文件系统与备份包",
         "docs/0.9/srs/quality.md#§NFR-DATA-02",
         "docs/0.9/srs/quality.md#§NFR-DATA-05",
-        "docs/0.9/srs/functions-b.md#FR-SET-023"
+        "docs/0.9/srs/functions-b.md#FR-SET-023",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.3 备份包",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast backup::",
       "card_path": "tasks/cards/T-104.md",
@@ -613,7 +649,10 @@
         "docs/0.9/open-questions.md#OQ-87",
         "docs/0.9/adr/0022-recording-replay-and-evaluation.md",
         "docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@3,@7"
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@3,@7",
+        "docs/0.9/research/06-evaluation-and-learning.md#§素材：埋什么",
+        "docs/0.9/research/01-chunking-and-grounding.md#§4. 怎么测",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-302.md",
@@ -635,7 +674,10 @@
         "docs/0.9/plan.md#E-3,E-6",
         "docs/0.9/srs/quality.md#§NFR-COST-06",
         "docs/0.9/srs/quality.md#§NFR-COST-05",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@12"
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@12",
+        "docs/0.9/research/06-evaluation-and-learning.md#§怎么数,§三种做法同条件比",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.6 三套对照方案",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-lab",
       "card_path": "tasks/cards/T-303.md",
@@ -658,7 +700,11 @@
         "docs/0.9/orca-upstream-mapping.md",
         "docs/0.9/open-questions.md",
         "docs/0.9/adr/0012-archive-refresh-rules.md",
-        "docs/0.9/srs/functions-a.md"
+        "docs/0.9/srs/functions-a.md",
+        "docs/0.9/adr/0010-one-reading-two-passes.md",
+        "docs/0.9/adr/0013-rule-tree-in-three-layers.md",
+        "docs/0.9/adr/0014-skills-and-mount-points.md",
+        "docs/0.9/adr/0017-one-kind-of-document.md"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#E-5,E-7,E-8,§E",
@@ -666,10 +712,36 @@
         "docs/0.9/adr/0020-model-channel-and-providers.md",
         "docs/0.9/adr/0024-four-layers-of-verification.md",
         "docs/0.9/open-questions.md#OQ-94",
-        "docs/0.9/open-questions.md#OQ-95"
+        "docs/0.9/open-questions.md#OQ-95",
+        "docs/0.9/research/00-selection-proposal.md#§先试再定,§落地约定",
+        "docs/0.9/research/06-evaluation-and-learning.md#§三种做法同条件比,§模型的把握怎么校准"
       ],
       "acceptance_cmd": "cargo run --locked -p ai7-lab -- report-check docs/0.9/trials/e",
       "card_path": "tasks/cards/T-304.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-305",
+      "title": "向量模型三档对照",
+      "phase": "e_trials",
+      "execution_mode": "serial_integration",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-302",
+        "T-303"
+      ],
+      "allowed_write_paths": [
+        "docs/0.9/trials/embedding/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/plan.md#E-9",
+        "docs/0.9/research/00-selection-proposal.md#§先试再定,§为什么有些新算法用,§落地约定",
+        "docs/0.9/research/03-resolution-and-retrieval.md#§3.5 检索",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@14",
+        "docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md"
+      ],
+      "acceptance_cmd": "python docs/0.9/trials/embedding/check_report.py",
+      "card_path": "tasks/cards/T-305.md",
       "status": "pending"
     },
     {
@@ -703,7 +775,10 @@
         "docs/0.9/adr/0026-interface-organization-and-kept-alive-pages.md",
         "docs/specs/07-front-end.md",
         "docs/0.9/verification.md#§从样稿提取的回归规则",
-        "docs/0.9/srs/quality.md#§NFR-VER-01"
+        "docs/0.9/srs/quality.md#§NFR-VER-01",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
+        "docs/0.9/research/07-other-key-functions.md#§3.3 编辑、合并、撤销、恢复",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo build --locked -p ai7-service && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell",
       "card_path": "tasks/cards/T-200.md",
@@ -728,7 +803,9 @@
         "docs/0.9/plan.md#R2-2,~“提交编辑”【提议】",
         "docs/0.9/srs/functions-a.md#§F-MS-01",
         "docs/0.9/srs/quality.md#§NFR-PERF-04",
-        "docs/0.9/srs/quality.md#§NFR-REL-04"
+        "docs/0.9/srs/quality.md#§NFR-REL-04",
+        "docs/0.9/research/07-other-key-functions.md#§3.3 编辑、合并、撤销、恢复",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript edit:: && cargo test --locked -p ai7-tests --test fast edit:: && pnpm --dir web exec playwright test --project=chromium tests/manuscript",
       "card_path": "tasks/cards/T-201.md",
@@ -756,7 +833,11 @@
         "docs/0.9/srs/functions-a.md#§F-LIB-02",
         "docs/0.9/srs/interfaces-and-data.md#§Word 文件",
         "docs/0.9/srs/quality.md#§NFR-COMPAT-03",
-        "tests/fixtures09/word/README.md"
+        "tests/fixtures09/word/README.md",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返,§3.5 旧版 `.doc`",
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
+        "docs/0.9/research/01-chunking-and-grounding.md#§章节识别",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx import:: && cargo test --locked -p ai7-tests --test fast word_import:: && pnpm --dir web exec playwright test --project=chromium tests/import",
       "card_path": "tasks/cards/T-202.md",
@@ -779,7 +860,10 @@
       "read_only_refs": [
         "docs/0.9/plan.md#R2-5",
         "docs/0.9/srs/functions-b.md#§F-DLV-01",
-        "docs/0.9/srs/quality.md#§NFR-COMPAT-03"
+        "docs/0.9/srs/quality.md#§NFR-COMPAT-03",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx export:: && cargo test --locked -p ai7-tests --test fast word_export::",
       "card_path": "tasks/cards/T-203.md",
@@ -858,7 +942,9 @@
         "docs/0.9/srs/functions-a.md#§F-LIB-03",
         "docs/0.9/srs/functions-a.md#§F-LIB-05",
         "docs/0.9/srs/functions-b.md#§F-REF-07",
-        "docs/0.9/srs/quality.md#§NFR-DATA-05"
+        "docs/0.9/srs/quality.md#§NFR-DATA-05",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.2 恢复与合并",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript books:: && cargo test --locked -p ai7-tests --test fast restore:: && pnpm --dir web exec playwright test --project=chromium tests/library",
       "card_path": "tasks/cards/T-206.md",
@@ -879,7 +965,9 @@
         "web/src/transport/**",
         "web/src/pages/manuscript/**",
         "web/tests/keepalive/**",
-        "desktop/**"
+        "desktop/**",
+        "tools/perf/**",
+        "docs/0.9/trials/r2-long-manuscript.md"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-7,R2-8",
@@ -887,7 +975,9 @@
         "docs/0.9/srs/functions-a.md#§F-MS-07",
         "docs/0.9/adr/0026-interface-organization-and-kept-alive-pages.md#@8,@10",
         "docs/0.9/srs/quality.md#§NFR-PERF-01",
-        "docs/0.9/srs/quality.md#§NFR-REL-02"
+        "docs/0.9/srs/quality.md#§NFR-REL-02",
+        "docs/0.9/research/07-other-key-functions.md#§3.6 长稿界面",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/keepalive && pnpm --dir web build",
       "card_path": "tasks/cards/T-207.md",
@@ -913,12 +1003,16 @@
         "web/tests/scenarios/**",
         "tests/fast/r2/**",
         "tests/extended/r2/**",
-        "tests/desktop/**"
+        "tests/desktop/**",
+        "docs/0.9/trials/r2-word-wps.md"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R2",
         "docs/0.9/verification.md#§八个场景",
-        "docs/0.9/srs/quality.md#§NFR-PERF-04"
+        "docs/0.9/srs/quality.md#§NFR-PERF-04",
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec playwright test --project=chromium tests/scenarios && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-209.md",
@@ -940,6 +1034,7 @@
         "crates/ai7-service/**",
         "web/src/generated/**",
         "crates/ai7-runtime/src/ops/**",
+        "crates/ai7-text/src/tuning.rs",
         "web/src/shell/**",
         "Cargo.toml",
         "Cargo.lock",
@@ -965,7 +1060,10 @@
         "docs/0.9/operators-and-recipes.md#§声明式工单,§12 种材料类型,§SQLite 增量表",
         "docs/0.9/architecture.md#§八块随书常驻",
         "docs/0.9/adr/0033-unified-editorial-task-planning.md",
-        "docs/specs/03-runtime-and-tasks.md"
+        "docs/specs/03-runtime-and-tasks.md",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定",
+        "docs/0.9/research/02-map-extraction.md#§数据结构",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-runtime ops:: && cargo build --locked -p ai7-service && pnpm --dir web build",
       "card_path": "tasks/cards/T-400.md",
@@ -991,7 +1089,10 @@
         "docs/0.9/srs/quality.md#§NFR-COST-06",
         "docs/0.9/srs/quality.md#§NFR-SEC-06",
         "docs/0.9/operators-and-recipes.md#§授权与写权限围栏,§防重复哨兵,§运行轻门、黄金隔离",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@7,@12"
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@7,@12",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§打转和重复的判定",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast runtime::",
       "card_path": "tasks/cards/T-401.md",
@@ -1020,7 +1121,10 @@
         "docs/0.9/srs/functions-a.md#§F-TSK-01",
         "docs/0.9/adr/0020-model-channel-and-providers.md#@11,@12,@13",
         "docs/0.9/srs/quality.md#§NFR-REL-03",
-        "docs/0.9/srs/quality.md#§NFR-REL-04"
+        "docs/0.9/srs/quality.md#§NFR-REL-04",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§节流、退避、断路",
+        "docs/0.9/research/02-map-extraction.md#§解析和坏条目隔离",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-tests --test fast tasks::",
       "card_path": "tasks/cards/T-402.md",
@@ -1069,7 +1173,9 @@
         "docs/0.9/srs/functions-c.md#§F-AGT-02",
         "docs/0.9/adr/0033-unified-editorial-task-planning.md",
         "docs/0.9/architecture.md#§统一执行骨架",
-        "docs/0.9/srs/quality.md#§NFR-COST-03"
+        "docs/0.9/srs/quality.md#§NFR-COST-03",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§总管规划,§总管的上下文,§打转和重复的判定",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-agent planner:: && cargo test --locked -p ai7-tests --test fast planner:: && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-404.md",
@@ -1091,7 +1197,9 @@
       "read_only_refs": [
         "docs/0.9/plan.md#R3-4",
         "docs/0.9/srs/functions-a.md#§F-REV-05",
-        "docs/0.9/srs/functions-a.md#FR-REV-008"
+        "docs/0.9/srs/functions-a.md#FR-REV-008",
+        "docs/0.9/research/02-map-extraction.md#§把握怎么标",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks findings:: && cargo test --locked -p ai7-tests --test fast findings::",
       "card_path": "tasks/cards/T-410.md",
@@ -1119,7 +1227,11 @@
         "docs/0.9/adr/0016-local-rule-check-reviewed-by-the-model.md",
         "docs/0.9/srs/functions-b.md#FR-REF-005",
         "docs/0.9/srs/functions-b.md#FR-REF-008",
-        "docs/0.9/srs/functions-b.md#FR-REF-059"
+        "docs/0.9/srs/functions-b.md#FR-REF-059",
+        "docs/0.9/research/07-other-key-functions.md#§3.1 本地找错",
+        "docs/0.9/research/10-editorial-domain.md#§全书一致性,§重复、资料雷同、注释核对",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§三层规则怎么选进请求",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-rules && cargo test --locked -p ai7-tests --test fast rules::",
       "card_path": "tasks/cards/T-411.md",
@@ -1143,7 +1255,11 @@
         "docs/0.9/srs/functions-a.md#§F-REV-08",
         "docs/0.9/adr/0011-archive-three-layers-for-the-model-only.md",
         "docs/0.9/adr/0012-archive-refresh-rules.md",
-        "docs/0.9/srs/quality.md#§NFR-UX-03"
+        "docs/0.9/srs/quality.md#§NFR-UX-03",
+        "docs/0.9/research/02-map-extraction.md#§数据结构,§时间和年龄",
+        "docs/0.9/research/03-resolution-and-retrieval.md#§归并：步骤",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive::",
       "card_path": "tasks/cards/T-412.md",
@@ -1168,7 +1284,10 @@
         "docs/0.9/srs/functions-b.md#§F-SKL-01",
         "docs/0.9/srs/functions-b.md#FR-SKL-012",
         "docs/0.9/operators-and-recipes.md#§声明式工单",
-        "docs/0.9/srs/quality.md#§NFR-SEC-05"
+        "docs/0.9/srs/quality.md#§NFR-SEC-05",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§提示词和技能怎么改进",
+        "docs/0.9/research/11-gaps.md#§3.6 技能",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-skills core:: && cargo test --locked -p ai7-tests --test fast skills::",
       "card_path": "tasks/cards/T-413.md",
@@ -1222,7 +1341,10 @@
         "docs/0.9/adr/0017-one-kind-of-document.md",
         "docs/0.9/srs/functions-b.md#FR-DOC-039",
         "docs/0.9/srs/functions-b.md#FR-DOC-052",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@5,@6,@7,@12"
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@5,@6,@7,@12",
+        "docs/0.9/research/10-editorial-domain.md#§审稿意见聚合",
+        "docs/0.9/research/07-other-key-functions.md#§3.4 审稿报告打分",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-documents core:: && cargo test --locked -p ai7-tests --test fast documents::",
       "card_path": "tasks/cards/T-415.md",
@@ -1253,7 +1375,12 @@
         "docs/0.9/adr/0010-one-reading-two-passes.md",
         "docs/0.9/srs/quality.md#§NFR-COST-01",
         "docs/0.9/srs/quality.md#§NFR-COST-02",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@3,@5,@6,@12,@13"
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@3,@5,@6,@12,@13",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.2 丙：推荐的混合方案,§3.3 候选怎么产生",
+        "docs/0.9/research/10-editorial-domain.md#§时间、年龄、亲属、地点、物件",
+        "docs/0.9/research/02-map-extraction.md#§窗口大小受输出长度限制",
+        "docs/0.9/research/07-other-key-functions.md#§3.1 本地找错,§3.2 联网事实核查",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading && cargo test --locked -p ai7-tests --test fast reading::",
       "card_path": "tasks/cards/T-416.md",
@@ -1501,7 +1628,9 @@
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R4a,§R4b,§R4c,§R4d,§R4e,§R4f,~R4 各段之间的交界",
-        "docs/0.9/srs/interfaces-and-data.md#§数据对象"
+        "docs/0.9/srs/interfaces-and-data.md#§数据对象",
+        "docs/0.9/research/11-gaps.md#§资料库提取文字",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo build --locked -p ai7-service && pnpm --dir web build && cargo test --locked -p ai7-store",
       "card_path": "tasks/cards/T-500.md",
@@ -1526,8 +1655,10 @@
         "docs/0.9/srs/functions-b.md#§F-DOC-03",
         "docs/0.9/srs/functions-b.md#§F-DOC-05",
         "docs/0.9/srs/functions-b.md#§F-DOC-07",
-        "docs/0.9/operators-and-recipes.md#§6 种密级",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@5,@12"
+        "docs/0.9/operators-and-recipes.md#§7 种密级",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@5,@12",
+        "docs/0.9/research/10-editorial-domain.md#§审稿意见聚合",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-documents && cargo test --locked -p ai7-tests --test fast document_kinds::",
       "card_path": "tasks/cards/T-510.md",
@@ -1598,7 +1729,10 @@
       "read_only_refs": [
         "docs/0.9/srs/functions-b.md#§F-REF-01",
         "docs/0.9/srs/functions-b.md#§F-REF-03",
-        "docs/0.9/adr/0013-rule-tree-in-three-layers.md"
+        "docs/0.9/adr/0013-rule-tree-in-three-layers.md",
+        "docs/0.9/research/11-gaps.md#§拆条款和整理字表",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§三层规则怎么选进请求",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-rules && cargo test --locked -p ai7-tests --test fast rules::",
       "card_path": "tasks/cards/T-520.md",
@@ -1611,7 +1745,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-305"
       ],
       "allowed_write_paths": [
         "crates/ai7-library/**",
@@ -1620,7 +1755,10 @@
       "read_only_refs": [
         "docs/0.9/srs/functions-b.md#§F-REF-04",
         "docs/0.9/srs/functions-b.md#§F-REF-05",
-        "docs/0.9/srs/functions-b.md#§F-REF-08"
+        "docs/0.9/srs/functions-b.md#§F-REF-08",
+        "docs/0.9/research/03-resolution-and-retrieval.md#§3.5 检索",
+        "docs/0.9/research/11-gaps.md#§资料库提取文字,§拆条款和整理字表,§外文资料的译文",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-library && cargo test --locked -p ai7-tests --test fast library::",
       "card_path": "tasks/cards/T-521.md",
@@ -1645,7 +1783,9 @@
         "docs/0.9/srs/functions-b.md#§F-SKL-04",
         "docs/0.9/adr/0015-no-executable-third-party-plugins.md",
         "docs/0.9/srs/quality.md#§NFR-SEC-05",
-        "docs/0.9/open-questions.md#OQ-92"
+        "docs/0.9/open-questions.md#OQ-92",
+        "docs/0.9/research/11-gaps.md#§3.6 技能",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-skills manage:: && cargo test --locked -p ai7-skills convert:: && cargo test --locked -p ai7-tests --test fast skill_manage::",
       "card_path": "tasks/cards/T-522.md",
@@ -1718,7 +1858,9 @@
         "docs/0.9/srs/functions-b.md#§F-LRN-02",
         "docs/0.9/adr/0019-learning-in-two-forms.md",
         "docs/0.9/open-questions.md#OQ-71",
-        "docs/0.9/srs/quality.md#§NFR-SEC-06"
+        "docs/0.9/srs/quality.md#§NFR-SEC-06",
+        "docs/0.9/research/06-evaluation-and-learning.md#§从编辑处置里学",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-learning && cargo test --locked -p ai7-tests --test fast learning::",
       "card_path": "tasks/cards/T-530.md",
@@ -1743,7 +1885,9 @@
         "docs/0.9/srs/functions-b.md#§F-LRN-02",
         "docs/0.9/open-questions.md#OQ-92",
         "docs/0.9/adr/0032-atomic-operators-and-evolvable-recipes.md",
-        "docs/0.9/srs/quality.md#§NFR-VER-04"
+        "docs/0.9/srs/quality.md#§NFR-VER-04",
+        "docs/0.9/research/06-evaluation-and-learning.md#§换配方、换技能要什么证据",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-skills release:: && cargo test --locked -p ai7-tests --test fast release::",
       "card_path": "tasks/cards/T-531.md",
@@ -1771,7 +1915,10 @@
         "docs/0.9/srs/functions-b.md#§F-SER-05",
         "docs/0.9/srs/functions-b.md#§F-SER-06",
         "docs/0.9/adr/0018-series-archive-reconcile-and-reuse.md",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@5"
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@5",
+        "docs/0.9/research/03-resolution-and-retrieval.md#§归并：步骤",
+        "docs/0.9/research/10-editorial-domain.md#§时间、年龄、亲属、地点、物件",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-series && cargo test --locked -p ai7-tests --test fast series::",
       "card_path": "tasks/cards/T-532.md",
@@ -1821,7 +1968,10 @@
         "docs/0.9/srs/functions-a.md#§F-REV-06",
         "docs/0.9/srs/quality.md#§NFR-COST-02",
         "docs/0.9/adr/0012-archive-refresh-rules.md",
-        "docs/0.9/srs/functions-a.md#FR-REV-068"
+        "docs/0.9/srs/functions-a.md#FR-REV-068",
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
+        "docs/0.9/research/01-chunking-and-grounding.md#§返稿配对",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript returned:: && cargo test --locked -p ai7-tests --test fast returned::",
       "card_path": "tasks/cards/T-540.md",
@@ -1845,7 +1995,10 @@
         "docs/0.9/srs/functions-a.md#§F-REV-03",
         "docs/0.9/adr/0021-web-fact-check-by-necessity-and-tier.md",
         "docs/0.9/open-questions.md#OQ-77,OQ-78",
-        "docs/0.9/srs/quality.md#§NFR-REL-04"
+        "docs/0.9/srs/quality.md#§NFR-REL-04",
+        "docs/0.9/research/07-other-key-functions.md#§3.2 联网事实核查",
+        "docs/0.9/research/11-gaps.md#§夹带指令",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-factcheck && cargo test --locked -p ai7-tests --test fast factcheck::",
       "card_path": "tasks/cards/T-541.md",
@@ -1869,7 +2022,10 @@
         "docs/0.9/srs/interfaces-and-data.md#§搜索服务",
         "docs/0.9/open-questions.md#OQ-80",
         "docs/0.9/srs/functions-a.md#FR-REV-115",
-        "docs/0.9/srs/quality.md#§NFR-SEC-03"
+        "docs/0.9/srs/quality.md#§NFR-SEC-03",
+        "docs/0.9/research/07-other-key-functions.md#§3.2 联网事实核查",
+        "docs/0.9/research/11-gaps.md#§夹带指令",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-search && cargo test --locked -p ai7-tests --test fast search::",
       "card_path": "tasks/cards/T-542.md",
@@ -1918,7 +2074,11 @@
         "docs/0.9/adr/0020-model-channel-and-providers.md",
         "docs/0.9/srs/quality.md#§NFR-SEC-02",
         "docs/0.9/srs/quality.md#§NFR-SEC-05",
-        "docs/0.9/srs/interfaces-and-data.md#§官方客户端"
+        "docs/0.9/srs/interfaces-and-data.md#§官方客户端",
+        "docs/0.9/research/11-gaps.md#§夹带指令",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.2 丙：推荐的混合方案",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§节流、退避、断路",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model cli:: && cargo test --locked -p ai7-tests --test fast cli_track::",
       "card_path": "tasks/cards/T-550.md",
@@ -1965,7 +2125,10 @@
         "docs/0.9/plan.md#R4e-3",
         "docs/0.9/srs/interfaces-and-data.md#§接口直连",
         "docs/0.9/srs/quality.md#§NFR-COMPAT-02",
-        "docs/0.9/srs/functions-b.md#FR-SET-055"
+        "docs/0.9/srs/functions-b.md#FR-SET-055",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§节流、退避、断路",
+        "docs/0.9/research/02-map-extraction.md#§各通道的结构化输出",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-tests --test fast http_track::",
       "card_path": "tasks/cards/T-552.md",
@@ -2107,7 +2270,10 @@
         "docs/0.9/srs/functions-c.md#§F-AGT-01",
         "docs/0.9/srs/functions-c.md#§F-AGT-02",
         "docs/0.9/srs/functions-c.md#§F-AGT-03",
-        "docs/0.9/adr/0031-agent-workspace.md"
+        "docs/0.9/adr/0031-agent-workspace.md",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§子代理的派单和回单,§打转和重复的判定,§提示词和技能怎么改进",
+        "docs/0.9/research/11-gaps.md#§夹带指令",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-agent && cargo test --locked -p ai7-tests --test fast workspace::",
       "card_path": "tasks/cards/T-560.md",

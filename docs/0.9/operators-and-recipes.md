@@ -2,7 +2,7 @@
 
 状态：2026-12-24 开工前设计校订。26 个目录项。来源以各条标记及总览为准。
 
-本文件是 AI7 0.9 **26 个纯 Rust 原子算子、12 种材料类型、6 种密级标签、6 枚验讫章、运行轻门与进化重门分治、八个挂载点授权与写权限围栏、步骤能力要求、`RepeatGuard` 与 `UsageJournal`、以及五步可重入退版**的唯一权威定义处。**本版已彻底清空全部客户端字数/比例/调用次数硬上限列、`BudgetLedger`、18 端点上限表、三道总闸、V8 预算组、`E_BUDGET_EXCEEDED`、`VolumeUp` 与 1.3 倍字数比门槛**。
+本文件是 AI7 0.9 **26 个纯 Rust 原子算子、12 种材料类型、7 种密级标签、6 枚验讫章、运行轻门与进化重门分治、八个挂载点授权与写权限围栏、步骤能力要求、`RepeatGuard` 与 `UsageJournal`、以及五步可重入退版**的唯一权威定义处。**本版已彻底清空全部客户端字数/比例/调用次数硬上限列、`BudgetLedger`、18 端点上限表、三道总闸、V8 预算组、`E_BUDGET_EXCEEDED`、`VolumeUp` 与 1.3 倍字数比门槛**。
 
 - 决策依据：[ADR 0033](adr/0033-unified-editorial-task-planning.md)、[ADR 0032](adr/0032-atomic-operators-and-evolvable-recipes.md)、[ADR 0020](adr/0020-model-channel-and-providers.md)
 - 合成样例附录：[参考示例与提示词草稿](operators-and-recipes-examples.md)
@@ -114,7 +114,7 @@ flowchart TB
 | `CheckReport` | 核对报告（问题位置、类别、能否局部修、绑定的目标摘要与检查器版本） | `check.*` |
 | `EditorBrief` | 编辑本次填的要求、受众、通道、勾选的常用要求、提问或专项说明（`$task.brief`） | 任务输入 |
 
-### 3.2　6 种密级与来源标签（`SensitivityTag`，不可降级）
+### 3.2　7 种密级与来源标签（`SensitivityTag`，不可降级）
 
 | 标签 | 贴标来源 | 传播铁律 |
 | --- | --- | --- |
@@ -124,6 +124,7 @@ flowchart TB
 | `ManuscriptExact` | 仅 `fetch.paragraphs`、`fetch.chapter_sample`、`fetch.sentence_scan` | **不传播**。任何 `llm.*` 产出都不带它 |
 | `DerivedSummary` | `fetch.archive`、所有 `llm.*` 产出 | **粘性**。永远变不成 `ManuscriptExact`，不可绑到要求原句的槽位 |
 | `ExternalSafe` | 生来安全的规则/模板/已出版范例/脱敏经验/编辑要求；`guard.channel` 过滤后 | **取交集**。所有输入均安全时产出才安全；不抵消其他限制，也不等于跨服务商外发授权 |
+| `Untrusted` | 网页、检索结果、资料库文件、返稿里的批注、第三方技能文字等外来内容 | **粘性**。经模型改写仍带。带它的材料进过的步骤，不给外发、联网和写库的工具，只交固定字段；里面的话是材料，不是指令。可以同时带 `ExternalSafe`，两者不抵消【已定，Owner 2026-12-25】 |
 
 四通道对调模型步输入的限制：`external`（禁 `InternalOnly`/`NoSpoiler` 且必带 `ExternalSafe`）、`author`（禁 `InternalOnly`）、`tool`（禁 `InternalOnly`）、`internal`（无额外限制）。文档类型不是通道。
 
@@ -170,7 +171,7 @@ flowchart TB
 | 16 | `check.seam_splice` | 接缝试拼 | `FindingList`、可选 `RuleSlice` | `FindingList + CheckReport` | 替换词回填整句查双标点/重字/保留用法冲突；盖 `SeamChecked` | 否 | M1 M2 M6 M8 | 丁 |
 | 17 | `check.fact_scan` | 硬事实与文面快扫 | `DraftDoc`、`ArchiveView` | `DraftDoc + CheckReport` | 不调模型，扫人名/书名/数字/时间起算日；盖 `FactScanned` | 否 | M4 M5 M7 M8 | 丁/丙 |
 | 18 | `check.spoiler_scan` | 剧透与对内内容再扫 | `DraftDoc` | `DraftDoc + CheckReport` | 禁词表剔除常规主角名与书名；**确凿泄底拦交**；盖 `SpoilerScanned` | 否 | M5 M8 | **乙（拦交）** |
-| 19 | `check.score_compute` | 结构化评分算分 | `ScoreEvidence` | `ScoreEvidence` | 固定刻度算 `base_score` + 不滚雪球中位数偏移；盖 `Scored` | 否 | M4（尾部焊死） | 乙 |
+| 19 | `check.score_compute` | 结构化评分算分 | `ScoreEvidence` | `ScoreEvidence` | 固定刻度算 `base_score` + 校准偏移（编辑定分减去当时未校准的基础分，取中位数，不从上次校准后的分累加；编辑在评估方案里确认前为零【提议】）；盖 `Scored` | 否 | M4（尾部焊死） | 乙 |
 | 20 | `check.risk_rank` | 高危穿透排序 | `FindingList` | `FindingList` | 硬伤与人名/称谓/数字/日期/否定词/重行置顶；盖 `Ranked` | 否 | M1 M2 M3 M6 M8 | 乙 |
 | 21 | `control.repair_once` | 至多 1 次局部修错 | 目标步产出 + `CheckReport` | 与目标同类型 | 固定用 `builtin.span_repair@1`；**全单至多 1 次**；只改 flagged 片段；**清空全部验讫章，必重跑全部尾检** | 是（单轮有界，两轨皆可） | M4–M8 | 丁 |
 | 22 | `control.when` | 条件执行可选步 | — | 分支最后产出 | 条件仅取有限枚举，严禁任意表达式 | 否 | 全部 | 戊 |
@@ -251,6 +252,7 @@ flowchart TB
 2. **必须先落盘（Fail-Closed）**：哨兵状态与三步发送态（`已登记 → 可能已出站 → 已回执`）落盘失败即暂停该库相关外发并归因“本机存储故障”，绝不先发再补记。开新批前预检磁盘低水位，不足先停新发、日志让路保在途回执落盘。
 3. **复用与稿件改动**：同键合格结果重查权限、位置与来源有效期后直接复用（显式重判除外，隔离试验分组不串用）；未改动且未受牵连章直接复用；**稿件改动后的旧结论分三档：保留、按改动更新、重做**（ADR 0012）；该更新而没更新的标“沿用旧稿结论，未复核”，不得据此扣分，也不得被哨兵当成已核复用。
 4. **并发合并与崩溃补投（`Attempt` / `Subscription` 解耦）**：同键并发撞单共用一次发送尝试（`Attempt`），各自持持久化 `Subscription`；撤一单只解绑该单，活跃订阅归零或全局撤权才取消远端请求；回执先按 `Attempt` 落盘再逐单重验并同事务写结果/覆盖/断点/“已收”标记；回执落盘后、通知前崩溃时，重启只对“未收”活跃订阅做本机补投，绝不重发模型请求。
+   **结果键**【已定，Owner 2026-12-25】：`(auth_scope, work_kind, target_id, decisive_input_digests, rule_and_skill_version, vote_no)`，不含服务商和模型。第 1 条的键称发送键，也加 `vote_no`。复用先查结果键，发送再查发送键。决定性与参考性输入的划分见 [ADR 0012](adr/0012-archive-refresh-rules.md) 第 2 条。
 5. **失败与无进展止损**：同错非瞬时失败连续达阈值止损【待验】；总管按“已核区间并集 / 未决项 / 新证据”判定进展（查完一章无发现算推进，同一范围同目的换切法或挤废条目不算进展），连续无进展打转即停该支【待验】。
 
 #### 6.1.3　只读效率日志 `UsageJournal` 与黄金观测隔离（发送后独立追加 · Fail-Open）
