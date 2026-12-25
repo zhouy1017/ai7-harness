@@ -486,7 +486,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-marks && cargo test --locked -p ai7-rules && cargo test --locked -p ai7-tests --test fast manuscript:: && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-service",
       "card_path": "tasks/cards/T-102.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-103",
@@ -550,7 +550,8 @@
       "allowed_write_paths": [
         "crates/ai7-legacy-import/src/core/**",
         "tests/fast/legacy/**",
-        "tests/extended/legacy/**"
+        "tests/extended/legacy/**",
+        "crates/ai7-rules/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R1-5",
@@ -563,7 +564,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import core:: && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-105.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-109",
@@ -1598,6 +1599,26 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r3:: && cargo test --locked -p ai7-tests --test extended r3:: && pnpm --dir web exec playwright test --project=chromium tests/scenarios && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-429.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-430",
+      "title": "测试包一键装好",
+      "phase": "r3_core",
+      "execution_mode": "serial_integration",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-429"
+      ],
+      "allowed_write_paths": [
+        "tools/human-test/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md#@5,@7,@12",
+        "docs/0.9/srs/functions-b.md#§F-SET-01"
+      ],
+      "acceptance_cmd": "python tools/human-test/run.py self-test",
+      "card_path": "tasks/cards/T-430.md",
       "status": "pending"
     },
     {

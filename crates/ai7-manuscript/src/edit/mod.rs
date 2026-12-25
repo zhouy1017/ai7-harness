@@ -1,30 +1,23 @@
 //! 提交编辑和撤销。撤销由 R2 做。
 
 use ai7_protocol::{
-    error::{EditInvalid, EditStale, ErrorKind, PositionProblem, ServiceError},
+    error::{EditInvalid, ErrorKind, ServiceError},
     message::Area,
     ops::manuscript::{CommitEdit, TextChange},
 };
-use ai7_store::{
-    not_written,
-    queue::{Write, version},
-};
+use ai7_store::{not_written, queue::Write};
 use ai7_text::{PositionError, TextRange};
 use rusqlite::{OptionalExtension, params};
 
-use crate::books::book_of;
+use crate::{
+    books::book_of,
+    record::{expect, position_problem},
+};
 
 /// 核对依据版本，再按顺序改完全部文字。任何一项用不上就报错，由调用方退回整个事务。
 pub fn commit_edit(write: &mut Write<'_>, edit: &CommitEdit) -> Result<(), ServiceError> {
     let book = book_of(write, edit.manuscript)?;
-    let current = version(write, book, Area::Text)?;
-    if edit.base != current {
-        return Err(ErrorKind::EditStale(EditStale::TextChanged {
-            base: edit.base,
-            current,
-        })
-        .into());
-    }
+    expect(write, Area::Text, edit.base)?;
     if edit.changes.is_empty() {
         return Err(ErrorKind::EditInvalid(EditInvalid::NoChanges).into());
     }
@@ -58,10 +51,6 @@ fn replace(text: &str, change: &TextChange) -> Result<String, PositionError> {
 }
 
 fn bad_position(error: PositionError) -> ServiceError {
-    let problem = match error {
-        PositionError::Reversed => PositionProblem::Reversed,
-        PositionError::OutOfBounds => PositionProblem::OutOfBounds,
-        PositionError::SplitsSurrogate => PositionProblem::SplitsSurrogate,
-    };
+    let problem = position_problem(error);
     ErrorKind::EditInvalid(EditInvalid::BadPosition { problem }).into()
 }

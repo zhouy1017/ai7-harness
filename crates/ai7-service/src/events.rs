@@ -8,7 +8,7 @@ use std::{
 use ai7_protocol::{
     error::ServiceError,
     ids::{OperationId, RequestId, ServiceEpoch},
-    message::{EventBody, Outcome, ServerMessage, ServiceEvent, ServiceResponse},
+    message::{EventBody, Outcome, PartitionVersion, ServerMessage, ServiceEvent, ServiceResponse},
     operation::{Operation, OperationEnd, OperationKind, Progress},
 };
 use ai7_store::queue::{Committed, InterruptHandle};
@@ -67,6 +67,11 @@ impl Events {
         };
         self.answer(id, outcome);
         self.tell(changed.into_iter().map(EventBody::DataChanged));
+    }
+
+    /// 服务自己改了数据，通知对方去读新的。
+    pub(crate) fn data_changed(&self, changed: PartitionVersion) {
+        self.tell([EventBody::DataChanged(changed)]);
     }
 
     fn tell(&self, bodies: impl IntoIterator<Item = EventBody>) {

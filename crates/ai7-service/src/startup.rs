@@ -23,6 +23,7 @@ use ai7_store::{
 
 use crate::{
     books::Books,
+    counts::deliver_waiting,
     events::{Events, Running},
 };
 
@@ -58,18 +59,12 @@ pub(crate) fn open(
     });
     shelf.library().opened()?;
     let books = Arc::new(Books::new(shelf, events.clone()));
-    deliver_waiting(&books.shelf);
+    deliver_waiting(&books, &left);
     Ok(Opened {
         books,
         to_check: (!clean.load(Ordering::Relaxed)).then_some(left),
     })
 }
-
-/// 补投的位置：跨库的事上次没送完的，在接别的读写以前送完。
-///
-/// 现在还没有哪个操作会发跨库的事。第一个用到的任务在这里对每一对库调用 `ai7_store::relay::deliver`；
-/// 送不成只记日志，不能因此打不开书目。
-fn deliver_waiting(_: &Shelf) {}
 
 /// 上次没有关好的书：正常关掉的，日志会并回库里，旁边没有日志文件，或者是空的。
 fn left_open(dir: &DataDir) -> Vec<BookId> {

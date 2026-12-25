@@ -209,6 +209,7 @@ fn submit(books: &Arc<Books>, book: BookId, job: Job, events: &Arc<Events>, tria
             Ok(using) => using,
             Err(error) => return refuse(&job, &events, &error),
         };
+        using.visit();
         let Job {
             request,
             write_id,

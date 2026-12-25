@@ -246,6 +246,31 @@ fn a_confirmed_edit_survives_a_kill() {
     finish(dir);
 }
 
+/// 改完还没离开这本书就被强杀：字数没来得及更新，下次开机时补上。
+#[test]
+fn a_kill_before_the_count_is_made_good_at_the_next_start() {
+    let characters = |dir: &Path| -> i64 {
+        rusqlite::Connection::open(dir.join("library.sqlite"))
+            .unwrap()
+            .query_row("SELECT characters FROM books", [], |row| row.get(0))
+            .unwrap()
+    };
+    let dir = ai7_tests::new_data_dir();
+    let mut service = Service::start(&dir, None);
+    let (manuscript, page, version) = service.first_page();
+    let before = characters(&dir);
+    let op = insert(&page, manuscript, version, "多三个");
+    service.write(WriteId::random(), &op);
+    service.kill();
+    assert_eq!(characters(&dir), before);
+
+    let mut service = Service::start(&dir, None);
+    service.wait_until_reading();
+    assert_eq!(characters(&dir), before + 3);
+    assert_eq!(service.close(), Some(0));
+    finish(dir);
+}
+
 /// 已经写稳、应答还没到手时服务没了。重连后用原写号再问，拿回原结果，只写了一次。
 #[test]
 fn a_kill_between_commit_and_answer_writes_once() {

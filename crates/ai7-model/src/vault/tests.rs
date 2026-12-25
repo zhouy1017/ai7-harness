@@ -9,7 +9,8 @@ use keyring_core::{api::CredentialStoreApi, mock};
 
 use super::*;
 
-const ACCOUNT: &str = "provider/main";
+const ACCOUNT: &str = "00000000-0000-4000-8000-000000000000";
+const NAME: &str = "credential-reference:00000000-0000-4000-8000-000000000000";
 const KEY: &str = "fake-key-AbC123";
 const OTHER: &str = "fake-key-XyZ789";
 
@@ -23,7 +24,7 @@ fn fake() -> (Vault, Arc<CredentialStore>) {
 }
 
 fn entry(store: &Arc<CredentialStore>) -> Entry {
-    Entry::new_in_store(store, SERVICE, ACCOUNT).unwrap()
+    Entry::new_in_store(store, SERVICE, NAME).unwrap()
 }
 
 /// 让内存库的下一次调用失败。
@@ -241,6 +242,16 @@ async fn a_fetched_secret_cannot_be_formatted() {
     assert!(!format!("{status:?}").contains(KEY));
 }
 
+/// 0.8.2 存着的密钥要接着能用，所以服务名和条目名一个字也不能变。
+#[tokio::test]
+async fn a_key_saved_by_the_old_version_is_found() {
+    let (vault, store) = fake();
+    let old = "io.github.zhouy1017.ai7.model-service";
+    let entry = Entry::new_in_store(&store, old, NAME).unwrap();
+    entry.set_password(KEY).unwrap();
+    assert_eq!(stored(&vault).await, KEY);
+}
+
 /// 可以卡住的内存库：每次取条目前等一个放行。
 struct Stuck {
     inner: Arc<CredentialStore>,
@@ -305,7 +316,7 @@ async fn the_system_store_round_trips_and_leaves_nothing_behind() {
     impl Drop for Cleanup {
         fn drop(&mut self) {
             let (store, _) = system_store().expect("系统保险箱打不开，清不掉测试条目");
-            let entry = Entry::new_in_store(&store, &self.0, ACCOUNT).unwrap();
+            let entry = Entry::new_in_store(&store, &self.0, NAME).unwrap();
             let _ = entry.delete_credential();
         }
     }
@@ -327,7 +338,7 @@ async fn the_system_store_round_trips_and_leaves_nothing_behind() {
     #[cfg(windows)]
     {
         let (store, _) = system_store().unwrap();
-        let entry = Entry::new_in_store(&store, &service, ACCOUNT).unwrap();
+        let entry = Entry::new_in_store(&store, &service, NAME).unwrap();
         assert_eq!(entry.get_attributes().unwrap()["persistence"], "Local");
     }
 
