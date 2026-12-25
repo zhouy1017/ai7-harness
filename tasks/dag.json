@@ -704,6 +704,7 @@
       ],
       "allowed_write_paths": [
         "docs/0.9/trials/e/**",
+        "crates/ai7-lab/**",
         "docs/0.9/srs/quality.md",
         "docs/0.9/orca-upstream-mapping.md",
         "docs/0.9/open-questions.md",
