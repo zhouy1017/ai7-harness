@@ -1,5 +1,6 @@
 //! 坏的、加密的、超大的、恶意的文件：各说各的原因，不崩溃。
 
+use super::marked;
 use std::io::{Cursor, Read, Write};
 
 use ai7_docx::{
@@ -262,7 +263,7 @@ fn exercise(file: &[u8], what: &str) {
         preview.issues();
         preview.chapters();
         preview.text(0);
-        preview.manuscript(import::RevisionChoice::AsMarks);
+        marked(&preview);
         preview.manuscript(import::RevisionChoice::IntoText);
     }
     assert_eq!(PANICS.with(std::cell::Cell::get), before, "{what} 读崩了");

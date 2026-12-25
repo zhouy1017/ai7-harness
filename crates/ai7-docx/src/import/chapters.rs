@@ -264,6 +264,8 @@ fn contents(rows: &[Row]) -> Vec<bool> {
         let mut listed: HashSet<String> = HashSet::new();
         let mut numbered: HashSet<String> = HashSet::new();
         let mut first = None;
+        let mut families = HashSet::new();
+        let mut missed = false;
         for (nth, &at) in lines.by_ref() {
             let next = written.get(nth + 1).copied();
             let followed = next.is_some_and(|next| titled(next) || paged(next));
@@ -274,8 +276,32 @@ fn contents(rows: &[Row]) -> Vec<bool> {
                     && listed.contains(&name)
                     && (first.as_ref() == Some(&name) || !followed);
             let page = paged(at) && (followed || repeats(at));
-            if !plain(at) || body || !(toc[at] || page || repeats(at)) {
+            if !plain(at) || body {
                 break;
+            }
+            if !(toc[at] || page || repeats(at)) {
+                // 对不上的一行（写法不同、改过名）：下一行还是同一级的、后面又出现的，目录
+                // 就没完。这一行照旧认章；连着两行对不上的到此为止。
+                let goes_on = next.is_some_and(|next| {
+                    let family = heading(&rows[next].text).map(|one| one.family);
+                    plain(next)
+                        && repeats(next)
+                        && !listed.contains(&bare(next))
+                        && (paged(next)
+                            || titled(next) && (families.is_empty() || families.contains(&family)))
+                });
+                let text = rows[at].text.trim();
+                let short =
+                    text.chars().count() <= MAX_HEADING && !text.ends_with(['。', '，', '；']);
+                if missed || !short || !goes_on {
+                    break;
+                }
+                missed = true;
+                continue;
+            }
+            missed = false;
+            if let Some(one) = heading(&rows[at].text) {
+                families.insert(Some(one.family));
             }
             toc[at] = true;
             first.get_or_insert_with(|| name.clone());

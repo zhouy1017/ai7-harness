@@ -1,5 +1,6 @@
 //! 旧版 .doc：样例由 Word 另存，文字自拟，见 `tests/fixtures09/word-doc/`。
 
+use super::marked;
 use ai7_docx::{
     import::{ImportHow as How, ImportWhat as What, RevisionChoice},
     model::{Anchor, Part, RevisionKind},
@@ -82,7 +83,7 @@ fn an_old_word_file_keeps_comments_revisions_tables_and_says_what_is_lost() {
     assert_eq!(kinds, [RevisionKind::Replace, RevisionKind::Insert]);
     assert_eq!(document.revisions[0].author.as_deref(), Some("作者"));
 
-    let marked = preview.manuscript(RevisionChoice::AsMarks);
+    let marked = marked(&preview);
     let suggested: Vec<_> = marked
         .suggestions
         .iter()

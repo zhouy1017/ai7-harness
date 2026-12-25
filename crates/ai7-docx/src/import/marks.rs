@@ -109,13 +109,13 @@ struct Note {
     comment: Option<usize>,
 }
 
-/// 这个段落标记是新敲的回车（移动带来的不算）。
-fn new_break(document: &Document, at: usize) -> bool {
+/// 这个段落标记是新敲的回车。原样挪来的不算；按“删一处、插一处”算的移动，挪到的地方算。
+fn new_break(document: &Document, at: usize, moved_out: &[bool]) -> bool {
     let mark = document.paragraphs[at].mark;
     mark.deleted.is_none()
-        && mark
-            .inserted
-            .is_some_and(|one| document.revisions[one].kind != RevisionKind::Move)
+        && mark.inserted.is_some_and(|one| {
+            document.revisions[one].kind != RevisionKind::Move || !moved_out[one]
+        })
 }
 
 fn runs(paragraph: &Paragraph) -> impl Iterator<Item = &Run> {
@@ -157,9 +157,10 @@ fn draft(document: &Document) -> Document {
         .iter()
         .map(|one| runs(one).any(|run| run.revised.inserted.is_none()))
         .collect();
+    let moved = moved_out(document);
     let joined = |at: usize| {
         let (one, two) = (&paragraphs[at], &paragraphs[at + 1]);
-        new_break(document, at)
+        new_break(document, at, &moved)
             && (one.part, &one.note, one.cell) == (two.part, &two.note, two.cell)
     };
     let mut start = 0;
@@ -179,7 +180,6 @@ fn draft(document: &Document) -> Document {
         }
         start = end + 1;
     }
-    let moved = moved_out(document);
     for (at, paragraph) in base.paragraphs.iter_mut().enumerate() {
         let added = runs(paragraph).any(|run| {
             run.revised.deleted.is_none()
@@ -246,7 +246,7 @@ fn revisions(
     let destinations = destinations(document);
     for (nth, one) in laid.iter().enumerate() {
         let mut at = 0;
-        let mut changes: BTreeMap<usize, Change> = BTreeMap::new();
+        let mut changes: BTreeMap<(usize, bool), Change> = BTreeMap::new();
         let mut marks = Vec::new();
         for &from in &one.from {
             let paragraph = &base.paragraphs[from];
@@ -257,7 +257,7 @@ fn revisions(
                 match (revised.inserted, revised.deleted) {
                     (None, None) => at += length,
                     (None, Some(deleted)) => {
-                        let change = changes.entry(deleted).or_insert(Change {
+                        let change = changes.entry((deleted, false)).or_insert(Change {
                             start: at,
                             end: at,
                             ..Default::default()
@@ -271,11 +271,15 @@ fn revisions(
                         if is_move(inserted) && moved_out[inserted] {
                             continue;
                         }
-                        let change = changes.entry(inserted).or_insert(Change {
-                            start: at,
-                            end: at,
-                            ..Default::default()
-                        });
+                        // 移动插进来的另记一条：两头可以在同一段里，合着记会盖住中间的字。
+                        let change =
+                            changes
+                                .entry((inserted, is_move(inserted)))
+                                .or_insert(Change {
+                                    start: at,
+                                    end: at,
+                                    ..Default::default()
+                                });
                         if let Some(why) = run.hidden {
                             let from = utf16_len(&change.added);
                             change.hidden.push((from, from + length, why));
@@ -305,11 +309,11 @@ fn revisions(
                         Inline::Text(run) => run.revised.deleted == Some(deleted),
                         Inline::Anchor(_) => true,
                     })
-                    && changes.contains_key(&deleted);
+                    && changes.contains_key(&(deleted, false));
                 let (start, end, body) = match whole {
                     _ if number_only => (here, here, "作者删掉了这个只有编号的标题。"),
                     true => {
-                        let change = changes.remove(&deleted).unwrap_or_default();
+                        let change = changes.remove(&(deleted, false)).unwrap_or_default();
                         (change.start, change.end, "作者删掉了这一段。")
                     }
                     false => (length, length, "作者把这一段和下一段合并了。"),
@@ -321,9 +325,18 @@ fn revisions(
                     body.into(),
                 ));
             }
+            // 只有编号的标题是新加的：没有字可以做成建议，说一声。
+            if let Some(inserted) = document.paragraphs[from].mark.inserted
+                && new_break(document, from, &moved_out)
+                && document.paragraphs[from].numbering.is_some()
+                && runs(&document.paragraphs[from]).next().is_none()
+            {
+                let body = "作者新加了这个只有编号的标题。".into();
+                notes.push(revision_note(document, inserted, (nth, here, here), body));
+            }
             // 底稿里照做了的回车不用说；没照做的，在原来该分开的地方说。
             if let Some(inserted) = mark.inserted
-                && new_break(base, from)
+                && new_break(base, from, &moved_out)
                 && one.from.last() != Some(&from)
                 && split_at != Some(here)
             {
@@ -332,7 +345,7 @@ fn revisions(
                 notes.push(revision_note(document, inserted, (nth, here, here), body));
             }
         }
-        for (revision, change) in changes {
+        for ((revision, _), change) in changes {
             if is_move(revision) && moved_out[revision] && !change.removed.is_empty() {
                 let body = match destinations.get(&revision) {
                     Some(place) => format!("作者把这几个字移到了“{place}”那一段。"),

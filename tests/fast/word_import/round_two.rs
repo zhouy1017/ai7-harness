@@ -1,5 +1,6 @@
 //! 独立复核指出的几处：少字、丢章、目录当正文、小文件吃光内存、慢得没有尽头。
 
+use super::marked;
 use std::{
     io::{Cursor, Write},
     time::{Duration, Instant},
@@ -75,7 +76,7 @@ fn suggested(stored: &Manuscript) -> Vec<(usize, u32, u32, &str)> {
 #[test]
 fn inserted_paragraph_with_an_old_mark_keeps_its_text() {
     let body = p(&run("甲")) + &p(&inserted("补写的一段"));
-    let stored = read(&body, &[]).manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&read(&body, &[]));
     assert_eq!(texts(&stored), ["甲", ""]);
     assert_eq!(suggested(&stored), [(1, 0, 0, "补写的一段")]);
 }
@@ -85,7 +86,7 @@ fn paragraphs_added_after_one_keep_their_text() {
     let body = p(&format!("{NEW_MARK}{}", run("甲")))
         + &p(&format!("{NEW_MARK}{}", inserted("新一段")))
         + &p(&inserted("新二段"));
-    let stored = read(&body, &[]).manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&read(&body, &[]));
     assert_eq!(texts(&stored), ["甲", "", ""]);
     assert_eq!(
         suggested(&stored),
@@ -98,7 +99,7 @@ fn an_unaccepted_split_is_not_applied_to_the_draft() {
     let body = p(&format!("{NEW_MARK}{}", run("甲乙")))
         + &p(&format!("{NEW_MARK}{}", inserted("新")))
         + &p(&run("丙丁"));
-    let stored = read(&body, &[]).manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&read(&body, &[]));
     assert_eq!(texts(&stored), ["甲乙丙丁"]);
     assert_eq!(suggested(&stored), [(0, 2, 2, "新")]);
 }
@@ -108,7 +109,7 @@ fn each_split_point_gets_its_own_note() {
     let body = p(&format!("{NEW_MARK}{}", run("甲")))
         + &p(&format!("{NEW_MARK}{}", run("乙")))
         + &p(&run("丙"));
-    let stored = read(&body, &[]).manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&read(&body, &[]));
     assert_eq!(texts(&stored), ["甲乙丙"]);
     let notes: Vec<_> = stored
         .comments
@@ -169,20 +170,21 @@ const RETURN: &str = "<w:r><w:br/></w:r>";
 
 #[test]
 fn nothing_at_a_dropped_soft_return_is_lost() {
-    let stored =
-        read(&long_line(&inserted("插入"), RETURN, ""), &[]).manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&read(&long_line(&inserted("插入"), RETURN, ""), &[]));
     assert_eq!(suggested(&stored), [(0, 5000, 5000, "插入")]);
 
     let comment =
         "<w:comment w:id=\"0\" w:author=\"作者\"><w:p><w:r><w:t>这里</w:t></w:r></w:p></w:comment>";
     let point = "<w:r><w:commentReference w:id=\"0\"/></w:r>";
-    let stored = read(&long_line(point, RETURN, ""), &[("comments", comment)])
-        .manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&read(
+        &long_line(point, RETURN, ""),
+        &[("comments", comment)],
+    ));
     let found: Vec<_> = stored.comments.iter().map(|one| &*one.body).collect();
     assert_eq!(found, ["这里"]);
 
     let gone = "<w:del w:id=\"7\" w:author=\"作者\"><w:r><w:br/></w:r></w:del>";
-    let stored = read(&long_line("", gone, ""), &[]).manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&read(&long_line("", gone, ""), &[]));
     assert_eq!(stored.suggestions.len(), 1);
     let one = &stored.suggestions[0];
     let text: Vec<u16> = stored.paragraphs[one.paragraph]
@@ -302,7 +304,7 @@ fn long_reply_chains_and_endless_fields_stay_fast() {
         &body,
         &[("comments", &comments), ("commentsExtended", &threads)],
     );
-    let stored = quickly("回复", 10, || preview.manuscript(RevisionChoice::AsMarks));
+    let stored = quickly("回复", 10, || marked(&preview));
     assert_eq!(stored.comments[0].replies.len(), count - 1);
 
     let body = p(&format!(
@@ -321,9 +323,7 @@ fn very_many_empty_chapters_stay_fast() {
     let preview = read(&body, &[]);
     let issues = quickly("空章", 10, || preview.issues());
     assert_eq!(issues.len(), 100_000);
-    let stored = quickly("章节对段落", 10, || {
-        preview.manuscript(RevisionChoice::AsMarks)
-    });
+    let stored = quickly("章节对段落", 10, || marked(&preview));
     assert_eq!(stored.chapters.len(), 100_000);
 }
 
@@ -565,7 +565,7 @@ fn a_comment_ending_between_rows_keeps_its_whole_range() {
             cell("格里的字"),
             cell("下一行"),
         );
-        let stored = read(&body, &[("comments", comment)]).manuscript(RevisionChoice::AsMarks);
+        let stored = marked(&read(&body, &[("comments", comment)]));
         let quoted: Vec<_> = stored.comments.iter().map(|one| &*one.quote).collect();
         assert_eq!(quoted, ["前文", "格里的字"]);
     }
@@ -599,7 +599,7 @@ fn the_deepest_allowed_nesting_fits_a_default_stack() {
             .spawn(move || {
                 let preview = import::open("x.docx", &file).unwrap();
                 preview.issues();
-                let stored = preview.manuscript(RevisionChoice::AsMarks);
+                let stored = marked(&preview);
                 stored
                     .paragraphs
                     .iter()
