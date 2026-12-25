@@ -13,6 +13,8 @@ export default defineConfig({
   globalSetup: "./tests/server.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
+  // 用例大半时间在等存盘和重连，托管机器核少，默认只开一半就成了排队。
+  workers: process.env.CI ? "100%" : undefined,
   use: { baseURL: process.env.AI7_WEB_URL },
   projects: [
     { name: "chromium", use: devices["Desktop Chrome"] },
