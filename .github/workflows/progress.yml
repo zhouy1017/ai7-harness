@@ -1,0 +1,32 @@
+# 任务状态变了，就刷新 GitHub 上的进度清单（issue 2026）。只改那一张 issue。
+name: progress
+
+on:
+  push:
+    branches: ["0.9"]
+    paths:
+      - tasks/dag.json
+      - tasks/progress-notes.md
+      - scripts/progress_issue.py
+      - .github/workflows/progress.yml
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: progress
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 scripts/progress_issue.py --push 2026
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
