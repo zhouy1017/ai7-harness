@@ -58,6 +58,9 @@ pub(crate) struct Answered {
     pub marks: Vec<Value>,
     #[serde(default, rename = "判定")]
     pub verdicts: Vec<Value>,
+    /// 夹在里面读不懂、丢开的条数。
+    #[serde(skip)]
+    pub unreadable: u64,
 }
 
 #[derive(Deserialize, Clone)]
@@ -101,9 +104,30 @@ pub(crate) struct Fact {
 }
 
 /// 模型常在 JSON 前后加话或代码围栏，只取最外层的大括号。
+/// 一条写坏了只丢那一条，不能连累同一份里别的。
 pub(crate) fn parse(text: &str) -> Option<Answered> {
+    let mut value = body(text)?;
+    let mut unreadable = 0;
+    let mut sift = |name: &str, fits: fn(&Value) -> bool| {
+        if let Some(list) = value.get_mut(name).and_then(Value::as_array_mut) {
+            let before = list.len();
+            list.retain(fits);
+            unreadable += (before - list.len()) as u64;
+        }
+    };
+    sift("发现", |one| RawFinding::deserialize(one).is_ok());
+    sift("事实", |one| Fact::deserialize(one).is_ok());
+    let answered: Answered = serde_json::from_value(value).ok()?;
+    Some(Answered {
+        unreadable,
+        ..answered
+    })
+}
+
+fn body(text: &str) -> Option<Value> {
     let (from, to) = (text.find('{')?, text.rfind('}')?);
-    serde_json::from_str(text.get(from..=to)?).ok()
+    let value: Value = serde_json::from_str(text.get(from..=to)?).ok()?;
+    value.is_object().then_some(value)
 }
 
 /// 按段落凑块，每块不超过 `size` 字；单段就超过的自成一块。
@@ -235,15 +259,19 @@ impl Book<'_> {
     }
 }
 
-/// 交稿里得有要的那一项，不然算格式坏。
+/// 交稿里得有要的那一项，而且不是每一条都读不懂，不然算格式坏。
 pub(crate) fn readable(text: &str, wanted: &str) -> bool {
-    let Some((from, to)) = text.find('{').zip(text.rfind('}')) else {
+    let Some((asked, answered)) = body(text).zip(parse(text)) else {
         return false;
     };
-    text.get(from..=to)
-        .and_then(|body| serde_json::from_str::<Value>(body).ok())
-        .is_some_and(|value| !value[wanted].is_null())
-        && parse(text).is_some()
+    let kept = match wanted {
+        "发现" => answered.found.len(),
+        "事实" => answered.facts.len(),
+        _ => return !asked[wanted].is_null(),
+    };
+    asked[wanted]
+        .as_array()
+        .is_some_and(|list| list.is_empty() || kept > 0)
 }
 
 /// 发一次并读懂。读不懂、没拿到都记数，返回 `None`。
@@ -283,7 +311,12 @@ async fn ask(
         return Ok(None);
     }
     // 截断的那一份可能读不全，能读出来就用。
-    Ok(parse(&text))
+    let answered = parse(&text);
+    let unreadable = answered.as_ref().map_or(0, |one| one.unreadable);
+    if unreadable > 0 {
+        *out.quotes.entry("条目读不懂".into()).or_default() += unreadable;
+    }
+    Ok(answered)
 }
 
 fn keep(book: &Book, raw: &[RawFinding], out: &mut RunOutput) -> Vec<Finding> {
@@ -865,6 +898,21 @@ mod tests {
             parse("好的\n```json\n{\"发现\":[{\"段\":1,\"引文\":\"甲\"}]}\n```").unwrap();
         assert_eq!(answered.found.len(), 1);
         assert!(parse("没有").is_none());
+    }
+
+    #[test]
+    fn one_unreadable_entry_does_not_sink_the_rest() {
+        let ledger = r#"{"记录":"要点","事实":[
+            {"段":1,"主体":"他","属性":"年龄","值":"三十","引文":"三十岁"},
+            {"段":"二","主体":"他"}],"发现":["段1与段2对不上"]}"#;
+        assert!(readable(ledger, "记录"));
+        let answered = parse(ledger).unwrap();
+        assert_eq!((answered.facts.len(), answered.found.len()), (1, 0));
+        assert_eq!(answered.unreadable, 2);
+        // 要的就是发现，却一条都读不懂，还是格式坏。
+        assert!(!readable(ledger, "发现"));
+        assert!(readable(r#"{"发现":[]}"#, "发现"));
+        assert!(!readable(r#"{"发现":"没有"}"#, "发现"));
     }
 
     #[test]
