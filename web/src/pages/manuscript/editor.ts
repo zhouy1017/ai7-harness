@@ -144,8 +144,8 @@ export class Editor {
   #before = new Map<ParagraphId, string>();
   #pendingSince = 0;
   #goesOn = false;
-  /** 上一处打字，和打完的时候。 */
-  #last: { edit: Edit; at: number } | undefined;
+  /** 上一处打字，打完的时候，和是不是正在组的字。 */
+  #last: { edit: Edit; at: number; composing: boolean } | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #sketch: ReturnType<typeof setTimeout> | undefined;
 
@@ -787,8 +787,16 @@ export class Editor {
     const first = all[0]!.edit;
     if (!this.#view.composing) {
       const last = this.#pending.at(-1);
+      // 停过手的早该交了。页面忙，定时的还没有轮到，按钟点补上，不能并成一次。
+      // 前面是正在组的字就不算：停得再久也不交，拼音得等着换成最后的字。
+      const { at = now, composing = false } = this.#last ?? {};
+      const paused = !composing && now - at >= PAUSE_MS;
       const goesOn =
-        !alone && all.length === 1 && last && merge(last.edit, first);
+        !alone &&
+        !paused &&
+        all.length === 1 &&
+        last &&
+        merge(last.edit, first);
       if (!goesOn) this.#submit();
     }
     if (this.#pending.length === 0) {
@@ -805,7 +813,8 @@ export class Editor {
       if (!this.#before.has(id)) this.#before.set(id, text);
     }
     this.#pending = all.reduce(take, this.#pending);
-    this.#last = { edit: this.#pending.at(-1)!.edit, at: now };
+    const { composing } = this.#view;
+    this.#last = { edit: this.#pending.at(-1)!.edit, at: now, composing };
     if (fresh) this.#events.onPending(true);
     if (alone) {
       this.#submit();
