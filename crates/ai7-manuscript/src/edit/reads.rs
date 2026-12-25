@@ -100,19 +100,26 @@ fn since(
         .query([read.manuscript.to_string()])
         .map_err(unreadable)?;
     let mut at = version.0;
+    // 正在数的是哪一版。一次写入可以记几行（一批接受，一条一行），版本只涨一次。
+    let mut counting = None;
     let mut found = HashSet::new();
-    while at > read.since.0
-        && let Some(row) = rows.next().map_err(unreadable)?
-    {
+    while let Some(row) = rows.next().map_err(unreadable)? {
         let steps = step::load(now, row.get(0).map_err(unreadable)?)?;
         if steps.is_empty() {
             // 只动了标记。
             continue;
         }
-        if row.get::<_, i64>(1).map_err(unreadable)? as u64 != at {
-            return Ok(None);
+        let of = row.get::<_, i64>(1).map_err(unreadable)? as u64;
+        if counting != Some(of) {
+            if at <= read.since.0 {
+                break;
+            }
+            if of != at {
+                return Ok(None);
+            }
+            at -= 1;
+            counting = Some(of);
         }
-        at -= 1;
         found.extend(touched(&steps));
         if found.len() > MOST {
             return Ok(None);

@@ -32,6 +32,8 @@ pub(super) struct Group {
 
 const LOG: &str = "SELECT seq, coalesce(intent, id), kind, undoes, at, text_version, marks_version
      FROM edits WHERE manuscript = ?1 ORDER BY seq DESC";
+const NEWEST: &str = "SELECT coalesce(intent, id), kind, text_version, marks_version
+     FROM edits WHERE manuscript = ?1 ORDER BY seq DESC LIMIT 1";
 const RESTORED: &str = "SELECT text_version, marks_version FROM restores
      WHERE manuscript = ?1 ORDER BY seq DESC LIMIT 1";
 const STEP: &str = "SELECT kind, undoes, at FROM (
@@ -47,16 +49,7 @@ pub(super) fn newest_first(
     manuscript: ManuscriptId,
     mut each: impl FnMut(Group, bool) -> Result<bool, ServiceError>,
 ) -> Result<(), ServiceError> {
-    let restored: Option<(i64, i64)> = connection
-        .prepare_cached(RESTORED)
-        .and_then(|mut query| {
-            query
-                .query_row([manuscript.to_string()], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })
-                .optional()
-        })
-        .map_err(unreadable)?;
+    let restored = restored(connection, manuscript)?;
     let mut gone = HashSet::new();
     let mut take = |mut group: Group| {
         group.rows.reverse();
@@ -140,15 +133,60 @@ pub(super) fn own_step(
     intent: IntentId,
     kind: EditKind,
 ) -> Result<IntentId, ServiceError> {
-    if step(write, intent)?.is_none() {
+    // 只看最后一行：一批里每记一行都来问一次，把这一步读一遍就按平方变慢了。
+    if kind != EditKind::Undo && last_is(write, manuscript, intent, kind)? {
         return Ok(intent);
     }
-    let mut goes_on = false;
-    newest_first(write, manuscript, |last, _| {
-        goes_on = kind != EditKind::Undo && last.intent == intent && last.kind == kind;
-        Ok(false)
-    })?;
-    Ok(if goes_on { intent } else { IntentId::random() })
+    Ok(match step(write, intent)? {
+        None => intent,
+        Some(_) => IntentId::random(),
+    })
+}
+
+/// 操作日志最后一行是不是这一步、这一种，而且记在最近一次恢复以后。
+fn last_is(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    intent: IntentId,
+    kind: EditKind,
+) -> Result<bool, ServiceError> {
+    type Last = (String, String, i64, Option<i64>);
+    let last: Option<Last> = connection
+        .prepare_cached(NEWEST)
+        .and_then(|mut query| {
+            query
+                .query_row([manuscript.to_string()], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .optional()
+        })
+        .map_err(unreadable)?;
+    let Some((last_intent, last_kind, text, marks)) = last else {
+        return Ok(false);
+    };
+    let restored = restored(connection, manuscript)?;
+    Ok(
+        !restored.is_some_and(|(at, then)| (text, marks) <= (at, Some(then)))
+            && parse::<IntentId>(&last_intent)? == intent
+            && named::<EditKind>(&last_kind)? == kind,
+    )
+}
+
+/// 最近一次恢复旧版时，正文和标记各是第几版。
+fn restored(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+) -> Result<Option<(i64, i64)>, ServiceError> {
+    connection
+        .prepare_cached(RESTORED)
+        .and_then(|mut query| {
+            query
+                .query_row([manuscript.to_string()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()
+        })
+        .map_err(unreadable)
 }
 
 /// 现在能撤销什么、能重做什么。打过新的字以后，先前撤掉的就不能再重做。
@@ -187,4 +225,4 @@ pub fn history(
 }
 
 #[cfg(test)]
-pub(super) const QUERIES: &[&str] = &[LOG, RESTORED, STEP];
+pub(super) const QUERIES: &[&str] = &[LOG, NEWEST, RESTORED, STEP];

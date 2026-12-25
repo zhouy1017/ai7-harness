@@ -51,14 +51,20 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("没有草稿时，打开不多问服务一句", async ({ page }) => {
-  expect(await reads(page)).toEqual([
-    "system.status",
-    "library.books",
-    // 正文、脚注、尾注各一页。
-    "manuscript.paragraphs",
-    "manuscript.paragraphs",
-    "manuscript.paragraphs",
-  ]);
+  // 标记是稿件摆出来以后才读的，比“已保存”晚一点。
+  await expect
+    .poll(() => reads(page))
+    .toEqual([
+      "system.status",
+      "library.books",
+      // 正文、脚注、尾注各一页。
+      "manuscript.paragraphs",
+      "manuscript.paragraphs",
+      "manuscript.paragraphs",
+      // 标记的计数，和眼前这几段的标记。
+      "marks.counts",
+      "marks.page",
+    ]);
 });
 
 test("还没交出去窗口就没了，字找得回来", async ({ page }) => {
