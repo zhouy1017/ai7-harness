@@ -135,9 +135,11 @@ pub fn run(bench: &mut Bench) {
             // 打完不等，直接关。
             characters(to, "就关")?;
             splice(&mut wanted[places[0]], 3, 0, "就关");
-            if page.paragraphs()? != wanted {
-                return Err(format!("第 {round} 次，页面上的文字不对"));
-            }
+            // 字刚送出去，到页面里还要一会儿。对上就关，比存盘早得多。
+            wait("页面上的文字和打的一样", 2, || {
+                (page.paragraphs().ok()? == wanted).then_some(())
+            })
+            .map_err(|why| format!("第 {round} 次：{why}"))?;
             app.close()?;
             bench.library_is(&portable.data(), &wanted)?;
         }
