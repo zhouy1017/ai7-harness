@@ -878,7 +878,8 @@
         "crates/ai7-manuscript/src/edit/**",
         "web/src/pages/manuscript/**",
         "web/tests/manuscript/**",
-        "tests/fast/edit/**"
+        "tests/fast/edit/**",
+        "crates/ai7-manuscript/src/paragraphs.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-2,~“提交编辑”【提议】",
@@ -1015,7 +1016,8 @@
         "web/src/pages/library/**",
         "web/tests/library/**",
         "tests/fast/restore/**",
-        "tests/extended/restore/**"
+        "tests/extended/restore/**",
+        "crates/ai7-store/src/shelf.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-6",
@@ -1065,6 +1067,29 @@
       "status": "pending"
     },
     {
+      "id": "T-208",
+      "title": "备份与旧版导入界面",
+      "phase": "r2_manuscript",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-200"
+      ],
+      "allowed_write_paths": [
+        "web/src/features/data/**",
+        "web/src/pages/settings/**",
+        "web/tests/data/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#§F-LIB-03",
+        "docs/0.9/srs/functions-a.md#§F-LIB-04",
+        "docs/0.9/adr/0004-rebuild-the-front-end-behind-one-transport.md"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/data",
+      "card_path": "tasks/cards/T-208.md",
+      "status": "pending"
+    },
+    {
       "id": "T-209",
       "title": "R2 集成",
       "phase": "r2_manuscript",
@@ -1074,7 +1099,8 @@
         "T-202",
         "T-203",
         "T-206",
-        "T-207"
+        "T-207",
+        "T-208"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
@@ -1085,7 +1111,9 @@
         "tests/fast/r2/**",
         "tests/extended/r2/**",
         "tests/desktop/**",
-        "docs/0.9/trials/r2-word-wps.md"
+        "docs/0.9/trials/r2-word-wps.md",
+        "web/src/pages/delivery/**",
+        "web/src/pages/library/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R2",
