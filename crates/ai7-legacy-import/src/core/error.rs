@@ -83,6 +83,16 @@ impl ImportError {
     }
 
     pub(super) fn files(error: io::Error) -> Self {
+        if error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<super::old::BadLink>())
+        {
+            return Self::new(
+                "LEGACY_BAD_LINK",
+                "旧版数据文件夹里有一个链接指回了它自己里面，或指进了本软件放书的文件夹。什么也没有导入。",
+                "请去掉那个链接，把文件放回原处，再导一次。",
+            );
+        }
         let mut this = match error.kind() {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Self::new(
                 "LEGACY_DISK_LOW",

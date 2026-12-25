@@ -171,6 +171,7 @@ fn create(
     go_on: &mut dyn FnMut(Step) -> bool,
 ) -> Result<Tally, ImportError> {
     let mut tally = Tally::new(STAGE);
+    tally.counted_on(&book.old.snapshot);
     let paragraphs = paragraphs::Blocks::read(book)?;
     let current = paragraphs.current(book, &mut tally)?;
     let sources = sources(book, &mut tally)?;

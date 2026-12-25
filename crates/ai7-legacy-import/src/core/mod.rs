@@ -17,8 +17,9 @@ mod preview;
 pub mod report;
 
 use std::{
-    path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use ai7_protocol::error::{ErrorKind, ServiceError, StorageFailed};
@@ -35,14 +36,12 @@ pub use report::{Category, Report, Tally};
 /// 这一批在对照表和数目里用的阶段名，和 `docs/0.9/legacy-map/tables.tsv` 一致。
 const STAGE: &str = "core";
 
-/// 导入和预览一个一个做：两个同时做会互相删掉临时目录，也会抢着写同一本书。
-fn one_at_a_time() -> MutexGuard<'static, ()> {
-    static RUNNING: Mutex<()> = Mutex::new(());
-    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+/// 往同一个数据目录的导入和预览一个一个做：两个同时做会互相删掉临时目录，也会抢着写同一本书。
+fn turn(shelf: &Shelf) -> Arc<Mutex<()>> {
+    static RUNNING: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    running.entry(shelf.dir().library()).or_default().clone()
 }
-
-/// 这个旧库上次整个导完时记的记号。
-const DONE: &str = "core/done";
 
 /// 导到了哪一步。给界面显示进度，测试也在这些地方打断。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,19 +71,14 @@ pub fn import_with(
     folder: &Path,
     go_on: &mut dyn FnMut(Step) -> bool,
 ) -> Result<Report, ImportError> {
-    let _running = one_at_a_time();
+    let turn = turn(shelf);
+    let _running = turn.lock().unwrap_or_else(PoisonError::into_inner);
     shelf.library().opened()?;
     let old = old::Old::open(shelf.dir(), folder)?;
     check(go_on(Step::Preserved))?;
 
     let mut tally = Tally::new(STAGE);
     house::register(shelf, &old)?;
-    // 整个导完过、旧版后来又变了：这时对不上的多半是新增的。
-    let finished = {
-        let reader = shelf.library().read()?;
-        map::finished(&reader, &old.source, DONE).map_err(ai7_store::unreadable)?
-    };
-    let reused = finished.is_some_and(|done| !done.noted(&old.snapshot));
     tally.add(house::import(shelf, &old)?);
     check(go_on(Step::HouseWritten))?;
 
@@ -97,14 +91,7 @@ pub fn import_with(
     for book in house::imported_books(shelf, &old.source)? {
         note_copy(&book_store(shelf, book))?;
     }
-    let report = Report::build(&old, &tally, reused)?;
-    let (source, snapshot) = (old.source.clone(), old.snapshot.clone());
-    shelf.library().run(move |write| {
-        let mut done = Tally::new(STAGE);
-        done.note(&snapshot, 1);
-        map::finish(write, &source, DONE, &done)
-    })?;
-    Ok(report)
+    Report::build(&old, &tally)
 }
 
 fn check(go_on: bool) -> Result<(), ImportError> {

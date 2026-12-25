@@ -1,6 +1,10 @@
 //! 独立复核找出来的几处（T-105 返工）：每一条一个测试。
 
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock},
+};
 
 use ai7_legacy_import::core::{Report, Step, import, import_with, preview};
 use ai7_marks::{Filter, State};
@@ -36,6 +40,13 @@ fn imported(folder: &Path) -> (Shelved, Report) {
     let new = Shelved::new();
     let report = import(&new.shelf, folder).unwrap();
     (new, report)
+}
+
+/// 0.8.2 样本导好的一份新库。只读新库的测试共用它；要改新库的用 `imported` 另导一份。
+/// 要翻旧库的各解各的：旧库连打开一下都会动旁边的文件。
+fn shared() -> &'static (Shelved, Report) {
+    static ONCE: LazyLock<(Shelved, Report)> = LazyLock::new(|| imported(&old_folder("0.8.2")));
+    &ONCE
 }
 
 fn text(db: &Connection, sql: &str) -> Vec<String> {
@@ -81,6 +92,7 @@ fn note(report: &Report, part: &str) -> u64 {
 #[test]
 fn a_suggestion_accepted_but_never_written_comes_over_as_open() {
     let folder = old_folder("0.8.2");
+    let (new, report) = shared();
     let pending = text(
         &open(&folder),
         "SELECT k.mark_id FROM editorial_marks k JOIN proposal_change_items i USING (mark_id)
@@ -89,10 +101,9 @@ fn a_suggestion_accepted_but_never_written_comes_over_as_open() {
              IN ('accepted', 'accepted-with-edit')",
     );
     assert_eq!(pending.len(), 2);
-    let (new, report) = imported(&folder);
-    assert_eq!(note(&report, "还没写进稿件"), 2);
+    assert_eq!(note(report, "还没写进稿件"), 2);
     for mark in pending {
-        let (book, _) = whose(&new, &mark);
+        let (book, _) = whose(new, &mark);
         new.book(book, |db| {
             let found = ai7_marks::get(db, mark.parse().unwrap()).unwrap();
             assert_eq!(found.state, State::Open, "{mark}");
@@ -164,10 +175,10 @@ fn every_suggestion_keeps_the_text_it_was_made_on() {
 /// 一个编号只指一种东西：来历和删除记录按编号认。
 #[test]
 fn no_identifier_names_two_kinds_of_record() {
-    let (new, _) = imported(&old_folder("0.8.2"));
+    let (new, _) = shared();
     let sql = "SELECT DISTINCT record || ' ' || kind FROM record_history";
     let mut all = new.library(|db| text(db, sql));
-    all.extend(everywhere(&new, sql));
+    all.extend(everywhere(new, sql));
     all.sort();
     all.dedup();
     let mut records: Vec<&str> = all
@@ -245,9 +256,8 @@ fn a_second_library_changes_nothing_the_editor_changed() {
 #[test]
 fn a_full_disk_stops_the_import_instead_of_dropping_records() {
     let folder = old_folder("0.8.2");
-    let (_, whole) = imported(&folder);
-    let mut refused = 0;
-    for extra in (0..48).step_by(3) {
+    let (_, whole) = shared();
+    let short = |extra: i64| -> u32 {
         let new = Shelved::new();
         new.shelf
             .library()
@@ -268,10 +278,20 @@ fn a_full_disk_stops_the_import_instead_of_dropping_records() {
             Ok(report) => assert_eq!(report.categories, whole.categories, "{extra}"),
             Err(error) => {
                 assert_eq!(error.code, "LEGACY_DISK_LOW", "{extra}: {error:?}");
-                refused += 1;
+                return 1;
             }
         }
-    }
+        0
+    };
+    let refused: u32 = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4)
+            .map(|lane| {
+                let short = &short;
+                scope.spawn(move || (lane * 3..48).step_by(12).map(short).sum::<u32>())
+            })
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).sum()
+    });
     assert!(refused > 3, "{refused}");
 }
 
@@ -304,7 +324,7 @@ fn splits_and_merges_survive_being_superseded() {
 #[test]
 fn what_the_report_says_came_over_is_in_the_new_library() {
     let folder = old_folder("0.8.2");
-    let (new, report) = imported(&folder);
+    let (new, report) = shared();
     let old = open(&folder);
     let count = |sql: &str| old.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap() as u64;
     let merged = |table: &str| {
@@ -337,13 +357,13 @@ fn what_the_report_says_came_over_is_in_the_new_library() {
              WHERE later.operational_scope = v.operational_scope AND later.ordinal > v.ordinal)";
     let sql = "SELECT text FROM rules";
     let mut rules = new.library(|db| text(db, sql));
-    rules.extend(everywhere(&new, sql));
+    rules.extend(everywhere(new, sql));
     for line in text(&old, lines) {
         assert!(rules.contains(&line), "{line}");
     }
     // 简报逐版逐字段。
     let briefs = everywhere(
-        &new,
+        new,
         "SELECT json_extract(h.content, '$.content') FROM record_history h
          JOIN briefs b ON b.id = h.record WHERE h.gone = 0",
     );
@@ -367,7 +387,7 @@ fn what_the_report_says_came_over_is_in_the_new_library() {
     }
     assert_eq!(
         everywhere(
-            &new,
+            new,
             "SELECT json_extract(source, '$.legacy.before') FROM marks
                           WHERE kind = 'suggestion'"
         )
@@ -379,6 +399,7 @@ fn what_the_report_says_came_over_is_in_the_new_library() {
 #[test]
 fn local_checks_nobody_reviewed_are_hidden_but_still_there() {
     let folder = old_folder("0.8.2");
+    let (new, report) = shared();
     let wanted = text(
         &open(&folder),
         "SELECT k.mark_id FROM editorial_marks k
@@ -394,8 +415,7 @@ fn local_checks_nobody_reviewed_are_hidden_but_still_there() {
          ORDER BY k.mark_id",
     );
     assert!(wanted.len() > 10);
-    let (new, report) = imported(&folder);
-    assert_eq!(note(&report, "没经过复审"), wanted.len() as u64);
+    assert_eq!(note(report, "没经过复审"), wanted.len() as u64);
     let mut hidden = Vec::new();
     for (book, manuscript, _) in new.books() {
         let store = new.shelf.book(book);
@@ -431,7 +451,25 @@ fn the_preview_writes_nothing_and_a_short_disk_is_refused() {
     assert_eq!((new.contents(), files(&folder)), before);
     assert!(!new.data.join("legacy").exists() && !new.data.join("legacy-incoming").exists());
     assert_eq!((shown.books, shown.manuscripts, shown.marks), (4, 4, 52));
+    assert_eq!((shown.books_present, shown.books_deleted), (0, 0));
     assert!(shown.enough_room && shown.needed_bytes > 0);
+    // 并进别处的不许诺条数。
+    let count = |table: &str| {
+        shown
+            .coming
+            .iter()
+            .filter(|line| line.table == table)
+            .map(|line| line.count)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(count("books"), [Some(4)]);
+    assert_eq!(count("proposal_change_items"), [None]);
+    // 导完再看：都已经在了，没有要带的。
+    let (done, _) = shared();
+    let after = preview(&done.shelf, &folder).unwrap();
+    assert_eq!((after.books, after.manuscripts, after.marks), (0, 0, 0));
+    assert_eq!((after.books_present, after.books_deleted), (4, 0));
+    assert!(after.coming.is_empty(), "{:?}", after.coming);
     assert!(
         shown
             .staying
@@ -448,7 +486,7 @@ fn the_preview_writes_nothing_and_a_short_disk_is_refused() {
 
 #[test]
 fn every_book_library_records_that_a_copy_left() {
-    let (new, _) = imported(&old_folder("0.8.2"));
+    let (new, _) = shared();
     for (book, ..) in new.books() {
         let points = new.book(book, |db| {
             text(db, "SELECT CAST(last_seq AS TEXT) FROM copy_points")
@@ -514,6 +552,11 @@ fn a_book_without_a_manuscript_keeps_its_brief_and_a_deleted_book_stays_deleted(
                 .map_err(ai7_store::not_written)
         })
         .unwrap();
+    let shown = preview(&new.shelf, &folder).unwrap();
+    assert_eq!(
+        (shown.books, shown.books_present, shown.books_deleted),
+        (0, 4, 1)
+    );
     import(&new.shelf, &folder).unwrap();
     assert!(
         new.books()
@@ -566,31 +609,177 @@ fn two_imports_at_once_do_not_disturb_each_other() {
     second.unwrap();
 }
 
-/// 原件挪到别处、原来的位置留一个链接：照样带得过来，抄下来的是文件本身。
-#[test]
-fn originals_behind_a_link_still_come_over() {
-    let folder = old_folder("0.8.2");
-    let moved = ai7_tests::new_data_dir().join("moved");
-    fs::rename(folder.join("objects"), &moved).unwrap();
-    let link = folder.join("objects");
+/// 在 `at` 处做一个指向 `to` 的目录链接。
+fn link(at: &Path, to: &Path) {
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&moved, &link).unwrap();
+    std::os::unix::fs::symlink(to, at).unwrap();
     #[cfg(windows)]
     assert!(
         std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
-            .args([&link, &moved].map(|path| path.to_str().unwrap().replace('/', "\\")))
+            .args([at, to].map(|path| path.to_str().unwrap().replace('/', "\\")))
             .output()
             .unwrap()
             .status
             .success()
     );
+}
+
+/// 原件挪到别处、原来的位置留一个链接：旧库指着的文件带得过来，旁边别的文件一个也不碰。
+#[test]
+fn originals_behind_a_link_still_come_over() {
+    let folder = old_folder("0.8.2");
+    let moved = ai7_tests::new_data_dir().join("moved");
+    fs::rename(folder.join("objects"), &moved).unwrap();
+    fs::create_dir(moved.join("别的东西")).unwrap();
+    fs::write(moved.join("别的东西/私人文件.txt"), "不相干").unwrap();
+    fs::write(moved.join("顺手放的.txt"), "不相干").unwrap();
+    link(&folder.join("objects"), &moved);
     let (new, report) = imported(&folder);
     let sources = report.category("source_versions", "core").unwrap();
     assert_eq!(sources.imported, sources.total, "{sources:?}");
     let kept = new.data.join("legacy").join(&report.source);
     let snapshot = fs::read_dir(kept).unwrap().next().unwrap().unwrap().path();
     assert!(!snapshot.join("objects").is_symlink());
+    let copied = files(&snapshot);
+    assert!(copied.keys().any(|path| path.starts_with("objects/")));
+    assert!(
+        copied
+            .keys()
+            .all(|path| !path.contains("私人") && !path.contains("顺手")),
+        "{copied:?}"
+    );
+}
+
+#[test]
+fn a_link_pointing_back_is_named_as_such() {
+    let new = Shelved::new();
+    /// 链接指到哪里，照旧目录和新数据目录算。
+    type Target = fn(&Path, &Path) -> PathBuf;
+    let places: [(&str, Target); 4] = [
+        ("objects", |folder, _| folder.join("store")),
+        ("objects", |folder, _| folder.to_owned()),
+        ("objects", |_, data| data.to_owned()),
+        ("store", |_, data| data.to_owned()),
+    ];
+    for (name, target) in places {
+        let folder = old_folder("0.8.2");
+        fs::rename(folder.join(name), folder.join("moved-away")).unwrap();
+        link(&folder.join(name), &target(&folder, &new.data));
+        for error in [
+            import(&new.shelf, &folder).unwrap_err(),
+            preview(&new.shelf, &folder).unwrap_err(),
+        ] {
+            assert_eq!(error.code, "LEGACY_BAD_LINK", "{name}: {error:?}");
+        }
+        assert!(new.books().is_empty());
+    }
+}
+
+/// 导完以后旧版里删了、改了：再导一次照样成，多出来的那些写成一行说明。
+#[test]
+fn what_the_old_library_dropped_since_the_last_import_is_told_not_refused() {
+    let open_mark = "SELECT mark_id FROM editorial_marks WHERE status = 'open'
+                     ORDER BY mark_id LIMIT 1";
+    let drop_paragraph =
+        "DELETE FROM working_blocks WHERE rowid = (SELECT max(rowid) FROM working_blocks)";
+    let changes = [
+        ("working_blocks", drop_paragraph.to_owned()),
+        (
+            "editorial_marks",
+            format!("UPDATE editorial_marks SET status = 'removed' WHERE mark_id = ({open_mark})"),
+        ),
+        (
+            "editorial_marks",
+            format!(
+                "UPDATE editorial_marks SET status = 'converted' WHERE mark_id = ({open_mark})"
+            ),
+        ),
+    ];
+    for (table, change) in changes {
+        let folder = old_folder("0.8.2");
+        let (new, first) = imported(&folder);
+        let contents = new.contents();
+        tamper(&folder, &change);
+        let again = import(&new.shelf, &folder).unwrap_or_else(|e| panic!("{change}: {e:?}"));
+        assert_eq!(note(&first, "保留上次带来的"), 0);
+        assert!(note(&again, "保留上次带来的") > 0, "{change}");
+        assert_eq!(again.category(table, "core").unwrap().gone, 1, "{change}");
+        assert_eq!(new.contents(), contents, "{change}");
+        let third = import(&new.shelf, &folder).unwrap();
+        assert_eq!(third.categories, again.categories, "{change}");
+    }
+}
+
+#[test]
+fn a_new_book_comes_over_after_the_old_library_dropped_records() {
+    let folder = old_folder("0.8.2");
+    let (new, _) = imported(&folder);
+    let db = open(&folder);
+    let names = text(&db, "SELECT name FROM pragma_table_info('books')");
+    let values: Vec<&str> = names
+        .iter()
+        .map(|name| match name.as_str() {
+            "book_id" => "'cccccccc-0000-4000-8000-000000000002'",
+            "title" => "'后来新建的书'",
+            "internal_number" => "NULL",
+            "stable_identity" => "'x-2'",
+            name => name,
+        })
+        .collect();
+    drop(db);
+    tamper(
+        &folder,
+        &format!(
+            "INSERT INTO books ({}) SELECT {} FROM books LIMIT 1;
+             DELETE FROM working_blocks
+                 WHERE rowid = (SELECT max(rowid) FROM working_blocks);",
+            names.join(", "),
+            values.join(", ")
+        ),
+    );
+    let shown = preview(&new.shelf, &folder).unwrap();
+    assert_eq!((shown.books, shown.books_present), (1, 4));
+    let report = import(&new.shelf, &folder).unwrap();
+    assert!(note(&report, "保留上次带来的") > 0);
+    assert_eq!(new.books().len(), 5);
+    let books = report.category("books", "core").unwrap();
+    assert_eq!((books.imported, books.total, books.gone), (5, 5, 0));
+    assert_eq!(
+        import(&new.shelf, &folder).unwrap().categories,
+        report.categories
+    );
+}
+
+/// 旧库没变过，数却比总数还多：是记错了，不能当说明放过去。
+#[test]
+fn counting_more_than_an_unchanged_old_library_holds_is_an_error() {
+    let folder = old_folder("0.8.2");
+    let inflate = [
+        "json_set(report, '$.imported.\"core/editorial_marks\"', 999)",
+        "json_insert(report, '$.merged.\"core/proposal_change_items\"[#]', '没有这一行')",
+    ];
+    for changed in inflate {
+        let (new, _) = imported(&folder);
+        new.shelf
+            .library()
+            .run(move |write| {
+                let rows = write
+                    .execute(
+                        &format!(
+                            "UPDATE legacy_domains SET report = {changed}
+                             WHERE domain LIKE 'core/catalog:%'"
+                        ),
+                        [],
+                    )
+                    .map_err(ai7_store::not_written)?;
+                assert!(rows > 0);
+                Ok(())
+            })
+            .unwrap();
+        let error = import(&new.shelf, &folder).unwrap_err();
+        assert_eq!(error.code, "LEGACY_COUNT_MISMATCH", "{changed}");
+    }
 }
 
 #[test]

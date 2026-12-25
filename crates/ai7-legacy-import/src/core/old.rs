@@ -68,17 +68,80 @@ impl Scratch {
 
 /// 旧目录和数据目录的实际位置，两个不许套在一起。
 fn places(dir: &DataDir, folder: &Path) -> Result<(PathBuf, PathBuf), ImportError> {
-    if !folder.join(DATABASE).is_file() {
-        return Err(ImportError::not_found());
-    }
     let data = dir.library();
     let data = data.parent().expect("本社库在数据目录里");
-    let folder = fs::canonicalize(folder).map_err(ImportError::files)?;
     let data = fs::canonicalize(data).map_err(ImportError::files)?;
+    let Ok(folder) = fs::canonicalize(folder) else {
+        return Err(ImportError::not_found());
+    };
     if folder.starts_with(&data) || data.starts_with(&folder) {
         return Err(ImportError::overlapping());
     }
+    // 链接先查：指错了地方的，后面看起来会像库坏了或没有库。
+    for name in KNOWN {
+        let link = folder.join(name);
+        if fs::symlink_metadata(&link).is_ok_and(|found| found.is_symlink()) {
+            check_link(&link, &folder, &data).map_err(ImportError::files)?;
+        }
+    }
+    if !folder.join(DATABASE).is_file() {
+        return Err(ImportError::not_found());
+    }
     Ok((folder, data))
+}
+
+/// 这两个目录里的链接顺着走：有人把库或原件挪到了别的盘。
+const KNOWN: [&str; 2] = ["store", "objects"];
+
+/// 链接指回了旧目录里面（含 `store`），或指进了现在放书的目录。
+#[derive(Debug)]
+pub(super) struct BadLink;
+
+impl std::fmt::Display for BadLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("bad link")
+    }
+}
+
+impl std::error::Error for BadLink {}
+
+fn check_link(link: &Path, folder: &Path, data: &Path) -> io::Result<()> {
+    // 指向的东西不在了的，当没有。
+    let Ok(target) = fs::canonicalize(link) else {
+        return Ok(());
+    };
+    let back = target.starts_with(folder) || folder.starts_with(&target);
+    if back || target.starts_with(data) || data.starts_with(&target) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, BadLink));
+    }
+    Ok(())
+}
+
+/// 顺着链接能抄的文件：旧库自己指着的，别的一概不碰。
+///
+/// 库文件也可能在链接后面，所以先只抄它出来问。问不出来（库是坏的）就只有库文件，后面打开时会报。
+fn referred(folder: &Path, data: &Path, first: &Path) -> Result<BTreeSet<String>, ImportError> {
+    let mut found: BTreeSet<String> = ["", "-wal", "-journal"]
+        .iter()
+        .map(|suffix| format!("{DATABASE}{suffix}"))
+        .chain(["store/ai7-data-version.json".to_owned()])
+        .collect();
+    let database = |relative: &str| relative.starts_with(DATABASE);
+    copy_tree(folder, data, &found, first, database)?;
+    let keys = || -> rusqlite::Result<Vec<String>> {
+        let db = Connection::open(first.join(DATABASE))?;
+        db.prepare("SELECT relative_key FROM content_objects")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    };
+    // 库里记的相对位置，不许跳出原件目录。
+    let inside = |key: &String| {
+        key.split('/')
+            .all(|part| !part.is_empty() && part != ".." && !part.contains(['\\', ':']))
+    };
+    let keys = keys().unwrap_or_default().into_iter().filter(inside);
+    found.extend(keys.map(|key| format!("objects/{key}")));
+    Ok(found)
 }
 
 fn database_size(folder: &Path) -> u64 {
@@ -91,9 +154,8 @@ fn database_size(folder: &Path) -> u64 {
 }
 
 /// 导入要用的磁盘：原件副本一份，打开用的库一份，新库里的原件和内容至多再一份。
-fn room_for(folder: &Path) -> io::Result<u64> {
-    let (mut files, mut links) = (Vec::new(), 0);
-    files_under(folder, "", &mut files, &mut links, &mut BTreeSet::new())?;
+fn room_for(folder: &Path, data: &Path, through: &BTreeSet<String>) -> io::Result<u64> {
+    let (files, _) = list(folder, data, through)?;
     let mut all = 0;
     for relative in files {
         all += fs::metadata(folder.join(relative))?.len();
@@ -114,12 +176,15 @@ impl Old {
     /// 抄一份原件进数据目录，打开它。旧库不对劲时什么也不留。
     pub fn open(dir: &DataDir, folder: &Path) -> Result<Self, ImportError> {
         let (folder, data) = places(dir, folder)?;
-        // 原样留一份，打开的又是一份，新库里还要放下原件和内容。
-        let room = room_for(&folder).map_err(ImportError::files)?;
-        dir.check_room(room)?;
+        dir.check_room(database_size(&folder))?;
         let scratch = Scratch::new(&data)?;
+        let through = referred(&folder, &data, &scratch.0.join("first"))?;
+        // 原样留一份，打开的又是一份，新库里还要放下原件和内容。
+        let room = room_for(&folder, &data, &through).map_err(ImportError::files)?;
+        dir.check_room(room)?;
         let copy = scratch.0.join("copy");
-        let (snapshot, renamed, skipped_links) = copy_tree(&folder, &copy, |_| true)?;
+        let (snapshot, renamed, skipped_links) =
+            copy_tree(&folder, &data, &through, &copy, |_| true)?;
         let mut old = Self::read(scratch, &copy, skipped_links)?;
         old.source = old.identify(&snapshot)?;
         old.preserved = keep(&data, &old.source, &snapshot, &renamed, &copy)?;
@@ -130,13 +195,16 @@ impl Old {
     /// 只看不导：只抄库文件，什么也不留下。返回打开的库和导入要用的磁盘字节数。
     pub fn peek(dir: &DataDir, folder: &Path) -> Result<(Self, u64), ImportError> {
         let (folder, data) = places(dir, folder)?;
-        let room = room_for(&folder).map_err(ImportError::files)?;
         dir.check_room(database_size(&folder))?;
         let scratch = Scratch::new(&data)?;
+        let through = referred(&folder, &data, &scratch.0.join("first"))?;
+        let room = room_for(&folder, &data, &through).map_err(ImportError::files)?;
         let copy = scratch.0.join("copy");
         let database = |relative: &str| relative.starts_with(DATABASE);
-        let (_, _, skipped_links) = copy_tree(&folder, &copy, database)?;
-        Ok((Self::read(scratch, &copy, skipped_links)?, room))
+        let (_, _, skipped_links) = copy_tree(&folder, &data, &through, &copy, database)?;
+        let mut old = Self::read(scratch, &copy, skipped_links)?;
+        old.source = old.identify("")?;
+        Ok((old, room))
     }
 
     /// 打开抄好的库文件。打开的是另一份：数据库会并日志、改 `-shm`，抄下来的原件那一份不能动。
@@ -371,46 +439,47 @@ pub(super) fn hex(hash: &[u8]) -> String {
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// 旧目录里的全部文件，相对路径按 `/` 分。`-shm` 是进程间的临时索引，不是数据，不抄。
+/// 要抄的全部文件，相对路径按 `/` 分，排好了序；还有没顺着走的链接数。
 ///
-/// `store`、`objects` 里的链接顺着走（有人把原件挪到了别的盘），抄下来的是文件本身；别处的链接只数不抄。
-/// `seen` 挡住绕回来的链接。
-fn files_under(
-    folder: &Path,
-    prefix: &str,
-    found: &mut Vec<String>,
-    links: &mut u64,
-    seen: &mut BTreeSet<PathBuf>,
-) -> io::Result<()> {
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name
-            .to_str()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-        let relative = format!("{prefix}{name}");
-        let mut kind = entry.file_type()?;
-        if kind.is_symlink() {
-            let known = matches!(relative.split('/').next(), Some("store" | "objects"));
-            match fs::metadata(entry.path()) {
-                Ok(target) if known => kind = target.file_type(),
-                _ => {
-                    *links += 1;
+/// `-shm` 是进程间的临时索引，不是数据，不抄。链接后面的目录不翻，只按 `through` 里点名的去取。
+fn list(folder: &Path, data: &Path, through: &BTreeSet<String>) -> io::Result<(Vec<String>, u64)> {
+    let (mut found, mut links) = (Vec::new(), 0);
+    let mut folders = vec![String::new()];
+    while let Some(prefix) = folders.pop() {
+        for entry in fs::read_dir(folder.join(&prefix))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name
+                .to_str()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            let relative = format!("{prefix}{name}");
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                if !relative
+                    .split('/')
+                    .next()
+                    .is_some_and(|top| KNOWN.contains(&top))
+                {
+                    links += 1;
                     continue;
                 }
+                check_link(&entry.path(), folder, data)?;
+                let below = format!("{relative}/");
+                for one in through {
+                    if (*one == relative || one.starts_with(&below)) && folder.join(one).is_file() {
+                        check_link(&folder.join(one), folder, data)?;
+                        found.push(one.clone());
+                    }
+                }
+            } else if kind.is_dir() {
+                folders.push(format!("{relative}/"));
+            } else if kind.is_file() && !name.ends_with("-shm") {
+                found.push(relative);
             }
-        }
-        if kind.is_dir() {
-            if seen.insert(fs::canonicalize(entry.path())?) {
-                files_under(&entry.path(), &format!("{relative}/"), found, links, seen)?;
-            } else {
-                *links += 1;
-            }
-        } else if kind.is_file() && !name.ends_with("-shm") {
-            found.push(relative);
         }
     }
-    Ok(())
+    found.sort();
+    Ok((found, links))
 }
 
 /// 抄整个目录。返回这一刻的摘要、改过名的文件（新名到原名）和跳过的链接数。
@@ -418,14 +487,14 @@ fn files_under(
 /// 抄完把旧目录再读一遍：和抄的时候不一样，说明有程序正在写，这一份不能用。
 fn copy_tree(
     from: &Path,
+    data: &Path,
+    through: &BTreeSet<String>,
     to: &Path,
     wanted: impl Fn(&str) -> bool,
 ) -> Result<(String, BTreeMap<String, String>, u64), ImportError> {
     let list = || {
-        let (mut found, mut links) = (Vec::new(), 0);
-        files_under(from, "", &mut found, &mut links, &mut BTreeSet::new()).map(|()| {
+        list(from, data, through).map(|(mut found, links)| {
             found.retain(|relative| wanted(relative));
-            found.sort();
             (found, links)
         })
     };
@@ -560,18 +629,13 @@ fn keep(
 }
 
 fn same_tree(kept: &Path, fresh: &Path) -> io::Result<bool> {
-    let list = |folder: &Path| {
-        let mut found = Vec::new();
-        files_under(folder, "", &mut found, &mut 0, &mut BTreeSet::new()).map(|()| {
-            found.sort();
-            found
-        })
-    };
-    let files = list(fresh)?;
-    if list(kept)? != files {
+    // 副本里没有链接。
+    let files = |folder: &Path| list(folder, folder, &BTreeSet::new()).map(|found| found.0);
+    let wanted = files(fresh)?;
+    if files(kept)? != wanted {
         return Ok(false);
     }
-    for relative in files {
+    for relative in wanted {
         if file_hash(&kept.join(&relative))? != file_hash(&fresh.join(&relative))? {
             return Ok(false);
         }

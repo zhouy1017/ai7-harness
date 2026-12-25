@@ -442,7 +442,8 @@ fn stopping_anywhere_and_starting_again_changes_nothing() {
     assert!(steps.contains(&Step::BookFilled(4)), "{steps:?}");
     let wanted = whole.contents();
 
-    for stop in steps {
+    // 每一处停下各用各的新库，几处同时跑。
+    let check = |stop: Step| {
         let new = Shelved::new();
         let error = import_with(&new.shelf, &folder, &mut |step| step != stop).unwrap_err();
         assert_eq!(error.code, "LEGACY_CANCELLED", "{stop:?}");
@@ -453,7 +454,13 @@ fn stopping_anywhere_and_starting_again_changes_nothing() {
         let after = import(&new.shelf, &folder).unwrap();
         assert_eq!(after.categories, report.categories, "{stop:?}");
         same(&new.contents(), &wanted, &format!("{stop:?}"));
-    }
+    };
+    std::thread::scope(|scope| {
+        for some in steps.chunks(steps.len().div_ceil(4)) {
+            let check = &check;
+            scope.spawn(move || some.iter().for_each(|stop| check(*stop)));
+        }
+    });
 
     // 进程在事务中间没了。
     let new = Shelved::new();

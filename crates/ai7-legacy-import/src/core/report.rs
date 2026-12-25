@@ -27,6 +27,8 @@ pub struct Tally {
     merged: BTreeMap<String, BTreeSet<String>>,
     /// “并入”的里面知道为什么没带的。
     aside: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// 书库里这些数是照旧库哪一刻的内容数的。
+    from: BTreeSet<String>,
 }
 
 impl Tally {
@@ -79,11 +81,12 @@ impl Tally {
         }
     }
 
-    pub(super) fn noted(&self, text: &str) -> bool {
-        self.notes.contains_key(text)
+    pub(super) fn counted_on(&mut self, snapshot: &str) {
+        self.from.insert(snapshot.to_owned());
     }
 
     pub fn add(&mut self, other: Tally) {
+        self.from.extend(other.from);
         for (key, count) in other.imported {
             *self.imported.entry(key).or_default() += count;
         }
@@ -126,6 +129,8 @@ pub struct Category {
     pub merged: u64,
     /// 不读旧值，新库自己重新算。
     pub rebuilt: u64,
+    /// 以前带过来、旧版后来删掉或改过的。上面几项加起来比 `total` 多出的就是这些。
+    pub gone: u64,
     pub kept: Reasons,
     pub unmapped: Reasons,
 }
@@ -180,7 +185,9 @@ impl Report {
             .find(|one| one.table == table && one.stage == stage)
     }
 
-    pub(super) fn build(old: &Old, tally: &Tally, reused: bool) -> Result<Self, ImportError> {
+    pub(super) fn build(old: &Old, tally: &Tally) -> Result<Self, ImportError> {
+        // 已经导完的书照当时记的数报。旧版在那以后改过，数多出来是正常的；没改过还多，就是记错了。
+        let changed = tally.from.iter().any(|from| *from != old.snapshot);
         let mut categories = Vec::new();
         let mut known = std::collections::BTreeSet::new();
         for line in TABLES.lines().skip(1) {
@@ -204,7 +211,7 @@ impl Report {
             let key = format!("{stage}/{table}");
             // 这一阶段还没有导。
             let waiting = stage != "-" && stage != tally.stage;
-            let reason = if reused { ADDED_SINCE } else { NOWHERE };
+            let reason = if changed { ADDED_SINCE } else { NOWHERE };
             match action {
                 "留原件" => put(&mut one.kept, what, total),
                 _ if waiting => put(&mut one.kept, LATER, total),
@@ -213,10 +220,11 @@ impl Report {
                     one.kept = tally.kept.get(&key).cloned().unwrap_or_default();
                     one.unmapped = tally.lost.get(&key).cloned().unwrap_or_default();
                     let told = one.imported + sum(&one.kept) + sum(&one.unmapped);
-                    let left = total
-                        .checked_sub(told)
-                        .ok_or_else(|| ImportError::miscounted(table))?;
-                    put(&mut one.unmapped, reason, left);
+                    one.gone = told.saturating_sub(total);
+                    if one.gone > 0 && !changed {
+                        return Err(ImportError::miscounted(table));
+                    }
+                    put(&mut one.unmapped, reason, total.saturating_sub(told));
                 }
                 "重建" => one.rebuilt = total,
                 _ => {
@@ -226,9 +234,12 @@ impl Report {
                         let not = |row: &&String| !merged.is_some_and(|all| all.contains(*row));
                         put(&mut one.kept, why, rows.iter().filter(not).count() as u64);
                     }
-                    let left = total
-                        .checked_sub(one.merged + sum(&one.kept))
-                        .ok_or_else(|| ImportError::miscounted(table))?;
+                    let told = one.merged + sum(&one.kept);
+                    one.gone = told.saturating_sub(total);
+                    if one.gone > 0 && !changed {
+                        return Err(ImportError::miscounted(table));
+                    }
+                    let left = total.saturating_sub(told);
                     match left_over(table) {
                         Some(why) => put(&mut one.kept, why, left),
                         None => put(&mut one.unmapped, reason, left),
@@ -254,6 +265,13 @@ impl Report {
             categories.push(one);
         }
         let mut notes = tally.notes.clone();
+        let gone: u64 = categories.iter().map(|one| one.gone).sum();
+        if gone > 0 {
+            notes.insert(
+                "旧版后来删掉或改过一些记录，新库里保留上次带来的（条数）".to_owned(),
+                gone,
+            );
+        }
         for text in ALWAYS {
             notes.insert((*text).to_owned(), 1);
         }
