@@ -395,10 +395,10 @@ impl Engine {
         }
         let not_sendable =
             |why: String| Error::new("LAB_NOT_SENDABLE", why, "改通道配置；什么都还没发出去");
-        let request = |format, endpoint: &str, key: &str, model: &str, max| http::Request {
+        let request = |format, endpoint: &str, key: Secret, model: &str, max| http::Request {
             format,
             endpoint: endpoint.to_owned(),
-            key: Secret(key.to_owned()),
+            key,
             model: model.to_owned(),
             fixed: job.fixed.clone(),
             text: job.text.clone(),
@@ -425,7 +425,13 @@ impl Engine {
                 let served = player
                     .ask(&snapshot)
                     .map_err(|error| Error::new("LAB_NO_RECORDING", error.to_string(), "补录制"))?;
-                let unused = request(Format::ChatCompletions, "", "", model, 8192);
+                let unused = request(
+                    Format::ChatCompletions,
+                    "",
+                    Secret::new(String::new()),
+                    model,
+                    8192,
+                );
                 Ready::Served(Box::new(served), unused)
             }
             Channel::Http {
@@ -439,7 +445,7 @@ impl Engine {
                 http::prepare(request(
                     *format,
                     endpoint,
-                    &key.0,
+                    key.clone(),
                     model,
                     *max_output_tokens,
                 ))

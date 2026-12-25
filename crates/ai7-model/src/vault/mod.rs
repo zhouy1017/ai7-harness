@@ -1,6 +1,6 @@
 //! 凭据保险箱：接口密钥只存在系统的受保护存储里（Windows 凭据管理器、macOS 钥匙串）。
 //!
-//! 包外只能写入、替换、删除、查状态。取明文的 `Vault::secret` 只给本包发请求用。
+//! 能写入、替换、删除、查状态，取出来的 [`Secret`] 只能放进请求，本包以外看不到明文。
 //! 存储用不了就报错，没有任何退路，更不会落到文件里。
 //!
 //! 系统调用可能卡住（钥匙串弹窗、凭据服务没响应），所以都放在一条专用线程上依次做，
@@ -190,8 +190,8 @@ impl Vault {
         }
     }
 
-    /// 取明文，只给本包发请求用。
-    pub(crate) async fn secret(&self, account: &str) -> Result<Secret, VaultError> {
+    /// 取出来发请求用。
+    pub async fn secret(&self, account: &str) -> Result<Secret, VaultError> {
         self.run(account, read, VaultError::Unavailable).await
     }
 

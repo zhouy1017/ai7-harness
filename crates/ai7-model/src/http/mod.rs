@@ -38,8 +38,15 @@ pub enum Format {
     AnthropicMessages,
 }
 
-/// 密钥。不能打印，也不能序列化。
-pub struct Secret(pub String);
+/// 密钥。不能打印，也不能序列化。别的包只能拿着它往下传，看不到里面。
+#[derive(Clone)]
+pub struct Secret(pub(crate) String);
+
+impl Secret {
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+}
 
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -84,7 +84,7 @@ impl Served {
     ) -> io::Result<Arrived<'_, L>> {
         let address = self.reply(&request.model).serve()?;
         request.endpoint = format!("http://{address}/v1");
-        request.key = Secret("replay-no-key".into());
+        request.key = Secret::new("replay-no-key".into());
         request.format = Format::ChatCompletions;
         // 本机地址和固定的假密钥，只有网络组件起不来才会失败。
         let prepared =

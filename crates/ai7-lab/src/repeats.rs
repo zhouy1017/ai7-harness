@@ -42,7 +42,7 @@ fn open(dir: &Path, endpoint: &str, journal: Box<dyn Journal + Send>) -> Result<
         endpoint: endpoint.to_owned(),
         model: MODEL.to_owned(),
         provider: "fake".to_owned(),
-        key: Secret("fake-no-key".to_owned()),
+        key: Secret::new("fake-no-key".to_owned()),
         max_output_tokens: 100,
     };
     Ok(Engine::new(

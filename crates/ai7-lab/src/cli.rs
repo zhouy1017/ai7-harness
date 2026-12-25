@@ -182,7 +182,7 @@ fn channel(args: &Args, plan: &Plan, work: &Path) -> Result<Channel> {
             endpoint,
             model,
             provider,
-            key: Secret(std::env::var(&key_env).map_err(|_| usage("放密钥的环境变量没有设"))?),
+            key: Secret::new(std::env::var(&key_env).map_err(|_| usage("放密钥的环境变量没有设"))?),
             max_output_tokens,
         },
         ChannelFile::Cli {

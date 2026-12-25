@@ -507,7 +507,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model vault::",
       "card_path": "tasks/cards/T-103.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-104",

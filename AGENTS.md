@@ -20,7 +20,7 @@
 | 集成测试 | `cargo test --locked -p ai7-tests --test fast <模块>::`；`pnpm --dir web exec playwright test --project=chromium <路径>` |
 | 完工检查 | `scripts/verify_task.sh <任务号>` |
 
-根目录的 `package.json` 只给 `tools/` 里两个脚本用，产品的前端命令一律带 `--dir web`。跑 `ai7-desktop` 的测试前先 `bash desktop/prepare.sh` 和 `cargo build --locked -p ai7-desktop --bins --examples`，不然壳会连到旧服务。0.8.2 的代码已撤下，从提交 `91f00a357` 取。
+根目录的 `package.json` 只给 `tools/` 里两个脚本用，产品的前端命令一律带 `--dir web`。跑 `ai7-desktop` 的测试前先 `bash desktop/prepare.sh` 和 `cargo build --locked -p ai7-desktop --bins --examples`，不然壳会连到旧服务；打过包以后也要重来一遍，正式版服务不认测试参数。0.8.2 的代码已撤下，从提交 `91f00a357` 取。
 
 ## 绝对禁止
 
