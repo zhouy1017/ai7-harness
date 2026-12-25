@@ -56,11 +56,12 @@ export function Card({
   onOpen: () => void;
 }) {
   // 卡片里点开的小表单。写到一半的记在模型里，卡片拆了再装回来还在。
-  const [draft, setDraft] = useState(() => model.drafts.get(mark.id));
+  const [, redraw] = useState(0);
+  const draft = model.drafts.get(mark.id);
   const keep = (next: Draft | undefined) => {
     if (next) model.drafts.set(mark.id, next);
     else model.drafts.delete(mark.id);
-    setDraft(next);
+    redraw((times) => times + 1);
   };
   const form = draft?.form;
   const value = draft?.value ?? "";
@@ -120,11 +121,15 @@ export function Card({
           冲突：这里的字已经照另一条建议改过了。可以拒绝，或者重新定位。
         </p>
       )}
-      {waiting && mark.kind === "suggestion" && inTable(model, mark) && (
-        <p class="ai7-card-flag">
-          表格里的字在这里不能改，这条建议没法接受，可以拒绝。
-        </p>
-      )}
+      {/* 定位不上的报在附近的段上，那一段是不是表格和它没关系。 */}
+      {waiting &&
+        mark.kind === "suggestion" &&
+        mark.placed &&
+        inTable(model, mark) && (
+          <p class="ai7-card-flag">
+            表格里的字在这里不能改，这条建议没法接受，可以拒绝。
+          </p>
+        )}
       {mark.returned && (
         <p class="ai7-card-flag">{RETURNED[mark.returned.why]}</p>
       )}

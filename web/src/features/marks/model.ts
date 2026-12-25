@@ -33,6 +33,10 @@ export interface State {
   /** 整组接受前要先看一遍的。 */
   review: Review | undefined;
   busy: boolean;
+  /** 在等输入法里的字选好，这一步还没做。 */
+  waiting: boolean;
+  /** 哪几段定位不上的卡片多摆了几条。 */
+  unfolded: ReadonlyMap<ParagraphId, number>;
   /** 列表和计数各读各的，一样读成了盖不掉另一样没读成。 */
   failed: boolean;
   countsFailed: boolean;
@@ -71,6 +75,22 @@ export interface Text {
   show(paragraph: ParagraphId): void;
 }
 
+/** 一段上定位不上的，先摆这几张；点一次多摆这么多。整段删掉以后，一处能堆几千条。 */
+const FEW = 5;
+export const MORE = 50;
+
+/** 右栏这时列出来的，和收起了几条：记在每处摆出来的最后一张后面。 */
+export interface Listing {
+  cards: readonly Mark[];
+  folds: ReadonlyMap<MarkId, Fold>;
+}
+
+export interface Fold {
+  paragraph: ParagraphId;
+  shown: number;
+  hidden: number;
+}
+
 /** 写之前等手头的字存好，最多等这么久。 */
 const SETTLE_MS = 5000;
 
@@ -86,6 +106,8 @@ export class Model {
     current: undefined,
     review: undefined,
     busy: false,
+    waiting: false,
+    unfolded: new Map(),
     failed: false,
     countsFailed: false,
   });
@@ -256,14 +278,46 @@ export class Model {
 
   /** 右栏这时列出来的。 */
   cards(state = this.state.value): readonly Mark[] {
-    if (state.scope !== "follow") return state.listed;
+    return this.listing(state).cards;
+  }
+
+  listing(state = this.state.value): Listing {
+    const folds = new Map<MarkId, Fold>();
+    // 别的几种是一页一页读的，本来就摆不多。
+    if (state.scope !== "follow") return { cards: state.listed, folds };
     const { states, kinds, origins } = state.filter;
-    return state.near.filter(
-      (one) =>
+    const piles = new Map<ParagraphId, Fold & { last: MarkId }>();
+    const cards = state.near.filter((one) => {
+      const wanted =
         (states.length === 0 || states.includes(one.state)) &&
         (kinds.length === 0 || kinds.includes(one.kind)) &&
-        (origins.length === 0 || origins.includes(one.source.from)),
-    );
+        (origins.length === 0 || origins.includes(one.source.from));
+      if (!wanted || one.placed || one.state !== "open") return wanted;
+      const { paragraph } = one.position;
+      let pile = piles.get(paragraph);
+      if (!pile) {
+        pile = { paragraph, shown: 0, hidden: 0, last: one.id };
+        piles.set(paragraph, pile);
+      }
+      const few = state.unfolded.get(paragraph) ?? FEW;
+      // 选中的那一张总摆着。
+      if (pile.shown < few || one.id === state.current) {
+        pile.shown += 1;
+        pile.last = one.id;
+        return true;
+      }
+      pile.hidden += 1;
+      return false;
+    });
+    for (const { last, ...fold } of piles.values()) {
+      if (fold.hidden > 0) folds.set(last, fold);
+    }
+    return { cards, folds };
+  }
+
+  unfold({ paragraph, shown }: Fold): void {
+    const unfolded = new Map(this.state.value.unfolded);
+    this.set({ unfolded: unfolded.set(paragraph, shown + MORE) });
   }
 
   /** 整部稿件里符合这个要法的，批量处理前列出来用。 */
@@ -271,15 +325,44 @@ export class Model {
     return this.#all({ by: "matching", filter });
   }
 
+  /**
+   * 没复审的标记不在按段、按条件的读法里，只能从它们自己那份清单里找。找够 `count` 条就停。
+   */
+  async #unreviewed(
+    wanted: (one: Mark) => boolean,
+    count: number,
+  ): Promise<Mark[]> {
+    const found: Mark[] = [];
+    let after: string | null = null;
+    do {
+      const page = await this.#read({ by: "unreviewed" }, after);
+      found.push(...page.items.filter(wanted));
+      after = page.next;
+    } while (after !== null && found.length < count);
+    return found;
+  }
+
   /** 整组接受前，把整组读出来摆给编辑看。 */
   async review(mark: Mark, applied: string | null): Promise<void> {
     try {
+      const { id, size } = mark.bundle!;
+      const of = (one: Mark) => one.bundle?.id === id;
       const all = await this.everyMatching({
         states: [],
         kinds: [mark.kind],
         origins: [],
       });
-      const members = all.filter((one) => one.bundle?.id === mark.bundle!.id);
+      const members = all.filter(of);
+      if (members.length < size) {
+        members.push(...(await this.#unreviewed(of, size - members.length)));
+        // 两份清单拼起来的，照稿件里的先后排。
+        const paragraphs = this.session.editor?.paragraphs() ?? [];
+        const at = new Map(paragraphs.map((one, nth) => [one.id, nth]));
+        const where = ({ position }: Mark) => at.get(position.paragraph) ?? 0;
+        members.sort(
+          (a, b) => where(a) - where(b) || a.position.start - b.position.start,
+        );
+      }
       this.set({ review: { mark, members, applied } });
     } catch (caught) {
       this.session.fail(caught);
@@ -289,19 +372,29 @@ export class Model {
   /** 视野里走到头了：问服务往前往后的下一条，到它那里去。 */
   async beyond(from: Mark, backwards: boolean): Promise<void> {
     const { filter } = this.state.value;
-    const params = {
-      manuscript: this.#manuscript,
-      filter,
-      from: from.position,
-      backwards,
-    };
     try {
-      const read = await this.session.app.client.read({
-        name: "marks.next",
-        params,
-      });
-      const mark = read?.value;
-      if (!mark) return;
+      let { position } = from;
+      let mark: Mark;
+      // 报在页面上没有的段上的，走不过去：从它接着往下问。它在“位置待确认”里照样看得到。
+      do {
+        const params = {
+          manuscript: this.#manuscript,
+          filter,
+          from: position,
+          backwards,
+        };
+        const read = await this.session.app.client.read({
+          name: "marks.next",
+          params,
+        });
+        if (!read?.value) return;
+        mark = read.value;
+        position = mark.position;
+      } while (
+        !this.session.element.querySelector(
+          `p[data-id="${position.paragraph}"]`,
+        )
+      );
       this.going = mark.id;
       this.select(mark.id);
       this.text?.show(mark.position.paragraph);
@@ -356,6 +449,15 @@ export class Model {
     const paragraphs = [...new Set(seen.map((one) => one.position.paragraph))];
     const now = await this.#all({ by: "paragraphs", paragraphs });
     const byId = new Map(now.map((one) => [one.id, one]));
+    const missing = new Set(
+      seen.filter((one) => !byId.has(one.id)).map((one) => one.id),
+    );
+    if (missing.size > 0) {
+      const wanted = (one: Mark) => missing.has(one.id);
+      for (const one of await this.#unreviewed(wanted, missing.size)) {
+        byId.set(one.id, one);
+      }
+    }
     return seen.some((one) => {
       const found = byId.get(one.id);
       return (
@@ -375,7 +477,14 @@ export class Model {
     const { session } = this;
     try {
       // 正在组字就等它自己结束，不打断：打断了，拼音会原样留在稿件里。
-      await session.editor?.quiet();
+      // 马上就好的不提，等得久一点才说在等什么。
+      const slow = setTimeout(() => this.set({ waiting: true }), 100);
+      try {
+        await session.editor?.quiet();
+      } finally {
+        clearTimeout(slow);
+        this.set({ waiting: false });
+      }
       await session.settle(SETTLE_MS);
       if (session.unsaved) {
         session.say("还有字没有存好，这一步先没做。等显示“已保存”以后再试。");

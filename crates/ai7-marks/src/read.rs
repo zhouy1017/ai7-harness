@@ -603,6 +603,8 @@ pub(crate) const QUERIES: &[&str] = &[
     LIVE_BEFORE,
     LIVE_AFTER,
     ON,
+    GONE_AFTER,
+    GONE_BEFORE,
     OF,
     UNPLACED,
     CONFLICTS,

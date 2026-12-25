@@ -105,11 +105,15 @@ function drawn(
     const whole = placeOf(doc, { paragraph, start: 0, end: 0 });
     if (!whole) continue;
     const size = doc.resolve(whole.from).parent.content.size;
+    // 定位不上的画在段末，一段一个记号：整段删掉以后能堆几千条。
+    const lost = marks.filter((one) => !one.placed);
+    const sign = lost.find((one) => one.id === current) ?? lost[0];
     for (const mark of marks) {
       const { start, end } = mark.position;
       const here = mark.id === current ? " ai7-mark-current" : "";
       const attrs = { "data-mark": mark.id };
       if (!mark.placed) {
+        if (mark !== sign) continue;
         const at = whole.from + size;
         all.push(widget(at, mark, `ai7-mark-lost${here}`, "位置待确认"));
         continue;

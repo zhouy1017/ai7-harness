@@ -42,7 +42,7 @@ function onward(model: Model, gone: readonly Mark[]): () => void {
   return () => model.select(next?.id);
 }
 
-/** 做成了、或者转成了先看一遍整组，返回 `true`；没做成返回 `false`，写的字要留着。 */
+/** 写成了返回 `true`。没写成的，包括转成先看一遍整组的，返回 `false`：写的字要留着。 */
 export async function decide(
   model: Model,
   mark: Mark,
@@ -56,7 +56,7 @@ export async function decide(
     );
     if (near.length < mark.bundle.size) {
       await model.review(mark, applied);
-      return true;
+      return false;
     }
   }
   const group = grouped(model, mark);

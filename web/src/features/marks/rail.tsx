@@ -1,3 +1,4 @@
+import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Mark } from "../../generated/Mark";
 import type { MarkKind } from "../../generated/MarkKind";
@@ -9,7 +10,7 @@ import { randomId } from "../../transport/id";
 import { no, yes } from "./actions";
 import { Batch, Group, type Verb } from "./batch";
 import { Card, KINDS, STATES } from "./card";
-import { type Model, modelOf, type Scope } from "./model";
+import { type Model, MORE, modelOf, type Scope } from "./model";
 import { topParagraph } from "./plugin";
 
 const ORIGINS = { editor: "编辑", model: "模型", author: "作者" } as const;
@@ -22,7 +23,7 @@ export function Rail({ session }: { session: Session }) {
   const [opened, setOpened] = useState<string>();
   const [batching, setBatching] = useState<Verb>();
   const root = useRef<HTMLDivElement>(null);
-  const cards = model.cards(state);
+  const { cards, folds } = model.listing(state);
   useFollowText(model, root);
 
   // 只在换了选中的、或者它刚读出来时滚过去；别的重画不动右栏。
@@ -43,7 +44,10 @@ export function Rail({ session }: { session: Session }) {
       if (current && current === model.going) return;
       return select(fromHere(session, cards));
     }
-    const to = cards[at + (backwards ? -1 : 1)];
+    // 下面还收着几条的，先摆出来再走过去。
+    const fold = backwards ? undefined : folds.get(current!);
+    if (fold) model.unfold(fold);
+    const to = (fold ? model.cards() : cards)[at + (backwards ? -1 : 1)];
     if (to) return select(to);
     if (scope === "follow") void model.beyond(cards[at]!, backwards);
   };
@@ -169,6 +173,11 @@ export function Rail({ session }: { session: Session }) {
           </button>
         </p>
       )}
+      {state.waiting && (
+        <p class="ai7-marks-waiting">
+          输入法里还有没选定的字，选好以后这一步接着做。
+        </p>
+      )}
       <div
         class="ai7-marks-list"
         role="listbox"
@@ -178,16 +187,30 @@ export function Rail({ session }: { session: Session }) {
         aria-activedescendant={current ? `ai7-card-${current}` : undefined}
         onKeyDown={onKey}
       >
-        {cards.map((mark) => (
-          <Card
-            key={mark.id}
-            model={model}
-            mark={mark}
-            selected={mark.id === current}
-            open={opened === mark.id}
-            onOpen={() => setOpened(opened === mark.id ? undefined : mark.id)}
-          />
-        ))}
+        {cards.map((mark) => {
+          const fold = folds.get(mark.id);
+          return (
+            <Fragment key={mark.id}>
+              <Card
+                model={model}
+                mark={mark}
+                selected={mark.id === current}
+                open={opened === mark.id}
+                onOpen={() =>
+                  setOpened(opened === mark.id ? undefined : mark.id)
+                }
+              />
+              {fold && (
+                <p class="ai7-marks-more">
+                  这一处还有 {fold.hidden} 条位置待确认的没摆出来。
+                  <button type="button" onClick={() => model.unfold(fold)}>
+                    再看 {Math.min(fold.hidden, MORE)} 条
+                  </button>
+                </p>
+              )}
+            </Fragment>
+          );
+        })}
       </div>
       {cards.length === 0 && (
         <p class="ai7-soon">

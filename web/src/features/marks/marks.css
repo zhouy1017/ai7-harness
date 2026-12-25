@@ -128,3 +128,8 @@
 .ai7-marks input {
   width: 100%;
 }
+
+.ai7-marks-more,
+.ai7-marks-waiting {
+  color: var(--status-attention);
+}

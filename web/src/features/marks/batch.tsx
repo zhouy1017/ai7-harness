@@ -46,7 +46,16 @@ function plan(model: Model, all: readonly Mark[], verb: Verb): Plan {
 }
 
 /** 这几条各在第几段、改什么。段号从 1 数起。 */
-function Lines({ model, marks }: { model: Model; marks: readonly Mark[] }) {
+function Lines({
+  model,
+  marks,
+  written = (one) => one.replacement,
+}: {
+  model: Model;
+  marks: readonly Mark[];
+  /** 实际要写进去的字。 */
+  written?: (mark: Mark) => string | null;
+}) {
   const paragraphs = model.session.editor?.paragraphs() ?? [];
   const at = new Map(paragraphs.map((one, nth) => [one.id, nth + 1]));
   return (
@@ -54,7 +63,7 @@ function Lines({ model, marks }: { model: Model; marks: readonly Mark[] }) {
       {marks.map((one) => (
         <li key={one.id}>
           第 {at.get(one.position.paragraph)} 段：
-          <del>{one.quote}</del> → <ins>{one.replacement}</ins>
+          <del>{one.quote}</del> → <ins>{written(one)}</ins>
         </li>
       ))}
     </ul>
@@ -146,27 +155,46 @@ export function Group({ model, review }: { model: Model; review: Review }) {
   const close = () => model.set({ review: undefined });
   const open = members.filter((one) => one.state === "open");
   const cannot = open.some((one) => blocked(model, one));
+  const { size } = mark.bundle!;
+  // 一组要么一起办，列不全就不让办：写进去的不能有没看到的。
+  const short = open.length !== size;
+  // 改过的那一条照改的摆。
+  const written = (one: Mark) =>
+    one.id === mark.id && applied !== null ? applied : one.replacement;
   const run = async () => {
     const done = await model.change(
       () => decisions([mark], "accepted", () => applied),
       open,
     );
-    if (done) close();
-    else await model.review(mark, applied);
+    if (!done) return model.review(mark, applied);
+    // 写成了，卡片里那份写好的才用不着了。
+    const draft = model.drafts.get(mark.id);
+    if (draft?.form === "edit" && draft.value === applied) {
+      model.drafts.delete(mark.id);
+    }
+    close();
   };
   return (
     <section class="ai7-batch" aria-label="整组接受">
-      <p>这一组有 {open.length} 条，会一起写进稿件，撤销一次整组退回。</p>
+      {open.length === 0 ? (
+        <p class="ai7-card-flag">这一组已经处理过了，或者删掉了。</p>
+      ) : short ? (
+        <p class="ai7-card-flag">
+          这一组应有 {size} 条，只列出 {open.length} 条，现在不能整组接受。
+        </p>
+      ) : (
+        <p>这一组有 {size} 条，会一起写进稿件，撤销一次整组退回。</p>
+      )}
       {cannot && (
         <p class="ai7-card-flag">
           其中有位置认不准或在表格里的，整组接受不了。
         </p>
       )}
-      <Lines model={model} marks={open} />
+      <Lines model={model} marks={open} written={written} />
       <button
         type="button"
         class="primary"
-        disabled={cannot}
+        disabled={cannot || short}
         onClick={() => void run()}
       >
         接受整组 {open.length} 条

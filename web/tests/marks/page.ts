@@ -26,6 +26,8 @@ export type Seed = Partial<Mark> & {
   nth: number;
   quote: string;
   unreviewed?: boolean;
+  /** 原处在第 `nth` 段后面、页面上没有的一段。 */
+  gone?: boolean;
 };
 
 type Held = Mark & { unreviewed: boolean };
@@ -37,6 +39,8 @@ class Service extends FakeService {
   readonly added: unknown[] = [];
   /** 计数一律读不出来。地址带 `?broken` 时从一开始就是。 */
   countsBroken = location.search === "?broken";
+  /** 按条件列整部稿件时一律读不出来。 */
+  matchingBroken = false;
   /** 处置和改动一律说别处动过了。 */
   refused = false;
   /** 正文每一版的样子，答“改了哪几段”用。 */
@@ -95,12 +99,10 @@ class Service extends FakeService {
     });
     this.on("marks.counts", () => {
       if (!this.countsBroken) return this.#counts();
-      throw failure(
-        { code: "STORAGE_FAILED", reason: { kind: "nothing_written" } },
-        { next: "retry", retryable: true },
-      );
+      broken();
     });
     this.on("marks.page", ({ which, after }) => {
+      if (which.by === "matching" && this.matchingBroken) broken();
       // 按段取的走索引，花的时间只看这几段有几条。
       const index = which.by === "paragraphs" ? this.#index() : undefined;
       const among =
@@ -190,12 +192,15 @@ class Service extends FakeService {
   /** 放几条标记进去，告诉页面。返回它们的号。 */
   put(seeds: Seed[]): string[] {
     this.#found = undefined;
-    const ids = seeds.map(({ nth, quote, unreviewed = false, ...rest }) => {
+    const ids = seeds.map(({ nth, quote, unreviewed = false, ...seed }) => {
+      const { gone, ...rest } = seed;
       const one = this.paragraphs[nth]!;
       const start = one.text.indexOf(quote);
+      const paragraph = gone ? (`gone-${nth}` as typeof one.id) : one.id;
+      if (gone) this.#order.set(paragraph, nth + 0.5);
       const mark: Held = {
         ...this.#blank(),
-        position: { paragraph: one.id, start, end: start + quote.length },
+        position: { paragraph, start, end: start + quote.length },
         quote,
         unreviewed,
         ...rest,
@@ -386,7 +391,9 @@ class Service extends FakeService {
             one.state = change.state;
             if (change.state !== "accepted") continue;
             const at = one.position;
-            const text = change.applied ?? one.replacement!;
+            // 改过的字只套给点的那一条，同组别的照原来的改法。
+            const applied = one === mark ? change.applied : null;
+            const text = applied ?? one.replacement!;
             const paragraph = this.#paragraph(at.paragraph);
             paragraph.text =
               paragraph.text.slice(0, at.start) +
@@ -419,6 +426,13 @@ class Service extends FakeService {
     if (wrote) this.#wrote();
     this.change("marks", BOOK);
   }
+}
+
+function broken(): never {
+  throw failure(
+    { code: "STORAGE_FAILED", reason: { kind: "nothing_written" } },
+    { next: "retry", retryable: true },
+  );
 }
 
 function matches(one: Mark, { states, kinds, origins }: MarkFilter): boolean {
