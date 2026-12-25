@@ -1,0 +1,391 @@
+import { expect, type Page, test } from "@playwright/test";
+import { LINE_END } from "../support/keys";
+
+const button = (page: Page, name: string | RegExp) =>
+  page.getByRole("button", { name, exact: true });
+const editor = (page: Page) => page.locator(".ProseMirror:visible");
+const old = (page: Page) => page.getByRole("article", { name: /^看旧版/ });
+const panel = (page: Page) => page.getByRole("complementary");
+const asked = (page: Page) => page.getByRole("dialog");
+const calls = (page: Page, name: string) =>
+  page.evaluate(
+    (name) =>
+      window.book.calls.flatMap(({ op }) =>
+        op.name === name && "params" in op ? [op.params as never] : [],
+      ) as Record<string, never>[],
+    name,
+  );
+const saved = (page: Page) =>
+  expect(page.locator(".ai7-bar").getByRole("status")).toHaveText("已保存");
+
+/** 写在头一段的末尾。 */
+async function type(page: Page, text: string): Promise<void> {
+  await editor(page).locator("p").nth(1).click();
+  await page.keyboard.press(LINE_END);
+  await page.keyboard.type(text);
+}
+
+async function open(page: Page): Promise<void> {
+  await page.goto("/tests/versions/page.html");
+  await saved(page);
+  await button(page, "稿次与版本").click();
+  await expect(button(page, /^收到第 2 稿/)).toBeVisible();
+}
+
+/** 存一版“送作者前”，再在头一段加几个字。 */
+async function savedThenTyped(page: Page): Promise<void> {
+  await page.getByLabel("版本的名字").fill("送作者前");
+  await button(page, "存为版本").click();
+  await expect(button(page, /^送作者前/)).toBeVisible();
+  await type(page, "后来加的字");
+  await saved(page);
+}
+
+test.beforeEach(({ page }) => open(page));
+
+test("起名存一版：先把手头的字交上去，存下的就是看到的，存过的名字清掉", async ({
+  page,
+}) => {
+  await type(page, "刚打的字");
+  await page.getByLabel("版本的名字").fill("  送作者前 ");
+  await button(page, "存为版本").click();
+  await expect(button(page, /^送作者前/)).toBeVisible();
+  await expect(page.getByLabel("版本的名字")).toHaveValue("");
+  const kept = await page.evaluate(
+    () => window.book.versions.at(-1)!.paragraphs[1]!.text,
+  );
+  expect(kept).toMatch(/刚打的字$/);
+  // 没有名字的不存。
+  await button(page, "存为版本").click();
+  expect(await calls(page, "versions.save")).toHaveLength(1);
+});
+
+test("版本按稿次分组，新的在前，自动留的折成一行", async ({ page }) => {
+  await page.evaluate(() => {
+    for (let nth = 0; nth < 7; nth += 1) {
+      window.book.keep("before_accept", "批量接受以前");
+    }
+    window.book.change("versions", "first");
+  });
+  const groups = panel(page).getByRole("region", { name: /^第 \d 稿/ });
+  await expect(groups).toHaveCount(2);
+  await expect(groups.first()).toHaveAccessibleName(/第 2 稿.*现在这一稿/);
+  await expect(groups.last()).toHaveAccessibleName(/第 1 稿.*只读/);
+  // 一页放不下的也数全了。
+  const fold = groups.first().getByRole("button", { name: "自动留的 7 个" });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(button(page, /^批量接受以前/)).toHaveCount(0);
+  await fold.click();
+  await expect(button(page, /^批量接受以前/)).toHaveCount(7);
+});
+
+test("看旧版只读，落在正读着的那一段；回到现在，位置、右栏和查找都还在", async ({
+  page,
+}) => {
+  await savedThenTyped(page);
+  await button(page, "查找替换").click();
+  await editor(page).locator("p").nth(150).click();
+  await page.evaluate(() => scrollBy(0, 137));
+  const top = await page.evaluate(() => Math.round(scrollY));
+  const reading = await page.evaluate(() => {
+    const all = [...document.querySelectorAll("main .ProseMirror p")];
+    return all.find((one) => one.getBoundingClientRect().bottom > 160)!
+      .textContent!;
+  });
+
+  await button(page, /^送作者前/).click();
+  await expect(old(page)).toBeVisible();
+  await expect(editor(page)).toHaveCount(0);
+  await expect(old(page).getByText(reading)).toBeInViewport();
+  await expect(old(page).getByText("后来加的字")).toHaveCount(0);
+  await page.keyboard.type("不该进去");
+  await expect(old(page).getByText("不该进去")).toHaveCount(0);
+  await expect(button(page, /^送作者前/)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+
+  await button(page, "回到现在").click();
+  await expect(old(page)).toHaveCount(0);
+  await expect(editor(page)).toBeVisible();
+  expect(await page.evaluate(() => Math.round(scrollY))).toBe(top);
+  await expect(panel(page)).toHaveAccessibleName("稿次与版本");
+  await expect(page.getByRole("search")).toBeVisible();
+});
+
+test("旧版里的注号、图和表格都在原来的地方，几页接着读", async ({ page }) => {
+  await page.evaluate(() => {
+    const id = (nth: number) =>
+      `00000000-0000-4000-8000-${`${nth}`.padStart(12, "0")}` as never;
+    const all = window.book.versions[1]!.paragraphs;
+    // 图在头一页，注文在最后一页。
+    all[1]!.anchors = [
+      { at: 4, what: "image", source: "x", original: id(99) },
+      { at: 5, what: "note", note: id(9001) },
+    ];
+    const cell = (row: number, column: number) => ({
+      ...{ table: 0, rows: 2, columns: 2, row_span: 1, column_span: 1 },
+      ...{ row, column },
+    });
+    all[2]!.cell = cell(0, 0);
+    all[3]!.cell = cell(1, 1);
+    const note = { id: id(9001), text: "头一条注。", anchors: [] };
+    all.push({ ...all[4]!, ...note });
+  });
+  await button(page, /^收到第 2 稿/).click();
+  const first = old(page).locator("[data-id]").nth(1);
+  await expect(first).toHaveText(
+    "第1段。〔图〕河1水比去年浅，船要绕到对岸才能靠。",
+  );
+  await expect(old(page).locator("td")).toHaveText([
+    /^第2段/,
+    "",
+    "",
+    /^第3段/,
+  ]);
+  await old(page).locator("[data-id]").last().scrollIntoViewIfNeeded();
+  const note = old(page).locator("[data-id]").last();
+  await expect(note).toHaveText("1头一条注。");
+  await expect(old(page).getByRole("heading", { name: "注" })).toBeVisible();
+});
+
+test("按 Esc 回到现在，光标还在原处；换到别的页再回来，旧版已经退出", async ({
+  page,
+}) => {
+  await savedThenTyped(page);
+  await button(page, /^送作者前/).click();
+  await expect(old(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(old(page)).toHaveCount(0);
+  // 光标还在原来的地方，接着打就是接着写。
+  await page.keyboard.type("，接着写");
+  await expect(editor(page)).toContainText("后来加的字，接着写");
+  await saved(page);
+
+  await button(page, /^送作者前/).click();
+  await expect(old(page)).toBeVisible();
+  await button(page, "书库").click();
+  await button(page, "渡口").click();
+  await expect(editor(page)).toContainText("渡口的灯还亮着。");
+  await button(page, "书库").click();
+  await button(page, "桂花巷").click();
+  await expect(editor(page)).toContainText("后来加的字，接着写");
+  await expect(old(page)).toHaveCount(0);
+});
+
+test("恢复：说清会怎样，确认以后换成旧的样子，还能返回", async ({ page }) => {
+  await savedThenTyped(page);
+  await page.evaluate(() => {
+    window.book.counts = { reopened: 3, edited: 2, unplaced: 1 };
+  });
+  await button(page, /^送作者前/).click();
+  await button(page, "恢复到这一版").click();
+  await expect(asked(page)).toContainText("有 1 段和现在不一样");
+  await expect(asked(page)).toContainText("现在的样子会先存成一版");
+  await expect(asked(page)).toContainText("3 条");
+  await expect(asked(page)).toContainText("要重新确认");
+  await expect(asked(page)).toContainText("2 条");
+  await expect(asked(page)).toContainText("1 条");
+  await expect(asked(page)).toContainText("位置待确认");
+  await asked(page).getByRole("button", { name: "恢复到这一版" }).click();
+
+  await expect(old(page)).toHaveCount(0);
+  await expect(editor(page)).not.toContainText("后来加的字");
+  await expect(page.locator(".ai7-notice")).toContainText("恢复到“送作者前”");
+
+  // 恢复以后写的字不丢，返回时说清哪一段要换回去。
+  await type(page, "恢复以后写的");
+  await saved(page);
+  await page.evaluate(() => {
+    window.book.conflicts = [
+      { what: "text", paragraph: window.book.now[1]!.id },
+    ];
+  });
+  await button(page, "返回到恢复以前").click();
+  await expect(asked(page)).toContainText("恢复以后写的");
+  await asked(page).getByRole("button", { name: "返回到恢复以前" }).click();
+  await expect(editor(page)).toContainText("后来加的字");
+  await expect(button(page, "返回到恢复以前")).toHaveCount(0);
+});
+
+test("只在页面里、还没存好的字：先存好才恢复；存不上就不恢复，也说出来", async ({
+  page,
+}) => {
+  await savedThenTyped(page);
+  await type(page, "刚打的");
+  await button(page, /^送作者前/).click();
+  await button(page, "恢复到这一版").click();
+  await asked(page).getByRole("button", { name: "恢复到这一版" }).click();
+  await expect(editor(page)).not.toContainText("刚打的");
+  const kept = await page.evaluate(
+    () => window.book.versions.at(-1)!.paragraphs[1]!.text,
+  );
+  expect(kept).toContain("刚打的");
+
+  await page.evaluate(() => window.book.hold("manuscript.commit_edit"));
+  await type(page, "存不上的");
+  await button(page, /^送作者前/).click();
+  await button(page, "恢复到这一版").click();
+  await expect(panel(page)).toContainText("没有存好", { timeout: 15_000 });
+  await expect(asked(page)).toHaveCount(0);
+  expect(await calls(page, "versions.restore")).toHaveLength(1);
+  await page.evaluate(() => window.book.release("manuscript.commit_edit"));
+  await saved(page);
+  await button(page, "回到现在").click();
+  await expect(editor(page)).toContainText("存不上的");
+});
+
+test("预览以后稿件又变了：不恢复，重新算一遍再请编辑确认", async ({ page }) => {
+  await savedThenTyped(page);
+  await button(page, /^送作者前/).click();
+  await button(page, "恢复到这一版").click();
+  await expect(asked(page)).toContainText("有 1 段和现在不一样");
+  await page.evaluate(() => window.book.elsewhere(5, "别处改的。"));
+  await asked(page).getByRole("button", { name: "恢复到这一版" }).click();
+  await expect(asked(page)).toContainText("没有恢复");
+  await expect(asked(page)).toContainText("有 2 段和现在不一样");
+  const texts = () =>
+    page.evaluate(() => window.book.now.slice(0, 6).map(({ text }) => text));
+  expect(await texts()).toContain("别处改的。");
+  await asked(page).getByRole("button", { name: "恢复到这一版" }).click();
+  await expect(asked(page)).toHaveCount(0);
+  expect(await texts()).not.toContain("别处改的。");
+});
+
+test("连点两下只恢复一次；断线重发也只有一次", async ({ page }) => {
+  await savedThenTyped(page);
+  await button(page, /^送作者前/).click();
+  await button(page, "恢复到这一版").click();
+  await page.evaluate(() =>
+    window.book.hold("versions.restore", { answered: true }),
+  );
+  const sure = asked(page).getByRole("button", { name: /恢复/ });
+  await sure.dblclick();
+  await expect(sure).toBeDisabled();
+  await expect.poll(() => calls(page, "versions.restore")).toHaveLength(1);
+  await page.evaluate(() => {
+    window.book.disconnect();
+    window.book.release("versions.restore");
+  });
+  await expect(asked(page)).toHaveCount(0);
+  await expect(editor(page)).not.toContainText("后来加的字");
+  const ids = (await calls(page, "versions.restore")).map(
+    ({ restore }) => restore,
+  );
+  expect(new Set(ids).size).toBe(1);
+  expect(await page.evaluate(() => window.book.restores.length)).toBe(1);
+});
+
+test("恢复的途中打的字留着", async ({ page }) => {
+  await savedThenTyped(page);
+  await button(page, /^送作者前/).click();
+  await button(page, "恢复到这一版").click();
+  await button(page, "回到现在").click();
+  await page.evaluate(() => window.book.hold("versions.restore"));
+  await asked(page).getByRole("button", { name: "恢复到这一版" }).click();
+  await editor(page).locator("p").nth(9).click();
+  await page.keyboard.press(LINE_END);
+  await page.keyboard.type("途中打的");
+  await page.evaluate(() => window.book.release("versions.restore"));
+  await expect(asked(page)).toHaveCount(0);
+  await saved(page);
+  await expect(editor(page)).toContainText("途中打的");
+  await expect(editor(page)).not.toContainText("后来加的字");
+  const now = await page.evaluate(() => window.book.now[9]!.text);
+  expect(now).toMatch(/途中打的$/);
+});
+
+test("恢复过两次：从最后一次开始返回，逐条说清留着谁", async ({ page }) => {
+  await savedThenTyped(page);
+  await page.evaluate(() => {
+    const { book: service } = window;
+    const [version] = service.versions.map(({ shown }) => shown.id);
+    for (const nth of [1, 2]) {
+      service.restores.push({
+        restore: `00000000-0000-4000-8000-00000000000${nth}` as never,
+        version: version!,
+        kept: service.versions[1]!.shown.id,
+        at: 1_760_009_000,
+      });
+    }
+    service.change("versions", "first");
+    const mark = "00000000-0000-4000-8000-0000000000aa";
+    service.conflicts = [{ what: "decision", mark: mark as never }];
+    service.on("marks.page", () => ({
+      items: [{ id: mark, quote: "河水比去年浅", state: "rejected" } as never],
+      unreadable: [],
+      next: null,
+    }));
+  });
+  await expect(panel(page)).toContainText("恢复过 2 次");
+  await button(page, "返回到恢复以前").click();
+  await expect(asked(page)).toContainText("河水比去年浅");
+  await expect(asked(page)).toContainText("拒绝");
+  await asked(page).getByRole("button", { name: "返回到恢复以前" }).click();
+  await expect(panel(page)).toContainText("恢复过一次");
+  const [first] = await calls(page, "versions.return");
+  expect(first!.returns).toMatch(/2$/);
+});
+
+test("比较：勾两版，旧的在左，只摆出有变化的章和段", async ({ page }) => {
+  await savedThenTyped(page);
+  await page.getByRole("checkbox", { name: /现在的稿子/ }).check();
+  await expect(button(page, "比较勾上的两版")).toBeDisabled();
+  await page.getByRole("checkbox", { name: /送作者前/ }).check();
+  await button(page, "比较勾上的两版").click();
+  const view = page.getByRole("article", { name: /^比较/ });
+  await expect(view).toContainText("从“送作者前”到“现在的稿子”");
+  await expect(view).toContainText("头一章");
+  await expect(view).toContainText("改了 1 段");
+  await expect(view).not.toContainText("第二章");
+  await expect(view.locator("del")).toHaveCount(1);
+  await expect(view.locator("ins")).toContainText("后来加的字");
+  await expect(view).toContainText("没有变");
+  const [asked] = await calls(page, "versions.compare");
+  expect(asked!.new).toEqual({ at: "now" });
+
+  // 和现在一样的两版。
+  await button(page, "回到现在").click();
+  await page.getByRole("checkbox", { name: /现在的稿子/ }).uncheck();
+  await page.getByRole("checkbox", { name: /收到第 2 稿/ }).check();
+  await button(page, "比较勾上的两版").click();
+  await expect(view).toContainText("一模一样");
+});
+
+test("旧稿次只能看和比较", async ({ page }) => {
+  await button(page, /^收到第 1 稿/).click();
+  await expect(old(page)).toContainText("旧稿的一段。");
+  await expect(button(page, "和现在比较")).toBeVisible();
+  await expect(button(page, "恢复到这一版")).toHaveCount(0);
+});
+
+test("删掉导错的一稿：说清带走什么、找不找得回，确认才删", async ({ page }) => {
+  await expect(button(page, "这一稿导错了")).toHaveCount(1);
+  await button(page, "这一稿导错了").click();
+  await expect(asked(page)).toContainText("收到第 1 稿");
+  await expect(asked(page)).toContainText("4 条批注");
+  await expect(asked(page)).toContainText("不能撤销");
+  await asked(page).getByRole("button", { name: "先不删" }).click();
+  expect(await calls(page, "versions.remove_round")).toHaveLength(0);
+  await button(page, "这一稿导错了").click();
+  await asked(page).getByRole("button", { name: "删掉第 2 稿" }).click();
+  await expect(editor(page)).toContainText("旧稿的一段。");
+  await expect(panel(page)).not.toContainText("第 2 稿");
+  await expect(button(page, "这一稿导错了")).toHaveCount(0);
+});
+
+test("不能删的说清为什么", async ({ page }) => {
+  await page.evaluate(() =>
+    window.book.on("versions.round_removal", () => {
+      throw window.failure({
+        code: "VERSION_REFUSED",
+        reason: { kind: "round_in_use" },
+      });
+    }),
+  );
+  await button(page, "这一稿导错了").click();
+  await expect(asked(page)).toContainText("这一稿还有别的内容要用到");
+  await expect(
+    asked(page).getByRole("button", { name: "删掉第 2 稿" }),
+  ).toHaveCount(0);
+});

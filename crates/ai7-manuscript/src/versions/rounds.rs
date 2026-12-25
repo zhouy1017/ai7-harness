@@ -4,6 +4,7 @@ use ai7_protocol::{
     error::ServiceError,
     ids::{ManuscriptId, ParagraphId, RoundId, SourceId, VersionId},
     message::{Area, DataVersion},
+    ops::versions::{self as listed, ReadRounds},
 };
 use ai7_store::{
     digest::Hash,
@@ -108,13 +109,8 @@ pub fn add(write: &mut Write<'_>, new: &NewRound) -> Result<(), ServiceError> {
         round: Some(info.id),
         detail: Map::new(),
     };
-    let hashes = store(
-        write,
-        new.manuscript,
-        &received,
-        &new.content,
-        new.received_at,
-    )?;
+    let all = new.content.read(write, new.manuscript)?;
+    let hashes = store(write, new.manuscript, &received, &all, new.received_at)?;
     if let Some(source) = &info.source {
         write
             .execute(
@@ -195,6 +191,31 @@ pub fn page(
         .map_err(unreadable)?;
     let page = record::page(rows, read, |row| row.get::<_, i64>(1), |_| 0)?;
     drop(query);
+    Ok((page, version))
+}
+
+/// 给前端看的一页稿次。
+pub fn list(
+    connection: &mut Connection,
+    asked: &ReadRounds,
+) -> Result<(Page<listed::Round>, DataVersion), ServiceError> {
+    let (found, version) = page(connection, asked.manuscript, asked.after.as_ref())?;
+    let shown = |one: Round| listed::Round {
+        id: one.info.id,
+        number: one.number,
+        name: one.info.name,
+        version: one.info.version,
+        source: one.info.source.map(|source| listed::RoundSource {
+            id: source.id,
+            name: source.name,
+        }),
+        received_at: one.received_at,
+    };
+    let page = Page {
+        items: found.items.into_iter().map(shown).collect(),
+        unreadable: found.unreadable,
+        next: found.next,
+    };
     Ok((page, version))
 }
 

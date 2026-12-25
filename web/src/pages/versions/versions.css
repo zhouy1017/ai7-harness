@@ -1,0 +1,187 @@
+.ai7-versions {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+}
+
+.ai7-versions h2,
+.ai7-asking h2 {
+  margin: 0;
+  font: 700 14px/1.6 var(--font-sans);
+}
+
+.ai7-versions p,
+.ai7-versions ul,
+.ai7-versions ol {
+  margin: 4px 0;
+}
+
+.ai7-versions form {
+  display: flex;
+  gap: 8px;
+}
+
+.ai7-versions form input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ai7-versions form button {
+  flex: none;
+}
+
+.ai7-versions > ul,
+.ai7-versions > section:not(.ai7-asking) > ul {
+  padding: 0;
+  list-style: none;
+}
+
+.ai7-versions li:has(> input) {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ai7-versions li > input {
+  flex: none;
+}
+
+.ai7-versions li > button {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  border-color: transparent;
+  background: none;
+  text-align: left;
+}
+
+.ai7-versions li > button span {
+  overflow-wrap: anywhere;
+}
+
+.ai7-versions li > button:hover,
+.ai7-versions li > button[aria-current] {
+  border-color: var(--boundary);
+}
+
+.ai7-versions li > button[aria-current] {
+  background: var(--surface-subdued);
+}
+
+.ai7-versions small {
+  color: var(--text-faint);
+}
+
+.ai7-versions em {
+  margin-left: 6px;
+  color: var(--status-good);
+  font-style: normal;
+}
+
+.ai7-versions [role="alert"],
+.ai7-restored {
+  padding: 8px 12px;
+  border-radius: 6px;
+  color: var(--status-attention);
+  background: var(--status-attention-surface);
+}
+
+.ai7-asking {
+  padding: 12px;
+  border: 1px solid var(--boundary-strong);
+  border-radius: 8px;
+}
+
+.ai7-asking ul,
+.ai7-asking ol {
+  padding-left: 18px;
+}
+
+.ai7-asking > button {
+  margin: 6px 8px 0 0;
+}
+
+/* 一直看得见：勾完就能点，不用再翻到底。 */
+.ai7-versions footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+  background: var(--surface);
+}
+
+.ai7-versions section > button {
+  margin: 0 8px 4px 0;
+}
+
+.ai7-versions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ai7-cover {
+  outline: none;
+}
+
+.ai7-cover-when {
+  color: var(--text-subdued);
+  font: 14px/1.6 var(--font-sans);
+}
+
+/* 放在下面：上面的工具栏在窄窗里会折成两行，挡住它。 */
+.ai7-cover-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 20px;
+  border-top: 1px solid var(--boundary);
+  background: var(--status-attention-surface);
+}
+
+.ai7-cover-bar b {
+  margin-right: auto;
+}
+
+.ai7-differences section > button {
+  width: 100%;
+  margin-top: 1em;
+  font: 14px/1.6 var(--font-sans);
+  text-align: left;
+}
+
+.ai7-differences small {
+  display: block;
+  color: var(--text-faint);
+  font: 13px/1.6 var(--font-sans);
+}
+
+.ai7-differences button small {
+  display: inline;
+}
+
+.ai7-differences del {
+  color: var(--deleted);
+}
+
+.ai7-differences ins {
+  color: var(--inserted);
+  background: var(--inserted-fill);
+  text-decoration: none;
+}
+
+@media print {
+  .ai7-cover-bar {
+    display: none;
+  }
+}
