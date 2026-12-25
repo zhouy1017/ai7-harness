@@ -25,6 +25,13 @@ pub(crate) const MOVED_PERCENT: usize = 80;
 /// 挪走的段，要比第二像的高出这么多个百分点才认；差得不够的列为待重定位。
 pub(crate) const MOVED_LEAD_PERCENT: usize = 10;
 
+/// 核对有没有换位置时，前后隔这么多段以内算附近：两种配法差不多就不信先后，列为待重定位。
+/// 再远的，先后可信，要明显更像才换。
+pub(crate) const SWAP_REACH: usize = 8;
+
+/// 核对换位最多从头过几遍。过完还有没换到位的，列为待重定位。
+pub(crate) const MAX_SWAP_ROUNDS: usize = 8;
+
 /// 找挪走的段时，两段共有的“连着的两个字”至少要占这一段的百分之几，才值得逐字比。
 /// 八成像的段一定过得了这一关。
 pub(crate) const MOVED_SHARED_PERCENT: usize = 10;

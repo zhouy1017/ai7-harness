@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     hash::Hash,
+    mem,
     ops::Range,
 };
 
@@ -11,7 +12,7 @@ use crate::{
     align::{Alignment, Group, Item, Ties, Unclear, align},
     carry,
     diff::doubtful_edits,
-    find_quote, moved,
+    find_quote, moved, swapped,
     tuning::{COINCIDENCE_CHARS, LOOSE_ANCHOR_CHARS, UNIQUE_QUOTE_CHARS},
     utf16_len,
 };
@@ -136,7 +137,11 @@ pub fn pair<'a>(old: &[&'a str], new: &[&'a str]) -> Pairing<'a> {
     let (mut groups, unclear) = fill(&olds, &news, &anchors);
     groups.extend(anchors.into_iter().map(one_to_one));
     let (mut groups, mut unclear) = settle(&olds, &news, groups, unclear);
-    find_moved(&olds, &news, &mut groups, &mut unclear);
+    recheck(&olds, &news, &mut groups, &mut unclear);
+    if find_moved(&olds, &news, &mut groups, &mut unclear) {
+        // 又配上了一些，再核一遍。
+        recheck(&olds, &news, &mut groups, &mut unclear);
+    }
 
     let mut ties = Ties::new(olds.items.len(), news.items.len());
     for (old, new) in unclear {
@@ -279,10 +284,18 @@ fn settle(
     ties.settle(groups)
 }
 
+/// 长得像的几段换了位置的，换过来；说不清的归进分不清的里面。
+fn recheck(old: &Side, new: &Side, groups: &mut Vec<Group>, unclear: &mut Vec<Unclear>) {
+    swapped::recheck(&old.items, &new.items, groups, unclear);
+    let (kept, doubtful) = settle(old, new, mem::take(groups), mem::take(unclear));
+    (*groups, *unclear) = (kept, doubtful);
+}
+
 /// 第四步：还没有去处的段在全书找挪走的。找到的当新的已配段落，再按先后和相似度配一次它们的邻段。
+/// 返回有没有找到。
 ///
 /// 前面配上的不改。前面分不清的，紧挨着刚找到的段时才算有了新依据，可以重新分；离得远的不动。
-fn find_moved(old: &Side, new: &Side, groups: &mut Vec<Group>, unclear: &mut Vec<Unclear>) {
+fn find_moved(old: &Side, new: &Side, groups: &mut Vec<Group>, unclear: &mut Vec<Unclear>) -> bool {
     let (left_old, left_new) = leftovers(old, new, groups, unclear);
     let numbers =
         |left: &[bool]| -> Vec<usize> { (0..left.len()).filter(|&at| left[at]).collect() };
@@ -296,7 +309,7 @@ fn find_moved(old: &Side, new: &Side, groups: &mut Vec<Group>, unclear: &mut Vec
         (old, new.into_iter().map(|at| news[at]).collect())
     }));
     if moved.is_empty() {
-        return;
+        return false;
     }
     let moved: Vec<_> = moved
         .into_iter()
@@ -332,6 +345,7 @@ fn find_moved(old: &Side, new: &Side, groups: &mut Vec<Group>, unclear: &mut Vec
         new.retain(|&at| free_new[at]);
     }
     unclear.retain(|(old, new)| !old.is_empty() && !new.is_empty());
+    true
 }
 
 /// 哪些段和刚找到的段之间没有隔着别的已配段落。`side` 取本稿的编号。

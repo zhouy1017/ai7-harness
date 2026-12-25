@@ -3,7 +3,10 @@
 //! 先列出所有够像的配法（一对一、一拆多、多并一），再挑出先后不交叉、相同的字最多的一组。
 //! 换一种配法也差不多好的，不挑，归到“分不清”。全程用整数比较，不用小数，也不依赖哈希表的次序。
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use crate::{
     diff::matching,
@@ -33,6 +36,19 @@ impl<'a> Item<'a> {
             key,
             sorted,
             wordless,
+        }
+    }
+
+    /// 相连的几段合起来，只用来比较。
+    pub(crate) fn joined(items: &[Item]) -> Item<'static> {
+        let key: Vec<char> = items.iter().flat_map(|item| &item.key).copied().collect();
+        let mut sorted = key.clone();
+        sorted.sort_unstable();
+        Item {
+            text: "",
+            key,
+            sorted,
+            wordless: items.iter().all(|item| item.wordless),
         }
     }
 
@@ -236,6 +252,22 @@ pub(crate) fn same_in_order(counter: &mut Option<Counter>, one: &Item, other: &I
 /// 不看次序时两段最多能有几个字相同。
 pub(crate) fn most_in_common(one: &Item, other: &Item) -> usize {
     shared(&one.sorted, &other.sorted)
+}
+
+/// 两段够不够像（[`SIMILAR_PERCENT`]，还要有两个连着的字相同），够的返回按先后有几个字相同。
+pub(crate) fn alike(one: &Item, other: &Item) -> Option<usize> {
+    let total = one.key.len() + other.key.len();
+    if one.wordless
+        || other.wordless
+        || !similar_enough(one.key.len().min(other.key.len()), total)
+        || !similar_enough(most_in_common(one, other), total)
+    {
+        return None;
+    }
+    let same = same_in_order(&mut None, one, other);
+    let twos: HashSet<&[char]> = one.key.windows(2).collect();
+    let linked = one.key == other.key || other.key.windows(2).any(|two| twos.contains(two));
+    (similar_enough(same, total) && linked).then_some(same)
 }
 
 /// 按“连着的两个字”找可能像的段。没有任何两个连着的字相同的，不算像。
