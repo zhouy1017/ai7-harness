@@ -144,7 +144,13 @@ export class Shell {
 
   /** 吩咐过的还没照办。 */
   get waiting(): boolean {
-    return existsSync(this.#fault) && readFileSync(this.#fault, "utf8") !== "";
+    if (!existsSync(this.#fault)) return false;
+    try {
+      return readFileSync(this.#fault, "utf8") !== "";
+    } catch {
+      // 正好在删：Windows 上这一刻读不了。算还没照办，下次再看。
+      return true;
+    }
   }
 
   askToClose(): void {

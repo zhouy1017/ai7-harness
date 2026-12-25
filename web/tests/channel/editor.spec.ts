@@ -17,13 +17,20 @@ const test = base.extend<{ data: DataDir; shell: Shell }>({
     await use(data);
     data.remove();
   },
-  shell: async ({ data, page }, use) => {
-    const shell = new Shell(data);
-    await shell.open(page);
-    await expect(status(page)).toHaveText("已保存");
-    await use(shell);
-    await shell.close();
-  },
+  // 起步单独计时：慢机器上头一次要现编页面、现起服务。出错也要关掉，不然数据目录删不掉。
+  shell: [
+    async ({ data, page }, use) => {
+      const shell = new Shell(data);
+      try {
+        await shell.open(page);
+        await expect(status(page)).toHaveText("已保存", { timeout: 30_000 });
+        await use(shell);
+      } finally {
+        await shell.close();
+      }
+    },
+    { timeout: 60_000 },
+  ],
 });
 
 test.beforeAll(() => {
