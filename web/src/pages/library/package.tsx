@@ -11,6 +11,7 @@ import type { MergeSide } from "../../generated/MergeSide";
 import type { PackageId } from "../../generated/PackageId";
 import type { RestoredBackup } from "../../generated/RestoredBackup";
 import { useApp } from "../../shell/context";
+import { ServiceFailure } from "../../transport/frame";
 import { randomId } from "../../transport/id";
 import { Pages } from "./list";
 import {
@@ -130,6 +131,25 @@ export function Package({ onBack }: { onBack: () => void }) {
     } catch (caught) {
       app.cache.changed("catalog");
       setStep({ at: "preview" });
+      const one = preview.books.find(
+        ({ book, here }) =>
+          scope.kind === "book" &&
+          book.id === scope.book &&
+          here === "unreadable",
+      );
+      // 列着的、读不出来的书换得成。换不成又说读不出来的，是没有列着的那一种。
+      if (
+        one &&
+        caught instanceof ServiceFailure &&
+        caught.error.code === "STORAGE_FAILED" &&
+        caught.error.reason.kind === "unreadable"
+      ) {
+        app.notice.set({
+          text: `《${one.book.title}》没有恢复，什么都没有动。它的文件还在，书库里却没有列着，里面可能有备份以后写的字，所以没有换掉它。先把那个文件挪到别处收好，再来恢复这一本。`,
+          buttons: [["知道了", () => app.notice.set(undefined)]],
+        });
+        return;
+      }
       app.fail(caught, { choose_another_package: choose });
     }
   };
@@ -452,7 +472,7 @@ function Confirm({
         <p>
           现在书库里的
           {unreadable.map(({ book }) => `《${book.title}》`).join("")}
-          读不出来，不知道备份以后有没有改过。
+          读不出来，或者有它的文件、书库里却没有列着，不知道备份以后有没有改过。
         </p>
       )}
       <p>换之前会先把现在的内容另存一份。</p>

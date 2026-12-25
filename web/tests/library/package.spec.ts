@@ -181,13 +181,28 @@ test("删掉的和读不出来的书不说成没有，恢复以前讲明白", as
   await expect(
     page.getByText("现在的书库里更新，现在在“删掉的书”里"),
   ).toBeVisible();
-  await expect(page.getByText("读不出来，没法比")).toBeVisible();
+  await expect(
+    page.getByText("读不出来，或者有它的文件、书库里却没有列着，没法比"),
+  ).toBeVisible();
   await button(page, "只恢复《桂花巷》").click();
   await expect(page.getByText("恢复以后会回到书库")).toBeVisible();
   await expect(page.getByText("注意：《桂花巷》")).toBeVisible();
   await button(page, "先不恢复").click();
   await button(page, "只恢复《渡口》").click();
   await expect(page.getByText("不知道备份以后有没有改过")).toBeVisible();
+  // 只有文件、没有列在书库里的，服务不给换。说清为什么、怎么办。
+  await page.evaluate(() => {
+    window.fake.on("backup.restore", () => {
+      throw window.failure(
+        { code: "STORAGE_FAILED", reason: { kind: "unreadable" } },
+        { next: "restart_app" },
+      );
+    });
+  });
+  await button(page, "确认恢复").click();
+  await expect(page.getByText("《渡口》没有恢复，什么都没有动")).toBeVisible();
+  await expect(page.getByText("先把那个文件挪到别处收好")).toBeVisible();
+  await expect(page.getByText("本机保存的内容读不出来")).toBeHidden();
 });
 
 test("书库总目录坏了或者不见了：看得到包里有什么，只给换整个书库", async ({
@@ -307,7 +322,9 @@ test("合并以前说清哪本会收走、哪本不动，正文整本选一边�
     "合并以后会收进“删掉的书”",
   );
   await expect(page.getByText("《没动的》：")).toContainText("不动它");
-  await expect(page.getByText("《坏的》：")).toContainText("读不出来，不合并");
+  await expect(page.getByText("《坏的》：")).toContainText(
+    "读不出来，或者有它的文件、书库里却没有列着：不合并，也不动它",
+  );
   // 只有整本选一边的那一处说。
   await expect(page.getByText("所以整本选一边")).toHaveCount(1);
   await expect(page.getByText("会存成这本书的一个版本")).toHaveCount(1);
