@@ -30,7 +30,19 @@ const SLOTS: &[(&str, &str)] = &[
     ("zhipu-glm", "1bfa4e14-ce91-4666-bc69-eb72709379f0"),
 ];
 
-fn reference(slot: &str) -> Result<&'static str> {
+fn is_reference(slot: &str) -> bool {
+    slot.len() == 36
+        && slot.bytes().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+}
+
+/// 槽位名，或者这台电脑上旧版已经存好的那一条的编号（旧库连接表里的 `credential_reference`）。
+fn reference(slot: &str) -> Result<&str> {
+    if is_reference(slot) {
+        return Ok(slot);
+    }
     let found = SLOTS.iter().find(|(name, _)| *name == slot);
     found.map(|(_, reference)| *reference).ok_or_else(|| {
         Error::new(
@@ -120,6 +132,12 @@ pub(crate) mod tests {
         assert_eq!(status(&vault, "opencode-go").await, Said::Present);
         assert_eq!(status(&vault, "anthropic-claude").await, Said::Absent);
         assert_eq!(status(&vault, "nowhere").await, Said::Unavailable);
+        // 旧版自己存的条目按编号取，和槽位名取到的是同一条。
+        let saved = reference("opencode-go").unwrap();
+        assert_eq!(status(&vault, saved).await, Said::Present);
+        let other = "00000000-0000-4000-8000-000000000000";
+        assert_eq!(status(&vault, other).await, Said::Absent);
+        assert_eq!(status(&vault, &other[1..]).await, Said::Unavailable);
     }
 
     #[tokio::test]

@@ -805,7 +805,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast http_track::",
       "card_path": "tasks/cards/T-307.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-200",
