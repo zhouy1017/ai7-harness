@@ -41,10 +41,10 @@ pub fn parse_conclusions(written: &str) -> Result<Vec<Conclusion>> {
                 .filter(|id| crate::materials::is_name(id))
                 .ok_or_else(|| bad(format!("有一条缺字段 {}", fields::ID)))?;
             let missing = |name: &str| bad(format!("{id} 缺字段 {name}"));
-            let expect = one[fields::CONCLUSION_EXPECT]
+            let expect = one[fields::CONCLUSION_VERDICT]
                 .as_str()
                 .filter(|said| VERDICTS.contains(said))
-                .ok_or_else(|| missing(fields::CONCLUSION_EXPECT))?;
+                .ok_or_else(|| missing(fields::CONCLUSION_VERDICT))?;
             Ok(Conclusion {
                 id: id.to_owned(),
                 text: one[fields::CONCLUSION_TEXT]
@@ -206,7 +206,7 @@ mod tests {
         let listed: Vec<_> = [("C1", 0), ("C2", 1), ("C3", 1)]
             .iter()
             .map(|(id, at)| {
-                serde_json::json!({"id": id, "text": "结论", "old_paras": [at], "expect": "维持"})
+                serde_json::json!({"id": id, "text": "结论", "old_paras": [at], "verdict": "维持"})
             })
             .collect();
         let written = serde_json::json!({ "conclusions": listed }).to_string();

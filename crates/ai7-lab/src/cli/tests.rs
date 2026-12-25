@@ -282,7 +282,7 @@ async fn updating_by_changes_is_compared_with_rereading() {
     write(
         &bench.root.join("P2.expected.json"),
         &json!({"conclusions": [
-            {"id": "C1", "text": "年龄一致", "old_paras": [1], "expect": "修改"},
+            {"id": "C1", "text": "年龄一致", "old_paras": [1], "verdict": "修改"},
         ]})
         .to_string(),
     );

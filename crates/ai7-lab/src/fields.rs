@@ -45,7 +45,7 @@ pub const HARD_FACT: &str = "事实";
 pub const CONCLUSIONS: &str = "conclusions";
 pub const CONCLUSION_TEXT: &str = "text";
 pub const OLD_PARAS: &str = "old_paras";
-pub const CONCLUSION_EXPECT: &str = "expect";
+pub const CONCLUSION_VERDICT: &str = "verdict";
 
 /// 模型交回的判定里，编号用的键。
 pub const ID_IN_ANSWER: &str = "编号";
