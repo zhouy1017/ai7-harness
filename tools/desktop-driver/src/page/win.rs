@@ -56,6 +56,25 @@ impl Page {
         Ok(page)
     }
 
+    /// 不用缓存，把页面从头再装一遍，观察员抢在页面前面进去。接上调试口时稿件往往已经出来了，
+    /// 开头的事只有这样才看得到。
+    pub fn load_again(&mut self) -> Done {
+        let first = format!("addEventListener('DOMContentLoaded', () => {LISTEN})");
+        self.call("Network.enable", json!({}))?;
+        self.call("Network.setCacheDisabled", json!({ "cacheDisabled": true }))?;
+        self.call("Page.enable", json!({}))?;
+        self.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": first }),
+        )?;
+        self.eval("delete window.ai7Driver")?;
+        self.call("Page.reload", json!({}))?;
+        wait("页面重新装好", 30, || {
+            (self.eval("!!window.ai7Driver").ok()? == true).then_some(())
+        })?;
+        self.wait_status("已保存", 30)
+    }
+
     /// 在页面里算一个表达式。
     pub fn eval(&mut self, expression: &str) -> Done<Value> {
         let answer = self.call(

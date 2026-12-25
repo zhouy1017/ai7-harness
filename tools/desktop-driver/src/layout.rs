@@ -39,6 +39,8 @@ pub fn run(bench: &mut Bench) {
             let mut fonts = Vec::new();
             for _ in 0..3 {
                 let (app, mut page) = App::open_watched(&portable)?;
+                #[cfg(windows)]
+                page.load_again()?;
                 fonts.push(fonts_ready(&mut page)?);
                 app.close()?;
             }
