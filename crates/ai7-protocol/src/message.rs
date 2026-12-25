@@ -58,6 +58,16 @@ pub enum Call {
     },
 }
 
+impl Call {
+    /// 操作的名字。日志和退出记录里只写它，不写参数。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Read { op, .. } => op.name(),
+            Self::Write { op, .. } => op.name(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct Cancel {

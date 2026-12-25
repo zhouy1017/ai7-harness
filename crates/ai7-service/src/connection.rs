@@ -1,40 +1,58 @@
 //! 一条连接从握手到断开。
 
-use std::{
-    collections::HashMap,
-    io,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use ai7_protocol::{
     PROTOCOL_VERSION,
     error::{ErrorKind, FrameMalformed, ServiceError},
     frame::{FrameDecoder, encode},
-    handshake::{Refused, Welcome},
-    ids::{RequestId, ServiceEpoch},
+    handshake::{Hello, Refused, Welcome},
+    ids::ServiceEpoch,
     message::{
         Call, CancelTarget, ClientMessage, Outcome, ServerMessage, ServiceRequest, ServiceResponse,
     },
-    write::Interruption,
 };
 use ai7_store::{
     queue::{DataDir, DataDirError},
-    runs,
-    shelf::Shelf,
+    runs::{Detail, LastRun},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{mpsc, oneshot, watch},
+    time::{MissedTickBehavior, interval, sleep, timeout},
 };
 
-use crate::{reads, writes};
+use crate::{
+    activity::Activity,
+    books::Books,
+    events::Events,
+    reads::{Reads, Ready},
+    trial::Trial,
+    writes::{self, Order},
+};
+
+/// 一本书多久没人用就关掉它的库。初值，待测。
+const IDLE_BOOK: Duration = Duration::from_secs(10 * 60);
+/// 关闭时最多等正在读的多久。它们已经被打断，等不到就不等了。
+const GRACE: Duration = Duration::from_secs(2);
 
 pub struct Options {
     pub data_dir: PathBuf,
-    /// 库里还没有稿件时，读进来当第一本的公开样书。只供骨架和测试用。
-    pub sample_book: Option<PathBuf>,
+    /// 正在做什么。出了没处理的错误时，由主程序拿去记日志。
+    pub activity: Activity,
+    pub idle_book: Duration,
+    pub trial: Trial,
+}
+
+impl Options {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            activity: Activity::default(),
+            idle_book: IDLE_BOOK,
+            trial: Trial::default(),
+        }
+    }
 }
 
 /// 没有正常关闭的原因。
@@ -55,18 +73,28 @@ pub async fn serve(
     options: Options,
 ) -> Result<(), Stopped> {
     let data_dir = Arc::new(DataDir::lock(&options.data_dir).map_err(Stopped::DataDir)?);
+    let held = Arc::downgrade(&data_dir);
     let (out, outgoing) = mpsc::unbounded_channel();
-    let sending = tokio::spawn(send_all(output, outgoing));
+    let (finish, finished) = oneshot::channel();
+    let sending = tokio::spawn(send_all(output, outgoing, finished));
     let ended = talk(Incoming::new(input), out, data_dir, options).await;
     // 该回的都送出去再走。对方已经不收了，这里会马上出错返回。
+    let _ = finish.send(());
     let _ = sending.await;
+    // 数据目录也放开了才算走。被打断的读可能还差一点没有收完。
+    let _ = timeout(GRACE, async {
+        while held.strong_count() > 0 {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
     ended
 }
 
 async fn talk(
     mut incoming: Incoming<impl AsyncRead + Unpin>,
-    out: Out,
-    data_dir: Arc<DataDir>,
+    out: mpsc::UnboundedSender<ServerMessage>,
+    dir: Arc<DataDir>,
     options: Options,
 ) -> Result<(), Stopped> {
     let hello = match incoming.next().await? {
@@ -79,63 +107,61 @@ async fn talk(
         return Err(Stopped::Refused);
     }
     let epoch = ServiceEpoch::random();
-    let _ = out.send(ServerMessage::Welcome(Welcome {
+    let activity = options.activity;
+    let events = Arc::new(Events::new(epoch, out, activity.clone()));
+    events.send(ServerMessage::Welcome(Welcome {
         protocol: PROTOCOL_VERSION,
         service_version: env!("CARGO_PKG_VERSION").into(),
         epoch,
     }));
 
-    // 本社库在它自己的写线程里打开，打开多久都不耽误握手和心跳。
-    let last = hello.last_exit.map(runs::LastRun::from);
-    let shelf = Arc::new(Shelf::open(data_dir, move |write| {
-        runs::begin(write, epoch, last.as_ref())
-    }));
+    // 库在分发线程里打开，打开多久都不耽误握手和心跳。
     let (opened, ready) = watch::channel(None);
-    let running = Running::default();
-    let (jobs, writing) = writes::start(writes::Setup {
-        shelf: shelf.clone(),
-        sample_book: options.sample_book,
+    let trial = Arc::new(options.trial);
+    let (orders, dispatching) = writes::start(writes::Setup {
+        dir,
         epoch,
-        opened,
-        out: out.clone(),
-        running: running.clone(),
+        last: last_run(hello),
+        events: events.clone(),
+        ready: opened,
+        trial: trial.clone(),
     });
+    let closing_idle = tokio::spawn(close_idle(ready.clone(), options.idle_book));
+    let (busy, mut reading) = mpsc::channel(1);
+    let reads = Reads { ready, trial, busy };
 
     let ended = loop {
         match incoming.next().await {
             Ok(Some(ClientMessage::Ping(heartbeat))) => {
-                let _ = out.send(ServerMessage::Pong(heartbeat));
+                events.send(ServerMessage::Pong(heartbeat));
             }
             Ok(Some(ClientMessage::Cancel(cancel))) => match cancel.target {
-                CancelTarget::Request(id) => running.cancel(id),
-                // 长操作还没有。
-                CancelTarget::Operation(_) => {}
+                CancelTarget::Request(id) => activity.cancel(id),
+                CancelTarget::Operation(id) => {
+                    let activity = activity.clone();
+                    tokio::spawn(async move { activity.cancel_own(id).await });
+                }
             },
             Ok(Some(ClientMessage::Request(ServiceRequest {
                 id,
                 timeout_ms,
                 call,
             }))) => {
-                let stop = running.watch(id, timeout_ms);
+                let stop = activity.begin(id, &call, timeout_ms);
+                let events = events.clone();
                 match call {
                     Call::Read { op, known } => {
-                        let (shelf, ready) = (shelf.clone(), ready.clone());
-                        let (out, running) = (out.clone(), running.clone());
+                        let reads = reads.clone();
                         tokio::spawn(async move {
-                            let outcome = reads::run(shelf, ready, op, known, stop).await;
-                            running.finish(id);
-                            answer(&out, id, outcome);
+                            events.answer(id, reads.run(op, known, stop).await);
                         });
                     }
                     Call::Write { op, write_id } => {
-                        let (job, claim) = writes::Job::new(id, write_id, op);
-                        let _ = jobs.send(job);
-                        let (out, running) = (out.clone(), running.clone());
+                        let (job, waiting) = writes::Job::new(id, write_id, op);
+                        let _ = orders.send(Order::Write(job));
                         tokio::spawn(async move {
-                            let why = stop.await;
-                            if let Some(outcome) = claim.give_up(why) {
-                                running.finish(id);
-                                answer(&out, id, outcome);
+                            if let Some(outcome) = waiting.give_up(stop).await {
+                                events.answer(id, outcome);
                             }
                         });
                     }
@@ -146,58 +172,53 @@ async fn talk(
             Err(stopped) => break Err(stopped),
         }
     };
-    drop(jobs);
-    tokio::task::spawn_blocking(move || writing.join())
+    // 这时在做什么，是断开那一刻的，不是收尾以后的。
+    let detail = activity.detail();
+    activity.stop_reads();
+    closing_idle.abort();
+    drop(reads);
+    let _ = timeout(GRACE, reading.recv()).await;
+    // 自己出错停下的不算正常关闭：原因由壳按退出码说明。
+    let _ = orders.send(Order::Close(ended.is_ok().then_some(detail)));
+    tokio::task::spawn_blocking(move || dispatching.join())
         .await
-        .expect("等写线程的任务不会出错")
-        .expect("写线程出了未处理的错误");
+        .expect("等分发线程的任务不会出错")
+        .expect("分发线程出了未处理的错误");
     ended
 }
 
-pub(crate) type Out = mpsc::UnboundedSender<ServerMessage>;
+/// 上一个服务是怎么没的，照壳说的记。退出码不是服务自己给的，就是被系统结束的，壳已经分好了。
+fn last_run(hello: Hello) -> Option<LastRun> {
+    let mut last = LastRun::from(hello.last_exit?);
+    if let Some(work) = hello.last_work {
+        last.ended_at = Some(work.ended_at);
+        last.detail = Detail {
+            last_op: work.last_op,
+            in_flight: work.in_flight,
+            silent_ms: work.silent_ms,
+        };
+    }
+    Some(last)
+}
 
-pub(crate) fn answer(out: &Out, id: RequestId, outcome: Outcome) {
-    // 对方已经走了就没有人要这个应答，写入的结果在回执表里。
-    let _ = out.send(ServerMessage::Response(ServiceResponse { id, outcome }));
+/// 隔一阵看一次，关掉久不用的书。
+async fn close_idle(mut ready: Ready, idle: Duration) {
+    let books: Arc<Books> = match ready.wait_for(Option::is_some).await.as_deref() {
+        Ok(Some(Ok(books))) => books.clone(),
+        _ => return,
+    };
+    let mut look = interval(idle.min(Duration::from_secs(60)));
+    look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        look.tick().await;
+        let books = books.clone();
+        // 关库要等它的写线程收尾。
+        let _ = tokio::task::spawn_blocking(move || books.close_idle(idle)).await;
+    }
 }
 
 fn out_of_order() -> Stopped {
     Stopped::Broken(ErrorKind::FrameMalformed(FrameMalformed::UnknownMessage).into())
-}
-
-/// 还没有回话的请求，供取消时找到它们。
-#[derive(Clone, Default)]
-pub(crate) struct Running(Arc<Mutex<HashMap<RequestId, oneshot::Sender<()>>>>);
-
-impl Running {
-    /// 记下一个请求。返回的等待在被取消、到时限或请求做完时结束。
-    fn watch(
-        &self,
-        id: RequestId,
-        limit_ms: u32,
-    ) -> impl Future<Output = Interruption> + Send + use<> {
-        let (cancel, cancelled) = oneshot::channel();
-        self.0.lock().unwrap().insert(id, cancel);
-        async move {
-            let limit = Duration::from_millis(limit_ms.into());
-            match tokio::time::timeout(limit, cancelled).await {
-                Ok(Ok(())) => Interruption::Cancelled,
-                // 请求先做完了：已经有人回话，用不到这个结果。
-                Ok(Err(_)) => Interruption::Cancelled,
-                Err(_) => Interruption::TimedOut { limit_ms },
-            }
-        }
-    }
-
-    fn cancel(&self, id: RequestId) {
-        if let Some(cancel) = self.0.lock().unwrap().remove(&id) {
-            let _ = cancel.send(());
-        }
-    }
-
-    pub(crate) fn finish(&self, id: RequestId) {
-        self.0.lock().unwrap().remove(&id);
-    }
 }
 
 struct Incoming<R> {
@@ -238,11 +259,24 @@ impl<R: AsyncRead + Unpin> Incoming<R> {
     }
 }
 
+/// 按先后送出去。`finished` 来了以后，把已经排上的送完就停：后台可能还有人拿着发送的那一端。
 async fn send_all(
     mut output: impl AsyncWrite + Unpin,
     mut messages: mpsc::UnboundedReceiver<ServerMessage>,
+    mut finished: oneshot::Receiver<()>,
 ) -> io::Result<()> {
-    while let Some(message) = messages.recv().await {
+    loop {
+        let message = tokio::select! {
+            biased;
+            message = messages.recv() => match message {
+                Some(message) => message,
+                None => return Ok(()),
+            },
+            _ = &mut finished => {
+                messages.close();
+                continue;
+            }
+        };
         let frame = encode(&message).or_else(|error| match message {
             // 应答太长就告诉对方太长，不能让它一直等。
             ServerMessage::Response(ServiceResponse { id, .. }) => {
@@ -257,5 +291,4 @@ async fn send_all(
         output.write_all(&frame).await?;
         output.flush().await?;
     }
-    Ok(())
 }

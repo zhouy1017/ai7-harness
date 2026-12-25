@@ -1,5 +1,6 @@
 import type { Call } from "../generated/Call";
 import type { DataVersion } from "../generated/DataVersion";
+import type { Operation } from "../generated/Operation";
 import type { Outcome } from "../generated/Outcome";
 import type { PartitionVersion } from "../generated/PartitionVersion";
 import type { ReadData } from "../generated/ReadData";
@@ -33,6 +34,8 @@ export interface ClientEvents {
   onChanged(partition: PartitionVersion): void;
   /** 漏了通知，手里的数据可能都旧了。 */
   onMissed(): void;
+  /** 服务里的长操作有了进展或者结束了，比如换新格式、异常退出后的核对。 */
+  onOperation?(operation: Operation): void;
   onCloseAsked(): void;
 }
 
@@ -156,6 +159,8 @@ export class ServiceClient {
         if (missed) this.#events.onMissed();
         if (message.body.kind === "data_changed") {
           this.#events.onChanged(message.body.value);
+        } else {
+          this.#events.onOperation?.(message.body.value);
         }
         break;
       }

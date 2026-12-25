@@ -174,6 +174,11 @@ const ERROR_TEXTS: {
       impact: "这本书打不开，别的书不受影响。",
       action: "从备份里恢复这本书。",
     },
+    damaged: {
+      what: "保存的内容有损坏。",
+      impact: "软件没有去改动它，但是看到的可能不全。",
+      action: "先把正在改的文字另存，再从备份恢复。",
+    },
   },
   OUTCOME_UNKNOWN: {
     no_receipt: {

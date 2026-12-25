@@ -124,6 +124,8 @@ reasons! {
         UpgradeFailed,
         /// 书目里有这本书，它自己的文件不在。
         BookMissing,
+        /// 核对以后发现内容有损坏。没有去改动它。
+        Damaged,
     }
     OutcomeUnknown {
         /// 写入已经交出去，没等到回执。
@@ -214,6 +216,7 @@ impl From<ErrorKind> for ServiceError {
                 (N::Retry, true, S::Request)
             }
             K::StorageFailed(StorageFailed::BookMissing) => (N::Dismiss, false, S::Book),
+            K::StorageFailed(StorageFailed::Damaged) => (N::SaveCopy, false, S::Service),
             K::StorageFailed(_) => (N::RestartApp, false, S::Service),
             K::OutcomeUnknown(_) => (N::CheckResult, true, S::Request),
             K::NotImplemented(_) => (N::Dismiss, false, S::Request),

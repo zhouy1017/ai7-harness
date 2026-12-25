@@ -18,6 +18,7 @@ use ai7_protocol::{
     handshake::Hello,
     ids,
     message::{ClientMessage, ServerMessage},
+    operation::OperationKind,
     position::Position,
 };
 use ai7_tests as _;
@@ -82,6 +83,7 @@ fn a_message_over_the_limit_is_not_sent() {
         protocol: PROTOCOL_VERSION,
         client_version: "长".repeat(3 * 1024 * 1024),
         last_exit: None,
+        last_work: None,
     });
     let error = encode(&message).unwrap_err();
     assert!(matches!(error.kind, ErrorKind::FrameTooLong(_)));
@@ -114,6 +116,72 @@ fn a_write_without_a_write_id_is_refused() {
     let without = text.replace(r#","write_id":"00000000-0000-4000-8000-000000000004""#, "");
     assert_ne!(text, without);
     assert!(serde_json::from_str::<ClientMessage>(&without).is_err());
+}
+
+/// 日志和退出记录里写的名字，就是协议里的名字。
+#[test]
+fn an_operation_is_logged_under_its_own_name() {
+    let mut seen = BTreeSet::new();
+    for (sample, message) in client_messages() {
+        if let ClientMessage::Request(request) = message {
+            let value = serde_json::to_value(&request.call).unwrap();
+            assert_eq!(value["op"]["name"], request.call.name(), "{sample}");
+            seen.insert(request.call.name());
+        }
+    }
+    assert!(seen.len() >= 3, "{seen:?}");
+    for kind in [
+        OperationKind::UpgradeStore { book: None },
+        OperationKind::CheckStore { book: None },
+    ] {
+        assert_eq!(serde_json::to_value(kind).unwrap()["name"], kind.name());
+    }
+}
+
+/// 给编辑看的文案里没有工程术语。译成大白话的都用中文，所以夹了字母的也不行。
+#[test]
+fn error_texts_are_in_plain_words() {
+    const JARGON: [&str; 22] = [
+        "进程",
+        "线程",
+        "协议",
+        "数据库",
+        "事务",
+        "回执",
+        "心跳",
+        "超时",
+        "握手",
+        "通道",
+        "序号",
+        "版本号",
+        "索引",
+        "日志",
+        "缓存",
+        "参数",
+        "请求",
+        "接口",
+        "字节",
+        "编码",
+        "校验",
+        "异常",
+    ];
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/shell/errorText.ts");
+    let source = fs::read_to_string(path).unwrap();
+    let texts: Vec<&str> = source
+        .lines()
+        .filter_map(|line| {
+            let (name, text) = line.trim().split_once(": \"")?;
+            ["what", "impact", "action"].contains(&name).then_some(text)
+        })
+        .map(|text| text.trim_end_matches("\","))
+        .collect();
+    assert!(texts.len() >= 90, "只认出 {} 句，写法变了", texts.len());
+    for text in texts {
+        let jargon = JARGON.iter().find(|word| text.contains(**word));
+        assert_eq!(jargon, None, "{text}");
+        assert!(!text.contains(|c: char| c.is_ascii_alphabetic()), "{text}");
+        assert!(text.ends_with('。'), "{text}");
+    }
 }
 
 #[test]

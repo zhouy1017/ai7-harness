@@ -1,9 +1,10 @@
-//! 服务一端的通道：握手、心跳、判重、过期、取消和超时。
+//! 服务一端的通道：握手、心跳、判重、过期、取消和超时。开库、核对和关闭在 `lifecycle`。
 //!
 //! 服务就在测试进程里跑，隔着一条内存管道。强杀进程的在 `crates/ai7-service/tests/`，
 //! 壳的重启、重连和放行在 `desktop/tests/`。
 
 mod client;
+mod lifecycle;
 
 use ai7_protocol::{
     PROTOCOL_VERSION,

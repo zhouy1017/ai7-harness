@@ -1,31 +1,30 @@
 //! 看护服务，替页面和它说话。不认识窗口，所以测试里不开窗口也能用。
 
 use std::{
-    fs::{File, OpenOptions},
-    io::Write,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 use ai7_protocol::{
     error::{ErrorKind, FrameMalformed, ServiceError, ServiceStopped},
     frame::FrameDecoder,
-    handshake::LastExit,
     message::ClientMessage,
 };
 
 pub use crate::service::{Launch, Sink};
 use crate::{
     limits::Limits,
-    service::{Ending, Phase, Service, not_connected},
+    log::{Entry, Log},
+    service::{Ending, Gone, Phase, Service, not_connected},
 };
 
 pub struct Shell {
     launch: Launch,
     limits: Limits,
+    log: Arc<Log>,
     /// 一次只办一个连接。
     connecting: tokio::sync::Mutex<Care>,
     current: Mutex<Option<Arc<Service>>>,
@@ -43,6 +42,7 @@ struct Care {
 impl Shell {
     pub fn new(launch: Launch, limits: Limits) -> Self {
         Self {
+            log: Arc::new(Log::new(launch.log.clone())),
             launch,
             limits,
             connecting: Default::default(),
@@ -61,58 +61,60 @@ impl Shell {
             return Err(error.clone());
         }
         let current = self.current.lock().unwrap().clone();
-        let mut last_exit = match current.map(|service| service.attach(to_page.clone())) {
+        let mut lost = match current.map(|service| service.attach(to_page.clone())) {
             None => None,
             Some(Ok(())) => return Ok(()),
-            Some(Err(ending)) => self.after(ending, &mut care)?,
+            Some(Err(ending)) => Some(ending),
         };
         loop {
             if self.closing.load(Ordering::Acquire) {
                 return Err(not_connected());
             }
-            let started = self.log_file().and_then(|log| {
-                Service::start(
-                    &self.launch,
-                    log,
-                    &self.limits,
-                    last_exit.take(),
-                    to_page.clone(),
-                )
-            });
+            let last = match lost.take() {
+                None => None,
+                Some(ending) => self.after(ending, &mut care)?,
+            };
+            let log = self.log.clone();
+            let started = Service::start(&self.launch, log, &self.limits, last, to_page.clone());
             let service = match started {
                 Ok(service) => service,
                 Err(error) => {
-                    self.log(&format!("服务启动不了：{:?}", error.kind()));
+                    self.log.write(&Entry::CannotStart(error.kind()));
                     let error = ErrorKind::ServiceStopped(ServiceStopped::CannotStart);
                     return Err(give_up(&mut care, error.into()));
                 }
             };
             *self.current.lock().unwrap() = Some(service.clone());
+            // 正好在启动的时候要关：`close` 可能没看见它，在这里收尾。
+            if self.closing.load(Ordering::Acquire) {
+                service.stop(self.limits.close_grace).await;
+                return Err(not_connected());
+            }
             match service.started().await {
-                Phase::Ended(ending) => last_exit = self.after(ending, &mut care)?,
+                Phase::Ended(ending) => lost = Some(ending),
                 Phase::Starting | Phase::Ready => return Ok(()),
             }
         }
     }
 
     /// 服务没了，还能不能再启动。能就返回要告诉新服务的话。
-    fn after(&self, ending: Ending, care: &mut Care) -> Result<Option<LastExit>, ServiceError> {
-        let last_exit = match ending {
+    fn after(&self, ending: Ending, care: &mut Care) -> Result<Option<Gone>, ServiceError> {
+        let gone = match ending {
             Ending::Refused(error) => {
-                self.log("服务和壳的版本不同");
+                self.log.write(&Entry::OtherVersion);
                 return Err(give_up(care, error));
             }
-            Ending::Gone(last_exit) => last_exit,
+            Ending::Gone(gone) => gone,
         };
-        self.log(&format!("服务没了：{last_exit:?}"));
+        self.log.write(&Entry::Gone(gone.as_ref()));
         let window = self.limits.restart_window;
         if care.restarted.is_some_and(|at| at.elapsed() < window) {
-            self.log("重启后不久又没了，不再启动");
+            self.log.write(&Entry::GaveUp);
             let error = ErrorKind::ServiceStopped(ServiceStopped::KeepsFailing);
             return Err(give_up(care, error.into()));
         }
         care.restarted = Some(Instant::now());
-        Ok(last_exit)
+        Ok(gone)
     }
 
     /// 转发页面的一帧。只有操作表里的请求和取消会转出去。
@@ -134,7 +136,7 @@ impl Shell {
         }
     }
 
-    /// 请服务收尾退出。等不到就结束它。之后不再启动。
+    /// 请服务收尾退出。等不到就结束它。之后不再启动。多叫几次和叫一次一样。
     pub async fn close(&self) {
         self.closing.store(true, Ordering::Release);
         let current = self.current.lock().unwrap().clone();
@@ -144,22 +146,8 @@ impl Shell {
     }
 
     fn refuse(&self, kind: ErrorKind) -> ServiceError {
-        self.log("拒绝了页面的一次请求：不在操作表里，或者格式不对");
+        self.log.write(&Entry::PageRefused);
         kind.into()
-    }
-
-    fn log(&self, text: &str) {
-        if let Ok(mut file) = self.log_file() {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let _ = writeln!(file, "{} {text}", now.unwrap_or_default().as_secs());
-        }
-    }
-
-    fn log_file(&self) -> std::io::Result<File> {
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.launch.log)
     }
 }
 
