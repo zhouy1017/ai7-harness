@@ -1,0 +1,264 @@
+[
+  {
+    "id": "read-a",
+    "version": 1,
+    "about": "甲：整本一次出齐；装不下按最少的大块接力（调研 04 §3.6）",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "read_whole",
+        "size": 500000,
+        "carry": true
+      }
+    ]
+  },
+  {
+    "id": "read-relay",
+    "version": 1,
+    "about": "分块接力：4 万字顺读带交接单（调研 06 §3.5 的 B）",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "read_block",
+        "size": 40000,
+        "carry": true
+      }
+    ]
+  },
+  {
+    "id": "read-b",
+    "version": 1,
+    "about": "乙：1 万字一块互不通气，每 8 份压一次再总汇",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "read_block",
+        "size": 10000
+      },
+      {
+        "unit": "group",
+        "prompt": "merge",
+        "size": 8
+      }
+    ]
+  },
+  {
+    "id": "read-c",
+    "version": 1,
+    "about": "丙：4 万字顺读建账，程序对账，归并疑难，整本判断读，两端核对",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "build_ledger",
+        "size": 40000,
+        "carry": true
+      },
+      {
+        "unit": "reconcile"
+      },
+      {
+        "unit": "digest",
+        "prompt": "adjudicate"
+      },
+      {
+        "unit": "window",
+        "prompt": "whole_judge",
+        "size": 500000,
+        "carry": true,
+        "ledger": true
+      },
+      {
+        "unit": "verify",
+        "prompt": "cross_together",
+        "source": "found"
+      }
+    ]
+  },
+  {
+    "id": "proofread-2000",
+    "version": 1,
+    "about": "细查，每块 2000 字",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 2000
+      }
+    ]
+  },
+  {
+    "id": "proofread-3000",
+    "version": 1,
+    "about": "细查，每块 3000 字",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000
+      }
+    ]
+  },
+  {
+    "id": "proofread-5000",
+    "version": 1,
+    "about": "细查，每块 5000 字",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 5000
+      }
+    ]
+  },
+  {
+    "id": "proofread-8000",
+    "version": 1,
+    "about": "细查，每块 8000 字",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 8000
+      }
+    ]
+  },
+  {
+    "id": "score-yesno",
+    "version": 1,
+    "about": "打分：带证据的是非题，程序算分",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "score_yesno",
+        "size": 500000
+      }
+    ]
+  },
+  {
+    "id": "score-grade",
+    "version": 1,
+    "about": "打分：模型直接给档",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "score_grade",
+        "size": 500000
+      }
+    ]
+  },
+  {
+    "id": "cross-together",
+    "version": 1,
+    "about": "跨章两端放在一起问",
+    "steps": [
+      {
+        "unit": "verify",
+        "prompt": "cross_together",
+        "source": "list"
+      }
+    ]
+  },
+  {
+    "id": "cross-separate",
+    "version": 1,
+    "about": "跨章两端分开问，程序比对",
+    "steps": [
+      {
+        "unit": "verify",
+        "prompt": "cross_extract",
+        "source": "list",
+        "separate": true
+      }
+    ]
+  },
+  {
+    "id": "votes-1",
+    "version": 1,
+    "about": "细查 3000 字，不加票",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000
+      }
+    ]
+  },
+  {
+    "id": "votes-3",
+    "version": 1,
+    "about": "细查 3000 字，拿不准的最多三票",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000
+      },
+      {
+        "unit": "unsure",
+        "prompt": "recheck",
+        "size": 3
+      }
+    ]
+  },
+  {
+    "id": "rules-12",
+    "version": 1,
+    "about": "细查带规则，每批 12 条",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000,
+        "attach": "rules",
+        "per_request": 12
+      }
+    ]
+  },
+  {
+    "id": "skills-3",
+    "version": 1,
+    "about": "细查带检查技能，每请求 3 项",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000,
+        "attach": "skills",
+        "per_request": 3
+      }
+    ]
+  },
+  {
+    "id": "update-changes",
+    "version": 1,
+    "about": "按改动更新：旧结论加改动段落",
+    "steps": [
+      {
+        "unit": "update",
+        "prompt": "update_changes"
+      }
+    ]
+  },
+  {
+    "id": "update-reread",
+    "version": 1,
+    "about": "重新通读：旧结论加整本新稿",
+    "steps": [
+      {
+        "unit": "update",
+        "prompt": "update_reread"
+      }
+    ]
+  },
+  {
+    "id": "judge",
+    "version": 1,
+    "about": "裁判待判池",
+    "steps": [
+      {
+        "unit": "judge",
+        "prompt": "judge"
+      }
+    ]
+  }
+]
