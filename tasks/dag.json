@@ -616,7 +616,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model send:: && cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-model cli::",
       "card_path": "tasks/cards/T-300.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-301",
@@ -638,7 +638,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-replay",
       "card_path": "tasks/cards/T-301.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-302",
