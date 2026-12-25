@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Decoration } from "prosemirror-view";
+import type { Anchor } from "../../generated/Anchor";
 import type { NotShownWhy } from "../../generated/NotShownWhy";
 import type { OriginalImage } from "../../generated/OriginalImage";
 import type { ParagraphId } from "../../generated/ParagraphId";
@@ -17,6 +18,8 @@ export interface ImagePlace {
 
 export interface WidgetsHost {
   image(place: ImagePlace): Promise<OriginalImage>;
+  /** 画好的图。换到光标另一边时要重新摆一次，不能重新取。 */
+  images: Map<string, HTMLElement>;
   /** 点了注的号码，去看那一头。 */
   goTo(paragraph: ParagraphId): void;
 }
@@ -28,59 +31,93 @@ const NOT_SHOWN: Record<NotShownWhy, string> = {
   missing: "原件里找不到这张图",
 };
 
-/** 夹在字中间的图和注的号码。只是画出来，不占文字的位置，也不能改。 */
-export function widgetsOf(
-  doc: ProseMirrorNode,
-  anchors: Anchors,
-  host: WidgetsHost,
-): Decoration[] {
-  if (anchors.size === 0) return [];
-  const all: Decoration[] = [];
+/** 每条注是几号，号码在正文的哪一段。改字不会动它，段落有增减才重新排。 */
+export interface Numbers {
+  labels: Map<ParagraphId, string>;
+  heads: Map<ParagraphId, ParagraphId>;
+}
+
+export function numbersOf(doc: ProseMirrorNode, anchors: Anchors): Numbers {
+  const labels = new Map<ParagraphId, string>();
   const heads = headsOfNotes(anchors);
+  if (heads.size === 0) return { labels, heads };
   const parts = new Map<ParagraphId, Part>();
   eachParagraph(doc, (node) => {
     if (heads.has(idOf(node))) parts.set(idOf(node), node.attrs.part);
   });
-  const numbers = new Map<ParagraphId, string>();
   const counts = new Map<Part, number>();
-  const put = (position: number, key: string, draw: () => HTMLElement) =>
+  eachParagraph(doc, (node) => {
+    for (const one of anchors.get(idOf(node)) ?? []) {
+      const part = one.what === "note" && parts.get(one.note);
+      if (one.what !== "note" || !part) continue;
+      const count = (counts.get(part) ?? 0) + 1;
+      counts.set(part, count);
+      labels.set(one.note, part === "endnote" ? `尾${count}` : `${count}`);
+    }
+  });
+  return { labels, heads };
+}
+
+/**
+ * 一段里夹在字中间的图和注的号码。只是画出来，不占文字的位置，也不能改。
+ * `ahead` 那一处的画在光标后面：光标在它们前面，接着打的字也在前面。
+ */
+export function widgetsIn(
+  node: ProseMirrorNode,
+  position: number,
+  anchors: readonly Anchor[],
+  { labels, heads }: Numbers,
+  host: WidgetsHost,
+  ahead: number | undefined,
+): Decoration[] {
+  const all: Decoration[] = [];
+  const put = (
+    position: number,
+    key: string,
+    draw: () => HTMLElement,
+    after = false,
+  ) =>
     all.push(
       Decoration.widget(position, draw, {
-        key,
-        side: -1,
+        key: after ? `${key} after` : key,
+        side: after ? 1 : -1,
         ignoreSelection: true,
       }),
     );
-  eachParagraph(doc, (node, position) => {
-    const id = idOf(node);
-    const number = numbers.get(id);
-    if (number) {
-      const back = heads.get(id)!;
-      put(position + 1, `head ${number}`, () =>
-        noteNumber(number, "回到正文", () => host.goTo(back)),
-      );
+  const id = idOf(node);
+  const number = labels.get(id);
+  if (number) {
+    const back = heads.get(id)!;
+    put(position + 1, `head ${number}`, () =>
+      noteNumber(number, "回到正文", () => host.goTo(back)),
+    );
+  }
+  const same = new Map<string, number>();
+  for (const one of anchors) {
+    const at = position + 1 + Math.min(one.at, node.content.size);
+    const after = one.at === ahead;
+    if (one.what === "note") {
+      const label = labels.get(one.note);
+      if (!label) continue;
+      const draw = () =>
+        noteNumber(label, "看这条注", () => host.goTo(one.note));
+      put(at, `note ${label}`, draw, after);
+    } else if (one.what === "image") {
+      const { source, original } = one;
+      const part = node.attrs.part as Part;
+      const key = `image ${id} ${original} ${source}`;
+      const nth = (same.get(key) ?? 0) + 1;
+      same.set(key, nth);
+      const draw = (): HTMLElement => {
+        const known = host.images.get(`${key} ${nth}`);
+        if (known) return known;
+        const fresh = image({ source, original, part }, host);
+        host.images.set(`${key} ${nth}`, fresh);
+        return fresh;
+      };
+      put(at, `${key} ${nth}`, draw, after);
     }
-    for (const one of anchors.get(id) ?? []) {
-      const at = position + 1 + Math.min(one.at, node.content.size);
-      if (one.what === "note") {
-        const part = parts.get(one.note);
-        if (!part) continue;
-        const count = (counts.get(part) ?? 0) + 1;
-        counts.set(part, count);
-        const number = part === "endnote" ? `尾${count}` : `${count}`;
-        numbers.set(one.note, number);
-        put(at, `note ${number}`, () =>
-          noteNumber(number, "看这条注", () => host.goTo(one.note)),
-        );
-      } else if (one.what === "image") {
-        const { source, original } = one;
-        const part = node.attrs.part as Part;
-        put(at, `image ${part} ${original} ${source}`, () =>
-          image({ source, original, part }, host),
-        );
-      }
-    }
-  });
+  }
   return all;
 }
 

@@ -115,7 +115,15 @@ class Service extends FakeService {
       this.#check(base);
       const changes = this.#found(find.text)
         .reverse()
-        .map(({ position }) => ({ kind: "text", ...position, text }) as const);
+        .map(
+          ({ position }) =>
+            ({
+              kind: "text",
+              ...position,
+              text,
+              before_anchors: false,
+            }) as const,
+        );
       this.#step(intent, this.#changed(changes));
     });
     this.on("manuscript.outline", ({ after }) => {

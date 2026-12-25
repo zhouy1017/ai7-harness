@@ -280,19 +280,9 @@ impl Step {
                 let Some(mut now) = live(write, *paragraph)? else {
                     return Ok(false);
                 };
-                let edit = self.edit().expect("是改字");
-                if edit.old.slice(&now.text) != Ok(removed) {
+                if !retype(&mut now, *start, removed, inserted)? {
                     return Ok(false);
                 }
-                let from = TextRange::new(0, *start)
-                    .slice(&now.text)
-                    .expect("刚核对过")
-                    .len();
-                now.text.replace_range(from..from + removed.len(), inserted);
-                move_anchors(&mut now, |at| match at {
-                    at if at <= edit.old.start => at,
-                    at => at.max(edit.old.end) - edit.old.end + edit.new.end,
-                })?;
                 paragraphs::replace(write, manuscript, &now)?;
             }
             Self::Split(joint) => return split(write, manuscript, *joint),
@@ -344,6 +334,33 @@ impl Step {
         }
         Ok(true)
     }
+}
+
+/// 把 `start` 起的 `removed` 换成 `inserted`，不是这几个字就不动，返回 `false`。
+/// 正好停在 `start` 的锚点留在原处，后面的跟着字走。
+pub(super) fn retype(
+    now: &mut Paragraph,
+    start: u32,
+    removed: &str,
+    inserted: &str,
+) -> Result<bool, ServiceError> {
+    let end = start + utf16_len(removed);
+    if TextRange::new(start, end).slice(&now.text) != Ok(removed) {
+        return Ok(false);
+    }
+    let from = TextRange::new(0, start)
+        .slice(&now.text)
+        .expect("刚核对过")
+        .len();
+    now.text.replace_range(from..from + removed.len(), inserted);
+    let new_end = start + utf16_len(inserted);
+    let to = |at: u32| match at {
+        at if at <= start => at,
+        at => at.max(end) - end + new_end,
+    };
+    let anchors = shifted(now.anchors()?, to);
+    set_anchors(now, anchors)?;
+    Ok(true)
 }
 
 /// 现在稿件里的一段。停用的、别的稿件的都不算。
@@ -542,15 +559,6 @@ fn set_anchors(paragraph: &mut Paragraph, anchors: Vec<Anchor>) -> Result<(), Se
         return Ok(());
     }
     paragraph.set_anchors(&anchors)
-}
-
-/// 段内锚点逐个挪到 `to` 说的地方。
-pub(super) fn move_anchors(
-    paragraph: &mut Paragraph,
-    to: impl Fn(u32) -> u32,
-) -> Result<(), ServiceError> {
-    let anchors = shifted(paragraph.anchors()?, to);
-    set_anchors(paragraph, anchors)
 }
 
 /// 一件事记成日志里的一行。

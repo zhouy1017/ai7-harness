@@ -1,6 +1,6 @@
 //! 随机的编辑序列，种子固定：[`UNDO_SEEDS`] 查撤销，[`CARRY_SEED`] 查前后端推的位置。
 
-use std::{fs, thread};
+use std::{collections::HashMap, fs, thread};
 
 use ai7_protocol::{
     ids::SourceId,
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::*;
 
 /// 故意弄坏撤销里的几处规矩，每一处都至少有一个抓得到。
-const UNDO_SEEDS: [u64; 4] = [105, 108, 302, 305];
+const UNDO_SEEDS: [u64; 4] = [108, 303, 506, 606];
 /// 每个种子几部小稿件。再多也没有抓到新的，只是更慢。
 const BOOKS: usize = 4;
 const TRIALS: usize = 14;
@@ -153,22 +153,61 @@ impl Random {
         all
     }
 
+    /// 改几个字，多半落在锚点上，光标在哪一边都有。
+    fn text(&mut self, one: &Paragraph) -> EditChange {
+        let anchors = one.anchors().unwrap();
+        let (mut start, mut end) = self.range(&one.text);
+        if !anchors.is_empty() && self.one_in(2) {
+            start = anchors[self.below(anchors.len())].at;
+            end = end.max(start);
+        }
+        if self.one_in(2) {
+            end = start;
+        }
+        let words = if self.one_in(4) {
+            String::new()
+        } else {
+            self.words(3)
+        };
+        if self.one_in(2) {
+            before(one.id, start, end, &words)
+        } else {
+            text(one.id, start, end, &words)
+        }
+    }
+
+    /// 一次交上去的几项：在一处连着删和打，或者各改各的。
+    fn changes(&mut self, all: &[Paragraph]) -> Vec<EditChange> {
+        let count = self.below(3);
+        if self.one_in(2) {
+            return (0..=count).map(|_| self.change(all)).collect();
+        }
+        let mut one = all[self.below(all.len())].clone();
+        (0..=count)
+            .map(|_| {
+                let change = self.text(&one);
+                if let EditChange::Text(change) = &change {
+                    // 只要字对得上，锚点在哪里不要紧。
+                    let units: Vec<_> = one.text.encode_utf16().collect();
+                    let (front, rear) = (change.start as usize, change.end as usize);
+                    let words = change.text.encode_utf16().collect();
+                    let now = [units[..front].to_vec(), words, units[rear..].to_vec()].concat();
+                    one.text = String::from_utf16(&now).unwrap();
+                    one.set_anchors(&[]).unwrap();
+                }
+                change
+            })
+            .collect()
+    }
+
     /// 随便改一处。可能用不上，那就该整个被拒。
     fn change(&mut self, all: &[Paragraph]) -> EditChange {
         let nth = self.below(all.len());
         let one = &all[nth];
         let next = all.get(nth + 1).unwrap_or(one).id;
         let anywhere = all[self.below(all.len())].id;
-        match self.below(12) {
-            0..5 => {
-                let (start, end) = self.range(&one.text);
-                let (start, end) = if self.one_in(2) {
-                    (start, start)
-                } else {
-                    (start, end)
-                };
-                text(one.id, start, end, &self.words(3))
-            }
+        match self.below(13) {
+            0..5 => self.text(one),
             5 | 6 => EditChange::Split {
                 paragraph: one.id,
                 at: self.spot(&one.text),
@@ -186,8 +225,9 @@ impl Random {
                     })
                     .collect(),
             },
+            // 剩得太少就不删了，后面才有得改。
             10 if all.len() > 8 => EditChange::Remove { paragraph: one.id },
-            10 => EditChange::Level {
+            10 | 11 => EditChange::Level {
                 paragraph: one.id,
                 level: self.below(4) as u32,
             },
@@ -245,10 +285,7 @@ fn undone_and_redone(seed: u64) {
                     let mut committed = false;
                     for _ in 0..=random.below(3) {
                         let all = book.everything().paragraphs;
-                        let mut changes = Vec::new();
-                        for _ in 0..=random.below(2) {
-                            changes.push(random.change(&all));
-                        }
+                        let changes = random.changes(&all);
                         let before = book.everything();
                         match book.commit(intent, changes) {
                             Ok(_) => committed = true,
@@ -368,10 +405,13 @@ fn the_front_end_checks_itself_against_these_positions() {
     let mut random = Random(CARRY_SEED);
     let start = random.manuscript(12);
     let book = Book::new(&start);
+    // 同样的改动一项一项交，要和一次交的一样。
+    let apart = Book::new(&start);
     let mut rounds = Vec::new();
-    while rounds.len() < 150 {
+    let mut kinds = HashMap::new();
+    while rounds.len() < 200 {
         let all = book.everything().paragraphs;
-        let change = random.change(&all);
+        let changes = random.changes(&all);
         let asked: Vec<_> = (0..6)
             .map(|_| {
                 let one = &all[random.below(all.len())];
@@ -379,27 +419,42 @@ fn the_front_end_checks_itself_against_these_positions() {
                 at(one.id, from, to)
             })
             .collect();
-        let Ok(edited) = book.commit(IntentId::random(), vec![change.clone()]) else {
+        let Ok(edited) = book.commit(IntentId::random(), changes.clone()) else {
             continue;
         };
         let carried: Vec<_> = asked.iter().map(|one| edited.follow(*one)).collect();
         let after = book.everything().paragraphs;
+        for change in &changes {
+            match apart.commit(IntentId::random(), vec![change.clone()]) {
+                Ok(_) | Err(ErrorKind::EditInvalid(EditInvalid::NoChanges)) => (),
+                Err(error) => panic!("{error:?}"),
+            }
+        }
+        assert_eq!(apart.everything().paragraphs, after);
+        for change in &changes {
+            let change = json!(change);
+            let kind = change["kind"].as_str().unwrap().to_owned();
+            *kinds.entry(kind).or_insert(0) += 1;
+        }
         let same = |one: &&Paragraph| !all.contains(one);
         rounds.push(json!({
-            "change": change,
+            "changes": changes,
             "from": asked,
             "to": carried,
             "order": after.iter().map(|one| one.id).collect::<Vec<_>>(),
             "changed": after.iter().filter(same).map(shown).collect::<Vec<_>>(),
         }));
     }
+    // 每一种都要抽到，不然对拍有空子。
+    assert_eq!(kinds.len(), 8, "{kinds:?}");
+    assert!(kinds.values().all(|count| *count > 2), "{kinds:?}");
     let answer = json!({
         "seed": CARRY_SEED,
         "start": start.iter().map(shown).collect::<Vec<_>>(),
         "rounds": rounds,
     });
     let mut lines = serde_json::to_string(&answer).unwrap();
-    lines = lines.replace("{\"change\":", "\n{\"change\":") + "\n";
+    lines = lines.replace("{\"changed\":", "\n{\"changed\":") + "\n";
     let kept = concat!(env!("CARGO_MANIFEST_DIR"), "/fast/edit/carried.json");
     if fs::read_to_string(kept).ok().as_deref() != Some(&lines) {
         let new = ai7_tests::new_data_dir().join("carried.json");

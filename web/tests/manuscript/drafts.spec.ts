@@ -3,6 +3,7 @@ import {
   button,
   caret,
   commits,
+  compose,
   drafts,
   line,
   notice,
@@ -26,7 +27,14 @@ const elsewhere = (page: Page, nth: number, text: string) =>
       const { id } = window.service.kept.all[nth]!;
       const start = 0;
       window.service.elsewhere([
-        { kind: "text", paragraph: id, start, end: start, text },
+        {
+          kind: "text",
+          paragraph: id,
+          start,
+          end: start,
+          text,
+          before_anchors: false,
+        },
       ]);
     },
     [nth, text] as const,
@@ -232,6 +240,200 @@ test("拆开的段在别处改过，两份都给编辑看", async ({ page }) => 
   ]);
 });
 
+/** 同一段两边都改了，正打着字撞上。 */
+async function clash(page: Page): Promise<void> {
+  await caret(page, 1, "end");
+  await page.keyboard.type("我的");
+  await elsewhere(page, 1, "别处");
+  await expect(status(page)).toHaveText("没有存进去，草稿还在");
+}
+
+test("丢掉草稿，只丢点的时候有的，重读途中又打的都在", async ({ page }) => {
+  await clash(page);
+  await page.evaluate(() => window.service.hold("manuscript.paragraphs"));
+  await button(page, "丢掉草稿，用已保存的").click();
+  await caret(page, 2, "end");
+  await page.keyboard.type("后来打的");
+  await caret(page, 1, "end");
+  await page.keyboard.type("也是");
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.service.release("manuscript.paragraphs"));
+  await expect(line(page, 1)).toHaveText("别处院子里的桂花开了一半。也是");
+  await expect(notice(page)).toBeHidden();
+  expect((await same(page)).slice(1, 3)).toEqual([
+    "别处院子里的桂花开了一半。也是",
+    "他把信又看了一遍。后来打的",
+  ]);
+  await expect.poll(() => drafts(page)).toEqual([]);
+});
+
+test("丢掉草稿时读断了，接上再丢，还是只丢那几份", async ({ page }) => {
+  await clash(page);
+  await page.evaluate(() => window.service.hold("manuscript.paragraphs"));
+  await button(page, "丢掉草稿，用已保存的").click();
+  await caret(page, 2, "end");
+  await page.keyboard.type("后来打的");
+  await page.evaluate(() => {
+    window.service.disconnect();
+    window.service.release("manuscript.paragraphs");
+  });
+  await expect(status(page)).toHaveText("没有存进去，草稿还在");
+  expect(await line(page, 2).textContent()).toBe("他把信又看了一遍。后来打的");
+  await button(page, "一处一处选").click();
+  await button(page, "用已保存的").click();
+  expect((await same(page)).slice(1, 3)).toEqual([
+    "别处院子里的桂花开了一半。",
+    "他把信又看了一遍。后来打的",
+  ]);
+});
+
+test("点了一处一处选，读的途中开始组字，不打断", async ({ page }) => {
+  const cdp = await page.context().newCDPSession(page);
+  for (const name of ["一处一处选", "丢掉草稿，用已保存的"]) {
+    await clash(page);
+    await page.evaluate(() => window.service.hold("manuscript.paragraphs"));
+    await button(page, name).click();
+    await caret(page, 2, "end");
+    const before = (await line(page, 2).textContent())!;
+    await compose(cdp, "qiu");
+    await page.evaluate(() => window.service.release("manuscript.paragraphs"));
+    await page.waitForTimeout(300);
+    await expect(line(page, 2)).toHaveText(`${before}qiu`);
+    await compose(cdp, "qiuye");
+    await expect(line(page, 2)).toHaveText(`${before}qiuye`);
+    await cdp.send("Input.insertText", { text: "秋夜" });
+    if (name === "一处一处选") {
+      await button(page, "用已保存的").click();
+    }
+    await expect(notice(page)).toBeHidden();
+    const texts = await same(page);
+    expect(texts[1]).toMatch(/^(别处)+院子里的桂花开了一半。$/);
+    expect(texts[2]).toBe(`${before}秋夜`);
+  }
+});
+
+test.describe("本机的草稿库出毛病", () => {
+  /** 打了字、没交上去，窗口就没了。 */
+  const lost = async (page: Page) => {
+    await hold(page);
+    await caret(page, 1, "end");
+    await page.keyboard.type("上次的");
+    await expect.poll(() => drafts(page)).toHaveLength(1);
+  };
+  const text = "院子里的桂花开了一半。上次的";
+
+  test("打开得慢就多等，不当成没有", async ({ page }) => {
+    await lost(page);
+    await page.addInitScript(() => {
+      const { open } = IDBFactory.prototype;
+      IDBFactory.prototype.open = function (...asked) {
+        const slow = {} as IDBOpenDBRequest;
+        setTimeout(() => {
+          const real = open.apply(this, asked);
+          for (const name of ["onsuccess", "onerror"] as const) {
+            real[name] = (event) => {
+              Object.defineProperty(slow, "result", { value: real.result });
+              slow[name]!(event as never);
+            };
+          }
+        }, 1500);
+        return slow;
+      };
+    });
+    await reopen(page);
+    await expect(status(page)).toHaveText("正在找上次没存的字…");
+    await expect(line(page, 1)).toHaveText(text);
+    expect((await same(page))[1]).toBe(text);
+  });
+
+  test("读不出就明说，再试读到了，途中打的也都在", async ({ page }) => {
+    await lost(page);
+    await reopen(
+      page,
+      `const { getAll } = IDBObjectStore.prototype;
+       window.mended = false;
+       IDBObjectStore.prototype.getAll = function () {
+         if (!window.mended) throw new Error("读不出");
+         return getAll.apply(this);
+       };`,
+    );
+    await expect(notice(page)).toContainText("上次可能有没存的字");
+    await expect(line(page, 1)).toHaveText("院子里的桂花开了一半。");
+    await button(page, "再试一次").click();
+    await expect(notice(page)).toContainText("上次可能有没存的字");
+
+    await caret(page, 2, "end");
+    await page.keyboard.type("这次的");
+    await page.evaluate(() => Object.assign(window, { mended: true }));
+    await button(page, "再试一次").click();
+    await expect(line(page, 1)).toHaveText(text);
+    await expect(notice(page)).toBeHidden();
+    expect((await same(page)).slice(1, 3)).toEqual([
+      text,
+      "他把信又看了一遍。这次的",
+    ]);
+    await expect.poll(() => drafts(page)).toEqual([]);
+  });
+
+  test("没管它、同一段又打了别的，读出来以后两份都给编辑看", async ({
+    page,
+  }) => {
+    await lost(page);
+    await reopen(
+      page,
+      `const { getAll } = IDBObjectStore.prototype;
+       IDBObjectStore.prototype.getAll = function () {
+         if (!window.mended) throw new Error("读不出");
+         return getAll.apply(this);
+       };`,
+    );
+    await expect(notice(page)).toContainText("上次可能有没存的字");
+    await caret(page, 1, "start");
+    await page.keyboard.type("重打");
+    await expect(status(page)).toHaveText("已保存");
+    await page.evaluate(() => Object.assign(window, { mended: true }));
+    await button(page, "再试一次").click();
+    await expect(notice(page).locator("dd")).toHaveText([
+      "重打院子里的桂花开了一半。",
+      text,
+    ]);
+    await button(page, "用我的草稿").click();
+    expect((await same(page))[1]).toBe(text);
+    await expect.poll(() => drafts(page)).toEqual([]);
+  });
+
+  test("存不下，又正问着留哪一份：关窗口先拦住，另存的也有我的那份", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      IDBFactory.prototype.open = () => {
+        throw new Error("存不了");
+      };
+    });
+    await page.reload();
+    await button(page, "先不管").click();
+    await clash(page);
+    await button(page, "一处一处选").click();
+    await expect(notice(page)).toContainText("选一下留哪一份");
+    const asked = () =>
+      page.evaluate(() => {
+        window.service.askToClose();
+        return new Promise((resolve) =>
+          setTimeout(() => resolve(window.service.closeAnswers), 1500),
+        );
+      });
+    expect(await asked()).toEqual([false]);
+    await button(page, "把文字另存成文件").click();
+    const copy = await page.evaluate(() => window.service.copies[0]);
+    expect(copy).toContain("别处院子里的桂花开了一半。\n");
+    expect(copy).toContain("院子里的桂花开了一半。我的\n");
+    await button(page, "先不关").click();
+    await button(page, "用我的草稿").click();
+    expect((await same(page))[1]).toBe("院子里的桂花开了一半。我的");
+    expect(await asked()).toEqual([false, true]);
+  });
+});
+
 test("版本碰巧一样、字不一样的库，不直接交", async ({ page }) => {
   await hold(page);
   await caret(page, 1, "end");
@@ -287,6 +489,10 @@ test("本机存不了草稿，照样交给服务", async ({ page }) => {
     };
   });
   await page.reload();
+  // 说不准上次有没有，要让编辑知道。
+  await expect(notice(page)).toContainText("上次可能有没存的字");
+  await button(page, "先不管").click();
+  await expect(notice(page)).toBeHidden();
   await expect(status(page)).toHaveText("已保存");
   await caret(page, 1, "end");
   await page.keyboard.type("照样");

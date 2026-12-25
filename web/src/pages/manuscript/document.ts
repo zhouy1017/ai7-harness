@@ -161,15 +161,24 @@ function tableOf(all: readonly Shown[]): ProseMirrorNode {
   return schema.node("table", null, lines);
 }
 
-/** 按先后走过每一段，`position` 是段前的位置。 */
+/** 按先后走过每一段，`position` 是段前的位置。`each` 返回 `false` 就到此为止。 */
 export function eachParagraph(
   doc: ProseMirrorNode,
-  each: (node: ProseMirrorNode, position: number) => void,
+  each: (node: ProseMirrorNode, position: number) => unknown,
 ): void {
-  doc.descendants((node, position) => {
-    if (node.isTextblock) each(node, position);
-    return !node.isTextblock;
-  });
+  const walk = (parent: ProseMirrorNode, start: number): boolean => {
+    let position = start;
+    for (let nth = 0; nth < parent.childCount; nth += 1) {
+      const node = parent.child(nth);
+      const goesOn = node.isTextblock
+        ? each(node, position) !== false
+        : walk(node, position + 1);
+      if (!goesOn) return false;
+      position += node.nodeSize;
+    }
+    return true;
+  };
+  walk(doc, 0);
 }
 
 /** 现在的全部段落。 */
@@ -196,7 +205,9 @@ export function locate(
 ): { node: ProseMirrorNode; position: number } | undefined {
   let found: { node: ProseMirrorNode; position: number } | undefined;
   eachParagraph(doc, (node, position) => {
-    if (node.attrs.id === id) found = { node, position };
+    if (node.attrs.id !== id) return true;
+    found = { node, position };
+    return false;
   });
   return found;
 }
@@ -210,6 +221,50 @@ export function placeOf(
   if (!found || end > found.node.content.size) return undefined;
   const { position } = found;
   return { from: position + 1 + start, to: position + 1 + end };
+}
+
+/** 依次做完几项改动。挨着的几段一起删，不然删一段就要把全书走一遍。 */
+export function applyEach(
+  tr: Transform,
+  anchors: Anchors,
+  changes: readonly EditChange[],
+): void {
+  for (let nth = 0; nth < changes.length;) {
+    const change = changes[nth]!;
+    const many = change.kind === "remove" ? together(tr.doc, changes, nth) : 1;
+    if (many > 1) {
+      const from = locate(tr.doc, idsOf(change)[0]!)!.position;
+      const last = locate(tr.doc, idsOf(changes[nth + many - 1]!)[0]!)!;
+      tr.delete(from, last.position + last.node.nodeSize);
+      for (const one of changes.slice(nth, nth + many)) {
+        anchors.delete(idsOf(one)[0]!);
+      }
+    } else {
+      apply(tr, anchors, change);
+    }
+    nth += many;
+  }
+}
+
+/** 从第 `nth` 项起，有几项是依次删掉挨着的几段。 */
+function together(
+  doc: ProseMirrorNode,
+  changes: readonly EditChange[],
+  nth: number,
+): number {
+  const { position } =
+    locate(doc, idsOf(changes[nth]!)[0]!) ?? ({ position: -1 } as const);
+  if (position < 0) return 1;
+  const $first = doc.resolve(position);
+  let count = 0;
+  for (let index = $first.index(); index < $first.parent.childCount;) {
+    const change = changes[nth + count];
+    const node = $first.parent.child(index);
+    if (change?.kind !== "remove" || node.attrs.id !== change.paragraph) break;
+    count += 1;
+    index += 1;
+  }
+  return Math.max(count, 1);
 }
 
 /** 把一项改动做到文档和锚点上。稿件里没有那一段时抛错：改动不是照这份稿件排的。 */
@@ -330,7 +385,7 @@ export function applyAll(
   const tr = new Transform(doc);
   const befores = edits.map((changes) => {
     const before = textsOf(tr.doc, changes.flatMap(idsOf));
-    for (const change of changes) apply(tr, anchors, change);
+    applyEach(tr, anchors, changes);
     return before;
   });
   return { all: shownIn(tr.doc, anchors), befores };
@@ -351,16 +406,38 @@ export function idsOf(change: EditChange): ParagraphId[] {
 }
 
 /** 一段里换了几个字，这一段的锚点跟着挪。 */
-export function moveAnchors(
-  anchors: Anchors,
-  { paragraph, start, end, text }: TextChange,
-): void {
-  const old = anchors.get(paragraph);
-  if (!old) return;
-  // 夹在换掉的字里的，挪到新字后面，不丢。
-  const moved = (spot: number) =>
-    spot <= start ? spot : Math.max(spot, end) - end + start + text.length;
-  put(anchors, paragraph, shifted(old, moved));
+export function moveAnchors(anchors: Anchors, change: TextChange): void {
+  const old = anchors.get(change.paragraph);
+  if (old) put(anchors, change.paragraph, anchorsAfter(old, change));
+}
+
+/** 看得见的锚点。光标要分清在它哪一边，字才写在对的一边。 */
+export const isSeen = ({ what }: Anchor): boolean =>
+  what === "note" || what === "image";
+
+/** 换了几个字以后，这一段的锚点各在哪里。夹在换掉的字里的挪到新字后面，不丢。 */
+export function anchorsAfter(
+  all: readonly Anchor[],
+  {
+    start,
+    end,
+    text,
+    before_anchors,
+  }: Pick<TextChange, "start" | "end" | "text" | "before_anchors">,
+): Anchor[] {
+  const after = start + text.length;
+  const to = (spot: number) =>
+    spot <= start ? spot : Math.max(spot, end) - end + after;
+  const moved = shifted(all, to);
+  if (text) {
+    moved.forEach((one, nth) => {
+      if (all[nth]!.at !== start) return;
+      // 域的开头以前打的字不进域。
+      const opens = one.what === "field" && start === end && one.end > after;
+      if (opens || (before_anchors && isSeen(one))) one.at = after;
+    });
+  }
+  return moved.sort((one, other) => one.at - other.at);
 }
 
 function put(anchors: Anchors, id: ParagraphId, all: Anchor[]): void {
@@ -368,7 +445,7 @@ function put(anchors: Anchors, id: ParagraphId, all: Anchor[]): void {
   else anchors.delete(id);
 }
 
-function shifted(all: Anchor[], to: (at: number) => number): Anchor[] {
+function shifted(all: readonly Anchor[], to: (at: number) => number): Anchor[] {
   return all.map((one) =>
     one.what === "field"
       ? { ...one, at: to(one.at), end: to(one.end) }

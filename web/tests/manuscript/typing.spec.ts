@@ -113,6 +113,22 @@ test("撤销还没回来就接着打，打的字都在", async ({ page }) => {
   await expect(notice(page)).toBeHidden();
 });
 
+test("撤销还没回来时打了又删，删掉的不回来", async ({ page }) => {
+  await caret(page, 1, "end");
+  await page.keyboard.type("错的");
+  await same(page);
+  await page.evaluate(() => window.service.hold("manuscript.undo"));
+  await undo(page);
+  await expect(status(page)).toHaveText("正在保存…");
+  await page.keyboard.type("对的");
+  await page.waitForTimeout(500);
+  await page.keyboard.press("Backspace");
+  await page.waitForTimeout(700);
+  await page.evaluate(() => window.service.release("manuscript.undo"));
+  await expect(line(page, 1)).toHaveText(`${FIRST}对`);
+  expect((await same(page))[1]).toBe(`${FIRST}对`);
+});
+
 test("撤销还没回来就去拆那一段，停下来问，字都在", async ({ page }) => {
   await caret(page, 1, "end");
   await page.keyboard.type("错的");
@@ -174,7 +190,13 @@ test("打字时别处改了别的段，自己合上，光标不动", async ({ pa
   await page.keyboard.type("我的");
   await page.evaluate(() => {
     const { id } = window.service.kept.all[2]!;
-    const change = { kind: "text", paragraph: id, start: 0, end: 0 } as const;
+    const change = {
+      kind: "text",
+      paragraph: id,
+      start: 0,
+      end: 0,
+      before_anchors: false,
+    } as const;
     window.service.elsewhere([{ ...change, text: "别处" }]);
   });
   await expect(line(page, 2)).toHaveText("别处他把信又看了一遍。");
@@ -189,7 +211,13 @@ test("同一段两边都改了，停下来，一处一处选", async ({ page }) 
   await page.keyboard.type("我的");
   await page.evaluate(() => {
     const { id } = window.service.kept.all[1]!;
-    const change = { kind: "text", paragraph: id, start: 0, end: 0 } as const;
+    const change = {
+      kind: "text",
+      paragraph: id,
+      start: 0,
+      end: 0,
+      before_anchors: false,
+    } as const;
     window.service.elsewhere([{ ...change, text: "别处" }]);
   });
   await expect(status(page)).toHaveText("没有存进去，草稿还在");
@@ -236,7 +264,12 @@ test.describe("组字", () => {
     await compose(cdp, "qiu");
     await release(page);
     await page.evaluate(() => {
-      const change = { kind: "text", start: 0, end: 0 } as const;
+      const change = {
+        kind: "text",
+        start: 0,
+        end: 0,
+        before_anchors: false,
+      } as const;
       const { id: paragraph } = window.service.kept.all[2]!;
       window.service.elsewhere([{ ...change, paragraph, text: "别处" }], true);
       window.service.disconnect();

@@ -29,7 +29,8 @@
 //!
 //! 日志里的每件事都照做、反着做同一套（`step`），做以前核对稿件正是该有的样子。
 //! 有些改动会把两处锚点挤到一起，或者截短一个域，反着做分不出原来各在哪里；
-//! 这时先另记一件 `attrs`，把锚点挪到反着做也分得出的地方，再改字。
+//! 这时先另记一件 `attrs`，把锚点挪到反着做也分得出的地方，再改字。加的字要写在注号前面的，加好以后
+//! 也另记一件，把注号挪到后面；日志里不记光标在哪一边。
 
 mod find;
 mod history;
@@ -46,7 +47,8 @@ use ai7_protocol::{
     ids::{EditId, IntentId, ManuscriptId, MarkId, ParagraphId},
     message::{Area, DataVersion},
     ops::manuscript::{
-        Anchored, Chapter, CommitEdit, EditChange, EditKind, Half, NewParagraph, Part, TextChange,
+        Anchor, Anchored, Chapter, CommitEdit, EditChange, EditKind, Half, NewParagraph, Part,
+        TextChange,
     },
     position::Position,
 };
@@ -342,36 +344,63 @@ fn plan(
 fn plan_text(now: &Paragraph, change: &TextChange) -> Result<Vec<Step>, ServiceError> {
     let old = TextRange::new(change.start, change.end);
     let removed = old.slice(&now.text).map_err(bad_position)?.to_owned();
+    let inserted = change.text.clone();
+    // 光标在它前面、新字要写在它前面的。
+    let ahead = |anchor: &Anchor| {
+        anchor.at == old.start
+            && change.before_anchors
+            && matches!(anchor.what, Anchored::Note { .. } | Anchored::Image { .. })
+    };
     let mut steps = Vec::new();
     if old.start < old.end {
         // 夹在换掉的字里的锚点，靠到反着做也分得出的那一边，不悄悄丢掉一个脚注或一张图。
         let to = |at: u32| match at {
             at if at <= old.start || at > old.end => at,
-            _ if change.text.is_empty() => old.start,
+            _ if inserted.is_empty() => old.start,
             _ => old.end,
         };
         steps = rearranged(now, |anchors| {
-            for anchor in anchors {
-                anchor.at = to(anchor.at);
+            for anchor in anchors.iter_mut() {
+                anchor.at = match ahead(anchor) {
+                    true if !inserted.is_empty() => old.end,
+                    _ => to(anchor.at),
+                };
                 if let Anchored::Field { end } = &mut anchor.what {
                     *end = to(*end);
                 }
             }
+            anchors.sort_by_key(|anchor| anchor.at);
         })?;
     }
     steps.push(Step::Text {
         paragraph: change.paragraph,
         start: change.start,
-        removed,
-        inserted: change.text.clone(),
+        removed: removed.clone(),
+        inserted: inserted.clone(),
     });
+    if old.start == old.end {
+        // 加字不动正好停在那里的锚点。要让到新字后面的另记一件，退的时候才分得出谁是谁。
+        let mut typed = now.clone();
+        step::retype(&mut typed, old.start, &removed, &inserted)?;
+        let after = old.start + utf16_len(&inserted);
+        steps.extend(rearranged(&typed, |anchors| {
+            for anchor in anchors.iter_mut() {
+                // 域的开头以前打的字不进域。
+                let opens = matches!(anchor.what, Anchored::Field { end } if end > after);
+                if ahead(anchor) || (anchor.at == old.start && opens) {
+                    anchor.at = after;
+                }
+            }
+            anchors.sort_by_key(|anchor| anchor.at);
+        })?);
+    }
     Ok(steps)
 }
 
-/// 改字、拆并以前先把锚点摆好。本来就摆好的，什么也不用做。
+/// 改字、拆并前后把锚点摆好。本来就摆好的，什么也不用做。
 fn rearranged(
     now: &Paragraph,
-    arrange: impl Fn(&mut Vec<ai7_protocol::ops::manuscript::Anchor>),
+    arrange: impl Fn(&mut Vec<Anchor>),
 ) -> Result<Vec<Step>, ServiceError> {
     let mut anchors = now.anchors()?;
     if anchors.is_empty() {

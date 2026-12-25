@@ -261,6 +261,18 @@ fn text(paragraph: ParagraphId, start: u32, end: u32, text: &str) -> EditChange 
         start,
         end,
         text: text.into(),
+        before_anchors: false,
+    })
+}
+
+/// 同 [`text`]，光标在注号和图片前面。
+fn before(paragraph: ParagraphId, start: u32, end: u32, text: &str) -> EditChange {
+    EditChange::Text(TextChange {
+        paragraph,
+        start,
+        end,
+        text: text.into(),
+        before_anchors: true,
     })
 }
 

@@ -52,6 +52,45 @@ fn an_undo_puts_a_note_back_between_the_two_words() {
     there_and_back(&all, &[(0, 0, 2)], vec![split(id, 1, Half::Rear).0]);
 }
 
+/// 换掉的字两头都有注号，或者就在注号跟前加字：做完以后几处挤在一起，退回来还各在各的地方。
+#[test]
+fn an_undo_tells_apart_the_notes_on_both_ends() {
+    let mut paragraph = Paragraph::body("甲乙丙");
+    let id = paragraph.id;
+    let note = |at| Anchor {
+        at,
+        what: Anchored::Note {
+            note: ParagraphId::random(),
+        },
+    };
+    let bookmark = |at| Anchor {
+        at,
+        what: Anchored::BookmarkStart {
+            source: format!("{at}"),
+        },
+    };
+    let field = Anchor {
+        at: 1,
+        what: Anchored::Field { end: 2 },
+    };
+    let anchors = [note(1), bookmark(1), field, note(2), bookmark(2), note(3)];
+    paragraph.set_anchors(&anchors).unwrap();
+    let all = [paragraph];
+    for changes in [
+        vec![before(id, 1, 2, "丁戊")],
+        vec![before(id, 1, 2, "")],
+        vec![before(id, 1, 3, "丁")],
+        vec![before(id, 1, 1, "丁")],
+        vec![text(id, 1, 1, "丁")],
+        vec![before(id, 3, 3, "丁")],
+        // 删到注号跟前，再在它前面打字。
+        vec![text(id, 1, 2, ""), before(id, 1, 1, "丁")],
+        vec![before(id, 1, 1, "丁"), before(id, 2, 2, "戊")],
+    ] {
+        there_and_back(&all, &[(0, 0, 1), (0, 1, 2), (0, 2, 3)], changes);
+    }
+}
+
 #[test]
 fn an_undo_puts_paragraphs_and_chapters_back() {
     let mut all = body(&["第一章", "春风又绿", "", "第二章", "雪"]);

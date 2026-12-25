@@ -18,6 +18,7 @@ use ai7_store::{
 };
 use ai7_text::{TextRange, clusters};
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 use super::{Edited, invalid, make};
@@ -31,8 +32,11 @@ use crate::{
 /// 结果里前后各带几个字。
 const AROUND: usize = 12;
 
-const TEXTS: &str = "SELECT id, level, text, attrs FROM paragraphs
-     WHERE manuscript = ?1 AND part = ?2 ORDER BY place, id";
+const TEXTS: &str = "SELECT id, level, text, attrs, place FROM paragraphs
+     WHERE manuscript = ?1 AND part = ?2 AND place >= ?3 ORDER BY place, id";
+
+/// 从头找。
+const START: (usize, i64) = (0, i64::MIN);
 
 /// 要找的字，按分不分大小写摆成一样的写法。
 struct Wanted {
@@ -106,18 +110,21 @@ fn edges_of(text: &str) -> Vec<u32> {
     edges
 }
 
-/// 按正文、脚注、尾注的先后，把找到的一段一段交给 `each`。
+/// 按正文、脚注、尾注的先后，从 `from`（第几部分、段的位置）那一段起，把找到的一段一段交给 `each`，
+/// 连同它在哪里。`each` 返回 `false` 就不再找。
 fn search(
     connection: &Connection,
     manuscript: ManuscriptId,
     find: &FindText,
-    mut each: impl FnMut(Paragraph, Vec<TextRange>) -> Result<(), ServiceError>,
+    from: (usize, i64),
+    mut each: impl FnMut(Paragraph, Vec<TextRange>, (usize, i64)) -> Result<bool, ServiceError>,
 ) -> Result<(), ServiceError> {
     let wanted = Wanted::new(find);
     let mut query = connection.prepare_cached(TEXTS).map_err(unreadable)?;
-    for part in PARTS {
+    for (nth, part) in PARTS.into_iter().enumerate().skip(from.0) {
+        let place = if nth == from.0 { from.1 } else { START.1 };
         let mut rows = query
-            .query(params![manuscript.to_string(), name(&part)])
+            .query(params![manuscript.to_string(), name(&part), place])
             .map_err(unreadable)?;
         while let Some(row) = rows.next().map_err(unreadable)? {
             let text: String = row.get(2).map_err(unreadable)?;
@@ -133,13 +140,25 @@ fn search(
                 attrs: row.get(3).map_err(unreadable)?,
                 chapter: None,
             };
-            each(one, hits)?;
+            if !each(one, hits, (nth, row.get(4).map_err(unreadable)?))? {
+                return Ok(());
+            }
         }
     }
     Ok(())
 }
 
-/// 全书一共几处，和其中一页。什么也没有填，就是一处也没有。
+/// 下一页从哪里接着找。总数头一页已经数好，后面的页不用再把全书找一遍。
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Next {
+    version: DataVersion,
+    total: usize,
+    from: (usize, i64),
+    /// 从那一段起，前面几处已经给过了。
+    given: usize,
+}
+
+/// 全书一共几处，和其中一页。什么也没有填，就是一处也没有。稿件变过以后，旧的游标从头再来。
 pub fn find(
     connection: &mut Connection,
     asked: &FindInManuscript,
@@ -147,24 +166,39 @@ pub fn find(
     let now = connection.transaction().map_err(unreadable)?;
     book_of(&now, asked.manuscript)?;
     let version = version(&now, None, Area::Text)?;
-    let skip: usize = from(asked.after.as_ref(), 0)?;
-    let (mut total, mut items) = (0, Vec::new());
-    search(&now, asked.manuscript, &asked.find, |paragraph, hits| {
-        let mut edges = None;
-        for hit in hits {
-            if total >= skip && items.len() < PAGE {
-                let edges = edges.get_or_insert_with(|| edges_of(&paragraph.text));
-                items.push(found(&paragraph, hit, edges));
-            }
-            total += 1;
+    let after: Option<Next> = from(asked.after.as_ref(), None)?;
+    let after = after.filter(|after| after.version == version);
+    let (start, given) = after.map_or((START, 0), |after| (after.from, after.given));
+    let (mut total, mut items, mut next) = (0, Vec::new(), None);
+    let each = |paragraph: Paragraph, hits: Vec<TextRange>, from| {
+        total += hits.len();
+        if next.is_some() {
+            return Ok(true);
         }
-        Ok(())
-    })?;
-    let end = skip + items.len();
+        let edges = edges_of(&paragraph.text);
+        let given = if from == start { given } else { 0 };
+        for (nth, hit) in hits.into_iter().enumerate().skip(given) {
+            if items.len() == PAGE {
+                next = Some((from, nth));
+                break;
+            }
+            items.push(found(&paragraph, hit, &edges));
+        }
+        // 总数已经知道的，找够一页就停。
+        Ok(next.is_none() || after.is_none())
+    };
+    search(&now, asked.manuscript, &asked.find, start, each)?;
+    let total = after.map_or(total, |after| after.total);
+    let next = next.map(|(from, given)| Next {
+        version,
+        total,
+        from,
+        given,
+    });
     let page = Page {
         items,
         unreadable: Vec::new(),
-        next: (end < total).then(|| Cursor(end.to_string())),
+        next: next.map(|next| Cursor(serde_json::to_string(&next).expect("都能写成 JSON"))),
     };
     let total = total as u32;
     Ok((FoundInManuscript { total, page }, version))
@@ -198,13 +232,14 @@ pub fn replace_all(write: &mut Write<'_>, asked: &ReplaceAll) -> Result<Edited, 
         write,
         asked.manuscript,
         &asked.find,
-        |paragraph, mut found| {
+        START,
+        |paragraph, mut found, _| {
             // 本来就是要换成的样子的，不算动过。
             found.retain(|hit| hit.slice(&paragraph.text) != Ok(asked.with.as_str()));
             if !found.is_empty() && paragraph.cell()?.is_none() {
                 hits.push((paragraph.id, found));
             }
-            Ok(())
+            Ok(true)
         },
     )?;
     if hits.is_empty() {
@@ -234,6 +269,8 @@ pub fn replace_all(write: &mut Write<'_>, asked: &ReplaceAll) -> Result<Edited, 
                 start: hit.start,
                 end: hit.end,
                 text: asked.with.clone(),
+                // 只换找到的字，紧挨在前面的注号留在原处。
+                before_anchors: false,
             })
         })
     });

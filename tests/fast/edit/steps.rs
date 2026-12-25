@@ -119,6 +119,67 @@ fn a_split_keeps_every_word_note_and_mark() {
     }
 }
 
+/// 光标在注号哪一边，字就写在哪一边。图片一样；书签不动；域的两头以外打的字不进域。
+#[test]
+fn words_go_on_the_side_of_the_note_the_caret_is_on() {
+    let other = |at, what| Anchor { at, what };
+    let field = |at, end| other(at, Anchored::Field { end });
+    let bookmark = |at| {
+        let source = "7".into();
+        other(at, Anchored::BookmarkStart { source })
+    };
+    let spots = |anchors: &[Anchor], changes: Vec<EditChange>| {
+        let paragraph = anchored("甲乙丙", anchors);
+        let id = paragraph.id;
+        let book = Book::new(&[paragraph]);
+        let changes = changes
+            .into_iter()
+            .map(|change| match change {
+                EditChange::Text(change) => EditChange::Text(TextChange {
+                    paragraph: id,
+                    ..change
+                }),
+                other => other,
+            })
+            .collect();
+        book.step(changes);
+        let now = book.now(id).unwrap().anchors().unwrap();
+        now.into_iter()
+            .map(|one| match one.what {
+                Anchored::Field { end } => (one.at, end),
+                _ => (one.at, one.at),
+            })
+            .collect::<Vec<_>>()
+    };
+    let id = ParagraphId::random();
+    let marks = [note(1), image(1)];
+    assert_eq!(spots(&marks, vec![before(id, 1, 1, "丁戊")]), [(3, 3); 2]);
+    assert_eq!(spots(&marks, vec![text(id, 1, 1, "丁戊")]), [(1, 1); 2]);
+    // 段尾的注号后面接着写得下去，段首的注号前面也加得进字。
+    assert_eq!(spots(&[note(3)], vec![text(id, 3, 3, "丁")]), [(3, 3)]);
+    assert_eq!(spots(&[note(0)], vec![before(id, 0, 0, "丁")]), [(1, 1)]);
+    // 删掉注号前面的字再打，字还在注号前面。
+    let again = vec![text(id, 0, 1, ""), before(id, 0, 0, "丁")];
+    assert_eq!(spots(&[note(1)], again), [(1, 1)]);
+    // 换掉几个字：两头的注号还在两头；光标在前头那个前面的，两个都在后面。
+    let ends = [note(1), note(2)];
+    let replaced = [(1, 1), (3, 3)];
+    assert_eq!(spots(&ends, vec![text(id, 1, 2, "丁戊")]), replaced);
+    assert_eq!(spots(&ends, vec![before(id, 1, 2, "丁戊")]), [(3, 3); 2]);
+    // 书签不看光标，排在注号前面。
+    let with_bookmark = [note(1), bookmark(1)];
+    let done = spots(&with_bookmark, vec![before(id, 1, 1, "丁")]);
+    assert_eq!(done, [(1, 1), (2, 2)]);
+    // 域的里面、开头以前、末尾以后。
+    for change in [text, before] {
+        let done = |at| spots(&[field(1, 2)], vec![change(id, at, at, "丁")]);
+        assert_eq!(done(1), [(2, 3)]);
+        assert_eq!(done(2), [(1, 2)]);
+    }
+    let inside = spots(&[field(1, 3)], vec![text(id, 2, 2, "丁")]);
+    assert_eq!(inside, [(1, 4)]);
+}
+
 #[test]
 fn merging_joins_the_words_and_leaves_the_chapters_right() {
     let (first, second) = (chapter(None), chapter(Some("雪")));
@@ -514,19 +575,42 @@ fn replacing_everything_does_what_the_preview_said() {
 
 #[test]
 fn a_long_list_of_matches_is_read_page_by_page() {
-    let lines: Vec<_> = (0..150).map(|_| "春去春来").collect();
-    let book = Book::new(&body(&lines));
-    let (first, _) = book.find("春", None);
-    let (second, _) = book.find("春", first.page.next.clone());
-    assert_eq!((first.total, second.total), (300, 300));
-    assert_eq!(second.page.next, None);
-    let mut all = first.page.items;
-    all.extend(second.page.items);
-    let places: std::collections::HashSet<_> = all
+    // 一页的末尾正好断在一段中间，注文里也有。
+    let mut all = body(&["春去春来又一春"; 150]);
+    all.extend((0..20).map(|_| Paragraph {
+        part: Part::Footnote,
+        ..Paragraph::body("注：春")
+    }));
+    let book = Book::new(&all);
+    let expected: Vec<_> = all
         .iter()
-        .map(|one| format!("{:?}", one.position))
+        .flat_map(|one| {
+            let at = |start| at(one.id, start, start + 1);
+            match one.part {
+                Part::Body => vec![at(0), at(2), at(6)],
+                _ => vec![at(2)],
+            }
+        })
         .collect();
-    assert_eq!((all.len(), places.len()), (300, 300));
+    let (mut found, mut after, mut pages) = (Vec::new(), None, 0);
+    loop {
+        let (page, _) = book.find("春", after);
+        assert_eq!(page.total, 470);
+        found.extend(page.page.items.iter().map(|one| one.position));
+        pages += 1;
+        after = page.page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!((found, pages), (expected, 3));
+
+    // 稿件变过了，旧的游标从头再来，处数是新的。
+    let (first, _) = book.find("春", None);
+    book.step(vec![text(all[0].id, 0, 1, "秋")]);
+    let (again, _) = book.find("春", first.page.next);
+    assert_eq!(again.total, 469);
+    assert_eq!(again.page.items[0].position, at(all[0].id, 2, 3));
 }
 
 #[test]

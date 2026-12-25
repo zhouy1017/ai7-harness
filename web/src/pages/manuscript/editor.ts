@@ -7,6 +7,7 @@ import {
 import {
   EditorState,
   type Plugin,
+  type Selection,
   TextSelection,
   type Transaction,
 } from "prosemirror-state";
@@ -18,12 +19,13 @@ import type { ParagraphId } from "../../generated/ParagraphId";
 import type { Position } from "../../generated/Position";
 import {
   type Anchors,
-  apply,
+  applyEach,
   docOf,
   eachParagraph,
   follow,
   idOf,
   idsOf,
+  isSeen,
   locate,
   moveAnchors,
   placeOf,
@@ -32,7 +34,15 @@ import {
   textsOf,
 } from "./document";
 import "./editor.css";
-import { type Edit, editsOf, linesOf, merge } from "./edits";
+import {
+  changesOf,
+  type Edit,
+  editsOf,
+  linesOf,
+  merge,
+  take,
+  type Typed,
+} from "./edits";
 import { difference, type Unsaved } from "./merging";
 import { ReadingLine } from "./readingLine";
 import {
@@ -42,7 +52,12 @@ import {
   seamBeside,
   selectedParagraphs,
 } from "./structure";
-import { widgetsOf, type WidgetsHost } from "./widgets";
+import {
+  type Numbers,
+  numbersOf,
+  widgetsIn,
+  type WidgetsHost,
+} from "./widgets";
 
 export { placeOf } from "./document";
 
@@ -55,6 +70,8 @@ const SKETCH_MS = 200;
 const SAME_STEP_MS = 600;
 /** 要关窗口时，最多等组字结束多久。 */
 const COMPOSITION_END_MS = 500;
+/** 按了到行首、行末的键，光标本来就在那里时，等多久算它不动了。 */
+const EDGE_MS = 50;
 
 /** 窗口上边有标题栏和工具栏盖着，光标滚到那下面就看不见了。数字和 `page.css` 的一致。 */
 const COVERED = { top: 100, right: 0, bottom: 40, left: 0 };
@@ -73,6 +90,14 @@ export interface EditorEvents extends Pick<WidgetsHost, "image"> {
   onHistory(which: "undo" | "redo"): void;
   /** 光标所在那一段的标题层级。不能改的没有。 */
   onLevel(level: number | undefined): void;
+  /** 删掉的段里有这几条注的号码，注文还留着。 */
+  onLeftNotes(heads: ParagraphId[]): void;
+}
+
+/** 稿件里的一个点。 */
+interface Place {
+  paragraph: ParagraphId;
+  at: number;
 }
 
 const CHANGES = "ai7-changes";
@@ -96,12 +121,26 @@ export class Editor {
   #anchors: Anchors;
   /** 图和注的号码。 */
   #widgets = DecorationSet.empty;
+  #numbers: Numbers = { labels: new Map(), heads: new Map() };
+  readonly #host: WidgetsHost;
+  /**
+   * 光标（或者选区的末尾）停在注号、图的前面时，是哪一处；这里的画在光标后面，字也打在它们前面。
+   * 没有就是停在后面，或者那里没有。
+   */
+  #ahead: Place | undefined;
+  /** 按了 End、Home，或者刚点过：光标到了这个位置，是不是在前面。按了别的键才作废。 */
+  #due: ((position: number) => boolean) | undefined;
+  /** 鼠标按着时先不动画好的号码，点的就是它们。 */
+  #pressing = false;
+  #pressed = { x: 0, y: 0 };
+  /** 正在组的字从哪到哪。组的途中不改在哪一边。 */
+  #composed: { paragraph: ParagraphId; start: number; end: number } | undefined;
   /** 正在看的那一处查找结果。 */
   #found: Position | undefined;
   #decorations = DecorationSet.empty;
   #level: number | undefined;
   /** 还没结束的这次编辑意图。 */
-  #pending: Edit[] = [];
+  #pending: Typed[] = [];
   #before = new Map<ParagraphId, string>();
   #pendingSince = 0;
   #goesOn = false;
@@ -118,6 +157,14 @@ export class Editor {
     plugins: readonly Plugin[],
   ) {
     this.#events = events;
+    this.#host = {
+      image: (place) => this.#events.image(place),
+      images: new Map(),
+      goTo: (paragraph) => {
+        this.reveal({ paragraph, start: 0, end: 0 });
+        this.focus();
+      },
+    };
     const { doc, anchors } = docOf(all);
     this.#anchors = anchors;
     this.#redraw(doc);
@@ -152,6 +199,11 @@ export class Editor {
           this.flush();
           // 选着几段就组字，浏览器会自己去拆段落，先照我们的办法删好。
           if (this.#crossing) this.#replaceSelection([""]);
+          this.#composed = undefined;
+          return false;
+        },
+        mousedown: (_, event) => {
+          this.#press(event);
           return false;
         },
         compositionend: () => {
@@ -190,11 +242,16 @@ export class Editor {
     const tr = state.tr;
     replaceBlocks(tr, doc);
     this.#anchors = anchors;
-    const caret = toChange ? changedPlace(state.doc, doc) : undefined;
-    const selection = caret
-      ? TextSelection.create(tr.doc, caret)
+    const change = toChange ? changedPlace(state.doc, doc) : undefined;
+    const caret = change?.position;
+    const selection = change
+      ? TextSelection.create(tr.doc, change.position)
       : keptSelection(state, tr.doc);
     if (selection) tr.setSelection(selection);
+    this.#ahead = this.#placeAhead(
+      tr.selection,
+      !!this.#ahead || !!change?.typed,
+    );
     this.#redraw(tr.doc);
     this.#line.follow(tr);
     this.#view.updateState(state.apply(tr));
@@ -208,10 +265,11 @@ export class Editor {
     return this.#pending.length > 0 || this.#view.composing;
   }
 
-  /** 正在组字就等它自己结束，不打断。 */
+  /** 正在组字就等它自己结束，不打断。换稿件内容以前都要等。 */
   async quiet(): Promise<void> {
     while (!this.#view.isDestroyed && this.#view.composing) {
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      // 组字刚结束时，最后一次改动还要过一小会儿才到。
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
 
@@ -255,7 +313,8 @@ export class Editor {
     const place = placeOf(state.doc, position);
     if (!place) return false;
     const selection = TextSelection.create(state.doc, place.from, place.to);
-    this.#view.updateState(state.apply(state.tr.setSelection(selection)));
+    this.#due = undefined;
+    this.#turn(state.apply(state.tr.setSelection(selection)), true);
     this.#tellLevel();
     this.#scrollTo(place.from, top);
     return true;
@@ -265,7 +324,7 @@ export class Editor {
   highlight(position: Position | undefined): void {
     this.#found = position;
     const { state } = this.#view;
-    this.#redraw(state.doc, this.#widgets);
+    this.#decorate(state.doc);
     this.#view.updateState(state);
   }
 
@@ -276,21 +335,24 @@ export class Editor {
     return place && doc.textBetween(place.from, place.to);
   }
 
-  /** 这一处是不是在光标前面。从光标往后找时用。 */
-  isBeforeCaret({ paragraph, start }: Position): boolean {
+  /** 看一处是不是在光标前面，从光标往后找时用。全书的段落只走一遍，后面每处都不用再找。 */
+  beforeCaret(): (position: Position) => boolean {
     const { doc, selection } = this.#view.state;
-    const found = locate(doc, paragraph);
-    return !!found && found.position + 1 + start < selection.from;
+    const starts = new Map<ParagraphId, number>();
+    eachParagraph(doc, (node, position) => starts.set(idOf(node), position));
+    return ({ paragraph, start }) =>
+      (starts.get(paragraph) ?? Infinity) + 1 + start < selection.from;
   }
 
   /** 照这几项改稿件，单独算一次编辑，马上交出去。 */
-  run(changes: EditChange[], caret?: Rewrite["caret"]): void {
+  run(changes: readonly EditChange[], caret?: Rewrite["caret"]): void {
     if (changes.length === 0) return;
     this.flush();
     const { state } = this.#view;
     const before = textsOf(state.doc, changes.flatMap(idsOf));
+    const pointed = notesIn(this.#anchors, changes);
     const { tr } = state;
-    for (const change of changes) apply(tr, this.#anchors, change);
+    applyEach(tr, this.#anchors, changes);
     const place =
       caret &&
       placeOf(tr.doc, {
@@ -300,9 +362,13 @@ export class Editor {
       });
     if (place) tr.setSelection(TextSelection.create(tr.doc, place.from));
     if (caret) tr.scrollIntoView();
-    this.#apply(tr, changes, true);
+    this.#ahead = this.#placeAhead(tr.selection, caret?.ahead ?? !!this.#ahead);
+    this.#apply(tr, changes);
     this.#last = undefined;
     this.#events.onEdit({ changes, before }, false);
+    const left = pointed.filter((note) => this.#numbers.heads.has(note));
+    const gone = pointed.filter((note) => !left.includes(note));
+    if (gone.length > 0) this.#events.onLeftNotes(gone);
   }
 
   /** 把这一处换成 `text`，单独算一次编辑。 */
@@ -327,6 +393,7 @@ export class Editor {
   destroy(): void {
     clearTimeout(this.#timer);
     clearTimeout(this.#sketch);
+    removeEventListener("mouseup", this.#onMouseUp);
     this.#line.destroy();
     this.#view.destroy();
   }
@@ -334,16 +401,34 @@ export class Editor {
   #dispatch(transaction: Transaction): void {
     const { state } = this.#view;
     if (!transaction.docChanged) {
-      this.#view.updateState(state.apply(transaction));
+      const before = state.selection;
+      const now = state.apply(transaction);
+      if (now.selection.eq(before) || this.#view.composing || this.#pressing) {
+        this.#view.updateState(now);
+      } else {
+        this.#turn(now, cameFromLeft(before, now.selection));
+        // 按键连着按时，光标可能分几次才到，所以留着，下一次按键或者点才作废。
+        this.#decide();
+      }
       this.#tellLevel();
       return;
     }
     const edits = editsOf(transaction);
     if (edits) {
       const before = textsBefore(transaction);
-      this.#apply(transaction, edits.map(asChange), false);
+      const { $from: caret } = transaction.selection;
+      const typed = edits.map((edit) =>
+        this.#type(edit, state.selection, caret.parentOffset),
+      );
+      this.#apply(
+        transaction,
+        typed.map(({ edit: { removed: _, ...change } }) => ({
+          kind: "text",
+          ...change,
+        })),
+      );
       const source = transaction.getMeta("uiEvent");
-      if (edits.length > 0) this.#take(edits, before, source === "cut");
+      if (edits.length > 0) this.#take(typed, before, source === "cut");
       return;
     }
     // 动了段落。不照这个事务做，页面上已经变了的由编辑器画回去，再照我们的规则换。
@@ -357,44 +442,210 @@ export class Editor {
     else this.#events.onRefused("structure");
   }
 
-  #apply(
-    tr: Transaction,
-    changes: readonly EditChange[],
-    anchorsMoved: boolean,
-  ): void {
+  /** 一处改动写在注号的哪一边，做完以后光标又在哪一边；锚点跟着挪好。 */
+  #type(edit: Edit, selection: Selection, caret: number): Typed {
+    const { paragraph, start, end, text } = edit;
+    const was = this.#anchors.get(paragraph) ?? [];
+    const range = this.#typedIn(edit, selection);
+    const wasAhead =
+      this.#ahead?.paragraph === paragraph && this.#ahead.at === range.end;
+    const seenAt = (at: number) =>
+      was.some((one) => one.at === at && isSeen(one));
+    // 紧接在选着的、正组着的字后面的，就在后面那处注号的前面。
+    const ahead =
+      start === end &&
+      seenAt(start) &&
+      (range.start === range.end ? wasAhead : start === range.end);
+    const done = { ...edit, before_anchors: ahead };
+    moveAnchors(this.#anchors, done);
+
+    let at = start + text.length;
+    let stays = true;
+    if (this.#view.composing) {
+      range.end = Math.max(range.end, end) + at - end;
+      range.start = Math.min(range.start, start);
+      at = range.end;
+      this.#composed = { paragraph, ...range };
+      if (range.start === range.end) stays = wasAhead;
+    } else if (caret !== at) {
+      // 光标没有停在刚改完的地方。
+      at = caret;
+    } else if (!text) {
+      if (range.start !== range.end) stays = !seenAt(start);
+      // 退格删到注号跟前，光标还在它前面；从它后面往回删的，还在后面。
+      else if (range.end === end) stays = seenAt(end) && wasAhead;
+      else stays = !seenAt(start) || wasAhead;
+    }
+    const place = { paragraph, at };
+    this.#ahead = stays && this.#seenAt(place) ? place : undefined;
+    return { edit: done, was, now: this.#anchors.get(paragraph) ?? [] };
+  }
+
+  /** 改动以前，正组着的字、选着的字或者光标在这一段的哪里。 */
+  #typedIn(
+    { paragraph, start, end }: Edit,
+    { empty, $from, $to }: Selection,
+  ): { start: number; end: number } {
+    const range = { start: $from.parentOffset, end: $to.parentOffset };
+    if (this.#view.composing) {
+      const { start, end } = this.#composed ?? range;
+      return { start, end };
+    }
+    if (!empty || start !== end) return range;
+    const moved = start !== range.start || idOf($from.parent) !== paragraph;
+    if (this.#due || moved) {
+      // 打得快时，光标挪过去了，编辑器还没有收到。
+      const found = locate(this.#view.state.doc, paragraph)!;
+      const position = found.position + 1 + start;
+      const ahead = this.#due?.(position) ?? start > range.start;
+      this.#ahead = ahead ? { paragraph, at: start } : undefined;
+    }
+    return { start, end };
+  }
+
+  /** 光标或者选区末尾停在这里的，是哪一处的前面。那里没有注号和图，就没有。 */
+  #placeAhead({ $to, empty }: Selection, ahead: boolean): Place | undefined {
+    if ((!ahead && empty) || !$to.parent.isTextblock) return undefined;
+    const place = { paragraph: idOf($to.parent), at: $to.parentOffset };
+    return this.#seenAt(place) ? place : undefined;
+  }
+
+  #seenAt({ paragraph, at }: Place): boolean {
+    const all = this.#anchors.get(paragraph) ?? [];
+    return all.some((one) => one.at === at && isSeen(one));
+  }
+
+  /** 换成这个状态，光标在注号的这一边。要换边画的重新画。 */
+  #turn(state: EditorState, ahead: boolean): void {
+    const old = this.#ahead;
+    const now = this.#placeAhead(state.selection, ahead);
+    if (old?.paragraph !== now?.paragraph || old?.at !== now?.at) {
+      this.#ahead = now;
+      this.#refresh(state.doc, [old, now]);
+    }
+    this.#view.updateState(state);
+  }
+
+  /** 光标到了再照 `due` 定在哪一边。过一会儿还没有动，就是本来就在那里，只换一边。 */
+  #decideLater(due: (position: number) => boolean, wait: number): void {
+    this.#due = due;
+    setTimeout(() => {
+      // 光标也可能只是来得慢，先留着，到了再定一次。
+      if (this.#due === due && !this.#view.isDestroyed) this.#decide();
+    }, wait);
+  }
+
+  #decide(): void {
+    if (!this.#due || this.#pressing || this.#view.composing) return;
+    const { state } = this.#view;
+    this.#turn(state, this.#due(state.selection.from));
+  }
+
+  /** 点在注号、图的左半边算前面，右半边算后面。松开鼠标、光标到了再算数。 */
+  #press({ clientX: x, clientY: y }: MouseEvent): void {
+    this.#pressing = true;
+    this.#pressed = { x, y };
+    addEventListener("mouseup", this.#onMouseUp, { once: true });
+  }
+
+  readonly #onMouseUp = (): void => {
+    this.#pressing = false;
+    const { x, y } = this.#pressed;
+    this.#decideLater((position) => this.#isLeftOf(position, x, y), 0);
+  };
+
+  #isLeftOf(position: number, x: number, y: number): boolean {
+    const { node } = this.#view.domAtPos(position);
+    const line = (node instanceof Element ? node : node.parentElement)?.closest(
+      "p",
+    );
+    const all = [
+      ...(line?.querySelectorAll(".ai7-note-number, .ai7-image") ?? []),
+    ].filter((one) => this.#view.posAtDOM(one, 0) === position);
+    if (all.length === 0) return true;
+    const [first, last] = [all[0]!, all.at(-1)!].map((one) =>
+      one.getBoundingClientRect(),
+    ) as [DOMRect, DOMRect];
+    // 号码写得小，比它所在的那一行矮。
+    const around = 24;
+    if (y < first.top - around) return true;
+    if (y > last.bottom + around) return false;
+    return x < (first.left + last.right) / 2;
+  }
+
+  #apply(tr: Transaction, changes: readonly EditChange[]): void {
     tr.setMeta(CHANGES, changes);
-    let redraw = false;
+    this.#due = undefined;
+    const typed = changes.every(({ kind }) => kind === "text");
     for (const change of changes) {
-      const text = change.kind === "text";
       // 标出来的那一处跟着挪；碰到了，或者动了段落，就不标了。
-      this.#found &&= text
+      this.#found &&= typed
         ? follow(this.#view.state.doc, change, this.#found)
         : undefined;
-      if (!text) redraw = true;
-      else if (this.#anchors.has(change.paragraph)) {
-        redraw = true;
-        // `run` 已经一起挪过了；浏览器自己打进来的字，在这里挪。
-        if (!anchorsMoved) moveAnchors(this.#anchors, change);
-      }
     }
     this.#line.follow(tr);
-    if (redraw && this.#anchors.size > 0) this.#redraw(tr.doc);
-    else this.#redraw(tr.doc, this.#widgets.map(tr.mapping, tr.doc));
+    if (typed) {
+      this.#widgets = this.#widgets.map(tr.mapping, tr.doc);
+      const ids = new Set(changes.flatMap(idsOf));
+      this.#refresh(
+        tr.doc,
+        [...ids].map((paragraph) => ({ paragraph })),
+      );
+    } else {
+      this.#redraw(tr.doc);
+    }
     this.#view.updateState(this.#view.state.apply(tr));
     this.#tellLevel();
   }
 
-  /** 重新排图和注的号码。给了现成的就用现成的。 */
-  #redraw(doc: ProseMirrorNode, widgets?: DecorationSet): void {
-    const host: WidgetsHost = {
-      image: (place) => this.#events.image(place),
-      goTo: (paragraph) => {
-        this.reveal({ paragraph, start: 0, end: 0 });
-        this.focus();
-      },
-    };
-    this.#widgets =
-      widgets ?? DecorationSet.create(doc, widgetsOf(doc, this.#anchors, host));
+  /** 从头排图和注的号码。改字只用 `#refresh` 动到的那几段。 */
+  #redraw(doc: ProseMirrorNode): void {
+    const all: Decoration[] = [];
+    if (this.#anchors.size > 0 || this.#numbers.heads.size > 0) {
+      this.#numbers = numbersOf(doc, this.#anchors);
+      eachParagraph(doc, (node, position) => {
+        const id = idOf(node);
+        if (this.#anchors.has(id) || this.#numbers.labels.has(id)) {
+          all.push(...this.#widgetsOf(node, position));
+        }
+      });
+    }
+    // 已经不在稿件里的图不留着。
+    for (const key of this.#host.images.keys()) {
+      const paragraph = key.split(" ")[1] as ParagraphId;
+      if (!this.#anchors.has(paragraph)) this.#host.images.delete(key);
+    }
+    this.#widgets = DecorationSet.create(doc, all);
+    this.#decorate(doc);
+  }
+
+  /** 只重排这几段的。 */
+  #refresh(
+    doc: ProseMirrorNode,
+    places: Iterable<{ paragraph: ParagraphId } | undefined>,
+  ): void {
+    for (const place of places) {
+      if (!place || !this.#anchors.has(place.paragraph)) continue;
+      const found = locate(doc, place.paragraph);
+      if (!found) continue;
+      const { node, position } = found;
+      const old = this.#widgets.find(position, position + node.nodeSize);
+      this.#widgets = this.#widgets
+        .remove(old)
+        .add(doc, this.#widgetsOf(node, position));
+    }
+    this.#decorate(doc);
+  }
+
+  #widgetsOf(node: ProseMirrorNode, position: number): Decoration[] {
+    const id = idOf(node);
+    const ahead = this.#ahead?.paragraph === id ? this.#ahead.at : undefined;
+    const anchors = this.#anchors.get(id) ?? [];
+    return widgetsIn(node, position, anchors, this.#numbers, this.#host, ahead);
+  }
+
+  /** 画的东西里加上正在看的那一处查找结果。 */
+  #decorate(doc: ProseMirrorNode): void {
     const place = this.#found && placeOf(doc, this.#found);
     this.#decorations =
       place && place.from < place.to
@@ -415,7 +666,12 @@ export class Editor {
   }
 
   #rewrite(from: number, to: number, lines: readonly string[]): void {
-    const done = rewrite(this.#view.state.doc, this.#anchors, from, to, lines);
+    const { doc } = this.#view.state;
+    const caret = doc.resolve(from);
+    const ahead =
+      this.#ahead?.paragraph === caret.parent.attrs.id &&
+      this.#ahead?.at === caret.parentOffset;
+    const done = rewrite(doc, this.#anchors, from, to, lines, ahead);
     if (typeof done === "string") this.#events.onRefused(done);
     else this.run(done.changes, done.caret);
   }
@@ -432,6 +688,11 @@ export class Editor {
     }
     // 组字中的键归输入法。
     if (event.isComposing || this.#view.composing) return false;
+    this.#pressing = false;
+    this.#decide();
+    // 走开了就不算了；打字时光标可能还没有到，留着。
+    if (/^(Arrow|Page)/.test(key)) this.#due = undefined;
+    if (this.#stepOver(event)) return true;
     const removes = key === "Backspace" || key === "Delete";
     const writes = removes || key === "Enter" || (key.length === 1 && !command);
     if (writes && inTable($from, $to)) {
@@ -471,6 +732,28 @@ export class Editor {
     return true;
   }
 
+  /** 光标左右走，注号和图算一步：先停在这一边，再到那一边。到行首、行末的，落在最外面。 */
+  #stepOver({ key, shiftKey, altKey, ctrlKey, metaKey }: KeyboardEvent) {
+    if (shiftKey) return false;
+    const [left, right] = [key === "ArrowLeft", key === "ArrowRight"];
+    const edge =
+      key === "Home" || key === "End" || (metaKey && (left || right));
+    if (edge) {
+      const ahead = key === "Home" || left;
+      this.#decideLater(() => ahead, EDGE_MS);
+      return false;
+    }
+    if ((!left && !right) || altKey || ctrlKey || metaKey) return false;
+    const { selection } = this.#view.state;
+    const { empty, $from } = selection;
+    if (!empty || !$from.parent.isTextblock) return false;
+    const ahead = !!this.#ahead;
+    const here = { paragraph: idOf($from.parent), at: $from.parentOffset };
+    if (ahead !== right || !this.#seenAt(here)) return false;
+    this.#turn(this.#view.state, !ahead);
+    return true;
+  }
+
   /** 不经按键的输入：右键菜单、表情面板、听写。会动到段落的，照我们的规则做。 */
   #onInput(event: InputEvent): boolean {
     const { inputType: type, data } = event;
@@ -499,12 +782,13 @@ export class Editor {
     return true;
   }
 
-  #take(edits: Edit[], before: Map<ParagraphId, string>, alone: boolean): void {
+  #take(all: Typed[], before: Map<ParagraphId, string>, alone: boolean): void {
     const now = Date.now();
+    const first = all[0]!.edit;
     if (!this.#view.composing) {
       const last = this.#pending.at(-1);
       const goesOn =
-        !alone && edits.length === 1 && last && merge(last, edits[0]!);
+        !alone && all.length === 1 && last && merge(last.edit, first);
       if (!goesOn) this.#submit();
     }
     if (this.#pending.length === 0) {
@@ -513,20 +797,15 @@ export class Editor {
         !alone &&
         !!last &&
         now - last.at < SAME_STEP_MS &&
-        !!merge(last.edit, edits[0]!);
+        !!merge(last.edit, first);
       this.#pendingSince = now;
     }
     const fresh = this.#pending.length === 0;
     for (const [id, text] of before) {
       if (!this.#before.has(id)) this.#before.set(id, text);
     }
-    for (const edit of edits) {
-      const last = this.#pending.at(-1);
-      const merged = last && merge(last, edit);
-      if (merged) this.#pending[this.#pending.length - 1] = merged;
-      else this.#pending.push(edit);
-    }
-    this.#last = { edit: this.#pending.at(-1)!, at: now };
+    this.#pending = all.reduce(take, this.#pending);
+    this.#last = { edit: this.#pending.at(-1)!.edit, at: now };
     if (fresh) this.#events.onPending(true);
     if (alone) {
       this.#submit();
@@ -569,9 +848,7 @@ export class Editor {
 
   /** 手头的合成一次编辑。改了又改回去的不算。 */
   #collected(): Unsaved | undefined {
-    const changes = this.#pending
-      .filter(({ text, removed }) => text !== removed)
-      .map(asChange);
+    const changes = changesOf(this.#pending);
     if (changes.length === 0) return undefined;
     const before = [...this.#before].map(([id, text]) => ({ id, text }));
     return { changes, before };
@@ -604,13 +881,26 @@ export class Editor {
   }
 }
 
-const asChange = ({ paragraph, start, end, text }: Edit) => ({
-  kind: "text" as const,
-  paragraph,
-  start,
-  end,
-  text,
-});
+/** 光标从左边走到这里的：停在注号前面。 */
+function cameFromLeft(old: Selection, now: Selection): boolean {
+  if (old.empty) return now.from > old.from;
+  // 选着的字收起来，到了选区的末尾，注号在选着的字后面。
+  return now.from >= old.to;
+}
+
+/** 这几项改动里要删掉的段，里面有哪几条注的号码。 */
+function notesIn(
+  anchors: Anchors,
+  changes: readonly EditChange[],
+): ParagraphId[] {
+  return changes.flatMap((change) =>
+    change.kind !== "remove"
+      ? []
+      : (anchors.get(change.paragraph) ?? []).flatMap((one) =>
+          one.what === "note" ? [one.note] : [],
+        ),
+  );
+}
 
 /** 一次打字动到的各段，打之前的文字。 */
 function textsBefore({ steps, docs }: Transaction): Map<ParagraphId, string> {
@@ -693,21 +983,22 @@ function keptSelection(
   return TextSelection.create(doc, anchor, head);
 }
 
-/** 换过以后，头一处变了的地方在哪里。 */
+/** 换过以后，头一处变了的地方在哪里；`typed` 是那里多出了字，光标在字的后面。 */
 function changedPlace(
   old: ProseMirrorNode,
   now: ProseMirrorNode,
-): number | undefined {
+): { position: number; typed: boolean } | undefined {
   const texts = new Map<ParagraphId, string>();
   eachParagraph(old, (node) => texts.set(idOf(node), node.textContent));
-  let place: number | undefined;
+  let place: { position: number; typed: boolean } | undefined;
   eachParagraph(now, (node, position) => {
     const was = texts.get(idOf(node));
     const text = node.textContent;
-    if (place !== undefined || was === text) return;
-    const change = was === undefined ? undefined : difference(was, text);
-    place =
-      position + 1 + (change ? change.start + change.text.length : text.length);
+    if (was === text) return true;
+    const change = difference(was ?? "", text);
+    const end = change.start + change.text.length;
+    place = { position: position + 1 + end, typed: !!change.text };
+    return false;
   });
   return place;
 }

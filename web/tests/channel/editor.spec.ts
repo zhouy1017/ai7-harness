@@ -316,31 +316,59 @@ test.describe("别处也在改", () => {
   });
 });
 
-test.describe("现在还做不了的", () => {
-  test("分段、并段、撤销、粘贴几段都不动稿件", async ({ page, shell }) => {
+test.describe("动段落的和粘贴", () => {
+  test("分段、并段、跨段删、粘贴几段，存下来的和看到的一样", async ({
+    data,
+    page,
+    shell,
+  }) => {
     const all = page.locator(".ai7-editor p");
-    const before = await all.allTextContents();
-    const refused = async () => {
-      await expect(notice(page)).toContainText("稿件没有变");
-      await button(page, "知道了").click();
-      expect(await all.allTextContents()).toEqual(before);
+    const expected = await all.allTextContents();
+    const looks = async () => {
+      expect(await all.allTextContents()).toEqual(expected);
+      await allSaved(page);
+      await expect(notice(page)).toBeHidden();
     };
+
     await toEnd(page);
     await page.keyboard.press("Enter");
-    await refused();
-    await paragraph(page, 1).click();
+    await page.keyboard.type("新起一段");
+    expected.splice(1, 0, "新起一段");
+    await looks();
+
     await page.keyboard.press(LINE_START);
     await page.keyboard.press("Backspace");
-    await refused();
+    expected.splice(0, 2, "朝花夕拾新起一段");
+    await looks();
+
+    // 从这一段末尾选到下一段的头两个字。
     await toEnd(page);
-    await page.keyboard.press("Shift+ArrowDown");
+    for (let i = 0; i < 3; i += 1)
+      await page.keyboard.press("Shift+ArrowRight");
     await page.keyboard.press("Delete");
-    await refused();
+    expected.splice(0, 2, expected[0]! + expected[1]!.slice(2));
+    await looks();
+
+    // 落款只有一行，行末就是段末。
+    await toEnd(page, 6);
+    // 真按粘贴键时，编辑器先看一眼光标在哪；这里没有按键，等光标的消息到了再贴。
+    await allSaved(page);
+    await paste(page, "第一段\n第二段");
+    expected.splice(6, 1, `${expected[6]}第一段`, "第二段");
+    await looks();
+
+    expect(shell.commits.length).toBeGreaterThanOrEqual(4);
+    expect(await savedParagraphs(data, page, shell)).toEqual(expected);
+  });
+
+  test("撤销服务还没接上，说清楚，稿件不动", async ({ page, shell }) => {
+    const all = page.locator(".ai7-editor p");
+    const before = await all.allTextContents();
     await paragraph(page, 0).click();
     await page.keyboard.press("ControlOrMeta+z");
-    await refused();
-    await paste(page, "第一段\n第二段");
-    await refused();
+    await expect(notice(page)).toContainText("这个功能还没有做好");
+    await button(page, "知道了").click();
+    expect(await all.allTextContents()).toEqual(before);
     await page.waitForTimeout(600);
     expect(shell.commits).toEqual([]);
   });

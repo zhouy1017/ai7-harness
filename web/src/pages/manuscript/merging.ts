@@ -3,7 +3,7 @@ import type { EditChange } from "../../generated/EditChange";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { TextChange } from "../../generated/TextChange";
 import { randomId } from "../../transport/id";
-import { idsOf, type Shown } from "./document";
+import { applyAll, idsOf, type Shown } from "./document";
 
 // 草稿撞上新的稿件时怎么合。以段为单位，祖先是草稿写下时那一段的文字：只有草稿改了的，接着用；
 // 两边改成一样的，算已经存过；两边都改了的不自己挑，交给编辑。
@@ -29,9 +29,46 @@ export interface Conflict {
 }
 
 export interface Merged {
-  /** 每份草稿里还要做的改动，和 `drafts` 一一对应。 */
+  /** 每份草稿里还要做的改动，和 `drafts` 一一对应。只合到接不上的那一份为止。 */
   readonly changes: EditChange[][];
   readonly conflicts: Conflict[];
+}
+
+/** 全部合好以后的稿件。`merged` 和草稿一一对应，没有改动的是不用再交的。 */
+export interface MergedAll {
+  readonly all: Shown[];
+  readonly merged: Unsaved[];
+  readonly conflicts: Conflict[];
+}
+
+/**
+ * 把几份草稿都合到 `saved` 上。后一份多半接着前一份改；接不上的，是上次没读出前一份就开始写的，
+ * 前面的合好以后再合它，不把两份的位置混在一起算。`follow` 见 [`mergeDrafts`]。
+ */
+export function mergeAll(
+  drafts: readonly Unsaved[],
+  saved: readonly Shown[],
+  follow = false,
+): MergedAll {
+  let all = [...saved];
+  const merged: Unsaved[] = [];
+  const conflicts: Conflict[] = [];
+  while (merged.length < drafts.length) {
+    const some = mergeDrafts(drafts.slice(merged.length), all, follow);
+    const done = applyAll(all, some.changes);
+    some.changes.forEach((changes, nth) =>
+      merged.push({ changes, before: done.befores[nth]! }),
+    );
+    conflicts.push(...some.conflicts);
+    ({ all } = done);
+  }
+  return { all, merged, conflicts };
+}
+
+/** 草稿这边的一段。 */
+interface Ours {
+  readonly id: ParagraphId;
+  text: string;
 }
 
 /** 段落有没有增减、挪动。 */
@@ -51,28 +88,37 @@ export function mergeDrafts(
   const now = new Map(saved.map((one) => [one.id, one]));
   /** 草稿动手以前的文字。 */
   const were = new Map<ParagraphId, string>();
-  /** 草稿做完以后的文字，按先后；删掉的没有。 */
-  const mine: { id: ParagraphId; text: string }[] = [];
+  /** 草稿做完以后的文字，按先后；删掉的不在 `mine` 里。 */
+  const ours: Ours[] = [];
+  const mine = new Map<ParagraphId, Ours>();
   const created = new Set<ParagraphId>();
   const groups = new Groups();
 
-  const text = (id: ParagraphId) => mine.find((one) => one.id === id);
-  const drop = (id: ParagraphId): void => {
-    const nth = mine.findIndex((one) => one.id === id);
-    if (nth >= 0) mine.splice(nth, 1);
-  };
+  const text = (id: ParagraphId) => mine.get(id);
+  const drop = (id: ParagraphId) => mine.delete(id);
   const add = (id: ParagraphId, words: string, nth: number): void => {
     created.add(id);
-    mine.splice(nth, 0, { id, text: words });
+    const one = { id, text: words };
+    ours.splice(nth, 0, one);
+    mine.set(id, one);
   };
   const nthOf = (id: ParagraphId | null) =>
-    mine.findIndex((one) => one.id === id);
+    ours.findIndex((one) => one.id === id);
 
+  let taken = 0;
   for (const { changes, before } of drafts) {
-    for (const { id, text } of before) {
-      if (were.has(id) || created.has(id)) continue;
-      were.set(id, text);
-      mine.push({ id, text });
+    const seen = ({ id }: Ours) => were.has(id) || created.has(id);
+    const goesOn = before.every(
+      (one) => !seen(one) || text(one.id)?.text === one.text,
+    );
+    if (!goesOn) break;
+    taken += 1;
+    for (const one of before) {
+      if (seen(one)) continue;
+      were.set(one.id, one.text);
+      const copy = { ...one };
+      ours.push(copy);
+      mine.set(one.id, copy);
     }
     for (const change of changes) {
       switch (change.kind) {
@@ -105,7 +151,7 @@ export function mergeDrafts(
         case "insert": {
           const { after, paragraphs } = change;
           const nth = nthOf(after);
-          let at = nth < 0 ? mine.length : nth + 1;
+          let at = nth < 0 ? ours.length : nth + 1;
           for (const one of paragraphs) add(one.id, one.text, at++);
           if (after && created.has(after))
             groups.join(after, paragraphs[0]!.id);
@@ -123,18 +169,17 @@ export function mergeDrafts(
     }
   }
 
-  const all = drafts.flatMap(({ changes }, nth) =>
-    changes.map((change) => ({ change, nth })),
-  );
-  const clusters = new Map<ParagraphId, typeof all>();
-  for (const one of all) {
-    const key = groups.of(idsOf(one.change)[0]!);
-    clusters.set(key, [...(clusters.get(key) ?? []), one]);
+  const these = drafts.slice(0, taken);
+  const clusters = new Map<ParagraphId, EditChange[]>();
+  for (const change of these.flatMap(({ changes }) => changes)) {
+    const key = groups.of(idsOf(change)[0]!);
+    const cluster = clusters.get(key);
+    if (cluster) cluster.push(change);
+    else clusters.set(key, [change]);
   }
   const kept = new Map<EditChange, EditChange[]>();
   const conflicts: Conflict[] = [];
-  for (const cluster of clusters.values()) {
-    const changes = cluster.map(({ change }) => change);
+  for (const changes of clusters.values()) {
     const ids = [...new Set(changes.flatMap(idsOf))];
     const levels = changes.filter(
       (one) =>
@@ -169,10 +214,11 @@ export function mergeDrafts(
         continue;
       }
     }
-    conflicts.push(conflictOf(ids, mine, changes, saved));
+    const left = ours.filter((one) => mine.get(one.id) === one);
+    conflicts.push(conflictOf(ids, left, changes, saved));
   }
   return {
-    changes: drafts.map(({ changes }) =>
+    changes: these.map(({ changes }) =>
       changes.flatMap((change) => kept.get(change) ?? []),
     ),
     conflicts,
@@ -238,8 +284,13 @@ function conflictOf(
       if (!both && found.length > 0) {
         const [{ id: paragraph, text }] = found as [Shown];
         const change = difference(text, draft);
-        const same = change.start === change.end && !change.text;
-        return same ? [] : [{ kind: "text", paragraph, ...change }];
+        const adds = change.start === change.end;
+        if (adds && !change.text) return [];
+        // 只是加字的，照我原来打在注号哪一边。
+        const before_anchors =
+          adds &&
+          changes.some((one) => one.kind === "text" && one.before_anchors);
+        return [{ kind: "text", paragraph, ...change, before_anchors }];
       }
       // 不替编辑拼：把我的几段放在它们后面，两份都在稿件里。
       const last =
@@ -268,7 +319,7 @@ const replaced = (
 export function difference(
   old: string,
   now: string,
-): Omit<TextChange, "paragraph"> {
+): Omit<TextChange, "paragraph" | "before_anchors"> {
   const most = Math.min(old.length, now.length);
   let start = 0;
   while (start < most && old[start] === now[start]) start += 1;
@@ -291,51 +342,72 @@ const isLow = (text: string, at: number): boolean =>
   /[\udc00-\udfff]/.test(text[at] ?? "");
 
 /**
- * 照 `was` 改的几处，挪到已经变成 `now` 的那一段上。自己打的字都在，对方加的字也都在；
- * 正好打在对方换掉的字里的，放在换上的字后面。每一处可能变成一处或两处。
+ * 照 `was` 改的几处，挪到已经变成 `now` 的那一段上。自己打的字都在，自己删的都删掉，对方加的字也都在；
+ * 正好打在对方换掉的字里的，放在换上的字后面。每一处可能变成几处。
  */
 export function slide(
   edits: readonly TextChange[],
   was: string,
   now: string,
 ): EditChange[][] {
-  const theirs = difference(was, now);
-  /** 对方换掉的那一截，在我这边现在的文字里从哪到哪；在对方那边有多长。 */
-  let { start, end } = theirs;
-  let length = theirs.text.length;
+  const { start, end, text } = difference(was, now);
+  /** 两边的字排在一起，一个码元一格：我这边看不看得见，稿件里有没有。 */
+  const slots = [
+    ...units(was.slice(0, start), true, true),
+    ...units(text, false, true),
+    ...units(was.slice(start, end), true, false),
+    ...units(was.slice(end), true, true),
+  ];
   return edits.map((edit) => {
-    const { paragraph, text } = edit;
-    const across = (at: number) => at - end + start + length;
-    const done: EditChange[] = [];
-    const put = (from: number, to: number, text: string): void => {
-      if (from < to || text) {
-        done.push({ kind: "text", paragraph, start: from, end: to, text });
+    const { paragraph, before_anchors } = edit;
+    /** 我这边第几个字以后。 */
+    const after = (count: number): number => {
+      let nth = 0;
+      for (let left = count; left > 0; nth += 1) {
+        if (slots[nth]!.mine) left -= 1;
       }
+      return nth;
     };
-    const by = text.length + edit.start - edit.end;
-    if (edit.end <= start) {
-      put(edit.start, edit.end, text);
-      start += by;
-      end += by;
-    } else if (edit.start >= end) {
-      put(across(edit.start), across(edit.end), text);
-    } else {
-      // 碰到了：只删自己看得见的字，后面的先删，前面的位置才不变。
-      if (edit.end > end) put(start + length, across(edit.end), "");
-      const left = Math.max(0, start - edit.start);
-      if (edit.start < start) {
-        put(edit.start, start, "");
+    const there = (nth: number): number =>
+      slots.slice(0, nth).filter((one) => one.there).length;
+    const [from, to] = [after(edit.start), after(edit.end)];
+    // 只删自己看得见的，后面的先删，前面的位置才不变。
+    const gone: { start: number; end: number }[] = [];
+    let put = to;
+    for (let nth = to - 1; nth >= from; nth -= 1) {
+      const one = slots[nth]!;
+      if (!one.mine) continue;
+      if (one.there) {
+        const at = there(nth);
+        const last = gone.at(-1);
+        if (last?.start === at + 1) last.start = at;
+        else gone.push({ start: at, end: at + 1 });
       }
-      const at = start - left + length;
-      put(at, at, text);
-      start -= left;
-      length += text.length;
-      end = Math.max(end, edit.end) + by;
-      end = Math.max(end, start);
+      slots.splice(nth, 1);
+      put -= 1;
     }
-    return done;
+    const at = there(put);
+    slots.splice(put, 0, ...units(edit.text, true, true));
+    const change = (start: number, end: number, text: string): EditChange => ({
+      kind: "text",
+      paragraph,
+      start,
+      end,
+      text,
+      before_anchors,
+    });
+    // 删的只有一处，又正好删在加字的地方，就是换字。
+    const [only] = gone;
+    if (gone.length === 1 && only!.start === at) {
+      return [change(only!.start, only!.end, edit.text)];
+    }
+    const deletions = gone.map((one) => change(one.start, one.end, ""));
+    return edit.text ? [...deletions, change(at, at, edit.text)] : deletions;
   });
 }
+
+const units = (text: string, mine: boolean, there: boolean) =>
+  Array.from({ length: text.length }, () => ({ mine, there }));
 
 /** 哪些段要一起处理。 */
 class Groups {

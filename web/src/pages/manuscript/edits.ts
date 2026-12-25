@@ -5,17 +5,27 @@ import {
 } from "prosemirror-model";
 import type { Transaction } from "prosemirror-state";
 import { ReplaceStep } from "prosemirror-transform";
+import type { Anchor } from "../../generated/Anchor";
+import type { EditChange } from "../../generated/EditChange";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { TextChange } from "../../generated/TextChange";
 import { checkRange } from "../../text/position";
+import { anchorsAfter } from "./document";
 
 /** 一处改动，另带被换掉的文字，用来认出“改了又改回去”。 */
 export interface Edit extends TextChange {
   removed: string;
 }
 
+/** 打好的一处，和那一段的锚点在它前后各是什么样子。 */
+export interface Typed {
+  readonly edit: Edit;
+  readonly was: readonly Anchor[];
+  readonly now: readonly Anchor[];
+}
+
 /**
- * 一次编辑动作改了哪几处，按先后，后一处的位置以前一处改完后的文字为准。
+ * 一次编辑动作改了哪几处，按先后，后一处的位置以前一处改完后的文字为准。光标在注号哪一边，由编辑器填。
  * 动了段落结构，或者动的是表格里的字，就返回 `undefined`，交给 `structure.ts`。
  */
 export function editsOf(transaction: Transaction): Edit[] | undefined {
@@ -99,7 +109,46 @@ export function linesOf(
   return { from, to, lines };
 }
 
-/** 后一处紧接着前一处改，就并成一处，拼音过程和退格不进历史。不挨着时返回 `undefined`。 */
+/**
+ * 接着打的一处收进还没交的几处里：能并就并进最后一处，拼音过程和退格不进历史。
+ * 并起来锚点会落到别处的不并，挨着另放一处，和一处一处交的结果一样。
+ */
+export function take(all: readonly Typed[], next: Typed): Typed[] {
+  const last = all.at(-1);
+  const edit = last && merge(last.edit, next.edit);
+  for (const before_anchors of edit ? [false, true] : []) {
+    const one = { ...edit!, before_anchors };
+    if (sameAnchors(anchorsAfter(last!.was, one), next.now)) {
+      return [
+        ...all.slice(0, -1),
+        { edit: one, was: last!.was, now: next.now },
+      ];
+    }
+  }
+  return [...all, next];
+}
+
+/** 要交的改动。改了又改回去的不算；字一样、锚点却挪过的还要交。 */
+export const changesOf = (all: readonly Typed[]): EditChange[] =>
+  all
+    .filter(
+      ({ edit, was, now }) =>
+        edit.text !== edit.removed || !sameAnchors(was, now),
+    )
+    .map(({ edit: { removed: _, ...change } }) => ({
+      kind: "text",
+      ...change,
+    }));
+
+const sameAnchors = (one: readonly Anchor[], other: readonly Anchor[]) =>
+  one.length === other.length &&
+  one.every((anchor, nth) => {
+    const { at, ...what } = anchor;
+    const { at: otherAt, ...otherWhat } = other[nth]!;
+    return at === otherAt && JSON.stringify(what) === JSON.stringify(otherWhat);
+  });
+
+/** 后一处紧接着前一处改，并起来是哪一处。不挨着时返回 `undefined`。 */
 export function merge(last: Edit, next: Edit): Edit | undefined {
   const lastEnd = last.start + last.text.length;
   if (next.paragraph !== last.paragraph) return undefined;

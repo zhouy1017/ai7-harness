@@ -38,6 +38,8 @@ export async function right(page: Page, times: number, shift = false) {
   for (let nth = 0; nth < times; nth += 1) {
     await page.keyboard.press(shift ? "Shift+ArrowRight" : "ArrowRight");
   }
+  // 光标挪过去，编辑器过一小会儿才收到。
+  await page.waitForTimeout(50);
 }
 
 /** 编辑器里的和服务存下的，一段一段都一样。返回它们的文字。 */

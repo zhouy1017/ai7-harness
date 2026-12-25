@@ -62,6 +62,27 @@ test("标出来的那一处跟着前面的改动挪；改到它就不标", async
   expect(marked).toEqual(["桂花", "桂花", "没有了"]);
 });
 
+test("光标在很后面，下一处从光标往后找，后面没有了回到第一处", async ({
+  page,
+}) => {
+  await button(page, "查找替换").click();
+  await page.getByLabel("查找内容").fill("河水");
+  await expect(count(page)).toHaveText("一共 150 处");
+  // 最后一段有 4 处，光标在它开头，前面有 146 处。
+  await caret(page, 64, "start");
+  await button(page, "下一处").click();
+  await expect(count(page)).toHaveText("第 147 处，一共 150 处");
+  await button(page, "上一处").click();
+  await expect(count(page)).toHaveText("第 146 处，一共 150 处");
+
+  await page.getByLabel("查找内容").fill("桂花");
+  await expect(count(page)).toHaveText("一共 1 处");
+  await caret(page, 64, "start");
+  await button(page, "下一处").click();
+  await expect(count(page)).toHaveText("第 1 处，一共 1 处");
+  await expect(page.locator(".ai7-found")).toBeInViewport();
+});
+
 test("替换一处；全部替换先说处数，一步撤得回", async ({ page }) => {
   await caret(page, 0, "start");
   await button(page, "查找替换").click();
@@ -95,7 +116,13 @@ test("看过处数以后稿件又变了，不照旧的换", async ({ page }) => 
   await button(page, "全部替换").click();
   await page.evaluate(() => {
     const { id } = window.service.kept.all[1]!;
-    const change = { kind: "text", paragraph: id, start: 0, end: 0 } as const;
+    const change = {
+      kind: "text",
+      paragraph: id,
+      start: 0,
+      end: 0,
+      before_anchors: false,
+    } as const;
     window.service.elsewhere([{ ...change, text: "河水" }]);
   });
   await button(page, "换掉这 150 处").click();
@@ -120,6 +147,20 @@ test("目录：点了跳过去，放在最上面，不再跳回来", async ({ pa
   await page.setViewportSize({ width: 1024, height: 720 });
   await page.waitForTimeout(300);
   expect(Math.abs((await place()) - y)).toBeLessThan(35);
+});
+
+test("跳过去和改宽窄赶在同一帧，也不跳走", async ({ page }) => {
+  const top = await page.evaluate(async () => {
+    const { id } = window.service.kept.all[44]!;
+    window.app.current!.jump(id);
+    // 滚动的通知这时还没有到，等它到了，页面已经折过行。
+    const place = document.querySelector<HTMLElement>(".ai7-editor")!;
+    place.style.width = `${place.offsetWidth * 0.6}px`;
+    await new Promise((done) => setTimeout(done, 200));
+    return place.querySelectorAll("p")[44]!.getBoundingClientRect().top;
+  });
+  expect(top).toBeGreaterThan(90);
+  expect(top).toBeLessThan(160);
 });
 
 test("改窗口宽窄会重新折行，正在读的那一行不动", async ({ page }) => {
@@ -157,7 +198,13 @@ test("上面的段落在别处变长了，正在读的那一行不动", async ({
   const before = await place();
   await page.evaluate(() => {
     const { id } = window.service.kept.all[1]!;
-    const change = { kind: "text", paragraph: id, start: 0, end: 0 } as const;
+    const change = {
+      kind: "text",
+      paragraph: id,
+      start: 0,
+      end: 0,
+      before_anchors: false,
+    } as const;
     const text = "别处加了很多字。".repeat(60);
     window.service.elsewhere([{ ...change, text }], true);
   });

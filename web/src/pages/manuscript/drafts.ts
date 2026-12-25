@@ -207,11 +207,19 @@ export class Drafts {
     this.#go();
   }
 
-  /** 从服务里的这个版本重新开始。还没存的丢掉，由调用方先问过编辑。 */
-  restart(base: DataVersion): void {
-    void this.discard();
-    this.base = base;
-    this.#set({ kind: "saved" });
+  /** 这一份是不是这里正管着的，排着队的、还在打的都算。 */
+  owns(id: WriteId): boolean {
+    return (
+      this.#sketch?.id === id || this.#queue.some((draft) => draft.id === id)
+    );
+  }
+
+  /** 排着队的撤销这一类不做了。 */
+  dropErrands(): void {
+    for (const one of this.#queue) {
+      if (one.kind === "errand") one.resolve(undefined);
+    }
+    this.#queue = this.#drafts;
   }
 
   /** 还没存的都不要了，本机的也删掉。 */
@@ -219,9 +227,7 @@ export class Drafts {
     const gone = this.#drafts.map(({ id }) => id);
     if (this.#sketch) gone.push(this.#sketch.id);
     this.#sketch = undefined;
-    for (const one of this.#queue) {
-      if (one.kind === "errand") one.resolve(undefined);
-    }
+    this.dropErrands();
     this.#queue = [];
     await this.local.change([], gone);
   }

@@ -2,7 +2,11 @@ import { expect, test } from "@playwright/test";
 import type { EditChange } from "../../src/generated/EditChange";
 import type { TextChange } from "../../src/generated/TextChange";
 import { applyAll, type Shown } from "../../src/pages/manuscript/document";
-import { mergeDrafts, slide } from "../../src/pages/manuscript/merging";
+import {
+  mergeAll,
+  mergeDrafts,
+  slide,
+} from "../../src/pages/manuscript/merging";
 import { numbers } from "./support";
 
 // 草稿撞上新的稿件：哪些能自己合，哪些要问编辑。
@@ -27,6 +31,7 @@ const type = (
   start,
   end,
   text,
+  before_anchors: false,
 });
 
 /** 在 `was` 上写的几份草稿，合到 `now` 上。 */
@@ -141,26 +146,30 @@ test("改过的段别处删了，字还找得回", () => {
 });
 
 /** 种子 201003。 */
-test("撤销回来以前打的字，挪过去以后两边的都在", () => {
+test("撤销回来以前打的、删的，挪过去以后两边的都算数", () => {
   const random = numbers(201_003);
   const some = (letters: string, most: number) =>
     Array.from(
       { length: random(most + 1) },
       () => letters[random(letters.length)],
     ).join("");
-  for (let round = 0; round < 3000; round += 1) {
-    // 原来的字用小写，对方加的用大写，自己打的用数字，看得出是谁的。
-    const was = some("abc", 8);
+  let deleted = 0;
+  for (let round = 0; round < 4000; round += 1) {
+    // 原来的字用小写，各不相同；对方加的用大写，自己打的用数字，看得出是谁的。
+    const was = "abcdefgh".slice(0, random(9));
     const from = random(was.length + 1);
     const to = from + random(was.length - from + 1);
     const theirs = some("XYZ", 3);
     const now = was.slice(0, from) + theirs + was.slice(to);
     let mine = was;
-    const edits = Array.from({ length: 1 + random(3) }, (): TextChange => {
+    const edits = Array.from({ length: 1 + random(4) }, (): TextChange => {
       const start = random(mine.length + 1);
-      const text = some("0123456789", 3) || "7";
-      mine = mine.slice(0, start) + text + mine.slice(start);
-      return { paragraph: "p" as never, start, end: start, text };
+      const end = random(2) ? start + random(mine.length - start + 1) : start;
+      const text = random(3) ? some("0123456789", 3) : "";
+      if (end > start) deleted += 1;
+      mine = mine.slice(0, start) + text + mine.slice(end);
+      const paragraph = "p" as never;
+      return { paragraph, start, end, text, before_anchors: false };
     });
     let result = now;
     for (const change of slide(edits, was, now).flat()) {
@@ -169,10 +178,45 @@ test("撤销回来以前打的字，挪过去以后两边的都在", () => {
       expect(start <= end && end <= result.length).toBe(true);
       result = result.slice(0, start) + text + result.slice(end);
     }
-    const sorted = (text: string, which: RegExp) =>
-      [...text].filter((one) => which.test(one)).sort();
     const what = `${was} → ${now}，${mine} → ${result}`;
-    expect(sorted(result, /\d/), what).toEqual(sorted(mine, /\d/));
-    expect(result.replace(/\d/g, ""), what).toBe(now);
+    // 自己打的字，个数和先后都一样；自己删掉的不回来，没删的都在，对方加的一个不少。
+    const digits = (text: string) => text.replace(/\D/g, "");
+    expect([...digits(result)].sort(), what).toEqual([...digits(mine)].sort());
+    const left = [...now].filter(
+      (one) => /[XYZ]/.test(one) || mine.includes(one),
+    );
+    expect(result.replace(/\d/g, ""), what).toBe(left.join(""));
   }
+  expect(deleted).toBeGreaterThan(2000);
+});
+
+test("前一份没读出来就又写了一份，两份各合各的", () => {
+  // 都是照“一一”写的，后一份不知道有前一份。
+  const drafts = [type("a", 2, 2, "先写的"), type("a", 0, 0, "后写的")].map(
+    (change) => ({
+      changes: [change],
+      before: [{ id: "a" as never, text: "一一" }],
+    }),
+  );
+  const { all, merged, conflicts } = mergeAll(drafts, start);
+  expect(all[0]!.text).toBe("一一先写的");
+  expect(merged.map(({ changes }) => changes.length)).toEqual([1, 0]);
+  expect(conflicts.map(({ draft }) => draft)).toEqual(["后写的一一"]);
+});
+
+test("一份草稿删掉几千段，合起来不按平方变慢", () => {
+  const many = page(
+    Object.fromEntries(
+      Array.from({ length: 30_000 }, (_, nth) => [`n${nth}`, `第${nth}段`]),
+    ),
+  );
+  const changes = many
+    .slice(1, -1)
+    .map(({ id }): EditChange => ({ kind: "remove", paragraph: id }));
+  const before = many.map(({ id, text }) => ({ id, text }));
+  const since = performance.now();
+  const { all } = mergeAll([{ changes, before }], many);
+  // 按平方的话要十几秒。
+  expect(performance.now() - since).toBeLessThan(2000);
+  expect(all.map(({ text }) => text)).toEqual(["第0段", "第29999段"]);
 });

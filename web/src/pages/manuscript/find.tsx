@@ -73,17 +73,27 @@ export function FindBar({ session }: { session: Session }) {
     }
     return read?.items[nth];
   };
-  /** 头一次从光标往后找，后面没有了就回到第一处。 */
+  /** 头一次从光标往后找，后面没有了就回到第一处。结果按先后排，一页一页跳过去，不逐处比。 */
   const firstAfterCaret = async (): Promise<number> => {
-    const { editor } = session;
-    for (let nth = 0; ; nth += 1) {
-      const one = await itemAt(nth);
-      if (!one || !editor) return 0;
-      if (!editor.isBeforeCaret(one.position)) return nth;
+    const isBefore = session.editor!.beforeCaret();
+    for (let from = 0; await itemAt(from);) {
+      const { items } = pages.current!;
+      let end = items.length;
+      if (isBefore(items[end - 1]!.position)) {
+        from = end;
+        continue;
+      }
+      while (from < end) {
+        const middle = (from + end) >> 1;
+        if (isBefore(items[middle]!.position)) from = middle + 1;
+        else end = middle;
+      }
+      return from;
     }
+    return 0;
   };
   const go = async (step: 1 | -1): Promise<void> => {
-    if (total === 0) return;
+    if (total === 0 || !session.editor) return;
     try {
       const nth =
         at === undefined

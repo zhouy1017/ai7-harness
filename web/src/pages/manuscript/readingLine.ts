@@ -10,12 +10,16 @@ export class ReadingLine {
   #frame = 0;
   /** 上次自己挪到哪里。 */
   #kept = -1;
+  /** 上次记的时候有多宽。 */
+  #width = 0;
   readonly #sizes: ResizeObserver;
   readonly #onScroll = (): void => {
     cancelAnimationFrame(this.#frame);
     this.#frame = requestAnimationFrame(() => {
+      // 滚动和改宽窄赶在同一帧：已经照新的宽窄折了行，先放回原处，不能把现在这一行当成在读的。
+      if (this.view.dom.offsetWidth !== this.#width) this.keep();
       // 自己挪的不算换了地方读，不然改几次宽窄，一次差一点，越差越远。
-      if (Math.abs(scrollY - this.#kept) >= 1) this.note();
+      else if (Math.abs(scrollY - this.#kept) >= 1) this.note();
     });
   };
 
@@ -36,6 +40,7 @@ export class ReadingLine {
     const line = this.covered + 4;
     this.#at = undefined;
     this.#kept = -1;
+    this.#width = dom.offsetWidth;
     // 收起来了，或者还没滚到正文里：没有要留住的。
     if (dom.offsetHeight === 0 || top > line || bottom < line) return;
     const found = this.view.posAtCoords({ left: left + 2, top: line });
@@ -52,7 +57,9 @@ export class ReadingLine {
   /** 把它放回原来的高度。 */
   keep(): void {
     const { dom, state } = this.view;
-    if (!this.#at || dom.offsetHeight === 0) return;
+    if (dom.offsetHeight === 0) return;
+    this.#width = dom.offsetWidth;
+    if (!this.#at) return;
     const position = Math.min(this.#at.position, state.doc.content.size);
     const by = this.view.coordsAtPos(position).top - this.#at.top;
     if (Math.abs(by) < 1) return;
