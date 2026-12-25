@@ -117,9 +117,11 @@ def together(rounds, longest):
 def services(out):
     """公版长篇，和两份只差长短的合成稿。"""
     # 打包用的那一份，优化过的。
-    program = ROOT / f"{os.environ.get('CARGO_TARGET_DIR', 'target')}/release/ai7-service{'.exe' if os.name == 'nt' else ''}"
-    if not program.exists():
-        raise NotMeasured(f"没有 {program.name}，去掉 --no-build 再跑")
+    target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+    program, maker = (target / kind / f"ai7-service{'.exe' if os.name == 'nt' else ''}" for kind in ("release", "debug"))
+    for one in (program, maker):
+        if not one.exists():
+            raise NotMeasured(f"没有 {one.parent.name} 的 {one.name}，去掉 --no-build 再跑")
     folder = ROOT / ".runtime" / os.environ["AI7_TASK_ID"] / "perf"
     books = [ROOT / "SampleBooks/wujingzi-rulin-waishi.docx"]
     for size in (100_000, 1_000_000):
@@ -127,7 +129,7 @@ def services(out):
         service.synthetic(books[-1], size)
     all_seen = {}
     for book in books:
-        paragraphs, characters, seen = service.measure(program, folder / "work", book)
+        paragraphs, characters, seen = service.measure(program, maker, folder / "work", book)
         out.append({"book": book.stem, "paragraphs": paragraphs, "characters": characters, "seen": seen})
         all_seen[characters] = seen
     every = {name: [one for seen in all_seen.values() for one in seen[name]] for name in ("start", "page", "bytes", "save", "ping")}
@@ -179,6 +181,7 @@ def main():
         if not options.no_build:
             # 新克隆里没有页面和服务，驱动自己编会停在这一步。
             subprocess.run([shutil.which("bash"), "desktop/prepare.sh", "--release"], cwd=ROOT, check=True)
+            subprocess.run(["cargo", "build", "--locked", "-q", "-p", "ai7-service"], cwd=ROOT, check=True)
         platforms = ["windows"] + ["mac"] * (os.environ.get("AI7_MAC_DESKTOP") == "1")
         for platform in platforms:
             rounds = [drive(platform, options.no_build or number > 0, raw) for number in range(options.rounds)]

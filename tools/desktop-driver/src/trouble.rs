@@ -203,22 +203,25 @@ pub fn run(bench: &mut Bench) {
 
     bench.check(
         4,
-        "再开一次不会有第二个，也不影响第一个",
+        "再开一次不会有第二个，把第一个叫到前面",
         |bench| {
             let (portable, wanted) = bench.portable(BOOK)?;
             let (app, mut page) = App::open_watched(&portable)?;
+            app.window.minimize()?;
             // Mac 上可能快到还没有记下来就退出了，那也是退出了。
             if let Ok(mut second) = desk::launch(&portable.program, &[], &portable.env()) {
                 wait("第二个自己退出", 10, || second.gone().then_some(()))?;
             } else if cfg!(windows) {
                 return Err("第二个打不开".into());
             }
+            wait("第一个的窗口还原并到前面", 10, || {
+                (Window::foreground() == app.window).then_some(())
+            })?;
             if page.paragraphs()? != wanted {
                 return Err("第一个受了影响".into());
             }
-            app.window.bring_forward()?;
             app.close()?;
-            Ok("第二个自己退出。它没有把第一个的窗口叫到前面".into())
+            Ok("第二个自己退出，缩小着的第一个还原并到了前面".into())
         },
     );
 

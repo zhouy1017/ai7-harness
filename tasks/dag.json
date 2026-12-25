@@ -456,7 +456,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast channel::",
       "card_path": "tasks/cards/T-101.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-102",
@@ -472,7 +472,8 @@
         "crates/ai7-marks/**",
         "crates/ai7-rules/**",
         "tests/fast/manuscript/**",
-        "tests/fast/marks/**"
+        "tests/fast/marks/**",
+        "crates/ai7-service/**"
       ],
       "read_only_refs": [
         "docs/0.9/srs/interfaces-and-data.md#§数据对象,§主要关系",
@@ -483,9 +484,9 @@
         "docs/0.9/research/08-agent-planning-and-prompts.md#§三层规则怎么选进请求",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-marks && cargo test --locked -p ai7-rules && cargo test --locked -p ai7-tests --test fast manuscript::",
+      "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-marks && cargo test --locked -p ai7-rules && cargo test --locked -p ai7-tests --test fast manuscript:: && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-service",
       "card_path": "tasks/cards/T-102.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-103",
@@ -506,7 +507,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model vault::",
       "card_path": "tasks/cards/T-103.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-104",

@@ -12,7 +12,7 @@ import time
 import uuid
 import zipfile
 
-PROTOCOL = 3
+PROTOCOL = 4
 STARTS = 10
 SAVES = 40
 # 自拟的句子，拼成任意长的合成稿。
@@ -98,14 +98,14 @@ class Service:
             raise RuntimeError("服务没有正常退出")
 
 
-def measure(program, folder, book):
-    """一本书的各项原始数字，都是毫秒，页大小是字节。"""
+def measure(program, maker, folder, book):
+    """一本书的各项原始数字，都是毫秒，页大小是字节。书由开发版 `maker` 放进库里，正式版没有这个入口。"""
     shutil.rmtree(folder, ignore_errors=True)
     data = folder / "data"
     data.mkdir(parents=True)
-    seen = {"import": [], "start": [], "page": [], "bytes": [], "whole": [], "save": [], "ping": []}
-    service = Service(program, data, book)
-    seen["import"].append(service.usable()[1])
+    seen = {"start": [], "page": [], "bytes": [], "whole": [], "save": [], "ping": []}
+    service = Service(maker, data, book)
+    service.usable()
     service.close()
 
     for _ in range(STARTS):
