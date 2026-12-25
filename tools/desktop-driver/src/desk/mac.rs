@@ -245,6 +245,29 @@ pub fn sheet_of(pid: u32, seconds: u64) -> Done<Window> {
             })?;
         sheet.takes_keys().is_ok().then_some(sheet)
     })
+    .map_err(|why| {
+        // 说清当时有哪些窗口、键盘在哪一个。窗口标题只有 AI7 自己的。
+        let all: Vec<_> = Window::seen(pid)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|one| {
+                let window = Window {
+                    pid,
+                    id: one.window,
+                };
+                (one.window, one.role, one.title, window.takes_keys())
+            })
+            .collect();
+        let front = ask(json!({ "do": "front" }));
+        let mut inside: Vec<_> = controls(pid, 0, 20_000)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|one| !one.role.contains("Menu") && !one.role.contains("StaticText"))
+            .map(|one| format!("{}{} {}", " ".repeat(one.depth), one.role, one.name))
+            .collect();
+        inside.truncate(120);
+        format!("{why}；窗口 {all:?}；前台 {front:?}；控件 {inside:?}")
+    })
 }
 
 fn rect([x, y, width, height]: [i32; 4]) -> Rect {

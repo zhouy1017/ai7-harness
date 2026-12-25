@@ -113,11 +113,28 @@ func front() -> (pid: pid_t, window: CGWindowID, name: String) {
         if found != nil { break }
         usleep(20_000)
     }
-    guard let app = found else { return (0, 0, "没有") }
+    guard let app = found ?? topmost() else { return (0, 0, "没有") }
     var pid: pid_t = 0
     AXUIElementGetPid(app, &pid)
-    let id = element(app, kAXFocusedWindowAttribute).map(number) ?? 0
+    let focused = element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)
+    // 挂着对话框的窗口收不到键盘，键盘在对话框那里。
+    let sheet = focused.flatMap { elements($0, kAXChildrenAttribute).last { words($0, kAXRoleAttribute) == "AXSheet" } }
+    let id = (sheet ?? focused).map(number) ?? 0
     return (pid, id, NSRunningApplication(processIdentifier: pid)?.localizedName ?? "没有名字的程序")
+}
+
+/// 打印对话框开着时，系统有时一直答不出前台是谁。改看最上面的平常窗口是谁的，再要那个软件自己也说在前台。
+func topmost() -> AXUIElement? {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+    let top = (all as? [[String: Any]] ?? []).first {
+        $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowAlpha as String] as? Double ?? 1 > 0
+    }
+    guard let owner = top?[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+    for pid in [owner, responsible(owner)] where pid > 0 {
+        let app = AXUIElementCreateApplication(pid)
+        if get(app, kAXFrontmostAttribute) as? Bool == true { return app }
+    }
+    return nil
 }
 
 func takesKeys(_ pid: pid_t, _ id: CGWindowID) throws {

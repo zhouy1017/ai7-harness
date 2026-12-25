@@ -198,7 +198,8 @@ const PLACE: &str = "/Applications/AI7.app";
 pub fn first_open(bench: &mut Bench) {
     bench.check_unseen(5, "下载的 DMG 由 Owner 放行，能打开", |_| {
         let pid = wait("Owner 打开“应用程序”里的 AI7", 600, || {
-            desk::opened_by_hand(PLACE)
+            // 还没放行时进程就已经在了，要等到窗口出来。这中间还要输密码。
+            desk::opened_by_hand(PLACE).filter(|pid| desk::main_window(*pid).is_some())
         })?;
         let mark = Command::new("/usr/bin/xattr")
             .args(["-p", "com.apple.quarantine", PLACE])

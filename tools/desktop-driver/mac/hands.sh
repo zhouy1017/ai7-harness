@@ -13,16 +13,18 @@ home="$HOME/ai7/hands"
 app="$home/AI7 测试按键.app"
 program="$app/Contents/MacOS/hands"
 label="app.ai7.testhands"
+# 不写明的话，编译工具可能标成比这台 Mac 还新的系统，系统就不让打开。和 hands.plist 里的一致。
+oldest=14.0
 
 case "${1:-}" in
 build)
-  digest="$(cat "$here/hands.swift" "$here/hands.plist" | shasum -a 256 | cut -d' ' -f1)"
+  digest="$(cat "$here/hands.swift" "$here/hands.plist" "$here/hands.sh" | shasum -a 256 | cut -d' ' -f1)"
   if [ -x "$program" ] && [ "$(cat "$home/digest" 2>/dev/null)" = "$digest" ]; then exit; fi
   mkdir -p "$home"
   rm -rf "$app"
   mkdir -p "$app/Contents/MacOS"
   cp "$here/hands.plist" "$app/Contents/Info.plist"
-  swiftc -O -module-cache-path "$home/cache" "$here/hands.swift" -o "$program"
+  swiftc -O -target "$(uname -m)-apple-macosx$oldest" -module-cache-path "$home/cache" "$here/hands.swift" -o "$program"
   codesign --force --sign - "$app"
   echo "$digest" > "$home/digest"
   echo "重编了“AI7 测试按键”，要在“辅助功能”里重新打开它的开关"

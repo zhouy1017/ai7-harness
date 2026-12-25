@@ -157,7 +157,8 @@ bash "{self.scripts}/booking_test.sh" "{self.dir}/假的家" "{self.dir}/dmg/AI7
                 print(f"能输入了。这次占用到 {time.strftime('%H:%M', time.localtime(until))}。", flush=True)
                 return
             why = json.loads(said)["no"] if said else ""
-            if why and "权限" not in why:
+            # 开权限要输密码，那一会儿系统不让按键，等输完就好。
+            if why and "权限" not in why and "收密码" not in why:
                 raise Failed(why)
             if not told:
                 print("请 Owner 在弹出的提示里点“打开系统设置”，把“AI7 测试按键”的开关打开。最多等 10 分钟。", flush=True)
