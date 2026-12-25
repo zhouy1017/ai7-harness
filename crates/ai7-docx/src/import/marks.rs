@@ -9,7 +9,9 @@ use ai7_protocol::ops::import::RevisionChoice;
 use ai7_text::{clusters, utf16_len};
 
 use super::split::{slice, split};
-use crate::model::{Anchor, Document, HiddenWhy, Inline, Laid, Part, RevisionKind, View};
+use crate::model::{
+    Anchor, Document, HiddenWhy, Inline, Laid, Paragraph, Part, RevisionKind, Run, View,
+};
 
 /// 要写进稿件的。段落的“第几个”都是 `paragraphs` 里的。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,18 +109,82 @@ struct Note {
     comment: Option<usize>,
 }
 
-fn whole_insert(document: &Document, at: usize) -> Option<usize> {
-    let paragraph = &document.paragraphs[at];
-    let mark = paragraph.mark.inserted?;
-    if paragraph.mark.deleted.is_some() || document.revisions[mark].kind == RevisionKind::Move {
-        return None;
-    }
-    let mut texts = paragraph.content.iter().filter_map(|one| match one {
+/// 这个段落标记是新敲的回车（移动带来的不算）。
+fn new_break(document: &Document, at: usize) -> bool {
+    let mark = document.paragraphs[at].mark;
+    mark.deleted.is_none()
+        && mark
+            .inserted
+            .is_some_and(|one| document.revisions[one].kind != RevisionKind::Move)
+}
+
+fn runs(paragraph: &Paragraph) -> impl Iterator<Item = &Run> {
+    paragraph.content.iter().filter_map(|one| match one {
         Inline::Text(run) => Some(run),
         Inline::Anchor(_) => None,
-    });
-    let all = texts.clone().all(|run| run.revised.inserted.is_some());
-    (all && texts.next().is_some()).then_some(mark)
+    })
+}
+
+/// 每处修订有没有删掉（移走）的字。
+fn moved_out(document: &Document) -> Vec<bool> {
+    let mut out = vec![false; document.revisions.len()];
+    for paragraph in &document.paragraphs {
+        for deleted in runs(paragraph).filter_map(|run| run.revised.deleted) {
+            out[deleted] = true;
+        }
+    }
+    out
+}
+
+/// 转为建议用的底稿要动两处：
+///
+/// - 新敲的回车，只有两边都有原来的字时才不照做（照做就是把没接受的拆段用上了）；
+///   一边全是新字的，让新字另占一段。
+/// - 一个原来的字也没有、只有插入的字的段，放一个占位记号，排版时才不会连段带字一起没了。
+fn draft(document: &Document) -> Document {
+    let mut base = document.clone();
+    let paragraphs = &document.paragraphs;
+    let original: Vec<bool> = paragraphs
+        .iter()
+        .map(|one| runs(one).any(|run| run.revised.inserted.is_none()))
+        .collect();
+    let joined = |at: usize| {
+        let (one, two) = (&paragraphs[at], &paragraphs[at + 1]);
+        new_break(document, at)
+            && (one.part, &one.note, one.cell) == (two.part, &two.note, two.cell)
+    };
+    let mut start = 0;
+    while start < paragraphs.len() {
+        let mut end = start;
+        while end + 1 < paragraphs.len() && joined(end) {
+            end += 1;
+        }
+        let first = (start..=end).find(|&at| original[at]);
+        let last = (start..=end).rev().find(|&at| original[at]);
+        for (at, paragraph) in base.paragraphs.iter_mut().enumerate().take(end).skip(start) {
+            let split =
+                first.is_some_and(|first| first <= at) && last.is_some_and(|last| last > at);
+            if !split {
+                paragraph.mark = Default::default();
+            }
+        }
+        start = end + 1;
+    }
+    let moved = moved_out(document);
+    for (at, paragraph) in base.paragraphs.iter_mut().enumerate() {
+        let added = runs(paragraph).any(|run| {
+            run.revised.deleted.is_none()
+                && run.revised.inserted.is_some_and(|one| {
+                    document.revisions[one].kind != RevisionKind::Move || !moved[one]
+                })
+        });
+        if added && !original[at] {
+            paragraph.content.push(Inline::Anchor(Anchor::Other {
+                source: HOLD.into(),
+            }));
+        }
+    }
+    base
 }
 
 /// 一处修订在一段里动的字。
@@ -131,30 +197,31 @@ struct Change {
     hidden: Vec<(u32, u32, HiddenWhy)>,
 }
 
+/// 一段原有的字的开头几个。
 fn excerpt(document: &Document, at: usize) -> String {
-    let text: String = document.paragraphs[at]
-        .content
-        .iter()
-        .filter_map(|one| match one {
-            Inline::Text(run) if run.revised.inserted.is_none() => Some(&*run.text),
-            _ => None,
-        })
-        .collect();
-    text.chars().take(12).collect()
+    runs(&document.paragraphs[at])
+        .filter(|run| run.revised.inserted.is_none())
+        .flat_map(|run| run.text.chars())
+        .take(12)
+        .collect()
 }
 
-/// 移动到了哪一段附近：移来的字所在段里原来就有的字，没有就看前面一段。
-fn destination(document: &Document, revision: usize) -> Option<String> {
-    let at = document.paragraphs.iter().position(|paragraph| {
-        paragraph
-            .content
-            .iter()
-            .any(|one| matches!(one, Inline::Text(run) if run.revised.inserted == Some(revision)))
-    })?;
-    (0..=at)
-        .rev()
-        .map(|near| excerpt(document, near))
-        .find(|text| !text.is_empty())
+/// 每处移动到了哪一段附近：移来的字所在段里原来就有的字，没有就看前面一段。
+fn destinations(document: &Document) -> HashMap<usize, String> {
+    let mut found = HashMap::new();
+    let mut near = String::new();
+    for (at, paragraph) in document.paragraphs.iter().enumerate() {
+        let here = excerpt(document, at);
+        if !here.is_empty() {
+            near = here;
+        }
+        for revision in runs(paragraph).filter_map(|run| run.revised.inserted) {
+            if !near.is_empty() {
+                found.entry(revision).or_insert_with(|| near.clone());
+            }
+        }
+    }
+    found
 }
 
 /// 按底稿数出每处修订改了什么。返回建议（整段插入的也在内）和按修订写的说明。
@@ -166,19 +233,8 @@ fn revisions(
     let mut suggestions = Vec::new();
     let mut notes = Vec::new();
     let is_move = |at: usize| document.revisions[at].kind == RevisionKind::Move;
-    let moved_out: Vec<bool> = {
-        let mut out = vec![false; document.revisions.len()];
-        for paragraph in &document.paragraphs {
-            for one in &paragraph.content {
-                if let Inline::Text(run) = one
-                    && let Some(deleted) = run.revised.deleted
-                {
-                    out[deleted] = true;
-                }
-            }
-        }
-        out
-    };
+    let moved_out = moved_out(document);
+    let destinations = destinations(document);
     for (nth, one) in laid.iter().enumerate() {
         let mut at = 0;
         let mut changes: BTreeMap<usize, Change> = BTreeMap::new();
@@ -220,11 +276,12 @@ fn revisions(
                     (Some(_), Some(_)) => {}
                 }
             }
-            let original = &document.paragraphs[from];
-            marks.push((from, original.mark));
+            marks.push((from, document.paragraphs[from].mark, at));
         }
         let length = utf16_len(&one.text);
-        for (from, mark) in marks {
+        // 同一个位置连着敲了几个回车，说一次。
+        let mut split_at = None;
+        for (from, mark, here) in marks {
             if let Some(deleted) = mark.deleted
                 && !is_move(deleted)
             {
@@ -251,22 +308,20 @@ fn revisions(
                     body.into(),
                 ));
             }
+            // 底稿里照做了的回车不用说；没照做的，在原来该分开的地方说。
             if let Some(inserted) = mark.inserted
-                && !is_move(inserted)
-                && whole_insert(document, from).is_none()
+                && new_break(base, from)
+                && one.from.last() != Some(&from)
+                && split_at != Some(here)
             {
+                split_at = Some(here);
                 let body = "作者从这里另起了一段。".into();
-                notes.push(revision_note(
-                    document,
-                    inserted,
-                    (nth, length, length),
-                    body,
-                ));
+                notes.push(revision_note(document, inserted, (nth, here, here), body));
             }
         }
         for (revision, change) in changes {
             if is_move(revision) && !change.removed.is_empty() {
-                let body = match destination(document, revision) {
+                let body = match destinations.get(&revision) {
                     Some(place) => format!("作者把这几个字移到了“{place}”那一段。"),
                     None => "作者把这几个字移到了别处。".to_string(),
                 };
@@ -342,15 +397,33 @@ fn comments(document: &Document, laid: &[Laid]) -> Vec<Note> {
     notes
 }
 
-/// 回复归到最上面那一条。绕成圈的不认。
-fn top(document: &Document, mut at: usize) -> usize {
-    for _ in 0..document.comments.len() {
-        match document.comments[at].parent {
-            Some(parent) => at = parent,
-            None => break,
+/// 每条批注归到最上面那一条。绕成圈的停在圈里。走过的记下来，长长的回复链只走一遍。
+fn tops(document: &Document) -> Vec<usize> {
+    let count = document.comments.len();
+    let mut tops: Vec<Option<usize>> = vec![None; count];
+    let mut walking = vec![false; count];
+    for start in 0..count {
+        let mut path = Vec::new();
+        let mut at = start;
+        let top = loop {
+            if let Some(known) = tops[at] {
+                break known;
+            }
+            let parent = document.comments[at].parent;
+            let Some(parent) = parent.filter(|_| !walking[at]) else {
+                break at;
+            };
+            walking[at] = true;
+            path.push(at);
+            at = parent;
+        };
+        tops[at] = Some(top);
+        for one in path {
+            tops[one] = Some(top);
         }
     }
-    at
+    let known = tops.into_iter().enumerate();
+    known.map(|(at, top)| top.unwrap_or(at)).collect()
 }
 
 /// 没有宽度的位置扩成后面那个字；在段末的取前面那个。
@@ -420,17 +493,11 @@ pub(super) fn manuscript(
     levels: &HashMap<(usize, u32), u32>,
 ) -> Manuscript {
     let marked = choice == RevisionChoice::AsMarks;
-    let mut base = document.clone();
-    if marked {
-        for (at, paragraph) in base.paragraphs.iter_mut().enumerate() {
-            if whole_insert(document, at).is_some() {
-                paragraph.mark = Default::default();
-                paragraph.content.push(Inline::Anchor(Anchor::Other {
-                    source: HOLD.into(),
-                }));
-            }
-        }
-    }
+    let base = if marked {
+        draft(document)
+    } else {
+        document.clone()
+    };
     let view = if marked { View::Original } else { View::Clean };
     let mut laid = base.lay_out(view);
 
@@ -452,9 +519,10 @@ pub(super) fn manuscript(
     let mut paragraphs: Vec<Laid> = Vec::new();
     let mut pieces = Vec::new();
     for (nth, one) in laid.into_iter().enumerate() {
-        let keep: Vec<_> = changes
+        let from = changes.partition_point(|change| change.0.0 < nth);
+        let keep: Vec<_> = changes[from..]
             .iter()
-            .filter(|change| change.0.0 == nth)
+            .take_while(|change| change.0.0 == nth)
             .map(|change| (change.0.1, change.0.2))
             .collect();
         let first = paragraphs.len();
@@ -467,17 +535,31 @@ pub(super) fn manuscript(
         let Some(all) = pieces.get(nth).cloned() else {
             return Vec::new();
         };
-        let last = all.end - 1;
-        all.filter_map(|at| {
-            let from = paragraphs[at].place.starts_at;
-            let to = from + utf16_len(&paragraphs[at].text);
-            let here = match start == end {
-                true => start >= from && (start < to || at == last),
-                false => start < to && end > from,
-            };
-            here.then(|| (at, start.max(from) - from, end.min(to).max(from) - from))
-        })
-        .collect()
+        // 一个位置落在哪一截：从它以前开始的最后一截。切掉的软回车那一位归前一截的末尾。
+        let place = |at: u32| {
+            let after = paragraphs[all.clone()].partition_point(|one| one.place.starts_at <= at);
+            let nth = all.start + after.saturating_sub(1);
+            let one = &paragraphs[nth];
+            let within = (at - one.place.starts_at).min(utf16_len(&one.text));
+            (nth, within, within)
+        };
+        if start == end {
+            return vec![place(start)];
+        }
+        let mut covered: Vec<Span> = all
+            .clone()
+            .filter_map(|at| {
+                let from = paragraphs[at].place.starts_at;
+                let to = from + utf16_len(&paragraphs[at].text);
+                let here = start < to && end > from;
+                here.then(|| (at, start.max(from) - from, end.min(to) - from))
+            })
+            .collect();
+        // 只盖着切掉的那个回车的，挂在切口上。
+        if covered.is_empty() {
+            covered.push(place(start));
+        }
+        covered
     };
 
     let suggestions = changes
@@ -499,8 +581,7 @@ pub(super) fn manuscript(
         .collect();
 
     let mut answers: HashMap<usize, Vec<usize>> = HashMap::new();
-    for at in 0..document.comments.len() {
-        let above = top(document, at);
+    for (at, above) in tops(document).into_iter().enumerate() {
         if above != at {
             answers.entry(above).or_default().push(at);
         }
@@ -553,17 +634,20 @@ pub(super) fn manuscript(
         }
     }
 
+    // 章和段都按原件的先后，一路往后找。
+    let mut cursor = 0;
     let mut openings: Vec<Opening> = chapters
         .into_iter()
         .filter_map(|chapter| {
-            let at = paragraphs.iter().position(|one| {
+            let rest = &paragraphs[cursor..];
+            cursor += rest.iter().position(|one| {
                 one.part == Part::Body
                     && (one.from.contains(&chapter.from) && one.place.piece >= chapter.piece
                         || one.from.first().is_some_and(|&from| from > chapter.from))
             })?;
-            let title = (paragraphs[at].text.trim() != chapter.title).then_some(chapter.title);
+            let title = (paragraphs[cursor].text.trim() != chapter.title).then_some(chapter.title);
             Some(Opening {
-                paragraph: at,
+                paragraph: cursor,
                 title,
             })
         })
