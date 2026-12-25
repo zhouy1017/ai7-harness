@@ -863,7 +863,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo build --locked -p ai7-service && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell && cargo test --locked -p ai7-tests --test fast",
       "card_path": "tasks/cards/T-200.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-201",
@@ -891,7 +891,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript edit:: && cargo test --locked -p ai7-tests --test fast edit:: && pnpm --dir web exec playwright test --project=chromium tests/manuscript",
       "card_path": "tasks/cards/T-201.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-202",
@@ -923,7 +923,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx import:: && cargo test --locked -p ai7-tests --test fast word_import:: && pnpm --dir web exec playwright test --project=chromium tests/import",
       "card_path": "tasks/cards/T-202.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-203",
