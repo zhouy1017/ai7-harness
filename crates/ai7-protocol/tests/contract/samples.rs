@@ -36,6 +36,7 @@ fn edit_changes() -> Vec<EditChange> {
             at: 4,
             new: id(16),
             kept: Half::Front,
+            before_anchors: true,
         },
         EditChange::Merge {
             front: id(3),
