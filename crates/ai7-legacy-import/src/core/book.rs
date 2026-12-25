@@ -27,7 +27,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{
-    ImportError, STAGE, Step, Tally, attempt, base, book_store, check,
+    Alive, ImportError, STAGE, Step, Tally, attempt, base, book_store, check,
     house::{self, save_rules, save_setting},
     map,
     old::{Old, Row, file_hash, hex},
@@ -44,9 +44,15 @@ struct Book<'a> {
     manuscript: ManuscriptId,
     /// 书稿在旧库里的号和它那条分支。没有书稿的书是空的。
     old_manuscript: Option<(String, String)>,
+    alive: Alive<'a>,
 }
 
 impl Book<'_> {
+    /// 一本书做到一半要不要停。停下时事务整个退掉。
+    fn tick(&self) -> Result<(), ImportError> {
+        check((self.alive)())
+    }
+
     fn branch(&self) -> &str {
         self.old_manuscript
             .as_ref()
@@ -75,8 +81,10 @@ pub(super) fn import(
     row: &Row,
     nth: u32,
     go_on: &mut dyn FnMut(Step) -> bool,
+    alive: Alive<'_>,
     tally: &mut Tally,
 ) -> Result<(), ImportError> {
+    check(alive())?;
     let (Some(old_id), Some(title), false) = (row.get("book_id"), row.get("title"), row.broken)
     else {
         tally.lost("books", "这本书的书目读不出来", 1);
@@ -131,6 +139,7 @@ pub(super) fn import(
             None => map::own_id(&old.source, "bookless-manuscript", old_id),
         },
         old_manuscript,
+        alive,
     };
 
     let mut written = match &state {
@@ -196,6 +205,7 @@ fn create(
         original: first.map(|source| source.file.as_path()),
     };
     let mut stopped = None;
+    book.tick()?;
     let done = books::create_with(book.shelf, &new, |write| {
         let filled =
             fill(book, write, &paragraphs, &current, &sources, &mut tally).and_then(|()| {
@@ -247,6 +257,7 @@ fn fill(
         )? {
             tally.merged("manuscript_blocks", &row.key());
             let old = row.text("block_id");
+            book.tick()?;
             book.map(
                 write,
                 "manuscript_blocks",
@@ -297,7 +308,7 @@ fn stored(book: &Book<'_>, digest: &str) -> Result<Option<(Hash, PathBuf, String
         return Ok(None);
     }
     let file = book.old.preserved.join("objects").join(key);
-    match file_hash(&file) {
+    match file_hash(&file, book.alive) {
         Ok(hash) if hex(&hash) == digest => Ok(Some((hash, file, row))),
         Ok(_) => Ok(None),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -313,6 +324,7 @@ fn sources(book: &Book<'_>, tally: &mut Tally) -> Result<Vec<Original>, ImportEr
         "WHERE book_id = ?1 ORDER BY created_at, source_version_id",
         [&book.old_id],
     )? {
+        book.tick()?;
         let old_id = row.text("source_version_id");
         let original = stored(book, row.text("object_digest"))?;
         let Some((hash, file, object)) = original.filter(|_| !row.broken) else {
@@ -380,6 +392,7 @@ fn add_sources(
     tally: &mut Tally,
 ) -> Result<(), ImportError> {
     for source in sources {
+        book.tick()?;
         books::keep_original(book.shelf, book.id, &source.file, &source.hash)?;
         if let Some((hash, file)) = &source.converted {
             books::keep_original(book.shelf, book.id, file, hash)?;

@@ -3,13 +3,14 @@
 //! 导入开了头、还没做完的，在本社库里记一项只留本机的设置，重启以后编辑看得到、接得上。
 
 use std::{
+    cell::RefCell,
     env, fs,
     path::{Path, PathBuf},
 };
 
 use ai7_legacy_import::core::{self, Category, ImportError, PreviewLine, Report, Step};
 use ai7_protocol::{
-    error::{ErrorKind, LegacyImport, ServiceError},
+    error::{Cancelled, ErrorKind, LegacyImport, ServiceError},
     message::{Area, PartitionVersion},
     ops::{
         ActData,
@@ -93,7 +94,16 @@ pub(crate) fn unfinished(library: &Connection) -> Result<Option<String>, Service
 
 pub(crate) fn preview(job: &mut Job, request: &LegacyFolder) -> Result<ActData, ServiceError> {
     job.trial.step();
-    let preview = core::preview(&job.books.shelf, Path::new(&request.folder)).map_err(stopped)?;
+    let books = job.books.clone();
+    let job = RefCell::new(job);
+    let alive = || job.borrow_mut().alive();
+    let preview = core::preview_watched(&books.shelf, Path::new(&request.folder), &alive).map_err(
+        // 预览什么也不写，叫停就是叫停，不用提接着做。
+        |error| match error.code {
+            "LEGACY_CANCELLED" => ErrorKind::Cancelled(Cancelled::NothingWritten).into(),
+            _ => stopped(error),
+        },
+    )?;
     let core::Preview {
         revision,
         books,
@@ -125,7 +135,9 @@ pub(crate) fn import(job: &mut Job, request: &LegacyFolder) -> Result<ActData, S
     let books = job.books.clone();
     let value = serde_json::json!({ "folder": request.folder }).to_string();
     let mut unrecorded = None;
-    let done = core::import_with(&books.shelf, Path::new(&request.folder), &mut |step| {
+    let shared = RefCell::new(&mut *job);
+    let alive = || shared.borrow_mut().alive();
+    let mut go_on = |step| {
         // 旧库打得开、原件抄好了才算开了头。
         if step == Step::Preserved {
             let value = value.clone();
@@ -144,9 +156,12 @@ pub(crate) fn import(job: &mut Job, request: &LegacyFolder) -> Result<ActData, S
                 return false;
             }
         }
-        job.progress(position(step), None);
+        let mut job = shared.borrow_mut();
+        job.beat();
         !job.stopped()
-    });
+    };
+    let folder = Path::new(&request.folder);
+    let done = core::import_watched(&books.shelf, folder, &mut go_on, &alive);
     // 导了一半停下的也要让界面去读新的。
     changed(job);
     if let Some(error) = unrecorded {
@@ -160,17 +175,6 @@ pub(crate) fn import(job: &mut Job, request: &LegacyFolder) -> Result<ActData, S
             .map_err(not_written)
     })?;
     Ok(ActData::LegacyImport(converted(report)))
-}
-
-/// 进度只增不减：抄好原件是 1，本社的是 2，第 n 本书依次是 3n、3n+1、3n+2。
-fn position(step: Step) -> u32 {
-    match step {
-        Step::Preserved => 1,
-        Step::HouseWritten => 2,
-        Step::BookFilled(nth) => 3 * nth,
-        Step::BookWritten(nth) => 3 * nth + 1,
-        Step::BookDone(nth) => 3 * nth + 2,
-    }
 }
 
 /// 书目和本社规则变了。读不出版本号就不通知，界面下次读时自然看到。

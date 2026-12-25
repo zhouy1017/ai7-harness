@@ -18,7 +18,11 @@ use ai7_protocol::{
     message::*,
     ops::{ReadData, ReadOp, WriteOp, manuscript::*, system::DataState},
 };
-use ai7_store::queue::DataDir;
+use ai7_store::{
+    migrate::{self, Format, LIBRARY, Target},
+    queue::DataDir,
+};
+use rusqlite::Connection;
 
 struct Service {
     child: Child,
@@ -223,6 +227,54 @@ fn only_book(dir: &Path) -> PathBuf {
 
 fn finish(dir: PathBuf) {
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// 关软件时正在升级大库：壳发完收尾、等 `Limits::close_grace`（5 秒）还没走就结束它。
+/// 这里让它停在升级里（等着写锁）时强杀：原件还是旧格式那一份，下次启动从头升级。
+/// 改格式改到一半强杀见 `ai7-tests` 的 `store::kill::migration_killed`。
+#[test]
+fn a_kill_during_an_upgrade_leaves_the_old_library_and_the_next_start_redoes_it() {
+    const OLD: Format = Format {
+        migrations: &[LIBRARY.migrations[0], LIBRARY.migrations[1]],
+        ..LIBRARY
+    };
+    let dir = ai7_tests::new_data_dir();
+    let library = dir.join("library.sqlite");
+    let target = Target {
+        path: &library,
+        copies: &dir.join("copies"),
+        low_water: 0,
+    };
+    drop(migrate::open(&target, &OLD, Some("本社库"), &mut |_| {}).unwrap());
+    let version = || -> u32 {
+        Connection::open(&library)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    };
+    let old = version();
+    assert!(old < LIBRARY.latest());
+
+    // 占着写锁，让它停在升级里。
+    let busy = Connection::open(&library).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut service = Service::start(&dir, None);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(service.input.take());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        service.child.try_wait().unwrap().is_none(),
+        "升级没完不自己走"
+    );
+    service.kill();
+    drop(busy);
+    assert_eq!(version(), old, "原件不动");
+
+    let mut service = Service::start(&dir, None);
+    service.first_page();
+    assert_eq!(service.close(), Some(exit::NORMAL));
+    assert_eq!(version(), LIBRARY.latest());
+    finish(dir);
 }
 
 #[test]

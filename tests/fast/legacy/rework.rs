@@ -1,19 +1,22 @@
 //! 独立复核找出来的几处（T-105 返工）：每一条一个测试。
 
 use std::{
+    cell::Cell,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
 
-use ai7_legacy_import::core::{Report, Step, import, import_with, preview};
+use ai7_legacy_import::core::{
+    Report, Step, import, import_watched, import_with, preview, preview_watched,
+};
 use ai7_marks::{Filter, State};
 use ai7_protocol::ids::{BookId, ManuscriptId, MarkId};
 use ai7_store::{queue::DataDir, shelf::Shelf};
 use rusqlite::Connection;
 
 use super::{
-    import::{Shelved, files, old_folder},
+    import::{Shelved, files, old_folder, same},
     open,
 };
 
@@ -607,6 +610,75 @@ fn two_imports_at_once_do_not_disturb_each_other() {
     });
     first.unwrap();
     second.unwrap();
+}
+
+/// 抄库和写书的中间也叫得停：停下不留半本书，再导一次和一次做完一样。预览停下什么也不留。
+#[test]
+fn stopping_in_the_middle_of_a_copy_or_a_book_leaves_no_half_book() {
+    let folder = old_folder("0.8.2");
+    let whole = Shelved::new();
+    // 上一步以后问了几次；每本书记下上一步是什么、建好之前一共问了几次。
+    // 抄和核的时候问几次看机器快慢，写书的时候问几次只看书里有什么。
+    let since = Cell::new(0_u32);
+    let previous = Cell::new(Step::Preserved);
+    let mut inside = Vec::new();
+    let report = import_watched(
+        &whole.shelf,
+        &folder,
+        &mut |step| {
+            if let Step::BookFilled(nth) = step {
+                inside.push((Some(previous.get()), since.get(), nth - 1));
+            }
+            previous.set(step);
+            since.set(0);
+            true
+        },
+        &|| {
+            since.set(since.get() + 1);
+            true
+        },
+    )
+    .unwrap();
+    let wanted = whole.contents();
+
+    // 刚开始抄、抄到中间、第一本和第三本各写到快完（书还没有算数）。
+    for (after, calls, books) in [(None, 1, 0), (None, 8, 0), inside[0], inside[2]] {
+        let at = format!("{after:?} 以后第 {calls} 问");
+        let new = Shelved::new();
+        let armed = Cell::new(after.is_none());
+        let left = Cell::new(calls);
+        let error = import_watched(
+            &new.shelf,
+            &folder,
+            &mut |step| {
+                armed.set(armed.get() || Some(step) == after);
+                true
+            },
+            &|| {
+                if armed.get() {
+                    left.set(left.get().saturating_sub(1));
+                }
+                left.get() > 0
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "LEGACY_CANCELLED", "{at}: {error}");
+        assert_eq!(new.books().len() as u32, books, "{at}");
+        let new = new.reopen();
+        let done = import(&new.shelf, &folder).unwrap();
+        assert_eq!(done.categories, report.categories, "{at}");
+        same(&new.contents(), &wanted, &at);
+    }
+
+    let new = Shelved::new();
+    let left = Cell::new(5_u32);
+    let error = preview_watched(&new.shelf, &folder, &|| {
+        left.set(left.get().saturating_sub(1));
+        left.get() > 0
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "LEGACY_CANCELLED");
+    assert!(new.books().is_empty());
 }
 
 /// 在 `at` 处做一个指向 `to` 的目录链接。

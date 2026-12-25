@@ -9,6 +9,8 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::Duration,
 };
 
 use ai7_store::{
@@ -18,7 +20,7 @@ use ai7_store::{
 use rusqlite::{Connection, OpenFlags, Params, types::Value};
 use sha2::{Digest as _, Sha256};
 
-use super::{ImportError, map};
+use super::{Alive, ImportError, check, map};
 
 /// 认得的库修订号。
 pub const OLDEST: u32 = 113;
@@ -27,6 +29,26 @@ pub const NEWEST: u32 = 125;
 const DATABASE: &str = "store/ai7.sqlite";
 /// 把书稿和文档分开的临时视图，和去向表一起定的。
 const VIEWS: &str = include_str!("../../../../docs/0.9/legacy-map/views.sql");
+
+/// 叫停时从读写文件的深处带出来的记号，[`ImportError::files`] 认它。
+#[derive(Debug)]
+pub(super) struct Halted;
+
+impl std::fmt::Display for Halted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("halted")
+    }
+}
+
+impl std::error::Error for Halted {}
+
+fn ask(alive: Alive<'_>) -> io::Result<()> {
+    if alive() {
+        Ok(())
+    } else {
+        Err(io::Error::other(Halted))
+    }
+}
 
 /// 打开着的旧库。
 pub struct Old {
@@ -120,14 +142,19 @@ fn check_link(link: &Path, folder: &Path, data: &Path) -> io::Result<()> {
 /// 顺着链接能抄的文件：旧库自己指着的，别的一概不碰。
 ///
 /// 库文件也可能在链接后面，所以先只抄它出来问。问不出来（库是坏的）就只有库文件，后面打开时会报。
-fn referred(folder: &Path, data: &Path, first: &Path) -> Result<BTreeSet<String>, ImportError> {
+fn referred(
+    folder: &Path,
+    data: &Path,
+    first: &Path,
+    alive: Alive<'_>,
+) -> Result<BTreeSet<String>, ImportError> {
     let mut found: BTreeSet<String> = ["", "-wal", "-journal"]
         .iter()
         .map(|suffix| format!("{DATABASE}{suffix}"))
         .chain(["store/ai7-data-version.json".to_owned()])
         .collect();
     let database = |relative: &str| relative.starts_with(DATABASE);
-    copy_tree(folder, data, &found, first, database)?;
+    copy_tree(folder, data, &found, first, database, alive)?;
     let keys = || -> rusqlite::Result<Vec<String>> {
         let db = Connection::open(first.join(DATABASE))?;
         db.prepare("SELECT relative_key FROM content_objects")?
@@ -154,10 +181,16 @@ fn database_size(folder: &Path) -> u64 {
 }
 
 /// 导入要用的磁盘：原件副本一份，打开用的库一份，新库里的原件和内容至多再一份。
-fn room_for(folder: &Path, data: &Path, through: &BTreeSet<String>) -> io::Result<u64> {
+fn room_for(
+    folder: &Path,
+    data: &Path,
+    through: &BTreeSet<String>,
+    alive: Alive<'_>,
+) -> io::Result<u64> {
     let (files, _) = list(folder, data, through)?;
     let mut all = 0;
     for relative in files {
+        ask(alive)?;
         all += fs::metadata(folder.join(relative))?.len();
     }
     Ok(all * 2 + database_size(folder))
@@ -175,50 +208,73 @@ impl Drop for Scratch {
 impl Old {
     /// 抄一份原件进数据目录，打开它。旧库不对劲时什么也不留。
     pub fn open(dir: &DataDir, folder: &Path) -> Result<Self, ImportError> {
+        Self::open_watched(dir, folder, &|| true)
+    }
+
+    /// 同 [`Old::open`]，抄和读的中间问 `alive`。
+    pub fn open_watched(
+        dir: &DataDir,
+        folder: &Path,
+        alive: Alive<'_>,
+    ) -> Result<Self, ImportError> {
         let (folder, data) = places(dir, folder)?;
         dir.check_room(database_size(&folder))?;
         let scratch = Scratch::new(&data)?;
-        let through = referred(&folder, &data, &scratch.0.join("first"))?;
+        let through = referred(&folder, &data, &scratch.0.join("first"), alive)?;
         // 原样留一份，打开的又是一份，新库里还要放下原件和内容。
-        let room = room_for(&folder, &data, &through).map_err(ImportError::files)?;
+        let room = room_for(&folder, &data, &through, alive).map_err(ImportError::files)?;
         dir.check_room(room)?;
         let copy = scratch.0.join("copy");
         let (snapshot, renamed, skipped_links) =
-            copy_tree(&folder, &data, &through, &copy, |_| true)?;
-        let mut old = Self::read(scratch, &copy, skipped_links)?;
+            copy_tree(&folder, &data, &through, &copy, |_| true, alive)?;
+        let mut old = Self::read(scratch, &copy, skipped_links, alive)?;
         old.source = old.identify(&snapshot)?;
-        old.preserved = keep(&data, &old.source, &snapshot, &renamed, &copy)?;
+        old.preserved = keep(&data, &old.source, &snapshot, &renamed, &copy, alive)?;
         old.snapshot = snapshot;
         Ok(old)
     }
 
     /// 只看不导：只抄库文件，什么也不留下。返回打开的库和导入要用的磁盘字节数。
     pub fn peek(dir: &DataDir, folder: &Path) -> Result<(Self, u64), ImportError> {
+        Self::peek_watched(dir, folder, &|| true)
+    }
+
+    /// 同 [`Old::peek`]，抄和读的中间问 `alive`。
+    pub fn peek_watched(
+        dir: &DataDir,
+        folder: &Path,
+        alive: Alive<'_>,
+    ) -> Result<(Self, u64), ImportError> {
         let (folder, data) = places(dir, folder)?;
         dir.check_room(database_size(&folder))?;
         let scratch = Scratch::new(&data)?;
-        let through = referred(&folder, &data, &scratch.0.join("first"))?;
-        let room = room_for(&folder, &data, &through).map_err(ImportError::files)?;
+        let through = referred(&folder, &data, &scratch.0.join("first"), alive)?;
+        let room = room_for(&folder, &data, &through, alive).map_err(ImportError::files)?;
         let copy = scratch.0.join("copy");
         let database = |relative: &str| relative.starts_with(DATABASE);
-        let (_, _, skipped_links) = copy_tree(&folder, &data, &through, &copy, database)?;
-        let mut old = Self::read(scratch, &copy, skipped_links)?;
+        let (_, _, skipped_links) = copy_tree(&folder, &data, &through, &copy, database, alive)?;
+        let mut old = Self::read(scratch, &copy, skipped_links, alive)?;
         old.source = old.identify("")?;
         Ok((old, room))
     }
 
     /// 打开抄好的库文件。打开的是另一份：数据库会并日志、改 `-shm`，抄下来的原件那一份不能动。
-    fn read(scratch: Scratch, copy: &Path, skipped_links: u64) -> Result<Self, ImportError> {
+    fn read(
+        scratch: Scratch,
+        copy: &Path,
+        skipped_links: u64,
+        alive: Alive<'_>,
+    ) -> Result<Self, ImportError> {
         let work = scratch.0.join("open");
         fs::create_dir_all(&work).map_err(ImportError::files)?;
         for suffix in ["", "-wal", "-journal"] {
             let from = copy.join(format!("{DATABASE}{suffix}"));
             if from.is_file() {
-                fs::copy(&from, work.join(format!("ai7.sqlite{suffix}")))
+                copy_file(&from, &work.join(format!("ai7.sqlite{suffix}")), alive)
                     .map_err(ImportError::files)?;
             }
         }
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             work.join("ai7.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
@@ -239,10 +295,7 @@ impl Old {
                 .iter()
                 .any(|start| line.starts_with(start))
         };
-        let damaged = db
-            .prepare("PRAGMA quick_check")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+        let damaged = quick_check(&mut db, alive)?
             .iter()
             .any(|line| line != "ok" && !one_row(line));
         if damaged {
@@ -366,6 +419,29 @@ impl Old {
     }
 }
 
+/// 大库核一遍要好几秒，中间没有地方能插话：放到另一个线程做，这边接着问，要停就打断它。
+fn quick_check(db: &mut Connection, alive: Alive<'_>) -> Result<Vec<String>, ImportError> {
+    let interrupt = db.get_interrupt_handle();
+    thread::scope(|scope| {
+        let checking = scope.spawn(move || -> rusqlite::Result<Vec<String>> {
+            db.prepare("PRAGMA quick_check")?
+                .query_map([], |row| row.get(0))?
+                .collect()
+        });
+        let mut stopped = false;
+        while !checking.is_finished() {
+            stopped = stopped || !alive();
+            if stopped {
+                interrupt.interrupt();
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        let found = checking.join().expect("核对的线程出了未处理的错误");
+        check(!stopped)?;
+        Ok(found?)
+    })
+}
+
 /// 旧库里的一行。
 #[derive(Debug, Default)]
 pub struct Row {
@@ -424,10 +500,11 @@ impl Row {
 }
 
 /// 文件内容的 SHA-256。
-pub(super) fn file_hash(path: &Path) -> io::Result<Hash> {
+pub(super) fn file_hash(path: &Path, alive: Alive<'_>) -> io::Result<Hash> {
     let mut file = File::open(path)?;
     let (mut digest, mut chunk) = (Sha256::new(), vec![0; 256 * 1024]);
     loop {
+        ask(alive)?;
         match file.read(&mut chunk)? {
             0 => return Ok(digest.finalize().into()),
             read => digest.update(&chunk[..read]),
@@ -491,6 +568,7 @@ fn copy_tree(
     through: &BTreeSet<String>,
     to: &Path,
     wanted: impl Fn(&str) -> bool,
+    alive: Alive<'_>,
 ) -> Result<(String, BTreeMap<String, String>, u64), ImportError> {
     let list = || {
         list(from, data, through).map(|(mut found, links)| {
@@ -510,7 +588,7 @@ fn copy_tree(
         let target = to.join(&kept);
         let parent = target.parent().expect("在抄的目录里");
         fs::create_dir_all(parent).map_err(ImportError::files)?;
-        let hash = copy_file(&from.join(relative), &target).map_err(ImportError::files)?;
+        let hash = copy_file(&from.join(relative), &target, alive).map_err(ImportError::files)?;
         digest = digest.text(relative).hash(&hash);
         hashes.push(hash);
     }
@@ -518,7 +596,7 @@ fn copy_tree(
         return Err(ImportError::in_use());
     }
     for (relative, hash) in files.iter().zip(hashes) {
-        if file_hash(&from.join(relative)).map_err(ImportError::files)? != hash {
+        if file_hash(&from.join(relative), alive).map_err(ImportError::files)? != hash {
             return Err(ImportError::in_use());
         }
     }
@@ -526,11 +604,12 @@ fn copy_tree(
 }
 
 /// 抄一个文件并落盘，返回内容摘要。抄好的那份再读一遍核对。
-fn copy_file(from: &Path, to: &Path) -> io::Result<Hash> {
+fn copy_file(from: &Path, to: &Path, alive: Alive<'_>) -> io::Result<Hash> {
     let mut source = File::open(from)?;
     let mut out = File::create(to)?;
     let (mut digest, mut chunk) = (Sha256::new(), vec![0; 256 * 1024]);
     loop {
+        ask(alive)?;
         let read = source.read(&mut chunk)?;
         if read == 0 {
             break;
@@ -541,7 +620,7 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<Hash> {
     out.sync_all()?;
     drop(out);
     let hash: Hash = digest.finalize().into();
-    if file_hash(to)? != hash {
+    if file_hash(to, alive)? != hash {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(hash)
@@ -604,6 +683,7 @@ fn keep(
     snapshot: &str,
     renamed: &BTreeMap<String, String>,
     copy: &Path,
+    alive: Alive<'_>,
 ) -> Result<PathBuf, ImportError> {
     let parent = data.join("legacy").join(source);
     fs::create_dir_all(&parent).map_err(ImportError::files)?;
@@ -614,7 +694,7 @@ fn keep(
     }
     let kept = parent.join(snapshot);
     if kept.exists() {
-        if same_tree(&kept, copy).map_err(ImportError::files)? {
+        if same_tree(&kept, copy, alive).map_err(ImportError::files)? {
             return Ok(kept);
         }
         // 原来那份缺了或坏了，挪开留着，放上这一份好的。
@@ -628,7 +708,7 @@ fn keep(
     Ok(kept)
 }
 
-fn same_tree(kept: &Path, fresh: &Path) -> io::Result<bool> {
+fn same_tree(kept: &Path, fresh: &Path, alive: Alive<'_>) -> io::Result<bool> {
     // 副本里没有链接。
     let files = |folder: &Path| list(folder, folder, &BTreeSet::new()).map(|found| found.0);
     let wanted = files(fresh)?;
@@ -636,7 +716,7 @@ fn same_tree(kept: &Path, fresh: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     for relative in wanted {
-        if file_hash(&kept.join(&relative))? != file_hash(&fresh.join(&relative))? {
+        if file_hash(&kept.join(&relative), alive)? != file_hash(&fresh.join(&relative), alive)? {
             return Ok(false);
         }
     }

@@ -191,6 +191,16 @@ const ERROR_TEXTS: {
       impact: "可能已经存上，也可能没有。",
       action: "点“查一下结果”。不会重复保存。",
     },
+    unanswered: {
+      what: "还不知道刚才那件事办成了没有。",
+      impact: "可能已经办了，也可能没有。",
+      action: "请先查一下现在的情况，再决定要不要重做。",
+    },
+    import_unfinished: {
+      what: "导入中途停下了，还不知道做到哪里。",
+      impact: "已经导进来的都在，旧库没有动过。",
+      action: "再开始一次导入，会接着上次做。",
+    },
   },
   NOT_IMPLEMENTED: {
     stub: {

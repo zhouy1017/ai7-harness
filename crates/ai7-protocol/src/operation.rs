@@ -32,7 +32,7 @@ pub enum OperationKind {
     /// 核对备份包。可以取消。
     #[serde(rename = "backup.verify")]
     BackupVerify,
-    /// 导入旧库以前的预览。停不下来，取消只是不要它的结果了。
+    /// 导入旧库以前的预览。可以取消，什么也不留下。总数不知道。
     #[serde(rename = "legacy.preview")]
     LegacyPreview,
     /// 导入旧库。可以叫停，再开始接着做。进度只增不减，总数不知道。

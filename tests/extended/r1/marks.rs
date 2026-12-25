@@ -142,9 +142,8 @@ fn marks_are_read_within_budget_and_reading_does_not_hold_writing() {
         });
         println!("{total} 条标记：一屏 {paged:?}，计数 {counted:?}，写最慢 {slowest_write:?}");
         assert!(paged < BUDGET, "{total}: 一屏 {paged:?}");
-        // 各项计数的上限按 5,000 条定（FR-REV-059）。50,000 条时调试版约 0.3 秒，超过单页预算，
-        // 要改的在 `ai7-marks`，这里只打印不断言。
-        if total == 5_000 {
+        // 5 万条计数的预算按优化构建量（2026-12-25 裁决）。调试构建慢好几倍，只量 5,000 条的。
+        if total == 5_000 || !cfg!(debug_assertions) {
             assert!(counted < BUDGET, "{total}: 计数 {counted:?}");
         }
         assert!(slowest_write < BUDGET, "{total}: 写 {slowest_write:?}");

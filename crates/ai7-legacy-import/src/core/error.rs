@@ -85,6 +85,12 @@ impl ImportError {
     pub(super) fn files(error: io::Error) -> Self {
         if error
             .get_ref()
+            .is_some_and(|inner| inner.is::<super::old::Halted>())
+        {
+            return Self::cancelled();
+        }
+        if error
+            .get_ref()
             .is_some_and(|inner| inner.is::<super::old::BadLink>())
         {
             return Self::new(

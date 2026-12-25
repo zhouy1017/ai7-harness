@@ -10,6 +10,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use ai7_model::{http::Secret, vault::VaultError};
@@ -51,13 +52,34 @@ pub(crate) struct Job {
     stopped: Arc<AtomicBool>,
     running: Running,
     told: Option<Progress>,
+    /// 说不出总数的活动过几下，和上一下是什么时候。
+    beats: u32,
+    beat: Instant,
 }
+
+/// 说不出做到百分之几的长活，隔这么久让进度动一下。要求是至少每秒一次。
+const BEAT: Duration = Duration::from_millis(250);
 
 impl Job {
     /// 走到了一步：磨蹭（只在测试里），看有没有叫停。
     pub(crate) fn stopped(&self) -> bool {
         self.trial.step();
         self.stopped.load(Ordering::Acquire)
+    }
+
+    /// 长活中间反复问的“还要不要做”。问得很勤，隔一阵才动一下进度。
+    pub(crate) fn alive(&mut self) -> bool {
+        if self.beat.elapsed() >= BEAT {
+            self.beat();
+        }
+        !self.stopped.load(Ordering::Acquire)
+    }
+
+    /// 总数说不出来时的进度：只增不减，动了就是还在做。
+    pub(crate) fn beat(&mut self) {
+        self.beat = Instant::now();
+        self.beats += 1;
+        self.progress(self.beats, None);
     }
 
     /// 报进度。和上次一样的不再报。
@@ -100,23 +122,22 @@ impl Acts {
             ActOp::BackupWrite(request) => {
                 let kind = OperationKind::BackupWrite;
                 let work = move |job: &mut Job| backup::write(job, &request);
-                return self.long(id, stop, kind, true, work).await;
+                return self.long(id, stop, kind, work).await;
             }
             ActOp::BackupVerify(request) => {
                 let kind = OperationKind::BackupVerify;
                 let work = move |job: &mut Job| backup::verify(job, &request);
-                return self.long(id, stop, kind, true, work).await;
+                return self.long(id, stop, kind, work).await;
             }
             ActOp::LegacyPreview(request) => {
                 let kind = OperationKind::LegacyPreview;
                 let work = move |job: &mut Job| legacy::preview(job, &request);
-                // 导入那一层的预览没有停的办法。
-                return self.long(id, stop, kind, false, work).await;
+                return self.long(id, stop, kind, work).await;
             }
             ActOp::LegacyImport(request) => {
                 let kind = OperationKind::LegacyImport;
                 let work = move |job: &mut Job| legacy::import(job, &request);
-                return self.long(id, stop, kind, true, work).await;
+                return self.long(id, stop, kind, work).await;
             }
         };
         self.answer(id, done);
@@ -127,7 +148,6 @@ impl Acts {
         id: RequestId,
         mut stop: Stop,
         kind: OperationKind,
-        stoppable: bool,
         work: impl FnOnce(&mut Job) -> Result<ActData, ServiceError> + Send + 'static,
     ) {
         let books = tokio::select! {
@@ -141,7 +161,7 @@ impl Acts {
         };
 
         let stopped = Arc::new(AtomicBool::new(false));
-        let stopper = stoppable.then(|| Stopper::Flag(stopped.clone()));
+        let stopper = Some(Stopper::Flag(stopped.clone()));
         let mut job = Job {
             books,
             events: self.events.clone(),
@@ -149,6 +169,8 @@ impl Acts {
             stopped,
             running: Running::start(self.events.clone(), kind, stopper),
             told: None,
+            beats: 0,
+            beat: Instant::now(),
         };
         let operation = job.running.id();
         let (tell, mut told) = oneshot::channel();
@@ -167,12 +189,6 @@ impl Acts {
         let done = tokio::select! {
             done = &mut told => done,
             _ = stop.cancelled() => {
-                if !stoppable {
-                    // 先回话，它照样做完。
-                    self.answer(id, Err(cancelled()));
-                    let _ = told.await;
-                    return;
-                }
                 self.events.activity.cancel_own(operation).await;
                 told.await
             }

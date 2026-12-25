@@ -136,6 +136,10 @@ reasons! {
     OutcomeUnknown {
         /// 写入已经交出去，没等到回执。
         NoReceipt,
+        /// 交给服务办的事没等到结果，服务就没了：可能办了，也可能没办。先查状态。
+        Unanswered,
+        /// 导入做到哪一步不知道。已经导进来的都在，再导一次会接着做。
+        ImportUnfinished,
     }
     NotImplemented {
         Stub,
@@ -256,7 +260,9 @@ impl From<ErrorKind> for ServiceError {
                 (N::ChooseAnotherPackage, false, S::Request)
             }
             K::StorageFailed(_) => (N::RestartApp, false, S::Service),
-            K::OutcomeUnknown(_) => (N::CheckResult, true, S::Request),
+            K::OutcomeUnknown(OutcomeUnknown::NoReceipt) => (N::CheckResult, true, S::Request),
+            K::OutcomeUnknown(OutcomeUnknown::Unanswered) => (N::CheckStatus, false, S::Request),
+            K::OutcomeUnknown(OutcomeUnknown::ImportUnfinished) => (N::Retry, true, S::Request),
             K::NotImplemented(_) => (N::Dismiss, false, S::Request),
             K::CredentialFailed(reason) => {
                 use CredentialFailed as C;

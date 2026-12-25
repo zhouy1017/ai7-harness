@@ -2,13 +2,13 @@
 //!
 //! 只读：新库里一个字也不写，旧库只抄库文件出来看，看完删掉。
 
-use std::{path::Path, sync::PoisonError};
+use std::path::Path;
 
 use ai7_protocol::ids::BookId;
 use ai7_store::shelf::Shelf;
 use serde::Serialize;
 
-use super::{ImportError, Report, STAGE, Tally, house, map, old::Old, turn};
+use super::{Alive, ImportError, Report, STAGE, Tally, check, house, map, old::Old, turn, wait};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PreviewLine {
@@ -40,11 +40,21 @@ pub struct Preview {
 }
 
 pub fn preview(shelf: &Shelf, folder: &Path) -> Result<Preview, ImportError> {
+    preview_watched(shelf, folder, &|| true)
+}
+
+/// 同 [`preview`]，做的中间问 `alive`，停下什么也不留。
+pub fn preview_watched(
+    shelf: &Shelf,
+    folder: &Path,
+    alive: Alive<'_>,
+) -> Result<Preview, ImportError> {
     let turn = turn(shelf);
-    let _running = turn.lock().unwrap_or_else(PoisonError::into_inner);
-    let (old, needed_bytes) = Old::peek(shelf.dir(), folder)?;
+    let _running = wait(&turn, alive)?;
+    let (old, needed_bytes) = Old::peek_watched(shelf.dir(), folder, alive)?;
     // 什么都还没导时的对账：要导的那几类总数就是会带的条数。
     let report = Report::build(&old, &Tally::new(STAGE))?;
+    check(alive())?;
     let books = books(shelf, &old)?;
     let new = serde_json::to_string(&books.new).expect("旧号都能写成 JSON");
     let manuscripts = old.rows(

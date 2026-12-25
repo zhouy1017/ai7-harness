@@ -18,7 +18,7 @@ use ai7_protocol::{
     ids::RequestId,
     message::{Call, ClientMessage, EventBody, Outcome, ServerMessage, ServiceResponse},
     operation::OperationStatus,
-    write::{Interruption, WriteProgress, interrupted_write},
+    write::{Interruption, WriteProgress, interrupted_act, interrupted_write},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -117,7 +117,10 @@ struct Link {
 pub(crate) struct Unanswered {
     id: RequestId,
     pub op: &'static str,
+    /// 做到没做到可能说不准：写入和办事。
     pub write: bool,
+    /// 办事类请求断掉时回什么，按操作定。
+    act: Option<ServiceError>,
     pub since: Instant,
     /// 问的那个页面还在不在。
     wanted: bool,
@@ -226,7 +229,11 @@ impl Service {
             link.unanswered.push(Unanswered {
                 id: request.id,
                 op,
-                write: matches!(request.call, Call::Write { .. }),
+                write: !matches!(request.call, Call::Read { .. }),
+                act: match &request.call {
+                    Call::Act { op, .. } => Some(interrupted_act(op)),
+                    _ => None,
+                },
                 since: Instant::now(),
                 wanted: true,
             });
@@ -283,7 +290,10 @@ impl Service {
             } else {
                 WriteProgress::NotWritten
             };
-            let outcome = interrupted_write(progress, Interruption::ServiceLost);
+            let outcome = match one.act {
+                Some(error) => Outcome::Failed { error },
+                None => interrupted_write(progress, Interruption::ServiceLost),
+            };
             link.show(&ServerMessage::Response(ServiceResponse { id, outcome }));
         }
         if link.welcome.is_some() {

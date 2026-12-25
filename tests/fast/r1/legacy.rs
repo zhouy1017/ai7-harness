@@ -132,7 +132,7 @@ async fn a_folder_that_will_not_do_says_why_and_nothing_is_left_to_resume() {
 }
 
 #[tokio::test]
-async fn a_preview_that_is_no_longer_wanted_answers_at_once() {
+async fn a_preview_that_is_no_longer_wanted_is_stopped() {
     let old = old_library("0.7.0");
     let mut slow = options(&ai7_tests::new_data_dir());
     slow.trial.slow_steps = Some(Duration::from_millis(1500));
@@ -141,10 +141,9 @@ async fn a_preview_that_is_no_longer_wanted_answers_at_once() {
     client.operation(OperationKind::LegacyPreview).await;
     client.cancel(CancelTarget::Request(id)).await;
     assert_eq!(client.done(id).await, Err(cancelled()));
-    // 它停不下来，照样做完。
     assert_eq!(
         client.ended(OperationKind::LegacyPreview).await,
-        OperationEnd::Succeeded
+        OperationEnd::Cancelled
     );
     client.close().await;
 }
@@ -164,15 +163,14 @@ async fn an_import_is_stopped_shown_as_unfinished_and_resumed() {
     let id = client.send_act(ActOp::LegacyImport(folder(&old))).await;
     let started = client.operation(OperationKind::LegacyImport).await;
     // 等到旧库抄好，导入开了头。
-    while client
-        .operation(OperationKind::LegacyImport)
-        .await
-        .progress()
-        .done
-        == 0
-    {}
+    let now = loop {
+        let now = find(&mut client, None).await.unwrap();
+        if now.unfinished.is_some() {
+            break now;
+        }
+        client.operation(OperationKind::LegacyImport).await;
+    };
     client.edit("自拟的书", "新").await;
-    let now = find(&mut client, None).await.unwrap();
     assert_eq!(now.unfinished.as_deref(), old.to_str());
     client.cancel(CancelTarget::Operation(started.id())).await;
     let error = client.done(id).await.unwrap_err();
