@@ -1,9 +1,24 @@
-import { type CDPSession, expect, type Page, test } from "@playwright/test";
+import {
+  type BrowserContext,
+  type CDPSession,
+  expect,
+  type Page,
+  test,
+} from "@playwright/test";
 
-// 两种条数各开一页，只开一次，先热身，再轮着量，逐轮相比。只算页面线程自己用掉的时间，
-// 机器上别的事抢得少。两边视野里的标记一样多，都在打字的那几段上，差别只在视野外。
+// 两种条数各开一页，先热身，再轮着量。只算页面线程自己用掉的时间。两边视野里的标记一样多，
+// 都在打字的那几段上，差别只在视野外。
+//
+// 比的是两边的下限：各取最快的几轮。机器忙、即时编译没走完，只会让某几轮偏慢，不会更快；
+// 真的随条数变慢，下限本身就高。超了不当场算数：也可能是哪一页从头到尾都偏慢（比如被系统排到
+// 慢的核上），换一对新页面接着量。贴着线的也接着量：一对页面量出的数还会晃几个百分点。量过的
+// 样本都留着一起算，多量压不掉真的变慢。
 
-const ROUNDS = 5;
+const ROUNDS = 6;
+const FASTEST = 3;
+const PAIRS = 4;
+/** 比要求低出这么多才算看清了，不用再量。 */
+const CLEAR = 0.05;
 
 async function busy(cdp: CDPSession): Promise<number> {
   const { metrics } = await cdp.send("Performance.getMetrics");
@@ -92,31 +107,59 @@ async function once({ page, cdp, length }: Side) {
   return { keys, scrolling };
 }
 
-test("5,000 条标记时按键耗时和 100 条相差不超过一成", async ({ context }) => {
-  test.setTimeout(120_000);
-  const [first, second] = [await context.newPage(), await context.newPage()];
-  const sides = [await ready(first, 100), await ready(second, 5000)] as const;
-  for (const side of sides) await once(side);
-  const spent: [Spent[], Spent[]] = [[], []];
+/** 开一对新页面量几轮，样本记到 `spent` 里。 */
+async function sample(
+  context: BrowserContext,
+  spent: [Spent[], Spent[]],
+  pair: number,
+) {
+  // 哪一种先开也轮着换。
+  const order = pair % 2 ? ([1, 0] as const) : ([0, 1] as const);
+  const sides: Side[] = [];
+  for (const which of order) {
+    sides[which] = await ready(await context.newPage(), [100, 5000][which]!);
+  }
+  for (const which of order) await once(sides[which]!);
   for (let round = 0; round < ROUNDS; round += 1) {
     // 轮流先量，先量后量的偏差两边摊平。
     for (const which of round % 2 ? ([1, 0] as const) : ([0, 1] as const)) {
-      spent[which].push(await once(sides[which]));
+      spent[which].push(await once(sides[which]!));
     }
   }
-  // 每一轮里两边前后脚量的，先逐轮相比再取中间那个：机器一时忙一时闲，只坏掉一两轮。
-  const middle = (what: keyof Spent) => {
-    const [few, many] = spent;
-    const ratios = many.map((one, round) => one[what] / few[round]![what]);
-    return ratios.sort((a, b) => a - b)[ratios.length >> 1]!;
-  };
-  // 一成是按键的要求。滚动一次花的时间短，抖得大一些。
-  for (const [what, most] of [
-    ["keys", 1.1],
-    ["scrolling", 1.2],
-  ] as const) {
-    const ratio = middle(what);
-    console.log(`${what} 耗时 5000 条 / 100 条 = ${ratio.toFixed(2)}`);
-    expect(ratio, what).toBeLessThan(most);
+  for (const side of sides) await side.page.close();
+}
+
+/** 5,000 条那边最快几轮的和，比 100 条那边的。 */
+function ratio([few, many]: [Spent[], Spent[]], what: keyof Spent): number {
+  const floor = (all: Spent[]) =>
+    all
+      .map((one) => one[what])
+      .sort((a, b) => a - b)
+      .slice(0, FASTEST)
+      .reduce((sum, one) => sum + one, 0);
+  return floor(many) / floor(few);
+}
+
+// 一成是按键的要求。滚动一次花的时间短，抖得大一些。
+const MOST = { keys: 1.1, scrolling: 1.2 } as const;
+
+test("5,000 条标记时按键耗时和 100 条相差不超过一成", async ({ context }) => {
+  test.setTimeout(600_000);
+  const spent: [Spent[], Spent[]] = [[], []];
+  const within = (spare: number) =>
+    ratio(spent, "keys") < MOST.keys - spare &&
+    ratio(spent, "scrolling") < MOST.scrolling - spare;
+  for (let pair = 0; pair < PAIRS; pair += 1) {
+    await sample(context, spent, pair);
+    for (const what of ["keys", "scrolling"] as const) {
+      const now = ratio(spent, what).toFixed(2);
+      console.log(`第 ${pair + 1} 对页面后，${what} 5000 条 / 100 条 = ${now}`);
+    }
+    if (within(CLEAR)) break;
+  }
+  // 超了的时候要看得出是哪几轮、哪一边。
+  if (!within(0)) console.log(JSON.stringify(spent));
+  for (const what of ["keys", "scrolling"] as const) {
+    expect(ratio(spent, what), what).toBeLessThan(MOST[what]);
   }
 });

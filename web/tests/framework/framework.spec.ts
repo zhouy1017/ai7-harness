@@ -18,7 +18,11 @@ const commits = async (page: Page) =>
       ? [call.op.params.changes.map((one) => one.kind === "text" && one.text)]
       : [],
   );
-/** 打开时整份读的：状态、书目，两页正文，脚注和尾注各一页，标记的计数和眼前几段的标记。 */
+/**
+ * 打开时整份读的：状态、书目，两页正文，脚注和尾注各一页，标记的计数。
+ * 眼前几段的标记不在里面比：这一页的假服务不认得标记，下面摆卡片又把正式的标记插件换掉了，
+ * 换掉以前读没读、读几次，看机器快慢。读几次在 `tests/marks/` 里对着认得标记的假服务查。
+ */
 const OPENING = [
   "system.status",
   "library.books",
@@ -27,11 +31,12 @@ const OPENING = [
   "manuscript.paragraphs",
   "manuscript.paragraphs",
   "marks.counts",
-  "marks.page",
 ];
 /** 读过什么：`loads` 是整份读的，`checks` 只核对版本。 */
 const reads = async (page: Page) => {
-  const all = (await calls(page)).filter((call) => call.mode === "read");
+  const all = (await calls(page))
+    .filter((call) => call.mode === "read")
+    .filter(({ op }) => op.name !== "marks.page");
   return {
     loads: all
       .filter(({ known }) => known === undefined)
