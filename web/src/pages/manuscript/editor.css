@@ -3,6 +3,7 @@
   top: var(--bar-height);
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 6px 20px;
   border-bottom: 1px solid var(--boundary-soft);
@@ -50,6 +51,150 @@
   scroll-margin: 100px 0 40px;
   margin: 0 0 0.4em;
   min-height: 1.9em;
+}
+
+.ai7-editor p[data-level] {
+  margin-top: 1em;
+  font-size: 1.05em;
+  font-weight: 700;
+}
+
+.ai7-editor p[data-level="1"] {
+  margin-top: 1.6em;
+  font-size: 1.45em;
+  line-height: 1.5;
+}
+
+.ai7-editor p[data-level="2"] {
+  font-size: 1.25em;
+  line-height: 1.6;
+}
+
+.ai7-found {
+  color: var(--selection-text);
+  background: var(--selection);
+}
+
+.ai7-table {
+  width: 100%;
+  margin: 0 0 1em;
+  border-collapse: collapse;
+  font-size: 0.85em;
+}
+
+.ai7-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--boundary);
+  vertical-align: top;
+}
+
+.ai7-image {
+  color: var(--text-faint);
+  font: 13px/1.6 var(--font-sans);
+}
+
+.ai7-image img {
+  max-width: 100%;
+  vertical-align: bottom;
+}
+
+.ai7-note-number {
+  padding: 0 1px;
+  color: var(--focus);
+  font: 700 0.65em/1 var(--font-sans);
+  cursor: pointer;
+}
+
+.ai7-notes {
+  margin-top: 2em;
+  border-top: 1px solid var(--boundary);
+  font-size: 0.85em;
+}
+
+.ai7-notes::before {
+  color: var(--text-subdued);
+  font: 700 13px/2.6 var(--font-sans);
+  content: "脚注";
+}
+
+.ai7-notes[data-part="endnote"]::before {
+  content: "尾注";
+}
+
+/* 另起一行，排在工具栏的按钮下面。 */
+.ai7-find {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.ai7-find input:not([type="checkbox"]) {
+  width: 9em;
+  padding: 3px 8px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ai7-find button {
+  padding: 3px 8px;
+}
+
+.ai7-find p {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
+.ai7-find p button {
+  margin-left: 8px;
+}
+
+.ai7-tools select {
+  padding: 3px 6px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ai7-outline {
+  display: grid;
+  padding: 10px;
+}
+
+.ai7-outline button {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  border-color: transparent;
+  background: none;
+  text-align: left;
+}
+
+.ai7-outline button:hover {
+  border-color: var(--boundary);
+}
+
+.ai7-outline small {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.ai7-outline [data-level="1"] {
+  font-weight: 700;
+}
+
+.ai7-outline [data-level="2"] {
+  padding-left: 28px;
+}
+
+.ai7-outline [data-level="3"] {
+  padding-left: 44px;
+}
+
+.ai7-outline [data-level="4"] {
+  padding-left: 60px;
 }
 
 @media print {

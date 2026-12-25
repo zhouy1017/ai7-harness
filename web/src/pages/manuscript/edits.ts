@@ -16,7 +16,7 @@ export interface Edit extends TextChange {
 
 /**
  * 一次编辑动作改了哪几处，按先后，后一处的位置以前一处改完后的文字为准。
- * 动了段落结构（拆段、并段、跨段删除）就返回 `undefined`：现在的“提交编辑”只能换段内的文字。
+ * 动了段落结构，或者动的是表格里的字，就返回 `undefined`，交给 `structure.ts`。
  */
 export function editsOf(transaction: Transaction): Edit[] | undefined {
   const edits: Edit[] = [];
@@ -40,7 +40,8 @@ export function editsOf(transaction: Transaction): Edit[] | undefined {
 }
 
 function inOneParagraph($from: ResolvedPos, to: number): boolean {
-  return $from.parent.isTextblock && to <= $from.end();
+  const { isTextblock, attrs } = $from.parent;
+  return isTextblock && !attrs.cell && to <= $from.end();
 }
 
 function plainText(slice: Slice): string | undefined {
@@ -76,6 +77,24 @@ function wholeCharacters(
     text,
     removed: before.slice(start, end),
   };
+}
+
+/** 换掉一大块时，换的是哪里、换成哪几行。看不懂的返回 `undefined`。 */
+export function linesOf(
+  transaction: Transaction,
+): { from: number; to: number; lines: string[] } | undefined {
+  const [step, ...more] = transaction.steps;
+  if (!(step instanceof ReplaceStep) || more.length > 0) return undefined;
+  const { from, to, slice } = step;
+  const text = plainText(slice);
+  if (text !== undefined) return { from, to, lines: [text] };
+  if (slice.openStart !== 1 || slice.openEnd !== 1) return undefined;
+  const lines: string[] = [];
+  slice.content.forEach((node) => {
+    if (node.isTextblock) lines.push(node.textContent);
+  });
+  if (lines.length !== slice.content.childCount) return undefined;
+  return { from, to, lines };
 }
 
 /** 后一处紧接着前一处改，就并成一处，拼音过程和退格不进历史。不挨着时返回 `undefined`。 */
