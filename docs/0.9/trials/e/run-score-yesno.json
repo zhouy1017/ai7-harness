@@ -1,0 +1,156 @@
+{
+  "format": "ai7.trial/1",
+  "kind": "run",
+  "groups": [
+    "score-yesno"
+  ],
+  "recipes": [
+    "score-yesno@1"
+  ],
+  "plan": {
+    "criteria": "四份短稿各打三遍。是非题三遍极差的平均比直接给档小至少 5 分，而且是非题附的引文九成以上核得到，才改用是非题；否则维持模型直接给档。这里只看稳不稳，不看准不准，准不准没有标准答案。",
+    "samples": 12,
+    "stop": "每份每种三遍跑完就停。共同停止条件：额度用完、同一种错连着两次、结果不明超过已发的 5%、通道报的模型和要的不一致，立即停这一项，不换号、不换模型；结果不明的不重发。",
+    "recipes": [
+      "score-yesno",
+      "score-grade"
+    ]
+  },
+  "plan_digest": "6f6cbd45c95b6df59238d10da42ff445d789fdcef4bdf95a54ea17e3961968a4",
+  "plan_locked_at": 1798196321,
+  "first_call_at": 1798196321,
+  "replay_level": "真实调用",
+  "quality_basis": true,
+  "notice": "",
+  "conclusion": "",
+  "metrics": [
+    {
+      "name": "外发次数",
+      "value": 12,
+      "basis": "发送登记 12 次外发，用量记录 12 条"
+    },
+    {
+      "name": "发出字数",
+      "value": 239883,
+      "basis": "发送登记 12 次外发，用量记录 12 条"
+    },
+    {
+      "name": "新读输入",
+      "value": 272076,
+      "basis": "发送登记 12 次外发，用量记录 12 条"
+    },
+    {
+      "name": "缓存重读",
+      "value": 0,
+      "basis": "发送登记 12 次外发，用量记录 12 条"
+    },
+    {
+      "name": "输出",
+      "value": 36925,
+      "basis": "发送登记 12 次外发，用量记录 12 条"
+    },
+    {
+      "name": "耗时毫秒",
+      "value": 198507,
+      "basis": "发送登记 12 次外发，用量记录 12 条"
+    },
+    {
+      "name": "重复报条数",
+      "value": 0.0,
+      "basis": "3 次运行平均"
+    },
+    {
+      "name": "待判条数",
+      "value": 0.0,
+      "basis": "3 次运行平均"
+    },
+    {
+      "name": "引文不合格数",
+      "value": 0.0,
+      "basis": "3 次运行平均"
+    },
+    {
+      "name": "共用依据待裁判条数",
+      "value": 0.0,
+      "basis": "3 次运行平均"
+    },
+    {
+      "name": "格式坏记缺口数",
+      "value": 0.0,
+      "basis": "3 次运行平均"
+    },
+    {
+      "name": "没拿到完整结果的请求",
+      "value": 0.0,
+      "basis": "3 次运行平均"
+    },
+    {
+      "name": "配对方式",
+      "value": "只按位置重叠，未经裁判",
+      "basis": "有没有给裁判结论"
+    },
+    {
+      "name": "引文对上的方式",
+      "key": "评分依据核不到",
+      "value": 2,
+      "basis": "3 次运行合计"
+    },
+    {
+      "name": "引文对上的方式",
+      "key": "评分依据核到",
+      "value": 58,
+      "basis": "3 次运行合计"
+    },
+    {
+      "name": "打分均值",
+      "key": "luxun-zhaohua-xishi.v1",
+      "value": 73.3333,
+      "basis": "3 次运行"
+    },
+    {
+      "name": "打分极差",
+      "key": "luxun-zhaohua-xishi.v1",
+      "value": 20.0,
+      "basis": "3 次运行"
+    },
+    {
+      "name": "打分均值",
+      "key": "own-nonfiction.v1",
+      "value": 73.3333,
+      "basis": "3 次运行"
+    },
+    {
+      "name": "打分极差",
+      "key": "own-nonfiction.v1",
+      "value": 20.0,
+      "basis": "3 次运行"
+    },
+    {
+      "name": "打分均值",
+      "key": "own-novel.v1",
+      "value": 66.6667,
+      "basis": "3 次运行"
+    },
+    {
+      "name": "打分极差",
+      "key": "own-novel.v1",
+      "value": 20.0,
+      "basis": "3 次运行"
+    },
+    {
+      "name": "打分均值",
+      "key": "sample1.v1",
+      "value": 26.6667,
+      "basis": "3 次运行"
+    },
+    {
+      "name": "打分极差",
+      "key": "sample1.v1",
+      "value": 20.0,
+      "basis": "3 次运行"
+    }
+  ],
+  "ids": {
+    "待判": []
+  }
+}

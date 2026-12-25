@@ -1,5 +1,7 @@
 //! 从命令行走到头。真实通道一律指向本机假接口或假客户端。
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde_json::{Value, json};
 
 use super::*;
@@ -26,6 +28,13 @@ fn write(path: &Path, text: &str) {
 
 impl Bench {
     async fn new() -> Self {
+        // 审阅标准：书名作者给没给，判断出来的不一样。
+        let standard = |level: &str| {
+            json!({"规范程度": level, "写作年代": "当代", "容许的写法": ["口语"],
+                "依据": [{"段": 1, "引文": "知到"}]})
+            .to_string()
+        };
+        let (named, hidden) = (standard("当代标准"), standard("轻度规范"));
         let answer = json!({
             "发现": [{"段": 1, "引文": "知到", "改为": "知道", "处理": "应改", "类别": "A", "把握": "低"}],
             "记录": "账",
@@ -43,9 +52,25 @@ impl Bench {
             "另一处": {"段": 1, "引文": "三十岁"},
         }]})
         .to_string();
+        let noted = answer.replace(r#""把握":"低""#, r#""把握":"低","说明":"可能是当时写法""#);
+        assert_ne!(noted, answer);
+        // 复核三次：待对底本、合乎标准、没答。
+        let checked = AtomicUsize::new(0);
         let fake = Fake::start(MODEL, move |_, body| {
-            Answer::Text(if body.contains("【第一处】") {
+            if body.contains("【意见】") {
+                return Answer::Text(match checked.fetch_add(1, Ordering::Relaxed) {
+                    0 => r#"{"复核":[{"编号":1,"结论":"待对底本"}]}"#.into(),
+                    1 => r#"{"复核":[{"编号":"1","结论":"合乎本书标准"}]}"#.into(),
+                    _ => r#"{"复核":[]}"#.into(),
+                });
+            }
+            Answer::Text(if body.contains("【正文特征】") {
+                let shown = body.contains("某某");
+                if shown { &named } else { &hidden }.clone()
+            } else if body.contains("【第一处】") {
                 cross.clone()
+            } else if body.contains("拿不准就照报") {
+                noted.clone()
             } else {
                 answer.clone()
             })
@@ -187,6 +212,7 @@ async fn every_recipe_runs_and_a_rerun_sends_nothing() {
         .into_iter()
         .map(|r| r.id)
         .filter(|id| !id.starts_with("update") && id != "judge" && id != "votes-3")
+        .filter(|id| !id.contains("standard"))
         .collect();
     for id in &ids {
         bench.run(id, id, true).await.unwrap();
@@ -267,6 +293,13 @@ async fn every_recipe_runs_and_a_rerun_sends_nothing() {
         .unwrap();
     let pool = fs::read_to_string(bench.work().join("pool.json")).unwrap();
     assert!(!pool.contains("read-c"), "给裁判的东西不带出处");
+    // 两处矛盾的要把另一段也给裁判，单看一段判不了。
+    let entries: Vec<Value> = serde_json::from_str(&pool).unwrap();
+    let texts: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| e["other_text"].as_str())
+        .collect();
+    assert!(texts.contains(&"他知到自己三十岁。"), "{texts:?}");
     let (plan, channel) = (bench.at("plan.json"), bench.at("channel.json"));
     let pool_path = bench.work().join("pool.json");
     bench
@@ -292,6 +325,167 @@ async fn every_recipe_runs_and_a_rerun_sends_nothing() {
     assert_eq!(problems, Vec::<String>::new());
     let written = fs::read_to_string(bench.root.join("out/run-read-a.json")).unwrap();
     assert!(!written.contains("知到") && !written.contains(".runtime"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_standard_is_settled_first_and_goes_with_every_judgement() {
+    let bench = Bench::new().await;
+    bench.authorize();
+    let refused = bench.run("proofread-standard", "with", true).await;
+    assert_eq!(refused.unwrap_err().code, "LAB_NO_STANDARD");
+    assert_eq!(bench.fake.count(), 0, "没有标准的一次都不许发");
+
+    write(
+        &bench.root.join("known.json"),
+        &json!({"own-x": {"title": "某书", "author": "某某", "genre": "小说", "expect": "当代标准"}})
+            .to_string(),
+    );
+    let names = [
+        "plan.json",
+        "books",
+        ".runtime/work",
+        "out",
+        "channel.json",
+        "known.json",
+        ".runtime/work/standards.json",
+        ".runtime/work/result-with.json",
+        ".runtime/work/result-without.json",
+        ".runtime/work/pool.json",
+    ];
+    let paths = names.map(|name| bench.at(name));
+    let [
+        plan,
+        books,
+        work,
+        out,
+        channel,
+        known,
+        standards,
+        with,
+        without,
+        pool,
+    ] = paths.each_ref().map(String::as_str);
+    let real = [
+        "--plan",
+        plan,
+        "--work",
+        work,
+        "--real",
+        "--channel",
+        channel,
+    ];
+    let mut words = vec!["--group", "std", "--books", known, "--manuscripts", books];
+    words.extend(["--out", out]);
+    words.extend(real);
+    bench.go("standard", &words).await.unwrap();
+    assert_eq!(bench.fake.count(), 2, "给书名作者一遍，隐去一遍");
+    let told = fs::read_to_string(bench.root.join("out/standard-std.json")).unwrap();
+    assert!(told.contains("轻度规范") && !told.contains("知到"));
+
+    let more = ["--standards", standards, "--repeats", "1"];
+    bench
+        .run_with("proofread-standard", "with", true, &more)
+        .await
+        .unwrap();
+    bench
+        .run_with("proofread-3000", "without", true, &["--repeats", "1"])
+        .await
+        .unwrap();
+    let words = [
+        "--without",
+        without,
+        "--with",
+        with,
+        "--standards",
+        standards,
+        "--manuscripts",
+        books,
+        "--out",
+        out,
+    ];
+    bench.go("standard-compare", &words).await.unwrap();
+
+    let words = [
+        "--result",
+        with,
+        "--manuscripts",
+        books,
+        "--work",
+        work,
+        "--standards",
+        standards,
+    ];
+    bench.go("pool", &words).await.unwrap();
+    let held = fs::read_to_string(pool).unwrap();
+    assert!(
+        held.contains("规范程度：当代标准"),
+        "裁判也要照这本书的标准判"
+    );
+    let mut words = vec!["--pool", pool];
+    words.extend(real);
+    bench.go("judge", &words).await.unwrap();
+    let problems = report::check_dir(&bench.root.join("out"), &[bench.root.join("books")]).unwrap();
+    assert_eq!(problems, Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_against_the_standard_only_drops_what_it_was_told_to() {
+    let bench = Bench::new().await;
+    bench.authorize();
+    let standards = bench.at("standards.json");
+    write(
+        &bench.root.join("standards.json"),
+        &json!([{"book": "own-x", "named": true, "said": {
+            "规范程度": "原貌保留", "写作年代": "1920 年代（据正文）",
+            "容许的写法": ["著作着用，如“看著”"], "从严的项": ["标点"]}}])
+        .to_string(),
+    );
+    let more = ["--standards", &standards];
+    let found = |group: &str| bench.result(group).repeats;
+    bench
+        .run_with("proofread-standard-short", "short", true, &more)
+        .await
+        .unwrap();
+    assert!(found("short")[0].findings.iter().all(|f| f.check_source));
+    bench.run("proofread-3000", "base", true).await.unwrap();
+    let given = found("base")[0].findings.len();
+    assert_eq!(given, 1);
+
+    let from = bench.work().join("result-base.json");
+    let from = from.to_string_lossy().into_owned();
+    let bare = bench.run_with("check-standard", "bare", true, &more).await;
+    assert_eq!(bare.unwrap_err().code, "LAB_NO_ATTACHMENT");
+    let more = ["--standards", &standards, "--from", &from];
+    bench
+        .run_with("check-standard", "check", true, &more)
+        .await
+        .unwrap();
+    let after = found("check");
+    let count = |n: usize| after[n].findings.len();
+    assert!(after[0].findings[0].check_source, "待对底本的单列");
+    assert_eq!((count(0), count(1)), (1, 0), "合乎标准的去掉");
+    assert_eq!(count(2), 1, "没答的照旧保留，不能丢真错");
+    assert!(!after[2].findings[0].check_source);
+
+    let (books, out) = (bench.at("books"), bench.at("out"));
+    let arm = bench.work().join("result-check.json");
+    let words = [
+        "--base",
+        &from,
+        "--base",
+        &from,
+        "--arm",
+        &arm.to_string_lossy(),
+        "--manuscripts",
+        &books,
+        "--out",
+        &out,
+    ];
+    bench.go("standard-uses", &words).await.unwrap();
+    let told = fs::read_to_string(bench.root.join("out/standard-uses-check.json")).unwrap();
+    assert!(told.contains("待对底本算找到") && !told.contains("看不出"));
+    let problems = report::check_dir(&bench.root.join("out"), &[bench.root.join("books")]).unwrap();
+    assert_eq!(problems, Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]

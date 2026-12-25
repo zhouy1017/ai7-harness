@@ -142,6 +142,8 @@ pub enum ImportIssueKind {
     HiddenText {
         why: HiddenWhy,
     },
+    /// Word 里显示着一个自动的序号，文件里没有存那几个字，带不过来。
+    NumberLost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]

@@ -52,7 +52,12 @@ mod mac {
         only_our_menu_and_only_where_text_can_be_edited(here);
         services_get_nothing(here);
         quitting_asks_first(here, &app);
-        fs::remove_dir_all(dir).unwrap();
+        // 网页内核另有进程，收尾时还会往里写缓存，正删着又多出文件来。多试几次。
+        let begun = Instant::now();
+        while let Err(error) = fs::remove_dir_all(&dir) {
+            assert!(begun.elapsed() < Duration::from_secs(20), "删不掉：{error}");
+            turn(Duration::from_millis(200));
+        }
     }
 
     fn passed(what: &str) {

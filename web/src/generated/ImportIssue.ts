@@ -8,4 +8,4 @@ export type ImportIssue = { paragraph: number,
 /**
  * 那一处的几个字。
  */
-excerpt: string, } & ({ "kind": "repeated_chapter", first: number, } | { "kind": "missing_chapter", missing: string, } | { "kind": "empty_chapter" } | { "kind": "garbled" } | { "kind": "hidden_text", why: HiddenWhy, });
+excerpt: string, } & ({ "kind": "repeated_chapter", first: number, } | { "kind": "missing_chapter", missing: string, } | { "kind": "empty_chapter" } | { "kind": "garbled" } | { "kind": "hidden_text", why: HiddenWhy, } | { "kind": "number_lost" });

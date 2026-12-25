@@ -78,6 +78,8 @@ def static_checks(files: list[str]) -> list[str]:
     if py:
         code = "import ast,sys;[ast.parse(open(f,encoding='utf-8').read(),f) for f in sys.argv[1:]]"
         cmds.append(f"{q(sys.executable.replace(chr(92), '/'))} -c {q(code)} " + " ".join(map(q, py)))
+    if any(f.startswith("tests/fixtures09/") for f in files):
+        cmds.append("bash tools/admission/check.sh")
     for f in exist:
         if f.endswith(".json"):
             json.loads((g.ROOT / f).read_text(encoding="utf-8"))

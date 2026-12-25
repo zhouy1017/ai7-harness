@@ -216,7 +216,8 @@ class Entry<Value> {
 
   async #ask(): Promise<boolean> {
     try {
-      const fresh = await this.ask(this.#version);
+      // 不跟着分区走的，版本号说明不了变没变，每次都要整份。
+      const fresh = await this.ask(this.areas ? this.#version : undefined);
       if (fresh) {
         this.#version = fresh.version;
         this.#store.set(fresh);

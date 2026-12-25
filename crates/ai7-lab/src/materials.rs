@@ -45,6 +45,18 @@ pub struct Item {
     pub trap: bool,
 }
 
+/// 写作年代的三类，各项结果都按它再分一次。
+pub const ERAS: [&str; 3] = ["当代", "早期白话", "古典"];
+
+/// 一部底稿属于哪一类。《老残游记》是晚清的章回小说，归古典。
+pub fn era(book: &str) -> &'static str {
+    match book {
+        "luxun-nahan" | "luxun-zhaohua-xishi" => ERAS[1],
+        "liue-laocan-youji" | "wujingzi-rulin-waishi" => ERAS[2],
+        _ => ERAS[0],
+    }
+}
+
 pub struct Materials {
     /// 同一个陷阱在每个版本里各有一条，编号相同，算分时只算一次。
     pub items: Vec<Item>,
@@ -317,6 +329,37 @@ impl Materials {
         self
     }
 
+    /// 这一段在哪一章，从 0 数。
+    pub fn chapter(&self, book: &str, variant: &str, paragraph: usize) -> usize {
+        let starts = self.chapters.get(&(book.to_owned(), variant.to_owned()));
+        starts.map_or(0, |s| s.partition_point(|&one| one <= paragraph).max(1) - 1)
+    }
+
+    /// 这一段在不在要读的范围里。
+    pub fn reads(&self, book: &str, variant: &str, paragraph: usize) -> bool {
+        let spans = self.spans.get(&(book.to_owned(), variant.to_owned()));
+        spans.is_some_and(|all| all.iter().any(|one| one.contains(&paragraph)))
+    }
+
+    /// 送出去的正文，每章多少字。
+    pub fn chapter_chars(&self) -> BTreeMap<(String, String, usize), u64> {
+        let mut out = BTreeMap::new();
+        for ((book, variant), spans) in &self.spans {
+            for at in spans.iter().cloned().flatten() {
+                let key = (
+                    book.clone(),
+                    variant.clone(),
+                    self.chapter(book, variant, at),
+                );
+                let chars = self.books[&(book.clone(), variant.clone())][at]
+                    .chars()
+                    .count();
+                *out.entry(key).or_default() += chars as u64;
+            }
+        }
+        out
+    }
+
     /// 送出去的正文有多少字。
     pub fn chars(&self) -> usize {
         self.spans
@@ -404,6 +447,12 @@ pub(crate) mod tests {
         Materials::load(&dir)
     }
 
+    /// 同一份小素材，加一份写全的计划。
+    pub(crate) fn loaded() -> (Materials, crate::report::Plan) {
+        let plan = json!({"criteria": "差十个百分点", "samples": 1, "stop": "跑完", "recipes": []});
+        (load(|_| {}).unwrap(), serde_json::from_value(plan).unwrap())
+    }
+
     #[test]
     fn built_directory_is_read() {
         let materials = load(|_| {}).unwrap();
@@ -425,6 +474,15 @@ pub(crate) mod tests {
         let spans = narrow.spans.values().next().unwrap();
         assert_eq!((spans.len(), &spans[0]), (1, &(0..1)));
         assert_eq!(narrow.chars(), 9);
+        let own = |at| {
+            (
+                narrow.chapter("own-x", "v1", at),
+                narrow.reads("own-x", "v1", at),
+            )
+        };
+        assert_eq!((own(0), own(1)), ((0, true), (1, false)));
+        let key = ("own-x".to_owned(), "v1".to_owned(), 0);
+        assert_eq!(narrow.chapter_chars(), BTreeMap::from([(key, 9)]));
         assert_ne!(narrow.list_digest, digest, "不能和整本的配对比");
     }
 

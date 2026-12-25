@@ -1,0 +1,68 @@
+.ai7-data {
+  margin-top: 24px;
+  overflow-wrap: anywhere;
+}
+
+/* 右下角浮着长操作，最后一块要能滚到它上面。 */
+.ai7-data + .ai7-data {
+  margin-bottom: 120px;
+}
+
+.ai7-data h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+.ai7-data h3 {
+  font-size: 15px;
+}
+
+.ai7-data button {
+  margin-right: 8px;
+}
+
+.ai7-data form label {
+  display: block;
+  margin: 10px 0 6px;
+}
+
+.ai7-data input {
+  display: block;
+  width: min(100%, 520px);
+  padding: 3px 8px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ai7-data progress {
+  display: block;
+  width: min(100%, 320px);
+  margin-bottom: 8px;
+  accent-color: var(--status-progress);
+}
+
+.ai7-data .ai7-attention {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--status-attention);
+  background: var(--status-attention-surface);
+}
+
+.ai7-data p.ai7-path {
+  color: var(--text-subdued);
+}
+
+.ai7-data table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.ai7-data th,
+.ai7-data td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--boundary-soft);
+  text-align: left;
+  vertical-align: top;
+}

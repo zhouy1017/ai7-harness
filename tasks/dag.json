@@ -908,7 +908,8 @@
         "web/tests/import/**",
         "tests/fast/word_import/**",
         "tests/extended/word_import/**",
-        "tests/fixtures09/word-doc/**"
+        "tests/fixtures09/word-doc/**",
+        "crates/ai7-docx/src/model/lay_out.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-1",
@@ -923,7 +924,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx import:: && cargo test --locked -p ai7-tests --test fast word_import:: && pnpm --dir web exec playwright test --project=chromium tests/import",
       "card_path": "tasks/cards/T-202.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-203",
@@ -949,7 +950,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx export:: && cargo test --locked -p ai7-tests --test fast word_export::",
       "card_path": "tasks/cards/T-203.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-204",
@@ -1017,7 +1018,8 @@
         "web/tests/library/**",
         "tests/fast/restore/**",
         "tests/extended/restore/**",
-        "crates/ai7-store/src/shelf.rs"
+        "crates/ai7-store/src/shelf.rs",
+        "tests/fast/manuscript/mod.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-6",
@@ -1031,7 +1033,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript books:: && cargo test --locked -p ai7-tests --test fast restore:: && pnpm --dir web exec playwright test --project=chromium tests/library",
       "card_path": "tasks/cards/T-206.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-207",
@@ -1087,7 +1089,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/data",
       "card_path": "tasks/cards/T-208.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-209",

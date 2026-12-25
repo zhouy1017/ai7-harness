@@ -444,5 +444,71 @@
         "size": 500000
       }
     ]
+  },
+  {
+    "id": "determine-standard",
+    "version": 1,
+    "about": "开工前判断这本书该用什么审阅标准",
+    "steps": [
+      {
+        "unit": "standard",
+        "prompt": "determine_standard"
+      }
+    ]
+  },
+  {
+    "id": "proofread-standard",
+    "version": 1,
+    "about": "细查，每块 3000 字，带这本书的审阅标准",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000,
+        "attach": "standard"
+      }
+    ]
+  },
+  {
+    "id": "proofread-standard-short",
+    "version": 1,
+    "about": "细查，每块 3000 字，只带截短的审阅标准",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000,
+        "attach": "standard-short"
+      }
+    ]
+  },
+  {
+    "id": "check-standard",
+    "version": 1,
+    "about": "接着不带标准的细查，把用字、漏多字、标点、语法意见照整份标准复核，10 条一次",
+    "steps": [
+      {
+        "unit": "check",
+        "prompt": "check_standard",
+        "size": 10,
+        "attach": "standard",
+        "only": "ABCD",
+        "source": "given"
+      }
+    ]
+  },
+  {
+    "id": "check-standard-all",
+    "version": 1,
+    "about": "同上，各类意见都复核；只用来对人标过的",
+    "steps": [
+      {
+        "unit": "check",
+        "prompt": "check_standard",
+        "size": 10,
+        "attach": "standard",
+        "source": "given"
+      }
+    ]
   }
 ]

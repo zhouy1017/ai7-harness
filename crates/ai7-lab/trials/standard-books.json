@@ -1,0 +1,69 @@
+{
+  "luxun-nahan": {
+    "title": "呐喊",
+    "author": "鲁迅",
+    "genre": "短篇小说集",
+    "mask": [
+      "阿Q",
+      "阿Ｑ",
+      "孔乙己",
+      "闰土"
+    ],
+    "expect": "原貌保留"
+  },
+  "luxun-zhaohua-xishi": {
+    "title": "朝花夕拾",
+    "author": "鲁迅",
+    "genre": "回忆散文集",
+    "mask": [
+      "朝华夕拾",
+      "三味书屋",
+      "长妈妈",
+      "藤野"
+    ],
+    "expect": "原貌保留"
+  },
+  "liue-laocan-youji": {
+    "title": "老残游记",
+    "author": "刘鹗",
+    "genre": "长篇小说",
+    "mask": [
+      "老残",
+      "铁英",
+      "补残"
+    ],
+    "expect": "原貌保留"
+  },
+  "wujingzi-rulin-waishi": {
+    "title": "儒林外史",
+    "author": "吴敬梓",
+    "genre": "长篇小说",
+    "mask": [
+      "范进",
+      "严监生",
+      "杜少卿"
+    ],
+    "expect": "原貌保留"
+  },
+  "sample1": {
+    "title": "蟠虺",
+    "author": "刘醒龙",
+    "genre": "长篇小说节选",
+    "mask": [
+      "青铜重器"
+    ],
+    "expect": "当代标准"
+  },
+  "own-novel": {
+    "title": "（未定名）",
+    "author": "（未署名）",
+    "genre": "中篇小说",
+    "expect": "当代标准"
+  },
+  "own-nonfiction": {
+    "title": "（未定名）",
+    "author": "（未署名）",
+    "genre": "非虚构",
+    "expect": "当代标准"
+  }
+}

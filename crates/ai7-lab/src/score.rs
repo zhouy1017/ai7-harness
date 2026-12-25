@@ -31,6 +31,12 @@ pub struct Finding {
     pub confidence: String,
     /// 原稿上的真实文字。只留在工作目录里。
     pub quote: String,
+    /// 模型建议改成什么，没提就空着。只留在工作目录里，不进编号。
+    #[serde(default)]
+    pub replacement: String,
+    /// 拿不准是当时的写法还是错字，要对底本。不当成说它错。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_source: bool,
 }
 
 impl Finding {
@@ -231,6 +237,8 @@ mod tests {
             unsure: false,
             confidence: String::new(),
             quote: "甲".into(),
+            replacement: String::new(),
+            check_source: false,
         };
         finding.make_id();
         finding

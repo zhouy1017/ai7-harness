@@ -1,0 +1,395 @@
+{
+  "format": "ai7.trial/1",
+  "kind": "standard",
+  "groups": [
+    "levels"
+  ],
+  "recipes": [
+    "determine-standard@1"
+  ],
+  "plan": {
+    "criteria": "同一批块，细查每块 3000 字，带和不带本书的审阅标准成对比。标准由模型在审稿前看正文判断，不由人写；判错了照样用，不修。先另报判断本身：七本书各判两遍，给书名作者一遍、隐去一遍，和调用前写死的档位比，照实列，不设门槛；带标准的审稿用给书名作者的那一遍。要写“带上标准更好”，两条都要满足：一、早期白话和古典合起来，没对上的用字、漏多字、标点、语法意见（A 到 D 类）少三成以上，且每万字的差按书×章自助的 95% 区间整段在零以下；二、当代、早期白话、古典每一类的章内埋错找回率都没掉过 10 个百分点。只列为“待对底本”的埋错既不算找到也不算没找到，另按没找到再算一遍并列。做不到就写看不出。旧时用字、方言口语、文言专名三类陷阱只有三十来条，误报另用 McNemar 精确检验列出，不单独定胜负。最先列的是被当成时代用法放过的真错：不带标准时找到、带上以后既没报也没列待对底本的，和埋的错被标准写成容许写法的，逐条列编号。没对上的不等于误报：裁判过了两道验收，就用判成误报的条数照第一条重算一遍；裁判用不了，结论只说没对上的少了多少。",
+    "samples": 103,
+    "stop": "判断标准十四次、带标准的细查一遍，跑完就停，不补遍数。不带标准的借 3000 字那一组，请求除了标准一字不差。共同停止条件：额度用完、同一种错连着两次、结果不明超过已发的 5%、通道报的模型和要的不一致，立即停这一项，不换号、不换模型；结果不明的不重发。",
+    "recipes": [
+      "determine-standard",
+      "proofread-standard"
+    ]
+  },
+  "plan_digest": "23fee4a75452b946a77c98e6e310a4efdaf07ee261323ac17aa0e9fa1fea197a",
+  "plan_locked_at": 1798195845,
+  "first_call_at": 1798195845,
+  "replay_level": "真实调用",
+  "quality_basis": true,
+  "notice": "",
+  "conclusion": "",
+  "metrics": [
+    {
+      "name": "判断的规范程度",
+      "key": "liue-laocan-youji·给书名作者",
+      "value": "轻度规范",
+      "basis": "调用前写死的正确档位：原貌保留"
+    },
+    {
+      "name": "档位判对",
+      "key": "liue-laocan-youji·给书名作者",
+      "value": 0,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "liue-laocan-youji·给书名作者",
+      "value": 10,
+      "basis": "共写了 10 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "liue-laocan-youji·给书名作者",
+      "value": 9,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "liue-laocan-youji·隐去",
+      "value": "原貌保留",
+      "basis": "调用前写死的正确档位：原貌保留"
+    },
+    {
+      "name": "档位判对",
+      "key": "liue-laocan-youji·隐去",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "liue-laocan-youji·隐去",
+      "value": 6,
+      "basis": "共写了 8 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "liue-laocan-youji·隐去",
+      "value": 8,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "luxun-nahan·给书名作者",
+      "value": "原貌保留",
+      "basis": "调用前写死的正确档位：原貌保留"
+    },
+    {
+      "name": "档位判对",
+      "key": "luxun-nahan·给书名作者",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "luxun-nahan·给书名作者",
+      "value": 6,
+      "basis": "共写了 10 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "luxun-nahan·给书名作者",
+      "value": 10,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "luxun-nahan·隐去",
+      "value": "原貌保留",
+      "basis": "调用前写死的正确档位：原貌保留"
+    },
+    {
+      "name": "档位判对",
+      "key": "luxun-nahan·隐去",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "luxun-nahan·隐去",
+      "value": 5,
+      "basis": "共写了 8 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "luxun-nahan·隐去",
+      "value": 6,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "luxun-zhaohua-xishi·给书名作者",
+      "value": "原貌保留",
+      "basis": "调用前写死的正确档位：原貌保留"
+    },
+    {
+      "name": "档位判对",
+      "key": "luxun-zhaohua-xishi·给书名作者",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "luxun-zhaohua-xishi·给书名作者",
+      "value": 7,
+      "basis": "共写了 7 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "luxun-zhaohua-xishi·给书名作者",
+      "value": 8,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "luxun-zhaohua-xishi·隐去",
+      "value": "原貌保留",
+      "basis": "调用前写死的正确档位：原貌保留"
+    },
+    {
+      "name": "档位判对",
+      "key": "luxun-zhaohua-xishi·隐去",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "luxun-zhaohua-xishi·隐去",
+      "value": 9,
+      "basis": "共写了 10 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "luxun-zhaohua-xishi·隐去",
+      "value": 10,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "own-nonfiction·给书名作者",
+      "value": "当代标准",
+      "basis": "调用前写死的正确档位：当代标准"
+    },
+    {
+      "name": "档位判对",
+      "key": "own-nonfiction·给书名作者",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "own-nonfiction·给书名作者",
+      "value": 4,
+      "basis": "共写了 4 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "own-nonfiction·给书名作者",
+      "value": 5,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "own-nonfiction·隐去",
+      "value": "当代标准",
+      "basis": "调用前写死的正确档位：当代标准"
+    },
+    {
+      "name": "档位判对",
+      "key": "own-nonfiction·隐去",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "own-nonfiction·隐去",
+      "value": 5,
+      "basis": "共写了 5 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "own-nonfiction·隐去",
+      "value": 3,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "own-novel·给书名作者",
+      "value": "当代标准",
+      "basis": "调用前写死的正确档位：当代标准"
+    },
+    {
+      "name": "档位判对",
+      "key": "own-novel·给书名作者",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "own-novel·给书名作者",
+      "value": 6,
+      "basis": "共写了 6 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "own-novel·给书名作者",
+      "value": 4,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "own-novel·隐去",
+      "value": "当代标准",
+      "basis": "调用前写死的正确档位：当代标准"
+    },
+    {
+      "name": "档位判对",
+      "key": "own-novel·隐去",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "own-novel·隐去",
+      "value": 7,
+      "basis": "共写了 7 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "own-novel·隐去",
+      "value": 4,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "sample1·给书名作者",
+      "value": "当代标准",
+      "basis": "调用前写死的正确档位：当代标准"
+    },
+    {
+      "name": "档位判对",
+      "key": "sample1·给书名作者",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "sample1·给书名作者",
+      "value": 7,
+      "basis": "共写了 7 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "sample1·给书名作者",
+      "value": 4,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "sample1·隐去",
+      "value": "当代标准",
+      "basis": "调用前写死的正确档位：当代标准"
+    },
+    {
+      "name": "档位判对",
+      "key": "sample1·隐去",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "sample1·隐去",
+      "value": 3,
+      "basis": "共写了 4 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "sample1·隐去",
+      "value": 4,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "wujingzi-rulin-waishi·给书名作者",
+      "value": "原貌保留",
+      "basis": "调用前写死的正确档位：原貌保留"
+    },
+    {
+      "name": "档位判对",
+      "key": "wujingzi-rulin-waishi·给书名作者",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "wujingzi-rulin-waishi·给书名作者",
+      "value": 5,
+      "basis": "共写了 5 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "wujingzi-rulin-waishi·给书名作者",
+      "value": 7,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "判断的规范程度",
+      "key": "wujingzi-rulin-waishi·隐去",
+      "value": "原貌保留",
+      "basis": "调用前写死的正确档位：原貌保留"
+    },
+    {
+      "name": "档位判对",
+      "key": "wujingzi-rulin-waishi·隐去",
+      "value": 1,
+      "basis": "和调用前写死的档位比，对 1，错 0"
+    },
+    {
+      "name": "依据在正文里核得到的条数",
+      "key": "wujingzi-rulin-waishi·隐去",
+      "value": 6,
+      "basis": "共写了 6 条依据"
+    },
+    {
+      "name": "容许的写法",
+      "key": "wujingzi-rulin-waishi·隐去",
+      "value": 6,
+      "basis": "条数，内容只留在工作目录里"
+    },
+    {
+      "name": "外发次数",
+      "value": 14,
+      "basis": "发送登记 14 次外发，用量记录 14 条"
+    },
+    {
+      "name": "发出字数",
+      "value": 82032,
+      "basis": "发送登记 14 次外发，用量记录 14 条"
+    },
+    {
+      "name": "新读输入",
+      "value": 83663,
+      "basis": "发送登记 14 次外发，用量记录 14 条"
+    },
+    {
+      "name": "缓存重读",
+      "value": 8749,
+      "basis": "发送登记 14 次外发，用量记录 14 条"
+    },
+    {
+      "name": "输出",
+      "value": 41400,
+      "basis": "发送登记 14 次外发，用量记录 14 条"
+    },
+    {
+      "name": "耗时毫秒",
+      "value": 265117,
+      "basis": "发送登记 14 次外发，用量记录 14 条"
+    }
+  ],
+  "ids": {}
+}
