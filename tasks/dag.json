@@ -969,7 +969,8 @@
         "web/tests/versions/**",
         "tests/fast/versions/**",
         "web/src/pages/manuscript/index.tsx",
-        "web/src/shell/page.tsx"
+        "web/src/shell/page.tsx",
+        "web/src/pages/manuscript/session.ts"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-3",
@@ -1010,7 +1011,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && pnpm --dir web exec playwright test --project=chromium tests/marks",
       "card_path": "tasks/cards/T-205.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-206",
@@ -1020,7 +1021,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-200",
-        "T-104"
+        "T-104",
+        "T-205"
       ],
       "allowed_write_paths": [
         "crates/ai7-manuscript/src/books/**",
@@ -1030,7 +1032,9 @@
         "tests/fast/restore/**",
         "tests/extended/restore/**",
         "crates/ai7-store/src/shelf.rs",
-        "tests/fast/manuscript/mod.rs"
+        "tests/fast/manuscript/mod.rs",
+        "crates/ai7-manuscript/src/edit/history.rs",
+        "tests/fast/edit/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-6",

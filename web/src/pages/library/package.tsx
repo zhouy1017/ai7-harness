@@ -11,6 +11,7 @@ import type { MergeSide } from "../../generated/MergeSide";
 import type { PackageId } from "../../generated/PackageId";
 import type { RestoredBackup } from "../../generated/RestoredBackup";
 import { useApp } from "../../shell/context";
+import { ServiceFailure } from "../../transport/frame";
 import { randomId } from "../../transport/id";
 import { Pages } from "./list";
 import {
@@ -130,6 +131,25 @@ export function Package({ onBack }: { onBack: () => void }) {
     } catch (caught) {
       app.cache.changed("catalog");
       setStep({ at: "preview" });
+      const one = preview.books.find(
+        ({ book, here }) =>
+          scope.kind === "book" &&
+          book.id === scope.book &&
+          here === "unreadable",
+      );
+      // 列着的、读不出来的书换得成。换不成又说读不出来的，是没有列着的那一种。
+      if (
+        one &&
+        caught instanceof ServiceFailure &&
+        caught.error.code === "STORAGE_FAILED" &&
+        caught.error.reason.kind === "unreadable"
+      ) {
+        app.notice.set({
+          text: `《${one.book.title}》没有恢复，什么都没有动。它的文件还在，书库里却没有列着，里面可能有备份以后写的字，所以没有换掉它。先把那个文件挪到别处收好，再来恢复这一本。`,
+          buttons: [["知道了", () => app.notice.set(undefined)]],
+        });
+        return;
+      }
       app.fail(caught, { choose_another_package: choose });
     }
   };
@@ -452,7 +472,7 @@ function Confirm({
         <p>
           现在书库里的
           {unreadable.map(({ book }) => `《${book.title}》`).join("")}
-          读不出来，不知道备份以后有没有改过。
+          读不出来，或者有它的文件、书库里却没有列着，不知道备份以后有没有改过。
         </p>
       )}
       <p>换之前会先把现在的内容另存一份。</p>
@@ -501,6 +521,13 @@ const asksText = (lines: MergePreview["lines"]): boolean =>
   lines.some(
     ({ what, conflicts }) =>
       (what === "text" || what === "marks") && conflicts > 0,
+  );
+
+/** 可能有一本书，正文里有的段用现在的、有的段取备份里的。数是全部书加在一起的，说不准是不是同一本。 */
+const mixesText = (lines: MergePreview["lines"]): boolean =>
+  lines.some(
+    ({ what, updated, kept, conflicts }) =>
+      what === "text" && updated > 0 && kept + conflicts > 0,
   );
 
 function Merge({
@@ -604,6 +631,11 @@ function Merge({
           {!ready && <p>已经选了 {chosen} 处。</p>}
         </>
       )}
+      {mixesText(merge.lines) && (
+        <p>
+          要是一本书两边都改过字，又是一段一段合起来的，合并以前的整本正文也会存成那本书的一个版本。
+        </p>
+      )}
       <p>合并之前会先把现在的内容另存一份。{NO_UNDO}</p>
       <button type="button" class="primary" disabled={!ready} onClick={onApply}>
         开始合并
@@ -626,6 +658,11 @@ function Report({ report }: { report: MergeReport }) {
       <Lines lines={report.lines} />
       {asksText(report.lines) && (
         <p>没选上的那一边，整本正文在这本书的版本里能找到。</p>
+      )}
+      {mixesText(report.lines) && (
+        <p>
+          两边都改过字、一段一段合起来的书，合并以前的整本正文在那本书的版本里能找到。
+        </p>
       )}
       <p>{NO_UNDO}</p>
       <p class="ai7-path">{keptLine(report.replaced, "书库")}</p>

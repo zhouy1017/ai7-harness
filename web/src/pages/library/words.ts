@@ -26,7 +26,9 @@ export const HERE: Record<BookHere, string> = {
   newer_here: "现在的书库里更新",
   newer_in_package: "备份里更新",
   both_changed: "两边都改过",
-  unreadable: "现在书库里的这一本读不出来，没法比",
+  // 服务只答一种，说不准是哪一样，所以两样都说。
+  unreadable:
+    "现在书库里的这一本读不出来，或者有它的文件、书库里却没有列着，没法比",
 };
 
 /** 合并改到的书，旧的撤销记录和新的稿子对不上，会清掉。 */
@@ -74,7 +76,7 @@ export function resultLine(result: MergeBookResult): string {
     case "removed":
       return "备份里已经删掉了，合并以后会收进“删掉的书”";
     case "unreadable":
-      return "现在书库里的这一本读不出来，不合并，也不动它";
+      return "现在书库里的这一本读不出来，或者有它的文件、书库里却没有列着：不合并，也不动它";
     case "conflicts":
       return `有 ${result.count} 处要你选`;
     case "same_title":

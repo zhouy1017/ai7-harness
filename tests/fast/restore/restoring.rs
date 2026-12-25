@@ -5,15 +5,22 @@ use std::{
     io::{Read, Write},
     ops::ControlFlow,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use ai7_protocol::{
     error::{Cancelled, ErrorKind, PackageRefused, StorageFailed},
-    ops::{backup::BackupScope, restore::BookHere},
+    ids::PackageId,
+    ops::{
+        backup::BackupScope,
+        restore::{BookHere, MergeBookResult},
+    },
 };
 use ai7_store::{
     backup::{MANIFEST, SEAL, Scope},
-    restore::{Step, library_unreadable},
+    queue::DataDir,
+    restore::{Package, Step, library_unreadable, unlisted_books},
+    shelf::Shelf,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -379,20 +386,27 @@ fn a_library_that_will_not_open_is_restored_whole() {
 /// 文件头是好的，打得开，里面有几页坏了：登记过的书、只留本机的设置，读到才知道。
 #[test]
 fn a_library_with_bad_pages_is_restored_whole() {
-    for table in ["settings", "books", "record_history"] {
+    for (table, with) in [
+        ("settings", 0xAA),
+        ("books", 0xAA),
+        ("record_history", 0xAA),
+        // 索引坏了，打开时报的是“没有写成”。
+        ("writes_by_age", 0xAA),
+        ("writes_by_age", 0),
+    ] {
         the_library_is_brought_back_from(|library| {
             let (page, size): (u64, u64) = rusqlite::Connection::open(library)
                 .unwrap()
                 .query_row(
                     "SELECT rootpage, page_size FROM sqlite_schema, pragma_page_size
-                     WHERE type = 'table' AND name = ?1",
+                     WHERE name = ?1",
                     [table],
                     |row| Ok((row.get::<_, u32>(0)?.into(), row.get::<_, u32>(1)?.into())),
                 )
                 .unwrap();
             let mut bytes = fs::read(library).unwrap();
             let from = ((page - 1) * size) as usize;
-            bytes[from..from + size as usize].fill(0xAA);
+            bytes[from..from + size as usize].fill(with);
             fs::write(library, bytes).unwrap();
         });
     }
@@ -420,6 +434,7 @@ fn a_library_that_vanished_is_not_taken_for_an_empty_one() {
         machine.restart();
 
         assert!(library_unreadable(machine.shelf()).unwrap());
+        assert_eq!(unlisted_books(machine.shelf()).unwrap().len(), 3);
         let opened = machine.open(&package).unwrap();
         let preview = opened.preview(machine.shelf()).unwrap();
         assert!(preview.library_unreadable);
@@ -445,6 +460,149 @@ fn a_library_that_vanished_is_not_taken_for_an_empty_one() {
         for id in BOOKS {
             assert!(kept.join(format!("files/books/{id}.sqlite")).exists());
         }
+    }
+}
+
+/// 总库好好的，只是 `books/` 里多出一个没有登记的文件：不算坏，照常恢复和合并，那个文件一直留着。
+#[test]
+fn a_stray_book_file_does_not_make_the_library_broken() {
+    let mut machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    assert_eq!(unlisted_books(machine.shelf()).unwrap(), [] as [PathBuf; 0]);
+    let from = machine.dir.join(format!("books/{}.sqlite", BOOKS[0]));
+    let stray = machine.dir.join(format!("books/{}.sqlite", BOOKS[2]));
+    machine.close();
+    fs::copy(from, &stray).unwrap();
+    machine.restart();
+    assert!(!library_unreadable(machine.shelf()).unwrap());
+    assert_eq!(
+        unlisted_books(machine.shelf()).unwrap(),
+        std::slice::from_ref(&stray)
+    );
+
+    let preview = machine
+        .open(&package)
+        .unwrap()
+        .preview(machine.shelf())
+        .unwrap();
+    assert!(!preview.library_unreadable);
+    assert!(preview.books.iter().all(|one| one.here == BookHere::Same));
+
+    let other = machine.copy();
+    other.edit(0, "UPDATE paragraphs SET text = '改。' WHERE id = '段0-0'");
+    machine.merge(&other.backup(Scope::Library), None);
+    assert_eq!(machine.texts(0)[0], "改。");
+    assert!(stray.exists());
+
+    // 整库恢复换掉整个 `books/`，它跟着换下来的一起留着。
+    let opened = machine.open(&package).unwrap();
+    let done = opened
+        .restore(machine.shelf(), BackupScope::Library, &mut go)
+        .unwrap();
+    drop(opened);
+    let kept = Path::new(&done.replaced).join(format!("files/books/{}.sqlite", BOOKS[2]));
+    assert!(kept.exists(), "{kept:?}");
+}
+
+/// 总库退回到旧的一份，书目里少了一本，它的文件还在、有备份以后写的字。包里正好有这本的旧稿：
+/// 不能说现在没有它，也不能拿旧稿盖掉它。
+#[test]
+fn a_book_file_the_library_does_not_list_is_never_overwritten() {
+    for broken in [false, true] {
+        let mut machine = Machine::with_two_books();
+        let library = machine.dir.join("library.sqlite");
+        let older = machine.dir.join("旧的总库");
+        machine.close();
+        fs::copy(&library, &older).unwrap();
+        machine.start();
+        machine.add_book(2, "没登记的书", &["昨天的字。"]);
+        let package = machine.backup(Scope::Library);
+        let other = machine.copy();
+        machine.edit(
+            2,
+            "UPDATE paragraphs SET text = '今天的字。' WHERE id = '段2-0'",
+        );
+        machine.close();
+        fs::copy(&older, &library).unwrap();
+        let file = machine.dir.join(format!("books/{}.sqlite", BOOKS[2]));
+        if broken {
+            fs::write(&file, "坏了".repeat(3000)).unwrap();
+        }
+        let before = fs::read(&file).unwrap();
+        machine.restart();
+        assert!(!library_unreadable(machine.shelf()).unwrap());
+
+        // 预览。
+        let opened = machine.open(&package).unwrap();
+        let preview = opened.preview(machine.shelf()).unwrap();
+        let here: Vec<_> = preview.books.iter().map(|one| one.here).collect();
+        let at = preview
+            .books
+            .iter()
+            .position(|one| one.book.id == book(2))
+            .unwrap();
+        assert_eq!(here[at], BookHere::Unreadable, "{here:?}");
+
+        // 只恢复它：拒绝，什么都不动。
+        let refused = opened
+            .restore(
+                machine.shelf(),
+                BackupScope::Book { book: book(2) },
+                &mut go,
+            )
+            .unwrap_err();
+        assert_eq!(
+            refused.kind,
+            ErrorKind::StorageFailed(StorageFailed::Unreadable)
+        );
+        assert!(!machine.shelf().closed());
+        assert_eq!(fs::read(&file).unwrap(), before);
+        drop(opened);
+
+        // 合并：别的书照合，它不算新增，不动。
+        other.edit(
+            0,
+            "UPDATE paragraphs SET text = '那边改的。' WHERE id = '段0-0'",
+        );
+        let newer = other.backup(Scope::Library);
+        let seen = machine.preview(&newer);
+        let result = |at: usize| {
+            let books = seen.books(None).items;
+            let one = books.into_iter().find(|one| one.book.id == book(at));
+            one.unwrap().result
+        };
+        assert_eq!(result(0), MergeBookResult::Updated);
+        assert_eq!(result(2), MergeBookResult::Unreadable);
+        machine.merge(&newer, None);
+        assert_eq!(machine.texts(0)[0], "那边改的。");
+        assert_eq!(machine.titles(), ["秋夜集", "渡口"]);
+        assert_eq!(
+            unlisted_books(machine.shelf()).unwrap(),
+            std::slice::from_ref(&file)
+        );
+        if broken {
+            assert_eq!(fs::read(&file).unwrap(), before);
+        } else {
+            assert_eq!(machine.texts(2), ["今天的字。"]);
+        }
+
+        // 整库恢复是另一回事：说的是那个文件夹，今天的字在里面。备份包里没有它。
+        let opened = machine.open(&package).unwrap();
+        let done = opened
+            .restore(machine.shelf(), BackupScope::Library, &mut go)
+            .unwrap();
+        drop(opened);
+        machine.restart();
+        assert_eq!(machine.texts(2), ["昨天的字。"]);
+        let kept = Path::new(&done.replaced).join(format!("files/books/{}.sqlite", BOOKS[2]));
+        if !broken {
+            let text: String = rusqlite::Connection::open(&kept)
+                .unwrap()
+                .query_row("SELECT text FROM paragraphs", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(text, "今天的字。");
+        }
+        assert!(kept.exists());
     }
 }
 
@@ -492,6 +650,49 @@ fn a_library_that_only_failed_to_upgrade_is_not_a_broken_one() {
             .restore(machine.shelf(), BackupScope::Library, &mut go)
             .is_err()
     );
+}
+
+/// 磁盘满了写不成，或者总库正被别的程序占着读不出来：文件是好的，照原因报错，不能说成坏了。
+#[test]
+fn a_library_that_could_not_be_written_is_not_a_broken_one() {
+    let mut machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    machine.close();
+    let failed = ErrorKind::StorageFailed(StorageFailed::NothingWritten);
+    for held in [false, true] {
+        let dir = DataDir::lock(&machine.dir).unwrap().with_low_water(0);
+        let holding = rusqlite::Connection::open(dir.library()).unwrap();
+        if held {
+            holding
+                .execute_batch(
+                    "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (a)",
+                )
+                .unwrap();
+        }
+        let why = failed.clone();
+        let shelf = Shelf::open(
+            Arc::new(dir),
+            move |_| {
+                if held { Ok(()) } else { Err(why.into()) }
+            },
+        );
+        let error = library_unreadable(&shelf).unwrap_err();
+        if held {
+            assert_eq!(
+                error.kind,
+                ErrorKind::StorageFailed(StorageFailed::Unreadable)
+            );
+            continue;
+        }
+        assert_eq!(error.kind, failed);
+        let opened = Package::open(&shelf, &package, PackageId::random(), &mut go).unwrap();
+        assert!(opened.preview(&shelf).is_err());
+        assert!(
+            opened
+                .restore(&shelf, BackupScope::Library, &mut go)
+                .is_err()
+        );
+    }
 }
 
 /// 比现在新的软件存的库不是坏了，不能趁机换掉。

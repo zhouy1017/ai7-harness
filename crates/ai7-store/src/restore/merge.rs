@@ -597,10 +597,10 @@ impl BookDiff {
         self.records.changes() || self.body.changes()
     }
 
-    /// 这本书的正文里，哪一边有编辑没选上的：这边、包里。
-    pub fn passed_over(&self, book: BookId, chosen: &HashMap<String, MergeSide>) -> [bool; 2] {
+    /// 哪一边的整本正文要存成版本：这边合并以前的、包里的。
+    pub fn to_keep(&self, book: BookId, chosen: &HashMap<String, MergeSide>) -> [bool; 2] {
         self.body
-            .passed_over(chosen, |id| record(Some(book), "paragraphs", id))
+            .to_keep(chosen, |id| record(Some(book), "paragraphs", id))
     }
 }
 
@@ -613,7 +613,7 @@ pub(super) enum BookPlan {
     },
     SameTitle(BookId),
     Missing,
-    /// 现在库里的这一本读不出来，不动它。
+    /// 现在库里的这一本读不出来，或者有它的文件、书目里却没有列着：不动它。
     Broken,
     Merge(Box<BookDiff>),
 }
@@ -648,10 +648,12 @@ const CATALOG_NEW: &str = "SELECT 1 FROM (
      WHERE NOT EXISTS (SELECT 1 FROM theirs.record_history AS h
                        WHERE h.record = x.id AND h.rev = x.rev)";
 
-/// 现在的库和包比一遍。`ours` 给出现在库里每个库文件读哪一份，读不出来的给空。
+/// 现在的库和包比一遍。`ours` 给出现在库里每个库文件读哪一份，读不出来的给空。`placed` 答有没有
+/// 这本书的文件，不管书目里列没列。
 pub(super) fn plan(
     library: &Path,
     ours: &dyn Fn(BookId) -> Option<PathBuf>,
+    placed: &dyn Fn(BookId) -> bool,
     package: &Package,
 ) -> Result<Plan, ServiceError> {
     let catalog = joined(library, &package.library(), false)?;
@@ -683,6 +685,7 @@ pub(super) fn plan(
                 .iter()
                 .find(|(_, title, state)| state == "ready" && title.trim() == one.title.trim());
             let plan = match twin {
+                _ if placed(one.id) => BookPlan::Broken,
                 Some((other, ..)) => BookPlan::SameTitle(crate::parse(other)?),
                 None => BookPlan::Added {
                     removed: state_there == "removed",
