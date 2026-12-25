@@ -638,7 +638,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-replay",
       "card_path": "tasks/cards/T-301.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-302",
@@ -689,7 +689,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-lab",
       "card_path": "tasks/cards/T-303.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-304",
