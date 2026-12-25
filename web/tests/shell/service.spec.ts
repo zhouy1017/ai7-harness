@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { Area } from "../../src/generated/Area";
 import type { ReadOp } from "../../src/generated/ReadOp";
 import type { VersionSide } from "../../src/generated/VersionSide";
@@ -10,6 +10,15 @@ const button = (page: Page, name: string) =>
 const status = (page: Page) => page.getByRole("status");
 const alert = (page: Page) => page.getByRole("alert");
 const first = (page: Page) => page.locator(".ai7-editor p").first();
+/** 点进这一段，光标到最前面。刚聚焦的 200 毫秒里跳到全文开头，编辑器会当成浏览器的毛病改回去。 */
+const toStart = async (page: Page, paragraph: Locator) => {
+  await paragraph.click();
+  await page.waitForTimeout(250);
+  await page.keyboard.press("ControlOrMeta+ArrowUp");
+  await expect
+    .poll(() => page.evaluate(() => getSelection()?.anchorOffset))
+    .toBe(0);
+};
 const reads = (page: Page, from = 0) =>
   page.evaluate(
     (from) =>
@@ -126,8 +135,7 @@ test("同一份数据几处同时要，只问一次；没变就不重画", async
 
 test("答得慢时接着打字，不丢不乱，存好才说已保存", async ({ page }) => {
   await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
-  await first(page).click();
-  await page.keyboard.press("ControlOrMeta+ArrowUp");
+  await toStart(page, first(page));
   await page.keyboard.type("慢");
   await expect(status(page)).toHaveText("正在保存…");
   await page.keyboard.type("也要打");
@@ -188,8 +196,7 @@ const openShort = async (page: Page) => {
   await expect(top(page)).toHaveText("渡口的灯还亮着。");
 };
 const typeAtStart = async (page: Page, words: string) => {
-  await top(page).click();
-  await page.keyboard.press("ControlOrMeta+ArrowUp");
+  await toStart(page, top(page));
   await page.keyboard.type(words);
 };
 const versions = (page: Page) =>
