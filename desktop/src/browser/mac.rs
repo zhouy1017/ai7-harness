@@ -4,18 +4,21 @@ use std::{path::Path, sync::OnceLock};
 
 use block2::RcBlock;
 use objc2::{
-    ClassType, MainThreadMarker,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
     ffi::class_addMethod,
     msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, Imp, Sel},
+    runtime::{AnyClass, AnyObject, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel},
     sel,
 };
-use objc2_app_kit::{NSApplication, NSApplicationTerminateReply, NSEvent, NSMenu, NSPrintInfo};
+use objc2_app_kit::{NSApplication, NSApplicationTerminateReply, NSMenu, NSPrintInfo};
 use objc2_foundation::{
     NSCopying, NSDictionary, NSError, NSNumber, NSString, NSURL, NSUserDefaults,
 };
-use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
+use objc2_web_kit::{
+    WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler,
+    WKUserContentController, WKWebView,
+};
 use tauri::{
     AppHandle, Manager, Runtime, WebviewWindow, WebviewWindowBuilder,
     menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
@@ -35,46 +38,95 @@ pub const NETWORK_RULES: &str = r#"[
   {"trigger": {"url-filter": "^data:"}, "action": {"type": "ignore-previous-rules"}}
 ]"#;
 
-/// 能写字的地方以外没有右键菜单，那里的“重新载入”会丢掉还没交的字。
-pub const MENU_ONLY_WHERE_EDITABLE: &str = r#"window.addEventListener("contextmenu", (event) => {
+/// 系统的右键菜单一律不出来；在能写字的地方点的，叫壳弹自己的，见 [`own_menu`]。
+/// 能写字的地方以外什么都没有，系统在那里给的“重新载入”会丢掉还没交的字。
+pub const NO_SYSTEM_MENU: &str = r#"window.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
   const at = event.target instanceof Element ? event.target : event.target?.parentElement;
-  if (!at?.isContentEditable && !at?.closest("input, textarea")) event.preventDefault();
+  if (at?.isContentEditable || at?.closest("input, textarea")) {
+    window.webkit.messageHandlers.menu.postMessage("");
+  }
 }, true);"#;
 
-/// 右键菜单里只留这三样，和“编辑”那一栏的是同一个动作。
-///
-/// 系统自带的菜单有“用Google搜索”“翻译”“共享”“服务”，点一下选中的书稿就送出去了；
-/// 还有“自动纠正拼写”“将文本转换为简体中文”，会改稿件里的字。所以整个换掉，不是挑出来删。
-/// 还没做完：系统在这之后又接上“自动填充”和“服务”，正式包的检查因此不过。
-pub fn only_edit_menu(webview: &WKWebView) {
-    extern "C-unwind" fn will_open(this: &AnyObject, _: Sel, menu: &NSMenu, event: &NSEvent) {
-        unsafe {
-            let _: () =
-                msg_send![super(this, WKWebView::class()), willOpenMenu: menu, withEvent: event];
-        }
-        menu.removeAllItems();
-        for (name, action) in [
-            ("剪切", sel!(cut:)),
-            ("拷贝", sel!(copy:)),
-            ("粘贴", sel!(paste:)),
-        ] {
-            let name = NSString::from_str(name);
-            unsafe {
-                menu.addItemWithTitle_action_keyEquivalent(&name, Some(action), &NSString::new());
-            }
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Box<dyn Fn()>]
+    struct MenuAsked;
+
+    unsafe impl NSObjectProtocol for MenuAsked {}
+
+    unsafe impl WKScriptMessageHandler for MenuAsked {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn asked(&self, _: &WKUserContentController, _: &WKScriptMessage) {
+            self.ivars()();
         }
     }
-    // 界面库的网页类自己没有这一个，给它补上。
+);
+
+/// 系统自带的菜单有“用Google搜索”“翻译”“共享”，点一下选中的书稿就送出去了；还有“自动纠正
+/// 拼写”，会改稿件里的字。挑出来删也不行：系统弹出网页的菜单时，会在后面补上“服务”和“自动
+/// 填充”，菜单里看不到它们。所以由壳另弹一个，系统不往里面补东西。
+///
+/// `show` 是弹菜单的那一下。
+pub fn own_menu(webview: &WKWebView, show: impl Fn() + 'static) {
+    let here = MainThreadMarker::new().expect("窗口的事都在主线程上办");
+    let asked = MenuAsked::alloc(here).set_ivars(Box::new(show));
+    unsafe {
+        let asked: Retained<MenuAsked> = msg_send![super(asked), init];
+        webview
+            .configuration()
+            .userContentController()
+            .addScriptMessageHandler_name(
+                ProtocolObject::from_ref(&*asked),
+                &NSString::from_str("menu"),
+            );
+    }
+}
+
+/// 和“编辑”那一栏的是同一个动作。
+fn show_menu(webview: &WKWebView) {
+    let here = MainThreadMarker::new().expect("窗口的事都在主线程上办");
+    let Some(window) = webview.window() else {
+        return;
+    };
+    let menu = NSMenu::new(here);
+    for (name, action) in [
+        ("剪切", sel!(cut:)),
+        ("拷贝", sel!(copy:)),
+        ("粘贴", sel!(paste:)),
+    ] {
+        let name = NSString::from_str(name);
+        unsafe {
+            menu.addItemWithTitle_action_keyEquivalent(&name, Some(action), &NSString::new());
+        }
+    }
+    let at = webview.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+    menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(webview));
+}
+
+/// “服务”里有别的软件的功能，有的带快捷键，不开菜单也能把选中的字交过去。
+/// 系统来问有没有东西可给，一律答没有。
+pub fn no_services(webview: &WKWebView) {
+    extern "C-unwind" fn nothing(
+        _: &AnyObject,
+        _: Sel,
+        _: *const NSString,
+        _: *const NSString,
+    ) -> *mut AnyObject {
+        std::ptr::null_mut()
+    }
+    // 界面库的网页类自己没有答这一问，给它补上。
     unsafe {
         let class: &AnyClass = msg_send![webview, class];
-        let open: Imp = std::mem::transmute(
-            will_open as extern "C-unwind" fn(&'static _, _, &'static _, &'static _),
+        let answer: Imp = std::mem::transmute(
+            nothing as extern "C-unwind" fn(&'static _, _, _, _) -> *mut AnyObject,
         );
         class_addMethod(
             std::ptr::from_ref(class).cast_mut(),
-            sel!(willOpenMenu:withEvent:),
-            open,
-            c"v@:@@".as_ptr(),
+            sel!(validRequestorForSendType:returnType:),
+            answer,
+            c"@@:@@".as_ptr(),
         );
     }
 }
@@ -106,7 +158,7 @@ pub fn configure<'a, R: Runtime, M: Manager<R>>(
     never_rewrite_text();
     builder
         .initialization_script_for_all_frames(NO_CALLS)
-        .initialization_script(MENU_ONLY_WHERE_EDITABLE)
+        .initialization_script(NO_SYSTEM_MENU)
 }
 
 pub fn attach<R: Runtime>(window: &WebviewWindow<R>, place: &Place) -> tauri::Result<()> {
@@ -120,9 +172,13 @@ pub fn attach<R: Runtime>(window: &WebviewWindow<R>, place: &Place) -> tauri::Re
     });
     let rules = place.browser.join("rules");
     let asked = window.clone();
+    let shown = window.clone();
     window.with_webview(move |webview| {
         let page: &WKWebView = unsafe { &*webview.inner().cast() };
-        only_edit_menu(page);
+        no_services(page);
+        own_menu(page, move || {
+            let _ = shown.with_webview(|webview| show_menu(unsafe { &*webview.inner().cast() }));
+        });
         refuse_network(page, &rules, |done| {
             // 内容策略还在，照常能用。
             if let Err(why) = done {

@@ -50,20 +50,41 @@ pub fn run(bench: &mut Bench) {
         let (mine, mut wanted) = with_book(bench, "正式")?;
         let app = open(&mine)?;
         desk::pinyin()?;
-        keys(app.window, "nihao", 90)?;
-        pause(400);
-        press(app.window, &[], Key::Space)?;
-        saved(&app)?;
-        // 取消的不能留下。
-        keys(app.window, "beijing", 90)?;
-        pause(400);
-        press(app.window, &[], Key::Escape)?;
-        saved(&app)?;
+        // 输入法是驱动在后台换的，前台窗口不一定马上接上。点一下稿件，等于编辑动了一下。
+        let area = app.window.inside();
+        let (x, y) = ((area.left + area.right) / 2, (area.top + area.bottom) / 2);
+        desk::click(app.window, x, y, Button::Left)?;
+        desk::to_start(app.window)?;
+        pause(300);
+        spell(&app)?;
         app.close()?;
         splice(&mut wanted[0], 0, 0, "你好");
         bench.library_is(&mine.data(), &wanted)?;
         Ok("提交“你好”、取消“beijing”，库里只多“你好”".into())
     });
+
+    bench.check(
+        1,
+        "在别的软件里换成拼音，切回来直接打",
+        |bench| {
+            let (mine, mut wanted) = with_book(bench, "正式")?;
+            let app = open(&mine)?;
+            let other = bench.preview("别的软件")?;
+            let other = App::open(&other.program, &other.env())?;
+            other.window.bring_forward()?;
+            pause(500);
+            desk::pinyin()?;
+            app.window.bring_forward()?;
+            pause(500);
+            let typed = spell(&app);
+            other.close()?;
+            typed?;
+            app.close()?;
+            splice(&mut wanted[0], 0, 0, "你好");
+            bench.library_is(&mine.data(), &wanted)?;
+            Ok("没有点稿件，提交“你好”、取消“beijing”，库里只多“你好”".into())
+        },
+    );
 
     bench.check(4, "正式包里服务断开，自动接上", |bench| {
         let (mine, mut wanted) = with_book(bench, "正式")?;
@@ -353,6 +374,19 @@ fn open(mine: &Portable) -> Done<App> {
     let app = App::open(&mine.program, &mine.env())?;
     ready(&app)?;
     Ok(app)
+}
+
+/// 用拼音打“你好”，再打一个取消掉。
+fn spell(app: &App) -> Done {
+    keys(app.window, "nihao", 90)?;
+    pause(400);
+    press(app.window, &[], Key::Space)?;
+    saved(app)?;
+    // 取消的不能留下。
+    keys(app.window, "beijing", 90)?;
+    pause(400);
+    press(app.window, &[], Key::Escape)?;
+    saved(app)
 }
 
 /// 稿件出来了，键盘也到了稿件里。一打开光标就在最前面。

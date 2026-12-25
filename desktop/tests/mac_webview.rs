@@ -30,8 +30,7 @@ mod mac {
         runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
     };
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent,
-        NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
+        NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSPasteboardTypeString,
     };
     use objc2_foundation::*;
     use objc2_web_kit::*;
@@ -50,8 +49,8 @@ mod mac {
 
         the_system_never_rewrites_text();
         the_page_cannot_reach_the_network(here, &dir);
-        the_menu_appears_only_where_text_can_be_edited(here);
-        the_menu_is_replaced(here);
+        only_our_menu_and_only_where_text_can_be_edited(here);
+        services_get_nothing(here);
         quitting_asks_first(here, &app);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -200,15 +199,20 @@ mod mac {
         }
     }
 
-    fn the_menu_appears_only_where_text_can_be_edited(here: MainThreadMarker) {
+    fn only_our_menu_and_only_where_text_can_be_edited(here: MainThreadMarker) {
         let webview = webview(here, None);
         let page = "<body><p id=out>外</p><div contenteditable><p id=in>里</p></div><input id=box>";
         unsafe {
             webview.loadHTMLString_baseURL(&NSString::from_str(page), None);
         }
+        let shown = Arc::new(AtomicUsize::new(0));
+        let count = shown.clone();
+        own_menu(&webview, move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
         turn(Duration::from_millis(800));
         let ask = format!(
-            "{MENU_ONLY_WHERE_EDITABLE}
+            "{NO_SYSTEM_MENU}
              ['out', 'in', 'box'].map((id) => document.getElementById(id).dispatchEvent(
                new MouseEvent('contextmenu', {{ bubbles: true, cancelable: true }}))).join()"
         );
@@ -223,33 +227,28 @@ mod mac {
         }
         turn_until("页面回话", || answer.lock().unwrap().is_some());
         let answer = answer.lock().unwrap().take().unwrap();
-        assert_eq!(answer.as_deref(), Some("false,true,true"));
-        passed("能写字的地方以外没有右键菜单");
+        assert_eq!(
+            answer.as_deref(),
+            Some("false,false,false"),
+            "系统的菜单会出来"
+        );
+        turn(Duration::from_millis(300));
+        assert_eq!(shown.load(Ordering::Relaxed), 2, "只该在能写字的两处弹");
+        passed("系统的右键菜单不出来，只在能写字的地方弹自己的");
     }
 
-    fn the_menu_is_replaced(here: MainThreadMarker) {
+    fn services_get_nothing(here: MainThreadMarker) {
+        let ask = |page: &Page| -> Option<Retained<AnyObject>> {
+            let kind = unsafe { NSPasteboardTypeString };
+            unsafe {
+                msg_send![page, validRequestorForSendType: kind, returnType: None::<&NSString>]
+            }
+        };
         let page: Retained<Page> = unsafe { msg_send![Page::alloc(here), init] };
-        only_edit_menu(&page);
-        let menu = NSMenu::new(here);
-        for name in ["用Google搜索“累”", "拷贝", "服务"] {
-            menu.addItem(&NSMenuItem::new(here));
-            menu.itemArray()
-                .lastObject()
-                .unwrap()
-                .setTitle(&NSString::from_str(name));
-        }
-        let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
-            NSEventType::ApplicationDefined, NSPoint::ZERO, NSEventModifierFlags::empty(), 0.0, 0, None, 0, 0, 0,
-        ).unwrap();
-        page.willOpenMenu_withEvent(&menu, &event);
-        let left: Vec<_> = menu
-            .itemArray()
-            .iter()
-            .map(|one| one.title().to_string())
-            .collect();
-        assert_eq!(left, ["剪切", "拷贝", "粘贴"]);
-        // 系统随后自己接上去的，这里看不到，由桌面上的检查看。
-        passed("网页内核给的右键菜单换成了剪切、拷贝、粘贴");
+        assert!(ask(&page).is_some(), "不挡也没有，这项检查没有用");
+        no_services(&page);
+        assert!(ask(&page).is_none());
+        passed("选中的字交不给“服务”");
     }
 
     fn quitting_asks_first(here: MainThreadMarker, app: &NSApplication) {
@@ -381,8 +380,22 @@ mod mac {
     }
 
     define_class!(
-        /// 和界面库一样，在系统的网页类上再套一层。
+        /// 总有东西可给的网页。
         #[unsafe(super(WKWebView))]
+        #[thread_kind = MainThreadOnly]
+        struct Willing;
+
+        impl Willing {
+            #[unsafe(method(validRequestorForSendType:returnType:))]
+            fn valid(&self, _: *const NSString, _: *const NSString) -> *const Self {
+                self
+            }
+        }
+    );
+
+    define_class!(
+        /// 和界面库一样，在上面再套一层。
+        #[unsafe(super(Willing))]
         #[thread_kind = MainThreadOnly]
         struct Page;
     );

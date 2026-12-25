@@ -19,7 +19,8 @@
     "icon": ["icons/icon.ico", "icons/icon.icns", "icons/icon.png"],
     "externalBin": ["dist/ai7-backend"],
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
     },
     "windows": {
       "webviewInstallMode": { "type": "offlineInstaller", "silent": true },

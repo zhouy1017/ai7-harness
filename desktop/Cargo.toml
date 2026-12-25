@@ -30,7 +30,6 @@ block2.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = [
     "NSApplication",
-    "NSEvent",
     "NSMenu",
     "NSMenuItem",
     "NSPrintInfo",
@@ -52,6 +51,8 @@ objc2-foundation = { workspace = true, features = [
 objc2-web-kit = { workspace = true, features = [
     "WKContentRuleList",
     "WKContentRuleListStore",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
     "WKUserContentController",
     "WKWebView",
     "WKWebViewConfiguration",

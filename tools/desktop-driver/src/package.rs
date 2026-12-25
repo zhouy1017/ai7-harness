@@ -17,6 +17,8 @@ use crate::{
 };
 
 const BOOK: &str = "sample1";
+/// 最低要哪一版系统。说明文件和程序里写的要一样。
+const OLDEST: &str = "11.0";
 const SERVICE: &str = "Contents/MacOS/ai7-backend";
 
 pub fn run(bench: &mut Bench) {
@@ -292,6 +294,15 @@ fn sound(app: &Path, program: &str, identifier: &str) -> Done<String> {
         if let Some(foreign) = foreign {
             return Err(format!("{name} 要用系统没有的库：{foreign}"));
         }
+        let built = say("/usr/bin/vtool", |command| {
+            command.arg("-show-build").arg(entry.path())
+        })?;
+        let oldest = built
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("minos "));
+        if oldest != Some(OLDEST) {
+            return Err(format!("{name} 标的最低系统是 {oldest:?}，应当是 {OLDEST}"));
+        }
         names.push(name);
     }
     names.sort();
@@ -310,13 +321,18 @@ fn sound(app: &Path, program: &str, identifier: &str) -> Done<String> {
             return Err(format!("应当是本机临时签名，实际是：{how}"));
         }
     }
-    let found = say("/usr/bin/plutil", |command| {
-        command
-            .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
-            .arg(app.join("Contents/Info.plist"))
-    })?;
-    if found.trim() != identifier {
-        return Err(format!("应用标识是 {found}，应当是 {identifier}"));
+    for (key, wanted) in [
+        ("CFBundleIdentifier", identifier),
+        ("LSMinimumSystemVersion", OLDEST),
+    ] {
+        let found = say("/usr/bin/plutil", |command| {
+            command
+                .args(["-extract", key, "raw", "-o", "-"])
+                .arg(app.join("Contents/Info.plist"))
+        })?;
+        if found.trim() != wanted {
+            return Err(format!("{key} 是 {found}，应当是 {wanted}"));
+        }
     }
     // 没有公证，系统的评估一定不通过。要是通过了，说明这台机器放宽过。
     let judged = say("/usr/sbin/spctl", |command| {
