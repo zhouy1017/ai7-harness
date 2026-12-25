@@ -950,7 +950,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx export:: && cargo test --locked -p ai7-tests --test fast word_export::",
       "card_path": "tasks/cards/T-203.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-204",
