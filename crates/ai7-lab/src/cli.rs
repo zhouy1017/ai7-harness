@@ -43,7 +43,7 @@ const USAGE: &str = "子命令：
   client   --group --plan --manuscripts --sizes … --work --out [通道]   官方客户端四条
   blind    --pair 流程.json,原生.json（可多次） --work
   unblind  --said '1甲 2乙 3平 4都不行' --plan --work --out
-  offline  --manuscripts --pairs --plan --work --out   段落配对、否定词和数字，不发调用
+  offline  --manuscripts --pairs --plan --work --out --build 构建方式   段落配对、否定词和数字，不发调用
   repeats  --work --out
   report-check 目录 [--corpus 目录（可多次）]
 --narrow：只读、只算有章内埋错的章；run、report、compare、pool、forecast 要一致地给。

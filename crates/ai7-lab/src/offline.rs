@@ -91,7 +91,7 @@ struct Tally {
     right: u64,
     /// 配到了不该配的段。
     wrong: u64,
-    /// 配到了别处，但那里的文字一模一样。
+    /// 配到了别处，但那里的文字和这段、或和该去的那段一模一样。
     twin: u64,
     /// 列为待重定位。
     unclear: u64,
@@ -110,8 +110,17 @@ impl Tally {
     }
 }
 
-/// 照来处数配得对不对。`watched` 不空时只看这几个旧段。
 fn grade(old: &[String], new: &[String], origin: &[Vec<usize>], watched: &[usize]) -> Tally {
+    graded(old, new, origin, watched).0
+}
+
+/// 照来处数配得对不对，并列出配错的旧段。`watched` 不空时只看这几个旧段。
+fn graded(
+    old: &[String],
+    new: &[String],
+    origin: &[Vec<usize>],
+    watched: &[usize],
+) -> (Tally, Vec<usize>) {
     let old_refs: Vec<&str> = old.iter().map(String::as_str).collect();
     let new_refs: Vec<&str> = new.iter().map(String::as_str).collect();
     let pairing = pair(&old_refs, &new_refs);
@@ -122,7 +131,7 @@ fn grade(old: &[String], new: &[String], origin: &[Vec<usize>], watched: &[usize
         }
     }
     let watched: BTreeSet<usize> = watched.iter().copied().collect();
-    let mut tally = Tally::default();
+    let (mut tally, mut wrong) = (Tally::default(), Vec::new());
     for link in pairing.links() {
         for &at in &link.old {
             if old[at].trim().is_empty() || !watched.is_empty() && !watched.contains(&at) {
@@ -138,7 +147,9 @@ fn grade(old: &[String], new: &[String], origin: &[Vec<usize>], watched: &[usize
                 LinkKind::Removed | LinkKind::Added => BTreeSet::new(),
                 _ => link.new.iter().copied().collect(),
             };
-            let same_words = |stray: &usize| want.iter().any(|one| new[*one] == new[*stray]);
+            let same_words = |stray: &usize| {
+                old[at] == new[*stray] || want.iter().any(|one| new[*one] == new[*stray])
+            };
             let slot = if got == want {
                 &mut tally.right
             } else if got.is_subset(&want) {
@@ -146,12 +157,13 @@ fn grade(old: &[String], new: &[String], origin: &[Vec<usize>], watched: &[usize
             } else if got.difference(&want).all(same_words) {
                 &mut tally.twin
             } else {
+                wrong.push(at);
                 &mut tally.wrong
             };
             *slot += 1;
         }
     }
-    tally
+    (tally, wrong)
 }
 
 /// 固定种子，每次一样。
@@ -461,7 +473,7 @@ fn push_tally(out: &mut Report, key: &str, tally: Tally) {
     });
 }
 
-fn pairing(directory: &Path, pairs: &[Pair], out: &mut Report) -> Result<()> {
+fn pairing(directory: &Path, pairs: &[Pair], build: &str, out: &mut Report) -> Result<()> {
     let bases = bases(directory)?;
     let mut dice = Dice(304);
     let mut sums: BTreeMap<String, Tally> = BTreeMap::new();
@@ -505,8 +517,15 @@ fn pairing(directory: &Path, pairs: &[Pair], out: &mut Report) -> Result<()> {
         push_tally(out, &key, tally);
     }
     for one in pairs {
-        let tally = grade(&one.old, &one.new, &one.origin, &[]);
+        let (tally, wrong) = graded(&one.old, &one.new, &one.origin, &[]);
         push_tally(out, &format!("10 成对改稿 {}", one.id), tally);
+        if !wrong.is_empty() {
+            let ids = wrong.iter().map(|at| format!("{}.{at}", one.id));
+            out.ids.insert(
+                format!("成对改稿 {} 配错的旧段，从零数", one.id),
+                ids.collect(),
+            );
+        }
     }
 
     let longest = bases
@@ -533,11 +552,6 @@ fn pairing(directory: &Path, pairs: &[Pair], out: &mut Report) -> Result<()> {
         };
         let key = format!("11 整本每段{how}");
         push_tally(out, &key, new.grade(&base.text));
-        let build = if cfg!(debug_assertions) {
-            "没优化的构建"
-        } else {
-            "发布构建"
-        };
         out.metrics.push(Metric {
             key,
             ..metric(
@@ -752,10 +766,12 @@ fn words(out: &mut Report) -> Result<()> {
 pub(crate) fn command(args: &Args) -> Result<()> {
     let plan = Plan::read(&args.path("plan")?)?;
     let work = args.work()?;
+    // 用时离了构建方式就没法看，程序自己认不出单个包开没开优化，由命令行说。
+    let build = args.one("build")?;
     let pairs = Pair::read_all(&args.path("pairs")?)?;
     let locked_at = plan.lock(&work)?;
     let mut out = report::shell("offline", &plan, locked_at, None, "离线实测，没有调用");
-    pairing(&args.path("manuscripts")?, &pairs, &mut out)?;
+    pairing(&args.path("manuscripts")?, &pairs, build, &mut out)?;
     words(&mut out)?;
     report::save(&args.path("out")?.join("offline.json"), &out)
 }
@@ -784,13 +800,16 @@ mod tests {
     fn grading_tells_wrong_from_lost_and_unclear() {
         let texts = |all: &[&str]| -> Vec<String> { all.iter().map(|s| s.to_string()).collect() };
         let old = texts(&["清晨的渡口停着两只旧木船。", "", "掌柜把账本锁进了柜子里。"]);
-        let new = texts(&["掌柜把账本锁进了柜子里。"]);
+        let new = texts(&["掌柜把账本锁进了箱子里。"]);
         // 来处写对：一段对，一段本来就删了；空段不数。
         let all = grade(&old, &new, &[vec![2]], &[]);
         assert_eq!((all.all, all.right), (2, 2));
         // 故意把来处写反：配上的算配错，没配上的算漏配。
         let all = grade(&old, &new, &[vec![0]], &[]);
         assert_eq!((all.wrong, all.lost), (1, 1));
+        // 章重写了、章名照旧：答案说章名没有来处，配上也不算配错。
+        let heading = texts(&["第三章　旧事"]);
+        assert_eq!(grade(&heading, &heading, &[vec![]], &[]).twin, 1);
         // 配到一模一样的另一处，不算配错。
         let copies = texts(&["掌柜把账本锁进了柜子里。", "掌柜把账本锁进了柜子里。"]);
         let all = grade(&old, &copies, &[vec![], vec![2]], &[2]);
