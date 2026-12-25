@@ -5,9 +5,12 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-/** Inspect versioned documentation only. Archives and local files are never read. */
+/**
+ * Inspect versioned documentation only. Local files are never read. Under `docs/` only `docs/0.9/` and
+ * `docs/specs/` are active; the rest describes 0.8.2, whose code left the tree (T-009), and is kept as it was.
+ */
 export function activeMarkdown(paths) {
-  return paths.filter((path) => path.endsWith('.md') && !path.startsWith('docs/archive/') &&
+  return paths.filter((path) => path.endsWith('.md') && (!path.startsWith('docs/') || /^docs\/(?:0\.9|specs)\//u.test(path)) &&
     (!path.startsWith('SampleBooks/') || path === 'SampleBooks/README.md'));
 }
 
@@ -131,7 +134,7 @@ export async function readTrackedDocument(root, path) {
 
 export async function main(args = process.argv.slice(2)) {
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Usage: node tools/check-docs.mjs\nCheck tracked active Markdown local file/directory links and root routers.\nArchives, external URLs and heading fragments are not inspected. Stage new files before checking.');
+    console.log('Usage: node tools/check-docs.mjs\nCheck tracked active Markdown local file/directory links and root routers.\nThe 0.8.2 documents, external URLs and heading fragments are not inspected. Stage new files before checking.');
     return 0;
   }
   if (args.length !== 0) throw new Error('unsupported-arguments');

@@ -4,7 +4,8 @@ name: verify-09
 
 on:
   pull_request:
-    branches: ["0.9"]
+    # 0.9 并入 dev 的那次合并也要跑，不然旧检查撤掉后它就没有检查了。
+    branches: ["0.9", "dev"]
   push:
     branches: ["0.9"]
 
