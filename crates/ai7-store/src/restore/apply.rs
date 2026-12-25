@@ -19,7 +19,7 @@ use ai7_protocol::{
     },
 };
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension,
+    Connection, ErrorCode, OpenFlags, OptionalExtension,
     backup::{Backup, StepResult},
     params, params_from_iter,
     types::Value,
@@ -555,6 +555,8 @@ impl Package {
         shelf: &Shelf,
         on: &mut On<'_>,
     ) -> Result<RestoredBackup, ServiceError> {
+        // 没登记的书不在换库以前留的备份包里，只在换下来的原文件里：有的话就说文件夹。
+        let strays = !super::unlisted_books(shelf).is_ok_and(|strays| strays.is_empty());
         let mut staging = Staging::begin(shelf, self, Scope::Library, true, on)?;
         let dir = shelf.dir();
         let total = 1 + self.manifest.books.len() as u32;
@@ -599,7 +601,11 @@ impl Package {
         staging.switch_all(on)?;
         Ok(RestoredBackup {
             books,
-            replaced: staging.replaced(),
+            replaced: if strays {
+                staging.kept.display().to_string()
+            } else {
+                staging.replaced()
+            },
             restarting: true,
         })
     }
@@ -621,6 +627,13 @@ impl Package {
             .optional()
             .map_err(unreadable)?;
         let here = shelf.dir().book(book);
+        if state.is_none() && here.exists() {
+            // 书目里没有它，文件却在：里面可能有备份以后写的字，换掉了编辑也不知道。先挪走再来。
+            return Err(ServiceError {
+                detail: Some("a file of this book is there but not listed".into()),
+                ..ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
+            });
+        }
         // 书目里在用着的书只换它的书库，别的书照常用。
         let alone = state.as_deref() == Some("ready");
         let keep = if state.is_some() {
@@ -728,7 +741,8 @@ impl Package {
             }
         }
         let ours = |book: BookId| views.get(&book).cloned();
-        let plan = merge::plan(&library, &ours, self)?;
+        let placed = |book: BookId| dir.book(book).exists();
+        let plan = merge::plan(&library, &ours, &placed, self)?;
         merge::describe(&plan, &library, &ours, self, self.id)
     }
 
@@ -762,7 +776,8 @@ impl Package {
             .filter(|(id, path)| !broken.contains(id) && readable(path))
             .collect();
         let ours = |book: BookId| paths.get(&book).cloned();
-        let plan: Plan = merge::plan(&library, &ours, self)?;
+        let placed = |book: BookId| staging.book(book).exists();
+        let plan: Plan = merge::plan(&library, &ours, &placed, self)?;
         let merge = merge::describe(&plan, &library, &ours, self, self.id)?;
         if !seen.same_conflicts(&merge) {
             return Err(merge::outdated());
@@ -885,6 +900,30 @@ pub(super) fn readable(path: &Path) -> bool {
     read_only(path)
         .and_then(|connection| migrate::check(&connection))
         .is_ok()
+}
+
+/// 核一遍，读不下去是因为什么。
+fn trouble(path: &Path) -> Option<ErrorCode> {
+    let checked = read_only(path).and_then(|connection| migrate::check(&connection));
+    checked.err().and_then(|error| error.sqlite_error_code())
+}
+
+/// 是文件自己坏了。不是盘满、被占着、没有权限这些一时读不了的。
+pub(super) fn corrupt(path: &Path) -> bool {
+    let trouble = trouble(path);
+    matches!(
+        trouble,
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
+}
+
+/// 正被别的程序占着。
+pub(super) fn held(path: &Path) -> bool {
+    let trouble = trouble(path);
+    matches!(
+        trouble,
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
 }
 
 /// 并完的库记下“这一份和别处一样”，整库核一遍。

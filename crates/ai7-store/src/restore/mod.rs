@@ -107,7 +107,7 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
 /// 总库不见了，打开时会建一个空的：它一本书也没有列、`books/` 里却有书，也算坏了。列着书、只是多出
 /// 几个没登记的文件，不算坏，用 [`unlisted_books`] 问。
 ///
-/// 不是坏了、而是别的原因打不开（比如是更新的软件存的、升级时写不进去），照原因报错：那时换掉它就错了。
+/// 不是坏了、而是别的原因打不开（比如是更新的软件存的、磁盘满了、正被别的程序占着），照原因报错：那时换掉它就错了。
 ///
 /// 服务启动时先用它问，本社库打得开也要问（不见了的会建成空的，照样打得开）：答“是”的，`Shelf` 留着
 /// 接着用（各本书和本社库都不要碰），只收 `backup.open`、`backup.restore`（整库）和 `backup.close`；恢复完照 [`Shelf::closed`] 重启。
@@ -118,21 +118,23 @@ pub fn library_unreadable(shelf: &Shelf) -> Result<bool, ServiceError> {
             let (listed, unlisted) = listed_books(shelf.dir())?;
             listed == 0 && !unlisted.is_empty()
         }),
-        Err(error) if apply::is_damage(&error) => Ok(true),
+        // 正被别的程序占着，也说读不出来：等它放开就好，不是坏了。
+        Err(error) if apply::is_damage(&error) && !apply::held(&shelf.dir().library()) => Ok(true),
         Err(error) => match error.kind {
-            // 只说没有升级成、没有核过，不说为什么：看文件自己读不读得出来。
-            ErrorKind::StorageFailed(StorageFailed::Damaged | StorageFailed::UpgradeFailed)
-                if !apply::readable(&shelf.dir().library()) =>
-            {
-                Ok(true)
-            }
+            // 只说没有写成、没有升级成、没有核过，不说为什么：看是不是文件自己坏了。
+            // 磁盘满了、正被别的程序占着的不是。
+            ErrorKind::StorageFailed(
+                StorageFailed::NothingWritten
+                | StorageFailed::Damaged
+                | StorageFailed::UpgradeFailed,
+            ) if apply::corrupt(&shelf.dir().library()) => Ok(true),
             _ => Err(error),
         },
     }
 }
 
-/// `books/` 里总库没有登记的书库文件，按文件名排。只读得到，不会去动它们：合并时原样留着，整库恢复时
-/// 和换下来的一起收进 `backups/`。
+/// `books/` 里总库没有登记的书库文件，按文件名排。只读得到，不会去动它们：合并时原样留着，包里有同一本
+/// 也不取；只恢复那一本的拒绝；整库恢复时和换下来的一起收进 `backups/`。
 ///
 /// [`library_unreadable`] 答“否”以后问：不是空的，照常打开，提示一句有几本没列出来、文件在哪里。
 pub fn unlisted_books(shelf: &Shelf) -> Result<Vec<PathBuf>, ServiceError> {
@@ -237,10 +239,8 @@ impl Package {
             let found = match (listed, &library) {
                 (Some(_), Ok(library)) => merge::compare_book(shelf, library, self, one.id),
                 (Some(_), Err(_)) => BookHere::Unreadable,
-                // 书目读不出来或者没列全，只看得见有没有这本书的文件。
-                (None, _) if library_unreadable && dir.book(one.id).exists() => {
-                    BookHere::Unreadable
-                }
+                // 书目里没有，文件却在：不能说成没有，里面可能有备份以后写的字。
+                (None, _) if dir.book(one.id).exists() => BookHere::Unreadable,
                 (None, _) => BookHere::Absent,
             };
             books.push(BackupPreviewBook {
