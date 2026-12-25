@@ -6,7 +6,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "dd41be6698255309aed0721a2de4c1116dd1ba8c21d6f70fff62a6c36106f094",
+      "sha256": "5ea75682e97526b1ad3ebc8a75b4044cf9f256783ea2491088d11244ea6c9a57",
       "basis": "配对样例和期望，文字自拟"
     },
     {
@@ -30,7 +30,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "f94a4927472c0cca4e2237cee6246ff7f0553ac32fdae2515ffc4f74fad4dab5",
+      "sha256": "ff5b3ce8819277ba21c2b2a982a24c1262a6afeb5e984bdde1b37149a5089441",
       "basis": "说明文字，不含书稿内容"
     },
     {
@@ -38,7 +38,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "7d63ce53ea1d89c2ae615170faf4ce2a9122506dfc06525bef5e66b49aa42222",
+      "sha256": "6af7077745555765dd3f517bf8850f0878cb6cd455cfa736367bfa4d44c6e916",
       "basis": "分词和关键词样例，文字自拟"
     }
   ]

@@ -13,6 +13,28 @@ pub(crate) const UNCLEAR_PERCENT: usize = 10;
 /// 短于这么多字的相同文字可能是碰巧：单独挪了位置的短段、夹在两处改动之间的短片段，都不作依据。
 pub(crate) const COINCIDENCE_CHARS: usize = 8;
 
+/// 只留文字和数字以后相同的两段，不短于这么多字、又只有这一处，才直接认作同一段。
+pub(crate) const LOOSE_ANCHOR_CHARS: usize = 8;
+
+/// 在全书找挪走的段时，只看不短于这么多字的。
+pub(crate) const MOVED_CHARS: usize = 12;
+
+/// 挪走的段，相同的字占两段总字数的百分之几以上才认。
+pub(crate) const MOVED_PERCENT: usize = 80;
+
+/// 挪走的段，要比第二像的高出这么多个百分点才认；差得不够的列为待重定位。
+pub(crate) const MOVED_LEAD_PERCENT: usize = 10;
+
+/// 找挪走的段时，两段共有的“连着的两个字”至少要占这一段的百分之几，才值得逐字比。
+/// 八成像的段一定过得了这一关。
+pub(crate) const MOVED_SHARED_PERCENT: usize = 10;
+
+/// 找挪走的段时，一段最多和这么多段逐字比。再多就是到处都像的套话，不认挪动。
+pub(crate) const MAX_RIVALS: usize = 256;
+
+/// 找挪走的段时，这一段平均每个字最多查这么多处。超过也是套话，不认挪动。
+pub(crate) const MAX_LOOKUPS_PER_CHAR: usize = 1_000;
+
 /// 旧文字附近改得对不上时，在新旧两边都只出现一次、又不短于这么多字的原文，可以直接按原文找回。
 pub(crate) const UNIQUE_QUOTE_CHARS: usize = 2;
 

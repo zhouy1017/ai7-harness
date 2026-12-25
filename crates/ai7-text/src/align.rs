@@ -21,11 +21,7 @@ pub(crate) struct Item<'a> {
 
 impl<'a> Item<'a> {
     pub(crate) fn new(text: &'a str) -> Self {
-        let mut key: Vec<char> = text
-            .chars()
-            .map(half_width)
-            .filter(|c| c.is_alphanumeric())
-            .collect();
+        let mut key: Vec<char> = letters(text).collect();
         let wordless = key.is_empty();
         if wordless {
             key = text.chars().collect();
@@ -40,10 +36,20 @@ impl<'a> Item<'a> {
         }
     }
 
+    /// 只留文字和数字；一个都没有时是全部。
+    pub(crate) fn key(&self) -> &[char] {
+        &self.key
+    }
+
     /// 有多少个字，不算标点和空白。
     pub(crate) fn words(&self) -> usize {
         if self.wordless { 0 } else { self.key.len() }
     }
+}
+
+/// 只留文字和数字，全角字母数字换成半角。
+pub(crate) fn letters(text: &str) -> impl Iterator<Item = char> {
+    text.chars().map(half_width).filter(|c| c.is_alphanumeric())
 }
 
 pub(crate) fn half_width(c: char) -> char {
@@ -120,6 +126,17 @@ impl Link {
     }
 }
 
+/// 测试里数比较了多少次，用来看比较次数随段落数怎样涨。正式程序里什么也不做。
+pub(crate) fn count_work(_times: usize) {
+    #[cfg(test)]
+    WORK.set(WORK.get() + _times);
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn similar_enough(same: usize, total: usize) -> bool {
     2 * same * 100 >= SIMILAR_PERCENT * total
 }
@@ -130,6 +147,7 @@ fn mostly_from(same: usize, piece: usize) -> bool {
 
 /// 不看次序时最多能有几个字相同，用来先筛掉明显不像的。
 fn shared(a: &[char], b: &[char]) -> usize {
+    count_work(1);
     let (mut i, mut j, mut same) = (0, 0, 0);
     while i < a.len() && j < b.len() {
         match a[i].cmp(&b[j]) {
@@ -148,7 +166,7 @@ fn shared(a: &[char], b: &[char]) -> usize {
 /// 数一段文字和别的文字按先后最多有几个字相同（最长公共子序列的长度）。
 ///
 /// 一个机器字一次算 64 个字。对方可以分几截喂进来，每喂一截都能问一次结果。
-struct Counter {
+pub(crate) struct Counter {
     /// 每种字在 `masks` 里从哪里开始，`None` 是这一段里没有。
     places: HashMap<char, usize>,
     /// 每种字出现在哪些位置，一位一个字。
@@ -202,11 +220,29 @@ impl Counter {
     }
 }
 
+/// 两段按先后有几个字相同。`counter` 由调用方留着，同一个 `one` 连着比几段时不用重建；换了 `one` 要清空。
+pub(crate) fn same_in_order(counter: &mut Option<Counter>, one: &Item, other: &Item) -> usize {
+    count_work(1);
+    if one.key.len().saturating_mul(other.key.len()) > EXACT_COUNT_WORK {
+        let blocks = matching(&one.key, &other.key);
+        return blocks.iter().map(|block| block.2).sum();
+    }
+    let counter = counter.get_or_insert_with(|| Counter::new(&one.key));
+    counter.restart();
+    counter.feed(&other.key);
+    counter.same()
+}
+
+/// 不看次序时两段最多能有几个字相同。
+pub(crate) fn most_in_common(one: &Item, other: &Item) -> usize {
+    shared(&one.sorted, &other.sorted)
+}
+
 /// 按“连着的两个字”找可能像的段。没有任何两个连着的字相同的，不算像。
-struct Pairs(HashMap<(char, char), Vec<usize>>);
+pub(crate) struct Pairs(HashMap<(char, char), Vec<usize>>);
 
 impl Pairs {
-    fn new(items: &[&Item]) -> Self {
+    pub(crate) fn new(items: &[&Item]) -> Self {
         let mut index: HashMap<_, Vec<usize>> = HashMap::new();
         for (number, item) in items.iter().enumerate() {
             if item.wordless {
@@ -222,12 +258,25 @@ impl Pairs {
         Self(index)
     }
 
+    /// `item` 里每一种“连着的两个字”各出现在哪些段，短的在前。
+    pub(crate) fn lists(&self, item: &Item) -> Vec<&[usize]> {
+        let mut twos: Vec<_> = item.key.windows(2).map(|two| (two[0], two[1])).collect();
+        twos.sort_unstable();
+        twos.dedup();
+        let lists = twos.iter().filter_map(|two| self.0.get(two));
+        let mut lists: Vec<_> = lists.map(Vec::as_slice).collect();
+        lists.sort_by_key(|list| list.len());
+        lists
+    }
+
     /// 按先后列出和 `item` 有两字相连相同的段。`seen` 由调用方备好，长度等于段数，初值为空。
     fn near(&self, item: &Item, number: usize, seen: &mut [Option<usize>]) -> Vec<usize> {
         let mut found = Vec::new();
         if !item.wordless {
             for two in item.key.windows(2) {
-                for &other in self.0.get(&(two[0], two[1])).into_iter().flatten() {
+                let list = self.0.get(&(two[0], two[1]));
+                count_work(list.map_or(0, Vec::len));
+                for &other in list.into_iter().flatten() {
                     if seen[other] != Some(number) {
                         seen[other] = Some(number);
                         found.push(other);
@@ -278,15 +327,7 @@ fn single(old: &[&Item], new: &[&Item], links: &mut Vec<Link>) {
             {
                 continue;
             }
-            let same = if item.key.len().saturating_mul(candidate.key.len()) > EXACT_COUNT_WORK {
-                let blocks = matching(&item.key, &candidate.key);
-                blocks.iter().map(|block| block.2).sum()
-            } else {
-                let counter = counter.get_or_insert_with(|| Counter::new(&item.key));
-                counter.restart();
-                counter.feed(&candidate.key);
-                counter.same()
-            };
+            let same = same_in_order(&mut counter, item, candidate);
             if similar_enough(same, total) {
                 links.push(Link::new(at..at + 1, other..other + 1, same));
             }

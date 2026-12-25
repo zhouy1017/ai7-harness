@@ -2,6 +2,7 @@
 
 mod pairing;
 mod positions;
+mod quotes;
 mod words;
 
 use serde_json::Value;

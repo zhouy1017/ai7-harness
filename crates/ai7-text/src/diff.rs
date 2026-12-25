@@ -62,12 +62,14 @@ pub fn carry(edits: &[Edit], range: TextRange) -> Option<TextRange> {
     }))
 }
 
-/// 比对得来的改动，再把说不清的地方也算进去：
-///
-/// - 插入或删除的文字和旁边重复，挪几个字也说得通，挪得到的范围都算；
-/// - 两处改动之间只剩几个字相同，可能是碰巧，算作一处。
-pub(crate) fn doubtful_edits(old: &str, new: &str) -> Vec<Edit> {
+/// 比对得来的改动。插入或删除的文字和旁边重复，挪几个字也说得通时，挪得到的范围都算在内。
+pub(crate) fn sliding_edits(old: &str, new: &str) -> Vec<Edit> {
     let (old, new) = (Tokens::new(old), Tokens::new(new));
+    let edits = sliding(&old, &new);
+    edits.iter().map(|edit| edit.range(&old, &new)).collect()
+}
+
+fn sliding(old: &Tokens, new: &Tokens) -> Vec<Change> {
     let sure = changes(&old.words, &new.words);
     let mut wide: Vec<Change> = Vec::with_capacity(sure.len());
     for (number, change) in sure.iter().enumerate() {
@@ -95,6 +97,19 @@ pub(crate) fn doubtful_edits(old: &str, new: &str) -> Vec<Edit> {
             change.old = change.old.start - left..change.old.end + right;
             change.new = change.new.start - left..change.new.end + right;
         }
+        wide.push(change);
+    }
+    wide
+}
+
+/// 比对得来的改动，再把说不清的地方也算进去：
+///
+/// - 插入或删除的文字和旁边重复，挪几个字也说得通，挪得到的范围都算；
+/// - 两处改动之间只剩几个字相同，可能是碰巧，算作一处。
+pub(crate) fn doubtful_edits(old: &str, new: &str) -> Vec<Edit> {
+    let (old, new) = (Tokens::new(old), Tokens::new(new));
+    let mut wide: Vec<Change> = Vec::new();
+    for change in sliding(&old, &new) {
         if let Some(last) = wide.last_mut() {
             let same = change.old.start.saturating_sub(last.old.end);
             if same < COINCIDENCE_CHARS && same <= last.size().min(change.size()) {

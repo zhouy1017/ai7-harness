@@ -13,10 +13,11 @@ use jieba_rs::Jieba;
 
 use crate::{
     TextRange,
-    align::{Item, align, half_width},
+    align::{Item, align, half_width, letters},
     diff,
+    diff::sliding_edits,
     position::Units,
-    sentences,
+    sentences, utf16_len,
 };
 
 /// 出现就算否定的字。所在的词列在下面三张表里的除外。
@@ -89,6 +90,9 @@ const UNITS: &str = "岁歲年月日号天周点點时時分秒刻旬钟鐘%％�
 const ORDINALS: &str = "第初星期礼拜周";
 /// 数字后面跟着它们，仍是在数数。
 const MEASURES: &str = "个個位名次回遍只条張张件块块本册页章节层间座家口头匹辆艘棵朵杯碗瓶句声步里尺寸丈米斤元角倍成人份";
+/// 夹在百分数中间：“百分之五”“千分之三”。前面是“百、千、万”，后面是数字，三个字都和数字算一处。
+const PART_OF: &str = "分之";
+const PERCENT: &str = "%％‰";
 /// 全是数字、单独用时却不是数量的词。
 const NOT_NUMBER: &[&str] = &["一一", "万一", "十分", "一时", "一点", "千万", "万千"];
 
@@ -161,7 +165,7 @@ impl Lexicon {
         names.into_iter().map(|name| units.range(name)).collect()
     }
 
-    /// 数字、日期和年龄出现的地方，连同“第”“岁”“月”这类字。
+    /// 数字、日期和年龄出现的地方，连同“第”“岁”“月”这类字，以及正负号、小数点、百分号。
     pub fn numbers(&self, text: &str) -> Vec<TextRange> {
         let units = Units::new(text);
         let numbers = number_bytes(text, &self.cut(text));
@@ -173,14 +177,15 @@ impl Lexicon {
         let units = Units::new(text);
         self.negative_words(text)
             .into_iter()
-            .map(|(word, _)| units.range(word))
+            .map(|one| units.range(one.word))
             .collect()
     }
 
     /// 从 `old` 改成 `new` 碰到了哪些关键词，只看净结果。空的就是一个也没碰到。
     ///
     /// - 名称、数字：改掉或加进的字里有它，或者改动落在它中间。同一段别处有，不算。
-    /// - 否定词：同一句改前改后的个数不同才算，列出这一句前后全部的否定词；整句新写或删掉的不算。
+    /// - 否定词：同一句改前改后的个数不同，或者个数相同但否定的对象换了（“甲不去，乙去”改成“甲去，乙不去”），
+    ///   都算，列出这一句前后全部的否定词；整句新写或删掉的不算，只动标点和空白的不算。
     /// - “不管”“没收”这类有歧义的词不计个数；改动只加进、删掉或换掉其中的否定字，其余的字原样都在时算
     ///   （“管孩子”改成“不管孩子”），列出这个词。整个词一起加进或删掉的不算。
     pub fn touched(&self, old: &str, new: &str) -> Vec<Touch> {
@@ -245,20 +250,22 @@ impl Lexicon {
                 continue;
             }
             let (before, after) = (old_cut.part(old_group), new_cut.part(new_group));
-            if before.0 == after.0 {
+            if letters(before.0).eq(letters(after.0)) {
                 continue;
             }
             let mut found = self.flipped(before, after);
             let (olds, news) = (self.negative_words(before.0), self.negative_words(after.0));
-            let count =
-                |words: &[(Range<usize>, usize)]| words.iter().map(|one| one.1).sum::<usize>();
-            if count(&olds) != count(&news) {
+            if retargeted(before.0, &olds, after.0, &news) {
                 for (version, text, words) in [
                     (Version::Old, before.0, olds),
                     (Version::New, after.0, news),
                 ] {
                     let units = Units::new(text);
-                    found.extend(words.into_iter().map(|one| (version, units.range(one.0))));
+                    found.extend(
+                        words
+                            .into_iter()
+                            .map(|one| (version, units.range(one.word))),
+                    );
                 }
             }
             touches.extend(found.into_iter().map(|(version, range)| {
@@ -357,30 +364,124 @@ impl Lexicon {
         found
     }
 
-    /// 否定词的字节位置，和它算几个：“不得不”算两个。
-    fn negative_words(&self, text: &str) -> Vec<(Range<usize>, usize)> {
+    fn negative_words(&self, text: &str) -> Vec<Negation> {
         let words = self.cut(text).into_iter();
         words
             .filter(|(_, name)| !name)
-            .filter_map(|(range, _)| {
-                let word = &text[range.clone()];
-                let count = negative_count(word);
-                (count > 0).then_some((range, count))
+            .filter_map(|(word, _)| {
+                let marks = negative_marks(&text[word.clone()]);
+                let marks: Vec<_> = marks.into_iter().map(|at| word.start + at).collect();
+                (!marks.is_empty()).then_some(Negation { word, marks })
             })
             .collect()
     }
 }
 
-fn negative_count(word: &str) -> usize {
+/// 一个否定词，按字节位置。
+struct Negation {
+    word: Range<usize>,
+    /// 里面的每个否定字从哪里开始：“不得不”有两个。
+    marks: Vec<usize>,
+}
+
+/// 一个词里算数的否定字从哪里开始。
+fn negative_marks(word: &str) -> Vec<usize> {
     if AMBIGUOUS_ALONE.contains(&word) {
-        return 0;
+        return Vec::new();
     }
-    let negative = |text: &str| text.chars().filter(|&c| NEGATIVE.contains(c)).count();
-    let exempt: usize = EXEMPT
-        .find_iter(word)
-        .map(|hit| negative(&word[hit.range()]))
-        .sum();
-    negative(word) - exempt + usize::from(NEGATION.contains(&word))
+    let exempt: Vec<_> = EXEMPT.find_iter(word).map(|hit| hit.range()).collect();
+    let mut first = NEGATION.contains(&word);
+    word.char_indices()
+        .filter(|&(at, c)| {
+            let plain = NEGATIVE.contains(c) && !exempt.iter().any(|one| one.contains(&at));
+            // “非常规”里的“非”夹在“非常”里，靠它所在的词认；“别、否”只靠词认。
+            let by_word = first && "别別否非".contains(c);
+            first &= !by_word;
+            plain || by_word
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// 否定词的个数变了，或者个数没变、否定的对象换了。
+///
+/// 把否定字和标点空白都去掉，剩下的字前后一对，看每个否定字是不是还在原来的字旁边：前面或后面紧挨着的字
+/// 有一边没动，就算没换。两边都动了、说不清跟着谁的，算换了：多核对一次，好过漏掉改反的意思。
+fn retargeted(old: &str, olds: &[Negation], new: &str, news: &[Negation]) -> bool {
+    let (old, new) = (Affirmed::new(old, olds), Affirmed::new(new, news));
+    if old.marks.len() != new.marks.len() {
+        return true;
+    }
+    if old.marks.is_empty() {
+        return false;
+    }
+    // 没动过的几截，两头都算在内：`(旧起, 旧止, 新起)`。整段文字的两头也算对得上。
+    let (old_end, new_end) = (utf16_len(&old.rest), utf16_len(&new.rest));
+    let mut kept = vec![(0, 0, 0), (old_end, old_end, new_end)];
+    let (mut old_from, mut new_from) = (0, 0);
+    for edit in sliding_edits(&old.rest, &new.rest) {
+        if old_from < edit.old.start {
+            kept.push((old_from, edit.old.start, new_from));
+        }
+        (old_from, new_from) = (edit.old.end, edit.new.end);
+    }
+    if old_from < old_end {
+        kept.push((old_from, old_end, new_from));
+    }
+    let stays = |(&old, &new): (&u32, &u32)| {
+        kept.iter()
+            .any(|&(from, to, other)| from <= old && old <= to && old - from + other == new)
+    };
+    !old.marks.iter().zip(&new.marks).all(stays) || old.flips(&new)
+}
+
+/// 去掉否定字和标点空白以后的一段文字。
+struct Affirmed {
+    rest: String,
+    /// 每个否定字原来在 `rest` 的哪里，按 UTF-16 码元数。
+    marks: Vec<u32>,
+    /// 标点隔开的每一小截剩下的字，和里面有几个否定字。
+    clauses: Vec<(String, usize)>,
+}
+
+impl Affirmed {
+    fn new(text: &str, negations: &[Negation]) -> Self {
+        let mut negative = negations.iter().flat_map(|one| &one.marks).peekable();
+        let (mut rest, mut marks) = (String::new(), Vec::new());
+        let mut clauses = vec![(String::new(), 0)];
+        let mut length = 0;
+        for (at, c) in text.char_indices() {
+            let clause = clauses.last_mut().expect("至少有一截");
+            if negative.next_if(|&&next| next == at).is_some() {
+                marks.push(length);
+                clause.1 += 1;
+            } else if let Some(c) = letters(c.encode_utf8(&mut [0; 4])).next() {
+                rest.push(c);
+                clause.0.push(c);
+                length += c.len_utf16() as u32;
+            } else if !c.is_whitespace() {
+                clauses.push((String::new(), 0));
+            }
+        }
+        clauses.retain(|(text, _)| !text.is_empty());
+        Self {
+            rest,
+            marks,
+            clauses,
+        }
+    }
+
+    /// 同样的一小截，原来否定、现在不否定了，或者反过来。“甲不去，乙去”改成“乙不去，甲去”，靠它认。
+    fn flips(&self, new: &Self) -> bool {
+        let has = |all: &Self, one: &(String, usize)| all.clauses.contains(one);
+        self.clauses.iter().any(|one| {
+            !has(new, one)
+                && new
+                    .clauses
+                    .iter()
+                    .any(|other| one.0 == other.0 && !has(self, other))
+        })
+    }
 }
 
 fn ambiguous(word: &str) -> bool {
@@ -421,14 +522,26 @@ fn number_bytes(text: &str, words: &[(Range<usize>, bool)]) -> Vec<Range<usize>>
     let arabic = |c: char| half_width(c).is_ascii_digit();
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut digits: Vec<bool> = Vec::with_capacity(chars.len());
+    let mut negative = false;
     for (word, name) in words {
-        let counts = !name && counts_something(text, word);
+        // “负三度”的“三”总是在数数。
+        let counts = !name && (negative || counts_something(text, word));
+        negative = matches!(&text[word.clone()], "负" | "負");
         let all = text[word.clone()].chars();
         digits.extend(all.map(|c| arabic(c) || counts && CHINESE_DIGITS.contains(c)));
     }
+    mark_percents(&chars, &mut digits);
+    let starts_word = |at: usize| {
+        let byte = chars[at].0;
+        words
+            .binary_search_by_key(&byte, |(word, _)| word.start)
+            .is_ok()
+    };
     let byte = |at: usize| chars.get(at).map_or(text.len(), |one| one.0);
     let within = |at: usize, table: &str| chars.get(at).is_some_and(|one| table.contains(one.1));
     let mut found = Vec::new();
+    // 上一个数字到哪里为止。紧跟在它后面的“-”是连接号，不是负号：“3岁-5岁”。
+    let mut last_end = None;
     let mut at = 0;
     while at < chars.len() {
         if !digits[at] {
@@ -438,6 +551,21 @@ fn number_bytes(text: &str, words: &[(Range<usize>, bool)]) -> Vec<Range<usize>>
         let mut start = at;
         while start > 0 && within(start - 1, ORDINALS) {
             start -= 1;
+        }
+        // 开头的小数点，再是正负号。
+        for table in [".．", "-－−+＋负負"] {
+            let Some(sign) = start.checked_sub(1).filter(|&sign| within(sign, table)) else {
+                continue;
+            };
+            let before = sign.checked_sub(1).map(|before| chars[before].1);
+            let joins = before.is_some_and(|c| {
+                half_width(c).is_ascii_alphanumeric() || half_width(c) == half_width(chars[sign].1)
+            });
+            // “胜负三比一”的“负”和前面的字是一个词。
+            let inside_word = "负負".contains(chars[sign].1) && !starts_word(sign);
+            if last_end != Some(sign) && !joins && !inside_word {
+                start = sign;
+            }
         }
         while at < chars.len() {
             let inside = matches!(half_width(chars[at].1), '.' | ',' | ':' | '/' | '-')
@@ -451,9 +579,34 @@ fn number_bytes(text: &str, words: &[(Range<usize>, bool)]) -> Vec<Range<usize>>
         while within(at, UNITS) {
             at += 1;
         }
+        // 百分号可以隔着空白写。
+        let blanks = chars[at..].iter().take_while(|one| one.1.is_whitespace());
+        let sign = at + blanks.count();
+        if within(sign, PERCENT) {
+            at = sign + 1;
+        }
+        last_end = Some(at);
         found.push(byte(start)..byte(at));
     }
     found
+}
+
+/// “百分之五”分词时是一个词，按词认不出里面的数字，在这里补上。
+fn mark_percents(chars: &[(usize, char)], digits: &mut [bool]) {
+    let part_of: Vec<char> = PART_OF.chars().collect();
+    let number = |c: char| CHINESE_DIGITS.contains(c) || half_width(c).is_ascii_digit();
+    for at in 0..chars.len() {
+        let after = &chars[at + 1..];
+        let whole = "百千万萬".contains(chars[at].1)
+            && after.len() > part_of.len()
+            && after.iter().zip(&part_of).all(|(one, c)| one.1 == *c)
+            && number(after[part_of.len()].1);
+        if whole {
+            let end = at + 1 + part_of.len();
+            let count = chars[end..].iter().take_while(|one| number(one.1)).count();
+            digits[at..end + count].fill(true);
+        }
+    }
 }
 
 /// 词里的汉字数字是不是在数数：“第三”“十七岁”“一个”是，“一直”“三心二意”不是。
@@ -476,6 +629,16 @@ fn counts_something(text: &str, word: &Range<usize>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 去掉否定字再比时，每个否定词都要找得到是哪个字，而且只有一个。
+    #[test]
+    fn every_negation_has_one_mark() {
+        for word in NEGATION {
+            assert_eq!(negative_marks(word).len(), 1, "{word}");
+        }
+        assert_eq!(negative_marks("不得不"), [0, 6]);
+        assert!(negative_marks("非常重视").is_empty());
+    }
 
     /// 表里每个词都过一遍：整个词一起加进不算；有歧义的只加进、只删掉否定字都算。
     #[test]
