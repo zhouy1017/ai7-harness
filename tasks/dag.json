@@ -486,7 +486,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-marks && cargo test --locked -p ai7-rules && cargo test --locked -p ai7-tests --test fast manuscript:: && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-service",
       "card_path": "tasks/cards/T-102.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-103",
@@ -550,7 +550,8 @@
       "allowed_write_paths": [
         "crates/ai7-legacy-import/src/core/**",
         "tests/fast/legacy/**",
-        "tests/extended/legacy/**"
+        "tests/extended/legacy/**",
+        "crates/ai7-rules/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R1-5",
@@ -563,7 +564,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import core:: && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-105.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-109",
