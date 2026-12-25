@@ -844,3 +844,61 @@ test("走查走到收着的那几条，接着摆出来", async ({ page }) => {
     "true",
   );
 });
+
+const heap = (count: number): Seed[] =>
+  Array.from({ length: count }, (_, nth) => ({
+    ...comment(1, `堆着的第${nth}条。`),
+    placed: false,
+  }));
+const chosen = (page: Page, text: string) =>
+  expect(card(page, text)).toHaveAttribute("aria-selected", "true");
+
+test("往上走进收着的那几条，一条不漏", async ({ page }) => {
+  await open(page, [...heap(12), comment(2)]);
+  await expect(cards(page)).toHaveCount(6);
+  await card(page, "第2条批注").click();
+  await list(page).focus();
+  for (let nth = 11; nth >= 0; nth -= 1) {
+    await page.keyboard.press("ArrowUp");
+    await chosen(page, `堆着的第${nth}条。`);
+  }
+  await expect(cards(page)).toHaveCount(13);
+});
+
+test("很大的一堆往上走，不漏也不一次全摆出来", async ({ page }) => {
+  await open(page, [...heap(200), comment(2)]);
+  await card(page, "第2条批注").click();
+  await list(page).focus();
+  for (const nth of [199, 198, 197]) {
+    await page.keyboard.press("ArrowUp");
+    await chosen(page, `堆着的第${nth}条。`);
+  }
+  expect(await cards(page).count()).toBeLessThan(70);
+});
+
+test("处置了摆出来的最后一条，接着是同一处补上来的", async ({ page }) => {
+  await open(page, [...heap(8), comment(2)]);
+  await card(page, "堆着的第4条。").click();
+  await list(page).focus();
+  await page.keyboard.press("a");
+  await expect(card(page, "堆着的第4条。")).toHaveCount(0);
+  await chosen(page, "堆着的第5条。");
+});
+
+for (const [where, other] of [
+  ["看不见的", 250],
+  ["也在眼前的", 2],
+] as const) {
+  test(`一组里${where}那条已经单独处理过，说清楚`, async ({ page }) => {
+    await open(page, [
+      paired(1, 1),
+      { ...paired(other, 2), state: "rejected" },
+    ]);
+    await accept(page, "第1条建议").click();
+    await expect(group(page)).toContainText("其中一条已经处理过了");
+    await expect(
+      group(page).getByRole("button", { name: /接受整组/ }),
+    ).toBeDisabled();
+    expect(await changes(page)).toHaveLength(0);
+  });
+}

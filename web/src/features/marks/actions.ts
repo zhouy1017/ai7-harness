@@ -33,7 +33,7 @@ function grouped(model: Model, mark: Mark): Mark[] {
 
 /** 这几条处置完了，选中接下来的那一张。 */
 function onward(model: Model, gone: readonly Mark[]): () => void {
-  const cards = model.cards();
+  const cards = model.listing().all;
   const ids = new Set(gone.map((one) => one.id));
   const at = cards.findIndex((one) => ids.has(one.id));
   const next =
@@ -49,10 +49,10 @@ export async function decide(
   state: MarkState,
   { reason = "", applied = null as string | null } = {},
 ): Promise<boolean> {
-  // 整组里有看不到的，不能闷着写进去：先全列出来。
+  // 整组里有看不到的，或者有已经单独处理过的，不能闷着写进去：先全列出来。
   if (state === "accepted" && mark.bundle) {
     const near = model.state.value.near.filter(
-      (one) => one.bundle?.id === mark.bundle!.id,
+      (one) => one.bundle?.id === mark.bundle!.id && one.state === "open",
     );
     if (near.length < mark.bundle.size) {
       await model.review(mark, applied);

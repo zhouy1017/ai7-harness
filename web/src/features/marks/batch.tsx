@@ -158,6 +158,7 @@ export function Group({ model, review }: { model: Model; review: Review }) {
   const { size } = mark.bundle!;
   // 一组要么一起办，列不全就不让办：写进去的不能有没看到的。
   const short = open.length !== size;
+  const handled = members.length - open.length;
   // 改过的那一条照改的摆。
   const written = (one: Mark) =>
     one.id === mark.id && applied !== null ? applied : one.replacement;
@@ -180,7 +181,11 @@ export function Group({ model, review }: { model: Model; review: Review }) {
         <p class="ai7-card-flag">这一组已经处理过了，或者删掉了。</p>
       ) : short ? (
         <p class="ai7-card-flag">
-          这一组应有 {size} 条，只列出 {open.length} 条，现在不能整组接受。
+          这一组应有 {size} 条，
+          {handled > 0
+            ? `其中${handled === 1 ? "一条" : ` ${handled} 条`}已经处理过了`
+            : `只列出 ${open.length} 条`}
+          ，现在不能整组接受。
         </p>
       ) : (
         <p>这一组有 {size} 条，会一起写进稿件，撤销一次整组退回。</p>
