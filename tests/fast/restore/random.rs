@@ -38,7 +38,7 @@ impl Dice {
         (!from.is_empty()).then(|| &from[self.below(from.len())])
     }
 
-    fn id<T: std::str::FromStr<Err: std::fmt::Debug>>(&mut self) -> T {
+    pub fn id<T: std::str::FromStr<Err: std::fmt::Debug>>(&mut self) -> T {
         let (high, low) = (self.next() & 0xFFFF_FFFF, self.next() & 0xFFFF_FFFF_FFFF);
         format!("{high:08x}-0000-4000-8000-{low:012x}")
             .parse()

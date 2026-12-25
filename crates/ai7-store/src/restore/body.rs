@@ -18,7 +18,7 @@ use rusqlite::{Connection, params};
 use super::{
     merge::{
         ADDED, BORROW, CONFLICTS, KEPT, Lines, SAME, UPDATED, columns, copy_appends, count_appends,
-        known, not_content, same_content, take_rows,
+        known, same_content, take_rows,
     },
     tables::{Append, BODY, BODY_APPEND},
     words,
@@ -651,7 +651,7 @@ impl BodyPlan {
         let taken = whole || !taking.is_empty();
         let changed = taken && differs(connection, whole)?;
         if taken {
-            take(connection, whole)?;
+            take(connection, whole, changed)?;
         }
         let mut settled = Settled::before(&self.outcome);
         if let Outcome::Whole { .. } = self.outcome {
@@ -781,11 +781,17 @@ fn agree<'a>(
 }
 
 /// 照包里的换以后，稿子会不会变。那边打了字又撤掉的，版次新了，稿子还是原来的样子。
+///
+/// 答没变，这边的撤销步骤就留着。所以 `take` 会换掉、撤销又要看的，都要在这里比，或者在那里不换。
 fn differs(connection: &Connection, whole: bool) -> rusqlite::Result<bool> {
     for table in BODY {
         let mut all = columns(connection, table.name)?;
         // 整个取的，`place` 也照包里的，撤销放回去的段靠它排先后；逐段取的留自己的，见 `take`。
-        all.retain(|column| whole && column == "place" || !not_content(table.name, column));
+        all.retain(|column| match column.as_str() {
+            "rev" | "shifts" => false,
+            "place" => whole,
+            _ => true,
+        });
         let side = |side: &str| {
             let all: Vec<_> = all.iter().map(|one| format!("{side}.{one}")).collect();
             all.join(", ")
@@ -807,7 +813,10 @@ fn differs(connection: &Connection, whole: bool) -> rusqlite::Result<bool> {
 }
 
 /// 把 `temp.taking` 里的换成包里的样子，包里没有的删掉。`whole` 时先后也照包里的。
-fn take(connection: &Connection, whole: bool) -> rusqlite::Result<()> {
+///
+/// `changed` 是 [`differs`] 答的。稿子没变，这边的步骤就还能撤，停用的段不能换成包里的：撤销照它们停用时
+/// 的样子和位置放回去，那边可能加回来挪过、改过再删。
+fn take(connection: &Connection, whole: bool, changed: bool) -> rusqlite::Result<()> {
     // 两章可能对调了开头。先停到谁也不用的地方，免得换到一半撞上“一段只开一章”。
     connection.execute_batch(
         "UPDATE main.chapters SET opens = 'parked:' || id
@@ -838,10 +847,14 @@ fn take(connection: &Connection, whole: bool) -> rusqlite::Result<()> {
         connection.execute_batch(
             "UPDATE main.paragraphs SET shifts = shifts + 1,
                  place = (SELECT t.place FROM theirs.paragraphs AS t WHERE t.id = paragraphs.id)
-             WHERE place IS NOT (SELECT t.place FROM theirs.paragraphs AS t WHERE t.id = paragraphs.id);
-             DELETE FROM main.retired_paragraphs
-             WHERE id IN (SELECT id FROM theirs.retired_paragraphs)",
+             WHERE place IS NOT (SELECT t.place FROM theirs.paragraphs AS t WHERE t.id = paragraphs.id)",
         )?;
+        if changed {
+            connection.execute_batch(
+                "DELETE FROM main.retired_paragraphs
+                 WHERE id IN (SELECT id FROM theirs.retired_paragraphs)",
+            )?;
+        }
     }
     connection.execute_batch(
         "INSERT OR REPLACE INTO main.tombstones (record, kind, rev, at)

@@ -14,7 +14,8 @@ use ai7_protocol::{
     message::Area,
     ops::{
         manuscript::{
-            CommitEdit, EditChange, EditHistory, EditKind, ReadEditHistory, TextChange, UndoEdit,
+            Chapter, CommitEdit, EditChange, EditHistory, EditKind, Half, NewParagraph,
+            ReadEditHistory, TextChange, UndoEdit,
         },
         restore::MergeSide,
     },
@@ -40,24 +41,20 @@ fn paragraph(machine: &Machine, at: usize, nth: usize) -> ParagraphId {
 }
 
 /// 改稿一步，照服务的样子写。返回这一步的号。
-fn commit(machine: &Machine, at: usize, change: EditChange) -> IntentId {
+fn commit(machine: &Machine, at: usize, change: EditChange) -> Result<IntentId, ErrorKind> {
     let (manuscript, intent) = (id(at), IntentId::random());
-    machine
-        .shelf()
-        .book(book(at))
-        .run(move |write| {
-            let asked = CommitEdit {
-                manuscript,
-                base: version(write, None, Area::Text)?,
-                intent,
-                changes: vec![change.clone()],
-            };
-            let edited = edit::commit_edit(write, &asked)?;
-            let marks = ai7_marks::follow(write, &edited)?;
-            edit::log(write, &edited, &marks)
-        })
-        .unwrap();
-    intent
+    let done = machine.shelf().book(book(at)).run(move |write| {
+        let asked = CommitEdit {
+            manuscript,
+            base: version(write, None, Area::Text)?,
+            intent,
+            changes: vec![change.clone()],
+        };
+        let edited = edit::commit_edit(write, &asked)?;
+        let marks = ai7_marks::follow(write, &edited)?;
+        edit::log(write, &edited, &marks)
+    });
+    done.map(|_| intent).map_err(|error| error.kind)
 }
 
 /// 在第 `nth` 段前面打几个字。
@@ -69,12 +66,12 @@ fn type_in(machine: &Machine, at: usize, nth: usize, text: &str) -> IntentId {
         text: text.to_owned(),
         before_anchors: false,
     };
-    commit(machine, at, EditChange::Text(change))
+    commit(machine, at, EditChange::Text(change)).unwrap()
 }
 
 fn remove(machine: &Machine, at: usize, nth: usize) -> IntentId {
     let paragraph = paragraph(machine, at, nth);
-    commit(machine, at, EditChange::Remove { paragraph })
+    commit(machine, at, EditChange::Remove { paragraph }).unwrap()
 }
 
 /// 在第 `nth` 段头一个字上加一条批注，也是一步。
@@ -310,6 +307,44 @@ fn edits_undone_elsewhere_leave_undo_here_alone() {
     }
 }
 
+/// 两台都删了乙，那边是加回来以后 `again` 过再删的，稿子还是一样。这边撤销删段，要和没合并过一样。
+fn removed_again_elsewhere(again: impl Fn(&Machine)) {
+    let mut here = Machine::empty();
+    here.add_book(0, "秋夜集", &["甲", "乙", "丙", "丁"]);
+    let removed = remove(&here, 0, 1);
+    let there = here.copy();
+    undo(&there, 0, removed).unwrap();
+    again(&there);
+    let typed = type_in(&there, 0, 0, "那边");
+    undo(&there, 0, typed).unwrap();
+
+    merge(&mut here, &there, MergeSide::Ours);
+    assert_eq!(here.texts(0), ["甲", "丙", "丁"]);
+    assert_eq!(undoable(&here, 0), Some(removed));
+    undo(&here, 0, removed).unwrap();
+    assert_eq!(here.texts(0), ["甲", "乙", "丙", "丁"]);
+}
+
+#[test]
+fn a_paragraph_moved_and_removed_elsewhere_comes_back_where_it_was_here() {
+    removed_again_elsewhere(|there| {
+        let change = EditChange::Move {
+            paragraph: paragraph(there, 0, 1),
+            after: Some(paragraph(there, 0, 3)),
+        };
+        commit(there, 0, change).unwrap();
+        remove(there, 0, 3);
+    });
+}
+
+#[test]
+fn a_paragraph_reworded_and_removed_elsewhere_comes_back_as_it_was_here() {
+    removed_again_elsewhere(|there| {
+        type_in(there, 0, 1, "改过的");
+        remove(there, 0, 1);
+    });
+}
+
 /// 两台都从同一次恢复返回过：只留一笔，再合一次没有变化。
 #[test]
 fn the_same_restore_returned_on_both_machines_is_merged_once() {
@@ -364,75 +399,210 @@ impl Model {
             assert!(undo(machine, at, *old).is_err(), "{tag}：撤到了界以前");
         }
     }
+
+    /// 撤最近的一步，稿子和那时一样不差。
+    fn undo(&mut self, machine: &Machine, at: usize, tag: &str) -> bool {
+        let Some((intent, before)) = self.undo.pop() else {
+            return false;
+        };
+        let now = body(machine, at);
+        let undone = undo(machine, at, intent).unwrap_or_else(|why| panic!("{tag}：{why:?}"));
+        assert_eq!(body(machine, at), before, "{tag}：撤销要一样不差");
+        self.redo.push((undone, intent, now));
+        true
+    }
+
+    fn redo(&mut self, machine: &Machine, at: usize, tag: &str) -> bool {
+        let Some((undone, intent, after)) = self.redo.pop() else {
+            return false;
+        };
+        let now = body(machine, at);
+        undo(machine, at, undone).unwrap_or_else(|why| panic!("{tag}：{why:?}"));
+        assert_eq!(body(machine, at), after, "{tag}：重做要一样不差");
+        self.undo.push((intent, now));
+        true
+    }
+
+    /// 先撤到头，再全重做，回到原样。
+    fn there_and_back(&mut self, machine: &Machine, at: usize, tag: &str) {
+        let steps = self.undo.len();
+        while self.undo(machine, at, tag) {}
+        assert_eq!(history(machine, at).undo, None, "{tag}：撤到头了");
+        for _ in 0..steps {
+            assert!(self.redo(machine, at, tag));
+        }
+    }
 }
 
-/// 随便做一件：打字、批注、撤销、重做、恢复旧版。
+/// 随便动一处段落或分章。
+fn reshape(now: &Body, nth: usize, dice: &mut Dice) -> (&'static str, EditChange) {
+    let ids: Vec<ParagraphId> = now
+        .paragraphs
+        .iter()
+        .map(|one| one.0.parse().unwrap())
+        .collect();
+    let paragraph = ids[nth];
+    let after = dice.pick(&ids).copied().filter(|_| dice.below(4) > 0);
+    let kept = if dice.below(2) == 0 {
+        Half::Front
+    } else {
+        Half::Rear
+    };
+    let more = ids.len() > 1;
+    match dice.below(7) {
+        0 if more => ("删段", EditChange::Remove { paragraph }),
+        1 if more => ("挪段", EditChange::Move { paragraph, after }),
+        2 if nth + 1 < ids.len() => {
+            let (front, rear) = (paragraph, ids[nth + 1]);
+            ("并段", EditChange::Merge { front, rear, kept })
+        }
+        3 => {
+            let paragraphs = vec![NewParagraph {
+                id: dice.id(),
+                text: dice.words(),
+                level: 0,
+            }];
+            ("加段", EditChange::Insert { after, paragraphs })
+        }
+        4 | 5 => {
+            let chapter = (dice.below(3) > 0).then(|| Chapter {
+                id: dice.id(),
+                title: Some(dice.words()),
+            });
+            ("分章", EditChange::Chapter { paragraph, chapter })
+        }
+        _ => {
+            // 用的字都在基本平面里，一个字就是一个单位。
+            let length = now.paragraphs[nth].1.chars().count();
+            let change = EditChange::Split {
+                paragraph,
+                at: dice.below(length + 1) as u32,
+                new: dice.id(),
+                kept,
+                before_anchors: false,
+            };
+            ("拆段", change)
+        }
+    }
+}
+
+/// 随便做一件：打字、批注、动段落和分章、撤销、重做、恢复旧版。
 fn act(
     machine: &Machine,
     at: usize,
     model: &mut Model,
     seen: &mut Vec<Vec<String>>,
     dice: &mut Dice,
-    counts: &mut HashMap<&'static str, usize>,
-) {
+    tag: &str,
+) -> Option<&'static str> {
     let now = body(machine, at);
     let texts = machine.texts(at);
     seen.push(texts.clone());
     let nth = dice.below(texts.len());
-    let what = match dice.below(13) {
+    match dice.below(17) {
         0..4 => {
-            let intent = type_in(machine, at, nth, &dice.words());
-            model.did(intent, now);
-            "打字"
+            model.did(type_in(machine, at, nth, &dice.words()), now);
+            Some("打字")
         }
-        4 | 5 => {
+        4 | 5 if !texts[nth].is_empty() => {
             model.did(comment(machine, at, nth), now);
-            "批注"
+            Some("批注")
         }
-        6..9 => {
-            let Some((intent, before)) = model.undo.pop() else {
-                return;
-            };
-            let undone = undo(machine, at, intent).unwrap();
-            assert_eq!(body(machine, at), before, "撤销要一样不差");
-            model.redo.push((undone, intent, now));
-            "撤销"
-        }
-        9 | 10 => {
-            let Some((undone, intent, after)) = model.redo.pop() else {
-                return;
-            };
-            undo(machine, at, undone).unwrap();
-            assert_eq!(body(machine, at), after, "重做要一样不差");
-            model.undo.push((intent, now));
-            "重做"
-        }
-        _ => {
+        6..9 => model.undo(machine, at, tag).then_some("撤销"),
+        9 | 10 => model.redo(machine, at, tag).then_some("重做"),
+        11 | 12 => {
             let old = dice.pick(seen).unwrap().clone();
             if old == texts {
-                return;
+                return None;
             }
             restore(machine, at, old, None);
             model.start_over();
-            "恢复"
+            Some("恢复")
         }
-    };
-    *counts.entry(what).or_default() += 1;
+        _ => {
+            let (what, change) = reshape(&now, nth, dice);
+            match commit(machine, at, change) {
+                Ok(intent) => {
+                    model.did(intent, now);
+                    Some(what)
+                }
+                // 用不上的，如挪到原处、两段都开着章不能并。
+                Err(ErrorKind::EditInvalid(_)) => {
+                    assert_eq!(body(machine, at), now, "{tag}：没有做成，稿子不能动");
+                    None
+                }
+                Err(why) => panic!("{tag}：{why:?}"),
+            }
+        }
+    }
 }
 
-/// 两台来回合并，中间随便打字、撤销、重做、恢复旧版。合并前后稿子一样的，撤销照旧；换过的，从头来。
-#[test]
-fn undo_after_merging_back_and_forth_matches_a_model() {
+/// 刚做的一步是删段的，加回来挪一挪，或者改几个字，再删掉：稿子还是原样，停用的那一段却不一样了。
+fn remove_again(
+    machine: &Machine,
+    at: usize,
+    model: &mut Model,
+    dice: &mut Dice,
+    tag: &str,
+) -> bool {
+    let now = body(machine, at);
+    let Some((_, before)) = model.undo.last() else {
+        return false;
+    };
+    let left: Vec<_> = before
+        .paragraphs
+        .iter()
+        .filter(|one| !now.paragraphs.contains(one))
+        .collect();
+    let ([one], true) = (
+        &left[..],
+        before.paragraphs.len() == now.paragraphs.len() + 1,
+    ) else {
+        return false;
+    };
+    let paragraph: ParagraphId = one.0.parse().unwrap();
+    model.undo(machine, at, tag);
+    let now = body(machine, at);
+    let nth = now
+        .paragraphs
+        .iter()
+        .position(|one| one.0 == paragraph.to_string())
+        .unwrap();
+    let step = if dice.below(2) == 0 {
+        type_in(machine, at, nth, &dice.words())
+    } else {
+        let after = dice.pick(&now.paragraphs).map(|one| one.0.parse().unwrap());
+        match commit(machine, at, EditChange::Move { paragraph, after }) {
+            Ok(step) => step,
+            Err(_) => return false,
+        }
+    };
+    model.did(step, now);
+    let now = body(machine, at);
+    model.did(
+        commit(machine, at, EditChange::Remove { paragraph }).unwrap(),
+        now,
+    );
+    true
+}
+
+/// 每一段在库里排第几的数。
+fn places(machine: &Machine, at: usize) -> Vec<String> {
+    let sql = "SELECT id || ' ' || place FROM paragraphs ORDER BY id";
+    machine.in_book(at, sql)
+}
+
+/// 两台来回合并，中间随便改、撤销、重做、恢复旧版。合并前后稿子一样的，撤销照旧，一步步都和当时一样不差；
+/// 换过的，从头来。稿子没变、排先后的数变了的，也从头来：停用的段是照原来的数停在那里的。
+fn back_and_forth(seed: u64) {
     const BOOKS: usize = 5;
     const ROUNDS: usize = 4;
-    /// 故意弄坏撤销界的几处规矩，每一处都抓得到。
-    const SEED: u64 = 1;
-    let mut counts = HashMap::new();
-    let mut dice = Dice(SEED);
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut dice = Dice(seed);
     let here = Machine::empty();
     for at in 0..BOOKS {
         // 只有一段的，两边总是改同一处：用自己的，正文就一点没换，对方的恢复账却带了过来。
-        let texts = &["甲乙丙", "丁戊己", "庚辛壬"][..if at == 0 { 3 } else { 1 }];
+        let texts = &["甲乙丙", "丁戊己", "庚辛壬"][..if at < 2 { 3 } else { 1 }];
         here.add_book(at, &format!("样书{at}"), texts);
     }
     let mut machines = [here.copy(), here];
@@ -445,16 +615,37 @@ fn undo_after_merging_back_and_forth_matches_a_model() {
                     // 这一台在这一本上忙得多：版本号差出一大截。
                     machine.edit(at, "UPDATE partition_versions SET version = version + 40");
                 }
-                for _ in 0..dice.below(7) {
-                    let model = &mut models[nth][at];
-                    act(machine, at, model, &mut seen[at], &mut dice, &mut counts);
-                    model.check(machine, at, &mut dice, &format!("第 {round} 轮 第 {at} 本"));
+                let tag = format!("种子 {seed} 第 {round} 轮 第 {at} 本");
+                let model = &mut models[nth][at];
+                let mut did = |what| *counts.entry(what).or_default() += 1;
+                // 有时一点不动，有时这一轮做的又都撤掉，稿子还是原样。
+                let (idle, in_vain) = (dice.below(3) == 0, dice.below(2) == 0);
+                if round > 1 && idle {
+                    continue;
                 }
+                if in_vain && remove_again(machine, at, model, &mut dice, &tag) {
+                    did("加回来再删");
+                }
+                let steps = model.undo.len();
+                for _ in 0..dice.below(9) {
+                    act(machine, at, model, &mut seen[at], &mut dice, &tag).map(&mut did);
+                    model.check(machine, at, &mut dice, &tag);
+                }
+                while in_vain && model.undo.len() > steps {
+                    model.undo(machine, at, &tag);
+                }
+                let now = body(machine, at);
+                if round == 1 && now.paragraphs.len() > 1 {
+                    // 下面整库恢复，两台都记着这一次删段。
+                    let nth = dice.below(now.paragraphs.len());
+                    model.did(remove(machine, at, nth), now);
+                }
+                model.check(machine, at, &mut dice, &tag);
             }
         }
         let to = dice.below(2);
         let package = machines[1 - to].backup(Scope::Library);
-        if round == 2 {
+        if round == 1 {
             // 整库换成那一台的，那一台的步骤也跟着过来。
             machines[to]
                 .restore(&package, ai7_protocol::ops::backup::BackupScope::Library)
@@ -462,7 +653,8 @@ fn undo_after_merging_back_and_forth_matches_a_model() {
             models[to] = models[1 - to].clone();
             *counts.entry("整库恢复").or_default() += 1;
         } else {
-            let before: Vec<_> = (0..BOOKS).map(|at| body(&machines[to], at)).collect();
+            let now = |here: &Machine, at| (body(here, at), places(here, at));
+            let before: Vec<_> = (0..BOOKS).map(|at| now(&machines[to], at)).collect();
             let took: Vec<_> = (0..BOOKS)
                 .map(|_| match dice.below(3) {
                     0 => MergeSide::Theirs,
@@ -471,21 +663,38 @@ fn undo_after_merging_back_and_forth_matches_a_model() {
                 .collect();
             merge_choosing(&mut machines[to], &package, |one| took[which(one)]);
             for (at, before) in before.iter().enumerate() {
-                if *before == body(&machines[to], at) {
-                    *counts.entry("合并没换正文").or_default() += 1;
-                } else {
+                let after = now(&machines[to], at);
+                let what = match (before.0 == after.0, before.1 == after.1) {
+                    (true, true) => "合并没换正文",
+                    (true, false) => "合并只换了排先后的数",
+                    (false, _) => "合并换了正文",
+                };
+                if *before != after {
                     models[to][at].start_over();
-                    *counts.entry("合并换了正文").or_default() += 1;
                 }
+                *counts.entry(what).or_default() += 1;
             }
             let again = machines[to].preview(&package);
             assert!(!again.changes, "第 {round} 轮：{:?}", again.preview.lines);
         }
-        for (at, model) in models[to].iter().enumerate() {
-            let tag = format!("第 {round} 轮合并进 {to} 以后 第 {at} 本");
+        for (at, model) in models[to].iter_mut().enumerate() {
+            let tag = format!("种子 {seed} 第 {round} 轮合并进 {to} 以后 第 {at} 本");
             model.check(&machines[to], at, &mut dice, &tag);
+            model.there_and_back(&machines[to], at, &tag);
         }
     }
-    println!("{counts:?}");
-    assert_eq!(counts.len(), 8, "每一样都要碰到：{counts:?}");
+    println!("种子 {seed}：{counts:?}");
+    for what in ["删段", "挪段", "加段", "拆段", "并段", "分章", "加回来再删"] {
+        assert!(counts.contains_key(what), "种子 {seed} 没碰到{what}");
+    }
+}
+
+/// 故意弄坏撤销界、停用的段这几处规矩，每一处都至少有一个种子抓得到。
+#[test]
+fn undo_after_merging_back_and_forth_matches_a_model() {
+    std::thread::scope(|scope| {
+        for seed in [2, 23] {
+            scope.spawn(move || back_and_forth(seed));
+        }
+    });
 }
