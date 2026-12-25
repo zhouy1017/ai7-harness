@@ -481,7 +481,7 @@ export function extractSection(html, { sectionTitle, variantChoice } = {}) {
 // ---------------------------------------------------------------------------------------------------------
 // DOCX: a minimal WordprocessingML package with fixed bytes for fixed input
 
-/** The same instant as `src/shared/archive-time.ts`'s `fixedArchiveTime()`, built from local fields for the same reason. */
+/** Built from local fields: a ZIP entry stores local time, so the bytes are the same in every time zone. */
 export function fixedArchiveTime() {
   return new Date(2026, 0, 1, 8, 0, 0);
 }

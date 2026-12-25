@@ -9,6 +9,10 @@ import { DEVELOPMENT_CREDENTIAL_SLOTS } from './provider-credential-slots.genera
 /**
  * The developer-host enrollment helper for the development credentials (ADR 0067, ADR 0073 §4).
  *
+ * Kept from 0.8.2 because 0.9 has no replacement yet. It needs the repository root's own dependencies:
+ * `pnpm install --frozen-lockfile` at the root first, or `--check` answers `unavailable`.
+ * ADR numbers here are the 0.8.2 ones under `docs/adr/`.
+ *
  * **Authorized enrolment: `opencode-go` (ADR 0067), and the five search backend evaluation slots**
  * `search-bochaai`, `search-brave`, `search-tinyfish`, `search-parallel` and `search-deepseek` under the ADR 0067
  * amendment clause of Issue #883 (Owner authorization of 2026-10-13, DECISIONS-1.0.0 「密钥文件放置方式」): for the
@@ -23,8 +27,7 @@ import { DEVELOPMENT_CREDENTIAL_SLOTS } from './provider-credential-slots.genera
  *
  * It is the only thing that ever reads the Owner's key file, and it exists so that no agent, prompt,
  * log, or repository file has to. It writes the value straight into the OS Protected Secret Store
- * under the same service name and the same `credential-reference:<uuid>` entry name Electron main
- * uses, through the same pinned `@napi-rs/keyring` carrier, and then says nothing:
+ * under the service name and the `credential-reference:<uuid>` entry name 0.8.2 used, through the same pinned `@napi-rs/keyring` carrier, and then says nothing:
  *
  *   node tools/enroll-dev-credential.mjs --slot opencode-go --from-file <path>   (silent; exit 0)
  *   node tools/enroll-dev-credential.mjs --slot opencode-go --check              (prints `present`, `absent`, or `unavailable`)
@@ -51,14 +54,11 @@ import { DEVELOPMENT_CREDENTIAL_SLOTS } from './provider-credential-slots.genera
  * exit 0. `unavailable` exits non-zero. The helper refuses to run under CI, refuses a native-carrier
  * override, and refuses any slot whose provider document fixes no development Credential Reference
  * (the production connection's `deepseek-api-key` among them), so it cannot become a general
- * secret-writing tool: its slot list is generated from `config/providers/` (ADR 0073 §4), one slot per
- * configured provider whose document fixes a development Credential Reference, each under that reference.
+ * secret-writing tool: its slot list is a fixed file (ADR 0073 §4), one slot per provider whose 0.8.2 document fixed a
+ * development Credential Reference, each under that reference.
  *
- * The keyring service name below is deliberately duplicated from
- * `src/shared/protected-secret-identity.ts`: this file is plain ESM run by `node` directly, before
- * and outside any TypeScript build, so it cannot import it. The slot list is the generated plain-ESM
- * twin of the TypeScript configuration. `tests/unit/enroll-dev-credential.test.ts` pins both equal to
- * the owning modules.
+ * Keys already enrolled on developer hosts sit under the service name below and the references in the
+ * slot list. Changing either loses them.
  */
 const PROTECTED_SECRET_SERVICE_NAME = 'io.github.zhouy1017.ai7.model-service';
 
@@ -67,7 +67,6 @@ const SLOTS = new Map(DEVELOPMENT_CREDENTIAL_SLOTS);
 const DEVELOPMENT_REFERENCES = new Set([...SLOTS.values()].map((reference) => reference.toLowerCase()));
 /**
  * Ordinary-production enrollment slots admitted by Issue #811 and ADR 0108.
- * `tests/unit/ordinary-production-launch.test.ts` checks them against the service's allowed bindings.
  */
 export const PRODUCTION_CONNECTION_SLOTS = Object.freeze(['opencode-go', 'deepseek-api-key', 'google-gemini', 'openai-platform', 'anthropic-claude']);
 // #1290: the already-authorized search evaluation keys may also populate a disposable
