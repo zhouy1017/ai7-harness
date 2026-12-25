@@ -24,6 +24,8 @@ pub enum ErrorKind {
     EditStale(EditStale),
     /// 提交的修改用不上，一个字也没有写。
     EditInvalid(EditInvalid),
+    /// 给出的位置在稿件里用不上。标记、引文和读取用它，编辑用上面那一个。
+    PositionInvalid(PositionInvalid),
     /// 要找的稿件不在。
     NotFound(NotFound),
     /// 同一个写入标识，前后两次的参数不同。
@@ -79,6 +81,11 @@ reasons! {
         /// 一项修改也没有。
         NoChanges,
     }
+    PositionInvalid {
+        BadRange { problem: PositionProblem },
+        /// 这部稿件里没有这一段，或者它的段号已经停用。
+        NoSuchParagraph,
+    }
     NotFound {
         Manuscript,
     }
@@ -105,8 +112,18 @@ reasons! {
         NothingWritten,
         /// 数据打不开或读不出来。
         Unreadable,
-        /// 数据是别的版本的软件存的，不去动它。
+        /// 认不出是什么格式，不去动它。
         UnknownFormat,
+        /// 数据是更新的软件存的，这个版本不去动它。
+        NewerFormat { found: u32, supported: u32 },
+        /// 磁盘剩的空间太少，新的修改先不收。
+        DiskLow { free_mb: u32, needed_mb: u32 },
+        /// 升级旧格式要先留一份副本，空间不够，还没有动手。
+        UpgradeNeedsSpace { free_mb: u32, needed_mb: u32 },
+        /// 升级旧格式没有做成，数据还是原来那一份。
+        UpgradeFailed,
+        /// 书目里有这本书，它自己的文件不在。
+        BookMissing,
     }
     OutcomeUnknown {
         /// 写入已经交出去，没等到回执。
@@ -186,13 +203,17 @@ impl From<ErrorKind> for ServiceError {
             K::ProtocolMismatch(_) => (N::RestartApp, false, S::Service),
             K::EditStale(_) => (N::RefreshCompare, false, S::Window),
             K::EditInvalid(_) => (N::RefreshCompare, false, S::Window),
+            K::PositionInvalid(_) => (N::RefreshCompare, false, S::Window),
             K::NotFound(_) => (N::Dismiss, false, S::Window),
             K::WriteIdReused(_) => (N::RefreshCompare, false, S::Request),
             K::Cancelled(_) => (N::Retry, true, S::Request),
             K::TimedOut(_) => (N::Retry, true, S::Request),
             K::ServiceInterrupted(_) => (N::Reconnect, true, S::Service),
             K::ServiceStopped(_) => (N::SaveCopy, false, S::Service),
-            K::StorageFailed(StorageFailed::NothingWritten) => (N::Retry, true, S::Request),
+            K::StorageFailed(StorageFailed::NothingWritten | StorageFailed::DiskLow { .. }) => {
+                (N::Retry, true, S::Request)
+            }
+            K::StorageFailed(StorageFailed::BookMissing) => (N::Dismiss, false, S::Book),
             K::StorageFailed(_) => (N::RestartApp, false, S::Service),
             K::OutcomeUnknown(_) => (N::CheckResult, true, S::Request),
             K::NotImplemented(_) => (N::Dismiss, false, S::Request),

@@ -12,7 +12,7 @@ use ai7_protocol::{
     message::*,
     ops::{ReadData, ReadOp, WriteOp, manuscript::*},
 };
-use client::{Client, database, edit, nahan};
+use client::{Client, edit, library, nahan};
 
 #[tokio::test]
 async fn a_public_book_opens_edits_and_reopens() {
@@ -27,7 +27,7 @@ async fn a_public_book_opens_edits_and_reopens() {
     let op = edit(book.id, version, &[(before[0].id, 1, 2, "喊𠮷")]);
     let receipt = client.write(WriteId::random(), op).await.unwrap();
     let changed = PartitionVersion {
-        book: book.book,
+        book: Some(book.book),
         area: Area::Text,
         version: DataVersion(version.0 + 1),
     };
@@ -65,7 +65,7 @@ async fn a_different_protocol_is_refused_before_anything_else() {
         ended.await.unwrap(),
         Err(ai7_service::Stopped::Refused)
     ));
-    assert!(!database(&dir).exists(), "版本不符就不该碰库");
+    assert!(!library(&dir).exists(), "版本不符就不该碰库");
 }
 
 #[tokio::test]
@@ -204,7 +204,7 @@ async fn a_change_is_announced_after_its_receipt_in_order() {
 #[tokio::test]
 async fn a_slow_write_blocks_neither_heartbeats_nor_reads() {
     let mut book = Opened::new(&["秋夜"]).await;
-    let busy = rusqlite::Connection::open(database(&book.dir)).unwrap();
+    let busy = rusqlite::Connection::open(client::book(&book.dir, book.book)).unwrap();
     busy.execute_batch("BEGIN IMMEDIATE").unwrap();
 
     let started = book.edit(0, 0, 0, "甲");
@@ -251,34 +251,67 @@ async fn a_slow_write_blocks_neither_heartbeats_nor_reads() {
 
 #[tokio::test]
 async fn a_database_from_another_version_is_left_alone() {
-    let dir = ai7_tests::new_data_dir();
-    let other = rusqlite::Connection::open(database(&dir)).unwrap();
-    other
-        .execute_batch("CREATE TABLE theirs (x); PRAGMA user_version = 99;")
-        .unwrap();
-    drop(other);
-    let mut client = Client::open(&dir, Some(nahan())).await;
-    let Outcome::Failed { error } = client.read(ReadOp::ManuscriptList, None).await else {
-        panic!("不该打开");
+    let supported = ai7_store::migrate::LIBRARY.latest();
+    let ours = ai7_store::migrate::LIBRARY.application_id;
+    for (mark, expected) in [
+        (0, StorageFailed::UnknownFormat),
+        (
+            ours,
+            StorageFailed::NewerFormat {
+                found: 99,
+                supported,
+            },
+        ),
+    ] {
+        let dir = ai7_tests::new_data_dir();
+        let other = rusqlite::Connection::open(library(&dir)).unwrap();
+        other
+            .execute_batch(&format!(
+                "CREATE TABLE theirs (x); PRAGMA user_version = 99; PRAGMA application_id = {mark};"
+            ))
+            .unwrap();
+        drop(other);
+        let before = std::fs::read(library(&dir)).unwrap();
+        let mut client = Client::open(&dir, Some(nahan())).await;
+        let Outcome::Failed { error } = client.read(ReadOp::ManuscriptList, None).await else {
+            panic!("不该打开");
+        };
+        assert_eq!(error.kind, ErrorKind::StorageFailed(expected));
+        client.ping(1).await;
+        assert_eq!(client.next_pong().await, 1);
+        client.close().await;
+        assert!(std::fs::read(library(&dir)).unwrap() == before);
+    }
+}
+
+#[tokio::test]
+async fn a_book_whose_file_is_gone_does_not_take_the_others_with_it() {
+    let book = Opened::new(&["秋夜"]).await;
+    let op = book.edit(0, 0, 0, "甲");
+    book.client.close().await;
+    std::fs::remove_file(client::book(&book.dir, book.book)).unwrap();
+
+    let mut client = Client::open(&book.dir, None).await;
+    assert_eq!(client.first_manuscript().await.id, book.manuscript);
+    let missing = ErrorKind::StorageFailed(StorageFailed::BookMissing);
+    let page = ReadOp::Paragraphs(ReadParagraphs {
+        manuscript: book.manuscript,
+        skip: 0,
+    });
+    let Outcome::Failed { error } = client.read(page, None).await else {
+        panic!("文件不在，读不出来");
     };
-    assert_eq!(
-        error.kind,
-        ErrorKind::StorageFailed(StorageFailed::UnknownFormat)
-    );
-    client.ping(1).await;
-    assert_eq!(client.next_pong().await, 1);
+    assert_eq!(error.kind, missing);
+    let error = client.write(WriteId::random(), op).await.unwrap_err();
+    assert_eq!(error.kind, missing);
     client.close().await;
-    let other = rusqlite::Connection::open(database(&dir)).unwrap();
-    let tables: i64 = other
-        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(tables, 1);
 }
 
 /// 一本自拟的小书，已经打开。
 struct Opened {
     dir: std::path::PathBuf,
     client: Client,
+    book: BookId,
     manuscript: ManuscriptId,
     ids: Vec<ParagraphId>,
     version: DataVersion,
@@ -289,11 +322,13 @@ impl Opened {
         let dir = ai7_tests::new_data_dir();
         let sample = client::small_book(&dir, paragraphs);
         let mut client = Client::open(&dir, Some(sample)).await;
-        let manuscript = client.first_manuscript().await.id;
+        let first = client.first_manuscript().await;
+        let (manuscript, book) = (first.id, first.book);
         let (all, version) = client.paragraphs(manuscript).await;
         Self {
             dir,
             client,
+            book,
             manuscript,
             ids: all.into_iter().map(|one| one.id).collect(),
             version,
@@ -331,4 +366,20 @@ fn reads_come_with_a_name_the_shell_knows() {
             .unwrap()
             .contains("manuscript.list")
     );
+}
+
+#[test]
+fn position_errors_have_the_same_code_on_both_sides() {
+    use ai7_text::PositionError;
+    for (ours, theirs) in [
+        (PositionProblem::Reversed, PositionError::Reversed),
+        (PositionProblem::OutOfBounds, PositionError::OutOfBounds),
+        (
+            PositionProblem::SplitsSurrogate,
+            PositionError::SplitsSurrogate,
+        ),
+    ] {
+        let code = serde_json::to_string(&ours).unwrap();
+        assert_eq!(code, format!("\"{}\"", theirs.code()));
+    }
 }

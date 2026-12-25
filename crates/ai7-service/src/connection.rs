@@ -19,7 +19,11 @@ use ai7_protocol::{
     },
     write::Interruption,
 };
-use ai7_store::queue::{DataDir, DataDirError};
+use ai7_store::{
+    queue::{DataDir, DataDirError},
+    runs,
+    shelf::Shelf,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{mpsc, oneshot, watch},
@@ -81,14 +85,17 @@ async fn talk(
         epoch,
     }));
 
-    // 库在写线程里打开，打开多久都不耽误握手和心跳。
+    // 本社库在它自己的写线程里打开，打开多久都不耽误握手和心跳。
+    let last_exit = hello.last_exit;
+    let shelf = Arc::new(Shelf::open(data_dir, move |write| {
+        runs::begin(write, epoch, last_exit.as_ref())
+    }));
     let (opened, ready) = watch::channel(None);
     let running = Running::default();
     let (jobs, writing) = writes::start(writes::Setup {
-        data_dir: data_dir.clone(),
+        shelf: shelf.clone(),
         sample_book: options.sample_book,
         epoch,
-        last_exit: hello.last_exit,
         opened,
         out: out.clone(),
         running: running.clone(),
@@ -112,10 +119,10 @@ async fn talk(
                 let stop = running.watch(id, timeout_ms);
                 match call {
                     Call::Read { op, known } => {
-                        let (data_dir, ready) = (data_dir.clone(), ready.clone());
+                        let (shelf, ready) = (shelf.clone(), ready.clone());
                         let (out, running) = (out.clone(), running.clone());
                         tokio::spawn(async move {
-                            let outcome = reads::run(data_dir, ready, op, known, stop).await;
+                            let outcome = reads::run(shelf, ready, op, known, stop).await;
                             running.finish(id);
                             answer(&out, id, outcome);
                         });

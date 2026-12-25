@@ -18,6 +18,7 @@ use ai7_protocol::{
     handshake::Hello,
     ids,
     message::{ClientMessage, ServerMessage},
+    position::Position,
 };
 use ai7_tests as _;
 use samples::{broken_frames, client_messages, server_messages};
@@ -145,6 +146,8 @@ fn write_generated(dir: &Path) {
     ClientMessage::export_all(&cfg).unwrap();
     ServerMessage::export_all(&cfg).unwrap();
     ids::export_all(&cfg).unwrap();
+    // 眼下还没有消息用到，先给前端备好。
+    Position::export_all(&cfg).unwrap();
 
     let constants = format!(
         "{HEADER}\

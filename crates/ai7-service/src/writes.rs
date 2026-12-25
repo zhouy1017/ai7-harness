@@ -1,10 +1,11 @@
-//! 写操作。唯一的写线程按到达先后一个一个做。
+//! 写操作。分发线程按到达先后交给各个库的写线程，同一个库里先到先做。
 
 use std::{
+    collections::HashMap,
     fs::File,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -13,22 +14,24 @@ use std::{
 
 use ai7_protocol::{
     error::{ErrorKind, ServiceError, StorageFailed},
-    handshake::LastExit,
-    ids::{RequestId, ServiceEpoch, WriteId},
-    message::{EventBody, Outcome, ServerMessage, ServiceEvent},
+    ids::{BookId, ManuscriptId, RequestId, ServiceEpoch, WriteId},
+    message::{EventBody, Outcome, PartitionVersion, ServerMessage, ServiceEvent},
     ops::WriteOp,
     write::{Interruption, WriteProgress, interrupted_write},
 };
-use ai7_store::queue::{DataDir, Writer};
+use ai7_store::{
+    queue::{Committed, Request},
+    runs,
+    shelf::Shelf,
+};
 use tokio::sync::watch;
 
 use crate::connection::{Out, Running, answer};
 
 pub(crate) struct Setup {
-    pub data_dir: Arc<DataDir>,
+    pub shelf: Arc<Shelf>,
     pub sample_book: Option<PathBuf>,
     pub epoch: ServiceEpoch,
-    pub last_exit: Option<LastExit>,
     pub opened: watch::Sender<Option<Result<(), ServiceError>>>,
     pub out: Out,
     pub running: Running,
@@ -71,83 +74,139 @@ impl Claim {
     }
 }
 
-/// 开写线程。丢掉返回的队列，它做完已经排上的，记下“正常关闭”，然后结束。
+/// 开分发线程。丢掉返回的队列，它等已经排上的都做完，记下“正常关闭”，然后结束。
 pub(crate) fn start(setup: Setup) -> (mpsc::Sender<Job>, JoinHandle<()>) {
     let (jobs, queue) = mpsc::channel();
     let thread = thread::Builder::new()
-        .name("writer".into())
+        .name("dispatch".into())
         .spawn(move || work(setup, queue))
         .expect("系统开不出线程");
     (jobs, thread)
 }
 
 fn work(setup: Setup, queue: mpsc::Receiver<Job>) {
-    let mut writer = open(&setup);
-    let _ = setup
-        .opened
-        .send(Some(writer.as_ref().map(|_| ()).map_err(Clone::clone)));
-    let mut seq = 0;
+    let Setup {
+        shelf,
+        sample_book,
+        epoch,
+        opened,
+        out,
+        running,
+    } = setup;
+    let ready = shelf.library().opened().and_then(|()| match &sample_book {
+        Some(path) => import_sample(&shelf, path),
+        None => Ok(()),
+    });
+    let _ = opened.send(Some(ready.clone()));
+    let announcer = Arc::new(Announcer {
+        epoch,
+        out,
+        running,
+        seq: Mutex::new(0),
+    });
+    // 稿件不换书，查到过的不用再查。
+    let mut homes = HashMap::new();
     for job in queue {
-        if !job.claim.take() {
-            continue;
-        }
-        let done = match &mut writer {
-            Ok(writer) => writer.commit(job.write_id, &job.op, |write| match &job.op {
-                WriteOp::CommitEdit(edit) => ai7_manuscript::edit::commit_edit(write, edit),
-            }),
-            Err(error) => Err(error.clone()),
-        };
-        setup.running.finish(job.request);
-        match done {
-            Ok(done) => {
-                let changed = done.receipt.changed.clone();
-                let receipt = done.receipt;
-                answer(&setup.out, job.request, Outcome::Written { receipt });
-                // 重发的写入没有新变化，不再通知。
-                for one in changed.into_iter().filter(|_| done.fresh) {
-                    seq += 1;
-                    let _ = setup.out.send(ServerMessage::Event(ServiceEvent {
-                        epoch: setup.epoch,
-                        seq,
-                        body: EventBody::DataChanged(one),
-                    }));
-                }
-            }
-            Err(error) => answer(&setup.out, job.request, Outcome::Failed { error }),
+        let home = ready
+            .clone()
+            .and_then(|()| home_of(&shelf, &mut homes, &job.op));
+        match home {
+            Ok(book) => submit(&shelf, book, job, announcer.clone()),
+            Err(error) if job.claim.take() => announcer.answer(job.request, Err(error)),
+            Err(_) => {}
         }
     }
-    if let Ok(writer) = &mut writer
-        && let Err(error) = writer.end_run(setup.epoch)
-    {
+    let closed = shelf.close(move |write| runs::end(write, epoch));
+    if let (Ok(()), Err(error)) = (ready, closed) {
         eprintln!("没能记下正常关闭：{error}");
     }
 }
 
-fn open(setup: &Setup) -> Result<Writer, ServiceError> {
-    let mut writer = setup.data_dir.open_writer()?;
-    writer.begin_run(setup.epoch, setup.last_exit.as_ref())?;
-    if let Some(path) = &setup.sample_book {
-        import_sample(&mut writer, path)?;
+/// 这次写入归哪本书的库。
+fn home_of(
+    shelf: &Shelf,
+    homes: &mut HashMap<ManuscriptId, BookId>,
+    op: &WriteOp,
+) -> Result<BookId, ServiceError> {
+    let WriteOp::CommitEdit(edit) = op;
+    if let Some(book) = homes.get(&edit.manuscript) {
+        return Ok(*book);
     }
-    Ok(writer)
+    let book = ai7_manuscript::books::find(&*shelf.library().read()?, edit.manuscript)?;
+    homes.insert(edit.manuscript, book);
+    Ok(book)
 }
 
-/// 库还空着，就把样书读进来当第一本。
-fn import_sample(writer: &mut Writer, path: &Path) -> Result<(), ServiceError> {
-    writer.transaction(|write| {
-        let (existing, _) = ai7_manuscript::books::list(write)?;
-        if !existing.is_empty() {
-            return Ok(());
+fn submit(shelf: &Shelf, book: BookId, job: Job, announcer: Arc<Announcer>) {
+    let Job {
+        request,
+        write_id,
+        op,
+        claim,
+    } = job;
+    shelf.book(book).write(Request {
+        write_id,
+        op: &op.clone(),
+        claim: Box::new(move || claim.take()),
+        change: Box::new(move |write| match &op {
+            WriteOp::CommitEdit(edit) => ai7_manuscript::edit::commit_edit(write, edit),
+        }),
+        done: Box::new(move |done| announcer.answer(request, done)),
+    });
+}
+
+/// 把写入的结果告诉对方：先回话，再通知哪些数据变了。几个库的写线程共用。
+struct Announcer {
+    epoch: ServiceEpoch,
+    out: Out,
+    running: Running,
+    seq: Mutex<u64>,
+}
+
+impl Announcer {
+    fn answer(&self, request: RequestId, done: Result<Committed, ServiceError>) {
+        self.running.finish(request);
+        let (outcome, changed) = match done {
+            Ok(done) => {
+                let receipt = done.receipt.expect("带写号的都有回执");
+                // 重发的写入没有新变化，不再通知。
+                let changed = done.fresh.then(|| receipt.changed.clone());
+                (Outcome::Written { receipt }, changed.unwrap_or_default())
+            }
+            Err(error) => (Outcome::Failed { error }, Vec::new()),
+        };
+        answer(&self.out, request, outcome);
+        self.announce(changed);
+    }
+
+    fn announce(&self, changed: Vec<PartitionVersion>) {
+        // 拿着序号送完才放手，不然别的库的通知会插到前面。
+        let mut seq = self.seq.lock().unwrap();
+        for one in changed {
+            *seq += 1;
+            let _ = self.out.send(ServerMessage::Event(ServiceEvent {
+                epoch: self.epoch,
+                seq: *seq,
+                body: EventBody::DataChanged(one),
+            }));
         }
-        let paragraphs = File::open(path)
-            .ok()
-            .and_then(|file| ai7_docx::import::plain_paragraphs(file).ok())
-            .ok_or_else(|| ServiceError {
-                detail: Some("sample book".into()),
-                ..ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
-            })?;
-        let title = path.file_stem().unwrap_or_default().to_string_lossy();
-        ai7_manuscript::books::create(write, &title, &paragraphs)?;
-        Ok(())
-    })
+    }
+}
+
+/// 一本书也没有，就把样书读进来当第一本。
+fn import_sample(shelf: &Shelf, path: &Path) -> Result<(), ServiceError> {
+    let (existing, _) = ai7_manuscript::books::list(&mut *shelf.library().read()?)?;
+    if !existing.is_empty() {
+        return Ok(());
+    }
+    let paragraphs = File::open(path)
+        .ok()
+        .and_then(|file| ai7_docx::import::plain_paragraphs(file).ok())
+        .ok_or_else(|| ServiceError {
+            detail: Some("sample book".into()),
+            ..ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
+        })?;
+    let title = path.file_stem().unwrap_or_default().to_string_lossy();
+    ai7_manuscript::books::create(shelf, &title, &paragraphs)?;
+    Ok(())
 }

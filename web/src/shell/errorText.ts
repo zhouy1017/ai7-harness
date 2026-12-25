@@ -74,6 +74,18 @@ const ERROR_TEXTS: {
       action: "看看改动还在不在，缺的再改一次。",
     },
   },
+  POSITION_INVALID: {
+    bad_range: {
+      what: "要找的这处文字和稿件对不上。",
+      impact: "这一步没有做，稿件没有变。",
+      action: "刷新稿件，重新选一次。",
+    },
+    no_such_paragraph: {
+      what: "要找的这一段已经不在稿件里了。",
+      impact: "这一步没有做，稿件没有变。",
+      action: "刷新稿件，重新选一次。",
+    },
+  },
   NOT_FOUND: {
     manuscript: {
       what: "这部稿件找不到了。",
@@ -133,9 +145,34 @@ const ERROR_TEXTS: {
       action: "重新打开软件；还不行就从备份恢复。",
     },
     unknown_format: {
-      what: "这份内容是另一个版本的软件存的。",
+      what: "认不出这份内容是什么软件存的。",
       impact: "为了不弄坏它，这里没有打开。",
-      action: "换成存它的那个版本，或者更新软件。",
+      action: "重新打开软件；还不行就从备份恢复。",
+    },
+    newer_format: {
+      what: "这份内容是更新版本的软件存的。",
+      impact: "为了不弄坏它，这里没有打开，内容都还在。",
+      action: "把软件更新到最新版，再打开。",
+    },
+    disk_low: {
+      what: "磁盘快满了，新的修改先不存。",
+      impact: "已保存的内容没有变，刚才的修改还在窗口里。",
+      action: "清理一下磁盘，再试一次。",
+    },
+    upgrade_needs_space: {
+      what: "要先把旧内容换成新格式，磁盘空间不够。",
+      impact: "还没有动手，原来的内容都在。",
+      action: "清理一下磁盘，再重新打开软件。",
+    },
+    upgrade_failed: {
+      what: "把旧内容换成新格式时没有做成。",
+      impact: "原来的内容没有变，暂时打不开。",
+      action: "重新打开软件再试；还不行就先用原来的版本。",
+    },
+    book_missing: {
+      what: "这本书的文件找不到了。",
+      impact: "这本书打不开，别的书不受影响。",
+      action: "从备份里恢复这本书。",
     },
   },
   OUTCOME_UNKNOWN: {

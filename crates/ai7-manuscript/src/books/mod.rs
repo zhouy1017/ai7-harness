@@ -1,14 +1,15 @@
 //! 书和稿件的增删改查。
 
 use ai7_protocol::{
-    error::{ErrorKind, NotFound, ServiceError, StorageFailed},
+    error::{ErrorKind, NotFound, ServiceError},
     ids::{BookId, ManuscriptId, ParagraphId},
     message::{Area, DataVersion},
     ops::manuscript::{ManuscriptSummary, Paragraph, ParagraphPage, ReadParagraphs},
 };
 use ai7_store::{
-    not_written,
+    not_written, parse,
     queue::{Write, version},
+    shelf::Shelf,
     unreadable,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -17,53 +18,70 @@ use rusqlite::{Connection, OptionalExtension, params};
 const PAGE_PARAGRAPHS: u32 = 200;
 const PAGE_BYTES: usize = 1024 * 1024;
 
-/// 新建一本书和它的一部稿件。
+/// 段落之间隔开多少。中间加段时取两边的中间，不用动别的段。
+const PLACE_STEP: i64 = 1 << 32;
+
+/// 新建一本书和它的一部稿件。写稳了才返回。
 pub fn create(
-    write: &mut Write<'_>,
+    shelf: &Shelf,
     title: &str,
     paragraphs: &[String],
 ) -> Result<ManuscriptId, ServiceError> {
     let (book, manuscript) = (BookId::random(), ManuscriptId::random());
-    write
-        .execute(
-            "INSERT INTO books (id, title) VALUES (?1, ?2)",
-            params![book.to_string(), title],
-        )
-        .and_then(|_| {
-            write.execute(
+    let title = title.to_owned();
+    let characters: usize = paragraphs.iter().map(|text| text.chars().count()).sum();
+    let counts = (characters as i64, paragraphs.len() as i64);
+    let register = move |write: &mut Write<'_>| {
+        write
+            .execute(
+                "INSERT INTO books (id, manuscript, title, characters, paragraphs, counted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+                params![
+                    book.to_string(),
+                    manuscript.to_string(),
+                    title,
+                    counts.0,
+                    counts.1
+                ],
+            )
+            .map(drop)
+            .map_err(not_written)
+    };
+    let fill = |write: &mut Write<'_>| {
+        write
+            .execute(
                 "INSERT INTO manuscripts (id, book) VALUES (?1, ?2)",
                 params![manuscript.to_string(), book.to_string()],
             )
-        })
-        .and_then(|_| {
-            let mut insert = write.prepare(
-                "INSERT INTO paragraphs (id, manuscript, place, text) VALUES (?1, ?2, ?3, ?4)",
-            )?;
-            for (place, text) in paragraphs.iter().enumerate() {
-                insert.execute(params![
-                    ParagraphId::random().to_string(),
-                    manuscript.to_string(),
-                    place as i64,
-                    text
-                ])?;
-            }
-            Ok(())
-        })
-        .map_err(not_written)?;
-    write.touch(book, Area::Text)?;
+            .and_then(|_| {
+                let mut insert = write.prepare(
+                    "INSERT INTO paragraphs (id, manuscript, place, text) VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                for (place, text) in paragraphs.iter().enumerate() {
+                    insert.execute(params![
+                        ParagraphId::random().to_string(),
+                        manuscript.to_string(),
+                        (place as i64 + 1) * PLACE_STEP,
+                        text
+                    ])?;
+                }
+                Ok(())
+            })
+            .map_err(not_written)?;
+        write.touch(book, Area::Text)
+    };
+    shelf.create_book(book, None, register, fill, &mut |_| {})?;
     Ok(manuscript)
 }
 
-/// 全部稿件。版本号就是部数：现在只会加书，加一本就变一次。
+/// 建好的全部稿件，读本社库。版本号是书目分区的。
 pub fn list(
-    connection: &Connection,
+    library: &mut Connection,
 ) -> Result<(Vec<ManuscriptSummary>, DataVersion), ServiceError> {
-    let mut query = connection
-        .prepare(
-            "SELECT manuscripts.id, books.id, books.title
-             FROM manuscripts JOIN books ON books.id = manuscripts.book
-             ORDER BY manuscripts.rowid",
-        )
+    let now = library.transaction().map_err(unreadable)?;
+    let version = version(&now, None, Area::Catalog)?;
+    let mut query = now
+        .prepare("SELECT manuscript, id, title FROM books WHERE state = 'ready' ORDER BY rowid")
         .map_err(unreadable)?;
     let rows = query
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
@@ -77,8 +95,16 @@ pub fn list(
             title,
         });
     }
-    let version = DataVersion(found.len() as u64);
     Ok((found, version))
+}
+
+/// 稿件在哪本书的库里，读本社库。
+pub fn find(library: &Connection, manuscript: ManuscriptId) -> Result<BookId, ServiceError> {
+    only_book(library.query_row(
+        "SELECT id FROM books WHERE manuscript = ?1 AND state = 'ready'",
+        [manuscript.to_string()],
+        |row| row.get(0),
+    ))
 }
 
 /// 一页段落和它们的版本，取自同一时刻。
@@ -91,15 +117,15 @@ pub fn paragraphs(
     let manuscript = request.manuscript.to_string();
     let total = now
         .query_row(
-            "SELECT count(*) FROM paragraphs WHERE manuscript = ?1",
+            "SELECT count(*) FROM paragraphs WHERE manuscript = ?1 AND part = 'body'",
             [&manuscript],
             |row| row.get(0),
         )
         .map_err(unreadable)?;
     let mut query = now
         .prepare(
-            "SELECT id, text FROM paragraphs WHERE manuscript = ?1
-             ORDER BY place LIMIT ?2 OFFSET ?3",
+            "SELECT id, text FROM paragraphs WHERE manuscript = ?1 AND part = 'body'
+             ORDER BY place, id LIMIT ?2 OFFSET ?3",
         )
         .map_err(unreadable)?;
     let mut rows = query
@@ -122,23 +148,19 @@ pub fn paragraphs(
     Ok((ParagraphPage { total, paragraphs }, version))
 }
 
-/// 稿件属于哪本书。
+/// 稿件属于哪本书，读书库。
 pub(crate) fn book_of(
     connection: &Connection,
     manuscript: ManuscriptId,
 ) -> Result<BookId, ServiceError> {
-    let book: Option<String> = connection
-        .query_row(
-            "SELECT book FROM manuscripts WHERE id = ?1",
-            [manuscript.to_string()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(unreadable)?;
-    parse(&book.ok_or(ErrorKind::NotFound(NotFound::Manuscript))?)
+    only_book(connection.query_row(
+        "SELECT book FROM manuscripts WHERE id = ?1",
+        [manuscript.to_string()],
+        |row| row.get(0),
+    ))
 }
 
-fn parse<T: std::str::FromStr>(id: &str) -> Result<T, ServiceError> {
-    id.parse()
-        .map_err(|_| ErrorKind::StorageFailed(StorageFailed::Unreadable).into())
+fn only_book(found: rusqlite::Result<String>) -> Result<BookId, ServiceError> {
+    let book = found.optional().map_err(unreadable)?;
+    parse(&book.ok_or(ErrorKind::NotFound(NotFound::Manuscript))?)
 }
