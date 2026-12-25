@@ -1,6 +1,11 @@
 use std::sync::Arc;
 
-use ai7_protocol::{error::ServiceError, ids::*, message::Area};
+use ai7_protocol::{
+    error::ServiceError,
+    ids::*,
+    message::Area,
+    ops::library::{BookOrder, ReadBooks},
+};
 use ai7_store::{
     not_written,
     queue::{DataDir, Store, Write, version},
@@ -9,9 +14,9 @@ use ai7_store::{
 use rusqlite::Connection;
 
 use crate::{
-    books::{self, NewBook, Order},
+    books::{self, NewBook},
     paragraphs::{self, ChangeParagraphs, Paragraph, ParagraphChange, Part},
-    record::{Cursor, PAGE},
+    record::PAGE,
     tally,
     versions::{self, rounds},
 };
@@ -82,6 +87,7 @@ fn no_query_scans_a_whole_table() {
     let library = [books::QUERIES, tally::LIBRARY_QUERIES].concat();
     assert_no_scans(&fixture.shelf.library().read().unwrap(), &library);
     let book = [
+        books::BOOK_QUERIES,
         paragraphs::QUERIES,
         versions::QUERIES,
         rounds::QUERIES,
@@ -212,17 +218,24 @@ fn pages_neither_repeat_nor_skip() {
         })
         .unwrap();
     let mut library = fixture.shelf.library().read().unwrap();
-    for order in [Order::Recent, Order::Title] {
-        let (first, _) = books::page(&mut library, order, None).unwrap();
-        let next: Option<&Cursor> = first.next.as_ref();
-        let (second, _) = books::page(&mut library, order, next).unwrap();
+    for order in [BookOrder::Recent, BookOrder::Title] {
+        let mut page = |after| {
+            let request = ReadBooks {
+                order,
+                after,
+                ..ReadBooks::default()
+            };
+            books::page(&mut library, &request).unwrap().0
+        };
+        let first = page(None);
+        let second = page(first.next.clone());
         assert_eq!((first.items.len(), second.items.len()), (PAGE, 30));
         assert!(second.next.is_none());
         let mut ids: Vec<_> = first
             .items
             .iter()
             .chain(&second.items)
-            .map(|one| one.info.id)
+            .map(|one| one.id)
             .collect();
         ids.sort();
         ids.dedup();

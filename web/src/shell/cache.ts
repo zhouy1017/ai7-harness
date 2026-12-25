@@ -1,0 +1,200 @@
+import type { Area } from "../generated/Area";
+import type { DataVersion } from "../generated/DataVersion";
+import type { ReadOp } from "../generated/ReadOp";
+import type { ServiceError } from "../generated/ServiceError";
+import type { ReadResult, ServiceClient } from "../transport/client";
+import { toFailure } from "../transport/host";
+import { Store } from "./store";
+
+/** 读到的样子。两样都没有就是还在读；两样都有，是手里这份还能看，但没能核对成新的。 */
+export interface Reading<Value> {
+  value?: Value;
+  error?: ServiceError;
+}
+
+/** 应答里的版本号属于哪个分区。没有的，服务不会通知它变了，每次重新用到都要再问一次。 */
+const AREAS: Record<ReadOp["name"], Area | undefined> = {
+  "system.status": undefined,
+  "library.books": "catalog",
+  "library.book": "catalog",
+  "library.people": "catalog",
+  "library.removal": undefined,
+  "manuscript.paragraphs": "text",
+  "manuscript.changes": "text",
+  "manuscript.outline": "text",
+  "manuscript.find": "text",
+  "manuscript.history": "text",
+  "versions.list": "versions",
+  "versions.rounds": "versions",
+  "versions.text": "versions",
+  "versions.compare": "versions",
+  "versions.compare_chapter": "versions",
+  "versions.restores": "versions",
+  "versions.restore_preview": undefined,
+  "versions.return_preview": undefined,
+  "versions.round_removal": undefined,
+  "marks.page": "marks",
+  "marks.next": "marks",
+  "marks.counts": "marks",
+  "marks.decisions": "marks",
+  "marks.replies": "marks",
+  "import.chapters": undefined,
+  "import.issues": undefined,
+  "import.text": undefined,
+  "import.receipt": "versions",
+  "export.preview": undefined,
+  "merge.books": undefined,
+  "merge.conflicts": undefined,
+  "credential.status": undefined,
+  "legacy.find": undefined,
+};
+
+/** 现在没有人看的，最多留几份。初值。 */
+const UNUSED = 200;
+
+/**
+ * 从服务读来的数据，按操作和参数各存一份，页面只是看它。
+ *
+ * 同一份数据几处同时要，只问一次；变了的通知来了，正有人看的马上带着手里的版本去核对，
+ * 没人看的等再用到时核对；核对下来没变，就不动，页面也不重画。
+ */
+export class Cache {
+  readonly #client: ServiceClient;
+  readonly #entries = new Map<string, Entry<unknown>>();
+
+  constructor(client: ServiceClient) {
+    this.#client = client;
+  }
+
+  /** 看着这份数据，直到叫返回的那个函数。`onReading` 当场先叫一次。 */
+  watch<Name extends ReadOp["name"]>(
+    op: Extract<ReadOp, { name: Name }>,
+    onReading: (reading: Reading<ReadResult<Name>>) => void,
+  ): () => void {
+    const entry = this.#entry(op);
+    const stop = entry.watch(onReading);
+    return () => {
+      stop();
+      this.#trim();
+    };
+  }
+
+  /** 再问一次，比如编辑点了“再试一次”。 */
+  check(op: ReadOp): void {
+    this.#entry(op).outdated();
+  }
+
+  /** 这个分区变了。不按书细分：多核对一次只是一个很短的来回。 */
+  changed(area: Area): void {
+    for (const entry of this.#entries.values()) {
+      if (AREAS[entry.name] === area) entry.outdated();
+    }
+  }
+
+  /** 漏了通知，哪一份都可能旧了。 */
+  missed(): void {
+    for (const entry of this.#entries.values()) entry.outdated();
+  }
+
+  /** 换了一个服务进程。库可能是刚恢复的，版本号不能再拿来比，整份重读。 */
+  restarted(): void {
+    for (const entry of this.#entries.values()) entry.outdated(true);
+  }
+
+  #entry<Name extends ReadOp["name"]>(
+    op: Extract<ReadOp, { name: Name }>,
+  ): Entry<ReadResult<Name>> {
+    const key = JSON.stringify(op);
+    const known = this.#entries.get(key) as Entry<ReadResult<Name>> | undefined;
+    const entry =
+      known ??
+      new Entry<ReadResult<Name>>(op.name, (version) =>
+        this.#client.read<Name>(op, version),
+      );
+    // 重新放一次，排到最近用过的那一头。
+    this.#entries.delete(key);
+    this.#entries.set(key, entry as Entry<unknown>);
+    return entry;
+  }
+
+  #trim(): void {
+    const unused = [...this.#entries].filter(([, entry]) => !entry.watched);
+    for (const [key] of unused.slice(0, -UNUSED)) this.#entries.delete(key);
+  }
+}
+
+class Entry<Value> {
+  readonly #store = new Store<Reading<Value>>({});
+  #watchers = 0;
+  #version: DataVersion | undefined;
+  /** 手里的可能旧了。 */
+  #old = true;
+  /** 说过几次“旧了”。 */
+  #told = 0;
+  #reading = false;
+
+  constructor(
+    readonly name: ReadOp["name"],
+    private readonly ask: (
+      known: DataVersion | undefined,
+    ) => Promise<{ value: Value; version: DataVersion } | undefined>,
+  ) {}
+
+  get watched(): boolean {
+    return this.#watchers > 0;
+  }
+
+  watch(onReading: (reading: Reading<Value>) => void): () => void {
+    this.#watchers += 1;
+    onReading(this.#store.value);
+    const stop = this.#store.subscribe(onReading);
+    if (this.#old) void this.#read();
+    return () => {
+      stop();
+      this.#watchers -= 1;
+      if (!this.watched && !AREAS[this.name]) this.#old = true;
+    };
+  }
+
+  outdated(forget = false): void {
+    this.#old = true;
+    this.#told += 1;
+    if (forget) this.#version = undefined;
+    if (this.watched) void this.#read();
+  }
+
+  async #read(): Promise<void> {
+    if (this.#reading) return;
+    this.#reading = true;
+    try {
+      // 问的途中又变了，回来的可能还是旧的，再问一次。
+      while (this.#old && this.watched) {
+        this.#old = false;
+        const told = this.#told;
+        if ((await this.#ask()) || told !== this.#told) continue;
+        // 没读成的不自己一直试，等通知、等重新接上，或者等编辑点“再试一次”。
+        this.#old = true;
+        return;
+      }
+    } finally {
+      this.#reading = false;
+    }
+  }
+
+  async #ask(): Promise<boolean> {
+    try {
+      const fresh = await this.ask(this.#version);
+      if (fresh) {
+        this.#version = fresh.version;
+        this.#store.set({ value: fresh.value });
+      } else if (this.#store.value.error) {
+        this.#store.set({ value: this.#store.value.value! });
+      }
+      return true;
+    } catch (caught) {
+      const { error } = toFailure(caught);
+      this.#store.set({ ...this.#store.value, error });
+      return false;
+    }
+  }
+}

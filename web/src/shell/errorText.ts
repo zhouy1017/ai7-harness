@@ -56,6 +56,26 @@ const ERROR_TEXTS: {
       impact: "刚才的修改还没有存进去，草稿还在。",
       action: "看看两边的不同，再决定怎么改。",
     },
+    marks_changed: {
+      what: "这里的批注刚刚变过。",
+      impact: "刚才的处理没有做，批注和稿件都没有变。",
+      action: "看看现在的批注，再处理一次。",
+    },
+    versions_changed: {
+      what: "这部稿件刚刚多了或者少了一版。",
+      impact: "刚才这一步没有做，稿件没有变。",
+      action: "看看现在有哪些版本，再做一次。",
+    },
+    rules_changed: {
+      what: "规则刚刚在别处改过。",
+      impact: "刚才的修改没有存进去。",
+      action: "看看现在的规则，再改一次。",
+    },
+    catalog_changed: {
+      what: "书目刚刚在别处改过。",
+      impact: "刚才的修改没有存进去。",
+      action: "看看现在的书目，再改一次。",
+    },
   },
   EDIT_INVALID: {
     bad_position: {
@@ -91,6 +111,195 @@ const ERROR_TEXTS: {
       what: "这部稿件找不到了。",
       impact: "没有打开，也没有改动别的内容。",
       action: "回到书目，看看它还在不在。",
+    },
+    book: {
+      what: "这本书找不到了。",
+      impact: "什么都没有改动。",
+      action: "回到书目，看看它是不是已经删掉。",
+    },
+    person: {
+      what: "这个人已经不在名单里了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的名单，再选一次。",
+    },
+    mark: {
+      what: "这条批注已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的批注，再处理一次。",
+    },
+    rule: {
+      what: "这条规则已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的规则，再选一次。",
+    },
+    version: {
+      what: "这一版已经不在了。",
+      impact: "稿件没有变。",
+      action: "看看现在有哪些版本，再选一次。",
+    },
+    round: {
+      what: "这一稿已经不在了。",
+      impact: "稿件没有变。",
+      action: "看看现在有哪几稿，再选一次。",
+    },
+    restore: {
+      what: "那一次恢复已经找不到了。",
+      impact: "稿件没有变。",
+      action: "看看现在有哪些版本，再决定怎么做。",
+    },
+    file: {
+      what: "刚才选的文件用不了了。",
+      impact: "什么都没有改动。",
+      action: "重新选一次文件。",
+    },
+    import: {
+      what: "这次导入的预览已经关掉了。",
+      impact: "什么都没有导进来。",
+      action: "重新选一次文件。",
+    },
+    package: {
+      what: "这份备份包已经关掉了。",
+      impact: "现在的书稿不受影响。",
+      action: "重新选一次备份包。",
+    },
+  },
+  MARK_REFUSED: {
+    unplaced: {
+      what: "这条批注现在指不准是哪一处文字。",
+      impact: "没有处理，稿件没有变。",
+      action: "先在稿件里重新指明是哪一处，再处理。",
+    },
+    not_a_suggestion: {
+      what: "这一条不是修改建议。",
+      impact: "没有处理，稿件没有变。",
+      action: "看看现在的批注，再处理一次。",
+    },
+  },
+  RULE_INVALID: {
+    wrong_store: {
+      what: "这条规则放错了地方。",
+      impact: "没有存进去，别的规则不受影响。",
+      action: "分清是全社都用，还是只给这本书用，再存一次。",
+    },
+  },
+  UNDO_REFUSED: {
+    changed_since: {
+      what: "这一步后面又改过同一处文字。",
+      impact: "没有撤销，稿件没有变。",
+      action: "先撤销后面的，或者直接改这一处。",
+    },
+    no_such_step: {
+      what: "没有可以撤销的了。",
+      impact: "稿件没有变。",
+      action: "直接改稿件就可以。",
+    },
+    place_unknown: {
+      what: "当时改的是哪一处，现在说不准。",
+      impact: "没有撤销，稿件没有变。",
+      action: "直接改稿件就可以。",
+    },
+  },
+  VERSION_REFUSED: {
+    only_round: {
+      what: "这部稿件只有这一稿。",
+      impact: "没有删除，稿件没有变。",
+      action: "不要这本书的话，到书库里删掉整本。",
+    },
+    round_in_use: {
+      what: "这一稿还有别的内容要用到。",
+      impact: "没有删除，稿件没有变。",
+      action: "先看看是哪里在用。",
+    },
+  },
+  IMPORT_REFUSED: {
+    not_word: {
+      what: "这不是能读的稿件文件。",
+      impact: "没有导进来，原来的文件没有动。",
+      action: "换一个文件。",
+    },
+    encrypted: {
+      what: "这个文件设了密码。",
+      impact: "没有导进来，原来的文件没有动。",
+      action: "先去掉密码另存一份，再导入那一份。",
+    },
+    damaged: {
+      what: "这个文件不完整，或者已经损坏。",
+      impact: "没有导进来，原来的文件没有动。",
+      action: "向作者再要一份，或者换一个文件。",
+    },
+    too_large: {
+      what: "这个文件太大。",
+      impact: "没有导进来，原来的文件没有动。",
+      action: "把里面的图片压小，或者分成几个文件，再导入。",
+    },
+    has_macros: {
+      what: "这个文件里带着会自己运行的程序。",
+      impact: "为了安全没有导进来，也没有运行它。",
+      action: "另存成普通的文档，再导入那一份。",
+    },
+    outside_content: {
+      what: "这个文件要去别处取内容。",
+      impact: "为了安全没有导进来，也没有去取。",
+      action: "把用到的内容放进文件里另存一份，再导入。",
+    },
+    old_format: {
+      what: "这份旧格式的文件转换不了。",
+      impact: "没有导进来，原来的文件没有动。",
+      action: "用原来的软件另存成新格式，再导入那一份。",
+    },
+  },
+  EXPORT_FAILED: {
+    cannot_write: {
+      what: "这个地方存不了文件。",
+      impact: "没有导出，稿件没有变。",
+      action: "换个地方存。",
+    },
+    file_in_use: {
+      what: "那个文件正开着，换不掉。",
+      impact: "没有导出，原来的文件没有动。",
+      action: "先关掉那个文件，再试一次。",
+    },
+    path_too_long: {
+      what: "文件名连同所在的文件夹太长。",
+      impact: "没有导出，稿件没有变。",
+      action: "换个近一点的地方，或者把名字起短一些。",
+    },
+    disk_full: {
+      what: "磁盘空间不够。",
+      impact: "没有导出，也没有留下半个文件。",
+      action: "清理一下磁盘，或者换个地方存。",
+    },
+    check_failed: {
+      what: "导出的文件和稿件核对不上。",
+      impact: "为了不交出有错的文件，这次没有导出，稿件没有变。",
+      action: "再导一次；还是这样就先用备份保住稿件。",
+    },
+    original_missing: {
+      what: "作者交来的原文件找不到了。",
+      impact: "没法照原来的样子导出，稿件没有变。",
+      action: "从备份里恢复这本书，再导出。",
+    },
+  },
+  PACKAGE_REFUSED: {
+    one_book_only: {
+      what: "这份备份包里只有一本书。",
+      impact: "为了不丢掉别的书，没有拿它换掉整个书库。",
+      action: "换一份整个书库的备份包，或者只恢复这一本。",
+    },
+    no_books: {
+      what: "这份备份包里没有书。",
+      impact: "现在的书稿不受影响。",
+      action: "换一份备份包。",
+    },
+    undecided: {
+      what: "还有两边不一样的地方没有选。",
+      impact: "还没有合并，现在的书稿没有变。",
+      action: "把每一处选好用哪一边，再合并。",
+    },
+    path_too_long: {
+      what: "备份包里的文件名太长，放不进来。",
+      impact: "现在的书稿不受影响。",
+      action: "换一份备份包，或者把软件放到近一点的文件夹里。",
     },
   },
   WRITE_ID_REUSED: {

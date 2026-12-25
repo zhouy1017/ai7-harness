@@ -11,6 +11,7 @@ mod queue;
 mod relay;
 mod replace;
 mod runs;
+mod upgrades;
 mod versions;
 
 use std::sync::Arc;

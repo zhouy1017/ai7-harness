@@ -1,5 +1,5 @@
 use ai7_protocol::{
-    error::{EditStale, ErrorKind, ServiceError, StorageFailed},
+    error::{EditStale, ErrorKind, NotFound, RuleInvalid, ServiceError, StorageFailed},
     ids::{BookId, RuleId},
     message::{Area, DataVersion},
 };
@@ -37,7 +37,7 @@ pub fn save(write: &mut Write<'_>, save: &SaveRules) -> Result<Vec<RuleId>, Serv
     let mut kept = Vec::with_capacity(save.rules.len());
     for rule in &save.rules {
         if (rule.layer == Layer::Book) != home.is_some() {
-            return Err(refused("this layer lives in the other store"));
+            return Err(ErrorKind::RuleInvalid(RuleInvalid::WrongStore).into());
         }
         let rule = tidy(rule)?;
         kept.push(save_one(write, &rule)?);
@@ -113,7 +113,7 @@ pub fn bring(
     let mut kept = Vec::with_capacity(bring.rules.len());
     for rule in &bring.rules {
         if (rule.layer == Layer::Book) != home.is_some() {
-            return Err(refused("this layer lives in the other store"));
+            return Err(ErrorKind::RuleInvalid(RuleInvalid::WrongStore).into());
         }
         let rule = tidy(rule)?;
         let id = rule.id.to_string();
@@ -200,7 +200,7 @@ pub fn remove(write: &mut Write<'_>, remove: &RemoveRules) -> Result<(), Service
             .execute("DELETE FROM rules WHERE id = ?1", [rule.to_string()])
             .map_err(not_written)?;
         if gone == 0 {
-            return Err(refused("no such rule"));
+            return Err(ErrorKind::NotFound(NotFound::Rule).into());
         }
     }
     write.touch(home, Area::Rules)
@@ -279,7 +279,7 @@ pub fn get(connection: &Connection, rule: RuleId) -> Result<Rule, ServiceError> 
     let mut rows = query.query([rule.to_string()]).map_err(unreadable)?;
     match rows.next().map_err(unreadable)? {
         Some(row) => read(row),
-        None => Err(refused("no such rule")),
+        None => Err(ErrorKind::NotFound(NotFound::Rule).into()),
     }
 }
 
@@ -359,7 +359,7 @@ pub(crate) fn expect(write: &Write<'_>, base: DataVersion) -> Result<(), Service
     if base == current {
         return Ok(());
     }
-    Err(ErrorKind::EditStale(EditStale::TextChanged { base, current }).into())
+    Err(ErrorKind::EditStale(EditStale::RulesChanged { base, current }).into())
 }
 
 fn layer_columns(layer: Layer) -> (&'static str, Option<String>) {

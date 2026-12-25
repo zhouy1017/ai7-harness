@@ -7,6 +7,7 @@ pub mod rounds;
 
 use std::collections::HashMap;
 
+pub use ai7_protocol::ops::versions::VersionKind;
 use ai7_protocol::{
     error::ServiceError,
     ids::{ManuscriptId, ParagraphId, RoundId, VersionId},
@@ -18,8 +19,8 @@ use ai7_store::{
     queue::{Write, version},
     unreadable,
 };
-use rusqlite::{Connection, Row, params};
-use serde::{Deserialize, Serialize};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
@@ -27,15 +28,6 @@ use crate::{
     paragraphs::{self, Chapter, Paragraph, Part},
     record::{self, Cursor, FETCH, Page, expect, json, known_format, name, named, refused},
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VersionKind {
-    /// 编辑存的。
-    Milestone,
-    /// 一稿收到时的样子。
-    Received,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VersionInfo {
@@ -231,7 +223,7 @@ pub fn page(
     let now = connection.transaction().map_err(unreadable)?;
     book_of(&now, manuscript)?;
     let version = version(&now, None, Area::Versions)?;
-    let (time, seq): (i64, i64) = Cursor::or(after, (i64::MAX, i64::MAX))?;
+    let (time, seq): (i64, i64) = record::from(after, (i64::MAX, i64::MAX))?;
     let mut query = now.prepare_cached(PAGE_OF).map_err(unreadable)?;
     let rows = query
         .query(params![manuscript.to_string(), time, seq, FETCH])
@@ -279,7 +271,7 @@ pub fn content(
     version: VersionId,
     after: Option<&Cursor>,
 ) -> Result<Page<Paragraph>, ServiceError> {
-    let (chapter, place): (i64, i64) = Cursor::or(after, (0, 0))?;
+    let (chapter, place): (i64, i64) = record::from(after, (0, 0))?;
     let mut query = connection.prepare_cached(CONTENT).map_err(unreadable)?;
     let rows = query
         .query(params![version.to_string(), chapter, place, FETCH])
@@ -307,6 +299,23 @@ pub fn content(
     };
     let key = |row: &Row<'_>| Ok((row.get::<_, i64>(7)?, row.get::<_, i64>(6)?));
     record::page(rows, read, key, |one| one.text.len() + one.attrs.len())
+}
+
+// 从头扫：一本书定稿不过几次，不值得为它建索引，所以不在 `QUERIES` 里。
+const FINAL: &str = "SELECT version FROM final_versions AS final
+     WHERE NOT EXISTS (SELECT 1 FROM final_versions WHERE replaces = final.id)
+     ORDER BY at DESC, id DESC LIMIT 1";
+
+/// 这本书的哪一版算发稿，读书库。还没有定过的是空的。
+///
+/// 不看哪一行在最后：合并会把另一台电脑更早定的补在后面。没有被别的行顶替的才算；两台各定了一版的，
+/// 用后定的。定新的一版时 `replaces` 写这里认出的那一行，`at` 要比已有的都大：两台电脑的钟不一样准。
+pub fn final_version(connection: &Connection) -> Result<Option<VersionId>, ServiceError> {
+    let found: Option<String> = connection
+        .query_row(FINAL, [], |row| row.get(0))
+        .optional()
+        .map_err(unreadable)?;
+    found.as_deref().map(parse).transpose()
 }
 
 #[cfg(test)]

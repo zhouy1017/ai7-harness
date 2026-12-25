@@ -11,7 +11,7 @@ use ai7_protocol::{
     error::*,
     ids::*,
     message::*,
-    ops::{ReadData, ReadOp, WriteOp, manuscript::*},
+    ops::{ReadOp, WriteOp, library::ReadBooks, manuscript::*},
 };
 use client::{Client, edit, library, nahan};
 
@@ -19,16 +19,16 @@ use client::{Client, edit, library, nahan};
 async fn a_public_book_opens_edits_and_reopens() {
     let dir = ai7_tests::new_data_dir();
     let mut client = Client::open(&dir, Some(nahan())).await;
-    let book = client.first_manuscript().await;
-    assert_eq!(book.title, "luxun-nahan");
-    let (before, version) = client.paragraphs(book.id).await;
+    let book = client.first_book().await;
+    assert_eq!(book.info.title, "luxun-nahan");
+    let (before, version) = client.paragraphs(book.manuscript).await;
     assert_eq!(before.len(), 1006);
     assert_eq!(before[0].text, "呐喊");
 
-    let op = edit(book.id, version, &[(before[0].id, 1, 2, "喊𠮷")]);
+    let op = edit(book.manuscript, version, &[(before[0].id, 1, 2, "喊𠮷")]);
     let receipt = client.write(WriteId::random(), op).await.unwrap();
     let changed = PartitionVersion {
-        book: Some(book.book),
+        book: Some(book.id),
         area: Area::Text,
         version: DataVersion(version.0 + 1),
     };
@@ -36,14 +36,15 @@ async fn a_public_book_opens_edits_and_reopens() {
     client.close().await;
 
     let mut client = Client::open(&dir, Some(nahan())).await;
-    let (after, now) = client.paragraphs(book.id).await;
+    let (after, now) = client.paragraphs(book.manuscript).await;
     assert_eq!(now, changed_version(&receipt));
     assert_eq!(after[0].text, "呐喊𠮷");
     assert_eq!(after[0].id, before[0].id);
     assert_eq!(after[1..], before[1..]);
     // 手里的就是最新的，不重传。
     let page = ReadOp::Paragraphs(ReadParagraphs {
-        manuscript: book.id,
+        manuscript: book.manuscript,
+        part: Part::Body,
         skip: 0,
     });
     assert_eq!(
@@ -274,7 +275,9 @@ async fn a_database_from_another_version_is_left_alone() {
         drop(other);
         let before = std::fs::read(library(&dir)).unwrap();
         let mut client = Client::open(&dir, Some(nahan())).await;
-        let Outcome::Failed { error } = client.read(ReadOp::ManuscriptList, None).await else {
+        let Outcome::Failed { error } =
+            client.read(ReadOp::Books(ReadBooks::default()), None).await
+        else {
             panic!("不该打开");
         };
         assert_eq!(error.kind, ErrorKind::StorageFailed(expected));
@@ -293,10 +296,11 @@ async fn a_book_whose_file_is_gone_does_not_take_the_others_with_it() {
     std::fs::remove_file(client::book(&book.dir, book.book)).unwrap();
 
     let mut client = Client::open(&book.dir, None).await;
-    assert_eq!(client.first_manuscript().await.id, book.manuscript);
+    assert_eq!(client.first_book().await.manuscript, book.manuscript);
     let missing = ErrorKind::StorageFailed(StorageFailed::BookMissing);
     let page = ReadOp::Paragraphs(ReadParagraphs {
         manuscript: book.manuscript,
+        part: Part::Body,
         skip: 0,
     });
     let Outcome::Failed { error } = client.read(page, None).await else {
@@ -323,8 +327,8 @@ impl Opened {
         let dir = ai7_tests::new_data_dir();
         let sample = client::small_book(&dir, paragraphs);
         let mut client = Client::open(&dir, Some(sample)).await;
-        let first = client.first_manuscript().await;
-        let (manuscript, book) = (first.id, first.book);
+        let first = client.first_book().await;
+        let (manuscript, book) = (first.manuscript, first.id);
         let (all, version) = client.paragraphs(manuscript).await;
         Self {
             dir,
@@ -359,14 +363,8 @@ fn reads_come_with_a_name_the_shell_knows() {
     // 壳按类型认操作：不在表里的名字读不出来，也就转不出去。
     let unknown = r#"{"name":"files.read","params":{"path":"C:/"}}"#;
     assert!(serde_json::from_str::<ReadOp>(unknown).is_err());
-    let known = serde_json::to_string(&ReadOp::ManuscriptList).unwrap();
-    assert_eq!(known, r#"{"name":"manuscript.list"}"#);
-    let data = ReadData::ManuscriptList(vec![]);
-    assert!(
-        serde_json::to_string(&data)
-            .unwrap()
-            .contains("manuscript.list")
-    );
+    let known = serde_json::to_string(&ReadOp::Books(ReadBooks::default())).unwrap();
+    assert!(known.starts_with(r#"{"name":"library.books","#), "{known}");
 }
 
 #[test]

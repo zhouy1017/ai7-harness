@@ -37,9 +37,13 @@ ai7-tests = { path = "tests" }
 
 aho-corasick = "1.1.5"
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+# 旧版 .doc 是这种容器。界面库早就带进来了，跟着那边的版本走。
+cfb = "0.14.0"
 ctor = { version = "1.0.15", default-features = false, features = ["proc_macro", "std"] }
 jieba-rs = "0.12.1"
 keyring-core = "1.1.0"
+# 只用来按拼音排书名。
+pinyin = { version = "0.11.0", default-features = false, features = ["with_tone_num_end"] }
 png = "0.18.1"
 quick-xml = "0.43.0"
 # 用系统自带的 TLS：认系统证书，不另编一套加密库。
@@ -51,8 +55,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 similar = "3.3.0"
-# 查磁盘余量。两个都早就随别的库进来了，跟着那边的版本走。
-rustix = { version = "1.1.7", features = ["fs"] }
+# 查磁盘余量，Mac 上另用来放宽能同时打开的文件数。两个都早就随别的库进来了，跟着那边的版本走。
+rustix = { version = "1.1.7", features = ["fs", "process"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 tauri = "2.13.1"
 tauri-build = "2.8.1"

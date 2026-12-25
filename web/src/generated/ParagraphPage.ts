@@ -6,6 +6,6 @@ import type { Paragraph } from "./Paragraph";
  */
 export type ParagraphPage = { 
 /**
- * 整部稿件的段数。
+ * 这一部分一共多少段。
  */
 total: number, paragraphs: Array<Paragraph>, };

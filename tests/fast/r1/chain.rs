@@ -10,6 +10,7 @@ use ai7_protocol::{
         backup::*,
         credential::*,
         legacy::{FindLegacy, LegacyFolder},
+        library::ReadBooks,
     },
 };
 use ai7_store::migrate::LIBRARY;
@@ -70,11 +71,11 @@ async fn an_old_library_is_imported_edited_backed_up_and_checked() {
     assert!(report.categories.iter().any(|one| !one.kept.is_empty()));
     assert!(!report.notes.is_empty());
 
-    let Ok(ReadData::ManuscriptList(all)) = client.read(ReadOp::ManuscriptList).await else {
+    let Ok(ReadData::Books(all)) = client.read(ReadOp::Books(ReadBooks::default())).await else {
         panic!("应当读到稿件");
     };
-    assert_eq!(all.len() as u64, preview.books);
-    let title = all[0].title.clone();
+    assert_eq!(all.items.len() as u64, preview.books);
+    let title = all.items[0].info.title.clone();
     client.edit(&title, "改").await;
 
     let to = ai7_tests::new_data_dir().join("整库.zip");
@@ -87,7 +88,7 @@ async fn an_old_library_is_imported_edited_backed_up_and_checked() {
     assert_eq!(
         written,
         ActData::BackupWrite(BackupResult::Written {
-            books: all.len() as u32,
+            books: all.items.len() as u32,
             missing: vec![],
         })
     );
@@ -102,7 +103,7 @@ async fn an_old_library_is_imported_edited_backed_up_and_checked() {
         panic!("刚写的包应当核得过");
     };
     assert_eq!(checked.scope, BackupScope::Library);
-    assert_eq!(checked.books.len(), all.len());
+    assert_eq!(checked.books.len(), all.items.len());
     assert_eq!(
         client.ended(OperationKind::BackupVerify).await,
         OperationEnd::Succeeded

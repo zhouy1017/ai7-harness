@@ -2,7 +2,7 @@
 
 use ai7_protocol::{
     error::ServiceError,
-    ids::{ManuscriptId, ParagraphId, RoundId, VersionId},
+    ids::{ManuscriptId, ParagraphId, RoundId, SourceId, VersionId},
     message::{Area, DataVersion},
 };
 use ai7_store::{
@@ -35,8 +35,7 @@ pub struct RoundInfo {
 /// 收到的一份原件。文件要先用 [`crate::books::keep_original`] 放好。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Source {
-    /// 全球唯一的编号，不能和别的记录相同。
-    pub id: String,
+    pub id: SourceId,
     /// 原件的 SHA-256。
     pub original: Hash,
     /// 先转换过的（如 .doc），转换后真正读的那一份。
@@ -45,6 +44,8 @@ pub struct Source {
     pub name: String,
     /// 怎么来的：什么格式、哪个程序转换的、带修订的稿件按哪种读法。
     pub detail: Map<String, Value>,
+    /// 哪一版读文件的程序读出来的（`ai7_docx::model::PARSER`）。旧库带来的是空的。
+    pub parser: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -117,14 +118,15 @@ pub fn add(write: &mut Write<'_>, new: &NewRound) -> Result<(), ServiceError> {
     if let Some(source) = &info.source {
         write
             .execute(
-                "INSERT INTO sources (id, original, converted, name, detail, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, unixepoch()))",
+                "INSERT INTO sources (id, original, converted, name, detail, parser, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, unixepoch()))",
                 params![
-                    source.id,
+                    source.id.to_string(),
                     source.original,
                     source.converted,
                     source.name,
                     Value::Object(source.detail.clone()).to_string(),
+                    source.parser,
                     new.received_at
                 ],
             )
@@ -139,7 +141,7 @@ pub fn add(write: &mut Write<'_>, new: &NewRound) -> Result<(), ServiceError> {
                 manuscript,
                 number,
                 info.name,
-                info.source.as_ref().map(|source| &source.id),
+                info.source.as_ref().map(|source| source.id.to_string()),
                 info.version.to_string(),
                 Value::Object(info.report.clone()).to_string(),
                 new.received_at
@@ -173,7 +175,7 @@ pub fn add(write: &mut Write<'_>, new: &NewRound) -> Result<(), ServiceError> {
 }
 
 const PAGE_OF: &str = "SELECT r.id, r.number, r.name, r.content, r.report, r.received_at, r.format,
-            s.id, s.original, s.converted, s.name, s.detail, s.format
+            s.id, s.original, s.converted, s.name, s.detail, s.format, s.parser
      FROM rounds AS r LEFT JOIN sources AS s ON s.id = r.source
      WHERE r.manuscript = ?1 AND r.number > ?2 ORDER BY r.number LIMIT ?3";
 
@@ -186,7 +188,7 @@ pub fn page(
     let now = connection.transaction().map_err(unreadable)?;
     book_of(&now, manuscript)?;
     let version = version(&now, None, Area::Versions)?;
-    let number: i64 = Cursor::or(after, i64::MIN)?;
+    let number: i64 = record::from(after, i64::MIN)?;
     let mut query = now.prepare_cached(PAGE_OF).map_err(unreadable)?;
     let rows = query
         .query(params![manuscript.to_string(), number, FETCH])
@@ -204,11 +206,12 @@ fn read(row: &Row<'_>) -> Result<Round, ServiceError> {
         Some(id) => {
             known_format(row.get(12).map_err(unreadable)?)?;
             Some(Source {
-                id,
+                id: parse(&id)?,
                 original: row.get(8).map_err(unreadable)?,
                 converted: row.get(9).map_err(unreadable)?,
                 name: text(10)?,
                 detail: json(&text(11)?)?,
+                parser: row.get(13).map_err(unreadable)?,
             })
         }
         None => None,
@@ -237,7 +240,7 @@ pub fn origins(
     round: RoundId,
     after: Option<&Cursor>,
 ) -> Result<Page<(Origin, Hash)>, ServiceError> {
-    let (part, number, piece): (String, i64, i64) = Cursor::or(after, (String::new(), 0, 0))?;
+    let (part, number, piece): (String, i64, i64) = record::from(after, (String::new(), 0, 0))?;
     let mut query = connection.prepare_cached(ORIGINS).map_err(unreadable)?;
     let rows = query
         .query(params![round.to_string(), part, number, piece, FETCH])

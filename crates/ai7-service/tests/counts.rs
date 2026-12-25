@@ -6,14 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ai7_manuscript::books::{self, Order};
+use ai7_manuscript::books;
 use ai7_protocol::{
     PROTOCOL_VERSION,
     frame::{FrameDecoder, encode},
     handshake::Hello,
     ids::*,
     message::*,
-    ops::{ReadData, ReadOp, WriteOp, manuscript::*},
+    ops::{ReadData, ReadOp, WriteOp, library::ReadBooks, manuscript::*},
 };
 use ai7_service::{Options, Stopped, serve};
 use ai7_store::{
@@ -123,6 +123,7 @@ impl Client {
     async fn paragraphs(&mut self, book: Book) -> (Vec<Paragraph>, DataVersion) {
         let op = ReadOp::Paragraphs(ReadParagraphs {
             manuscript: book.manuscript,
+            part: Part::Body,
             skip: 0,
         });
         match self.ask(Call::Read { op, known: None }).await {
@@ -140,12 +141,13 @@ impl Client {
         let op = WriteOp::CommitEdit(CommitEdit {
             manuscript: book.manuscript,
             base,
-            changes: vec![TextChange {
+            intent: IntentId::random(),
+            changes: vec![EditChange::Text(TextChange {
                 paragraph: paragraphs[0].id,
                 start: 0,
                 end: 0,
                 text: text.into(),
-            }],
+            })],
         });
         let write_id = WriteId::random();
         let outcome = self.ask(Call::Write { op, write_id }).await;
@@ -269,17 +271,17 @@ async fn what_was_left_undelivered_is_sent_at_the_next_start() {
 
     let mut client = Client::open(&path, NEVER).await;
     let list = Call::Read {
-        op: ReadOp::ManuscriptList,
+        op: ReadOp::Books(ReadBooks::default()),
         known: None,
     };
     let Outcome::Read {
-        data: ReadData::ManuscriptList(list),
+        data: ReadData::Books(list),
         ..
     } = client.ask(list).await
     else {
         panic!("书目应当照常打开");
     };
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.items.len(), 2);
     assert_eq!(counted(&path, autumn).0, 4);
     client.insert(snow, "大").await;
     assert_eq!(client.paragraphs(snow).await.0[0].text, "大雪");
@@ -297,8 +299,8 @@ async fn the_book_in_hand_comes_first() {
     client.close().await;
     let shelf = open(&path);
     let mut library = shelf.library().read().unwrap();
-    let (page, _) = books::page(&mut library, Order::Recent, None).unwrap();
-    let order: Vec<_> = page.items.iter().map(|one| one.info.id).collect();
+    let (page, _) = books::page(&mut library, &ReadBooks::default()).unwrap();
+    let order: Vec<_> = page.items.iter().map(|one| one.id).collect();
     assert_eq!(order, [all[1].id, all[0].id, all[2].id]);
     assert_eq!(page.items[1].characters, Some(3));
 }

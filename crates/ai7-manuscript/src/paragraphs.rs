@@ -3,10 +3,12 @@
 //! 先后由这里排，别处不用知道 `place`。段号停用以后，只能由撤销用原来的号加回来，不发给别的段。
 //! 这里不挪标记：改完以后，在同一次写入里叫 `ai7_marks::recheck`。
 
+pub use ai7_protocol::ops::manuscript::{Chapter, Part};
 use ai7_protocol::{
     error::{EditInvalid, ErrorKind, PositionInvalid, ServiceError},
-    ids::{ChapterId, ManuscriptId, ParagraphId},
+    ids::{ManuscriptId, ParagraphId},
     message::{Area, DataVersion},
+    ops::manuscript::Anchor,
 };
 use ai7_store::{
     digest::{Digest, Hash},
@@ -15,7 +17,7 @@ use ai7_store::{
     unreadable,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
@@ -28,17 +30,9 @@ const PLACE_STEP: i64 = 1 << 32;
 /// 两段之间挤满了，附近的按这个间隔重排。
 const CROWDED_STEP: i64 = 1 << 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Part {
-    Body,
-    Footnote,
-    Endnote,
-}
+const ANCHORS: &str = "anchors";
 
-impl Part {
-    pub(crate) const ALL: [Self; 3] = [Self::Body, Self::Footnote, Self::Endnote];
-}
+pub(crate) const PARTS: [Part; 3] = [Part::Body, Part::Footnote, Part::Endnote];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Paragraph {
@@ -47,17 +41,11 @@ pub struct Paragraph {
     /// 标题层级，0 是普通段落。
     pub level: u32,
     pub text: String,
-    /// 样式、行内格式，以及脚注、图片、域在段里的位置。一个 JSON 对象，原样存取。
+    /// 一个 JSON 对象，原样存取。认得的只有 `anchors`：脚注、图片、域等在段里的位置，是
+    /// [`Anchor`] 的列表，用 [`anchors`](Self::anchors) 读。
     pub attrs: String,
     /// 从这一段开始的那一章。
     pub chapter: Option<Chapter>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Chapter {
-    pub id: ChapterId,
-    /// 空的就用开头那一段的文字。
-    pub title: Option<String>,
 }
 
 impl Paragraph {
@@ -71,6 +59,26 @@ impl Paragraph {
             attrs: "{}".into(),
             chapter: None,
         }
+    }
+
+    /// 夹在文字中间的锚点，按位置排。没有写就是没有。
+    pub fn anchors(&self) -> Result<Vec<Anchor>, ServiceError> {
+        let mut attrs: Map<String, Value> = record::json(&self.attrs)?;
+        attrs.remove(ANCHORS).map_or(Ok(Vec::new()), |anchors| {
+            serde_json::from_value(anchors).map_err(|_| record::corrupt())
+        })
+    }
+
+    pub fn set_anchors(&mut self, anchors: &[Anchor]) -> Result<(), ServiceError> {
+        let mut attrs: Map<String, Value> = record::json(&self.attrs)?;
+        if anchors.is_empty() {
+            attrs.remove(ANCHORS);
+        } else {
+            let anchors = serde_json::to_value(anchors).expect("锚点都能写成 JSON");
+            attrs.insert(ANCHORS.to_owned(), anchors);
+        }
+        self.attrs = Value::Object(attrs).to_string();
+        Ok(())
     }
 
     /// 内容摘要，和版本里存的是同一个。相同就是一个字、一处格式都没有变。
@@ -159,7 +167,7 @@ pub(crate) fn insert(
     after: Option<ParagraphId>,
     paragraphs: &[Paragraph],
 ) -> Result<(), ServiceError> {
-    for part in Part::ALL {
+    for part in PARTS {
         let these: Vec<_> = paragraphs.iter().filter(|one| one.part == part).collect();
         if these.is_empty() {
             continue;
@@ -192,7 +200,7 @@ pub(crate) fn insert(
     Ok(())
 }
 
-fn replace(
+pub(crate) fn replace(
     write: &Write<'_>,
     manuscript: ManuscriptId,
     paragraph: &Paragraph,
@@ -247,6 +255,18 @@ fn set_chapter(
             .map_err(not_written)?;
     }
     Ok(())
+}
+
+/// 现在的这部稿件里有没有这一段。停用的不算。
+pub(crate) fn belongs(
+    write: &Write<'_>,
+    manuscript: ManuscriptId,
+    paragraph: ParagraphId,
+) -> Result<bool, ServiceError> {
+    write
+        .prepare_cached(PLACE_OF)
+        .and_then(|mut query| query.exists([paragraph.to_string(), manuscript.to_string()]))
+        .map_err(not_written)
 }
 
 const PLACE_OF: &str = "SELECT part, place FROM paragraphs WHERE id = ?1 AND manuscript = ?2";
@@ -346,7 +366,7 @@ const PAGE_OF: &str =
      WHERE p.manuscript = ?1 AND p.part = ?2 AND (p.place, p.id) > (?3, ?4)
      ORDER BY p.place, p.id LIMIT ?5";
 
-/// 按先后取正文、脚注或尾注，一次一页。给前端看的那种只有正文和文字，见 `books::paragraphs`。
+/// 按先后取正文、脚注或尾注，一次一页。按第几段取、给前端看的那种，见 `books::paragraphs`。
 pub fn page(
     connection: &mut Connection,
     manuscript: ManuscriptId,
@@ -365,7 +385,7 @@ fn page_in(
     part: Part,
     after: Option<&Cursor>,
 ) -> Result<Page<Paragraph>, ServiceError> {
-    let (place, id) = Cursor::or(after, (i64::MIN, String::new()))?;
+    let (place, id) = record::from(after, (i64::MIN, String::new()))?;
     let mut query = now.prepare_cached(PAGE_OF).map_err(unreadable)?;
     let rows = query
         .query(params![
@@ -386,7 +406,7 @@ pub(crate) fn all(
     manuscript: ManuscriptId,
 ) -> Result<Vec<Paragraph>, ServiceError> {
     let mut all = Vec::new();
-    for part in Part::ALL {
+    for part in PARTS {
         let mut next = None;
         loop {
             let page = page_in(now, manuscript, part, next.as_ref())?;
@@ -416,7 +436,8 @@ pub fn get(connection: &Connection, paragraph: ParagraphId) -> Result<Paragraph,
     }
 }
 
-fn read(row: &Row<'_>) -> Result<Paragraph, ServiceError> {
+/// 列的先后见 [`PAGE_OF`]。
+pub(crate) fn read(row: &Row<'_>) -> Result<Paragraph, ServiceError> {
     known_format(row.get(5).map_err(unreadable)?)?;
     let chapter: Option<String> = row.get(6).map_err(unreadable)?;
     Ok(Paragraph {

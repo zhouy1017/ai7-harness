@@ -3,4 +3,4 @@
 /**
  * 编辑现在可以做什么。封闭集合，界面按它给按钮。
  */
-export type NextStep = "retry" | "reconnect" | "restart_app" | "split_content" | "refresh_compare" | "check_result" | "save_copy" | "dismiss" | "check_status" | "fill_credential" | "use_replace" | "choose_another_package";
+export type NextStep = "retry" | "reconnect" | "restart_app" | "split_content" | "refresh_compare" | "check_result" | "save_copy" | "dismiss" | "check_status" | "fill_credential" | "use_replace" | "choose_another_package" | "choose_another_file" | "choose_another_place";

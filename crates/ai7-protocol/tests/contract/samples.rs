@@ -7,13 +7,107 @@ use ai7_protocol::{
     handshake::*,
     message::*,
     operation::*,
-    ops::{backup::*, credential::*, legacy::*, manuscript::*, system::*, *},
+    ops::{
+        backup::*, credential::*, export::*, import::*, legacy::*, library::*, manuscript::*,
+        marks::*, restore::*, system::*, versions::*, *,
+    },
+    page::*,
+    position::Position,
 };
 
 fn id<T: std::str::FromStr<Err: std::fmt::Debug>>(number: u8) -> T {
     format!("00000000-0000-4000-8000-0000000000{number:02x}")
         .parse()
         .unwrap()
+}
+
+/// 每一种改动各一处。
+fn edit_changes() -> Vec<EditChange> {
+    vec![
+        EditChange::Text(TextChange {
+            paragraph: id(3),
+            start: 0,
+            end: 2,
+            text: "秋夜𠮷".into(),
+        }),
+        EditChange::Split {
+            paragraph: id(3),
+            at: 4,
+            new: id(16),
+            kept: Half::Front,
+        },
+        EditChange::Merge {
+            front: id(3),
+            rear: id(16),
+            kept: Half::Rear,
+        },
+        EditChange::Insert {
+            after: None,
+            paragraphs: vec![NewParagraph {
+                id: id(17),
+                text: String::new(),
+                level: 0,
+            }],
+        },
+        EditChange::Remove { paragraph: id(17) },
+        EditChange::Move {
+            paragraph: id(16),
+            after: Some(id(18)),
+        },
+        EditChange::Level {
+            paragraph: id(16),
+            level: 1,
+        },
+        EditChange::Chapter {
+            paragraph: id(16),
+            chapter: Some(Chapter {
+                id: id(19),
+                title: Some("第一章".into()),
+            }),
+        },
+    ]
+}
+
+fn mark_changes() -> Vec<MarkChange> {
+    vec![
+        MarkChange::Decide {
+            decision: id(20),
+            mark: id(21),
+            state: MarkState::Accepted,
+            reason: None,
+            applied: Some("月光".into()),
+        },
+        MarkChange::Reply {
+            reply: id(22),
+            mark: id(21),
+            body: "已核".into(),
+        },
+        MarkChange::Rewrite {
+            mark: id(23),
+            kind: MarkKind::Suggestion,
+            replacement: Some("月光".into()),
+            body: None,
+        },
+        MarkChange::Place {
+            mark: id(23),
+            position: Position {
+                paragraph: id(3),
+                start: 0,
+                end: 2,
+            },
+        },
+        MarkChange::Remove { mark: id(24) },
+    ]
+}
+
+fn basis() -> RestoreBasis {
+    RestoreBasis {
+        round: Some(id(25)),
+        text: DataVersion(4),
+        marks: DataVersion(3),
+        versions: DataVersion(2),
+        last_decision: 12,
+    }
 }
 
 pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
@@ -47,7 +141,7 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
                 last_work: Some(LastWork {
                     ended_at: 1_766_620_800,
                     last_op: Some("manuscript.commit_edit".into()),
-                    in_flight: vec!["manuscript.list".into(), "manuscript.commit_edit".into()],
+                    in_flight: vec!["library.books".into(), "manuscript.commit_edit".into()],
                     silent_ms: Some(10_000),
                 }),
             }),
@@ -65,6 +159,7 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
             request(Call::Read {
                 op: ReadOp::Paragraphs(ReadParagraphs {
                     manuscript: id(2),
+                    part: Part::Footnote,
                     skip: 200,
                 }),
                 known: None,
@@ -76,14 +171,106 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
                 op: WriteOp::CommitEdit(CommitEdit {
                     manuscript: id(2),
                     base: DataVersion(3),
-                    changes: vec![TextChange {
-                        paragraph: id(3),
-                        start: 0,
-                        end: 2,
-                        text: "秋夜𠮷".into(),
-                    }],
+                    intent: id(9),
+                    changes: edit_changes(),
                 }),
                 write_id: id(4),
+            }),
+        ),
+        (
+            "request_books",
+            request(Call::Read {
+                op: ReadOp::Books(ReadBooks {
+                    search: Some("朝花".into()),
+                    order: BookOrder::Title,
+                    shelf: BookShelf::InUse,
+                    after: Some(Cursor("后一页".into())),
+                }),
+                known: None,
+            }),
+        ),
+        (
+            "request_marks",
+            request(Call::Read {
+                op: ReadOp::Marks(ReadMarks {
+                    manuscript: id(2),
+                    which: WhichMarks::Matching {
+                        filter: MarkFilter {
+                            states: vec![MarkState::Open],
+                            kinds: vec![],
+                            origins: vec![MarkOrigin::Model],
+                        },
+                    },
+                    after: None,
+                }),
+                known: None,
+            }),
+        ),
+        (
+            "request_change_marks",
+            request(Call::Write {
+                op: WriteOp::ChangeMarks(ChangeMarks {
+                    manuscript: id(2),
+                    base: DataVersion(3),
+                    text: DataVersion(4),
+                    intent: id(9),
+                    changes: mark_changes(),
+                }),
+                write_id: id(4),
+            }),
+        ),
+        (
+            "request_restore",
+            request(Call::Write {
+                op: WriteOp::RestoreVersion(RestoreVersion {
+                    manuscript: id(2),
+                    restore: id(10),
+                    version: id(11),
+                    basis: basis(),
+                }),
+                write_id: id(4),
+            }),
+        ),
+        (
+            "request_import_confirm",
+            request(Call::Act {
+                op: ActOp::ImportConfirm(ConfirmImport {
+                    import: id(12),
+                    into: ImportInto::NewBook {
+                        book: id(7),
+                        manuscript: id(2),
+                        title: "呐喊".into(),
+                    },
+                    revisions: RevisionChoice::AsMarks,
+                }),
+                known: None,
+            }),
+        ),
+        (
+            "request_export",
+            request(Call::Act {
+                op: ActOp::ExportWord(ExportWord {
+                    export: id(13),
+                    manuscript: id(2),
+                    version: None,
+                    to: id(14),
+                    options: ExportOptions::default(),
+                }),
+                known: None,
+            }),
+        ),
+        (
+            "request_merge_apply",
+            request(Call::Act {
+                op: ActOp::MergeApply(ApplyMerge {
+                    package: id(15),
+                    choices: vec![MergeChoice {
+                        record: "book/text/3".into(),
+                        take: MergeSide::Theirs,
+                    }],
+                    others: None,
+                }),
+                known: None,
             }),
         ),
         (
@@ -166,6 +353,8 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
         .unwrap();
     let mut ended = operation.clone();
     ended.end(OperationEnd::Cancelled).unwrap();
+    let mut exported = Operation::start(id(26), OperationKind::ExportWord, None);
+    exported.end(OperationEnd::Succeeded).unwrap();
     vec![
         (
             "welcome",
@@ -193,18 +382,50 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                     service_version: "0.9.0".into(),
                     library_format: 5,
                     data: DataState::Preparing,
+                    operations: vec![
+                        OperationReport {
+                            operation: operation.clone(),
+                            result: None,
+                        },
+                        OperationReport {
+                            operation: exported.clone(),
+                            result: Some(ActData::ExportWord(ExportedWord {
+                                export: id(13),
+                                number: "a1b2c3".into(),
+                                suggestions: 3,
+                                comments: 1,
+                                edits: 2,
+                            })),
+                        },
+                    ],
                 }),
                 version: DataVersion(4),
             }),
         ),
         (
-            "response_manuscripts",
+            "response_books",
             response(Outcome::Read {
-                data: ReadData::ManuscriptList(vec![ManuscriptSummary {
-                    id: id(2),
-                    book: id(7),
-                    title: "呐喊".into(),
-                }]),
+                data: ReadData::Books(Page {
+                    items: vec![BookSummary {
+                        id: id(7),
+                        manuscript: id(2),
+                        info: BookInfo {
+                            title: "呐喊".into(),
+                            number: None,
+                            series: Some(id(27)),
+                            volume: Some(2),
+                            stage: Some(BookStage::Editing),
+                        },
+                        series_name: Some("鲁迅作品".into()),
+                        authors: vec!["鲁迅".into()],
+                        editors: vec![],
+                        characters: Some(120_000),
+                        paragraphs: None,
+                        touched_at: 1_766_620_800,
+                    }],
+                    unreadable: vec![],
+                    next: Some(Cursor("后一页".into())),
+                }),
                 version: DataVersion(1),
             }),
         ),
@@ -216,9 +437,149 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                     paragraphs: vec![Paragraph {
                         id: id(3),
                         text: "秋夜𠮷".into(),
+                        level: 1,
+                        chapter: Some(Chapter {
+                            id: id(19),
+                            title: None,
+                        }),
+                        anchors: vec![
+                            Anchor {
+                                at: 0,
+                                what: Anchored::CommentStart { source: "4".into() },
+                            },
+                            Anchor {
+                                at: 2,
+                                what: Anchored::Note { note: id(28) },
+                            },
+                            Anchor {
+                                at: 4,
+                                what: Anchored::CommentEnd { source: "4".into() },
+                            },
+                        ],
                     }],
                 }),
                 version: DataVersion(4),
+            }),
+        ),
+        (
+            "response_text_changes",
+            response(Outcome::Read {
+                data: ReadData::TextChanges(TextChanges::Everything),
+                version: DataVersion(4),
+            }),
+        ),
+        (
+            "response_marks",
+            response(Outcome::Read {
+                data: ReadData::Marks(Page {
+                    items: vec![Mark {
+                        id: id(21),
+                        kind: MarkKind::Comment,
+                        position: Position {
+                            paragraph: id(3),
+                            start: 0,
+                            end: 2,
+                        },
+                        placed: true,
+                        quote: "秋夜".into(),
+                        replacement: None,
+                        body: Some("跨两段".into()),
+                        state: MarkState::Open,
+                        source: MarkSource::Model {
+                            name: "旧版".into(),
+                            tier: None,
+                        },
+                        finding: None,
+                        round: None,
+                        bundle: Some(MarkBundle {
+                            id: id(29),
+                            place: Some(1),
+                            size: 2,
+                        }),
+                        returned: false,
+                        replies: 0,
+                        created_at: 1_766_620_800,
+                    }],
+                    unreadable: vec!["坏的那一条".into()],
+                    next: None,
+                }),
+                version: DataVersion(3),
+            }),
+        ),
+        (
+            "response_return_preview",
+            response(Outcome::Read {
+                data: ReadData::ReturnPreview(ReturnPreview {
+                    basis: basis(),
+                    paragraphs: 3,
+                    conflicts: vec![
+                        ReturnConflict::Text { paragraph: id(3) },
+                        ReturnConflict::Decision { mark: id(21) },
+                    ],
+                }),
+                version: DataVersion(2),
+            }),
+        ),
+        (
+            "response_compare_chapter",
+            response(Outcome::Read {
+                data: ReadData::CompareChapter(Page {
+                    items: vec![ParagraphDifference {
+                        paragraph: id(3),
+                        change: ChangeKind::Changed,
+                        old: None,
+                        new: None,
+                        pieces: vec![
+                            TextPiece::Same("秋".into()),
+                            TextPiece::Removed("叶".into()),
+                            TextPiece::Added("夜".into()),
+                        ],
+                    }],
+                    unreadable: vec![],
+                    next: None,
+                }),
+                version: DataVersion(0),
+            }),
+        ),
+        (
+            "response_import_issues",
+            response(Outcome::Read {
+                data: ReadData::ImportIssues(Page {
+                    items: vec![
+                        ImportIssue {
+                            paragraph: 40,
+                            kind: ImportIssueKind::RepeatedChapter { first: 12 },
+                            excerpt: "第三章".into(),
+                        },
+                        ImportIssue {
+                            paragraph: 44,
+                            kind: ImportIssueKind::HiddenText {
+                                why: HiddenWhy::TooSmall,
+                            },
+                            excerpt: "看不见的".into(),
+                        },
+                    ],
+                    unreadable: vec![],
+                    next: None,
+                }),
+                version: DataVersion(0),
+            }),
+        ),
+        (
+            "response_merge_books",
+            response(Outcome::Read {
+                data: ReadData::MergeBooks(Page {
+                    items: vec![MergeBook {
+                        book: BackupBook {
+                            id: id(30),
+                            title: "彷徨".into(),
+                        },
+                        result: MergeBookResult::SameTitle { here: id(7) },
+                    }],
+                    unreadable: vec![],
+                    next: None,
+                }),
+                version: DataVersion(0),
             }),
         ),
         (
@@ -274,6 +635,18 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                 base: DataVersion(3),
                 current: DataVersion(4),
             })),
+        ),
+        (
+            "response_marks_stale",
+            failed(ErrorKind::EditStale(EditStale::of(
+                Area::Marks,
+                DataVersion(3),
+                DataVersion(4),
+            ))),
+        ),
+        (
+            "response_undo_refused",
+            failed(ErrorKind::UndoRefused(UndoRefused::ChangedSince)),
         ),
         (
             "response_edit_invalid",

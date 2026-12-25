@@ -175,7 +175,9 @@ export class Shell {
   /** 页面交过的全部编辑，重发的也算。 */
   get commits() {
     return this.sent.flatMap((message) =>
-      message.type === "request" && message.call.mode === "write"
+      message.type === "request" &&
+      message.call.mode === "write" &&
+      message.call.op.name === "manuscript.commit_edit"
         ? [{ id: message.call.write_id, ...message.call.op.params }]
         : [],
     );

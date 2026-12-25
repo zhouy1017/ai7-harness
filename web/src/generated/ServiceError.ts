@@ -4,20 +4,27 @@ import type { CredentialFailed } from "./CredentialFailed";
 import type { EditInvalid } from "./EditInvalid";
 import type { EditStale } from "./EditStale";
 import type { ErrorScope } from "./ErrorScope";
+import type { ExportFailed } from "./ExportFailed";
 import type { FrameMalformed } from "./FrameMalformed";
 import type { FrameTooLong } from "./FrameTooLong";
 import type { FrameTruncated } from "./FrameTruncated";
+import type { ImportRefused } from "./ImportRefused";
 import type { LegacyImport } from "./LegacyImport";
+import type { MarkRefused } from "./MarkRefused";
 import type { NextStep } from "./NextStep";
 import type { NotFound } from "./NotFound";
 import type { NotImplemented } from "./NotImplemented";
 import type { OutcomeUnknown } from "./OutcomeUnknown";
+import type { PackageRefused } from "./PackageRefused";
 import type { PositionInvalid } from "./PositionInvalid";
 import type { ProtocolMismatch } from "./ProtocolMismatch";
+import type { RuleInvalid } from "./RuleInvalid";
 import type { ServiceInterrupted } from "./ServiceInterrupted";
 import type { ServiceStopped } from "./ServiceStopped";
 import type { StorageFailed } from "./StorageFailed";
 import type { TimedOut } from "./TimedOut";
+import type { UndoRefused } from "./UndoRefused";
+import type { VersionRefused } from "./VersionRefused";
 import type { WriteIdReused } from "./WriteIdReused";
 
 /**
@@ -31,4 +38,4 @@ retryable: boolean, scope: ErrorScope,
 /**
  * 技术细节，只在开发者模式显示。
  */
-detail?: string, } & ({ "code": "FRAME_TRUNCATED", "reason": FrameTruncated } | { "code": "FRAME_TOO_LONG", "reason": FrameTooLong } | { "code": "FRAME_MALFORMED", "reason": FrameMalformed } | { "code": "PROTOCOL_MISMATCH", "reason": ProtocolMismatch } | { "code": "EDIT_STALE", "reason": EditStale } | { "code": "EDIT_INVALID", "reason": EditInvalid } | { "code": "POSITION_INVALID", "reason": PositionInvalid } | { "code": "NOT_FOUND", "reason": NotFound } | { "code": "WRITE_ID_REUSED", "reason": WriteIdReused } | { "code": "CANCELLED", "reason": Cancelled } | { "code": "TIMED_OUT", "reason": TimedOut } | { "code": "SERVICE_INTERRUPTED", "reason": ServiceInterrupted } | { "code": "SERVICE_STOPPED", "reason": ServiceStopped } | { "code": "STORAGE_FAILED", "reason": StorageFailed } | { "code": "OUTCOME_UNKNOWN", "reason": OutcomeUnknown } | { "code": "NOT_IMPLEMENTED", "reason": NotImplemented } | { "code": "CREDENTIAL_FAILED", "reason": CredentialFailed } | { "code": "LEGACY_IMPORT", "reason": LegacyImport });
+detail?: string, } & ({ "code": "FRAME_TRUNCATED", "reason": FrameTruncated } | { "code": "FRAME_TOO_LONG", "reason": FrameTooLong } | { "code": "FRAME_MALFORMED", "reason": FrameMalformed } | { "code": "PROTOCOL_MISMATCH", "reason": ProtocolMismatch } | { "code": "EDIT_STALE", "reason": EditStale } | { "code": "EDIT_INVALID", "reason": EditInvalid } | { "code": "POSITION_INVALID", "reason": PositionInvalid } | { "code": "NOT_FOUND", "reason": NotFound } | { "code": "MARK_REFUSED", "reason": MarkRefused } | { "code": "RULE_INVALID", "reason": RuleInvalid } | { "code": "UNDO_REFUSED", "reason": UndoRefused } | { "code": "VERSION_REFUSED", "reason": VersionRefused } | { "code": "IMPORT_REFUSED", "reason": ImportRefused } | { "code": "EXPORT_FAILED", "reason": ExportFailed } | { "code": "PACKAGE_REFUSED", "reason": PackageRefused } | { "code": "WRITE_ID_REUSED", "reason": WriteIdReused } | { "code": "CANCELLED", "reason": Cancelled } | { "code": "TIMED_OUT", "reason": TimedOut } | { "code": "SERVICE_INTERRUPTED", "reason": ServiceInterrupted } | { "code": "SERVICE_STOPPED", "reason": ServiceStopped } | { "code": "STORAGE_FAILED", "reason": StorageFailed } | { "code": "OUTCOME_UNKNOWN", "reason": OutcomeUnknown } | { "code": "NOT_IMPLEMENTED", "reason": NotImplemented } | { "code": "CREDENTIAL_FAILED", "reason": CredentialFailed } | { "code": "LEGACY_IMPORT", "reason": LegacyImport });

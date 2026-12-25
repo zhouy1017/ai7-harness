@@ -14,10 +14,27 @@ const status = (page: Page) => page.getByRole("status");
 const calls = (page: Page) => page.evaluate(() => window.harness.calls);
 const commits = async (page: Page) =>
   (await calls(page)).flatMap((call) =>
-    call.mode === "write"
-      ? [call.op.params.changes.map(({ text }) => text)]
+    call.mode === "write" && call.op.name === "manuscript.commit_edit"
+      ? [call.op.params.changes.map((one) => one.kind === "text" && one.text)]
       : [],
   );
+/** 打开时整份读的：状态、书目，和两页段落。 */
+const OPENING = [
+  "system.status",
+  "library.books",
+  "manuscript.paragraphs",
+  "manuscript.paragraphs",
+];
+/** 读过什么：`loads` 是整份读的，`checks` 只核对版本。 */
+const reads = async (page: Page) => {
+  const all = (await calls(page)).filter((call) => call.mode === "read");
+  return {
+    loads: all
+      .filter(({ known }) => known === undefined)
+      .map(({ op }) => op.name),
+    checks: all.filter(({ known }) => known !== undefined),
+  };
+};
 const redraw = (page: Page) => page.evaluate(() => window.harness.redraw());
 
 const selection = (page: Page) =>
@@ -181,7 +198,7 @@ test.describe("切走再切回", () => {
     await page.getByLabel("查找").click();
     // 收起来的稿件不理键盘。
     await page.keyboard.type("找");
-    await button(page, "稿件").click();
+    await button(page, "回稿件").click();
 
     await expect(editor(page)).toBeFocused();
     expect(await root!.evaluate((one) => one.isConnected)).toBe(true);
@@ -199,16 +216,36 @@ test.describe("切走再切回", () => {
   test("刚打的字还没交就切走，字还在，也交了", async ({ page }) => {
     await page.keyboard.type("没交的");
     await button(page, "总览").click();
-    await button(page, "稿件").click();
+    await button(page, "回稿件").click();
     await page.keyboard.type("接着打");
     await expect(paragraph(page, 1)).toHaveText(/^没交的接着打/);
     await expect(status(page)).toHaveText("已保存");
     await expect
       .poll(async () => (await commits(page)).flat().join(""))
       .toBe("没交的接着打");
-    expect(
-      (await calls(page)).filter(({ mode }) => mode === "read"),
-    ).toHaveLength(3);
+    // 切回来时字交完了没有，两种都可能；交完了就要核对一次。
+    const { loads, checks } = await reads(page);
+    expect(loads).toEqual(OPENING);
+    expect(checks.length).toBeLessThanOrEqual(1);
+  });
+
+  test("字交完了才切回，只核对一次，接着打的也都在", async ({ page }) => {
+    await page.keyboard.type("交完的");
+    await button(page, "总览").click();
+    // 先等它交出去：刚打完字那一刻，状态可能还是上一次的“已保存”。
+    await expect.poll(() => commits(page)).toEqual([["交完的"]]);
+    await expect(page.getByRole("status", { includeHidden: true })).toHaveText(
+      "已保存",
+    );
+    await button(page, "回稿件").click();
+    await page.keyboard.type("接着打");
+    await expect(paragraph(page, 1)).toHaveText(/^交完的接着打/);
+    await expect.poll(() => commits(page)).toEqual([["交完的"], ["接着打"]]);
+    await expect(status(page)).toHaveText("已保存");
+    await expect(paragraph(page, 1)).toHaveText(/^交完的接着打/);
+    const { loads, checks } = await reads(page);
+    expect(loads).toEqual(OPENING);
+    expect(checks).toEqual([expect.objectContaining({ known: 2 })]);
   });
 
   test("组字没结束就切走，字不丢不重", async ({ page }) => {
@@ -216,7 +253,7 @@ test.describe("切走再切回", () => {
     const before = await paragraph(page, 1).textContent();
     await compose(cdp, "qiu");
     await button(page, "总览").click();
-    await button(page, "稿件").click();
+    await button(page, "回稿件").click();
     await page.keyboard.type("后");
     // 模拟的组字在失焦时原样留下拼音。
     await expect(paragraph(page, 1)).toHaveText(`qiu后${before}`);

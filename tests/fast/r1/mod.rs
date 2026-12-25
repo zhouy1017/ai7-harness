@@ -7,6 +7,7 @@ mod chain;
 mod client;
 mod credential;
 mod legacy;
+mod refresh;
 
 use std::path::Path;
 

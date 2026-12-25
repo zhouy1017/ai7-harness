@@ -9,13 +9,15 @@ use ai7_protocol::{
     handshake::{Hello, Refused, Welcome},
     ids::ServiceEpoch,
     message::{
-        Call, CancelTarget, ClientMessage, Outcome, ServerMessage, ServiceRequest, ServiceResponse,
+        Call, CancelTarget, ClientMessage, Outcome, OwnMessage, ServerMessage, ServiceRequest,
+        ServiceResponse, ShellMessage,
     },
 };
 use ai7_store::{
     queue::{DataDir, DataDirError},
     runs::{Detail, LastRun},
 };
+use serde::de::DeserializeOwned;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{mpsc, oneshot, watch},
@@ -29,6 +31,7 @@ use crate::{
     activity::Activity,
     books::Books,
     events::Events,
+    files::Files,
     machine::Machine,
     reads::{Reads, Ready},
     trial::Trial,
@@ -142,38 +145,50 @@ async fn talk(
         vault: options.vault,
         old_libraries: options.old_libraries,
     });
+    let files = Arc::new(Files::default());
     let (acting, mut acted) = mpsc::channel(1);
     let acts = Acts {
         ready: ready.clone(),
         events: events.clone(),
         trial: trial.clone(),
         machine: machine.clone(),
+        files: files.clone(),
         busy: acting,
     };
     let reads = Reads {
         ready,
+        events: events.clone(),
         trial,
         machine,
         busy,
     };
 
     let ended = loop {
-        match incoming.next().await {
-            Ok(Some(ClientMessage::Ping(heartbeat))) => {
+        let message = match incoming.next().await {
+            Ok(Some(ShellMessage::Page(message))) => message,
+            Ok(Some(ShellMessage::Own(OwnMessage::File(grant)))) => {
+                files.grant(grant);
+                continue;
+            }
+            Ok(None) => break Ok(()),
+            Err(stopped) => break Err(stopped),
+        };
+        match message {
+            ClientMessage::Ping(heartbeat) => {
                 events.send(ServerMessage::Pong(heartbeat));
             }
-            Ok(Some(ClientMessage::Cancel(cancel))) => match cancel.target {
+            ClientMessage::Cancel(cancel) => match cancel.target {
                 CancelTarget::Request(id) => activity.cancel(id),
                 CancelTarget::Operation(id) => {
                     let activity = activity.clone();
                     tokio::spawn(async move { activity.cancel_own(id).await });
                 }
             },
-            Ok(Some(ClientMessage::Request(ServiceRequest {
+            ClientMessage::Request(ServiceRequest {
                 id,
                 timeout_ms,
                 call,
-            }))) => {
+            }) => {
                 let stop = activity.begin(id, &call, timeout_ms);
                 let events = events.clone();
                 match call {
@@ -197,9 +212,7 @@ async fn talk(
                     }
                 }
             }
-            Ok(Some(ClientMessage::Hello(_))) => break Err(out_of_order()),
-            Ok(None) => break Ok(()),
-            Err(stopped) => break Err(stopped),
+            ClientMessage::Hello(_) => break Err(out_of_order()),
         }
     };
     // 这时在做什么，是断开那一刻的，不是收尾以后的。
@@ -271,7 +284,7 @@ impl<R: AsyncRead + Unpin> Incoming<R> {
     }
 
     /// 下一条消息。对方正常断开时是 `None`。
-    async fn next(&mut self) -> Result<Option<ClientMessage>, Stopped> {
+    async fn next<T: DeserializeOwned>(&mut self) -> Result<Option<T>, Stopped> {
         loop {
             if let Some(message) = self.decoder.next_message().map_err(Stopped::Broken)? {
                 return Ok(Some(message));

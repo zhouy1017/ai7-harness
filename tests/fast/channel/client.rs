@@ -14,7 +14,11 @@ use ai7_protocol::{
     ids::*,
     message::*,
     operation::{Operation, OperationKind, OperationStatus},
-    ops::{ReadData, ReadOp, WriteOp, manuscript::*},
+    ops::{
+        ReadData, ReadOp, WriteOp,
+        library::{BookSummary, ReadBooks},
+        manuscript::*,
+    },
 };
 use ai7_service::{Options, Stopped, Trial, serve};
 use tokio::{
@@ -61,13 +65,16 @@ pub fn edit(
     WriteOp::CommitEdit(CommitEdit {
         manuscript,
         base,
+        intent: IntentId::random(),
         changes: changes
             .iter()
-            .map(|&(paragraph, start, end, text)| TextChange {
-                paragraph,
-                start,
-                end,
-                text: text.into(),
+            .map(|&(paragraph, start, end, text)| {
+                EditChange::Text(TextChange {
+                    paragraph,
+                    start,
+                    end,
+                    text: text.into(),
+                })
             })
             .collect(),
     })
@@ -201,13 +208,13 @@ impl Client {
         id
     }
 
-    pub async fn first_manuscript(&mut self) -> ManuscriptSummary {
-        match self.read(ReadOp::ManuscriptList, None).await {
+    pub async fn first_book(&mut self) -> BookSummary {
+        match self.read(ReadOp::Books(ReadBooks::default()), None).await {
             Outcome::Read {
-                data: ReadData::ManuscriptList(mut all),
+                data: ReadData::Books(mut all),
                 ..
-            } => all.remove(0),
-            other => panic!("应当读到稿件：{other:?}"),
+            } => all.items.remove(0),
+            other => panic!("应当读到书目：{other:?}"),
         }
     }
 
@@ -216,6 +223,7 @@ impl Client {
         loop {
             let op = ReadOp::Paragraphs(ReadParagraphs {
                 manuscript,
+                part: Part::Body,
                 skip: all.len() as u32,
             });
             let Outcome::Read {

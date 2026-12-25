@@ -11,62 +11,18 @@ mod read;
 mod write;
 
 use ai7_protocol::{
-    ids::{DecisionId, FindingId, ManuscriptId, MarkId, ParagraphId, RoundId},
+    ids::{BundleId, DecisionId, FindingId, ManuscriptId, MarkId, ParagraphId, RoundId},
     message::DataVersion,
     position::Position,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
+pub use ai7_protocol::ops::marks::{
+    MarkKind as Kind, MarkOrigin as Origin, MarkSource as Source, MarkState as State,
+    ModelTier as Tier,
+};
 pub use read::{Counts, Filter, before, counts, decisions, get, page, replies};
-pub use write::{add, change, recheck};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    /// 修改建议。
-    Suggestion,
-    /// 批注。
-    Comment,
-    /// 备注。只有编辑自己看，不得进入发给模型的请求。
-    Note,
-    /// 高亮。
-    Highlight,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    Open,
-    Accepted,
-    Rejected,
-    /// 批注已处理。
-    Resolved,
-}
-
-/// 标记是谁提的。名字写在这里，以后改了模型设置、删了人物，照样看得懂。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "from", rename_all = "snake_case")]
-pub enum Source {
-    Editor,
-    Model {
-        name: String,
-        /// 旧库里没有记的是空的。
-        tier: Option<Tier>,
-    },
-    /// 导入的稿件里带来的，署着作者的名字。
-    Author {
-        name: String,
-    },
-}
-
-/// 模型的高中低三档。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Tier {
-    Low,
-    Medium,
-    High,
-}
+pub use write::{add, bundle, change, follow, put_back, recheck, snapshot};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
@@ -85,8 +41,18 @@ pub struct Mark {
     pub finding: Option<FindingId>,
     pub round: Option<RoundId>,
     pub source: Source,
+    pub bundle: Option<Bundle>,
     /// Unix 秒。
     pub created_at: i64,
+}
+
+/// 同一组的标记要一起处置，处置其中一条就是处置整组。两种情形用同一个办法：几处要一起改的建议；
+/// 跨几段的一条批注，每段各挂一条。用 [`bundle`] 连起来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bundle {
+    pub id: BundleId,
+    /// 跨段批注的第几部分，从 1 起。没有先后的是空的。
+    pub place: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -171,7 +137,7 @@ pub struct Decision {
 /// 标记下面的一条回复。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Reply {
-    /// 全球唯一的编号，不能和别的记录相同。
+    /// 是 [`ReplyId`](ai7_protocol::ids::ReplyId) 的写法，别的不收。
     pub id: String,
     pub mark: MarkId,
     /// 署名。
@@ -198,6 +164,8 @@ mod tests {
     use ai7_store::{queue::DataDir, shelf::Shelf};
 
     /// 每个查询都走索引。`json_each` 展开的是参数里的几个段号，不是表。
+    ///
+    /// 一个书库只有一部稿件，索引只用上了稿件这一列，就等于把整本书的标记都走一遍。只有数数该这样。
     #[test]
     fn no_query_scans_a_whole_table() {
         let dir = Arc::new(DataDir::lock(&ai7_tests::new_data_dir()).unwrap());
@@ -215,6 +183,8 @@ mod tests {
                 let step: String = row.get(3).unwrap();
                 let fine = !step.starts_with("SCAN") || step.starts_with("SCAN wanted VIRTUAL");
                 assert!(fine && !step.contains("AUTOMATIC"), "{step}\n{sql}");
+                let whole_book = step.ends_with("(manuscript=?)");
+                assert!(!whole_book || sql.contains("count(*)"), "{step}\n{sql}");
             }
         }
     }
