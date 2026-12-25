@@ -217,7 +217,11 @@ pub fn run(bench: &mut Bench) {
         if !pdf.starts_with(b"%PDF") || pages < 5 {
             return Err(format!("打出来的不对，只有 {pages} 页"));
         }
-        Ok(format!("存出来 {pages} 页"))
+        // 正式包里看不到页面，看它印出来用的是哪种字体。
+        if !pdf.windows(11).any(|part| part == b"NotoSerifSC") {
+            return Err("存出来的 PDF 里没有嵌随包的 Noto Serif SC".into());
+        }
+        Ok(format!("存出来 {pages} 页，正文嵌的是 Noto Serif SC"))
     });
 
     bench.check(

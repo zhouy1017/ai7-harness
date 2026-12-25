@@ -310,6 +310,14 @@ fn sound(app: &Path, program: &str, identifier: &str) -> Done<String> {
         return Err(format!("里面的程序应当只有两个，实际是 {names:?}"));
     }
 
+    for name in ["NotoSansSC-OFL.txt", "NotoSerifSC-OFL.txt"] {
+        let license = app.join("Contents/Resources/licenses").join(name);
+        let license = fs::read(license).map_err(|_| format!("没有带字体的许可 {name}"))?;
+        if !holds(&license, b"SIL OPEN FONT LICENSE") {
+            return Err(format!("字体的许可 {name} 内容不对"));
+        }
+    }
+
     say("/usr/bin/codesign", |command| {
         command.args(["--verify", "--deep", "--strict"]).arg(app)
     })?;

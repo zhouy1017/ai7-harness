@@ -157,8 +157,8 @@ fn as_delivered(bench: &mut Bench) {
             let (portable, mut wanted) = bench.portable(BOOK)?;
             let mut inside = names_in(&portable.dir)?;
             inside.retain(|name| name != "data");
-            if inside != ["AI7.exe", "ai7-backend.exe", "portable.txt"] {
-                return Err(format!("包里的文件应当只有三个，实际是 {inside:?}"));
+            if inside != ["AI7.exe", "ai7-backend.exe", "licenses", "portable.txt"] {
+                return Err(format!("包里应当只有程序、服务、字体的许可和便携标记，实际是 {inside:?}"));
             }
             // 先证明数得出来：开着调试口时是有网络端口的。
             let (watched, page) = App::open_watched(&portable)?;

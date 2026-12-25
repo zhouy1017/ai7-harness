@@ -791,8 +791,13 @@ impl Installed {
             return Err(format!("没有装在 {}", self.program().display()));
         }
         let program = format!("{}.exe", self.name);
-        if names_in(&self.program_dir())? != [program.as_str(), "ai7-backend.exe", "uninstall.exe"]
-        {
+        let wanted = [
+            program.as_str(),
+            "ai7-backend.exe",
+            "licenses",
+            "uninstall.exe",
+        ];
+        if names_in(&self.program_dir())? != wanted {
             return Err(format!(
                 "装出来的文件不对：{:?}",
                 names_in(&self.program_dir())?

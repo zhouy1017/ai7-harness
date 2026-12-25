@@ -255,81 +255,149 @@ fn nothing_is_rewritten(bench: &Bench) -> Done<String> {
     Ok(format!("打进去的“{TYPED}”一个字符都没有变"))
 }
 
-#[cfg(windows)]
+/// 界面上三处字各用的是哪种字体，要随包的那一种。
+const WRITTEN: [(&str, &str, &str); 3] = [
+    ("标题栏", ".ai7-bar h1", "Noto Sans SC"),
+    ("状态", "[role=status]", "Noto Sans SC"),
+    ("正文", ".ai7-editor p:nth-child(3)", "Noto Serif SC"),
+];
+
+/// 当场撤掉页面带的字体，剩下的就是系统里有的。
+const TAKE_AWAY: &str = "(() => { for (const sheet of document.styleSheets)
+  for (let at = sheet.cssRules.length - 1; at >= 0; at--)
+    if (sheet.cssRules[at] instanceof CSSFontFaceRule) sheet.deleteRule(at);
+  return [...document.fonts].filter((one) => one.family.includes('Noto')).length; })()";
+
+/// 用的要是随包的，不是系统里碰巧装着的同名字体。撤掉随包的再看一遍，证明分得清。
 fn fonts(bench: &mut Bench) {
-    bench.check(3, "字体：实际用上的是哪一种", |bench| {
+    bench.check(3, "字体：用的是随包的", |bench| {
         let (portable, _) = bench.portable(BOOK)?;
         let (app, mut page) = App::open_watched(&portable)?;
-        page.call("DOM.enable", json!({}))?;
-        page.call("CSS.enable", json!({}))?;
-        let root = page.call("DOM.getDocument", json!({}))?["root"]["nodeId"].clone();
+        wait("字体装好", 15, || {
+            (page.eval("document.fonts.status === 'loaded'").ok()? == true).then_some(())
+        })?;
+        prepare_fonts(&mut page)?;
         let mut seen = Vec::new();
-        for (name, at) in [
-            ("标题栏", ".ai7-bar h1"),
-            ("状态", "[role=status]"),
-            ("正文", ".ai7-editor p:nth-child(3)"),
-        ] {
-            let node = page.call(
-                "DOM.querySelector",
-                json!({ "nodeId": root, "selector": at }),
-            )?;
-            let fonts = page.call(
-                "CSS.getPlatformFontsForNode",
-                json!({ "nodeId": node["nodeId"] }),
-            )?;
-            let fonts: Vec<_> = fonts["fonts"]
-                .as_array()
-                .ok_or("读不到字体")?
-                .iter()
-                .map(|font| {
-                    format!(
-                        "{} {} 字",
-                        font["familyName"].as_str().unwrap_or(""),
-                        font["glyphCount"]
-                    )
-                })
-                .collect();
-            seen.push(format!("{name}：{}", fonts.join("、")));
+        for (name, at, family) in WRITTEN {
+            let (bundled, used) = font_at(&mut page, at)?;
+            if !bundled || !used.contains(family) {
+                return Err(format!("{name}用的不是随包的 {family}，是{used}"));
+            }
+            seen.push(format!("{name}：随包的 {used}"));
+        }
+        if page.number(TAKE_AWAY)? != 0.0 {
+            return Err("撤不掉随包的字体，这项检查没有用".into());
+        }
+        pause(500);
+        let mut left = Vec::new();
+        for (name, at, _) in WRITTEN {
+            let (bundled, used) = font_at(&mut page, at)?;
+            if bundled {
+                return Err(format!("撤掉以后{name}还说是随包的，这项检查没有用"));
+            }
+            left.push(format!("{name} {used}"));
         }
         app.close()?;
-        Ok(seen.join("；"))
+        Ok(format!(
+            "{}。撤掉随包的，这台电脑上会变成：{}",
+            seen.join("；"),
+            left.join("、")
+        ))
     });
 }
 
-/// 随包的字体要真的装上。Mac 的内核说不出每个字用的是哪种字体，就把同一行字分别用正文要的那一串
-/// 和每一种单独画一遍，画出来一点不差的就是它。
+#[cfg(windows)]
+fn prepare_fonts(page: &mut Page) -> Done {
+    page.call("DOM.enable", json!({}))?;
+    page.call("CSS.enable", json!({}))?;
+    Ok(())
+}
+
+/// 这一处的字是不是全用随包的画的，用的是哪种。内核自己说得出来。
+#[cfg(windows)]
+fn font_at(page: &mut Page, at: &str) -> Done<(bool, String)> {
+    let root = page.call("DOM.getDocument", json!({}))?["root"]["nodeId"].clone();
+    let node = page.call(
+        "DOM.querySelector",
+        json!({ "nodeId": root, "selector": at }),
+    )?;
+    let fonts = page.call(
+        "CSS.getPlatformFontsForNode",
+        json!({ "nodeId": node["nodeId"] }),
+    )?;
+    let fonts = fonts["fonts"].as_array().ok_or("读不到字体")?;
+    let used: Vec<_> = fonts
+        .iter()
+        .map(|font| {
+            format!(
+                "{} {} 字",
+                font["familyName"].as_str().unwrap_or(""),
+                font["glyphCount"]
+            )
+        })
+        .collect();
+    let bundled = !fonts.is_empty() && fonts.iter().all(|font| font["isCustomFont"] == true);
+    Ok((bundled, used.join("、")))
+}
+
+/// Mac 的内核说不出每个字用的是哪种字体。把随包的文件另起一个系统里不会有的名字装上，同一行字
+/// 画两遍，画出来一点不差的就是它。
 #[cfg(target_os = "macos")]
-fn fonts(bench: &mut Bench) {
-    const DRAWN: &str = r#"((at) => {
-      const draw = (font) => {
-        const to = document.createElement('canvas');
-        to.width = 900; to.height = 60;
-        const pen = to.getContext('2d');
-        pen.font = `32px ${font}`;
-        pen.fillText('编辑部里“落日”永远骨直，AaGg 0123', 4, 42);
-        return to.toDataURL();
-      };
-      const asked = getComputedStyle(document.querySelector(at)).fontFamily;
-      const none = draw('"没有这种字体"');
-      const same = asked.split(',').map((one) => one.trim())
-        .filter((one) => draw(one) !== none && draw(one) === draw(asked));
-      return `要的是 ${asked}，用上的是 ${same[0] ?? '说不出是哪一种'}`;
-    })"#;
-    bench.check(3, "字体：随包的装上了", |bench| {
-        let (portable, _) = bench.portable(BOOK)?;
-        let (app, mut page) = App::open_watched(&portable)?;
-        let loaded = page.string(
-            "[...new Set([...document.fonts].filter((one) => one.status === 'loaded').map((one) => one.family))].join('、')",
-        )?;
-        let text = page.string(&format!("{DRAWN}('.ai7-editor p')"))?;
-        let bar = page.string(&format!("{DRAWN}('[role=status]')"))?;
-        app.close()?;
-        let seen = format!("正文{text}；状态栏{bar}");
-        if loaded.is_empty() {
-            return Err(format!("软件没有带字体，一种都没有装上。{seen}"));
-        }
-        Ok(format!("装上了 {loaded}。{seen}"))
-    });
+fn prepare_fonts(page: &mut Page) -> Done {
+    page.eval(
+        r#"(() => {
+          const draw = (font, weight) => {
+            const to = document.createElement('canvas');
+            to.width = 900; to.height = 60;
+            const pen = to.getContext('2d');
+            pen.font = `${weight} 32px ${font}`;
+            pen.fillText('编辑部里“落日”永远骨直，AaGg 0123', 4, 42);
+            return to.toDataURL();
+          };
+          const own = [];
+          const ready = (async () => {
+            for (const sheet of document.styleSheets) for (const rule of sheet.cssRules) {
+              if (!(rule instanceof CSSFontFaceRule)) continue;
+              const says = (what) => rule.style.getPropertyValue(what);
+              const url = new URL(/url\("?([^")]+)/.exec(says('src'))[1], sheet.href);
+              const name = `随包的第 ${own.length} 个`;
+              const face = new FontFace(name, `url("${url}")`, { weight: says('font-weight') });
+              own.push({ name, family: says('font-family').replaceAll('"', ''), face });
+              await face.load();
+              document.fonts.add(face);
+            }
+          })();
+          ready.then(() => { window.ai7Own = own.length; }, (why) => { window.ai7Own = String(why); });
+          window.ai7Font = (at) => {
+            const { fontFamily, fontWeight } = getComputedStyle(document.querySelector(at));
+            const now = draw(fontFamily, fontWeight);
+            const mine = own.find((one) => draw(`"${one.name}"`, fontWeight) === now);
+            const none = draw('"没有这种字体"', fontWeight);
+            const named = fontFamily.split(',').map((one) => one.trim())
+              .find((one) => draw(one, fontWeight) !== none && draw(one, fontWeight) === now);
+            // 页面带着这个名字的字体，而且装好了，系统里同名的就轮不到。
+            const loaded = [...document.fonts].some((one) => one.status === 'loaded' && !own.some(({ face }) => face === one)
+              && mine && one.family.replaceAll('"', '') === mine.family);
+            return [Boolean(mine) && loaded, mine?.family ?? named ?? '说不出是哪一种'];
+          };
+        })()"#,
+    )?;
+    let count = wait("随包的字体另装一份", 20, || {
+        page.eval("window.ai7Own ?? null")
+            .ok()
+            .filter(|found| !found.is_null())
+    })?;
+    if count != 4 {
+        return Err(format!("页面应当带四个字体文件，得到 {count}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn font_at(page: &mut Page, at: &str) -> Done<(bool, String)> {
+    let at = serde_json::to_string(at).map_err(desk::text)?;
+    let found = page.eval(&format!("ai7Font({at})"))?;
+    serde_json::from_value(found).map_err(desk::text)
 }
 
 /// 浏览器自带的快捷键，按了都不该有反应。

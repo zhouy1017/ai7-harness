@@ -36,6 +36,12 @@ pub fn run(bench: &mut Bench) {
             // 头一次打开要建浏览器缓存，第二次才是平常的样子。
             let first = time_to_open(&portable)?;
             let again = time_to_open(&portable)?;
+            let mut fonts = Vec::new();
+            for _ in 0..3 {
+                let (app, mut page) = App::open_watched(&portable)?;
+                fonts.push(fonts_ready(&mut page)?);
+                app.close()?;
+            }
             let (app, mut page) = App::open_watched(&portable)?;
             page.eval(MEASURE)?;
             app.put_cursor(&mut page, place, 5)?;
@@ -52,9 +58,10 @@ pub fn run(bench: &mut Bench) {
             let plain = measure(&app, &mut page, Kind::Typing)?;
             let plain_pinyin = measure(&app, &mut page, Kind::Pinyin)?;
             seen.push(format!(
-                "{} 段 {} 字：头一次打开 {first} 毫秒、再打开 {again} 毫秒；按键到画出 {typing}（文本框 {plain}）；组字 {pinyin}（文本框 {plain_pinyin}）；滚轮每帧 {rolling}；内存 {memory} MB",
+                "{} 段 {} 字：头一次打开 {first} 毫秒、再打开 {again} 毫秒；从页面开始算，三次分别是{}；按键到画出 {typing}（文本框 {plain}）；组字 {pinyin}（文本框 {plain_pinyin}）；滚轮每帧 {rolling}；内存 {memory} MB",
                 paragraphs.len(),
                 paragraphs.iter().map(|one| one.chars().count()).sum::<usize>(),
+                fonts.join("、"),
             ));
             drop(app);
         }
@@ -223,6 +230,21 @@ fn fits(page: &mut Page) -> Done {
         return Err("页面横向溢出，或者状态栏看不见".into());
     }
     Ok(())
+}
+
+/// 稿件和正文字体谁先好。字体后到，稿件就要重排一次。
+fn fonts_ready(page: &mut Page) -> Done<String> {
+    let moved = wait("正文字体装好", 15, || {
+        page.number("ai7Driver.opened.moved").ok()
+    })?;
+    if page.eval("ai7Driver.opened.early")? != true {
+        return Ok("（接上时稿件已经出来，没赶上看）".into());
+    }
+    let text = page.number("ai7Driver.opened.text")?;
+    let font = page.number("ai7Driver.opened.font")?;
+    Ok(format!(
+        "稿件 {text:.0} 毫秒出来、字体 {font:.0} 毫秒装好、末尾移动 {moved:.0} 像素"
+    ))
 }
 
 /// 从启动程序到状态变成“已保存”，不接调试口，用读屏接口看。

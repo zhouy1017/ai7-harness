@@ -195,5 +195,25 @@ const LISTEN: &str = r"(() => {
     return range.getBoundingClientRect().top;
   };
   const lineMoved = ({ index, offset, top }) => lineTop(index, offset) - top;
-  window.ai7Driver = { reading, lineMoved, composing: () => composing, log, paragraphs, place, button, selection };
+  // 稿件出来、正文字体装好各在什么时候，换上字体稿件有没有动。
+  // `early`：开始看的时候稿件还没有出来，数才准。
+  const opened = { early: !paragraphs().length, text: null, font: null, moved: null };
+  const bottom = () => paragraphs().at(-1).getBoundingClientRect().bottom + scrollY;
+  let before;
+  const look = () => {
+    if (paragraphs().length) {
+      before ??= bottom();
+      opened.text ??= performance.now();
+    }
+    if ([...document.fonts].some((one) => one.family.includes('Noto Serif SC') && one.status === 'loaded')) {
+      opened.font ??= performance.now();
+    }
+    if (opened.text && opened.font) {
+      opened.moved = Math.abs(bottom() - before);
+      return;
+    }
+    if (performance.now() < 15000) setTimeout(look, 5);
+  };
+  look();
+  window.ai7Driver = { opened, reading, lineMoved, composing: () => composing, log, paragraphs, place, button, selection };
 })()";

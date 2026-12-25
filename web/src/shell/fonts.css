@@ -1,0 +1,34 @@
+/* 随包的字体，见 assets/fonts/manifest.json。名字和系统里装的相同时，用的是这里的。 */
+@font-face {
+  font-family: "Noto Serif SC";
+  font-weight: 100 500;
+  font-display: block;
+  src: url("../../../assets/fonts/NotoSerifSC-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Noto Serif SC";
+  font-weight: 600 900;
+  font-display: block;
+  src: url("../../../assets/fonts/NotoSerifSC-Bold.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Noto Sans SC";
+  font-weight: 100 500;
+  font-display: block;
+  src: url("../../../assets/fonts/NotoSansSC-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Noto Sans SC";
+  font-weight: 600 900;
+  font-display: block;
+  src: url("../../../assets/fonts/NotoSansSC-Bold.woff2") format("woff2");
+}
+
+/* 浏览器要等到有字用上才去装字体。稿件出来再装就晚了：先按别的字体排好，换上时行数会变，
+   长稿后面的位置要跳。放一个看不见的字，页面一打开就开始装正文的字体。 */
+body::before {
+  content: "字";
+  position: absolute;
+  visibility: hidden;
+  font-family: "Noto Serif SC";
+}

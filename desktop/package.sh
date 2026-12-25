@@ -59,15 +59,17 @@ cargo tauri build --ci --bundles nsis ${config[@]+"${config[@]}"} -- --locked
 
 mkdir -p "$target/packages"
 cp -f "$bundled"/*-setup.exe "$target/packages/AI7-$version-win-x64-setup.exe"
-"$py" - "$target/packages/AI7-$version-win-x64-portable.zip" "$target/release" "$name" windows/portable.txt <<'PY'
+"$py" - "$target/packages/AI7-$version-win-x64-portable.zip" "$target/release" "$name" windows/portable.txt ../assets/fonts <<'PY'
 import sys
 import zipfile
 from pathlib import Path
 
-package, built, name, note = sys.argv[1:]
+package, built, name, note, fonts = sys.argv[1:]
 with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     z.write(Path(built, f"{name}.exe"), f"{name}/{name}.exe")
     z.write(Path(built, "ai7-backend.exe"), f"{name}/ai7-backend.exe")
+    for font in ("Sans", "Serif"):
+        z.write(Path(fonts, f"OFL-{font}.txt"), f"{name}/licenses/Noto{font}SC-OFL.txt")
     # 记事本要认得出是 UTF-8，换行也要是 Windows 的。
     text = Path(note).read_text(encoding="utf-8").replace("AI7.exe", f"{name}.exe")
     z.writestr(f"{name}/portable.txt", text.replace("\n", "\r\n").encode("utf-8-sig"))
