@@ -377,16 +377,45 @@ pub fn finish(
 }
 
 // 收过新的一稿以后，上一稿里的恢复就不能再返回：那会把旧稿的段写进新稿。
-const RESTORES: &str = "SELECT one.id, one.target, one.at FROM restores AS one
+const RESTORES: &str = "SELECT one.id, one.target, one.at, one.text_version FROM restores AS one
      WHERE one.manuscript = ?1 AND one.kind = 'restore'
          AND NOT EXISTS (SELECT 1 FROM restores AS back WHERE back.returns = one.id)
          AND one.at >= (SELECT coalesce(max(received_at), one.at) FROM rounds
                         WHERE manuscript = ?1)
      ORDER BY one.seq DESC";
+const SINCE: &str = "SELECT text_version FROM edits WHERE manuscript = ?1 ORDER BY seq DESC";
+const RESTORED: &str = "SELECT text_version FROM restores WHERE manuscript = ?1";
 
-// 那一稿又删掉了，也还是不能返回：操作日志跟着清空了，恢复以后拆过并过哪几段查不到，会悄悄丢半段字。
-// “恢复以前”那一版还在，仍可以恢复到它。有能返回的才查，一次扫完，不值得为它建索引。
-const REMOVED: &str = "SELECT max(at) FROM tombstones WHERE kind = 'round'";
+/// 从现在往回，正文的每一版都查得到是怎么来的，最早到哪一版。
+///
+/// 删过稿次、合并过备份的，操作日志清空了，到那里就断了。再往前的恢复不能返回：恢复以后拆过并过哪几段
+/// 查不到，会悄悄丢半段字。“恢复以前”那一版还在，仍可以恢复到它。
+fn known_from(connection: &Connection, manuscript: ManuscriptId) -> Result<i64, ServiceError> {
+    let id = manuscript.to_string();
+    let mut query = connection.prepare_cached(RESTORED).map_err(unreadable)?;
+    let restored: std::collections::HashSet<i64> = query
+        .query_map([&id], |row| row.get(0))
+        .and_then(|rows| rows.collect())
+        .map_err(unreadable)?;
+    let mut at = version(connection, None, Area::Text)?.0 as i64;
+    let mut query = connection.prepare_cached(SINCE).map_err(unreadable)?;
+    let mut rows = query.query([&id]).map_err(unreadable)?;
+    while let Some(row) = rows.next().map_err(unreadable)? {
+        let made: i64 = row.get(0).map_err(unreadable)?;
+        while at > made && restored.contains(&at) {
+            at -= 1;
+        }
+        if made < at {
+            return Ok(at);
+        }
+        // 只动标记的不另算一版，和它前面那一次是同一个号。
+        at = at.min(made - 1);
+    }
+    while restored.contains(&at) {
+        at -= 1;
+    }
+    Ok(at)
+}
 
 /// 还能返回的恢复，最后一次在前。只能从头一个返回。
 pub(super) fn open_restores(
@@ -398,20 +427,21 @@ pub(super) fn open_restores(
     let mut found = Vec::new();
     while let Some(row) = rows.next().map_err(unreadable)? {
         let text = |at: usize| row.get::<_, String>(at).map_err(unreadable);
-        found.push(Restored {
+        let one = Restored {
             restore: parse(&text(0)?)?,
             version: parse(&text(1)?)?,
             at: row.get(2).map_err(unreadable)?,
-        });
+        };
+        found.push((one, row.get::<_, i64>(3).map_err(unreadable)?));
     }
-    if !found.is_empty() {
-        let removed: Option<i64> = connection
-            .prepare_cached(REMOVED)
-            .and_then(|mut query| query.query_row([], |row| row.get(0)))
-            .map_err(unreadable)?;
-        found.retain(|one| removed.is_none_or(|removed| removed < one.at));
+    if found.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(found)
+    // 版本号只在自己的库里作数。别的电脑带来的恢复，号多半落在这一段外面。
+    let known =
+        known_from(connection, manuscript)?..=version(connection, None, Area::Text)?.0 as i64;
+    found.retain(|(_, made)| known.contains(made));
+    Ok(found.into_iter().map(|(one, _)| one).collect())
 }
 
 pub fn restores(
@@ -425,4 +455,11 @@ pub fn restores(
 }
 
 #[cfg(test)]
-pub(super) const QUERIES: &[&str] = &[LAST_ROUND, LAST_DECISION, MADE_AT, RESTORES];
+pub(super) const QUERIES: &[&str] = &[
+    LAST_ROUND,
+    LAST_DECISION,
+    MADE_AT,
+    RESTORES,
+    SINCE,
+    RESTORED,
+];

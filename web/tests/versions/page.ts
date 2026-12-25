@@ -61,6 +61,7 @@ class Service extends FakeService {
       madeUpBook("second", "渡口", ["渡口的灯还亮着。"]),
     ]);
     this.books[0]!.paragraphs = structuredClone(start);
+    this.books[0]!.summary.paragraphs = start.length;
     this.keep("received", "收到第 1 稿", this.rounds[0]!, [
       line(1, "旧稿的一段。"),
     ]);
@@ -141,6 +142,18 @@ class Service extends FakeService {
 
   #answer(): void {
     this.on("manuscript.changes", () => ({ kind: "everything" as const }));
+    this.on("manuscript.find", ({ find, after }) => {
+      const all = this.now.flatMap((one) =>
+        one.text.split(find.text).flatMap((_, nth, parts) => {
+          if (nth === 0) return [];
+          const start = parts.slice(0, nth).join(find.text).length;
+          const end = start + find.text.length;
+          const position = { paragraph: one.id, start, end };
+          return [{ position, before: "", text: find.text, after: "" }];
+        }),
+      );
+      return { total: all.length, page: page(all, after, 200) } as never;
+    });
     this.on("versions.rounds", () => ({
       items: this.rounds.map((round, nth) => ({
         id: round,

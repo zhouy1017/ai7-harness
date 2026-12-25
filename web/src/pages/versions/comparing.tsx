@@ -101,10 +101,16 @@ function howMuch({
     added > 0 && `加了 ${added} 段`,
     removed > 0 && `去掉 ${removed} 段`,
   ].filter((one) => one);
-  if (change === "added") counts.unshift("新加的一章");
-  if (change === "removed") counts.unshift("去掉的一章");
+  const same = counts.length === 0;
+  if (change === "added") {
+    counts.unshift(same ? "新分出来的一章，段落原来就有" : "新加的一章");
+  }
+  if (change === "removed") {
+    counts.unshift(same ? "不再是一章，段落并到了别的章" : "去掉的一章");
+  }
   if (change === "moved") counts.unshift("整章挪了地方");
-  return counts.join("，") || "段落的先后变了";
+  // 段数都没有变的，服务没有说是哪一样，这里也不猜。
+  return counts.join("，") || "章名、分章或者段落的先后变了";
 }
 
 /** 一页一页地列。没有变的几段并成一句。 */

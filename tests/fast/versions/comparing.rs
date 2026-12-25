@@ -254,3 +254,78 @@ fn a_long_chapter_comes_in_pages() {
     let error = versions::compare(&mut reader, &asked).unwrap_err();
     assert_eq!(error.kind, ErrorKind::NotFound(NotFound::Version));
 }
+
+/// 只有一章一段的短章多到一页放不下：一章不漏，也不重。
+#[test]
+fn many_short_chapters_come_in_pages() {
+    let all: Vec<_> = (0..1200)
+        .flat_map(|nth| body(&[&format!("第{nth}章")]))
+        .collect();
+    let book = Book::new(&all);
+    let old = VersionSide::Version {
+        version: book.save("甲"),
+    };
+    book.retype(all[1100].id, "第", "改");
+    let (mut found, mut after) = (Vec::new(), None);
+    loop {
+        let asked = CompareVersions {
+            manuscript: book.manuscript,
+            old,
+            new: VersionSide::Now,
+            after,
+        };
+        let mut reader = book.fixture.book.read().unwrap();
+        let (page, _) = versions::compare(&mut reader, &asked).unwrap();
+        found.extend(page.items);
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    let ids: Vec<_> = found.iter().map(|one| one.chapter).collect();
+    let wanted: Vec<_> = all
+        .iter()
+        .map(|one| one.chapter.as_ref().map(|chapter| chapter.id))
+        .collect();
+    assert_eq!(ids, wanted);
+    let changed = found.iter().position(|one| one.change != Kind::Same);
+    assert_eq!(changed, Some(1100));
+}
+
+/// 只改章名、只把中间一段定成新的一章：算变了，可是一段也没有增删改。
+#[test]
+fn renaming_and_dividing_change_no_paragraph() {
+    let all = body(&["第一章", "甲。", "乙。"]);
+    let book = Book::new(&all);
+    let old = VersionSide::Version {
+        version: book.save("甲"),
+    };
+    let first = all[0].chapter.as_ref().unwrap().id;
+    let second = ChapterId::random();
+    let open = |nth: usize, id, title: &str| EditChange::Chapter {
+        paragraph: all[nth].id,
+        chapter: Some(Chapter {
+            id,
+            title: Some(title.into()),
+        }),
+    };
+    book.commit(vec![open(0, first, "起")]).unwrap();
+    let told = |found: Vec<ChapterDifference>| -> Vec<_> {
+        found
+            .into_iter()
+            .map(|one| (one.title, one.change, one.added + one.removed + one.changed))
+            .collect()
+    };
+    assert_eq!(
+        told(chapters(&book, old, VersionSide::Now)),
+        [("起".into(), Kind::Changed, 0)]
+    );
+    book.commit(vec![open(2, second, "新的一章")]).unwrap();
+    assert_eq!(
+        told(chapters(&book, old, VersionSide::Now)),
+        [
+            ("起".into(), Kind::Changed, 0),
+            ("新的一章".into(), Kind::Added, 0)
+        ]
+    );
+}

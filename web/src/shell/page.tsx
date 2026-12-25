@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import type { Difference, Notice, Session } from "../pages/manuscript/session";
+import { VersionsEntry } from "../pages/versions/entry";
 import { wearLast } from "../theme/theme";
 import type { Host } from "../transport/host";
 import { App } from "./app";
@@ -91,6 +92,7 @@ function BookBar({ session, page }: { session: Session; page: BookPage }) {
   return (
     <header class="ai7-bar">
       <h1>{book.info.title}</h1>
+      <VersionsEntry session={session} />
       <nav aria-label="书内">
         {(Object.keys(BOOK_PAGES) as BookPage[]).map((name) => (
           <button

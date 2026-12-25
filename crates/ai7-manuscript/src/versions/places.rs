@@ -306,6 +306,20 @@ impl Stretch {
         hull(self.edits().iter().map(|edit| (edit.new, edit.old)), range)
     }
 
+    /// 现在的这一处，换过以后换成了 `text`：是哪一处。附近没有这几个字的是空的。
+    pub(super) fn turned(&self, last: Spot, text: &str) -> Option<Spot> {
+        let there = self.forward(self.now.whole(last)?);
+        if text.is_empty() {
+            let at = TextRange::new(there.start, there.start);
+            return self.then.spot(at, last.paragraph);
+        }
+        let near = self.then.all(text).into_iter();
+        let found = near
+            .filter(|one| beside(*one, there))
+            .min_by_key(|one| one.start.abs_diff(there.start))?;
+        self.then.spot(found, last.paragraph)
+    }
+
     /// 现在的一处原文，换过以后在哪里。`placed` 为假的，现在就对不上，看是不是换过以后又有了。
     /// 说不清是哪一处的是空的。
     pub(super) fn follow(&self, last: Spot, placed: bool, quote: &str) -> Option<Spot> {
@@ -366,7 +380,7 @@ impl Stretch {
     }
 
     /// 原来的字回来了、现在没有的那一处。
-    fn nearest(&self, quote: &str, last: Spot, taken: &[Spot]) -> Option<Spot> {
+    pub(super) fn nearest(&self, quote: &str, last: Spot, taken: &[Spot]) -> Option<Spot> {
         let gone = |there: &TextRange| {
             let from = self.now.slice(self.backward(*there));
             !from.unwrap_or_default().contains(quote)

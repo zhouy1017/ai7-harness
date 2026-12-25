@@ -84,6 +84,15 @@ test("看旧版只读，落在正读着的那一段；回到现在，位置、�
 }) => {
   await savedThenTyped(page);
   await button(page, "查找替换").click();
+  const search = page.getByRole("search");
+  const looked = search.getByRole("textbox", { name: "查找内容" });
+  await looked.fill("比去年浅");
+  await expect(search).toContainText("一共 299 处");
+  await search.getByRole("button", { name: "下一处" }).click();
+  await search.getByRole("button", { name: "下一处" }).click();
+  await search.getByRole("textbox", { name: "替换成" }).fill("比前年浅");
+  const nth = await search.locator("span[aria-live]").textContent();
+  expect(nth).toMatch(/^第 \d+ 处，一共 299 处$/);
   await editor(page).locator("p").nth(150).click();
   await page.evaluate(() => scrollBy(0, 137));
   const top = await page.evaluate(() => Math.round(scrollY));
@@ -98,6 +107,12 @@ test("看旧版只读，落在正读着的那一段；回到现在，位置、�
   await expect(editor(page)).toHaveCount(0);
   await expect(old(page).getByText(reading)).toBeInViewport();
   await expect(old(page).getByText("后来加的字")).toHaveCount(0);
+  // 会改稿件的都点不动，查找栏收起来。
+  for (const name of ["撤销", "重做", "查找替换"]) {
+    await expect(button(page, name)).toBeDisabled();
+  }
+  await expect(page.getByLabel("标题层级")).toBeDisabled();
+  await expect(search).toHaveCount(0);
   await page.keyboard.type("不该进去");
   await expect(old(page).getByText("不该进去")).toHaveCount(0);
   await expect(button(page, /^送作者前/)).toHaveAttribute(
@@ -110,7 +125,28 @@ test("看旧版只读，落在正读着的那一段；回到现在，位置、�
   await expect(editor(page)).toBeVisible();
   expect(await page.evaluate(() => Math.round(scrollY))).toBe(top);
   await expect(panel(page)).toHaveAccessibleName("稿次与版本");
-  await expect(page.getByRole("search")).toBeVisible();
+  // 找的字、换成什么、看到第几处，都和看旧版以前一样，光标也还在稿件里。
+  await expect(looked).toHaveValue("比去年浅");
+  await expect(search.getByLabel("替换成")).toHaveValue("比前年浅");
+  await expect(search.locator("span[aria-live]")).toHaveText(nth!);
+  for (const name of ["撤销", "重做", "查找替换"]) {
+    await expect(button(page, name)).toBeEnabled();
+  }
+  await page.keyboard.type("接着写");
+  await expect(editor(page).locator("p").nth(150)).toContainText("接着写");
+});
+
+test("书名旁的“版本”在哪一页都点得开稿次与版本", async ({ page }) => {
+  await button(page, "稿次与版本").click();
+  await expect(panel(page)).toHaveCount(0);
+  const entry = button(page, "版本");
+  await entry.click();
+  await expect(panel(page)).toHaveAccessibleName("稿次与版本");
+  await button(page, "交付").click();
+  await expect(editor(page)).toHaveCount(0);
+  await entry.click();
+  await expect(editor(page)).toBeVisible();
+  await expect(panel(page)).toHaveAccessibleName("稿次与版本");
 });
 
 test("旧版里的注号、图和表格都在原来的地方，几页接着读", async ({ page }) => {
@@ -181,7 +217,12 @@ test("恢复：说清会怎样，确认以后换成旧的样子，还能返回",
   await button(page, /^送作者前/).click();
   await button(page, "恢复到这一版").click();
   await expect(asked(page)).toContainText("有 1 段和现在不一样");
-  await expect(asked(page)).toContainText("现在的样子会先存成一版");
+  await expect(asked(page)).toContainText("现在的整本会先存成一版");
+  await expect(asked(page)).toContainText("叫“恢复以前”");
+  await expect(asked(page)).toContainText("以前的步骤就不能再撤了");
+  await expect(asked(page)).toContainText(
+    "收过新的一稿、合并过备份以后就不能返回了",
+  );
   await expect(asked(page)).toContainText("3 条");
   await expect(asked(page)).toContainText("要重新确认");
   await expect(asked(page)).toContainText("2 条");
@@ -197,12 +238,18 @@ test("恢复：说清会怎样，确认以后换成旧的样子，还能返回",
   await type(page, "恢复以后写的");
   await saved(page);
   await page.evaluate(() => {
-    window.book.conflicts = [
-      { what: "text", paragraph: window.book.now[1]!.id },
-    ];
+    window.book.conflicts = [1, 5].map((nth) => ({
+      what: "text",
+      paragraph: window.book.now[nth]!.id,
+    }));
   });
   await button(page, "返回到恢复以前").click();
   await expect(asked(page)).toContainText("恢复以后写的");
+  await expect(asked(page)).toContainText("第5段。河水比去年浅");
+  await expect(asked(page)).toContainText("可能会少一句，或者重一句");
+  await expect(asked(page)).toContainText(
+    "现在的整本会先存成一版，在右栏“自动留的”里，叫“恢复以前”",
+  );
   await asked(page).getByRole("button", { name: "返回到恢复以前" }).click();
   await expect(editor(page)).toContainText("后来加的字");
   await expect(button(page, "返回到恢复以前")).toHaveCount(0);
@@ -312,7 +359,12 @@ test("恢复过两次：从最后一次开始返回，逐条说清留着谁", as
     const mark = "00000000-0000-4000-8000-0000000000aa";
     service.conflicts = [{ what: "decision", mark: mark as never }];
     service.on("marks.page", () => ({
-      items: [{ id: mark, quote: "河水比去年浅", state: "rejected" } as never],
+      items: [
+        {
+          ...{ id: mark, quote: "河水比去年浅", state: "rejected" },
+          position: { paragraph: service.now[7]!.id, start: 4, end: 10 },
+        } as never,
+      ],
       unreadable: [],
       next: null,
     }));
@@ -320,7 +372,9 @@ test("恢复过两次：从最后一次开始返回，逐条说清留着谁", as
   await expect(panel(page)).toContainText("恢复过 2 次");
   await button(page, "返回到恢复以前").click();
   await expect(asked(page)).toContainText("河水比去年浅");
-  await expect(asked(page)).toContainText("拒绝");
+  await expect(asked(page)).toContainText("后来定的是拒绝");
+  await expect(asked(page)).toContainText("不会写回稿件");
+  await expect(asked(page)).toContainText("在这一段：第7段。");
   await asked(page).getByRole("button", { name: "返回到恢复以前" }).click();
   await expect(panel(page)).toContainText("恢复过一次");
   const [first] = await calls(page, "versions.return");
@@ -350,6 +404,39 @@ test("比较：勾两版，旧的在左，只摆出有变化的章和段", async
   await page.getByRole("checkbox", { name: /收到第 2 稿/ }).check();
   await button(page, "比较勾上的两版").click();
   await expect(view).toContainText("一模一样");
+});
+
+test("比较：只改章名、只新分一章的，不说成段落先后变了", async ({ page }) => {
+  await page.evaluate(() => {
+    const none = { added: 0, removed: 0, changed: 0 };
+    const chapter = (nth: number, title: string, change: string) => ({
+      ...{ chapter: `00000000-0000-4000-8000-00000000000${nth}`, title },
+      ...{ change, ...none },
+    });
+    window.book.on("versions.compare", () => ({
+      items: [
+        chapter(1, "改过名的", "changed"),
+        chapter(2, "新分的", "added"),
+        chapter(3, "并掉的", "removed"),
+        chapter(4, "挪过的", "moved"),
+      ] as never,
+      unreadable: [],
+      next: null,
+    }));
+  });
+  await page.getByRole("checkbox", { name: /现在的稿子/ }).check();
+  await page.getByRole("checkbox", { name: /收到第 2 稿/ }).check();
+  await button(page, "比较勾上的两版").click();
+  const row = (title: string) =>
+    page
+      .getByRole("article", { name: /^比较/ })
+      .getByRole("button", { name: title });
+  await expect(row("改过名的")).toHaveText(
+    "改过名的 章名、分章或者段落的先后变了",
+  );
+  await expect(row("新分的")).toHaveText("新分的 新分出来的一章，段落原来就有");
+  await expect(row("并掉的")).toHaveText("并掉的 不再是一章，段落并到了别的章");
+  await expect(row("挪过的")).toHaveText("挪过的 整章挪了地方");
 });
 
 test("旧稿次只能看和比较", async ({ page }) => {

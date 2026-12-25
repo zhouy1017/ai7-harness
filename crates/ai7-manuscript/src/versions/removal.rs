@@ -40,7 +40,7 @@ const BEFORE: &str = "SELECT id FROM versions
 const EXISTS: &str = "SELECT id FROM versions WHERE id = ?1 AND manuscript = ?2";
 
 /// 收下以后做过的事，各查一样：导出过、恢复过、定过发稿；这一稿名下有不是作者带来的标记，或者处置过、
-/// 回复过；编辑自己加过标记；收下以后处置过、加过标记。收稿会清空操作日志，所以日志里有的都是之后做的；
+/// 回复过；编辑自己加过标记，或者动过这一稿的标记（改写、转成建议、另指位置）；收下以后处置过、加过标记。收稿会清空操作日志，所以日志里有的都是之后做的；
 /// 旧库带来的没有日志，只看得出时间。
 const USED: [&str; 8] = [
     "SELECT 1 FROM exports WHERE manuscript = ?1 AND (round = ?2 OR version IN (
@@ -55,8 +55,8 @@ const USED: [&str; 8] = [
          EXISTS (SELECT 1 FROM mark_decisions WHERE mark = m.id)
          OR EXISTS (SELECT 1 FROM mark_replies WHERE mark = m.id))",
     "SELECT 1 FROM edits AS e JOIN edit_steps AS s ON s.edit = e.seq JOIN marks AS m ON m.id = s.mark
-     WHERE e.manuscript = ?1 AND s.kind = 'mark' AND s.before IS NULL
-         AND ?2 IS NOT NULL AND ?3 IS NOT NULL",
+     WHERE e.manuscript = ?1 AND s.kind = 'mark' AND (s.before IS NULL OR m.round = ?2)
+         AND ?3 IS NOT NULL",
     "SELECT 1 FROM mark_decisions AS d JOIN marks AS m ON m.id = d.mark
      WHERE m.manuscript = ?1 AND ?3 IS NOT NULL
          AND d.at > (SELECT received_at FROM rounds WHERE id = ?2)",

@@ -122,6 +122,8 @@
   margin: 0 8px 4px 0;
 }
 
+/* 看旧版时，稿件的工具也点不动，见稿件页。 */
+.ai7-tools button:disabled,
 .ai7-versions button:disabled {
   opacity: 0.55;
   cursor: default;

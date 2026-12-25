@@ -146,6 +146,37 @@ impl Book {
         rounds::list(&mut reader, &asked).unwrap().0.items
     }
 
+    /// 作者带来的那一条。
+    fn author_mark(&self) -> MarkId {
+        let reader = self.fixture.book.read().unwrap();
+        let sql = "SELECT id FROM marks WHERE round IS NOT NULL";
+        let id: String = reader.query_row(sql, [], |row| row.get(0)).unwrap();
+        id.parse().unwrap()
+    }
+
+    /// 改一条标记，不动正文，照服务的样子记进操作日志。
+    fn change_mark(&self, change: MarkChange) {
+        let (manuscript, mark) = (self.manuscript, self.author_mark());
+        self.write(move |write| {
+            let before = ai7_marks::snapshot(write, mark)?;
+            let edited = Edited::marks_only(write, manuscript, IntentId::random(), EditKind::Mark)?;
+            let asked = ai7_marks::ChangeMarks {
+                manuscript,
+                base: version(write, None, Area::Marks)?,
+                changes: vec![change.clone()],
+            };
+            ai7_marks::change(write, &asked)?;
+            let step = edit::MarkStep {
+                mark,
+                paragraph: ai7_marks::get(write, mark)?.position.paragraph,
+                before,
+                after: ai7_marks::snapshot(write, mark)?,
+            };
+            edit::log(write, &edited, &[step])
+        })
+        .unwrap();
+    }
+
     fn count(&self, sql: &str) -> i64 {
         let reader = self.fixture.book.read().unwrap();
         reader.query_row(sql, [], |row| row.get(0)).unwrap()
@@ -205,18 +236,43 @@ fn a_wrong_round_is_removed_and_the_text_comes_back() {
 #[test]
 fn a_round_that_was_worked_on_cannot_be_removed() {
     type Work = fn(&Book, &[Paragraph]);
-    let works: [(&str, Work); 6] = [
+    let works: [(&str, Work); 9] = [
         ("改过字", |book, wrong| {
             book.retype(wrong[1].id, "别的", "旁的")
         }),
         ("处置过作者的批注", |book, _| {
-            let id: String = {
-                let reader = book.fixture.book.read().unwrap();
-                let sql = "SELECT id FROM marks WHERE round IS NOT NULL";
-                reader.query_row(sql, [], |row| row.get(0)).unwrap()
-            };
-            book.decide(id.parse().unwrap(), State::Resolved, None)
+            book.decide(book.author_mark(), State::Resolved, None)
                 .unwrap();
+        }),
+        ("改写过作者的批注", |book, _| {
+            let mark = book.author_mark();
+            book.change_mark(MarkChange::Rewrite {
+                mark,
+                kind: ai7_marks::Kind::Comment,
+                replacement: None,
+                body: Some("编辑补的话".into()),
+            });
+        }),
+        ("把作者的批注转成了建议", |book, _| {
+            let mark = book.author_mark();
+            book.change_mark(MarkChange::Rewrite {
+                mark,
+                kind: ai7_marks::Kind::Suggestion,
+                replacement: Some("旁的书".into()),
+                body: None,
+            });
+        }),
+        ("给作者的批注另指过位置", |book, wrong| {
+            let mark = book.author_mark();
+            book.change_mark(MarkChange::Place {
+                mark,
+                position: Position {
+                    paragraph: wrong[0].id,
+                    start: 0,
+                    end: 2,
+                },
+                text: book.at(Area::Text),
+            });
         }),
         ("自己写了批注", |book, wrong| {
             book.mark(wrong[1].id, "书", None);

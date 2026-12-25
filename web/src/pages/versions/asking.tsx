@@ -12,6 +12,7 @@ import { useApp, useRead } from "../../shell/context";
 import { errorNotice } from "../../shell/nextStep";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
+import type { Session } from "../manuscript/session";
 import type { Asking, Versions } from "./state";
 
 /** 换掉正文以前，把会怎样说清楚，等编辑点头。 */
@@ -61,7 +62,11 @@ function ConfirmRestore({ versions, asking }: Of<"restore">) {
       {value?.paragraphs === 0 && <p>现在就是这个样子，不用恢复。</p>}
       {value && value.paragraphs > 0 && (
         <>
-          <p>现在的样子会先存成一版，随时可以回来。</p>
+          <p>
+            现在的整本会先存成一版，在右栏“自动留的”里，叫“恢复以前”。
+            <b>恢复以后，以前的步骤就不能再撤了</b>
+            ，想反悔用右栏的“返回到恢复以前”。收过新的一稿、合并过备份以后就不能返回了，只能再恢复到那一版。
+          </p>
           <ul>
             <li>有 {value.paragraphs} 段和现在不一样，会变回那一版的样子。</li>
             {value.reopened > 0 && (
@@ -105,11 +110,14 @@ function ConfirmReturn({ versions, asking }: Of<"return">) {
       sure={value && "返回到恢复以前"}
       preview={op}
       basis={value?.basis}
-      done="稿件回到了恢复以前的样子。返回以前的样子也存着，在“自动留的”里。"
+      done="那次恢复退掉的都回来了。返回以前的整本也存着，在右栏“自动留的”里，叫“恢复以前”。"
     >
       {!value && error && <ReadFailed op={op} error={error} />}
       {value && (
         <>
+          <p>
+            现在的整本会先存成一版，在右栏“自动留的”里，叫“恢复以前”。返回以后，以前的步骤就不能再撤了。
+          </p>
           <ul>
             <li>
               {value.paragraphs > 0
@@ -124,7 +132,7 @@ function ConfirmReturn({ versions, asking }: Of<"return">) {
             <>
               <p>
                 下面 {paragraphs.length}{" "}
-                段，恢复以后又改过，不能两全：返回以后是恢复以前的样子，后来改的只留在自动留的“恢复以前”那一版里。
+                段不能两全，返回以后请看一眼。恢复以后又改过的，会是恢复以前的字；一句话从一段挪到了另一段的，两段一起退回去；说不准该放在哪里的，先放在前一段后面。后来写的可能会少一句，或者重一句，都能在刚存的那一版里找到。
               </p>
               <Excerpts
                 versions={versions}
@@ -136,7 +144,7 @@ function ConfirmReturn({ versions, asking }: Of<"return">) {
             <>
               <p>
                 下面 {marks.length}{" "}
-                条，恢复以后你又处置过，照后来定的，不回到恢复以前：
+                条，恢复以后你又处置过，照后来定的，那几个字也照后来的：后来拒绝了的，不会写回稿件。
               </p>
               <Decisions
                 versions={versions}
@@ -169,25 +177,27 @@ function Excerpts({
   versions: Versions;
   wanted: readonly string[];
 }) {
-  const all = session.editor?.paragraphs() ?? [];
-  const texts = new Map(all.map(({ id, text }) => [id as string, text]));
+  const excerpt = excerpts(session);
   return (
     <ol>
-      {wanted.map((id) => {
-        const text = texts.get(id);
-        const short = text && Array.from(text).slice(0, EXCERPT).join("");
-        return (
-          <li key={id}>
-            {text === undefined
-              ? "（后来去掉的一段，会回来）"
-              : short
-                ? `${short}${short === text ? "" : "…"}`
-                : "（空的一段）"}
-          </li>
-        );
-      })}
+      {wanted.map((id) => (
+        <li key={id}>{excerpt(id) ?? "（现在没有、会放回来的一段）"}</li>
+      ))}
     </ol>
   );
+}
+
+/** 稿件里现在的每一段，各取开头几个字。没有这一段的是空的。 */
+function excerpts(session: Session): (id: string) => string | undefined {
+  const all = session.editor?.paragraphs() ?? [];
+  const texts = new Map(all.map(({ id, text }) => [id as string, text]));
+  return (id) => {
+    const text = texts.get(id);
+    if (text === undefined) return undefined;
+    const short = Array.from(text).slice(0, EXCERPT).join("");
+    if (!short) return "（空的一段）";
+    return `${short}${short === text ? "" : "…"}`;
+  };
 }
 
 const STATES: Record<MarkState, string> = {
@@ -197,9 +207,9 @@ const STATES: Record<MarkState, string> = {
   resolved: "已处理",
 };
 
-/** 有冲突的是哪几条。协议里没有按编号读一条的，只好翻着找；没找着的只说有几条。 */
+/** 有冲突的是哪几条，在哪一段。协议里没有按编号读一条的，只好翻着找；没找着的只说有几条。 */
 function Decisions({
-  versions: { manuscript },
+  versions: { manuscript, session },
   wanted,
 }: {
   versions: Versions;
@@ -234,13 +244,18 @@ function Decisions({
       setFound([]);
     };
   }, [key]);
+  const excerpt = excerpts(session);
   return (
     <ol>
-      {found.map(({ id, quote, body, state }) => (
-        <li key={id}>
-          “{quote || body}”：后来定的是{STATES[state]}
-        </li>
-      ))}
+      {found.map(({ id, quote, body, state, position }) => {
+        const there = excerpt(position.paragraph);
+        return (
+          <li key={id}>
+            “{quote || body}”：后来定的是{STATES[state]}
+            {there && <small>在这一段：{there}</small>}
+          </li>
+        );
+      })}
     </ol>
   );
 }

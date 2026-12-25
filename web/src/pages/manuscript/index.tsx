@@ -44,6 +44,7 @@ export function ManuscriptPage({ session }: { session: Session }) {
         <button
           type="button"
           aria-pressed={finding}
+          disabled={!!cover}
           onClick={() => session.finding.set(!finding)}
         >
           查找替换
@@ -54,7 +55,12 @@ export function ManuscriptPage({ session }: { session: Session }) {
         <button type="button" onClick={() => print()}>
           打印
         </button>
-        {finding && !cover && <FindBar session={session} />}
+        {/* 看旧版时只藏起来：找的字、看到第几处，回到现在还要接着用。 */}
+        {finding && (
+          <div hidden={!!cover} style={{ flex: "1 0 100%" }}>
+            <FindBar session={session} />
+          </div>
+        )}
       </div>
       <div class="ai7-columns">
         <main hidden={!!cover}>
@@ -73,7 +79,7 @@ export function ManuscriptPage({ session }: { session: Session }) {
   );
 }
 
-/** 点它不抢走稿件里的光标。没有可撤的由服务说，所以一直点得动。 */
+/** 点它不抢走稿件里的光标。没有可撤的由服务说，所以一直点得动；看着旧版时，动的是看不见的稿件，点不动。 */
 function HistoryButton({
   session,
   which,
@@ -83,9 +89,11 @@ function HistoryButton({
   which: "undo" | "redo";
   label: string;
 }) {
+  const covered = !!useStore(session.cover);
   return (
     <button
       type="button"
+      disabled={covered}
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => void session.history(which)}
     >
@@ -99,10 +107,11 @@ const LEVELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 function LevelSelect({ session }: { session: Session }) {
   const level = useStore(session.level);
+  const covered = !!useStore(session.cover);
   return (
     <select
       aria-label="标题层级"
-      disabled={level === undefined}
+      disabled={covered || level === undefined}
       value={level ?? 0}
       onChange={(event) => {
         session.editor?.setLevel(Number(event.currentTarget.value));

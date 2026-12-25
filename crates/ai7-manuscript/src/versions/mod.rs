@@ -11,6 +11,7 @@ mod places;
 mod removal;
 mod restore;
 mod returning;
+mod reworded;
 mod rewrite;
 pub mod rounds;
 mod settling;

@@ -1,8 +1,12 @@
 //! 比较两版，或者一版和现在：按章说增删改，再逐段看一章。
 //!
-//! 两边都整个读进来，按编号对，不逐段去配。逐字比只比这一页要给的那几段。
+//! 两边都整个读进来，按编号对，不逐段去配。逐字比只比这一页要给的那几段。对好的留着，翻后面的页、
+//! 点开别的章时接着用，见 [`compared`]。
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use ai7_protocol::{
     error::ServiceError,
@@ -18,7 +22,7 @@ use ai7_protocol::{
 };
 use ai7_store::{queue::version, unreadable};
 use ai7_text::diff;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::{
     order::{moved, woven},
@@ -39,6 +43,8 @@ struct Side {
     /// 每一段是第几个，在第几章。
     of: HashMap<ParagraphId, (usize, usize)>,
     chapters: Vec<Chapter>,
+    /// 每一章是第几个。
+    nth: HashMap<Option<ChapterId>, usize>,
 }
 
 struct Chapter {
@@ -93,7 +99,16 @@ impl Side {
             chapters[chapter].paragraphs.push(one.id);
             of.insert(one.id, (nth, chapter));
         }
-        Ok(Self { all, of, chapters })
+        let mut nth_of = HashMap::with_capacity(chapters.len());
+        for (nth, chapter) in chapters.iter().enumerate() {
+            nth_of.entry(chapter.id).or_insert(nth);
+        }
+        Ok(Self {
+            all,
+            of,
+            chapters,
+            nth: nth_of,
+        })
     }
 
     fn get(&self, id: ParagraphId) -> Option<&Paragraph> {
@@ -107,15 +122,19 @@ impl Side {
     }
 
     fn chapter(&self, id: Option<ChapterId>) -> Option<&Chapter> {
-        self.chapters.iter().find(|one| one.id == id)
+        self.nth.get(&id).map(|nth| &self.chapters[*nth])
     }
 }
 
-struct Compared {
+/// 一章里要说的段，和各算哪一种。
+type Kinds = Vec<(ParagraphId, ChangeKind)>;
+
+/// 两边对好的结果。
+pub(super) struct Compared {
     old: Side,
     new: Side,
-    /// 整本里挪过的段。
-    moved: HashSet<ParagraphId>,
+    chapters: Vec<ChapterDifference>,
+    paragraphs: HashMap<Option<ChapterId>, Kinds>,
 }
 
 impl Compared {
@@ -134,12 +153,20 @@ impl Compared {
         };
         let (old, new) = (side(old)?, side(new)?);
         let ids = |side: &Side| side.all.iter().map(|one| one.id).collect::<Vec<_>>();
-        let moved = moved(&ids(&old), &ids(&new));
-        Ok(Self { old, new, moved })
+        let shifted = moved(&ids(&old), &ids(&new));
+        let mut compared = Self {
+            old,
+            new,
+            chapters: Vec::new(),
+            paragraphs: HashMap::new(),
+        };
+        compared.align(&shifted);
+        Ok(compared)
     }
 
     /// 这一章里要说的段，按新的一边的先后，去掉的排在原来的地方。挪到别的章去的，在那一章里说。
-    fn paragraphs(&self, chapter: Option<ChapterId>) -> Vec<(ParagraphId, ChangeKind)> {
+    /// `shifted` 是整本里挪过的段。
+    fn kinds(&self, chapter: Option<ChapterId>, shifted: &HashSet<ParagraphId>) -> Kinds {
         let none = Vec::new();
         let new = self.new.chapter(chapter).map(|one| &one.paragraphs);
         let old = self.old.chapter(chapter).map(|one| &one.paragraphs);
@@ -156,21 +183,22 @@ impl Compared {
             _ if self.old.chapter_of(id) == Some(chapter) && !within.contains(&id) => {
                 ChangeKind::Same
             }
-            _ if within.contains(&id) || self.moved.contains(&id) => ChangeKind::Moved,
+            _ if within.contains(&id) || shifted.contains(&id) => ChangeKind::Moved,
             _ => ChangeKind::Same,
         };
         let all = woven(new, &before);
         all.into_iter().map(|id| (id, kind(id))).collect()
     }
 
-    fn chapters(&self) -> Vec<ChapterDifference> {
+    /// 逐章对一遍，每一章每一段只看一回。
+    fn align(&mut self, shifted: &HashSet<ParagraphId>) {
         let ids = |side: &Side| side.chapters.iter().map(|one| one.id).collect::<Vec<_>>();
         let (old, new) = (ids(&self.old), ids(&self.new));
         let moved = moved(&old, &new);
-        let all = woven(&new, &old).into_iter();
-        all.map(|id| {
+        for id in woven(&new, &old) {
+            let kinds = self.kinds(id, shifted);
             let mut counts = [0; 4];
-            for (_, kind) in self.paragraphs(id) {
+            for (_, kind) in &kinds {
                 match kind {
                     ChangeKind::Added => counts[0] += 1,
                     ChangeKind::Removed => counts[1] += 1,
@@ -195,16 +223,17 @@ impl Compared {
                 }
             };
             let title = after.or(before).map(|one| one.title.clone());
-            ChapterDifference {
+            let chapter = ChapterDifference {
                 chapter: id,
                 title: title.unwrap_or_default(),
                 change,
                 added: counts[0],
                 removed: counts[1],
                 changed: counts[2],
-            }
-        })
-        .collect()
+            };
+            self.chapters.push(chapter);
+            self.paragraphs.insert(id, kinds);
+        }
     }
 
     fn difference(
@@ -307,6 +336,56 @@ fn as_of(now: &Connection, sides: [VersionSide; 2]) -> Result<DataVersion, Servi
     }
 }
 
+/// 比的是哪两边，那时这本书是什么样子。
+#[derive(PartialEq)]
+struct Compares {
+    manuscript: ManuscriptId,
+    sides: [VersionSide; 2],
+    text: DataVersion,
+    /// 这本书最后一次改了什么。恢复过备份的，版本号可能碰巧一样，这一样不会。
+    last: Option<(i64, Vec<u8>)>,
+}
+
+const LAST: &str = "SELECT seq, rev FROM record_history
+     WHERE seq = (SELECT max(seq) FROM record_history)";
+
+/// 最近对好的一份。一份就够：编辑一次只看一处比较。
+static LATEST: Mutex<Option<(Compares, Arc<Compared>)>> = Mutex::new(None);
+
+/// 两边对好的结果。
+///
+/// 清单和每一章都分页给，编辑翻一页、点开一章都是新的一次读。百万字的书整本读进来对一遍要小半秒，
+/// 所以对好的留着：两边和书都没有变，就接着用。
+pub(super) fn compared(
+    now: &Connection,
+    manuscript: ManuscriptId,
+    old: VersionSide,
+    new: VersionSide,
+) -> Result<Arc<Compared>, ServiceError> {
+    let compares = Compares {
+        manuscript,
+        sides: [old, new],
+        text: version(now, None, Area::Text)?,
+        last: now
+            .prepare_cached(LAST)
+            .and_then(|mut query| {
+                query
+                    .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .optional()
+            })
+            .map_err(unreadable)?,
+    };
+    let latest = || LATEST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((known, compared)) = &*latest()
+        && *known == compares
+    {
+        return Ok(Arc::clone(compared));
+    }
+    let compared = Arc::new(Compared::read(now, manuscript, old, new)?);
+    *latest() = Some((compares, Arc::clone(&compared)));
+    Ok(compared)
+}
+
 /// 每一章变了多少。
 pub fn compare(
     connection: &mut Connection,
@@ -314,9 +393,8 @@ pub fn compare(
 ) -> Result<(Page<ChapterDifference>, DataVersion), ServiceError> {
     let now = connection.transaction().map_err(unreadable)?;
     book_of(&now, asked.manuscript)?;
-    let compared = Compared::read(&now, asked.manuscript, asked.old, asked.new)?;
-    let all = compared.chapters();
-    let page = page(&all, asked.after.as_ref(), |one| {
+    let compared = compared(&now, asked.manuscript, asked.old, asked.new)?;
+    let page = page(&compared.chapters, asked.after.as_ref(), |one| {
         Ok((one.clone(), one.title.len()))
     })?;
     Ok((page, as_of(&now, [asked.old, asked.new])?))
@@ -329,13 +407,20 @@ pub fn compare_chapter(
 ) -> Result<(Page<ParagraphDifference>, DataVersion), ServiceError> {
     let now = connection.transaction().map_err(unreadable)?;
     book_of(&now, asked.manuscript)?;
-    let compared = Compared::read(&now, asked.manuscript, asked.old, asked.new)?;
-    let all = compared.paragraphs(asked.chapter);
-    let page = page(&all, asked.after.as_ref(), |(id, kind)| {
-        let sides = [compared.old.get(*id), compared.new.get(*id)];
-        let size = |one: &Paragraph| one.text.len() * 2 + one.attrs.len();
-        let bytes = sides.into_iter().flatten().map(size).sum();
-        Ok((compared.difference(*id, *kind)?, bytes))
-    })?;
+    let compared = compared(&now, asked.manuscript, asked.old, asked.new)?;
+    let all = compared.paragraphs.get(&asked.chapter);
+    let page = page(
+        all.map_or(&[][..], |all| all),
+        asked.after.as_ref(),
+        |(id, kind)| {
+            let sides = [compared.old.get(*id), compared.new.get(*id)];
+            let size = |one: &Paragraph| one.text.len() * 2 + one.attrs.len();
+            let bytes = sides.into_iter().flatten().map(size).sum();
+            Ok((compared.difference(*id, *kind)?, bytes))
+        },
+    )?;
     Ok((page, as_of(&now, [asked.old, asked.new])?))
 }
+
+#[cfg(test)]
+pub(super) const QUERIES: &[&str] = &[LAST];
