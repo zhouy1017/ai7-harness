@@ -8,15 +8,18 @@ use ai7_protocol::{
     ops::{ReadData, ReadOp, system::SystemStatus},
     write::{Interruption, WriteProgress, interrupted_write},
 };
-use ai7_store::queue::{DataDir, InterruptHandle};
+use ai7_store::{
+    queue::{InterruptHandle, Reader},
+    shelf::Shelf,
+};
 use tokio::{sync::watch, task::spawn_blocking};
 
-/// 库打开了没有：还没有结果、开好了、打不开。
+/// 本社库打开了没有：还没有结果、开好了、打不开。
 pub(crate) type Ready = watch::Receiver<Option<Result<(), ServiceError>>>;
 
 /// 做一个读，直到做完，或者 `stop` 先到：那时打断正在执行的查询。
 pub(crate) async fn run(
-    data_dir: Arc<DataDir>,
+    shelf: Arc<Shelf>,
     mut ready: Ready,
     op: ReadOp,
     known: Option<DataVersion>,
@@ -36,7 +39,7 @@ pub(crate) async fn run(
             .expect("写线程一定会说库开没开")
             .clone()
             .expect("等到有了才过来")?;
-        spawn_blocking(move || from_store(&data_dir, &op, &running))
+        spawn_blocking(move || from_store(&shelf, &op, &running))
             .await
             .expect("读线程出了未处理的错误")
     };
@@ -55,18 +58,40 @@ pub(crate) async fn run(
     }
 }
 
+type Running = Mutex<Option<InterruptHandle>>;
+
 fn from_store(
-    data_dir: &DataDir,
+    shelf: &Shelf,
     op: &ReadOp,
-    running: &Mutex<Option<InterruptHandle>>,
+    running: &Running,
 ) -> Result<(ReadData, DataVersion), ServiceError> {
-    let mut connection = data_dir.open_reader()?;
-    *running.lock().unwrap() = Some(connection.get_interrupt_handle());
     match op {
         ReadOp::SystemStatus => unreachable!("不经过库"),
-        ReadOp::ManuscriptList => ai7_manuscript::books::list(&connection)
-            .map(|(list, version)| (ReadData::ManuscriptList(list), version)),
-        ReadOp::Paragraphs(request) => ai7_manuscript::books::paragraphs(&mut connection, request)
-            .map(|(page, version)| (ReadData::Paragraphs(page), version)),
+        ReadOp::ManuscriptList => {
+            let (list, version) = interruptible(running, shelf.library().read()?, |library| {
+                ai7_manuscript::books::list(library)
+            })?;
+            Ok((ReadData::ManuscriptList(list), version))
+        }
+        ReadOp::Paragraphs(request) => {
+            let book = ai7_manuscript::books::find(&*shelf.library().read()?, request.manuscript)?;
+            let book = shelf.book(book);
+            let (page, version) = interruptible(running, book.read()?, |book| {
+                ai7_manuscript::books::paragraphs(book, request)
+            })?;
+            Ok((ReadData::Paragraphs(page), version))
+        }
     }
+}
+
+/// 做一个查询，做的时候可以打断。连接还回去以前先收回打断的句柄，免得打断下一个借它的人。
+fn interruptible<T>(
+    running: &Running,
+    mut reader: Reader<'_>,
+    query: impl FnOnce(&mut Reader<'_>) -> T,
+) -> T {
+    *running.lock().unwrap() = Some(reader.get_interrupt_handle());
+    let found = query(&mut reader);
+    *running.lock().unwrap() = None;
+    found
 }

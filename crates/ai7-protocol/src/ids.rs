@@ -87,12 +87,22 @@ ids! {
     RoundId;
     /// 稿件的一个版本。
     VersionId;
-    /// 稿件里的一段。
+    /// 稿件里的一章。
+    ChapterId;
+    /// 稿件里的一段。停用以后不再发给别的段。
     ParagraphId;
     /// 一条原始发现。
     FindingId;
     /// 稿面上的一个标记。
     MarkId;
+    /// 编辑对一个标记的一次决定。
+    DecisionId;
+    /// 一次编辑，撤销以它为一步。
+    EditId;
+    /// 一次导出。
+    ExportId;
+    /// 一个人，如作者。
+    PersonId;
     /// 一条规则。
     RuleId;
     /// 资料库里的一份资料。
@@ -109,6 +119,10 @@ ids! {
     RequestId;
     /// 一次写入。重发时不换，服务靠它认出已经写过的。
     WriteId;
+    /// 一件要送到另一个库的事。那边靠它认出已经做过的。
+    EventId;
+    /// 一个本社库。换了电脑也不变。
+    LibraryId;
     /// 服务进程的代号。每次启动换新的，前端靠它丢掉上一个进程的事件。
     ServiceEpoch;
 }

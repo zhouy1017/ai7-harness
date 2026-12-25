@@ -4,6 +4,7 @@ import type { CommitEdit } from "./CommitEdit";
 /**
  * 写操作。结果都是 `WriteReceipt`；新对象的标识由发起方生成，放在参数里。
  *
- * 同一个写入标识再来时，用 `==` 比参数：相同就返回原回执，不同就报 `WRITE_ID_REUSED`。
+ * 同一个写入标识再来时，比参数写成 JSON 后的摘要：相同就返回原回执，不同就报 `WRITE_ID_REUSED`。
+ * 所以参数里不放顺序不定的集合。
  */
 export type WriteOp = { "name": "manuscript.commit_edit", "params": CommitEdit };

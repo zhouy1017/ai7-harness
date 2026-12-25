@@ -12,7 +12,7 @@ import time
 import uuid
 import zipfile
 
-PROTOCOL = 2
+PROTOCOL = 3
 STARTS = 10
 SAVES = 40
 # 自拟的句子，拼成任意长的合成稿。

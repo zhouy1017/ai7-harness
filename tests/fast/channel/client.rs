@@ -26,8 +26,12 @@ pub fn nahan() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../SampleBooks/luxun-nahan.docx")
 }
 
-pub fn database(dir: &Path) -> PathBuf {
-    dir.join("skeleton.sqlite")
+pub fn library(dir: &Path) -> PathBuf {
+    dir.join("library.sqlite")
+}
+
+pub fn book(dir: &Path, book: BookId) -> PathBuf {
+    dir.join("books").join(format!("{book}.sqlite"))
 }
 
 /// 用自拟的几段文字做一本书，给服务当样书。

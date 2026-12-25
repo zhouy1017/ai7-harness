@@ -3,4 +3,8 @@ import type { Area } from "./Area";
 import type { BookId } from "./BookId";
 import type { DataVersion } from "./DataVersion";
 
-export type PartitionVersion = { book: BookId, area: Area, version: DataVersion, };
+export type PartitionVersion = { 
+/**
+ * 哪本书的。空的是本社共用的。
+ */
+book: BookId | null, area: Area, version: DataVersion, };

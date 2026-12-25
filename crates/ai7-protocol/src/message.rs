@@ -113,12 +113,13 @@ pub struct DataVersion(pub u64);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct PartitionVersion {
-    pub book: BookId,
+    /// 哪本书的。空的是本社共用的。
+    pub book: Option<BookId>,
     pub area: Area,
     pub version: DataVersion,
 }
 
-/// 一本书的数据按什么分区。
+/// 数据按什么分区。书目只有本社一份，规则本社和每本书各有一份，其余每本书一份。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Area {
@@ -128,6 +129,10 @@ pub enum Area {
     Marks,
     /// 稿次与版本。
     Versions,
+    /// 规则和本书简报。
+    Rules,
+    /// 书目、书系和人物。
+    Catalog,
 }
 
 /// 服务推给前端的事件。代号不同的丢掉；序号不连续说明漏了，要重新读数据。

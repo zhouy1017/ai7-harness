@@ -174,6 +174,17 @@ fn insert(
     })
 }
 
+/// 唯一那本书的库文件。
+fn only_book(dir: &Path) -> PathBuf {
+    let mut books = fs::read_dir(dir.join("books"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|kind| kind == "sqlite"));
+    let book = books.next().expect("应当有一本书");
+    assert_eq!(books.next(), None);
+    book
+}
+
 fn finish(dir: PathBuf) {
     fs::remove_dir_all(dir).unwrap();
 }
@@ -213,7 +224,7 @@ fn a_kill_between_commit_and_answer_writes_once() {
     });
     // 不去读应答，从库里看它写稳了没有。
     wait_until(|| {
-        let database = rusqlite::Connection::open(dir.join("skeleton.sqlite")).unwrap();
+        let database = rusqlite::Connection::open(only_book(&dir)).unwrap();
         let written: i64 = database
             .query_row("SELECT count(*) FROM writes", [], |row| row.get(0))
             .unwrap();
@@ -283,7 +294,7 @@ fn how_each_run_ended_is_on_record() {
     last.first_page();
     last.close();
 
-    let database = rusqlite::Connection::open(dir.join("skeleton.sqlite")).unwrap();
+    let database = rusqlite::Connection::open(dir.join("library.sqlite")).unwrap();
     let ending = |epoch: ServiceEpoch| -> String {
         database
             .query_row(

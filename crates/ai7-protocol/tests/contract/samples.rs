@@ -105,7 +105,7 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
         })
     };
     let changed = PartitionVersion {
-        book: id(7),
+        book: Some(id(7)),
         area: Area::Text,
         version: DataVersion(4),
     };
@@ -204,6 +204,19 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
             failed(ErrorKind::StorageFailed(StorageFailed::NothingWritten)),
         ),
         (
+            "response_disk_low",
+            failed(ErrorKind::StorageFailed(StorageFailed::DiskLow {
+                free_mb: 100,
+                needed_mb: 512,
+            })),
+        ),
+        (
+            "response_position_invalid",
+            failed(ErrorKind::PositionInvalid(PositionInvalid::BadRange {
+                problem: PositionProblem::OutOfBounds,
+            })),
+        ),
+        (
             "response_write_id_reused",
             failed(ErrorKind::WriteIdReused(WriteIdReused::DifferentParams)),
         ),
@@ -224,6 +237,17 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
         (
             "event_data_changed",
             event(1, EventBody::DataChanged(changed)),
+        ),
+        (
+            "event_catalog_changed",
+            event(
+                4,
+                EventBody::DataChanged(PartitionVersion {
+                    book: None,
+                    area: Area::Catalog,
+                    version: DataVersion(2),
+                }),
+            ),
         ),
         (
             "event_operation_running",

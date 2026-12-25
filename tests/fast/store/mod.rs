@@ -1,26 +1,124 @@
-//! 写连接的落盘设置。排队、分批和检查点由 T-100 补。
+//! 存储：单写队列、迁移、来历、建书、换库、跨库补投、丢写。
+//!
+//! 强杀和丢写各留一个代表在这里，逐个断点的在 `tests/extended/store/`，两边用同一份代码。
 
-use ai7_store::queue::DataDir;
+mod books;
+mod history;
+mod kill;
+mod lossy;
+mod migrations;
+mod queue;
+mod relay;
+mod replace;
+mod runs;
+mod versions;
 
-/// 从写入用的同一条连接读回。没有做断电实测，这里只证明设置生效。
-#[test]
-fn the_writer_asks_for_a_full_flush() {
-    let dir = DataDir::lock(&ai7_tests::new_data_dir()).unwrap();
-    // 第二次是关掉以后重新打开：这几项不存在库里，每条连接都要重设。
-    for _ in 0..2 {
-        let mut writer = dir.open_writer().unwrap();
-        for (setting, expected) in [
-            ("synchronous", 2),
-            ("fullfsync", 1),
-            ("checkpoint_fullfsync", 1),
-        ] {
-            let found: i64 = writer
-                .transaction(|write| {
-                    let read = write.query_row(&format!("PRAGMA {setting}"), [], |row| row.get(0));
-                    Ok(read.unwrap())
-                })
-                .unwrap();
-            assert_eq!(found, expected, "{setting}");
+use std::sync::Arc;
+
+use ai7_protocol::{
+    error::{ErrorKind, ServiceError, StorageFailed},
+    ids::{BookId, ManuscriptId, ParagraphId},
+};
+use ai7_store::{
+    not_written,
+    queue::{DataDir, Store, Write},
+    shelf::Shelf,
+};
+use rusqlite::params;
+
+/// 一个数据目录和里面的一本书，写了几段字。
+struct Fixture {
+    shelf: Shelf,
+    book: Arc<Store>,
+    id: BookId,
+    paragraphs: Vec<ParagraphId>,
+}
+
+impl Fixture {
+    fn new(texts: &[&str]) -> Self {
+        let dir = Arc::new(DataDir::lock(&ai7_tests::new_data_dir()).unwrap());
+        let shelf = Shelf::open(dir, |_| Ok(()));
+        let id = BookId::random();
+        let paragraphs: Vec<_> = texts.iter().map(|_| ParagraphId::random()).collect();
+        make_book(&shelf, id, None, |write| {
+            fill(write, id, texts, &paragraphs)
+        })
+        .unwrap();
+        Self {
+            book: shelf.book(id),
+            shelf,
+            id,
+            paragraphs,
         }
     }
+
+    /// 在书库里执行一句，等它写稳。
+    fn sql(&self, sql: &str) -> Result<(), ServiceError> {
+        let sql = sql.to_owned();
+        self.book
+            .run(move |write| write.execute_batch(&sql).map_err(not_written))
+    }
+
+    fn one<T: rusqlite::types::FromSql>(&self, sql: &str) -> T {
+        one(&self.book, sql)
+    }
+}
+
+/// 从一个库里读一个值。
+fn one<T: rusqlite::types::FromSql>(store: &Store, sql: &str) -> T {
+    let reader = store.read().unwrap();
+    reader.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+/// 按正式的次序建一本书。
+fn make_book(
+    shelf: &Shelf,
+    book: BookId,
+    original: Option<&std::path::Path>,
+    fill: impl FnOnce(&mut Write<'_>) -> Result<(), ServiceError>,
+) -> Result<(), ServiceError> {
+    shelf.create_book(
+        book,
+        original,
+        move |write| register(write, book),
+        fill,
+        &mut |_| {},
+    )
+}
+
+fn register(write: &mut Write<'_>, book: BookId) -> Result<(), ServiceError> {
+    write
+        .execute(
+            "INSERT INTO books (id, manuscript, title) VALUES (?1, ?2, '自拟')",
+            params![book.to_string(), ManuscriptId::random().to_string()],
+        )
+        .map(drop)
+        .map_err(not_written)
+}
+
+fn fill(
+    write: &mut Write<'_>,
+    book: BookId,
+    texts: &[&str],
+    paragraphs: &[ParagraphId],
+) -> Result<(), ServiceError> {
+    write
+        .execute(
+            "INSERT INTO manuscripts (id, book) VALUES ('稿', ?1)",
+            [book.to_string()],
+        )
+        .map_err(not_written)?;
+    for (place, (text, id)) in texts.iter().zip(paragraphs).enumerate() {
+        write
+            .execute(
+                "INSERT INTO paragraphs (id, manuscript, place, text) VALUES (?1, '稿', ?2, ?3)",
+                params![id.to_string(), place as i64, text],
+            )
+            .map_err(not_written)?;
+    }
+    Ok(())
+}
+
+fn failure() -> ServiceError {
+    ErrorKind::StorageFailed(StorageFailed::NothingWritten).into()
 }
