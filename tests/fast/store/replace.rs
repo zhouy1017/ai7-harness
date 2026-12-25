@@ -1,9 +1,6 @@
 //! 重新打开一本书，换掉一本书，整套换掉。
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
 use ai7_protocol::error::{ErrorKind, ServiceInterrupted, StorageFailed};
 use ai7_store::not_written;
@@ -108,7 +105,7 @@ fn a_switch_that_cannot_finish_goes_back() {
     let title = "SELECT id FROM books";
     assert_eq!(one::<String>(shelf.library(), title), id.to_string());
     assert_eq!(one::<String>(&shelf.book(id), TEXT), "秋夜");
-    let left = |folder: &Path| fs::read_dir(folder).unwrap().count();
+    let left = |folder: &std::path::Path| fs::read_dir(folder).unwrap().count();
     assert_eq!((left(&dir.incoming()), left(&dir.replaced())), (2, 0));
 }
 
