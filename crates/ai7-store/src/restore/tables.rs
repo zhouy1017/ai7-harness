@@ -134,7 +134,16 @@ pub(super) const BODY_APPEND: &[Append] = &[
     append("seams", &["id"]),
     counted("mark_decisions", &["id"], MergeWhat::Marks),
     counted("mark_replies", &["id"], MergeWhat::Marks),
-    counted("restores", &["id"], MergeWhat::Records),
+    Append {
+        name: "restores",
+        keys: &["id"],
+        what: Some(MergeWhat::Records),
+        // 两台都从同一次恢复返回过的，留自己的那一笔。
+        only: Some(
+            "NOT EXISTS (SELECT 1 FROM main.restores AS own
+                         WHERE own.returns = t.returns AND own.id <> t.id)",
+        ),
+    },
     under(
         "restore_marks",
         &["restore", "mark"],

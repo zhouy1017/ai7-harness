@@ -29,6 +29,21 @@ test("搜索和筛选一起交给服务，没找到时照实说", async ({ page 
   });
 });
 
+test("书库的样式不碰稿件页的查找栏：勾选框还是勾选框那么大", async ({
+  page,
+}) => {
+  await openLibrary(page);
+  await expect(shelfOf(page)).toBeVisible();
+  const width = await page.evaluate(() => {
+    const bar = document.createElement("div");
+    bar.className = "ai7-find";
+    bar.innerHTML = '<label><input type="checkbox" />分大小写</label>';
+    document.body.append(bar);
+    return bar.querySelector("input")!.offsetWidth;
+  });
+  expect(width).toBeLessThan(30);
+});
+
 test("书多时一页一页接着看；读不出来的只说那几条", async ({ page }) => {
   await openLibrary(page, () => {
     const [first, second] = window.fake.books;

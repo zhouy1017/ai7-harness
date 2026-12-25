@@ -18,18 +18,18 @@
   background: var(--surface);
 }
 
-.ai7-find {
+.ai7-book-search {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 16px;
   align-items: center;
 }
 
-.ai7-find input {
+.ai7-book-search input {
   width: min(100%, 320px);
 }
 
-.ai7-find select {
+.ai7-book-search select {
   max-width: 200px;
   margin-left: 4px;
 }
