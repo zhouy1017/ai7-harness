@@ -1,4 +1,4 @@
-//! 本社库加上打开着的各本书，和建书的顺序。
+//! 本社库加上打开着的各本书，建书的顺序，和换库的入口。
 //!
 //! 建书跨两个库，还有库外的文件，没有一个事务管得住，靠先后次序：
 //!
@@ -19,7 +19,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{ErrorKind, ServiceError, StorageFailed},
+    error::{ErrorKind, ServiceError, ServiceInterrupted, StorageFailed},
     ids::BookId,
     message::Area,
 };
@@ -31,6 +31,7 @@ use crate::{
     migrate::{self, Stage},
     not_written, parse,
     queue::{DataDir, Store, Write, Writer},
+    switch::{Switching, What},
     unreadable,
 };
 
@@ -49,7 +50,8 @@ pub enum Making {
 pub struct Shelf {
     dir: Arc<DataDir>,
     library: Store,
-    books: Mutex<HashMap<BookId, Arc<Store>>>,
+    /// 打开着的各本书。整个关掉以后是 `None`，不再打开。
+    books: Mutex<Option<HashMap<BookId, Arc<Store>>>>,
 }
 
 impl Shelf {
@@ -70,7 +72,7 @@ impl Shelf {
         Self {
             dir,
             library,
-            books: Mutex::default(),
+            books: Mutex::new(Some(HashMap::new())),
         }
     }
 
@@ -82,15 +84,53 @@ impl Shelf {
         &self.library
     }
 
-    /// 一本书的库。没开就开始打开，马上返回；上次没开成的再试一次。
+    /// 一本书的库。没开就开始打开，马上返回；上次没开成的、已经关掉的，重新打开。
     pub fn book(&self, book: BookId) -> Arc<Store> {
         let mut books = self.books.lock().unwrap();
-        if let Some(open) = books.get(&book).filter(|open| !open.cannot_open()) {
+        let open = books.as_ref().and_then(|books| books.get(&book));
+        if let Some(open) = open.filter(|open| !open.cannot_open() && !open.closed()) {
             return open.clone();
         }
+        self.reopen(&mut books, book, |_| Ok(()))
+    }
+
+    /// 用 `incoming/` 里备好的那一份换掉这本书的库，再打开。马上返回，换没换成看
+    /// [`Store::opened`]：没换成的，下次用这本书时打开的还是原来的。
+    ///
+    /// 已经排上的写入先做完，正在读的先读完。后来的读写都落在返回的这个库上，等它换好才做。
+    /// 手里还留着旧的 [`Store`] 的，会被告知没有写，重新从 [`book`](Self::book) 拿。
+    pub fn replace_book(
+        &self,
+        book: BookId,
+        mut on: impl FnMut(Switching) + Send + 'static,
+    ) -> Arc<Store> {
+        let mut books = self.books.lock().unwrap();
+        self.reopen(&mut books, book, move |dir| {
+            dir.switch(What::Book(book), &mut on)
+        })
+    }
+
+    /// 关掉这本书现在开着的，做完 `between` 再打开。关和换都在新库的写线程里做，不耽误别的书。
+    fn reopen(
+        &self,
+        books: &mut Option<HashMap<BookId, Arc<Store>>>,
+        book: BookId,
+        between: impl FnOnce(&DataDir) -> Result<(), ServiceError> + Send + 'static,
+    ) -> Arc<Store> {
         let dir = self.dir.clone();
-        let store = Store::start(dir.book(book), move || dir.open_book(book, &mut |_| {}));
-        let store = Arc::new(store);
+        let Some(books) = books else {
+            return Arc::new(Store::start(dir.book(book), || {
+                Err(ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten).into())
+            }));
+        };
+        let old = books.remove(&book);
+        let store = Arc::new(Store::start(dir.book(book), move || {
+            if let Some(old) = old {
+                old.close_for_good()?;
+            }
+            between(&dir)?;
+            dir.open_book(book, &mut |_| {})
+        }));
         books.insert(book, store.clone());
         store
     }
@@ -197,11 +237,25 @@ impl Shelf {
         &self,
         last: impl Fn(&mut Write<'_>) -> Result<(), ServiceError> + Send + 'static,
     ) -> Result<(), ServiceError> {
-        let books = std::mem::take(&mut *self.books.lock().unwrap());
+        let books = self.books.lock().unwrap().take().unwrap_or_default();
         books.values().for_each(|book| book.close());
         let done = self.library.finish(last);
         self.library.close();
         done
+    }
+
+    /// 全部关掉，把 `incoming/` 里备好的本社库和全部书库一起换上来。
+    ///
+    /// 成不成，这个 `Shelf` 都不能再用，要重新 [`open`](Self::open)：报“没有写成”时打开的还是原来的一套。
+    /// 换到一半断了，下次占住数据目录时接着换完，所以要么全旧，要么全新。
+    /// `originals/` 不换：同样内容同样名字，先把缺的放进去就行。
+    pub fn replace_all(&self, on: &mut dyn FnMut(Switching)) -> Result<(), ServiceError> {
+        let books = self.books.lock().unwrap().take().unwrap_or_default();
+        for book in books.values() {
+            book.close_for_good()?;
+        }
+        self.library.close_for_good()?;
+        self.dir.switch(What::Everything, on)
     }
 }
 

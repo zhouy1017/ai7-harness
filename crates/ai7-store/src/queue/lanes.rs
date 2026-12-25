@@ -183,7 +183,12 @@ impl Store {
         matches!(self.opened.get(), Some(Err(_)))
     }
 
-    /// 借一条只读连接。只等库开好，不等写入。
+    /// 有人叫过 [`close`](Self::close)。可能还在收尾。
+    pub(crate) fn closed(&self) -> bool {
+        self.lanes.waiting.lock().unwrap().closing
+    }
+
+    /// 借一条只读连接。只等库开好，不等写入。关掉以后借不到。
     pub fn read(&self) -> Result<Reader<'_>, ServiceError> {
         self.opened()?;
         self.readers.get()
@@ -299,9 +304,17 @@ impl Store {
         self.lanes.arrived.notify_one();
         // 先关读的，最后关写的那条才能把日志并回库里。
         self.readers.close();
-        if let Some(writing) = self.writing.lock().unwrap().take() {
+        // 拿着锁等：两处同时关，都要等到真的关完才返回。
+        let mut writing = self.writing.lock().unwrap();
+        if let Some(writing) = writing.take() {
             writing.join().expect("写线程出了未处理的错误");
         }
+    }
+
+    /// 关掉，并等正在读的都读完。之后没有人开着这个文件。
+    pub(crate) fn close_for_good(&self) -> Result<(), ServiceError> {
+        self.close();
+        self.readers.drain()
     }
 
     fn push(&self, high: High) {

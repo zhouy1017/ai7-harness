@@ -27,6 +27,19 @@ const MAKING: [&str; 6] = [
 const RELAY: [&str; 3] = ["applying 1", "applying 2", "delivered"];
 /// 写队列：同一批第二个做到一半；已经提交、还没回话。
 const QUEUE: [&str; 2] = ["second", "answering"];
+/// 换全部：标记写稳、两件各自挪走和到位、标记拿掉。换一本只有一件。
+const REPLACING: [(&str, &str); 10] = [
+    ("all", "Marked"),
+    ("all", "Out(0)"),
+    ("all", "In(0)"),
+    ("all", "Out(1)"),
+    ("all", "In(1)"),
+    ("all", "Done"),
+    ("book", "Marked"),
+    ("book", "Out(0)"),
+    ("book", "In(0)"),
+    ("book", "Done"),
+];
 
 #[test]
 fn a_migration_can_be_killed_at_any_step() {
@@ -36,6 +49,13 @@ fn a_migration_can_be_killed_at_any_step() {
 #[test]
 fn making_a_book_can_be_killed_at_any_step() {
     MAKING.into_iter().for_each(kill::making_killed);
+}
+
+#[test]
+fn replacing_the_stores_can_be_killed_at_any_step() {
+    for (what, at) in REPLACING {
+        kill::replacing_killed(what, at);
+    }
 }
 
 #[test]

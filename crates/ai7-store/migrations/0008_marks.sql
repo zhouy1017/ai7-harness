@@ -1,4 +1,4 @@
--- 书库：稿面上的标记，和编辑对它们的决定。
+-- 书库：稿面上的标记，编辑对它们的决定，和下面的回复。
 
 CREATE TABLE marks (
     id TEXT PRIMARY KEY,
@@ -29,17 +29,15 @@ CREATE INDEX marks_unplaced ON marks (manuscript, id) WHERE placed = 0;
 CREATE INDEX marks_by_finding ON marks (finding) WHERE finding IS NOT NULL;
 
 CREATE TRIGGER marks_added AFTER INSERT ON marks BEGIN
-    INSERT INTO record_history (record, kind, rev, prev)
-    SELECT NEW.id, 'mark', ai7_digest(
-        last.rev, NEW.kind, NEW.paragraph, NEW.range_start, NEW.range_end, NEW.placed, NEW.quote,
-        NEW.replacement, NEW.body, NEW.state, NEW.finding, NEW.round, NEW.source
-    ), last.rev
-    FROM (SELECT 1) LEFT JOIN (
-        SELECT rev FROM record_history WHERE record = NEW.id ORDER BY seq DESC LIMIT 1
-    ) AS last;
-    UPDATE marks SET rev = (
-        SELECT rev FROM record_history WHERE record = NEW.id ORDER BY seq DESC LIMIT 1
+    UPDATE marks SET rev = ai7_digest(
+        (SELECT rev FROM tombstones WHERE record = NEW.id), NEW.kind, NEW.paragraph,
+        NEW.range_start, NEW.range_end, NEW.placed, NEW.quote, NEW.replacement, NEW.body,
+        NEW.state, NEW.finding, NEW.round, NEW.source
     ) WHERE id = NEW.id;
+    INSERT INTO record_history (record, kind, rev, prev)
+    SELECT NEW.id, 'mark', rev, (SELECT rev FROM tombstones WHERE record = NEW.id)
+    FROM marks WHERE id = NEW.id
+    ON CONFLICT DO NOTHING;
     DELETE FROM tombstones WHERE record = NEW.id;
 END;
 
@@ -56,14 +54,18 @@ WHEN (OLD.kind, OLD.paragraph, OLD.range_start, OLD.range_end, OLD.placed, OLD.q
         NEW.replacement, NEW.body, NEW.state, NEW.finding, NEW.round, NEW.source
     ) WHERE id = NEW.id;
     INSERT INTO record_history (record, kind, rev, prev)
-    VALUES (NEW.id, 'mark', (SELECT rev FROM marks WHERE id = NEW.id), OLD.rev);
+    SELECT NEW.id, 'mark', rev, OLD.rev
+    FROM marks WHERE id = NEW.id
+    ON CONFLICT DO NOTHING;
 END;
 
 CREATE TRIGGER marks_removed AFTER DELETE ON marks BEGIN
     INSERT INTO record_history (record, kind, rev, prev, gone)
-    VALUES (OLD.id, 'mark', ai7_digest(OLD.rev, 'gone'), OLD.rev, 1);
-    INSERT OR REPLACE INTO tombstones (record, kind, rev)
-    VALUES (OLD.id, 'mark', ai7_digest(OLD.rev, 'gone'));
+    VALUES (OLD.id, 'mark', ai7_digest(OLD.rev, 'gone'), OLD.rev, 1)
+    ON CONFLICT DO NOTHING;
+    INSERT INTO tombstones (record, kind, rev)
+    VALUES (OLD.id, 'mark', ai7_digest(OLD.rev, 'gone'))
+    ON CONFLICT DO UPDATE SET rev = excluded.rev, at = excluded.at;
 END;
 
 CREATE TABLE mark_decisions (
@@ -74,6 +76,8 @@ CREATE TABLE mark_decisions (
     reason TEXT,
     -- 改过再采纳时，实际写进稿件的文字。
     applied TEXT,
+    -- 其余的，如理由是选的还是写的、补充反馈、当时的版本。
+    detail TEXT NOT NULL DEFAULT '{}',
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1
 ) STRICT;
@@ -83,3 +87,21 @@ CREATE TRIGGER mark_decisions_keep BEFORE UPDATE ON mark_decisions
 BEGIN SELECT RAISE(ABORT, 'mark_decisions is append-only'); END;
 CREATE TRIGGER mark_decisions_stay BEFORE DELETE ON mark_decisions
 BEGIN SELECT RAISE(ABORT, 'mark_decisions is append-only'); END;
+
+CREATE TABLE mark_replies (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    mark TEXT NOT NULL,
+    -- 署名。
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '{}',
+    at INTEGER NOT NULL DEFAULT (unixepoch()),
+    format INTEGER NOT NULL DEFAULT 1
+) STRICT;
+CREATE INDEX mark_replies_in_order ON mark_replies (mark, seq);
+
+CREATE TRIGGER mark_replies_keep BEFORE UPDATE ON mark_replies
+BEGIN SELECT RAISE(ABORT, 'mark_replies is append-only'); END;
+CREATE TRIGGER mark_replies_stay BEFORE DELETE ON mark_replies
+BEGIN SELECT RAISE(ABORT, 'mark_replies is append-only'); END;

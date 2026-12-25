@@ -17,7 +17,7 @@ use rusqlite::{
     ffi, params,
 };
 
-use crate::{digest, files, not_written, unreadable};
+use crate::{digest, files, history, not_written, unreadable};
 
 /// 迁移前的副本，每个库留最近几份。
 const KEPT_COPIES: usize = 3;
@@ -230,6 +230,10 @@ fn upgrade(
         .into());
     }
 
+    // 这时只有我们开着这个库。先记再抄，两边就都有。
+    history::last_seq(connection)
+        .and_then(|seq| history::note_copy(connection, seq))
+        .map_err(sql_failed)?;
     let copy = Copy::of(target, from);
     copy.write(connection, on).map_err(sql_failed)?;
     files::sync(&copy.temporary).map_err(file_failed)?;

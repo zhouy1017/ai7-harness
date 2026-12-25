@@ -118,9 +118,18 @@ fn a_failed_upgrade_leaves_the_old_library() {
             error.kind,
             ErrorKind::StorageFailed(StorageFailed::UpgradeFailed)
         );
-        assert_eq!(row(&open(&dir, &OLD, 0).unwrap()), 7);
+        let old = open(&dir, &OLD, 0).unwrap();
+        assert_eq!(row(&old), 7);
+        // 留副本的那一刻两边都记着，以后清理来历时才知道哪些不能清。
+        let points = |library: &rusqlite::Connection| -> i64 {
+            library
+                .query_row("SELECT count(*) FROM copy_points", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(points(&old), 1);
         let copy = rusqlite::Connection::open(dir.join("copies/old.v1.sqlite")).unwrap();
         assert_eq!(row(&copy), 7);
+        assert_eq!(points(&copy), 1);
     }
 }
 

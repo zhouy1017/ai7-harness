@@ -10,6 +10,7 @@ use std::{
     fs::{self, File, TryLockError},
     ops::Deref,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -29,7 +30,9 @@ use crate::{
     digest::{Digest, Hash},
     files,
     migrate::{self, Format, Stage},
-    not_written, unreadable,
+    not_written,
+    switch::{self, Switching, What},
+    unreadable,
 };
 
 /// 磁盘至少要留这么多，少了就不收新的修改。初值，待测。
@@ -44,6 +47,8 @@ pub struct DataDir {
     path: PathBuf,
     lock: File,
     low_water: u64,
+    /// 同时只换一处：标记和 `incoming/` 都只有一份。
+    switching: Mutex<()>,
 }
 
 /// 另一个服务正在用这个数据目录，或者目录建不出来。
@@ -63,15 +68,21 @@ impl Drop for DataDir {
 }
 
 impl DataDir {
+    /// 占住。上次换库换到一半的，先接着换完；换不完就占不住，免得有人打开半新半旧的一套。
     pub fn lock(path: &Path) -> Result<Self, DataDirError> {
         fs::create_dir_all(path).map_err(DataDirError::Io)?;
         let lock = File::create(path.join("service.lock")).map_err(DataDirError::Io)?;
         match lock.try_lock() {
-            Ok(()) => Ok(Self {
-                path: path.to_owned(),
-                lock,
-                low_water: LOW_WATER,
-            }),
+            Ok(()) => {
+                let held = Self {
+                    path: path.to_owned(),
+                    lock,
+                    low_water: LOW_WATER,
+                    switching: Mutex::default(),
+                };
+                switch::resume(path).map_err(DataDirError::Io)?;
+                Ok(held)
+            }
             Err(TryLockError::WouldBlock) => Err(DataDirError::InUse),
             Err(TryLockError::Error(error)) => Err(DataDirError::Io(error)),
         }
@@ -94,6 +105,25 @@ impl DataDir {
 
     pub fn book(&self, book: BookId) -> PathBuf {
         self.path.join("books").join(format!("{book}.sqlite"))
+    }
+
+    /// 要换上来的库先备在这里，名字和数据目录里的一样，见 [`switch`]。
+    pub fn incoming(&self) -> PathBuf {
+        switch::incoming(&self.path)
+    }
+
+    /// 换下来的旧库在这里。不挪走，同一件就不能再换。
+    pub fn replaced(&self) -> PathBuf {
+        switch::replaced(&self.path)
+    }
+
+    pub(crate) fn switch(
+        &self,
+        what: What,
+        on: &mut dyn FnMut(Switching),
+    ) -> Result<(), ServiceError> {
+        let _one = self.switching.lock().unwrap();
+        switch::switch(&self.path, what, on)
     }
 
     /// Word 原件，按内容的 SHA-256 存。

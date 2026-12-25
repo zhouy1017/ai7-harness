@@ -11,12 +11,14 @@ use ai7_protocol::error::{ErrorKind, ServiceError, StorageFailed};
 pub mod backup;
 pub mod digest;
 mod files;
+pub mod history;
 pub mod migrate;
 pub mod queue;
 pub mod relay;
 pub mod restore;
 pub mod runs;
 pub mod shelf;
+pub mod switch;
 
 /// 读不出来。技术细节只有数据库的错误码：错误说明里可能引用稿件文字。
 pub fn unreadable(error: rusqlite::Error) -> ServiceError {

@@ -82,3 +82,31 @@ fn a_book_file_under_another_name_is_refused() {
 fn a_kill_just_before_publishing_is_finished_on_the_next_start() {
     kill::making_killed("BookPlaced");
 }
+
+/// 书再多，取一页也只读这一页：两种排法都顺着索引走，不整表扫，也不另外排序。
+#[test]
+fn a_page_of_the_catalog_reads_only_that_page() {
+    let shelf = Shelf::open(
+        Arc::new(DataDir::lock(&ai7_tests::new_data_dir()).unwrap()),
+        |_| Ok(()),
+    );
+    for (after, order) in [
+        ("(touched_at, id) < (9, 'x')", "touched_at DESC, id DESC"),
+        ("(title, id) > ('x', 'x')", "title, id"),
+    ] {
+        let reader = shelf.library().read().unwrap();
+        let mut query = reader
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT id, title FROM books
+                 WHERE state = 'ready' AND {after} ORDER BY {order} LIMIT 50"
+            ))
+            .unwrap();
+        let steps: Vec<String> = query
+            .query_map([], |row| row.get("detail"))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert!(steps[0].starts_with("SEARCH books USING"), "{steps:?}");
+    }
+}

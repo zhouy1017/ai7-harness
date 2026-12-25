@@ -60,7 +60,7 @@ pub(crate) fn sync(path: &Path) -> io::Result<()> {
     OpenOptions::new().write(true).open(path)?.sync_all()
 }
 
-/// 换成正式的名字，原来有就替换掉。两个名字要在同一个目录里。
+/// 换成正式的名字，原来有就替换掉。只把新名字所在的目录写稳。
 pub(crate) fn put_in_place(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)?;
     sync_dir(to.parent().expect("正式的名字一定在某个目录里"))

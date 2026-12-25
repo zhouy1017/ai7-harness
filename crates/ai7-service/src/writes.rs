@@ -116,7 +116,7 @@ fn work(setup: Setup, queue: mpsc::Receiver<Job>) {
             Err(_) => {}
         }
     }
-    let closed = shelf.close(move |write| runs::end(write, epoch));
+    let closed = shelf.close(move |write| runs::end(write, epoch, &runs::Detail::default()));
     if let (Ok(()), Err(error)) = (ready, closed) {
         eprintln!("没能记下正常关闭：{error}");
     }

@@ -39,6 +39,15 @@ fn child() {
         "make" => make(dir, at),
         "relay" => send_events(dir, at),
         "queue" => write_two(dir, at),
+        "replace all" => shelf(dir)
+            .replace_all(&mut |step| stop_if(&format!("{step:?}"), at))
+            .unwrap(),
+        "replace book" => {
+            let at = at.to_owned();
+            let on = move |step| stop_if(&format!("{step:?}"), &at);
+            let book = shelf(dir).replace_book(BOOK.parse().unwrap(), on);
+            book.opened().unwrap();
+        }
         other => panic!("不认得 {other}"),
     }
     panic!("没有停在 {at}");
@@ -229,6 +238,48 @@ pub fn making_killed(at: &str) {
         "SELECT version FROM partition_versions WHERE area = 'catalog'",
     );
     assert_eq!(version, 1, "书目只变了一次");
+}
+
+/// 换库换到 `at` 时被杀：标记写下以后，重开就是整套新的，旧的一套也还在。
+pub fn replacing_killed(what: &str, at: &str) {
+    let (dir, other) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
+    for (dir, text) in [(&dir, "秋夜"), (&other, "冬夜")] {
+        fs::write(dir.join("原件"), "自拟的原件").unwrap();
+        let shelf = shelf(dir);
+        make_book(&shelf, &dir.join("原件"), "");
+        let rename = format!("UPDATE books SET title = '{text}'");
+        let write = format!("UPDATE paragraphs SET text = '{text}'");
+        let book = shelf.book(BOOK.parse().unwrap());
+        shelf.library().run(move |one| sql(one, &rename)).unwrap();
+        book.run(move |one| sql(one, &write)).unwrap();
+    }
+    let file = format!("books/{BOOK}.sqlite");
+    fs::create_dir_all(dir.join("incoming/books")).unwrap();
+    fs::copy(other.join(&file), dir.join("incoming").join(&file)).unwrap();
+    if what == "all" {
+        fs::copy(
+            other.join("library.sqlite"),
+            dir.join("incoming/library.sqlite"),
+        )
+        .unwrap();
+    }
+    kill_at(&dir, &format!("replace {what}:{at}"));
+
+    let shelf = shelf(&dir);
+    let text: String = one(
+        &shelf.book(BOOK.parse().unwrap()),
+        "SELECT text FROM paragraphs",
+    );
+    assert_eq!(text, "冬夜");
+    let title: String = one(shelf.library(), "SELECT title FROM books");
+    assert_eq!(title, if what == "all" { "冬夜" } else { "秋夜" });
+    assert!(!dir.join("switching").exists());
+    assert!(!dir.join("incoming").join(&file).exists());
+    let old = Connection::open(dir.join("replaced").join(&file)).unwrap();
+    let old: String = old
+        .query_row("SELECT text FROM paragraphs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(old, "秋夜", "换下来的还在");
 }
 
 fn send_events(dir: &Path, at: &str) {

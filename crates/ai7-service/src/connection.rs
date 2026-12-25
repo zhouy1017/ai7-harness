@@ -86,9 +86,9 @@ async fn talk(
     }));
 
     // 本社库在它自己的写线程里打开，打开多久都不耽误握手和心跳。
-    let last_exit = hello.last_exit;
+    let last = hello.last_exit.map(runs::LastRun::from);
     let shelf = Arc::new(Shelf::open(data_dir, move |write| {
-        runs::begin(write, epoch, last_exit.as_ref())
+        runs::begin(write, epoch, last.as_ref())
     }));
     let (opened, ready) = watch::channel(None);
     let running = Running::default();

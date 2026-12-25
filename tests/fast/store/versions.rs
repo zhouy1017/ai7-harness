@@ -76,9 +76,37 @@ fn an_old_version_comes_back_word_for_word() {
     fixture.sql(&save("二稿")).unwrap();
     assert_eq!(fixture.one::<i64>(count), stored + 1, "只多存改过的那一段");
 
+    // 两版多半在同一秒里存的，先后靠 seq。
+    let order: String = fixture
+        .one("SELECT group_concat(id) FROM (SELECT id FROM versions ORDER BY created_at, seq)");
+    assert_eq!(order, "一稿,二稿");
+
     let second = now(&fixture);
     fixture.sql(&restore("一稿")).unwrap();
     assert_eq!(now(&fixture), first);
     fixture.sql(&restore("二稿")).unwrap();
     assert_eq!(now(&fixture), second);
+}
+
+/// 原件的一段太长，拆成两段导入；导出时要能并回原来那一段，拆在软回车上的也认得出来。
+#[test]
+fn a_paragraph_split_on_import_can_be_put_back_together() {
+    let fixture = Fixture::new(&["前半句。", "后半句。"]);
+    fixture.sql(&save("收到时")).unwrap();
+    let [front, rear] = [0, 1].map(|at| fixture.paragraphs[at].to_string());
+    fixture
+        .sql(&format!(
+            "INSERT INTO rounds (id, manuscript, number, content) VALUES ('次', '稿', 1, '收到时');
+             INSERT INTO round_paragraphs (round, part, number, piece, starts_at, paragraph, content)
+             SELECT '次', 'body', 7, 1 + (id = '{rear}'), 5 * (id = '{rear}'), id,
+                    ai7_digest(part, level, text, attrs) FROM paragraphs;"
+        ))
+        .unwrap();
+    let whole: String = fixture.one(
+        "SELECT group_concat(starts_at || text || paragraph, '') FROM (
+             SELECT starts_at, text, paragraph FROM round_paragraphs
+             JOIN paragraph_contents ON hash = content
+             WHERE round = '次' AND number = 7 ORDER BY piece)",
+    );
+    assert_eq!(whole, format!("0前半句。{front}5后半句。{rear}"));
 }

@@ -1,4 +1,4 @@
-//! 存储：单写队列、迁移、来历、建书、跨库补投、丢写。
+//! 存储：单写队列、迁移、来历、建书、换库、跨库补投、丢写。
 //!
 //! 强杀和丢写各留一个代表在这里，逐个断点的在 `tests/extended/store/`，两边用同一份代码。
 
@@ -9,6 +9,8 @@ mod lossy;
 mod migrations;
 mod queue;
 mod relay;
+mod replace;
+mod runs;
 mod versions;
 
 use std::sync::Arc;

@@ -21,20 +21,17 @@ CREATE INDEX rules_by_layer ON rules (layer, series, kind, id);
 CREATE INDEX rules_by_topic ON rules (topic, id) WHERE topic IS NOT NULL;
 
 CREATE TRIGGER rules_added AFTER INSERT ON rules BEGIN
+    UPDATE rules SET rev = ai7_digest(
+        (SELECT rev FROM tombstones WHERE record = NEW.id), NEW.layer, NEW.series, NEW.kind,
+        NEW.text, NEW.detail, NEW.topic, NEW.scope, NEW.applies_when, NEW.enabled, NEW.source
+    ) WHERE id = NEW.id;
     INSERT INTO record_history (record, kind, rev, prev, content)
-    SELECT NEW.id, 'rule', ai7_digest(
-        last.rev, NEW.layer, NEW.series, NEW.kind, NEW.text, NEW.detail, NEW.topic, NEW.scope,
-        NEW.applies_when, NEW.enabled, NEW.source
-    ), last.rev,
+    SELECT NEW.id, 'rule', rev, (SELECT rev FROM tombstones WHERE record = NEW.id),
         json_object('layer', NEW.layer, 'series', NEW.series, 'kind', NEW.kind, 'text', NEW.text,
             'detail', NEW.detail, 'topic', NEW.topic, 'scope', NEW.scope,
             'applies_when', NEW.applies_when, 'enabled', NEW.enabled, 'source', NEW.source)
-    FROM (SELECT 1) LEFT JOIN (
-        SELECT rev FROM record_history WHERE record = NEW.id ORDER BY seq DESC LIMIT 1
-    ) AS last;
-    UPDATE rules SET rev = (
-        SELECT rev FROM record_history WHERE record = NEW.id ORDER BY seq DESC LIMIT 1
-    ) WHERE id = NEW.id;
+    FROM rules WHERE id = NEW.id
+    ON CONFLICT DO NOTHING;
     DELETE FROM tombstones WHERE record = NEW.id;
 END;
 
@@ -50,15 +47,19 @@ WHEN (OLD.layer, OLD.series, OLD.kind, OLD.text, OLD.detail, OLD.topic, OLD.scop
         NEW.applies_when, NEW.enabled, NEW.source
     ) WHERE id = NEW.id;
     INSERT INTO record_history (record, kind, rev, prev, content)
-    VALUES (NEW.id, 'rule', (SELECT rev FROM rules WHERE id = NEW.id), OLD.rev,
+    SELECT NEW.id, 'rule', rev, OLD.rev,
         json_object('layer', NEW.layer, 'series', NEW.series, 'kind', NEW.kind, 'text', NEW.text,
             'detail', NEW.detail, 'topic', NEW.topic, 'scope', NEW.scope,
-            'applies_when', NEW.applies_when, 'enabled', NEW.enabled, 'source', NEW.source));
+            'applies_when', NEW.applies_when, 'enabled', NEW.enabled, 'source', NEW.source)
+    FROM rules WHERE id = NEW.id
+    ON CONFLICT DO NOTHING;
 END;
 
 CREATE TRIGGER rules_removed AFTER DELETE ON rules BEGIN
     INSERT INTO record_history (record, kind, rev, prev, gone)
-    VALUES (OLD.id, 'rule', ai7_digest(OLD.rev, 'gone'), OLD.rev, 1);
-    INSERT OR REPLACE INTO tombstones (record, kind, rev)
-    VALUES (OLD.id, 'rule', ai7_digest(OLD.rev, 'gone'));
+    VALUES (OLD.id, 'rule', ai7_digest(OLD.rev, 'gone'), OLD.rev, 1)
+    ON CONFLICT DO NOTHING;
+    INSERT INTO tombstones (record, kind, rev)
+    VALUES (OLD.id, 'rule', ai7_digest(OLD.rev, 'gone'))
+    ON CONFLICT DO UPDATE SET rev = excluded.rev, at = excluded.at;
 END;

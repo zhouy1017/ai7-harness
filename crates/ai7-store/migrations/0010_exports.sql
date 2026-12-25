@@ -3,9 +3,10 @@
 CREATE TABLE exports (
     id TEXT PRIMARY KEY,
     manuscript TEXT NOT NULL REFERENCES manuscripts,
-    round TEXT REFERENCES rounds,
+    -- 导错的稿次可以删，账要留着，所以不设外键。
+    round TEXT,
     -- 导出那一刻的稿件。
-    version TEXT REFERENCES versions,
+    version TEXT REFERENCES versions (id),
     options TEXT NOT NULL DEFAULT '{}',
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1
