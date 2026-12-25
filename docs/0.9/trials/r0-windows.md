@@ -1,10 +1,10 @@
 # R0 Windows 六项验证
 
-2026-12-24，2026-12-25 补缺 WebView2 一项 · 任务 T-006，补的部分在 T-007 · 依据 [ADR 0002](../adr/0002-tauri-shell-and-two-platform-trial.md) 决定第 2 条
+2026-12-24，2026-12-25 补缺 WebView2 一项，并带上随包字体重跑 · 任务 T-006，补的部分在 T-007 · 依据 [ADR 0002](../adr/0002-tauri-shell-and-two-platform-trial.md) 决定第 2 条
 
 ## 结论
 
-**Windows 上用 Tauri 走得通。** 自动检查 38 项全部通过，没有发现换不掉的毛病。原来挡着 R0 的一件，在真的没有 WebView2 的电脑上断着网用安装包补上它，2026-12-25 也通过了，Windows 这边没有别的挡 R0 的事。R0 的结论等 Mac 的结果，由 T-008 下。
+**Windows 上用 Tauri 走得通。** 自动检查 38 项全部通过，没有发现换不掉的毛病。原来挡着 R0 的一件，在真的没有 WebView2 的电脑上断着网用安装包补上它，2026-12-25 也通过了，Windows 这边没有别的挡 R0 的事。同日给软件带上字体以后又完整跑了一遍，仍是 38 项全部通过。R0 的结论等 Mac 的结果，由 T-008 下。
 
 | 项 | 结果 | 没能验证的 |
 |---|---|---|
@@ -20,7 +20,7 @@
 先装好 `tauri-cli` 2.13.1，把三台测试机的 ssh 名字放进环境变量 `AI7_TESTBED_MAIN`、`AI7_TESTBED_RESTART`、`AI7_TESTBED_SMALL`，再设 `AI7_TASK_ID=T-006`。
 
 ```bash
-bash tools/desktop-driver/run.sh --platform windows --suite r0                         # 全部，约 8 分半
+bash tools/desktop-driver/run.sh --platform windows --suite r0                         # 全部，约 13 分钟
 bash tools/desktop-driver/run.sh --platform windows --suite r0 --no-build --group ime  # 用上次的包，只跑一组
 ```
 
@@ -29,6 +29,8 @@ bash tools/desktop-driver/run.sh --platform windows --suite r0 --no-build --grou
 下面各表的“组”就是 `--group` 后面写的名字。`restarted` 会注销并重启那台测试机。截图和逐项结果在 `.runtime/T-006/desktop/<机器>/<组>/`，不进仓库。
 
 ## 环境和包
+
+**下表和“逐项”里的数字，除另有说明，都是 2026-12-24 没带字体时的。** 带上字体以后的包：安装包 333,023,244 字节，便携版 34,695,146 字节；打开时间和内存的前后对比见 [r0-mac.md](r0-mac.md) 的“随包字体”。按键和组字的快慢没有变。
 
 - 提交 `fc109d951`。Rust 1.100.1，Node 24.18.1，pnpm 11.24.0。
 - 三台虚拟机：Windows 11 专业版 64 位 10.0.26200.10251，6 核 4 GB，WebView2 159.0.4402.78，系统自带的微软拼音。两台桌面 1920×1080，一台 1024×768。智能应用控制都是关的。
@@ -89,7 +91,7 @@ bash tools/desktop-driver/run.sh --platform windows --suite r0 --no-build --grou
 | F5、Ctrl+R、Ctrl+F、Ctrl+S、F12、Alt+← 等 16 个浏览器快捷键 | 通过，都没有反应，没存的字都在 |
 | 全选、复制、剪切、粘贴、到开头和末尾 | 通过 |
 | 右键菜单 | 通过。稿件里有剪切、复制、粘贴等，稿件外没有菜单 |
-| 字体 | 通过。正文用随包的 Noto Serif SC，界面用 Noto Sans SC |
+| 字体 | 2026-12-24 写成“用随包的字体”是错的：那时软件没有带字体，用的是测试机系统里碰巧装着的同名字体。2026-12-25 带上以后重新核对，用的是随包的，通过 |
 | 页面联不了网 | 通过。十几种办法都连不出去；去掉内容策略仍是 0 次；两样保护都去掉时 19 次，说明检查有效 |
 
 要改的（都在 `web/`，不归本任务）：
@@ -181,7 +183,7 @@ bash tools/desktop-driver/run.sh --platform windows --suite r0 --no-build --grou
 ## 要裁决的
 
 1. 没有 WebView2 的机器：已解决。Owner 同意在 2 号测试机上留快照后删掉它，2026-12-25 通过。
-2. 安装包 302.5 MB：Owner 2026-12-25 同意，换来断网也装得上。
+2. 安装包 302.5 MB：Owner 2026-12-25 同意，换来断网也装得上。带上字体以后是 333 MB。
 3. **快慢的及格线。** 建议：按键到画出 95% 不超过 8 毫秒；32 万字的稿子打开不超过 3 秒；内存不超过 300 MB。这是量完以后提的，不是事先定的。
 4. **关窗口时没提交的拼音要不要留在稿件里？** 现在会留下。
 5. **设计的最小高度 720。** 1080p 放大到 150% 只剩 650，界面要按 640 来排。

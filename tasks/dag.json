@@ -282,7 +282,7 @@
       ],
       "acceptance_cmd": "bash tools/desktop-driver/run.sh --platform mac --suite r0",
       "card_path": "tasks/cards/T-007.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-008",
@@ -307,11 +307,12 @@
         "docs/0.9/srs/quality.md#§NFR-PERF-04",
         "docs/0.9/srs/quality.md#§NFR-PERF-05",
         "docs/0.9/verification.md#§性能验收",
-        "docs/0.9/trials/r0-windows.md"
+        "docs/0.9/trials/r0-windows.md",
+        "docs/0.9/trials/r0-mac.md"
       ],
       "acceptance_cmd": "bash tools/perf/run.sh --suite r0",
       "card_path": "tasks/cards/T-008.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-009",
@@ -359,7 +360,7 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-008"
+        "T-007"
       ],
       "allowed_write_paths": [
         "crates/ai7-text/**",
@@ -379,7 +380,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-tests --test fast store::",
       "card_path": "tasks/cards/T-010.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-100",
@@ -388,6 +389,7 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
+        "T-008",
         "T-010"
       ],
       "allowed_write_paths": [
