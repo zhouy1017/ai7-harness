@@ -751,7 +751,7 @@
       ],
       "acceptance_cmd": "python docs/0.9/trials/embedding/check_report.py",
       "card_path": "tasks/cards/T-305.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-200",
