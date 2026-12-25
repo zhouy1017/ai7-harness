@@ -541,7 +541,7 @@
       "id": "T-105",
       "title": "旧库导入之一",
       "phase": "r1_storage",
-      "execution_mode": "parallel_worktree",
+      "execution_mode": "serial_integration",
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-102",
@@ -551,7 +551,9 @@
         "crates/ai7-legacy-import/src/core/**",
         "tests/fast/legacy/**",
         "tests/extended/legacy/**",
-        "crates/ai7-rules/**"
+        "crates/ai7-rules/**",
+        "crates/ai7-marks/**",
+        "docs/0.9/legacy-map/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R1-5",
@@ -702,7 +704,9 @@
       "depends_on": [
         "T-302",
         "T-303",
-        "T-103"
+        "T-103",
+        "T-306",
+        "T-307"
       ],
       "allowed_write_paths": [
         "docs/0.9/trials/e/**",
@@ -729,7 +733,7 @@
       ],
       "acceptance_cmd": "cargo run --locked -p ai7-lab -- report-check docs/0.9/trials/e",
       "card_path": "tasks/cards/T-304.md",
-      "status": "in_progress"
+      "status": "pending"
     },
     {
       "id": "T-305",
@@ -753,6 +757,54 @@
       ],
       "acceptance_cmd": "python docs/0.9/trials/embedding/check_report.py",
       "card_path": "tasks/cards/T-305.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-306",
+      "title": "换位段落、量词和否定词修正",
+      "phase": "e_trials",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-010"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-text/**",
+        "tests/fast/text/**",
+        "tests/fixtures09/text/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2,@3,@14",
+        "docs/0.9/open-questions.md#OQ-95",
+        "docs/0.9/research/01-chunking-and-grounding.md#§返稿配对"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
+      "card_path": "tasks/cards/T-306.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-307",
+      "title": "直连通道补请求头和实测出口",
+      "phase": "e_trials",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-103",
+        "T-300",
+        "T-301",
+        "T-303"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-model/**",
+        "crates/ai7-lab/**",
+        "tests/fast/http_track/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0020-model-channel-and-providers.md",
+        "docs/0.9/verification.md#§真实调用只在当前开发机"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-model && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast http_track::",
+      "card_path": "tasks/cards/T-307.md",
       "status": "in_progress"
     },
     {
@@ -1435,7 +1487,9 @@
       ],
       "allowed_write_paths": [
         "crates/ai7-legacy-import/src/reports/**",
-        "tests/fast/legacy_reports/**"
+        "tests/fast/legacy_reports/**",
+        "crates/ai7-legacy-import/src/core/mod.rs",
+        "crates/ai7-legacy-import/src/core/report.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-11",
@@ -1599,6 +1653,26 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r3:: && cargo test --locked -p ai7-tests --test extended r3:: && pnpm --dir web exec playwright test --project=chromium tests/scenarios && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-429.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-430",
+      "title": "测试包一键装好",
+      "phase": "r3_core",
+      "execution_mode": "serial_integration",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-429"
+      ],
+      "allowed_write_paths": [
+        "tools/human-test/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md#@5,@7,@12",
+        "docs/0.9/srs/functions-b.md#§F-SET-01"
+      ],
+      "acceptance_cmd": "python tools/human-test/run.py self-test",
+      "card_path": "tasks/cards/T-430.md",
       "status": "pending"
     },
     {
@@ -2330,7 +2404,9 @@
       "allowed_write_paths": [
         "crates/ai7-legacy-import/src/rest/**",
         "tests/fast/legacy_rest/**",
-        "tests/extended/legacy_rest/**"
+        "tests/extended/legacy_rest/**",
+        "crates/ai7-legacy-import/src/core/mod.rs",
+        "crates/ai7-legacy-import/src/core/report.rs"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-a.md#§F-LIB-04",

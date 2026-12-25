@@ -7,20 +7,18 @@ use std::{
     process::ExitCode,
 };
 
-use ai7_model::{
-    cli::OfficialClient,
-    http::{Format, Secret},
-};
+use ai7_model::{cli::OfficialClient, http::Format, vault::Vault};
 use ai7_replay::{FakeClock, Library, Player};
 use serde::Deserialize;
 
 use crate::{
-    Error, Result,
+    Error, Result, blind,
     engine::{Channel, Engine, FileJournal},
+    forecast, keys,
     ledger::FileLedger,
-    materials::{Materials, read_paragraphs},
-    recipe, repeats,
-    report::{self, Plan, RunResult, Sides},
+    materials::Materials,
+    offline, probe, recipe, repeats,
+    report::{self, Plan, RunResult, Scope, Sides},
     run::{self, Extras, PoolEntry},
     score::{Finding, Judgments, candidate, score},
     update,
@@ -29,27 +27,39 @@ use crate::{
 const USAGE: &str = "子命令：
   recipes                       列出配方
   materials --manuscripts        核对素材目录，打印读到多少条
-  run      --recipe --group --plan --manuscripts --work --out [--repeats 3] [--rules] [--skills] [通道]
+  key-status --slot              只回报有、没有、不可用；登记用 tools/enroll-dev-credential.mjs
+  plan     --plan                打印计划指纹
+  forecast --recipe --manuscripts --work [--rules] [--skills]   不外发，数一遍要发多少次、多少字
+  run      --recipe --group --plan --manuscripts --work --out [--repeats 3] [--rules] [--skills] [--from result.json] [通道]
   report   --result --manuscripts --out [--judgments]
-  compare  --pair a.json,b.json（可多次） --manuscripts --out [--judgments]
-  pool     --result（可多次） --manuscripts --work [--judgments]
+  compare  --pair a.json,b.json（可多次） --manuscripts --out [--judgments] [--scope cross|local]
+  pool     --result（可多次） --manuscripts --work [--judgments] [--limit 每组抽几条]
+  known    --manuscripts --work [--each 30]   出一份答案已知的待判小样，验裁判用
+  agree    --judgments --gold --plan --work --out   裁判和标准答案合不合
   judge    --pool --plan --work [通道]
-  update   --group --plan --old --new --expected 编号.expected.json --work --out [通道]
+  update   --group --plan --pairs 目录 --work --out [--repeats 3] [通道]
+  capacity --group --plan --manuscripts --sizes 100000,300000 --work --out [通道]
+  client   --group --plan --manuscripts --sizes … --work --out [通道]   官方客户端四条
+  blind    --pair 流程.json,原生.json（可多次） --work
+  unblind  --said '1甲 2乙 3平 4都不行' --plan --work --out
+  offline  --manuscripts --pairs --plan --work --out --build 构建方式   段落配对、否定词和数字，不发调用
   repeats  --work --out
   report-check 目录 [--corpus 目录（可多次）]
+--narrow：只读、只算有章内埋错的章；run、report、compare、pool、forecast 要一致地给。
 分支因同错停下后，修好原因可加 --resume-stopped 继续；发过的键照旧不重发。
 通道：默认回放，用 --replay 录制.json（可多次）和 --model；
       真实调用要 --real --channel 配置.json，且工作目录里有授权标记 real-calls.authorized（内容是计划指纹）。
 --manuscripts 是 T-302 的 tool.py build 写出的目录。--work 必须在 .runtime/ 下面。";
 
-struct Args {
+pub(crate) struct Args {
     values: BTreeMap<String, Vec<String>>,
     plain: Vec<String>,
     real: bool,
     resume: bool,
+    narrow: bool,
 }
 
-fn usage(why: &str) -> Error {
+pub(crate) fn usage(why: &str) -> Error {
     Error::new("LAB_USAGE", why.to_owned(), "不带参数运行可看用法")
 }
 
@@ -60,11 +70,14 @@ impl Args {
             plain: Vec::new(),
             real: false,
             resume: false,
+            narrow: false,
         };
         let mut words = words.iter();
         while let Some(word) = words.next() {
             if word == "--real" {
                 args.real = true;
+            } else if word == "--narrow" {
+                args.narrow = true;
             } else if word == "--resume-stopped" {
                 args.resume = true;
             } else if let Some(name) = word.strip_prefix("--") {
@@ -80,7 +93,7 @@ impl Args {
         Ok(args)
     }
 
-    fn one(&self, name: &str) -> Result<&str> {
+    pub(crate) fn one(&self, name: &str) -> Result<&str> {
         self.values
             .get(name)
             .and_then(|v| v.last())
@@ -88,16 +101,23 @@ impl Args {
             .ok_or_else(|| usage(&format!("缺 --{name}")))
     }
 
-    fn all(&self, name: &str) -> &[String] {
+    pub(crate) fn all(&self, name: &str) -> &[String] {
         self.values.get(name).map_or(&[], Vec::as_slice)
     }
 
-    fn path(&self, name: &str) -> Result<PathBuf> {
+    pub(crate) fn number<T: std::str::FromStr>(&self, name: &str, otherwise: T) -> Result<T> {
+        match self.all(name).last() {
+            Some(text) => text.parse().map_err(|_| usage(&format!("--{name} 要是数"))),
+            None => Ok(otherwise),
+        }
+    }
+
+    pub(crate) fn path(&self, name: &str) -> Result<PathBuf> {
         Ok(PathBuf::from(self.one(name)?))
     }
 
     /// 书稿的衍生内容只许落在 `.runtime/` 下面。
-    fn work(&self) -> Result<PathBuf> {
+    pub(crate) fn work(&self) -> Result<PathBuf> {
         let path = std::path::absolute(self.path("work")?)
             .map_err(|error| Error::io("解析工作目录", &error))?;
         let inside = path.components().any(|part| part.as_os_str() == ".runtime")
@@ -108,8 +128,33 @@ impl Args {
         Ok(path)
     }
 
-    fn materials(&self) -> Result<Materials> {
-        Materials::load(&self.path("manuscripts")?)
+    pub(crate) fn materials(&self) -> Result<Materials> {
+        let whole = Materials::load(&self.path("manuscripts")?)?;
+        Ok(if self.narrow { whole.narrowed() } else { whole })
+    }
+
+    /// 分组名。
+    pub(crate) fn group(&self) -> Result<&str> {
+        let group = self.one("group")?;
+        if crate::materials::is_name(group) {
+            Ok(group)
+        } else {
+            Err(usage("分组名只许字母数字和 -_."))
+        }
+    }
+
+    fn extras(&self) -> Result<Extras> {
+        let read = |name| {
+            self.all(name)
+                .last()
+                .map(|path| read_pairs(path))
+                .transpose()
+        };
+        Ok(Extras {
+            rules: read("rules")?.unwrap_or_default(),
+            skills: read("skills")?.unwrap_or_default(),
+            given: None,
+        })
     }
 }
 
@@ -121,8 +166,8 @@ enum ChannelFile {
         endpoint: String,
         model: String,
         provider: String,
-        /// 放密钥的环境变量名。密钥本身不写进任何文件。
-        key_env: String,
+        /// 密钥的槽位名，先用 `tools/enroll-dev-credential.mjs` 登记。
+        slot: String,
         max_output_tokens: u32,
     },
     Cli {
@@ -133,7 +178,7 @@ enum ChannelFile {
 }
 
 /// 两样都有才开真实调用：`--real` 和内容等于计划指纹的授权标记。
-fn channel(args: &Args, plan: &Plan, work: &Path) -> Result<Channel> {
+async fn channel(args: &Args, vault: &Vault, plan: &Plan, work: &Path) -> Result<Channel> {
     if !args.real {
         if args.values.contains_key("channel") {
             return Err(usage("给了 --channel 但没给 --real，不知道要不要真发"));
@@ -171,7 +216,7 @@ fn channel(args: &Args, plan: &Plan, work: &Path) -> Result<Channel> {
             endpoint,
             model,
             provider,
-            key_env,
+            slot,
             max_output_tokens,
         } => Channel::Http {
             format: match format.as_str() {
@@ -182,7 +227,7 @@ fn channel(args: &Args, plan: &Plan, work: &Path) -> Result<Channel> {
             endpoint,
             model,
             provider,
-            key: Secret::new(std::env::var(&key_env).map_err(|_| usage("放密钥的环境变量没有设"))?),
+            key: keys::secret(vault, &slot).await?,
             max_output_tokens,
         },
         ChannelFile::Cli {
@@ -204,8 +249,25 @@ fn channel(args: &Args, plan: &Plan, work: &Path) -> Result<Channel> {
     })
 }
 
-fn engine(args: &Args, plan: &Plan, work: &Path, group: &str, version: u32) -> Result<Engine> {
-    let channel = channel(args, plan, work)?;
+pub(crate) async fn engine(
+    args: &Args,
+    vault: &Vault,
+    plan: &Plan,
+    work: &Path,
+    group: &str,
+    version: u32,
+) -> Result<Engine> {
+    let channel = channel(args, vault, plan, work).await?;
+    open_engine(args, channel, work, group, version)
+}
+
+pub(crate) fn open_engine(
+    args: &Args,
+    channel: Channel,
+    work: &Path,
+    group: &str,
+    version: u32,
+) -> Result<Engine> {
     // 回放的应答永远不能被当成真实应答复用。
     let mode = if args.real { "real" } else { "replay" };
     let ledger = FileLedger::open(work)?;
@@ -225,7 +287,7 @@ fn engine(args: &Args, plan: &Plan, work: &Path, group: &str, version: u32) -> R
 
 /// 结果键不含服务商和模型，所以一个分组只许用一个配方、一个通道、一个模型，
 /// 不然换了模型会拿到旧模型的应答。第一次调用前就钉住。
-fn pin_group(work: &Path, group: &str, recipe: &str, engine: &Engine) -> Result<()> {
+pub(crate) fn pin_group(work: &Path, group: &str, recipe: &str, engine: &Engine) -> Result<()> {
     let now = crate::digest(&format!("{recipe} {:?}", engine.channel.identity()));
     let path = work.join(format!("group-{group}.lock"));
     match fs::read_to_string(&path) {
@@ -236,7 +298,7 @@ fn pin_group(work: &Path, group: &str, recipe: &str, engine: &Engine) -> Result<
 }
 
 /// 这次试验整链的级别。复用了旧结果又不知道当时的级别，就写“未知”。
-fn level(engine: &Engine, earlier: Option<&str>) -> String {
+pub(crate) fn level(engine: &Engine, earlier: Option<&str>) -> String {
     match &engine.channel {
         Channel::Replay { player, .. } => {
             // 从不能当依据的到能当依据的排，取最前的那个。
@@ -308,25 +370,23 @@ fn planned(plan: &Plan, recipe: &str) -> Result<()> {
     }
 }
 
-async fn run_command(args: &Args) -> Result<()> {
+async fn run_command(args: &Args, vault: &Vault) -> Result<()> {
     let plan = Plan::read(&args.path("plan")?)?;
     let recipe = recipe::find(args.one("recipe")?)?;
     planned(&plan, &recipe.id)?;
-    let group = args.one("group")?;
-    if !crate::materials::is_name(group) {
-        return Err(usage("分组名只许字母数字和 -_."));
-    }
-    let repeats: u32 = match args.all("repeats").last() {
-        Some(n) => n.parse().map_err(|_| usage("--repeats 要是数"))?,
-        None => 3,
-    };
+    let group = args.group()?;
+    let repeats: u32 = args.number("repeats", 3)?;
     let materials = args.materials()?;
-    let mut extras = Extras::default();
-    if let Some(path) = args.all("rules").last() {
-        extras.rules = read_pairs(path)?;
-    }
-    if let Some(path) = args.all("skills").last() {
-        extras.skills = read_pairs(path)?;
+    let mut extras = args.extras()?;
+    let given = match args.all("from").last() {
+        Some(path) => Some(RunResult::read(Path::new(path))?),
+        None => None,
+    };
+    if given
+        .as_ref()
+        .is_some_and(|one| one.list_digest != materials.list_digest)
+    {
+        return Err(usage("--from 的那次试验用的不是同一份清单"));
     }
     let work = args.work()?;
     let locked_at = plan.lock(&work)?;
@@ -335,13 +395,18 @@ async fn run_command(args: &Args) -> Result<()> {
         .is_file()
         .then(|| RunResult::read(&saved))
         .transpose()?;
-    let mut engine = engine(args, &plan, &work, group, recipe.version)?;
+    let mut engine = engine(args, vault, &plan, &work, group, recipe.version).await?;
     pin_group(&work, group, &recipe.id, &engine)?;
     let mut runs = Vec::new();
     for repeat in 1..=repeats.max(1) {
         // 每次重复单独分组，不然第二遍会直接复用第一遍。
         let mode = if args.real { "real" } else { "replay" };
         engine.group = format!("{mode}:{group}:{repeat}");
+        if let Some(given) = &given {
+            let one = given.repeats.get(repeat as usize - 1);
+            let one = one.ok_or_else(|| usage("--from 的那次试验没跑这么多遍"))?;
+            extras.given = Some(one.findings.clone());
+        }
         runs.push(run::run_once(&mut engine, &recipe, &materials, &extras).await?);
     }
     let result = RunResult {
@@ -368,34 +433,44 @@ async fn run_command(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// 给裁判看的“已知的错”。
+pub(crate) fn described(item: &crate::materials::Item) -> String {
+    format!(
+        "“{}”被改成了“{}”。{}",
+        item.original, item.changed, item.expected
+    )
+}
+
+fn entry(materials: &Materials, id: String, finding: &Finding, known: Option<String>) -> PoolEntry {
+    let key = (finding.book.clone(), finding.variant.clone());
+    let paragraphs = materials.books.get(&key);
+    PoolEntry {
+        id,
+        paragraph_text: paragraphs
+            .and_then(|p| p.get(finding.paragraph))
+            .cloned()
+            .unwrap_or_default(),
+        quote: finding.quote.clone(),
+        category: finding.category.clone(),
+        known,
+    }
+}
+
 /// 把几次试验里要裁判的东西混在一起、去掉出处，写到工作目录里：
 /// 每一对（发现, 埋错）问“是不是这处”，没配上的问“算什么”。判过的不再问。
 fn pool_command(args: &Args) -> Result<()> {
     let materials = args.materials()?;
     let said = judgments(args)?;
+    let limit: usize = args.number("limit", usize::MAX)?;
     let mut entries = BTreeMap::new();
     for path in args.all("result") {
         let result = RunResult::read(Path::new(path))?;
+        // 编号是摘要，按它的次序取前几条就是随机抽。
+        let mut waiting = BTreeMap::new();
         for one in &result.repeats {
             let scored = score(&materials.items, &one.findings, &said);
             let mut add = |id: String, finding: &Finding, known: Option<String>| {
-                let key = (finding.book.clone(), finding.variant.clone());
-                let text = materials
-                    .books
-                    .get(&key)
-                    .and_then(|p| p.get(finding.paragraph))
-                    .cloned()
-                    .unwrap_or_default();
-                entries.insert(
-                    id.clone(),
-                    PoolEntry {
-                        id,
-                        paragraph_text: text,
-                        quote: finding.quote.clone(),
-                        category: finding.category.clone(),
-                        known,
-                    },
-                );
+                entries.insert(id.clone(), entry(&materials, id, finding, known));
             };
             for finding in &one.findings {
                 for (_, item) in scored.candidates.iter().filter(|(f, _)| *f == finding.id) {
@@ -404,18 +479,17 @@ fn pool_command(args: &Args) -> Result<()> {
                         continue;
                     };
                     if !said.contains_key(&id) {
-                        let known = format!(
-                            "“{}”被改成了“{}”。{}",
-                            item.original, item.changed, item.expected
-                        );
-                        add(id, finding, Some(known));
+                        add(id, finding, Some(described(item)));
                     }
                 }
             }
             for finding in &scored.pending {
-                if !said.contains_key(&format!("pool:{}", finding.id)) {
-                    add(finding.id.clone(), finding, None);
-                }
+                waiting.insert(finding.id.clone(), finding.clone());
+            }
+        }
+        for (id, finding) in waiting.into_iter().take(limit) {
+            if !said.contains_key(&format!("pool:{id}")) {
+                entries.insert(id.clone(), entry(&materials, id, &finding, None));
             }
         }
     }
@@ -445,7 +519,7 @@ fn materials_command(args: &Args) -> Result<()> {
     Ok(())
 }
 
-async fn judge_command(args: &Args) -> Result<()> {
+async fn judge_command(args: &Args, vault: &Vault) -> Result<()> {
     let plan = Plan::read(&args.path("plan")?)?;
     planned(&plan, "judge")?;
     let work = args.work()?;
@@ -453,7 +527,7 @@ async fn judge_command(args: &Args) -> Result<()> {
     let text =
         fs::read_to_string(args.path("pool")?).map_err(|error| Error::io("读待判池", &error))?;
     let pool: Vec<PoolEntry> = serde_json::from_str(&text).map_err(|_| usage("待判池读不懂"))?;
-    let mut engine = engine(args, &plan, &work, "judge", 1)?;
+    let mut engine = engine(args, vault, &plan, &work, "judge", 1).await?;
     pin_group(&work, "judge", "judge", &engine)?;
     // 上一轮判过的留着。
     let path = work.join("judgments.json");
@@ -462,86 +536,142 @@ async fn judge_command(args: &Args) -> Result<()> {
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     said.extend(run::judge(&mut engine, &pool).await?);
+    fs::write(work.join("judge.level"), level(&engine, None))
+        .map_err(|error| Error::io("记裁判的级别", &error))?;
     report::save(&path, &said)
 }
 
-async fn update_command(args: &Args) -> Result<()> {
+/// 三遍里过半的判定算数。
+fn most(said: &[&str], is: impl Fn(&str) -> bool) -> bool {
+    said.iter().filter(|one| is(one)).count() * 2 > said.len()
+}
+
+async fn update_command(args: &Args, vault: &Vault) -> Result<()> {
     let plan = Plan::read(&args.path("plan")?)?;
-    let group = args.one("group")?;
-    if !crate::materials::is_name(group) {
-        return Err(usage("分组名只许字母数字和 -_."));
-    }
-    let old = read_paragraphs(&args.path("old")?)?;
-    let new = read_paragraphs(&args.path("new")?)?;
-    let written = fs::read_to_string(args.path("expected")?)
-        .map_err(|error| Error::io("读旧结论", &error))?;
-    let conclusions = update::parse_conclusions(&written)?;
-    let expected: BTreeMap<&str, &str> = conclusions
-        .iter()
-        .map(|c| (c.id.as_str(), c.expect.as_str()))
-        .collect();
+    let group = args.group()?;
+    let repeats: u32 = args.number("repeats", 3)?;
+    let pairs = offline::Pair::read_all(&args.path("pairs")?)?;
     // 两种问法都在计划里才开始，免得发了一半才发现。
-    for name in ["update-reread", "update-changes"] {
+    const ARMS: [&str; 2] = ["update-reread", "update-changes"];
+    for name in ARMS {
         planned(&plan, name)?;
     }
     let work = args.work()?;
     let locked_at = plan.lock(&work)?;
-    let (_, _, changed) = update::changes(&old, &new);
+    let label = |pair: &offline::Pair, id: &str| format!("{}.{id}", pair.id);
+    let all = || {
+        pairs.iter().flat_map(|pair| {
+            pair.conclusions
+                .iter()
+                .map(move |c| (label(pair, &c.id), c))
+        })
+    };
+    // 有争议的不计数，只列出来。
+    let expected: BTreeMap<String, &str> = all()
+        .filter(|(_, c)| !c.disputed)
+        .map(|(id, c)| (id, c.expect.as_str()))
+        .collect();
+    let mut metrics = vec![
+        report::metric("旧结论条数", expected.len(), "有争议的不在内"),
+        report::metric(
+            "有争议的条数",
+            all().count() - expected.len(),
+            "不计入漏掉、误改和总条数",
+        ),
+    ];
+    for pair in &pairs {
+        let (_, _, changed) = update::changes(&pair.old, &pair.new);
+        metrics.push(report::Metric {
+            key: pair.id.clone(),
+            ..report::metric("改动处数", changed, "新旧两稿段落配对")
+        });
+    }
+    let mut ids = BTreeMap::from([(
+        "有争议，不计数".to_owned(),
+        all()
+            .filter(|(_, c)| c.disputed)
+            .map(|(id, _)| id)
+            .collect(),
+    )]);
     let mut arms = Vec::new();
-    let mut metrics = vec![report::metric("改动处数", changed, "新旧两稿段落配对")];
-    let mut ids = BTreeMap::new();
     let mut levels = Vec::new();
     let mut first_call_at = None;
-    for name in ["update-reread", "update-changes"] {
+    for name in ARMS {
         let recipe = recipe::find(name)?;
-        let mut engine = engine(args, &plan, &work, group, recipe.version)?;
+        let mut engine = engine(args, vault, &plan, &work, group, recipe.version).await?;
         pin_group(&work, &format!("{group}.{name}"), name, &engine)?;
-        let (got, gap) =
-            update::update_once(&mut engine, &recipe, &conclusions, &old, &new).await?;
+        let mode = if args.real { "real" } else { "replay" };
+        let mut said: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        let (mut bad, mut failed, mut reread) = (0, 0, std::collections::BTreeSet::new());
+        for repeat in 1..=repeats.max(1) {
+            engine.group = format!("{mode}:{group}:{repeat}");
+            for pair in &pairs {
+                let got = update::update_once(
+                    &mut engine,
+                    &recipe,
+                    &pair.id,
+                    &pair.conclusions,
+                    &pair.old,
+                    &pair.new,
+                )
+                .await?;
+                bad += u64::from(got.bad_format);
+                failed += u64::from(got.failed);
+                let unsure = got.verdicts.values().filter(|v| **v == "依据不足").count();
+                if unsure * 3 > got.verdicts.len() {
+                    reread.insert(pair.id.clone());
+                }
+                for (id, verdict) in got.verdicts {
+                    said.entry(label(pair, &id)).or_default().push(verdict);
+                }
+            }
+        }
         levels.push(level(&engine, None));
         first_call_at = engine.ledger.first_call_at();
+        let listed = |pick: &dyn Fn(&str, &[&str]) -> bool| -> Vec<String> {
+            expected
+                .iter()
+                .filter(|(id, want)| pick(want, &said[*id]))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        let missed = listed(&|want, said| update::moved(want) && !most(said, update::moved));
+        let spoiled = listed(&|want, said| {
+            !update::moved(want) && most(said, |v| v == "修改" || v == "撤销")
+        });
+        let unsure = listed(&|want, said| !update::moved(want) && most(said, |v| v == "依据不足"));
+        let right = listed(&|want, said| update::moved(want) == most(said, update::moved));
         let mut push = |what: &str, value: serde_json::Value, basis: String| {
             metrics.push(report::Metric {
                 key: name.to_owned(),
                 ..report::metric(what, value, basis)
             });
         };
-        let listed = |wrong: &dyn Fn(&str, &str) -> bool| -> Vec<String> {
-            got.iter()
-                .filter(|(id, said)| wrong(expected[id.as_str()], said))
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        let missed = listed(&|want, said| want != "维持" && said == "维持");
-        let spoiled = listed(&|want, said| want == "维持" && (said == "修改" || said == "撤销"));
-        let unsure = listed(&|want, said| said == "依据不足" && want != said);
-        let basis = format!("旧结论 {} 条", got.len());
+        let basis = format!(
+            "旧结论 {} 条，只看动没动，{repeats} 遍过半才算",
+            expected.len()
+        );
         push("漏掉的变化", missed.len().into(), basis.clone());
         push("误改的旧结论", spoiled.len().into(), basis.clone());
-        push("依据不足", unsure.len().into(), basis.clone());
-        let retried = "重问一次仍坏才记".to_owned();
-        push("格式坏记缺口数", u64::from(gap).into(), retried);
-        let insufficient = got.values().filter(|said| **said == "依据不足").count();
+        push("没变却说依据不足", unsure.len().into(), basis);
+        push("格式坏记缺口数", bad.into(), "重问一次仍坏才记".into());
         push(
-            "建议重新通读",
-            if insufficient * 3 > got.len() {
-                "是"
-            } else {
-                "否"
-            }
-            .into(),
-            format!("依据不足 {insufficient} 条，超过三分之一才建议"),
+            "没拿到应答的次数",
+            failed.into(),
+            "按依据不足算，旧结论不动".into(),
+        );
+        push(
+            "建议重新通读的对数",
+            reread.len().into(),
+            "一对里依据不足超过三分之一才建议".into(),
         );
         for one in report::usage(&engine, &work.join("usage.jsonl")) {
             push(&one.name, one.value, one.basis);
         }
         ids.insert(format!("{name} 漏掉"), missed);
         ids.insert(format!("{name} 误改"), spoiled);
-        arms.push(
-            listed(&|want, said| want == said)
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>(),
-        );
+        ids.insert(format!("{name} 建议重新通读"), reread.into_iter().collect());
+        arms.push(right.into_iter().collect::<std::collections::BTreeSet<_>>());
     }
     let weakest = levels
         .iter()
@@ -553,9 +683,9 @@ async fn update_command(args: &Args) -> Result<()> {
     out.metrics = metrics;
     out.ids = ids;
     // 把每条旧结论当一个条目，两种问法成对比。
-    let items: Vec<crate::materials::Item> = conclusions
-        .iter()
-        .map(|c| crate::materials::Item::conclusion(&c.id))
+    let items: Vec<crate::materials::Item> = expected
+        .keys()
+        .map(|id| crate::materials::Item::conclusion(id))
         .collect();
     let side = Sides {
         label: "重新通读→按改动更新".into(),
@@ -572,7 +702,7 @@ async fn update_command(args: &Args) -> Result<()> {
     )
 }
 
-async fn dispatch(words: Vec<String>) -> Result<()> {
+async fn dispatch(words: Vec<String>, vault: &Vault) -> Result<()> {
     let Some((command, rest)) = words.split_first() else {
         println!("{USAGE}");
         return Ok(());
@@ -590,7 +720,23 @@ async fn dispatch(words: Vec<String>) -> Result<()> {
             println!("{}", plan.digest());
             Ok(())
         }
-        "run" => run_command(&args).await,
+        "run" => run_command(&args, vault).await,
+        "forecast" => {
+            forecast::run(
+                &args.work()?,
+                &recipe::find(args.one("recipe")?)?,
+                &args.materials()?,
+                &args.extras()?,
+            )
+            .await
+        }
+        "capacity" => probe::capacity_command(&args, vault).await,
+        "client" => probe::client_command(&args, vault).await,
+        "blind" => blind::blind_command(&args),
+        "unblind" => blind::unblind_command(&args),
+        "known" => blind::known_command(&args),
+        "agree" => blind::agree_command(&args),
+        "offline" => offline::command(&args),
         "report" => {
             let result = RunResult::read(&args.path("result")?)?;
             let report = report::run_report(&args.materials()?, &result, &judgments(&args)?)?;
@@ -611,14 +757,21 @@ async fn dispatch(words: Vec<String>) -> Result<()> {
                     ))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let report = report::compare_report(&args.materials()?, &pairs, &judgments(&args)?)?;
+            let scope = match args.all("scope").last().map(String::as_str) {
+                None => Scope::All,
+                Some("cross") => Scope::Cross,
+                Some("local") => Scope::Local,
+                Some(_) => return Err(usage("--scope 只认 cross 或 local")),
+            };
+            let materials = args.materials()?;
+            let report = report::compare_report(&materials, &pairs, &judgments(&args)?, scope)?;
             let name = format!("compare-{}.json", report.groups.join("-"));
             report::save(&args.path("out")?.join(name), &report)
         }
         "pool" => pool_command(&args),
         "materials" => materials_command(&args),
-        "judge" => judge_command(&args).await,
-        "update" => update_command(&args).await,
+        "judge" => judge_command(&args, vault).await,
+        "update" => update_command(&args, vault).await,
         "repeats" => {
             let report = repeats::run(&args.work()?).await?;
             report::save(&args.path("out")?.join("repeats.json"), &report)
@@ -653,11 +806,28 @@ pub fn main(words: Vec<String>) -> ExitCode {
         .enable_all()
         .build();
     let done = match runtime {
-        Ok(runtime) => runtime.block_on(dispatch(words)),
+        Ok(runtime) => runtime.block_on(async {
+            // 一个进程只开一个保险箱。
+            let vault = Vault::system();
+            if words.first().is_some_and(|word| word == "key-status") {
+                let args = Args::read(&words[1..])?;
+                let slot = args.one("slot")?;
+                let said = if keys::hosted() {
+                    keys::Said::Unavailable
+                } else {
+                    keys::status(&vault, slot).await
+                };
+                // 屏幕上只有三个词里的一个，不可用时退出码不是零。
+                println!("{}", said.word());
+                return Ok(said != keys::Said::Unavailable);
+            }
+            dispatch(words, &vault).await.map(|()| true)
+        }),
         Err(error) => Err(Error::io("启动", &error)),
     };
     match done {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE

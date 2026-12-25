@@ -23,6 +23,22 @@ pub struct Conclusion {
     pub paragraphs: Vec<usize>,
     /// 应当怎样判。只用来对答案，不给模型看。
     pub expect: String,
+    /// 应判有争议，不计数。
+    pub disputed: bool,
+}
+
+/// 一次更新的结果。
+pub struct Updated {
+    pub verdicts: BTreeMap<String, &'static str>,
+    /// 重问一次仍读不懂。
+    pub bad_format: bool,
+    /// 没拿到应答。
+    pub failed: bool,
+}
+
+/// 算分只看动没动：“修改”“撤销”“依据不足”的分别，两个人判也常常不一样。
+pub fn moved(verdict: &str) -> bool {
+    verdict != "维持"
 }
 
 /// 读 `<编号>.expected.json`。
@@ -58,6 +74,8 @@ pub fn parse_conclusions(written: &str) -> Result<Vec<Conclusion>> {
                     .filter_map(|p| Some(p.as_u64()? as usize))
                     .collect(),
                 expect: expect.to_owned(),
+                // 旧夹具没有这一项，当作没有争议。
+                disputed: one[fields::DISPUTED].as_bool().unwrap_or(false),
             })
         })
         .collect()
@@ -147,10 +165,11 @@ pub fn settle(
 pub async fn update_once(
     engine: &mut Engine,
     recipe: &Recipe,
+    tag: &str,
     conclusions: &[Conclusion],
     old: &[String],
     new: &[String],
-) -> Result<(BTreeMap<String, &'static str>, bool)> {
+) -> Result<Updated> {
     let step = &recipe.steps[0];
     let (changed, touched, _) = changes(old, new);
     let body = if step.prompt == "update_reread" {
@@ -171,7 +190,7 @@ pub async fn update_once(
         .collect();
     let job = Job {
         kind: step.prompt.replace('_', "-"),
-        target: "conclusions".into(),
+        target: tag.to_owned(),
         fixed: prompt(&step.prompt)?.to_owned(),
         text: format!("【旧结论】\n{listed}{body}"),
         windows: vec![body],
@@ -182,19 +201,17 @@ pub async fn update_once(
     let (reply, good) = engine
         .call_checked(&job, |text| readable(text, "判定"))
         .await?;
-    let answered = match reply {
-        Reply::Text(text) | Reply::Reused(text) | Reply::Truncated(text) => text,
-        _ => {
-            return Err(Error::new(
-                "LAB_NO_ANSWER",
-                "这次更新没拿到结果，旧结论不动",
-                "看发送登记里的原因；结果不明的不重发",
-            ));
-        }
+    // 没拿到应答、重问仍坏的都是缺口：按漏答算，全部依据不足，旧结论不动。
+    let (answered, failed) = match reply {
+        Reply::Text(text) | Reply::Reused(text) | Reply::Truncated(text) => (text, false),
+        _ => (String::new(), true),
     };
-    // 重问仍坏就是缺口：按漏答算，全部依据不足，旧结论不动。
     let answered = if good { answered } else { String::new() };
-    Ok((settle(conclusions, &answered, new, &touched), !good))
+    Ok(Updated {
+        verdicts: settle(conclusions, &answered, new, &touched),
+        bad_format: !good,
+        failed,
+    })
 }
 
 #[cfg(test)]
@@ -211,6 +228,7 @@ mod tests {
             .collect();
         let written = serde_json::json!({ "conclusions": listed }).to_string();
         let conclusions = parse_conclusions(&written).unwrap();
+        assert!(conclusions.iter().all(|c| !c.disputed), "没写就是没争议");
         let old: Vec<String> = ["他今年三十岁，住在河东。", "门外种着两棵树。"]
             .map(String::from)
             .into();

@@ -13,12 +13,14 @@ use serde_json::{Value, json};
 use crate::{
     Error, Result, digest,
     engine::Engine,
-    fields,
+    fields::{self, GAP_OVERSTATED},
     materials::{Item, Materials, read_paragraphs},
-    recipe::PROMPTS,
+    recipe::{self, PROMPTS, Unit},
     run::RunOutput,
     score::{Judgments, Scored, majority, score},
-    stats::{Paired, cluster_bootstrap, exact_interval, holm, mcnemar_exact, needed_items},
+    stats::{
+        Paired, calibrate, cluster_bootstrap, exact_interval, holm, mcnemar_exact, needed_items,
+    },
 };
 
 pub const FORMAT: &str = "ai7.trial/1";
@@ -304,7 +306,17 @@ pub fn run_report(
     report.recipes = vec![format!("{}@{}", result.recipe, result.version)];
     report.metrics = result.usage.clone();
     let basis = |n: usize| format!("清单 {n} 条，{repeats} 次运行过半才算");
-    for ((set, source), items) in slices(&materials.items) {
+    // 打分和成文的交稿不找错，没有找回率可说，免得写出一堆零。
+    let finds = recipe::find(&result.recipe).is_ok_and(|one| {
+        let other = |s: &recipe::Step| s.unit == Unit::Draft || s.prompt.starts_with("score_");
+        !one.steps.iter().any(other)
+    });
+    let listed = if finds {
+        slices(&materials.items)
+    } else {
+        BTreeMap::new()
+    };
+    for ((set, source), items) in listed {
         let mut push = |name: &str, key: String, value: Value, basis: String| {
             report.metrics.push(Metric {
                 set: set.into(),
@@ -330,7 +342,9 @@ pub fn run_report(
             ] {
                 groups.entry((name, key)).or_default().push(item);
             }
-            if let Some(gap) = &item.gap {
+            if let Some(gap) = &item.gap
+                && !GAP_OVERSTATED.contains(&item.id.as_str())
+            {
                 groups
                     .entry(("找回率·两端间隔", gap.clone()))
                     .or_default()
@@ -339,8 +353,13 @@ pub fn run_report(
         }
         for ((name, key), group) in groups {
             let n = group.len();
-            let value = round(found(&group, &hits) as f64 / n as f64);
-            push(name, key, value, basis(n));
+            let caught = found(&group, &hits);
+            // 远的条数太少，只列数，不算比例。
+            if name == "找回率·两端间隔" && key == "远" {
+                push("找回条数·两端间隔", key, json!(caught), basis(n));
+                continue;
+            }
+            push(name, key, round(caught as f64 / n as f64), basis(n));
         }
         let cross: Vec<&&Item> = planted.iter().copied().filter(|i| i.cross).collect();
         if !cross.is_empty() {
@@ -409,7 +428,25 @@ pub fn run_report(
     report
         .metrics
         .push(metric("配对方式", matched, "有没有给裁判结论"));
-    judged(materials, &runs, judgments, &mut report);
+    if finds {
+        judged(materials, &runs, judgments, &mut report);
+        confidence(result, &runs, judgments, &mut report);
+    }
+    let mut quotes: BTreeMap<&String, u64> = BTreeMap::new();
+    for (form, count) in result.repeats.iter().flat_map(|run| &run.quotes) {
+        *quotes.entry(form).or_default() += count;
+    }
+    for (form, count) in quotes {
+        report.metrics.push(Metric {
+            key: form.clone(),
+            ..metric("引文对上的方式", count, format!("{repeats} 次运行合计"))
+        });
+    }
+    let drafts: usize = result.repeats.iter().map(|run| run.drafts.len()).sum();
+    if drafts > 0 {
+        let basis = "正文只留在工作目录里";
+        report.metrics.push(metric("交稿份数", drafts, basis));
+    }
     let scores: BTreeMap<&String, Vec<f64>> = result
         .repeats
         .iter()
@@ -434,12 +471,7 @@ pub fn run_report(
 
 /// 待判全部判完，才给误报数和精确率。
 fn judged(materials: &Materials, runs: &[Scored], judgments: &Judgments, report: &mut Report) {
-    let chars: usize = materials
-        .books
-        .values()
-        .flatten()
-        .map(|p| p.chars().count())
-        .sum();
+    let chars = materials.chars();
     let (mut wrong, mut real, mut either, mut all, mut hits) = (0, 0, 0, 0, 0);
     let mut unjudged = 0;
     for run in runs {
@@ -475,6 +507,75 @@ fn judged(materials: &Materials, runs: &[Scored], judgments: &Judgments, report:
     report
         .metrics
         .push(metric("精确率", value(precision), basis));
+    // 只判了抽样的一部分时，按抽中的比例推全部，另给一个数。
+    let sampled = wrong + real + either;
+    if unjudged > 0 && sampled > 0 {
+        let scale = (sampled + unjudged) as f64 / sampled as f64;
+        let (wrong, real) = (wrong as f64 * scale, real as f64 * scale);
+        let traps: u64 = runs.iter().map(|run| run.traps.len() as u64).sum();
+        let right = hits as f64 + real;
+        report.metrics.push(metric(
+            "精确率·抽样",
+            round(right / (right + wrong + traps as f64).max(1.0)),
+            format!(
+                "待判里判了 {sampled} 条，按比例推到 {} 条",
+                sampled + unjudged
+            ),
+        ));
+    }
+}
+
+/// 模型说的高、中、低，实际各对多少（调研 06 §3.7）。没判过的发现不算。
+fn confidence(result: &RunResult, runs: &[Scored], judgments: &Judgments, report: &mut Report) {
+    const LEVELS: [&str; 3] = ["高", "中", "低"];
+    let mut seen = BTreeSet::new();
+    let mut counts = [(0, 0); 3];
+    for (run, scored) in result.repeats.iter().zip(runs) {
+        for finding in &run.findings {
+            let Some(level) = LEVELS.iter().position(|one| *one == finding.confidence) else {
+                continue;
+            };
+            let right = if scored.right.contains(&finding.id) {
+                true
+            } else if scored.wrong.contains(&finding.id) {
+                false
+            } else {
+                match judgments
+                    .get(&format!("pool:{}", finding.id))
+                    .map(String::as_str)
+                {
+                    Some("真问题") => true,
+                    Some("误报") => false,
+                    _ => continue,
+                }
+            };
+            // 几遍里同一处同一档只算一次。
+            if seen.insert((finding.id.clone(), level)) {
+                counts[level].0 += u64::from(right);
+                counts[level].1 += 1;
+            }
+        }
+    }
+    let Some(found) = calibrate(&counts) else {
+        return;
+    };
+    for ((level, (right, total)), p) in LEVELS.iter().zip(counts).zip(found.levels) {
+        let mut push = |name: &str, value: Value| {
+            report.metrics.push(Metric {
+                key: (*level).to_owned(),
+                ..metric(
+                    name,
+                    value,
+                    format!("判得出对错的 {total} 条里对了 {right} 条"),
+                )
+            });
+        };
+        push("把握·条数", json!(total));
+        push("把握·校准后对的比例", round(p));
+    }
+    let basis = "小于零才说明把握比“一律报平均数”有用";
+    let gain = round(found.brier - found.flat_brier);
+    report.metrics.push(metric("把握·Brier 之差", gain, basis));
 }
 
 /// 一对要比的：同一清单上的两次试验。
@@ -622,11 +723,30 @@ pub fn write_comparisons(report: &mut Report, groups: &[((String, String), Vec<S
     }
 }
 
+/// 拿哪些埋错来比。陷阱总是都算。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Cross,
+    Local,
+}
+
+impl Scope {
+    fn takes(self, item: &Item) -> bool {
+        match self {
+            Self::All => true,
+            Self::Cross => item.trap || item.cross,
+            Self::Local => item.trap || !item.cross,
+        }
+    }
+}
+
 /// 多对试验两两比。每对给（第一种, 第二种）。
 pub fn compare_report(
     materials: &Materials,
     pairs: &[(RunResult, RunResult)],
     judgments: &Judgments,
+    scope: Scope,
 ) -> Result<Report> {
     let Some((first, _)) = pairs.first() else {
         return Err(Error::new("LAB_USAGE", "没有要比的", "给 --pair"));
@@ -675,7 +795,11 @@ pub fn compare_report(
         };
         let (hits_a, hits_b) = (pick(&runs_a, |r| &r.hits), pick(&runs_b, |r| &r.hits));
         let (traps_a, traps_b) = (pick(&runs_a, |r| &r.traps), pick(&runs_b, |r| &r.traps));
-        for ((set, source), items) in slices(&materials.items) {
+        for ((set, source), mut items) in slices(&materials.items) {
+            items.retain(|item| scope.takes(item));
+            if items.iter().all(|item| item.trap) {
+                continue;
+            }
             let caught =
                 |traps: &BTreeSet<String>| items.iter().filter(|i| traps.contains(&i.id)).count();
             let side = Sides {

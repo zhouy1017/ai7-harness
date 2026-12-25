@@ -11,9 +11,12 @@ use crate::{
 
 const MODEL: &str = "fake-model";
 
+const SLOT: &str = "opencode-go";
+
 struct Bench {
     root: PathBuf,
     fake: Fake,
+    vault: Vault,
 }
 
 fn write(path: &Path, text: &str) {
@@ -22,7 +25,7 @@ fn write(path: &Path, text: &str) {
 }
 
 impl Bench {
-    fn new() -> Self {
+    async fn new() -> Self {
         let answer = json!({
             "发现": [{"段": 1, "引文": "知到", "改为": "知道", "处理": "应改", "类别": "A", "把握": "低"}],
             "记录": "账",
@@ -65,8 +68,7 @@ impl Bench {
             &root.join("channel.json"),
             &json!({
                 "track": "http", "format": "chat", "endpoint": fake.endpoint, "model": MODEL,
-                // 借一个一定存在的变量当假密钥。
-                "provider": "fake", "key_env": "AI7_TASK_ID", "max_output_tokens": 100,
+                "provider": "fake", "slot": SLOT, "max_output_tokens": 100,
             })
             .to_string(),
         );
@@ -74,7 +76,8 @@ impl Bench {
             &root.join("rules.jsonl"),
             "{\"id\":\"r1\",\"text\":\"数字要一致\"}\n",
         );
-        Self { root, fake }
+        let vault = keys::tests::vault_with(SLOT).await;
+        Self { root, fake, vault }
     }
 
     fn at(&self, name: &str) -> String {
@@ -93,10 +96,14 @@ impl Bench {
     async fn go(&self, command: &str, extra: &[&str]) -> Result<()> {
         let mut words = vec![command.to_owned()];
         words.extend(extra.iter().map(|s| s.to_string()));
-        dispatch(words).await
+        dispatch(words, &self.vault).await
     }
 
     async fn run(&self, recipe: &str, group: &str, real: bool) -> Result<()> {
+        self.run_with(recipe, group, real, &[]).await
+    }
+
+    async fn run_with(&self, recipe: &str, group: &str, real: bool, more: &[&str]) -> Result<()> {
         let paths = [
             self.at("plan.json"),
             self.at("books"),
@@ -127,7 +134,15 @@ impl Bench {
         if real {
             words.extend(["--real", "--channel", channel]);
         }
+        words.extend(more);
         self.go("run", &words).await
+    }
+
+    fn point_channel_at_fake(&self) {
+        let path = self.root.join("channel.json");
+        let mut channel: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        channel["endpoint"] = self.fake.endpoint.clone().into();
+        write(&path, &channel.to_string());
     }
 
     fn result(&self, group: &str) -> RunResult {
@@ -137,7 +152,7 @@ impl Bench {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn real_calls_stay_closed_without_both_switch_and_mark() {
-    let bench = Bench::new();
+    let bench = Bench::new().await;
     // 什么开关都没有。
     assert_eq!(
         bench.run("read-a", "g", false).await.unwrap_err().code,
@@ -165,20 +180,22 @@ async fn real_calls_stay_closed_without_both_switch_and_mark() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_recipe_runs_and_a_rerun_sends_nothing() {
-    let bench = Bench::new();
+    let bench = Bench::new().await;
     bench.authorize();
     let ids: Vec<String> = recipe::all()
         .unwrap()
         .into_iter()
         .map(|r| r.id)
-        .filter(|id| !id.starts_with("update") && id != "judge")
+        .filter(|id| !id.starts_with("update") && id != "judge" && id != "votes-3")
         .collect();
     for id in &ids {
         bench.run(id, id, true).await.unwrap();
         let result = bench.result(id);
         assert_eq!(result.repeats.len(), 3, "{id}");
         assert!(result.repeats.iter().all(|r| r.bad_format == 0), "{id}");
-        if !id.starts_with("score") {
+        if id.ends_with("-ours") || id.ends_with("-native") {
+            assert_eq!(result.repeats[0].drafts.len(), 1, "{id}");
+        } else if !id.starts_with("score") {
             assert!(!result.repeats[0].findings.is_empty(), "{id}");
         }
     }
@@ -191,9 +208,19 @@ async fn every_recipe_runs_and_a_rerun_sends_nothing() {
         let found = &bench.result(id).repeats[0].findings;
         assert!(found.iter().any(|f| f.other.is_some()), "{id}");
     }
-    // 不加票 1 次；加票的拿不准再问，过半即止：1 + 1。三遍。
+    // 不加票的一遍 1 次。加票的接着它的发现往下问，过半即止，一遍只多 1 次。
     let sends = |id: &str| bench.result(id).usage[0].value.as_u64().unwrap();
-    assert_eq!((sends("votes-1"), sends("votes-3")), (3, 6));
+    let bare = bench.run("votes-3", "votes-3", true).await.unwrap_err();
+    assert_eq!(bare.code, "LAB_NO_ATTACHMENT", "没给第一票不许开始");
+    let first = bench.work().join("result-votes-1.json");
+    let first = first.to_string_lossy().into_owned();
+    let from = ["--from", first.as_str()];
+    bench
+        .run_with("votes-3", "votes-3", true, &from)
+        .await
+        .unwrap();
+    assert_eq!((sends("votes-1"), sends("votes-3")), (3, 3));
+    assert!(!bench.result("votes-3").repeats[0].findings.is_empty());
 
     let before = bench.fake.count();
     bench.run("read-a", "read-a", true).await.unwrap();
@@ -269,74 +296,149 @@ async fn every_recipe_runs_and_a_rerun_sends_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn updating_by_changes_is_compared_with_rereading() {
-    let bench = Bench::new();
+    let bench = Bench::new().await;
     bench.authorize();
     write(
-        &bench.root.join("old.txt"),
+        &bench.root.join("pairs/P2-old.txt"),
         "他知道自己三十岁。\n后来他说自己三十岁。\n",
     );
     write(
-        &bench.root.join("new.txt"),
+        &bench.root.join("pairs/P2-new.txt"),
         "他知道自己三十岁。\n后来他说自己四十岁。\n",
     );
+    // C2 有争议：假应答没提它，照规矩算依据不足，但不许数进去。
     write(
-        &bench.root.join("P2.expected.json"),
-        &json!({"conclusions": [
+        &bench.root.join("pairs/P2.expected.json"),
+        &json!({"new_to_old": [[0], [1]], "conclusions": [
             {"id": "C1", "text": "年龄一致", "old_paras": [1], "verdict": "修改"},
+            {"id": "C2", "text": "说了两次", "old_paras": [0], "verdict": "维持", "disputed": true},
         ]})
         .to_string(),
     );
-    let paths = [
-        "plan.json",
-        "old.txt",
-        "new.txt",
-        "P2.expected.json",
-        ".runtime/work",
-        "out",
-        "channel.json",
-    ]
-    .map(|name| bench.at(name));
-    let [plan, old, new, expected, work, out, channel] = paths.each_ref().map(String::as_str);
-    bench
-        .go(
-            "update",
-            &[
-                "--group",
-                "u",
-                "--plan",
-                plan,
-                "--old",
-                old,
-                "--new",
-                new,
-                "--expected",
-                expected,
-                "--work",
-                work,
-                "--out",
-                out,
-                "--real",
-                "--channel",
-                channel,
-            ],
-        )
-        .await
-        .unwrap();
+    let paths =
+        ["plan.json", "pairs", ".runtime/work", "out", "channel.json"].map(|name| bench.at(name));
+    let [plan, pairs, work, out, channel] = paths.each_ref().map(String::as_str);
+    let words = [
+        "--group",
+        "u",
+        "--plan",
+        plan,
+        "--pairs",
+        pairs,
+        "--work",
+        work,
+        "--out",
+        out,
+        "--repeats",
+        "1",
+        "--real",
+        "--channel",
+        channel,
+    ];
+    bench.go("update", &words).await.unwrap();
     assert_eq!(bench.fake.count(), 2);
     let report: Value =
         serde_json::from_str(&fs::read_to_string(bench.root.join("out/update-u.json")).unwrap())
             .unwrap();
-    let missed = report["metrics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["name"] == "漏掉的变化")
-        .all(|m| m["value"] == 0);
-    assert!(missed);
+    let value = |name: &str| -> Vec<u64> {
+        let metrics = report["metrics"].as_array().unwrap().iter();
+        metrics
+            .filter(|m| m["name"] == name)
+            .map(|m| m["value"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(value("旧结论条数"), [1]);
+    assert_eq!(value("有争议的条数"), [1]);
+    assert_eq!(value("漏掉的变化"), [0, 0]);
+    assert_eq!(value("没变却说依据不足"), [0, 0]);
+    assert_eq!(report["ids"]["有争议，不计数"], json!(["P2.C2"]));
     assert!(
         report::check_dir(&bench.root.join("out"), &[])
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blind_review_goes_from_two_runs_to_a_tally() {
+    let bench = Bench::new().await;
+    bench.authorize();
+    let mut results = Vec::new();
+    for id in ["report-ours", "report-native"] {
+        bench
+            .run_with(id, id, true, &["--repeats", "1"])
+            .await
+            .unwrap();
+        results.push(bench.work().join(format!("result-{id}.json")));
+    }
+    let pair = format!("{},{}", results[0].display(), results[1].display());
+    let (plan, work, out) = (
+        bench.at("plan.json"),
+        bench.at(".runtime/work"),
+        bench.at("out"),
+    );
+    bench
+        .go("blind", &["--pair", &pair, "--work", &work])
+        .await
+        .unwrap();
+    assert!(bench.work().join("blind/index.html").is_file());
+    let said = [
+        "--said", "1平", "--plan", &plan, "--work", &work, "--out", &out,
+    ];
+    bench.go("unblind", &said).await.unwrap();
+    let report = fs::read_to_string(bench.root.join("out/blind.json")).unwrap();
+    assert!(report.contains("只验程序，不作质量结论") && !report.contains("证据不足"));
+    let problems = report::check_dir(&bench.root.join("out"), &[bench.root.join("books")]).unwrap();
+    assert_eq!(problems, Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sizes_are_tried_upwards_and_stop_at_the_first_loss() {
+    let mut bench = Bench::new().await;
+    // 假通道只装得下一次：第一次把记号全交回，第二次只交回开头的。
+    bench.fake = Fake::start(MODEL, |n, body| {
+        let marks: Vec<&str> = body
+            .split("〔记号 ")
+            .skip(1)
+            .filter_map(|rest| rest.get(..12))
+            .filter(|mark| mark.is_ascii())
+            .collect();
+        let kept = if n == 1 { marks.len() } else { 1 };
+        Answer::Text(json!({"记号": &marks[..kept]}).to_string())
+    })
+    .unwrap();
+    bench.point_channel_at_fake();
+    bench.authorize();
+    let paths =
+        ["plan.json", "books", ".runtime/work", "out", "channel.json"].map(|name| bench.at(name));
+    let [plan, books, work, out, channel] = paths.each_ref().map(String::as_str);
+    let words = [
+        "--group",
+        "c",
+        "--plan",
+        plan,
+        "--manuscripts",
+        books,
+        "--sizes",
+        "3000,1000,2000",
+        "--work",
+        work,
+        "--out",
+        out,
+        "--real",
+        "--channel",
+        channel,
+    ];
+    bench.go("capacity", &words).await.unwrap();
+    assert_eq!(bench.fake.count(), 2, "漏了就不再往上试");
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(bench.root.join("out/capacity-c.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["metrics"][0]["value"], 1000);
+    // 重跑拿不到新证据，要换分组。
+    assert_eq!(
+        bench.go("capacity", &words).await.unwrap_err().code,
+        "LAB_USAGE"
     );
 }
 
@@ -438,15 +540,12 @@ async fn a_client_that_dies_is_not_started_again() {
 /// 按给定顺序回应答，最后一个一直重复。
 /// 返回（第一次跑外发几次，记的缺口数，重启再跑外发几次）。
 async fn format_trial(replies: &'static [&'static str]) -> (usize, u64, usize) {
-    let mut bench = Bench::new();
+    let mut bench = Bench::new().await;
     bench.fake = Fake::start(MODEL, |n, _| {
         Answer::Text(replies[(n - 1).min(replies.len() - 1)].to_owned())
     })
     .unwrap();
-    let channel = fs::read_to_string(bench.root.join("channel.json")).unwrap();
-    let mut channel: Value = serde_json::from_str(&channel).unwrap();
-    channel["endpoint"] = bench.fake.endpoint.clone().into();
-    write(&bench.root.join("channel.json"), &channel.to_string());
+    bench.point_channel_at_fake();
     bench.authorize();
     let paths =
         ["plan.json", "books", ".runtime/work", "out", "channel.json"].map(|name| bench.at(name));

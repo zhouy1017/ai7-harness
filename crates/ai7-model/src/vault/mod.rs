@@ -17,12 +17,14 @@ use crate::http::Secret;
 #[cfg(test)]
 mod tests;
 
-/// 在系统保险箱里用的服务名。
-const SERVICE: &str = "ai7.api-key";
+/// 在系统保险箱里用的服务名、条目名和文字编码，都和 0.8.2 相同：升级上来的、用
+/// `tools/enroll-dev-credential.mjs` 登记的密钥，接着能用。改了任何一样，已经存着的就找不到了。
+const SERVICE: &str = "io.github.zhouy1017.ai7.model-service";
+const ENTRY: &str = "credential-reference:";
 const LIMIT: Duration = Duration::from_secs(5);
 const MAX_ACCOUNT: usize = 256;
-/// Windows 一条凭据最多 2560 字节。
-const MAX_SECRET: usize = 2048;
+/// Windows 一条凭据最多 2560 字节，一个字符占两字节。
+const MAX_SECRET: usize = 1280;
 
 /// 保险箱的错误。里面不带系统给的原始错误：那里面可能有密钥字节。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,11 +101,12 @@ struct Backend {
 impl Backend {
     fn entry(&self, account: &str) -> Result<Entry, VaultError> {
         let store = self.store.as_ref().ok_or(VaultError::Unavailable)?;
+        let name = format!("{ENTRY}{account}");
         if self.modifiers.is_empty() {
-            Entry::new_in_store(store, &self.service, account)
+            Entry::new_in_store(store, &self.service, &name)
         } else {
             let modifiers = self.modifiers.iter().map(|(k, v)| (*k, *v)).collect();
-            Entry::new_in_store_with_modifiers(store, &self.service, account, &modifiers)
+            Entry::new_in_store_with_modifiers(store, &self.service, &name, &modifiers)
         }
         .map_err(reason)
     }
@@ -277,16 +280,16 @@ fn looks_like_key(text: &str) -> bool {
 }
 
 fn read(entry: &Entry) -> Result<Secret, VaultError> {
-    let bytes = entry.get_secret().map_err(reason)?;
-    String::from_utf8(bytes)
-        .ok()
-        .filter(|text| looks_like_key(text))
-        .map(Secret)
-        .ok_or(VaultError::Damaged)
+    let text = entry.get_password().map_err(reason)?;
+    if looks_like_key(&text) {
+        Ok(Secret(text))
+    } else {
+        Err(VaultError::Damaged)
+    }
 }
 
 fn put(entry: &Entry, secret: &Secret) -> Result<(), VaultError> {
-    entry.set_secret(secret.0.as_bytes()).map_err(reason)
+    entry.set_password(&secret.0).map_err(reason)
 }
 
 /// 把适配库的错误归类。原始错误到此为止，不带出去也不打印。
