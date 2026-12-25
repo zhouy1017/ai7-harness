@@ -399,6 +399,7 @@ def pair_expected(pair, conclusions):
                 "old_paras": c["paras"],
                 "new_paras": [n for n, (origin, _) in enumerate(items) if set(origin) & set(c["paras"])],
                 "verdict": pair["verdicts"].get(c["id"], "维持"),
+                "disputed": c["id"] in pair.get("disputed", []),
             }
             for c in conclusions
         ],
@@ -503,6 +504,9 @@ def check():
         if not c["paras"] or not all(0 <= i < len(base(doc["base"]).paras) for i in c["paras"]):
             bad.append(f"{c['id']}：依据段号不对")
     for pair in pairs:
+        for cid in pair.get("disputed", []):
+            if cid not in known:
+                bad.append(f"{pair['id']} 的 disputed 里 {cid} 不认识")
         for cid, verdict in pair["verdicts"].items():
             if cid not in known or verdict not in ("维持", "修改", "撤销", "依据不足"):
                 bad.append(f"{pair['id']}：{cid} 的判定不对")
