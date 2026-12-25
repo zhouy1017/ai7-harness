@@ -566,7 +566,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import core:: && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-105.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-109",
@@ -590,11 +590,13 @@
       "read_only_refs": [
         "docs/0.9/plan.md#§R1",
         "docs/0.9/architecture.md#§启动",
-        "docs/0.9/verification.md#§快集与扩展边界"
+        "docs/0.9/verification.md#§快集与扩展边界",
+        "docs/0.9/srs/functions-a.md#§F-LIB-04",
+        "docs/0.9/trials/r0-windows.md#§定下的规则"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r1:: && cargo test --locked -p ai7-tests --test extended r1:: && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-109.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-300",
@@ -1489,7 +1491,8 @@
         "crates/ai7-legacy-import/src/reports/**",
         "tests/fast/legacy_reports/**",
         "crates/ai7-legacy-import/src/core/mod.rs",
-        "crates/ai7-legacy-import/src/core/report.rs"
+        "crates/ai7-legacy-import/src/core/report.rs",
+        "crates/ai7-legacy-import/src/core/old.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-11",
