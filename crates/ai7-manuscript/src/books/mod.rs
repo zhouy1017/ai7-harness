@@ -2,17 +2,23 @@
 //!
 //! 书名、卷次这类书目信息在本社库，稿件在书库。读本社库的和读书库的，各在说明里写着。
 
+mod catalog;
+
+pub use catalog::{
+    change_entry, create_empty, credits, people, removal_impact, rename_person, series, shelve,
+};
+
 use std::path::Path;
 
 pub use ai7_protocol::ops::library::BookStage as Stage;
 use ai7_protocol::{
-    error::{ErrorKind, NotFound, NotImplemented, ServiceError},
+    error::{ErrorKind, NotFound, ServiceError},
     ids::{BookId, ManuscriptId, SeriesId},
     message::{Area, DataVersion},
     ops::{
         library::{
             self, BookCredits, BookDetail, BookFilter, BookOrder, BookPerson, BookShelf,
-            BookSummary, PersonRole, ReadBooks,
+            BookSummary, Credited, PersonRole, ReadBooks,
         },
         manuscript::{Paragraph, ParagraphPage, ReadParagraphs},
     },
@@ -24,7 +30,7 @@ use ai7_store::{
     shelf::Shelf,
     unreadable,
 };
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
 use serde::Serialize;
 
 use crate::{
@@ -213,16 +219,16 @@ const BY_TITLE: &str = concat!(
 );
 const ONE: &str = concat!(book_columns!(), "WHERE b.id = ?1 AND b.state = 'ready'");
 
-/// 一页书目，读本社库。搜索、筛选和删掉的书由 T-206 做，在那以前照实说还没有做，不当成没有给。
+/// 一页书目，读本社库。
 pub fn page(
     library: &mut Connection,
     request: &ReadBooks,
 ) -> Result<(Page<BookSummary>, DataVersion), ServiceError> {
-    let narrowed = request.search.is_some() || request.filter != BookFilter::default();
-    if narrowed || request.shelf == BookShelf::Removed {
-        return Err(ErrorKind::NotImplemented(NotImplemented::Stub).into());
-    }
     let after = request.after.as_ref();
+    let search = catalog::needle(request.search.as_deref());
+    let narrowed = search.is_some()
+        || request.filter != BookFilter::default()
+        || request.shelf == BookShelf::Removed;
     let now = library.transaction().map_err(unreadable)?;
     let version = version(&now, None, Area::Catalog)?;
     let read = |row: &Row<'_>| Ok(read(row)?.summary);
@@ -230,33 +236,122 @@ pub fn page(
     let found = match request.order {
         BookOrder::Recent => {
             let key = |row: &Row<'_>| Ok((row.get::<_, i64>(9)?, row.get::<_, String>(0)?));
-            let sql = if after.is_some() {
-                NEXT_RECENT
+            let next = after
+                .map(|_| record::from(after, (0i64, String::new())))
+                .transpose()?;
+            let next = next.map(|(time, id)| vec![Value::from(time), Value::from(id)]);
+            let (sql, values) = if narrowed {
+                narrow(request, search, next)
             } else {
-                FIRST_RECENT
+                match next {
+                    Some(mut values) => {
+                        values.insert(0, Value::from(FETCH));
+                        (NEXT_RECENT.to_owned(), values)
+                    }
+                    None => (FIRST_RECENT.to_owned(), vec![Value::from(FETCH)]),
+                }
             };
-            let mut query = now.prepare_cached(sql).map_err(unreadable)?;
-            let rows = if after.is_some() {
-                let (time, id): (i64, String) = record::from(after, (0, String::new()))?;
-                query.query(params![FETCH, time, id])
-            } else {
-                query.query([FETCH])
-            };
-            record::page(rows.map_err(unreadable)?, read, key, none)?
+            let mut query = now.prepare_cached(&sql).map_err(unreadable)?;
+            let rows = query.query(params_from_iter(values)).map_err(unreadable)?;
+            record::page(rows, read, key, none)?
         }
         BookOrder::Title => {
             let text = |row: &Row<'_>, at: usize| row.get::<_, String>(at);
             let key = |row: &Row<'_>| Ok((text(row, 12)?, text(row, 2)?, text(row, 0)?));
             let first = (String::new(), String::new(), String::new());
             let (pinyin, title, id) = record::from(after, first)?;
-            let mut query = now.prepare_cached(BY_TITLE).map_err(unreadable)?;
-            let rows = query
-                .query(params![FETCH, pinyin, title, id])
-                .map_err(unreadable)?;
+            let next = vec![Value::from(pinyin), Value::from(title), Value::from(id)];
+            let (sql, values) = if narrowed {
+                narrow(request, search, Some(next))
+            } else {
+                let mut values = vec![Value::from(FETCH)];
+                values.extend(next);
+                (BY_TITLE.to_owned(), values)
+            };
+            let mut query = now.prepare_cached(&sql).map_err(unreadable)?;
+            let rows = query.query(params_from_iter(values)).map_err(unreadable)?;
             record::page(rows, read, key, none)?
         }
     };
     Ok((found, version))
+}
+
+/// 带搜索、筛选，或者要删掉的书时的查询。条件全给了就都要符合。
+fn narrow(
+    request: &ReadBooks,
+    search: Option<String>,
+    next: Option<Vec<Value>>,
+) -> (String, Vec<Value>) {
+    let mut values = Vec::new();
+    let mut bind = |value: Value| {
+        values.push(value);
+        format!("?{}", values.len())
+    };
+    let state = match request.shelf {
+        BookShelf::InUse => "ready",
+        BookShelf::Removed => "removed",
+    };
+    let mut sql = format!(
+        "{}WHERE b.state = {}",
+        book_columns!(),
+        bind(Value::from(state.to_owned()))
+    );
+    if let Some(next) = next {
+        let marks: Vec<_> = next.into_iter().map(&mut bind).collect();
+        sql += &match request.order {
+            BookOrder::Recent => format!(" AND (b.touched_at, b.id) < ({})", marks.join(", ")),
+            BookOrder::Title => {
+                format!(" AND (b.title_key, b.title, b.id) > ({})", marks.join(", "))
+            }
+        };
+    }
+    if let Some(search) = search {
+        let n = bind(Value::from(search));
+        sql += &format!(
+            " AND (instr(lower(b.title), {n}) > 0 OR instr(lower(coalesce(s.name, '')), {n}) > 0
+              OR instr(lower(coalesce(c.authors, '')), {n}) > 0
+              OR instr(lower(coalesce(c.editors, '')), {n}) > 0
+              OR b.id IN (SELECT w.book FROM book_people AS w
+                  WHERE w.role IN ('author', 'editor') AND w.person IN (
+                      SELECT id FROM people WHERE instr(lower(name), {n}) > 0
+                      UNION SELECT person FROM person_former_names
+                          WHERE instr(lower(name), {n}) > 0)))"
+        );
+    }
+    let BookFilter {
+        author,
+        editor,
+        series,
+    } = &request.filter;
+    for (who, role, column) in [(author, "author", "authors"), (editor, "editor", "editors")] {
+        match who {
+            Some(Credited::Person { person }) => {
+                let n = bind(Value::from(person.to_string()));
+                sql += &format!(
+                    " AND b.id IN
+                      (SELECT book FROM book_people WHERE role = '{role}' AND person = {n})"
+                );
+            }
+            Some(Credited::Text { text }) => {
+                let n = bind(Value::from(text.clone()));
+                sql += &format!(
+                    " AND b.id IN (SELECT book FROM book_credits WHERE {column} = {n})
+                      AND NOT EXISTS (SELECT 1 FROM book_people AS w
+                          WHERE w.book = b.id AND w.role = '{role}')"
+                );
+            }
+            None => {}
+        }
+    }
+    if let Some(series) = series {
+        sql += &format!(" AND b.series = {}", bind(Value::from(series.to_string())));
+    }
+    sql += match request.order {
+        BookOrder::Recent => " ORDER BY b.touched_at DESC, b.id DESC",
+        BookOrder::Title => " ORDER BY b.title_key, b.title, b.id",
+    };
+    sql += &format!(" LIMIT {}", bind(Value::from(FETCH)));
+    (sql, values)
 }
 
 /// 一本书的书目信息，读本社库。
@@ -377,6 +472,16 @@ fn only_book(found: rusqlite::Result<String>) -> Result<BookId, ServiceError> {
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[FIRST_RECENT, NEXT_RECENT, BY_TITLE, ONE, FIND];
+pub(crate) const QUERIES: &[&str] = &[
+    FIRST_RECENT,
+    NEXT_RECENT,
+    BY_TITLE,
+    ONE,
+    FIND,
+    catalog::QUERIES[0],
+];
 #[cfg(test)]
 pub(crate) const BOOK_QUERIES: &[&str] = &[FROM_PLACE, TOTAL];
+
+#[cfg(test)]
+mod tests;

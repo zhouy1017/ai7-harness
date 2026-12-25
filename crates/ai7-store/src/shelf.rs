@@ -91,7 +91,7 @@ impl Shelf {
         if let Some(open) = open.filter(|open| !open.cannot_open() && !open.closed()) {
             return open.clone();
         }
-        self.reopen(&mut books, book, |_| Ok(()))
+        self.reopen(&mut books, book, |_| Ok(()), |_| {})
     }
 
     /// 用 `incoming/` 里备好的那一份换掉这本书的库，再打开。马上返回，换没换成看
@@ -102,12 +102,22 @@ impl Shelf {
     pub fn replace_book(
         &self,
         book: BookId,
+        on: impl FnMut(Switching) + Send + 'static,
+    ) -> Arc<Store> {
+        self.replace_book_reporting(book, on, |_| {})
+    }
+
+    /// 和 [`replace_book`](Self::replace_book) 一样。换上来的是旧格式时，打开要升级，进度从
+    /// `upgrading` 报出来。
+    pub fn replace_book_reporting(
+        &self,
+        book: BookId,
         mut on: impl FnMut(Switching) + Send + 'static,
+        upgrading: impl FnMut(Stage) + Send + 'static,
     ) -> Arc<Store> {
         let mut books = self.books.lock().unwrap();
-        self.reopen(&mut books, book, move |dir| {
-            dir.switch(What::Book(book), &mut on)
-        })
+        let between = move |dir: &DataDir| dir.switch(What::Book(book), &mut on);
+        self.reopen(&mut books, book, between, upgrading)
     }
 
     /// 关掉这本书现在开着的，做完 `between` 再打开。关和换都在新库的写线程里做，不耽误别的书。
@@ -116,6 +126,7 @@ impl Shelf {
         books: &mut Option<HashMap<BookId, Arc<Store>>>,
         book: BookId,
         between: impl FnOnce(&DataDir) -> Result<(), ServiceError> + Send + 'static,
+        mut upgrading: impl FnMut(Stage) + Send + 'static,
     ) -> Arc<Store> {
         let dir = self.dir.clone();
         let Some(books) = books else {
@@ -129,7 +140,7 @@ impl Shelf {
                 old.close_for_good()?;
             }
             between(&dir)?;
-            dir.open_book(book, &mut |_| {})
+            dir.open_book(book, &mut upgrading)
         }));
         books.insert(book, store.clone());
         store
@@ -250,12 +261,28 @@ impl Shelf {
     /// 换到一半断了，下次占住数据目录时接着换完，所以要么全旧，要么全新。
     /// `originals/` 不换：同样内容同样名字，先把缺的放进去就行。
     pub fn replace_all(&self, on: &mut dyn FnMut(Switching)) -> Result<(), ServiceError> {
+        self.replace_all_if(|| Ok(()), on)
+    }
+
+    /// 和 [`replace_all`](Self::replace_all) 一样，全部关掉以后、换以前先做 `ready`：这时没有人在写，
+    /// 该从现在的库抄走的、该最后核对的，都放在这里。它报错就不换。
+    pub fn replace_all_if(
+        &self,
+        ready: impl FnOnce() -> Result<(), ServiceError>,
+        on: &mut dyn FnMut(Switching),
+    ) -> Result<(), ServiceError> {
         let books = self.books.lock().unwrap().take().unwrap_or_default();
         for book in books.values() {
             book.close_for_good()?;
         }
         self.library.close_for_good()?;
+        ready()?;
         self.dir.switch(What::Everything, on)
+    }
+
+    /// 整套换过（或者换到一半），这个 `Shelf` 已经不能用了，要重启服务。
+    pub fn closed(&self) -> bool {
+        self.books.lock().unwrap().is_none()
     }
 }
 
