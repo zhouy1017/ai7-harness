@@ -773,18 +773,15 @@ export class Session {
   }
 
   /**
-   * 读一部稿件的全部段落：先正文，正文里有注的号码，或者眼前留着没有号码的注文，才去读注。
+   * 读一部稿件的全部段落。脚注、尾注每次都读：正文里没有号码，也可能有留下的注文。
    * `first` 是已经读到的第一页。
    */
   async #readAll(first?: PageRead): Promise<Saved> {
-    const { editor } = this.#open ?? {};
-    const noted = editor?.paragraphs().some(({ part }) => part !== "body");
     for (;;) {
       const all: Shown[] = [];
       let version: DataVersion | undefined;
       let torn = false;
       for (const part of ["body", "footnote", "endnote"] as const) {
-        if (part !== "body" && !noted && !all.some(hasNote)) break;
         let count = 0;
         let total = 0;
         do {
@@ -938,9 +935,6 @@ type PageRead = {
   value: { total: number; paragraphs: Paragraph[] };
   version: DataVersion;
 };
-
-const hasNote = ({ anchors }: Shown): boolean =>
-  anchors.some(({ what }) => what === "note");
 
 function shown(
   { id, text, level, anchors, cell }: Paragraph,

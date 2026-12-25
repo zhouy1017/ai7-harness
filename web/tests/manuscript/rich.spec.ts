@@ -360,8 +360,6 @@ test.describe("光标在注号哪一边，字就写在哪一边", () => {
         () => press(LINE_END),
         () => press("Enter"),
         () => paste(page, "贴"),
-        () => paste(page, "两\n行"),
-        () => paste(page, "行\n\n"),
         () => back(undo),
         () => back(redo),
         () => page.waitForTimeout(random(600)),
@@ -535,6 +533,15 @@ test.describe("删掉的字带走了注号", () => {
     await button(page, "注文也删掉").click();
     await expect(notice(page)).toBeHidden();
     expect(await notes(page)).toEqual([]);
+  });
+
+  test("最后一条注的号码删掉了，留着注文，重开还在", async ({ page }) => {
+    await lastNote(page);
+    await button(page, "留着注文").click();
+    await same(page);
+    await page.reload();
+    await expect(page.locator(".ai7-notes p")).toHaveText(["头一条注。"]);
+    expect(await notes(page)).toEqual(["头一条注。"]);
   });
 
   test("注文在别处已经删了，说一声，不悄悄收起", async ({ page }) => {

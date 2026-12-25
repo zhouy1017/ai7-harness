@@ -54,6 +54,9 @@ test("没有草稿时，打开不多问服务一句", async ({ page }) => {
   expect(await reads(page)).toEqual([
     "system.status",
     "library.books",
+    // 正文、脚注、尾注各一页。
+    "manuscript.paragraphs",
+    "manuscript.paragraphs",
     "manuscript.paragraphs",
   ]);
 });
