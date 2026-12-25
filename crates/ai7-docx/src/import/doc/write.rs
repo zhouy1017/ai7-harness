@@ -153,6 +153,7 @@ fn properties(chars: &Chars) -> String {
 /// 段落属性里要用到的。
 #[derive(Default, Clone)]
 struct Para {
+    style: Option<u16>,
     outline: Option<u8>,
     list: Option<u16>,
     level: Option<u8>,
@@ -180,6 +181,8 @@ fn paragraph_properties(grpprl: &[u8], data: &[u8], para: &mut Para, deeper: boo
             0x244c => para.row_end |= byte == 1,
             0x2640 => para.outline = Some(byte),
             0x260a => para.level = Some(byte),
+            // 快速保存时换了段落样式。
+            0x4600 => para.style = u16_at(operand, 0).ok(),
             0x460b => para.list = u16_at(operand, 0).ok(),
             0xd608 => para.row = Some(row_shape(operand)),
             // 属性太长的放在 Data 里。
@@ -430,6 +433,7 @@ impl Writer {
                 );
                 paragraph_properties(patch, source.data, &mut para, false);
                 self.indirect += para.indirect;
+                let style = para.style.unwrap_or(style);
                 let mut mark = String::new();
                 for (name, revised) in [("ins", &chars.inserted), ("del", &chars.deleted)] {
                     if let Some(revised) = revised {
@@ -873,6 +877,40 @@ mod tests {
             })
             .collect();
         assert!(matches!(docx(&source), Err(ImportRefused::TooMuch)));
+    }
+
+    /// 只有自动编号、没打字的段：普通段和一级标题都要留下。
+    #[test]
+    fn a_number_only_paragraph_stays() {
+        const ORDINARY: &[u8] = &[0x0b, 0x46, 0x01, 0x00];
+        const HEADING: &[u8] = &[0x0b, 0x46, 0x01, 0x00, 0x40, 0x26, 0x00];
+        for grpprl in [ORDINARY, HEADING] {
+            let mut source = source("\r甲\r");
+            source.chapter_list(grpprl);
+            let loaded = read::read(&docx(&source).unwrap()).unwrap();
+            let laid = loaded.document.lay_out(View::Clean);
+            let found: Vec<_> = laid
+                .iter()
+                .map(|one| {
+                    let paragraph = &loaded.document.paragraphs[one.from[0]];
+                    (paragraph.numbering.as_deref(), one.text.as_str())
+                })
+                .collect();
+            assert_eq!(
+                found,
+                [(Some("第一章"), ""), (Some("第二章"), "甲")],
+                "{grpprl:?}"
+            );
+        }
+    }
+
+    /// 快速保存另记的段落样式要套上。
+    #[test]
+    fn a_style_changed_in_a_fast_save_is_applied() {
+        let mut source = source("甲\r");
+        source.patches = vec![(0..2, &[0x00, 0x46, 0x05, 0x00])];
+        let loaded = read::read(&docx(&source).unwrap()).unwrap();
+        assert_eq!(loaded.document.paragraphs[0].style.as_deref(), Some("s5"));
     }
 
     #[test]

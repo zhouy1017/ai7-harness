@@ -5,6 +5,7 @@ mod hostile;
 mod nothing_lost;
 mod old_doc;
 mod preview;
+mod round_three;
 mod round_two;
 
 use std::{fs, path::PathBuf};

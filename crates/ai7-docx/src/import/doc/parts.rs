@@ -624,6 +624,31 @@ impl<'a> Source<'a> {
 
 #[cfg(test)]
 impl Source<'static> {
+    /// 每一段都挂在“第%1章”这套自动编号上；`grpprl` 是各段的属性。
+    pub(super) fn chapter_list(&mut self, grpprl: &'static [u8]) {
+        let level = Level {
+            start: 1,
+            format: 39,
+            text: "第\0章".to_string(),
+            ..Default::default()
+        };
+        self.lists = vec![List {
+            id: 1,
+            levels: vec![level],
+        }];
+        self.numbered = vec![Numbered {
+            list: 0,
+            restarts: Vec::new(),
+            levels: Vec::new(),
+        }];
+        self.paragraphs = Runs(vec![Run {
+            from: 0,
+            to: self.units.len() as u32,
+            style: 0,
+            grpprl,
+        }]);
+    }
+
     /// 测试里拼的：只有正文，别的都空着。
     pub(super) fn plain(units: Vec<u16>, places: Vec<u32>) -> Self {
         let body = 0..units.len() as u32;

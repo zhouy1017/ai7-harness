@@ -125,15 +125,24 @@ fn runs(paragraph: &Paragraph) -> impl Iterator<Item = &Run> {
     })
 }
 
-/// 每处修订有没有删掉（移走）的字。
+/// 哪几处移动在移走的地方留着原来的字，稿件里就照原处放、挂一条说明。
+///
+/// 移走的字里有后来插入的，原处的底稿没有它们，这样的移动按删一处、插一处算。
 fn moved_out(document: &Document) -> Vec<bool> {
-    let mut out = vec![false; document.revisions.len()];
+    let mut original = vec![false; document.revisions.len()];
+    let mut added = original.clone();
     for paragraph in &document.paragraphs {
-        for deleted in runs(paragraph).filter_map(|run| run.revised.deleted) {
-            out[deleted] = true;
+        for run in runs(paragraph) {
+            if let Some(deleted) = run.revised.deleted {
+                match run.revised.inserted {
+                    None => original[deleted] = true,
+                    Some(_) => added[deleted] = true,
+                }
+            }
         }
     }
-    out
+    let both = original.into_iter().zip(added);
+    both.map(|(original, added)| original && !added).collect()
 }
 
 /// 转为建议用的底稿要动两处：
@@ -286,6 +295,9 @@ fn revisions(
                 && !is_move(deleted)
             {
                 // 这一段的字是不是同一处删掉的。
+                // 只有编号、没打字的标题，删掉时没有字可以做成建议。
+                let number_only = document.paragraphs[from].numbering.is_some()
+                    && runs(&document.paragraphs[from]).next().is_none();
                 let whole = document.paragraphs[from]
                     .content
                     .iter()
@@ -295,6 +307,7 @@ fn revisions(
                     })
                     && changes.contains_key(&deleted);
                 let (start, end, body) = match whole {
+                    _ if number_only => (here, here, "作者删掉了这个只有编号的标题。"),
                     true => {
                         let change = changes.remove(&deleted).unwrap_or_default();
                         (change.start, change.end, "作者删掉了这一段。")
@@ -320,7 +333,7 @@ fn revisions(
             }
         }
         for (revision, change) in changes {
-            if is_move(revision) && !change.removed.is_empty() {
+            if is_move(revision) && moved_out[revision] && !change.removed.is_empty() {
                 let body = match destinations.get(&revision) {
                     Some(place) => format!("作者把这几个字移到了“{place}”那一段。"),
                     None => "作者把这几个字移到了别处。".to_string(),

@@ -16,6 +16,36 @@ use super::ImportRefused;
 const MAX_DEPTH: usize = 256;
 const MAX_NODES: usize = 6_000_000;
 
+/// 读法会照抄的属性（编号、时间、署名、样式名、颜色、书签名这些）。一个值会跟着段落、
+/// 每一截字、每一条批注抄很多遍，所以读到的时候就限住长度，超了整份不导。
+/// 说明文字、链接提示、域指令、图形数据这些长的不照抄，不在此列。
+const COPIED: [&str; 24] = [
+    "id",
+    "val",
+    "author",
+    "date",
+    "name",
+    "styleId",
+    "paraId",
+    "paraIdParent",
+    "durableId",
+    "fill",
+    "color",
+    "char",
+    "type",
+    "embed",
+    "link",
+    "ilvl",
+    "numId",
+    "abstractNumId",
+    "Id",
+    "Type",
+    "ContentType",
+    "Extension",
+    "PartName",
+    "fldCharType",
+];
+
 #[derive(Debug)]
 pub(super) struct Element {
     pub name: String,
@@ -135,6 +165,10 @@ impl Prefixes {
                         .insert(prefix.trim_start_matches(':').to_string(), usual);
                 }
                 continue;
+            }
+            let local = key.rsplit(':').next().unwrap_or(key);
+            if COPIED.contains(&local) && value.chars().nth(super::read::MAX_NAME).is_some() {
+                return Err(ImportRefused::TooMuch);
             }
             raw.push((key.to_string(), value.into_owned()));
         }

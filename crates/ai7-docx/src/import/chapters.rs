@@ -171,60 +171,117 @@ fn without_page(text: &str) -> Option<&str> {
     (!before.is_empty()).then_some(before)
 }
 
-/// 目录里的行。三种认法：自己带着目录样式或点线页码的；后面又原样出现一次、紧跟着的
-/// 还是标题的；手打的“目录”两个字下面，直到正文开始之前的那几行。
+/// 只有章号、没有章名：“第一章”“12”。
+fn just_number(text: &str) -> bool {
+    let text = text.trim();
+    let (rest, unit) = match text.strip_prefix('第') {
+        Some(rest) => (rest.trim_start(), 1),
+        None => (text, 0),
+    };
+    numerals::leading(rest).is_some_and(|(_, used)| rest[used..].trim().chars().count() == unit)
+}
+
+/// 目录里的行。宁可多认出一章，也不藏掉一章：多出来的章在预览里看得见，藏掉的看不见。
+///
+/// 样式上标明是目录的照样式。套了标题样式、又没标目录的行，一概不按文字猜。没套样式的行有
+/// 四种认法：点线或省略号带页码的；带页码、去掉页码以后在后面又出现的；从一串紧挨着的标题行
+/// 开头起、后面又都出现一次、并且同一级的列了两条以上的；手打的“目录”两个字下面直到正文
+/// 开始之前的。
 fn contents(rows: &[Row]) -> Vec<bool> {
+    let plain = |at: usize| rows[at].level == 0;
     let mut toc: Vec<bool> = rows
         .iter()
-        .map(|row| row.toc || leader(&row.text))
+        .map(|row| row.toc || row.level == 0 && leader(&row.text))
         .collect();
-    let entry = |at: usize| {
-        let text = &rows[at].text;
-        key(without_page(text).unwrap_or(text))
-    };
-    let mut last = HashMap::new();
-    for (at, row) in rows.iter().enumerate() {
-        if heading(&row.text).is_some() {
-            last.insert(key(&row.text), at);
-        }
-    }
     let written: Vec<usize> = (0..rows.len())
         .filter(|&at| !rows[at].text.trim().is_empty())
         .collect();
+    let mut last = HashMap::new();
+    for &at in &written {
+        last.insert(key(&rows[at].text), at);
+    }
+    let later = |name: &str, at: usize| last.get(name).is_some_and(|&last| last > at);
+    // 整行一样的，或者去掉页码以后一样的。章名自己带数字时靠前一种。
+    let full = |at: usize| key(&rows[at].text);
+    let bare = |at: usize| {
+        let text = &rows[at].text;
+        key(without_page(text).unwrap_or(text))
+    };
+    let repeats = |at: usize| later(&full(at), at) || later(&bare(at), at);
     let titled = |at: usize| heading(&rows[at].text).is_some();
-    let repeats = |at: usize| titled(at) && last.get(&entry(at)).is_some_and(|&last| last > at);
-    let paged = |at: usize| titled(at) && without_page(&rows[at].text).is_some();
+    let paged = |at: usize| {
+        let text = rows[at].text.trim();
+        plain(at)
+            && text.chars().count() <= MAX_HEADING
+            && !text.ends_with(['。', '，', '；'])
+            && without_page(text).is_some()
+    };
 
-    // 上一行是带页码的目录行：最后一条后面接着的是别的字，照样算。
-    let mut listing = false;
     for (nth, &at) in written.iter().enumerate() {
-        let followed = written.get(nth + 1).is_some_and(|&next| titled(next));
-        let found = repeats(at) && (followed || (listing && paged(at)));
-        toc[at] |= found;
-        listing = found && paged(at);
+        let Some(before) = without_page(rows[at].text.trim()).filter(|_| paged(at)) else {
+            continue;
+        };
+        // “第一章 1984”也许就是章名：只剩章号的，要前后也是带页码的行才算目录。
+        let near = [nth.checked_sub(1), Some(nth + 1)];
+        let listed = near
+            .into_iter()
+            .flatten()
+            .any(|near| written.get(near).is_some_and(|&near| paged(near)));
+        if later(&key(before), at) && (!just_number(before) || listed) {
+            toc[at] = true;
+        }
+    }
+
+    // 紧挨着的标题行，中间没有正文。
+    let heads = |at: usize| plain(at) && titled(at);
+    let mut start = 0;
+    while start < written.len() {
+        let run = written[start..].iter().take_while(|&&at| heads(at)).count();
+        let listed: Vec<usize> = written[start..start + run]
+            .iter()
+            .copied()
+            .take_while(|&at| repeats(at))
+            .collect();
+        let mut families = HashSet::new();
+        let siblings = listed.iter().any(|&at| {
+            let family = heading(&rows[at].text).map(|one| one.family);
+            !families.insert(family)
+        });
+        if siblings {
+            for at in listed {
+                toc[at] = true;
+            }
+        }
+        start += run.max(1);
     }
 
     let mut lines = written.iter().enumerate();
     while let Some((_, &at)) = lines.next() {
-        if !matches!(&*key(&rows[at].text), "目录" | "目次") {
+        if !plain(at) || !matches!(&*key(&rows[at].text), "目录" | "目次") {
             continue;
         }
+        // 列过的名字；带页码列的另记。
         let mut listed: HashSet<String> = HashSet::new();
+        let mut numbered: HashSet<String> = HashSet::new();
         let mut first = None;
         for (nth, &at) in lines.by_ref() {
             let next = written.get(nth + 1).copied();
-            let followed = next.is_some_and(titled);
-            let name = entry(at);
+            let followed = next.is_some_and(|next| titled(next) || paged(next));
+            let name = bare(at);
             // 和列过的重了，是正文开始了。分卷的目录里“第一章”本来就会重，所以还要看后面。
-            let body = without_page(&rows[at].text).is_none()
-                && listed.contains(&name)
-                && (first.as_ref() == Some(&name) || !followed);
+            let body = numbered.contains(&full(at))
+                || !paged(at)
+                    && listed.contains(&name)
+                    && (first.as_ref() == Some(&name) || !followed);
             let page = paged(at) && (followed || repeats(at));
-            if body || !(toc[at] || page || repeats(at)) {
+            if !plain(at) || body || !(toc[at] || page || repeats(at)) {
                 break;
             }
             toc[at] = true;
             first.get_or_insert_with(|| name.clone());
+            if paged(at) {
+                numbered.insert(name.clone());
+            }
             listed.insert(name);
         }
     }
