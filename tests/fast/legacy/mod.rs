@@ -1,5 +1,6 @@
 //! 封存的旧库、Word 样例和逐表去向（T-002）。夹具只读，一律解到新目录里再打开。
 
+mod import;
 mod map;
 mod samples;
 mod word;

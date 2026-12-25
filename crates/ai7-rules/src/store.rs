@@ -305,7 +305,7 @@ fn read(row: &Row<'_>) -> Result<Rule, ServiceError> {
 const HOME: &str = "SELECT id, kind FROM store_identity WHERE only = 1";
 
 /// 这个库是哪本书的。本社库是空的。
-fn home(connection: &Connection) -> Result<Option<BookId>, ServiceError> {
+pub(crate) fn home(connection: &Connection) -> Result<Option<BookId>, ServiceError> {
     let (id, kind): (String, String) = connection
         .query_row(HOME, [], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(unreadable)?;
@@ -316,7 +316,7 @@ fn home(connection: &Connection) -> Result<Option<BookId>, ServiceError> {
     }
 }
 
-fn expect(write: &Write<'_>, base: DataVersion) -> Result<(), ServiceError> {
+pub(crate) fn expect(write: &Write<'_>, base: DataVersion) -> Result<(), ServiceError> {
     let current = version(write, None, Area::Rules)?;
     if base == current {
         return Ok(());
@@ -343,20 +343,20 @@ fn named<T: DeserializeOwned>(name: &str) -> Result<T, ServiceError> {
     serde_json::from_value(Value::String(name.to_owned())).map_err(|_| corrupt())
 }
 
-fn text(value: &impl Serialize) -> String {
+pub(crate) fn text(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("存库的类型都能写成 JSON")
 }
 
-fn json<T: DeserializeOwned>(text: &str) -> Result<T, ServiceError> {
+pub(crate) fn json<T: DeserializeOwned>(text: &str) -> Result<T, ServiceError> {
     serde_json::from_str(text).map_err(|_| corrupt())
 }
 
-fn corrupt() -> ServiceError {
+pub(crate) fn corrupt() -> ServiceError {
     ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
 }
 
 /// 调用方给的东西用不上，什么也没有写。`why` 是固定的说明，不带规则的文字。
-fn refused(why: &str) -> ServiceError {
+pub(crate) fn refused(why: &str) -> ServiceError {
     ServiceError {
         detail: Some(why.to_owned()),
         ..ErrorKind::StorageFailed(StorageFailed::NothingWritten).into()

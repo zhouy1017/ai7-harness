@@ -9,10 +9,12 @@
 #[cfg(test)]
 use ai7_tests as _;
 
+pub mod briefs;
 mod layers;
 mod store;
 #[cfg(test)]
 mod tests;
+pub mod word_lists;
 
 use ai7_protocol::{
     ids::{RuleId, SeriesId},
