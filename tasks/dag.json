@@ -702,7 +702,8 @@
       "depends_on": [
         "T-302",
         "T-303",
-        "T-103"
+        "T-103",
+        "T-306"
       ],
       "allowed_write_paths": [
         "docs/0.9/trials/e/**",
@@ -729,7 +730,7 @@
       ],
       "acceptance_cmd": "cargo run --locked -p ai7-lab -- report-check docs/0.9/trials/e",
       "card_path": "tasks/cards/T-304.md",
-      "status": "in_progress"
+      "status": "pending"
     },
     {
       "id": "T-305",
@@ -753,6 +754,29 @@
       ],
       "acceptance_cmd": "python docs/0.9/trials/embedding/check_report.py",
       "card_path": "tasks/cards/T-305.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-306",
+      "title": "换位段落、量词和否定词修正",
+      "phase": "e_trials",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-010"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-text/**",
+        "tests/fast/text/**",
+        "tests/fixtures09/text/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2,@3,@14",
+        "docs/0.9/open-questions.md#OQ-95",
+        "docs/0.9/research/01-chunking-and-grounding.md#§返稿配对"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
+      "card_path": "tasks/cards/T-306.md",
       "status": "in_progress"
     },
     {
