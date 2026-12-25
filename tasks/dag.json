@@ -266,7 +266,12 @@
         "Cargo.lock",
         "tests/desktop/**",
         "tools/deps/rust.tsv",
-        "tools/deps/web.tsv"
+        "tools/deps/web.tsv",
+        "web/src/editor/editor.css",
+        "web/src/shell/page.css",
+        "web/src/shell/fonts.css",
+        "web/package.json",
+        "web/tests/entry/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R0-3,R0-7",
