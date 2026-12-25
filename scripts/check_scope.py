@@ -4,6 +4,12 @@ import sys
 import _gov as g
 
 
+def own_entry(allowed: list[str], path: str) -> bool:
+    """整个包都归这个任务时，包的入口 `lib.rs` 不算热点：并发任务的写路径零交集，没有别人会改它。"""
+    parts = path.split("/")
+    return len(parts) == 4 and parts[0] == "crates" and parts[2:] == ["src", "lib.rs"] and f"crates/{parts[1]}/**" in allowed
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("用法：scripts/check_scope.sh <TASK_ID>", file=sys.stderr)
@@ -15,7 +21,7 @@ def main() -> int:
     for path in sorted(g.changed_files()):
         if not any(g.covers(a, path) for a in allowed):
             bad.append(f"  {path}  （不在白名单）")
-        elif g.is_hot(dag, path) and task["execution_mode"] == "parallel_worktree":
+        elif g.is_hot(dag, path) and task["execution_mode"] == "parallel_worktree" and not own_entry(allowed, path):
             bad.append(f"  {path}  （共享热点文件，并行任务不得改）")
     hidden = [p for p in g.ignored_deliverables() if any(g.covers(a, p) for a in allowed)]
     if bad:
