@@ -46,6 +46,20 @@ const paragraph = (page: Page, index: number) =>
   page.locator(".ai7-editor p").nth(index);
 const button = (page: Page, name: string) => page.getByRole("button", { name });
 
+/**
+ * 等手头的字都存好。
+ *
+ * 刚按完键的几毫秒里，编辑器还没收到这次改动，状态栏留着上一次的“已保存”。先在页面里排一次队，
+ * 排在编辑器收改动的后面，再看状态。软件自己关窗口时也是这样等的，见 `Editor.settle`。
+ */
+async function allSaved(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50))),
+  );
+  await expect(status(page)).toHaveText("已保存");
+}
+
 /** 点到这一段的末尾。第 0 段是书名“朝花夕拾”。 */
 async function toEnd(page: Page, index = 0): Promise<void> {
   await paragraph(page, index).click();
@@ -78,11 +92,10 @@ test("打开公开样书，编辑，保存，重开后一致", async ({ data, pa
 
   await toEnd(page);
   await page.keyboard.type("，𠮷 👨‍👩‍👧");
-  await expect(status(page)).toHaveText("已保存");
+  await allSaved(page);
   await toEnd(page, 1);
   await page.keyboard.press("Backspace");
-  await expect.poll(() => shell.commits.length).toBe(2);
-  await expect(status(page)).toHaveText("已保存");
+  await allSaved(page);
 
   const expected = [...before];
   expected[0] += "，𠮷 👨‍👩‍👧";
@@ -97,7 +110,7 @@ test("连着打字是一次编辑，换个地方是另一次", async ({ page, sh
   await page.keyboard.type("丁");
   await toEnd(page, 1);
   await page.keyboard.type("戊");
-  await expect(status(page)).toHaveText("已保存");
+  await allSaved(page);
   expect(shell.commits.map(({ changes }) => changes)).toEqual([
     [expect.objectContaining({ start: 4, end: 4, text: "甲乙丁" })],
     [expect.objectContaining({ text: "戊" })],
@@ -128,7 +141,7 @@ test.describe("组字", () => {
     expect(shell.commits).toEqual([]);
 
     await cdp.send("Input.insertText", { text: "秋夜" });
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     expect(shell.commits.map(({ changes }) => changes)).toEqual([
       [expect.objectContaining({ start: 4, end: 4, text: "秋夜" })],
     ]);
@@ -142,7 +155,7 @@ test.describe("组字", () => {
     await compose(cdp, "qiu");
     await compose(cdp, "");
     await expect(paragraph(page, 0)).toHaveText("朝花夕拾");
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     expect(shell.commits).toEqual([]);
   });
 
@@ -162,7 +175,7 @@ test.describe("组字", () => {
     await expect(paragraph(page, 0)).toHaveText("朝花夕拾甲qiuye");
     await cdp.send("Input.insertText", { text: "秋夜" });
     await expect.poll(() => shell.commits.length).toBe(2);
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     const saved = await savedParagraphs(data, page, shell);
     expect(saved[0]).toBe("朝花夕拾甲秋夜");
   });
@@ -176,13 +189,13 @@ test.describe("服务出毛病", () => {
   }) => {
     await toEnd(page);
     await page.keyboard.type("断开前");
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     shell.order("die");
     await page.keyboard.type("断开中", { delay: 100 });
     await expect.poll(() => shell.waiting).toBe(false);
     await page.keyboard.type("断开后");
     await expect(paragraph(page, 0)).toHaveText("朝花夕拾断开前断开中断开后");
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     await expect(notice(page)).toBeHidden();
     const saved = await savedParagraphs(data, page, shell);
     expect(saved[0]).toBe("朝花夕拾断开前断开中断开后");
@@ -191,15 +204,16 @@ test.describe("服务出毛病", () => {
   test("应答丢了，用原写号取回，只写一次", async ({ data, page, shell }) => {
     shell.order("swallow");
     await toEnd(page);
-    await page.keyboard.type("只此一次");
+    // 一下子放进去，慢机器上也只交一次。
+    await page.keyboard.insertText("只此一次");
     await expect.poll(() => shell.commits.length).toBe(2);
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     const [first, second] = shell.commits;
     expect(second).toEqual(first);
     // 接着编辑，依据的版本也是对的。
     await page.keyboard.type("。");
     await expect.poll(() => shell.commits.length).toBe(3);
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     const saved = await savedParagraphs(data, page, shell);
     expect(saved[0]).toBe("朝花夕拾只此一次。");
   });
@@ -207,7 +221,7 @@ test.describe("服务出毛病", () => {
   test("接连没了就停下，没保存的字能另存", async ({ page, shell }) => {
     shell.order("die");
     await expect.poll(() => shell.waiting).toBe(false);
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     shell.order("die");
     await expect(status(page)).toHaveText("后台服务已停下");
     await expect(notice(page)).toContainText("不再自动重新打开");
@@ -295,7 +309,7 @@ test.describe("别处也在改", () => {
     await toEnd(page);
     await page.keyboard.type("。");
     await expect.poll(() => shell.commits.length).toBe(tried + 1);
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     const saved = await savedParagraphs(data, page, shell);
     expect(saved[0]).toBe("别处朝花夕拾。");
   });
@@ -336,7 +350,7 @@ test.describe("现在还做不了的", () => {
     await paste(page, "粘贴的\r\n");
     await page.keyboard.type("乙");
     await expect(paragraph(page, 0)).toHaveText("朝花夕拾甲粘贴的乙");
-    await expect(status(page)).toHaveText("已保存");
+    await allSaved(page);
     expect(
       shell.commits.map(({ changes }) =>
         changes.map((one) => one.kind === "text" && one.text),

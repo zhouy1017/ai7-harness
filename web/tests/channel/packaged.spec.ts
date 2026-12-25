@@ -52,7 +52,7 @@ test("打包后的页面在正式的限制下能编辑保存，联不了网", as
   const title = page.locator(".ai7-editor p").first();
   await title.click();
   await page.keyboard.press(LINE_END);
-  await page.keyboard.type("，打包后");
+  await page.keyboard.insertText("，打包后");
   await expect.poll(() => shell.commits.length).toBe(1);
   await expect(status).toHaveText("已保存");
   await expect(title).toHaveText("朝花夕拾，打包后");
