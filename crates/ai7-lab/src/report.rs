@@ -14,7 +14,7 @@ use crate::{
     Error, Result, digest,
     engine::Engine,
     fields::{self, GAP_OVERSTATED},
-    materials::{Item, Materials, read_paragraphs},
+    materials::{Item, Materials, era, read_paragraphs},
     recipe::{self, PROMPTS, Unit},
     run::RunOutput,
     score::{Judgments, Scored, majority, score},
@@ -124,7 +124,7 @@ pub fn metric(name: &str, value: impl Into<Value>, basis: impl Into<String>) -> 
     }
 }
 
-fn round(value: f64) -> Value {
+pub(crate) fn round(value: f64) -> Value {
     json!((value * 10_000.0).round() / 10_000.0)
 }
 
@@ -335,6 +335,7 @@ pub fn run_report(
                 ("找回率", String::new()),
                 ("找回率·类别", item.category.clone()),
                 ("找回率·位置十分之一", item.tenth.to_string()),
+                ("找回率·年代", era(&item.book).to_owned()),
                 (
                     "找回率·范围",
                     if item.cross { "跨章" } else { "章内" }.to_owned(),
@@ -392,6 +393,14 @@ pub fn run_report(
                 .map(|i| i.id.clone())
                 .collect();
             report.ids.insert(format!("陷阱被报 {set} {source}"), ids);
+            let mut eras: BTreeMap<&str, Vec<&&Item>> = BTreeMap::new();
+            for item in &bait {
+                eras.entry(era(&item.book)).or_default().push(item);
+            }
+            for (name, group) in eras {
+                let caught = json!(found(&group, &traps));
+                push("陷阱误报数·年代", name.into(), caught, basis(group.len()));
+            }
         }
     }
     let per_run = |name: &str, each: &dyn Fn(usize) -> u64| {
@@ -412,6 +421,26 @@ pub fn run_report(
             result.repeats[i].failed.values().sum()
         }),
     ]);
+    if finds {
+        let mut read: BTreeMap<&str, u64> = BTreeMap::new();
+        for ((book, _, _), chars) in materials.chapter_chars() {
+            *read.entry(era(&book)).or_default() += chars;
+        }
+        for (name, chars) in read {
+            let waiting =
+                |run: &Scored| run.pending.iter().filter(|f| era(&f.book) == name).count();
+            let count: usize = runs.iter().map(waiting).sum();
+            let each = count as f64 / repeats.max(1) as f64;
+            report.metrics.push(Metric {
+                key: name.into(),
+                ..metric(
+                    "每万字没对上的意见·年代",
+                    round(each / chars.max(1) as f64 * 1e4),
+                    format!("读了 {chars} 字，{repeats} 次运行共 {count} 条"),
+                )
+            });
+        }
+    }
     report.ids.insert(
         "待判".into(),
         runs.iter()
@@ -795,6 +824,26 @@ pub fn compare_report(
         };
         let (hits_a, hits_b) = (pick(&runs_a, |r| &r.hits), pick(&runs_b, |r| &r.hits));
         let (traps_a, traps_b) = (pick(&runs_a, |r| &r.traps), pick(&runs_b, |r| &r.traps));
+        // 胜负照锁定的四组定，按年代的只列数。
+        let mut eras: BTreeMap<&str, Paired> = BTreeMap::new();
+        for item in materials.items.iter().filter(|i| !i.trap && scope.takes(i)) {
+            let one = eras.entry(era(&item.book)).or_default();
+            one.add(hits_a.contains(&item.id), hits_b.contains(&item.id));
+        }
+        for (name, pairs) in eras {
+            let basis = format!(
+                "成对 {} 条：都找到 {}，只第一种 {}，只第二种 {}，都没找到 {}",
+                pairs.total(),
+                pairs.both,
+                pairs.only_a,
+                pairs.only_b,
+                pairs.neither
+            );
+            report.metrics.push(Metric {
+                key: format!("{}→{}·{name}", a.group, b.group),
+                ..metric("找回率差·年代", round(pairs.difference()), basis)
+            });
+        }
         for ((set, source), mut items) in slices(&materials.items) {
             items.retain(|item| scope.takes(item));
             if items.iter().all(|item| item.trap) {

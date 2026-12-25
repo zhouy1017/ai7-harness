@@ -3,6 +3,14 @@
 
 use crate::model::ImportWhat;
 
+/// Word 里显示一个序号、文件里却没有存那几个字的域。算不出来，要告诉编辑。
+pub(super) fn counts(instruction: &str) -> bool {
+    let name = instruction.split_whitespace().next().unwrap_or_default();
+    ["AUTONUM", "AUTONUMLGL", "AUTONUMOUT", "LISTNUM"]
+        .iter()
+        .any(|one| name.eq_ignore_ascii_case(one))
+}
+
 /// 这条指令显示出什么，算哪一类。不显示东西的没有。
 pub(super) fn drawn(instruction: &str) -> Option<(String, ImportWhat)> {
     let instruction = instruction.trim();

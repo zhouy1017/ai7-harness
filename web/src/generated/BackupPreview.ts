@@ -24,4 +24,8 @@ missing: Array<BackupDamage>,
 /**
  * 现在库里有、包里没有的书。恢复整个库时会换掉。
  */
-only_here: Array<BackupBook>, };
+only_here: Array<BackupBook>, 
+/**
+ * 现在的总库读不出来：`only_here` 不全，逐本的比较也做不了，只能整库恢复。
+ */
+library_unreadable: boolean, };

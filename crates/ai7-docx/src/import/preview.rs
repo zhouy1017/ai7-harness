@@ -1,6 +1,6 @@
 //! 读进来、还没写库的一份稿件：预览、改章节，最后排成要存的样子。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use ai7_protocol::{
     ids::ImportId,
@@ -270,7 +270,8 @@ impl Preview {
         let mut found: Vec<ImportIssue> = chapters::problems(&self.rows(), &openers)
             .into_iter()
             .map(|(at, kind)| {
-                let title = openers.iter().find(|one| one.0 == at);
+                let title = openers.binary_search_by_key(&at, |one| one.0);
+                let title = title.ok().map(|nth| &openers[nth]);
                 ImportIssue {
                     paragraph: at as u32,
                     kind,
@@ -286,6 +287,8 @@ impl Preview {
                 notes.entry(key).or_default().push(at);
             }
         }
+        // 一条注引了多少次都只看一次，挂在头一处。
+        let mut seen = HashSet::new();
         for (at, laid) in self.body.iter().enumerate() {
             // 这一段和它引着的注。
             let mut texts = vec![laid.text.clone()];
@@ -294,6 +297,9 @@ impl Preview {
                 let Anchor::Note { part, id } = anchor else {
                     continue;
                 };
+                if !seen.insert((*part as u8, &**id)) {
+                    continue;
+                }
                 for &note in notes.get(&(*part as u8, &**id)).into_iter().flatten() {
                     for inline in &self.document.paragraphs[note].content {
                         let Inline::Text(run) = inline else { continue };
@@ -326,6 +332,11 @@ impl Preview {
             for (why, words) in hidden {
                 add(ImportIssueKind::HiddenText { why }, words);
             }
+            // 切开的长段只在头一截上说。
+            let from = laid.from.iter().filter(|_| laid.place.piece == 1);
+            for _ in 0..from.map(|&at| self.loaded_hints[at].numbers_lost).sum() {
+                add(ImportIssueKind::NumberLost, excerpt(&laid.text));
+            }
         }
         found.sort_by_key(|one| {
             let order = match one.kind {
@@ -334,6 +345,7 @@ impl Preview {
                 ImportIssueKind::EmptyChapter => 2,
                 ImportIssueKind::Garbled => 3,
                 ImportIssueKind::HiddenText { .. } => 4,
+                ImportIssueKind::NumberLost => 5,
             };
             (one.paragraph, order)
         });

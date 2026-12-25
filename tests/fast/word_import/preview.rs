@@ -1,5 +1,6 @@
 //! 预览里改章节、长段拆分、没有样式的稿子，和公版样书一个字不少。
 
+use super::marked;
 use std::io::{Cursor, Write};
 
 use ai7_docx::{
@@ -248,7 +249,7 @@ fn the_stored_form_says_which_characters_are_unseen() {
             own("小字", HiddenWhy::TooSmall)
         ]
     );
-    let marked = preview.manuscript(RevisionChoice::AsMarks);
+    let marked = marked(&preview);
     assert_eq!(
         words(&marked),
         [

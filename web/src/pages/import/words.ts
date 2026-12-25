@@ -48,6 +48,10 @@ const SPECIAL: Partial<Record<ImportWhat, string>> = {
 };
 
 export function itemLine({ what, how, count }: ImportItem): string {
+  // 旧版文件里有读不了的记号，说清楚会错在哪里。
+  if (what === "old_format" && how === "left_out") {
+    return "这份旧格式文件是快速保存的，有些字是不是删掉了、藏起来了，可能没有认出来。请对一对原稿，或者让作者另存一份再导。";
+  }
   const usual = {
     kept: "导出时原样还在。",
     changed: "稿件里的样子会变。",
@@ -78,5 +82,7 @@ export function issueLine(issue: ImportIssue): string {
       return "像是乱码";
     case "hidden_text":
       return `看不见的文字（${HIDDEN[issue.why]}）`;
+    case "number_lost":
+      return "这里在 Word 里显示着一个自动的序号，没能带过来，请对着原稿补上";
   }
 }

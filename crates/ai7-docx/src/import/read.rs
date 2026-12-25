@@ -18,6 +18,55 @@ use crate::model::{
 };
 
 const MAX_PARAGRAPHS: usize = 500_000;
+/// 下面几样是照原件一比一读进来、却会成倍写出去的，各有上限。超了整份不导，不截字。
+const MAX_NUMBERING: usize = 16 << 20;
+/// 署名、编号、样式名这些最长多少个字。
+pub(super) const MAX_NAME: usize = 255;
+/// 批注跨几段就要挂几条，每条抄一遍内容。铺开以后最多占这么多内存；每条另算本身的开销。
+/// 两万段的书，十条从头盖到尾的批注约占一百兆。
+const MAX_NOTE_BYTES: usize = 256 << 20;
+const NOTE_ENTRY: usize = 256;
+
+/// 批注铺开以后的大小。文件里带来的单个值在 `xml` 里限过长度。
+fn within_limits(document: &Document) -> Result<(), ImportRefused> {
+    // 累计到每一段为止：要挂几段（长段会再切开）、一共多少字节。
+    let mut parts = vec![0];
+    let mut bytes = vec![0];
+    let count = document.comments.len();
+    let (mut starts, mut ends) = (vec![None; count], vec![None; count]);
+    for (at, paragraph) in document.paragraphs.iter().enumerate() {
+        let mut length = 0;
+        for inline in &paragraph.content {
+            match inline {
+                Inline::Text(run) => length += run.text.len(),
+                Inline::Anchor(Anchor::CommentStart(one)) => {
+                    starts[*one].get_or_insert(at);
+                }
+                Inline::Anchor(Anchor::CommentEnd(one)) => ends[*one] = Some(at),
+                Inline::Anchor(_) => {}
+            }
+        }
+        parts.push(parts[at] + 1 + length / 8000);
+        bytes.push(bytes[at] + length);
+    }
+    let mut all = 0_usize;
+    for (comment, (start, end)) in document.comments.iter().zip(starts.into_iter().zip(ends)) {
+        let (spread, quoted) = match (start, end) {
+            (Some(start), Some(end)) if start <= end => {
+                (parts[end + 1] - parts[start], bytes[end + 1] - bytes[start])
+            }
+            _ => (1, 0),
+        };
+        let each = NOTE_ENTRY + comment.text.len();
+        all = all
+            .saturating_add(each.saturating_mul(spread))
+            .saturating_add(quoted);
+        if all > MAX_NOTE_BYTES {
+            return Err(ImportRefused::TooMuch);
+        }
+    }
+    Ok(())
+}
 
 /// 排章节要用、中间结构里不记的样子。和 [`Document::paragraphs`] 一一对应。
 #[derive(Debug, Clone, Default)]
@@ -26,6 +75,8 @@ pub(super) struct Hint {
     pub toc: bool,
     /// 书名样式。
     pub title: bool,
+    /// 有几处自动的序号，文件里没有存那几个字。
+    pub numbers_lost: u32,
 }
 
 pub(super) struct Loaded {
@@ -40,6 +91,8 @@ struct Field {
     text: String,
     /// 有分隔有收尾。缺一样的不藏任何字。
     whole: bool,
+    /// 是目录域。指令读完时认一次。
+    toc: bool,
 }
 
 /// 读一个部件时手里拿着的。
@@ -78,6 +131,8 @@ struct Reader {
     comments: HashMap<String, usize>,
     ranged: HashSet<usize>,
     moves: HashMap<String, usize>,
+    /// 自动编号一共写出来多少字节。
+    numbered: usize,
 }
 
 /// 兼容写法里挑一个分支：通常取第一个 `Choice`；只有 `Fallback` 里有字的，取 `Fallback`。
@@ -243,6 +298,8 @@ struct Piece<'a> {
     revised: Revised,
     text: String,
     converted: bool,
+    /// 这里面有目录域显示的字。
+    toc: bool,
 }
 
 impl Reader {
@@ -363,12 +420,7 @@ impl Reader {
                     }
                 }
                 _ => {
-                    if let Some((anchor, opens)) = self.marker(walk, one) {
-                        let last = self.document.paragraphs[walk.first..].last_mut();
-                        match last {
-                            Some(last) if !opens => last.content.push(Inline::Anchor(anchor)),
-                            _ => walk.pending.push(anchor),
-                        }
+                    if self.loose(walk, one) {
                         continue;
                     }
                     let revised = self.under(walk, one, revised).unwrap_or(revised);
@@ -377,6 +429,20 @@ impl Reader {
             }
         }
         Ok(())
+    }
+
+    /// 落在段落之间的范围记号：收尾的挂到上一段末尾，开头的等下一段。不是记号的返回 false。
+    fn loose(&mut self, walk: &mut Walk, element: &Element) -> bool {
+        if !is_marker(&element.name) {
+            return false;
+        }
+        if let Some((anchor, opens)) = self.marker(walk, element) {
+            match self.document.paragraphs[walk.first..].last_mut() {
+                Some(last) if !opens => last.content.push(Inline::Anchor(anchor)),
+                _ => walk.pending.push(anchor),
+            }
+        }
+        true
     }
 
     fn content_control(&mut self, element: &Element) {
@@ -397,9 +463,7 @@ impl Reader {
         outer: Revised,
     ) -> Result<(), ImportRefused> {
         if self.document.paragraphs.len() >= MAX_PARAGRAPHS {
-            return Err(ImportRefused::TooLarge {
-                limit_mb: super::package::MAX_XML_MB,
-            });
+            return Err(ImportRefused::TooMuch);
         }
         let ppr = element.child("w:pPr");
         let style = ppr
@@ -431,8 +495,9 @@ impl Reader {
         let mut line = Line {
             content: walk.pending.drain(..).map(Inline::Anchor).collect(),
             hint: Hint {
-                toc: resolved.toc || walk.fields.iter().any(|one| is(&one.text, "TOC")),
+                toc: resolved.toc,
                 title: resolved.title,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -447,7 +512,6 @@ impl Reader {
         };
         self.inline(walk, &mut line, &mut context, element, outer);
         mark_zero_width(&mut line.content);
-        line.hint.toc |= walk.fields.iter().any(|one| is(&one.text, "TOC"));
         // 放在字后面记，和字上的格式修订按原件里的先后排。
         if let Some(change) = ppr.and_then(|ppr| ppr.child("w:pPrChange")) {
             self.revision(change, RevisionKind::ParagraphFormat);
@@ -463,15 +527,23 @@ impl Reader {
             .or(context.paragraph.props.num.clone())
             .filter(|number| number != "0")
             .and_then(|number| {
-                // 段落标记删掉的，采纳以后并到后一段里，不占一个号。
-                if mark.deleted.is_some() {
-                    return None;
-                }
                 let at = direct.level.or(context.paragraph.props.level);
-                self.numbering.next(&number, at.unwrap_or(0))
+                let at = at.unwrap_or(0);
+                // 段落标记删掉的，采纳以后并到后一段里，不占一个号。只有编号的，删掉以前
+                // 显示的那个号记下来，不然删了什么看不出来。
+                if mark.deleted.is_some() {
+                    let typed = line.content.iter();
+                    let empty = !typed.into_iter().any(|one| matches!(one, Inline::Text(_)));
+                    return empty.then(|| self.numbering.peek(&number, at)).flatten();
+                }
+                self.numbering.next(&number, at)
             });
-        if numbering.is_some() {
+        if let Some(label) = &numbering {
             self.find(What::Numbering, How::Kept);
+            self.numbered += label.len();
+            if self.numbered > MAX_NUMBERING {
+                return Err(ImportRefused::TooMuch);
+            }
         }
 
         self.document.paragraphs.push(Paragraph {
@@ -516,7 +588,10 @@ impl Reader {
                     let before = line.content.len();
                     self.inline(walk, line, context, one, revised);
                     // 没有存下显示结果的，从指令里取。
-                    if line.content.len() == before
+                    if line.content.len() == before && fields::counts(instruction) {
+                        self.find(What::Fields, How::LeftOut);
+                        line.hint.numbers_lost += 1;
+                    } else if line.content.len() == before
                         && let Some((words, _)) = fields::drawn(instruction)
                     {
                         line.content.push(Inline::Text(Run {
@@ -597,6 +672,7 @@ impl Reader {
             revised,
             text: String::new(),
             converted: false,
+            toc: false,
         };
         self.run_content(walk, line, context, &mut piece, element);
         flush(line, context, &mut piece);
@@ -619,6 +695,8 @@ impl Reader {
         for one in element.elements() {
             let say = |piece: &mut Piece<'_>, words: &str, converted: bool| {
                 if !unseen(walk) {
+                    // 按显示出来的字算：目录域在标题那一段开头收尾的，标题不算目录。
+                    piece.toc |= walk.fields.iter().any(|one| one.toc);
                     piece.text.push_str(words);
                     piece.converted |= converted;
                 }
@@ -660,12 +738,16 @@ impl Reader {
                         instruction: true,
                         text: String::new(),
                         whole: walk.whole_fields.contains(&one.bytes.start),
+                        toc: false,
                     }),
                     Some("separate") => {
-                        if let Some(field) = walk.fields.last_mut() {
+                        // 一个域只认头一个分隔。
+                        if let Some(field) = walk.fields.last_mut()
+                            && field.instruction
+                        {
                             field.instruction = false;
-                            let instruction = field.text.clone();
-                            self.find_field(&instruction);
+                            field.toc = is(&field.text, "TOC");
+                            self.find_field(&field.text);
                             if !unseen(walk) {
                                 anchor(line, context, piece, Anchor::FieldStart);
                             }
@@ -675,12 +757,23 @@ impl Reader {
                         if let Some(field) = walk.fields.pop()
                             && !unseen(walk)
                         {
-                            if !field.instruction {
-                                anchor(line, context, piece, Anchor::FieldEnd);
-                            } else if let Some((words, what)) = fields::drawn(&field.text) {
+                            // 有没有存下显示的字。跨了段的不算没存。
+                            let empty = field.instruction
+                                || piece.text.is_empty()
+                                    && matches!(
+                                        line.content.last(),
+                                        Some(Inline::Anchor(Anchor::FieldStart))
+                                    );
+                            if empty && let Some((words, what)) = fields::drawn(&field.text) {
                                 self.find(what, How::Changed);
                                 piece.text.push_str(&words);
                                 piece.converted = true;
+                            } else if empty && fields::counts(&field.text) {
+                                self.find(What::Fields, How::LeftOut);
+                                line.hint.numbers_lost += 1;
+                            }
+                            if !field.instruction {
+                                anchor(line, context, piece, Anchor::FieldEnd);
                             }
                         }
                     }
@@ -795,7 +888,9 @@ impl Reader {
         // 表里套的表，字算在外层那一格。
         if outer.is_some() {
             for row in rows {
-                self.block(walk, row, revised)?;
+                if !self.loose(walk, row) {
+                    self.block(walk, row, revised)?;
+                }
             }
             return Ok(());
         }
@@ -815,7 +910,14 @@ impl Reader {
                 .filter(|one| one.name == "w:gridCol")
                 .count() as u32
         });
+        // 夹在行和格子之间的范围记号，照原来的先后记：在第几个格子以前。
+        let mut between = Vec::new();
+        let mut before = 0;
         for row in &rows {
+            if row.name != "w:tr" {
+                between.push((before, *row));
+                continue;
+            }
             let properties = row.child("w:trPr");
             if properties.is_some_and(|one| one.child("w:ins").or(one.child("w:del")).is_some()) {
                 self.find(What::StructureRevisions, How::Changed);
@@ -825,6 +927,11 @@ impl Reader {
             let mut found = Vec::new();
             gather(row, "w:tc", &mut found);
             for cell in found {
+                if cell.name != "w:tc" {
+                    between.push((before, cell));
+                    continue;
+                }
+                before += 1;
                 let properties = cell.child("w:tcPr");
                 let span =
                     number(properties.and_then(|one| one.child("w:gridSpan"))).clamp(1, 1000);
@@ -856,6 +963,8 @@ impl Reader {
         }
         let mut firsts = firsts.into_iter();
         let rows = grid.len() as u32;
+        let mut between = between.into_iter().peekable();
+        let mut done = 0;
         for cells in &grid {
             for &(column, span, _, cell) in cells {
                 let first = firsts.next().unwrap_or_default();
@@ -874,8 +983,15 @@ impl Reader {
                     .and_then(|shade| shade.attr("w:fill"))
                     .filter(|fill| *fill != "auto")
                     .map(str::to_ascii_uppercase);
+                while let Some((_, marker)) = between.next_if(|one| one.0 <= done) {
+                    self.loose(walk, marker);
+                }
+                done += 1;
                 self.block(walk, cell, revised)?;
             }
+        }
+        for (_, marker) in between {
+            self.loose(walk, marker);
         }
         walk.cell = None;
         walk.cell_fill = None;
@@ -915,6 +1031,7 @@ fn flush(line: &mut Line, context: &mut Context, piece: &mut Piece<'_>) {
         return;
     }
     let text = std::mem::take(&mut piece.text);
+    line.hint.toc |= std::mem::take(&mut piece.toc);
     line.content.push(Inline::Text(Run {
         hidden: hidden(&piece.look, context.around.as_deref(), &text),
         text,
@@ -925,10 +1042,24 @@ fn flush(line: &mut Line, context: &mut Context, piece: &mut Piece<'_>) {
     }));
 }
 
-/// 找下面叫这个名字的，穿过内容控件之类的外壳，不进嵌套的表格。
+fn is_marker(name: &str) -> bool {
+    matches!(
+        name,
+        "w:commentRangeStart"
+            | "w:commentRangeEnd"
+            | "w:bookmarkStart"
+            | "w:bookmarkEnd"
+            | "w:moveFromRangeStart"
+            | "w:moveFromRangeEnd"
+            | "w:moveToRangeStart"
+            | "w:moveToRangeEnd"
+    )
+}
+
+/// 找下面叫这个名字的，连同夹在中间的范围记号；穿过内容控件之类的外壳，不进嵌套的表格。
 fn gather<'a>(element: &'a Element, name: &str, found: &mut Vec<&'a Element>) {
     for one in element.elements() {
-        if one.name == name {
+        if one.name == name || is_marker(&one.name) {
             found.push(one);
         } else if !matches!(one.name.as_str(), "w:tbl" | "w:tblPr" | "w:trPr" | "w:tcPr") {
             gather(one, name, found);
@@ -1147,7 +1278,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
         package.xml(&rel.target)
     };
     let styles = Styles::read(related(&mut package, "styles")?.as_ref());
-    let numbering = Numbering::read(related(&mut package, "numbering")?.as_ref());
+    let numbering = Numbering::read(related(&mut package, "numbering")?.as_ref())?;
     let footnotes = related(&mut package, "footnotes")?;
     let endnotes = related(&mut package, "endnotes")?;
     let comments = comments(&mut package, &rels, &mut used)?;
@@ -1164,6 +1295,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
         comments: HashMap::new(),
         ranged: HashSet::new(),
         moves: HashMap::new(),
+        numbered: 0,
     };
     reader.comments = reader
         .document
@@ -1252,6 +1384,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
         }
     }
     structure_revisions(&mut document);
+    within_limits(&document)?;
     Ok(Loaded {
         document,
         hints: reader.hints,

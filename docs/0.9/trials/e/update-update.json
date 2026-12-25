@@ -1,0 +1,312 @@
+{
+  "format": "ai7.trial/1",
+  "kind": "update",
+  "groups": [
+    "update"
+  ],
+  "recipes": [
+    "update-reread@1",
+    "update-changes@1"
+  ],
+  "plan": {
+    "criteria": "九对改稿、159 条旧结论（另 3 条有争议，不计数，单独列）。只看动没动，不分修改和撤销。按改动更新漏掉的变化不多于重新通读、误改不超过 2%，OQ-94 的初值维持；漏掉的多出 2 条以上就建议收紧，并写明是哪一对、碰的是哪条界线。变了的只有 8 条左右，所以不做显著性结论，逐条列出。每种问法三遍，三遍中至少两遍算。",
+    "samples": 159,
+    "stop": "九对、两种问法、三遍跑完就停。共同停止条件：额度用完、同一种错连着两次、结果不明超过已发的 5%、通道报的模型和要的不一致，立即停这一项，不换号、不换模型；结果不明的不重发。",
+    "recipes": [
+      "update-changes",
+      "update-reread"
+    ]
+  },
+  "plan_digest": "28ef9840cd39b508d72af058dc8a0947a237896d551cce502a7d60f7b7c4f964",
+  "plan_locked_at": 1798196690,
+  "first_call_at": 1798196690,
+  "replay_level": "真实调用",
+  "quality_basis": true,
+  "notice": "",
+  "conclusion": "/ 重新通读→按改动更新：看不出差别（要分出 10 点约需 112 条，现有 159；按各条独立算，同书相关再乘约 1.5）",
+  "metrics": [
+    {
+      "name": "旧结论条数",
+      "value": 159,
+      "basis": "有争议的不在内"
+    },
+    {
+      "name": "有争议的条数",
+      "value": 3,
+      "basis": "不计入漏掉、误改和总条数"
+    },
+    {
+      "name": "改动处数",
+      "key": "P1",
+      "value": 3,
+      "basis": "新旧两稿段落配对"
+    },
+    {
+      "name": "改动处数",
+      "key": "P2",
+      "value": 1,
+      "basis": "新旧两稿段落配对"
+    },
+    {
+      "name": "改动处数",
+      "key": "P3",
+      "value": 1,
+      "basis": "新旧两稿段落配对"
+    },
+    {
+      "name": "改动处数",
+      "key": "P4",
+      "value": 1,
+      "basis": "新旧两稿段落配对"
+    },
+    {
+      "name": "改动处数",
+      "key": "P5",
+      "value": 9,
+      "basis": "新旧两稿段落配对"
+    },
+    {
+      "name": "改动处数",
+      "key": "P6",
+      "value": 23,
+      "basis": "新旧两稿段落配对"
+    },
+    {
+      "name": "改动处数",
+      "key": "P7",
+      "value": 47,
+      "basis": "新旧两稿段落配对"
+    },
+    {
+      "name": "改动处数",
+      "key": "P8",
+      "value": 0,
+      "basis": "新旧两稿段落配对"
+    },
+    {
+      "name": "改动处数",
+      "key": "P9",
+      "value": 2,
+      "basis": "新旧两稿段落配对"
+    },
+    {
+      "name": "漏掉的变化",
+      "key": "update-reread",
+      "value": 0,
+      "basis": "旧结论 159 条，只看动没动，3 遍过半才算"
+    },
+    {
+      "name": "误改的旧结论",
+      "key": "update-reread",
+      "value": 0,
+      "basis": "旧结论 159 条，只看动没动，3 遍过半才算"
+    },
+    {
+      "name": "没变却说依据不足",
+      "key": "update-reread",
+      "value": 7,
+      "basis": "旧结论 159 条，只看动没动，3 遍过半才算"
+    },
+    {
+      "name": "格式坏记缺口数",
+      "key": "update-reread",
+      "value": 0,
+      "basis": "重问一次仍坏才记"
+    },
+    {
+      "name": "没拿到应答的次数",
+      "key": "update-reread",
+      "value": 0,
+      "basis": "按依据不足算，旧结论不动"
+    },
+    {
+      "name": "建议重新通读的对数",
+      "key": "update-reread",
+      "value": 0,
+      "basis": "一对里依据不足超过三分之一才建议"
+    },
+    {
+      "name": "外发次数",
+      "key": "update-reread",
+      "value": 27,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "发出字数",
+      "key": "update-reread",
+      "value": 316896,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "新读输入",
+      "key": "update-reread",
+      "value": 353478,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "缓存重读",
+      "key": "update-reread",
+      "value": 0,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "输出",
+      "key": "update-reread",
+      "value": 117456,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "耗时毫秒",
+      "key": "update-reread",
+      "value": 537018,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "漏掉的变化",
+      "key": "update-changes",
+      "value": 0,
+      "basis": "旧结论 159 条，只看动没动，3 遍过半才算"
+    },
+    {
+      "name": "误改的旧结论",
+      "key": "update-changes",
+      "value": 0,
+      "basis": "旧结论 159 条，只看动没动，3 遍过半才算"
+    },
+    {
+      "name": "没变却说依据不足",
+      "key": "update-changes",
+      "value": 17,
+      "basis": "旧结论 159 条，只看动没动，3 遍过半才算"
+    },
+    {
+      "name": "格式坏记缺口数",
+      "key": "update-changes",
+      "value": 0,
+      "basis": "重问一次仍坏才记"
+    },
+    {
+      "name": "没拿到应答的次数",
+      "key": "update-changes",
+      "value": 0,
+      "basis": "按依据不足算，旧结论不动"
+    },
+    {
+      "name": "建议重新通读的对数",
+      "key": "update-changes",
+      "value": 1,
+      "basis": "一对里依据不足超过三分之一才建议"
+    },
+    {
+      "name": "外发次数",
+      "key": "update-changes",
+      "value": 27,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "发出字数",
+      "key": "update-changes",
+      "value": 41235,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "新读输入",
+      "key": "update-changes",
+      "value": 43971,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "缓存重读",
+      "key": "update-changes",
+      "value": 0,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "输出",
+      "key": "update-changes",
+      "value": 60578,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "耗时毫秒",
+      "key": "update-changes",
+      "value": 310953,
+      "basis": "发送登记 27 次外发，用量记录 27 条"
+    },
+    {
+      "name": "找回率差",
+      "key": "重新通读→按改动更新",
+      "value": -0.0629,
+      "basis": "成对 159 条：都找到 136，只第一种 16，只第二种 6，都没找到 1"
+    },
+    {
+      "name": "只第一种找到",
+      "key": "重新通读→按改动更新",
+      "value": 16,
+      "basis": "成对 159 条：都找到 136，只第一种 16，只第二种 6，都没找到 1"
+    },
+    {
+      "name": "只第二种找到",
+      "key": "重新通读→按改动更新",
+      "value": 6,
+      "basis": "成对 159 条：都找到 136，只第一种 16，只第二种 6，都没找到 1"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "key": "重新通读→按改动更新",
+      "value": -0.1087,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "key": "重新通读→按改动更新",
+      "value": 0.0006,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "key": "重新通读→按改动更新",
+      "value": "未知",
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "key": "重新通读→按改动更新",
+      "value": "未知",
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "key": "重新通读→按改动更新",
+      "value": 0.0525,
+      "basis": "成对 159 条：都找到 136，只第一种 16，只第二种 6，都没找到 1"
+    },
+    {
+      "name": "Holm校正p",
+      "key": "重新通读→按改动更新",
+      "value": 0.0525,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "key": "重新通读→按改动更新",
+      "value": "看不出差别（要分出 10 点约需 112 条，现有 159；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 159 条：都找到 136，只第一种 16，只第二种 6，都没找到 1"
+    }
+  ],
+  "ids": {
+    "update-changes 建议重新通读": [
+      "P8"
+    ],
+    "update-changes 漏掉": [],
+    "update-changes 误改": [],
+    "update-reread 建议重新通读": [],
+    "update-reread 漏掉": [],
+    "update-reread 误改": [],
+    "有争议，不计数": [
+      "P6.C08",
+      "P6.C13",
+      "P7.C17"
+    ]
+  }
+}

@@ -1,8 +1,10 @@
 //! 太长的段落在软回车或句子末尾切开，记下是第几截、从哪里起，导出时并回一段。
 
+use std::collections::HashSet;
+
 use ai7_text::{clusters, sentences, utf16_len};
 
-use crate::model::Laid;
+use crate::model::{Anchor, Laid};
 
 /// 一段最多多少个 UTF-16 码元。初值：远小于现有模型一次读得下的量。
 pub(super) const MAX_PARAGRAPH: u32 = 8000;
@@ -40,6 +42,7 @@ fn cuts(text: &str, keep: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let ends: Vec<_> = sentences(text).iter().map(|one| one.end).collect();
     let letters: Vec<_> = clusters(text).map(|one| one.end).collect();
     let inside = |at: u32| keep.iter().any(|&(start, end)| start < at && at < end);
+    let covered = |at: u32| keep.iter().any(|&(start, end)| start <= at && at < end);
 
     let mut all = Vec::new();
     let mut start = 0;
@@ -56,7 +59,8 @@ fn cuts(text: &str, keep: &[(u32, u32)]) -> Vec<(u32, u32)> {
             .iter()
             .rev()
             .take_while(|one| one.0 > start)
-            .find(|one| fits(one.0))
+            // 这个回车本身被删掉的，不能从它这里切，不然这处删除没有地方记。
+            .find(|one| fits(one.0) && !covered(one.0))
             .copied();
         let (end, next) = returned
             .or_else(|| last(&ends).map(|end| (end, end)))
@@ -106,8 +110,42 @@ pub(super) fn split(laid: Laid, keep: &[(u32, u32)]) -> Vec<Laid> {
             }
         })
         .collect();
-    for (at, anchor) in laid.anchors {
-        let nth = cuts.partition_point(|cut| cut.1 <= at).min(cuts.len() - 1);
+    // 正好在切口上的：开头的记号跟后一截，注号、图片和收尾的记号留在前一截。
+    // 在切口上开了又合的一对（连同夹在里面的）整个留在前一截，不然收尾跑到开头前面去。
+    let mut on = vec![false; laid.anchors.len()];
+    let mut closed = HashSet::new();
+    let (mut fields, mut here) = (0, None);
+    for (nth, (at, anchor)) in laid.anchors.iter().enumerate().rev() {
+        if here != Some(*at) {
+            closed.clear();
+            (fields, here) = (0, Some(*at));
+        }
+        on[nth] = match anchor {
+            Anchor::FieldEnd => {
+                fields += 1;
+                false
+            }
+            Anchor::BookmarkEnd { source } => {
+                closed.insert((false, source.clone()));
+                false
+            }
+            Anchor::CommentEnd(one) => {
+                closed.insert((true, one.to_string()));
+                false
+            }
+            Anchor::FieldStart if fields > 0 => {
+                fields -= 1;
+                false
+            }
+            Anchor::FieldStart => true,
+            Anchor::BookmarkStart { source } => !closed.contains(&(false, source.clone())),
+            Anchor::CommentStart(one) => !closed.contains(&(true, one.to_string())),
+            _ => false,
+        };
+    }
+    for ((at, anchor), on) in laid.anchors.into_iter().zip(on) {
+        let nth = cuts.partition_point(|cut| cut.1 < at || (on && cut.1 == at));
+        let nth = nth.min(cuts.len() - 1);
         let within = at.saturating_sub(cuts[nth].0);
         pieces[nth].anchors.push((within, anchor));
     }

@@ -162,6 +162,8 @@ reasons! {
         Damaged,
         /// 解开以后超过上限。边解边数，到上限就停。
         TooLarge { limit_mb: u32 },
+        /// 文件不大，里面的编号、署名、批注这些铺开来太多。
+        TooMuch,
         HasMacros,
         /// 正文引用了文件外面的内容。没有去读。
         OutsideContent,

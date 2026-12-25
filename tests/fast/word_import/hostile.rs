@@ -1,5 +1,6 @@
 //! 坏的、加密的、超大的、恶意的文件：各说各的原因，不崩溃。
 
+use super::marked;
 use std::io::{Cursor, Read, Write};
 
 use ai7_docx::{
@@ -178,10 +179,10 @@ fn depth_and_sheer_number_have_limits() {
         Some(Refused::Damaged)
     );
     let many = document(&"<w:p/>".repeat(600_000));
-    assert!(matches!(
+    assert_eq!(
         refusal(&[("word/document.xml", &many)]),
-        Some(Refused::TooLarge { .. })
-    ));
+        Some(Refused::TooMuch)
+    );
 }
 
 #[test]
@@ -228,32 +229,134 @@ fn large_odd_shapes_stay_fast() {
         row("").repeat(20_000)
     );
     let body = document(&format!("{long}{table}"));
-    let preview = import::open("x.docx", &repack(&[("word/document.xml", &body)])).unwrap();
+    let file = repack(&[("word/document.xml", &body)]);
+    let started = std::time::Instant::now();
+    let preview = import::open("x.docx", &file).unwrap();
+    preview.issues();
     let stored = preview.manuscript(import::RevisionChoice::IntoText);
+    let spent = started.elapsed();
+    assert!(spent.as_secs() < 30, "用了 {spent:?}");
     let last = stored.paragraphs.last().unwrap().cell.unwrap();
     assert_eq!((last.row, last.row_span, last.rows), (0, 20_001, 20_001));
+}
+
+thread_local! {
+    /// 这个线程里发生过几次崩溃。`open` 会接住崩溃、说文件坏了，要从这里分出来。
+    static PANICS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn count_panics() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let usual = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            PANICS.with(|count| count.set(count.get() + 1));
+            usual(info);
+        }));
+    });
+}
+
+/// 读得出来的，接着把问题清单和稿件也走一遍。
+fn exercise(file: &[u8], what: &str) {
+    let before = PANICS.with(std::cell::Cell::get);
+    if let Ok(preview) = import::open("x", file) {
+        preview.issues();
+        preview.chapters();
+        preview.text(0);
+        marked(&preview);
+        preview.manuscript(import::RevisionChoice::IntoText);
+    }
+    assert_eq!(PANICS.with(std::cell::Cell::get), before, "{what} 读崩了");
+}
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (self.0 >> 33) as usize
+    }
+
+    fn flip(&mut self, bytes: &mut [u8]) {
+        for _ in 0..4 {
+            let at = self.next() % bytes.len();
+            bytes[at] ^= self.next() as u8 | 1;
+        }
+    }
+}
+
+/// 解开的几个部件里，搅乱一个再压回去：字节翻几处，或者把一个标记挪掉。
+fn mangled_inside(parts: &[(String, Vec<u8>)], random: &mut Random) -> Vec<u8> {
+    let xml: Vec<_> = (0..parts.len())
+        .filter(|&at| parts[at].0.ends_with(".xml") || parts[at].0.ends_with(".rels"))
+        .collect();
+    let target = xml[random.next() % xml.len()];
+    let mut into = ZipWriter::new(Cursor::new(Vec::new()));
+    for (at, (name, content)) in parts.iter().enumerate() {
+        let mut content = content.clone();
+        if at == target && !content.is_empty() {
+            match random.next() % 3 {
+                0 => random.flip(&mut content),
+                // 去掉或者重复一个完整的标记，解析得动、结构不对。
+                edit => {
+                    let tags: Vec<_> = (0..content.len()).filter(|&i| content[i] == b'<').collect();
+                    let start = tags[random.next() % tags.len()];
+                    let end = content[start..].iter().position(|&one| one == b'>');
+                    let end = end.map_or(content.len(), |end| start + end + 1);
+                    let tag = content[start..end].to_vec();
+                    let by = if edit == 1 {
+                        Vec::new()
+                    } else {
+                        [&tag[..], &tag].concat()
+                    };
+                    content.splice(start..end, by);
+                }
+            }
+        }
+        into.start_file(name.as_str(), SimpleFileOptions::default())
+            .unwrap();
+        into.write_all(&content).unwrap();
+    }
+    into.finish().unwrap().into_inner()
 }
 
 /// 截断和翻字节的文件：要么读出来，要么说原因，不许崩。
 #[test]
 fn mangled_files_never_crash() {
+    count_panics();
+    let mut random = Random(0x2026);
     for path in [
         "tests/fixtures09/word/revised.docx",
         "tests/fixtures09/word-doc/sample.doc",
     ] {
         let good = sample(path);
         for cut in (0..good.len()).step_by(good.len() / 60 + 1) {
-            let _ = import::open("x", &good[..cut]);
+            exercise(&good[..cut], &format!("{path} 截到 {cut}"));
         }
-        let mut seed = 0x2026_u64;
-        for _ in 0..300 {
+        for round in 0..300 {
             let mut bad = good.clone();
-            for _ in 0..4 {
-                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-                let at = (seed >> 33) as usize % bad.len();
-                bad[at] ^= (seed >> 8) as u8 | 1;
-            }
-            let _ = import::open("x", &bad);
+            random.flip(&mut bad);
+            exercise(&bad, &format!("{path} 第 {round} 次翻字节"));
+        }
+    }
+    for name in ["revised", "chapters", "point-comment"] {
+        let file = sample(&format!("tests/fixtures09/word/{name}.docx"));
+        let mut zip = ZipArchive::new(Cursor::new(file)).unwrap();
+        let parts: Vec<_> = (0..zip.len())
+            .map(|at| {
+                let mut one = zip.by_index(at).unwrap();
+                let name = one.name().unwrap().into_owned();
+                let mut content = Vec::new();
+                one.read_to_end(&mut content).unwrap();
+                (name, content)
+            })
+            .collect();
+        for round in 0..300 {
+            let bad = mangled_inside(&parts, &mut random);
+            exercise(&bad, &format!("{name} 第 {round} 次搅乱内容"));
         }
     }
 }

@@ -84,6 +84,8 @@ pub(super) fn convert(bytes: &[u8]) -> Result<Converted, ImportRefused> {
     for (what, any) in [
         (ImportWhat::HeadersAndFooters, source.has_headers()),
         (ImportWhat::TextBoxes, source.has_text_boxes()),
+        // 快速保存留下的属性简写没有套上。
+        (ImportWhat::OldFormat, source.unread),
     ] {
         if any {
             lost.push(ImportItem {

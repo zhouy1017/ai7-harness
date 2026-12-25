@@ -10,10 +10,10 @@ use std::{
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 use super::{
-    BROKEN,
-    parts::{Source, sprms, u8_at, u16_at, u32_at},
+    BROKEN, MAX_CHARACTERS,
+    parts::{Level, Source, sprms, u8_at, u16_at, u32_at},
 };
-use crate::import::ImportRefused;
+use crate::import::{ImportRefused, package::MAX_XML_MB};
 
 const SPACES: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
      xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
@@ -153,6 +153,7 @@ fn properties(chars: &Chars) -> String {
 /// 段落属性里要用到的。
 #[derive(Default, Clone)]
 struct Para {
+    style: Option<u16>,
     outline: Option<u8>,
     list: Option<u16>,
     level: Option<u8>,
@@ -161,8 +162,13 @@ struct Para {
     depth: u32,
     inner_end: bool,
     /// 表格一行的定义。
-    row: Option<Vec<u8>>,
+    row: Option<Shape>,
+    /// 转到 Data 里读了多少字节。
+    indirect: usize,
 }
+
+/// 一行里各格的左右边界，和竖着合并的标记。
+type Shape = (Vec<i16>, Vec<u8>);
 
 fn paragraph_properties(grpprl: &[u8], data: &[u8], para: &mut Para, deeper: bool) {
     for (code, operand) in sprms(grpprl) {
@@ -175,14 +181,17 @@ fn paragraph_properties(grpprl: &[u8], data: &[u8], para: &mut Para, deeper: boo
             0x244c => para.row_end |= byte == 1,
             0x2640 => para.outline = Some(byte),
             0x260a => para.level = Some(byte),
+            // 快速保存时换了段落样式。
+            0x4600 => para.style = u16_at(operand, 0).ok(),
             0x460b => para.list = u16_at(operand, 0).ok(),
-            0xd608 => para.row = Some(operand.to_vec()),
+            0xd608 => para.row = Some(row_shape(operand)),
             // 属性太长的放在 Data 里。
             0x6646 if !deeper => {
                 let at = u32_at(operand, 0).unwrap_or(0) as usize;
                 if let Ok(size) = u16_at(data, at)
                     && let Some(more) = data.get(at + 2..at + 2 + usize::from(size))
                 {
+                    para.indirect += more.len();
                     paragraph_properties(more, data, para, true);
                 }
             }
@@ -217,21 +226,22 @@ struct Cell {
 #[derive(Default)]
 struct Table {
     /// 每行：各格的内容，和这一行的定义。
-    rows: Vec<(Vec<Cell>, Vec<u8>)>,
+    rows: Vec<(Vec<Cell>, Shape)>,
     cells: Vec<Cell>,
     open: String,
 }
 
-/// 一行的定义：各格的左右边界，和竖着合并的标记。
-fn row_shape(definition: &[u8]) -> (Vec<i16>, Vec<u8>) {
-    let count = usize::from(u8_at(definition, 0).unwrap_or(0));
+/// 一行的定义里要用的。Word 的表格最多 63 列，多写的不记。
+fn row_shape(definition: &[u8]) -> Shape {
+    let count = usize::from(u8_at(definition, 0).unwrap_or(0)).min(63);
     let edges: Vec<i16> = (0..=count)
         .filter_map(|nth| u16_at(definition, 1 + nth * 2).ok())
         .map(|one| one as i16)
         .collect();
+    let written = usize::from(u8_at(definition, 0).unwrap_or(0));
     let merges = (0..count)
         .map(|nth| {
-            let at = 1 + (count + 1) * 2 + nth * 20;
+            let at = 1 + (written + 1) * 2 + nth * 20;
             u16_at(definition, at).map_or(0, |flags| ((flags >> 5) & 3) as u8)
         })
         .collect();
@@ -240,8 +250,7 @@ fn row_shape(definition: &[u8]) -> (Vec<i16>, Vec<u8>) {
 
 impl Table {
     fn xml(self, out: &mut String) {
-        let shapes: Vec<_> = self.rows.iter().map(|row| row_shape(&row.1)).collect();
-        let mut edges: Vec<i16> = shapes.iter().flat_map(|one| one.0.clone()).collect();
+        let mut edges: Vec<i16> = self.rows.iter().flat_map(|row| row.1.0.clone()).collect();
         edges.sort_unstable();
         edges.dedup();
         out.push_str("<w:tbl><w:tblGrid>");
@@ -249,8 +258,8 @@ impl Table {
             out.push_str("<w:gridCol/>");
         }
         out.push_str("</w:tblGrid>");
-        let grid = |edge: i16| edges.iter().position(|&one| one == edge).unwrap_or(0);
-        for ((cells, _), (own, merges)) in self.rows.into_iter().zip(&shapes) {
+        let grid = |edge: i16| edges.binary_search(&edge).unwrap_or(0);
+        for (cells, (own, merges)) in self.rows {
             out.push_str("<w:tr>");
             if let Some(&first) = own.first().filter(|&&first| grid(first) > 0) {
                 let _ = write!(
@@ -283,7 +292,15 @@ impl Table {
 #[derive(Default)]
 struct Writer {
     revision: u32,
+    /// 下面几样防着小文件写出很大的东西：走过多少字、写出多少字节、转读了多少属性。
+    walked: usize,
+    written: usize,
+    indirect: usize,
 }
+
+/// 转出来的部件加起来超过读得进去的量，写到一半就停。
+const MAX_WRITTEN: usize = (MAX_XML_MB as usize) << 20;
+const MAX_INDIRECT: usize = 256 << 20;
 
 /// 一段里正在攒的一截字。
 struct Text {
@@ -361,6 +378,12 @@ impl Writer {
         let mut runs = String::new();
         let mut text: Option<Text> = None;
         let mut table: Option<Table> = None;
+        // 正文、注、批注各是各的字，加起来不会超过全部字数；反复指着同一段的到此为止。
+        self.walked += range.len();
+        if self.walked > 2 * MAX_CHARACTERS {
+            return Err(ImportRefused::TooMuch);
+        }
+        let mut read: Option<((u32, usize), Chars)> = None;
         for at in range.clone() {
             let at = at as usize;
             let (&unit, &place) = source
@@ -368,8 +391,24 @@ impl Writer {
                 .get(at)
                 .zip(source.places.get(at))
                 .ok_or(BROKEN)?;
-            let properties_here = source.runs.at(place);
-            let chars = chars(properties_here.map_or(&[], |run| run.grpprl));
+            if self.written + runs.len() > MAX_WRITTEN || self.indirect > MAX_INDIRECT {
+                return Err(ImportRefused::TooMuch);
+            }
+            let patch = source.patch(at as u32);
+            let grpprl = source.runs.at(place).map_or(&[][..], |run| run.grpprl);
+            // 挨着的字大多是同一套属性，认一次。
+            let key = (patch.as_ptr() as u32, grpprl.as_ptr() as usize);
+            let chars = match &read {
+                Some((known, chars)) if *known == key => chars.clone(),
+                _ => {
+                    let chars = match patch.is_empty() {
+                        true => chars(grpprl),
+                        false => chars(&[grpprl, patch].concat()),
+                    };
+                    read = Some((key, chars.clone()));
+                    chars
+                }
+            };
             if let Some(extra) = extra.get(&(at as u32)) {
                 self.flush(source, &mut runs, &mut text);
                 runs.extend(extra.iter().map(String::as_str));
@@ -392,6 +431,9 @@ impl Writer {
                     &mut para,
                     false,
                 );
+                paragraph_properties(patch, source.data, &mut para, false);
+                self.indirect += para.indirect;
+                let style = para.style.unwrap_or(style);
                 let mut mark = String::new();
                 for (name, revised) in [("ins", &chars.inserted), ("del", &chars.deleted)] {
                     if let Some(revised) = revised {
@@ -407,6 +449,7 @@ impl Writer {
                     paragraph_xml(&para, &mark),
                     std::mem::take(&mut runs)
                 );
+                self.written += paragraph.len();
                 let depth = para.depth.max(u32::from(para.in_table));
                 if depth == 0 {
                     if let Some(table) = table.take() {
@@ -423,7 +466,9 @@ impl Writer {
                     }
                 } else if para.row_end {
                     let row = std::mem::take(&mut table.cells);
-                    table.rows.push((row, para.row.unwrap_or_default()));
+                    let shape = para.row.unwrap_or_default();
+                    self.written += 16 + 8 * shape.0.len();
+                    table.rows.push((row, shape));
                 } else {
                     table.open.push_str(&paragraph);
                     if unit == 0x07 {
@@ -443,7 +488,7 @@ impl Writer {
             }
             if !table.cells.is_empty() {
                 let row = std::mem::take(&mut table.cells);
-                table.rows.push((row, Vec::new()));
+                table.rows.push((row, Shape::default()));
             }
             table.xml(&mut out);
         }
@@ -528,6 +573,10 @@ impl Writer {
                     out.push_str("<w:instrText xml:space=\"preserve\">");
                 }
                 "</w:t>" if instruction => out.push_str("</w:instrText>"),
+                "<w:delText xml:space=\"preserve\">" if instruction => {
+                    out.push_str("<w:delInstrText xml:space=\"preserve\">");
+                }
+                "</w:delText>" if instruction => out.push_str("</w:delInstrText>"),
                 _ => out.push_str(tag),
             }
             rest = after;
@@ -578,37 +627,7 @@ fn numbering(source: &Source<'_>) -> String {
     for (nth, list) in source.lists.iter().enumerate() {
         let _ = write!(out, "<w:abstractNum w:abstractNumId=\"{nth}\">");
         for (at, level) in list.levels.iter().enumerate() {
-            let format = match level.format {
-                1 => "upperRoman",
-                2 => "lowerRoman",
-                3 => "upperLetter",
-                4 => "lowerLetter",
-                18 => "decimalEnclosedCircle",
-                22 => "decimalZero",
-                23 => "bullet",
-                30 => "ideographTraditional",
-                31 => "ideographZodiac",
-                11 | 34..=37 | 39 => "chineseCounting",
-                38 => "chineseLegalSimplified",
-                0xff => "none",
-                _ => "decimal",
-            };
-            let mut text = String::new();
-            for one in level.text.chars() {
-                match one {
-                    '\0'..='\u{8}' => {
-                        let _ = write!(text, "%{}", u32::from(one) + 1);
-                    }
-                    one => text.push_str(&attribute(one.encode_utf8(&mut [0; 4]))),
-                }
-            }
-            let legal = if level.legal { "<w:isLgl/>" } else { "" };
-            let _ = write!(
-                out,
-                "<w:lvl w:ilvl=\"{at}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"{format}\"/>{legal}\
-                 <w:lvlText w:val=\"{text}\"/></w:lvl>",
-                level.start
-            );
+            level_xml(&mut out, at as u32, level);
         }
         out.push_str("</w:abstractNum>");
     }
@@ -619,16 +638,61 @@ fn numbering(source: &Source<'_>) -> String {
             nth + 1,
             number.list
         );
-        for (level, start) in &number.restarts {
-            let _ = write!(
-                out,
-                "<w:lvlOverride w:ilvl=\"{level}\"><w:startOverride w:val=\"{start}\"/></w:lvlOverride>"
-            );
+        let mut levels: Vec<u32> = number.restarts.iter().map(|one| one.0).collect();
+        levels.extend(number.levels.iter().map(|one| one.0));
+        levels.sort_unstable();
+        levels.dedup();
+        for at in levels {
+            let _ = write!(out, "<w:lvlOverride w:ilvl=\"{at}\">");
+            if let Some((_, start)) = number.restarts.iter().find(|one| one.0 == at) {
+                let _ = write!(out, "<w:startOverride w:val=\"{start}\"/>");
+            }
+            if let Some((_, level)) = number.levels.iter().find(|one| one.0 == at) {
+                level_xml(&mut out, at, level);
+            }
+            out.push_str("</w:lvlOverride>");
         }
         out.push_str("</w:num>");
     }
     out.push_str("</w:numbering>");
     out
+}
+
+fn level_xml(out: &mut String, at: u32, level: &Level) {
+    let format = match level.format {
+        1 => "upperRoman",
+        2 => "lowerRoman",
+        3 => "upperLetter",
+        4 => "lowerLetter",
+        18 => "decimalEnclosedCircle",
+        22 => "decimalZero",
+        23 => "bullet",
+        30 => "ideographTraditional",
+        31 => "ideographZodiac",
+        11 | 34..=37 | 39 => "chineseCounting",
+        38 => "chineseLegalSimplified",
+        0xff => "none",
+        _ => "decimal",
+    };
+    let mut text = String::new();
+    for one in level.text.chars() {
+        match one {
+            '\0'..='\u{8}' => {
+                let _ = write!(text, "%{}", u32::from(one) + 1);
+            }
+            one => text.push_str(&attribute(one.encode_utf8(&mut [0; 4]))),
+        }
+    }
+    let legal = if level.legal { "<w:isLgl/>" } else { "" };
+    let restart = level.restart.map_or_else(String::new, |upto| {
+        format!("<w:lvlRestart w:val=\"{upto}\"/>")
+    });
+    let _ = write!(
+        out,
+        "<w:lvl w:ilvl=\"{at}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"{format}\"/>{legal}{restart}\
+         <w:lvlText w:val=\"{text}\"/></w:lvl>",
+        level.start
+    );
 }
 
 pub(super) fn docx(source: &Source<'_>) -> Result<Vec<u8>, ImportRefused> {
@@ -695,6 +759,9 @@ pub(super) fn docx(source: &Source<'_>) -> Result<Vec<u8>, ImportRefused> {
     }
     let mut comments = format!("<w:comments {SPACES}>");
     for (nth, comment) in source.comments.iter().enumerate() {
+        if comments.len() > MAX_WRITTEN {
+            return Err(ImportRefused::TooMuch);
+        }
         let paragraphs = writer.story(source, comment.text.clone(), &none)?;
         let _ = write!(
             comments,
@@ -748,4 +815,109 @@ pub(super) fn docx(source: &Source<'_>) -> Result<Vec<u8>, ImportRefused> {
         zip.write_all(content.as_bytes()).map_err(|_| BROKEN)?;
     }
     Ok(zip.finish().map_err(|_| BROKEN)?.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        import::{doc::parts::Comment, read},
+        model::View,
+    };
+
+    /// 标成删掉的属性。
+    const DELETED: &[u8] = &[0x00, 0x08, 0x01];
+
+    /// 一份只有正文的 .doc：每个字占一个位置，`text` 要以段落记号结束。
+    fn source(text: &str) -> Source<'static> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let count = units.len() as u32;
+        Source::plain(units, (0..count).collect())
+    }
+
+    fn texts(docx: &[u8], view: View) -> Vec<String> {
+        let loaded = read::read(docx).unwrap();
+        let laid = loaded.document.lay_out(view);
+        laid.into_iter().map(|one| one.text).collect()
+    }
+
+    /// 删掉的拼音指南：指令不能变成正文。
+    #[test]
+    fn instructions_of_a_deleted_field_stay_instructions() {
+        let text = "\u{13}EQ \\o\\ac(○,印)\u{15}\r";
+        let mut source = source(text);
+        source.patches = vec![(0..source.units.len() as u32 - 1, DELETED)];
+        let written = docx(&source).unwrap();
+        assert!(texts(&written, View::Clean).is_empty());
+        assert_eq!(texts(&written, View::Original), ["印"]);
+    }
+
+    /// 快速保存另记的删除标记要套上。
+    #[test]
+    fn changes_kept_beside_the_pieces_are_applied() {
+        let mut source = source("留下删掉\r");
+        source.patches = vec![(2..4, DELETED)];
+        let written = docx(&source).unwrap();
+        assert_eq!(texts(&written, View::Clean), ["留下"]);
+        assert_eq!(texts(&written, View::Original), ["留下删掉"]);
+    }
+
+    /// 很多条批注指着同一大段字。
+    #[test]
+    fn the_same_text_cannot_be_written_over_and_over() {
+        let text = format!("{}\r", "字".repeat(100_000));
+        let mut source = source(&text);
+        let all = 0..source.units.len() as u32;
+        source.comments = (0..1000)
+            .map(|_| Comment {
+                at: 0,
+                author: String::new(),
+                range: None,
+                text: all.clone(),
+            })
+            .collect();
+        assert!(matches!(docx(&source), Err(ImportRefused::TooMuch)));
+    }
+
+    /// 只有自动编号、没打字的段：普通段和一级标题都要留下。
+    #[test]
+    fn a_number_only_paragraph_stays() {
+        const ORDINARY: &[u8] = &[0x0b, 0x46, 0x01, 0x00];
+        const HEADING: &[u8] = &[0x0b, 0x46, 0x01, 0x00, 0x40, 0x26, 0x00];
+        for grpprl in [ORDINARY, HEADING] {
+            let mut source = source("\r甲\r");
+            source.chapter_list(grpprl);
+            let loaded = read::read(&docx(&source).unwrap()).unwrap();
+            let laid = loaded.document.lay_out(View::Clean);
+            let found: Vec<_> = laid
+                .iter()
+                .map(|one| {
+                    let paragraph = &loaded.document.paragraphs[one.from[0]];
+                    (paragraph.numbering.as_deref(), one.text.as_str())
+                })
+                .collect();
+            assert_eq!(
+                found,
+                [(Some("第一章"), ""), (Some("第二章"), "甲")],
+                "{grpprl:?}"
+            );
+        }
+    }
+
+    /// 快速保存另记的段落样式要套上。
+    #[test]
+    fn a_style_changed_in_a_fast_save_is_applied() {
+        let mut source = source("甲\r");
+        source.patches = vec![(0..2, &[0x00, 0x46, 0x05, 0x00])];
+        let loaded = read::read(&docx(&source).unwrap()).unwrap();
+        assert_eq!(loaded.document.paragraphs[0].style.as_deref(), Some("s5"));
+    }
+
+    #[test]
+    fn a_row_definition_is_kept_small() {
+        let mut definition = vec![200_u8];
+        definition.resize(65_000, 0);
+        let (edges, merges) = row_shape(&definition);
+        assert!(edges.len() <= 64 && merges.len() <= 63);
+    }
 }

@@ -1,6 +1,6 @@
 //! 认章节、查章号。都是本机规则，不调模型；拿不准的列给编辑。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{ImportIssueKind, numerals};
 
@@ -54,6 +54,18 @@ fn separator(one: char) -> bool {
     one.is_whitespace() || "：:、.．·—-（(".contains(one)
 }
 
+/// 开头是不是这个词，字和字之间隔了空格的也算（“楔　子”“后 记”）。
+fn spaced_prefix<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let mut rest = text;
+    for (nth, one) in word.chars().enumerate() {
+        if nth > 0 {
+            rest = rest.trim_start();
+        }
+        rest = rest.strip_prefix(one)?;
+    }
+    Some(rest)
+}
+
 fn heading(text: &str) -> Option<Heading> {
     let text = text.trim();
     let found = |family, number, unit, chinese, titled| {
@@ -104,7 +116,7 @@ fn heading(text: &str) -> Option<Heading> {
         return found(Family::Volume, Some(number), '卷', chinese(rest), apart);
     }
     for word in SPECIAL {
-        if let Some(tail) = text.strip_prefix(word) {
+        if let Some(tail) = spaced_prefix(text, word) {
             let numbered = matches!(word, "番外" | "附录");
             let apart = tail.chars().next().is_none_or(|one| {
                 separator(one)
@@ -135,29 +147,168 @@ fn leader(text: &str) -> bool {
             .any(|dots| page.trim_end().ends_with(dots))
 }
 
-/// 目录里的行：带页码的；或者后面又原样出现一次、紧跟着的还是标题的。
+fn key(text: &str) -> String {
+    let kept = text.chars().filter(|one| !one.is_whitespace());
+    kept.collect()
+}
+
+/// 行尾带着页码的，返回去掉页码以后的部分：“入山 9”“入山（9）”“入山……9”。
+fn without_page(text: &str) -> Option<&str> {
+    let digit = |one: char| one.is_numeric() && one > '/';
+    let text = text.trim_end();
+    let bracketed = text.strip_suffix([')', '）']).and_then(|inside| {
+        let before = inside.trim_end_matches(digit);
+        (before.len() < inside.len())
+            .then(|| before.strip_suffix(['(', '（']))
+            .flatten()
+    });
+    let before = bracketed.or_else(|| {
+        let before = text.trim_end_matches(digit);
+        let apart = before.ends_with(|one: char| one.is_whitespace() || ".．…·".contains(one));
+        (before.len() < text.len() && apart).then_some(before)
+    })?;
+    let before = before.trim_end_matches(|one: char| one.is_whitespace() || ".．…·".contains(one));
+    (!before.is_empty()).then_some(before)
+}
+
+/// 只有章号、没有章名：“第一章”“12”。
+fn just_number(text: &str) -> bool {
+    let text = text.trim();
+    let (rest, unit) = match text.strip_prefix('第') {
+        Some(rest) => (rest.trim_start(), 1),
+        None => (text, 0),
+    };
+    numerals::leading(rest).is_some_and(|(_, used)| rest[used..].trim().chars().count() == unit)
+}
+
+/// 目录里的行。宁可多认出一章，也不藏掉一章：多出来的章在预览里看得见，藏掉的看不见。
+///
+/// 样式上标明是目录的照样式。套了标题样式、又没标目录的行，一概不按文字猜。没套样式的行有
+/// 四种认法：点线或省略号带页码的；带页码、去掉页码以后在后面又出现的；从一串紧挨着的标题行
+/// 开头起、后面又都出现一次、并且同一级的列了两条以上的；手打的“目录”两个字下面直到正文
+/// 开始之前的。
 fn contents(rows: &[Row]) -> Vec<bool> {
+    let plain = |at: usize| rows[at].level == 0;
     let mut toc: Vec<bool> = rows
         .iter()
-        .map(|row| row.toc || leader(&row.text))
+        .map(|row| row.toc || row.level == 0 && leader(&row.text))
         .collect();
-    let key = |text: &str| {
-        let kept = text.chars().filter(|one| !one.is_whitespace());
-        kept.collect::<String>()
-    };
+    let written: Vec<usize> = (0..rows.len())
+        .filter(|&at| !rows[at].text.trim().is_empty())
+        .collect();
     let mut last = HashMap::new();
-    for (at, row) in rows.iter().enumerate() {
-        if heading(&row.text).is_some() {
-            last.insert(key(&row.text), at);
+    for &at in &written {
+        last.insert(key(&rows[at].text), at);
+    }
+    let later = |name: &str, at: usize| last.get(name).is_some_and(|&last| last > at);
+    // 整行一样的，或者去掉页码以后一样的。章名自己带数字时靠前一种。
+    let full = |at: usize| key(&rows[at].text);
+    let bare = |at: usize| {
+        let text = &rows[at].text;
+        key(without_page(text).unwrap_or(text))
+    };
+    let repeats = |at: usize| later(&full(at), at) || later(&bare(at), at);
+    let titled = |at: usize| heading(&rows[at].text).is_some();
+    let paged = |at: usize| {
+        let text = rows[at].text.trim();
+        plain(at)
+            && text.chars().count() <= MAX_HEADING
+            && !text.ends_with(['。', '，', '；'])
+            && without_page(text).is_some()
+    };
+
+    for (nth, &at) in written.iter().enumerate() {
+        let Some(before) = without_page(rows[at].text.trim()).filter(|_| paged(at)) else {
+            continue;
+        };
+        // “第一章 1984”也许就是章名：只剩章号的，要前后也是带页码的行才算目录。
+        let near = [nth.checked_sub(1), Some(nth + 1)];
+        let listed = near
+            .into_iter()
+            .flatten()
+            .any(|near| written.get(near).is_some_and(|&near| paged(near)));
+        if later(&key(before), at) && (!just_number(before) || listed) {
+            toc[at] = true;
         }
     }
-    for (at, row) in rows.iter().enumerate() {
-        let repeats = heading(&row.text).is_some() && last[&key(&row.text)] > at;
-        let next = rows[at + 1..]
+
+    // 紧挨着的标题行，中间没有正文。
+    let heads = |at: usize| plain(at) && titled(at);
+    let mut start = 0;
+    while start < written.len() {
+        let run = written[start..].iter().take_while(|&&at| heads(at)).count();
+        let listed: Vec<usize> = written[start..start + run]
             .iter()
-            .find(|one| !one.text.trim().is_empty());
-        if repeats && next.is_some_and(|one| heading(&one.text).is_some()) {
+            .copied()
+            .take_while(|&at| repeats(at))
+            .collect();
+        let mut families = HashSet::new();
+        let siblings = listed.iter().any(|&at| {
+            let family = heading(&rows[at].text).map(|one| one.family);
+            !families.insert(family)
+        });
+        if siblings {
+            for at in listed {
+                toc[at] = true;
+            }
+        }
+        start += run.max(1);
+    }
+
+    let mut lines = written.iter().enumerate();
+    while let Some((_, &at)) = lines.next() {
+        if !plain(at) || !matches!(&*key(&rows[at].text), "目录" | "目次") {
+            continue;
+        }
+        // 列过的名字；带页码列的另记。
+        let mut listed: HashSet<String> = HashSet::new();
+        let mut numbered: HashSet<String> = HashSet::new();
+        let mut first = None;
+        let mut families = HashSet::new();
+        let mut missed = false;
+        for (nth, &at) in lines.by_ref() {
+            let next = written.get(nth + 1).copied();
+            let followed = next.is_some_and(|next| titled(next) || paged(next));
+            let name = bare(at);
+            // 和列过的重了，是正文开始了。分卷的目录里“第一章”本来就会重，所以还要看后面。
+            let body = numbered.contains(&full(at))
+                || !paged(at)
+                    && listed.contains(&name)
+                    && (first.as_ref() == Some(&name) || !followed);
+            let page = paged(at) && (followed || repeats(at));
+            if !plain(at) || body {
+                break;
+            }
+            if !(toc[at] || page || repeats(at)) {
+                // 对不上的一行（写法不同、改过名）：下一行还是同一级的、后面又出现的，目录
+                // 就没完。这一行照旧认章；连着两行对不上的到此为止。
+                let goes_on = next.is_some_and(|next| {
+                    let family = heading(&rows[next].text).map(|one| one.family);
+                    plain(next)
+                        && repeats(next)
+                        && !listed.contains(&bare(next))
+                        && (paged(next)
+                            || titled(next) && (families.is_empty() || families.contains(&family)))
+                });
+                let text = rows[at].text.trim();
+                let short =
+                    text.chars().count() <= MAX_HEADING && !text.ends_with(['。', '，', '；']);
+                if missed || !short || !goes_on {
+                    break;
+                }
+                missed = true;
+                continue;
+            }
+            missed = false;
+            if let Some(one) = heading(&rows[at].text) {
+                families.insert(Some(one.family));
+            }
             toc[at] = true;
+            first.get_or_insert_with(|| name.clone());
+            if paged(at) {
+                numbered.insert(name.clone());
+            }
+            listed.insert(name);
         }
     }
     toc
@@ -292,7 +443,7 @@ pub(super) fn problems(rows: &[Row], openers: &[(usize, String)]) -> Vec<(usize,
             volume
         })
         .collect();
-    let present: HashSet<(usize, u32)> = headings
+    let present: BTreeSet<(usize, u32)> = headings
         .iter()
         .zip(&volumes)
         .filter_map(|(one, &volume)| {
@@ -319,12 +470,24 @@ pub(super) fn problems(rows: &[Row], openers: &[(usize, String)]) -> Vec<(usize,
                 // 只说哪里都没有的那几号；挪了先后的不算缺。新卷接着上一卷数的也不算。
                 let from = match *last {
                     0 if volume > 1 => number,
-                    last => last + 1,
+                    last => last.saturating_add(1),
                 };
-                let missing: Vec<u32> = (from..number.min(from.saturating_add(10_000)))
-                    .filter(|one| !present.contains(&(volume, *one)))
-                    .collect();
-                if let (Some(&first), Some(&end)) = (missing.first(), missing.last()) {
+                // 只走写着的那些号，号跳得再大也不用一个一个数过去。
+                let mut first = from;
+                for &(_, one) in present.range((volume, from)..(volume, number.max(from))) {
+                    if one != first {
+                        break;
+                    }
+                    first = first.saturating_add(1);
+                }
+                if first < number {
+                    let mut end = number - 1;
+                    for &(_, one) in present.range((volume, first)..(volume, number)).rev() {
+                        if one != end {
+                            break;
+                        }
+                        end = end.saturating_sub(1);
+                    }
                     let missing = match first == end {
                         true => label(*one, first),
                         false => format!("{}至{}", label(*one, first), label(*one, end)),

@@ -82,7 +82,7 @@ pub(super) fn leading(text: &str) -> Option<(u32, usize)> {
             _ => None,
         } {
             units = true;
-            total += value;
+            total = total.checked_add(value)?;
         } else {
             break;
         }

@@ -1,0 +1,1175 @@
+{
+  "format": "ai7.trial/1",
+  "kind": "run",
+  "groups": [
+    "p8000"
+  ],
+  "recipes": [
+    "proofread-8000@1"
+  ],
+  "plan": {
+    "criteria": "胜出要同时满足：成对找回率差至少 10 个百分点；McNemar 精确检验经 Holm 校正后 p<0.05；精确区间和按书×章自助区间的下界都大于 0；陷阱误报没多出 5 条；没有哪本书掉超过 10 个百分点；事实类不退步。差一样就写看不出，维持现在的默认做法。只比章内埋错（--narrow --scope local），只送有章内埋错的章。每块多长：四种两两和 3000 字比；都看不出就按 3000 字。加票：在 3000 字那一遍的发现上续问，精确率提高至少 5 个百分点且找回率掉不超过 2 个百分点才加票，另报多花的次数。每批几条：规则 12 条一批比 24 条一批、技能 3 项一批比 6 项一批，只在第一版上跑，约 51 条，分不出 20 个百分点以内的差，只排除明显更差的；看不出就按 12 条、3 项。",
+    "samples": 153,
+    "stop": "先各跑一遍。差已达 10 个百分点但 p 不过、且程序算出的所需条数不超过现有条数两倍的，这两种各补到三遍，按三遍中至少两遍算；其余不补。只补这一次。共同停止条件：额度用完、同一种错连着两次、结果不明超过已发的 5%、通道报的模型和要的不一致，立即停这一项，不换号、不换模型；结果不明的不重发。",
+    "recipes": [
+      "proofread-2000",
+      "proofread-3000",
+      "proofread-5000",
+      "proofread-8000",
+      "votes-3",
+      "rules-12",
+      "rules-24",
+      "skills-3",
+      "skills-6"
+    ]
+  },
+  "plan_digest": "6eb06d7d6e4eec86da28c86d91dc3b743ac54dec20ab80957c6f7337fda5d5ca",
+  "plan_locked_at": 1798193670,
+  "first_call_at": 1798193670,
+  "replay_level": "真实调用",
+  "quality_basis": true,
+  "notice": "",
+  "conclusion": "",
+  "metrics": [
+    {
+      "name": "外发次数",
+      "value": 147,
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "发出字数",
+      "value": 800283,
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "新读输入",
+      "value": "未知",
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "缓存重读",
+      "value": "未知",
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "输出",
+      "value": "未知",
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "耗时毫秒",
+      "value": 2754157,
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "找回率",
+      "set": "dev",
+      "source": "public",
+      "value": 0.5783,
+      "basis": "清单 83 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "1",
+      "value": 0.5556,
+      "basis": "清单 18 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "10",
+      "value": 0.6,
+      "basis": "清单 5 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "2",
+      "value": 0.375,
+      "basis": "清单 8 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "3",
+      "value": 0.9,
+      "basis": "清单 10 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "4",
+      "value": 0.7692,
+      "basis": "清单 13 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "5",
+      "value": 0.6667,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "6",
+      "value": 0.5,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "7",
+      "value": 0.375,
+      "basis": "清单 8 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "8",
+      "value": 0.4,
+      "basis": "清单 5 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "public",
+      "key": "9",
+      "value": 0.25,
+      "basis": "清单 4 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·年代",
+      "set": "dev",
+      "source": "public",
+      "key": "古典",
+      "value": 0.4898,
+      "basis": "清单 49 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·年代",
+      "set": "dev",
+      "source": "public",
+      "key": "当代",
+      "value": 1.0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·年代",
+      "set": "dev",
+      "source": "public",
+      "key": "早期白话",
+      "value": 0.6875,
+      "basis": "清单 32 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "地点",
+      "value": 0.0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "多字",
+      "value": 0.5385,
+      "basis": "清单 13 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "年龄",
+      "value": 1.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "情节",
+      "value": 1.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "数目",
+      "value": 0.5,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "标点",
+      "value": 0.6667,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "次数",
+      "value": 0.5,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "漏字",
+      "value": 0.0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "物件",
+      "value": 1.0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "称呼",
+      "value": 1.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "错字",
+      "value": 0.6316,
+      "basis": "清单 38 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "public",
+      "key": "颠倒",
+      "value": 0.4444,
+      "basis": "清单 9 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·范围",
+      "set": "dev",
+      "source": "public",
+      "key": "章内",
+      "value": 0.5783,
+      "basis": "清单 83 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数",
+      "set": "dev",
+      "source": "public",
+      "value": 1,
+      "basis": "清单 40 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报率",
+      "set": "dev",
+      "source": "public",
+      "value": 0.025,
+      "basis": "清单 40 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数·年代",
+      "set": "dev",
+      "source": "public",
+      "key": "古典",
+      "value": 1,
+      "basis": "清单 26 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数·年代",
+      "set": "dev",
+      "source": "public",
+      "key": "当代",
+      "value": 0,
+      "basis": "清单 3 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数·年代",
+      "set": "dev",
+      "source": "public",
+      "key": "早期白话",
+      "value": 0,
+      "basis": "清单 11 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率",
+      "set": "dev",
+      "source": "synthetic",
+      "value": 0.5,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "1",
+      "value": 0.5,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "3",
+      "value": 1.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "4",
+      "value": 0.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "5",
+      "value": 0.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "7",
+      "value": 1.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·年代",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "当代",
+      "value": 0.5,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "事实",
+      "value": 0.75,
+      "basis": "清单 4 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "错字",
+      "value": 0.0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·范围",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "章内",
+      "value": 0.5,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数",
+      "set": "dev",
+      "source": "synthetic",
+      "value": 0,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报率",
+      "set": "dev",
+      "source": "synthetic",
+      "value": 0.0,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数·年代",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "当代",
+      "value": 0,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率",
+      "set": "holdout",
+      "source": "public",
+      "value": 0.5833,
+      "basis": "清单 60 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "1",
+      "value": 0.5556,
+      "basis": "清单 9 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "10",
+      "value": 0.75,
+      "basis": "清单 4 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "2",
+      "value": 0.6,
+      "basis": "清单 5 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "3",
+      "value": 0.8889,
+      "basis": "清单 9 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "4",
+      "value": 0.7143,
+      "basis": "清单 7 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "5",
+      "value": 0.3333,
+      "basis": "清单 6 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "6",
+      "value": 0.0,
+      "basis": "清单 3 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "7",
+      "value": 0.4286,
+      "basis": "清单 7 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "8",
+      "value": 0.6667,
+      "basis": "清单 3 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "public",
+      "key": "9",
+      "value": 0.5714,
+      "basis": "清单 7 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·年代",
+      "set": "holdout",
+      "source": "public",
+      "key": "古典",
+      "value": 0.525,
+      "basis": "清单 40 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·年代",
+      "set": "holdout",
+      "source": "public",
+      "key": "当代",
+      "value": 0.5,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·年代",
+      "set": "holdout",
+      "source": "public",
+      "key": "早期白话",
+      "value": 0.7222,
+      "basis": "清单 18 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "人名",
+      "value": 0.5,
+      "basis": "清单 4 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "多字",
+      "value": 0.5,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "年龄",
+      "value": 1.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "数目",
+      "value": 0.4286,
+      "basis": "清单 7 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "日期",
+      "value": 1.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "标点",
+      "value": 0.75,
+      "basis": "清单 4 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "漏字",
+      "value": 0.4,
+      "basis": "清单 5 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "物件",
+      "value": 0.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "称呼",
+      "value": 1.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "语法",
+      "value": 1.0,
+      "basis": "清单 1 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "错字",
+      "value": 0.6897,
+      "basis": "清单 29 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "public",
+      "key": "颠倒",
+      "value": 0.0,
+      "basis": "清单 4 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·范围",
+      "set": "holdout",
+      "source": "public",
+      "key": "章内",
+      "value": 0.5833,
+      "basis": "清单 60 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数",
+      "set": "holdout",
+      "source": "public",
+      "value": 0,
+      "basis": "清单 19 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报率",
+      "set": "holdout",
+      "source": "public",
+      "value": 0.0,
+      "basis": "清单 19 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数·年代",
+      "set": "holdout",
+      "source": "public",
+      "key": "古典",
+      "value": 0,
+      "basis": "清单 14 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数·年代",
+      "set": "holdout",
+      "source": "public",
+      "key": "早期白话",
+      "value": 0,
+      "basis": "清单 5 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率",
+      "set": "holdout",
+      "source": "synthetic",
+      "value": 0.75,
+      "basis": "清单 4 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "1",
+      "value": 1.0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·位置十分之一",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "4",
+      "value": 0.5,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·年代",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "当代",
+      "value": 0.75,
+      "basis": "清单 4 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "事实",
+      "value": 0.5,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·类别",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "错字",
+      "value": 1.0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "找回率·范围",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "章内",
+      "value": 0.75,
+      "basis": "清单 4 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数",
+      "set": "holdout",
+      "source": "synthetic",
+      "value": 0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报率",
+      "set": "holdout",
+      "source": "synthetic",
+      "value": 0.0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "陷阱误报数·年代",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "当代",
+      "value": 0,
+      "basis": "清单 2 条，1 次运行过半才算"
+    },
+    {
+      "name": "重复报条数",
+      "value": 3.0,
+      "basis": "1 次运行平均"
+    },
+    {
+      "name": "待判条数",
+      "value": 296.0,
+      "basis": "1 次运行平均"
+    },
+    {
+      "name": "引文不合格数",
+      "value": 24.0,
+      "basis": "1 次运行平均"
+    },
+    {
+      "name": "共用依据待裁判条数",
+      "value": 0.0,
+      "basis": "1 次运行平均"
+    },
+    {
+      "name": "格式坏记缺口数",
+      "value": 0.0,
+      "basis": "1 次运行平均"
+    },
+    {
+      "name": "没拿到完整结果的请求",
+      "value": 2.0,
+      "basis": "1 次运行平均"
+    },
+    {
+      "name": "每万字没对上的意见·年代",
+      "key": "古典",
+      "value": 4.5698,
+      "basis": "读了 507681 字，1 次运行共 232 条"
+    },
+    {
+      "name": "每万字没对上的意见·年代",
+      "key": "当代",
+      "value": 3.7593,
+      "basis": "读了 31921 字，1 次运行共 12 条"
+    },
+    {
+      "name": "每万字没对上的意见·年代",
+      "key": "早期白话",
+      "value": 3.3006,
+      "basis": "读了 157545 字，1 次运行共 52 条"
+    },
+    {
+      "name": "配对方式",
+      "value": "只按位置重叠，未经裁判",
+      "basis": "有没有给裁判结论"
+    },
+    {
+      "name": "每万字误报数",
+      "value": "未知",
+      "basis": "待判里还有 296 条没判"
+    },
+    {
+      "name": "精确率",
+      "value": "未知",
+      "basis": "待判里还有 296 条没判"
+    },
+    {
+      "name": "把握·条数",
+      "key": "高",
+      "value": 65,
+      "basis": "判得出对错的 65 条里对了 65 条"
+    },
+    {
+      "name": "把握·校准后对的比例",
+      "key": "高",
+      "value": 0.9985,
+      "basis": "判得出对错的 65 条里对了 65 条"
+    },
+    {
+      "name": "把握·条数",
+      "key": "中",
+      "value": 16,
+      "basis": "判得出对错的 16 条里对了 15 条"
+    },
+    {
+      "name": "把握·校准后对的比例",
+      "key": "中",
+      "value": 0.9728,
+      "basis": "判得出对错的 16 条里对了 15 条"
+    },
+    {
+      "name": "把握·条数",
+      "key": "低",
+      "value": 9,
+      "basis": "判得出对错的 9 条里对了 9 条"
+    },
+    {
+      "name": "把握·校准后对的比例",
+      "key": "低",
+      "value": 0.9728,
+      "basis": "判得出对错的 9 条里对了 9 条"
+    },
+    {
+      "name": "把握·Brier 之差",
+      "value": -0.0003,
+      "basis": "小于零才说明把握比“一律报平均数”有用"
+    },
+    {
+      "name": "引文对上的方式",
+      "key": "全书都没有",
+      "value": 6,
+      "basis": "1 次运行合计"
+    },
+    {
+      "name": "引文对上的方式",
+      "key": "宽松",
+      "value": 1,
+      "basis": "1 次运行合计"
+    },
+    {
+      "name": "引文对上的方式",
+      "key": "段号写错",
+      "value": 13,
+      "basis": "1 次运行合计"
+    },
+    {
+      "name": "引文对上的方式",
+      "key": "逐字",
+      "value": 393,
+      "basis": "1 次运行合计"
+    }
+  ],
+  "ids": {
+    "待判": [
+      "00c9b8e038c425fb",
+      "0143177d07a014ec",
+      "027eb966fec80fe1",
+      "045e89041e423073",
+      "056f597fc4503f9c",
+      "0ac6d8e71037d916",
+      "0bf8547c85084221",
+      "0cfb8d94a124e454",
+      "0e513d78f93bade7",
+      "0e80bccf1bea1420",
+      "0f008999d47c16cc",
+      "10b65c20dd5d8b91",
+      "10ed565acb35b5a4",
+      "115079245e6ecdb9",
+      "11511379857e5619",
+      "11d7ad732bea1058",
+      "12114deb66bd089e",
+      "129c24bee753ff70",
+      "13827c5ea1960257",
+      "15c38c14babb015a",
+      "16ddd5c0da1c632e",
+      "18189e77b5af7d07",
+      "185dec82439a1e15",
+      "18c4311bc3d15c73",
+      "1ccacc1960b39a2f",
+      "1d6e5b84be868458",
+      "1e4f1d3b8b93459b",
+      "1e943957cc8106b3",
+      "206c21ccc3a2e483",
+      "2287ec6bed11dda9",
+      "22ad30083d8fb303",
+      "2330c4ebf04182ba",
+      "265cb131e214c644",
+      "26d560e866c95ef5",
+      "28ccb906229a722d",
+      "29bdc13b6d044a52",
+      "2a0e0460fadc00a7",
+      "2a60f197c1a431e6",
+      "2c4553d2d9e1cc60",
+      "2c730e0013d5661b",
+      "2d66a0415de53f92",
+      "2f7af83edcebc0ff",
+      "2f82965d648e22d6",
+      "30a9b835640b6109",
+      "313caa8ae4ff3326",
+      "319b391d8d6fdd5b",
+      "31b9ceffb99806e6",
+      "33cde135922ad7ad",
+      "347c3c70460cb09c",
+      "351ca77f3b573744",
+      "3620bb18f542478a",
+      "3726f2fbd681510c",
+      "377927dc8f40ebef",
+      "39eea3f8487c9cf7",
+      "3a07b85477232c19",
+      "3a37e2c1bed1bfae",
+      "3ad3e7af61ef78c9",
+      "3b6e1f3fe895864b",
+      "3bc7be3bc5059d10",
+      "3c5712bc3f185c5b",
+      "3c5da4429710c5da",
+      "3cac9eaade0d2ed5",
+      "3dd55dc6bda97012",
+      "3e09fd7cdb44241c",
+      "3f8a83eaa67fab20",
+      "401ce582cea67e31",
+      "409e34092e801b44",
+      "41850cc60a440dc1",
+      "41aea2bb75bf2588",
+      "41c9f71c7e0261aa",
+      "4244bec9a3928b32",
+      "4360fd283b2d553f",
+      "43c95604614fce64",
+      "43d637f62d21551a",
+      "44e6de229f21b414",
+      "44f12f8953a7f5b9",
+      "454a4d99e9ac8ee9",
+      "468620db4818903f",
+      "47051344df3b5087",
+      "4722c5a7949d68c4",
+      "473b16ad469ffb07",
+      "479c0ca732ac429b",
+      "47ac7ee65d08c3d8",
+      "4b20e459d0fee0fd",
+      "4c6c384bf38a58cc",
+      "4cdbdd24d4095a85",
+      "4d00bf25637f45c8",
+      "4e6d1665900f046e",
+      "513c9c200eadd07b",
+      "51c84dae707dcf87",
+      "52843ef748bbdaa4",
+      "52c63506685e2600",
+      "533496eff698240b",
+      "53a78c4c67f5ce1f",
+      "53ca5326c03253f7",
+      "53fa399b9c684171",
+      "5531930bcaad70de",
+      "5791d34727abbdd1",
+      "57a5966509b0839d",
+      "584980db39d6e9d1",
+      "59350dbda1770fc4",
+      "59999f613f56049a",
+      "5abc8dab09370913",
+      "5b92ab4fd7b761e7",
+      "5bb826bfa51ae1c8",
+      "5c24a7a21bc2b647",
+      "5c497f474e80e3ce",
+      "5c52e497bf0b7ec7",
+      "5c73ea6d2f676e4c",
+      "5e2865d51d077e66",
+      "5ec652d77e9668ec",
+      "6049be6853a8de1a",
+      "6057132f5d24c252",
+      "61fb358f998684fd",
+      "62e9671e3102ec08",
+      "632493059db28f7a",
+      "64ba7f3ee15c79ee",
+      "66cb601554a437c0",
+      "677d50bab887c667",
+      "67970302fb7f2e67",
+      "67b29be704be5099",
+      "6869c750daeedd63",
+      "6889fa2829970f37",
+      "6950f1362cc0c1c3",
+      "6a42b52924e4cec0",
+      "6ab664ae5310449d",
+      "6be9ccd0eb94afba",
+      "6d2e7396a2c3ca8e",
+      "6e3f353d6bb20b0a",
+      "6f22fb710338cd66",
+      "6fc2efe26dfe615e",
+      "6ff0c3f4351763fe",
+      "7016e3f8acf6c53c",
+      "7192164c20f5e4da",
+      "722296437c53c061",
+      "742e67e3e0f2f5bc",
+      "7477eeb0ae634cfb",
+      "76df00647bac66b7",
+      "7768f36117a48ad8",
+      "78800f3e7802c408",
+      "79be7b121d267873",
+      "7ac54837f48ebc69",
+      "7b9061aaa703c584",
+      "7d2524f809cfc1a1",
+      "7d301efea7cb1bc7",
+      "7db9555f9a81ac42",
+      "7f0332686badcf14",
+      "7f7fc7099fbe5857",
+      "7ff1e959e9f9f95f",
+      "80464bfb887ab2c4",
+      "804a21b475fa23b9",
+      "8055407842c1400d",
+      "8070a28675433ed0",
+      "8254a488e97c7319",
+      "827a68a513059ffc",
+      "829cc44b27d104a5",
+      "82d1f679a6f3c98e",
+      "83aaef09373cf160",
+      "84d74b8a9cfbb0a5",
+      "860db8eb704d7ee1",
+      "8688fbf5e636b2b1",
+      "86c2f66657d033e7",
+      "882609ca822d42b4",
+      "89667533a31629a2",
+      "8ad23cf6231c9ff7",
+      "8caaf68c552c4fb4",
+      "8e127f361dccca59",
+      "903888df6393a3cb",
+      "90b378d46c94d74b",
+      "918442d256d6abb0",
+      "91ef4bd8206dbeed",
+      "938f7e45ae02e3c3",
+      "95aee3e529b25880",
+      "968837085f26e5b3",
+      "977d583affe02e45",
+      "98056189177d8c62",
+      "99dbf85990282fef",
+      "9a0b5ef153fad1d5",
+      "9a3d54683b880a33",
+      "9ac52a9dcbdcea8d",
+      "9b27ac141da0c96c",
+      "9b3c32ae8e837633",
+      "9bb452024dd5b093",
+      "9c75832c6b441a7c",
+      "9cdabef8cf96d0cb",
+      "9ce72f31b1f7edc6",
+      "9cf7094b5966271d",
+      "9d87df1ac24140ca",
+      "9e4a5d53cee760c6",
+      "9ec090be8d606159",
+      "9ec972a09f0ee93f",
+      "9ecbf1d9fa631332",
+      "9f07cd9a0639452d",
+      "9f534607578ce498",
+      "a0832e041211f898",
+      "a0d7ef79c34a38c9",
+      "a1c760258dd5c753",
+      "a2491da757f17f07",
+      "a362098db403a9e5",
+      "a3b63db5f28f51e8",
+      "a3dbb5d4d0a00411",
+      "a44502f41e7bb635",
+      "a616d371267f1d7f",
+      "a6dd27b101da6284",
+      "a7122837ca9ef4f7",
+      "a7882a2224d525bc",
+      "a86722494ceb7ab2",
+      "ac7c85961c93c296",
+      "adb09394d9969348",
+      "afdcde1d13af3a4c",
+      "afe684eebd3459d2",
+      "b06336d657978b1f",
+      "b19aac6488d9f9f6",
+      "b22c59e20d495a6d",
+      "b2a5037d2e1001ca",
+      "b3956270f1fe7bc2",
+      "b40e322aa5af728f",
+      "b60a45ddf0fc250e",
+      "b6a819c716d4e317",
+      "b949ae1721bb0c36",
+      "ba100cba569c2cc4",
+      "bbdcfa5a7b6e0feb",
+      "bc915b93115362c4",
+      "bcbab78c72aa4249",
+      "bd6655bae93524f5",
+      "befe0ebed0de90cc",
+      "bf0b272fb279ebb0",
+      "bf607591dc7cf74b",
+      "c3c50a1092997431",
+      "c3e5042fb97232b0",
+      "c3ff09abe276e692",
+      "c53f85ceb5c34f46",
+      "c5a355cc887dabf7",
+      "c6567ad10e4dc395",
+      "c67bb2d4b3aad216",
+      "c77d31301052ee95",
+      "c7e1c20fcd10f98e",
+      "c87f2cb1eb2777ae",
+      "c8f06d2b1ee9b8a7",
+      "c9aebcca2011bc7c",
+      "cac74f94a9f36618",
+      "cbadaf1e1d8016a1",
+      "cbcb096e8c73edad",
+      "cc95c13d09528158",
+      "cc96420301f7b44f",
+      "cd30ad89e31982aa",
+      "cd3e5f8f4d7c2ef2",
+      "cdd106a384a8aff6",
+      "cf44f457f4a0ab3f",
+      "d1540697e9746b8a",
+      "d1e2e83758eafc8d",
+      "d23974675088ecc1",
+      "d2f8645939e15961",
+      "d3536995856c804f",
+      "d4c0dcc0be51075a",
+      "d4f94d794edfef2a",
+      "d6b814f41eb8d479",
+      "d834c28f4635fe41",
+      "d8803de63d74be29",
+      "d9c971f25b9d61ad",
+      "db6756977111e839",
+      "dbdf47a05b08501f",
+      "dc1a5290f71939b6",
+      "dd4eeda76d50bd5e",
+      "e08a984b063cc25d",
+      "e0adc7cc64a7956e",
+      "e2ae53412ca96319",
+      "e2e0d5e6e71342a1",
+      "e51a8dbd4d8f9e69",
+      "e749c3eec19023a0",
+      "e8540df1c6c6b9b5",
+      "eac49d37bd5771b5",
+      "eaf1d6d9afc6b37b",
+      "eb0e68aa43cc3e79",
+      "ed9174c3fd7f60f5",
+      "ee6088c095a7801a",
+      "f0d5cbb75e10caf2",
+      "f10a44d24c26d665",
+      "f15d117a53656b5c",
+      "f1b8707bca36026b",
+      "f4d9e278c6ca267b",
+      "f5c81445ed7df1c0",
+      "f638d36cae90632f",
+      "f7436705c9d2ba87",
+      "f780b20cefd447a1",
+      "f85ba15fcfaccd87",
+      "f88b534bfd045b67",
+      "f9620bb4c9e9cd39",
+      "f964044d5d5daf0b",
+      "f9c90b774654b392",
+      "fad2a9113c350754",
+      "fb2bc12970fe6910",
+      "fbb784611072eacd",
+      "fbe012eddeb6a6c7",
+      "fdd82e6304942411",
+      "fe1948ac6791b8d6"
+    ],
+    "陷阱被报 dev public": [
+      "T-LC-021"
+    ],
+    "陷阱被报 dev synthetic": [],
+    "陷阱被报 holdout public": [],
+    "陷阱被报 holdout synthetic": []
+  }
+}

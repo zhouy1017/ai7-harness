@@ -1,0 +1,181 @@
+{
+  "format": "ai7.trial/1",
+  "kind": "blind",
+  "groups": [],
+  "recipes": [],
+  "plan": {
+    "criteria": "两份短稿、四种交稿（精编、审稿报告、衍生文章、全书专项），流程一份、熟练用原生助手一份，同稿、同模型、同交稿要求，左右和先后由程序打乱，不写做法和模型名。Owner 每题答甲好、乙好、差不多、都不行。同分记平，不算赢。缺稿或截断的一方判负，不拿给 Owner。都不行记两边都淘汰，这种交稿不得宣布过关。某种交稿流程两题不输且至少赢一题，写成方向上更好；八题合起来符号检验 p<0.05，也就是一题不输且至少赢 6 题，才写流程更好；其余写证据不足。",
+    "samples": 8,
+    "stop": "八题收齐答复就停，不补题。共同停止条件：额度用完、同一种错连着两次、结果不明超过已发的 5%、通道报的模型和要的不一致，立即停这一项，不换号、不换模型；结果不明的不重发。",
+    "recipes": [
+      "edit-ours",
+      "edit-native",
+      "report-ours",
+      "report-native",
+      "article-ours",
+      "article-native",
+      "special-ours",
+      "special-native"
+    ]
+  },
+  "plan_digest": "ab31a0c12f4b0f2a9581ac9d30c8f76c3f031e3ea03d0ddb6c47e69f4ad6518e",
+  "plan_locked_at": 1798197900,
+  "first_call_at": 1798197900,
+  "replay_level": "真实调用",
+  "quality_basis": true,
+  "notice": "",
+  "conclusion": "衍生文章：有一题都不行，不得宣布过关；精编：有一题都不行，不得宣布过关；审稿报告：有一题都不行，不得宣布过关；全书专项：流程方向上更好；合计：有一题都不行，不得宣布过关",
+  "metrics": [
+    {
+      "name": "流程胜",
+      "key": "article",
+      "value": 1,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "原生胜",
+      "key": "article",
+      "value": 0,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "平",
+      "key": "article",
+      "value": 0,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "都不行",
+      "key": "article",
+      "value": 1,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "结论",
+      "key": "article",
+      "value": "有一题都不行，不得宣布过关",
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "流程胜",
+      "key": "edit",
+      "value": 1,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "原生胜",
+      "key": "edit",
+      "value": 0,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "平",
+      "key": "edit",
+      "value": 0,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "都不行",
+      "key": "edit",
+      "value": 1,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "结论",
+      "key": "edit",
+      "value": "有一题都不行，不得宣布过关",
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "流程胜",
+      "key": "report",
+      "value": 0,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "原生胜",
+      "key": "report",
+      "value": 0,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "平",
+      "key": "report",
+      "value": 0,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "都不行",
+      "key": "report",
+      "value": 2,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "结论",
+      "key": "report",
+      "value": "有一题都不行，不得宣布过关",
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "流程胜",
+      "key": "special",
+      "value": 1,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "原生胜",
+      "key": "special",
+      "value": 0,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "平",
+      "key": "special",
+      "value": 1,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "都不行",
+      "key": "special",
+      "value": 0,
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "结论",
+      "key": "special",
+      "value": "流程方向上更好",
+      "basis": "2 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "流程胜",
+      "value": 3,
+      "basis": "8 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "原生胜",
+      "value": 0,
+      "basis": "8 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "平",
+      "value": 1,
+      "basis": "8 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "都不行",
+      "value": 4,
+      "basis": "8 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "结论",
+      "value": "有一题都不行，不得宣布过关",
+      "basis": "8 题，Owner 匿名答复，缺稿 0 份判负"
+    },
+    {
+      "name": "盖掉的模型名处数",
+      "value": 0,
+      "basis": "页面上写成〔略〕"
+    }
+  ],
+  "ids": {}
+}

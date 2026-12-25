@@ -18,6 +18,11 @@ use crate::{
     score::{Finding, Judgments},
 };
 
+/// 带着审阅标准审的，拿不准是当时的写法还是错字就写这个。
+pub const CHECK_SOURCE: &str = "待对底本";
+/// 带短标准审的，照报但在“说明”里注明这几个字。
+const MAYBE_PERIOD: &str = "当时写法";
+
 /// 规则和检查技能：(编号, 正文)。
 #[derive(Default)]
 pub struct Extras {
@@ -25,6 +30,10 @@ pub struct Extras {
     pub skills: Vec<(String, String)>,
     /// 加票的试验接着这些发现往下问，不重读一遍正文。
     pub given: Option<Vec<Finding>>,
+    /// 每本书的审阅标准，已经写成给模型看的样子。
+    pub standards: BTreeMap<String, String>,
+    /// 截短的那一份。
+    pub short: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, serde::Serialize, Deserialize)]
@@ -58,6 +67,11 @@ pub(crate) struct Answered {
     pub marks: Vec<Value>,
     #[serde(default, rename = "判定")]
     pub verdicts: Vec<Value>,
+    #[serde(default, rename = "复核")]
+    pub checks: Vec<Value>,
+    /// 夹在里面读不懂、丢开的条数。
+    #[serde(skip)]
+    pub unreadable: u64,
 }
 
 #[derive(Deserialize, Clone)]
@@ -74,6 +88,8 @@ pub(crate) struct RawFinding {
     category: String,
     #[serde(default, rename = "把握")]
     confidence: String,
+    #[serde(default, rename = "说明")]
+    remark: Value,
     #[serde(default, rename = "另一处")]
     other: Option<RawPlace>,
 }
@@ -101,9 +117,30 @@ pub(crate) struct Fact {
 }
 
 /// 模型常在 JSON 前后加话或代码围栏，只取最外层的大括号。
+/// 一条写坏了只丢那一条，不能连累同一份里别的。
 pub(crate) fn parse(text: &str) -> Option<Answered> {
+    let mut value = body(text)?;
+    let mut unreadable = 0;
+    let mut sift = |name: &str, fits: fn(&Value) -> bool| {
+        if let Some(list) = value.get_mut(name).and_then(Value::as_array_mut) {
+            let before = list.len();
+            list.retain(fits);
+            unreadable += (before - list.len()) as u64;
+        }
+    };
+    sift("发现", |one| RawFinding::deserialize(one).is_ok());
+    sift("事实", |one| Fact::deserialize(one).is_ok());
+    let answered: Answered = serde_json::from_value(value).ok()?;
+    Some(Answered {
+        unreadable,
+        ..answered
+    })
+}
+
+fn body(text: &str) -> Option<Value> {
     let (from, to) = (text.find('{')?, text.rfind('}')?);
-    serde_json::from_str(text.get(from..=to)?).ok()
+    let value: Value = serde_json::from_str(text.get(from..=to)?).ok()?;
+    value.is_object().then_some(value)
 }
 
 /// 按段落凑块，每块不超过 `size` 字；单段就超过的自成一块。
@@ -197,6 +234,11 @@ impl Book<'_> {
             Some(other) => Some(self.locate(other.paragraph, &other.quote, None)?),
             None => None,
         };
+        let check_source = raw.action == CHECK_SOURCE
+            || raw
+                .remark
+                .as_str()
+                .is_some_and(|said| said.contains(MAYBE_PERIOD));
         let mut finding = Finding {
             id: String::new(),
             book: self.book.to_owned(),
@@ -211,7 +253,8 @@ impl Book<'_> {
             } else {
                 raw.category.clone()
             },
-            must_fix: raw.action != "提醒",
+            must_fix: raw.action != "提醒" && !check_source,
+            check_source,
             unsure: raw.confidence == "低",
             confidence: if ["高", "中", "低"].contains(&raw.confidence.as_str()) {
                 raw.confidence.clone()
@@ -219,9 +262,30 @@ impl Book<'_> {
                 String::new()
             },
             quote: raw.quote.clone(),
+            replacement: raw.replacement.clone().unwrap_or_default(),
         };
         finding.make_id();
         Some(finding)
+    }
+
+    /// 交去复核的一条。不带原来报的处理和把握，免得跟着它答。
+    fn asked(&self, number: usize, finding: &Finding) -> Value {
+        let mut said = serde_json::json!({
+            "编号": number,
+            "段": finding.paragraph + SHOWN_FIRST,
+            "引文": finding.quote,
+            "类别": finding.category,
+        });
+        if !finding.replacement.is_empty() {
+            said["改为"] = finding.replacement.clone().into();
+        }
+        if let Some((at, start, end)) = finding.other {
+            // 位置按 UTF-16 数。
+            let units: Vec<u16> = self.paragraphs[at].encode_utf16().collect();
+            let quote = units.get(start as usize..end as usize).unwrap_or_default();
+            said["另一处"] = serde_json::json!({"段": at + SHOWN_FIRST, "引文": String::from_utf16_lossy(quote)});
+        }
+        said
     }
 
     /// 把一条发现写回模型看得懂的样子。
@@ -235,15 +299,19 @@ impl Book<'_> {
     }
 }
 
-/// 交稿里得有要的那一项，不然算格式坏。
+/// 交稿里得有要的那一项，而且不是每一条都读不懂，不然算格式坏。
 pub(crate) fn readable(text: &str, wanted: &str) -> bool {
-    let Some((from, to)) = text.find('{').zip(text.rfind('}')) else {
+    let Some((asked, answered)) = body(text).zip(parse(text)) else {
         return false;
     };
-    text.get(from..=to)
-        .and_then(|body| serde_json::from_str::<Value>(body).ok())
-        .is_some_and(|value| !value[wanted].is_null())
-        && parse(text).is_some()
+    let kept = match wanted {
+        "发现" => answered.found.len(),
+        "事实" => answered.facts.len(),
+        _ => return !asked[wanted].is_null(),
+    };
+    asked[wanted]
+        .as_array()
+        .is_some_and(|list| list.is_empty() || kept > 0)
 }
 
 /// 发一次并读懂。读不懂、没拿到都记数，返回 `None`。
@@ -283,7 +351,12 @@ async fn ask(
         return Ok(None);
     }
     // 截断的那一份可能读不全，能读出来就用。
-    Ok(parse(&text))
+    let answered = parse(&text);
+    let unreadable = answered.as_ref().map_or(0, |one| one.unreadable);
+    if unreadable > 0 {
+        *out.quotes.entry("条目读不懂".into()).or_default() += unreadable;
+    }
+    Ok(answered)
 }
 
 fn keep(book: &Book, raw: &[RawFinding], out: &mut RunOutput) -> Vec<Finding> {
@@ -384,6 +457,22 @@ async fn draft_step(
     Ok(())
 }
 
+/// 这本书的审阅标准，照配方要整份的还是截短的。
+fn standard_for<'a>(extras: &'a Extras, book: &Book<'_>, step: &Step) -> Result<&'a str> {
+    let held = if step.attach == "standard-short" {
+        &extras.short
+    } else {
+        &extras.standards
+    };
+    held.get(book.book).map(String::as_str).ok_or_else(|| {
+        crate::Error::new(
+            "LAB_NO_STANDARD",
+            format!("{} 还没有定审阅标准", book.book),
+            "先跑 standard，再用 --standards 给它写出的文件",
+        )
+    })
+}
+
 async fn window_step(
     engine: &mut Engine,
     book: &Book<'_>,
@@ -398,7 +487,19 @@ async fn window_step(
         "skills" => &extras.skills,
         _ => &[],
     };
-    if !step.attach.is_empty() && attached.is_empty() {
+    let usage = match step.attach.as_str() {
+        "standard" => Some("standard_use"),
+        "standard-short" => Some("standard_short"),
+        _ => None,
+    };
+    let standard = match usage {
+        Some(usage) => {
+            let held = standard_for(extras, book, step)?;
+            format!("{held}\n{}\n", prompt(usage)?.trim())
+        }
+        None => String::new(),
+    };
+    if !step.attach.is_empty() && standard.is_empty() && attached.is_empty() {
         return Err(crate::Error::new(
             "LAB_NO_ATTACHMENT",
             "这个配方要带规则或检查项，没有给",
@@ -416,7 +517,7 @@ async fn window_step(
     for (i, range) in book.chunks(step.size).into_iter().enumerate() {
         let body = numbered(book.paragraphs, range);
         for (b, group) in groups.iter().enumerate() {
-            let mut text = ledger.clone().unwrap_or_default();
+            let mut text = standard.clone() + ledger.as_deref().unwrap_or_default();
             if step.carry && !handover.is_empty() {
                 text += &format!("【交接单】\n{handover}\n");
             }
@@ -616,6 +717,7 @@ async fn verify_step(
                 quote: x.quote.clone(),
                 replacement: None,
                 action: "应改".into(),
+                remark: Value::Null,
                 category: "F".into(),
                 confidence: "中".into(),
                 other: Some(RawPlace {
@@ -673,6 +775,78 @@ async fn unsure_step(
         // 票没问齐时保留原发现，不能因为没问到就当没有。
         if lost || yes * 2 > votes {
             kept.push(finding);
+        }
+    }
+    state.batches = vec![kept];
+    Ok(())
+}
+
+/// 照审阅标准复核已有的发现：合乎标准的去掉，待对底本的单列，没答上来的照旧留着。
+async fn check_step(
+    engine: &mut Engine,
+    book: &Book<'_>,
+    step: &Step,
+    tag: &str,
+    extras: &Extras,
+    state: &mut State,
+    out: &mut RunOutput,
+) -> Result<()> {
+    if state.batches.is_empty() {
+        return Err(crate::Error::new(
+            "LAB_NO_ATTACHMENT",
+            "这个配方接着别的试验往下问，没有给那一次的结果",
+            "用 --from 给 result-….json",
+        ));
+    }
+    let asked = |one: &Finding| {
+        step.only.is_empty() || !one.category.is_empty() && step.only.contains(&one.category)
+    };
+    let (mut waiting, mut kept): (Vec<Finding>, Vec<Finding>) =
+        state.findings().into_iter().partition(asked);
+    waiting.sort_by_key(|one| (one.paragraph, one.start));
+    let standard = standard_for(extras, book, step)?;
+    for (i, group) in waiting.chunks(step.size.max(1)).enumerate() {
+        let mut shown = BTreeSet::new();
+        for one in group {
+            shown.insert(one.paragraph);
+            shown.extend(one.other.map(|(at, _, _)| at));
+        }
+        let passages: String = shown
+            .into_iter()
+            .map(|at| numbered(book.paragraphs, at..at + 1))
+            .collect();
+        let listed: String = group
+            .iter()
+            .enumerate()
+            .map(|(n, one)| format!("{}\n", book.asked(n + 1, one)))
+            .collect();
+        let text = format!("{standard}\n【原文】\n{passages}【意见】\n{listed}");
+        let one = job(step, format!("{tag}.c{i}"), text, vec![passages])?;
+        let checks = ask(engine, one, "复核", out)
+            .await?
+            .map(|answered| answered.checks)
+            .unwrap_or_default();
+        for (n, finding) in group.iter().enumerate() {
+            let number = (n + 1).to_string();
+            let said = checks
+                .iter()
+                .find(|one| one["编号"].to_string().trim_matches('"') == number)
+                .and_then(|one| one["结论"].as_str());
+            let mut finding = finding.clone();
+            let (counted, stays) = match said {
+                Some("真错") => ("复核·真错", true),
+                Some("合乎本书标准") => ("复核·合乎本书标准", false),
+                Some(CHECK_SOURCE) => {
+                    finding.check_source = true;
+                    finding.must_fix = false;
+                    ("复核·待对底本", true)
+                }
+                _ => ("复核·没答，照旧保留", true),
+            };
+            *out.quotes.entry(counted.into()).or_default() += 1;
+            if stays {
+                kept.push(finding);
+            }
         }
     }
     state.batches = vec![kept];
@@ -772,11 +946,14 @@ pub async fn run_once(
                     verify_step(engine, &book, materials, step, &tag, state, out).await?;
                 }
                 Unit::Unsure => unsure_step(engine, &book, step, &tag, state, out).await?,
-                Unit::Update | Unit::Judge => {
+                Unit::Check => {
+                    check_step(engine, &book, step, &tag, extras, state, out).await?;
+                }
+                Unit::Update | Unit::Judge | Unit::Standard => {
                     return Err(crate::Error::new(
                         "LAB_WRONG_COMMAND",
                         "这个配方不能用 run 跑",
-                        "改用 update 或 judge 子命令",
+                        "改用 update、judge 或 standard 子命令",
                     ));
                 }
             }
@@ -791,11 +968,19 @@ pub async fn run_once(
 pub struct PoolEntry {
     pub id: String,
     pub paragraph_text: String,
+    /// 说的是两处矛盾时，另一处所在的整段；只看一段判不了。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub other_text: String,
     pub quote: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub replacement: String,
     pub category: String,
     /// 配到了埋错，问“是不是这处”。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known: Option<String>,
+    /// 这本书的审阅标准。一次请求里相同的只写一遍。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub standard: String,
 }
 
 /// 裁判结论的键：是否同一处和待判归类是两回事，分开存。
@@ -814,19 +999,41 @@ pub async fn judge(engine: &mut Engine, pool: &[PoolEntry]) -> Result<Judgments>
     let mut out = RunOutput::default();
     let mut said = Judgments::new();
     for (i, group) in pool.chunks(20).enumerate() {
-        let text: String = group
+        // 标准列在开头，条目只写用哪一份。
+        let mut standards: Vec<&str> = group.iter().map(|one| one.standard.as_str()).collect();
+        standards.sort_unstable();
+        standards.dedup();
+        standards.retain(|one| !one.is_empty());
+        let mut text: String = standards
             .iter()
-            .map(|one| {
-                let known = one
-                    .known
-                    .as_ref()
-                    .map_or(String::new(), |known| format!("已知的错：{known}\n"));
-                format!(
-                    "编号：{}\n原文段落：{}\n意见指向：{}（类别 {}）\n{known}\n",
-                    one.id, one.paragraph_text, one.quote, one.category
-                )
-            })
+            .enumerate()
+            .map(|(n, one)| format!("【标准 {}】\n{one}\n", n + 1))
             .collect();
+        let entries = group.iter().map(|one| {
+            let at = standards.iter().position(|held| *held == one.standard);
+            let which = at.map_or(String::new(), |n| format!("适用标准：{}\n", n + 1));
+            let known = one
+                .known
+                .as_ref()
+                .map_or(String::new(), |known| format!("已知的错：{known}\n"));
+            let line = |name: &str, text: &str| {
+                if text.is_empty() {
+                    String::new()
+                } else {
+                    format!("{name}：{text}\n")
+                }
+            };
+            format!(
+                "编号：{}\n{which}原文段落：{}\n{}意见指向：{}（类别 {}）\n{}{known}\n",
+                one.id,
+                one.paragraph_text,
+                line("与之矛盾的另一段", &one.other_text),
+                one.quote,
+                one.category,
+                line("建议改为", &one.replacement),
+            )
+        });
+        text.extend(entries);
         let one = job(step, format!("judge.{i}"), text.clone(), vec![text])?;
         let Some(answered) = ask(engine, one, "判定", &mut out).await? else {
             continue;
@@ -865,6 +1072,21 @@ mod tests {
             parse("好的\n```json\n{\"发现\":[{\"段\":1,\"引文\":\"甲\"}]}\n```").unwrap();
         assert_eq!(answered.found.len(), 1);
         assert!(parse("没有").is_none());
+    }
+
+    #[test]
+    fn one_unreadable_entry_does_not_sink_the_rest() {
+        let ledger = r#"{"记录":"要点","事实":[
+            {"段":1,"主体":"他","属性":"年龄","值":"三十","引文":"三十岁"},
+            {"段":"二","主体":"他"}],"发现":["段1与段2对不上"]}"#;
+        assert!(readable(ledger, "记录"));
+        let answered = parse(ledger).unwrap();
+        assert_eq!((answered.facts.len(), answered.found.len()), (1, 0));
+        assert_eq!(answered.unreadable, 2);
+        // 要的就是发现，却一条都读不懂，还是格式坏。
+        assert!(!readable(ledger, "发现"));
+        assert!(readable(r#"{"发现":[]}"#, "发现"));
+        assert!(!readable(r#"{"发现":"没有"}"#, "发现"));
     }
 
     #[test]

@@ -103,6 +103,9 @@ struct Question {
 struct Key {
     plan_digest: String,
     level: String,
+    /// 写交稿的那几次试验锁下计划的时刻，最早的那一次。拆封时才锁就晚了。
+    #[serde(default)]
+    plan_locked_at: Option<u64>,
     first_call_at: Option<u64>,
     questions: Vec<Question>,
 }
@@ -219,6 +222,7 @@ fn build(pairs: &[(RunResult, RunResult)]) -> Result<(String, Key)> {
         Key {
             plan_digest: first.plan.digest(),
             level: weakest.unwrap_or(first).level.clone(),
+            plan_locked_at: runs().map(|one| one.plan_locked_at).min(),
             first_call_at: runs().filter_map(|one| one.first_call_at).min(),
             questions,
         },
@@ -354,6 +358,7 @@ pub(crate) fn unblind_command(args: &Args) -> Result<()> {
     }
     let shown = key.questions.iter().filter(|q| q.missing.is_none()).count();
     let by_kind = tally(&key, &picks(args.one("said")?, shown)?);
+    let locked_at = key.plan_locked_at.unwrap_or(locked_at);
     let mut out = report::shell("blind", &plan, locked_at, key.first_call_at, &key.level);
     let mut whole = Tally::default();
     for one in by_kind.values() {
@@ -419,6 +424,7 @@ fn drawn<'a>(items: impl Iterator<Item = &'a Item>, count: usize) -> Vec<&'a Ite
 fn known(
     items: &[Item],
     books: &crate::materials::Materials,
+    standards: &BTreeMap<String, String>,
     each: usize,
 ) -> (Vec<PoolEntry>, Judgments) {
     let planted = || {
@@ -441,9 +447,13 @@ fn known(
             PoolEntry {
                 id,
                 paragraph_text: paragraph(item),
+                other_text: String::new(),
                 quote: item.changed.clone(),
+                // 埋错的改法就是答案，写出来等于告诉裁判。
+                replacement: String::new(),
                 category: String::new(),
                 known: against.map(described),
+                standard: standards.get(&item.book).cloned().unwrap_or_default(),
             },
         );
     };
@@ -472,7 +482,12 @@ fn known(
 pub(crate) fn known_command(args: &Args) -> Result<()> {
     let materials = args.materials()?;
     let work = args.work()?;
-    let (pool, gold) = known(&materials.items, &materials, args.number("each", 30)?);
+    let (pool, gold) = known(
+        &materials.items,
+        &materials,
+        &args.standards()?.0,
+        args.number("each", 30)?,
+    );
     report::save(&work.join("known-pool.json"), &pool)?;
     report::save(&work.join("known-gold.json"), &gold)
 }
@@ -558,6 +573,8 @@ mod tests {
         let mut other = borrow(&native);
         other.recipe = "report-native".into();
         let (page, key) = build(&[(borrow(&ours), other)]).unwrap();
+        // 判据是不是写在前头，看写交稿那时锁的计划，不看拆封的时刻。
+        assert_eq!((key.plan_locked_at, key.first_call_at), (Some(1), Some(2)));
         let lower = page.to_lowercase();
         for name in ["claude", "gpt", "ours", "native", "m00", "<b>"] {
             assert!(!lower.contains(name), "页面露了 {name}");
@@ -651,7 +668,7 @@ mod tests {
         fs::write(dir.join("own-x-v1.txt"), text).unwrap();
         fs::write(dir.join("own-x-v1.answers.json"), answers.to_string()).unwrap();
         let materials = Materials::load(&dir).unwrap();
-        let (pool, gold) = known(&materials.items, &materials, 1);
+        let (pool, gold) = known(&materials.items, &materials, &BTreeMap::new(), 1);
         assert_eq!(pool.len(), gold.len());
         for one in &pool {
             let asked = gold.contains_key(&one.id) && one.known.is_some();

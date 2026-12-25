@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::{BROKEN, MAX_CHARACTERS};
-use crate::import::ImportRefused;
+use crate::import::{ImportRefused, read::MAX_NAME};
 
 pub(super) fn bytes_at(data: &[u8], at: usize, count: usize) -> Result<&[u8], ImportRefused> {
     at.checked_add(count)
@@ -32,6 +32,14 @@ fn xst(data: &[u8], at: usize) -> Result<(String, usize), ImportRefused> {
     let (pairs, _) = text.as_chunks::<2>();
     let units: Vec<u16> = pairs.iter().map(|two| u16::from_le_bytes(*two)).collect();
     Ok((String::from_utf16_lossy(&units), 2 + length * 2))
+}
+
+/// 署名要在每一处修订、每一条批注上抄一遍，长得离谱的不收。
+fn author(name: String) -> Result<String, ImportRefused> {
+    match name.chars().count() > MAX_NAME {
+        true => Err(ImportRefused::TooMuch),
+        false => Ok(name),
+    }
 }
 
 /// 一串属性修改（sprm），每个是操作码和它的参数。
@@ -95,6 +103,7 @@ pub(super) struct Level {
     pub start: u32,
     pub format: u8,
     pub legal: bool,
+    pub restart: Option<u8>,
     /// 占位的级别是 0 到 8 的控制字符。
     pub text: String,
 }
@@ -108,6 +117,8 @@ pub(super) struct List {
 pub(super) struct Numbered {
     pub list: usize,
     pub restarts: Vec<(u32, u32)>,
+    /// 整级换掉的。
+    pub levels: Vec<(u32, Level)>,
 }
 
 pub(super) struct Comment {
@@ -144,6 +155,10 @@ pub(super) struct Source<'a> {
     pub authors: Vec<String>,
     /// 节在哪里结束。
     pub section_ends: Vec<u32>,
+    /// 快速保存时另记的属性：管第几个字到第几个字，按先后。
+    pub patches: Vec<(Range<u32>, &'a [u8])>,
+    /// 有另记的属性没有读。
+    pub unread: bool,
 }
 
 /// 一张“位置表”：n+1 个字符位置，后面 n 条定长记录。
@@ -241,6 +256,9 @@ fn styles(data: &[u8]) -> Result<Vec<Style>, ImportRefused> {
         let based_on = kind >> 4;
         let mut upx = usize::from(u16_at(std, 4)? & 0x000f);
         let (name, length) = xst(std, base)?;
+        if name.chars().count() > MAX_NAME {
+            return Err(ImportRefused::TooMuch);
+        }
         // 名字后面还有一个结束的零。
         let mut next = base + length + 2;
         let mut read = || -> Option<Vec<u8>> {
@@ -283,13 +301,19 @@ fn level(data: &[u8], at: usize) -> Result<(Level, usize), ImportRefused> {
     let start = u32_at(fixed, 0)?;
     let format = fixed[4];
     let legal = fixed[5] & 0x04 != 0;
+    // 不随上级重新数的，另记着从哪一级起不管。
+    let restart = (fixed[5] & 0x08 != 0).then_some(fixed[26]);
     let mut next = at + 28 + usize::from(fixed[24]) + usize::from(fixed[25]);
     let (text, length) = xst(data, next)?;
     next += length;
+    if text.chars().count() > MAX_NAME {
+        return Err(ImportRefused::TooMuch);
+    }
     let level = Level {
         start,
         format,
         legal,
+        restart,
         text,
     };
     Ok((level, next - at))
@@ -338,6 +362,7 @@ fn numbered(data: &[u8], lists: &[List]) -> Result<Vec<Numbered>, ImportRefused>
     for (list, overrides) in heads {
         at += 4;
         let mut restarts = Vec::new();
+        let mut levels = Vec::new();
         for _ in 0..overrides.min(9) {
             let start = u32_at(data, at)?;
             let flags = u32_at(data, at + 4)?;
@@ -346,10 +371,16 @@ fn numbered(data: &[u8], lists: &[List]) -> Result<Vec<Numbered>, ImportRefused>
                 restarts.push((flags & 0x0f, start));
             }
             if flags & 0x20 != 0 {
-                at += level(data, at)?.1;
+                let (one, length) = level(data, at)?;
+                levels.push((flags & 0x0f, one));
+                at += length;
             }
         }
-        all.push(Numbered { list, restarts });
+        all.push(Numbered {
+            list,
+            restarts,
+            levels,
+        });
     }
     Ok(all)
 }
@@ -366,7 +397,7 @@ fn names(data: &[u8]) -> Result<Vec<String>, ImportRefused> {
     for _ in 0..count {
         let (name, length) = xst(data, at)?;
         at += length + extra;
-        all.push(name);
+        all.push(author(name)?);
     }
     Ok(all)
 }
@@ -418,15 +449,16 @@ impl<'a> Source<'a> {
         let boxes = story(9)?;
         story(10)?;
         if end as usize > MAX_CHARACTERS {
-            return Err(ImportRefused::TooLarge {
-                limit_mb: crate::import::package::MAX_XML_MB,
-            });
+            return Err(ImportRefused::TooMuch);
         }
 
         // 字分成几块存在文件各处，按这张表接起来。
         let mut clx = part(33)?;
+        // 快速保存的文件把后来改的属性（删掉、藏起来等）另外记着，跟着文字块走。
+        let mut changes = Vec::new();
         while clx.first() == Some(&1) {
             let size = usize::from(u16_at(clx, 1)?);
+            changes.push(bytes_at(clx, 3, size)?);
             clx = clx.get(3 + size..).ok_or(BROKEN)?;
         }
         if clx.first() != Some(&2) {
@@ -436,6 +468,8 @@ impl<'a> Source<'a> {
         let (starts, pieces) = plc(bytes_at(clx, 5, size)?, 8)?;
         let mut units = Vec::new();
         let mut places = Vec::new();
+        let mut patches = Vec::new();
+        let mut unread = false;
         for (nth, piece) in pieces.iter().enumerate() {
             let count = starts[nth + 1].checked_sub(starts[nth]).ok_or(BROKEN)? as usize;
             if starts[nth] as usize != units.len() || units.len() + count > MAX_CHARACTERS {
@@ -449,6 +483,16 @@ impl<'a> Source<'a> {
                 false => (place, 2),
             };
             let text = bytes_at(main, at as usize, count * step)?;
+            let prm = u16_at(piece, 6)?;
+            if prm & 1 != 0 {
+                if let Some(&grpprl) = changes.get(usize::from(prm >> 1)) {
+                    let from = units.len() as u32;
+                    patches.push((from..from + count as u32, grpprl));
+                }
+            } else if prm != 0 {
+                // 只带一个属性的简写，不认。
+                unread = true;
+            }
             for (nth, one) in text.chunks_exact(step).enumerate() {
                 units.push(match narrow {
                     true => expand(one[0]),
@@ -485,7 +529,7 @@ impl<'a> Source<'a> {
         let mut at = 0;
         while at < list.len() {
             let (name, length) = xst(list, at)?;
-            owners.push(name);
+            owners.push(author(name)?);
             at += length;
         }
         // 批注的范围另外记着，用一个标签和批注对上。
@@ -538,6 +582,8 @@ impl<'a> Source<'a> {
             paragraphs: pages(main, part(13)?, true)?,
             runs: pages(main, part(12)?, false)?,
             styles: styles(part(1)?)?,
+            patches,
+            unread,
             authors: names(part(51)?)?,
             units,
             places,
@@ -559,11 +605,86 @@ impl<'a> Source<'a> {
         units.is_some_and(|units| units.iter().any(|&one| one > 0x20 && one != 0x3000))
     }
 
+    pub(super) fn patch(&self, at: u32) -> &'a [u8] {
+        let upto = self.patches.partition_point(|one| one.0.start <= at);
+        let found = upto.checked_sub(1).map(|nth| &self.patches[nth]);
+        found
+            .filter(|one| one.0.contains(&at))
+            .map_or(&[], |one| one.1)
+    }
+
     pub(super) fn has_headers(&self) -> bool {
         self.any_text(&self.headers)
     }
 
     pub(super) fn has_text_boxes(&self) -> bool {
         self.any_text(&self.boxes)
+    }
+}
+
+#[cfg(test)]
+impl Source<'static> {
+    /// 每一段都挂在“第%1章”这套自动编号上；`grpprl` 是各段的属性。
+    pub(super) fn chapter_list(&mut self, grpprl: &'static [u8]) {
+        let level = Level {
+            start: 1,
+            format: 39,
+            text: "第\0章".to_string(),
+            ..Default::default()
+        };
+        self.lists = vec![List {
+            id: 1,
+            levels: vec![level],
+        }];
+        self.numbered = vec![Numbered {
+            list: 0,
+            restarts: Vec::new(),
+            levels: Vec::new(),
+        }];
+        self.paragraphs = Runs(vec![Run {
+            from: 0,
+            to: self.units.len() as u32,
+            style: 0,
+            grpprl,
+        }]);
+    }
+
+    /// 测试里拼的：只有正文，别的都空着。
+    pub(super) fn plain(units: Vec<u16>, places: Vec<u32>) -> Self {
+        let body = 0..units.len() as u32;
+        Self {
+            units,
+            places,
+            paragraphs: Runs(Vec::new()),
+            runs: Runs(Vec::new()),
+            data: &[],
+            body,
+            headers: 0..0,
+            boxes: 0..0,
+            footnotes: Vec::new(),
+            endnotes: Vec::new(),
+            comments: Vec::new(),
+            styles: Vec::new(),
+            lists: Vec::new(),
+            numbered: Vec::new(),
+            authors: Vec::new(),
+            section_ends: Vec::new(),
+            patches: Vec::new(),
+            unread: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_absurd_author_name_is_refused() {
+        // 一张只有一个名字、名字 70 000 个字节的表。
+        let mut table = vec![0xff, 0xff, 1, 0, 0, 0];
+        table.extend(35_000_u16.to_le_bytes());
+        table.resize(table.len() + 70_000, b'a');
+        assert!(matches!(names(&table), Err(ImportRefused::TooMuch)));
     }
 }
