@@ -585,7 +585,12 @@
         "web/src/generated/**",
         "tests/fast/r1/**",
         "tests/extended/r1/**",
-        "web/src/shell/errorText.ts"
+        "web/src/shell/errorText.ts",
+        "desktop/src/service.rs",
+        "desktop/tests/**",
+        "crates/ai7-legacy-import/src/core/**",
+        "tests/fast/legacy/**",
+        "crates/ai7-marks/src/read.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R1",
