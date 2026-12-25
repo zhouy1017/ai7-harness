@@ -29,7 +29,7 @@ def output(*command):
 
 
 def rust():
-    for package in output("cargo", "metadata", "--locked", "--format-version", "1")["packages"]:
+    for package in output("cargo", "metadata", "--locked", "--all-features", "--format-version", "1")["packages"]:
         if package["source"]:
             yield package["name"], package["version"], package["license"] or "未写明"
 
