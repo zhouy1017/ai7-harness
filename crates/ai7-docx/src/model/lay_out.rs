@@ -83,7 +83,16 @@ impl Document {
             }
         }
         all.extend(open);
-        all.retain(|laid| !laid.text.is_empty() || !laid.anchors.is_empty());
+        // 只有自动编号、没打字的标题（如只写“第%1章”的一级标题）照样是一段，不然那一章就没了。
+        all.retain(|laid| {
+            !laid.text.is_empty()
+                || !laid.anchors.is_empty()
+                || laid.level > 0
+                    && laid
+                        .from
+                        .iter()
+                        .any(|&at| self.paragraphs[at].numbering.is_some())
+        });
         all
     }
 }

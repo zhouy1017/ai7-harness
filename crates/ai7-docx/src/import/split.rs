@@ -2,7 +2,7 @@
 
 use ai7_text::{clusters, sentences, utf16_len};
 
-use crate::model::Laid;
+use crate::model::{Anchor, Laid};
 
 /// 一段最多多少个 UTF-16 码元。初值：远小于现有模型一次读得下的量。
 pub(super) const MAX_PARAGRAPH: u32 = 8000;
@@ -40,6 +40,7 @@ fn cuts(text: &str, keep: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let ends: Vec<_> = sentences(text).iter().map(|one| one.end).collect();
     let letters: Vec<_> = clusters(text).map(|one| one.end).collect();
     let inside = |at: u32| keep.iter().any(|&(start, end)| start < at && at < end);
+    let covered = |at: u32| keep.iter().any(|&(start, end)| start <= at && at < end);
 
     let mut all = Vec::new();
     let mut start = 0;
@@ -56,7 +57,8 @@ fn cuts(text: &str, keep: &[(u32, u32)]) -> Vec<(u32, u32)> {
             .iter()
             .rev()
             .take_while(|one| one.0 > start)
-            .find(|one| fits(one.0))
+            // 这个回车本身被删掉的，不能从它这里切，不然这处删除没有地方记。
+            .find(|one| fits(one.0) && !covered(one.0))
             .copied();
         let (end, next) = returned
             .or_else(|| last(&ends).map(|end| (end, end)))
@@ -106,8 +108,25 @@ pub(super) fn split(laid: Laid, keep: &[(u32, u32)]) -> Vec<Laid> {
             }
         })
         .collect();
-    for (at, anchor) in laid.anchors {
-        let nth = cuts.partition_point(|cut| cut.1 <= at).min(cuts.len() - 1);
+    let mut anchors = laid.anchors.into_iter().peekable();
+    while let Some((at, anchor)) = anchors.next() {
+        // 正好在切口上的：开头的记号跟后一截，注号、图片和收尾的记号留在前一截。
+        // 什么也没盖住的一对不拆开。
+        let empty = anchors.peek().is_some_and(|next| {
+            next.0 == at
+                && matches!(
+                    (&anchor, &next.1),
+                    (Anchor::FieldStart, Anchor::FieldEnd)
+                        | (Anchor::BookmarkStart { .. }, Anchor::BookmarkEnd { .. })
+                        | (Anchor::CommentStart(_), Anchor::CommentEnd(_))
+                )
+        });
+        let opens = matches!(
+            anchor,
+            Anchor::FieldStart | Anchor::BookmarkStart { .. } | Anchor::CommentStart(_)
+        );
+        let nth = cuts.partition_point(|cut| cut.1 < at || (opens && !empty && cut.1 == at));
+        let nth = nth.min(cuts.len() - 1);
         let within = at.saturating_sub(cuts[nth].0);
         pieces[nth].anchors.push((within, anchor));
     }

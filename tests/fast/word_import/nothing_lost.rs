@@ -127,6 +127,8 @@ fn stored(paragraphs: &[Laid]) -> String {
         if laid.place.piece > 1 && laid.place.starts_at == end + 1 {
             text.push('\n');
         }
+        let length = laid.text.encode_utf16().count();
+        assert!(length <= 8000, "一段 {length} 个码元，超过上限");
         text.push_str(&laid.text);
         end = laid.place.starts_at + laid.text.encode_utf16().count() as u32;
     }
@@ -207,6 +209,40 @@ fn every_readable_sample_keeps_every_character() {
     ] {
         check(name, &sample(&format!("SampleBooks/{name}.docx")));
     }
+}
+
+/// 修订让段落合起来、拆开，和长段切开的地方，也一个字不少。
+#[test]
+fn revised_paragraphs_keep_every_character() {
+    let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let inserted = |text: &str| format!("<w:ins w:id=\"1\" w:author=\"甲\">{}</w:ins>", run(text));
+    let new = "<w:pPr><w:rPr><w:ins w:id=\"2\" w:author=\"甲\"/></w:rPr></w:pPr>";
+    let p = |inner: String| format!("<w:p>{inner}</w:p>");
+    // 没改过段落标记的整段插入；一段后面接连加两段；从中间敲回车又打字。
+    check(
+        "整段插入",
+        &docx(&(p(run("甲")) + &p(inserted("补写的一段")))),
+    );
+    let added = p(format!("{new}{}", run("甲")))
+        + &p(format!("{new}{}", inserted("新一段")))
+        + &p(inserted("新二段"));
+    check("接连加段", &docx(&added));
+    let split = p(format!("{new}{}", run("甲乙")))
+        + &p(format!("{new}{}", inserted("新")))
+        + &p(run("丙丁"));
+    check("拆段", &docx(&split));
+    // 正好在切口那个软回车上的插入和删除。
+    let around = |middle: &str| {
+        p(format!(
+            "{}{middle}{}",
+            run(&"甲".repeat(5000)),
+            run(&"乙".repeat(5000))
+        ))
+    };
+    let at_return = format!("{}<w:r><w:br/></w:r>", inserted("插入"));
+    check("切口插入", &docx(&around(&at_return)));
+    let gone = "<w:del w:id=\"3\" w:author=\"甲\"><w:r><w:br/></w:r></w:del>";
+    check("切口删除", &docx(&around(gone)));
 }
 
 #[test]
