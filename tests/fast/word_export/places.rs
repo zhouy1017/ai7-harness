@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use ai7_docx::{
-    export::{Built, ExportOptions, Failed, Reply},
+    export::{BlockedWhy, Built, ExportOptions, Failed, Reply},
     import::RevisionChoice::{self, AsMarks, IntoText},
 };
 use ai7_protocol::ops::{manuscript::Part, marks::MarkState};
@@ -15,57 +15,57 @@ use super::{
     reader::{self, View, laid},
 };
 
-const BODY: &str = "word/document.xml";
-const SHOWN: ExportOptions = ExportOptions {
+pub(super) const BODY: &str = "word/document.xml";
+pub(super) const SHOWN: ExportOptions = ExportOptions {
     suggestions: true,
     comments: true,
     notes: false,
     show_edits: true,
 };
-const HIDDEN: ExportOptions = ExportOptions {
+pub(super) const HIDDEN: ExportOptions = ExportOptions {
     show_edits: false,
     ..SHOWN
 };
-const ALL: [ExportOptions; 3] = [SHOWN, HIDDEN, ExportOptions::CLEAN];
+pub(super) const ALL: [ExportOptions; 3] = [SHOWN, HIDDEN, ExportOptions::CLEAN];
 const DATE: &str = "w:date=\"2026-01-01T00:00:00Z\"";
 const MATH: &str = "xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"";
 
-fn by(name: &str) -> String {
+pub(super) fn by(name: &str) -> String {
     format!("w:author=\"{name}\" {DATE}")
 }
 
-fn ins(id: u32, name: &str, inner: &str) -> String {
+pub(super) fn ins(id: u32, name: &str, inner: &str) -> String {
     format!("<w:ins w:id=\"{id}\" {}>{inner}</w:ins>", by(name))
 }
 
-fn del(id: u32, name: &str, text: &str) -> String {
+pub(super) fn del(id: u32, name: &str, text: &str) -> String {
     let text = format!("<w:r><w:delText>{text}</w:delText></w:r>");
     format!("<w:del w:id=\"{id}\" {}>{text}</w:del>", by(name))
 }
 
-fn note(id: u32) -> String {
+pub(super) fn note(id: u32) -> String {
     format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
 }
 
-fn image(id: u32) -> String {
+pub(super) fn image(id: u32) -> String {
     format!(
         "<w:r><w:drawing><a:blip xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" r:embed=\"rI{id}\"/></w:drawing></w:r>"
     )
 }
 
-fn formula(text: &str) -> String {
+pub(super) fn formula(text: &str) -> String {
     format!("<m:oMath {MATH}><m:r><m:t>{text}</m:t></m:r></m:oMath>")
 }
 
 /// 圈着这些字的一条批注。
-fn noted(id: u32, inner: &str) -> String {
+pub(super) fn noted(id: u32, inner: &str) -> String {
     format!(
         "<w:commentRangeStart w:id=\"{id}\"/>{inner}<w:commentRangeEnd w:id=\"{id}\"/>\
          <w:r><w:commentReference w:id=\"{id}\"/></w:r>"
     )
 }
 
-fn comments(all: &[(u32, &str, &str)]) -> String {
+pub(super) fn comments(all: &[(u32, &str, &str)]) -> String {
     let one = |(id, name, text): &(u32, &str, &str)| {
         let body = plain(text);
         format!("<w:comment w:id=\"{id}\" {}>{body}</w:comment>", by(name))
@@ -73,7 +73,7 @@ fn comments(all: &[(u32, &str, &str)]) -> String {
     all.iter().map(one).collect()
 }
 
-fn footnotes(ids: &[u32]) -> String {
+pub(super) fn footnotes(ids: &[u32]) -> String {
     let one = |id: &u32| {
         let text = plain(&format!("注{id}。"));
         format!("<w:footnote w:id=\"{id}\">{text}</w:footnote>")
@@ -81,24 +81,24 @@ fn footnotes(ids: &[u32]) -> String {
     ids.iter().map(one).collect()
 }
 
-fn open(body: &[String], parts: &[(&str, &str)], choice: RevisionChoice) -> Book {
+pub(super) fn open(body: &[String], parts: &[(&str, &str)], choice: RevisionChoice) -> Book {
     Book::open(docx(&body.concat(), parts), choice)
 }
 
-fn export(book: &Book, options: ExportOptions) -> Built {
+pub(super) fn export(book: &Book, options: ExportOptions) -> Built {
     let built = book.export(options);
     reader::sound(&built.bytes);
     reader::lawful(&built.bytes);
     built
 }
 
-fn part(built: &Built, name: &str) -> String {
+pub(super) fn part(built: &Built, name: &str) -> String {
     let content = reader::unzip(&built.bytes).remove(name);
     String::from_utf8(content.unwrap_or_default()).unwrap()
 }
 
 /// 排成的字，这次新写的批注照账里的先后叫 `新1`、`新2`。
-fn named(built: &Built, view: View) -> Vec<String> {
+pub(super) fn named(built: &Built, view: View) -> Vec<String> {
     let mut all = laid(&built.bytes, view);
     let new = built.ledger.iter().filter_map(|one| one.comment.as_ref());
     for (nth, one) in new.enumerate() {
@@ -110,7 +110,7 @@ fn named(built: &Built, view: View) -> Vec<String> {
 }
 
 /// 批注全文到号。
-fn number(built: &Built, text: &str) -> Vec<String> {
+pub(super) fn number(built: &Built, text: &str) -> Vec<String> {
     let part = reader::parse(part(built, "word/comments.xml").as_bytes());
     let mine = part.kids.iter().filter(|one| {
         let all = one.every("w:t");
@@ -545,11 +545,12 @@ fn refused(book: &Book, words: &str) {
         let Err(Failed::Blocked(blocked)) = book.build(options) else {
             panic!("动了表格，应当拒绝");
         };
-        assert_eq!(blocked.words, words);
-        let message = blocked.message();
-        for part in [words, "表格", "再导出"] {
-            assert!(message.contains(part), "{message}");
-        }
+        let named = blocked.paragraph.expect("该说是哪一段");
+        let named = book.paragraphs.iter().find(|one| one.id == named);
+        assert_eq!(named.unwrap().text, words);
+        assert_eq!(blocked.why, BlockedWhy::Table);
+        // 错误会进日志，不能带着稿件的字。
+        assert!(!format!("{blocked:?}").contains(words), "{blocked:?}");
     }
 }
 
@@ -574,7 +575,8 @@ fn a_changed_table_is_refused_by_name() {
     refused(&book, "归");
     let mut book = fresh();
     book.remove(3);
-    refused(&book, "日期");
+    // 这一段已经不在了，说的是它前面那一段：页面要拿段落号去稿件里找。
+    refused(&book, "归港");
     let mut book = fresh();
     book.insert(3, "新来的。");
     refused(&book, "新来的。");

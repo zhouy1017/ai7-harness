@@ -262,7 +262,9 @@ impl Line {
                 "w:commentRangeStart" => self.put(format!("‹{}", id())),
                 "w:commentRangeEnd" => self.put(format!("{}›", id())),
                 "w:commentReference" => self.put(format!("^{}", id())),
-                "w:pPr" | "w:rPr" | "mc:Fallback" | "w:instrText" | "w:delInstrText" => {}
+                // 注音不是正文的字，文本框里是另外的段落。
+                "w:pPr" | "w:rPr" | "mc:Fallback" | "w:instrText" | "w:delInstrText" | "w:rt"
+                | "w:txbxContent" => {}
                 _ if hidden => self.fill(one, view, true),
                 "w:footnoteReference" | "w:endnoteReference" => self.put(format!("[{}]", id())),
                 "w:drawing" | "w:pict" | "w:object" => {
@@ -318,7 +320,7 @@ pub fn laid(docx: &[u8], view: View) -> Vec<String> {
     lines(&body, view).iter().map(Line::show).collect()
 }
 
-/// 正文写得合规矩：修订号不重复，修订的套法对，删掉的字用删掉的写法，格子以段落收尾，
+/// 正文和注文写得合规矩：每个部件里修订号不重复，修订的套法对，删掉的字用删掉的写法，格子以段落收尾，
 /// 批注的起、止、引用成一套，先后没有颠倒。
 pub fn lawful(docx: &[u8]) {
     fn walk(one: &Node, within: &mut Vec<String>, ids: &mut Vec<String>, seen: &mut Vec<String>) {
@@ -339,6 +341,14 @@ pub fn lawful(docx: &[u8]) {
             "w:commentReference" => seen.push(format!("引{}", id())),
             _ => {}
         }
+        // 文本框里是另外一套段落（ISO/IEC 29500-1 §17.17.1）。删的是整个对象，它里面的字没有单独删过，
+        // Word 自己也照原样写；§17.3.3.7 的 `w:delText` 说的是删除区里那些 run 的字。
+        if one.name == "w:txbxContent" {
+            for kid in &one.kids {
+                walk(kid, &mut Vec::new(), ids, seen);
+            }
+            return;
+        }
         within.push(one.name.clone());
         for kid in &one.kids {
             walk(kid, within, ids, seen);
@@ -346,17 +356,19 @@ pub fn lawful(docx: &[u8]) {
         within.pop();
     }
     let parts = unzip(docx);
-    let (mut ids, mut seen) = (Vec::new(), Vec::new());
-    walk(
-        &parse(&parts["word/document.xml"]),
-        &mut Vec::new(),
-        &mut ids,
-        &mut seen,
-    );
-    let count = ids.len();
-    ids.sort();
-    ids.dedup();
-    assert_eq!(ids.len(), count, "修订号重复");
+    // 批注也可以在脚注、尾注里。
+    let mut seen = Vec::new();
+    for name in ["document", "footnotes", "endnotes"] {
+        let Some(bytes) = parts.get(&format!("word/{name}.xml")) else {
+            continue;
+        };
+        let mut ids = Vec::new();
+        walk(&parse(bytes), &mut Vec::new(), &mut ids, &mut seen);
+        let count = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "{name} 里修订号重复");
+    }
     let part = parts.get("word/comments.xml").map(|one| parse(one));
     let listed = part.iter().flat_map(|part| &part.kids);
     let listed: Vec<&str> = listed.map(|one| one.attr("w:id").unwrap()).collect();

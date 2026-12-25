@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use ai7_text::{diff, fingerprint, utf16_len};
 
 use super::{
-    Blocked, BlockedWhy, Failed,
+    BlockedWhy, Failed,
     compose::{Book, rank},
     leaves::{End, Kind, Leaves, Reading, Role, is_deletion, is_insertion, kept, model_key},
     marks::{Marks, Placed},
@@ -30,7 +30,11 @@ struct Line {
     from: usize,
     part: u8,
     level: u32,
+    /// 作者插的段落标记没了，这一段并进了后面的空段：Word 用空段的层级，字原来是这一级。
+    before: Option<u32>,
     column: Option<u32>,
+    /// 它最后的那个原件段落。从现稿算的没有。
+    last: usize,
 }
 
 /// 一个占着位置、不能编辑的东西。
@@ -87,7 +91,7 @@ impl Stream {
         let mut out = Self::default();
         let mut turn = 0;
         let mut open: Option<usize> = None;
-        let mut fixed = 0;
+        let (mut fixed, mut before) = (0, None);
         for (at, paragraph) in document.paragraphs.iter().enumerate() {
             let same = |before: usize| {
                 let before = &document.paragraphs[before];
@@ -95,11 +99,12 @@ impl Stream {
                     == (paragraph.part, &paragraph.note, paragraph.cell)
             };
             if let Some(before) = open.take_if(|before| !same(*before)) {
-                out.end(document, before, fixed);
+                out.end(document, before, fixed, None);
             }
             if open.is_none() {
-                fixed = out.fixed.len();
+                (fixed, before) = (out.fixed.len(), None);
             }
+            let size = (out.text.len(), out.fixed.len());
             let mut keys = paragraph.content.iter().filter_map(|one| match one {
                 Inline::Anchor(anchor) => model_key(anchor),
                 Inline::Text(_) => None,
@@ -143,22 +148,27 @@ impl Stream {
                 (spot.count, spot.at, spot.turn) = (spot.count + 1, out.text.len(), turn);
             }
             let mark = paragraph.mark;
+            if (out.text.len(), out.fixed.len()) != size {
+                let inserted = view == View::Original && mark.inserted.is_some();
+                before = inserted.then_some(paragraph.level);
+            }
             match kept(view, mark.inserted.is_some(), mark.deleted.is_some()) || breaks(at) {
                 true => {
-                    out.end(document, at, fixed);
+                    out.end(document, at, fixed, before);
                     open = None;
                 }
                 false => open = Some(at),
             }
         }
         if let Some(at) = open {
-            out.end(document, at, fixed);
+            out.end(document, at, fixed, before);
         }
         Ok(out)
     }
 
-    /// 一段收尾。`last` 是它最后的那个原件段落，`fixed` 是它起头时有几个注号和图。
-    fn end(&mut self, document: &Document, last: usize, fixed: usize) {
+    /// 一段收尾。`last` 是它最后的那个原件段落，`fixed` 是它起头时有几个注号和图，
+    /// `before` 见 [`Line::before`]。
+    fn end(&mut self, document: &Document, last: usize, fixed: usize, before: Option<u32>) {
         let from = self.start();
         if self.text.len() == from && self.fixed.len() == fixed {
             return;
@@ -168,7 +178,9 @@ impl Stream {
             from,
             part: rank(paragraph.part),
             level: paragraph.level,
+            before,
             column: paragraph.cell.map(|one| one.column),
+            last,
         });
     }
 
@@ -183,6 +195,36 @@ impl Stream {
     fn close(&mut self, line: Line) {
         self.lines.push(line);
         self.text.push('\0');
+    }
+
+    /// 去掉原件里没有的、只剩 `added` 里的注号和图的段。
+    fn without(&self, original: &Self, added: &HashSet<&str>) -> Self {
+        let mut out = Self::default();
+        let mut all = self.fixed.iter().peekable();
+        for (nth, line) in self.lines.iter().enumerate() {
+            let next = self.lines.get(nth + 1);
+            let end = next.map_or(self.text.len(), |one| one.from);
+            let from = out.text.len();
+            let mine: Vec<&Fixed> =
+                std::iter::from_fn(|| all.next_if(|one| one.at < end)).collect();
+            let blank = line.from + 1 == end;
+            // 原件的那一段也只有这几样东西。
+            let first = original.fixed.partition_point(|one| one.at < from);
+            let mut here = original.fixed[first..].iter();
+            let there = original.text.get(from) == Some(&'\0')
+                && here
+                    .next()
+                    .is_some_and(|one| one.at == from && mine.iter().any(|two| agrees(one, two)));
+            if blank && !there && mine.iter().all(|one| added.contains(&*one.key)) {
+                continue;
+            }
+            out.text.extend(&self.text[line.from..end]);
+            out.fixed.extend(mine.into_iter().map(|one| Fixed {
+                at: one.at - line.from + from,
+                ..one.clone()
+            }));
+        }
+        out
     }
 
     /// 段末和软回车两边算同一个地方。
@@ -231,8 +273,14 @@ struct Expected {
 }
 
 impl Expected {
-    /// 直接从现稿算。`suggested`：加上带出去的建议。
-    fn new(book: &Book<'_>, marks: &Marks<'_>, original: &Stream, suggested: bool) -> Self {
+    /// 直接从现稿算。`suggested`：加上带出去的建议。`found` 只用来看可以不在的注号和图在不在。
+    fn new(
+        book: &Book<'_>,
+        marks: &Marks<'_>,
+        original: &Stream,
+        found: &Stream,
+        suggested: bool,
+    ) -> Self {
         let all = &book.request.paragraphs;
         let mut order: Vec<usize> = (0..all.len()).collect();
         order.sort_by_key(|&at| rank(all[at].part));
@@ -244,6 +292,8 @@ impl Expected {
         };
         // 作者删掉的注号和图，写出去以后这种读法里看不看得见。
         let gone = !book.marked || suggested && book.strip.is_none();
+        // 作者插的注号和图，还挂在他的修订里的，全部拒绝就跟着没有。
+        let alien = book.marked && !suggested && book.strip.is_none();
         let mut from = 0;
         let mut started = 0;
         for (nth, &current) in order.iter().enumerate() {
@@ -257,7 +307,9 @@ impl Expected {
                 .partition_point(|one| one.paragraph < current);
             let mine = marks.suggested[first..].iter();
             for one in mine.take_while(|one| suggested && one.paragraph == current) {
-                out.stream.text.extend(&text[at..one.start.max(at)]);
+                out.stream
+                    .text
+                    .extend(text[at..one.start.max(at)].iter().copied().map(plain));
                 // 制表符读回来是空格。
                 out.stream.text.extend(one.replacement.chars().map(plain));
                 at = one.end.max(at);
@@ -273,16 +325,25 @@ impl Expected {
                 .extend(text[at..].iter().copied().map(plain));
             out.owners.push((here, current));
             for &(place, id) in &book.anchors[current] {
-                let (_, deleted, print) = original.all[id as usize];
+                let (inserted, deleted, print) = original.all[id as usize];
                 let place = characters(&paragraph.text, place);
                 let (low, high) = bounds(&swaps, place, Side::Fixed);
+                let optional = deleted && gone || inserted && alien;
                 let fixed = Fixed {
                     at: here + low,
                     key: book.known.keys[id as usize].clone(),
                     print,
                 };
                 out.fixed
-                    .push((here + low, here + high, fixed, deleted && gone, current));
+                    .push((here + low, here + high, fixed, optional, current));
+            }
+            // 批注的一头碰到整个换掉的元素，圈到它的边上也对。
+            let mine = marks.suggested[first..].iter();
+            for (swap, one) in swaps.iter_mut().zip(mine) {
+                let (head, tail) = one.around;
+                swap.start -= head.min(swap.start);
+                swap.end += tail;
+                swap.length += head + tail;
             }
             out.places[current] = (here, swaps);
 
@@ -295,14 +356,20 @@ impl Expected {
                 Some(true) => out.stream.text.push('\n'),
                 Some(false) => {}
                 None => {
-                    // 可以不在的，照不在算。
-                    let some = out.fixed[started..].iter().any(|one| !one.3);
+                    // 可以不在的，看它在不在：只剩一张图的段，图在段就在。
+                    let some = out.fixed[started..].iter().any(|one| {
+                        let nth = found.fixed.partition_point(|two| two.at < one.0);
+                        let mut here = found.fixed[nth..].iter().take_while(|two| two.at <= one.1);
+                        !one.3 || here.any(|two| agrees(two, &one.2))
+                    });
                     if out.stream.text.len() > from || some {
                         out.stream.close(Line {
                             from,
                             part: rank(paragraph.part),
                             level: paragraph.level,
+                            before: None,
                             column: paragraph.cell.map(|one| one.column),
+                            last: 0,
                         });
                     }
                     from = out.stream.text.len();
@@ -336,6 +403,9 @@ fn plain(one: char) -> char {
 /// 一段里第几个字以前，接受了建议以后在第几个字以前：最早、最晚。
 fn bounds(swaps: &[Swap], at: usize, side: Side) -> (usize, usize) {
     let (mut low, mut high) = (at, at);
+    // 作者从这里起换字，换上的字里可以带着注号：前面的插入也就在注号前面。
+    let swapped = |one: &Swap| one.alive && one.start == at && one.end > at;
+    let swapped = side == Side::Fixed && swaps.iter().any(swapped);
     for one in swaps.iter().take_while(|one| one.start <= at) {
         let gone = one.end - one.start;
         let after = match side {
@@ -352,16 +422,15 @@ fn bounds(swaps: &[Swap], at: usize, side: Side) -> (usize, usize) {
         } else if after {
             low = low + one.length - gone;
             high = high + one.length - gone;
+        } else if swapped && one.end == at {
+            high += one.length;
         }
     }
     (low, high)
 }
 
-fn mismatch(book: &Book<'_>, what: &'static str, current: Option<usize>) -> Failed {
-    match current {
-        Some(current) => book.blocked(BlockedWhy::Mismatch(what), current),
-        None => Failed::Blocked(Blocked::new(BlockedWhy::Mismatch(what), None, "")),
-    }
+fn text(book: &Book<'_>, detail: &'static str, current: Option<usize>) -> Failed {
+    book.mismatch(BlockedWhy::Text, detail, current)
 }
 
 /// 两串字头一处不同在第几个。
@@ -385,24 +454,23 @@ fn same(
     what: &'static str,
 ) -> Result<(), Failed> {
     if let Some(at) = differs(&found.text, &wanted.stream.text) {
-        return Err(mismatch(book, what, wanted.owner(at)));
+        return Err(text(book, what, wanted.owner(at)));
     }
     for (one, two) in found.lines.iter().zip(&wanted.stream.lines) {
-        let same = (one.from, one.part, one.level, one.column)
-            == (two.from, two.part, two.level, two.column);
-        if !same {
-            return Err(mismatch(book, "段落的层级或位置", wanted.owner(two.from)));
+        let same = (one.from, one.part, one.column) == (two.from, two.part, two.column);
+        if !same || one.level != two.level && one.before != Some(two.level) {
+            return Err(text(book, "段落的层级或位置", wanted.owner(two.from)));
         }
     }
     let mut all = found.fixed.iter().peekable();
     for (low, high, fixed, optional, current) in &wanted.fixed {
         let next = all.next_if(|one| (low..=high).contains(&&one.at) && agrees(one, fixed));
         if next.is_none() && !optional {
-            return Err(mismatch(book, "注号和图的位置", Some(*current)));
+            return Err(text(book, "注号和图的位置", Some(*current)));
         }
     }
     match all.next() {
-        Some(one) => Err(mismatch(book, "注号和图的个数", wanted.owner(one.at))),
+        Some(one) => Err(text(book, "注号和图的个数", wanted.owner(one.at))),
         None => Ok(()),
     }
 }
@@ -414,24 +482,27 @@ fn restored(
     original: &Stream,
     inserted: &HashSet<&str>,
 ) -> Result<(), Failed> {
+    // 作者插的注号在稿件里已经是稿件的了：不带他的修订时，写成普通的。
+    let plain = book.marked && book.strip.is_some() && !inserted.is_empty();
+    let mut slim = None;
+    if plain {
+        slim = Some(found.without(original, inserted));
+    }
+    let found = slim.as_ref().unwrap_or(found);
+    // 对不上的那一处在原件的哪一段，现在是哪一段。
     let words = |at: usize| -> Failed {
-        let from = original.text[..at.min(original.text.len())]
-            .iter()
-            .rposition(|&one| one == '\0')
-            .map_or(0, |at| at + 1);
-        let line = original.text[from..].iter().take_while(|&&one| one != '\0');
-        let words: String = line.collect();
-        Failed::Blocked(Blocked::new(
-            BlockedWhy::Mismatch("全部拒绝以后"),
-            None,
-            &words,
-        ))
+        let line = original.lines.partition_point(|one| one.from <= at);
+        let paragraph = line
+            .checked_sub(1)
+            .map_or(0, |line| original.lines[line].last);
+        let laids = &book.base.paragraphs;
+        let laid = laids.iter().rposition(|one| one.from[0] <= paragraph);
+        let current = laid.and_then(|laid| book.near(laid));
+        book.mismatch(BlockedWhy::Original, "全部拒绝以后", current)
     };
     if let Some(at) = differs(&found.text, &original.text) {
         return Err(words(at));
     }
-    // 作者插的注号在稿件里已经是稿件的了：不带他的修订时，写成普通的。
-    let plain = book.marked && book.strip.is_some();
     let mut all = found.fixed.iter().peekable();
     for one in &original.fixed {
         while plain
@@ -560,11 +631,11 @@ fn comments(
     for one in marks.placed.iter().chain(&originals) {
         let Some([start, end, mark]) = found.comments.get(&one.id).copied() else {
             if new.contains(&one.id) {
-                return Err(mismatch(book, "批注的位置", Some(one.from.0)));
+                return Err(book.mismatch(BlockedWhy::Comments, "批注的位置", Some(one.from.0)));
             }
             continue;
         };
-        let wrong = || Err(mismatch(book, "批注的位置", Some(one.from.0)));
+        let wrong = || Err(book.mismatch(BlockedWhy::Comments, "批注的位置", Some(one.from.0)));
         // 起止写在段落之间的，段落里看不见。
         let (from, to) = match (start.count, end.count) {
             (0, 0) => (mark.at, mark.at),
@@ -610,14 +681,14 @@ pub(super) fn check(
     elements: &Elements<'_>,
 ) -> Result<(), Failed> {
     let accepted = Stream::read(document, elements, View::Clean, &|_| false)?;
-    let wanted = Expected::new(book, marks, original, true);
+    let wanted = Expected::new(book, marks, original, &accepted, true);
     same(book, &accepted, &wanted, "全部接受以后")?;
     comments(book, marks, &accepted, &wanted)?;
     drop((accepted, wanted));
 
     let rejected = Stream::read(document, elements, View::Original, &|_| false)?;
     if !book.track {
-        let wanted = Expected::new(book, marks, original, false);
+        let wanted = Expected::new(book, marks, original, &rejected, false);
         return same(book, &rejected, &wanted, "全部拒绝以后");
     }
     let all = original.all.iter().zip(&book.known.keys);

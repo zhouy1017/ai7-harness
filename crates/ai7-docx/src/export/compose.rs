@@ -13,13 +13,15 @@ use ai7_protocol::{
     ops::{
         import::RevisionChoice,
         manuscript::{Anchored, Part},
+        marks::{MarkKind, MarkSource, MarkState},
     },
 };
 use ai7_text::utf16_len;
 
 use super::{
-    Blocked, BlockedWhy, Failed, Paragraph, Request,
+    Blocked, BlockedWhy, Failed, Imported, Paragraph, Request,
     leaves::{End, Kind, Leaves, Reading, Role, kept, model_key},
+    marks::signed,
     pair::{self, Anchors, Side},
     plan::{self, Ed, Fresh, Item, New, Old, What},
     xml::El,
@@ -272,8 +274,33 @@ impl<'a> Book<'a> {
 
     /// 导不出来，毛病在现稿的这一段。
     pub(super) fn blocked(&self, why: BlockedWhy, current: usize) -> Failed {
-        let paragraph = self.paragraph(current);
-        Failed::Blocked(Blocked::new(why, Some(paragraph.id), &paragraph.text))
+        self.mismatch(why, "", Some(current))
+    }
+
+    /// `detail` 是哪一样对不上，给日志看。
+    pub(super) fn mismatch(
+        &self,
+        why: BlockedWhy,
+        detail: &'static str,
+        current: Option<usize>,
+    ) -> Failed {
+        Failed::Blocked(Blocked {
+            why,
+            paragraph: current.map(|current| self.paragraph(current).id),
+            detail,
+        })
+    }
+
+    /// 原件稿件的这一段现在是哪一段；没有了的，给前面最近的。
+    pub(super) fn near(&self, laid: usize) -> Option<usize> {
+        let mut found = None;
+        for (current, &base) in self.base_of.iter().enumerate() {
+            let Some(base) = base else { continue };
+            if base <= laid && found.is_none_or(|one: (usize, usize)| one.0 < base) {
+                found = Some((base, current));
+            }
+        }
+        found.map(|one| one.1)
     }
 
     /// 作者删掉的段落标记里，原来后面没有段可连、现在可能跟上了新段的那些。
@@ -514,10 +541,11 @@ impl<'a> Book<'a> {
             let refuse = || Err(self.blocked(BlockedWhy::Table, current));
             match laid {
                 Some((at, laid)) if cell.is_some() => {
-                    if paragraph.text != laid.text
-                        || paragraph.level != laid.level
-                        || !self.anchors_kept(current, at)
-                    {
+                    let same = match paragraph.text == laid.text {
+                        true => self.anchors_kept(current, at),
+                        false => self.adopted(current, at),
+                    };
+                    if !same || paragraph.level != laid.level {
                         return refuse();
                     }
                     still.insert(at);
@@ -539,14 +567,55 @@ impl<'a> Book<'a> {
         }
         for (at, laid) in laids.iter().enumerate() {
             if laid.cell.is_some() && !still.contains(&at) {
-                return Err(Failed::Blocked(Blocked::new(
-                    BlockedWhy::Table,
-                    None,
-                    &laid.text,
-                )));
+                return Err(self.mismatch(BlockedWhy::Table, "", self.near(at)));
             }
         }
         Ok(())
+    }
+
+    /// 这一段和原来的差别，正好是采纳了作者自己的几条建议。
+    fn adopted(&self, current: usize, at: usize) -> bool {
+        let first = self.base.suggestions.partition_point(|s| s.paragraph < at);
+        let mine = self.base.suggestions[first..].iter().enumerate();
+        let mine = mine.take_while(|one| one.1.paragraph == at);
+        let accepted = |nth: usize| {
+            let one = &self.base.suggestions[nth];
+            self.request.marks.iter().any(|mark| {
+                let author = matches!(&mark.source, MarkSource::Author { name }
+                    if signed(name) == signed(&one.author));
+                author
+                    && (mark.kind, mark.state) == (MarkKind::Suggestion, MarkState::Accepted)
+                    && mark.replacement.as_deref() == Some(&*one.replacement)
+                    && mark
+                        .imported
+                        .is_none_or(|id| id == Imported::Suggestion(nth as u32))
+            })
+        };
+        let old: Vec<u16> = self.base.paragraphs[at].text.encode_utf16().collect();
+        let new: Vec<u16> = self.paragraph(current).text.encode_utf16().collect();
+        // 走到旧文字的第几个，新文字可能走到了哪里。
+        let (mut from, mut reached) = (0, BTreeSet::from([0_usize]));
+        let step = |reached: &BTreeSet<usize>, words: &[u16]| -> BTreeSet<usize> {
+            let all = reached.iter().map(|&at| (at, at + words.len()));
+            all.filter(|one| new.get(one.0..one.1) == Some(words))
+                .map(|one| one.1)
+                .collect()
+        };
+        for (nth, one) in mine {
+            let (start, end) = (one.start as usize, one.end as usize);
+            if start < from {
+                return false;
+            }
+            reached = step(&reached, &old[from..start]);
+            let mut next = step(&reached, &old[start..end]);
+            if accepted(first + nth) {
+                let words: Vec<u16> = one.replacement.encode_utf16().collect();
+                next.extend(step(&reached, &words));
+            }
+            (from, reached) = (end, next);
+        }
+        let anchors = self.anchors[current].iter().map(|one| one.1);
+        step(&reached, &old[from..]).contains(&new.len()) && anchors.eq(self.known.of(at))
     }
 
     fn anchors_kept(&self, current: usize, at: usize) -> bool {
@@ -992,17 +1061,22 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
         // 没有了的一段，字留下不到一半，留下的字也没有自成一段：是整段删掉的，
         // 碰巧一样的几个字不算它的。
         let mut again = false;
-        for (_, range) in vanished {
-            let mine = old[range.clone()].iter().map(|one| one.tok);
-            let mine: HashSet<u32> = mine.collect();
-            let mut stay: HashMap<usize, usize> = HashMap::new();
-            for item in items.iter().filter(|item| item.ed == Ed::Kept) {
-                if let (What::Orig(tok), Some(at)) = (&item.what, item.at)
-                    && mine.contains(tok)
+        let mut owner = vec![usize::MAX; old.len()];
+        for (nth, (_, range)) in vanished.iter().enumerate() {
+            owner[range.clone()].fill(nth);
+        }
+        let mut stay: Vec<HashMap<usize, usize>> = vec![HashMap::new(); vanished.len()];
+        for item in items.iter().filter(|item| item.ed == Ed::Kept) {
+            if let (What::Orig(tok), Some(at)) = (&item.what, item.at) {
+                let nth = old.partition_point(|one| one.tok < *tok);
+                if old.get(nth).is_some_and(|one| one.tok == *tok)
+                    && let Some(stay) = stay.get_mut(owner[nth])
                 {
                     *stay.entry(at.0).or_default() += 1;
                 }
             }
+        }
+        for ((_, range), stay) in vanished.into_iter().zip(stay) {
             let own = stay.iter().any(|(&current, &count)| {
                 let length = self.book.paragraph(current).text.chars().count();
                 self.book.places[current].is_none() && count * 2 >= length

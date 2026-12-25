@@ -892,19 +892,29 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             }
             self.sync(line, source, &links)?;
             self.close_pen(line, prefix);
-            let xml = whole(source.part, leaf.el, self.how)?;
             let mut inner = links.clone();
             self.layers(item, &mut inner);
+            let how = How {
+                deleted: Some(self.deletes(&inner)),
+                ..self.how
+            };
+            let xml = whole(source.part, leaf.el, how)?;
             if field && inner != links {
                 // 域不能套在修订里面，修订写在域里面。
                 let part = source.part;
-                line.body.push_str(part.open_tag(leaf.el));
+                let (open, close) = (
+                    part.open_tag(leaf.el),
+                    part.slice(leaf.el.close_start..leaf.el.end),
+                );
+                line.body.push_str(open);
                 self.sync(line, source, &inner)?;
-                let content = leaf.el.open_end..leaf.el.close_start;
-                line.body.push_str(part.slice(content));
-                self.sync(line, source, &links)?;
+                let content = xml
+                    .strip_prefix(open)
+                    .and_then(|one| one.strip_suffix(close));
                 line.body
-                    .push_str(part.slice(leaf.el.close_start..leaf.el.end));
+                    .push_str(content.ok_or_else(|| Failed::broken("域写坏了"))?);
+                self.sync(line, source, &links)?;
+                line.body.push_str(close);
             } else {
                 line.body.push_str(&xml);
             }
@@ -952,17 +962,11 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             self.text(line, prefix, text)?;
         } else {
             self.close_text(line, prefix);
-            let mut xml = whole(source.part, leaf.el, self.how)?;
-            let name = match (&*leaf.el.name, deleted) {
-                ("w:instrText", true) => Some("delInstrText"),
-                ("w:delInstrText", false) => Some("instrText"),
-                _ => None,
+            let how = How {
+                deleted: Some(deleted),
+                ..self.how
             };
-            if let Some(name) = name {
-                let raw = source.part.raw_name(leaf.el);
-                xml = xml.replace(&format!("<{raw}"), &format!("<{prefix}{name}"));
-                xml = xml.replace(&format!("</{raw}"), &format!("</{prefix}{name}"));
-            }
+            let xml = whole(source.part, leaf.el, how)?;
             line.body.push_str(&xml);
         }
         if let Role::CommentMark(_) = leaf.role {
@@ -1043,11 +1047,21 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             line.section = Some(section);
             return Ok(false);
         }
+        // 这一段是作者插的，全部拒绝以后还要并回去：他的插入标记留着。
+        let run = element.child("w:pPr").and_then(|one| one.child("w:rPr"));
+        let mark = run.and_then(|run| run.kids.iter().find(|one| is_insertion(&one.name)));
+        let mark = match mark.filter(|_| end == End::Joined) {
+            Some(mark) => format!(
+                "<{prefix}rPr>{}</{prefix}rPr>",
+                source.part.slice(mark.range())
+            ),
+            None => String::new(),
+        };
         let close = format!("</{prefix}p>");
         done.push(Done {
             target: Some(paragraph),
             close: close.len(),
-            xml: format!("<{prefix}p><{prefix}pPr>{section}</{prefix}pPr>{close}"),
+            xml: format!("<{prefix}p><{prefix}pPr>{mark}{section}</{prefix}pPr>{close}"),
         });
         Ok(true)
     }
@@ -1138,16 +1152,20 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             kids.iter()
                 .filter(|one| !matches!(one.name.as_str(), "w:rPr" | "w:sectPr" | "w:pPrChange"))
         };
-        let slices = |element: &'x El| -> Result<Vec<(&'x str, String)>, Failed> {
+        let slices = |element: &'x El, how| -> Result<Vec<(&'x str, String)>, Failed> {
             kids(element)
                 .map(|one| Ok((&*one.name, whole(part, one, how)?)))
                 .collect()
         };
-        let mut body = slices(self.elements[like].0)?;
-        let old: String = body.iter().map(|one| &*one.1).collect();
-        if let Some(element) = body_of {
-            body = slices(element)?;
-        }
+        // 照别的段抄来的、写在“原来的格式”里的，不带自动编号的修订记录：再抄一份就重号了。
+        let bare = How {
+            records: false,
+            ..how
+        };
+        let mut body = match body_of {
+            Some(element) => slices(element, bare)?,
+            None => slices(self.elements[like].0, how)?,
+        };
         if let Some(level) = changed {
             self.set_level(&mut body, level, prefix)?;
         }
@@ -1190,6 +1208,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             match change.filter(|_| how.records) {
                 Some(change) => out.push_str(part.slice(change.range())),
                 None if changed.is_some() && book.track => {
+                    let old = slices(self.elements[like].0, bare)?;
+                    let old: String = old.into_iter().map(|one| one.1).collect();
                     let open = self.revision(prefix, "pPrChange", 0)?;
                     let _ = write!(
                         out,
@@ -1292,7 +1312,11 @@ impl Done {
 
 /// 批注、署名里有写不了的字：说不出是哪一段。
 pub(super) fn unwritable(one: char) -> Failed {
-    Failed::Blocked(Blocked::new(BlockedWhy::Character(one), None, ""))
+    Failed::Blocked(Blocked {
+        why: BlockedWhy::Character(one),
+        paragraph: None,
+        detail: "原件自带的",
+    })
 }
 
 /// 段落里第一处字的格式。

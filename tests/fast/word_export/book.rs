@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use ai7_docx::{
-    export::{Built, ExportOptions, Failed, Mark, Origin, Paragraph, Reply, Request, build},
+    export::{
+        Built, ExportOptions, Failed, Imported, Mark, Origin, Paragraph, Reply, Request, build,
+    },
     import::{self, RevisionChoice},
     model::{Anchor as Model, PARSER},
 };
@@ -14,6 +16,7 @@ use ai7_protocol::{
         marks::{MarkKind, MarkSource, MarkState, ModelTier},
     },
 };
+use ai7_text::{Edit, TextRange, carry};
 
 /// 2026-12-25 前后的一个时刻。
 pub const AT: i64 = 1_798_156_800;
@@ -90,7 +93,7 @@ impl Book {
         }
         let author = |name: &str| MarkSource::Author { name: name.into() };
         let mut marks = Vec::new();
-        for one in &manuscript.suggestions {
+        for (nth, one) in manuscript.suggestions.iter().enumerate() {
             marks.push(Mark {
                 id: MarkId::random(),
                 kind: MarkKind::Suggestion,
@@ -105,9 +108,10 @@ impl Book {
                 at: AT - 100,
                 group: None,
                 replies: Vec::new(),
+                imported: Some(Imported::Suggestion(nth as u32)),
             });
         }
-        for one in &manuscript.comments {
+        for (nth, one) in manuscript.comments.iter().enumerate() {
             let state = match one.resolved {
                 true => MarkState::Resolved,
                 false => MarkState::Open,
@@ -134,6 +138,7 @@ impl Book {
                         at: AT - 50,
                     })
                     .collect(),
+                imported: Some(Imported::Comment(nth as u32)),
             });
         }
         Self {
@@ -204,18 +209,14 @@ impl Book {
         }
         let id = paragraph.id;
         let mine = self.marks.iter_mut().filter(|one| one.paragraph == id);
+        let edit = Edit {
+            old: TextRange::new(start, end),
+            new: TextRange::new(start, after),
+        };
         for mark in mine.filter(|one| one.placed) {
-            if mark.end <= start && (mark.start < mark.end || mark.start < start) {
-                continue;
-            }
-            if mark.start >= end {
-                mark.start = mark.start - end + after;
-                mark.end = mark.end - end + after;
-            } else if mark.start <= start && mark.end >= end && mark.kind != MarkKind::Suggestion {
-                mark.end = mark.end - end + after;
-                mark.placed = mark.start < mark.end;
-            } else {
-                mark.placed = false;
+            match carry(&[edit], TextRange::new(mark.start, mark.end)) {
+                Some(range) => (mark.start, mark.end) = (range.start, range.end),
+                None => mark.placed = false,
             }
         }
     }
@@ -333,6 +334,7 @@ impl Book {
             at: AT - 10,
             group: None,
             replies: Vec::new(),
+            imported: None,
         });
         self.marks.last_mut().unwrap()
     }

@@ -1,6 +1,7 @@
 //! 随机拼的稿子随机改，三种选项各导一遍。种子固定，失败了照种子重来。
 //!
 //! 该是什么从现稿直接算，文件用 [`reader`] 自己的读法读：字、注号和图的位置、批注圈着哪几个字。
+//! 导不出来的也记着数：好好的稿子不该导不出来。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -24,6 +25,9 @@ use super::{
 
 const SEEDS: std::ops::Range<u64> = 0..200;
 const BODY: &str = "word/document.xml";
+const NOTES: &str = "word/footnotes.xml";
+/// 带注音的字只用这几个，别处不出现：圈着半个词的批注，写出来圈着整个词。
+const RUBY: [char; 3] = ['鼋', '鼍', '亳'];
 
 /// 固定种子的小随机数。
 struct Dice(u64);
@@ -50,10 +54,65 @@ struct Maker {
     id: u32,
     notes: String,
     comments: String,
+    /// 批注的回复关系。
+    threads: String,
     count: u32,
 }
 
 impl Maker {
+    /// 一条批注，返回起、止两头的记号。
+    fn comment(&mut self, who: &str, text: Option<&str>, parent: Option<u32>) -> [String; 2] {
+        let id = self.count;
+        self.count += 1;
+        let own = format!("原批{id}。");
+        let text = run(text.unwrap_or(&own));
+        self.comments += &format!(
+            "<w:comment w:id=\"{id}\" w:author=\"{who}\" w:date=\"2026-01-01T00:00:00Z\">\
+             <w:p xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" w14:paraId=\"{:08X}\">{text}</w:p></w:comment>",
+            id + 1
+        );
+        let parent = parent.map_or(String::new(), |one| {
+            format!(" w15:paraIdParent=\"{:08X}\"", one + 1)
+        });
+        self.threads += &format!(
+            "<w15:commentEx xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" w15:paraId=\"{:08X}\"{parent} w15:done=\"0\"/>",
+            id + 1
+        );
+        [
+            format!("<w:commentRangeStart w:id=\"{id}\"/>"),
+            format!(
+                "<w:commentRangeEnd w:id=\"{id}\"/><w:r><w:commentReference w:id=\"{id}\"/></w:r>"
+            ),
+        ]
+    }
+
+    fn note(&mut self) -> String {
+        let id = self.next();
+        let mut text = run(&format!("注{id}。"));
+        if self.dice.under(3) == 0 {
+            let [start, end] = self.comment("甲", None, None);
+            text = format!("{start}{text}{end}");
+        }
+        self.notes += &format!("<w:footnote w:id=\"{id}\">{}</w:footnote>", para(&text));
+        format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
+    }
+
+    /// 同一段里两条一模一样的批注，各带一条回复；回复里写着是回第几条的。
+    fn twins(&mut self) -> String {
+        let mut out = String::new();
+        for _ in 0..2 {
+            let top = self.count;
+            let one = self.comment("甲", Some("请核实。"), None);
+            let two = self.comment("乙", Some(&format!("回{top}。")), Some(top));
+            let words = [self.dice.words(2), self.dice.words(1)].map(|one| run(&one));
+            out += &[
+                &*one[0], &*two[0], &*words[0], &*one[1], &*two[1], &*words[1],
+            ]
+            .concat();
+        }
+        out
+    }
+
     fn next(&mut self) -> u32 {
         self.id += 1;
         self.id
@@ -80,13 +139,8 @@ impl Maker {
     fn piece(&mut self) -> String {
         let count = 1 + self.dice.under(6);
         let words = run(&self.dice.words(count));
-        match self.dice.under(18) {
-            0 | 1 => {
-                let id = self.next();
-                let text = plain(&format!("注{id}。"));
-                self.notes += &format!("<w:footnote w:id=\"{id}\">{text}</w:footnote>");
-                format!("{words}<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
-            }
+        match self.dice.under(24) {
+            0 | 1 => words + &self.note(),
             2 | 3 => {
                 let id = self.next();
                 format!(
@@ -99,17 +153,23 @@ impl Maker {
             7 => self.inserted("甲"),
             8 => self.deleted("乙"),
             9..=11 => {
-                let id = self.count;
-                self.count += 1;
-                let text = plain(&format!("原批{id}。"));
-                self.comments += &format!(
-                    "<w:comment w:id=\"{id}\" w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\">{text}</w:comment>"
-                );
+                let [start, end] = self.comment("甲", None, None);
+                format!("{start}{words}{end}")
+            }
+            13 => {
+                let open = self.revision("ins", "甲");
+                format!("<{open}>{words}{}</w:ins>", self.note())
+            }
+            14 | 15 => {
+                let base: String = (0..2).map(|_| RUBY[self.dice.under(3)]).collect();
                 format!(
-                    "<w:commentRangeStart w:id=\"{id}\"/>{words}<w:commentRangeEnd w:id=\"{id}\"/>\
-                     <w:r><w:commentReference w:id=\"{id}\"/></w:r>"
+                    "<w:r><w:ruby><w:rt>{}</w:rt><w:rubyBase>{}</w:rubyBase></w:ruby></w:r>",
+                    run("yīn"),
+                    run(&base)
                 )
             }
+            16 => format!("{words}<w:r><w:tab/></w:r>"),
+            17 | 18 => self.twins(),
             12 => format!(
                 "<w:hyperlink w:anchor=\"a\">{words}{}</w:hyperlink>",
                 bold("链")
@@ -153,7 +213,10 @@ fn edit(book: &mut Book, dice: &mut Dice) {
             let start = dice.under(size + 1);
             let end = (start + dice.under(4)).min(size);
             let new = dice.under(4);
-            let new = dice.words(new);
+            let mut new = dice.words(new);
+            if dice.under(6) == 0 {
+                new.push('\t');
+            }
             book.change(at, start as u32, end as u32, &new);
         }
         3 | 4 => drop(book.cut(at, dice.under(size + 1) as u32)),
@@ -174,8 +237,13 @@ fn bodies(book: &Book) -> usize {
         .unwrap_or(book.paragraphs.len())
 }
 
-/// 作者的建议处置几条，再添几条建议和批注。
+/// 作者的建议和批注处置几条，再添几条建议和批注。
 fn mark(book: &mut Book, dice: &mut Dice) {
+    for one in &mut book.marks {
+        if one.kind == MarkKind::Comment && dice.under(4) == 0 {
+            one.state = MarkState::Rejected;
+        }
+    }
     for at in 0..book.marks.len() {
         let one = book.marks[at].clone();
         if one.kind != MarkKind::Suggestion || !one.placed {
@@ -233,6 +301,8 @@ struct Wanted {
     things: Vec<(Spot, String)>,
     /// 用过的建议，照先后：起、止、换上的字数。
     swaps: Vec<(usize, usize, usize)>,
+    /// 带注音的词（连着改到它的建议）从哪里到哪里：批注的一头停在里面的，圈到边上也对。
+    whole: Vec<Spot>,
 }
 
 /// 这几截排成某一种先后，正好是这些字。
@@ -258,6 +328,17 @@ impl Wanted {
                 .is_some_and(|text| shuffled(text, parts))
         });
         ties && found.get(at..) == Some(&self.text[at..])
+    }
+
+    /// 批注的一头可以在哪里。
+    fn edge(&self, at: usize) -> Spot {
+        let (mut low, mut high) = self.spot(at);
+        for one in &self.whole {
+            if one.0 <= high && low <= one.1 {
+                (low, high) = (low.min(one.0), high.max(one.1));
+            }
+        }
+        (low, high)
     }
 
     /// 现稿第几个字，用过建议以后在第几个字以前。挨着的建议，换上的字在前在后都算对。
@@ -293,7 +374,8 @@ fn wanted(book: &Book, suggested: &HashSet<ai7_protocol::ids::MarkId>) -> Vec<Wa
     };
     let mut out = Vec::new();
     for one in book.paragraphs.iter().filter(|one| one.part == Part::Body) {
-        let old: Vec<char> = one.text.chars().collect();
+        // 制表符读回来是空格。
+        let old: Vec<char> = one.text.replace('\t', " ").chars().collect();
         let mut mine: Vec<&Mark> = open_in(book, one.id)
             .filter(|one| suggested.contains(&one.id))
             .collect();
@@ -323,7 +405,25 @@ fn wanted(book: &Book, suggested: &HashSet<ai7_protocol::ids::MarkId>) -> Vec<Wa
             ties,
             things: Vec::new(),
             swaps,
+            whole: Vec::new(),
         };
+        let mut words: Vec<Spot> = Vec::new();
+        for at in (0..old.len()).filter(|&at| RUBY.contains(&old[at])) {
+            match words.last_mut() {
+                Some(last) if last.1 == at => last.1 = at + 1,
+                _ => words.push((at, at + 1)),
+            }
+        }
+        for (mut from, mut to) in words {
+            for _ in 0..2 {
+                for swap in &one.swaps {
+                    if swap.0 < to && swap.1 > from {
+                        (from, to) = (from.min(swap.0), to.max(swap.1));
+                    }
+                }
+            }
+            one.whole.push((one.spot(from).0, one.spot(to).1));
+        }
         let anchors = book.paragraphs.iter().find(|p| p.id == one.id).unwrap();
         for anchor in &anchors.anchors {
             let spot = one.spot(anchor.at as usize);
@@ -336,8 +436,15 @@ fn wanted(book: &Book, suggested: &HashSet<ai7_protocol::ids::MarkId>) -> Vec<Wa
 
 /// 字对得上，注号和图落在该在的地方。`optional` 里的（作者自己删掉的）可以没有。
 fn compare(found: &[Line], wanted: &[Wanted], optional: &HashSet<String>) -> Result<(), String> {
+    // 只剩一个可有可无的图或注号的段，它在，段就在。
+    let there = |name: &String| {
+        found
+            .iter()
+            .any(|one| one.things.iter().any(|one| one.1 == *name))
+    };
     let gone = |one: &&Wanted| {
-        one.text.is_empty() && one.things.iter().all(|one| optional.contains(&one.1))
+        let mut things = one.things.iter();
+        one.text.is_empty() && things.all(|one| optional.contains(&one.1) && !there(&one.1))
     };
     let still: Vec<&Wanted> = wanted.iter().filter(|one| !gone(one)).collect();
     let solid =
@@ -378,13 +485,33 @@ fn covers(book: &Book, built: &Built, found: &[Line], wanted: &[Wanted]) -> Resu
             numbers.insert(format!("{:?}", row.mark), one.number.to_string());
         }
     }
+    let notes = reader::unzip(&built.bytes).remove(NOTES);
+    let notes = notes.map_or_else(Vec::new, |one| {
+        reader::lines(&reader::parse(&one), View::Accept)
+    });
     for mark in &book.marks {
         let body = mark.body.as_deref().unwrap_or_default();
-        if mark.kind != MarkKind::Comment || !mark.placed {
+        if mark.kind != MarkKind::Comment {
             continue;
         }
-        // 原有的批注文里写着自己的号：“原批3。”
-        let id = match body.strip_prefix("原批") {
+        // 原有的批注文里写着自己的号：“原批3。”；一模一样的，号在回复里：“回3。”
+        let reply = mark.replies.first().map(|one| &*one.body);
+        let own = body.strip_prefix("原批");
+        let own = own.or(reply.and_then(|one| one.strip_prefix("回")));
+        if let Some(own) = own.map(|one| one.trim_end_matches('。'))
+            && mark.state == MarkState::Rejected
+        {
+            let name = format!("^{own}");
+            let mut all = found.iter().chain(&notes).flat_map(|one| &one.things);
+            match all.any(|one| one.1 == name) {
+                true => return Err(format!("不要的批注 {own} 还在")),
+                false => continue,
+            }
+        }
+        if !mark.placed {
+            continue;
+        }
+        let id = match own {
             Some(rest) => rest.trim_end_matches('。').to_string(),
             None => match numbers.get(&format!("{:?}", mark.id)) {
                 Some(number) => number.clone(),
@@ -393,6 +520,26 @@ fn covers(book: &Book, built: &Built, found: &[Line], wanted: &[Wanted]) -> Resu
                 None => return Err(format!("批注没有进账：{:?}", built.left_out)),
             },
         };
+        let home = book.paragraphs.iter().find(|one| one.id == mark.paragraph);
+        if let Some(home) = home.filter(|one| one.part == Part::Footnote) {
+            // 批在注文里的，注文没动过，圈着的字一个不差。
+            let words: Vec<char> = home.text.chars().collect();
+            let words = &words[mark.start as usize..mark.end as usize];
+            let line = notes
+                .iter()
+                .find(|one| one.text == home.text.chars().collect::<Vec<_>>());
+            let line = line.ok_or("注文不在了")?;
+            let at = |name: String| {
+                line.things
+                    .iter()
+                    .find(|one| one.1 == name)
+                    .map(|one| one.0)
+            };
+            return match (at(format!("‹{id}")), at(format!("{id}›"))) {
+                (Some(from), Some(to)) if line.text.get(from..to) == Some(words) => continue,
+                _ => Err(format!("注文里的批注 {id} 圈错了：{}", line.show())),
+            };
+        }
         let paragraph = wanted.iter().position(|one| one.id == mark.paragraph);
         let paragraph = paragraph.ok_or("批注的段不在了")?;
         let place = |name: String| {
@@ -429,8 +576,8 @@ fn covers(book: &Book, built: &Built, found: &[Line], wanted: &[Wanted]) -> Resu
             return wrong("不在那一段");
         }
         let (low, high) = (
-            wanted[paragraph].spot(mark.start as usize),
-            wanted[paragraph].spot(mark.end as usize),
+            wanted[paragraph].edge(mark.start as usize),
+            wanted[paragraph].edge(mark.end as usize),
         );
         if start.1 < low.0 || start.1 > low.1 || end.1 < high.0 || end.1 > high.1 {
             return wrong("圈错了字");
@@ -505,16 +652,22 @@ fn any_mess_of_edits_reads_back_as_the_manuscript() {
         show_edits: false,
         ..shown
     };
+    let (mut tried, mut refused) = (0, Vec::new());
     for seed in SEEDS {
         let mut maker = Maker {
             dice: Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
             id: 1,
             notes: String::new(),
             comments: String::new(),
+            threads: String::new(),
             count: 0,
         };
         let body = maker.body();
-        let parts = [("footnotes", &*maker.notes), ("comments", &*maker.comments)];
+        let parts = [
+            ("footnotes", &*maker.notes),
+            ("comments", &*maker.comments),
+            ("commentsExtended", &*maker.threads),
+        ];
         let choice = [IntoText, AsMarks][maker.dice.under(2)];
         let mut book = Book::open(docx(&body, &parts), choice);
         for _ in 0..maker.dice.under(7) {
@@ -522,9 +675,13 @@ fn any_mess_of_edits_reads_back_as_the_manuscript() {
         }
         mark(&mut book, &mut maker.dice);
         for options in [shown, hidden, ExportOptions::CLEAN] {
+            tried += 1;
             let why = match book.build(options) {
                 Ok(built) => check(&book, options, &built).err(),
-                Err(Failed::Blocked(blocked)) => Some(format!("{blocked:?}")),
+                Err(Failed::Blocked(blocked)) => {
+                    refused.push((seed, blocked));
+                    None
+                }
                 Err(other) => Some(format!("{other:?}")),
             };
             if let Some(why) = why {
@@ -532,4 +689,7 @@ fn any_mess_of_edits_reads_back_as_the_manuscript() {
             }
         }
     }
+    // 里面没有该拒绝的稿子，上限是千分之一：这么多次里一次也不许有。
+    println!("导了 {tried} 次，导不出来 {} 次", refused.len());
+    assert!(refused.len() * 1000 <= tried, "导不出来的太多：{refused:?}");
 }

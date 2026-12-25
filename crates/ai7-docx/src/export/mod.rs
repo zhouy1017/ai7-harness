@@ -59,7 +59,7 @@ pub struct Origin {
 
 /// 一条标记。稿件里还在的都交进来，处置过的、位置待确认的也交：
 /// 原作者的批注没有交进来，就当编辑删掉了，从文件里去掉。
-/// 原作者的批注和建议靠署名、内容和位置认回原件里的那一条。
+/// 原作者的批注和建议靠 [`Imported`] 认回原件里的那一条。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
     pub id: MarkId,
@@ -74,11 +74,21 @@ pub struct Mark {
     pub replacement: Option<String>,
     pub body: Option<String>,
     pub source: MarkSource,
+    /// 导入时带进来的：是哪一条。没有记的，只在说得清时才认，说不清的列进 `left_out`。
+    pub imported: Option<Imported>,
     /// Unix 秒。
     pub at: i64,
     /// 同一组的批注（跨段的一条）写成一条。
     pub group: Option<BundleId>,
     pub replies: Vec<Reply>,
+}
+
+/// 导入时是 [`Manuscript`](crate::import::Manuscript) 里的第几条，从 0 数。
+/// 同一份原件用同一版程序重读，号不变。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Imported {
+    Suggestion(u32),
+    Comment(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +130,15 @@ pub struct Built {
     pub edits: u32,
     /// 带不出去或者换了带法的标记。
     pub left_out: Vec<(MarkId, LeftOut)>,
+    /// 原件里的批注，圈着的字删光了，一起去掉了。并入正文的稿子里它没有标记，只能这样说。
+    pub lost: Vec<Lost>,
+}
+
+/// 原件里的一条批注，没有留在文件里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lost {
+    pub author: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +149,8 @@ pub enum LeftOut {
     Overlapping,
     /// 所在的段落已经不在了，或者位置待确认。
     NoParagraph,
+    /// 作者有几条一模一样的批注，认不准这是哪一条，没有带出去。
+    Unsure,
 }
 
 /// 导出账里的一行：一条写出去的建议，或者一条批注、回复。
@@ -186,71 +207,71 @@ pub enum Failed {
     Blocked(Blocked),
 }
 
-/// 稿件里的哪一处写不回去。
+/// 稿件里的哪一处写不回去。错误会进日志，所以只说是哪一段，不带那一段的文字。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocked {
     pub why: BlockedWhy,
-    /// 已经不在稿件里的段没有号；毛病在批注里的也没有。
+    /// 那一段已经不在稿件里的，给它前面最近的一段；一段也没有就是空的。
     pub paragraph: Option<ParagraphId>,
-    /// 那一段开头的几个字。空的是没有字的段。
-    pub words: String,
+    /// 给日志看的：核对时哪一样对不上。不带稿件内容。
+    pub detail: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockedWhy {
-    /// 表格里的段改过、删过、挪过，或者往表格里加了段。
+    /// 表格里的段改过、删过、挪过，或者往表格里加了段。采纳作者自己的建议不算。
     Table,
-    /// Word 存不下的控制字符。
+    /// 这一段里有 Word 存不下的控制字符。
     Character(char),
-    /// 有一处注号、图片或公式，原件里没有这一个。
+    /// 这一段上的建议、批注、回复或者署名里，有 Word 存不下的控制字符。
+    MarkCharacter(char),
+    /// 这一段里有一处注号、图片或公式，原件里没有这一个。
     Stranger,
-    /// 只改了一半的地方和图或注号是一个整体，拆不开。
+    /// 改了的地方和图或注号是一个整体，拆不开。
     Mixed,
-    /// 注文里新加了段，原件里却没有这种注。
+    /// 这一段是新加的注文，原件里却没有这种注。
     Nowhere,
-    /// 写出来核对，这一段和稿件对不上。带着哪一样对不上，给日志看。
-    Mismatch(&'static str),
+    /// 写出来核对，这一段的字、层级、注号或图和稿件对不上。
+    Text,
+    /// 写出来核对，这一段上的批注没落在该在的字上。
+    Comments,
+    /// 写出来核对，全部拒绝以后回不到原件，毛病在这一段。
+    Original,
 }
 
 impl Blocked {
-    fn new(why: BlockedWhy, paragraph: Option<ParagraphId>, text: &str) -> Self {
-        let words = text.trim().chars().take(12);
-        let words = words.map(|one| if one.is_control() { ' ' } else { one });
-        Self {
-            why,
-            paragraph,
-            words: words.collect(),
-        }
-    }
-
-    /// 给编辑看的：哪一段、出了什么事、怎么绕开。
+    /// 给编辑看的，接在“……开头的那一段”后面：出了什么事、怎么绕开。照着做就能导出。
     pub fn message(&self) -> String {
-        let place = match (&*self.words, self.paragraph) {
-            ("", None) => "有一条批注、回复或者署名".to_string(),
-            ("", _) => "一个没有字的段落".to_string(),
-            (words, Some(_)) => format!("“{words}”开头的那一段"),
-            (words, None) => format!("原来“{words}”开头的那一段"),
-        };
         match self.why {
-            BlockedWhy::Table => format!(
-                "{place}在表格里，表格里的字现在写不回 Word。请把这一格恢复成原来的样子，想改的地方写成批注，再导出。"
-            ),
+            BlockedWhy::Table => {
+                "在表格里，表格里的改动现在写不回 Word。请把这张表恢复成原来的样子，想改的地方写成建议或批注，再导出。".into()
+            }
             BlockedWhy::Character(one) => format!(
-                "{place}里有一个 Word 存不下的控制字符（U+{:04X}）。请删掉它，再导出。",
+                "里有一个 Word 存不下的控制字符（U+{:04X}）。请删掉它，再导出。",
                 u32::from(one)
             ),
-            BlockedWhy::Stranger => format!(
-                "{place}里有一处注号、图片或公式，在 Word 原件里找不到。请撤销这一段最近的改动，或者删掉那一处，再导出。"
+            BlockedWhy::MarkCharacter(one) => format!(
+                "上的建议、批注、回复或者署名里，有一个 Word 存不下的控制字符（U+{:04X}）。请把那一条删掉重写，再导出。",
+                u32::from(one)
             ),
-            BlockedWhy::Mixed => format!(
-                "{place}里改到了一处带图或注号的特殊排版，拆不开。请撤销这一处改动，或者把整处删掉重打，再导出。"
-            ),
-            BlockedWhy::Nowhere => format!(
-                "{place}是新加的注文，Word 原件里没有这种注。请把它移到正文里或者写成批注，再导出。"
-            ),
-            BlockedWhy::Mismatch(_) => format!(
-                "{place}写进 Word 以后和稿件对不上，没有交出文件。请撤销这一段最近的改动，或者把改动写成批注，再导出。"
-            ),
+            BlockedWhy::Stranger => {
+                "里有一处注号、图片或公式，在 Word 原件里找不到。请把这一段的字另打成一段，删掉原来这一段，再导出。".into()
+            }
+            BlockedWhy::Mixed => {
+                "里有一处字和图（或注号）排在一起的特殊排版，改了写不回 Word。请撤销这处改动，想改的地方写成批注，再导出。".into()
+            }
+            BlockedWhy::Nowhere => {
+                "是新加的注文，Word 原件里没有这种注。请删掉这一段，把字写进正文或者批注，再导出。".into()
+            }
+            BlockedWhy::Text => {
+                "写进 Word 以后和稿件对不上，没有交出文件。请把这一段的字另打成一段，删掉原来这一段，再导出。".into()
+            }
+            BlockedWhy::Comments => {
+                "上的批注写进 Word 以后位置不对，没有交出文件。请删掉这一段上的批注，或者导出时不带批注。".into()
+            }
+            BlockedWhy::Original => {
+                "写进 Word 以后，全部拒绝修订回不到原件，没有交出文件。请关掉“显示改动”，再导出。".into()
+            }
         }
     }
 }

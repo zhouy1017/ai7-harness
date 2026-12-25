@@ -159,20 +159,16 @@ fn every_sample_edited_at_random() {
                 let seed = (number as u64) << 32 | round;
                 let mut dice = Dice(seed);
                 let mut book = Book::open(bytes.clone(), choice);
-                // 导进来的记号照原来的位置说话，改字之前先拿掉。
-                let imported = std::mem::take(&mut book.marks);
                 mess(&mut book, &mut dice);
-                if imported.is_empty() {
-                    for _ in 0..dice.under(5) {
-                        let at = dice.under(book.paragraphs.len());
-                        let text = book.paragraphs[at].text.clone();
-                        let Some(old) = words(&text, &mut dice) else {
-                            continue;
-                        };
-                        match dice.under(2) {
-                            0 => drop(book.suggest(at, &old, "提议")),
-                            _ => drop(book.comment(at, &old, "看看。")),
-                        }
+                for _ in 0..dice.under(5) {
+                    let at = dice.under(book.paragraphs.len());
+                    let text = book.paragraphs[at].text.clone();
+                    let Some(old) = words(&text, &mut dice) else {
+                        continue;
+                    };
+                    match dice.under(2) {
+                        0 => drop(book.suggest(at, &old, "提议")),
+                        _ => drop(book.comment(at, &old, "看看。")),
                     }
                 }
                 let options = ExportOptions {

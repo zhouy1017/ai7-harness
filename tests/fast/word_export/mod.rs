@@ -7,7 +7,10 @@ mod marks;
 mod places;
 mod random;
 mod reader;
+mod refusals;
 mod round_trip;
+mod stuck;
+mod twins;
 
 pub use book::{AT, Book};
 

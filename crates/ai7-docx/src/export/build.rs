@@ -171,6 +171,7 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
         revisions: book.strip,
         records: book.records,
         moves: !book.marked && book.track,
+        deleted: None,
         dropped: &away,
     };
     let sources: Vec<Option<Source<'_>>> = texts
@@ -296,6 +297,7 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
         comments: count(marks.comments.len()),
         edits,
         left_out: marks.left_out,
+        lost: marks.lost,
         ledger,
     })
 }

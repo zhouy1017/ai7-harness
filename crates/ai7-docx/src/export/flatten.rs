@@ -19,6 +19,9 @@ pub(super) struct How<'a> {
     pub records: bool,
     /// 移动的范围记号留不留。两头已经各写成一处删、一处插的，不留。
     pub moves: bool,
+    /// 外面套没套着删除：套着的，照抄的字和域代码要写成删掉的写法（ISO/IEC 29500-1 §17.3.3.7）。
+    /// 不清楚的不动。
+    pub deleted: Option<bool>,
     /// 这几条批注的起止和引用拿掉。
     pub dropped: &'a HashSet<String>,
 }
@@ -66,6 +69,11 @@ pub(super) fn flatten(
 ) {
     for one in &element.kids {
         let name = one.name.as_str();
+        let mut how = how;
+        if name == "w:txbxContent" {
+            // 文本框里是另外的段落。
+            how.deleted = None;
+        }
         if name == "w:p" && owned.contains(&one.start) {
             continue;
         }
@@ -107,45 +115,55 @@ pub(super) fn flatten(
             if revision {
                 patches.replace(one.start..one.open_end, "");
                 patches.replace(one.close_start..one.end, "");
-                if !insertion {
-                    restore(part, one, patches);
+                if !insertion && how.deleted.is_none() {
+                    // 删掉的字改回普通的写法。
+                    how.deleted = Some(false);
                 }
             }
+        } else if is_insertion(name) || is_deletion(name) {
+            // 自己带着修订的，写法已经是对的。
+            how.deleted = None;
+        }
+        if let Some(deleted) = how.deleted {
+            rename(part, one, deleted, patches);
         }
         flatten(part, one, how, owned, patches, removed);
     }
 }
 
-/// 删掉的字改回普通的写法。
-fn restore(part: &Part, element: &El, patches: &mut Patches) {
-    for one in &element.kids {
-        let plain = match one.name.as_str() {
-            "w:delText" => Some("t"),
-            "w:delInstrText" => Some("instrText"),
-            _ => None,
-        };
-        if let Some(plain) = plain {
-            let raw = part.raw_name(one);
-            let name = match raw.split_once(':') {
-                Some((prefix, _)) => format!("{prefix}:{plain}"),
-                None => plain.to_string(),
-            };
-            patches.replace(one.start + 1..one.start + 1 + raw.len(), name.clone());
-            if !one.empty() {
-                patches.replace(one.close_start + 2..one.close_start + 2 + raw.len(), name);
-            }
-        } else {
-            restore(part, one, patches);
-        }
+/// 装字的元素改成删掉的写法，或者改回普通的写法。
+fn rename(part: &Part, element: &El, deleted: bool, patches: &mut Patches) {
+    let name = match (element.name.as_str(), deleted) {
+        ("w:t", true) => "delText",
+        ("w:delText", false) => "t",
+        ("w:instrText", true) => "delInstrText",
+        ("w:delInstrText", false) => "instrText",
+        _ => return,
+    };
+    let raw = part.raw_name(element);
+    let name = match raw.split_once(':') {
+        Some((prefix, _)) => format!("{prefix}:{name}"),
+        None => name.to_string(),
+    };
+    patches.replace(
+        element.start + 1..element.start + 1 + raw.len(),
+        name.clone(),
+    );
+    if !element.empty() {
+        let close = element.close_start + 2;
+        patches.replace(close..close + raw.len(), name);
     }
 }
 
 /// 一样整个照抄的东西，收拾好以后是什么样。
 pub(super) fn whole(part: &Part, element: &El, how: How<'_>) -> Result<String, Failed> {
-    if how.idle() || element.kids.is_empty() {
+    if how.idle() && how.deleted.is_none() {
         return Ok(part.slice(element.range()).to_string());
     }
     let mut patches = Patches::default();
+    if let Some(deleted) = how.deleted {
+        rename(part, element, deleted, &mut patches);
+    }
     let none = HashSet::new();
     flatten(part, element, how, &none, &mut patches, &mut Vec::new());
     patches.apply(&part.source, element.range())
