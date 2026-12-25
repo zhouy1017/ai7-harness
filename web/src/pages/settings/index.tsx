@@ -1,8 +1,9 @@
+import { DataSettings } from "../../features/data";
 import { useRead } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { theme, THEMES, type Theme, wear } from "../../theme/theme";
 
-/** 设置。现在只有外观和版本。 */
+/** 设置。现在有外观、备份、从旧版导入和版本。 */
 export function SettingsPage() {
   const worn = useStore(theme);
   const { value } = useRead({ name: "system.status" });
@@ -22,6 +23,7 @@ export function SettingsPage() {
           </label>
         ))}
       </fieldset>
+      <DataSettings />
       {value && <p>版本 {value.service_version}</p>}
     </div>
   );
