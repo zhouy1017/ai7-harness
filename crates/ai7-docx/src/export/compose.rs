@@ -13,15 +13,14 @@ use ai7_protocol::{
     ops::{
         import::RevisionChoice,
         manuscript::{Anchored, Part},
-        marks::{MarkKind, MarkSource, MarkState},
+        marks::{MarkKind, MarkState},
     },
 };
 use ai7_text::utf16_len;
 
 use super::{
-    Blocked, BlockedWhy, Failed, Imported, Paragraph, Request,
+    Blocked, BlockedWhy, Failed, Paragraph, Request,
     leaves::{End, Kind, Leaves, Reading, Role, kept, model_key},
-    marks::signed,
     pair::{self, Anchors, Side},
     plan::{self, Ed, Fresh, Item, New, Old, What},
     xml::El,
@@ -89,6 +88,8 @@ pub(super) struct Book<'a> {
     /// 其中没挪过的。
     pub places: Vec<Option<usize>>,
     pub index: HashMap<ParagraphId, usize>,
+    /// 每条标记是原件里的第几条建议或者批注，见 [`pair::originals`]。
+    pub originals: Vec<Option<usize>>,
     pub known: Anchors,
     /// 现稿每一段的锚点：第几个 UTF-16 码元以前、是全书第几个。
     pub anchors: Vec<Vec<(u32, u32)>>,
@@ -185,8 +186,10 @@ impl<'a> Book<'a> {
             }
         }
 
+        let originals = pair::originals(request, base, &index)?;
         let mut book = Self {
             request,
+            originals,
             doc,
             base,
             view: if marked { View::Original } else { View::Clean },
@@ -579,16 +582,10 @@ impl<'a> Book<'a> {
         let mine = self.base.suggestions[first..].iter().enumerate();
         let mine = mine.take_while(|one| one.1.paragraph == at);
         let accepted = |nth: usize| {
-            let one = &self.base.suggestions[nth];
-            self.request.marks.iter().any(|mark| {
-                let author = matches!(&mark.source, MarkSource::Author { name }
-                    if signed(name) == signed(&one.author));
-                author
-                    && (mark.kind, mark.state) == (MarkKind::Suggestion, MarkState::Accepted)
-                    && mark.replacement.as_deref() == Some(&*one.replacement)
-                    && mark
-                        .imported
-                        .is_none_or(|id| id == Imported::Suggestion(nth as u32))
+            let mut marks = self.request.marks.iter().zip(&self.originals);
+            marks.any(|(mark, &original)| {
+                (mark.kind, mark.state) == (MarkKind::Suggestion, MarkState::Accepted)
+                    && original == Some(nth)
             })
         };
         let old: Vec<u16> = self.base.paragraphs[at].text.encode_utf16().collect();

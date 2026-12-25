@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use ai7_docx::{
     export::{
-        Built, ExportOptions, Failed, Imported, Mark, Origin, Paragraph, Reply, Request, build,
+        Built, ExportOptions, Failed, Imported, Mark, Origin, Paragraph, Reply, Request, Which,
+        build,
     },
     import::{self, RevisionChoice},
     model::{Anchor as Model, PARSER},
@@ -93,8 +94,12 @@ impl Book {
         }
         let author = |name: &str| MarkSource::Author { name: name.into() };
         let mut marks = Vec::new();
+        let numbered = |which, mut mark: Mark, paragraph: usize| {
+            mark.imported = Some(Imported::new(which, &mark, &origins[paragraph]));
+            mark
+        };
         for (nth, one) in manuscript.suggestions.iter().enumerate() {
-            marks.push(Mark {
+            let mark = Mark {
                 id: MarkId::random(),
                 kind: MarkKind::Suggestion,
                 state: MarkState::Open,
@@ -108,15 +113,16 @@ impl Book {
                 at: AT - 100,
                 group: None,
                 replies: Vec::new(),
-                imported: Some(Imported::Suggestion(nth as u32)),
-            });
+                imported: None,
+            };
+            marks.push(numbered(Which::Suggestion(nth as u32), mark, one.paragraph));
         }
         for (nth, one) in manuscript.comments.iter().enumerate() {
             let state = match one.resolved {
                 true => MarkState::Resolved,
                 false => MarkState::Open,
             };
-            marks.push(Mark {
+            let mark = Mark {
                 id: MarkId::random(),
                 kind: MarkKind::Comment,
                 state,
@@ -138,8 +144,9 @@ impl Book {
                         at: AT - 50,
                     })
                     .collect(),
-                imported: Some(Imported::Comment(nth as u32)),
-            });
+                imported: None,
+            };
+            marks.push(numbered(Which::Comment(nth as u32), mark, one.paragraph));
         }
         Self {
             original,
@@ -295,6 +302,11 @@ impl Book {
         for mark in self.marks.iter_mut().filter(|one| one.paragraph == gone) {
             mark.placed = false;
         }
+    }
+
+    /// 把这条标记的导入编号换成别的，像接线时填错了那样。
+    pub fn renumber(&mut self, mark: usize, which: Which) {
+        self.marks[mark].imported.as_mut().unwrap().which = which;
     }
 
     /// 挪动一段，排到第几段。

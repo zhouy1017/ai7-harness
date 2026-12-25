@@ -16,6 +16,7 @@ mod marks;
 mod package;
 mod pair;
 mod plan;
+mod printed;
 mod save;
 mod write;
 mod xml;
@@ -37,7 +38,7 @@ pub use save::save;
 use crate::model::PARSER;
 
 /// 稿件里现在的一段。交进来时照稿件的先后：正文，脚注，尾注。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Paragraph {
     pub id: ParagraphId,
     pub part: Part,
@@ -60,7 +61,7 @@ pub struct Origin {
 /// 一条标记。稿件里还在的都交进来，处置过的、位置待确认的也交：
 /// 原作者的批注没有交进来，就当编辑删掉了，从文件里去掉。
 /// 原作者的批注和建议靠 [`Imported`] 认回原件里的那一条。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Mark {
     pub id: MarkId,
     pub kind: MarkKind,
@@ -74,7 +75,7 @@ pub struct Mark {
     pub replacement: Option<String>,
     pub body: Option<String>,
     pub source: MarkSource,
-    /// 导入时带进来的：是哪一条。没有记的，只在说得清时才认，说不清的列进 `left_out`。
+    /// 作者的一定要有，别的一定没有：没有、填错的都不导，不猜。
     pub imported: Option<Imported>,
     /// Unix 秒。
     pub at: i64,
@@ -83,22 +84,31 @@ pub struct Mark {
     pub replies: Vec<Reply>,
 }
 
+/// 导入时带进来的一条是原件里的哪一条。两样都在导入时算好存下，以后标记怎么改，它都不变。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Imported {
+    pub which: Which,
+    /// [`Imported::new`] 照刚导入的标记算的。导出时重读原件，照 `which` 指着的那一条再算一遍，
+    /// 不一样就是编号填错了。编辑可以改写作者的标记，所以不能拿现在的内容去比。
+    pub digest: [u8; 16],
+}
+
 /// 导入时是 [`Manuscript`](crate::import::Manuscript) 里的第几条，从 0 数。
 /// 同一份原件用同一版程序重读，号不变。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Imported {
+pub enum Which {
     Suggestion(u32),
     Comment(u32),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Reply {
     pub author: String,
     pub body: String,
     pub at: i64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     /// 最后一稿的原件；旧版 .doc 给转换出来的那一份。
     pub original: &'a [u8],
@@ -118,7 +128,7 @@ pub struct Request<'a> {
 }
 
 /// 写好并核对过的文件和它的账。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Built {
     pub bytes: Vec<u8>,
     /// 导出号。同一稿本同样的选项，号相同。
@@ -135,7 +145,7 @@ pub struct Built {
 }
 
 /// 原件里的一条批注，没有留在文件里。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Lost {
     pub author: String,
     pub body: String,
@@ -149,12 +159,10 @@ pub enum LeftOut {
     Overlapping,
     /// 所在的段落已经不在了，或者位置待确认。
     NoParagraph,
-    /// 作者有几条一模一样的批注，认不准这是哪一条，没有带出去。
-    Unsure,
 }
 
 /// 导出账里的一行：一条写出去的建议，或者一条批注、回复。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Entry {
     pub mark: MarkId,
     pub paragraph: ParagraphId,
@@ -169,7 +177,7 @@ pub struct Entry {
 }
 
 /// 写进文件的一条批注。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Written {
     /// `w:id`。`paraId` 和 `durableId` 是它写成八位十六进制。
     pub number: u32,
@@ -237,6 +245,8 @@ pub enum BlockedWhy {
     Comments,
     /// 写出来核对，全部拒绝以后回不到原件，毛病在这一段。
     Original,
+    /// 这一段上有一条作者的批注或建议，导入编号没有，或者和原件里的那一条对不上。
+    Imported,
 }
 
 impl Blocked {
@@ -271,6 +281,9 @@ impl Blocked {
             }
             BlockedWhy::Original => {
                 "写进 Word 以后，全部拒绝修订回不到原件，没有交出文件。请关掉“显示改动”，再导出。".into()
+            }
+            BlockedWhy::Imported => {
+                "上有一条作者的批注或建议，和 Word 原件里的对不上号。请记下它写了什么，把它删掉，自己另写一条，再导出。".into()
             }
         }
     }

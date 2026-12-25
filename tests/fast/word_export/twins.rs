@@ -1,16 +1,16 @@
-//! 同一个人写了两条一模一样的批注或者修订：靠身份认，认不准就说没带出去，不挂到别处。
+//! 同一个人写了两条一模一样的批注或者修订：靠身份认，编号填错了就不导，不猜。
 
 use ai7_docx::{
-    export::{ExportOptions, Imported, LeftOut},
+    export::{BlockedWhy, Built, ExportOptions, Failed, Mark, Reply, Which},
     import::RevisionChoice::AsMarks,
 };
-use ai7_protocol::ops::marks::MarkState;
+use ai7_protocol::ops::marks::{MarkKind, MarkState};
 
 use super::{
-    Book,
+    AT, Book,
     make::{docx, para, plain, run},
-    places::{BODY, HIDDEN, SHOWN, by, comments, del, export, noted, part},
-    reader::{View, laid},
+    places::{ALL, BODY, HIDDEN, SHOWN, by, comments, del, export, ins, noted, part},
+    reader::{self, View, laid},
 };
 
 const TWO: [ExportOptions; 2] = [SHOWN, HIDDEN];
@@ -79,14 +79,6 @@ fn book(replies: bool) -> Book {
     book
 }
 
-/// 导入时没有留下号的旧稿。
-fn unnumbered(mut book: Book) -> Book {
-    for one in &mut book.marks {
-        one.imported = None;
-    }
-    book
-}
-
 type Way = (fn(&mut Book), Vec<&'static str>);
 
 /// 打掉头一条、再在第二条前面紧挨着打字的几种做法，和改完以后该是什么。
@@ -117,29 +109,25 @@ fn ways() -> [Way; 4] {
 
 #[test]
 fn the_comment_that_stayed_is_the_one_that_goes_out() {
-    // 有号的照号认；没有号的，回复不一样也认得出来。
-    for fresh in [|| book(true), || unnumbered(book(true))] {
-        for (change, wanted) in ways() {
-            let mut book = fresh();
-            change(&mut book);
-            for options in TWO {
-                let built = export(&book, options);
-                assert_eq!(laid(&built.bytes, View::Accept), wanted);
-                let texts = part(&built, "word/comments.xml");
-                assert!(texts.contains("第二处的回复"), "{texts}");
-                assert!(!texts.contains("头一处的回复"), "{texts}");
-                // 都是作者原来的，没有哪一条是今天新写的。
-                assert_eq!(texts.matches("<w:comment ").count(), 2, "{texts}");
-                assert!(built.left_out.is_empty() && built.lost.is_empty());
-                assert!(built.ledger.is_empty(), "{:?}", built.ledger);
-            }
+    for (change, wanted) in ways() {
+        let mut book = book(true);
+        change(&mut book);
+        for options in TWO {
+            let built = export(&book, options);
+            assert_eq!(laid(&built.bytes, View::Accept), wanted);
+            let texts = part(&built, "word/comments.xml");
+            assert!(texts.contains("第二处的回复"), "{texts}");
+            assert!(!texts.contains("头一处的回复"), "{texts}");
+            // 都是作者原来的，没有哪一条是今天新写的。
+            assert_eq!(texts.matches("<w:comment ").count(), 2, "{texts}");
+            assert!(built.left_out.is_empty() && built.lost.is_empty());
+            assert!(built.ledger.is_empty(), "{:?}", built.ledger);
         }
     }
 }
 
 #[test]
-fn twins_that_cannot_be_told_apart_are_left_out_and_said_so() {
-    // 没有号，也没有回复，圈的字也一样：删了一条，别的字又全换了，说不清剩下的是哪一条。
+fn the_one_left_is_known_even_when_every_other_word_is_new() {
     let body = [
         para(&format!(
             "{}{}{}{}",
@@ -153,34 +141,16 @@ fn twins_that_cannot_be_told_apart_are_left_out_and_said_so() {
     let texts = comments(&[(1, "甲", "请核实"), (2, "甲", "请核实")]);
     let mut book = Book::open(docx(&body.concat(), &[("comments", &texts)]), AsMarks);
     book.marks.remove(0);
-    let at = book.paragraphs[0].id;
     book.paragraphs[0].text = "船".into();
-    let kept = &mut book.marks[0];
-    assert_eq!(kept.paragraph, at);
-    (kept.start, kept.end) = (0, 1);
-    let id = kept.id;
-    // 有号就认得准。
+    (book.marks[0].start, book.marks[0].end) = (0, 1);
     let built = export(&book, SHOWN);
     assert!(built.left_out.is_empty(), "{:?}", built.left_out);
     assert_eq!(laid(&built.bytes, View::Accept), ["‹2船2›^2", "末段。"]);
-    let mut book = unnumbered(book);
-    for options in TWO {
-        let built = export(&book, options);
-        assert_eq!(built.left_out, [(id, LeftOut::Unsure)]);
-        assert_eq!(laid(&built.bytes, View::Accept), ["船", "末段。"]);
-    }
-    // 号指着的那一条不是这样写的，不认这个号，当新写的带出去，不顶替别的。
-    book.marks[0].imported = Some(Imported::Comment(1));
-    book.marks[0].body = Some("换了一句".into());
-    let built = export(&book, SHOWN);
-    assert_eq!(built.ledger[0].mark, id);
-    assert!(built.left_out.is_empty(), "{:?}", built.left_out);
 }
 
 #[test]
 fn two_identical_comments_nobody_touched_both_stay() {
-    // 认不准谁是谁，可是一条也没少：照原样都留着。
-    for book in [book(false), unnumbered(book(false)), unnumbered(book(true))] {
+    for book in [book(false), book(true)] {
         for options in TWO {
             let built = export(&book, options);
             assert!(built.left_out.is_empty(), "{:?}", built.left_out);
@@ -188,6 +158,167 @@ fn two_identical_comments_nobody_touched_both_stay() {
                 laid(&built.bytes, View::Accept),
                 laid(&book.original, View::Accept)
             );
+        }
+    }
+}
+
+/// 甲、乙各批了一处，甲改了两处，全写着不一样的话。标记先是两条建议，再是三条批注。
+fn numbered() -> Book {
+    let body = [
+        para(&format!(
+            "{}{}{}{}{}",
+            run("潮水"),
+            del(5, "甲", "记得"),
+            noted(1, &run("一条")),
+            run("船，"),
+            noted(2, &run("灯塔"))
+        )),
+        para(&format!("{}{}", run("后段"), ins(6, "甲", &run("后添")))),
+        para(&noted(3, &run("末段。"))),
+    ];
+    let all = [(1, "甲", "请核实"), (2, "甲", "请核实"), (3, "乙", "多高")];
+    let book = Book::open(
+        docx(&body.concat(), &[("comments", &comments(&all))]),
+        AsMarks,
+    );
+    let kinds: Vec<_> = book.marks.iter().map(|one| one.kind).collect();
+    let (s, c) = (MarkKind::Suggestion, MarkKind::Comment);
+    assert_eq!(kinds, [s, s, c, c, c]);
+    book
+}
+
+type Wrong = (&'static str, fn(&mut Book), usize);
+
+#[test]
+fn a_wrong_number_is_refused_not_guessed() {
+    fn swap(book: &mut Book, one: usize, two: usize) {
+        let kept = book.marks[one].imported;
+        book.marks[one].imported = book.marks[two].imported;
+        book.marks[two].imported = kept;
+    }
+    // 说法、怎么填错的、点的是哪一条标记。
+    let ways: [Wrong; 11] = [
+        ("没填", |book| book.marks[2].imported = None, 2),
+        ("建议没填", |book| book.marks[1].imported = None, 1),
+        ("批注超出", |book| book.renumber(4, Which::Comment(3)), 4),
+        ("建议超出", |book| book.renumber(1, Which::Suggestion(2)), 1),
+        ("种类反了", |book| book.renumber(0, Which::Comment(0)), 0),
+        ("也反了", |book| book.renumber(2, Which::Suggestion(0)), 2),
+        // 两条一样的话，圈的地方不一样。
+        (
+            "两条对调",
+            |book| {
+                book.renumber(2, Which::Comment(1));
+                book.renumber(3, Which::Comment(0));
+            },
+            2,
+        ),
+        (
+            "重了",
+            |book| book.marks[3].imported = book.marks[2].imported,
+            3,
+        ),
+        ("署名不对", |book| book.renumber(4, Which::Comment(1)), 4),
+        ("整个对调", |book| swap(book, 2, 4), 2),
+        (
+            "编辑的填了号",
+            |book| {
+                book.comment(0, "船", "看看");
+                book.marks[5].imported = book.marks[2].imported;
+                book.marks.remove(2);
+            },
+            4,
+        ),
+    ];
+    for (how, wrong, at) in ways {
+        let mut book = numbered();
+        wrong(&mut book);
+        for options in ALL {
+            let Err(Failed::Blocked(blocked)) = book.build(options) else {
+                panic!("{how}：没有拒绝");
+            };
+            assert_eq!(blocked.why, BlockedWhy::Imported, "{how}");
+            assert_eq!(blocked.paragraph, Some(book.marks[at].paragraph), "{how}");
+            assert!(!blocked.detail.is_empty(), "{how}");
+            let logged = format!("{blocked:?}{}", blocked.message());
+            assert!(logged.contains("把它删掉，自己另写一条"), "{logged}");
+            for words in ["请核实", "多高", "灯塔", "潮水", "后添"] {
+                assert!(!logged.contains(words), "{how}：{logged}");
+            }
+        }
+        // 照提示做：点到哪一条就删哪一条，自己另写。
+        let mut deleted = 0;
+        while let Err(Failed::Blocked(blocked)) = book.build(SHOWN) {
+            assert_eq!(blocked.why, BlockedWhy::Imported, "{how}");
+            let mine = |one: &Mark| Some(one.paragraph) == blocked.paragraph;
+            let bad = book.marks.iter().position(mine).unwrap();
+            book.marks.remove(bad);
+            deleted += 1;
+            assert!(deleted < 6, "{how}");
+        }
+        book.comment(0, "船", "照原来那条另写。");
+        for options in ALL {
+            export(&book, options);
+        }
+    }
+}
+
+#[test]
+fn what_an_editor_does_to_an_author_mark_is_no_wrong_number() {
+    let ways: [fn(&mut Book); 9] = [
+        // 改写批注的字、建议的字；批注转成建议，建议转成批注或备注。
+        |book| book.marks[2].body = Some("换了一句".into()),
+        |book| book.marks[1].replacement = Some("换了".into()),
+        |book| {
+            let one = &mut book.marks[2];
+            one.kind = MarkKind::Suggestion;
+            one.replacement = Some(String::new());
+        },
+        |book| {
+            let one = &mut book.marks[0];
+            (one.kind, one.replacement) = (MarkKind::Comment, None);
+            one.body = Some("请核实".into());
+        },
+        |book| {
+            let one = &mut book.marks[4];
+            (one.kind, one.body) = (MarkKind::Note, Some("自己看".into()));
+        },
+        // 处置、回复、重新定位。
+        |book| {
+            for (one, state) in book.marks.iter_mut().zip([
+                MarkState::Accepted,
+                MarkState::Rejected,
+                MarkState::Resolved,
+                MarkState::Rejected,
+            ]) {
+                one.state = state;
+            }
+            book.change(0, 2, 4, "");
+        },
+        |book| {
+            book.marks[3].replies.push(Reply {
+                author: "编辑".into(),
+                body: "核过了".into(),
+                at: AT,
+            });
+        },
+        |book| {
+            let to = book.paragraphs[1].id;
+            let one = &mut book.marks[3];
+            (one.paragraph, one.start, one.end) = (to, 0, 2);
+        },
+        // 段落没了、拆了、挪了。
+        |book| {
+            book.remove(1);
+            book.split(0, "潮水记");
+            book.shift(0, 1);
+        },
+    ];
+    for change in ways {
+        let mut book = numbered();
+        change(&mut book);
+        for options in ALL {
+            export(&book, options);
         }
     }
 }
@@ -218,5 +349,78 @@ fn a_deletion_keeps_the_date_of_the_one_the_author_made() {
             !written.contains("2026-01-02"),
             "拒了的那处的日期：{written}"
         );
+    }
+}
+
+/// 作者的修订：插还是删、谁的、日期里的日、什么字。
+fn revised(built: &Built) -> Vec<(&'static str, String, String)> {
+    let root = reader::parse(part(built, BODY).as_bytes());
+    let mut found = Vec::new();
+    for (tag, name, words) in [("插", "w:ins", "w:t"), ("删", "w:del", "w:delText")] {
+        for one in root.every(name) {
+            if one.attr("w:author") != Some("甲") {
+                continue;
+            }
+            let text: String = one.every(words).iter().map(|one| &*one.text).collect();
+            let date = one.attr("w:date").unwrap_or_default();
+            if !text.is_empty() {
+                found.push((tag, date.get(..10).unwrap_or_default().to_string(), text));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn revisions_side_by_side_keep_their_own_dates() {
+    let on = |xml: String, day: u32| xml.replace("2026-01-01", &format!("2026-01-0{day}"));
+    let body = [
+        plain("首段。"),
+        para(&format!(
+            "{}{}{}{}{}{}{}",
+            run("潮水"),
+            on(del(1, "甲", "记得"), 2),
+            on(del(2, "甲", "住"), 3),
+            on(ins(3, "甲", &run("认得")), 4),
+            on(ins(4, "甲", &run("清")), 5),
+            // 没有写日期的，照旧没有。
+            on(ins(5, "甲", &run("楚")), 6).replace("w:date=\"2026-01-06T00:00:00Z\"", ""),
+            run("船。")
+        )),
+        plain("末段。"),
+    ];
+    let one = |tag, date: &str, text: &str| (tag, date.to_string(), text.to_string());
+    let wanted = [
+        one("插", "2026-01-04", "认得"),
+        one("插", "2026-01-05", "清"),
+        one("插", "", "楚"),
+        one("删", "2026-01-02", "记得"),
+        one("删", "2026-01-03", "住"),
+    ];
+    let book = Book::open(docx(&body.concat(), &[]), AsMarks);
+    // 导入合成了一条。
+    assert_eq!(book.marks.len(), 1);
+    assert_eq!(revised(&export(&book, SHOWN)), wanted);
+    let ways: [fn(&mut Book); 3] = [
+        |book| book.shift(1, 0),
+        |book| book.shift(1, 2),
+        // 前面打字、拆段，从段中另起一段。
+        |book| {
+            book.change(1, 0, 0, "夜里");
+            book.split(1, "夜里潮");
+            book.shift(2, 0);
+        },
+    ];
+    for change in ways {
+        let mut book = Book::open(docx(&body.concat(), &[]), AsMarks);
+        change(&mut book);
+        assert_eq!(revised(&export(&book, HIDDEN)), wanted);
+        let shown = revised(&export(&book, SHOWN));
+        for one in &wanted {
+            assert!(shown.contains(one), "少了 {one:?}：{shown:?}");
+        }
+        for one in &shown {
+            assert!(wanted.contains(one), "多了 {one:?}：{shown:?}");
+        }
     }
 }

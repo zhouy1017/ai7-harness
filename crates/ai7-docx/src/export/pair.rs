@@ -1,16 +1,24 @@
 //! 谁是谁：现稿里的锚点、作者的批注和修订，各是原件里的哪一个。
 //!
-//! 长得一样的（两个公式、两条“请核实”）按所在的段和位置认：原来的位置随着改动会挪到哪里，
-//! 就认那里的那一个；段落并走、拆走了的，认离得最近的。
+//! 批注和修订只认导入时的编号。锚点没有编号，长得一样的（两个公式）按所在的段和位置认：
+//! 原来的位置随着改动会挪到哪里，就认那里的那一个；段落并走、拆走了的，认离得最近的。
 
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap},
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use ai7_protocol::{
+    ids::ParagraphId,
+    ops::{
+        manuscript::Part,
+        marks::{MarkKind, MarkSource},
+    },
 };
+use ai7_text::fingerprint;
 
-use ai7_text::{Pairing, TextRange, pair};
-
-use super::plan::carried;
+use super::{
+    Blocked, BlockedWhy, Failed, Imported, Mark, Origin, Request, Which, marks::signed,
+    plan::carried,
+};
+use crate::import::Manuscript;
 
 /// 先后不乱地配：位置正好相同的先配，剩下的夹在中间按先后配。两边都从小到大。
 fn align(olds: &[u64], news: &[u64]) -> Vec<(usize, usize)> {
@@ -161,197 +169,146 @@ pub(super) fn anchors(
         .collect())
 }
 
-/// 原件自带的一处：在原件稿件的第几段、起止（UTF-16），和导进来时带着哪几条回复。
-pub(super) struct Had<'a> {
-    pub laid: usize,
-    pub range: TextRange,
-    pub replies: Vec<(&'a str, &'a str)>,
+/// 一条标记刚导入时是什么：种类、在哪里、谁写的、写了什么、带着哪几条回复。
+struct Born<'a> {
+    suggestion: bool,
+    /// 段落的部分、第几段、第几截。
+    place: (Part, u32, u32),
+    range: (u32, u32),
+    author: &'a str,
+    words: &'a str,
+    replies: Vec<(&'a str, &'a str)>,
 }
 
-/// 现稿里的一条。没有认准位置的，`place` 是空的。
-pub(super) struct Has<'a> {
-    pub place: Option<(usize, TextRange)>,
-    pub replies: Vec<(&'a str, &'a str)>,
-}
-
-/// 现稿的一条是原来的哪一条。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Found {
-    Sure(usize),
-    /// 哪一条都不是。
-    New,
-    /// 有几条都像，说不准。
-    Unsure,
-}
-
-/// 原件稿件的位置现在在哪里。只有所指的字原样还在、说得清是哪一处时才有。
-struct Homes<'a> {
-    base: &'a [&'a str],
-    sides: &'a [Side<'a>],
-    current_of: Vec<Option<usize>>,
-    known: HashMap<usize, (Pairing<'a>, usize, usize)>,
-}
-
-impl<'a> Homes<'a> {
-    fn new(base: &'a [&'a str], sides: &'a [Side<'a>]) -> Self {
-        let mut current_of = vec![None; base.len()];
-        for (current, side) in sides.iter().enumerate() {
-            if let Some(laid) = side.base {
-                current_of[laid] = Some(current);
-            }
+impl Born<'_> {
+    fn digest(&self) -> [u8; 16] {
+        let mut all = format!("{} {:?} {:?}", self.suggestion, self.place, self.range);
+        let replies = self.replies.iter().flat_map(|one| [signed(one.0), one.1]);
+        for one in [signed(self.author), self.words].into_iter().chain(replies) {
+            // 写上长度，挨着的两样不会串成一样的。
+            all += &format!(" {}:{one}", one.len());
         }
-        Self {
-            base,
-            sides,
-            current_of,
-            known: HashMap::new(),
-        }
+        fingerprint(&all).to_be_bytes()
     }
+}
 
-    /// 段号还在的一段，连着它后面并进来的几段；对着现在的这一段和它前后没有来历的几段。
-    fn locate(&mut self, one: &Had<'_>) -> Option<(usize, TextRange)> {
-        let still = |laid: &usize| self.current_of[*laid].is_some();
-        let first = (0..=one.laid).rev().find(still);
-        let first = first.or_else(|| (one.laid..self.base.len()).find(still))?;
-        let from = first.min(one.laid);
-        if !self.known.contains_key(&from) {
-            let after = first.max(one.laid) + 1;
-            let last = (after..self.base.len()).find(still);
-            let last = last.unwrap_or(self.base.len());
-            let home = self.current_of[first]?;
-            let fresh = |at: &usize| self.sides[*at].base.is_none();
-            let start = (0..home).rev().take_while(fresh).last().unwrap_or(home);
-            let end = (home + 1..self.sides.len()).take_while(fresh).last();
-            let new: Vec<&str> = self.sides[start..end.unwrap_or(home) + 1]
+impl Imported {
+    /// `mark` 是刚导入、编辑还没动过的样子，`from` 是它所在那一段的来处。
+    pub fn new(which: Which, mark: &Mark, from: &Origin) -> Self {
+        let author = match &mark.source {
+            MarkSource::Author { name } => name,
+            _ => "",
+        };
+        let born = Born {
+            suggestion: mark.kind == MarkKind::Suggestion,
+            place: (from.part, from.number, from.piece),
+            range: (mark.start, mark.end),
+            author,
+            words: words(mark),
+            replies: mark
+                .replies
                 .iter()
-                .map(|one| one.new)
-                .collect();
-            let found = pair(&self.base[from..last], &new);
-            self.known.insert(from, (found, from, start));
+                .map(|one| (&*one.author, &*one.body))
+                .collect(),
+        };
+        Self {
+            which,
+            digest: born.digest(),
         }
-        let (found, from, start) = &self.known[&from];
-        let place = found.locate(one.laid - from, one.range).ok()??;
-        Some((start + place.0, place.1))
     }
 }
 
-/// 同一个人、同样内容的几条：现稿的每一条各是原来的第几条。只在说得清时才认：
-/// 位置正好在原来那一处现在的地方，或者带着的回复只有一条对得上。
-pub(super) fn twins(
-    base: &[&str],
-    sides: &[Side<'_>],
-    olds: &[Had<'_>],
-    news: &[Has<'_>],
-) -> Vec<Found> {
-    let mut homes = Homes::new(base, sides);
-    let places: Vec<_> = olds.iter().map(|one| homes.locate(one)).collect();
-    // 回复只会添，不会改、不会删。
-    let holds = |new: &Has<'_>, old: &Had<'_>| {
-        let mut left = new.replies.clone();
-        old.replies.iter().all(|one| {
-            let found = left.iter().position(|two| two == one);
-            found.map(|at| left.swap_remove(at)).is_some()
-        })
+/// 建议换上的字，或者批注的话。
+fn words(mark: &Mark) -> &str {
+    let words = match mark.kind {
+        MarkKind::Suggestion => &mark.replacement,
+        _ => &mark.body,
     };
-    let mut found = vec![None; news.len()];
-    let mut used = vec![false; olds.len()];
-    for (nth, new) in news.iter().enumerate() {
-        let here = |at: &usize| {
-            !used[*at] && new.place.is_some() && places[*at] == new.place && holds(new, &olds[*at])
+    words.as_deref().unwrap_or_default()
+}
+
+/// 作者的每一条标记是原件里的第几条建议或者批注，只认导入编号，对不上就不导。
+/// 编辑改写过的，编号照样对得上，可已经不是原件里那一条了，给空的。
+pub(super) fn originals(
+    request: &Request<'_>,
+    base: &Manuscript,
+    index: &HashMap<ParagraphId, usize>,
+) -> Result<Vec<Option<usize>>, Failed> {
+    let mut taken = HashSet::new();
+    let mut all = Vec::with_capacity(request.marks.len());
+    for mark in request.marks {
+        let refuse = |detail| {
+            Err(Failed::Blocked(Blocked {
+                why: BlockedWhy::Imported,
+                paragraph: index.get(&mark.paragraph).map(|_| mark.paragraph),
+                detail,
+            }))
         };
-        // 一处有两条的，认回复对得最多的；一样多就是一模一样的两条，认哪条都行。
-        let best = (0..olds.len()).filter(here);
-        if let Some(at) = best.max_by_key(|&at| (olds[at].replies.len(), Reverse(at))) {
-            used[at] = true;
-            found[nth] = Some(Found::Sure(at));
-        }
-    }
-    loop {
-        let maybe = |nth: usize| -> Vec<usize> {
-            let new = &news[nth];
-            let fits = |&at: &usize| {
-                let elsewhere = new.place.is_some() && places[at].is_some();
-                !used[at] && !elsewhere && holds(new, &olds[at])
-            };
-            let all: Vec<usize> = (0..olds.len()).filter(fits).collect();
-            let most = all.iter().map(|&at| olds[at].replies.len()).max();
-            let most = |at: &usize| Some(olds[*at].replies.len()) == most;
-            all.into_iter().filter(most).collect()
-        };
-        let left: Vec<(usize, Vec<usize>)> = (0..news.len())
-            .filter(|&nth| found[nth].is_none())
-            .map(|nth| (nth, maybe(nth)))
-            .collect();
-        let sure = left.iter().find_map(|(nth, all)| {
-            let [at] = all[..] else { return None };
-            let mut others = left.iter().filter(|one| one.0 != *nth);
-            others.all(|one| !one.1.contains(&at)).then_some((*nth, at))
-        });
-        let Some((nth, at)) = sure else {
-            for (nth, all) in left {
-                found[nth] = Some(if all.is_empty() {
-                    Found::New
-                } else {
-                    Found::Unsure
-                });
+        let MarkSource::Author { name } = &mark.source else {
+            if mark.imported.is_some() {
+                return refuse("不是作者的标记却有导入编号");
             }
-            break;
+            all.push(None);
+            continue;
         };
-        used[at] = true;
-        found[nth] = Some(Found::Sure(at));
+        let Some(imported) = mark.imported else {
+            return refuse("作者的标记没有导入编号");
+        };
+        let born = |suggestion, paragraph: usize, range| {
+            let laid = &base.paragraphs[paragraph];
+            Born {
+                suggestion,
+                place: (laid.part, laid.place.number, laid.place.piece),
+                range,
+                author: "",
+                words: "",
+                replies: Vec::new(),
+            }
+        };
+        let found = match imported.which {
+            Which::Suggestion(at) => base.suggestions.get(at as usize).map(|one| {
+                let born = Born {
+                    author: &one.author,
+                    words: &one.replacement,
+                    ..born(true, one.paragraph, (one.start, one.end))
+                };
+                (at as usize, born)
+            }),
+            Which::Comment(at) => base.comments.get(at as usize).map(|one| {
+                let replies = one.replies.iter();
+                let born = Born {
+                    author: &one.author,
+                    words: &one.body,
+                    replies: replies.map(|one| (&*one.author, &*one.body)).collect(),
+                    ..born(false, one.paragraph, (one.start, one.end))
+                };
+                (at as usize, born)
+            }),
+        };
+        let Some((at, born)) = found else {
+            return refuse("导入编号超出了原件里的条数");
+        };
+        if !taken.insert(imported.which) {
+            return refuse("两条标记用了同一个导入编号");
+        }
+        if signed(name) != signed(born.author) {
+            return refuse("署名和导入编号指着的那一条不一样");
+        }
+        if imported.digest != born.digest() {
+            return refuse("导入时的种类、位置或内容和导入编号指着的那一条不一样");
+        }
+        let kind = match born.suggestion {
+            true => MarkKind::Suggestion,
+            false => MarkKind::Comment,
+        };
+        all.push((mark.kind == kind && words(mark) == born.words).then_some(at));
     }
-    found
-        .into_iter()
-        .map(|one| one.unwrap_or(Found::New))
-        .collect()
+    Ok(all)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 一段里两条一样的批注，圈着“潮水”和“一条”，各带着回复。
-    fn two(replies: [&'static str; 2]) -> [Had<'static>; 2] {
-        let had = |start, reply: &'static str| Had {
-            laid: 0,
-            range: TextRange::new(start, start + 2),
-            replies: (!reply.is_empty())
-                .then_some(("乙", reply))
-                .into_iter()
-                .collect(),
-        };
-        [had(0, replies[0]), had(4, replies[1])]
-    }
-
-    fn one(new: &str, place: Option<u32>, reply: Option<&'static str>, olds: &[Had<'_>]) -> Found {
-        let base = "潮水记得一条船。";
-        let side = Side {
-            base: Some(0),
-            old: base,
-            new,
-        };
-        let has = Has {
-            place: place.map(|at| (0, TextRange::new(at, at + 2))),
-            replies: reply.map(|one| ("乙", one)).into_iter().collect(),
-        };
-        twins(&[base], &[side], olds, &[has])[0]
-    }
-
-    #[test]
-    fn the_same_words_twice_are_told_apart_or_left_unsure() {
-        // 紧贴着后一条前面打了一个字：位置跟着后面的字走。
-        let text = "潮水记得新一条船。";
-        assert_eq!(one(text, Some(5), None, &two(["", ""])), Found::Sure(1));
-        // 位置没有了，靠回复认。
-        assert_eq!(
-            one(text, None, Some("后一条的"), &two(["前一条的", "后一条的"])),
-            Found::Sure(1)
-        );
-        // 位置没有了，回复也一样：两条都像，不认。
-        assert_eq!(one(text, None, None, &two(["", ""])), Found::Unsure);
-        // 回复对不上的，哪一条都不是。
-        assert_eq!(one(text, None, None, &two(["甲", "乙"])), Found::New);
-    }
 
     #[test]
     fn a_formula_that_stayed_is_not_taken_for_the_one_that_left() {

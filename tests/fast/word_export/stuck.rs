@@ -514,10 +514,9 @@ fn author_suggestions_taken_inside_a_table_go_out() {
             assert_eq!(laid(&built.bytes, View::Reject), original);
         }
     }
-    // 只采纳一处，别的不要；号没留下来也一样。
+    // 只采纳一处，别的不要。
     let mut some = fresh();
     for one in &mut some.marks {
-        one.imported = None;
         if one.replacement.as_deref() != Some("新") {
             one.state = MarkState::Rejected;
         }

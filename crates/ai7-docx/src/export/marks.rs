@@ -9,10 +9,9 @@ use ai7_protocol::{
 use ai7_text::{TextRange, fingerprint};
 
 use super::{
-    BlockedWhy, Entry, Failed, Imported, LeftOut, Lost, Mark, Request, Written,
+    BlockedWhy, Entry, Failed, LeftOut, Lost, Mark, Request, Written,
     compose::{Alive, Book, Live, Region},
     leaves::{Kind, Leaves, Role, is_deletion, is_insertion},
-    pair::{self, Found, Had, Has},
     plan::{At, Ed, Item, Sg, What, characters},
     xml::{El, writable},
 };
@@ -58,12 +57,48 @@ pub(super) struct Suggested<'a> {
     base: Option<usize>,
     /// 作者的：那一处修订在原件里排第几。别的排在最后。
     turn: usize,
+    /// 作者的：由原件里挨着的几处合成的，各是哪天。
+    dates: Dates,
     /// 原件里的那一处修订原样留着：哪个单元的第几处。
     pub alive: Option<(usize, usize)>,
     /// 写进去的字上记着的号。
     token: u32,
     /// 只盖到半个拆不开的元素，整个换掉时，前后多带上几个字。
     pub around: (usize, usize),
+}
+
+/// 几截字各是哪天的，按先后：一截几个字、原件里写的时间（没写的是空的）。
+/// 导入把同一个人挨着的几处修订合成一条建议，另写时要各归各的。
+#[derive(Default)]
+struct Dates {
+    removed: Vec<(usize, String)>,
+    added: Vec<(usize, String)>,
+}
+
+/// 一条建议的每个字归哪个署名。`rest` 是不在里面的。
+struct Signs {
+    removed: Vec<u32>,
+    added: Vec<u32>,
+    rest: Sg,
+}
+
+impl Signs {
+    fn removed(&self, at: usize) -> Sg {
+        self.of(self.removed.get(at))
+    }
+
+    fn added(&self, at: Option<usize>) -> Sg {
+        let one = self.of(at.and_then(|at| self.added.get(at)));
+        Sg { add: true, ..one }
+    }
+
+    fn of(&self, signer: Option<&u32>) -> Sg {
+        let signer = signer.copied().unwrap_or(self.rest.signer);
+        Sg {
+            signer,
+            ..self.rest
+        }
+    }
 }
 
 /// 写成批注的一条。
@@ -324,6 +359,100 @@ fn revisions(book: &Book<'_>) -> Vec<Option<(usize, usize)>> {
     found
 }
 
+/// 原件里的一个元素在哪天的插入、删除里，按它在部件里的开头记。
+type Dated<'e> = HashMap<usize, (Option<&'e str>, Option<&'e str>)>;
+
+fn dated<'e>(element: &'e El, inside: (Option<&'e str>, Option<&'e str>), out: &mut Dated<'e>) {
+    for one in &element.kids {
+        let mut inside = inside;
+        let date = one.attr("w:date").unwrap_or_default();
+        if is_insertion(&one.name) {
+            inside.0 = Some(date);
+        } else if is_deletion(&one.name) {
+            inside.1 = Some(date);
+        }
+        if inside != (None, None) {
+            out.insert(one.start, inside);
+        }
+        dated(one, inside, out);
+    }
+}
+
+/// 一个单元里的一截字：在底稿的哪里（插入的没有宽度）、属于哪一处修订、哪天的。
+struct Piece<'e> {
+    range: std::ops::Range<u32>,
+    inserted: Option<usize>,
+    deleted: bool,
+    text: &'e str,
+    date: &'e str,
+}
+
+fn pieces<'e>(book: &Book<'e>, elements: &[(&'e El, (bool, bool))], unit: usize) -> Vec<Piece<'e>> {
+    let mut all = Vec::new();
+    let mut place = 0;
+    for paragraph in book.units[unit].paragraphs.clone() {
+        let mut known = Dated::new();
+        if revised(elements[paragraph].0) {
+            dated(elements[paragraph].0, (None, None), &mut known);
+        }
+        for inline in &book.doc.paragraphs[paragraph].content {
+            let Inline::Text(run) = inline else { continue };
+            let known = known.get(&run.bytes.start).copied().unwrap_or_default();
+            let (inserted, deleted) = (run.revised.inserted, run.revised.deleted);
+            let end = match inserted {
+                Some(_) => place,
+                None => place + ai7_text::utf16_len(&run.text),
+            };
+            // 套在段落外面的修订，段落里看不见它的时间。
+            let written = |revision: usize| book.doc.revisions[revision].at.as_deref();
+            let date = match inserted {
+                Some(revision) => known.0.or_else(|| written(revision)),
+                None => deleted.and_then(|revision| known.1.or_else(|| written(revision))),
+            };
+            all.push(Piece {
+                range: place..end,
+                inserted: inserted.filter(|_| deleted.is_none()),
+                deleted: inserted.is_none() && deleted.is_some(),
+                text: &run.text,
+                date: date.unwrap_or_default(),
+            });
+            place = end;
+        }
+    }
+    all
+}
+
+/// 第几条建议去掉、换上的字各是哪天的。认不全的那一半给空的，照整条的时间写。
+fn dates(book: &Book<'_>, all: &[Piece<'_>], at: usize) -> Dates {
+    let one = &book.base.suggestions[at];
+    let from = book.base.paragraphs[one.paragraph].place.starts_at;
+    let (start, end) = (from + one.start, from + one.end);
+    let first = all.partition_point(|one| one.range.end < start);
+    let mine = all[first..].iter().take_while(|one| one.range.start <= end);
+    let mut out = Dates::default();
+    let mut added: BTreeMap<usize, (Vec<(usize, String)>, String)> = BTreeMap::new();
+    for one in mine {
+        let (low, high) = (one.range.start.max(start), one.range.end.min(end));
+        if let Some(revision) = one.inserted {
+            let all = added.entry(revision).or_default();
+            all.0.push((one.text.chars().count(), one.date.to_string()));
+            all.1.push_str(one.text);
+        } else if one.deleted && low < high {
+            let place = one.range.start;
+            let words = TextRange::new(low - place, high - place).slice(one.text);
+            let count = words.map_or(0, |words| words.chars().count());
+            out.removed.push((count, one.date.to_string()));
+        }
+    }
+    let count: usize = out.removed.iter().map(|one| one.0).sum();
+    if count != one.quote.chars().count() {
+        out.removed.clear();
+    }
+    let mut added = added.into_values().filter(|all| all.1 == one.replacement);
+    out.added = added.next().map(|one| one.0).unwrap_or_default();
+    out
+}
+
 /// 段落里有没有插入、删除的修订。文本框和公式里的不算，那归 `flatten` 管。
 fn revised(element: &El) -> bool {
     element.kids.iter().any(|one| match one.name.as_str() {
@@ -334,165 +463,6 @@ fn revised(element: &El) -> bool {
 
 /// 原件里的一条批注导进来分成的几截：第几截、现在在现稿第几段、现在的样子。
 type Parts<'a> = BTreeMap<usize, Vec<(usize, Option<usize>, &'a Mark)>>;
-
-/// 一条标记是原件里的哪一条：原件重读出来的第几条建议或者批注。
-#[derive(Clone, Copy)]
-enum Origin {
-    Is(usize),
-    /// 几条一模一样的都还在，认不准谁是谁，随便对着一条。
-    Any(usize),
-    Unsure,
-    Never,
-}
-
-/// 作者的每一条标记是原件里的哪一条，处置过的也认：它占着的那一条，别的就不能是。
-fn originals(book: &Book<'_>, wanted: impl Fn(&Mark) -> bool) -> Vec<Origin> {
-    // 是不是建议、署名和内容都一样的：原件里的第几条，现在的第几条。
-    type Alike<'a> = BTreeMap<(bool, &'a str, &'a str), (Vec<usize>, Vec<usize>)>;
-    let base = book.base;
-    let marks = book.request.marks;
-    let key = |mark: &'_ Mark| -> Option<(bool, String, String)> {
-        let MarkSource::Author { name } = &mark.source else {
-            return None;
-        };
-        let (suggestion, words) = match mark.kind {
-            MarkKind::Suggestion => (true, &mark.replacement),
-            _ => (false, &mark.body),
-        };
-        let words = words.clone().unwrap_or_default();
-        Some((suggestion, signed(name).to_string(), words))
-    };
-    let own = |suggestion: bool, at: usize| -> Option<(bool, &str, &str)> {
-        Some(match suggestion {
-            true => {
-                let one = base.suggestions.get(at)?;
-                (true, signed(&one.author), &*one.replacement)
-            }
-            false => {
-                let one = base.comments.get(at)?;
-                (false, signed(&one.author), &*one.body)
-            }
-        })
-    };
-    let mut out = vec![Origin::Never; marks.len()];
-    let mut taken = HashSet::new();
-    let keys: Vec<_> = marks.iter().map(key).collect();
-    let same =
-        |one: (bool, &str, &str), two: &(bool, String, String)| one == (two.0, &*two.1, &*two.2);
-    // 记着号的照号认。换过内容的，是编辑另写的，不算。
-    for (nth, mark) in marks.iter().enumerate() {
-        let (suggestion, at) = match mark.imported {
-            Some(Imported::Suggestion(at)) => (true, at as usize),
-            Some(Imported::Comment(at)) => (false, at as usize),
-            None => continue,
-        };
-        if let (Some(one), Some(two)) = (own(suggestion, at), &keys[nth])
-            && same(one, two)
-            && taken.insert((suggestion, at))
-        {
-            out[nth] = Origin::Is(at);
-        }
-    }
-    // 没有记号的，在剩下的里认。
-    let mut alike: Alike<'_> = BTreeMap::new();
-    for (suggestion, count) in [(true, base.suggestions.len()), (false, base.comments.len())] {
-        for at in (0..count).filter(|&at| !taken.contains(&(suggestion, at))) {
-            if let Some(key) = own(suggestion, at) {
-                alike.entry(key).or_default().0.push(at);
-            }
-        }
-    }
-    for (nth, mark) in marks.iter().enumerate() {
-        if mark.imported.is_none()
-            && let Some((suggestion, name, words)) = &keys[nth]
-            && let Some(group) = alike.get_mut(&(*suggestion, &**name, &**words))
-        {
-            group.1.push(nth);
-        }
-    }
-    alike.retain(|_, group| !group.1.is_empty());
-    if alike.is_empty() {
-        return out;
-    }
-    let sides = book.sides();
-    let texts: Vec<&str> = base.paragraphs.iter().map(|one| &*one.text).collect();
-    for ((suggestion, ..), (olds, news)) in &alike {
-        let had: Vec<Had<'_>> = olds
-            .iter()
-            .map(|&at| match suggestion {
-                true => {
-                    let one = &base.suggestions[at];
-                    Had {
-                        laid: one.paragraph,
-                        range: TextRange::new(one.start, one.end),
-                        replies: Vec::new(),
-                    }
-                }
-                false => {
-                    let one = &base.comments[at];
-                    let replies = one.replies.iter();
-                    Had {
-                        laid: one.paragraph,
-                        range: TextRange::new(one.start, one.end),
-                        replies: replies.map(|one| (&*one.author, &*one.body)).collect(),
-                    }
-                }
-            })
-            .collect();
-        let replies = |mark: &'_ Mark| -> Vec<(String, String)> {
-            let all = mark.replies.iter();
-            all.map(|one| (one.author.clone(), one.body.clone()))
-                .collect()
-        };
-        let said: Vec<_> = news.iter().map(|&nth| replies(&marks[nth])).collect();
-        let has: Vec<Has<'_>> = news
-            .iter()
-            .zip(&said)
-            .map(|(&nth, said)| {
-                let mark = &marks[nth];
-                let paragraph = book.index.get(&mark.paragraph).filter(|_| mark.placed);
-                let range = TextRange::new(mark.start, mark.end);
-                Has {
-                    place: paragraph.map(|&at| (at, range)),
-                    replies: said.iter().map(|one| (&*one.0, &*one.1)).collect(),
-                }
-            })
-            .collect();
-        let found = pair::twins(&texts, &sides, &had, &has);
-        let mut left: Vec<usize> = (0..olds.len())
-            .filter(|&at| !found.contains(&Found::Sure(at)))
-            .collect();
-        let unsure: Vec<usize> = (0..news.len())
-            .filter(|&nth| found[nth] == Found::Unsure)
-            .collect();
-        // 剩下的几条一条不少，回复也没有添过：谁是谁不要紧，都照原样留着。
-        let mut before: Vec<_> = left.iter().flat_map(|&at| &had[at].replies).collect();
-        let mut after: Vec<_> = unsure.iter().flat_map(|&nth| &has[nth].replies).collect();
-        before.sort_unstable();
-        after.sort_unstable();
-        let whole = left.len() == unsure.len()
-            && before == after
-            && unsure.iter().all(|&nth| wanted(&marks[news[nth]]));
-        // 按作者的修订写的说明没有回复，也不是原件里的批注：认哪一条都一样。
-        let echoes = !suggestion
-            && left
-                .iter()
-                .all(|&at| base.comments[olds[at]].comment.is_none());
-        for (nth, found) in found.into_iter().enumerate() {
-            out[news[nth]] = match found {
-                Found::Sure(at) => Origin::Is(olds[at]),
-                Found::New => Origin::Never,
-                Found::Unsure if !suggestion && (whole || echoes) => match left.pop() {
-                    Some(at) if echoes => Origin::Is(olds[at]),
-                    Some(at) => Origin::Any(olds[at]),
-                    None => Origin::Unsure,
-                },
-                Found::Unsure => Origin::Unsure,
-            };
-        }
-    }
-    out
-}
 
 impl<'a> Marks<'a> {
     pub(super) fn new(book: &Book<'a>, elements: &[(&El, (bool, bool))]) -> Self {
@@ -528,7 +498,7 @@ impl<'a> Marks<'a> {
         if !doc.comments.is_empty() {
             out.find_spots(doc, elements);
         }
-        out.sort(book);
+        out.sort(book, elements);
         out.touch(book, elements);
         out
     }
@@ -557,7 +527,7 @@ impl<'a> Marks<'a> {
     }
 
     /// 标记分开：写成修订的、写成批注的、原件自带的。
-    fn sort(&mut self, book: &Book<'a>) {
+    fn sort(&mut self, book: &Book<'a>, elements: &[(&El, (bool, bool))]) {
         let request = book.request;
         let options = request.options;
         let base = book.base;
@@ -569,30 +539,13 @@ impl<'a> Marks<'a> {
             }
             MarkKind::Highlight => false,
         };
-        let originals = match book.marked {
-            true => originals(book, wanted),
-            false => vec![Origin::Never; request.marks.len()],
-        };
-
         let mut parts: Parts<'a> = BTreeMap::new();
-        for (mark, origin) in request.marks.iter().zip(originals) {
+        for (mark, &original) in request.marks.iter().zip(&book.originals) {
             if !wanted(mark) {
                 continue;
             }
             let current = book.index.get(&mark.paragraph).copied();
-            // 说不准是哪一条、但几条都还在的，全照原样留着。
-            let current = current.filter(|_| mark.placed && !matches!(origin, Origin::Any(_)));
-            let original = match origin {
-                Origin::Is(at) | Origin::Any(at) => Some(at),
-                Origin::Never => None,
-                Origin::Unsure if mark.kind == MarkKind::Suggestion => None,
-                Origin::Unsure => {
-                    if options.comments {
-                        self.left_out.push((mark.id, LeftOut::Unsure));
-                    }
-                    continue;
-                }
-            };
+            let current = current.filter(|_| mark.placed);
             // 原件自带的批注，位置认不准也照原样留着。
             if mark.kind == MarkKind::Comment
                 && let Some(at) = original
@@ -628,6 +581,7 @@ impl<'a> Marks<'a> {
                     replacement: mark.replacement.as_deref().unwrap_or_default(),
                     base: original,
                     turn: usize::MAX,
+                    dates: Dates::default(),
                     alive: None,
                     token: 0,
                     around: (0, 0),
@@ -638,7 +592,7 @@ impl<'a> Marks<'a> {
             }
         }
         self.hold(book, parts);
-        self.settle(book);
+        self.settle(book, elements);
     }
 
     /// 原件自带的批注：留着的、删掉的、改了“已解决”的。
@@ -773,7 +727,7 @@ impl<'a> Marks<'a> {
     }
 
     /// 重叠的建议：作者原样留着的优先，再按先来的写成修订，后来的改成批注。
-    fn settle(&mut self, book: &Book<'a>) {
+    fn settle(&mut self, book: &Book<'a>, elements: &[(&El, (bool, bool))]) {
         let options = book.request.options;
         if self.suggested.is_empty() {
             return;
@@ -791,6 +745,7 @@ impl<'a> Marks<'a> {
                 turns.entry(one).or_insert(next);
             }
         }
+        let mut read = HashMap::new();
         for one in &mut self.suggested {
             let Some(at) = one.base else { continue };
             let turn = known[at].and_then(|one| turns.get(&one.1));
@@ -798,8 +753,18 @@ impl<'a> Marks<'a> {
             let base = &book.base.suggestions[at];
             let text = &book.paragraph(one.paragraph).text;
             let quote = text.chars().take(one.end).skip(one.start);
+            let same = quote.eq(base.quote.chars());
+            let unit = book.unit_of[base.paragraph];
+            let all = read
+                .entry(unit)
+                .or_insert_with(|| pieces(book, elements, unit));
+            one.dates = dates(book, all, at);
+            if !same {
+                // 重新定位过，去掉的不是原来那几个字了。
+                one.dates.removed.clear();
+            }
             if book.places[one.paragraph] == Some(base.paragraph)
-                && quote.eq(base.quote.chars())
+                && same
                 && let Some(found) = known[at]
             {
                 one.alive = Some(found);
@@ -1042,21 +1007,34 @@ impl<'a> Marks<'a> {
                 None => time(one.mark.at, offset),
             };
             let name = name_of(&one.mark.source);
-            let signer = *signers
-                .entry((name.clone(), date.clone()))
-                .or_insert_with(|| {
+            let mut signer = |date: &str| {
+                let key = (name.clone(), date.to_string());
+                *signers.entry(key).or_insert_with_key(|key| {
+                    let (name, date) = key.clone();
                     self.signers.push(Signer { name, date });
                     self.signers.len() as u32 - 1
-                });
-            let sg = Sg {
-                signer,
-                mark: nth as u32,
-                add: false,
+                })
+            };
+            let mut each = |all: &[(usize, String)]| -> Vec<u32> {
+                let each = all
+                    .iter()
+                    .flat_map(|(count, date)| std::iter::repeat_n(signer(date), *count));
+                each.collect()
+            };
+            let (removed, added) = (each(&one.dates.removed), each(&one.dates.added));
+            let signs = Signs {
+                removed,
+                added,
+                rest: Sg {
+                    signer: signer(&date),
+                    mark: nth as u32,
+                    add: false,
+                },
             };
             let place = home.get(&one.paragraph);
             let place = place.ok_or_else(|| Failed::broken("有一条建议没有地方写"))?;
             // 注音这类拆不开的，另一条建议已经换了它，或者里面有图：改成批注。
-            match overlay[*place].suggest(one, sg) {
+            match overlay[*place].suggest(one, &signs) {
                 Some(around) => one.around = around,
                 None => {
                     self.ledger.pop();
@@ -1710,7 +1688,7 @@ impl<'i, 'a> Overlay<'i, 'a> {
         self.changes.inserts.push((at, phase, item));
     }
 
-    fn suggest(&mut self, one: &Suggested<'_>, sg: Sg) -> Option<(usize, usize)> {
+    fn suggest(&mut self, one: &Suggested<'_>, signs: &Signs) -> Option<(usize, usize)> {
         let (paragraph, start, end) = (one.paragraph, one.start, one.end);
         let mut words = one.replacement.to_string();
         // 建议没盖到的后一半，还在原来的地方：夹在中间的注号后面。
@@ -1768,6 +1746,11 @@ impl<'i, 'a> Overlay<'i, 'a> {
             for at in first..=last {
                 if counts(&self.items[at], self.leaves) {
                     self.changes.taken.insert(at);
+                    let mine = self.items[at]
+                        .at
+                        .filter(|at| at.0 == paragraph && at.1 < end);
+                    let nth = mine.and_then(|at| at.1.checked_sub(start));
+                    let sg = nth.map_or(signs.rest, |nth| signs.removed(nth));
                     self.changes.marked.push((at, sg));
                     before = at + 1;
                 } else if at > first && self.items[at].at.is_some() {
@@ -1779,10 +1762,15 @@ impl<'i, 'a> Overlay<'i, 'a> {
         } else {
             (self.point((paragraph, start)), POINT)
         };
+        // 补回去的字不算换上的，照整条的时间写。
+        let all = words.chars().count() + rest.chars().count();
+        let own = grown.0..all - rest.chars().count();
+        let mut nth = 0;
         for (words, place) in [(words, place), (rest, (last + 1, WORDS))] {
             for letter in words.chars() {
                 let mut item = Item::new(What::New(letter), Ed::Kept);
-                item.sg = Some(Sg { add: true, ..sg });
+                item.sg = Some(signs.added(own.contains(&nth).then(|| nth - grown.0)));
+                nth += 1;
                 self.insert(place.0, place.1, item);
             }
         }
