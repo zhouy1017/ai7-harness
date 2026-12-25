@@ -143,8 +143,9 @@ pub(super) fn save_rules(
                 base: base(write, Area::Rules)?,
                 rules: vec![rule.clone()],
             };
-            let kept: Vec<RuleId> = ai7_rules::save(write, &save)?;
-            map::map(write, source, "rules", old_id, &kept[0].to_string())
+            // 编辑已经有的同一条，停用着也好，改过也好，都不动它。
+            let kept: Vec<(RuleId, bool)> = ai7_rules::bring(write, &save)?;
+            map::map(write, source, "rules", old_id, &kept[0].0.to_string())
         })?;
         lost += u64::from(!done);
     }
@@ -201,6 +202,8 @@ struct List {
     /// 旧表名和旧号。
     domain: &'static str,
     old_id: String,
+    /// 旧记录的指纹。
+    row: String,
     list: WordList,
     versions: Vec<ListVersion>,
 }
@@ -276,6 +279,7 @@ fn house_lists(old: &Old) -> Result<(Vec<List>, u64), ImportError> {
                     enabled: true,
                 },
                 old_id: id,
+                row: String::new(),
                 versions: vec![version],
             }),
         }
@@ -314,6 +318,7 @@ fn standard_lists(old: &Old) -> Result<Vec<List>, ImportError> {
                 enabled,
             },
             old_id: id,
+            row: table.key(),
             versions,
         });
     }
@@ -357,18 +362,22 @@ fn word_lists_of(shelf: &Shelf, old: &Old) -> Result<Tally, ImportError> {
         let source = old.source.clone();
         let counted = shelf.library().run(move |write| {
             let domain = version_domain(&one);
-            let new = map::mapped(write, &source, one.domain, &one.old_id)
+            let mapped = map::mapped(write, &source, one.domain, &one.old_id)
                 .map_err(not_written)?
-                .is_none();
-            if new {
+                .is_some();
+            // 新版里已经有这张表（编辑改过，或另一个旧库带来的）：一样也不盖。
+            let mut there = false;
+            if !mapped {
                 attempt(write, |write| {
                     let save = SaveWordList {
                         base: base(write, Area::Rules)?,
                         list: one.list.clone(),
                         versions: one.versions.clone(),
                     };
-                    word_lists::save(write, &save)?;
-                    map::map(write, &source, one.domain, &one.old_id, &one.list.id)?;
+                    there = !word_lists::bring(write, &save)?;
+                    if !there {
+                        map::map(write, &source, one.domain, &one.old_id, &one.list.id)?;
+                    }
                     for version in &one.versions {
                         map::map(write, &source, domain, &version.id, &version.id)?;
                     }
@@ -389,21 +398,28 @@ fn word_lists_of(shelf: &Shelf, old: &Old) -> Result<Tally, ImportError> {
                 }
             }
             Ok((
-                list,
-                versions,
+                (list, there, versions),
                 domain,
                 one.domain,
                 one.list.builtin.is_some(),
+                one.row.clone(),
             ))
         })?;
-        let (list, versions, version_table, list_table, builtin) = counted;
+        let ((list, there, versions), version_table, list_table, builtin, row) = counted;
         if list_table == "standard_tables" {
-            // 自带表的启停状态在去向表里是“并入”，不单独计数。
-            if list && !builtin {
+            if builtin && list {
+                tally.merged(list_table, &row);
+            } else if builtin && there {
+                tally.aside(list_table, "新版里已经有这张表的设置，保持原样", &row);
+            } else if list {
                 tally.took(list_table, 1);
             }
             tally.took("standard_table_entries", versions.iter().sum());
         }
+        tally.note(
+            "新版里已经有的字表，旧版带来的版本只收进历史，在用的没有换",
+            u64::from(there && !versions.is_empty()),
+        );
         tally.took(version_table, versions.len() as u64);
     }
     Ok(tally)
@@ -415,6 +431,8 @@ struct Setting {
     /// 旧表名和旧号。
     table: &'static str,
     old_id: String,
+    /// 旧记录的指纹。
+    row: String,
     id: String,
     value: Value,
     local: bool,
@@ -431,10 +449,11 @@ fn tier(role: &str) -> Option<&'static str> {
 
 fn settings_of(old: &Old, tally: &mut Tally) -> Result<Vec<Setting>, ImportError> {
     let mut found = Vec::new();
-    let mut add = |table, old_id: &str, id: String, value| {
+    let mut add = |table, old_id: &str, row: &Row, id: String, value| {
         found.push(Setting {
             table,
             old_id: old_id.to_owned(),
+            row: row.key(),
             id,
             value,
             local: false,
@@ -448,6 +467,7 @@ fn settings_of(old: &Old, tally: &mut Tally) -> Result<Vec<Setting>, ImportError
         add(
             "model_service_connections",
             id,
+            row,
             format!("model.connection.{id}"),
             json!({
                 "name": row.get("connection_name"),
@@ -459,7 +479,6 @@ fn settings_of(old: &Old, tally: &mut Tally) -> Result<Vec<Setting>, ImportError
                 "cachedModels": row.json("cached_models"),
                 // 本机保险箱里的条目名，不是密钥。
                 "credential": row.get("credential_reference"),
-                "keyNeedsEntry": true,
             }),
         );
     }
@@ -477,6 +496,7 @@ fn settings_of(old: &Old, tally: &mut Tally) -> Result<Vec<Setting>, ImportError
         add(
             "model_role_choices",
             role,
+            row,
             id,
             json!({
                 "connection": row.get("connection_id"),
@@ -505,6 +525,7 @@ fn settings_of(old: &Old, tally: &mut Tally) -> Result<Vec<Setting>, ImportError
                     add(
                         "model_role_choices",
                         tier,
+                        row,
                         format!("model.tier.{tier}"),
                         json!({
                             "connection": row.get("connection_id"),
@@ -523,10 +544,10 @@ fn settings_of(old: &Old, tally: &mut Tally) -> Result<Vec<Setting>, ImportError
         add(
             "search_backend_connections",
             id,
+            &row,
             format!("search.backend.{id}"),
             json!({
                 "credential": credential,
-                "keyNeedsEntry": true,
                 "selected": row.int("selected") == Some(1),
                 "alwaysUseSelected": row.int("always_use_selected") == Some(1),
             }),
@@ -536,6 +557,7 @@ fn settings_of(old: &Old, tally: &mut Tally) -> Result<Vec<Setting>, ImportError
         add(
             "search_backend_fallback",
             "fallback",
+            &row,
             "search.fallback".to_owned(),
             json!({ "backend": row.get("backend_id") }),
         );
@@ -545,12 +567,13 @@ fn settings_of(old: &Old, tally: &mut Tally) -> Result<Vec<Setting>, ImportError
         add(
             "backup_preferences",
             "automatic",
+            &row,
             "backup.automatic".to_owned(),
             json!({ "enabled": row.int("enabled") == Some(1) }),
         );
     }
     tally.note(
-        "模型和搜索服务的密钥没有导入，要重新填写",
+        "模型和搜索服务的密钥：同一台电脑上接着用原来的密钥，换了电脑要重新填写",
         u64::from(keys > 0),
     );
     tally.note(
@@ -596,11 +619,12 @@ fn settings(shelf: &Shelf, old: &Old) -> Result<Tally, ImportError> {
     let mut tally = Tally::new(STAGE);
     for one in settings_of(old, &mut tally)? {
         let source = old.source.clone();
-        let table = one.table;
+        let (table, row) = (one.table, one.row.clone());
         let done = shelf.library().run(move |write| {
             let setting = (one.id.as_str(), &one.value, one.local);
             save_setting(write, &source, one.table, &one.old_id, setting)
         })?;
+        let kept = "新版里已经设过同一项，保持原样";
         let counted = matches!(
             table,
             "model_service_connections" | "search_backend_connections"
@@ -608,13 +632,45 @@ fn settings(shelf: &Shelf, old: &Old) -> Result<Tally, ImportError> {
         if !done {
             tally.note("新版里已经设过的项保持原样，没有用旧版的盖掉", 1);
         }
-        if counted && done {
-            tally.took(table, 1);
-        } else if counted {
-            tally.lost(table, "新版里已经设过同一项，保持原样", 1);
+        match (counted, done) {
+            (true, true) => tally.took(table, 1),
+            (true, false) => tally.kept(table, kept, 1),
+            (false, true) => tally.merged(table, &row),
+            (false, false) => tally.aside(table, kept, &row),
         }
     }
     Ok(tally)
+}
+
+/// 这个旧库带过来、现在还在的书。
+pub(super) fn imported_books(shelf: &Shelf, source: &str) -> Result<Vec<BookId>, ServiceError> {
+    let reader = shelf.library().read()?;
+    let mut query = reader
+        .prepare(
+            "SELECT b.id FROM legacy_objects AS o JOIN books AS b ON b.id = o.record
+             WHERE o.source = ?1 AND o.domain = 'books' AND b.state = 'ready' ORDER BY b.id",
+        )
+        .map_err(ai7_store::unreadable)?;
+    let ids = query
+        .query_map([source], |row| row.get::<_, String>(0))
+        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+        .map_err(ai7_store::unreadable)?;
+    ids.iter().map(|id| ai7_store::parse(id)).collect()
+}
+
+/// 这本书在新库里建过又删掉了。
+pub(super) fn book_deleted(shelf: &Shelf, book: BookId) -> Result<bool, ServiceError> {
+    shelf
+        .library()
+        .read()?
+        .query_row(
+            "SELECT 1 FROM tombstones WHERE record = ?1 AND kind = 'book'",
+            [book.to_string()],
+            |_| Ok(()),
+        )
+        .optional()
+        .map(|found| found.is_some())
+        .map_err(ai7_store::unreadable)
 }
 
 /// 本社库里这本书现在的状态，没有这本书是空的。

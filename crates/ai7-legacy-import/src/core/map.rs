@@ -55,6 +55,16 @@ where
         .expect("算出来的和沿用的都是 UUID")
 }
 
+/// 由一条旧记录派生出的另一种记录的编号：种类算进去，不会和沿用旧号的那一条撞上。
+pub fn own_id<T: FromStr>(source: &str, kind: &str, old: &str) -> T
+where
+    T::Err: std::fmt::Debug,
+{
+    derived(source, kind, old)
+        .parse()
+        .expect("算出来的都是 UUID")
+}
+
 /// 这条旧记录导进来过没有：记录号和刚导进来时的版次。
 pub fn mapped(
     connection: &Connection,

@@ -23,7 +23,7 @@ use ai7_rules::{
     briefs::{self, Brief, SaveBrief},
 };
 use ai7_store::{digest::Hash, not_written, queue::Write, shelf::Shelf, unreadable};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{
@@ -47,6 +47,12 @@ struct Book<'a> {
 }
 
 impl Book<'_> {
+    fn branch(&self) -> &str {
+        self.old_manuscript
+            .as_ref()
+            .map_or("", |(_, branch)| branch)
+    }
+
     fn source(&self) -> &str {
         &self.old.source
     }
@@ -62,7 +68,7 @@ impl Book<'_> {
     }
 }
 
-/// 导第 `nth` 本。返回这本书是不是以前导过的。
+/// 导第 `nth` 本。
 pub(super) fn import(
     shelf: &Shelf,
     old: &Old,
@@ -70,13 +76,33 @@ pub(super) fn import(
     nth: u32,
     go_on: &mut dyn FnMut(Step) -> bool,
     tally: &mut Tally,
-) -> Result<bool, ImportError> {
+) -> Result<(), ImportError> {
     let (Some(old_id), Some(title), false) = (row.get("book_id"), row.get("title"), row.broken)
     else {
         tally.lost("books", "这本书的书目读不出来", 1);
-        return Ok(false);
+        return Ok(());
     };
     let id: BookId = map::id(old.source.as_str(), "books", old_id);
+    // 这本书整个导完过：照那时记的数，新库里一样也不再写。编辑改过的、删掉的都保持原样。
+    let unit = format!("core/catalog:{old_id}");
+    let finished = {
+        let reader = shelf.library().read()?;
+        map::finished(&reader, &old.source, &unit).map_err(unreadable)?
+    };
+    if let Some(done) = finished {
+        tally.add(done);
+        return check(go_on(Step::BookDone(nth)));
+    }
+    let state = house::book_state(shelf, id)?;
+    match state.as_deref() {
+        // 建到一半的书要等重启时收拾，现在认它导过了会漏掉整本。
+        Some("preparing") => return Err(ImportError::unfinished_book()),
+        None if house::book_deleted(shelf, id)? => {
+            tally.kept("books", "这本书在新版里删掉了，没有再建", 1);
+            return Ok(());
+        }
+        _ => {}
+    }
     let manuscripts = old.rows(
         "manuscripts",
         "WHERE book_id = ?1 AND role = 'primary' ORDER BY created_at, manuscript_id",
@@ -102,21 +128,19 @@ pub(super) fn import(
         id,
         manuscript: match &old_manuscript {
             Some((manuscript, _)) => map::id(&old.source, "manuscripts", manuscript),
-            None => map::id(&old.source, "books.manuscript", old_id),
+            None => map::own_id(&old.source, "bookless-manuscript", old_id),
         },
         old_manuscript,
     };
 
-    let state = house::book_state(shelf, id)?;
-    let reused = state.is_some();
-    let written = match &state {
+    let mut written = match &state {
         Some(_) => {
             let store = book_store(shelf, id);
             let reader = store.read()?;
             let done = map::finished(&reader, book.source(), UNIT).map_err(unreadable)?;
             let Some(done) = done else {
                 tally.lost("books", "新库里已经有一本同号的书，这一本没有导", 1);
-                return Ok(true);
+                return Ok(());
             };
             done
         }
@@ -126,18 +150,16 @@ pub(super) fn import(
             written
         }
     };
-    tally.add(written);
     if manuscripts.len() > 1 {
-        tally.lost(
+        written.lost(
             "manuscripts",
             "一本书只认一部书稿，多出来的没有导",
             manuscripts.len() as u64 - 1,
         );
     }
     let removed = state.as_deref().is_some_and(|state| state != "ready");
-    tally.add(catalog(&book, row, removed)?);
-    check(go_on(Step::BookDone(nth)))?;
-    Ok(reused)
+    tally.add(catalog(&book, row, &unit, removed, written)?);
+    check(go_on(Step::BookDone(nth)))
 }
 
 /// 建书，连同书库里的全部内容。
@@ -210,11 +232,19 @@ fn fill(
             &book.manuscript.to_string(),
         )?;
         tally.took("manuscripts", 1);
+        for branch in book.old.rows(
+            "manuscript_branches",
+            "WHERE branch_id = ?1",
+            [book.branch()],
+        )? {
+            tally.merged("manuscript_branches", &branch.key());
+        }
         for row in book.old.rows(
             "manuscript_blocks",
             "WHERE manuscript_id = ?1",
             [old_manuscript],
         )? {
+            tally.merged("manuscript_blocks", &row.key());
             let old = row.text("block_id");
             book.map(
                 write,
@@ -227,9 +257,9 @@ fn fill(
         rounds::add(book, write, blocks, sources, tally)?;
         marks::add(book, write, blocks, current, tally)?;
         marks::locks(book, write, blocks, current, tally)?;
-        blocks.seams(book, write)?;
-        brief(book, write, tally)?;
+        blocks.seams(book, write, current, tally)?;
     }
+    brief(book, write, tally)?;
     rules(book, write, tally)?;
     Ok(())
 }
@@ -243,14 +273,19 @@ struct Original {
     converted: Option<(Hash, PathBuf)>,
     detail: Value,
     at: Option<i64>,
+    /// 这一份带着走的旧记录：表名和行指纹。
+    with: Vec<(&'static str, String)>,
 }
 
-/// 原件文件，核过摘要。缺了、坏了是空的。
-fn stored(book: &Book<'_>, digest: &str) -> Result<Option<(Hash, PathBuf)>, ImportError> {
+/// 原件文件，核过摘要。缺了、坏了是空的；读磁盘本身出错照常报。
+fn stored(book: &Book<'_>, digest: &str) -> Result<Option<(Hash, PathBuf, String)>, ImportError> {
     let objects = book
         .old
         .rows("content_objects", "WHERE object_digest = ?1", [digest])?;
-    let Some(key) = objects.first().and_then(|row| row.get("relative_key")) else {
+    let Some((key, row)) = objects
+        .first()
+        .and_then(|row| Some((row.get("relative_key")?, row.key())))
+    else {
         return Ok(None);
     };
     // 库里记的相对位置，不许跳出原件副本。
@@ -262,8 +297,10 @@ fn stored(book: &Book<'_>, digest: &str) -> Result<Option<(Hash, PathBuf)>, Impo
     }
     let file = book.old.preserved.join("objects").join(key);
     match file_hash(&file) {
-        Ok(hash) if hex(&hash) == digest => Ok(Some((hash, file))),
-        _ => Ok(None),
+        Ok(hash) if hex(&hash) == digest => Ok(Some((hash, file, row))),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ImportError::files(error)),
     }
 }
 
@@ -277,7 +314,7 @@ fn sources(book: &Book<'_>, tally: &mut Tally) -> Result<Vec<Original>, ImportEr
     )? {
         let old_id = row.text("source_version_id");
         let original = stored(book, row.text("object_digest"))?;
-        let Some((hash, file)) = original.filter(|_| !row.broken) else {
+        let Some((hash, file, object)) = original.filter(|_| !row.broken) else {
             tally.lost("source_versions", "原件文件缺失或损坏", 1);
             continue;
         };
@@ -289,14 +326,29 @@ fn sources(book: &Book<'_>, tally: &mut Tally) -> Result<Vec<Original>, ImportEr
             }
             None => None,
         };
-        let related = |table: &str, drop: &[&str]| -> Result<Vec<Value>, ImportError> {
-            Ok(book
+        let mut with = vec![("content_objects", object)];
+        if let Some((.., object)) = &converted {
+            with.push(("content_objects", object.clone()));
+        }
+        let mut related = |table: &'static str, drop: &[&str]| -> Result<Vec<Value>, ImportError> {
+            let rows = book
                 .old
-                .rows(table, "WHERE source_version_id = ?1", [old_id])?
+                .rows(table, "WHERE source_version_id = ?1", [old_id])?;
+            with.extend(rows.iter().map(|row| (table, row.key())));
+            Ok(rows
                 .iter()
                 .map(|row| Value::Object(row.without(drop)))
                 .collect())
         };
+        let provenance = related("source_provenance", &["provenance_id", "source_version_id"])?;
+        let imports = related(
+            "source_import_records",
+            &[
+                "retained_boundary_json",
+                "named_non_effects_json",
+                "record_digest",
+            ],
+        )?;
         let name = row.text("display_name");
         found.push(Original {
             old_id: old_id.to_owned(),
@@ -304,21 +356,16 @@ fn sources(book: &Book<'_>, tally: &mut Tally) -> Result<Vec<Original>, ImportEr
             name: name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned(),
             hash,
             file,
-            converted,
+            converted: converted.map(|(hash, file, _)| (hash, file)),
             detail: json!({
                 "format": row.get("format"),
                 "parser": row.get("parser_identity"),
                 "converter": row.get("converter_identity"),
-                "provenance": related(
-                    "source_provenance",
-                    &["provenance_id", "source_version_id"],
-                )?,
-                "imports": related(
-                    "source_import_records",
-                    &["retained_boundary_json", "named_non_effects_json", "record_digest"],
-                )?,
+                "provenance": provenance,
+                "imports": imports,
             }),
             at: book.old.seconds(row.get("created_at")),
+            with,
         });
     }
     Ok(found)
@@ -356,6 +403,9 @@ fn add_sources(
         })?;
         if done {
             tally.took("source_versions", 1);
+            for (table, row) in &source.with {
+                tally.merged(table, row);
+            }
         } else {
             tally.lost("source_versions", "写不进新库", 1);
         }
@@ -363,9 +413,28 @@ fn add_sources(
     Ok(())
 }
 
+fn scale_words(code: &str) -> &str {
+    match code {
+        "original" => "原貌保留",
+        "light" => "轻度规范",
+        "contemporary" => "当代标准",
+        other => other,
+    }
+}
+
+fn stage_words(code: &str) -> &str {
+    match code {
+        "first-review" => "初审",
+        "structure" => "结构调整",
+        "line-edit" => "精编",
+        "proof" => "校样",
+        other => other,
+    }
+}
+
 /// 本书简报：每一版依次写下，库里的来历就是历史。
 fn brief(book: &Book<'_>, write: &mut Write<'_>, tally: &mut Tally) -> Result<(), ImportError> {
-    let record = map::new_id(book.source(), "book_brief_versions", &book.old_id);
+    let record = map::derived(book.source(), "briefs", &book.old_id);
     let mut written = Vec::new();
     for row in book.old.rows(
         "book_brief_versions",
@@ -389,12 +458,29 @@ fn brief(book: &Book<'_>, write: &mut Write<'_>, tally: &mut Tally) -> Result<()
         let (genre, protected_style, stage) =
             (take("genre"), take("protectedStyle"), take("stage"));
         let period = more.remove("period").unwrap_or_default();
+        // 旧版存的是代号，换成编辑当时看到的字。规范程度和语体是两回事。
+        if let Some(scale) = period["scale"].as_str() {
+            more.insert("规范程度".into(), scale_words(scale).into());
+        }
+        for person in more
+            .get_mut("people")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let role = match person["field"].as_str() {
+                Some("authors") => "作者",
+                Some("editors") => "责编",
+                _ => continue,
+            };
+            person["field"] = role.into();
+        }
         let brief = Brief {
             genre,
             period: period["background"].as_str().map(str::to_owned),
-            register: period["scale"].as_str().map(str::to_owned),
+            register: None,
             protected_style,
-            stage,
+            stage: stage.map(|stage| stage_words(&stage).to_owned()),
             more,
             recorded_at: book.old.seconds(row.get("recorded_at")),
         };
@@ -428,16 +514,32 @@ fn rules(book: &Book<'_>, write: &mut Write<'_>, tally: &mut Tally) -> Result<()
         .filter(|line| line.book.as_deref() == Some(book.old_id.as_str()))
         .map(|line| (line.old_id(), line.rule(book.source(), Layer::Book)))
         .collect();
+    // 旧库没有约束这一列一定是 JSON：读不出来的那几条单独略过。
     let runs = book.old.rows(
         "review_runs",
-        "WHERE book_id = ?1 AND json_type(canonical_json, '$.localPlan.options.tables') = 'object'
+        "WHERE book_id = ?1 AND CASE WHEN json_valid(canonical_json)
+             THEN json_type(canonical_json, '$.localPlan.options.tables') = 'object' ELSE 0 END
          ORDER BY ordinal DESC LIMIT 1",
         [&book.old_id],
     )?;
+    let invalid = book.old.rows(
+        "review_runs",
+        "WHERE book_id = ?1 AND NOT coalesce(json_valid(canonical_json), 0)",
+        [&book.old_id],
+    )?;
+    tally.note(
+        "有审阅记录读不出来，里面如果有本书术语，没有带过来",
+        invalid.len() as u64,
+    );
     let content = runs.first().and_then(|run| run.json("canonical_json"));
     let terms = content
         .as_ref()
         .and_then(|content| content["localPlan"]["options"]["tables"]["bookTerms"].as_array());
+    if let (Some(run), Some(terms)) = (runs.first(), terms)
+        && !terms.is_empty()
+    {
+        tally.merged("review_runs", &run.key());
+    }
     let mut unreadable = 0;
     for term in terms.into_iter().flatten() {
         let Some(preferred) = term["preferred"]
@@ -477,19 +579,24 @@ fn rules(book: &Book<'_>, write: &mut Write<'_>, tally: &mut Tally) -> Result<()
 }
 
 /// 本社库里这本书的那几样：书目时间、作者和责编、上次读到哪里。
-fn catalog(book: &Book<'_>, row: &Row, removed: bool) -> Result<Tally, ImportError> {
-    let unit = format!("core/catalog:{}", book.old_id);
-    {
-        let reader = book.shelf.library().read()?;
-        if let Some(done) = map::finished(&reader, book.source(), &unit).map_err(unreadable)? {
-            return Ok(done);
-        }
-    }
-    let mut tally = Tally::new(STAGE);
+///
+/// `tally` 是书库那一步记的数，和这里的并在一起记下：下次照它报，不再读这本书。
+fn catalog(
+    book: &Book<'_>,
+    row: &Row,
+    unit: &str,
+    removed: bool,
+    mut tally: Tally,
+) -> Result<Tally, ImportError> {
+    let source = book.source().to_owned();
+    let unit = unit.to_owned();
     if removed {
         // 编辑在记下以前就删了这本书，不再往上写东西。
         tally.took("books", 1);
-        return Ok(tally);
+        return Ok(book.shelf.library().run(move |write| {
+            map::finish(write, &source, &unit, &tally)?;
+            Ok(tally.clone())
+        })?);
     }
     let created = book.old.seconds(row.get("created_at"));
 
@@ -526,11 +633,13 @@ fn catalog(book: &Book<'_>, row: &Row, removed: bool) -> Result<Tally, ImportErr
             Value::Object(detail).to_string(),
         ));
     }
-    let position = position(book)?;
+    let position = position(book, &mut tally)?;
 
-    let source = book.source().to_owned();
+    for row in position.iter().flat_map(|(.., used)| used) {
+        tally.merged("manuscript_entry_positions", row);
+    }
     let (id, old_id) = (book.id, book.old_id.clone());
-    let record = map::new_id(&source, "book_people_versions", &old_id);
+    let record = map::derived(&source, "book_credits", &old_id);
     let done = book.shelf.library().run(move |write| {
         let mut tally = tally.clone();
         let book = id.to_string();
@@ -545,7 +654,24 @@ fn catalog(book: &Book<'_>, row: &Row, removed: bool) -> Result<Tally, ImportErr
         map::map(write, &source, "books", &old_id, &book)?;
         tally.took("books", 1);
         let mut written = Vec::new();
-        for (version, authors, editors, detail) in &credits {
+        // 书建好以后、这一步做完以前，编辑可能已经自己填了。
+        let filled = write
+            .query_row(
+                "SELECT 1 FROM book_credits WHERE book = ?1",
+                [&book],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(not_written)?
+            .is_some();
+        if filled && !credits.is_empty() {
+            tally.kept(
+                "book_people_versions",
+                "新版里已经填了作者和责编，保持原样",
+                credits.len() as u64,
+            );
+        }
+        for (version, authors, editors, detail) in credits.iter().filter(|_| !filled) {
             let done = attempt(write, |write| {
                 write
                     .execute(
@@ -568,7 +694,7 @@ fn catalog(book: &Book<'_>, row: &Row, removed: bool) -> Result<Tally, ImportErr
             map::map(write, &source, "book_people_versions", version, &record)?;
         }
         tally.took("book_people_versions", written.len() as u64);
-        if let Some((revision, value)) = &position {
+        if let Some((revision, value, _)) = &position {
             let id = format!("view.position.{book}");
             let setting = (id.as_str(), value, true);
             save_setting(
@@ -586,8 +712,11 @@ fn catalog(book: &Book<'_>, row: &Row, removed: bool) -> Result<Tally, ImportErr
     Ok(done)
 }
 
-/// 上次读到哪里。段落已经不在当前正文里的丢掉。
-fn position(book: &Book<'_>) -> Result<Option<(String, Value)>, ImportError> {
+/// 上次读到哪里：设置的旧号、值，和用到的旧记录。段落已经不在当前正文里的丢掉。
+fn position(
+    book: &Book<'_>,
+    tally: &mut Tally,
+) -> Result<Option<(String, Value, Vec<String>)>, ImportError> {
     let Some((_, branch)) = &book.old_manuscript else {
         return Ok(None);
     };
@@ -606,6 +735,11 @@ fn position(book: &Book<'_>) -> Result<Option<(String, Value)>, ImportError> {
         [branch.as_str(), block],
     )?;
     let Some(text) = there.first().and_then(|row| row.get("text")) else {
+        tally.aside(
+            "manuscript_entry_positions",
+            "上次读到的那一段已经不在正文里",
+            &row.key(),
+        );
         return Ok(None);
     };
     let at = row.int("grapheme").unwrap_or(0).max(0) as usize;
@@ -617,5 +751,6 @@ fn position(book: &Book<'_>) -> Result<Option<(String, Value)>, ImportError> {
     Ok(Some((
         key,
         json!({ "paragraph": paragraph, "offset": offset }),
+        vec![row.key()],
     )))
 }

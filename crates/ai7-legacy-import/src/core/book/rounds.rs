@@ -127,9 +127,32 @@ pub(super) fn add(
         let mark = first.map(|one| milestone(book, one)).transpose()?;
 
         let round = rounds_of.get(old_id);
+        // 写成了才算带过去的旧记录。
+        let mut with = Vec::new();
+        for row in book.old.rows(
+            "manuscript_note_sources",
+            "WHERE revision_id = ?1",
+            [old_id],
+        )? {
+            let id = blocks.id(book, row.text("block_id"));
+            if content.iter().any(|one| one.id == id) {
+                with.push(("manuscript_note_sources", row.key()));
+            }
+        }
+        for milestone in &milestones {
+            for row in book.old.rows(
+                "milestone_signoff_records",
+                "WHERE milestone_id = ?1",
+                [milestone.text("milestone_id")],
+            )? {
+                with.push(("milestone_signoff_records", row.key()));
+            }
+        }
         let done = match round {
             Some(&(number, record)) => {
-                let new = round_of(book, blocks, record, number, id, old_id, &content)?;
+                let new = round_of(
+                    book, blocks, record, number, id, old_id, &content, &mut with,
+                )?;
                 let source = new_source(&new_source_id(book, record), &kept, record);
                 attempt(write, |write| {
                     let mut new = new.clone();
@@ -163,13 +186,10 @@ pub(super) fn add(
                 })?
             }
             None => {
-                let (name, note, detail) = mark.clone().unwrap_or_else(|| {
-                    (
-                        revision.text("revision_label").to_owned(),
-                        None,
-                        Map::new().into(),
-                    )
-                });
+                let (name, note, detail) = match mark.clone() {
+                    Some(mark) => mark,
+                    None => unnamed(book, revision)?,
+                };
                 attempt(write, |write| {
                     save(
                         book, write, id, name, note, previous, detail, &content, created_at,
@@ -184,6 +204,9 @@ pub(super) fn add(
         book.map(write, "manuscript_revisions", old_id, &id.to_string())?;
         tally.took("manuscript_revisions", 1);
         tally.took("manuscript_block_versions", content.len() as u64);
+        for (table, row) in &with {
+            tally.merged(table, row);
+        }
         if let Some((_, record)) = round {
             tally.took(record.table, 1);
             done_records.insert(record.id.as_str());
@@ -303,6 +326,37 @@ fn content(
     Ok(found)
 }
 
+/// 没有里程碑的版本。旧版自动留下的那些用大白话说明，不让人当成编辑自己存的。
+fn unnamed(
+    book: &Book<'_>,
+    revision: &Row,
+) -> Result<(String, Option<String>, Value), ImportError> {
+    let before_restore = !book
+        .old
+        .rows(
+            "editor_step_restore_revisions",
+            "WHERE pre_revision_id = ?1",
+            [revision.text("revision_id")],
+        )?
+        .is_empty();
+    let label = revision.text("revision_label");
+    Ok(if revision.int("upgrade_snapshot") == Some(1) {
+        (
+            format!("旧版升级时自动留的版本 · {label}"),
+            None,
+            json!({ "automatic": "upgrade" }),
+        )
+    } else if before_restore {
+        (
+            format!("旧版恢复前自动留的版本 · {label}"),
+            None,
+            json!({ "automatic": "before-restore" }),
+        )
+    } else {
+        (label.to_owned(), None, Map::new().into())
+    })
+}
+
 /// 里程碑给版本起的名字、说明，和谁在什么时候签过。
 fn milestone(book: &Book<'_>, row: &Row) -> Result<(String, Option<String>, Value), ImportError> {
     let id = row.text("milestone_id");
@@ -343,16 +397,23 @@ fn round_of(
     version: VersionId,
     revision: &str,
     content: &[Paragraph],
+    with: &mut Vec<(&'static str, String)>,
 ) -> Result<NewRound, ImportError> {
     let review = record.row.text("fidelity_review_id");
-    let related = |table: &str| -> Result<Vec<Value>, ImportError> {
-        Ok(book
+    let mut related = |table: &'static str| -> Result<Vec<Value>, ImportError> {
+        let rows = book
             .old
-            .rows(table, "WHERE fidelity_review_id = ?1", [review])?
+            .rows(table, "WHERE fidelity_review_id = ?1", [review])?;
+        with.extend(rows.iter().map(|row| (table, row.key())));
+        Ok(rows
             .iter()
             .map(|row| Value::Object(row.without(&["fidelity_review_id", "book_id"])))
             .collect())
     };
+    let fidelity = related("import_fidelity_reviews")?;
+    let categories = related("import_fidelity_categories")?;
+    let choices = related("import_fidelity_choices")?;
+    let accepted_losses = related("import_degradation_decisions")?;
     let reading = book.old.rows(
         "word_revision_imports",
         "WHERE revision_id = ?1",
@@ -363,12 +424,17 @@ fn round_of(
             "book_id", "manuscript_id", "branch_id", "commit_id", "record_digest",
             "comparison_digest", "resolution_digest",
         ]),
-        "fidelity": related("import_fidelity_reviews")?,
-        "categories": related("import_fidelity_categories")?,
-        "choices": related("import_fidelity_choices")?,
-        "accepted_losses": related("import_degradation_decisions")?,
+        "fidelity": fidelity,
+        "categories": categories,
+        "choices": choices,
+        "accepted_losses": accepted_losses,
         "tracked_changes_read_as": reading.first().and_then(|row| row.get("mode")),
     });
+    with.extend(
+        reading
+            .iter()
+            .map(|row| ("word_revision_imports", row.key())),
+    );
     let new = NewRound {
         manuscript: book.manuscript,
         // 写的时候换成当时的版本。
@@ -386,9 +452,17 @@ fn round_of(
         number: Some(number),
         content: Content::Given(content.to_vec()),
         received_at: book.old.seconds(record.row.get("imported_at")),
-        origins: origins(book, blocks, revision, content)?,
+        origins: origins(book, blocks, revision, content, with)?,
     };
     Ok(new)
+}
+
+/// 一段在原件里的位置。
+struct At {
+    part: String,
+    number: u32,
+    /// 长段拆开时用的办法。
+    method: Option<String>,
 }
 
 /// Word 原件里第几段是哪一段，导出时靠它只换改过的段。
@@ -397,6 +471,7 @@ fn origins(
     blocks: &Blocks,
     revision: &str,
     content: &[Paragraph],
+    with: &mut Vec<(&'static str, String)>,
 ) -> Result<Vec<Origin>, ImportError> {
     let rows = |table: &str, order: &str| {
         book.old.rows(
@@ -406,11 +481,20 @@ fn origins(
         )
     };
     // 段落到原件里的位置。后写的盖掉先写的：拆段记录最细。
-    let mut placed: HashMap<ParagraphId, (String, u32, Option<String>)> = HashMap::new();
-    for row in rows(
-        "word_manuscript_source_segments",
-        "ORDER BY segment_ordinal DESC",
-    )? {
+    let mut placed: HashMap<ParagraphId, At> = HashMap::new();
+    let mut used = Vec::new();
+    let mut place = |table: &'static str, row: &Row, part: &str, number: u32, method| {
+        let id = blocks.id(book, row.text("block_id"));
+        used.push((id, table, row.key()));
+        let at = At {
+            part: part.to_owned(),
+            number,
+            method,
+        };
+        placed.insert(id, at);
+    };
+    let table = "word_manuscript_source_segments";
+    for row in rows(table, "ORDER BY segment_ordinal DESC")? {
         let content = row.json("canonical_json").unwrap_or_default();
         let fragment = &content["fragment"];
         let part = match fragment["part"].as_str() {
@@ -420,55 +504,121 @@ fn origins(
             _ => continue,
         };
         if let Some(number) = fragment["paragraphIndex"].as_u64() {
-            let id = blocks.id(book, row.text("block_id"));
-            placed.insert(id, (part.to_owned(), number as u32, None));
+            place(table, &row, part, number as u32, None);
         }
     }
-    for row in rows("manuscript_block_sources", "")? {
-        let id = blocks.id(book, row.text("block_id"));
-        let at = match (row.int("box_ordinal"), row.int("box_paragraph_ordinal")) {
+    let table = "manuscript_block_sources";
+    for row in rows(table, "")? {
+        let (part, number) = match (row.int("box_ordinal"), row.int("box_paragraph_ordinal")) {
             (Some(text_box), Some(number)) => (format!("textbox:{text_box}"), number),
             _ => (
                 "body".to_owned(),
                 row.int("source_paragraph_index").unwrap_or_default(),
             ),
         };
-        placed.insert(id, (at.0, at.1 as u32, None));
+        place(table, &row, &part, number as u32, None);
     }
-    for row in rows("manuscript_note_sources", "")? {
-        let id = blocks.id(book, row.text("block_id"));
+    let table = "manuscript_note_sources";
+    for row in rows(table, "")? {
         let number = row.int("note_ordinal").unwrap_or_default() as u32;
-        placed.insert(id, (row.text("note_part").to_owned(), number, None));
+        place(table, &row, row.text("note_part"), number, None);
     }
-    for row in rows("manuscript_import_lineage", "")? {
-        let id = blocks.id(book, row.text("block_id"));
+    let table = "manuscript_import_lineage";
+    for row in rows(table, "")? {
         let number = row.int("source_paragraph_index").unwrap_or_default() as u32;
         let method = Some(row.text("method").to_owned());
-        placed.insert(id, ("body".to_owned(), number, method));
+        place(table, &row, "body", number, method);
     }
 
     // 同一段原文拆成几段的，按在稿件里的先后编号。
-    let mut pieces: BTreeMap<(String, u32), (u32, u32)> = BTreeMap::new();
+    let mut pieces: BTreeMap<(String, u32), (u32, u32, &str)> = BTreeMap::new();
     let mut origins = Vec::new();
     for paragraph in content {
-        let Some((part, number, method)) = placed.get(&paragraph.id) else {
+        let Some(at) = placed.get(&paragraph.id) else {
             continue;
         };
-        if paragraph.part != Part::Body && part == "body" {
+        if paragraph.part != Part::Body && at.part == "body" {
             continue;
         }
-        let (piece, starts_at) = pieces.entry((part.clone(), *number)).or_insert((0, 0));
+        let (piece, starts_at, before) = pieces
+            .entry((at.part.clone(), at.number))
+            .or_insert((0, 0, ""));
         *piece += 1;
+        if *piece > 1 {
+            *starts_at += gap(before, &paragraph.text, at.method.as_deref());
+        }
         origins.push(Origin {
-            part: part.clone(),
-            number: *number,
+            part: at.part.clone(),
+            number: at.number,
             piece: *piece,
             starts_at: *starts_at,
             paragraph: paragraph.id,
         });
-        // 拆在软回车上的，两截之间空着那一个。
-        let gap = u32::from(method.as_deref() == Some("soft-break"));
-        *starts_at += ai7_text::utf16_len(&paragraph.text) + gap;
+        *starts_at += ai7_text::utf16_len(&paragraph.text);
+        *before = &paragraph.text;
     }
+    let written: HashSet<ParagraphId> = origins.iter().map(|one| one.paragraph).collect();
+    with.extend(
+        used.into_iter()
+            .filter(|(id, ..)| written.contains(id))
+            .map(|(_, table, row)| (table, row)),
+    );
     Ok(origins)
+}
+
+/// 旧版一段最多多少个字、多少个码元，超了的长段会拆开。
+const MAX_GRAPHEMES: usize = 2048;
+const MAX_UNITS: usize = 4096;
+
+/// 两截之间原文里隔着几个码元：拆在软回车上的隔着那一个，因为太长硬拆的什么也不隔。
+///
+/// 一个长段里两种拆法可以同时有，旧库只记“这一段里有没有硬拆”。硬拆是能装多少装多少：
+/// 后一截开头的一个字（按句子拆的是第一句）还能装进前一截的话，它们之间只能是软回车。
+fn gap(before: &str, after: &str, method: Option<&str>) -> u32 {
+    let head = match method {
+        Some("soft-break") => return 1,
+        Some("blocks") => ai7_text::clusters(after)
+            .next()
+            .map_or(0, |one| one.end as usize),
+        Some("sentences") => first_sentence(after),
+        _ => return 0,
+    };
+    let taken: usize = ai7_text::clusters(after)
+        .take_while(|one| (one.end as usize) <= head)
+        .count();
+    let units = before.encode_utf16().count() + head;
+    let graphemes = ai7_text::clusters(before).count() + taken;
+    u32::from(units <= MAX_UNITS && graphemes <= MAX_GRAPHEMES)
+}
+
+/// 第一句占多少码元：到句末标点和跟着的引号为止。
+fn first_sentence(text: &str) -> usize {
+    let mut units = 0;
+    let mut ended = false;
+    for c in text.chars() {
+        let end = "。！？!?…".contains(c);
+        if ended && !end && !"”’」』）)》\"'】".contains(c) {
+            break;
+        }
+        ended |= end;
+        units += c.len_utf16();
+    }
+    units
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gap;
+
+    /// 一段里又有软回车又有硬拆时，只有软回车两边隔着一个。
+    #[test]
+    fn a_soft_return_counts_even_among_hard_cuts() {
+        let full = "字".repeat(2048);
+        assert_eq!(gap("甲", "乙", Some("blocks")), 1);
+        assert_eq!(gap(&full, "乙", Some("blocks")), 0);
+        assert_eq!(gap("甲", "乙", Some("soft-break")), 1);
+        assert_eq!(gap(&full[..3 * 2047], "两个字。", Some("sentences")), 0);
+        assert_eq!(gap("甲。", "乙。", Some("sentences")), 1);
+        assert_eq!(gap("甲", "乙", None), 0);
+    }
 }

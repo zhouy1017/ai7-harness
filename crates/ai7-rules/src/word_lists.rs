@@ -76,49 +76,83 @@ pub fn save(write: &mut Write<'_>, save: &SaveWordList) -> Result<(), ServiceErr
         )
         .map_err(not_written)?;
     for one in &save.versions {
-        let new = write
-            .execute(
-                "INSERT INTO word_list_versions (id, list, name, entries, source, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, unixepoch()))
-                 ON CONFLICT (id) DO NOTHING",
-                params![
-                    one.id,
-                    list.id,
-                    one.name,
-                    one.entries.len() as i64,
-                    text(&one.source),
-                    one.at
-                ],
-            )
-            .map_err(not_written)?;
-        if new == 0 {
-            continue;
-        }
-        let mut insert = write
-            .prepare_cached(
-                "INSERT INTO word_list_entries (version, place, preferred, variants, detail)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )
-            .map_err(not_written)?;
-        for (place, entry) in one.entries.iter().enumerate() {
-            insert
-                .execute(params![
-                    one.id,
-                    place as i64 + 1,
-                    entry.preferred,
-                    text(&entry.variants),
-                    text(&entry.detail)
-                ])
+        if add_version(write, &list.id, one)? {
+            write
+                .execute(
+                    "UPDATE word_lists SET current = ?2 WHERE id = ?1",
+                    params![list.id, one.id],
+                )
                 .map_err(not_written)?;
         }
-        write
-            .execute(
-                "UPDATE word_lists SET current = ?2 WHERE id = ?1",
-                params![list.id, one.id],
-            )
-            .map_err(not_written)?;
     }
     write.touch(None, Area::Rules)
+}
+
+/// 别处带来的表（旧库导入）：新库里没有这张表才按给的样子加上、最后一版在用；已经有的，名称、启停和在用的版
+/// 一样也不动，带来的版只收进历史。返回表是不是新加的。
+pub fn bring(write: &mut Write<'_>, bring: &SaveWordList) -> Result<bool, ServiceError> {
+    let there = write
+        .query_row(
+            "SELECT 1 FROM word_lists WHERE id = ?1",
+            [&bring.list.id],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(not_written)?
+        .is_some();
+    if !there {
+        save(write, bring)?;
+        return Ok(true);
+    }
+    if home(write)?.is_some() {
+        return Err(refused("word lists live in the library"));
+    }
+    expect(write, bring.base)?;
+    for one in &bring.versions {
+        add_version(write, &bring.list.id, one)?;
+    }
+    write.touch(None, Area::Rules)?;
+    Ok(false)
+}
+
+/// 版写下就不改，号已经有的不重写。返回是不是新加的。
+fn add_version(write: &Write<'_>, list: &str, one: &ListVersion) -> Result<bool, ServiceError> {
+    let new = write
+        .execute(
+            "INSERT INTO word_list_versions (id, list, name, entries, source, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, unixepoch()))
+             ON CONFLICT (id) DO NOTHING",
+            params![
+                one.id,
+                list,
+                one.name,
+                one.entries.len() as i64,
+                text(&one.source),
+                one.at
+            ],
+        )
+        .map_err(not_written)?;
+    if new == 0 {
+        return Ok(false);
+    }
+    let mut insert = write
+        .prepare_cached(
+            "INSERT INTO word_list_entries (version, place, preferred, variants, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .map_err(not_written)?;
+    for (place, entry) in one.entries.iter().enumerate() {
+        insert
+            .execute(params![
+                one.id,
+                place as i64 + 1,
+                entry.preferred,
+                text(&entry.variants),
+                text(&entry.detail)
+            ])
+            .map_err(not_written)?;
+    }
+    Ok(true)
 }
 
 /// 一张表和它在用的版号。

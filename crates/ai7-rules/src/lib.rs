@@ -23,7 +23,7 @@ use ai7_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use layers::{Covered, InForce, Rules, in_force};
-pub use store::{RulePage, get, page, remove, save};
+pub use store::{RulePage, bring, get, page, remove, save};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]

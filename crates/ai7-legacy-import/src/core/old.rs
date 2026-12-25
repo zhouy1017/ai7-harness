@@ -8,9 +8,13 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
-use ai7_store::digest::{Digest, Hash};
+use ai7_store::{
+    digest::{Digest, Hash},
+    queue::DataDir,
+};
 use rusqlite::{Connection, OpenFlags, Params, types::Value};
 use sha2::{Digest as _, Sha256};
 
@@ -30,6 +34,8 @@ pub struct Old {
     tables: BTreeSet<String>,
     /// 旧库号。由库里最早的记录定，换一台电脑再导、旧版又用过一阵再导，都认得是同一个。
     pub source: String,
+    /// 导入这一刻旧目录内容的摘要。
+    pub snapshot: String,
     pub revision: i64,
     /// 抄进数据目录的那一份原件。
     pub preserved: PathBuf,
@@ -42,35 +48,99 @@ pub struct Old {
 /// 用完就删的目录。
 struct Scratch(PathBuf);
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // 删不掉下次开头再删。
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-impl Old {
-    /// 抄一份原件进 `data`，打开它。旧库不对劲时什么也不留。
-    pub fn open(data: &Path, folder: &Path) -> Result<Self, ImportError> {
-        if !folder.join(DATABASE).is_file() {
-            return Err(ImportError::not_found());
-        }
-        let folder = fs::canonicalize(folder).map_err(ImportError::files)?;
-        let data = fs::canonicalize(data).map_err(ImportError::files)?;
-        if folder.starts_with(&data) || data.starts_with(&folder) {
-            return Err(ImportError::overlapping());
-        }
-        let scratch = Scratch(data.join("legacy-incoming"));
-        match fs::remove_dir_all(&scratch.0) {
+impl Scratch {
+    /// 每次一个自己的目录。导入和预览在进程里排着队做，上次没删掉的可以一起清掉。
+    fn new(data: &Path) -> Result<Self, ImportError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let all = data.join("legacy-incoming");
+        match fs::remove_dir_all(&all) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(ImportError::files(error));
             }
             _ => {}
         }
-        let copy = scratch.0.join("copy");
-        let (snapshot, renamed, skipped_links) = copy_tree(&folder, &copy)?;
+        let nth = NEXT.fetch_add(1, Ordering::Relaxed);
+        let this = all.join(format!("{}-{nth}", std::process::id()));
+        fs::create_dir_all(&this).map_err(ImportError::files)?;
+        Ok(Self(this))
+    }
+}
 
-        // 打开的是另一份：数据库会并日志、改 `-shm`，原件那一份不能动。
+/// 旧目录和数据目录的实际位置，两个不许套在一起。
+fn places(dir: &DataDir, folder: &Path) -> Result<(PathBuf, PathBuf), ImportError> {
+    if !folder.join(DATABASE).is_file() {
+        return Err(ImportError::not_found());
+    }
+    let data = dir.library();
+    let data = data.parent().expect("本社库在数据目录里");
+    let folder = fs::canonicalize(folder).map_err(ImportError::files)?;
+    let data = fs::canonicalize(data).map_err(ImportError::files)?;
+    if folder.starts_with(&data) || data.starts_with(&folder) {
+        return Err(ImportError::overlapping());
+    }
+    Ok((folder, data))
+}
+
+fn database_size(folder: &Path) -> u64 {
+    ["", "-wal", "-journal"]
+        .iter()
+        .filter_map(|suffix| fs::metadata(folder.join(format!("{DATABASE}{suffix}"))).ok())
+        .map(|file| file.len())
+        .sum::<u64>()
+        * 2
+}
+
+/// 导入要用的磁盘：原件副本一份，打开用的库一份，新库里的原件和内容至多再一份。
+fn room_for(folder: &Path) -> io::Result<u64> {
+    let (mut files, mut links) = (Vec::new(), 0);
+    files_under(folder, "", &mut files, &mut links, &mut BTreeSet::new())?;
+    let mut all = 0;
+    for relative in files {
+        all += fs::metadata(folder.join(relative))?.len();
+    }
+    Ok(all * 2 + database_size(folder))
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // 删不掉下次开头再删。
+        let _ = fs::remove_dir_all(&self.0);
+        // 上一层空了才删得掉。
+        let _ = self.0.parent().map(fs::remove_dir);
+    }
+}
+
+impl Old {
+    /// 抄一份原件进数据目录，打开它。旧库不对劲时什么也不留。
+    pub fn open(dir: &DataDir, folder: &Path) -> Result<Self, ImportError> {
+        let (folder, data) = places(dir, folder)?;
+        // 原样留一份，打开的又是一份，新库里还要放下原件和内容。
+        let room = room_for(&folder).map_err(ImportError::files)?;
+        dir.check_room(room)?;
+        let scratch = Scratch::new(&data)?;
+        let copy = scratch.0.join("copy");
+        let (snapshot, renamed, skipped_links) = copy_tree(&folder, &copy, |_| true)?;
+        let mut old = Self::read(scratch, &copy, skipped_links)?;
+        old.source = old.identify(&snapshot)?;
+        old.preserved = keep(&data, &old.source, &snapshot, &renamed, &copy)?;
+        old.snapshot = snapshot;
+        Ok(old)
+    }
+
+    /// 只看不导：只抄库文件，什么也不留下。返回打开的库和导入要用的磁盘字节数。
+    pub fn peek(dir: &DataDir, folder: &Path) -> Result<(Self, u64), ImportError> {
+        let (folder, data) = places(dir, folder)?;
+        let room = room_for(&folder).map_err(ImportError::files)?;
+        dir.check_room(database_size(&folder))?;
+        let scratch = Scratch::new(&data)?;
+        let copy = scratch.0.join("copy");
+        let database = |relative: &str| relative.starts_with(DATABASE);
+        let (_, _, skipped_links) = copy_tree(&folder, &copy, database)?;
+        Ok((Self::read(scratch, &copy, skipped_links)?, room))
+    }
+
+    /// 打开抄好的库文件。打开的是另一份：数据库会并日志、改 `-shm`，抄下来的原件那一份不能动。
+    fn read(scratch: Scratch, copy: &Path, skipped_links: u64) -> Result<Self, ImportError> {
         let work = scratch.0.join("open");
         fs::create_dir_all(&work).map_err(ImportError::files)?;
         for suffix in ["", "-wal", "-journal"] {
@@ -95,31 +165,33 @@ impl Old {
         if !(i64::from(OLDEST)..=i64::from(NEWEST)).contains(&revision) {
             return Err(ImportError::revision(revision));
         }
-        // 个别行不合旧库自己的约束不算整库损坏：那几条逐条处理，报进对账（FR-LIB-042）。
+        // 个别行的值不合旧库自己的约束或类型不算整库损坏：那几条逐条处理，报进对账（FR-LIB-042）。
+        let one_row = |line: &str| {
+            ["CHECK constraint failed", "NULL value in", "non-"]
+                .iter()
+                .any(|start| line.starts_with(start))
+        };
         let damaged = db
             .prepare("PRAGMA quick_check")?
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .iter()
-            .any(|line| line != "ok" && !line.starts_with("CHECK constraint failed"));
+            .any(|line| line != "ok" && !one_row(line));
         if damaged {
             return Err(ImportError::corrupt("quick_check"));
         }
         db.execute_batch(VIEWS)?;
         db.execute_batch("PRAGMA query_only = ON")?;
-
-        let mut old = Self {
+        Ok(Self {
             db,
             tables,
             source: String::new(),
+            snapshot: String::new(),
             revision,
             preserved: PathBuf::new(),
             skipped_links,
             _work: scratch,
-        };
-        old.source = old.identify(&snapshot)?;
-        old.preserved = keep(&data, &old.source, &snapshot, &renamed, &copy)?;
-        Ok(old)
+        })
     }
 
     fn identify(&self, snapshot: &str) -> Result<String, ImportError> {
@@ -136,9 +208,11 @@ impl Old {
             if self.tables.contains(table) {
                 let mut query = self.db.prepare(sql)?;
                 let mut rows = query.query([])?;
-                if let Some(row) = rows.next()? {
-                    let first: String = row.get(0)?;
-                    return Ok(map::derived("", table, &first));
+                // 号读不出来的行跳过，不让一行坏掉整库。
+                while let Some(row) = rows.next()? {
+                    if let Ok(first) = row.get::<_, String>(0) {
+                        return Ok(map::derived("", table, &first));
+                    }
                 }
             }
         }
@@ -169,6 +243,12 @@ impl Old {
             .db
             .prepare_cached(&format!("SELECT * FROM main.\"{table}\" {rest}"))?;
         let names: Vec<String> = query.column_names().map(str::to_owned).collect();
+        // 列声明的类型。旧表是严格类型的，对不上的值说明这一行坏了。
+        let types: BTreeMap<String, String> = self
+            .db
+            .prepare_cached("SELECT name, type FROM pragma_table_info(?1, 'main')")?
+            .query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
         let mut rows = query.query(params)?;
         let mut found = Vec::new();
         while let Some(row) = rows.next()? {
@@ -176,6 +256,11 @@ impl Old {
             for (at, name) in names.iter().enumerate() {
                 match row.get::<_, Value>(at) {
                     Ok(value) => {
+                        one.broken |= match types.get(name).map(String::as_str) {
+                            Some("TEXT") => !matches!(value, Value::Text(_) | Value::Null),
+                            Some("INTEGER") => !matches!(value, Value::Integer(_) | Value::Null),
+                            _ => false,
+                        };
                         one.columns.insert(name.clone(), value);
                     }
                     Err(_) => one.broken = true,
@@ -229,6 +314,13 @@ impl Row {
         }
     }
 
+    /// 这一行的指纹，对账时认“这一条旧记录带过去了”。表有主键，没有两行一样。
+    pub fn key(&self) -> String {
+        hex(&Digest::default()
+            .text(&format!("{:?}", self.columns))
+            .done()[..16])
+    }
+
     /// 没有就是空串。只给缺了也不要紧的列用。
     pub fn text(&self, column: &str) -> &str {
         self.get(column).unwrap_or_default()
@@ -280,11 +372,15 @@ pub(super) fn hex(hash: &[u8]) -> String {
 }
 
 /// 旧目录里的全部文件，相对路径按 `/` 分。`-shm` 是进程间的临时索引，不是数据，不抄。
+///
+/// `store`、`objects` 里的链接顺着走（有人把原件挪到了别的盘），抄下来的是文件本身；别处的链接只数不抄。
+/// `seen` 挡住绕回来的链接。
 fn files_under(
     folder: &Path,
     prefix: &str,
     found: &mut Vec<String>,
     links: &mut u64,
+    seen: &mut BTreeSet<PathBuf>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
@@ -293,11 +389,23 @@ fn files_under(
             .to_str()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
         let relative = format!("{prefix}{name}");
-        let kind = entry.file_type()?;
+        let mut kind = entry.file_type()?;
         if kind.is_symlink() {
-            *links += 1;
-        } else if kind.is_dir() {
-            files_under(&entry.path(), &format!("{relative}/"), found, links)?;
+            let known = matches!(relative.split('/').next(), Some("store" | "objects"));
+            match fs::metadata(entry.path()) {
+                Ok(target) if known => kind = target.file_type(),
+                _ => {
+                    *links += 1;
+                    continue;
+                }
+            }
+        }
+        if kind.is_dir() {
+            if seen.insert(fs::canonicalize(entry.path())?) {
+                files_under(&entry.path(), &format!("{relative}/"), found, links, seen)?;
+            } else {
+                *links += 1;
+            }
         } else if kind.is_file() && !name.ends_with("-shm") {
             found.push(relative);
         }
@@ -311,10 +419,12 @@ fn files_under(
 fn copy_tree(
     from: &Path,
     to: &Path,
+    wanted: impl Fn(&str) -> bool,
 ) -> Result<(String, BTreeMap<String, String>, u64), ImportError> {
     let list = || {
         let (mut found, mut links) = (Vec::new(), 0);
-        files_under(from, "", &mut found, &mut links).map(|()| {
+        files_under(from, "", &mut found, &mut links, &mut BTreeSet::new()).map(|()| {
+            found.retain(|relative| wanted(relative));
             found.sort();
             (found, links)
         })
@@ -452,7 +562,7 @@ fn keep(
 fn same_tree(kept: &Path, fresh: &Path) -> io::Result<bool> {
     let list = |folder: &Path| {
         let mut found = Vec::new();
-        files_under(folder, "", &mut found, &mut 0).map(|()| {
+        files_under(folder, "", &mut found, &mut 0, &mut BTreeSet::new()).map(|()| {
             found.sort();
             found
         })

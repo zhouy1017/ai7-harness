@@ -158,26 +158,20 @@ fn one(
         [old_id],
     )?;
     // 这一条不带过去时，跟着它的也一起记下。
-    let skip = |tally: &mut Tally, kept: bool, reason: &str| {
+    let skip = |tally: &mut Tally, reason: &str| {
         for (table, count) in [
             ("editorial_marks", 1),
             ("proposal_item_decisions", decisions.len() as u64),
             ("editorial_mark_replies", replies.len() as u64),
         ] {
-            if count > 0 && kept {
-                tally.kept(table, reason, count);
-            } else if count > 0 {
+            if count > 0 {
                 tally.lost(table, reason, count);
             }
         }
     };
     let status = row.text("status");
-    if status == "removed" {
-        skip(tally, true, "编辑在旧版里已经删掉的标记");
-        return Ok(());
-    }
-    if status == "converted" {
-        skip(tally, true, "已经转成另一条标记的旧标记");
+    // 编辑删掉的、转成了别的标记的：留在原件里，对账那边单独一类数。
+    if matches!(status, "removed" | "converted") {
         return Ok(());
     }
     let kind = match row.text("kind") {
@@ -194,7 +188,7 @@ fn one(
         row.get("block_id"),
         row.broken || item.is_some_and(|item| item.broken),
     ) else {
-        skip(tally, false, "这条标记读不出来");
+        skip(tally, "这条标记读不出来");
         return Ok(());
     };
 
@@ -302,22 +296,66 @@ fn one(
     };
     let unplace = !placed.sound || row.text("anchor_state") != "exact";
 
-    let mut state = match status {
-        "resolved" => State::Resolved,
-        "applied" => State::Accepted,
+    let last = decisions
+        .last()
+        .map_or("", |decision| decision.text("disposition"));
+    // 只有真写进稿件的才算已接受。
+    let pending = status != "applied" && matches!(last, "accepted" | "accepted-with-edit");
+    let state = match (status, last) {
+        ("applied", _) => State::Accepted,
+        (_, "rejected") => State::Rejected,
+        ("resolved", _) if !pending => State::Resolved,
         _ => State::Open,
     };
+    // 旧版本地检查的结果没经过复审的，默认不给编辑看；他已经接受、拒绝过的照旧。
+    let unreviewed = row.text("source_origin") == "review-category"
+        && basis["source"]["modelLabel"] == "AI7 本地检查"
+        && status != "applied"
+        && !matches!(last, "accepted" | "accepted-with-edit" | "rejected");
+    // 改前的原文：旧版把写进稿件的建议的原文改记成了改后的，只有建议里还留着改前的；
+    // 编辑就地改的另记在一张表里。
+    let inline = book.old.rows(
+        "editor_inline_revision_marks",
+        "WHERE mark_id = ?1",
+        [old_id],
+    )?;
+    let inline = inline.first();
+    let before = inline
+        .and_then(|inline| inline.get("before_text"))
+        .or_else(|| item.and_then(|item| item.get("current_text")));
+    if let Some(before) = before {
+        kept_source["legacy"]["before"] = before.into();
+    }
+    if let Some(inline) = inline {
+        kept_source["legacy"]["inline"] = Value::Object(inline.without(&["mark_id", "session_id"]));
+    }
+    if pending {
+        let decision = decisions.last().expect("有决定才算接受过");
+        kept_source["legacy"]["pending"] = json!({
+            "disposition": last,
+            "edited_text": decision.get("edited_text"),
+            "at": book.old.seconds(decision.get("recorded_at")),
+        });
+    }
+    if unreviewed {
+        kept_source["unreviewed"] = true.into();
+    }
+
     let mut records = Vec::new();
     let mut deferred = 0;
-    for decision in &decisions {
+    for (nth, decision) in (1..).zip(&decisions) {
         let disposition = decision.text("disposition");
-        state = match disposition {
+        let mut then = match disposition {
             "accepted" | "accepted-with-edit" => State::Accepted,
             "rejected" => State::Rejected,
             _ => State::Open,
         };
+        // 最后一次决定说接受、稿件里却没有改：按现在的状态记，当时的决定留在细节里。
+        if pending && nth == decisions.len() {
+            then = State::Open;
+        }
         deferred += u64::from(disposition == "deferred");
-        records.push(decided(book, decision, state)?);
+        records.push(decided(book, decision, then, status == "applied")?);
     }
 
     let done = attempt(write, |write| {
@@ -342,10 +380,44 @@ fn one(
         book.map(write, "editorial_marks", old_id, &id.to_string())
     })?;
     if !done {
-        skip(tally, false, "这条标记写不进新库");
+        skip(tally, "这条标记写不进新库");
         return Ok(());
     }
     tally.took("editorial_marks", 1);
+    if let Some(item) = item {
+        tally.merged("proposal_change_items", &item.key());
+        if let Some(group) = item.get("atomic_group_id") {
+            for row in book
+                .old
+                .rows("proposal_atomic_groups", "WHERE group_id = ?1", [group])?
+            {
+                tally.merged("proposal_atomic_groups", &row.key());
+            }
+        }
+    }
+    for row in &word {
+        tally.merged("word_import_mark_sources", &row.key());
+    }
+    if let Some(first) = word.first() {
+        for row in book.old.rows(
+            "word_revision_imports",
+            "WHERE commit_id = ?1",
+            [first.text("commit_id")],
+        )? {
+            tally.merged("word_revision_imports", &row.key());
+        }
+    }
+    if let Some(row) = inline {
+        tally.merged("editor_inline_revision_marks", &row.key());
+    }
+    tally.note(
+        "旧版里接受了、还没写进稿件的建议，记成了待处理",
+        u64::from(pending),
+    );
+    tally.note(
+        "旧版没经过复审的本地检查结果默认不显示、不计入待处理",
+        u64::from(unreviewed),
+    );
     tally.note("旧版里暂缓的处置记成了未处理", deferred);
     tally.note(
         "有标记的位置首尾颠倒，记成了待重新定位",
@@ -412,6 +484,9 @@ fn one(
             })?;
         if done {
             tally.took("proposal_item_decisions", 1);
+            for (table, row) in &record.with {
+                tally.merged(table, row);
+            }
         } else {
             tally.lost("proposal_item_decisions", "这次处置读不出来或写不进去", 1);
         }
@@ -428,10 +503,17 @@ struct Decided {
     detail: Value,
     at: Option<i64>,
     broken: bool,
+    /// 跟着这次处置带过去的旧记录。
+    with: Vec<(&'static str, String)>,
 }
 
 /// 一次处置连同理由和后来的补充。
-fn decided(book: &Book<'_>, row: &Row, state: State) -> Result<Decided, ImportError> {
+fn decided(
+    book: &Book<'_>,
+    row: &Row,
+    state: State,
+    written: bool,
+) -> Result<Decided, ImportError> {
     let old_id = row.text("decision_id");
     let reasons = book.old.rows(
         "proposal_decision_reasons",
@@ -439,19 +521,30 @@ fn decided(book: &Book<'_>, row: &Row, state: State) -> Result<Decided, ImportEr
         [old_id],
     )?;
     let given = reasons.first();
-    let feedback: Vec<Value> = book
-        .old
-        .rows(
-            "proposal_decision_feedback",
-            "WHERE decision_id = ?1 ORDER BY ordinal",
-            [old_id],
-        )?
+    let added = book.old.rows(
+        "proposal_decision_feedback",
+        "WHERE decision_id = ?1 ORDER BY ordinal",
+        [old_id],
+    )?;
+    let mut with: Vec<_> = reasons
+        .iter()
+        .map(|row| ("proposal_decision_reasons", row.key()))
+        .collect();
+    with.extend(
+        added
+            .iter()
+            .map(|row| ("proposal_decision_feedback", row.key())),
+    );
+    let feedback: Vec<Value> = added
         .iter()
         .filter_map(|row| row.json("canonical_json"))
         .collect();
     let mut reason = given.and_then(|row| row.get("reason").map(str::to_owned));
     let mut detail = Map::new();
     detail.insert("disposition".into(), row.get("disposition").into());
+    if let Some(text) = row.get("edited_text") {
+        detail.insert("edited_text".into(), text.into());
+    }
     if let Some(source) = given.and_then(|row| row.get("reason_source")) {
         detail.insert("reason_source".into(), source.into());
     }
@@ -478,10 +571,15 @@ fn decided(book: &Book<'_>, row: &Row, state: State) -> Result<Decided, ImportEr
         id: map::new_id(book.source(), "proposal_item_decisions", old_id),
         state,
         reason,
-        applied: row.get("edited_text").map(str::to_owned),
+        // 写进了稿件的才有“实际写进去的文字”。
+        applied: row
+            .get("edited_text")
+            .filter(|_| written)
+            .map(str::to_owned),
         detail: Value::Object(detail),
         at: book.old.seconds(row.get("recorded_at")),
         broken: row.broken,
+        with,
     })
 }
 
@@ -521,7 +619,7 @@ pub(super) fn locks(
             tally.took("ai_edit_lock_events", 1);
             continue;
         }
-        let id: MarkId = map::id(book.source(), "ai_edit_lock_events", block);
+        let id: MarkId = map::own_id(book.source(), "ai_edit_lock_events", block);
         let text = texts.get(&paragraph).copied();
         let position = Position {
             paragraph,

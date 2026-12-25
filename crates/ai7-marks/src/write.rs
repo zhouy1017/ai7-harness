@@ -145,7 +145,13 @@ fn decide(write: &Write<'_>, manuscript: &str, decision: &Decision) -> Result<()
     let state = name(&decision.state);
     let mark = decision.mark.to_string();
     let done = write.execute(
-        "UPDATE marks SET state = ?3 WHERE id = ?1 AND manuscript = ?2",
+        concat!(
+            "UPDATE marks SET state = ?3,
+                    source = CASE WHEN ",
+            crate::read::unreviewed!(""),
+            " THEN json_remove(source, '$.unreviewed') ELSE source END
+             WHERE id = ?1 AND manuscript = ?2"
+        ),
         params![mark, manuscript, state],
     );
     one_mark(done)?;

@@ -22,7 +22,23 @@ pub enum Filter<'a> {
     Of(State, Kind),
     /// 全部待重定位的，按编号。改稿以后没有叫 [`recheck`](crate::recheck) 的不在里面。
     Unplaced,
+    /// 旧库带来、没经过复审的本地检查结果，按编号。别的取法和各项计数都不算它们（FR-REV-035）。
+    Unreviewed,
 }
+
+/// 是不是没经过复审的：来源里带着记号。编辑对它作过决定，记号就去掉。
+macro_rules! unreviewed {
+    ($m:literal) => {
+        concat!(
+            "(CASE WHEN json_valid(",
+            $m,
+            "source) THEN json_extract(",
+            $m,
+            "source, '$.unreviewed') IS 1 ELSE 0 END)"
+        )
+    };
+}
+pub(crate) use unreviewed;
 
 macro_rules! mark_columns {
     () => {
@@ -38,18 +54,35 @@ const ON: &str = concat!(
      CROSS JOIN marks AS m ON m.paragraph = wanted.value
      LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE m.manuscript = ?1 AND (wanted.key, m.range_start, m.id) > (?3, ?4, ?5)
+         AND NOT ",
+    unreviewed!("m."),
+    "
      ORDER BY wanted.key, m.range_start, m.id LIMIT ?6"
 );
 const OF: &str = concat!(
     mark_columns!(),
     " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE m.manuscript = ?1 AND m.state = ?2 AND m.kind = ?3 AND m.id > ?4
+         AND NOT ",
+    unreviewed!("m."),
+    "
      ORDER BY m.id LIMIT ?5"
 );
 const UNPLACED: &str = concat!(
     mark_columns!(),
     " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE m.manuscript = ?1 AND m.placed = 0 AND m.id > ?2
+         AND NOT ",
+    unreviewed!("m."),
+    "
+     ORDER BY m.id LIMIT ?3"
+);
+const UNREVIEWED: &str = concat!(
+    mark_columns!(),
+    " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
+     WHERE m.manuscript = ?1 AND m.id > ?2 AND ",
+    unreviewed!("m."),
+    "
      ORDER BY m.id LIMIT ?3"
 );
 const ONE: &str = concat!(
@@ -102,6 +135,14 @@ pub fn page(
                 .map_err(unreadable)?;
             record::page(rows, read, id, |_| 0)?
         }
+        Filter::Unreviewed => {
+            let last = Cursor::or(after, String::new())?;
+            let mut query = now.prepare_cached(UNREVIEWED).map_err(unreadable)?;
+            let rows = query
+                .query(params![manuscript, last, FETCH])
+                .map_err(unreadable)?;
+            record::page(rows, read, id, |_| 0)?
+        }
     };
     Ok((page, version))
 }
@@ -145,6 +186,17 @@ fn read(row: &Row<'_>) -> Result<Mark, ServiceError> {
     Ok(mark)
 }
 
+const BEFORE: &str = "SELECT CASE WHEN json_valid(source) THEN
+         nullif(json_extract(source, '$.legacy.before'), quote) END FROM marks WHERE id = ?1";
+
+/// 改前的原文。只有旧库带来、[`Mark::quote`] 记的已经是改后文字的建议才有：旧版把写进稿件的建议的原文
+/// 改记成了改后的。别的标记，改前的原文就是 `quote`。
+pub fn before(connection: &Connection, mark: MarkId) -> Result<Option<String>, ServiceError> {
+    connection
+        .query_row(BEFORE, [mark.to_string()], |row| row.get(0))
+        .map_err(unreadable)
+}
+
 /// 这一行的原文，在这一行带着的段落文字里还对不对得上。给出各自在第几列；段落停用了就对不上。
 pub(crate) fn there(
     row: &Row<'_>,
@@ -166,11 +218,23 @@ pub struct Counts {
     pub marks: Vec<(State, Kind, u32)>,
     /// 其中待重定位的，和 [`Filter::Unplaced`] 是同一批。
     pub unplaced: u32,
+    /// 没经过复审、上面两项都没算进去的，和 [`Filter::Unreviewed`] 是同一批。
+    pub unreviewed: u32,
 }
 
-const COUNTS: &str =
-    "SELECT state, kind, count(*) FROM marks WHERE manuscript = ?1 GROUP BY state, kind";
-const UNPLACED_COUNT: &str = "SELECT count(*) FROM marks WHERE manuscript = ?1 AND placed = 0";
+const COUNTS: &str = concat!(
+    "SELECT state, kind, count(*) FROM marks WHERE manuscript = ?1 AND NOT ",
+    unreviewed!(""),
+    " GROUP BY state, kind"
+);
+const UNPLACED_COUNT: &str = concat!(
+    "SELECT count(*) FROM marks WHERE manuscript = ?1 AND placed = 0 AND NOT ",
+    unreviewed!("")
+);
+const UNREVIEWED_COUNT: &str = concat!(
+    "SELECT count(*) FROM marks WHERE manuscript = ?1 AND ",
+    unreviewed!("")
+);
 
 pub fn counts(
     connection: &mut Connection,
@@ -193,7 +257,17 @@ pub fn counts(
     let unplaced = now
         .query_row(UNPLACED_COUNT, [&id], |row| row.get(0))
         .map_err(unreadable)?;
-    Ok((Counts { marks, unplaced }, version))
+    let unreviewed = now
+        .query_row(UNREVIEWED_COUNT, [&id], |row| row.get(0))
+        .map_err(unreadable)?;
+    Ok((
+        Counts {
+            marks,
+            unplaced,
+            unreviewed,
+        },
+        version,
+    ))
 }
 
 const DECISIONS: &str = "SELECT id, mark, decision, reason, applied, at, format, seq
@@ -258,9 +332,12 @@ pub(crate) const QUERIES: &[&str] = &[
     ON,
     OF,
     UNPLACED,
+    UNREVIEWED,
     ONE,
+    BEFORE,
     COUNTS,
     UNPLACED_COUNT,
+    UNREVIEWED_COUNT,
     DECISIONS,
     REPLIES,
 ];

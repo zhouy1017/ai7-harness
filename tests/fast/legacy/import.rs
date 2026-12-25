@@ -39,17 +39,17 @@ fn same(got: &[String], wanted: &[String], when: &str) {
     );
 }
 
-struct Shelved {
-    shelf: Shelf,
-    data: PathBuf,
+pub(super) struct Shelved {
+    pub(super) shelf: Shelf,
+    pub(super) data: PathBuf,
 }
 
 impl Shelved {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::at(ai7_tests::new_data_dir())
     }
 
-    fn at(data: PathBuf) -> Self {
+    pub(super) fn at(data: PathBuf) -> Self {
         let dir = Arc::new(DataDir::lock(&data).unwrap());
         let shelf = Shelf::open(dir, |_| Ok(()));
         shelf.library().opened().unwrap();
@@ -57,14 +57,14 @@ impl Shelved {
     }
 
     /// 像服务重启那样：关掉再打开，没建完的书在这里收拾掉。
-    fn reopen(self) -> Self {
+    pub(super) fn reopen(self) -> Self {
         let data = self.data.clone();
         self.shelf.close(|_| Ok(())).unwrap();
         drop(self.shelf);
         Self::at(data)
     }
 
-    fn books(&self) -> Vec<(BookId, ManuscriptId, String)> {
+    pub(super) fn books(&self) -> Vec<(BookId, ManuscriptId, String)> {
         let reader = self.shelf.library().read().unwrap();
         reader
             .prepare("SELECT id, manuscript, title FROM books WHERE state = 'ready' ORDER BY title")
@@ -84,17 +84,17 @@ impl Shelved {
             .collect()
     }
 
-    fn library<T>(&self, read: impl FnOnce(&Connection) -> T) -> T {
+    pub(super) fn library<T>(&self, read: impl FnOnce(&Connection) -> T) -> T {
         read(&self.shelf.library().read().unwrap())
     }
 
-    fn book<T>(&self, book: BookId, read: impl FnOnce(&Connection) -> T) -> T {
+    pub(super) fn book<T>(&self, book: BookId, read: impl FnOnce(&Connection) -> T) -> T {
         let store = self.shelf.book(book);
         read(&store.read().unwrap())
     }
 
     /// 两个库里的全部内容，去掉导入当时的钟点。编号相同、内容相同，这里就相同。
-    fn contents(&self) -> Vec<String> {
+    pub(super) fn contents(&self) -> Vec<String> {
         let mut found = Vec::new();
         self.library(|db| dump("library", db, &mut found));
         for (book, ..) in self.books() {
@@ -148,7 +148,7 @@ fn dump(name: &str, db: &Connection, into: &mut Vec<String>) {
     }
 }
 
-fn old_folder(version: &str) -> PathBuf {
+pub(super) fn old_folder(version: &str) -> PathBuf {
     let sample = samples()
         .into_iter()
         .find(|sample| sample["archive"] == format!("{version}.zip"))
@@ -159,7 +159,7 @@ fn old_folder(version: &str) -> PathBuf {
 }
 
 /// 一个目录里每个文件的摘要，`-shm` 也算：旧目录要一个字节都不变。
-fn files(folder: &Path) -> BTreeMap<String, String> {
+pub(super) fn files(folder: &Path) -> BTreeMap<String, String> {
     fn walk(folder: &Path, prefix: &str, into: &mut BTreeMap<String, String>) {
         for entry in fs::read_dir(folder).unwrap() {
             let entry = entry.unwrap();
@@ -226,7 +226,13 @@ fn check_against_expected(report: &Report, version: &str) {
             }
             ("导入", _) | ("留原件", _) => assert_eq!(kept, count, "{what}"),
             ("重建", _) => assert_eq!(found.rebuilt, count, "{what}"),
-            (_, "core" | "-") => assert_eq!(found.merged, count, "{what}"),
+            (_, "core" | "-") => {
+                assert_eq!(found.merged + kept + lost, count, "{what}");
+                assert_eq!(lost, 0, "{what}");
+                if kept > 0 {
+                    eprintln!("{version} {table}: {} 并入，{:?}", found.merged, found.kept);
+                }
+            }
             _ => assert_eq!(kept, count, "{what}"),
         }
     }
@@ -577,7 +583,7 @@ fn locks_become_one_note_per_paragraph_and_only_on_the_heading_for_a_section() {
     assert!(report.notes.keys().any(|note| note.contains("不再阻止")));
 }
 
-fn number(new: &Shelved, book: BookId, sql: &str) -> i64 {
+pub(super) fn number(new: &Shelved, book: BookId, sql: &str) -> i64 {
     new.book(book, |db| db.query_row(sql, [], |row| row.get(0)).unwrap())
 }
 
@@ -788,23 +794,31 @@ fn history_keeps_its_times_and_no_key_reference_is_taken_for_a_key() {
         )
     );
 
-    // 密钥本来就不在旧库里；连接里要写明得重新填。
+    // 密钥不在旧库里；保险箱里的条目名原样带过来，同一台电脑上接着用。
+    let wanted: Vec<String> = old
+        .prepare("SELECT credential_reference FROM model_service_connections ORDER BY 1")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
     let settings: Vec<String> = new.library(|db| {
-        db.prepare("SELECT value FROM settings WHERE id LIKE 'model.connection.%'")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect()
+        db.prepare(
+            "SELECT json_extract(value, '$.credential') FROM settings
+             WHERE id LIKE 'model.connection.%' ORDER BY 1",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
     });
-    assert!(!settings.is_empty());
+    assert_eq!(settings, wanted);
     assert!(
-        settings
-            .iter()
-            .all(|one| one.contains("\"keyNeedsEntry\":true"))
-    );
-    assert!(
-        report.notes.keys().any(|note| note.contains("重新填")),
+        report
+            .notes
+            .keys()
+            .any(|note| note.contains("换了电脑要重新填写")),
         "{:?}",
         report.notes
     );

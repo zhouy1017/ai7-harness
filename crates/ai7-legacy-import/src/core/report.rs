@@ -1,9 +1,9 @@
 //! 导入对账：旧库里每一类有多少条，各去了哪里。
 //!
-//! 类目就是 `docs/0.9/legacy-map/tables.tsv` 的每一行。要导入的类目满足
-//! “导进来 + 留在原件里 + 没能对应 = 旧库里的总数”。
+//! 类目就是 `docs/0.9/legacy-map/tables.tsv` 的每一行。数都是处理时逐条记的，每一类满足
+//! “导进来 + 并进别处 + 重建 + 留在原件里 + 没能对应 = 旧库里的总数”；记多了报错，记少了列出原因。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,10 @@ pub struct Tally {
     kept: BTreeMap<String, Reasons>,
     lost: BTreeMap<String, Reasons>,
     notes: Reasons,
+    /// “并入”“摘取”的：带过去了的旧记录的指纹。用集合，同一条几处用到也只算一次。
+    merged: BTreeMap<String, BTreeSet<String>>,
+    /// “并入”的里面知道为什么没带的。
+    aside: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl Tally {
@@ -55,11 +59,28 @@ impl Tally {
         *reasons.entry(reason.to_owned()).or_default() += count;
     }
 
+    /// 一条并进别处的旧记录带过去了。
+    pub(super) fn merged(&mut self, table: &str, row: &str) {
+        let key = self.key(table);
+        self.merged.entry(key).or_default().insert(row.to_owned());
+    }
+
+    /// 一条并进别处的旧记录没有带，为什么。
+    pub(super) fn aside(&mut self, table: &str, reason: &str, row: &str) {
+        let reasons = self.aside.entry(self.key(table)).or_default();
+        let rows = reasons.entry(reason.to_owned()).or_default();
+        rows.insert(row.to_owned());
+    }
+
     /// 要告诉编辑的事，带次数。文字里不带稿件内容。
     pub fn note(&mut self, text: &str, count: u64) {
         if count > 0 {
             *self.notes.entry(text.to_owned()).or_default() += count;
         }
+    }
+
+    pub(super) fn noted(&self, text: &str) -> bool {
+        self.notes.contains_key(text)
     }
 
     pub fn add(&mut self, other: Tally) {
@@ -76,6 +97,15 @@ impl Tally {
         }
         for (text, count) in other.notes {
             *self.notes.entry(text).or_default() += count;
+        }
+        for (key, rows) in other.merged {
+            self.merged.entry(key).or_default().extend(rows);
+        }
+        for (key, reasons) in other.aside {
+            let into = self.aside.entry(key).or_default();
+            for (reason, rows) in reasons {
+                into.entry(reason).or_default().extend(rows);
+            }
         }
     }
 }
@@ -108,6 +138,33 @@ pub struct Report {
     pub categories: Vec<Category>,
     /// 要告诉编辑的事，带次数。
     pub notes: Reasons,
+}
+
+/// 并进别处的那几类里，剩下没带的是为什么。
+fn left_over(table: &str) -> Option<&'static str> {
+    Some(match table {
+        "manuscript_branches" | "branch_working_state" => "不是当前在用的分支",
+        "manuscript_entry_positions" => "只带每本书最后一次读到的位置",
+        "manuscript_block_sources"
+        | "manuscript_import_lineage"
+        | "word_manuscript_source_segments" => "只有算成一稿的版本带原件里的位置",
+        "import_fidelity_reviews"
+        | "import_fidelity_categories"
+        | "import_fidelity_choices"
+        | "import_degradation_decisions" => "只有算成一稿的收稿带导入时的格式说明",
+        "content_objects" => "不是带过来的稿次原件的文件",
+        "word_revision_sources" => "原件已按原件清单登记，这条记录只在原件里",
+        "word_revision_imports" => "这次读法没有成为一稿",
+        "word_import_mark_sources"
+        | "proposal_change_items"
+        | "proposal_atomic_groups"
+        | "proposal_decision_reasons"
+        | "proposal_decision_feedback" => "所属的标记或处置没有带过来",
+        "standard_tables" => "自带的表没改过也没停用，新版照用自带的",
+        "backup_preferences" => "只带最后一次的开关",
+        "review_runs" => "里面没有可带的本书术语",
+        _ => return None,
+    })
 }
 
 /// 一本书以前导过、旧版里后来又多出来的。
@@ -147,6 +204,7 @@ impl Report {
             let key = format!("{stage}/{table}");
             // 这一阶段还没有导。
             let waiting = stage != "-" && stage != tally.stage;
+            let reason = if reused { ADDED_SINCE } else { NOWHERE };
             match action {
                 "留原件" => put(&mut one.kept, what, total),
                 _ if waiting => put(&mut one.kept, LATER, total),
@@ -155,11 +213,27 @@ impl Report {
                     one.kept = tally.kept.get(&key).cloned().unwrap_or_default();
                     one.unmapped = tally.lost.get(&key).cloned().unwrap_or_default();
                     let told = one.imported + sum(&one.kept) + sum(&one.unmapped);
-                    let reason = if reused { ADDED_SINCE } else { NOWHERE };
-                    put(&mut one.unmapped, reason, total.saturating_sub(told));
+                    let left = total
+                        .checked_sub(told)
+                        .ok_or_else(|| ImportError::miscounted(table))?;
+                    put(&mut one.unmapped, reason, left);
                 }
                 "重建" => one.rebuilt = total,
-                _ => one.merged = total,
+                _ => {
+                    let merged = tally.merged.get(&key);
+                    one.merged = merged.map_or(0, |rows| rows.len() as u64);
+                    for (why, rows) in tally.aside.get(&key).into_iter().flatten() {
+                        let not = |row: &&String| !merged.is_some_and(|all| all.contains(*row));
+                        put(&mut one.kept, why, rows.iter().filter(not).count() as u64);
+                    }
+                    let left = total
+                        .checked_sub(one.merged + sum(&one.kept))
+                        .ok_or_else(|| ImportError::miscounted(table))?;
+                    match left_over(table) {
+                        Some(why) => put(&mut one.kept, why, left),
+                        None => put(&mut one.unmapped, reason, left),
+                    }
+                }
             }
             categories.push(one);
         }

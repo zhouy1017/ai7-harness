@@ -94,7 +94,11 @@ impl ImportError {
                 "文件夹层级太深，路径超出了系统的限制。",
                 "请把旧版的数据文件夹复制到靠近盘符的位置再导。",
             ),
-            io::ErrorKind::PermissionDenied => Self::in_use(),
+            io::ErrorKind::PermissionDenied => Self::new(
+                "LEGACY_NO_ACCESS",
+                "有文件读不了或写不了：可能没有权限，也可能正被别的程序占着。",
+                "请先关掉旧版软件，确认能打开旧版的数据文件夹，再导一次。",
+            ),
             _ => Self::new(
                 "LEGACY_COPY_FAILED",
                 "抄旧库时出错了。原来的文件没有动过。",
@@ -121,28 +125,74 @@ fn long_path(error: &io::Error) -> bool {
         || (cfg!(windows) && error.raw_os_error() == Some(206))
 }
 
+/// 磁盘满、读写失败时数据库给的主错误码。
+pub(super) const SQLITE_IOERR: i32 = 10;
+pub(super) const SQLITE_FULL: i32 = 13;
+
+/// 错误里带的数据库错误码的主码。
+pub(super) fn sqlite_code(error: &ServiceError) -> Option<i32> {
+    let code = error.detail.as_deref()?.strip_prefix("sqlite ")?;
+    code.parse::<i32>().ok().map(|code| code & 0xff)
+}
+
+fn disk_low() -> ImportError {
+    ImportError::new(
+        "LEGACY_DISK_LOW",
+        "磁盘空间不够，导入停下来了。",
+        "请腾出空间再导一次，会接着上次做。",
+    )
+}
+
+fn write_failed() -> ImportError {
+    ImportError::new(
+        "LEGACY_WRITE_FAILED",
+        "读写磁盘时出错了，导入停下来了。旧库没有动过。",
+        "请再导一次，会接着上次做。",
+    )
+}
+
+impl ImportError {
+    pub(super) fn unfinished_book() -> Self {
+        Self::new(
+            "LEGACY_BOOK_UNFINISHED",
+            "有一本书上次没有建完，导入停下来了。",
+            "请重启本软件，再导一次。",
+        )
+    }
+
+    pub(super) fn miscounted(table: &str) -> Self {
+        Self {
+            detail: Some(table.to_owned()),
+            ..Self::new(
+                "LEGACY_COUNT_MISMATCH",
+                "对账的数对不上，这份报告不能信。旧库没有动过。",
+                "请联系技术支持。",
+            )
+        }
+    }
+}
+
 impl From<rusqlite::Error> for ImportError {
     fn from(error: rusqlite::Error) -> Self {
         // 错误说明里可能引用稿件文字，只留数据库的错误码。
         let code = error.sqlite_error().map(|error| error.extended_code);
-        Self::corrupt(format!("sqlite {code:?}"))
+        let mut this = match code.map(|code| code.get() & 0xff) {
+            Some(SQLITE_FULL) => disk_low(),
+            Some(SQLITE_IOERR) => write_failed(),
+            _ => return Self::corrupt(format!("sqlite {code:?}")),
+        };
+        this.detail = code.map(|code| format!("sqlite {code}"));
+        this
     }
 }
 
 impl From<ServiceError> for ImportError {
     fn from(error: ServiceError) -> Self {
-        let mut this = match error.kind {
-            ErrorKind::StorageFailed(StorageFailed::DiskLow { .. }) => Self::new(
-                "LEGACY_DISK_LOW",
-                "磁盘空间不够，导入停下来了。",
-                "请腾出空间再导一次，会接着上次做。",
-            ),
-            _ => Self::new(
-                "LEGACY_WRITE_FAILED",
-                "写新库时出错了，导入停下来了。旧库没有动过。",
-                "请再导一次，会接着上次做。",
-            ),
-        };
+        let full = matches!(
+            error.kind,
+            ErrorKind::StorageFailed(StorageFailed::DiskLow { .. })
+        ) || sqlite_code(&error) == Some(SQLITE_FULL);
+        let mut this = if full { disk_low() } else { write_failed() };
         this.detail = error.detail;
         this
     }

@@ -70,7 +70,7 @@ impl Blocks {
         }
         // 一级标题开一章。
         let chapter = (kind == "heading" && level == 1).then(|| Chapter {
-            id: map::id(book.source(), "chapters", block),
+            id: map::own_id(book.source(), "chapters", block),
             title: None,
         });
         Some(Paragraph {
@@ -106,9 +106,13 @@ impl Blocks {
         if lost > 0 {
             tally.lost("working_blocks", "这一段读不出来", lost);
         }
-        let told = book
+        let state = book
             .old
-            .rows("branch_working_state", "WHERE branch_id = ?1", [branch])?
+            .rows("branch_working_state", "WHERE branch_id = ?1", [branch])?;
+        for row in &state {
+            tally.merged("branch_working_state", &row.key());
+        }
+        let told = state
             .first()
             .and_then(|state| state.int("total_graphemes"))
             .filter(|&told| told > 0);
@@ -146,16 +150,27 @@ impl Blocks {
         Ok(())
     }
 
-    /// 旧库只记了哪段和哪段拆过、并过，没记位置，位置留空。撤销掉的不算。
-    pub(super) fn seams(&self, book: &Book<'_>, write: &mut Write<'_>) -> Result<(), ImportError> {
+    /// 旧库只记了哪段和哪段拆过、并过，没记位置，位置留空。
+    ///
+    /// 撤销掉的不算。返稿、恢复、崩溃后接着做都会把旧的操作记成“已被替换”，它拆并的结果常常还在：
+    /// 两边的段落和现在的正文对得上的照带，对不上的留在原件里。
+    pub(super) fn seams(
+        &self,
+        book: &Book<'_>,
+        write: &mut Write<'_>,
+        current: &[Paragraph],
+        tally: &mut Tally,
+    ) -> Result<(), ImportError> {
         let Some((manuscript, _)) = &book.old_manuscript else {
             return Ok(());
         };
+        let there: std::collections::HashSet<_> = current.iter().map(|one| one.id).collect();
         let rows = book.old.rows(
             "manuscript_block_lineage",
             "WHERE block_id IN (SELECT block_id FROM manuscript_blocks WHERE manuscript_id = ?1)",
             [manuscript],
         )?;
+        let table = "manuscript_block_lineage";
         let mut ordered = Vec::new();
         for row in rows {
             let group = book.old.rows(
@@ -164,23 +179,31 @@ impl Blocks {
                 [row.text("command_group_id")],
             )?;
             let group = group.first();
-            if group.is_some_and(|group| group.text("status") != "applied") {
-                continue;
-            }
+            let status = group.map_or("applied", |group| group.text("status"));
             let order = group.and_then(|group| group.int("ordinal"));
             let at = group.and_then(|group| book.old.seconds(group.get("created_at")));
-            ordered.push((order, at, row));
+            ordered.push((order, at, status.to_owned(), row));
         }
         ordered.sort_by_key(|(order, ..)| *order);
-        for (_, at, row) in ordered {
+        for (_, at, status, row) in ordered {
             let kind = match row.text("relation") {
                 "split-from" => "split",
                 "merged-into" => "merge",
                 _ => continue,
             };
             let (block, related) = (row.text("block_id"), row.text("related_block_id"));
+            let (kept, other) = (self.id(book, related), self.id(book, block));
+            let still = there.contains(&kept) && there.contains(&other) == (kind == "split");
+            if status == "undone" {
+                tally.aside(table, "撤销掉的拆分和合并", &row.key());
+                continue;
+            }
+            if status != "applied" && !still {
+                tally.aside(table, "后来的改稿换掉了，和现在的段落对不上", &row.key());
+                continue;
+            }
             let old = format!("{block}|{}", row.text("command_group_id"));
-            let id = map::new_id(book.source(), "manuscript_block_lineage", &old);
+            let id = map::new_id(book.source(), table, &old);
             write
                 .execute(
                     "INSERT INTO seams (id, manuscript, kind, source, kept_paragraph,
@@ -190,12 +213,13 @@ impl Blocks {
                         id,
                         book.manuscript.to_string(),
                         kind,
-                        self.id(book, related).to_string(),
-                        self.id(book, block).to_string(),
+                        kept.to_string(),
+                        other.to_string(),
                         at
                     ],
                 )
                 .map_err(not_written)?;
+            tally.merged(table, &row.key());
         }
         Ok(())
     }
