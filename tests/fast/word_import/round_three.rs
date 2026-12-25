@@ -1,5 +1,6 @@
 //! 第二轮复核指出的：真章节被当成目录、修订里的字丢掉、只有编号的章、切口上的记号、长值成倍抄写。
 
+use super::marked;
 use ai7_docx::{
     import::{self, ImportRefused as Refused, RevisionChoice},
     model::Anchor,
@@ -242,6 +243,40 @@ fn books_and_contents_lists_of_many_shapes() {
             ],
             two,
         ),
+        (
+            "目录里有一行和正文对不上",
+            after(&[
+                "目录",
+                "序（王某某）",
+                "第一章 入山",
+                "第二章 寻泉",
+                "序",
+                "序文。",
+            ]),
+            &["序（王某某）", "序", "第一章 入山", "第二章 寻泉"],
+        ),
+        (
+            "目录里有一章改过名",
+            after(&["目录", "第一章 旧名", "第二章 寻泉"]),
+            &["第一章 旧名", "第一章 入山", "第二章 寻泉"],
+        ),
+        (
+            "目录后面紧接一个没列的楔子",
+            plain(&[
+                "目录",
+                "第一章",
+                "第二章",
+                "楔子",
+                "第一节",
+                "文。",
+                "第一章",
+                "第一节",
+                "文。",
+                "第二章",
+                "文。",
+            ]),
+            &["楔子", "第一章", "第二章"],
+        ),
     ];
     let wrong: Vec<_> = cases
         .iter()
@@ -271,7 +306,7 @@ fn inserted_text_that_was_then_moved_is_not_lost() {
         run("前"),
         inserted(moved("moveFrom", &run("新字")))
     )) + &p(&format!("{}{}", moved("moveTo", &run("新字")), run("后")));
-    let stored = read(&body, &[]).manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&read(&body, &[]));
     let added: String = stored
         .suggestions
         .iter()
@@ -283,7 +318,7 @@ fn inserted_text_that_was_then_moved_is_not_lost() {
     let mixed = format!("{}{}", run("旧"), inserted(run("新")));
     let body = p(&format!("{}{}", run("前"), moved("moveFrom", &mixed)))
         + &p(&format!("{}{}", moved("moveTo", &run("旧新")), run("后")));
-    let stored = read(&body, &[]).manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&read(&body, &[]));
     let texts: Vec<_> = stored.paragraphs.iter().map(|one| &*one.text).collect();
     assert_eq!(texts, ["前旧", "后"]);
     let changes: Vec<_> = stored
@@ -331,7 +366,7 @@ fn a_deleted_number_only_heading_leaves_a_trace() {
         .map(|one| one.title)
         .collect();
     assert_eq!(titles, ["第一章", "第二章"]);
-    let stored = preview.manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&preview);
     assert_eq!(stored.paragraphs.len(), 5);
     assert_eq!(stored.paragraphs[2].text, "");
     let notes: Vec<_> = stored
@@ -455,6 +490,6 @@ fn a_few_comments_over_a_long_book_are_accepted() {
     let line = p(&run(&"天还没有亮，船就已经出了港口。".repeat(4)));
     let body = p(&starts) + &line.repeat(20_000) + &p(&ends);
     let preview = read(&body, &[("comments", &comments)]);
-    let stored = preview.manuscript(RevisionChoice::AsMarks);
+    let stored = marked(&preview);
     assert_eq!(stored.comments.len(), 200_000);
 }

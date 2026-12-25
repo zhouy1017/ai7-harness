@@ -3,6 +3,7 @@
 //!
 //! 旧版 .doc 没法这样对：`old_doc.rs` 把它的正文、脚注、尾注、批注逐字对着生成它的脚本。
 
+use super::marked;
 use std::io::{Cursor, Read};
 
 use ai7_docx::{
@@ -181,7 +182,7 @@ fn check(name: &str, file: &[u8]) {
     assert_eq!(clean.paragraphs.len(), count, "{name}：段数");
     each_paragraph(name, &into.paragraphs, &clean.paragraphs);
 
-    let marked = preview.manuscript(RevisionChoice::AsMarks);
+    let marked = marked(&preview);
     let original = source(file, Keep::Original);
     assert_eq!(stored(&marked.paragraphs), original.text, "{name}：底稿");
     each_paragraph(name, &marked.paragraphs, &original.paragraphs);
@@ -258,7 +259,7 @@ fn revised_paragraphs_keep_every_character() {
         let file = docx(&body);
         check(name, &file);
         let preview = import::open(name, &file).unwrap();
-        let marked = preview.manuscript(RevisionChoice::AsMarks);
+        let marked = marked(&preview);
         let texts: Vec<_> = marked.paragraphs.iter().map(|one| &*one.text).collect();
         assert!(texts == paragraphs, "{name}：分段不对");
         let found: Vec<_> = marked
@@ -342,7 +343,7 @@ fn a_million_character_book_opens() {
     let opened = started.elapsed();
     let summary = preview.summary(import_id());
     let summed = started.elapsed();
-    let manuscript = preview.manuscript(RevisionChoice::AsMarks);
+    let manuscript = marked(&preview);
     println!(
         "{} 字，XML {} MB，读 {opened:?}，到总账 {summed:?}，到稿件 {:?}",
         summary.characters,

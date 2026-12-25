@@ -5,12 +5,13 @@ mod hostile;
 mod nothing_lost;
 mod old_doc;
 mod preview;
+mod round_four;
 mod round_three;
 mod round_two;
 
 use std::{fs, path::PathBuf};
 
-use ai7_docx::import::{self, ImportRefused, Preview};
+use ai7_docx::import::{self, ImportRefused, Manuscript, Preview, RevisionChoice};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -22,6 +23,27 @@ fn sample(path: &str) -> Vec<u8> {
 
 fn open(name: &str) -> Result<Preview, ImportRefused> {
     import::open(name, &sample(&format!("tests/fixtures09/word/{name}")))
+}
+
+/// 转为建议的稿子。每一处建议：底稿里它盖住的字就是它引的原文。
+fn marked(preview: &Preview) -> Manuscript {
+    let stored = preview.manuscript(RevisionChoice::AsMarks);
+    for one in &stored.suggestions {
+        let text = stored.paragraphs[one.paragraph].text.encode_utf16();
+        let under: Vec<u16> = text
+            .skip(one.start as usize)
+            .take((one.end - one.start) as usize)
+            .collect();
+        let under = String::from_utf16_lossy(&under);
+        assert!(
+            under == one.quote,
+            "建议盖住的字和引的原文对不上：第 {} 段 {}..{}",
+            one.paragraph,
+            one.start,
+            one.end
+        );
+    }
+    stored
 }
 
 fn import_id() -> ai7_protocol::ids::ImportId {

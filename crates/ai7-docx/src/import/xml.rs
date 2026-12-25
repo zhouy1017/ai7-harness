@@ -16,35 +16,32 @@ use super::ImportRefused;
 const MAX_DEPTH: usize = 256;
 const MAX_NODES: usize = 6_000_000;
 
-/// 读法会照抄的属性（编号、时间、署名、样式名、颜色、书签名这些）。一个值会跟着段落、
-/// 每一截字、每一条批注抄很多遍，所以读到的时候就限住长度，超了整份不导。
-/// 说明文字、链接提示、域指令、图形数据这些长的不照抄，不在此列。
-const COPIED: [&str; 24] = [
-    "id",
-    "val",
-    "author",
-    "date",
-    "name",
-    "styleId",
-    "paraId",
-    "paraIdParent",
-    "durableId",
-    "fill",
-    "color",
-    "char",
-    "type",
-    "embed",
-    "link",
-    "ilvl",
-    "numId",
-    "abstractNumId",
-    "Id",
-    "Type",
-    "ContentType",
-    "Extension",
-    "PartName",
-    "fldCharType",
-];
+/// 这个元素的这个属性，读法会不会照抄很多遍：编号、署名、时间跟着每一截字和每一段注文，
+/// 样式名、列表号、颜色跟着每一段、每一截。照抄的在读到时限住长度，超了整份不导；
+/// 别的属性（控件标签、图和表的说明这些）多长都行。
+fn copied(element: &str, attribute: &str) -> bool {
+    matches!(
+        (element, attribute),
+        (_, "w:id" | "w:author" | "w:date")
+            | ("w:style", "w:styleId")
+            | (
+                "w:pStyle" | "w:rStyle" | "w:name" | "w:numId" | "w:abstractNumId" | "w:color",
+                "w:val"
+            )
+            | ("w:shd", "w:fill")
+            | (
+                "w:bookmarkStart" | "w:moveFromRangeStart" | "w:moveToRangeStart",
+                "w:name"
+            )
+            | ("w:p", "w14:paraId")
+            | ("w16cid:commentId", "w16cid:durableId")
+            | (
+                "a:blip" | "v:imagedata" | "o:OLEObject",
+                "r:embed" | "r:id" | "r:link"
+            )
+            | ("Default" | "Override", "ContentType")
+    )
+}
 
 #[derive(Debug)]
 pub(super) struct Element {
@@ -166,18 +163,23 @@ impl Prefixes {
                 }
                 continue;
             }
-            let local = key.rsplit(':').next().unwrap_or(key);
-            if COPIED.contains(&local) && value.chars().nth(super::read::MAX_NAME).is_some() {
-                return Err(ImportRefused::TooMuch);
-            }
             raw.push((key.to_string(), value.into_owned()));
         }
+        let name = self.name(tag.name().as_ref(), true);
+        let attrs: Vec<(String, String)> = raw
+            .into_iter()
+            .map(|(key, value)| (self.name(&key, false), value))
+            .collect();
+        let long = |value: &str| value.chars().nth(super::read::MAX_NAME).is_some();
+        if attrs
+            .iter()
+            .any(|(key, value)| copied(&name, key) && long(value))
+        {
+            return Err(ImportRefused::TooMuch);
+        }
         Ok(Element {
-            name: self.name(tag.name().as_ref(), true),
-            attrs: raw
-                .into_iter()
-                .map(|(key, value)| (self.name(&key, false), value))
-                .collect(),
+            name,
+            attrs,
             children: Vec::new(),
             bytes: start..start,
         })
