@@ -95,7 +95,7 @@ impl DataDir {
     }
 
     /// 再写 `bytes` 字节以后，磁盘还留得下该留的。写大文件以前先问。
-    pub(crate) fn check_room(&self, bytes: u64) -> Result<(), ServiceError> {
+    pub fn check_room(&self, bytes: u64) -> Result<(), ServiceError> {
         files::check_room(&self.path, self.low_water.saturating_add(bytes))
     }
 
