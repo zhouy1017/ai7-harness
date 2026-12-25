@@ -349,6 +349,8 @@ test.describe("组字", () => {
 /** 种子。同一个种子每次按的键都一样；断开和存盘的先后每次不同，结果应该一样。 */
 for (const seed of [201_004, 201_005, 201_006]) {
   test(`随便按一通键，编辑器和服务总是一样（${seed}）`, async ({ page }) => {
+    // 一百五十步，再全撤、全重做，快机器也要十几秒。
+    test.slow();
     const random = numbers(seed);
     await page.evaluate(() => (window.service.delay = 15));
     await caret(page, 2, "end");
