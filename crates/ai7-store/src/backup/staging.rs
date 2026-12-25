@@ -1,12 +1,16 @@
 //! 取快照，在临时目录里做出要装包的库。
 
 use std::{
-    fs,
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use ai7_protocol::{error::ServiceError, ids::BookId};
+use ai7_protocol::{
+    error::{ErrorKind, ServiceError, StorageFailed},
+    ids::BookId,
+};
 use rusqlite::{
     Connection, OpenFlags,
     backup::{Backup, StepResult},
@@ -14,11 +18,14 @@ use rusqlite::{
     types::Value,
 };
 
-use super::{Included, LEGACY_DIR, Omitted, On, Scope, Step, book_missing, no_such_book, report};
+use super::{
+    Damage, Included, LEGACY_DIR, Omitted, On, Scope, Step, Titled, Why, no_such_book, report,
+};
 use crate::{
     digest, files, history,
     migrate::{self, BOOK, Format, LIBRARY, Target},
     not_written, parse,
+    queue::DataDir,
     shelf::Shelf,
     unreadable,
 };
@@ -148,6 +155,7 @@ const COPY_PAGES: i32 = 1024;
 pub(super) struct Staged {
     pub scope: Scope,
     pub books: Vec<Included>,
+    pub missing: Vec<Damage>,
     pub omitted: Vec<Omitted>,
     /// 包里的名字和现在文件在哪，按包里的次序。
     pub files: Vec<(String, PathBuf)>,
@@ -166,7 +174,6 @@ impl Staged {
                 continue;
             };
             // 不为记这一行给每本书开一个写线程、一直开着。单独一条语句，和写线程排队。
-            book_missing(book, shelf.dir())?;
             open(&shelf.dir().book(book), OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .and_then(|connection| {
                     connection.execute_batch(
@@ -188,16 +195,78 @@ struct Snapshot {
     seq: i64,
 }
 
+/// 一个库做不下去的原因。
+enum Fault {
+    /// 是这个库本身坏了。带着的错误给不能跳过它的场合用。
+    Damaged(Why, ServiceError),
+    /// 别的原因，整个备份都做不下去。
+    Failed(ServiceError),
+}
+
+impl Fault {
+    fn error(self) -> ServiceError {
+        match self {
+            Self::Damaged(_, error) | Self::Failed(error) => error,
+        }
+    }
+}
+
+impl From<ServiceError> for Fault {
+    fn from(error: ServiceError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// 数据库自己说内容不对，还是别的原因（盘满、打开的文件太多）。
+fn why_damaged(error: &rusqlite::Error) -> Option<Why> {
+    use rusqlite::{Error, ErrorCode, ffi};
+    match error {
+        Error::SqliteFailure(failure, _) | Error::SqlInputError { error: failure, .. } => {
+            match failure.code {
+                ErrorCode::NotADatabase => Some(Why::Unreadable),
+                ErrorCode::DatabaseCorrupt => Some(Why::Corrupt),
+                // 少表少列之类。
+                _ => (failure.extended_code.get() == ffi::SQLITE_ERROR).then_some(Why::Corrupt),
+            }
+        }
+        Error::InvalidColumnType(..) | Error::FromSqlConversionFailure(..) => Some(Why::Corrupt),
+        Error::QueryReturnedNoRows => Some(Why::Corrupt),
+        _ => None,
+    }
+}
+
+/// 读源库时出的错。数据库没说坏，文件本身又读得出来的，不算这本书坏了：
+/// 不然同意“备份其余的”会把好书也丢下。
+fn source_fault(path: &Path, error: rusqlite::Error) -> Fault {
+    let why = why_damaged(&error).or_else(|| {
+        let read = fs::File::open(path).and_then(|mut file| io::copy(&mut file, &mut io::sink()));
+        read.is_err_and(|error| !too_many_open(&error))
+            .then_some(Why::Unreadable)
+    });
+    match why {
+        Some(why) => Fault::Damaged(why, unreadable(error)),
+        None => Fault::Failed(unreadable(error)),
+    }
+}
+
+fn too_many_open(error: &io::Error) -> bool {
+    let codes: &[i32] = if cfg!(windows) { &[4] } else { &[23, 24] };
+    error
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
+}
+
 fn open(path: &Path, access: OpenFlags) -> rusqlite::Result<Connection> {
     let connection = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     connection.busy_timeout(Duration::from_secs(30))?;
     Ok(connection)
 }
 
-fn snapshot(path: PathBuf, format: &Format) -> Result<Snapshot, ServiceError> {
-    let connection = open(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(unreadable)?;
+fn snapshot(path: PathBuf, format: &Format) -> Result<Snapshot, Fault> {
+    let fault = |error| source_fault(&path, error);
+    let connection = open(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(fault)?;
     // 事务里第一次读的时候定下快照。
-    connection.execute_batch("BEGIN").map_err(unreadable)?;
+    connection.execute_batch("BEGIN").map_err(fault)?;
     let (application_id, version): (i32, u32) = connection
         .query_row(
             "SELECT (SELECT application_id FROM pragma_application_id),
@@ -205,14 +274,65 @@ fn snapshot(path: PathBuf, format: &Format) -> Result<Snapshot, ServiceError> {
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .map_err(unreadable)?;
-    super::package::known_format(application_id, version, format)?;
-    let seq = history::last_seq(&connection).map_err(unreadable)?;
+        .map_err(fault)?;
+    super::package::known_format(application_id, version, format).map_err(|error| {
+        // 更新的软件存的不算坏，不能跳过。
+        if application_id == format.application_id {
+            Fault::Failed(error)
+        } else {
+            Fault::Damaged(Why::Unreadable, error)
+        }
+    })?;
+    let seq = history::last_seq(&connection).map_err(fault)?;
     Ok(Snapshot {
         connection,
         path,
         seq,
     })
+}
+
+/// 一本书的快照，连同它用着的原件。
+fn book_snapshot(dir: &DataDir, book: BookId) -> Result<(Snapshot, Vec<digest::Hash>), Fault> {
+    let path = dir.book(book);
+    if !path.is_file() {
+        let error = ErrorKind::StorageFailed(StorageFailed::BookMissing).into();
+        return Err(Fault::Damaged(Why::Missing, error));
+    }
+    let snapshot = snapshot(path, &BOOK)?;
+    let fault = |error| source_fault(&snapshot.path, error);
+    let id: String = snapshot
+        .connection
+        .query_row("SELECT id FROM store_identity", [], |row| row.get(0))
+        .map_err(fault)?;
+    // 文件被换过名字，里面是另一本书：不能装进这本书的包。
+    if id != book.to_string() {
+        let error = ErrorKind::StorageFailed(StorageFailed::UnknownFormat).into();
+        return Err(Fault::Damaged(Why::Unreadable, error));
+    }
+    let originals = snapshot
+        .connection
+        .prepare(
+            "SELECT original FROM sources
+             UNION SELECT converted FROM sources WHERE converted IS NOT NULL",
+        )
+        .and_then(|mut query| {
+            query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(fault)?;
+    Ok((snapshot, originals))
+}
+
+/// 抄出一本书的库，核完整。
+fn book_copy(book: &Snapshot, to: &Path, on: &mut On<'_>, progress: Step) -> Result<(), Fault> {
+    let copy = copy(book, to, on, progress)?;
+    // 要在压缩以前核：压缩会重建索引，把坏处盖掉。
+    migrate::check(&copy).map_err(|error| match why_damaged(&error) {
+        Some(why) => Fault::Damaged(why, unreadable(error)),
+        None => Fault::Failed(not_written(error)),
+    })?;
+    Ok(finish(copy, book.seq)?)
 }
 
 /// 取快照，做出临时副本。`destination` 是包要写到的目录，用来先查空间。
@@ -228,7 +348,7 @@ pub(super) fn take(
     // 占住本社库的写锁，各个读事务开好就放开。这中间编辑书稿不受影响。
     let lock = open(&dir.library(), OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(not_written)?;
     lock.execute_batch("BEGIN IMMEDIATE").map_err(not_written)?;
-    let library = snapshot(dir.library(), &LIBRARY)?;
+    let library = snapshot(dir.library(), &LIBRARY).map_err(Fault::error)?;
     let only = match scope {
         Scope::Library => None,
         Scope::Book { book } => Some(book.to_string()),
@@ -248,45 +368,37 @@ pub(super) fn take(
     if only.is_some() && listed.is_empty() {
         return Err(no_such_book());
     }
-    let mut books = Vec::new();
-    let mut snapshots = Vec::new();
+    let mut titles = BTreeMap::new();
+    let mut good = Vec::new();
+    let mut broken = BTreeMap::new();
+    // 书库里记着用过的原件：一定要在。
+    let mut used = Vec::new();
     for (id, title, state) in listed {
         let id: BookId = parse(&id)?;
-        book_missing(id, dir)?;
-        let book = snapshot(dir.book(id), &BOOK)?;
-        // 文件被换过名字，里面是另一本书：不能装进这本书的包。
-        if crate::queue::identity(&book.connection)? != id.to_string() {
-            return Err(ai7_protocol::error::ErrorKind::StorageFailed(
-                ai7_protocol::error::StorageFailed::UnknownFormat,
-            )
-            .into());
+        titles.insert(id, title.clone());
+        match book_snapshot(dir, id) {
+            Ok((snapshot, originals)) => {
+                used.extend(originals.into_iter().map(|hash| (hash, id)));
+                good.push((Included { id, title, state }, snapshot));
+            }
+            // 单书包缺了这本书就什么也不剩。
+            Err(Fault::Damaged(why, _)) if only.is_none() => {
+                broken.insert(id, why);
+            }
+            Err(fault) => return Err(fault.error()),
         }
-        books.push(Included { id, title, state });
-        snapshots.push((id, book));
     }
     drop(lock);
     report(on, Step::Snapshot)?;
 
-    let originals = originals(dir, &library.connection, only.as_deref(), &snapshots)?;
-    let legacy = match scope {
-        Scope::Library => legacy(data)?,
-        Scope::Book { .. } => Vec::new(),
-    };
-
-    // 临时副本和压缩数据库时各占一份；包里最多和原文件一样大。
     let databases: u64 = std::iter::once(&library)
-        .chain(snapshots.iter().map(|(_, book)| book))
+        .chain(good.iter().map(|(_, book)| book))
         .map(|one| size_with_log(&one.path))
         .sum();
-    let others: u64 = originals
-        .iter()
-        .chain(&legacy)
-        .map(|(_, path)| fs::metadata(path).map_or(0, |file| file.len()))
-        .sum();
+    // 临时副本和压缩数据库时各占一份。
     dir.check_room(2 * databases)?;
-    files::check_room(destination, databases + others)?;
 
-    let total = 1 + snapshots.len() as u32;
+    let total = 1 + good.len() as u32;
     let mut files = Vec::new();
     let mut sources = vec![(None, library.seq)];
     let staged = staging.join("library.sqlite");
@@ -298,29 +410,108 @@ pub(super) fn take(
     report(on, Step::Copied { done: 1, total })?;
 
     fs::create_dir(staging.join("books")).map_err(files::failed)?;
-    for (done, (id, book)) in (2..).zip(snapshots) {
+    let mut books = Vec::new();
+    for (done, (included, book)) in (2..).zip(good) {
+        let id = included.id;
         let name = format!("books/{id}.sqlite");
         let staged = staging.join("books").join(format!("{id}.sqlite"));
-        let copy = copy(
-            &book,
-            &staged,
-            on,
-            Step::Copied {
-                done: done - 1,
-                total,
-            },
-        )?;
-        finish(copy, book.seq)?;
-        files.push((name, staged));
-        sources.push((Some(id), book.seq));
+        let progress = Step::Copied {
+            done: done - 1,
+            total,
+        };
+        match book_copy(&book, &staged, on, progress) {
+            Ok(()) => {
+                files.push((name, staged));
+                sources.push((Some(id), book.seq));
+                books.push(included);
+            }
+            Err(Fault::Damaged(why, _)) if only.is_none() => {
+                broken.insert(id, why);
+            }
+            Err(fault) => return Err(fault.error()),
+        }
         report(on, Step::Copied { done, total })?;
     }
-    files.extend(originals);
-    files.extend(legacy);
+
+    let titled = |id: BookId| Titled {
+        id,
+        title: titles[&id].clone(),
+    };
+    let mut missing: Vec<Damage> = broken
+        .iter()
+        .map(|(&id, &why)| Damage::Book {
+            book: titled(id),
+            why,
+        })
+        .collect();
+
+    // 每份原件：一定要在吗，哪些书用着。
+    let mut wanted: BTreeMap<digest::Hash, (bool, BTreeSet<BookId>)> = BTreeMap::new();
+    let registered: Vec<(digest::Hash, String)> = library
+        .connection
+        .prepare("SELECT original, book FROM original_uses")
+        .and_then(|mut query| {
+            query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(unreadable)?;
+    for (hash, id) in registered {
+        let id: BookId = parse(&id)?;
+        if titles.contains_key(&id) {
+            let one = wanted.entry(hash).or_default();
+            // 书库坏了就不知道它用没用上，登记了的都当要有。
+            one.0 |= broken.contains_key(&id);
+            one.1.insert(id);
+        }
+    }
+    for (hash, id) in used {
+        let one = wanted.entry(hash).or_default();
+        one.0 = true;
+        one.1.insert(id);
+    }
+    let mut others = 0;
+    for (hash, (needed, users)) in wanted {
+        let path = dir.original(&hash);
+        let name = path.file_name().expect("原件有名字").to_string_lossy();
+        let why = if !path.is_file() {
+            // 只登记了、文件还没放好的（断在导入半路），本来就没有。
+            if !needed {
+                continue;
+            }
+            Why::Missing
+        } else {
+            match files::hash(&path) {
+                Ok(found) if found == hash => {
+                    others += fs::metadata(&path).map_err(files::failed)?.len();
+                    files.push((format!("originals/{name}"), path.clone()));
+                    continue;
+                }
+                Ok(_) => Why::DigestMismatch,
+                Err(error) if too_many_open(&error) => return Err(files::failed(error)),
+                Err(_) => Why::Unreadable,
+            }
+        };
+        missing.push(Damage::Original {
+            sha256: name.into_owned(),
+            books: users.into_iter().map(titled).collect(),
+            why,
+        });
+    }
+
+    if only.is_none() {
+        for (name, path) in legacy(data)? {
+            others += fs::metadata(&path).map_err(files::failed)?.len();
+            files.push((name, path));
+        }
+    }
+    // 包里最多和原文件一样大。
+    files::check_room(destination, databases + others)?;
 
     Ok(Staged {
         scope,
         books,
+        missing,
         omitted: match scope {
             Scope::Library => vec![Omitted::LocalSettings, Omitted::ServiceRuns],
             Scope::Book { .. } => vec![
@@ -346,20 +537,21 @@ fn size_with_log(path: &Path) -> u64 {
 }
 
 /// 从快照抄成一个文件。读事务开着，别处的写入不会让它重来。
-fn copy(
-    from: &Snapshot,
-    to: &Path,
-    on: &mut On<'_>,
-    progress: Step,
-) -> Result<Connection, ServiceError> {
+fn copy(from: &Snapshot, to: &Path, on: &mut On<'_>, progress: Step) -> Result<Connection, Fault> {
     let mut copy = Connection::open(to).map_err(not_written)?;
     let backup = Backup::new(&from.connection, &mut copy).map_err(not_written)?;
     loop {
-        match backup.step(COPY_PAGES).map_err(not_written)? {
+        let step = backup
+            .step(COPY_PAGES)
+            .map_err(|error| match why_damaged(&error) {
+                Some(why) => Fault::Damaged(why, unreadable(error)),
+                None => Fault::Failed(not_written(error)),
+            })?;
+        match step {
             StepResult::Done => break,
             StepResult::More => report(on, progress)?,
             // 快照上读，临时文件只有我们在写，不该忙。
-            _ => return Err(files::failed(std::io::ErrorKind::ResourceBusy.into())),
+            _ => return Err(files::failed(io::ErrorKind::ResourceBusy.into()).into()),
         }
     }
     drop(backup);
@@ -384,7 +576,7 @@ fn whole_library(
     on: &mut On<'_>,
     total: u32,
 ) -> Result<(), ServiceError> {
-    let copy = copy(library, to, on, Step::Copied { done: 0, total })?;
+    let copy = copy(library, to, on, Step::Copied { done: 0, total }).map_err(Fault::error)?;
     digest::register(&copy).map_err(not_written)?;
     // 没建完的书没有书库文件，它的登记不带走。
     copy.execute_batch(
@@ -467,51 +659,6 @@ fn one_book(
     finish(copy, library.seq)
 }
 
-/// 要带的 Word 原件。书库里记着用过的一定要在；只在本社库登记、文件还没放好的跳过。
-fn originals(
-    dir: &crate::queue::DataDir,
-    library: &Connection,
-    only: Option<&str>,
-    books: &[(BookId, Snapshot)],
-) -> Result<Vec<(String, PathBuf)>, ServiceError> {
-    let hashes = |connection: &Connection, sql: &str, book: Option<&str>| {
-        connection.prepare(sql).and_then(|mut query| {
-            let params = params_from_iter(book);
-            query
-                .query_map(params, |row| row.get::<_, digest::Hash>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-    };
-    let mut wanted = std::collections::BTreeMap::new();
-    let registered = match only {
-        None => {
-            "SELECT original FROM original_uses JOIN books ON books.id = original_uses.book
-                 WHERE books.state <> 'preparing'"
-        }
-        Some(_) => "SELECT original FROM original_uses WHERE book = ?1",
-    };
-    for hash in hashes(library, registered, only).map_err(unreadable)? {
-        wanted.insert(hash, false);
-    }
-    for (_, book) in books {
-        let used = "SELECT original FROM sources
-                    UNION SELECT converted FROM sources WHERE converted IS NOT NULL";
-        for hash in hashes(&book.connection, used, None).map_err(unreadable)? {
-            wanted.insert(hash, true);
-        }
-    }
-    Ok(wanted
-        .into_iter()
-        .filter_map(|(hash, needed)| {
-            let path = dir.original(&hash);
-            (needed || path.is_file()).then(|| {
-                let name = path.file_name().expect("原件有名字").to_string_lossy();
-                (format!("originals/{name}"), path.clone())
-            })
-        })
-        .collect())
-}
-
 /// `legacy/` 里的全部文件。链接不跟：它可能指到任何地方。
 fn legacy(data: &Path) -> Result<Vec<(String, PathBuf)>, ServiceError> {
     let mut found = Vec::new();
@@ -519,7 +666,7 @@ fn legacy(data: &Path) -> Result<Vec<(String, PathBuf)>, ServiceError> {
     while let Some((name, folder)) = folders.pop() {
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(files::failed(error)),
         };
         for entry in entries {
@@ -530,14 +677,14 @@ fn legacy(data: &Path) -> Result<Vec<(String, PathBuf)>, ServiceError> {
                 .into_string()
                 .ok()
                 .filter(|child| super::package::portable(child))
-                .ok_or_else(|| files::failed(std::io::ErrorKind::InvalidFilename.into()))?;
+                .ok_or_else(|| files::failed(io::ErrorKind::InvalidFilename.into()))?;
             let name = format!("{name}/{child}");
             if kind.is_dir() {
                 folders.push((name, entry.path()));
             } else if kind.is_file() {
                 found.push((name, entry.path()));
             } else {
-                return Err(files::failed(std::io::ErrorKind::InvalidInput.into()));
+                return Err(files::failed(io::ErrorKind::InvalidInput.into()));
             }
         }
     }

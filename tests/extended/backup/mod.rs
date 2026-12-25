@@ -7,7 +7,7 @@ use std::{fs, ops::ControlFlow, sync::Arc};
 
 use ai7_protocol::error::ErrorKind;
 use ai7_store::{
-    backup::{self, Scope},
+    backup::{self, IfDamaged, Scope},
     queue::DataDir,
     shelf::Shelf,
 };
@@ -34,7 +34,7 @@ fn every_changed_byte_fails_the_check() {
     });
     let package = dir.join("包");
     let go = &mut |_| ControlFlow::Continue(());
-    backup::write(&shelf, Scope::Library, &package, go).unwrap();
+    backup::write(&shelf, Scope::Library, &package, IfDamaged::Stop, go).unwrap();
     let good = fs::read(&package).unwrap();
     for at in 0..good.len() {
         let mut bad = good.clone();

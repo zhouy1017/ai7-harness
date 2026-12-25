@@ -11,7 +11,7 @@ use std::{
 
 use ai7_protocol::ids::BookId;
 use ai7_store::{
-    backup::{self, Scope},
+    backup::{self, IfDamaged, Scope},
     not_written,
     queue::DataDir,
     shelf::Shelf,
@@ -34,15 +34,22 @@ fn child() {
     };
     let dir = Path::new(&dir);
     let shelf = shelf(dir);
-    backup::write(&shelf, Scope::Library, &dir.join("包"), &mut |step| {
-        if format!("{step:?}") == at {
-            println!("\n停住了");
-            loop {
-                std::thread::park();
+    let package = dir.join("包");
+    backup::write(
+        &shelf,
+        Scope::Library,
+        &package,
+        IfDamaged::Stop,
+        &mut |step| {
+            if format!("{step:?}") == at {
+                println!("\n停住了");
+                loop {
+                    std::thread::park();
+                }
             }
-        }
-        ControlFlow::Continue(())
-    })
+            ControlFlow::Continue(())
+        },
+    )
     .unwrap();
     panic!("没有停在 {at}");
 }
@@ -88,7 +95,7 @@ pub fn killed(at: &str) {
     assert!(!package.exists(), "{at}：被杀以后不能有看似完整的包");
     let shelf = shelf(&dir);
     let go = &mut |_| ControlFlow::Continue(());
-    backup::write(&shelf, Scope::Library, &package, go).unwrap();
+    backup::write(&shelf, Scope::Library, &package, IfDamaged::Stop, go).unwrap();
     backup::verify(&package, go).unwrap();
     assert!(!dir.join("包.part").exists());
     assert!(!fs::exists(dir.join("data/staging")).unwrap());

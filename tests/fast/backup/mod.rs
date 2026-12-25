@@ -2,6 +2,7 @@
 //!
 //! 强杀在这里留一个代表，逐个步骤的和逐字节改动的在 `tests/extended/backup/`。
 
+mod damaged;
 mod hostile;
 mod kill;
 
@@ -19,11 +20,13 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{Cancelled, ErrorKind, StorageFailed},
+    error::{Cancelled, ErrorKind, ServiceError, StorageFailed},
     ids::BookId,
 };
 use ai7_store::{
-    backup::{self, BOOK_TABLES, LIBRARY_TABLES, Manifest, Omitted, Scope, Step},
+    backup::{
+        self, BOOK_TABLES, IfDamaged, LIBRARY_TABLES, Manifest, Omitted, Outcome, Scope, Step,
+    },
     migrate::{self, BOOK, LIBRARY},
     not_written,
     queue::{DataDir, Store},
@@ -147,7 +150,21 @@ impl Fixture {
     }
 
     fn write(&self, scope: Scope, to: &Path) -> Manifest {
-        backup::write(&self.shelf, scope, to, &mut |_| ControlFlow::Continue(())).unwrap()
+        match self.try_write(scope, to, IfDamaged::Stop).unwrap() {
+            Outcome::Written(manifest) => manifest,
+            Outcome::Damaged(damage) => panic!("不该有坏的：{damage:?}"),
+        }
+    }
+
+    fn try_write(
+        &self,
+        scope: Scope,
+        to: &Path,
+        if_damaged: IfDamaged,
+    ) -> Result<Outcome, ServiceError> {
+        backup::write(&self.shelf, scope, to, if_damaged, &mut |_| {
+            ControlFlow::Continue(())
+        })
     }
 
     fn package(&self) -> PathBuf {
@@ -402,23 +419,29 @@ fn editing_goes_on_and_each_database_is_from_one_moment() {
                 "SELECT CAST(text AS INTEGER) FROM paragraphs WHERE id = '左'",
             )
         };
-        backup::write(&fixture.shelf, Scope::Library, &package, &mut |step| {
-            if step == Step::Snapshot {
-                at_snapshot = count();
-                run(
-                    fixture.shelf.library(),
-                    "UPDATE books SET number = '快照以后'".into(),
-                );
-            }
-            if matches!(step, Step::Snapshot | Step::Copied { .. }) {
-                // 备份停在这里时，写入照样做得完。
-                let before = count();
-                run(&book, bump.to_owned());
-                assert!(count() > before);
-                during.push(step);
-            }
-            ControlFlow::Continue(())
-        })
+        backup::write(
+            &fixture.shelf,
+            Scope::Library,
+            &package,
+            IfDamaged::Stop,
+            &mut |step| {
+                if step == Step::Snapshot {
+                    at_snapshot = count();
+                    run(
+                        fixture.shelf.library(),
+                        "UPDATE books SET number = '快照以后'".into(),
+                    );
+                }
+                if matches!(step, Step::Snapshot | Step::Copied { .. }) {
+                    // 备份停在这里时，写入照样做得完。
+                    let before = count();
+                    run(&book, bump.to_owned());
+                    assert!(count() > before);
+                    during.push(step);
+                }
+                ControlFlow::Continue(())
+            },
+        )
         .unwrap();
         stop.store(true, Ordering::Relaxed);
     });
@@ -461,18 +484,26 @@ fn cancelling_at_any_step_leaves_the_old_package_and_nothing_else() {
         &fixture.shelf,
         Scope::Library,
         &fixture.package(),
+        IfDamaged::Stop,
         &mut seen,
     )
     .unwrap();
 
     for stop in steps.into_iter().filter(|step| *step != Step::Noted) {
-        let error = backup::write(&fixture.shelf, Scope::Library, &package, &mut |step| {
+        let cancel = &mut |step| {
             if step == stop {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
             }
-        })
+        };
+        let error = backup::write(
+            &fixture.shelf,
+            Scope::Library,
+            &package,
+            IfDamaged::Stop,
+            cancel,
+        )
         .unwrap_err();
         assert_eq!(
             error.kind,
@@ -486,36 +517,20 @@ fn cancelling_at_any_step_leaves_the_old_package_and_nothing_else() {
 }
 
 #[test]
-fn a_backup_that_cannot_be_complete_is_not_written() {
+fn a_backup_is_not_written_over_the_library_or_for_an_unknown_book() {
     let fixture = Fixture::new();
     let package = fixture.package();
-    let write = |to: &Path| {
-        backup::write(&fixture.shelf, Scope::Library, to, &mut |_| {
-            ControlFlow::Continue(())
-        })
-    };
     // 不许盖掉正在用的库。
-    assert!(write(&fixture.dir.join("library.sqlite")).is_err());
-
-    let original = fixture
-        .dir
-        .join("originals")
-        .join(hex(&sha256("自拟的共用原件".as_bytes())));
-    fs::write(&original, "坏掉的原件").unwrap();
-    assert!(write(&package).is_err());
-    fs::remove_file(&original).unwrap();
-    assert!(write(&package).is_err());
-    assert_eq!(fs::read_dir(package.parent().unwrap()).unwrap().count(), 0);
-
-    let error = backup::write(
-        &fixture.shelf,
-        Scope::Book {
-            book: BookId::random(),
-        },
-        &package,
-        &mut |_| ControlFlow::Continue(()),
+    let over = fixture.dir.join("library.sqlite");
+    assert!(
+        fixture
+            .try_write(Scope::Library, &over, IfDamaged::Stop)
+            .is_err()
     );
+    let book = BookId::random();
+    let error = fixture.try_write(Scope::Book { book }, &package, IfDamaged::BackUpTheRest);
     assert!(matches!(error.unwrap_err().kind, ErrorKind::NotFound(_)));
+    assert!(!package.exists());
 }
 
 #[test]
@@ -568,13 +583,10 @@ fn a_book_from_a_newer_program_is_not_packed() {
         .unwrap()
         .pragma_update(None, "user_version", 9999)
         .unwrap();
-    let error = backup::write(
-        &fixture.shelf,
-        Scope::Library,
-        &fixture.package(),
-        &mut |_| ControlFlow::Continue(()),
-    )
-    .unwrap_err();
+    // 更新的软件存的不算坏，同意了也不许丢下它。
+    let error = fixture
+        .try_write(Scope::Library, &fixture.package(), IfDamaged::BackUpTheRest)
+        .unwrap_err();
     assert!(matches!(
         error.kind,
         ErrorKind::StorageFailed(StorageFailed::NewerFormat { found: 9999, .. })

@@ -18,7 +18,7 @@ fn manifest(entries: Vec<Value>) -> Value {
         "package": "ai7-backup", "version": 1, "app": "0.9.0",
         "scope": { "kind": "library" }, "created_at": 0,
         "schema": { "library": 1, "book": 1 },
-        "books": [], "entries": entries, "omitted": [],
+        "books": [], "missing": [], "entries": entries, "omitted": [],
     })
 }
 
@@ -139,4 +139,20 @@ fn a_newer_package_is_refused_and_says_so() {
         other.kind,
         ErrorKind::StorageFailed(StorageFailed::UnknownFormat)
     );
+}
+
+#[test]
+fn what_is_absent_must_be_written_down_and_really_absent() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    let only = [("library.sqlite", DATA)];
+    // 清单说有这本书，库却不在。
+    let mut unsaid = manifest(vec![entry("library.sqlite", DATA)]);
+    unsaid["books"] = json!([{ "id": id, "title": "自拟", "state": "ready" }]);
+    refused(&unsaid, &only);
+    // 说缺了，其实在。
+    let file = format!("books/{id}.sqlite");
+    let mut present = with(&file);
+    present["books"] = unsaid["books"].clone();
+    present["missing"] = json!([{ "what": "book", "id": id, "title": "自拟", "why": "missing" }]);
+    refused(&present, &[only[0], (&file, DATA)]);
 }

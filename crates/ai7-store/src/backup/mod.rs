@@ -17,6 +17,11 @@
 //!
 //! 取同一时点的办法：占住本社库的写锁，把本社库和每本书的读事务都开好，马上放开。
 //! 书库不锁：本社库停着的时候，跨库的事只会“对方做了、来源还没标记”，重新送一遍就对上。
+//!
+//! 有书库或 Word 原件坏了，默认不写包，把坏的一次全列出来。编辑明确同意后备份其余的，
+//! 缺什么、为什么写在清单的 `missing` 里。缺了书库的书，本社库里的登记和它的好原件照样带着：
+//! 恢复后书目里仍有这本书，打开时报“它自己的文件不在”，不会悄悄少一本。
+//! 单书包里这本书自己的库坏了，直接失败。本社库坏了也直接失败。
 
 mod package;
 mod staging;
@@ -29,7 +34,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{Cancelled, ErrorKind, NotFound, ServiceError, StorageFailed},
+    error::{Cancelled, ErrorKind, NotFound, ServiceError},
     ids::BookId,
 };
 use serde::{Deserialize, Serialize};
@@ -84,7 +89,10 @@ pub struct Manifest {
     pub created_at: i64,
     /// 写包的程序认得的最新库格式号。包里的库不会比它新。
     pub schema: Schema,
+    /// 包里有书库的书。
     pub books: Vec<Included>,
+    /// 因为坏了没带上的。恢复时要照着告诉编辑。
+    pub missing: Vec<Damage>,
     pub entries: Vec<Entry>,
     pub omitted: Vec<Omitted>,
 }
@@ -111,6 +119,63 @@ pub struct Entry {
     pub size: u64,
     /// 十六进制。
     pub sha256: String,
+}
+
+/// 一样坏了的东西。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum Damage {
+    /// 一本书的书库。
+    Book {
+        #[serde(flatten)]
+        book: Titled,
+        why: Why,
+    },
+    /// 一份 Word 原件，和用着它的书。
+    Original {
+        sha256: String,
+        books: Vec<Titled>,
+        why: Why,
+    },
+}
+
+/// 书号和书名。书名只给编辑看，不进日志和错误细节。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Titled {
+    pub id: BookId,
+    pub title: String,
+}
+
+/// 为什么带不上。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// 文件不在。
+    Missing,
+    /// 读不出来，或者根本不是这本书的库。
+    Unreadable,
+    /// 原件内容和它的摘要对不上。
+    DigestMismatch,
+    /// 书库的完整性检查不过。
+    Corrupt,
+}
+
+/// 发现坏的怎么办。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfDamaged {
+    /// 不写包，把坏的列出来。
+    Stop,
+    /// 编辑明确同意了：备份其余的，清单里写明缺了什么。
+    BackUpTheRest,
+}
+
+/// 备份的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// 写好了。`missing` 不空说明是缺着东西写的。
+    Written(Manifest),
+    /// 有坏的，什么也没写。
+    Damaged(Vec<Damage>),
 }
 
 /// 做到哪一步。回 `Break` 就取消，什么也不留下；[`Noted`](Step::Noted) 以后取消不了。
@@ -145,8 +210,9 @@ pub fn write(
     shelf: &Shelf,
     scope: Scope,
     to: &Path,
+    if_damaged: IfDamaged,
     on: &mut On<'_>,
-) -> Result<Manifest, ServiceError> {
+) -> Result<Outcome, ServiceError> {
     // 临时目录和 `.part` 同时只许一份用。
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -167,12 +233,15 @@ pub fn write(
     let staging = Scratch::folder(data.join(STAGING_DIR))?;
     let part = Scratch::file(part_of(to)?)?;
     let staged = staging::take(shelf, &data, scope, &staging.path, folder, on)?;
+    if if_damaged == IfDamaged::Stop && !staged.missing.is_empty() {
+        return Ok(Outcome::Damaged(staged.missing));
+    }
     let manifest = package::pack(&staged, &part.path, on)?;
     staged.note_in_sources(shelf)?;
     // 这一步以后只剩换名，取消不再理会。
     let _ = on(Step::Noted);
     files::put_in_place(&part.path, to).map_err(files::failed)?;
-    Ok(manifest)
+    Ok(Outcome::Written(manifest))
 }
 
 /// 不许把包写到数据目录里别处，免得盖掉正在用的库。`backups/` 可以。
@@ -221,13 +290,6 @@ impl Drop for Scratch {
         let _ = fs::remove_file(&self.path);
         let _ = fs::remove_dir_all(&self.path);
     }
-}
-
-fn book_missing(book: BookId, dir: &crate::queue::DataDir) -> Result<(), ServiceError> {
-    if dir.book(book).is_file() {
-        return Ok(());
-    }
-    Err(ErrorKind::StorageFailed(StorageFailed::BookMissing).into())
 }
 
 fn no_such_book() -> ServiceError {

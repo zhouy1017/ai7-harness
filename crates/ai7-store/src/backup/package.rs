@@ -14,8 +14,8 @@ use sha2::{Digest as _, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
 
 use super::{
-    Entry, FORMAT_VERSION, LEGACY_DIR, MANIFEST, Manifest, On, SEAL, Schema, Scope, Step, report,
-    staging::Staged,
+    Damage, Entry, FORMAT_VERSION, LEGACY_DIR, MANIFEST, Manifest, On, SEAL, Schema, Scope, Step,
+    report, staging::Staged,
 };
 use crate::{
     files,
@@ -81,6 +81,7 @@ pub(super) fn pack(staged: &Staged, to: &Path, on: &mut On<'_>) -> Result<Manife
             book: BOOK.latest(),
         },
         books: staged.books.clone(),
+        missing: staged.missing.clone(),
         entries,
         omitted: staged.omitted.clone(),
     };
@@ -231,6 +232,16 @@ fn check_names(manifest: &Manifest) -> Result<(), ServiceError> {
         }
         found += usize::from(path == "library.sqlite" || books.contains(path));
     }
+    // 写明缺了的就真的不在包里。
+    let absent = manifest.missing.iter().all(|damage| match damage {
+        Damage::Book { book, .. } => {
+            manifest.scope == Scope::Library && !manifest.books.iter().any(|one| one.id == book.id)
+        }
+        Damage::Original { sha256, .. } => !seen.contains(&format!("originals/{sha256}")),
+    });
+    if !absent {
+        return Err(damaged("listed as missing but present"));
+    }
     let only = match manifest.scope {
         Scope::Library => true,
         Scope::Book { book } => manifest.books.iter().map(|one| one.id).eq([book]),
@@ -296,6 +307,10 @@ pub fn unpack(package: &Path, into: &Path, on: &mut On<'_>) -> Result<Manifest, 
     fs::create_dir(into).map_err(files::failed)?;
 
     let mut write = || -> Result<(), ServiceError> {
+        // 换整套要有这个目录，一本书的库都没带时也一样。
+        if manifest.scope == Scope::Library {
+            fs::create_dir(into.join("books")).map_err(files::failed)?;
+        }
         let total = manifest.entries.len() as u32;
         for (done, entry) in (0..).zip(&manifest.entries) {
             let path = entry
