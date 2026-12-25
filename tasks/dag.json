@@ -1602,6 +1602,26 @@
       "status": "pending"
     },
     {
+      "id": "T-430",
+      "title": "测试包一键装好",
+      "phase": "r3_core",
+      "execution_mode": "serial_integration",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-429"
+      ],
+      "allowed_write_paths": [
+        "tools/human-test/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md#@5,@7,@12",
+        "docs/0.9/srs/functions-b.md#§F-SET-01"
+      ],
+      "acceptance_cmd": "python tools/human-test/run.py self-test",
+      "card_path": "tasks/cards/T-430.md",
+      "status": "pending"
+    },
+    {
       "id": "T-500",
       "title": "R4 契约：六段共用的操作、迁移与页面登记",
       "phase": "r4_contract",
