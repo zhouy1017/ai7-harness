@@ -677,6 +677,7 @@ fn insert(manuscript: ManuscriptId, base: DataVersion, into: &[Paragraph], text:
             start: 0,
             end: 0,
             text: text.into(),
+            before_anchors: false,
         })],
     })
 }
