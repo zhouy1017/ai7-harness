@@ -1,0 +1,13 @@
+{
+  "format": "ai7.fixture-sources/1",
+  "files": [
+    {
+      "path": "sample.doc",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "27ad95bef527f958dc7ed4b207068176c0841b8a52c92a623ba562c71c0a8a7c",
+      "basis": "由 make.ps1 让 Word 生成，文字自拟；文档属性已清，署名为“作者”"
+    }
+  ]
+}
