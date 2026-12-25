@@ -424,7 +424,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast channel::",
       "card_path": "tasks/cards/T-100.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-101",
@@ -456,7 +456,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast channel::",
       "card_path": "tasks/cards/T-101.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-102",
@@ -534,7 +534,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast backup::",
       "card_path": "tasks/cards/T-104.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-105",
