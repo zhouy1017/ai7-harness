@@ -26,6 +26,9 @@ pub struct Finding {
     pub must_fix: bool,
     #[serde(default)]
     pub unsure: bool,
+    /// 模型自报的把握：高、中、低，别的写法当没报。
+    #[serde(default)]
+    pub confidence: String,
     /// 原稿上的真实文字。只留在工作目录里。
     pub quote: String,
 }
@@ -76,6 +79,9 @@ pub struct Scored {
     pub strict: BTreeSet<String>,
     /// 被要求改的陷阱。
     pub traps: BTreeSet<String>,
+    /// 说中了埋错的发现、报了陷阱的发现。
+    pub right: BTreeSet<String>,
+    pub wrong: BTreeSet<String>,
     /// 同一处重复报的次数。
     pub duplicates: u64,
     /// 只落在几条埋错共用的依据上、还没裁判的发现条数。
@@ -108,6 +114,7 @@ pub fn score(items: &[Item], findings: &[Finding], judgments: &Judgments) -> Sco
                     trapped = true;
                     if finding.must_fix {
                         new_hit |= scored.traps.insert(item.id.clone());
+                        scored.wrong.insert(finding.id.clone());
                     }
                 }
             } else if placed {
@@ -141,6 +148,7 @@ pub fn score(items: &[Item], findings: &[Finding], judgments: &Judgments) -> Sco
                 continue;
             }
             matched = true;
+            scored.right.insert(finding.id.clone());
             new_hit |= scored.hits.insert(item.id.clone());
             if item.cross && placed && at_evidence(item) {
                 scored.strict.insert(item.id.clone());
@@ -221,6 +229,7 @@ mod tests {
             category: "数目".into(),
             must_fix: true,
             unsure: false,
+            confidence: String::new(),
             quote: "甲".into(),
         };
         finding.make_id();

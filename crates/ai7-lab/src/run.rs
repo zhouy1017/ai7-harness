@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use ai7_text::{Grounding, ground_quote};
+use ai7_text::{Grounding, QuoteForm, QuoteMatch, find_quote, ground_quote};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -23,6 +23,8 @@ use crate::{
 pub struct Extras {
     pub rules: Vec<(String, String)>,
     pub skills: Vec<(String, String)>,
+    /// 加票的试验接着这些发现往下问，不重读一遍正文。
+    pub given: Option<Vec<Finding>>,
 }
 
 #[derive(Debug, Default, serde::Serialize, Deserialize)]
@@ -30,12 +32,18 @@ pub struct RunOutput {
     pub findings: Vec<Finding>,
     /// 引文在原稿上核不到的条数。
     pub ungrounded: u64,
+    /// 每条引文是怎样对上或没对上的，用来定宽松核对该放过哪些差异。
+    #[serde(default)]
+    pub quotes: BTreeMap<String, u64>,
     /// 交稿读不懂的次数。
     pub bad_format: u64,
     /// 没拿到完整结果的请求，按原因数。
     pub failed: BTreeMap<String, u64>,
     /// 打分配方：书和版本到分数。
     pub scores: BTreeMap<String, f64>,
+    /// 交稿类配方：书和版本到整篇交稿。只留在工作目录里。
+    #[serde(default)]
+    pub drafts: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -117,7 +125,9 @@ pub fn chunks(paragraphs: &[String], size: usize) -> Vec<Range<usize>> {
 }
 
 pub(crate) fn numbered(paragraphs: &[String], range: Range<usize>) -> String {
+    // 空段没有可审的，不送。
     range
+        .filter(|&i| !paragraphs[i].trim().is_empty())
         .map(|i| format!("[{}] {}\n", i + SHOWN_FIRST, paragraphs[i]))
         .collect()
 }
@@ -126,9 +136,51 @@ struct Book<'a> {
     book: &'a str,
     variant: &'a str,
     paragraphs: &'a [String],
+    spans: &'a [Range<usize>],
 }
 
 impl Book<'_> {
+    /// 在要读的那几段里凑块，不跨过没选的章。
+    fn chunks(&self, size: usize) -> Vec<Range<usize>> {
+        let within = |span: &Range<usize>| {
+            let start = span.start;
+            chunks(&self.paragraphs[span.clone()], size)
+                .into_iter()
+                .map(move |one| one.start + start..one.end + start)
+        };
+        self.spans.iter().flat_map(within).collect()
+    }
+
+    /// 这条引文是怎样对上的。
+    fn quote_form(&self, raw: &RawFinding) -> &'static str {
+        let paragraph = raw
+            .paragraph
+            .checked_sub(SHOWN_FIRST)
+            .and_then(|index| self.paragraphs.get(index));
+        let grounded =
+            paragraph.map(|text| ground_quote(text, &raw.quote, raw.replacement.as_deref()));
+        match grounded {
+            Some(Grounding::Found { form, .. }) => match form {
+                QuoteForm::Verbatim => "逐字",
+                QuoteForm::Loose => "宽松",
+            },
+            Some(Grounding::NotUnique(_)) => "段内不唯一",
+            Some(Grounding::Clash) => "走样处正要改",
+            Some(Grounding::Missing) | None => {
+                let elsewhere = !raw.quote.is_empty()
+                    && self
+                        .paragraphs
+                        .iter()
+                        .any(|text| find_quote(text, &raw.quote) != QuoteMatch::Missing);
+                if elsewhere {
+                    "段号写错"
+                } else {
+                    "全书都没有"
+                }
+            }
+        }
+    }
+
     fn locate(&self, shown: usize, quote: &str, new: Option<&str>) -> Option<(usize, u32, u32)> {
         let index = shown.checked_sub(SHOWN_FIRST)?;
         match ground_quote(self.paragraphs.get(index)?, quote, new) {
@@ -161,6 +213,11 @@ impl Book<'_> {
             },
             must_fix: raw.action != "提醒",
             unsure: raw.confidence == "低",
+            confidence: if ["高", "中", "低"].contains(&raw.confidence.as_str()) {
+                raw.confidence.clone()
+            } else {
+                String::new()
+            },
             quote: raw.quote.clone(),
         };
         finding.make_id();
@@ -232,6 +289,7 @@ async fn ask(
 fn keep(book: &Book, raw: &[RawFinding], out: &mut RunOutput) -> Vec<Finding> {
     let mut kept = Vec::new();
     for one in raw {
+        *out.quotes.entry(book.quote_form(one).into()).or_default() += 1;
         match book.finding(one) {
             Some(finding) => kept.push(finding),
             None => out.ungrounded += 1,
@@ -268,6 +326,64 @@ fn job(step: &Step, target: String, text: String, windows: Vec<String>) -> Resul
     })
 }
 
+fn ledger_text(step: &Step, state: &State) -> Option<String> {
+    step.ledger.then(|| {
+        let facts: String = state
+            .facts
+            .iter()
+            .map(|f| {
+                let at = f.paragraph;
+                format!("[{at}] {} {}：{}\n", f.subject, f.attribute, f.value)
+            })
+            .collect();
+        format!("【账本】\n{}\n{facts}", state.notes.join("\n"))
+    })
+}
+
+/// 写成文的交稿：精编、报告、文章、专项。交回的是文字，不是 JSON。
+async fn draft_step(
+    engine: &mut Engine,
+    book: &Book<'_>,
+    step: &Step,
+    tag: &str,
+    state: &State,
+    out: &mut RunOutput,
+) -> Result<()> {
+    let ledger = ledger_text(step, state).unwrap_or_default();
+    let mut whole = Vec::new();
+    for (i, range) in book.chunks(step.size).into_iter().enumerate() {
+        let body = book.paragraphs[range].join("\n");
+        let mut one = job(
+            step,
+            format!("{tag}.w{i}"),
+            format!("{ledger}【正文】\n{body}"),
+            vec![body],
+        )?;
+        // 两种做法的交稿要求是同一份文件，只有前面的做法不同。
+        one.fixed = format!("{}\n{}", one.fixed, prompt(&step.deliver)?);
+        match engine.call(&one).await? {
+            Reply::Text(text) | Reply::Reused(text) => whole.push(text),
+            Reply::Truncated(_) => {
+                *out.failed.entry("写到上限被截断".into()).or_default() += 1;
+                return Ok(());
+            }
+            other => {
+                let why = match other {
+                    Reply::Failed(why) => why,
+                    Reply::Suspended => "上次结果不明，挂起",
+                    _ => "分支已停",
+                };
+                *out.failed.entry(why.into()).or_default() += 1;
+                return Ok(());
+            }
+        }
+    }
+    // 少一块就不成稿，当作缺稿。
+    out.drafts
+        .insert(format!("{}.{}", book.book, book.variant), whole.join("\n"));
+    Ok(())
+}
+
 async fn window_step(
     engine: &mut Engine,
     book: &Book<'_>,
@@ -289,17 +405,7 @@ async fn window_step(
             "用 --rules 或 --skills 给文件",
         ));
     }
-    let ledger = step.ledger.then(|| {
-        let facts: String = state
-            .facts
-            .iter()
-            .map(|f| {
-                let at = f.paragraph;
-                format!("[{at}] {} {}：{}\n", f.subject, f.attribute, f.value)
-            })
-            .collect();
-        format!("【账本】\n{}\n{facts}", state.notes.join("\n"))
-    });
+    let ledger = ledger_text(step, state);
     // 超出的另分一批，一条不丢。
     let groups: Vec<&[(String, String)]> = if attached.is_empty() {
         vec![&[]]
@@ -307,7 +413,7 @@ async fn window_step(
         attached.chunks(step.per_request.max(1)).collect()
     };
     let mut handover = String::new();
-    for (i, range) in chunks(book.paragraphs, step.size).into_iter().enumerate() {
+    for (i, range) in book.chunks(step.size).into_iter().enumerate() {
         let body = numbered(book.paragraphs, range);
         for (b, group) in groups.iter().enumerate() {
             let mut text = ledger.clone().unwrap_or_default();
@@ -434,8 +540,14 @@ async fn verify_step(
     // 清单来源：跨章埋错和带依据的陷阱，每条依据各成一对。
     let mut others = Vec::new();
     if step.source == "list" {
+        // 陷阱在各版本里一字不差，只在第一版问一次。
+        let first = materials.books.keys().find(|(name, _)| name == book.book);
+        let first = first.is_some_and(|(_, variant)| variant == book.variant);
         for item in &materials.items {
-            if item.book == book.book && item.variant == book.variant && (item.cross || item.trap) {
+            if item.book == book.book
+                && item.variant == book.variant
+                && (item.cross || item.trap && first)
+            {
                 for other in &item.evidence {
                     pairs.insert((item.place.paragraph, other.paragraph));
                 }
@@ -526,6 +638,13 @@ async fn unsure_step(
     state: &mut State,
     out: &mut RunOutput,
 ) -> Result<()> {
+    if step.source == "given" && state.batches.is_empty() {
+        return Err(crate::Error::new(
+            "LAB_NO_ATTACHMENT",
+            "这个配方接着别的试验往下问，没有给那一次的结果",
+            "用 --from 给 result-….json",
+        ));
+    }
     let votes = step.size.max(1) as u32;
     let mut kept = Vec::new();
     for finding in state.findings() {
@@ -585,12 +704,21 @@ pub async fn run_once(
 ) -> Result<RunOutput> {
     let mut out = RunOutput::default();
     for ((book, variant), paragraphs) in &materials.books {
+        let spans = &materials.spans[&(book.clone(), variant.clone())];
+        if spans.is_empty() {
+            continue;
+        }
         let book = Book {
             book,
             variant,
             paragraphs,
+            spans,
         };
         let mut state = State::default();
+        if let Some(given) = &extras.given {
+            let mine = |one: &&Finding| one.book == book.book && one.variant == book.variant;
+            state.batches = vec![given.iter().filter(mine).cloned().collect()];
+        }
         for (n, step) in recipe.steps.iter().enumerate() {
             let tag = format!("{}.{}.s{n}", book.book, book.variant);
             let (engine, state, out) = (&mut *engine, &mut state, &mut out);
@@ -599,7 +727,21 @@ pub async fn run_once(
                     let body = numbered(book.paragraphs, 0..book.paragraphs.len());
                     let one = job(step, tag, body.clone(), vec![body])?;
                     let answered = ask(engine, one, "评分", out).await?;
-                    if let Some(score) = answered.and_then(|a| mark(&a.marks)) {
+                    let marks = answered.map(|a| a.marks).unwrap_or_default();
+                    // 是非题附的依据也要核得到。
+                    for one in &marks {
+                        if let Some(quote) = one["引文"].as_str() {
+                            let at = one["段"].as_u64().unwrap_or(0) as usize;
+                            let held = book.locate(at, quote, None).is_some();
+                            let said = if held {
+                                "评分依据核到"
+                            } else {
+                                "评分依据核不到"
+                            };
+                            *out.quotes.entry(said.into()).or_default() += 1;
+                        }
+                    }
+                    if let Some(score) = mark(&marks) {
                         out.scores
                             .insert(format!("{}.{}", book.book, book.variant), score);
                     }
@@ -607,6 +749,7 @@ pub async fn run_once(
                 Unit::Window => {
                     window_step(engine, &book, step, &tag, extras, state, out).await?;
                 }
+                Unit::Draft => draft_step(engine, &book, step, &tag, state, out).await?,
                 Unit::Group => group_step(engine, &book, step, &tag, state, out).await?,
                 Unit::Reconcile => reconcile(state),
                 Unit::Digest => {

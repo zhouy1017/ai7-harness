@@ -30,6 +30,12 @@ prompts![
     "update_changes",
     "update_reread",
     "judge",
+    "draft_ours",
+    "draft_native",
+    "deliver_edit",
+    "deliver_report",
+    "deliver_article",
+    "deliver_special",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -47,6 +53,8 @@ pub enum Unit {
     Verify,
     /// 拿不准的发现再问几票。
     Unsure,
+    /// 写成文的交稿，拿去盲评。
+    Draft,
     /// 只用于改稿后更新旧结论。
     Update,
     /// 只用于裁判待判池。
@@ -75,11 +83,15 @@ pub struct Step {
     #[serde(default)]
     pub per_request: usize,
     /// `verify`：候选从哪来。`found` 是前面步骤产出的；`list` 是清单里的跨章条目和陷阱。
+    /// `unsure`：`given` 是接着别的试验的发现问。
     #[serde(default)]
     pub source: String,
     /// `verify`：两端分开问。
     #[serde(default)]
     pub separate: bool,
+    /// `draft`：交稿要求。同一种交稿的两种做法用同一份。
+    #[serde(default)]
+    pub deliver: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -148,6 +160,9 @@ mod tests {
         }
         for recipe in recipes {
             for step in recipe.steps {
+                if step.unit == Unit::Draft {
+                    prompt(&step.deliver).unwrap();
+                }
                 if !matches!(step.unit, Unit::Reconcile) {
                     prompt(&step.prompt).unwrap();
                 }

@@ -127,6 +127,7 @@ pub struct Engine {
     pub decisions: Vec<String>,
     /// 这次问过的结果键，记账时按它挑记录。
     pub keys: BTreeSet<String>,
+    last: String,
 }
 
 fn storage_fault() -> Error {
@@ -177,6 +178,7 @@ impl Engine {
             stopped: None,
             decisions: Vec::new(),
             keys: BTreeSet::new(),
+            last: String::new(),
         };
         // 重启后失败记录照旧。
         let records = engine.ledger.records();
@@ -202,6 +204,16 @@ impl Engine {
 
     pub fn stopped(&self) -> Option<&str> {
         self.stopped.as_deref()
+    }
+
+    /// 最近问的那一次，登记里记的结局。实测客户端要看清是哪一种结果不明。
+    pub fn last_outcome(&self) -> Option<Outcome> {
+        let records = self.ledger.records();
+        let mine = records.iter().rfind(|one| one.attempt.step == self.last)?;
+        match &mine.stage {
+            Stage::Received(outcome) => Some(outcome.clone()),
+            _ => None,
+        }
     }
 
     fn count_failure(&mut self, outcome: &Outcome) {
@@ -310,6 +322,7 @@ impl Engine {
     async fn call_nth(&mut self, job: &Job, again: u32) -> Result<Reply> {
         let result_key = self.result_key(job, again);
         self.keys.insert(result_key.clone());
+        self.last.clone_from(&result_key);
         if let Some(reply) = self.earlier(&result_key) {
             let what = match reply {
                 Reply::Reused(_) => "复用",
