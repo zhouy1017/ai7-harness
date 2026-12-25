@@ -534,7 +534,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast backup::",
       "card_path": "tasks/cards/T-104.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-105",
