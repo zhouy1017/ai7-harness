@@ -64,10 +64,12 @@ impl DataDir {
 
     pub fn open_writer(&self) -> Result<Writer, ServiceError> {
         let mut connection = Connection::open(self.path.join(DATABASE)).map_err(unreadable)?;
-        // 每次提交都落到盘上才返回。
+        // 每次提交都落到盘上才返回。Mac 上普通的同步只到硬盘缓存，后两项让它真正写到盘上；
+        // 别的系统上能设能读，不起作用。都不存在库里，每条写连接都要设。
         connection
             .execute_batch(
-                "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;",
+                "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;
+                 PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON;",
             )
             .map_err(unreadable)?;
         migrate::prepare(&mut connection)?;

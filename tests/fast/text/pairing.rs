@@ -191,3 +191,183 @@ fn a_whole_book_and_a_huge_paragraph_finish() {
     let (old, new) = ([long.as_str()], [changed.as_str()]);
     assert_eq!(show(&pair(&old, &new)), ["edited 0>0"]);
 }
+
+/// 自拟的一批段落，每段的词随机挑，互不相像，长短不一。
+fn paragraphs(dice: &mut Dice, count: usize) -> Vec<String> {
+    let words = [
+        "渡口",
+        "船家",
+        "缆绳",
+        "雨夜",
+        "桥头",
+        "铺子",
+        "灯笼",
+        "老周",
+        "信封",
+        "抽屉",
+        "天亮",
+        "岸上",
+        "风声",
+        "石阶",
+        "茶馆",
+        "掌柜",
+        "算盘",
+        "柴门",
+        "雪地",
+        "脚印",
+        "马车",
+        "包袱",
+        "铜钱",
+        "学堂",
+        "先生",
+        "窗纸",
+        "炉火",
+        "米缸",
+        "集市",
+        "钟楼",
+        "河水",
+        "竹篮",
+        "祠堂",
+        "麦田",
+        "山路",
+        "药铺",
+        "戏台",
+        "锣鼓",
+        "棉袄",
+        "油纸伞",
+        "说起",
+        "看见",
+        "忽然",
+        "慢慢",
+        "回头",
+        "走进",
+        "放下",
+        "想到",
+        "听着",
+        "等到",
+        "搬来",
+        "收拾",
+        "已经",
+        "还在",
+        "只剩",
+    ];
+    let mut all = Vec::new();
+    for _ in 0..count {
+        let mut text = String::new();
+        for at in 0..8 + dice.roll(14) {
+            if at > 0 && at % 5 == 0 {
+                text += "，";
+            }
+            text += words[dice.roll(words.len())];
+        }
+        all.push(text + "。");
+    }
+    all
+}
+
+/// 改一个字，不挑位置。
+fn change_one(dice: &mut Dice, text: &str) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    let at = dice.roll(chars.len());
+    chars[at] = '某';
+    chars.into_iter().collect()
+}
+
+/// `home[i]` 是旧稿第 i 段在新稿里的真正位置。返回认出几段，认错一段就不过。
+fn count_right(old: &[String], new: &[String], home: &[usize]) -> usize {
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+    let pairing = pair(&old, &new);
+    let mut right = 0;
+    for (at, &home) in home.iter().enumerate() {
+        match pairing.heir(at) {
+            Some(new) if new == home => right += 1,
+            Some(new) => panic!("第 {at} 段本来在 {home}，认成了 {new}"),
+            None => {}
+        }
+    }
+    right
+}
+
+#[test]
+fn a_whole_book_without_indents_keeps_every_paragraph() {
+    let mut dice = Dice(7);
+    let mut old = Vec::new();
+    for (at, text) in paragraphs(&mut dice, 600).into_iter().enumerate() {
+        old.push(format!("　　“{text}”"));
+        // 到处重复的短句，和隔几十段又出现的长句。
+        old.push("　　“知道了。”他说。".to_owned());
+        if at % 40 == 0 {
+            old.push("　　“船到底什么时候才开？”那人又问了一遍。".to_owned());
+        }
+    }
+    let plain = |text: &String| {
+        text.replace("　　", "")
+            .replace('“', "「")
+            .replace('”', "」")
+    };
+    let new: Vec<String> = old.iter().map(plain).collect();
+    let home: Vec<_> = (0..old.len()).collect();
+    assert_eq!(count_right(&old, &new, &home), old.len());
+}
+
+#[test]
+fn far_moves_with_a_changed_character_are_found() {
+    let mut dice = Dice(11);
+    let old = paragraphs(&mut dice, 400);
+
+    // 20 段各自挪到很远的地方，各改一个字。
+    let mut order: Vec<usize> = (0..old.len()).collect();
+    for number in 0..20 {
+        let at = order.iter().position(|&one| one == number * 9).unwrap();
+        let one = order.remove(at);
+        order.insert(210 + number * 9, one);
+    }
+    let picked = |old_at: usize| old_at < 180 && old_at.is_multiple_of(9);
+    check_moved(&mut dice, &old, &order, picked);
+
+    // 一整章 100 段挪到后面，每段改一个字。
+    let mut order: Vec<usize> = (0..old.len()).collect();
+    let chapter: Vec<_> = order.drain(50..150).collect();
+    order.splice(250..250, chapter);
+    check_moved(&mut dice, &old, &order, |old_at| {
+        (50..150).contains(&old_at)
+    });
+}
+
+fn check_moved(dice: &mut Dice, old: &[String], order: &[usize], changed: impl Fn(usize) -> bool) {
+    let mut new = Vec::new();
+    let mut home = vec![0; old.len()];
+    for (at, &from) in order.iter().enumerate() {
+        home[from] = at;
+        new.push(if changed(from) {
+            change_one(dice, &old[from])
+        } else {
+            old[from].clone()
+        });
+    }
+    assert_eq!(count_right(old, &new, &home), old.len());
+}
+
+/// 几百段长得差不多的流水账挪了位置又改了字：可以认不出，不能认错。
+#[test]
+fn look_alikes_moved_together_are_never_guessed() {
+    let mut dice = Dice(13);
+    let old: Vec<String> = (0..300)
+        .map(|n| {
+            format!(
+                "本月第{}天，铺子收进铜钱{}串，付给船家{}串，余下的都锁进了柜子里。",
+                n % 30,
+                100 + dice.roll(800),
+                10 + dice.roll(80)
+            )
+        })
+        .collect();
+    // 中间隔着没动的段，流水账从它们前面挪到后面。
+    let others = paragraphs(&mut dice, 50);
+    let before = [&old[..], &others].concat();
+    let ledger = old.iter().map(|text| text.replace("都锁进", "全锁进"));
+    let after: Vec<String> = others.iter().cloned().chain(ledger).collect();
+    let home: Vec<usize> = (50..350).chain(0..50).collect();
+    assert!(count_right(&before, &after, &home) >= others.len());
+}
