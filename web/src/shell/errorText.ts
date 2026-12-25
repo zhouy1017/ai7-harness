@@ -179,6 +179,11 @@ const ERROR_TEXTS: {
       impact: "软件没有去改动它，但是看到的可能不全。",
       action: "先把正在改的文字另存，再从备份恢复。",
     },
+    package_damaged: {
+      what: "这份备份包打不开，或者已经损坏。",
+      impact: "现在的书稿不受影响。",
+      action: "换一份备份包。",
+    },
   },
   OUTCOME_UNKNOWN: {
     no_receipt: {
@@ -194,9 +199,58 @@ const ERROR_TEXTS: {
       action: "先用别的功能。",
     },
   },
+  CREDENTIAL_FAILED: {
+    unavailable: {
+      what: "系统保险箱现在用不了。",
+      impact: "密钥没有读写成，稿件不受影响。",
+      action: "稍后再试一次。",
+    },
+    denied: {
+      what: "系统没有放行读写这把密钥。",
+      impact: "密钥没有读写成。",
+      action: "先在系统弹出的提示里放行，再试一次。",
+    },
+    damaged: {
+      what: "存着的密钥读不出来。",
+      impact: "暂时用不了这个服务。",
+      action: "重新填写密钥。",
+    },
+    missing: {
+      what: "这台电脑上没有这把密钥。",
+      impact: "暂时用不了这个服务。",
+      action: "填写密钥。",
+    },
+    occupied: {
+      what: "这里已经存着另一把密钥。",
+      impact: "原来的密钥没有动。",
+      action: "要换掉它，请用“替换”。",
+    },
+    invalid_input: {
+      what: "这不像服务给的密钥。",
+      impact: "什么都没有保存。",
+      action: "重新复制密钥填进来，网页登录信息不能当密钥用。",
+    },
+    unconfirmed: {
+      what: "没等到系统保险箱的结果。",
+      impact: "可能已经改了，也可能没有。",
+      action: "先查一下密钥的状态，再决定要不要重做。",
+    },
+  },
+  LEGACY_IMPORT: {
+    stopped: {
+      what: "旧版导入停下了。",
+      impact: "旧版的内容没有改动。",
+      action: "再导一次。",
+    },
+  },
 };
 
 export function errorText(error: ServiceError): ErrorText {
+  // 导入停下的原因和下一步由导入那一边说好了送来，这里只补一句影响。
+  if (error.code === "LEGACY_IMPORT") {
+    const { why, next } = error.reason;
+    return { ...ERROR_TEXTS.LEGACY_IMPORT.stopped, what: why, action: next };
+  }
   const texts: Record<string, ErrorText> = ERROR_TEXTS[error.code];
   return texts[error.reason.kind]!;
 }

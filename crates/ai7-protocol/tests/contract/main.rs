@@ -133,6 +133,10 @@ fn an_operation_is_logged_under_its_own_name() {
     for kind in [
         OperationKind::UpgradeStore { book: None },
         OperationKind::CheckStore { book: None },
+        OperationKind::BackupWrite,
+        OperationKind::BackupVerify,
+        OperationKind::LegacyPreview,
+        OperationKind::LegacyImport,
     ] {
         assert_eq!(serde_json::to_value(kind).unwrap()["name"], kind.name());
     }

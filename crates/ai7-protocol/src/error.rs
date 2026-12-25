@@ -44,6 +44,10 @@ pub enum ErrorKind {
     OutcomeUnknown(OutcomeUnknown),
     /// 操作已登记，还没有实现。
     NotImplemented(NotImplemented),
+    /// 系统保险箱里的接口密钥没能读写。
+    CredentialFailed(CredentialFailed),
+    /// 导入旧库停下了。
+    LegacyImport(LegacyImport),
 }
 
 macro_rules! reasons {
@@ -126,6 +130,8 @@ reasons! {
         BookMissing,
         /// 核对以后发现内容有损坏。没有去改动它。
         Damaged,
+        /// 备份包损坏、打不开，或者根本不是备份包。
+        PackageDamaged,
     }
     OutcomeUnknown {
         /// 写入已经交出去，没等到回执。
@@ -133,6 +139,27 @@ reasons! {
     }
     NotImplemented {
         Stub,
+    }
+    CredentialFailed {
+        /// 系统保险箱用不了，或者超时没有回应。
+        Unavailable,
+        /// 系统不让读写这一条。
+        Denied,
+        /// 条目在，内容读不成一把密钥。
+        Damaged,
+        /// 没有这一条。
+        Missing,
+        /// 已经存着另一把密钥，写入不覆盖。
+        Occupied,
+        /// 账号引用或交来的密钥不能用。
+        InvalidInput,
+        /// 写入或删除交出去以后没等到结果，可能做了，也可能没做。先查状态。
+        Unconfirmed,
+    }
+    LegacyImport {
+        /// `code` 是导入的错误码（`LEGACY_…`），`why` 和 `next` 是它给编辑看的原话，
+        /// 里面没有路径和稿件文字。
+        Stopped { code: String, why: String, next: String },
     }
 }
 
@@ -165,6 +192,14 @@ pub enum NextStep {
     SaveCopy,
     /// 没有可做的，知道就行。
     Dismiss,
+    /// 先查一下现在的状态，再决定要不要重做。
+    CheckStatus,
+    /// 重新填写密钥。
+    FillCredential,
+    /// 改用替换。
+    UseReplace,
+    /// 换一份备份包。
+    ChooseAnotherPackage,
 }
 
 /// 错误影响的范围。
@@ -217,9 +252,30 @@ impl From<ErrorKind> for ServiceError {
             }
             K::StorageFailed(StorageFailed::BookMissing) => (N::Dismiss, false, S::Book),
             K::StorageFailed(StorageFailed::Damaged) => (N::SaveCopy, false, S::Service),
+            K::StorageFailed(StorageFailed::PackageDamaged) => {
+                (N::ChooseAnotherPackage, false, S::Request)
+            }
             K::StorageFailed(_) => (N::RestartApp, false, S::Service),
             K::OutcomeUnknown(_) => (N::CheckResult, true, S::Request),
             K::NotImplemented(_) => (N::Dismiss, false, S::Request),
+            K::CredentialFailed(reason) => {
+                use CredentialFailed as C;
+                let (next, retryable) = match reason {
+                    C::Unavailable | C::Denied => (N::Retry, true),
+                    C::Damaged | C::Missing | C::InvalidInput => (N::FillCredential, false),
+                    C::Occupied => (N::UseReplace, false),
+                    C::Unconfirmed => (N::CheckStatus, false),
+                };
+                (next, retryable, S::Request)
+            }
+            // 库太旧、太新、坏了、对不上数的，原样再来没有用。
+            K::LegacyImport(LegacyImport::Stopped { code, .. }) => match code.as_str() {
+                "LEGACY_VERSION_TOO_OLD"
+                | "LEGACY_VERSION_TOO_NEW"
+                | "LEGACY_CORRUPT"
+                | "LEGACY_COUNT_MISMATCH" => (N::Dismiss, false, S::Request),
+                _ => (N::Retry, true, S::Request),
+            },
         };
         Self {
             kind,

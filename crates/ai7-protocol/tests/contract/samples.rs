@@ -7,7 +7,7 @@ use ai7_protocol::{
     handshake::*,
     message::*,
     operation::*,
-    ops::{manuscript::*, system::*, *},
+    ops::{backup::*, credential::*, legacy::*, manuscript::*, system::*, *},
 };
 
 fn id<T: std::str::FromStr<Err: std::fmt::Debug>>(number: u8) -> T {
@@ -84,6 +84,43 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
                     }],
                 }),
                 write_id: id(4),
+            }),
+        ),
+        (
+            "request_credential_status",
+            request(Call::Read {
+                op: ReadOp::CredentialStatus(CredentialAccount { account: id(8) }),
+                known: None,
+            }),
+        ),
+        (
+            "request_credential_write",
+            request(Call::Act {
+                op: ActOp::CredentialWrite(SetCredential {
+                    account: id(8),
+                    secret: SecretText("not-a-real-key".into()),
+                }),
+                known: None,
+            }),
+        ),
+        (
+            "request_backup",
+            request(Call::Act {
+                op: ActOp::BackupWrite(WriteBackup {
+                    scope: BackupScope::Book { book: id(7) },
+                    to: "呐喊.zip".into(),
+                    back_up_damaged: false,
+                }),
+                known: None,
+            }),
+        ),
+        (
+            "request_legacy_import",
+            request(Call::Act {
+                op: ActOp::LegacyImport(LegacyFolder {
+                    folder: "旧版数据".into(),
+                }),
+                known: None,
             }),
         ),
         (
@@ -198,6 +235,38 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                     changed: vec![changed.clone()],
                 },
             }),
+        ),
+        (
+            "response_backup_damaged",
+            response(Outcome::Done {
+                data: ActData::BackupWrite(BackupResult::Damaged {
+                    missing: vec![BackupDamage::Book {
+                        book: BackupBook {
+                            id: id(7),
+                            title: "呐喊".into(),
+                        },
+                        why: BackupWhy::Missing,
+                    }],
+                }),
+            }),
+        ),
+        (
+            "response_credential_deleted",
+            response(Outcome::Done {
+                data: ActData::CredentialDelete,
+            }),
+        ),
+        (
+            "response_credential_missing",
+            failed(ErrorKind::CredentialFailed(CredentialFailed::Missing)),
+        ),
+        (
+            "response_legacy_too_new",
+            failed(ErrorKind::LegacyImport(LegacyImport::Stopped {
+                code: "LEGACY_VERSION_TOO_NEW".into(),
+                why: "这个库比本版认得的新（修订 200）。什么也没有导入。".into(),
+                next: "请先更新本软件。".into(),
+            })),
         ),
         (
             "response_edit_stale",

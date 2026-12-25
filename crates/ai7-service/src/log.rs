@@ -12,7 +12,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::ServiceError,
+    error::{ErrorKind, LegacyImport, ServiceError},
     ids::{BookId, ServiceEpoch},
     operation::{OperationEnd, OperationKind},
 };
@@ -52,12 +52,14 @@ impl Display for Entry<'_> {
                 code(f, error)
             }
             Self::Operation(kind, took, end) => {
-                let (OperationKind::UpgradeStore { book } | OperationKind::CheckStore { book }) =
-                    kind;
-                write!(f, "长操作 {} ", kind.name())?;
-                match book {
-                    Some(book) => write!(f, "{book}")?,
-                    None => f.write_str("本社库")?,
+                write!(f, "长操作 {}", kind.name())?;
+                if let OperationKind::UpgradeStore { book } | OperationKind::CheckStore { book } =
+                    kind
+                {
+                    match book {
+                        Some(book) => write!(f, " {book}")?,
+                        None => f.write_str(" 本社库")?,
+                    }
                 }
                 write!(f, " {} 毫秒 ", took.as_millis())?;
                 match end {
@@ -110,7 +112,11 @@ impl Display for Entry<'_> {
 
 /// 错误码和原因。技术细节是一段文字，只认得出是数据库错误码的才记。
 fn code(f: &mut Formatter<'_>, error: &ServiceError) -> fmt::Result {
-    write!(f, "{:?}", error.kind)?;
+    match &error.kind {
+        // 带着给编辑看的原话，只记错误码。
+        ErrorKind::LegacyImport(LegacyImport::Stopped { code, .. }) => f.write_str(code)?,
+        kind => write!(f, "{kind:?}")?,
+    }
     let sqlite = error
         .detail
         .as_deref()
@@ -137,7 +143,7 @@ fn source(file: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ai7_protocol::error::{ErrorKind, StorageFailed};
+    use ai7_protocol::error::StorageFailed;
 
     use super::*;
 
@@ -160,6 +166,18 @@ mod tests {
         ] {
             assert_eq!(source(file), kept);
         }
+    }
+
+    #[test]
+    fn an_import_error_is_logged_by_its_code_alone() {
+        let error = ErrorKind::LegacyImport(LegacyImport::Stopped {
+            code: "LEGACY_CORRUPT".into(),
+            why: "旧库损坏了，读不出来。".into(),
+            next: "请用旧版的备份。".into(),
+        });
+        let line = Entry::NotRecorded(&error.into()).to_string();
+        assert!(line.ends_with("LEGACY_CORRUPT"), "{line}");
+        assert!(!line.contains("旧库"));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use std::{
     fs::File,
     path::{Path, PathBuf},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -20,6 +21,8 @@ pub struct Trial {
     pub slow_list: Option<Duration>,
     /// 一有编辑就出一个没处理的错误，错误说明里带着编辑的内容。
     pub panic_on_edit: bool,
+    /// 导入和备份每走一步、预览开始以前都磨蹭这么久，照样能叫停。
+    pub slow_steps: Option<Duration>,
 }
 
 impl Trial {
@@ -61,6 +64,12 @@ impl Trial {
                 .map_err(unreadable)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn step(&self) {
+        if let Some(slow) = self.slow_steps {
+            thread::sleep(slow);
+        }
     }
 
     pub(crate) fn before_edit(&self, edit: &CommitEdit) {

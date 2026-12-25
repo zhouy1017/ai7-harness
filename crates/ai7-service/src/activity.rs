@@ -2,7 +2,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, TryLockError},
+    sync::{
+        Arc, Mutex, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -38,8 +41,16 @@ struct Asked {
 
 struct Own {
     /// 没有就是停不下来。
-    stop: Option<InterruptHandle>,
+    stop: Option<Stopper>,
     cancelled: bool,
+}
+
+/// 叫停一个长操作的办法。
+pub(crate) enum Stopper {
+    /// 打断正在执行的查询。要隔一会儿再打断一次，直到它停下。
+    Query(InterruptHandle),
+    /// 举一次旗，干活的人走到下一步时看见。
+    Flag(Arc<AtomicBool>),
 }
 
 impl Activity {
@@ -51,7 +62,8 @@ impl Activity {
         let asked = Asked {
             op: call.name(),
             since: Instant::now(),
-            read: matches!(call, Call::Read { .. }),
+            // 写一定做完；读和办事在关闭时叫停。
+            read: !matches!(call, Call::Write { .. }),
             cancel: Some(cancel),
         };
         doing.requests.insert(id, asked);
@@ -73,7 +85,7 @@ impl Activity {
         }
     }
 
-    /// 要关了，正在读的都停下。
+    /// 要关了，正在读的和正在办的事都停下。
     pub(crate) fn stop_reads(&self) {
         let mut doing = self.0.lock().unwrap();
         doing
@@ -83,12 +95,7 @@ impl Activity {
             .for_each(Asked::stop);
     }
 
-    pub(crate) fn begin_own(
-        &self,
-        id: OperationId,
-        name: &'static str,
-        stop: Option<InterruptHandle>,
-    ) {
+    pub(crate) fn begin_own(&self, id: OperationId, name: &'static str, stop: Option<Stopper>) {
         let mut doing = self.0.lock().unwrap();
         doing.last_op = Some(name);
         let cancelled = false;
@@ -159,9 +166,17 @@ impl Own {
         let Some(stop) = &self.stop else {
             return false;
         };
-        stop.interrupt();
         self.cancelled = true;
-        true
+        match stop {
+            Stopper::Query(query) => {
+                query.interrupt();
+                true
+            }
+            Stopper::Flag(flag) => {
+                flag.store(true, Ordering::Release);
+                false
+            }
+        }
     }
 }
 

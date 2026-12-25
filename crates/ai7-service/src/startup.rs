@@ -22,6 +22,7 @@ use ai7_store::{
 };
 
 use crate::{
+    activity::Stopper,
     books::Books,
     counts::deliver_waiting,
     events::{Events, Running},
@@ -106,7 +107,7 @@ pub(crate) fn upgrading<T>(
             Stage::Applied(_) => pages.saturating_mul(3),
             Stage::Checked | Stage::Committed => pages.saturating_mul(4),
         };
-        running.progress(done, pages.saturating_mul(4));
+        running.progress(done, Some(pages.saturating_mul(4)));
     });
     if let Some(running) = running {
         running.end(opened.as_ref().map(drop).map_err(Clone::clone));
@@ -141,7 +142,7 @@ fn check_one(store: &Store, book: Option<BookId>, events: &Arc<Events>) -> bool 
     };
     let kind = OperationKind::CheckStore { book };
     let stop = reader.get_interrupt_handle();
-    let running = Running::start(events.clone(), kind, Some(stop));
+    let running = Running::start(events.clone(), kind, Some(Stopper::Query(stop)));
     // 说完了才还连接：叫停的办法要先扔掉，免得打断下一个借它的人。
     running.end(intact(&reader)) != OperationEnd::Cancelled
 }
