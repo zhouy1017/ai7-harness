@@ -3,13 +3,22 @@ import { MarksRail } from "../../features/marks";
 import { useShown } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { VersionsPanel } from "../versions";
+import { FindBar } from "./find";
+import { Outline } from "./outline";
 import type { Session, Side } from "./session";
+
+const SIDES: Record<Side, string> = {
+  outline: "目录",
+  versions: "稿次与版本",
+  marks: "批注",
+};
 
 /** 稿件页：工具栏、稿件，和右栏。 */
 export function ManuscriptPage({ session }: { session: Session }) {
   const shown = useShown();
   const side = useStore(session.side);
   const cover = useStore(session.cover);
+  const finding = useStore(session.finding);
   const covered = useRef<number | undefined>(undefined);
   // 这时页面还没有换，读到的还是稿件滚到的地方。
   if (cover && covered.current === undefined) covered.current = scrollY;
@@ -29,11 +38,23 @@ export function ManuscriptPage({ session }: { session: Session }) {
   return (
     <>
       <div class="ai7-tools" role="toolbar" aria-label="稿件">
-        <SideButton session={session} name="versions" label="稿次与版本" />
-        <SideButton session={session} name="marks" label="批注" />
+        <HistoryButton session={session} which="undo" label="撤销" />
+        <HistoryButton session={session} which="redo" label="重做" />
+        <LevelSelect session={session} />
+        <button
+          type="button"
+          aria-pressed={finding}
+          onClick={() => session.finding.set(!finding)}
+        >
+          查找替换
+        </button>
+        {(Object.keys(SIDES) as Side[]).map((name) => (
+          <SideButton key={name} session={session} name={name} />
+        ))}
         <button type="button" onClick={() => print()}>
           打印
         </button>
+        {finding && !cover && <FindBar session={session} />}
       </div>
       <div class="ai7-columns">
         <main hidden={!!cover}>
@@ -41,15 +62,10 @@ export function ManuscriptPage({ session }: { session: Session }) {
         </main>
         {cover && <main>{cover}</main>}
         {side && (
-          <aside
-            class="ai7-side"
-            aria-label={side === "marks" ? "批注" : "稿次与版本"}
-          >
-            {side === "marks" ? (
-              <MarksRail session={session} />
-            ) : (
-              <VersionsPanel session={session} />
-            )}
+          <aside class="ai7-side" aria-label={SIDES[side]}>
+            {side === "outline" && <Outline session={session} />}
+            {side === "marks" && <MarksRail session={session} />}
+            {side === "versions" && <VersionsPanel session={session} />}
           </aside>
         )}
       </div>
@@ -57,15 +73,52 @@ export function ManuscriptPage({ session }: { session: Session }) {
   );
 }
 
-function SideButton({
+/** 点它不抢走稿件里的光标。没有可撤的由服务说，所以一直点得动。 */
+function HistoryButton({
   session,
-  name,
+  which,
   label,
 }: {
   session: Session;
-  name: Side;
+  which: "undo" | "redo";
   label: string;
 }) {
+  return (
+    <button
+      type="button"
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => void session.history(which)}
+    >
+      {label}
+    </button>
+  );
+}
+
+/** Word 的标题有九级，原件里是几级就显示几级。 */
+const LEVELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+function LevelSelect({ session }: { session: Session }) {
+  const level = useStore(session.level);
+  return (
+    <select
+      aria-label="标题层级"
+      disabled={level === undefined}
+      value={level ?? 0}
+      onChange={(event) => {
+        session.editor?.setLevel(Number(event.currentTarget.value));
+        session.focus();
+      }}
+    >
+      {LEVELS.map((one) => (
+        <option key={one} value={one}>
+          {one === 0 ? "正文" : `标题 ${one}`}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function SideButton({ session, name }: { session: Session; name: Side }) {
   const open = useStore(session.side) === name;
   return (
     <button
@@ -73,7 +126,7 @@ function SideButton({
       aria-pressed={open}
       onClick={() => session.side.set(open ? undefined : name)}
     >
-      {label}
+      {SIDES[name]}
     </button>
   );
 }

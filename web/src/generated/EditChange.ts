@@ -5,4 +5,8 @@ import type { NewParagraph } from "./NewParagraph";
 import type { ParagraphId } from "./ParagraphId";
 import type { TextChange } from "./TextChange";
 
-export type EditChange = { "kind": "text" } & TextChange | { "kind": "split", paragraph: ParagraphId, at: number, new: ParagraphId, kept: Half, } | { "kind": "merge", front: ParagraphId, rear: ParagraphId, kept: Half, } | { "kind": "insert", after: ParagraphId | null, paragraphs: Array<NewParagraph>, } | { "kind": "remove", paragraph: ParagraphId, } | { "kind": "move", paragraph: ParagraphId, after: ParagraphId | null, } | { "kind": "level", paragraph: ParagraphId, level: number, } | { "kind": "chapter", paragraph: ParagraphId, chapter: Chapter | null, };
+export type EditChange = { "kind": "text" } & TextChange | { "kind": "split", paragraph: ParagraphId, at: number, new: ParagraphId, kept: Half, 
+/**
+ * 正好停在 `at` 的注号和图片归后一半。`false` 就留在前一半。
+ */
+before_anchors: boolean, } | { "kind": "merge", front: ParagraphId, rear: ParagraphId, kept: Half, } | { "kind": "insert", after: ParagraphId | null, paragraphs: Array<NewParagraph>, } | { "kind": "remove", paragraph: ParagraphId, } | { "kind": "move", paragraph: ParagraphId, after: ParagraphId | null, } | { "kind": "level", paragraph: ParagraphId, level: number, } | { "kind": "chapter", paragraph: ParagraphId, chapter: Chapter | null, };

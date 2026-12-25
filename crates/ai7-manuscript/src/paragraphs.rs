@@ -1,7 +1,10 @@
 //! 现在的稿件：正文和脚注的每一段，和每一章从哪一段开始。
 //!
 //! 先后由这里排，别处不用知道 `place`。段号停用以后，只能由撤销用原来的号加回来，不发给别的段。
-//! 这里不挪标记：改完以后，在同一次写入里叫 `ai7_marks::recheck`。
+//! 这里不挪标记：编辑的改动走 [`crate::edit`]，它说得出每个字去了哪里；别的整段换掉的，如恢复旧版，
+//! 改完以后在同一次写入里叫 `ai7_marks::recheck`。
+//!
+//! 停用的段也占着位置，和在用的一起排：加段、挪段、腾位置都不改它们之间的先后，撤销才回得到原处。
 
 pub use ai7_protocol::ops::manuscript::{Chapter, Part};
 use ai7_protocol::{
@@ -157,23 +160,22 @@ pub fn change(write: &mut Write<'_>, change: &ChangeParagraphs) -> Result<(), Se
     for one in &change.changes {
         match one {
             ParagraphChange::Insert { after, paragraphs } => {
+                if let Some(after) = after {
+                    place_of(write, change.manuscript, *after)?;
+                }
                 insert(write, change.manuscript, *after, paragraphs)?;
             }
             ParagraphChange::Replace(paragraph) => replace(write, change.manuscript, paragraph)?,
             ParagraphChange::Remove(id) => {
                 place_of(write, change.manuscript, *id)?;
                 set_chapter(write, change.manuscript, *id, None)?;
-                write
-                    .execute("DELETE FROM paragraphs WHERE id = ?1", [id.to_string()])
-                    .map_err(not_written)?;
+                retire(write, *id)?;
             }
             ParagraphChange::Move { paragraph, after } => {
-                let (part, _) = place_of(write, change.manuscript, *paragraph)?;
-                if *after == Some(*paragraph) {
-                    continue;
+                if let Some(after) = after {
+                    place_of(write, change.manuscript, *after)?;
                 }
-                let place = make_room(write, change.manuscript, part, *after, 1)?[0];
-                set_place(write, &paragraph.to_string(), place)?;
+                move_after(write, change.manuscript, *paragraph, *after)?;
             }
         }
     }
@@ -249,8 +251,68 @@ fn check_attrs(paragraph: &Paragraph) -> Result<(), ServiceError> {
         .map_err(|_| refused("attrs is not a JSON object"))
 }
 
+/// 停用这一段。从它开始的章要先挪走。
+pub(crate) fn retire(write: &Write<'_>, paragraph: ParagraphId) -> Result<(), ServiceError> {
+    write
+        .prepare_cached("DELETE FROM paragraphs WHERE id = ?1")
+        .and_then(|mut delete| delete.execute([paragraph.to_string()]))
+        .map(drop)
+        .map_err(not_written)
+}
+
+const RETIRED: &str = "SELECT id, part, level, text, attrs, format, NULL, NULL
+     FROM retired_paragraphs WHERE id = ?1 AND manuscript = ?2";
+
+/// 停用的一段，停用那一刻的样子。
+pub(crate) fn retired(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    paragraph: ParagraphId,
+) -> Result<Option<Paragraph>, ServiceError> {
+    let mut query = connection.prepare_cached(RETIRED).map_err(unreadable)?;
+    let mut rows = query
+        .query([paragraph.to_string(), manuscript.to_string()])
+        .map_err(unreadable)?;
+    rows.next().map_err(unreadable)?.map(read).transpose()
+}
+
+/// 把停用的一段加回原来的地方，用原来的号。
+pub(crate) fn revive(write: &Write<'_>, paragraph: ParagraphId) -> Result<(), ServiceError> {
+    write
+        .prepare_cached(
+            "INSERT INTO paragraphs (id, manuscript, part, place, level, text, attrs, format)
+             SELECT id, manuscript, part, place, level, text, attrs, format
+             FROM retired_paragraphs WHERE id = ?1",
+        )
+        .and_then(|mut insert| insert.execute([paragraph.to_string()]))
+        .map(drop)
+        .map_err(not_written)
+}
+
+/// 挪到 `after` 后面，紧挨着。`after` 可以是停用的段：撤销要回到它后面。
+pub(crate) fn move_after(
+    write: &Write<'_>,
+    manuscript: ManuscriptId,
+    paragraph: ParagraphId,
+    after: Option<ParagraphId>,
+) -> Result<(), ServiceError> {
+    let (part, _) = place_of(write, manuscript, paragraph)?;
+    if after == Some(paragraph) {
+        return Ok(());
+    }
+    let place = make_room(write, manuscript, part, after, 1)?[0];
+    // 编辑自己挪的，算改了这一段，所以不动 `shifts`。
+    write
+        .execute(
+            "UPDATE paragraphs SET place = ?2 WHERE id = ?1",
+            params![paragraph.to_string(), place],
+        )
+        .map(drop)
+        .map_err(not_written)
+}
+
 /// 从这一段开始的是哪一章。这一章原来从别的段开始的，挪过来。
-fn set_chapter(
+pub(crate) fn set_chapter(
     write: &Write<'_>,
     manuscript: ManuscriptId,
     opens: ParagraphId,
@@ -309,10 +371,18 @@ fn place_of(
     Ok((named(&part)?, place))
 }
 
-const FOLLOWING: &str = "SELECT id, place FROM paragraphs
-     WHERE manuscript = ?1 AND part = ?2 AND (place, id) > (?3, ?4) ORDER BY place, id";
+const ANY_PLACE: &str = "SELECT part, place FROM paragraphs WHERE id = ?1 AND manuscript = ?2
+     UNION ALL
+     SELECT part, place FROM retired_paragraphs WHERE id = ?1 AND manuscript = ?2";
 
-/// 在 `after` 后面腾出 `count` 个位置。挤满了就把紧跟着的几段往后让。
+const FOLLOWING: &str = "SELECT id, place, 1 FROM paragraphs
+     WHERE manuscript = ?1 AND part = ?2 AND (place, id) > (?3, ?4)
+     UNION ALL
+     SELECT id, place, 0 FROM retired_paragraphs
+     WHERE manuscript = ?1 AND part = ?2 AND (place, id) > (?3, ?4)
+     ORDER BY 2, 1";
+
+/// 在 `after` 后面腾出 `count` 个位置。挤满了就把紧跟着的几段往后让，停用的一起让。
 fn make_room(
     write: &Write<'_>,
     manuscript: ManuscriptId,
@@ -323,8 +393,19 @@ fn make_room(
     let count = count as i64;
     let before = after
         .map(|after| {
-            let (found, place) = place_of(write, manuscript, after)?;
-            if found == part {
+            let found: Option<(String, i64)> = write
+                .prepare_cached(ANY_PLACE)
+                .and_then(|mut query| {
+                    query
+                        .query_row([after.to_string(), manuscript.to_string()], |row| {
+                            Ok((row.get(0)?, row.get(1)?))
+                        })
+                        .optional()
+                })
+                .map_err(not_written)?;
+            let (found, place) =
+                found.ok_or(ErrorKind::EditInvalid(EditInvalid::NoSuchParagraph))?;
+            if found == name(&part) {
                 Ok((place, after.to_string()))
             } else {
                 Err(refused("body and notes are ordered apart"))
@@ -336,9 +417,9 @@ fn make_room(
     let mut following = query
         .query(params![manuscript.to_string(), name(&part), from.0, from.1])
         .map_err(not_written)?;
-    let mut next = || -> Result<Option<(String, i64)>, ServiceError> {
+    let mut next = || -> Result<Option<(String, i64, bool)>, ServiceError> {
         let row = following.next().map_err(not_written)?;
-        row.map(|row| Ok((row.get(0)?, row.get(1)?)))
+        row.map(|row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .transpose()
             .map_err(not_written)
     };
@@ -346,9 +427,9 @@ fn make_room(
     let mut neighbour = next()?;
     let (start, step) = match (before, &neighbour) {
         (None, None) => (0, PLACE_STEP),
-        (None, Some((_, next))) => (next - PLACE_STEP * (count + 1), PLACE_STEP),
+        (None, Some((_, next, _))) => (next - PLACE_STEP * (count + 1), PLACE_STEP),
         (Some((before, _)), None) => (before, PLACE_STEP),
-        (Some((before, _)), Some((_, next))) => (before, (next - before) / (count + 1)),
+        (Some((before, _)), Some((_, next, _))) => (before, (next - before) / (count + 1)),
     };
     if step > 0 {
         return Ok((1..=count).map(|nth| start + step * nth).collect());
@@ -356,27 +437,90 @@ fn make_room(
     let places: Vec<_> = (1..=count).map(|nth| start + CROWDED_STEP * nth).collect();
     let mut taken = start + CROWDED_STEP * count;
     let mut pushed = Vec::new();
-    while let Some((id, place)) = neighbour
+    while let Some((id, place, live)) = neighbour
         && place <= taken
     {
         taken += CROWDED_STEP;
-        pushed.push((id, taken));
+        pushed.push((id, taken, live));
         neighbour = next()?;
     }
-    for (id, place) in pushed {
-        set_place(write, &id, place)?;
+    for (id, place, live) in pushed {
+        // 让位置不算改了那一段，见迁移 0017。
+        let sql = if live {
+            "UPDATE paragraphs SET place = ?2, shifts = shifts + 1 WHERE id = ?1"
+        } else {
+            "UPDATE retired_paragraphs SET place = ?2 WHERE id = ?1"
+        };
+        write
+            .prepare_cached(sql)
+            .and_then(|mut update| update.execute(params![id, place]))
+            .map_err(not_written)?;
     }
     Ok(places)
 }
 
-fn set_place(write: &Write<'_>, paragraph: &str, place: i64) -> Result<(), ServiceError> {
-    write
-        .execute(
-            "UPDATE paragraphs SET place = ?2 WHERE id = ?1",
-            params![paragraph, place],
-        )
-        .map(drop)
-        .map_err(not_written)
+const BEFORE: &str = "SELECT id FROM paragraphs
+     WHERE manuscript = ?1 AND part = ?2 AND (place, id) < (?3, ?4)
+     ORDER BY place DESC, id DESC LIMIT 1";
+const AFTER: &str = "SELECT id FROM paragraphs
+     WHERE manuscript = ?1 AND part = ?2 AND (place, id) > (?3, ?4)
+     ORDER BY place, id LIMIT 1";
+const BEFORE_EVEN_RETIRED: &str = "SELECT id, place FROM paragraphs
+     WHERE manuscript = ?1 AND part = ?2 AND (place, id) < (?3, ?4)
+     UNION ALL
+     SELECT id, place FROM retired_paragraphs
+     WHERE manuscript = ?1 AND part = ?2 AND (place, id) < (?3, ?4)
+     ORDER BY 2 DESC, 1 DESC LIMIT 1";
+
+/// 前一段。没有就是空的。
+pub(crate) fn previous(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    paragraph: ParagraphId,
+) -> Result<Option<ParagraphId>, ServiceError> {
+    beside(connection, BEFORE, manuscript, paragraph)
+}
+
+/// 后一段。没有就是空的。
+pub(crate) fn next(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    paragraph: ParagraphId,
+) -> Result<Option<ParagraphId>, ServiceError> {
+    beside(connection, AFTER, manuscript, paragraph)
+}
+
+/// 前一段，停用的也算。挪段以前记下它，撤销时回到它后面。
+pub(crate) fn previous_even_retired(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    paragraph: ParagraphId,
+) -> Result<Option<ParagraphId>, ServiceError> {
+    beside(connection, BEFORE_EVEN_RETIRED, manuscript, paragraph)
+}
+
+fn beside(
+    connection: &Connection,
+    sql: &str,
+    manuscript: ManuscriptId,
+    paragraph: ParagraphId,
+) -> Result<Option<ParagraphId>, ServiceError> {
+    let (id, manuscript) = (paragraph.to_string(), manuscript.to_string());
+    let (part, place): (String, i64) = connection
+        .prepare_cached(PLACE_OF)
+        .and_then(|mut query| {
+            query.query_row([&id, &manuscript], |row| Ok((row.get(0)?, row.get(1)?)))
+        })
+        .map_err(unreadable)?;
+    let found: Option<String> = connection
+        .prepare_cached(sql)
+        .and_then(|mut query| {
+            query
+                .query_row(params![manuscript, part, place, id], |row| row.get(0))
+                .optional()
+        })
+        .map_err(unreadable)?;
+    found.as_deref().map(parse).transpose()
 }
 
 const PAGE_OF: &str =
@@ -455,6 +599,27 @@ pub fn get(connection: &Connection, paragraph: ParagraphId) -> Result<Paragraph,
     }
 }
 
+/// 这部稿件现在的一段，和它排在哪里。没有这一段是空的。
+pub(crate) fn placed(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    paragraph: ParagraphId,
+) -> Result<Option<(i64, Paragraph)>, ServiceError> {
+    let place: Option<i64> = connection
+        .prepare_cached(PLACE_OF)
+        .and_then(|mut query| {
+            query
+                .query_row([paragraph.to_string(), manuscript.to_string()], |row| {
+                    row.get(1)
+                })
+                .optional()
+        })
+        .map_err(unreadable)?;
+    place
+        .map(|place| Ok((place, get(connection, paragraph)?)))
+        .transpose()
+}
+
 /// 列的先后见 [`PAGE_OF`]。
 pub(crate) fn read(row: &Row<'_>) -> Result<Paragraph, ServiceError> {
     known_format(row.get(5).map_err(unreadable)?)?;
@@ -477,4 +642,14 @@ pub(crate) fn read(row: &Row<'_>) -> Result<Paragraph, ServiceError> {
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[PLACE_OF, FOLLOWING, PAGE_OF, ONE];
+pub(crate) const QUERIES: &[&str] = &[
+    PLACE_OF,
+    ANY_PLACE,
+    FOLLOWING,
+    BEFORE,
+    AFTER,
+    BEFORE_EVEN_RETIRED,
+    RETIRED,
+    PAGE_OF,
+    ONE,
+];

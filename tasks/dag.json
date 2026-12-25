@@ -893,7 +893,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript edit:: && cargo test --locked -p ai7-tests --test fast edit:: && pnpm --dir web exec playwright test --project=chromium tests/manuscript",
       "card_path": "tasks/cards/T-201.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-202",
@@ -976,7 +976,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript versions:: && cargo test --locked -p ai7-tests --test fast versions:: && pnpm --dir web exec playwright test --project=chromium tests/versions",
       "card_path": "tasks/cards/T-204.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-205",
@@ -1001,7 +1001,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && pnpm --dir web exec playwright test --project=chromium tests/marks",
       "card_path": "tasks/cards/T-205.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-206",

@@ -692,7 +692,7 @@ fn a_window_brings_the_chapters_and_what_sits_between_the_words() {
         row_span: 1,
         column_span: 2,
     };
-    all[2].set_cell(Some(&cell)).unwrap();
+    all[3].set_cell(Some(&cell)).unwrap();
     let fixture = Fixture::new(&all);
     let read = |part, skip| {
         let request = ReadParagraphs {
@@ -709,25 +709,40 @@ fn a_window_brings_the_chapters_and_what_sits_between_the_words() {
     assert_eq!(page.paragraphs[0].level, 1);
     assert_eq!(page.paragraphs[1].anchors, [note, field]);
     let cells: Vec<_> = page.paragraphs.iter().map(|one| one.cell).collect();
-    assert_eq!(cells, [None, Some(cell), None, None]);
+    assert_eq!(cells, [None, None, Some(cell), None]);
     let notes = read(Part::Footnote, 0);
     assert_eq!((notes.total, notes.paragraphs[0].id), (1, all[5].id));
 
-    let edit = CommitEdit {
+    let edit = |paragraph: &Paragraph| CommitEdit {
         manuscript: fixture.manuscript,
         base: DataVersion(1),
         intent: IntentId::random(),
         changes: vec![EditChange::Text(TextChange {
-            paragraph: all[2].id,
+            paragraph: paragraph.id,
             start: 0,
             end: 2,
             text: "吉吉吉".into(),
             before_anchors: false,
         })],
     };
-    submit!(&fixture.book, WriteId::random(), edit, edit::commit_edit).unwrap();
+    let in_table = submit!(
+        &fixture.book,
+        WriteId::random(),
+        edit(&all[3]),
+        edit::commit_edit
+    );
+    assert_eq!(
+        in_table.unwrap_err().kind,
+        ErrorKind::EditInvalid(EditInvalid::ReadOnly)
+    );
+    submit!(
+        &fixture.book,
+        WriteId::random(),
+        edit(&all[2]),
+        edit::commit_edit
+    )
+    .unwrap();
     let changed = &read(Part::Body, 2).paragraphs[0];
-    assert_eq!(changed.cell, Some(cell), "改字不把它挪出那一格");
     let moved = &changed.anchors;
     let places: Vec<_> = moved.iter().map(|one| one.at).collect();
     assert_eq!(places, [4, 6]);
