@@ -29,7 +29,7 @@ const DATABASE: &str = "skeleton.sqlite";
 /// 占住一个数据目录。进程没了，系统会放开。
 pub struct DataDir {
     path: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 /// 另一个服务正在用这个数据目录，或者目录建不出来。
@@ -39,6 +39,15 @@ pub enum DataDirError {
     Io(std::io::Error),
 }
 
+impl Drop for DataDir {
+    /// 明着解锁，不能只靠关文件：Mac 上同一进程正好在启动别的程序时，
+    /// 那个程序会短暂地也拿着这个文件，光关掉自己这一份，锁还在。
+    fn drop(&mut self) {
+        // 解不开也没有别的办法，进程退出时系统会放开。
+        let _ = self.lock.unlock();
+    }
+}
+
 impl DataDir {
     pub fn lock(path: &Path) -> Result<Self, DataDirError> {
         fs::create_dir_all(path).map_err(DataDirError::Io)?;
@@ -46,7 +55,7 @@ impl DataDir {
         match lock.try_lock() {
             Ok(()) => Ok(Self {
                 path: path.to_owned(),
-                _lock: lock,
+                lock,
             }),
             Err(TryLockError::WouldBlock) => Err(DataDirError::InUse),
             Err(TryLockError::Error(error)) => Err(DataDirError::Io(error)),
@@ -243,4 +252,21 @@ fn area_name(area: Area) -> &'static str {
 
 fn json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("协议里的类型都能写成 JSON")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DataDir, DataDirError};
+
+    #[test]
+    fn letting_go_frees_the_data_dir_even_if_a_child_still_has_the_file() {
+        let path = ai7_tests::new_data_dir();
+        let held = DataDir::lock(&path).unwrap();
+        // 相当于正在启动的子进程手里的那一份。
+        let inherited = held.lock.try_clone().unwrap();
+        assert!(matches!(DataDir::lock(&path), Err(DataDirError::InUse)));
+        drop(held);
+        assert!(DataDir::lock(&path).is_ok());
+        drop(inherited);
+    }
 }
