@@ -1,0 +1,824 @@
+{
+  "format": "ai7.trial/1",
+  "kind": "compare",
+  "groups": [
+    "p3000",
+    "p5000",
+    "p8000"
+  ],
+  "recipes": [
+    "proofread-3000@1",
+    "proofread-5000@1",
+    "proofread-8000@1"
+  ],
+  "plan": {
+    "criteria": "胜出要同时满足：成对找回率差至少 10 个百分点；McNemar 精确检验经 Holm 校正后 p<0.05；精确区间和按书×章自助区间的下界都大于 0；陷阱误报没多出 5 条；没有哪本书掉超过 10 个百分点；事实类不退步。差一样就写看不出，维持现在的默认做法。只比章内埋错（--narrow --scope local），只送有章内埋错的章。每块多长：四种两两和 3000 字比；都看不出就按 3000 字。加票：在 3000 字那一遍的发现上续问，精确率提高至少 5 个百分点且找回率掉不超过 2 个百分点才加票，另报多花的次数。每批几条：规则 12 条一批比 24 条一批、技能 3 项一批比 6 项一批，只在第一版上跑，约 51 条，分不出 20 个百分点以内的差，只排除明显更差的；看不出就按 12 条、3 项。",
+    "samples": 153,
+    "stop": "先各跑一遍。差已达 10 个百分点但 p 不过、且程序算出的所需条数不超过现有条数两倍的，这两种各补到三遍，按三遍中至少两遍算；其余不补。只补这一次。共同停止条件：额度用完、同一种错连着两次、结果不明超过已发的 5%、通道报的模型和要的不一致，立即停这一项，不换号、不换模型；结果不明的不重发。",
+    "recipes": [
+      "proofread-2000",
+      "proofread-3000",
+      "proofread-5000",
+      "proofread-8000",
+      "votes-3",
+      "rules-12",
+      "rules-24",
+      "skills-3",
+      "skills-6"
+    ]
+  },
+  "plan_digest": "6eb06d7d6e4eec86da28c86d91dc3b743ac54dec20ab80957c6f7337fda5d5ca",
+  "plan_locked_at": 1798187875,
+  "first_call_at": 1798187875,
+  "replay_level": "真实调用",
+  "quality_basis": true,
+  "notice": "",
+  "conclusion": "dev/public p3000→p5000：看不出差别（要分出 10 点约需 129 条，现有 83；按各条独立算，同书相关再乘约 1.5）；dev/public p3000→p8000：看不出差别（要分出 10 点约需 181 条，现有 83；按各条独立算，同书相关再乘约 1.5）；dev/synthetic p3000→p5000：看不出差别（要分出 10 点约需 207 条，现有 6；按各条独立算，同书相关再乘约 1.5）；dev/synthetic p3000→p8000：看不出差别（要分出 10 点约需 139 条，现有 6；按各条独立算，同书相关再乘约 1.5）；holdout/public p3000→p5000：看不出差别（要分出 10 点约需 207 条，现有 60；按各条独立算，同书相关再乘约 1.5）；holdout/public p3000→p8000：看不出差别（要分出 10 点约需 139 条，现有 60；按各条独立算，同书相关再乘约 1.5）；holdout/synthetic p3000→p5000：看不出差别（要分出 10 点约需 207 条，现有 4；按各条独立算，同书相关再乘约 1.5）；holdout/synthetic p3000→p8000：看不出差别（要分出 10 点约需 207 条，现有 4；按各条独立算，同书相关再乘约 1.5）",
+  "metrics": [
+    {
+      "name": "外发次数",
+      "key": "p3000",
+      "value": 318,
+      "basis": "发送登记 318 次外发，用量记录 318 条"
+    },
+    {
+      "name": "发出字数",
+      "key": "p3000",
+      "value": 889716,
+      "basis": "发送登记 318 次外发，用量记录 318 条"
+    },
+    {
+      "name": "新读输入",
+      "key": "p3000",
+      "value": "未知",
+      "basis": "发送登记 318 次外发，用量记录 318 条"
+    },
+    {
+      "name": "缓存重读",
+      "key": "p3000",
+      "value": "未知",
+      "basis": "发送登记 318 次外发，用量记录 318 条"
+    },
+    {
+      "name": "输出",
+      "key": "p3000",
+      "value": "未知",
+      "basis": "发送登记 318 次外发，用量记录 318 条"
+    },
+    {
+      "name": "耗时毫秒",
+      "key": "p3000",
+      "value": 3664462,
+      "basis": "发送登记 318 次外发，用量记录 318 条"
+    },
+    {
+      "name": "外发次数",
+      "key": "p5000",
+      "value": 229,
+      "basis": "发送登记 229 次外发，用量记录 229 条"
+    },
+    {
+      "name": "发出字数",
+      "key": "p5000",
+      "value": 843169,
+      "basis": "发送登记 229 次外发，用量记录 229 条"
+    },
+    {
+      "name": "新读输入",
+      "key": "p5000",
+      "value": "未知",
+      "basis": "发送登记 229 次外发，用量记录 229 条"
+    },
+    {
+      "name": "缓存重读",
+      "key": "p5000",
+      "value": "未知",
+      "basis": "发送登记 229 次外发，用量记录 229 条"
+    },
+    {
+      "name": "输出",
+      "key": "p5000",
+      "value": "未知",
+      "basis": "发送登记 229 次外发，用量记录 229 条"
+    },
+    {
+      "name": "耗时毫秒",
+      "key": "p5000",
+      "value": 3186260,
+      "basis": "发送登记 229 次外发，用量记录 229 条"
+    },
+    {
+      "name": "找回率差·年代",
+      "key": "p3000→p5000·古典",
+      "value": -0.1573,
+      "basis": "成对 89 条：都找到 43，只第一种 17，只第二种 3，都没找到 26"
+    },
+    {
+      "name": "找回率差·年代",
+      "key": "p3000→p5000·当代",
+      "value": 0.0714,
+      "basis": "成对 14 条：都找到 11，只第一种 0，只第二种 1，都没找到 2"
+    },
+    {
+      "name": "找回率差·年代",
+      "key": "p3000→p5000·早期白话",
+      "value": -0.02,
+      "basis": "成对 50 条：都找到 26，只第一种 4，只第二种 3，都没找到 17"
+    },
+    {
+      "name": "外发次数",
+      "key": "p8000",
+      "value": 147,
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "发出字数",
+      "key": "p8000",
+      "value": 800283,
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "新读输入",
+      "key": "p8000",
+      "value": "未知",
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "缓存重读",
+      "key": "p8000",
+      "value": "未知",
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "输出",
+      "key": "p8000",
+      "value": "未知",
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "耗时毫秒",
+      "key": "p8000",
+      "value": 2754157,
+      "basis": "发送登记 147 次外发，用量记录 147 条"
+    },
+    {
+      "name": "找回率差·年代",
+      "key": "p3000→p8000·古典",
+      "value": -0.1685,
+      "basis": "成对 89 条：都找到 42，只第一种 18，只第二种 3，都没找到 26"
+    },
+    {
+      "name": "找回率差·年代",
+      "key": "p3000→p8000·当代",
+      "value": -0.1429,
+      "basis": "成对 14 条：都找到 9，只第一种 2，只第二种 0，都没找到 3"
+    },
+    {
+      "name": "找回率差·年代",
+      "key": "p3000→p8000·早期白话",
+      "value": 0.1,
+      "basis": "成对 50 条：都找到 29，只第一种 1，只第二种 6，都没找到 14"
+    },
+    {
+      "name": "找回率差",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": -0.0602,
+      "basis": "成对 83 条：都找到 45，只第一种 9，只第二种 4，都没找到 25"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 9,
+      "basis": "成对 83 条：都找到 45，只第一种 9，只第二种 4，都没找到 25"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 4,
+      "basis": "成对 83 条：都找到 45，只第一种 9，只第二种 4，都没找到 25"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": -0.1281,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 0.0358,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": -0.1494,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 0.0238,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 0.2668,
+      "basis": "成对 83 条：都找到 45，只第一种 9，只第二种 4，都没找到 25"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 0.4758,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": "看不出差别（要分出 10 点约需 129 条，现有 83；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 83 条：都找到 45，只第一种 9，只第二种 4，都没找到 25"
+    },
+    {
+      "name": "找回率差",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": -0.0723,
+      "basis": "成对 83 条：都找到 42，只第一种 12，只第二种 6，都没找到 23"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 12,
+      "basis": "成对 83 条：都找到 42，只第一种 12，只第二种 6，都没找到 23"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 6,
+      "basis": "成对 83 条：都找到 42，只第一种 12，只第二种 6，都没找到 23"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": -0.159,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 0.0391,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": -0.175,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 0.0241,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 0.2379,
+      "basis": "成对 83 条：都找到 42，只第一种 12，只第二种 6，都没找到 23"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 0.4758,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "dev",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": "看不出差别（要分出 10 点约需 181 条，现有 83；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 83 条：都找到 42，只第一种 12，只第二种 6，都没找到 23"
+    },
+    {
+      "name": "找回率差",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0.0,
+      "basis": "成对 6 条：都找到 4，只第一种 0，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0,
+      "basis": "成对 6 条：都找到 4，只第一种 0，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0,
+      "basis": "成对 6 条：都找到 4，只第一种 0，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": -0.4593,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0.4593,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0.0,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0.0,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 1.0,
+      "basis": "成对 6 条：都找到 4，只第一种 0，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 1.0,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": "看不出差别（要分出 10 点约需 207 条，现有 6；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 6 条：都找到 4，只第一种 0，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "找回率差",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": -0.1667,
+      "basis": "成对 6 条：都找到 3，只第一种 1，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 1,
+      "basis": "成对 6 条：都找到 3，只第一种 1，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 0,
+      "basis": "成对 6 条：都找到 3，只第一种 1，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": -0.1667,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 0.1583,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": -0.5,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 0.0,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 1.0,
+      "basis": "成对 6 条：都找到 3，只第一种 1，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 1.0,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": "看不出差别（要分出 10 点约需 139 条，现有 6；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 6 条：都找到 3，只第一种 1，只第二种 0，都没找到 2"
+    },
+    {
+      "name": "找回率差",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": -0.15,
+      "basis": "成对 60 条：都找到 27，只第一种 12，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 12,
+      "basis": "成对 60 条：都找到 27，只第一种 12，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 3,
+      "basis": "成对 60 条：都找到 27，只第一种 12，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": -0.2283,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": -0.0096,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": -0.2667,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": -0.0339,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 0.0352,
+      "basis": "成对 60 条：都找到 27，只第一种 12，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": 0.0703,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p5000",
+      "value": "看不出差别（要分出 10 点约需 207 条，现有 60；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 60 条：都找到 27，只第一种 12，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "找回率差",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": -0.0667,
+      "basis": "成对 60 条：都找到 32，只第一种 7，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 7,
+      "basis": "成对 60 条：都找到 32，只第一种 7，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 3,
+      "basis": "成对 60 条：都找到 32，只第一种 7，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": -0.1444,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 0.0508,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": -0.1607,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 0.0179,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 0.3438,
+      "basis": "成对 60 条：都找到 32，只第一种 7，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": 0.3438,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "holdout",
+      "source": "public",
+      "key": "p3000→p8000",
+      "value": "看不出差别（要分出 10 点约需 139 条，现有 60；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 60 条：都找到 32，只第一种 7，只第二种 3，都没找到 18"
+    },
+    {
+      "name": "找回率差",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0.0,
+      "basis": "成对 4 条：都找到 4，只第一种 0，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0,
+      "basis": "成对 4 条：都找到 4，只第一种 0，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0,
+      "basis": "成对 4 条：都找到 4，只第一种 0，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": -0.6024,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0.6024,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0.0,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 0.0,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 1.0,
+      "basis": "成对 4 条：都找到 4，只第一种 0，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": 1.0,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p5000",
+      "value": "看不出差别（要分出 10 点约需 207 条，现有 4；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 4 条：都找到 4，只第一种 0，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "找回率差",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": -0.25,
+      "basis": "成对 4 条：都找到 3，只第一种 1，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 1,
+      "basis": "成对 4 条：都找到 3，只第一种 1，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 0,
+      "basis": "成对 4 条：都找到 3，只第一种 1，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": -0.25,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 0.2375,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": -0.5,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 0.0,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 1.0,
+      "basis": "成对 4 条：都找到 3，只第一种 1，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": 1.0,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "p3000→p8000",
+      "value": "看不出差别（要分出 10 点约需 207 条，现有 4；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 4 条：都找到 3，只第一种 1，只第二种 0，都没找到 0"
+    }
+  ],
+  "ids": {}
+}

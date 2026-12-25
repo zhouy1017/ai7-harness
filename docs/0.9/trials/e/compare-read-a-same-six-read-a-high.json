@@ -1,0 +1,407 @@
+{
+  "format": "ai7.trial/1",
+  "kind": "compare",
+  "groups": [
+    "read-a-same-six",
+    "read-a-high"
+  ],
+  "recipes": [
+    "read-a@1",
+    "read-a@1"
+  ],
+  "plan": {
+    "criteria": "胜出要同时满足：成对找回率差至少 10 个百分点；McNemar 精确检验经 Holm 校正后 p<0.05；精确区间和按书×章自助区间的下界都大于 0；陷阱误报没多出 5 条；没有哪本书掉超过 10 个百分点；事实类不退步。差一样就写看不出，维持现在的默认做法。只比跨章埋错（compare --scope cross），公开样书和自拟稿分开；开发集胜出且留出集方向一致才算。先用同一做法跑两遍第一版，得出什么都没变时有多少条翻转，写在结论旁边。甲只在这个通道一次装得下的书上配对，装不下的照实记。高档和官方客户端这两组只有 29 条跨章，只看方向，不下胜负。默认：甲。",
+    "samples": 194,
+    "stop": "先各跑一遍。差已达 10 个百分点但 p 不过、且程序算出的所需条数不超过现有条数两倍的，这两种各补到三遍，按三遍中至少两遍算；其余不补。只补这一次。共同停止条件：额度用完、同一种错连着两次、结果不明超过已发的 5%、通道报的模型和要的不一致，立即停这一项，不换号、不换模型；结果不明的不重发。",
+    "recipes": [
+      "read-a",
+      "read-relay",
+      "read-b",
+      "read-c"
+    ]
+  },
+  "plan_digest": "d73400cf8656006e4f0a31b924d3c3bbad382aa097cb35a6df8a845339a883ae",
+  "plan_locked_at": 1798187875,
+  "first_call_at": 1798187875,
+  "replay_level": "真实调用",
+  "quality_basis": true,
+  "notice": "",
+  "conclusion": "dev/public read-a-same-six→read-a-high：第二种胜出；dev/synthetic read-a-same-six→read-a-high：看不出差别（要分出 10 点约需 207 条，现有 4；按各条独立算，同书相关再乘约 1.5）；holdout/public read-a-same-six→read-a-high：看不出差别（要分出 10 点约需 452 条，现有 9；按各条独立算，同书相关再乘约 1.5）；holdout/synthetic read-a-same-six→read-a-high：看不出差别（要分出 10 点约需 207 条，现有 1；按各条独立算，同书相关再乘约 1.5）",
+  "metrics": [
+    {
+      "name": "外发次数",
+      "key": "read-a-high",
+      "value": 6,
+      "basis": "发送登记 6 次外发，用量记录 6 条"
+    },
+    {
+      "name": "发出字数",
+      "key": "read-a-high",
+      "value": 273212,
+      "basis": "发送登记 6 次外发，用量记录 6 条"
+    },
+    {
+      "name": "新读输入",
+      "key": "read-a-high",
+      "value": 312849,
+      "basis": "发送登记 6 次外发，用量记录 6 条"
+    },
+    {
+      "name": "缓存重读",
+      "key": "read-a-high",
+      "value": 2496,
+      "basis": "发送登记 6 次外发，用量记录 6 条"
+    },
+    {
+      "name": "输出",
+      "key": "read-a-high",
+      "value": 51276,
+      "basis": "发送登记 6 次外发，用量记录 6 条"
+    },
+    {
+      "name": "耗时毫秒",
+      "key": "read-a-high",
+      "value": 417846,
+      "basis": "发送登记 6 次外发，用量记录 6 条"
+    },
+    {
+      "name": "找回率差·年代",
+      "key": "read-a-same-six→read-a-high·古典",
+      "value": 0.6429,
+      "basis": "成对 14 条：都找到 2，只第一种 0，只第二种 9，都没找到 3"
+    },
+    {
+      "name": "找回率差·年代",
+      "key": "read-a-same-six→read-a-high·当代",
+      "value": 0.1667,
+      "basis": "成对 6 条：都找到 5，只第一种 0，只第二种 1，都没找到 0"
+    },
+    {
+      "name": "找回率差·年代",
+      "key": "read-a-same-six→read-a-high·早期白话",
+      "value": 0.6667,
+      "basis": "成对 9 条：都找到 1，只第一种 0，只第二种 6，都没找到 2"
+    },
+    {
+      "name": "找回率差",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.6667,
+      "basis": "成对 15 条：都找到 4，只第一种 0，只第二种 10，都没找到 1"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0,
+      "basis": "成对 15 条：都找到 4，只第一种 0，只第二种 10，都没找到 1"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 10,
+      "basis": "成对 15 条：都找到 4，只第一种 0，只第二种 10，都没找到 1"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.2553,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.6667,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.4667,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.8571,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.002,
+      "basis": "成对 15 条：都找到 4，只第一种 0，只第二种 10，都没找到 1"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.002,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "dev",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": "第二种胜出",
+      "basis": "成对 15 条：都找到 4，只第一种 0，只第二种 10，都没找到 1"
+    },
+    {
+      "name": "找回率差",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.25,
+      "basis": "成对 4 条：都找到 3，只第一种 0，只第二种 1，都没找到 0"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0,
+      "basis": "成对 4 条：都找到 3，只第一种 0，只第二种 1，都没找到 0"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 1,
+      "basis": "成对 4 条：都找到 3，只第一种 0，只第二种 1，都没找到 0"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": -0.2375,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.25,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.0,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.75,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 1.0,
+      "basis": "成对 4 条：都找到 3，只第一种 0，只第二种 1，都没找到 0"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 1.0,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "dev",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": "看不出差别（要分出 10 点约需 207 条，现有 4；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 4 条：都找到 3，只第一种 0，只第二种 1，都没找到 0"
+    },
+    {
+      "name": "找回率差",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.5556,
+      "basis": "成对 9 条：都找到 0，只第一种 0，只第二种 5，都没找到 4"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0,
+      "basis": "成对 9 条：都找到 0，只第一种 0，只第二种 5，都没找到 4"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 5,
+      "basis": "成对 9 条：都找到 0，只第一种 0，只第二种 5，都没找到 4"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": -0.0242,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.5556,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.25,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.875,
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.0625,
+      "basis": "成对 9 条：都找到 0，只第一种 0，只第二种 5，都没找到 4"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.0625,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "holdout",
+      "source": "public",
+      "key": "read-a-same-six→read-a-high",
+      "value": "看不出差别（要分出 10 点约需 452 条，现有 9；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 9 条：都找到 0，只第一种 0，只第二种 5，都没找到 4"
+    },
+    {
+      "name": "找回率差",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.0,
+      "basis": "成对 1 条：都找到 1，只第一种 0，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "只第一种找到",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0,
+      "basis": "成对 1 条：都找到 1，只第一种 0，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "只第二种找到",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0,
+      "basis": "成对 1 条：都找到 1，只第一种 0，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "差的95%下界·精确",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": -0.975,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%上界·精确",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 0.975,
+      "basis": "给定不一致条数的 Clopper–Pearson 精确区间"
+    },
+    {
+      "name": "差的95%下界·自助",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": "未知",
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "差的95%上界·自助",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": "未知",
+      "basis": "按书×章为簇配对自助 1 万次；少于两簇写未知"
+    },
+    {
+      "name": "McNemar精确p",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 1.0,
+      "basis": "成对 1 条：都找到 1，只第一种 0，只第二种 0，都没找到 0"
+    },
+    {
+      "name": "Holm校正p",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": 1.0,
+      "basis": "同一组里的多对一起校正"
+    },
+    {
+      "name": "结论",
+      "set": "holdout",
+      "source": "synthetic",
+      "key": "read-a-same-six→read-a-high",
+      "value": "看不出差别（要分出 10 点约需 207 条，现有 1；按各条独立算，同书相关再乘约 1.5）",
+      "basis": "成对 1 条：都找到 1，只第一种 0，只第二种 0，都没找到 0"
+    }
+  ],
+  "ids": {}
+}
