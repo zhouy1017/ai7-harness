@@ -543,7 +543,7 @@ impl Package {
         on: &mut On<'_>,
     ) -> Result<RestoredBackup, ServiceError> {
         self.check_scope(scope)?;
-        let _one = exclusive();
+        let _one = exclusive(shelf.dir());
         match scope {
             BackupScope::Library => self.restore_library(shelf, on),
             BackupScope::Book { book } => self.restore_book(shelf, book, on),
@@ -757,7 +757,7 @@ impl Package {
         on: &mut On<'_>,
     ) -> Result<MergeReport, ServiceError> {
         let chosen = seen.choose(choices, others)?;
-        let _one = exclusive();
+        let _one = exclusive(shelf.dir());
         if !seen.changes {
             return Ok(MergeReport {
                 lines: seen.preview.lines.clone(),

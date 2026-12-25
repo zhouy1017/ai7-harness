@@ -30,7 +30,7 @@ use std::{
     fs, io,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{MutexGuard, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -97,9 +97,8 @@ fn report(on: &mut On<'_>, step: Step) -> Result<(), ServiceError> {
 
 /// 恢复、合并、备份、清理来历同时只做一件。[`Package`] 换库的两个办法自己会拿，服务做备份和清理时
 /// 先拿着它。不能重入。
-pub fn exclusive() -> MutexGuard<'static, ()> {
-    static ONE: Mutex<()> = Mutex::new(());
-    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+pub fn exclusive(dir: &DataDir) -> MutexGuard<'_, ()> {
+    dir.reworking.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// 现在的本社库是不是坏了。坏了也能打开备份包、看预览、恢复整个库，别的都做不了。

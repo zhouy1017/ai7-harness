@@ -1130,7 +1130,9 @@
         "tests/desktop/**",
         "docs/0.9/trials/r2-word-wps.md",
         "web/src/pages/delivery/**",
-        "web/src/pages/library/**"
+        "web/src/pages/library/**",
+        "crates/ai7-marks/**",
+        "crates/ai7-store/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R2",

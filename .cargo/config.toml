@@ -1,0 +1,3 @@
+[env]
+# SQLite 默认统计内存用量，每次申请内存都抢同一把锁，读和写同时进行时互相等。我们不用这个统计。
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

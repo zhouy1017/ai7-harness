@@ -401,3 +401,17 @@ fn the_writer_asks_for_a_full_flush() {
 fn a_kill_after_the_commit_but_before_the_answer_writes_once() {
     kill::queue_killed("answering");
 }
+
+/// 编译开关在 `.cargo/config.toml` 里，丢了不会报错，只会在读写同时进行时互相等得久。
+#[test]
+fn sqlite_does_not_count_memory_under_one_lock() {
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    let set: bool = connection
+        .query_row(
+            "SELECT sqlite_compileoption_used('DEFAULT_MEMSTATUS=0')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(set);
+}

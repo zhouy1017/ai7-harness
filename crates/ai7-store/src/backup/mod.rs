@@ -30,7 +30,7 @@ use std::{
     fs, io,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::PoisonError,
 };
 
 use ai7_protocol::{
@@ -214,8 +214,11 @@ pub fn write(
     on: &mut On<'_>,
 ) -> Result<Outcome, ServiceError> {
     // 临时目录和 `.part` 同时只许一份用。
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = shelf
+        .dir()
+        .backing_up
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
 
     shelf.library().opened()?;
     let data = shelf
