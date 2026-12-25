@@ -343,6 +343,24 @@ for (const [what, op, areas] of [
   });
 }
 
+test("版本号从来不变的，再用到时也要拿到新的", async ({ page }) => {
+  const seen = await page.evaluate(async () => {
+    const op = { name: "legacy.find", params: {} } as never;
+    const seen: unknown[] = [];
+    for (const unfinished of [null, "D:\\样例"]) {
+      window.fake.on("legacy.find", () => ({ found: null, unfinished }));
+      const stop = window.app.cache.watch<"legacy.find">(op, () => {});
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      stop();
+      window.app.cache.watch<"legacy.find">(op, ({ value }) =>
+        seen.push(value?.unfinished),
+      )();
+    }
+    return seen;
+  });
+  expect(seen).toEqual([null, "D:\\样例"]);
+});
+
 test("原件里的图不看了就不留，别的读过的还留着", async ({ page }) => {
   const manuscript = "first-manuscript" as never;
   const image: ReadOp = {

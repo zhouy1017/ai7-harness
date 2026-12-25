@@ -12,8 +12,6 @@ import { Running, size, useData } from "./pieces";
 
 /**
  * 这台电脑上有没有旧版，有没有没导完的。`again` 变了就再问一次。
- *
- * 不走缓存：这个读操作的版本号不变，缓存会以为一直没变。
  */
 export function useFound(again: unknown) {
   const app = useApp();
