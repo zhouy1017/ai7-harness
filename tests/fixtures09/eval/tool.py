@@ -206,7 +206,13 @@ def assign_versions(errors):
     for name in {e["base"] for e in errors}:
         versions = [[] for _ in range(MAX_VERSIONS)]
         mine = sorted((e for e in errors if e["base"] == name), key=lambda e: (e["scope"] != CROSS, position(e), e["id"]))
-        for e in mine:
+        for e in [e for e in mine if e.get("version")]:
+            i = int(e["version"][1:]) - 1
+            if any(clash(e, o) for o in versions[i]) or not density_ok(name, versions[i] + [e]):
+                e["version"] = None
+            else:
+                versions[i].append(e)
+        for e in [e for e in mine if not e.get("version")]:
             e["version"] = None
             near = lambda i: sum(abs(position(o) - position(e)) < WINDOW for o in versions[i])
             for i in sorted(range(MAX_VERSIONS), key=lambda i: (near(i), len(versions[i]), i)):
@@ -286,18 +292,64 @@ def apply_edits(paras, edits):
     return paras, [moved[i] for i in range(len(edits))]
 
 
-def build_version(name, version):
-    mine = sorted((e for e in read_jsonl("errors") if e["base"] == name and e["version"] == version), key=lambda e: (e["para"], e["range"]))
-    paras, ranges = apply_edits(base(name).paras, [(e["para"], e["range"], e["old"], e["new"]) for e in mine])
-    answers = [{**{k: v for k, v in e.items() if k != "_file"}, "variant_range": r} for e, r in zip(mine, ranges)]
+def build_version(name, version, errors=None, traps=None):
+    """返回改稿各段和答案对象。埋错不增删段，改稿和底稿段号相同。"""
+    errors = read_jsonl("errors") if errors is None else errors
+    traps = read_jsonl("traps") if traps is None else traps
+    b = base(name)
+    mine = sorted((e for e in errors if e["base"] == name and e["version"] == version), key=lambda e: (e["para"], e["range"]))
+    paras, ranges = apply_edits(b.paras, [(e["para"], e["range"], e["old"], e["new"]) for e in mine])
+
+    def moved(item):
+        """底稿里没被改到的一处，在改稿里的区间。"""
+        shift = sum(u16(e["new"]) - u16(e["old"]) for e in mine if e["para"] == item["para"] and e["range"][1] <= item["range"][0])
+        return [item["range"][0] + shift, item["range"][1] + shift]
+
+    def answer(row, keys, variant_range):
+        out = {k: row[k] for k in keys if k in row}
+        if "evidence" in out:
+            out["evidence"] = [{**ev, "variant_range": moved(ev)} for ev in out["evidence"]]
+        return {**out, "variant_range": variant_range, "chapter": b.chapter(row["para"])}
+
+    answers = {
+        "base": name,
+        "version": version,
+        "chapters": [{"para": i} for i in b.chapters],
+        "errors": [answer(e, ERROR_KEYS, r) for e, r in zip(mine, ranges)],
+        "traps": [answer(t, TRAP_KEYS, moved(t)) for t in traps if t["base"] == name],
+    }
     return paras, answers
 
 
-def build_pair(pair):
-    """成对改稿。段号一律指底稿。返回新稿段落。"""
+def variant_text(paras):
+    """一行一段；段内换行写成 \\v（长度不变）。"""
+    return "\n".join(p.replace("\n", "\v") for p in paras) + "\n"
+
+
+def check_build(name, version, errors, traps):
+    """从拼出的文字上按 variant_range 取，逐条对。"""
+    paras, answers = build_version(name, version, errors, traps)
+    lines = variant_text(paras).split("\n")[:-1]
+    if len(lines) != len(base(name).paras):
+        return [f"{name} {version}：改稿段数和底稿不同"]
+    got = lambda para, r: u16_slice(lines[para], *r).replace("\v", "\n")
+    bad = []
+    for row, field in [(e, "new") for e in answers["errors"]] + [(t, "text") for t in answers["traps"]]:
+        if got(row["para"], row["variant_range"]) != row[field]:
+            bad.append(f"{row['id']} {version}：改稿里取出来的不是 {field}")
+        bad += [f"{row['id']} {version}：改稿里依据对不上" for ev in row.get("evidence", []) if got(ev["para"], ev["variant_range"]) != ev["quote"]]
+    return bad
+
+
+def read_pairs():
+    return json.loads((HERE / "pairs.json").read_text(encoding="utf-8"))
+
+
+def pair_items(pair):
+    """成对改稿。段号一律指底稿。返回新稿的 [来自旧稿哪几段, 文字]。"""
     b = base(pair["base"])
-    items = [[i, text] for i, text in enumerate(b.paras)]
-    find = lambda i: next(k for k, item in enumerate(items) if item[0] == i)
+    items = [[[i], text] for i, text in enumerate(b.paras)]
+    find = lambda i: next(k for k, item in enumerate(items) if i in item[0])
     for op in pair["ops"]:
         kind = op["op"]
         if kind == "replace":
@@ -307,7 +359,7 @@ def build_pair(pair):
             items[k][1] = apply_edits([items[k][1]], [(0, found, op["old"], op["new"])])[0][0]
         elif kind == "rewrite":
             a, z = find(op["paras"][0]), find(op["paras"][1])
-            items[a : z + 1] = [[None, t] for t in op["with"]]
+            items[a : z + 1] = [[[], t] for t in op["with"]]
         elif kind == "move":
             a, z = find(op["paras"][0]), find(op["paras"][1])
             block = items[a : z + 1]
@@ -319,13 +371,39 @@ def build_pair(pair):
             text = items[k][1]
             at = text.find(op["at"])
             assert at > 0, f"{pair['id']}：拆分点找不到"
-            items[k : k + 1] = [[op["para"], text[:at]], [None, text[at:]]]
+            items[k : k + 1] = [[[op["para"]], text[:at]], [[op["para"]], text[at:]]]
         elif kind == "merge":
             k = find(op["para"])
-            items[k : k + 2] = [[op["para"], items[k][1] + items[k + 1][1]]]
+            items[k : k + 2] = [[items[k][0] + items[k + 1][0], items[k][1] + items[k + 1][1]]]
         else:
             raise SystemExit(f"不认识的改法 {kind}")
-    return [t for _, t in items]
+    return items
+
+
+def build_pair(pair):
+    return [t for _, t in pair_items(pair)]
+
+
+def pair_expected(pair, conclusions):
+    items = pair_items(pair)
+    return {
+        "id": pair["id"],
+        "type": pair["type"],
+        "base": pair["base"],
+        "chapter_level": pair["chapter_level"],
+        "book_level": pair["book_level"],
+        "conclusions": [
+            {
+                "id": c["id"],
+                "text": c["text"],
+                "old_paras": c["paras"],
+                "new_paras": [n for n, (origin, _) in enumerate(items) if set(origin) & set(c["paras"])],
+                "verdict": pair["verdicts"].get(c["id"], "维持"),
+            }
+            for c in conclusions
+        ],
+        "new_to_old": [origin for origin, _ in items],
+    }
 
 
 def changed_share(pair):
@@ -338,6 +416,24 @@ def changed_share(pair):
             left[text] -= 1
             kept += u16(text)
     return 1 - kept / b.total
+
+
+def expect_reason(row):
+    """文字类的应判：引号里的字要在原文、改文或那一段里，且至少一处说到了改动的字。"""
+    if row["cat"] not in ("错字", "漏字", "多字", "颠倒"):
+        return None
+    quoted = re.findall("“([^“”]+)”", row["expect"])
+    if not quoted:
+        return None
+    text = base(row["base"]).paras[row["para"]]
+    after = apply_edits([text], [(0, row["range"], row["old"], row["new"])])[0][0]
+    if stray := [q for q in quoted if q not in text and q not in after]:
+        return f"应判引号里的“{stray[0]}”在原段和改后段里都没有"
+    old, new = changed(row)
+    wanted = set(new if row["cat"] == "多字" else old if row["cat"] == "漏字" else old + new)
+    if not wanted & set("".join(quoted)):
+        return f"应判没说到改动的字（{old or '无'}→{new or '无'}）"
+    return None
 
 
 def check():
@@ -368,6 +464,8 @@ def check():
             bad.append(f"{rid}：改文和原文一样")
         if row["cat"] not in ENTITY_CATS + TEXT_CATS or not row.get("expect"):
             bad.append(f"{rid}：类别或判法不对")
+        elif reason := expect_reason(row):
+            bad.append(f"{rid}：{reason}")
         if row["scope"] == CROSS:
             if not evidence or any(b.chapter(e["para"]) == b.chapter(row["para"]) for e in evidence):
                 bad.append(f"{rid}：跨章埋错的依据必须全在别的章")
@@ -395,9 +493,19 @@ def check():
             bad += [f"{a['id']} 与 {o['id']}：同版冲突" for o in members[i + 1 :] if clash(a, o)]
         if not density_ok(name, members):
             bad.append(f"{name} {version}：超过每万字 {PER_WINDOW} 条")
-        if not bad:
-            build_version(name, version)
-    pairs = json.loads((HERE / "pairs.json").read_text(encoding="utf-8"))["pairs"]
+    if not bad:
+        for name in {e["base"] for e in errors}:
+            for version in ("v1", "v2", "v3"):
+                bad += check_build(name, version, errors, traps)
+    doc = read_pairs()
+    pairs, known = doc["pairs"], {c["id"] for c in doc["conclusions"]}
+    for c in doc["conclusions"]:
+        if not c["paras"] or not all(0 <= i < len(base(doc["base"]).paras) for i in c["paras"]):
+            bad.append(f"{c['id']}：依据段号不对")
+    for pair in pairs:
+        for cid, verdict in pair["verdicts"].items():
+            if cid not in known or verdict not in ("维持", "修改", "撤销", "依据不足"):
+                bad.append(f"{pair['id']}：{cid} 的判定不对")
     if len(pairs) != 9:
         bad.append("成对改稿应有九种")
     for pair in pairs:
@@ -489,13 +597,17 @@ def main(argv):
         _, name, version, outdir = argv
         out = Path(outdir)
         out.mkdir(parents=True, exist_ok=True)
+        dump = lambda path, data: (out / path).write_bytes(data.encode("utf-8"))
         if name == "pair":
-            pair = next(p for p in json.loads((HERE / "pairs.json").read_text(encoding="utf-8"))["pairs"] if p["id"] == version)
-            (out / f"pair-{version}.txt").write_bytes(("\n".join(build_pair(pair)) + "\n").encode("utf-8"))
+            doc = read_pairs()
+            pair = next(p for p in doc["pairs"] if p["id"] == version)
+            dump(f"{version}-old.txt", variant_text(base(pair["base"]).paras))
+            dump(f"{version}-new.txt", variant_text(build_pair(pair)))
+            dump(f"{version}.expected.json", json.dumps(pair_expected(pair, doc["conclusions"]), ensure_ascii=False, indent=1) + "\n")
         else:
             paras, answers = build_version(name, version)
-            (out / f"{name}-{version}.txt").write_bytes(("\n".join(p.replace("\n", "\v") for p in paras) + "\n").encode("utf-8"))
-            (out / f"{name}-{version}.answers.json").write_bytes(json.dumps(answers, ensure_ascii=False, indent=1).encode("utf-8"))
+            dump(f"{name}-{version}.txt", variant_text(paras))
+            dump(f"{name}-{version}.answers.json", json.dumps(answers, ensure_ascii=False, indent=1) + "\n")
     else:
         print(__doc__)
         return 64

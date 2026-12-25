@@ -20,10 +20,10 @@
 {"id":"ZH-021","base":"luxun-zhaohua-xishi","version":"v1","scope":"章内","cat":"颠倒","para":47,"range":[106,109],"old":"正相反","new":"正反相","expect":"“反相”应为“相反”。","decile":2,"set":"dev","origin":"公开样书"}
 {"id":"ZH-022","base":"luxun-zhaohua-xishi","version":"v3","scope":"章内","cat":"错字","para":73,"range":[341,343],"old":"薄冰","new":"薄兵","expect":"“薄兵”应为“薄冰”。","decile":3,"set":"dev","origin":"公开样书"}
 {"id":"ZH-023","base":"luxun-zhaohua-xishi","version":"v1","scope":"章内","cat":"错字","para":86,"range":[175,179],"old":"很长的旗","new":"很长的其","expect":"“其”应为“旗”。","decile":4,"set":"dev","origin":"公开样书"}
-{"id":"ZH-025","base":"luxun-zhaohua-xishi","version":"v2","scope":"章内","cat":"错字","para":147,"range":[86,88],"old":"墙根","new":"墙艮","expect":"“墙跟”应为“墙根”。","decile":5,"set":"holdout","origin":"公开样书"}
+{"id":"ZH-025","base":"luxun-zhaohua-xishi","version":"v2","scope":"章内","cat":"错字","para":147,"range":[86,88],"old":"墙根","new":"墙艮","expect":"“墙艮”应为“墙根”。","decile":5,"set":"holdout","origin":"公开样书"}
 {"id":"ZH-026","base":"luxun-zhaohua-xishi","version":"v1","scope":"章内","cat":"错字","para":152,"range":[122,124],"old":"短棒","new":"短捧","expect":"“捧”应为“棒”。","decile":5,"set":"dev","origin":"公开样书"}
 {"id":"ZH-027","base":"luxun-zhaohua-xishi","version":"v2","scope":"章内","cat":"错字","para":178,"range":[380,383],"old":"寻到了","new":"寻倒了","expect":"“倒”应为“到”。","decile":6,"set":"dev","origin":"公开样书"}
 {"id":"ZH-028","base":"luxun-zhaohua-xishi","version":"v3","scope":"章内","cat":"错字","para":209,"range":[128,131],"old":"张著网","new":"张著纲","expect":"“纲”应为“网”。","decile":7,"set":"dev","origin":"公开样书"}
-{"id":"ZH-029","base":"luxun-zhaohua-xishi","version":"v2","scope":"章内","cat":"错字","para":242,"range":[115,117],"old":"订正","new":"订政","expect":"“定正”应为“订正”。","decile":8,"set":"holdout","origin":"公开样书"}
+{"id":"ZH-029","base":"luxun-zhaohua-xishi","version":"v2","scope":"章内","cat":"错字","para":242,"range":[115,117],"old":"订正","new":"订政","expect":"“订政”应为“订正”。","decile":8,"set":"holdout","origin":"公开样书"}
 {"id":"ZH-030","base":"luxun-zhaohua-xishi","version":"v1","scope":"章内","cat":"错字","para":294,"range":[57,59],"old":"毡帽","new":"毡冒","expect":"“毡冒”应为“毡帽”。","decile":9,"set":"holdout","origin":"公开样书"}
 {"id":"ZH-032","base":"luxun-zhaohua-xishi","version":"v3","scope":"章内","cat":"多字","para":9,"range":[43,49],"old":"当然无话可说","new":"当然无话可说说","expect":"多了一个“说”。","decile":1,"set":"dev","origin":"公开样书"}

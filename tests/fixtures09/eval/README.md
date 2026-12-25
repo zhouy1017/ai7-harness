@@ -4,6 +4,11 @@
 公开样书不复制全文，只存清单；用的时候由底稿加清单拼出来。自拟稿全部虚构，没有真实在世人物。
 这里的判断是作者读原文后自己下的，不是编辑的判断。
 
+## 现有数目
+
+跨章 194（开发 120 / 留出 74）、章内 153（89 / 64）、陷阱 106（70 / 36）、断言 35、成对改稿 9。明细由 `tool.py check` 打印。
+跨章卡上要约 300 条，只做到 194：在“每版任意一万字不超过 3 条”和“依据要单独撑得住”两条下，没有找到更多站得住的；弱的没有收。间隔远 24、中 54，也都不到 60；生死、次序、次数各只有三四条，地点和人名仍占一半。分组后条数少的不下结论。
+
 ## 文件
 
 | 路径 | 内容 |
@@ -35,6 +40,29 @@
 `id`、`base`、`type`、`para`、`range`、`text`、`why`（为什么是对的）、可选 `evidence`、`decile`、`set`、`origin`。
 陷阱和它的依据在所有版本里都原样保留。判法：任一版本里报了与陷阱区间重叠、并说它有错的发现，记一次误报。
 
+## build 的输出
+
+埋错不增删段：改稿和底稿**段号相同**（`check` 会核）。段号从 0 数，一行一段，段内换行写成 `\v`。
+
+`build <底稿> <版本> <目录>` 写 `<底稿>-<版本>.txt` 和 `.answers.json`：
+
+```text
+{"base", "version",
+ "chapters": [{"para": 章的起始段号}],          下标就是章号，从 0 数（样书的第 0 章是书名页）
+ "errors":   [清单里的全部字段, "variant_range", "chapter"，evidence 每条另有 "variant_range"],
+ "traps":    [这份底稿的全部陷阱, "variant_range", "chapter"，evidence 同上]}
+```
+
+`range`、`decile`、`distance` 指底稿，`variant_range` 指改稿。按“书×章”分簇用 `base` 和 `chapter`。
+
+`build pair <编号> <目录>` 写 `<编号>-old.txt`、`<编号>-new.txt` 和 `<编号>.expected.json`：
+
+```text
+{"id", "type", "base", "chapter_level", "book_level",
+ "conclusions": [{"id", "text", "old_paras": [旧稿段号], "new_paras": [新稿段号，依据没了就是空], "verdict": "维持|修改|撤销|依据不足"}],
+ "new_to_old": [新稿第 n 段来自旧稿哪几段；重写出来的是空，拆出的两段指同一旧段，并成的段指两段]}
+```
+
 ## 打分约定
 
 - 命中：发现与埋错在改稿里的区间重叠（跨章的落在依据区间也算），且说的是同一个问题。
@@ -50,13 +78,13 @@ python tests/fixtures09/eval/tool.py manifest   # 更新准入摘要
 python tests/fixtures09/eval/tool.py check      # 逐条核对并打印各类数目
 python tests/fixtures09/eval/tool.py paras luxun-nahan                 # 带段号看底稿
 python tests/fixtures09/eval/tool.py build liue-laocan-youji v1 输出目录  # 拼改稿和答案
-python tests/fixtures09/eval/tool.py build pair P3 输出目录
+python tests/fixtures09/eval/tool.py build pair P3 输出目录       # 旧稿、新稿、应判
 ```
 
 ## 断言、改稿、算分样例
 
 - `claims.jsonl`：`id`、`base`、`para`、`quote`（底稿原文，全部说得对）、`correct`（为什么对）、`error`（把它改错的埋错编号，没有则 `null`）。
-- `pairs.json`：九种成对改稿，`ops` 依次作用在底稿上，段号一律指底稿；`changed` 是应当变的旧结论，`kept` 是应当保留的；判档依 ADR 0012。
+- `pairs.json`：`conclusions` 是旧稿（底稿）上的结论（`id`、`text`、依据段号 `paras`）；`pairs` 是九种成对改稿：`ops` 依次作用在底稿上（段号一律指底稿），`verdicts` 写不是“维持”的结论（`修改`、`撤销`、`依据不足`），`chapter_level`、`book_level` 依 ADR 0012，`changed`、`kept` 是给人看的说明。“撤销”指新稿明写了相反的事或情节明确没有了；“依据不足”指依据没了、新稿既没肯定也没否定。
 - `scoring.json`：给打分程序对答案用，下面是独立手算（没有用脚本算）。
 
 ### 召回和成对比较
@@ -77,6 +105,8 @@ python tests/fixtures09/eval/tool.py build pair P3 输出目录
 
 - `tool.py check`：区间取出来的就是原文和依据引文、改文确实不同、编号不重、同版不冲突、每版任意一万字不超过 3 条、陷阱及其依据没有被任何一版改到、跨章的依据都在别的章、派生字段与重算一致。
 - 段落和区间与产品代码一致：2026-12-25 用一个临时小程序（不在仓库）对同一批文件调用 `ai7_docx::import::plain_paragraphs` 和 `ai7_text::TextRange::slice`，全部段落逐段相同，全部区间取出原文。正式导入（T-202）换掉 `plain_paragraphs` 后要重核段号。
-- 跨章埋错由写的人读两端原文，再由另一遍独立复核逐条看过，删改了有问题的；**没有逐条做全书反证检索**。模型报出的发现如与答案对不上，先怀疑答案再扣分，并回填本清单。
+- 跨章埋错由写的人读两端原文，再由另起的复核逐条看过、按人名地名数目称呼做过全书关键词检索，删改了有问题的。关键词检索不是通读，换一种说法的旁证可能漏掉。模型报出的发现如与答案对不上，先怀疑答案再扣分，并回填本清单。
+- `check` 另核文字类（错字、漏字、多字、颠倒）的 `expect`：引号里的字在原段或改后段里，且说到了改动的字。实体类的 `expect` 靠人对。
+- 下面几条的正确说法在错处同一章里也出现过，只看这一章就可能发现，间隔比标的近：LC-020、NH-010、RLA-008、RLA-033、RLA-047、RLA-052、RLB-025、RLB-053、S1-002。比较各间隔档时可以剔除。
 - 公开样书模型多半见过原文；召回可能偏高，和自拟稿分开报。
 - 原书自身的出入（不在清单里，报了不算误报）：《呐喊·风波》碗上的铜钉前写十六个、后写十八个。

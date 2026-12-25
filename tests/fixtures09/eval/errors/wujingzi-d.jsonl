@@ -1,0 +1,1 @@
+{"id":"RLB-103","base":"wujingzi-rulin-waishi","version":"v1","scope":"跨章","cat":"亲属","para":644,"range":[321,326],"old":"伯伯大老爷","new":"叔叔大老爷","expect":"在高要做知县的是汤镇台的哥哥，汤大爷应称他“伯伯”。","evidence":[{"para":663,"quote":"他那做高要县知县的乃兄","range":[362,373]}],"decile":8,"distance":6797,"gap":"近","set":"dev","origin":"公开样书"}
