@@ -30,6 +30,8 @@ export interface State {
   pages: readonly (string | null)[];
   next: string | null;
   current: MarkId | undefined;
+  /** 整组接受前要先看一遍的。 */
+  review: Review | undefined;
   busy: boolean;
   /** 列表和计数各读各的，一样读成了盖不掉另一样没读成。 */
   failed: boolean;
@@ -44,8 +46,24 @@ export interface Selected {
   text: string;
 }
 
+export interface Review {
+  mark: Mark;
+  /** 整组的全部，看得见看不见的都在。 */
+  members: readonly Mark[];
+  /** 改过再接受的，这一条实际要写的字。 */
+  applied: string | null;
+}
+
+/** 卡片里写到一半的。 */
+export interface Draft {
+  form: "edit" | "reply" | "rewrite";
+  value: string;
+}
+
 /** 插件交给模型的几样稿件里的事。 */
 export interface Text {
+  /** 稿件摆在页面上。收起来的不读任何东西。 */
+  shown(): boolean;
   /** 视野附近的段，按先后。没摆出来就是空的。 */
   visible(): ParagraphId[];
   selection(): Selected[];
@@ -66,11 +84,16 @@ export class Model {
     pages: [null],
     next: null,
     current: undefined,
+    review: undefined,
     busy: false,
     failed: false,
     countsFailed: false,
   });
   text: Text | undefined;
+  /** 按卡片记着：卡片滚出视野拆掉了，滚回来写的字还在。 */
+  readonly drafts = new Map<MarkId, Draft>();
+  /** 正往视野外的这一条走，它还没读出来。 */
+  going: MarkId | undefined;
   #dirty = false;
   #reading = false;
   #retry: ReturnType<typeof setTimeout> | undefined;
@@ -90,6 +113,23 @@ export class Model {
 
   attach(text: Text): void {
     this.text = text;
+  }
+
+  detach(): void {
+    this.show(false);
+    this.text = undefined;
+  }
+
+  /** 稿件摆出来了、收起来了。收起来就不再看计数，通知来了也不读。 */
+  show(shown: boolean): void {
+    if (!shown) {
+      this.#stop?.();
+      this.#stop = undefined;
+      clearTimeout(this.#retry);
+      this.#retry = undefined;
+      return;
+    }
+    if (this.#stop) return;
     const params = { manuscript: this.#manuscript };
     this.#stop = this.session.app.cache.watch(
       { name: "marks.counts", params },
@@ -101,12 +141,7 @@ export class Model {
         this.stale();
       },
     );
-  }
-
-  detach(): void {
-    this.#stop?.();
-    clearTimeout(this.#retry);
-    this.text = undefined;
+    if (this.#dirty) void this.#fetch();
   }
 
   /** 手里的可能旧了：标记变了，或者稿件整个换过。 */
@@ -124,7 +159,8 @@ export class Model {
 
   /** 视野可能换了地方。还是那几段就不读。 */
   looked(): void {
-    const now = this.text?.visible().join(" ") ?? "";
+    if (!this.text?.shown()) return;
+    const now = this.text.visible().join(" ");
     if (now !== this.#asked) this.stale();
   }
 
@@ -132,7 +168,7 @@ export class Model {
     if (this.#reading) return;
     this.#reading = true;
     try {
-      while (this.#dirty && this.text) {
+      while (this.#dirty && this.text?.shown()) {
         // 还有没存好的字时，服务里的位置对不上眼前的字，等存好了再读。
         if (this.session.unsaved) {
           this.#retry ??= setTimeout(() => {
@@ -151,7 +187,10 @@ export class Model {
         const page = await this.#page();
         // 读的途中又打了字：读到的位置可能对不上眼前的，不用它。
         if (this.session.unsaved) this.#dirty = true;
-        else this.set({ near, ...page, failed: false });
+        else {
+          this.set({ near, ...page, failed: false });
+          this.going = undefined;
+        }
       }
     } catch {
       // 没读成的，等下一次变动，或者编辑点“再试一次”。
@@ -232,6 +271,21 @@ export class Model {
     return this.#all({ by: "matching", filter });
   }
 
+  /** 整组接受前，把整组读出来摆给编辑看。 */
+  async review(mark: Mark, applied: string | null): Promise<void> {
+    try {
+      const all = await this.everyMatching({
+        states: [],
+        kinds: [mark.kind],
+        origins: [],
+      });
+      const members = all.filter((one) => one.bundle?.id === mark.bundle!.id);
+      this.set({ review: { mark, members, applied } });
+    } catch (caught) {
+      this.session.fail(caught);
+    }
+  }
+
   /** 视野里走到头了：问服务往前往后的下一条，到它那里去。 */
   async beyond(from: Mark, backwards: boolean): Promise<void> {
     const { filter } = this.state.value;
@@ -248,6 +302,7 @@ export class Model {
       });
       const mark = read?.value;
       if (!mark) return;
+      this.going = mark.id;
       this.select(mark.id);
       this.text?.show(mark.position.paragraph);
     } catch (caught) {
@@ -319,6 +374,8 @@ export class Model {
     this.set({ busy: true });
     const { session } = this;
     try {
+      // 正在组字就等它自己结束，不打断：打断了，拼音会原样留在稿件里。
+      await session.editor?.quiet();
       await session.settle(SETTLE_MS);
       if (session.unsaved) {
         session.say("还有字没有存好，这一步先没做。等显示“已保存”以后再试。");

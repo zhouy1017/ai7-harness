@@ -17,8 +17,8 @@ interface Drawn {
   marks: ReadonlyMap<ParagraphId, readonly Mark[]>;
   current: MarkId | undefined;
   set: DecorationSet;
-  /** 稿件整个换过几次。换过就要重新读标记。 */
-  reloads: number;
+  /** 手里的几次不作数了：稿件整个换过，或者改字碰到了标记。不作数了就要重新读。 */
+  stale: number;
 }
 
 const key = new PluginKey<Drawn>("ai7-marks");
@@ -31,20 +31,19 @@ export function plugin(model: Model): Plugin<Drawn> {
         marks: new Map(),
         current: undefined,
         set: DecorationSet.empty,
-        reloads: 0,
+        stale: 0,
       }),
       apply(tr, old, before) {
-        const given = tr.getMeta(key) as
-          { marks: readonly Mark[]; current: MarkId | undefined } | undefined;
+        const given = tr.getMeta(key) as Given | undefined;
         if (given) {
-          const marks = byParagraph(given.marks);
+          // 只换了选中的：照现在挪好了的位置重画，不用模型手里那份旧的。
+          const marks = given.marks ? byParagraph(given.marks) : old.marks;
           const set = drawn(tr.doc, marks.values(), given.current);
-          const { reloads } = old;
           return {
             marks,
             current: given.current,
             set: DecorationSet.create(tr.doc, set),
-            reloads,
+            stale: old.stale,
           };
         }
         if (!tr.docChanged) return old;
@@ -55,13 +54,12 @@ export function plugin(model: Model): Plugin<Drawn> {
             ...old,
             marks: new Map(),
             set: DecorationSet.empty,
-            reloads: old.reloads + 1,
+            stale: old.stale + 1,
           };
         }
-        return {
-          ...old,
-          ...moved(before.doc, tr.doc, changes, old, tr.mapping),
-        };
+        const next = moved(before.doc, tr.doc, changes, old, tr.mapping);
+        const { marks, set, lost } = next;
+        return { ...old, marks, set, stale: old.stale + (lost ? 1 : 0) };
       },
     },
     props: {
@@ -77,6 +75,12 @@ export function plugin(model: Model): Plugin<Drawn> {
 }
 
 type Held = Drawn["marks"];
+
+/** 模型交给插件的。没有 `marks` 就是只换了选中的那一条。 */
+interface Given {
+  marks?: readonly Mark[];
+  current: MarkId | undefined;
+}
 
 function byParagraph(marks: readonly Mark[]): Held {
   const all = new Map<ParagraphId, Mark[]>();
@@ -149,8 +153,9 @@ function moved(
   changes: readonly EditChange[],
   old: Drawn,
   mapping: Mapping,
-): Pick<Drawn, "marks" | "set"> {
+): Pick<Drawn, "marks" | "set"> & { lost: boolean } {
   const marks = new Map(old.marks);
+  let lost = false;
   const touched = new Set<ParagraphId>();
   let set = old.set.map(mapping, doc);
   for (const change of changes) {
@@ -162,9 +167,14 @@ function moved(
       touched.add(id);
     }
     for (const mark of held) {
-      // 碰到了原文的就不画了，存好以后由服务说它怎样了。
-      const position = follow(before, change, mark.position);
-      if (!position) continue;
+      // 碰到了原文的先不画，存好以后再读：改回去了的还是原样。位置待确认的画在段末，不用挪。
+      const position = mark.placed
+        ? follow(before, change, mark.position)
+        : mark.position;
+      if (!position) {
+        lost = true;
+        continue;
+      }
       const list = marks.get(position.paragraph) ?? [];
       marks.set(position.paragraph, [...list, { ...mark, position }]);
       touched.add(position.paragraph);
@@ -178,7 +188,7 @@ function moved(
     const held = marks.get(paragraph);
     if (held) set = set.add(doc, drawn(doc, [held], old.current));
   }
-  return { marks, set };
+  return { marks, set, lost };
 }
 
 function paragraphsOf(change: EditChange): ParagraphId[] {
@@ -219,7 +229,7 @@ const AROUND = 1;
 
 function watch(model: Model, view: EditorView) {
   let frame = 0;
-  let reloads = 0;
+  let stale = 0;
   const later = () => {
     frame ||= requestAnimationFrame(() => {
       frame = 0;
@@ -227,31 +237,40 @@ function watch(model: Model, view: EditorView) {
     });
   };
   let shown = model.state.value;
+  let fresh = false;
   const push = () => {
-    const { near, listed, current } = model.state.value;
     if (view.isDestroyed) return;
     // 正在组字时不碰编辑器。
     if (view.composing) {
       setTimeout(push, 200);
       return;
     }
-    const known = new Set(near.map((one) => one.id));
-    const marks = [...near, ...listed.filter((one) => !known.has(one.id))];
-    view.dispatch(view.state.tr.setMeta(key, { marks, current }));
+    const { near, listed, current } = model.state.value;
+    const given: Given = { current };
+    if (fresh) {
+      fresh = false;
+      const known = new Set(near.map((one) => one.id));
+      given.marks = [...near, ...listed.filter((one) => !known.has(one.id))];
+    }
+    view.dispatch(view.state.tr.setMeta(key, given));
   };
   const stop = model.state.subscribe((state) => {
-    const same =
-      state.near === shown.near &&
-      state.listed === shown.listed &&
-      state.current === shown.current;
+    const marks = state.near !== shown.near || state.listed !== shown.listed;
+    const current = state.current !== shown.current;
     shown = state;
-    if (!same) push();
+    fresh ||= marks;
+    if (marks || current) push();
   });
-  const sizes = new ResizeObserver(later);
+  const shows = () => model.session.shown && view.dom.offsetHeight > 0;
+  const sizes = new ResizeObserver(() => {
+    model.show(shows());
+    later();
+  });
   sizes.observe(view.dom);
   addEventListener("scroll", later, { passive: true });
   addEventListener("resize", later);
   model.attach({
+    shown: shows,
     visible: () => visible(view),
     selection: () => selection(view),
     show(paragraph) {
@@ -265,9 +284,9 @@ function watch(model: Model, view: EditorView) {
   });
   return {
     update() {
-      const now = key.getState(view.state)!.reloads;
-      if (now === reloads) return;
-      reloads = now;
+      const now = key.getState(view.state)!.stale;
+      if (now === stale) return;
+      stale = now;
       queueMicrotask(() => model.stale());
     },
     destroy() {

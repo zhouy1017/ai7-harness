@@ -12,7 +12,7 @@ use ai7_protocol::{
 use ai7_store::{parse, queue::version, unreadable};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{Bundle, Decision, Kind, Mark, Origin, Reply, State, still_there, text_ids};
+use crate::{Bundle, Decision, Kind, Mark, Origin, Reply, State, still_there};
 
 /// 要哪些标记。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,15 +39,64 @@ macro_rules! mark_columns {
     };
 }
 
+/// `?2` 是 `[段号, 停用了没有]` 的清单，见 [`with_gone`]。停用段上的只带还没处置的。
 const ON: &str = concat!(
     mark_columns!(),
     ", wanted.key FROM json_each(?2) AS wanted
-     CROSS JOIN marks AS m ON m.paragraph = wanted.value
+     CROSS JOIN marks AS m ON m.paragraph = wanted.value ->> 0
      LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE m.manuscript = ?1 AND (wanted.key, m.range_start, m.id) > (?3, ?4, ?5)
-         AND NOT m.unreviewed
+         AND NOT m.unreviewed AND (wanted.value ->> 1 = 0 OR m.state = 'open')
      ORDER BY wanted.key, m.range_start, m.id LIMIT ?6"
 );
+/// 原处在这一段后面、下一段前面的停用段。
+const GONE_AFTER: &str = "SELECT r.id FROM paragraphs AS p
+     CROSS JOIN retired_paragraphs AS r ON r.manuscript = p.manuscript AND r.part = p.part
+         AND r.place >= p.place
+         AND r.place <= coalesce((SELECT n.place FROM paragraphs AS n
+             WHERE n.manuscript = p.manuscript AND n.part = p.part AND (n.place, n.id) > (p.place, p.id)
+             ORDER BY n.place, n.id LIMIT 1), 9223372036854775807)
+     WHERE p.id = ?1 AND p.manuscript = ?2 AND (r.place, r.id) > (p.place, p.id)
+         AND coalesce((r.place, r.id) < (SELECT n.place, n.id FROM paragraphs AS n
+             WHERE n.manuscript = p.manuscript AND n.part = p.part AND (n.place, n.id) > (p.place, p.id)
+             ORDER BY n.place, n.id LIMIT 1), 1)
+     ORDER BY r.place, r.id";
+/// 这一段前面再没有段时，原处在它前面的停用段。
+const GONE_BEFORE: &str = "SELECT r.id FROM paragraphs AS p
+     CROSS JOIN retired_paragraphs AS r ON r.manuscript = p.manuscript AND r.part = p.part
+         AND r.place <= p.place
+     WHERE p.id = ?1 AND p.manuscript = ?2 AND (r.place, r.id) < (p.place, p.id)
+         AND NOT EXISTS (SELECT 1 FROM paragraphs AS b
+             WHERE b.manuscript = p.manuscript AND b.part = p.part AND (b.place, b.id) < (p.place, p.id))
+     ORDER BY r.place, r.id";
+
+/// 要看的几段，加上整段删掉了、原处挨着它们的那些段：那些段上的标记跟着原处读出来，前面没有段的跟着
+/// 后面那一段。按读的先后。
+fn with_gone(
+    connection: &Connection,
+    manuscript: &str,
+    paragraphs: &[ParagraphId],
+) -> Result<String, ServiceError> {
+    let mut all: Vec<(String, u8)> = Vec::with_capacity(paragraphs.len());
+    for paragraph in paragraphs {
+        let paragraph = paragraph.to_string();
+        let gone = |sql: &str, all: &mut Vec<(String, u8)>| -> Result<(), ServiceError> {
+            let mut query = connection.prepare_cached(sql).map_err(unreadable)?;
+            let mut rows = query
+                .query(params![paragraph, manuscript])
+                .map_err(unreadable)?;
+            while let Some(row) = rows.next().map_err(unreadable)? {
+                all.push((row.get(0).map_err(unreadable)?, 1));
+            }
+            Ok(())
+        };
+        gone(GONE_BEFORE, &mut all)?;
+        all.push((paragraph.clone(), 0));
+        gone(GONE_AFTER, &mut all)?;
+    }
+    Ok(serde_json::to_string(&all).expect("都能写成 JSON"))
+}
+
 const OF: &str = concat!(
     mark_columns!(),
     " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
@@ -187,16 +236,10 @@ pub(crate) fn page_in(
         Filter::On(paragraphs) => {
             let (nth, start, last): (i64, i64, String) =
                 record::from(after, (-1, 0, String::new()))?;
+            let wanted = with_gone(now, &manuscript, paragraphs)?;
             let mut query = now.prepare_cached(ON).map_err(unreadable)?;
             let rows = query
-                .query(params![
-                    manuscript,
-                    text_ids(paragraphs),
-                    nth,
-                    start,
-                    last,
-                    FETCH
-                ])
+                .query(params![manuscript, wanted, nth, start, last, FETCH])
                 .map_err(unreadable)?;
             let key = |row: &Row<'_>| Ok((row.get::<_, i64>(19)?, row.get::<_, i64>(3)?, id(row)?));
             record::page(rows, read, key, |_| 0)?
@@ -283,13 +326,79 @@ pub(crate) fn next(
             from.start
         ])
         .map_err(unreadable)?;
-    // 读不出来的跳过，找下一条。
+    // 读不出来的跳过，找下一条。报出去的位置和出发处一样的也跳过：整段删掉的标记报在原处旁边，
+    // 不跳过就总是找回它自己。
     while let Some(row) = rows.next().map_err(unreadable)? {
-        if let Ok(mark) = read(row) {
+        if let Ok(mark) = read(row)
+            && shown_at(now, &mark)? != *from
+        {
             return Ok(Some(mark));
         }
     }
     Ok(None)
+}
+
+const RETIRED_SPOT: &str = "SELECT manuscript, part, place FROM retired_paragraphs WHERE id = ?1";
+const LIVE_BEFORE: &str = "SELECT id, text FROM paragraphs
+     WHERE manuscript = ?1 AND part = ?2 AND (place, id) < (?3, ?4)
+     ORDER BY place DESC, id DESC LIMIT 1";
+const LIVE_AFTER: &str = "SELECT id FROM paragraphs
+     WHERE manuscript = ?1 AND part = ?2 AND (place, id) > (?3, ?4)
+     ORDER BY place, id LIMIT 1";
+
+/// 读出去时这条标记报在哪里。整段删掉的，页面上没有那一段：报在原处前面那一段的末尾，前面没有段的
+/// 报在后面那一段的开头。`placed` 仍是假的，库里记的不动。
+pub(crate) fn shown_at(connection: &Connection, mark: &Mark) -> Result<Position, ServiceError> {
+    if mark.placed {
+        return Ok(mark.position);
+    }
+    let paragraph = mark.position.paragraph.to_string();
+    let gone: Option<(String, String, i64)> = connection
+        .prepare_cached(RETIRED_SPOT)
+        .and_then(|mut query| {
+            query
+                .query_row([&paragraph], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .optional()
+        })
+        .map_err(unreadable)?;
+    let Some((manuscript, part, place)) = gone else {
+        return Ok(mark.position);
+    };
+    let spot = params![manuscript, part, place, paragraph];
+    let before: Option<(String, String)> = connection
+        .prepare_cached(LIVE_BEFORE)
+        .and_then(|mut query| {
+            query
+                .query_row(spot, |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(unreadable)?;
+    let (paragraph, at) = match before {
+        Some((id, text)) => (id, ai7_text::utf16_len(&text)),
+        None => {
+            let after: Option<String> = connection
+                .prepare_cached(LIVE_AFTER)
+                .and_then(|mut query| {
+                    query
+                        .query_row(params![manuscript, part, place, paragraph], |row| {
+                            row.get(0)
+                        })
+                        .optional()
+                })
+                .map_err(unreadable)?;
+            match after {
+                Some(id) => (id, 0),
+                None => return Ok(mark.position),
+            }
+        }
+    };
+    Ok(Position {
+        paragraph: parse(&paragraph)?,
+        start: at,
+        end: at,
+    })
 }
 
 /// 一条标记。应用修改建议以前，在改稿的那次写入里用它再核一遍。
@@ -490,6 +599,21 @@ pub fn replies(
 
 #[cfg(test)]
 pub(crate) const QUERIES: &[&str] = &[
-    ON, OF, UNPLACED, CONFLICTS, UNREVIEWED, ONE, BEFORE, COUNTS, DECISIONS, REPLIES, MATCHING,
-    AFTER, BEFORE_IT, WHERE_IS,
+    RETIRED_SPOT,
+    LIVE_BEFORE,
+    LIVE_AFTER,
+    ON,
+    OF,
+    UNPLACED,
+    CONFLICTS,
+    UNREVIEWED,
+    ONE,
+    BEFORE,
+    COUNTS,
+    DECISIONS,
+    REPLIES,
+    MATCHING,
+    AFTER,
+    BEFORE_IT,
+    WHERE_IS,
 ];

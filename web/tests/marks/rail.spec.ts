@@ -245,7 +245,7 @@ test("批量接受先列出来看，重叠的和位置待确认的不在里面",
   ]);
   await press(page, "全书").click();
   await press(page, "批量接受建议").click();
-  const preview = rail(page).getByRole("region", { name: "批量接受" });
+  const preview = rail(page).getByRole("region", { name: "批量处理" });
   await expect(preview.getByRole("listitem")).toHaveCount(3);
   await expect(preview).toContainText("3 条不在里面");
   await preview.getByRole("button", { name: "接受这 3 条" }).click();
@@ -347,12 +347,25 @@ test("滚正文时右栏跟着走；指针在右栏里时不动", async ({ page 
     Array.from({ length: 300 }, (_, nth) => comment(nth)),
   );
   await expect(card(page, "第0条批注")).toBeVisible();
+  const toParagraph = (nth: number) =>
+    line(page, nth).evaluate((element) =>
+      element.scrollIntoView({ block: "start" }),
+    );
   await line(page, 0).hover();
-  await line(page, 150).evaluate((element) =>
-    element.scrollIntoView({ block: "start" }),
-  );
+  await toParagraph(150);
   await page.mouse.wheel(0, -120);
   await expect(card(page, "第150条批注")).toBeInViewport();
+
+  // 指针停在右栏里：正文滚出两段去，右栏里看着的那一张不挪。
+  await rail(page).hover();
+  const where = () =>
+    card(page, "第155条批注").evaluate(
+      (element) => element.getBoundingClientRect().top,
+    );
+  const before = await where();
+  await toParagraph(160);
+  await page.waitForTimeout(400);
+  expect(Math.abs((await where()) - before)).toBeLessThan(40);
 });
 
 test("打字和回车时，底色跟着原来的字走", async ({ page }) => {
@@ -396,4 +409,248 @@ test("计数读不出来就说读不出来，不写成零；再试一次读得�
   await press(page, "再试一次").click();
   await expect(rail(page)).toContainText("待处理 0");
   await expect(rail(page)).not.toContainText("标记没有读出来");
+});
+
+/** 稿面上的和服务里存的，一段一段都一样。 */
+async function same(page: Page): Promise<void> {
+  await expect(status(page)).toHaveText("已保存");
+  const { shown, saved } = await page.evaluate(() => ({
+    shown: window.app.current!.editor!.paragraphs().map(({ text }) => text),
+    saved: window.marksService.paragraphs.map(({ text }) => text),
+  }));
+  expect(shown).toEqual(saved);
+}
+
+test("批量、整组接受后稿面等于库里，接着打字改的是对的地方", async ({
+  page,
+}) => {
+  const pair = (nth: number, place: number): Seed => ({
+    ...suggestion(nth),
+    bundle: { id: "g" as never, place, size: 2 },
+  });
+  await open(page, [suggestion(1), suggestion(2), pair(4, 1), pair(5, 2)]);
+  await card(page, "第4条建议")
+    .getByRole("button", { name: "接受", exact: true })
+    .click();
+  await expect(line(page, 5)).toContainText("丹桂");
+  await same(page);
+  await press(page, "全书").click();
+  await press(page, "批量接受建议").click();
+  await press(page, "接受这 2 条").click();
+  await expect(line(page, 2)).toContainText("丹桂");
+  await same(page);
+  // 这一段的字往后挪了一个：打字照稿面上的位置交上去。
+  await line(page, 1).click();
+  await page.keyboard.press(LINE_START);
+  await page.keyboard.type("夜");
+  await same(page);
+  await expect(line(page, 1)).toContainText("夜第1段。院子里的丹桂");
+  const reads = await page.evaluate(() =>
+    window.marksService.calls.map(({ op }) => op.name),
+  );
+  expect(reads).toContain("manuscript.changes");
+});
+
+test("按住 A 只接受一条", async ({ page }) => {
+  await open(
+    page,
+    [1, 2, 3, 4].map((nth) => suggestion(nth)),
+  );
+  await expect(cards(page)).toHaveCount(4);
+  await list(page).focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.down("a");
+  for (let nth = 0; nth < 8; nth += 1) {
+    await page.waitForTimeout(80);
+    await page.keyboard.down("a");
+  }
+  await page.keyboard.up("a");
+  await page.waitForTimeout(300);
+  expect(await changes(page)).toHaveLength(1);
+});
+
+test("没做成的时候，写的字还在", async ({ page }) => {
+  await open(page, [comment(1)]);
+  await press(page, "回复").click();
+  const box = rail(page).getByRole("textbox", { name: "回复内容" });
+  await box.fill("写了很久的一段话");
+  await page.evaluate(() => (window.marksService.refused = true));
+  await box.press("Enter");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(box).toHaveValue("写了很久的一段话");
+});
+
+test("回复写到一半，正文滚远再滚回来还在", async ({ page }) => {
+  await open(page, [comment(1)]);
+  await press(page, "回复").click();
+  const box = rail(page).getByRole("textbox", { name: "回复内容" });
+  await box.fill("写到一半");
+  await line(page, 299).evaluate((element) => element.scrollIntoView());
+  await expect(cards(page)).toHaveCount(0);
+  await line(page, 0).evaluate((element) => element.scrollIntoView());
+  await expect(box).toHaveValue("写到一半");
+});
+
+test("收起来的稿件，标记变了也不发请求", async ({ page }) => {
+  await open(page, [comment(1)]);
+  await press(page, "全书").click();
+  await expect(cards(page)).toHaveCount(1);
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.waitForTimeout(300);
+  const asked = () =>
+    page.evaluate(() => window.marksService.calls.length as number);
+  const before = await asked();
+  await page.evaluate(() =>
+    window.marksService.put([{ nth: 2, quote: "院子", body: "后来的" }]),
+  );
+  await page.waitForTimeout(600);
+  expect(await asked()).toBe(before);
+  // 回来就读新的。
+  await page.getByRole("button", { name: "书库", exact: true }).click();
+  await page.getByRole("button", { name: /样稿/ }).first().click();
+  await expect(card(page, "后来的")).toBeAttached();
+});
+
+test("在标记的字中间打一个字又删掉，底色回来", async ({ page }) => {
+  await open(page, [comment(1)]);
+  const here = line(page, 1).locator("[data-mark]");
+  await expect(here).toHaveText("院子");
+  await line(page, 1).click({ position: { x: 3, y: 12 } });
+  await page.keyboard.press(LINE_START);
+  for (let nth = 0; nth < "第1段。院".length; nth += 1) {
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.keyboard.type("x");
+  await page.keyboard.press("Backspace");
+  await expect(here).toHaveText("院子");
+});
+
+test("字还没存好时点另一张卡片，底色不消失", async ({ page }) => {
+  await open(page, [comment(1), suggestion(1), comment(2)]);
+  const here = page.locator(".ai7-editor [data-mark]");
+  await expect(here).toHaveCount(3);
+  await line(page, 1).click({ position: { x: 3, y: 12 } });
+  await page.evaluate(() => window.marksService.hold("manuscript.commit_edit"));
+  await page.keyboard.press(LINE_START);
+  await page.keyboard.type("前面加字");
+  await card(page, "第2条批注").click();
+  await expect(here).toHaveText(["院子", "桂花", "院子"]);
+});
+
+test("批量预览过期了会换成现在的", async ({ page }) => {
+  await open(page, [suggestion(1), suggestion(2)]);
+  await press(page, "全书").click();
+  await press(page, "批量接受建议").click();
+  const preview = rail(page).getByRole("region", { name: "批量处理" });
+  await expect(preview.getByRole("listitem")).toHaveCount(2);
+  await page.evaluate(() => {
+    window.marksService.marks[0]!.replacement = "金桂";
+  });
+  await press(page, "接受这 2 条").click();
+  await expect(preview).toContainText("金桂");
+  await press(page, "接受这 2 条").click();
+  await expect(line(page, 1)).toContainText("金桂");
+});
+
+test("批量拒绝：先列出来，拒绝以后稿面不动", async ({ page }) => {
+  await open(page, [
+    suggestion(1),
+    suggestion(2),
+    { ...suggestion(3), placed: false },
+  ]);
+  await press(page, "全书").click();
+  await press(page, "批量拒绝建议").click();
+  const preview = rail(page).getByRole("region", { name: "批量处理" });
+  await expect(preview.getByRole("listitem")).toHaveCount(3);
+  await press(page, "拒绝这 3 条").click();
+  await expect(cards(page)).toHaveCount(0);
+  await expect(line(page, 1)).toContainText("桂花");
+  const [asked] = await changes(page);
+  expect(asked!.changes).toHaveLength(3);
+});
+
+test("组字时点接受，等组字结束再做，拼音不进稿件", async ({ page }) => {
+  await open(page, [suggestion(1)]);
+  await expect(card(page, "第1条建议")).toBeVisible();
+  await line(page, 0).click();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", {
+    text: "qiuye",
+    selectionStart: 5,
+    selectionEnd: 5,
+  });
+  await card(page, "第1条建议")
+    .getByRole("button", { name: "接受", exact: true })
+    .click();
+  await page.waitForTimeout(400);
+  expect(await changes(page)).toHaveLength(0);
+  await expect(page.locator(".ai7-editor")).toBeFocused();
+  await cdp.send("Input.insertText", { text: "秋夜" });
+  await expect(line(page, 1)).toContainText("丹桂");
+  await expect(line(page, 0)).toContainText("秋夜");
+  await expect(line(page, 0)).not.toContainText("qiuye");
+});
+
+test("整组里有看不到的，先全列出来再接受", async ({ page }) => {
+  const pair = (nth: number, place: number): Seed => ({
+    ...suggestion(nth),
+    bundle: { id: "g" as never, place, size: 2 },
+  });
+  await open(page, [pair(1, 1), pair(250, 2)]);
+  await card(page, "第1条建议")
+    .getByRole("button", { name: "接受", exact: true })
+    .click();
+  const group = rail(page).getByRole("region", { name: "整组接受" });
+  await expect(group.getByRole("listitem")).toHaveCount(2);
+  await expect(group).toContainText("第 251 段");
+  expect(await changes(page)).toHaveLength(0);
+  // 看不到的那一条在别处改过了：不照旧的接受。
+  await page.evaluate(() => {
+    window.marksService.marks[1]!.replacement = "金桂";
+  });
+  await press(page, "接受整组 2 条").click();
+  await expect(page.getByRole("alert")).toContainText("改过");
+  expect(await changes(page)).toHaveLength(0);
+});
+
+test("表格里的建议不给接受，说清为什么", async ({ page }) => {
+  await page.goto("/tests/marks/page.html?table");
+  await expect(status(page)).toHaveText("已保存");
+  await page.getByRole("button", { name: "批注", exact: true }).click();
+  await page.evaluate((one) => window.marksService.put([one]), suggestion(299));
+  await line(page, 299).evaluate((element) => element.scrollIntoView());
+  const one = card(page, "第299条建议");
+  await expect(one).toContainText("表格里的字在这里不能改");
+  await expect(
+    one.getByRole("button", { name: "接受", exact: true }),
+  ).toHaveCount(0);
+  await expect(one.getByRole("button", { name: "拒绝" })).toBeVisible();
+});
+
+test("走查走得过整段删掉的那一条", async ({ page }) => {
+  // 服务把它报在原处前面那一段的末尾。
+  const at = "第150段。院子里的桂花开了一半，他把信又看了一遍。".length;
+  await open(page, [comment(1), comment(280)]);
+  await page.evaluate((end) => {
+    const { paragraphs } = window.marksService;
+    window.marksService.put([
+      {
+        nth: 150,
+        quote: "院子",
+        body: "整段删掉的",
+        placed: false,
+        position: { paragraph: paragraphs[150]!.id, start: end, end },
+      },
+    ]);
+  }, at);
+  await expect(cards(page)).toHaveCount(1);
+  await list(page).focus();
+  const on = (text: string) =>
+    expect(card(page, text)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowDown");
+  await on("第1条批注");
+  await page.keyboard.press("ArrowDown");
+  await on("整段删掉的");
+  await page.keyboard.press("ArrowDown");
+  await on("第280条批注");
 });

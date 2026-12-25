@@ -5,12 +5,19 @@ import type { MarkState } from "../../generated/MarkState";
 import { randomId } from "../../transport/id";
 import type { Model } from "./model";
 
-/** 能接受的修改建议：还等着处置，位置认得准。 */
-export const acceptable = (mark: Mark): boolean =>
+/** 这一条在表格里：稿件里的表格只能看，不能改。 */
+export const inTable = (model: Model, mark: Mark): boolean =>
+  !!model.session.element
+    .querySelector(`p[data-id="${mark.position.paragraph}"]`)
+    ?.closest("table");
+
+/** 能接受的修改建议：还等着处置，位置认得准，写得进去。 */
+export const acceptable = (model: Model, mark: Mark): boolean =>
   mark.kind === "suggestion" &&
   mark.state === "open" &&
   mark.placed &&
-  !mark.conflict;
+  !mark.conflict &&
+  !inTable(model, mark);
 
 /** 这一组现在手里有的几条。 */
 function grouped(model: Model, mark: Mark): Mark[] {
@@ -35,12 +42,23 @@ function onward(model: Model, gone: readonly Mark[]): () => void {
   return () => model.select(next?.id);
 }
 
+/** 做成了、或者转成了先看一遍整组，返回 `true`；没做成返回 `false`，写的字要留着。 */
 export async function decide(
   model: Model,
   mark: Mark,
   state: MarkState,
   { reason = "", applied = null as string | null } = {},
-): Promise<void> {
+): Promise<boolean> {
+  // 整组里有看不到的，不能闷着写进去：先全列出来。
+  if (state === "accepted" && mark.bundle) {
+    const near = model.state.value.near.filter(
+      (one) => one.bundle?.id === mark.bundle!.id,
+    );
+    if (near.length < mark.bundle.size) {
+      await model.review(mark, applied);
+      return true;
+    }
+  }
   const group = grouped(model, mark);
   const move = state === "open" ? undefined : onward(model, group);
   const done = await model.change(
@@ -57,6 +75,7 @@ export async function decide(
     state === "accepted" ? group : [],
   );
   if (done) move?.();
+  return done;
 }
 
 export async function remove(model: Model, mark: Mark): Promise<void> {
@@ -67,7 +86,7 @@ export async function remove(model: Model, mark: Mark): Promise<void> {
 /** 快捷键 A：接受、已处理、办完了。没有可做的就什么也不做。 */
 export function yes(model: Model, mark: Mark): void {
   if (mark.state !== "open") return;
-  if (acceptable(mark)) void decide(model, mark, "accepted");
+  if (acceptable(model, mark)) void decide(model, mark, "accepted");
   else if (mark.kind === "comment" || mark.kind === "note") {
     void decide(model, mark, "resolved");
   }

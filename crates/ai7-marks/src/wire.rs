@@ -214,7 +214,7 @@ fn full(connection: &Connection, mark: Mark) -> Result<ops::Mark, ServiceError> 
     Ok(ops::Mark {
         id: mark.id,
         kind: mark.kind,
-        position: mark.position,
+        position: read::shown_at(connection, &mark)?,
         placed: mark.placed,
         conflict: mark.conflict,
         quote: mark.quote,

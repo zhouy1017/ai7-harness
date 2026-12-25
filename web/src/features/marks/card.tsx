@@ -4,8 +4,8 @@ import type { MarkDecision } from "../../generated/MarkDecision";
 import type { MarkReply } from "../../generated/MarkReply";
 import type { MarkSource } from "../../generated/MarkSource";
 import { randomId } from "../../transport/id";
-import { acceptable, decide, no, relocate, remove } from "./actions";
-import type { Model } from "./model";
+import { acceptable, decide, inTable, no, relocate, remove } from "./actions";
+import type { Draft, Model } from "./model";
 
 export const KINDS = {
   suggestion: "建议",
@@ -41,9 +41,6 @@ const RETURNED = {
   edited: "这里手改过，恢复旧版后回到了原样。手改过的字还在恢复前那一版里。",
 } as const;
 
-/** 卡片里点开的一个小表单。 */
-type Form = "edit" | "reply" | "rewrite" | undefined;
-
 export function Card({
   model,
   mark,
@@ -58,22 +55,29 @@ export function Card({
   open: boolean;
   onOpen: () => void;
 }) {
-  const [form, setForm] = useState<Form>(undefined);
-  const [value, setValue] = useState("");
-  const show = (next: Form, start = "") => {
-    setForm(next);
-    setValue(start);
+  // 卡片里点开的小表单。写到一半的记在模型里，卡片拆了再装回来还在。
+  const [draft, setDraft] = useState(() => model.drafts.get(mark.id));
+  const keep = (next: Draft | undefined) => {
+    if (next) model.drafts.set(mark.id, next);
+    else model.drafts.delete(mark.id);
+    setDraft(next);
   };
+  const form = draft?.form;
+  const value = draft?.value ?? "";
+  const show = (next: Draft["form"] | undefined, start = "") =>
+    keep(next && { form: next, value: start });
+  const setValue = (next: string) => keep({ form: form!, value: next });
   const submit = async () => {
+    let done: boolean;
     if (form === "edit") {
-      await decide(model, mark, "accepted", { applied: value });
+      done = await decide(model, mark, "accepted", { applied: value });
     } else if (form === "reply") {
       if (!value.trim()) return;
-      await model.change(() => [
+      done = await model.change(() => [
         { kind: "reply", reply: randomId(), mark: mark.id, body: value },
       ]);
     } else {
-      await model.change(() => [
+      done = await model.change(() => [
         {
           kind: "rewrite",
           mark: mark.id,
@@ -83,7 +87,8 @@ export function Card({
         },
       ]);
     }
-    show(undefined);
+    // 没做成的留着，改改再交，不用重打。
+    if (done) show(undefined);
   };
   const waiting = mark.state === "open";
   const lost = waiting && !mark.placed && !mark.conflict;
@@ -113,6 +118,11 @@ export function Card({
       {waiting && mark.conflict && (
         <p class="ai7-card-flag">
           冲突：这里的字已经照另一条建议改过了。可以拒绝，或者重新定位。
+        </p>
+      )}
+      {waiting && mark.kind === "suggestion" && inTable(model, mark) && (
+        <p class="ai7-card-flag">
+          表格里的字在这里不能改，这条建议没法接受，可以拒绝。
         </p>
       )}
       {mark.returned && (
@@ -164,7 +174,7 @@ export function Card({
         >
           {waiting ? (
             <>
-              {acceptable(mark) && (
+              {acceptable(model, mark) && (
                 <>
                   <button
                     type="button"

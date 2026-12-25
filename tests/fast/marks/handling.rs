@@ -11,7 +11,8 @@ use ai7_protocol::{
     message::{Area, DataVersion, WriteReceipt},
     ops::{
         manuscript::{
-            Anchor, Anchored, CommitEdit, EditChange, Part, ReadEditHistory, TextChange, UndoEdit,
+            Anchor, Anchored, CommitEdit, EditChange, Part, ReadEditHistory, ReadTextChanges,
+            TextChange, TextChanges, UndoEdit,
         },
         marks::*,
     },
@@ -265,6 +266,42 @@ impl Desk {
         };
         let (found, _) = wire::next(&mut reader, &read).unwrap();
         found.map(|one| one.id)
+    }
+}
+
+impl Desk {
+    /// 从 `since` 那一版起，服务说改过的段：号和现在的文字。说不清就 panic。
+    fn changed_since(&self, since: DataVersion) -> Vec<(ParagraphId, String)> {
+        let read = ReadTextChanges {
+            manuscript: self.0.manuscript,
+            since,
+        };
+        let mut reader = self.0.book.read().unwrap();
+        let (changes, _) = edit::changes(&mut reader, &read).unwrap();
+        let TextChanges::Some { changed, .. } = changes else {
+            panic!("说不清改了哪几段");
+        };
+        let mut all: Vec<_> = changed
+            .into_iter()
+            .map(|one| (one.paragraph.id, one.paragraph.text))
+            .collect();
+        all.sort_by_key(|(id, _)| id.to_string());
+        all
+    }
+
+    /// 稿面上拿着 `before`，照服务说的换，应当就是现在的库：不一样的段一个不漏。
+    fn reports_all_since(&self, since: DataVersion, before: &[Paragraph]) {
+        let mut differ: Vec<_> = self
+            .paragraphs()
+            .into_iter()
+            .filter(|now| !before.iter().any(|old| old == now))
+            .map(|now| (now.id, now.text))
+            .collect();
+        differ.sort_by_key(|(id, _)| id.to_string());
+        let told = self.changed_since(since);
+        for one in &differ {
+            assert!(told.contains(one), "漏报了 {one:?}，只报了 {told:?}");
+        }
     }
 }
 
@@ -736,4 +773,131 @@ fn a_late_version_is_reported_by_its_partition() {
     };
     let late = desk.submit(WriteId::random(), &request).unwrap_err();
     assert_eq!(late.kind, stale(Area::Marks, 0, 1));
+}
+
+/// 一次写入改了几段，正文只涨一版：问“改了哪几段”要一段不少。少一段，稿面上留着旧字，
+/// 接着打字就改到库里别的字上。
+#[test]
+fn a_write_that_touched_several_paragraphs_reports_all_of_them() {
+    let all = ["信看了半天", "又看了半天", "再看半天", "不相干", "半天"].map(Paragraph::body);
+    let desk = Desk::new(&all);
+    let marks = [0, 1, 2].map(|nth| suggestion(at(&all[nth], 0, 1), "旧信"));
+    desk.add(marks.to_vec());
+    let group = [(0, 2), (4, 0)].map(|(nth, at_)| suggestion(at(&all[nth], at_, at_ + 1), "很久"));
+    desk.add_as(Some(BundleId::random()), group.to_vec())
+        .unwrap();
+
+    let start = (desk.version(Area::Text), desk.paragraphs());
+    desk.change(
+        marks
+            .iter()
+            .map(|one| decide(one.id, MarkState::Accepted))
+            .collect(),
+    )
+    .unwrap();
+    desk.reports_all_since(start.0, &start.1);
+    assert_eq!(desk.changed_since(start.0).len(), 3);
+
+    let grouped = (desk.version(Area::Text), desk.paragraphs());
+    desk.change(vec![decide(group[0].id, MarkState::Accepted)])
+        .unwrap();
+    desk.reports_all_since(grouped.0, &grouped.1);
+    assert_eq!(desk.changed_since(grouped.0).len(), 2);
+    // 隔了几次写入的也一样。
+    desk.reports_all_since(start.0, &start.1);
+
+    let before_undo = (desk.version(Area::Text), desk.paragraphs());
+    desk.undo();
+    desk.reports_all_since(before_undo.0, &before_undo.1);
+    desk.undo();
+    desk.reports_all_since(before_undo.0, &before_undo.1);
+    desk.redo();
+    desk.reports_all_since(before_undo.0, &before_undo.1);
+    desk.reports_all_since(start.0, &start.1);
+}
+
+/// 整段删掉的标记读出来时报在原处前面那一段的末尾：看那一段时带得出来，往下走也过得去。
+#[test]
+fn a_mark_on_a_removed_paragraph_is_read_where_it_was() {
+    let all = ["头一段", "第二段", "第三段", "第四段", "第五段", "第六段"].map(Paragraph::body);
+    let desk = Desk::new(&all);
+    let marks = [0, 1, 2, 4].map(|nth| comment(at(&all[nth], 0, 2)));
+    desk.add(marks.to_vec());
+    let [head, second, third, fifth] = marks.each_ref().map(|one| one.id);
+    let remove = |nth: usize| EditChange::Remove {
+        paragraph: all[nth].id,
+    };
+    desk.commit(vec![remove(1), remove(2)]).unwrap();
+
+    let on = |nth: usize| {
+        desk.list(WhichMarks::Paragraphs {
+            paragraphs: vec![all[nth].id],
+        })
+    };
+    let found = on(0);
+    assert_eq!(
+        found.iter().map(|one| one.id).collect::<Vec<_>>(),
+        [head, second, third]
+    );
+    for gone in &found[1..] {
+        assert_eq!(gone.position, at(&all[0], 3, 3));
+        assert!(!gone.placed);
+        let quote = if gone.id == second {
+            "第二"
+        } else {
+            "第三"
+        };
+        assert_eq!(gone.quote, quote);
+    }
+    assert_eq!(on(3), []);
+    // 库里记的没有动，撤销照原样回来。
+    assert_eq!(desk.mark(second).position.paragraph, all[1].id);
+
+    let any = everything_state();
+    let after = desk.next(found[2].position, false, any.clone());
+    assert_eq!(after, Some(fifth));
+    let back = desk.next(at(&all[4], 0, 2), true, any.clone());
+    assert!(back == Some(second) || back == Some(third));
+    assert_eq!(desk.next(found[0].position, false, any), Some(second));
+
+    // 第一段也删掉：报在后面那一段的开头。
+    desk.commit(vec![remove(0)]).unwrap();
+    let found = on(3);
+    assert_eq!(found.len(), 3);
+    assert!(found.iter().all(|one| one.position == at(&all[3], 0, 0)));
+
+    desk.undo();
+    desk.undo();
+    assert_eq!(desk.mark(second).position, at(&all[1], 0, 2));
+    assert!(desk.mark(second).placed);
+}
+
+/// 一批几千条：每条的耗时不随这一批有多少条变。按平方变慢的话，8 倍的条数要 64 倍的时间。
+#[test]
+fn accepting_a_large_batch_takes_time_in_line_with_its_size() {
+    let took = |count: usize| {
+        let all: Vec<_> = (0..count)
+            .map(|_| Paragraph::body("秋夜的后园里有树"))
+            .collect();
+        let desk = Desk::new(&all);
+        let marks: Vec<_> = all
+            .iter()
+            .map(|one| suggestion(at(one, 3, 5), "院子"))
+            .collect();
+        desk.add(marks.clone());
+        let request = desk.request(
+            marks
+                .iter()
+                .map(|one| decide(one.id, MarkState::Accepted))
+                .collect(),
+        );
+        let start = std::time::Instant::now();
+        desk.submit(WriteId::random(), &request).unwrap();
+        start.elapsed()
+    };
+    let small = took(250).min(took(250));
+    let large = took(2000).min(took(2000));
+    let ratio = large.as_secs_f64() / small.as_secs_f64();
+    println!("250 条 {small:?}，2000 条 {large:?}，比值 {ratio:.1}");
+    assert!(ratio < 16.0, "比值 {ratio:.1}");
 }

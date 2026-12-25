@@ -18,7 +18,7 @@ const commits = async (page: Page) =>
       ? [call.op.params.changes.map((one) => one.kind === "text" && one.text)]
       : [],
   );
-/** 打开时整份读的：状态、书目，两页正文，脚注和尾注各一页。 */
+/** 打开时整份读的：状态、书目，两页正文，脚注和尾注各一页，标记的计数和眼前几段的标记。 */
 const OPENING = [
   "system.status",
   "library.books",
@@ -26,6 +26,8 @@ const OPENING = [
   "manuscript.paragraphs",
   "manuscript.paragraphs",
   "manuscript.paragraphs",
+  "marks.counts",
+  "marks.page",
 ];
 /** 读过什么：`loads` 是整份读的，`checks` 只核对版本。 */
 const reads = async (page: Page) => {

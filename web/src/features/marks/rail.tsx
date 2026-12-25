@@ -7,7 +7,7 @@ import type { Session } from "../../pages/manuscript/session";
 import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import { no, yes } from "./actions";
-import { Batch } from "./batch";
+import { Batch, Group, type Verb } from "./batch";
 import { Card, KINDS, STATES } from "./card";
 import { type Model, modelOf, type Scope } from "./model";
 import { topParagraph } from "./plugin";
@@ -20,7 +20,7 @@ export function Rail({ session }: { session: Session }) {
   const state = useStore(model.state);
   const { counts, scope, filter, current, listed, pages, next } = state;
   const [opened, setOpened] = useState<string>();
-  const [batching, setBatching] = useState(false);
+  const [batching, setBatching] = useState<Verb>();
   const root = useRef<HTMLDivElement>(null);
   const cards = model.cards(state);
   useFollowText(model, root);
@@ -38,7 +38,11 @@ export function Rail({ session }: { session: Session }) {
   const walk = (backwards: boolean) => {
     const at = cards.findIndex((one) => one.id === current);
     // 选中的那一张稿件和右栏里都看不到了：从眼前的地方接着走。
-    if (at < 0) return select(fromHere(session, cards));
+    if (at < 0) {
+      // 刚往视野外走了一步，那一张还没读出来：等它，别退回眼前。
+      if (current && current === model.going) return;
+      return select(fromHere(session, cards));
+    }
     const to = cards[at + (backwards ? -1 : 1)];
     if (to) return select(to);
     if (scope === "follow") void model.beyond(cards[at]!, backwards);
@@ -59,6 +63,11 @@ export function Rail({ session }: { session: Session }) {
       event.preventDefault();
       const redo = key === "y" || event.shiftKey;
       void session.history(redo ? "redo" : "undo");
+      return;
+    }
+    // 按住不放只算一下：一路接受下去收不住。
+    if (event.repeat && (key === "a" || key === "r")) {
+      event.preventDefault();
       return;
     }
     const mark = cards.find((one) => one.id === current);
@@ -96,7 +105,7 @@ export function Rail({ session }: { session: Session }) {
             type="button"
             aria-pressed={scope === one}
             onClick={() => {
-              setBatching(false);
+              setBatching(undefined);
               model.look(one);
             }}
           >
@@ -133,13 +142,24 @@ export function Rail({ session }: { session: Session }) {
         </div>
       )}
       <Add model={model} />
+      {state.review && <Group model={model} review={state.review} />}
       {scope === "all" &&
         (batching ? (
-          <Batch model={model} onDone={() => setBatching(false)} />
+          <Batch
+            key={batching}
+            model={model}
+            verb={batching}
+            onDone={() => setBatching(undefined)}
+          />
         ) : (
-          <button type="button" onClick={() => setBatching(true)}>
-            批量接受建议
-          </button>
+          <div class="ai7-marks-add">
+            <button type="button" onClick={() => setBatching("accepted")}>
+              批量接受建议
+            </button>
+            <button type="button" onClick={() => setBatching("rejected")}>
+              批量拒绝建议
+            </button>
+          </div>
         ))}
       {(state.failed || state.countsFailed) && (
         <p class="ai7-failed">

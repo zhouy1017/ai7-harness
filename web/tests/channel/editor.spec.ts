@@ -118,7 +118,18 @@ test("连着打字是一次编辑，换个地方是另一次", async ({ page, sh
 });
 
 test("没有编辑就不去打扰服务", async ({ page, shell }) => {
-  const sent = shell.sent.length;
+  // 打开时要读的（标记比“已保存”晚一点）先读完：半秒里没有新请求才开始数。
+  let sent = -1;
+  await expect
+    .poll(
+      () => {
+        const before = sent;
+        sent = shell.sent.length;
+        return sent - before;
+      },
+      { intervals: [500] },
+    )
+    .toBe(0);
   await page.waitForTimeout(1500);
   expect(shell.sent.length).toBe(sent);
 });

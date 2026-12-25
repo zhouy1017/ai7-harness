@@ -37,12 +37,48 @@ class Service extends FakeService {
   readonly added: unknown[] = [];
   /** 计数一律读不出来。地址带 `?broken` 时从一开始就是。 */
   countsBroken = location.search === "?broken";
+  /** 处置和改动一律说别处动过了。 */
+  refused = false;
+  /** 正文每一版的样子，答“改了哪几段”用。 */
+  readonly #seen = new Map<number, string[]>();
+  #found: MarkCounts | undefined;
   #nextId = 1;
   #order = new Map<string, number>();
 
   constructor() {
     super([madeUpBook(BOOK, "样稿", texts)]);
     this.paragraphs.forEach((one, nth) => this.#order.set(one.id, nth));
+    // 带 `?table` 的，最后两段是一张表格。
+    if (location.search === "?table") {
+      this.paragraphs.slice(-2).forEach((one, column) => {
+        one.cell = {
+          table: 0,
+          rows: 1,
+          columns: 2,
+          row: 0,
+          column,
+          row_span: 1,
+          column_span: 1,
+        };
+      });
+    }
+    this.#remember();
+    this.on("manuscript.changes", ({ since }) => {
+      const old = this.#seen.get(since);
+      if (!old) return { kind: "everything" as const };
+      const changed = this.paragraphs.flatMap((paragraph, nth) =>
+        paragraph.text === old[nth]
+          ? []
+          : [
+              {
+                part: "body" as const,
+                after: this.paragraphs[nth - 1]?.id ?? null,
+                paragraph: structuredClone(paragraph),
+              },
+            ],
+      );
+      return { kind: "some" as const, removed: [], changed };
+    });
     this.on("manuscript.commit_edit", (edit) => {
       this.#check(edit.base, "text");
       let moved = false;
@@ -54,7 +90,7 @@ class Service extends FakeService {
         moved =
           this.#follow(change.paragraph, start, end, text.length) || moved;
       }
-      this.change("text", BOOK, false);
+      this.#wrote();
       if (moved) this.change("marks", BOOK);
     });
     this.on("marks.counts", () => {
@@ -65,13 +101,16 @@ class Service extends FakeService {
       );
     });
     this.on("marks.page", ({ which, after }) => {
-      const found = this.marks.filter((one) => {
+      // 按段取的走索引，花的时间只看这几段有几条。
+      const index = which.by === "paragraphs" ? this.#index() : undefined;
+      const among =
+        which.by === "paragraphs"
+          ? which.paragraphs.flatMap((id) => index!.get(id) ?? [])
+          : this.marks;
+      const found = among.filter((one) => {
         switch (which.by) {
           case "paragraphs":
-            return (
-              !one.unreviewed &&
-              which.paragraphs.includes(one.position.paragraph)
-            );
+            return !one.unreviewed;
           case "matching":
             return !one.unreviewed && matches(one, which.filter);
           case "unplaced":
@@ -124,6 +163,7 @@ class Service extends FakeService {
     this.on("marks.add", (asked) => {
       this.#check(asked.text, "text");
       this.added.push(asked);
+      this.#found = undefined;
       asked.marks.forEach((one, nth) => {
         const { paragraph, start, end } = one.position;
         this.marks.push({
@@ -149,6 +189,7 @@ class Service extends FakeService {
 
   /** 放几条标记进去，告诉页面。返回它们的号。 */
   put(seeds: Seed[]): string[] {
+    this.#found = undefined;
     const ids = seeds.map(({ nth, quote, unreviewed = false, ...rest }) => {
       const one = this.paragraphs[nth]!;
       const start = one.text.indexOf(quote);
@@ -176,6 +217,33 @@ class Service extends FakeService {
     );
   }
 
+  #indexed: { of: Held[]; size: number; by: Map<string, Held[]> } | undefined;
+
+  #index(): Map<string, Held[]> {
+    const { marks } = this;
+    const known = this.#indexed;
+    if (known?.of === marks && known.size === marks.length) return known.by;
+    const by = new Map<string, Held[]>();
+    for (const one of marks) {
+      const list = by.get(one.position.paragraph);
+      if (list) list.push(one);
+      else by.set(one.position.paragraph, [one]);
+    }
+    this.#indexed = { of: marks, size: marks.length, by };
+    return by;
+  }
+
+  #remember(): void {
+    const texts = this.paragraphs.map((one) => one.text);
+    this.#seen.set(this.version("text", BOOK), texts);
+  }
+
+  /** 这次写改了正文：涨一版。一次写改了几段也只涨一版。 */
+  #wrote(): void {
+    this.change("text", BOOK, false);
+    this.#remember();
+  }
+
   override send(frame: Uint8Array): Promise<void> {
     const text = new TextDecoder().decode(frame.subarray(4));
     const message = JSON.parse(text) as ClientMessage;
@@ -196,8 +264,12 @@ class Service extends FakeService {
     if (message.type !== "response") return frame;
     const { outcome } = message;
     if (outcome.status !== "read") return frame;
-    if (!outcome.data.name.startsWith("marks.")) return frame;
-    outcome.version = this.version("marks", BOOK) as never;
+    const { name } = outcome.data;
+    if (name === "manuscript.changes") {
+      outcome.version = this.version("text", BOOK) as never;
+    } else if (name.startsWith("marks.")) {
+      outcome.version = this.version("marks", BOOK) as never;
+    } else return frame;
     return encodeFrame(message as never);
   }
 
@@ -234,6 +306,7 @@ class Service extends FakeService {
   }
 
   #counts(): MarkCounts {
+    if (this.#found) return this.#found;
     const all = new Map<string, MarkCounts["marks"][number]>();
     let unplaced = 0;
     let conflicts = 0;
@@ -258,7 +331,9 @@ class Service extends FakeService {
       if (one.conflict) conflicts += 1;
       else if (!one.placed) unplaced += 1;
     }
-    return { marks: [...all.values()], unplaced, conflicts, unreviewed };
+    const marks = [...all.values()];
+    this.#found = { marks, unplaced, conflicts, unreviewed };
+    return this.#found;
   }
 
   #check(base: number, area: "text" | "marks"): void {
@@ -276,22 +351,29 @@ class Service extends FakeService {
   /** 改了字，这一段里的标记跟着挪；碰到了的标成位置待确认。 */
   #follow(paragraph: string, start: number, end: number, length: number) {
     let moved = false;
-    for (const one of this.marks) {
+    // 只走这一段的：假服务花的时间也记在页面头上。
+    for (const one of this.#index().get(paragraph) ?? []) {
       const at = one.position;
-      if (at.paragraph !== paragraph || start >= at.end) continue;
+      if (start >= at.end) continue;
       if (end <= at.start) {
         const by = length + start - end;
         one.position = { ...at, start: at.start + by, end: at.end + by };
-      } else one.placed = false;
+      } else {
+        one.placed = false;
+        this.#found = undefined;
+      }
       moved = true;
     }
     return moved;
   }
 
   #change(asked: ChangeMarks): void {
+    if (this.refused) this.#check(-1, "marks");
     this.#check(asked.base, "marks");
     this.#check(asked.text, "text");
     this.changed.push(asked);
+    this.#found = undefined;
+    let wrote = false;
     for (const change of asked.changes) {
       const mark = this.marks.find(({ id }) => id === change.mark)!;
       const group = mark.bundle
@@ -311,7 +393,7 @@ class Service extends FakeService {
               text +
               paragraph.text.slice(at.end);
             this.#follow(at.paragraph, at.start, at.end, text.length);
-            this.change("text", BOOK, false);
+            wrote = true;
           }
           break;
         case "reply":
@@ -334,6 +416,7 @@ class Service extends FakeService {
           break;
       }
     }
+    if (wrote) this.#wrote();
     this.change("marks", BOOK);
   }
 }

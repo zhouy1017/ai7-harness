@@ -1,31 +1,29 @@
-// 批量接受：先把会改的一条条列出来，看过了才做。一次写，能一步撤销。
+// 会一下改好几处的，先一条条列出来，看过了才做。一次写，能一步撤销。
 
 import { useEffect, useState } from "preact/hooks";
 import type { Mark } from "../../generated/Mark";
 import { randomId } from "../../transport/id";
-import type { Model } from "./model";
+import { inTable } from "./actions";
+import type { Model, Review } from "./model";
+
+export type Verb = "accepted" | "rejected";
 
 interface Plan {
-  take: Mark[];
+  take: readonly Mark[];
   left: number;
-  /** 段号，从 1 数起。 */
-  at: ReadonlyMap<string, number>;
 }
 
-/** 位置认不准的、表格里的、和别的建议抢同一处的不放进来；同一组的有一条进不来，整组不进。 */
-function plan(model: Model, all: readonly Mark[]): Plan {
-  const paragraphs = model.session.editor?.paragraphs() ?? [];
-  const at = new Map<string, number>(
-    paragraphs.map((one, nth) => [one.id, nth + 1]),
-  );
-  const cells = new Set<string>(
-    paragraphs.filter((one) => one.cell).map((one) => one.id),
-  );
-  const out = new Set<Mark>(
-    all.filter(
-      (one) => !one.placed || one.conflict || cells.has(one.position.paragraph),
-    ),
-  );
+/** 位置认不准的、表格里的接受不了。 */
+const blocked = (model: Model, mark: Mark): boolean =>
+  !mark.placed || !!mark.conflict || inTable(model, mark);
+
+/**
+ * 接受时，接受不了的、和别的建议抢同一处的不放进来；同一组的有一条进不来，整组不进。
+ * 拒绝不改字，全部都行。
+ */
+function plan(model: Model, all: readonly Mark[], verb: Verb): Plan {
+  if (verb === "rejected") return { take: all, left: 0 };
+  const out = new Set<Mark>(all.filter((one) => blocked(model, one)));
   // 读回来是按稿件顺序的：抢同一处的挨在一起。
   let reach: Mark | undefined;
   for (const one of all) {
@@ -44,65 +42,136 @@ function plan(model: Model, all: readonly Mark[]): Plan {
   const take = all.filter(
     (one) => !out.has(one) && !(one.bundle && groups.has(one.bundle.id)),
   );
-  return { take, left: all.length - take.length, at };
+  return { take, left: all.length - take.length };
 }
 
-export function Batch({ model, onDone }: { model: Model; onDone: () => void }) {
+/** 这几条各在第几段、改什么。段号从 1 数起。 */
+function Lines({ model, marks }: { model: Model; marks: readonly Mark[] }) {
+  const paragraphs = model.session.editor?.paragraphs() ?? [];
+  const at = new Map(paragraphs.map((one, nth) => [one.id, nth + 1]));
+  return (
+    <ul>
+      {marks.map((one) => (
+        <li key={one.id}>
+          第 {at.get(one.position.paragraph)} 段：
+          <del>{one.quote}</del> → <ins>{one.replacement}</ins>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const decisions = (
+  marks: readonly Mark[],
+  state: Verb,
+  applied: (mark: Mark) => string | null = () => null,
+) =>
+  marks.map((mark) => ({
+    kind: "decide" as const,
+    decision: randomId<never>(),
+    mark: mark.id,
+    state,
+    reason: null,
+    applied: applied(mark),
+  }));
+
+export function Batch({
+  model,
+  verb,
+  onDone,
+}: {
+  model: Model;
+  verb: Verb;
+  onDone: () => void;
+}) {
   const [found, setFound] = useState<Plan>();
+  // 做没做成都可能是列表旧了，再读一次。
+  const [round, setRound] = useState(0);
+  const { counts } = model.state.value;
   useEffect(() => {
+    let gone = false;
     const { origins } = model.state.value.filter;
     void model
       .everyMatching({ states: ["open"], kinds: ["suggestion"], origins })
       .then(
-        (all) => setFound(plan(model, all)),
+        (all) => {
+          if (!gone) setFound(plan(model, all, verb));
+        },
         (caught: unknown) => model.session.fail(caught),
       );
-  }, [model]);
-  const accept = async (take: readonly Mark[]) => {
-    const done = await model.change(
-      () =>
-        take.map((mark) => ({
-          kind: "decide",
-          decision: randomId(),
-          mark: mark.id,
-          state: "accepted",
-          reason: null,
-          applied: null,
-        })),
-      take,
-    );
+    return () => {
+      gone = true;
+    };
+  }, [model, verb, counts, round]);
+  const word = verb === "accepted" ? "接受" : "拒绝";
+  const run = async (take: readonly Mark[]) => {
+    const done = await model.change(() => decisions(take, verb), take);
     if (done) onDone();
+    else setRound(round + 1);
   };
   return (
-    <section class="ai7-batch" aria-label="批量接受">
+    <section class="ai7-batch" aria-label="批量处理">
       {!found ? (
         <p>正在读…</p>
       ) : (
         <>
           <p>
-            下面这 {found.take.length} 条会写进稿件，撤销一次整批退回。
+            下面这 {found.take.length} 条
+            {verb === "accepted" ? "会写进稿件" : "会记成拒绝，稿件不动"}
+            ，撤销一次整批退回。
             {found.left > 0 &&
               `另有 ${found.left} 条不在里面：位置认不准、在表格里，或者和别的建议改同一处，请一条条看。`}
           </p>
-          <ul>
-            {found.take.map((one) => (
-              <li key={one.id}>
-                第 {found.at.get(one.position.paragraph)} 段：
-                <del>{one.quote}</del> → <ins>{one.replacement}</ins>
-              </li>
-            ))}
-          </ul>
+          <Lines model={model} marks={found.take} />
           <button
             type="button"
             class="primary"
             disabled={found.take.length === 0}
-            onClick={() => void accept(found.take)}
+            onClick={() => void run(found.take)}
           >
-            接受这 {found.take.length} 条
+            {word}这 {found.take.length} 条
           </button>
         </>
       )}
       <button type="button" onClick={onDone}>
+        先不做
+      </button>
+    </section>
+  );
+}
+
+/** 整组接受前的一眼：看不见的成员也在里面。 */
+export function Group({ model, review }: { model: Model; review: Review }) {
+  const { mark, members, applied } = review;
+  const close = () => model.set({ review: undefined });
+  const open = members.filter((one) => one.state === "open");
+  const cannot = open.some((one) => blocked(model, one));
+  const run = async () => {
+    const done = await model.change(
+      () => decisions([mark], "accepted", () => applied),
+      open,
+    );
+    if (done) close();
+    else await model.review(mark, applied);
+  };
+  return (
+    <section class="ai7-batch" aria-label="整组接受">
+      <p>这一组有 {open.length} 条，会一起写进稿件，撤销一次整组退回。</p>
+      {cannot && (
+        <p class="ai7-card-flag">
+          其中有位置认不准或在表格里的，整组接受不了。
+        </p>
+      )}
+      <Lines model={model} marks={open} />
+      <button
+        type="button"
+        class="primary"
+        disabled={cannot}
+        onClick={() => void run()}
+      >
+        接受整组 {open.length} 条
+      </button>
+      <button type="button" onClick={close}>
         先不做
       </button>
     </section>
