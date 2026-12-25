@@ -104,16 +104,20 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
 
 /// 现在的本社库是不是坏了。坏了也能打开备份包、看预览、恢复整个库，别的都做不了。
 ///
-/// 总库不见了，打开时会建一个空的：`books/` 里有书、它却没有列着的，也算坏了。
+/// 总库不见了，打开时会建一个空的：它一本书也没有列、`books/` 里却有书，也算坏了。列着书、只是多出
+/// 几个没登记的文件，不算坏，用 [`unlisted_books`] 问。
 ///
 /// 不是坏了、而是别的原因打不开（比如是更新的软件存的、升级时写不进去），照原因报错：那时换掉它就错了。
 ///
-/// 服务启动时先用它问，本社库打得开也要问（不见了的会建成空的，照样打得开）：答“是”的，`Shelf` 留着接着用（各本书和本社库都不要碰），
-/// 只收 `backup.open`、`backup.restore`（整库）和 `backup.close`；恢复完照 [`Shelf::closed`] 重启。
+/// 服务启动时先用它问，本社库打得开也要问（不见了的会建成空的，照样打得开）：答“是”的，`Shelf` 留着
+/// 接着用（各本书和本社库都不要碰），只收 `backup.open`、`backup.restore`（整库）和 `backup.close`；恢复完照 [`Shelf::closed`] 重启。
 pub fn library_unreadable(shelf: &Shelf) -> Result<bool, ServiceError> {
     match shelf.library().opened() {
         // 开得了，里面也可能有一页是坏的。
-        Ok(()) => Ok(!apply::readable(&shelf.dir().library()) || unlisted(shelf.dir())?),
+        Ok(()) => Ok(!apply::readable(&shelf.dir().library()) || {
+            let (listed, unlisted) = listed_books(shelf.dir())?;
+            listed == 0 && !unlisted.is_empty()
+        }),
         Err(error) if apply::is_damage(&error) => Ok(true),
         Err(error) => match error.kind {
             // 只说没有升级成、没有核过，不说为什么：看文件自己读不读得出来。
@@ -127,12 +131,17 @@ pub fn library_unreadable(shelf: &Shelf) -> Result<bool, ServiceError> {
     }
 }
 
-/// `books/` 里有没有总库没列的书。建书先登记、后放文件，所以先看文件、后看登记。
-fn unlisted(dir: &DataDir) -> Result<bool, ServiceError> {
-    let mut files = book_files(&data_folder(dir).join("books"))?.peekable();
-    if files.peek().is_none() {
-        return Ok(false);
-    }
+/// `books/` 里总库没有登记的书库文件，按文件名排。只读得到，不会去动它们：合并时原样留着，整库恢复时
+/// 和换下来的一起收进 `backups/`。
+///
+/// [`library_unreadable`] 答“否”以后问：不是空的，照常打开，提示一句有几本没列出来、文件在哪里。
+pub fn unlisted_books(shelf: &Shelf) -> Result<Vec<PathBuf>, ServiceError> {
+    Ok(listed_books(shelf.dir())?.1)
+}
+
+/// 总库列着几本书，和 `books/` 里它没有列的文件。建书先登记、后放文件，所以先看文件、后看登记。
+fn listed_books(dir: &DataDir) -> Result<(usize, Vec<PathBuf>), ServiceError> {
+    let files: Vec<_> = book_files(&data_folder(dir).join("books"))?.collect();
     let listed = || -> rusqlite::Result<HashSet<String>> {
         package::read_only(&dir.library())?
             .prepare("SELECT id FROM books")?
@@ -140,7 +149,13 @@ fn unlisted(dir: &DataDir) -> Result<bool, ServiceError> {
             .collect()
     };
     let listed = listed().map_err(unreadable)?;
-    Ok(files.any(|(_, book)| !listed.contains(&book.to_string())))
+    let mut unlisted: Vec<_> = files
+        .into_iter()
+        .filter(|(_, book)| !listed.contains(&book.to_string()))
+        .map(|(path, _)| path)
+        .collect();
+    unlisted.sort();
+    Ok((listed.len(), unlisted))
 }
 
 /// 启动时收拾：换下来还没收走的旧库挪进 `backups/`，上次没用完的临时文件删掉。

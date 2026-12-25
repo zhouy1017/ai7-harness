@@ -503,6 +503,13 @@ const asksText = (lines: MergePreview["lines"]): boolean =>
       (what === "text" || what === "marks") && conflicts > 0,
   );
 
+/** 可能有一本书，正文里有的段用现在的、有的段取备份里的。数是全部书加在一起的，说不准是不是同一本。 */
+const mixesText = (lines: MergePreview["lines"]): boolean =>
+  lines.some(
+    ({ what, updated, kept, conflicts }) =>
+      what === "text" && updated > 0 && kept + conflicts > 0,
+  );
+
 function Merge({
   merge,
   picks,
@@ -604,6 +611,11 @@ function Merge({
           {!ready && <p>已经选了 {chosen} 处。</p>}
         </>
       )}
+      {mixesText(merge.lines) && (
+        <p>
+          要是一本书两边都改过字，又是一段一段合起来的，合并以前的整本正文也会存成那本书的一个版本。
+        </p>
+      )}
       <p>合并之前会先把现在的内容另存一份。{NO_UNDO}</p>
       <button type="button" class="primary" disabled={!ready} onClick={onApply}>
         开始合并
@@ -626,6 +638,11 @@ function Report({ report }: { report: MergeReport }) {
       <Lines lines={report.lines} />
       {asksText(report.lines) && (
         <p>没选上的那一边，整本正文在这本书的版本里能找到。</p>
+      )}
+      {mixesText(report.lines) && (
+        <p>
+          两边都改过字、一段一段合起来的书，合并以前的整本正文在那本书的版本里能找到。
+        </p>
       )}
       <p>{NO_UNDO}</p>
       <p class="ai7-path">{keptLine(report.replaced, "书库")}</p>

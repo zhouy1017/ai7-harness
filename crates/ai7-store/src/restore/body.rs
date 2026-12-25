@@ -5,7 +5,8 @@
 //! 3. 其余的，整本正文算一处冲突。同一条脚注、同一张图挂到了别的段上的，也在这里。
 //!
 //! 后两种只要有一处要选，没选上的那边整本正文就由上层存成一个版本，见 [`BookWork`](super::BookWork)：
-//! 一句话可能剪到了另一段，逐段选会丢了它，或者出现两遍。
+//! 一句话可能剪到了另一段，逐段选会丢了它，或者出现两遍。逐段合的不用问，两边的字也会掺在一起，
+//! 这时这边合并以前的也存。
 //!
 //! 不做更细的拼接：宁可多问一次，不冒拼错正文的险。
 
@@ -182,6 +183,8 @@ enum Outcome {
         parts: Vec<Part>,
         /// 两边内容一样、只差版次的，和两边都没有了、只差记号的。
         settled: Vec<String>,
+        /// 这边有没有包里没见过的字。
+        ours_words: bool,
     },
     Whole {
         seen: Hash,
@@ -200,6 +203,8 @@ pub(super) struct BodyPlan {
     /// 选了自己的，或者取了包里的，这些记录要另盖版次，见 [`Stale`]。
     stale_ours: Vec<Stale>,
     stale_theirs: Vec<Stale>,
+    /// 两边都没有了、这边的删除记号更新的。
+    gone_later: Vec<String>,
 }
 
 /// 一条记录用了某一边的，可那一版对方早就见过、还接着改过。
@@ -236,8 +241,9 @@ impl BodyPlan {
         matches!(self.outcome, Outcome::Ours)
     }
 
-    /// 哪一边有编辑没选上的：这边、包里。
-    pub fn passed_over(
+    /// 哪一边的整本正文要存成版本：这边合并以前的、包里的。有编辑没选上的就存；不用问也取了包里的字、
+    /// 和这边改的掺在一起的，存这边的。
+    pub fn to_keep(
         &self,
         chosen: &HashMap<String, MergeSide>,
         record: impl Fn(&str) -> String,
@@ -251,11 +257,22 @@ impl BodyPlan {
                 .collect(),
             _ => Vec::new(),
         };
-        [MergeSide::Theirs, MergeSide::Ours].map(|taken| {
+        let mixed = match &self.outcome {
+            Outcome::Parts {
+                parts,
+                ours_words: true,
+                ..
+            } => parts
+                .iter()
+                .any(|part| part.decided == Decided::Theirs && part.what == MergeWhat::Text),
+            _ => false,
+        };
+        let [ours, theirs] = [MergeSide::Theirs, MergeSide::Ours].map(|taken| {
             asked
                 .iter()
                 .any(|record| chosen.get(record) == Some(&taken))
-        })
+        });
+        [ours || mixed, theirs]
     }
 }
 
@@ -264,7 +281,7 @@ pub(super) fn compare(connection: &Connection) -> rusqlite::Result<BodyPlan> {
     let theirs = Side::read(connection, "theirs")?;
     let mut theirs_new = HashSet::new();
     let mut ours_new = HashSet::new();
-    let mut gone = Vec::new();
+    let (mut gone, mut gone_later) = (Vec::new(), Vec::new());
     let (mut stale_ours, mut stale_theirs) = (Vec::new(), Vec::new());
     let ids: BTreeSet<&String> = ours.revs.keys().chain(theirs.revs.keys()).collect();
     for id in &ids {
@@ -273,15 +290,19 @@ pub(super) fn compare(connection: &Connection) -> rusqlite::Result<BodyPlan> {
             continue;
         }
         let row = |side: Option<&Rev>| side.is_some_and(|rev| rev.row);
-        if !row(here) && !row(there) {
-            // 两边都没有了，只差记号，不算谁动过。
-            gone.push((*id).clone());
-            continue;
-        }
         let seen = |rev: Option<&Rev>, by: &str| {
             rev.map_or(Ok(true), |rev| known(connection, by, id, &rev.rev))
         };
         let (ours_seen, theirs_seen) = (seen(here, "theirs")?, seen(there, "main")?);
+        if !row(here) && !row(there) {
+            // 两边都没有了，只差记号，不算谁动过。包里的记号这边早见过，就还用这边后来的。
+            if theirs_seen && !ours_seen {
+                gone_later.push((*id).clone());
+            } else {
+                gone.push((*id).clone());
+            }
+            continue;
+        }
         // 对方那里可能没有这一条，也没有删除记号，只是听说过：这时就在自己这一版之上盖。
         let stale = |over: Option<&Rev>, kept: Option<&Rev>| {
             over.or(kept).map(|over| Stale {
@@ -313,6 +334,7 @@ pub(super) fn compare(connection: &Connection) -> rusqlite::Result<BodyPlan> {
             .unwrap_or_default(),
         stale_ours,
         stale_theirs,
+        gone_later,
         ..BodyPlan::default()
     };
     plan.outcome = match (ours_new.is_empty(), theirs_new.is_empty()) {
@@ -320,7 +342,7 @@ pub(super) fn compare(connection: &Connection) -> rusqlite::Result<BodyPlan> {
         (false, true) => Outcome::Ours,
         (true, false) => Outcome::Theirs,
         (false, false) if ours.same_shape(&theirs) => {
-            let parts = parts(connection, &ours, &theirs, &ours_new, &theirs_new)?;
+            let (parts, ours_words) = parts(connection, &ours, &theirs, &ours_new, &theirs_new)?;
             let covered: HashSet<&String> = parts
                 .iter()
                 .flat_map(|part| part.paragraphs.iter().chain(&part.marks))
@@ -332,7 +354,11 @@ pub(super) fn compare(connection: &Connection) -> rusqlite::Result<BodyPlan> {
                 .cloned()
                 .collect();
             settled.sort();
-            Outcome::Parts { parts, settled }
+            Outcome::Parts {
+                parts,
+                settled,
+                ours_words,
+            }
         }
         _ => Outcome::Whole {
             seen: ours.seen(ours.revs.keys()),
@@ -355,14 +381,14 @@ pub(super) fn compare(connection: &Connection) -> rusqlite::Result<BodyPlan> {
     Ok(plan)
 }
 
-/// 把段落按标记连成一处一处的，挑出包里动过的。
+/// 把段落按标记连成一处一处的，挑出包里动过的。另答这边改过、和包里不一样的字有没有。
 fn parts(
     connection: &Connection,
     ours: &Side,
     theirs: &Side,
     ours_new: &HashSet<String>,
     theirs_new: &HashSet<String>,
-) -> rusqlite::Result<Vec<Part>> {
+) -> rusqlite::Result<(Vec<Part>, bool)> {
     let mut groups = Groups::default();
     for (_, id) in &ours.order {
         groups.find(id);
@@ -413,6 +439,10 @@ fn parts(
         .collect::<rusqlite::Result<_>>()?;
     // 和 `BODY` 的次序对得上：段落、章、标记。
     let mut same = |table: usize, id: &String| same[table].exists([id, id]);
+    let mut ours_words = false;
+    for (_, id) in &ours.order {
+        ours_words = ours_words || ours_new.contains(id) && !same(0, id)?;
+    }
     let mut parts = Vec::new();
     for (_, (paragraphs, marks)) in found {
         let ids = || paragraphs.iter().chain(&marks);
@@ -450,7 +480,7 @@ fn parts(
             marks,
         });
     }
-    Ok(parts)
+    Ok((parts, ours_words))
 }
 
 /// 并查集。
@@ -583,7 +613,7 @@ impl BodyPlan {
             Outcome::Same | Outcome::Ours => false,
             Outcome::Theirs => true,
             Outcome::Whole { .. } => theirs(&self.manuscript),
-            Outcome::Parts { parts, settled } => {
+            Outcome::Parts { parts, settled, .. } => {
                 for part in parts {
                     let ids = part.paragraphs.iter().chain(&part.marks);
                     if part.decided != Decided::Ask || theirs(&record(&part.id)) {
@@ -614,6 +644,9 @@ impl BodyPlan {
                  WHERE kind IN ('paragraph', 'chapter', 'mark')",
                 [],
             )?;
+            for id in &self.gone_later {
+                connection.execute("DELETE FROM temp.taking WHERE id = ?1", [id])?;
+            }
         }
         let changed = whole || !taking.is_empty();
         if changed {
@@ -628,12 +661,11 @@ impl BodyPlan {
                 Settled::Ours
             };
         }
-        if !matches!(self.outcome, Outcome::Same | Outcome::Ours) {
-            connection.execute_batch(&format!(
-                "{BORROW} WHERE kind IN ('paragraph', 'chapter', 'mark') ORDER BY seq
-                 ON CONFLICT DO NOTHING"
-            ))?;
-        }
+        // 正文没有要取的也收：两边都删了的，包里那个记号这边可能还没见过。
+        connection.execute_batch(&format!(
+            "{BORROW} WHERE kind IN ('paragraph', 'chapter', 'mark') ORDER BY seq
+             ON CONFLICT DO NOTHING"
+        ))?;
         let kept_whole = matches!(self.outcome, Outcome::Whole { .. }) && !whole;
         for one in &self.stale_ours {
             if kept_whole || keeping.contains(&one.id) {

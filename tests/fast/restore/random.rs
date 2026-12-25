@@ -710,6 +710,7 @@ pub fn play(books: usize, rounds: usize, seed: u64) {
     }
     let mut there = here.copy();
     let mut counts = [0; 4];
+    let mut mixed = 0;
     for round in 0..rounds {
         let seeds: Vec<u64> = (0..books)
             .map(|at| seed + (round * books + at) as u64 * 7919)
@@ -771,6 +772,18 @@ pub fn play(books: usize, rounds: usize, seed: u64) {
                     if chosen.is_some() {
                         assert_kept(&here, at, other);
                     }
+                    // 这边有那边没见过的改字，别处又取了那边的字：不管问没问，这边原来的都要存。
+                    let changed = ours.paragraphs.iter().any(|(id, text, _)| {
+                        let met = |step: &HashMap<_, _>| step.get(id) == Some(text);
+                        [base, theirs]
+                            .iter()
+                            .all(|side| side.text(id) != Some(text))
+                            && !their_steps.iter().any(met)
+                    });
+                    if changed && now.texts() != ours.texts() {
+                        mixed += 1;
+                        assert_kept(&here, at, ours);
+                    }
                     let steps = [our_steps, their_steps];
                     check_parts(at, base, [ours, theirs], steps, chosen, &now);
                 }
@@ -805,7 +818,7 @@ pub fn play(books: usize, rounds: usize, seed: u64) {
         assert!(!there.preview(&back).changes);
     }
     println!(
-        "那边没动 {}，只有那边动 {}，逐段 {}，整本 {}",
+        "那边没动 {}，只有那边动 {}，逐段 {}（两边的字掺在一起 {mixed}），整本 {}",
         counts[0], counts[1], counts[2], counts[3]
     );
     assert!(counts.iter().all(|count| *count > 0), "{counts:?}");

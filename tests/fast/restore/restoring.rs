@@ -13,7 +13,7 @@ use ai7_protocol::{
 };
 use ai7_store::{
     backup::{MANIFEST, SEAL, Scope},
-    restore::{Step, library_unreadable},
+    restore::{Step, library_unreadable, unlisted_books},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -420,6 +420,7 @@ fn a_library_that_vanished_is_not_taken_for_an_empty_one() {
         machine.restart();
 
         assert!(library_unreadable(machine.shelf()).unwrap());
+        assert_eq!(unlisted_books(machine.shelf()).unwrap().len(), 3);
         let opened = machine.open(&package).unwrap();
         let preview = opened.preview(machine.shelf()).unwrap();
         assert!(preview.library_unreadable);
@@ -446,6 +447,48 @@ fn a_library_that_vanished_is_not_taken_for_an_empty_one() {
             assert!(kept.join(format!("files/books/{id}.sqlite")).exists());
         }
     }
+}
+
+/// 总库好好的，只是 `books/` 里多出一个没有登记的文件：不算坏，照常恢复和合并，那个文件一直留着。
+#[test]
+fn a_stray_book_file_does_not_make_the_library_broken() {
+    let mut machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    assert_eq!(unlisted_books(machine.shelf()).unwrap(), [] as [PathBuf; 0]);
+    let from = machine.dir.join(format!("books/{}.sqlite", BOOKS[0]));
+    let stray = machine.dir.join(format!("books/{}.sqlite", BOOKS[2]));
+    machine.close();
+    fs::copy(from, &stray).unwrap();
+    machine.restart();
+    assert!(!library_unreadable(machine.shelf()).unwrap());
+    assert_eq!(
+        unlisted_books(machine.shelf()).unwrap(),
+        std::slice::from_ref(&stray)
+    );
+
+    let preview = machine
+        .open(&package)
+        .unwrap()
+        .preview(machine.shelf())
+        .unwrap();
+    assert!(!preview.library_unreadable);
+    assert!(preview.books.iter().all(|one| one.here == BookHere::Same));
+
+    let other = machine.copy();
+    other.edit(0, "UPDATE paragraphs SET text = '改。' WHERE id = '段0-0'");
+    machine.merge(&other.backup(Scope::Library), None);
+    assert_eq!(machine.texts(0)[0], "改。");
+    assert!(stray.exists());
+
+    // 整库恢复换掉整个 `books/`，它跟着换下来的一起留着。
+    let opened = machine.open(&package).unwrap();
+    let done = opened
+        .restore(machine.shelf(), BackupScope::Library, &mut go)
+        .unwrap();
+    drop(opened);
+    let kept = Path::new(&done.replaced).parent().unwrap();
+    let kept = kept.join(format!("files/books/{}.sqlite", BOOKS[2]));
+    assert!(kept.exists(), "{kept:?}");
 }
 
 /// 真正第一次用：一本书也没有，照常恢复，不说总库坏了。
