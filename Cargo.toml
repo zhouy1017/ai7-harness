@@ -56,6 +56,14 @@ tauri-build = "2.8.1"
 tauri-plugin-dialog = "2.9.0"
 tokio = "1.55.0"
 ts-rs = { version = "12.0.1", features = ["no-serde-warnings"] }
+# 界面库在 Mac 上用的就是这一套，版本跟着它走。
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
+objc2-web-kit = { version = "0.3.2", default-features = false }
+# 只给 Mac 的测试壳用，不进正式包。2.0.0 起才配得上 Tauri 2.13。
+tauri-plugin-wdio-webdriver = "=2.0.0"
 uuid = { version = "1.30.0", features = ["serde", "v4"] }
 # 这两个的版本跟着 tauri 走，要能直接接它给的窗口。
 webview2-com = "0.39.1"

@@ -125,7 +125,7 @@ impl Screen {
             window,
             (place.left + place.right) / 2,
             (place.top + place.bottom) / 2,
-            windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_LEFTDOWN,
+            desk::Button::Left,
         )
     }
 

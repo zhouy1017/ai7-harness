@@ -8,11 +8,15 @@ allocator-api2	0.2.22	MIT OR Apache-2.0
 anyhow	1.0.105	MIT OR Apache-2.0
 apple-native-keyring-store	1.0.3	MIT OR Apache-2.0
 async-channel	2.5.0	Apache-2.0 OR MIT
+async-trait	0.1.92	MIT OR Apache-2.0
 atk	0.19.0	MIT
 atk-sys	0.19.0	MIT
 atomic-waker	1.1.2	Apache-2.0 OR MIT
 autocfg	1.5.2	Apache-2.0 OR MIT
+axum	0.8.9	MIT
+axum-core	0.5.6	MIT
 base64	0.21.7	MIT OR Apache-2.0
+base64	0.22.1	MIT OR Apache-2.0
 base64	0.23.1	MIT OR Apache-2.0
 bit-set	0.11.1	Apache-2.0 OR MIT
 bit-vec	0.10.2	Apache-2.0 OR MIT
@@ -135,6 +139,7 @@ http	1.6.0	MIT OR Apache-2.0
 http-body	1.1.0	MIT
 http-body-util	0.1.5	MIT
 httparse	1.10.1	MIT OR Apache-2.0
+httpdate	1.0.4	MIT OR Apache-2.0
 hybrid-array	0.4.16	MIT OR Apache-2.0
 hyper	1.13.1	MIT
 hyper-tls	0.6.0	MIT/Apache-2.0
@@ -188,6 +193,7 @@ litemap	0.8.3	Unicode-3.0
 lock_api	0.4.14	MIT OR Apache-2.0
 log	0.4.35	MIT OR Apache-2.0
 markup5ever	0.40.0	MIT OR Apache-2.0
+matchit	0.8.4	MIT AND BSD-3-Clause
 memchr	2.8.4	Unlicense OR MIT
 memoffset	0.9.1	MIT
 mime	0.3.18	MIT OR Apache-2.0
@@ -272,6 +278,7 @@ rustc_version	0.4.1	MIT OR Apache-2.0
 rustix	1.1.7	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 rustls-pki-types	1.16.0	MIT OR Apache-2.0
 rustversion	1.0.23	MIT OR Apache-2.0
+ryu	1.0.23	Apache-2.0 OR BSL-1.0
 same-file	1.0.6	Unlicense/MIT
 schannel	0.1.31	MIT
 schemars	0.8.22	MIT
@@ -287,8 +294,10 @@ serde_core	1.0.230	MIT OR Apache-2.0
 serde_derive	1.0.230	MIT OR Apache-2.0
 serde_derive_internals	0.29.1	MIT OR Apache-2.0
 serde_json	1.0.157	MIT OR Apache-2.0
+serde_path_to_error	0.1.20	MIT OR Apache-2.0
 serde_repr	0.1.21	MIT OR Apache-2.0
 serde_spanned	1.1.3	MIT OR Apache-2.0
+serde_urlencoded	0.7.1	MIT/Apache-2.0
 serde_with	3.25.0	MIT OR Apache-2.0
 serde_with_macros	3.25.0	MIT OR Apache-2.0
 serialize-to-javascript	0.1.2	MIT OR Apache-2.0
@@ -330,6 +339,7 @@ tauri-macros	2.8.1	Apache-2.0 OR MIT
 tauri-plugin	2.8.1	Apache-2.0 OR MIT
 tauri-plugin-dialog	2.9.0	Apache-2.0 OR MIT
 tauri-plugin-fs	2.8.0	Apache-2.0 OR MIT
+tauri-plugin-wdio-webdriver	2.0.0	MIT
 tauri-runtime	2.13.1	Apache-2.0 OR MIT
 tauri-runtime-wry	2.14.0	Apache-2.0 OR MIT
 tauri-utils	2.11.1	Apache-2.0 OR MIT
@@ -359,6 +369,7 @@ tower-http	0.6.11	MIT
 tower-layer	0.3.3	MIT
 tower-service	0.3.3	MIT
 tracing	0.1.45	MIT
+tracing-attributes	0.1.32	MIT
 tracing-core	0.1.37	MIT
 tray-icon	0.27.0	MIT OR Apache-2.0
 try-lock	0.2.5	MIT

@@ -156,7 +156,11 @@ pub fn context<R: Runtime>() -> Context<R> {
 }
 
 pub fn run() {
-    let app = assemble(Builder::default())
+    let builder = Builder::default();
+    // 只有 Mac 的测试壳带着它：驱动靠它看页面。正式包不带，见 `package.sh --test-shell`。
+    #[cfg(feature = "test-shell")]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    let app = assemble(builder)
         .setup(|app| {
             if let Err(why) = start(app.handle()) {
                 // 正式版没有控制台，不弹出来编辑就只看到“点了没反应”。
@@ -203,7 +207,12 @@ impl Start {
         let service = program_dir.join(SERVICE);
         // 在压缩包里直接双击，系统只取出这一个文件。这时别的都不能动，更不能去用安装版的稿件。
         if !service.is_file() {
-            return Err("程序文件不全。\n\n如果是在压缩包里直接打开的，请先把整个压缩包解压出来，再打开解压后的 AI7。如果是安装的，请重新安装一次，稿件不受影响。".into());
+            return Err(if cfg!(target_os = "macos") {
+                "程序文件不全。\n\n请重新打开下载的 DMG，把里面的 AI7 拖进“应用程序”，换掉现在这个。稿件不受影响。"
+            } else {
+                "程序文件不全。\n\n如果是在压缩包里直接打开的，请先把整个压缩包解压出来，再打开解压后的 AI7。如果是安装的，请重新安装一次，稿件不受影响。"
+            }
+            .into());
         }
         let (mut place, mut sample_book) = (
             Place::find(
@@ -286,22 +295,18 @@ fn open_window<R: Runtime>(app: &AppHandle<R>, place: &Place) -> tauri::Result<(
         }
         None => (LEAST, true),
     };
-    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default());
+    let window = browser::configure(window, place)
         .title(title)
         .inner_size(USUAL.0, USUAL.1)
         .min_inner_size(least_width, least_height)
         // 不居中的话，系统每次往右下挪一点，挪几次底边就到任务栏底下了。
         .center()
         .maximized(!roomy)
-        .data_directory(place.browser.clone())
-        .additional_browser_args(browser::ARGUMENTS)
-        // 浏览器自带的刷新会丢掉还没交的字，自带的查找和打印也不归稿件管，一律不要。
-        // 复制、粘贴、移动光标不受影响。
-        .browser_accelerator_keys(false)
         // 页面只能是随程序带的这一份，不能走到别处去。
         .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
         .build()?;
-    browser::attach(&window)
+    browser::attach(&window, place)
 }
 
 #[cfg(test)]

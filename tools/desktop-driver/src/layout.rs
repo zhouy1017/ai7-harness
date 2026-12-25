@@ -2,14 +2,11 @@
 
 use std::time::Instant;
 
-use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
-
 use crate::{
-    app::{App, Portable, check_cursor, own_family},
+    app::{App, Portable, check_cursor},
     bench::{Bench, pick, splice},
-    desk::{self, Done, characters, keys, pause, press, wait, wheel},
+    desk::{self, Button, Done, characters, family, keys, pause, wait, wheel},
     page::Page,
-    screen::Screen,
 };
 
 /// 868 段，33 万字。
@@ -17,6 +14,65 @@ const LONG: &str = "wujingzi-rulin-waishi";
 const SHORT: &str = "sample1";
 
 pub fn run(bench: &mut Bench) {
+    #[cfg(windows)]
+    scales(bench);
+    #[cfg(target_os = "macos")]
+    for (name, inside) in [
+        ("1024×720", Some((1024, 720))),
+        ("1440×900", Some((1440, 900))),
+        ("占满屏幕", None),
+    ] {
+        // 屏幕的缩放是使用者自己的设置，不去改它。
+        bench.check(2, &format!("长稿 {name}"), |bench| {
+            long_book(bench, name, inside, desk::scale())
+        });
+    }
+
+    bench.check(2, "快慢和内存", |bench| {
+        let mut seen = Vec::new();
+        for book in [SHORT, LONG] {
+            let (portable, paragraphs) = bench.portable(book)?;
+            let place = pick(&paragraphs, 1)[0];
+            // 头一次打开要建浏览器缓存，第二次才是平常的样子。
+            let first = time_to_open(&portable)?;
+            let again = time_to_open(&portable)?;
+            let mut fonts = Vec::new();
+            for _ in 0..3 {
+                let (app, mut page) = App::open_watched(&portable)?;
+                #[cfg(windows)]
+                page.load_again()?;
+                fonts.push(fonts_ready(&mut page)?);
+                app.close()?;
+            }
+            let (app, mut page) = App::open_watched(&portable)?;
+            page.eval(MEASURE)?;
+            app.put_cursor(&mut page, place, 5)?;
+            let typing = measure(&app, &mut page, Kind::Typing)?;
+            let pinyin = measure(&app, &mut page, Kind::Pinyin)?;
+            page.wait_saved()?;
+            let rolling = roll(&app, &mut page)?;
+            let memory = desk::memory_mb(&family(app.pid()));
+            // 同一个窗口、同样多的字，放在浏览器自带的文本框里，拿来比。
+            page.eval("ai7Measure.box()")?;
+            pause(500);
+            app.click_at(&mut page, "[400, 300]", Button::Left)?;
+            pause(300);
+            let plain = measure(&app, &mut page, Kind::Typing)?;
+            let plain_pinyin = measure(&app, &mut page, Kind::Pinyin)?;
+            seen.push(format!(
+                "{} 段 {} 字：头一次打开 {first} 毫秒、再打开 {again} 毫秒；从页面开始算，三次分别是{}；按键到画出 {typing}（文本框 {plain}）；组字 {pinyin}（文本框 {plain_pinyin}）；滚轮每帧 {rolling}；内存 {memory} MB",
+                paragraphs.len(),
+                paragraphs.iter().map(|one| one.chars().count()).sum::<usize>(),
+                fonts.join("、"),
+            ));
+            drop(app);
+        }
+        Ok(seen.join("。"))
+    });
+}
+
+#[cfg(windows)]
+fn scales(bench: &mut Bench) {
     for (name, inside, scale) in [
         ("1024×720", Some((1024, 720)), 100),
         ("1440×900", Some((1440, 900)), 100),
@@ -35,7 +91,7 @@ pub fn run(bench: &mut Bench) {
     bench.check(2, "开着的时候改屏幕缩放", |bench| {
         let (portable, mut wanted) = bench.portable(LONG)?;
         let place = pick(&wanted, 1)[0];
-        let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
+        let (app, mut page) = App::open_watched(&portable)?;
         app.put_cursor(&mut page, place, 5)?;
         characters(app.window, "改前")?;
         let before = desk::set_scale(150)?;
@@ -55,42 +111,10 @@ pub fn run(bench: &mut Bench) {
         bench.library_is(&portable.data(), &wanted)?;
         Ok("100% → 150% → 100%，窗口都在屏幕里，光标没有动，前后打的字都存上".into())
     });
-
-    bench.check(2, "快慢和内存", |bench| {
-        let mut seen = Vec::new();
-        for book in [SHORT, LONG] {
-            let (portable, paragraphs) = bench.portable(book)?;
-            let place = pick(&paragraphs, 1)[0];
-            // 头一次打开要建浏览器缓存，第二次才是平常的样子。
-            let first = time_to_open(&portable)?;
-            let again = time_to_open(&portable)?;
-            let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
-            page.eval(MEASURE)?;
-            app.put_cursor(&mut page, place, 5)?;
-            let typing = measure(&app, &mut page, Kind::Typing)?;
-            let pinyin = measure(&app, &mut page, Kind::Pinyin)?;
-            page.wait_saved()?;
-            let rolling = roll(&app, &mut page)?;
-            let memory = desk::memory_mb(&own_family(app.pid()));
-            // 同一个窗口、同样多的字，放在浏览器自带的文本框里，拿来比。
-            page.eval("ai7Measure.box()")?;
-            pause(500);
-            app.click_at(&mut page, "[400, 300]", MOUSEEVENTF_LEFTDOWN)?;
-            pause(300);
-            let plain = measure(&app, &mut page, Kind::Typing)?;
-            let plain_pinyin = measure(&app, &mut page, Kind::Pinyin)?;
-            seen.push(format!(
-                "{} 段 {} 字：头一次打开 {first} 毫秒、再打开 {again} 毫秒；按键到画出 {typing}（文本框 {plain}）；组字 {pinyin}（文本框 {plain_pinyin}）；滚轮每帧 {rolling}；内存 {memory} MB",
-                paragraphs.len(),
-                paragraphs.iter().map(|one| one.chars().count()).sum::<usize>(),
-            ));
-            drop(app);
-        }
-        Ok(seen.join("。"))
-    });
 }
 
 /// 桌面只有 1024×768 的机器上，窗口也要整个看得见。
+#[cfg(windows)]
 pub fn small(bench: &mut Bench) {
     bench.check(2, "桌面只有 1024×768", |bench| {
         long_book(bench, "1024×768 桌面", None, 100)
@@ -100,12 +124,12 @@ pub fn small(bench: &mut Bench) {
 fn long_book(bench: &Bench, name: &str, inside: Option<(i32, i32)>, scale: u32) -> Done<String> {
     let (portable, mut wanted) = bench.portable(LONG)?;
     let places = pick(&wanted, 2);
-    let (app, mut page) = App::open_watched(&portable.program, &portable.browser())?;
+    let (app, mut page) = App::open_watched(&portable)?;
     fits_screen(&app)?;
     let to = app.window;
     match inside {
         Some((width, height)) => to.resize_inside(width, height)?,
-        None => to.show(SW_MAXIMIZE),
+        None => to.fill()?,
     }
     is_whole(&mut page, scale)?;
     let size = page.string("`${innerWidth}×${innerHeight}`")?;
@@ -119,7 +143,7 @@ fn long_book(bench: &Bench, name: &str, inside: Option<(i32, i32)>, scale: u32) 
 
     // 离开再回来：光标、滚到哪里都不变。
     let before = page.number("scrollY")?;
-    to.show(SW_MINIMIZE);
+    to.minimize()?;
     to.bring_forward()?;
     pause(500);
     check_cursor(&mut page, (places[0], 7), (places[0], 7))?;
@@ -130,7 +154,7 @@ fn long_book(bench: &Bench, name: &str, inside: Option<(i32, i32)>, scale: u32) 
     splice(&mut wanted[places[0]], 7, 0, "回");
 
     // 翻到最后、最前，再滚轮往下读。
-    press(to, &[VK_CONTROL], VK_END)?;
+    desk::to_end(to)?;
     let last = wanted.len() - 1;
     let end = (last, wanted[last].encode_utf16().count());
     check_cursor(&mut page, end, end)?;
@@ -138,7 +162,7 @@ fn long_book(bench: &Bench, name: &str, inside: Option<(i32, i32)>, scale: u32) 
     wait("最后一段滚到眼前", 5, || {
         (page.eval(shown).ok()? == true).then_some(())
     })?;
-    press(to, &[VK_CONTROL], VK_HOME)?;
+    desk::to_start(to)?;
     wait("滚到最前", 5, || {
         (page.number("scrollY").ok()? < 200.0).then_some(())
     })?;
@@ -155,9 +179,16 @@ fn long_book(bench: &Bench, name: &str, inside: Option<(i32, i32)>, scale: u32) 
     // 改窗口大小，正在读的那一行要留在原处。
     page.eval("window.ai7Line = ai7Driver.reading()")?;
     if inside.is_none() {
-        to.show(SW_RESTORE);
+        to.unfill()?;
     }
-    to.resize_inside(1030 * scale as i32 / 100, 640 * scale as i32 / 100)?;
+    // 不能小过软件定的最小尺寸，屏幕大的机器上是 1024×720。
+    let (width, height) = if cfg!(windows) {
+        (1030, 640)
+    } else {
+        (1030, 730)
+    };
+    let units = |size: i32| (f64::from(size) * desk::screen_units(f64::from(scale) / 100.0)) as i32;
+    to.resize_inside(units(width), units(height))?;
     pause(700);
     let moved = page.number("ai7Driver.lineMoved(ai7Line)")?.round();
     fits(&mut page)?;
@@ -170,8 +201,7 @@ fn long_book(bench: &Bench, name: &str, inside: Option<(i32, i32)>, scale: u32) 
 
 /// 窗口没有伸到屏幕外面或者任务栏底下。
 fn fits_screen(app: &App) -> Done {
-    // 边框有 8 个像素（放大时更多）是看不见的。
-    let slack = 8 * app.window.dpi() as i32 / 96;
+    let slack = app.window.hidden_frame();
     let (window, room) = (app.window.rect(), desk::work_area());
     if window.left < room.left - slack
         || window.top < room.top - slack
@@ -204,14 +234,27 @@ fn fits(page: &mut Page) -> Done {
     Ok(())
 }
 
+/// 稿件和正文字体谁先好。字体后到，稿件就要重排一次。
+fn fonts_ready(page: &mut Page) -> Done<String> {
+    let moved = wait("正文字体装好", 15, || {
+        page.number("ai7Driver.opened.moved").ok()
+    })?;
+    if page.eval("ai7Driver.opened.early")? != true {
+        return Ok("（接上时稿件已经出来，没赶上看）".into());
+    }
+    let text = page.number("ai7Driver.opened.text")?;
+    let font = page.number("ai7Driver.opened.font")?;
+    Ok(format!(
+        "稿件 {text:.0} 毫秒出来、字体 {font:.0} 毫秒装好、末尾移动 {moved:.0} 像素"
+    ))
+}
+
 /// 从启动程序到状态变成“已保存”，不接调试口，用读屏接口看。
 fn time_to_open(portable: &Portable) -> Done<u128> {
-    let screen = Screen::new()?;
     let begun = Instant::now();
-    let app = App::open(&portable.program, &[])?;
+    let app = App::open(&portable.program, &portable.env())?;
     wait("状态“已保存”", 30, || {
-        screen
-            .words(app.window)
+        desk::words(app.window)
             .ok()?
             .contains("已保存")
             .then_some(())
@@ -237,10 +280,12 @@ fn measure(app: &App, page: &mut Page, kind: Kind) -> Done<String> {
             }
         }
         Kind::Pinyin => {
+            desk::pinyin()?;
             for _ in 0..10 {
                 keys(app.window, "nihao ", 70)?;
                 pause(80);
             }
+            desk::latin()?;
         }
     }
     pause(200);

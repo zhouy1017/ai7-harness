@@ -124,6 +124,47 @@ foreach ($program in @("$here/setup.exe", "$here/curl.exe", "$here/AI7/AI7.exe",
   New-NetFirewallRule -DisplayName '{self.home}' -Group '{self.home}' -Direction Outbound -Action Block -Program ($program -replace '/', '\\') | Out-Null
 }}""")
 
+    def drop_runtime(self):
+        """卸掉系统里的 WebView2，再断外网。只在 Owner 留过快照的那台上做，点名才跑。
+
+        ssh 走的是另一块内网网卡。万一这边中途断了，半小时后它自己把外网接回来。
+        """
+        self.shell(rf"""
+$inside = ($env:SSH_CONNECTION -split ' ')[2]
+$ours = (Get-NetIPAddress -IPAddress $inside).InterfaceIndex
+$outside = @(Get-NetRoute -DestinationPrefix 0.0.0.0/0).InterfaceIndex | Sort-Object -Unique
+if (-not $outside -or $outside -contains $ours) {{ throw '分不出哪块网卡是外网的，不敢断' }}
+$names = @(Get-NetAdapter -InterfaceIndex $outside).Name
+Set-Content '{self.dir}/outside.txt' $names -Encoding UTF8
+$back = ($names | ForEach-Object {{ "Enable-NetAdapter -Name '$_' -Confirm:`$false" }}) -join '; '
+$action = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -Command `"$back`""
+$when = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(30)
+Register-ScheduledTask -TaskName '{self.home}-net' -Action $action -Trigger $when -User SYSTEM -RunLevel Highest -Force | Out-Null
+Disable-NetAdapter -Name $names -Confirm:$false
+# Windows 11 当它是系统部件，自带的卸载程序不肯卸（退出码 93）。只删它自己的文件夹和登记，不碰 Edge 和更新程序。
+$folder = 'C:/Program Files (x86)/Microsoft/EdgeWebView'
+$update = 'HKLM:/SOFTWARE/WOW6432Node/Microsoft/EdgeUpdate'
+$id = '{{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}}'
+$keys = "$update/Clients/$id", "$update/ClientState/$id", "$update/ClientStateMedium/$id",
+  'HKLM:/SOFTWARE/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall/Microsoft EdgeWebView'
+foreach ($key in $keys) {{ if (Test-Path $key) {{ Remove-Item -Recurse -Force $key }} }}
+foreach ($try in 1..20) {{
+  # 系统的搜索框也在用它，不停下来删不掉。
+  Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Where-Object Path -like 'C:\Program Files (x86)\Microsoft\EdgeWebView\*' | Stop-Process -Force -ErrorAction SilentlyContinue
+  if (Test-Path $folder) {{ Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue }}
+  if (-not (Test-Path $folder)) {{ break }}
+  Start-Sleep -Milliseconds 500
+}}
+if ((Test-Path $folder) -or (Test-Path $keys[0])) {{ throw 'WebView2 没有删干净' }}""", timeout=300)
+
+    def net_back(self):
+        """把断开的外网接回来。运行库不还原，那是快照的事。"""
+        self.shell(f"""
+if (Test-Path '{self.dir}/outside.txt') {{
+  Get-Content '{self.dir}/outside.txt' -Encoding UTF8 | ForEach-Object {{ Enable-NetAdapter -Name $_ -Confirm:$false }}
+  Unregister-ScheduledTask -TaskName '{self.home}-net' -Confirm:$false
+}}""")
+
     def clean(self):
         """收走自己的任务、进程、防火墙规则和目录，返回还剩下什么。"""
         return self.shell(f"""

@@ -18,6 +18,14 @@
     "targets": ["nsis", "dmg"],
     "icon": ["icons/icon.ico", "icons/icon.icns", "icons/icon.png"],
     "externalBin": ["dist/ai7-backend"],
+    "resources": {
+      "../assets/fonts/OFL-Sans.txt": "licenses/NotoSansSC-OFL.txt",
+      "../assets/fonts/OFL-Serif.txt": "licenses/NotoSerifSC-OFL.txt"
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    },
     "windows": {
       "webviewInstallMode": { "type": "offlineInstaller", "silent": true },
       "nsis": {

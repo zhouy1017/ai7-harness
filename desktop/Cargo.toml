@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Mac 的测试壳：带上驱动，好让测试看得见页面。只由 `package.sh --test-shell` 打开。
+test-shell = ["dep:tauri-plugin-wdio-webdriver"]
+
 [build-dependencies]
 tauri-build.workspace = true
 
@@ -21,10 +25,63 @@ tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-mult
 webview2-com.workspace = true
 windows = { workspace = true, features = ["Win32_UI_Input_KeyboardAndMouse"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = [
+    "NSApplication",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPrintInfo",
+    "NSPrintOperation",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSView",
+    "NSWindow",
+    "objc2-core-foundation",
+] }
+objc2-foundation = { workspace = true, features = [
+    "NSDictionary",
+    "NSError",
+    "NSString",
+    "NSURL",
+    "NSUserDefaults",
+    "NSValue",
+] }
+objc2-web-kit = { workspace = true, features = [
+    "WKContentRuleList",
+    "WKContentRuleListStore",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
+    "WKUserContentController",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "block2",
+    "objc2-app-kit",
+] }
+tauri-plugin-wdio-webdriver = { workspace = true, optional = true }
+
 [dev-dependencies]
 ai7-tests.workspace = true
 serde.workspace = true
 tauri = { workspace = true, features = ["test"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-foundation = { workspace = true, features = [
+    "NSData",
+    "NSDate",
+    "NSRunLoop",
+    "NSURLRequest",
+    "NSURLResponse",
+    "objc2-core-foundation",
+] }
+objc2-web-kit = { workspace = true, features = [
+    "WKNavigation",
+    "WKURLSchemeHandler",
+    "WKURLSchemeTask",
+    "WKUserScript",
+    "WKWebsiteDataStore",
+] }
 
 [target.'cfg(windows)'.dev-dependencies]
 png.workspace = true
@@ -48,10 +105,16 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# 真的浏览器内核，不开窗口。它要占主线程，所以不用平常的测试框架。
+[[test]]
+name = "mac_webview"
+harness = false
+
 # 测试用的桌面驱动，不进安装包。
 [[example]]
 name = "driver"
 path = "../tools/desktop-driver/src/main.rs"
+test = true
 
 [lints]
 workspace = true

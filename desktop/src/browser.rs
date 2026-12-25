@@ -1,14 +1,28 @@
-//! 系统自带的浏览器内核：在不在、不联网、打印。
+//! 系统自带的浏览器内核：在不在、不联网、打印、右键菜单。
 
-use tauri::{Runtime, WebviewWindow};
+#[cfg(windows)]
+use tauri::{Manager, Runtime, WebviewWindow, WebviewWindowBuilder};
+
+#[cfg(windows)]
+use crate::place::Place;
+
+#[cfg(target_os = "macos")]
+pub mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::{attach, configure};
 
 /// 除了随程序带的页面，内核什么地址也解析不出来，写成 IP 也一样。
 ///
 /// 页面的内容安全策略已经不让页面联网，这一条再挡住策略管不到的，例如内核自己的后台联网。
-/// 前半句是界面库原来的默认参数，写了自己的就要带上它。只对 Windows 有效。
-pub const ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+/// 前半句是界面库原来的默认参数，写了自己的就要带上它。
+#[cfg(windows)]
+const ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
     --disable-background-networking --disable-component-update \
     --host-resolver-rules=\"MAP * ~NOTFOUND\"";
+
+/// 网页打视频电话的那一套能直接连到别处，内容策略和 Mac 的断网规则都管不到它，所以整个拿掉。
+pub const NO_CALLS: &str = "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) \
+    delete window[name];";
 
 /// 缺了内核就开不了窗口，返回给编辑看的话。
 pub fn installed() -> Result<(), &'static str> {
@@ -22,9 +36,24 @@ pub fn installed() -> Result<(), &'static str> {
     })
 }
 
+/// 开窗口之前要说好的。
+#[cfg(windows)]
+pub fn configure<'a, R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+    place: &Place,
+) -> WebviewWindowBuilder<'a, R, M> {
+    builder
+        .initialization_script_for_all_frames(NO_CALLS)
+        .data_directory(place.browser.clone())
+        .additional_browser_args(ARGUMENTS)
+        // 浏览器自带的刷新会丢掉还没交的字，自带的查找和打印也不归稿件管，一律不要。
+        // 复制、粘贴、移动光标不受影响。
+        .browser_accelerator_keys(false)
+}
+
 /// 按 Ctrl+P 打开系统的打印对话框；能写字的地方以外没有右键菜单，那里的“刷新”会丢掉还没交的字。
 #[cfg(windows)]
-pub fn attach<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+pub fn attach<R: Runtime>(window: &WebviewWindow<R>, _: &Place) -> tauri::Result<()> {
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, ContextMenuRequestedEventHandler,
         Microsoft::Web::WebView2::Win32::*,
@@ -83,10 +112,4 @@ pub fn attach<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
         // 运行库太旧才会接不上，那就没有打印，改稿照常。
         let _: windows::core::Result<()> = attach();
     })
-}
-
-/// Mac 上打印怎样触发由 T-007 定。
-#[cfg(not(windows))]
-pub fn attach<R: Runtime>(_: &WebviewWindow<R>) -> tauri::Result<()> {
-    Ok(())
 }
