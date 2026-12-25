@@ -1,0 +1,1 @@
+{"id":"RLA-205","base":"wujingzi-rulin-waishi","version":"v3","scope":"跨章","cat":"生死","para":77,"range":[193,197],"old":"先母见背","new":"先父见背","expect":"范进中举后去世的是母亲，不会去会试应是因为“先母见背”，不是父亲。","evidence":[{"para":116,"quote":"范进把丁母忧的事说了一遍","range":[47,59]}],"decile":1,"distance":14820,"gap":"近","set":"holdout","origin":"公开样书"}

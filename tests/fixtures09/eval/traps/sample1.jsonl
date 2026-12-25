@@ -1,0 +1,3 @@
+{"id":"T-S1-001","base":"sample1","type":"虚实岁","para":8,"range":[9,16],"text":"所谓七十小寿宴","why":"六十五岁办“七十小寿”是书里交代的地方习俗，不是年龄写错。","evidence":[{"para":9,"quote":"非常强调六十五岁生日，称之为七十小寿","range":[11,29]}],"decile":1,"set":"dev","origin":"公开样书"}
+{"id":"T-S1-002","base":"sample1","type":"虚实岁","para":9,"range":[59,71],"text":"男人六十九岁时做七十大寿","why":"男做虚岁，虚七十即实六十九。","evidence":[{"para":9,"quote":"男做虚岁，女做实岁","range":[49,58]}],"decile":1,"set":"dev","origin":"公开样书"}
+{"id":"T-S1-003","base":"sample1","type":"看似矛盾","para":56,"range":[10,25],"text":"好久没听到马先生丝绸般的声音了","why":"老友打趣的话；同一段电话里说上星期刚见过，并不矛盾。","evidence":[{"para":58,"quote":"上个星期你还来我家","range":[31,40]}],"decile":6,"set":"dev","origin":"公开样书"}

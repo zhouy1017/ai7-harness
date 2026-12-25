@@ -1,0 +1,291 @@
+{
+  "format": "ai7.fixture-sources/1",
+  "files": [
+    {
+      "path": "README.md",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "c0ada3ef89aa4c56a7b1abfb3a2744700b9627bd3dfa3b1344fb9fcf35b992c9",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "claims.jsonl",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "dce84a3cc7f68379f39ba511cae5f47c92f8c1956dcda9350035eecadf6fed88",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "errors/laocan-2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "liue-laocan-youji"
+        ]
+      },
+      "sha256": "3373d4db00e5c768a2d3700efed84001239b1ed2ae328ed9a65954a97ed66db1",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/laocan.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "liue-laocan-youji"
+        ]
+      },
+      "sha256": "ade9f403ad0f03e0ee297181744413604196520e9cf03b92f1dbd9b79f52d7d0",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/nahan.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "luxun-nahan"
+        ]
+      },
+      "sha256": "e393dacc88174d2e75d749837fbeed30a3bae948eb28bc4aadfa99c965d9e6fb",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/own-nonfiction.jsonl",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "b42159b2d2db716aeffa1a3661242f760437b78b09ab19b927743a9d72483012",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "errors/own-novel.jsonl",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "4eb2248932dbcb593719283824e53f5d7999509319df4e0ea8953ed2225a4160",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "errors/sample1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "sample1"
+        ]
+      },
+      "sha256": "46687b1888bc27600ac1207796248e12ed02a2953b183630726f04c66c16d6db",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/wujingzi-a.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "wujingzi-rulin-waishi"
+        ]
+      },
+      "sha256": "60951ff35b8aeb8e925aeb3749587385182a03ea283df87d4866a9ae3bf9f07a",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/wujingzi-b.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "wujingzi-rulin-waishi"
+        ]
+      },
+      "sha256": "4ecc25bca6a0fcd6294c80eb5cd667b545caf4399435cdd2d6727a3fa835f942",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/wujingzi-c.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "wujingzi-rulin-waishi"
+        ]
+      },
+      "sha256": "d9d15b1de07ff096af62268bcf71d8ea2580f54c28075dd8a06cc0fd8a41e2e2",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/wujingzi-d.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "wujingzi-rulin-waishi"
+        ]
+      },
+      "sha256": "df8bc4657562ad95c058f4df85d265fbd3f66b3ab25e54e5ecc541a407e11986",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/wujingzi-e.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "wujingzi-rulin-waishi"
+        ]
+      },
+      "sha256": "0094af4e61de7ba1dadff79019fb1c05fd25d6c859b2db66a9419b61c7ac9011",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/wujingzi-f.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "wujingzi-rulin-waishi"
+        ]
+      },
+      "sha256": "63e19e5b07c2003e50bfe341d3dddacb9f177f0e092560eca695d702faaab671",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/wujingzi-g.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "wujingzi-rulin-waishi"
+        ]
+      },
+      "sha256": "d463ede96782f2f8ac2eca1076033fca23828e7a748c2e707d7c09115b162ba7",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "errors/zhaohua.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "luxun-zhaohua-xishi"
+        ]
+      },
+      "sha256": "c1003bb368e275666826e2a37e0276fe1ff0eebe02a94dc9dfbb7435f11ab680",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "pairs.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f233db1a19e9e46d33b4e7ed97dd9f7a09b92a880fa0c1643e07ba23e4a57809",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "scoring.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "3d83ddd41f54f5eb0f52d54079a3e55038207e885d92d99c5c625a7caf56c872",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "synthetic/nonfiction.txt",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "b66c13b3321c963f9e4f4e2d7c54fffc0534f5bdd8cee89b033afdb5d78aa3fe",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "synthetic/novel.txt",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "eb95219c298dad0a34efaccd93cc17f42a48484fc3d8e5a2dfc129732d657d49",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "tool.py",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "76e38e5ae97f17e156e754a45f01ca76a21926a397fd6505467b480b823ba18c",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "traps/laocan.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "liue-laocan-youji"
+        ]
+      },
+      "sha256": "ca15e81b106839f15a89464b4d144b1ab83687e568519fc358af13186f167eb6",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "traps/nahan.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "luxun-nahan"
+        ]
+      },
+      "sha256": "a9a4fb5424ccc4df6a7b14fa555f00f13e95ca3b7c226c4da929732bd6bcaad4",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "traps/own-nonfiction.jsonl",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "6183f755bf8f5bb7101d3d1faf4f3b5c9d231e32e7ef15f29f272567b6e9d566",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "traps/own-novel.jsonl",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f8cc58fc23d32483f0af54d139dc35ccef97854aad26606834636fbb72f9a113",
+      "basis": "自拟内容、清单、脚本或说明"
+    },
+    {
+      "path": "traps/sample1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "sample1"
+        ]
+      },
+      "sha256": "39305bc65b86cf5e3c7b2c83ca259dab4664349ef16b7bb35e870e033c43245f",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "traps/wujingzi-a.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "wujingzi-rulin-waishi"
+        ]
+      },
+      "sha256": "3ddc2a55020368f11268498d4cb611487b601c772dbefbeea22c97832b9316a5",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "traps/wujingzi-b.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "wujingzi-rulin-waishi"
+        ]
+      },
+      "sha256": "a7e2d31b502400c7133f5bec9a83effaad9c5be2f0f0cd59134ff3ebb0dfaf45",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    },
+    {
+      "path": "traps/zhaohua.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "luxun-zhaohua-xishi"
+        ]
+      },
+      "sha256": "4121373cab17e8c6c43b5f4d1dcea91e178d8a4e0fc5ef34236c28a5ff688a5d",
+      "basis": "公开样书的埋错或陷阱清单，改文自拟"
+    }
+  ]
+}
