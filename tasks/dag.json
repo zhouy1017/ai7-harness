@@ -367,7 +367,9 @@
         "crates/ai7-store/src/queue/**",
         "tests/fast/text/**",
         "tests/fast/store/**",
-        "tests/fixtures09/text/**"
+        "tests/fixtures09/text/**",
+        "tests/extended/store/**",
+        "tests/extended/r1/marks.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R0-9",
