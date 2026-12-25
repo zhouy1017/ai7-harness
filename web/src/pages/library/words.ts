@@ -26,7 +26,12 @@ export const HERE: Record<BookHere, string> = {
   newer_here: "现在的书库里更新",
   newer_in_package: "备份里更新",
   both_changed: "两边都改过",
+  unreadable: "现在书库里的这一本读不出来，没法比",
 };
+
+/** 合并改到的书，旧的撤销记录和新的稿子对不上，会清掉。 */
+export const NO_UNDO =
+  "合并改到的书，合并以前的改动就不能再一步步撤销了。要退回去，用合并以前另存的那一份。";
 
 export const WHAT: Record<MergeWhat, string> = {
   books: "书",
@@ -64,6 +69,12 @@ export function resultLine(result: MergeBookResult): string {
       return "两边一样";
     case "updated":
       return "会取备份里的新改动";
+    case "kept":
+      return "只有现在的书库改过，不动它";
+    case "removed":
+      return "备份里已经删掉了，合并以后会收进“删掉的书”";
+    case "unreadable":
+      return "现在书库里的这一本读不出来，不合并，也不动它";
     case "conflicts":
       return `有 ${result.count} 处要你选`;
     case "same_title":
@@ -73,10 +84,10 @@ export function resultLine(result: MergeBookResult): string {
   }
 }
 
-/** 换下来的那一份在哪里：可能是一份备份包，也可能是一个文件夹。 */
-export function keptLine(path: string): string {
+/** 换下来的那一份在哪里：可能是一份备份包，也可能是一个文件夹。`what` 是包里装了什么。 */
+export function keptLine(path: string, what: "书库" | "这一本书"): string {
   return path.endsWith(".zip")
-    ? `换之前的书库另存成了一份备份包：${path}`
+    ? `换之前的${what}另存成了一份备份包：${path}`
     : `换下来的内容放在这个文件夹里：${path}`;
 }
 

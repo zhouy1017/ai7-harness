@@ -13,8 +13,12 @@ function withPackage() {
     created_at: 1_700_000_000,
     program: "0.9.0",
     books: [
-      { book: book("first", "桂花巷"), here: "newer_here" as const },
-      { book: book("second", "渡口"), here: "same" as const },
+      {
+        book: book("first", "桂花巷"),
+        here: "newer_here" as const,
+        removed: false,
+      },
+      { book: book("second", "渡口"), here: "same" as const, removed: false },
     ],
     missing: [
       {
@@ -24,6 +28,7 @@ function withPackage() {
       },
     ],
     only_here: [book("y", "新来的书")],
+    library_unreadable: false,
   }));
   window.fake.on("backup.close", () => {});
   window.fake.on("backup.restore", () => ({
@@ -111,10 +116,12 @@ test("单本书的备份包不给换整个书库", async ({ page }) => {
         {
           book: { id: "first" as never, title: "桂花巷" },
           here: "same" as const,
+          removed: false,
         },
       ],
       missing: [],
       only_here: [],
+      library_unreadable: false,
     }));
   });
   await button(page, "从备份恢复或合并").click();
@@ -125,6 +132,83 @@ test("单本书的备份包不给换整个书库", async ({ page }) => {
   await expect(
     page.getByText("书名、作者、责编和书系还用现在的"),
   ).toBeVisible();
+  // 另存的只有这一本，不能说成整个书库。
+  await button(page, "确认恢复").click();
+  await expect(
+    page.getByText("换之前的这一本书另存成了一份备份包"),
+  ).toBeVisible();
+});
+
+test("删掉的和读不出来的书不说成没有，恢复以前讲明白", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => {
+    const book = (id: string, title: string) => ({ id: id as never, title });
+    window.fake.on("backup.open", ({ package: id }) => ({
+      package: id,
+      scope: { kind: "library" as const },
+      created_at: 1_700_000_000,
+      program: "0.9.0",
+      books: [
+        {
+          book: book("first", "桂花巷"),
+          here: "newer_here" as const,
+          removed: true,
+        },
+        {
+          book: book("second", "渡口"),
+          here: "unreadable" as const,
+          removed: false,
+        },
+      ],
+      missing: [],
+      only_here: [],
+      library_unreadable: false,
+    }));
+  });
+  await button(page, "从备份恢复或合并").click();
+  await button(page, "选择备份包").click();
+  await expect(
+    page.getByText("现在的书库里更新，现在在“删掉的书”里"),
+  ).toBeVisible();
+  await expect(page.getByText("读不出来，没法比")).toBeVisible();
+  await button(page, "只恢复《桂花巷》").click();
+  await expect(page.getByText("恢复以后会回到书库")).toBeVisible();
+  await expect(page.getByText("注意：《桂花巷》")).toBeVisible();
+  await button(page, "先不恢复").click();
+  await button(page, "只恢复《渡口》").click();
+  await expect(page.getByText("不知道备份以后有没有改过")).toBeVisible();
+});
+
+test("书库总目录坏了：看得到包里有什么，只给换整个书库", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => {
+    window.fake.on("backup.open", ({ package: id }) => ({
+      package: id,
+      scope: { kind: "library" as const },
+      created_at: 1_700_000_000,
+      program: "0.9.0",
+      books: [
+        {
+          book: { id: "first" as never, title: "桂花巷" },
+          here: "unreadable" as const,
+          removed: false,
+        },
+      ],
+      missing: [],
+      only_here: [],
+      library_unreadable: true,
+    }));
+  });
+  await button(page, "从备份恢复或合并").click();
+  await button(page, "选择备份包").click();
+  await expect(page.getByText("总目录坏了，读不出来")).toBeVisible();
+  await expect(page.getByText("《桂花巷》")).toBeVisible();
+  await expect(button(page, "只恢复《桂花巷》")).toBeHidden();
+  await expect(button(page, "合并进现在的书库")).toBeHidden();
+  await button(page, "用这份备份换掉整个书库").click();
+  await expect(page.getByText("说不出哪些书只有现在的书库里有")).toBeVisible();
+  await button(page, "确认恢复").click();
+  await expect(page.getByText("恢复好了，2 本书。")).toBeVisible();
 });
 
 test("打不开的包照实说，现在的书稿不受影响", async ({ page }) => {
@@ -163,6 +247,46 @@ test("两边都改过的每一处选好了才能合并", async ({ page }) => {
     ],
     others: null,
   });
+});
+
+test("合并以前说清哪本会收走、哪本不动，正文整本选一边是什么意思", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => {
+    const book = (id: string, title: string) => ({ id: id as never, title });
+    window.fake.on("merge.books", () => ({
+      items: [
+        { book: book("a", "收走的"), result: { result: "removed" as const } },
+        { book: book("b", "没动的"), result: { result: "kept" as const } },
+        { book: book("c", "坏的"), result: { result: "unreadable" as const } },
+      ],
+      unreadable: [],
+      next: null,
+    }));
+    window.fake.on("merge.conflicts", () => ({
+      items: ["稿件号", "书号/paragraphs/段号"].map((record) => ({
+        record,
+        what: "text" as const,
+        book: book("first", "桂花巷"),
+        ours: `现在的 ${record}`,
+        theirs: `备份的 ${record}`,
+      })),
+      unreadable: [],
+      next: null,
+    }));
+  });
+  await button(page, "从备份恢复或合并").click();
+  await button(page, "选择备份包").click();
+  await button(page, "合并进现在的书库").click();
+  await expect(page.getByText("《收走的》：")).toContainText(
+    "合并以后会收进“删掉的书”",
+  );
+  await expect(page.getByText("《没动的》：")).toContainText("不动它");
+  await expect(page.getByText("《坏的》：")).toContainText("读不出来，不合并");
+  // 只有整本选一边的那一处说。
+  await expect(page.getByText("会存成这本书的一个版本")).toHaveCount(1);
+  await expect(page.getByText("不能再一步步撤销")).toBeVisible();
 });
 
 test("书库在比较以后又改过：不合并，重新比一遍", async ({ page }) => {

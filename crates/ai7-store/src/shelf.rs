@@ -104,19 +104,23 @@ impl Shelf {
         book: BookId,
         on: impl FnMut(Switching) + Send + 'static,
     ) -> Arc<Store> {
-        self.replace_book_reporting(book, on, |_| {})
+        self.replace_book_if(book, || Ok(()), on, |_| {})
     }
 
-    /// 和 [`replace_book`](Self::replace_book) 一样。换上来的是旧格式时，打开要升级，进度从
-    /// `upgrading` 报出来。
-    pub fn replace_book_reporting(
+    /// 和 [`replace_book`](Self::replace_book) 一样，关掉原来的以后、换以前先做 `ready`：这时没有人在写，
+    /// 该最后核对的放在这里，它报错就不换。换上来的是旧格式时，打开要升级，进度从 `upgrading` 报出来。
+    pub fn replace_book_if(
         &self,
         book: BookId,
+        ready: impl FnOnce() -> Result<(), ServiceError> + Send + 'static,
         mut on: impl FnMut(Switching) + Send + 'static,
         upgrading: impl FnMut(Stage) + Send + 'static,
     ) -> Arc<Store> {
         let mut books = self.books.lock().unwrap();
-        let between = move |dir: &DataDir| dir.switch(What::Book(book), &mut on);
+        let between = move |dir: &DataDir| {
+            ready()?;
+            dir.switch(What::Book(book), &mut on)
+        };
         self.reopen(&mut books, book, between, upgrading)
     }
 

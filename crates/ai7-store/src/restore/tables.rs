@@ -63,15 +63,19 @@ pub(super) const LIBRARY: &[Mutable] = &[
     mutable("settings", "setting", MergeWhat::Settings, &[]),
 ];
 
-/// 书库会改的记录，按可以加进去的先后；删的时候反着来。
+/// 书库会改的记录里，合成正文一个整体的：`body.rs` 管。次序不能动。
+pub(super) const BODY: &[Mutable] = &[
+    mutable("paragraphs", "paragraph", MergeWhat::Text, &[]),
+    mutable("chapters", "chapter", MergeWhat::Text, &[]),
+    mutable("marks", "mark", MergeWhat::Marks, &[]),
+];
+
+/// 书库其余会改的记录，一条一条合，按可以加进去的先后；删的时候反着来。
 pub(super) const BOOK: &[Mutable] = &[
     mutable("sources", "source", MergeWhat::Versions, &[]),
-    mutable("paragraphs", "paragraph", MergeWhat::Text, &[]),
-    mutable("chapters", "chapter", MergeWhat::Text, &["opens"]),
     mutable("briefs", "brief", MergeWhat::Rules, &["manuscript"]),
     mutable("versions", "version", MergeWhat::Versions, &[]),
     mutable("rounds", "round", MergeWhat::Rounds, &[]),
-    mutable("marks", "mark", MergeWhat::Marks, &[]),
     mutable("rules", "rule", MergeWhat::Rules, &[]),
 ];
 
@@ -120,7 +124,25 @@ pub(super) const LIBRARY_APPEND: &[Append] = &[
     append("legacy_domains", &["source", "domain"]),
 ];
 
-/// 书库只追加的记录，按可以加进去的先后。
+/// 跟着正文走的只追加记录：用哪一边的正文，就带哪一边的，见 `body.rs`。
+pub(super) const BODY_APPEND: &[Append] = &[
+    under(
+        "retired_paragraphs",
+        &["id"],
+        "t.id NOT IN (SELECT id FROM main.paragraphs)",
+    ),
+    append("seams", &["id"]),
+    counted("mark_decisions", &["id"], MergeWhat::Marks),
+    counted("mark_replies", &["id"], MergeWhat::Marks),
+    counted("restores", &["id"], MergeWhat::Records),
+    under(
+        "restore_marks",
+        &["restore", "mark"],
+        "t.restore IN (SELECT id FROM main.restores)",
+    ),
+];
+
+/// 书库其余只追加的记录，按可以加进去的先后。
 pub(super) const BOOK_APPEND: &[Append] = &[
     append("manuscripts", &["id"]),
     append("paragraph_contents", &["hash"]),
@@ -137,23 +159,9 @@ pub(super) const BOOK_APPEND: &[Append] = &[
         "t.round IN (SELECT id FROM main.rounds)",
     ),
     under(
-        "retired_paragraphs",
-        &["id"],
-        "t.id NOT IN (SELECT id FROM main.paragraphs)",
-    ),
-    append("seams", &["id"]),
-    counted("mark_decisions", &["id"], MergeWhat::Marks),
-    counted("mark_replies", &["id"], MergeWhat::Marks),
-    under(
         "final_versions",
         &["id"],
         "t.version IN (SELECT id FROM main.versions)",
-    ),
-    counted("restores", &["id"], MergeWhat::Records),
-    under(
-        "restore_marks",
-        &["restore", "mark"],
-        "t.restore IN (SELECT id FROM main.restores)",
     ),
     counted("exports", &["id"], MergeWhat::Records),
     under(
@@ -165,14 +173,9 @@ pub(super) const BOOK_APPEND: &[Append] = &[
     append("legacy_domains", &["source", "domain"]),
 ];
 
-/// 判断“这一边有没有另一边没见过的东西”时，看哪些只追加的表。
-pub(super) const BOOK_TRACES: &[&str] = &[
-    "mark_decisions",
-    "mark_replies",
-    "final_versions",
-    "restores",
-    "exports",
-];
+/// 判断“这一边有没有另一边没见过的东西”时，看哪些只追加的表：只看合并时总会带上的。
+/// 处置和恢复的账跟着正文走，编辑没有选的那些一直不带，看它们就永远有“没见过的”。
+pub(super) const BOOK_TRACES: &[&str] = &["mark_replies", "final_versions", "exports"];
 
 pub(super) const WORD_LIST_APPEND: &[Append] = &[
     Append {

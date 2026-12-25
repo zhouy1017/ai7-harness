@@ -2,9 +2,11 @@
 //!
 //! 只看版次和来历，不看时钟（3.5 节）：两边版次相同没有分歧；一边的版次在另一边的来历里，另一边更新；
 //! 互相都找不到，两边都改过，交编辑。现在的库接在 `main`，包里的接在 `theirs`。
+//!
+//! 这里管一条一条合的记录。一本书的段落、先后、分章、标记和处置是一个整体，在 [`body`](super::body)。
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -24,17 +26,23 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use super::{
     Package,
+    body::{self, BodyPlan},
     package::read_only,
     tables::{
-        Append, BOOK, BOOK_APPEND, BOOK_TRACES, LIBRARY, LIBRARY_APPEND, Mutable, WORD_LIST_APPEND,
+        Append, BODY, BOOK, BOOK_APPEND, BOOK_TRACES, LIBRARY, LIBRARY_APPEND, Mutable,
+        WORD_LIST_APPEND,
     },
+    words,
 };
-use crate::{digest, not_written, shelf::Shelf, title, unreadable};
+use crate::{
+    digest::{self, Hash},
+    not_written,
+    shelf::Shelf,
+    title, unreadable,
+};
 
 /// 一页多少条。
 const PAGE: usize = 100;
-/// 段落之间隔多远，见 3.5 节“先后”。
-const GAP: i64 = 1 << 32;
 
 /// 一条要动手的记录。
 #[derive(Debug, Clone)]
@@ -45,6 +53,8 @@ pub(super) struct Item {
     what: MergeWhat,
     /// 库里同一件东西现在用着的另一个编号。
     instead_of: Option<String>,
+    /// 比的时候这边是哪一版。预览以后变了，编辑看过的就不作数。
+    seen: Hash,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,14 +71,14 @@ enum Action {
 #[derive(Debug, Default)]
 pub(super) struct Lines(BTreeMap<MergeWhat, [u32; 5]>);
 
-const ADDED: usize = 0;
-const SAME: usize = 1;
-const UPDATED: usize = 2;
-const KEPT: usize = 3;
-const CONFLICTS: usize = 4;
+pub(super) const ADDED: usize = 0;
+pub(super) const SAME: usize = 1;
+pub(super) const UPDATED: usize = 2;
+pub(super) const KEPT: usize = 3;
+pub(super) const CONFLICTS: usize = 4;
 
 impl Lines {
-    fn count(&mut self, what: MergeWhat, column: usize, by: u32) {
+    pub(super) fn count(&mut self, what: MergeWhat, column: usize, by: u32) {
         if by > 0 {
             self.0.entry(what).or_default()[column] += by;
         }
@@ -191,7 +201,7 @@ fn joined(ours: &Path, theirs: &Path, write: bool) -> Result<Connection, Service
     open().map_err(unreadable)
 }
 
-fn columns(connection: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+pub(super) fn columns(connection: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
     // `hidden` 不是 0 的是算出来的列，写不进去。
     connection
         .prepare("SELECT name FROM pragma_table_xinfo(?1, 'main') WHERE hidden = 0 ORDER BY cid")?
@@ -200,7 +210,7 @@ fn columns(connection: &Connection, table: &str) -> rusqlite::Result<Vec<String>
 }
 
 /// 比内容时不看的列：编号、版次，和不算内容的数。
-fn not_content(table: &str, column: &str) -> bool {
+pub(super) fn not_content(table: &str, column: &str) -> bool {
     matches!(column, "id" | "rev" | "format")
         || match table {
             "books" => matches!(
@@ -213,19 +223,35 @@ fn not_content(table: &str, column: &str) -> bool {
                     | "title_key"
             ),
             "paragraphs" => matches!(column, "place" | "shifts"),
-            "book_people" => column == "place",
             "rules" | "marks" => column == "created_at",
             _ => false,
         }
 }
 
-/// 抄对方的内容时不动的列：段落的先后另外定，书目的数各算各的。
-fn not_copied(table: &str, column: &str) -> bool {
+/// 抄对方的内容时不动的列：书目的数各算各的。
+fn not_copied(table: &str) -> &'static [&'static str] {
     match table {
-        "books" => matches!(column, "touched_at" | "created_at" | "title_key"),
-        "paragraphs" => matches!(column, "place" | "shifts"),
-        _ => false,
+        "books" => &["touched_at", "created_at", "title_key"],
+        _ => &[],
     }
+}
+
+/// 两边的两条内容一样不一样：`?1` 是包里的编号，`?2` 是这边的。
+pub(super) fn same_content<'a>(
+    connection: &'a Connection,
+    table: &str,
+) -> rusqlite::Result<rusqlite::Statement<'a>> {
+    let mut columns = columns(connection, table)?;
+    columns.retain(|column| !not_content(table, column));
+    let same: Vec<_> = columns
+        .iter()
+        .map(|column| format!("a.{column} IS b.{column}"))
+        .collect();
+    connection.prepare(&format!(
+        "SELECT 1 FROM main.{table} AS a JOIN theirs.{table} AS b
+         WHERE b.id = ?1 AND a.id = ?2 AND {}",
+        same.join(" AND ")
+    ))
 }
 
 struct State {
@@ -267,7 +293,7 @@ fn states(
     Ok(found)
 }
 
-fn known(
+pub(super) fn known(
     connection: &Connection,
     schema: &str,
     record: &str,
@@ -282,6 +308,15 @@ fn known(
         .exists(params![record, rev])
 }
 
+/// 一本书一边删掉了，另一边在那以后改过稿子。改了没有只有书库知道，由看过书库的告诉这里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Contest {
+    /// 这边删掉了，包里改过。
+    RemovedHere,
+    /// 包里删掉了，这边改过。
+    RemovedThere,
+}
+
 /// 比一个库。`force` 是恢复：不问谁新，一律照包里的。`contested` 里的书目记录不自动定，交编辑。
 fn compare(
     connection: &Connection,
@@ -289,7 +324,7 @@ fn compare(
     appends: &[&[Append]],
     among: Option<Among<'_>>,
     force: bool,
-    contested: &HashSet<String>,
+    contested: &HashMap<String, Contest>,
 ) -> rusqlite::Result<DbPlan> {
     if let Some(among) = among {
         among.prepare(connection)?;
@@ -303,20 +338,7 @@ fn compare(
             continue;
         }
         let ours = states(connection, "main", table, "1")?;
-        let mut same_content = {
-            let mut columns = columns(connection, table.name)?;
-            columns.retain(|column| !not_content(table.name, column));
-            let same: Vec<_> = columns
-                .iter()
-                .map(|column| format!("a.{column} IS b.{column}"))
-                .collect();
-            connection.prepare(&format!(
-                "SELECT 1 FROM main.{name} AS a JOIN theirs.{name} AS b
-                 WHERE b.id = ?1 AND a.id = ?2 AND {}",
-                same.join(" AND "),
-                name = table.name
-            ))?
-        };
+        let mut same_content = same_content(connection, table.name)?;
         let mut twin = match table.natural {
             [] => None,
             natural => {
@@ -378,51 +400,108 @@ fn compare(
                 Some(_) => (Some(Action::Conflict), Some(CONFLICTS)),
             };
             let mut column = column;
-            if table.name == "books" && contested.contains(id) && column != Some(SAME) {
+            // 选过“用现在的”以后，包里的删除已经见过，不再动手，也就不再问。
+            let contest = contested.get(id).filter(|_| table.name == "books");
+            if contest.is_some_and(|contest| {
+                *contest == Contest::RemovedHere || action == Some(Action::Updated)
+            }) {
                 (action, column) = (Some(Action::Conflict), Some(CONFLICTS));
             }
             if let Some(column) = column {
                 plan.lines.count(what, column, 1);
             }
             if let Some(action) = action {
+                let ours = ours.get(instead_of.as_ref().unwrap_or(id));
+                let seen = digest::Digest::default().hash(ours.map_or(&[], |ours| &ours.rev));
                 plan.items.push(Item {
                     table: table.name,
                     id: id.clone(),
                     action,
                     what,
                     instead_of,
+                    seen: seen.done(),
                 });
             }
         }
     }
-    for append in appends.iter().flat_map(|one| one.iter()) {
-        let condition = condition(append.name);
-        let total: u32 = connection.query_row(
-            &format!(
-                "SELECT count(*) FROM theirs.{} AS t WHERE {condition}",
-                append.name
-            ),
-            [],
-            |row| row.get(0),
-        )?;
+    let condition = |append: &Append| condition(append.name).to_owned();
+    for appends in appends {
+        plan.appended += count_appends(connection, appends, &condition, &mut plan.lines)?;
+    }
+    Ok(plan)
+}
+
+/// 只追加的记录里包里有几条、这边没有的有几条，记进 `lines`。返回没有的条数。
+pub(super) fn count_appends(
+    connection: &Connection,
+    appends: &[Append],
+    condition: &dyn Fn(&Append) -> String,
+    lines: &mut Lines,
+) -> rusqlite::Result<u32> {
+    let mut all = 0;
+    for append in appends {
         let Some(what) = append.what else {
             continue;
         };
-        let added: u32 = connection.query_row(
+        let condition = condition(append);
+        let (total, added): (u32, u32) = connection.query_row(
             &format!(
-                "SELECT count(*) FROM theirs.{name} AS t WHERE ({condition}) AND NOT EXISTS
-                     (SELECT 1 FROM main.{name} AS m WHERE {})",
+                "SELECT count(*), count(*) FILTER (WHERE NOT EXISTS
+                     (SELECT 1 FROM main.{name} AS m WHERE {}))
+                 FROM theirs.{name} AS t WHERE {condition}",
                 same_keys(append),
                 name = append.name
             ),
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        plan.lines.count(what, ADDED, added);
-        plan.lines.count(what, SAME, total - added);
-        plan.appended += added;
+        lines.count(what, ADDED, added);
+        lines.count(what, SAME, total - added);
+        all += added;
     }
-    Ok(plan)
+    Ok(all)
+}
+
+/// 补上这边没有的只追加的记录。按写下的先后抄：`seq` 在这边重新排，次序不能乱。
+pub(super) fn copy_appends(
+    connection: &Connection,
+    appends: &[Append],
+    condition: &dyn Fn(&Append) -> String,
+) -> rusqlite::Result<()> {
+    for append in appends {
+        let mut all = columns(connection, append.name)?;
+        let mut order = append.keys.join(", ");
+        for first in ["at", "seq"] {
+            if all.iter().any(|column| column == first) {
+                order = format!("t.{first}, {order}");
+            }
+        }
+        all.retain(|column| column != "seq");
+        let values: Vec<_> = all
+            .iter()
+            .map(|column| match (append.name, column.as_str()) {
+                // 记的是对方那里的 `seq`，换成同一条决定在这边的。
+                ("restores", "last_decision") => {
+                    "(SELECT coalesce(max(m.seq), 0) FROM theirs.mark_decisions AS d
+                      JOIN main.mark_decisions AS m ON m.id = d.id WHERE d.seq <= t.last_decision)"
+                        .to_owned()
+                }
+                _ => format!("t.{column}"),
+            })
+            .collect();
+        connection.execute(
+            &format!(
+                "INSERT OR IGNORE INTO main.{name} ({}) SELECT {} FROM theirs.{name} AS t
+                 WHERE {} ORDER BY {order}",
+                all.join(", "),
+                values.join(", "),
+                condition(append),
+                name = append.name
+            ),
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 fn same_keys(append: &Append) -> String {
@@ -436,7 +515,7 @@ fn same_keys(append: &Append) -> String {
 
 /// `from` 那一边有没有 `to` 那一边没见过的东西：改过、加过、删过。
 fn has_new(connection: &Connection, from: &str, to: &str) -> rusqlite::Result<bool> {
-    for table in BOOK {
+    for table in BODY.iter().chain(BOOK) {
         let sql = format!(
             "SELECT 1 FROM {from}.{} AS x WHERE x.rev IS NOT NULL AND NOT EXISTS
                  (SELECT 1 FROM {to}.record_history AS h WHERE h.record = x.id AND h.rev = x.rev)",
@@ -465,25 +544,28 @@ fn has_new(connection: &Connection, from: &str, to: &str) -> rusqlite::Result<bo
     Ok(false)
 }
 
-/// 现在库里这一本和包里的差在哪里。读不出来的当作没有。
+/// 现在库里这一本和包里的差在哪里。`library` 是现在的本社库，格式已经是现在的。读不出来的照实说。
 pub(super) fn compare_book(
     shelf: &Shelf,
+    library: &Path,
     package: &Package,
     book: BookId,
-) -> Result<BookHere, ServiceError> {
-    let Ok(ours) = super::apply::view(shelf.dir().book(book), package, Some(book)) else {
-        return Ok(BookHere::Absent);
-    };
-    let library = super::apply::view(shelf.dir().library(), package, None)?;
+) -> BookHere {
     let compare = || -> Result<(bool, bool), ServiceError> {
+        let ours = super::apply::view(shelf.dir().book(book), package, Some(book))?;
         let book_db = joined(&ours, &package.book(book), false)?;
-        let catalog = joined(&library, &package.library(), false)?;
+        let catalog = joined(library, &package.library(), false)?;
         let id = book.to_string();
+        // 删掉这件事界面另说。这里要知道的是删掉以前改没改过，所以看删掉以前的那一版。
         let unseen = |from: &str, to: &str| -> rusqlite::Result<bool> {
             let sql = format!(
                 "SELECT 1 FROM {from}.books AS x WHERE x.id = ?1 AND NOT EXISTS
-                     (SELECT 1 FROM {to}.record_history AS h
-                      WHERE h.record = x.id AND h.rev = x.rev)"
+                     (SELECT 1 FROM {to}.record_history AS h WHERE h.record = x.id AND h.rev = x.rev)
+                 AND NOT EXISTS
+                     (SELECT 1 FROM main.books AS here
+                      JOIN {from}.record_history AS gone ON gone.record = x.id AND gone.rev = x.rev
+                      JOIN {to}.record_history AS h ON h.record = x.id AND h.rev = gone.prev
+                      WHERE here.id = x.id AND here.state = 'removed' AND '{from}' = 'main')"
             );
             Ok(has_new(&book_db, from, to)? || catalog.prepare(&sql)?.exists([&id])?)
         };
@@ -492,24 +574,42 @@ pub(super) fn compare_book(
             unseen("theirs", "main").map_err(unreadable)?,
         ))
     };
-    Ok(match compare() {
-        Err(_) => BookHere::Absent,
+    match compare() {
+        Err(_) => BookHere::Unreadable,
         Ok((false, false)) => BookHere::Same,
         Ok((true, false)) => BookHere::NewerHere,
         Ok((false, true)) => BookHere::NewerInPackage,
         Ok((true, true)) => BookHere::BothChanged,
-    })
+    }
+}
+
+/// 两边都有的一本书差在哪里。
+#[derive(Debug)]
+pub(super) struct BookDiff {
+    records: DbPlan,
+    pub body: BodyPlan,
+    /// 这边有包里没见过的改动。
+    kept: bool,
+}
+
+impl BookDiff {
+    pub fn changes(&self) -> bool {
+        self.records.changes() || self.body.changes()
+    }
 }
 
 /// 包里的一本书怎么办。
 #[derive(Debug)]
 pub(super) enum BookPlan {
-    Added,
+    /// 现在的库里没有。包里可能已经把它删掉了，那就收进“删掉的书”。
+    Added {
+        removed: bool,
+    },
     SameTitle(BookId),
     Missing,
-    /// 现在库里的这一本读不出来。
+    /// 现在库里的这一本读不出来，不动它。
     Broken,
-    Merge(DbPlan),
+    Merge(Box<BookDiff>),
 }
 
 #[derive(Debug)]
@@ -519,15 +619,28 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    /// 同名和缺了的不并。
+    /// 同名的、缺了的、这边读不出来的不并。
     pub fn left_alone(&self) -> Vec<BookId> {
         self.books
             .iter()
-            .filter(|(_, plan)| matches!(plan, BookPlan::SameTitle(_) | BookPlan::Missing))
+            .filter(|(_, plan)| {
+                matches!(
+                    plan,
+                    BookPlan::SameTitle(_) | BookPlan::Missing | BookPlan::Broken
+                )
+            })
             .map(|(book, _)| book.id)
             .collect()
     }
 }
+
+/// 书目里属于这本书的，这边有没有包里没见过的改动。
+const CATALOG_NEW: &str = "SELECT 1 FROM (
+         SELECT id, rev FROM main.books WHERE id = ?1
+         UNION ALL SELECT id, rev FROM main.book_people WHERE book = ?1
+         UNION ALL SELECT id, rev FROM main.book_credits WHERE book = ?1) AS x
+     WHERE NOT EXISTS (SELECT 1 FROM theirs.record_history AS h
+                       WHERE h.record = x.id AND h.rev = x.rev)";
 
 /// 现在的库和包比一遍。`ours` 给出现在库里每个库文件读哪一份，读不出来的给空。
 pub(super) fn plan(
@@ -545,60 +658,73 @@ pub(super) fn plan(
         })
         .map_err(unreadable)?;
     let mut books = Vec::new();
-    let mut contested = HashSet::new();
+    let mut contested = HashMap::new();
     for one in &package.manifest.books {
         let book = BackupBook {
             id: one.id,
             title: one.title.clone(),
         };
         let id = one.id.to_string();
-        let found = here.iter().find(|(here, ..)| *here == id);
-        let plan = match found {
-            None => {
-                let twin = here
-                    .iter()
-                    .find(|(_, title, state)| state == "ready" && title.trim() == one.title.trim());
-                match twin {
-                    Some((other, ..)) => BookPlan::SameTitle(crate::parse(other)?),
-                    None => BookPlan::Added,
+        let state_there: String = catalog
+            .query_row(
+                "SELECT state FROM theirs.books WHERE id = ?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .map_err(unreadable)?;
+        let Some((_, _, state)) = here.iter().find(|(here, ..)| *here == id) else {
+            let twin = here
+                .iter()
+                .find(|(_, title, state)| state == "ready" && title.trim() == one.title.trim());
+            let plan = match twin {
+                Some((other, ..)) => BookPlan::SameTitle(crate::parse(other)?),
+                None => BookPlan::Added {
+                    removed: state_there == "removed",
+                },
+            };
+            books.push((book, plan));
+            continue;
+        };
+        let diff = || -> rusqlite::Result<(BookDiff, Option<Contest>)> {
+            let path = ours(one.id).ok_or(rusqlite::Error::InvalidQuery)?;
+            let connection = joined(&path, &package.book(one.id), false)
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let records = compare(
+                &connection,
+                BOOK,
+                &[BOOK_APPEND],
+                None,
+                false,
+                &HashMap::new(),
+            )?;
+            let body = body::compare(&connection)?;
+            let kept = body.kept()
+                || records.lines.0.values().any(|counts| counts[KEPT] > 0)
+                || has_new(&connection, "main", "theirs")?
+                || catalog.prepare(CATALOG_NEW)?.exists([&id])?;
+            // 一边删、一边改：删掉的那一边没见过另一边的改动。
+            let contest = match (state.as_str(), state_there.as_str()) {
+                ("removed", "ready") if has_new(&connection, "theirs", "main")? => {
+                    Some(Contest::RemovedHere)
                 }
+                ("ready", "removed") if has_new(&connection, "main", "theirs")? => {
+                    Some(Contest::RemovedThere)
+                }
+                _ => None,
+            };
+            let diff = BookDiff {
+                records,
+                body,
+                kept,
+            };
+            Ok((diff, contest))
+        };
+        let plan = match diff() {
+            Err(_) => BookPlan::Broken,
+            Ok((diff, contest)) => {
+                contested.extend(contest.map(|contest| (id, contest)));
+                BookPlan::Merge(Box::new(diff))
             }
-            Some((_, _, state)) => match ours(one.id) {
-                None => BookPlan::Broken,
-                Some(path) => {
-                    let connection = joined(&path, &package.book(one.id), false)?;
-                    let merged = compare(
-                        &connection,
-                        BOOK,
-                        &[BOOK_APPEND],
-                        None,
-                        false,
-                        &HashSet::new(),
-                    );
-                    match merged {
-                        Err(_) => BookPlan::Broken,
-                        Ok(plan) => {
-                            let theirs: String = catalog
-                                .query_row(
-                                    "SELECT state FROM theirs.books WHERE id = ?1",
-                                    [&id],
-                                    |row| row.get(0),
-                                )
-                                .map_err(unreadable)?;
-                            // 一边删、一边改：删掉的那一边没见过另一边的改动。
-                            let edited = match (state.as_str(), theirs.as_str()) {
-                                ("removed", "ready") => has_new(&connection, "theirs", "main"),
-                                ("ready", "removed") => has_new(&connection, "main", "theirs"),
-                                _ => Ok(false),
-                            };
-                            if edited.map_err(unreadable)? {
-                                contested.insert(id);
-                            }
-                            BookPlan::Merge(plan)
-                        }
-                    }
-                }
-            },
         };
         books.push((book, plan));
     }
@@ -633,6 +759,8 @@ pub struct Merge {
     pub preview: MergePreview,
     books: Vec<MergeBook>,
     conflicts: Vec<MergeConflict>,
+    /// 每一处冲突，和比的时候这边是什么样子。
+    seen: BTreeMap<String, Hash>,
     /// 合并会不会改动现在的库。
     pub changes: bool,
 }
@@ -683,16 +811,9 @@ impl Merge {
         Ok(chosen)
     }
 
-    /// 要选的还是不是这几处。
+    /// 要选的还是不是这几处，这边的内容还是不是编辑看过的那样。包里的不会变。
     pub(super) fn same_conflicts(&self, other: &Self) -> bool {
-        let records = |merge: &Self| -> BTreeSet<String> {
-            merge
-                .conflicts
-                .iter()
-                .map(|one| one.record.clone())
-                .collect()
-        };
-        records(self) == records(other)
+        self.seen == other.seen
     }
 }
 
@@ -737,11 +858,13 @@ pub(super) fn describe(
     let mut lines = Lines::default();
     let mut books = Vec::new();
     let mut conflicts = Vec::new();
+    let mut seen = BTreeMap::new();
     let mut changes = plan.library.changes();
     lines.add(&plan.library.lines);
     // 书目里每一处说的是哪本书。
     let mut of_book: HashMap<String, Vec<MergeConflict>> = HashMap::new();
     let mut touched: HashSet<String> = HashSet::new();
+    let mut removing: HashSet<String> = HashSet::new();
     for item in &plan.library.items {
         let book: Option<String> = match item.table {
             "books" => Some(item.id.clone()),
@@ -760,22 +883,23 @@ pub(super) fn describe(
         {
             touched.insert(book.clone());
         }
+        if item.table == "books" && item.action == Action::Updated {
+            let leaves = catalog
+                .prepare(
+                    "SELECT 1 FROM main.books AS m JOIN theirs.books AS t ON t.id = m.id
+                     WHERE m.id = ?1 AND m.state = 'ready' AND t.state = 'removed'",
+                )
+                .and_then(|mut query| query.exists([&item.id]))
+                .map_err(unreadable)?;
+            if leaves {
+                removing.insert(item.id.clone());
+            }
+        }
         if item.action != Action::Conflict {
             continue;
         }
-        let what = if item.table == "books" {
-            MergeWhat::Books
-        } else {
-            item.what
-        };
-        let other = item.instead_of.as_deref().unwrap_or(&item.id);
-        let conflict = MergeConflict {
-            record: record(None, item.table, &item.id),
-            what,
-            book: None,
-            ours: words(&catalog, "main", item.table, other).map_err(unreadable)?,
-            theirs: words(&catalog, "theirs", item.table, &item.id).map_err(unreadable)?,
-        };
+        let conflict = item.conflict(&catalog, None)?;
+        seen.insert(conflict.record.clone(), item.seen);
         match book {
             Some(book) => of_book.entry(book).or_default().push(conflict),
             None => conflicts.push(conflict),
@@ -784,67 +908,67 @@ pub(super) fn describe(
     for (book, plan) in &plan.books {
         let key = book.id.to_string();
         let mut here = of_book.remove(&key).unwrap_or_default();
+        let (column, result) = match plan {
+            BookPlan::Added { removed } => {
+                changes = true;
+                let result = if *removed {
+                    MergeBookResult::Removed
+                } else {
+                    MergeBookResult::Added
+                };
+                (Some(ADDED), result)
+            }
+            BookPlan::SameTitle(other) => (None, MergeBookResult::SameTitle { here: *other }),
+            BookPlan::Missing => (None, MergeBookResult::Missing),
+            BookPlan::Broken => (None, MergeBookResult::Unreadable),
+            BookPlan::Merge(diff) => {
+                changes |= diff.changes();
+                lines.add(&diff.records.lines);
+                lines.add(&diff.body.lines);
+                if let Some(path) = ours(book.id) {
+                    let connection = joined(&path, &package.book(book.id), false)?;
+                    for item in &diff.records.items {
+                        if item.action == Action::Conflict {
+                            let conflict = item.conflict(&connection, Some(book.id))?;
+                            seen.insert(conflict.record.clone(), item.seen);
+                            here.push(conflict);
+                        }
+                    }
+                    let record = |id: &str| record(Some(book.id), "paragraphs", id);
+                    let asked = diff.body.conflicts(&connection, record);
+                    for (conflict, was) in asked.map_err(unreadable)? {
+                        seen.insert(conflict.record.clone(), was);
+                        here.push(conflict);
+                    }
+                }
+                let updated = touched.contains(&key)
+                    || diff.records.appended > 0
+                    || diff
+                        .records
+                        .items
+                        .iter()
+                        .any(|item| item.action != Action::Adopt)
+                    || diff.body.updates();
+                if !here.is_empty() {
+                    let count = here.len() as u32;
+                    (Some(CONFLICTS), MergeBookResult::Conflicts { count })
+                } else if removing.contains(&key) {
+                    (Some(UPDATED), MergeBookResult::Removed)
+                } else if updated {
+                    (Some(UPDATED), MergeBookResult::Updated)
+                } else if diff.kept {
+                    (Some(KEPT), MergeBookResult::Kept)
+                } else {
+                    (Some(SAME), MergeBookResult::Same)
+                }
+            }
+        };
+        if let Some(column) = column {
+            lines.count(MergeWhat::Books, column, 1);
+        }
         for one in &mut here {
             one.book = Some(book.clone());
         }
-        let result = match plan {
-            BookPlan::Added => {
-                changes = true;
-                lines.count(MergeWhat::Books, ADDED, 1);
-                MergeBookResult::Added
-            }
-            BookPlan::SameTitle(other) => MergeBookResult::SameTitle { here: *other },
-            BookPlan::Missing => MergeBookResult::Missing,
-            BookPlan::Broken => {
-                changes = true;
-                here.push(MergeConflict {
-                    record: record(Some(book.id), "database", &key),
-                    what: MergeWhat::Books,
-                    book: Some(book.clone()),
-                    ours: Some("现在这一本读不出来".into()),
-                    theirs: Some("换成备份包里的这一本".into()),
-                });
-                lines.count(MergeWhat::Books, CONFLICTS, 1);
-                MergeBookResult::Conflicts {
-                    count: here.len() as u32,
-                }
-            }
-            BookPlan::Merge(plan) => {
-                changes |= plan.changes();
-                lines.add(&plan.lines);
-                if let Some(path) = ours(book.id) {
-                    let connection = joined(&path, &package.book(book.id), false)?;
-                    for item in &plan.items {
-                        if item.action != Action::Conflict {
-                            continue;
-                        }
-                        let other = item.instead_of.as_deref().unwrap_or(&item.id);
-                        here.push(MergeConflict {
-                            record: record(Some(book.id), item.table, &item.id),
-                            what: item.what,
-                            book: Some(book.clone()),
-                            ours: words(&connection, "main", item.table, other)
-                                .map_err(unreadable)?,
-                            theirs: words(&connection, "theirs", item.table, &item.id)
-                                .map_err(unreadable)?,
-                        });
-                    }
-                }
-                let updated = plan.appended > 0
-                    || touched.contains(&key)
-                    || plan.items.iter().any(|item| item.action != Action::Adopt);
-                let (column, result) = if !here.is_empty() {
-                    let count = here.len() as u32;
-                    (CONFLICTS, MergeBookResult::Conflicts { count })
-                } else if updated {
-                    (UPDATED, MergeBookResult::Updated)
-                } else {
-                    (SAME, MergeBookResult::Same)
-                };
-                lines.count(MergeWhat::Books, column, 1);
-                result
-            }
-        };
         conflicts.append(&mut here);
         books.push(MergeBook {
             book: book.clone(),
@@ -862,85 +986,31 @@ pub(super) fn describe(
         },
         books,
         conflicts,
+        seen,
         changes,
     })
 }
 
-/// 一条记录现在的样子，用编辑认得的话。删掉了是空的。
-fn words(
-    connection: &Connection,
-    schema: &str,
-    table: &str,
-    id: &str,
-) -> rusqlite::Result<Option<String>> {
-    let s = schema;
-    let sql = match table {
-        "books" => format!(
-            "SELECT '《' || b.title || '》' || coalesce('　书号 ' || b.number, '')
-                 || coalesce('　书系 ' || s.name, '') || coalesce('　第 ' || b.volume || ' 卷', '')
-                 || CASE b.stage WHEN 'editing' THEN '　在编' WHEN 'published' THEN '　已出版'
-                    ELSE '' END
-             FROM {s}.books AS b LEFT JOIN {s}.series AS s ON s.id = b.series
-             WHERE b.id = ?1 AND b.state = 'ready'"
-        ),
-        "series" | "people" | "versions" | "sources" => {
-            format!("SELECT name FROM {s}.{table} WHERE id = ?1")
-        }
-        "book_people" => format!(
-            "SELECT p.name || '（' || CASE w.role WHEN 'author' THEN '作者' WHEN 'editor' THEN '责编'
-                 WHEN 'proofreader' THEN '校对' WHEN 'designer' THEN '美编'
-                 WHEN 'translator' THEN '译者' ELSE '外审' END || '）'
-             FROM {s}.book_people AS w JOIN {s}.people AS p ON p.id = w.person WHERE w.id = ?1"
-        ),
-        "book_credits" => format!(
-            "SELECT '作者：' || authors || '；责编：' || editors FROM {s}.book_credits WHERE id = ?1"
-        ),
-        "word_lists" => format!(
-            "SELECT name || CASE enabled WHEN 0 THEN '（停用）' ELSE '（启用）' END
-             FROM {s}.word_lists WHERE id = ?1"
-        ),
-        // 设置的值是给程序读的，只说是哪一边的。
-        "settings" => {
-            let side = if schema == "main" {
-                "这台电脑上现在的设置"
+impl Item {
+    fn conflict(
+        &self,
+        connection: &Connection,
+        book: Option<BookId>,
+    ) -> Result<MergeConflict, ServiceError> {
+        let other = self.instead_of.as_deref().unwrap_or(&self.id);
+        let [ours, theirs] =
+            words::record(connection, self.table, other, &self.id).map_err(unreadable)?;
+        Ok(MergeConflict {
+            record: record(book, self.table, &self.id),
+            what: if self.table == "books" {
+                MergeWhat::Books
             } else {
-                "备份包里的设置"
-            };
-            format!("SELECT '{side}' FROM {s}.settings WHERE id = ?1")
-        }
-        "rules" => format!("SELECT text FROM {s}.rules WHERE id = ?1"),
-        "paragraphs" => format!("SELECT text FROM {s}.paragraphs WHERE id = ?1"),
-        "chapters" => format!(
-            "SELECT coalesce(c.title, p.text) FROM {s}.chapters AS c
-             JOIN {s}.paragraphs AS p ON p.id = c.opens WHERE c.id = ?1"
-        ),
-        "briefs" => format!("SELECT content FROM {s}.briefs WHERE id = ?1"),
-        "rounds" => format!(
-            "SELECT '第 ' || number || ' 稿' || coalesce('　' || name, '')
-             FROM {s}.rounds WHERE id = ?1"
-        ),
-        "marks" => format!(
-            "SELECT CASE kind WHEN 'suggestion' THEN '修改建议' WHEN 'comment' THEN '批注'
-                 WHEN 'note' THEN '便签' ELSE '高亮' END
-                 || '：“' || quote || '”' || coalesce(' 改为“' || replacement || '”', '')
-                 || coalesce('　' || body, '')
-                 || CASE state WHEN 'open' THEN '（待处置）' WHEN 'accepted' THEN '（已接受）'
-                    WHEN 'rejected' THEN '（不采纳）' ELSE '（已处理）' END
-             FROM {s}.marks WHERE id = ?1"
-        ),
-        _ => return Ok(None),
-    };
-    let found: Option<Option<String>> = connection
-        .query_row(&sql, [id], |row| row.get(0))
-        .optional()?;
-    Ok(found.flatten().map(shortened))
-}
-
-fn shortened(text: String) -> String {
-    const MOST: usize = 2000;
-    match text.char_indices().nth(MOST) {
-        Some((at, _)) => format!("{}……", &text[..at]),
-        None => text,
+                self.what
+            },
+            book: None,
+            ours,
+            theirs,
+        })
     }
 }
 
@@ -957,14 +1027,33 @@ pub(super) fn apply_library(
     apply(ours, theirs, plan, None, chosen, Some(among))
 }
 
+/// 返回正文、分章或标记变了没有。
 pub(super) fn apply_book(
     ours: &Path,
     theirs: &Path,
-    plan: &DbPlan,
     book: BookId,
+    plan: &BookDiff,
     chosen: &HashMap<String, MergeSide>,
-) -> Result<(), ServiceError> {
-    apply(ours, theirs, plan, Some(book), chosen, None)
+) -> Result<bool, ServiceError> {
+    apply(ours, theirs, &plan.records, Some(book), chosen, None)?;
+    let connection = joined(ours, theirs, true)?;
+    let body = || -> rusqlite::Result<bool> {
+        connection.execute_batch("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE")?;
+        let record = |id: &str| record(Some(book), "paragraphs", id);
+        let changed = plan.body.apply(&connection, chosen, record)?;
+        mend(&connection)?;
+        // 撤销记录是照原来的稿子记的，稿子并过以后退回去会对不上。
+        if changed {
+            connection.execute_batch("DELETE FROM edit_steps; DELETE FROM edits")?;
+        }
+        connection.execute_batch("COMMIT")?;
+        Ok(changed)
+    };
+    let changed = body().map_err(not_written)?;
+    connection
+        .close()
+        .map_err(|(_, error)| not_written(error))?;
+    Ok(changed)
 }
 
 /// 恢复一本书的书目条目：这本书的行照包里的，它用到的人和书系没有的补上。
@@ -981,7 +1070,7 @@ pub(super) fn restore_entry(
         &[LIBRARY_APPEND],
         Some(among),
         true,
-        &HashSet::new(),
+        &HashMap::new(),
     )
     .map_err(unreadable)?;
     // 人和书系别的书也在用，只补没有的，不照着改。
@@ -1023,7 +1112,6 @@ fn apply(
     among: Option<Among<'_>>,
 ) -> Result<(), ServiceError> {
     let connection = joined(ours, theirs, true)?;
-    // 先后照着包里的放，要在动手以前认出哪些是新的。
     let tables = if book.is_some() { BOOK } else { LIBRARY };
     let appends: &[&[Append]] = if book.is_some() {
         &[BOOK_APPEND]
@@ -1043,38 +1131,45 @@ fn apply(
         }
         // 父记录删不删、补不补，最后一起收拾；收拾完再整库核外键。
         connection.execute_batch("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE")?;
-        let (mut moved, mut fresh) = (Vec::new(), HashSet::new());
         let mut rounds = HashMap::new();
         for table in tables {
+            connection.execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS taking (id TEXT PRIMARY KEY);
+                 DELETE FROM temp.taking",
+            )?;
             for item in plan.items.iter().filter(|item| item.table == table.name) {
                 if !take(item) || !has_row(&connection, "theirs", item.table, &item.id)? {
                     continue;
                 }
-                if item.table == "paragraphs" {
-                    moved.push(item.id.clone());
-                    if !has_row(&connection, "main", item.table, &item.id)? {
-                        fresh.insert(item.id.clone());
-                    }
+                if let Some(other) = &item.instead_of {
+                    delete_row(&connection, table.name, other)?;
                 }
-                copy_row(&connection, item, &mut rounds)?;
+                connection
+                    .prepare_cached("INSERT INTO temp.taking VALUES (?1)")?
+                    .execute([&item.id])?;
             }
+            // 两边的稿次号会撞：先放谁也不用的负数，全放完再排。
+            let parked: &[(&str, &str)] = match table.name {
+                "rounds" => {
+                    rounds = connection
+                        .prepare(
+                            "SELECT id, number FROM theirs.rounds
+                             WHERE id IN (SELECT id FROM temp.taking)",
+                        )?
+                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    &[("number", "-1000000 - t.number")]
+                }
+                _ => &[],
+            };
+            take_rows(&connection, table.name, not_copied(table.name), parked)?;
         }
-        for append in appends.iter().flat_map(|one| one.iter()) {
-            let mut columns = columns(&connection, append.name)?;
-            columns.retain(|column| column != "seq");
-            let columns = columns.join(", ");
-            let condition = among.map_or("1", |among| among.condition(append.name));
-            let only = append.only.unwrap_or("1");
-            connection.execute(
-                &format!(
-                    "INSERT OR IGNORE INTO main.{name} ({columns})
-                     SELECT {columns} FROM theirs.{name} AS t WHERE ({condition}) AND ({only})
-                     ORDER BY {}",
-                    append.keys.join(", "),
-                    name = append.name
-                ),
-                [],
-            )?;
+        let condition = |append: &Append| {
+            let among = among.map_or("1", |among| among.condition(append.name));
+            format!("({among}) AND ({})", append.only.unwrap_or("1"))
+        };
+        for appends in appends {
+            copy_appends(&connection, appends, &condition)?;
         }
         for table in tables.iter().rev() {
             for item in plan.items.iter().filter(|item| item.table == table.name) {
@@ -1097,12 +1192,6 @@ fn apply(
         }
         if book.is_some() {
             renumber(&connection, &rounds)?;
-            place(&connection, moved, &fresh)?;
-            mend(&connection)?;
-            // 撤销记录是照原来的稿子记的，稿子并过以后退回去会对不上。
-            if plan.items.iter().any(take) {
-                connection.execute_batch("DELETE FROM edit_steps; DELETE FROM edits")?;
-            }
         } else {
             connection.execute_batch(
                 "DELETE FROM original_uses WHERE book NOT IN (SELECT id FROM books);
@@ -1131,73 +1220,67 @@ fn has_row(connection: &Connection, schema: &str, table: &str, id: &str) -> rusq
         .exists([id])
 }
 
-/// 照对方的加或改，再补抄来历、把版次设成对方的（3.5 节“合并一条记录”）。
-fn copy_row(
+/// `temp.taking` 里、包里有的，照对方的加或改，再补抄来历、把版次设成对方的（3.5 节“合并一条记录”）。
+///
+/// `own` 是已经有的行不动的列；`values` 是不照抄、另外算的列，`t` 是包里的行。
+pub(super) fn take_rows(
     connection: &Connection,
-    item: &Item,
-    rounds: &mut HashMap<String, i64>,
+    table: &str,
+    own: &[&str],
+    values: &[(&str, &str)],
 ) -> rusqlite::Result<()> {
-    let (table, id) = (item.table, &item.id);
-    if let Some(other) = &item.instead_of {
-        delete_row(connection, table, other)?;
-    }
-    if table == "rounds" {
-        // 两边的稿次号会撞：先放一个谁也不用的负数，全放完再排。
-        let number: i64 = connection.query_row(
-            "SELECT number FROM theirs.rounds WHERE id = ?1",
-            [id],
-            |row| row.get(0),
-        )?;
-        rounds.insert(id.clone(), number);
-    }
-    let parked = -1_000_000 - rounds.len() as i64;
     let mut all = columns(connection, table)?;
     // `seq` 是这个库里自己排的先后，不抄。
+    let ordered = all.iter().any(|column| column == "seq");
     all.retain(|column| !matches!(column.as_str(), "rev" | "title_key" | "seq"));
-    let values: Vec<String> = all
+    let value = |column: &String| {
+        let given = values.iter().find(|(name, _)| name == column);
+        given.map_or_else(|| format!("t.{column}"), |(_, value)| (*value).to_owned())
+    };
+    let changing: Vec<_> = all
         .iter()
-        .map(|column| match (table, column.as_str()) {
-            ("rounds", "number") => parked.to_string(),
-            _ => column.clone(),
-        })
+        .filter(|column| *column != "id" && !own.contains(&column.as_str()))
+        .cloned()
         .collect();
-    if has_row(connection, "main", table, id)? {
-        let (set, from): (Vec<_>, Vec<_>) = all
-            .iter()
-            .zip(&values)
-            .filter(|(column, _)| *column != "id" && !not_copied(table, column))
-            .map(|(column, value)| (column.clone(), value.clone()))
-            .unzip();
-        connection.execute(
-            &format!(
-                "UPDATE main.{table} SET ({}) = (SELECT {} FROM theirs.{table} WHERE id = ?1)
-                 WHERE id = ?1",
-                set.join(", "),
-                from.join(", ")
-            ),
-            [id],
-        )?;
-    } else {
-        connection.execute(
-            &format!(
-                "INSERT INTO main.{table} ({}) SELECT {} FROM theirs.{table} WHERE id = ?1",
-                all.join(", "),
-                values.join(", ")
-            ),
-            [id],
-        )?;
-    }
-    copy_history(connection, id)?;
     connection.execute(
         &format!(
-            "UPDATE main.{table} SET rev = (SELECT rev FROM theirs.{table} WHERE id = ?1)
-             WHERE id = ?1"
+            "UPDATE main.{table} SET ({}) =
+                 (SELECT {} FROM theirs.{table} AS t WHERE t.id = {table}.id)
+             WHERE id IN (SELECT id FROM temp.taking) AND id IN (SELECT id FROM theirs.{table})",
+            changing.join(", "),
+            changing.iter().map(value).collect::<Vec<_>>().join(", ")
         ),
-        [id],
+        [],
     )?;
-    connection.execute("DELETE FROM main.tombstones WHERE record = ?1", [id])?;
-    copy_tombstone(connection, id)
+    connection.execute(
+        &format!(
+            "INSERT INTO main.{table} ({}) SELECT {} FROM theirs.{table} AS t
+             WHERE t.id IN (SELECT id FROM temp.taking)
+                 AND t.id NOT IN (SELECT id FROM main.{table}) ORDER BY t.{}",
+            all.join(", "),
+            all.iter().map(value).collect::<Vec<_>>().join(", "),
+            if ordered { "seq" } else { "id" }
+        ),
+        [],
+    )?;
+    connection.execute_batch(&format!(
+        "{BORROW} WHERE record IN (SELECT id FROM temp.taking)
+             AND record IN (SELECT id FROM theirs.{table}) ORDER BY seq ON CONFLICT DO NOTHING;
+         UPDATE main.{table} SET rev = (SELECT t.rev FROM theirs.{table} AS t WHERE t.id = {table}.id)
+             WHERE id IN (SELECT id FROM temp.taking) AND id IN (SELECT id FROM theirs.{table});
+         DELETE FROM main.tombstones WHERE record IN (SELECT id FROM temp.taking)
+             AND record IN (SELECT id FROM theirs.{table});
+         INSERT OR REPLACE INTO main.tombstones (record, kind, rev, at)
+             SELECT record, kind, rev, at FROM theirs.tombstones
+             WHERE record IN (SELECT id FROM temp.taking)
+                 AND record IN (SELECT id FROM theirs.{table})"
+    ))
 }
+
+/// 把对方的来历抄来，后面接条件。
+pub(super) const BORROW: &str = "INSERT INTO main.record_history
+         (record, kind, rev, prev, gone, borrowed, content, at)
+     SELECT record, kind, rev, prev, gone, 1, content, at FROM theirs.record_history";
 
 fn delete_row(connection: &Connection, table: &str, id: &str) -> rusqlite::Result<()> {
     let children: &[&str] = match table {
@@ -1237,11 +1320,9 @@ fn referenced(connection: &Connection, table: &str, id: &str) -> rusqlite::Resul
 
 fn copy_history(connection: &Connection, id: &str) -> rusqlite::Result<()> {
     connection
-        .prepare_cached(
-            "INSERT INTO main.record_history (record, kind, rev, prev, gone, borrowed, content, at)
-             SELECT record, kind, rev, prev, gone, 1, content, at FROM theirs.record_history
-             WHERE record = ?1 ORDER BY seq ON CONFLICT DO NOTHING",
-        )?
+        .prepare_cached(&format!(
+            "{BORROW} WHERE record = ?1 ORDER BY seq ON CONFLICT DO NOTHING"
+        ))?
         .execute([id])
         .map(drop)
 }
@@ -1311,115 +1392,7 @@ fn renumber(connection: &Connection, taken: &HashMap<String, i64>) -> rusqlite::
     Ok(())
 }
 
-/// 照对方抄来的段落，按它在对方那里前后挨着哪一段来放，不照抄 `place` 的数。
-/// 这边原来就有、前后关系没变的不动。
-fn place(
-    connection: &Connection,
-    moved: Vec<String>,
-    fresh: &HashSet<String>,
-) -> rusqlite::Result<()> {
-    if moved.is_empty() {
-        return Ok(());
-    }
-    let order: Vec<(String, String, String)> = connection
-        .prepare(
-            "SELECT manuscript, part, id FROM theirs.paragraphs
-             ORDER BY manuscript, part, place, id",
-        )?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut here = connection.prepare(
-        "SELECT place FROM main.paragraphs WHERE id = ?1 AND manuscript = ?2 AND part = ?3",
-    )?;
-    // 还没放好的段落不能拿来当邻居。
-    let mut pending: HashSet<String> = moved.into_iter().collect();
-    for at in 0..order.len() {
-        let (manuscript, part, id) = &order[at];
-        if !pending.contains(id) {
-            continue;
-        }
-        let mut find = |other: &(String, String, String)| -> rusqlite::Result<Option<i64>> {
-            if other.0 != *manuscript || other.1 != *part || pending.contains(&other.2) {
-                return Ok(None);
-            }
-            here.query_row([&other.2, manuscript, part], |row| row.get(0))
-                .optional()
-        };
-        let mut before = None;
-        for other in order[..at].iter().rev() {
-            before = find(other)?;
-            if before.is_some() || other.0 != *manuscript || other.1 != *part {
-                break;
-            }
-        }
-        let mut after = None;
-        for other in &order[at + 1..] {
-            after = find(other)?;
-            if after.is_some() || other.0 != *manuscript || other.1 != *part {
-                break;
-            }
-        }
-        let now: i64 = here_place(connection, id)?;
-        let fits =
-            before.is_none_or(|before| before < now) && after.is_none_or(|after| now < after);
-        pending.remove(id);
-        if fits && !fresh.contains(id) {
-            continue;
-        }
-        let skip: Vec<&String> = pending.iter().collect();
-        let next_to = |from: i64, forward: bool| -> rusqlite::Result<Option<i64>> {
-            let (compare, order) = if forward { (">", "ASC") } else { ("<", "DESC") };
-            let mut query = connection.prepare_cached(&format!(
-                "SELECT id, place FROM main.paragraphs
-                 WHERE manuscript = ?1 AND part = ?2 AND place {compare} ?3
-                 ORDER BY place {order}, id"
-            ))?;
-            let mut rows = query.query(params![manuscript, part, from])?;
-            while let Some(row) = rows.next()? {
-                let other: String = row.get(0)?;
-                if other != *id && !skip.contains(&&other) {
-                    return Ok(Some(row.get(1)?));
-                }
-            }
-            Ok(None)
-        };
-        let new = match (before, after) {
-            (Some(low), _) => match next_to(low, true)? {
-                None => low + GAP,
-                Some(high) if high - low >= 2 => low + (high - low) / 2,
-                Some(_) => {
-                    for sql in [
-                        "UPDATE main.paragraphs SET place = place + ?4, shifts = shifts + 1
-                         WHERE manuscript = ?1 AND part = ?2 AND place > ?3 AND id <> ?5",
-                        "UPDATE main.retired_paragraphs SET place = place + ?4
-                         WHERE manuscript = ?1 AND part = ?2 AND place > ?3 AND id <> ?5",
-                    ] {
-                        connection.execute(sql, params![manuscript, part, low, GAP, id])?;
-                    }
-                    low + GAP / 2
-                }
-            },
-            (None, Some(high)) => match next_to(high, false)? {
-                Some(low) if high - low >= 2 => low + (high - low) / 2,
-                _ => high - GAP,
-            },
-            (None, None) => continue,
-        };
-        connection.execute(
-            "UPDATE main.paragraphs SET place = ?2, shifts = shifts + 1 WHERE id = ?1",
-            params![id, new],
-        )?;
-    }
-    Ok(())
-}
-
-fn here_place(connection: &Connection, id: &str) -> rusqlite::Result<i64> {
-    connection
-        .prepare_cached("SELECT place FROM main.paragraphs WHERE id = ?1")?
-        .query_row([id], |row| row.get(0))
-}
-
-/// 一边删了、另一边新加的东西还指着：版本和原件从包里补回来，挂不上的分章和稿次摘掉。
+/// 一边删了、另一边新加的东西还指着：版本和原件从包里补回来，挂不上的稿次摘掉。
 fn mend(connection: &Connection) -> rusqlite::Result<()> {
     for (table, wanted) in [
         ("sources", "SELECT source FROM main.rounds"),
@@ -1444,7 +1417,6 @@ fn mend(connection: &Connection) -> rusqlite::Result<()> {
         "INSERT OR IGNORE INTO main.version_chapters
              SELECT * FROM theirs.version_chapters WHERE version IN (SELECT id FROM main.versions);
          UPDATE main.marks SET round = NULL
-             WHERE round IS NOT NULL AND round NOT IN (SELECT id FROM main.rounds);
-         DELETE FROM main.chapters WHERE opens NOT IN (SELECT id FROM main.paragraphs)",
+             WHERE round IS NOT NULL AND round NOT IN (SELECT id FROM main.rounds)",
     )
 }

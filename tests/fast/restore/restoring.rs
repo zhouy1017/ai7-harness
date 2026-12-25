@@ -1,12 +1,22 @@
 //! 恢复。
 
-use std::{fs, io::Write, ops::ControlFlow};
+use std::{
+    fs,
+    io::{Read, Write},
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+};
 
 use ai7_protocol::{
     error::{Cancelled, ErrorKind, PackageRefused, StorageFailed},
     ops::{backup::BackupScope, restore::BookHere},
 };
-use ai7_store::{backup::Scope, restore::Step};
+use ai7_store::{
+    backup::{MANIFEST, SEAL, Scope},
+    restore::{Step, library_unreadable},
+};
+use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use super::*;
 
@@ -50,7 +60,7 @@ fn a_whole_restore_goes_back_and_the_replaced_library_can_be_brought_back() {
     assert!(machine.is_tidy());
 
     // 换下来的那一份本身就是一个能用的备份包。
-    let kept = std::path::PathBuf::from(done.replaced);
+    let kept = PathBuf::from(done.replaced);
     assert!(kept.starts_with(machine.dir.join("backups")));
     machine.restore(&kept, BackupScope::Library).unwrap();
     assert_eq!(machine.texts(0)[0], "备份以后改的。");
@@ -258,4 +268,275 @@ fn a_book_missing_from_the_package_is_not_thrown_away() {
     machine.restore(&package, BackupScope::Library).unwrap();
     assert_eq!(machine.titles(), ["秋夜集", "渡口"]);
     assert_eq!(machine.texts(1).len(), 2);
+}
+
+/// 单本恢复的途中这本书又存了字：不能悄悄丢掉。从开始留副本起，到旧库关掉为止，哪一刻写的都算。
+#[test]
+fn a_write_made_while_restoring_one_book_stops_it() {
+    let machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    machine.edit(
+        0,
+        "UPDATE paragraphs SET text = '备份以后的。' WHERE id = '段0-0'",
+    );
+    let first_saving = "Saving";
+    let last_moment = "Preparing { done: 1, total: 1 }";
+    for at in [first_saving, last_moment] {
+        let opened = machine.open(&package).unwrap();
+        let mut written = false;
+        let typed = format!("途中写的，{at}。");
+        let error = opened
+            .restore(
+                machine.shelf(),
+                BackupScope::Book { book: book(0) },
+                &mut |step| {
+                    if format!("{step:?}") == at && !written {
+                        written = true;
+                        machine.edit(
+                            0,
+                            &format!("UPDATE paragraphs SET text = '{typed}' WHERE id = '段0-0'"),
+                        );
+                    }
+                    ControlFlow::Continue(())
+                },
+            )
+            .unwrap_err();
+        assert!(
+            written && matches!(error.kind, ErrorKind::EditStale(_)),
+            "{at}: {error:?}"
+        );
+        drop(opened);
+        assert_eq!(machine.texts(0)[0], typed);
+        assert!(machine.is_tidy());
+    }
+    // 没换成，书照常能改。
+    machine.edit(
+        0,
+        "UPDATE paragraphs SET text = '还能改。' WHERE id = '段0-0'",
+    );
+    assert_eq!(machine.texts(0)[0], "还能改。");
+}
+
+/// 现在的本社库坏了，正是要从备份恢复的时候。
+fn the_library_is_brought_back_from(spoil: impl Fn(&Path)) {
+    let mut machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    machine.edit(
+        0,
+        "UPDATE paragraphs SET text = '备份以后改的。' WHERE id = '段0-0'",
+    );
+    let before = machine.text_version(0);
+    machine.close();
+    spoil(&machine.dir.join("library.sqlite"));
+    machine.start();
+
+    let opened = machine.open(&package).unwrap();
+    assert!(library_unreadable(machine.shelf()).unwrap());
+    let preview = opened.preview(machine.shelf()).unwrap();
+    assert!(preview.library_unreadable);
+    assert_eq!(preview.books.len(), 2);
+
+    // 只能整库恢复。别的不做，也不动现在的文件。
+    let one = opened.restore(
+        machine.shelf(),
+        BackupScope::Book { book: book(0) },
+        &mut go,
+    );
+    assert!(matches!(one.unwrap_err().kind, ErrorKind::StorageFailed(_)));
+    assert!(opened.preview_merge(machine.shelf(), &mut go).is_err());
+
+    let done = opened
+        .restore(machine.shelf(), BackupScope::Library, &mut go)
+        .unwrap();
+    drop(opened);
+    assert!(done.restarting && machine.shelf().closed());
+    machine.restart();
+    assert_eq!(machine.titles(), ["秋夜集", "渡口"]);
+    assert_eq!(machine.texts(0)[0], "第一段。");
+    assert!(machine.text_version(0) > before);
+    assert!(machine.is_tidy());
+    // 备份包做不出来，换下来的原文件还在：坏的本社库，和里面还有新改动的那本书。
+    let kept = Path::new(&done.replaced);
+    assert!(kept.starts_with(machine.dir.join("backups")), "{kept:?}");
+    let name = format!("books/{}.sqlite", BOOKS[0]);
+    let old = kept.join("files").join(name);
+    let text: String = rusqlite::Connection::open(&old)
+        .unwrap()
+        .query_row("SELECT text FROM paragraphs ORDER BY place", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(text, "备份以后改的。");
+}
+
+#[test]
+fn a_library_that_will_not_open_is_restored_whole() {
+    the_library_is_brought_back_from(|library| {
+        fs::write(library, "坏了".repeat(3000)).unwrap();
+    });
+}
+
+/// 文件头是好的，打得开，里面有几页坏了：登记过的书、只留本机的设置，读到才知道。
+#[test]
+fn a_library_with_bad_pages_is_restored_whole() {
+    for table in ["settings", "books", "record_history"] {
+        the_library_is_brought_back_from(|library| {
+            let (page, size): (u64, u64) = rusqlite::Connection::open(library)
+                .unwrap()
+                .query_row(
+                    "SELECT rootpage, page_size FROM sqlite_schema, pragma_page_size
+                     WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| Ok((row.get::<_, u32>(0)?.into(), row.get::<_, u32>(1)?.into())),
+                )
+                .unwrap();
+            let mut bytes = fs::read(library).unwrap();
+            let from = ((page - 1) * size) as usize;
+            bytes[from..from + size as usize].fill(0xAA);
+            fs::write(library, bytes).unwrap();
+        });
+    }
+}
+
+/// 比现在新的软件存的库不是坏了，不能趁机换掉。
+#[test]
+fn a_library_from_a_newer_program_is_not_taken_for_a_broken_one() {
+    let mut machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    machine.close();
+    rusqlite::Connection::open(machine.dir.join("library.sqlite"))
+        .unwrap()
+        .pragma_update(None, "user_version", 999)
+        .unwrap();
+    machine.start();
+    let opened = machine.open(&package).unwrap();
+    assert!(library_unreadable(machine.shelf()).is_err());
+    assert!(opened.preview(machine.shelf()).is_err());
+    assert!(
+        opened
+            .restore(machine.shelf(), BackupScope::Library, &mut go)
+            .is_err()
+    );
+}
+
+/// 收在“删掉的书”里的，恢复会盖掉它：要说现在有它，也要说备份以后改过没有。读不出来的不能说成没有。
+#[test]
+fn removed_and_unreadable_books_are_told_from_absent_ones() {
+    let mut machine = Machine::with_two_books();
+    machine.add_book(2, "第三本", &["第三本的字。"]);
+    let package = machine.backup(Scope::Library);
+    machine.edit(
+        0,
+        "UPDATE paragraphs SET text = '删掉以前改的。' WHERE id = '段0-0'",
+    );
+    for at in [0, 1] {
+        machine.catalog(&format!(
+            "UPDATE books SET state = 'removed' WHERE id = '{}'",
+            BOOKS[at]
+        ));
+    }
+    let third = machine
+        .dir
+        .join("books")
+        .join(format!("{}.sqlite", BOOKS[2]));
+    machine.close();
+    fs::write(third, "坏了".repeat(2000)).unwrap();
+    machine.start();
+
+    let preview = machine
+        .open(&package)
+        .unwrap()
+        .preview(machine.shelf())
+        .unwrap();
+    let seen: Vec<_> = preview
+        .books
+        .iter()
+        .map(|one| (one.book.id, one.here, one.removed))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (book(0), BookHere::NewerHere, true),
+            (book(1), BookHere::Same, true),
+            (book(2), BookHere::Unreadable, false),
+        ]
+    );
+    assert!(!preview.library_unreadable && preview.only_here.is_empty());
+
+    // 恢复让它回到书库，删掉以前较新的那一份还在换下来的备份包里。
+    let opened = machine.open(&package).unwrap();
+    let one = BackupScope::Book { book: book(0) };
+    let done = opened.restore(machine.shelf(), one, &mut go).unwrap();
+    drop(opened);
+    machine.restart();
+    assert_eq!(machine.titles(), ["秋夜集", "第三本"]);
+    assert_eq!(machine.texts(0)[0], "第一段。");
+    machine.restore(Path::new(&done.replaced), one).unwrap();
+    assert_eq!(machine.texts(0)[0], "删掉以前改的。");
+}
+
+/// 书目里多出一本，包里没有它的书库，清单也没说缺：换上去就是一本打不开的书，打开时就拒绝。
+#[test]
+fn a_catalog_that_lists_more_books_than_the_package_is_refused() {
+    let mut machine = Machine::with_two_books();
+    let book = machine
+        .dir
+        .join("books")
+        .join(format!("{}.sqlite", BOOKS[1]));
+    machine.close();
+    fs::remove_file(book).unwrap();
+    machine.start();
+    let honest = machine.backup(Scope::Library);
+    assert_eq!(
+        machine
+            .open(&honest)
+            .unwrap()
+            .preview(machine.shelf())
+            .unwrap()
+            .missing
+            .len(),
+        1
+    );
+
+    // 原样重做一遍，还打得开；把“缺了哪本”从清单里抹掉，就打不开了。
+    let same = repacked(&honest, |_| {});
+    assert!(machine.open(&same).is_ok());
+    let silent = repacked(&honest, |manifest| manifest["missing"] = json!([]));
+    let error = machine.open(&silent).err().unwrap();
+    assert_eq!(
+        error.kind,
+        ErrorKind::StorageFailed(StorageFailed::PackageDamaged)
+    );
+}
+
+/// 改过清单、重新封好的包，封条对得上。
+fn repacked(package: &Path, change: impl FnOnce(&mut serde_json::Value)) -> PathBuf {
+    let mut zip = zip::ZipArchive::new(fs::File::open(package).unwrap()).unwrap();
+    let to = ai7_tests::new_data_dir().join("重做的.zip");
+    let mut out = zip::ZipWriter::new(fs::File::create(&to).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    let mut change = Some(change);
+    for at in 0..zip.len() {
+        let mut entry = zip.by_index(at).unwrap();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        let name = entry.name().unwrap().to_string();
+        if name == MANIFEST {
+            let mut manifest = serde_json::from_slice(&bytes).unwrap();
+            change.take().unwrap()(&mut manifest);
+            bytes = serde_json::to_vec(&manifest).unwrap();
+        }
+        out.start_file(name, options).unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    out.set_comment(format!("{SEAL}{}", "0".repeat(64)))
+        .unwrap();
+    out.finish().unwrap();
+    let mut bytes = fs::read(&to).unwrap();
+    bytes.truncate(bytes.len() - SEAL.len() - 64);
+    let digest = Sha256::digest(&bytes);
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    bytes.extend_from_slice(format!("{SEAL}{digest}").as_bytes());
+    fs::write(&to, bytes).unwrap();
+    to
 }

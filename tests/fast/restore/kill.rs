@@ -15,6 +15,7 @@ use ai7_protocol::{
 use ai7_store::{
     backup::Scope,
     restore::{Package, Step},
+    shelf::Shelf,
 };
 
 use super::*;
@@ -22,8 +23,35 @@ use super::*;
 const DIR: &str = "AI7_KILL_DIR";
 const PACKAGE: &str = "AI7_KILL_PACKAGE";
 const AT: &str = "AI7_KILL_AT";
-/// 有它是合并，没有是整库恢复。
-const MERGE: &str = "AI7_KILL_MERGE";
+const JOB: &str = "AI7_KILL_JOB";
+
+/// 做哪一件事的时候被杀。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    Restore,
+    RestoreBook,
+    Merge,
+}
+
+impl Job {
+    /// 从头做到尾，每一步都告诉 `on`。
+    pub fn run(self, shelf: &Shelf, package: &Path, on: &mut dyn FnMut(Step) -> ControlFlow<()>) {
+        let package = Package::open(shelf, package, PackageId::random(), &mut go).unwrap();
+        let scope = match self {
+            Self::Restore => BackupScope::Library,
+            Self::RestoreBook => BackupScope::Book { book: book(0) },
+            Self::Merge => {
+                let seen = package.preview_merge(shelf, &mut go).unwrap();
+                let theirs = Some(MergeSide::Theirs);
+                package
+                    .apply_merge(shelf, &seen, &[], theirs, WORK, on)
+                    .unwrap();
+                return;
+            }
+        };
+        package.restore(shelf, scope, on).unwrap();
+    }
+}
 
 /// 子进程入口。平时什么也不做。
 #[test]
@@ -32,9 +60,12 @@ fn child() {
     else {
         return;
     };
+    let job = match &*env::var(JOB).unwrap() {
+        "Restore" => Job::Restore,
+        "RestoreBook" => Job::RestoreBook,
+        _ => Job::Merge,
+    };
     let shelf = shelf(Path::new(&dir), Some(0));
-    let id = PackageId::random();
-    let package = Package::open(&shelf, Path::new(&package), id, &mut go).unwrap();
     let mut halt = |step: Step| {
         if format!("{step:?}") == at {
             println!("\n停住了");
@@ -44,22 +75,12 @@ fn child() {
         }
         ControlFlow::Continue(())
     };
-    if env::var_os(MERGE).is_some() {
-        let seen = package.preview_merge(&shelf, &mut go).unwrap();
-        let theirs = Some(MergeSide::Theirs);
-        package
-            .apply_merge(&shelf, &seen, &[], theirs, &mut halt)
-            .unwrap();
-    } else {
-        package
-            .restore(&shelf, BackupScope::Library, &mut halt)
-            .unwrap();
-    }
+    job.run(&shelf, Path::new(&package), &mut halt);
     panic!("没有停在 {at}");
 }
 
 /// 让子进程在 `dir` 上做到 `at` 时停住，再杀掉。
-pub fn kill_at(dir: &Path, package: &Path, at: &str, merge: bool) {
+pub fn kill_at(dir: &Path, package: &Path, at: &str, job: Job) {
     let (_, module) = module_path!().split_once("::").unwrap();
     let mut command = Command::new(env::current_exe().unwrap());
     command
@@ -67,11 +88,9 @@ pub fn kill_at(dir: &Path, package: &Path, at: &str, merge: bool) {
         .env(DIR, dir)
         .env(PACKAGE, package)
         .env(AT, at)
+        .env(JOB, format!("{job:?}"))
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if merge {
-        command.env(MERGE, "1");
-    }
     let mut child = command.spawn().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let stopped = lines.any(|line| line.unwrap() == "停住了");
@@ -80,8 +99,15 @@ pub fn kill_at(dir: &Path, package: &Path, at: &str, merge: bool) {
     assert!(stopped, "子进程没有走到 {at}");
 }
 
-/// 恢复走到 `at` 时被杀。`new` 说明重开后该是新的还是旧的。
-pub fn killed(at: &str, new: bool) {
+fn first_text(library: &rusqlite::Connection) -> String {
+    let sql = real("SELECT text FROM paragraphs WHERE id = '段0-0'");
+    library.query_row(&sql, [], |row| row.get(0)).unwrap()
+}
+
+/// 恢复（整库，或者只第一本）走到 `at` 时被杀。`new` 说明重开后该是新的还是旧的。
+///
+/// 是新的，换下来的旧库就要收在 `backups/before-…` 里，旧库里后来改的字还在。
+pub fn killed(job: Job, at: &str, new: bool) {
     let mut machine = Machine::with_two_books();
     let package = machine.backup(Scope::Library);
     machine.edit(
@@ -89,48 +115,56 @@ pub fn killed(at: &str, new: bool) {
         "UPDATE paragraphs SET text = '现在的。' WHERE id = '段0-0'",
     );
     machine.add_book(2, "后来的书", &["后来的。"]);
-    let dir = machine.dir.clone();
     // 放开数据目录给子进程。
-    drop(std::mem::replace(&mut machine, Machine::empty()));
-    kill_at(&dir, &package, at, false);
+    machine.close();
+    kill_at(&machine.dir, &package, at, job);
 
-    let shelf = shelf(&dir, Some(0));
-    ai7_store::restore::tidy(shelf.dir()).unwrap();
-    let titles: Vec<String> = shelf
-        .library()
-        .read()
-        .unwrap()
-        .prepare("SELECT title FROM books WHERE state = 'ready' ORDER BY id")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let first: String = shelf
-        .book(book(0))
-        .read()
-        .unwrap()
-        .query_row(
-            "SELECT text FROM paragraphs WHERE id = '段0-0'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    machine.start();
+    ai7_store::restore::tidy(machine.shelf().dir()).unwrap();
+    let whole = job == Job::Restore;
+    let books = if new && whole { 2 } else { 3 };
+    assert_eq!(machine.titles().len(), books, "{at}");
+    let text = if new { "第一段。" } else { "现在的。" };
+    assert_eq!(machine.texts(0)[0], text, "{at}");
+    assert!(machine.is_tidy(), "{at}");
+
+    let file = format!("{}.sqlite", BOOKS[0]);
+    let kept: Vec<_> = std::fs::read_dir(machine.dir.join("backups"))
+        .into_iter()
+        .flatten()
+        .map(|folder| folder.unwrap().path().join("files"))
+        .filter(|files| files.exists())
+        .collect();
     if new {
-        assert_eq!((titles.len(), first.as_str()), (2, "第一段。"), "{at}");
+        assert_eq!(kept.len(), 1, "{at}: {kept:?}");
+        assert_eq!(kept[0].join("library.sqlite").exists(), whole, "{at}");
+        let old = rusqlite::Connection::open(kept[0].join("books").join(file)).unwrap();
+        assert_eq!(first_text(&old), "现在的。", "{at}");
     } else {
-        assert_eq!((titles.len(), first.as_str()), (3, "现在的。"), "{at}");
+        assert!(kept.is_empty(), "没换的，旧库不该挪走。{at}: {kept:?}");
     }
-    assert!(!dir.join("incoming").exists() || !dir.join("switching").exists());
 }
 
 #[test]
 fn killed_while_preparing_leaves_the_old_library() {
-    killed("Preparing { done: 2, total: 3 }", false);
+    killed(Job::Restore, "Preparing { done: 2, total: 3 }", false);
 }
 
 /// 本社库已经换上、书库还没换的时候。
 #[test]
-fn killed_in_the_middle_of_the_switch_finishes_the_new_library() {
-    killed("Switching(In(0))", true);
+fn killed_in_the_middle_of_the_switch_finishes_it_and_keeps_the_old_library() {
+    killed(Job::Restore, "Switching(In(0))", true);
+}
+
+/// 新库全部到位、旧库还没收走的时候。
+#[test]
+fn killed_right_after_the_switch_keeps_the_old_library() {
+    killed(Job::Restore, "Switching(Done)", true);
+}
+
+/// 旧库关掉以前，和旧的挪走、新的还没到位的时候。
+#[test]
+fn killed_while_restoring_one_book_leaves_it_old_or_finishes_it() {
+    killed(Job::RestoreBook, "Preparing { done: 1, total: 1 }", false);
+    killed(Job::RestoreBook, "Switching(Out(0))", true);
 }

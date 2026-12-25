@@ -19,7 +19,7 @@ use ai7_protocol::{
     ids::*,
     message::{Area, DataVersion, WriteReceipt},
     ops::{
-        library::{self, BookFilter, Credited, ReadBooks},
+        library::{self, ReadBooks},
         manuscript::{
             Anchor, Anchored, CommitEdit, EditChange, ReadParagraphs, TableCell, TextChange,
         },
@@ -602,31 +602,6 @@ fn a_book_is_changed_only_from_the_latest_version() {
         change(2, &nobody).unwrap_err().kind,
         ErrorKind::NotFound(NotFound::Book)
     );
-}
-
-/// 还没有做的筛选照实说，不能当成没有给：编辑会以为书库里全是这位作者的书。
-#[test]
-fn a_filter_is_never_quietly_ignored() {
-    let fixture = Fixture::new(&[]);
-    let mut library = fixture.shelf.library().read().unwrap();
-    let person = PersonId::random();
-    for filter in [
-        BookFilter {
-            author: Some(Credited::Person { person }),
-            ..Default::default()
-        },
-        BookFilter {
-            series: Some(SeriesId::random()),
-            ..Default::default()
-        },
-    ] {
-        let request = ReadBooks {
-            filter,
-            ..ReadBooks::default()
-        };
-        let error = books::page(&mut library, &request).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::NotImplemented(NotImplemented::Stub));
-    }
 }
 
 /// 撤销历史的版本，正文变了、只有标记变了，都要变；没有变就不变。

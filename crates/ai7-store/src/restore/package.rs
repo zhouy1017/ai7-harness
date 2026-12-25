@@ -108,6 +108,17 @@ impl Package {
                 .collect()
         };
         let listed = listed().map_err(|_| damaged("cannot list books"))?;
+        // 书目多列了书、清单又没说它缺：换上去以后，书库里会有一本打不开的书。
+        let explained = |id: &String| {
+            let packed = self.manifest.books.iter().map(|book| book.id);
+            let missing = self.missing_books().map(|book| book.id);
+            packed.chain(missing).any(|book| book.to_string() == *id)
+        };
+        if !listed.iter().all(explained) {
+            return Err(damaged(
+                "the catalog lists a book the package does not have",
+            ));
+        }
         let total = self.manifest.books.len() as u32;
         for (done, book) in (0..).zip(&self.manifest.books) {
             report(on, Step::Checking { done, total })?;

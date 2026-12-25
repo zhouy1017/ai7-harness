@@ -1,7 +1,9 @@
-//! 逐步强杀（恢复和合并的每一步），和大一些的书库要多久。书稿都是自拟的。
+//! 逐步强杀（恢复和合并的每一步），随机改动的合并，和大一些的书库要多久。书稿都是自拟的。
 
 #[path = "../../fast/restore/kill.rs"]
 mod kill;
+#[path = "../../fast/restore/random.rs"]
+mod random;
 // 快测试用的那一套，这里只用到一部分。
 #[allow(dead_code)]
 #[path = "../../fast/restore/support.rs"]
@@ -12,59 +14,47 @@ use std::{ops::ControlFlow, path::Path, time::Instant};
 use ai7_protocol::ops::{
     backup::BackupScope,
     library::{BookOrder, ReadBooks},
-    restore::MergeSide,
 };
-use ai7_store::{backup::Scope, restore::Step};
+use ai7_store::backup::Scope;
+use kill::Job;
 pub use support::*;
 
-/// 走一遍，记下经过的每一步。
-fn steps(dir: &Path, package: &Path, merge: bool) -> Vec<String> {
+/// 走一遍，记下经过的每一步，和从第几步起算换上去了。
+fn steps(dir: &Path, package: &Path, job: Job) -> (Vec<String>, usize) {
     let shelf = shelf(dir, Some(0));
-    let opened = ai7_store::restore::Package::open(
-        &shelf,
-        package,
-        ai7_protocol::ids::PackageId::random(),
-        &mut go,
-    )
-    .unwrap();
     let mut seen = Vec::new();
-    let mut note = |step: Step| {
+    job.run(&shelf, package, &mut |step| {
         seen.push(format!("{step:?}"));
         ControlFlow::Continue(())
-    };
-    if merge {
-        let preview = opened.preview_merge(&shelf, &mut go).unwrap();
-        let theirs = Some(MergeSide::Theirs);
-        opened
-            .apply_merge(&shelf, &preview, &[], theirs, &mut note)
-            .unwrap();
-    } else {
-        opened
-            .restore(&shelf, BackupScope::Library, &mut note)
-            .unwrap();
-    }
+    });
     seen.dedup();
-    seen
+    let marked = seen.iter().position(|step| step == "Switching(Marked)");
+    (seen, marked.unwrap())
 }
 
-/// 整库恢复的每一步被杀：标记写稳以前是旧的，以后是新的。
-#[test]
-fn restore_killed_at_every_step_is_all_old_or_all_new() {
+fn restore_killed_at_every_step(job: Job) {
     let machine = Machine::with_two_books();
     let package = machine.backup(Scope::Library);
     let scratch = machine.copy();
     scratch.add_book(2, "后来的书", &["后来的。"]);
     let dir = scratch.dir.clone();
     drop(scratch);
-    let all = steps(&dir, &package, false);
-    let switch = all
-        .iter()
-        .position(|step| step == "Switching(Marked)")
-        .unwrap();
+    let (all, switch) = steps(&dir, &package, job);
     for (at, step) in all.iter().enumerate() {
-        kill::killed(step, at >= switch);
+        kill::killed(job, step, at >= switch);
         println!("{step}：好");
     }
+}
+
+/// 整库恢复的每一步被杀：标记写稳以前是旧的，以后是新的。
+#[test]
+fn restore_killed_at_every_step_is_all_old_or_all_new() {
+    restore_killed_at_every_step(Job::Restore);
+}
+
+#[test]
+fn restoring_one_book_killed_at_every_step_is_all_old_or_all_new() {
+    restore_killed_at_every_step(Job::RestoreBook);
 }
 
 #[test]
@@ -84,14 +74,10 @@ fn merge_killed_at_every_step_is_all_old_or_all_new() {
         (dir, package)
     };
     let (dir, package) = scene();
-    let all = steps(&dir, &package, true);
-    let switch = all
-        .iter()
-        .position(|step| step == "Switching(Marked)")
-        .unwrap();
+    let (all, switch) = steps(&dir, &package, Job::Merge);
     for (at, step) in all.iter().enumerate() {
         let (dir, package) = scene();
-        kill::kill_at(&dir, &package, step, true);
+        kill::kill_at(&dir, &package, step, Job::Merge);
         let shelf = shelf(&dir, Some(0));
         ai7_store::restore::tidy(shelf.dir()).unwrap();
         let books: i64 = shelf
@@ -105,7 +91,7 @@ fn merge_killed_at_every_step_is_all_old_or_all_new() {
             .read()
             .unwrap()
             .query_row(
-                "SELECT text FROM paragraphs WHERE id = '段0-0'",
+                &real("SELECT text FROM paragraphs WHERE id = '段0-0'"),
                 [],
                 |row| row.get(0),
             )
@@ -117,6 +103,14 @@ fn merge_killed_at_every_step_is_all_old_or_all_new() {
         };
         assert_eq!((books, text.as_str()), expected, "{step}");
         println!("{step}：好");
+    }
+}
+
+/// 比快测试多玩一些：本数多，每本接连几轮，换几组种子。
+#[test]
+fn many_random_edits_merge_by_the_rule() {
+    for seed in [1, 1000, 77_777] {
+        random::play(48, 3, seed);
     }
 }
 

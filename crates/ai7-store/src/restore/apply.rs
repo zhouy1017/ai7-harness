@@ -1,16 +1,17 @@
 //! 在 `incoming/` 里备好要换上去的库，再换。备的时候现在的库照常能用，随时能停。
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     ops::ControlFlow,
     path::{Path, PathBuf},
+    sync::mpsc,
     time::Duration,
 };
 
 use ai7_protocol::{
     error::{ErrorKind, ServiceError, StorageFailed},
-    ids::BookId,
+    ids::{BookId, ParagraphId},
     message::Area,
     ops::{
         backup::BackupScope,
@@ -20,12 +21,13 @@ use ai7_protocol::{
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension,
     backup::{Backup, StepResult},
-    params,
+    params, params_from_iter,
+    types::Value,
 };
 
 use super::{
-    Merge, On, Package, Step, book_files, data_folder, exclusive, keep_replaced,
-    merge::{self, Among, BookPlan, Plan},
+    BookWork, Merge, On, Package, Step, book_files, data_folder, exclusive, keep_replaced,
+    merge::{self, Among, BookDiff, BookPlan, Plan},
     new_kept_folder,
     package::{read_only, upgrade},
     report,
@@ -34,7 +36,8 @@ use crate::{
     backup::{self, IfDamaged, LEGACY_DIR, Scope},
     digest, files, history,
     migrate::{self, BOOK, Format, LIBRARY},
-    not_written,
+    not_written, parse,
+    queue::Write,
     shelf::Shelf,
     title, unreadable,
 };
@@ -155,11 +158,14 @@ impl Drop for Staging<'_> {
 }
 
 impl<'a> Staging<'a> {
-    /// 查空间，清出 `incoming/`，给现在的库留一份，记下它到了哪一步。
+    /// 查空间，清出 `incoming/`，记下现在的库到了哪一步，给它留一份。
+    ///
+    /// `whole` 是整个换掉：这时现在的本社库读不出来也照做，它正是要换掉的那一个。
     fn begin(
         shelf: &'a Shelf,
         package: &Package,
         keep: Scope,
+        whole: bool,
         on: &mut On<'_>,
     ) -> Result<Self, ServiceError> {
         let dir = shelf.dir();
@@ -168,7 +174,9 @@ impl<'a> Staging<'a> {
         if data.join("switching").exists() {
             return Err(ErrorKind::StorageFailed(StorageFailed::NothingWritten).into());
         }
-        shelf.library().opened()?;
+        if super::library_unreadable(shelf)? && !whole {
+            return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
+        }
         keep_replaced(dir, None).map_err(files::failed)?;
         let books: Vec<_> = book_files(&data.join("books"))?.collect();
         let here: u64 = std::iter::once(dir.library())
@@ -200,11 +208,12 @@ impl<'a> Staging<'a> {
             marks: Marks::new(),
             switched: false,
         };
-        staging.keep(keep, on)?;
+        // 先记再留副本：留副本的途中又写了的，不在那一份里，也要认得出来。
         for path in std::iter::once(dir.library()).chain(books.into_iter().map(|(path, _)| path)) {
             let mark = fingerprint(&path);
             staging.marks.insert(path, mark);
         }
+        staging.keep(keep, on)?;
         Ok(staging)
     }
 
@@ -229,7 +238,12 @@ impl<'a> Staging<'a> {
                 self.kept_package = Some(to);
                 Ok(())
             }
-            Err(error) if !stopped && is_damage(&error) => Ok(()),
+            // 备份时本社库里面坏了，报的是“没有写成”，和盘满分不开，所以自己核一遍。
+            Err(error)
+                if !stopped && (is_damage(&error) || !readable(&self.shelf.dir().library())) =>
+            {
+                Ok(())
+            }
             Err(error) => Err(error),
         }
     }
@@ -363,7 +377,7 @@ impl<'a> Staging<'a> {
 }
 
 /// 是库本身坏了，不是盘满、被人停下之类。
-fn is_damage(error: &ServiceError) -> bool {
+pub(super) fn is_damage(error: &ServiceError) -> bool {
     matches!(
         error.kind,
         ErrorKind::StorageFailed(
@@ -382,23 +396,51 @@ fn size(path: &Path) -> u64 {
         .sum()
 }
 
-/// 包里没有只留本机的设置和服务运行记录，从现在的库抄过去。
+/// 包里没有只留本机的设置和服务运行记录，从现在的库抄过去。现在的库坏了，读得出几行抄几行，
+/// 不能为了它们恢复不成。
 fn carry_local(library: &Path, here: &Path) -> Result<(), ServiceError> {
-    let carry = || -> rusqlite::Result<()> {
-        let connection = open(library)?;
-        connection.execute(
-            "ATTACH DATABASE ?1 AS here",
-            [here.to_str().ok_or(rusqlite::Error::InvalidQuery)?],
-        )?;
-        connection.execute_batch(
-            "BEGIN;
-             INSERT OR REPLACE INTO main.settings SELECT * FROM here.settings WHERE local = 1;
-             INSERT OR REPLACE INTO main.service_runs SELECT * FROM here.service_runs;
-             COMMIT;",
-        )?;
-        connection.close().map_err(|(_, error)| error)
+    let connection = open(library).map_err(sql)?;
+    for (table, which) in [("settings", "local = 1"), ("service_runs", "1")] {
+        let (columns, rows) = rows(here, table, which);
+        if rows.is_empty() {
+            continue;
+        }
+        let insert = format!(
+            "INSERT OR REPLACE INTO {table} ({}) VALUES ({})",
+            columns.join(", "),
+            vec!["?"; columns.len()].join(", ")
+        );
+        connection
+            .execute_batch("BEGIN")
+            .and_then(|()| {
+                let mut insert = connection.prepare(&insert)?;
+                for row in rows {
+                    insert.execute(params_from_iter(row))?;
+                }
+                connection.execute_batch("COMMIT")
+            })
+            .map_err(sql)?;
+    }
+    connection.close().map_err(|(_, error)| sql(error))
+}
+
+/// 一张表里读得出来的行。
+fn rows(path: &Path, table: &str, which: &str) -> (Vec<String>, Vec<Vec<Value>>) {
+    let (mut columns, mut found) = (Vec::new(), Vec::new());
+    let mut read = || -> rusqlite::Result<()> {
+        let connection = read_only(path)?;
+        let mut query = connection.prepare(&format!("SELECT * FROM {table} WHERE {which}"))?;
+        columns = query.column_names().map(str::to_owned).collect();
+        let count = columns.len();
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            found.push((0..count).map(|at| row.get(at)).collect::<Result<_, _>>()?);
+        }
+        Ok(())
     };
-    carry().map_err(sql)
+    // 读到坏的地方就停，前面的留着。
+    let _ = read();
+    (columns, found)
 }
 
 /// 分区版本提到比现在用着的和换上来的都高，本机草稿不会误以为基线没变。
@@ -513,7 +555,7 @@ impl Package {
         shelf: &Shelf,
         on: &mut On<'_>,
     ) -> Result<RestoredBackup, ServiceError> {
-        let mut staging = Staging::begin(shelf, self, Scope::Library, on)?;
+        let mut staging = Staging::begin(shelf, self, Scope::Library, true, on)?;
         let dir = shelf.dir();
         let total = 1 + self.manifest.books.len() as u32;
         let step = Step::Preparing { done: 0, total };
@@ -538,12 +580,10 @@ impl Package {
             });
             if good.is_ok_and(|id| id == book.id.to_string()) {
                 let step = Step::Preparing { done: 0, total };
+                // 本社库读不出来也留：包里的书目照样列着这本书。
+                let entries = view(dir.library(), self, None).ok();
+                keep_entry(&staging.library(), entries.as_deref(), book.id)?;
                 copy_database(&current, &staging.book(book.id), on, step)?;
-                keep_entry(
-                    &staging.library(),
-                    &view(dir.library(), self, None)?,
-                    book.id,
-                )?;
                 books += 1;
             }
         }
@@ -588,36 +628,49 @@ impl Package {
         } else {
             Scope::Library
         };
-        let mut staging = Staging::begin(shelf, self, keep, on)?;
+        let mut staging = Staging::begin(shelf, self, keep, false, on)?;
         if !alone {
             staging.copy_current(on)?;
         }
         staging.take_book(self, book, on)?;
-        raise(&staging.book(book), here.exists().then_some(&*here))?;
         keep_originals(shelf, self)?;
         if alone {
             self.register_originals(shelf, book)?;
             report(on, Step::Preparing { done: 1, total: 1 })?;
-            let (send, steps) = std::sync::mpsc::channel();
-            let upgrading = send.clone();
-            let store = shelf.replace_book_reporting(
+            // 换在那本书的写线程上做，进度收回到这里报，报完它才接着做。
+            let (send, steps) = mpsc::channel();
+            let say = move |step: Step| {
+                let (reported, wait) = mpsc::channel();
+                if send.send((step, reported)).is_ok() {
+                    let _ = wait.recv();
+                }
+            };
+            let upgrading = say.clone();
+            let (incoming, was) = (staging.book(book), staging.marks.get(&here).copied());
+            let store = shelf.replace_book_if(
                 book,
-                move |step| {
-                    let _ = send.send(Step::Switching(step));
+                move || {
+                    // 这时旧的已经关掉，没有人能再写。备的途中写过的不在换库前留的那一份里，就不换。
+                    if fingerprint(&here) != was.flatten() {
+                        return Err(merge::outdated());
+                    }
+                    raise(&incoming, here.exists().then_some(&*here))
                 },
+                move |step| say(Step::Switching(step)),
                 move |stage| {
                     if let migrate::Stage::Copying { done, total } = stage {
-                        let _ = upgrading.send(Step::Upgrading { done, total });
+                        upgrading(Step::Upgrading { done, total });
                     }
                 },
             );
-            // 换在那本书的写线程上做，进度收回到这里报。
-            for step in steps {
+            for (step, reported) in steps {
                 let _ = on(step);
+                let _ = reported.send(());
             }
             let opened = store.opened();
             staging.finish(opened)?;
         } else {
+            raise(&staging.book(book), here.exists().then_some(&*here))?;
             let library = staging.library();
             merge::restore_entry(&library, &self.library(), book)?;
             raise(&library, Some(&shelf.dir().library()))?;
@@ -659,6 +712,9 @@ impl Package {
         if self.manifest.books.is_empty() && self.manifest.scope != Scope::Library {
             return Err(super::refused(ai7_protocol::error::PackageRefused::NoBooks));
         }
+        if super::library_unreadable(shelf)? {
+            return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
+        }
         let dir = shelf.dir();
         let library = view(dir.library(), self, None)?;
         let total = self.manifest.books.len() as u32;
@@ -676,13 +732,14 @@ impl Package {
         merge::describe(&plan, &library, &ours, self, self.id)
     }
 
-    /// 照预览合并。`seen` 是编辑看过的那一份预览：这以后两边要选的地方变了，就不做，请编辑重看。
+    /// 照预览合并。`seen` 是编辑看过的那一份预览：这以后要选的地方多了、少了、内容变了，就不做，请编辑重看。
     pub fn apply_merge(
         &self,
         shelf: &Shelf,
         seen: &Merge,
         choices: &[MergeChoice],
         others: Option<MergeSide>,
+        work: BookWork,
         on: &mut On<'_>,
     ) -> Result<MergeReport, ServiceError> {
         let chosen = seen.choose(choices, others)?;
@@ -694,7 +751,7 @@ impl Package {
                 restarting: false,
             });
         }
-        let mut staging = Staging::begin(shelf, self, Scope::Library, on)?;
+        let mut staging = Staging::begin(shelf, self, Scope::Library, false, on)?;
         let broken = staging.copy_current(on)?;
         let library = staging.library();
         let paths: BTreeMap<BookId, PathBuf> = self
@@ -723,21 +780,15 @@ impl Package {
             report(on, Step::Preparing { done, total })?;
             let id = book.id;
             match what {
-                BookPlan::Added => {
+                BookPlan::Added { .. } => {
                     staging.take_book(self, id, on)?;
                     raise(&staging.book(id), None)?;
                 }
-                BookPlan::Merge(db) if db.changes() => {
+                BookPlan::Merge(diff) if diff.changes() => {
                     let path = staging.book(id);
-                    merge::apply_book(&path, &self.book(id), db, id, &chosen)?;
+                    self.merge_book(shelf, &path, id, diff, &chosen, work)?;
                     seal_merged(&path)?;
                     raise(&path, Some(&shelf.dir().book(id)))?;
-                }
-                BookPlan::Broken
-                    if chosen.get(&format!("{id}/database/{id}")) == Some(&MergeSide::Theirs) =>
-                {
-                    staging.take_book(self, id, on)?;
-                    raise(&staging.book(id), Some(&shelf.dir().book(id)))?;
                 }
                 _ => {}
             }
@@ -755,7 +806,80 @@ impl Package {
     }
 }
 
-fn readable(path: &Path) -> bool {
+impl Package {
+    /// 合一本书。`path` 是备换的那一份。
+    fn merge_book(
+        &self,
+        shelf: &Shelf,
+        path: &Path,
+        book: BookId,
+        diff: &BookDiff,
+        chosen: &HashMap<String, MergeSide>,
+        work: BookWork,
+    ) -> Result<(), ServiceError> {
+        let theirs = self.book(book);
+        let write = |body: &dyn Fn(&mut Write<'_>) -> Result<(), ServiceError>| {
+            let mut writer = shelf.dir().open_writer(path, &BOOK, None, &mut |_| {})?;
+            writer.transaction(body)?;
+            writer.close()
+        };
+        // 整本正文只取一边，另一边的存成一个版本。
+        let keep = |from: &Path, name: &str| {
+            let from = read_only(from).map_err(unreadable)?;
+            let manuscripts = strings(&from, "SELECT id FROM manuscripts")?;
+            write(&|write| {
+                for manuscript in &manuscripts {
+                    (work.keep_text)(write, &from, parse(manuscript)?, name)?;
+                }
+                Ok(())
+            })
+        };
+        let side = diff.body.whole(chosen);
+        if side == Some(MergeSide::Theirs) {
+            // 自己的要在换掉以前存。抄一份来读，免得一个库同时开着两头。
+            let before = self.folder.join("before.sqlite");
+            files::remove(&before).map_err(files::failed)?;
+            fs::copy(path, &before).map_err(files::failed)?;
+            keep(&before, "合并备份时没有选的正文（原来在这台电脑上的）")?;
+        }
+        let changed = merge::apply_book(path, &theirs, book, diff, chosen)?;
+        if side == Some(MergeSide::Ours) {
+            keep(&theirs, "合并备份时没有选的正文（备份包里的）")?;
+        }
+        if changed {
+            write(&|write| {
+                for manuscript in &strings(write, "SELECT DISTINCT manuscript FROM marks")? {
+                    let on: Vec<ParagraphId> = write
+                        .prepare(
+                            "SELECT DISTINCT paragraph FROM marks
+                             WHERE manuscript = ?1 AND placed = 1",
+                        )
+                        .and_then(|mut query| {
+                            query
+                                .query_map([manuscript], |row| row.get::<_, String>(0))?
+                                .collect::<rusqlite::Result<Vec<_>>>()
+                        })
+                        .map_err(unreadable)?
+                        .iter()
+                        .map(|id| parse(id))
+                        .collect::<Result<_, _>>()?;
+                    (work.recheck)(write, parse(manuscript)?, &on)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn strings(connection: &Connection, sql: &str) -> Result<Vec<String>, ServiceError> {
+    connection
+        .prepare(sql)
+        .and_then(|mut query| query.query_map([], |row| row.get(0))?.collect())
+        .map_err(unreadable)
+}
+
+pub(super) fn readable(path: &Path) -> bool {
     read_only(path)
         .and_then(|connection| migrate::check(&connection))
         .is_ok()
@@ -773,7 +897,9 @@ fn seal_merged(path: &Path) -> Result<(), ServiceError> {
 }
 
 /// 包里缺了、现在留下来的书：书目里要有它，它用着的原件要登记着。
-fn keep_entry(library: &Path, here: &Path, book: BookId) -> Result<(), ServiceError> {
+///
+/// `here` 是现在的本社库，读不出来的是空的：这时只能靠包里的书目。
+fn keep_entry(library: &Path, here: Option<&Path>, book: BookId) -> Result<(), ServiceError> {
     let listed = read_only(library)
         .and_then(|connection| {
             connection
@@ -781,6 +907,13 @@ fn keep_entry(library: &Path, here: &Path, book: BookId) -> Result<(), ServiceEr
                 .exists([book.to_string()])
         })
         .map_err(sql)?;
+    let Some(here) = here else {
+        return if listed {
+            Ok(())
+        } else {
+            Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into())
+        };
+    };
     if !listed {
         merge::restore_entry(library, here, book)?;
     }

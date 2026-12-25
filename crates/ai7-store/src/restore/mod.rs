@@ -5,9 +5,11 @@
 //!
 //! 恢复和合并都先在 `incoming/` 里备好一整套（现在的库抄一份，照要做的改），备的时候现在的库照常能用，
 //! 随时能停；备好、核过完整性以后才经 [`Shelf::replace_all_if`] 换上，全库只有这一个切换点。单本书
-//! 现在库里就有、只换它的内容时，用 [`Shelf::replace_book_reporting`]，同样只有一个切换点。
+//! 现在库里就有、只换它的内容时，用 [`Shelf::replace_book_if`]，同样只有一个切换点。
 //! 换之前先在 `backups/before-…/` 里留一份现在的库：一个能用“从备份恢复”找回来的备份包（现在的库
 //! 坏得备不出来时没有它），和换下来的原文件。这里从不删它们。
+//!
+//! 现在的本社库自己坏了，也能打开包、看预览、恢复整个库，见 [`library_unreadable`]。
 //!
 //! 服务要做到的：
 //!
@@ -16,9 +18,11 @@
 //! - 启动时叫一次 [`tidy`]。
 
 mod apply;
+mod body;
 mod merge;
 mod package;
 mod tables;
+mod words;
 
 use std::{
     ffi::OsString,
@@ -30,8 +34,8 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{Cancelled, ErrorKind, PackageRefused, ServiceError},
-    ids::BookId,
+    error::{Cancelled, ErrorKind, PackageRefused, ServiceError, StorageFailed},
+    ids::{BookId, ManuscriptId, ParagraphId},
     ops::{
         backup::{BackupBook, BackupDamage, BackupScope, BackupWhy},
         restore::{BackupPreview, BackupPreviewBook, BookHere},
@@ -42,7 +46,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::{
     backup::{Damage, Scope, Titled, Why},
     files, history, not_written,
-    queue::DataDir,
+    queue::{DataDir, Write},
     shelf::Shelf,
     switch::Switching,
     unreadable,
@@ -71,6 +75,17 @@ pub enum Step {
 /// 进度和取消。
 pub type On<'a> = dyn FnMut(Step) -> ControlFlow<()> + 'a;
 
+/// 合并一本书时要上层做的两件事：稿件和标记的内容这一层不认得，那两个包又都靠着这一层。
+///
+/// 服务里这样给：`BookWork { keep_text: ai7_manuscript::books::keep_text, recheck: ai7_marks::recheck }`。
+#[derive(Clone, Copy)]
+pub struct BookWork {
+    /// 把 `from` 那个书库里这部稿件现在的正文，存成正在写的这个书库的一个版本，叫给出的名字。
+    pub keep_text: fn(&mut Write<'_>, &Connection, ManuscriptId, &str) -> Result<(), ServiceError>,
+    /// 标记和正文对不上的，记成位置待确认。
+    pub recheck: fn(&mut Write<'_>, ManuscriptId, &[ParagraphId]) -> Result<usize, ServiceError>,
+}
+
 fn report(on: &mut On<'_>, step: Step) -> Result<(), ServiceError> {
     match on(step) {
         ControlFlow::Continue(()) => Ok(()),
@@ -83,6 +98,26 @@ fn report(on: &mut On<'_>, step: Step) -> Result<(), ServiceError> {
 pub fn exclusive() -> MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
     ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 现在的本社库是不是坏了。坏了也能打开备份包、看预览、恢复整个库，别的都做不了。
+///
+/// 不是坏了、而是别的原因打不开（比如是更新的软件存的），照原因报错：那时换掉它就错了。
+///
+/// 服务启动时本社库打不开，先用它问：答“是”的，`Shelf` 留着接着用（各本书和本社库都不要碰），
+/// 只收 `backup.open`、`backup.restore`（整库）和 `backup.close`；恢复完照 [`Shelf::closed`] 重启。
+pub fn library_unreadable(shelf: &Shelf) -> Result<bool, ServiceError> {
+    match shelf.library().opened() {
+        // 开得了，里面也可能有一页是坏的。
+        Ok(()) => Ok(!apply::readable(&shelf.dir().library())),
+        Err(error) if apply::is_damage(&error) => Ok(true),
+        Err(error) => match error.kind {
+            ErrorKind::StorageFailed(StorageFailed::Damaged | StorageFailed::UpgradeFailed) => {
+                Ok(true)
+            }
+            _ => Err(error),
+        },
+    }
 }
 
 /// 启动时收拾：换下来还没收走的旧库挪进 `backups/`，上次没用完的临时文件删掉。
@@ -138,25 +173,35 @@ pub fn clean_history(shelf: &Shelf, on: &mut On<'_>) -> Result<(), ServiceError>
 }
 
 impl Package {
-    /// 打开以后给编辑看的预览。只读，现在的库不动。
+    /// 打开以后给编辑看的预览。只读，现在的库不动。本社库坏了也给，说明只能恢复整个库。
     pub fn preview(&self, shelf: &Shelf) -> Result<BackupPreview, ServiceError> {
-        let ours = shelf.library().read()?;
-        let here: Vec<(String, String, String)> = ours
-            .prepare("SELECT id, title, state FROM books WHERE state <> 'preparing' ORDER BY title_key, id")
-            .and_then(|mut query| {
-                query
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect()
-            })
-            .map_err(unreadable)?;
-        drop(ours);
+        let dir = shelf.dir();
+        let library_unreadable = library_unreadable(shelf)?;
+        let list = || -> rusqlite::Result<Vec<(String, String, String)>> {
+            package::read_only(&dir.library())?
+                .prepare(
+                    "SELECT id, title, state FROM books WHERE state <> 'preparing'
+                     ORDER BY title_key, id",
+                )?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect()
+        };
+        let here = match list() {
+            Ok(here) => Some(here),
+            Err(_) if library_unreadable => None,
+            Err(error) => return Err(unreadable(error)),
+        };
+        let library = apply::view(dir.library(), self, None);
         let mut books = Vec::new();
         for one in &self.manifest.books {
             let id = one.id.to_string();
-            let state = here.iter().find(|(here, ..)| *here == id).map(|one| &one.2);
-            let found = match state {
-                Some(state) if state == "ready" => merge::compare_book(shelf, self, one.id)?,
-                _ => BookHere::Absent,
+            let listed = here.iter().flatten().find(|(here, ..)| *here == id);
+            let found = match (listed, &library) {
+                (Some(_), Ok(library)) => merge::compare_book(shelf, library, self, one.id),
+                (Some(_), Err(_)) => BookHere::Unreadable,
+                // 书目读不出来，只看得见有没有这本书的文件。
+                (None, _) if here.is_none() && dir.book(one.id).exists() => BookHere::Unreadable,
+                (None, _) => BookHere::Absent,
             };
             books.push(BackupPreviewBook {
                 book: BackupBook {
@@ -164,6 +209,7 @@ impl Package {
                     title: one.title.clone(),
                 },
                 here: found,
+                removed: listed.is_some_and(|(.., state)| state == "removed"),
             });
         }
         let in_package: Vec<String> = self
@@ -174,7 +220,7 @@ impl Package {
             .chain(self.missing_books().map(|book| book.id.to_string()))
             .collect();
         let mut only_here = Vec::new();
-        for (id, title, _) in here {
+        for (id, title, _) in here.unwrap_or_default() {
             if !in_package.contains(&id) {
                 only_here.push(BackupBook {
                     id: crate::parse(&id)?,
@@ -193,6 +239,7 @@ impl Package {
             books,
             missing: self.manifest.missing.iter().map(damage).collect(),
             only_here,
+            library_unreadable,
         })
     }
 

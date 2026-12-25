@@ -3,10 +3,12 @@
 //! 书名、卷次这类书目信息在本社库，稿件在书库。读本社库的和读书库的，各在说明里写着。
 
 mod catalog;
+mod keep;
 
 pub use catalog::{
     change_entry, create_empty, credits, people, removal_impact, rename_person, series, shelve,
 };
+pub use keep::keep_text;
 
 use std::path::Path;
 

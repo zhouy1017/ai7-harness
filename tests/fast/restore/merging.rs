@@ -28,22 +28,13 @@ fn edits_on_both_machines_are_kept_and_merging_twice_changes_nothing() {
     );
     there.edit(
         0,
-        "INSERT INTO paragraphs (id, manuscript, place, text) VALUES
-             ('新', '稿0', 10000000000, '那边插在二三之间。');
-         UPDATE paragraphs SET place = 9000000000 WHERE id = '段0-1'",
-    );
-    there.edit(
-        0,
         "INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, body)
-             VALUES ('记', '稿0', 'note', '段0-0', 0, 1, '第', '那边的便签')",
+             VALUES ('标0', '稿0', 'note', '段0-2', 0, 1, '第', '那边的便签')",
     );
     let package = there.backup(Scope::Library);
     let report = here.merge(&package, None);
     assert!(report.restarting);
-    assert_eq!(
-        here.texts(0),
-        ["这边改的。", "那边改的。", "那边插在二三之间。", "第三段。"]
-    );
+    assert_eq!(here.texts(0), ["这边改的。", "那边改的。", "第三段。"]);
     assert_eq!(here.in_book(0, "SELECT body FROM marks"), ["那边的便签"]);
     assert!(here.is_tidy());
 
@@ -60,14 +51,13 @@ fn edits_on_both_machines_are_kept_and_merging_twice_changes_nothing() {
     assert!(!there.preview(&back).changes);
 }
 
-/// 一边删、一边改是冲突；只删没改的跟着删；删掉的不会被旧包带回来。
+/// 一边删、一边改，整本正文交编辑选；只有一边动过的跟着删；删掉的不会被旧包带回来。
 #[test]
 fn deletions_follow_and_delete_against_edit_is_a_conflict() {
     let here = Machine::with_two_books();
     let old = here.backup(Scope::Library);
     let mut there = here.copy();
     there.edit(0, "DELETE FROM paragraphs WHERE id = '段0-1'");
-    there.edit(0, "DELETE FROM paragraphs WHERE id = '段0-2'");
     let mut here = here;
     here.edit(
         0,
@@ -79,15 +69,19 @@ fn deletions_follow_and_delete_against_edit_is_a_conflict() {
     let conflicts = seen.conflicts(None).items;
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].what, MergeWhat::Text);
-    assert_eq!(conflicts[0].ours.as_deref(), Some("这边改过第二段。"));
-    assert_eq!(conflicts[0].theirs, None);
+    assert!(
+        conflicts[0]
+            .ours
+            .as_ref()
+            .unwrap()
+            .contains("这边改过第二段。")
+    );
+    assert!(conflicts[0].theirs.as_ref().unwrap().contains("第三段。"));
 
     // 没选完不做。
     let opened = here.open(&package).unwrap();
     let seen = opened.preview_merge(here.shelf(), &mut go).unwrap();
-    let error = opened
-        .apply_merge(here.shelf(), &seen, &[], None, &mut go)
-        .unwrap_err();
+    let error = here.apply(&opened, &seen, &[], None).unwrap_err();
     assert_eq!(
         error.kind,
         ErrorKind::PackageRefused(PackageRefused::Undecided { conflicts: 1 })
@@ -96,18 +90,16 @@ fn deletions_follow_and_delete_against_edit_is_a_conflict() {
         record: conflicts[0].record.clone(),
         take: MergeSide::Ours,
     }];
-    opened
-        .apply_merge(here.shelf(), &seen, &keep, None, &mut go)
-        .unwrap();
+    here.apply(&opened, &seen, &keep, None).unwrap();
     drop(opened);
     here.restart();
-    assert_eq!(here.texts(0), ["第一段。", "这边改过第二段。"]);
+    assert_eq!(here.texts(0), ["第一段。", "这边改过第二段。", "第三段。"]);
     // 选过的不再问。
-    assert_eq!(here.preview(&package).preview.conflicts, 0);
+    assert!(!here.preview(&package).changes);
 
     // 删掉的不因合并旧包回来。
     there.merge(&old, None);
-    assert_eq!(there.texts(0), ["第一段。"]);
+    assert_eq!(there.texts(0), ["第一段。", "第三段。"]);
 }
 
 /// 整本删掉和另一边的改稿撞上也交给编辑；选删掉，稿子里的改动仍并进回收的那一本。
@@ -225,10 +217,11 @@ fn cleaning_history_does_not_change_what_a_merge_decides() {
     assert_eq!(preview(&here), before);
 }
 
-/// 包里缺了的书跳过，不当成删除；这边读不出来的书交编辑，选了才换。
+/// 包里缺了的书跳过，不当成删除；这边读不出来的书不动它，照实说。别的书照合。
 #[test]
-fn missing_and_damaged_books_are_reported_and_decided() {
+fn missing_and_unreadable_books_are_reported_and_left_alone() {
     let mut here = Machine::with_two_books();
+    here.add_book(2, "第三本", &["第三本的字。"]);
     let mut there = here.copy();
     let file = |machine: &Machine, at: usize| {
         machine
@@ -236,28 +229,100 @@ fn missing_and_damaged_books_are_reported_and_decided() {
             .join("books")
             .join(format!("{}.sqlite", BOOKS[at]))
     };
+    there.edit(
+        2,
+        "UPDATE paragraphs SET text = '那边改的。' WHERE id = '段2-0'",
+    );
+    there.catalog("UPDATE books SET stage = '那边的阶段'");
     there.restart();
     std::fs::write(file(&there, 1), "坏了".repeat(2000)).unwrap();
     let package = there.backup(Scope::Library);
     here.restart();
-    std::fs::write(file(&here, 0), "坏了".repeat(2000)).unwrap();
+    let spoiled = "坏了".repeat(2000);
+    std::fs::write(file(&here, 0), &spoiled).unwrap();
 
-    let seen = here.preview(&package);
-    let results: Vec<_> = seen
-        .books(None)
-        .items
-        .into_iter()
-        .map(|one| one.result)
-        .collect();
     assert_eq!(
-        results,
+        results(&here, &package),
         [
-            MergeBookResult::Conflicts { count: 1 },
+            MergeBookResult::Unreadable,
+            MergeBookResult::Updated,
             MergeBookResult::Missing
         ]
     );
     here.merge(&package, Some(MergeSide::Theirs));
-    assert_eq!(here.titles(), ["秋夜集", "渡口"]);
-    assert_eq!(here.texts(0).len(), 3);
+    assert_eq!(here.titles(), ["秋夜集", "渡口", "第三本"]);
+    assert_eq!(std::fs::read(file(&here, 0)).unwrap(), spoiled.as_bytes());
     assert_eq!(here.texts(1).len(), 2);
+    assert_eq!(here.texts(2), ["那边改的。"]);
+    assert_eq!(
+        here.in_library("SELECT ifnull(stage, '没动') FROM books ORDER BY id"),
+        ["没动", "没动", "那边的阶段"]
+    );
+}
+
+/// 那边删了整本、这边没动过：要明说合并以后会收进“删掉的书”。只有这边改过、删过的，说保持不动，不说“一样”。
+#[test]
+fn removed_and_kept_books_are_told_apart_from_same_ones() {
+    let mut here = Machine::with_two_books();
+    here.add_book(2, "第三本", &["第三本的字。"]);
+    let there = here.copy();
+    let remove = |machine: &Machine, at: usize| {
+        machine.catalog(&format!(
+            "UPDATE books SET state = 'removed' WHERE id = '{}'",
+            BOOKS[at]
+        ));
+    };
+    remove(&there, 0);
+    here.edit(
+        1,
+        "UPDATE paragraphs SET text = '这边改的。' WHERE id = '段1-0'",
+    );
+    remove(&here, 2);
+    let package = there.backup(Scope::Library);
+    assert_eq!(
+        results(&here, &package),
+        [
+            MergeBookResult::Removed,
+            MergeBookResult::Kept,
+            MergeBookResult::Kept
+        ]
+    );
+    here.merge(&package, None);
+    assert_eq!(here.titles(), ["渡口"]);
+    assert_eq!(here.texts(1)[0], "这边改的。");
+    assert!(!here.preview(&package).changes);
+}
+
+/// 那边删了整本、这边改过，选了“用现在的”：同一个包再合一次不再问，书也不会没了。
+#[test]
+fn a_book_kept_against_its_removal_is_not_asked_again() {
+    let mut here = Machine::with_two_books();
+    let there = here.copy();
+    there.catalog(&format!(
+        "UPDATE books SET state = 'removed' WHERE id = '{}'",
+        BOOKS[0]
+    ));
+    here.edit(
+        0,
+        "UPDATE paragraphs SET text = '这边还在改。' WHERE id = '段0-0'",
+    );
+    let package = there.backup(Scope::Library);
+    assert_eq!(
+        results(&here, &package)[0],
+        MergeBookResult::Conflicts { count: 1 }
+    );
+    here.merge(&package, Some(MergeSide::Ours));
+    assert_eq!(here.titles(), ["秋夜集", "渡口"]);
+
+    let again = here.preview(&package);
+    assert_eq!(again.preview.conflicts, 0);
+    assert!(!again.changes, "{:?}", again.preview.lines);
+    assert!(!here.merge(&package, Some(MergeSide::Theirs)).restarting);
+    assert_eq!(here.titles(), ["秋夜集", "渡口"]);
+    // 以后又改了，也还是不问。
+    here.edit(
+        0,
+        "UPDATE paragraphs SET text = '接着改。' WHERE id = '段0-0'",
+    );
+    assert_eq!(here.preview(&package).preview.conflicts, 0);
 }

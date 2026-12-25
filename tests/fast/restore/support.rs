@@ -13,14 +13,14 @@ use ai7_protocol::{
     message::Area,
     ops::{
         backup::BackupScope,
-        restore::{MergeReport, MergeSide},
+        restore::{MergeChoice, MergeReport, MergeSide},
     },
 };
 use ai7_store::{
     backup::{self, IfDamaged, Scope},
     not_written,
     queue::DataDir,
-    restore::{Merge, Package, Step},
+    restore::{BookWork, Merge, Package, Step},
     shelf::Shelf,
 };
 
@@ -31,7 +31,38 @@ pub const BOOKS: [&str; 3] = [
 ];
 
 pub fn book(at: usize) -> BookId {
-    BOOKS[at].parse().unwrap()
+    format!("00000000-0000-4000-8000-{:012}", at + 1)
+        .parse()
+        .unwrap()
+}
+
+/// 服务合并时也这样给。
+pub const WORK: BookWork = BookWork {
+    keep_text: ai7_manuscript::books::keep_text,
+    recheck: ai7_marks::recheck,
+};
+
+/// 测试里写短号，库里要真的编号：`'段0-1'` 是第 0 本书的第 1 段，`'稿0'`、`'章3'`、`'标2'`、`'决1'` 也一样。
+/// 只认引号里正好是短号的，文字里的不动。
+pub fn real(sql: &str) -> String {
+    let full = |token: &str| {
+        let first = token.chars().next()?;
+        let kind = "段稿章标决".chars().position(|kind| kind == first)?;
+        let numbers = &token[first.len_utf8()..];
+        let (book, nth) = numbers.split_once('-').unwrap_or(("0", numbers));
+        let (book, nth): (u32, u32) = (book.parse().ok()?, nth.parse().ok()?);
+        Some(format!("00000000-0000-4000-8{kind}00-{book:04}{nth:08}"))
+    };
+    let parts: Vec<_> = sql
+        .split('\'')
+        .map(|token| full(token).unwrap_or_else(|| token.to_owned()))
+        .collect();
+    parts.join("'")
+}
+
+/// 第 `at` 本书的稿件号。
+pub fn manuscript(at: usize) -> String {
+    real(&format!("'稿{at}'")).replace('\'', "")
 }
 
 pub fn go(_: Step) -> ControlFlow<()> {
@@ -86,6 +117,17 @@ impl Machine {
         self.shelf = Some(shelf(&self.dir, Some(0)));
     }
 
+    /// 放开数据目录，好动里面的文件。
+    pub fn close(&mut self) {
+        self.shelf = None;
+    }
+
+    /// 再占上。本社库打不开也留着，和服务启动时一样，好从备份恢复。
+    pub fn start(&mut self) {
+        let dir = DataDir::lock(&self.dir).unwrap().with_low_water(0);
+        self.shelf = Some(Shelf::open(Arc::new(dir), |_| Ok(())));
+    }
+
     /// 装作磁盘只剩一点点。
     pub fn restart_full(&mut self) {
         self.shelf = None;
@@ -106,10 +148,11 @@ impl Machine {
                 )
             })
             .collect();
-        let fill = format!(
+        let fill = real(&format!(
             "INSERT INTO manuscripts (id, book) VALUES ('稿{at}', '{id}'); {}",
             rows.join(";")
-        );
+        ));
+        let manuscript = manuscript(at);
         self.shelf()
             .create_book(
                 id,
@@ -118,7 +161,7 @@ impl Machine {
                     write
                         .execute(
                             "INSERT INTO books (id, manuscript, title) VALUES (?1, ?2, ?3)",
-                            [&id.to_string(), &format!("稿{at}"), &title],
+                            [&id.to_string(), &manuscript, &title],
                         )
                         .map(drop)
                         .map_err(not_written)
@@ -131,7 +174,7 @@ impl Machine {
 
     /// 改一本书的库，和编辑一样走写队列、版本加一。
     pub fn edit(&self, at: usize, sql: &str) {
-        let (id, sql) = (book(at), sql.to_owned());
+        let (id, sql) = (book(at), real(sql));
         self.shelf()
             .book(id)
             .run(move |write| {
@@ -162,7 +205,7 @@ impl Machine {
             None => self.shelf().library().read().unwrap(),
         };
         reader
-            .prepare(sql)
+            .prepare(&real(sql))
             .unwrap()
             .query_map([], |row| row.get(0))
             .unwrap()
@@ -236,14 +279,41 @@ impl Machine {
     pub fn merge(&mut self, package: &Path, others: Option<MergeSide>) -> MergeReport {
         let opened = self.open(package).unwrap();
         let seen = opened.preview_merge(self.shelf(), &mut go).unwrap();
-        let report = opened
-            .apply_merge(self.shelf(), &seen, &[], others, &mut go)
-            .unwrap();
+        let report = self.apply(&opened, &seen, &[], others).unwrap();
         drop(opened);
         if self.shelf().closed() {
             self.restart();
         }
         report
+    }
+
+    /// 照看过的预览合并，换过整套也不重启。
+    pub fn apply(
+        &self,
+        opened: &Package,
+        seen: &Merge,
+        choices: &[MergeChoice],
+        others: Option<MergeSide>,
+    ) -> Result<MergeReport, ServiceError> {
+        opened.apply_merge(self.shelf(), seen, choices, others, WORK, &mut go)
+    }
+
+    /// 存下的每个版本里依次有哪些段，按存的先后。
+    pub fn version_texts(&self, at: usize) -> Vec<Vec<String>> {
+        let ids = self.in_book(at, "SELECT id FROM versions ORDER BY seq");
+        ids.iter()
+            .map(|id| {
+                self.in_book(
+                    at,
+                    &format!(
+                        "SELECT body.text FROM version_chapters AS chapter
+                         JOIN chapter_list_items AS item ON item.list = chapter.list
+                         JOIN paragraph_contents AS body ON body.hash = item.content
+                         WHERE chapter.version = '{id}' ORDER BY chapter.place, item.place"
+                    ),
+                )
+            })
+            .collect()
     }
 
     /// 换到一半的东西都收干净了没有。

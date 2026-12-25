@@ -13,7 +13,15 @@ import type { RestoredBackup } from "../../generated/RestoredBackup";
 import { useApp } from "../../shell/context";
 import { randomId } from "../../transport/id";
 import { Pages } from "./list";
-import { HERE, keptLine, missingLine, resultLine, WHAT, when } from "./words";
+import {
+  HERE,
+  keptLine,
+  missingLine,
+  NO_UNDO,
+  resultLine,
+  WHAT,
+  when,
+} from "./words";
 
 type Step =
   | { at: "choose" }
@@ -22,7 +30,8 @@ type Step =
   /** 恢复以前再问一遍。 */
   | { at: "confirm"; scope: BackupScope; title?: string }
   | { at: "merge"; merge: MergePreview }
-  | { at: "restored"; result: RestoredBackup }
+  /** `only` 是换下来的只有这一本书，不是整个书库。 */
+  | { at: "restored"; result: RestoredBackup; only: boolean }
   | { at: "merged"; report: MergeReport };
 
 interface Picks {
@@ -111,7 +120,13 @@ export function Package({ onBack }: { onBack: () => void }) {
       const result = await app.client.act({ name: "backup.restore", params });
       for (const id of books) app.release(id);
       app.cache.changed("catalog");
-      setStep({ at: "restored", result });
+      // 现在的书库里没有的书，要整个书库一起换，换下来的就是整个书库。
+      const only =
+        scope.kind === "book" &&
+        preview.books.some(
+          ({ book, here }) => book.id === scope.book && here !== "absent",
+        );
+      setStep({ at: "restored", result, only });
     } catch (caught) {
       app.cache.changed("catalog");
       setStep({ at: "preview" });
@@ -146,7 +161,7 @@ export function Package({ onBack }: { onBack: () => void }) {
         };
         const read = await app.client.read({ name: "merge.books", params });
         for (const one of read!.value.items) {
-          if (["updated", "conflicts"].includes(one.result.result)) {
+          if (["updated", "removed", "conflicts"].includes(one.result.result)) {
             books.push(one.book.id);
           }
         }
@@ -230,7 +245,9 @@ export function Package({ onBack }: { onBack: () => void }) {
       {step.at === "restored" && (
         <>
           <p>恢复好了，{step.result.books} 本书。</p>
-          <p class="ai7-path">{keptLine(step.result.replaced)}</p>
+          <p class="ai7-path">
+            {keptLine(step.result.replaced, step.only ? "这一本书" : "书库")}
+          </p>
           {step.result.restarting && <Restarting />}
         </>
       )}
@@ -256,7 +273,7 @@ function Contents({
   onMerge: () => void;
   onChoose: () => void;
 }) {
-  const { scope, books, missing, only_here } = preview;
+  const { scope, books, missing, only_here, library_unreadable } = preview;
   const whole = scope.kind === "library";
   return (
     <>
@@ -275,6 +292,16 @@ function Contents({
           </ul>
         </div>
       )}
+      {library_unreadable && (
+        <div class="ai7-attention">
+          <p>
+            现在的书库总目录坏了，读不出来，所以没法逐本比，也不能只恢复一本或者合并。
+            {whole
+              ? "可以用这份备份换掉整个书库。"
+              : "请另选一份整个书库的备份。"}
+          </p>
+        </div>
+      )}
       {books.length === 0 ? (
         <p>这份备份包里没有书。</p>
       ) : (
@@ -287,20 +314,25 @@ function Contents({
             </tr>
           </thead>
           <tbody>
-            {books.map(({ book, here }) => (
+            {books.map(({ book, here, removed }) => (
               <tr key={book.id}>
                 <td>《{book.title}》</td>
-                <td>{HERE[here]}</td>
                 <td>
-                  <button
-                    type="button"
-                    aria-label={`只恢复《${book.title}》`}
-                    onClick={() =>
-                      onRestore({ kind: "book", book: book.id }, book.title)
-                    }
-                  >
-                    只恢复这一本
-                  </button>
+                  {library_unreadable ? "没法比" : HERE[here]}
+                  {removed && "，现在在“删掉的书”里"}
+                </td>
+                <td>
+                  {!library_unreadable && (
+                    <button
+                      type="button"
+                      aria-label={`只恢复《${book.title}》`}
+                      onClick={() =>
+                        onRestore({ kind: "book", book: book.id }, book.title)
+                      }
+                    >
+                      只恢复这一本
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -315,9 +347,13 @@ function Contents({
       )}
       {books.length > 0 && (
         <p>
-          <button type="button" class="primary" onClick={onMerge}>
-            合并进现在的书库
-          </button>{" "}
+          {!library_unreadable && (
+            <>
+              <button type="button" class="primary" onClick={onMerge}>
+                合并进现在的书库
+              </button>{" "}
+            </>
+          )}
           {whole && (
             <button type="button" onClick={() => onRestore(scope)}>
               用这份备份换掉整个书库
@@ -354,11 +390,17 @@ function Confirm({
   const brokenThere = preview.missing.flatMap((one) =>
     one.what === "book" ? [`《${one.book.title}》`] : [],
   );
-  const present =
-    scope.kind === "book" &&
-    preview.books.some(
-      ({ book, here }) => book.id === scope.book && here !== "absent",
-    );
+  const one =
+    scope.kind === "book"
+      ? preview.books.find(({ book }) => book.id === scope.book)
+      : undefined;
+  const unreadable = preview.library_unreadable
+    ? []
+    : preview.books.filter(
+        ({ book, here }) =>
+          here === "unreadable" &&
+          (scope.kind === "library" || scope.book === book.id),
+      );
   return (
     <div class="ai7-attention">
       {scope.kind === "library" ? (
@@ -366,6 +408,11 @@ function Confirm({
           <p>
             整个书库会换成备份里的样子。备份以后新加的、改过的，换完就不在书库里了。
           </p>
+          {preview.library_unreadable && (
+            <p>
+              现在的书库总目录读不出来，说不出哪些书只有现在的书库里有。换完以后，备份里没有的书不会列在书库里。
+            </p>
+          )}
           {preview.only_here.length > 0 && (
             <p>
               这些书备份里没有，换完书库里就没有了：
@@ -382,13 +429,25 @@ function Confirm({
       ) : (
         <>
           <p>《{title}》会换成备份里的样子，别的书不动。</p>
-          {present && <p>书名、作者、责编和书系还用现在的。</p>}
+          {one?.removed ? (
+            <p>它现在在“删掉的书”里，恢复以后会回到书库。</p>
+          ) : (
+            one &&
+            one.here !== "absent" && <p>书名、作者、责编和书系还用现在的。</p>
+          )}
         </>
       )}
       {newer.length > 0 && (
         <p>
           注意：{newer.map(({ book }) => `《${book.title}》`).join("")}
           在现在的书库里有备份以后的改动。想两边都留着，请改用“合并进现在的书库”。
+        </p>
+      )}
+      {unreadable.length > 0 && (
+        <p>
+          现在书库里的
+          {unreadable.map(({ book }) => `《${book.title}》`).join("")}
+          读不出来，不知道备份以后有没有改过。
         </p>
       )}
       <p>换之前会先把现在的内容另存一份。</p>
@@ -516,6 +575,11 @@ function Merge({
                       <span class="ai7-side-text">{one[side] ?? "删掉了"}</span>
                     </label>
                   ))}
+                  {one.what === "text" && !one.record.includes("/") && (
+                    <p>
+                      两边都动过这本书的正文，又不能一段对一段地比，所以整本选一边。没选上的正文会存成这本书的一个版本；批注和修改建议只留选中那一边的。
+                    </p>
+                  )}
                 </fieldset>
               ))
             }
@@ -523,7 +587,7 @@ function Merge({
           {!ready && <p>已经选了 {chosen} 处。</p>}
         </>
       )}
-      <p>合并之前会先把现在的内容另存一份。</p>
+      <p>合并之前会先把现在的内容另存一份。{NO_UNDO}</p>
       <button type="button" class="primary" disabled={!ready} onClick={onApply}>
         开始合并
       </button>{" "}
@@ -543,7 +607,8 @@ function Report({ report }: { report: MergeReport }) {
     <>
       <p>合并好了。</p>
       <Lines lines={report.lines} />
-      <p class="ai7-path">{keptLine(report.replaced)}</p>
+      <p>{NO_UNDO}</p>
+      <p class="ai7-path">{keptLine(report.replaced, "书库")}</p>
       {report.restarting && <Restarting />}
     </>
   );
