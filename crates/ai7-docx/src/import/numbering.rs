@@ -115,6 +115,23 @@ impl Numbering {
         Ok(numbering)
     }
 
+    /// 这里本来显示什么，不往下数。
+    pub(super) fn peek(&mut self, number: &str, level: u32) -> Option<String> {
+        let list = self.numbers.get(number)?.list.clone();
+        let restart = (number.to_string(), (level as usize).min(8));
+        let counts = self.counts.get(&list).copied();
+        let restarted = self.restarted.contains(&restart);
+        let label = self.next(number, level);
+        match counts {
+            Some(counts) => self.counts.insert(list, counts),
+            None => self.counts.remove(&list),
+        };
+        if !restarted {
+            self.restarted.remove(&restart);
+        }
+        label
+    }
+
     /// 下一个带编号的段落显示什么。
     pub(super) fn next(&mut self, number: &str, level: u32) -> Option<String> {
         let found = self.numbers.get(number)?;

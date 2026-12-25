@@ -30,6 +30,8 @@ enum Keep {
 #[derive(Default)]
 struct Source {
     text: String,
+    /// 一个 `w:p` 一条，和读出来的段落一一对应。
+    paragraphs: Vec<String>,
     /// 整个跳过的几样里有字的，回执里要有这一类。
     left_out: Vec<What>,
 }
@@ -42,6 +44,14 @@ fn read(xml: &str, keep: Keep, found: &mut Source) {
     loop {
         let event = reader.read_event().unwrap();
         let inside = |name: &str| around.iter().any(|one| one == name);
+        // 文本框和兼容备份里的段落不算稿件的段落。
+        let counted = !inside("w:txbxContent") && !inside("mc:Fallback");
+        if let Event::Start(tag) | Event::Empty(tag) = &event {
+            // 分隔线那两条注不进稿件。
+            if tag.name().as_ref() == "w:p" && counted && !inside("separator") {
+                found.paragraphs.push(String::new());
+            }
+        }
         let wanted = match keep {
             Keep::Clean => !inside("w:del") && !inside("w:moveFrom"),
             Keep::Original => !inside("w:ins") && !inside("w:moveTo"),
@@ -59,7 +69,12 @@ fn read(xml: &str, keep: Keep, found: &mut Source) {
         let mut say = |words: &str| match skipped {
             _ if inside("mc:Fallback") => {}
             Some((_, what)) => found.left_out.push(what),
-            None if wanted => found.text.push_str(words),
+            None if wanted => {
+                found.text.push_str(words);
+                if let Some(paragraph) = found.paragraphs.last_mut() {
+                    paragraph.push_str(words);
+                }
+            }
             None => {}
         };
         let text_here = matches!(
@@ -67,7 +82,12 @@ fn read(xml: &str, keep: Keep, found: &mut Source) {
             Some("w:t" | "w:delText" | "m:t")
         );
         match event {
-            Event::Start(tag) => around.push(tag.name().as_ref().to_string()),
+            Event::Start(tag) => {
+                let name = tag.name().as_ref().to_string();
+                let separator = matches!(&*name, "w:footnote" | "w:endnote")
+                    && tag.try_get_attribute("w:type").unwrap().is_some();
+                around.push(if separator { "separator".into() } else { name });
+            }
             Event::End(_) => {
                 around.pop();
             }
@@ -115,7 +135,9 @@ fn source(file: &[u8], keep: Keep) -> Source {
         }
     }
     // 拆开写的字在稿件里合成一个。样例里只有这一对。
-    found.text = found.text.replace("e\u{301}", "é");
+    for text in found.paragraphs.iter_mut().chain([&mut found.text]) {
+        *text = text.replace("e\u{301}", "é");
+    }
     found
 }
 
@@ -124,15 +146,24 @@ fn stored(paragraphs: &[Laid]) -> String {
     let mut text = String::new();
     let mut end = 0;
     for laid in paragraphs {
+        let length = laid.text.encode_utf16().count();
+        assert!(length <= 8000, "一段 {length} 个码元，超过上限");
         if laid.place.piece > 1 && laid.place.starts_at == end + 1 {
             text.push('\n');
         }
-        let length = laid.text.encode_utf16().count();
-        assert!(length <= 8000, "一段 {length} 个码元，超过上限");
         text.push_str(&laid.text);
-        end = laid.place.starts_at + laid.text.encode_utf16().count() as u32;
+        end = laid.place.starts_at + length as u32;
     }
     text
+}
+
+/// 逐段对：稿件里的每一段（切开的几截算一段）正是它来自的那几个 `w:p` 里的字。
+fn each_paragraph(name: &str, paragraphs: &[Laid], source: &[String]) {
+    for group in paragraphs.chunk_by(|one, two| two.place.piece > 1 && one.from == two.from) {
+        let from = group[0].from.iter();
+        let want: String = from.map(|&at| &*source[at]).collect();
+        assert_eq!(stored(group), want, "{name}：第 {:?} 段", group[0].from);
+    }
 }
 
 fn check(name: &str, file: &[u8]) {
@@ -146,10 +177,14 @@ fn check(name: &str, file: &[u8]) {
     }
     let into = preview.manuscript(RevisionChoice::IntoText);
     assert_eq!(stored(&into.paragraphs), clean.text, "{name}：并入正文");
+    let count = preview.document().paragraphs.len();
+    assert_eq!(clean.paragraphs.len(), count, "{name}：段数");
+    each_paragraph(name, &into.paragraphs, &clean.paragraphs);
 
     let marked = preview.manuscript(RevisionChoice::AsMarks);
-    let original = source(file, Keep::Original).text;
-    assert_eq!(stored(&marked.paragraphs), original, "{name}：底稿");
+    let original = source(file, Keep::Original);
+    assert_eq!(stored(&marked.paragraphs), original.text, "{name}：底稿");
+    each_paragraph(name, &marked.paragraphs, &original.paragraphs);
     let replaced = marked.suggestions.iter().map(|one| &*one.replacement);
     let inserted = source(file, Keep::Inserted).text;
     assert_eq!(replaced.collect::<String>(), inserted, "{name}：建议里的字");
@@ -218,32 +253,64 @@ fn revised_paragraphs_keep_every_character() {
     let inserted = |text: &str| format!("<w:ins w:id=\"1\" w:author=\"甲\">{}</w:ins>", run(text));
     let new = "<w:pPr><w:rPr><w:ins w:id=\"2\" w:author=\"甲\"/></w:rPr></w:pPr>";
     let p = |inner: String| format!("<w:p>{inner}</w:p>");
+    // 除了字不少，还逐段对：底稿是哪几段，每一处改动挂在哪一段的哪里。
+    let exactly = |name: &str, body: String, paragraphs: &[&str], changes: &[Change]| {
+        let file = docx(&body);
+        check(name, &file);
+        let preview = import::open(name, &file).unwrap();
+        let marked = preview.manuscript(RevisionChoice::AsMarks);
+        let texts: Vec<_> = marked.paragraphs.iter().map(|one| &*one.text).collect();
+        assert!(texts == paragraphs, "{name}：分段不对");
+        let found: Vec<_> = marked
+            .suggestions
+            .iter()
+            .map(|one| (one.paragraph, one.start, &*one.quote, &*one.replacement))
+            .collect();
+        assert_eq!(found, changes, "{name}");
+    };
     // 没改过段落标记的整段插入；一段后面接连加两段；从中间敲回车又打字。
-    check(
+    exactly(
         "整段插入",
-        &docx(&(p(run("甲")) + &p(inserted("补写的一段")))),
+        p(run("甲")) + &p(inserted("补写的一段")),
+        &["甲", ""],
+        &[(1, 0, "", "补写的一段")],
     );
     let added = p(format!("{new}{}", run("甲")))
         + &p(format!("{new}{}", inserted("新一段")))
         + &p(inserted("新二段"));
-    check("接连加段", &docx(&added));
+    exactly(
+        "接连加段",
+        added,
+        &["甲", "", ""],
+        &[(1, 0, "", "新一段"), (2, 0, "", "新二段")],
+    );
     let split = p(format!("{new}{}", run("甲乙")))
         + &p(format!("{new}{}", inserted("新")))
         + &p(run("丙丁"));
-    check("拆段", &docx(&split));
+    exactly("拆段", split, &["甲乙丙丁"], &[(0, 2, "", "新")]);
     // 正好在切口那个软回车上的插入和删除。
-    let around = |middle: &str| {
-        p(format!(
-            "{}{middle}{}",
-            run(&"甲".repeat(5000)),
-            run(&"乙".repeat(5000))
-        ))
-    };
+    let (first, second) = ("甲".repeat(5000), "乙".repeat(5000));
+    let around = |middle: &str| p(format!("{}{middle}{}", run(&first), run(&second)));
     let at_return = format!("{}<w:r><w:br/></w:r>", inserted("插入"));
-    check("切口插入", &docx(&around(&at_return)));
+    exactly(
+        "切口插入",
+        around(&at_return),
+        &[&first, &second],
+        &[(0, 5000, "", "插入")],
+    );
+    // 删掉的回车不能在它身上切：第一段要带着它。
     let gone = "<w:del w:id=\"3\" w:author=\"甲\"><w:r><w:br/></w:r></w:del>";
-    check("切口删除", &docx(&around(gone)));
+    let head = format!("{first}\n");
+    exactly(
+        "切口删除",
+        around(gone),
+        &[&head, &second],
+        &[(0, 5000, "\n", "")],
+    );
 }
+
+/// 一处建议：第几段、从哪里起、原来的字、改成的字。
+type Change = (usize, u32, &'static str, &'static str);
 
 #[test]
 fn split_long_paragraphs_keep_every_character() {

@@ -83,18 +83,26 @@ impl Document {
             }
         }
         all.extend(open);
-        // 只有自动编号、没打字的标题（如只写“第%1章”的一级标题）照样是一段，不然那一章就没了。
+        // 只有自动编号、没打字的标题照样是一段，不然那一章就没了：套了标题样式的，
+        // 和编号本身就是章名的（“第%1章”）。
         all.retain(|laid| {
-            !laid.text.is_empty()
-                || !laid.anchors.is_empty()
-                || laid.level > 0
-                    && laid
-                        .from
-                        .iter()
-                        .any(|&at| self.paragraphs[at].numbering.is_some())
+            let numbered = |&at: &usize| {
+                let paragraph = &self.paragraphs[at];
+                let number = paragraph.numbering.as_deref();
+                view.keeps(paragraph.mark)
+                    && number.is_some_and(|number| laid.level > 0 || names_a_chapter(number))
+            };
+            !laid.text.is_empty() || !laid.anchors.is_empty() || laid.from.iter().any(numbered)
         });
         all
     }
+}
+
+/// 这个编号写出来像不像章名：“第一章”“第3回”“卷二”。
+fn names_a_chapter(number: &str) -> bool {
+    let number = number.trim();
+    number.starts_with('卷')
+        || number.starts_with('第') && number.contains(['章', '回', '节', '卷', '部', '篇'])
 }
 
 impl Laid {

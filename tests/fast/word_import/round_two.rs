@@ -17,7 +17,7 @@ const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/20
 const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// 按部件名拼一份 docx。`parts` 里的是正文以外的部件：名字和根元素里面的东西。
-fn package(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
+pub(super) fn package(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let mut put = |name: &str, content: &str| {
         zip.start_file(name, SimpleFileOptions::default()).unwrap();
@@ -44,11 +44,11 @@ fn package(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
-fn read(body: &str, parts: &[(&str, &str)]) -> Preview {
+pub(super) fn read(body: &str, parts: &[(&str, &str)]) -> Preview {
     import::open("x.docx", &package(body, parts)).unwrap()
 }
 
-fn run(text: &str) -> String {
+pub(super) fn run(text: &str) -> String {
     format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
 }
 

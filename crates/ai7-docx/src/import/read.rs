@@ -20,22 +20,15 @@ use crate::model::{
 const MAX_PARAGRAPHS: usize = 500_000;
 /// 下面几样是照原件一比一读进来、却会成倍写出去的，各有上限。超了整份不导，不截字。
 const MAX_NUMBERING: usize = 16 << 20;
-/// 修订和批注的署名最长多少个字。
+/// 署名、编号、样式名这些最长多少个字。
 pub(super) const MAX_NAME: usize = 255;
-/// 批注一段挂一条。一共最多多少条、连同引的原文和批注内容最多多少字节。
-const MAX_NOTE_PARTS: usize = 200_000;
+/// 批注跨几段就要挂几条，每条抄一遍内容。铺开以后最多占这么多内存；每条另算本身的开销。
+/// 两万段的书，十条从头盖到尾的批注约占一百兆。
 const MAX_NOTE_BYTES: usize = 256 << 20;
+const NOTE_ENTRY: usize = 256;
 
-/// 署名和批注铺开以后的大小。
+/// 批注铺开以后的大小。文件里带来的单个值在 `xml` 里限过长度。
 fn within_limits(document: &Document) -> Result<(), ImportRefused> {
-    let authors = document.revisions.iter().map(|one| &one.author);
-    let authors = authors.chain(document.comments.iter().map(|one| &one.author));
-    if authors
-        .flatten()
-        .any(|name| name.chars().count() > MAX_NAME)
-    {
-        return Err(ImportRefused::TooMuch);
-    }
     // 累计到每一段为止：要挂几段（长段会再切开）、一共多少字节。
     let mut parts = vec![0];
     let mut bytes = vec![0];
@@ -56,7 +49,7 @@ fn within_limits(document: &Document) -> Result<(), ImportRefused> {
         parts.push(parts[at] + 1 + length / 8000);
         bytes.push(bytes[at] + length);
     }
-    let (mut all_parts, mut all_bytes) = (0_usize, 0_usize);
+    let mut all = 0_usize;
     for (comment, (start, end)) in document.comments.iter().zip(starts.into_iter().zip(ends)) {
         let (spread, quoted) = match (start, end) {
             (Some(start), Some(end)) if start <= end => {
@@ -64,10 +57,11 @@ fn within_limits(document: &Document) -> Result<(), ImportRefused> {
             }
             _ => (1, 0),
         };
-        all_parts = all_parts.saturating_add(spread);
-        let body = comment.text.len().saturating_mul(spread);
-        all_bytes = all_bytes.saturating_add(body).saturating_add(quoted);
-        if all_parts > MAX_NOTE_PARTS || all_bytes > MAX_NOTE_BYTES {
+        let each = NOTE_ENTRY + comment.text.len();
+        all = all
+            .saturating_add(each.saturating_mul(spread))
+            .saturating_add(quoted);
+        if all > MAX_NOTE_BYTES {
             return Err(ImportRefused::TooMuch);
         }
     }
@@ -533,12 +527,16 @@ impl Reader {
             .or(context.paragraph.props.num.clone())
             .filter(|number| number != "0")
             .and_then(|number| {
-                // 段落标记删掉的，采纳以后并到后一段里，不占一个号。
-                if mark.deleted.is_some() {
-                    return None;
-                }
                 let at = direct.level.or(context.paragraph.props.level);
-                self.numbering.next(&number, at.unwrap_or(0))
+                let at = at.unwrap_or(0);
+                // 段落标记删掉的，采纳以后并到后一段里，不占一个号。只有编号的，删掉以前
+                // 显示的那个号记下来，不然删了什么看不出来。
+                if mark.deleted.is_some() {
+                    let typed = line.content.iter();
+                    let empty = !typed.into_iter().any(|one| matches!(one, Inline::Text(_)));
+                    return empty.then(|| self.numbering.peek(&number, at)).flatten();
+                }
+                self.numbering.next(&number, at)
             });
         if let Some(label) = &numbering {
             self.find(What::Numbering, How::Kept);
