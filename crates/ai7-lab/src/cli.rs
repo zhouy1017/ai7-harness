@@ -21,7 +21,7 @@ use crate::{
     report::{self, Plan, RunResult, Scope, Sides},
     run::{self, Extras, PoolEntry},
     score::{Finding, Judgments, candidate, score},
-    update,
+    standard, update,
 };
 
 const USAGE: &str = "子命令：
@@ -30,13 +30,15 @@ const USAGE: &str = "子命令：
   key-status --slot              只回报有、没有、不可用；登记用 tools/enroll-dev-credential.mjs
   plan     --plan                打印计划指纹
   forecast --recipe --manuscripts --work [--rules] [--skills]   不外发，数一遍要发多少次、多少字
-  run      --recipe --group --plan --manuscripts --work --out [--repeats 3] [--rules] [--skills] [--from result.json] [通道]
+  run      --recipe --group --plan --manuscripts --work --out [--repeats 3] [--rules] [--skills] [--standards] [--from result.json] [通道]
   report   --result --manuscripts --out [--judgments]
   compare  --pair a.json,b.json（可多次） --manuscripts --out [--judgments] [--scope cross|local]
-  pool     --result（可多次） --manuscripts --work [--judgments] [--limit 每组抽几条]
-  known    --manuscripts --work [--each 30]   出一份答案已知的待判小样，验裁判用
+  pool     --result（可多次） --manuscripts --work [--judgments] [--standards] [--limit 每组抽几条]
+  known    --manuscripts --work [--each 30] [--standards]   出一份答案已知的待判小样，验裁判用
   agree    --judgments --gold --plan --work --out   裁判和标准答案合不合
   judge    --pool --plan --work [通道]
+  standard --group --plan --books 书目.json --manuscripts --work --out [通道]   开工前判断每本书的审阅标准，写 standards.json
+  standard-compare --without 细查3000.json --with 带标准.json --standards --manuscripts --out [--judgments]
   update   --group --plan --pairs 目录 --work --out [--repeats 3] [通道]
   capacity --group --plan --manuscripts --sizes 100000,300000 --work --out [通道]
   client   --group --plan --manuscripts --sizes … --work --out [通道]   官方客户端四条
@@ -143,6 +145,12 @@ impl Args {
         }
     }
 
+    /// 每本书的审阅标准，没给就是空的。
+    pub(crate) fn standards(&self) -> Result<BTreeMap<String, String>> {
+        let path = self.all("standards").last();
+        path.map_or_else(|| Ok(BTreeMap::new()), |path| standard::read(path))
+    }
+
     fn extras(&self) -> Result<Extras> {
         let read = |name| {
             self.all(name)
@@ -154,6 +162,7 @@ impl Args {
             rules: read("rules")?.unwrap_or_default(),
             skills: read("skills")?.unwrap_or_default(),
             given: None,
+            standards: self.standards()?,
         })
     }
 }
@@ -347,7 +356,7 @@ fn read_pairs(path: &str) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-fn judgments(args: &Args) -> Result<Judgments> {
+pub(crate) fn judgments(args: &Args) -> Result<Judgments> {
     let mut out = Judgments::new();
     for path in args.all("judgments") {
         let text = fs::read_to_string(path).map_err(|error| Error::io("读裁判结论", &error))?;
@@ -358,7 +367,7 @@ fn judgments(args: &Args) -> Result<Judgments> {
 }
 
 /// 配方要在计划里写过才许跑。
-fn planned(plan: &Plan, recipe: &str) -> Result<()> {
+pub(crate) fn planned(plan: &Plan, recipe: &str) -> Result<()> {
     if plan.recipes.iter().any(|one| one == recipe) {
         Ok(())
     } else {
@@ -441,7 +450,13 @@ pub(crate) fn described(item: &crate::materials::Item) -> String {
     )
 }
 
-fn entry(materials: &Materials, id: String, finding: &Finding, known: Option<String>) -> PoolEntry {
+fn entry(
+    materials: &Materials,
+    standards: &BTreeMap<String, String>,
+    id: String,
+    finding: &Finding,
+    known: Option<String>,
+) -> PoolEntry {
     let key = (finding.book.clone(), finding.variant.clone());
     let paragraphs = materials.books.get(&key);
     let text = |at: usize| {
@@ -460,6 +475,7 @@ fn entry(materials: &Materials, id: String, finding: &Finding, known: Option<Str
         replacement: finding.replacement.clone(),
         category: finding.category.clone(),
         known,
+        standard: standards.get(&finding.book).cloned().unwrap_or_default(),
     }
 }
 
@@ -468,6 +484,7 @@ fn entry(materials: &Materials, id: String, finding: &Finding, known: Option<Str
 fn pool_command(args: &Args) -> Result<()> {
     let materials = args.materials()?;
     let said = judgments(args)?;
+    let standards = args.standards()?;
     let limit: usize = args.number("limit", usize::MAX)?;
     let mut entries = BTreeMap::new();
     for path in args.all("result") {
@@ -477,7 +494,10 @@ fn pool_command(args: &Args) -> Result<()> {
         for one in &result.repeats {
             let scored = score(&materials.items, &one.findings, &said);
             let mut add = |id: String, finding: &Finding, known: Option<String>| {
-                entries.insert(id.clone(), entry(&materials, id, finding, known));
+                entries.insert(
+                    id.clone(),
+                    entry(&materials, &standards, id, finding, known),
+                );
             };
             for finding in &one.findings {
                 for (_, item) in scored.candidates.iter().filter(|(f, _)| *f == finding.id) {
@@ -496,7 +516,10 @@ fn pool_command(args: &Args) -> Result<()> {
         }
         for (id, finding) in waiting.into_iter().take(limit) {
             if !said.contains_key(&format!("pool:{id}")) {
-                entries.insert(id.clone(), entry(&materials, id, &finding, None));
+                entries.insert(
+                    id.clone(),
+                    entry(&materials, &standards, id, &finding, None),
+                );
             }
         }
     }
@@ -778,6 +801,8 @@ async fn dispatch(words: Vec<String>, vault: &Vault) -> Result<()> {
         "pool" => pool_command(&args),
         "materials" => materials_command(&args),
         "judge" => judge_command(&args, vault).await,
+        "standard" => standard::determine_command(&args, vault).await,
+        "standard-compare" => standard::compare_command(&args),
         "update" => update_command(&args, vault).await,
         "repeats" => {
             let report = repeats::run(&args.work()?).await?;

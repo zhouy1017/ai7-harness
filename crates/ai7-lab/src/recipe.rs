@@ -30,6 +30,8 @@ prompts![
     "update_changes",
     "update_reread",
     "judge",
+    "determine_standard",
+    "standard_use",
     "draft_ours",
     "draft_native",
     "deliver_edit",
@@ -59,6 +61,8 @@ pub enum Unit {
     Update,
     /// 只用于裁判待判池。
     Judge,
+    /// 只用于开工前判断审阅标准。
+    Standard,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -76,7 +80,7 @@ pub struct Step {
     /// 带上账本（章记录和事实）。
     #[serde(default)]
     pub ledger: bool,
-    /// 每次附带 `rules` 或 `skills`。
+    /// 每次附带 `rules`、`skills` 或 `standard`（这本书的审阅标准）。
     #[serde(default)]
     pub attach: String,
     /// 每次最多附带几条，多出的另分一批。

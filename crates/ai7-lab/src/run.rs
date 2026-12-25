@@ -18,6 +18,9 @@ use crate::{
     score::{Finding, Judgments},
 };
 
+/// 带着审阅标准审的，拿不准是当时的写法还是错字就写这个。
+pub const CHECK_SOURCE: &str = "待对底本";
+
 /// 规则和检查技能：(编号, 正文)。
 #[derive(Default)]
 pub struct Extras {
@@ -25,6 +28,8 @@ pub struct Extras {
     pub skills: Vec<(String, String)>,
     /// 加票的试验接着这些发现往下问，不重读一遍正文。
     pub given: Option<Vec<Finding>>,
+    /// 每本书的审阅标准，已经写成给模型看的样子。
+    pub standards: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, serde::Serialize, Deserialize)]
@@ -235,7 +240,8 @@ impl Book<'_> {
             } else {
                 raw.category.clone()
             },
-            must_fix: raw.action != "提醒",
+            must_fix: raw.action != "提醒" && raw.action != CHECK_SOURCE,
+            check_source: raw.action == CHECK_SOURCE,
             unsure: raw.confidence == "低",
             confidence: if ["高", "中", "低"].contains(&raw.confidence.as_str()) {
                 raw.confidence.clone()
@@ -432,7 +438,19 @@ async fn window_step(
         "skills" => &extras.skills,
         _ => &[],
     };
-    if !step.attach.is_empty() && attached.is_empty() {
+    let standard = if step.attach == "standard" {
+        let held = extras.standards.get(book.book).ok_or_else(|| {
+            crate::Error::new(
+                "LAB_NO_STANDARD",
+                format!("{} 还没有定审阅标准", book.book),
+                "先跑 standard，再用 --standards 给它写出的文件",
+            )
+        })?;
+        format!("{held}\n{}\n", prompt("standard_use")?.trim())
+    } else {
+        String::new()
+    };
+    if !step.attach.is_empty() && standard.is_empty() && attached.is_empty() {
         return Err(crate::Error::new(
             "LAB_NO_ATTACHMENT",
             "这个配方要带规则或检查项，没有给",
@@ -450,7 +468,7 @@ async fn window_step(
     for (i, range) in book.chunks(step.size).into_iter().enumerate() {
         let body = numbered(book.paragraphs, range);
         for (b, group) in groups.iter().enumerate() {
-            let mut text = ledger.clone().unwrap_or_default();
+            let mut text = standard.clone() + ledger.as_deref().unwrap_or_default();
             if step.carry && !handover.is_empty() {
                 text += &format!("【交接单】\n{handover}\n");
             }
@@ -806,11 +824,11 @@ pub async fn run_once(
                     verify_step(engine, &book, materials, step, &tag, state, out).await?;
                 }
                 Unit::Unsure => unsure_step(engine, &book, step, &tag, state, out).await?,
-                Unit::Update | Unit::Judge => {
+                Unit::Update | Unit::Judge | Unit::Standard => {
                     return Err(crate::Error::new(
                         "LAB_WRONG_COMMAND",
                         "这个配方不能用 run 跑",
-                        "改用 update 或 judge 子命令",
+                        "改用 update、judge 或 standard 子命令",
                     ));
                 }
             }
@@ -835,6 +853,9 @@ pub struct PoolEntry {
     /// 配到了埋错，问“是不是这处”。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known: Option<String>,
+    /// 这本书的审阅标准。一次请求里相同的只写一遍。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub standard: String,
 }
 
 /// 裁判结论的键：是否同一处和待判归类是两回事，分开存。
@@ -853,31 +874,41 @@ pub async fn judge(engine: &mut Engine, pool: &[PoolEntry]) -> Result<Judgments>
     let mut out = RunOutput::default();
     let mut said = Judgments::new();
     for (i, group) in pool.chunks(20).enumerate() {
-        let text: String = group
+        // 标准列在开头，条目只写用哪一份。
+        let mut standards: Vec<&str> = group.iter().map(|one| one.standard.as_str()).collect();
+        standards.sort_unstable();
+        standards.dedup();
+        standards.retain(|one| !one.is_empty());
+        let mut text: String = standards
             .iter()
-            .map(|one| {
-                let known = one
-                    .known
-                    .as_ref()
-                    .map_or(String::new(), |known| format!("已知的错：{known}\n"));
-                let line = |name: &str, text: &str| {
-                    if text.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{name}：{text}\n")
-                    }
-                };
-                format!(
-                    "编号：{}\n原文段落：{}\n{}意见指向：{}（类别 {}）\n{}{known}\n",
-                    one.id,
-                    one.paragraph_text,
-                    line("与之矛盾的另一段", &one.other_text),
-                    one.quote,
-                    one.category,
-                    line("建议改为", &one.replacement),
-                )
-            })
+            .enumerate()
+            .map(|(n, one)| format!("【标准 {}】\n{one}\n", n + 1))
             .collect();
+        let entries = group.iter().map(|one| {
+            let at = standards.iter().position(|held| *held == one.standard);
+            let which = at.map_or(String::new(), |n| format!("适用标准：{}\n", n + 1));
+            let known = one
+                .known
+                .as_ref()
+                .map_or(String::new(), |known| format!("已知的错：{known}\n"));
+            let line = |name: &str, text: &str| {
+                if text.is_empty() {
+                    String::new()
+                } else {
+                    format!("{name}：{text}\n")
+                }
+            };
+            format!(
+                "编号：{}\n{which}原文段落：{}\n{}意见指向：{}（类别 {}）\n{}{known}\n",
+                one.id,
+                one.paragraph_text,
+                line("与之矛盾的另一段", &one.other_text),
+                one.quote,
+                one.category,
+                line("建议改为", &one.replacement),
+            )
+        });
+        text.extend(entries);
         let one = job(step, format!("judge.{i}"), text.clone(), vec![text])?;
         let Some(answered) = ask(engine, one, "判定", &mut out).await? else {
             continue;

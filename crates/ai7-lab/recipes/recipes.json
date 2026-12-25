@@ -444,5 +444,29 @@
         "size": 500000
       }
     ]
+  },
+  {
+    "id": "determine-standard",
+    "version": 1,
+    "about": "开工前判断这本书该用什么审阅标准",
+    "steps": [
+      {
+        "unit": "standard",
+        "prompt": "determine_standard"
+      }
+    ]
+  },
+  {
+    "id": "proofread-standard",
+    "version": 1,
+    "about": "细查，每块 3000 字，带这本书的审阅标准",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000,
+        "attach": "standard"
+      }
+    ]
   }
 ]

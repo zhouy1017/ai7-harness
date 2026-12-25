@@ -419,6 +419,7 @@ fn drawn<'a>(items: impl Iterator<Item = &'a Item>, count: usize) -> Vec<&'a Ite
 fn known(
     items: &[Item],
     books: &crate::materials::Materials,
+    standards: &BTreeMap<String, String>,
     each: usize,
 ) -> (Vec<PoolEntry>, Judgments) {
     let planted = || {
@@ -447,6 +448,7 @@ fn known(
                 replacement: String::new(),
                 category: String::new(),
                 known: against.map(described),
+                standard: standards.get(&item.book).cloned().unwrap_or_default(),
             },
         );
     };
@@ -475,7 +477,12 @@ fn known(
 pub(crate) fn known_command(args: &Args) -> Result<()> {
     let materials = args.materials()?;
     let work = args.work()?;
-    let (pool, gold) = known(&materials.items, &materials, args.number("each", 30)?);
+    let (pool, gold) = known(
+        &materials.items,
+        &materials,
+        &args.standards()?,
+        args.number("each", 30)?,
+    );
     report::save(&work.join("known-pool.json"), &pool)?;
     report::save(&work.join("known-gold.json"), &gold)
 }
@@ -654,7 +661,7 @@ mod tests {
         fs::write(dir.join("own-x-v1.txt"), text).unwrap();
         fs::write(dir.join("own-x-v1.answers.json"), answers.to_string()).unwrap();
         let materials = Materials::load(&dir).unwrap();
-        let (pool, gold) = known(&materials.items, &materials, 1);
+        let (pool, gold) = known(&materials.items, &materials, &BTreeMap::new(), 1);
         assert_eq!(pool.len(), gold.len());
         for one in &pool {
             let asked = gold.contains_key(&one.id) && one.known.is_some();
