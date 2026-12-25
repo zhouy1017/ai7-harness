@@ -17,7 +17,7 @@ use ai7_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use read::{Counts, Filter, counts, decisions, get, page, replies};
+pub use read::{Counts, Filter, before, counts, decisions, get, page, replies};
 pub use write::{add, change, recheck};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
