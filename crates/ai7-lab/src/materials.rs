@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    ops::Range,
     path::Path,
 };
 
@@ -49,6 +50,10 @@ pub struct Materials {
     pub items: Vec<Item>,
     /// (底稿, 版本) 到段落。
     pub books: BTreeMap<(String, String), Vec<String>>,
+    /// 每份稿件读哪几段。平时是整本，[`Materials::narrowed`] 以后只剩几章。
+    pub spans: BTreeMap<(String, String), Vec<Range<usize>>>,
+    /// 每份稿件各章的起始段。
+    chapters: BTreeMap<(String, String), Vec<usize>>,
     /// 全部答案文件的指纹。两次试验指纹不同就不能配对比。
     pub list_digest: String,
 }
@@ -232,6 +237,7 @@ impl Materials {
         answers.sort();
         let mut items = Vec::new();
         let mut books = BTreeMap::new();
+        let (mut spans, mut chapters) = (BTreeMap::new(), BTreeMap::new());
         let mut seen = BTreeSet::new();
         let mut everything = String::new();
         for path in answers {
@@ -258,7 +264,19 @@ impl Materials {
                     items.push(one);
                 }
             }
-            books.insert((book, variant), paragraphs);
+            let starts = value[f::CHAPTERS]
+                .as_array()
+                .ok_or_else(|| bad(format!("{book}-{variant} 缺字段 {}", f::CHAPTERS)))?
+                .iter()
+                .map(|one| Ok(number(one, "章", f::PARA)? as usize))
+                .collect::<Result<Vec<_>>>()?;
+            if !starts.is_sorted() || starts.last().is_some_and(|last| *last >= paragraphs.len()) {
+                return Err(bad(format!("{book}-{variant} 的章起始段不对")));
+            }
+            let key = (book, variant);
+            spans.insert(key.clone(), std::iter::once(0..paragraphs.len()).collect());
+            chapters.insert(key.clone(), starts);
+            books.insert(key, paragraphs);
             everything += &written;
         }
         if items.is_empty() {
@@ -267,8 +285,45 @@ impl Materials {
         Ok(Self {
             items,
             books,
+            spans,
+            chapters,
             list_digest: crate::digest(&everything),
         })
+    }
+
+    /// 只留有章内埋错的章，给细查用：别的章里只会多出误报，不值得花钱。
+    /// 清单跟着变，所以指纹也变，不能和整本的结果配对比。
+    pub fn narrowed(mut self) -> Self {
+        let kept: BTreeSet<(String, String, u32)> = self
+            .items
+            .iter()
+            .filter(|i| !i.trap && !i.cross)
+            .map(|i| (i.book.clone(), i.variant.clone(), i.chapter))
+            .collect();
+        let inside = |key: &(String, String), chapter: u32| {
+            kept.contains(&(key.0.clone(), key.1.clone(), chapter))
+        };
+        self.items
+            .retain(|i| !i.cross && inside(&(i.book.clone(), i.variant.clone()), i.chapter));
+        for (key, spans) in &mut self.spans {
+            let starts = &self.chapters[key];
+            let end = self.books[key].len();
+            *spans = (0..starts.len())
+                .filter(|&chapter| inside(key, chapter as u32))
+                .map(|chapter| starts[chapter]..starts.get(chapter + 1).copied().unwrap_or(end))
+                .collect();
+        }
+        self.list_digest = crate::digest(&format!("{} 只留有章内埋错的章", self.list_digest));
+        self
+    }
+
+    /// 送出去的正文有多少字。
+    pub fn chars(&self) -> usize {
+        self.spans
+            .iter()
+            .flat_map(|(key, spans)| spans.iter().flat_map(|one| &self.books[key][one.clone()]))
+            .map(|paragraph| paragraph.chars().count())
+            .sum()
     }
 }
 
@@ -356,6 +411,21 @@ pub(crate) mod tests {
         let cross = &materials.items[1];
         assert!(cross.cross && cross.evidence.len() == 1 && cross.chapter == 1);
         assert!(materials.items[2].trap);
+    }
+
+    #[test]
+    fn narrowing_keeps_only_chapters_with_local_errors() {
+        let whole = load(|_| {}).unwrap();
+        let digest = whole.list_digest.clone();
+        assert_eq!(whole.chars(), 19);
+        let narrow = whole.narrowed();
+        // 第二章只有跨章埋错和一个陷阱，都不留。
+        let ids: Vec<&str> = narrow.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["A-1"]);
+        let spans = narrow.spans.values().next().unwrap();
+        assert_eq!((spans.len(), &spans[0]), (1, &(0..1)));
+        assert_eq!(narrow.chars(), 9);
+        assert_ne!(narrow.list_digest, digest, "不能和整本的配对比");
     }
 
     #[test]

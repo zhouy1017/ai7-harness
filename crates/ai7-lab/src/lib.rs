@@ -2,21 +2,28 @@
 //!
 //! 分工：[`materials`] 读埋错清单和稿件；[`recipe`] 读工序配方（数据）；[`run`] 照配方跑；
 //! [`engine`] 是最小编排，所有外发都走它；[`ledger`] 是落盘的发送登记；
-//! [`score`]、[`stats`] 算分；[`report`] 出脱敏报告和核查报告。
+//! [`score`]、[`stats`] 算分；[`report`] 出脱敏报告和核查报告；[`keys`] 管密钥；[`offline`] 是不发调用的实测；
+//! [`probe`] 量通道装得下多少、验官方客户端；[`blind`] 出盲评材料；[`forecast`] 数一遍要发多少。
 //!
 //! 书稿、模型原话和发送登记只放在工作目录（必须在 `.runtime/` 下），报告里只有编号、数字和摘要。
 
+pub mod blind;
 pub mod cli;
 pub mod engine;
 pub mod fake;
 pub mod fields;
+pub mod forecast;
+pub mod keys;
 pub mod ledger;
 pub mod materials;
+pub mod offline;
+pub mod probe;
 pub mod recipe;
 pub mod repeats;
 pub mod report;
 pub mod run;
 pub mod score;
+pub mod shim;
 pub mod stats;
 pub mod update;
 

@@ -201,6 +201,61 @@ pub fn needed_items(difference: f64, discordant: f64) -> Option<u64> {
     })
 }
 
+/// 高、中、低三档的把握校准。
+pub struct Calibrated {
+    pub levels: [f64; 3],
+    /// 用校准值和一律用平均数，各自的 Brier 分。
+    pub brier: f64,
+    pub flat_brier: f64,
+}
+
+/// 每档给（对的，总的），从高到低。先往总体底数收：`(对 + 10·p0) / (总 + 10)`，`p0` 是三档合起来的比例；
+/// 再合并倒挂的相邻两档，保证高不低于中、中不低于低。一条都没有时返回 `None`。
+pub fn calibrate(counts: &[(u64, u64); 3]) -> Option<Calibrated> {
+    const PULL: f64 = 10.0;
+    let (right, total) = counts
+        .iter()
+        .fold((0, 0), |(r, t), (right, total)| (r + right, t + total));
+    if total == 0 {
+        return None;
+    }
+    let base = right as f64 / total as f64;
+    // 每一组是（分子，分母，几档）。
+    let mut blocks: Vec<(f64, f64, usize)> = Vec::new();
+    for &(right, total) in counts {
+        blocks.push((right as f64 + PULL * base, total as f64 + PULL, 1));
+        while let [.., above, below] = blocks[..]
+            && above.0 / above.1 < below.0 / below.1
+        {
+            blocks.truncate(blocks.len() - 2);
+            blocks.push((above.0 + below.0, above.1 + below.1, above.2 + below.2));
+        }
+    }
+    let mut levels = [0.0; 3];
+    let spread = blocks
+        .iter()
+        .flat_map(|&(right, total, size)| std::iter::repeat_n(right / total, size));
+    for (level, p) in levels.iter_mut().zip(spread) {
+        *level = p;
+    }
+    let brier = |p: &dyn Fn(usize) -> f64| {
+        let sum: f64 = counts
+            .iter()
+            .enumerate()
+            .map(|(i, &(right, total))| {
+                let wrong = total - right;
+                right as f64 * (1.0 - p(i)).powi(2) + wrong as f64 * p(i).powi(2)
+            })
+            .sum();
+        sum / total as f64
+    };
+    Some(Calibrated {
+        levels,
+        brier: brier(&|i| levels[i]),
+        flat_brier: brier(&|_| base),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +317,20 @@ mod tests {
     fn bootstrap_needs_more_than_one_cluster() {
         assert_eq!(cluster_bootstrap(&[(1, 2)], 100), None);
         assert_eq!(cluster_bootstrap(&[(1, 2), (1, 2)], 100), Some((0.5, 0.5)));
+    }
+
+    #[test]
+    fn confidence_is_pulled_to_the_base_and_kept_in_order() {
+        assert!(calibrate(&[(0, 0); 3]).is_none());
+        // 高 90/100，低 10/100：底数 0.5，各往中间收一点；空着的中档等于底数。
+        let found = calibrate(&[(90, 100), (0, 0), (10, 100)]).unwrap();
+        assert!((found.levels[0] - 95.0 / 110.0).abs() < 1e-12);
+        assert_eq!(found.levels[1], 0.5);
+        assert!((found.levels[2] - 15.0 / 110.0).abs() < 1e-12);
+        assert!(found.brier < found.flat_brier);
+        // 倒挂的合并成一样，不许低的比高的还准。
+        let upside = calibrate(&[(1, 10), (9, 10), (5, 10)]).unwrap();
+        assert_eq!(upside.levels[0], upside.levels[1]);
+        assert!(upside.levels[1] >= upside.levels[2]);
     }
 }

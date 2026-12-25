@@ -10,6 +10,7 @@ pub const SHOWN_FIRST: usize = 1;
 pub const ANSWERS_SUFFIX: &str = ".answers.json";
 pub const BASE: &str = "base";
 pub const VERSION: &str = "version";
+pub const CHAPTERS: &str = "chapters";
 pub const ERRORS: &str = "errors";
 pub const TRAPS: &str = "traps";
 
@@ -32,6 +33,10 @@ pub const GAP: &str = "gap";
 pub const SET: &str = "set";
 pub const ORIGIN: &str = "origin";
 pub const CHAPTER: &str = "chapter";
+/// 正确说法在错处同一章里也出现过，间隔比标的近，比较各间隔档时剔除（T-302 README 列的 9 条）。
+pub const GAP_OVERSTATED: [&str; 9] = [
+    "LC-020", "NH-010", "RLA-008", "RLA-033", "RLA-047", "RLA-052", "RLB-025", "RLB-053", "S1-002",
+];
 /// 陷阱的类别、原文、为什么是对的。
 pub const TRAP_TYPE: &str = "type";
 pub const TRAP_TEXT: &str = "text";
@@ -46,6 +51,10 @@ pub const CONCLUSIONS: &str = "conclusions";
 pub const CONCLUSION_TEXT: &str = "text";
 pub const OLD_PARAS: &str = "old_paras";
 pub const CONCLUSION_VERDICT: &str = "verdict";
+/// 应判本身有争议的，不计数，另列。
+pub const DISPUTED: &str = "disputed";
+/// 新稿每段来自旧稿哪几段。
+pub const NEW_TO_OLD: &str = "new_to_old";
 
 /// 模型交回的判定里，编号用的键。
 pub const ID_IN_ANSWER: &str = "编号";

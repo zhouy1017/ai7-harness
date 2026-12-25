@@ -185,18 +185,14 @@
   },
   {
     "id": "votes-3",
-    "version": 1,
-    "about": "细查 3000 字，拿不准的最多三票",
+    "version": 2,
+    "about": "接着一次细查的发现，拿不准的再问，最多三票",
     "steps": [
-      {
-        "unit": "window",
-        "prompt": "proofread",
-        "size": 3000
-      },
       {
         "unit": "unsure",
         "prompt": "recheck",
-        "size": 3
+        "size": 3,
+        "source": "given"
       }
     ]
   },
@@ -215,6 +211,20 @@
     ]
   },
   {
+    "id": "rules-24",
+    "version": 1,
+    "about": "细查带规则，每批 24 条",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000,
+        "attach": "rules",
+        "per_request": 24
+      }
+    ]
+  },
+  {
     "id": "skills-3",
     "version": 1,
     "about": "细查带检查技能，每请求 3 项",
@@ -225,6 +235,20 @@
         "size": 3000,
         "attach": "skills",
         "per_request": 3
+      }
+    ]
+  },
+  {
+    "id": "skills-6",
+    "version": 1,
+    "about": "细查带检查技能，每请求 6 项",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "proofread",
+        "size": 3000,
+        "attach": "skills",
+        "per_request": 6
       }
     ]
   },
@@ -258,6 +282,166 @@
       {
         "unit": "judge",
         "prompt": "judge"
+      }
+    ]
+  },
+  {
+    "id": "edit-ours",
+    "version": 1,
+    "about": "盲评·精编：先建账、归并，再照账本写",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "build_ledger",
+        "size": 40000,
+        "carry": true
+      },
+      {
+        "unit": "reconcile"
+      },
+      {
+        "unit": "digest",
+        "prompt": "adjudicate"
+      },
+      {
+        "unit": "draft",
+        "prompt": "draft_ours",
+        "deliver": "deliver_edit",
+        "size": 3000,
+        "ledger": true
+      }
+    ]
+  },
+  {
+    "id": "edit-native",
+    "version": 1,
+    "about": "盲评·精编：熟练用原生助手，一次给全稿",
+    "steps": [
+      {
+        "unit": "draft",
+        "prompt": "draft_native",
+        "deliver": "deliver_edit",
+        "size": 500000
+      }
+    ]
+  },
+  {
+    "id": "report-ours",
+    "version": 1,
+    "about": "盲评·审稿报告：先建账、归并，再照账本写",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "build_ledger",
+        "size": 40000,
+        "carry": true
+      },
+      {
+        "unit": "reconcile"
+      },
+      {
+        "unit": "digest",
+        "prompt": "adjudicate"
+      },
+      {
+        "unit": "draft",
+        "prompt": "draft_ours",
+        "deliver": "deliver_report",
+        "size": 500000,
+        "ledger": true
+      }
+    ]
+  },
+  {
+    "id": "report-native",
+    "version": 1,
+    "about": "盲评·审稿报告：熟练用原生助手，一次给全稿",
+    "steps": [
+      {
+        "unit": "draft",
+        "prompt": "draft_native",
+        "deliver": "deliver_report",
+        "size": 500000
+      }
+    ]
+  },
+  {
+    "id": "article-ours",
+    "version": 1,
+    "about": "盲评·衍生文章：先建账、归并，再照账本写",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "build_ledger",
+        "size": 40000,
+        "carry": true
+      },
+      {
+        "unit": "reconcile"
+      },
+      {
+        "unit": "digest",
+        "prompt": "adjudicate"
+      },
+      {
+        "unit": "draft",
+        "prompt": "draft_ours",
+        "deliver": "deliver_article",
+        "size": 500000,
+        "ledger": true
+      }
+    ]
+  },
+  {
+    "id": "article-native",
+    "version": 1,
+    "about": "盲评·衍生文章：熟练用原生助手，一次给全稿",
+    "steps": [
+      {
+        "unit": "draft",
+        "prompt": "draft_native",
+        "deliver": "deliver_article",
+        "size": 500000
+      }
+    ]
+  },
+  {
+    "id": "special-ours",
+    "version": 1,
+    "about": "盲评·全书专项：先建账、归并，再照账本写",
+    "steps": [
+      {
+        "unit": "window",
+        "prompt": "build_ledger",
+        "size": 40000,
+        "carry": true
+      },
+      {
+        "unit": "reconcile"
+      },
+      {
+        "unit": "digest",
+        "prompt": "adjudicate"
+      },
+      {
+        "unit": "draft",
+        "prompt": "draft_ours",
+        "deliver": "deliver_special",
+        "size": 500000,
+        "ledger": true
+      }
+    ]
+  },
+  {
+    "id": "special-native",
+    "version": 1,
+    "about": "盲评·全书专项：熟练用原生助手，一次给全稿",
+    "steps": [
+      {
+        "unit": "draft",
+        "prompt": "draft_native",
+        "deliver": "deliver_special",
+        "size": 500000
       }
     ]
   }
