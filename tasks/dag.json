@@ -1087,7 +1087,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/data",
       "card_path": "tasks/cards/T-208.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-209",
