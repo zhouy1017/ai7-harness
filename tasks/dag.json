@@ -969,7 +969,8 @@
         "web/tests/versions/**",
         "tests/fast/versions/**",
         "web/src/pages/manuscript/index.tsx",
-        "web/src/shell/page.tsx"
+        "web/src/shell/page.tsx",
+        "web/src/pages/manuscript/session.ts"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-3",
