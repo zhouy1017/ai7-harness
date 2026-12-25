@@ -10,7 +10,10 @@ use std::{
 use ai7_legacy_import::core::{Report, Step, import, import_with};
 use ai7_manuscript::{books, paragraphs};
 use ai7_marks::Filter;
-use ai7_protocol::ids::{BookId, ManuscriptId, ParagraphId};
+use ai7_protocol::{
+    ids::{BookId, ManuscriptId, ParagraphId},
+    ops::library::ReadBooks,
+};
 use ai7_store::{queue::DataDir, shelf::Shelf};
 use rusqlite::{Connection, types::Value};
 
@@ -741,10 +744,14 @@ fn libraries_outside_the_known_range_are_refused_whole() {
         "LEGACY_CORRUPT"
     );
     assert!(
-        books::list(&mut new.shelf.library().read().unwrap())
-            .unwrap()
-            .0
-            .is_empty()
+        books::page(
+            &mut new.shelf.library().read().unwrap(),
+            &ReadBooks::default()
+        )
+        .unwrap()
+        .0
+        .items
+        .is_empty()
     );
 }
 

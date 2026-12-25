@@ -18,6 +18,7 @@ mod books;
 mod connection;
 mod counts;
 mod events;
+mod files;
 mod legacy;
 pub mod log;
 mod machine;

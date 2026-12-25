@@ -17,7 +17,11 @@ use ai7_protocol::{
     ids::*,
     message::*,
     operation::{Operation, OperationEnd, OperationKind, OperationStatus},
-    ops::{ActData, ActOp, ReadData, ReadOp, WriteOp, manuscript::*},
+    ops::{
+        ActData, ActOp, ReadData, ReadOp, WriteOp,
+        library::{BookSummary, ReadBooks},
+        manuscript::*,
+    },
 };
 use ai7_service::{Options, serve};
 use ai7_store::{queue::DataDir, shelf::Shelf};
@@ -164,6 +168,13 @@ impl Client {
         rest
     }
 
+    /// 扮成壳：编辑选好了一个文件。
+    pub async fn choose(&mut self, file: FileGrant) {
+        let message = ShellMessage::Own(OwnMessage::File(file));
+        let frame = encode(&message).unwrap();
+        self.output.write_all(&frame).await.unwrap();
+    }
+
     async fn send(&mut self, message: ClientMessage) {
         let frame = encode(&message).unwrap();
         self.output.write_all(&frame).await.unwrap();
@@ -255,19 +266,18 @@ impl Client {
     }
 
     /// 第一部叫这个名字的稿件，和它的头一页。
-    pub async fn open_book(
-        &mut self,
-        title: &str,
-    ) -> (ManuscriptSummary, ParagraphPage, DataVersion) {
-        let Ok(ReadData::ManuscriptList(all)) = self.read(ReadOp::ManuscriptList).await else {
+    pub async fn open_book(&mut self, title: &str) -> (BookSummary, ParagraphPage, DataVersion) {
+        let Ok(ReadData::Books(all)) = self.read(ReadOp::Books(ReadBooks::default())).await else {
             panic!("应当读到稿件");
         };
         let manuscript = all
+            .items
             .into_iter()
-            .find(|one| one.title.contains(title))
+            .find(|one| one.info.title.contains(title))
             .unwrap();
         let op = ReadOp::Paragraphs(ReadParagraphs {
-            manuscript: manuscript.id,
+            manuscript: manuscript.manuscript,
+            part: Part::Body,
             skip: 0,
         });
         let id = self.send_read(op).await;
@@ -285,14 +295,15 @@ impl Client {
     pub async fn edit(&mut self, title: &str, text: &str) {
         let (manuscript, page, version) = self.open_book(title).await;
         let op = WriteOp::CommitEdit(CommitEdit {
-            manuscript: manuscript.id,
+            manuscript: manuscript.manuscript,
             base: version,
-            changes: vec![TextChange {
+            intent: IntentId::random(),
+            changes: vec![EditChange::Text(TextChange {
                 paragraph: page.paragraphs[0].id,
                 start: 0,
                 end: 0,
                 text: text.into(),
-            }],
+            })],
         });
         let write_id = WriteId::random();
         let id = self.call(Call::Write { op, write_id }).await;

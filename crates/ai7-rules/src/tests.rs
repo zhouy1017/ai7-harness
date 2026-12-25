@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ai7_protocol::{
-    error::{EditStale, ErrorKind, ServiceError},
+    error::{EditStale, ErrorKind, NotFound, RuleInvalid, ServiceError},
     ids::{BookId, RuleId, SeriesId},
     message::{Area, DataVersion},
 };
@@ -152,7 +152,7 @@ fn a_stale_save_changes_nothing() {
     let (base, current) = (DataVersion(0), DataVersion(1));
     assert_eq!(
         error.kind,
-        ErrorKind::EditStale(EditStale::TextChanged { base, current })
+        ErrorKind::EditStale(EditStale::RulesChanged { base, current })
     );
     assert_eq!(fixture.count(Layer::House), 1);
 }
@@ -169,9 +169,30 @@ fn a_rule_in_the_wrong_store_is_refused() {
             rules: vec![about(layer, "数字")],
         };
         let done: Result<_, ServiceError> = store.run(move |write| save(write, &wrong));
-        done.unwrap_err();
+        assert_eq!(
+            done.unwrap_err().kind,
+            ErrorKind::RuleInvalid(RuleInvalid::WrongStore)
+        );
     }
     assert_eq!(fixture.count(Layer::House) + fixture.count(Layer::Book), 0);
+}
+
+#[test]
+fn a_rule_that_is_gone_says_so() {
+    let fixture = Fixture::new();
+    let nobody = RuleId::random();
+    let missing = ErrorKind::NotFound(NotFound::Rule);
+    let read = get(&fixture.shelf.library().read().unwrap(), nobody);
+    assert_eq!(read.unwrap_err().kind, missing);
+    let gone = RemoveRules {
+        base: DataVersion(0),
+        rules: vec![nobody],
+    };
+    let done = fixture
+        .shelf
+        .library()
+        .run(move |write| remove(write, &gone));
+    assert_eq!(done.unwrap_err().kind, missing);
 }
 
 #[test]

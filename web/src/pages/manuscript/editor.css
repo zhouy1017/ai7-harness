@@ -1,0 +1,65 @@
+.ai7-tools {
+  position: sticky;
+  top: var(--bar-height);
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--boundary-soft);
+  background: var(--manuscript);
+}
+
+.ai7-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  background: var(--manuscript);
+}
+
+.ai7-side {
+  position: sticky;
+  top: var(--bar-height);
+  overflow: auto;
+  width: var(--side-width);
+  height: calc(100vh - var(--bar-height));
+  border-left: 1px solid var(--boundary);
+  background: var(--surface);
+}
+
+.ai7-editor {
+  /* 必须这样：空格和换行才会原样保留，浏览器不会换成别的字符。 */
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  outline: none;
+  /* 一行 36 个字，窄窗 34 个。右栏开关只左右挪，不改它：一改就重新折行，读到的那一行会跑掉。 */
+  width: 36em;
+  margin: 0 auto;
+  padding: 2em 0 40vh;
+  font-family: var(--font-serif);
+  font-size: 18px;
+  line-height: 1.9;
+}
+
+@media (max-width: 1100px) {
+  .ai7-editor {
+    width: 34em;
+  }
+}
+
+.ai7-editor p {
+  /* 上边有标题栏和工具栏盖着，键盘走到的行不能停在它们下面。 */
+  scroll-margin: 100px 0 40px;
+  margin: 0 0 0.4em;
+  min-height: 1.9em;
+}
+
+@media print {
+  .ai7-editor {
+    width: auto;
+    padding: 0;
+  }
+
+  .ai7-editor p {
+    orphans: 2;
+    widows: 2;
+  }
+}

@@ -17,9 +17,12 @@ use ai7_protocol::{
     frame::{FrameDecoder, HEADER_BYTES, MAX_FRAME_BYTES, encode},
     handshake::Hello,
     ids,
-    message::{ClientMessage, ServerMessage},
+    message::{ClientMessage, FileAccess, FileGrant, OwnMessage, ServerMessage, ShellMessage},
     operation::OperationKind,
-    position::Position,
+    ops::{
+        export::ExportOptions,
+        manuscript::{LOCAL_DRAFT_FORMAT, LocalDraft},
+    },
 };
 use ai7_tests as _;
 use samples::{broken_frames, client_messages, server_messages};
@@ -118,6 +121,16 @@ fn a_write_without_a_write_id_is_refused() {
     assert!(serde_json::from_str::<ClientMessage>(&without).is_err());
 }
 
+/// 编辑改过的地方默认显示为修订，没有写明不要就是要。
+#[test]
+fn an_export_shows_the_edits_unless_told_not_to() {
+    let options: ExportOptions =
+        serde_json::from_str(r#"{"suggestions":true,"comments":true,"notes":false}"#).unwrap();
+    assert_eq!(options, ExportOptions::default());
+    assert!(options.show_edits);
+    const { assert!(!ExportOptions::CLEAN.show_edits) };
+}
+
 /// 日志和退出记录里写的名字，就是协议里的名字。
 #[test]
 fn an_operation_is_logged_under_its_own_name() {
@@ -137,6 +150,13 @@ fn an_operation_is_logged_under_its_own_name() {
         OperationKind::BackupVerify,
         OperationKind::LegacyPreview,
         OperationKind::LegacyImport,
+        OperationKind::ImportOpen,
+        OperationKind::ImportConfirm,
+        OperationKind::ExportWord,
+        OperationKind::BackupOpen,
+        OperationKind::BackupRestore,
+        OperationKind::MergeOpen,
+        OperationKind::MergeApply,
     ] {
         assert_eq!(serde_json::to_value(kind).unwrap()["name"], kind.name());
     }
@@ -218,14 +238,15 @@ fn write_generated(dir: &Path) {
     ClientMessage::export_all(&cfg).unwrap();
     ServerMessage::export_all(&cfg).unwrap();
     ids::export_all(&cfg).unwrap();
-    // 眼下还没有消息用到，先给前端备好。
-    Position::export_all(&cfg).unwrap();
+    // 不在消息里，只由前端存在本机。
+    LocalDraft::export_all(&cfg).unwrap();
 
     let constants = format!(
         "{HEADER}\
          export const PROTOCOL_VERSION = {PROTOCOL_VERSION};\n\
          export const HEADER_BYTES = {HEADER_BYTES};\n\
-         export const MAX_FRAME_BYTES = {MAX_FRAME_BYTES};\n"
+         export const MAX_FRAME_BYTES = {MAX_FRAME_BYTES};\n\
+         export const LOCAL_DRAFT_FORMAT = {LOCAL_DRAFT_FORMAT};\n"
     );
     fs::write(dir.join("constants.ts"), constants).unwrap();
 
@@ -286,4 +307,26 @@ fn read_files(dir: &Path) -> BTreeMap<String, String> {
             (name, fs::read_to_string(path).unwrap())
         })
         .collect()
+}
+
+/// 选文件的话只有壳说得了：页面发来的按 `ClientMessage` 认，认不出它。
+#[test]
+fn only_the_shell_can_say_a_file_was_chosen() {
+    let own = ShellMessage::Own(OwnMessage::File(FileGrant {
+        token: ai7_protocol::ids::FileToken::random(),
+        path: "样稿.docx".into(),
+        access: FileAccess::Write,
+    }));
+    let frame = encode(&own).unwrap();
+    let mut decoder = FrameDecoder::default();
+    decoder.push(&frame);
+    assert_eq!(decoder.next_message().unwrap(), Some(own));
+    decoder.push(&frame);
+    assert!(decoder.next_message::<ClientMessage>().is_err());
+    // 页面的话，服务照样都收得到。
+    for (name, message) in client_messages() {
+        let text = serde_json::to_string(&message).unwrap();
+        let read: ShellMessage = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, ShellMessage::Page(message), "{name}");
+    }
 }

@@ -7,20 +7,26 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use ai7_manuscript::books;
 use ai7_protocol::{
     PROTOCOL_VERSION, exit,
     frame::{FrameDecoder, encode},
     handshake::{Hello, LastExit, LastWork},
-    ids::{ManuscriptId, ParagraphId, RequestId, ServiceEpoch, WriteId},
+    ids::{IntentId, ManuscriptId, ParagraphId, RequestId, ServiceEpoch, WriteId},
     message::*,
-    ops::{ReadData, ReadOp, WriteOp, manuscript::*, system::DataState},
+    ops::{
+        ActData, ActOp, ReadData, ReadOp, WriteOp, backup::*, library::ReadBooks, manuscript::*,
+        system::DataState,
+    },
 };
 use ai7_store::{
     migrate::{self, Format, LIBRARY, Target},
     queue::DataDir,
+    shelf::Shelf,
 };
 use rusqlite::Connection;
 
@@ -45,7 +51,37 @@ impl Service {
             .append(true)
             .open(dir.join("log.txt"))
             .unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ai7-service"))
+        Self::spawn(
+            Command::new(env!("CARGO_BIN_EXE_ai7-service")),
+            dir,
+            last,
+            args,
+            log,
+        )
+    }
+
+    /// Mac 上从系统默认的 256 个文件起步，不管跑测试的终端调过没有。
+    fn start_limited(dir: &Path) -> Self {
+        let service = env!("CARGO_BIN_EXE_ai7-service");
+        let command = if cfg!(target_os = "macos") {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", "ulimit -Sn 256; exec \"$0\" \"$@\"", service]);
+            shell
+        } else {
+            Command::new(service)
+        };
+        let log = fs::File::create(dir.join("log.txt")).unwrap();
+        Self::spawn(command, dir, None, &[], log)
+    }
+
+    fn spawn(
+        mut command: Command,
+        dir: &Path,
+        last: Option<(LastExit, LastWork)>,
+        args: &[&str],
+        log: fs::File,
+    ) -> Self {
+        let mut child = command
             .arg("--data-dir")
             .arg(dir)
             .arg("--sample-book")
@@ -145,18 +181,19 @@ impl Service {
     }
 
     fn first_page(&mut self) -> (ManuscriptId, ParagraphPage, DataVersion) {
-        let op = ReadOp::ManuscriptList;
+        let op = ReadOp::Books(ReadBooks::default());
         let id = self.call(Call::Read { op, known: None });
         let Outcome::Read {
-            data: ReadData::ManuscriptList(list),
+            data: ReadData::Books(list),
             ..
         } = self.outcome(id)
         else {
             panic!("应当读到稿件");
         };
-        let manuscript = list[0].id;
+        let manuscript = list.items[0].manuscript;
         let op = ReadOp::Paragraphs(ReadParagraphs {
             manuscript,
+            part: Part::Body,
             skip: 0,
         });
         let id = self.call(Call::Read { op, known: None });
@@ -205,12 +242,13 @@ fn insert(
     WriteOp::CommitEdit(CommitEdit {
         manuscript,
         base,
-        changes: vec![TextChange {
+        intent: IntentId::random(),
+        changes: vec![EditChange::Text(TextChange {
             paragraph: page.paragraphs[0].id,
             start: 0,
             end: 0,
             text: text.into(),
-        }],
+        })],
     })
 }
 
@@ -392,7 +430,7 @@ fn each_of_the_five_endings_is_told_apart() {
     // 一、正常关闭。走的时候还有一个慢的读没有回音。
     let mut normal = Service::start_with(&dir, None, &["--slow-list", "60000"]);
     let slow = Call::Read {
-        op: ReadOp::ManuscriptList,
+        op: ReadOp::Books(ReadBooks::default()),
         known: None,
     };
     normal.call(slow.clone());
@@ -425,11 +463,11 @@ fn each_of_the_five_endings_is_told_apart() {
         "crates/ai7-service/src/trial.rs:",
         "线程 writer",
         "最后 manuscript.commit_edit",
-        r#"在途 ["manuscript.list", "manuscript.commit_edit"]"#,
+        r#"在途 ["library.books", "manuscript.commit_edit"]"#,
     ] {
         assert!(line.contains(part), "少了 {part}：{line}");
     }
-    let in_flight = ["manuscript.list", "manuscript.commit_edit"];
+    let in_flight = ["library.books", "manuscript.commit_edit"];
     let last = told(panicked_epoch, false, code, &in_flight, None);
 
     // 三、没有心跳，被壳结束。
@@ -437,7 +475,7 @@ fn each_of_the_five_endings_is_told_apart() {
     hung.first_page();
     let hung_epoch = hung.epoch;
     let code = hung.kill();
-    let last = told(hung_epoch, true, code, &["manuscript.list"], Some(12_000));
+    let last = told(hung_epoch, true, code, &["library.books"], Some(12_000));
 
     // 四、被系统结束。
     let mut killed = Service::start_with(&dir, Some(last), &[]);
@@ -471,19 +509,19 @@ fn each_of_the_five_endings_is_told_apart() {
     // 慢的读以后还问过状态，最后一个操作是问状态。
     assert_eq!(
         detail,
-        r#"{"last_op":"system.status","in_flight":["manuscript.list"]}"#
+        r#"{"last_op":"system.status","in_flight":["library.books"]}"#
     );
     let (ending, code, detail) = run(panicked_epoch);
     assert_eq!((&*ending, code), ("unhandled_error", Some(101)));
     assert_eq!(
         detail,
-        r#"{"last_op":"manuscript.commit_edit","in_flight":["manuscript.list","manuscript.commit_edit"]}"#
+        r#"{"last_op":"manuscript.commit_edit","in_flight":["library.books","manuscript.commit_edit"]}"#
     );
     let (ending, _, detail) = run(hung_epoch);
     assert_eq!(ending, "unresponsive");
     assert_eq!(
         detail,
-        r#"{"last_op":"manuscript.list","in_flight":["manuscript.list"],"silent_ms":12000}"#
+        r#"{"last_op":"library.books","in_flight":["library.books"],"silent_ms":12000}"#
     );
     assert_eq!(run(killed_epoch).0, "killed");
     let (ending, code, _) = run(unknown_epoch);
@@ -590,6 +628,7 @@ fn no_wording_gets_into_logs_or_exit_records() {
     let mut service = Service::start(&dir, None);
     let op = ReadOp::Paragraphs(ReadParagraphs {
         manuscript,
+        part: Part::Body,
         skip: 0,
     });
     let id = service.call(Call::Read { op, known: None });
@@ -651,6 +690,41 @@ fn leaks(dir: &Path, text: &str) -> Vec<String> {
         found.push("service_runs".into());
     }
     found
+}
+
+/// Mac 上一个进程默认只能开 256 个文件，写整库备份时每本书要占约三个。服务开机时要自己调高。
+#[test]
+fn a_library_of_many_small_books_backs_up_whole() {
+    const BOOKS: usize = 120;
+    let dir = ai7_tests::new_data_dir();
+    // 分几批建：测试自己的进程没有调高过。
+    for batch in 0..BOOKS / 20 {
+        let shelf = Shelf::open(Arc::new(DataDir::lock(&dir).unwrap()), |_| Ok(()));
+        for nth in 0..20 {
+            let title = format!("自拟的第 {} 本", batch * 20 + nth);
+            books::create(&shelf, &title, &["几个字".to_owned()]).unwrap();
+        }
+        shelf.close(|_| Ok(())).unwrap();
+    }
+    let mut service = Service::start_limited(&dir);
+    let to = ai7_tests::new_data_dir().join("整库.zip");
+    let id = service.call(Call::Act {
+        op: ActOp::BackupWrite(WriteBackup {
+            scope: BackupScope::Library,
+            to: to.to_str().unwrap().into(),
+            back_up_damaged: false,
+        }),
+        known: None,
+    });
+    let outcome = service.outcome(id);
+    let whole = BackupResult::Written {
+        books: BOOKS as u32,
+        missing: vec![],
+    };
+    let data = ActData::BackupWrite(whole);
+    assert_eq!(outcome, Outcome::Done { data });
+    service.close();
+    finish(dir);
 }
 
 #[test]

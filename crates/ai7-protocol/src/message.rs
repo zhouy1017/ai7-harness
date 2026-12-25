@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::{
     error::ServiceError,
     handshake::{Heartbeat, Hello, Refused, Welcome},
-    ids::{BookId, OperationId, RequestId, ServiceEpoch, WriteId},
+    ids::{BookId, FileToken, OperationId, RequestId, ServiceEpoch, WriteId},
     operation::Operation,
     ops::{ActData, ActOp, ReadData, ReadOp, WriteOp},
 };
@@ -19,6 +19,41 @@ pub enum ClientMessage {
     Ping(Heartbeat),
     Request(ServiceRequest),
     Cancel(Cancel),
+}
+
+/// 服务从壳那里收到的：转发页面的，加上只有壳能说的。
+///
+/// 两样分成两个类型：壳按 [`ClientMessage`] 认页面发来的话，认不出 `file`，也就转不出去，
+/// 页面没法自己把一条路径说成是编辑选的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ShellMessage {
+    Page(ClientMessage),
+    Own(OwnMessage),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OwnMessage {
+    /// 编辑在系统对话框里选好了一个文件。
+    File(FileGrant),
+}
+
+/// 把一个文件令牌对上路径。用它办成一件事以后就作废，没办成的可以再来。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileGrant {
+    pub token: FileToken,
+    pub path: String,
+    pub access: FileAccess,
+}
+
+/// 选来读的不能拿去写。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAccess {
+    Read,
+    Write,
 }
 
 /// 服务发给客户端的消息。

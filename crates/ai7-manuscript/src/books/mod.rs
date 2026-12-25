@@ -4,11 +4,18 @@
 
 use std::path::Path;
 
+pub use ai7_protocol::ops::library::BookStage as Stage;
 use ai7_protocol::{
-    error::{ErrorKind, NotFound, ServiceError},
+    error::{ErrorKind, NotFound, NotImplemented, ServiceError},
     ids::{BookId, ManuscriptId, SeriesId},
     message::{Area, DataVersion},
-    ops::manuscript::{ManuscriptSummary, Paragraph, ParagraphPage, ReadParagraphs},
+    ops::{
+        library::{
+            self, BookCredits, BookDetail, BookOrder, BookPerson, BookShelf, BookSummary,
+            PersonRole, ReadBooks,
+        },
+        manuscript::{Paragraph, ParagraphPage, ReadParagraphs},
+    },
 };
 use ai7_store::{
     digest::Hash,
@@ -18,11 +25,11 @@ use ai7_store::{
     unreadable,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::{
     paragraphs,
-    record::{self, Cursor, FETCH, Page, expect, known_format, name, named},
+    record::{self, FETCH, Page, expect, json, known_format, name, named},
 };
 
 /// 一页最多多少段、多少字节文字。先到哪个算哪个，但至少有一段。
@@ -39,26 +46,6 @@ pub struct BookInfo {
     pub series: Option<SeriesId>,
     pub volume: Option<u32>,
     pub stage: Option<Stage>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Stage {
-    Editing,
-    Published,
-}
-
-/// 书目里的一本书。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Book {
-    pub info: BookInfo,
-    pub manuscript: ManuscriptId,
-    /// 正文的字数和段数，离开这本书或者停手一阵后才更新，见 [`crate::tally`]。
-    pub characters: Option<u32>,
-    pub paragraphs: Option<u32>,
-    /// 最近处理时间，Unix 秒。
-    pub touched_at: i64,
-    pub created_at: i64,
 }
 
 /// 要建的一本书。编号由调用方定。
@@ -190,53 +177,57 @@ pub fn change(write: &mut Write<'_>, change: &ChangeBook) -> Result<(), ServiceE
         )
         .map_err(not_written)?;
     if changed == 0 {
-        return Err(ErrorKind::NotFound(NotFound::Manuscript).into());
+        return Err(ErrorKind::NotFound(NotFound::Book).into());
     }
     write.touch(None, Area::Catalog)
 }
 
-/// 书目按什么排。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Order {
-    /// 最近处理过的在前。
-    Recent,
-    /// 按书名的文字编码，不是拼音。
-    Title,
-}
-
 macro_rules! book_columns {
     () => {
-        "SELECT id, manuscript, title, number, series, volume, stage, characters, paragraphs,
-                touched_at, created_at, format FROM books "
+        "SELECT b.id, b.manuscript, b.title, b.number, b.series, b.volume, b.stage, b.characters,
+                b.paragraphs, b.touched_at, b.created_at, b.format, b.title_key, s.name,
+                c.authors, c.editors,
+                (SELECT json_group_array(json_object('person', p.id, 'name', p.name,
+                                                     'role', w.role) ORDER BY w.place, w.id)
+                 FROM book_people AS w JOIN people AS p ON p.id = w.person
+                 WHERE w.book = b.id)
+         FROM books AS b LEFT JOIN series AS s ON s.id = b.series
+              LEFT JOIN book_credits AS c ON c.book = b.id "
     };
 }
 
 const FIRST_RECENT: &str = concat!(
     book_columns!(),
-    "WHERE state = 'ready' ORDER BY touched_at DESC, id DESC LIMIT ?1"
+    "WHERE b.state = 'ready' ORDER BY b.touched_at DESC, b.id DESC LIMIT ?1"
 );
 const NEXT_RECENT: &str = concat!(
     book_columns!(),
-    "WHERE state = 'ready' AND (touched_at, id) < (?2, ?3)
-     ORDER BY touched_at DESC, id DESC LIMIT ?1"
+    "WHERE b.state = 'ready' AND (b.touched_at, b.id) < (?2, ?3)
+     ORDER BY b.touched_at DESC, b.id DESC LIMIT ?1"
 );
+// 拼音相同的再看书名本来的写法，都相同的看编号，所以先后总是定的。
 const BY_TITLE: &str = concat!(
     book_columns!(),
-    "WHERE state = 'ready' AND (title, id) > (?2, ?3) ORDER BY title, id LIMIT ?1"
+    "WHERE b.state = 'ready' AND (b.title_key, b.title, b.id) > (?2, ?3, ?4)
+     ORDER BY b.title_key, b.title, b.id LIMIT ?1"
 );
-const ONE: &str = concat!(book_columns!(), "WHERE id = ?1 AND state = 'ready'");
+const ONE: &str = concat!(book_columns!(), "WHERE b.id = ?1 AND b.state = 'ready'");
 
-/// 一页书目，读本社库。
+/// 一页书目，读本社库。搜索和删掉的书由 T-206 做。
 pub fn page(
     library: &mut Connection,
-    order: Order,
-    after: Option<&Cursor>,
-) -> Result<(Page<Book>, DataVersion), ServiceError> {
+    request: &ReadBooks,
+) -> Result<(Page<BookSummary>, DataVersion), ServiceError> {
+    if request.search.is_some() || request.shelf == BookShelf::Removed {
+        return Err(ErrorKind::NotImplemented(NotImplemented::Stub).into());
+    }
+    let after = request.after.as_ref();
     let now = library.transaction().map_err(unreadable)?;
     let version = version(&now, None, Area::Catalog)?;
-    let none = |_: &Book| 0;
-    let found = match order {
-        Order::Recent => {
+    let read = |row: &Row<'_>| Ok(read(row)?.summary);
+    let none = |_: &BookSummary| 0;
+    let found = match request.order {
+        BookOrder::Recent => {
             let key = |row: &Row<'_>| Ok((row.get::<_, i64>(9)?, row.get::<_, String>(0)?));
             let sql = if after.is_some() {
                 NEXT_RECENT
@@ -245,18 +236,22 @@ pub fn page(
             };
             let mut query = now.prepare_cached(sql).map_err(unreadable)?;
             let rows = if after.is_some() {
-                let (time, id): (i64, String) = Cursor::or(after, (0, String::new()))?;
+                let (time, id): (i64, String) = record::from(after, (0, String::new()))?;
                 query.query(params![FETCH, time, id])
             } else {
                 query.query([FETCH])
             };
             record::page(rows.map_err(unreadable)?, read, key, none)?
         }
-        Order::Title => {
-            let key = |row: &Row<'_>| Ok((row.get::<_, String>(2)?, row.get::<_, String>(0)?));
-            let (title, id) = Cursor::or(after, (String::new(), String::new()))?;
+        BookOrder::Title => {
+            let text = |row: &Row<'_>, at: usize| row.get::<_, String>(at);
+            let key = |row: &Row<'_>| Ok((text(row, 12)?, text(row, 2)?, text(row, 0)?));
+            let first = (String::new(), String::new(), String::new());
+            let (pinyin, title, id) = record::from(after, first)?;
             let mut query = now.prepare_cached(BY_TITLE).map_err(unreadable)?;
-            let rows = query.query(params![FETCH, title, id]).map_err(unreadable)?;
+            let rows = query
+                .query(params![FETCH, pinyin, title, id])
+                .map_err(unreadable)?;
             record::page(rows, read, key, none)?
         }
     };
@@ -264,59 +259,54 @@ pub fn page(
 }
 
 /// 一本书的书目信息，读本社库。
-pub fn get(library: &Connection, book: BookId) -> Result<Book, ServiceError> {
+pub fn get(library: &Connection, book: BookId) -> Result<BookDetail, ServiceError> {
     let mut query = library.prepare_cached(ONE).map_err(unreadable)?;
     let mut rows = query.query([book.to_string()]).map_err(unreadable)?;
     match rows.next().map_err(unreadable)? {
         Some(row) => read(row),
-        None => Err(ErrorKind::NotFound(NotFound::Manuscript).into()),
+        None => Err(ErrorKind::NotFound(NotFound::Book).into()),
     }
 }
 
-fn read(row: &Row<'_>) -> Result<Book, ServiceError> {
+fn read(row: &Row<'_>) -> Result<BookDetail, ServiceError> {
     known_format(row.get(11).map_err(unreadable)?)?;
     let text = |at: usize| row.get::<_, Option<String>>(at).map_err(unreadable);
     let number = |at: usize| row.get::<_, Option<u32>>(at).map_err(unreadable);
-    Ok(Book {
-        info: BookInfo {
+    let people: Vec<BookPerson> = json(&row.get::<_, String>(16).map_err(unreadable)?)?;
+    let credits = text(14)?.zip(text(15)?);
+    let named_as = |role: PersonRole, raw: Option<&str>| {
+        let names = people.iter().filter(|one| one.role == role);
+        let names: Vec<_> = names.map(|one| one.name.clone()).collect();
+        match raw.filter(|raw| names.is_empty() && !raw.is_empty()) {
+            Some(raw) => vec![raw.to_owned()],
+            None => names,
+        }
+    };
+    let raw = credits.as_ref();
+    let authors = named_as(PersonRole::Author, raw.map(|raw| raw.0.as_str()));
+    let editors = named_as(PersonRole::Editor, raw.map(|raw| raw.1.as_str()));
+    Ok(BookDetail {
+        summary: BookSummary {
             id: parse(&row.get::<_, String>(0).map_err(unreadable)?)?,
-            title: row.get(2).map_err(unreadable)?,
-            number: text(3)?,
-            series: text(4)?.as_deref().map(parse).transpose()?,
-            volume: number(5)?,
-            stage: text(6)?.as_deref().map(named).transpose()?,
+            manuscript: parse(&row.get::<_, String>(1).map_err(unreadable)?)?,
+            info: library::BookInfo {
+                title: row.get(2).map_err(unreadable)?,
+                number: text(3)?,
+                series: text(4)?.as_deref().map(parse).transpose()?,
+                volume: number(5)?,
+                stage: text(6)?.as_deref().map(named).transpose()?,
+            },
+            series_name: text(13)?,
+            authors,
+            editors,
+            characters: number(7)?,
+            paragraphs: number(8)?,
+            touched_at: row.get(9).map_err(unreadable)?,
         },
-        manuscript: parse(&row.get::<_, String>(1).map_err(unreadable)?)?,
-        characters: number(7)?,
-        paragraphs: number(8)?,
-        touched_at: row.get(9).map_err(unreadable)?,
+        people,
+        credits: credits.map(|(authors, editors)| BookCredits { authors, editors }),
         created_at: row.get(10).map_err(unreadable)?,
     })
-}
-
-const LIST: &str = "SELECT manuscript, id, title FROM books INDEXED BY books_by_time
-     WHERE state = 'ready' ORDER BY rowid";
-
-/// 建好的全部稿件，读本社库。版本号是书目分区的。不分页：协议里现在这个操作一次要全部，新的用 [`page`]。
-pub fn list(
-    library: &mut Connection,
-) -> Result<(Vec<ManuscriptSummary>, DataVersion), ServiceError> {
-    let now = library.transaction().map_err(unreadable)?;
-    let version = version(&now, None, Area::Catalog)?;
-    let mut query = now.prepare(LIST).map_err(unreadable)?;
-    let rows = query
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .map_err(unreadable)?;
-    let mut found = Vec::new();
-    for row in rows {
-        let (id, book, title): (String, String, String) = row.map_err(unreadable)?;
-        found.push(ManuscriptSummary {
-            id: parse(&id)?,
-            book: parse(&book)?,
-            title,
-        });
-    }
-    Ok((found, version))
 }
 
 const FIND: &str = "SELECT id FROM books WHERE manuscript = ?1 AND state = 'ready'";
@@ -326,44 +316,47 @@ pub fn find(library: &Connection, manuscript: ManuscriptId) -> Result<BookId, Se
     only_book(library.query_row(FIND, [manuscript.to_string()], |row| row.get(0)))
 }
 
-/// 一页正文和它的版本，取自同一时刻，读书库。
+// 列的先后和 `paragraphs::page` 的一样，由同一个函数读。
+const FROM_PLACE: &str = "SELECT p.id, p.part, p.level, p.text, p.attrs, p.format, c.id, c.title
+     FROM paragraphs AS p LEFT JOIN chapters AS c ON c.opens = p.id
+     WHERE p.manuscript = ?1 AND p.part = ?2 ORDER BY p.place, p.id LIMIT ?3 OFFSET ?4";
+const TOTAL: &str = "SELECT count(*) FROM paragraphs WHERE manuscript = ?1 AND part = ?2";
+
+/// 从第几段起的一页，和它的版本，取自同一时刻，读书库。
+///
+/// 有一段读不出来就整页报错：编辑器里悄悄少一段，编辑会以为稿件就是那样。
 pub fn paragraphs(
     connection: &mut Connection,
     request: &ReadParagraphs,
 ) -> Result<(ParagraphPage, DataVersion), ServiceError> {
     let now = connection.transaction().map_err(unreadable)?;
     let version = version(&now, book_of(&now, request.manuscript)?, Area::Text)?;
-    let manuscript = request.manuscript.to_string();
+    let (manuscript, part) = (request.manuscript.to_string(), name(&request.part));
     let total = now
-        .query_row(
-            "SELECT count(*) FROM paragraphs WHERE manuscript = ?1 AND part = 'body'",
-            [&manuscript],
-            |row| row.get(0),
-        )
+        .prepare_cached(TOTAL)
+        .and_then(|mut query| query.query_row([&manuscript, &part], |row| row.get(0)))
         .map_err(unreadable)?;
-    let mut query = now
-        .prepare(
-            "SELECT id, text FROM paragraphs WHERE manuscript = ?1 AND part = 'body'
-             ORDER BY place, id LIMIT ?2 OFFSET ?3",
-        )
-        .map_err(unreadable)?;
+    let mut query = now.prepare_cached(FROM_PLACE).map_err(unreadable)?;
     let mut rows = query
-        .query(params![manuscript, PAGE_PARAGRAPHS, request.skip])
+        .query(params![manuscript, part, PAGE_PARAGRAPHS, request.skip])
         .map_err(unreadable)?;
-    let mut paragraphs: Vec<Paragraph> = Vec::new();
+    let mut found: Vec<Paragraph> = Vec::new();
     let mut bytes = 0;
     while let Some(row) = rows.next().map_err(unreadable)? {
-        let id: String = row.get(0).map_err(unreadable)?;
-        let text: String = row.get(1).map_err(unreadable)?;
-        bytes += text.len();
-        if bytes > PAGE_BYTES && !paragraphs.is_empty() {
+        let one = paragraphs::read(row)?;
+        bytes += one.text.len();
+        if bytes > PAGE_BYTES && !found.is_empty() {
             break;
         }
-        paragraphs.push(Paragraph {
-            id: parse(&id)?,
-            text,
+        found.push(Paragraph {
+            id: one.id,
+            anchors: one.anchors()?,
+            level: one.level,
+            chapter: one.chapter,
+            text: one.text,
         });
     }
+    let paragraphs = found;
     Ok((ParagraphPage { total, paragraphs }, version))
 }
 
@@ -382,4 +375,6 @@ fn only_book(found: rusqlite::Result<String>) -> Result<BookId, ServiceError> {
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[FIRST_RECENT, NEXT_RECENT, BY_TITLE, ONE, LIST, FIND];
+pub(crate) const QUERIES: &[&str] = &[FIRST_RECENT, NEXT_RECENT, BY_TITLE, ONE, FIND];
+#[cfg(test)]
+pub(crate) const BOOK_QUERIES: &[&str] = &[FROM_PLACE, TOTAL];

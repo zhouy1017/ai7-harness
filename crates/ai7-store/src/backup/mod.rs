@@ -293,5 +293,5 @@ impl Drop for Scratch {
 }
 
 fn no_such_book() -> ServiceError {
-    ErrorKind::NotFound(NotFound::Manuscript).into()
+    ErrorKind::NotFound(NotFound::Book).into()
 }

@@ -9,7 +9,8 @@ use ai7_protocol::{
     error::ServiceError,
     ids::{OperationId, RequestId, ServiceEpoch},
     message::{EventBody, Outcome, PartitionVersion, ServerMessage, ServiceEvent, ServiceResponse},
-    operation::{Operation, OperationEnd, OperationKind, Progress},
+    operation::{Operation, OperationEnd, OperationKind, OperationStatus, Progress},
+    ops::{ActData, system::OperationReport},
 };
 use ai7_store::queue::Committed;
 use tokio::sync::mpsc;
@@ -23,7 +24,46 @@ pub(crate) struct Events {
     epoch: ServiceEpoch,
     out: mpsc::UnboundedSender<ServerMessage>,
     pub activity: Activity,
-    seq: Mutex<u64>,
+    told: Mutex<Told>,
+}
+
+/// 通知到了哪里。
+#[derive(Default)]
+struct Told {
+    seq: u64,
+    /// 正在做的和最近结束的长操作，按开始的先后。页面刷新以后从 `system.status` 补看。
+    operations: Vec<OperationReport>,
+    /// 上面那份变过几次。
+    changes: u64,
+}
+
+/// 结束了的长操作留多少个。初值。
+const ENDED: usize = 16;
+
+impl Told {
+    fn note(&mut self, report: OperationReport) {
+        self.changes += 1;
+        let id = report.operation.id();
+        let known = self.operations.iter_mut();
+        match known.into_iter().find(|one| one.operation.id() == id) {
+            Some(one) => *one = report,
+            None => self.operations.push(report),
+        }
+        // 库坏了没有、换成新格式没有，不管隔了多久都要让编辑看到，不算在内。一本书最多各一条。
+        let old = |one: &OperationReport| {
+            let ended = matches!(one.operation.status(), OperationStatus::Ended { .. });
+            let kind = one.operation.kind();
+            let store = matches!(
+                kind,
+                OperationKind::CheckStore { .. } | OperationKind::UpgradeStore { .. }
+            );
+            ended && !store
+        };
+        if self.operations.iter().filter(|one| old(one)).count() > ENDED {
+            let oldest = self.operations.iter().position(old);
+            self.operations.remove(oldest.expect("刚数过有这么多"));
+        }
+    }
 }
 
 impl Events {
@@ -36,7 +76,7 @@ impl Events {
             epoch,
             out,
             activity,
-            seq: Mutex::new(0),
+            told: Mutex::default(),
         }
     }
 
@@ -75,16 +115,35 @@ impl Events {
     }
 
     fn tell(&self, bodies: impl IntoIterator<Item = EventBody>) {
-        // 拿着序号送完才放手，不然别的线程的通知会插到前面。
-        let mut seq = self.seq.lock().unwrap();
+        self.tell_with(&mut self.told.lock().unwrap(), bodies);
+    }
+
+    /// 拿着序号送完才放手，不然别的线程的通知会插到前面。
+    fn tell_with(&self, told: &mut Told, bodies: impl IntoIterator<Item = EventBody>) {
         for body in bodies {
-            *seq += 1;
+            told.seq += 1;
             self.send(ServerMessage::Event(ServiceEvent {
                 epoch: self.epoch,
-                seq: *seq,
+                seq: told.seq,
                 body,
             }));
         }
+    }
+
+    /// 长操作有了进展：记下来，再通知。
+    fn tell_operation(&self, operation: Operation, result: Option<ActData>) {
+        let mut told = self.told.lock().unwrap();
+        told.note(OperationReport {
+            operation: operation.clone(),
+            result,
+        });
+        self.tell_with(&mut told, [EventBody::Operation(operation)]);
+    }
+
+    /// 现在的长操作，和这份清单变过几次。
+    pub(crate) fn operations(&self) -> (Vec<OperationReport>, u64) {
+        let told = self.told.lock().unwrap();
+        (told.operations.clone(), told.changes)
     }
 }
 
@@ -105,7 +164,7 @@ impl Running {
             operation: Operation::start(id, kind, None),
             since: Instant::now(),
         };
-        running.tell();
+        running.tell(None);
         running
     }
 
@@ -115,26 +174,25 @@ impl Running {
 
     pub(crate) fn progress(&mut self, done: u32, total: Option<u32>) {
         let _ = self.operation.set_progress(Progress { done, total });
-        self.tell();
+        self.tell(None);
     }
 
-    /// 写下终态并返回它。
-    pub(crate) fn end(mut self, done: Result<(), ServiceError>) -> OperationEnd {
+    /// 写下终态并返回它。办事办成的，结果也留一份，免得页面刷新以后没有人知道。
+    pub(crate) fn end(mut self, done: Result<Option<ActData>, ServiceError>) -> OperationEnd {
         let cancelled = self.events.activity.finish_own(self.operation.id());
-        let end = match done {
-            Ok(()) => OperationEnd::Succeeded,
-            Err(_) if cancelled => OperationEnd::Cancelled,
-            Err(error) => OperationEnd::Failed { error },
+        let (end, result) = match done {
+            Ok(result) => (OperationEnd::Succeeded, result),
+            Err(_) if cancelled => (OperationEnd::Cancelled, None),
+            Err(error) => (OperationEnd::Failed { error }, None),
         };
         let (kind, took) = (self.operation.kind(), self.since.elapsed());
         log::write(&Entry::Operation(kind, took, &end));
         let _ = self.operation.end(end.clone());
-        self.tell();
+        self.tell(result);
         end
     }
 
-    fn tell(&self) {
-        let now = self.operation.clone();
-        self.events.tell([EventBody::Operation(now)]);
+    fn tell(&self, result: Option<ActData>) {
+        self.events.tell_operation(self.operation.clone(), result);
     }
 }

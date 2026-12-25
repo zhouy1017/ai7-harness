@@ -110,7 +110,7 @@ pub(crate) fn upgrading<T>(
         running.progress(done, Some(pages.saturating_mul(4)));
     });
     if let Some(running) = running {
-        running.end(opened.as_ref().map(drop).map_err(Clone::clone));
+        running.end(opened.as_ref().map(|_| None).map_err(Clone::clone));
     }
     opened
 }
@@ -144,7 +144,7 @@ fn check_one(store: &Store, book: Option<BookId>, events: &Arc<Events>) -> bool 
     let stop = reader.get_interrupt_handle();
     let running = Running::start(events.clone(), kind, Some(Stopper::Query(stop)));
     // 说完了才还连接：叫停的办法要先扔掉，免得打断下一个借它的人。
-    running.end(intact(&reader)) != OperationEnd::Cancelled
+    running.end(intact(&reader).map(|()| None)) != OperationEnd::Cancelled
 }
 
 fn intact(reader: &Reader<'_>) -> Result<(), ServiceError> {

@@ -1,0 +1,195 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const button = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+const status = (page: Page) => page.getByRole("status");
+const editor = (page: Page) => page.locator(".ai7-editor:visible");
+const scrolled = (page: Page) => page.evaluate(() => Math.round(scrollY));
+
+test.beforeEach(async ({ page }) => {
+  await page.goto("/tests/support/app.html");
+  await expect(status(page)).toHaveText("已保存");
+  // 正文的字体换上以后才量位置。
+  await page.evaluate(() => document.fonts.ready);
+});
+
+const PAGES: [name: string, go: string[], seen: string][] = [
+  ["稿件", [], "院子里的桂花开了一半"],
+  ["稿件的批注栏", ["批注"], "这一部分还没有做好"],
+  ["稿次与版本", ["稿次与版本"], "这一部分还没有做好"],
+  ["交付", ["交付"], "这一部分还没有做好"],
+  ["书库", ["书库"], "渡口"],
+  ["导入新书", ["书库", "导入新书"], "选一个稿件文件"],
+  ["设置", ["设置"], "素玉"],
+];
+
+for (const [width, height] of [
+  [1024, 720],
+  [1280, 650],
+] as const) {
+  test(`${width}×${height} 每一页都走得到，左右不超出`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    for (const [name, go, seen] of PAGES) {
+      for (const one of go) await button(page, one).click();
+      await expect(page.getByText(seen).locator("visible=true").first(), {
+        message: name,
+      }).toBeInViewport();
+      const { inner, outer } = await page.evaluate(() => ({
+        inner: document.documentElement.scrollWidth,
+        outer: document.documentElement.clientWidth,
+      }));
+      expect(inner, name).toBe(outer);
+      for (const one of ["书库", "设置"]) {
+        await expect(button(page, one)).toBeInViewport({ ratio: 1 });
+      }
+      if (go.at(-1) !== "设置" && name !== "导入新书") continue;
+      await expect(page.locator(".ai7-bar h1")).toHaveText(name);
+    }
+  });
+}
+
+test("书开着时去别的页，回来还是原来的编辑器、选区和位置", async ({ page }) => {
+  const root = await editor(page).elementHandle();
+  await editor(page).locator("p").nth(120).click();
+  await page.keyboard.press("Shift+ArrowRight");
+  const top = await scrolled(page);
+  expect(top).toBeGreaterThan(1000);
+  const chosen = await page.evaluate(() => getSelection()!.toString());
+
+  await button(page, "书库").click();
+  expect(await scrolled(page)).toBe(0);
+  await button(page, "桂花巷").click();
+  expect(await scrolled(page)).toBe(top);
+  expect(await root!.evaluate((one) => one.isConnected)).toBe(true);
+  await expect(editor(page)).toBeFocused();
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe(chosen);
+});
+
+test("两本书各有各的编辑器，字不会打到另一本里", async ({ page }) => {
+  await button(page, "书库").click();
+  await button(page, "渡口").click();
+  await expect(page.locator(".ai7-bar h1")).toHaveText("渡口");
+  await expect(editor(page).locator("p")).toHaveText([
+    "渡口的灯还亮着。",
+    "船来了。",
+  ]);
+  await expect(editor(page)).toBeFocused();
+  await page.keyboard.type("夜里，");
+  await expect(status(page)).toHaveText("已保存");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.fake.books.map(({ paragraphs }) => paragraphs[0]!.text),
+      ),
+    )
+    .toEqual([expect.not.stringContaining("夜里"), "夜里，渡口的灯还亮着。"]);
+});
+
+test("收起来的稿件不理键盘，也不发请求", async ({ page }) => {
+  await editor(page).locator("p").first().click();
+  await button(page, "设置").click();
+  await expect(page.getByLabel("素玉")).toBeVisible();
+  await page.waitForTimeout(200);
+  const asked = await page.evaluate(() => window.fake.calls.length);
+  await page.keyboard.type("不该进稿件");
+  await page.evaluate(() => {
+    window.fake.change("text", "first");
+    window.fake.change("marks", "first");
+  });
+  await page.waitForTimeout(800);
+  expect(await page.evaluate(() => window.fake.calls.length)).toBe(asked);
+});
+
+test("右栏打开、收起，正在读的那一行不动", async ({ page }) => {
+  for (const width of [1280, 1024]) {
+    await page.setViewportSize({ width, height: 650 });
+    const line = editor(page).locator("p").nth(100);
+    await line.evaluate((one) => one.scrollIntoView({ block: "center" }));
+    const place = async () => {
+      const { y, width } = (await line.boundingBox())!;
+      return { y, width };
+    };
+    const before = await place();
+    await button(page, "批注").click();
+    await expect(page.getByRole("complementary")).toBeVisible();
+    expect(await place()).toEqual(before);
+    await button(page, "批注").click();
+    await expect(page.getByRole("complementary")).toHaveCount(0);
+    expect(await place()).toEqual(before);
+  }
+});
+
+test("旧版盖住稿件，收走以后还在原处", async ({ page }) => {
+  await editor(page).locator("p").nth(120).click();
+  const top = await scrolled(page);
+  await page.evaluate(() => window.app.current!.cover.set("旧版的内容"));
+  await expect(page.getByText("旧版的内容")).toBeInViewport();
+  await expect(editor(page)).toHaveCount(0);
+  await page.evaluate(() => window.app.current!.cover.set(undefined));
+  await expect(editor(page)).toBeFocused();
+  expect(await scrolled(page)).toBe(top);
+});
+
+test("往上走的光标不会停在标题栏下面", async ({ page }) => {
+  await editor(page).locator("p").nth(60).click();
+  for (let n = 0; n < 40; n++) await page.keyboard.press("ArrowUp");
+  const { caret, covered } = await page.evaluate(() => ({
+    caret: getSelection()!.getRangeAt(0).getBoundingClientRect().top,
+    covered: document.querySelector(".ai7-tools")!.getBoundingClientRect()
+      .bottom,
+  }));
+  expect(caret).toBeGreaterThanOrEqual(covered);
+});
+
+test("提示点掉以后，光标回到稿件，接着打", async ({ page }) => {
+  await editor(page).locator("p").first().click();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("稿件没有变");
+  await button(page, "知道了").click();
+  await expect(page.getByRole("alert")).toBeHidden();
+  await expect(editor(page)).toBeFocused();
+});
+
+test("打印只有稿件", async ({ page }) => {
+  await page.evaluate(() => {
+    window.print = () => (document.title = "印过了");
+  });
+  await button(page, "批注").click();
+  await button(page, "打印").click();
+  await expect(page).toHaveTitle("印过了");
+  await page.emulateMedia({ media: "print" });
+  await expect(editor(page).locator("p").first()).toBeVisible();
+  for (const one of [
+    page.getByRole("navigation").first(),
+    page.locator(".ai7-bar"),
+    page.getByRole("toolbar"),
+    page.getByRole("complementary"),
+    status(page),
+  ]) {
+    await expect(one).toBeHidden();
+  }
+});
+
+test("外观只有素玉和暖纸，默认素玉，重开还是选过的", async ({ page }) => {
+  const color = () =>
+    page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const before = await color();
+  await button(page, "设置").click();
+  await expect(page.getByRole("radio")).toHaveCount(2);
+  await expect(page.getByLabel("素玉")).toBeChecked();
+  await page.getByLabel("暖纸").check();
+  const after = await color();
+  expect(after).not.toBe(before);
+  await page.reload();
+  await expect(status(page)).toHaveText("已保存");
+  expect(await color()).toBe(after);
+});
+
+test("没有书时到书库，不会停在空白页", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.beforeOpen = (fake) => fake.books.splice(0);
+  });
+  await page.reload();
+  await expect(page.getByText("还没有书。")).toBeVisible();
+  await expect(page.locator(".ai7-bar h1")).toHaveText("书库");
+});

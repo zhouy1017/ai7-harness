@@ -51,9 +51,20 @@ pub fn interrupted_act(op: &ActOp) -> ServiceError {
             ErrorKind::CredentialFailed(CredentialFailed::Unconfirmed)
         }
         ActOp::LegacyImport(_) => ErrorKind::OutcomeUnknown(OutcomeUnknown::ImportUnfinished),
-        ActOp::BackupWrite(_) | ActOp::BackupVerify(_) | ActOp::LegacyPreview(_) => {
-            ErrorKind::OutcomeUnknown(OutcomeUnknown::Unanswered)
-        }
+        ActOp::CreateBook(_)
+        | ActOp::ImportOpen(_)
+        | ActOp::ImportAdjust(_)
+        | ActOp::ImportConfirm(_)
+        | ActOp::ImportClose(_)
+        | ActOp::ExportWord(_)
+        | ActOp::BackupWrite(_)
+        | ActOp::BackupVerify(_)
+        | ActOp::BackupOpen(_)
+        | ActOp::BackupRestore(_)
+        | ActOp::BackupClose(_)
+        | ActOp::MergeOpen(_)
+        | ActOp::MergeApply(_)
+        | ActOp::LegacyPreview(_) => ErrorKind::OutcomeUnknown(OutcomeUnknown::Unanswered),
     };
     kind.into()
 }

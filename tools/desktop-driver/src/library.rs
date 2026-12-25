@@ -12,7 +12,7 @@ use ai7_protocol::{
     frame::{FrameDecoder, encode},
     ids::RequestId,
     message::*,
-    ops::{ReadData, ReadOp, manuscript::*},
+    ops::{ReadData, ReadOp, library::ReadBooks, manuscript::*},
 };
 use tokio::{runtime::Runtime, sync::mpsc, time::timeout};
 
@@ -60,14 +60,19 @@ fn talk(service: &Path, data: &Path, book: Option<&Path>) -> Done<Vec<String>> {
 type Frames = mpsc::UnboundedReceiver<Vec<u8>>;
 
 async fn all_paragraphs(shell: &Shell, frames: &mut Frames) -> Done<Vec<String>> {
-    let ReadData::ManuscriptList(list) = ask(shell, frames, ReadOp::ManuscriptList).await? else {
-        return Err("应当是稿件清单".into());
+    let books = ReadOp::Books(ReadBooks::default());
+    let ReadData::Books(list) = ask(shell, frames, books).await? else {
+        return Err("应当是书目".into());
     };
-    let manuscript = list.first().ok_or("库里没有稿件")?.id;
+    let manuscript = list.items.first().ok_or("库里没有稿件")?.manuscript;
     let mut found = Vec::new();
     loop {
         let skip = found.len() as u32;
-        let op = ReadOp::Paragraphs(ReadParagraphs { manuscript, skip });
+        let op = ReadOp::Paragraphs(ReadParagraphs {
+            manuscript,
+            part: Part::Body,
+            skip,
+        });
         let ReadData::Paragraphs(page) = ask(shell, frames, op).await? else {
             return Err("应当是段落".into());
         };

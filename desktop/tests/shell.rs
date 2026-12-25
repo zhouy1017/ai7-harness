@@ -25,6 +25,7 @@ use ai7_protocol::{
         backup::{BackupScope, WriteBackup},
         credential::CredentialAccount,
         legacy::LegacyFolder,
+        library::ReadBooks,
         manuscript::*,
     },
 };
@@ -163,7 +164,7 @@ async fn a_hung_service_is_ended_and_restarted() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let id = page.ask(Call::Read {
-        op: ReadOp::ManuscriptList,
+        op: ReadOp::Books(ReadBooks::default()),
         known: None,
     });
     assert_eq!(
@@ -178,7 +179,7 @@ async fn a_hung_service_is_ended_and_restarted() {
     assert!(bench.log().contains("没有回应，被壳结束"));
     shell.close().await;
     // 壳说的原因，新的服务记进了库里。
-    let recorded = r#"{"last_op":"manuscript.list","in_flight":["manuscript.list"],"silent_ms":"#;
+    let recorded = r#"{"last_op":"library.books","in_flight":["library.books"],"silent_ms":"#;
     assert!(bench.library_has(recorded));
     bench.finish();
 }
@@ -266,7 +267,7 @@ async fn a_slow_read_is_not_taken_for_a_hang() {
     let mut page = Page::open(&shell).await;
     let id = page.ask_within(
         Call::Read {
-            op: ReadOp::ManuscriptList,
+            op: ReadOp::Books(ReadBooks::default()),
             known: None,
         },
         u32::MAX,
@@ -641,12 +642,14 @@ impl<'s> Page<'s> {
     }
 
     async fn first_page(&mut self) -> (ManuscriptId, Vec<Paragraph>, DataVersion) {
-        let (ReadData::ManuscriptList(list), _) = self.read(ReadOp::ManuscriptList).await else {
+        let (ReadData::Books(list), _) = self.read(ReadOp::Books(ReadBooks::default())).await
+        else {
             panic!("应当是稿件");
         };
-        let manuscript = list[0].id;
+        let manuscript = list.items[0].manuscript;
         let op = ReadOp::Paragraphs(ReadParagraphs {
             manuscript,
+            part: Part::Body,
             skip: 0,
         });
         let (ReadData::Paragraphs(page), version) = self.read(op).await else {
@@ -668,11 +671,12 @@ fn insert(manuscript: ManuscriptId, base: DataVersion, into: &[Paragraph], text:
     WriteOp::CommitEdit(CommitEdit {
         manuscript,
         base,
-        changes: vec![TextChange {
+        intent: IntentId::random(),
+        changes: vec![EditChange::Text(TextChange {
             paragraph: into[0].id,
             start: 0,
             end: 0,
             text: text.into(),
-        }],
+        })],
     })
 }

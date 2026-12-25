@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   test as base,
   type CDPSession,
@@ -5,6 +6,7 @@ import {
   type Page,
 } from "@playwright/test";
 import type { DataVersion } from "../../src/generated/DataVersion";
+import type { IntentId } from "../../src/generated/IntentId";
 import type { ParagraphId } from "../../src/generated/ParagraphId";
 import { LINE_END, LINE_START } from "../support/keys";
 import { buildShell, DataDir, Shell } from "../support/shell";
@@ -245,8 +247,15 @@ test.describe("别处也在改", () => {
       shell.editElsewhere({
         manuscript: read.call.op.params.manuscript as never,
         base: base as DataVersion,
+        intent: randomUUID() as IntentId,
         changes: [
-          { paragraph: id as ParagraphId, start: 0, end: 0, text: "别处" },
+          {
+            kind: "text",
+            paragraph: id as ParagraphId,
+            start: 0,
+            end: 0,
+            text: "别处",
+          },
         ],
       });
   };
@@ -329,7 +338,9 @@ test.describe("现在还做不了的", () => {
     await expect(paragraph(page, 0)).toHaveText("朝花夕拾甲粘贴的乙");
     await expect(status(page)).toHaveText("已保存");
     expect(
-      shell.commits.map(({ changes }) => changes.map(({ text }) => text)),
+      shell.commits.map(({ changes }) =>
+        changes.map((one) => one.kind === "text" && one.text),
+      ),
     ).toEqual([["甲"], ["粘贴的"], ["乙"]]);
   });
 

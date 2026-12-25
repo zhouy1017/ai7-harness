@@ -15,9 +15,9 @@ use std::{
 use ai7_manuscript::edit;
 use ai7_marks::{AddMarks, Anchor, Filter, Kind, NewMark, Source};
 use ai7_protocol::{
-    ids::{BookId, ManuscriptId, MarkId, ParagraphId},
+    ids::{BookId, IntentId, ManuscriptId, MarkId, ParagraphId},
     message::Area,
-    ops::manuscript::{CommitEdit, TextChange},
+    ops::manuscript::{CommitEdit, EditChange, Part, TextChange},
     position::Position,
 };
 use ai7_store::{
@@ -65,6 +65,7 @@ fn marks_are_read_within_budget_and_reading_does_not_hold_writing() {
         while ids.len() < PARAGRAPHS {
             let request = ai7_protocol::ops::manuscript::ReadParagraphs {
                 manuscript,
+                part: Part::Body,
                 skip: ids.len() as u32,
             };
             let (page, _) = ai7_manuscript::books::paragraphs(&mut reader, &request).unwrap();
@@ -123,14 +124,18 @@ fn marks_are_read_within_budget_and_reading_does_not_hold_writing() {
                             let change = CommitEdit {
                                 manuscript,
                                 base: version(write, None, Area::Text)?,
-                                changes: vec![TextChange {
+                                intent: IntentId::random(),
+                                changes: vec![EditChange::Text(TextChange {
                                     paragraph: target,
                                     start: 0,
                                     end: 0,
                                     text: "甲".into(),
-                                }],
+                                })],
                             };
-                            edit::commit_edit(write, &change)
+                            // 和服务一样：标记跟着改，记进这一步，都在一次写入里。
+                            let edited = edit::commit_edit(write, &change)?;
+                            let marks = ai7_marks::follow(write, &edited)?;
+                            edit::log(write, &edited, &marks)
                         })
                         .unwrap();
                     began.elapsed()

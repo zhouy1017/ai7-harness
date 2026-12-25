@@ -13,8 +13,9 @@ pub mod ids;
 pub mod message;
 pub mod operation;
 pub mod ops;
+pub mod page;
 pub mod position;
 pub mod write;
 
 /// 协议版本。消息的形状有任何变化就加一，握手时两边必须相同。
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;

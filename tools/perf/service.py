@@ -87,9 +87,9 @@ class Service:
         return (time.perf_counter() - began) * 1000
 
     def usable(self):
-        """书库能用了：稿件清单读得出来。返回那部稿件，和从启动到现在的毫秒数。"""
-        outcome, _, _ = self.read("manuscript.list")
-        return outcome["data"]["value"][0]["id"], (time.perf_counter() - self.began) * 1000
+        """书库能用了：书目读得出来。返回那部稿件，和从启动到现在的毫秒数。"""
+        outcome, _, _ = self.read("library.books", {"search": None, "order": "recent", "shelf": "in_use", "after": None})
+        return outcome["data"]["value"]["items"][0]["manuscript"], (time.perf_counter() - self.began) * 1000
 
     def close(self):
         self.process.stdin.close()
@@ -119,7 +119,7 @@ def measure(program, maker, folder, book):
     for _ in range(5):
         paragraphs, whole = [], 0
         while True:
-            outcome, taken, size = service.read("manuscript.paragraphs", {"manuscript": manuscript, "skip": len(paragraphs)})
+            outcome, taken, size = service.read("manuscript.paragraphs", {"manuscript": manuscript, "part": "body", "skip": len(paragraphs)})
             page = outcome["data"]["value"]
             paragraphs += page["paragraphs"]
             whole += taken
@@ -132,8 +132,8 @@ def measure(program, maker, folder, book):
     for number in range(SAVES):
         # 分散在全书各处，每次加一个字。
         target = paragraphs[number * len(paragraphs) // SAVES]["id"]
-        change = {"paragraph": target, "start": 0, "end": 0, "text": "字"}
-        op = {"name": "manuscript.commit_edit", "params": {"manuscript": manuscript, "base": version, "changes": [change]}}
+        change = {"kind": "text", "paragraph": target, "start": 0, "end": 0, "text": "字"}
+        op = {"name": "manuscript.commit_edit", "params": {"manuscript": manuscript, "base": version, "intent": str(uuid.uuid4()), "changes": [change]}}
         outcome, taken, _ = service.call({"mode": "write", "op": op, "write_id": str(uuid.uuid4())})
         version = outcome["receipt"]["changed"][0]["version"]
         seen["save"].append(taken)

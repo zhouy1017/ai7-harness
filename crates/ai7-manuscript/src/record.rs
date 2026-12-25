@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+pub use ai7_protocol::page::{Cursor, Page};
 use ai7_protocol::{
     error::{EditStale, ErrorKind, PositionProblem, ServiceError, StorageFailed},
     message::{Area, DataVersion},
@@ -14,32 +15,16 @@ use ai7_store::{
 };
 use ai7_text::PositionError;
 use rusqlite::{Row, Rows};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 /// 一页最多多少条、多少字节文字。先到哪个算哪个，但至少有一条。初值，待测。
 pub const PAGE: usize = 200;
 const PAGE_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Page<T> {
-    pub items: Vec<T>,
-    /// 这一页里读不出来的，只有编号。
-    pub unreadable: Vec<String>,
-    /// 后面还有。拿它取下一页。
-    pub next: Option<Cursor>,
-}
-
-/// 取到了哪里。内容只有给出它的那个查询看得懂。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Cursor(String);
-
-impl Cursor {
-    /// 从哪里接着取。没有给，就从 `start`。
-    pub fn or<K: DeserializeOwned>(after: Option<&Self>, start: K) -> Result<K, ServiceError> {
-        after.map_or(Ok(start), |cursor| json(&cursor.0))
-    }
+/// 从哪里接着取。没有给，就从 `start`。游标的内容只有给出它的那个查询看得懂。
+pub fn from<K: DeserializeOwned>(after: Option<&Cursor>, start: K) -> Result<K, ServiceError> {
+    after.map_or(Ok(start), |cursor| json(&cursor.0))
 }
 
 /// 一次多取一条，才知道后面还有没有。
@@ -116,7 +101,7 @@ pub fn expect(write: &Write<'_>, area: Area, base: DataVersion) -> Result<(), Se
     if base == current {
         return Ok(());
     }
-    Err(ErrorKind::EditStale(EditStale::TextChanged { base, current }).into())
+    Err(ErrorKind::EditStale(EditStale::of(area, base, current)).into())
 }
 
 pub fn position_problem(error: PositionError) -> PositionProblem {

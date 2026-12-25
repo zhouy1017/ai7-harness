@@ -10,6 +10,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use ai7_manuscript::edit::{self, Edited};
 use ai7_protocol::{
     error::ServiceError,
     ids::{BookId, ManuscriptId, RequestId, ServiceEpoch, WriteId},
@@ -18,12 +19,13 @@ use ai7_protocol::{
     write::{Interruption, WriteProgress, interrupted_write},
 };
 use ai7_store::{
-    queue::{DataDir, Request},
+    queue::{DataDir, Request, Write},
     runs::{self, Detail, LastRun},
 };
 use tokio::sync::{oneshot, watch};
 
 use crate::{
+    act::not_implemented,
     activity::{AGAIN, Stop},
     books::Books,
     events::Events,
@@ -187,13 +189,24 @@ fn home_of(
     homes: &mut HashMap<ManuscriptId, BookId>,
     op: &WriteOp,
 ) -> Result<BookId, ServiceError> {
-    let WriteOp::CommitEdit(edit) = op;
+    // 只写下做好了的。书目和人物那几种写的是本社库，做的时候这里要分两种去处。
+    let WriteOp::CommitEdit(edit) = op else {
+        return Err(not_implemented());
+    };
     if let Some(book) = homes.get(&edit.manuscript) {
         return Ok(*book);
     }
     let book = ai7_manuscript::books::find(&*books.shelf.library().read()?, edit.manuscript)?;
     homes.insert(edit.manuscript, book);
     Ok(book)
+}
+
+/// 改完稿件，在同一次写入里让标记跟着走，再把两样一起记进操作日志。
+///
+/// 凡是动了正文的写操作，最后都走这里：正文、标记和日志要么都写下，要么都不写。
+fn with_marks(write: &mut Write<'_>, edited: &Edited) -> Result<(), ServiceError> {
+    let moved = ai7_marks::follow(write, edited)?;
+    edit::log(write, edited, &moved)
 }
 
 fn refuse(job: &Job, events: &Events, error: &ServiceError) {
@@ -225,8 +238,10 @@ fn submit(books: &Arc<Books>, book: BookId, job: Job, events: &Arc<Events>, tria
             change: Box::new(move |write| match &op {
                 WriteOp::CommitEdit(edit) => {
                     trial.before_edit(edit);
-                    ai7_manuscript::edit::commit_edit(write, edit)
+                    let edited = edit::commit_edit(write, edit)?;
+                    with_marks(write, &edited)
                 }
+                _ => Err(not_implemented()),
             }),
             done: Box::new(move |done| {
                 events.answer_write(request, done);

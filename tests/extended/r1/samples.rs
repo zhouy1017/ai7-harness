@@ -1,6 +1,8 @@
 //! 每一份旧库样本经服务导入、改一处、备份、核对；旧库一个字节不变。
 
-use ai7_protocol::ops::{ActData, ActOp, ReadData, ReadOp, backup::*, legacy::LegacyFolder};
+use ai7_protocol::ops::{
+    ActData, ActOp, ReadData, ReadOp, backup::*, legacy::LegacyFolder, library::ReadBooks,
+};
 
 use super::client::{Client, contents, old_library, options};
 
@@ -23,10 +25,11 @@ async fn every_sample_goes_the_whole_way() {
             .act(ActOp::LegacyImport(LegacyFolder { folder }))
             .await;
         assert!(matches!(done, Ok(ActData::LegacyImport(_))), "{sample}");
-        let Ok(ReadData::ManuscriptList(all)) = client.read(ReadOp::ManuscriptList).await else {
+        let Ok(ReadData::Books(all)) = client.read(ReadOp::Books(ReadBooks::default())).await
+        else {
             panic!("{sample} 应当读到稿件");
         };
-        client.edit(&all[0].title, "改").await;
+        client.edit(&all.items[0].info.title, "改").await;
 
         let to = ai7_tests::new_data_dir().join("整库.zip");
         let package: String = to.to_str().unwrap().into();

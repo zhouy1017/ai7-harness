@@ -15,9 +15,9 @@ use std::{
 
 use ai7_model::{http::Secret, vault::VaultError};
 use ai7_protocol::{
-    error::{Cancelled, ErrorKind, ServiceError},
-    ids::RequestId,
-    message::Outcome,
+    error::{Cancelled, ErrorKind, NotImplemented, ServiceError},
+    ids::{FileToken, RequestId},
+    message::{FileAccess, Outcome},
     operation::{OperationKind, Progress},
     ops::{ActData, ActOp, credential::SetCredential},
 };
@@ -28,6 +28,7 @@ use crate::{
     backup,
     books::Books,
     events::{Events, Running},
+    files::Files,
     legacy,
     machine::{Machine, vault_failed},
     reads::{Ready, opened},
@@ -40,6 +41,7 @@ pub(crate) struct Acts {
     pub events: Arc<Events>,
     pub trial: Arc<Trial>,
     pub machine: Arc<Machine>,
+    pub files: Arc<Files>,
     /// 没有别的用处，只为关闭时知道事情办完了没有。
     pub busy: mpsc::Sender<()>,
 }
@@ -139,8 +141,24 @@ impl Acts {
                 let work = move |job: &mut Job| legacy::import(job, &request);
                 return self.long(id, stop, kind, work).await;
             }
+            // 令牌先认一遍：选文件这一段路，不等功能做好就能走通。
+            ActOp::ImportOpen(request) => self.not_ready(request.file, FileAccess::Read),
+            ActOp::ExportWord(request) => self.not_ready(request.to, FileAccess::Write),
+            ActOp::BackupOpen(request) => self.not_ready(request.file, FileAccess::Read),
+            ActOp::CreateBook(_)
+            | ActOp::ImportAdjust(_)
+            | ActOp::ImportConfirm(_)
+            | ActOp::ImportClose(_)
+            | ActOp::BackupRestore(_)
+            | ActOp::BackupClose(_)
+            | ActOp::MergeOpen(_)
+            | ActOp::MergeApply(_) => Err(not_implemented()),
         };
         self.answer(id, done);
+    }
+
+    fn not_ready(&self, file: FileToken, access: FileAccess) -> Result<ActData, ServiceError> {
+        self.files.with(file, access, |_| Err(not_implemented()))
     }
 
     async fn long(
@@ -180,8 +198,7 @@ impl Acts {
             .spawn(move || {
                 let _busy = busy;
                 let done = work(&mut job);
-                job.running
-                    .end(done.as_ref().map(drop).map_err(Clone::clone));
+                job.running.end(done.clone().map(Some));
                 let _ = tell.send(done);
             })
             .expect("系统开不出线程");
@@ -223,6 +240,11 @@ async fn change(
             action.await
         } => done.map_err(vault_failed),
     }
+}
+
+/// 还没有做的操作，当场就答，不等库打开。
+pub(crate) fn not_implemented() -> ServiceError {
+    ErrorKind::NotImplemented(NotImplemented::Stub).into()
 }
 
 fn cancelled() -> ServiceError {

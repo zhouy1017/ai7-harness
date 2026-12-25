@@ -92,7 +92,10 @@ fn a_page_of_the_catalog_reads_only_that_page() {
     );
     for (after, order) in [
         ("(touched_at, id) < (9, 'x')", "touched_at DESC, id DESC"),
-        ("(title, id) > ('x', 'x')", "title, id"),
+        (
+            "(title_key, title, id) > ('x', 'x', 'x')",
+            "title_key, title, id",
+        ),
     ] {
         let reader = shelf.library().read().unwrap();
         let mut query = reader
