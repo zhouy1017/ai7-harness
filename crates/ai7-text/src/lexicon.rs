@@ -22,6 +22,8 @@ use crate::{
 
 /// 出现就算否定的字。所在的词列在下面三张表里的除外。
 const NEGATIVE: &str = "不没未无非勿沒無";
+/// 旧式的否定字。多半用在别的词里（“休息”“莫名其妙”“弗洛伊德”），和“别、否”一样只认 [`NEGATION`] 里列出的词。
+const OLD_NEGATIVE: &str = "莫休毋弗";
 
 /// 从不表示否定的词。它们夹在更长的词里（“非常重视”“无论谁”）也一样不算。
 ///
@@ -36,7 +38,7 @@ const NOT_NEGATION: &[&str] = &[
     "没食子酸", "没齿难忘", "没齿不忘", "未婚妻", "未婚夫", "未央", "未名湖", "雷克雅未克",
     "无论", "无非", "无比", "无锡", "无名指", "非常", "非洲", "亚非", "索非亚", "苏非", "韩非",
     "阿非利加", "似是而非", "啼笑皆非", "想入非非", "胡作非为", "为非作歹", "除非", "莫非",
-    "非但", "勿忘草", "勿吉",
+    "非但", "勿忘草", "勿吉", "莫不", "莫不是", "莫不成",
 ];
 
 /// 有歧义的词：可以是固定的词，也可以是否定字加别的字（“被没收”和“没收钱”），分词分不出。
@@ -64,9 +66,10 @@ const AMBIGUOUS_ALONE: &[&str] = &[
     "不惜一战", "不惜代价", "不惜工本", "不惜成本", "不惜牺牲", "不惜重金", "不愧", "不愧为",
     "不免", "不免有些", "不然", "不然的话", "再不然", "若不然", "如若不然", "要不是", "动不动",
     "大不了", "不得了", "说不定", "怪不得", "恨不得", "没入", "没药", "没顶", "非得", "勿忘我",
+    "休想", "莫如", "莫若", "莫过于", "莫过于此", "莫过如此", "莫言", "毋宁", "毋宁死",
 ];
 
-/// 另外要算的词：“别”和“否”多半不表示否定，只认这里的；“非常规”是“非”加“常规”，不是“非常”。
+/// 另外要算的词：“别、否”和旧式的“莫、休、毋、弗”多半不表示否定，只认这里的；“非常规”是“非”加“常规”，不是“非常”。
 #[rustfmt::skip]
 const NEGATION: &[&str] = &[
     "别", "別", "千万别", "可别", "快别", "别说", "别提", "别管", "别动", "别吵", "别哭", "别碰",
@@ -79,7 +82,22 @@ const NEGATION: &[&str] = &[
     "别抡剑", "别拍", "别拔", "别拿洋", "别排", "别教", "别收", "别数", "别替", "别省", "别答",
     "别讨", "别记", "别试", "别谈", "别赏", "别费", "别趴下", "别输", "别说出", "别说起", "别办",
     "别存", "别刻", "别骑", "别支", "别介", "别价", "别练", "别露", "非常任", "非常规", "非常态",
-    "非常设",
+    "非常设", "莫", "且莫", "切莫", "莫要", "莫道", "莫怪", "莫管", "莫管闲事", "莫让", "莫忘",
+    "莫哭", "莫抖", "莫错", "莫理", "莫往", "莫入", "莫借", "莫生气", "莫谈国", "莫问前程",
+    "莫弄污", "莫弄虚", "莫等闲", "莫敢", "莫敢谁何", "莫及", "莫可", "莫可奈何", "莫可名状",
+    "莫可言状", "莫可指数", "莫知其", "莫知所措", "莫知所为", "莫能知", "莫测", "莫测高深",
+    "高深莫测", "深奥莫测", "变幻莫测", "变化莫测", "神秘莫测", "诡秘莫测", "玄妙莫测",
+    "神妙莫测", "神机莫测", "神鬼莫测", "鬼神莫测", "人心莫测", "令人莫测", "望尘莫及",
+    "鞭长莫及", "后悔莫及", "懊悔莫及", "追悔莫及", "悔之莫及", "噬脐莫及", "爱莫能助",
+    "爱莫之助", "一筹莫展", "半筹莫展", "莫展一筹", "莫衷一是", "概莫能外", "真伪莫辨",
+    "真假莫辨", "雌雄莫辨", "百口莫辩", "百喙莫辩", "百辞莫辩", "百思莫解", "百身莫赎",
+    "擢发莫数", "沉冤莫白", "沉冤莫雪", "含冤莫白", "疑团莫释", "穷寇莫追", "驷马莫追",
+    "诸恶莫作", "除非己莫为", "善莫大焉", "善莫大", "功莫大焉", "罪莫大焉", "莫大焉",
+    "万夫莫当", "万夫莫开", "天下莫敌", "讳莫如深", "讳莫高深", "莫此为甚", "莫为已甚",
+    "莫之与京", "莫予毒也", "莫余毒也", "人莫予毒", "莫失良机", "休", "休要", "休得", "休怪",
+    "毋", "毋须", "毋需", "毋须乎", "毋庸", "毋庸置疑", "毋庸置言", "毋庸讳言", "毋庸赘述",
+    "毋忘", "毋务", "毋得违", "宁缺毋滥", "宁滥毋缺", "少安毋躁", "稍安毋躁", "少安毋燥",
+    "有恃毋恐", "毋为牛后", "毋翼而飞", "弗", "自愧弗如", "自叹弗如",
 ];
 
 const CHINESE_DIGITS: &str =
@@ -88,13 +106,44 @@ const CHINESE_DIGITS: &str =
 const UNITS: &str = "岁歲年月日号天周点點时時分秒刻旬钟鐘%％‰";
 /// 在数字前面，和数字算一处：第三、初八、星期五、周二、礼拜六。
 const ORDINALS: &str = "第初星期礼拜周";
+/// 约数里和数字算一处的字：“几十”“数百”。后面（或前面）要是“十、百、千”这样的整数。
+const VAGUE: &str = "几数";
+/// 跟在整数或量词后面的约数字：“二十多”“三百余”“十来”。
+const AND_MORE: &str = "多余来";
+const ROUND: &str = "十百千万亿";
 /// 数字后面跟着它们，仍是在数数。
-const MEASURES: &str = "个個位名次回遍只条張张件块块本册页章节层间座家口头匹辆艘棵朵杯碗瓶句声步里尺寸丈米斤元角倍成人份";
+#[rustfmt::skip]
+const MEASURES: &str = concat!(
+    "个個位名次回遍只条張张件块块本册页章节层间座家口头匹辆艘棵朵杯碗瓶句声步里尺寸丈米斤元角倍成人份",
+    // 人和队伍
+    "户代届班排营队组批群伙帮团对双副辈",
+    // 东西
+    "套串级栋幢楼扇堵根支枝杆把幅卷篇首封项桩宗股段截类款枚尊具所株丛粒颗滴片堆叠摞捆束缕",
+    "台架顶床席桌盏壶坛桶盆盘碟锅缸罐筐篮箱盒包袋帖剂服胎",
+    // 动作和时间
+    "幕集趟番遭顿拳脚刀招针阵笔局轮圈跤觉站夜晚载季更",
+    // 度量和钱
+    "折毛钱厘文吊锭担克吨亩顷升斗石",
+);
+/// 也是量词，但和“一”连起来多半是别的词（“一面”“一道”“一度”“一起”），前面不是“一”时才算。
+/// “第一线”“第一等”有“第”，照算。
+const MEASURES_NOT_AFTER_ONE: &str = "面道行列等品重部场门路线期度种样世流味员任发通起";
+/// 两个字的量词。
+#[rustfmt::skip]
+const LONG_MEASURES: &[&str] = &[
+    "小时", "世纪", "季度", "年代", "年级", "辈子", "人次", "公里", "公斤", "公顷", "公尺", "公分",
+    "厘米", "毫米", "毫升", "英里", "英寸", "英尺", "海里", "华里", "光年", "平方米", "立方米",
+    "平方公里", "美元", "英镑", "日元", "港元", "法郎", "块钱", "角钱",
+];
 /// 夹在百分数中间：“百分之五”“千分之三”。前面是“百、千、万”，后面是数字，三个字都和数字算一处。
 const PART_OF: &str = "分之";
 const PERCENT: &str = "%％‰";
 /// 全是数字、单独用时却不是数量的词。
-const NOT_NUMBER: &[&str] = &["一一", "万一", "十分", "一时", "一点", "千万", "万千"];
+#[rustfmt::skip]
+const NOT_NUMBER: &[&str] = &[
+    "一一", "万一", "十分", "一时", "一点", "千万", "万千", "百度", "八股", "半路", "半道",
+    "三番五次", "三番两次", "几次三番",
+];
 
 static DICTIONARY: LazyLock<Jieba> = LazyLock::new(Jieba::new);
 /// [`NOT_NEGATION`] 和 [`AMBIGUOUS_ANYWHERE`]，前一张表在前。
@@ -309,7 +358,7 @@ impl Lexicon {
                     let changed = spans
                         .iter()
                         .any(|span| span.start < one.end && one.start < span.end);
-                    if NEGATIVE.contains(c) {
+                    if negates(c) {
                         negative_changed |= changed;
                     } else {
                         rest_kept &= !changed;
@@ -384,6 +433,11 @@ struct Negation {
     marks: Vec<usize>,
 }
 
+/// 有歧义的词里，哪个是否定字。
+fn negates(c: char) -> bool {
+    NEGATIVE.contains(c) || OLD_NEGATIVE.contains(c)
+}
+
 /// 一个词里算数的否定字从哪里开始。
 fn negative_marks(word: &str) -> Vec<usize> {
     if AMBIGUOUS_ALONE.contains(&word) {
@@ -394,8 +448,8 @@ fn negative_marks(word: &str) -> Vec<usize> {
     word.char_indices()
         .filter(|&(at, c)| {
             let plain = NEGATIVE.contains(c) && !exempt.iter().any(|one| one.contains(&at));
-            // “非常规”里的“非”夹在“非常”里，靠它所在的词认；“别、否”只靠词认。
-            let by_word = first && "别別否非".contains(c);
+            // “非常规”里的“非”夹在“非常”里，靠它所在的词认；“别、否、莫、休”这些只靠词认。
+            let by_word = first && ("别別否非".contains(c) || OLD_NEGATIVE.contains(c));
             first &= !by_word;
             plain || by_word
         })
@@ -527,8 +581,13 @@ fn number_bytes(text: &str, words: &[(Range<usize>, bool)]) -> Vec<Range<usize>>
         // “负三度”的“三”总是在数数。
         let counts = !name && (negative || counts_something(text, word));
         negative = matches!(&text[word.clone()], "负" | "負");
-        let all = text[word.clone()].chars();
-        digits.extend(all.map(|c| arabic(c) || counts && CHINESE_DIGITS.contains(c)));
+        let all: Vec<char> = text[word.clone()].chars().collect();
+        for (at, &c) in all.iter().enumerate() {
+            let part = CHINESE_DIGITS.contains(c)
+                || vague(&all, at)
+                || at > 0 && ROUND.contains(all[at - 1]) && and_more(&all, at);
+            digits.push(arabic(c) || counts && part);
+        }
     }
     mark_percents(&chars, &mut digits);
     let starts_word = |at: usize| {
@@ -609,21 +668,58 @@ fn mark_percents(chars: &[(usize, char)], digits: &mut [bool]) {
     }
 }
 
-/// 词里的汉字数字是不是在数数：“第三”“十七岁”“一个”是，“一直”“三心二意”不是。
+/// 词里的汉字数字是不是在数数：“第三”“十七岁”“一个”“几十年”是，“一直”“一面”“三心二意”不是。
 fn counts_something(text: &str, word: &Range<usize>) -> bool {
     let phrase = &text[word.clone()];
     let beside = |c: Option<char>, tables: &[&str]| {
         c.is_some_and(|c| tables.iter().any(|table| table.contains(c)))
     };
+    let before = text[..word.start].chars().next_back();
     if NOT_NUMBER.contains(&phrase) {
-        return beside(text[..word.start].chars().next_back(), &[UNITS])
+        return beside(before, &[UNITS])
             || beside(text[word.end..].chars().next(), &[UNITS, MEASURES]);
     }
     let counted = phrase.trim_start_matches(|c| ORDINALS.contains(c));
-    counted.starts_with(|c| CHINESE_DIGITS.contains(c))
-        && counted
-            .chars()
-            .all(|c| beside(Some(c), &[CHINESE_DIGITS, UNITS, MEASURES]))
+    let ordered = counted.len() < phrase.len() || before == Some('第');
+    let short = LONG_MEASURES
+        .iter()
+        .find_map(|measure| counted.strip_suffix(measure));
+    let chars: Vec<char> = short.unwrap_or(counted).chars().collect();
+    let alone = chars.first() == Some(&'一') && !ordered;
+    chars.iter().any(|c| CHINESE_DIGITS.contains(*c))
+        && (beside(chars.first().copied(), &[CHINESE_DIGITS]) || vague(&chars, 0))
+        && (0..chars.len()).all(|at| {
+            let tables: &[&str] = if at == 1 && alone {
+                &[CHINESE_DIGITS, UNITS, MEASURES]
+            } else {
+                &[CHINESE_DIGITS, UNITS, MEASURES, MEASURES_NOT_AFTER_ONE]
+            };
+            beside(Some(chars[at]), tables) || vague(&chars, at) || and_more(&chars, at)
+        })
+}
+
+/// “几十”“十几”“数百”里的“几、数”。“几两银子”的“两”分不出是数字还是量词，也算。
+fn vague(chars: &[char], at: usize) -> bool {
+    let round = |at: Option<usize>, table: &str| {
+        at.and_then(|at| chars.get(at))
+            .is_some_and(|&c| table.contains(c))
+    };
+    let next = if chars[at] == '几' {
+        "十百千万亿两"
+    } else {
+        ROUND
+    };
+    VAGUE.contains(chars[at]) && (round(Some(at + 1), next) || round(at.checked_sub(1), ROUND))
+}
+
+/// “二十多”“三百余”“十来”“一个多”里的“多、余、来”。
+fn and_more(chars: &[char], at: usize) -> bool {
+    let Some(before) = at.checked_sub(1).map(|before| chars[before]) else {
+        return false;
+    };
+    let measured = chars[at] != '来'
+        && (before == '两' || [UNITS, MEASURES].iter().any(|table| table.contains(before)));
+    AND_MORE.contains(chars[at]) && (ROUND.contains(before) || measured)
 }
 
 #[cfg(test)]
@@ -656,7 +752,7 @@ mod tests {
             assert!(lexicon.negations(word).is_empty(), "{word}");
         }
         for word in ambiguous() {
-            let rest: String = word.chars().filter(|&c| !NEGATIVE.contains(c)).collect();
+            let rest: String = word.chars().filter(|&c| !negates(c)).collect();
             let (without, with) = (format!("他{rest}这样。"), format!("他{word}这样。"));
             assert!(negation(&without, &with), "{word}");
             assert!(negation(&with, &without), "{word}");

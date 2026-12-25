@@ -16,6 +16,16 @@ use crate::{
 /// 像的程度按万分之几算，全程整数。
 const PERCENT: usize = 100;
 
+/// 两段有多像。`total` 是两段一共多少个字。
+pub(crate) fn likeness(same: usize, total: usize) -> usize {
+    2 * same * 100 * PERCENT / total.max(1)
+}
+
+/// 隔得远也认得出是同一段。
+pub(crate) fn surely_moved(likeness: usize) -> bool {
+    likeness >= MOVED_PERCENT * PERCENT
+}
+
 /// 找到的挪动，和分不清的。`old`、`new` 是两稿里还没有去处的段，返回的是在这两个列表里的序号。
 ///
 /// 短段自己不参加认，但它要是和某个长段更像，也算一个对手。
@@ -53,18 +63,18 @@ pub(crate) fn find(old: &[&Item], new: &[&Item]) -> (Vec<(usize, usize)>, Vec<Un
 
 /// 和一段像的那些段。
 #[derive(Default)]
-struct Near {
+pub(crate) struct Near {
     /// 哪一段、有多像，最像的在前。
-    rivals: Vec<(usize, usize)>,
+    pub(crate) rivals: Vec<(usize, usize)>,
     /// 候选太多，没有全看。
-    crowded: bool,
+    pub(crate) crowded: bool,
 }
 
 impl Near {
     /// 最像的一段，连同和它差不多像的。最像的也不够像时是空的。
     fn closest(&self) -> &[(usize, usize)] {
         let best = self.rivals.first().map_or(0, |one| one.1);
-        if best < MOVED_PERCENT * PERCENT {
+        if !surely_moved(best) {
             return &[];
         }
         let close = |one: &(usize, usize)| one.1 + MOVED_LEAD_PERCENT * PERCENT > best;
@@ -81,7 +91,7 @@ impl Near {
 }
 
 /// 在一批段里找和某一段像的。
-struct Search<'a> {
+pub(crate) struct Search<'a> {
     items: &'a [&'a Item<'a>],
     pairs: Pairs,
     /// 每一段和正在找的这一段共有几对字，用完清零。
@@ -89,7 +99,7 @@ struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    fn new(items: &'a [&'a Item<'a>]) -> Self {
+    pub(crate) fn new(items: &'a [&'a Item<'a>]) -> Self {
         Self {
             items,
             pairs: Pairs::new(items),
@@ -97,7 +107,7 @@ impl<'a> Search<'a> {
         }
     }
 
-    fn near(&mut self, item: &Item) -> Near {
+    pub(crate) fn near(&mut self, item: &Item) -> Near {
         if item.words() < MOVED_CHARS {
             return Near::default();
         }
@@ -126,9 +136,8 @@ impl<'a> Search<'a> {
 
         // 低于这个程度的，连对手也算不上。
         let floor = (MOVED_PERCENT - MOVED_LEAD_PERCENT) * PERCENT;
-        let score = |same: usize, other: &Item| {
-            2 * same * 100 * PERCENT / (item.key().len() + other.key().len())
-        };
+        let score =
+            |same: usize, other: &Item| likeness(same, item.key().len() + other.key().len());
         let mut worth: Vec<_> = seen
             .iter()
             .map(|&other| (Reverse(self.shared[other]), other))

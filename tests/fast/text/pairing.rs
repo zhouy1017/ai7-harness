@@ -371,3 +371,89 @@ fn look_alikes_moved_together_are_never_guessed() {
     let home: Vec<usize> = (50..350).chain(0..50).collect();
     assert!(count_right(&before, &after, &home) >= others.len());
 }
+
+/// 换掉百分之几的字，至少一个。标点不动。
+fn garble(dice: &mut Dice, text: &str, percent: usize) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut places: Vec<usize> = (0..chars.len())
+        .filter(|&at| chars[at].is_alphanumeric())
+        .collect();
+    for _ in 0..(places.len() * percent).div_ceil(100).max(1) {
+        let at = places.swap_remove(dice.roll(places.len()));
+        // 换进来的字各不相同，也不会和原来的撞上。
+        chars[at] = char::from_u32(0x8000 + dice.roll(3000) as u32).unwrap();
+    }
+    chars.into_iter().collect()
+}
+
+/// 长得像的几段换了位置，又都改了字：可以说不清，不能配到别人头上。
+/// 差得够多的要认得出，差得太少的要列为待重定位，都不能当成删了。
+#[test]
+fn look_alikes_that_trade_places_never_take_the_wrong_number() {
+    let orders: [&[usize]; 5] = [&[0, 1], &[1, 0], &[1, 2, 0], &[2, 0, 1], &[2, 1, 0]];
+    let mut dice = Dice(306);
+    for (apart, changed) in [(5, 3), (5, 10), (10, 3), (20, 3), (20, 10), (30, 3)] {
+        for order in orders {
+            // 挨着的，和中间隔着几段没改的。
+            for between in [0, 1, 4] {
+                let plain = paragraphs(&mut dice, 200);
+                let (mut old, mut new, mut home) = (Vec::new(), Vec::new(), Vec::new());
+                let mut family = Vec::new();
+                for block in plain.chunks_exact(order.len() * between + 8) {
+                    let mut kin = vec![block[0].clone()];
+                    while kin.len() < order.len() {
+                        kin.push(garble(&mut dice, &block[0], apart));
+                    }
+                    let start = old.len();
+                    for (at, &from) in order.iter().enumerate() {
+                        let shown = order.iter().position(|&one| one == at).unwrap();
+                        family.push(old.len());
+                        old.push(kin[at].clone());
+                        home.push(start + shown * (between + 1));
+                        new.push(garble(&mut dice, &kin[from], changed));
+                        for text in &block[1 + at * between..][..between] {
+                            home.push(new.len());
+                            old.push(text.clone());
+                            new.push(text.clone());
+                        }
+                    }
+                    for text in &block[block.len() - 7..] {
+                        home.push(new.len());
+                        old.push(text.clone());
+                        new.push(text.clone());
+                    }
+                }
+                let right = count_right(&old, &new, &home);
+                let case = format!("差 {apart}% 改 {changed}% {order:?} 隔 {between}");
+                if apart >= 20 {
+                    assert_eq!(right, old.len(), "{case}");
+                    continue;
+                }
+                let olds: Vec<&str> = old.iter().map(String::as_str).collect();
+                let news: Vec<&str> = new.iter().map(String::as_str).collect();
+                let pairing = pair(&olds, &news);
+                let unclear = |link: &&ai7_text::Link| link.kind == LinkKind::Unclear;
+                let waiting = pairing.links().iter().filter(unclear);
+                let waiting: Vec<usize> = waiting.flat_map(|link| link.old.clone()).collect();
+                assert_eq!(right + waiting.len(), old.len(), "{case}");
+                assert!(waiting.iter().all(|at| family.contains(at)), "{case}");
+            }
+        }
+    }
+}
+
+/// 整本每段都改几个字，没有换位置的：不能因为多核了一遍就列出一堆待重定位。
+#[test]
+fn ordinary_edits_stay_paired() {
+    let mut dice = Dice(17);
+    let old = paragraphs(&mut dice, 600);
+    let home: Vec<usize> = (0..old.len()).collect();
+    for percent in [1, 10, 25] {
+        let new: Vec<String> = old
+            .iter()
+            .map(|text| garble(&mut dice, text, percent))
+            .collect();
+        let right = count_right(&old, &new, &home);
+        assert!(right * 100 >= old.len() * 99, "{percent}%：{right}");
+    }
+}
