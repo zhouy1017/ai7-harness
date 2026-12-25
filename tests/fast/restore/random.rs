@@ -1,15 +1,16 @@
-//! 随机造两边的改动再合并，拿“整个取哪一边”这条规则对照（assumptions 第 81 条）。
+//! 随机造两边的改动再合并，拿“整个取哪一边”这条规则对照（assumptions 第 81、84 条）；
+//! 再让三台电脑乱着次序合并，看有没有字不见了。
 //!
 //! 一个书库里的每本书各是一局，所以一次合并对照几十局。改动都走真的改稿和标记接口。种子固定。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ai7_manuscript::paragraphs::{self, ChangeParagraphs, Chapter, Paragraph, ParagraphChange};
 use ai7_marks::{Anchor, Decision, Kind, NewMark, Source, State};
 use ai7_protocol::{
     ids::{ChapterId, DecisionId, ManuscriptId, MarkId, ParagraphId},
     message::Area,
-    ops::restore::{MergeChoice, MergeSide},
+    ops::restore::{MergeChoice, MergeConflict, MergeSide},
     position::Position,
 };
 use ai7_store::{
@@ -44,12 +45,10 @@ impl Dice {
             .unwrap()
     }
 
+    /// 几个字。常用汉字里随便取，几乎不会重，所以认得出哪个字不见了。
     fn words(&mut self) -> String {
-        const WORDS: [char; 12] = [
-            '灯', '船', '雨', '桥', '钟', '井', '雾', '麦', '炉', '砖', '帆', '霜',
-        ];
         (0..3 + self.below(5))
-            .map(|_| WORDS[self.below(12)])
+            .map(|_| char::from_u32(0x4E00 + self.below(0x51A6) as u32).unwrap())
             .collect()
     }
 }
@@ -203,7 +202,7 @@ fn all(write: &Write<'_>) -> Vec<Paragraph> {
         .collect()
 }
 
-/// 改一处。没有可改的就不改，答假。`shape` 为假的只改字和标记，段落和分章不动。
+/// 改一处。没有可改的就不改，答假。`shape` 为假的只改字和标记，段落和分章不动；剪一截贴到别的段也算改字。
 fn edit_once(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
@@ -221,7 +220,7 @@ fn edit_once(
         text,
         ..one.clone()
     };
-    match dice.below(if shape { 13 } else { 6 }) {
+    match dice.below(if shape { 14 } else { 7 }) {
         0 | 1 => {
             let text = format!("{}{}", dice.words(), one.text);
             change(
@@ -233,6 +232,29 @@ fn edit_once(
         2 | 3 => return mark_up(write, manuscript, dice, &one),
         4 | 5 => return decide(write, manuscript, dice),
         6 => {
+            let to = now.iter().find(|to| Some(to.id) == after);
+            let Some(to) = to.filter(|to| to.id != one.id && !one.text.is_empty()) else {
+                return false;
+            };
+            let mut left: Vec<char> = one.text.chars().collect();
+            let start = dice.below(left.len());
+            let end = start + 1 + dice.below(left.len() - start);
+            let moved: Vec<char> = left.drain(start..end).collect();
+            let mut text: Vec<char> = to.text.chars().collect();
+            let at = dice.below(text.len() + 1);
+            text.splice(at..at, moved);
+            let pasted = Paragraph {
+                text: text.into_iter().collect(),
+                ..to.clone()
+            };
+            let changes = [with(left.into_iter().collect()), pasted];
+            change(
+                write,
+                manuscript,
+                changes.map(ParagraphChange::Replace).to_vec(),
+            );
+        }
+        7 => {
             // 拆：后半段是新的一段。
             let cut = one.text.char_indices().nth(1).map_or(0, |(at, _)| at);
             let tail = Paragraph {
@@ -248,7 +270,7 @@ fn edit_once(
             ];
             change(write, manuscript, changes);
         }
-        7 => {
+        8 => {
             // 并：后一段没了，字接到这一段。
             let Some(next) = next else { return false };
             let changes = vec![
@@ -257,7 +279,7 @@ fn edit_once(
             ];
             change(write, manuscript, changes);
         }
-        8 => {
+        9 => {
             if after == Some(one.id) || now.len() < 2 {
                 return false;
             }
@@ -272,8 +294,8 @@ fn edit_once(
                 vec![ParagraphChange::Move { paragraph, after }],
             );
         }
-        9 => change(write, manuscript, vec![ParagraphChange::Remove(one.id)]),
-        10 => {
+        10 => change(write, manuscript, vec![ParagraphChange::Remove(one.id)]),
+        11 => {
             let paragraphs = vec![Paragraph {
                 id: dice.id(),
                 ..Paragraph::body(dice.words())
@@ -424,11 +446,14 @@ fn decide(write: &mut Write<'_>, manuscript: ManuscriptId, dice: &mut Dice) -> b
     true
 }
 
-/// 随机改一本书，答改了没有。
-fn edit(machine: &Machine, at: usize, seed: u64, shape: bool) -> bool {
+/// 改过的每一步以后，各段的字。
+type Steps = Vec<HashMap<String, String>>;
+
+/// 随机改一本书，答走过的每一步。空的是没有改。
+fn edit(machine: &Machine, at: usize, seed: u64, shape: bool) -> Steps {
     let id = book(at);
     let manuscript = manuscript(at).parse().unwrap();
-    let mut touched = false;
+    let mut steps = Steps::new();
     let mut dice = Dice(seed);
     for _ in 0..dice.below(6).min(3) {
         let seed = dice.next();
@@ -437,31 +462,36 @@ fn edit(machine: &Machine, at: usize, seed: u64, shape: bool) -> bool {
             .shelf()
             .book(id)
             .run(move |write| {
-                let _ = say.send(edit_once(write, manuscript, &mut Dice(seed), shape));
+                if edit_once(write, manuscript, &mut Dice(seed), shape) {
+                    let texts = all(write).into_iter();
+                    let _ = say.send(texts.map(|one| (one.id.to_string(), one.text)).collect());
+                }
                 write.touch(id, Area::Text)?;
                 write.touch(id, Area::Marks)
             })
             .unwrap();
-        touched |= said.recv().unwrap();
+        steps.extend(said);
     }
-    touched
+    steps
 }
 
 /// 段落编号、先后、分章两边都一样时，一段一段地对。`chosen` 是要选的地方一律选的哪一边。
 fn check_parts(
     at: usize,
     base: &Body,
-    ours: &Body,
-    theirs: &Body,
+    [ours, theirs]: [&Body; 2],
+    [our_steps, their_steps]: [&Steps; 2],
     chosen: Option<&Body>,
     now: &Body,
 ) {
     assert_eq!(now.shape(), ours.shape(), "第 {at} 本");
     for (id, text, _) in &now.paragraphs {
         let [was, here, there] = [base, ours, theirs].map(|side| side.text(id).unwrap());
-        let merged = if here == was || here == there {
+        let passed = |steps: &Steps, text| steps.iter().any(|step| step.get(id) == Some(text));
+        // 两边可能各自走出了同样的一步（接受了同一条建议），一边又接着改：后走的那边更新。
+        let merged = if here == was || here == there || passed(their_steps, here) {
             Some(there)
-        } else if there == was {
+        } else if there == was || passed(our_steps, there) {
             Some(here)
         } else {
             None
@@ -500,6 +530,174 @@ fn random_edits_merge_into_one_side_or_paragraph_by_paragraph() {
     play(10, 1, 89);
 }
 
+#[test]
+fn three_machines_merging_in_any_order_lose_no_words() {
+    play_three(6, 3, 7);
+}
+
+/// 是第几本书的冲突。
+fn which(one: &MergeConflict) -> usize {
+    let id = one.book.as_ref().unwrap().id.to_string();
+    id[id.len() - 12..].parse::<usize>().unwrap() - 1
+}
+
+/// 合并进 `here` 并重启，每一处照 `side` 选。返回问了哪些、各选了哪边。
+fn merge_choosing(
+    here: &mut Machine,
+    package: &std::path::Path,
+    mut side: impl FnMut(&MergeConflict) -> MergeSide,
+) -> Vec<(MergeConflict, MergeSide)> {
+    let opened = here.open(package).unwrap();
+    let seen = opened.preview_merge(here.shelf(), &mut go).unwrap();
+    let mut asked = Vec::new();
+    let mut after = None;
+    loop {
+        let page = seen.conflicts(after.as_ref());
+        asked.extend(page.items.into_iter().map(|one| {
+            let take = side(&one);
+            (one, take)
+        }));
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    let choices: Vec<_> = asked
+        .iter()
+        .map(|(one, take)| MergeChoice {
+            record: one.record.clone(),
+            take: *take,
+        })
+        .collect();
+    here.apply(&opened, &seen, &choices, None).unwrap();
+    drop(opened);
+    here.restart();
+    asked
+}
+
+/// 没选上的那边，整本正文在某个版本里。
+fn assert_kept(machine: &Machine, at: usize, unchosen: &Body) {
+    let versions = machine.version_texts(at);
+    assert!(
+        unchosen.paragraphs.is_empty()
+            || versions.iter().any(|kept| kept.iter().eq(unchosen.texts())),
+        "第 {at} 本：没选的要存下来"
+    );
+}
+
+/// 三台电脑各改各的，每轮随便挑两台，一台的备份合进另一台，每一处随便选。
+///
+/// 只认一条：没有人删过的字不会不见。两边都有的，或者一边有、另一边从来没见过的，
+/// 合完要么在正文里，要么在某个版本里。
+pub fn play_three(books: usize, rounds: usize, seed: u64) {
+    let first = Machine::empty();
+    for at in 0..books {
+        first.add_book(
+            at,
+            &format!("样书{at}"),
+            &["甲乙丙丁", "戊己庚辛", "壬癸子丑", "寅卯辰巳"],
+        );
+    }
+    let mut machines = [first.copy(), first.copy(), first];
+    let words = |body: &Body| -> HashSet<char> {
+        body.texts()
+            .into_iter()
+            .flat_map(|text| text.chars())
+            .collect()
+    };
+    let start: Vec<_> = (0..books)
+        .map(|at| words(&body(&machines[0], at)))
+        .collect();
+    // 每台的每本书里出现过的字，合并时把对方的来历也收了过来。
+    let mut met = [start.clone(), start.clone(), start];
+    let mut dice = Dice(seed);
+    let (mut parts, mut wholes, mut mixed) = (0, 0, 0);
+    for round in 0..rounds {
+        for (nth, machine) in machines.iter().enumerate() {
+            for (at, met) in met[nth].iter_mut().enumerate() {
+                // 一半的书只改字和标记，走逐段比的那一条。
+                if dice.below(3) > 0 && !edit(machine, at, dice.next(), at % 2 == 0).is_empty() {
+                    met.extend(words(&body(machine, at)));
+                }
+            }
+        }
+        let to = dice.below(3);
+        let from = (to + 1 + dice.below(2)) % 3;
+        let package = machines[from].backup(Scope::Library);
+        if dice.below(3) == 0 {
+            ai7_store::restore::clean_history(machines[from].shelf(), &mut go).unwrap();
+        }
+        let before = [to, from]
+            .map(|nth| -> Vec<Body> { (0..books).map(|at| body(&machines[nth], at)).collect() });
+        let here = &mut machines[to];
+        let asked = merge_choosing(here, &package, |_| match dice.below(2) {
+            0 => MergeSide::Ours,
+            _ => MergeSide::Theirs,
+        });
+        for at in 0..books {
+            let tag = format!("种子 {seed} 第 {round} 轮 {from}→{to} 第 {at} 本");
+            let [ours, theirs] = [0, 1].map(|side| &before[side][at]);
+            let picked = |side| {
+                asked
+                    .iter()
+                    .any(|(one, took)| which(one) == at && *took == side)
+            };
+            let (kept_ours, kept_theirs) = (picked(MergeSide::Ours), picked(MergeSide::Theirs));
+            if kept_theirs {
+                assert_kept(here, at, ours);
+            }
+            if kept_ours {
+                assert_kept(here, at, theirs);
+            }
+            let whole = asked.iter().any(|(one, _)| one.record == manuscript(at));
+            wholes += usize::from(whole);
+            parts += usize::from(!whole && (kept_ours || kept_theirs));
+            mixed += usize::from(kept_ours && kept_theirs);
+
+            let mut found = words(&body(here, at));
+            for version in here.version_texts(at) {
+                found.extend(version.iter().flat_map(|text| text.chars()));
+            }
+            let (ours, theirs) = (words(ours), words(theirs));
+            for (word, there) in ours
+                .iter()
+                .map(|word| (word, theirs.contains(word) || !met[from][at].contains(word)))
+                .chain(
+                    theirs
+                        .iter()
+                        .map(|word| (word, ours.contains(word) || !met[to][at].contains(word))),
+                )
+            {
+                assert!(!there || found.contains(word), "{tag}：“{word}”不见了");
+            }
+            let unsaid = here.in_book(
+                at,
+                "SELECT id FROM marks WHERE state <> 'open' AND NOT EXISTS
+                     (SELECT 1 FROM mark_decisions AS d WHERE d.mark = marks.id
+                          AND d.decision = marks.state)",
+            );
+            assert!(unsaid.is_empty(), "{tag}：处置过的标记没有处置记录");
+            let theirs = met[from][at].clone();
+            met[to][at].extend(theirs);
+        }
+        let again = here.preview(&package);
+        assert!(
+            !again.changes,
+            "种子 {seed} 第 {round} 轮 {from}→{to}：{:?}",
+            again.preview.lines
+        );
+        // 并回去不用再选：刚才选过的就是定了。
+        let back = machines[to].backup(Scope::Library);
+        assert_eq!(
+            machines[from].preview(&back).preview.conflicts,
+            0,
+            "种子 {seed} 第 {round} 轮 {from}→{to}"
+        );
+    }
+    println!("逐段选 {parts}，其中两边都选过 {mixed}，整本选 {wholes}");
+    assert!(parts > 0 && wholes > 0 && mixed > 0);
+}
+
 /// `books` 本书各玩 `rounds` 轮，每轮并过去再并回来。
 pub fn play(books: usize, rounds: usize, seed: u64) {
     let mut here = Machine::empty();
@@ -524,55 +722,37 @@ pub fn play(books: usize, rounds: usize, seed: u64) {
                 assert_eq!(base, body(&there, at), "第 {at} 本：上一轮并完两边一样");
                 // 三局里有两局只改字和标记，好走到逐段比的那一条。
                 let shape = at % 3 == 0;
-                let ours = edit(&here, at, *seed, shape);
-                let theirs = edit(&there, at, seed ^ 0xA5A5_5A5A, shape);
-                (base, body(&here, at), body(&there, at), ours, theirs)
+                let our_steps = edit(&here, at, *seed, shape);
+                let their_steps = edit(&there, at, seed ^ 0xA5A5_5A5A, shape);
+                (
+                    base,
+                    body(&here, at),
+                    body(&there, at),
+                    our_steps,
+                    their_steps,
+                )
             })
             .collect();
 
         let package = there.backup(Scope::Library);
-        let opened = here.open(&package).unwrap();
-        let seen = opened.preview_merge(here.shelf(), &mut go).unwrap();
-        let mut conflicts = Vec::new();
-        let mut after = None;
-        loop {
-            let page = seen.conflicts(after.as_ref());
-            conflicts.extend(page.items);
-            after = page.next;
-            if after.is_none() {
-                break;
-            }
-        }
         let side = |at: usize| match seeds[at] % 2 {
             0 => MergeSide::Ours,
             _ => MergeSide::Theirs,
         };
-        let choices: Vec<MergeChoice> = conflicts
-            .iter()
-            .map(|one| {
-                let id = one.book.as_ref().unwrap().id;
-                let at = (0..books).find(|at| book(*at) == id).unwrap();
-                MergeChoice {
-                    record: one.record.clone(),
-                    take: side(at),
-                }
-            })
-            .collect();
-        here.apply(&opened, &seen, &choices, None).unwrap();
-        drop(opened);
-        here.restart();
+        let conflicts = merge_choosing(&mut here, &package, |one| side(which(one)));
 
-        for (at, (base, ours, theirs, touched_here, touched_there)) in games.iter().enumerate() {
+        for (at, (base, ours, theirs, our_steps, their_steps)) in games.iter().enumerate() {
             let now = body(&here, at);
             let asked: Vec<_> = conflicts
                 .iter()
-                .filter(|one| one.book.as_ref().unwrap().id == book(at))
+                .map(|(one, _)| one)
+                .filter(|one| which(one) == at)
                 .collect();
             let (picked, other) = match side(at) {
                 MergeSide::Ours => (ours, theirs),
                 MergeSide::Theirs => (theirs, ours),
             };
-            match (touched_here, touched_there) {
+            match (!our_steps.is_empty(), !their_steps.is_empty()) {
                 (_, false) => {
                     counts[0] += 1;
                     assert!(
@@ -588,7 +768,11 @@ pub fn play(books: usize, rounds: usize, seed: u64) {
                 (true, true) if ours.shape() == theirs.shape() => {
                     counts[2] += 1;
                     let chosen = (!asked.is_empty()).then_some(picked);
-                    check_parts(at, base, ours, theirs, chosen, &now);
+                    if chosen.is_some() {
+                        assert_kept(&here, at, other);
+                    }
+                    let steps = [our_steps, their_steps];
+                    check_parts(at, base, [ours, theirs], steps, chosen, &now);
                 }
                 // 加了又删掉的、两边都删了的，没有分歧。去掉它们只剩一边动过：不用问，取那一边。
                 (true, true) if asked.is_empty() => {
@@ -606,8 +790,7 @@ pub fn play(books: usize, rounds: usize, seed: u64) {
                     assert_eq!(asked[0].record, manuscript(at));
                     assert_eq!(now, *picked, "第 {at} 本：该完整是选的那一边");
                     if !other.paragraphs.is_empty() {
-                        let kept = here.version_texts(at).pop().unwrap();
-                        assert!(kept.iter().eq(other.texts()), "第 {at} 本：没选的要存下来");
+                        assert_kept(&here, at, other);
                     }
                 }
             }

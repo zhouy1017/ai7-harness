@@ -1,5 +1,7 @@
 //! 要编辑选的地方，两边各是什么样子，用编辑认得的话。两边看上去一样的，说清差在哪里。
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension};
 
 use super::merge::{columns, not_content};
@@ -178,6 +180,18 @@ fn label(table: &str, column: &str) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// 一段正文两边的样子。长的只给差别所在的那一截。
+fn paragraph(connection: &Connection, id: &str) -> rusqlite::Result<[Option<String>; 2]> {
+    let ours = one(connection, "main", "paragraphs", id)?;
+    let theirs = one(connection, "theirs", "paragraphs", id)?;
+    match (&ours, &theirs) {
+        (Some(ours), Some(theirs)) if ours != theirs => {
+            Ok([(ours, theirs), (theirs, ours)].map(|(one, other)| Some(around(one, other, 300))))
+        }
+        _ => record(connection, "paragraphs", id, id),
+    }
+}
+
 /// 一处正文：几段字，和两边不一样的标记。
 pub(super) fn part(
     connection: &Connection,
@@ -189,13 +203,17 @@ pub(super) fn part(
         "SELECT (SELECT rev FROM main.marks WHERE id = ?1)
              IS NOT (SELECT rev FROM theirs.marks WHERE id = ?1)",
     )?;
-    for id in paragraphs {
-        for (lines, text) in lines
-            .iter_mut()
-            .zip(record(connection, "paragraphs", id, id)?)
-        {
-            lines.extend(text);
-        }
+    let mut texts = paragraphs
+        .iter()
+        .map(|id| paragraph(connection, id))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // 几段合成一处的，只给不一样的那几段。字都一样、只差标记的，给出标记挂在哪里。
+    if texts.iter().any(|[ours, theirs]| ours != theirs) {
+        texts.retain(|[ours, theirs]| ours != theirs);
+    }
+    for [ours, theirs] in texts {
+        lines[0].extend(ours);
+        lines[1].extend(theirs);
     }
     for id in marks {
         if !differs.query_row([id], |row| row.get(0))? {
@@ -209,31 +227,60 @@ pub(super) fn part(
     Ok(lines.map(|lines| Some(shortened(lines.join("\n")))))
 }
 
-/// 一边的整本正文，只取说得清差别要用的。
+/// 一段，只取说得清差别要用的。
+struct Text {
+    id: String,
+    part: String,
+    text: String,
+    /// 普通段落还是第几级标题。
+    level: String,
+    attrs: String,
+}
+
+/// 一边的整本正文。
 struct Whole {
-    /// 正文，不含脚注。
-    texts: Vec<String>,
-    /// 章从哪里开始，用章名；没有章名的用那一段的字。
-    chapters: Vec<String>,
+    /// 正文、脚注、尾注，各按先后。
+    parts: [Vec<Text>; 3],
+    /// 章从第几段开始，叫什么。没有章名的用那一段的字。
+    chapters: Vec<(u32, String)>,
     marks: u32,
 }
 
 impl Whole {
     fn read(connection: &Connection, s: &str) -> rusqlite::Result<Self> {
-        let strings = |sql: &str| -> rusqlite::Result<Vec<String>> {
-            connection
-                .prepare(sql)?
-                .query_map([], |row| row.get(0))?
-                .collect()
-        };
+        let mut parts = [const { Vec::new() }; 3];
+        let mut query = connection.prepare(&format!(
+            "SELECT id, part, text, CASE level WHEN 0 THEN '普通段落'
+                 ELSE '第 ' || level || ' 级标题' END, attrs
+             FROM {s}.paragraphs ORDER BY manuscript, place, id"
+        ))?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let text = Text {
+                id: row.get(0)?,
+                part: row.get(1)?,
+                text: row.get(2)?,
+                level: row.get(3)?,
+                attrs: row.get(4)?,
+            };
+            let at = ["body", "footnote", "endnote"]
+                .iter()
+                .position(|part| *part == text.part);
+            parts[at.unwrap_or(0)].push(text);
+        }
         Ok(Self {
-            texts: strings(&format!(
-                "SELECT text FROM {s}.paragraphs WHERE part = 'body' ORDER BY manuscript, place, id"
-            ))?,
-            chapters: strings(&format!(
-                "SELECT coalesce(c.title, p.text) FROM {s}.chapters AS c
-                 JOIN {s}.paragraphs AS p ON p.id = c.opens ORDER BY p.manuscript, p.place, p.id"
-            ))?,
+            parts,
+            chapters: connection
+                .prepare(&format!(
+                    "SELECT (SELECT count(*) FROM {s}.paragraphs AS before
+                             WHERE before.manuscript = p.manuscript AND before.part = p.part
+                                 AND (before.place, before.id) <= (p.place, p.id)),
+                         coalesce(c.title, p.text)
+                     FROM {s}.chapters AS c JOIN {s}.paragraphs AS p ON p.id = c.opens
+                     ORDER BY p.manuscript, p.place, p.id"
+                ))?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?,
             marks: connection.query_row(&format!("SELECT count(*) FROM {s}.marks"), [], |row| {
                 row.get(0)
             })?,
@@ -241,33 +288,88 @@ impl Whole {
     }
 
     fn sums(&self) -> String {
-        if self.texts.is_empty() {
+        let [body, ..] = &self.parts;
+        if body.is_empty() {
             return "整本正文：还没有内容。".into();
         }
-        let characters: usize = self.texts.iter().map(|text| text.chars().count()).sum();
+        let characters: usize = body.iter().map(|one| one.text.chars().count()).sum();
         format!(
             "整本正文：{} 段，{characters} 字，{} 章，{} 条批注和修改建议。",
-            self.texts.len(),
+            body.len(),
             self.chapters.len(),
             self.marks
         )
     }
 
-    fn against(&self, other: &Self) -> String {
-        let at = (0..self.texts.len().max(other.texts.len()))
-            .find(|at| self.texts.get(*at) != other.texts.get(*at));
-        if let Some(at) = at {
-            return match self.texts.get(at) {
-                Some(text) => format!("从第 {} 段起和另一边不一样：“{}”", at + 1, excerpt(text)),
-                None => format!("到第 {at} 段就完了，另一边后面还有。"),
-            };
+    /// 和另一边不一样的，一样说一句。
+    fn against(&self, other: &Self) -> Vec<String> {
+        let mut said = Vec::new();
+        let named = [("段", "内容"), ("条脚注", "脚注"), ("条尾注", "尾注")];
+        for ((here, there), (unit, name)) in self.parts.iter().zip(&other.parts).zip(named) {
+            let at = (0..here.len().max(there.len())).find(|at| {
+                here.get(*at).map(|one| &one.text) != there.get(*at).map(|one| &one.text)
+            });
+            said.extend(at.map(|at| match here.get(at) {
+                Some(one) => {
+                    let other = there.get(at).map_or("", |other| &other.text);
+                    let nth = at + 1;
+                    let text = around(&one.text, other, 60);
+                    format!("从第 {nth} {unit}起和另一边不一样：“{text}”")
+                }
+                None if at == 0 => format!("没有{name}，另一边有。"),
+                None => format!("到第 {at} {unit}就完了，另一边后面还有。"),
+            }));
+        }
+        let there: HashMap<&str, &Text> =
+            other.parts[0].iter().map(|one| (&*one.id, one)).collect();
+        let both = (1..)
+            .zip(&self.parts[0])
+            .filter_map(|(nth, one)| there.get(&*one.id).map(|other| (nth, one, *other)));
+        let (mut levels, mut formats) = (Vec::new(), Vec::new());
+        for (nth, one, other) in both {
+            if one.level != other.level {
+                levels.push(format!("第 {nth} 段是{}", one.level));
+            }
+            if one.attrs != other.attrs {
+                formats.push(format!("第 {nth} 段"));
+            }
+        }
+        if !levels.is_empty() {
+            said.push(format!("标题层级不一样：{}。", few(levels)));
         }
         if self.chapters != other.chapters {
-            let names: Vec<_> = self.chapters.iter().map(|name| excerpt(name)).collect();
-            return format!("字都一样，分章不一样：{}", names.join("、"));
+            let chapters = self
+                .chapters
+                .iter()
+                .map(|(nth, name)| format!("第 {nth} 段“{}”", cut(name.clone(), 60)))
+                .collect::<Vec<_>>();
+            said.push(if chapters.is_empty() {
+                "没有分章，另一边分了。".into()
+            } else {
+                format!("分章不一样，各章从这里开始：{}。", few(chapters))
+            });
         }
-        "字和分章看上去都一样，只是两边各自拆并过段落、脚注的先后不同，或者重新分过章。".into()
+        if !formats.is_empty() {
+            said.push(format!("格式、脚注或图片的位置不一样：{}。", few(formats)));
+        }
+        if said.is_empty() {
+            said.push(
+                "字、脚注和分章看上去都一样，只是两边各自拆并过段落，或者重新分过章。".into(),
+            );
+        }
+        said
     }
+}
+
+/// 太多的只说头几处。
+fn few(all: Vec<String>) -> String {
+    const FEW: usize = 10;
+    let more = if all.len() > FEW {
+        format!("，一共 {} 处", all.len())
+    } else {
+        String::new()
+    };
+    all[..all.len().min(FEW)].join("、") + &more
 }
 
 /// 整本正文两边各是什么样子，从哪里起不一样。
@@ -275,13 +377,25 @@ pub(super) fn whole_text(connection: &Connection) -> rusqlite::Result<[Option<St
     let ours = Whole::read(connection, "main")?;
     let theirs = Whole::read(connection, "theirs")?;
     let said = |one: &Whole, other: &Whole| {
-        Some(shortened(format!("{}\n{}", one.sums(), one.against(other))))
+        let mut lines = vec![one.sums()];
+        lines.extend(one.against(other));
+        Some(shortened(lines.join("\n")))
     };
     Ok([said(&ours, &theirs), said(&theirs, &ours)])
 }
 
-fn excerpt(text: &str) -> String {
-    cut(text.to_owned(), 60)
+/// 最多 `most` 个字，长的从和 `other` 不一样的地方以前一点开始。
+fn around(text: &str, other: &str, most: usize) -> String {
+    let same = text
+        .chars()
+        .zip(other.chars())
+        .take_while(|(one, other)| one == other)
+        .count();
+    let from = same.saturating_sub(20);
+    if from == 0 || text.chars().count() <= most {
+        return cut(text.to_owned(), most);
+    }
+    format!("……{}", cut(text.chars().skip(from).collect(), most))
 }
 
 fn shortened(text: String) -> String {

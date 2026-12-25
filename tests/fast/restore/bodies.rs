@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use ai7_protocol::ops::restore::{MergeBookResult, MergeConflict, MergeSide, MergeWhat};
+use ai7_protocol::ops::restore::{
+    MergeBookResult, MergeChoice, MergeConflict, MergeSide, MergeWhat,
+};
 use ai7_store::backup::Scope;
 
 use super::*;
@@ -462,4 +464,298 @@ fn a_change_turned_down_and_made_again_later_is_not_lost() {
     assert_eq!(conflicts(&here, &package).len(), 1);
     here.merge(&package, Some(MergeSide::Ours));
     assert_eq!(here.texts(0), ["甲", "乙丙", "丁（这边改）"]);
+}
+
+fn write(at: &str, text: &str) -> String {
+    format!("UPDATE paragraphs SET text = '{text}' WHERE id = '段0-{at}'")
+}
+
+/// 合并时哪一处选哪边，按段号给。没有给的不该问到。
+fn merge_by(here: &mut Machine, package: &std::path::Path, sides: &[(&str, MergeSide)]) {
+    let opened = here.open(package).unwrap();
+    let seen = opened.preview_merge(here.shelf(), &mut go).unwrap();
+    let asked = seen.conflicts(None).items;
+    assert_eq!(asked.len(), sides.len(), "{asked:?}");
+    let choices: Vec<_> = sides
+        .iter()
+        .map(|(at, take)| {
+            let id = real(&format!("'段0-{at}'")).replace('\'', "");
+            let one = asked.iter().find(|one| one.record.ends_with(&id));
+            MergeChoice {
+                record: one.unwrap().record.clone(),
+                take: *take,
+            }
+        })
+        .collect();
+    here.apply(&opened, &seen, &choices, None).unwrap();
+    drop(opened);
+    here.restart();
+}
+
+/// 一句话剪到了另一段，再逐段选，可能丢了它、也可能出现两遍：没选上的那边整本正文要存成版本。
+#[test]
+fn a_sentence_cut_into_another_paragraph_can_be_found_in_a_version() {
+    use MergeSide::{Ours, Theirs};
+    let start = ["甲句。要挪的话。", "乙句。", "丙句。"];
+    let theirs = ["甲句。", "要挪的话。乙句。", "丙句（那边改）。"];
+    let scene = |at: &str, text: &str| {
+        let here = Machine::empty();
+        here.add_book(0, "秋夜集", &start);
+        let there = here.copy();
+        there.edit(0, &write("0", theirs[0]));
+        there.edit(0, &write("1", theirs[1]));
+        there.edit(0, &write("2", theirs[2]));
+        here.edit(0, &write(at, text));
+        let package = there.backup(Scope::Library);
+        (here, there, package)
+    };
+    // 这边改的是贴进去的那一段：选自己的，那句话正文里就没有了。
+    let (mut here, mut there, package) = scene("1", "乙句（改）。");
+    merge_by(&mut here, &package, &[("1", Ours)]);
+    assert_eq!(
+        here.texts(0),
+        ["甲句。", "乙句（改）。", "丙句（那边改）。"]
+    );
+    assert_eq!(here.version_texts(0), [theirs]);
+    assert!(!here.preview(&package).changes);
+    // 那一台也找得到。
+    there.merge(&here.backup(Scope::Library), None);
+    assert_eq!(there.texts(0), here.texts(0));
+    assert_eq!(there.version_texts(0), [theirs]);
+
+    // 选那边的，存自己的。
+    let (mut here, _, package) = scene("1", "乙句（改）。");
+    merge_by(&mut here, &package, &[("1", Theirs)]);
+    assert_eq!(here.texts(0), theirs);
+    assert_eq!(
+        here.version_texts(0),
+        [[start[0], "乙句（改）。", start[2]]]
+    );
+
+    // 两处各选一边：两边各有没选上的，各存一份。
+    let (mut here, _, package) = scene("1", "乙句（改）。");
+    here.edit(0, &write("2", "丙句（改）。"));
+    merge_by(&mut here, &package, &[("1", Ours), ("2", Theirs)]);
+    assert_eq!(
+        here.texts(0),
+        ["甲句。", "乙句（改）。", "丙句（那边改）。"]
+    );
+    let mut kept = here.version_texts(0);
+    kept.sort();
+    let mut expected = [[start[0], "乙句（改）。", "丙句（改）。"], theirs];
+    expected.sort();
+    assert_eq!(kept, expected);
+}
+
+/// 两台各选各的，来来回回：内容一样的版本只存一份。
+#[test]
+fn the_same_text_is_not_kept_twice() {
+    let (mut here, mut there) = two();
+    here.edit(0, &write("1", "乙（这边改）"));
+    there.edit(0, JOIN);
+    let (ours, theirs) = (here.texts(0), there.texts(0));
+    for _ in 0..3 {
+        // 改过去又改回来：字没有变，两边都算动过。
+        here.edit(0, &write("0", "甲甲"));
+        here.edit(0, &write("0", "甲"));
+        here.merge(&there.backup(Scope::Library), Some(MergeSide::Ours));
+        there.merge(&here.backup(Scope::Library), Some(MergeSide::Theirs));
+        there.edit(0, JOIN);
+        there.edit(0, &write("1", "乙丙"));
+        assert_eq!(here.texts(0), ours);
+        assert_eq!(there.texts(0), theirs);
+        for machine in [&here, &there] {
+            let mut kept = machine.version_texts(0);
+            kept.sort();
+            let all = kept.len();
+            kept.dedup();
+            assert_eq!(kept.len(), all, "{kept:?}");
+        }
+    }
+}
+
+/// 同一条脚注、同一张图，一边挂到了另一段上：逐段选会丢了它或者有两个，算结构变了，整本选一边。
+#[test]
+fn a_note_or_picture_hung_on_another_paragraph_is_asked_as_a_whole() {
+    let hung = |at: &str, what: &str| {
+        format!(
+            r#"UPDATE paragraphs SET attrs = '{{"anchors":[{{"at":1,{what}}}]}}' WHERE id = '段0-{at}'"#
+        )
+    };
+    let bare = |at: &str| format!("UPDATE paragraphs SET attrs = '{{}}' WHERE id = '段0-{at}'");
+    let note = r#""what":"note","note":"00000000-0000-4000-8000-0000000000aa""#;
+    let picture =
+        r#""what":"image","source":"rId5","original":"00000000-0000-4000-8000-0000000000bb""#;
+    for what in [note, picture] {
+        let mut here = Machine::empty();
+        here.add_book(0, "秋夜集", &["甲甲", "乙乙", "丙丙"]);
+        here.edit(0, &hung("0", what));
+        let there = here.copy();
+        there.edit(0, &bare("0"));
+        // 只是删掉了，还能逐段比，不用问。
+        assert_eq!(conflicts(&here, &there.backup(Scope::Library)), []);
+        there.edit(0, &hung("1", what));
+        // 挪开位置、同在一段的不算。
+        here.edit(0, &hung("0", what).replace(r#""at":1"#, r#""at":2"#));
+        there.edit(0, &bare("1"));
+        here.edit(0, &write("2", "丙丙（改）"));
+        let asked = conflicts(&here, &there.backup(Scope::Library));
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_ne!(asked[0].record, manuscript(0));
+        there.edit(0, &hung("1", what));
+        here.edit(0, &write("1", "乙乙（改）"));
+        let package = there.backup(Scope::Library);
+        let asked = conflicts(&here, &package);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].record, manuscript(0));
+        assert_ne!(asked[0].ours, asked[0].theirs);
+        here.merge(&package, Some(MergeSide::Ours));
+        let on = "SELECT id FROM paragraphs WHERE attrs LIKE '%anchors%'";
+        assert_eq!(here.in_book(0, on), [real("'段0-0'").replace('\'', "")]);
+        assert!(!here.preview(&package).changes);
+    }
+}
+
+/// 三台轮流合并：那台没有这一段、也没有删除记号，只是听说过。留下自己的以后，同一个包不再问。
+#[test]
+fn a_choice_made_against_a_third_machine_is_not_asked_again() {
+    let mut here = Machine::empty();
+    here.add_book(0, "秋夜集", &["甲", "乙", "丙", "丁"]);
+    let second = here.copy();
+    let mut third = here.copy();
+    second.edit(
+        0,
+        "INSERT INTO paragraphs (id, manuscript, place, text)
+             VALUES ('段0-9', '稿0', 1 << 40, '戊')",
+    );
+    here.merge(&second.backup(Scope::Library), None);
+    second.edit(0, "DELETE FROM paragraphs WHERE id = '段0-9'");
+    second.edit(0, "DELETE FROM paragraphs WHERE id = '段0-2'");
+    third.edit(0, &write("1", "乙（第三台改）"));
+    third.merge(&second.backup(Scope::Library), Some(MergeSide::Ours));
+
+    here.edit(0, &write("0", "甲（这边改）"));
+    let package = third.backup(Scope::Library);
+    here.merge(&package, Some(MergeSide::Ours));
+    let ours = ["甲（这边改）", "乙", "丙", "丁", "戊"];
+    assert_eq!(here.texts(0), ours);
+    assert_eq!(conflicts(&here, &package), []);
+    assert!(!here.preview(&package).changes);
+    // 并回第三台：这边是后来定的，不用再选。
+    let back = here.backup(Scope::Library);
+    assert_eq!(conflicts(&third, &back), []);
+    third.merge(&back, None);
+    assert_eq!(third.texts(0), ours);
+}
+
+/// 先选过自己的，后来同一段又选了那边的：标记是“已接受”，那条处置记录也要跟着来。
+#[test]
+fn a_decision_comes_along_when_its_text_is_taken_later() {
+    let mut here = Machine::empty();
+    here.add_book(0, "秋夜集", &["甲", "已末"]);
+    here.edit(
+        0,
+        "INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote,
+             replacement) VALUES ('标1', '稿0', 'suggestion', '段0-1', 0, 1, '已', '己')",
+    );
+    let there = here.copy();
+    there.edit(
+        0,
+        "UPDATE paragraphs SET text = '己末' WHERE id = '段0-1';
+         UPDATE marks SET state = 'accepted', placed = 0 WHERE id = '标1';
+         INSERT INTO mark_decisions (id, mark, decision) VALUES ('决1', '标1', 'accepted')",
+    );
+    here.edit(0, &write("1", "已末，这边改"));
+    here.merge(&there.backup(Scope::Library), Some(MergeSide::Ours));
+    there.edit(0, &write("1", "己末，那边又改"));
+    let package = there.backup(Scope::Library);
+    here.merge(&package, Some(MergeSide::Theirs));
+    assert_eq!(here.in_book(0, "SELECT state FROM marks"), ["accepted"]);
+    assert_eq!(
+        here.in_book(0, "SELECT decision FROM mark_decisions"),
+        ["accepted"]
+    );
+    assert!(!here.preview(&package).changes);
+}
+
+/// 那边加过又删掉的批注，处置记录还在包里：不能让同一个包第二次合并又说有变化、白重启一次。
+#[test]
+fn decisions_on_a_mark_that_is_gone_do_not_make_a_second_merge() {
+    let (mut here, there) = two();
+    there.edit(0, NOTE_ON_C);
+    there.edit(
+        0,
+        "INSERT INTO mark_decisions (id, mark, decision) VALUES ('决1', '标1', 'resolved')",
+    );
+    there.edit(0, "DELETE FROM marks");
+    here.edit(0, &write("1", "乙（这边改）"));
+    there.edit(0, &write("1", "乙（那边改）"));
+    let package = there.backup(Scope::Library);
+    here.merge(&package, Some(MergeSide::Theirs));
+    let again = here.preview(&package);
+    assert!(!again.changes, "{:?}", again.preview.lines);
+    assert!(!here.merge(&package, None).restarting);
+}
+
+/// 整本选一边时，两边差在哪几样都要说到，不能两边写一样的话。
+#[test]
+fn a_whole_text_conflict_says_everything_that_differs() {
+    let note = |id: &str, place: u32, text: &str| {
+        format!(
+            "INSERT INTO paragraphs (id, manuscript, part, place, text)
+                 VALUES ('段0-{id}', '稿0', 'footnote', {place}, '{text}')"
+        )
+    };
+    let said = |here: &str, there: &str| {
+        let ours = Machine::empty();
+        ours.add_book(0, "秋夜集", &["甲", "乙", "丙", "丁"]);
+        ours.edit(0, &note("8", 1, "旧注"));
+        let theirs = ours.copy();
+        ours.edit(0, here);
+        theirs.edit(0, there);
+        let asked = conflicts(&ours, &theirs.backup(Scope::Library));
+        assert_eq!(asked.len(), 1);
+        [asked[0].ours.clone(), asked[0].theirs.clone()].map(Option::unwrap)
+    };
+    // 这边改脚注的字，那边加一条脚注。
+    let [ours, theirs] = said(
+        "UPDATE paragraphs SET text = '改过的注' WHERE id = '段0-8'",
+        &note("9", 2, "新注"),
+    );
+    assert!(ours.contains("脚注") && ours.contains("改过的注"), "{ours}");
+    assert!(theirs.contains("旧注"), "{theirs}");
+    assert!(!ours.contains("看上去都一样") && !theirs.contains("看上去都一样"));
+    // 这边改标题层级，那边设章：两样都说。
+    let [ours, theirs] = said(
+        "UPDATE paragraphs SET level = 2 WHERE id = '段0-1'",
+        "INSERT INTO chapters (id, manuscript, opens, title) VALUES ('章1', '稿0', '段0-2', '尾声')",
+    );
+    assert!(ours.contains("第 2 段是第 2 级标题"), "{ours}");
+    assert!(ours.contains("没有分章"), "{ours}");
+    assert!(theirs.contains("第 2 段是普通段落"), "{theirs}");
+    assert!(theirs.contains("尾声"), "{theirs}");
+}
+
+/// 几千字的一段，差别在最后：给出差别所在的那一截，不是两边一样的开头。
+#[test]
+fn a_difference_deep_in_a_long_paragraph_is_shown() {
+    let long = "风".repeat(3000);
+    let scene = |shape: bool| {
+        let here = Machine::empty();
+        here.add_book(0, "秋夜集", &["甲", &long, "丙"]);
+        let there = here.copy();
+        here.edit(0, &write("1", &format!("{long}这边的结尾")));
+        there.edit(0, &write("1", &format!("{long}那边的结尾")));
+        if shape {
+            there.edit(0, "DELETE FROM paragraphs WHERE id = '段0-2'");
+        }
+        let asked = conflicts(&here, &there.backup(Scope::Library));
+        assert_eq!(asked.len(), 1);
+        [asked[0].ours.clone(), asked[0].theirs.clone()].map(Option::unwrap)
+    };
+    for shape in [false, true] {
+        let [ours, theirs] = scene(shape);
+        assert!(ours.contains("这边的结尾"), "{shape} {ours}");
+        assert!(theirs.contains("那边的结尾"), "{shape} {theirs}");
+    }
 }

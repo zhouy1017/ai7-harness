@@ -161,6 +161,7 @@ impl<'a> Staging<'a> {
     /// 查空间，清出 `incoming/`，记下现在的库到了哪一步，给它留一份。
     ///
     /// `whole` 是整个换掉：这时现在的本社库读不出来也照做，它正是要换掉的那一个。
+    /// 它读得出来、却没列着 `books/` 里的书也一样。
     fn begin(
         shelf: &'a Shelf,
         package: &Package,
@@ -174,7 +175,8 @@ impl<'a> Staging<'a> {
         if data.join("switching").exists() {
             return Err(ErrorKind::StorageFailed(StorageFailed::NothingWritten).into());
         }
-        if super::library_unreadable(shelf)? && !whole {
+        let broken = super::library_unreadable(shelf)?;
+        if broken && !whole {
             return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
         }
         keep_replaced(dir, None).map_err(files::failed)?;
@@ -213,11 +215,14 @@ impl<'a> Staging<'a> {
             let mark = fingerprint(&path);
             staging.marks.insert(path, mark);
         }
-        staging.keep(keep, on)?;
+        // 照坏了的总库备不出有用的包，就只靠换下来的原文件。
+        if !broken {
+            staging.keep(keep, on)?;
+        }
         Ok(staging)
     }
 
-    /// 写一个能用“从备份恢复”找回来的备份包。现在的库坏得备不出来，就只靠换下来的原文件。
+    /// 写一个能用“从备份恢复”找回来的备份包。要换的那本书坏得备不出来，就只靠换下来的原文件。
     fn keep(&mut self, scope: Scope, on: &mut On<'_>) -> Result<(), ServiceError> {
         report(on, Step::Saving)?;
         let to = self.kept.join(KEPT_PACKAGE);
@@ -238,12 +243,7 @@ impl<'a> Staging<'a> {
                 self.kept_package = Some(to);
                 Ok(())
             }
-            // 备份时本社库里面坏了，报的是“没有写成”，和盘满分不开，所以自己核一遍。
-            Err(error)
-                if !stopped && (is_damage(&error) || !readable(&self.shelf.dir().library())) =>
-            {
-                Ok(())
-            }
+            Err(error) if !stopped && is_damage(&error) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -823,7 +823,6 @@ impl Package {
             writer.transaction(body)?;
             writer.close()
         };
-        // 整本正文只取一边，另一边的存成一个版本。
         let keep = |from: &Path, name: &str| {
             let from = read_only(from).map_err(unreadable)?;
             let manuscripts = strings(&from, "SELECT id FROM manuscripts")?;
@@ -834,17 +833,20 @@ impl Package {
                 Ok(())
             })
         };
-        let side = diff.body.whole(chosen);
-        if side == Some(MergeSide::Theirs) {
-            // 自己的要在换掉以前存。抄一份来读，免得一个库同时开着两头。
-            let before = self.folder.join("before.sqlite");
+        let [ours_unchosen, theirs_unchosen] = diff.passed_over(book, chosen);
+        let before = self.folder.join("before.sqlite");
+        if ours_unchosen {
             files::remove(&before).map_err(files::failed)?;
             fs::copy(path, &before).map_err(files::failed)?;
-            keep(&before, "合并备份时没有选的正文（原来在这台电脑上的）")?;
         }
         let changed = merge::apply_book(path, &theirs, book, diff, chosen)?;
-        if side == Some(MergeSide::Ours) {
-            keep(&theirs, "合并备份时没有选的正文（备份包里的）")?;
+        // 没选上的那边整本正文存成一个版本。合完再存，包里带来的版本里已经有一样的就不用存了。
+        // 名字跟着书走到别的电脑上，所以不说“这台”。
+        if ours_unchosen {
+            keep(&before, "合并备份时没有选上的正文（合并以前的）")?;
+        }
+        if theirs_unchosen {
+            keep(&theirs, "合并备份时没有选上的正文（备份包里的）")?;
         }
         if changed {
             write(&|write| {

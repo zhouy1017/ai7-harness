@@ -2,7 +2,10 @@
 //!
 //! 1. 只有一边动过，整个取那一边。
 //! 2. 两边都动过，但段落的编号、先后和分章都一样：逐段比，一段连同它的标记算一处。
-//! 3. 其余的，整本正文算一处冲突。没选上的那份由上层存成一个版本，见 [`BookWork`](super::BookWork)。
+//! 3. 其余的，整本正文算一处冲突。同一条脚注、同一张图挂到了别的段上的，也在这里。
+//!
+//! 后两种只要有一处要选，没选上的那边整本正文就由上层存成一个版本，见 [`BookWork`](super::BookWork)：
+//! 一句话可能剪到了另一段，逐段选会丢了它，或者出现两遍。
 //!
 //! 不做更细的拼接：宁可多问一次，不冒拼错正文的险。
 
@@ -29,6 +32,9 @@ struct Rev {
     row: bool,
 }
 
+/// 夹在字里的一样东西：在正文还是注里、是什么、编号、在哪份原件里。
+type Hung = (String, String, String, Option<String>);
+
 struct Mark {
     paragraph: String,
     state: String,
@@ -42,6 +48,8 @@ struct Side {
     order: Vec<(String, String)>,
     /// 章号、开头那一段、章名。
     chapters: BTreeSet<(String, String, Option<String>)>,
+    /// 夹在字里的脚注、图片等各挂在哪几段上。
+    hung: BTreeMap<Hung, BTreeSet<String>>,
     marks: BTreeMap<String, Mark>,
 }
 
@@ -78,6 +86,7 @@ impl Side {
             .prepare(&format!("SELECT id, opens, title FROM {schema}.chapters"))?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        let hung = hung(connection, schema)?;
         let marks = connection
             .prepare(&format!(
                 "SELECT id, paragraph, state, bundle FROM {schema}.marks"
@@ -95,13 +104,19 @@ impl Side {
             revs,
             order,
             chapters,
+            hung,
             marks,
         })
     }
 
-    /// 两边都有正文，段落的编号、先后和分章都一样，才能一段一段比。
+    /// 段落的编号、先后和分章都一样，也没有脚注或图片挪到别的段上，才能一段一段比。
     fn same_shape(&self, other: &Self) -> bool {
-        self.order == other.order && self.chapters == other.chapters
+        // 只是一边多挂或少挂了几处，逐段取不会弄丢它。各有对方没有的段，才是挪过。
+        let moved = self.hung.iter().any(|(what, here)| {
+            let there = other.hung.get(what);
+            there.is_some_and(|there| !here.is_subset(there) && !there.is_subset(here))
+        });
+        self.order == other.order && self.chapters == other.chapters && !moved
     }
 
     /// 现在的样子的摘要。预览以后变了，编辑看过的就不作数。
@@ -113,6 +128,26 @@ impl Side {
         });
         digest.done()
     }
+}
+
+/// 脚注、图片和别的认不出的东西（公式、文本框）。域、书签跟着字走，丢了不伤稿子，不看。
+fn hung(
+    connection: &Connection,
+    schema: &str,
+) -> rusqlite::Result<BTreeMap<Hung, BTreeSet<String>>> {
+    let mut found: BTreeMap<Hung, BTreeSet<String>> = BTreeMap::new();
+    let mut query = connection.prepare(&format!(
+        "SELECT p.id, p.part, a.value ->> 'what', coalesce(a.value ->> 'note', a.value ->> 'source'),
+             a.value ->> 'original'
+         FROM {schema}.paragraphs AS p, json_each(p.attrs, '$.anchors') AS a
+         WHERE a.value ->> 'what' IN ('note', 'image', 'other')"
+    ))?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let what = (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?);
+        found.entry(what).or_default().insert(row.get(0)?);
+    }
+    Ok(found)
 }
 
 /// 一段连同它的标记。标记在两边挂在不同的段上、一组标记跨着几段的，这几段算一处。
@@ -201,12 +236,26 @@ impl BodyPlan {
         matches!(self.outcome, Outcome::Ours)
     }
 
-    /// 整本正文要编辑选的，选了哪边。
-    pub fn whole(&self, chosen: &HashMap<String, MergeSide>) -> Option<MergeSide> {
-        match self.outcome {
-            Outcome::Whole { .. } => chosen.get(&self.manuscript).copied(),
-            _ => None,
-        }
+    /// 哪一边有编辑没选上的：这边、包里。
+    pub fn passed_over(
+        &self,
+        chosen: &HashMap<String, MergeSide>,
+        record: impl Fn(&str) -> String,
+    ) -> [bool; 2] {
+        let asked = match &self.outcome {
+            Outcome::Whole { .. } => vec![self.manuscript.clone()],
+            Outcome::Parts { parts, .. } => parts
+                .iter()
+                .filter(|part| part.decided == Decided::Ask)
+                .map(|part| record(&part.id))
+                .collect(),
+            _ => Vec::new(),
+        };
+        [MergeSide::Theirs, MergeSide::Ours].map(|taken| {
+            asked
+                .iter()
+                .any(|record| chosen.get(record) == Some(&taken))
+        })
     }
 }
 
@@ -233,8 +282,9 @@ pub(super) fn compare(connection: &Connection) -> rusqlite::Result<BodyPlan> {
             rev.map_or(Ok(true), |rev| known(connection, by, id, &rev.rev))
         };
         let (ours_seen, theirs_seen) = (seen(here, "theirs")?, seen(there, "main")?);
+        // 对方那里可能没有这一条，也没有删除记号，只是听说过：这时就在自己这一版之上盖。
         let stale = |over: Option<&Rev>, kept: Option<&Rev>| {
-            over.map(|over| Stale {
+            over.or(kept).map(|over| Stale {
                 id: (*id).clone(),
                 kind: over.kind,
                 over: over.rev.clone(),
@@ -596,7 +646,8 @@ impl BodyPlan {
                 one.stamp(connection)?;
             }
         }
-        agree(connection, [])?;
+        // 取了包里的标记，这时版次可能另盖过，处置也要跟着来。
+        agree(connection, taking.iter().copied())?;
         copy_appends(connection, BODY_APPEND, &|append| settled.condition(append))?;
         Ok(changed)
     }
@@ -638,9 +689,9 @@ impl Stale {
 /// 只追加的记录跟着哪一边走。
 #[derive(Clone, Copy)]
 enum Settled {
-    /// 两边一样，或者取包里的。
     Theirs,
     Ours,
+    /// 一段一段定的，或者两边一样。
     Parts,
 }
 
@@ -648,9 +699,9 @@ impl Settled {
     /// 还没有选以前。整本要选的，先当成用自己的。
     fn before(outcome: &Outcome) -> Self {
         match outcome {
-            Outcome::Same | Outcome::Theirs => Self::Theirs,
+            Outcome::Theirs => Self::Theirs,
             Outcome::Ours | Outcome::Whole { .. } => Self::Ours,
-            Outcome::Parts { .. } => Self::Parts,
+            Outcome::Same | Outcome::Parts { .. } => Self::Parts,
         }
     }
 

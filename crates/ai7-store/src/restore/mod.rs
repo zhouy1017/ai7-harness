@@ -25,6 +25,7 @@ mod tables;
 mod words;
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     fs, io,
     ops::ControlFlow,
@@ -81,6 +82,7 @@ pub type On<'a> = dyn FnMut(Step) -> ControlFlow<()> + 'a;
 #[derive(Clone, Copy)]
 pub struct BookWork {
     /// 把 `from` 那个书库里这部稿件现在的正文，存成正在写的这个书库的一个版本，叫给出的名字。
+    /// 已经有一个版本是一样的，就不再存。
     pub keep_text: fn(&mut Write<'_>, &Connection, ManuscriptId, &str) -> Result<(), ServiceError>,
     /// 标记和正文对不上的，记成位置待确认。
     pub recheck: fn(&mut Write<'_>, ManuscriptId, &[ParagraphId]) -> Result<usize, ServiceError>,
@@ -102,22 +104,43 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
 
 /// 现在的本社库是不是坏了。坏了也能打开备份包、看预览、恢复整个库，别的都做不了。
 ///
-/// 不是坏了、而是别的原因打不开（比如是更新的软件存的），照原因报错：那时换掉它就错了。
+/// 总库不见了，打开时会建一个空的：`books/` 里有书、它却没有列着的，也算坏了。
 ///
-/// 服务启动时本社库打不开，先用它问：答“是”的，`Shelf` 留着接着用（各本书和本社库都不要碰），
+/// 不是坏了、而是别的原因打不开（比如是更新的软件存的、升级时写不进去），照原因报错：那时换掉它就错了。
+///
+/// 服务启动时先用它问，本社库打得开也要问（不见了的会建成空的，照样打得开）：答“是”的，`Shelf` 留着接着用（各本书和本社库都不要碰），
 /// 只收 `backup.open`、`backup.restore`（整库）和 `backup.close`；恢复完照 [`Shelf::closed`] 重启。
 pub fn library_unreadable(shelf: &Shelf) -> Result<bool, ServiceError> {
     match shelf.library().opened() {
         // 开得了，里面也可能有一页是坏的。
-        Ok(()) => Ok(!apply::readable(&shelf.dir().library())),
+        Ok(()) => Ok(!apply::readable(&shelf.dir().library()) || unlisted(shelf.dir())?),
         Err(error) if apply::is_damage(&error) => Ok(true),
         Err(error) => match error.kind {
-            ErrorKind::StorageFailed(StorageFailed::Damaged | StorageFailed::UpgradeFailed) => {
+            // 只说没有升级成、没有核过，不说为什么：看文件自己读不读得出来。
+            ErrorKind::StorageFailed(StorageFailed::Damaged | StorageFailed::UpgradeFailed)
+                if !apply::readable(&shelf.dir().library()) =>
+            {
                 Ok(true)
             }
             _ => Err(error),
         },
     }
+}
+
+/// `books/` 里有没有总库没列的书。建书先登记、后放文件，所以先看文件、后看登记。
+fn unlisted(dir: &DataDir) -> Result<bool, ServiceError> {
+    let mut files = book_files(&data_folder(dir).join("books"))?.peekable();
+    if files.peek().is_none() {
+        return Ok(false);
+    }
+    let listed = || -> rusqlite::Result<HashSet<String>> {
+        package::read_only(&dir.library())?
+            .prepare("SELECT id FROM books")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    };
+    let listed = listed().map_err(unreadable)?;
+    Ok(files.any(|(_, book)| !listed.contains(&book.to_string())))
 }
 
 /// 启动时收拾：换下来还没收走的旧库挪进 `backups/`，上次没用完的临时文件删掉。
@@ -199,8 +222,10 @@ impl Package {
             let found = match (listed, &library) {
                 (Some(_), Ok(library)) => merge::compare_book(shelf, library, self, one.id),
                 (Some(_), Err(_)) => BookHere::Unreadable,
-                // 书目读不出来，只看得见有没有这本书的文件。
-                (None, _) if here.is_none() && dir.book(one.id).exists() => BookHere::Unreadable,
+                // 书目读不出来或者没列全，只看得见有没有这本书的文件。
+                (None, _) if library_unreadable && dir.book(one.id).exists() => {
+                    BookHere::Unreadable
+                }
                 (None, _) => BookHere::Absent,
             };
             books.push(BackupPreviewBook {

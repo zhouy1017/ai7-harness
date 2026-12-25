@@ -77,7 +77,16 @@ function withPackage() {
     next: null,
   }));
   window.fake.on("merge.apply", () => ({
-    lines: [],
+    lines: [
+      {
+        what: "text" as const,
+        added: 1,
+        same: 2,
+        updated: 0,
+        kept: 0,
+        conflicts: 2,
+      },
+    ],
     replaced: "D:/数据/backups/换库前的备份.zip",
     restarting: true,
   }));
@@ -100,6 +109,7 @@ test("换整个书库以前说清会丢什么，点了确认才动", async ({ pa
   await button(page, "确认恢复").click();
   await expect(page.getByText("恢复好了，2 本书。")).toBeVisible();
   await expect(page.getByText("换库前的备份.zip")).toBeVisible();
+  await expect(page.getByText("新的改动可能又会合进来")).toBeHidden();
   const [asked] = await sent(page, "backup.restore");
   expect(asked).toMatchObject({ scope: { kind: "library" } });
 });
@@ -137,6 +147,7 @@ test("单本书的备份包不给换整个书库", async ({ page }) => {
   await expect(
     page.getByText("换之前的这一本书另存成了一份备份包"),
   ).toBeVisible();
+  await expect(page.getByText("新的改动可能又会合进来")).toBeVisible();
 });
 
 test("删掉的和读不出来的书不说成没有，恢复以前讲明白", async ({ page }) => {
@@ -179,7 +190,9 @@ test("删掉的和读不出来的书不说成没有，恢复以前讲明白", as
   await expect(page.getByText("不知道备份以后有没有改过")).toBeVisible();
 });
 
-test("书库总目录坏了：看得到包里有什么，只给换整个书库", async ({ page }) => {
+test("书库总目录坏了或者不见了：看得到包里有什么，只给换整个书库", async ({
+  page,
+}) => {
   await openLibrary(page, withPackage);
   await page.evaluate(() => {
     window.fake.on("backup.open", ({ package: id }) => ({
@@ -198,10 +211,15 @@ test("书库总目录坏了：看得到包里有什么，只给换整个书库",
       only_here: [],
       library_unreadable: true,
     }));
+    window.fake.on("backup.restore", () => ({
+      books: 2,
+      replaced: "D:/数据/backups/before-1-1",
+      restarting: true,
+    }));
   });
   await button(page, "从备份恢复或合并").click();
   await button(page, "选择备份包").click();
-  await expect(page.getByText("总目录坏了，读不出来")).toBeVisible();
+  await expect(page.getByText("总目录坏了或者不见了")).toBeVisible();
   await expect(page.getByText("《桂花巷》")).toBeVisible();
   await expect(button(page, "只恢复《桂花巷》")).toBeHidden();
   await expect(button(page, "合并进现在的书库")).toBeHidden();
@@ -209,6 +227,9 @@ test("书库总目录坏了：看得到包里有什么，只给换整个书库",
   await expect(page.getByText("说不出哪些书只有现在的书库里有")).toBeVisible();
   await button(page, "确认恢复").click();
   await expect(page.getByText("恢复好了，2 本书。")).toBeVisible();
+  await expect(
+    page.getByText("换下来的内容放在这个文件夹里：D:/数据/backups/before-1-1"),
+  ).toBeVisible();
 });
 
 test("打不开的包照实说，现在的书稿不受影响", async ({ page }) => {
@@ -234,11 +255,14 @@ test("两边都改过的每一处选好了才能合并", async ({ page }) => {
   await expect(page.getByText("《同名书》：书库里有一本同名")).toBeVisible();
   await expect(page.getByText("删掉了")).toBeVisible();
   await expect(button(page, "开始合并")).toBeDisabled();
+  // 逐段选的也一样：没选上的那边整本存下来。
+  await expect(page.getByText("会存成这本书的一个版本")).toBeVisible();
   await page.getByLabel("用备份里的：备份的甲").check();
   await expect(button(page, "开始合并")).toBeDisabled();
   await page.getByLabel("用现在的：现在的乙").check();
   await button(page, "开始合并").click();
   await expect(page.getByText("合并好了。")).toBeVisible();
+  await expect(page.getByText("在这本书的版本里能找到")).toBeVisible();
   const [asked] = await sent(page, "merge.apply");
   expect(asked).toMatchObject({
     choices: [
@@ -285,6 +309,7 @@ test("合并以前说清哪本会收走、哪本不动，正文整本选一边�
   await expect(page.getByText("《没动的》：")).toContainText("不动它");
   await expect(page.getByText("《坏的》：")).toContainText("读不出来，不合并");
   // 只有整本选一边的那一处说。
+  await expect(page.getByText("所以整本选一边")).toHaveCount(1);
   await expect(page.getByText("会存成这本书的一个版本")).toHaveCount(1);
   await expect(page.getByText("不能再一步步撤销")).toBeVisible();
 });

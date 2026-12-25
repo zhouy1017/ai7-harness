@@ -398,6 +398,102 @@ fn a_library_with_bad_pages_is_restored_whole() {
     }
 }
 
+/// 总库文件不见了，或者只剩一个空文件：软件会先建一个空的，不能就此当成“书库是空的”。
+#[test]
+fn a_library_that_vanished_is_not_taken_for_an_empty_one() {
+    for emptied in [false, true] {
+        let mut machine = Machine::with_two_books();
+        let package = machine.backup(Scope::Library);
+        machine.edit(
+            0,
+            "UPDATE paragraphs SET text = '备份以后改的。' WHERE id = '段0-0'",
+        );
+        machine.add_book(2, "后来的书", &["后来的。"]);
+        machine.close();
+        let library = machine.dir.join("library.sqlite");
+        fs::remove_file(&library).unwrap();
+        if emptied {
+            fs::write(&library, []).unwrap();
+        }
+        // 重启两次：建好空的总库以后也认得出来。
+        machine.restart();
+        machine.restart();
+
+        assert!(library_unreadable(machine.shelf()).unwrap());
+        let opened = machine.open(&package).unwrap();
+        let preview = opened.preview(machine.shelf()).unwrap();
+        assert!(preview.library_unreadable);
+        assert!(
+            preview
+                .books
+                .iter()
+                .all(|one| one.here == BookHere::Unreadable),
+            "{:?}",
+            preview.books
+        );
+        assert!(opened.preview_merge(machine.shelf(), &mut go).is_err());
+        let done = opened
+            .restore(machine.shelf(), BackupScope::Library, &mut go)
+            .unwrap();
+        drop(opened);
+        machine.restart();
+        assert_eq!(machine.titles(), ["秋夜集", "渡口"]);
+        assert!(!library_unreadable(machine.shelf()).unwrap());
+        // 说的是文件夹，不是一个里面没有书的备份包。换下来的书都在里面。
+        let kept = Path::new(&done.replaced);
+        assert!(kept.is_dir(), "{kept:?}");
+        for id in BOOKS {
+            assert!(kept.join(format!("files/books/{id}.sqlite")).exists());
+        }
+    }
+}
+
+/// 真正第一次用：一本书也没有，照常恢复，不说总库坏了。
+#[test]
+fn a_first_use_is_not_taken_for_a_broken_library() {
+    let package = Machine::with_two_books().backup(Scope::Library);
+    let mut machine = Machine::empty();
+    machine.restart();
+    assert!(!library_unreadable(machine.shelf()).unwrap());
+    let preview = machine
+        .open(&package)
+        .unwrap()
+        .preview(machine.shelf())
+        .unwrap();
+    assert!(!preview.library_unreadable);
+    assert!(preview.books.iter().all(|one| one.here == BookHere::Absent));
+    machine.restore(&package, BackupScope::Library).unwrap();
+    assert_eq!(machine.titles(), ["秋夜集", "渡口"]);
+}
+
+/// 升级没成，可能只是一时写不了。文件自己读得出来，就不是坏了，不能引着编辑拿旧备份换掉它。
+#[test]
+fn a_library_that_only_failed_to_upgrade_is_not_a_broken_one() {
+    let mut machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    machine.close();
+    // 格式号退回一格，升级脚本会撞上已经有的表。
+    let library = rusqlite::Connection::open(machine.dir.join("library.sqlite")).unwrap();
+    let now: u32 = library
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    library
+        .pragma_update(None, "user_version", now - 1)
+        .unwrap();
+    drop(library);
+    machine.start();
+    let failed = ErrorKind::StorageFailed(StorageFailed::UpgradeFailed);
+    let error = library_unreadable(machine.shelf()).unwrap_err();
+    assert_eq!(error.kind, failed);
+    let opened = machine.open(&package).unwrap();
+    assert!(opened.preview(machine.shelf()).is_err());
+    assert!(
+        opened
+            .restore(machine.shelf(), BackupScope::Library, &mut go)
+            .is_err()
+    );
+}
+
 /// 比现在新的软件存的库不是坏了，不能趁机换掉。
 #[test]
 fn a_library_from_a_newer_program_is_not_taken_for_a_broken_one() {

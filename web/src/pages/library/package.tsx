@@ -248,6 +248,11 @@ export function Package({ onBack }: { onBack: () => void }) {
           <p class="ai7-path">
             {keptLine(step.result.replaced, step.only ? "这一本书" : "书库")}
           </p>
+          {step.only && (
+            <p>
+              以后再和别的电脑合并，那边比这份备份新的改动可能又会合进来。合并以前的比较里看得到，不想要就先别合。
+            </p>
+          )}
           {step.result.restarting && <Restarting />}
         </>
       )}
@@ -295,7 +300,7 @@ function Contents({
       {library_unreadable && (
         <div class="ai7-attention">
           <p>
-            现在的书库总目录坏了，读不出来，所以没法逐本比，也不能只恢复一本或者合并。
+            现在的书库总目录坏了或者不见了，列不出现有的书，所以没法逐本比，也不能只恢复一本或者合并。
             {whole
               ? "可以用这份备份换掉整个书库。"
               : "请另选一份整个书库的备份。"}
@@ -410,7 +415,7 @@ function Confirm({
           </p>
           {preview.library_unreadable && (
             <p>
-              现在的书库总目录读不出来，说不出哪些书只有现在的书库里有。换完以后，备份里没有的书不会列在书库里。
+              现在的书库总目录坏了或者不见了，说不出哪些书只有现在的书库里有。换完以后，备份里没有的书不会列在书库里。
             </p>
           )}
           {preview.only_here.length > 0 && (
@@ -491,6 +496,13 @@ function Lines({ lines }: { lines: MergePreview["lines"] }) {
   );
 }
 
+/** 正文或者批注里有要选的：没选上的那边整本正文会存成版本。 */
+const asksText = (lines: MergePreview["lines"]): boolean =>
+  lines.some(
+    ({ what, conflicts }) =>
+      (what === "text" || what === "marks") && conflicts > 0,
+  );
+
 function Merge({
   merge,
   picks,
@@ -546,6 +558,11 @@ function Merge({
               <option value="theirs">用备份里的</option>
             </select>
           </label>
+          {asksText(merge.lines) && (
+            <p>
+              正文和批注里只要有一处要选，没选上的那一边，整本正文都会存成这本书的一个版本，以后找得回来。
+            </p>
+          )}
           <Pages
             op={{
               name: "merge.conflicts",
@@ -577,7 +594,7 @@ function Merge({
                   ))}
                   {one.what === "text" && !one.record.includes("/") && (
                     <p>
-                      两边都动过这本书的正文，又不能一段对一段地比，所以整本选一边。没选上的正文会存成这本书的一个版本；批注和修改建议只留选中那一边的。
+                      两边都动过这本书的正文，又不能一段对一段地比，所以整本选一边。批注和修改建议也只留选中那一边的。
                     </p>
                   )}
                 </fieldset>
@@ -607,6 +624,9 @@ function Report({ report }: { report: MergeReport }) {
     <>
       <p>合并好了。</p>
       <Lines lines={report.lines} />
+      {asksText(report.lines) && (
+        <p>没选上的那一边，整本正文在这本书的版本里能找到。</p>
+      )}
       <p>{NO_UNDO}</p>
       <p class="ai7-path">{keptLine(report.replaced, "书库")}</p>
       {report.restarting && <Restarting />}

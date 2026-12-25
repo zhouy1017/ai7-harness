@@ -596,6 +596,12 @@ impl BookDiff {
     pub fn changes(&self) -> bool {
         self.records.changes() || self.body.changes()
     }
+
+    /// 这本书的正文里，哪一边有编辑没选上的：这边、包里。
+    pub fn passed_over(&self, book: BookId, chosen: &HashMap<String, MergeSide>) -> [bool; 2] {
+        self.body
+            .passed_over(chosen, |id| record(Some(book), "paragraphs", id))
+    }
 }
 
 /// 包里的一本书怎么办。

@@ -9,7 +9,12 @@ mod random;
 #[path = "../../fast/restore/support.rs"]
 mod support;
 
-use std::{ops::ControlFlow, path::Path, time::Instant};
+use std::{
+    ops::ControlFlow,
+    path::Path,
+    sync::{Condvar, Mutex},
+    time::Instant,
+};
 
 use ai7_protocol::ops::{
     backup::BackupScope,
@@ -18,6 +23,33 @@ use ai7_protocol::ops::{
 use ai7_store::backup::Scope;
 use kill::Job;
 pub use support::*;
+
+/// 各自独立的几局分开同时跑。这一组的几条测试合起来最多同时跑 4 局。
+fn apart<T: Sync>(games: &[T], play: impl Fn(&T) + Sync) {
+    static FREE: Mutex<usize> = Mutex::new(4);
+    static FREED: Condvar = Condvar::new();
+    struct Turn;
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            *FREE.lock().unwrap() += 1;
+            FREED.notify_one();
+        }
+    }
+    std::thread::scope(|scope| {
+        for game in games {
+            let play = &play;
+            scope.spawn(move || {
+                let mut free = FREED
+                    .wait_while(FREE.lock().unwrap(), |free| *free == 0)
+                    .unwrap();
+                *free -= 1;
+                drop(free);
+                let _turn = Turn;
+                play(game);
+            });
+        }
+    });
+}
 
 /// 走一遍，记下经过的每一步，和从第几步起算换上去了。
 fn steps(dir: &Path, package: &Path, job: Job) -> (Vec<String>, usize) {
@@ -40,10 +72,11 @@ fn restore_killed_at_every_step(job: Job) {
     let dir = scratch.dir.clone();
     drop(scratch);
     let (all, switch) = steps(&dir, &package, job);
-    for (at, step) in all.iter().enumerate() {
-        kill::killed(job, step, at >= switch);
+    let all: Vec<_> = all.iter().enumerate().collect();
+    apart(&all, |(at, step)| {
+        kill::killed(job, step, *at >= switch);
         println!("{step}：好");
-    }
+    });
 }
 
 /// 整库恢复的每一步被杀：标记写稳以前是旧的，以后是新的。
@@ -75,7 +108,8 @@ fn merge_killed_at_every_step_is_all_old_or_all_new() {
     };
     let (dir, package) = scene();
     let (all, switch) = steps(&dir, &package, Job::Merge);
-    for (at, step) in all.iter().enumerate() {
+    let all: Vec<_> = all.iter().enumerate().collect();
+    apart(&all, |(at, step)| {
         let (dir, package) = scene();
         kill::kill_at(&dir, &package, step, Job::Merge);
         let shelf = shelf(&dir, Some(0));
@@ -96,22 +130,25 @@ fn merge_killed_at_every_step_is_all_old_or_all_new() {
                 |row| row.get(0),
             )
             .unwrap();
-        let expected = if at >= switch {
+        let expected = if *at >= switch {
             (3, "那边改的。")
         } else {
             (2, "第一段。")
         };
         assert_eq!((books, text.as_str()), expected, "{step}");
         println!("{step}：好");
-    }
+    });
 }
 
 /// 比快测试多玩一些：本数多，每本接连几轮，换几组种子。
 #[test]
 fn many_random_edits_merge_by_the_rule() {
-    for seed in [1, 1000, 77_777] {
-        random::play(48, 3, seed);
-    }
+    apart(&[1, 1000, 77_777], |seed| random::play(48, 3, *seed));
+}
+
+#[test]
+fn many_random_rounds_on_three_machines_lose_no_words() {
+    apart(&[1, 1000, 77_777], |seed| random::play_three(16, 6, *seed));
 }
 
 /// 五千本书的书目首屏和搜索，预算 1 秒（verification.md 的初值）；
