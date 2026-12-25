@@ -2,6 +2,22 @@
   "format": "ai7.fixture-sources/1",
   "files": [
     {
+      "path": "make.ps1",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "139b0aa9577081b3ba2fa2410050982a7596f4abbd8ea1fd5221a105b7502e15",
+      "basis": "生成样例的脚本，文字自拟"
+    },
+    {
+      "path": "README.md",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "c7406df0f07c32e388f12b69a34b766833e184795e96d3aa95976287705c5063",
+      "basis": "说明文字，不含书稿内容"
+    },
+    {
       "path": "sample.doc",
       "source": {
         "kind": "synthetic"
