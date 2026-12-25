@@ -664,7 +664,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-302.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-303",
@@ -689,7 +689,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-lab",
       "card_path": "tasks/cards/T-303.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-304",
