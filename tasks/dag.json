@@ -879,7 +879,9 @@
         "web/src/pages/manuscript/**",
         "web/tests/manuscript/**",
         "tests/fast/edit/**",
-        "crates/ai7-manuscript/src/paragraphs.rs"
+        "crates/ai7-manuscript/src/paragraphs.rs",
+        "web/tests/channel/editor.spec.ts",
+        "web/tests/shell/pages.spec.ts"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-2,~“提交编辑”【提议】",
