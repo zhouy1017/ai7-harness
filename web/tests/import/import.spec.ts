@@ -159,7 +159,7 @@ test("看预览、合拆改章节、确认、打开新书", async ({ page }) => 
   await button(page, "从这里分章").nth(1).click();
   await expect(chapters(page)).toHaveCount(3);
   await chapters(page).first().fill("启程");
-  await page.getByLabel("书名").fill("出海记");
+  await page.getByRole("textbox", { name: "书名" }).fill("出海记");
   await page.getByLabel("修改直接并进正文，批注不带").check();
   await button(page, "确认导入").click();
 
@@ -302,7 +302,7 @@ test("调用方指定了空书，就导进那一本，不问书名", async ({ pa
   await expect(page.getByText("导进《渡口》")).toBeVisible();
   await button(page, "选择文件").click();
   await expect(chapters(page)).toHaveCount(3);
-  await expect(page.getByLabel("书名")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "书名" })).toHaveCount(0);
   await button(page, "确认导入").click();
   await expect(page.getByText("导进来了")).toBeVisible();
   await expect(button(page, "再导一本")).toHaveCount(0);

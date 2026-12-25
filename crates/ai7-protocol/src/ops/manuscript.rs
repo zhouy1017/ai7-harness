@@ -240,6 +240,8 @@ pub enum EditChange {
         at: u32,
         new: ParagraphId,
         kept: Half,
+        /// 正好停在 `at` 的注号和图片归后一半。`false` 就留在前一半。
+        before_anchors: bool,
     },
     /// 两段并成一段，要紧挨着。`kept` 那一段的号留下，另一个停用。
     Merge {

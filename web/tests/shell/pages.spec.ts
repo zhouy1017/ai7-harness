@@ -143,7 +143,24 @@ test("往上走的光标不会停在标题栏下面", async ({ page }) => {
 
 test("提示点掉以后，光标回到稿件，接着打", async ({ page }) => {
   await editor(page).locator("p").first().click();
-  await page.keyboard.press("Enter");
+  // 拖着文字放进稿件，这一版不做。
+  await editor(page)
+    .locator("p")
+    .first()
+    .evaluate((paragraph) => {
+      const { left, top } = paragraph.getBoundingClientRect();
+      const dataTransfer = new DataTransfer();
+      dataTransfer.setData("text/plain", "拖来的");
+      paragraph.dispatchEvent(
+        new DragEvent("drop", {
+          dataTransfer,
+          clientX: left + 5,
+          clientY: top + 5,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
   await expect(page.getByRole("alert")).toContainText("稿件没有变");
   await button(page, "知道了").click();
   await expect(page.getByRole("alert")).toBeHidden();

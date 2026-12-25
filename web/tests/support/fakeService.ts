@@ -128,8 +128,10 @@ export class FakeService implements Host {
       unreadable: [],
       next: null,
     }));
-    this.on("manuscript.paragraphs", ({ manuscript, skip }) => {
-      const { paragraphs } = this.#find(manuscript);
+    this.on("manuscript.paragraphs", ({ manuscript, part, skip }) => {
+      // 自拟的书没有注。
+      const { paragraphs } =
+        part === "body" ? this.#find(manuscript) : { paragraphs: [] };
       return {
         total: paragraphs.length,
         paragraphs: paragraphs.slice(skip, skip + PAGE_SIZE),

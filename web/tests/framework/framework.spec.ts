@@ -18,10 +18,12 @@ const commits = async (page: Page) =>
       ? [call.op.params.changes.map((one) => one.kind === "text" && one.text)]
       : [],
   );
-/** 打开时整份读的：状态、书目，和两页段落。 */
+/** 打开时整份读的：状态、书目，两页正文，脚注和尾注各一页。 */
 const OPENING = [
   "system.status",
   "library.books",
+  "manuscript.paragraphs",
+  "manuscript.paragraphs",
   "manuscript.paragraphs",
   "manuscript.paragraphs",
 ];
