@@ -32,6 +32,7 @@ export function editsOf(transaction: Transaction): Edit[] | undefined {
       start,
       end: start + step.to - step.from,
       text,
+      before_anchors: false,
     });
     if (!edit) return undefined;
     edits.push(edit);
@@ -57,7 +58,7 @@ function plainText(slice: Slice): string | undefined {
 /** 编辑器比对前后文字时可能切开一个代理对，补成完整的字再提交；补不成的不收。 */
 function wholeCharacters(
   paragraph: ProseMirrorNode,
-  { paragraph: id, start, end, text }: TextChange,
+  { paragraph: id, start, end, text, before_anchors }: TextChange,
 ): Edit | undefined {
   const before = paragraph.textContent;
   if (checkRange(before, { start, end: start }) === "splits_surrogate") {
@@ -74,6 +75,7 @@ function wholeCharacters(
     start,
     end,
     text,
+    before_anchors,
     removed: before.slice(start, end),
   };
 }
@@ -94,6 +96,7 @@ export function merge(last: Edit, next: Edit): Edit | undefined {
       last.text.slice(0, Math.max(0, next.start - last.start)) +
       next.text +
       last.text.slice(Math.max(0, next.end - last.start)),
+    before_anchors: last.before_anchors,
     removed:
       next.removed.slice(0, left) +
       last.removed +

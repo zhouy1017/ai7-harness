@@ -286,6 +286,8 @@ pub struct TextChange {
     pub start: u32,
     pub end: u32,
     pub text: String,
+    /// 正好停在 `start` 的注号和图片，新字写在它们前面。`false` 就写在后面。
+    pub before_anchors: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

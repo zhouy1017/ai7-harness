@@ -74,6 +74,7 @@ pub fn edit(
                     start,
                     end,
                     text: text.into(),
+                    before_anchors: false,
                 })
             })
             .collect(),
