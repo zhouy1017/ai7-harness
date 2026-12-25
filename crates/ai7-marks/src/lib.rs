@@ -6,8 +6,10 @@
 #[cfg(test)]
 use ai7_tests as _;
 
+pub mod editor;
 pub mod findings;
 mod read;
+pub mod wire;
 mod write;
 
 use ai7_protocol::{
@@ -176,7 +178,13 @@ mod tests {
         let book = books::find(&shelf.library().read().unwrap(), manuscript).unwrap();
         let store = shelf.book(book);
         let reader = store.read().unwrap();
-        for sql in [crate::read::QUERIES, crate::write::QUERIES].concat() {
+        let all = [
+            crate::read::QUERIES,
+            crate::write::QUERIES,
+            crate::editor::QUERIES,
+            crate::wire::QUERIES,
+        ];
+        for sql in all.concat() {
             let mut query = reader
                 .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
                 .unwrap();

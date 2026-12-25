@@ -1,0 +1,355 @@
+// 一部打开着的稿件里，标记这一边的状态。底色和右栏都看它。
+//
+// 手里只有两份标记：视野附近几段的（`near`），和右栏列表翻到的那一页（`listed`）。
+// 稿件里有多少标记都一样，打一个字不会把它们走一遍。
+
+import type { Mark } from "../../generated/Mark";
+import type { MarkChange } from "../../generated/MarkChange";
+import type { MarkCounts } from "../../generated/MarkCounts";
+import type { MarkFilter } from "../../generated/MarkFilter";
+import type { MarkId } from "../../generated/MarkId";
+import type { NewMark } from "../../generated/NewMark";
+import type { ParagraphId } from "../../generated/ParagraphId";
+import type { Position } from "../../generated/Position";
+import type { WhichMarks } from "../../generated/WhichMarks";
+import type { WriteOp } from "../../generated/WriteOp";
+import type { Session } from "../../pages/manuscript/session";
+import { Store } from "../../shell/store";
+import { randomId } from "../../transport/id";
+
+/** 右栏在看哪一份。`follow` 跟着正文，别的是整部稿件里的。 */
+export type Scope = "follow" | "all" | "unplaced" | "conflicts" | "unreviewed";
+
+export interface State {
+  counts: MarkCounts | undefined;
+  scope: Scope;
+  filter: MarkFilter;
+  near: readonly Mark[];
+  listed: readonly Mark[];
+  /** 现在这一页之前翻过的各页从哪里起，和下一页从哪里起。 */
+  pages: readonly (string | null)[];
+  next: string | null;
+  current: MarkId | undefined;
+  busy: boolean;
+  /** 列表和计数各读各的，一样读成了盖不掉另一样没读成。 */
+  failed: boolean;
+  countsFailed: boolean;
+}
+
+/** 选中的一段里的字。 */
+export interface Selected {
+  position: Position;
+  /** 在表格里，不能改。 */
+  cell: boolean;
+  text: string;
+}
+
+/** 插件交给模型的几样稿件里的事。 */
+export interface Text {
+  /** 视野附近的段，按先后。没摆出来就是空的。 */
+  visible(): ParagraphId[];
+  selection(): Selected[];
+  /** 把这一段滚到看得见。不动光标。 */
+  show(paragraph: ParagraphId): void;
+}
+
+/** 写之前等手头的字存好，最多等这么久。 */
+const SETTLE_MS = 5000;
+
+export class Model {
+  readonly state = new Store<State>({
+    counts: undefined,
+    scope: "follow",
+    filter: { states: ["open"], kinds: [], origins: [] },
+    near: [],
+    listed: [],
+    pages: [null],
+    next: null,
+    current: undefined,
+    busy: false,
+    failed: false,
+    countsFailed: false,
+  });
+  text: Text | undefined;
+  #dirty = false;
+  #reading = false;
+  #retry: ReturnType<typeof setTimeout> | undefined;
+  /** 上一次读的是哪几段。 */
+  #asked = "";
+  #stop: (() => void) | undefined;
+
+  constructor(readonly session: Session) {}
+
+  get #manuscript() {
+    return this.session.book.value.manuscript;
+  }
+
+  set(change: Partial<State>): void {
+    this.state.set({ ...this.state.value, ...change });
+  }
+
+  attach(text: Text): void {
+    this.text = text;
+    const params = { manuscript: this.#manuscript };
+    this.#stop = this.session.app.cache.watch(
+      { name: "marks.counts", params },
+      ({ value, error }) => {
+        this.set({ countsFailed: !!error });
+        // 按给没给新的一份看，不比版本号：服务恢复过库，版本号可能碰巧一样。
+        if (!value || value === this.state.value.counts) return;
+        this.set({ counts: value });
+        this.stale();
+      },
+    );
+  }
+
+  detach(): void {
+    this.#stop?.();
+    clearTimeout(this.#retry);
+    this.text = undefined;
+  }
+
+  /** 手里的可能旧了：标记变了，或者稿件整个换过。 */
+  stale(): void {
+    this.#dirty = true;
+    void this.#fetch();
+  }
+
+  /** 没读成，编辑点了再来。计数和列表都重读。 */
+  retry(): void {
+    const params = { manuscript: this.#manuscript };
+    this.session.app.cache.check({ name: "marks.counts", params });
+    this.stale();
+  }
+
+  /** 视野可能换了地方。还是那几段就不读。 */
+  looked(): void {
+    const now = this.text?.visible().join(" ") ?? "";
+    if (now !== this.#asked) this.stale();
+  }
+
+  async #fetch(): Promise<void> {
+    if (this.#reading) return;
+    this.#reading = true;
+    try {
+      while (this.#dirty && this.text) {
+        // 还有没存好的字时，服务里的位置对不上眼前的字，等存好了再读。
+        if (this.session.unsaved) {
+          this.#retry ??= setTimeout(() => {
+            this.#retry = undefined;
+            void this.#fetch();
+          }, 150);
+          return;
+        }
+        this.#dirty = false;
+        const paragraphs = this.text.visible();
+        this.#asked = paragraphs.join(" ");
+        const near =
+          paragraphs.length > 0
+            ? await this.#all({ by: "paragraphs", paragraphs })
+            : [];
+        const page = await this.#page();
+        // 读的途中又打了字：读到的位置可能对不上眼前的，不用它。
+        if (this.session.unsaved) this.#dirty = true;
+        else this.set({ near, ...page, failed: false });
+      }
+    } catch {
+      // 没读成的，等下一次变动，或者编辑点“再试一次”。
+      this.#dirty = true;
+      this.set({ failed: true });
+    } finally {
+      this.#reading = false;
+    }
+  }
+
+  async #read(which: WhichMarks, after: string | null) {
+    const params = { manuscript: this.#manuscript, which, after };
+    const read = await this.session.app.client.read({
+      name: "marks.page",
+      params,
+    });
+    return read!.value;
+  }
+
+  /** 一种要法的全部标记。 */
+  async #all(which: WhichMarks): Promise<Mark[]> {
+    const all: Mark[] = [];
+    let after: string | null = null;
+    do {
+      const page = await this.#read(which, after);
+      all.push(...page.items);
+      after = page.next;
+    } while (after !== null);
+    return all;
+  }
+
+  /** 右栏那一页。跟着正文时用不着。 */
+  async #page(): Promise<Pick<State, "listed" | "next">> {
+    const { scope, filter, pages } = this.state.value;
+    if (scope === "follow") return { listed: [], next: null };
+    const which: WhichMarks =
+      scope === "all" ? { by: "matching", filter } : { by: scope };
+    const page = await this.#read(which, pages.at(-1)!);
+    return { listed: page.items, next: page.next };
+  }
+
+  look(scope: Scope): void {
+    this.set({ scope, pages: [null], listed: [], next: null });
+    this.stale();
+  }
+
+  filterBy(filter: MarkFilter): void {
+    this.set({ filter, pages: [null], listed: [], next: null });
+    this.stale();
+  }
+
+  turn(forward: boolean): void {
+    const { pages, next } = this.state.value;
+    this.set({
+      pages: forward ? [...pages, next] : pages.slice(0, -1),
+    });
+    this.stale();
+  }
+
+  select(mark: MarkId | undefined): void {
+    if (mark !== this.state.value.current) this.set({ current: mark });
+  }
+
+  /** 右栏这时列出来的。 */
+  cards(state = this.state.value): readonly Mark[] {
+    if (state.scope !== "follow") return state.listed;
+    const { states, kinds, origins } = state.filter;
+    return state.near.filter(
+      (one) =>
+        (states.length === 0 || states.includes(one.state)) &&
+        (kinds.length === 0 || kinds.includes(one.kind)) &&
+        (origins.length === 0 || origins.includes(one.source.from)),
+    );
+  }
+
+  /** 整部稿件里符合这个要法的，批量处理前列出来用。 */
+  async everyMatching(filter: MarkFilter): Promise<Mark[]> {
+    return this.#all({ by: "matching", filter });
+  }
+
+  /** 视野里走到头了：问服务往前往后的下一条，到它那里去。 */
+  async beyond(from: Mark, backwards: boolean): Promise<void> {
+    const { filter } = this.state.value;
+    const params = {
+      manuscript: this.#manuscript,
+      filter,
+      from: from.position,
+      backwards,
+    };
+    try {
+      const read = await this.session.app.client.read({
+        name: "marks.next",
+        params,
+      });
+      const mark = read?.value;
+      if (!mark) return;
+      this.select(mark.id);
+      this.text?.show(mark.position.paragraph);
+    } catch (caught) {
+      this.session.fail(caught);
+    }
+  }
+
+  /**
+   * 处置和改动，一次写。`seen` 是编辑看着点的那几条：接受前再读一次，和看到的不一样了就不做。
+   * 做成了返回 `true`。
+   */
+  async change(
+    changes: () => MarkChange[] | undefined,
+    seen: readonly Mark[] = [],
+  ): Promise<boolean> {
+    return this.#write(async (base, text) => {
+      if (await this.#rewritten(seen)) {
+        this.session.say("这一条刚才在别处改过了，看一下现在的样子再决定。");
+        return undefined;
+      }
+      const made = changes();
+      if (!made) return undefined;
+      const manuscript = this.#manuscript;
+      const intent = randomId<never>();
+      return {
+        name: "marks.change",
+        params: { manuscript, base, text, intent, changes: made },
+      };
+    });
+  }
+
+  /** 加几条，跨段的连成一组。`marks` 轮到它时才叫，那时位置才对得上稿件的版本。 */
+  async add(marks: () => NewMark[] | undefined): Promise<boolean> {
+    return this.#write(async (_, text) => {
+      const made = marks();
+      if (!made) return undefined;
+      const params = {
+        manuscript: this.#manuscript,
+        text,
+        intent: randomId<never>(),
+        bundle: made.length > 1 ? randomId<never>() : null,
+        marks: made,
+      };
+      return { name: "marks.add", params };
+    });
+  }
+
+  /** 要接受的这几条，服务里的改法和原文还是不是编辑看到的那样。 */
+  async #rewritten(seen: readonly Mark[]): Promise<boolean> {
+    if (seen.length === 0) return false;
+    const paragraphs = [...new Set(seen.map((one) => one.position.paragraph))];
+    const now = await this.#all({ by: "paragraphs", paragraphs });
+    const byId = new Map(now.map((one) => [one.id, one]));
+    return seen.some((one) => {
+      const found = byId.get(one.id);
+      return (
+        !found ||
+        found.quote !== one.quote ||
+        found.replacement !== one.replacement ||
+        found.state !== one.state
+      );
+    });
+  }
+
+  async #write(
+    make: (base: never, text: never) => Promise<WriteOp | undefined>,
+  ): Promise<boolean> {
+    if (this.state.value.busy) return false;
+    this.set({ busy: true });
+    const { session } = this;
+    try {
+      await session.settle(SETTLE_MS);
+      if (session.unsaved) {
+        session.say("还有字没有存好，这一步先没做。等显示“已保存”以后再试。");
+        return false;
+      }
+      const receipt = await session.perform(async () => {
+        const read = await session.app.client.read({
+          name: "marks.counts",
+          params: { manuscript: this.#manuscript },
+        });
+        const text = session.version;
+        if (!read || text === undefined) return undefined;
+        return make(read.version as never, text as never);
+      });
+      return !!receipt;
+    } catch (caught) {
+      session.fail(caught);
+      return false;
+    } finally {
+      this.set({ busy: false });
+      this.stale();
+    }
+  }
+}
+
+const models = new WeakMap<Session, Model>();
+
+export function modelOf(session: Session): Model {
+  const known = models.get(session);
+  if (known) return known;
+  const model = new Model(session);
+  models.set(session, model);
+  return model;
+}

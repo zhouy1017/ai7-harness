@@ -1,0 +1,130 @@
+/* 稿件里的底色。颜色只用主题里的变量。 */
+.ai7-mark {
+  border-bottom: 2px solid var(--mark-annotation);
+  background: var(--mark-annotation-fill);
+}
+
+.ai7-mark-suggestion {
+  border-color: var(--mark-suggestion);
+  background: var(--mark-suggestion-fill);
+}
+
+.ai7-mark-note {
+  border-color: var(--mark-note);
+  background: var(--mark-note-fill);
+}
+
+.ai7-mark-highlight {
+  border-color: transparent;
+  background: var(--highlight-1);
+}
+
+.ai7-mark-insert {
+  border: 0;
+  color: var(--mark-suggestion);
+  user-select: none;
+}
+
+.ai7-mark-lost {
+  margin-left: 0.4em;
+  border: 1px dashed var(--boundary-strong);
+  border-radius: 4px;
+  color: var(--text-faint);
+  font-size: 0.7em;
+  user-select: none;
+}
+
+.ai7-mark-current {
+  outline: 2px solid var(--focus);
+}
+
+/* 右栏 */
+.ai7-marks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+
+.ai7-marks p {
+  margin: 0;
+}
+
+.ai7-marks-scopes,
+.ai7-marks-filters,
+.ai7-marks-add,
+.ai7-marks-pages,
+.ai7-card-head,
+.ai7-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ai7-marks button[aria-pressed="true"] {
+  border-color: var(--action-primary);
+  background: var(--selection);
+}
+
+.ai7-marks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai7-marks-list:focus-visible {
+  outline: 2px solid var(--focus);
+}
+
+.ai7-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--boundary);
+  border-left: 3px solid var(--mark-annotation);
+  border-radius: 8px;
+  background: var(--manuscript);
+}
+
+.ai7-card-suggestion {
+  border-left-color: var(--mark-suggestion);
+}
+
+.ai7-card-note {
+  border-left-color: var(--mark-note);
+}
+
+.ai7-card[aria-selected="true"] {
+  border-color: var(--focus);
+  box-shadow: 0 2px 8px var(--shadow);
+}
+
+.ai7-card-head span,
+.ai7-marks-keys,
+.ai7-marks-count {
+  color: var(--text-faint);
+  font-size: 0.85em;
+}
+
+.ai7-card-flag {
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--status-attention);
+  background: var(--status-attention-surface);
+}
+
+.ai7-marks del {
+  color: var(--deleted);
+}
+
+.ai7-marks ins {
+  color: var(--inserted);
+  background: var(--inserted-fill);
+  text-decoration: none;
+}
+
+.ai7-marks input {
+  width: 100%;
+}

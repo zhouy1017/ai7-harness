@@ -1,5 +1,8 @@
 //! 标记的读写：位置和原文由稿件说了算，对不上就待重定位，不猜、不丢。
 
+mod handling;
+mod random;
+
 use ai7_manuscript::{
     edit,
     paragraphs::{Paragraph, ParagraphChange},

@@ -6,10 +6,11 @@ use ai7_protocol::{
     error::{ErrorKind, NotFound, ServiceError},
     ids::{ManuscriptId, MarkId, ParagraphId},
     message::{Area, DataVersion},
+    ops::marks::MarkFilter,
     position::Position,
 };
 use ai7_store::{parse, queue::version, unreadable};
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{Bundle, Decision, Kind, Mark, Origin, Reply, State, still_there, text_ids};
 
@@ -20,7 +21,9 @@ pub enum Filter<'a> {
     On(&'a [ParagraphId]),
     /// 某种状态的某一类，按编号。
     Of(State, Kind),
-    /// 全部待重定位的，按编号，不含冲突的。改稿以后没有叫 [`recheck`](crate::recheck) 的不在里面。
+    /// 按条件，按在稿件里的先后。
+    Matching(&'a MarkFilter),
+    /// 全部待重定位的，按编号，只有还没处置的，不含冲突的。改稿以后没有叫 [`recheck`](crate::recheck) 的不在里面。
     Unplaced,
     /// 还没处置、和已经接受的另一条冲突的，按编号。
     Conflicts,
@@ -56,7 +59,7 @@ const UNPLACED: &str = concat!(
     mark_columns!(),
     " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE m.manuscript = ?1 AND m.placed = 0 AND m.id > ?2
-         AND m.conflict IS NULL AND NOT m.unreviewed
+         AND m.conflict IS NULL AND m.state = 'open' AND NOT m.unreviewed
      ORDER BY m.id LIMIT ?3"
 );
 const CONFLICTS: &str = concat!(
@@ -77,6 +80,88 @@ const ONE: &str = concat!(
     " FROM marks AS m LEFT JOIN paragraphs AS p ON p.id = m.paragraph WHERE m.id = ?1"
 );
 
+/// 标记在稿件里排在哪里：正文、脚注、尾注，再按段的次序。停用的段按停用时的位置。
+macro_rules! rank {
+    () => {
+        "CASE coalesce(p.part, r.part) WHEN 'body' THEN 0 WHEN 'footnote' THEN 1
+              WHEN 'endnote' THEN 2 ELSE 3 END"
+    };
+}
+
+macro_rules! matching {
+    ($tail:expr) => {
+        concat!(
+            mark_columns!(),
+            ", ",
+            rank!(),
+            ", coalesce(p.place, r.place, 0) FROM marks AS m
+             LEFT JOIN paragraphs AS p ON p.id = m.paragraph
+             LEFT JOIN retired_paragraphs AS r ON r.id = m.paragraph
+             WHERE m.manuscript = ?1
+                 AND m.state IN (SELECT wanted.value FROM json_each(?2) AS wanted)
+                 AND m.kind IN (SELECT wanted.value FROM json_each(?3) AS wanted)
+                 AND coalesce(m.origin, '') IN (SELECT wanted.value FROM json_each(?4) AS wanted)
+                 AND NOT m.unreviewed ",
+            $tail
+        )
+    };
+}
+
+const MATCHING: &str = matching!(concat!(
+    "AND (",
+    rank!(),
+    ", coalesce(p.place, r.place, 0), m.paragraph, m.range_start, m.id) > (?5, ?6, ?7, ?8, ?9)
+     ORDER BY 20, 21, m.paragraph, m.range_start, m.id LIMIT ?10"
+));
+const AFTER: &str = matching!(concat!(
+    "AND (",
+    rank!(),
+    ", coalesce(p.place, r.place, 0), m.paragraph, m.range_start) > (?5, ?6, ?7, ?8)
+     ORDER BY 20, 21, m.paragraph, m.range_start, m.id"
+));
+const BEFORE_IT: &str = matching!(concat!(
+    "AND (",
+    rank!(),
+    ", coalesce(p.place, r.place, 0), m.paragraph, m.range_start) < (?5, ?6, ?7, ?8)
+     ORDER BY 20 DESC, 21 DESC, m.paragraph DESC, m.range_start DESC, m.id DESC"
+));
+const WHERE_IS: &str =
+    "SELECT CASE part WHEN 'body' THEN 0 WHEN 'footnote' THEN 1 ELSE 2 END, place
+     FROM paragraphs WHERE id = ?1
+     UNION ALL
+     SELECT CASE part WHEN 'body' THEN 0 WHEN 'footnote' THEN 1 ELSE 2 END, place
+     FROM retired_paragraphs WHERE id = ?1 LIMIT 1";
+
+/// 条件里的三项，写成查询认得的样子。空的是都要。
+fn wanted(filter: &MarkFilter) -> [String; 3] {
+    fn list<T: serde::Serialize + Copy>(given: &[T], all: &[T]) -> Vec<String> {
+        let given = if given.is_empty() { all } else { given };
+        given.iter().map(|one| name(one)).collect()
+    }
+    let states = list(
+        &filter.states,
+        &[
+            State::Open,
+            State::Accepted,
+            State::Rejected,
+            State::Resolved,
+        ],
+    );
+    let kinds = list(
+        &filter.kinds,
+        &[Kind::Suggestion, Kind::Comment, Kind::Note, Kind::Highlight],
+    );
+    let mut origins = list(
+        &filter.origins,
+        &[Origin::Editor, Origin::Model, Origin::Author],
+    );
+    // 来源读不出来的，只在不挑来源时列。
+    if filter.origins.is_empty() {
+        origins.push(String::new());
+    }
+    [states, kinds, origins].map(|one| serde_json::to_string(&one).expect("都能写成 JSON"))
+}
+
 /// 一页标记和“标记与处置”分区的版本，取自同一时刻。
 pub fn page(
     connection: &mut Connection,
@@ -85,8 +170,17 @@ pub fn page(
     after: Option<&Cursor>,
 ) -> Result<(Page<Mark>, DataVersion), ServiceError> {
     let now = connection.transaction().map_err(unreadable)?;
-    book_of(&now, manuscript)?;
     let version = version(&now, None, Area::Marks)?;
+    Ok((page_in(&now, manuscript, filter, after)?, version))
+}
+
+pub(crate) fn page_in(
+    now: &Connection,
+    manuscript: ManuscriptId,
+    filter: Filter<'_>,
+    after: Option<&Cursor>,
+) -> Result<Page<Mark>, ServiceError> {
+    book_of(now, manuscript)?;
     let manuscript = manuscript.to_string();
     let id = |row: &Row<'_>| row.get::<_, String>(0);
     let page = match filter {
@@ -105,6 +199,27 @@ pub fn page(
                 ])
                 .map_err(unreadable)?;
             let key = |row: &Row<'_>| Ok((row.get::<_, i64>(19)?, row.get::<_, i64>(3)?, id(row)?));
+            record::page(rows, read, key, |_| 0)?
+        }
+        Filter::Matching(filter) => {
+            let (rank, place, paragraph, start, last): (i64, i64, String, i64, String) =
+                record::from(after, (-1, 0, String::new(), 0, String::new()))?;
+            let [states, kinds, origins] = wanted(filter);
+            let mut query = now.prepare_cached(MATCHING).map_err(unreadable)?;
+            let rows = query
+                .query(params![
+                    manuscript, states, kinds, origins, rank, place, paragraph, start, last, FETCH
+                ])
+                .map_err(unreadable)?;
+            let key = |row: &Row<'_>| {
+                Ok((
+                    row.get::<_, i64>(19)?,
+                    row.get::<_, i64>(20)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    id(row)?,
+                ))
+            };
             record::page(rows, read, key, |_| 0)?
         }
         Filter::Of(state, kind) => {
@@ -129,7 +244,52 @@ pub fn page(
             record::page(rows, read, id, |_| 0)?
         }
     };
-    Ok((page, version))
+    Ok(page)
+}
+
+/// 排在这一处之后（`backwards` 是之前）的头一条。段号不认得的，当作没有下一条。
+pub(crate) fn next(
+    now: &Connection,
+    manuscript: ManuscriptId,
+    filter: &MarkFilter,
+    from: &Position,
+    backwards: bool,
+) -> Result<Option<Mark>, ServiceError> {
+    book_of(now, manuscript)?;
+    let paragraph = from.paragraph.to_string();
+    let found: Option<(i64, i64)> = now
+        .prepare_cached(WHERE_IS)
+        .and_then(|mut query| {
+            query
+                .query_row([&paragraph], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(unreadable)?;
+    let Some((rank, place)) = found else {
+        return Ok(None);
+    };
+    let [states, kinds, origins] = wanted(filter);
+    let sql = if backwards { BEFORE_IT } else { AFTER };
+    let mut query = now.prepare_cached(sql).map_err(unreadable)?;
+    let mut rows = query
+        .query(params![
+            manuscript.to_string(),
+            states,
+            kinds,
+            origins,
+            rank,
+            place,
+            paragraph,
+            from.start
+        ])
+        .map_err(unreadable)?;
+    // 读不出来的跳过，找下一条。
+    while let Some(row) = rows.next().map_err(unreadable)? {
+        if let Ok(mark) = read(row) {
+            return Ok(Some(mark));
+        }
+    }
+    Ok(None)
 }
 
 /// 一条标记。应用修改建议以前，在改稿的那次写入里用它再核一遍。
@@ -209,7 +369,7 @@ pub(crate) fn there(
 pub struct Counts {
     /// 每种状态、每一类、谁提的各几条，没有的不列。来源读不出来的，谁提的是空的。
     pub marks: Vec<(State, Kind, Option<Origin>, u32)>,
-    /// 其中待重定位的，和 [`Filter::Unplaced`] 是同一批。
+    /// 其中待重定位的，和 [`Filter::Unplaced`] 是同一批。处置完的原文换掉是正常的，不算。
     pub unplaced: u32,
     /// 其中冲突的，和 [`Filter::Conflicts`] 是同一批。
     pub conflicts: u32,
@@ -246,7 +406,7 @@ pub fn counts(
         let state = named(&text(0)?);
         match (flag(6)?, flag(4)?) {
             (true, _) if state == Ok(State::Open) => conflicts += count,
-            (false, true) => unplaced += count,
+            (false, true) if state == Ok(State::Open) => unplaced += count,
             _ => {}
         }
         let origin: Option<String> = row.get(2).map_err(unreadable)?;
@@ -330,5 +490,6 @@ pub fn replies(
 
 #[cfg(test)]
 pub(crate) const QUERIES: &[&str] = &[
-    ON, OF, UNPLACED, CONFLICTS, UNREVIEWED, ONE, BEFORE, COUNTS, DECISIONS, REPLIES,
+    ON, OF, UNPLACED, CONFLICTS, UNREVIEWED, ONE, BEFORE, COUNTS, DECISIONS, REPLIES, MATCHING,
+    AFTER, BEFORE_IT, WHERE_IS,
 ];
