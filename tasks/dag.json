@@ -1010,7 +1010,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && pnpm --dir web exec playwright test --project=chromium tests/marks",
       "card_path": "tasks/cards/T-205.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-206",
@@ -1030,7 +1030,9 @@
         "tests/fast/restore/**",
         "tests/extended/restore/**",
         "crates/ai7-store/src/shelf.rs",
-        "tests/fast/manuscript/mod.rs"
+        "tests/fast/manuscript/mod.rs",
+        "crates/ai7-manuscript/src/edit/history.rs",
+        "tests/fast/edit/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-6",
@@ -1044,7 +1046,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript books:: && cargo test --locked -p ai7-tests --test fast restore:: && pnpm --dir web exec playwright test --project=chromium tests/library",
       "card_path": "tasks/cards/T-206.md",
-      "status": "done"
+      "status": "in_progress"
     },
     {
       "id": "T-207",
