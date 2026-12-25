@@ -23,7 +23,7 @@ export function Rail({ session }: { session: Session }) {
   const [opened, setOpened] = useState<string>();
   const [batching, setBatching] = useState<Verb>();
   const root = useRef<HTMLDivElement>(null);
-  const { cards, folds } = model.listing(state);
+  const { cards, all, folds } = model.listing(state);
   useFollowText(model, root);
 
   // 只在换了选中的、或者它刚读出来时滚过去；别的重画不动右栏。
@@ -37,19 +37,30 @@ export function Rail({ session }: { session: Session }) {
     .reduce((sum, one) => sum + one.count, 0);
 
   const walk = (backwards: boolean) => {
-    const at = cards.findIndex((one) => one.id === current);
+    const at = all.findIndex((one) => one.id === current);
     // 选中的那一张稿件和右栏里都看不到了：从眼前的地方接着走。
     if (at < 0) {
       // 刚往视野外走了一步，那一张还没读出来：等它，别退回眼前。
       if (current && current === model.going) return;
       return select(fromHere(session, cards));
     }
-    // 下面还收着几条的，先摆出来再走过去。
-    const fold = backwards ? undefined : folds.get(current!);
-    if (fold) model.unfold(fold);
-    const to = (fold ? model.cards() : cards)[at + (backwards ? -1 : 1)];
-    if (to) return select(to);
-    if (scope === "follow") void model.beyond(cards[at]!, backwards);
+    const to = all[at + (backwards ? -1 : 1)];
+    if (!to) {
+      if (scope === "follow") void model.beyond(all[at]!, backwards);
+      return;
+    }
+    // 走到收着的那几条，先多摆一些。往上走只在这一处还没展开过时摆：很大的一堆，
+    // 再往上靠“选中的那一张总摆着”一条条露出来。
+    if (!cards.includes(to)) {
+      const { paragraph } = to.position;
+      const fold = [...folds.values()].find(
+        (one) => one.paragraph === paragraph,
+      );
+      if (fold && !(backwards && state.unfolded.has(paragraph))) {
+        model.unfold(fold);
+      }
+    }
+    select(to);
   };
   const select = (mark: Mark | undefined) => {
     if (!mark) return;

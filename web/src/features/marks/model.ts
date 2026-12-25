@@ -82,6 +82,8 @@ export const MORE = 50;
 /** 右栏这时列出来的，和收起了几条：记在每处摆出来的最后一张后面。 */
 export interface Listing {
   cards: readonly Mark[];
+  /** 连收着的在内，按先后。走查和“处置完到下一张”照它数，收着的也不跳过。 */
+  all: readonly Mark[];
   folds: ReadonlyMap<MarkId, Fold>;
 }
 
@@ -284,15 +286,19 @@ export class Model {
   listing(state = this.state.value): Listing {
     const folds = new Map<MarkId, Fold>();
     // 别的几种是一页一页读的，本来就摆不多。
-    if (state.scope !== "follow") return { cards: state.listed, folds };
+    if (state.scope !== "follow") {
+      return { cards: state.listed, all: state.listed, folds };
+    }
     const { states, kinds, origins } = state.filter;
     const piles = new Map<ParagraphId, Fold & { last: MarkId }>();
-    const cards = state.near.filter((one) => {
-      const wanted =
+    const all = state.near.filter(
+      (one) =>
         (states.length === 0 || states.includes(one.state)) &&
         (kinds.length === 0 || kinds.includes(one.kind)) &&
-        (origins.length === 0 || origins.includes(one.source.from));
-      if (!wanted || one.placed || one.state !== "open") return wanted;
+        (origins.length === 0 || origins.includes(one.source.from)),
+    );
+    const cards = all.filter((one) => {
+      if (one.placed || one.state !== "open") return true;
       const { paragraph } = one.position;
       let pile = piles.get(paragraph);
       if (!pile) {
@@ -312,7 +318,7 @@ export class Model {
     for (const { last, ...fold } of piles.values()) {
       if (fold.hidden > 0) folds.set(last, fold);
     }
-    return { cards, folds };
+    return { cards, all, folds };
   }
 
   unfold({ paragraph, shown }: Fold): void {
