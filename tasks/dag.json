@@ -541,7 +541,7 @@
       "id": "T-105",
       "title": "旧库导入之一",
       "phase": "r1_storage",
-      "execution_mode": "parallel_worktree",
+      "execution_mode": "serial_integration",
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-102",
@@ -551,7 +551,9 @@
         "crates/ai7-legacy-import/src/core/**",
         "tests/fast/legacy/**",
         "tests/extended/legacy/**",
-        "crates/ai7-rules/**"
+        "crates/ai7-rules/**",
+        "crates/ai7-marks/**",
+        "docs/0.9/legacy-map/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R1-5",
@@ -703,7 +705,8 @@
         "T-302",
         "T-303",
         "T-103",
-        "T-306"
+        "T-306",
+        "T-307"
       ],
       "allowed_write_paths": [
         "docs/0.9/trials/e/**",
@@ -777,6 +780,31 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
       "card_path": "tasks/cards/T-306.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-307",
+      "title": "直连通道补请求头和实测出口",
+      "phase": "e_trials",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-103",
+        "T-300",
+        "T-301",
+        "T-303"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-model/**",
+        "crates/ai7-lab/**",
+        "tests/fast/http_track/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0020-model-channel-and-providers.md",
+        "docs/0.9/verification.md#§真实调用只在当前开发机"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-model && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast http_track::",
+      "card_path": "tasks/cards/T-307.md",
       "status": "in_progress"
     },
     {
@@ -1459,7 +1487,9 @@
       ],
       "allowed_write_paths": [
         "crates/ai7-legacy-import/src/reports/**",
-        "tests/fast/legacy_reports/**"
+        "tests/fast/legacy_reports/**",
+        "crates/ai7-legacy-import/src/core/mod.rs",
+        "crates/ai7-legacy-import/src/core/report.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-11",
@@ -2374,7 +2404,9 @@
       "allowed_write_paths": [
         "crates/ai7-legacy-import/src/rest/**",
         "tests/fast/legacy_rest/**",
-        "tests/extended/legacy_rest/**"
+        "tests/extended/legacy_rest/**",
+        "crates/ai7-legacy-import/src/core/mod.rs",
+        "crates/ai7-legacy-import/src/core/report.rs"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-a.md#§F-LIB-04",
