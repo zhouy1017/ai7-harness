@@ -728,7 +728,7 @@
       ],
       "acceptance_cmd": "cargo run --locked -p ai7-lab -- report-check docs/0.9/trials/e",
       "card_path": "tasks/cards/T-304.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-305",
