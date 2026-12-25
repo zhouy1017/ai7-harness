@@ -1,0 +1,192 @@
+{
+  "windows": {
+    "title": "Windows 测试机，窗口",
+    "limits": {
+      "short.first": {
+        "name": "8 千字，头一次打开",
+        "limit": 3000,
+        "unit": "毫秒"
+      },
+      "short.again": {
+        "name": "8 千字，再打开",
+        "limit": 2500,
+        "unit": "毫秒"
+      },
+      "short.shown": {
+        "name": "8 千字，页面打开到稿件出来",
+        "limit": 1000,
+        "unit": "毫秒"
+      },
+      "short.key_p95": {
+        "name": "8 千字，按键到画出，每轮的 95%",
+        "limit": 12,
+        "unit": "毫秒"
+      },
+      "short.pinyin_p95": {
+        "name": "8 千字，组字到画出，每轮的 95%",
+        "limit": 8,
+        "unit": "毫秒"
+      },
+      "short.frame_p95": {
+        "name": "8 千字，滚轮每帧，每轮的 95%",
+        "limit": 20,
+        "unit": "毫秒"
+      },
+      "short.memory": {
+        "name": "8 千字，内存",
+        "limit": 250,
+        "unit": "MB"
+      },
+      "long.first": {
+        "name": "33 万字，头一次打开",
+        "limit": 3000,
+        "unit": "毫秒"
+      },
+      "long.again": {
+        "name": "33 万字，再打开",
+        "limit": 2500,
+        "unit": "毫秒"
+      },
+      "long.shown": {
+        "name": "33 万字，页面打开到稿件出来",
+        "limit": 1000,
+        "unit": "毫秒"
+      },
+      "long.key_p95": {
+        "name": "33 万字，按键到画出，每轮的 95%",
+        "limit": 12,
+        "unit": "毫秒"
+      },
+      "long.pinyin_p95": {
+        "name": "33 万字，组字到画出，每轮的 95%",
+        "limit": 8,
+        "unit": "毫秒"
+      },
+      "long.frame_p95": {
+        "name": "33 万字，滚轮每帧，每轮的 95%",
+        "limit": 20,
+        "unit": "毫秒"
+      },
+      "long.memory": {
+        "name": "33 万字，内存",
+        "limit": 250,
+        "unit": "MB"
+      }
+    }
+  },
+  "mac": {
+    "title": "Mac，窗口",
+    "limits": {
+      "short.first": {
+        "name": "8 千字，头一次打开",
+        "limit": 2000,
+        "unit": "毫秒"
+      },
+      "short.again": {
+        "name": "8 千字，再打开",
+        "limit": 1500,
+        "unit": "毫秒"
+      },
+      "short.shown": {
+        "name": "8 千字，页面打开到稿件出来",
+        "limit": 1000,
+        "unit": "毫秒"
+      },
+      "short.key_p95": {
+        "name": "8 千字，按键到画出，每轮的 95%",
+        "limit": 16.7,
+        "unit": "毫秒"
+      },
+      "short.pinyin_p95": {
+        "name": "8 千字，组字到画出，每轮的 95%",
+        "limit": 16.7,
+        "unit": "毫秒"
+      },
+      "short.frame_p95": {
+        "name": "8 千字，滚轮每帧，每轮的 95%",
+        "limit": 20,
+        "unit": "毫秒"
+      },
+      "short.memory": {
+        "name": "8 千字，内存",
+        "limit": 600,
+        "unit": "MB"
+      },
+      "long.first": {
+        "name": "33 万字，头一次打开",
+        "limit": 2000,
+        "unit": "毫秒"
+      },
+      "long.again": {
+        "name": "33 万字，再打开",
+        "limit": 1500,
+        "unit": "毫秒"
+      },
+      "long.shown": {
+        "name": "33 万字，页面打开到稿件出来",
+        "limit": 1000,
+        "unit": "毫秒"
+      },
+      "long.key_p95": {
+        "name": "33 万字，按键到画出，每轮的 95%",
+        "limit": 16.7,
+        "unit": "毫秒"
+      },
+      "long.pinyin_p95": {
+        "name": "33 万字，组字到画出，每轮的 95%",
+        "limit": 16.7,
+        "unit": "毫秒"
+      },
+      "long.frame_p95": {
+        "name": "33 万字，滚轮每帧，每轮的 95%",
+        "limit": 20,
+        "unit": "毫秒"
+      },
+      "long.memory": {
+        "name": "33 万字，内存",
+        "limit": 600,
+        "unit": "MB"
+      }
+    }
+  },
+  "service": {
+    "title": "这台电脑，服务",
+    "limits": {
+      "service.start": {
+        "name": "从启动到读得出稿件清单",
+        "limit": 500,
+        "unit": "毫秒"
+      },
+      "service.page": {
+        "name": "读一页正文",
+        "limit": 50,
+        "unit": "毫秒"
+      },
+      "service.bytes": {
+        "name": "一页正文的大小",
+        "limit": 512,
+        "unit": "KB"
+      },
+      "service.save": {
+        "name": "保存一个字到确认",
+        "limit": 50,
+        "unit": "毫秒"
+      },
+      "service.ping": {
+        "name": "心跳",
+        "limit": 50,
+        "unit": "毫秒"
+      },
+      "service.start_growth": {
+        "name": "100 万字的稿子比 10 万字的，启动多用",
+        "limit": 20,
+        "unit": "毫秒"
+      },
+      "service.save_growth": {
+        "name": "100 万字的稿子比 10 万字的，保存多用",
+        "limit": 5,
+        "unit": "毫秒"
+      }
+    }
+  }
+}

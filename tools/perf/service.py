@@ -1,0 +1,143 @@
+"""不开窗口，直接向服务程序计时：打开书库、读一页、保存一个字、心跳。
+
+按协议在标准输入输出上说话：4 字节大端长度，后面是这么多字节的 JSON，见 crates/ai7-protocol。
+量的是从发出到收到，含进程之间传的时间，不含壳和页面。
+"""
+
+import json
+import random
+import shutil
+import subprocess
+import time
+import uuid
+import zipfile
+
+PROTOCOL = 2
+STARTS = 10
+SAVES = 40
+# 自拟的句子，拼成任意长的合成稿。
+SENTENCES = [
+    "天刚亮，巷口的早点铺子就冒起了热气。", "她把信折好，放进抽屉最里面的一格。", "雨下了整整一夜，河水涨到了石阶上。",
+    "老人慢慢站起来，朝窗外望了一眼。", "“你先回去，”他说，“明天我再来找你。”", "这件事过了很多年，镇上还有人提起。",
+    "火车晚点了两个钟头，站台上只剩下几个人。", "账本上的数目对不上，谁也说不清是哪一天错的。",
+]
+
+
+def synthetic(path, characters):
+    """合成稿，每段三四百字，和公版长篇差不多。同样的字数每次都一样。"""
+    pick = random.Random(characters)
+    body, written = [], 0
+    while written < characters:
+        text = ""
+        while len(text) < 370:
+            text += pick.choice(SENTENCES)
+        text = text[: characters - written]
+        body.append(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
+        written += len(text)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("word/document.xml", f"<w:document><w:body>{''.join(body)}</w:body></w:document>")
+
+
+class Service:
+    """开一个服务，握好手。`began` 是启动它的时刻。"""
+
+    def __init__(self, program, data, book=None):
+        command = [str(program), "--data-dir", str(data)] + (["--sample-book", str(book)] if book else [])
+        self.began = time.perf_counter()
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.send({"type": "hello", "protocol": PROTOCOL, "client_version": "0.9.0"})
+        if (first := self.receive()[0])["type"] != "welcome":
+            raise RuntimeError(f"服务没有接上：{first['type']}")
+
+    def send(self, message):
+        body = json.dumps(message, ensure_ascii=False).encode()
+        self.process.stdin.write(len(body).to_bytes(4, "big") + body)
+        self.process.stdin.flush()
+
+    def receive(self):
+        head = self.process.stdout.read(4)
+        if len(head) < 4:
+            raise RuntimeError("服务断开了")
+        size = int.from_bytes(head, "big")
+        return json.loads(self.process.stdout.read(size)), size
+
+    def call(self, call):
+        """发一个请求，返回结果、用了几毫秒、应答多大。"""
+        asked = str(uuid.uuid4())
+        began = time.perf_counter()
+        self.send({"type": "request", "id": asked, "timeout_ms": 60_000, "call": call})
+        while True:
+            message, size = self.receive()
+            if message["type"] == "response" and message["id"] == asked:
+                taken = (time.perf_counter() - began) * 1000
+                outcome = message["outcome"]
+                if outcome["status"] not in ("read", "written"):
+                    raise RuntimeError(f"服务没有做成：{outcome.get('error', {}).get('code', outcome['status'])}")
+                return outcome, taken, size
+
+    def read(self, name, params=None):
+        op = {"name": name} | ({"params": params} if params else {})
+        return self.call({"mode": "read", "op": op})
+
+    def ping(self):
+        began = time.perf_counter()
+        self.send({"type": "ping", "number": 1})
+        while self.receive()[0]["type"] != "pong":
+            pass
+        return (time.perf_counter() - began) * 1000
+
+    def usable(self):
+        """书库能用了：稿件清单读得出来。返回那部稿件，和从启动到现在的毫秒数。"""
+        outcome, _, _ = self.read("manuscript.list")
+        return outcome["data"]["value"][0]["id"], (time.perf_counter() - self.began) * 1000
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.stdout.read()
+        if self.process.wait(30):
+            raise RuntimeError("服务没有正常退出")
+
+
+def measure(program, folder, book):
+    """一本书的各项原始数字，都是毫秒，页大小是字节。"""
+    shutil.rmtree(folder, ignore_errors=True)
+    data = folder / "data"
+    data.mkdir(parents=True)
+    seen = {"import": [], "start": [], "page": [], "bytes": [], "whole": [], "save": [], "ping": []}
+    service = Service(program, data, book)
+    seen["import"].append(service.usable()[1])
+    service.close()
+
+    for _ in range(STARTS):
+        service = Service(program, data)
+        manuscript, taken = service.usable()
+        seen["start"].append(taken)
+        service.close()
+
+    service = Service(program, data)
+    manuscript, _ = service.usable()
+    for _ in range(5):
+        paragraphs, whole = [], 0
+        while True:
+            outcome, taken, size = service.read("manuscript.paragraphs", {"manuscript": manuscript, "skip": len(paragraphs)})
+            page = outcome["data"]["value"]
+            paragraphs += page["paragraphs"]
+            whole += taken
+            seen["page"].append(taken)
+            seen["bytes"].append(size)
+            if len(paragraphs) >= page["total"]:
+                break
+        seen["whole"].append(whole)
+    version = outcome["version"]
+    for number in range(SAVES):
+        # 分散在全书各处，每次加一个字。
+        target = paragraphs[number * len(paragraphs) // SAVES]["id"]
+        change = {"paragraph": target, "start": 0, "end": 0, "text": "字"}
+        op = {"name": "manuscript.commit_edit", "params": {"manuscript": manuscript, "base": version, "changes": [change]}}
+        outcome, taken, _ = service.call({"mode": "write", "op": op, "write_id": str(uuid.uuid4())})
+        version = outcome["receipt"]["changed"][0]["version"]
+        seen["save"].append(taken)
+        seen["ping"].append(service.ping())
+    service.close()
+    shutil.rmtree(folder, ignore_errors=True)
+    return len(paragraphs), sum(len(one["text"]) for one in paragraphs), seen
