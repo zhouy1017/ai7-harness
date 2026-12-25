@@ -1,0 +1,136 @@
+//! 发给对方的消息都从这里走：回话、通知，和长操作的进度。
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use ai7_protocol::{
+    error::ServiceError,
+    ids::{OperationId, RequestId, ServiceEpoch},
+    message::{EventBody, Outcome, ServerMessage, ServiceEvent, ServiceResponse},
+    operation::{Operation, OperationEnd, OperationKind, Progress},
+};
+use ai7_store::queue::{Committed, InterruptHandle};
+use tokio::sync::mpsc;
+
+use crate::{
+    activity::Activity,
+    log::{self, Entry},
+};
+
+pub(crate) struct Events {
+    epoch: ServiceEpoch,
+    out: mpsc::UnboundedSender<ServerMessage>,
+    pub activity: Activity,
+    seq: Mutex<u64>,
+}
+
+impl Events {
+    pub(crate) fn new(
+        epoch: ServiceEpoch,
+        out: mpsc::UnboundedSender<ServerMessage>,
+        activity: Activity,
+    ) -> Self {
+        Self {
+            epoch,
+            out,
+            activity,
+            seq: Mutex::new(0),
+        }
+    }
+
+    /// 对方已经走了就没有人要了，写入的结果在回执表里。
+    pub(crate) fn send(&self, message: ServerMessage) {
+        let _ = self.out.send(message);
+    }
+
+    /// 回一个请求。没做成的在日志里记一条。
+    pub(crate) fn answer(&self, id: RequestId, outcome: Outcome) {
+        let asked = self.activity.finish(id);
+        if let (Outcome::Failed { error }, Some((op, took))) = (&outcome, asked) {
+            log::write(&Entry::Failed(op, took, error));
+        }
+        self.send(ServerMessage::Response(ServiceResponse { id, outcome }));
+    }
+
+    /// 回一次写入：先回话，再通知哪些数据变了。
+    pub(crate) fn answer_write(&self, id: RequestId, done: Result<Committed, ServiceError>) {
+        let (outcome, changed) = match done {
+            Ok(done) => {
+                let receipt = done.receipt.expect("带写号的都有回执");
+                // 重发的写入没有新变化，不再通知。
+                let changed = done.fresh.then(|| receipt.changed.clone());
+                (Outcome::Written { receipt }, changed.unwrap_or_default())
+            }
+            Err(error) => (Outcome::Failed { error }, Vec::new()),
+        };
+        self.answer(id, outcome);
+        self.tell(changed.into_iter().map(EventBody::DataChanged));
+    }
+
+    fn tell(&self, bodies: impl IntoIterator<Item = EventBody>) {
+        // 拿着序号送完才放手，不然别的线程的通知会插到前面。
+        let mut seq = self.seq.lock().unwrap();
+        for body in bodies {
+            *seq += 1;
+            self.send(ServerMessage::Event(ServiceEvent {
+                epoch: self.epoch,
+                seq: *seq,
+                body,
+            }));
+        }
+    }
+}
+
+/// 一个长操作，从开始到唯一的终态，每一步都通知对方。
+pub(crate) struct Running {
+    events: Arc<Events>,
+    operation: Operation,
+    since: Instant,
+}
+
+impl Running {
+    /// `stop` 是叫停它的办法，没有就是不能取消。
+    pub(crate) fn start(
+        events: Arc<Events>,
+        kind: OperationKind,
+        stop: Option<InterruptHandle>,
+    ) -> Self {
+        let id = OperationId::random();
+        events.activity.begin_own(id, kind.name(), stop);
+        let running = Self {
+            events,
+            operation: Operation::start(id, kind, None),
+            since: Instant::now(),
+        };
+        running.tell();
+        running
+    }
+
+    pub(crate) fn progress(&mut self, done: u32, total: u32) {
+        let total = Some(total);
+        let _ = self.operation.set_progress(Progress { done, total });
+        self.tell();
+    }
+
+    /// 写下终态并返回它。
+    pub(crate) fn end(mut self, done: Result<(), ServiceError>) -> OperationEnd {
+        let cancelled = self.events.activity.finish_own(self.operation.id());
+        let end = match done {
+            Ok(()) => OperationEnd::Succeeded,
+            Err(_) if cancelled => OperationEnd::Cancelled,
+            Err(error) => OperationEnd::Failed { error },
+        };
+        let (kind, took) = (self.operation.kind(), self.since.elapsed());
+        log::write(&Entry::Operation(kind, took, &end));
+        let _ = self.operation.end(end.clone());
+        self.tell();
+        end
+    }
+
+    fn tell(&self) {
+        let now = self.operation.clone();
+        self.events.tell([EventBody::Operation(now)]);
+    }
+}

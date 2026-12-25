@@ -2,10 +2,8 @@
 
 use std::{
     collections::HashMap,
-    fs::File,
-    path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -13,28 +11,40 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{ErrorKind, ServiceError, StorageFailed},
+    error::ServiceError,
     ids::{BookId, ManuscriptId, RequestId, ServiceEpoch, WriteId},
-    message::{EventBody, Outcome, PartitionVersion, ServerMessage, ServiceEvent},
+    message::Outcome,
     ops::WriteOp,
     write::{Interruption, WriteProgress, interrupted_write},
 };
 use ai7_store::{
-    queue::{Committed, Request},
-    runs,
-    shelf::Shelf,
+    queue::{DataDir, Request},
+    runs::{self, Detail, LastRun},
 };
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
-use crate::connection::{Out, Running, answer};
+use crate::{
+    activity::{AGAIN, Stop},
+    books::Books,
+    events::Events,
+    log::{self, Entry},
+    startup::{self, Opened},
+    trial::Trial,
+};
 
 pub(crate) struct Setup {
-    pub shelf: Arc<Shelf>,
-    pub sample_book: Option<PathBuf>,
+    pub dir: Arc<DataDir>,
     pub epoch: ServiceEpoch,
-    pub opened: watch::Sender<Option<Result<(), ServiceError>>>,
-    pub out: Out,
-    pub running: Running,
+    pub last: Option<LastRun>,
+    pub events: Arc<Events>,
+    pub ready: watch::Sender<Option<Result<Arc<Books>, ServiceError>>>,
+    pub trial: Arc<Trial>,
+}
+
+pub(crate) enum Order {
+    Write(Job),
+    /// 做完已经排上的，关掉各个库。给了 `Detail` 就记下“正常关闭”。
+    Close(Option<Detail>),
 }
 
 /// 排着队的一次写入。
@@ -43,88 +53,137 @@ pub(crate) struct Job {
     write_id: WriteId,
     op: WriteOp,
     claim: Claim,
+    /// 交给写线程时说一声，时限从这时算起。
+    queued: oneshot::Sender<()>,
 }
 
 impl Job {
-    pub(crate) fn new(request: RequestId, write_id: WriteId, op: WriteOp) -> (Self, Claim) {
+    pub(crate) fn new(request: RequestId, write_id: WriteId, op: WriteOp) -> (Self, Waiting) {
         let claim = Claim::default();
+        let (queued, on_queue) = oneshot::channel();
+        let waiting = Waiting {
+            claim: claim.clone(),
+            on_queue,
+        };
         let job = Self {
             request,
             write_id,
             op,
-            claim: claim.clone(),
+            claim,
+            queued,
         };
-        (job, claim)
+        (job, waiting)
     }
 }
 
 /// 一次写入由谁回话：写线程先动手就归它，超时或取消先到就归它们。只有先到的一方算数。
 #[derive(Clone, Default)]
-pub(crate) struct Claim(Arc<AtomicBool>);
+struct Claim(Arc<AtomicBool>);
 
 impl Claim {
     fn take(&self) -> bool {
         !self.0.swap(true, Ordering::AcqRel)
     }
+}
 
-    /// 还没动手就停下，确定没有写。已经动手的停不了，由写线程照实回话。
-    pub(crate) fn give_up(&self, why: Interruption) -> Option<Outcome> {
-        self.take()
-            .then(|| interrupted_write(WriteProgress::NotWritten, why))
+/// 等着轮到的一次写入，等的时候可以停下。
+pub(crate) struct Waiting {
+    claim: Claim,
+    on_queue: oneshot::Receiver<()>,
+}
+
+impl Waiting {
+    /// 等到被取消或者超时。还没动手就停下，确定没有写；已经动手的停不了，由写线程照实回话。
+    ///
+    /// 等库打开的时间不算进时限：升级可能要几分钟，那时另有进度。
+    pub(crate) async fn give_up(self, mut stop: Stop) -> Option<Outcome> {
+        let why = tokio::select! {
+            why = stop.cancelled() => why,
+            _ = self.on_queue => stop.or_late().await,
+        };
+        self.claim.take().then(|| not_written(why))
     }
 }
 
-/// 开分发线程。丢掉返回的队列，它等已经排上的都做完，记下“正常关闭”，然后结束。
-pub(crate) fn start(setup: Setup) -> (mpsc::Sender<Job>, JoinHandle<()>) {
-    let (jobs, queue) = mpsc::channel();
+fn not_written(why: Interruption) -> Outcome {
+    interrupted_write(WriteProgress::NotWritten, why)
+}
+
+/// 开分发线程。叫它关闭以后，它把已经排上的都做完再结束。
+pub(crate) fn start(setup: Setup) -> (mpsc::Sender<Order>, JoinHandle<()>) {
+    let (orders, queue) = mpsc::channel();
     let thread = thread::Builder::new()
         .name("dispatch".into())
-        .spawn(move || work(setup, queue))
+        .spawn(move || work(setup, &queue))
         .expect("系统开不出线程");
-    (jobs, thread)
+    (orders, thread)
 }
 
-fn work(setup: Setup, queue: mpsc::Receiver<Job>) {
+fn work(setup: Setup, queue: &mpsc::Receiver<Order>) {
     let Setup {
-        shelf,
-        sample_book,
+        dir,
         epoch,
-        opened,
-        out,
-        running,
+        last,
+        events,
+        ready,
+        trial,
     } = setup;
-    let ready = shelf.library().opened().and_then(|()| match &sample_book {
-        Some(path) => import_sample(&shelf, path),
-        None => Ok(()),
+    let Opened { books, to_check } = match startup::open(dir, epoch, last, &events) {
+        Ok(opened) => opened,
+        Err(error) => {
+            let _ = ready.send(Some(Err(error.clone())));
+            while let Ok(Order::Write(job)) = queue.recv() {
+                refuse(&job, &events, &error);
+            }
+            return;
+        }
+    };
+    log::write(&Entry::Started(epoch));
+    let usable = trial.import(&books.shelf);
+    let _ = ready.send(Some(usable.clone().map(|()| books.clone())));
+    let checking = to_check.map(|left| {
+        let (books, events) = (books.clone(), events.clone());
+        thread::Builder::new()
+            .name("check".into())
+            .spawn(move || startup::check(&books, &events, left))
+            .expect("系统开不出线程")
     });
-    let _ = opened.send(Some(ready.clone()));
-    let announcer = Arc::new(Announcer {
-        epoch,
-        out,
-        running,
-        seq: Mutex::new(0),
-    });
+
     // 稿件不换书，查到过的不用再查。
     let mut homes = HashMap::new();
-    for job in queue {
-        let home = ready
+    let close = loop {
+        let job = match queue.recv() {
+            Ok(Order::Write(job)) => job,
+            Ok(Order::Close(detail)) => break detail,
+            Err(_) => break None,
+        };
+        let home = usable
             .clone()
-            .and_then(|()| home_of(&shelf, &mut homes, &job.op));
+            .and_then(|()| home_of(&books, &mut homes, &job.op));
         match home {
-            Ok(book) => submit(&shelf, book, job, announcer.clone()),
-            Err(error) if job.claim.take() => announcer.answer(job.request, Err(error)),
-            Err(_) => {}
+            Ok(book) => submit(&books, book, job, &events, &trial),
+            Err(error) => refuse(&job, &events, &error),
         }
+    };
+    if let Some(checking) = checking {
+        while !checking.is_finished() {
+            events.activity.stop_own(None);
+            thread::sleep(AGAIN);
+        }
+        checking.join().expect("核对线程出了未处理的错误");
     }
-    let closed = shelf.close(move |write| runs::end(write, epoch, &runs::Detail::default()));
-    if let (Ok(()), Err(error)) = (ready, closed) {
-        eprintln!("没能记下正常关闭：{error}");
+    let closed = books.close(move |write| match &close {
+        Some(detail) => runs::end(write, epoch, detail),
+        None => Ok(()),
+    });
+    if let Err(error) = closed {
+        log::write(&Entry::NotRecorded(&error));
     }
 }
 
 /// 这次写入归哪本书的库。
 fn home_of(
-    shelf: &Shelf,
+    books: &Books,
     homes: &mut HashMap<ManuscriptId, BookId>,
     op: &WriteOp,
 ) -> Result<BookId, ServiceError> {
@@ -132,81 +191,47 @@ fn home_of(
     if let Some(book) = homes.get(&edit.manuscript) {
         return Ok(*book);
     }
-    let book = ai7_manuscript::books::find(&*shelf.library().read()?, edit.manuscript)?;
+    let book = ai7_manuscript::books::find(&*books.shelf.library().read()?, edit.manuscript)?;
     homes.insert(edit.manuscript, book);
     Ok(book)
 }
 
-fn submit(shelf: &Shelf, book: BookId, job: Job, announcer: Arc<Announcer>) {
-    let Job {
-        request,
-        write_id,
-        op,
-        claim,
-    } = job;
-    shelf.book(book).write(Request {
-        write_id,
-        op: &op.clone(),
-        claim: Box::new(move || claim.take()),
-        change: Box::new(move |write| match &op {
-            WriteOp::CommitEdit(edit) => ai7_manuscript::edit::commit_edit(write, edit),
-        }),
-        done: Box::new(move |done| announcer.answer(request, done)),
-    });
+fn refuse(job: &Job, events: &Events, error: &ServiceError) {
+    if job.claim.take() {
+        events.answer_write(job.request, Err(error.clone()));
+    }
 }
 
-/// 把写入的结果告诉对方：先回话，再通知哪些数据变了。几个库的写线程共用。
-struct Announcer {
-    epoch: ServiceEpoch,
-    out: Out,
-    running: Running,
-    seq: Mutex<u64>,
-}
-
-impl Announcer {
-    fn answer(&self, request: RequestId, done: Result<Committed, ServiceError>) {
-        self.running.finish(request);
-        let (outcome, changed) = match done {
-            Ok(done) => {
-                let receipt = done.receipt.expect("带写号的都有回执");
-                // 重发的写入没有新变化，不再通知。
-                let changed = done.fresh.then(|| receipt.changed.clone());
-                (Outcome::Written { receipt }, changed.unwrap_or_default())
-            }
-            Err(error) => (Outcome::Failed { error }, Vec::new()),
+fn submit(books: &Arc<Books>, book: BookId, job: Job, events: &Arc<Events>, trial: &Arc<Trial>) {
+    let (events, trial) = (events.clone(), trial.clone());
+    books.with(book, move |using| {
+        let using = match using {
+            Ok(using) => using,
+            Err(error) => return refuse(&job, &events, &error),
         };
-        answer(&self.out, request, outcome);
-        self.announce(changed);
-    }
-
-    fn announce(&self, changed: Vec<PartitionVersion>) {
-        // 拿着序号送完才放手，不然别的库的通知会插到前面。
-        let mut seq = self.seq.lock().unwrap();
-        for one in changed {
-            *seq += 1;
-            let _ = self.out.send(ServerMessage::Event(ServiceEvent {
-                epoch: self.epoch,
-                seq: *seq,
-                body: EventBody::DataChanged(one),
-            }));
-        }
-    }
-}
-
-/// 一本书也没有，就把样书读进来当第一本。
-fn import_sample(shelf: &Shelf, path: &Path) -> Result<(), ServiceError> {
-    let (existing, _) = ai7_manuscript::books::list(&mut *shelf.library().read()?)?;
-    if !existing.is_empty() {
-        return Ok(());
-    }
-    let paragraphs = File::open(path)
-        .ok()
-        .and_then(|file| ai7_docx::import::plain_paragraphs(file).ok())
-        .ok_or_else(|| ServiceError {
-            detail: Some("sample book".into()),
-            ..ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
-        })?;
-    let title = path.file_stem().unwrap_or_default().to_string_lossy();
-    ai7_manuscript::books::create(shelf, &title, &paragraphs)?;
-    Ok(())
+        let Job {
+            request,
+            write_id,
+            op,
+            claim,
+            queued,
+        } = job;
+        let _ = queued.send(());
+        using.store().write(Request {
+            write_id,
+            op: &op.clone(),
+            claim: Box::new(move || claim.take()),
+            change: Box::new(move |write| match &op {
+                WriteOp::CommitEdit(edit) => {
+                    trial.before_edit(edit);
+                    ai7_manuscript::edit::commit_edit(write, edit)
+                }
+            }),
+            done: Box::new(move |done| {
+                events.answer_write(request, done);
+                // 写稳了才算用完。
+                drop(using);
+            }),
+        });
+    });
 }

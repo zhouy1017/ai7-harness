@@ -7,14 +7,14 @@ use std::{
     path::PathBuf,
     process,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use ai7_protocol::error::{ErrorKind, FrameMalformed, ServiceError, StorageFailed};
 use tauri::{
     AppHandle, Builder, Context, Manager, RunEvent, Runtime, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
-    async_runtime::block_on,
+    async_runtime::{block_on, spawn},
     generate_context, generate_handler,
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
 };
@@ -28,6 +28,7 @@ use crate::{
     limits::Limits,
     place::{Place, SERVICE},
     shell::{Launch, Shell},
+    single,
 };
 
 /// 窗口、命令共用的状态。
@@ -187,9 +188,22 @@ fn start<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     browser::installed()?;
     app.manage(Host::new(start.launch(), Limits::default()));
     open_window(app, &start.place)?;
+    let (data, handle) = (start.place.data, app.clone());
+    // 等不了也不要紧：再开一次时，那一个等一会儿自己退出。
+    spawn(async move { single::answer(&data, || bring_forward(&handle)).await });
     // 一直占到退出。
     app.manage(start.lock);
     Ok(())
+}
+
+/// 把窗口叫到前面，缩小了就还原。窗口还没开或者已经关了，就返回 `false`。
+fn bring_forward<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    window.set_focus().is_ok()
 }
 
 /// 这次启动用的程序、数据目录和参数。
@@ -241,7 +255,9 @@ impl Start {
         let lock = fs::create_dir_all(&place.data)
             .and_then(|()| File::create(place.data.join("shell.lock")))
             .map_err(|error| place.unusable(&error))?;
-        if lock.try_lock().is_err() {
+        // 开着的那个可能正在关，等它收尾的时间再加一点。
+        let patience = Limits::default().close_grace + Duration::from_secs(3);
+        if !single::take(&lock, patience, || block_on(single::call(&place.data))) {
             eprintln!("已经开着一个了，用的是同一个数据目录。");
             process::exit(0);
         }

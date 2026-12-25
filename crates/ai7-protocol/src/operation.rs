@@ -3,13 +3,39 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{error::ServiceError, ids::OperationId};
+use crate::{
+    error::ServiceError,
+    ids::{BookId, OperationId},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Operation {
     id: OperationId,
+    kind: OperationKind,
     progress: Progress,
     status: OperationStatus,
+}
+
+/// 是哪一种操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "name")]
+pub enum OperationKind {
+    /// 把旧格式的数据换成新格式，做完才能用。`book` 空的是本社共用的那一份。不能取消。
+    #[serde(rename = "store.upgrade")]
+    UpgradeStore { book: Option<BookId> },
+    /// 上次没有正常关闭，在后台看看数据有没有损坏。不耽误使用，可以取消。
+    #[serde(rename = "store.check")]
+    CheckStore { book: Option<BookId> },
+}
+
+impl OperationKind {
+    /// 协议里的名字，和上面写的一样。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::UpgradeStore { .. } => "store.upgrade",
+            Self::CheckStore { .. } => "store.check",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -46,9 +72,10 @@ pub enum OperationEnd {
 pub struct AlreadyEnded;
 
 impl Operation {
-    pub fn start(id: OperationId, total: Option<u32>) -> Self {
+    pub fn start(id: OperationId, kind: OperationKind, total: Option<u32>) -> Self {
         Self {
             id,
+            kind,
             progress: Progress { done: 0, total },
             status: OperationStatus::Running,
         }
@@ -56,6 +83,10 @@ impl Operation {
 
     pub fn id(&self) -> OperationId {
         self.id
+    }
+
+    pub fn kind(&self) -> OperationKind {
+        self.kind
     }
 
     pub fn progress(&self) -> Progress {
@@ -99,7 +130,8 @@ mod tests {
 
     #[test]
     fn only_the_first_end_counts() {
-        let mut operation = Operation::start(OperationId::random(), Some(3));
+        let kind = OperationKind::UpgradeStore { book: None };
+        let mut operation = Operation::start(OperationId::random(), kind, Some(3));
         operation.request_cancel().unwrap();
         // 取消来晚了，活已经干完：结果是做完，不是取消。
         operation.end(OperationEnd::Succeeded).unwrap();

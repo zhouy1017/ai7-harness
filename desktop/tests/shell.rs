@@ -60,6 +60,7 @@ async fn a_dead_service_is_restarted_once_then_left_stopped() {
     assert_ne!(again.epoch, page.epoch, "是新的进程");
     let (_, after, _) = again.first_page().await;
     assert_eq!(after[0].text, format!("确认过{}", before[0].text));
+    assert!(bench.log().contains("被系统结束"));
 
     bench.order("die");
     again.wait_for_loss().await;
@@ -166,10 +167,133 @@ async fn a_hung_service_is_ended_and_restarted() {
         }
     );
     page.wait_for_loss().await;
-    assert!(bench.log().is_empty(), "壳到重连时才记");
+    assert!(!bench.log().contains("服务没了"), "壳到重连时才记");
     Page::open(&shell).await;
-    assert!(bench.log().contains("unresponsive: true"));
+    assert!(bench.log().contains("没有回应，被壳结束"));
     shell.close().await;
+    // 壳说的原因，新的服务记进了库里。
+    let recorded = r#"{"last_op":"manuscript.list","in_flight":["manuscript.list"],"silent_ms":"#;
+    assert!(bench.library_has(recorded));
+    bench.finish();
+}
+
+/// 一个读比心跳的时限还慢：服务还答心跳，就不能当它挂死。
+///
+/// 平时用短的。设 `AI7_SLOW_READ_SECONDS=60` 就照正式的心跳时限试一个 60 秒的读。
+#[tokio::test]
+async fn a_slow_read_is_not_taken_for_a_hang() {
+    let bench = Bench::new();
+    let (seconds, limits) = match env::var("AI7_SLOW_READ_SECONDS") {
+        Ok(seconds) => (seconds.parse().unwrap(), Limits::default()),
+        Err(_) => {
+            let heartbeat_every = Duration::from_millis(300);
+            let quick = Limits {
+                heartbeat_every,
+                ..Limits::default()
+            };
+            (3, quick)
+        }
+    };
+    let slow = Duration::from_secs(seconds);
+    assert!(slow > limits.heartbeat_every * limits.heartbeats_lost);
+    let millis = slow.as_millis().to_string();
+    let shell = bench.shell_with(limits, &["--slow-list", &millis]);
+    let mut page = Page::open(&shell).await;
+    let id = page.ask_within(
+        Call::Read {
+            op: ReadOp::ManuscriptList,
+            known: None,
+        },
+        u32::MAX,
+    );
+    let begun = Instant::now();
+    let outcome = page.outcome_after(id, slow * 3).await;
+    assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+    assert!(begun.elapsed() >= slow);
+    assert!(!bench.log().contains("服务没了"));
+    shell.close().await;
+    bench.finish();
+}
+
+/// 一次编辑每次都让服务出错：重启一次，照原样重发又出错，就停下，不会没完没了。
+#[tokio::test]
+async fn an_edit_that_always_breaks_the_service_is_not_retried_forever() {
+    let bench = Bench::new();
+    let shell = bench.shell_with(Limits::default(), &["--panic-on-edit"]);
+    let mut page = Page::open(&shell).await;
+    let (manuscript, before, version) = page.first_page().await;
+    let op = insert(manuscript, version, &before, "哨兵");
+    let write_id = WriteId::random();
+    let unknown = ErrorKind::OutcomeUnknown(OutcomeUnknown::NoReceipt);
+    let error = page.write(write_id, &op).await.unwrap_err();
+    assert_eq!(error.kind, unknown);
+    page.wait_for_loss().await;
+
+    let mut page = Page::open(&shell).await;
+    let (_, after, _) = page.first_page().await;
+    assert_eq!(after[0].text, before[0].text);
+    let error = page.write(write_id, &op).await.unwrap_err();
+    assert_eq!(error.kind, unknown);
+    page.wait_for_loss().await;
+    let error = Page::try_open(&shell).await.err().unwrap();
+    assert_eq!(
+        error.kind,
+        ErrorKind::ServiceStopped(ServiceStopped::KeepsFailing)
+    );
+    shell.close().await;
+
+    let log = bench.log();
+    assert_eq!(log.matches("未处理的错误").count(), 2);
+    assert_eq!(log.matches("自己退出").count(), 2);
+    // 出错的说明里有编辑的内容，一个字也不能进日志。
+    assert!(!log.contains("哨兵"));
+    let recorded = r#"{"last_op":"manuscript.commit_edit","in_flight":["manuscript.commit_edit"]}"#;
+    assert!(bench.library_has(recorded));
+    bench.finish();
+}
+
+/// 重启的时限两头都试：过了时限再出错，还给一次；没过就停下。
+#[tokio::test]
+async fn the_restart_window_decides_whether_to_try_again() {
+    let bench = Bench::new();
+    let window = Duration::from_secs(3);
+    let shell = bench.shell(Limits {
+        restart_window: window,
+        ..Limits::default()
+    });
+    let mut page = Page::open(&shell).await;
+    bench.order("die");
+    page.wait_for_loss().await;
+    let mut page = Page::open(&shell).await;
+    tokio::time::sleep(window).await;
+    bench.order("die");
+    page.wait_for_loss().await;
+    let mut page = Page::open(&shell).await;
+    bench.order("die");
+    page.wait_for_loss().await;
+    let error = Page::try_open(&shell).await.err().unwrap();
+    assert_eq!(
+        error.kind,
+        ErrorKind::ServiceStopped(ServiceStopped::KeepsFailing)
+    );
+    bench.finish();
+}
+
+/// 点几次关闭都只关一次，关了以后也不会再启动。
+#[tokio::test]
+async fn closing_again_and_again_changes_nothing() {
+    let bench = Bench::new();
+    let shell = bench.shell(Limits::default());
+    let mut page = Page::open(&shell).await;
+    page.first_page().await;
+    tokio::join!(shell.close(), shell.close(), shell.close());
+    assert!(bench.data_is_free());
+    let log = bench.log();
+    shell.close().await;
+    assert!(Page::try_open(&shell).await.is_err());
+    shell.close().await;
+    assert_eq!(bench.log(), log, "没有再启动，也没有再结束");
+    assert!(bench.data_is_free());
     bench.finish();
 }
 
@@ -228,6 +352,7 @@ async fn only_listed_operations_get_through() {
         protocol: PROTOCOL_VERSION,
         client_version: "0".into(),
         last_exit: None,
+        last_work: None,
     });
     let ping = ClientMessage::Ping(Heartbeat { number: 1 });
     let refused = [
@@ -277,6 +402,11 @@ impl Bench {
     }
 
     fn shell(&self, limits: Limits) -> Shell {
+        self.shell_with(limits, &[])
+    }
+
+    /// `more` 是另外给服务的参数。
+    fn shell_with(&self, limits: Limits, more: &[&str]) -> Shell {
         let built = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .parent()
             .unwrap()
@@ -288,16 +418,18 @@ impl Bench {
         let program = |name: &str| built.join(format!("{name}{}", env::consts::EXE_SUFFIX));
         let sample =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../SampleBooks/luxun-zhaohua-xishi.docx");
+        let mut args = vec![
+            program("ai7-backend").into(),
+            self.fault.clone().into(),
+            "--data-dir".into(),
+            self.dir.clone().into(),
+            "--sample-book".into(),
+            sample.into(),
+        ];
+        args.extend(more.iter().map(Into::into));
         let launch = Launch {
             program: program("examples/faulty_service"),
-            args: vec![
-                program("ai7-backend").into(),
-                self.fault.clone().into(),
-                "--data-dir".into(),
-                self.dir.clone().into(),
-                "--sample-book".into(),
-                sample.into(),
-            ],
+            args,
             log: self.dir.join("log.txt"),
         };
         Shell::new(launch, limits)
@@ -309,6 +441,18 @@ impl Bench {
 
     fn log(&self) -> String {
         fs::read_to_string(self.dir.join("log.txt")).unwrap()
+    }
+
+    /// 本社库里有没有这段文字，还没有并回去的日志也算。
+    fn library_has(&self, text: &str) -> bool {
+        ["library.sqlite", "library.sqlite-wal"]
+            .iter()
+            .filter_map(|name| fs::read(self.dir.join(name)).ok())
+            .any(|bytes| {
+                bytes
+                    .windows(text.len())
+                    .any(|part| part == text.as_bytes())
+            })
     }
 
     fn data_is_free(&self) -> bool {
@@ -351,7 +495,11 @@ impl<'s> Page<'s> {
 
     /// 下一条消息。连接断了是 `None`。
     async fn next(&mut self) -> Option<ServerMessage> {
-        let frame = tokio::time::timeout(Duration::from_secs(30), self.frames.recv())
+        self.next_within(Duration::from_secs(30)).await
+    }
+
+    async fn next_within(&mut self, limit: Duration) -> Option<ServerMessage> {
+        let frame = tokio::time::timeout(limit, self.frames.recv())
             .await
             .expect("一直没有回话")
             .expect("断开之前先收到空的一帧");
@@ -363,10 +511,14 @@ impl<'s> Page<'s> {
     }
 
     fn ask(&self, call: Call) -> RequestId {
+        self.ask_within(call, 60_000)
+    }
+
+    fn ask_within(&self, call: Call, timeout_ms: u32) -> RequestId {
         let id = RequestId::random();
         let request = ClientMessage::Request(ServiceRequest {
             id,
-            timeout_ms: 60_000,
+            timeout_ms,
             call,
         });
         self.shell.send(&encode(&request).unwrap()).unwrap();
@@ -386,8 +538,14 @@ impl<'s> Page<'s> {
     }
 
     async fn outcome(&mut self, id: RequestId) -> Outcome {
+        self.outcome_after(id, Duration::from_secs(30)).await
+    }
+
+    /// 最多等 `limit` 才有下一条消息。
+    async fn outcome_after(&mut self, id: RequestId, limit: Duration) -> Outcome {
         loop {
-            if let ServerMessage::Response(response) = self.next().await.expect("回话在断开之前")
+            let message = self.next_within(limit).await;
+            if let ServerMessage::Response(response) = message.expect("回话在断开之前")
                 && response.id == id
             {
                 return response.outcome;

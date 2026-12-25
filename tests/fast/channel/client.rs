@@ -13,9 +13,10 @@ use ai7_protocol::{
     handshake::{Heartbeat, Hello},
     ids::*,
     message::*,
+    operation::{Operation, OperationKind, OperationStatus},
     ops::{ReadData, ReadOp, WriteOp, manuscript::*},
 };
-use ai7_service::{Options, Stopped, serve};
+use ai7_service::{Options, Stopped, Trial, serve};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf, duplex, split},
     task::JoinHandle,
@@ -72,6 +73,17 @@ pub fn edit(
     })
 }
 
+pub fn options(dir: &Path, sample_book: Option<PathBuf>) -> Options {
+    let trial = Trial {
+        sample_book,
+        ..Trial::default()
+    };
+    Options {
+        trial,
+        ..Options::new(dir.into())
+    }
+}
+
 pub struct Client {
     input: ReadHalf<DuplexStream>,
     output: WriteHalf<DuplexStream>,
@@ -88,12 +100,12 @@ impl Client {
         dir: &Path,
         sample_book: Option<PathBuf>,
     ) -> (Self, JoinHandle<Result<(), Stopped>>) {
+        Self::connect_with(options(dir, sample_book))
+    }
+
+    fn connect_with(options: Options) -> (Self, JoinHandle<Result<(), Stopped>>) {
         let (ours, theirs) = duplex(64 * 1024);
         let (input, output) = split(theirs);
-        let options = Options {
-            data_dir: dir.into(),
-            sample_book,
-        };
         let serving = tokio::spawn(serve(input, output, options));
         let (input, output) = split(ours);
         let client = Self {
@@ -109,7 +121,11 @@ impl Client {
     }
 
     pub async fn open(dir: &Path, sample_book: Option<PathBuf>) -> Self {
-        let (mut client, serving) = Self::connect(dir, sample_book);
+        Self::open_with(options(dir, sample_book)).await
+    }
+
+    pub async fn open_with(options: Options) -> Self {
+        let (mut client, serving) = Self::connect_with(options);
         client.serving = Some(serving);
         client.hello(PROTOCOL_VERSION).await;
         let Some(ServerMessage::Welcome(welcome)) = client.next().await else {
@@ -131,6 +147,7 @@ impl Client {
             protocol,
             client_version: "0.9.0".into(),
             last_exit: None,
+            last_work: None,
         }))
         .await;
     }
@@ -140,7 +157,10 @@ impl Client {
     }
 
     pub async fn cancel(&mut self, request: RequestId) {
-        let target = CancelTarget::Request(request);
+        self.cancel_target(CancelTarget::Request(request)).await;
+    }
+
+    pub async fn cancel_target(&mut self, target: CancelTarget) {
         self.send(ClientMessage::Cancel(Cancel { target })).await;
     }
 
@@ -164,6 +184,10 @@ impl Client {
 
     pub async fn send_write(&mut self, write_id: WriteId, op: WriteOp, limit: u32) -> RequestId {
         self.request(Call::Write { op, write_id }, limit).await
+    }
+
+    pub async fn send_read(&mut self, op: ReadOp, limit: u32) -> RequestId {
+        self.request(Call::Read { op, known: None }, limit).await
     }
 
     async fn request(&mut self, call: Call, timeout_ms: u32) -> RequestId {
@@ -224,6 +248,29 @@ impl Client {
             _ => None,
         })
         .await
+    }
+
+    /// 下一条这种长操作的通知。
+    pub async fn operation(&mut self, kind: OperationKind) -> Operation {
+        self.wait_for(|message| match message {
+            ServerMessage::Event(ServiceEvent {
+                body: EventBody::Operation(operation),
+                ..
+            }) if operation.kind() == kind => Some(operation.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// 这种长操作从头到尾的通知，等到它结束。
+    pub async fn whole_operation(&mut self, kind: OperationKind) -> Vec<Operation> {
+        let mut all = Vec::new();
+        loop {
+            all.push(self.operation(kind).await);
+            if matches!(all.last().unwrap().status(), OperationStatus::Ended { .. }) {
+                return all;
+            }
+        }
     }
 
     async fn wait_for<T>(&mut self, pick: impl Fn(&ServerMessage) -> Option<T>) -> T {

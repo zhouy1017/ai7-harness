@@ -2,20 +2,22 @@
 
 use std::{
     ffi::OsString,
-    fs::File,
+    fmt::{self, Display, Formatter},
     path::PathBuf,
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ai7_protocol::{
     PROTOCOL_VERSION,
     error::{ErrorKind, ProtocolMismatch, ServiceError},
+    exit,
     frame::{FrameDecoder, encode},
-    handshake::{Heartbeat, Hello, LastExit, Welcome},
+    handshake::{Heartbeat, Hello, LastExit, LastWork, Welcome},
     ids::RequestId,
-    message::{Call, ClientMessage, Outcome, ServerMessage, ServiceResponse},
+    message::{Call, ClientMessage, EventBody, Outcome, ServerMessage, ServiceResponse},
+    operation::OperationStatus,
     write::{Interruption, WriteProgress, interrupted_write},
 };
 use tokio::{
@@ -25,7 +27,11 @@ use tokio::{
     time::{MissedTickBehavior, interval, timeout},
 };
 
-use crate::limits::Limits;
+use crate::{
+    limits::Limits,
+    log::{self, Entry, Log},
+    pulse::{Beat, Pulse},
+};
 
 /// 把一帧交给页面。空的一帧表示这条连接断了。
 pub type Sink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
@@ -50,12 +56,46 @@ pub(crate) enum Phase {
 #[derive(Debug, Clone)]
 pub(crate) enum Ending {
     /// 退出了，或者被结束了。握手过的才说得出是哪一个。
-    Gone(Option<LastExit>),
+    Gone(Option<Gone>),
     /// 两边版本不同，再启动也一样。
     Refused(ServiceError),
 }
 
+/// 一个服务进程是怎么没的，当时在做什么。
+#[derive(Debug, Clone)]
+pub(crate) struct Gone {
+    pub exit: LastExit,
+    pub work: LastWork,
+    pub why: Why,
+    /// 系统给的退出码或信号，原样记在日志里。
+    pub status: Option<ExitStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// 自己退出的，不论正常不正常。
+    Exited,
+    /// 被系统或者别的程序结束的。
+    Terminated,
+    /// 没有心跳，由壳结束的。
+    Unresponsive,
+    /// 发来的内容读不懂，或者不说话了又不退出，由壳结束的。
+    Broken,
+}
+
+impl Display for Why {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Exited => "自己退出",
+            Self::Terminated => "被系统结束",
+            Self::Unresponsive => "没有回应，被壳结束",
+            Self::Broken => "通道坏了，被壳结束",
+        })
+    }
+}
+
 pub(crate) struct Service {
+    log: Arc<Log>,
     phase: watch::Sender<Phase>,
     kill: Notify,
     link: Mutex<Link>,
@@ -69,21 +109,27 @@ struct Link {
     to_page: Sink,
     /// 已经转出去、还没有回音的请求。
     unanswered: Vec<Unanswered>,
+    /// 最后转出去的操作，或者服务说它自己在做的。
+    last_op: Option<&'static str>,
     welcome: Option<Welcome>,
 }
 
-struct Unanswered {
+pub(crate) struct Unanswered {
     id: RequestId,
-    write: bool,
+    pub op: &'static str,
+    pub write: bool,
+    pub since: Instant,
+    /// 问的那个页面还在不在。
+    wanted: bool,
 }
 
 impl Service {
     /// 启动进程并发出握手。程序不在或启动不了时出错。
     pub(crate) fn start(
         launch: &Launch,
-        log: File,
+        log: Arc<Log>,
         limits: &Limits,
-        last_exit: Option<LastExit>,
+        last: Option<Gone>,
         to_page: Sink,
     ) -> std::io::Result<Arc<Self>> {
         let mut command = Command::new(&launch.program);
@@ -91,7 +137,7 @@ impl Service {
             .args(&launch.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(log)
+            .stderr(log.open()?)
             .kill_on_drop(true);
         #[cfg(windows)]
         {
@@ -112,19 +158,23 @@ impl Service {
             }
         });
         let service = Arc::new(Self {
+            log,
             phase: watch::Sender::new(Phase::Starting),
             kill: Notify::new(),
             link: Mutex::new(Link {
                 to_service: Some(to_service),
                 to_page,
                 unanswered: Vec::new(),
+                last_op: None,
                 welcome: None,
             }),
         });
+        let (last_exit, last_work) = last.map(|last| (last.exit, last.work)).unzip();
         service.tell(ClientMessage::Hello(Hello {
             protocol: PROTOCOL_VERSION,
             client_version: env!("CARGO_PKG_VERSION").into(),
             last_exit,
+            last_work,
         }));
         tokio::spawn(service.clone().watch_over(child, stdout, limits.clone()));
         Ok(service)
@@ -148,13 +198,15 @@ impl Service {
             .await;
     }
 
-    /// 还连着，就改由这个页面来收。原来那个页面没了，它的请求不再等。
+    /// 还连着，就改由这个页面来收。原来那个页面没了，它的请求没有人等，只留着记账。
     pub(crate) fn attach(&self, to_page: Sink) -> Result<(), Ending> {
         let mut link = self.link.lock().unwrap();
         if let Phase::Ended(ending) = &*self.phase.borrow() {
             return Err(ending.clone());
         }
-        link.unanswered.clear();
+        for one in &mut link.unanswered {
+            one.wanted = false;
+        }
         link.to_page = to_page;
         if let Some(welcome) = link.welcome.clone() {
             link.show(&ServerMessage::Welcome(welcome));
@@ -169,9 +221,14 @@ impl Service {
             return false;
         }
         if let ClientMessage::Request(request) = &message {
+            let op = request.call.name();
+            link.last_op = Some(op);
             link.unanswered.push(Unanswered {
                 id: request.id,
+                op,
                 write: matches!(request.call, Call::Write { .. }),
+                since: Instant::now(),
+                wanted: true,
             });
         }
         link.tell(message);
@@ -193,26 +250,35 @@ impl Service {
 
     async fn watch_over(self: Arc<Self>, mut child: Child, stdout: ChildStdout, limits: Limits) {
         let why = self.relay(stdout, &limits).await;
-        if !matches!(why, Lost::Closed) || timeout(limits.close_grace, child.wait()).await.is_err()
-        {
+        let left =
+            matches!(why, Lost::Closed) && timeout(limits.close_grace, child.wait()).await.is_ok();
+        if !left {
             let _ = child.start_kill();
         }
-        let status = child.wait().await;
+        let status = child.wait().await.ok();
 
         let mut link = self.link.lock().unwrap();
         let ending = match why {
             Lost::Refused(error) => Ending::Refused(error),
-            _ => Ending::Gone(link.welcome.as_ref().map(|welcome| LastExit {
-                epoch: welcome.epoch,
-                unresponsive: matches!(why, Lost::Unresponsive),
-                code: status.ok().and_then(|status| status.code()),
-            })),
+            why => {
+                let silent = match why {
+                    Lost::Unresponsive(silent) => Some(silent),
+                    _ => None,
+                };
+                let gone = link.welcome.as_ref();
+                Ending::Gone(gone.map(|welcome| link.gone(welcome, left, silent, status)))
+            }
         };
         // 和 `forward` 用同一把锁：在这之前转出去的都会得到回话，之后的转不出去。
         self.phase.send_replace(Phase::Ended(ending));
         link.to_service = None;
-        for Unanswered { id, write } in std::mem::take(&mut link.unanswered) {
-            let progress = if write {
+        for one in std::mem::take(&mut link.unanswered) {
+            self.log.write(&Entry::Unanswered(&one));
+            if !one.wanted {
+                continue;
+            }
+            let id = one.id;
+            let progress = if one.write {
                 WriteProgress::Unknown
             } else {
                 WriteProgress::NotWritten
@@ -230,9 +296,9 @@ impl Service {
         let mut decoder = FrameDecoder::default();
         let mut chunk = vec![0; 64 * 1024];
         let mut beat = interval(limits.heartbeat_every);
-        // 电脑睡过去再醒来，不补问睡着时漏掉的，否则一醒就把好好的服务结束了。
+        // 电脑睡过去再醒来，不补问睡着时漏掉的。睡着的时间怎么算，见 `Pulse`。
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let (mut asked, mut answered) = (0, 0);
+        let mut pulse = Pulse::new(Instant::now());
         loop {
             tokio::select! {
                 read = stdout.read(&mut chunk) => {
@@ -242,7 +308,9 @@ impl Service {
                     decoder.push(&chunk[..read]);
                     loop {
                         match decoder.next_message() {
-                            Ok(Some(ServerMessage::Pong(Heartbeat { number }))) => answered = number,
+                            Ok(Some(ServerMessage::Pong(Heartbeat { number }))) => {
+                                pulse.heard(number, Instant::now());
+                            }
                             Ok(Some(message)) => {
                                 if let Err(lost) = self.receive(message) {
                                     return lost;
@@ -254,11 +322,13 @@ impl Service {
                     }
                 }
                 _ = beat.tick() => {
-                    if asked - answered >= limits.heartbeats_lost {
-                        return Lost::Unresponsive;
+                    self.log.tidy(log::now());
+                    match pulse.tick(Instant::now(), limits) {
+                        Beat::Ask(number) => {
+                            self.tell(ClientMessage::Ping(Heartbeat { number }));
+                        }
+                        Beat::Lost(silent) => return Lost::Unresponsive(silent),
                     }
-                    asked += 1;
-                    self.tell(ClientMessage::Ping(Heartbeat { number: asked }));
                 }
                 () = self.kill.notified() => return Lost::Killed,
             }
@@ -276,12 +346,21 @@ impl Service {
             ServerMessage::Refused(refused) => return Err(Lost::Refused(refused.error.clone())),
             ServerMessage::Response(response) => {
                 let Some(at) = link.unanswered.iter().position(|one| one.id == response.id) else {
-                    // 是上一个页面问的。
+                    // 没有问过，不理它。
                     return Ok(());
                 };
-                link.unanswered.swap_remove(at);
+                if !link.unanswered.remove(at).wanted {
+                    return Ok(());
+                }
             }
-            ServerMessage::Pong(_) | ServerMessage::Event(_) => {}
+            ServerMessage::Event(event) => {
+                if let EventBody::Operation(operation) = &event.body
+                    && !matches!(operation.status(), OperationStatus::Ended { .. })
+                {
+                    link.last_op = Some(operation.kind().name());
+                }
+            }
+            ServerMessage::Pong(_) => {}
         }
         link.show(&message);
         Ok(())
@@ -297,6 +376,41 @@ impl Link {
         }
     }
 
+    /// `left` 是它自己走的，不是壳结束的；`silent` 是多久没有心跳。
+    fn gone(
+        &self,
+        welcome: &Welcome,
+        left: bool,
+        silent: Option<Duration>,
+        status: Option<ExitStatus>,
+    ) -> Gone {
+        let code = status.and_then(|status| status.code());
+        let own = code.filter(|code| exit::is_own(*code));
+        let (why, code) = match (silent, left) {
+            (Some(_), _) => (Why::Unresponsive, code),
+            // Windows 上被结束的也有退出码，不是服务自己会给的就是它。
+            (None, true) if own.is_none() => (Why::Terminated, None),
+            (None, true) => (Why::Exited, own),
+            // 退出码是壳结束它时给的，说明不了什么。
+            (None, false) => (Why::Broken, Some(exit::CHANNEL_BROKEN)),
+        };
+        Gone {
+            exit: LastExit {
+                epoch: welcome.epoch,
+                unresponsive: why == Why::Unresponsive,
+                code,
+            },
+            work: LastWork {
+                ended_at: log::now() as i64,
+                last_op: self.last_op.map(Into::into),
+                in_flight: self.unanswered.iter().map(|one| one.op.into()).collect(),
+                silent_ms: silent.map(|silent| silent.as_millis() as u64),
+            },
+            why,
+            status,
+        }
+    }
+
     fn show(&self, message: &ServerMessage) {
         (self.to_page)(encode(message).expect("服务发来时就没有超长"));
     }
@@ -306,8 +420,8 @@ impl Link {
 enum Lost {
     /// 服务关上了输出，多半是退出了。
     Closed,
-    /// 心跳一直没有回应。
-    Unresponsive,
+    /// 心跳这么久没有回应。
+    Unresponsive(Duration),
     /// 发来的内容读不懂。
     Broken,
     /// 关闭时等不到它收尾。

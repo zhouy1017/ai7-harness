@@ -3,20 +3,20 @@
 //! 只杀自己启动的子进程，按进程句柄杀。
 
 use std::{
-    fs,
+    fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ai7_protocol::{
-    PROTOCOL_VERSION,
+    PROTOCOL_VERSION, exit,
     frame::{FrameDecoder, encode},
-    handshake::{Hello, LastExit},
-    ids::{ManuscriptId, RequestId, ServiceEpoch, WriteId},
+    handshake::{Hello, LastExit, LastWork},
+    ids::{ManuscriptId, ParagraphId, RequestId, ServiceEpoch, WriteId},
     message::*,
-    ops::{ReadData, ReadOp, WriteOp, manuscript::*},
+    ops::{ReadData, ReadOp, WriteOp, manuscript::*, system::DataState},
 };
 use ai7_store::queue::DataDir;
 
@@ -29,18 +29,30 @@ struct Service {
 }
 
 impl Service {
-    fn start(dir: &Path, last_exit: Option<LastExit>) -> Self {
-        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SampleBooks/luxun-zhaohua-xishi.docx");
+    fn start(dir: &Path, last: Option<(LastExit, LastWork)>) -> Self {
+        Self::start_with(dir, last, &[])
+    }
+
+    /// 标准错误接进数据目录里的 `log.txt`，和壳做的一样。
+    fn start_with(dir: &Path, last: Option<(LastExit, LastWork)>, args: &[&str]) -> Self {
+        fs::create_dir_all(dir).unwrap();
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("log.txt"))
+            .unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_ai7-service"))
             .arg("--data-dir")
             .arg(dir)
             .arg("--sample-book")
-            .arg(sample)
+            .arg(sample_book())
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(log)
             .spawn()
             .unwrap();
+        let (last_exit, last_work) = last.unzip();
         let mut service = Self {
             input: child.stdin.take(),
             output: child.stdout.take().unwrap(),
@@ -52,6 +64,7 @@ impl Service {
             protocol: PROTOCOL_VERSION,
             client_version: "0.9.0".into(),
             last_exit,
+            last_work,
         }));
         let Some(ServerMessage::Welcome(welcome)) = service.next() else {
             panic!("应当握手成功");
@@ -60,9 +73,28 @@ impl Service {
         service
     }
 
-    fn kill(mut self) {
+    fn kill(mut self) -> Option<i32> {
         self.child.kill().unwrap();
-        self.child.wait().unwrap();
+        self.child.wait().unwrap().code()
+    }
+
+    /// 等它自己退出，返回退出码。
+    fn wait(mut self) -> Option<i32> {
+        while self.next().is_some() {}
+        self.child.wait().unwrap().code()
+    }
+
+    /// 刚发的读已经开始了：后发的状态有了回音，再给它一点时间。
+    fn wait_until_reading(&mut self) {
+        let mut ready = false;
+        while !ready {
+            let op = ReadOp::SystemStatus;
+            let id = self.call(Call::Read { op, known: None });
+            let outcome = self.outcome(id);
+            ready = matches!(outcome, Outcome::Read { data: ReadData::SystemStatus(status), .. }
+                if status.data == DataState::Ready);
+        }
+        std::thread::sleep(Duration::from_millis(300));
     }
 
     /// 断开，等它自己退出，返回退出码。
@@ -154,6 +186,10 @@ impl Drop for Service {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn sample_book() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SampleBooks/luxun-zhaohua-xishi.docx")
 }
 
 fn insert(
@@ -272,43 +308,272 @@ fn a_kill_at_any_moment_leaves_each_write_whole() {
     finish(dir);
 }
 
+/// 五种结局各造一次。被结束的来不及自己记，由测试扮成壳，在下次握手时说明。
 #[test]
-fn how_each_run_ended_is_on_record() {
+fn each_of_the_five_endings_is_told_apart() {
     let dir = ai7_tests::new_data_dir();
-    let first = Service::start(&dir, None);
-    let epoch = first.epoch;
-    assert_eq!(first.close(), Some(0));
-
-    let hung = Service::start(&dir, None);
-    let last_exit = LastExit {
-        epoch: hung.epoch,
-        unresponsive: true,
-        code: Some(1),
+    // 一、正常关闭。走的时候还有一个慢的读没有回音。
+    let mut normal = Service::start_with(&dir, None, &["--slow-list", "60000"]);
+    let slow = Call::Read {
+        op: ReadOp::ManuscriptList,
+        known: None,
     };
-    hung.kill();
-    let mut killed = Service::start(&dir, Some(last_exit.clone()));
-    let unexplained = killed.epoch;
+    normal.call(slow.clone());
+    normal.wait_until_reading();
+    let began = Instant::now();
+    let normal_epoch = normal.epoch;
+    assert_eq!(normal.close(), Some(exit::NORMAL));
+    assert!(began.elapsed() < Duration::from_secs(20), "慢的读要停下");
+
+    // 二、没处理的错误：真的让写线程出一个，那时另有一个读在途。
+    let mut reader = Service::start(&dir, None);
+    let (manuscript, page, version) = reader.first_page();
+    reader.close();
+    let args = ["--slow-list", "60000", "--panic-on-edit"];
+    let mut panicked = Service::start_with(&dir, None, &args);
+    panicked.call(slow);
+    panicked.wait_until_reading();
+    let op = insert(&page, manuscript, version, "哨兵");
+    panicked.call(Call::Write {
+        op,
+        write_id: WriteId::random(),
+    });
+    let panicked_epoch = panicked.epoch;
+    let code = panicked.wait();
+    assert_eq!(code, Some(exit::UNHANDLED_ERROR));
+    let log = fs::read_to_string(dir.join("log.txt")).unwrap();
+    let line = log.lines().find(|line| line.contains("未处理的错误"));
+    let line = line.expect("退出以前先记下");
+    for part in [
+        "crates/ai7-service/src/trial.rs:",
+        "线程 writer",
+        "最后 manuscript.commit_edit",
+        r#"在途 ["manuscript.list", "manuscript.commit_edit"]"#,
+    ] {
+        assert!(line.contains(part), "少了 {part}：{line}");
+    }
+    let in_flight = ["manuscript.list", "manuscript.commit_edit"];
+    let last = told(panicked_epoch, false, code, &in_flight, None);
+
+    // 三、没有心跳，被壳结束。
+    let mut hung = Service::start_with(&dir, Some(last), &[]);
+    hung.first_page();
+    let hung_epoch = hung.epoch;
+    let code = hung.kill();
+    let last = told(hung_epoch, true, code, &["manuscript.list"], Some(12_000));
+
+    // 四、被系统结束。
+    let mut killed = Service::start_with(&dir, Some(last), &[]);
     killed.first_page();
-    killed.kill();
-    let mut last = Service::start(&dir, None);
-    last.first_page();
-    last.close();
+    let killed_epoch = killed.epoch;
+    let code = killed.kill();
+    assert!(!code.is_some_and(exit::is_own), "认得出不是它自己退出的");
+    let last = told(killed_epoch, false, None, &[], None);
 
-    let database = rusqlite::Connection::open(dir.join("library.sqlite")).unwrap();
-    let ending = |epoch: ServiceEpoch| -> String {
-        database
-            .query_row(
-                "SELECT ending FROM service_runs WHERE epoch = ?1",
-                [epoch.to_string()],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
-    assert_eq!(ending(epoch), "normal");
-    assert_eq!(ending(last_exit.epoch), "unresponsive");
-    assert_eq!(ending(unexplained), "unknown");
-    drop(database);
+    // 五、原因不明：没有人说明，下次启动时才发现。
+    let mut unknown = Service::start_with(&dir, Some(last), &[]);
+    unknown.first_page();
+    let unknown_epoch = unknown.epoch;
+    unknown.kill();
+
+    // 另外，服务自己决定退出的，和上面五种都分得开。
+    let mut quit = Service::start(&dir, None);
+    quit.first_page();
+    let quit_epoch = quit.epoch;
+    quit.input.as_mut().unwrap().write_all(&[0xff; 8]).unwrap();
+    let code = quit.wait();
+    assert_eq!(code, Some(exit::CHANNEL_BROKEN));
+    let last = told(quit_epoch, false, code, &[], None);
+    let mut after = Service::start_with(&dir, Some(last), &[]);
+    after.first_page();
+    after.close();
+
+    let run = |epoch| run_of(&dir, epoch);
+    let (ending, code, detail) = run(normal_epoch);
+    assert_eq!((&*ending, code), ("normal", Some(0)));
+    // 慢的读以后还问过状态，最后一个操作是问状态。
+    assert_eq!(
+        detail,
+        r#"{"last_op":"system.status","in_flight":["manuscript.list"]}"#
+    );
+    let (ending, code, detail) = run(panicked_epoch);
+    assert_eq!((&*ending, code), ("unhandled_error", Some(101)));
+    assert_eq!(
+        detail,
+        r#"{"last_op":"manuscript.commit_edit","in_flight":["manuscript.list","manuscript.commit_edit"]}"#
+    );
+    let (ending, _, detail) = run(hung_epoch);
+    assert_eq!(ending, "unresponsive");
+    assert_eq!(
+        detail,
+        r#"{"last_op":"manuscript.list","in_flight":["manuscript.list"],"silent_ms":12000}"#
+    );
+    assert_eq!(run(killed_epoch).0, "killed");
+    let (ending, code, _) = run(unknown_epoch);
+    assert_eq!((&*ending, code), ("unknown", None));
+    let (ending, code, _) = run(quit_epoch);
+    assert_eq!((&*ending, code), ("unknown", Some(exit::CHANNEL_BROKEN)));
     finish(dir);
+}
+
+/// 壳在下次握手时说的话。
+fn told(
+    epoch: ServiceEpoch,
+    unresponsive: bool,
+    code: Option<i32>,
+    in_flight: &[&str],
+    silent_ms: Option<u64>,
+) -> (LastExit, LastWork) {
+    let exit = LastExit {
+        epoch,
+        unresponsive,
+        code,
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let work = LastWork {
+        ended_at: now.as_secs() as i64,
+        last_op: in_flight.last().map(|op| (*op).into()),
+        in_flight: in_flight.iter().map(|op| (*op).into()).collect(),
+        silent_ms,
+    };
+    (exit, work)
+}
+
+/// 这个进程的结局、退出码和当时在做什么。知道何时结束的，还要算得出运行了多久。
+fn run_of(dir: &Path, epoch: ServiceEpoch) -> (String, Option<i32>, String) {
+    let database = rusqlite::Connection::open(dir.join("library.sqlite")).unwrap();
+    let (ending, code, detail, ran): (String, _, _, Option<i64>) = database
+        .query_row(
+            "SELECT ending, code, detail, ended_at - started_at FROM service_runs WHERE epoch = ?1",
+            [epoch.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    if ending != "unknown" {
+        assert!(ran.is_some_and(|ran| (0..600).contains(&ran)), "{ending}");
+    }
+    (ending, code, detail)
+}
+
+/// 稿件里、书名里、路径里都埋上“哨兵”，把会出错的都走一遍，日志和退出记录里一处也不许有。
+#[test]
+fn no_wording_gets_into_logs_or_exit_records() {
+    let base = ai7_tests::new_data_dir();
+    let dir = base.join("哨兵目录");
+    let sample = base.join("哨兵书名.docx");
+    fs::copy(sample_book(), &sample).unwrap();
+    let args = ["--sample-book", sample.to_str().unwrap()];
+
+    let mut service = Service::start_with(&dir, None, &args);
+    let (manuscript, page, version) = service.first_page();
+    let write_id = WriteId::random();
+    let op = insert(&page, manuscript, version, "哨兵一");
+    service.write(write_id, &op);
+    // 过期、写号重用、位置不对、超时、取消。
+    let mut failures = vec![
+        service.call(Call::Write {
+            op,
+            write_id: WriteId::random(),
+        }),
+        service.call(Call::Write {
+            op: insert(&page, manuscript, version, "哨兵二"),
+            write_id,
+        }),
+    ];
+    let mut bad = page.clone();
+    bad.paragraphs[0].id = ParagraphId::random();
+    failures.push(service.call(Call::Write {
+        op: insert(&bad, manuscript, DataVersion(version.0 + 1), "哨兵三"),
+        write_id: WriteId::random(),
+    }));
+    for id in failures {
+        assert!(matches!(service.outcome(id), Outcome::Failed { .. }));
+    }
+    let epoch = service.epoch;
+    let code = {
+        // 读不懂的一帧，里面也有稿件文字。
+        let body = r#"{"type":"哨兵"}"#.as_bytes();
+        let frame = [&(body.len() as u32).to_be_bytes(), body].concat();
+        service.input.as_mut().unwrap().write_all(&frame).unwrap();
+        service.wait()
+    };
+    let (exit, mut work) = told(epoch, false, code, &[], None);
+    // 就算有人把文字当成操作名送来，也不能进库。
+    work.last_op = Some("哨兵".into());
+    let mut service = Service::start_with(&dir, Some((exit, work)), &["--panic-on-edit"]);
+    service.first_page();
+    let op = insert(&page, manuscript, version, "哨兵四");
+    service.call(Call::Write {
+        op,
+        write_id: WriteId::random(),
+    });
+    assert_eq!(service.wait(), Some(exit::UNHANDLED_ERROR));
+    // 书的文件坏了，数据库会报错。
+    fs::write(only_book(&dir), "哨兵".repeat(5000)).unwrap();
+    let mut service = Service::start(&dir, None);
+    let op = ReadOp::Paragraphs(ReadParagraphs {
+        manuscript,
+        skip: 0,
+    });
+    let id = service.call(Call::Read { op, known: None });
+    assert!(matches!(service.outcome(id), Outcome::Failed { .. }));
+    service.close();
+
+    let log = fs::read_to_string(dir.join("log.txt")).unwrap();
+    for part in [
+        "EditStale",
+        "WriteIdReused",
+        "EditInvalid",
+        "FrameMalformed",
+        "未处理的错误",
+        "StorageFailed",
+    ] {
+        assert!(log.contains(part), "没有走到 {part}：\n{log}");
+    }
+    assert_eq!(leaks(&dir, "哨兵"), Vec::<String>::new());
+
+    // 扫描本身要管用：故意写进去的，两处都抓得到。
+    fs::write(dir.join("log-1.txt"), "1 服务 哨兵").unwrap();
+    let database = rusqlite::Connection::open(dir.join("library.sqlite")).unwrap();
+    database
+        .execute("UPDATE service_runs SET detail = '在哨兵那一段'", [])
+        .unwrap();
+    drop(database);
+    assert_eq!(leaks(&dir, "哨兵"), ["log-1.txt", "service_runs"]);
+    finish(base);
+}
+
+/// 除了书库和本社库本身，数据目录里哪些地方有这段文字；另查本社库里的退出记录。
+fn leaks(dir: &Path, text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        if name.starts_with("library.sqlite") || entry.path().is_dir() {
+            continue;
+        }
+        let bytes = fs::read(entry.path()).unwrap();
+        if bytes
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+        {
+            found.push(name);
+        }
+    }
+    found.sort();
+    let database = rusqlite::Connection::open(dir.join("library.sqlite")).unwrap();
+    let recorded: bool = database
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM service_runs
+             WHERE instr(epoch || coalesce(ending, '') || detail, ?1))",
+            [text],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if recorded {
+        found.push("service_runs".into());
+    }
+    found
 }
 
 #[test]

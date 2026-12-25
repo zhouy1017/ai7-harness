@@ -1,52 +1,93 @@
 //! 服务程序：在标准输入输出上接壳的一条连接。
 //!
-//! `ai7-service --data-dir <目录> [--sample-book <docx>]`
+//! `ai7-service --data-dir <目录>`
+//!
+//! 调试时编的另外认三个测试用的参数，见 [`Trial`]：`--sample-book <docx>`、`--slow-list <毫秒>`、
+//! `--panic-on-edit`。正式的服务里没有它们。
 
-use std::{ffi::OsString, path::PathBuf, process::exit};
+use std::{ffi::OsString, path::PathBuf, process, time::Duration};
 
-use ai7_service::{DataDirError, Options, PANIC_EXIT_CODE, Stopped, serve};
+use ai7_protocol::exit;
+use ai7_service::{
+    DataDirError, Options, Stopped, Trial,
+    log::{self, Entry},
+    serve,
+};
+
+// 退出记录按这个码认出“没处理的错误”，两边要一样。
+const _: () = assert!(exit::UNHANDLED_ERROR == ai7_store::runs::PANIC_EXIT_CODE);
 
 fn main() {
+    let options = parse(std::env::args_os().skip(1), cfg!(debug_assertions));
+    let activity = options.as_ref().map(|options| options.activity.clone());
     // 任何线程出了没处理的错误，整个进程就退出，由壳重启；不留一个半死的服务。
-    // 只记位置：错误说明里可能引用稿件文字。
-    std::panic::set_hook(Box::new(|panic| {
+    std::panic::set_hook(Box::new(move |panic| {
         if let Some(at) = panic.location() {
-            eprintln!("服务出了未处理的错误：{}:{}", at.file(), at.line());
+            let detail = activity.as_ref().and_then(|now| now.detail_if_free());
+            log::write(&Entry::Unhandled(at, detail));
         }
-        exit(PANIC_EXIT_CODE);
+        process::exit(exit::UNHANDLED_ERROR);
     }));
-    let Some(options) = parse(std::env::args_os().skip(1)) else {
-        eprintln!("用法：ai7-service --data-dir <目录> [--sample-book <docx>]");
-        exit(2);
+    let Some(options) = options else {
+        eprintln!("用法：ai7-service --data-dir <目录>");
+        process::exit(exit::USAGE);
     };
     let runtime = tokio::runtime::Runtime::new().expect("系统开不出线程");
     let ended = runtime.block_on(serve(tokio::io::stdin(), tokio::io::stdout(), options));
     // 不等读标准输入的那个线程，它停不下来。
-    exit(match ended {
-        Ok(()) => 0,
+    process::exit(match ended {
+        Ok(()) => exit::NORMAL,
         Err(stopped) => {
-            eprintln!("服务停下了：{stopped:?}");
+            log::write(&Entry::Stopped(&stopped));
             match stopped {
-                Stopped::Refused => 3,
-                Stopped::DataDir(DataDirError::InUse) => 4,
-                Stopped::DataDir(DataDirError::Io(_)) | Stopped::Broken(_) | Stopped::Io(_) => 1,
+                Stopped::Refused => exit::REFUSED,
+                Stopped::DataDir(DataDirError::InUse) => exit::DATA_DIR_IN_USE,
+                Stopped::DataDir(DataDirError::Io(_)) => exit::DATA_DIR_UNUSABLE,
+                Stopped::Broken(_) | Stopped::Io(_) => exit::CHANNEL_BROKEN,
             }
         }
     });
 }
 
-fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
-    let (mut data_dir, mut sample_book) = (None, None);
+/// `trial` 是认不认测试用的参数。不认得的参数一律不启动。
+fn parse(mut args: impl Iterator<Item = OsString>, trial: bool) -> Option<Options> {
+    let (mut data_dir, mut trying) = (None, Trial::default());
     while let Some(name) = args.next() {
-        let slot = match name.to_str()? {
-            "--data-dir" => &mut data_dir,
-            "--sample-book" => &mut sample_book,
+        match name.to_str()? {
+            "--data-dir" => data_dir = Some(PathBuf::from(args.next()?)),
+            "--sample-book" if trial => trying.sample_book = Some(args.next()?.into()),
+            "--slow-list" if trial => {
+                let milliseconds = args.next()?.to_str()?.parse().ok()?;
+                trying.slow_list = Some(Duration::from_millis(milliseconds));
+            }
+            "--panic-on-edit" if trial => trying.panic_on_edit = true,
             _ => return None,
-        };
-        *slot = Some(PathBuf::from(args.next()?));
+        }
     }
     Some(Options {
-        data_dir: data_dir?,
-        sample_book,
+        trial: trying,
+        ..Options::new(data_dir?)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_released_service_has_no_way_in_for_tests() {
+        let try_with = |args: &[&str], trial| {
+            let args = ["--data-dir", "数据"].iter().chain(args);
+            parse(args.map(OsString::from), trial)
+        };
+        assert!(try_with(&[], false).is_some());
+        for args in [
+            &["--sample-book", "样书.docx"][..],
+            &["--slow-list", "10"],
+            &["--panic-on-edit"],
+        ] {
+            assert!(try_with(args, true).is_some(), "{args:?}");
+            assert!(try_with(args, false).is_none(), "{args:?}");
+        }
+    }
 }

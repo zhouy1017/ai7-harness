@@ -31,6 +31,7 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
                 protocol: PROTOCOL_VERSION,
                 client_version: "0.9.0".into(),
                 last_exit: None,
+                last_work: None,
             }),
         ),
         (
@@ -42,6 +43,12 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
                     epoch: id(6),
                     unresponsive: true,
                     code: None,
+                }),
+                last_work: Some(LastWork {
+                    ended_at: 1_766_620_800,
+                    last_op: Some("manuscript.commit_edit".into()),
+                    in_flight: vec!["manuscript.list".into(), "manuscript.commit_edit".into()],
+                    silent_ms: Some(10_000),
                 }),
             }),
         ),
@@ -109,7 +116,11 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
         area: Area::Text,
         version: DataVersion(4),
     };
-    let mut operation = Operation::start(id(5), Some(10));
+    let mut operation = Operation::start(
+        id(5),
+        OperationKind::UpgradeStore { book: Some(id(7)) },
+        Some(10),
+    );
     operation
         .set_progress(Progress {
             done: 4,
@@ -143,6 +154,8 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
             response(Outcome::Read {
                 data: ReadData::SystemStatus(SystemStatus {
                     service_version: "0.9.0".into(),
+                    library_format: 5,
+                    data: DataState::Preparing,
                 }),
                 version: DataVersion(4),
             }),

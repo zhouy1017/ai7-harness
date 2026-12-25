@@ -1,0 +1,71 @@
+//! 只给测试和骨架用的：放样书、故意变慢、故意出错。正式的服务程序不认这些参数，见 `main.rs`。
+
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use ai7_protocol::{
+    error::{ErrorKind, ServiceError, StorageFailed},
+    ops::manuscript::CommitEdit,
+};
+use ai7_store::{queue::Reader, shelf::Shelf, unreadable};
+
+#[derive(Debug, Clone, Default)]
+pub struct Trial {
+    /// 库里还没有稿件时，读进来当第一本的公开样书。
+    pub sample_book: Option<PathBuf>,
+    /// 每次读稿件清单都先在库里磨蹭这么久，照样能打断。
+    pub slow_list: Option<Duration>,
+    /// 一有编辑就出一个没处理的错误，错误说明里带着编辑的内容。
+    pub panic_on_edit: bool,
+}
+
+impl Trial {
+    /// 一本书也没有，就把样书读进来当第一本。
+    pub(crate) fn import(&self, shelf: &Shelf) -> Result<(), ServiceError> {
+        let Some(path) = &self.sample_book else {
+            return Ok(());
+        };
+        let (existing, _) = ai7_manuscript::books::list(&mut *shelf.library().read()?)?;
+        if !existing.is_empty() {
+            return Ok(());
+        }
+        let paragraphs = File::open(path)
+            .ok()
+            .and_then(|file| ai7_docx::import::plain_paragraphs(file).ok())
+            .ok_or_else(|| ServiceError {
+                detail: Some("sample book".into()),
+                ..ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
+            })?;
+        let title = path.file_stem().map(Path::new).unwrap_or(Path::new(""));
+        ai7_manuscript::books::create(shelf, &title.to_string_lossy(), &paragraphs)?;
+        Ok(())
+    }
+
+    pub(crate) fn before_list(
+        &self,
+        reader: &Reader<'_>,
+        stopped: impl Fn() -> bool,
+    ) -> Result<(), ServiceError> {
+        let (began, slow) = (Instant::now(), self.slow_list.unwrap_or_default());
+        while began.elapsed() < slow && !stopped() {
+            reader
+                .query_row(
+                    "WITH RECURSIVE n (x) AS (VALUES (1) UNION ALL SELECT x + 1 FROM n LIMIT 100000)
+                     SELECT max(x) FROM n",
+                    [],
+                    |_| Ok(()),
+                )
+                .map_err(unreadable)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn before_edit(&self, edit: &CommitEdit) {
+        if self.panic_on_edit {
+            panic!("故意出错：{edit:?}");
+        }
+    }
+}

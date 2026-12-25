@@ -20,6 +20,10 @@ pub struct Hello {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_exit: Option<LastExit>,
+    /// 它没的时候在做什么。只和 `last_exit` 一起有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_work: Option<LastWork>,
 }
 
 /// 上一个服务进程的结局。
@@ -28,8 +32,21 @@ pub struct LastExit {
     pub epoch: ServiceEpoch,
     /// 心跳一直没有回应，由壳结束的。
     pub unresponsive: bool,
-    /// 退出码。被系统结束时可能没有。
+    /// 它自己给的退出码，见 [`exit`](crate::exit)。被系统结束的没有。
     pub code: Option<i32>,
+}
+
+/// 上一个服务进程没的时候在做什么，由壳照自己看到的说。操作只有名字，没有参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LastWork {
+    /// 什么时候没的，Unix 秒。
+    pub ended_at: i64,
+    /// 最后转给它的操作。
+    pub last_op: Option<String>,
+    /// 还没有回音的请求各是什么操作，几个就写几遍。
+    pub in_flight: Vec<String>,
+    /// 因为没有心跳才被结束的，已经多久没有。
+    pub silent_ms: Option<u64>,
 }
 
 impl Hello {

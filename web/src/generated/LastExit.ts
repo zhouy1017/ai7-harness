@@ -10,6 +10,6 @@ export type LastExit = { epoch: ServiceEpoch,
  */
 unresponsive: boolean, 
 /**
- * 退出码。被系统结束时可能没有。
+ * 它自己给的退出码，见 [`exit`](crate::exit)。被系统结束的没有。
  */
 code: number | null, };

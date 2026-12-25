@@ -19,6 +19,17 @@ pub enum ReadOp {
     Paragraphs(manuscript::ReadParagraphs),
 }
 
+impl ReadOp {
+    /// 协议里的名字，和上面写的一样。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::SystemStatus => "system.status",
+            Self::ManuscriptList => "manuscript.list",
+            Self::Paragraphs(_) => "manuscript.paragraphs",
+        }
+    }
+}
+
 /// 读操作的结果，名字与操作相同。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "name", content = "value")]
@@ -40,4 +51,13 @@ pub enum ReadData {
 pub enum WriteOp {
     #[serde(rename = "manuscript.commit_edit")]
     CommitEdit(manuscript::CommitEdit),
+}
+
+impl WriteOp {
+    /// 协议里的名字，和上面写的一样。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::CommitEdit(_) => "manuscript.commit_edit",
+        }
+    }
 }
