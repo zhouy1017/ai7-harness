@@ -1,0 +1,324 @@
+//! 搜索、筛选、删掉和找回、改人名。书和人都是自拟的。
+
+use ai7_protocol::{
+    error::ErrorKind,
+    ids::{BookId, ManuscriptId, PersonId, SeriesId},
+    message::DataVersion,
+    ops::library::{
+        BookFilter, BookInfo, BookOrder, BookPerson, BookShelf, ChangeBook, CreateBook, CreditRole,
+        Credited, PersonRole, ReadBooks, ReadCredits, ReadPeople, RenamePerson, ShelveBook,
+    },
+    page::Cursor,
+};
+use ai7_store::{
+    not_written,
+    queue::{DataDir, Write, version},
+    shelf::Shelf,
+};
+use std::sync::Arc;
+
+use super::*;
+use crate::record::PAGE;
+
+struct Library {
+    shelf: Shelf,
+}
+
+impl Library {
+    fn new() -> Self {
+        let dir = DataDir::lock(&ai7_tests::new_data_dir()).unwrap();
+        Self {
+            shelf: Shelf::open(Arc::new(dir.with_low_water(0)), |_| Ok(())),
+        }
+    }
+
+    fn base(&self) -> DataVersion {
+        let library = self.shelf.library().read().unwrap();
+        version(&library, None, Area::Catalog).unwrap()
+    }
+
+    fn add(&self, title: &str, people: &[(PersonId, &str, PersonRole)]) -> BookId {
+        let request = create(title, people);
+        create_empty(&self.shelf, &request).unwrap();
+        request.book
+    }
+
+    fn run(&self, change: impl Fn(&mut Write<'_>) -> Result<(), ServiceError> + Send + 'static) {
+        self.shelf.library().run(change).unwrap();
+    }
+
+    fn titles(&self, request: ReadBooks) -> Vec<String> {
+        let mut library = self.shelf.library().read().unwrap();
+        let (found, _) = page(&mut library, &request).unwrap();
+        found.items.into_iter().map(|one| one.info.title).collect()
+    }
+
+    fn search(&self, search: &str) -> Vec<String> {
+        self.titles(ReadBooks {
+            search: Some(search.into()),
+            order: BookOrder::Title,
+            ..ReadBooks::default()
+        })
+    }
+}
+
+fn info(title: &str) -> BookInfo {
+    BookInfo {
+        title: title.into(),
+        number: None,
+        series: None,
+        volume: None,
+        stage: None,
+    }
+}
+
+fn create(title: &str, people: &[(PersonId, &str, PersonRole)]) -> CreateBook {
+    CreateBook {
+        book: BookId::random(),
+        manuscript: ManuscriptId::random(),
+        info: info(title),
+        people: people
+            .iter()
+            .map(|&(person, name, role)| BookPerson {
+                person,
+                name: name.into(),
+                role,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn search_finds_a_book_by_title_person_old_name_and_series() {
+    let library = Library::new();
+    let (author, editor) = (PersonId::random(), PersonId::random());
+    library.add(
+        "秋夜集",
+        &[
+            (author, "周一安", PersonRole::Author),
+            (editor, "林责编", PersonRole::Editor),
+        ],
+    );
+    let other = library.add("渡口 Ferry", &[]);
+    let series = SeriesId::random();
+    library.run(move |write| {
+        write
+            .execute_batch(&format!(
+                "INSERT INTO series (id, name) VALUES ('{series}', '江南书系');
+                 UPDATE books SET series = '{series}' WHERE id = '{other}'"
+            ))
+            .map_err(not_written)
+    });
+    assert_eq!(library.search("秋夜"), ["秋夜集"]);
+    assert_eq!(library.search("周一"), ["秋夜集"]);
+    assert_eq!(library.search("林责"), ["秋夜集"]);
+    assert_eq!(library.search("江南"), ["渡口 Ferry"]);
+    assert_eq!(library.search("ferry"), ["渡口 Ferry"]);
+    assert_eq!(library.search("没有这个"), [""; 0]);
+    assert_eq!(library.search("  ").len(), 2);
+
+    let base = library.base();
+    let rename = RenamePerson {
+        base,
+        person: author,
+        name: "周安".into(),
+    };
+    library.run(move |write| rename_person(write, &rename));
+    assert_eq!(library.search("周一安"), ["秋夜集"], "旧名字也要找得到");
+    assert_eq!(library.search("周安"), ["秋夜集"]);
+    let mut db = library.shelf.library().read().unwrap();
+    let request = ReadPeople {
+        search: Some("一安".into()),
+        after: None,
+    };
+    let (found, _) = people(&mut db, &request).unwrap();
+    assert_eq!(found.items[0].name, "周安");
+    assert_eq!(found.items[0].former_names, ["周一安"]);
+}
+
+#[test]
+fn filters_go_together_and_old_credit_text_is_its_own_choice() {
+    let library = Library::new();
+    let author = PersonId::random();
+    library.add("甲", &[(author, "同名作者", PersonRole::Author)]);
+    library.add(
+        "乙",
+        &[(PersonId::random(), "同名作者", PersonRole::Author)],
+    );
+    let raw = library.add("丙", &[]);
+    library.run(move |write| {
+        write
+            .execute(
+                "INSERT INTO book_credits (id, book, authors, editors)
+                 VALUES ('署', ?1, '丁某、戊某 著', '')",
+                [raw.to_string()],
+            )
+            .map(drop)
+            .map_err(not_written)
+    });
+    let filter = |author: Credited| ReadBooks {
+        filter: BookFilter {
+            author: Some(author),
+            ..BookFilter::default()
+        },
+        ..ReadBooks::default()
+    };
+    let by_person = filter(Credited::Person { person: author });
+    assert_eq!(library.titles(by_person.clone()), ["甲"]);
+    let text = "丁某、戊某 著".to_owned();
+    assert_eq!(library.titles(filter(Credited::Text { text })), ["丙"]);
+    let both = ReadBooks {
+        search: Some("乙".into()),
+        ..by_person
+    };
+    assert_eq!(library.titles(both), [""; 0]);
+
+    let mut db = library.shelf.library().read().unwrap();
+    let request = ReadCredits {
+        role: CreditRole::Author,
+        after: None,
+    };
+    let (found, _) = credits(&mut db, &request).unwrap();
+    let names: Vec<_> = found
+        .items
+        .iter()
+        .map(|one| (&*one.name, one.books))
+        .collect();
+    // 两个同名的人是两条。
+    assert_eq!(
+        names,
+        [("丁某、戊某 著", 1), ("同名作者", 1), ("同名作者", 1)]
+    );
+}
+
+/// 拆成人时，只有两段原文都有人接着了才去掉原文。
+#[test]
+fn old_credit_text_stays_until_both_halves_are_split() {
+    let library = Library::new();
+    let book = library.add("旧书", &[]);
+    library.run(move |write| {
+        write
+            .execute(
+                "INSERT INTO book_credits (id, book, authors, editors)
+                 VALUES ('署', ?1, '某作者', '某责编')",
+                [book.to_string()],
+            )
+            .map(drop)
+            .map_err(not_written)
+    });
+    let author = PersonId::random();
+    let split = |people: Vec<BookPerson>| {
+        let change = ChangeBook {
+            base: library.base(),
+            book,
+            info: info("旧书"),
+            people,
+        };
+        library.run(move |write| change_entry(write, &change));
+        let db = library.shelf.library().read().unwrap();
+        get(&db, book).unwrap()
+    };
+    let one = BookPerson {
+        person: author,
+        name: "某作者".into(),
+        role: PersonRole::Author,
+    };
+    let half = split(vec![one.clone()]);
+    assert_eq!(half.summary.editors, ["某责编"]);
+    let editor = BookPerson {
+        person: PersonId::random(),
+        name: "某责编".into(),
+        role: PersonRole::Editor,
+    };
+    let whole = split(vec![one, editor]);
+    assert_eq!(whole.credits, None);
+    assert_eq!(whole.summary.editors, ["某责编"]);
+}
+
+#[test]
+fn a_removed_book_leaves_the_list_and_comes_back_whole() {
+    let library = Library::new();
+    let book = library.add("要删的书", &[]);
+    let shelve_to = |shelf| {
+        let request = ShelveBook {
+            base: library.base(),
+            book,
+            shelf,
+        };
+        library.run(move |write| shelve(write, &request));
+    };
+    shelve_to(BookShelf::Removed);
+    assert_eq!(library.titles(ReadBooks::default()), [""; 0]);
+    let removed = ReadBooks {
+        shelf: BookShelf::Removed,
+        ..ReadBooks::default()
+    };
+    assert_eq!(library.titles(removed), ["要删的书"]);
+    shelve_to(BookShelf::InUse);
+    assert_eq!(library.titles(ReadBooks::default()), ["要删的书"]);
+    let stale = ShelveBook {
+        base: DataVersion(0),
+        book,
+        shelf: BookShelf::Removed,
+    };
+    let error = library
+        .shelf
+        .library()
+        .run(move |write| shelve(write, &stale))
+        .unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::EditStale(_)));
+}
+
+/// 大书库：一页有上限，搜索结果接着翻不重不漏；同一个书号建两次只有一本。
+#[test]
+fn pages_are_bounded_and_creating_twice_makes_one_book() {
+    let library = Library::new();
+    library.run(move |write| {
+        for _ in 0..PAGE * 2 + 5 {
+            write
+                .execute(
+                    "INSERT INTO books (id, manuscript, title, state, touched_at)
+                     VALUES (?1, ?2, '同名的书', 'ready', 7)",
+                    [
+                        BookId::random().to_string(),
+                        ManuscriptId::random().to_string(),
+                    ],
+                )
+                .map_err(not_written)?;
+        }
+        Ok(())
+    });
+    for order in [BookOrder::Recent, BookOrder::Title] {
+        let mut after: Option<Cursor> = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let request = ReadBooks {
+                search: Some("同名".into()),
+                order,
+                after,
+                ..ReadBooks::default()
+            };
+            let mut db = library.shelf.library().read().unwrap();
+            let (found, _) = page(&mut db, &request).unwrap();
+            assert!(found.items.len() <= PAGE);
+            seen.extend(found.items.into_iter().map(|one| one.id));
+            after = found.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), PAGE * 2 + 5);
+    }
+
+    let request = create(
+        "新书",
+        &[(PersonId::random(), "某人", PersonRole::Translator)],
+    );
+    create_empty(&library.shelf, &request).unwrap();
+    create_empty(&library.shelf, &request).unwrap();
+    assert_eq!(library.search("新书"), ["新书"]);
+    let db = library.shelf.library().read().unwrap();
+    let detail = get(&db, request.book).unwrap();
+    assert_eq!(detail.summary.paragraphs, Some(0));
+    assert_eq!(detail.people.len(), 1);
+}

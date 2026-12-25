@@ -2,8 +2,9 @@ import type { Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
 /**
- * 正在读的那一行。窗口改了宽窄会重新折行，上面的段落换了内容会变高变矮，都把它放回原来的高度。
- * 有的浏览器自己会做一部分，做过了这里就不用再挪。
+ * 正在读的那一行。窗口改了宽窄会重新折行，上面的段落换了内容会变高变矮，提示和查找栏会把稿件往下推，
+ * 都把它放回原来的高度，在画出来以前就放好。有的浏览器自己也会做一部分，`editor.css` 里关掉了：
+ * 只由这里做，几种浏览器才一样。
  */
 export class ReadingLine {
   #at: { position: number; top: number } | undefined;
@@ -30,6 +31,8 @@ export class ReadingLine {
   ) {
     this.#sizes = new ResizeObserver(() => this.keep());
     this.#sizes.observe(view.dom);
+    // 稿件自己没有变高，上面却多了、少了东西。
+    this.#sizes.observe(document.body);
     addEventListener("scroll", this.#onScroll, { passive: true });
   }
 

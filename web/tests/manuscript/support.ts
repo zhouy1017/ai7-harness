@@ -33,6 +33,31 @@ export async function caret(
   await page.keyboard.press(where === "start" ? LINE_START : LINE_END);
 }
 
+/** 机器慢这么多倍。 */
+export async function slowDown(page: Page, rate: number): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+}
+
+/**
+ * 等整整一帧画完。量位置以前要等它：量一下就会当场折行，而编辑器把正在读的那一行放回去，是在画出来
+ * 以前的那一刻。机器慢时几百毫秒没有一帧，抢在中间量到的，是谁也看不见的样子。
+ */
+export const painted = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      ),
+  );
+
+/** 改窗口宽窄，等页面照新的画出来。 */
+export async function resize(page: Page, width: number): Promise<void> {
+  await page.setViewportSize({ width, height: 720 });
+  await page.waitForFunction((width) => innerWidth === width, width);
+  await painted(page);
+}
+
 /** 光标往右走几个字。 */
 export async function right(page: Page, times: number, shift = false) {
   for (let nth = 0; nth < times; nth += 1) {
