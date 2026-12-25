@@ -4,4 +4,8 @@ import type { ParagraphId } from "./ParagraphId";
 /**
  * 把一段里 `start..end` 的文字换成 `text`。位置按 UTF-16 码元数。
  */
-export type TextChange = { paragraph: ParagraphId, start: number, end: number, text: string, };
+export type TextChange = { paragraph: ParagraphId, start: number, end: number, text: string, 
+/**
+ * 正好停在 `start` 的注号和图片，新字写在它们前面。`false` 就写在后面。
+ */
+before_anchors: boolean, };

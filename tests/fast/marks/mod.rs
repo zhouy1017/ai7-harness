@@ -255,6 +255,7 @@ fn marks_follow_an_edit_and_can_be_put_back() {
             start,
             end,
             text: text.into(),
+            before_anchors: false,
         })
     };
     let edit = CommitEdit {
@@ -585,6 +586,7 @@ fn the_other_suggestion_for_the_same_words_is_in_conflict() {
             start: 0,
             end: 2,
             text: "冬天".into(),
+            before_anchors: false,
         })],
     };
     let steps = fixture

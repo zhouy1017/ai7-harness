@@ -136,7 +136,7 @@ def measure(program, maker, folder, book):
     for number in range(SAVES):
         # 分散在全书各处，每次加一个字。
         target = paragraphs[number * len(paragraphs) // SAVES]["id"]
-        change = {"kind": "text", "paragraph": target, "start": 0, "end": 0, "text": "字"}
+        change = {"kind": "text", "paragraph": target, "start": 0, "end": 0, "text": "字", "before_anchors": False}
         op = {"name": "manuscript.commit_edit", "params": {"manuscript": manuscript, "base": version, "intent": str(uuid.uuid4()), "changes": [change]}}
         outcome, taken, _ = service.call({"mode": "write", "op": op, "write_id": str(uuid.uuid4())})
         version = outcome["receipt"]["changed"][0]["version"]

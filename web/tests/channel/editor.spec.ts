@@ -269,6 +269,7 @@ test.describe("别处也在改", () => {
             start: 0,
             end: 0,
             text: "别处",
+            before_anchors: false,
           },
         ],
       });

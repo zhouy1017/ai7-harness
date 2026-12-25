@@ -251,12 +251,13 @@ export class Editor {
     if (this.#pending.length === 0) return;
     const changes = this.#pending
       .filter(({ text, removed }) => text !== removed)
-      .map(({ paragraph, start, end, text }) => ({
+      .map(({ paragraph, start, end, text, before_anchors }) => ({
         kind: "text" as const,
         paragraph,
         start,
         end,
         text,
+        before_anchors,
       }));
     this.#pending = [];
     if (changes.length > 0) this.#events.onEdit(changes);

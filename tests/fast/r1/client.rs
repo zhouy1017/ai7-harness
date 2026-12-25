@@ -303,6 +303,7 @@ impl Client {
                 start: 0,
                 end: 0,
                 text: text.into(),
+                before_anchors: false,
             })],
         });
         let write_id = WriteId::random();

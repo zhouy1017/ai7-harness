@@ -722,6 +722,7 @@ fn a_window_brings_the_chapters_and_what_sits_between_the_words() {
             start: 0,
             end: 2,
             text: "吉吉吉".into(),
+            before_anchors: false,
         })],
     };
     submit!(&fixture.book, WriteId::random(), edit, edit::commit_edit).unwrap();

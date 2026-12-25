@@ -130,6 +130,7 @@ fn marks_are_read_within_budget_and_reading_does_not_hold_writing() {
                                     start: 0,
                                     end: 0,
                                     text: "甲".into(),
+                                    before_anchors: false,
                                 })],
                             };
                             // 和服务一样：标记跟着改，记进这一步，都在一次写入里。
