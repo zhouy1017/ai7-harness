@@ -267,6 +267,13 @@ async fn every_recipe_runs_and_a_rerun_sends_nothing() {
         .unwrap();
     let pool = fs::read_to_string(bench.work().join("pool.json")).unwrap();
     assert!(!pool.contains("read-c"), "给裁判的东西不带出处");
+    // 两处矛盾的要把另一段也给裁判，单看一段判不了。
+    let entries: Vec<Value> = serde_json::from_str(&pool).unwrap();
+    let texts: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| e["other_text"].as_str())
+        .collect();
+    assert!(texts.contains(&"他知到自己三十岁。"), "{texts:?}");
     let (plan, channel) = (bench.at("plan.json"), bench.at("channel.json"));
     let pool_path = bench.work().join("pool.json");
     bench

@@ -441,7 +441,10 @@ fn known(
             PoolEntry {
                 id,
                 paragraph_text: paragraph(item),
+                other_text: String::new(),
                 quote: item.changed.clone(),
+                // 埋错的改法就是答案，写出来等于告诉裁判。
+                replacement: String::new(),
                 category: String::new(),
                 known: against.map(described),
             },

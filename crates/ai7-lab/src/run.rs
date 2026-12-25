@@ -243,6 +243,7 @@ impl Book<'_> {
                 String::new()
             },
             quote: raw.quote.clone(),
+            replacement: raw.replacement.clone().unwrap_or_default(),
         };
         finding.make_id();
         Some(finding)
@@ -824,7 +825,12 @@ pub async fn run_once(
 pub struct PoolEntry {
     pub id: String,
     pub paragraph_text: String,
+    /// 说的是两处矛盾时，另一处所在的整段；只看一段判不了。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub other_text: String,
     pub quote: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub replacement: String,
     pub category: String,
     /// 配到了埋错，问“是不是这处”。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -854,9 +860,21 @@ pub async fn judge(engine: &mut Engine, pool: &[PoolEntry]) -> Result<Judgments>
                     .known
                     .as_ref()
                     .map_or(String::new(), |known| format!("已知的错：{known}\n"));
+                let line = |name: &str, text: &str| {
+                    if text.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{name}：{text}\n")
+                    }
+                };
                 format!(
-                    "编号：{}\n原文段落：{}\n意见指向：{}（类别 {}）\n{known}\n",
-                    one.id, one.paragraph_text, one.quote, one.category
+                    "编号：{}\n原文段落：{}\n{}意见指向：{}（类别 {}）\n{}{known}\n",
+                    one.id,
+                    one.paragraph_text,
+                    line("与之矛盾的另一段", &one.other_text),
+                    one.quote,
+                    one.category,
+                    line("建议改为", &one.replacement),
                 )
             })
             .collect();

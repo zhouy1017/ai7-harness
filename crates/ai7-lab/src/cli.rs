@@ -444,13 +444,20 @@ pub(crate) fn described(item: &crate::materials::Item) -> String {
 fn entry(materials: &Materials, id: String, finding: &Finding, known: Option<String>) -> PoolEntry {
     let key = (finding.book.clone(), finding.variant.clone());
     let paragraphs = materials.books.get(&key);
+    let text = |at: usize| {
+        let found = paragraphs.and_then(|p| p.get(at));
+        found.cloned().unwrap_or_default()
+    };
+    let other = finding.other.map(|(at, _, _)| at);
     PoolEntry {
         id,
-        paragraph_text: paragraphs
-            .and_then(|p| p.get(finding.paragraph))
-            .cloned()
+        paragraph_text: text(finding.paragraph),
+        other_text: other
+            .filter(|at| *at != finding.paragraph)
+            .map(text)
             .unwrap_or_default(),
         quote: finding.quote.clone(),
+        replacement: finding.replacement.clone(),
         category: finding.category.clone(),
         known,
     }
