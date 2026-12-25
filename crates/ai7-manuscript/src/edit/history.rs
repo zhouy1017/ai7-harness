@@ -34,8 +34,9 @@ const LOG: &str = "SELECT seq, coalesce(intent, id), kind, undoes, at, text_vers
      FROM edits WHERE manuscript = ?1 ORDER BY seq DESC";
 const NEWEST: &str = "SELECT coalesce(intent, id), kind, text_version, marks_version
      FROM edits WHERE manuscript = ?1 ORDER BY seq DESC LIMIT 1";
+// 合并备份带来的恢复是在别的电脑上做的，版本号写的是 0，不是这个库的界。
 const RESTORED: &str = "SELECT text_version, marks_version FROM restores
-     WHERE manuscript = ?1 ORDER BY seq DESC LIMIT 1";
+     WHERE manuscript = ?1 AND text_version > 0 ORDER BY seq DESC LIMIT 1";
 const STEP: &str = "SELECT kind, undoes, at FROM (
          SELECT kind, undoes, at, seq FROM edits WHERE intent = ?1
          UNION ALL
@@ -172,7 +173,7 @@ fn last_is(
     )
 }
 
-/// 最近一次恢复旧版时，正文和标记各是第几版。
+/// 最近一次在这个库里恢复旧版时，正文和标记各是第几版。
 fn restored(
     connection: &Connection,
     manuscript: ManuscriptId,

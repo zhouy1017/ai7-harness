@@ -952,7 +952,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx export:: && cargo test --locked -p ai7-tests --test fast word_export::",
       "card_path": "tasks/cards/T-203.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-204",
@@ -1001,7 +1001,8 @@
         "web/tests/channel/editor.spec.ts",
         "web/tests/framework/framework.spec.ts",
         "web/tests/manuscript/drafts.spec.ts",
-        "web/tests/shell/pages.spec.ts"
+        "web/tests/shell/pages.spec.ts",
+        "web/tests/shell/service.spec.ts"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-4",
@@ -1048,7 +1049,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript books:: && cargo test --locked -p ai7-tests --test fast restore:: && pnpm --dir web exec playwright test --project=chromium tests/library",
       "card_path": "tasks/cards/T-206.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-207",
@@ -1130,7 +1131,9 @@
         "tests/desktop/**",
         "docs/0.9/trials/r2-word-wps.md",
         "web/src/pages/delivery/**",
-        "web/src/pages/library/**"
+        "web/src/pages/library/**",
+        "crates/ai7-marks/**",
+        "crates/ai7-store/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R2",

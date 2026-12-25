@@ -49,6 +49,10 @@ pub struct DataDir {
     low_water: u64,
     /// 同时只换一处：标记和 `incoming/` 都只有一份。
     switching: Mutex<()>,
+    /// 同时只写一个备份包：临时目录和 `.part` 都只有一份。
+    pub(crate) backing_up: Mutex<()>,
+    /// 恢复、合并、备份、清理来历同时只做一件，见 [`crate::restore::exclusive`]。
+    pub(crate) reworking: Mutex<()>,
 }
 
 /// 另一个服务正在用这个数据目录，或者目录建不出来。
@@ -79,6 +83,8 @@ impl DataDir {
                     lock,
                     low_water: LOW_WATER,
                     switching: Mutex::default(),
+                    backing_up: Mutex::default(),
+                    reworking: Mutex::default(),
                 };
                 switch::resume(path).map_err(DataDirError::Io)?;
                 Ok(held)
