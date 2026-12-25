@@ -1,3 +1,4 @@
+use super::marked;
 use ai7_docx::{
     import::{self, ImportHow as How, ImportWhat as What, RevisionChoice},
     model::{Anchor, Laid, Part, RevisionKind, View},
@@ -220,7 +221,7 @@ fn revisions_become_suggestions_or_go_into_the_text() {
     assert_eq!(found, strings(&want["clean"]));
     assert!(clean.suggestions.is_empty() && clean.comments.is_empty());
 
-    let marked = preview.manuscript(RevisionChoice::AsMarks);
+    let marked = marked(&preview);
     // 底稿是一处也不采纳的样子；整段插入的先留一个空段，接受建议才有字。
     let found: Vec<_> = body(&marked.paragraphs)
         .iter()
@@ -274,7 +275,7 @@ fn revisions_become_suggestions_or_go_into_the_text() {
 #[test]
 fn a_point_comment_hangs_on_the_next_character() {
     let preview = open("point-comment.docx").unwrap();
-    let marked = preview.manuscript(RevisionChoice::AsMarks);
+    let marked = marked(&preview);
     let one = &marked.comments[0];
     assert_eq!((one.start, one.end, &*one.quote), (5, 6, "。"));
 }
@@ -380,7 +381,7 @@ fn comments_this_machine_exported_are_recognised() {
     ];
     preview.mark_own(&ledger, digest);
     assert_eq!(preview.summary(import_id()).own_comments, 2);
-    let marked = preview.manuscript(RevisionChoice::AsMarks);
+    let marked = marked(&preview);
     let own: Vec<_> = marked
         .comments
         .iter()
