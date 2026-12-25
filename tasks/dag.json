@@ -616,7 +616,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model send:: && cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-model cli::",
       "card_path": "tasks/cards/T-300.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-301",
@@ -664,7 +664,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-302.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-303",
