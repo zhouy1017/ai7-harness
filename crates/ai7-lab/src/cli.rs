@@ -17,30 +17,30 @@ use serde::Deserialize;
 use crate::{
     Error, Result,
     engine::{Channel, Engine, FileJournal},
-    fields,
     ledger::FileLedger,
     materials::{Materials, read_paragraphs},
     recipe, repeats,
     report::{self, Plan, RunResult, Sides},
     run::{self, Extras, PoolEntry},
-    score::{Judgments, score},
+    score::{Finding, Judgments, candidate, score},
     update,
 };
 
 const USAGE: &str = "子命令：
   recipes                       列出配方
-  run      --recipe --group --plan --list --manuscripts --work --out [--repeats 3] [--rules] [--skills] [通道]
-  report   --result --list --manuscripts --out [--judgments]
-  compare  --pair a.json,b.json（可多次） --list --manuscripts --out [--judgments]
-  pool     --result（可多次） --list --manuscripts --work
+  materials --manuscripts        核对素材目录，打印读到多少条
+  run      --recipe --group --plan --manuscripts --work --out [--repeats 3] [--rules] [--skills] [通道]
+  report   --result --manuscripts --out [--judgments]
+  compare  --pair a.json,b.json（可多次） --manuscripts --out [--judgments]
+  pool     --result（可多次） --manuscripts --work [--judgments]
   judge    --pool --plan --work [通道]
-  update   --group --plan --old --new --conclusions --expected --work --out [通道]
+  update   --group --plan --old --new --expected 编号.expected.json --work --out [通道]
   repeats  --work --out
   report-check 目录 [--corpus 目录（可多次）]
 分支因同错停下后，修好原因可加 --resume-stopped 继续；发过的键照旧不重发。
 通道：默认回放，用 --replay 录制.json（可多次）和 --model；
       真实调用要 --real --channel 配置.json，且工作目录里有授权标记 real-calls.authorized（内容是计划指纹）。
---work 必须在 .runtime/ 下面。";
+--manuscripts 是 T-302 的 tool.py build 写出的目录。--work 必须在 .runtime/ 下面。";
 
 struct Args {
     values: BTreeMap<String, Vec<String>>,
@@ -109,7 +109,7 @@ impl Args {
     }
 
     fn materials(&self) -> Result<Materials> {
-        Materials::load(&self.path("list")?, &self.path("manuscripts")?)
+        Materials::load(&self.path("manuscripts")?)
     }
 }
 
@@ -368,36 +368,17 @@ async fn run_command(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// 把几次试验里没配上的发现混在一起、去掉出处，写到工作目录里给裁判。
+/// 把几次试验里要裁判的东西混在一起、去掉出处，写到工作目录里：
+/// 每一对（发现, 埋错）问“是不是这处”，没配上的问“算什么”。判过的不再问。
 fn pool_command(args: &Args) -> Result<()> {
     let materials = args.materials()?;
-    let mut entries = BTreeMap::new();
     let said = judgments(args)?;
+    let mut entries = BTreeMap::new();
     for path in args.all("result") {
         let result = RunResult::read(Path::new(path))?;
         for one in &result.repeats {
             let scored = score(&materials.items, &one.findings, &said);
-            let pending: Vec<&str> = scored.pending.iter().map(|f| f.id.as_str()).collect();
-            for finding in &one.findings {
-                let known = (!pending.contains(&finding.id.as_str()))
-                    .then(|| {
-                        materials.items.iter().find(|item| {
-                            !item.trap
-                                && !score(
-                                    std::slice::from_ref(item),
-                                    std::slice::from_ref(finding),
-                                    &said,
-                                )
-                                .hits
-                                .is_empty()
-                        })
-                    })
-                    .flatten()
-                    .map(|item| format!("“{}”被改成了“{}”", item.original, item.changed));
-                // 只配到陷阱的不用判。
-                if known.is_none() && !pending.contains(&finding.id.as_str()) {
-                    continue;
-                }
+            let mut add = |id: String, finding: &Finding, known: Option<String>| {
                 let key = (finding.book.clone(), finding.variant.clone());
                 let text = materials
                     .books
@@ -406,21 +387,62 @@ fn pool_command(args: &Args) -> Result<()> {
                     .cloned()
                     .unwrap_or_default();
                 entries.insert(
-                    finding.id.clone(),
+                    id.clone(),
                     PoolEntry {
-                        id: finding.id.clone(),
+                        id,
                         paragraph_text: text,
                         quote: finding.quote.clone(),
                         category: finding.category.clone(),
                         known,
                     },
                 );
+            };
+            for finding in &one.findings {
+                for (_, item) in scored.candidates.iter().filter(|(f, _)| *f == finding.id) {
+                    let id = candidate(&finding.id, item);
+                    let Some(item) = materials.items.iter().find(|i| i.id == *item) else {
+                        continue;
+                    };
+                    if !said.contains_key(&id) {
+                        let known = format!(
+                            "“{}”被改成了“{}”。{}",
+                            item.original, item.changed, item.expected
+                        );
+                        add(id, finding, Some(known));
+                    }
+                }
+            }
+            for finding in &scored.pending {
+                if !said.contains_key(&format!("pool:{}", finding.id)) {
+                    add(finding.id.clone(), finding, None);
+                }
             }
         }
     }
-    // 编号是摘要，按它排就打乱了先后。
+    // 编号是摘要打头，按它排就打乱了先后。
     let pool: Vec<PoolEntry> = entries.into_values().collect();
     report::save(&args.work()?.join("pool.json"), &pool)
+}
+
+fn materials_command(args: &Args) -> Result<()> {
+    let materials = args.materials()?;
+    let count = |trap: bool| {
+        materials
+            .items
+            .iter()
+            .filter(|i| i.trap == trap)
+            .map(|i| &i.id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    let cross = materials.items.iter().filter(|i| i.cross).count();
+    println!(
+        "稿件 {} 份，埋错 {} 条（跨章 {cross}），陷阱 {} 条",
+        materials.books.len(),
+        count(false),
+        count(true)
+    );
+    Ok(())
 }
 
 async fn judge_command(args: &Args) -> Result<()> {
@@ -451,22 +473,13 @@ async fn update_command(args: &Args) -> Result<()> {
     }
     let old = read_paragraphs(&args.path("old")?)?;
     let new = read_paragraphs(&args.path("new")?)?;
-    let read =
-        |name| fs::read_to_string(args.path(name)?).map_err(|error| Error::io("读旧结论", &error));
-    let conclusions = update::parse_conclusions(&read("conclusions")?)?;
-    let expected: BTreeMap<String, String> = read("expected")?
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter_map(|v| {
-            Some((
-                v[fields::ID].as_str()?.to_owned(),
-                v[fields::EXPECTED].as_str()?.to_owned(),
-            ))
-        })
+    let written = fs::read_to_string(args.path("expected")?)
+        .map_err(|error| Error::io("读旧结论", &error))?;
+    let conclusions = update::parse_conclusions(&written)?;
+    let expected: BTreeMap<&str, &str> = conclusions
+        .iter()
+        .map(|c| (c.id.as_str(), c.expect.as_str()))
         .collect();
-    if conclusions.iter().any(|c| !expected.contains_key(&c.id)) {
-        return Err(usage("每条旧结论都要在 --expected 里写应当怎样判"));
-    }
     // 两种问法都在计划里才开始，免得发了一半才发现。
     for name in ["update-reread", "update-changes"] {
         planned(&plan, name)?;
@@ -483,7 +496,8 @@ async fn update_command(args: &Args) -> Result<()> {
         let recipe = recipe::find(name)?;
         let mut engine = engine(args, &plan, &work, group, recipe.version)?;
         pin_group(&work, &format!("{group}.{name}"), name, &engine)?;
-        let got = update::update_once(&mut engine, &recipe, &conclusions, &old, &new).await?;
+        let (got, gap) =
+            update::update_once(&mut engine, &recipe, &conclusions, &old, &new).await?;
         levels.push(level(&engine, None));
         first_call_at = engine.ledger.first_call_at();
         let mut push = |what: &str, value: serde_json::Value, basis: String| {
@@ -494,7 +508,7 @@ async fn update_command(args: &Args) -> Result<()> {
         };
         let listed = |wrong: &dyn Fn(&str, &str) -> bool| -> Vec<String> {
             got.iter()
-                .filter(|(id, said)| wrong(&expected[*id], said))
+                .filter(|(id, said)| wrong(expected[id.as_str()], said))
                 .map(|(id, _)| id.clone())
                 .collect()
         };
@@ -505,6 +519,8 @@ async fn update_command(args: &Args) -> Result<()> {
         push("漏掉的变化", missed.len().into(), basis.clone());
         push("误改的旧结论", spoiled.len().into(), basis.clone());
         push("依据不足", unsure.len().into(), basis.clone());
+        let retried = "重问一次仍坏才记".to_owned();
+        push("格式坏记缺口数", u64::from(gap).into(), retried);
         let insufficient = got.values().filter(|said| **said == "依据不足").count();
         push(
             "建议重新通读",
@@ -600,6 +616,7 @@ async fn dispatch(words: Vec<String>) -> Result<()> {
             report::save(&args.path("out")?.join(name), &report)
         }
         "pool" => pool_command(&args),
+        "materials" => materials_command(&args),
         "judge" => judge_command(&args).await,
         "update" => update_command(&args).await,
         "repeats" => {

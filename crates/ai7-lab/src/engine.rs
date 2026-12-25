@@ -223,7 +223,7 @@ impl Engine {
         }
     }
 
-    fn result_key(&self, job: &Job) -> String {
+    fn result_key(&self, job: &Job, again: u32) -> String {
         digest(
             &json!([
                 self.group,
@@ -239,6 +239,7 @@ impl Engine {
                 job.skills,
                 self.recipe_version,
                 job.vote,
+                again,
             ])
             .to_string(),
         )
@@ -282,7 +283,32 @@ impl Engine {
     }
 
     pub async fn call(&mut self, job: &Job) -> Result<Reply> {
-        let result_key = self.result_key(job);
+        self.call_nth(job, 0).await
+    }
+
+    /// 回执完整成功、只是格式坏的，原样重问一次（ADR 0020 第 12 条）。重问是一次新的登记，
+    /// 重启后靠登记认得出问过了，不会再多问。第二个值为假表示两次都坏，记缺口。
+    /// 截断、断线、结果不明的不走这条路。
+    pub async fn call_checked(
+        &mut self,
+        job: &Job,
+        readable: impl Fn(&str) -> bool,
+    ) -> Result<(Reply, bool)> {
+        let good = |reply: &Reply| match reply {
+            Reply::Text(text) | Reply::Reused(text) => readable(text),
+            _ => true,
+        };
+        let first = self.call_nth(job, 0).await?;
+        if good(&first) {
+            return Ok((first, true));
+        }
+        let second = self.call_nth(job, 1).await?;
+        let fine = good(&second);
+        Ok((second, fine))
+    }
+
+    async fn call_nth(&mut self, job: &Job, again: u32) -> Result<Reply> {
+        let result_key = self.result_key(job, again);
         self.keys.insert(result_key.clone());
         if let Some(reply) = self.earlier(&result_key) {
             let what = match reply {

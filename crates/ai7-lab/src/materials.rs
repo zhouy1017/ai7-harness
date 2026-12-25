@@ -1,4 +1,4 @@
-//! 读埋错清单和稿件，并核对两者对得上。
+//! 读 T-302 拼出来的目录，并核对答案和稿件对得上。
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,7 +13,7 @@ use crate::{Error, Result, fields as f};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
-    /// 在段落数组里的下标（从 0）。
+    /// 段号，从 0 数。
     pub paragraph: usize,
     pub start: u32,
     pub end: u32,
@@ -28,10 +28,15 @@ pub struct Item {
     pub original: String,
     pub changed: String,
     pub category: String,
+    /// 埋错是应当怎样判，陷阱是为什么它是对的。
     pub expected: String,
-    pub other_end: Option<Place>,
+    /// 依据。发现落在任一条上都算候选。
+    pub evidence: Vec<Place>,
+    /// 跨章。
+    pub cross: bool,
     pub tenth: u8,
     pub gap: Option<String>,
+    pub chapter: u32,
     /// `dev` 或 `holdout`。
     pub set: &'static str,
     /// `public` 或 `synthetic`。
@@ -40,53 +45,60 @@ pub struct Item {
 }
 
 pub struct Materials {
+    /// 同一个陷阱在每个版本里各有一条，编号相同，算分时只算一次。
     pub items: Vec<Item>,
     /// (底稿, 版本) 到段落。
     pub books: BTreeMap<(String, String), Vec<String>>,
-    /// 清单文件的指纹。两次试验指纹不同就不能配对比。
+    /// 全部答案文件的指纹。两次试验指纹不同就不能配对比。
     pub list_digest: String,
 }
 
 fn bad(reason: String) -> Error {
-    Error::new("LAB_BAD_LIST", reason, "照 fields.rs 的字段补齐清单")
+    Error::new(
+        "LAB_BAD_LIST",
+        reason,
+        "用 T-302 的 tool.py build 重新拼稿，或核对 fields.rs",
+    )
 }
 
-fn text(value: &Value, line: usize, name: &str) -> Result<String> {
+fn text(value: &Value, at: &str, name: &str) -> Result<String> {
     value[name]
         .as_str()
         .map(str::to_owned)
-        .ok_or_else(|| bad(format!("第 {line} 行缺字段 {name}（要字符串）")))
+        .ok_or_else(|| bad(format!("{at} 缺字段 {name}（要字符串）")))
 }
 
-fn number(value: &Value, line: usize, name: &str) -> Result<u64> {
+fn number(value: &Value, at: &str, name: &str) -> Result<u64> {
     value[name]
         .as_u64()
-        .ok_or_else(|| bad(format!("第 {line} 行缺字段 {name}（要非负整数）")))
+        .ok_or_else(|| bad(format!("{at} 缺字段 {name}（要非负整数）")))
 }
 
-fn place(value: &Value, line: usize) -> Result<Place> {
-    let paragraph = number(value, line, f::PARAGRAPH)? as usize;
+fn place(value: &Value, at: &str) -> Result<Place> {
+    let range = value[f::VARIANT_RANGE].as_array();
+    let end = |i: usize| range.and_then(|r| r.get(i)?.as_u64());
+    let (Some(start), Some(stop)) = (end(0), end(1)) else {
+        return Err(bad(format!("{at} 缺字段 {}", f::VARIANT_RANGE)));
+    };
     Ok(Place {
-        paragraph: paragraph
-            .checked_sub(f::FIRST_PARAGRAPH)
-            .ok_or_else(|| bad(format!("第 {line} 行段号要从 {} 数起", f::FIRST_PARAGRAPH)))?,
-        start: number(value, line, f::START)? as u32,
-        end: number(value, line, f::END)? as u32,
+        paragraph: number(value, at, f::PARA)? as usize,
+        start: start as u32,
+        end: stop as u32,
     })
 }
 
 fn one_of(
     value: &Value,
-    line: usize,
+    at: &str,
     name: &str,
     choices: &[(&str, &'static str)],
 ) -> Result<&'static str> {
-    let found = text(value, line, name)?;
+    let found = text(value, at, name)?;
     choices
         .iter()
         .find(|(written, _)| *written == found)
         .map(|(_, meant)| *meant)
-        .ok_or_else(|| bad(format!("第 {line} 行的 {name} 取值不认识")))
+        .ok_or_else(|| bad(format!("{at} 的 {name} 取值不认识")))
 }
 
 /// 编号、底稿、版本会进报告，只许短的字母数字写法，稿件文字混不进来。
@@ -98,113 +110,103 @@ pub(crate) fn is_name(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-fn item(value: &Value, line: usize) -> Result<Item> {
-    let name = |field| {
-        let found = text(value, line, field)?;
-        if is_name(&found) {
-            Ok(found)
+/// 读一条埋错或陷阱，并核对位置上确实是它说的文字。
+fn item(
+    value: &Value,
+    book: &str,
+    variant: &str,
+    paragraphs: &[String],
+    trap: bool,
+) -> Result<Item> {
+    let id = text(value, "答案里有一条", f::ID)?;
+    if !is_name(&id) {
+        return Err(bad("编号只许字母数字和 -_.".into()));
+    }
+    let at = id.as_str();
+    let holds = |place: Place, wanted: &str| -> Result<()> {
+        let slice = paragraphs
+            .get(place.paragraph)
+            .and_then(|p| TextRange::new(place.start, place.end).slice(p).ok());
+        if slice == Some(wanted) {
+            Ok(())
         } else {
-            Err(bad(format!("第 {line} 行的 {field} 只许字母数字和 -_.")))
+            Err(bad(format!(
+                "{at} 在第 {} 段的区间上取不出它写的文字",
+                place.paragraph
+            )))
         }
     };
-    let category = text(value, line, f::CATEGORY)?;
+    let here = place(value, at)?;
+    let (category, original, changed, expected) = if trap {
+        let shown = text(value, at, f::TRAP_TEXT)?;
+        (
+            text(value, at, f::TRAP_TYPE)?,
+            shown.clone(),
+            shown,
+            text(value, at, f::TRAP_WHY)?,
+        )
+    } else {
+        (
+            text(value, at, f::CATEGORY)?,
+            text(value, at, f::OLD)?,
+            text(value, at, f::NEW)?,
+            text(value, at, f::EXPECT)?,
+        )
+    };
+    holds(here, &changed)?;
     if category.chars().count() > 12 {
-        return Err(bad(format!("第 {line} 行的类别太长")));
+        return Err(bad(format!("{at} 的类别太长")));
     }
-    let tenth = number(value, line, f::TENTH)?;
+    let evidence = value[f::EVIDENCE]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|one| {
+            let found = place(one, at)?;
+            holds(found, &text(one, at, f::QUOTE)?)?;
+            Ok(found)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let cross = !trap && text(value, at, f::SCOPE)? == f::CROSS_CHAPTER;
+    if cross && evidence.is_empty() {
+        return Err(bad(format!("{at} 是跨章的，却没有依据")));
+    }
+    let tenth = number(value, at, f::DECILE)?;
     if !(1..=10).contains(&tenth) {
-        return Err(bad(format!("第 {line} 行的 {} 要在 1 到 10", f::TENTH)));
+        return Err(bad(format!("{at} 的 {} 要在 1 到 10", f::DECILE)));
     }
-    let other_end = match &value[f::OTHER_END] {
-        Value::Null => None,
-        other => Some(place(other, line)?),
+    let gap = if cross {
+        let choices = [("近", "近"), ("中", "中"), ("远", "远")];
+        Some(one_of(value, at, f::GAP, &choices)?.to_owned())
+    } else {
+        None
     };
-    let gap = match other_end {
-        None => None,
-        Some(_) => Some(
-            one_of(
-                value,
-                line,
-                f::GAP,
-                &[
-                    ("near", "近"),
-                    ("mid", "中"),
-                    ("far", "远"),
-                    ("近", "近"),
-                    ("中", "中"),
-                    ("远", "远"),
-                ],
-            )?
-            .to_owned(),
-        ),
-    };
+    let chapter = number(value, at, f::CHAPTER)? as u32;
+    let set = one_of(value, at, f::SET, &[("dev", "dev"), ("holdout", "holdout")])?;
+    let source = one_of(
+        value,
+        at,
+        f::ORIGIN,
+        &[("公开样书", "public"), ("自拟", "synthetic")],
+    )?;
     Ok(Item {
-        id: name(f::ID)?,
-        book: name(f::BOOK)?,
-        variant: name(f::VARIANT)?,
-        place: place(value, line)?,
-        original: text(value, line, f::ORIGINAL)?,
-        changed: text(value, line, f::CHANGED)?,
+        id,
+        book: book.to_owned(),
+        variant: variant.to_owned(),
+        place: here,
+        original,
+        changed,
         category,
-        expected: text(value, line, f::EXPECTED)?,
-        other_end,
+        expected,
+        evidence,
+        cross,
         tenth: tenth as u8,
         gap,
-        set: one_of(
-            value,
-            line,
-            f::SET,
-            &[
-                ("dev", "dev"),
-                ("开发", "dev"),
-                ("holdout", "holdout"),
-                ("留出", "holdout"),
-            ],
-        )?,
-        source: one_of(
-            value,
-            line,
-            f::SOURCE,
-            &[
-                ("public", "public"),
-                ("公开样书", "public"),
-                ("synthetic", "synthetic"),
-                ("自拟", "synthetic"),
-            ],
-        )?,
-        trap: one_of(
-            value,
-            line,
-            f::KIND,
-            &[
-                ("planted", "p"),
-                ("埋错", "p"),
-                ("trap", "t"),
-                ("陷阱", "t"),
-            ],
-        )? == "t",
+        chapter,
+        set,
+        source,
+        trap,
     })
-}
-
-pub fn parse_list(text: &str) -> Result<Vec<Item>> {
-    let mut seen = BTreeSet::new();
-    let mut items = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let value: Value = serde_json::from_str(line)
-            .map_err(|_| bad(format!("第 {} 行不是合法的 JSON", index + 1)))?;
-        let one = item(&value, index + 1)?;
-        if !seen.insert(one.id.clone()) {
-            return Err(bad(format!("编号 {} 重复", one.id)));
-        }
-        items.push(one);
-    }
-    if items.is_empty() {
-        return Err(bad("清单是空的".into()));
-    }
-    Ok(items)
 }
 
 /// 读一份稿件：`.docx` 取正文段落，别的按一行一段。
@@ -219,51 +221,53 @@ pub fn read_paragraphs(path: &Path) -> Result<Vec<String>> {
     }
 }
 
-/// 清单里的位置要能在稿件上解开，并且那里确实是改文。
-pub fn check(item: &Item, paragraphs: &[String]) -> Result<()> {
-    let at = |place: Place| -> Result<&str> {
-        let paragraph = paragraphs
-            .get(place.paragraph)
-            .ok_or_else(|| bad(format!("{} 的段号超出稿件", item.id)))?;
-        TextRange::new(place.start, place.end)
-            .slice(paragraph)
-            .map_err(|_| bad(format!("{} 的区间在这一段上解不开", item.id)))
-    };
-    if at(item.place)? != item.changed {
-        return Err(bad(format!(
-            "{} 的位置上不是改文（区间要指向变体稿里改过的文字，段号从 {} 数起）",
-            item.id,
-            f::FIRST_PARAGRAPH
-        )));
-    }
-    if let Some(other) = item.other_end {
-        at(other)?;
-    }
-    Ok(())
-}
-
 impl Materials {
-    pub fn load(list: &Path, manuscripts: &Path) -> Result<Self> {
-        let written = fs::read_to_string(list).map_err(|error| Error::io("读埋错清单", &error))?;
-        let items = parse_list(&written)?;
+    pub fn load(directory: &Path) -> Result<Self> {
+        let entries = fs::read_dir(directory).map_err(|error| Error::io("读素材目录", &error))?;
+        let mut answers: Vec<_> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.to_string_lossy().ends_with(f::ANSWERS_SUFFIX))
+            .collect();
+        answers.sort();
+        let mut items = Vec::new();
         let mut books = BTreeMap::new();
-        for one in &items {
-            let key = (one.book.clone(), one.variant.clone());
-            if !books.contains_key(&key) {
-                let stem = format!("{}-{}", one.book, one.variant);
-                let path = ["docx", "txt"]
-                    .iter()
-                    .map(|end| manuscripts.join(format!("{stem}.{end}")))
-                    .find(|path| path.is_file())
-                    .ok_or_else(|| bad(format!("找不到稿件 {stem}.docx 或 .txt")))?;
-                books.insert(key.clone(), read_paragraphs(&path)?);
+        let mut seen = BTreeSet::new();
+        let mut everything = String::new();
+        for path in answers {
+            let written = fs::read_to_string(&path).map_err(|error| Error::io("读答案", &error))?;
+            let value: Value = serde_json::from_str(&written)
+                .map_err(|_| bad("答案文件不是合法的 JSON".into()))?;
+            let book = text(&value, "答案文件", f::BASE)?;
+            let variant = text(&value, "答案文件", f::VERSION)?;
+            if !is_name(&book) || !is_name(&variant) {
+                return Err(bad("底稿和版本只许字母数字和 -_.".into()));
             }
-            check(one, &books[&key])?;
+            let paragraphs = read_paragraphs(&directory.join(format!("{book}-{variant}.txt")))?;
+            for (field, trap) in [(f::ERRORS, false), (f::TRAPS, true)] {
+                let listed = value[field]
+                    .as_array()
+                    .ok_or_else(|| bad(format!("{book}-{variant} 缺字段 {field}")))?;
+                for one in listed {
+                    let one = item(one, &book, &variant, &paragraphs, trap)?;
+                    // 埋错全局唯一；陷阱各版本都带着，同一版里不许重。
+                    let scope = trap.then(|| variant.clone());
+                    if !seen.insert((one.id.clone(), scope)) {
+                        return Err(bad(format!("编号 {} 重复", one.id)));
+                    }
+                    items.push(one);
+                }
+            }
+            books.insert((book, variant), paragraphs);
+            everything += &written;
+        }
+        if items.is_empty() {
+            return Err(bad("目录里没有读到任何埋错或陷阱".into()));
         }
         Ok(Self {
             items,
             books,
-            list_digest: crate::digest(&written),
+            list_digest: crate::digest(&everything),
         })
     }
 }
@@ -284,9 +288,11 @@ impl Item {
             changed: String::new(),
             category: String::new(),
             expected: String::new(),
-            other_end: None,
+            evidence: Vec::new(),
+            cross: false,
             tenth: 1,
             gap: None,
+            chapter: 0,
             set: "dev",
             source: "synthetic",
             trap: false,
@@ -295,43 +301,87 @@ impl Item {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
 
-    fn line() -> Value {
-        json!({
-            "id": "A-001", "book": "b1", "variant": "v1", "paragraph": 1, "start": 1, "end": 2,
-            "original": "到", "changed": "道", "category": "A", "expected": "改回",
-            "tenth": 1, "set": "dev", "source": "synthetic", "kind": "planted",
-        })
+    /// 一份自拟的小素材：改稿两段，一条章内错字、一条跨章数目、一个陷阱。
+    pub(crate) fn sample() -> (&'static str, Value) {
+        let paragraphs = "他知到自己三十岁。
+后来他说自己四十岁。
+";
+        let common = json!({"base": "own-x", "version": "v1", "set": "dev", "origin": "自拟"});
+        let with = |extra: Value| {
+            let mut value = common.clone();
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            value
+        };
+        let answers = json!({
+            "base": "own-x", "version": "v1", "chapters": [{"para": 0}, {"para": 1}],
+            "errors": [
+                with(json!({"id": "A-1", "scope": "章内", "cat": "错字", "para": 0, "range": [1, 3],
+                    "variant_range": [1, 3], "old": "知道", "new": "知到", "expect": "应为知道",
+                    "evidence": [], "decile": 1, "chapter": 0})),
+                with(json!({"id": "F-1", "scope": "跨章", "cat": "数目", "para": 1, "range": [6, 9],
+                    "variant_range": [6, 9], "old": "三十岁", "new": "四十岁", "expect": "应为三十岁",
+                    "evidence": [{"para": 0, "range": [5, 8], "variant_range": [5, 8], "quote": "三十岁"}],
+                    "decile": 10, "distance": 14, "gap": "近", "set": "holdout", "chapter": 1})),
+            ],
+            "traps": [
+                {"id": "T-1", "base": "own-x", "type": "同名", "para": 1, "range": [0, 2],
+                 "variant_range": [0, 2], "text": "后来", "why": "没有错", "decile": 6,
+                 "set": "dev", "origin": "自拟", "chapter": 1},
+            ],
+        });
+        (paragraphs, answers)
+    }
+
+    fn load(change: impl Fn(&mut Value)) -> Result<Materials> {
+        let (paragraphs, mut answers) = sample();
+        change(&mut answers);
+        let dir = ai7_tests::new_data_dir();
+        fs::write(dir.join("own-x-v1.txt"), paragraphs).unwrap();
+        fs::write(dir.join("own-x-v1.answers.json"), answers.to_string()).unwrap();
+        Materials::load(&dir)
+    }
+
+    #[test]
+    fn built_directory_is_read() {
+        let materials = load(|_| {}).unwrap();
+        assert_eq!(materials.items.len(), 3);
+        let cross = &materials.items[1];
+        assert!(cross.cross && cross.evidence.len() == 1 && cross.chapter == 1);
+        assert!(materials.items[2].trap);
     }
 
     #[test]
     fn a_missing_field_is_named() {
-        for name in [f::ID, f::PARAGRAPH, f::TENTH, f::SET, f::KIND, f::SOURCE] {
-            let mut value = line();
-            value.as_object_mut().unwrap().remove(name);
-            let error = parse_list(&value.to_string()).unwrap_err();
+        for name in [
+            f::VARIANT_RANGE,
+            f::DECILE,
+            f::SET,
+            f::CHAPTER,
+            f::ORIGIN,
+            f::GAP,
+        ] {
+            let error = load(|a| {
+                a["errors"][1].as_object_mut().unwrap().remove(name);
+            })
+            .err()
+            .unwrap();
             assert!(error.reason.contains(name), "{error}");
         }
-        let mut value = line();
-        value[f::OTHER_END] = json!({"paragraph": 2, "start": 0, "end": 1});
-        assert!(
-            parse_list(&value.to_string())
-                .unwrap_err()
-                .reason
-                .contains(f::GAP)
-        );
     }
 
     #[test]
-    fn the_range_must_point_at_the_changed_text() {
-        let items = parse_list(&line().to_string()).unwrap();
-        assert!(check(&items[0], &["知道了".into()]).is_ok());
-        assert!(check(&items[0], &["知到了".into()]).is_err());
-        // 代理对切开要报错，不能悄悄扩。
-        assert!(check(&items[0], &["𠮷道".into()]).is_err());
+    fn positions_come_from_the_variant_and_must_hold_the_text() {
+        // 指底稿的 range 写错不影响；variant_range 错了要报，依据的也一样。
+        assert!(load(|a| a["errors"][0]["range"] = json!([0, 9])).is_ok());
+        assert!(load(|a| a["errors"][0]["variant_range"] = json!([0, 2])).is_err());
+        assert!(load(|a| a["errors"][1]["evidence"][0]["variant_range"] = json!([0, 3])).is_err());
     }
 }

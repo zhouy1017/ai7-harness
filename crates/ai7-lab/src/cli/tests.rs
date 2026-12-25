@@ -49,34 +49,11 @@ impl Bench {
         })
         .unwrap();
         let root = ai7_tests::new_data_dir();
-        let line = |id: &str, extra: Value| {
-            let mut value = json!({
-                "id": id, "book": "b", "variant": "v1", "category": "A", "expected": "改",
-                "tenth": 1, "set": "dev", "source": "synthetic", "kind": "planted",
-            });
-            value
-                .as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            value.to_string() + "\n"
-        };
+        let (paragraphs, answers) = crate::materials::tests::sample();
+        write(&root.join("books/own-x-v1.txt"), paragraphs);
         write(
-            &root.join("list.jsonl"),
-            &(line(
-                "A-1",
-                json!({"paragraph": 1, "start": 1, "end": 3, "original": "知道", "changed": "知到"}),
-            ) + &line(
-                "F-1",
-                json!({
-                    "paragraph": 2, "start": 6, "end": 9, "original": "三十岁", "changed": "四十岁",
-                    "category": "F", "tenth": 10, "gap": "near", "set": "holdout",
-                    "other_end": {"paragraph": 1, "start": 5, "end": 8},
-                }),
-            )),
-        );
-        write(
-            &root.join("books/b-v1.txt"),
-            "他知到自己三十岁。\n后来他说自己四十岁。\n",
+            &root.join("books/own-x-v1.answers.json"),
+            &answers.to_string(),
         );
         let recipes: Vec<String> = recipe::all().unwrap().into_iter().map(|r| r.id).collect();
         write(
@@ -122,14 +99,13 @@ impl Bench {
     async fn run(&self, recipe: &str, group: &str, real: bool) -> Result<()> {
         let paths = [
             self.at("plan.json"),
-            self.at("list.jsonl"),
             self.at("books"),
             self.at(".runtime/work"),
             self.at("out"),
             self.at("channel.json"),
             self.at("rules.jsonl"),
         ];
-        let [plan, list, books, work, out, channel, rules] = paths.each_ref().map(String::as_str);
+        let [plan, books, work, out, channel, rules] = paths.each_ref().map(String::as_str);
         let mut words = vec![
             "--recipe",
             recipe,
@@ -137,8 +113,6 @@ impl Bench {
             group,
             "--plan",
             plan,
-            "--list",
-            list,
             "--manuscripts",
             books,
             "--work",
@@ -208,7 +182,10 @@ async fn every_recipe_runs_and_a_rerun_sends_nothing() {
             assert!(!result.repeats[0].findings.is_empty(), "{id}");
         }
     }
-    assert_eq!(bench.result("score-yesno").repeats[0].scores["b.v1"], 100.0);
+    assert_eq!(
+        bench.result("score-yesno").repeats[0].scores["own-x.v1"],
+        100.0
+    );
     // 丙和分开问都要认出两端矛盾。
     for id in ["read-c", "cross-separate"] {
         let found = &bench.result(id).repeats[0].findings;
@@ -227,20 +204,11 @@ async fn every_recipe_runs_and_a_rerun_sends_nothing() {
         bench.work().join("result-read-a.json").display(),
         bench.work().join("result-read-b.json").display()
     );
-    let (list, books, out) = (bench.at("list.jsonl"), bench.at("books"), bench.at("out"));
+    let (books, out) = (bench.at("books"), bench.at("out"));
     bench
         .go(
             "compare",
-            &[
-                "--pair",
-                &pair,
-                "--list",
-                &list,
-                "--manuscripts",
-                &books,
-                "--out",
-                &out,
-            ],
+            &["--pair", &pair, "--manuscripts", &books, "--out", &out],
         )
         .await
         .unwrap();
@@ -262,8 +230,6 @@ async fn every_recipe_runs_and_a_rerun_sends_nothing() {
             &[
                 "--result",
                 &found.to_string_lossy(),
-                "--list",
-                &list,
                 "--manuscripts",
                 &books,
                 "--work",
@@ -314,26 +280,23 @@ async fn updating_by_changes_is_compared_with_rereading() {
         "他知道自己三十岁。\n后来他说自己四十岁。\n",
     );
     write(
-        &bench.root.join("c.jsonl"),
-        "{\"id\":\"C1\",\"text\":\"年龄一致\",\"paragraphs\":[2]}\n",
-    );
-    write(
-        &bench.root.join("e.jsonl"),
-        "{\"id\":\"C1\",\"expected\":\"修改\"}\n",
+        &bench.root.join("P2.expected.json"),
+        &json!({"conclusions": [
+            {"id": "C1", "text": "年龄一致", "old_paras": [1], "expect": "修改"},
+        ]})
+        .to_string(),
     );
     let paths = [
         "plan.json",
         "old.txt",
         "new.txt",
-        "c.jsonl",
-        "e.jsonl",
+        "P2.expected.json",
         ".runtime/work",
         "out",
         "channel.json",
     ]
     .map(|name| bench.at(name));
-    let [plan, old, new, conclusions, expected, work, out, channel] =
-        paths.each_ref().map(String::as_str);
+    let [plan, old, new, expected, work, out, channel] = paths.each_ref().map(String::as_str);
     bench
         .go(
             "update",
@@ -346,8 +309,6 @@ async fn updating_by_changes_is_compared_with_rereading() {
                 old,
                 "--new",
                 new,
-                "--conclusions",
-                conclusions,
                 "--expected",
                 expected,
                 "--work",
@@ -472,4 +433,55 @@ async fn a_client_that_dies_is_not_started_again() {
         Reply::Suspended
     );
     assert_eq!(fs::read_to_string(started).unwrap().lines().count(), 1);
+}
+
+/// 按给定顺序回应答，最后一个一直重复。
+/// 返回（第一次跑外发几次，记的缺口数，重启再跑外发几次）。
+async fn format_trial(replies: &'static [&'static str]) -> (usize, u64, usize) {
+    let mut bench = Bench::new();
+    bench.fake = Fake::start(MODEL, |n, _| {
+        Answer::Text(replies[(n - 1).min(replies.len() - 1)].to_owned())
+    })
+    .unwrap();
+    let channel = fs::read_to_string(bench.root.join("channel.json")).unwrap();
+    let mut channel: Value = serde_json::from_str(&channel).unwrap();
+    channel["endpoint"] = bench.fake.endpoint.clone().into();
+    write(&bench.root.join("channel.json"), &channel.to_string());
+    bench.authorize();
+    let paths =
+        ["plan.json", "books", ".runtime/work", "out", "channel.json"].map(|name| bench.at(name));
+    let [plan, books, work, out, channel] = paths.each_ref().map(String::as_str);
+    let words = [
+        "--recipe",
+        "read-a",
+        "--group",
+        "g",
+        "--plan",
+        plan,
+        "--manuscripts",
+        books,
+        "--work",
+        work,
+        "--out",
+        out,
+        "--repeats",
+        "1",
+        "--real",
+        "--channel",
+        channel,
+    ];
+    bench.go("run", &words).await.unwrap();
+    let first = bench.fake.count();
+    let gaps = bench.result("g").repeats[0].bad_format;
+    // 第二次是重新开账本，算重启。
+    bench.go("run", &words).await.unwrap();
+    assert_eq!(bench.result("g").repeats[0].bad_format, gaps, "缺口照记");
+    (first, gaps, bench.fake.count() - first)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_badly_formatted_answer_is_asked_once_more_and_only_once() {
+    let once = format_trial(&["不是那个格式", "{\"发现\":[]}"]).await;
+    assert_eq!(once, (2, 0, 0));
+    assert_eq!(format_trial(&["{\"别的\":1}"]).await, (2, 1, 0));
 }

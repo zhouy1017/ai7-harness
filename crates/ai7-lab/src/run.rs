@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::{
     Result,
     engine::{Engine, Job, Reply},
-    fields::{self, FIRST_PARAGRAPH},
+    fields::{self, SHOWN_FIRST},
     materials::Materials,
     recipe::{Recipe, Step, Unit, prompt},
     score::{Finding, Judgments},
@@ -118,7 +118,7 @@ pub fn chunks(paragraphs: &[String], size: usize) -> Vec<Range<usize>> {
 
 pub(crate) fn numbered(paragraphs: &[String], range: Range<usize>) -> String {
     range
-        .map(|i| format!("[{}] {}\n", i + FIRST_PARAGRAPH, paragraphs[i]))
+        .map(|i| format!("[{}] {}\n", i + SHOWN_FIRST, paragraphs[i]))
         .collect()
 }
 
@@ -130,7 +130,7 @@ struct Book<'a> {
 
 impl Book<'_> {
     fn locate(&self, shown: usize, quote: &str, new: Option<&str>) -> Option<(usize, u32, u32)> {
-        let index = shown.checked_sub(FIRST_PARAGRAPH)?;
+        let index = shown.checked_sub(SHOWN_FIRST)?;
         match ground_quote(self.paragraphs.get(index)?, quote, new) {
             Grounding::Found { range, .. } => Some((index, range.start, range.end)),
             // 不唯一、抄走样、没有：都不猜。
@@ -170,7 +170,7 @@ impl Book<'_> {
     /// 把一条发现写回模型看得懂的样子。
     fn show(&self, finding: &Finding) -> Value {
         serde_json::json!({
-            "段": finding.paragraph + FIRST_PARAGRAPH,
+            "段": finding.paragraph + SHOWN_FIRST,
             "引文": finding.quote,
             "处理": if finding.must_fix { "应改" } else { "提醒" },
             "类别": finding.category,
@@ -178,9 +178,27 @@ impl Book<'_> {
     }
 }
 
+/// 交稿里得有要的那一项，不然算格式坏。
+pub(crate) fn readable(text: &str, wanted: &str) -> bool {
+    let Some((from, to)) = text.find('{').zip(text.rfind('}')) else {
+        return false;
+    };
+    text.get(from..=to)
+        .and_then(|body| serde_json::from_str::<Value>(body).ok())
+        .is_some_and(|value| !value[wanted].is_null())
+        && parse(text).is_some()
+}
+
 /// 发一次并读懂。读不懂、没拿到都记数，返回 `None`。
-async fn ask(engine: &mut Engine, job: Job, out: &mut RunOutput) -> Result<Option<Answered>> {
-    let reply = engine.call(&job).await?;
+async fn ask(
+    engine: &mut Engine,
+    job: Job,
+    wanted: &str,
+    out: &mut RunOutput,
+) -> Result<Option<Answered>> {
+    let (reply, good) = engine
+        .call_checked(&job, |text| readable(text, wanted))
+        .await?;
     let (text, whole) = match reply {
         Reply::Text(text) | Reply::Reused(text) => (text, true),
         Reply::Truncated(text) => (text, false),
@@ -200,11 +218,15 @@ async fn ask(engine: &mut Engine, job: Job, out: &mut RunOutput) -> Result<Optio
     if !whole {
         *out.failed.entry("写到上限被截断".into()).or_default() += 1;
     }
-    let parsed = parse(&text);
-    if parsed.is_none() {
+    if !good {
         out.bad_format += 1;
+        *out.failed
+            .entry("格式坏，重问仍坏，记缺口".into())
+            .or_default() += 1;
+        return Ok(None);
     }
-    Ok(parsed)
+    // 截断的那一份可能读不全，能读出来就用。
+    Ok(parse(&text))
 }
 
 fn keep(book: &Book, raw: &[RawFinding], out: &mut RunOutput) -> Vec<Finding> {
@@ -311,7 +333,13 @@ async fn window_step(
             if step.carry && !handover.is_empty() {
                 one.upstream = Some(handover.clone());
             }
-            let Some(answered) = ask(engine, one, out).await? else {
+            // 建账那一步要的是记录和事实。
+            let wanted = if step.prompt == "build_ledger" {
+                "记录"
+            } else {
+                "发现"
+            };
+            let Some(answered) = ask(engine, one, wanted, out).await? else {
                 state.batches.push(Vec::new());
                 continue;
             };
@@ -356,7 +384,7 @@ async fn group_step(
                 vec![text],
             )?;
             // 合并没成就原样往上传，不许因此丢掉发现。
-            next.push(match ask(engine, one, out).await? {
+            next.push(match ask(engine, one, "发现", out).await? {
                 Some(answered) => keep(book, &answered.found, out),
                 None => held,
             });
@@ -403,14 +431,14 @@ async fn verify_step(
 ) -> Result<()> {
     // 两端都是段下标。
     let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    // 清单来源：跨章埋错和带依据的陷阱，每条依据各成一对。
     let mut others = Vec::new();
     if step.source == "list" {
         for item in &materials.items {
-            if item.book == book.book
-                && item.variant == book.variant
-                && let Some(other) = item.other_end
-            {
-                pairs.insert((item.place.paragraph, other.paragraph));
+            if item.book == book.book && item.variant == book.variant && (item.cross || item.trap) {
+                for other in &item.evidence {
+                    pairs.insert((item.place.paragraph, other.paragraph));
+                }
             }
         }
     } else {
@@ -441,7 +469,7 @@ async fn verify_step(
         if !step.separate {
             let text = format!("【第一处】\n{}【第二处】\n{}", ends[0], ends[1]);
             let one = job(step, format!("{tag}.p{i}"), text, ends.to_vec())?;
-            if let Some(answered) = ask(engine, one, out).await? {
+            if let Some(answered) = ask(engine, one, "发现", out).await? {
                 found.extend(keep(book, &answered.found, out));
             }
             continue;
@@ -455,7 +483,7 @@ async fn verify_step(
                 vec![passage.clone()],
             )?;
             sides.push(
-                ask(engine, one, out)
+                ask(engine, one, "事实", out)
                     .await?
                     .map_or(Vec::new(), |answered| answered.facts),
             );
@@ -518,7 +546,7 @@ async fn unsure_step(
             )?;
             asked += 1;
             one.vote = asked;
-            match ask(engine, one, out).await? {
+            match ask(engine, one, "发现", out).await? {
                 Some(answered) => yes += u32::from(!answered.found.is_empty()),
                 None => lost = true,
             }
@@ -570,7 +598,8 @@ pub async fn run_once(
                 Unit::Window if step.prompt.starts_with("score_") => {
                     let body = numbered(book.paragraphs, 0..book.paragraphs.len());
                     let one = job(step, tag, body.clone(), vec![body])?;
-                    if let Some(score) = ask(engine, one, out).await?.and_then(|a| mark(&a.marks)) {
+                    let answered = ask(engine, one, "评分", out).await?;
+                    if let Some(score) = answered.and_then(|a| mark(&a.marks)) {
                         out.scores
                             .insert(format!("{}.{}", book.book, book.variant), score);
                     }
@@ -591,7 +620,8 @@ pub async fn run_once(
                         state.notes.join("\n")
                     );
                     let one = job(step, tag, text.clone(), vec![text])?;
-                    if let Some(note) = ask(engine, one, out).await?.and_then(|a| a.note) {
+                    let answered = ask(engine, one, "记录", out).await?;
+                    if let Some(note) = answered.and_then(|a| a.note) {
                         state.notes.push(note.to_string());
                     }
                 }
@@ -655,7 +685,7 @@ pub async fn judge(engine: &mut Engine, pool: &[PoolEntry]) -> Result<Judgments>
             })
             .collect();
         let one = job(step, format!("judge.{i}"), text.clone(), vec![text])?;
-        let Some(answered) = ask(engine, one, &mut out).await? else {
+        let Some(answered) = ask(engine, one, "判定", &mut out).await? else {
             continue;
         };
         for verdict in answered.verdicts {

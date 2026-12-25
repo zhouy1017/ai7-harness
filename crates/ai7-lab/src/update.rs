@@ -9,9 +9,9 @@ use serde_json::Value;
 use crate::{
     Error, Result,
     engine::{Engine, Job, Reply},
-    fields::{self, FIRST_PARAGRAPH},
+    fields::{self, SHOWN_FIRST},
     recipe::{Recipe, prompt},
-    run::{numbered, parse},
+    run::{numbered, parse, readable},
 };
 
 pub const VERDICTS: [&str; 4] = ["维持", "修改", "撤销", "依据不足"];
@@ -21,41 +21,46 @@ pub struct Conclusion {
     pub text: String,
     /// 依据的旧稿段落下标。
     pub paragraphs: Vec<usize>,
+    /// 应当怎样判。只用来对答案，不给模型看。
+    pub expect: String,
 }
 
+/// 读 `<编号>.expected.json`。
 pub fn parse_conclusions(written: &str) -> Result<Vec<Conclusion>> {
-    let mut out = Vec::new();
-    for (index, line) in written.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let bad = |name: &str| {
-            Error::new(
-                "LAB_BAD_LIST",
-                format!("旧结论第 {} 行缺字段 {name}", index + 1),
-                "照 fields.rs 补齐",
-            )
-        };
-        let value: Value = serde_json::from_str(line).map_err(|_| bad("（不是 JSON）"))?;
-        let id = value[fields::ID].as_str().ok_or_else(|| bad(fields::ID))?;
-        if !crate::materials::is_name(id) {
-            return Err(bad(fields::ID));
-        }
-        out.push(Conclusion {
-            id: id.to_owned(),
-            text: value[fields::CONCLUSION_TEXT]
+    let bad = |what: String| Error::new("LAB_BAD_LIST", what, "照 fields.rs 补齐");
+    let value: Value =
+        serde_json::from_str(written).map_err(|_| bad("旧结论文件不是合法的 JSON".into()))?;
+    value[fields::CONCLUSIONS]
+        .as_array()
+        .filter(|listed| !listed.is_empty())
+        .ok_or_else(|| bad(format!("缺字段 {}", fields::CONCLUSIONS)))?
+        .iter()
+        .map(|one| {
+            let id = one[fields::ID]
                 .as_str()
-                .ok_or_else(|| bad(fields::CONCLUSION_TEXT))?
-                .to_owned(),
-            paragraphs: value[fields::CONCLUSION_PARAGRAPHS]
-                .as_array()
-                .ok_or_else(|| bad(fields::CONCLUSION_PARAGRAPHS))?
-                .iter()
-                .filter_map(|one| (one.as_u64()? as usize).checked_sub(FIRST_PARAGRAPH))
-                .collect(),
-        });
-    }
-    Ok(out)
+                .filter(|id| crate::materials::is_name(id))
+                .ok_or_else(|| bad(format!("有一条缺字段 {}", fields::ID)))?;
+            let missing = |name: &str| bad(format!("{id} 缺字段 {name}"));
+            let expect = one[fields::CONCLUSION_EXPECT]
+                .as_str()
+                .filter(|said| VERDICTS.contains(said))
+                .ok_or_else(|| missing(fields::CONCLUSION_EXPECT))?;
+            Ok(Conclusion {
+                id: id.to_owned(),
+                text: one[fields::CONCLUSION_TEXT]
+                    .as_str()
+                    .ok_or_else(|| missing(fields::CONCLUSION_TEXT))?
+                    .to_owned(),
+                paragraphs: one[fields::OLD_PARAS]
+                    .as_array()
+                    .ok_or_else(|| missing(fields::OLD_PARAS))?
+                    .iter()
+                    .filter_map(|p| Some(p.as_u64()? as usize))
+                    .collect(),
+                expect: expect.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// 改了什么：给模型看的成对文字，和被改、被删的旧段下标。
@@ -72,10 +77,10 @@ pub fn changes(old: &[String], new: &[String]) -> (String, BTreeSet<usize>, usiz
         touched.extend(link.old.iter().copied());
         shown += "【改动】\n";
         for &i in &link.old {
-            shown += &format!("旧[{}] {}\n", i + FIRST_PARAGRAPH, old[i]);
+            shown += &format!("旧[{}] {}\n", i + SHOWN_FIRST, old[i]);
         }
         for &i in &link.new {
-            shown += &format!("新[{}] {}\n", i + FIRST_PARAGRAPH, new[i]);
+            shown += &format!("新[{}] {}\n", i + SHOWN_FIRST, new[i]);
         }
     }
     (shown, touched, count)
@@ -121,7 +126,7 @@ pub fn settle(
                 let (Some(at), Some(quote)) = (one.paragraph, &one.quote) else {
                     return false;
                 };
-                at.checked_sub(FIRST_PARAGRAPH)
+                at.checked_sub(SHOWN_FIRST)
                     .and_then(|i| new.get(i))
                     .is_some_and(|p| {
                         matches!(ground_quote(p, quote, None), Grounding::Found { .. })
@@ -145,7 +150,7 @@ pub async fn update_once(
     conclusions: &[Conclusion],
     old: &[String],
     new: &[String],
-) -> Result<BTreeMap<String, &'static str>> {
+) -> Result<(BTreeMap<String, &'static str>, bool)> {
     let step = &recipe.steps[0];
     let (changed, touched, _) = changes(old, new);
     let body = if step.prompt == "update_reread" {
@@ -159,7 +164,7 @@ pub async fn update_once(
             let at: Vec<String> = c
                 .paragraphs
                 .iter()
-                .map(|p| (p + FIRST_PARAGRAPH).to_string())
+                .map(|p| (p + SHOWN_FIRST).to_string())
                 .collect();
             format!("{}（依据段 {}）：{}\n", c.id, at.join("、"), c.text)
         })
@@ -174,7 +179,10 @@ pub async fn update_once(
         upstream: Some(listed),
         vote: 1,
     };
-    let answered = match engine.call(&job).await? {
+    let (reply, good) = engine
+        .call_checked(&job, |text| readable(text, "判定"))
+        .await?;
+    let answered = match reply {
         Reply::Text(text) | Reply::Reused(text) | Reply::Truncated(text) => text,
         _ => {
             return Err(Error::new(
@@ -184,7 +192,9 @@ pub async fn update_once(
             ));
         }
     };
-    Ok(settle(conclusions, &answered, new, &touched))
+    // 重问仍坏就是缺口：按漏答算，全部依据不足，旧结论不动。
+    let answered = if good { answered } else { String::new() };
+    Ok((settle(conclusions, &answered, new, &touched), !good))
 }
 
 #[cfg(test)]
@@ -193,14 +203,14 @@ mod tests {
 
     #[test]
     fn silence_or_unproven_keeping_is_not_keeping() {
-        let conclusions = parse_conclusions(concat!(
-            r#"{"id":"C1","text":"甲","paragraphs":[1]}"#,
-            "\n",
-            r#"{"id":"C2","text":"乙","paragraphs":[2]}"#,
-            "\n",
-            r#"{"id":"C3","text":"丙","paragraphs":[2]}"#,
-        ))
-        .unwrap();
+        let listed: Vec<_> = [("C1", 0), ("C2", 1), ("C3", 1)]
+            .iter()
+            .map(|(id, at)| {
+                serde_json::json!({"id": id, "text": "结论", "old_paras": [at], "expect": "维持"})
+            })
+            .collect();
+        let written = serde_json::json!({ "conclusions": listed }).to_string();
+        let conclusions = parse_conclusions(&written).unwrap();
         let old: Vec<String> = ["他今年三十岁，住在河东。", "门外种着两棵树。"]
             .map(String::from)
             .into();

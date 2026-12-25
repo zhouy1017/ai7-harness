@@ -259,7 +259,11 @@ pub fn usage(engine: &Engine, journal: &Path) -> Vec<Metric> {
 fn slices(items: &[Item]) -> BTreeMap<(&'static str, &'static str), Vec<&Item>> {
     let mut out: BTreeMap<_, Vec<&Item>> = BTreeMap::new();
     for item in items {
-        out.entry((item.set, item.source)).or_default().push(item);
+        let slice = out.entry((item.set, item.source)).or_default();
+        // 同一个陷阱每个版本各带一份，只数一次。
+        if !item.trap || slice.iter().all(|one| one.id != item.id) {
+            slice.push(item);
+        }
     }
     out
 }
@@ -319,6 +323,10 @@ pub fn run_report(
                 ("找回率", String::new()),
                 ("找回率·类别", item.category.clone()),
                 ("找回率·位置十分之一", item.tenth.to_string()),
+                (
+                    "找回率·范围",
+                    if item.cross { "跨章" } else { "章内" }.to_owned(),
+                ),
             ] {
                 groups.entry((name, key)).or_default().push(item);
             }
@@ -334,14 +342,15 @@ pub fn run_report(
             let value = round(found(&group, &hits) as f64 / n as f64);
             push(name, key, value, basis(n));
         }
-        let cross: Vec<&&Item> = planted
-            .iter()
-            .copied()
-            .filter(|i| i.other_end.is_some())
-            .collect();
+        let cross: Vec<&&Item> = planted.iter().copied().filter(|i| i.cross).collect();
         if !cross.is_empty() {
             let value = round(found(&cross, &strict) as f64 / cross.len() as f64);
-            push("跨章两端都引到", String::new(), value, basis(cross.len()));
+            push(
+                "跨章错处和依据都引到",
+                String::new(),
+                value,
+                basis(cross.len()),
+            );
         }
         let bait: Vec<&&Item> = items.iter().filter(|i| i.trap).collect();
         if !bait.is_empty() {
@@ -378,7 +387,8 @@ pub fn run_report(
         per_run("重复报条数", &|i| runs[i].duplicates),
         per_run("待判条数", &|i| runs[i].pending.len() as u64),
         per_run("引文不合格数", &|i| result.repeats[i].ungrounded),
-        per_run("交稿读不懂次数", &|i| result.repeats[i].bad_format),
+        per_run("共用依据待裁判条数", &|i| runs[i].unresolved),
+        per_run("格式坏记缺口数", &|i| result.repeats[i].bad_format),
         per_run("没拿到完整结果的请求", &|i| {
             result.repeats[i].failed.values().sum()
         }),
@@ -489,7 +499,7 @@ struct Compared {
 
 fn compare_one(side: &Sides) -> Compared {
     let mut pairs = Paired::default();
-    let mut clusters: BTreeMap<(&str, u8), (i64, u64)> = BTreeMap::new();
+    let mut clusters: BTreeMap<(&str, u32), (i64, u64)> = BTreeMap::new();
     let mut books: BTreeMap<&str, Paired> = BTreeMap::new();
     let mut hard = Paired::default();
     for item in side.items.iter().filter(|i| !i.trap) {
@@ -499,7 +509,7 @@ fn compare_one(side: &Sides) -> Compared {
         if item.category == fields::HARD_FACT {
             hard.add(a, b);
         }
-        let cluster = clusters.entry((&item.book, item.tenth)).or_default();
+        let cluster = clusters.entry((&item.book, item.chapter)).or_default();
         cluster.0 += i64::from(b) - i64::from(a);
         cluster.1 += 1;
     }
@@ -584,7 +594,7 @@ pub fn write_comparisons(report: &mut Report, groups: &[((String, String), Vec<S
             let exact = "给定不一致条数的 Clopper–Pearson 精确区间";
             push("差的95%下界·精确", round(one.exact.0), exact);
             push("差的95%上界·精确", round(one.exact.1), exact);
-            let boot = "按书×十分之一为簇配对自助 1 万次；少于两簇写未知";
+            let boot = "按书×章为簇配对自助 1 万次；少于两簇写未知";
             let unknown = || json!(UNKNOWN);
             push(
                 "差的95%下界·自助",
@@ -964,7 +974,7 @@ mod tests {
             .enumerate()
             .map(|(i, id)| {
                 let mut item = Item::conclusion(id);
-                item.tenth = (i % 10 + 1) as u8;
+                item.chapter = (i % 10) as u32;
                 item
             })
             .collect();
