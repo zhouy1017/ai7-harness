@@ -1,6 +1,25 @@
-//! 占位。做这一块的任务把它换成真的测试。
+//! Word 导出的验收。核对用 [`reader`] 自己的读法，不用产品的导入器自证。
 
-#[test]
-fn placeholder() {
-    assert!(ai7_tests::task_id().is_some());
+mod book;
+mod edits;
+mod make;
+mod marks;
+mod reader;
+mod round_trip;
+
+pub use book::{AT, Book};
+
+use std::{fs, path::PathBuf};
+
+pub fn sample(path: &str) -> Vec<u8> {
+    fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(path),
+    )
+    .unwrap()
+}
+
+pub fn book_id() -> ai7_protocol::ids::ImportId {
+    "00000000-0000-4000-8000-000000000001".parse().unwrap()
 }
