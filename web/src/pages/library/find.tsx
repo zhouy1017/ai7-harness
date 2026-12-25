@@ -13,7 +13,7 @@ export function Find({
   const filter = (change: Partial<Query["filter"]>): void =>
     onChange({ ...query, filter: { ...query.filter, ...change } });
   return (
-    <div class="ai7-find" role="search">
+    <div class="ai7-book-search" role="search">
       <input
         type="search"
         aria-label="搜索"

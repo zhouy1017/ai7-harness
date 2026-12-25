@@ -8,5 +8,6 @@ mod merging;
 mod random;
 mod restoring;
 mod support;
+mod undoing;
 
 pub use support::*;

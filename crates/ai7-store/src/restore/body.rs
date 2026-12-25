@@ -17,8 +17,8 @@ use rusqlite::{Connection, params};
 
 use super::{
     merge::{
-        ADDED, BORROW, CONFLICTS, KEPT, Lines, SAME, UPDATED, copy_appends, count_appends, known,
-        same_content, take_rows,
+        ADDED, BORROW, CONFLICTS, KEPT, Lines, SAME, UPDATED, columns, copy_appends, count_appends,
+        known, not_content, same_content, take_rows,
     },
     tables::{Append, BODY, BODY_APPEND},
     words,
@@ -598,7 +598,7 @@ impl BodyPlan {
         }
     }
 
-    /// 照编辑的选择做到 `main` 上。返回正文、分章或标记变了没有。
+    /// 照编辑的选择做到 `main` 上。返回正文、分章或标记变了没有；只有版次不同的不算变。
     pub fn apply(
         &self,
         connection: &Connection,
@@ -648,8 +648,9 @@ impl BodyPlan {
                 connection.execute("DELETE FROM temp.taking WHERE id = ?1", [id])?;
             }
         }
-        let changed = whole || !taking.is_empty();
-        if changed {
+        let taken = whole || !taking.is_empty();
+        let changed = taken && differs(connection, whole)?;
+        if taken {
             take(connection, whole)?;
         }
         let mut settled = Settled::before(&self.outcome);
@@ -777,6 +778,32 @@ fn agree<'a>(
         "INSERT OR IGNORE INTO temp.agreed SELECT m.id FROM main.marks AS m
              JOIN theirs.marks AS t ON t.id = m.id AND t.rev = m.rev",
     )
+}
+
+/// 照包里的换以后，稿子会不会变。那边打了字又撤掉的，版次新了，稿子还是原来的样子。
+fn differs(connection: &Connection, whole: bool) -> rusqlite::Result<bool> {
+    for table in BODY {
+        let mut all = columns(connection, table.name)?;
+        // 整个取的，`place` 也照包里的，撤销放回去的段靠它排先后；逐段取的留自己的，见 `take`。
+        all.retain(|column| whole && column == "place" || !not_content(table.name, column));
+        let side = |side: &str| {
+            let all: Vec<_> = all.iter().map(|one| format!("{side}.{one}")).collect();
+            all.join(", ")
+        };
+        let sql = format!(
+            "SELECT 1 FROM temp.taking AS k
+             LEFT JOIN main.{name} AS m ON m.id = k.id
+             LEFT JOIN theirs.{name} AS t ON t.id = k.id
+             WHERE ({}) IS NOT ({})",
+            side("m"),
+            side("t"),
+            name = table.name
+        );
+        if connection.prepare(&sql)?.exists([])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 把 `temp.taking` 里的换成包里的样子，包里没有的删掉。`whole` 时先后也照包里的。

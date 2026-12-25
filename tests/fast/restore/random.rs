@@ -21,7 +21,7 @@ use ai7_store::{
 use super::*;
 
 /// 够用的随机数：同一个种子每次都一样。
-struct Dice(u64);
+pub struct Dice(pub u64);
 
 impl Dice {
     fn next(&mut self) -> u64 {
@@ -30,11 +30,11 @@ impl Dice {
         (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB) >> 16
     }
 
-    fn below(&mut self, limit: usize) -> usize {
+    pub fn below(&mut self, limit: usize) -> usize {
         (self.next() % limit as u64) as usize
     }
 
-    fn pick<'a, T>(&mut self, from: &'a [T]) -> Option<&'a T> {
+    pub fn pick<'a, T>(&mut self, from: &'a [T]) -> Option<&'a T> {
         (!from.is_empty()).then(|| &from[self.below(from.len())])
     }
 
@@ -46,7 +46,7 @@ impl Dice {
     }
 
     /// 几个字。常用汉字里随便取，几乎不会重，所以认得出哪个字不见了。
-    fn words(&mut self) -> String {
+    pub fn words(&mut self) -> String {
         (0..3 + self.below(5))
             .map(|_| char::from_u32(0x4E00 + self.below(0x51A6) as u32).unwrap())
             .collect()
@@ -54,7 +54,7 @@ impl Dice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MarkRow {
+pub struct MarkRow {
     paragraph: String,
     range: (i64, i64),
     quote: String,
@@ -63,13 +63,13 @@ struct MarkRow {
 }
 
 /// 章号和章名。
-type ChapterRow = Option<(String, Option<String>)>;
+pub type ChapterRow = Option<(String, Option<String>)>;
 
 /// 一本书的正文。
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Body {
+pub struct Body {
     /// 段号、文字、从它开始的章。
-    paragraphs: Vec<(String, String, ChapterRow)>,
+    pub paragraphs: Vec<(String, String, ChapterRow)>,
     marks: BTreeMap<String, MarkRow>,
 }
 
@@ -115,7 +115,7 @@ impl Body {
 }
 
 /// 读出来，顺便核：外键都成立；说位置找得到的标记，原文真在那里。
-fn body(machine: &Machine, at: usize) -> Body {
+pub fn body(machine: &Machine, at: usize) -> Body {
     let store = machine.shelf().book(book(at));
     let reader = store.read().unwrap();
     let paragraphs: Vec<_> = reader
@@ -536,13 +536,13 @@ fn three_machines_merging_in_any_order_lose_no_words() {
 }
 
 /// 是第几本书的冲突。
-fn which(one: &MergeConflict) -> usize {
+pub fn which(one: &MergeConflict) -> usize {
     let id = one.book.as_ref().unwrap().id.to_string();
     id[id.len() - 12..].parse::<usize>().unwrap() - 1
 }
 
 /// 合并进 `here` 并重启，每一处照 `side` 选。返回问了哪些、各选了哪边。
-fn merge_choosing(
+pub fn merge_choosing(
     here: &mut Machine,
     package: &std::path::Path,
     mut side: impl FnMut(&MergeConflict) -> MergeSide,

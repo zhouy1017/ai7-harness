@@ -486,6 +486,8 @@ pub(super) fn copy_appends(
                       JOIN main.mark_decisions AS m ON m.id = d.id WHERE d.seq <= t.last_decision)"
                         .to_owned()
                 }
+                // 对方库里的版本号，在这边不作数。写 0，这边的撤销不拿它当界。
+                ("restores", "text_version" | "marks_version") => "0".to_owned(),
                 _ => format!("t.{column}"),
             })
             .collect();
