@@ -433,6 +433,34 @@ fn a_point_comment_follows_when_its_blank_paragraph_is_merged() {
     }
 }
 
+/// 批注原来只有引用点，它那一段删了，编辑又把它放到别处的光标位置：跟着到新地方。
+#[test]
+fn a_point_comment_put_elsewhere_leaves_its_deleted_paragraph() {
+    let mark = "<w:r><w:commentReference w:id=\"1\"/></w:r>";
+    let texts = comments(&[(1, "甲", "再想想。")]);
+    let body = [
+        plain("首段。"),
+        para(&format!("{}{mark}{}", run("中间"), run("这段。"))),
+        plain("后段这里。"),
+        plain("末段。"),
+    ];
+    for (to, at, wanted) in [(1, 0, 0), (1, 2, 2), (1, 5, 5), (0, 3, 3), (2, 1, 1)] {
+        for options in [SHOWN, HIDDEN] {
+            let mut book = open(&body, &[("comments", &texts)], AsMarks);
+            book.remove(1);
+            let id = book.paragraphs[to].id;
+            let mark = &mut book.marks[0];
+            (mark.paragraph, mark.placed) = (id, true);
+            (mark.start, mark.end) = (at, at);
+            let built = export(&book, options);
+            let found = &laid(&built.bytes, View::Accept)[to];
+            let place = found.find(['‹', '^']).map(|at| found[..at].chars().count());
+            assert_eq!(place, Some(wanted), "{found}");
+            assert!(built.left_out.is_empty() && built.lost.is_empty());
+        }
+    }
+}
+
 #[test]
 fn splitting_where_the_author_put_a_section_break() {
     let section = "<w:sectPr><w:pgSz w:w=\"100\"/></w:sectPr>";

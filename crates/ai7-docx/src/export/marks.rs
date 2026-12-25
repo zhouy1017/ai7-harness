@@ -4,13 +4,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ai7_protocol::{
     ids::MarkId,
-    ops::marks::{MarkKind, MarkSource, MarkState, ModelTier},
+    ops::{
+        import::RevisionChoice,
+        manuscript::Anchored,
+        marks::{MarkKind, MarkSource, MarkState, ModelTier},
+    },
 };
-use ai7_text::{TextRange, fingerprint};
+use ai7_text::fingerprint;
 
 use super::{
     BlockedWhy, Entry, Failed, LeftOut, Lost, Mark, Request, Written,
-    compose::{Alive, Book, Live, Region},
+    compose::{Alive, Book, Live, Region, rank},
     leaves::{Kind, Leaves, Role, is_deletion, is_insertion},
     plan::{At, Ed, Item, Sg, What, characters},
     xml::{El, writable},
@@ -208,8 +212,19 @@ fn time(at: i64, offset: i32) -> String {
 
 /// 导出号：由原件、稿子、标记和选项算出，同样的东西号相同。
 fn export_number(request: &Request<'_>) -> String {
-    let mut sum = fingerprint(&format!("{:?}{:?}", request.options, request.choice));
+    let mut sum = 0;
+    // 每一样单独加进去，字的长短变了也不会和下一样串起来。
     let mut add = |text: &str| sum = fingerprint(&format!("{sum:032x}{text}"));
+    let options = request.options;
+    for one in [
+        options.suggestions,
+        options.comments,
+        options.notes,
+        options.show_edits,
+        request.choice == RevisionChoice::AsMarks,
+    ] {
+        add(if one { "1" } else { "0" });
+    }
     let original = request.original;
     let halves = original.chunks(1 << 16).map(|chunk| {
         let spelled: String = chunk.iter().map(|&byte| char::from(byte)).collect();
@@ -219,24 +234,54 @@ fn export_number(request: &Request<'_>) -> String {
         .fold(0_u128, |all, one| all.rotate_left(7) ^ one)
         .to_string());
     for one in request.paragraphs {
-        add(&format!(
-            "{}{}{:?}{}",
-            one.id, one.level, one.anchors, one.text
-        ));
+        let part = rank(one.part);
+        let anchors = one.anchors.len();
+        add(&format!("{} {part} {} {anchors}", one.id, one.level));
+        add(&one.text);
+        for anchor in &one.anchors {
+            let (kind, what) = match &anchor.what {
+                Anchored::Note { note } => ("note", note.to_string()),
+                Anchored::Image { source, original } => ("image", format!("{original} {source}")),
+                Anchored::Field { end } => ("field", end.to_string()),
+                Anchored::BookmarkStart { source } => ("bookmark start", source.clone()),
+                Anchored::BookmarkEnd { source } => ("bookmark end", source.clone()),
+                Anchored::CommentStart { source } => ("comment start", source.clone()),
+                Anchored::CommentEnd { source } => ("comment end", source.clone()),
+                Anchored::Other { source } => ("other", source.clone()),
+            };
+            add(&format!("{} {kind} {what}", anchor.at));
+        }
     }
     for one in request.marks {
+        let kind = match one.kind {
+            MarkKind::Suggestion => "suggestion",
+            MarkKind::Comment => "comment",
+            MarkKind::Note => "note",
+            MarkKind::Highlight => "highlight",
+        };
+        let state = match one.state {
+            MarkState::Open => "open",
+            MarkState::Accepted => "accepted",
+            MarkState::Rejected => "rejected",
+            MarkState::Resolved => "resolved",
+        };
         add(&format!(
-            "{}{:?}{:?}{}{}{}{:?}{:?}{:?}",
-            one.id,
-            one.kind,
-            one.state,
-            one.paragraph,
-            one.start,
-            one.end,
-            one.replacement,
-            one.body,
-            one.replies
+            "{} {kind} {state} {} {} {} {} {}",
+            one.id, one.paragraph, one.placed, one.start, one.end, one.at
         ));
+        add(&name_of(&one.source));
+        for words in [&one.replacement, &one.body] {
+            add(if words.is_some() { "1" } else { "0" });
+            add(words.as_deref().unwrap_or_default());
+        }
+        let group = one.group.map(|group| group.to_string());
+        add(&group.unwrap_or_default());
+        add(&one.replies.len().to_string());
+        for reply in &one.replies {
+            add(&reply.author);
+            add(&reply.body);
+            add(&reply.at.to_string());
+        }
     }
     format!("{sum:032x}")
 }
@@ -292,73 +337,6 @@ fn tops(comments: &[model::Comment]) -> Vec<usize> {
     all.map(|(at, top)| top.unwrap_or(at)).collect()
 }
 
-/// 原件的每一条建议是哪个单元的第几处修订。和导入数得一样；移动成不了原样留着的，没有。
-fn revisions(book: &Book<'_>) -> Vec<Option<(usize, usize)>> {
-    #[derive(Default)]
-    struct Change {
-        start: u32,
-        end: u32,
-        removed: String,
-        added: String,
-    }
-    let base = book.base;
-    let mut found = vec![None; base.suggestions.len()];
-    let mut at = 0;
-    while at < base.suggestions.len() {
-        let unit = book.unit_of[base.suggestions[at].paragraph];
-        let laids = &book.units[unit].laids;
-        let end = at + base.suggestions[at..].partition_point(|one| one.paragraph < laids.end);
-        let mut changes: BTreeMap<usize, Change> = BTreeMap::new();
-        let mut place = 0;
-        for paragraph in book.units[unit].paragraphs.clone() {
-            for inline in &book.doc.paragraphs[paragraph].content {
-                let Inline::Text(run) = inline else { continue };
-                let length = ai7_text::utf16_len(&run.text);
-                let entry = |changes: &mut BTreeMap<usize, Change>, revision| {
-                    changes.entry(revision).or_insert(Change {
-                        start: place,
-                        end: place,
-                        ..Default::default()
-                    });
-                };
-                match (run.revised.inserted, run.revised.deleted) {
-                    (None, None) => place += length,
-                    (None, Some(revision)) => {
-                        entry(&mut changes, revision);
-                        place += length;
-                        if let Some(change) = changes.get_mut(&revision) {
-                            change.removed.push_str(&run.text);
-                            change.end = place;
-                        }
-                    }
-                    (Some(revision), None) => {
-                        entry(&mut changes, revision);
-                        if let Some(change) = changes.get_mut(&revision) {
-                            change.added.push_str(&run.text);
-                        }
-                    }
-                    (Some(_), Some(_)) => {}
-                }
-            }
-        }
-        for (one, found) in base.suggestions[at..end].iter().zip(&mut found[at..end]) {
-            let start = base.paragraphs[one.paragraph].place.starts_at + one.start;
-            let same = changes.iter().find(|(revision, change)| {
-                book.doc.revisions[**revision].kind != RevisionKind::Move
-                    && (change.start, change.end - change.start) == (start, one.end - one.start)
-                    && change.removed == one.quote
-                    && change.added == one.replacement
-            });
-            if let Some(revision) = same.map(|one| *one.0) {
-                changes.remove(&revision);
-                *found = Some((unit, revision));
-            }
-        }
-        at = end;
-    }
-    found
-}
-
 /// 原件里的一个元素在哪天的插入、删除里，按它在部件里的开头记。
 type Dated<'e> = HashMap<usize, (Option<&'e str>, Option<&'e str>)>;
 
@@ -378,79 +356,99 @@ fn dated<'e>(element: &'e El, inside: (Option<&'e str>, Option<&'e str>), out: &
     }
 }
 
-/// 一个单元里的一截字：在底稿的哪里（插入的没有宽度）、属于哪一处修订、哪天的。
-struct Piece<'e> {
-    range: std::ops::Range<u32>,
-    inserted: Option<usize>,
-    deleted: bool,
-    text: &'e str,
-    date: &'e str,
+/// 一条建议在原件里是哪一处修订。
+#[derive(Default)]
+struct Known {
+    /// 哪个单元的第几处。移动成不了原样留着的，没有。
+    whole: Option<(usize, usize)>,
+    dates: Dates,
 }
 
-fn pieces<'e>(book: &Book<'e>, elements: &[(&'e El, (bool, bool))], unit: usize) -> Vec<Piece<'e>> {
-    let mut all = Vec::new();
-    let mut place = 0;
-    for paragraph in book.units[unit].paragraphs.clone() {
-        let mut known = Dated::new();
-        if revised(elements[paragraph].0) {
-            dated(elements[paragraph].0, (None, None), &mut known);
+/// 原件的每一条建议是哪一处修订。和导入数得一样，署名、时间、位置、内容都对得上才算；
+/// 全一样的照先后，一处只归一条。
+fn revisions(book: &Book<'_>, elements: &[(&El, (bool, bool))]) -> Vec<Known> {
+    #[derive(Default)]
+    struct Change {
+        start: u32,
+        end: u32,
+        removed: String,
+        added: String,
+        dates: Dates,
+    }
+    let base = book.base;
+    let mut found: Vec<Known> = Vec::new();
+    while found.len() < base.suggestions.len() {
+        let at = found.len();
+        let unit = book.unit_of[base.suggestions[at].paragraph];
+        let laids = &book.units[unit].laids;
+        let end = at + base.suggestions[at..].partition_point(|one| one.paragraph < laids.end);
+        // 移动插进来的另记一条，和导入一样。
+        let mut changes: BTreeMap<(usize, bool), Change> = BTreeMap::new();
+        let mut place = 0;
+        for paragraph in book.units[unit].paragraphs.clone() {
+            let mut known = Dated::new();
+            if revised(elements[paragraph].0) {
+                dated(elements[paragraph].0, (None, None), &mut known);
+            }
+            for inline in &book.doc.paragraphs[paragraph].content {
+                let Inline::Text(run) = inline else { continue };
+                let known = known.get(&run.bytes.start).copied().unwrap_or_default();
+                // 套在段落外面的修订，段落里看不见它的时间。
+                let date = |found: Option<&str>, revision: usize| match found {
+                    Some(date) => date.to_string(),
+                    None => book.doc.revisions[revision].at.clone().unwrap_or_default(),
+                };
+                let count = run.text.chars().count();
+                let length = ai7_text::utf16_len(&run.text);
+                let new = Change {
+                    start: place,
+                    end: place,
+                    ..Default::default()
+                };
+                match (run.revised.inserted, run.revised.deleted) {
+                    (None, None) => place += length,
+                    (None, Some(revision)) => {
+                        let change = changes.entry((revision, false)).or_insert(new);
+                        place += length;
+                        change.removed.push_str(&run.text);
+                        change.end = place;
+                        change.dates.removed.push((count, date(known.1, revision)));
+                    }
+                    (Some(revision), None) => {
+                        let moved = book.doc.revisions[revision].kind == RevisionKind::Move;
+                        let change = changes.entry((revision, moved)).or_insert(new);
+                        change.added.push_str(&run.text);
+                        change.dates.added.push((count, date(known.0, revision)));
+                    }
+                    (Some(_), Some(_)) => {}
+                }
+            }
         }
-        for inline in &book.doc.paragraphs[paragraph].content {
-            let Inline::Text(run) = inline else { continue };
-            let known = known.get(&run.bytes.start).copied().unwrap_or_default();
-            let (inserted, deleted) = (run.revised.inserted, run.revised.deleted);
-            let end = match inserted {
-                Some(_) => place,
-                None => place + ai7_text::utf16_len(&run.text),
-            };
-            // 套在段落外面的修订，段落里看不见它的时间。
-            let written = |revision: usize| book.doc.revisions[revision].at.as_deref();
-            let date = match inserted {
-                Some(revision) => known.0.or_else(|| written(revision)),
-                None => deleted.and_then(|revision| known.1.or_else(|| written(revision))),
-            };
-            all.push(Piece {
-                range: place..end,
-                inserted: inserted.filter(|_| deleted.is_none()),
-                deleted: inserted.is_none() && deleted.is_some(),
-                text: &run.text,
-                date: date.unwrap_or_default(),
+        for one in &base.suggestions[at..end] {
+            let start = base.paragraphs[one.paragraph].place.starts_at + one.start;
+            let same = changes.iter().find(|((revision, _), change)| {
+                let revision = &book.doc.revisions[*revision];
+                (change.start, change.end - change.start) == (start, one.end - one.start)
+                    && revision.author.as_deref().unwrap_or_default() == one.author
+                    && revision.at == one.at
+                    && change.removed == one.quote
+                    && change.added == one.replacement
             });
-            place = end;
+            let same = same.map(|one| *one.0);
+            let taken = same.and_then(|one| Some((one, changes.remove(&one)?)));
+            found.push(match taken {
+                Some(((revision, _), change)) => {
+                    let still = book.doc.revisions[revision].kind != RevisionKind::Move;
+                    Known {
+                        whole: still.then_some((unit, revision)),
+                        dates: change.dates,
+                    }
+                }
+                None => Known::default(),
+            });
         }
     }
-    all
-}
-
-/// 第几条建议去掉、换上的字各是哪天的。认不全的那一半给空的，照整条的时间写。
-fn dates(book: &Book<'_>, all: &[Piece<'_>], at: usize) -> Dates {
-    let one = &book.base.suggestions[at];
-    let from = book.base.paragraphs[one.paragraph].place.starts_at;
-    let (start, end) = (from + one.start, from + one.end);
-    let first = all.partition_point(|one| one.range.end < start);
-    let mine = all[first..].iter().take_while(|one| one.range.start <= end);
-    let mut out = Dates::default();
-    let mut added: BTreeMap<usize, (Vec<(usize, String)>, String)> = BTreeMap::new();
-    for one in mine {
-        let (low, high) = (one.range.start.max(start), one.range.end.min(end));
-        if let Some(revision) = one.inserted {
-            let all = added.entry(revision).or_default();
-            all.0.push((one.text.chars().count(), one.date.to_string()));
-            all.1.push_str(one.text);
-        } else if one.deleted && low < high {
-            let place = one.range.start;
-            let words = TextRange::new(low - place, high - place).slice(one.text);
-            let count = words.map_or(0, |words| words.chars().count());
-            out.removed.push((count, one.date.to_string()));
-        }
-    }
-    let count: usize = out.removed.iter().map(|one| one.0).sum();
-    if count != one.quote.chars().count() {
-        out.removed.clear();
-    }
-    let mut added = added.into_values().filter(|all| all.1 == one.replacement);
-    out.added = added.next().map(|one| one.0).unwrap_or_default();
-    out
+    found
 }
 
 /// 段落里有没有插入、删除的修订。文本框和公式里的不算，那归 `flatten` 管。
@@ -732,8 +730,8 @@ impl<'a> Marks<'a> {
         if self.suggested.is_empty() {
             return;
         }
-        let known = match book.marked {
-            true => revisions(book),
+        let mut known = match book.marked {
+            true => revisions(book, elements),
             false => Vec::new(),
         };
         // 导入时一处一处的先后不一定是原件里的先后。
@@ -745,29 +743,20 @@ impl<'a> Marks<'a> {
                 turns.entry(one).or_insert(next);
             }
         }
-        let mut read = HashMap::new();
         for one in &mut self.suggested {
             let Some(at) = one.base else { continue };
-            let turn = known[at].and_then(|one| turns.get(&one.1));
+            let Known { whole, dates } = std::mem::take(&mut known[at]);
+            one.dates = dates;
+            let turn = whole.and_then(|one| turns.get(&one.1));
             one.turn = turn.copied().unwrap_or(usize::MAX);
             let base = &book.base.suggestions[at];
             let text = &book.paragraph(one.paragraph).text;
             let quote = text.chars().take(one.end).skip(one.start);
-            let same = quote.eq(base.quote.chars());
-            let unit = book.unit_of[base.paragraph];
-            let all = read
-                .entry(unit)
-                .or_insert_with(|| pieces(book, elements, unit));
-            one.dates = dates(book, all, at);
-            if !same {
+            if !quote.eq(base.quote.chars()) {
                 // 重新定位过，去掉的不是原来那几个字了。
                 one.dates.removed.clear();
-            }
-            if book.places[one.paragraph] == Some(base.paragraph)
-                && same
-                && let Some(found) = known[at]
-            {
-                one.alive = Some(found);
+            } else if book.places[one.paragraph] == Some(base.paragraph) {
+                one.alive = whole;
             }
         }
         let mut all = std::mem::take(&mut self.suggested);
@@ -1509,8 +1498,8 @@ impl Cover {
         let end = (to.0, to.1.wrapping_sub(1));
         match (self.first, self.last) {
             (Some(first), Some(last)) => first == from && last == end,
-            // 原来圈着的字都没有了。
-            _ if self.emptied => from == to,
+            // 原来圈着的字都没有了，位置就待确认；还说得出在哪里的，是编辑重新放过的。
+            _ if self.emptied => false,
             // 没有宽度的，导入时扩成后面那个字，段末取前面那个。
             _ => {
                 let inside = !self.tail && self.next.is_some_and(|one| one.0 == from.0);

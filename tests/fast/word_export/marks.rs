@@ -1,17 +1,18 @@
 //! 建议、批注、原作者的修订和批注，和导出账。
 
 use ai7_docx::{
-    export::{Built, ExportOptions, LeftOut, comment_digest},
+    export::{Built, ExportOptions, LeftOut, Reply, comment_digest},
     import::{self, Exported, RevisionChoice},
 };
 use ai7_protocol::ops::{
     manuscript::Part,
-    marks::{MarkKind, MarkState},
+    marks::{MarkKind, MarkSource, MarkState, ModelTier},
 };
 
 use super::{
-    Book,
+    AT, Book,
     make::{docx, para, plain, run},
+    places::{SHOWN, footnotes, note, open},
     reader::{self, View},
     sample,
 };
@@ -416,4 +417,62 @@ fn a_suggestion_around_a_note_number_keeps_the_number() {
         reader::read(&built.bytes, BODY, View::Reject),
         ["重修过两次。"]
     );
+}
+
+/// 写进文件的东西换了一样，导出号就换：字数、时间都没变也一样。
+#[test]
+fn the_export_number_follows_every_word_that_goes_out() {
+    let notes = footnotes(&[2]);
+    let body = [
+        para(&format!("{}{}", run("潮水记得船。"), note(2))),
+        plain("末段。"),
+    ];
+    let parts = [("footnotes", &*notes)];
+    let mut book = open(&body, &parts, RevisionChoice::AsMarks);
+    book.comment(0, "潮水", "多高").replies = vec![Reply {
+        author: "编辑".into(),
+        body: "同意改".into(),
+        at: AT,
+    }];
+    book.suggest(0, "记得", "认得").body = Some("别字".into());
+    let number = |book: &Book| book.export(SHOWN).number;
+    let first = number(&book);
+    assert_eq!(first, number(&book));
+    type Way = (&'static str, fn(&mut Book));
+    let ways: [Way; 9] = [
+        ("回复的话", |book| {
+            book.marks[0].replies[0].body = "不同意".into()
+        }),
+        ("回复的署名", |book| {
+            book.marks[0].replies[0].author = "乙方".into()
+        }),
+        ("回复的时间", |book| book.marks[0].replies[0].at += 60),
+        ("批注的话", |book| {
+            book.marks[0].body = Some("多低".into())
+        }),
+        ("建议的字", |book| {
+            book.marks[1].replacement = Some("晓得".into())
+        }),
+        ("建议的说明", |book| {
+            book.marks[1].body = Some("错字".into())
+        }),
+        ("署名", |book| {
+            book.marks[1].source = MarkSource::Model {
+                name: "自拟".into(),
+                tier: Some(ModelTier::Low),
+            };
+        }),
+        ("标记的时间", |book| book.marks[1].at += 60),
+        ("注号的位置", |book| {
+            book.paragraphs[0].anchors[0].at = 2
+        }),
+    ];
+    for (what, change) in ways {
+        let mut other = open(&body, &parts, RevisionChoice::AsMarks);
+        other.paragraphs = book.paragraphs.clone();
+        other.origins = book.origins.clone();
+        other.marks = book.marks.clone();
+        change(&mut other);
+        assert_ne!(first, number(&other), "{what}");
+    }
 }

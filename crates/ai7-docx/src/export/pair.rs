@@ -182,7 +182,19 @@ struct Born<'a> {
 
 impl Born<'_> {
     fn digest(&self) -> [u8; 16] {
-        let mut all = format!("{} {:?} {:?}", self.suggestion, self.place, self.range);
+        // 摘要存在书库里，这里的写法一个字都不能改，改了旧稿就导不出来。
+        let kind = if self.suggestion {
+            "suggestion"
+        } else {
+            "comment"
+        };
+        let part = match self.place.0 {
+            Part::Body => "body",
+            Part::Footnote => "footnote",
+            Part::Endnote => "endnote",
+        };
+        let ((_, number, piece), (start, end)) = (self.place, self.range);
+        let mut all = format!("1 {kind} {part} {number} {piece} {start} {end}");
         let replies = self.replies.iter().flat_map(|one| [signed(one.0), one.1]);
         for one in [signed(self.author), self.words].into_iter().chain(replies) {
             // 写上长度，挨着的两样不会串成一样的。
@@ -242,6 +254,7 @@ pub(super) fn originals(
                 why: BlockedWhy::Imported,
                 paragraph: index.get(&mark.paragraph).map(|_| mark.paragraph),
                 detail,
+                mark: Some(mark.id),
             }))
         };
         let MarkSource::Author { name } = &mark.source else {

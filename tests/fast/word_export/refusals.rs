@@ -241,6 +241,7 @@ fn the_ways_round_a_failed_check_go_out() {
                 why,
                 paragraph: None,
                 detail: "",
+                mark: None,
             };
             assert!(blocked.message().contains(advice));
         }

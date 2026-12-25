@@ -1,10 +1,16 @@
 //! 同一个人写了两条一模一样的批注或者修订：靠身份认，编号填错了就不导，不猜。
 
 use ai7_docx::{
-    export::{BlockedWhy, Built, ExportOptions, Failed, Mark, Reply, Which},
+    export::{BlockedWhy, Built, ExportOptions, Failed, Imported, Mark, Origin, Reply, Which},
     import::RevisionChoice::AsMarks,
 };
-use ai7_protocol::ops::marks::{MarkKind, MarkState};
+use ai7_protocol::{
+    ids::{MarkId, ParagraphId},
+    ops::{
+        manuscript::Part,
+        marks::{MarkKind, MarkSource, MarkState},
+    },
+};
 
 use super::{
     AT, Book,
@@ -352,13 +358,17 @@ fn a_deletion_keeps_the_date_of_the_one_the_author_made() {
     }
 }
 
-/// 作者的修订：插还是删、谁的、日期里的日、什么字。
+/// 甲的修订：插还是删、日期里的日、什么字。
 fn revised(built: &Built) -> Vec<(&'static str, String, String)> {
+    revised_by(built, "甲")
+}
+
+fn revised_by(built: &Built, author: &str) -> Vec<(&'static str, String, String)> {
     let root = reader::parse(part(built, BODY).as_bytes());
     let mut found = Vec::new();
     for (tag, name, words) in [("插", "w:ins", "w:t"), ("删", "w:del", "w:delText")] {
         for one in root.every(name) {
-            if one.attr("w:author") != Some("甲") {
+            if one.attr("w:author") != Some(author) {
                 continue;
             }
             let text: String = one.every(words).iter().map(|one| &*one.text).collect();
@@ -371,9 +381,13 @@ fn revised(built: &Built) -> Vec<(&'static str, String, String)> {
     found
 }
 
+/// 把这一处修订的日期改到这一天。
+fn on(xml: String, day: u32) -> String {
+    xml.replace("2026-01-01", &format!("2026-01-0{day}"))
+}
+
 #[test]
 fn revisions_side_by_side_keep_their_own_dates() {
-    let on = |xml: String, day: u32| xml.replace("2026-01-01", &format!("2026-01-0{day}"));
     let body = [
         plain("首段。"),
         para(&format!(
@@ -423,4 +437,128 @@ fn revisions_side_by_side_keep_their_own_dates() {
             assert!(wanted.contains(one), "多了 {one:?}：{shown:?}");
         }
     }
+}
+
+/// 同一处插了一样的字：各是谁的、哪一次的，日期就是哪天。
+#[test]
+fn the_same_word_put_in_twice_keeps_its_own_author_and_date() {
+    let new = |id: u32, name: &str, day: u32| on(ins(id, name, &run("新")), day);
+    let one = |date: &str| ("插", date.to_string(), "新".to_string());
+    let two = [new(1, "甲", 1), new(2, "乙", 2)].concat();
+    // 甲插了两次，隔着乙的一处；乙那处的字也一样。
+    let three = [new(1, "甲", 1), new(2, "乙", 2), new(3, "甲", 3)].concat();
+    // 早写的排在后面。
+    let back = [new(1, "甲", 3), new(2, "乙", 2), new(3, "甲", 1)].concat();
+    let (first, second, third) = (one("2026-01-01"), one("2026-01-02"), one("2026-01-03"));
+    let cases = [
+        (two, vec![first.clone()]),
+        (three, vec![first.clone(), third.clone()]),
+        (back, vec![third, first]),
+    ];
+    for (words, wanted) in cases {
+        let body = [
+            para(&format!("{}{words}{}", run("潮水"), run("记得船。"))),
+            plain("中间。"),
+            plain("末段。"),
+        ];
+        let ways: [fn(&mut Book); 2] = [
+            |book| {
+                book.change(0, 0, 0, "夜里");
+                book.split(0, "夜里潮");
+                book.shift(1, 2);
+            },
+            |book| book.shift(0, 1),
+        ];
+        for change in ways {
+            let mut book = Book::open(docx(&body.concat(), &[]), AsMarks);
+            change(&mut book);
+            let built = export(&book, HIDDEN);
+            assert_eq!(revised_by(&built, "甲"), wanted);
+            assert_eq!(revised_by(&built, "乙"), std::slice::from_ref(&second));
+            // 只剩后一条的，也是它自己的日期。
+            book.marks.remove(0);
+            let built = export(&book, HIDDEN);
+            assert_eq!(revised_by(&built, "甲"), wanted[1..]);
+            assert_eq!(revised_by(&built, "乙"), std::slice::from_ref(&second));
+        }
+    }
+}
+
+#[test]
+fn a_wrong_number_on_a_deleted_paragraph_names_the_mark() {
+    let mut book = numbered();
+    let id = book.marks[4].id;
+    book.marks[4].imported = None;
+    for gone in [false, true] {
+        if gone {
+            book.remove(2);
+        }
+        let paragraph = (!gone).then(|| book.marks[4].paragraph);
+        let Err(Failed::Blocked(blocked)) = book.build(SHOWN) else {
+            panic!("没有拒绝");
+        };
+        assert_eq!((blocked.mark, blocked.paragraph), (Some(id), paragraph));
+    }
+    // 照提示删掉这一条，就能导出。
+    book.marks.retain(|one| one.id != id);
+    export(&book, SHOWN);
+}
+
+/// 摘要存在书库里，算法变了，旧稿就全导不出来。这几个值不许改。
+#[test]
+fn the_import_digest_never_changes() {
+    let id = ParagraphId::random();
+    let origin = |part, number, piece| Origin {
+        part,
+        number,
+        piece,
+        starts_at: 0,
+        paragraph: id,
+    };
+    let mark = |kind, words: &str, replies: Vec<Reply>| {
+        let suggestion = kind == MarkKind::Suggestion;
+        Mark {
+            id: MarkId::random(),
+            kind,
+            state: MarkState::Open,
+            paragraph: id,
+            placed: true,
+            start: 3,
+            end: 5,
+            replacement: suggestion.then(|| words.to_string()),
+            body: (!suggestion).then(|| words.to_string()),
+            source: MarkSource::Author { name: "甲".into() },
+            imported: None,
+            at: AT,
+            group: None,
+            replies,
+        }
+    };
+    let reply = Reply {
+        author: String::new(),
+        body: "是".into(),
+        at: AT,
+    };
+    let hex = |one: Imported| -> String {
+        one.digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let one = mark(MarkKind::Suggestion, "认得", Vec::new());
+    let two = mark(MarkKind::Comment, "请核实", vec![reply]);
+    let (s, c) = (Which::Suggestion(0), Which::Comment(7));
+    let found = [
+        hex(Imported::new(s, &one, &origin(Part::Body, 12, 1))),
+        hex(Imported::new(c, &two, &origin(Part::Footnote, 0, 2))),
+        hex(Imported::new(c, &two, &origin(Part::Endnote, 0, 2))),
+    ];
+    assert_eq!(
+        found,
+        [
+            "27cc7d0fdc9be95dae51c795c6b2c9f0",
+            "251873c04f843db4ac9f52fda7ae4e77",
+            "d281b2cae26762f96b949379057f777a"
+        ]
+    );
 }

@@ -291,6 +291,7 @@ impl<'a> Book<'a> {
             why,
             paragraph: current.map(|current| self.paragraph(current).id),
             detail,
+            mark: None,
         })
     }
 

@@ -1316,6 +1316,7 @@ pub(super) fn unwritable(one: char) -> Failed {
         why: BlockedWhy::Character(one),
         paragraph: None,
         detail: "原件自带的",
+        mark: None,
     })
 }
 

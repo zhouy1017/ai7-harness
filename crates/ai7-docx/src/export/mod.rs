@@ -223,6 +223,9 @@ pub struct Blocked {
     pub paragraph: Option<ParagraphId>,
     /// 给日志看的：核对时哪一样对不上。不带稿件内容。
     pub detail: &'static str,
+    /// 毛病在哪一条标记。只有 [`BlockedWhy::Imported`] 给：它那一段不在稿件里了的，
+    /// `paragraph` 是空的，靠这个号去找。
+    pub mark: Option<MarkId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
