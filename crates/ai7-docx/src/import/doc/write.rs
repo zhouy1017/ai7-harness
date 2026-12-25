@@ -13,7 +13,7 @@ use super::{
     BROKEN, MAX_CHARACTERS,
     parts::{Level, Source, sprms, u8_at, u16_at, u32_at},
 };
-use crate::import::{ImportRefused, package::MAX_XML_MB, read::too_much};
+use crate::import::{ImportRefused, package::MAX_XML_MB};
 
 const SPACES: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
      xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
@@ -378,7 +378,7 @@ impl Writer {
         // 正文、注、批注各是各的字，加起来不会超过全部字数；反复指着同一段的到此为止。
         self.walked += range.len();
         if self.walked > 2 * MAX_CHARACTERS {
-            return Err(too_much());
+            return Err(ImportRefused::TooMuch);
         }
         let mut read: Option<((u32, usize), Chars)> = None;
         for at in range.clone() {
@@ -389,7 +389,7 @@ impl Writer {
                 .zip(source.places.get(at))
                 .ok_or(BROKEN)?;
             if self.written + runs.len() > MAX_WRITTEN || self.indirect > MAX_INDIRECT {
-                return Err(too_much());
+                return Err(ImportRefused::TooMuch);
             }
             let patch = source.patch(at as u32);
             let grpprl = source.runs.at(place).map_or(&[][..], |run| run.grpprl);
@@ -756,7 +756,7 @@ pub(super) fn docx(source: &Source<'_>) -> Result<Vec<u8>, ImportRefused> {
     let mut comments = format!("<w:comments {SPACES}>");
     for (nth, comment) in source.comments.iter().enumerate() {
         if comments.len() > MAX_WRITTEN {
-            return Err(too_much());
+            return Err(ImportRefused::TooMuch);
         }
         let paragraphs = writer.story(source, comment.text.clone(), &none)?;
         let _ = write!(
@@ -872,7 +872,7 @@ mod tests {
                 text: all.clone(),
             })
             .collect();
-        assert!(matches!(docx(&source), Err(ImportRefused::TooLarge { .. })));
+        assert!(matches!(docx(&source), Err(ImportRefused::TooMuch)));
     }
 
     #[test]

@@ -26,12 +26,6 @@ pub(super) const MAX_NAME: usize = 255;
 const MAX_NOTE_PARTS: usize = 200_000;
 const MAX_NOTE_BYTES: usize = 256 << 20;
 
-pub(super) fn too_much() -> ImportRefused {
-    ImportRefused::TooLarge {
-        limit_mb: super::package::MAX_XML_MB,
-    }
-}
-
 /// 署名和批注铺开以后的大小。
 fn within_limits(document: &Document) -> Result<(), ImportRefused> {
     let authors = document.revisions.iter().map(|one| &one.author);
@@ -40,7 +34,7 @@ fn within_limits(document: &Document) -> Result<(), ImportRefused> {
         .flatten()
         .any(|name| name.chars().count() > MAX_NAME)
     {
-        return Err(too_much());
+        return Err(ImportRefused::TooMuch);
     }
     // 累计到每一段为止：要挂几段（长段会再切开）、一共多少字节。
     let mut parts = vec![0];
@@ -74,7 +68,7 @@ fn within_limits(document: &Document) -> Result<(), ImportRefused> {
         let body = comment.text.len().saturating_mul(spread);
         all_bytes = all_bytes.saturating_add(body).saturating_add(quoted);
         if all_parts > MAX_NOTE_PARTS || all_bytes > MAX_NOTE_BYTES {
-            return Err(too_much());
+            return Err(ImportRefused::TooMuch);
         }
     }
     Ok(())
@@ -87,6 +81,8 @@ pub(super) struct Hint {
     pub toc: bool,
     /// 书名样式。
     pub title: bool,
+    /// 有几处自动的序号，文件里没有存那几个字。
+    pub numbers_lost: u32,
 }
 
 pub(super) struct Loaded {
@@ -473,9 +469,7 @@ impl Reader {
         outer: Revised,
     ) -> Result<(), ImportRefused> {
         if self.document.paragraphs.len() >= MAX_PARAGRAPHS {
-            return Err(ImportRefused::TooLarge {
-                limit_mb: super::package::MAX_XML_MB,
-            });
+            return Err(ImportRefused::TooMuch);
         }
         let ppr = element.child("w:pPr");
         let style = ppr
@@ -509,6 +503,7 @@ impl Reader {
             hint: Hint {
                 toc: resolved.toc,
                 title: resolved.title,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -549,7 +544,7 @@ impl Reader {
             self.find(What::Numbering, How::Kept);
             self.numbered += label.len();
             if self.numbered > MAX_NUMBERING {
-                return Err(too_much());
+                return Err(ImportRefused::TooMuch);
             }
         }
 
@@ -597,6 +592,7 @@ impl Reader {
                     // 没有存下显示结果的，从指令里取。
                     if line.content.len() == before && fields::counts(instruction) {
                         self.find(What::Fields, How::LeftOut);
+                        line.hint.numbers_lost += 1;
                     } else if line.content.len() == before
                         && let Some((words, _)) = fields::drawn(instruction)
                     {
@@ -776,6 +772,7 @@ impl Reader {
                                 piece.converted = true;
                             } else if empty && fields::counts(&field.text) {
                                 self.find(What::Fields, How::LeftOut);
+                                line.hint.numbers_lost += 1;
                             }
                             if !field.instruction {
                                 anchor(line, context, piece, Anchor::FieldEnd);

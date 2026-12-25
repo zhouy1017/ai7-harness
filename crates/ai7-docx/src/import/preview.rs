@@ -332,6 +332,11 @@ impl Preview {
             for (why, words) in hidden {
                 add(ImportIssueKind::HiddenText { why }, words);
             }
+            // 切开的长段只在头一截上说。
+            let from = laid.from.iter().filter(|_| laid.place.piece == 1);
+            for _ in 0..from.map(|&at| self.loaded_hints[at].numbers_lost).sum() {
+                add(ImportIssueKind::NumberLost, excerpt(&laid.text));
+            }
         }
         found.sort_by_key(|one| {
             let order = match one.kind {
@@ -340,6 +345,7 @@ impl Preview {
                 ImportIssueKind::EmptyChapter => 2,
                 ImportIssueKind::Garbled => 3,
                 ImportIssueKind::HiddenText { .. } => 4,
+                ImportIssueKind::NumberLost => 5,
             };
             (one.paragraph, order)
         });

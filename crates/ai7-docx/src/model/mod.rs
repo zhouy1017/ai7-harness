@@ -17,7 +17,7 @@ pub use ai7_protocol::ops::{
 pub use lay_out::{Laid, Place, View};
 
 /// 读文件的程序是第几版。读法一变、同一份原件读出来的字或者先后不一样了，就加一。
-pub const PARSER: u32 = 1;
+pub const PARSER: u32 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {

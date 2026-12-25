@@ -164,9 +164,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Element, ImportRefused> {
         let event = reader.read_event().map_err(|_| ImportRefused::Damaged)?;
         nodes += 1;
         if nodes > MAX_NODES {
-            return Err(ImportRefused::TooLarge {
-                limit_mb: super::package::MAX_XML_MB,
-            });
+            return Err(ImportRefused::TooMuch);
         }
         let closed = match event {
             Event::Start(tag) => {

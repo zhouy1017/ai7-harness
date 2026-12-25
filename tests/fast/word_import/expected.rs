@@ -314,6 +314,7 @@ fn chapters_and_their_problems_match_exactly() {
                 Kind::EmptyChapter => ("空章", None),
                 Kind::Garbled => ("乱码", None),
                 Kind::HiddenText { .. } => ("隐藏", None),
+                Kind::NumberLost => ("缺序号", None),
             };
             (kind.to_string(), one.paragraph, missing)
         })

@@ -82,5 +82,7 @@ export function issueLine(issue: ImportIssue): string {
       return "像是乱码";
     case "hidden_text":
       return `看不见的文字（${HIDDEN[issue.why]}）`;
+    case "number_lost":
+      return "这里在 Word 里显示着一个自动的序号，没能带过来，请对着原稿补上";
   }
 }

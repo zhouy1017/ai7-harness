@@ -708,6 +708,11 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                             },
                             excerpt: "看不见的".into(),
                         },
+                        ImportIssue {
+                            paragraph: 45,
+                            kind: ImportIssueKind::NumberLost,
+                            excerpt: "船名和归港的时刻".into(),
+                        },
                     ],
                     unreadable: vec![],
                     next: None,

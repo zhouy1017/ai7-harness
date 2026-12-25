@@ -178,10 +178,10 @@ fn depth_and_sheer_number_have_limits() {
         Some(Refused::Damaged)
     );
     let many = document(&"<w:p/>".repeat(600_000));
-    assert!(matches!(
+    assert_eq!(
         refusal(&[("word/document.xml", &many)]),
-        Some(Refused::TooLarge { .. })
-    ));
+        Some(Refused::TooMuch)
+    );
 }
 
 #[test]

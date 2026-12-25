@@ -45,9 +45,7 @@ fn read_level(level: &Element) -> Result<(usize, Level), ImportRefused> {
         restart: val("w:lvlRestart").and_then(|one| one.parse().ok()),
     };
     if read.text.chars().count() > MAX_LABEL {
-        return Err(ImportRefused::TooLarge {
-            limit_mb: super::package::MAX_XML_MB,
-        });
+        return Err(ImportRefused::TooMuch);
     }
     Ok((at.unwrap_or(0), read))
 }

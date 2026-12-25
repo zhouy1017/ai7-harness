@@ -214,7 +214,7 @@ fn a_footnote_mark_stays_at_the_end_of_its_line() {
 
 fn refused(body: &str, parts: &[(&str, &str)]) -> bool {
     let found = import::open("x.docx", &package(body, parts)).err();
-    matches!(found, Some(Refused::TooLarge { .. }))
+    matches!(found, Some(Refused::TooMuch))
 }
 
 #[test]
@@ -541,6 +541,14 @@ fn fields_that_show_words_without_a_stored_result() {
         .map(|one| (one.what, one.count))
         .collect();
     assert_eq!(missing, [(import::ImportWhat::Fields, 2)]);
+    let lost = import::ImportIssueKind::NumberLost;
+    let places: Vec<_> = preview
+        .issues()
+        .into_iter()
+        .filter(|one| one.kind == lost)
+        .map(|one| (one.paragraph, one.excerpt))
+        .collect();
+    assert_eq!(places, [(1, "丙".into()), (1, "丙".into())]);
 }
 
 #[test]

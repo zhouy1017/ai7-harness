@@ -3,10 +3,7 @@
 use std::ops::Range;
 
 use super::{BROKEN, MAX_CHARACTERS};
-use crate::import::{
-    ImportRefused,
-    read::{MAX_NAME, too_much},
-};
+use crate::import::{ImportRefused, read::MAX_NAME};
 
 pub(super) fn bytes_at(data: &[u8], at: usize, count: usize) -> Result<&[u8], ImportRefused> {
     at.checked_add(count)
@@ -40,7 +37,7 @@ fn xst(data: &[u8], at: usize) -> Result<(String, usize), ImportRefused> {
 /// 署名要在每一处修订、每一条批注上抄一遍，长得离谱的不收。
 fn author(name: String) -> Result<String, ImportRefused> {
     match name.chars().count() > MAX_NAME {
-        true => Err(too_much()),
+        true => Err(ImportRefused::TooMuch),
         false => Ok(name),
     }
 }
@@ -260,7 +257,7 @@ fn styles(data: &[u8]) -> Result<Vec<Style>, ImportRefused> {
         let mut upx = usize::from(u16_at(std, 4)? & 0x000f);
         let (name, length) = xst(std, base)?;
         if name.chars().count() > MAX_NAME {
-            return Err(too_much());
+            return Err(ImportRefused::TooMuch);
         }
         // 名字后面还有一个结束的零。
         let mut next = base + length + 2;
@@ -310,7 +307,7 @@ fn level(data: &[u8], at: usize) -> Result<(Level, usize), ImportRefused> {
     let (text, length) = xst(data, next)?;
     next += length;
     if text.chars().count() > MAX_NAME {
-        return Err(too_much());
+        return Err(ImportRefused::TooMuch);
     }
     let level = Level {
         start,
@@ -452,9 +449,7 @@ impl<'a> Source<'a> {
         let boxes = story(9)?;
         story(10)?;
         if end as usize > MAX_CHARACTERS {
-            return Err(ImportRefused::TooLarge {
-                limit_mb: crate::import::package::MAX_XML_MB,
-            });
+            return Err(ImportRefused::TooMuch);
         }
 
         // 字分成几块存在文件各处，按这张表接起来。
@@ -665,6 +660,6 @@ mod tests {
         let mut table = vec![0xff, 0xff, 1, 0, 0, 0];
         table.extend(35_000_u16.to_le_bytes());
         table.resize(table.len() + 70_000, b'a');
-        assert!(matches!(names(&table), Err(ImportRefused::TooLarge { .. })));
+        assert!(matches!(names(&table), Err(ImportRefused::TooMuch)));
     }
 }
