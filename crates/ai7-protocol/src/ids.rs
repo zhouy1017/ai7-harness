@@ -79,6 +79,8 @@ macro_rules! ids {
 ids! {
     /// 一本书。
     BookId;
+    /// 账号引用：接口密钥在系统保险箱里按它存取。和旧版的 `credential_reference` 同一种。
+    AccountId;
     /// 一个书系。
     SeriesId;
     /// 一部稿件。

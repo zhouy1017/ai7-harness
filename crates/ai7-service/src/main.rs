@@ -5,11 +5,12 @@
 //! 调试时编的另外认三个测试用的参数，见 [`Trial`]：`--sample-book <docx>`、`--slow-list <毫秒>`、
 //! `--panic-on-edit`。正式的服务里没有它们。
 
-use std::{ffi::OsString, path::PathBuf, process, time::Duration};
+use std::{ffi::OsString, path::PathBuf, process, sync::Arc, time::Duration};
 
+use ai7_model::vault::Vault;
 use ai7_protocol::exit;
 use ai7_service::{
-    DataDirError, Options, Stopped, Trial,
+    DataDirError, Options, Stopped, Trial, default_old_libraries,
     log::{self, Entry},
     serve,
 };
@@ -28,10 +29,12 @@ fn main() {
         }
         process::exit(exit::UNHANDLED_ERROR);
     }));
-    let Some(options) = options else {
+    let Some(mut options) = options else {
         eprintln!("用法：ai7-service --data-dir <目录>");
         process::exit(exit::USAGE);
     };
+    options.vault = Some(Arc::new(Vault::system()));
+    options.old_libraries = default_old_libraries();
     let runtime = tokio::runtime::Runtime::new().expect("系统开不出线程");
     let ended = runtime.block_on(serve(tokio::io::stdin(), tokio::io::stdout(), options));
     // 不等读标准输入的那个线程，它停不下来。

@@ -19,7 +19,9 @@ pub mod report;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
+    thread,
+    time::Duration,
 };
 
 use ai7_protocol::error::{ErrorKind, ServiceError, StorageFailed};
@@ -30,7 +32,7 @@ use ai7_store::{
 };
 
 pub use error::ImportError;
-pub use preview::{Preview, PreviewLine, preview};
+pub use preview::{Preview, PreviewLine, preview, preview_watched};
 pub use report::{Category, Report, Tally};
 
 /// 这一批在对照表和数目里用的阶段名，和 `docs/0.9/legacy-map/tables.tsv` 一致。
@@ -39,8 +41,25 @@ const STAGE: &str = "core";
 /// 往同一个数据目录的导入和预览一个一个做：两个同时做会互相删掉临时目录，也会抢着写同一本书。
 fn turn(shelf: &Shelf) -> Arc<Mutex<()>> {
     static RUNNING: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
-    let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut running = RUNNING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     running.entry(shelf.dir().library()).or_default().clone()
+}
+
+/// 抄库、读库和写一本书的中间反复问的“还要不要做”，回 `false` 就停下。问得很勤，要便宜。
+pub type Alive<'a> = &'a dyn Fn() -> bool;
+
+/// 排队等前一个导入或预览做完。等的时候也能停。
+fn wait<'a>(turn: &'a Mutex<()>, alive: Alive<'_>) -> Result<MutexGuard<'a, ()>, ImportError> {
+    loop {
+        check(alive())?;
+        match turn.try_lock() {
+            Ok(running) => return Ok(running),
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 /// 导到了哪一步。给界面显示进度，测试也在这些地方打断。
@@ -71,10 +90,20 @@ pub fn import_with(
     folder: &Path,
     go_on: &mut dyn FnMut(Step) -> bool,
 ) -> Result<Report, ImportError> {
+    import_watched(shelf, folder, go_on, &|| true)
+}
+
+/// 同 [`import_with`]，两步之间的长活里也问 `alive`。停下不留半本书。
+pub fn import_watched(
+    shelf: &Shelf,
+    folder: &Path,
+    go_on: &mut dyn FnMut(Step) -> bool,
+    alive: Alive<'_>,
+) -> Result<Report, ImportError> {
     let turn = turn(shelf);
-    let _running = turn.lock().unwrap_or_else(PoisonError::into_inner);
+    let _running = wait(&turn, alive)?;
     shelf.library().opened()?;
-    let old = old::Old::open(shelf.dir(), folder)?;
+    let old = old::Old::open_watched(shelf.dir(), folder, alive)?;
     check(go_on(Step::Preserved))?;
 
     let mut tally = Tally::new(STAGE);
@@ -84,7 +113,7 @@ pub fn import_with(
 
     let books = old.rows("books", "ORDER BY created_at, book_id", [])?;
     for (nth, row) in (1..).zip(&books) {
-        book::import(shelf, &old, row, nth, go_on, &mut tally)?;
+        book::import(shelf, &old, row, nth, go_on, alive, &mut tally)?;
     }
     // 本社库和每一个带过来的书库各记一次。
     note_copy(shelf.library())?;

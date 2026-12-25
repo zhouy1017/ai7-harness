@@ -141,6 +141,7 @@ impl Blocks {
             .old
             .rows("working_blocks", "WHERE branch_id = ?1", [branch])?
         {
+            book.tick()?;
             let block = row.text("block_id");
             let id = self.id(book, block);
             if there.contains(&id) {
@@ -173,6 +174,7 @@ impl Blocks {
         let table = "manuscript_block_lineage";
         let mut ordered = Vec::new();
         for row in rows {
+            book.tick()?;
             let group = book.old.rows(
                 "manuscript_command_groups",
                 "WHERE command_group_id = ?1",
@@ -186,6 +188,7 @@ impl Blocks {
         }
         ordered.sort_by_key(|(order, ..)| *order);
         for (_, at, status, row) in ordered {
+            book.tick()?;
             let kind = match row.text("relation") {
                 "split-from" => "split",
                 "merged-into" => "merge",

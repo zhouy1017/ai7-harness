@@ -26,6 +26,18 @@ pub enum OperationKind {
     /// 上次没有正常关闭，在后台看看数据有没有损坏。不耽误使用，可以取消。
     #[serde(rename = "store.check")]
     CheckStore { book: Option<BookId> },
+    /// 写备份包。可以取消，什么也不留下。
+    #[serde(rename = "backup.write")]
+    BackupWrite,
+    /// 核对备份包。可以取消。
+    #[serde(rename = "backup.verify")]
+    BackupVerify,
+    /// 导入旧库以前的预览。可以取消，什么也不留下。总数不知道。
+    #[serde(rename = "legacy.preview")]
+    LegacyPreview,
+    /// 导入旧库。可以叫停，再开始接着做。进度只增不减，总数不知道。
+    #[serde(rename = "legacy.import")]
+    LegacyImport,
 }
 
 impl OperationKind {
@@ -34,6 +46,10 @@ impl OperationKind {
         match self {
             Self::UpgradeStore { .. } => "store.upgrade",
             Self::CheckStore { .. } => "store.check",
+            Self::BackupWrite => "backup.write",
+            Self::BackupVerify => "backup.verify",
+            Self::LegacyPreview => "legacy.preview",
+            Self::LegacyImport => "legacy.import",
         }
     }
 }

@@ -22,10 +22,14 @@ use tokio::{
     time::{MissedTickBehavior, interval, sleep, timeout},
 };
 
+use ai7_model::vault::Vault;
+
 use crate::{
+    act::Acts,
     activity::Activity,
     books::Books,
     events::Events,
+    machine::Machine,
     reads::{Reads, Ready},
     trial::Trial,
     writes::{self, Order},
@@ -42,6 +46,10 @@ pub struct Options {
     pub activity: Activity,
     pub idle_book: Duration,
     pub trial: Trial,
+    /// 系统保险箱，整个服务就这一个。没有的话，凡是要它的操作都报用不了。
+    pub vault: Option<Arc<Vault>>,
+    /// 旧版默认放数据的地方，找旧库时看一眼。空的就哪里也不看。
+    pub old_libraries: Vec<PathBuf>,
 }
 
 impl Options {
@@ -51,6 +59,8 @@ impl Options {
             activity: Activity::default(),
             idle_book: IDLE_BOOK,
             trial: Trial::default(),
+            vault: None,
+            old_libraries: Vec::new(),
         }
     }
 }
@@ -128,7 +138,24 @@ async fn talk(
     });
     let closing_idle = tokio::spawn(close_idle(ready.clone(), options.idle_book));
     let (busy, mut reading) = mpsc::channel(1);
-    let reads = Reads { ready, trial, busy };
+    let machine = Arc::new(Machine {
+        vault: options.vault,
+        old_libraries: options.old_libraries,
+    });
+    let (acting, mut acted) = mpsc::channel(1);
+    let acts = Acts {
+        ready: ready.clone(),
+        events: events.clone(),
+        trial: trial.clone(),
+        machine: machine.clone(),
+        busy: acting,
+    };
+    let reads = Reads {
+        ready,
+        trial,
+        machine,
+        busy,
+    };
 
     let ended = loop {
         match incoming.next().await {
@@ -156,6 +183,9 @@ async fn talk(
                             events.answer(id, reads.run(op, known, stop).await);
                         });
                     }
+                    Call::Act { op, .. } => {
+                        tokio::spawn(acts.clone().run(id, op, stop));
+                    }
                     Call::Write { op, write_id } => {
                         let (job, waiting) = writes::Job::new(id, write_id, op);
                         let _ = orders.send(Order::Write(job));
@@ -177,7 +207,11 @@ async fn talk(
     activity.stop_reads();
     closing_idle.abort();
     drop(reads);
+    drop(acts);
     let _ = timeout(GRACE, reading.recv()).await;
+    // 办到一半的事要停稳了才能关库：导入和备份还在往里写。停得慢的，壳到时会结束进程，
+    // 两样都经得起中断。
+    let _ = acted.recv().await;
     // 自己出错停下的不算正常关闭：原因由壳按退出码说明。
     let _ = orders.send(Order::Close(ended.is_ok().then_some(detail)));
     tokio::task::spawn_blocking(move || dispatching.join())

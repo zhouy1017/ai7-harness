@@ -11,11 +11,11 @@ use ai7_protocol::{
     message::{EventBody, Outcome, PartitionVersion, ServerMessage, ServiceEvent, ServiceResponse},
     operation::{Operation, OperationEnd, OperationKind, Progress},
 };
-use ai7_store::queue::{Committed, InterruptHandle};
+use ai7_store::queue::Committed;
 use tokio::sync::mpsc;
 
 use crate::{
-    activity::Activity,
+    activity::{Activity, Stopper},
     log::{self, Entry},
 };
 
@@ -97,11 +97,7 @@ pub(crate) struct Running {
 
 impl Running {
     /// `stop` 是叫停它的办法，没有就是不能取消。
-    pub(crate) fn start(
-        events: Arc<Events>,
-        kind: OperationKind,
-        stop: Option<InterruptHandle>,
-    ) -> Self {
+    pub(crate) fn start(events: Arc<Events>, kind: OperationKind, stop: Option<Stopper>) -> Self {
         let id = OperationId::random();
         events.activity.begin_own(id, kind.name(), stop);
         let running = Self {
@@ -113,8 +109,11 @@ impl Running {
         running
     }
 
-    pub(crate) fn progress(&mut self, done: u32, total: u32) {
-        let total = Some(total);
+    pub(crate) fn id(&self) -> OperationId {
+        self.operation.id()
+    }
+
+    pub(crate) fn progress(&mut self, done: u32, total: Option<u32>) {
         let _ = self.operation.set_progress(Progress { done, total });
         self.tell();
     }

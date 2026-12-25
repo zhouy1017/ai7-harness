@@ -124,6 +124,7 @@ pub(super) fn add(
         "WHERE manuscript_id = ?1 ORDER BY created_at, mark_id",
         [manuscript],
     )? {
+        book.tick()?;
         one(book, write, blocks, &texts, &rounds, &row, tally)?;
     }
     Ok(())
@@ -611,6 +612,7 @@ pub(super) fn locks(
         .collect();
     let mut noted: HashMap<ParagraphId, MarkId> = HashMap::new();
     for event in &events {
+        book.tick()?;
         let block = event.text("block_id");
         let paragraph = blocks.id(book, block);
         let old = event.text("event_id");

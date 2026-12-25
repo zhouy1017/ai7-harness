@@ -7,6 +7,8 @@ use ai7_protocol::{
     message::{DataVersion, Outcome},
     ops::{
         ReadData, ReadOp,
+        credential::{CredentialAccount, CredentialStatus},
+        legacy::FindLegacy,
         manuscript::ReadParagraphs,
         system::{DataState, SystemStatus},
     },
@@ -25,17 +27,27 @@ use tokio::{
 use crate::{
     activity::{AGAIN, Stop},
     books::{Books, Using},
+    legacy,
+    machine::{Machine, credential_status, recorded},
     trial::Trial,
 };
 
 /// 本社库打开了没有：还没有结果、开好了、打不开。
 pub(crate) type Ready = watch::Receiver<Option<Result<Arc<Books>, ServiceError>>>;
 
+/// 等到本社库开好或者确定开不了。
+pub(crate) async fn opened(mut ready: Ready) -> Result<Arc<Books>, ServiceError> {
+    let opened = ready.wait_for(Option::is_some).await;
+    let opened = opened.expect("分发线程一定会说库开没开");
+    opened.clone().expect("等到有了才过来")
+}
+
 /// 每个读都要用的。
 #[derive(Clone)]
 pub(crate) struct Reads {
     pub ready: Ready,
     pub trial: Arc<Trial>,
+    pub machine: Arc<Machine>,
     /// 没有别的用处，只为关闭时知道还有没有正在读的。
     pub busy: mpsc::Sender<()>,
 }
@@ -44,6 +56,7 @@ pub(crate) struct Reads {
 enum Found {
     List(Arc<Books>),
     Paragraphs(Using, ReadParagraphs),
+    OldLibrary(Arc<Books>, FindLegacy),
 }
 
 impl Reads {
@@ -61,6 +74,26 @@ impl Reads {
             return Outcome::Read { data, version };
         }
         let stopped = |why| interrupted_write(WriteProgress::NotWritten, why);
+        if let ReadOp::CredentialStatus(asked) = op {
+            // 查状态要等系统保险箱，是异步的，不进读线程。
+            let books = tokio::select! {
+                books = self.books() => books,
+                why = stop.cancelled() => return stopped(why),
+            };
+            return match books {
+                Ok(books) => tokio::select! {
+                    status = self.credential(books, asked) => match status {
+                        Ok(status) => Outcome::Read {
+                            data: ReadData::CredentialStatus(status),
+                            version: DataVersion(0),
+                        },
+                        Err(error) => Outcome::Failed { error },
+                    },
+                    why = stop.or_late() => stopped(why),
+                },
+                Err(error) => Outcome::Failed { error },
+            };
+        }
         let found = tokio::select! {
             found = self.find(op) => found,
             why = stop.cancelled() => return stopped(why),
@@ -75,7 +108,7 @@ impl Reads {
         let mut read = spawn_blocking(move || {
             // 函数里的都放掉以后才算读完了。
             let _busy = self.busy;
-            read(found, &self.trial, &running)
+            read(found, &self.trial, &self.machine, &running)
         });
         tokio::select! {
             read = &mut read => match read.expect("读线程出了未处理的错误") {
@@ -112,16 +145,36 @@ impl Reads {
         (ReadData::SystemStatus(status), version)
     }
 
+    /// 现查，不缓存。库里记没记着这个账号，决定“没有”怎么说。
+    async fn credential(
+        &self,
+        books: Arc<Books>,
+        asked: CredentialAccount,
+    ) -> Result<CredentialStatus, ServiceError> {
+        let vault = self.machine.vault()?;
+        let account = asked.account.to_string();
+        let (library, wanted) = (books, account.clone());
+        let busy = self.busy.clone();
+        let known = spawn_blocking(move || {
+            let _busy = busy;
+            recorded(&*library.shelf.library().read()?, &wanted)
+        });
+        let known = known.await.expect("读线程出了未处理的错误")?;
+        Ok(credential_status(vault.status(&account, known).await))
+    }
+
+    /// 等本社库开好。
+    async fn books(&self) -> Result<Arc<Books>, ServiceError> {
+        opened(self.ready.clone()).await
+    }
+
     async fn find(&self, op: ReadOp) -> Result<Found, ServiceError> {
-        let books = {
-            let mut ready = self.ready.clone();
-            let opened = ready.wait_for(Option::is_some).await;
-            let opened = opened.expect("分发线程一定会说库开没开");
-            opened.clone().expect("等到有了才过来")?
-        };
+        let books = self.books().await?;
         match op {
             ReadOp::SystemStatus => unreachable!("不经过库"),
+            ReadOp::CredentialStatus(_) => unreachable!("在 `run` 里做完了"),
             ReadOp::ManuscriptList => Ok(Found::List(books)),
+            ReadOp::LegacyFind(asked) => Ok(Found::OldLibrary(books, asked)),
             ReadOp::Paragraphs(request) => {
                 let (library, manuscript) = (books.clone(), request.manuscript);
                 let busy = self.busy.clone();
@@ -141,6 +194,7 @@ impl Reads {
 fn read(
     found: Found,
     trial: &Trial,
+    machine: &Machine,
     query: &Query,
 ) -> Result<(ReadData, DataVersion), ServiceError> {
     match found {
@@ -156,6 +210,14 @@ fn read(
                 ai7_manuscript::books::paragraphs(book, &request)
             })?;
             Ok((ReadData::Paragraphs(page), version))
+        }
+        Found::OldLibrary(books, asked) => {
+            let unfinished = query.on(books.shelf.library().read()?, |library| {
+                legacy::unfinished(library)
+            })?;
+            let found = legacy::find(asked.folder.as_deref(), &machine.old_libraries);
+            let data = legacy::found(found, unfinished);
+            Ok((ReadData::LegacyFind(data), DataVersion(0)))
         }
     }
 }

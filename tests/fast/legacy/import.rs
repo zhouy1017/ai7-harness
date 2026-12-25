@@ -17,7 +17,7 @@ use rusqlite::{Connection, types::Value};
 use super::{digest, open, samples, unpack};
 
 /// 只报出不一样的几行：整份内容太长。
-fn same(got: &[String], wanted: &[String], when: &str) {
+pub(super) fn same(got: &[String], wanted: &[String], when: &str) {
     let got: BTreeSet<&String> = got.iter().collect();
     let wanted: BTreeSet<&String> = wanted.iter().collect();
     let brief = |lines: Vec<&&String>| -> Vec<String> {

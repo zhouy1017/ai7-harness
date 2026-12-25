@@ -108,6 +108,7 @@ pub(super) fn add(
     )?;
     let mut done_records = HashSet::new();
     for revision in &revisions {
+        book.tick()?;
         let old_id = revision.text("revision_id");
         let id: VersionId = map::id(book.source(), "manuscript_revisions", old_id);
         let content = content(book, blocks, old_id, tally)?;

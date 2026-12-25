@@ -222,18 +222,11 @@ pub struct Counts {
     pub unreviewed: u32,
 }
 
+/// 三项计数一遍数完。分三条查要把整部稿件的标记读三遍，5 万条时超过 200 毫秒。
 const COUNTS: &str = concat!(
-    "SELECT state, kind, count(*) FROM marks WHERE manuscript = ?1 AND NOT ",
+    "SELECT state, kind, placed = 0, ",
     unreviewed!(""),
-    " GROUP BY state, kind"
-);
-const UNPLACED_COUNT: &str = concat!(
-    "SELECT count(*) FROM marks WHERE manuscript = ?1 AND placed = 0 AND NOT ",
-    unreviewed!("")
-);
-const UNREVIEWED_COUNT: &str = concat!(
-    "SELECT count(*) FROM marks WHERE manuscript = ?1 AND ",
-    unreviewed!("")
+    " AS unreviewed, count(*) FROM marks WHERE manuscript = ?1 GROUP BY state, kind, 3, 4"
 );
 
 pub fn counts(
@@ -246,20 +239,28 @@ pub fn counts(
     let id = manuscript.to_string();
     let mut query = now.prepare_cached(COUNTS).map_err(unreadable)?;
     let mut rows = query.query([&id]).map_err(unreadable)?;
-    let mut marks = Vec::new();
+    let mut marks: Vec<(State, Kind, u32)> = Vec::new();
+    let (mut unplaced, mut unreviewed) = (0, 0);
     while let Some(row) = rows.next().map_err(unreadable)? {
         let text = |at: usize| row.get::<_, String>(at).map_err(unreadable);
+        let flag = |at: usize| row.get::<_, bool>(at).map_err(unreadable);
+        let count: u32 = row.get(4).map_err(unreadable)?;
+        if flag(3)? {
+            unreviewed += count;
+            continue;
+        }
+        if flag(2)? {
+            unplaced += count;
+        }
         // 状态坏了的，列出来时会说是哪一条，这里数不进任何一类。
         if let (Ok(state), Ok(kind)) = (named(&text(0)?), named(&text(1)?)) {
-            marks.push((state, kind, row.get(2).map_err(unreadable)?));
+            // 同一状态同一类按放没放好分成了两行，挨在一起。
+            match marks.last_mut() {
+                Some(last) if last.0 == state && last.1 == kind => last.2 += count,
+                _ => marks.push((state, kind, count)),
+            }
         }
     }
-    let unplaced = now
-        .query_row(UNPLACED_COUNT, [&id], |row| row.get(0))
-        .map_err(unreadable)?;
-    let unreviewed = now
-        .query_row(UNREVIEWED_COUNT, [&id], |row| row.get(0))
-        .map_err(unreadable)?;
     Ok((
         Counts {
             marks,
@@ -329,15 +330,5 @@ pub fn replies(
 
 #[cfg(test)]
 pub(crate) const QUERIES: &[&str] = &[
-    ON,
-    OF,
-    UNPLACED,
-    UNREVIEWED,
-    ONE,
-    BEFORE,
-    COUNTS,
-    UNPLACED_COUNT,
-    UNREVIEWED_COUNT,
-    DECISIONS,
-    REPLIES,
+    ON, OF, UNPLACED, UNREVIEWED, ONE, BEFORE, COUNTS, DECISIONS, REPLIES,
 ];

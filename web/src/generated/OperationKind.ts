@@ -4,4 +4,4 @@ import type { BookId } from "./BookId";
 /**
  * 是哪一种操作。
  */
-export type OperationKind = { "name": "store.upgrade", book: BookId | null, } | { "name": "store.check", book: BookId | null, };
+export type OperationKind = { "name": "store.upgrade", book: BookId | null, } | { "name": "store.check", book: BookId | null, } | { "name": "backup.write" } | { "name": "backup.verify" } | { "name": "legacy.preview" } | { "name": "legacy.import" };
