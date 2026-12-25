@@ -1,47 +1,44 @@
-//! 实验台用的接口密钥：开发用的密钥文件 → 系统保险箱 → 请求。
+//! 实验台用的接口密钥：只从系统保险箱取，直接放进请求。
 //!
-//! 密钥文件只有 [`enroll`] 读，路径由命令行给。文件格式沿用旧登记工具（提交 `91f00a357` 的
-//! `tools/enroll-dev-credential.mjs`）：整个文件就是一把密钥，或者每行一把，写成“名字:值”或“名字=值”。
-//! 读出来的内容不进错误、不进日志；对外只说有、没有、不可用。
-
-use std::{fs, path::Path};
+//! 登记用现成的 `tools/enroll-dev-credential.mjs`，实验台不读密钥文件，也不写保险箱。
+//! 对外只说有、没有、不可用。
 
 use ai7_model::{
     http::Secret,
-    vault::{KeyStatus, Vault, VaultError},
+    vault::{KeyStatus, Vault},
 };
 
 use crate::{Error, Result};
 
-/// 认得的槽位。前面的沿用旧登记工具的名字，它没有豆包，`volcengine-ark` 是新起的。
-const SLOTS: &[&str] = &[
-    "alibaba-model-studio",
-    "anthropic-claude",
-    "baidu-qianfan",
-    "deepseek-api-key",
-    "google-gemini",
-    "minimax",
-    "moonshot-kimi",
-    "openai-platform",
-    "opencode-go",
-    "opencode-zen",
-    "tencent-hunyuan",
-    "xiaomi-mimo",
-    "zhipu-glm",
-    "volcengine-ark",
+/// 槽位和它在保险箱里的引用，抄自 `tools/provider-credential-slots.generated.mjs`，
+/// 搜索服务的槽位用不到，不抄。两边相不相同由测试核对。
+const SLOTS: &[(&str, &str)] = &[
+    (
+        "alibaba-model-studio",
+        "41bfff73-4c97-44b2-a88c-ef51b208d589",
+    ),
+    ("anthropic-claude", "a7eb2fde-89f4-4f45-9f24-3e8d0719201e"),
+    ("baidu-qianfan", "9d31099e-30cc-4cf0-b9cd-90887462f653"),
+    ("google-gemini", "65691f57-e3e2-49be-8fb0-cfad51dedaf3"),
+    ("minimax", "3250a08e-e2ba-40aa-93b4-04290ac96deb"),
+    ("moonshot-kimi", "a6a309a9-7cd5-4cd2-ae31-ba421182af35"),
+    ("openai-platform", "c8c4e0f8-27dd-45ad-8c60-580a5d58b799"),
+    ("opencode-go", "a7c0de00-5040-4f27-9e13-6b1f2c8d4a55"),
+    ("opencode-zen", "faecf1c0-7946-4de0-87b7-abd84f0e1883"),
+    ("tencent-hunyuan", "ed50a5e5-47d7-4477-bac6-6eb0237f3327"),
+    ("xiaomi-mimo", "e03b8ea8-2a10-4c60-909e-82a5976e2810"),
+    ("zhipu-glm", "1bfa4e14-ce91-4666-bc69-eb72709379f0"),
 ];
 
-/// 实验台自己的条目，不和产品里填的密钥共用。
-fn account(slot: &str) -> Result<String> {
-    if SLOTS.contains(&slot) {
-        Ok(format!("ai7-lab/{slot}"))
-    } else {
-        Err(Error::new(
+fn reference(slot: &str) -> Result<&'static str> {
+    let found = SLOTS.iter().find(|(name, _)| *name == slot);
+    found.map(|(_, reference)| *reference).ok_or_else(|| {
+        Error::new(
             "LAB_BAD_SLOT",
             "没有这个槽位",
-            "看 keys.rs 里认得的名字",
-        ))
-    }
+            "看 tools/provider-credential-slots.generated.mjs 里的名字",
+        )
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,55 +59,23 @@ impl Said {
 }
 
 pub async fn status(vault: &Vault, slot: &str) -> Said {
-    let Ok(account) = account(slot) else {
+    let Ok(reference) = reference(slot) else {
         return Said::Unavailable;
     };
-    match vault.status(&account, false).await {
+    match vault.status(reference, false).await {
         KeyStatus::Configured => Said::Present,
         KeyStatus::NotConfigured | KeyStatus::NotOnThisMachine => Said::Absent,
         KeyStatus::Unreadable(_) => Said::Unavailable,
     }
 }
 
-/// 从文件登记一把。已经有别的值就换掉。没登记成一律“不可用”，不说为什么，也不说文件里有什么。
-pub async fn enroll(vault: &Vault, slot: &str, file: &Path, label: Option<&str>) -> Said {
-    let Ok(account) = account(slot) else {
-        return Said::Unavailable;
-    };
-    let read = fs::read_to_string(file).ok();
-    let Some(key) = read.and_then(|text| pick(&text, label)).map(Secret::new) else {
-        return Said::Unavailable;
-    };
-    let written = match vault.write(&account, key.clone()).await {
-        Err(VaultError::Occupied | VaultError::Damaged) => vault.replace(&account, key).await,
-        other => other,
-    };
-    match written {
-        Ok(()) => status(vault, slot).await,
-        Err(_) => Said::Unavailable,
-    }
-}
-
-/// 给了名字，就要恰好有一行是这个名字。
-fn pick(text: &str, label: Option<&str>) -> Option<String> {
-    let Some(label) = label else {
-        return Some(text.to_owned());
-    };
-    let mut found = text.lines().filter_map(|line| {
-        let (name, value) = line.split_once([':', '='])?;
-        (name.trim() == label).then(|| value.trim().to_owned())
-    });
-    let one = found.next()?;
-    found.next().is_none().then_some(one)
-}
-
 /// 取出来直接放进请求。
 pub async fn secret(vault: &Vault, slot: &str) -> Result<Secret> {
-    vault.secret(&account(slot)?).await.map_err(|error| {
+    vault.secret(reference(slot)?).await.map_err(|error| {
         Error::new(
             "LAB_NO_KEY",
             format!("保险箱里取不到 {slot} 的密钥（{}）", error.code()),
-            "先用 enroll 登记",
+            "先用 tools/enroll-dev-credential.mjs 登记",
         )
     })
 }
@@ -123,80 +88,47 @@ pub fn hosted() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ai7_model::http::{self, Format, Request};
 
     use super::*;
 
-    const KEY: &str = "fake-key-AbC123";
-
-    fn vault() -> Vault {
-        Vault::with_store(ai7_tests::memory_credentials())
-    }
-
-    fn file(text: &str) -> std::path::PathBuf {
-        let path = ai7_tests::new_data_dir().join("fake.txt");
-        fs::write(&path, text).unwrap();
-        path
+    /// 内存保险箱，`slot` 里放着一把假密钥。
+    pub(crate) async fn vault_with(slot: &str) -> Vault {
+        let vault = Vault::with_store(ai7_tests::memory_credentials());
+        let key = Secret::new("fake-key-AbC123".into());
+        vault.write(reference(slot).unwrap(), key).await.unwrap();
+        vault
     }
 
     #[test]
-    fn files_are_read_like_the_old_tool_did() {
-        let text = "first: aaa \r\n second = b=c:d\nfirst2:x\n";
-        assert_eq!(pick(text, Some("first")).unwrap(), "aaa");
-        assert_eq!(pick(text, Some("second")).unwrap(), "b=c:d");
-        assert_eq!(pick(text, Some("third")), None);
-        assert_eq!(pick("a:1\na=2\n", Some("a")), None, "重名不猜");
-        assert_eq!(pick("whole\n", None).unwrap(), "whole\n");
+    fn slots_match_the_enrolment_tool() {
+        let listed = include_str!("../../../tools/provider-credential-slots.generated.mjs");
+        let rows = listed.lines().filter_map(|line| {
+            let pair = line.trim().strip_prefix("Object.freeze(['")?;
+            pair.strip_suffix("']),")?.split_once("', '")
+        });
+        let models: Vec<_> = rows
+            .filter(|(name, _)| !name.starts_with("search-"))
+            .collect();
+        assert_eq!(models, SLOTS);
     }
 
     #[tokio::test]
-    async fn enrolling_only_ever_says_one_of_three_words() {
-        let vault = vault();
-        assert_eq!(status(&vault, "opencode-go").await, Said::Absent);
-        let good = file(&format!("{KEY}\r\n"));
-        assert_eq!(
-            enroll(&vault, "opencode-go", &good, None).await,
-            Said::Present
-        );
-        // 别的槽位不受影响；不认得的槽位不写。
-        assert_eq!(status(&vault, "anthropic-claude").await, Said::Absent);
-        assert_eq!(
-            enroll(&vault, "nowhere", &good, None).await,
-            Said::Unavailable
-        );
-        // 换了密钥再登记一次要换得掉。
-        let labelled = file("go: fake-key-XyZ789\nzen: fake-key-Zen\n");
-        assert_eq!(
-            enroll(&vault, "opencode-go", &labelled, Some("go")).await,
-            Said::Present
-        );
-        // 登记不成的，不能因为旧的还在就说“有”。
-        for (path, label) in [
-            (file("看着就不是密钥"), None),
-            (file(""), None),
-            (labelled.clone(), Some("none")),
-            (labelled.with_extension("missing"), None),
-        ] {
-            assert_eq!(
-                enroll(&vault, "opencode-go", &path, label).await,
-                Said::Unavailable
-            );
-        }
+    async fn status_only_says_one_of_three_words() {
+        let vault = vault_with("opencode-go").await;
         assert_eq!(status(&vault, "opencode-go").await, Said::Present);
+        assert_eq!(status(&vault, "anthropic-claude").await, Said::Absent);
+        assert_eq!(status(&vault, "nowhere").await, Said::Unavailable);
     }
 
     #[tokio::test]
-    async fn entries_carry_the_labs_own_name_and_fit_a_request() {
-        let vault = vault();
-        enroll(&vault, "opencode-go", &file(KEY), None).await;
-        assert!(vault.secret("opencode-go").await.is_err());
-        assert!(vault.secret("ai7-lab/opencode-go").await.is_ok());
-        let key = secret(&vault, "opencode-go").await.unwrap();
+    async fn a_key_goes_straight_into_a_request() {
+        let vault = vault_with("opencode-go").await;
         let request = Request {
             format: Format::ChatCompletions,
             endpoint: "http://127.0.0.1:1/v1".into(),
-            key,
+            key: secret(&vault, "opencode-go").await.unwrap(),
             model: "m".into(),
             fixed: String::new(),
             text: String::new(),
@@ -206,5 +138,9 @@ mod tests {
         assert!(http::prepare(request).is_ok());
         let error = secret(&vault, "anthropic-claude").await.unwrap_err();
         assert_eq!(error.code, "LAB_NO_KEY");
+        assert_eq!(
+            secret(&vault, "nowhere").await.unwrap_err().code,
+            "LAB_BAD_SLOT"
+        );
     }
 }

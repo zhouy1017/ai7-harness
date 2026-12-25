@@ -76,10 +76,7 @@ impl Bench {
             &root.join("rules.jsonl"),
             "{\"id\":\"r1\",\"text\":\"数字要一致\"}\n",
         );
-        write(&root.join("fake.key"), "fake-key-AbC123\n");
-        let vault = Vault::with_store(ai7_tests::memory_credentials());
-        let said = keys::enroll(&vault, SLOT, &root.join("fake.key"), None).await;
-        assert_eq!(said, keys::Said::Present);
+        let vault = keys::tests::vault_with(SLOT).await;
         Self { root, fake, vault }
     }
 

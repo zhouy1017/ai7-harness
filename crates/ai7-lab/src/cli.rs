@@ -27,8 +27,7 @@ use crate::{
 const USAGE: &str = "子命令：
   recipes                       列出配方
   materials --manuscripts        核对素材目录，打印读到多少条
-  enroll   --slot --from-file 密钥文件 [--label 名字]   把密钥写进系统保险箱
-  key-status --slot              只回报有、没有、不可用
+  key-status --slot              只回报有、没有、不可用；登记用 tools/enroll-dev-credential.mjs
   plan     --plan                打印计划指纹
   forecast --recipe --manuscripts --work [--rules] [--skills]   不外发，数一遍要发多少次、多少字
   run      --recipe --group --plan --manuscripts --work --out [--repeats 3] [--rules] [--skills] [--from result.json] [通道]
@@ -167,7 +166,7 @@ enum ChannelFile {
         endpoint: String,
         model: String,
         provider: String,
-        /// 密钥的槽位名，先用 enroll 登记进系统保险箱。
+        /// 密钥的槽位名，先用 `tools/enroll-dev-credential.mjs` 登记。
         slot: String,
         max_output_tokens: u32,
     },
@@ -703,20 +702,6 @@ async fn update_command(args: &Args, vault: &Vault) -> Result<()> {
     )
 }
 
-/// 密钥的两条命令。屏幕上只有三个词里的一个，没成的退出码不是零。
-async fn key_command(command: &str, args: &Args, vault: &Vault) -> Result<keys::Said> {
-    let slot = args.one("slot")?;
-    if keys::hosted() {
-        return Ok(keys::Said::Unavailable);
-    }
-    Ok(if command == "enroll" {
-        let label = args.all("label").last().map(String::as_str);
-        keys::enroll(vault, slot, &args.path("from-file")?, label).await
-    } else {
-        keys::status(vault, slot).await
-    })
-}
-
 async fn dispatch(words: Vec<String>, vault: &Vault) -> Result<()> {
     let Some((command, rest)) = words.split_first() else {
         println!("{USAGE}");
@@ -824,8 +809,15 @@ pub fn main(words: Vec<String>) -> ExitCode {
         Ok(runtime) => runtime.block_on(async {
             // 一个进程只开一个保险箱。
             let vault = Vault::system();
-            if let Some(command @ ("enroll" | "key-status")) = words.first().map(String::as_str) {
-                let said = key_command(command, &Args::read(&words[1..])?, &vault).await?;
+            if words.first().is_some_and(|word| word == "key-status") {
+                let args = Args::read(&words[1..])?;
+                let slot = args.one("slot")?;
+                let said = if keys::hosted() {
+                    keys::Said::Unavailable
+                } else {
+                    keys::status(&vault, slot).await
+                };
+                // 屏幕上只有三个词里的一个，不可用时退出码不是零。
                 println!("{}", said.word());
                 return Ok(said != keys::Said::Unavailable);
             }
