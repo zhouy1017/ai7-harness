@@ -283,8 +283,18 @@ fn split(paragraph: ParagraphId, at: u32, kept: Half) -> (EditChange, ParagraphI
         at,
         new,
         kept,
+        before_anchors: false,
     };
     (split, new)
+}
+
+/// 同 [`split`]，光标在注号和图片前面：它们归后一半。
+fn split_before(paragraph: ParagraphId, at: u32, kept: Half) -> (EditChange, ParagraphId) {
+    let (mut change, new) = split(paragraph, at, kept);
+    if let EditChange::Split { before_anchors, .. } = &mut change {
+        *before_anchors = true;
+    }
+    (change, new)
 }
 
 fn merge(front: ParagraphId, rear: ParagraphId, kept: Half) -> EditChange {

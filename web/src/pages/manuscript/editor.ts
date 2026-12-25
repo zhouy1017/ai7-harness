@@ -484,7 +484,7 @@ export class Editor {
   /** 改动以前，正组着的字、选着的字或者光标在这一段的哪里。 */
   #typedIn(
     { paragraph, start, end }: Edit,
-    { empty, $from, $to }: Selection,
+    { empty, from, $from, $to }: Selection,
   ): { start: number; end: number } {
     const range = { start: $from.parentOffset, end: $to.parentOffset };
     if (this.#view.composing) {
@@ -497,7 +497,7 @@ export class Editor {
       // 打得快时，光标挪过去了，编辑器还没有收到。
       const found = locate(this.#view.state.doc, paragraph)!;
       const position = found.position + 1 + start;
-      const ahead = this.#due?.(position) ?? start > range.start;
+      const ahead = this.#due?.(position) ?? position > from;
       this.#ahead = ahead ? { paragraph, at: start } : undefined;
     }
     return { start, end };

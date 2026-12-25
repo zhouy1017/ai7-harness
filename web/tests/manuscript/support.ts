@@ -38,7 +38,8 @@ export async function right(page: Page, times: number, shift = false) {
   for (let nth = 0; nth < times; nth += 1) {
     await page.keyboard.press(shift ? "Shift+ArrowRight" : "ArrowRight");
   }
-  // 光标挪过去，编辑器过一小会儿才收到。
+  // 光标挪过去，编辑器过一小会儿才收到。真按键时它会先看一眼光标，不用等；测试里直接给的粘贴、
+  // 组字没有按键，画在哪一边也要等它收到才看得准。走完马上打字的，另有用例，不用这里的等待。
   await page.waitForTimeout(50);
 }
 

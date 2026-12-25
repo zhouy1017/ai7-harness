@@ -86,6 +86,12 @@ fn an_undo_tells_apart_the_notes_on_both_ends() {
         // 删到注号跟前，再在它前面打字。
         vec![text(id, 1, 2, ""), before(id, 1, 1, "丁")],
         vec![before(id, 1, 1, "丁"), before(id, 2, 2, "戊")],
+        vec![split(id, 1, Half::Front).0],
+        vec![split(id, 1, Half::Rear).0],
+        vec![split_before(id, 1, Half::Front).0],
+        vec![split_before(id, 1, Half::Rear).0],
+        vec![split_before(id, 2, Half::Front).0],
+        vec![split_before(id, 3, Half::Rear).0],
     ] {
         there_and_back(&all, &[(0, 0, 1), (0, 1, 2), (0, 2, 3)], changes);
     }

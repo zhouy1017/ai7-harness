@@ -27,7 +27,7 @@ import { Drafts, type SaveState, type Swap, UNKNOWN } from "./drafts";
 import { Editor, type EditorEvents, type Refusal } from "./editor";
 import { LocalDrafts } from "./localDrafts";
 import { type Conflict, mergeAll, type Unsaved } from "./merging";
-import { headsOfNotes, wholeNotes } from "./structure";
+import { headsOfNotes, leftNotes } from "./structure";
 
 const REFUSALS: Record<Refusal, string> = {
   table: "表格在这里只能看，不能改，选中的文字里也不能带着表格。稿件没有变。",
@@ -460,23 +460,18 @@ export class Session {
     this.#swap = undefined;
   }
 
-  /** 删掉的字带走了注的号码：问一声注文留不留，不挡着打字。 */
+  /** 删掉的字带走了注的号码：问一声注文留不留，不挡着打字。分不清是谁的段不删，先说清楚。 */
   #askNotes(): void {
+    const all = this.#open!.editor.paragraphs();
+    const { unclear } = leftNotes(all, this.#leftNotes);
+    const [first] = unclear;
+    const kept = first
+      ? `后面还有 ${unclear.length} 段没有号码，分不清是不是同一条注的，不会一起删，头一段是“${beginning(first.text)}”。`
+      : "";
     const notice: Notice = {
-      text: `删掉的文字里有 ${this.#leftNotes.length} 条注的号码，注文还留在稿件里。注文要不要也删掉？两步都可以撤销。`,
+      text: `删掉的文字里有 ${this.#leftNotes.length} 条注的号码，注文还留在稿件里。注文要不要也删掉？${kept}两步都可以撤销。`,
       buttons: [
-        [
-          "注文也删掉",
-          () => {
-            const { editor } = this.#open!;
-            const gone = wholeNotes(editor.paragraphs(), this.#leftNotes);
-            this.#leftNotes = [];
-            this.#hideNotice();
-            editor.run(
-              gone.map((paragraph) => ({ kind: "remove", paragraph })),
-            );
-          },
-        ],
+        ["注文也删掉", () => this.#removeNotes()],
         [
           "留着注文",
           () => {
@@ -488,6 +483,19 @@ export class Session {
     };
     this.#notesNotice = notice;
     this.notice.set(notice);
+  }
+
+  #removeNotes(): void {
+    const { editor } = this.#open!;
+    const { own } = leftNotes(editor.paragraphs(), this.#leftNotes);
+    const missing = this.#leftNotes.length - own.length;
+    this.#leftNotes = [];
+    this.#hideNotice();
+    editor.run(own.map((paragraph) => ({ kind: "remove", paragraph })));
+    if (missing === 0) return;
+    this.say(
+      `有 ${missing} 条注文没有删：它们已经不在稿件里，或者正文里又有了号码。`,
+    );
   }
 
   /** 撤销把号码放回来了，就不用再问。 */
@@ -577,7 +585,7 @@ export class Session {
         if (calm()) this.say(REFUSALS[what]);
       },
       onLeftNotes: (heads) => {
-        this.#leftNotes = [...this.#leftNotes, ...heads];
+        this.#leftNotes = [...new Set([...this.#leftNotes, ...heads])];
         if (calm()) this.#hideNotice();
       },
     };
@@ -764,14 +772,19 @@ export class Session {
     );
   }
 
-  /** 读一部稿件的全部段落：先正文，正文里有注的号码才去读注。`first` 是已经读到的第一页。 */
+  /**
+   * 读一部稿件的全部段落：先正文，正文里有注的号码，或者眼前留着没有号码的注文，才去读注。
+   * `first` 是已经读到的第一页。
+   */
   async #readAll(first?: PageRead): Promise<Saved> {
+    const { editor } = this.#open ?? {};
+    const noted = editor?.paragraphs().some(({ part }) => part !== "body");
     for (;;) {
       const all: Shown[] = [];
       let version: DataVersion | undefined;
       let torn = false;
       for (const part of ["body", "footnote", "endnote"] as const) {
-        if (part !== "body" && !all.some(hasNote)) break;
+        if (part !== "body" && !noted && !all.some(hasNote)) break;
         let count = 0;
         let total = 0;
         do {
@@ -935,6 +948,12 @@ function shown(
 ): Shown {
   return { id, text, level, anchors, cell, part };
 }
+
+/** 一段的头几个字，让编辑认得出是哪一段。 */
+const beginning = (text: string): string => {
+  const all = [...text];
+  return all.length > 20 ? `${all.slice(0, 20).join("")}…` : text;
+};
 
 const NOTHING: Unsaved = { changes: [], before: [] };
 

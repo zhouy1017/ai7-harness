@@ -298,7 +298,7 @@ export function apply(
       break;
     }
     case "split": {
-      const { paragraph, at: seam, new: id, kept } = change;
+      const { paragraph, at: seam, new: id, kept, before_anchors } = change;
       const { node, position } = at(paragraph);
       tr.split(position + 1 + seam, 1, [
         {
@@ -311,8 +311,14 @@ export function apply(
       if (!old) break;
       const front: Anchor[] = [];
       const rear: Anchor[] = [];
+      /** 停在接缝上的归不归前一半：注号和图看光标，从这里开始的域不归，别的跟着原来的段号。 */
+      const stopsInFront = (one: Anchor): boolean => {
+        if (isSeen(one)) return !before_anchors;
+        if (one.what === "field" && one.end > seam) return false;
+        return kept === "front";
+      };
       for (const one of old) {
-        const stays = kept === "front" ? one.at <= seam : one.at < seam;
+        const stays = one.at === seam ? stopsInFront(one) : one.at < seam;
         if (!stays) rear.push(one);
         else if (one.what !== "field") front.push(one);
         // 跨过接缝的域截到接缝为止。

@@ -87,7 +87,6 @@ export function rewrite(
         caret: { paragraph: front, at: start + first.length, ahead: true },
       };
     }
-    text(front, start, end, first + last, start === end && ahead);
     // 一条注的头一段总是它，正文里的号码认的是它。
     const kept =
       isBlank(head + first) && !isBlank(last + tail) && !heads.has(front)
@@ -97,12 +96,16 @@ export function rewrite(
     changes.push({
       kind: "split",
       paragraph: front,
-      at: start + first.length,
+      at: start,
       new: added,
       kept,
+      before_anchors: start === end && ahead,
     });
     if (kept === "front") rear = added;
     else front = added;
+    // 先拆再改字：注号已经各在一边，前一半的都在加的字前面，后一半的都在后面。
+    text(front, start, start, first, false);
+    text(rear, 0, end - start, last, true);
     plain(added, kept === "front" ? last + tail : head + first);
   } else {
     text(front, start, top.content.size, first, false);
@@ -149,23 +152,33 @@ export function headsOfNotes(anchors: Anchors): Map<ParagraphId, ParagraphId> {
   return heads;
 }
 
-/** 这几条注的全部注文：从号码指着的那一段起，到下一条注以前。正文里还有号码的不算。 */
-export function wholeNotes(
+/**
+ * 号码已经不在正文里的这几条注：`own` 是号码原来指着的段，确实是它们的；`unclear` 是紧跟在后面、
+ * 没有号码的段，可能是同一条注的下一段，也可能是别的注留下的，稿件里没有记，分不清。
+ */
+export function leftNotes(
   all: readonly Shown[],
   heads: readonly ParagraphId[],
-): ParagraphId[] {
+): { own: ParagraphId[]; unclear: Shown[] } {
   const pointed = headsOfNotes(
     new Map(all.map(({ id, anchors }) => [id, anchors])),
   );
-  const gone = new Set(heads.filter((id) => !pointed.has(id)));
-  let inside = false;
+  const left = new Set(heads.filter((id) => !pointed.has(id)));
+  const own: ParagraphId[] = [];
+  const unclear: Shown[] = [];
+  let behind = false;
   let part: Part = "body";
-  return all.flatMap((one) => {
-    if (one.part !== part || pointed.has(one.id)) inside = false;
+  for (const one of all) {
+    if (one.part !== part || pointed.has(one.id)) behind = false;
     ({ part } = one);
-    if (gone.has(one.id)) inside = true;
-    return inside ? [one.id] : [];
-  });
+    if (left.has(one.id)) {
+      own.push(one.id);
+      behind = true;
+    } else if (behind) {
+      unclear.push(one);
+    }
+  }
+  return { own, unclear };
 }
 
 function paragraphsBetween(

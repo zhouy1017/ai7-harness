@@ -92,25 +92,12 @@ fn a_split_keeps_every_word_note_and_mark() {
         assert_eq!([all[0].level, all[1].level], [1, 1]);
         assert_eq!(all[old_half].chapter, Some(opening.clone()));
         assert_eq!(all[new_half].chapter, None);
-        // 正好在接缝上的，跟着沿用原来段号的那一半。
+        // 正好在接缝上的注号，光标没说在它前面，就留在前一半，不管哪一半沿用原来的段号。
         let rest = Anchor {
             at: 3,
             ..two.clone()
         };
-        let (front_anchors, rear_anchors) = if first {
-            (vec![one.clone()], vec![rest])
-        } else {
-            (
-                vec![],
-                vec![
-                    Anchor {
-                        at: 0,
-                        ..one.clone()
-                    },
-                    rest,
-                ],
-            )
-        };
+        let (front_anchors, rear_anchors) = (vec![one.clone()], vec![rest]);
         assert_eq!(all[0].anchors().unwrap(), front_anchors);
         assert_eq!(all[1].anchors().unwrap(), rear_anchors);
         assert_eq!(book.mark(front).position, at(all[0].id, 0, 2));
@@ -120,6 +107,62 @@ fn a_split_keeps_every_word_note_and_mark() {
 }
 
 /// 光标在注号哪一边，字就写在哪一边。图片一样；书签不动；域的两头以外打的字不进域。
+#[test]
+fn a_note_at_the_break_goes_to_the_half_the_caret_says() {
+    let bookmark = Anchor {
+        at: 1,
+        what: Anchored::BookmarkStart { source: "7".into() },
+    };
+    let field = |at, end| Anchor {
+        at,
+        what: Anchored::Field { end },
+    };
+    let (seen, shown) = (note(1), image(1));
+    let paragraph = anchored(
+        "甲乙丙",
+        &[
+            note(0),
+            seen.clone(),
+            bookmark.clone(),
+            field(1, 3),
+            shown.clone(),
+            note(2),
+        ],
+    );
+    let id = paragraph.id;
+    for kept in [Half::Front, Half::Rear] {
+        for before in [true, false] {
+            let book = Book::new(std::slice::from_ref(&paragraph));
+            let (change, new) = if before {
+                split_before(id, 1, kept)
+            } else {
+                split(id, 1, kept)
+            };
+            book.step(vec![change]);
+            let (front, rear) = match kept {
+                Half::Front => (id, new),
+                Half::Rear => (new, id),
+            };
+            let half = |id, at: u32| {
+                let half = book.now(id).unwrap();
+                let anchors = half.anchors().unwrap();
+                let here = anchors.iter().filter(|one| one.at == at);
+                here.map(|one| one.what.clone()).collect::<Vec<_>>()
+            };
+            let notes = [seen.what.clone(), shown.what.clone()];
+            let (left, right) = (half(front, 1), half(rear, 0));
+            for one in &notes {
+                assert_eq!(right.contains(one), before);
+                assert_eq!(left.contains(one), !before);
+            }
+            // 从接缝开始的域整个在后一半；书签跟着留下原来段号的那一半。
+            assert!(right.contains(&Anchored::Field { end: 2 }));
+            assert_eq!(left.contains(&bookmark.what), kept == Half::Front);
+            assert_eq!(book.now(front).unwrap().text, "甲");
+        }
+    }
+}
+
 #[test]
 fn words_go_on_the_side_of_the_note_the_caret_is_on() {
     let other = |at, what| Anchor { at, what };

@@ -30,7 +30,7 @@
 //! 日志里的每件事都照做、反着做同一套（`step`），做以前核对稿件正是该有的样子。
 //! 有些改动会把两处锚点挤到一起，或者截短一个域，反着做分不出原来各在哪里；
 //! 这时先另记一件 `attrs`，把锚点挪到反着做也分得出的地方，再改字。加的字要写在注号前面的，加好以后
-//! 也另记一件，把注号挪到后面；日志里不记光标在哪一边。
+//! 也另记一件，把注号挪到后面，退的时候不用知道光标在哪一边。
 
 mod find;
 mod history;
@@ -236,28 +236,32 @@ fn plan(
             at,
             new,
             kept,
+            before_anchors,
         } => {
             let whole = get(*paragraph)?;
             TextRange::new(*at, *at)
                 .slice(&whole.text)
                 .map_err(bad_position)?;
             unused(write, *new)?;
-            // 跨过接缝的域截到接缝为止。
+            let joint = Joint {
+                at: *at,
+                kept: *kept,
+                whole: *paragraph,
+                other: *new,
+                before_anchors: *before_anchors,
+            };
+            // 跨过接缝的域截到接缝为止。停在接缝上的，归前一半的排在前面：并回去就是这个次序。
             let mut steps = rearranged(&whole, |anchors| {
-                for anchor in anchors {
+                for anchor in anchors.iter_mut() {
                     if let Anchored::Field { end } = &mut anchor.what
                         && anchor.at < *at
                     {
                         *end = (*end).min(*at);
                     }
                 }
+                anchors.sort_by_key(|anchor| (anchor.at, !joint.in_front(anchor)));
             })?;
-            steps.push(Step::Split(Joint {
-                at: *at,
-                kept: *kept,
-                whole: *paragraph,
-                other: *new,
-            }));
+            steps.push(Step::Split(joint));
             Ok(steps)
         }
         EditChange::Merge { front, rear, kept } => {
@@ -461,6 +465,7 @@ fn plan_merge(
         kept,
         whole: whole.id,
         other: other.id,
+        before_anchors: false,
     }));
     Ok(steps)
 }

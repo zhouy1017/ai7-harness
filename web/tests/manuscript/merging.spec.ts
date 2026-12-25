@@ -85,6 +85,7 @@ test("两边改成一样的，不改第二遍", () => {
     at: 1,
     new: "n" as never,
     kept: "front",
+    before_anchors: false,
   };
   const insert: EditChange = {
     kind: "insert",
@@ -111,6 +112,7 @@ test("拆开的段在别处改过，两份都留下，不自己拼", () => {
         at: 1,
         new: "n" as never,
         kept: "rear",
+        before_anchors: false,
       },
     ],
   );

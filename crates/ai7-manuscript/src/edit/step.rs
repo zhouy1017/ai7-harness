@@ -69,6 +69,9 @@ pub(super) struct Joint {
     pub whole: ParagraphId,
     /// 拆时新发、并时停用的号。
     pub other: ParagraphId,
+    /// 头一次拆时，停在接缝上的注号和图片归后一半。并段不看它。
+    #[serde(default)]
+    pub before_anchors: bool,
 }
 
 /// 一段的全部内容，不含分章。
@@ -140,6 +143,19 @@ impl Joint {
             self.whole
         } else {
             self.other
+        }
+    }
+
+    /// 拆开以后，这个锚点归不归前一半。
+    pub fn in_front(self, anchor: &Anchor) -> bool {
+        if anchor.at != self.at {
+            return anchor.at < self.at;
+        }
+        match anchor.what {
+            Anchored::Note { .. } | Anchored::Image { .. } => !self.before_anchors,
+            // 从接缝开始的域没有跨过接缝，整个在后一半。
+            Anchored::Field { end } if end > self.at => false,
+            _ => self.kept == Half::Front,
         }
     }
 
@@ -432,10 +448,7 @@ fn split(
             }
         }
         None => {
-            let to_kept = |anchor: &Anchor| match joint.kept {
-                Half::Front => anchor.at <= joint.at,
-                Half::Rear => anchor.at >= joint.at,
-            };
+            let to_kept = |anchor: &Anchor| joint.in_front(anchor) == (joint.kept == Half::Front);
             let (ours, theirs) = anchors.into_iter().partition(to_kept);
             let mut other = whole.clone();
             other.id = joint.other;

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::*;
 
 /// 故意弄坏撤销里的几处规矩，每一处都至少有一个抓得到。
-const UNDO_SEEDS: [u64; 4] = [108, 303, 506, 606];
+const UNDO_SEEDS: [u64; 4] = [103, 205, 506, 606];
 /// 每个种子几部小稿件。再多也没有抓到新的，只是更慢。
 const BOOKS: usize = 4;
 const TRIALS: usize = 14;
@@ -176,6 +176,23 @@ impl Random {
         }
     }
 
+    /// 拆成两段，多半拆在锚点上，光标在哪一边都有。
+    fn split(&mut self, one: &Paragraph) -> EditChange {
+        let anchors = one.anchors().unwrap();
+        let at = if !anchors.is_empty() && self.one_in(2) {
+            anchors[self.below(anchors.len())].at
+        } else {
+            self.spot(&one.text)
+        };
+        EditChange::Split {
+            paragraph: one.id,
+            at,
+            new: self.id(),
+            kept: self.half(),
+            before_anchors: self.one_in(2),
+        }
+    }
+
     /// 一次交上去的几项：在一处连着删和打，或者各改各的。
     fn changes(&mut self, all: &[Paragraph]) -> Vec<EditChange> {
         let count = self.below(3);
@@ -208,12 +225,7 @@ impl Random {
         let anywhere = all[self.below(all.len())].id;
         match self.below(13) {
             0..5 => self.text(one),
-            5 | 6 => EditChange::Split {
-                paragraph: one.id,
-                at: self.spot(&one.text),
-                new: self.id(),
-                kept: self.half(),
-            },
+            5 | 6 => self.split(one),
             7 | 8 => merge(one.id, next, self.half()),
             9 => EditChange::Insert {
                 after: (!self.one_in(5)).then_some(one.id),
