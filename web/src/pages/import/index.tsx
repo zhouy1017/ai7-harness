@@ -1,26 +1,205 @@
-import type { ImportId } from "../../generated/ImportId";
-import { useApp } from "../../shell/context";
-import { randomId } from "../../transport/id";
+// 导入新书：选文件，看分成了哪几章、有什么会变样，改好章节，确认。确认以前什么都没有存。
 
-/** 导入新书，由 T-202 做。现在只走通选文件这一步。 */
-export function ImportPage() {
+import type { ComponentChildren } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { BookSummary } from "../../generated/BookSummary";
+import type { ImportId } from "../../generated/ImportId";
+import type { ImportPreview } from "../../generated/ImportPreview";
+import type { ImportReceipt } from "../../generated/ImportReceipt";
+import { useApp } from "../../shell/context";
+import { useStore } from "../../shell/store";
+import { randomId } from "../../transport/id";
+import "./import.css";
+import { Preview } from "./preview";
+import { itemLine } from "./words";
+
+type Step =
+  | { at: "choose" }
+  | { at: "reading"; import: ImportId }
+  | { at: "preview"; preview: ImportPreview }
+  | { at: "done"; receipt: ImportReceipt };
+
+/** 不带 `into` 是导成一本新书；带着是把稿件导进这本已经建好、还没有内容的书。 */
+export function ImportPage({
+  into,
+}: {
+  into?: BookSummary;
+  /** 页面登记表按没有参数的组件收它。 */
+  children?: ComponentChildren;
+}) {
   const app = useApp();
+  const [step, setStep] = useState<Step>({ at: "choose" });
+  const operations = useStore(app.operations.all);
+  /** 放弃过的导入，晚到的结果不要了。 */
+  const dropped = useRef(new Set<ImportId>());
+  /** 这一页自己开的导入。导进指定的书时，别处读的文件不接过来。 */
+  const mine = useRef(new Set<ImportId>());
+
+  // 页面刷新以后，读文件和导入的回话没人收，从长操作里取。
+  const late = operations.filter((one) => one.late && one.result);
+  const finished = late.find(
+    ({ result }) =>
+      result?.name === "import.confirm" &&
+      (!into || result.value.book === into.id),
+  );
+  const opened = late.find(
+    ({ result }) =>
+      result?.name === "import.open" &&
+      (!into || mine.current.has(result.value.import)),
+  );
+  useEffect(() => {
+    if (finished?.result?.name === "import.confirm") {
+      const receipt = finished.result.value;
+      setStep({ at: "done", receipt });
+      app.operations.dismiss(finished.operation.id);
+      forget();
+    } else if (opened?.result?.name === "import.open" && step.at === "choose") {
+      const preview = opened.result.value;
+      if (!dropped.current.has(preview.import)) {
+        setStep({ at: "preview", preview });
+      }
+    }
+  }, [finished?.operation.id, opened?.operation.id, step.at]);
+
+  /** 读文件的那几条结果用完了，刷新以后不再翻出来。 */
+  const forget = (): void => {
+    for (const { operation } of app.operations.all.value) {
+      const { kind, status, id } = operation;
+      if (kind.name === "import.open" && status.state === "ended") {
+        app.operations.dismiss(id);
+      }
+    }
+  };
+
   const choose = async (): Promise<void> => {
     try {
       const picked = await app.host.pickFile("word");
       if (!picked) return;
-      const params = { import: randomId<ImportId>(), file: picked.token };
-      await app.client.act({ name: "import.open", params });
+      const id = randomId<ImportId>();
+      mine.current.add(id);
+      setStep({ at: "reading", import: id });
+      const params = { import: id, file: picked.token };
+      const preview = await app.client.act({ name: "import.open", params });
+      if (dropped.current.has(id)) return;
+      setStep({ at: "preview", preview });
     } catch (caught) {
+      setStep((now) => (now.at === "reading" ? { at: "choose" } : now));
       app.fail(caught, { choose_another_file: choose });
+    }
+  };
+
+  const drop = (id: ImportId): void => {
+    dropped.current.add(id);
+    forget();
+    setStep({ at: "choose" });
+    void app.client
+      .act({ name: "import.close", params: { import: id } })
+      .catch((caught) => app.fail(caught));
+  };
+
+  const stop = (id: ImportId): void => {
+    for (const { operation } of app.operations.all.value) {
+      if (operation.kind.name !== "import.open") continue;
+      if (operation.status.state === "running") {
+        app.operations.cancel(operation.id);
+      }
+    }
+    drop(id);
+  };
+
+  if (step.at === "reading") {
+    return (
+      <div class="ai7-sheet">
+        <p>正在读稿件文件…</p>
+        <button type="button" onClick={() => stop(step.import)}>
+          不导了
+        </button>
+      </div>
+    );
+  }
+  if (step.at === "preview") {
+    return (
+      <Preview
+        key={step.preview.import}
+        first={step.preview}
+        into={into}
+        onCancel={() => drop(step.preview.import)}
+        onDone={(receipt) => {
+          forget();
+          setStep({ at: "done", receipt });
+        }}
+        onGone={() => {
+          forget();
+          setStep({ at: "choose" });
+        }}
+      />
+    );
+  }
+  if (step.at === "done") {
+    return (
+      <Receipt
+        receipt={step.receipt}
+        onAnother={into ? undefined : () => setStep({ at: "choose" })}
+      />
+    );
+  }
+  return (
+    <div class="ai7-sheet">
+      <p>
+        选一个稿件文件，先看看分成了哪几章，再决定要不要
+        {into ? `导进《${into.info.title}》` : "导进来"}。
+      </p>
+      <p>可以选 Word 文件（.docx 或旧版 .doc）。原文件不会被改动。</p>
+      <button type="button" class="primary" onClick={() => void choose()}>
+        选择文件
+      </button>
+    </div>
+  );
+}
+
+function Receipt({
+  receipt,
+  onAnother,
+}: {
+  receipt: ImportReceipt;
+  onAnother?: () => void;
+}) {
+  const app = useApp();
+  const open = async (): Promise<void> => {
+    try {
+      // 导进已经打开过的书，手里那一页是空的，放掉重新装。
+      app.release(receipt.book);
+      const params = { book: receipt.book };
+      const found = await app.client.read({ name: "library.book", params });
+      if (found) app.open(found.value.summary);
+    } catch (caught) {
+      app.fail(caught, { retry: open });
     }
   };
   return (
     <div class="ai7-sheet">
-      <p>选一个稿件文件，先看看分成了哪几章，再决定要不要导进来。</p>
-      <button type="button" class="primary" onClick={() => void choose()}>
-        选择文件
-      </button>
+      <h2>导进来了</h2>
+      <p>
+        {receipt.chapters} 章，{receipt.paragraphs} 段，{receipt.characters}{" "}
+        字。
+        {receipt.suggestions + receipt.comments > 0 &&
+          `带来 ${receipt.suggestions} 条修改建议、${receipt.comments} 条批注。`}
+      </p>
+      {receipt.items.length > 0 && (
+        <ul>
+          {receipt.items.map((item) => (
+            <li key={`${item.what}-${item.how}`}>{itemLine(item)}</li>
+          ))}
+        </ul>
+      )}
+      <button type="button" class="primary" onClick={() => void open()}>
+        打开这本书
+      </button>{" "}
+      {onAnother && (
+        <button type="button" onClick={onAnother}>
+          再导一本
+        </button>
+      )}
     </div>
   );
 }
