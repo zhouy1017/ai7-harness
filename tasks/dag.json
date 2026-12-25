@@ -1020,7 +1020,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-200",
-        "T-104"
+        "T-104",
+        "T-205"
       ],
       "allowed_write_paths": [
         "crates/ai7-manuscript/src/books/**",
