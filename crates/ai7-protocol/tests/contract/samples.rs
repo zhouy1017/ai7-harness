@@ -29,6 +29,7 @@ fn edit_changes() -> Vec<EditChange> {
             start: 0,
             end: 2,
             text: "秋夜𠮷".into(),
+            before_anchors: false,
         }),
         EditChange::Split {
             paragraph: id(3),
