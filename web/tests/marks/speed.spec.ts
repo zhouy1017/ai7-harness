@@ -10,10 +10,15 @@ import { LINE_END } from "../support/keys";
 // 两种条数各开一页，先热身，再轮着量。只算页面线程自己用掉的时间。两边视野里的标记一样多，
 // 都在打字的那几段上，差别只在视野外。
 //
-// 比的是两边的下限：各取最快的几轮。机器忙、即时编译没走完，只会让某几轮偏慢，不会更快；
-// 真的随条数变慢，下限本身就高。超了不当场算数：也可能是哪一页从头到尾都偏慢（比如被系统排到
-// 慢的核上），换一对新页面接着量。贴着线的也接着量：一对页面量出的数还会晃几个百分点。量过的
-// 样本都留着一起算，多量压不掉真的变慢。
+// 同一批样本算两个比值，两个都超才算慢（assumptions.md 第 107 条）：
+// - 下限：两边各取最快的几轮来比。怕的是量的前后忙闲不均：Mac 上别的测试还在跑时反而快一倍，
+//   哪边在那一阵多占了几轮，哪边的下限就低。
+// - 逐轮：同一轮的两边相比，取中位。挨着量的，一起快一起慢；怕的是一时冒尖，托管 Windows 上晃到
+//   过 1.3。
+// 两样毛病不在一起出；真的随条数变慢，两个都高。
+//
+// 有一个没看清就接着量：也可能是哪一页从头到尾都偏慢（比如被系统排到慢的核上），换一对新页面。
+// 贴着线的也接着量：一对页面量出的数还会晃几个百分点。量过的样本都留着一起算，多量压不掉真的变慢。
 
 const ROUNDS = 6;
 const FASTEST = 3;
@@ -153,15 +158,20 @@ async function sample(
   for (const side of sides) await side.page.close();
 }
 
-/** 5,000 条那边最快几轮的和，比 100 条那边的。 */
-function ratio([few, many]: [Spent[], Spent[]], what: keyof Spent): number {
+/** 5,000 条那边比 100 条那边，两种算法。 */
+function ratios([few, many]: [Spent[], Spent[]], what: keyof Spent) {
+  const sorted = (all: number[]) => all.sort((a, b) => a - b);
   const floor = (all: Spent[]) =>
-    all
-      .map((one) => one[what])
-      .sort((a, b) => a - b)
+    sorted(all.map((one) => one[what]))
       .slice(0, FASTEST)
       .reduce((sum, one) => sum + one, 0);
-  return floor(many) / floor(few);
+  const each = sorted(many.map((one, nth) => one[what] / few[nth]![what]));
+  const half = each.length / 2;
+  return {
+    floor: floor(many) / floor(few),
+    // 每对页面量双数轮，中位是中间两个的平均。
+    middle: (each[half - 1]! + each[half]!) / 2,
+  };
 }
 
 // 一成是按键的要求。滚动一次花的时间短，抖得大一些。
@@ -170,21 +180,33 @@ const MOST = { keys: 1.1, scrolling: 1.2 } as const;
 test("5,000 条标记时按键耗时和 100 条相差不超过一成", async ({ context }) => {
   test.setTimeout(600_000);
   const spent: [Spent[], Spent[]] = [[], []];
-  const within = (spare: number) =>
-    ratio(spent, "keys") < MOST.keys - spare &&
-    ratio(spent, "scrolling") < MOST.scrolling - spare;
+  const kinds = ["keys", "scrolling"] as const;
+  /** 两个里小的那个：它也超了才算慢。 */
+  const least = (what: keyof Spent) =>
+    Math.min(...Object.values(ratios(spent, what)));
+  /** 两个都低出一截，才不用再量。 */
+  const clear = () =>
+    kinds.every((what) =>
+      Object.values(ratios(spent, what)).every(
+        (one) => one < MOST[what] - CLEAR,
+      ),
+    );
   for (let pair = 0; pair < PAIRS; pair += 1) {
     await sample(context, spent, pair);
-    for (const what of ["keys", "scrolling"] as const) {
-      const now = ratio(spent, what).toFixed(2);
-      console.log(`第 ${pair + 1} 对页面后，${what} 5000 条 / 100 条 = ${now}`);
+    for (const what of kinds) {
+      const { floor, middle } = ratios(spent, what);
+      console.log(
+        `第 ${pair + 1} 对页面后，${what} 5000 条 / 100 条：下限 ${floor.toFixed(2)}，逐轮 ${middle.toFixed(2)}`,
+      );
     }
-    if (within(CLEAR)) break;
+    if (clear()) break;
   }
   // 超了的时候要看得出是哪几轮、哪一边。
-  if (!within(0)) console.log(JSON.stringify(spent));
-  for (const what of ["keys", "scrolling"] as const) {
-    expect(ratio(spent, what), what).toBeLessThan(MOST[what]);
+  if (kinds.some((what) => least(what) >= MOST[what])) {
+    console.log(JSON.stringify(spent));
+  }
+  for (const what of kinds) {
+    expect(least(what), what).toBeLessThan(MOST[what]);
   }
 });
 
