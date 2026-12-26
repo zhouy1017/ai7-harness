@@ -1332,12 +1332,15 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-210"
+        "T-210",
+        "T-213",
+        "T-215"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/src/export.rs",
         "crates/ai7-docx/src/export/**",
         "crates/ai7-manuscript/src/exports.rs",
+        "crates/ai7-manuscript/src/versions/**",
         "tests/fast/r2/export.rs",
         "tests/fast/word_export/**"
       ],
