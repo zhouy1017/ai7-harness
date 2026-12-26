@@ -57,6 +57,14 @@ pub(super) fn woven<K: Copy + Eq + Hash>(base: &[K], wanted: &[K]) -> Vec<K> {
     all
 }
 
+/// 现在的一段，和恢复以前的几段曾经拆过、并过。
+pub(super) struct Held<K> {
+    /// 它的字在恢复以前的哪几段里。
+    pub by: Vec<K>,
+    /// 几段里都有，或者有几个字不知去向，认不准是哪一段。
+    pub vague: bool,
+}
+
 /// 返回时要排的三种先后，和排的时候要知道的几件事。
 pub(super) struct Arranging<'a, K> {
     /// 恢复以前、恢复刚做完、现在。
@@ -71,6 +79,10 @@ pub(super) struct Arranging<'a, K> {
     pub pieces: &'a dyn Fn(K) -> Option<K>,
     /// 哪几伙里有并没了的，它的字现在在哪一段里说不清。
     pub merged: &'a HashSet<K>,
+    /// 现在的哪几段，恢复把它们拆开过、并过。返回以后没有了的也在里面。
+    pub held: &'a HashMap<K, Held<K>>,
+    /// 恢复把一段的字挪到了另一段里的，是哪两段。
+    pub shared: &'a HashSet<(K, K)>,
 }
 
 /// 一伙拆过并过的，在排好的里面占着哪一片。
@@ -86,7 +98,7 @@ impl<K: Copy + Eq + Hash> Arranging<'_, K> {
     /// 返回以后的先后，和放得没有把握的那几个。
     ///
     /// 恢复没有挪过的照现在；恢复挪过的、去掉的回到恢复以前的先后；恢复以后新写的跟着写的时候前面
-    /// 那一段走。前一段后来拆开过的，排在拆出来的最后一截后面。
+    /// 那一段走。前一段后来拆开过的，排在拆出来的最后一截后面；前一段返回以后又成了几截的，也一样。
     pub(super) fn arranged(&self) -> (Vec<K>, HashSet<K>) {
         let old: HashMap<K, usize> = self.after.iter().copied().zip(0..).collect();
         let was: HashSet<K> = self.before.iter().copied().collect();
@@ -97,26 +109,24 @@ impl<K: Copy + Eq + Hash> Arranging<'_, K> {
             .collect();
         let there: HashSet<K> = now.iter().copied().collect();
 
-        let mut base = Vec::with_capacity(now.len());
-        let mut written: HashMap<Option<K>, Vec<K>> = HashMap::new();
-        let mut previous = None;
-        for key in &now {
-            if new(key) {
-                written.entry(previous).or_default().push(*key);
-                continue;
-            }
-            previous = Some(*key);
-            if !displaced.contains(key) {
-                base.push(*key);
-            }
-        }
+        let base: Vec<K> = (now.iter().copied())
+            .filter(|key| !new(key) && !displaced.contains(key))
+            .collect();
         let mut wanted = self.before.to_vec();
         wanted.retain(|key| (self.stays)(*key));
         displaced.extend(wanted.iter().filter(|key| !there.contains(key)));
+        let woven = woven(&base, &wanted);
+        let (mut written, mut unsure) = self.follows(&woven, &there, &new);
 
         // 新写的接在前一段后面。里头开了新的一章的，从那里起让到补回来的后面，不把它们收进新的一章。
         let mut all = Vec::with_capacity(now.len() + wanted.len());
         let mut late: Vec<K> = Vec::new();
+        // 补回来的一截，字现在在后面的段里的，本来就在新的一章里。
+        let holding: HashSet<K> = self
+            .held
+            .values()
+            .flat_map(|held| held.by.iter().copied())
+            .collect();
         let mut follow = |all: &mut Vec<K>, late: &mut Vec<K>, key: Option<K>| {
             let mut run = written.remove(&key).unwrap_or_default();
             let whole = key.and_then(self.pieces);
@@ -129,16 +139,111 @@ impl<K: Copy + Eq + Hash> Arranging<'_, K> {
             all.extend(run);
         };
         follow(&mut all, &mut late, None);
-        for key in woven(&base, &wanted) {
-            if !displaced.contains(&key) {
+        for key in woven {
+            if !displaced.contains(&key) || holding.contains(&key) {
                 all.append(&mut late);
             }
             all.push(key);
             follow(&mut all, &mut late, Some(key));
         }
         all.append(&mut late);
-        let unsure = self.unsure(&all, &old, &displaced, &now, &new);
+        unsure.extend(self.unsure(&all, &old, &displaced, &now, &new));
         (all, unsure)
+    }
+
+    /// 新写的各接在 `woven` 的哪一段后面，和其中说不准的。
+    ///
+    /// 写的时候前面那一段，返回以后可能成了几截，也可能并进了别的段：接在有它的字的最后一段后面。
+    /// 写在两截中间、返回又把两截并起来的，只能放到整段的一头，算说不准。
+    fn follows(
+        &self,
+        woven: &[K],
+        there: &HashSet<K>,
+        new: &dyn Fn(&K) -> bool,
+    ) -> (HashMap<Option<K>, Vec<K>>, HashSet<K>) {
+        let at: HashMap<K, usize> = woven.iter().copied().zip(0..).collect();
+        // 这一段的字返回以后在哪几处。
+        let places = |key: K| {
+            let by = self.held.get(&key).map_or(&[][..], |held| &held.by);
+            let places = by
+                .iter()
+                .chain([&key])
+                .filter_map(|one| at.get(one).copied());
+            let mut places: Vec<usize> = places.collect();
+            places.sort_unstable();
+            places
+        };
+        let vague = |key: K| self.held.get(&key).is_some_and(|held| held.vague);
+        let mut written: HashMap<Option<K>, Vec<K>> = HashMap::new();
+        let mut unsure = HashSet::new();
+        // 前面那一段，它的字到哪里为止，新写的接在那里准不准。
+        let mut front: Option<(K, usize, bool)> = None;
+        // 前面最近的、返回以后还在的那一段，它的字到哪里为止。
+        let mut stayed = 0;
+        let mut walked: HashSet<K> = HashSet::new();
+        let mut run: Vec<K> = Vec::new();
+        // 返回以后没有了、字也不知去向的那几段，各在新写的第几个前面。
+        let mut lost: Vec<(K, usize)> = Vec::new();
+        let shared = |one: K, other: K| self.shared.contains(&(one, other));
+        for key in self.now.iter().copied().map(Some).chain([None]) {
+            if let Some(key) = key
+                && new(&key)
+                && there.contains(&key)
+            {
+                run.push(key);
+                continue;
+            }
+            let places = key.map(places).unwrap_or_default();
+            if let Some(key) = key.filter(|_| places.is_empty()) {
+                // 它的字回到了前一段，写在它前面的就越过了那几个字。回到后一段的，下面看。
+                if front.is_some_and(|(front, ..)| shared(front, key)) {
+                    unsure.extend(run.iter().copied());
+                }
+                lost.push((key, run.len()));
+                continue;
+            }
+            for (gone, nth) in std::mem::take(&mut lost) {
+                if key.is_some_and(|key| shared(gone, key)) {
+                    unsure.extend(run[nth..].iter().copied());
+                }
+            }
+            let mut behind = front.map(|(_, at, _)| woven[at]);
+            if let Some((front, end, sure)) = front {
+                // 要接的那一段现在排在后头，它前面那几个字的号又没有了：放在它前面，和现在的先后一样。
+                let ahead = there.contains(&woven[end]) && !walked.contains(&woven[end]);
+                if ahead {
+                    behind = end.checked_sub(1).map(|at| woven[at]);
+                }
+                // 后面那一段，返回以后倒在前面，或者和前面那一段并成一段了。它开着新的一章的不算：
+                // 新写的跟着前面那一段，本来就在前一章里。
+                let turned = key.is_some_and(|key| end >= places[0] && !(self.opens)(key));
+                // 接在它后面的字，恢复以前在后一段里，或者在正好补回到后面的一段里。
+                let mut behind = key.into_iter().chain(woven.get(end + 1).copied());
+                let moved = behind.any(|next| shared(woven[end], next));
+                if !sure || ahead || turned || moved || vague(front) || key.is_some_and(vague) {
+                    unsure.extend(run.iter().copied());
+                }
+            }
+            written.entry(behind).or_default().append(&mut run);
+            let (Some(key), Some(first), Some(last)) = (key, places.first(), places.last()) else {
+                continue;
+            };
+            walked.insert(key);
+            // 从它自己的地方起往后接；几截中间隔着现在就有的段，就不越过去。
+            let from = *at.get(&key).unwrap_or(first);
+            let next = (from + 1..=*last).find(|at| there.contains(&woven[*at]));
+            let near = places
+                .iter()
+                .rfind(|at| next.is_none_or(|next| **at < next));
+            let mut end = from.max(*near.unwrap_or(&from));
+            // 这一段的号没有了、字又在前头的，新写的不越到更前面几段的前面去。
+            match at.get(&key) {
+                Some(_) => stayed = end,
+                None => end = end.max(stayed),
+            }
+            front = Some((key, end, end >= *last));
+        }
+        (written, unsure)
     }
 
     fn unsure(
@@ -309,6 +414,8 @@ mod tests {
                     .map(|one| one[0])
             },
             merged: &HashSet::new(),
+            held: &HashMap::new(),
+            shared: &HashSet::new(),
         }
         .arranged();
         let mut unsure: Vec<_> = unsure.into_iter().collect();
@@ -347,6 +454,8 @@ mod tests {
                 opens: &|_| false,
                 pieces: &|key| (key != 2).then_some(1),
                 merged: &HashSet::from([1]),
+                held: &HashMap::new(),
+                shared: &HashSet::new(),
             }
             .arranged();
             assert_eq!(unsure, HashSet::from([2]));
@@ -374,6 +483,64 @@ mod tests {
             arranged(chapter, &[1, 11], &[]),
             (vec![1, 10, 2, 11, 12, 3], vec![])
         );
+    }
+
+    /// `held` 里是现在的哪一段、它的字在恢复以前的哪几段里。
+    fn arranged_around(
+        [before, after, now]: [&[u32]; 3],
+        held: &[(u32, &[u32])],
+        vague: bool,
+    ) -> (Vec<u32>, Vec<u32>) {
+        let held = held.iter().map(|(key, by)| {
+            let by = by.to_vec();
+            (*key, Held { by, vague })
+        });
+        let (all, unsure) = Arranging {
+            before,
+            after,
+            now,
+            stays: &|key| before.contains(&key) || key > 9,
+            opens: &|_| false,
+            pieces: &|_| None,
+            merged: &HashSet::new(),
+            held: &held.collect(),
+            shared: &HashSet::new(),
+        }
+        .arranged();
+        let mut unsure: Vec<_> = unsure.into_iter().collect();
+        unsure.sort();
+        (all, unsure)
+    }
+
+    #[test]
+    fn what_was_written_since_stays_outside_a_divided_whole() {
+        // 1 返回以后是 1、2 两截，新写的在后一截后面。
+        let split = [&[1, 2, 3][..], &[1, 3], &[1, 10, 3]];
+        let whole: &[(u32, &[u32])] = &[(1, &[1, 2])];
+        let sure = false;
+        assert_eq!(
+            arranged_around(split, whole, sure),
+            (vec![1, 2, 10, 3], vec![])
+        );
+        assert_eq!(
+            arranged_around(split, whole, true),
+            (vec![1, 2, 10, 3], vec![10])
+        );
+        // 1、2 返回以后并成 1，或者并成 2。写在中间的到了一头，写在后面的不用挪。
+        for (whole, all) in [(1, [1, 10, 3]), (2, [10, 2, 3])] {
+            let held: &[(u32, &[u32])] = &[(1, &[whole]), (2, &[whole])];
+            let before = [whole, 3];
+            let joined = [&before[..], &[1, 2, 3], &[1, 10, 2, 3]];
+            assert_eq!(
+                arranged_around(joined, held, sure),
+                (all.to_vec(), vec![10])
+            );
+            let behind = [&before[..], &[1, 2, 3], &[1, 2, 10, 3]];
+            assert_eq!(
+                arranged_around(behind, held, sure),
+                (vec![whole, 10, 3], vec![])
+            );
+        }
     }
 
     #[test]

@@ -376,15 +376,17 @@ pub fn finish(
     }
 }
 
-// 收过新的一稿以后，上一稿里的恢复就不能再返回：那会把旧稿的段写进新稿。
+// 收过新的一稿以后，上一稿里的恢复就不能再返回：那会把旧稿的段写进新稿。合并带进来的恢复，版本号记的
+// 是 0：那是别的电脑上做的，在这里不能返回，也不算这里的正文走过的一版。
 const RESTORES: &str = "SELECT one.id, one.target, one.at, one.text_version FROM restores AS one
-     WHERE one.manuscript = ?1 AND one.kind = 'restore'
+     WHERE one.manuscript = ?1 AND one.kind = 'restore' AND one.text_version > 0
          AND NOT EXISTS (SELECT 1 FROM restores AS back WHERE back.returns = one.id)
          AND one.at >= (SELECT coalesce(max(received_at), one.at) FROM rounds
                         WHERE manuscript = ?1)
      ORDER BY one.seq DESC";
 const SINCE: &str = "SELECT text_version FROM edits WHERE manuscript = ?1 ORDER BY seq DESC";
-const RESTORED: &str = "SELECT text_version FROM restores WHERE manuscript = ?1";
+const RESTORED: &str = "SELECT text_version FROM restores
+     WHERE manuscript = ?1 AND text_version > 0";
 
 /// 从现在往回，正文的每一版都查得到是怎么来的，最早到哪一版。
 ///

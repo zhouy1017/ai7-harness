@@ -70,7 +70,19 @@ export function ManuscriptPage({ session }: { session: Session }) {
         {side && (
           <aside class="ai7-side" aria-label={SIDES[side]}>
             {side === "outline" && <Outline session={session} />}
-            {side === "marks" && <MarksRail session={session} />}
+            {side === "marks" && (
+              <>
+                {cover && (
+                  <p class="ai7-soon">
+                    正看着旧版。下面是现在稿件的批注，只能看；要处置，先回到现在。
+                  </p>
+                )}
+                {/* 处置和撤销改的都是现在的稿件，看旧版时看不见它。 */}
+                <div inert={!!cover}>
+                  <MarksRail session={session} />
+                </div>
+              </>
+            )}
             {side === "versions" && <VersionsPanel session={session} />}
           </aside>
         )}

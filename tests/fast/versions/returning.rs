@@ -159,6 +159,49 @@ fn a_note_inside_rejected_words_stays_where_it_was() {
     assert_eq!(now.text(all[2].id), Some("注文"));
 }
 
+/// 拒绝以后又在这几个字里打了字，字里还夹着注号：恢复没有动过这一段，后打的字留着，不点名。
+#[test]
+fn typing_inside_rejected_words_stays() {
+    let mut all = body(&["第一章", "他在秋夜里。"]);
+    let foot = note("注文");
+    noted(&mut all[1], 3, foot.id);
+    all.push(foot);
+    let book = Book::new(&all);
+    let mark = book.mark(all[1].id, "秋夜", Some("冬夜"));
+    let old = book.save("甲");
+    book.decide(mark, State::Accepted, None).unwrap();
+    let restore = book.restore(old);
+    book.decide(mark, State::Rejected, None).unwrap();
+    book.retype(all[1].id, "夜", "深夜");
+    let typed = book.everything().paragraphs[1].clone();
+    let conflicts = book.return_preview(restore).unwrap().conflicts;
+    assert_eq!(conflicts, [ReturnConflict::Decision { mark }]);
+    book.go_back(restore);
+    assert_eq!(book.everything().paragraphs[1], typed);
+}
+
+/// 稿面上是编辑自己的改法，账上最后一次接受却是撤销掉的另一种。后来按那一种又接受了，字照后来的。
+#[test]
+fn the_words_on_the_page_are_the_ones_replaced() {
+    let all = body(&["第一章", "秋夜。"]);
+    let book = Book::new(&all);
+    let mark = book.mark(all[1].id, "秋夜", Some("冬夜"));
+    let old = book.save("甲");
+    book.decide(mark, State::Accepted, Some("寒夜")).unwrap();
+    let first = book.restore(old);
+    book.decide(mark, State::Accepted, None).unwrap();
+    book.undo_last().unwrap();
+    book.go_back(first);
+    assert_eq!(book.everything().texts(), ["第一章", "寒夜。"]);
+    let restore = book.restore(old);
+    book.decide(mark, State::Accepted, None).unwrap();
+    let conflicts = book.return_preview(restore).unwrap().conflicts;
+    assert_eq!(conflicts, [ReturnConflict::Decision { mark }]);
+    book.go_back(restore);
+    assert_eq!(book.everything().texts(), ["第一章", "冬夜。"]);
+    assert_eq!(book.get(mark).state, State::Accepted);
+}
+
 /// 恢复以后新接受的一条，改上去的字要是跟着那一段一起没了，不能还说它接受着。
 #[test]
 fn an_acceptance_whose_words_go_away_is_reopened() {
@@ -467,8 +510,12 @@ fn a_new_paragraph_goes_with_its_chapter() {
 /// 恢复以后把一句话从一段剪到另一段，只退其中一段，这句话就会没有，或者多一份。两段一起定，都说出来。
 #[test]
 fn a_sentence_cut_from_one_paragraph_to_another_is_decided_whole() {
-    // 短的也一样；剪和贴之间还打过别的字，也认得。
-    for (sentence, between) in [("要挪的一句。", true), ("好。", false)] {
+    // 短的也一样，先贴上再把原处的删掉也一样；剪和贴之间还打过别的字，也认得。
+    for (sentence, between, pasted_first) in [
+        ("要挪的一句。", true, false),
+        ("好的。", false, false),
+        ("好的。", false, true),
+    ] {
         for restored_gets_it in [true, false] {
             let from_text = format!("甲段。{sentence}");
             let texts = if restored_gets_it {
@@ -496,12 +543,17 @@ fn a_sentence_cut_from_one_paragraph_to_another_is_decided_whole() {
             } else {
                 (two, one)
             };
+            if pasted_first {
+                book.retype(to, "", sentence);
+            }
             book.retype(from, sentence, "");
             if between {
                 book.retype(three, "丙段", "丙新段");
             }
             // 贴在段首：前后都连不成四个一样的字，短的那句只能靠紧挨着的两步认。
-            book.retype(to, "", sentence);
+            if !pasted_first {
+                book.retype(to, "", sentence);
+            }
             let conflicts = book.return_preview(restore).unwrap().conflicts;
             assert_eq!(
                 conflicts,
@@ -543,6 +595,244 @@ fn both_paragraphs_of_a_moved_sentence_are_named() {
     );
 }
 
+/// 一段拆成了几段以后又恢复成一整段的，新写在它后面的，返回以后在拆出来的最后一截后面，不夹在一句话中间。
+/// 中间隔着别的段、说不准该在哪里的，点名。
+#[test]
+fn what_was_written_behind_a_whole_stays_behind_all_of_it() {
+    for kept in [Half::Front, Half::Rear] {
+        for pieces in [2, 3] {
+            let all = body(&["第一章", "他推开门，屋里没有人。灯还亮着。", "末段。"]);
+            let book = Book::new(&all);
+            let old = book.save("甲");
+            let (new, change) = split(all[1].id, 5, kept);
+            book.commit(vec![change]).unwrap();
+            if pieces == 3 {
+                let (rear, at) = match kept {
+                    Half::Front => (new, 6),
+                    Half::Rear => (all[1].id, 6),
+                };
+                book.commit(vec![split(rear, at, kept).1]).unwrap();
+            }
+            let restore = book.restore(old);
+            book.commit(vec![insert(all[1].id, "后来新写的一段。")])
+                .unwrap();
+            assert_eq!(book.return_preview(restore).unwrap().conflicts, []);
+            book.go_back(restore);
+            let halves: &[&str] = match pieces {
+                2 => &["他推开门，", "屋里没有人。灯还亮着。"],
+                _ => &["他推开门，", "屋里没有人。", "灯还亮着。"],
+            };
+            let wanted = [&["第一章"], halves, &["后来新写的一段。", "末段。"]].concat();
+            assert_eq!(book.everything().texts(), wanted);
+        }
+    }
+
+    let all = body(&["第一章", "他推开门，屋里没有人。", "中段。", "末段。"]);
+    let book = Book::new(&all);
+    let old = book.save("甲");
+    let (rear, change) = split(all[1].id, 5, Half::Front);
+    book.commit(vec![change]).unwrap();
+    book.commit(vec![EditChange::Move {
+        paragraph: rear,
+        after: Some(all[2].id),
+    }])
+    .unwrap();
+    let restore = book.restore(old);
+    book.commit(vec![insert(all[1].id, "后来新写的一段。")])
+        .unwrap();
+    let written = book.everything().paragraphs[2].id;
+    let conflicts = book.return_preview(restore).unwrap().conflicts;
+    assert_eq!(conflicts, [ReturnConflict::Text { paragraph: written }]);
+}
+
+/// 恢复把一段又分成了两段，中间新写了一段；返回把两段并回去，新写的只能挪到整段的一头，要点名。
+/// 写在两段后面的不用挪，不点名。
+#[test]
+fn what_was_written_between_two_halves_is_named_when_they_join() {
+    for kept in [Half::Front, Half::Rear] {
+        let all = body(&["第一章", "他推开门，", "屋里没有人。", "末段。"]);
+        let book = Book::new(&all);
+        let old = book.save("甲");
+        book.commit(vec![EditChange::Merge {
+            front: all[1].id,
+            rear: all[2].id,
+            kept,
+        }])
+        .unwrap();
+        for between in [true, false] {
+            let restore = book.restore(old);
+            let after = all[if between { 1 } else { 2 }].id;
+            book.commit(vec![insert(after, "后来新写的一段。")])
+                .unwrap();
+            let written = book.everything().paragraphs[if between { 2 } else { 3 }].id;
+            let conflicts = book.return_preview(restore).unwrap().conflicts;
+            let named = ReturnConflict::Text { paragraph: written };
+            assert_eq!(conflicts, if between { vec![named] } else { vec![] });
+            book.go_back(restore);
+            let mut wanted = [
+                "第一章",
+                "他推开门，屋里没有人。",
+                "后来新写的一段。",
+                "末段。",
+            ];
+            if between && kept == Half::Rear {
+                // 整段用的是后一截的号，和现在的先后一样，新写的在它前面。
+                wanted.swap(1, 2);
+            }
+            assert_eq!(book.everything().texts(), wanted);
+            book.commit(vec![EditChange::Remove { paragraph: written }])
+                .unwrap();
+        }
+    }
+}
+
+/// 恢复拆出来的前一截并进了更前面一段，还改过字，新写的夹在它和后一截中间。返回把整段都放回后一截那里，
+/// 新写的就到了那几个字的前面，也要点名。
+#[test]
+fn what_was_written_after_a_piece_that_went_elsewhere_is_named() {
+    let all = body(&["第一章", "雨停了。", "他推开门，", "屋里没有人。", "末段。"]);
+    let book = Book::new(&all);
+    let old = book.save("甲");
+    let merge =
+        |front: ParagraphId, rear: ParagraphId, kept| EditChange::Merge { front, rear, kept };
+    book.commit(vec![merge(all[2].id, all[3].id, Half::Rear)])
+        .unwrap();
+    let restore = book.restore(old);
+    book.commit(vec![merge(all[1].id, all[2].id, Half::Front)])
+        .unwrap();
+    book.retype(all[1].id, "推开门，", "进来，");
+    book.commit(vec![insert(all[1].id, "后来新写的一段。")])
+        .unwrap();
+    let written = book.everything().paragraphs[2].id;
+    let conflicts = book.return_preview(restore).unwrap().conflicts;
+    assert!(
+        conflicts.contains(&ReturnConflict::Text { paragraph: written }),
+        "{conflicts:?}"
+    );
+}
+
+/// 恢复把几个字从后一段开头挪回了前一段末尾，长的那句后来又改碎了。写在这两段中间的，返回以后落在
+/// 那几个字前头，点名。
+#[test]
+fn what_was_written_where_the_line_was_moved_is_named() {
+    for words in ["屋里", "屋里黑着灯，"] {
+        let front = format!("他推开门，{words}");
+        let all = body(&["第一章", &front, "没有人。", "末段。"]);
+        let book = Book::new(&all);
+        let old = book.save("甲");
+        book.retype(all[1].id, words, "");
+        book.retype(all[2].id, "没有人", &format!("{words}没有人"));
+        let restore = book.restore(old);
+        if words.contains("灯") {
+            book.retype(all[1].id, "黑着灯", "没有灯");
+        }
+        for after in [1, 2] {
+            book.commit(vec![insert(all[after].id, "后来新写的一段。")])
+                .unwrap();
+        }
+        let written = book.everything().paragraphs[2].id;
+        let last = book.everything().paragraphs[4].id;
+        let conflicts = book.return_preview(restore).unwrap().conflicts;
+        let named = |paragraph| conflicts.contains(&ReturnConflict::Text { paragraph });
+        assert!(named(written) && !named(last), "{words}：{conflicts:?}");
+    }
+}
+
+/// 恢复把整整一段去掉了，那一段开头的话留在前一段末尾。返回把它补回来：新写的隔在当中，点名。
+#[test]
+fn what_was_written_before_a_paragraph_that_comes_back_is_named() {
+    for words in ["灯灭", "屋里没有人。"] {
+        let front = format!("他推开门，{words}");
+        let all = body(&["第一章", &front, "末段。"]);
+        let book = Book::new(&all);
+        let old = book.save("甲");
+        book.retype(all[1].id, words, "");
+        let rear = format!("{words}后来补写的话。");
+        book.commit(vec![insert(all[1].id, &rear)]).unwrap();
+        let restore = book.restore(old);
+        for after in [1, 2] {
+            book.commit(vec![insert(all[after].id, "后来新写的一段。")])
+                .unwrap();
+        }
+        let now = book.everything().paragraphs;
+        let conflicts = book.return_preview(restore).unwrap().conflicts;
+        assert_eq!(
+            conflicts,
+            [ReturnConflict::Text {
+                paragraph: now[2].id
+            }],
+            "{words}"
+        );
+    }
+}
+
+/// 编辑删掉一段，把其中两个字补写到前一段末尾（或者后一段开头），又恢复了。返回时那一段没有了，两个字回到
+/// 前一段或者后一段：新写的隔在当中的点名，没有隔开的不点名。
+#[test]
+fn words_of_a_paragraph_that_goes_away_are_watched() {
+    for into_front in [true, false] {
+        for after in [1, 2] {
+            let all = body(&["第一章", "他推开门，", "屋里", "没有人。", "末段。"]);
+            let book = Book::new(&all);
+            let old = book.save("甲");
+            let paragraph = all[2].id;
+            book.commit(vec![EditChange::Remove { paragraph }]).unwrap();
+            if into_front {
+                book.retype(all[1].id, "推开门，", "推开门，屋里");
+            } else {
+                book.retype(all[3].id, "没有人", "屋里没有人");
+            }
+            let restore = book.restore(old);
+            book.commit(vec![insert(all[after].id, "后来新写的一段。")])
+                .unwrap();
+            let written = book.everything().paragraphs[after + 1].id;
+            let conflicts = book.return_preview(restore).unwrap().conflicts;
+            let named = conflicts.contains(&ReturnConflict::Text { paragraph: written });
+            assert_eq!(named, into_front == (after == 1), "{into_front} {after}");
+        }
+    }
+}
+
+/// 恢复以后把“屋里”拆下来并进了后一段，中间新写了一段。跟着恢复退回去的，“屋里”回到新写的前头，点名；
+/// 和恢复不相干的，一切照旧，不点名。
+#[test]
+fn what_was_written_in_front_of_words_that_go_back_is_named() {
+    for unrelated in [false, true] {
+        let all = body(&["第一章", "他推开门，屋里", "没有人。", "末段。"]);
+        let book = Book::new(&all);
+        let old = book.save("甲");
+        let (paragraph, from, to) = if unrelated {
+            (all[3].id, "末段", "结尾")
+        } else {
+            (all[1].id, "推开", "拉开")
+        };
+        book.retype(paragraph, from, to);
+        let restore = book.restore(old);
+        let (piece, change) = split(all[1].id, 5, Half::Front);
+        book.commit(vec![change]).unwrap();
+        book.commit(vec![EditChange::Merge {
+            front: piece,
+            rear: all[2].id,
+            kept: Half::Rear,
+        }])
+        .unwrap();
+        book.commit(vec![insert(all[1].id, "后来新写的一段。")])
+            .unwrap();
+        let written = book.everything().paragraphs[2].id;
+        let named = ReturnConflict::Text { paragraph: written };
+        let conflicts = book.return_preview(restore).unwrap().conflicts;
+        assert_eq!(conflicts.contains(&named), !unrelated, "{conflicts:?}");
+        assert_eq!(conflicts.is_empty(), unrelated);
+        let before = book.everything();
+        book.go_back(restore);
+        if unrelated {
+            let mut wanted = before.texts();
+            wanted[4] = "结尾。";
+            assert_eq!(book.everything().texts(), wanted);
+        }
+    }
+}
+
 /// 和恢复不相干的两段之间剪贴，照样留着。各改各的，字没有挪过，也不牵连。
 #[test]
 fn other_edits_are_not_dragged_along() {
@@ -581,6 +871,13 @@ fn a_restore_is_not_returned_when_the_log_does_not_reach_it() {
                                last_decision, at)
          SELECT '{}', manuscript, kind, target, kept, text_version + 500, marks_version + 500,
                 last_decision, at FROM restores",
+        RestoreId::random()
+    ));
+    // 合并带进来的，版本号记的是 0。
+    book.fixture.sql(&format!(
+        "INSERT INTO restores (id, manuscript, kind, target, kept, text_version, marks_version,
+                               last_decision, at)
+         SELECT '{}', manuscript, kind, target, kept, 0, 0, last_decision, at FROM restores LIMIT 1",
         RestoreId::random()
     ));
     assert_eq!(book.restores(), [restore]);

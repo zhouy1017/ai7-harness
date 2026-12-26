@@ -1,4 +1,4 @@
-import { render } from "preact";
+import { type ComponentChildren, render } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import type { Difference, Notice, Session } from "../pages/manuscript/session";
 import { VersionsEntry } from "../pages/versions/entry";
@@ -124,6 +124,7 @@ function LinkStatus() {
 }
 
 const NOTHING = new Store<Notice | undefined>(undefined);
+const UNCOVERED = new Store<ComponentChildren>(undefined);
 
 /** 提示：整个窗口的在前，然后是这本书的。关掉以后，光标回到稿件。 */
 export function NoticePlace() {
@@ -132,6 +133,7 @@ export function NoticePlace() {
   const { current } = app;
   const ours = useStore(app.notice);
   const theirs = useStore(current?.notice ?? NOTHING);
+  const covered = !!useStore(current?.cover ?? UNCOVERED);
   const notice: Notice | undefined = ours ?? theirs;
   const had = useRef(false);
   useLayoutEffect(() => {
@@ -142,17 +144,33 @@ export function NoticePlace() {
   });
   return (
     <section class="ai7-notice" role="alert" hidden={!notice}>
-      {notice && <NoticeBody {...notice} />}
+      {notice && <NoticeBody {...notice} covered={covered} />}
     </section>
   );
 }
 
-function NoticeBody({ text, buttons, differences }: Notice) {
+function NoticeBody({
+  text,
+  buttons,
+  differences,
+  changing = [],
+  covered,
+}: Notice & { covered: boolean }) {
+  const waits = (label: string) => covered && changing.includes(label);
   return (
     <>
-      <p>{text}</p>
+      <p>
+        {text}
+        {buttons.some(([label]) => waits(label)) &&
+          "（正看着旧版。会改稿件的按钮，先回到现在再点。）"}
+      </p>
       {buttons.map(([label, act]) => (
-        <button key={label} type="button" onClick={() => void act()}>
+        <button
+          key={label}
+          type="button"
+          disabled={waits(label)}
+          onClick={() => void act()}
+        >
           {label}
         </button>
       ))}

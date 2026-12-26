@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { LINE_END } from "../support/keys";
+import { LINE_END, LINE_START } from "../support/keys";
 
 const button = (page: Page, name: string | RegExp) =>
   page.getByRole("button", { name, exact: true });
@@ -15,6 +15,11 @@ const calls = (page: Page, name: string) =>
       ) as Record<string, never>[],
     name,
   );
+/** 前面发出去的都到了：这一问是后发的。 */
+const sent = (page: Page) =>
+  page.evaluate(() =>
+    window.app.client.read({ name: "system.status" } as never),
+  );
 const saved = (page: Page) =>
   expect(page.locator(".ai7-bar").getByRole("status")).toHaveText("已保存");
 
@@ -25,8 +30,8 @@ async function type(page: Page, text: string): Promise<void> {
   await page.keyboard.type(text);
 }
 
-async function open(page: Page): Promise<void> {
-  await page.goto("/tests/versions/page.html");
+async function open(page: Page, search = ""): Promise<void> {
+  await page.goto(`/tests/versions/page.html${search}`);
   await saved(page);
   await button(page, "稿次与版本").click();
   await expect(button(page, /^收到第 2 稿/)).toBeVisible();
@@ -136,6 +141,124 @@ test("看旧版只读，落在正读着的那一段；回到现在，位置、�
   await expect(editor(page).locator("p").nth(150)).toContainText("接着写");
 });
 
+test("看旧版时连按撤销、重做，都改不到盖在下面的稿件", async ({ page }) => {
+  await savedThenTyped(page);
+  const typed = await editor(page).locator("p").nth(1).textContent();
+  await button(page, /^送作者前/).click();
+  await expect(old(page)).toBeVisible();
+  const name = page.getByLabel("版本的名字");
+  await name.click();
+  await page.keyboard.type("二");
+  for (const key of ["z", "z", "z", "z", "z", "z", "Shift+z", "y", "y"]) {
+    await page.keyboard.press(`ControlOrMeta+${key}`);
+  }
+  await sent(page);
+  // 撤销要先问一声能撤什么；一句都没有问，就是没有做。
+  expect(await calls(page, "manuscript.history")).toEqual([]);
+  expect(await calls(page, "manuscript.undo")).toEqual([]);
+  await button(page, "回到现在").click();
+  await expect(editor(page).locator("p").nth(1)).toHaveText(typed!);
+  // 回来以后照样能撤。
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect
+    .poll(() => calls(page, "manuscript.history"))
+    .not.toHaveLength(0);
+});
+
+test("在书库的输入框里连按撤销，改不到收起来的稿件", async ({ page }) => {
+  await type(page, "后来加的字");
+  await saved(page);
+  await button(page, "书库").click();
+  await page.locator("input:visible").first().click();
+  await page.keyboard.type("二");
+  for (let nth = 0; nth < 6; nth += 1) {
+    await page.keyboard.press("ControlOrMeta+z");
+  }
+  await sent(page);
+  expect(await calls(page, "manuscript.history")).toEqual([]);
+});
+
+test("看旧版时，提示条里会改稿件的点不动，别的照常；回到现在再选", async ({
+  page,
+}) => {
+  await open(page, "?notes");
+  await editor(page).locator("p").nth(2).click();
+  await page.keyboard.press(LINE_START);
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Backspace");
+  await saved(page);
+  const also = button(page, "注文也删掉");
+  await expect(also).toBeEnabled();
+  const before = (await calls(page, "manuscript.commit_edit")).length;
+
+  await button(page, /^收到第 2 稿/).click();
+  await expect(old(page)).toBeVisible();
+  await expect(also).toBeDisabled();
+  await expect(button(page, "留着注文")).toBeEnabled();
+  await expect(page.locator(".ai7-notice")).toContainText("先回到现在");
+  await button(page, "回到现在").click();
+  expect(await calls(page, "manuscript.commit_edit")).toHaveLength(before);
+  await also.click();
+  await expect
+    .poll(() => calls(page, "manuscript.commit_edit"))
+    .toHaveLength(before + 1);
+});
+
+test("没有存进去的草稿：看旧版时只能比较和另存，回到现在再定留哪份", async ({
+  page,
+}) => {
+  await page.evaluate(() => window.book.hold("manuscript.commit_edit"));
+  await type(page, "我写的");
+  await page.evaluate(() => {
+    window.book.elsewhere(1, "别处改成了这样。");
+    window.book.release("manuscript.commit_edit");
+  });
+  const choose = button(page, "一处一处选");
+  await expect(choose).toBeEnabled();
+  await button(page, /^收到第 2 稿/).click();
+  await expect(old(page)).toBeVisible();
+  await expect(choose).toBeDisabled();
+  await expect(button(page, "丢掉草稿，用已保存的")).toBeDisabled();
+  await expect(button(page, "把文字另存成文件")).toBeEnabled();
+  await button(page, "比较两边").click();
+  await expect(page.locator(".ai7-notice")).toContainText("别处改成了这样。");
+  await expect(choose).toBeDisabled();
+  await button(page, "回到现在").click();
+  await choose.click();
+  await expect(button(page, "用我的草稿")).toBeEnabled();
+});
+
+test("看旧版时，右栏的标记只能看，处置不到盖在下面的稿件", async ({ page }) => {
+  await open(page, "?marks");
+  await button(page, "批注").click();
+  const list = page.getByRole("listbox", { name: "标记" });
+  const card = list.getByRole("option");
+  await expect(card).toContainText("江水");
+  await card.locator("del").click();
+  await button(page, "稿次与版本").click();
+  await button(page, /^收到第 2 稿/).click();
+  await expect(old(page)).toBeVisible();
+  await button(page, "批注").click();
+  await expect(card).toContainText("江水");
+  const accept = card.locator("button", { hasText: /^接受$/ });
+  await accept.click({ force: true });
+  await list.focus();
+  for (const key of ["a", "r", "ControlOrMeta+z"]) {
+    await page.keyboard.press(key);
+  }
+  // 要是做了，得来回好几趟才写下：等它忙完再看。
+  await expect(list).toHaveAttribute("aria-busy", "false");
+  expect(await calls(page, "marks.change")).toEqual([]);
+  await expect(panel(page)).toContainText("先回到现在");
+  expect(await calls(page, "manuscript.history")).toEqual([]);
+
+  await button(page, "回到现在").click();
+  await expect(panel(page)).not.toContainText("先回到现在");
+  await accept.click();
+  await expect.poll(() => calls(page, "marks.change")).toHaveLength(1);
+});
+
 test("书名旁的“版本”在哪一页都点得开稿次与版本", async ({ page }) => {
   await button(page, "稿次与版本").click();
   await expect(panel(page)).toHaveCount(0);
@@ -191,6 +314,12 @@ test("按 Esc 回到现在，光标还在原处；换到别的页再回来，旧
   await savedThenTyped(page);
   await button(page, /^送作者前/).click();
   await expect(old(page)).toBeVisible();
+  // 看着旧版点目录，不挪动盖在下面的光标。
+  await button(page, "目录").click();
+  await panel(page)
+    .getByRole("button", { name: /^第二章/ })
+    .click();
+  await button(page, "稿次与版本").click();
   await page.keyboard.press("Escape");
   await expect(old(page)).toHaveCount(0);
   // 光标还在原来的地方，接着打就是接着写。

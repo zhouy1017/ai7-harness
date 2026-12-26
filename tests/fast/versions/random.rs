@@ -9,9 +9,9 @@ use ai7_protocol::ops::versions::ReturnConflict;
 
 use super::*;
 
-/// 从几百个里挑的：恢复、返回、套着恢复、两头都动过、剪贴，每个都走到好多次。故意弄坏先后、剪贴、改判的
-/// 主要规则，这几个里都有会失败的；走不到的少见情形另有单独的测试。
-const SEEDS: [u64; 4] = [7, 44, 54, 63];
+/// 从一万多个里挑的：恢复、返回、套着恢复、两头都动过、剪贴，每个都走到好多次；早先的写法在其中几个里错过。
+/// 故意弄坏先后、剪贴、改判的主要规则，这几个里都有会失败的；走不到的少见情形另有单独的测试。
+const SEEDS: [u64; 6] = [132, 568, 753, 1148, 2080, 2244];
 const BOOKS: usize = 3;
 const STEPS: usize = 60;
 
@@ -327,6 +327,198 @@ fn carry_origins(origins: &mut Origins, changes: &[EditChange]) {
     }
 }
 
+/// 每个字一个号，照先后。跟着编辑、存版、恢复和返回走，说得出现在的哪个字就是以前的哪个字。
+type Letters = HashMap<ParagraphId, Vec<(char, u64)>>;
+
+#[derive(Default)]
+struct Numbered {
+    last: u64,
+    now: Letters,
+    /// 走到过的每个样子。撤销退回去的在这里找。
+    seen: Vec<(Vec<Paragraph>, Letters)>,
+}
+
+impl Numbered {
+    fn fresh(&mut self, text: &str) -> Vec<(char, u64)> {
+        let numbers = self.last + 1..;
+        let all: Vec<_> = text.chars().zip(numbers).collect();
+        self.last += all.len() as u64;
+        all
+    }
+
+    fn edit(&mut self, changes: &[EditChange]) {
+        fn at(all: &[(char, u64)], units: u32) -> usize {
+            let ends = all.iter().scan(0, |end, one| {
+                *end += one.0.len_utf16() as u32;
+                Some(*end)
+            });
+            ends.take_while(|end| *end <= units).count()
+        }
+        for change in changes {
+            match change {
+                EditChange::Text(one) => {
+                    let new = self.fresh(&one.text);
+                    let all = self.now.get_mut(&one.paragraph).unwrap();
+                    let range = at(all, one.start)..at(all, one.end);
+                    all.splice(range, new);
+                }
+                EditChange::Split {
+                    paragraph,
+                    at: units,
+                    new,
+                    kept,
+                    ..
+                } => {
+                    let mut front = self.now.remove(paragraph).unwrap();
+                    let rear = front.split_off(at(&front, *units));
+                    let (ours, theirs) = match kept {
+                        Half::Front => (front, rear),
+                        Half::Rear => (rear, front),
+                    };
+                    self.now.extend([(*paragraph, ours), (*new, theirs)]);
+                }
+                EditChange::Merge { front, rear, kept } => {
+                    let mut all = self.now.remove(front).unwrap();
+                    all.extend(self.now.remove(rear).unwrap());
+                    let whole = if *kept == Half::Front { front } else { rear };
+                    self.now.insert(*whole, all);
+                }
+                EditChange::Insert { paragraphs, .. } => {
+                    for one in paragraphs {
+                        let new = self.fresh(&one.text);
+                        self.now.insert(one.id, new);
+                    }
+                }
+                EditChange::Remove { paragraph } => drop(self.now.remove(paragraph)),
+                _ => {}
+            }
+        }
+    }
+
+    /// 正文现在是 `now`。对不上的那几段照 `like` 里头一份字一样的；都不一样的，头尾没有变的字沿用，中间的算新写的。
+    fn settle(&mut self, now: &[Paragraph], like: &[&Letters]) {
+        let same =
+            |all: &Vec<(char, u64)>, text: &str| all.iter().map(|one| one.0).eq(text.chars());
+        let mut settled = Letters::new();
+        for one in now {
+            let known = like.iter().filter_map(|like| like.get(&one.id));
+            let known = known.chain(self.now.get(&one.id)).cloned();
+            let known: Vec<_> = known.collect();
+            let all = match known.iter().find(|all| same(all, &one.text)) {
+                Some(all) => all.clone(),
+                None => {
+                    let old = known.into_iter().next().unwrap_or_default();
+                    let new: Vec<char> = one.text.chars().collect();
+                    let most = old.len().min(new.len());
+                    let front = (0..most).take_while(|at| old[*at].0 == new[*at]).count();
+                    let rear = (0..most - front)
+                        .take_while(|at| old[old.len() - 1 - at].0 == new[new.len() - 1 - at])
+                        .count();
+                    let middle: String = new[front..new.len() - rear].iter().collect();
+                    let middle = self.fresh(&middle);
+                    [&old[..front], &middle, &old[old.len() - rear..]].concat()
+                }
+            };
+            settled.insert(one.id, all);
+        }
+        self.now = settled;
+        self.seen.push((now.to_vec(), self.now.clone()));
+    }
+
+    /// 撤销了一步，退回到以前有过的样子。
+    fn undone(&mut self, now: &[Paragraph]) {
+        let found = self.seen.iter().rev().find(|(all, _)| all == now);
+        let like = found.map(|(_, letters)| letters.clone());
+        self.settle(now, &like.iter().collect::<Vec<_>>());
+    }
+}
+
+/// 恢复以后新写的一段，挨着它的前后两个字还在的，返回以后仍然一前一后；换了位置的都点了名。
+fn check_between(
+    last: &Restored,
+    [old, new]: [(&[Paragraph], &Letters); 2],
+    named: &HashSet<ParagraphId>,
+) {
+    let mut places: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (nth, one) in new.0.iter().enumerate() {
+        for (_, letter) in &new.1[&one.id] {
+            places.entry(*letter).or_default().push(nth);
+        }
+    }
+    let known = last.letters.iter().flat_map(|side| side.values()).flatten();
+    let known: HashSet<u64> = known.map(|(_, letter)| *letter).collect();
+    let bodies: Vec<_> = old.0.iter().filter(|one| one.part == Part::Body).collect();
+    let since = |one: &Paragraph| {
+        let known = [&last.before, &last.after];
+        known
+            .iter()
+            .all(|side| get(&side.paragraphs, one.id).is_none())
+    };
+    let texts = |all: &[Paragraph]| -> Vec<String> {
+        all.iter()
+            .filter(|one| one.part == Part::Body)
+            .map(|one| format!("{}:{}", &one.id.to_string()[..4], one.text))
+            .collect()
+    };
+    for (nth, one) in bodies.iter().enumerate() {
+        let Some(here) = new.0.iter().position(|other| other.id == one.id) else {
+            continue;
+        };
+        // 拆出来的一截不算新写的，它的字原来就有。
+        let piece = |(front, rear): &(_, _)| *front == one.id || *rear == one.id;
+        let fresh = !last.seams.iter().any(piece)
+            && old.1[&one.id]
+                .iter()
+                .all(|(_, letter)| !known.contains(letter));
+        if !since(one) || !fresh || named.contains(&one.id) {
+            continue;
+        }
+        // 前后最近的、返回以后还在的那个字，现在在哪几处。那一段的字全换过了，就看那一段。
+        let near = |one: &Paragraph, letters: &mut dyn Iterator<Item = &(char, u64)>| {
+            let mut found = None;
+            for (_, letter) in letters {
+                found = found.or_else(|| places.get(letter).cloned());
+            }
+            found.or_else(|| Some(vec![new.0.iter().position(|other| other.id == one.id)?]))
+        };
+        let real = |one: &&&Paragraph| !since(one);
+        let mut front = bodies[..nth].iter().rev().filter(real);
+        let front = front.find_map(|one| near(one, &mut old.1[&one.id].iter().rev()));
+        let rear = bodies[nth + 1..].iter().filter(real).enumerate();
+        let mut rear =
+            rear.filter_map(|(nth, one)| Some((nth, near(one, &mut old.1[&one.id].iter())?)));
+        let rear = rear.next();
+        let story = || {
+            format!(
+                "{}\n恢复前 {:?}\n恢复到 {:?}\n返回前 {:?}\n返回后 {:?}",
+                one.text,
+                texts(&last.before.paragraphs),
+                texts(&last.after.paragraphs),
+                texts(old.0),
+                texts(new.0)
+            )
+        };
+        if let Some(places) = front {
+            assert!(
+                places.iter().all(|at| *at < here),
+                "新写的跑到了前面：{}",
+                story()
+            );
+        }
+        if let Some((far, places)) = rear {
+            // 后面开着新的一章的，那一章整个挪走也不关它的事：它本来就在前一章里。
+            let mut between = bodies[nth + 1..].iter().filter(real).take(far + 1);
+            let opens =
+                |one: &&Paragraph| get(new.0, one.id).is_some_and(|one| one.chapter.is_some());
+            assert!(
+                between.any(opens) || places.iter().all(|at| here < *at),
+                "新写的落到了后面：{}",
+                story()
+            );
+        }
+    }
+}
+
 /// 一次恢复：之前的样子、恢复到的样子、之后的样子，和之后拆过并过的段。
 struct Restored {
     id: RestoreId,
@@ -340,6 +532,8 @@ struct Restored {
     /// 之后走到过的每个样子，和那时每一段的来历。撤销退回去的在这里找；又恢复过、找不到的是空的。
     origins: Option<Origins>,
     seen: Vec<(Vec<Paragraph>, Origins)>,
+    /// 恢复以前和刚恢复完时，每个字的号。
+    letters: [Letters; 2],
     untouched: bool,
 }
 
@@ -550,6 +744,7 @@ fn check_return(
     conflicts: &[ReturnConflict],
     tokens: &Tokens,
     cut: &str,
+    numbered: &mut Numbered,
 ) {
     let result = book.everything();
     let (kept, changed, twice) = reworded(last, now, tokens);
@@ -620,10 +815,26 @@ fn check_return(
     if let Some(origins) = &last.origins {
         check_places([target, kept, old, new], origins, &all_reverted, &named);
     }
+    let was = numbered.now.clone();
+    numbered.settle(new, &[&last.letters[0]]);
+    check_between(last, [(old, &was), (new, &numbered.now)], &named);
     for part in [Part::Body, Part::Footnote] {
         // 恢复没有挪过段，就照现在的先后；之后没有挪过，就照恢复以前的。
         if order(target, kept, part) == order(kept, target, part) {
-            assert_eq!(order(new, old, part), order(old, new, part));
+            let texts = [kept, target, old, new].map(|side| -> Vec<_> {
+                let these = side.iter().filter(|one| one.part == part);
+                these
+                    .map(|one| format!("{}:{}", &one.id.to_string()[..4], one.text))
+                    .collect()
+            });
+            // 恢复以后新写的，前后两段返回以后倒了过来，就圆不了：那时一定点了名。
+            let kept_place = |ids: Vec<ParagraphId>| -> Vec<_> {
+                let since = |id| get(target, id).is_none() && get(kept, id).is_none();
+                let sure = |id: &ParagraphId| !(since(*id) && named.contains(id));
+                ids.into_iter().filter(sure).collect()
+            };
+            let [was, is] = [order(old, new, part), order(new, old, part)].map(kept_place);
+            assert_eq!(is, was, "{texts:#?}");
         }
         if order(target, old, part) == order(old, target, part) {
             assert_eq!(order(new, kept, part), order(kept, new, part));
@@ -673,7 +884,9 @@ fn mixed_up(seed: u64) {
         let mut clock = 100;
         let mut tokens = Tokens::new();
         let mut cut = String::new();
-        let mut versions = vec![book.save("开头")];
+        let mut numbered = Numbered::default();
+        numbered.settle(&book.everything().paragraphs, &[]);
+        let mut versions = vec![(book.save("开头"), numbered.now.clone())];
         let mut stack: Vec<Restored> = Vec::new();
         for step in 0..STEPS {
             clock += pace;
@@ -685,7 +898,7 @@ fn mixed_up(seed: u64) {
             let mut done = Vec::new();
             let mut typed: Vec<Retyped> = Vec::new();
             let text_of = |id| get(&now.paragraphs, id).unwrap().text.clone();
-            match random.below(22) {
+            match random.below(24) {
                 0..8 => {
                     let changes = random.change(&now.paragraphs);
                     if book.commit(changes.clone()).is_ok() {
@@ -752,9 +965,9 @@ fn mixed_up(seed: u64) {
                         decided = done.is_ok().then_some(id);
                     }
                 }
-                14 => versions.push(book.save("随手")),
+                14 => versions.push((book.save("随手"), numbered.now.clone())),
                 15 | 16 => {
-                    let version = versions[random.below(versions.len())];
+                    let (version, letters) = versions[random.below(versions.len())].clone();
                     let preview = book.preview(version);
                     if preview.paragraphs == 0 {
                         continue;
@@ -789,6 +1002,8 @@ fn mixed_up(seed: u64) {
                     };
                     assert_eq!(preview.reopened, count("reopened"));
                     assert_eq!(preview.edited, count("edited"));
+                    let was = numbered.now.clone();
+                    numbered.settle(&after.paragraphs, &[&letters]);
                     restored += 1;
                     nested += u32::from(!stack.is_empty());
                     for one in &mut stack {
@@ -806,6 +1021,7 @@ fn mixed_up(seed: u64) {
                         decided: HashSet::new(),
                         seen: vec![(after.paragraphs.clone(), origins)],
                         origins: None,
+                        letters: [was, letters],
                         untouched: true,
                     });
                     let last = stack.last_mut().expect("刚加上");
@@ -820,7 +1036,8 @@ fn mixed_up(seed: u64) {
                     let preview = book.return_preview(last.id).unwrap();
                     let back = book.go_back(last.id);
                     assert_eq!(book.content(book.kept(back)), now.paragraphs);
-                    check_return(&book, &last, &now, &preview.conflicts, &tokens, &cut);
+                    let conflicts = &preview.conflicts;
+                    check_return(&book, &last, &now, conflicts, &tokens, &cut, &mut numbered);
                     if last.untouched {
                         assert_eq!(preview.conflicts, []);
                         assert_eq!(book.everything(), last.before, "没有动过，要一样不差");
@@ -868,6 +1085,26 @@ fn mixed_up(seed: u64) {
                     put(other.id, at, at, &words);
                     pasted += 1;
                 }
+                21 | 22 => {
+                    // 紧接着恢复动过的段，新写一段。
+                    let Some(last) = stack.last() else { continue };
+                    let bodies = now.paragraphs.iter().filter(|one| one.part == Part::Body);
+                    let changed =
+                        |one: &&Paragraph| get(&last.before.paragraphs, one.id) != Some(*one);
+                    let changed: Vec<_> = bodies.filter(changed).collect();
+                    let Some(one) = changed.get(random.below(changed.len())) else {
+                        continue;
+                    };
+                    done = vec![EditChange::Insert {
+                        after: Some(one.id),
+                        paragraphs: vec![NewParagraph {
+                            id: random.id(),
+                            text: random.words(1, 6),
+                            level: 0,
+                        }],
+                    }];
+                    book.commit(done.clone()).unwrap();
+                }
                 _ => {
                     undone = true;
                     if book.history().undo.is_some() {
@@ -878,6 +1115,12 @@ fn mixed_up(seed: u64) {
             settle_clock(&book, clock);
             let after = book.everything();
             let moved = after != now;
+            if undone {
+                numbered.undone(&after.paragraphs);
+            } else {
+                numbered.edit(&done);
+                numbered.settle(&after.paragraphs, &[]);
+            }
             for one in &mut stack {
                 one.typed.extend(typed.iter().cloned());
                 one.settle_origins(&after.paragraphs, (!undone).then_some(&done[..]));

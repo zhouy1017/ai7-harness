@@ -27,7 +27,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use super::{
-    order::{Arranging, Groups, moved},
+    order::{Arranging, Groups, Held, moved},
     places::{Places, Spot, When},
     restore::{Change, Plan, What, basis, keep, made_at, open_restores, unchanged},
     reworded::{Reworded, Rewordings},
@@ -117,6 +117,35 @@ fn seams_since(
     Ok(found)
 }
 
+const WHOLE_OF: &str = "SELECT kept_paragraph FROM seams WHERE other_paragraph = ?1";
+
+/// 有的样子里没有的段，和哪一段曾经是一段。恢复以前拆过、并过的也在里面：操作日志清空了，这笔账还在。
+///
+/// 拆出来的、并没了的都记在“另一段”上，顺着它找整段用的号，找到每个样子里都有的一段为止。
+fn seams_between(
+    connection: &Connection,
+    sides: [&[Paragraph]; 3],
+) -> Result<Vec<(ParagraphId, ParagraphId)>, ServiceError> {
+    let sides = sides.map(|side| -> HashSet<_> { side.iter().map(|one| one.id).collect() });
+    let always = |id: &ParagraphId| sides.iter().all(|side| side.contains(id));
+    let mut seen: HashSet<_> = sides.iter().flatten().copied().collect();
+    seen.retain(|id| !always(id));
+    let mut left: Vec<_> = seen.iter().copied().collect();
+    let mut query = connection.prepare_cached(WHOLE_OF).map_err(unreadable)?;
+    let mut found = Vec::new();
+    while let Some(other) = left.pop() {
+        let mut rows = query.query([other.to_string()]).map_err(unreadable)?;
+        while let Some(row) = rows.next().map_err(unreadable)? {
+            let whole = parse(&row.get::<_, String>(0).map_err(unreadable)?)?;
+            found.push((other, whole));
+            if !always(&whole) && seen.insert(whole) {
+                left.push(whole);
+            }
+        }
+    }
+    Ok(found)
+}
+
 const RETYPED_SINCE: &str = "SELECT s.paragraph, s.removed, s.inserted
      FROM edits AS e JOIN edit_steps AS s ON s.edit = e.seq
      WHERE e.manuscript = ?1 AND s.kind = 'text' AND e.undoes IS NULL AND e.seq > (
@@ -141,15 +170,13 @@ fn pasted_since(
         let text = |at: usize| row.get::<_, String>(at).map_err(unreadable);
         let next = [text(0)?, text(1)?, text(2)?];
         if let Some([paragraph, removed, inserted]) = last {
-            let quote = if removed == next[2] {
-                removed
-            } else {
-                inserted
-            };
-            // 只有一个字的，或者只有标点的，多半是碰巧。
-            let words = quote.chars().nth(1).is_some() && quote.contains(char::is_alphanumeric);
-            if words && paragraph != next[0] && (quote == next[1] || quote == next[2]) {
-                found.push((quote, [parse(&paragraph)?, parse(&next[0])?]));
+            // 先剪再贴，或者先贴上再把原处的去掉。
+            for (quote, again) in [(removed, &next[2]), (inserted, &next[1])] {
+                // 只有一个字的，或者只有标点的，多半是碰巧。
+                let words = quote.chars().nth(1).is_some() && quote.contains(char::is_alphanumeric);
+                if words && paragraph != next[0] && quote == *again {
+                    found.push((quote, [parse(&paragraph)?, parse(&next[0])?]));
+                }
             }
         }
         last = Some(next);
@@ -213,6 +240,19 @@ fn carried(
         }
     }
     found
+}
+
+/// 恢复把挨着的两段中间那道界挪了不到 `SENTENCE` 个字：在一边是前一段的末尾，在另一边是后一段的开头。
+fn nudged(target: &Shape<'_>, kept: &Shape<'_>, front: ParagraphId, rear: ParagraphId) -> bool {
+    [(kept, target), (target, kept)].iter().any(|(one, other)| {
+        let text = one.text(front);
+        let mut few = text.char_indices().rev().take(SENTENCE - 1);
+        few.any(|(at, _)| {
+            let few = &text[at..];
+            let fewer = || other.text(front).matches(few).count() < text.matches(few).count();
+            other.text(rear).starts_with(few) && fewer()
+        })
+    })
 }
 
 /// 一个样子里的每一段。
@@ -279,12 +319,156 @@ impl<'a> Shape<'a> {
     }
 }
 
+/// 现在的每一段，字在恢复以前的哪几段里。只看拆过、并过的那几伙，`seams` 是哪两段曾经是一段。
+///
+/// 两边都有的段就是它自己；只在一边有的，看哪几段里有它的一句话，都没有的取一样的字最多的。
+fn held(
+    seams: &[(ParagraphId, ParagraphId)],
+    kept: &[&Paragraph],
+    now: &[&Paragraph],
+) -> HashMap<ParagraphId, Held<ParagraphId>> {
+    let mut kin = Groups::new();
+    let mut known = HashSet::new();
+    for (one, other) in seams {
+        kin.join(*one, *other);
+        known.extend([*one, *other]);
+    }
+    let mut families: HashMap<ParagraphId, [Vec<&Paragraph>; 2]> = HashMap::new();
+    for (nth, side) in [now, kept].into_iter().enumerate() {
+        for one in side.iter().filter(|one| known.contains(&one.id)) {
+            families.entry(kin.of(one.id)).or_default()[nth].push(one);
+        }
+    }
+    // 哪几伙里有恢复以前和现在都没有的一截。
+    let there: HashSet<_> = now.iter().chain(kept).map(|one| one.id).collect();
+    let gone: HashSet<_> = known
+        .iter()
+        .filter(|one| !there.contains(one))
+        .map(|one| kin.of(*one))
+        .collect();
+    let mut held = HashMap::new();
+    for (kin, [now, kept]) in families {
+        let ids = |side: &[&Paragraph]| -> HashSet<_> { side.iter().map(|one| one.id).collect() };
+        let both: HashSet<_> = ids(&now).intersection(&ids(&kept)).copied().collect();
+        for one in &now {
+            let by = both.get(&one.id).copied().into_iter().collect();
+            let vague = false;
+            held.insert(one.id, Held { by, vague });
+        }
+        // 恢复以前的字有几个对不上去处：这一伙的哪一段里都可能有。有一截没有了、别的段又不止一段的，
+        // 它的字并进了哪一段也说不清。
+        let mut lost = gone.contains(&kin) && ids(&now).union(&ids(&kept)).nth(1).is_some();
+        for (ours, theirs, forth) in [(&now, &kept, true), (&kept, &now, false)] {
+            // 几段里都有的，取前面紧挨着的那一段。
+            let mut beside = None;
+            let mut index = None;
+            for one in ours {
+                if both.contains(&one.id) {
+                    beside = Some(one.id);
+                    continue;
+                }
+                // 空的一段没有字可找。
+                if theirs.is_empty() || one.text.is_empty() {
+                    continue;
+                }
+                let index = index.get_or_insert_with(|| Index::new(theirs));
+                let same = index.alike(&one.text);
+                let most = *same.iter().max().expect("不是空的");
+                let near = |nth: &usize| beside == Some(theirs[*nth].id);
+                let mut best = (0..same.len()).filter(|nth| same[*nth] == most);
+                let many = best.clone().count() > 1;
+                let first = best.clone().find(near).or_else(|| best.next());
+                // 零碎对上的不算找到了。
+                let counts = |nth: &usize| Some(*nth) == first || same[*nth] >= SENTENCE;
+                let found: usize = (0..same.len()).filter(counts).map(|nth| same[nth]).sum();
+                let whole = found >= one.text.chars().count();
+                let vague = theirs.len() > 1 && (many || !whole);
+                lost |= vague && !forth;
+                for (nth, other) in theirs.iter().enumerate() {
+                    if !counts(&nth) {
+                        continue;
+                    }
+                    let (from, to) = if forth {
+                        (one.id, other.id)
+                    } else {
+                        (other.id, one.id)
+                    };
+                    let held = held.get_mut(&from).expect("现在的每一段都放进去了");
+                    held.by.push(to);
+                    held.vague |= vague;
+                }
+            }
+        }
+        for one in now.iter().filter(|_| lost) {
+            held.get_mut(&one.id).expect("现在的每一段都放进去了").vague = true;
+        }
+    }
+    held
+}
+
+/// 几段里各有哪些连着 `SENTENCE` 个的字。一段拆成几千截的，也不用一对一对地比。
+struct Index<'a> {
+    all: &'a [&'a Paragraph],
+    found: HashMap<Vec<char>, Vec<usize>>,
+}
+
+/// 哪里都有的几个字，认不出是哪一段。
+const COMMON: usize = 16;
+
+fn windows(text: &str) -> Vec<Vec<char>> {
+    let all: Vec<char> = text.chars().collect();
+    all.windows(SENTENCE).map(<[char]>::to_vec).collect()
+}
+
+impl<'a> Index<'a> {
+    fn new(all: &'a [&'a Paragraph]) -> Self {
+        let mut found: HashMap<_, Vec<usize>> = HashMap::new();
+        for (nth, one) in all.iter().enumerate() {
+            for four in windows(&one.text) {
+                let all = found.entry(four).or_default();
+                if all.last() != Some(&nth) {
+                    all.push(nth);
+                }
+            }
+        }
+        Self { all, found }
+    }
+
+    /// 和每一段各有多少个字是一样的。不到 `SENTENCE` 个字的，要整个都在才算。
+    fn alike(&self, text: &str) -> Vec<usize> {
+        let mut same = vec![0; self.all.len()];
+        for four in windows(text) {
+            for nth in self
+                .found
+                .get(&four)
+                .filter(|all| all.len() <= COMMON)
+                .into_iter()
+                .flatten()
+            {
+                same[*nth] += if same[*nth] == 0 { SENTENCE } else { 1 };
+            }
+        }
+        for (nth, one) in self.all.iter().enumerate() {
+            let (short, long) = if one.text.len() < text.len() {
+                (one.text.as_str(), text)
+            } else {
+                (text, one.text.as_str())
+            };
+            let length = short.chars().take(SENTENCE).count();
+            if length < SENTENCE && long.contains(short) {
+                same[nth] = length;
+            }
+        }
+        same
+    }
+}
+
 /// 只逆转从 `kept` 到 `target` 的变化，`now` 里别的都留着。返回换成的样子，和说不圆的那几段。
 fn reversed(
     target: &[Paragraph],
     kept: &[Paragraph],
     now: &[Paragraph],
-    seams: &[(ParagraphId, ParagraphId)],
+    [seams, between]: [&[(ParagraphId, ParagraphId)]; 2],
     pasted: &[(String, [ParagraphId; 2])],
 ) -> Result<(Vec<Paragraph>, Vec<ParagraphId>), ServiceError> {
     let (target, kept, now) = (Shape::new(target)?, Shape::new(kept)?, Shape::new(now)?);
@@ -395,6 +579,31 @@ fn reversed(
             }
         }
     }
+    let stays = |id: ParagraphId| all.contains_key(&id);
+    // 之后新写、返回以后还在的，跟着别的段走，不在这里认。
+    let known = |one: &&Paragraph| {
+        !stays(one.id) || target.get(one.id).is_some() || kept.get(one.id).is_some()
+    };
+    let present: Vec<_> = now.all.iter().filter(known).collect();
+    let mut held = HashMap::new();
+    let mut shared = HashSet::new();
+    if present.len() < now.all.len() {
+        let returned: Vec<_> = kept.all.iter().filter(|one| stays(one.id)).collect();
+        // 后来拆过并过的，跟着退回去的才算：不退的，字还在原处。
+        let mut between = between.to_vec();
+        let mut undone = |id| state.get(&groups.of(id)).is_some_and(|state| state.0);
+        between.extend(seams.iter().filter(|(one, _)| undone(*one)));
+        held = self::held(&between, &returned, &present);
+        // 恢复自己挪过的，后来改碎了也还是挪过。
+        for from in [&now, &target] {
+            let pairs = self::carried(from, &kept, &[]).into_iter();
+            shared.extend(pairs.flat_map(|[one, other]| [(one, other), (other, one)]));
+        }
+        for side in [&target, &kept] {
+            let pairs = side.all.windows(2).map(|two| (two[0].id, two[1].id));
+            shared.extend(pairs.filter(|(front, rear)| nudged(&target, &kept, *front, *rear)));
+        }
+    }
     let mut result = Vec::with_capacity(all.len());
     for part in PARTS {
         let (before, after) = (kept.order(part), target.order(part));
@@ -403,10 +612,12 @@ fn reversed(
             before: &before,
             after: &after,
             now: &now.order(part),
-            stays: &|id| all.contains_key(&id),
+            stays: &stays,
             opens: &|id| all.get(&id).is_some_and(|one| one.chapter.is_some()),
             pieces: &|id| piece_of.get(&id).copied(),
             merged: &merged,
+            held: &held,
+            shared: &shared,
         }
         .arranged();
         conflicts.extend(restored.intersection(&moved(&after, &now.order(part))));
@@ -489,21 +700,28 @@ impl Later {
                 // 旧库带来的没有写明用的是哪几个字，原文记的就是改后的字。
                 was.extend((Look(before).quote() != quote).then_some(Look(before).quote()));
                 was.push(replacement);
-                again |= state == Some("accepted") && since.is_some() && was[0] != text;
-                if again && was[0] != text {
+                let accepted = state == Some("accepted") && since.is_some();
+                if again || accepted {
                     if places.is_none() {
                         places = Some(settling::places(connection, manuscript, target, kept)?);
                     }
                     let places = places.as_ref().expect("刚算好");
-                    let at = was
+                    // 从恢复返回过的，稿面上可能还是更早一种改法，不能只看最后一次用的字。
+                    let found = was
                         .iter()
-                        .find_map(|was| written(kept, places, before, after, was));
-                    if let Some(at) = at {
+                        .find_map(|was| Some((*was, written(kept, places, before, after, was)?)));
+                    again |= accepted && found.map_or(was[0], |found| found.0) != text;
+                    if let Some((_, at)) = found.filter(|found| found.0 != text) {
                         words.push(Reworded {
                             mark: *mark,
                             at,
                             text: text.to_owned(),
-                            inside: inside(now, &look)?,
+                            // 后来又在这几个字里打过字的，标记没了位置，看恢复刚做完的时候。
+                            inside: if look.placed() {
+                                inside(now, &look)?
+                            } else {
+                                inside(target, &Look(after))?
+                            },
                         });
                     }
                 }
@@ -592,8 +810,9 @@ fn plan(
     };
     later.words.apply(&mut kept)?;
     let seams = seams_since(connection, manuscript, done.text_version)?;
+    let between = seams_between(connection, [&target, &kept, &now])?;
     let pasted = pasted_since(connection, manuscript, done.text_version)?;
-    let (then, conflicts) = reversed(&target, &kept, &now, &seams, &pasted)?;
+    let (then, conflicts) = reversed(&target, &kept, &now, [&seams, &between], &pasted)?;
     let mut conflicts: Vec<_> = conflicts
         .into_iter()
         .map(|paragraph| ReturnConflict::Text { paragraph })
@@ -769,4 +988,11 @@ pub fn return_back(
 }
 
 #[cfg(test)]
-pub(super) const QUERIES: &[&str] = &[DONE, SEAMS_SINCE, RETYPED_SINCE, MARKS_OF, DECIDED_SINCE];
+pub(super) const QUERIES: &[&str] = &[
+    DONE,
+    SEAMS_SINCE,
+    WHOLE_OF,
+    RETYPED_SINCE,
+    MARKS_OF,
+    DECIDED_SINCE,
+];

@@ -2,6 +2,7 @@
 //
 // 恢复怎样算对，由服务那边的测试管（`tests/fast/versions`）；这里只管界面照协议说话。
 
+import type { Mark } from "../../src/generated/Mark";
 import type { Paragraph } from "../../src/generated/Paragraph";
 import type { ParagraphDifference } from "../../src/generated/ParagraphDifference";
 import type { RestoreBasis } from "../../src/generated/RestoreBasis";
@@ -46,6 +47,32 @@ const start = [
   line(300, "第二章", 1),
   line(301, "他把信又看了一遍。"),
 ];
+
+const MARKED = {
+  state: "open",
+  kind: "suggestion",
+  origin: "editor",
+} as const;
+
+/** 带 `?marks` 的，第 2 段有一条修改建议。 */
+const suggestion: Mark = {
+  id: id("d1"),
+  kind: "suggestion",
+  position: { paragraph: id(2), start: 4, end: 6 },
+  placed: true,
+  conflict: null,
+  quote: "河水",
+  replacement: "江水",
+  body: null,
+  state: "open",
+  source: { from: "editor" } as Mark["source"],
+  finding: null,
+  round: null,
+  bundle: null,
+  returned: null,
+  replies: 0,
+  created_at: 0,
+};
 
 class Service extends FakeService {
   readonly rounds = [id("r1"), id("r2")] as RoundId[];
@@ -142,6 +169,16 @@ class Service extends FakeService {
 
   #answer(): void {
     this.on("manuscript.changes", () => ({ kind: "everything" as const }));
+    if (location.search === "?marks") this.#answerMarks();
+    if (location.search === "?notes") this.#answerNotes();
+    this.on("manuscript.outline", () => {
+      const heads = this.now.filter(({ level }) => level > 0);
+      const items = heads.map(({ id: paragraph, text, level }) => ({
+        ...{ paragraph, title: text, level, characters: text.length },
+        chapter: null,
+      }));
+      return page(items as never[], null) as never;
+    });
     this.on("manuscript.find", ({ find, after }) => {
       const all = this.now.flatMap((one) =>
         one.text.split(find.text).flatMap((_, nth, parts) => {
@@ -261,6 +298,28 @@ class Service extends FakeService {
         200,
       ),
     );
+  }
+
+  #answerMarks(): void {
+    this.on("marks.counts", () => ({
+      marks: [{ ...MARKED, count: 1 }],
+      unplaced: 0,
+      conflicts: 0,
+      unreviewed: 0,
+    }));
+    this.on("marks.page", () => page([suggestion], null) as never);
+    this.on("marks.change", () => this.change("marks", BOOK));
+  }
+
+  /** 第 3 段有一条脚注。 */
+  #answerNotes(): void {
+    this.now[3]!.anchors = [{ at: 3, what: "note", note: id(9001) }];
+    const note = line(9001, "头一条注。");
+    this.on("manuscript.paragraphs", ({ part, skip }) => {
+      const all =
+        part === "body" ? this.now : part === "footnote" ? [note] : [];
+      return { total: all.length, paragraphs: all.slice(skip, skip + 200) };
+    });
   }
 
   #kept(version: VersionId): Kept {
