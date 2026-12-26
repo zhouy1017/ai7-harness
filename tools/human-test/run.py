@@ -8,6 +8,7 @@
   AI7-Preview/           程序。Windows 上稿件在它里面的 data/，换程序时不动
   AI7-Preview-previous/  上一次的程序，只留一代
   AI7-Preview.txt        装的是哪个提交、版本和文件摘要（.json 是同样内容，给脚本读）
+  AI7-Preview-swap.json  只在换程序的那一会儿有。还留着就是上次没换完，下次先按它放回原样
 
 打包用的是 desktop/package.sh --preview，这里不另编一套。
 """
@@ -34,6 +35,7 @@ PREVIOUS = f"{APP}-previous"
 STAGED = f"{APP}-new"
 INFO = f"{APP}.json"
 NOTE = f"{APP}.txt"
+JOURNAL = f"{APP}-swap.json"
 MAC_APP = "AI7 预览版.app"
 
 
@@ -137,9 +139,7 @@ def unpack_windows(package: Path, staged: Path, version: str) -> dict:
     for name in (f"{APP}.exe", "ai7-backend.exe", "portable.txt"):
         if name not in files:
             raise wrong_package(f"压缩包里少了 {name}。")
-    # 版本号写在程序的版本资源里，是 UTF-16。
-    if version.encode("utf-16-le") not in (staged / f"{APP}.exe").read_bytes():
-        raise wrong_package(f"程序里写的版本号不是 {version}。")
+    check_version(staged, version, mac=False)
     return files
 
 
@@ -169,11 +169,30 @@ def unpack_mac(package: Path, staged: Path, version: str) -> dict:
                 files[name] = sha256(source)
                 if sha256(staged / name) != files[name]:
                     raise wrong_package(f"拷出来的和 DMG 里的不一样：{name}")
-    with (staged / MAC_APP / "Contents" / "Info.plist").open("rb") as f:
-        found = plistlib.load(f).get("CFBundleShortVersionString")
-    if found != version:
-        raise wrong_package(f"程序里写的版本号是 {found}，不是 {version}。")
+    check_version(staged, version, mac=True)
     return files
+
+
+def check_version(folder: Path, version: str, *, mac: bool) -> None:
+    if mac:
+        with (folder / MAC_APP / "Contents" / "Info.plist").open("rb") as f:
+            found = plistlib.load(f).get("CFBundleShortVersionString")
+        if found != version:
+            raise wrong_package(f"程序里写的版本号是 {found}，不是 {version}。")
+    # 版本号写在程序的版本资源里，是 UTF-16。
+    elif version.encode("utf-16-le") not in (folder / f"{APP}.exe").read_bytes():
+        raise wrong_package(f"程序里写的版本号不是 {version}。")
+
+
+def check_installed(app: Path, files: dict, version: str, *, mac: bool) -> None:
+    """放进固定文件夹以后再核对一次：暂存时对的文件，这时可能已经被杀毒软件收走或改掉。"""
+    for name, digest in files.items():
+        if not (app / name).is_file() or sha256(app / name) != digest:
+            raise Stop(
+                "INSTALL_CHECK_FAILED", f"装进去以后，这个文件不见了或者内容不对：{name}",
+                "原来的程序已经放回去。看看是不是杀毒软件把它隔离了，再运行一次。",
+            )
+    check_version(app, version, mac=mac)
 
 
 # ---- 换程序 ----
@@ -185,47 +204,114 @@ def remove(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def swap(app: Path, previous: Path, staged: Path, names: list[str], main: str) -> bool:
-    """只动程序自己的那几项，data 和别的文件原地不动。返回旧程序有没有换进 previous。
-
-    主程序最先挪走、最后放进来：它在，别的就一定齐。否则没有 portable.txt 的半套程序
-    会去用别处的稿件。
-    """
-    order = sorted(names, key=lambda name: (name != main, name))
-    moved: list[tuple[Path, Path]] = []
-
-    def move(source: Path, target: Path) -> None:
-        if source.exists():
-            os.replace(source, target)
-            moved.append((source, target))
-
-    # 要丢掉的先挪到这里，整件事做完才真的删，半路出错能原样放回去。
-    discarded = staged / ".discarded"
-
-    # 上次没装完时手上的不是一套完整程序，不拿它顶掉留着的那一代。
-    keep = (app / main).exists()
+def write(path: Path, text: str, encoding: str = "utf-8") -> None:
+    """整个换上去：断在哪一步，读到的都是完整的旧内容或新内容。"""
+    partial = path.with_name(path.name + ".tmp")
     try:
-        app.mkdir(exist_ok=True)
-        discarded.mkdir()
+        with partial.open("w", encoding=encoding) as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def write_record(root: Path, info: dict) -> None:
+    write(root / INFO, json.dumps(info, ensure_ascii=False, indent=2))
+    write(root / NOTE, note(info), "utf-8-sig")
+
+
+# 换程序是一串改名，哪一步都可能断（断电、被杀、Ctrl+C、文件被占）。动手之前把要做的事
+# 记进 JOURNAL，记录写完才删掉它。它还在，就是没换完：按它整套退回换之前的样子。
+#
+# 次序保证两件事。一个文件夹里有主程序，别的就一定齐（主程序最先挪走、最后放进来），
+# 否则没有 portable.txt 的半套程序会去用别处的稿件。备用的那一套只在新程序放齐以后才能打开。
+
+def swap(root: Path, staged: Path, new: list[str], old: dict, info: dict, *, mac: bool) -> None:
+    """只动程序自己的那几项，data 和别的文件原地不动。info 是换好以后要写下的记录。"""
+    app, previous = root / APP, root / PREVIOUS
+    main = MAC_APP if mac else f"{APP}.exe"
+    order = sorted({*new, *old.get("program", [])}, key=lambda name: (name != main, name))
+    # 要丢掉的和暂时拿着的都在暂存目录里，整件事做完才删。
+    discarded, held = staged / ".discarded", staged / ".held"
+    # 手上的不是一套程序时，不拿它顶掉留着的那一代。
+    keep = (app / main).exists()
+    info["previous"] = {k: old[k] for k in ("commit", "version") if k in old} if keep else old.get("previous", {})
+
+    moves = []
+    if keep:
+        moves += [(previous / name, discarded / name) for name in order]
+        moves.append((app / main, held / main))
+    moves += [(app / name, (previous if keep else discarded) / name) for name in order if not (keep and name == main)]
+    moves = [(source, target) for source, target in moves if source.exists()]
+    journal = {
+        "main": main,
+        "keep": keep,
+        "new": sorted(new, key=lambda name: (name != main, name)),
+        "moves": [[p.relative_to(root).as_posix() for p in pair] for pair in moves],
+        "record": old,
+        "placing": False,
+    }
+    try:
+        for folder in (app, discarded, held, *([previous] if keep else [])):
+            folder.mkdir(exist_ok=True)
+        write(root / JOURNAL, json.dumps(journal, ensure_ascii=False))
+        for source, target in moves:
+            os.replace(source, target)
+        journal["placing"] = True
+        write(root / JOURNAL, json.dumps(journal, ensure_ascii=False))
+        for name in reversed(journal["new"]):
+            os.replace(staged / name, app / name)
+        check_installed(app, info["files"], info["version"], mac=mac)
         if keep:
-            previous.mkdir(exist_ok=True)
-            for name in order:
-                move(previous / name, discarded / name)
-            for name in order:
-                move(app / name, previous / name)
-        else:
-            for name in order:
-                move(app / name, discarded / name)
-        for name in reversed(order):
-            move(staged / name, app / name)
-    except OSError as error:
-        for source, target in reversed(moved):
-            os.replace(target, source)
+            os.replace(held / main, previous / main)
+        write_record(root, info)
+        (root / JOURNAL).unlink()
+    except BaseException as error:
+        try:
+            recover(root)
+        except OSError as stuck:
+            raise Stop(
+                "SWAP_FAILED", f"换程序时有文件动不了，也没能全放回去：{stuck}",
+                "稿件没有动。关掉占着文件的窗口或杀毒软件，再运行一次，会先接着放回原来的样子。",
+            ) from stuck
+        if not isinstance(error, OSError):
+            raise
         raise Stop(
             "SWAP_FAILED", f"换程序时有文件动不了：{error}",
             "原来的程序已经放回去。看看是不是还有窗口或杀毒软件占着文件，再运行一次。",
         ) from error
-    return keep
+
+
+def recover(root: Path) -> None:
+    """上次没换完就退回换之前的样子。自己断在半路也不要紧，再来一次接着退。"""
+    try:
+        journal = json.loads((root / JOURNAL).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except ValueError as error:
+        raise Stop("RECORD_BROKEN", f"{JOURNAL} 读不出来。", "固定文件夹先别动，请把这段话交给开发的人。") from error
+    app, previous, main = root / APP, root / PREVIOUS, journal["main"]
+    if journal["placing"]:
+        held = root / STAGED / ".held" / main
+        if journal["keep"] and (previous / main).exists() and not held.exists():
+            os.replace(previous / main, held)
+        # 旧程序这时已经全挪走了，app 里叫这些名字的都是新放进来的。
+        for name in journal["new"]:
+            remove(app / name)
+        # 先记下新的已经撤掉，免得下次又把放回来的旧程序当新的删。
+        journal["placing"] = False
+        write(root / JOURNAL, json.dumps(journal, ensure_ascii=False))
+    for source, target in reversed(journal["moves"]):
+        if (root / target).exists() and not (root / source).exists():
+            os.replace(root / target, root / source)
+    if journal["record"]:
+        write_record(root, journal["record"])
+    else:
+        remove(root / INFO)
+        remove(root / NOTE)
+    (root / JOURNAL).unlink()
 
 
 def read_info(root: Path) -> dict:
@@ -247,16 +333,16 @@ def refresh(root: Path, commit: str, *, build, system: str, preview: int | None 
     """`build(序号)` 打出这台电脑的安装包并返回它的位置。"""
     mac = system == "Darwin"
     app, previous, staged = root / APP, root / PREVIOUS, root / STAGED
-    main = MAC_APP if mac else f"{APP}.exe"
     programs = [app, previous]
     data = [mac_data or mac_library()] if mac else [app / "data", previous / "data"]
+    # 上次没换完的话先放回原样，记录和暂存目录才作得了数。
+    with closed(programs, data):
+        recover(root)
     old = read_info(root)
     if preview is None:
         preview = old.get("preview", 0) + (old.get("commit") != commit)
     version = f"{workspace_version()}-preview.{preview}"
-    # 先看一次，开着就不必花时间打包；打完包换之前再占住。
-    with closed(programs, data):
-        pass
+    # 上面看过一次，开着就不必花时间打包；打完包换之前再占住。
     package = build(preview)
     if version not in package.name and not mac:
         raise wrong_package(f"打出来的包是 {package.name}，不是 {version}。")
@@ -266,24 +352,23 @@ def refresh(root: Path, commit: str, *, build, system: str, preview: int | None 
         staged.mkdir()
         files = (unpack_mac if mac else unpack_windows)(package, staged, version)
         new = [p.name for p in staged.iterdir()]
+        info = {
+            "commit": commit,
+            "preview": preview,
+            "version": version,
+            "package": package.name,
+            "package_sha256": sha256(package),
+            "program": sorted(new),
+            "files": files,
+            "open": str(app / (MAC_APP if mac else f"{APP}.exe")),
+            "data": str(data[0]),
+        }
         with closed(programs, data):
-            kept = swap(app, previous, staged, sorted({*new, *old.get("program", [])}), main)
+            swap(root, staged, new, old, info, mac=mac)
     finally:
-        shutil.rmtree(staged, ignore_errors=True)
-    info = {
-        "commit": commit,
-        "preview": preview,
-        "version": version,
-        "package": package.name,
-        "package_sha256": sha256(package),
-        "program": sorted(new),
-        "files": files,
-        "open": str(app / main),
-        "data": str(data[0]),
-        "previous": {k: old[k] for k in ("commit", "version") if k in old} if kept else old.get("previous", {}),
-    }
-    (root / INFO).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
-    (root / NOTE).write_text(note(info), encoding="utf-8-sig")
+        # 没放回去完时，旧程序还有一部分在暂存目录里。
+        if not (root / JOURNAL).exists():
+            shutil.rmtree(staged, ignore_errors=True)
     return info
 
 

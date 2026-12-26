@@ -7,6 +7,7 @@ import os
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -66,6 +67,38 @@ class Case(unittest.TestCase):
         (data / "shell.lock").write_bytes(b"")
         (data / "service.lock").write_bytes(b"")
         return tree(data)
+
+
+def die_at(root: str, package: str, commit: str, point: int) -> None:
+    """在子进程里装一次，走到第 point 个断点时整个进程直接没掉，像断电。
+
+    每一次改名的前面和后面、每一次直接写文件的前面各算一个断点。
+    """
+    reached = 0
+
+    def cut():
+        nonlocal reached
+        reached += 1
+        if reached == point:
+            os._exit(9)
+
+    replace, write_text = os.replace, Path.write_text
+
+    def cut_replace(source, target):
+        cut()
+        replace(source, target)
+        cut()
+
+    def cut_write(*args, **kw):
+        cut()
+        return write_text(*args, **kw)
+
+    def build(preview):
+        # 打包在换程序之前，从这里开始数。
+        return Path(package)
+
+    with mock.patch.object(os, "replace", cut_replace), mock.patch.object(Path, "write_text", cut_write):
+        run.refresh(Path(root), commit, build=build, system="Windows")
 
 
 class Refresh(Case):
@@ -182,21 +215,59 @@ class Refresh(Case):
         self.write_data()
         before = tree(self.root)
         real = os.replace
-        # 旧一代挪走 4 次、现在的挪走 4 次、新的放进来 4 次。
-        for failing in range(1, 13):
+        # 一次改名一次改名地往下试，直到试过了最后一次。Ctrl+C 和文件被占着一样要放回去。
+        for error, expected in ((PermissionError, run.Stop), (KeyboardInterrupt, KeyboardInterrupt)):
+            for failing in range(1, 100):
+                calls = []
+
+                def replace(source, target):
+                    calls.append(source)
+                    if len(calls) == failing:
+                        raise error("被打断")
+                    real(source, target)
+
+                with self.subTest(error=error.__name__, failing=failing):
+                    with mock.patch.object(run.os, "replace", replace):
+                        try:
+                            self.refresh(C, "two")
+                        except expected as stopped:
+                            if expected is run.Stop:
+                                self.assertEqual(stopped.code, "SWAP_FAILED")
+                        else:
+                            self.assertLess(len(calls), failing, "出了错却报装好了")
+                            break
+                    self.assertEqual(tree(self.root), before)
+            self.assertGreater(failing, 12)
+            shutil.rmtree(self.root)
+            self.refresh(A, "zero")
+            self.refresh(B, "one")
+            self.write_data()
+            before = tree(self.root)
+
+    def test_what_could_not_be_put_back_is_put_back_next_time(self):
+        self.refresh(A, "zero")
+        self.refresh(B, "one")
+        data = self.write_data()
+        before = tree(self.root)
+        real = os.replace
+        for failing in (3, 8, 12, 14):
             calls = []
 
             def replace(source, target):
                 calls.append(source)
-                if len(calls) == failing:
-                    raise PermissionError("被占着")
+                if len(calls) >= failing:
+                    raise PermissionError("一直被占着")
                 real(source, target)
 
-            with self.subTest(failing), mock.patch.object(run.os, "replace", replace):
-                with self.assertRaises(run.Stop) as stopped:
+            with self.subTest(failing):
+                with mock.patch.object(run.os, "replace", replace), self.assertRaises(run.Stop):
                     self.refresh(C, "two")
-                self.assertEqual(stopped.exception.code, "SWAP_FAILED")
-            self.assertEqual(tree(self.root), before)
+                self.assertEqual(tree(self.app / "data"), data)
+                # 打包这一步就停下，看下一次开头有没有先放回原样。
+                with self.assertRaises(LookupError):
+                    run.refresh(self.root, C, build=mock.Mock(side_effect=LookupError), system="Windows")
+                shutil.rmtree(self.root / "AI7-Preview-new", ignore_errors=True)
+                self.assertEqual(tree(self.root), before)
 
     def test_the_main_program_is_never_there_without_its_portable_mark(self):
         self.refresh(A, "one")
@@ -207,10 +278,45 @@ class Refresh(Case):
             real(source, target)
             for folder in (self.app, self.old):
                 if (folder / "AI7-Preview.exe").exists():
-                    self.assertTrue((folder / "portable.txt").exists() or folder == self.old, source)
+                    self.assertTrue((folder / "portable.txt").exists(), source)
 
         with mock.patch.object(run.os, "replace", replace):
             self.refresh(C, "three")
+
+    def assert_refused_and_unchanged(self, replace):
+        data = self.write_data()
+        before = tree(self.root)
+        with mock.patch.object(run.os, "replace", replace), self.assertRaises(run.Stop):
+            self.refresh(C, "three")
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(tree(self.app / "data"), data)
+
+    def test_a_file_that_vanishes_before_it_is_placed_is_an_error(self):
+        self.refresh(A, "one")
+        self.refresh(B, "two")
+        real = os.replace
+        for name in ("ai7-backend.exe", "licenses/OFL.txt"):
+            with self.subTest(name):
+                def replace(source, target):
+                    # 杀毒软件晚一步把刚拆出来的文件收走了。
+                    (self.root / "AI7-Preview-new" / name).unlink(missing_ok=True)
+                    real(source, target)
+
+                self.assert_refused_and_unchanged(replace)
+
+    def test_a_file_changed_after_it_is_placed_is_an_error(self):
+        self.refresh(A, "one")
+        self.refresh(B, "two")
+        real = os.replace
+        for name in ("ai7-backend.exe", "AI7-Preview.exe"):
+            for change in (lambda f: f.write_bytes(b"changed"), lambda f: f.unlink()):
+                with self.subTest(name):
+                    def replace(source, target):
+                        real(source, target)
+                        if Path(source) == self.root / "AI7-Preview-new" / name:
+                            change(Path(target))
+
+                    self.assert_refused_and_unchanged(replace)
 
     def test_half_installed_program_does_not_replace_the_old_copy(self):
         self.refresh(A, "one")
@@ -219,6 +325,121 @@ class Refresh(Case):
         self.refresh(C, "three")
         self.assertIn(b"one", self.exe(self.old))
         self.assertIn(b"three", self.exe(self.app))
+
+
+class PowerCut(Case):
+    """进程在任意一步直接没掉。except 和 finally 都不会跑，只能靠下一次收拾。"""
+
+    def child(self, package: Path, commit: str, point: int) -> bool:
+        code = "import sys, selftest; selftest.die_at(sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]))"
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", code, str(self.root), str(package), commit, str(point)],
+            cwd=Path(__file__).parent, capture_output=True,
+        )
+        self.assertIn(done.returncode, (0, 9), done.stderr.decode("utf-8", "replace"))
+        return done.returncode == 9
+
+    def assert_openable_programs_are_safe(self):
+        for folder in (self.app, self.old):
+            if (folder / "AI7-Preview.exe").exists():
+                self.assertTrue((folder / "portable.txt").exists(), f"{folder.name} 会去用别处的稿件")
+        if (self.old / "AI7-Preview.exe").exists():
+            self.assertTrue((self.app / "AI7-Preview.exe").exists(), "只剩备用的那一套能打开")
+
+    def assert_complete(self, folder: Path, mark: str, version: str):
+        with zipfile.ZipFile(self.tmp / mark / f"AI7-{version}-win-x64-portable.zip") as z:
+            wanted = {n.split("/", 1)[1]: z.read(n) for n in z.namelist()}
+        found = {n: d for n, d in tree(folder).items() if not n.startswith("data/")}
+        self.assertEqual(found, wanted, folder.name)
+
+    def install(self, commit: str, mark: str) -> Path:
+        built = []
+
+        def build(preview):
+            built.append(builder(self.tmp / mark, mark)(preview))
+            return built[0]
+
+        run.refresh(self.root, commit, build=build, system="Windows")
+        return built[0]
+
+    def names(self) -> list:
+        return sorted(p.name for p in self.root.iterdir())
+
+    def cut_everywhere(self, installed: list, commit: str, mark: str, again: int = 0):
+        """先装好 installed，再装 commit 并在每个断点上断一次，然后照常再跑一次。"""
+        for one in installed:
+            self.install(*one)
+        data = self.write_data() if installed else {}
+        if not installed:
+            self.root.mkdir()
+        start = self.tmp / "start"
+        shutil.copytree(self.root, start)
+        number = len(installed) + 1
+        version = f"0.9.0-preview.{number}"
+        package = builder(self.tmp / mark, mark)(number)
+        for point in range(1, 200):
+            shutil.rmtree(self.root)
+            shutil.copytree(start, self.root)
+            if not self.child(package, commit, point):
+                break
+            with self.subTest(point=point, again=again):
+                self.assert_openable_programs_are_safe()
+                if data:
+                    self.assertEqual(tree(self.app / "data"), data)
+                # 收拾到一半又断一次，再下一次照样收拾得好。
+                if again:
+                    self.child(package, commit, again)
+                    self.assert_openable_programs_are_safe()
+                info = run.refresh(self.root, commit, build=lambda _: package, system="Windows")
+                self.assert_complete(self.app, mark, version)
+                if data:
+                    self.assertEqual(tree(self.app / "data"), data)
+                expected = ["AI7-Preview", "AI7-Preview.json", "AI7-Preview.txt"]
+                if installed:
+                    last, mark_before = installed[-1]
+                    self.assert_complete(self.old, mark_before, f"0.9.0-preview.{number - 1}")
+                    self.assertEqual(info["previous"]["commit"], last)
+                    expected.insert(1, "AI7-Preview-previous")
+                else:
+                    self.assertEqual(info["previous"], {})
+                self.assertEqual(self.names(), expected)
+        self.assertGreater(point, 8, "断点没有踩到")
+
+    def test_cut_while_updating(self):
+        self.cut_everywhere([(A, "one"), (B, "two")], C, "three")
+
+    def test_cut_during_the_first_install(self):
+        self.cut_everywhere([], A, "one")
+
+    def test_cut_again_while_cleaning_up(self):
+        # 第一次断在很靠后的地方，收拾的步数最多；第二次断在收拾的每一步上。
+        self.install(A, "one")
+        self.install(B, "two")
+        data = self.write_data()
+        start = self.tmp / "start"
+        shutil.copytree(self.root, start)
+        package = builder(self.tmp / "three", "three")(3)
+        points = 1
+        while self.child(package, C, points):
+            points += 1
+            shutil.rmtree(self.root)
+            shutil.copytree(start, self.root)
+        for first in (points // 2, points - 1):
+            for second in range(1, 14):
+                with self.subTest(first=first, second=second):
+                    shutil.rmtree(self.root)
+                    shutil.copytree(start, self.root)
+                    self.assertTrue(self.child(package, C, first))
+                    self.child(package, C, second)
+                    self.assert_openable_programs_are_safe()
+                    info = run.refresh(self.root, C, build=lambda _: package, system="Windows")
+                    self.assert_complete(self.app, "three", "0.9.0-preview.3")
+                    self.assertEqual(tree(self.app / "data"), data)
+                    if info["previous"]["commit"] == B:
+                        self.assert_complete(self.old, "two", "0.9.0-preview.2")
+                    else:
+                        # 第二次已经走过了最后一步，这一次就是同一个提交再装一遍。
+                        self.assert_complete(self.old, "three", "0.9.0-preview.3")
 
 
 class Mac(Case):
