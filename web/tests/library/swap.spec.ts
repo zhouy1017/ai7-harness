@@ -287,11 +287,16 @@ test("说了要重启、过了很久才断开：还是说正在重新打开", as
   await expect(bar(page)).toHaveText("正在重新打开…");
 });
 
-/** 打开整个界面，书库有备份包可选；`broken` 是一打开总库就是坏的。 */
-async function openWithPackage(page: Page, { broken = false } = {}) {
+/** 打开整个界面，书库有备份包可选；`broken` 是一打开总库就是坏的，`slow` 是书目先收着不答。 */
+async function openWithPackage(
+  page: Page,
+  { broken = false, slow = false } = {},
+) {
   await page.addInitScript(`window.prepare = ${withPackage.toString()};`);
-  await page.addInitScript((broken) => {
+  const how = { broken, slow };
+  await page.addInitScript(({ broken, slow }) => {
     window.beforeOpen = (fake) => {
+      if (slow) fake.hold("library.books");
       (window as unknown as { prepare(): void }).prepare();
       const none = () => ({ items: [], unreadable: [], next: null });
       fake.on("legacy.find", () => ({ found: null, unfinished: null }));
@@ -314,7 +319,7 @@ async function openWithPackage(page: Page, { broken = false } = {}) {
         });
       });
     };
-  }, broken);
+  }, how);
   await page.goto("/tests/support/app.html");
 }
 
@@ -433,6 +438,24 @@ test("先前恢复成过、后来总库坏了：不再说恢复好了，从头�
   await expect(page.getByText("总目录坏了或者不见了")).toBeVisible();
   await expect(button(page, "从备份恢复")).toBeVisible();
   await expect(shelfOf(page)).not.toContainText("恢复好了");
+});
+
+test("坏库里恢复完、还没重启又读到一次状态：仍说恢复好了", async ({ page }) => {
+  await openWithPackage(page, { broken: true, slow: true });
+  await expect(button(page, "从备份恢复")).toBeVisible();
+  // 书目读不成以后会再问一次状态，这一次的回话等恢复完了才到。
+  await page.evaluate(() => {
+    window.fake.hold("system.status");
+    window.fake.release("library.books");
+  });
+  await confirmInRestoreOnly(page);
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  // 说的是还没换掉的那个服务，不是恢复没成。
+  await page.evaluate(async () => {
+    window.fake.release("system.status");
+    await window.app.operations.sync();
+  });
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
 });
 
 test("坏库里恢复完，重启后还是坏的：不再说恢复好了", async ({ page }) => {

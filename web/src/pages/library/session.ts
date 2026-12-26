@@ -87,6 +87,7 @@ export class PackageSession {
     );
     app.operations.all.subscribe((all) => this.#follow(all, false));
     app.operations.system.subscribe((system) => this.#judge(system?.data));
+    this.#judge(app.operations.system.value?.data);
     this.#follow(app.operations.all.value, false);
     this.#lookAgain();
     let ready = app.link.value.state === "ready";
@@ -121,8 +122,10 @@ export class PackageSession {
 
   /**
    * 页面刚打开，或者刚接上一个服务进程：问过它数据怎么样、有哪些事，再定手里这一步还算不算数。
+   * 手里没有事的不用问，外框自己会读一遍状态。
    */
   #lookAgain(): void {
+    if (this.state.value.step.at === "choose") return;
     const { operations, link } = this.app;
     void operations.sync().then(() => {
       // 问的途中又断了的，下次接上再问。

@@ -1462,7 +1462,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/library tests/data tests/versions tests/shell/operations.spec.ts tests/shell/service.spec.ts",
       "card_path": "tasks/cards/T-219.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-220",
