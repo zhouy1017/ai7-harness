@@ -312,25 +312,21 @@ async fn a_backup_and_a_restore_never_work_at_the_same_time() {
         (backup(), restore(), [backing_up, restoring]),
         (restore(), backup(), [restoring, backing_up]),
     ] {
+        // 上一轮的通知还有没取走的，不能当成这一轮已经动手了。
+        let earlier = all_told(&client);
         let first = client.send_act(first).await;
-        while !at_work(&client.operation(kinds[0]).await) {}
+        loop {
+            let now = client.operation(kinds[0]).await;
+            if at_work(&now) && earlier.iter().all(|one| one.id() != now.id()) {
+                break;
+            }
+        }
         let second = client.send_act(second).await;
         client.done(first).await.unwrap();
         client.done(second).await.unwrap();
 
         // 两件事的通知，照送来的先后。同一种的只看最近那一件。
-        let mut heard = FrameDecoder::default();
-        heard.push(&client.heard);
-        let mut told = Vec::new();
-        while let Some(message) = heard.next_message().unwrap() {
-            if let ServerMessage::Event(ServiceEvent {
-                body: EventBody::Operation(operation),
-                ..
-            }) = message
-            {
-                told.push(operation);
-            }
-        }
+        let told = all_told(&client);
         let [first, second] = kinds.map(|kind| {
             let last = told.iter().rfind(|one| one.kind() == kind).unwrap().id();
             let its = |at: &usize| told[*at].id() == last;
@@ -345,6 +341,23 @@ async fn a_backup_and_a_restore_never_work_at_the_same_time() {
         assert!(*began.unwrap() > done, "{kinds:?} 撞在一起了");
     }
     client.close().await;
+}
+
+/// 到现在为止收到的长操作通知，照送来的先后。
+fn all_told(client: &Client) -> Vec<Operation> {
+    let mut heard = FrameDecoder::default();
+    heard.push(&client.heard);
+    let mut told = Vec::new();
+    while let Some(message) = heard.next_message().unwrap() {
+        if let ServerMessage::Event(ServiceEvent {
+            body: EventBody::Operation(operation),
+            ..
+        }) = message
+        {
+            told.push(operation);
+        }
+    }
+    told
 }
 
 /// 动手了才说得出一共有多少。还在等的说不出来。
