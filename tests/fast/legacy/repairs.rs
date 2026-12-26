@@ -61,7 +61,8 @@ fn an_unreadable_address_costs_only_its_own_original() {
     let cases = [
         // 不是合法的文字。
         ("CAST(x'ff' AS TEXT)", false),
-        ("CAST(x'ff' AS TEXT)", true),
+        // 链接后面的几例：产品按地址排序读，坏地址要排在所有正常地址前面，才看得出后面的受没受连累。
+        ("CAST(x'21ff' AS TEXT)", true),
         // 指着一个目录。
         ("'sha256'", true),
         // 不能用的文件名。
@@ -72,7 +73,6 @@ fn an_unreadable_address_costs_only_its_own_original() {
     for (address, linked) in cases {
         let folder = old_folder("0.8.2");
         let db = open(&folder);
-        // 挑排在最前的一份，后面的才轮得到被它连累。
         let (digest, used): (String, u32) = db
             .query_row(
                 "SELECT object_digest, (SELECT count(*) FROM source_versions s
@@ -93,6 +93,14 @@ fn an_unreadable_address_costs_only_its_own_original() {
             ),
         );
         if linked {
+            let first: String = open(&folder)
+                .query_row(
+                    "SELECT object_digest FROM content_objects ORDER BY relative_key LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(first, digest, "{address}");
             let moved = ai7_tests::new_data_dir().join("moved");
             fs::rename(folder.join("objects"), &moved).unwrap();
             link(&folder.join("objects"), &moved);
