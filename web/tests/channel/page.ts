@@ -1,7 +1,7 @@
 // 正式的页面，只把壳换成测试进程里的那一个。不进产品。
 
 import { mountPage } from "../../src/shell/page";
-import { type Host, toFailure } from "../../src/transport/host";
+import { type Host, type Picked, toFailure } from "../../src/transport/host";
 import type { FromPage, ToPage } from "../support/shell";
 
 declare global {
@@ -35,9 +35,10 @@ const host: Host = {
   },
   send: (frame) => call({ command: "send", frame: Array.from(frame) }),
   saveCopy: (name, text) => call({ command: "save_copy", name, text }),
-  // 选文件的对话框在真的窗口里才有，这里当作编辑取消了。
-  pickFile: async () => undefined,
-  pickSave: async () => undefined,
+  // 没有真的对话框，选哪个文件由测试说了算，见 `Shell.choose`。
+  pickFile: (kind) => call<Picked | undefined>({ command: "pick_file", kind }),
+  pickSave: (kind, name) =>
+    call<Picked | undefined>({ command: "pick_save", kind, name }),
   answerClose: (close) => call({ command: "answer_close", close }),
 };
 
