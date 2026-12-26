@@ -193,17 +193,29 @@ fn a_digest_holds_nothing_but_a_digest() {
     }
 }
 
+/// 不判断对错、因此不带审阅标准的，只有这几种。出处是 FR-REF-065、066：别的都要先有标准。
+///
+/// 照需求写死，不问 `judges()`：它和类型出自同一份名单，放错了组会跟着改口。
+const WITHOUT_STANDARD: [WorkKind; 5] = [
+    // 定标准这件事自己不能要求先有标准，不然谁也开不了头。
+    WorkKind::SetStandard,
+    WorkKind::BuildArchive,
+    WorkKind::RewriteComments,
+    WorkKind::DerivedDocument,
+    WorkKind::Plan,
+];
+
 /// 要判断对错的工作，存着的、模型写来的，没有审阅标准都读不进来。
 #[test]
 fn judging_work_does_not_come_in_without_a_standard() {
     let standard = &sample("normal").order.work;
     let standard = serde_json::to_value(standard.standard().unwrap()).unwrap();
-    let mut judging = 0;
     for kind in WorkKind::ALL {
+        let judges = !WITHOUT_STANDARD.contains(&kind);
+        assert_eq!(kind.judges(), judges, "{kind:?} 放错了组");
         let bare = json!({ "kind": kind });
         let full = json!({ "kind": kind, "standard": standard });
-        if kind.judges() {
-            judging += 1;
+        if judges {
             refused::<Work>(bare);
             refused::<Work>(json!({ "kind": kind, "standard": null }));
             let work: Work = serde_json::from_value(full).unwrap();
@@ -215,9 +227,6 @@ fn judging_work_does_not_come_in_without_a_standard() {
             assert!(work.standard().is_none());
         }
     }
-    assert!(0 < judging && judging < WorkKind::ALL.len());
-    // 定标准这件事自己不能要求先有标准，不然谁也开不了头。
-    assert!(!WorkKind::SetStandard.judges());
 }
 
 #[test]
