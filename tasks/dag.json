@@ -1373,7 +1373,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/delivery tests/shell/pages.spec.ts",
       "card_path": "tasks/cards/T-217.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-218",
@@ -1519,6 +1519,7 @@
         "crates/ai7-legacy-import/src/core/old.rs",
         "crates/ai7-legacy-import/src/core/book.rs",
         "crates/ai7-legacy-import/src/core/report.rs",
+        "crates/ai7-legacy-import/src/core/preview.rs",
         "tests/fast/legacy/**"
       ],
       "read_only_refs": [
