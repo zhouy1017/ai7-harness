@@ -41,16 +41,15 @@ export function Shell({ app }: { app: App }) {
 function Frame() {
   const app = useApp();
   // 总库坏了，别的页面一样都读不出来，整个换成恢复的画面。
+  // 没有左边的导航，也就不用那两列：套着两列的话，内容会落进导航那么窄的第一列。
   if (useStore(app.operations.system)?.data === "restore_only") {
     return (
-      <div class="ai7-shell">
-        <div class="ai7-main">
-          <header class="ai7-bar">
-            <h1>AI7</h1>
-          </header>
-          <NoticePlace />
-          <RestoreOnly />
-        </div>
+      <div class="ai7-main">
+        <header class="ai7-bar">
+          <h1>AI7</h1>
+        </header>
+        <NoticePlace />
+        <RestoreOnly />
       </div>
     );
   }

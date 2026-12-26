@@ -61,7 +61,12 @@ test("恢复途中切到别的页：角上说做完了，回来结果还在，�
   // 换库重启，说正在重新打开，不说服务出错。
   await expect(bar(page)).toHaveText("正在重新打开…");
   await page.waitForTimeout(1800);
-  await expect(alert(page)).toBeHidden();
+  // 当场读一次：会等待的断言能等到重新接上、提示收走，说成出错了也照样过。
+  expect(
+    await page
+      .locator(".ai7-notice")
+      .evaluate((one) => (one as HTMLElement).hidden),
+  ).toBe(true);
   await expect(bar(page)).not.toHaveText("正在重新打开…");
   await expect(corner(page)).toContainText("已经从备份恢复");
   await button(page, "书库").click();
@@ -146,23 +151,51 @@ test("恢复途中刷新页面，从长操作里接上，做完说得出结果",
   expect(await sent(page, "backup.restore")).toEqual([]);
 });
 
-test("总库坏了：只给从备份恢复，恢复完回到书库看得到结果", async ({ page }) => {
-  await page.addInitScript(`window.prepare = ${withPackage.toString()};`);
+test("刷新接上以后服务又换了一个：说不知道做完没有，能返回", async ({
+  page,
+}) => {
+  await openLibrary(page);
+  await page.evaluate(() => {
+    sessionStorage.setItem(
+      "ai7.package",
+      JSON.stringify({
+        step: {
+          at: "busy",
+          work: "backup.restore",
+          back: { at: "choose" },
+          books: [],
+        },
+        picks: { choices: {}, others: null },
+      }),
+    );
+  });
   await page.addInitScript(() => {
+    const prepare = window.beforeOpen!;
+    window.beforeOpen = (fake) => {
+      prepare(fake);
+      fake.operation("r", { kind: { name: "backup.restore" } });
+    };
+  });
+  await page.reload();
+  await expect(shelfOf(page)).toContainText("正在从备份恢复");
+  await page.evaluate(() => window.fake.disconnect());
+  await expect(shelfOf(page)).toContainText("还不知道恢复做完没有");
+  await expect(button(page, "返回书库")).toBeEnabled();
+});
+
+/** 打开整个界面，书库有备份包可选；`broken` 是一打开总库就是坏的。 */
+async function openWithPackage(page: Page, { broken = false } = {}) {
+  await page.addInitScript(`window.prepare = ${withPackage.toString()};`);
+  await page.addInitScript((broken) => {
     window.beforeOpen = (fake) => {
       (window as unknown as { prepare(): void }).prepare();
-      fake.data = { data: "restore_only", unlisted: null };
+      const none = () => ({ items: [], unreadable: [], next: null });
       fake.on("legacy.find", () => ({ found: null, unfinished: null }));
-      fake.on("library.series", () => ({
-        items: [],
-        unreadable: [],
-        next: null,
-      }));
-      fake.on("library.credits", () => ({
-        items: [],
-        unreadable: [],
-        next: null,
-      }));
+      fake.on("library.series", none);
+      fake.on("library.credits", none);
+      if (broken || sessionStorage.getItem("broken")) {
+        fake.data = { data: "restore_only", unlisted: null };
+      }
       fake.on("library.books", () => {
         if (fake.data.data === "ready") {
           return {
@@ -177,22 +210,141 @@ test("总库坏了：只给从备份恢复，恢复完回到书库看得到结�
         });
       });
     };
-  });
+  }, broken);
   await page.goto("/tests/support/app.html");
-  await expect(page.getByText("总目录坏了或者不见了")).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "全局" })).toHaveCount(0);
-  await expect(button(page, "返回书库")).toHaveCount(0);
-  await expect(button(page, "再试一次")).toHaveCount(0);
+}
+
+/** 服务重启，起来以后总库是这个样子。 */
+const restart = (page: Page, data: "ready" | "restore_only") =>
+  page.evaluate((data) => {
+    window.fake.data = { data, unlisted: null };
+    window.fake.disconnect();
+  }, data);
+
+/** 在只能恢复的画面里，选好包走到确认。 */
+async function confirmInRestoreOnly(page: Page) {
   await button(page, "从备份恢复").click();
   await button(page, "用这份备份换掉整个书库").click();
   await button(page, "确认恢复").click();
+}
+
+test("总库坏了：只给从备份恢复，恢复完回到书库看得到结果", async ({ page }) => {
+  await openWithPackage(page, { broken: true });
+  const why = page.getByText("总目录坏了或者不见了");
+  await expect(why).toBeVisible();
+  // 没有左边的导航，内容就占整个窗口，不是挤在导航那么宽的一条里。
+  expect((await why.boundingBox())!.width).toBeGreaterThan(400);
+  await expect(page.getByRole("navigation", { name: "全局" })).toHaveCount(0);
+  await expect(button(page, "返回书库")).toHaveCount(0);
+  await expect(button(page, "再试一次")).toHaveCount(0);
+  await confirmInRestoreOnly(page);
   await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
-  await page.evaluate(() => {
-    window.fake.data = { data: "ready", unlisted: null };
-    window.fake.disconnect();
-  });
+  await expect(button(page, "从备份恢复")).toBeVisible();
+  await restart(page, "ready");
   await expect(page.getByRole("navigation", { name: "全局" })).toBeVisible();
   await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+});
+
+test("总库坏了：不知道做完没有，还能再恢复一次，刷新也一样", async ({
+  page,
+}) => {
+  await openWithPackage(page, { broken: true });
+  await page.evaluate(() => window.fake.hold("backup.restore"));
+  await confirmInRestoreOnly(page);
+  await expect
+    .poll(async () => (await sent(page, "backup.restore")).length)
+    .toBe(1);
+  await restart(page, "restore_only");
+  await expect(shelfOf(page)).toContainText("书库还是打不开，请再恢复一次");
+  await expect(shelfOf(page)).not.toContainText("回到书库看看");
+  await expect(button(page, "从备份恢复")).toBeVisible();
+  await page.evaluate(() => sessionStorage.setItem("broken", "1"));
+  await page.reload();
+  await button(page, "从备份恢复").click();
+  await expect(button(page, "用这份备份换掉整个书库")).toBeVisible();
+});
+
+test("先前恢复成过、后来总库坏了：不再说恢复好了，从头恢复", async ({
+  page,
+}) => {
+  await openWithPackage(page);
+  await button(page, "书库").click();
+  await confirmRestore(page);
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await button(page, "设置").click();
+  await restart(page, "restore_only");
+  await expect(page.getByText("总目录坏了或者不见了")).toBeVisible();
+  await expect(button(page, "从备份恢复")).toBeVisible();
+  await expect(shelfOf(page)).not.toContainText("恢复好了");
+});
+
+/** 打了字还没存上，总库坏了，走到确认恢复。 */
+async function restoreOverUnsaved(page: Page) {
+  await openWithPackage(page);
+  await expect(bar(page)).toHaveText("已保存");
+  await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
+  await page.locator(".ai7-editor p").first().click();
+  await page.keyboard.type("还没存上的字");
+  await expect
+    .poll(async () => (await sent(page, "manuscript.commit_edit")).length)
+    .toBeGreaterThan(0);
+  await restart(page, "restore_only");
+  await confirmInRestoreOnly(page);
+  await expect(alert(page)).toContainText("《桂花巷》有 1 段还没保存");
+  expect(await sent(page, "backup.restore")).toEqual([]);
+}
+
+test("总库坏了、有没存的字：先不恢复，什么都不动", async ({ page }) => {
+  await restoreOverUnsaved(page);
+  await alert(page).getByRole("button", { name: "先不恢复" }).click();
+  await expect(alert(page)).toBeHidden();
+  expect(await sent(page, "backup.restore")).toEqual([]);
+  expect(
+    await page.evaluate(() => window.app.session("first" as never)?.unsaved),
+  ).toBe(true);
+});
+
+test("总库坏了、有没存的字：另存成文件再恢复；没存成文件就停下", async ({
+  page,
+}) => {
+  await restoreOverUnsaved(page);
+  await page.evaluate(() => {
+    const { saveCopy } = window.fake;
+    window.fake.saveCopy = async () => {
+      window.fake.saveCopy = saveCopy;
+      return false;
+    };
+  });
+  await button(page, "另存成文件，再恢复").click();
+  await expect(button(page, "另存成文件，再恢复")).toBeVisible();
+  expect(await sent(page, "backup.restore")).toEqual([]);
+  await button(page, "另存成文件，再恢复").click();
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  const copies = await page.evaluate(() => window.fake.copies);
+  expect(copies).toHaveLength(1);
+  expect(copies[0]).toContain("还没存上的字");
+  expect(await sent(page, "backup.restore")).toHaveLength(1);
+});
+
+test("总库坏了、有没存的字：不要了就直接恢复，再打开不补交", async ({
+  page,
+}) => {
+  await restoreOverUnsaved(page);
+  await button(page, "不要这些字，直接恢复").click();
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  expect(await page.evaluate(() => window.fake.copies)).toEqual([]);
+  const before = (await sent(page, "manuscript.commit_edit")).length;
+  // 先重启再放开：旧进程收着的那一次跟着没了，之后页面要是还补交，这里数得到。
+  await restart(page, "ready");
+  await page.evaluate(() => window.fake.release("manuscript.commit_edit"));
+  await button(page, "返回书库").click();
+  await page
+    .getByRole("button", { name: /桂花巷/ })
+    .first()
+    .click();
+  await expect(bar(page)).toHaveText("已保存");
+  await expect(page.locator(".ai7-editor")).not.toContainText("还没存上的字");
+  expect(await sent(page, "manuscript.commit_edit")).toHaveLength(before);
 });
 
 test("总库被别的程序占着：请关掉再重开，不引到恢复", async ({ page }) => {

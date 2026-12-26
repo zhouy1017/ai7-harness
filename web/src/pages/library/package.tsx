@@ -42,6 +42,9 @@ export function Package({
     session.leave();
     onBack?.();
   };
+  // 只能恢复的画面里没有书库可回，做完了、说不准的几步也要能再来一次。
+  const over =
+    step.at === "restored" || step.at === "merged" || step.at === "lost";
 
   return (
     <>
@@ -52,18 +55,9 @@ export function Package({
       )}
       <h2>{restoreOnly ? "从备份恢复" : "从备份恢复或合并"}</h2>
       {step.at === "choose" && (
-        <>
-          <p>
-            选一份备份包，先看看里面有什么、和现在差在哪里。选完以后，现在的书库还不会变。
-          </p>
-          <button
-            type="button"
-            class="primary"
-            onClick={() => void session.choose()}
-          >
-            {restoreOnly ? "从备份恢复" : "选择备份包"}
-          </button>
-        </>
+        <p>
+          选一份备份包，先看看里面有什么、和现在差在哪里。选完以后，现在的书库还不会变。
+        </p>
       )}
       {step.at === "busy" && <p role="status">{BUSY[step.work]}</p>}
       {step.at === "preview" && opened && (
@@ -133,8 +127,20 @@ export function Package({
         <p class="ai7-attention">
           和后台服务的连接断过，还不知道
           {step.work === "backup.restore" ? "恢复" : "合并"}
-          做完没有。请回到书库看看里面的书是不是想要的样子，没做成就再来一次。
+          做完没有。
+          {restoreOnly
+            ? "书库还是打不开，请再恢复一次。"
+            : "请回到书库看看里面的书是不是想要的样子，没做成就再来一次。"}
         </p>
+      )}
+      {(step.at === "choose" || (restoreOnly && over)) && (
+        <button
+          type="button"
+          class="primary"
+          onClick={() => void session.choose()}
+        >
+          {restoreOnly ? "从备份恢复" : "选择备份包"}
+        </button>
       )}
     </>
   );

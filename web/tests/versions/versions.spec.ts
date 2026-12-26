@@ -634,6 +634,8 @@ test("合并过备份、服务重启以后，先前的恢复不再给返回", as
 });
 
 test("版本清单读不成的，和别的读不成一样说，不说还没做好", async ({ page }) => {
+  const asked = async () => (await calls(page, "versions.list")).length;
+  const before = await asked();
   await page.evaluate(() => {
     window.book.on("versions.list", () => {
       throw window.failure({
@@ -644,5 +646,12 @@ test("版本清单读不成的，和别的读不成一样说，不说还没做�
     window.app.cache.missed();
     window.book.change("versions", "first");
   });
+  // 等重读回来再看：`not` 的断言头一下就过了，那时还什么都没画。
+  await expect.poll(asked).toBeGreaterThan(before);
+  await sent(page);
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => done(null))),
+  );
   await expect(panel(page)).not.toContainText("这一部分还没有做好");
+  await expect(page.getByLabel("版本的名字")).toBeVisible();
 });

@@ -200,11 +200,30 @@ export class App {
     const session = this.#sessions.get(book);
     if (!session) return true;
     if (session.unsaved) return false;
+    this.#forget(session);
+    return true;
+  }
+
+  /**
+   * 和 `release` 一样，只是编辑说了没存的字不要了（或者已经另存过）：本机记着的那一份先清掉。
+   * 没清掉返回 `false`，这一页和字都还在。
+   */
+  async discard(book: BookId): Promise<boolean> {
+    const session = this.#sessions.get(book);
+    if (!session) return true;
+    if (!(await session.leave())) {
+      session.stay();
+      return false;
+    }
+    this.#forget(session);
+    return true;
+  }
+
+  #forget(session: Session): void {
     if (this.current === session) this.go({ page: "library" });
     // 里面的东西换过了，再来时先看稿件。
-    remember(book, { page: undefined });
+    remember(session.book.value.id, { page: undefined });
     this.#drop(session);
-    return true;
   }
 
   #drop(session: Session): void {

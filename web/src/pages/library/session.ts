@@ -19,6 +19,7 @@ import { Store } from "../../shell/store";
 import { ServiceFailure } from "../../transport/frame";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
+import type { Session } from "../manuscript/session";
 
 type Work = Extract<
   OperationKind["name"],
@@ -83,10 +84,7 @@ export class PackageSession {
     );
     app.operations.all.subscribe((all) => this.#follow(all, false));
     this.#follow(app.operations.all.value, false);
-    // 刷新以前做到一半的：问过服务还是没有这件事，才算不知道。
-    void app.operations.sync().then(() => {
-      this.#follow(app.operations.all.value, true);
-    });
+    this.#lookAgain();
     let ready = app.link.value.state === "ready";
     app.link.subscribe(({ state }) => {
       const again = state === "ready" && !ready;
@@ -96,6 +94,26 @@ export class PackageSession {
       if (again && (at === "preview" || at === "confirm" || at === "merge")) {
         this.#set({ step: { at: "choose" }, opened: undefined });
       }
+      if (again) this.#lookAgain();
+    });
+  }
+
+  /**
+   * 页面刚打开，或者刚接上一个服务进程：问过它数据怎么样、有哪些事，再定手里这一步还算不算数。
+   */
+  #lookAgain(): void {
+    const { operations, link } = this.app;
+    void operations.sync().then(() => {
+      // 问的途中又断了的，下次接上再问。
+      if (link.value.state !== "ready") return;
+      const { at } = this.state.value.step;
+      // 总库还是坏的：上一回的“好了”不作数了，从头再来。
+      const done = at === "restored" || at === "merged";
+      if (done && operations.system.value?.data === "restore_only") {
+        this.#set({ step: { at: "choose" }, opened: undefined });
+      }
+      // 正在做的那件事服务里没有，这个页面也没在等回话，才算不知道。
+      this.#follow(operations.all.value, true);
     });
   }
 
@@ -155,7 +173,7 @@ export class PackageSession {
             ...preview.books.map(({ book }) => book.id),
             ...preview.only_here.map(({ id }) => id),
           ];
-    if (!this.#letGo(books)) return;
+    if (!this.#letGo(books, () => void this.restore(scope))) return;
     // 现在的书库里没有的书，要整个书库一起换，换下来的就是整个书库。
     const only =
       scope.kind === "book" &&
@@ -244,7 +262,7 @@ export class PackageSession {
         }
         after = read!.value.next;
       } while (after);
-      if (!this.#letGo(books)) {
+      if (!this.#letGo(books, () => void this.apply(merge))) {
         this.#set({ step: back });
         return;
       }
@@ -295,20 +313,72 @@ export class PackageSession {
     this.app.stick();
   }
 
-  /** 把这些书打开着的页面放掉。有一本还有没存好的文字，就说出来，什么都不做。 */
-  #letGo(books: BookId[]): boolean {
+  /**
+   * 把这些书打开着的页面放掉。有一本还有没存好的文字，就说出来，什么都不做；
+   * 编辑在提示里定了怎么办，再叫 `then` 接着做。
+   */
+  #letGo(books: BookId[], then: () => void): boolean {
     const { app } = this;
-    const unsaved = books.find((id) => app.session(id)?.unsaved);
-    if (unsaved) {
-      const { title } = app.session(unsaved)!.book.value.info;
-      app.notice.set({
-        text: `《${title}》还有没存好的文字，现在什么都没有动。先打开它，等存好了再来。`,
-        buttons: [["知道了", () => app.notice.set(undefined)]],
-      });
+    const unsaved = books.flatMap((id) => {
+      const session = app.session(id);
+      return session?.unsaved ? [session] : [];
+    });
+    if (unsaved.length > 0) {
+      // 总库坏了时打不开书，也存不进去，不能叫编辑先存好。
+      if (app.operations.system.value?.data === "restore_only") {
+        this.#askUnsaved(unsaved, then);
+      } else {
+        const { title } = unsaved[0]!.book.value.info;
+        app.notice.set({
+          text: `《${title}》还有没存好的文字，现在什么都没有动。先打开它，等存好了再来。`,
+          buttons: [["知道了", () => app.notice.set(undefined)]],
+        });
+      }
       return false;
     }
     for (const id of books) app.release(id);
     return true;
+  }
+
+  /** 没存的字另存成文件，或者不要了，放掉那几页，接着做。 */
+  #askUnsaved(sessions: Session[], then: () => void): void {
+    const { app } = this;
+    const close = (): void => app.notice.set(undefined);
+    const go = async (save: boolean): Promise<void> => {
+      // 全部存成了文件才往下走。有一本没存成，什么都不丢，提示还在。
+      if (save) {
+        for (const session of sessions) {
+          if (!(await session.saveCopy())) return;
+        }
+      }
+      close();
+      for (const session of sessions) {
+        if (!(await app.discard(session.book.value.id))) {
+          app.notice.set({
+            text: `《${session.book.value.info.title}》没存的字，这台电脑上记着的那一份没有清掉，现在还没有恢复。请再点一次“确认恢复”。`,
+            buttons: [["知道了", close]],
+          });
+          return;
+        }
+      }
+      // 问的途中换过服务进程的，备份包没了，从头选。
+      if (this.state.value.step.at === "confirm") then();
+    };
+    const which = sessions.map((session) => {
+      const { count } = session.left!;
+      const { title } = session.book.value.info;
+      return count > 0
+        ? `《${title}》有 ${count} 段还没保存。`
+        : `《${title}》刚才点的一步还没有做完。`;
+    });
+    app.notice.set({
+      text: `${which.join("")}现在打不开书，这些字存不进书库。恢复以前，要不要另存成文件？`,
+      buttons: [
+        ["另存成文件，再恢复", () => go(true)],
+        ["不要这些字，直接恢复", () => go(false)],
+        ["先不恢复", close],
+      ],
+    });
   }
 
   #close(): void {
