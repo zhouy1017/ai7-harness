@@ -302,6 +302,42 @@ test.describe("库换过了，不写错地方", () => {
   });
 });
 
+test("等编辑选留哪一份时，看旧版、收起来再回来、打别的字，都不说已保存", async ({
+  page,
+}) => {
+  const CHOOSE = "有几处要你选，选好才算存好";
+  await caret(page, 1);
+  await away(page);
+  await page.keyboard.type("我的");
+  await restore(page, { 1: "恢复回来的一段。" });
+  await order(page, "comeBack");
+  await expect(button(page, "用我的草稿")).toBeVisible();
+  await expect(status(page)).toHaveText(CHOOSE);
+
+  await page.evaluate(() => window.app.current!.cover.set("这里是旧版"));
+  await expect(page.getByText("这里是旧版")).toBeVisible();
+  await expect(status(page)).toHaveText(CHOOSE);
+  await page.evaluate(() => window.app.current!.cover.set(undefined));
+  await expect(status(page)).toHaveText(CHOOSE);
+
+  await openBook(page, "乙书");
+  await expect(status(page)).toHaveText("已保存");
+  await page.evaluate(() => window.library.elsewhere(0, 8, "别处改的。"));
+  await openBook(page, "甲书");
+  await expect(line(page, 8)).toHaveText("别处改的。");
+  await expect(status(page)).toHaveText(CHOOSE);
+
+  await caret(page, 4);
+  await page.keyboard.type("另一段");
+  await expect.poll(() => saved(page, 0, 4)).toMatch(/^另一段甲书第4段/);
+  await expect(status(page)).toHaveText(CHOOSE);
+
+  await button(page, "用已保存的").click();
+  await expect(status(page)).toHaveText("已保存");
+  await expect(notice(page)).toBeHidden();
+  expect(await saved(page, 0, 1)).toBe("恢复回来的一段。");
+});
+
 test("读到的比手里的旧，不拿它盖掉新写的字", async ({ page }) => {
   await quiet(page);
   await page.evaluate(() => {

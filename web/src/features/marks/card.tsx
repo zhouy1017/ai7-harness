@@ -74,7 +74,12 @@ export function Card({
     } else if (form === "reply") {
       if (!value.trim()) return;
       done = await model.change(() => [
-        { kind: "reply", reply: randomId(), mark: mark.id, body: value },
+        {
+          kind: "reply",
+          reply: draft?.id ?? randomId(),
+          mark: mark.id,
+          body: value,
+        },
       ]);
     } else {
       done = await model.change(() => [

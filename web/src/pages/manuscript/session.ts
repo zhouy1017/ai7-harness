@@ -604,7 +604,8 @@ export class Session {
     total: number,
   ): void {
     this.#asking = undefined;
-    if (conflicts.length === 0) return;
+    const { drafts: open } = this.#open!;
+    if (conflicts.length === 0) return this.#showSaveState(open.state);
     const asking: Asking = {
       conflicts,
       drafts,
@@ -615,6 +616,7 @@ export class Session {
       }),
     };
     this.#asking = asking;
+    this.#showSaveState(open.state);
   }
 
   /** 把合不了的一处摆出来，两边都给编辑看，不替他挑。 */
@@ -1051,7 +1053,11 @@ export class Session {
     switch (state.kind) {
       case "saved":
         this.status.set(
-          this.#open?.editor.hasPending ? "有改动，马上保存…" : "已保存",
+          this.#open?.editor.hasPending
+            ? "有改动，马上保存…"
+            : this.#asking
+              ? "有几处要你选，选好才算存好"
+              : "已保存",
         );
         break;
       case "saving":

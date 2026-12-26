@@ -7,6 +7,7 @@ import type { EditChange } from "../../src/generated/EditChange";
 import type { ImportPreview } from "../../src/generated/ImportPreview";
 import type { Mark } from "../../src/generated/Mark";
 import type { MarkChange } from "../../src/generated/MarkChange";
+import type { MarkReply } from "../../src/generated/MarkReply";
 import type { NewMark } from "../../src/generated/NewMark";
 import type { Paragraph } from "../../src/generated/Paragraph";
 import type { ClientMessage } from "../../src/generated/ClientMessage";
@@ -25,6 +26,8 @@ interface Kept {
   written: WriteId[];
   /** 每本书的批注。 */
   marks: Record<string, Mark[]>;
+  /** 每条批注下的回复。 */
+  replies: Record<string, MarkReply[]>;
 }
 
 export const TITLES = ["甲书", "乙书", "丙书", "丁书", "戊书"];
@@ -42,6 +45,20 @@ const texts = (nth: number): string[] =>
         (_, at) =>
           `${TITLES[nth]}第${at}段。${"院子里的桂花开了一半，风一过就落在石阶上。".repeat(1 + (at % 4))}`,
       );
+
+const BLANK = {
+  kind: "comment",
+  placed: true,
+  conflict: null,
+  replacement: null,
+  state: "open",
+  finding: null,
+  round: null,
+  bundle: null,
+  returned: null,
+  replies: 0,
+  created_at: 0,
+} as const;
 
 /** 服务断开时的样子：先不让接上，等 `comeBack`。 */
 type Away = { back: () => void; wait: Promise<void> };
@@ -82,7 +99,7 @@ class Service extends FakeService {
     const old = WIDE ? null : localStorage.getItem("service");
     this.kept = old
       ? (JSON.parse(old) as Kept)
-      : { books: {}, written: [], marks: {} };
+      : { books: {}, written: [], marks: {}, replies: {} };
     for (const { summary, paragraphs } of this.books) {
       const { texts, version } = (this.kept.books[summary.id] ??= {
         texts: paragraphs.map(({ text }) => text),
@@ -228,12 +245,41 @@ class Service extends FakeService {
           : all;
       return { items: structuredClone(items), unreadable: [], next: null };
     });
-    this.on("marks.add", ({ marks }) => {
+    this.on("marks.add", ({ manuscript, marks }) => {
       this.added.push(...marks);
+      const { summary, paragraphs } = this.#of(manuscript);
+      for (const { id, kind, position, body, replacement } of marks) {
+        const { start, end } = position;
+        const { text } = paragraphs.find(
+          (one) => one.id === position.paragraph,
+        )!;
+        const quote = text.slice(start, end);
+        const source = { from: "editor" } as const;
+        const own = { id, kind, position, body, replacement, quote, source };
+        this.#marksOf(manuscript).push({ ...BLANK, ...own });
+      }
+      this.#remember(summary.id);
     });
-    this.on("marks.change", ({ changes }) => {
+    this.on("marks.change", ({ manuscript, changes }) => {
       this.handled.push(...changes);
+      for (const change of changes) {
+        if (change.kind !== "reply") continue;
+        const { reply: id, body, mark } = change;
+        (this.kept.replies[mark] ??= []).push({
+          id,
+          body,
+          author: "编辑",
+          at: 0,
+        });
+      }
+      this.#remember(this.#of(manuscript).summary.id);
     });
+    this.on("marks.decisions", none);
+    this.on("marks.replies", ({ mark }) => ({
+      items: [...(this.kept.replies[mark] ?? [])],
+      unreadable: [],
+      next: null,
+    }));
   }
 
   /** 这本书的这一段上有一条作者批注。 */
@@ -241,22 +287,12 @@ class Service extends FakeService {
     const { summary, paragraphs } = this.books[book]!;
     const { id: paragraph, text } = paragraphs[nth]!;
     this.#marksOf(summary.manuscript).push({
+      ...BLANK,
       id: `mark-${book}-${nth}` as never,
-      kind: "comment",
       position: { paragraph, start: 0, end: 2 },
-      placed: true,
-      conflict: null,
       quote: text.slice(0, 2),
-      replacement: null,
       body,
-      state: "open",
-      source: { from: "author", name: "作者" } as never,
-      finding: null,
-      round: null,
-      bundle: null,
-      returned: null,
-      replies: 0,
-      created_at: 0,
+      source: { from: "author", name: "作者" },
     });
     this.#remember(summary.id);
     this.change("marks", summary.id);

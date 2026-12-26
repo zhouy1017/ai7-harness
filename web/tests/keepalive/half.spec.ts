@@ -131,6 +131,46 @@ test("强行结束以后，卡片里的回复还在那张卡片上", async ({ pa
   await expect.poll(() => drafts(next)).toBe(0);
 });
 
+test.describe("服务收下了，本机那份还没清掉就强行结束", () => {
+  const sent = (page: Page, name: "marks.add" | "marks.change") =>
+    page.evaluate(
+      (name) => window.library.hold(name, { answered: true }),
+      name,
+    );
+
+  test("新加的那条已经在稿件里，不再摆出来叫人加第二遍", async ({ page }) => {
+    await begin(page, "第一个想法");
+    // 写完以后又改选了别处，记下的是最后选的那里。
+    await line(page, 4).click({ position: { x: 1, y: 12 } });
+    await page.keyboard.press("Shift+ArrowRight");
+    await painted(page);
+    await sent(page, "marks.add");
+    await button(page, "记下").click();
+    await expect.poll(() => added(page)).toHaveLength(1);
+    expect(await drafts(page)).toBe(1);
+    const next = await crash(page);
+    await expect(status(next)).toHaveText("已保存");
+    await expect.poll(() => drafts(next)).toBe(0);
+    await rail(next);
+    await expect(next.locator(".ai7-card")).toContainText("第一个想法");
+    await expect(box(next)).toBeHidden();
+  });
+
+  test("回复也一样", async ({ page }) => {
+    await beginReply(page);
+    await sent(page, "marks.change");
+    await page.locator(".ai7-card form button.primary").click();
+    await expect.poll(() => handled(page)).toHaveLength(1);
+    expect(await drafts(page)).toBe(1);
+    const next = await crash(page);
+    await expect(status(next)).toHaveText("已保存");
+    await expect.poll(() => drafts(next)).toBe(0);
+    await rail(next);
+    await expect(button(next, "回复")).toBeVisible();
+    await expect(reply(next)).toBeHidden();
+  });
+});
+
 test("取消了、删空了，就不留着", async ({ page }) => {
   await begin(page);
   await expect.poll(() => drafts(page)).toBe(1);

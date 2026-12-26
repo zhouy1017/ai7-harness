@@ -12,6 +12,8 @@ export interface HalfComment {
   readonly book: BookId;
   /** 写在哪张卡片上。正要新加的没有，一本书只有一条。 */
   readonly mark: MarkId | null;
+  /** 交上去以后那条批注、那条回复的号。重开时照它认出已经收下的，不再摆出来叫人交第二遍。 */
+  readonly id: string;
   readonly form: string;
   readonly value: string;
   /** 卡片所在的那一段，或者新加时选中的那几处。 */

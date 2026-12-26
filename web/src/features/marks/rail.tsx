@@ -305,6 +305,9 @@ function Add({ model }: { model: Model }) {
     heard.current = asked;
   }, [asked]);
   const add = async (what: MarkKind, written: string) => {
+    // 写完以后可能又改选了别处，本机跟着记下，重开时才找得到它。
+    if (what !== "highlight") model.write({ kind: what, value: written });
+    const id = model.adding.value?.id;
     const done = await model.add(() => {
       const chosen = model.chosen();
       const found = what !== "highlight" && !!model.adding.value?.found;
@@ -323,8 +326,8 @@ function Add({ model }: { model: Model }) {
       if (suggests && first.cell) {
         return refuse("表格里的字在这里不能改，可以加批注。");
       }
-      return parts.map(({ position }) => ({
-        id: randomId(),
+      return parts.map(({ position }, nth) => ({
+        id: (nth === 0 && what !== "highlight" && id) || randomId(),
         kind: what,
         position,
         replacement: suggests ? written : null,
@@ -332,9 +335,10 @@ function Add({ model }: { model: Model }) {
       }));
     });
     // 等的时候又写了的，是下一条。
-    if (done && what !== "highlight" && model.adding.value?.value === written) {
-      model.write(undefined);
-    }
+    if (!done || what === "highlight") return;
+    const now = model.adding.value;
+    model.write(undefined);
+    if (now && now.value !== written) model.write(now);
   };
   const refuse = (why: string): undefined => {
     model.session.say(why);

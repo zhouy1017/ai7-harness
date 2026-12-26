@@ -9,12 +9,16 @@ import type { MarkCounts } from "../../generated/MarkCounts";
 import type { MarkFilter } from "../../generated/MarkFilter";
 import type { MarkId } from "../../generated/MarkId";
 import type { MarkKind } from "../../generated/MarkKind";
+import type { MarkReply } from "../../generated/MarkReply";
 import type { NewMark } from "../../generated/NewMark";
+import type { Page } from "../../generated/Page";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { Position } from "../../generated/Position";
+import type { ReplyId } from "../../generated/ReplyId";
 import type { WhichMarks } from "../../generated/WhichMarks";
 import type { WriteOp } from "../../generated/WriteOp";
 import {
+  type HalfComment,
   type HalfPlace,
   LocalDrafts,
 } from "../../pages/manuscript/localDrafts";
@@ -70,6 +74,8 @@ export interface Review {
 export interface Draft {
   form: "edit" | "reply" | "rewrite";
   value: string;
+  /** 交上去以后那条回复的号。 */
+  id?: ReplyId;
   /** 卡片在哪一段。滚远了手里就没有那条标记了，回去时照它找。 */
   paragraph?: ParagraphId;
   /** 点开时先填着的字。没有动过的不算写了。 */
@@ -78,6 +84,8 @@ export interface Draft {
 
 /** 正要新加、写到一半的那一条。 */
 export interface Adding {
+  /** 交上去以后那条批注的号。跨段的是头一条的。 */
+  id: MarkId;
   kind: MarkKind;
   value: string;
   /** 写的时候选中的是哪几处。 */
@@ -318,10 +326,12 @@ export class Model {
     }
     const start = draft.form === "edit" ? (replacement ?? "") : "";
     const { paragraph } = position;
-    this.drafts.set(id, { ...draft, paragraph, start });
+    const reply = this.drafts.get(id)?.id ?? randomId<ReplyId>();
+    this.drafts.set(id, { ...draft, id: reply, paragraph, start });
     const { value } = draft;
     if (!value.trim() || value === start) return this.#forget([id]);
-    this.#store(id, draft, [{ position, text: "", whole: "", cell: false }]);
+    const place = { position, text: "", whole: "", cell: false };
+    this.#store(id, { ...draft, id: reply }, [place]);
   }
 
   /** 新加的那条写到了这里；空着是加好了、不要了。 */
@@ -341,9 +351,10 @@ export class Model {
           whole: this.session.editor?.textOf(one.position.paragraph) ?? "",
         }));
     const { kind, value } = adding;
-    this.adding.set({ kind, value, places, found });
+    const id = old?.id ?? randomId<MarkId>();
+    this.adding.set({ id, kind, value, places, found });
     if (!value.trim()) return this.#forget([NEW]);
-    this.#store(NEW, { form: kind, value }, places);
+    this.#store(NEW, { id, form: kind, value }, places);
   }
 
   /** 稿件里现在选中的。 */
@@ -370,18 +381,49 @@ export class Model {
   /** 上次写到一半的，从本机找回来。这边已经在写的不动。读不出来就抛错。 */
   async findHalfWritten(): Promise<void> {
     const all = await this.#local.halfComments(this.session.book.value.id);
-    for (const { mark, form, value, places } of all) {
-      if (mark === NEW) {
-        const kind = form as MarkKind;
-        if (this.adding.value) continue;
-        this.adding.set({ kind, value, places, found: true });
-      } else if (!this.drafts.has(mark)) {
+    for (const one of all) {
+      const { mark, form, value, places } = one;
+      if (mark === NEW ? this.adding.value : this.drafts.has(mark)) continue;
+      if (await this.#received(one)) {
+        this.#forget([mark]);
+      } else if (mark === NEW) {
+        const [id, kind] = [one.id as MarkId, form as MarkKind];
+        this.adding.set({ id, kind, value, places, found: true });
+      } else {
         const paragraph = places[0]?.position.paragraph;
-        const draft = { form: form as Draft["form"], value };
+        const id = one.id as ReplyId;
+        const draft = { id, form: form as Draft["form"], value };
         this.drafts.set(mark, paragraph ? { ...draft, paragraph } : draft);
       }
     }
     if (all.length > 0) this.set({});
+  }
+
+  /** 上次交上去、没等到回音就没了的，服务是不是已经收下。问不出来就当没有，留着给编辑看。 */
+  async #received({ mark, id, form, places }: HalfComment): Promise<boolean> {
+    try {
+      if (mark === NEW) {
+        const paragraphs = places.map(({ position }) => position.paragraph);
+        const marks = await this.#all({ by: "paragraphs", paragraphs });
+        return marks.some((one) => one.id === id);
+      }
+      let after: string | null = null;
+      while (form === "reply") {
+        const params = { manuscript: this.#manuscript, mark, after };
+        const read: { value: Page<MarkReply> } | undefined =
+          await this.session.app.client.read({
+            name: "marks.replies",
+            params,
+          });
+        const page: Page<MarkReply> = read!.value;
+        if (page.items.some((one) => one.id === id)) return true;
+        if (page.next === null) break;
+        after = page.next;
+      }
+    } catch {
+      // 没读成。
+    }
+    return false;
   }
 
   get halfWritten(): HalfWritten {
@@ -423,11 +465,18 @@ export class Model {
 
   #store(
     mark: Where,
-    { form, value }: { form: string; value: string },
+    draft: Pick<HalfComment, "id" | "form" | "value">,
     places: readonly HalfPlace[],
   ): void {
     const { id: book } = this.session.book.value;
-    const kept = this.#local.keepHalf({ book, mark, form, value, places });
+    const kept = this.#local.keepHalf({
+      book,
+      mark,
+      id: draft.id,
+      form: draft.form,
+      value: draft.value,
+      places,
+    });
     this.#storing = kept.then((stored) => {
       if (stored) this.#unstored.delete(mark);
       else this.#unstored.add(mark);
