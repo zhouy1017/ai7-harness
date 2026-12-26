@@ -268,11 +268,19 @@ fn letters(raw: &str, rest: &mut Peekable<Chars<'_>>, mut out: impl FnMut(Option
     while let Some((from, one)) = all.next() {
         let mut to = from + one.len_utf8();
         let mut read = rest.next_if_eq(&plain(one));
-        // 拆开写的字母导入时合上了：几个原字对一个字。
+        // 拆开写的字母导入时合上了：几个原字对一个字。合不上的符号还是一个对一个，留给后面。
         if read.is_none() && all.peek().is_some_and(|next| combining(next.1)) {
             read = rest.next();
-            while let Some((at, mark)) = all.next_if(|next| combining(next.1)) {
-                to = at + mark.len_utf8();
+            let marks: Vec<_> = all.clone().take_while(|next| combining(next.1)).collect();
+            // 合总是从头一个符号起，所以合不上的是最后几个，读出来的紧跟在这个字母后面。
+            let alone = (1..marks.len()).rev().find(|&alone| {
+                let left = &marks[marks.len() - alone..];
+                rest.clone().take(alone).eq(left.iter().map(|one| one.1))
+            });
+            for _ in alone.unwrap_or(0)..marks.len() {
+                if let Some((at, mark)) = all.next() {
+                    to = at + mark.len_utf8();
+                }
             }
         }
         out(read, from as u32, to as u32);
@@ -282,6 +290,8 @@ fn letters(raw: &str, rest: &mut Peekable<Chars<'_>>, mut out: impl FnMut(Option
 enum Word {
     Letters(String),
     Anchor(String),
+    /// 一个元素对一个字，是哪个字不管。
+    Single,
 }
 
 /// 一个元素里面的字和锚点，按先后。
@@ -634,9 +644,9 @@ impl<'a, 'b> Reading<'a, 'b> {
                     // 指令里画出来的字挂在收尾上：后面的元素对不上的那些。
                     let mut drawn = Vec::new();
                     if ends {
-                        let ahead = ahead(element, one);
-                        let left = rest.clone().count();
-                        drawn.extend(rest.by_ref().take(left.saturating_sub(ahead)));
+                        let left: Vec<char> = rest.clone().collect();
+                        let ahead = ahead(element, one, &left);
+                        drawn.extend(rest.by_ref().take(left.len() - ahead));
                     }
                     self.leaf(one, nth, inside, role, |this, leaf| match counted {
                         true => drawn
@@ -674,6 +684,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                         for word in words {
                             match word {
                                 Word::Anchor(key) => this.anchor(key, leaf),
+                                Word::Single => {}
                                 Word::Letters(raw) => {
                                     letters(&raw, &mut rest, |read, _, _| match read {
                                         Some(one) if counted => {
@@ -699,27 +710,50 @@ impl<'a, 'b> Reading<'a, 'b> {
     }
 }
 
-/// 同一个 run 里，这个元素后面还有几个看得见的字。
-fn ahead(run: &El, from: &El) -> usize {
+/// 同一个 run 里，这个元素后面还有几个看得见的字。`left` 是还没有对上的，它们在最后。
+fn ahead(run: &El, from: &El, left: &[char]) -> usize {
     let mut words = Vec::new();
-    let mut count = 0;
     for one in run.kids.iter().filter(|one| one.start > from.start) {
-        match one.name.as_str() {
-            "w:rPr" => {}
-            "w:tab" | "w:ptab" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" | "w:sym" => {
-                count += 1
+        let single = match one.name.as_str() {
+            "w:rPr" => false,
+            "w:tab" | "w:ptab" | "w:cr" | "w:noBreakHyphen" | "w:softHyphen" | "w:sym" => true,
+            "w:br" => !matches!(one.attr("w:type"), Some("page" | "column")),
+            "w:ruby" => {
+                if let Some(base) = one.child("w:rubyBase") {
+                    nested(base, &mut words);
+                }
+                false
             }
-            "w:br" => count += usize::from(!matches!(one.attr("w:type"), Some("page" | "column"))),
-            "w:ruby" => one
-                .child("w:rubyBase")
-                .into_iter()
-                .for_each(|base| nested(base, &mut words)),
-            _ => nested(one, &mut words),
+            _ => {
+                nested(one, &mut words);
+                false
+            }
+        };
+        if single {
+            words.push(Word::Single);
         }
     }
-    let letters = words.iter().map(|one| match one {
-        Word::Letters(raw) => raw.chars().filter(|one| !combining(*one)).count(),
-        Word::Anchor(_) => 0,
-    });
-    count + letters.sum::<usize>()
+    let count = |every: bool| {
+        let each = words.iter().map(|one| match one {
+            Word::Single => 1,
+            Word::Letters(raw) => raw.chars().filter(|one| every || !combining(*one)).count(),
+            Word::Anchor(_) => 0,
+        });
+        each.sum::<usize>().min(left.len())
+    };
+    // 拆开写的字母合上了几个，数是数不出来的：从多到少试，正好对完的那个才是。
+    let fits = |count: &usize| {
+        let text: String = left[left.len() - count..].iter().collect();
+        let mut rest = text.chars().peekable();
+        for one in &words {
+            match one {
+                Word::Single => _ = rest.next(),
+                Word::Letters(raw) => letters(raw, &mut rest, |_, _, _| ()),
+                Word::Anchor(_) => {}
+            }
+        }
+        rest.next().is_none()
+    };
+    let least = count(false);
+    (least..=count(true)).rev().find(fits).unwrap_or(least)
 }

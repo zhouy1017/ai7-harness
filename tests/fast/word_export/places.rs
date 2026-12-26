@@ -305,13 +305,20 @@ fn a_note_carried_ahead_of_its_paragraph_does_not_uproot_the_rest() {
             book.shift(rear, 1);
             book.replace(2, "这", "那");
             let built = export(&book, options);
+            // 记修订的，旧处的注号还在，新处的另指一条。
+            let moved = match options.show_edits {
+                true => "此事见县志[3]",
+                false => "此事见县志[2]",
+            };
             let wanted = [
                 "首段。",
-                "此事见县志[2]",
+                moved,
                 "那‹0雾0›^0很大，灯塔建成以后才好些。",
                 "末段。",
             ];
             assert_eq!(laid(&built.bytes, View::Accept), wanted);
+            let notes = reader::read(&built.bytes, "word/footnotes.xml", View::Accept);
+            assert_eq!(notes, ["注2。"]);
         }
     }
 }

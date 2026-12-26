@@ -19,6 +19,8 @@ use ai7_protocol::{
 };
 use ai7_text::{Edit, TextRange, carry};
 
+use super::reader;
+
 /// 2026-12-25 前后的一个时刻。
 pub const AT: i64 = 1_798_156_800;
 
@@ -61,8 +63,9 @@ impl Book {
                 .iter()
                 .filter_map(|(at, anchor)| {
                     let what = match anchor {
+                        // 一个字也没有的注没有段，导入不记它的注号。
                         Model::Note { part, id } => Anchored::Note {
-                            note: notes[&(*part, id.clone())],
+                            note: *notes.get(&(*part, id.clone()))?,
                         },
                         Model::Image { source: id } => Anchored::Image {
                             source: id.clone(),
@@ -171,8 +174,11 @@ impl Book {
         }
     }
 
+    /// 导一份。导出来的每一份都看一遍编号重没重。
     pub fn build(&self, options: ExportOptions) -> Result<Built, Failed> {
-        build(&self.request(options, AT), &|| false)
+        let built = build(&self.request(options, AT), &|| false)?;
+        reader::apart(&built.bytes, &self.original);
+        Ok(built)
     }
 
     pub fn export(&self, options: ExportOptions) -> Built {
