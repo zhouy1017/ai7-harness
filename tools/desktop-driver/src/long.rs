@@ -307,41 +307,55 @@ fn same_line(one: (u64, u64, f64), other: (u64, u64, f64)) -> bool {
     (one.0, one.1) == (other.0, other.1) && (one.2 - other.2).abs() <= 2.0
 }
 
+/// 半路断了，已经量到的数也写进失败说明。
+fn keeping<T>(ended: Done<T>, read: &[u64]) -> Done<T> {
+    ended.map_err(|why| match read {
+        [] => why,
+        _ => format!("{why}。断掉以前量到的整组进程（MB）：{read:?}"),
+    })
+}
+
 fn memory(bench: &Bench) -> Done<String> {
     let (portable, _) = bench.portable(LONG_BIG)?;
     let mut running = None;
     let mut read = Vec::new();
-    for &step in MEMORY {
-        match step {
-            Step::Add(books) => {
-                let books: Vec<_> = books.iter().map(|name| bench.book(name)).collect();
-                library::add(&bench.service(), &portable.data(), &books)?;
-            }
-            Step::Start(title) => {
-                let (app, mut page, _) = open_editable(&portable)?;
-                // 多开着一本，内存数就不是清单要的那个了。
-                let shown = page.string("document.querySelector('.ai7-bar h1')?.textContent")?;
-                if shown != title {
-                    return Err(format!("打开的应当是《{title}》，实际是《{shown}》"));
+    let mut steps = || -> Done {
+        for &step in MEMORY {
+            match step {
+                Step::Add(books) => {
+                    let books: Vec<_> = books.iter().map(|name| bench.book(name)).collect();
+                    library::add(&bench.service(), &portable.data(), &books)?;
                 }
-                running = Some((app, page));
-            }
-            Step::Close => running.take().ok_or("软件没有开着")?.0.close()?,
-            Step::Switch(book) => {
-                let (app, page) = running.as_mut().ok_or("软件没有开着")?;
-                open_book(app, page, book)?;
-            }
-            Step::Work => {
-                let (app, page) = running.as_mut().ok_or("软件没有开着")?;
-                work(app, page)?;
-            }
-            Step::Measure => {
-                let (app, _) = running.as_ref().ok_or("软件没有开着")?;
-                pause(5000);
-                read.push(desk::memory_mb(&family(app.pid())));
+                Step::Start(title) => {
+                    let (app, mut page, _) = open_editable(&portable)?;
+                    // 多开着一本，内存数就不是清单要的那个了。
+                    let shown =
+                        page.string("document.querySelector('.ai7-bar h1')?.textContent")?;
+                    if shown != title {
+                        return Err(format!("打开的应当是《{title}》，实际是《{shown}》"));
+                    }
+                    running = Some((app, page));
+                }
+                Step::Close => running.take().ok_or("软件没有开着")?.0.close()?,
+                Step::Switch(book) => {
+                    let (app, page) = running.as_mut().ok_or("软件没有开着")?;
+                    open_book(app, page, book)?;
+                }
+                Step::Work => {
+                    let (app, page) = running.as_mut().ok_or("软件没有开着")?;
+                    work(app, page)?;
+                }
+                Step::Measure => {
+                    let (app, _) = running.as_ref().ok_or("软件没有开着")?;
+                    pause(5000);
+                    read.push(desk::memory_mb(&family(app.pid())));
+                }
             }
         }
-    }
+        Ok(())
+    };
+    let ended = steps();
+    keeping(ended, &read)?;
     let [opened, worked, three, four] = read[..] else {
         return Err(format!("应当记下四个数，记下的是 {read:?}"));
     };
@@ -450,6 +464,16 @@ mod tests {
         let three = BTreeSet::from([LONG_BIG, OTHERS[0], OTHERS[1]]);
         let four = BTreeSet::from([LONG_BIG, OTHERS[0], OTHERS[1], OTHERS[2]]);
         assert_eq!(read, [long.clone(), long, three, four]);
+    }
+
+    #[test]
+    fn numbers_already_read_are_not_lost_when_a_later_step_fails() {
+        let broken = || Err::<(), _>("打开的不对".to_owned());
+        let why = keeping(broken(), &[512, 640]).unwrap_err();
+        assert!(why.starts_with("打开的不对"), "{why}");
+        assert!(why.contains("512") && why.contains("640"), "{why}");
+        assert_eq!(keeping(broken(), &[]), broken());
+        assert_eq!(keeping(Ok(()), &[512]), Ok(()));
     }
 
     #[test]

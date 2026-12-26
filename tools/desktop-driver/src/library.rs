@@ -19,14 +19,18 @@ use ai7_protocol::{
     message::*,
     ops::{ActData, ActOp, ReadData, ReadOp, import::*, library::ReadBooks, manuscript::*},
 };
-use tokio::{runtime::Runtime, sync::mpsc, time::timeout};
+use tokio::{
+    runtime::Runtime,
+    sync::mpsc,
+    time::{sleep, timeout},
+};
 
 use crate::desk::{Done, text};
 
 /// 往已经有书的库里再导几本，和编辑选文件导入是同一条路。软件要先关着。
 pub fn add(service: &Path, data: &Path, books: &[PathBuf]) -> Done {
     talk(service, data, None, async |shell, frames| {
-        for book in books {
+        in_turn(books, async |book| {
             let file = shell
                 .grant(book, FileAccess::Read)
                 .map_err(|error| format!("交不了文件：{error:?}"))?
@@ -45,9 +49,22 @@ pub fn add(service: &Path, data: &Path, books: &[PathBuf]) -> Done {
                 revisions: RevisionChoice::AsMarks,
             });
             act(shell, frames, confirm).await?;
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     })
+}
+
+/// 书库按整秒记“最近处理过”，同一秒的几本按随机编号排。
+const APART: Duration = Duration::from_millis(1100);
+
+/// 一本一本地办。每本前面停过一秒，后放的就一定排在库里已有的书前面。
+async fn in_turn<T>(books: &[T], mut one: impl AsyncFnMut(&T) -> Done) -> Done {
+    for book in books {
+        sleep(APART).await;
+        one(book).await?;
+    }
+    Ok(())
 }
 
 /// 在空目录里建一个库，放进这本样书。返回全部段落。
@@ -156,5 +173,31 @@ async fn call(shell: &Shell, frames: &mut Frames, call: Call) -> Done<Outcome> {
             Ok(Some(_)) => {}
             _ => return Err("服务断开了".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    fn second() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    #[test]
+    fn each_book_is_added_in_a_later_second_than_every_book_before_it() {
+        let mut seen = vec![second()];
+        let added = in_turn(&["甲", "乙", "丙"], async |_| {
+            seen.push(second());
+            Ok(())
+        });
+        Runtime::new().unwrap().block_on(added).unwrap();
+        assert_eq!(seen.len(), 4);
+        assert!(seen.windows(2).all(|two| two[0] < two[1]), "{seen:?}");
     }
 }
