@@ -6,6 +6,7 @@ import type { BookSummary } from "../../generated/BookSummary";
 import { LegacyOffer } from "../../features/data";
 import { useApp, useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
+import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import { ImportPage } from "../import";
 import { Book, NewBook } from "./book";
@@ -51,6 +52,17 @@ export function LibraryPage() {
     setView(next);
   };
   const back = (): void => go({ at: "list" });
+
+  // 书库打不开时，这一页的事一件都做不成，按钮不摆出来。
+  if (useStore(app.operations.system)?.data === "unavailable") {
+    return (
+      <div class="ai7-sheet ai7-library">
+        <p class="ai7-attention">
+          书库现在打不开，导入、新建、恢复和合并都做不了。
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div class="ai7-sheet ai7-library">

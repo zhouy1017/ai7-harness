@@ -139,9 +139,11 @@ function LinkStatus() {
   const { state } = useStore(app.link);
   const opened = useStore(app.route);
   const reopening = useStore(app.reopening);
+  // 打不开书库的（比如被别的软件占着），一本书都不会读来，不能一直说正在打开。
+  const shut = useStore(app.operations.system)?.data === "unavailable";
   const words = {
     connecting: "正在打开…",
-    ready: opened ? "" : "正在打开…",
+    ready: shut ? "书库打不开" : opened ? "" : "正在打开…",
     interrupted: "后台服务断开了，正在重新连接…",
     stopped: "后台服务已停下",
   };

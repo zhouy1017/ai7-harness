@@ -28,6 +28,37 @@ function withPackage() {
     replaced: "D:/数据/换库前",
     restarting: true,
   }));
+  const lines = [
+    {
+      what: "text" as const,
+      added: 0,
+      same: 1,
+      updated: 1,
+      kept: 0,
+      conflicts: 0,
+    },
+  ];
+  window.fake.on("merge.open", ({ package: id }) => ({
+    package: id,
+    lines,
+    conflicts: 0,
+    left_out: [],
+  }));
+  window.fake.on("merge.books", () => ({
+    items: [
+      {
+        book: { id: "first" as never, title: "桂花巷" },
+        result: { result: "updated" as const },
+      },
+    ],
+    unreadable: [],
+    next: null,
+  }));
+  window.fake.on("merge.apply", () => ({
+    lines,
+    replaced: "D:/数据/换库前",
+    restarting: true,
+  }));
 }
 
 const bar = (page: Page) => page.locator(".ai7-bar").getByRole("status");
@@ -111,31 +142,43 @@ test("恢复途中服务断了，说不知道做完没有", async ({ page }) => 
   await expect(shelfOf(page)).toContainText("还不知道恢复做完没有");
 });
 
-/** 点了确认恢复、还没有回话就刷新页面。新页面接上时，服务里那件事还在跑。 */
-async function reloadWhileRestoring(page: Page) {
+async function startMerge(page: Page) {
+  await button(page, "从备份恢复或合并").click();
+  await button(page, "选择备份包").click();
+  await button(page, "合并进现在的书库").click();
+  await button(page, "开始合并").click();
+}
+
+/** 点了确认、还没有回话就刷新页面。新页面接上时，服务里那件事还在跑。 */
+async function reloadWhile(page: Page, work: "backup.restore" | "merge.apply") {
   await openLibrary(page, withPackage);
-  await page.evaluate(() => window.fake.hold("backup.restore"));
-  await confirmRestore(page);
-  await expect
-    .poll(async () => (await sent(page, "backup.restore")).length)
-    .toBe(1);
-  await page.addInitScript(() => {
+  await page.evaluate((work) => window.fake.hold(work), work);
+  if (work === "merge.apply") await startMerge(page);
+  else await confirmRestore(page);
+  await expect.poll(async () => (await sent(page, work)).length).toBe(1);
+  await page.addInitScript((name) => {
     const prepare = window.beforeOpen!;
     window.beforeOpen = (fake) => {
       prepare(fake);
       // 做完以后再刷新的，服务里就没有这件事了。
       if (!sessionStorage.getItem("over")) {
-        fake.operation("r", { kind: { name: "backup.restore" } });
+        fake.operation("r", { kind: { name } });
       }
     };
-  });
+  }, work);
   await page.reload();
 }
+
+const reloadWhileRestoring = (page: Page) =>
+  reloadWhile(page, "backup.restore");
 
 test("恢复途中刷新页面，从长操作里接上，做完说得出结果", async ({ page }) => {
   await reloadWhileRestoring(page);
   // 打开就回到书库接着看，不用编辑自己找过去。
   await expect(shelfOf(page)).toContainText("正在从备份恢复");
+  // 途中又打开了要换的书：做完要放掉。
+  await page.evaluate(() => window.app.open(window.fake.books[0]!.summary));
+  await expect(page.locator(".ai7-editor")).toBeVisible();
   await page.evaluate(() => {
     sessionStorage.setItem("over", "1");
     window.fake.operation(
@@ -148,6 +191,8 @@ test("恢复途中刷新页面，从长操作里接上，做完说得出结果",
     );
   });
   await expect(shelfOf(page)).toContainText("恢复好了，3 本书。");
+  expect(await openHere(page)).toBe(false);
+  await expect(page.locator(".ai7-editor")).toHaveCount(0);
   expect(await sent(page, "backup.restore")).toEqual([]);
   // 结果也记着，再刷新一次还在。
   await page.reload();
@@ -163,6 +208,83 @@ test("刷新接上以后服务又换了一个：说不知道做完没有，能�
   await page.evaluate(() => window.fake.disconnect());
   await expect(shelfOf(page)).toContainText("还不知道恢复做完没有");
   await expect(button(page, "返回书库")).toBeEnabled();
+});
+
+test("合并途中刷新页面，从长操作里接上，做完放掉途中打开的书", async ({
+  page,
+}) => {
+  await reloadWhile(page, "merge.apply");
+  await expect(shelfOf(page)).toContainText("正在合并");
+  await page.evaluate(() => window.app.open(window.fake.books[0]!.summary));
+  await expect(page.locator(".ai7-editor")).toBeVisible();
+  await page.evaluate(() => {
+    window.fake.operation("r", {
+      status: { state: "ended", end: { result: "succeeded" } },
+    });
+  });
+  await expect(shelfOf(page)).toContainText("合并好了。");
+  expect(await openHere(page)).toBe(false);
+  await expect(page.locator(".ai7-editor")).toHaveCount(0);
+  expect(await sent(page, "merge.apply")).toEqual([]);
+});
+
+test("刷新回来时服务里已经没有这件事：说不知道做完没有，能返回", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => window.fake.hold("backup.restore"));
+  await confirmRestore(page);
+  await expect
+    .poll(async () => (await sent(page, "backup.restore")).length)
+    .toBe(1);
+  await page.reload();
+  await button(page, "书库").click();
+  await expect(shelfOf(page)).toContainText("还不知道恢复做完没有");
+  await button(page, "返回书库").click();
+  await expect(button(page, "从备份恢复或合并")).toBeVisible();
+});
+
+test("合并做完时编辑不在书库：角上说一句", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => window.fake.hold("merge.apply"));
+  await startMerge(page);
+  await expect
+    .poll(async () => (await sent(page, "merge.apply")).length)
+    .toBe(1);
+  await button(page, "设置").click();
+  await page.evaluate(() => {
+    window.fake.operation("m", { kind: { name: "merge.apply" } });
+    window.fake.operation("m", {
+      status: { state: "ended", end: { result: "succeeded" } },
+    });
+    window.fake.release("merge.apply");
+  });
+  await expect(corner(page)).toContainText("已经合并好。");
+});
+
+test("合并途中服务断了，说不知道做完没有", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => window.fake.hold("merge.apply"));
+  await startMerge(page);
+  await expect
+    .poll(async () => (await sent(page, "merge.apply")).length)
+    .toBe(1);
+  await page.evaluate(() => window.fake.disconnect());
+  await expect(shelfOf(page)).toContainText("还不知道合并做完没有");
+});
+
+test("说了要重启、过了很久才断开：还是说正在重新打开", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await confirmRestore(page);
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await page.evaluate(() => {
+    // 把钟往后拨，不用真等。
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 60_000;
+    window.fake.delay = 2500;
+    window.fake.disconnect();
+  });
+  await expect(bar(page)).toHaveText("正在重新打开…");
 });
 
 /** 打开整个界面，书库有备份包可选；`broken` 是一打开总库就是坏的。 */
@@ -240,10 +362,44 @@ test("总库坏了：只给从备份恢复，恢复完回到书库看得到结�
   await expect(button(page, "再试一次")).toHaveCount(0);
   await confirmInRestoreOnly(page);
   await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  // 还没重启的这一会儿，不能上面说打不开、下面说好了。
+  await expect(shelfOf(page)).not.toContainText("打不开书稿");
   await expect(button(page, "从备份恢复")).toBeVisible();
   await restart(page, "ready");
   await expect(page.getByRole("navigation", { name: "全局" })).toBeVisible();
   await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+});
+
+/** 服务没了，这一回壳不再起新的。 */
+const stopForGood = (page: Page) =>
+  page.evaluate(() => {
+    window.fake.connect = async () => {
+      throw window.failure({
+        code: "SERVICE_STOPPED",
+        reason: { kind: "keeps_failing" },
+      });
+    };
+    window.fake.disconnect();
+  });
+
+test("总库坏了、服务又停下了：不说正在重新打开", async ({ page }) => {
+  await openWithPackage(page, { broken: true });
+  await expect(button(page, "从备份恢复")).toBeVisible();
+  await stopForGood(page);
+  await expect(alert(page)).toContainText("不再自动重新打开");
+  await expect(shelfOf(page)).not.toContainText("正在重新打开");
+});
+
+test("坏库里恢复完、服务停下了：叫人重开软件，不说正在重新打开", async ({
+  page,
+}) => {
+  await openWithPackage(page, { broken: true });
+  await confirmInRestoreOnly(page);
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await stopForGood(page);
+  await expect(alert(page)).toContainText("不再自动重新打开");
+  await expect(shelfOf(page)).toContainText("关掉软件，重新打开");
+  await expect(shelfOf(page)).not.toContainText("正在重新打开");
 });
 
 test("总库坏了：不知道做完没有，还能再恢复一次，刷新也一样", async ({
@@ -400,9 +556,14 @@ test("总库被别的程序占着：请关掉再重开，不引到恢复", async
   });
   await page.goto("/tests/support/app.html");
   await expect(alert(page)).toContainText("正被别的软件占着");
+  await expect(bar(page)).toHaveText("书库打不开");
   await expect(alert(page)).toContainText("重新打开本软件");
   await expect(alert(page).getByRole("button")).toHaveCount(0);
   await expect(page.getByText("从备份恢复")).toHaveCount(0);
+  await button(page, "书库").click();
+  await expect(shelfOf(page)).toContainText("书库现在打不开");
+  await expect(shelfOf(page).getByRole("button")).toHaveCount(0);
+  await expect(bar(page)).not.toContainText("正在打开");
 });
 
 test("有书没列出来：说几本、在哪里，角上说过就不再说", async ({ page }) => {

@@ -148,14 +148,14 @@ export function Package({
 
 function Restarting() {
   const { link } = useApp();
-  const ready = useStore(link).state === "ready";
-  return (
-    <p>
-      {ready
-        ? "书库换过了，软件要重新接上后台，稍等一下再接着做。"
-        : "书库换过了，正在重新打开…"}
-    </p>
-  );
+  const { state } = useStore(link);
+  const words = {
+    ready: "软件要重新接上后台，稍等一下再接着做。",
+    connecting: "正在重新打开…",
+    interrupted: "正在重新打开…",
+    stopped: "关掉软件，重新打开，就能接着做。",
+  };
+  return <p>书库换过了，{words[state]}</p>;
 }
 
 function Contents({
