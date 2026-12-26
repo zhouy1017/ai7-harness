@@ -1,0 +1,243 @@
+// 正式的整个界面，配一个有好几本书、能停下、能换库的假服务。书和收过的写号放在 `localStorage`，
+// 页面刷新、页面进程没了，服务那边的都还在。稿件全是自拟的。不进产品。
+//
+// `?wide` 是每本书都很大，用来看内存上限。
+
+import type { EditChange } from "../../src/generated/EditChange";
+import type { Paragraph } from "../../src/generated/Paragraph";
+import type { ServerMessage } from "../../src/generated/ServerMessage";
+import type { WriteId } from "../../src/generated/WriteId";
+import type { App } from "../../src/shell/app";
+import { mountPage } from "../../src/shell/page";
+import { encodeFrame } from "../../src/transport/frame";
+import { FakeService, failure, madeUpBook } from "../support/fakeService";
+
+interface Kept {
+  /** 每本书现在的字，和第几版。 */
+  books: Record<string, { texts: string[]; version: number }>;
+  written: WriteId[];
+}
+
+export const TITLES = ["甲书", "乙书", "丙书", "丁书", "戊书"];
+const idOf = (nth: number) => `book-${nth}`;
+const WIDE = location.search === "?wide";
+
+const texts = (nth: number): string[] =>
+  WIDE
+    ? Array.from(
+        { length: 40 },
+        (_, at) => `${TITLES[nth]}第${at}段。${"河水比去年浅。".repeat(3500)}`,
+      )
+    : Array.from(
+        { length: 120 },
+        (_, at) =>
+          `${TITLES[nth]}第${at}段。${"院子里的桂花开了一半，风一过就落在石阶上。".repeat(1 + (at % 4))}`,
+      );
+
+/** 服务断开时的样子：先不让接上，等 `comeBack`。 */
+type Away = { back: () => void; wait: Promise<void> };
+
+class Service extends FakeService {
+  readonly kept: Kept;
+  /** 每一版的字，答“改了哪几段”用。 */
+  readonly #seen = new Map<string, string[]>();
+  /** 收过的写，按先后；同一个写号再来的也记。 */
+  readonly commits: { id: WriteId; book: string; changes: EditChange[] }[] = [];
+  readonly saved: { name: string; text: string }[] = [];
+  /** 另存时编辑选了取消。 */
+  refuseCopy = false;
+  #down = false;
+  #away: Away | undefined;
+  #stopped = false;
+
+  constructor() {
+    super(TITLES.map((title, nth) => madeUpBook(idOf(nth), title, texts(nth))));
+    const old = WIDE ? null : localStorage.getItem("service");
+    this.kept = old ? (JSON.parse(old) as Kept) : { books: {}, written: [] };
+    for (const { summary, paragraphs } of this.books) {
+      const { texts, version } = (this.kept.books[summary.id] ??= {
+        texts: paragraphs.map(({ text }) => text),
+        version: 1,
+      });
+      paragraphs.forEach((one, nth) => (one.text = texts[nth]!));
+      while (this.version("text", summary.id) < version) {
+        this.change("text", summary.id, false);
+      }
+      this.#remember(summary.id);
+    }
+    this.on("manuscript.commit_edit", ({ manuscript, base, changes }) => {
+      const { summary, paragraphs } = this.#of(manuscript);
+      const call = this.calls.findLast(
+        (one) => one.op.name === "manuscript.commit_edit",
+      ) as { write_id: WriteId };
+      const id = call.write_id;
+      this.commits.push({ id, book: summary.id, changes });
+      if (this.kept.written.includes(id)) return;
+      const current = this.version("text", summary.id) as never;
+      if (base !== current) {
+        throw failure(
+          {
+            code: "EDIT_STALE",
+            reason: { kind: "text_changed", base, current },
+          },
+          { next: "refresh_compare", scope: "window" },
+        );
+      }
+      for (const change of changes) {
+        if (change.kind !== "text") throw new Error("这里只收改字");
+        const { paragraph, start, end, text } = change;
+        const one = paragraphs.find(({ id }) => id === paragraph)!;
+        one.text = one.text.slice(0, start) + text + one.text.slice(end);
+      }
+      this.kept.written.push(id);
+      this.change("text", summary.id, false);
+      this.#remember(summary.id);
+    });
+    this.on("manuscript.changes", ({ manuscript, since }) => {
+      const { summary, paragraphs } = this.#of(manuscript);
+      const old = this.#seen.get(`${summary.id} ${since}`);
+      if (!old) return { kind: "everything" as const };
+      const changed = paragraphs.flatMap((paragraph, nth) =>
+        paragraph.text === old[nth]
+          ? []
+          : [
+              {
+                part: "body" as const,
+                after: (paragraphs[nth - 1]?.id ?? null) as never,
+                paragraph: structuredClone(paragraph),
+              },
+            ],
+      );
+      return { kind: "some" as const, removed: [], changed };
+    });
+    this.on("marks.counts", () => ({
+      marks: [],
+      unplaced: 0,
+      conflicts: 0,
+      unreviewed: 0,
+    }));
+    this.on("marks.page", () => ({ items: [], unreadable: [], next: null }));
+  }
+
+  textOf(book: number, nth: number): string {
+    return this.books[book]!.paragraphs[nth]!.text;
+  }
+
+  /** 别处改了一段。 */
+  elsewhere(book: number, nth: number, text: string, tell = false): void {
+    const { summary, paragraphs } = this.books[book]!;
+    paragraphs[nth]!.text = text;
+    this.change("text", summary.id, tell);
+    this.#remember(summary.id);
+  }
+
+  /** 库换成了从备份恢复的：字不一样，版本号碰巧一样。 */
+  restored(book: number, changes: Record<number, string>): void {
+    const { summary, paragraphs } = this.books[book]!;
+    for (const [nth, text] of Object.entries(changes)) {
+      paragraphs[Number(nth)]!.text = text;
+    }
+    this.#remember(summary.id);
+  }
+
+  /** 服务没了，也不马上再起来，等 `comeBack`。 */
+  goAway(): void {
+    let back = (): void => {};
+    const wait = new Promise<void>((resolve) => (back = resolve));
+    this.#away = { back, wait };
+    this.disconnect();
+  }
+
+  comeBack(): void {
+    this.#away?.back();
+    this.#away = undefined;
+  }
+
+  /** 接连没了，壳不再启动它。 */
+  stop(): void {
+    this.#stopped = true;
+    this.disconnect();
+  }
+
+  override disconnect(): void {
+    this.#down = true;
+    super.disconnect();
+  }
+
+  override async connect(
+    onFrame: (frame: Uint8Array) => void,
+    onCloseAsked: () => void,
+  ): Promise<void> {
+    await this.#away?.wait;
+    if (this.#stopped) {
+      throw failure(
+        { code: "SERVICE_STOPPED", reason: { kind: "keeps_failing" } },
+        { next: "save_copy", scope: "service" },
+      );
+    }
+    this.#down = false;
+    await super.connect((frame) => onFrame(this.#stamped(frame)), onCloseAsked);
+  }
+
+  /** 断开以后、接上以前，和真的壳一样，送不出去。 */
+  override async send(frame: Uint8Array): Promise<void> {
+    if (this.#down) {
+      throw failure(
+        { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
+        { next: "retry", retryable: true },
+      );
+    }
+    await super.send(frame);
+  }
+
+  override async saveCopy(name: string, text: string): Promise<boolean> {
+    if (this.refuseCopy) return false;
+    this.saved.push({ name, text });
+    return true;
+  }
+
+  /** 假服务答“改了哪几段”时版本号总是 1，换成真的。 */
+  #stamped(frame: Uint8Array): Uint8Array {
+    if (frame.length === 0) return frame;
+    const text = new TextDecoder().decode(frame.subarray(4));
+    const message = JSON.parse(text) as ServerMessage;
+    if (message.type !== "response") return frame;
+    const { outcome } = message;
+    if (outcome.status !== "read") return frame;
+    if (outcome.data.name !== "manuscript.changes") return frame;
+    const asked = this.calls.findLast(
+      ({ op }) => op.name === "manuscript.changes",
+    ) as { op: { params: { manuscript: string } } };
+    const { summary } = this.#of(asked.op.params.manuscript);
+    outcome.version = this.version("text", summary.id) as never;
+    return encodeFrame(message as never);
+  }
+
+  #remember(book: string): void {
+    const { paragraphs } = this.books.find(
+      ({ summary }) => summary.id === book,
+    )!;
+    const texts = paragraphs.map(({ text }: Paragraph) => text);
+    const version = this.version("text", book);
+    this.#seen.set(`${book} ${version}`, texts);
+    this.kept.books[book] = { texts, version };
+    if (!WIDE) localStorage.setItem("service", JSON.stringify(this.kept));
+  }
+
+  #of(manuscript: string) {
+    return this.books.find((one) => one.summary.manuscript === manuscript)!;
+  }
+}
+
+declare global {
+  interface Window {
+    library: Service;
+    app: App;
+  }
+}
+
+window.library = new Service();
+window.app = mountPage(
+  document.querySelector<HTMLElement>("#app")!,
+  window.library,
+);

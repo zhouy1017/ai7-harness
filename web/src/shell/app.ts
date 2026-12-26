@@ -4,14 +4,21 @@ import { Session } from "../pages/manuscript/session";
 import { type Link, ServiceClient } from "../transport/client";
 import { type Host, toFailure } from "../transport/host";
 import { Cache } from "./cache";
+import { recall, remember } from "./memory";
 import { errorNotice, type Notice, type Steps } from "./nextStep";
 import { Operations } from "./operations";
 import { RECENT_BOOKS } from "./recentBooks";
-import { keyOf, type Route } from "./routes";
+import { BOOK_PAGES, type BookPage, keyOf, type Route } from "./routes";
 import { Store } from "./store";
 
 /** 要关窗口时，最多等保存多久。要比壳的 `close_grace` 短，页面才来得及答复。 */
 const CLOSE_WAIT_MS = 3000;
+/**
+ * 同时留着几本书的页面，连刚看过的那本在内；收起来的一共最多占多少内存，单位 MB，是估的。
+ * 定这两个数的依据见 `docs/0.9/trials/r2-long-manuscript.md`（FR-MS-037）。
+ */
+const KEPT_BOOKS = 3;
+const KEPT_MB = 60;
 
 /**
  * 整个窗口的状态，放在组件之外：连接、缓存、长操作、打开着的书，和现在在哪一页。
@@ -30,6 +37,7 @@ export class App {
   readonly visited = new Store<Route[]>([]);
   /** 和哪本书都没有关系的提示。书自己的在 `Session` 里，这一条盖在它上面。 */
   readonly notice = new Store<Notice | undefined>(undefined);
+  /** 留着的书，刚看过的在最后。 */
   readonly #sessions = new Map<BookId, Session>();
   /** 各页滚到了哪里。 */
   readonly #scroll = new Map<string, number>();
@@ -67,18 +75,33 @@ export class App {
       this.visited.set([...this.visited.value, route]);
     }
     this.route.set(route);
+    if (!("book" in route)) return;
+    const { book, page } = route;
+    remember(book, { page });
+    const session = this.#sessions.get(book);
+    if (!session) return;
+    this.#sessions.delete(book);
+    this.#sessions.set(book, session);
+    this.makeRoom();
   }
 
   scrollOf(route: Route): number {
     return this.#scroll.get(keyOf(route)) ?? 0;
   }
 
-  /** 打开一本书的稿件。已经开着的就回到那里，不重新装。 */
-  open(book: BookSummary): void {
+  /**
+   * 打开一本书，回到上次的那个工作区（FR-LIB-004），没有记过就是稿件；`page` 是指定去哪里。
+   * 已经开着的不重新装。
+   */
+  open(book: BookSummary, page?: BookPage): void {
     if (!this.#sessions.has(book.id)) {
       this.#sessions.set(book.id, new Session(this, book));
     }
-    this.go({ page: "manuscript", book: book.id });
+    const last = recall(book.id).page;
+    const known = (Object.keys(BOOK_PAGES) as BookPage[]).find(
+      (one) => one === last,
+    );
+    this.go({ page: page ?? known ?? "manuscript", book: book.id });
   }
 
   session(book: BookId): Session | undefined {
@@ -100,12 +123,37 @@ export class App {
     if (!session) return true;
     if (session.unsaved) return false;
     if (this.current === session) this.go({ page: "library" });
-    this.visited.set(
-      this.visited.value.filter((one) => !("book" in one) || one.book !== book),
-    );
-    this.#sessions.delete(book);
-    session.destroy();
+    // 里面的东西换过了，再来时先看稿件。
+    remember(book, { page: undefined });
+    this.#drop(session);
     return true;
+  }
+
+  #drop(session: Session): void {
+    const { id } = session.book.value;
+    this.visited.set(
+      this.visited.value.filter((one) => !("book" in one) || one.book !== id),
+    );
+    this.#sessions.delete(id);
+    session.destroy();
+  }
+
+  /** 留得太多了。只有一本时总是留着：去书库转一圈再回来，不重新装。 */
+  get #crowded(): boolean {
+    const parked = [...this.#sessions.values()].slice(0, -1);
+    const weight = parked.reduce((sum, { weight }) => sum + weight, 0);
+    return parked.length >= KEPT_BOOKS || weight > KEPT_MB;
+  }
+
+  /**
+   * 从最久没用的放起，放到不挤为止。字没存上的、编辑手里还有事的先留着。
+   * 换书时叫；收起来的书装好了、存好了也叫，所以不用在这里等。
+   */
+  makeRoom(): void {
+    for (const session of [...this.#sessions.values()].slice(0, -1)) {
+      if (!this.#crowded) return;
+      if (!session.unsaved && !session.engaged) this.#drop(session);
+    }
   }
 
   /** 把一次失败告诉编辑。`steps` 是各种下一步在调用的地方怎么做。 */
@@ -176,6 +224,7 @@ export class App {
     this.#closing = true;
     try {
       const sessions = [...this.#sessions.values()];
+      for (const session of sessions) session.remember();
       await Promise.all(
         sessions.map((session) => session.settle(CLOSE_WAIT_MS)),
       );

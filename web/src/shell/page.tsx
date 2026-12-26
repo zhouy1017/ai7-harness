@@ -20,6 +20,8 @@ import { Store, useStore } from "./store";
 
 export function mountPage(root: HTMLElement, host: Host): App {
   wearLast();
+  // 回到哪里由各页自己定，不要浏览器在重新装入时插一手。
+  history.scrollRestoration = "manual";
   const app = new App(host);
   render(<Shell app={app} />, root);
   return app;

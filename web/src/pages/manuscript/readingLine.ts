@@ -1,4 +1,4 @@
-import type { Transaction } from "prosemirror-state";
+import { TextSelection, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
 /**
@@ -28,12 +28,25 @@ export class ReadingLine {
     private readonly view: EditorView,
     /** 上面盖着多高。 */
     private readonly covered: number,
+    /** 换了地方读。 */
+    private readonly onMoved: () => void,
   ) {
     this.#sizes = new ResizeObserver(() => this.keep());
     this.#sizes.observe(view.dom);
     // 稿件自己没有变高，上面却多了、少了东西。
     this.#sizes.observe(document.body);
     addEventListener("scroll", this.#onScroll, { passive: true });
+  }
+
+  /** 正在读的那一行在哪里、多高。读的是最前面，或者还说不准，就没有。 */
+  get place(): Readonly<{ position: number; top: number }> | undefined {
+    return this.#at;
+  }
+
+  /** 从这里接着读：这一行放到这么高。稿件正收着的，等摆出来那一刻再放。 */
+  resume(position: number, top: number): void {
+    this.#at = { position, top };
+    this.keep();
   }
 
   /** 记下现在最上面看得见的是哪一行。 */
@@ -45,11 +58,16 @@ export class ReadingLine {
     this.#kept = -1;
     this.#width = dom.offsetWidth;
     // 收起来了，或者还没滚到正文里：没有要留住的。
-    if (dom.offsetHeight === 0 || top > line || bottom < line) return;
-    const found = this.view.posAtCoords({ left: left + 2, top: line });
-    if (!found) return;
-    const position = found.pos;
-    this.#at = { position, top: this.view.coordsAtPos(position).top };
+    if (dom.offsetHeight > 0 && top <= line && bottom >= line) {
+      const found = this.view.posAtCoords({ left: left + 2, top: line });
+      if (found) {
+        // 正好在两段中间的，算后面那一段的开头。
+        const place = this.view.state.doc.resolve(found.pos);
+        const position = TextSelection.near(place).from;
+        this.#at = { position, top: this.view.coordsAtPos(position).top };
+      }
+    }
+    this.onMoved();
   }
 
   /** 内容换了，那一行跟着挪到了哪里。 */

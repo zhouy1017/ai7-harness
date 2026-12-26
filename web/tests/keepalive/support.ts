@@ -1,0 +1,123 @@
+import { expect, type Page } from "@playwright/test";
+
+export const status = (page: Page) => page.getByRole("status");
+export const notice = (page: Page) => page.getByRole("alert");
+export const button = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+export const editor = (page: Page) => page.locator(".ai7-editor:visible");
+/** 眼前这本书的第几段。 */
+export const line = (page: Page, nth: number) =>
+  editor(page).locator("p").nth(nth);
+export const title = (page: Page) => page.locator(".ai7-bar h1");
+
+export async function open(page: Page, query = ""): Promise<void> {
+  await page.goto(`/tests/keepalive/page.html${query}`);
+  await expect(status(page)).toHaveText("已保存");
+  await page.evaluate(() => document.fonts.ready);
+}
+
+/** 窗口没了，再打开一个。不用刷新：刷新时浏览器自己会滚回原处，新开的窗口不会。 */
+export async function reopen(page: Page): Promise<void> {
+  const here = page.url();
+  await page.goto("about:blank");
+  await page.goto(here);
+}
+
+/** 从书库打开这一本，等它装好。 */
+export async function openBook(page: Page, name: string): Promise<void> {
+  await button(page, "书库").click();
+  await button(page, name).click();
+  await expect(title(page)).toHaveText(name);
+  await expect(editor(page)).toBeVisible();
+}
+
+/** 点到这一段的开头，接着能打字。 */
+export async function caret(page: Page, nth: number): Promise<void> {
+  // 刚聚焦的 200 毫秒里光标跑到全文开头，编辑器会当成浏览器的毛病改回去。
+  await editor(page).focus();
+  await page.waitForTimeout(220);
+  await line(page, nth).click({ position: { x: 1, y: 12 } });
+  await expect
+    .poll(() => page.evaluate(() => getSelection()?.anchorOffset))
+    .toBe(0);
+}
+
+/** 从第几次请求起，读了哪些。 */
+export const reads = (page: Page, from: number) =>
+  page.evaluate(
+    (from) =>
+      window.library.calls
+        .slice(from)
+        .filter(({ mode }) => mode === "read")
+        .map(({ op }) => op.name),
+    from,
+  );
+export const asked = (page: Page) =>
+  page.evaluate(() => window.library.calls.length);
+
+/** 打开一本书以后，标记的计数和眼前的标记比“已保存”晚一点才去读。等它们都问过了，再取数请求的起点。 */
+export async function quiet(page: Page): Promise<void> {
+  const manuscript = await page.evaluate(
+    () => window.app.current!.book.value.manuscript,
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (manuscript) =>
+          window.library.calls.some(
+            ({ op }) =>
+              op.name === "marks.page" && op.params.manuscript === manuscript,
+          ),
+        manuscript,
+      ),
+    )
+    .toBe(true);
+  await painted(page);
+}
+
+/** 等整整一帧画完。 */
+export const painted = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      ),
+  );
+
+/** 服务里这本书这一段的字。 */
+export const saved = (page: Page, book: number, nth: number) =>
+  page.evaluate(([book, nth]) => window.library.textOf(book, nth), [
+    book,
+    nth,
+  ] as const);
+
+/** 交过的写号，按先后。 */
+export const commits = (page: Page) =>
+  page.evaluate(() => window.library.commits);
+
+/** 本机现在存着几份草稿。 */
+export const drafts = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        const asked = indexedDB.open("ai7-drafts", 1);
+        asked.onsuccess = () => {
+          const counted = asked.result
+            .transaction("drafts")
+            .objectStore("drafts")
+            .count();
+          counted.onsuccess = () => {
+            asked.result.close();
+            resolve(counted.result);
+          };
+        };
+      }),
+  );
+
+/** 哪几本书的页面还留着。 */
+export const kept = (page: Page) =>
+  page.evaluate(() =>
+    window.library.books
+      .filter(({ summary }) => window.app.session(summary.id))
+      .map(({ summary }) => summary.info.title),
+  );

@@ -45,6 +45,8 @@ import {
   take,
   type Typed,
 } from "./edits";
+import type { ReadingPlace } from "../../shell/memory";
+import { withCommand } from "../../shell/keys";
 import { difference, type Unsaved } from "./merging";
 import { ReadingLine } from "./readingLine";
 import {
@@ -94,6 +96,8 @@ export interface EditorEvents extends Pick<WidgetsHost, "image"> {
   onLevel(level: number | undefined): void;
   /** 删掉的段里有这几条注的号码，注文还留着。 */
   onLeftNotes(heads: ParagraphId[]): void;
+  /** 滚到了别处读。 */
+  onMoved(): void;
 }
 
 /** 稿件里的一个点。 */
@@ -220,7 +224,9 @@ export class Editor {
         beforeinput: (_, event) => this.#onInput(event),
       },
     });
-    this.#line = new ReadingLine(this.#view, COVERED.top);
+    this.#line = new ReadingLine(this.#view, COVERED.top, () =>
+      events.onMoved(),
+    );
     this.#tellLevel();
   }
 
@@ -261,6 +267,36 @@ export class Editor {
     this.#line.keep();
     if (caret !== undefined) this.#scrollTo(caret, false);
     this.#tellLevel();
+  }
+
+  /** 正读到哪一行。读的是最前面就没有。 */
+  get reading(): ReadingPlace | undefined {
+    const place = this.#line.place;
+    if (!place) return undefined;
+    const { doc } = this.#view.state;
+    const found = doc.resolve(Math.min(place.position, doc.content.size));
+    const { parent, parentOffset: at } = found;
+    return { paragraph: idOf(parent), at, top: place.top };
+  }
+
+  /** 从上次读的那一行接着读，光标也放在那里，接着打字才不会跳走。那一段不在了就不动。 */
+  resume({ paragraph, at, top }: ReadingPlace): void {
+    const { state } = this.#view;
+    const found = locate(state.doc, paragraph);
+    if (!found) return;
+    const position = found.position + 1 + Math.min(at, found.node.content.size);
+    const selection = TextSelection.create(state.doc, position);
+    this.#turn(state.apply(state.tr.setSelection(selection)), true);
+    this.#tellLevel();
+    this.#line.resume(position, top);
+  }
+
+  /** 有多长。放在内存里占多少，照它估。 */
+  get size(): { characters: number; paragraphs: number } {
+    const { doc } = this.#view.state;
+    let paragraphs = 0;
+    doc.forEach((one) => (paragraphs += Math.max(1, one.childCount)));
+    return { characters: doc.content.size, paragraphs };
   }
 
   /** 有没有还没交出去的编辑。组字没结束也算，这时不能换稿件内容。 */
@@ -685,7 +721,7 @@ export class Editor {
     const command = event.ctrlKey || event.metaKey;
     const { doc, selection } = this.#view.state;
     const { $from, $to, empty } = selection;
-    if (command && !event.altKey && ["z", "y"].includes(key.toLowerCase())) {
+    if (withCommand(event) && ["z", "y"].includes(key.toLowerCase())) {
       const redo = key.toLowerCase() === "y" || event.shiftKey;
       this.#events.onHistory(redo ? "redo" : "undo");
       return true;

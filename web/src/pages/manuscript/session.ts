@@ -11,7 +11,10 @@ import type { WriteId } from "../../generated/WriteId";
 import type { WriteOp } from "../../generated/WriteOp";
 import type { WriteReceipt } from "../../generated/WriteReceipt";
 import { marksPlugins } from "../../features/marks";
+import { modelOf, type State } from "../../features/marks/model";
 import type { App } from "../../shell/app";
+import { bodyFontReady } from "../../shell/fonts";
+import { recall, remember } from "../../shell/memory";
 import {
   type Button,
   errorNotice,
@@ -22,6 +25,7 @@ import { Store } from "../../shell/store";
 import type { Link } from "../../transport/client";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
+import { versionsOf } from "../versions/state";
 import { changed, type Shown } from "./document";
 import { Drafts, type SaveState, type Swap, UNKNOWN } from "./drafts";
 import { Editor, type EditorEvents, type Refusal } from "./editor";
@@ -51,6 +55,7 @@ export interface Notice extends Plain {
 
 /** 右栏放哪一样。都不放时，稿件占满。 */
 export type Side = "marks" | "versions" | "outline";
+const SIDES: readonly Side[] = ["marks", "versions", "outline"];
 
 interface Saved {
   all: Shown[];
@@ -70,6 +75,8 @@ interface Asking {
 
 /** 打开时找没存的字，多久没找到就说一声正在找。 */
 const SLOW_MS = 800;
+/** 读到哪里、右栏和筛选，停下来多久才记。关窗口、放掉这一页时马上记。 */
+const REMEMBER_MS = 1000;
 
 interface Opened {
   editor: Editor;
@@ -114,6 +121,10 @@ export class Session {
   #swap: Swap | undefined;
   readonly #local = new LocalDrafts();
   #loading = false;
+  /** 放掉了，不再装，也不再读。 */
+  #gone = false;
+  /** 看的样子变了，过一会儿记下来。 */
+  #changed: ReturnType<typeof setTimeout> | undefined;
   /**
    * 该核对、还没有核对：正读着，或者有草稿。读完了、草稿存好了，再核对。
    * `#stale` 是说不清哪一版；`#told` 是通知说过的最新的一版，自己存出来的那一版不用再去读。
@@ -124,7 +135,40 @@ export class Session {
   constructor(app: App, book: BookSummary) {
     this.app = app;
     this.book = new Store(book);
+    this.#recall();
     void this.#load(() => this.#openEditor());
+  }
+
+  /** 右栏和标记栏的筛选，照上次的来，以后变了就记下。 */
+  #recall(): void {
+    const { side, marks } = recall(this.book.value.id);
+    this.side.set(SIDES.find((one) => one === side));
+    this.side.subscribe(() => this.#rememberLater());
+    const model = modelOf(this);
+    if (marks) model.set(marks as Pick<State, "scope" | "filter">);
+    let last = model.state.value;
+    model.state.subscribe((now) => {
+      const { scope, filter } = now;
+      if (scope !== last.scope || filter !== last.filter) {
+        this.#rememberLater();
+      }
+      last = now;
+    });
+  }
+
+  #rememberLater(): void {
+    clearTimeout(this.#changed);
+    this.#changed = setTimeout(() => this.remember(), REMEMBER_MS);
+  }
+
+  /** 现在看成什么样子，记下来，下次打开还是这样。稿件还没装好，就不知道读到哪里，不动它。 */
+  remember(): void {
+    clearTimeout(this.#changed);
+    this.#changed = undefined;
+    const { scope, filter } = modelOf(this).state.value;
+    const look = { side: this.side.value, marks: { scope, filter } };
+    const place = this.#open && { place: this.#open.editor.reading };
+    remember(this.book.value.id, { ...look, ...place });
   }
 
   /** 装好了才有。 */
@@ -140,6 +184,34 @@ export class Session {
   /** 还有没存好的字。正等编辑来定的，本机没有存下也算：窗口一关就没了。 */
   get unsaved(): boolean {
     return this.#unsent || this.#asking?.stored === false;
+  }
+
+  /**
+   * 编辑手里还有没做完的事：正等他定的，写到一半的批注，正要确认的恢复。这时不能放掉这一页。
+   * 正在装的也不放：本机的草稿可能正在补交。
+   */
+  get engaged(): boolean {
+    const marks = modelOf(this);
+    const { review, busy } = marks.state.value;
+    const versions = versionsOf(this);
+    return (
+      this.#loading ||
+      !!this.#asking ||
+      this.#unread ||
+      this.#leftNotes.length > 0 ||
+      marks.drafts.size > 0 ||
+      !!review ||
+      busy ||
+      !!versions.asking.value ||
+      versions.busy.value
+    );
+  }
+
+  /** 这一页大约占多少内存，单位 MB。照长稿实测估的，见 `docs/0.9/trials/r2-long-manuscript.md`。 */
+  get weight(): number {
+    if (!this.#open) return 0;
+    const { characters, paragraphs } = this.#open.editor.size;
+    return (characters / 100_000) * 3.7 + (paragraphs / 1000) * 3.4;
   }
 
   /** 还有没交上去的字。 */
@@ -167,7 +239,10 @@ export class Session {
     await this.#asking?.storing;
   }
 
+  /** 放掉。没存的字要先存好，见 `App.release`。 */
   destroy(): void {
+    this.#gone = true;
+    if (this.#changed) this.remember();
     this.#open?.editor.destroy();
   }
 
@@ -223,11 +298,16 @@ export class Session {
 
   /** 该核对而还没有核对的，现在能不能做。每次读完、每次存好都来问一次。 */
   #checkAgain(): void {
-    if (!this.shown || this.#loading) return;
+    if (this.#gone || !this.shown || this.#loading) return;
     if (!this.#stale && this.#told <= (this.version ?? 0)) return;
     // 有草稿就先不读：等存好了再来；依据过期的，提交时自然知道。
     if (this.#unsent) return;
     void this.refresh();
+  }
+
+  /** 收起来的装好了、存好了，看看是不是该放掉了。 */
+  #maybeLeave(): void {
+    if (!this.shown && !this.#gone) this.app.makeRoom();
   }
 
   /** 没有草稿就换成新的。有草稿就不动，留到存好以后。 */
@@ -540,6 +620,8 @@ export class Session {
     if (this.#open) return;
     const { id, manuscript } = this.book.value;
     const { client } = this.app;
+    const { place } = recall(id);
+    const fonts = place && bodyFontReady();
     const slow = setTimeout(
       () => this.status.set("正在找上次没存的字…"),
       SLOW_MS,
@@ -553,6 +635,8 @@ export class Session {
     const left = kept.length > 0 ? await this.#resend(kept, saved) : kept;
     // 刚补交进去的，要读回来。
     if (left.length < kept.length) saved = await this.#readAll();
+    await fonts;
+    if (this.#gone) return;
     const drafts = new Drafts(
       manuscript,
       id,
@@ -562,6 +646,7 @@ export class Session {
         onState: (state) => {
           this.#showSaveState(state);
           this.#checkAgain();
+          if (state.kind === "saved") this.#maybeLeave();
         },
         merge: () => this.#merge(this.#open!, false),
       },
@@ -598,6 +683,7 @@ export class Session {
         this.#leftNotes = [...new Set([...this.#leftNotes, ...heads])];
         if (calm()) this.#hideNotice();
       },
+      onMoved: () => this.#rememberLater(),
     };
     const plugins = marksPlugins(this);
     const editor = new Editor(this.element, saved.all, events, plugins);
@@ -607,6 +693,7 @@ export class Session {
       drafts.restore(left);
       this.#mergeInto(this.#open, saved, { ask: true });
     }
+    if (place) editor.resume(place);
     if (this.#unread) this.#hideNotice();
     if (this.shown) editor.focus();
   }
@@ -744,6 +831,7 @@ export class Session {
     } finally {
       this.#loading = false;
       this.#checkAgain();
+      this.#maybeLeave();
     }
   }
 
