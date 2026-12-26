@@ -1717,7 +1717,8 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-209",
-        "T-304"
+        "T-304",
+        "T-405"
       ],
       "allowed_write_paths": [
         "crates/ai7-protocol/**",
@@ -1737,14 +1738,19 @@
         "crates/ai7-marks/Cargo.toml",
         "crates/ai7-model/Cargo.toml",
         "crates/ai7-reading/Cargo.toml",
-        "crates/ai7-rules/Cargo.toml",
         "crates/ai7-runtime/Cargo.toml",
         "crates/ai7-skills/Cargo.toml",
         "crates/ai7-tasks/Cargo.toml",
         "web/package.json",
         "web/pnpm-lock.yaml",
         "tools/deps/rust.tsv",
-        "tools/deps/web.tsv"
+        "tools/deps/web.tsv",
+        "crates/ai7-store/src/migrate/mod.rs",
+        "crates/ai7-store/src/backup/staging.rs",
+        "crates/ai7-store/src/restore/tables.rs",
+        "crates/ai7-store/src/restore/merge.rs",
+        "tests/fast/backup/mod.rs",
+        "tests/fast/store/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-1",
@@ -1796,7 +1802,8 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-401"
+        "T-401",
+        "T-406"
       ],
       "allowed_write_paths": [
         "crates/ai7-tasks/src/engine/**",
@@ -1873,6 +1880,57 @@
       "status": "pending"
     },
     {
+      "id": "T-405",
+      "title": "R3 工单词汇、审阅标准与算子签名",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-210"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-protocol/src/work.rs",
+        "crates/ai7-protocol/src/work/**",
+        "crates/ai7-runtime/src/ops/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/plan.md#R3-1",
+        "docs/0.9/operators-and-recipes.md#§声明式工单,§12 种材料类型,§26 个权威原子算子目录",
+        "docs/0.9/adr/0033-unified-editorial-task-planning.md",
+        "docs/specs/03-runtime-and-tasks.md",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-protocol work:: && cargo test --locked -p ai7-runtime ops::",
+      "card_path": "tasks/cards/T-405.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-406",
+      "title": "发送的节流、退避和客户端拦截",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-208",
+        "T-300",
+        "T-301",
+        "T-307"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-tasks/src/engine/**",
+        "tests/fast/tasks/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/plan.md#R3-3",
+        "docs/0.9/adr/0020-model-channel-and-providers.md#@11,@12,@13",
+        "docs/0.9/srs/quality.md#§NFR-REL-04",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§节流、退避、断路"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-tests --test fast tasks::",
+      "card_path": "tasks/cards/T-406.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-410",
       "title": "原始发现与覆盖账",
       "phase": "r3_core",
@@ -1903,7 +1961,7 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-400"
+        "T-405"
       ],
       "allowed_write_paths": [
         "crates/ai7-rules/**",
@@ -3162,7 +3220,8 @@
       "execution_mode": "serial_integration",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-800"
+        "T-800",
+        "T-304"
       ],
       "allowed_write_paths": [
         "tests/extended/baseline/**",
