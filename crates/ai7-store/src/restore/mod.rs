@@ -55,11 +55,14 @@ use crate::{
     unreadable,
 };
 
+pub(crate) use apply::or_in_use;
 pub use merge::Merge;
 pub use package::Package;
 
 /// 换库以前给现在的库留的备份包叫什么。
 const KEPT_PACKAGE: &str = "换库前的备份.zip";
+/// 换下来的先收在 `backups/` 里的这个文件夹，收齐了才改成正式的名字 `before-…`。
+const KEEPING: &str = "keeping";
 
 /// 做到哪一步。回 `Break` 就停下：现在的库一点没动。到了 [`Switching`](Step::Switching) 就停不下了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,23 +193,42 @@ fn listed_books(dir: &DataDir) -> Result<(usize, Vec<PathBuf>), ServiceError> {
 }
 
 /// 启动时收拾上次没做完就没了的：换下来还没收走的旧库，和换以前留的备份包，收进 `backups/`；
-/// 恢复、合并、备份的临时文件删掉；改到一半的库退回去。
+/// 恢复、合并、备份的临时文件和导入留下的半份原件删掉；改到一半的库退回去。
+///
+/// 有一样收拾不了，别的照样收拾，返回头一个原因。
 pub fn tidy(dir: &DataDir) -> Result<(), ServiceError> {
     let data = data_folder(dir);
     if data.join("switching").exists() {
         // 换到一半的，[`DataDir::lock`] 会接着换完；换完以前什么也不能动。
         return Ok(());
     }
-    keep_replaced(dir).map_err(files::package_failed)?;
-    for scrap in ["packages", "incoming", "restore-work", STAGING_DIR] {
-        match fs::remove_dir_all(data.join(scrap)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(files::package_failed(error));
-            }
-            _ => {}
+    let mut done = keep_replaced(dir).map(drop);
+    // 旧库没有收成，换以前留的备份包还在 `incoming/` 里，不能删。
+    let incoming = done.is_ok().then_some("incoming");
+    let scraps = ["packages", "restore-work", STAGING_DIR];
+    for scrap in scraps.into_iter().chain(incoming) {
+        done = done.and(files::remove_folder(&data.join(scrap)));
+    }
+    done.and(remove_half_originals(&data))
+        .map_err(files::package_failed)
+        .and(roll_back(dir))
+}
+
+/// 存 Word 原件存到一半断了的：导入时先写的那一份，和还没换成正式名字的。下次存同一份时会盖掉，
+/// 可是不一定有下次。
+fn remove_half_originals(data: &Path) -> io::Result<()> {
+    let mut done = files::remove(&data.join("import.part"));
+    let originals = match fs::read_dir(data.join("originals")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return done,
+        originals => originals?,
+    };
+    for original in originals {
+        let path = original?.path();
+        if path.extension().is_some_and(|end| end == "new") {
+            done = done.and(files::remove(&path));
         }
     }
-    roll_back(dir)
+    done
 }
 
 /// 改到一半断了的库，照旁边的回滚日志退回去。只读的连接退不了，只会说打不开，所以要在看它好不好以前做。
@@ -241,8 +263,7 @@ fn roll_back(dir: &DataDir) -> Result<(), ServiceError> {
         if let Err(error) = back
             && pending(&path)
         {
-            let error = unreadable(error);
-            return Err(apply::in_use(&path, &error).unwrap_or(error));
+            return Err(or_in_use(&path, unreadable(error)));
         }
     }
     Ok(())
@@ -430,22 +451,6 @@ fn now() -> i64 {
         .map_or(0, |since| since.as_secs() as i64)
 }
 
-/// 在 `backups/` 里新建一个放“换库以前”那一份的文件夹。
-fn new_kept_folder(data: &Path) -> io::Result<PathBuf> {
-    let backups = data.join("backups");
-    fs::create_dir_all(&backups)?;
-    let now = now();
-    for nth in 1.. {
-        let folder = backups.join(format!("before-{now}-{nth}"));
-        match fs::create_dir(&folder) {
-            Ok(()) => return Ok(folder),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    unreachable!("总有一个名字还没用过")
-}
-
 /// `replaced/` 里有没有换下来的旧库。空的子目录不算。
 fn taken_out(dir: &DataDir) -> io::Result<bool> {
     let entries = match fs::read_dir(dir.replaced()) {
@@ -463,26 +468,38 @@ fn taken_out(dir: &DataDir) -> io::Result<bool> {
 
 /// 换下来的旧库从 `replaced/` 收进 `backups/`，连同换以前留的备份包，下一次换库才换得了。
 ///
-/// 返回收在哪个文件夹。`replaced/` 里没有旧库就是没有换过，什么也不做。
+/// 先收在 [`KEEPING`] 里，收齐了才改成正式的名字：断在哪一步，下次都接着收进同一个文件夹。
+/// 返回收在哪个文件夹。没有要收的，就什么也不做。
 fn keep_replaced(dir: &DataDir) -> io::Result<Option<PathBuf>> {
+    let data = data_folder(dir);
+    let backups = data.join("backups");
+    let keeping = backups.join(KEEPING);
+    let library = keeping.join("files");
+    // 上次收齐了，只差改名。
+    let last = library.exists().then(|| name_kept(&backups)).transpose()?;
     if !taken_out(dir)? {
-        return Ok(None);
+        return Ok(last);
     }
-    let folder = new_kept_folder(&data_folder(dir))?;
-    let gather = || {
-        // 先挪备份包：旧库一挪走就看不出换过了，`incoming/` 会被当成没换成的整个删掉。
-        let package = dir.incoming().join(KEPT_PACKAGE);
-        if package.exists() {
-            files::put_in_place(&package, &folder.join(KEPT_PACKAGE))?;
-        }
-        // 整个目录一次挪走：挪到一半断了，库和它的日志不会分在两处。
-        files::put_in_place(&dir.replaced(), &folder.join("files"))?;
-        files::sync_dir(&data_folder(dir))
-    };
-    let gathered = gather();
-    if gathered.is_err() {
-        // 什么也没挪进去的话不留一个空文件夹。
-        let _ = fs::remove_dir(&folder);
+    fs::create_dir_all(&keeping)?;
+    files::sync_dir(&backups)?;
+    // 先挪备份包：旧库一挪走就看不出换过了，`incoming/` 会被当成没换成的整个删掉。
+    let package = dir.incoming().join(KEPT_PACKAGE);
+    if package.exists() {
+        files::put_in_place(&package, &keeping.join(KEPT_PACKAGE))?;
     }
-    gathered.map(|()| Some(folder))
+    // 整个目录一次挪走：挪到一半断了，库和它的日志不会分在两处。
+    files::put_in_place(&dir.replaced(), &library)?;
+    files::sync_dir(&data)?;
+    name_kept(&backups).map(Some)
+}
+
+/// 收齐了的改成正式的名字，返回它。
+fn name_kept(backups: &Path) -> io::Result<PathBuf> {
+    let now = now();
+    let folder = (1..)
+        .map(|nth| backups.join(format!("before-{now}-{nth}")))
+        .find(|folder| !folder.exists())
+        .expect("总有一个名字还没用过");
+    files::put_in_place(&backups.join(KEEPING), &folder)?;
+    Ok(folder)
 }

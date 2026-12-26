@@ -58,8 +58,10 @@ pub(crate) enum Phase {
 
 #[derive(Debug, Clone)]
 pub(crate) enum Ending {
-    /// 退出了，或者被结束了。握手过的才说得出是哪一个。
-    Gone(Option<Gone>),
+    /// 握过手，后来退出了，或者被结束了。
+    Gone(Gone),
+    /// 没有握手就没了。自己退出的有退出码。
+    NeverUp(Option<i32>),
     /// 两边版本不同，再启动也一样。
     Refused(ServiceError),
 }
@@ -288,8 +290,13 @@ impl Service {
                     Lost::Unresponsive(silent) => Some(silent),
                     _ => None,
                 };
-                let gone = link.welcome.as_ref();
-                Ending::Gone(gone.map(|welcome| link.gone(welcome, left, silent, status)))
+                match &link.welcome {
+                    Some(welcome) => Ending::Gone(link.gone(welcome, left, silent, status)),
+                    None => {
+                        let own = status.filter(|_| left);
+                        Ending::NeverUp(own.and_then(|status| status.code()))
+                    }
+                }
             }
         };
         // 和 `forward` 用同一把锁：在这之前转出去的都会得到回话，之后的转不出去。
@@ -324,7 +331,7 @@ impl Service {
         let mut beat = interval(limits.heartbeat_every);
         // 电脑睡过去再醒来，不补问睡着时漏掉的。睡着的时间怎么算，见 `Pulse`。
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut pulse = Pulse::new(Instant::now());
+        let mut pulse = Pulse::starting(Instant::now());
         loop {
             tokio::select! {
                 read = stdout.read(&mut chunk) => {
@@ -338,6 +345,9 @@ impl Service {
                                 pulse.heard(number, Instant::now());
                             }
                             Ok(Some(message)) => {
+                                if matches!(message, ServerMessage::Welcome(_)) {
+                                    pulse = Pulse::new(Instant::now());
+                                }
                                 if let Err(lost) = self.receive(message) {
                                     return lost;
                                 }
@@ -353,6 +363,7 @@ impl Service {
                         Beat::Ask(number) => {
                             self.tell(ClientMessage::Ping(Heartbeat { number }));
                         }
+                        Beat::Wait => {}
                         Beat::Lost(silent) => return Lost::Unresponsive(silent),
                     }
                 }
@@ -447,7 +458,7 @@ impl Link {
 enum Lost {
     /// 服务关上了输出，多半是退出了。
     Closed,
-    /// 心跳这么久没有回应。
+    /// 这么久没有握手，或者心跳没有回应。
     Unresponsive(Duration),
     /// 发来的内容读不懂。
     Broken,

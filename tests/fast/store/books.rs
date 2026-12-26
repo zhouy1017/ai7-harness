@@ -2,10 +2,17 @@
 
 use std::{fs, sync::Arc};
 
-use ai7_protocol::{error::ErrorKind, error::StorageFailed, ids::BookId};
-use ai7_store::{queue::DataDir, shelf::Shelf};
+use ai7_protocol::{
+    error::{ErrorKind, ServiceError, StorageFailed},
+    ids::BookId,
+};
+use ai7_store::{
+    not_written,
+    queue::DataDir,
+    shelf::{Making, Shelf},
+};
 
-use super::{failure, fill, kill, make_book, one};
+use super::{failure, fill, kill, make_book, one, register};
 
 #[test]
 fn one_original_shared_by_two_books_is_stored_once() {
@@ -111,5 +118,122 @@ fn a_page_of_the_catalog_reads_only_that_page() {
             .collect();
         assert_eq!(steps.len(), 1, "{steps:?}");
         assert!(steps[0].starts_with("SEARCH books USING"), "{steps:?}");
+    }
+}
+
+/// 建一本书，书库写稳了、还没换成正式名字的那一刻做 `then`。
+pub(super) fn placing(shelf: &Shelf, id: BookId, then: impl Fn()) -> Result<(), ServiceError> {
+    shelf.create_book(
+        id,
+        None,
+        move |write| register(write, id),
+        |write| fill(write, id, &[], &[]),
+        &mut |step| {
+            if step == Making::OriginalPlaced {
+                then();
+            }
+        },
+    )
+}
+
+fn in_library(shelf: &Shelf, sql: &'static str) {
+    let done = shelf
+        .library()
+        .run(move |write| write.execute_batch(sql).map_err(not_written));
+    done.unwrap();
+}
+
+/// 最后一步“改成建好了”没有写成：再来一次建得成，用原来的号、换一个号都一样；重新打开以后也只有一本。
+/// 当场清不掉的也不例外，那时本社库多半还写不进去。
+#[test]
+fn a_book_that_failed_at_the_last_step_is_made_again_only_once() {
+    const NOT_READY: &str = "CREATE TRIGGER not_ready BEFORE UPDATE OF state ON books
+         BEGIN SELECT RAISE(ABORT, '写不进去'); END;";
+    const NOT_GONE: &str = "CREATE TRIGGER not_gone BEFORE DELETE ON books
+         BEGIN SELECT RAISE(ABORT, '写不进去'); END;";
+    for (cleaned, same) in [(true, true), (true, false), (false, true), (false, false)] {
+        let path = ai7_tests::new_data_dir();
+        let dir = Arc::new(DataDir::lock(&path).unwrap());
+        let shelf = Shelf::open(dir.clone(), |_| Ok(()));
+        let original = path.join("原件.docx");
+        fs::write(&original, "自拟的原件").unwrap();
+        let id = BookId::random();
+        let make = |shelf: &Shelf, id| {
+            make_book(shelf, id, Some(&original), |write| {
+                fill(write, id, &[], &[])
+            })
+        };
+        in_library(&shelf, NOT_READY);
+        if !cleaned {
+            in_library(&shelf, NOT_GONE);
+        }
+        for _ in 0..2 {
+            let error = make(&shelf, id).unwrap_err();
+            assert_eq!(
+                error.kind,
+                ErrorKind::StorageFailed(StorageFailed::NothingWritten)
+            );
+            assert!(!dir.book(id).exists(), "{cleaned}");
+        }
+        in_library(
+            &shelf,
+            "DROP TRIGGER not_ready; DROP TRIGGER IF EXISTS not_gone",
+        );
+
+        let again = if same { id } else { BookId::random() };
+        make(&shelf, again).unwrap();
+        let only_one = |shelf: &Shelf| {
+            let ready: String = one(
+                shelf.library(),
+                "SELECT group_concat(id) FROM books WHERE state = 'ready'",
+            );
+            assert_eq!(ready, again.to_string(), "{cleaned} {same}");
+            assert!(shelf.book(again).opened().is_ok());
+            let files = fs::read_dir(path.join("books")).unwrap();
+            let files = files.map(|file| file.unwrap().path());
+            let books = files.filter(|file| file.extension().is_some_and(|end| end == "sqlite"));
+            assert_eq!(books.collect::<Vec<_>>(), [dir.book(again)]);
+        };
+        only_one(&shelf);
+        shelf.close(|_| Ok(())).unwrap();
+        let shelf = Shelf::open(dir.clone(), |_| Ok(()));
+        only_one(&shelf);
+        let left: i64 = one(shelf.library(), "SELECT count(*) FROM books");
+        assert_eq!(left, 1, "准备中的也不留");
+    }
+}
+
+/// 最后一步说不准写没写成的：不当成没有建，文件留着。再来一次从头建，不多出一本；没有再来，重新打开时补上。
+#[test]
+fn a_book_whose_last_step_is_uncertain_is_never_doubled_or_lost() {
+    // 改的时候没有事，提交的时候才不成。
+    const UNSURE: &str = "CREATE TABLE there (id PRIMARY KEY);
+         CREATE TABLE here (id REFERENCES there DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER unsure AFTER UPDATE OF state ON books
+         BEGIN INSERT INTO here VALUES (1); END;";
+    for again in [true, false] {
+        let dir = Arc::new(DataDir::lock(&ai7_tests::new_data_dir()).unwrap());
+        let shelf = Shelf::open(dir.clone(), |_| Ok(()));
+        let id = BookId::random();
+        let make = |shelf: &Shelf| make_book(shelf, id, None, |write| fill(write, id, &[], &[]));
+        in_library(&shelf, UNSURE);
+        let error = make(&shelf).unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::OutcomeUnknown(_)),
+            "{error:?}"
+        );
+        assert!(dir.book(id).exists());
+        in_library(&shelf, "DROP TRIGGER unsure");
+        if again {
+            make(&shelf).unwrap();
+        }
+        shelf.close(|_| Ok(())).unwrap();
+        let shelf = Shelf::open(dir, |_| Ok(()));
+        let listed: String = one(
+            shelf.library(),
+            "SELECT group_concat(id || state) FROM books",
+        );
+        assert_eq!(listed, format!("{id}ready"), "{again}");
+        assert!(shelf.book(id).opened().is_ok());
     }
 }

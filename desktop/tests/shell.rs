@@ -106,6 +106,98 @@ async fn a_service_that_never_comes_up_is_tried_twice() {
     bench.finish();
 }
 
+/// 启动比心跳的时限还慢，如杀毒软件正在查，或者在等被占着的文件：不能当它挂死，更不能反复重启。
+#[tokio::test]
+async fn a_slow_start_is_not_taken_for_a_hang() {
+    let bench = Bench::new();
+    let limits = Limits {
+        heartbeat_every: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let slow = 2 * limits.heartbeat_every * limits.heartbeats_lost;
+    bench.order(&format!("slow_start {}", slow.as_millis()));
+    let shell = bench.shell(limits);
+    let begun = Instant::now();
+    let mut page = Page::open(&shell).await;
+    assert!(begun.elapsed() >= slow);
+    page.first_page().await;
+    assert!(!bench.log().contains("服务没了"));
+    shell.close().await;
+    bench.finish();
+}
+
+/// 一直不握手的服务，过了启动的时限就结束它，也只试两次。
+#[tokio::test]
+async fn a_service_that_never_says_hello_is_ended_and_tried_twice() {
+    let bench = Bench::new();
+    bench.order("mute");
+    let shell = bench.shell(Limits {
+        start_within: Duration::from_millis(500),
+        heartbeat_every: Duration::from_millis(100),
+        ..Limits::default()
+    });
+    let error = Page::try_open(&shell).await.err().unwrap();
+    assert_eq!(
+        error.kind,
+        ErrorKind::ServiceStopped(ServiceStopped::KeepsFailing)
+    );
+    let log = bench.log();
+    assert_eq!(log.matches("服务没了：还没有握手，被结束").count(), 2);
+    bench.finish();
+}
+
+/// 总库正被别的程序占着：编辑在十秒以内看到说明，服务一次也没有被当成挂死。
+///
+/// 占法两种都试：打不开的马上就知道；加了锁的，数据库要先等一阵。
+#[cfg(windows)]
+#[tokio::test]
+async fn a_held_library_is_explained_before_a_hang_would_be_called() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let bench = Bench::new();
+    let shell = bench.shell(Limits::default());
+    Page::open(&shell).await.first_page().await;
+    shell.close().await;
+    let library = bench.dir.join("library.sqlite");
+    let alone = || {
+        let mut open = fs::OpenOptions::new();
+        open.read(true).share_mode(0).open(&library).unwrap()
+    };
+    let locked = || {
+        let file = fs::File::open(&library).unwrap();
+        file.try_lock().unwrap();
+        file
+    };
+    let ways: [(&str, &dyn Fn() -> fs::File); 2] = [("独占着", &alone), ("锁着", &locked)];
+    for (way, hold) in ways {
+        let held = hold();
+        let shell = bench.shell(Limits::default());
+        let begun = Instant::now();
+        let mut page = Page::open(&shell).await;
+        let id = page.ask(Call::Read {
+            op: ReadOp::Books(ReadBooks::default()),
+            known: None,
+        });
+        let outcome = page.outcome(id).await;
+        let took = begun.elapsed();
+        println!("{way}：{} 毫秒", took.as_millis());
+        let in_use = ErrorKind::StorageFailed(StorageFailed::InUse);
+        assert!(
+            matches!(&outcome, Outcome::Failed { error } if error.kind == in_use),
+            "{way}：{outcome:?}"
+        );
+        let limits = Limits::default();
+        assert!(took < limits.heartbeat_every * limits.heartbeats_lost);
+        shell.close().await;
+        drop(held);
+    }
+    assert!(!bench.log().contains("服务没了"));
+
+    let shell = bench.shell(Limits::default());
+    Page::open(&shell).await.first_page().await;
+    shell.close().await;
+    bench.finish();
+}
+
 #[tokio::test]
 async fn a_later_failure_gets_its_own_restart() {
     let bench = Bench::new();
@@ -156,7 +248,6 @@ async fn a_lost_answer_is_recovered_with_the_same_write_id() {
 #[tokio::test]
 async fn a_hung_service_is_ended_and_restarted() {
     let bench = Bench::new();
-    // 从启动就开始数心跳。Mac 第一次运行新编的程序要多花约 0.35 秒，这里连着启动两个，要留够。
     let shell = bench.shell(Limits {
         heartbeat_every: Duration::from_millis(300),
         ..Limits::default()
@@ -581,6 +672,38 @@ async fn a_restore_cut_short_after_the_switch_began_is_finished() {
     page.lose_the_restore(&bench, &package, 300).await;
     assert!(bench.dir.join("switching").exists(), "正换到一半");
     assert!(bench.dir.join("incoming").exists(), "正换到一半");
+    bench.is_restored(&shell, &text).await;
+    shell.close().await;
+    bench.finish();
+}
+
+/// 换到一半，文件又一直被占着，服务两次都起不来：说清是文件被别的程序占着，不说软件反复出错。
+/// 那边放开以后重开软件，接着换完。
+#[cfg(windows)]
+#[tokio::test]
+async fn a_switch_that_cannot_go_on_says_what_is_in_the_way() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (bench, package, text) = Bench::with_a_broken_library().await;
+    let shell = bench.shell_with(Limits::default(), SLOWLY);
+    let mut page = Page::open(&shell).await;
+    page.only_to_restore().await;
+    page.lose_the_restore(&bench, &package, 300).await;
+    shell.close().await;
+
+    let waiting = bench.dir.join("incoming/library.sqlite");
+    // 开着，别人不能改名，也不能删。
+    let mut open = fs::OpenOptions::new();
+    let held = open.read(true).share_mode(3).open(waiting).unwrap();
+    let shell = bench.shell(Limits::default());
+    for _ in 0..2 {
+        let error = Page::try_open(&shell).await.err().unwrap();
+        assert_eq!(error.kind, ErrorKind::StorageFailed(StorageFailed::InUse));
+    }
+    let gone = format!("还没有握手，自己退出 {}", exit::DATA_DIR_IN_USE);
+    assert_eq!(bench.log().matches(&gone).count(), 2);
+
+    drop(held);
+    let shell = bench.shell(Limits::default());
     bench.is_restored(&shell, &text).await;
     shell.close().await;
     bench.finish();

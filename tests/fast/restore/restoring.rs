@@ -675,11 +675,17 @@ fn a_library_that_could_not_be_written_is_not_a_broken_one() {
 
 /// 像上次被强杀的那样：写过的还在旁边的日志里，没有并回库里。
 fn cut_off(database: &Path) {
+    cut_off_writing(
+        database,
+        "INSERT OR REPLACE INTO service_runs (epoch) VALUES ('上次')",
+    );
+}
+
+pub(super) fn cut_off_writing(database: &Path, sql: &str) {
     let aside = ai7_tests::new_data_dir();
     fs::create_dir_all(&aside).unwrap();
     let live = rusqlite::Connection::open(database).unwrap();
-    live.execute_batch("INSERT OR REPLACE INTO service_runs (epoch) VALUES ('上次')")
-        .unwrap();
+    live.execute_batch(sql).unwrap();
     for (tail, to) in [("", "库"), ("-wal", "日志")] {
         fs::copy(beside(database, tail), aside.join(to)).unwrap();
     }
@@ -691,18 +697,18 @@ fn cut_off(database: &Path) {
     assert!(fs::metadata(beside(database, "-wal")).unwrap().len() > 0);
 }
 
-fn beside(database: &Path, tail: &str) -> PathBuf {
+pub(super) fn beside(database: &Path, tail: &str) -> PathBuf {
     let mut name = database.as_os_str().to_owned();
     name.push(tail);
     name.into()
 }
 
 /// 别的程序占着文件。丢掉它就是放开。
-type Held = Box<dyn std::any::Any>;
+pub(super) type Held = Box<dyn std::any::Any>;
 
 /// 开着文件，只许别人照 `share` 那样开：0 是谁也不许开，1 是只许读，3 是不许改名和删除。
 #[cfg(windows)]
-fn sharing(path: &Path, share: u32) -> Held {
+pub(super) fn sharing(path: &Path, share: u32) -> Held {
     use std::os::windows::fs::OpenOptionsExt;
     let mut open = fs::OpenOptions::new();
     Box::new(open.read(true).share_mode(share).open(path).unwrap())
@@ -873,6 +879,28 @@ fn what_is_switched_in_needs_no_rewriting_at_its_first_opening() {
     }
 }
 
+/// 改到一半断了：库里已经是改了一半的，旁边留着回滚日志。
+pub(super) fn cut_short(database: &Path) {
+    let aside = ai7_tests::new_data_dir();
+    fs::create_dir_all(&aside).unwrap();
+    let live = rusqlite::Connection::open(database).unwrap();
+    // 改得比缓存多，改到一半的页就已经写进库里了。
+    live.execute_batch(
+        "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 5; BEGIN;
+         CREATE TABLE half (a);
+         WITH RECURSIVE n (x) AS (VALUES (1) UNION ALL SELECT x + 1 FROM n LIMIT 300)
+         INSERT INTO half SELECT randomblob(2000) FROM n;",
+    )
+    .unwrap();
+    for (tail, to) in [("", "库"), ("-journal", "日志")] {
+        fs::copy(beside(database, tail), aside.join(to)).unwrap();
+    }
+    drop(live);
+    for (tail, from) in [("", "库"), ("-journal", "日志")] {
+        fs::copy(aside.join(from), beside(database, tail)).unwrap();
+    }
+}
+
 /// 上次改到一半断了，旁边留着回滚日志：启动时先退回去，再说库好不好。总库和书都一样。
 #[test]
 fn a_change_cut_short_is_taken_back_before_the_library_is_judged() {
@@ -880,24 +908,7 @@ fn a_change_cut_short_is_taken_back_before_the_library_is_judged() {
     machine.close();
     let first = machine.dir.join(format!("books/{}.sqlite", BOOKS[0]));
     for database in [machine.dir.join("library.sqlite"), first] {
-        let aside = ai7_tests::new_data_dir();
-        fs::create_dir_all(&aside).unwrap();
-        let live = rusqlite::Connection::open(&database).unwrap();
-        // 改得比缓存多，改到一半的页就已经写进库里了。
-        live.execute_batch(
-            "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 5; BEGIN;
-             CREATE TABLE half (a);
-             WITH RECURSIVE n (x) AS (VALUES (1) UNION ALL SELECT x + 1 FROM n LIMIT 300)
-             INSERT INTO half SELECT randomblob(2000) FROM n;",
-        )
-        .unwrap();
-        for (tail, to) in [("", "库"), ("-journal", "日志")] {
-            fs::copy(beside(&database, tail), aside.join(to)).unwrap();
-        }
-        drop(live);
-        for (tail, from) in [("", "库"), ("-journal", "日志")] {
-            fs::copy(aside.join(from), beside(&database, tail)).unwrap();
-        }
+        cut_short(&database);
     }
     ai7_store::restore::tidy(&DataDir::lock(&machine.dir).unwrap()).unwrap();
     machine.start();

@@ -1,4 +1,5 @@
-//! 库外的文件夹：路径太长写不成备份时，说的是路径太长，不是盘满了，也不是库坏了；还剩多少地方量得出来。
+//! 库外的文件夹：路径太长写不成备份时，说的是路径太长，不是盘满了，也不是库坏了；还剩多少地方量得出来；
+//! 刚写好的文件被别的程序占住一会儿，等得到它放开。
 
 use std::{
     fs,
@@ -20,6 +21,8 @@ use ai7_store::{
     shelf::Shelf,
 };
 
+#[cfg(windows)]
+use super::books::placing;
 use super::{Fixture, fill, make_book, one};
 
 fn back_up(shelf: &Shelf, to: &Path) -> Result<(), ServiceError> {
@@ -149,4 +152,52 @@ fn any_folder_can_be_asked_how_much_room_is_left() {
         panic!("应当说磁盘快满了：{error:?}");
     };
     assert!(asked.abs_diff(free_mb) < 1024, "{asked} {free_mb}");
+}
+
+/// 像杀毒软件那样把文件开着，不许改名、不许删，过 `long` 才放开。
+#[cfg(windows)]
+pub(super) fn hold(path: &Path, long: std::time::Duration) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut open = fs::OpenOptions::new();
+    let held = open.read(true).share_mode(3).open(path).unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(long);
+        drop(held);
+    })
+}
+
+/// 刚写好的文件被占住一会儿：换名、删除都等得到它放开，编辑什么也看不到。一直不放开的，照系统说的报，
+/// 也不多等。
+#[cfg(windows)]
+#[test]
+fn a_file_held_for_a_moment_is_waited_for() {
+    use std::time::{Duration, Instant};
+
+    let moment = Duration::from_millis(400);
+    let path = ai7_tests::new_data_dir();
+    let shelf = open(&path);
+    let id = BookId::random();
+    let new = path.join("books").join(format!("{id}.new"));
+    placing(&shelf, id, || drop(hold(&new, moment))).unwrap();
+    assert_eq!(fs::read_dir(path.join("books")).unwrap().count(), 1);
+
+    // 备份换掉同名的旧包时，删旧的、换上新的都一样。
+    let package = path.join("backups/备份.zip");
+    fs::create_dir_all(path.join("backups")).unwrap();
+    fs::write(&package, "旧的").unwrap();
+    let held = hold(&package, moment);
+    back_up(&shelf, &package).unwrap();
+    held.join().unwrap();
+
+    let id = BookId::random();
+    let new = path.join("books").join(format!("{id}.new"));
+    let begun = Instant::now();
+    let error = placing(&shelf, id, || drop(hold(&new, 10 * moment))).unwrap_err();
+    assert_eq!(
+        error.kind,
+        ErrorKind::StorageFailed(StorageFailed::NothingWritten)
+    );
+    assert_eq!(error.detail.as_deref(), Some("os 32"));
+    let waited = begun.elapsed();
+    assert!(waited > Duration::from_secs(1), "{waited:?}");
 }

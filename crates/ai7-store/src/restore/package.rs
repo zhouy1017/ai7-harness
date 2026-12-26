@@ -1,7 +1,7 @@
 //! 打开一个备份包：核对整包，解到数据目录里，再核每个库。包里的东西一概不当真。
 
 use std::{
-    fs, io,
+    fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
 };
@@ -31,7 +31,7 @@ pub struct Package {
 impl Drop for Package {
     fn drop(&mut self) {
         // 删不掉不要紧，下次启动时删。
-        let _ = fs::remove_dir_all(&self.folder);
+        let _ = files::remove_folder(&self.folder);
     }
 }
 
@@ -50,12 +50,9 @@ impl Package {
         let packages = data.join("packages");
         fs::create_dir_all(&packages).map_err(files::package_failed)?;
         let folder = packages.join(id.to_string());
-        match fs::remove_dir_all(&folder) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(files::package_failed(error));
-            }
-            _ => fs::create_dir(&folder).map_err(files::package_failed)?,
-        }
+        files::remove_folder(&folder)
+            .and_then(|()| fs::create_dir(&folder))
+            .map_err(files::package_failed)?;
         let mut package = Self {
             id,
             folder,
@@ -228,7 +225,7 @@ pub(super) fn upgrade(
     connection
         .close()
         .map_err(|(_, error)| crate::not_written(error))?;
-    let _ = fs::remove_dir_all(work.join("copies"));
+    let _ = files::remove_folder(&work.join("copies"));
     stopped.map_or(Ok(()), Err)
 }
 
