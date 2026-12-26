@@ -1338,10 +1338,9 @@
       ],
       "allowed_write_paths": [
         "crates/ai7-service/src/export.rs",
-        "crates/ai7-docx/src/export/**",
         "crates/ai7-manuscript/src/exports.rs",
         "tests/fast/r2/export.rs",
-        "tests/fast/word_export/**"
+        "tests/fast/word_export/library.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-5",
@@ -1351,7 +1350,7 @@
         "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
         "docs/0.9/srs/interfaces-and-data.md#§其余跨库动作"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-docx export:: && cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast r2::export::",
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast r2::export::",
       "card_path": "tasks/cards/T-216.md",
       "status": "in_progress"
     },
@@ -1643,6 +1642,43 @@
       "status": "pending"
     },
     {
+      "id": "T-226",
+      "title": "文本框里的批注，和 Word 导出剩下的几处",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-202",
+        "T-203",
+        "T-215",
+        "T-217",
+        "T-220",
+        "T-221"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-docx/src/import/**",
+        "crates/ai7-docx/src/export/**",
+        "crates/ai7-docx/examples/word_wps.rs",
+        "tests/fast/word_import/**",
+        "tests/fast/word_export/mod.rs",
+        "tests/fast/word_export/boxes.rs",
+        "tests/fast/word_export/stuck.rs",
+        "tests/fast/word_export/moved.rs",
+        "tests/fast/word_export/marks.rs",
+        "tests/fast/word_export/random.rs",
+        "tests/fast/word_export/reader.rs"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-DLV-01",
+        "docs/0.9/srs/quality.md#§NFR-COMPAT-03",
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-docx && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast word_export:: && cargo run --locked -p ai7-docx --example word_wps -- self-test",
+      "card_path": "tasks/cards/T-226.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1663,7 +1699,8 @@
         "T-222",
         "T-223",
         "T-224",
-        "T-225"
+        "T-225",
+        "T-226"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
