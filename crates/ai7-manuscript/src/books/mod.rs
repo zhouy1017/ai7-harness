@@ -4,17 +4,18 @@
 
 mod catalog;
 mod keep;
+mod sha256;
 
 pub use catalog::{
     change_entry, create_empty, credits, people, removal_impact, rename_person, series, shelve,
 };
 pub use keep::keep_text;
 
-use std::path::Path;
+use std::{fs, io, path::Path};
 
 pub use ai7_protocol::ops::library::BookStage as Stage;
 use ai7_protocol::{
-    error::{ErrorKind, NotFound, ServiceError},
+    error::{ErrorKind, NotFound, ServiceError, StorageFailed},
     ids::{BookId, ManuscriptId, SeriesId},
     message::{Area, DataVersion},
     ops::{
@@ -157,6 +158,29 @@ pub fn keep_original(
             .map_err(not_written)
     })?;
     shelf.keep_original(from, hash)
+}
+
+/// 同 [`keep_original`]，原件在内存里：预览时读到的那一份，或者转换出来的。返回它的 SHA-256。
+///
+/// 先写成一个临时文件再存，名字是定死的：断在中间留下的，下一次就盖掉。所以同时只能有一个在做。
+pub fn keep_bytes(shelf: &Shelf, book: BookId, bytes: &[u8]) -> Result<Hash, ServiceError> {
+    let hash = sha256::sha256(bytes);
+    shelf.dir().check_room(bytes.len() as u64)?;
+    let temporary = shelf.dir().library().with_file_name("import.part");
+    let kept = fs::write(&temporary, bytes)
+        .map_err(file_failed)
+        .and_then(|()| keep_original(shelf, book, &temporary, &hash));
+    // 删不掉也不要紧，下一次会盖掉它。
+    let _ = fs::remove_file(&temporary);
+    kept.map(|()| hash)
+}
+
+/// 没有写成。只说系统的错误号，没有路径。
+fn file_failed(error: io::Error) -> ServiceError {
+    ServiceError {
+        detail: error.raw_os_error().map(|code| format!("os {code}")),
+        ..ErrorKind::StorageFailed(StorageFailed::NothingWritten).into()
+    }
 }
 
 /// 改一本书的书目信息，写本社库。
@@ -466,6 +490,17 @@ pub fn paragraphs(
     Ok((ParagraphPage { total, paragraphs }, version))
 }
 
+const HAS_CONTENT: &str = "SELECT EXISTS (SELECT 1 FROM paragraphs WHERE manuscript = ?1)
+     OR EXISTS (SELECT 1 FROM rounds WHERE manuscript = ?1)";
+
+/// 这部稿件还没有内容：一段也没有，也没有收过稿。读书库。
+pub fn is_empty(connection: &Connection, manuscript: ManuscriptId) -> Result<bool, ServiceError> {
+    connection
+        .query_row(HAS_CONTENT, [manuscript.to_string()], |row| row.get(0))
+        .map(|has: bool| !has)
+        .map_err(unreadable)
+}
+
 /// 稿件属于哪本书，读书库。
 pub fn book_of(connection: &Connection, manuscript: ManuscriptId) -> Result<BookId, ServiceError> {
     only_book(connection.query_row(
@@ -490,7 +525,7 @@ pub(crate) const QUERIES: &[&str] = &[
     catalog::QUERIES[0],
 ];
 #[cfg(test)]
-pub(crate) const BOOK_QUERIES: &[&str] = &[FROM_PLACE, TOTAL];
+pub(crate) const BOOK_QUERIES: &[&str] = &[FROM_PLACE, TOTAL, HAS_CONTENT];
 
 #[cfg(test)]
 mod tests;

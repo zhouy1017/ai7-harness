@@ -1,18 +1,20 @@
 //! 只给测试和骨架用的：放样书、故意变慢、故意出错。正式的服务程序不认这些参数，见 `main.rs`。
 
 use std::{
-    fs::File,
-    path::{Path, PathBuf},
+    path::PathBuf,
     thread,
     time::{Duration, Instant},
 };
 
 use ai7_protocol::{
     error::{ErrorKind, ServiceError, StorageFailed},
-    ops::{library::ReadBooks, manuscript::CommitEdit},
+    ids::{BookId, ManuscriptId, RoundId},
+    ops::{import::RevisionChoice, library::ReadBooks, manuscript::CommitEdit},
 };
 use ai7_store::{shelf::Shelf, unreadable};
 use rusqlite::Connection;
+
+use crate::import::{self, New, OpenFile};
 
 #[derive(Debug, Clone, Default)]
 pub struct Trial {
@@ -27,7 +29,7 @@ pub struct Trial {
 }
 
 impl Trial {
-    /// 一本书也没有，就把样书读进来当第一本。
+    /// 一本书也没有，就把样书读进来当第一本，和编辑选文件导入是同一条路。
     pub(crate) fn import(&self, shelf: &Shelf) -> Result<(), ServiceError> {
         let Some(path) = &self.sample_book else {
             return Ok(());
@@ -37,15 +39,18 @@ impl Trial {
         if !existing.items.is_empty() || !existing.unreadable.is_empty() {
             return Ok(());
         }
-        let paragraphs = File::open(path)
-            .ok()
-            .and_then(|file| ai7_docx::import::plain_paragraphs(file).ok())
-            .ok_or_else(|| ServiceError {
-                detail: Some("sample book".into()),
-                ..ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
-            })?;
-        let title = path.file_stem().map(Path::new).unwrap_or(Path::new(""));
-        ai7_manuscript::books::create(shelf, &title.to_string_lossy(), &paragraphs)?;
+        let file = OpenFile::read(path).map_err(|_| ServiceError {
+            detail: Some("sample book".into()),
+            ..ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
+        })?;
+        let new = New {
+            book: BookId::random(),
+            manuscript: ManuscriptId::random(),
+            round: RoundId::random(),
+            revisions: RevisionChoice::AsMarks,
+        };
+        let title = path.file_stem().unwrap_or_default().to_string_lossy();
+        import::create(shelf, &file, &new, &title, || Ok(()))?;
         Ok(())
     }
 

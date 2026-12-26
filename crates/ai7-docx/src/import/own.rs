@@ -15,12 +15,15 @@ pub struct Exported {
     pub digest: Vec<u8>,
 }
 
-fn same_id(comment: &Comment, row: &Exported) -> bool {
-    let number = comment.id.parse::<u32>().ok();
-    let text = |one: &Option<String>, two: &Option<String>| one.is_some() && one == two;
-    (number.is_some() && number == row.number)
-        || text(&comment.para_id, &row.para_id)
-        || text(&comment.durable_id, &row.durable_id)
+impl Exported {
+    /// 编号对得上。文字一样不一样另看摘要。
+    pub fn same_id(&self, comment: &Comment) -> bool {
+        let number = comment.id.parse::<u32>().ok();
+        let text = |one: &Option<String>, two: &Option<String>| one.is_some() && one == two;
+        (number.is_some() && number == self.number)
+            || text(&comment.para_id, &self.para_id)
+            || text(&comment.durable_id, &self.durable_id)
+    }
 }
 
 impl Preview {
@@ -34,7 +37,7 @@ impl Preview {
             .map(|comment| {
                 let sum = digest(&comment.text);
                 let same_text = || ledger.iter().filter(|row| row.digest == sum);
-                if same_text().any(|row| same_id(comment, row)) {
+                if same_text().any(|row| row.same_id(comment)) {
                     return true;
                 }
                 let mut signed = same_text().filter(|row| row.signed_by == comment.author);

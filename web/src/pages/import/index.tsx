@@ -11,6 +11,7 @@ import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import "./import.css";
 import { Preview } from "./preview";
+import { askAboutUnsaved } from "./unsaved";
 import { itemLine } from "./words";
 
 type Step =
@@ -72,10 +73,10 @@ export function ImportPage({
   };
 
   const choose = async (): Promise<void> => {
+    const id = randomId<ImportId>();
     try {
       const picked = await app.host.pickFile("word");
       if (!picked) return;
-      const id = randomId<ImportId>();
       mine.current.add(id);
       setStep({ at: "reading", import: id });
       const params = { import: id, file: picked.token };
@@ -83,6 +84,8 @@ export function ImportPage({
       if (dropped.current.has(id)) return;
       setStep({ at: "preview", preview });
     } catch (caught) {
+      // 自己说了不导的，服务答“已经取消”，不用再说一遍。
+      if (dropped.current.has(id)) return;
       setStep((now) => (now.at === "reading" ? { at: "choose" } : now));
       app.fail(caught, { choose_another_file: choose });
     }
@@ -165,13 +168,20 @@ function Receipt({
   onAnother?: () => void;
 }) {
   const app = useApp();
+  /** 导进已经打开过的书，手里那一页还是空的，放掉重新装。有没存的字就先问。 */
+  const release = (): boolean =>
+    app.release(receipt.book) ||
+    !askAboutUnsaved(app, receipt.book, "稿件已经导进去了，那一页还没有换。");
+  // 不等编辑点“打开”：他也可能从书库进去。
+  useEffect(() => {
+    release();
+  }, []);
+
   const open = async (): Promise<void> => {
     try {
-      // 导进已经打开过的书，手里那一页是空的，放掉重新装。
-      app.release(receipt.book);
       const params = { book: receipt.book };
       const found = await app.client.read({ name: "library.book", params });
-      if (found) app.open(found.value.summary);
+      if (found && release()) app.open(found.value.summary);
     } catch (caught) {
       app.fail(caught, { retry: open });
     }

@@ -19,6 +19,7 @@ use ai7_protocol::{
     operation::{Operation, OperationEnd, OperationKind, OperationStatus},
     ops::{
         ActData, ActOp, ReadData, ReadOp, WriteOp,
+        import::RevisionChoice,
         library::{BookSummary, ReadBooks},
         manuscript::*,
     },
@@ -79,9 +80,11 @@ pub fn seed(dir: &Path, books: &[(&str, &str)]) -> Vec<BookId> {
         .map(|(title, text)| {
             let docx = dir.join(format!("{title}.docx"));
             write_docx(&docx, text);
-            let paragraphs =
-                ai7_docx::import::plain_paragraphs(fs::File::open(&docx).unwrap()).unwrap();
+            let read = ai7_docx::import::open(title, &fs::read(&docx).unwrap()).unwrap();
             fs::remove_file(docx).unwrap();
+            let stored = read.manuscript(RevisionChoice::IntoText);
+            let paragraphs: Vec<String> =
+                stored.paragraphs.into_iter().map(|one| one.text).collect();
             ai7_manuscript::books::create(&shelf, title, &paragraphs).unwrap();
             let library = shelf.library().read().unwrap();
             let id: String = library

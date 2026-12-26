@@ -24,25 +24,19 @@ async function toImport(page: Page): Promise<void> {
   await expect(button(page, "选择文件")).toBeVisible();
 }
 
-// 服务先认令牌，不认得的说文件用不了。认得以后是出预览还是报别的错，随导入做到哪一步，这里不管。
-test("选一个真文件，服务认得这个令牌", async ({ app }) => {
+test("选一个真文件，预览里就是那本书", async ({ app }) => {
   await toImport(app.page);
   await expect(app.page.getByRole("alert")).toBeHidden();
   app.shell.choose(publicBook(app.data, "luxun-zhaohua-xishi.docx"));
   await button(app.page, "选择文件").click();
-  const alert = app.page.getByRole("alert");
-  // 等服务答复了，两样总会出来一样。
-  await expect(alert.or(button(app.page, "确认导入")).first()).toBeVisible();
-  await expect(alert.filter({ hasText: "刚才选的文件用不了了" })).toHaveCount(
-    0,
-  );
-  expect(app.shell.sent).toContainEqual(
-    expect.objectContaining({
-      call: expect.objectContaining({
-        op: expect.objectContaining({ name: "import.open" }),
-      }),
-    }),
-  );
+  await expect(
+    app.page.getByText(/^luxun-zhaohua-xishi\.docx：\d+ 章，372 段/),
+  ).toBeVisible();
+  await expect(app.page.locator("#import-p0")).toContainText("朝花夕拾");
+  await expect(button(app.page, "确认导入")).toBeEnabled();
+  await expect(app.page.getByRole("alert")).toBeHidden();
+  // 只是看看，什么都没有存。
+  expect(query(app.data, "library", "SELECT title FROM books")).toEqual([]);
 });
 
 // 服务按 LOCALAPPDATA、HOME 找旧版。这台电脑上的默认位置可能有真书稿，测试里的服务只许在自己的数据目录里找。
