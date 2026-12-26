@@ -258,3 +258,37 @@ test("只是字数在后台变了：不打扰，直接存好", async ({ page }) 
   await expect(button(page, "放弃修改")).toHaveCount(0);
   await expect(page.getByText("在别处变过")).toHaveCount(0);
 });
+
+test("同一栏两边都改过：框里还是编辑填的，说出这一栏变过", async ({ page }) => {
+  await openLibrary(page);
+  await page.evaluate(() => {
+    const { fake } = window;
+    const { summary } = fake.books[0]!;
+    fake.on("library.book", () => ({
+      summary: structuredClone(summary),
+      people: [],
+      credits: null,
+      created_at: 0,
+    }));
+    fake.on("library.change_book", () => {
+      summary.info.title = "别处起的书名";
+      fake.change("catalog", null, false);
+      throw window.failure(
+        {
+          code: "EDIT_STALE",
+          reason: {
+            kind: "catalog_changed",
+            base: 1 as never,
+            current: 2 as never,
+          },
+        },
+        { next: "refresh_compare" },
+      );
+    });
+  });
+  await button(page, "《桂花巷》的书目").click();
+  await page.getByLabel("书名").fill("编辑填的书名");
+  await button(page, "存好修改").click();
+  await expect(page.getByText("这几栏在别处变过：书名")).toBeVisible();
+  await expect(page.getByLabel("书名")).toHaveValue("编辑填的书名");
+});

@@ -6,6 +6,7 @@ import type { BackupPreview } from "../../generated/BackupPreview";
 import type { BackupScope } from "../../generated/BackupScope";
 import type { BookId } from "../../generated/BookId";
 import type { Cursor } from "../../generated/Cursor";
+import type { DataState } from "../../generated/DataState";
 import type { MergePreview } from "../../generated/MergePreview";
 import type { MergeReport } from "../../generated/MergeReport";
 import type { MergeSide } from "../../generated/MergeSide";
@@ -74,6 +75,8 @@ export class PackageSession {
   readonly state: Store<PackageState>;
   /** 这个页面自己发出去、还在等回话。 */
   #asking = false;
+  /** 刚打开或者刚接上一个服务进程，它还没说过总库好不好。 */
+  #unjudged = true;
 
   constructor(private readonly app: App) {
     const kept = sessionStorage.getItem(KEPT);
@@ -83,6 +86,7 @@ export class PackageSession {
         : { step: { at: "choose" }, picks: NO_PICKS },
     );
     app.operations.all.subscribe((all) => this.#follow(all, false));
+    app.operations.system.subscribe((system) => this.#judge(system?.data));
     this.#follow(app.operations.all.value, false);
     this.#lookAgain();
     let ready = app.link.value.state === "ready";
@@ -94,8 +98,25 @@ export class PackageSession {
       if (again && (at === "preview" || at === "confirm" || at === "merge")) {
         this.#set({ step: { at: "choose" }, opened: undefined });
       }
-      if (again) this.#lookAgain();
+      if (!again) return;
+      this.#unjudged = true;
+      this.#lookAgain();
     });
+  }
+
+  /**
+   * 换了服务进程以后总库还是坏的：上一回的“好了”不作数了，从头再来。
+   * 服务起来时先答“正在打开”，过一会儿才说得准，所以跟着每次读来的状态看，等到说准了为止。
+   * 没换过服务进程的不看：坏库里刚恢复完、还没重启，读到的仍是坏的。
+   */
+  #judge(data: DataState | undefined): void {
+    if (!this.#unjudged || !data || data === "preparing") return;
+    this.#unjudged = false;
+    const { at } = this.state.value.step;
+    const done = at === "restored" || at === "merged";
+    if (done && data === "restore_only") {
+      this.#set({ step: { at: "choose" }, opened: undefined });
+    }
   }
 
   /**
@@ -106,12 +127,6 @@ export class PackageSession {
     void operations.sync().then(() => {
       // 问的途中又断了的，下次接上再问。
       if (link.value.state !== "ready") return;
-      const { at } = this.state.value.step;
-      // 总库还是坏的：上一回的“好了”不作数了，从头再来。
-      const done = at === "restored" || at === "merged";
-      if (done && operations.system.value?.data === "restore_only") {
-        this.#set({ step: { at: "choose" }, opened: undefined });
-      }
       // 正在做的那件事服务里没有，这个页面也没在等回话，才算不知道。
       this.#follow(operations.all.value, true);
     });
@@ -169,9 +184,14 @@ export class PackageSession {
     const books =
       scope.kind === "book"
         ? [scope.book]
-        : [
-            ...preview.books.map(({ book }) => book.id),
-            ...preview.only_here.map(({ id }) => id),
+        : // 整个书库换掉，手里开着的书都算。总库坏了时 `only_here` 列不全，
+          // 备份以后才导入的书，预览里哪边都没有。
+          [
+            ...new Set([
+              ...this.app.openBooks,
+              ...preview.books.map(({ book }) => book.id),
+              ...preview.only_here.map(({ id }) => id),
+            ]),
           ];
     if (!this.#letGo(books, () => void this.restore(scope))) return;
     // 现在的书库里没有的书，要整个书库一起换，换下来的就是整个书库。

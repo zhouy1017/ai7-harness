@@ -186,6 +186,11 @@ export class App {
     return this.#sessions.get(book);
   }
 
+  /** 手里留着页面的书，收起来的也算。 */
+  get openBooks(): BookId[] {
+    return [...this.#sessions.keys()];
+  }
+
   /** 现在这一页是哪本书的。 */
   get current(): Session | undefined {
     const route = this.route.value;

@@ -221,6 +221,25 @@ const restart = (page: Page, data: "ready" | "restore_only") =>
     window.fake.disconnect();
   }, data);
 
+/**
+ * 服务重启，总库还是坏的。照真服务的先后：起来时先答“正在打开”，
+ * 书目等打开完了才答，之后状态才说总库坏了。
+ */
+async function restartStillBroken(page: Page) {
+  await page.evaluate(() => {
+    window.fake.data = { data: "preparing", unlisted: null };
+    window.fake.hold("library.books");
+    window.fake.disconnect();
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.app.operations.system.value?.data))
+    .toBe("preparing");
+  await page.evaluate(() => {
+    window.fake.data = { data: "restore_only", unlisted: null };
+    window.fake.release("library.books");
+  });
+}
+
 /** 在只能恢复的画面里，选好包走到确认。 */
 async function confirmInRestoreOnly(page: Page) {
   await button(page, "从备份恢复").click();
@@ -272,15 +291,26 @@ test("先前恢复成过、后来总库坏了：不再说恢复好了，从头�
   await confirmRestore(page);
   await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
   await button(page, "设置").click();
-  await restart(page, "restore_only");
+  await restartStillBroken(page);
   await expect(page.getByText("总目录坏了或者不见了")).toBeVisible();
   await expect(button(page, "从备份恢复")).toBeVisible();
   await expect(shelfOf(page)).not.toContainText("恢复好了");
 });
 
-/** 打了字还没存上，总库坏了，走到确认恢复。 */
-async function restoreOverUnsaved(page: Page) {
+test("坏库里恢复完，重启后还是坏的：不再说恢复好了", async ({ page }) => {
+  await openWithPackage(page, { broken: true });
+  await confirmInRestoreOnly(page);
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await restartStillBroken(page);
+  await expect(page.getByText("总目录坏了或者不见了")).toBeVisible();
+  await expect(button(page, "从备份恢复")).toBeVisible();
+  await expect(shelfOf(page)).not.toContainText("恢复好了");
+});
+
+/** 打了字还没存上，总库坏了，走到确认恢复。`prepare` 在打开界面以后、打字以前做。 */
+async function restoreOverUnsaved(page: Page, prepare?: () => void) {
   await openWithPackage(page);
+  if (prepare) await page.evaluate(prepare);
   await expect(bar(page)).toHaveText("已保存");
   await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
   await page.locator(".ai7-editor p").first().click();
@@ -302,6 +332,33 @@ test("总库坏了、有没存的字：先不恢复，什么都不动", async ({
   expect(
     await page.evaluate(() => window.app.session("first" as never)?.unsaved),
   ).toBe(true);
+});
+
+test("总库坏了、正在改的书两边的书单上都没有：也先问", async ({ page }) => {
+  // 总库读不出来时服务列不出“只有现在有”的书；备份以后才导入的书，预览里哪边都没有。
+  await restoreOverUnsaved(page, () => {
+    window.fake.on("backup.open", ({ package: id }) => ({
+      package: id,
+      scope: { kind: "library" as const },
+      created_at: 1_700_000_000,
+      program: "0.9.0",
+      books: [
+        {
+          book: { id: "second" as never, title: "渡口" },
+          here: "unreadable" as const,
+          removed: false,
+        },
+      ],
+      missing: [],
+      only_here: [],
+      library_unreadable: true,
+    }));
+  });
+  await button(page, "不要这些字，直接恢复").click();
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  expect(
+    await page.evaluate(() => !!window.app.session("first" as never)),
+  ).toBe(false);
 });
 
 test("总库坏了、有没存的字：另存成文件再恢复；没存成文件就停下", async ({
@@ -403,4 +460,45 @@ test("要换掉的书还有没存好的字：先说出来，不恢复", async ({
   await confirmRestore(page);
   await expect(alert(page)).toContainText("还有没存好的文字，现在什么都没有动");
   expect(await sent(page, "backup.restore")).toEqual([]);
+});
+
+const openHere = (page: Page) =>
+  page.evaluate(() => !!window.app.session("first" as never));
+
+test("要换的书：恢复以前放掉；途中又打开的，做完回到书库、再放掉", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  expect(await openHere(page)).toBe(true);
+  await page.evaluate(() => window.fake.hold("backup.restore"));
+  await button(page, "从备份恢复或合并").click();
+  await button(page, "选择备份包").click();
+  await button(page, "只恢复《桂花巷》").click();
+  await button(page, "确认恢复").click();
+  await expect(shelfOf(page)).toContainText("正在从备份恢复");
+  expect(await openHere(page)).toBe(false);
+  await page.evaluate(() => window.app.open(window.fake.books[0]!.summary));
+  await expect(page.locator(".ai7-editor")).toBeVisible();
+  await page.evaluate(() => window.fake.release("backup.restore"));
+  await expect(page.locator(".ai7-bar h1")).toHaveText("书库");
+  await expect(page.locator(".ai7-editor")).toHaveCount(0);
+  expect(await openHere(page)).toBe(false);
+});
+
+test("停在不受影响的书里，换库重启：书名旁写正在重新打开", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => window.fake.hold("backup.restore"));
+  await button(page, "从备份恢复或合并").click();
+  await button(page, "选择备份包").click();
+  await button(page, "只恢复《桂花巷》").click();
+  await button(page, "确认恢复").click();
+  await page.evaluate(() => window.app.open(window.fake.books[1]!.summary));
+  await expect(bar(page)).toHaveText("已保存");
+  await page.evaluate(() => {
+    window.fake.delay = 2500;
+    window.fake.release("backup.restore");
+    window.fake.disconnect();
+  });
+  await expect(bar(page)).toHaveText("正在重新打开…");
+  await expect(page.locator(".ai7-bar h1")).toHaveText("渡口");
 });
