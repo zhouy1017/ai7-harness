@@ -10,7 +10,7 @@ use ai7_manuscript::{
 use ai7_marks::{Anchor, Kind, NewMark, Source};
 use ai7_protocol::{
     error::{ErrorKind, UndoRefused},
-    ids::{IntentId, ManuscriptId, MarkId, ParagraphId, RestoreId, VersionId},
+    ids::{IntentId, ManuscriptId, MarkId, ParagraphId, RestoreId, RoundId, VersionId},
     message::Area,
     ops::{
         manuscript::{
@@ -697,4 +697,155 @@ fn undo_after_merging_back_and_forth_matches_a_model() {
             scope.spawn(move || back_and_forth(seed));
         }
     });
+}
+
+/// 收两稿，第二稿上带一条批注。返回第二稿和那条批注的号。
+fn second_round(machine: &Machine) -> (RoundId, MarkId) {
+    let (first, second) = (RoundId::random(), RoundId::random());
+    for (round, number) in [(first, 1), (second, 2)] {
+        machine.edit(
+            0,
+            &format!(
+                "INSERT INTO versions (id, manuscript, kind, name, characters, paragraphs)
+                     VALUES ('版{number}', '稿0', 'round', '第{number}稿', 1, 1);
+                 INSERT INTO rounds (id, manuscript, number, name, content)
+                     VALUES ('{round}', '稿0', {number}, '第{number}稿', '版{number}')"
+            ),
+        );
+    }
+    let (manuscript, mark) = (id(0), MarkId::random());
+    let paragraph = paragraph(machine, 0, 2);
+    let added = machine.shelf().book(book(0)).run(move |write| {
+        let new = NewMark {
+            id: mark,
+            kind: Kind::Comment,
+            anchor: Anchor::At(Position {
+                paragraph,
+                start: 0,
+                end: 1,
+            }),
+            replacement: None,
+            body: Some("这一稿带来的".into()),
+            finding: None,
+            round: Some(second),
+            source: Source::Editor,
+            created_at: None,
+        };
+        let add = ai7_marks::AddMarks {
+            manuscript,
+            text: version(write, None, Area::Text)?,
+            marks: vec![new],
+        };
+        ai7_marks::add(write, &add).map(drop)
+    });
+    added.unwrap();
+    (second, mark)
+}
+
+/// 删掉第二稿，和删稿次那一步删的行、次序一样：它名下的标记、稿次、版本、操作日志。
+fn remove_second_round(machine: &Machine, round: RoundId) {
+    machine.edit(
+        0,
+        &format!(
+            "DELETE FROM marks WHERE round = '{round}';
+             DELETE FROM rounds WHERE id = '{round}';
+             DELETE FROM versions WHERE id = '版2';
+             DELETE FROM edits"
+        ),
+    );
+}
+
+/// 改一条标记，记成能撤的一步。`sql` 里的 `?1` 是标记号。
+fn change_mark(machine: &Machine, at: usize, mark: MarkId, sql: &'static str) -> IntentId {
+    let (manuscript, intent) = (id(at), IntentId::random());
+    let paragraph = paragraph(machine, at, 2);
+    let done = machine.shelf().book(book(at)).run(move |write| {
+        let edited = Edited::marks_only(write, manuscript, intent, EditKind::Mark)?;
+        let before = ai7_marks::snapshot(write, mark)?;
+        write
+            .execute(sql, [mark.to_string()])
+            .map_err(not_written)?;
+        write.touch(book(at), Area::Marks)?;
+        let step = edit::MarkStep {
+            mark,
+            paragraph,
+            before,
+            after: ai7_marks::snapshot(write, mark)?,
+        };
+        edit::log(write, &edited, &[step])
+    });
+    done.unwrap();
+    intent
+}
+
+/// 标记的说明和它名下的稿次。
+fn marks(machine: &Machine) -> Vec<String> {
+    machine.in_book(
+        0,
+        "SELECT body || ' ' || coalesce(round, '无稿次') FROM marks",
+    )
+}
+
+/// 那边删掉了第二稿，这边动过那一稿上的标记，合并时留这边的。稿次没了，撤回来的标记就当作没有稿次；
+/// 这边还有标记指着它的，合并会把它留下，撤回来原样带着。两样都不挡更早的字，全重做也对。
+#[test]
+fn undo_passes_marks_whose_round_a_merge_removed() {
+    for (sql, left) in [
+        ("DELETE FROM marks WHERE id = ?1", None),
+        (
+            "UPDATE marks SET body = '改过的' WHERE id = ?1",
+            Some("改过的"),
+        ),
+    ] {
+        let mut here = Machine::empty();
+        here.add_book(0, "秋夜集", &["甲", "乙", "丙"]);
+        let (round, mark) = second_round(&here);
+        let there = here.copy();
+        let typed = type_in(&here, 0, 0, "新");
+        let changed = change_mark(&here, 0, mark, sql);
+        remove_second_round(&there, round);
+
+        merge(&mut here, &there, MergeSide::Ours);
+        let rounds = here.in_book(0, "SELECT id FROM rounds WHERE number = 2");
+        let round = match left {
+            Some(_) => {
+                assert_eq!(rounds, [round.to_string()], "还有标记指着它，要留着");
+                round.to_string()
+            }
+            None => {
+                assert!(rounds.is_empty(), "没有标记指着它，合并该带走");
+                "无稿次".to_owned()
+            }
+        };
+        let original = [format!("这一稿带来的 {round}")];
+        let merged: Vec<String> = left.iter().map(|body| format!("{body} {round}")).collect();
+        assert_eq!(marks(&here), merged, "{sql}");
+
+        let first = undo(&here, 0, changed).unwrap();
+        assert_eq!(marks(&here), original, "{sql}");
+        let second = undo(&here, 0, typed).unwrap();
+        assert_eq!(here.texts(0), ["甲", "乙", "丙"]);
+
+        undo(&here, 0, second).unwrap();
+        assert_eq!(here.texts(0), ["新甲", "乙", "丙"]);
+        undo(&here, 0, first).unwrap();
+        assert_eq!(marks(&here), merged, "{sql}");
+        // 重做完还能再撤一遍。
+        let again = undoable(&here, 0).expect("重做过的还能撤");
+        undo(&here, 0, again).unwrap();
+        assert_eq!(marks(&here), original, "{sql}");
+    }
+}
+
+/// 稿次还在的，撤销和重做都把它原样带回来。
+#[test]
+fn undo_keeps_the_round_that_is_still_there() {
+    let here = Machine::empty();
+    here.add_book(0, "秋夜集", &["甲", "乙", "丙"]);
+    let (round, mark) = second_round(&here);
+    let removed = change_mark(&here, 0, mark, "DELETE FROM marks WHERE id = ?1");
+    let done = undo(&here, 0, removed).unwrap();
+    assert_eq!(marks(&here), [format!("这一稿带来的 {round}")]);
+    undo(&here, 0, done).unwrap();
+    assert!(marks(&here).is_empty());
 }
