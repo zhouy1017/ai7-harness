@@ -981,7 +981,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript versions:: && cargo test --locked -p ai7-tests --test fast versions:: && pnpm --dir web exec playwright test --project=chromium tests/versions",
       "card_path": "tasks/cards/T-204.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-205",
