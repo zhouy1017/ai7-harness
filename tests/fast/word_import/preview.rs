@@ -1,13 +1,14 @@
 //! 预览里改章节、长段拆分、没有样式的稿子，和公版样书一个字不少。
 
 use super::marked;
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 
 use ai7_docx::{
     import::{self, HiddenWhy, ImportChange, ImportWhat, RevisionChoice},
     model::{Part, View},
 };
-use zip::{ZipWriter, write::SimpleFileOptions};
+use quick_xml::{Reader, escape::resolve_predefined_entity, events::Event};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::*;
 
@@ -194,7 +195,41 @@ fn hidden_words_are_listed_one_by_one_and_kept() {
     );
 }
 
-/// 公版样书：和最简单的读法逐段比，一个字不少、不多。
+/// 最简单的读法：正文里 `w:t` 的字接起来，制表符当空格，换行不算，图形里的不取。
+/// 不用被测的读法，自己读一遍才比得出少了什么。
+fn bare_words(file: &[u8]) -> String {
+    let mut xml = String::new();
+    ZipArchive::new(Cursor::new(file))
+        .unwrap()
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let mut reader = Reader::from_str(&xml);
+    let (mut words, mut in_text) = (String::new(), false);
+    loop {
+        match reader.read_event().unwrap() {
+            Event::Start(tag) => match tag.name().as_ref() {
+                "w:t" => in_text = true,
+                "w:drawing" | "w:pict" | "mc:AlternateContent" => {
+                    reader.read_to_end(tag.name()).unwrap();
+                }
+                _ => {}
+            },
+            Event::Empty(tag) if tag.name().as_ref() == "w:tab" => words.push(' '),
+            Event::Text(part) if in_text => words.push_str(&part.xml10_content()),
+            Event::GeneralRef(part) if in_text => match part.resolve_char_ref().unwrap() {
+                Some(one) => words.push(one),
+                None => words.push_str(resolve_predefined_entity(&part).unwrap()),
+            },
+            Event::End(tag) if tag.name().as_ref() == "w:t" => in_text = false,
+            Event::Eof => return words.replace('\t', " ").replace('\n', ""),
+            _ => {}
+        }
+    }
+}
+
+/// 公版样书：和最简单的读法比，一个字不少、不多。
 #[test]
 fn public_sample_books_lose_nothing() {
     for name in [
@@ -205,8 +240,7 @@ fn public_sample_books_lose_nothing() {
         "wujingzi-rulin-waishi",
     ] {
         let bytes = sample(&format!("SampleBooks/{name}.docx"));
-        let simple = import::plain_paragraphs(Cursor::new(&bytes)).unwrap();
-        let simple: String = simple.concat().replace('\t', " ").replace('\n', "");
+        let simple = bare_words(&bytes);
         let preview = import::open(name, &bytes).unwrap();
         let stored = preview.manuscript(RevisionChoice::IntoText);
         let read: String = stored

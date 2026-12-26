@@ -14,8 +14,10 @@ import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { Page } from "../../generated/Page";
 import type { RevisionChoice } from "../../generated/RevisionChoice";
 import { useApp } from "../../shell/context";
+import type { Steps } from "../../shell/nextStep";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
+import { askAboutUnsaved } from "./unsaved";
 import { issueLine, itemLine } from "./words";
 
 /** 正文一页多少段，和服务一致。 */
@@ -62,10 +64,10 @@ export function Preview({
   const shown = useRef(skip);
   shown.current = skip;
 
-  const failed = (caught: unknown): void => {
+  const failed = (caught: unknown, steps: Steps = {}): void => {
     const { error } = toFailure(caught);
-    app.fail(caught, { choose_another_file: onCancel });
-    if (error.code === "NOT_FOUND") onGone();
+    app.fail(caught, { choose_another_file: onCancel, ...steps });
+    if (error.code === "NOT_FOUND" && error.reason.kind === "import") onGone();
   };
 
   const all = async <Item,>(
@@ -122,6 +124,9 @@ export function Preview({
   };
 
   const confirm = async (): Promise<void> => {
+    if (target && askAboutUnsaved(app, target.id, "现在什么都没有导进去。")) {
+      return;
+    }
     setConfirming(true);
     await queue.current;
     try {
@@ -132,7 +137,8 @@ export function Preview({
       onDone(await app.client.act({ name: "import.confirm", params }));
     } catch (caught) {
       setConfirming(false);
-      app.fail(caught, { retry: confirm, choose_another_file: onCancel });
+      // 说不准导成了没有的，照样再确认一次：同一个导入号，服务只会给出同一本书。
+      failed(caught, { retry: confirm, check_status: confirm });
     }
   };
 
