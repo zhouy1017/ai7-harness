@@ -9,11 +9,20 @@
 #[cfg(test)]
 use ai7_tests as _;
 
+mod assess;
 pub mod briefs;
+mod check;
+mod context;
 mod layers;
+mod level;
+mod matching;
+mod repeat;
+mod select;
 mod store;
+pub mod tables;
 #[cfg(test)]
 mod tests;
+mod tuning;
 pub mod word_lists;
 
 use ai7_protocol::{
@@ -22,7 +31,12 @@ use ai7_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use assess::{Assessment, Script, assess};
+pub use check::{Basis, Candidate, Check, Collapsed, Group, Job, Report, Strength, group, run};
+pub use context::{Context, Form, Paragraph};
 pub use layers::{Covered, InForce, Rules, in_force};
+pub use repeat::{Duplicate, Repeat};
+pub use select::{Matched, Selection, select};
 pub use store::{RulePage, bring, get, page, remove, save};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -110,4 +124,21 @@ pub struct RemoveRules {
     /// 同 [`SaveRules::base`]。
     pub base: DataVersion,
     pub rules: Vec<RuleId>,
+}
+
+/// 编辑处置一条发现时，一步记成本书的保留用法（FR-REF-008）。写下用 [`save`]。
+pub fn keep_writing(writing: &str, note: Option<String>) -> Rule {
+    Rule {
+        id: RuleId::random(),
+        layer: Layer::Book,
+        kind: Kind::Keep,
+        text: writing.to_owned(),
+        avoid: Vec::new(),
+        note,
+        topic: None,
+        scope: None,
+        applies_when: None,
+        enabled: true,
+        source: Source::Editor,
+    }
 }
