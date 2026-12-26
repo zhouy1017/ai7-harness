@@ -80,8 +80,8 @@ export class Drafts {
   #sketch: { id: WriteId; intent: IntentId; at: number } | undefined;
   #lastAt = 0;
   #lastIntent: IntentId | undefined;
-  /** 编辑说了不要、本机还没清掉的。 */
-  #gone: WriteId[] = [];
+  /** 编辑说了不要、窗口正要关：手里的一份不丢，也一份不交。没关成就 `stay`。 */
+  #leaving = false;
   /** 有一份本机没存成。后面的重开时就不能照先后直接交，中间会缺一份。 */
   #gap = false;
 
@@ -241,16 +241,31 @@ export class Drafts {
     return errands.length > 0;
   }
 
-  /** 还没存的都不要了，本机的也删掉。真删掉了才返回 `true`，没有就可以再叫一次。 */
-  async discard(): Promise<boolean> {
-    this.#gone.push(...this.#drafts.map(({ id }) => id));
-    if (this.#sketch) this.#gone.push(this.#sketch.id);
-    this.#sketch = undefined;
-    this.dropErrands();
-    this.#queue = [];
-    if (!(await this.local.clear(this.#gone))) return false;
-    this.#gone = [];
-    return true;
+  /**
+   * 编辑说了都不要、窗口正要关：本机的删掉，真删掉了才返回 `true`，没有就可以再叫一次。
+   * 手里的都留着，只是不再交：窗口没关成的话，眼前还是这些字，队里缺了哪一份都会写错地方。
+   */
+  leave(): Promise<boolean> {
+    this.#leaving = true;
+    const gone = this.#drafts.map(({ id }) => id);
+    if (this.#sketch) gone.push(this.#sketch.id);
+    return this.local.clear(gone);
+  }
+
+  /** 窗口不关了，接着交。本机可能清掉了几份，迟到的还会再清，照手里的重新记一遍，排在它后面。 */
+  stay(): void {
+    if (!this.#leaving) return;
+    this.#leaving = false;
+    // 发过的那一份，本机要照发的时候记，重开才认得出。
+    const all = this.#drafts.map((one) => ({
+      one,
+      base: one.op ? this.base : this.#expected(one),
+    }));
+    const done = this.local.change(
+      all.map(({ one, base }) => this.#record(one, base)),
+    );
+    for (const { one, base } of all) one.stored = this.#stored(done, base);
+    this.#go();
   }
 
   #next(goesOn: boolean): { id: WriteId; intent: IntentId; at: number } {
@@ -269,7 +284,7 @@ export class Drafts {
     if (this.#busy || this.#paused) return;
     this.#busy = true;
     for (let one = this.#queue[0]; one; one = this.#queue[0]) {
-      if (this.#paused) {
+      if (this.#paused || this.#leaving) {
         this.#busy = false;
         return;
       }
@@ -280,6 +295,8 @@ export class Drafts {
       } catch (caught) {
         const failure = await this.#merged(one, toFailure(caught));
         if (!failure) continue;
+        // 窗口要关了，合不合得了、要不要再试都先不定：不关了再用原来的写号交一次。
+        if (this.#leaving && one.kind === "draft") continue;
         const { error } = failure;
         if (error.retryable) {
           // 断开的那一头统一来说，这里不另外提示。
@@ -325,7 +342,7 @@ export class Drafts {
         await this.#keep(draft, this.base);
       }
       // 等的时候不要它了，就不能再交；断开了，接上也要先核对过。
-      if (this.#paused || !this.#queue.includes(draft)) return;
+      if (this.#paused || this.#leaving || !this.#queue.includes(draft)) return;
       draft.op = {
         name: "manuscript.commit_edit",
         params: this.#edit(draft, this.base),
@@ -341,7 +358,9 @@ export class Drafts {
     if (!errand.op) {
       const op = await errand.make();
       // 等的时候断开过，这是照原来那个库定的；接上、核对过再定一次。
-      if (this.#paused || !this.#queue.includes(errand)) return;
+      if (this.#paused || this.#leaving || !this.#queue.includes(errand)) {
+        return;
+      }
       if (!op) {
         this.#remove(errand);
         errand.resolve(undefined);
@@ -357,6 +376,8 @@ export class Drafts {
       // 断开了就等接上再读。别的毛病读不回来，后面再交会报过期，那时再合。
       if (toFailure(caught).error.retryable) throw caught;
     }
+    // 窗口要关时不往新的稿件上合，不关了再做一遍。
+    if (this.#leaving) return;
     this.#remove(errand);
     errand.resolve(errand.receipt);
   }

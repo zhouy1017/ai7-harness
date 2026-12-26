@@ -150,6 +150,8 @@ export class Session {
   #rechecked = 0;
   /** 编辑点了的一步因为稿件换过没有做，还没有告诉他。 */
   #abandoned = false;
+  /** 编辑说了没存的都不要、窗口正要关。手里的字不动，也不往本机添。 */
+  #leaving = false;
 
   constructor(app: App, book: BookSummary) {
     this.app = app;
@@ -249,9 +251,9 @@ export class Session {
     return modelOf(this).halfWritten;
   }
 
-  /** 写到一半的批注都不要了，下次打开也没有。本机真清掉了才返回 `true`。 */
-  dropHalfWritten(): Promise<boolean> {
-    return modelOf(this).dropHalfWritten();
+  /** 见 `leave`：写到一半的批注。 */
+  leaveHalfWritten(): Promise<boolean> {
+    return modelOf(this).leave();
   }
 
   /** 回到写到一半的那一条。稿件页要先摆出来。 */
@@ -379,6 +381,8 @@ export class Session {
   async #renew(open: Opened): Promise<void> {
     const { editor, drafts } = open;
     const saved = await this.#readSettled(open);
+    // 窗口要关了，先不核对；不关了再来。
+    if (this.#leaving) return;
     editor.flush();
     const { waiting } = drafts;
     const swapped =
@@ -562,7 +566,7 @@ export class Session {
 
   /**
    * 见 `#merge`。`ask` 是合不了的也先换成新的，再一处一处问编辑；`gone` 是编辑说了不要的那几份。
-   * 不能在组字的途中叫。
+   * 不能在组字的途中叫。窗口正要关时也不动：换过的几份要重新记在本机，刚清掉的又有了。
    */
   #mergeInto(
     { editor, drafts }: Opened,
@@ -573,6 +577,7 @@ export class Session {
       gone = new Set(),
     }: { own?: boolean; ask: boolean; gone?: ReadonlySet<WriteId> },
   ): boolean {
+    if (this.#leaving) return false;
     editor.flush();
     const { waiting } = drafts;
     const wanted = waiting.filter((one) => !gone.has(one.write_id));
@@ -733,9 +738,26 @@ export class Session {
     if (this.notice.value === this.#notesNotice) this.#hideNotice();
   }
 
-  /** 编辑说了没存的都不要：下次打开不再提。本机真清掉了才返回 `true`；没清掉可以再叫。 */
-  async discard(): Promise<boolean> {
-    return (await this.#open?.drafts.discard()) ?? true;
+  /**
+   * 编辑说了没存的都不要、窗口正要关：下次打开不再提。本机真清掉了才返回 `true`；没清掉可以再叫，
+   * 不关了就叫 `stay`。
+   */
+  async leave(): Promise<boolean> {
+    if (!this.#open) return true;
+    this.#open.editor.flush();
+    this.#leaving = true;
+    return this.#open.drafts.leave();
+  }
+
+  /** 窗口不关了：当什么都没有丢，字和写到一半的批注都接着来。 */
+  stay(): void {
+    modelOf(this).stay();
+    if (!this.#leaving) return;
+    this.#leaving = false;
+    this.#open!.drafts.stay();
+    // 这期间换过服务进程的，还没有核对。
+    if (this.#restarted) void this.refresh();
+    this.#checkAgain();
   }
 
   async #openEditor(): Promise<void> {

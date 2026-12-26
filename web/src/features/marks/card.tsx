@@ -83,7 +83,7 @@ export function Card({
   const submit = async () => {
     if (form === "reply" && !value.trim()) return;
     const handed = model.hand(mark.id);
-    if (!handed) return model.session.say(AGAIN);
+    if (!handed) return model.tellBusy(AGAIN);
     const id = handed.id!;
     const change = (): Promise<boolean> => {
       if (form === "edit") {

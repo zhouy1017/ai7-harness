@@ -24,6 +24,7 @@ import {
 import { beginning } from "../../pages/manuscript/document";
 import type { Moved } from "../../pages/manuscript/editor";
 import type { Session } from "../../pages/manuscript/session";
+import type { Notice } from "../../shell/nextStep";
 import { Store } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import { hasText, placesNow } from "./places";
@@ -131,6 +132,8 @@ export interface Fold {
 
 /** 写之前等手头的字存好，最多等这么久。 */
 const SETTLE_MS = 5000;
+/** 前一步过了这么久还没有做完，才说。 */
+const BUSY_MS = 300;
 
 const FILTER: MarkFilter = { states: ["open"], kinds: [], origins: [] };
 
@@ -160,13 +163,17 @@ export class Model {
   readonly #local = new LocalDrafts();
   /** 本机没有记下来的那几条。 */
   readonly #unstored = new Set<Where>();
-  /** 编辑说了不要、本机还没清掉的。 */
-  #gone: Where[] = [];
+  /** 该在本机记着的那几条，各是怎么记的。 */
+  readonly #kept = new Map<Where, HalfComment>();
+  /** 编辑说了不要、窗口正要关。没关成就 `stay`。 */
+  #leaving = false;
   /** 正交着、让出了位置、在本机另记着的那几条。 */
   readonly #asides = new Map<MarkId, string>();
   /** 交了还没轮到，编辑又取消了的。 */
   readonly #withdrawn = new Set<string>();
   #storing: Promise<unknown> = Promise.resolve();
+  /** 正摆着的“上一步还没有做完”。 */
+  #told: Notice | undefined;
   /** 正往视野外的这一条走，它还没读出来。 */
   going: MarkId | undefined;
   #dirty = false;
@@ -432,7 +439,9 @@ export class Model {
       : (this.placesNow(old) ?? []);
     if (follows && places !== old && adding.value.trim()) {
       const { id, kind, value } = adding;
-      this.#store(NEW, { id, form: kind, value }, places);
+      const one = this.#note(NEW, { id, form: kind, value }, places);
+      // 窗口正要关，编辑没有再写，刚清掉的不能又添回去；不关了自会补上。
+      if (!this.#leaving) this.#put(one);
     }
     const same = places.length === old.length;
     if (same && places.every((one, nth) => one === old[nth])) return;
@@ -533,6 +542,7 @@ export class Model {
     const all = await this.#local.halfComments(this.session.book.value.id);
     for (const one of all) {
       const { mark, form, value, places } = one;
+      if (!this.#kept.has(mark)) this.#kept.set(mark, one);
       // 让出了位置的那一条，字都已经在接着写的那一条里了。
       const again =
         mark === one.id &&
@@ -601,17 +611,19 @@ export class Model {
     await this.#storing;
   }
 
-  /** 都不要了。本机真清掉了才返回 `true`，没有就可以再叫一次。 */
-  async dropHalfWritten(): Promise<boolean> {
-    this.#gone.push(NEW, ...this.drafts.keys(), ...this.#asides.keys());
-    this.#asides.clear();
-    this.drafts.clear();
-    this.adding.set(undefined);
-    this.set({});
+  /** 都不要了、窗口正要关。本机真清掉了才返回 `true`，没有就可以再叫一次。手里的还留着。 */
+  leave(): Promise<boolean> {
+    this.#leaving = true;
     const { id } = this.session.book.value;
-    if (!(await this.#local.dropHalf(id, this.#gone))) return false;
-    this.#gone = [];
-    return true;
+    const gone = [NEW, ...this.drafts.keys(), ...this.#kept.keys()];
+    return this.#local.dropHalf(id, gone);
+  }
+
+  /** 窗口不关了：本机可能已经清掉几条，重新记一遍。 */
+  stay(): void {
+    if (!this.#leaving) return;
+    this.#leaving = false;
+    for (const one of this.#kept.values()) this.#put(one);
   }
 
   /** 回到写到一半的那一条：把它摆到眼前，光标放进去。 */
@@ -643,8 +655,16 @@ export class Model {
     draft: Pick<HalfComment, "id" | "form" | "value" | "on">,
     places: readonly HalfPlace[],
   ): void {
+    this.#put(this.#note(mark, draft, places));
+  }
+
+  #note(
+    mark: Where,
+    draft: Pick<HalfComment, "id" | "form" | "value" | "on">,
+    places: readonly HalfPlace[],
+  ): HalfComment {
     const { id: book } = this.session.book.value;
-    const kept = this.#local.keepHalf({
+    const one = {
       book,
       mark,
       id: draft.id,
@@ -652,7 +672,15 @@ export class Model {
       value: draft.value,
       ...(draft.on !== undefined && { on: draft.on }),
       places,
-    });
+    };
+    this.#kept.set(mark, one);
+    return one;
+  }
+
+  #put(one: HalfComment): void {
+    const { mark } = one;
+    // 同一条再记一次也要是新的一份：排在清掉前面的旧的那次不能顶掉它。
+    const kept = this.#local.keepHalf({ ...one });
     this.#storing = kept.then((stored) => {
       if (stored) this.#unstored.delete(mark);
       else this.#unstored.add(mark);
@@ -660,7 +688,10 @@ export class Model {
   }
 
   #forget(marks: readonly Where[]): void {
-    for (const mark of marks) this.#unstored.delete(mark);
+    for (const mark of marks) {
+      this.#unstored.delete(mark);
+      this.#kept.delete(mark);
+    }
     this.#storing = this.#local.dropHalf(this.session.book.value.id, marks);
   }
 
@@ -739,17 +770,16 @@ export class Model {
     return this.#all({ by: "matching", filter });
   }
 
-  /**
-   * 没复审的标记不在按段、按条件的读法里，只能从它们自己那份清单里找。找够 `count` 条就停。
-   */
-  async #unreviewed(
+  /** 从一份清单里找，找够 `count` 条就停。没复审的不在按段、按条件的读法里，只在它们自己那份里。 */
+  async #find(
+    which: WhichMarks,
     wanted: (one: Mark) => boolean,
     count: number,
   ): Promise<Mark[]> {
     const found: Mark[] = [];
     let after: string | null = null;
     do {
-      const page = await this.#ask({ by: "unreviewed" }, after);
+      const page = await this.#ask(which, after);
       found.push(...page.items.filter(wanted));
       after = page.next;
     } while (after !== null && found.length < count);
@@ -768,7 +798,8 @@ export class Model {
       });
       const members = all.filter(of);
       if (members.length < size) {
-        members.push(...(await this.#unreviewed(of, size - members.length)));
+        const rest = size - members.length;
+        members.push(...(await this.#find({ by: "unreviewed" }, of, rest)));
         // 两份清单拼起来的，照稿件里的先后排。
         const paragraphs = this.session.editor?.paragraphs() ?? [];
         const at = new Map(paragraphs.map((one, nth) => [one.id, nth]));
@@ -888,15 +919,24 @@ export class Model {
     const paragraphs = [...new Set([...at, ...around])];
     const now = await this.#all({ by: "paragraphs", paragraphs });
     const byId = new Map(now.map((one) => [one.id, one]));
-    const missing = new Set(
-      seen.filter((one) => !byId.has(one.id)).map((one) => one.id),
-    );
-    if (missing.size > 0) {
-      const wanted = (one: Mark) => missing.has(one.id);
-      for (const one of await this.#unreviewed(wanted, missing.size)) {
+    const missing = () => seen.filter((one) => !byId.has(one.id));
+    const find = async (which: WhichMarks, lost: readonly Mark[]) => {
+      if (lost.length === 0) return;
+      const ids = new Set(lost.map((one) => one.id));
+      const wanted = (one: Mark) => ids.has(one.id);
+      for (const one of await this.#find(which, wanted, ids.size)) {
         byId.set(one.id, one);
       }
-    }
+    };
+    // 办完的，段整个删掉以后按段就问不到了，要按条件找。处置变了的找不到，正好算改过了。
+    const done = missing().filter((one) => one.state !== "open");
+    const states = [...new Set(done.map((one) => one.state))];
+    const kinds = [...new Set(done.map((one) => one.kind))];
+    await find(
+      { by: "matching", filter: { states, kinds, origins: [] } },
+      done,
+    );
+    await find({ by: "unreviewed" }, missing());
     return seen.some((one) => {
       const found = byId.get(one.id);
       return (
@@ -909,11 +949,31 @@ export class Model {
     });
   }
 
+  /**
+   * 前一步还在等，刚点的没有做。断开那条提示会盖住书自己的，所以放在它上面；等着的做完了就收掉。
+   * 马上就好的不提：多半是手抖点了两下。
+   */
+  tellBusy(text: string): void {
+    const { notice } = this.session.app;
+    setTimeout(() => {
+      if (!this.state.value.busy) return;
+      if (notice.value && notice.value !== this.#told) return;
+      this.#told = {
+        text,
+        buttons: [["知道了", () => notice.set(undefined)]],
+      };
+      notice.set(this.#told);
+    }, BUSY_MS);
+  }
+
   async #write(
     make: (base: never, text: never) => Promise<WriteOp | undefined>,
     id = "",
   ): Promise<boolean> {
-    if (this.state.value.busy) return false;
+    if (this.state.value.busy) {
+      this.tellBusy(BUSY);
+      return false;
+    }
     this.set({ busy: true });
     const { session } = this;
     try {
@@ -947,6 +1007,8 @@ export class Model {
       return false;
     } finally {
       this.set({ busy: false });
+      const { notice } = session.app;
+      if (this.#told && notice.value === this.#told) notice.set(undefined);
       this.stale();
     }
   }
@@ -955,6 +1017,10 @@ export class Model {
 /** 要加在哪里、改指哪里，认不准了。 */
 export const CHANGED =
   "原来选的那一处，文字变过了，这一步没有做。请在稿件里重新选一下。";
+
+/** 前一步还没有做完，又点了别的。 */
+const BUSY =
+  "上一步还没有做完，刚点的这一下没有做。等它做完，还要做就再点一次，写好的字都在。";
 
 /** 又点了一下，头一下还没有做完。 */
 export const AGAIN = "刚才那一下还没有做完，做完了会自己收起来，不用再点。";

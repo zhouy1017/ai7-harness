@@ -503,13 +503,17 @@ test.describe("等的途中断开过", () => {
     await expect(status(page)).toHaveText("已保存");
   });
 
-  test("定好以前编辑说了不要，就不做了", async ({ page }) => {
+  test("定好以前编辑说了不要，就不做了；又说不关了，再定一次", async ({
+    page,
+  }) => {
     await start(page);
-    await page.evaluate(() => window.app.current!.discard());
+    await page.evaluate(() => window.app.current!.leave());
     await page.evaluate(() => window.go!());
     await painted(page);
-    await expect(status(page)).toHaveText("已保存");
     expect(await undone(page)).toEqual([]);
+    await page.evaluate(() => window.app.current!.stay());
+    await expect.poll(() => undone(page)).toEqual(["第 2 次定的"]);
+    await expect(status(page)).toHaveText("已保存");
   });
 
   test("正往新的稿件上合：不当成合不了，回来自己存好", async ({ page }) => {

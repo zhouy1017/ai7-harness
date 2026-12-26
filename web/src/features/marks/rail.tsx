@@ -356,7 +356,7 @@ function Add({ model }: { model: Model }) {
     const suggests = kind === "suggestion";
     const handed = kind === "highlight" ? undefined : model.handNew();
     if (kind !== "highlight" && !handed) {
-      return model.session.say(AGAIN);
+      return model.tellBusy(AGAIN);
     }
     const text = handed?.value ?? null;
     const done = await model.add(

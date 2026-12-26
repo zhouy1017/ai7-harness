@@ -1105,3 +1105,103 @@ test("视野里的段变少不重读，露出没读过的才读", async ({ page 
   await expect(card(page, "第280条批注")).toBeAttached();
   expect(await reads()).toBeGreaterThan(before);
 });
+
+test.describe("办完以后，所在的那一段整段删掉了", () => {
+  const done = (
+    kind: Seed["kind"],
+    state: Seed["state"] = "resolved",
+  ): Seed => ({
+    nth: 1,
+    quote: "院子",
+    body: "办完的那一条",
+    gone: true,
+    placed: false,
+    kind,
+    state,
+  });
+  /** 列全书、不挑状态，才看得到办完的。 */
+  const all = async (page: Page, seed: Seed) => {
+    await open(page, [comment(1), seed]);
+    await press(page, "全书").click();
+    await rail(page).getByLabel("状态").selectOption("");
+    await expect(card(page, "办完的那一条")).toBeVisible();
+    return card(page, "办完的那一条");
+  };
+  const did = async (page: Page) =>
+    (await changes(page)).flatMap(({ changes }) =>
+      changes.map(({ kind }) => kind),
+    );
+
+  for (const [kind, state] of [
+    ["comment", "resolved"],
+    ["comment", "rejected"],
+    ["note", "resolved"],
+    ["highlight", "resolved"],
+    ["suggestion", "rejected"],
+  ] as const) {
+    test(`${kind} ${state}：重新打开做得成`, async ({ page }) => {
+      const one = await all(page, done(kind, state));
+      await one.getByRole("button", { name: "重新打开" }).click();
+      await expect.poll(() => did(page)).toEqual(["decide"]);
+      await expect(one).toContainText("位置待确认");
+      await expect(page.getByRole("alert")).toBeHidden();
+    });
+  }
+
+  for (const kind of ["note", "highlight"] as const) {
+    test(`${kind}：删掉做得成`, async ({ page }) => {
+      const one = await all(page, done(kind));
+      await one.getByRole("button", { name: "删掉" }).click();
+      await expect.poll(() => did(page)).toEqual(["remove"]);
+      await expect(one).toHaveCount(0);
+      await expect(page.getByRole("alert")).toBeHidden();
+    });
+  }
+
+  test("真在别处改过的，照样不做", async ({ page }) => {
+    const one = await all(page, done("comment"));
+    // 改了马上就点：右栏还没有重读，摆着的是旧的。
+    await one.getByRole("button", { name: "重新打开" }).evaluate((again) => {
+      const { marks } = window.marksService;
+      marks.find(({ body }) => body === "办完的那一条")!.state = "rejected";
+      (again as HTMLButtonElement).click();
+    });
+    await expect(page.getByRole("alert")).toContainText("刚才在别处改过了");
+    expect(await did(page)).toEqual([]);
+  });
+});
+
+test("前一条还在等，再点别的：说一声没有做，等着的做完了自己收掉", async ({
+  page,
+}) => {
+  await open(page, [comment(1), comment(2)]);
+  await page.evaluate(() => window.marksService.hold("marks.change"));
+  const first = card(page, "第1条批注").getByRole("button", { name: "已处理" });
+  const second = card(page, "第2条批注").getByRole("button", {
+    name: "已处理",
+  });
+  await first.click();
+  await second.click();
+  await expect(page.getByRole("alert")).toContainText("上一步还没有做完");
+  await page.evaluate(() => window.marksService.release("marks.change"));
+  await expect(card(page, "第1条批注")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toBeHidden();
+  expect(await changes(page)).toHaveLength(1);
+  await second.click();
+  await expect(card(page, "第2条批注")).toHaveCount(0);
+});
+
+test("手抖点了两下，已经做完了的不打扰", async ({ page }) => {
+  await open(page, [comment(1)]);
+  await page.evaluate(() => {
+    window.app.notice.subscribe((now) => {
+      if (now) document.title = "说了一声";
+    });
+  });
+  await press(page, "已处理").dblclick();
+  await expect(card(page, "第1条批注")).toHaveCount(0);
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("alert")).toBeHidden();
+  expect(await page.title()).not.toBe("说了一声");
+  expect(await changes(page)).toHaveLength(1);
+});

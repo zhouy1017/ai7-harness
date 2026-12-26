@@ -238,13 +238,31 @@ class Service extends FakeService {
       unreviewed: 0,
     }));
     this.on("marks.page", ({ manuscript, which }) => {
-      const all = this.#marksOf(manuscript);
-      const items =
-        which.by === "paragraphs"
-          ? all.filter((one) =>
-              which.paragraphs.includes(one.position.paragraph),
-            )
-          : all;
+      const { paragraphs } = this.#of(manuscript);
+      const has = <One>(wanted: readonly One[], one: One) =>
+        wanted.length === 0 || wanted.includes(one);
+      const items = this.#marksOf(manuscript).filter((one) => {
+        const { state, kind, source, placed, position } = one;
+        switch (which.by) {
+          case "paragraphs":
+            // 段删掉了的，按段只答还没办的。
+            return (
+              which.paragraphs.includes(position.paragraph) &&
+              (state === "open" ||
+                paragraphs.some(({ id }) => id === position.paragraph))
+            );
+          case "matching":
+            return (
+              has(which.filter.states, state) &&
+              has(which.filter.kinds, kind) &&
+              has(which.filter.origins, source.from)
+            );
+          case "unplaced":
+            return state === "open" && !placed;
+          default:
+            return false;
+        }
+      });
       return { items: structuredClone(items), unreadable: [], next: null };
     });
     this.on("marks.add", ({ manuscript, text: seen, marks }) => {
