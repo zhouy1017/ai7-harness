@@ -33,7 +33,9 @@ async function type(page: Page, text: string): Promise<void> {
 async function open(page: Page, search = ""): Promise<void> {
   await page.goto(`/tests/versions/page.html${search}`);
   await saved(page);
-  await button(page, "稿次与版本").click();
+  // 上一次开着的话，这次打开就已经开着了，再点反而关上。
+  const side = button(page, "稿次与版本");
+  if ((await side.getAttribute("aria-pressed")) !== "true") await side.click();
   await expect(button(page, /^收到第 2 稿/)).toBeVisible();
 }
 

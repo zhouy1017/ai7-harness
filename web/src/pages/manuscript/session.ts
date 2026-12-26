@@ -4,6 +4,8 @@ import type { DataVersion } from "../../generated/DataVersion";
 import type { EditChange } from "../../generated/EditChange";
 import type { LocalDraft } from "../../generated/LocalDraft";
 import type { Paragraph } from "../../generated/Paragraph";
+import type { Mark } from "../../generated/Mark";
+import type { MarkId } from "../../generated/MarkId";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { Part } from "../../generated/Part";
 import type { PartitionVersion } from "../../generated/PartitionVersion";
@@ -136,6 +138,9 @@ export class Session {
   /** 接上的时候正读着别的，读完马上核对。 */
   #renewNext = false;
 
+  /** 写着字的那几张批注卡片。滚远了，标记栏手里就没有它们了，回去时要知道在哪一段。 */
+  readonly #writing = new Map<MarkId, Mark>();
+
   constructor(app: App, book: BookSummary) {
     this.app = app;
     this.book = new Store(book);
@@ -153,6 +158,11 @@ export class Session {
     let last = model.state.value;
     model.state.subscribe((now) => {
       const { scope, filter } = now;
+      if (model.drafts.size > 0) {
+        for (const one of [...last.near, ...last.listed]) {
+          if (model.drafts.has(one.id)) this.#writing.set(one.id, one);
+        }
+      }
       if (scope !== last.scope || filter !== last.filter) {
         this.#rememberLater();
       }
@@ -216,6 +226,38 @@ export class Session {
     if (!this.#open) return 0;
     const { characters, paragraphs } = this.#open.editor.size;
     return (characters / 100_000) * 3.7 + (paragraphs / 1000) * 3.4;
+  }
+
+  /** 批注卡片里写到一半的字，和在哪一条上。只在内存里，窗口一关就没了。 */
+  get halfWritten(): { mark: MarkId; begins: string }[] {
+    const { drafts, state } = modelOf(this);
+    const { near, listed } = state.value;
+    for (const one of [...near, ...listed]) this.#writing.set(one.id, one);
+    const all = [...drafts].flatMap(([mark, { form, value }]) => {
+      // “改一改再接受”点开时先填着建议的字，没有动过的不算。
+      const same = this.#writing.get(mark)?.replacement === value;
+      if (!value.trim() || (form === "edit" && same)) return [];
+      return [{ mark, begins: beginning(value) }];
+    });
+    for (const id of this.#writing.keys()) {
+      if (!drafts.has(id)) this.#writing.delete(id);
+    }
+    return all;
+  }
+
+  /** 回到写到一半的那张卡片。稿件页要先摆出来。 */
+  resumeWriting(): void {
+    const mark = this.halfWritten[0]?.mark;
+    if (!mark) return;
+    this.side.set("marks");
+    const show = (): void => {
+      const model = modelOf(this);
+      const place = this.#writing.get(mark)?.position;
+      if (place) model.text?.show(place.paragraph);
+      model.select(mark);
+    };
+    // 右栏一开，正文变窄，会先滚回原来读的那一行。等那一帧过去再滚到卡片那里。
+    requestAnimationFrame(() => requestAnimationFrame(show));
   }
 
   /** 还有没交上去的字。 */

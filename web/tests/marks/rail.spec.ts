@@ -481,6 +481,94 @@ test("没做成的时候，写的字还在", async ({ page }) => {
   await expect(box).toHaveValue("写了很久的一段话");
 });
 
+test("快捷键只认本平台的修饰键：别的不撤销，也不当成单按的接受", async ({
+  page,
+}) => {
+  await open(page, [suggestion(1), suggestion(2)]);
+  const mac = process.platform === "darwin";
+  const [ours, others] = mac ? ["Meta", "Control"] : ["Control", "Meta"];
+  await card(page, "第1条建议").click();
+  await list(page).focus();
+  for (const key of ["z", "a", "r"])
+    await page.keyboard.press(`${others}+${key}`);
+  await page.keyboard.press(`${ours}+a`);
+  // 这一下是认的。它问到服务时，前面几下早就过了。
+  await page.keyboard.press(`${ours}+z`);
+  const asked = () =>
+    page.evaluate(
+      () =>
+        window.marksService.calls.filter(
+          ({ op }) => op.name === "manuscript.history",
+        ).length,
+    );
+  await expect.poll(asked).toBe(1);
+  expect(await changes(page)).toEqual([]);
+});
+
+test.describe("关窗口时，批注卡片里写到一半的", () => {
+  const close = (page: Page) =>
+    page.evaluate(() => window.marksService.askToClose());
+  const answers = (page: Page) =>
+    page.evaluate(() => window.marksService.closeAnswers);
+  const notice = (page: Page) => page.getByRole("alert");
+
+  test("先问，回去还在那张卡片上，滚远了也一样；说不要才关", async ({
+    page,
+  }) => {
+    await open(page, [comment(0), comment(250)]);
+    await press(page, "回复").click();
+    const box = rail(page).getByRole("textbox", { name: "回复内容" });
+    await box.fill("这一处请作者再看看");
+    await line(page, 250).scrollIntoViewIfNeeded();
+    await expect(card(page, "第250条批注")).toBeVisible();
+    await expect(box).toHaveCount(0);
+    await page.getByRole("button", { name: "批注", exact: true }).click();
+    await expect(rail(page)).toHaveCount(0);
+
+    await close(page);
+    await expect(notice(page)).toContainText("1 处写到一半");
+    await expect(notice(page)).toContainText("这一处请作者再看看");
+    expect(await answers(page)).toEqual([false]);
+    await page.getByRole("button", { name: "回去接着写" }).click();
+    await expect(notice(page)).toBeHidden();
+    await expect(box).toHaveValue("这一处请作者再看看");
+    await expect(box).toBeInViewport();
+
+    await close(page);
+    await page.getByRole("button", { name: "不要这些字，直接关" }).click();
+    await expect.poll(() => answers(page)).toEqual([false, false, true]);
+  });
+
+  test("点开了没写、没改的，不拦着", async ({ page }) => {
+    await open(page, [comment(0), suggestion(1)]);
+    await card(page, "第0条批注").click();
+    await press(page, "回复").click();
+    await card(page, "第1条建议").click();
+    await press(page, "改一改再接受").click();
+    await expect(rail(page).getByRole("textbox")).toHaveCount(2);
+    await close(page);
+    await expect.poll(() => answers(page)).toEqual([true]);
+    await expect(notice(page)).toBeHidden();
+  });
+
+  test("稿件也没存上的，两样一次说全", async ({ page }) => {
+    await open(page, [comment(0)]);
+    await press(page, "回复").click();
+    await rail(page)
+      .getByRole("textbox", { name: "回复内容" })
+      .fill("写到一半的回复");
+    await page.evaluate(() =>
+      window.marksService.hold("manuscript.commit_edit"),
+    );
+    await line(page, 3).click();
+    await page.keyboard.type("没存上的");
+    await close(page);
+    await expect(notice(page)).toContainText("1 段还没保存", { timeout: 8000 });
+    await expect(notice(page)).toContainText("写到一半的回复");
+    await expect(notice(page)).toContainText("另存的文件里没有它们");
+  });
+});
+
 test("回复写到一半，正文滚远再滚回来还在", async ({ page }) => {
   await open(page, [comment(1)]);
   await press(page, "回复").click();

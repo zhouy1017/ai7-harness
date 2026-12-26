@@ -718,6 +718,7 @@ export class Editor {
 
   #onKey(event: KeyboardEvent): boolean {
     const { key } = event;
+    // 两个都看：按着哪一个都不是在打字。是不是本平台的快捷键，另由 `withCommand` 认。
     const command = event.ctrlKey || event.metaKey;
     const { doc, selection } = this.#view.state;
     const { $from, $to, empty } = selection;

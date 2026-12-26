@@ -52,6 +52,17 @@ export function Legacy() {
       app.client.act({ name: "legacy.import", params: { folder: from } }),
     );
   };
+  const choose = async (): Promise<void> => {
+    try {
+      const picked = await app.host.pickFolder?.();
+      if (picked === undefined) return;
+      setFolder(picked);
+      // 看一看什么也不写，不用再点一次。
+      await preview(picked);
+    } catch (caught) {
+      app.fail(caught);
+    }
+  };
   // 从资源管理器复制来的路径带着引号。
   const typed = folder.trim().replace(/^"(.*)"$/, "$1");
   const known = found === "failed" ? undefined : found;
@@ -97,7 +108,7 @@ export function Legacy() {
         </div>
       )}
       {known && !known.found && !known.unfinished && (
-        <p>没有找到旧版的书稿。放在别处的话，在下面填它的位置。</p>
+        <p>没有找到旧版的书稿。放在别处的话，在下面选它的文件夹。</p>
       )}
       <form
         onSubmit={(event) => {
@@ -113,6 +124,9 @@ export function Legacy() {
             onInput={(event) => setFolder(event.currentTarget.value)}
           />
         </label>
+        <button type="button" disabled={off} onClick={() => void choose()}>
+          选文件夹
+        </button>
         <button type="submit" disabled={off || !typed}>
           看看这个文件夹
         </button>

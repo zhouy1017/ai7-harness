@@ -348,15 +348,38 @@ export class App {
         sessions.map((session) => session.settle(CLOSE_WAIT_MS)),
       );
       const left = this.#left;
-      await this.host.answerClose(left.length === 0);
-      if (left.length > 0) this.#askBeforeClosing(left);
+      const half = sessions.filter(({ halfWritten: { length } }) => length > 0);
+      const leaves = left.length === 0 && half.length === 0;
+      await this.host.answerClose(leaves);
+      if (left.length > 0) this.#askBeforeClosing(left, half);
+      else if (!leaves) this.#askAboutCards(half);
     } finally {
       this.#closing = false;
     }
   }
 
+  /** 稿件都存好了，只剩批注卡片里写到一半的。它们没有地方可存，只能写完或者不要。 */
+  #askAboutCards(half: Session[]): void {
+    const { current } = this;
+    const at = current && half.includes(current) ? current : half[0]!;
+    this.notice.set({
+      text: `${tellOfCards(half)}窗口先没有关，关了这些字就没了。`,
+      buttons: [
+        [
+          "回去接着写",
+          () => {
+            this.notice.set(undefined);
+            this.open(at.book.value, "manuscript");
+            at.resumeWriting();
+          },
+        ],
+        ["不要这些字，直接关", () => this.host.answerClose(true)],
+      ],
+    });
+  }
+
   /** 几本书的一次说全。另存了的、不要了的，都不用先存进服务，窗口总能关。 */
-  #askBeforeClosing(left: Session[]): void {
+  #askBeforeClosing(left: Session[], half: Session[]): void {
     const { current } = this;
     const at = current && left.includes(current) ? current : left[0]!;
     this.open(at.book.value, "manuscript");
@@ -367,8 +390,12 @@ export class App {
       }
       return true;
     };
+    const cards =
+      half.length > 0
+        ? `${tellOfCards(half)}另存的文件里没有它们，关了就没了。`
+        : "";
     this.notice.set({
-      text: `还有文字没有保存，窗口先没有关。${tellOf(left)}`,
+      text: `还有文字没有保存，窗口先没有关。${tellOf(left)}${cards}`,
       buttons: [
         [
           "另存后关闭",
@@ -405,4 +432,16 @@ function tellOf(sessions: readonly Session[]): string {
     return `《${title}》有 ${count} 段还没保存${which && `：${which}${more}`}。${safe}`;
   });
   return books.join("") || "没有还没保存的字。";
+}
+
+/** 每本书有几张批注卡片写到一半，写了些什么。 */
+function tellOfCards(sessions: readonly Session[]): string {
+  return sessions
+    .map(({ halfWritten: all, book }) => {
+      const begins = all.slice(0, 3).map((one) => `“${one.begins}”`);
+      const more = all.length > begins.length ? "等" : "";
+      const { title } = book.value.info;
+      return `《${title}》的批注里有 ${all.length} 处写到一半：${begins.join("、")}${more}。`;
+    })
+    .join("");
 }

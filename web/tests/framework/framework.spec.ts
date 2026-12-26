@@ -52,7 +52,8 @@ const caret = async (page: Page, index = 1) => {
     .evaluateAll((all, index) => {
       return all.slice(0, index).map((one) => one.textContent!.length + 2);
     }, index);
-  return from - 1 - before.reduce((sum, one) => sum + one, 0);
+  // 段落外面还包着一截，多占一格。
+  return from - 2 - before.reduce((sum, one) => sum + one, 0);
 };
 
 const compose = (cdp: CDPSession, text: string) =>

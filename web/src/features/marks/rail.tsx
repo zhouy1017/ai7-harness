@@ -5,6 +5,7 @@ import type { MarkKind } from "../../generated/MarkKind";
 import type { MarkOrigin } from "../../generated/MarkOrigin";
 import type { MarkState } from "../../generated/MarkState";
 import type { Session } from "../../pages/manuscript/session";
+import { withCommand } from "../../shell/keys";
 import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import { no, yes } from "./actions";
@@ -74,7 +75,8 @@ export function Rail({ session }: { session: Session }) {
     if (target.matches("input, textarea, select")) return;
     const key = event.key.toLowerCase();
     if (event.ctrlKey || event.metaKey) {
-      if (key !== "z" && key !== "y") return;
+      // 别的平台的修饰键不算，也不能当成单按的“接受”“拒绝”。
+      if (!withCommand(event) || (key !== "z" && key !== "y")) return;
       event.preventDefault();
       const redo = key === "y" || event.shiftKey;
       void session.history(redo ? "redo" : "undo");
