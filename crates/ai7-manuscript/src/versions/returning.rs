@@ -29,6 +29,7 @@ use serde_json::Value;
 use super::{
     order::{Arranging, Groups, Held, moved},
     places::{Places, Spot, When},
+    recorded,
     restore::{Change, Plan, What, basis, keep, made_at, open_restores, unchanged},
     reworded::{Reworded, Rewordings},
     settling::{self, Effect, Look, Settled, Settling},
@@ -673,6 +674,8 @@ impl Later {
         let mut marks = HashSet::new();
         let mut words = Vec::new();
         let mut places = None;
+        // 恢复以前的稿面上是哪几个字，那时留的一版记着。
+        let applied = recorded::applied(connection, done.kept)?.unwrap_or_default();
         let found = settling::marks(connection, manuscript, |mark, _| {
             touched.contains_key(&mark)
         })?;
@@ -693,20 +696,26 @@ impl Later {
                     Some("accepted") => own.flatten().unwrap_or(replacement),
                     _ => quote,
                 };
-                let earlier = decided.iter().filter(|one| one.when != When::After);
-                let mut was: Vec<_> = earlier
-                    .map(|one| one.applied.as_deref().unwrap_or(replacement))
-                    .collect();
-                // 旧库带来的没有写明用的是哪几个字，原文记的就是改后的字。
-                was.extend((Look(before).quote() != quote).then_some(Look(before).quote()));
-                was.push(replacement);
+                let was = match applied.get(mark) {
+                    Some(words) => vec![words.as_str()],
+                    // 没有记过的，看稿面上有的是哪一次用的。从恢复返回过的，可能还是更早一种改法。
+                    None => {
+                        let earlier = decided.iter().filter(|one| one.when != When::After);
+                        let mut was: Vec<_> = earlier
+                            .map(|one| one.applied.as_deref().unwrap_or(replacement))
+                            .collect();
+                        // 旧库带来的没有写明用的是哪几个字，原文记的就是改后的字。
+                        was.extend((Look(before).quote() != quote).then_some(Look(before).quote()));
+                        was.push(replacement);
+                        was
+                    }
+                };
                 let accepted = state == Some("accepted") && since.is_some();
                 if again || accepted {
                     if places.is_none() {
                         places = Some(settling::places(connection, manuscript, target, kept)?);
                     }
                     let places = places.as_ref().expect("刚算好");
-                    // 从恢复返回过的，稿面上可能还是更早一种改法，不能只看最后一次用的字。
                     let found = was
                         .iter()
                         .find_map(|was| Some((*was, written(kept, places, before, after, was)?)));

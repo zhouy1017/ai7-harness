@@ -18,8 +18,12 @@ use ai7_protocol::{
     error::{EditInvalid, EditStale, ErrorKind, NotFound, ServiceError},
     ids::{ManuscriptId, MarkId, ParagraphId, RestoreId, RoundId, VersionId},
     message::{Area, DataVersion},
-    ops::versions::{
-        ReadRestorePreview, ReadRestores, RestoreBasis, RestorePreview, RestoreVersion, Restored,
+    ops::{
+        marks::MarkState,
+        versions::{
+            ReadRestorePreview, ReadRestores, RestoreBasis, RestorePreview, RestoreVersion,
+            Restored,
+        },
     },
 };
 use ai7_store::{
@@ -286,6 +290,8 @@ fn plan(
         recorded: recorded.unwrap_or_default(),
         written: written.collect(),
         when: &when,
+        // 接受是在别的电脑上做的，没有时间可比：那一版没有记过标记的，说不清先后。
+        unknown: if since { When::After } else { When::SameSecond },
     };
     let marks = settling::settle_all(connection, manuscript, &places, Some(&target))?;
     Ok((Plan { now, then, marks }, current))
@@ -302,18 +308,24 @@ pub fn marks_once_restored(
 ) -> Result<Vec<MarkThen>, ServiceError> {
     book_of(connection, manuscript)?;
     let (plan, mut marks) = plan(connection, manuscript, version)?;
-    let kept = recorded::of(connection, version)?.unwrap_or_default();
+    if plan.now == plan.then {
+        return Ok(marks);
+    }
+    let written = recorded::applied(connection, version)?.unwrap_or_default();
     let mut changed: std::collections::HashMap<_, _> = plan
         .marks
         .iter()
         .filter_map(|one| Some((one.mark, one.then.as_ref()?)))
         .collect();
     for one in &mut marks {
-        let Some(then) = changed.remove(&one.mark) else {
-            continue;
-        };
-        let was = kept.get(&one.mark).and_then(|was| was.applied.clone());
-        one.turn(&Look(then), was)?;
+        if let Some(then) = changed.remove(&one.mark) {
+            one.turn(&Look(then))?;
+        }
+        if one.state != MarkState::Accepted {
+            one.applied = None;
+        } else if let Some(words) = written.get(&one.mark) {
+            one.applied = Some(words.clone());
+        }
     }
     Ok(marks)
 }
@@ -436,11 +448,15 @@ const SINCE: &str = "SELECT text_version FROM edits WHERE manuscript = ?1 ORDER 
 const RESTORED: &str = "SELECT text_version FROM restores
      WHERE manuscript = ?1 AND text_version > 0";
 
-/// 从现在往回，正文的每一版都查得到是怎么来的，最早到哪一版。
+/// 从现在往回，正文的每一版都查得到是怎么来的，最早到哪一版。查到 `until` 就够了，不再往前。
 ///
 /// 删过稿次、合并过备份的，操作日志清空了，到那里就断了。再往前的恢复不能返回：恢复以后拆过并过哪几段
 /// 查不到，会悄悄丢半段字。“恢复以前”那一版还在，仍可以恢复到它。
-fn known_from(connection: &Connection, manuscript: ManuscriptId) -> Result<i64, ServiceError> {
+pub(super) fn known_from(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    until: i64,
+) -> Result<i64, ServiceError> {
     let id = manuscript.to_string();
     let mut query = connection.prepare_cached(RESTORED).map_err(unreadable)?;
     let restored: std::collections::HashSet<i64> = query
@@ -450,7 +466,9 @@ fn known_from(connection: &Connection, manuscript: ManuscriptId) -> Result<i64, 
     let mut at = version(connection, None, Area::Text)?.0 as i64;
     let mut query = connection.prepare_cached(SINCE).map_err(unreadable)?;
     let mut rows = query.query([&id]).map_err(unreadable)?;
-    while let Some(row) = rows.next().map_err(unreadable)? {
+    while at > until
+        && let Some(row) = rows.next().map_err(unreadable)?
+    {
         let made: i64 = row.get(0).map_err(unreadable)?;
         while at > made && restored.contains(&at) {
             at -= 1;
@@ -484,12 +502,12 @@ pub(super) fn open_restores(
         };
         found.push((one, row.get::<_, i64>(3).map_err(unreadable)?));
     }
-    if found.is_empty() {
+    let Some(oldest) = found.iter().map(|(_, made)| *made).min() else {
         return Ok(Vec::new());
-    }
+    };
     // 版本号只在自己的库里作数。别的电脑带来的恢复，号多半落在这一段外面。
-    let known =
-        known_from(connection, manuscript)?..=version(connection, None, Area::Text)?.0 as i64;
+    let known = known_from(connection, manuscript, oldest)?
+        ..=version(connection, None, Area::Text)?.0 as i64;
     found.retain(|(_, made)| known.contains(made));
     Ok(found.into_iter().map(|(one, _)| one).collect())
 }

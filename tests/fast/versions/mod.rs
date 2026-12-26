@@ -4,6 +4,7 @@
 
 mod comparing;
 mod following;
+mod merged;
 mod random;
 mod recorded;
 mod recording;
@@ -12,7 +13,7 @@ mod restoring;
 mod returning;
 mod saving;
 
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
 use ai7_manuscript::{
     edit::{self, Edited},
@@ -28,10 +29,12 @@ use ai7_protocol::{
     ids::*,
     message::{Area, DataVersion},
     ops::{
+        backup::BackupScope,
         manuscript::{
             Anchor, Anchored, Chapter, CommitEdit, EditChange, EditHistory, EditKind, Half,
             NewParagraph, ReadEditHistory, TextChange, UndoEdit,
         },
+        restore::MergeSide,
         versions::{
             self as wire, ReadRestorePreview, ReadRestores, ReadReturnPreview, ReadVersions,
             RestorePreview, RestoreVersion, ReturnFromRestore, ReturnPreview, SaveVersion,
@@ -40,12 +43,18 @@ use ai7_protocol::{
     position::Position,
 };
 use ai7_store::{
+    backup::{self, IfDamaged, Scope},
     not_written,
-    queue::{Write, version},
+    queue::{DataDir, Write, version},
+    restore::Package,
+    shelf::Shelf,
 };
 use serde_json::Value;
 
-use crate::manuscript::Fixture;
+use crate::{
+    manuscript::Fixture,
+    restore::{WORK, go},
+};
 
 /// 一本书，照服务的样子写：正文、标记和账在同一次写入里。
 struct Book {
@@ -222,6 +231,35 @@ impl Book {
             Ok(id)
         })
         .unwrap()
+    }
+
+    /// 改写一条建议的改法，处置不动。
+    fn rewrite(&self, mark: MarkId, words: &str) {
+        let (manuscript, words) = (self.manuscript, words.to_owned());
+        self.write(move |write| {
+            let now = ai7_marks::get(write, mark)?;
+            let before = ai7_marks::snapshot(write, mark)?;
+            let edited = Edited::marks_only(write, manuscript, IntentId::random(), EditKind::Mark)?;
+            let change = ai7_marks::ChangeMarks {
+                manuscript,
+                base: version(write, None, Area::Marks)?,
+                changes: vec![MarkChange::Rewrite {
+                    mark,
+                    kind: now.kind,
+                    replacement: Some(words.clone()),
+                    body: now.body,
+                }],
+            };
+            ai7_marks::change(write, &change)?;
+            let step = edit::MarkStep {
+                mark,
+                paragraph: now.position.paragraph,
+                before,
+                after: ai7_marks::snapshot(write, mark)?,
+            };
+            edit::log(write, &edited, &[step])
+        })
+        .unwrap();
     }
 
     /// 处置一条。接受修改建议的，在同一次写入里改稿，和标记栏将来的做法一样。
@@ -511,6 +549,67 @@ impl Book {
         })
         .unwrap();
         id
+    }
+
+    /// 这台现在的整个库，打成一个包。
+    fn package(&self) -> std::path::PathBuf {
+        let to = ai7_tests::new_data_dir().join("包.zip");
+        let shelf = &self.fixture.shelf;
+        backup::write(shelf, Scope::Library, &to, IfDamaged::Stop, &mut |_| {
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        to
+    }
+
+    /// 另一台电脑：把这台现在的库整个恢复过去。
+    fn copy(&self) -> Self {
+        let path = ai7_tests::new_data_dir();
+        let shelf = Shelf::open(Arc::new(DataDir::lock(&path).unwrap()), |_| Ok(()));
+        let package = self.package();
+        let opened = Package::open(&shelf, &package, PackageId::random(), &mut go).unwrap();
+        let done = opened.restore(&shelf, BackupScope::Library, &mut go);
+        done.unwrap();
+        let there = Fixture {
+            path,
+            book: shelf.book(self.fixture.id),
+            shelf,
+            id: self.fixture.id,
+            manuscript: self.manuscript,
+        };
+        drop(opened);
+        Self::of(there).restarted()
+    }
+
+    /// 合并另一台的备份，两边都改过的照 `side` 选。
+    fn merged(self, other: &Self, side: MergeSide) -> Self {
+        let (shelf, package) = (&self.fixture.shelf, other.package());
+        let opened = Package::open(shelf, &package, PackageId::random(), &mut go).unwrap();
+        let seen = opened.preview_merge(shelf, &mut go).unwrap();
+        let done = opened.apply_merge(shelf, &seen, &[], Some(side), WORK, &mut go);
+        done.unwrap();
+        drop(opened);
+        self.restarted()
+    }
+
+    /// 换过整套以后，像服务重启那样重新打开。
+    fn restarted(self) -> Self {
+        let Fixture {
+            path,
+            shelf,
+            book,
+            id,
+            manuscript,
+        } = self.fixture;
+        drop((book, shelf));
+        let shelf = Shelf::open(Arc::new(DataDir::lock(&path).unwrap()), |_| Ok(()));
+        Self::of(Fixture {
+            path,
+            book: shelf.book(id),
+            shelf,
+            id,
+            manuscript,
+        })
     }
 
     /// 装作过了这么多秒：已经写下的处置、恢复、版本和稿次都往前挪。

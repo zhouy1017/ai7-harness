@@ -158,6 +158,8 @@ pub(super) struct Target<'a> {
     pub written: HashMap<MarkId, String>,
     /// 没有记着的，看处置在那一版以前还是以后。
     pub when: &'a dyn Fn(i64, i64) -> When,
+    /// 这台没有处置记录的接受，算在那一版以前还是以后。
+    pub unknown: When,
 }
 
 /// 没有记着的标记，一条一条对着换过的稿面过。
@@ -192,7 +194,8 @@ impl<'a> Settling<'a> {
 
     /// 这条标记以后是什么样子，算哪一种。不用变的是空的。
     ///
-    /// `decided` 是现在这个处置是什么时候定的，后定的在前，空的是没有处置过，或者说不清。
+    /// `decided` 是现在这个处置是什么时候定的，后定的在前，空的是没有处置过，或者说不清。恢复旧版时，稿面上是
+    /// 哪几个字已经知道，头一个就是；返回时不知道，看稿面上有的是哪一次的。
     pub(super) fn settle(
         &mut self,
         now: &Value,
@@ -274,7 +277,11 @@ impl<'a> Settling<'a> {
         insertion: &Insertion<'_>,
     ) -> Option<(Value, Effect)> {
         let around = self.places.around(last.paragraph)?;
-        let words = insertion.words(around, last);
+        let words = if self.returning {
+            insertion.words(around, last)
+        } else {
+            insertion.tried[0].0
+        };
         // 返回到的样子里可能是它用过的别的改法；恢复旧版碰巧有那几个字的，说明不了什么。
         let (when, others) = if self.returning {
             let others = insertion.tried.iter().map(|one| one.0);
@@ -477,7 +484,8 @@ fn undone(
                 let text = one.applied.as_deref().unwrap_or(replacement);
                 places.kin(last.paragraph).any(|near| near.had(text))
             };
-            let chosen = decided.iter().find(shown).unwrap_or(latest);
+            let shown = returning.then(|| decided.iter().find(shown)).flatten();
+            let chosen = shown.unwrap_or(latest);
             let own = chosen.applied.as_deref();
             let before = look.before();
             let (quote, text) = match &before {
@@ -588,6 +596,29 @@ pub(super) fn decided(
     rows.collect::<Result<_, _>>().map_err(unreadable)
 }
 
+/// 稿面上的 `words` 排到头一个，别的几次用的字跟在后面。处置记录里没有这样用过的（接受是跟着旧版恢复过来
+/// 的，在别的电脑上做的；或者改法后来改写过），也当作接受过一次，时间照 `unknown`。
+fn known_first(now: &Value, words: &str, mut decided: Vec<Decided>, unknown: When) -> Vec<Decided> {
+    let look = Look(now);
+    // 旧库带来的，稿面上是哪几个字写在原文里，不看处置用的字。
+    if !decided.is_empty() && look.before().is_some() {
+        return decided;
+    }
+    let replacement = look.text("replacement");
+    let same = |one: &Decided| one.applied.as_deref().or(replacement) == Some(words);
+    // 用同样的字接受过几次的，仍照先后。
+    decided.sort_by_key(|one| !same(one));
+    if !decided.first().is_some_and(same) {
+        let applied = Some(words.to_owned());
+        let one = Decided {
+            applied,
+            when: unknown,
+        };
+        decided.insert(0, one);
+    }
+    decided
+}
+
 /// 全部标记对着换过的稿面过一遍，要变的列出来。`target` 空的只挪位置，不动处置。
 pub(super) fn settle_all(
     connection: &Connection,
@@ -616,7 +647,13 @@ pub(super) fn settle_all(
         } else {
             let decided = match (Look(&now).text("state"), target) {
                 (None | Some("open"), _) | (_, None) => Vec::new(),
-                (Some(state), Some(target)) => decided(connection, mark, state, target.when)?,
+                (Some(state), Some(target)) => {
+                    let decided = decided(connection, mark, state, target.when)?;
+                    match target.written.get(&mark) {
+                        Some(words) => known_first(&now, words, decided, target.unknown),
+                        None => decided,
+                    }
+                }
             };
             settling.settle(&now, &decided)?
         };

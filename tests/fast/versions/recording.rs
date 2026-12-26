@@ -442,6 +442,74 @@ fn the_words_recorded_are_the_ones_on_the_page() {
     assert_eq!(applied(book.save("又恢复了")).as_deref(), Some("寒夜"));
 }
 
+/// 恢复退掉以后改写了改法，再返回：稿面上还是当初接受的那几个字，记下的也是。
+#[test]
+fn a_rewritten_suggestion_does_not_change_the_words_recorded() {
+    for (quote, first, own, page) in [
+        ("", "了", None, "他来了。走了。"),
+        ("走了", "离开", None, "他来。离开。"),
+        ("", "了", Some("到了"), "他来到了。走了。"),
+    ] {
+        let all = body(&["第一章", "他来。走了。"]);
+        let book = Book::new(&all);
+        let mark = match quote {
+            "" => book.mark_at(at(all[1].id, 2, 2), Some(first.into())),
+            quote => book.mark(all[1].id, quote, Some(first)),
+        };
+        let open = book.save("待处置");
+        book.decide(mark, State::Accepted, own).unwrap();
+        let applied = |version| book.records(version).remove(0).unwrap()[0]["applied"].clone();
+        let words = own.unwrap_or(first);
+        let restore = book.restore(open);
+        book.rewrite(mark, "到了岸边");
+        book.go_back(restore);
+        assert_eq!(book.everything().text(all[1].id), Some(page));
+        assert_eq!(applied(book.save("返回以后")), words);
+        // 再恢复一次，改上去的字照样认得出来，退得回去；拒绝以后再返回，也换得回原文。
+        let restore = book.restore(open);
+        assert_eq!(applied(book.kept(restore)), words);
+        let now = book.get(mark);
+        assert_eq!((now.state, now.placed), (State::Open, true));
+        assert_eq!(now.replacement.as_deref(), Some("到了岸边"));
+        book.decide(mark, State::Rejected, None).unwrap();
+        book.go_back(restore);
+        assert_eq!(book.everything().text(all[1].id), Some("他来。走了。"));
+    }
+}
+
+/// 删字的建议，一次照删、一次换成别的字，再恢复到没有记过标记的一版，记的是后一次用的：照删的，不因为那一段
+/// 别处有那几个字就认成它们；换成的字后来又改掉了的，也不认成照删。
+#[test]
+fn deleted_words_are_not_told_from_the_page() {
+    for (first, last, page) in [
+        (Some("离开"), None, "他来。。离开。"),
+        (None, Some("离开"), "他来。去远。离家。"),
+    ] {
+        let all = body(&["第一章", "他来。走了。离开。"]);
+        let book = Book::new(&all);
+        let text = || book.everything().text(all[1].id).unwrap().to_owned();
+        let mark = book.mark(all[1].id, "走了", Some(""));
+        let open = book.save("待处置");
+        book.decide(mark, State::Accepted, first).unwrap();
+        book.restore(open);
+        book.decide(mark, State::Accepted, last).unwrap();
+        if last.is_some() {
+            book.retype(all[1].id, "离开。离开", "去远。离家");
+        }
+        assert_eq!(text(), page);
+        let old = book.save("早先的程序存的");
+        book.forget(old);
+        book.retype(all[0].id, "第一章", "第一章 夜");
+        book.restore(old);
+        assert_eq!(
+            (text().as_str(), book.get(mark).state),
+            (page, State::Accepted)
+        );
+        let again = book.records(book.save("恢复以后")).remove(0).unwrap();
+        assert_eq!(again[0]["applied"], last.unwrap_or_default());
+    }
+}
+
 /// 正文已经和那一版不一样了，这时的标记不是那一版上的，不许补记进去。
 #[test]
 fn marks_are_not_recorded_on_another_text() {
