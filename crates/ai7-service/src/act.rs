@@ -17,7 +17,7 @@ use std::{
 
 use ai7_model::{http::Secret, vault::VaultError};
 use ai7_protocol::{
-    error::{Cancelled, ErrorKind, NotImplemented, ServiceError},
+    error::{Cancelled, ErrorKind, ServiceError},
     ids::{FileToken, RequestId},
     message::{FileAccess, Outcome},
     operation::{OperationKind, Progress},
@@ -401,11 +401,6 @@ async fn change(
             action.await
         } => done.map_err(vault_failed),
     }
-}
-
-/// 还没有做的操作。
-pub(crate) fn not_implemented() -> ServiceError {
-    ErrorKind::NotImplemented(NotImplemented::Stub).into()
 }
 
 fn cancelled() -> ServiceError {

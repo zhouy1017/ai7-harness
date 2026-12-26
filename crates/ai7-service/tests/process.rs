@@ -127,10 +127,23 @@ impl Service {
         self.child.wait().unwrap().code()
     }
 
-    /// 等它自己退出，返回退出码。
+    /// 等它自己退出，返回退出码。该退出却不退出的，两分钟后算失败，不一直挂着。
     fn wait(mut self) -> Option<i32> {
-        while self.next().is_some() {}
-        self.child.wait().unwrap().code()
+        let Self { child, output, .. } = &mut self;
+        let begun = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| std::io::copy(output, &mut std::io::sink()));
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    return status.code();
+                }
+                if begun.elapsed() > Duration::from_secs(120) {
+                    child.kill().unwrap();
+                    panic!("服务该退出却没有退出");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
     }
 
     /// 刚发的读已经开始了：后发的状态有了回音，再给它一点时间。
@@ -142,8 +155,7 @@ impl Service {
     /// 断开，等它自己退出，返回退出码。
     fn close(mut self) -> Option<i32> {
         drop(self.input.take());
-        while self.next().is_some() {}
-        self.child.wait().unwrap().code()
+        self.wait()
     }
 
     fn send(&mut self, message: ClientMessage) {
@@ -929,10 +941,16 @@ fn a_service_with_a_book_half_switched_leaves_to_be_started_again() {
     let id = service.restore(&to, scope);
     let mark = dir.join("switching");
     wait_until(|| mark.exists());
-    // 开着，别人不能改名，也不能删。
+    // 开着，别人不能改名，也不能删。标记刚写好时服务自己还没松手，打不开就再试。
     let held = [&mark, &book].map(|file| {
-        let mut open = OpenOptions::new();
-        open.read(true).share_mode(3).open(file).unwrap()
+        let begun = Instant::now();
+        loop {
+            match OpenOptions::new().read(true).share_mode(3).open(file) {
+                Ok(held) => break held,
+                Err(why) => assert!(begun.elapsed() < Duration::from_secs(5), "{why}"),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     });
     let done = service.outcome(id);
     drop(held);
