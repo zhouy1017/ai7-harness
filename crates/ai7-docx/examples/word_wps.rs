@@ -1,6 +1,7 @@
 //! 真 Word、WPS 往返的出稿和核对。
 //!
-//!   word_wps make <目录>                出两份待试的 Word：自拟稿 zini.docx、公开样书 yangshu.docx
+//!   word_wps make <目录>                出两份待试的 Word：自拟稿 zini.docx、公开样书 yangshu.docx，
+//!                                       另有几份对照稿和清单 drafts.tsv；目录里已有出稿就不覆盖
 //!   word_wps check <出稿> <返回的文件> [<出稿> <返回的文件>…]
 //!                                       一张表：逐项列出什么还在、什么变了、什么丢了
 //!   word_wps probe <文件>               补试文件：只报读出几段几条，不打印任何内容
@@ -240,7 +241,7 @@ impl Book {
 const PIXEL: [u8; 68] = [
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0,
     0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 252, 255, 31, 0, 3, 3, 2, 0,
-    239, 163, 69, 153, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    239, 162, 167, 91, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 
 const NAMESPACES: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
@@ -255,8 +256,8 @@ const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
 /// 要挪的那一段开头几个字。
 const MOVED: &str = "这一段要挪到后面";
 
-/// 自拟稿的底稿：标题、几段正文、一个脚注、一张图。
-fn own_draft() -> Outcome<Vec<u8>> {
+/// 自拟稿的底稿：标题、几段正文、几个脚注；要挪的那一段带不带脚注、带不带图由参数定。
+fn own_draft(footnote: bool, picture: bool) -> Outcome<Vec<u8>> {
     let run = |text: &str| format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
     let para = |inner: &str| format!("<w:p>{inner}</w:p>");
     let image = "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
@@ -272,10 +273,17 @@ fn own_draft() -> Outcome<Vec<u8>> {
             "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"{id}\"/></w:r>"
         )
     };
+    // 要挪的那一段带的东西；不带的时候包里也不留没人指的脚注和图。
+    let note_in_moved = if footnote {
+        reference(1)
+    } else {
+        String::new()
+    };
+    let image_in_moved = if picture { image } else { "" };
     let body = [
         "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>第一章　渡口</w:t></w:r></w:p>".to_string(),
         para(&run("清晨的渡口很安静，老船工把缆绳绕了三圈。")),
-        para(&[run(MOVED), run("，灯塔建于光绪年间"), reference(1), run("，塔下画着一张图"), image.to_string(), run("。")].concat()),
+        para(&[run(MOVED), run("，灯塔建于光绪年间"), note_in_moved, run("，塔下画着一张图"), image_in_moved.to_string(), run("。")].concat()),
         // 这一段的注比要挪的那一段多：导出时认作它留在原处、另一段挪了过去。
         para(&[run("潮水记得每一条船"), reference(2), run("，孩子们跑过来"), reference(3), run("问今天有没有鱼"), reference(4), run("。")].concat()),
         para(&run("傍晚船队回来，码头上又热闹了一阵。")),
@@ -293,7 +301,7 @@ fn own_draft() -> Outcome<Vec<u8>> {
         note(0, "continuationSeparator", "<w:continuationSeparator/>"),
     ]
     .into_iter()
-    .chain((1..=4).map(|id| format!("<w:footnote w:id=\"{id}\"><w:p><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteRef/></w:r>{}</w:p></w:footnote>", run("自拟的脚注。"))))
+    .chain((if footnote { 1 } else { 2 }..=4).map(|id| format!("<w:footnote w:id=\"{id}\"><w:p><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteRef/></w:r>{}</w:p></w:footnote>", run("自拟的脚注。"))))
     .collect::<Vec<_>>()
     .concat();
     let styles = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>\
@@ -302,10 +310,14 @@ fn own_draft() -> Outcome<Vec<u8>> {
     let declaration = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
     let part =
         |root: &str, inner: &str| format!("{declaration}<{root} {NAMESPACES}>{inner}</{root}>");
+    let png = match picture {
+        true => "<Default Extension=\"png\" ContentType=\"image/png\"/>",
+        false => "",
+    };
     let types = format!(
         "{declaration}<Types xmlns=\"{PACKAGE}/content-types\">\
          <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-         <Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/>\
+         <Default Extension=\"xml\" ContentType=\"application/xml\"/>{png}\
          <Override PartName=\"/word/document.xml\" ContentType=\"{WORD}.document.main+xml\"/>\
          <Override PartName=\"/word/styles.xml\" ContentType=\"{WORD}.styles+xml\"/>\
          <Override PartName=\"/word/footnotes.xml\" ContentType=\"{WORD}.footnotes+xml\"/></Types>"
@@ -318,7 +330,14 @@ fn own_draft() -> Outcome<Vec<u8>> {
     let relation = |id: &str, kind: &str, target: &str| {
         format!("<Relationship Id=\"{id}\" Type=\"{OFFICE}/{kind}\" Target=\"{target}\"/>")
     };
-    let files: [(&str, Vec<u8>); 7] = [
+    let mut inside = vec![
+        relation("rStyles", "styles", "styles.xml"),
+        relation("rNotes", "footnotes", "footnotes.xml"),
+    ];
+    if picture {
+        inside.push(relation("rImage", "image", "media/pixel.png"));
+    }
+    let mut files: Vec<(&str, Vec<u8>)> = vec![
         ("[Content_Types].xml", types.into_bytes()),
         (
             "_rels/.rels",
@@ -326,15 +345,7 @@ fn own_draft() -> Outcome<Vec<u8>> {
         ),
         (
             "word/_rels/document.xml.rels",
-            relations(
-                [
-                    relation("rStyles", "styles", "styles.xml"),
-                    relation("rNotes", "footnotes", "footnotes.xml"),
-                    relation("rImage", "image", "media/pixel.png"),
-                ]
-                .concat(),
-            )
-            .into_bytes(),
+            relations(inside.concat()).into_bytes(),
         ),
         (
             "word/document.xml",
@@ -345,8 +356,10 @@ fn own_draft() -> Outcome<Vec<u8>> {
             "word/footnotes.xml",
             part("w:footnotes", &footnotes).into_bytes(),
         ),
-        ("word/media/pixel.png", PIXEL.to_vec()),
     ];
+    if picture {
+        files.push(("word/media/pixel.png", PIXEL.to_vec()));
+    }
     zip_of(files.iter().map(|(name, bytes)| (*name, &bytes[..])))
 }
 
@@ -361,9 +374,9 @@ fn zip_of<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> Outcome<Vec<u
     Ok(zip.finish().map_err(failed)?.into_inner())
 }
 
-/// 自拟稿：建议、批注、回复、编辑直接改的字，再把带脚注和图的一段挪到最后。
-fn own_export() -> Outcome<Vec<u8>> {
-    let mut book = Book::open(own_draft()?)?;
+/// 自拟稿：建议、批注、回复、编辑直接改的字；`moved` 时再把要挪的那一段挪到最后。
+fn own_export(footnote: bool, picture: bool, moved: bool) -> Outcome<Vec<u8>> {
+    let mut book = Book::open(own_draft(footnote, picture)?)?;
     book.suggest("安静", "清静")?;
     book.comment(
         "老船工",
@@ -374,10 +387,12 @@ fn own_export() -> Outcome<Vec<u8>> {
     book.comment("光绪年间", "请核实年代。", &["作者回复：查过县志。"])?;
     book.comment("码头上又热闹", "请核实。", &[])?;
     book.edit("一阵", "好一阵")?;
-    let from = book.find(MOVED)?;
-    let moved = book.paragraphs.remove(from);
-    let to = book.find("傍晚船队")? + 1;
-    book.paragraphs.insert(to, moved);
+    if moved {
+        let from = book.find(MOVED)?;
+        let paragraph = book.paragraphs.remove(from);
+        let to = book.find("傍晚船队")? + 1;
+        book.paragraphs.insert(to, paragraph);
+    }
     book.export()
 }
 
@@ -404,14 +419,41 @@ fn sample_export() -> Outcome<Vec<u8>> {
 
 const SENT: [&str; 2] = ["zini.docx", "yangshu.docx"];
 
+/// 测试机上先一份份试打开的清单，按这个先后：文件名和它里头有什么。对照稿一份只比前面多一样东西。
+const DRAFTS: [(&str, &str); 7] = [
+    ("zini-a.docx", "自拟稿原件，没经过导出"),
+    ("zini-b.docx", "导出过，没有挪动段"),
+    ("zini-c.docx", "有挪动段，段里没有脚注和图"),
+    ("zini-d.docx", "挪动段只带脚注"),
+    ("zini-e.docx", "挪动段只带图片"),
+    (SENT[0], "挪动段带脚注和图"),
+    (SENT[1], "公开样书导出"),
+];
+const LIST: &str = "drafts.tsv";
+
 fn make(dir: &Path) -> Outcome<()> {
     fs::create_dir_all(dir).map_err(|error| format!("建不了出稿目录：{}", error.kind()))?;
-    for (name, bytes) in SENT.iter().zip([own_export()?, sample_export()?]) {
-        fs::write(dir.join(name), &bytes)
+    let mut names = DRAFTS.iter().map(|one| one.0).chain([LIST]);
+    if names.any(|name| dir.join(name).exists()) {
+        return Err("这个目录里已经有出稿，没有覆盖：批注编号每次都不一样，盖掉以后核对会全报成变了。下一步：换一个空目录。".into());
+    }
+    let files = [
+        own_draft(true, true)?,
+        own_export(true, true, false)?,
+        own_export(false, false, true)?,
+        own_export(true, false, true)?,
+        own_export(false, true, true)?,
+        own_export(true, true, true)?,
+        sample_export()?,
+    ];
+    let mut list = String::new();
+    for ((name, about), bytes) in DRAFTS.iter().zip(&files) {
+        fs::write(dir.join(name), bytes)
             .map_err(|error| format!("写不了 {name}：{}", error.kind()))?;
-        let found = Snapshot::read(&bytes)?;
+        let _ = writeln!(list, "{name}\t{about}");
+        let found = Snapshot::read(bytes)?;
         println!(
-            "{name}：批注 {}（其中回复 {}），修订 {}，脚注和尾注引用 {}，图片 {}",
+            "{name}（{about}）：批注 {}（其中回复 {}），修订 {}，脚注和尾注引用 {}，图片 {}",
             found.comments.len(),
             found
                 .comments
@@ -423,7 +465,7 @@ fn make(dir: &Path) -> Outcome<()> {
             found.images
         );
     }
-    Ok(())
+    fs::write(dir.join(LIST), list).map_err(|error| format!("写不了 {LIST}：{}", error.kind()))
 }
 
 // ---- 读一份 Word 里要核对的东西 ----
@@ -704,6 +746,8 @@ struct Snapshot {
     notes: usize,
     images: usize,
     export: Option<String>,
+    /// 正文、脚注、尾注里有字的段：在哪个部件，字是什么（删掉的和插入的都算）。
+    texts: Vec<(&'static str, String)>,
 }
 
 fn short(text: &str) -> String {
@@ -733,6 +777,9 @@ struct Walk {
     within: Option<(&'static str, String, String)>,
     last: Option<usize>,
     paragraph: String,
+    /// 正在读哪个部件，和这一段里的字（不含脚注号和图）。
+    part: &'static str,
+    typed: String,
     /// 整篇的字，记位置用。
     all: Vec<char>,
 }
@@ -776,6 +823,12 @@ impl Walk {
         });
     }
 
+    /// 段里打出来的字。
+    fn typed(&mut self, words: &str) {
+        self.typed.push_str(words);
+        self.say(words);
+    }
+
     fn comment(&mut self, el: &El) -> Option<&mut Comment> {
         let id = el.attr("w:id")?;
         self.found.comments.iter_mut().find(|one| one.id == id)
@@ -800,6 +853,7 @@ impl Walk {
             "w:p" => {
                 self.paragraph.clear();
                 self.last = None;
+                let around = std::mem::take(&mut self.typed);
                 self.all.push('¶');
                 let start = self.all.len();
                 el.kids.iter().for_each(|one| self.walk(one));
@@ -818,6 +872,10 @@ impl Walk {
                     self.formal("段落格式", change);
                 }
                 self.last = None;
+                let typed = std::mem::replace(&mut self.typed, around);
+                if !typed.is_empty() {
+                    self.found.texts.push((self.part, typed));
+                }
                 // 空段落不占位置：Word、WPS 常自己添一段、减一段。
                 if self.all.len() == start {
                     self.all.pop();
@@ -837,9 +895,9 @@ impl Walk {
                 el.kids.iter().for_each(|one| self.walk(one));
                 self.within = outer;
             }
-            "w:t" | "w:delText" => self.say(&el.text),
-            "w:tab" => self.say("\t"),
-            "w:br" | "w:cr" => self.say("\n"),
+            "w:t" | "w:delText" => self.typed(&el.text),
+            "w:tab" => self.typed("\t"),
+            "w:br" | "w:cr" => self.typed("\n"),
             "w:footnoteReference" | "w:endnoteReference" => {
                 self.found.notes += 1;
                 self.say("[注]");
@@ -921,9 +979,11 @@ impl Snapshot {
             }
         }
         let main = package.part("word/document.xml")?.ok_or("没有正文部件")?;
+        walk.part = "正文";
         walk.walk(&main);
-        for kind in ["footnotes", "endnotes"] {
+        for (kind, name) in [("footnotes", "脚注"), ("endnotes", "尾注")] {
             if let Some(part) = package.related(kind)? {
+                walk.part = name;
                 walk.open.clear();
                 walk.walk(&part);
             }
@@ -1103,8 +1163,73 @@ fn difference(one: &str, two: &str) -> String {
     format!("{}→{}", cut(one), cut(two))
 }
 
+/// `few` 的字按先后都在 `many` 里。
+fn within(few: &str, many: &str) -> bool {
+    let mut rest = many.chars();
+    few.chars().all(|one| rest.any(|two| two == one))
+}
+
+/// 两段字去掉一样的开头和结尾：一样的有几个字，中间各剩什么。
+fn middles(one: &str, two: &str) -> (usize, String, String) {
+    let (one, two): (Vec<char>, Vec<char>) = (one.chars().collect(), two.chars().collect());
+    let head = one.iter().zip(&two).take_while(|(a, b)| a == b).count();
+    let tails = one[head..].iter().rev().zip(two[head..].iter().rev());
+    let tail = tails.take_while(|(a, b)| a == b).count();
+    let cut = |all: &[char]| all[head..all.len() - tail].iter().collect();
+    (head + tail, cut(&one), cut(&two))
+}
+
+/// 逐段对字：先认一字不差的，剩下的认同一部件里头尾最像的一段。只多了字算变了，少了字算丢了。
+fn compare_texts(row: &mut Row, sent: &[(&str, String)], back: &[(&str, String)]) {
+    let mut used = vec![false; back.len()];
+    let mut exact = vec![false; sent.len()];
+    // 先认原位置上的：几段字一模一样时，报得出是哪一段出的事。
+    for same_place in [true, false] {
+        for (at, one) in sent.iter().enumerate() {
+            let free = (0..back.len()).find(|&two| {
+                !exact[at] && !used[two] && (two == at || !same_place) && *one == back[two]
+            });
+            if let Some(two) = free {
+                used[two] = true;
+                exact[at] = true;
+                row.kept += 1;
+            }
+        }
+    }
+    row.total = sent.len();
+    for (at, (part, text)) in sent.iter().enumerate() {
+        if exact[at] {
+            continue;
+        }
+        let nth = sent[..=at].iter().filter(|one| one.0 == *part).count();
+        let label = format!("{part}第{nth}段");
+        let near = (0..back.len())
+            .filter(|&two| !used[two] && back[two].0 == *part)
+            .map(|two| (middles(text, &back[two].1), two))
+            .filter(|(found, _)| found.0 > 0)
+            .max_by_key(|(found, two)| (found.0, std::cmp::Reverse(*two)));
+        let Some(((_, gone, came), two)) = near else {
+            row.lost.push(format!("{label}整段“{}”", short(text)));
+            continue;
+        };
+        used[two] = true;
+        if within(&gone, &came) {
+            // 多出来的字：中间剩下的里头去掉原来有的。
+            let mut old = gone.chars().peekable();
+            let added: String = came
+                .chars()
+                .filter(|one| old.next_if_eq(one).is_none())
+                .collect();
+            row.changed.push(format!("{label}多了“{}”", short(&added)));
+        } else {
+            row.lost
+                .push(format!("{label}丢了字 {}", difference(text, &back[two].1)));
+        }
+    }
+}
+
 fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
-    let mut rows: [Row; 11] = [
+    let mut rows: [Row; 12] = [
         "批注 w:id",
         "批注 paraId",
         "批注 durableId",
@@ -1116,6 +1241,7 @@ fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
         "脚注和尾注引用",
         "图片",
         "导出号",
+        "正文和脚注的字",
     ]
     .map(Row::new);
     let [
@@ -1130,6 +1256,7 @@ fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
         notes,
         images,
         export,
+        texts,
     ] = &mut rows;
     // 返回文件里出稿时没有的署名可能是试的人的账号名，不打印。
     let known: HashSet<&str> = sent
@@ -1283,6 +1410,7 @@ fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
     if let Some(before) = &sent.export {
         export.one("", before, back.export.as_deref());
     }
+    compare_texts(texts, &sent.texts, &back.texts);
     let paired: HashSet<usize> = pairs.iter().flatten().copied().collect();
     let new_comments = back.comments.iter().enumerate();
     let new_comments = new_comments
@@ -1549,7 +1677,8 @@ fn self_test_changes(bytes: &[u8], sent: &Snapshot) -> Outcome<()> {
     expect(&report, "整条批注删掉", &off, (0, 0));
 
     let (report, shown) = one(BODY, &|text| Some(text.replace(">清静<", ">寂静<")))?;
-    expect(&report, "修订改字", &[("修订", 1, 0)], (0, 0));
+    let off = [("修订", 1, 0), ("正文和脚注的字", 0, 1)];
+    expect(&report, "修订改字", &off, (0, 0));
     assert!(shown.contains("“清静”→“寂静”"), "{shown}");
 
     let (report, shown) = one(BODY, &|text| {
@@ -1559,7 +1688,8 @@ fn self_test_changes(bytes: &[u8], sent: &Snapshot) -> Outcome<()> {
     assert!(shown.contains("T09:00:00Z"), "{shown}");
 
     let (report, shown) = one(BODY, &|text| Some(text.replace(">老船工<", ">老船<")))?;
-    expect(&report, "圈着的字变短", &[("批注锚点", 2, 0)], (0, 0));
+    let off = [("批注锚点", 2, 0), ("正文和脚注的字", 0, 1)];
+    expect(&report, "圈着的字变短", &off, (0, 0));
     assert!(shown.contains("圈着“老船”"), "{shown}");
 
     let (report, shown) = one(BODY, &|text| {
@@ -1623,7 +1753,8 @@ fn self_test_changes(bytes: &[u8], sent: &Snapshot) -> Outcome<()> {
         Some(text)
     })?;
     let (report, shown) = against(changed)?;
-    expect(&report, "改一处再存", &[], (1, 1));
+    expect(&report, "改一处再存", &[("正文和脚注的字", 1, 0)], (1, 1));
+    assert!(shown.contains("正文第2段多了“（试改）”"), "{shown}");
     for words in ["另一个署名：试回复", "插入（另一个署名）“（试改）”"] {
         assert!(shown.contains(words), "{shown}");
     }
@@ -1633,7 +1764,7 @@ fn self_test_changes(bytes: &[u8], sent: &Snapshot) -> Outcome<()> {
     let (report, _) = one(BODY, &|text| {
         Some(text.replace("三圈。<", "三圈。（试改）<"))
     })?;
-    expect(&report, "段末直接打字", &[], (0, 0));
+    expect(&report, "段末直接打字", &[("正文和脚注的字", 1, 0)], (0, 0));
 
     // 两条批注从新位置的“光绪年间”搬到原位置已删掉的那一份，圈着的字一样。
     let moved = [starts("请核实年代"), starts("作者回复：查过")].map(|one| one.id.clone());
@@ -1678,11 +1809,172 @@ fn self_test_changes(bytes: &[u8], sent: &Snapshot) -> Outcome<()> {
             1,
         ))
     })?;
-    expect(&report, "修订挪了地方", &[("修订", 1, 0)], (0, 0));
+    // “好”搬走的那一段丢了字，搬到的那一段多了字。
+    let off = [("修订", 1, 0), ("正文和脚注的字", 1, 1)];
+    expect(&report, "修订挪了地方", &off, (0, 0));
     assert!(
         shown.contains("位置") && shown.contains("三圈。"),
         "{shown}"
     );
+
+    // 只搬走批注的引用标记：起止和圈着的字都没动。
+    let reference = format!("<w:r><w:commentReference w:id=\"{}\"/></w:r>", kept.id);
+    let (report, _) = one(BODY, &|text| {
+        let out = text.replacen(&reference, "", 1);
+        Some(out.replacen(
+            "把缆绳绕了三圈。</w:t></w:r>",
+            &format!("把缆绳绕了三圈。</w:t></w:r>{reference}"),
+            1,
+        ))
+    })?;
+    expect(&report, "引用标记搬走", &[("批注锚点", 1, 0)], (0, 0));
+
+    // 删掉一条回复，连它的标记。
+    let answer = &starts("作者回复：两处").id;
+    let changed = tamper(bytes, COMMENTS, |text| {
+        let from = format!("<w:comment w:id=\"{answer}\"");
+        Some(cut(text, &from, "</w:comment>").0)
+    })?;
+    let changed = tamper(&changed, BODY, |text| {
+        let mut out = text.to_string();
+        for marker in [
+            format!("<w:commentRangeStart w:id=\"{answer}\"/>"),
+            format!("<w:commentRangeEnd w:id=\"{answer}\"/>"),
+            format!("<w:r><w:commentReference w:id=\"{answer}\"/></w:r>"),
+        ] {
+            out = out.replace(&marker, "");
+        }
+        Some(out)
+    })?;
+    let (report, shown) = against(changed)?;
+    let off = [
+        "批注 w:id",
+        "批注 paraId",
+        "批注 durableId",
+        "批注短号",
+        "批注署名和文字",
+        "批注锚点",
+        "回复关系",
+    ]
+    .map(|name| (name, 0, 1));
+    expect(&report, "删掉一条回复", &off, (0, 0));
+    assert!(shown.contains("整条不见了"), "{shown}");
+
+    // 段落标记上的修订去掉一处。
+    let (report, shown) = one(BODY, &|text| {
+        let from = "<w:pPr><w:rPr><w:del ";
+        let start = text.find(from).expect("自测找不到段落标记的修订");
+        let mark = start + "<w:pPr><w:rPr>".len();
+        let end = mark + text[mark..].find("/>").expect("自测找不到结尾") + "/>".len();
+        Some([&text[..mark], &text[end..]].concat())
+    })?;
+    expect(&report, "段落标记的修订去掉", &[("修订", 0, 1)], (0, 0));
+    assert!(shown.contains("段落标记删除"), "{shown}");
+
+    let (report, shown) = one(BODY, &|text| {
+        let (_, whole) = cut(text, "<w:ins w:id=\"9\" ", "</w:ins>");
+        let moved = whole
+            .replace("<w:ins ", "<w:moveTo ")
+            .replace("</w:ins>", "</w:moveTo>");
+        Some(text.replace(&whole, &moved))
+    })?;
+    expect(&report, "插入改成移动", &[("修订", 1, 0)], (0, 0));
+    assert!(shown.contains("种类→移来"), "{shown}");
+
+    let export = sent.export.as_deref().unwrap_or_default();
+    let (report, _) = one("docProps/custom.xml", &|text| {
+        Some(text.replace(export, "0000"))
+    })?;
+    expect(&report, "导出号改值", &[("导出号", 1, 0)], (0, 0));
+
+    // 脚注号和图各多出一处。
+    for (row, from, to) in [
+        (
+            "脚注和尾注引用",
+            "<w:footnoteReference w:id=\"2\"/>",
+            "</w:r>",
+        ),
+        ("图片", "<w:drawing>", "</w:drawing>"),
+    ] {
+        let (report, _) = one(BODY, &|text| {
+            let (_, whole) = cut(text, from, if from == "<w:drawing>" { to } else { from });
+            Some(text.replacen(&whole, &whole.repeat(2), 1))
+        })?;
+        assert_eq!(
+            report.row(row).changed,
+            ["多了 1 处"],
+            "{}",
+            report.lines("试")
+        );
+        let words = report.row("正文和脚注的字");
+        assert_eq!(words.kept, words.total, "{}", report.lines("试"));
+    }
+
+    let (report, shown) = one("word/footnotes.xml", &|text| {
+        Some(text.replacen("自拟的脚注。", "自拟脚注。", 1))
+    })?;
+    expect(&report, "脚注丢字", &[("正文和脚注的字", 0, 1)], (0, 0));
+    assert!(shown.contains("脚注第1段丢了字"), "{shown}");
+
+    let (report, shown) = one(BODY, &|text| {
+        Some(text.replace("<w:t>第一章　渡口</w:t>", ""))
+    })?;
+    expect(&report, "整段字没了", &[("正文和脚注的字", 0, 1)], (0, 0));
+    assert!(shown.contains("正文第1段整段“第一章"), "{shown}");
+    Ok(())
+}
+
+/// 图里每一块的校验码都要对：错一个，Word 可能整份打不开。
+fn check_pixel() {
+    let mut rest = &PIXEL[8..];
+    while !rest.is_empty() {
+        let length = u32::from_be_bytes(rest[..4].try_into().expect("四个字节")) as usize;
+        let mut crc = !0u32;
+        for byte in &rest[4..8 + length] {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        assert_eq!(
+            (!crc).to_be_bytes(),
+            rest[8 + length..12 + length],
+            "PNG 校验码"
+        );
+        rest = &rest[12 + length..];
+    }
+}
+
+/// 对照稿一份只比前面多一样东西。
+fn check_drafts(dir: &Path) -> Outcome<()> {
+    // 名字、有没有挪动段、挪动段带几个脚注号和几张图。
+    for (name, moved, note, picture) in [
+        ("zini-b.docx", false, false, false),
+        ("zini-c.docx", true, false, false),
+        ("zini-d.docx", true, true, false),
+        ("zini-e.docx", true, false, true),
+        (SENT[0], true, true, true),
+    ] {
+        let found = Snapshot::read(&read(&dir.join(name))?)?;
+        for kind in ["删除", "插入"] {
+            let segment = found
+                .revisions
+                .iter()
+                .filter(|one| one.kind == kind && one.text.contains(MOVED))
+                .map(|one| (one.text.contains("[注]"), one.text.contains("[图]")))
+                .collect::<Vec<_>>();
+            match moved {
+                true => assert_eq!(segment, [(note, picture)], "{name} {kind}"),
+                false => assert!(segment.is_empty(), "{name} 不该有挪动段"),
+            }
+        }
+        assert!(!found.comments.is_empty(), "{name}");
+    }
+    let raw = Snapshot::read(&read(&dir.join("zini-a.docx"))?)?;
+    assert!(raw.comments.is_empty() && raw.revisions.is_empty() && raw.export.is_none());
+    let list = String::from_utf8(read(&dir.join(LIST))?).map_err(|_| "清单不是文字")?;
+    assert_eq!(list.lines().count(), DRAFTS.len());
+    assert!(DRAFTS.iter().all(|one| dir.join(one.0).is_file()));
     Ok(())
 }
 
@@ -1690,6 +1982,12 @@ fn self_test() -> Outcome<()> {
     let base = std::env::var_os("AI7_DATA_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let dir = base.join(format!("word-wps-{}", std::process::id()));
     make(&dir)?;
+    let before = read(&dir.join(SENT[0]))?;
+    let again = make(&dir).expect_err("已有出稿要拒绝覆盖");
+    assert!(again.contains("没有覆盖") && !again.contains(&*dir.to_string_lossy()));
+    assert_eq!(read(&dir.join(SENT[0]))?, before);
+    check_drafts(&dir)?;
+    check_pixel();
     for name in SENT {
         let bytes = read(&dir.join(name))?;
         let found = Snapshot::read(&bytes)?;
@@ -1821,7 +2119,7 @@ fn self_test() -> Outcome<()> {
     self_test_changes(&bytes, &sent)?;
 
     // 补试的读法：数得出引文，不打印内容。
-    let cited = tamper(&own_draft()?, "word/document.xml", |text| {
+    let cited = tamper(&own_draft(true, true)?, "word/document.xml", |text| {
         Some(text.replace("</w:body>", "<w:sdt><w:sdtPr><w:tag w:val=\"MENDELEY_CITATION_v3\"/></w:sdtPr><w:sdtContent/></w:sdt><w:p><w:r><w:instrText>ADDIN CSL_</w:instrText></w:r><w:r><w:instrText>CITATION {}</w:instrText></w:r></w:p></w:body>"))
     })?;
     assert_eq!(citations(&cited)?, (1, 1));

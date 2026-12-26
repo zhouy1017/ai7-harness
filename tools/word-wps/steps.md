@@ -6,22 +6,50 @@
 
     python tools/word-wps/run.py make --out <空目录>
 
-得到 `zini.docx`（自拟稿）、`yangshu.docx`（公开样书 sample1）、`drive.ps1`、本说明和核对程序 `word_wps.exe`。把整个目录拷到测试机的新目录。
+得到 `zini.docx`（自拟稿）、`yangshu.docx`（公开样书 sample1）、对照稿、清单 `drafts.tsv`、`drive.ps1`、本说明和核对程序 `word_wps.exe`。把整个目录拷到测试机的新目录。
+
+目录里已经有出稿时 `make` 不覆盖：批注编号每次都不一样，盖掉以后核对会全报成变了。要重出就换一个空目录。
+
+对照稿一份只比前面多一样东西，用来认出是哪样东西打不开：
+
+| 文件 | 里头有什么 |
+|---|---|
+| `zini-a.docx` | 自拟稿原件，没经过导出 |
+| `zini-b.docx` | 导出过，没有挪动段 |
+| `zini-c.docx` | 有挪动段，段里没有脚注和图 |
+| `zini-d.docx` | 挪动段只带脚注 |
+| `zini-e.docx` | 挪动段只带图片 |
+| `zini.docx` | 挪动段带脚注和图 |
+| `yangshu.docx` | 公开样书导出 |
 
 ## 2. 开、改、存（测试机）
+
+### 先建标记文件（只做一次）
+
+`drive.ps1` 要在自己所在的目录里找到 `test-machine.txt`，内容是这台机器的名字，才会启动 Word 或 WPS。**只在确认这是测试机以后**，在出稿目录里手工执行：
+
+    Set-Content -Encoding utf8 test-machine.txt $env:COMPUTERNAME
+
+出稿工具不生成这个文件。开发机上不许建，代理也不许替人建。没有它、或里面写的是别的机器名，脚本不启动任何程序，退出码非 0。
+
+### 跑
 
 先确认 Word、WPS 里没有开着的文档。
 
     powershell -ExecutionPolicy Bypass -File drive.ps1 -TestMachine -App word
     powershell -ExecutionPolicy Bypass -File drive.ps1 -TestMachine -App wps
 
-脚本记下版本号，对两份出稿各做“只存”和“改一处再存”，结果在 `returned/`。把它打印的话一起带回。
+脚本记下版本号，先把清单里每一份只打开、不存、关掉，逐份说打得开还是打不开和软件的原话（记在 `returned/opens.<软件>.txt`）；打得开的 `zini.docx`、`yangshu.docx` 再各做“只存”和“改一处再存”，结果在 `returned/`。把它打印的话一起带回。有一份没做成，退出码非 0。
+
+重跑时，上一次同名的结果（手工做的也算）先挪到 `returned/previous/`，不会被当成这一次的。
 
 用程序驱动 Word、WPS 这部分还没有在真机上跑过。脚本说“叫不起”“没做成”“要人点”时，照下面手工做。
 
 ### 手工做法（Word 和 WPS 各一遍）
 
 文件名里的 `<软件>` 写 `word` 或 `wps`。
+
+脚本叫不起软件时，清单里的每一份也要手工只打开一遍（不存），记下打得开打不开和原话。
 
 1. 把出稿拷成 `returned/<名字>.<软件>.open.docx`，打开。出现“发现无法读取的内容”“是否修复”这类提示，记下原话，这一份记为打不开。
 2. 什么都不改，在正文里敲一个空格再删掉，保存，关闭。
@@ -32,7 +60,7 @@
 
 ### 只能人看的（记“是 / 否”）
 
-打开两份出稿时各看一遍，程序查不了。
+打开 `zini.docx`、`yangshu.docx` 时各看一遍，程序查不了。
 
 | 看什么 | Word | WPS |
 |---|---|---|
@@ -48,7 +76,15 @@
 
     python tools/word-wps/run.py check --out <出稿目录>
 
-一张表，另存为 `result.md`。没拿回来的列为“未测”。
+一张核对表加一张“哪份打得开”的表，另存为 `result.md`。没拿回来的列为“未测”。
+
+“改一处再存”那两份里，下面这些是照第 2 节改出来的，属于预期：
+
+- “多出来的批注”1 条（回复“试回复”；程序加不了、又没有人点时是 0 条）；
+- “多出来的修订”1 条（插入“（试改）”）；
+- “正文和脚注的字”变了 1 段（多了“（试改）”）。
+
+超出这些的，以及“只存”那两份里任何一处变了、丢了、多出来的，都要看。“正文和脚注的字”逐段对照，丢了字会写明是哪一段。
 
 ## 4. 补试文件
 
@@ -67,7 +103,7 @@
 | 确认是 WPS 存出来的（文件属性里的程序名称） | 是 / 否 |
 | `probe` | 能不能读；各项数目 |
 | 用 WPS 打开，数批注和修订 | 和 `probe` 的数目差多少 |
-| `drive.ps1 -TestMachine -App wps -File <文件> -To <新目录>`，再 `probe` 新存的那份 | 和存之前差多少 |
+| `powershell -ExecutionPolicy Bypass -File drive.ps1 -TestMachine -App wps -File <文件> -To <新目录>`，再 `.\word_wps.exe probe <新目录>\wps.doc` | 和存之前差多少 |
 
 现有的文件里没有时，可以用 WPS 把 `zini.docx` 另存为“Word 97-2003（.doc）”当作这一类，记明是这样来的。
 
@@ -87,4 +123,5 @@
 |---|---|
 | `probe` | “Mendeley 引文域”“Mendeley 引文内容控件”各几条 |
 | Word 打开，Mendeley 插件认不认得引文 | 认 / 不认 / 没装插件 |
-| 对 Word、WPS 各跑 `drive.ps1 ... -File <文件> -To <新目录>`，再 `probe` 新存的 | 引文条数有没有少 |
+| `powershell -ExecutionPolicy Bypass -File drive.ps1 -TestMachine -App word -File <文件> -To <新目录>`，再 `.\word_wps.exe probe <新目录>\word.docx` | 引文条数有没有少 |
+| `powershell -ExecutionPolicy Bypass -File drive.ps1 -TestMachine -App wps -File <文件> -To <新目录>`，再 `.\word_wps.exe probe <新目录>\wps.docx` | 引文条数有没有少 |
