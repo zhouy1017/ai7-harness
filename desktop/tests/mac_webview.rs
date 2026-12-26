@@ -50,6 +50,7 @@ mod mac {
         the_system_never_rewrites_text();
         the_page_cannot_reach_the_network(here, &dir);
         only_our_menu_and_only_where_text_can_be_edited(here);
+        the_print_button_goes_through_the_shell(here);
         services_get_nothing(here);
         quitting_asks_first(here, &app);
         // 网页内核另有进程，收尾时还会往里写缓存，正删着又多出文件来。多试几次。
@@ -240,6 +241,41 @@ mod mac {
         turn(Duration::from_millis(300));
         assert_eq!(shown.load(Ordering::Relaxed), 2, "只该在能写字的两处弹");
         passed("系统的右键菜单不出来，只在能写字的地方弹自己的");
+    }
+
+    /// 界面库把 `print` 换成它自己的，那一个会把页边距设成零。点页面上的“打印”要走壳的。
+    fn the_print_button_goes_through_the_shell(here: MainThreadMarker) {
+        let webview = webview(here, None);
+        let theirs = "window.theirs = 0; window.print = () => { window.theirs += 1; };";
+        for script in [OWN_PRINT, theirs] {
+            let script = unsafe {
+                WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                    WKUserScript::alloc(here),
+                    &NSString::from_str(script),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    true,
+                )
+            };
+            unsafe {
+                webview
+                    .configuration()
+                    .userContentController()
+                    .addUserScript(&script);
+            }
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        when_asked(&webview, "print", move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        let page = "<body><script>addEventListener('load', () => print())</script>";
+        unsafe {
+            webview.loadHTMLString_baseURL(&NSString::from_str(page), None);
+        }
+        turn_until("页面叫壳去打印", || {
+            asked.load(Ordering::Relaxed) == 1
+        });
+        passed("页面上的“打印”由壳去打，不用界面库自带的");
     }
 
     fn services_get_nothing(here: MainThreadMarker) {

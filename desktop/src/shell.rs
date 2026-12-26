@@ -1,6 +1,7 @@
 //! 看护服务，替页面和它说话。不认识窗口，所以测试里不开窗口也能用。
 
 use std::{
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -9,9 +10,10 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{ErrorKind, FrameMalformed, ServiceError, ServiceStopped},
+    error::{ErrorKind, FrameMalformed, NotFound, ServiceError, ServiceStopped},
     frame::FrameDecoder,
-    message::ClientMessage,
+    ids::FileToken,
+    message::{ClientMessage, FileAccess, FileGrant},
 };
 
 pub use crate::service::{Launch, Sink};
@@ -131,6 +133,25 @@ impl Shell {
         let current = self.current.lock().unwrap().clone();
         if current.is_some_and(|service| service.forward(message)) {
             Ok(())
+        } else {
+            Err(not_connected())
+        }
+    }
+
+    /// 编辑选了这个文件：编一个令牌告诉服务，页面拿着令牌去用它。
+    ///
+    /// 令牌只有这个服务进程认得。服务重启过，页面会得到“找不到这个文件”，再选一次。
+    pub fn grant(&self, path: &Path, access: FileAccess) -> Result<FileGrant, ServiceError> {
+        // 名字里有读不出的字，帧里写不下，服务也就打不开它。
+        let path = path.to_str().ok_or(ErrorKind::NotFound(NotFound::File))?;
+        let grant = FileGrant {
+            token: FileToken::random(),
+            path: path.into(),
+            access,
+        };
+        let current = self.current.lock().unwrap().clone();
+        if current.is_some_and(|service| service.grant(grant.clone())) {
+            Ok(grant)
         } else {
             Err(not_connected())
         }

@@ -16,7 +16,10 @@ use ai7_protocol::{
     frame::{FrameDecoder, encode},
     handshake::{Heartbeat, Hello, LastExit, LastWork, Welcome},
     ids::RequestId,
-    message::{Call, ClientMessage, EventBody, Outcome, ServerMessage, ServiceResponse},
+    message::{
+        Call, ClientMessage, EventBody, FileGrant, Outcome, OwnMessage, ServerMessage,
+        ServiceResponse,
+    },
     operation::OperationStatus,
     write::{Interruption, WriteProgress, interrupted_act, interrupted_write},
 };
@@ -238,8 +241,18 @@ impl Service {
                 wanted: true,
             });
         }
-        link.tell(message);
+        link.tell(encode(&message));
         true
+    }
+
+    /// 告诉服务编辑选了哪个文件。没连上时返回 `false`，那个令牌就没有用。
+    pub(crate) fn grant(&self, grant: FileGrant) -> bool {
+        let link = self.link.lock().unwrap();
+        let ready = matches!(*self.phase.borrow(), Phase::Ready);
+        if ready {
+            link.tell(encode(&OwnMessage::File(grant)));
+        }
+        ready
     }
 
     /// 请它收尾退出，过了时限就结束它。
@@ -252,7 +265,7 @@ impl Service {
     }
 
     fn tell(&self, message: ClientMessage) {
-        self.link.lock().unwrap().tell(message);
+        self.link.lock().unwrap().tell(encode(&message));
     }
 
     async fn watch_over(self: Arc<Self>, mut child: Child, stdout: ChildStdout, limits: Limits) {
@@ -378,9 +391,9 @@ impl Service {
 }
 
 impl Link {
-    fn tell(&self, message: ClientMessage) {
+    fn tell(&self, frame: Result<Vec<u8>, ServiceError>) {
         if let Some(to_service) = &self.to_service
-            && let Ok(frame) = encode(&message)
+            && let Ok(frame) = frame
         {
             let _ = to_service.send(frame);
         }

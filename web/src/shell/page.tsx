@@ -215,7 +215,10 @@ function Pages() {
   return (
     <>
       {visited.map((one) => (
-        <ShownContext.Provider key={keyOf(one)} value={keyOf(one) === key}>
+        <ShownContext.Provider
+          key={`${keyOf(one)} ${"turn" in one ? one.turn : ""}`}
+          value={keyOf(one) === key}
+        >
           <div class="ai7-page" hidden={keyOf(one) !== key}>
             <Content route={one} />
           </div>

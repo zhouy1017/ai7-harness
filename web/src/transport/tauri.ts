@@ -1,14 +1,15 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { type Host, type Picked, toFailure } from "./host";
+import { type Dropped, type Host, type Picked, toFailure } from "./host";
 
-/** 壳的命令，见 `desktop/src/app.rs`。`pick_file` 和 `pick_save` 壳那边还没有做，由 T-207 加上。 */
+/** 壳的命令，见 `desktop/src/app.rs`。 */
 export const tauriHost: Host = {
-  connect(onFrame, onCloseAsked) {
+  connect(onFrame, onCloseAsked, onDropped) {
     const frames = new Channel<ArrayBuffer>((frame) =>
       onFrame(new Uint8Array(frame)),
     );
     const closeAsked = new Channel<null>(onCloseAsked);
-    return call("connect", { frames, closeAsked });
+    const dropped = new Channel<Dropped>(onDropped);
+    return call("connect", { frames, closeAsked, dropped });
   },
   send: (frame) => call("send", frame),
   saveCopy: (name, text) => call("save_copy", { name, text }),
@@ -17,6 +18,8 @@ export const tauriHost: Host = {
     (await call<Picked | null>("pick_file", { kind })) ?? undefined,
   pickSave: async (kind, name) =>
     (await call<Picked | null>("pick_save", { kind, name })) ?? undefined,
+  pickFolder: async () =>
+    (await call<string | null>("pick_folder", {})) ?? undefined,
   answerClose: (close) => call("answer_close", { close }),
 };
 

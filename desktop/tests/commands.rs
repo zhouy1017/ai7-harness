@@ -18,10 +18,18 @@ use tauri::{
     webview::InvokeRequest,
 };
 
-const COMMANDS: [&str; 4] = ["answer_close", "connect", "save_copy", "send"];
+const COMMANDS: [&str; 7] = [
+    "answer_close",
+    "connect",
+    "pick_file",
+    "pick_folder",
+    "pick_save",
+    "save_copy",
+    "send",
+];
 
 #[test]
-fn the_page_can_call_four_commands_and_nothing_else() {
+fn the_page_can_call_the_listed_commands_and_nothing_else() {
     let capability = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/main.json");
     let capability: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(capability).unwrap()).unwrap();
@@ -75,11 +83,27 @@ fn a_frame_reaches_the_shell_and_gets_a_typed_error() {
 fn a_missing_service_reaches_the_page_as_a_typed_error() {
     let (window, dir) = window();
     // 参数的写法和 `web/src/transport/tauri.ts` 发来的一样。
-    let channels = serde_json::json!({ "frames": "__CHANNEL__:1", "closeAsked": "__CHANNEL__:2" });
+    let channels = serde_json::json!({
+        "frames": "__CHANNEL__:1", "closeAsked": "__CHANNEL__:2", "dropped": "__CHANNEL__:3"
+    });
     let error = call(&window, "connect", InvokeBody::Json(channels)).unwrap_err();
     assert_eq!(error["code"], "SERVICE_STOPPED");
     assert_eq!(error["reason"]["kind"], "cannot_start");
     assert_eq!(error["next"], "save_copy");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 页面只能说要哪一类文件，类别由壳认；认不得的不开对话框。
+#[test]
+fn the_page_may_only_ask_for_known_kinds_of_files() {
+    let (window, dir) = window();
+    for (command, body) in [
+        ("pick_file", serde_json::json!({ "kind": "exe" })),
+        ("pick_save", serde_json::json!({ "kind": "*", "name": "a" })),
+    ] {
+        let error = call(&window, command, InvokeBody::Json(body)).unwrap_err();
+        assert_eq!(error["code"], "FRAME_MALFORMED", "{command}: {error}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

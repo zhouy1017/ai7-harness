@@ -1,8 +1,16 @@
 import type { BookId } from "../generated/BookId";
 import type { BookSummary } from "../generated/BookSummary";
+import type { ImportId } from "../generated/ImportId";
 import { Session } from "../pages/manuscript/session";
 import { type Link, ServiceClient } from "../transport/client";
-import { type Host, toFailure } from "../transport/host";
+import { ServiceFailure } from "../transport/frame";
+import {
+  type Dropped,
+  type Host,
+  type Picked,
+  toFailure,
+} from "../transport/host";
+import { randomId } from "../transport/id";
 import { Cache } from "./cache";
 import { recall, remember } from "./memory";
 import { errorText } from "./errorText";
@@ -51,6 +59,8 @@ export class App {
   readonly #scroll = new Map<string, number>();
   #connected = false;
   #opening = false;
+  /** 拖进来的稿件，第几份。 */
+  #droppedIn = 0;
   #closing = false;
 
   constructor(host: Host) {
@@ -69,6 +79,7 @@ export class App {
       },
       onOperation: (operation) => this.operations.told(operation),
       onCloseAsked: () => void this.#close(),
+      onDropped: (dropped) => this.#takeDropped(dropped),
     });
     this.cache = new Cache(this.client);
     this.operations = new Operations(this.client);
@@ -264,6 +275,65 @@ export class App {
       }
     } finally {
       this.#opening = false;
+    }
+  }
+
+  /** 编辑拖了东西进窗口（FR-LIB-008）。不能收的只说一句，手里的事不动。 */
+  #takeDropped(dropped: Dropped): void {
+    if ("error" in dropped) return this.fail(new ServiceFailure(dropped.error));
+    const close = (): void => this.notice.set(undefined);
+    if ("refused" in dropped) {
+      const why = {
+        several: "一次只能拖一个稿件文件进来，这几个都没有读。",
+        not_word: "只能拖 Word 文件（.docx 或旧版 .doc）进来，这个没有读。",
+      }[dropped.refused];
+      const text = `${why}原文件没有动。`;
+      this.notice.set({ text, buttons: [["知道了", close]] });
+      return;
+    }
+    const { importing } = this.operations;
+    if (importing.length === 0) return void this.#import(dropped.file);
+    this.notice.set({
+      text: "上一份稿件还没有导完，新拖进来的先没有读。",
+      buttons: [
+        [
+          "不要那一份，读新拖的",
+          () => {
+            for (const { operation } of importing) {
+              if (operation.status.state !== "ended") {
+                this.operations.cancel(operation.id);
+              }
+              this.operations.dismiss(operation.id);
+            }
+            return this.#import(dropped.file);
+          },
+        ],
+        ["先导完那一份", close],
+      ],
+    });
+  }
+
+  /** 到导入页，从头来，读好了由那一页摆出预览。 */
+  async #import({ token }: Picked): Promise<void> {
+    this.notice.set(undefined);
+    const turn = (this.#droppedIn += 1);
+    this.visited.set(
+      this.visited.value.filter(({ page }) => page !== "import"),
+    );
+    this.go({ page: "import", turn });
+    this.#scroll.delete("import");
+    const id = randomId<ImportId>();
+    try {
+      const params = { import: id, file: token };
+      const value = await this.client.act({ name: "import.open", params });
+      if (turn === this.#droppedIn) {
+        this.operations.hand({ name: "import.open", value });
+        return;
+      }
+      // 没读完编辑就换了一份，晚到的不要了，也不留在服务里。
+      await this.client.act({ name: "import.close", params: { import: id } });
+    } catch (caught) {
+      if (turn === this.#droppedIn) this.fail(caught);
     }
   }
 

@@ -24,6 +24,7 @@ use ai7_protocol::{
         ActOp, ReadData, ReadOp, WriteOp,
         backup::{BackupScope, WriteBackup},
         credential::CredentialAccount,
+        import::OpenImport,
         legacy::LegacyFolder,
         library::ReadBooks,
         manuscript::*,
@@ -443,6 +444,53 @@ async fn only_listed_operations_get_through() {
     bench.finish();
 }
 
+/// 编辑选了哪个文件，只有壳说得出来。页面拿自己编的令牌、冒充壳说话，服务都不认。
+///
+/// 导入在真的服务里还没有接上：认得令牌的答“尚未实现”，不认得的答“找不到这个文件”。
+#[tokio::test]
+async fn only_the_shell_can_say_which_file_was_chosen() {
+    let bench = Bench::new();
+    let shell = bench.shell(Limits::default());
+    let chosen = bench.dir.join("选好的 稿件.docx");
+    let interrupted = ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten);
+    // 服务还没接上就选好了：说没有接上，不给一个用不了的令牌。
+    let early = shell.grant(&chosen, FileAccess::Read).unwrap_err();
+    assert_eq!(early.kind, interrupted);
+
+    let mut page = Page::open(&shell).await;
+    let unknown = ErrorKind::NotFound(NotFound::File);
+    let known = ErrorKind::NotImplemented(NotImplemented::Stub);
+
+    let grant = shell.grant(&chosen, FileAccess::Read).unwrap();
+    assert_eq!(grant.path, chosen.to_str().unwrap());
+    assert_eq!(page.open_import(grant.token).await, known);
+    assert_eq!(page.open_import(FileToken::random()).await, unknown);
+    // 选来写的不能拿去读。
+    let to_write = shell.grant(&chosen, FileAccess::Write).unwrap();
+    assert_eq!(page.open_import(to_write.token).await, unknown);
+
+    // 页面照着壳的样子自己说一条。
+    let forged = OwnMessage::File(FileGrant {
+        token: FileToken::random(),
+        ..grant.clone()
+    });
+    assert!(shell.send(&encode(&forged).unwrap()).is_err());
+    let OwnMessage::File(forged) = forged;
+    assert_eq!(page.open_import(forged.token).await, unknown);
+
+    // 换了一个服务进程，以前的令牌作废，新选的照常能用。
+    bench.order("die");
+    page.wait_for_loss().await;
+    let gone = shell.grant(&chosen, FileAccess::Read).unwrap_err();
+    assert_eq!(gone.kind, interrupted);
+    let mut page = Page::open(&shell).await;
+    assert_eq!(page.open_import(grant.token).await, unknown);
+    let grant = shell.grant(&chosen, FileAccess::Read).unwrap();
+    assert_eq!(page.open_import(grant.token).await, known);
+    shell.close().await;
+    bench.finish();
+}
+
 #[tokio::test]
 async fn a_reloaded_page_joins_the_running_service() {
     let bench = Bench::new();
@@ -616,6 +664,19 @@ impl<'s> Page<'s> {
             {
                 return response.outcome;
             }
+        }
+    }
+
+    /// 用这个令牌去打开稿件，服务为什么没有打开。
+    async fn open_import(&mut self, file: FileToken) -> ErrorKind {
+        let op = ActOp::ImportOpen(OpenImport {
+            import: ImportId::random(),
+            file,
+        });
+        let id = self.ask(Call::Act { op, known: None });
+        match self.outcome(id).await {
+            Outcome::Failed { error } => error.kind,
+            other => panic!("导入还没有接上，不该得到 {other:?}"),
         }
     }
 

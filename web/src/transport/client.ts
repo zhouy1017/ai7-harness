@@ -16,7 +16,7 @@ import type { WriteId } from "../generated/WriteId";
 import type { WriteOp } from "../generated/WriteOp";
 import type { WriteReceipt } from "../generated/WriteReceipt";
 import { encodeFrame, FrameDecoder, ServiceFailure } from "./frame";
-import { toFailure, type Host } from "./host";
+import { type Dropped, toFailure, type Host } from "./host";
 import { randomId } from "./id";
 
 /** 每个请求的时限。初值，由 R0 实测校准（ADR 0005 第 13 条）。 */
@@ -42,6 +42,8 @@ export interface ClientEvents {
   /** 服务里的长操作有了进展或者结束了，比如换新格式、异常退出后的核对。 */
   onOperation(operation: Operation): void;
   onCloseAsked(): void;
+  /** 编辑拖了东西进窗口。 */
+  onDropped(dropped: Dropped): void;
 }
 
 export type ReadResult<Name extends ReadData["name"]> = Extract<
@@ -167,7 +169,11 @@ export class ServiceClient {
       }
     };
     try {
-      await this.#host.connect(onFrame, () => this.#events.onCloseAsked());
+      await this.#host.connect(
+        onFrame,
+        () => this.#events.onCloseAsked(),
+        (dropped) => this.#events.onDropped(dropped),
+      );
     } catch (caught) {
       alive = false;
       this.#stop(caught);

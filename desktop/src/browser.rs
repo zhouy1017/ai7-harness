@@ -1,4 +1,6 @@
-//! 系统自带的浏览器内核：在不在、不联网、打印、右键菜单。
+//! 系统自带的浏览器内核：在不在、不联网、打印、右键菜单、页面进程没了怎么办。
+
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use tauri::{Manager, Runtime, WebviewWindow, WebviewWindowBuilder};
@@ -36,6 +38,22 @@ pub fn installed() -> Result<(), &'static str> {
     })
 }
 
+/// 画页面的进程没了，窗口里就只剩一片空白，要重新装入。没交的字记在这台电脑上，装好了接着交。
+///
+/// 刚装好又没了的不再装，免得没完没了；窗口照样能关。Mac 上界面库自己会重新装。
+#[derive(Default)]
+pub struct Revive(Option<Instant>);
+
+const TOO_SOON: Duration = Duration::from_secs(10);
+
+impl Revive {
+    /// 又没了一次，这回还装不装。
+    pub fn again(&mut self, now: Instant) -> bool {
+        let last = self.0.replace(now);
+        last.is_none_or(|last| now.duration_since(last) >= TOO_SOON)
+    }
+}
+
 /// 开窗口之前要说好的。
 #[cfg(windows)]
 pub fn configure<'a, R: Runtime, M: Manager<R>>(
@@ -51,12 +69,12 @@ pub fn configure<'a, R: Runtime, M: Manager<R>>(
         .browser_accelerator_keys(false)
 }
 
-/// 按 Ctrl+P 打开系统的打印对话框；能写字的地方以外没有右键菜单，那里的“刷新”会丢掉还没交的字。
+/// 页面进程没了就重新装入；按 Ctrl+P 打开系统的打印对话框；能写字的地方以外没有右键菜单，那里的“刷新”会丢掉还没交的字。
 #[cfg(windows)]
 pub fn attach<R: Runtime>(window: &WebviewWindow<R>, _: &Place) -> tauri::Result<()> {
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, ContextMenuRequestedEventHandler,
-        Microsoft::Web::WebView2::Win32::*,
+        Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler,
     };
     use windows::{
         Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_P, VK_SHIFT},
@@ -100,16 +118,45 @@ pub fn attach<R: Runtime>(window: &WebviewWindow<R>, _: &Place) -> tauri::Result
                 menu.SetHandled(!editable.as_bool())
             }
         }));
+        let mut revive = Revive::default();
+        let on_lost = ProcessFailedEventHandler::create(Box::new(move |page, failed| {
+            let (Some(page), Some(failed)) = (page, failed) else {
+                return Ok(());
+            };
+            let mut kind = Default::default();
+            unsafe { failed.ProcessFailedKind(&mut kind)? };
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                && revive.again(Instant::now())
+            {
+                unsafe { page.Reload()? };
+            }
+            Ok(())
+        }));
         let controller = webview.controller();
         let attach = || unsafe {
             let mut token = 0;
             controller.add_AcceleratorKeyPressed(&on_key, &mut token)?;
-            controller
-                .CoreWebView2()?
-                .cast::<ICoreWebView2_11>()?
+            let page = controller.CoreWebView2()?;
+            page.add_ProcessFailed(&on_lost, &mut token)?;
+            page.cast::<ICoreWebView2_11>()?
                 .add_ContextMenuRequested(&on_menu, &mut token)
         };
         // 运行库太旧才会接不上，那就没有打印，改稿照常。
         let _: windows::core::Result<()> = attach();
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_that_keeps_dying_is_not_reloaded_forever() {
+        let mut revive = Revive::default();
+        let now = Instant::now();
+        assert!(revive.again(now));
+        assert!(!revive.again(now + TOO_SOON / 2));
+        // 过了很久又没了一次，是另一回事。
+        assert!(revive.again(now + TOO_SOON * 3));
+    }
 }

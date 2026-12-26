@@ -12,6 +12,12 @@ export interface Picked {
   path: string;
 }
 
+/** 编辑拖进窗口的东西：能读的稿件文件，不收的，或者服务没接上、没法读的。 */
+export type Dropped =
+  | { file: Picked }
+  | { refused: "several" | "not_word" }
+  | { error: ServiceError };
+
 /** 壳给页面的全部能力。正式的在 `tauri.ts`；没有别的路可以联网或读文件。 */
 export interface Host {
   /**
@@ -21,6 +27,7 @@ export interface Host {
   connect(
     onFrame: (frame: Uint8Array) => void,
     onCloseAsked: () => void,
+    onDropped: (dropped: Dropped) => void,
   ): Promise<void>;
   /** 转发一帧。抛错就确定没有转出去；转出去的一定会有应答。 */
   send(frame: Uint8Array): Promise<void>;
@@ -30,6 +37,8 @@ export interface Host {
   pickFile(kind: FileKind): Promise<Picked | undefined>;
   /** 让编辑选个地方，由服务去写。`name` 是建议的文件名。编辑取消了就没有。 */
   pickSave(kind: FileKind, name: string): Promise<Picked | undefined>;
+  /** 让编辑选一个文件夹，返回它的路径。编辑取消了就没有。 */
+  pickFolder?(): Promise<string | undefined>;
   /** 答复关闭窗口：可以关了，还是先留着。 */
   answerClose(close: boolean): Promise<void>;
 }

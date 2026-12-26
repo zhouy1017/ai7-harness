@@ -4,12 +4,14 @@
 // `?wide` 是每本书都很大，用来看内存上限。
 
 import type { EditChange } from "../../src/generated/EditChange";
+import type { ImportPreview } from "../../src/generated/ImportPreview";
 import type { Paragraph } from "../../src/generated/Paragraph";
 import type { ServerMessage } from "../../src/generated/ServerMessage";
 import type { WriteId } from "../../src/generated/WriteId";
 import type { App } from "../../src/shell/app";
 import { mountPage } from "../../src/shell/page";
 import { encodeFrame } from "../../src/transport/frame";
+import type { Dropped } from "../../src/transport/host";
 import { FakeService, failure, madeUpBook } from "../support/fakeService";
 
 interface Kept {
@@ -44,6 +46,8 @@ class Service extends FakeService {
   /** 收下的写，按先后。 */
   readonly commits: { id: WriteId; book: string; changes: EditChange[] }[] = [];
   readonly saved: { name: string; text: string }[] = [];
+  /** 壳报来编辑拖进窗口的东西。 */
+  dropIn: (dropped: Dropped) => void = () => {};
   /** 另存时编辑选了取消。 */
   refuseCopy = false;
   #down = false;
@@ -110,6 +114,57 @@ class Service extends FakeService {
       );
       return { kind: "some" as const, removed: [], changed };
     });
+    // 和真的服务一样，读稿件是一件长操作，回话以前先报开始和结束。文件名就是令牌。
+    this.on("import.open", ({ import: id, file }) => {
+      const value: ImportPreview = {
+        import: id,
+        file_name: file,
+        title: file,
+        converted: false,
+        chapters: 0,
+        paragraphs: 2,
+        characters: 20,
+        revisions: 0,
+        comments: 0,
+        own_comments: 0,
+        issues: 0,
+        items: [],
+      };
+      this.operation(`open ${file}`, {});
+      if (file.startsWith("坏的")) {
+        const failed = failure(
+          { code: "IMPORT_REFUSED", reason: { kind: "damaged" } },
+          { next: "choose_another_file" },
+        );
+        const end = { result: "failed" as const, error: failed.error };
+        this.operation(`open ${file}`, { status: { state: "ended", end } });
+        throw failed;
+      }
+      this.operation(
+        `open ${file}`,
+        { status: { state: "ended", end: { result: "succeeded" } } },
+        { name: "import.open", value },
+      );
+      return value;
+    });
+    const none = () => ({ items: [], unreadable: [], next: null });
+    this.on("import.chapters", none);
+    this.on("import.issues", none);
+    this.on("import.text", () => ({ total: 0, paragraphs: [] }));
+    this.on("import.close", () => {});
+    this.on("import.confirm", ({ import: id }) => {
+      const value = {
+        import: id,
+        book: idOf(1),
+        chapters: 0,
+        paragraphs: 2,
+        characters: 20,
+        suggestions: 0,
+        comments: 0,
+        items: [],
+      };
+      return value as never;
+    });
     this.on("marks.counts", () => ({
       marks: [],
       unplaced: 0,
@@ -167,7 +222,9 @@ class Service extends FakeService {
   override async connect(
     onFrame: (frame: Uint8Array) => void,
     onCloseAsked: () => void,
+    onDropped?: (dropped: Dropped) => void,
   ): Promise<void> {
+    this.dropIn = onDropped ?? this.dropIn;
     await this.#away?.wait;
     if (this.#stopped) {
       throw failure(
@@ -233,9 +290,11 @@ declare global {
   interface Window {
     library: Service;
     app: App;
+    failure: typeof failure;
   }
 }
 
+window.failure = failure;
 window.library = new Service();
 window.app = mountPage(
   document.querySelector<HTMLElement>("#app")!,
