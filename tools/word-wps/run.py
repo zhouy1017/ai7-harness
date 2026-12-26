@@ -122,16 +122,16 @@ def require(true: bool, why: str) -> None:
         raise AssertionError(why)
 
 
-def stubbed_script() -> str:
-    """drive.ps1 的拷贝，叫起 Office 的那一句换成报错。换没换成当场查清，没成就停，什么都不跑。"""
+def stubbed_script(instead: str = "throw 'self-test'") -> str:
+    """drive.ps1 的拷贝，叫起 Office 的那一句换成别的。换没换成当场查清，没成就停，什么都不跑。"""
     script = (HERE / "drive.ps1").read_bytes()
     # Windows 自带的 PowerShell 没有这个标记就按本地编码读，中文会乱。
     require(script.startswith(b"\xef\xbb\xbf"), "drive.ps1 要带 UTF-8 标记")
     text = script.decode("utf-8-sig")
     launch = "New-Object -ComObject $id"
     require(text.count(launch) == 1, "drive.ps1 叫起 Office 的写法变了，先改这里的替换")
-    stub = text.replace(launch, "throw 'self-test'")
-    require(launch not in stub and "throw 'self-test'" in stub, "替换没成，不能跑")
+    stub = text.replace(launch, instead)
+    require(launch not in stub and instead in stub, "替换没成，不能跑")
     lowered = stub.lower()
     require(not any(word in lowered for word in ("-comobject", "activator]", "start-process", "invoke-item")),
             "拷贝里还能启动别的程序，不能跑")
@@ -145,15 +145,20 @@ def run_shell(shell: str, folder: Path, *arguments: str) -> subprocess.Completed
     )
 
 
+def machine_name(shell: str, folder: Path) -> str:
+    done = run_shell(shell, folder, "-Command",
+                     "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::MachineName")
+    require(bool(done.stdout.strip()), "读不到这台机器的名字")
+    return done.stdout.strip()
+
+
 def drive_without_office(temp: Path) -> str:
     """用 powershell -File 真跑换过的拷贝：没有标记、标记不对、参数不对都不往下走。"""
     shell = powershell()
     if not shell:
         return ""
     stub = stubbed_script()
-    machine = run_shell(shell, temp, "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::MachineName")
-    machine = machine.stdout.strip()
-    require(bool(machine), "读不到这台机器的名字")
+    machine = machine_name(shell, temp)
     drafts = "".join(f"{stem}.docx\t自测\n" for stem in SENT)
     go = ("-TestMachine", "-App", "word")
     nowhere = str(temp / "有 空格 (1)" / "没有的文件.docx")
@@ -257,6 +262,116 @@ def drive_rounds(temp: Path) -> str:
     return said
 
 
+# 整份脚本从头跑到尾时顶替 Word 的假对象。稿子里的字决定它怎么出毛病：
+# bad 打不开；same 存了等于没存；locked 开了修订改过以后存不进去。
+FAKE_OFFICE = r"""
+$documents = [pscustomobject]@{ Count = 0 }
+$documents | Add-Member ScriptMethod Open {
+    param($path, $a, $readOnly, $c)
+    $text = [IO.File]::ReadAllText($path)
+    if ($text -eq 'bad') { throw '文件可能已经损坏。' }
+    $doc = [pscustomobject]@{ Path = $path; Text = $text; Added = ''; TrackRevisions = $false; Saved = $true }
+    $scope = [pscustomobject]@{ Paragraphs = (New-Object psobject) }
+    $scope.Paragraphs | Add-Member ScriptMethod Item { param($n) [pscustomobject]@{ Range = [pscustomobject]@{ End = 9 } } }
+    $replies = [pscustomobject]@{ Doc = $doc }
+    $replies | Add-Member ScriptMethod Add { param($at, $words) $this.Doc.Added += "[回复 $words]" }
+    $comments = [pscustomobject]@{ Comment = [pscustomobject]@{ Scope = $scope; Replies = $replies } }
+    $comments | Add-Member ScriptMethod Item { param($n) $this.Comment }
+    $doc | Add-Member NoteProperty Comments $comments
+    $doc | Add-Member ScriptMethod Range {
+        param($start, $end)
+        $range = [pscustomobject]@{ Doc = $this }
+        $range | Add-Member ScriptMethod InsertAfter {
+            param($words)
+            $how = if ($this.Doc.TrackRevisions) { '修订' } else { '直接改' }
+            $this.Doc.Added += "[$how $words]"
+        }
+        $range
+    }
+    $doc | Add-Member ScriptMethod Save {
+        if ($this.Text -eq 'same') { return }
+        if ($this.Text -eq 'locked' -and $this.TrackRevisions) { throw '磁盘拒绝写入。' }
+        [IO.File]::AppendAllText($this.Path, "+存$($this.Added)")
+    }
+    $doc | Add-Member ScriptMethod Close { param($save) }
+    return $doc
+}
+$office = [pscustomobject]@{ Documents = $documents; Path = 'fake'; Visible = $false; DisplayAlerts = 1; Version = '0'; Build = '0' }
+$office | Add-Member ScriptMethod Quit { }
+return $office
+"""
+
+
+def drive_whole_script(temp: Path, drafts: str) -> str:
+    """叫起 Office 之后的整段主流程：整份 drive.ps1 从头跑到尾，Word 是假的。"""
+    shell = powershell()
+    if not shell:
+        return ""
+    stub = stubbed_script("& (Join-Path $PSScriptRoot 'fake-office.ps1')")
+    folder = temp / "整份"
+    returned = folder / "returned"
+    folder.mkdir()
+    (folder / "drive.ps1").write_text(stub, encoding="utf-8-sig")
+    (folder / "fake-office.ps1").write_text(FAKE_OFFICE, encoding="utf-8-sig")
+    (folder / MARKER).write_text(machine_name(shell, temp), encoding="utf-8-sig")
+    (folder / LIST).write_text(drafts, encoding="utf-8")
+    names = [line.partition("\t")[0] for line in drafts.splitlines()]
+    for name in names:
+        (folder / name).write_text("good", encoding="ascii")
+    said = ""
+
+    def drive(code: int, *arguments: str) -> str:
+        nonlocal said
+        done = run_shell(shell, folder, "-File", "drive.ps1", "-TestMachine", "-App", "word", *arguments)
+        require(done.returncode == code and not done.stderr.strip(),
+                f"假 Word 跑整份脚本，该退 {code}，退了 {done.returncode}：{done.stdout}{done.stderr}")
+        said += done.stdout
+        return done.stdout
+
+    def read(path: Path) -> str:
+        require(path.is_file(), f"少了 {path.name}")
+        return path.read_text(encoding="utf-8")
+
+    def files(root: Path) -> list[str]:
+        return sorted(one.relative_to(root).as_posix() for one in root.rglob("*") if one.is_file())
+
+    results = [f"{stem}.word.{round_}.docx" for stem in SENT for round_ in ("open", "edit")]
+    every = sorted([*results, "opens.word.txt"])
+
+    drive(0)
+    require(files(returned) == every, f"全做成时 returned 里应是这几份：{files(returned)}")
+    opens = [line.split("\t")[:2] for line in read(returned / "opens.word.txt").splitlines()]
+    require(opens == [[name, "打得开"] for name in names], f"每份出稿要记一行：{opens}")
+    for stem in SENT:
+        require(read(returned / f"{stem}.word.open.docx") == "good+存", "“只存”那份不该改过")
+        edited = read(returned / f"{stem}.word.edit.docx")
+        require(edited == "good+存[修订 （试改）][回复 试回复]", f"“改一处再存”那份没有按修订改：{edited}")
+
+    # 重跑时有一份存不进去：这份的上一次结果不能留在原名下冒充这一次的。
+    earlier = (returned / "zini.word.edit.docx").read_bytes()
+    (folder / "zini.docx").write_text("locked", encoding="ascii")
+    drive(1)
+    require(not (returned / "zini.word.edit.docx").exists(), "没做成的那份，上一次的结果还在原名下")
+    require((returned / "previous" / "zini.word.edit.docx").read_bytes() == earlier, "上一次的结果没挪到 previous")
+
+    # 打不开的稿子：记下来，不对它做改和存，别的照做。
+    (folder / "zini.docx").write_text("bad", encoding="ascii")
+    out = drive(1)
+    require("zini.docx 打不开，不做改和存" in out and "zini.word." not in out, f"打不开的稿子还在往下做：{out}")
+    require([name for name in files(returned) if "/" not in name] == [n for n in every if not n.startswith("zini.")],
+            f"打不开时 returned 里应只剩另一份的结果：{files(returned)}")
+
+    # 补试文件走另一条路：只打开再存到 -To 里。
+    one = ("-File", "yangshu.docx", "-To", "补试")
+    drive(0, *one)
+    require(read(folder / "补试" / "word.docx") == "good+存", "补试文件没存出来")
+    (folder / "yangshu.docx").write_text("same", encoding="ascii")
+    require("没有真的存盘" in drive(1, *one), "没存进去要说出来")
+    require(files(folder / "补试") == ["previous/word.docx"], f"上一次的补试结果没挪开：{files(folder / '补试')}")
+    require(read(folder / "yangshu.docx") == "same", "原件动了")
+    return said
+
+
 def self_test(program: Path) -> str:
     # 测试机上没有这两个变量：出稿、核对、拷过去的程序都得照样能跑。
     for name in ("AI7_TASK_ID", "AI7_DATA_DIR"):
@@ -281,6 +396,7 @@ def self_test(program: Path) -> str:
         probed = run(out / program.name, "probe", "zini.docx", cwd=out)
         assert "| 段 |" in probed, probed
         said += probed + drive_without_office(Path(temp)) + drive_rounds(Path(temp))
+        said += drive_whole_script(Path(temp), (out / LIST).read_text(encoding="utf-8"))
 
         nothing = check(program, out)
         assert "未测" in nothing and "zini.word.open.docx" in nothing, nothing
