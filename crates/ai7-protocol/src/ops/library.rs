@@ -76,6 +76,8 @@ pub struct BookSummary {
     /// 正文的字数和段数。空的是还没数过。
     pub characters: Option<u32>,
     pub paragraphs: Option<u32>,
+    /// 现在是第几稿，和字数一起数。空的是还没数过，或者没有收过稿。
+    pub round: Option<u32>,
     /// 最近处理时间，Unix 秒。
     pub touched_at: i64,
 }

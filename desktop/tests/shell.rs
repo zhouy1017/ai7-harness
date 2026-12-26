@@ -446,24 +446,24 @@ async fn only_listed_operations_get_through() {
 
 /// 编辑选了哪个文件，只有壳说得出来。页面拿自己编的令牌、冒充壳说话，服务都不认。
 ///
-/// 导入在真的服务里还没有接上：认得令牌的答“尚未实现”，不认得的答“找不到这个文件”。
+/// 只看令牌认不认得：不认得的答“找不到这个文件”。认得的打不打得开，是导入自己的事。
 #[tokio::test]
 async fn only_the_shell_can_say_which_file_was_chosen() {
     let bench = Bench::new();
     let shell = bench.shell(Limits::default());
     let chosen = bench.dir.join("选好的 稿件.docx");
+    fs::copy(ai7_tests::fixture("word/chapters.docx"), &chosen).unwrap();
     let interrupted = ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten);
     // 服务还没接上就选好了：说没有接上，不给一个用不了的令牌。
     let early = shell.grant(&chosen, FileAccess::Read).unwrap_err();
     assert_eq!(early.kind, interrupted);
 
     let mut page = Page::open(&shell).await;
-    let unknown = ErrorKind::NotFound(NotFound::File);
-    let known = ErrorKind::NotImplemented(NotImplemented::Stub);
+    let unknown = Some(ErrorKind::NotFound(NotFound::File));
 
     let grant = shell.grant(&chosen, FileAccess::Read).unwrap();
     assert_eq!(grant.path, chosen.to_str().unwrap());
-    assert_eq!(page.open_import(grant.token).await, known);
+    assert_ne!(page.open_import(grant.token).await, unknown);
     assert_eq!(page.open_import(FileToken::random()).await, unknown);
     // 选来写的不能拿去读。
     let to_write = shell.grant(&chosen, FileAccess::Write).unwrap();
@@ -486,7 +486,7 @@ async fn only_the_shell_can_say_which_file_was_chosen() {
     let mut page = Page::open(&shell).await;
     assert_eq!(page.open_import(grant.token).await, unknown);
     let grant = shell.grant(&chosen, FileAccess::Read).unwrap();
-    assert_eq!(page.open_import(grant.token).await, known);
+    assert_ne!(page.open_import(grant.token).await, unknown);
     shell.close().await;
     bench.finish();
 }
@@ -667,16 +667,17 @@ impl<'s> Page<'s> {
         }
     }
 
-    /// 用这个令牌去打开稿件，服务为什么没有打开。
-    async fn open_import(&mut self, file: FileToken) -> ErrorKind {
+    /// 用这个令牌去打开稿件，服务为什么没有打开。打开了就是空的。
+    async fn open_import(&mut self, file: FileToken) -> Option<ErrorKind> {
         let op = ActOp::ImportOpen(OpenImport {
             import: ImportId::random(),
             file,
         });
         let id = self.ask(Call::Act { op, known: None });
         match self.outcome(id).await {
-            Outcome::Failed { error } => error.kind,
-            other => panic!("导入还没有接上，不该得到 {other:?}"),
+            Outcome::Failed { error } => Some(error.kind),
+            Outcome::Done { .. } => None,
+            other => panic!("办事不该得到 {other:?}"),
         }
     }
 

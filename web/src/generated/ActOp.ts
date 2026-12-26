@@ -11,6 +11,7 @@ import type { LegacyFolder } from "./LegacyFolder";
 import type { OpenBackup } from "./OpenBackup";
 import type { OpenImport } from "./OpenImport";
 import type { OpenMerge } from "./OpenMerge";
+import type { PreviewExport } from "./PreviewExport";
 import type { RestoreBackup } from "./RestoreBackup";
 import type { SetCredential } from "./SetCredential";
 import type { VerifyBackup } from "./VerifyBackup";
@@ -23,4 +24,4 @@ import type { WriteBackup } from "./WriteBackup";
  * 做完才回话。没等到回话时，先查现在的状态，再决定要不要重来。页面刷新以后没等到的回话，
  * 在 [`system::SystemStatus::operations`] 里。
  */
-export type ActOp = { "name": "library.create_book", "params": CreateBook } | { "name": "import.open", "params": OpenImport } | { "name": "import.adjust", "params": AdjustImport } | { "name": "import.confirm", "params": ConfirmImport } | { "name": "import.close", "params": CloseImport } | { "name": "export.word", "params": ExportWord } | { "name": "credential.write", "params": SetCredential } | { "name": "credential.replace", "params": SetCredential } | { "name": "credential.delete", "params": CredentialAccount } | { "name": "backup.write", "params": WriteBackup } | { "name": "backup.verify", "params": VerifyBackup } | { "name": "backup.open", "params": OpenBackup } | { "name": "backup.restore", "params": RestoreBackup } | { "name": "backup.close", "params": ClosePackage } | { "name": "merge.open", "params": OpenMerge } | { "name": "merge.apply", "params": ApplyMerge } | { "name": "legacy.preview", "params": LegacyFolder } | { "name": "legacy.import", "params": LegacyFolder };
+export type ActOp = { "name": "library.create_book", "params": CreateBook } | { "name": "import.open", "params": OpenImport } | { "name": "import.adjust", "params": AdjustImport } | { "name": "import.confirm", "params": ConfirmImport } | { "name": "import.close", "params": CloseImport } | { "name": "export.preview", "params": PreviewExport } | { "name": "export.word", "params": ExportWord } | { "name": "credential.write", "params": SetCredential } | { "name": "credential.replace", "params": SetCredential } | { "name": "credential.delete", "params": CredentialAccount } | { "name": "backup.write", "params": WriteBackup } | { "name": "backup.verify", "params": VerifyBackup } | { "name": "backup.open", "params": OpenBackup } | { "name": "backup.restore", "params": RestoreBackup } | { "name": "backup.close", "params": ClosePackage } | { "name": "merge.open", "params": OpenMerge } | { "name": "merge.apply", "params": ApplyMerge } | { "name": "legacy.preview", "params": LegacyFolder } | { "name": "legacy.import", "params": LegacyFolder };

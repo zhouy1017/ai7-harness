@@ -344,9 +344,12 @@ pub fn create_empty(shelf: &Shelf, request: &CreateBook) -> Result<(), ServiceEr
     let there: Option<String> = shelf
         .library()
         .read()?
-        .query_row("SELECT manuscript FROM books WHERE id = ?1", [&id], |row| {
-            row.get(0)
-        })
+        .query_row(
+            // 没建成又没清掉的不算有。
+            "SELECT manuscript FROM books WHERE id = ?1 AND state <> 'preparing'",
+            [&id],
+            |row| row.get(0),
+        )
         .optional()
         .map_err(unreadable)?;
     match there {

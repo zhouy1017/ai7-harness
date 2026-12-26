@@ -170,9 +170,11 @@ dependencies = [
  "ai7-tasks",
  "ai7-tests",
  "ai7-text",
+ "quick-xml 0.43.0",
  "serde",
  "serde_json",
  "tokio",
+ "zip",
 ]
 
 [[package]]
@@ -333,10 +335,12 @@ dependencies = [
 name = "ai7-rules"
 version = "0.9.0"
 dependencies = [
+ "aho-corasick",
  "ai7-protocol",
  "ai7-store",
  "ai7-tests",
  "ai7-text",
+ "pinyin",
  "rusqlite",
  "serde",
  "serde_json",

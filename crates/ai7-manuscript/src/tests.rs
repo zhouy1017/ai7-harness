@@ -15,6 +15,7 @@ use rusqlite::Connection;
 
 use crate::{
     books::{self, NewBook},
+    exports,
     paragraphs::{self, ChangeParagraphs, Paragraph, ParagraphChange, Part},
     record::PAGE,
     tally,
@@ -88,6 +89,7 @@ fn no_query_scans_a_whole_table() {
     assert_no_scans(&fixture.shelf.library().read().unwrap(), &library);
     let book = [
         books::BOOK_QUERIES,
+        exports::QUERIES,
         paragraphs::QUERIES,
         versions::QUERIES,
         rounds::QUERIES,

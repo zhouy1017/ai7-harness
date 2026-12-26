@@ -14,6 +14,7 @@ import type { ClientMessage } from "../../src/generated/ClientMessage";
 import type { ServerMessage } from "../../src/generated/ServerMessage";
 import type { Part } from "../../src/generated/Part";
 import type { WriteId } from "../../src/generated/WriteId";
+import type { WriteReceipt } from "../../src/generated/WriteReceipt";
 import type { App } from "../../src/shell/app";
 import { mountPage } from "../../src/shell/page";
 import { encodeFrame } from "../../src/transport/frame";
@@ -23,7 +24,7 @@ import { FakeService, failure, madeUpBook } from "../support/fakeService";
 interface Kept {
   /** 每本书现在的字，和第几版。 */
   books: Record<string, { texts: string[]; version: number }>;
-  written: WriteId[];
+  receipts: WriteReceipt[];
   /** 每本书的批注。 */
   marks: Record<string, Mark[]>;
   /** 每条批注下的回复。 */
@@ -101,7 +102,8 @@ class Service extends FakeService {
     const old = WIDE ? null : localStorage.getItem("service");
     this.kept = old
       ? (JSON.parse(old) as Kept)
-      : { books: {}, written: [], marks: {}, replies: {} };
+      : { books: {}, receipts: [], marks: {}, replies: {} };
+    for (const receipt of this.kept.receipts) super.written(receipt);
     for (const { summary, paragraphs } of this.books) {
       const { texts, version } = (this.kept.books[summary.id] ??= {
         texts: paragraphs.map(({ text }) => text),
@@ -128,7 +130,6 @@ class Service extends FakeService {
         changes,
         at: performance.now(),
       });
-      if (this.kept.written.includes(id)) return;
       const current = this.version("text", summary.id) as never;
       if (base !== current) {
         throw failure(
@@ -145,7 +146,6 @@ class Service extends FakeService {
         const one = paragraphs.find(({ id }) => id === paragraph)!;
         one.text = one.text.slice(0, start) + text + one.text.slice(end);
       }
-      this.kept.written.push(id);
       this.change("text", summary.id, false);
       this.#remember(summary.id);
     });
@@ -317,6 +317,13 @@ class Service extends FakeService {
       unreadable: [],
       next: null,
     }));
+  }
+
+  /** 服务那边的回执，页面没了也还在。 */
+  protected override written(receipt: WriteReceipt): void {
+    super.written(receipt);
+    this.kept.receipts.push(receipt);
+    this.#store();
   }
 
   /** 这本书的这一段上有一条作者批注。 */
@@ -509,6 +516,10 @@ class Service extends FakeService {
     const version = this.version("text", book);
     this.#seen.set(`${book} ${version}`, texts);
     this.kept.books[book] = { texts, version };
+    this.#store();
+  }
+
+  #store(): void {
     if (!WIDE) localStorage.setItem("service", JSON.stringify(this.kept));
   }
 

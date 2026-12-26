@@ -28,9 +28,11 @@ ai7-skills.workspace = true
 ai7-store.workspace = true
 ai7-tasks.workspace = true
 ai7-text.workspace = true
+quick-xml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+zip.workspace = true
 
 [dev-dependencies]
 ai7-tests.workspace = true

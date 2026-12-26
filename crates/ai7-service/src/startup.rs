@@ -122,11 +122,7 @@ pub(crate) fn check(books: &Arc<Books>, events: &Arc<Events>, left: Vec<BookId>)
         return;
     }
     for book in left {
-        let (tell, told) = std::sync::mpsc::channel();
-        books.with(book, move |using| {
-            let _ = tell.send(using);
-        });
-        let Ok(using) = told.recv().expect("开得成开不成都会说") else {
+        let Ok(using) = books.wait(book) else {
             continue;
         };
         if !check_one(&using.store(), Some(book), events) {

@@ -32,7 +32,7 @@ const CHUNK: usize = 256 * 1024;
 /// 写成 `to`，读回核对过才返回。
 pub(super) fn pack(staged: &Staged, to: &Path, on: &mut On<'_>) -> Result<Manifest, ServiceError> {
     let total = staged.files.len() as u32;
-    let mut zip = ZipWriter::new(File::create(to).map_err(files::failed)?);
+    let mut zip = ZipWriter::new(File::create(to).map_err(files::package_failed)?);
     let options = SimpleFileOptions::default().large_file(true);
     let mut entries = Vec::with_capacity(staged.files.len());
     for (done, (name, from)) in (0..).zip(&staged.files) {
@@ -44,7 +44,7 @@ pub(super) fn pack(staged: &Staged, to: &Path, on: &mut On<'_>) -> Result<Manife
         };
         zip.start_file(name.as_str(), options.compression_method(method))
             .map_err(zip_failed)?;
-        let mut from = File::open(from).map_err(files::failed)?;
+        let mut from = File::open(from).map_err(files::package_failed)?;
         let (size, sha256) = pour(&mut from, &mut zip, u64::MAX, &mut || {
             report(on, Step::Packed { done, total })
         })?;
@@ -91,11 +91,11 @@ pub(super) fn pack(staged: &Staged, to: &Path, on: &mut On<'_>) -> Result<Manife
     )
     .map_err(zip_failed)?;
     let text = serde_json::to_vec(&manifest).expect("清单能写成 JSON");
-    zip.write_all(&text).map_err(files::failed)?;
+    zip.write_all(&text).map_err(files::package_failed)?;
     zip.set_comment(format!("{SEAL}{}", "0".repeat(64)))
         .map_err(zip_failed)?;
     drop(zip.finish().map_err(zip_failed)?);
-    seal(to).map_err(files::failed)?;
+    seal(to).map_err(files::package_failed)?;
 
     let read = verify(to, on)?;
     if read != manifest {
@@ -304,12 +304,12 @@ pub fn unpack(package: &Path, into: &Path, on: &mut On<'_>) -> Result<Manifest, 
         .iter()
         .fold(0, |sum: u64, entry| sum.saturating_add(entry.size));
     files::check_room(parent, size)?;
-    fs::create_dir(into).map_err(files::failed)?;
+    fs::create_dir(into).map_err(files::package_failed)?;
 
     let mut write = || -> Result<(), ServiceError> {
         // 换整套要有这个目录，一本书的库都没带时也一样。
         if manifest.scope == Scope::Library {
-            fs::create_dir(into.join("books")).map_err(files::failed)?;
+            fs::create_dir(into.join("books")).map_err(files::package_failed)?;
         }
         let total = manifest.entries.len() as u32;
         for (done, entry) in (0..).zip(&manifest.entries) {
@@ -317,12 +317,13 @@ pub fn unpack(package: &Path, into: &Path, on: &mut On<'_>) -> Result<Manifest, 
                 .path
                 .split('/')
                 .fold(into.to_owned(), |path, part| path.join(part));
-            fs::create_dir_all(path.parent().expect("在解包目录里")).map_err(files::failed)?;
-            let mut file = File::create_new(path).map_err(files::failed)?;
+            fs::create_dir_all(path.parent().expect("在解包目录里"))
+                .map_err(files::package_failed)?;
+            let mut file = File::create_new(path).map_err(files::package_failed)?;
             take_out(&mut zip, entry, &mut file, &mut || {
                 report(on, Step::Packed { done, total })
             })?;
-            file.sync_all().map_err(files::failed)?;
+            file.sync_all().map_err(files::package_failed)?;
             report(
                 on,
                 Step::Packed {
@@ -373,7 +374,8 @@ fn pour(
             return Err(damaged("a file is longer than listed"));
         }
         digest.update(&chunk[..read]);
-        to.write_all(&chunk[..read]).map_err(files::failed)?;
+        to.write_all(&chunk[..read])
+            .map_err(files::package_failed)?;
         each()?;
     }
 }
@@ -428,7 +430,7 @@ fn zip_damaged(_: ZipError) -> ServiceError {
 
 fn zip_failed(error: ZipError) -> ServiceError {
     match error {
-        ZipError::Io(error) => files::failed(error),
-        _ => files::failed(io::ErrorKind::InvalidData.into()),
+        ZipError::Io(error) => files::package_failed(error),
+        _ => files::package_failed(io::ErrorKind::InvalidData.into()),
     }
 }

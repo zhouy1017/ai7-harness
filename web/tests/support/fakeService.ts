@@ -20,8 +20,10 @@ import type { ReadData } from "../../src/generated/ReadData";
 import type { ReadOp } from "../../src/generated/ReadOp";
 import type { ServerMessage } from "../../src/generated/ServerMessage";
 import type { ServiceError } from "../../src/generated/ServiceError";
+import type { SystemStatus } from "../../src/generated/SystemStatus";
 import type { WriteId } from "../../src/generated/WriteId";
 import type { WriteOp } from "../../src/generated/WriteOp";
+import type { WriteReceipt } from "../../src/generated/WriteReceipt";
 import { encodeFrame, ServiceFailure } from "../../src/transport/frame";
 import type { Host, Picked } from "../../src/transport/host";
 
@@ -60,6 +62,7 @@ export function madeUpBook(
       editors: [],
       characters: null,
       paragraphs: texts.length,
+      round: null,
       touched_at: 0,
     },
     paragraphs: texts.map((text, index) => ({
@@ -100,6 +103,13 @@ export class FakeService implements Host {
     [];
   readonly closeAnswers: boolean[] = [];
   readonly copies: string[] = [];
+  /** 本机的数据怎么样、有几本书没列出来。要测别的情形就改它。 */
+  data: Pick<SystemStatus, "data" | "unlisted"> = {
+    data: "ready",
+    unlisted: null,
+  };
+  /** 写成过的，各是什么回执。 */
+  readonly receipts = new Map<WriteId, WriteReceipt>();
   /** 每次答复都晚这么久。 */
   delay = 5;
   /** 编辑在系统对话框里选的。空着就是取消了。 */
@@ -109,7 +119,6 @@ export class FakeService implements Host {
   /** 收到了还没答的，和已经定下来的答复。 */
   readonly #waiting = new Map<Request, Outcome | undefined>();
   readonly #versions = new Map<string, number>();
-  readonly #written = new Set<WriteId>();
   readonly #operations: OperationReport[] = [];
   #onFrame: (frame: Uint8Array) => void = () => {};
   #onCloseAsked = (): void => {};
@@ -120,7 +129,7 @@ export class FakeService implements Host {
     this.on("system.status", () => ({
       service_version: "0.0.0",
       library_format: 1,
-      data: "ready" as const,
+      ...this.data,
       operations: [...this.#operations],
     }));
     this.on("library.books", () => ({
@@ -302,18 +311,24 @@ export class FakeService implements Host {
       const value = answer(params as never);
       return { status: "done", data: { name, value } as ActData };
     }
-    // 同一次写入重发，不再做一遍。
-    if (!this.#written.has(call.write_id)) {
-      answer(params as never);
-      this.#written.add(call.write_id);
-    }
+    // 同一次写入重发，不再做一遍，答原来那份回执：这中间别处又改过的，回执里没有，页面自己去补。
+    const before = this.receipts.get(call.write_id);
+    if (before) return { status: "written", receipt: before };
+    answer(params as never);
     const changed: PartitionVersion[] = [];
     if (call.op.name === "manuscript.commit_edit") {
       const { id } = this.#find(call.op.params.manuscript).summary;
       const version = this.version("text", id) as never;
       changed.push({ book: id, area: "text", version });
     }
-    return { status: "written", receipt: { write_id: call.write_id, changed } };
+    const receipt = { write_id: call.write_id, changed };
+    this.written(receipt);
+    return { status: "written", receipt };
+  }
+
+  /** 写成了一次，记下回执。页面刷新以后还要认得的，在这里存。 */
+  protected written(receipt: WriteReceipt): void {
+    this.receipts.set(receipt.write_id, receipt);
   }
 
   #versionFor(op: ReadOp): number {

@@ -1,4 +1,4 @@
-//! 书目上的字数、段数和最近处理时间。
+//! 书目上的字数、段数、第几稿和最近处理时间。
 //!
 //! 正文在书库，这几个数在本社库，所以是一件跨库的事：[`post`] 在书库里数好、记下，由补投送去
 //! [`apply`]。什么时候做由服务定，不能每次保存都做。
@@ -29,6 +29,9 @@ struct Counted {
     book: BookId,
     characters: i64,
     paragraphs: i64,
+    /// 现在是第几稿。没有收过稿的是空的；旧版留下没送完的那几件里没有这一项。
+    #[serde(default)]
+    round: Option<u32>,
     /// 数的是正文的哪一版。
     text: DataVersion,
     /// 最近一次写这本书是什么时候。
@@ -36,28 +39,37 @@ struct Counted {
 }
 
 const COUNTED_AT: &str =
-    "SELECT manuscript, counted_at FROM books WHERE id = ?1 AND state = 'ready'";
+    "SELECT manuscript, counted_at, round FROM books WHERE id = ?1 AND state = 'ready'";
+const ROUND: &str = "SELECT max(number) FROM rounds WHERE manuscript = ?1";
 
-/// 书目上的字数旧了的话，要重新数哪部稿件。书目里没有这本书，就不用管。
+/// 书目上的字数或者第几稿旧了的话，要重新数哪部稿件。书目里没有这本书，就不用管。
+///
+/// 收稿、删稿次不一定动正文，所以稿次另外比。
 pub fn due(
     library: &Connection,
     store: &Connection,
     book: BookId,
 ) -> Result<Option<ManuscriptId>, ServiceError> {
-    let found: Option<(String, Option<i64>)> = library
+    let found: Option<(String, Option<i64>, Option<u32>)> = library
         .query_row(COUNTED_AT, [book.to_string()], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })
         .optional()
         .map_err(unreadable)?;
-    let Some((manuscript, counted)) = found else {
+    let Some((manuscript, counted, listed)) = found else {
         return Ok(None);
     };
     let text = version(store, book, Area::Text)?;
-    if counted == Some(text.0 as i64) {
+    if counted == Some(text.0 as i64) && listed == round(store, &manuscript)? {
         return Ok(None);
     }
     parse(&manuscript).map(Some)
+}
+
+fn round(store: &Connection, manuscript: &str) -> Result<Option<u32>, ServiceError> {
+    store
+        .query_row(ROUND, [manuscript], |row| row.get(0))
+        .map_err(unreadable)
 }
 
 const COUNT: &str = "SELECT coalesce(sum(length(text)), 0), count(*) FROM paragraphs
@@ -82,6 +94,7 @@ pub fn post(
         book,
         characters,
         paragraphs,
+        round: round(write, &manuscript.to_string())?,
         text: version(write, book, Area::Text)?,
         at,
     };
@@ -93,7 +106,7 @@ pub fn apply(write: &mut Write<'_>, event: &Event) -> Result<(), ServiceError> {
     let counted: Counted = json(&event.body)?;
     write
         .execute(
-            "UPDATE books SET characters = ?2, paragraphs = ?3, counted_at = ?4,
+            "UPDATE books SET characters = ?2, paragraphs = ?3, counted_at = ?4, round = ?6,
                     touched_at = max(touched_at, coalesce(?5, touched_at))
              WHERE id = ?1",
             params![
@@ -101,7 +114,8 @@ pub fn apply(write: &mut Write<'_>, event: &Event) -> Result<(), ServiceError> {
                 counted.characters,
                 counted.paragraphs,
                 counted.text.0 as i64,
-                counted.at
+                counted.at,
+                counted.round
             ],
         )
         .map_err(not_written)?;
@@ -181,4 +195,4 @@ fn uri(path: &Path) -> String {
 #[cfg(test)]
 pub(crate) const LIBRARY_QUERIES: &[&str] = &[COUNTED_AT, READY];
 #[cfg(test)]
-pub(crate) const BOOK_QUERIES: &[&str] = &[COUNT, LAST_WRITE, WAITING];
+pub(crate) const BOOK_QUERIES: &[&str] = &[COUNT, ROUND, LAST_WRITE, WAITING];

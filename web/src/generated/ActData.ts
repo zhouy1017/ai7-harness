@@ -2,6 +2,7 @@
 import type { BackupPreview } from "./BackupPreview";
 import type { BackupResult } from "./BackupResult";
 import type { CheckedBackup } from "./CheckedBackup";
+import type { ExportPreview } from "./ExportPreview";
 import type { ExportedWord } from "./ExportedWord";
 import type { ImportPreview } from "./ImportPreview";
 import type { ImportReceipt } from "./ImportReceipt";
@@ -14,4 +15,4 @@ import type { RestoredBackup } from "./RestoredBackup";
 /**
  * 办事的结果，名字与操作相同。
  */
-export type ActData = { "name": "library.create_book" } | { "name": "import.open", "value": ImportPreview } | { "name": "import.adjust", "value": ImportPreview } | { "name": "import.confirm", "value": ImportReceipt } | { "name": "import.close" } | { "name": "export.word", "value": ExportedWord } | { "name": "credential.write" } | { "name": "credential.replace" } | { "name": "credential.delete" } | { "name": "backup.write", "value": BackupResult } | { "name": "backup.verify", "value": CheckedBackup } | { "name": "backup.open", "value": BackupPreview } | { "name": "backup.restore", "value": RestoredBackup } | { "name": "backup.close" } | { "name": "merge.open", "value": MergePreview } | { "name": "merge.apply", "value": MergeReport } | { "name": "legacy.preview", "value": LegacyPreview } | { "name": "legacy.import", "value": LegacyReport };
+export type ActData = { "name": "library.create_book" } | { "name": "import.open", "value": ImportPreview } | { "name": "import.adjust", "value": ImportPreview } | { "name": "import.confirm", "value": ImportReceipt } | { "name": "import.close" } | { "name": "export.preview", "value": ExportPreview } | { "name": "export.word", "value": ExportedWord } | { "name": "credential.write" } | { "name": "credential.replace" } | { "name": "credential.delete" } | { "name": "backup.write", "value": BackupResult } | { "name": "backup.verify", "value": CheckedBackup } | { "name": "backup.open", "value": BackupPreview } | { "name": "backup.restore", "value": RestoredBackup } | { "name": "backup.close" } | { "name": "merge.open", "value": MergePreview } | { "name": "merge.apply", "value": MergeReport } | { "name": "legacy.preview", "value": LegacyPreview } | { "name": "legacy.import", "value": LegacyReport };

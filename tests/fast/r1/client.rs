@@ -96,7 +96,8 @@ pub fn seed(dir: &Path, books: &[(&str, &str)]) -> Vec<BookId> {
     made
 }
 
-fn write_docx(path: &Path, text: &str) {
+/// 只有一段字的 Word 文件。
+pub fn write_docx(path: &Path, text: &str) {
     let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
     zip.start_file(
         "word/document.xml",
@@ -210,11 +211,29 @@ impl Client {
     }
 
     pub async fn read(&mut self, op: ReadOp) -> Result<ReadData, ServiceError> {
+        self.read_at(op).await.map(|(data, _)| data)
+    }
+
+    /// 连同读到的是哪一版。
+    pub async fn read_at(&mut self, op: ReadOp) -> Result<(ReadData, DataVersion), ServiceError> {
         let id = self.send_read(op).await;
         match self.response(id).await {
-            Outcome::Read { data, .. } => Ok(data),
+            Outcome::Read { data, version } => Ok((data, version)),
             Outcome::Failed { error } => Err(error),
             other => panic!("读不该得到 {other:?}"),
+        }
+    }
+
+    pub async fn write(
+        &mut self,
+        write_id: WriteId,
+        op: WriteOp,
+    ) -> Result<WriteReceipt, ServiceError> {
+        let id = self.call(Call::Write { op, write_id }).await;
+        match self.response(id).await {
+            Outcome::Written { receipt } => Ok(receipt),
+            Outcome::Failed { error } => Err(error),
+            other => panic!("写不该得到 {other:?}"),
         }
     }
 
@@ -306,10 +325,7 @@ impl Client {
                 before_anchors: false,
             })],
         });
-        let write_id = WriteId::random();
-        let id = self.call(Call::Write { op, write_id }).await;
-        let outcome = self.response(id).await;
-        assert!(matches!(outcome, Outcome::Written { .. }), "{outcome:?}");
+        self.write(WriteId::random(), op).await.unwrap();
     }
 
     async fn wait_for<T>(&mut self, pick: impl Fn(&ServerMessage) -> Option<T>) -> T {

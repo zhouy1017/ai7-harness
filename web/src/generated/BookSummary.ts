@@ -16,6 +16,10 @@ authors: Array<string>, editors: Array<string>,
  */
 characters: number | null, paragraphs: number | null, 
 /**
+ * 现在是第几稿，和字数一起数。空的是还没数过，或者没有收过稿。
+ */
+round: number | null, 
+/**
  * 最近处理时间，Unix 秒。
  */
 touched_at: number, };

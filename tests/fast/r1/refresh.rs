@@ -1,7 +1,7 @@
 //! 页面刷新以后：没等到的回话、做过的长操作都能从状态里补上；选好的文件由壳告诉服务。
 
 use ai7_protocol::{
-    error::{ErrorKind, NotFound, NotImplemented},
+    error::{ErrorKind, NotFound},
     ids::{FileToken, ImportId},
     message::{FileAccess, FileGrant},
     operation::{OperationEnd, OperationKind, OperationStatus},
@@ -10,12 +10,11 @@ use ai7_protocol::{
         backup::VerifyBackup,
         import::OpenImport,
         legacy::LegacyFolder,
-        library::ReadPeople,
         system::{DataState, OperationReport},
     },
 };
 
-use super::client::{Client, hold, old_library, options};
+use super::client::{Client, hold, old_library, options, write_docx};
 
 async fn operations(client: &mut Client) -> Vec<OperationReport> {
     let Ok(ReadData::SystemStatus(status)) = client.read(ReadOp::SystemStatus).await else {
@@ -67,8 +66,9 @@ async fn many_finished_acts_do_not_push_out_what_happened_to_the_data() {
     client.close().await;
 }
 
+/// 不认得的令牌当场就说，不等库打开，也不留下一件没做成的事；壳说过的那个文件，服务找得到。
 #[tokio::test]
-async fn a_chosen_file_reaches_the_service_and_what_is_not_built_says_so() {
+async fn a_chosen_file_reaches_the_service() {
     let dir = ai7_tests::new_data_dir();
     super::old_format(&dir);
     let busy = hold(&dir.join("library.sqlite"));
@@ -76,30 +76,27 @@ async fn a_chosen_file_reaches_the_service_and_what_is_not_built_says_so() {
     let file = FileToken::random();
     let import = ImportId::random();
     let open = ActOp::ImportOpen(OpenImport { import, file });
+    let unknown = ErrorKind::NotFound(NotFound::File);
     let error = client.act(open.clone()).await.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::NotFound(NotFound::File));
-    let path = "自拟.docx".into();
-    let access = FileAccess::Read;
-    client
-        .choose(FileGrant {
-            token: file,
-            path,
-            access,
-        })
-        .await;
-    let stub = ErrorKind::NotImplemented(NotImplemented::Stub);
-    assert_eq!(client.act(open).await.unwrap_err().kind, stub);
-    let people = ReadOp::People(ReadPeople {
-        search: None,
-        after: None,
-    });
-    assert_eq!(client.read(people).await.unwrap_err().kind, stub);
-    // 都没有等库打开。
+    assert_eq!(error.kind, unknown);
     let status = client.read(ReadOp::SystemStatus).await;
     let Ok(ReadData::SystemStatus(status)) = status else {
         panic!("状态什么时候都读得到");
     };
     assert_eq!(status.data, DataState::Preparing);
+    let asked = |one: &OperationReport| one.operation.kind() == OperationKind::ImportOpen;
+    assert!(!status.operations.iter().any(asked));
     drop(busy);
+
+    let path = dir.join("自拟.docx");
+    write_docx(&path, "秋夜");
+    let grant = FileGrant {
+        token: file,
+        path: path.to_str().unwrap().into(),
+        access: FileAccess::Read,
+    };
+    client.choose(grant).await;
+    let opened = client.act(open).await;
+    assert_ne!(opened.err().map(|error| error.kind), Some(unknown));
     client.close().await;
 }

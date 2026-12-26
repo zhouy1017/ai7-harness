@@ -3,4 +3,4 @@
 /**
  * 本机的数据能不能用了。
  */
-export type DataState = "preparing" | "ready" | "unavailable";
+export type DataState = "preparing" | "ready" | "restore_only" | "unavailable";

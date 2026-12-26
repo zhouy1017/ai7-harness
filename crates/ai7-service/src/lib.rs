@@ -1,5 +1,8 @@
 //! 服务进程：握手、通道、心跳和启动时的一次装配。
 //!
+//! 每个功能域一个文件，一种操作一个函数：读的收下开好的库，写的在一次写入里做，长的在自己的线程里做。
+//! 找库、排队、叫停和回话在 `reads.rs`、`writes.rs`、`act.rs`，加一种操作才改它们。
+//!
 //! [`serve`] 只认一对读写口，正式程序里是标准输入输出，测试里是内存管道。
 //!
 //! - 收到一条就处理一条，从不在这里等业务：心跳当场回，读各走各的线程，写按到达先后交给那个库唯一的写线程。
@@ -18,13 +21,20 @@ mod books;
 mod connection;
 mod counts;
 mod events;
+mod export;
 mod files;
+mod import;
 mod legacy;
+mod library;
 pub mod log;
 mod machine;
+mod manuscript;
+mod marks;
+mod packages;
 mod reads;
 mod startup;
 mod trial;
+mod versions;
 mod writes;
 
 pub use activity::Activity;

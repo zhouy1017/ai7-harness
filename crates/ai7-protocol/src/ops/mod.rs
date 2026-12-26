@@ -95,8 +95,6 @@ operations! {
         "import.text" ImportText(import::ReadImportText),
         "import.receipt" ImportReceipt(import::ReadImportReceipt),
 
-        "export.preview" ExportPreview(export::ReadExportPreview),
-
         /// 合并的预览算好就不变，版本号恒为 0。
         "merge.books" MergeBooks(restore::ReadMerge),
         "merge.conflicts" MergeConflicts(restore::ReadMerge),
@@ -148,8 +146,6 @@ results! {
         "import.text" ImportText(import::ImportText),
         "import.receipt" ImportReceipt(import::ImportReceipt),
 
-        "export.preview" ExportPreview(export::ExportPreview),
-
         "merge.books" MergeBooks(Page<restore::MergeBook>),
         "merge.conflicts" MergeConflicts(Page<restore::MergeConflict>),
 
@@ -197,6 +193,9 @@ operations! {
         "import.confirm" ImportConfirm(import::ConfirmImport),
         "import.close" ImportClose(import::CloseImport),
 
+        /// 导出以前看一眼。要把整本照样做一遍，长稿件超过读的时限，所以是办事：报进度，叫得停。
+        /// 只看不写，随便重来几次。
+        "export.preview" ExportPreview(export::PreviewExport),
         "export.word" ExportWord(export::ExportWord),
 
         /// 写入一把新密钥。已经是同一把就算成功，是另一把则不动它。
@@ -233,6 +232,7 @@ results! {
         "import.confirm" ImportConfirm(import::ImportReceipt),
         "import.close" ImportClose,
 
+        "export.preview" ExportPreview(export::ExportPreview),
         "export.word" ExportWord(export::ExportedWord),
 
         "credential.write" CredentialWrite,

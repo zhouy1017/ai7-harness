@@ -198,7 +198,8 @@ macro_rules! book_columns {
                 (SELECT json_group_array(json_object('person', p.id, 'name', p.name,
                                                      'role', w.role) ORDER BY w.place, w.id)
                  FROM book_people AS w JOIN people AS p ON p.id = w.person
-                 WHERE w.book = b.id)
+                 WHERE w.book = b.id),
+                b.round
          FROM books AS b LEFT JOIN series AS s ON s.id = b.series
               LEFT JOIN book_credits AS c ON c.book = b.id "
     };
@@ -399,6 +400,7 @@ fn read(row: &Row<'_>) -> Result<BookDetail, ServiceError> {
             editors,
             characters: number(7)?,
             paragraphs: number(8)?,
+            round: number(17)?,
             touched_at: row.get(9).map_err(unreadable)?,
         },
         people,

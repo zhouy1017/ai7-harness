@@ -217,6 +217,7 @@ pub(super) fn not_content(table: &str, column: &str) -> bool {
                 column,
                 "characters"
                     | "paragraphs"
+                    | "round"
                     | "counted_at"
                     | "touched_at"
                     | "created_at"

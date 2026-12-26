@@ -22,6 +22,7 @@ const WORDS: Record<Name, [doing: string, done?: string]> = {
   "legacy.import": ["正在导入旧版的内容", "旧版的内容已经导进来了。"],
   "import.open": ["正在读稿件文件"],
   "import.confirm": ["正在把稿件导进来", "稿件已经导进来了，在书库里。"],
+  "export.preview": ["正在核对要导出的内容"],
   "export.word": ["正在导出", "导出的文件已经写好。"],
   "backup.open": ["正在打开备份包"],
   "backup.restore": ["正在从备份恢复", "已经从备份恢复。"],

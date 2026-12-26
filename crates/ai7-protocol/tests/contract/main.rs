@@ -13,7 +13,10 @@ use std::{
 
 use ai7_protocol::{
     PROTOCOL_VERSION,
-    error::{ErrorKind, ProtocolMismatch, ServiceError},
+    error::{
+        BlockedAt, ErrorKind, ErrorScope, ExportFailed, NextStep, ProtocolMismatch, ServiceError,
+        StorageFailed,
+    },
     frame::{FrameDecoder, HEADER_BYTES, MAX_FRAME_BYTES, encode},
     handshake::Hello,
     ids,
@@ -131,6 +134,53 @@ fn an_export_shows_the_edits_unless_told_not_to() {
     const { assert!(!ExportOptions::CLEAN.show_edits) };
 }
 
+/// 稿件里有一处写不回去的，说得出是哪一段；换个地方存、原样再来都没有用。
+#[test]
+fn a_blocked_export_says_where_and_does_not_offer_another_place() {
+    use ExportFailed as E;
+    let at = BlockedAt {
+        paragraph: Some(ids::ParagraphId::random()),
+        mark: None,
+    };
+    let blocked = [
+        E::Table,
+        E::Character,
+        E::MarkCharacter,
+        E::Stranger,
+        E::Mixed,
+        E::Nowhere,
+        E::Text,
+        E::Comments,
+        E::Original,
+        E::Imported,
+    ];
+    let mut kinds = BTreeSet::new();
+    for why in blocked {
+        let error = ServiceError::from(ErrorKind::ExportFailed(why(at)));
+        assert_eq!((error.next, error.retryable), (NextStep::Dismiss, false));
+        let value = serde_json::to_value(&error).unwrap();
+        let reason = value["reason"].as_object().unwrap();
+        // 只有号，没有别的。
+        assert_eq!(reason.len(), 3, "{reason:?}");
+        assert_eq!(reason["paragraph"], at.paragraph.unwrap().to_string());
+        assert_eq!(reason["mark"], serde_json::Value::Null);
+        kinds.insert(reason["kind"].to_string());
+        assert_eq!(
+            serde_json::from_value::<ServiceError>(value).unwrap(),
+            error
+        );
+    }
+    assert_eq!(kinds.len(), blocked.len());
+}
+
+/// 总库被别的程序占着，要的是关掉它再重开，不是恢复。
+#[test]
+fn a_library_in_use_asks_to_reopen_the_program() {
+    let error = ServiceError::from(ErrorKind::StorageFailed(StorageFailed::InUse));
+    assert_eq!(error.next, NextStep::RestartApp);
+    assert_eq!(error.scope, ErrorScope::Service);
+}
+
 /// 日志和退出记录里写的名字，就是协议里的名字。
 #[test]
 fn an_operation_is_logged_under_its_own_name() {
@@ -152,6 +202,7 @@ fn an_operation_is_logged_under_its_own_name() {
         OperationKind::LegacyImport,
         OperationKind::ImportOpen,
         OperationKind::ImportConfirm,
+        OperationKind::ExportPreview,
         OperationKind::ExportWord,
         OperationKind::BackupOpen,
         OperationKind::BackupRestore,

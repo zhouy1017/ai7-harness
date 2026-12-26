@@ -7,6 +7,7 @@ mod history;
 mod kill;
 mod lossy;
 mod migrations;
+mod paths;
 mod queue;
 mod relay;
 mod replace;

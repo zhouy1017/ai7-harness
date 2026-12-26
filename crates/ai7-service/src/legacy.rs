@@ -11,11 +11,12 @@ use std::{
 use ai7_legacy_import::core::{self, Category, ImportError, PreviewLine, Report, Step};
 use ai7_protocol::{
     error::{Cancelled, ErrorKind, LegacyImport, ServiceError},
-    message::{Area, PartitionVersion},
+    message::{Area, DataVersion, PartitionVersion},
     ops::{
         ActData,
         legacy::{
-            LegacyCategory, LegacyFolder, LegacyFound, LegacyLine, LegacyPreview, LegacyReport,
+            FindLegacy, LegacyCategory, LegacyFolder, LegacyFound, LegacyLine, LegacyPreview,
+            LegacyReport,
         },
     },
 };
@@ -25,6 +26,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::{
     act::Job,
     log::{self, Entry},
+    reads::{Found, Reading},
 };
 
 /// “上次没导完”记在这一项设置里。
@@ -55,8 +57,15 @@ pub fn default_old_libraries() -> Vec<PathBuf> {
     }
 }
 
+/// 旧库在哪里，上次有没有没导完的。每次都现看，版本号恒为 0。
+pub(crate) fn look(reading: &Reading, asked: &FindLegacy) -> Found<LegacyFound> {
+    let unfinished = reading.library(|library| unfinished(library))?;
+    let found = find(asked.folder.as_deref(), &reading.machine.old_libraries);
+    Ok((LegacyFound { found, unfinished }, DataVersion(0)))
+}
+
 /// 只看库文件在不在，不打开。给了文件夹就看它，没给就看默认的几处。
-pub(crate) fn find(folder: Option<&str>, defaults: &[PathBuf]) -> Option<String> {
+fn find(folder: Option<&str>, defaults: &[PathBuf]) -> Option<String> {
     let has = |root: &PathBuf| root.is_absolute() && root.join(DATABASE).is_file();
     let found = match folder {
         Some(folder) => Some(PathBuf::from(folder)).filter(has),
@@ -76,12 +85,8 @@ fn moved(root: &Path) -> PathBuf {
     choice.unwrap_or_else(|| root.to_owned())
 }
 
-pub(crate) fn found(found: Option<String>, unfinished: Option<String>) -> LegacyFound {
-    LegacyFound { found, unfinished }
-}
-
 /// 上次没导完的是哪个文件夹。
-pub(crate) fn unfinished(library: &Connection) -> Result<Option<String>, ServiceError> {
+fn unfinished(library: &Connection) -> Result<Option<String>, ServiceError> {
     library
         .query_row(
             "SELECT json_extract(value, '$.folder') FROM settings WHERE id = ?1",

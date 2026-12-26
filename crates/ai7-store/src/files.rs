@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use ai7_protocol::error::{ErrorKind, ServiceError, StorageFailed};
+use ai7_protocol::error::{ErrorKind, PackageRefused, ServiceError, StorageFailed};
 use sha2::{Digest, Sha256};
 
 use crate::digest::Hash;
@@ -20,6 +20,36 @@ pub(crate) fn failed(error: io::Error) -> ServiceError {
         }),
         ..ErrorKind::StorageFailed(StorageFailed::NothingWritten).into()
     }
+}
+
+/// 备份、恢复、合并里没有写成：名字太长的有自己的说法，不能让编辑以为是盘满了或者库坏了。
+/// 别的和 [`failed`] 一样。
+pub(crate) fn package_failed(error: io::Error) -> ServiceError {
+    // 系统说的才算。程序自己借这个错误说“名字两种系统不能通用”，那是另一回事。
+    let too_long = error.raw_os_error().is_some() && error.kind() == io::ErrorKind::InvalidFilename;
+    let failed = failed(error);
+    if !too_long {
+        return failed;
+    }
+    ServiceError {
+        detail: failed.detail,
+        ..path_too_long()
+    }
+}
+
+fn path_too_long() -> ServiceError {
+    ErrorKind::PackageRefused(PackageRefused::PathTooLong).into()
+}
+
+/// Windows 上路径超过这么长，数据库就打不开。
+const PATH_LIMIT: usize = 250;
+
+/// 备份、恢复、合并动手以前先看：要用到的最长的那个路径放得下没有。
+pub(crate) fn check_length(longest: &Path) -> Result<(), ServiceError> {
+    if cfg!(windows) && longest.as_os_str().len() > PATH_LIMIT {
+        return Err(path_too_long());
+    }
+    Ok(())
 }
 
 /// 抄一份并写稳，再从抄好的那份重新读一遍核对。返回摘要；核不上就报错。
