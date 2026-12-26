@@ -1062,7 +1062,8 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-204",
-        "T-205"
+        "T-205",
+        "T-208"
       ],
       "allowed_write_paths": [
         "web/src/shell/**",
@@ -1071,7 +1072,14 @@
         "web/tests/keepalive/**",
         "desktop/**",
         "tools/perf/**",
-        "docs/0.9/trials/r2-long-manuscript.md"
+        "docs/0.9/trials/r2-long-manuscript.md",
+        "web/tests/framework/framework.spec.ts",
+        "web/tests/framework/marks.ts",
+        "web/src/features/data/legacy.tsx",
+        "web/tests/data/**",
+        "web/src/features/marks/rail.tsx",
+        "web/tests/marks/rail.spec.ts",
+        "web/tests/versions/versions.spec.ts"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-7,R2-8",
@@ -1085,7 +1093,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/keepalive && pnpm --dir web build",
       "card_path": "tasks/cards/T-207.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-208",
