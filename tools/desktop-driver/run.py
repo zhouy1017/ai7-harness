@@ -194,7 +194,8 @@ def run_suite(options, task, roles, extra, out, begun):
             print(f"没有跑起来：{error}", file=sys.stderr)
             return 2
         # 和 Windows 的分开放，两边可以同时跑。
-        results += [{**one, "machine": "Mac"} for one in by_hand]
+        lost = suite_r2.not_run("mac", results, options.group, options.only) if options.suite == "r2" and not options.finish else []
+        results += [{**one, "machine": "Mac"} for one in lost + by_hand]
         return report(results, packages, out / "Mac", begun)
 
     if not options.no_build:
@@ -218,7 +219,9 @@ def run_suite(options, task, roles, extra, out, begun):
         running = [pool.submit(on_machine, *job, options.only, out, options.keep, extra) for job in jobs]
         results = [one for job in running for one in job.result()]
     packages = [f"{digest(one)} {one.stat().st_size} 字节 {one.name}" for one in files()["packages"]]
-    results += [{**one, "machine": ROLES["MAIN"]} for one in by_hand]
+    # 驱动没有交回来的，不能从报告里悄悄少掉。
+    lost = suite_r2.not_run("windows", results, options.group, options.only) if options.suite == "r2" else []
+    results += [{**one, "machine": ROLES["MAIN"]} for one in lost + by_hand]
     return report(results, packages, out, begun)
 
 

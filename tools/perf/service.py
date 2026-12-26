@@ -5,6 +5,7 @@
 """
 
 import json
+import posixpath
 import random
 import re
 import shutil
@@ -50,7 +51,7 @@ PARTS = {
 }
 
 
-def synthetic(path, characters, length=370):
+def synthetic(path, characters, length=370, parts=PARTS):
     """合成稿，一份完整的 .docx，每段约 `length` 字，不给就和公版长篇差不多。同样的字数每次都一样。"""
     pick = random.Random(characters)
     body, written = [], 0
@@ -62,20 +63,43 @@ def synthetic(path, characters, length=370):
         body.append(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
         written += len(text)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
-        for name, content in PARTS.items():
+        for name, content in parts.items():
             out.writestr(name, content)
         out.writestr("word/document.xml", f'<w:document xmlns:w="{W}"><w:body>{"".join(body)}</w:body></w:document>')
 
 
 def unpack(path):
-    """解开一份合成稿：零件齐全、每一个都读得懂。返回正文各段。"""
+    """解开一份合成稿：零件齐全、互相指得到、每一个都读得懂。返回正文各段。
+
+    必须有的零件这里另写一遍，不照 `PARTS`：那是造文件用的，少写一样，照它查就查不出来。
+    """
     with zipfile.ZipFile(path) as archive:
         if broken := archive.testzip():
             raise ValueError(f"{broken} 解不开")
-        if missing := {*PARTS, "word/document.xml"} - set(archive.namelist()):
-            raise ValueError(f"缺 {sorted(missing)}")
         roots = {name: ElementTree.fromstring(archive.read(name)) for name in archive.namelist()}
-    body = roots["word/document.xml"].find(f"{{{W}}}body")
+
+    def part(name):
+        if name not in roots:
+            raise ValueError(f"缺 {name}")
+        return roots[name]
+
+    def target(rels, kind):
+        for one in part(rels):
+            if one.get("Type") == f"{OFFICE}/{kind}":
+                return one.get("Target").lstrip("/")
+        raise ValueError(f"{rels} 里没有指向 {kind}")
+
+    document = target("_rels/.rels", "officeDocument")
+    part(document)
+    folder = posixpath.dirname(document)
+    rels = posixpath.join(folder, "_rels", posixpath.basename(document) + ".rels")
+    styles = posixpath.join(folder, target(rels, "styles"))
+    part(styles)
+    registered = {one.get("PartName"): one.get("ContentType") for one in part("[Content_Types].xml")}
+    for name, kind in ((document, "document.main"), (styles, "styles")):
+        if registered.get(f"/{name}") != f"{WORD}.{kind}+xml":
+            raise ValueError(f"[Content_Types].xml 里没有登记 {name}")
+    body = part(document).find(f"{{{W}}}body")
     return ["".join(one.text or "" for one in paragraph.iter(f"{{{W}}}t")) for paragraph in body]
 
 
@@ -94,6 +118,27 @@ def self_test():
                 assert unpack(path) == paragraphs, "两次造的不一样"
                 path.unlink()
                 print(f"{characters} 字、{len(paragraphs)} 段：解得开")
+        for what, parts in broken_parts():
+            path = Path(folder) / "broken.docx"
+            synthetic(path, 1000, parts=parts)
+            try:
+                unpack(path)
+            except ValueError:
+                continue
+            raise AssertionError(f"{what}，应当查得出来")
+
+
+def broken_parts():
+    """缺零件、零件指错了的几种写法，真的 Word 都打不开。"""
+    for gone in PARTS:
+        yield f"缺 {gone}", {name: content for name, content in PARTS.items() if name != gone}
+    for name, right, wrong in (
+        ("_rels/.rels", "word/document.xml", "word/documentt.xml"),
+        ("word/_rels/document.xml.rels", "styles.xml", "styless.xml"),
+        ("[Content_Types].xml", "/word/document.xml", "/word/documentt.xml"),
+        ("[Content_Types].xml", "/word/styles.xml", "/word/styless.xml"),
+    ):
+        yield f"{name} 里的 {right} 写错了", PARTS | {name: PARTS[name].replace(right, wrong)}
 
 
 class Service:

@@ -1,6 +1,7 @@
 //! 系统的选文件对话框，和把稿件里的字拖出去。清单见 `suite_r2.py` 的“文件”。
 //!
-//! 选来的只有公版样书和这里自己造的东西；旧版书库的默认位置指到一个空的假目录，不去看真的。
+//! 选来的只有公版样书和这里自己造的东西；旧版书库的默认位置指到一个空的假目录（见
+//! `Portable::env`），不去看真的。
 
 use std::{fs, path::Path};
 
@@ -8,7 +9,7 @@ use std::{fs, path::Path};
 use crate::desk;
 use crate::{
     app::App,
-    bench::Bench,
+    bench::{Bench, names_in},
     desk::{Done, Key, Window, characters, pause, press, text, wait},
     page::Page,
 };
@@ -69,28 +70,22 @@ fn choose_manuscript(bench: &Bench) -> Done<String> {
 fn backup(bench: &Bench) -> Done<String> {
     let (portable, _) = bench.portable(BOOK)?;
     let folder = bench.dir.join("work").join("备份 放这里");
+    // 里面只能有这一次写出来的。
+    let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).map_err(text)?;
-    let file = folder.join("自拟的备份.zip");
-    let _ = fs::remove_file(&file);
     let (app, mut page) = App::open_watched(&portable)?;
     app.click_button(&mut page, "设置")?;
     click_when_there(&app, &mut page, "写备份")?;
     let dialog = system_dialog(&app)?;
-    #[cfg(windows)]
-    let offered = {
-        let screen = Screen::new()?;
-        screen.value(&screen.by_id(dialog, "1001")?)?
-    };
-    #[cfg(target_os = "macos")]
-    let offered = desk::words(dialog)?;
-    // 系统可能不显示扩展名，写出来的文件另核对。
-    if !offered.contains("AI7备份-") {
-        return Err(format!("对话框里建议的文件名不对：“{offered}”"));
-    }
+    let offered = offered_name(dialog)?;
     bench.shot("写备份对话框");
-    crate::trouble::choose(&app, &file, false)?;
+    save_offered(dialog, &folder)?;
     wait_text(&mut page, "备份写好了", 120)?;
-    let written = fs::read(&file).map_err(|_| "选的地方没有写出备份包".to_owned())?;
+    let mut names = names_in(&folder)?;
+    names.retain(|name| !name.starts_with('.'));
+    judge_backup(&offered, &names)?;
+    let file = folder.join(&names[0]);
+    let written = fs::read(&file).map_err(text)?;
     if !written.starts_with(b"PK") {
         return Err("写出来的不是 zip".into());
     }
@@ -101,7 +96,11 @@ fn backup(bench: &Bench) -> Done<String> {
     bench.shot("核对完了");
     app.close()?;
     fs::remove_file(&file).map_err(text)?;
-    Ok(format!("写到选的地方 {} 字节，核对通过", written.len()))
+    Ok(format!(
+        "建议的名字是“{offered}”，原样存出“{}”，{} 字节，核对通过",
+        names[0],
+        written.len()
+    ))
 }
 
 fn old_folder(bench: &Bench) -> Done<String> {
@@ -110,14 +109,8 @@ fn old_folder(bench: &Bench) -> Done<String> {
         ?.textContent || document.querySelector('[role=alert]:not([hidden]) p')?.textContent)";
     let (portable, _) = bench.portable(BOOK)?;
     let chosen = bench.dir.join("work").join("自拟 旧版文件夹");
-    let pretend = bench.dir.join("work").join("假的本机目录");
-    for one in [&chosen, &pretend] {
-        fs::create_dir_all(one).map_err(text)?;
-    }
-    // Windows 上旧版默认放在本机目录下，指到空的地方。Mac 上的家目录本来就换过。
-    let pretend = [("LOCALAPPDATA", pretend.to_string_lossy().into_owned())];
-    let extra: &[_] = if cfg!(windows) { &pretend } else { &[] };
-    let (app, mut page) = App::open_page_with(&portable, "", extra)?;
+    fs::create_dir_all(&chosen).map_err(text)?;
+    let (app, mut page) = App::open_page(&portable, "")?;
     page.wait_status("已保存", 30)?;
     page.listen_again()?;
     app.window.bring_forward()?;
@@ -243,4 +236,85 @@ fn pick_file(dialog: Window, file: &Path) -> Done {
 #[cfg(target_os = "macos")]
 fn pick_folder(dialog: Window, folder: &Path) -> Done {
     pick_file(dialog, folder)
+}
+
+/// 建议的名字，和照它原样存出来的文件。系统可能把扩展名藏起来，显示出来的就要是 zip。
+fn judge_backup(offered: &str, written: &[String]) -> Done {
+    let shown_wrong = offered
+        .rsplit_once('.')
+        .is_some_and(|(_, ending)| !ending.eq_ignore_ascii_case("zip"));
+    if !offered.starts_with("AI7备份-") || shown_wrong {
+        return Err(format!("对话框里建议的文件名不对：“{offered}”"));
+    }
+    match written {
+        [name] if name.starts_with("AI7备份-") && name.ends_with(".zip") => Ok(()),
+        _ => Err(format!(
+            "照建议的名字“{offered}”存，应当只写出一个 AI7备份-*.zip，实际是 {written:?}"
+        )),
+    }
+}
+
+/// 写备份的对话框里给的文件名。
+#[cfg(windows)]
+fn offered_name(dialog: Window) -> Done<String> {
+    let screen = Screen::new()?;
+    screen.value(&screen.by_id(dialog, "1001")?)
+}
+
+#[cfg(target_os = "macos")]
+fn offered_name(dialog: Window) -> Done<String> {
+    let mut values = dialog.controls(5000)?.into_iter().map(|one| one.value);
+    values
+        .find(|value| value.starts_with("AI7备份-"))
+        .ok_or_else(|| "对话框里没有以 AI7备份- 开头的文件名".into())
+}
+
+/// 只换到这个文件夹就保存，不动建议的文件名。没有真的换过去就不存。
+#[cfg(windows)]
+fn save_offered(dialog: Window, folder: &Path) -> Done {
+    let offered = offered_name(dialog)?;
+    // 路径写在地址栏里，文件名框不碰。
+    press(dialog, &[Key::Alt], Key::Char('d'))?;
+    characters(dialog, &folder.to_string_lossy())?;
+    press(dialog, &[], Key::Return)?;
+    let screen = Screen::new()?;
+    let own = folder.file_name().ok_or("没有文件夹名")?.to_string_lossy();
+    wait("对话框换到自己的文件夹", 5, || {
+        screen.words(dialog).ok()?.contains(&*own).then_some(())
+    })?;
+    let now = offered_name(dialog)?;
+    if now != offered {
+        return Err(format!(
+            "换文件夹以后名字从“{offered}”变成了“{now}”，没有存"
+        ));
+    }
+    screen.press_button(dialog, "保存")?;
+    wait("对话框关上", 10, || (!dialog.exists()).then_some(()))
+}
+
+#[cfg(target_os = "macos")]
+fn save_offered(dialog: Window, folder: &Path) -> Done {
+    crate::trouble::save_in(dialog, folder, None, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_suggested_backup_name_has_to_end_in_zip() {
+        let written = |name: &str| vec![name.to_owned()];
+        let good = written("AI7备份-20261227.zip");
+        assert!(judge_backup("AI7备份-20261227.zip", &good).is_ok());
+        // 系统把扩展名藏起来的时候，看写出来的文件。
+        assert!(judge_backup("AI7备份-20261227", &good).is_ok());
+        assert!(judge_backup("AI7备份-20261227.txt", &good).is_err());
+        let bare = written("AI7备份-20261227");
+        assert!(judge_backup("AI7备份-20261227", &bare).is_err());
+        let wrong = written("AI7备份-20261227.txt");
+        assert!(judge_backup("AI7备份-20261227", &wrong).is_err());
+        assert!(judge_backup("AI7备份-20261227", &[]).is_err());
+        let other = written("别的.zip");
+        assert!(judge_backup("AI7备份-20261227", &other).is_err());
+    }
 }

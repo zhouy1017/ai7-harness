@@ -50,11 +50,13 @@ ITEMS = [
     auto("长稿", "按键", "long", "超预算格子：短段 100 万字开头", "同上，短段开头，单列（assumptions 第 106 条）", BUDGET),
     auto("长稿", "按键", "long", "超预算格子：短段 100 万字中间", "同上，短段中间，单列（assumptions 第 106 条）", BUDGET, on=("mac",)),
     auto("长稿", "内存", "long", "内存：打开、打字滚动、换书",
-         "长段 100 万字稿刚打开、打过字滚过、再开两本换来换去、换到第四本，各记一次整组进程",
+         "库里只有长段 100 万字稿时，记刚打开、打过字滚过；关掉放进三本样书，重开点到长稿，"
+         "记再开两本换来换去、换到第四本。记的都是整组进程",
          "记下数字，问 Owner 预算怎么定；换到第四本时比换着三本时少"),
     auto("长稿", "打开", "long", "打开：10 万字和 100 万字，头一次和再打开",
-         "长段、短段各两种长度：启动到能编辑记两次，页面重新打开到能编辑记两次",
-         "页面打开不超过 1 秒；10 万和 100 万字的页面打开相差不超过 0.3 秒"),
+         "长段、短段各两种长度，各打开两次（头一次、再打开）：记从启动到能编辑，接着记页面重新载入到能编辑",
+         "从启动到能编辑：Windows 头一次不超过 3 秒、再打开 2.5 秒，Mac 2 秒、1.5 秒；"
+         "重新载入（不含开窗口和启动服务）不超过 1 秒，10 万和 100 万字相差不超过 0.3 秒"),
     auto("长稿", "位置", "long", "位置：100 万字稿末尾，重开还是那一行",
          "滚到 100 万字稿末尾（长段、短段），关掉重开", "读着的还是同一段同一个字，高低差不超过 2 像素，过一秒不跳"),
     auto("文件", "选稿件", "files", "选稿件：对话框、过滤、取消和选中",
@@ -62,7 +64,8 @@ ITEMS = [
          "对话框挡在窗口前面，只列 Word 文件（Mac 上过滤要人看）；取消了页面不变；选了能走到下一步，不说找不到文件"),
     hand("文件", "选稿件", "选稿件：Mac 上只列 Word 文件", "“导入新书”里点“选择文件”，看对话框里别的文件", "非 Word 文件点不动", on=("mac",)),
     auto("文件", "存备份、选备份包", "files", "备份：写备份和核对备份包",
-         "设置页写备份到自己的文件夹，再选它核对", "建议的文件名以 AI7备份- 开头、后缀 zip；写到了选的地方；核对通过"),
+         "设置页写备份，只换到自己的文件夹、不改建议的名字，再选它核对；旧版默认位置指到一个空目录",
+         "只写出一个文件，名字以 AI7备份- 开头、后缀 zip（建议名显示扩展名的也是 zip）；是 zip；核对通过"),
     auto("文件", "选文件夹", "files", "旧版导入：选文件夹",
          "“从旧版导入”点“选文件夹”，取消一次，再选自拟的空文件夹；旧版默认位置指到另一个空文件夹",
          "路径填进框里，马上开始看；取消了框里不变"),
@@ -122,6 +125,51 @@ def by_hand(platform):
             for one in ITEMS if one.group is None and platform in one.on]
 
 
+# 驱动里登记一项检查的写法：行首，前面至多一个 cfg。
+CHECK = re.compile(r'^[ \t]*(?:#\[cfg\(([^\]]*)\)\]\s*)?bench\.check\(\s*\d+,\s*"([^"]+)"', re.M)
+CFG = {"": BOTH, "windows": ("windows",), 'target_os = "macos"': ("mac",)}
+
+
+def registered(sources, group, platform):
+    """驱动的这一组在这个平台上会做哪几项。"""
+    main = sources["main.rs"]
+    called = re.search(rf'"{group}" => (\w+)::(\w+)\(bench\)', main)
+    assert called and group in MINUTES, f"驱动里没有这一组：{group}"
+    module, function = called.groups()
+    body = re.search(rf"^pub fn {function}\(bench: &mut Bench\) \{{\n(.*?)^\}}", sources[f"{module}.rs"], re.M | re.S)
+    assert body, f"{module}.rs 里找不到 {function}"
+    found = []
+    for cfg, name in CHECK.findall(body[1]):
+        assert cfg in CFG, f"{name} 的 cfg 看不懂：{cfg}"
+        if platform in CFG[cfg]:
+            found.append(name)
+    return found
+
+
+def check_driver(sources):
+    """驱动里写的和清单对得上：每个平台、每一组，一项不少，一项不多。"""
+    for platform in BOTH:
+        for group in GROUPS[platform]:
+            found = set(registered(sources, group, platform))
+            wanted = {one.name for one in ITEMS if one.group == group and platform in one.on}
+            assert found == wanted, f"{platform} 的 {group} 组：驱动里少了 {wanted - found}，多了 {found - wanted}"
+
+
+def not_run(platform, results, group=None, only=None):
+    """该跑的几项里没有交回来结果的。整组没有做的（没有约好桌面），记“没能验证”，别的记失败。"""
+    back = {one["name"] for one in results}
+    skipped = {one["name"]: one["detail"] for one in results if one["result"] == "unverified"}
+    lost = []
+    for one in ITEMS:
+        asked = group in (None, one.group) and (not only or only in one.name)
+        if one.group is None or platform not in one.on or not asked or one.name in back:
+            continue
+        why = skipped.get(f"{one.group} 这一组")
+        lost.append({"item": NUMBERS[one.kind], "name": one.name, "result": "unverified" if why else "fail",
+                     "detail": f"没有跑：{why}" if why else "没有跑"})
+    return lost
+
+
 def rows():
     """清单里要做的几行，加上表外面的“真的输入法”。"""
     text = CHECKLIST.read_text(encoding="utf-8").split("## 欠着的", 1)[1]
@@ -139,11 +187,30 @@ def self_test():
         assert one.measure and one.passes and set(one.on) <= set(BOTH), one.name
         assert one.group is None or all(one.group in GROUPS[platform] for platform in one.on), one.name
 
-    source = "".join(path.read_text(encoding="utf-8") for path in sorted((ROOT / "tools/desktop-driver/src").glob("*.rs")))
-    unwritten = [one.name for one in ITEMS if one.group and f'"{one.name}"' not in source]
-    assert not unwritten, f"驱动里没有这几项：{unwritten}"
-    for group in {group for groups in GROUPS.values() for group in groups}:
-        assert f'"{group}" =>' in source and group in MINUTES, f"驱动里没有这一组：{group}"
+    sources = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "tools/desktop-driver/src").glob("*.rs")}
+    check_driver(sources)
+    # 驱动里少了、多了、只在一个平台编的，都要查得出来。
+    service_check = 'bench.check(3, "服务没了", service_gone);'
+    for what, broken in (
+        ("改了名", service_check.replace('"服务没了"', '"服务没啦"')),
+        ("只在 Mac 上编", '#[cfg(target_os = "macos")]\n    ' + service_check),
+        ("多了一项", service_check + '\n    bench.check(3, "清单里没有的", service_gone);'),
+        ("注释掉了", "// " + service_check),
+    ):
+        assert service_check in sources["interrupt.rs"], "这条自检要跟着驱动改"
+        try:
+            check_driver(sources | {"interrupt.rs": sources["interrupt.rs"].replace(service_check, broken)})
+        except AssertionError:
+            continue
+        raise AssertionError(f"驱动里“服务没了”{what}，应当查得出来")
+
+    # 一组只交回一项，其余的要记失败。
+    back = [{"name": "按键：长段 100 万字", "result": "pass"}]
+    lost = not_run("windows", back, "long")
+    assert [one["result"] for one in lost] == ["fail"] * 5, lost
+    assert len(not_run("windows", [], "long", "内存")) == 1
+    unbooked = not_run("mac", [{"name": "long 这一组", "result": "unverified", "detail": "没有约"}], "long")
+    assert unbooked and {one["result"] for one in unbooked} == {"unverified"}, unbooked
 
     over = {platform: sum(one.name.startswith(OVER) and platform in one.on for one in ITEMS) for platform in BOTH}
     assert over == {"windows": 1, "mac": 2}, f"超预算的格子应当单列三个，是 {over}"

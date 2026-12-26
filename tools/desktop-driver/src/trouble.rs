@@ -401,10 +401,18 @@ pub fn where_to(one: &desk::Control) -> bool {
 pub fn save_to(dialog: Window, file: &Path, replace: bool) -> Done {
     let folder = file.parent().ok_or("没有文件夹")?;
     let name = file.file_name().ok_or("没有名字")?.to_string_lossy();
+    save_in(dialog, folder, Some(&name), replace)
+}
+
+/// 同上。`name` 是空的就不动对话框里给的名字。
+#[cfg(target_os = "macos")]
+pub fn save_in(dialog: Window, folder: &Path, name: Option<&str>, replace: bool) -> Done {
     pause(600);
     let to = Window::foreground();
-    press(to, &[Key::Main], Key::Char('a'))?;
-    characters(to, &name)?;
+    if let Some(name) = name {
+        press(to, &[Key::Main], Key::Char('a'))?;
+        characters(to, name)?;
+    }
     press(to, &[Key::Main, Key::Shift], Key::Char('g'))?;
     pause(800);
     // “前往文件夹”是另外一小块，键盘到了它那里。

@@ -133,7 +133,9 @@ impl Bench {
     pub fn empty_portable(&self, folder: &str) -> Done<Portable> {
         let place = self.empty_folder(folder)?;
         unzip(&self.package("-portable.zip")?, &place)?;
-        Ok(Portable::at(place.join("AI7")))
+        let portable = Portable::at(place.join("AI7"));
+        fs::create_dir_all(portable.pretend()).map_err(text)?;
+        Ok(portable)
     }
 
     #[cfg(target_os = "macos")]
@@ -288,7 +290,6 @@ pub fn splice(paragraph: &mut String, at: usize, removed: usize, put: &str) {
 }
 
 /// 文件夹里第一层的名字，排好序。
-#[cfg(windows)]
 pub fn names_in(place: &Path) -> Done<Vec<String>> {
     let mut names: Vec<_> = fs::read_dir(place)
         .map_err(text)?

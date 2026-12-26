@@ -84,21 +84,25 @@ fn browser_gone(bench: &Bench) -> Done<String> {
     kill_all(&browsers(&app)?)?;
     pause(3000);
     bench.shot("浏览器主进程没了");
-    let shown = desk::words(app.window).unwrap_or_default();
-    let blank = !shown.contains("已保存");
+    let seen = window_after(desk::words(app.window));
     let clicks = shut(app)?;
     let (app, mut page, _) = open_editable(&portable)?;
     page_is(&mut page, &wanted)?;
     app.close()?;
     bench.library_is(&portable.data(), &wanted)?;
     Ok(format!(
-        "结束以后窗口{}；点 {clicks} 次关闭关掉了，重开字都在",
-        if blank {
-            "是空白的"
-        } else {
-            "还看得到字"
-        }
+        "结束以后{seen}；点 {clicks} 次关闭关掉了，重开字都在"
     ))
+}
+
+/// 浏览器主进程没了以后，读屏接口从窗口里看到了什么。
+#[cfg(windows)]
+fn window_after(words: Done<String>) -> String {
+    match words {
+        Ok(words) if words.contains("已保存") => "窗口还看得到字".into(),
+        Ok(_) => "窗口是空白的".into(),
+        Err(why) => format!("读不到窗口里的文字（{why}）"),
+    }
 }
 
 fn service_gone(bench: &Bench) -> Done<String> {
@@ -295,6 +299,7 @@ fn page_is(page: &mut Page, wanted: &[String]) -> Done {
 /// 页面没了以后点关闭：头一次问页面没有回话，过了宽限再点一次。返回点了几次。
 #[cfg(windows)]
 fn shut(mut app: App) -> Done<u32> {
+    app.still_there()?;
     let pid = app.pid();
     app.window.close();
     if wait("关掉", 8, || (!desk::alive(pid)).then_some(())).is_ok() {
@@ -383,5 +388,24 @@ mod tests {
         let ours = [11, 12, 13];
         assert_eq!(pick_webview(listing, &ours, true), [12]);
         assert_eq!(pick_webview(listing, &ours, false), [11]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn software_that_crashed_was_not_closed_by_the_button() {
+        let why = shut(crate::app::tests::gone_app()).unwrap_err();
+        assert!(why.contains("软件自己没了"), "{why}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_window_that_cannot_be_read_is_not_called_blank() {
+        assert!(window_after(Ok("已保存".into())).contains("还看得到字"));
+        assert!(window_after(Ok(String::new())).contains("空白"));
+        let unread = window_after(Err("读不出来".into()));
+        assert!(
+            unread.contains("读不到") && !unread.contains("空白"),
+            "{unread}"
+        );
     }
 }

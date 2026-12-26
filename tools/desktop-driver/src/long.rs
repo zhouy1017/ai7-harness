@@ -92,10 +92,61 @@ fn judge(cells: &[(Place, Vec<f64>)], budget: f64) -> Done<String> {
     if over { Err(said) } else { Ok(said) }
 }
 
-/// 打开到能编辑不超过 1 秒；100 万字比 10 万字多用不超过 0.3 秒。
+/// 重新载入到能编辑不超过 1 秒；100 万字比 10 万字多用不超过 0.3 秒。
 fn judge_opening(small: f64, big: f64) -> bool {
     small <= 1000.0 && big <= 1000.0 && big - small <= 300.0
 }
+
+/// 一种段长的一次打开：10 万字和 100 万字各是（从启动算，重新载入）毫秒。
+fn judge_round(windows: bool, nth: usize, small: (f64, f64), big: (f64, f64)) -> bool {
+    let budget = launch_budget(windows, nth);
+    small.0 <= budget && big.0 <= budget && judge_opening(small.1, big.1)
+}
+
+/// 从启动到能编辑的预算（quality.md 的预算表），毫秒。`nth` 是 0 头一次，1 再打开。
+fn launch_budget(windows: bool, nth: usize) -> f64 {
+    let [first, again] = if windows {
+        [3000.0, 2500.0]
+    } else {
+        [2000.0, 1500.0]
+    };
+    if nth == 0 { first } else { again }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// 软件关着时往库里放这几本，排在后面的算最近处理过。
+    Add(&'static [&'static str]),
+    /// 打开软件。它自己打开最近处理过的那一本，标题应当是这个。
+    Start(&'static str),
+    Switch(&'static str),
+    /// 打字、滚动。
+    Work,
+    /// 记一次整组进程。
+    Measure,
+    Close,
+}
+
+/// 前两个数在只有长稿的库里量。另外三本关掉以后才放进去，第四本排在最前面放，免得软件重开时
+/// 自己打开它。
+const MEMORY: &[Step] = &[
+    Step::Start(LONG_BIG),
+    Step::Measure,
+    Step::Work,
+    Step::Measure,
+    Step::Close,
+    Step::Add(&[OTHERS[2], OTHERS[1], OTHERS[0]]),
+    Step::Start(OTHERS[0]),
+    Step::Switch(LONG_BIG),
+    Step::Switch(OTHERS[0]),
+    Step::Switch(OTHERS[1]),
+    Step::Switch(OTHERS[0]),
+    Step::Switch(OTHERS[1]),
+    Step::Measure,
+    Step::Switch(OTHERS[2]),
+    Step::Measure,
+    Step::Close,
+];
 
 /// 换到第四本时应当回落。
 fn judge_memory(three: u64, four: u64) -> bool {
@@ -115,11 +166,10 @@ pub fn run(bench: &mut Bench) {
     bench.check(1, "超预算格子：短段 100 万字开头", |bench| {
         judge(&typed(bench, SHORT_BIG, &[Place::Start])?, budget(windows))
     });
-    if over(windows).contains(&Place::Middle) {
-        bench.check(1, "超预算格子：短段 100 万字中间", |bench| {
-            judge(&typed(bench, SHORT_BIG, &[Place::Middle])?, budget(windows))
-        });
-    }
+    #[cfg(target_os = "macos")]
+    bench.check(1, "超预算格子：短段 100 万字中间", |bench| {
+        judge(&typed(bench, SHORT_BIG, &[Place::Middle])?, budget(windows))
+    });
     bench.check(1, "内存：打开、打字滚动、换书", memory);
     bench.check(1, "打开：10 万字和 100 万字，头一次和再打开", opening);
     bench.check(1, "位置：100 万字稿末尾，重开还是那一行", position);
@@ -195,14 +245,15 @@ fn opening(bench: &Bench) -> Done<String> {
         }
         for (nth, name) in ["头一次", "再打开"].into_iter().enumerate() {
             let (small, big) = (taken[0][nth], taken[1][nth]);
-            within &= judge_opening(small.1, big.1);
+            within &= judge_round(cfg!(windows), nth, small, big);
             seen.push(format!(
-                "{shape}{name}：页面打开 10 万字 {:.0}、100 万字 {:.0} 毫秒，差 {:.0}；从启动算 {:.0}、{:.0} 毫秒",
+                "{shape}{name}：从启动到能编辑 10 万字 {:.0}、100 万字 {:.0} 毫秒（预算 {}）；重新载入 {:.0}、{:.0} 毫秒，差 {:.0}",
+                small.0,
+                big.0,
+                launch_budget(cfg!(windows), nth),
                 small.1,
                 big.1,
-                big.1 - small.1,
-                small.0,
-                big.0
+                big.1 - small.1
             ));
         }
     }
@@ -258,17 +309,55 @@ fn same_line(one: (u64, u64, f64), other: (u64, u64, f64)) -> bool {
 
 fn memory(bench: &Bench) -> Done<String> {
     let (portable, _) = bench.portable(LONG_BIG)?;
-    let others = OTHERS.map(|name| bench.book(name));
-    library::add(&bench.service(), &portable.data(), &others)?;
-    let (app, mut page, _) = open_editable(&portable)?;
-    let used = |app: &App| {
-        pause(5000);
-        desk::memory_mb(&family(app.pid()))
+    let mut running = None;
+    let mut read = Vec::new();
+    for &step in MEMORY {
+        match step {
+            Step::Add(books) => {
+                let books: Vec<_> = books.iter().map(|name| bench.book(name)).collect();
+                library::add(&bench.service(), &portable.data(), &books)?;
+            }
+            Step::Start(title) => {
+                let (app, mut page, _) = open_editable(&portable)?;
+                // 多开着一本，内存数就不是清单要的那个了。
+                let shown = page.string("document.querySelector('.ai7-bar h1')?.textContent")?;
+                if shown != title {
+                    return Err(format!("打开的应当是《{title}》，实际是《{shown}》"));
+                }
+                running = Some((app, page));
+            }
+            Step::Close => running.take().ok_or("软件没有开着")?.0.close()?,
+            Step::Switch(book) => {
+                let (app, page) = running.as_mut().ok_or("软件没有开着")?;
+                open_book(app, page, book)?;
+            }
+            Step::Work => {
+                let (app, page) = running.as_mut().ok_or("软件没有开着")?;
+                work(app, page)?;
+            }
+            Step::Measure => {
+                let (app, _) = running.as_ref().ok_or("软件没有开着")?;
+                pause(5000);
+                read.push(desk::memory_mb(&family(app.pid())));
+            }
+        }
+    }
+    let [opened, worked, three, four] = read[..] else {
+        return Err(format!("应当记下四个数，记下的是 {read:?}"));
     };
+    let said = format!(
+        "整组进程：长稿刚打开 {opened} MB，打过字滚过 {worked} MB，再开两本换来换去 {three} MB，换到第四本 {four} MB。预算怎么定要问 Owner"
+    );
+    if judge_memory(three, four) {
+        Ok(said)
+    } else {
+        Err(format!("换到第四本没有回落。{said}"))
+    }
+}
 
-    open_book(&app, &mut page, LONG_BIG)?;
-    let opened = used(&app);
-    app.put_cursor(&mut page, 100, 5)?;
+/// 打几十个字，再往下滚一段。
+fn work(app: &App, page: &mut Page) -> Done {
+    app.put_cursor(page, 100, 5)?;
     for _ in 0..30 {
         characters(app.window, "字")?;
         pause(60);
@@ -278,24 +367,7 @@ fn memory(bench: &Bench) -> Done<String> {
     for _ in 0..40 {
         wheel(app.window, x, y, -1)?;
     }
-    page.wait_saved()?;
-    let worked = used(&app);
-    // 换着三本看，长稿放在最久没用的位置上。
-    for book in [OTHERS[0], OTHERS[1], OTHERS[0], OTHERS[1]] {
-        open_book(&app, &mut page, book)?;
-    }
-    let three = used(&app);
-    open_book(&app, &mut page, OTHERS[2])?;
-    let four = used(&app);
-    app.close()?;
-    let said = format!(
-        "整组进程：长稿刚打开 {opened} MB，打过字滚过 {worked} MB，再开两本换来换去 {three} MB，换到第四本 {four} MB。预算怎么定要问 Owner"
-    );
-    if judge_memory(three, four) {
-        Ok(said)
-    } else {
-        Err(format!("换到第四本没有回落。{said}"))
-    }
+    page.wait_saved()
 }
 
 /// 去书库点开这本。书名就是合成稿的文件名。
@@ -313,6 +385,8 @@ fn open_book(app: &App, page: &mut Page, title: &str) -> Done {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -339,6 +413,43 @@ mod tests {
     #[test]
     fn typing_places_stay_inside_the_book() {
         assert_eq!(ALL.map(|one| one.paragraph(2641)), [0, 1320, 2639]);
+    }
+
+    #[test]
+    fn a_slow_first_opening_is_over_budget() {
+        let fine = (2000.0, 400.0);
+        assert!(judge_round(true, 0, fine, fine));
+        assert!(!judge_round(true, 0, fine, (15_000.0, 400.0)));
+        assert!(judge_round(true, 0, (3000.0, 400.0), fine));
+        assert!(!judge_round(true, 1, (2501.0, 400.0), fine));
+        assert!(judge_round(false, 0, (2000.0, 400.0), fine));
+        assert!(!judge_round(false, 0, (2001.0, 400.0), fine));
+        assert!(!judge_round(false, 1, fine, (1501.0, 400.0)));
+    }
+
+    #[test]
+    fn memory_is_read_with_only_the_books_it_names_in_memory() {
+        let mut added: Vec<&str> = Vec::new();
+        let mut held = BTreeSet::new();
+        let mut read = Vec::new();
+        for &step in MEMORY {
+            match step {
+                Step::Add(books) => added.extend(books),
+                Step::Start(title) => {
+                    assert_eq!(title, *added.last().unwrap_or(&LONG_BIG));
+                    held = BTreeSet::from([title]);
+                }
+                Step::Switch(book) => {
+                    held.insert(book);
+                }
+                Step::Work | Step::Close => {}
+                Step::Measure => read.push(held.clone()),
+            }
+        }
+        let long = BTreeSet::from([LONG_BIG]);
+        let three = BTreeSet::from([LONG_BIG, OTHERS[0], OTHERS[1]]);
+        let four = BTreeSet::from([LONG_BIG, OTHERS[0], OTHERS[1], OTHERS[2]]);
+        assert_eq!(read, [long.clone(), long, three, four]);
     }
 
     #[test]
