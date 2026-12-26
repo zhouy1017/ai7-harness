@@ -266,6 +266,15 @@ fn decide(mark: MarkId, state: MarkState) -> MarkChange {
     }
 }
 
+fn rewrite(mark: MarkId, replacement: &str) -> MarkChange {
+    MarkChange::Rewrite {
+        mark,
+        kind: MarkKind::Suggestion,
+        replacement: Some(replacement.into()),
+        body: None,
+    }
+}
+
 fn reply(reply: ReplyId, mark: MarkId, body: &str) -> MarkChange {
     let body = body.into();
     MarkChange::Reply { reply, mark, body }
@@ -559,7 +568,7 @@ async fn the_same_id_with_other_words_is_refused_without_blocking_the_next_save(
 }
 
 /// 换上去的字里有原来就看不见的：接受了它们会露出来，所以不接受，一个字、一条记录也不写。
-/// 编辑自己改过的字是自己写的，照收。
+/// 改过再接受、先改写再接受都一样：没动到的那几个字还在里面，编辑不知道它们原来看不见。
 #[tokio::test]
 async fn hidden_words_never_turn_into_plain_ones() {
     let mark = MarkId::random();
@@ -581,36 +590,37 @@ async fn hidden_words_never_turn_into_plain_ones() {
     desk.add(vec![plain.clone()]).await.unwrap();
     let before = (desk.words().await, desk.all().await);
     let hidden = ErrorKind::MarkRefused(MarkRefused::HiddenText);
-    let same = MarkChange::Decide {
+    let applying = |text: &str| MarkChange::Decide {
         decision: DecisionId::random(),
         mark,
         state: MarkState::Accepted,
         reason: None,
-        applied: Some("院子".into()),
+        applied: Some(text.into()),
     };
+    let accept = |mark| decide(mark, MarkState::Accepted);
     for changes in [
-        vec![decide(mark, MarkState::Accepted)],
-        vec![same],
-        vec![
-            decide(plain.id, MarkState::Accepted),
-            decide(mark, MarkState::Accepted),
-        ],
+        vec![accept(mark)],
+        vec![applying("院子")],
+        vec![applying("院子。")],
+        vec![applying("大院子")],
+        vec![accept(plain.id), accept(mark)],
+        vec![accept(plain.id), applying("大院子")],
+        vec![rewrite(mark, "院子。"), accept(mark)],
+        vec![rewrite(mark, "院子。")],
     ] {
-        let error = desk.change(changes).await.unwrap_err();
+        let what = format!("{changes:?}");
+        let error = desk.change(changes).await.expect_err(&what);
         assert_eq!((error.kind, error.retryable), (hidden.clone(), false));
     }
     assert_eq!((desk.words().await, desk.all().await), before);
     let rows = "SELECT (SELECT count(*) FROM mark_decisions) + (SELECT count(*) FROM versions)";
     assert_eq!(desk.kept::<i64>(rows), 0);
 
-    let own = MarkChange::Decide {
-        decision: DecisionId::random(),
-        mark,
-        state: MarkState::Accepted,
-        reason: None,
-        applied: Some("小院".into()),
-    };
-    desk.change(vec![own]).await.unwrap();
-    assert_eq!(desk.words().await.0, ["秋夜的小院"]);
+    // 照提示说的做：自己在稿件里改，再把它拒绝掉。
+    desk.typed(0, "很冷的").await;
+    desk.change(vec![decide(mark, MarkState::Rejected)])
+        .await
+        .unwrap();
+    assert_eq!(desk.words().await.0, ["很冷的秋夜的后园"]);
     desk.client.close().await;
 }

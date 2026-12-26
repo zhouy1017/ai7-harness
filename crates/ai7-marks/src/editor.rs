@@ -308,6 +308,9 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
                     if members.len() > 1 && now.kind != *kind {
                         return Err(refused("a group cannot turn into one suggestion"));
                     }
+                    if replacement.is_some() && *replacement != now.replacement {
+                        nothing_hidden(write, member)?;
+                    }
                     let alteration = MarkChange::Rewrite {
                         mark: member,
                         kind: *kind,
@@ -406,11 +409,8 @@ impl Doing {
             return Err(ErrorKind::MarkRefused(MarkRefused::Unplaced).into());
         }
         one_line(verdict.applied)?;
-        // 换上去的字里有原来就看不见的，写进稿件就露出来了。编辑改过的字是他自己写的，不算。
-        let as_suggested =
-            verdict.applied.is_none() || verdict.applied == now.replacement.as_deref();
-        if accepts && as_suggested && !from_word(write, mark)?.hidden.is_empty() {
-            return Err(ErrorKind::MarkRefused(MarkRefused::HiddenText).into());
+        if accepts {
+            nothing_hidden(write, mark)?;
         }
         let decision = MarkChange::Decide(Decision {
             id: verdict.decision,
@@ -495,6 +495,17 @@ fn applied_stays(mark: &Mark) -> Result<(), ServiceError> {
         return Err(refused("an applied suggestion is taken back with undo"));
     }
     Ok(())
+}
+
+/// 换上去的字里有原来就看不见的，不写进稿件：它们会变成看得见的。
+///
+/// 编辑改过几个字的也一样，接受时改的、事先改写的都算：没动到的那几个还在里面，编辑看不出它们原来
+/// 看不见；哪几个字看不见是照原来那句话记的，字一改就对不上了。
+fn nothing_hidden(write: &Write<'_>, mark: MarkId) -> Result<(), ServiceError> {
+    if from_word(write, mark)?.hidden.is_empty() {
+        return Ok(());
+    }
+    Err(ErrorKind::MarkRefused(MarkRefused::HiddenText).into())
 }
 
 /// 改法要落进一段里，不能带换行。

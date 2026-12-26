@@ -214,9 +214,9 @@ fn a_reply_sent_again_is_kept_once() {
     assert_eq!(desk.mark(alone.id).state, State::Resolved);
 }
 
-/// 换上去的字里有原来就看不见的：不接受。编辑改写过，字就都是他自己写的，照常接受。
+/// 换上去的字里有原来就看不见的：不接受，换上去的字也不改写。拒绝、改说明、转成批注都没有妨碍。
 #[test]
-fn a_suggestion_with_hidden_words_waits_until_it_is_rewritten() {
+fn a_suggestion_with_hidden_words_is_never_written_in() {
     let all = [Paragraph::body("秋夜的后园")];
     let desk = Desk::new(&all);
     let one = suggestion(at(&all[0], 3, 5), "旧院子");
@@ -236,22 +236,31 @@ fn a_suggestion_with_hidden_words_waits_until_it_is_rewritten() {
         .run(move |write| set_from_word(write, manuscript, &marks))
         .unwrap();
     let before = (desk.everything(&[one.id]), desk.history());
-    let error = desk.change(vec![decide(one.id, MarkState::Accepted)]);
-    let hidden = ErrorKind::MarkRefused(MarkRefused::HiddenText);
-    assert_eq!(error.unwrap_err().kind, hidden);
+    let rewrite = |kind, replacement: Option<&str>| MarkChange::Rewrite {
+        mark: one.id,
+        kind,
+        replacement: replacement.map(Into::into),
+        body: Some("更顺".into()),
+    };
+    let refused = |change| {
+        let hidden = ErrorKind::MarkRefused(MarkRefused::HiddenText);
+        assert_eq!(desk.change(vec![change]).unwrap_err().kind, hidden);
+    };
+    refused(decide(one.id, MarkState::Accepted));
+    refused(rewrite(MarkKind::Suggestion, Some("旧院子。")));
     assert_eq!((desk.everything(&[one.id]), desk.history()), before);
-    // 拒绝不写进稿件，没有妨碍。
+
     desk.change(vec![decide(one.id, MarkState::Rejected)])
         .unwrap();
     desk.change(vec![decide(one.id, MarkState::Open)]).unwrap();
+    desk.change(vec![rewrite(MarkKind::Suggestion, Some("旧院子"))])
+        .unwrap();
+    refused(decide(one.id, MarkState::Accepted));
 
-    desk.change(vec![MarkChange::Rewrite {
-        mark: one.id,
-        kind: MarkKind::Suggestion,
-        replacement: Some("院子".into()),
-        body: None,
-    }])
-    .unwrap();
+    // 转成批注，那几个字就不在了；再转回来，写的是编辑自己的字。
+    desk.change(vec![rewrite(MarkKind::Comment, None)]).unwrap();
+    desk.change(vec![rewrite(MarkKind::Suggestion, Some("院子"))])
+        .unwrap();
     desk.change(vec![decide(one.id, MarkState::Accepted)])
         .unwrap();
     assert_eq!(desk.text(&all[0]).text, "秋夜的院子");

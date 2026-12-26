@@ -1,3 +1,6 @@
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test as base, expect, type Page } from "@playwright/test";
 import { bookIds, query } from "../scenarios/support/database";
 import { buildShell, DataDir, Shell } from "../support/shell";
@@ -43,6 +46,23 @@ class Office {
 
   count(table: string): number {
     return this.rows(`SELECT count(*) AS n FROM ${table}`)[0]!.n as number;
+  }
+
+  /** 窗口关着的时候在库里改一处，摆出只有导入才会带来的样子。 */
+  arrange(sql: string): void {
+    const file = join(
+      this.data.path,
+      "books",
+      `${bookIds(this.data)[0]!}.sqlite`,
+    );
+    const database = new DatabaseSync(file);
+    // 库里的触发器靠它给改过的那一行记个新的来历，这里只要没用过的就行。
+    database.function("ai7_digest", { varargs: true }, () => randomBytes(32));
+    try {
+      expect(database.prepare(sql).run().changes).toBe(1);
+    } finally {
+      database.close();
+    }
   }
 }
 
@@ -291,6 +311,53 @@ test("批量接受以后接着打字，稿面每一段的字都是库里的字",
   );
   expect(kept.map(({ text }) => text)).toEqual(before);
   await expect(notice(page)).toBeHidden();
+});
+
+test("建议里有原来看不见的字：直接接受、改一改再接受都不写进稿件", async ({
+  office,
+}) => {
+  const first = await office.open();
+  await openRail(first.page);
+  await select(first.page, 1, 0, 1, 2);
+  await write(first.page, "加建议", "新的两字不可外传");
+  await press(first.page, "记下").click();
+  await expect(card(first.page, "不可外传")).toBeVisible();
+  await office.close();
+  office.arrange(
+    `UPDATE marks SET source = json_set(source, '$.hidden',
+       json('[{"start":4,"end":8,"why":"hidden"}]'))`,
+  );
+
+  const { page } = await office.open();
+  await openRail(page);
+  const before = await page.locator(".ai7-editor p").allTextContents();
+  const one = card(page, "不可外传");
+  const refused = async () => {
+    await expect(notice(page)).toContainText("有原来就看不见的字");
+    await expect(notice(page)).toContainText("自己在稿件里改");
+    await notice(page).getByRole("button", { name: "知道了" }).click();
+    await same(office, page);
+    expect(await page.locator(".ai7-editor p").allTextContents()).toEqual(
+      before,
+    );
+    expect(office.count("mark_decisions")).toBe(0);
+  };
+  await one.getByRole("button", { name: "接受", exact: true }).click();
+  await refused();
+  await one.getByRole("button", { name: "改一改再接受" }).click();
+  await one.getByRole("textbox").fill("新的两字不可外传。");
+  await one.getByRole("button", { name: "照这样接受" }).click();
+  await refused();
+
+  // 照提示说的做：自己在稿件里改，再拒绝掉。
+  await one.getByRole("button", { name: "取消" }).click();
+  await typeAt(page, 1, 0, "自己写的");
+  await one.getByRole("button", { name: "拒绝", exact: true }).click();
+  await expect(one).toHaveCount(0);
+  await same(office, page);
+  expect(office.rows("SELECT state FROM marks")).toEqual([
+    { state: "rejected" },
+  ]);
 });
 
 test.describe("写下了，回音断在路上", () => {
