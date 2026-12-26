@@ -11,6 +11,7 @@ import type { PersonId } from "../../generated/PersonId";
 import type { PersonRole } from "../../generated/PersonRole";
 import { useApp, useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
+import { ServiceFailure } from "../../transport/frame";
 import { randomId } from "../../transport/id";
 import { Pages } from "./list";
 import { ROLES, STAGES } from "./words";
@@ -93,7 +94,11 @@ export function Book({
   const op = { name: "library.book", params: { book } } as const;
   const { value, version, error } = useRead(op);
   /** 改过还没存的。`base` 是开始改时看到的那一版。 */
-  const [edited, setEdited] = useState<Draft & { base: DataVersion }>();
+  const [edited, setEdited] = useState<
+    Draft & { base: DataVersion; seen: Draft }
+  >();
+  /** 存的时候发现别处改过的几栏。 */
+  const [moved, setMoved] = useState<string>();
   const [busy, setBusy] = useState(false);
 
   if (!value) {
@@ -108,7 +113,15 @@ export function Book({
   }
   const draft = edited ?? asDraft(value);
   const change = (next: Draft): void =>
-    setEdited({ ...next, base: edited?.base ?? version! });
+    setEdited({
+      ...next,
+      base: edited?.base ?? version!,
+      seen: edited?.seen ?? asDraft(value),
+    });
+  const drop = (): void => {
+    setEdited(undefined);
+    setMoved(undefined);
+  };
 
   /** 书名这些改了以后，打开着的那一页也要换上新的。 */
   const refreshOpen = async (): Promise<void> => {
@@ -119,25 +132,69 @@ export function Book({
     if (found) session.book.set(found.value.summary);
   };
 
+  const write = async ({ base, info, people }: NonNullable<typeof edited>) => {
+    const params = { base, book, info, people };
+    await app.client.write({ name: "library.change_book", params }, randomId());
+    drop();
+    await refreshOpen();
+  };
+
+  /**
+   * 书目在别处变了（多半是后台刚数完字数）：编辑填的留着，没动过的栏换成新的。
+   * 表里的栏一样都没变的，照着新的一版直接再存。
+   */
+  const rebase = async (mine: NonNullable<typeof edited>): Promise<void> => {
+    const fresh = await app.client.read(op);
+    if (!fresh) return;
+    app.cache.check(op);
+    const now = asDraft(fresh.value);
+    const changed: string[] = [];
+    const keep = <Value,>(
+      name: string,
+      seen: Value,
+      typed: Value,
+      there: Value,
+    ): Value => {
+      if (JSON.stringify(seen) === JSON.stringify(there)) return typed;
+      changed.push(name);
+      return JSON.stringify(seen) === JSON.stringify(typed) ? there : typed;
+    };
+    const info = { ...mine.info };
+    for (const key of Object.keys(FIELDS) as (keyof BookInfo)[]) {
+      Object.assign(info, {
+        [key]: keep(
+          FIELDS[key],
+          mine.seen.info[key],
+          mine.info[key],
+          now.info[key],
+        ),
+      });
+    }
+    const people = keep(
+      "作者、责编和其他人",
+      mine.seen.people,
+      mine.people,
+      now.people,
+    );
+    const next = { info, people, base: fresh.version, seen: now };
+    setEdited(next);
+    if (changed.length === 0) await write(next);
+    else setMoved(changed.join("、"));
+  };
+
   const save = async (): Promise<void> => {
     if (!edited) return;
     setBusy(true);
-    const { base, info, people } = edited;
+    setMoved(undefined);
     try {
-      const params = { base, book, info, people };
-      await app.client.write(
-        { name: "library.change_book", params },
-        randomId(),
-      );
-      setEdited(undefined);
-      await refreshOpen();
+      await write(edited);
     } catch (caught) {
-      app.fail(caught, {
-        refresh_compare: () => {
-          setEdited(undefined);
-          app.cache.check(op);
-        },
-      });
+      if (
+        caught instanceof ServiceFailure &&
+        caught.error.code === "EDIT_STALE"
+      ) {
+        await rebase(edited).catch((again) => app.fail(again));
+      } else app.fail(caught);
     } finally {
       setBusy(false);
     }
@@ -192,6 +249,12 @@ export function Book({
         onChange={change}
         {...(edited ? {} : { onRename: rename })}
       />
+      {moved && (
+        <p class="ai7-attention" role="status">
+          这几栏在别处变过：{moved}
+          。你填的还在，没动过的栏换成了新的。看一下，再点“存好修改”。
+        </p>
+      )}
       <p>
         <button
           type="button"
@@ -201,7 +264,7 @@ export function Book({
           存好修改
         </button>{" "}
         {edited && (
-          <button type="button" onClick={() => setEdited(undefined)}>
+          <button type="button" onClick={drop}>
             放弃修改
           </button>
         )}
@@ -215,6 +278,14 @@ export function Book({
     </>
   );
 }
+
+const FIELDS: Record<keyof BookInfo, string> = {
+  title: "书名",
+  number: "本社书号",
+  series: "书系",
+  volume: "第几册",
+  stage: "阶段",
+};
 
 const asDraft = ({ summary, people }: BookDetail): Draft => ({
   info: summary.info,

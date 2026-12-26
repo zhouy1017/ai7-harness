@@ -607,3 +607,51 @@ test("不能删的说清为什么", async ({ page }) => {
     asked(page).getByRole("button", { name: "删掉第 2 稿" }),
   ).toHaveCount(0);
 });
+
+test("书名旁写现在是第几稿，删掉导错的一稿跟着改", async ({ page }) => {
+  await expect(button(page, "版本")).toBeVisible();
+  await page.evaluate(() => {
+    const session = window.app.current!;
+    session.book.set({ ...session.book.value, round: 2 });
+  });
+  await expect(button(page, "第 2 稿 · 版本")).toBeVisible();
+  await button(page, "这一稿导错了").click();
+  await button(page, "删掉第 2 稿").click();
+  await expect(button(page, "第 1 稿 · 版本")).toBeVisible();
+});
+
+test("合并过备份、服务重启以后，先前的恢复不再给返回", async ({ page }) => {
+  await savedThenTyped(page);
+  await button(page, /^送作者前/).click();
+  await button(page, "恢复到这一版").click();
+  await asked(page).getByRole("button", { name: "恢复到这一版" }).click();
+  await expect(button(page, "返回到恢复以前")).toBeVisible();
+  await page.evaluate(() => {
+    window.book.restores.length = 0;
+    window.book.disconnect();
+  });
+  await expect(button(page, "返回到恢复以前")).toHaveCount(0);
+});
+
+test("版本清单读不成的，和别的读不成一样说，不说还没做好", async ({ page }) => {
+  const asked = async () => (await calls(page, "versions.list")).length;
+  const before = await asked();
+  await page.evaluate(() => {
+    window.book.on("versions.list", () => {
+      throw window.failure({
+        code: "NOT_IMPLEMENTED",
+        reason: { kind: "stub" },
+      });
+    });
+    window.app.cache.missed();
+    window.book.change("versions", "first");
+  });
+  // 等重读回来再看：`not` 的断言头一下就过了，那时还什么都没画。
+  await expect.poll(asked).toBeGreaterThan(before);
+  await sent(page);
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => done(null))),
+  );
+  await expect(panel(page)).not.toContainText("这一部分还没有做好");
+  await expect(page.getByLabel("版本的名字")).toBeVisible();
+});

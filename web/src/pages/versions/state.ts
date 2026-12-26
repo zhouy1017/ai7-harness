@@ -161,6 +161,11 @@ export class Versions {
         this.asking.set(undefined);
         this.picked.set([]);
         this.leave();
+        // 删掉的是现在这一稿，书名旁的稿次跟着退一稿。
+        if (asking.what === "remove") {
+          const round = asking.round.number - 1;
+          session.book.set({ ...session.book.value, round });
+        }
         session.say(done);
       } catch (caught) {
         const { error } = toFailure(caught);

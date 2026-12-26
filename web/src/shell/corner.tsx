@@ -1,10 +1,12 @@
 import { useEffect, useState } from "preact/hooks";
 import type { BookId } from "../generated/BookId";
 import type { OperationKind } from "../generated/OperationKind";
+import { unlistedWords } from "../pages/library/unlisted";
 import { useApp, useRead } from "./context";
 import { errorText } from "./errorText";
 import type { Shown } from "./operations";
 import { RECENT_BOOKS } from "./recentBooks";
+import type { GlobalPage } from "./routes";
 import { useStore } from "./store";
 
 /** 多久没有动静，就换一句话，免得编辑以为卡住了。导入旧书最久停过约 1.2 秒。 */
@@ -30,6 +32,18 @@ const WORDS: Record<Name, [doing: string, done?: string]> = {
   "merge.apply": ["正在合并", "已经合并好。"],
 };
 
+/** 这几件的结果在哪一页上看得到。编辑不在那一页时，做完了角上说一句。 */
+const HOME: Partial<Record<Name, GlobalPage>> = {
+  "backup.write": "settings",
+  "backup.verify": "settings",
+  "legacy.import": "settings",
+  "backup.restore": "library",
+  "merge.apply": "library",
+};
+
+/** 没列出来的书，编辑说过知道了的。 */
+const HEARD = "ai7.heard-unlisted";
+
 /**
  * 角落里的长操作：正在做的、页面刷新掉没等到结果的，和查出来的损坏。
  * 浮在角落，不占正文的地方：它出来、收走，读到的那一行都不动。
@@ -44,6 +58,7 @@ export function OperationsCorner() {
         if (status.state !== "ended") return <Running key={id} one={one} />;
         return <Ended key={id} one={one} />;
       })}
+      <UnlistedSaid />
     </div>
   );
 }
@@ -76,10 +91,45 @@ function Running({ one }: { one: Shown }) {
   );
 }
 
+/** 书库页上一直写着；别处说一次。 */
+function UnlistedSaid() {
+  const app = useApp();
+  const route = useStore(app.route);
+  const unlisted = useStore(app.operations.system)?.unlisted;
+  const [heard, setHeard] = useState(() => sessionStorage.getItem(HEARD));
+  if (!unlisted || route?.page === "library") return null;
+  const words = unlistedWords(unlisted);
+  if (heard === words) return null;
+  return (
+    <section aria-label="没有列出来的书">
+      <p>{words}</p>
+      <button
+        type="button"
+        onClick={() => {
+          sessionStorage.setItem(HEARD, words);
+          setHeard(words);
+        }}
+      >
+        知道了
+      </button>
+    </section>
+  );
+}
+
 function Ended({ one }: { one: Shown }) {
-  const { operations } = useApp();
+  const app = useApp();
+  const { operations } = app;
+  const route = useStore(app.route);
   const { id, kind } = one.operation;
-  const words = said(one);
+  const home = HOME[kind.name];
+  // 还没到任何一页的（只能恢复的画面），结果就在眼前。
+  const away = !!home && !!route && route.page !== home;
+  const seenThere = !!home && !!route && !away && !one.late;
+  // 在那一页上看过了，以后离开也不再说。
+  useEffect(() => {
+    if (seenThere) operations.dismiss(id);
+  }, [seenThere]);
+  const words = said(one, away);
   if (!words) return null;
   return (
     <section aria-label="刚才的结果">
@@ -94,20 +144,24 @@ function Ended({ one }: { one: Shown }) {
   );
 }
 
-/** 结束以后要不要说一句。有人等着回话的，由那一页去说。 */
-function said({ operation, result, late }: Shown): string | undefined {
+/** 结束以后要不要说一句。有人等着回话、编辑又在那一页的，由那一页去说。 */
+function said(
+  { operation, result, late }: Shown,
+  away: boolean,
+): string | undefined {
   const { kind, status } = operation;
   if (status.state !== "ended") return undefined;
   const { end } = status;
   // 升级没做成，这本书也就打不开，打开的地方会说。
   const damage = kind.name === "store.check";
-  if (end.result === "failed" && (late || damage)) {
+  if (end.result === "failed" && (late || away || damage)) {
     if (kind.name === "store.upgrade") return undefined;
     const { what, impact, action } = errorText(end.error);
     return what + impact + action;
   }
-  if (end.result !== "succeeded" || !late) return undefined;
-  // 有书损坏时，备份先问过编辑才写。
+  if (end.result !== "succeeded" || !(late || away)) return undefined;
+  // 有书损坏时，备份先问过编辑才写。结果还没取到的，先不说写好了。
+  if (kind.name === "backup.write" && !result) return undefined;
   if (result?.name === "backup.write" && result.value.result === "damaged") {
     return "有书的文件坏了，备份还没有写。请再备份一次。";
   }

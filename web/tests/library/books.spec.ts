@@ -171,3 +171,124 @@ test("新建的书只给导入稿件；刷新以后还记得要导进哪本", as
   await button(page, "返回书库").click();
   await expect(button(page, "从备份恢复或合并")).toBeVisible();
 });
+
+test("存书目时别处改过：填的留着，只说哪几栏变过", async ({ page }) => {
+  await openLibrary(page);
+  await page.evaluate(() => {
+    const { fake } = window;
+    const { summary } = fake.books[0]!;
+    fake.on("library.book", () => ({
+      summary: structuredClone(summary),
+      people: [],
+      credits: null,
+      created_at: 0,
+    }));
+    let stale = true;
+    fake.on("library.change_book", ({ info }) => {
+      if (stale) {
+        stale = false;
+        summary.info.number = "别处填的书号";
+        fake.change("catalog", null, false);
+        throw window.failure(
+          {
+            code: "EDIT_STALE",
+            reason: {
+              kind: "catalog_changed",
+              base: 1 as never,
+              current: 2 as never,
+            },
+          },
+          { next: "refresh_compare" },
+        );
+      }
+      summary.info = info;
+    });
+  });
+  await button(page, "《桂花巷》的书目").click();
+  await page.getByLabel("书名").fill("桂花巷（修订）");
+  await button(page, "存好修改").click();
+  await expect(page.getByText("这几栏在别处变过：本社书号")).toBeVisible();
+  await expect(page.getByLabel("书名")).toHaveValue("桂花巷（修订）");
+  await expect(page.getByLabel("本社书号")).toHaveValue("别处填的书号");
+  await button(page, "存好修改").click();
+  await expect(button(page, "放弃修改")).toHaveCount(0);
+  expect((await sent(page, "library.change_book")).at(-1)).toMatchObject({
+    info: { title: "桂花巷（修订）", number: "别处填的书号" },
+  });
+});
+
+test("只是字数在后台变了：不打扰，直接存好", async ({ page }) => {
+  await openLibrary(page);
+  await page.evaluate(() => {
+    const { fake } = window;
+    const { summary } = fake.books[0]!;
+    fake.on("library.book", () => ({
+      summary: structuredClone(summary),
+      people: [],
+      credits: null,
+      created_at: 0,
+    }));
+    let stale = true;
+    fake.on("library.change_book", ({ info }) => {
+      if (stale) {
+        stale = false;
+        summary.characters = 1234;
+        fake.change("catalog", null, false);
+        throw window.failure(
+          {
+            code: "EDIT_STALE",
+            reason: {
+              kind: "catalog_changed",
+              base: 1 as never,
+              current: 2 as never,
+            },
+          },
+          { next: "refresh_compare" },
+        );
+      }
+      summary.info = info;
+    });
+  });
+  await button(page, "《桂花巷》的书目").click();
+  await page.getByLabel("书名").fill("新书名");
+  await button(page, "存好修改").click();
+  await expect
+    .poll(async () => (await sent(page, "library.change_book")).length)
+    .toBe(2);
+  await expect(button(page, "放弃修改")).toHaveCount(0);
+  await expect(page.getByText("在别处变过")).toHaveCount(0);
+});
+
+test("同一栏两边都改过：框里还是编辑填的，说出这一栏变过", async ({ page }) => {
+  await openLibrary(page);
+  await page.evaluate(() => {
+    const { fake } = window;
+    const { summary } = fake.books[0]!;
+    fake.on("library.book", () => ({
+      summary: structuredClone(summary),
+      people: [],
+      credits: null,
+      created_at: 0,
+    }));
+    fake.on("library.change_book", () => {
+      summary.info.title = "别处起的书名";
+      fake.change("catalog", null, false);
+      throw window.failure(
+        {
+          code: "EDIT_STALE",
+          reason: {
+            kind: "catalog_changed",
+            base: 1 as never,
+            current: 2 as never,
+          },
+        },
+        { next: "refresh_compare" },
+      );
+    });
+  });
+  await button(page, "《桂花巷》的书目").click();
+  await page.getByLabel("书名").fill("编辑填的书名");
+  await button(page, "存好修改").click();
+  await expect(page.getByText("这几栏在别处变过：书名")).toBeVisible();
+  await expect(page.getByLabel("书名")).toHaveValue("编辑填的书名");
+});

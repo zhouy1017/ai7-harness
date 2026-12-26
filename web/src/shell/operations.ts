@@ -2,6 +2,7 @@ import type { ActData } from "../generated/ActData";
 import type { Operation } from "../generated/Operation";
 import type { OperationId } from "../generated/OperationId";
 import type { OperationReport } from "../generated/OperationReport";
+import type { SystemStatus } from "../generated/SystemStatus";
 import type { ServiceClient } from "../transport/client";
 import { Store } from "./store";
 
@@ -15,15 +16,26 @@ export interface Shown extends OperationReport {
   movedAt: number;
 }
 
+/** 换库的两件事。做完服务会重启，结果要留着。 */
+const SWAPS = ["backup.restore", "merge.apply"];
+
 /** 服务里的长操作：正在做的、刚结束的。进展靠通知，刷新页面和漏了通知以后从状态里补。 */
 export class Operations {
   readonly all = new Store<Shown[]>([]);
+  /** 本机的数据怎么样、有几本书没列出来。跟着状态一起读来。 */
+  readonly system = new Store<
+    Pick<SystemStatus, "data" | "unlisted"> | undefined
+  >(undefined);
   readonly #client: ServiceClient;
   #seen = new Set<string>(
     JSON.parse(sessionStorage.getItem(SEEN) ?? "[]") as string[],
   );
 
-  constructor(client: ServiceClient) {
+  /** `swapped` 是刚有一件换库的事结束了。 */
+  constructor(
+    client: ServiceClient,
+    private readonly swapped: () => void = () => {},
+  ) {
     this.#client = client;
   }
 
@@ -35,6 +47,10 @@ export class Operations {
     const status = await this.#client
       .read({ name: "system.status" })
       .catch(() => undefined);
+    if (status) {
+      const { data, unlisted } = status.value;
+      this.system.set({ data, unlisted });
+    }
     for (const { operation, result } of status?.value.operations ?? []) {
       this.#take(operation, { result, first });
     }
@@ -44,13 +60,23 @@ export class Operations {
   told(operation: Operation): void {
     this.#take(operation);
     const { state } = operation.status;
-    // 通知里不带结果。没有人等着回话的，再从状态里取。
-    if (state === "ended" && this.#find(operation)?.late) void this.sync();
+    if (state !== "ended") return;
+    const { name } = operation.kind;
+    if (SWAPS.includes(name)) this.swapped();
+    // 通知里不带结果。没有人等着回话的，再从状态里取；备份要看结果才知道写没写。
+    if (this.#find(operation)?.late || name === "backup.write") {
+      void this.sync();
+    }
   }
 
-  /** 换了一个服务进程，上一个里的都没有了。 */
+  /** 换了一个服务进程，上一个里的都没有了。刚做完的恢复、合并，结果还要给编辑看。 */
   restarted(): void {
-    this.all.set([]);
+    this.all.set(
+      this.all.value.filter(
+        ({ operation: { kind, status } }) =>
+          SWAPS.includes(kind.name) && status.state === "ended",
+      ),
+    );
   }
 
   cancel(id: OperationId): void {

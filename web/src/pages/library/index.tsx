@@ -6,6 +6,7 @@ import type { BookSummary } from "../../generated/BookSummary";
 import { LegacyOffer } from "../../features/data";
 import { useApp, useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
+import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import { ImportPage } from "../import";
 import { Book, NewBook } from "./book";
@@ -13,6 +14,8 @@ import { Find } from "./find";
 import "./library.css";
 import { booksOp, Pages, type Query } from "./list";
 import { Package } from "./package";
+import { packageSession } from "./session";
+import { Unlisted } from "./unlisted";
 import { STAGES, when } from "./words";
 
 type View =
@@ -35,6 +38,10 @@ const ALL: Query = {
 export function LibraryPage() {
   const app = useApp();
   const [view, setView] = useState<View>(() => {
+    // 恢复、合并做到一半或者刚做完，回到那里。
+    if (packageSession(app).state.value.step.at !== "choose") {
+      return { at: "package" };
+    }
     const book = sessionStorage.getItem(INTO) as BookId | null;
     return book ? { at: "import", book } : { at: "list" };
   });
@@ -45,6 +52,17 @@ export function LibraryPage() {
     setView(next);
   };
   const back = (): void => go({ at: "list" });
+
+  // 书库打不开时，这一页的事一件都做不成，按钮不摆出来。
+  if (useStore(app.operations.system)?.data === "unavailable") {
+    return (
+      <div class="ai7-sheet ai7-library">
+        <p class="ai7-attention">
+          书库现在打不开，导入、新建、恢复和合并都做不了。
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div class="ai7-sheet ai7-library">
@@ -63,6 +81,7 @@ export function LibraryPage() {
       {view.at === "package" && <Package onBack={back} />}
       {view.at === "list" && (
         <>
+          <Unlisted />
           <p>
             <button
               type="button"

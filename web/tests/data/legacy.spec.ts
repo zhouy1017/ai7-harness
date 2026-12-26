@@ -255,21 +255,12 @@ test("慢的时候只说还在做；停下以后说清楚", async ({ page }) => 
 test("导入中途断开：不说什么都没改动，可以接着导", async ({ page }) => {
   await open(page);
   await preview(page);
-  await page.evaluate(() => {
-    window.fake.hold("legacy.import");
-    window.fake.on("legacy.import", () => {
-      throw window.failure(
-        { code: "OUTCOME_UNKNOWN", reason: { kind: "import_unfinished" } },
-        { next: "retry" },
-      );
-    });
-  });
+  await page.evaluate(() => window.fake.hold("legacy.import"));
   await button(page, "开始导入").click();
   await arrived(page, "legacy.import");
   await page.evaluate((folder) => {
     window.fake.operation("a", { kind: { name: "legacy.import" } });
     window.fake.on("legacy.find", () => ({ found: null, unfinished: folder }));
-    window.fake.release("legacy.import");
     window.fake.disconnect();
   }, OLD);
   await expect(legacy(page)).toContainText("已经导进来的都在");

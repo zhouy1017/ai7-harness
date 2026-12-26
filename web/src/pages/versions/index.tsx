@@ -4,7 +4,7 @@ import type { Restored } from "../../generated/Restored";
 import type { Round } from "../../generated/Round";
 import type { Version } from "../../generated/Version";
 import { useApp, useRead } from "../../shell/context";
-import { ReadFailed, Soon } from "../../shell/pieces";
+import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
 import { Confirm } from "./asking";
@@ -46,7 +46,6 @@ export function VersionsPanel({ session }: { session: Session }) {
     name: "versions.list",
     params: { manuscript, round: null, after: null },
   });
-  if (list.error?.code === "NOT_IMPLEMENTED") return <Soon />;
   const numbers = [...(rounds.whole?.items ?? [])].reverse();
   return (
     <div class="ai7-versions">
