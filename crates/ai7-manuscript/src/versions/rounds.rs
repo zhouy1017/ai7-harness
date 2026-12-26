@@ -274,6 +274,19 @@ fn read(row: &Row<'_>) -> Result<Round, ServiceError> {
     })
 }
 
+const KEPT: &str = "SELECT coalesce(converted, original), format FROM sources WHERE id = ?1";
+
+/// 这份原件要读的是哪个文件，先转换过的是转换后那一份。这本书没有收过它的，是空的。
+pub fn kept(connection: &Connection, source: SourceId) -> Result<Option<Hash>, ServiceError> {
+    let mut query = connection.prepare_cached(KEPT).map_err(unreadable)?;
+    let mut rows = query.query([source.to_string()]).map_err(unreadable)?;
+    let Some(row) = rows.next().map_err(unreadable)? else {
+        return Ok(None);
+    };
+    known_format(row.get(1).map_err(unreadable)?)?;
+    row.get(0).map(Some).map_err(unreadable)
+}
+
 const ORIGINS: &str = "SELECT paragraph, part, number, piece, starts_at, content
      FROM round_paragraphs WHERE round = ?1 AND (part, number, piece) > (?2, ?3, ?4)
      ORDER BY part, number, piece LIMIT ?5";
@@ -311,4 +324,4 @@ pub fn origins(
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[LAST, PAGE_OF, ORIGINS];
+pub(crate) const QUERIES: &[&str] = &[LAST, PAGE_OF, KEPT, ORIGINS];

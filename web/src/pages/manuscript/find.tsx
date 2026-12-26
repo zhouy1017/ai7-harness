@@ -17,6 +17,8 @@ interface Pages {
   version: DataVersion;
   items: FoundText[];
   next: Cursor | null;
+  /** 正看着第几处，从 0 起。 */
+  at: number | undefined;
 }
 
 /** 查找替换：全书一共几处，一处一处看，换一处或者全部换。 */
@@ -32,6 +34,8 @@ export function FindBar({ session }: { session: Session }) {
   const [at, setAt] = useState<number | undefined>(undefined);
   const [sure, setSure] = useState(false);
   const pages = useRef<Pages | undefined>(undefined);
+  /** 上一步还没走完就又按了：排着，走完了再走。同时去翻，会把同一页接上两遍。 */
+  const turn = useRef<Promise<void>>(Promise.resolve());
   /** 还没找完就按了回车：找到以后去第一处。 */
   const wanted = useRef(false);
 
@@ -59,16 +63,19 @@ export function FindBar({ session }: { session: Session }) {
       version: version!,
       items: value.page.items,
       next: value.page.next,
+      at: undefined,
     };
     if (!value || !wanted.current) return;
     wanted.current = false;
-    if (total > 0) void show(firstAfterCaret);
+    go(1);
   }, [value]);
 
-  /** 第几处。后面的页没读到就接着读；中途稿件变了就没有。 */
-  const itemAt = async (nth: number): Promise<FoundText | undefined> => {
-    const read = pages.current;
-    while (read && read === pages.current && nth >= read.items.length) {
+  /** 第几处。后面的页没读到就接着读；中途稿件变了、换了词，就没有。 */
+  const itemAt = async (
+    read: Pages,
+    nth: number,
+  ): Promise<FoundText | undefined> => {
+    while (read === pages.current && nth >= read.items.length) {
       if (!read.next) return undefined;
       const page = await app.client.read({
         name: "manuscript.find",
@@ -78,13 +85,13 @@ export function FindBar({ session }: { session: Session }) {
       read.items.push(...page.value.page.items);
       read.next = page.value.page.next;
     }
-    return read?.items[nth];
+    return read === pages.current ? read.items[nth] : undefined;
   };
   /** 头一次从光标往后找，后面没有了就回到第一处。结果按先后排，一页一页跳过去，不逐处比。 */
-  const firstAfterCaret = async (): Promise<number> => {
+  const firstAfterCaret = async (read: Pages): Promise<number> => {
     const isBefore = session.editor!.beforeCaret();
-    for (let from = 0; await itemAt(from);) {
-      const { items } = pages.current!;
+    for (let from = 0; await itemAt(read, from);) {
+      const { items } = read;
       let end = items.length;
       if (isBefore(items[end - 1]!.position)) {
         from = end;
@@ -99,23 +106,25 @@ export function FindBar({ session }: { session: Session }) {
     }
     return 0;
   };
-  const show = async (which: () => Promise<number>): Promise<void> => {
-    if (!session.editor) return;
-    try {
-      const nth = await which();
-      const one = await itemAt(nth);
-      if (!one || !session.editor?.reveal(one.position)) return;
-      session.editor.highlight(one.position);
-      setAt(nth);
-    } catch (caught) {
-      session.fail(caught);
-    }
-  };
   const go = (step: 1 | -1): void => {
-    if (total === 0) return;
-    void show(async () =>
-      at === undefined ? firstAfterCaret() : (at + step + total) % total,
-    );
+    const read = pages.current;
+    if (!read || total === 0) return;
+    turn.current = turn.current.then(async () => {
+      if (!session.editor) return;
+      try {
+        const nth =
+          read.at === undefined
+            ? await firstAfterCaret(read)
+            : (read.at + step + total) % total;
+        const one = await itemAt(read, nth);
+        if (!one || !session.editor?.reveal(one.position)) return;
+        session.editor.highlight(one.position);
+        read.at = nth;
+        setAt(nth);
+      } catch (caught) {
+        session.fail(caught);
+      }
+    });
   };
   /** 换眼前这一处。它和找到时不一样了，就不换。 */
   const replaceOne = (): void => {

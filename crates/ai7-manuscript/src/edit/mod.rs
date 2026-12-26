@@ -28,7 +28,7 @@
 //! # 原样退回
 //!
 //! 日志里的每件事都照做、反着做同一套（`step`），做以前核对稿件正是该有的样子。
-//! 有些改动会把两处锚点挤到一起，或者截短一个域，反着做分不出原来各在哪里；
+//! 有些改动会把两处锚点挤到一起，或者截短一个域（看不见的字也一样），反着做分不出原来各在哪里；
 //! 这时先另记一件 `attrs`，把锚点挪到反着做也分得出的地方，再改字。加的字要写在注号前面的，加好以后
 //! 也另记一件，把注号挪到后面，退的时候不用知道光标在哪一边。
 
@@ -68,6 +68,7 @@ use crate::{
 pub use find::{find, replace_all};
 pub use history::history;
 pub use reads::{changes, outline};
+pub(crate) use step::end_of;
 use step::{Content, Joint, Look, Step, live};
 pub use undo::undo;
 
@@ -250,11 +251,11 @@ fn plan(
                 other: *new,
                 before_anchors: *before_anchors,
             };
-            // 跨过接缝的域截到接缝为止。停在接缝上的，归前一半的排在前面：并回去就是这个次序。
+            // 跨过接缝的域和看不见的字截到接缝为止。停在接缝上的，归前一半的排在前面：并回去就是这个次序。
             let mut steps = rearranged(&whole, |anchors| {
                 for anchor in anchors.iter_mut() {
-                    if let Anchored::Field { end } = &mut anchor.what
-                        && anchor.at < *at
+                    if anchor.at < *at
+                        && let Some(end) = end_of(&mut anchor.what)
                     {
                         *end = (*end).min(*at);
                     }
@@ -369,7 +370,7 @@ fn plan_text(now: &Paragraph, change: &TextChange) -> Result<Vec<Step>, ServiceE
                     true if !inserted.is_empty() => old.end,
                     _ => to(anchor.at),
                 };
-                if let Anchored::Field { end } = &mut anchor.what {
+                if let Some(end) = end_of(&mut anchor.what) {
                     *end = to(*end);
                 }
             }
@@ -389,8 +390,8 @@ fn plan_text(now: &Paragraph, change: &TextChange) -> Result<Vec<Step>, ServiceE
         let after = old.start + utf16_len(&inserted);
         steps.extend(rearranged(&typed, |anchors| {
             for anchor in anchors.iter_mut() {
-                // 域的开头以前打的字不进域。
-                let opens = matches!(anchor.what, Anchored::Field { end } if end > after);
+                // 域的开头以前打的字不进域。看不见的字也一样，打上去的才看得见。
+                let opens = end_of(&mut anchor.what).is_some_and(|end| *end > after);
                 if ahead(anchor) || (anchor.at == old.start && opens) {
                     anchor.at = after;
                 }

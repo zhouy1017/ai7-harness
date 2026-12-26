@@ -370,16 +370,29 @@ test.describe("动段落的和粘贴", () => {
     expect(await savedParagraphs(data, page, shell)).toEqual(expected);
   });
 
-  test("撤销服务还没接上，说清楚，稿件不动", async ({ page, shell }) => {
+  test("撤销经服务做，不走编辑器自己的，存下的是撤过以后的", async ({
+    data,
+    page,
+    shell,
+  }) => {
     const all = page.locator(".ai7-editor p");
     const before = await all.allTextContents();
-    await paragraph(page, 0).click();
+    await toEnd(page);
+    await page.keyboard.type("甲乙");
+    await allSaved(page);
+    const typed = [`${before[0]}甲乙`, ...before.slice(1)];
     await page.keyboard.press("ControlOrMeta+z");
-    await expect(notice(page)).toContainText("这个功能还没有做好");
-    await button(page, "知道了").click();
-    expect(await all.allTextContents()).toEqual(before);
-    await page.waitForTimeout(600);
-    expect(shell.commits).toEqual([]);
+    await expect.poll(() => all.allTextContents()).toEqual(before);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(() => all.allTextContents()).toEqual(typed);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => all.allTextContents()).toEqual(before);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(status(page)).toHaveText("没有可以撤销的了");
+    await expect(notice(page)).toHaveCount(0);
+    // 撤销不当成又打了一遍字交上去。
+    expect(shell.commits).toHaveLength(1);
+    expect(await savedParagraphs(data, page, shell)).toEqual(before);
   });
 
   test("粘贴一段是单独的一次编辑，只要文字", async ({ page, shell }) => {
