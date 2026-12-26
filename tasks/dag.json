@@ -1323,7 +1323,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx import:: && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r1:: && cargo test --locked -p ai7-tests --test fast r2::import:: && pnpm --dir web exec playwright test --project=chromium tests/import tests/scenarios/s1.spec.ts",
       "card_path": "tasks/cards/T-215.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-216",
@@ -1486,7 +1486,7 @@
       ],
       "acceptance_cmd": "cargo run --locked -p ai7-docx --example word_wps -- self-test && python tools/word-wps/run.py self-test",
       "card_path": "tasks/cards/T-220.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-221",
@@ -1532,7 +1532,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import core:: && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-222.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-209",
