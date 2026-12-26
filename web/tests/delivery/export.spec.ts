@@ -163,13 +163,19 @@ test("选旧版、带备注；改了选择，预览要重看", async ({ page }) 
   await page.getByLabel("导哪一版").selectOption("old-version");
   await expect(button(page, "看过了，选存的地方")).toHaveCount(0);
   await page.getByLabel("备注").check();
+  await page.getByLabel("批注", { exact: true }).uncheck();
   await page.getByLabel("编辑已改的地方显示为修订").uncheck();
   await look(page);
   await confirm(page);
   await expect(page.getByRole("region", { name: "导出好了" })).toBeVisible();
   expect((await calls(page, "export.word"))[0]).toMatchObject({
     version: "old-version",
-    options: { notes: true, show_edits: false },
+    options: {
+      suggestions: true,
+      comments: false,
+      notes: true,
+      show_edits: false,
+    },
   });
   expect(await page.evaluate(() => window.saves)).toEqual([
     "桂花巷（送作者前）.docx",
@@ -202,6 +208,27 @@ test("看过以后正文改了，不弹对话框，先重新看", async ({ page 
   await expect(alert(page)).toContainText("重新看的");
   expect(await page.evaluate(() => window.saves)).toEqual([]);
   expect(await calls(page, "export.preview")).toHaveLength(2);
+});
+
+test("手头的字还没存好：不看也不导，说一声", async ({ page }) => {
+  await look(page);
+  await expect(button(page, "看过了，选存的地方")).toBeVisible();
+  await button(page, "稿件").click();
+  await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
+  await page.locator(".ai7-editor:visible p").first().click();
+  await page.keyboard.type("新打的字");
+  await button(page, "交付").click();
+  await confirm(page);
+  // 页面先等手头的字存好，等不到才说。
+  const late = { timeout: 10_000 };
+  await expect(alert(page)).toContainText("还有字没有存好", late);
+  expect(await calls(page, "export.word")).toEqual([]);
+  expect(await page.evaluate(() => window.saves)).toEqual([]);
+
+  await look(page);
+  await expect(alert(page)).toContainText("还有字没有存好", late);
+  await expect(button(page, "看过了，选存的地方")).toHaveCount(0);
+  expect(await calls(page, "export.preview")).toHaveLength(1);
 });
 
 test("重试用同一个号；原地再试用原来的令牌，换地方另选", async ({ page }) => {
@@ -433,6 +460,124 @@ test("人不在这一页时没成，弹出来说，点了回来看", async ({ pa
   await expect(page.locator(".ai7-notice")).toContainText("没有导出成功");
   await button(page, "去看看").click();
   await expect(alert(page)).toContainText("这个地方存不了文件");
+});
+
+const notice = (page: Page) => page.locator(".ai7-notice");
+
+test("离开以后答“又变了”：没有导出，弹出来说", async ({ page }) => {
+  await look(page);
+  await fail(page, { kind: "changed" });
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await confirm(page);
+  await button(page, "书库").click();
+  await page.evaluate(() => window.fake.release("export.word"));
+  await expect(notice(page)).toContainText("又变了，没有导出");
+  await button(page, "去看看").click();
+  await expect(alert(page)).toContainText("重新看的");
+  await expect(notice(page)).toBeHidden();
+});
+
+test("离开以后这本书的页面收掉了，又变了照样说，点了打得开", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const first = window.beforeOpen!;
+    window.beforeOpen = (fake) => {
+      first(fake);
+      for (const [nth, title] of ["山那边", "河这边"].entries()) {
+        const { summary, paragraphs } = fake.books[1]!;
+        fake.books.push({
+          paragraphs,
+          summary: {
+            ...summary,
+            id: `more-${nth}` as never,
+            info: { ...summary.info, title },
+          },
+        });
+      }
+    };
+  });
+  await page.reload();
+  await look(page);
+  await fail(page, { kind: "changed" });
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await confirm(page);
+  await expect.poll(() => calls(page, "export.word")).toHaveLength(1);
+  for (const title of ["渡口", "山那边", "河这边"]) {
+    await button(page, "书库").click();
+    await button(page, title).click();
+  }
+  await page.evaluate(() => window.fake.release("export.word"));
+  await expect(notice(page)).toContainText("《桂花巷》看过以后又变了");
+  await button(page, "去看看").click();
+  await expect(
+    button(page, "看看会带出去什么").locator("visible=true"),
+  ).toBeEnabled();
+});
+
+/** 断开以后又接上了：新的服务进程已经问过状态。 */
+async function reconnected(page: Page): Promise<void> {
+  const asked = () =>
+    page.evaluate(
+      () =>
+        window.fake.calls.filter(({ op }) => op.name === "system.status")
+          .length,
+    );
+  const before = await asked();
+  await page.evaluate(() => window.fake.disconnect());
+  await expect.poll(asked).toBeGreaterThan(before);
+}
+
+test("离开以后断开：接上了还说着写成没有说不准", async ({ page }) => {
+  await look(page);
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await confirm(page);
+  await expect.poll(() => calls(page, "export.word")).toHaveLength(1);
+  await button(page, "书库").click();
+  await reconnected(page);
+  await expect(notice(page)).toContainText("写成没有，现在还不知道");
+  await expect(notice(page)).not.toContainText("没有导出成功");
+  // 又断一次，这句话还在。
+  await reconnected(page);
+  await expect(notice(page)).toContainText("写成没有，现在还不知道");
+  await button(page, "去看看").click();
+  await expect(alert(page)).toContainText("还不知道这次写成没有");
+  await expect(notice(page)).toBeHidden();
+});
+
+test("说过“知道了”的，重新接上不再摆出来", async ({ page }) => {
+  await look(page);
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await confirm(page);
+  await expect.poll(() => calls(page, "export.word")).toHaveLength(1);
+  await button(page, "书库").click();
+  await reconnected(page);
+  await button(page, "知道了").click();
+  await reconnected(page);
+  await expect(notice(page)).toBeHidden();
+});
+
+test("刷新以后接着认，离开时断开：一样说一声", async ({ page }) => {
+  await page.addInitScript(() => {
+    const first = window.beforeOpen!;
+    window.beforeOpen = (fake) => {
+      first(fake);
+      if (!sessionStorage.getItem("ai7.export")) return;
+      fake.operation("export-1", {
+        kind: { name: "export.word" },
+        status: { state: "running" },
+      });
+    };
+  });
+  await look(page);
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await confirm(page);
+  await expect(page.getByText("正在导出…")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("正在导出…可以")).toBeVisible();
+  await button(page, "书库").click();
+  await reconnected(page);
+  await expect(notice(page)).toContainText("写成没有，现在还不知道");
 });
 
 test("同时只做一个导出", async ({ page }) => {

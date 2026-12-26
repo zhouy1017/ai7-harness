@@ -6,6 +6,7 @@ import type { ExportOptions } from "../../generated/ExportOptions";
 import type { ExportPreview } from "../../generated/ExportPreview";
 import type { ExportedWord } from "../../generated/ExportedWord";
 import type { BookId } from "../../generated/BookId";
+import type { BookSummary } from "../../generated/BookSummary";
 import type { Mark } from "../../generated/Mark";
 import type { MarkId } from "../../generated/MarkId";
 import type { Operation } from "../../generated/Operation";
@@ -17,6 +18,7 @@ import type { VersionId } from "../../generated/VersionId";
 import type { WhichMarks } from "../../generated/WhichMarks";
 import type { App } from "../../shell/app";
 import { errorText } from "../../shell/errorText";
+import type { Notice } from "../../shell/nextStep";
 import { keyOf } from "../../shell/routes";
 import { Store } from "../../shell/store";
 import { toFailure, type Picked } from "../../transport/host";
@@ -99,6 +101,14 @@ const UNFINISHED_LOOK = "这次没有看完，再看一次。";
 const LOST =
   "刷新以前那次导出写成没有，现在说不准。先到要存的地方看一看；没有的话，重新看一遍，再选同一处导出。";
 
+/** 没有导成、人又不在这一页时，弹出来说的话，接在书名后面。 */
+const TOLD = {
+  unsaved: "手头还有字没有存好，没有导出。",
+  changed: "看过以后又变了，没有导出，要重新看一遍。",
+  unknown: "导出写成没有，现在还不知道。",
+  failed: "没有导出成功。",
+};
+
 const DEFAULTS: ExportOptions = {
   suggestions: true,
   comments: true,
@@ -146,6 +156,10 @@ export class Exporting {
   #seenAt: DataVersion | undefined;
   /** 正在看、正在存，点两下不算。 */
   #working = false;
+  /** 要导的这本书。页面收掉以后，提示里的书名和“去看看”还要用。 */
+  #summary: BookSummary | undefined;
+  /** 收起弹过的那句话。 */
+  #untell = (): void => {};
 
   constructor(
     readonly app: App,
@@ -179,7 +193,7 @@ export class Exporting {
 
   async #look(note?: string): Promise<void> {
     const session = this.app.session(this.book);
-    if (!session) return;
+    if (!session) return this.#set({ at: "choose" }, UNFINISHED_LOOK);
     this.#set({ at: "looking" });
     await session.settle(SETTLE_MS);
     if (session.unsaved) return this.#set({ at: "choose" }, UNSAVED);
@@ -211,6 +225,7 @@ export class Exporting {
     if (this.#working || this.desk.busy.value) return;
     this.#working = true;
     this.desk.busy.set(this.book);
+    this.#untell();
     try {
       await this.#save(preview, to);
     } finally {
@@ -222,14 +237,16 @@ export class Exporting {
   async #save(preview: ExportPreview, to?: Picked): Promise<void> {
     const session = this.app.session(this.book);
     if (!session) return;
+    this.#summary = session.book.value;
     const { choice } = this.view.value;
     await session.settle(SETTLE_MS);
-    if (session.unsaved) return this.#set({ at: "seen", preview }, UNSAVED);
+    if (session.unsaved) {
+      this.#set({ at: "seen", preview }, UNSAVED);
+      return this.#tell(TOLD.unsaved);
+    }
     const changed =
       this.#seenAt !== undefined && session.version !== this.#seenAt;
-    if (choice.version === null && changed) {
-      return this.#look(AGAIN_LOOK);
-    }
+    if (choice.version === null && changed) return this.#lookAgain();
     const { manuscript, info } = session.book.value;
     let picked = to;
     try {
@@ -267,10 +284,16 @@ export class Exporting {
       const { error } = toFailure(caught);
       if (error.code === "EXPORT_FAILED" && error.reason.kind === "changed") {
         forget(this.book);
-        return this.#look(AGAIN_LOOK);
+        return this.#lookAgain();
       }
       await this.#failed(error, preview, picked);
     }
+  }
+
+  /** 看过以后变了，没有导：重新看一遍。 */
+  async #lookAgain(): Promise<void> {
+    await this.#look(AGAIN_LOOK);
+    this.#tell(TOLD.changed);
   }
 
   /**
@@ -313,23 +336,45 @@ export class Exporting {
       ...(preview && { preview }),
       ...(to && { to }),
     });
-    const session = this.app.session(this.book);
     // 编辑自己叫停的，不用再去告诉他。
-    if (this.#here || !session || error.code === "CANCELLED") return;
-    const close = (): void => this.app.notice.set(undefined);
-    this.app.notice.set({
-      text: `《${session.book.value.info.title}》没有导出成功。`,
+    if (error.code === "CANCELLED") return;
+    this.#tell(error.code === "OUTCOME_UNKNOWN" ? TOLD.unknown : TOLD.failed);
+  }
+
+  /**
+   * 没有导成而人不在这一页，弹出来说。说这话时服务可能正断开，重新接上时外框会清掉提示，
+   * 所以清掉了就再摆一次，直到编辑点过，或者自己到了这一页。
+   */
+  #tell(words: string): void {
+    const { app } = this;
+    const summary = this.#summary;
+    this.#untell();
+    if (this.#here || !summary) return;
+    const notice: Notice = {
+      text: `《${summary.info.title}》${words}`,
       buttons: [
-        [
-          "去看看",
-          () => {
-            close();
-            this.app.go({ page: "delivery", book: this.book });
-          },
-        ],
-        ["知道了", close],
+        // 这本书的页面可能已经收掉了，要能重新打开。
+        ["去看看", () => app.open(summary, "delivery")],
+        ["知道了", () => this.#untell()],
       ],
+    };
+    const offLink = app.link.subscribe(({ state }) => {
+      if (state !== "ready") return;
+      // 外框在通知完各处以后才清，等它清完。
+      queueMicrotask(() => {
+        if (!app.notice.value) app.notice.set(notice);
+      });
     });
+    const offRoute = app.route.subscribe(() => {
+      if (this.#here) this.#untell();
+    });
+    this.#untell = () => {
+      this.#untell = () => {};
+      offLink();
+      offRoute();
+      if (app.notice.value === notice) app.notice.set(undefined);
+    };
+    app.notice.set(notice);
   }
 
   async #failure(error: ServiceError): Promise<Failure> {
@@ -439,6 +484,7 @@ export class Exporting {
   /** 页面刷新过：从长操作里认那一次导出。 */
   async recover(record: Kept): Promise<void> {
     this.#id = record.export;
+    this.#summary = this.app.session(this.book)?.book.value ?? this.#summary;
     this.view.set({ choice: record.choice, phase: { at: "exporting" } });
     this.desk.busy.set(this.book);
     this.#working = true;
@@ -466,7 +512,7 @@ export class Exporting {
       last = mine ?? exports.at(-1);
     } catch {
       settled();
-      return this.#set({ at: "choose" }, LOST);
+      return this.#lost();
     }
     const state = last?.operation.status;
     const end = state?.state === "ended" ? state.end : undefined;
@@ -494,7 +540,12 @@ export class Exporting {
     if (end?.result === "cancelled") {
       return this.#set({ at: "choose" }, "刷新以前那次导出停下了，没有写。");
     }
+    this.#lost();
+  }
+
+  #lost(): void {
     this.#set({ at: "choose" }, LOST);
+    this.#tell(TOLD.unknown);
   }
 }
 
