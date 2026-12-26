@@ -2,8 +2,8 @@
 //!
 //! `ai7-service --data-dir <目录>`
 //!
-//! 调试时编的另外认三个测试用的参数，见 [`Trial`]：`--sample-book <docx>`、`--slow-list <毫秒>`、
-//! `--panic-on-edit`。正式的服务里没有它们。
+//! 调试时编的另外认四个测试用的参数，见 [`Trial`]：`--sample-book <docx>`、`--slow-list <毫秒>`、
+//! `--slow-steps <毫秒>`、`--panic-on-edit`。正式的服务里没有它们。
 
 use std::{ffi::OsString, path::PathBuf, process, sync::Arc, time::Duration};
 
@@ -45,6 +45,7 @@ fn main() {
         Err(stopped) => {
             log::write(&Entry::Stopped(&stopped));
             match stopped {
+                Stopped::Restart => exit::RESTART,
                 Stopped::Refused => exit::REFUSED,
                 Stopped::DataDir(DataDirError::InUse) => exit::DATA_DIR_IN_USE,
                 Stopped::DataDir(DataDirError::Io(_)) => exit::DATA_DIR_UNUSABLE,
@@ -82,10 +83,8 @@ fn parse(mut args: impl Iterator<Item = OsString>, trial: bool) -> Option<Option
         match name.to_str()? {
             "--data-dir" => data_dir = Some(PathBuf::from(args.next()?)),
             "--sample-book" if trial => trying.sample_book = Some(args.next()?.into()),
-            "--slow-list" if trial => {
-                let milliseconds = args.next()?.to_str()?.parse().ok()?;
-                trying.slow_list = Some(Duration::from_millis(milliseconds));
-            }
+            "--slow-list" if trial => trying.slow_list = Some(milliseconds(args.next()?)?),
+            "--slow-steps" if trial => trying.slow_steps = Some(milliseconds(args.next()?)?),
             "--panic-on-edit" if trial => trying.panic_on_edit = true,
             _ => return None,
         }
@@ -94,6 +93,10 @@ fn parse(mut args: impl Iterator<Item = OsString>, trial: bool) -> Option<Option
         trial: trying,
         ..Options::new(data_dir?)
     })
+}
+
+fn milliseconds(value: OsString) -> Option<Duration> {
+    Some(Duration::from_millis(value.to_str()?.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -110,10 +113,16 @@ mod tests {
         for args in [
             &["--sample-book", "样书.docx"][..],
             &["--slow-list", "10"],
+            &["--slow-steps", "10"],
             &["--panic-on-edit"],
         ] {
             assert!(try_with(args, true).is_some(), "{args:?}");
             assert!(try_with(args, false).is_none(), "{args:?}");
+        }
+        // 这是给 `faulty_service` 的吩咐，服务自己什么时候都不认。
+        for trial in [true, false] {
+            let order = &["die_at", "backup.restore", "300"];
+            assert!(try_with(order, trial).is_none());
         }
     }
 }

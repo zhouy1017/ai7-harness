@@ -6,16 +6,17 @@
 //! 恢复和合并都先在 `incoming/` 里备好一整套（现在的库抄一份，照要做的改），备的时候现在的库照常能用，
 //! 随时能停；备好、核过完整性以后才经 [`Shelf::replace_all_if`] 换上，全库只有这一个切换点。单本书
 //! 现在库里就有、只换它的内容时，用 [`Shelf::replace_book_if`]，同样只有一个切换点。
-//! 换之前先在 `backups/before-…/` 里留一份现在的库：一个能用“从备份恢复”找回来的备份包（现在的库
-//! 坏得备不出来时没有它），和换下来的原文件。这里从不删它们。
+//! 换之前先给现在的库留一份能用“从备份恢复”找回来的备份包（现在的库坏得备不出来时没有它），也在
+//! `incoming/` 里。换了以后，它和换下来的原文件一起收进 `backups/before-…/`。没换成就不收：
+//! 现在的库还在，多留一份只占地方。`backups/` 里的这里从不删。
 //!
 //! 现在的本社库自己坏了，也能打开包、看预览、恢复整个库，见 [`library_unreadable`]。
 //!
 //! 服务要做到的：
 //!
-//! - 恢复、合并、备份、[`clean_history`] 同时只做一件。备份和清理时拿着 [`exclusive`]。
-//! - [`Shelf::closed`] 为真时（换过整套，成不成都一样）要重启服务。
-//! - 启动时叫一次 [`tidy`]。
+//! - 恢复、合并、备份、[`clean_history`] 同时只做一件。备份和清理时拿着 [`exclusive`]，拿着它不能再去恢复或合并。
+//! - [`Shelf::must_restart`] 为真时要重启服务，不论恢复、合并成没成。
+//! - 启动时，打开各个库以前，叫一次 [`tidy`]。
 
 mod apply;
 mod body;
@@ -26,16 +27,17 @@ mod words;
 
 use std::{
     collections::HashSet,
-    ffi::OsString,
-    fs, io,
+    fs,
+    io::{self, Read},
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{MutexGuard, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{MutexGuard, TryLockError},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use ai7_protocol::{
-    error::{Cancelled, ErrorKind, PackageRefused, ServiceError, StorageFailed},
+    error::{Cancelled, ErrorKind, PackageRefused, ServiceError, ServiceInterrupted},
     ids::{BookId, ManuscriptId, ParagraphId},
     ops::{
         backup::{BackupBook, BackupDamage, BackupScope, BackupWhy},
@@ -45,7 +47,7 @@ use ai7_protocol::{
 use rusqlite::{Connection, OpenFlags};
 
 use crate::{
-    backup::{Damage, Scope, Titled, Why},
+    backup::{Damage, STAGING_DIR, Scope, Titled, Why, data_folder},
     files, history, not_written,
     queue::{DataDir, Write},
     shelf::Shelf,
@@ -56,19 +58,26 @@ use crate::{
 pub use merge::Merge;
 pub use package::Package;
 
+/// 换库以前给现在的库留的备份包叫什么。
+const KEPT_PACKAGE: &str = "换库前的备份.zip";
+
 /// 做到哪一步。回 `Break` 就停下：现在的库一点没动。到了 [`Switching`](Step::Switching) 就停不下了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// 核对备份包里的第几个文件。
+    /// 前面还有一件没有做完，等着。
+    Waiting,
+    /// 核对备份包里的第几个文件，解开以后再核里面的第几个库。
     Checking { done: u32, total: u32 },
     /// 解开备份包里的第几个文件。
     Unpacking { done: u32, total: u32 },
     /// 有一个旧格式的库在升级，抄了多少页。
     Upgrading { done: u32, total: u32 },
     /// 在给现在的库留副本。
-    Saving,
-    /// 备好了几个库。
+    Saving { done: u32, total: u32 },
+    /// 备好了几个库。大库抄的途中会重复报同一个数。
     Preparing { done: u32, total: u32 },
+    /// 合好了几本书。
+    Merging { done: u32, total: u32 },
     /// 开始换了。后面带着换到哪一步。
     Switching(Switching),
 }
@@ -97,8 +106,24 @@ fn report(on: &mut On<'_>, step: Step) -> Result<(), ServiceError> {
 
 /// 恢复、合并、备份、清理来历同时只做一件。[`Package`] 换库的两个办法自己会拿，服务做备份和清理时
 /// 先拿着它。不能重入。
-pub fn exclusive(dir: &DataDir) -> MutexGuard<'_, ()> {
-    dir.reworking.lock().unwrap_or_else(PoisonError::into_inner)
+///
+/// 等的时候叫得停。等到了，前一件却已经把整套库换掉、或者换到了一半，要重启才能再用，就什么也不做。
+pub fn exclusive<'a>(
+    shelf: &'a Shelf,
+    on: &mut On<'_>,
+) -> Result<MutexGuard<'a, ()>, ServiceError> {
+    let held = loop {
+        match shelf.dir().reworking.try_lock() {
+            Ok(held) => break held,
+            Err(TryLockError::Poisoned(held)) => break held.into_inner(),
+            Err(TryLockError::WouldBlock) => report(on, Step::Waiting)?,
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    if shelf.must_restart() {
+        return Err(ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten).into());
+    }
+    Ok(held)
 }
 
 /// 现在的本社库是不是坏了。坏了也能打开备份包、看预览、恢复整个库，别的都做不了。
@@ -106,30 +131,35 @@ pub fn exclusive(dir: &DataDir) -> MutexGuard<'_, ()> {
 /// 总库不见了，打开时会建一个空的：它一本书也没有列、`books/` 里却有书，也算坏了。列着书、只是多出
 /// 几个没登记的文件，不算坏，用 [`unlisted_books`] 问。
 ///
-/// 不是坏了、而是别的原因打不开（比如是更新的软件存的、磁盘满了、正被别的程序占着），照原因报错：那时换掉它就错了。
+/// 内容真的不对才算。别的原因打不开、读不了的（比如是更新的软件存的、磁盘满了、系统不让打开），照原因报错：
+/// 那时换掉它就错了。正被别的程序占着的，报 [`InUse`](ai7_protocol::error::StorageFailed::InUse)。
 ///
 /// 服务启动时先用它问，本社库打得开也要问（不见了的会建成空的，照样打得开）：答“是”的，`Shelf` 留着
-/// 接着用（各本书和本社库都不要碰），只收 `backup.open`、`backup.restore`（整库）和 `backup.close`；恢复完照 [`Shelf::closed`] 重启。
+/// 接着用（各本书和本社库都不要碰），只收 `backup.open`、`backup.restore`（整库）和 `backup.close`；恢复完照
+/// [`Shelf::must_restart`] 重启。
 pub fn library_unreadable(shelf: &Shelf) -> Result<bool, ServiceError> {
-    match shelf.library().opened() {
+    let library = shelf.dir().library();
+    let look = || {
+        shelf.library().opened()?;
         // 开得了，里面也可能有一页是坏的。
-        Ok(()) => Ok(!apply::readable(&shelf.dir().library()) || {
-            let (listed, unlisted) = listed_books(shelf.dir())?;
-            listed == 0 && !unlisted.is_empty()
-        }),
-        // 正被别的程序占着，也说读不出来：等它放开就好，不是坏了。
-        Err(error) if apply::is_damage(&error) && !apply::held(&shelf.dir().library()) => Ok(true),
-        Err(error) => match error.kind {
-            // 只说没有写成、没有升级成、没有核过，不说为什么：看是不是文件自己坏了。
-            // 磁盘满了、正被别的程序占着的不是。
-            ErrorKind::StorageFailed(
-                StorageFailed::NothingWritten
-                | StorageFailed::Damaged
-                | StorageFailed::UpgradeFailed,
-            ) if apply::corrupt(&shelf.dir().library()) => Ok(true),
-            _ => Err(error),
+        apply::check(&library)?;
+        listed_books(shelf.dir())
+    };
+    match look() {
+        Ok((listed, unlisted)) => Ok(listed == 0 && !unlisted.is_empty()),
+        Err(error) => match in_use(shelf.dir(), &error) {
+            Some(in_use) => Err(in_use),
+            None if apply::spoiled(&library, &error) => Ok(true),
+            None => Err(error),
         },
     }
+}
+
+/// 打开本社库时报了 `error`：是因为它正被别的程序占着，就给出
+/// [`InUse`](ai7_protocol::error::StorageFailed::InUse)。那时也说读不出来或者没有写成，但不是坏了，
+/// 等那个程序放开就好。
+pub fn in_use(dir: &DataDir, error: &ServiceError) -> Option<ServiceError> {
+    apply::in_use(&dir.library(), error)
 }
 
 /// `books/` 里总库没有登记的书库文件，按文件名排。只读得到，不会去动它们：合并时原样留着，包里有同一本
@@ -159,20 +189,60 @@ fn listed_books(dir: &DataDir) -> Result<(usize, Vec<PathBuf>), ServiceError> {
     Ok((listed.len(), unlisted))
 }
 
-/// 启动时收拾：换下来还没收走的旧库挪进 `backups/`，上次没用完的临时文件删掉。
+/// 启动时收拾上次没做完就没了的：换下来还没收走的旧库，和换以前留的备份包，收进 `backups/`；
+/// 恢复、合并、备份的临时文件删掉；改到一半的库退回去。
 pub fn tidy(dir: &DataDir) -> Result<(), ServiceError> {
     let data = data_folder(dir);
     if data.join("switching").exists() {
         // 换到一半的，[`DataDir::lock`] 会接着换完；换完以前什么也不能动。
         return Ok(());
     }
-    keep_replaced(dir, None).map_err(files::package_failed)?;
-    for scrap in ["packages", "incoming", "restore-work"] {
+    keep_replaced(dir).map_err(files::package_failed)?;
+    for scrap in ["packages", "incoming", "restore-work", STAGING_DIR] {
         match fs::remove_dir_all(data.join(scrap)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(files::package_failed(error));
             }
             _ => {}
+        }
+    }
+    roll_back(dir)
+}
+
+/// 改到一半断了的库，照旁边的回滚日志退回去。只读的连接退不了，只会说打不开，所以要在看它好不好以前做。
+///
+/// 服务平时用的是写前日志，不会有这个。新建的库、别处换来的库，改成写前日志的那一下才会。
+fn roll_back(dir: &DataDir) -> Result<(), ServiceError> {
+    // 用过的日志，第一个字节是零。
+    let pending = |path: &Path| {
+        let mut journal = path.as_os_str().to_owned();
+        journal.push("-journal");
+        match fs::File::open(Path::new(&journal)) {
+            Ok(mut journal) => {
+                let mut first = [0];
+                journal.read_exact(&mut first).is_ok() && first != [0]
+            }
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        }
+    };
+    let books = book_files(&data_folder(dir).join("books"))?.map(|(path, _)| path);
+    for path in std::iter::once(dir.library()).chain(books) {
+        if !path.exists() || !pending(&path) {
+            continue;
+        }
+        let back = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .and_then(|connection| {
+            connection.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+        });
+        // 退完了才说内容坏了的，留给打开它的人说。
+        if let Err(error) = back
+            && pending(&path)
+        {
+            let error = unreadable(error);
+            return Err(apply::in_use(&path, &error).unwrap_or(error));
         }
     }
     Ok(())
@@ -194,7 +264,7 @@ pub fn clean_history(shelf: &Shelf, on: &mut On<'_>) -> Result<(), ServiceError>
                 &path,
                 OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?;
-            connection.busy_timeout(std::time::Duration::from_secs(30))?;
+            connection.busy_timeout(Duration::from_secs(30))?;
             let mut after = 0;
             while let Some(last) = history::clean(&connection, after, ROWS)? {
                 after = last;
@@ -335,13 +405,6 @@ fn damage(one: &Damage) -> BackupDamage {
     }
 }
 
-fn data_folder(dir: &DataDir) -> PathBuf {
-    dir.library()
-        .parent()
-        .expect("本社库在数据目录里")
-        .to_owned()
-}
-
 /// `books/` 里的书库文件。名字不是书号的不算。
 fn book_files(
     folder: &Path,
@@ -383,33 +446,43 @@ fn new_kept_folder(data: &Path) -> io::Result<PathBuf> {
     unreachable!("总有一个名字还没用过")
 }
 
-/// 把 `replaced/` 里换下来的旧库挪进 `into`（没给就新建一个），下一次换库才换得了。
-fn keep_replaced(dir: &DataDir, into: Option<&Path>) -> io::Result<bool> {
-    let replaced = dir.replaced();
-    let parts: Vec<OsString> = match fs::read_dir(&replaced) {
-        Ok(entries) => entries
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<io::Result<_>>()?,
+/// `replaced/` 里有没有换下来的旧库。空的子目录不算。
+fn taken_out(dir: &DataDir) -> io::Result<bool> {
+    let entries = match fs::read_dir(dir.replaced()) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
+        entries => entries?,
     };
-    let empty = |name: &OsString| {
-        let path = replaced.join(name);
-        path.is_dir() && fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none())
-    };
-    if parts.iter().all(empty) {
-        return Ok(false);
+    for entry in entries {
+        let path = entry?.path();
+        if !path.is_dir() || fs::read_dir(path)?.next().is_some() {
+            return Ok(true);
+        }
     }
-    let into = match into {
-        Some(folder) => folder.to_owned(),
-        None => new_kept_folder(&data_folder(dir))?,
-    };
-    let files = into.join("files");
-    fs::create_dir_all(&files)?;
-    for name in parts {
-        fs::rename(replaced.join(&name), files.join(&name))?;
+    Ok(false)
+}
+
+/// 换下来的旧库从 `replaced/` 收进 `backups/`，连同换以前留的备份包，下一次换库才换得了。
+///
+/// 返回收在哪个文件夹。`replaced/` 里没有旧库就是没有换过，什么也不做。
+fn keep_replaced(dir: &DataDir) -> io::Result<Option<PathBuf>> {
+    if !taken_out(dir)? {
+        return Ok(None);
     }
-    files::sync_dir(&files)?;
-    files::sync_dir(&replaced)?;
-    Ok(true)
+    let folder = new_kept_folder(&data_folder(dir))?;
+    let gather = || {
+        // 先挪备份包：旧库一挪走就看不出换过了，`incoming/` 会被当成没换成的整个删掉。
+        let package = dir.incoming().join(KEPT_PACKAGE);
+        if package.exists() {
+            files::put_in_place(&package, &folder.join(KEPT_PACKAGE))?;
+        }
+        // 整个目录一次挪走：挪到一半断了，库和它的日志不会分在两处。
+        files::put_in_place(&dir.replaced(), &folder.join("files"))?;
+        files::sync_dir(&data_folder(dir))
+    };
+    let gathered = gather();
+    if gathered.is_err() {
+        // 什么也没挪进去的话不留一个空文件夹。
+        let _ = fs::remove_dir(&folder);
+    }
+    gathered.map(|()| Some(folder))
 }

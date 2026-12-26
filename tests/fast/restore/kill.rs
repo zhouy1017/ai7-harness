@@ -1,7 +1,7 @@
 //! 强杀：子进程做到指定的一步停住，杀掉，重开后库要么全旧、要么全新。`tests/extended/restore/` 也用。
 
 use std::{
-    env,
+    env, fs,
     io::{BufRead, BufReader},
     ops::ControlFlow,
     path::Path,
@@ -13,7 +13,7 @@ use ai7_protocol::{
     ops::{backup::BackupScope, restore::MergeSide},
 };
 use ai7_store::{
-    backup::Scope,
+    backup::{self, Scope},
     restore::{Package, Step},
     shelf::Shelf,
 };
@@ -106,7 +106,8 @@ fn first_text(library: &rusqlite::Connection) -> String {
 
 /// 恢复（整库，或者只第一本）走到 `at` 时被杀。`new` 说明重开后该是新的还是旧的。
 ///
-/// 是新的，换下来的旧库就要收在 `backups/before-…` 里，旧库里后来改的字还在。
+/// 是新的，换下来的旧库和换以前留的备份包就要收在同一个 `backups/before-…` 里，旧库里后来改的字还在。
+/// 是旧的，`backups/` 里什么也不多：每断一次就多留一份整库的话，盘很快就满了。
 pub fn killed(job: Job, at: &str, new: bool) {
     let mut machine = Machine::with_two_books();
     let package = machine.backup(Scope::Library);
@@ -128,21 +129,23 @@ pub fn killed(job: Job, at: &str, new: bool) {
     assert_eq!(machine.texts(0)[0], text, "{at}");
     assert!(machine.is_tidy(), "{at}");
 
-    let file = format!("{}.sqlite", BOOKS[0]);
-    let kept: Vec<_> = std::fs::read_dir(machine.dir.join("backups"))
+    let kept: Vec<_> = fs::read_dir(machine.dir.join("backups"))
         .into_iter()
         .flatten()
-        .map(|folder| folder.unwrap().path().join("files"))
-        .filter(|files| files.exists())
+        .map(|folder| folder.unwrap().path())
         .collect();
-    if new {
-        assert_eq!(kept.len(), 1, "{at}: {kept:?}");
-        assert_eq!(kept[0].join("library.sqlite").exists(), whole, "{at}");
-        let old = rusqlite::Connection::open(kept[0].join("books").join(file)).unwrap();
-        assert_eq!(first_text(&old), "现在的。", "{at}");
-    } else {
-        assert!(kept.is_empty(), "没换的，旧库不该挪走。{at}: {kept:?}");
-    }
+    assert_eq!(kept.len(), usize::from(new), "{at}: {kept:?}");
+    let [kept] = &kept[..] else {
+        return;
+    };
+    let before = kept.join("换库前的备份.zip");
+    let packed = backup::verify(&before, &mut |_| ControlFlow::Continue(())).unwrap();
+    assert_eq!(packed.books.len(), if whole { 3 } else { 1 }, "{at}");
+    let files = kept.join("files");
+    assert_eq!(files.join("library.sqlite").exists(), whole, "{at}");
+    let file = format!("books/{}.sqlite", BOOKS[0]);
+    let old = rusqlite::Connection::open(files.join(file)).unwrap();
+    assert_eq!(first_text(&old), "现在的。", "{at}");
 }
 
 #[test]

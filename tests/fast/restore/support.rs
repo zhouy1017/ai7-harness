@@ -318,9 +318,14 @@ impl Machine {
 
     /// 换到一半的东西都收干净了没有。
     pub fn is_tidy(&self) -> bool {
-        ["incoming", "switching", "replaced/library.sqlite"]
-            .iter()
-            .all(|left| !self.dir.join(left).exists())
+        [
+            "incoming",
+            "staging",
+            "switching",
+            "replaced/library.sqlite",
+        ]
+        .iter()
+        .all(|left| !self.dir.join(left).exists())
             && fs::read_dir(self.dir.join("packages"))
                 .map_or(true, |mut inside| inside.next().is_none())
     }

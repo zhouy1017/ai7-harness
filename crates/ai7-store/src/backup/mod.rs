@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 pub use package::{read_manifest, unpack, verify};
 pub use staging::{BOOK_TABLES, InPackage, LIBRARY_TABLES};
 
-use crate::{files, shelf::Shelf};
+use crate::{files, queue::DataDir, shelf::Shelf};
 
 /// 这个程序写得出、读得懂的最新包格式。
 pub const FORMAT_VERSION: u32 = 1;
@@ -52,8 +52,8 @@ pub const SEAL: &str = "ai7-sha256:";
 pub const MANIFEST: &str = "manifest.json";
 /// 数据目录里放旧库原件的子目录。整库包把它整个带上。
 pub const LEGACY_DIR: &str = "legacy";
-/// 数据目录里备份时放临时副本的子目录。留下的下次备份时清掉。
-const STAGING_DIR: &str = "staging";
+/// 数据目录里备份时放临时副本的子目录。被杀留下的，下次启动或者下次备份时清掉。
+pub(crate) const STAGING_DIR: &str = "staging";
 
 /// 备份哪些。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +213,18 @@ pub fn write(
     if_damaged: IfDamaged,
     on: &mut On<'_>,
 ) -> Result<Outcome, ServiceError> {
+    refuse_data_files(&data_folder(shelf.dir()), folder_of(to))?;
+    write_anywhere(shelf, scope, to, if_damaged, on)
+}
+
+/// 同上，不管 `to` 在哪里。恢复和合并自己定的地方在数据目录里，不是编辑选的。
+pub(crate) fn write_anywhere(
+    shelf: &Shelf,
+    scope: Scope,
+    to: &Path,
+    if_damaged: IfDamaged,
+    on: &mut On<'_>,
+) -> Result<Outcome, ServiceError> {
     // 临时目录和 `.part` 同时只许一份用。
     let _one = shelf
         .dir()
@@ -221,24 +233,13 @@ pub fn write(
         .unwrap_or_else(PoisonError::into_inner);
 
     shelf.library().opened()?;
-    let data = shelf
-        .dir()
-        .library()
-        .parent()
-        .expect("本社库在数据目录里")
-        .to_owned();
-    let folder = match to.parent() {
-        Some(folder) if !folder.as_os_str().is_empty() => folder,
-        _ => Path::new("."),
-    };
-    refuse_data_files(&data, folder)?;
-
+    let data = data_folder(shelf.dir());
     let staging = data.join(STAGING_DIR);
     let longest = format!("books/{}.sqlite-journal", BookId::random());
     files::check_length(&staging.join(longest))?;
     let staging = Scratch::folder(staging)?;
     let part = Scratch::file(part_of(to)?)?;
-    let staged = staging::take(shelf, &data, scope, &staging.path, folder, on)?;
+    let staged = staging::take(shelf, &data, scope, &staging.path, folder_of(to), on)?;
     if if_damaged == IfDamaged::Stop && !staged.missing.is_empty() {
         return Ok(Outcome::Damaged(staged.missing));
     }
@@ -248,6 +249,19 @@ pub fn write(
     let _ = on(Step::Noted);
     files::put_in_place(&part.path, to).map_err(files::place_failed)?;
     Ok(Outcome::Written(manifest))
+}
+
+pub(crate) fn data_folder(dir: &DataDir) -> PathBuf {
+    let library = dir.library();
+    library.parent().expect("本社库在数据目录里").to_owned()
+}
+
+/// `to` 在哪个文件夹里。
+fn folder_of(to: &Path) -> &Path {
+    match to.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    }
 }
 
 /// 不许把包写到数据目录里别处，免得盖掉正在用的库。`backups/` 可以。

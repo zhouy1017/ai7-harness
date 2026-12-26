@@ -7,6 +7,7 @@
 //! - `die`：服务突然没了。
 //! - `swallow`：等到下一次写入写稳了，不把应答转出去，服务就没了。
 //! - `hang`：还在，但什么也不回。
+//! - `die_at <长操作> <格数>`：等到这个长操作的进度到了这么多格，服务就没了。
 //!
 //! 这两个不删，每次启动都照办：`always_die`、`old_protocol`。
 
@@ -24,7 +25,7 @@ use ai7_protocol::{
     frame::{FrameDecoder, encode},
     handshake::Welcome,
     ids::ServiceEpoch,
-    message::{Outcome, ServerMessage},
+    message::{EventBody, Outcome, ServerMessage, ServiceEvent},
 };
 
 fn main() {
@@ -96,6 +97,20 @@ fn main() {
                 && told(&fault) == "swallow"
             {
                 die(&child, &fault);
+            }
+            if let ServerMessage::Event(ServiceEvent {
+                body: EventBody::Operation(operation),
+                ..
+            }) = &message
+            {
+                let order = told(&fault);
+                let at = order.strip_prefix("die_at ");
+                if let Some((name, done)) = at.and_then(|at| at.split_once(' '))
+                    && name == operation.kind().name()
+                    && operation.progress().done >= done.parse().unwrap()
+                {
+                    die(&child, &fault);
+                }
             }
             show(&message);
         }

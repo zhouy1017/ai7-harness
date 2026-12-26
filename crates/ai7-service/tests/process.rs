@@ -13,13 +13,22 @@ use std::{
 
 use ai7_manuscript::books;
 use ai7_protocol::{
-    PROTOCOL_VERSION, exit,
+    PROTOCOL_VERSION,
+    error::ErrorKind,
+    exit,
     frame::{FrameDecoder, encode},
     handshake::{Hello, LastExit, LastWork},
-    ids::{IntentId, ManuscriptId, ParagraphId, RequestId, ServiceEpoch, WriteId},
+    ids::{
+        FileToken, IntentId, ManuscriptId, PackageId, ParagraphId, RequestId, ServiceEpoch, WriteId,
+    },
     message::*,
+    operation::OperationKind,
     ops::{
-        ActData, ActOp, ReadData, ReadOp, WriteOp, backup::*, library::ReadBooks, manuscript::*,
+        ActData, ActOp, ReadData, ReadOp, WriteOp,
+        backup::*,
+        library::ReadBooks,
+        manuscript::*,
+        restore::{OpenBackup, RestoreBackup},
         system::DataState,
     },
 };
@@ -126,14 +135,7 @@ impl Service {
 
     /// 刚发的读已经开始了：后发的状态有了回音，再给它一点时间。
     fn wait_until_reading(&mut self) {
-        let mut ready = false;
-        while !ready {
-            let op = ReadOp::SystemStatus;
-            let id = self.call(Call::Read { op, known: None });
-            let outcome = self.outcome(id);
-            ready = matches!(outcome, Outcome::Read { data: ReadData::SystemStatus(status), .. }
-                if status.data == DataState::Ready);
-        }
+        while self.state() != DataState::Ready {}
         std::thread::sleep(Duration::from_millis(300));
     }
 
@@ -167,6 +169,64 @@ impl Service {
                 }
                 Some(_) => {}
                 None => panic!("服务不该退出"),
+            }
+        }
+    }
+
+    fn act(&mut self, op: ActOp) -> Outcome {
+        let id = self.call(Call::Act { op, known: None });
+        self.outcome(id)
+    }
+
+    /// 写一份整库备份。
+    fn back_up(&mut self, to: &Path) {
+        let done = self.act(ActOp::BackupWrite(WriteBackup {
+            scope: BackupScope::Library,
+            to: to.to_str().unwrap().into(),
+            back_up_damaged: false,
+        }));
+        assert!(matches!(done, Outcome::Done { .. }), "{done:?}");
+    }
+
+    /// 扮成壳选好备份包，打开它，再从里面恢复。不等恢复做完。
+    fn restore(&mut self, from: &Path, scope: BackupScope) -> RequestId {
+        let grant = FileGrant {
+            token: FileToken::random(),
+            path: from.to_str().unwrap().into(),
+            access: FileAccess::Read,
+        };
+        let (package, file) = (PackageId::random(), grant.token);
+        let frame = encode(&OwnMessage::File(grant)).unwrap();
+        self.input.as_mut().unwrap().write_all(&frame).unwrap();
+        let done = self.act(ActOp::BackupOpen(OpenBackup { package, file }));
+        assert!(matches!(done, Outcome::Done { .. }), "{done:?}");
+        let op = ActOp::BackupRestore(RestoreBackup { package, scope });
+        self.call(Call::Act { op, known: None })
+    }
+
+    fn state(&mut self) -> DataState {
+        let op = ReadOp::SystemStatus;
+        let id = self.call(Call::Read { op, known: None });
+        match self.outcome(id) {
+            Outcome::Read {
+                data: ReadData::SystemStatus(status),
+                ..
+            } => status.data,
+            other => panic!("状态什么时候都读得到：{other:?}"),
+        }
+    }
+
+    /// 正在做的恢复，进度到了 `done`。
+    fn wait_for_restore_to_reach(&mut self, done: u32) {
+        loop {
+            if let Some(ServerMessage::Event(ServiceEvent {
+                body: EventBody::Operation(operation),
+                ..
+            })) = self.next()
+                && operation.kind() == OperationKind::BackupRestore
+                && operation.progress().done >= done
+            {
+                return;
             }
         }
     }
@@ -725,6 +785,170 @@ fn a_library_of_many_small_books_backs_up_whole() {
     let data = ActData::BackupWrite(whole);
     assert_eq!(outcome, Outcome::Done { data });
     service.close();
+    finish(dir);
+}
+
+/// 恢复整个书库换过了库，服务自己走，用专门的退出码请壳再启动一次。没换成、库却已经关掉的也一样：
+/// 编辑看到的是没有恢复，重新启动以后最后改的字还在。
+#[test]
+fn a_service_whose_library_was_swapped_leaves_with_its_own_code() {
+    for late in [false, true] {
+        let dir = ai7_tests::new_data_dir();
+        let to = ai7_tests::new_data_dir().join("整库.zip");
+        let slow: &[&str] = if late { &["--slow-steps", "100"] } else { &[] };
+        let mut service = Service::start_with(&dir, None, slow);
+        let (manuscript, page, version) = service.first_page();
+        let was = page.paragraphs[0].text.clone();
+        service.back_up(&to);
+        let receipt = service.write(
+            WriteId::random(),
+            &insert(&page, manuscript, version, "备份以后，"),
+        );
+
+        let id = service.restore(&to, BackupScope::Library);
+        let mut writing = None;
+        if late {
+            // 全备好了、马上要关库的时候又改了一笔：那以后才发现，这时库已经关了。
+            service.wait_for_restore_to_reach(200);
+            let base = receipt.changed[0].version;
+            let op = insert(&page, manuscript, base, "最后，");
+            let write_id = WriteId::random();
+            writing = Some(service.call(Call::Write { op, write_id }));
+        }
+        if let Some(writing) = writing {
+            let done = service.outcome(writing);
+            assert!(matches!(done, Outcome::Written { .. }), "{done:?}");
+        }
+        match service.outcome(id) {
+            Outcome::Done {
+                data: ActData::BackupRestore(done),
+            } => assert!(!late && done.restarting),
+            Outcome::Failed { error } => {
+                assert!(
+                    late && matches!(error.kind, ErrorKind::EditStale(_)),
+                    "{error:?}"
+                );
+            }
+            other => panic!("{late}: {other:?}"),
+        }
+        let epoch = service.epoch;
+        assert_eq!(service.wait(), Some(exit::RESTART), "{late}");
+
+        let last = told(epoch, false, Some(exit::RESTART), &[], None);
+        let mut service = Service::start(&dir, Some(last));
+        let (_, page, _) = service.first_page();
+        let now = if late {
+            format!("最后，备份以后，{was}")
+        } else {
+            was
+        };
+        assert_eq!(page.paragraphs[0].text, now);
+        assert_eq!(service.close(), Some(exit::NORMAL));
+        assert_eq!(run_of(&dir, epoch).0, "restart");
+        let log = fs::read_to_string(dir.join("log.txt")).unwrap();
+        assert!(!log.contains("没能记下正常关闭"), "{log}");
+        assert!(!log.contains("store.check"), "不当成上次出了错：{log}");
+        finish(dir);
+    }
+}
+
+/// 恢复完头一次启动，库刚换上去，这时又断了：再启动，书和字都在，不说成总库坏了、书读不出来。
+#[test]
+fn a_kill_at_the_first_start_after_a_restore_loses_nothing() {
+    let dir = ai7_tests::new_data_dir();
+    let to = ai7_tests::new_data_dir().join("整库.zip");
+    let mut service = Service::start(&dir, None);
+    let (manuscript, page, _) = service.first_page();
+    service.back_up(&to);
+    let id = service.restore(&to, BackupScope::Library);
+    let done = service.outcome(id);
+    assert!(matches!(done, Outcome::Done { .. }), "{done:?}");
+    assert_eq!(service.wait(), Some(exit::RESTART));
+
+    // 断在哪一刻说不准，照这一刻抄几份，各断各的。
+    for round in 0..24 {
+        let copy = ai7_tests::new_data_dir();
+        copy_folder(&dir, &copy);
+        let mut service = Service::start(&copy, None);
+        // 一半断在开总库的时候，一半断在开那本书的时候。
+        if round % 2 == 1 {
+            let op = ReadOp::Paragraphs(ReadParagraphs {
+                manuscript,
+                part: Part::Body,
+                skip: 0,
+            });
+            service.call(Call::Read { op, known: None });
+        }
+        std::thread::sleep(Duration::from_micros(800 * round));
+        service.kill();
+
+        let mut service = Service::start(&copy, None);
+        let (_, now, _) = service.first_page();
+        assert_eq!(now.paragraphs[0].text, page.paragraphs[0].text, "{round}");
+        assert_eq!(service.state(), DataState::Ready, "{round}");
+        assert_eq!(service.close(), Some(exit::NORMAL));
+        finish(copy);
+    }
+    finish(dir);
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_folder(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// 只恢复一本，换到一半，换库的标记和那本书都被别的程序开着，换不完也退不回去：编辑看到的是结果不明，
+/// 服务自己走，请壳再启动一次，启动时接着换完。
+#[cfg(windows)]
+#[test]
+fn a_service_with_a_book_half_switched_leaves_to_be_started_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = ai7_tests::new_data_dir();
+    let to = ai7_tests::new_data_dir().join("整库.zip");
+    let mut service = Service::start(&dir, None);
+    let (manuscript, page, version) = service.first_page();
+    service.back_up(&to);
+    let op = insert(&page, manuscript, version, "备份以后，");
+    service.write(WriteId::random(), &op);
+    assert_eq!(service.close(), Some(exit::NORMAL));
+
+    // 只有恢复要走慢一点，好赶在挪文件以前把它们开着。
+    let mut service = Service::start_with(&dir, None, &["--slow-steps", "100"]);
+    let book = only_book(&dir);
+    let scope = BackupScope::Book {
+        book: book.file_stem().unwrap().to_str().unwrap().parse().unwrap(),
+    };
+    let id = service.restore(&to, scope);
+    let mark = dir.join("switching");
+    wait_until(|| mark.exists());
+    // 开着，别人不能改名，也不能删。
+    let held = [&mark, &book].map(|file| {
+        let mut open = OpenOptions::new();
+        open.read(true).share_mode(3).open(file).unwrap()
+    });
+    let done = service.outcome(id);
+    drop(held);
+    assert!(
+        matches!(&done, Outcome::Failed { error } if matches!(error.kind, ErrorKind::OutcomeUnknown(_))),
+        "{done:?}"
+    );
+    let epoch = service.epoch;
+    assert_eq!(service.wait(), Some(exit::RESTART));
+
+    let last = told(epoch, false, Some(exit::RESTART), &[], None);
+    let mut service = Service::start(&dir, Some(last));
+    let (_, now, _) = service.first_page();
+    assert_eq!(now.paragraphs[0].text, page.paragraphs[0].text);
+    assert!(!mark.exists());
+    assert_eq!(service.close(), Some(exit::NORMAL));
     finish(dir);
 }
 

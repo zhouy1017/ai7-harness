@@ -5,6 +5,7 @@
 
 use std::{
     future::Future,
+    ops::ControlFlow,
     path::Path,
     sync::{
         Arc,
@@ -20,10 +21,10 @@ use ai7_protocol::{
     ids::{FileToken, RequestId},
     message::{FileAccess, Outcome},
     operation::{OperationKind, Progress},
-    ops::{ActData, ActOp, credential::SetCredential},
+    ops::{ActData, ActOp, backup::BackupScope, credential::SetCredential},
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{Notify, mpsc, oneshot},
     task::spawn_blocking,
 };
 
@@ -38,7 +39,7 @@ use crate::{
     legacy, library,
     machine::{Machine, vault_failed},
     packages::{self, Packages},
-    reads::{Ready, opened},
+    reads::{Ready, opened, refused},
     trial::Trial,
 };
 
@@ -51,6 +52,8 @@ pub(crate) struct Acts {
     pub files: Arc<Files>,
     pub imports: Arc<Imports>,
     pub packages: Arc<Packages>,
+    /// 库整套换过了，或者哪一本换到一半：这个进程用不了它了，说一声，收尾退出，请壳重新启动。
+    pub restart: Arc<Notify>,
     /// 没有别的用处，只为关闭时知道事情办完了没有。
     pub busy: mpsc::Sender<()>,
 }
@@ -78,6 +81,15 @@ impl Job {
         self.stopped.load(Ordering::Acquire)
     }
 
+    /// 同上，说成存库那一层听得懂的。
+    pub(crate) fn go(&self) -> ControlFlow<()> {
+        if self.stopped() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
     /// 长活中间反复问的“还要不要做”。问得很勤，隔一阵才动一下进度。
     pub(crate) fn alive(&mut self) -> bool {
         if self.beat.elapsed() >= BEAT {
@@ -93,6 +105,15 @@ impl Job {
         self.progress(self.beats, None);
     }
 
+    /// 分几段做的：第 `part` 段（从 0 数）里做了多少。每段算一样长，只增不减。
+    pub(crate) fn part(&mut self, (part, parts): (u32, u32), done: u32, total: u32) {
+        const PART: u32 = 100;
+        let within = u64::from(done.min(total)) * u64::from(PART) / u64::from(total.max(1));
+        let now = part * PART + within as u32;
+        let told = self.told.map_or(0, |told| told.done);
+        self.progress(now.max(told), Some(parts * PART));
+    }
+
     /// 报进度。和上次一样的不再报。
     pub(crate) fn progress(&mut self, done: u32, total: Option<u32>) {
         let now = Progress { done, total };
@@ -106,6 +127,14 @@ impl Job {
 impl Acts {
     /// 每一件事由谁办。域里的函数只管办，找文件、开库、报进度、叫停和回话都在这个文件里。
     pub(crate) async fn run(self, id: RequestId, op: ActOp, mut stop: Stop) {
+        let to_restore = match &op {
+            ActOp::BackupOpen(_) | ActOp::BackupClose(_) => true,
+            ActOp::BackupRestore(asked) => asked.scope == BackupScope::Library,
+            _ => false,
+        };
+        if !to_restore && let Some(error) = refused(&self.ready) {
+            return self.answer(id, Err(error));
+        }
         let done = match op {
             ActOp::CredentialWrite(SetCredential { account, secret }) => {
                 let (account, secret) = (account.to_string(), Secret::new(secret.0));
@@ -156,6 +185,9 @@ impl Acts {
                     Ok(books) => books,
                     Err(error) => return self.answer(id, Err(error)),
                 };
+                if let Err(error) = books.usable() {
+                    return self.answer(id, Err(error));
+                }
                 let work = move || library::create(&books, &request).map(|()| ActData::CreateBook);
                 return self.short(id, work).await;
             }
@@ -295,11 +327,18 @@ impl Acts {
             Ok(books) => books,
             Err(error) => return self.answer(id, Err(error)),
         };
+        let to_restore = matches!(
+            kind,
+            OperationKind::BackupOpen | OperationKind::BackupRestore
+        );
+        if !to_restore && let Err(error) = books.usable() {
+            return self.answer(id, Err(error));
+        }
 
         let stopped = Arc::new(AtomicBool::new(false));
         let stopper = Some(Stopper::Flag(stopped.clone()));
         let mut job = Job {
-            books,
+            books: books.clone(),
             events: self.events.clone(),
             trial: self.trial.clone(),
             stopped,
@@ -329,6 +368,10 @@ impl Acts {
             }
         };
         self.answer(id, done.expect("办事的线程出了未处理的错误"));
+        // 没办成也要看：库可能已经关掉了，或者只换一本、换到了一半。回话一定先送出去，见 `connection.rs` 的收尾。
+        if books.shelf.must_restart() {
+            self.restart.notify_one();
+        }
     }
 
     fn answer(&self, id: RequestId, done: Result<ActData, ServiceError>) {
