@@ -281,6 +281,10 @@ export class Drafts {
   }
 
   async #submitAll(): Promise<void> {
+    // 这时交不了的，也不能还说着“已保存”。
+    if (this.unsaved && this.#state.kind === "saved") {
+      this.#set({ kind: "saving" });
+    }
     if (this.#busy || this.#paused) return;
     this.#busy = true;
     for (let one = this.#queue[0]; one; one = this.#queue[0]) {

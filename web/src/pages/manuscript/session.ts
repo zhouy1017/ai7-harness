@@ -507,6 +507,7 @@ export class Session {
   ): Promise<WriteReceipt | undefined> {
     const open = this.#open;
     if (!open) return undefined;
+    this.app.edited();
     open.editor.flush();
     if (open.editor.hasPending) await open.editor.settle();
     return open.drafts.perform(make, () => this.#followOwn(open, toChange));
@@ -754,9 +755,12 @@ export class Session {
     modelOf(this).stay();
     if (!this.#leaving) return;
     this.#leaving = false;
-    this.#open!.drafts.stay();
+    const { drafts } = this.#open!;
+    drafts.stay();
     // 这期间换过服务进程的，还没有核对。
     if (this.#restarted) void this.refresh();
+    // 原来没写进去、等着编辑点的，这时也再试一次。
+    else if (drafts.state.kind === "held") this.#retry();
     this.#checkAgain();
   }
 
@@ -801,7 +805,8 @@ export class Session {
       },
       this.#local,
     );
-    const pending = (): void => {
+    const pending = (has: boolean): void => {
+      if (has) this.app.edited();
       this.#showSaveState(drafts.state);
       this.app.tellLeft();
       this.#checkAgain();
@@ -812,6 +817,7 @@ export class Session {
       client.link.state === "ready";
     const events: EditorEvents = {
       onEdit: (edit, goesOn) => {
+        this.app.edited();
         drafts.add(edit, goesOn, this.#swap);
         this.#swap = undefined;
       },
@@ -1120,11 +1126,13 @@ export class Session {
 
   /** 没存上时，各种下一步在这里怎么做。 */
   #steps(): Steps {
-    const again = (): void => {
-      this.#hideNotice();
-      this.#open?.drafts.resume();
-    };
+    const again = (): void => this.#retry();
     return { retry: again, reconnect: again, check_result: again };
+  }
+
+  #retry(): void {
+    this.#hideNotice();
+    this.#open?.drafts.resume();
   }
 
   /** 有字没存好，就总给一个另存的办法。 */

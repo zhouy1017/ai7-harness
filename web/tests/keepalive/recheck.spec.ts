@@ -503,6 +503,20 @@ test.describe("等的途中断开过", () => {
     await expect(status(page)).toHaveText("已保存");
   });
 
+  test("定好以前已经不做了的，定好了也不交", async ({ page }) => {
+    await start(page);
+    await away(page);
+    // 库换过，照原来那个库定的不做了。
+    await page.evaluate(() =>
+      window.library.restored(0, { 5: "从备份回来的一段。" }),
+    );
+    await order(page, "comeBack");
+    await expect(notice(page)).toContainText("刚才点的那一步没有做");
+    await page.evaluate(() => window.go!());
+    await expect(status(page)).toHaveText("已保存");
+    expect(await undone(page)).toEqual([]);
+  });
+
   test("定好以前编辑说了不要，就不做了；又说不关了，再定一次", async ({
     page,
   }) => {

@@ -32,9 +32,14 @@ const OUTAGE_MS = 1500;
 const KEPT_BOOKS = 3;
 const KEPT_MB = 60;
 
+const STAYING =
+  "窗口先不关了。眼前的字都会接着存，刚才说不要的也在内，不想要的可以撤销。";
+
 interface Leaving {
   sessions: ReadonlySet<Session>;
   cleared: boolean;
+  /** 说了以后编辑又改了稿件、又写了批注。 */
+  edited: boolean;
   asked?: Notice;
 }
 
@@ -71,7 +76,7 @@ export class App {
   #closing = false;
   /**
    * 编辑说了不要，窗口正要关：清掉了没有。没清掉，问他怎么办的那条提示是 `asked`；
-   * 它一收起来，不管是点了“先不关”还是给别的话盖掉，就是不关了。
+   * 它一收起来，不管是点了“先不关”、又改了稿件，还是给别的话盖掉，就是不关了。
    */
   #leaving: Leaving | undefined;
 
@@ -79,7 +84,15 @@ export class App {
     this.host = host;
     this.notice.subscribe((now) => {
       const asked = this.#leaving?.asked;
-      if (asked && now !== asked) this.#stay();
+      if (!asked || now === asked) return;
+      this.#stay();
+      // 给别的话盖掉的，两句一起说。这时还正在通知各处，等通知完再换。
+      queueMicrotask(() => {
+        if (this.notice.value !== now) return;
+        this.notice.set(
+          now ? { ...now, text: `${STAYING}${now.text}` } : this.#staying,
+        );
+      });
     });
     this.client = new ServiceClient(host, {
       onLink: (link) => this.#onLink(link),
@@ -423,31 +436,61 @@ export class App {
    * 手里的到窗口没了才算丢。
    */
   async #clearAndClose(left: Session[], half: Session[]): Promise<void> {
-    const sessions = new Set([...left, ...half]);
-    const leaving: Leaving = { sessions, cleared: false };
-    this.#leaving = leaving;
+    this.#leaving = undefined;
     this.notice.set({
       text: "正在清掉这台电脑上记着的那一份，清完就关…",
       buttons: [],
     });
-    const cleared = await Promise.all([
+    const clearing = Promise.all([
       ...left.map((session) => session.leave()),
       ...half.map((session) => session.leaveHalfWritten()),
     ]);
+    // 上面先交了手头的，那不是又改的，所以到这里才记。
+    const sessions = new Set([...left, ...half]);
+    const leaving: Leaving = { sessions, cleared: false, edited: false };
+    this.#leaving = leaving;
+    const cleared = await clearing;
     if (cleared.every((one) => one)) {
       leaving.cleared = true;
       await this.host.answerClose(true);
       return;
     }
+    if (leaving.edited) return this.#goOn();
     leaving.asked = {
       text: "你说不要的那些字，这台电脑上记着的那一份还没有清掉，窗口先没有关。现在就关的话，下次打开可能还会看到它们，到时再丢掉就行。",
       buttons: [
         ["再清一次", () => this.#clearAndClose(left, half)],
         ["就这样关", () => this.host.answerClose(true)],
-        ["先不关", () => this.notice.set(undefined)],
+        [
+          "先不关",
+          () => {
+            this.#stay();
+            this.notice.set(undefined);
+          },
+        ],
       ],
     };
     this.notice.set(leaving.asked);
+  }
+
+  /**
+   * 编辑又改了稿件、又写了批注。正问着怎么办的，就是不关了：不去分哪几个字是后来打的，都接着存。
+   * 正在清的等有了结果：清掉了照样关，后打的本机记着。
+   */
+  edited(): void {
+    if (!this.#leaving) return;
+    this.#leaving.edited = true;
+    if (this.#leaving.asked) this.#goOn();
+  }
+
+  #goOn(): void {
+    this.#stay();
+    this.notice.set(this.#staying);
+  }
+
+  get #staying(): Notice {
+    const close = (): void => this.notice.set(undefined);
+    return { text: STAYING, buttons: [["知道了", close]] };
   }
 
   /** 说了不要，窗口却不关了：当什么都没有丢，接着存。 */

@@ -337,6 +337,7 @@ export class Model {
     const { id, position, replacement } = mark;
     const old = this.drafts.get(id);
     if (!draft) return this.drop(id);
+    this.session.app.edited();
     const start = draft.form === "edit" ? (replacement ?? "") : "";
     const goesOn = this.#goesOn(old, draft);
     this.drafts.set(id, {
@@ -370,6 +371,7 @@ export class Model {
       this.adding.set(undefined);
       return this.#forget([NEW]);
     }
+    this.session.app.edited();
     const { kind, value } = adding;
     const goesOn = this.#goesOn(old && { ...old, form: old.kind }, {
       form: kind,
@@ -970,6 +972,7 @@ export class Model {
     make: (base: never, text: never) => Promise<WriteOp | undefined>,
     id = "",
   ): Promise<boolean> {
+    this.session.app.edited();
     if (this.state.value.busy) {
       this.tellBusy(BUSY);
       return false;
