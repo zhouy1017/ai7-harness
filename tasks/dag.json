@@ -1309,6 +1309,7 @@
         "tests/fast/word_import/**",
         "web/src/pages/import/**",
         "web/tests/import/**",
+        "web/tests/channel/files.spec.ts",
         "web/tests/scenarios/s1.spec.ts"
       ],
       "read_only_refs": [
