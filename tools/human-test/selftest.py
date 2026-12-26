@@ -200,7 +200,7 @@ class Refresh(Case):
             "没有便携标记": builder(built, "x", drop="portable.txt"),
             "带着 data": builder(built, "x", extra={"Data/library.db": b"x"}),
             "跑到外面": builder(built, "x", extra={"../escape.txt": b"x"}),
-            "版本不对": lambda preview: fake_zip(built, "0.9.0-preview.77", "x"),
+            "文件名里的版本不对": lambda preview: fake_zip(built, "0.9.0-preview.77", "x"),
         }
         for label, build in cases.items():
             with self.subTest(label), self.assertRaises(run.Stop) as stopped:
@@ -208,6 +208,17 @@ class Refresh(Case):
             self.assertEqual(stopped.exception.code, "PACKAGE_WRONG")
             self.assertEqual(tree(self.app), before)
         self.assertFalse((self.root / "escape.txt").exists())
+
+    def test_a_program_of_another_version_under_the_right_name_is_refused(self):
+        self.refresh(A, "one")
+        self.write_data()
+        before = tree(self.root)
+        other = {"AI7-Preview.exe": b"MZ" + "0.9.0-preview.77".encode("utf-16-le")}
+        with self.assertRaises(run.Stop) as stopped:
+            self.refresh(B, "two", extra=other)
+        self.assertEqual(stopped.exception.code, "PACKAGE_WRONG")
+        self.assertIn("程序里写的版本号", str(stopped.exception))
+        self.assertEqual(tree(self.root), before)
 
     def test_failure_while_swapping_puts_the_old_program_back(self):
         self.refresh(A, "zero")
@@ -445,14 +456,15 @@ class PowerCut(Case):
 class Mac(Case):
     """挂 DMG 这一步换成假的，别的和真的一样。"""
 
-    def refresh(self, commit: str, mark: str):
+    def refresh(self, commit: str, mark: str, inside: str = ""):
+        """inside 是 Info.plist 里写的版本号，不给就和要装的一样。"""
         def build(preview):
             volume = self.tmp / f"volume-{mark}"
             macos = volume / "AI7 预览版.app" / "Contents" / "MacOS"
             macos.mkdir(parents=True)
             (macos / "AI7-Preview").write_text(mark, encoding="utf-8")
             (macos.parent / "Info.plist").write_bytes(
-                plistlib.dumps({"CFBundleShortVersionString": f"0.9.0-preview.{preview}"})
+                plistlib.dumps({"CFBundleShortVersionString": inside or f"0.9.0-preview.{preview}"})
             )
             package = self.tmp / f"{mark}.dmg"
             package.write_text(str(volume), encoding="utf-8")
@@ -480,6 +492,15 @@ class Mac(Case):
                 self.refresh(C, "three")
             run.unlock(held)
         self.assertEqual([p.name for p in library.iterdir()], ["shell.lock"])
+
+    def test_an_app_of_another_version_is_refused(self):
+        self.refresh(A, "one")
+        before = tree(self.root)
+        with self.assertRaises(run.Stop) as stopped:
+            self.refresh(B, "two", inside="0.9.0-preview.77")
+        self.assertEqual(stopped.exception.code, "PACKAGE_WRONG")
+        self.assertIn("程序里写的版本号", str(stopped.exception))
+        self.assertEqual(tree(self.root), before)
 
 
 class Command(Case):
