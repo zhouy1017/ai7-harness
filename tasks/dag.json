@@ -1218,7 +1218,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-desktop --example driver && python tools/perf/service.py self-test && python tools/desktop-driver/run.py self-test",
       "card_path": "tasks/cards/T-212.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-213",
@@ -1340,7 +1340,6 @@
         "crates/ai7-service/src/export.rs",
         "crates/ai7-docx/src/export/**",
         "crates/ai7-manuscript/src/exports.rs",
-        "crates/ai7-manuscript/src/versions/**",
         "tests/fast/r2/export.rs",
         "tests/fast/word_export/**"
       ],
@@ -1535,6 +1534,115 @@
       "status": "done"
     },
     {
+      "id": "T-223",
+      "title": "标记的几处收尾：藏着的字、自动留版",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-214",
+        "T-218",
+        "T-224"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-protocol/src/ops/marks.rs",
+        "crates/ai7-protocol/tests/**",
+        "web/src/generated/**",
+        "crates/ai7-marks/src/**",
+        "crates/ai7-service/src/marks.rs",
+        "crates/ai7-service/src/writes.rs",
+        "crates/ai7-manuscript/src/edit/**",
+        "crates/ai7-manuscript/src/versions/**",
+        "web/src/features/marks/**",
+        "web/tests/marks/**",
+        "web/tests/channel/marks.spec.ts",
+        "tests/fast/marks/**",
+        "tests/fast/edit/**",
+        "tests/fast/r2/marks.rs",
+        "tests/fast/versions/**",
+        "tasks/cards/T-214.md"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#§F-MS-02",
+        "docs/0.9/srs/functions-a.md#§F-MS-03",
+        "docs/0.9/adr/0008-text-positions-owned-by-the-service.md"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast versions:: && pnpm --dir web exec playwright test --project=chromium tests/marks tests/channel/marks.spec.ts",
+      "card_path": "tasks/cards/T-223.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-224",
+      "title": "存版时记下每条标记当时的样子",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-204",
+        "T-213",
+        "T-215"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-manuscript/src/versions/**",
+        "crates/ai7-store/migrations/0020_version_marks.sql",
+        "crates/ai7-store/src/migrate/mod.rs",
+        "crates/ai7-service/src/import.rs",
+        "tests/fast/versions/**",
+        "tests/fast/store/versions.rs",
+        "tests/fast/store/upgrades.rs",
+        "tests/fast/store/migrations.rs",
+        "tests/fast/r2/versions.rs",
+        "tests/fast/r2/import.rs"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#§F-MS-02",
+        "docs/0.9/srs/interfaces-and-data.md#§哪张表在哪个库",
+        "docs/0.9/adr/0008-text-positions-owned-by-the-service.md"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast versions:: && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast r2::import::",
+      "card_path": "tasks/cards/T-224.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-225",
+      "title": "文件被占着、服务重启得快时不误报",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-215",
+        "T-218",
+        "T-222"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-store/src/files.rs",
+        "crates/ai7-store/src/shelf.rs",
+        "crates/ai7-store/src/queue/**",
+        "crates/ai7-store/src/restore/**",
+        "crates/ai7-legacy-import/src/core/old.rs",
+        "crates/ai7-service/src/main.rs",
+        "crates/ai7-service/src/startup.rs",
+        "desktop/src/**",
+        "desktop/tests/shell.rs",
+        "desktop/examples/faulty_service.rs",
+        "tests/fast/store/paths.rs",
+        "tests/fast/store/books.rs",
+        "tests/fast/store/queue.rs",
+        "tests/fast/store/kill.rs",
+        "tests/fast/restore/**",
+        "tests/fast/legacy/**",
+        "tests/fast/r2/startup.rs"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#§F-LIB-05",
+        "docs/0.9/adr/0003-separate-rust-service-process.md",
+        "docs/0.9/srs/quality.md#§NFR-DATA-05"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::startup:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
+      "card_path": "tasks/cards/T-225.md",
+      "status": "pending"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1552,7 +1660,10 @@
         "T-219",
         "T-220",
         "T-221",
-        "T-222"
+        "T-222",
+        "T-223",
+        "T-224",
+        "T-225"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
