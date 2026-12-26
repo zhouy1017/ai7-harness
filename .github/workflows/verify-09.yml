@@ -1,4 +1,5 @@
-# 0.9 的合入门禁：Windows 和 Mac 各构建一遍，跑一层检查和快集。不接真实服务商，不用任何密钥。
+# 0.9 的合入门禁：Windows 和 Mac 各跑一层检查和快集。不接真实服务商，不用任何密钥。
+# 每个平台分两台同时跑：后端一台，网页一台。两台各构建一遍，合起来一样也不少。
 # 分支保护只认最后的 “AI7 0.9 Gate”。
 name: verify-09
 
@@ -26,13 +27,14 @@ env:
 
 jobs:
   verify:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }} ${{ matrix.part }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-15]
+        part: [后端, 网页]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -59,9 +61,11 @@ jobs:
           pnpm --dir web exec playwright install chromium
 
       - name: 依赖方向
+        if: matrix.part == '后端'
         run: bash scripts/check_deps.sh
 
       - name: 夹具来源
+        if: matrix.part == '后端'
         run: bash tools/admission/check.sh
 
       # 壳编译时要用到前端页面和服务程序，先备好。
@@ -69,6 +73,7 @@ jobs:
         run: bash desktop/prepare.sh
 
       - name: 格式和静态检查
+        if: matrix.part == '后端'
         run: |
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -80,14 +85,17 @@ jobs:
 
       # 带上 --include-ignored，标了忽略的测试也照跑，跳过不算通过。
       - name: 一层：包内测试
+        if: matrix.part == '后端'
         run: |
           cargo test --locked --workspace --exclude ai7-tests --all-targets -- --include-ignored
           cargo test --locked --workspace --exclude ai7-tests --doc
 
       - name: 一层：前端
+        if: matrix.part == '网页'
         run: pnpm --dir web exec playwright test --project=chromium
 
       - name: 快集
+        if: matrix.part == '后端'
         run: cargo test --locked -p ai7-tests --lib --test fast -- --include-ignored
 
       - name: 检查没有改动文件
@@ -100,7 +108,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: 两端都要成功；缺、跳过、取消都不算
+      - name: 四台都要成功；缺、跳过、取消都不算
         env:
           RESULT: ${{ needs.verify.result }}
         run: |
