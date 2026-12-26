@@ -1252,7 +1252,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast r2::editing:: && cargo test --locked -p ai7-tests --test fast r2::versions:: && pnpm --dir web exec playwright test --project=chromium tests/manuscript tests/channel/editor.spec.ts tests/scenarios/editing.spec.ts",
       "card_path": "tasks/cards/T-213.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-214",
@@ -1323,7 +1323,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx import:: && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r1:: && cargo test --locked -p ai7-tests --test fast r2::import:: && pnpm --dir web exec playwright test --project=chromium tests/import tests/scenarios/s1.spec.ts",
       "card_path": "tasks/cards/T-215.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-216",
@@ -1351,7 +1351,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx export:: && cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast r2::export::",
       "card_path": "tasks/cards/T-216.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-217",
@@ -1373,7 +1373,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/delivery tests/shell/pages.spec.ts",
       "card_path": "tasks/cards/T-217.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-218",
@@ -1425,7 +1425,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::recovery:: && cargo test --locked -p ai7-tests --test fast r2::startup:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
       "card_path": "tasks/cards/T-218.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-219",
@@ -1460,7 +1460,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/library tests/data tests/versions tests/shell/operations.spec.ts tests/shell/service.spec.ts",
       "card_path": "tasks/cards/T-219.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-220",
