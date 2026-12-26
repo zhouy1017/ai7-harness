@@ -1,6 +1,6 @@
 //! 从恢复返回：只逆转那一次恢复，之后做的都留着，不能两全的逐条说。
 
-use ai7_protocol::ops::versions::ReturnConflict;
+use ai7_protocol::ops::{import::HiddenWhy, versions::ReturnConflict};
 
 use super::*;
 
@@ -157,6 +157,27 @@ fn a_note_inside_rejected_words_stays_where_it_was() {
     assert_eq!(now.text(all[1].id), Some("她在秋夜里。"));
     assert_eq!(now.paragraphs[1].anchors(), all[1].anchors());
     assert_eq!(now.text(all[2].id), Some("注文"));
+}
+
+/// 换掉的字后面有一个域、一截看不见的字：返回以后还盖着原来那几个字，不多盖也不少盖。
+#[test]
+fn what_covers_later_words_still_covers_them() {
+    let mut all = body(&["第一章", "他在秋夜里走着。"]);
+    let why = HiddenWhy::SameColour;
+    let covers = [Anchored::Field { end: 7 }, Anchored::Hidden { end: 7, why }]
+        .map(|what| Anchor { at: 5, what });
+    all[1].set_anchors(&covers).unwrap();
+    let book = Book::new(&all);
+    let mark = book.mark(all[1].id, "秋夜", Some("漫长的冬夜"));
+    let old = book.save("甲");
+    book.decide(mark, State::Accepted, None).unwrap();
+    book.retype(all[1].id, "他", "她");
+    let restore = book.restore(old);
+    book.decide(mark, State::Rejected, None).unwrap();
+    book.go_back(restore);
+    let now = book.everything();
+    assert_eq!(now.text(all[1].id), Some("她在秋夜里走着。"));
+    assert_eq!(now.paragraphs[1].anchors().unwrap(), covers);
 }
 
 /// 拒绝以后又在这几个字里打了字，字里还夹着注号：恢复没有动过这一段，后打的字留着，不点名。

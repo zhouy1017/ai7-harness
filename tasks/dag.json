@@ -1218,7 +1218,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-desktop --example driver && python tools/perf/service.py self-test && python tools/desktop-driver/run.py self-test",
       "card_path": "tasks/cards/T-212.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-213",
@@ -1252,7 +1252,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast r2::editing:: && cargo test --locked -p ai7-tests --test fast r2::versions:: && pnpm --dir web exec playwright test --project=chromium tests/manuscript tests/channel/editor.spec.ts tests/scenarios/editing.spec.ts",
       "card_path": "tasks/cards/T-213.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-214",
@@ -1285,7 +1285,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast r2::marks:: && pnpm --dir web exec playwright test --project=chromium tests/marks tests/channel/marks.spec.ts",
       "card_path": "tasks/cards/T-214.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-215",
@@ -1323,7 +1323,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx import:: && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r1:: && cargo test --locked -p ai7-tests --test fast r2::import:: && pnpm --dir web exec playwright test --project=chromium tests/import tests/scenarios/s1.spec.ts",
       "card_path": "tasks/cards/T-215.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-216",
@@ -1332,12 +1332,15 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-210"
+        "T-210",
+        "T-213",
+        "T-215"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/src/export.rs",
         "crates/ai7-docx/src/export/**",
         "crates/ai7-manuscript/src/exports.rs",
+        "crates/ai7-manuscript/src/versions/**",
         "tests/fast/r2/export.rs",
         "tests/fast/word_export/**"
       ],
@@ -1351,7 +1354,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx export:: && cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast r2::export::",
       "card_path": "tasks/cards/T-216.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-217",
@@ -1373,7 +1376,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/delivery tests/shell/pages.spec.ts",
       "card_path": "tasks/cards/T-217.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-218",
@@ -1425,7 +1428,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::recovery:: && cargo test --locked -p ai7-tests --test fast r2::startup:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
       "card_path": "tasks/cards/T-218.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-219",
@@ -1460,7 +1463,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/library tests/data tests/versions tests/shell/operations.spec.ts tests/shell/service.spec.ts",
       "card_path": "tasks/cards/T-219.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-220",
@@ -1483,7 +1486,7 @@
       ],
       "acceptance_cmd": "cargo run --locked -p ai7-docx --example word_wps -- self-test && python tools/word-wps/run.py self-test",
       "card_path": "tasks/cards/T-220.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-221",
@@ -1519,6 +1522,7 @@
         "crates/ai7-legacy-import/src/core/old.rs",
         "crates/ai7-legacy-import/src/core/book.rs",
         "crates/ai7-legacy-import/src/core/report.rs",
+        "crates/ai7-legacy-import/src/core/preview.rs",
         "tests/fast/legacy/**"
       ],
       "read_only_refs": [
@@ -1528,7 +1532,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-legacy-import core:: && cargo test --locked -p ai7-tests --test fast legacy::",
       "card_path": "tasks/cards/T-222.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-209",

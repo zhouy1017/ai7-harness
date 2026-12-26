@@ -184,8 +184,9 @@ test("正在改章名时别的改动刷新了预览，打的字还在，也交�
   await page.evaluate(() => window.fake.hold("import.chapters"));
   await button(page, "并到上一章").last().click();
   await expect
+    // 头一次读三章要取两页，第三次才是改完以后重新取的。
     .poll(async () => (await calls(page, "import.chapters")).length)
-    .toBe(2);
+    .toBe(3);
   await chapters(page).first().fill("启程");
   await page.evaluate(() => window.fake.release("import.chapters"));
   await expect(chapters(page)).toHaveCount(2);
@@ -199,56 +200,56 @@ test("正在改章名时别的改动刷新了预览，打的字还在，也交�
   ]);
 });
 
-test("章名没改成，说原因，框里退回原来的", async ({ page }) => {
+test("改章名时服务断开，框里退回原来的", async ({ page }) => {
   await button(page, "选择文件").click();
   await expect(chapters(page)).toHaveCount(3);
-  await page.evaluate(() =>
-    window.fake.on("import.adjust", () => {
-      throw window.failure(
-        { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
-        { next: "retry", retryable: true },
-      );
-    }),
-  );
+  await page.evaluate(() => window.fake.hold("import.adjust"));
   await chapters(page).first().fill("启程");
   await chapters(page).first().blur();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect
+    .poll(async () => (await calls(page, "import.adjust")).length)
+    .toBe(1);
+  await expect(chapters(page).first()).toHaveValue("启程");
+  await page.evaluate(() => window.fake.disconnect());
   await expect(chapters(page).first()).toHaveValue("第一章 出海");
 });
 
-test("确认没成再点一次，书号稿号不变", async ({ page }) => {
+test("确认时服务断开，再点一次，书号稿号不变", async ({ page }) => {
   await button(page, "选择文件").click();
   await expect(chapters(page)).toHaveCount(3);
-  await page.evaluate(() => {
-    let once = true;
-    window.fake.on("import.confirm", ({ into }) => {
-      if (once) {
-        once = false;
-        throw window.failure(
-          { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
-          { next: "retry", retryable: true },
-        );
-      }
-      return {
-        book: into.kind === "new_book" ? into.book : ("x" as never),
-        manuscript: into.manuscript,
-        round: "r-1" as never,
-        chapters: 3,
-        paragraphs: 6,
-        characters: 40,
-        suggestions: 0,
-        comments: 0,
-        items: [],
-      };
-    });
-  });
+  await page.evaluate(() => window.fake.hold("import.confirm"));
   await button(page, "确认导入").click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(button(page, "正在导进来…")).toBeDisabled();
+  await expect
+    .poll(async () => (await calls(page, "import.confirm")).length)
+    .toBe(1);
+  // 说不准导成了没有：不能说成没有导，也不能换一个号再导一本。
+  await page.evaluate(() => window.fake.disconnect());
+  await expect(button(page, "确认导入")).toBeEnabled();
+  await expect(page.getByText("导进来了")).toHaveCount(0);
+  await page.evaluate(() => window.fake.release("import.confirm"));
   await button(page, "确认导入").click();
   await expect(page.getByText("导进来了")).toBeVisible();
   const sent = await calls(page, "import.confirm");
   expect(sent).toHaveLength(2);
   expect(sent[1]).toEqual(sent[0]);
+});
+
+test("服务重启过，读好的那一份没有了，说清楚，回去重新选", async ({ page }) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await page.evaluate(() =>
+    window.fake.on("import.confirm", () => {
+      throw window.failure(
+        { code: "NOT_FOUND", reason: { kind: "import" } },
+        { next: "choose_another_file" },
+      );
+    }),
+  );
+  await button(page, "确认导入").click();
+  await expect(page.getByRole("alert")).toContainText("预览已经关掉了");
+  await expect(button(page, "选择文件")).toBeVisible();
+  await expect(chapters(page)).toHaveCount(0);
 });
 
 test("取消就放弃这一份，什么都不确认", async ({ page }) => {
@@ -269,6 +270,24 @@ test("读到一半不导了，晚到的结果不冒出来", async ({ page }) => 
   await page.waitForTimeout(200);
   await expect(button(page, "选择文件")).toBeVisible();
   await expect(chapters(page)).toHaveCount(0);
+});
+
+test("不导了以后服务答“已经取消”，不再冒出一条提示", async ({ page }) => {
+  await page.evaluate(() => {
+    window.fake.hold("import.open");
+    window.fake.on("import.open", () => {
+      throw window.failure({
+        code: "CANCELLED",
+        reason: { kind: "nothing_written" },
+      });
+    });
+  });
+  await button(page, "选择文件").click();
+  await button(page, "不导了").click();
+  await page.evaluate(() => window.fake.release("import.open"));
+  await page.waitForTimeout(200);
+  await expect(button(page, "选择文件")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("文件读不了，说原因，可以换一个", async ({ page }) => {
@@ -354,4 +373,75 @@ test("调用方指定了空书，就导进那一本，不问书名", async ({ pa
   ]);
   await button(page, "打开这本书").click();
   await expect(page.locator(".ai7-bar h1")).toHaveText("渡口");
+});
+
+test("那本空书里有没存好的字，先问，什么都不导", async ({ page }) => {
+  await page.goto("/tests/import/target.html");
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  // 另一处正开着这本书，打了字，还没有存进去。
+  await page.evaluate(() => {
+    window.fake.hold("manuscript.commit_edit");
+    window.app.open(window.fake.books[1]!.summary, "manuscript");
+    document.querySelector<HTMLElement>("#app")!.hidden = false;
+  });
+  const words = page.locator(".ai7-editor p", { hasText: "渡口的灯" });
+  await words.click();
+  await page.keyboard.type("没存的字");
+  await expect(words).toContainText("没存的字");
+
+  await button(page, "确认导入").click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("《渡口》还有没存好的文字");
+  await expect(alert).toContainText("什么都没有导进去");
+  expect(await calls(page, "import.confirm")).toEqual([]);
+  await button(page, "去看那些字").click();
+  await expect(words).toContainText("没存的字");
+
+  // 存好了就导得进去。导完手里那一页放掉，不等点“打开”：从书库进去也不会还是空的。
+  await page.evaluate(() => {
+    const { fake, app } = window;
+    const { id } = fake.books[1]!.summary;
+    fake.release("manuscript.commit_edit");
+    fake.on("import.confirm", ({ into }) => ({
+      book: id,
+      manuscript: into.manuscript,
+      round: "r-1" as never,
+      chapters: 3,
+      paragraphs: 6,
+      characters: 40,
+      suggestions: 0,
+      comments: 0,
+      items: [],
+    }));
+    fake.hold("import.confirm");
+    Object.assign(window, { before: app.session(id) });
+  });
+  const kept = () =>
+    page.evaluate(() => {
+      const { id } = window.fake.books[1]!.summary;
+      const { before } = window as unknown as { before: unknown };
+      return window.app.session(id) === before;
+    });
+  await expect(page.getByRole("status")).toHaveText("已保存");
+  await button(page, "确认导入").click();
+  await expect.poll(() => calls(page, "import.confirm")).toHaveLength(1);
+
+  // 正在导的时候又打了字：那一页先留着，说出来。
+  await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
+  await words.click();
+  await page.keyboard.type("又打的字");
+  await page.evaluate(() => window.fake.release("import.confirm"));
+  await expect(page.getByText("导进来了")).toBeVisible();
+  await expect(alert).toContainText("稿件已经导进去了");
+  expect(await kept()).toBe(true);
+  await button(page, "知道了").click();
+  await button(page, "打开这本书").click();
+  await expect(alert).toContainText("稿件已经导进去了");
+  expect(await kept()).toBe(true);
+
+  await page.evaluate(() => window.fake.release("manuscript.commit_edit"));
+  await expect(page.getByRole("status")).toHaveText("已保存");
+  await button(page, "打开这本书").click();
+  await expect.poll(kept).toBe(false);
 });

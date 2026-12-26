@@ -1,11 +1,12 @@
 // 正式的整个界面，配一个会改段落、会撤销的假服务。稿件和收过的写号放在 `sessionStorage`，
 // 刷新页面就是“窗口没了又打开”，服务那边的还在。不进产品。
 //
-// `?rich` 是带脚注、表格和图的稿件。
+// `?rich` 是带脚注、表格和图的稿件，`?hidden` 是夹着看不见的字的。
 
 import type { Anchor } from "../../src/generated/Anchor";
 import type { Call } from "../../src/generated/Call";
 import type { EditChange } from "../../src/generated/EditChange";
+import type { HiddenWhy } from "../../src/generated/HiddenWhy";
 import type { IntentId } from "../../src/generated/IntentId";
 import type { OriginalImage } from "../../src/generated/OriginalImage";
 import type { Paragraph } from "../../src/generated/Paragraph";
@@ -346,6 +347,30 @@ const rich = [
   line("72", "第二条注。", { part: "footnote" }),
 ];
 
+const hidden = (at: number, end: number, why: HiddenWhy): Anchor => ({
+  at,
+  what: "hidden",
+  end,
+  why,
+});
+
+const unseen = [
+  line(0, "头一章", { level: 1 }),
+  line(1, "看得见藏起来看得见", { anchors: [hidden(3, 6, "hidden")] }),
+  line(2, "白字小字零\u200b宽", {
+    anchors: [
+      hidden(0, 2, "same_colour"),
+      hidden(2, 4, "too_small"),
+      hidden(5, 6, "zero_width"),
+    ],
+  }),
+  line(3, "格子里的字", {
+    cell: cell(0, 0),
+    anchors: [hidden(0, 2, "hidden")],
+  }),
+  line(4, "最后一段。"),
+];
+
 declare global {
   interface Window {
     service: Service;
@@ -355,7 +380,8 @@ declare global {
   }
 }
 
-window.service = new Service(location.search === "?rich" ? rich : plain);
+const starts: Record<string, Shown[]> = { "?rich": rich, "?hidden": unseen };
+window.service = new Service(starts[location.search] ?? plain);
 window.before?.(window.service);
 window.app = mountPage(
   document.querySelector<HTMLElement>("#app")!,

@@ -7,12 +7,12 @@ use std::collections::HashMap;
 use ai7_protocol::{
     error::ServiceError,
     ids::{MarkId, ParagraphId},
-    ops::manuscript::{Anchor, Anchored},
+    ops::manuscript::Anchor,
 };
 use ai7_text::{TextRange, utf16_len};
 
 use super::places::Spot;
-use crate::{paragraphs::Paragraph, record::corrupt};
+use crate::{edit::end_of, paragraphs::Paragraph, record::corrupt};
 
 /// 恢复以前的稿面上，有一处要换成别的字。
 pub(super) struct Reworded {
@@ -119,7 +119,7 @@ fn reword(one: &mut Paragraph, change: &Reworded) -> Result<(), ServiceError> {
             Some(inside) if old.start <= anchor.at && anchor.at <= old.end => old.start + inside.at,
             _ => to(anchor.at),
         };
-        if let Anchored::Field { end } = &mut anchor.what {
+        if let Some(end) = end_of(&mut anchor.what) {
             *end = to(*end);
         }
     }

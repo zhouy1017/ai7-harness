@@ -114,7 +114,10 @@ test("随便打、随便删，收成几处交上去，和一处一处交的一�
       const at = random(text.length + 1);
       if (random(4) === 0) {
         const end = at + random(text.length - at + 1);
-        return { at, what: "field", end };
+        // 看不见的字和域走法一样，两种轮着来。
+        return nth % 2 === 0
+          ? { at, what: "field", end }
+          : { at, what: "hidden", end, why: "hidden" };
       }
       if (random(4) === 0) {
         return { at, what: "bookmark_start", source: `${nth}` };

@@ -357,17 +357,17 @@ export function apply(
       if (!old) break;
       const front: Anchor[] = [];
       const rear: Anchor[] = [];
-      /** 停在接缝上的归不归前一半：注号和图看光标，从这里开始的域不归，别的跟着原来的段号。 */
+      /** 停在接缝上的归不归前一半：注号和图看光标，从这里盖起的不归，别的跟着原来的段号。 */
       const stopsInFront = (one: Anchor): boolean => {
         if (isSeen(one)) return !before_anchors;
-        if (one.what === "field" && one.end > seam) return false;
+        if (covers(one) && one.end > seam) return false;
         return kept === "front";
       };
       for (const one of old) {
         const stays = one.at === seam ? stopsInFront(one) : one.at < seam;
         if (!stays) rear.push(one);
-        else if (one.what !== "field") front.push(one);
-        // 跨过接缝的域截到接缝为止。
+        else if (!covers(one)) front.push(one);
+        // 跨过接缝的截到接缝为止。
         else front.push({ ...one, end: Math.min(one.end, seam) });
       }
       put(anchors, kept === "front" ? paragraph : id, front);
@@ -481,6 +481,12 @@ export function moveAnchors(anchors: Anchors, change: TextChange): void {
 export const isSeen = ({ what }: Anchor): boolean =>
   what === "note" || what === "image";
 
+/** 盖着一截字的锚点：域，和原件里看不见的字。两种跟着编辑走的规矩一样，别的只停在一处。 */
+export const covers = (
+  one: Anchor,
+): one is Extract<Anchor, { what: "field" | "hidden" }> =>
+  one.what === "field" || one.what === "hidden";
+
 /** 换了几个字以后，这一段的锚点各在哪里。夹在换掉的字里的挪到新字后面，不丢。 */
 export function anchorsAfter(
   all: readonly Anchor[],
@@ -498,8 +504,8 @@ export function anchorsAfter(
   if (text) {
     moved.forEach((one, nth) => {
       if (all[nth]!.at !== start) return;
-      // 域的开头以前打的字不进域。
-      const opens = one.what === "field" && start === end && one.end > after;
+      // 在它开头以前打的字不算它盖着的。
+      const opens = covers(one) && start === end && one.end > after;
       if (opens || (before_anchors && isSeen(one))) one.at = after;
     });
   }
@@ -513,7 +519,7 @@ function put(anchors: Anchors, id: ParagraphId, all: Anchor[]): void {
 
 function shifted(all: readonly Anchor[], to: (at: number) => number): Anchor[] {
   return all.map((one) =>
-    one.what === "field"
+    covers(one)
       ? { ...one, at: to(one.at), end: to(one.end) }
       : { ...one, at: to(one.at) },
   );

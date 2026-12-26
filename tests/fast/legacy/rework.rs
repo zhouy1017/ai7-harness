@@ -21,7 +21,7 @@ use super::{
 };
 
 /// 改旧库以前先把它那些“只许追加”的触发器去掉。
-fn tamper(folder: &Path, sql: &str) {
+pub(super) fn tamper(folder: &Path, sql: &str) {
     let db = open(folder);
     let triggers: Vec<String> = db
         .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger'")
@@ -39,7 +39,7 @@ fn tamper(folder: &Path, sql: &str) {
     db.execute_batch(sql).unwrap();
 }
 
-fn imported(folder: &Path) -> (Shelved, Report) {
+pub(super) fn imported(folder: &Path) -> (Shelved, Report) {
     let new = Shelved::new();
     let report = import(&new.shelf, folder).unwrap();
     (new, report)
@@ -85,7 +85,7 @@ fn whose(new: &Shelved, mark: &str) -> (BookId, ManuscriptId) {
         .expect("标记在某一本书里")
 }
 
-fn note(report: &Report, part: &str) -> u64 {
+pub(super) fn note(report: &Report, part: &str) -> u64 {
     report
         .notes
         .iter()
@@ -683,7 +683,7 @@ fn stopping_in_the_middle_of_a_copy_or_a_book_leaves_no_half_book() {
 }
 
 /// 在 `at` 处做一个指向 `to` 的目录链接。
-fn link(at: &Path, to: &Path) {
+pub(super) fn link(at: &Path, to: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(to, at).unwrap();
     #[cfg(windows)]

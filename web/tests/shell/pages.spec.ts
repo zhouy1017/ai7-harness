@@ -16,8 +16,8 @@ test.beforeEach(async ({ page }) => {
 const PAGES: [name: string, go: string[], seen: string][] = [
   ["稿件", [], "院子里的桂花开了一半"],
   ["稿件的批注栏", ["批注"], "跟着正文"],
-  ["稿次与版本", ["稿次与版本"], "这一部分还没有做好"],
-  ["交付", ["交付"], "这一部分还没有做好"],
+  ["稿次与版本", ["稿次与版本"], "存为版本"],
+  ["交付", ["交付"], "看看会带出去什么"],
   ["书库", ["书库"], "渡口"],
   ["导入新书", ["书库", "导入新书"], "选一个稿件文件"],
   ["设置", ["设置"], "素玉"],
@@ -29,6 +29,16 @@ for (const [width, height] of [
 ] as const) {
   test(`${width}×${height} 每一页都走得到，左右不超出`, async ({ page }) => {
     await page.setViewportSize({ width, height });
+    // 假服务默认没有版本；答上，右栏才摆得出“存为版本”。
+    await page.addInitScript(() => {
+      window.beforeOpen = (fake) => {
+        const empty = { items: [], unreadable: [], next: null };
+        fake.on("versions.list", () => empty);
+        fake.on("versions.rounds", () => empty);
+      };
+    });
+    await page.reload();
+    await expect(status(page)).toHaveText("已保存");
     for (const [name, go, seen] of PAGES) {
       for (const one of go) await button(page, one).click();
       await expect(page.getByText(seen).locator("visible=true").first(), {
