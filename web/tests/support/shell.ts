@@ -224,6 +224,8 @@ export class Shell {
   }
 
   async #fromPage(message: Parameters<FromPage>[0]): ReturnType<FromPage> {
+    // 壳在收尾而页面还开着：它又发来的没有人答，和真的壳没了一样。
+    if (this.#page === undefined) return new Promise(() => {});
     switch (message.command) {
       case "connect":
       case "send":
