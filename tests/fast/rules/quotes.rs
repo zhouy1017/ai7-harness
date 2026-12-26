@@ -151,3 +151,11 @@ fn a_long_letter_quoting_many_people_is_not_cut_in_two() {
     let found = unpaired(&texts, Level::Contemporary);
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn a_mark_closed_in_by_a_finished_pair_does_not_wait_for_later_paragraphs() {
+    // 里面漏了一个单引号，隔两段又多出来一个：两处错各报各的，外面写对的双引号不受牵连。
+    let texts = ["他说：“看‘这个。”", "天色晚了。", "那个’不要。"];
+    let found = unpaired(&texts, Level::Contemporary);
+    assert_eq!(found, [("‘".to_owned(), None), ("’".to_owned(), None)]);
+}
