@@ -126,7 +126,12 @@ export class Shell {
           ? []
           : ["--sample-book", join(ROOT, "SampleBooks", sample)]),
       ],
-      { stdio: ["pipe", "pipe", "inherit"], windowsHide: true },
+      {
+        stdio: ["pipe", "pipe", "inherit"],
+        windowsHide: true,
+        // 服务按这两样找旧版的默认位置，那里可能有真书稿：只许它在自己的数据目录里找。
+        env: { ...process.env, LOCALAPPDATA: data.path, HOME: data.path },
+      },
     );
     this.#exited = new Promise((done) => this.#process.once("exit", done));
     createInterface({ input: this.#process.stdout! }).on("line", (text) => {

@@ -1,7 +1,8 @@
-import { readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
-import { test } from "../scenarios/support/app";
+import { App, test } from "../scenarios/support/app";
 import { bookIds, query } from "../scenarios/support/database";
 import { readDocx } from "../scenarios/support/docx";
 import { filePath, fixture, publicBook } from "../scenarios/support/files";
@@ -42,6 +43,38 @@ test("选一个真文件，服务认得这个令牌", async ({ app }) => {
       }),
     }),
   );
+});
+
+// 服务按 LOCALAPPDATA、HOME 找旧版。这台电脑上的默认位置可能有真书稿，测试里的服务只许在自己的数据目录里找。
+// 不用 `app`：它一起来就会找一次，要先把环境换成假的。
+test("外面摆着旧版书库，测试起的服务也看不见", async ({ context }) => {
+  const app = new App(() => context.newPage());
+  const outside = filePath(app.data, "outside");
+  for (const root of ["", "Library/Application Support"]) {
+    const store = join(outside, root, "ai7/production/store");
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, "ai7.sqlite"), "");
+  }
+  const before = ["LOCALAPPDATA", "HOME"].map(
+    (name) => [name, process.env[name]] as const,
+  );
+  try {
+    for (const [name] of before) process.env[name] = outside;
+    await app.start();
+    await button(app.page, "设置").click();
+    // 这两句都要等服务答复了才有，先等出来一句。
+    const none = app.page.getByText("没有找到旧版的书稿");
+    const some = app.page.getByText("在这台电脑上找到了旧版的书稿：");
+    await expect(none.or(some)).toBeVisible();
+    await expect(none).toBeVisible();
+  } finally {
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await app.stop();
+    app.data.remove();
+  }
 });
 
 test("空书库开始，同一个数据目录关掉再开，书还在", async ({ app }) => {
