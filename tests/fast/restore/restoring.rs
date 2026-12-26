@@ -5,11 +5,12 @@ use std::{
     io::{Read, Write},
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, mpsc},
+    thread,
 };
 
 use ai7_protocol::{
-    error::{Cancelled, ErrorKind, PackageRefused, StorageFailed},
+    error::{Cancelled, ErrorKind, PackageRefused, ServiceInterrupted, StorageFailed},
     ids::PackageId,
     ops::{
         backup::BackupScope,
@@ -19,7 +20,7 @@ use ai7_protocol::{
 use ai7_store::{
     backup::{MANIFEST, SEAL, Scope},
     queue::DataDir,
-    restore::{Package, Step, library_unreadable, unlisted_books},
+    restore::{Package, Step, exclusive, library_unreadable, unlisted_books},
     shelf::Shelf,
 };
 use serde_json::json;
@@ -217,6 +218,8 @@ fn stopping_before_the_switch_changes_nothing() {
         );
         drop(opened);
         assert!(!machine.shelf().closed() && machine.is_tidy(), "{stop_at}");
+        let kept = fs::read_dir(machine.dir.join("backups"));
+        assert_eq!(kept.map_or(0, Iterator::count), 0, "{stop_at}");
     }
     machine.edit(
         0,
@@ -286,7 +289,7 @@ fn a_write_made_while_restoring_one_book_stops_it() {
         0,
         "UPDATE paragraphs SET text = '备份以后的。' WHERE id = '段0-0'",
     );
-    let first_saving = "Saving";
+    let first_saving = "Saving { done: 0, total: 300 }";
     let last_moment = "Preparing { done: 1, total: 1 }";
     for at in [first_saving, last_moment] {
         let opened = machine.open(&package).unwrap();
@@ -652,47 +655,120 @@ fn a_library_that_only_failed_to_upgrade_is_not_a_broken_one() {
     );
 }
 
-/// 磁盘满了写不成，或者总库正被别的程序占着读不出来：文件是好的，照原因报错，不能说成坏了。
+/// 磁盘满了写不成：文件是好的，照原因报错，不能说成坏了。
 #[test]
 fn a_library_that_could_not_be_written_is_not_a_broken_one() {
     let mut machine = Machine::with_two_books();
     let package = machine.backup(Scope::Library);
     machine.close();
     let failed = ErrorKind::StorageFailed(StorageFailed::NothingWritten);
-    for held in [false, true] {
-        let dir = DataDir::lock(&machine.dir).unwrap().with_low_water(0);
-        let holding = rusqlite::Connection::open(dir.library()).unwrap();
-        if held {
-            holding
-                .execute_batch(
-                    "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (a)",
-                )
-                .unwrap();
-        }
-        let why = failed.clone();
-        let shelf = Shelf::open(
-            Arc::new(dir),
-            move |_| {
-                if held { Ok(()) } else { Err(why.into()) }
-            },
-        );
-        let error = library_unreadable(&shelf).unwrap_err();
-        if held {
-            assert_eq!(
-                error.kind,
-                ErrorKind::StorageFailed(StorageFailed::Unreadable)
-            );
-            continue;
-        }
-        assert_eq!(error.kind, failed);
-        let opened = Package::open(&shelf, &package, PackageId::random(), &mut go).unwrap();
-        assert!(opened.preview(&shelf).is_err());
-        assert!(
-            opened
-                .restore(&shelf, BackupScope::Library, &mut go)
-                .is_err()
-        );
+    let dir = DataDir::lock(&machine.dir).unwrap().with_low_water(0);
+    let why = failed.clone();
+    let shelf = Shelf::open(Arc::new(dir), move |_| Err(why.into()));
+    assert_eq!(library_unreadable(&shelf).unwrap_err().kind, failed);
+    let opened = Package::open(&shelf, &package, PackageId::random(), &mut go).unwrap();
+    assert!(opened.preview(&shelf).is_err());
+    let restored = opened.restore(&shelf, BackupScope::Library, &mut go);
+    assert_eq!(restored.unwrap_err().kind, failed);
+}
+
+/// 总库正被别的程序占着：读不了的、只是写不了的、Windows 上连开都不让开的，都说正被占着。不说坏了，
+/// 也不拿备份换掉它；那边放开以后一切照旧。
+#[test]
+fn a_library_held_by_another_program_is_not_a_broken_one() {
+    /// 丢掉它就是放开。
+    type Held = Box<dyn std::any::Any>;
+    fn locked(library: &Path, sql: &str) -> Held {
+        let holding = rusqlite::Connection::open(library).unwrap();
+        holding.execute_batch(sql).unwrap();
+        Box::new(holding)
     }
+    let mut machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    machine.close();
+    let library = machine.dir.join("library.sqlite");
+    let ways: &[fn(&Path) -> Held] = &[
+        |library| {
+            let everything = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE a (a)";
+            locked(library, everything)
+        },
+        |library| locked(library, "BEGIN IMMEDIATE"),
+        #[cfg(windows)]
+        |library| {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut alone = fs::OpenOptions::new();
+            Box::new(alone.read(true).share_mode(0).open(library).unwrap())
+        },
+    ];
+    for (at, hold) in ways.iter().enumerate() {
+        let held = hold(&library);
+        // 服务开库以后头一件事就是写：记下自己开始了。
+        let dir = DataDir::lock(&machine.dir).unwrap().with_low_water(0);
+        let shelf = Shelf::open(Arc::new(dir), |write| {
+            write
+                .execute_batch("CREATE TABLE begun (a); DROP TABLE begun")
+                .map_err(ai7_store::not_written)
+        });
+        let in_use = ErrorKind::StorageFailed(StorageFailed::InUse);
+        let error = library_unreadable(&shelf).unwrap_err();
+        assert_eq!(error.kind, in_use, "{at}: {:?}", error.detail);
+        let opened = Package::open(&shelf, &package, PackageId::random(), &mut go).unwrap();
+        let restored = opened.restore(&shelf, BackupScope::Library, &mut go);
+        assert_eq!(restored.unwrap_err().kind, in_use, "{at}");
+        drop((held, opened, shelf));
+        machine.restart();
+        assert!(!library_unreadable(machine.shelf()).unwrap(), "{at}");
+        assert_eq!(machine.titles(), ["秋夜集", "渡口"], "{at}");
+        machine.close();
+    }
+}
+
+/// 恢复、合并、备份、清理来历同时只做一件：后来的等着，等的时候叫得停；等到时整套库已经换过了，
+/// 就什么也不做，请人重来。
+#[test]
+fn only_one_of_them_works_at_a_time() {
+    let mut machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    let opened = machine.open(&package).unwrap();
+    let first = exclusive(machine.shelf(), &mut go).unwrap();
+    let error = opened
+        .restore(machine.shelf(), BackupScope::Library, &mut |step| {
+            assert_eq!(step, Step::Waiting, "前一件还没有做完");
+            ControlFlow::Break(())
+        })
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Cancelled(Cancelled::NothingWritten));
+    drop(first);
+
+    let (waits, waiting) = mpsc::channel();
+    thread::scope(|scope| {
+        let (machine, opened) = (&machine, &opened);
+        let mut second = None;
+        opened
+            .restore(machine.shelf(), BackupScope::Library, &mut |step| {
+                if matches!(step, Step::Saving { done: 0, .. }) {
+                    let waits = waits.clone();
+                    second = Some(scope.spawn(move || {
+                        exclusive(machine.shelf(), &mut |step| {
+                            waits.send(step).unwrap();
+                            ControlFlow::Continue(())
+                        })
+                        .map(drop)
+                    }));
+                    assert_eq!(waiting.recv().unwrap(), Step::Waiting);
+                }
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        let late = second.unwrap().join().unwrap().unwrap_err();
+        assert_eq!(
+            late.kind,
+            ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten)
+        );
+    });
+    drop(opened);
+    machine.restart();
+    assert_eq!(machine.titles(), ["秋夜集", "渡口"]);
 }
 
 /// 比现在新的软件存的库不是坏了，不能趁机换掉。

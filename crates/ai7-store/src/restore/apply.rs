@@ -26,11 +26,11 @@ use rusqlite::{
 };
 
 use super::{
-    BookWork, Merge, On, Package, Step, book_files, data_folder, exclusive, keep_replaced,
+    BookWork, KEPT_PACKAGE, Merge, On, Package, Step, book_files, data_folder, exclusive,
+    keep_replaced,
     merge::{self, Among, BookDiff, BookPlan, Plan},
-    new_kept_folder,
     package::{read_only, upgrade},
-    report,
+    report, taken_out,
 };
 use crate::{
     backup::{self, IfDamaged, LEGACY_DIR, Scope},
@@ -42,8 +42,6 @@ use crate::{
     title, unreadable,
 };
 
-/// 换库以前留的那个备份包叫什么。
-const KEPT_PACKAGE: &str = "换库前的备份.zip";
 /// 一次抄多少页，抄一次问一次要不要停。
 const COPY_PAGES: i32 = 1024;
 
@@ -109,7 +107,7 @@ pub(super) fn view(
     let copy = folder.join(path.file_name().expect("库文件有名字"));
     let go: &mut On<'_> = &mut |_| ControlFlow::Continue(());
     let _ = fs::remove_file(&copy);
-    copy_database(&path, &copy, go, Step::Saving)?;
+    copy_database(&path, &copy, go, Step::Preparing { done: 0, total: 1 })?;
     upgrade(&copy, format_of(book), &folder, go)?;
     Ok(copy)
 }
@@ -130,29 +128,25 @@ fn fingerprint(path: &Path) -> Option<(i64, i64)> {
 
 type Marks = BTreeMap<PathBuf, Option<(i64, i64)>>;
 
-/// 正在备的一套。没换成就连临时文件和多留的那一份一起删掉。
+/// 正在备的一套，都在 `incoming/` 里，连同换库以前给现在的库留的备份包。真换了，那个包才跟着换下来的
+/// 旧库收进 `backups/`；没换成，不论是报错、叫停还是进程被杀，删掉 `incoming/` 就什么也没多留。
 struct Staging<'a> {
     shelf: &'a Shelf,
     data: PathBuf,
     incoming: PathBuf,
-    /// 换库以前留的那一份放在哪个文件夹，和里面的备份包。
-    kept: PathBuf,
-    kept_package: Option<PathBuf>,
     /// 开始换以前现在的库各到哪一步。
     marks: Marks,
-    switched: bool,
+    /// 换下来的收在哪个文件夹。
+    kept: Option<PathBuf>,
 }
 
 impl Drop for Staging<'_> {
     fn drop(&mut self) {
-        if !self.data.join("switching").exists() {
+        // 换到一半的、旧库还没收走的，下次启动时还要用到里面的东西，见 [`tidy`](super::tidy)。
+        let unfinished =
+            self.data.join("switching").exists() || taken_out(self.shelf.dir()).unwrap_or(true);
+        if !unfinished {
             let _ = fs::remove_dir_all(&self.incoming);
-            if !self.switched {
-                if let Some(package) = &self.kept_package {
-                    let _ = fs::remove_file(package);
-                }
-                let _ = fs::remove_dir(&self.kept);
-            }
         }
     }
 }
@@ -179,7 +173,7 @@ impl<'a> Staging<'a> {
         if broken && !whole {
             return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
         }
-        keep_replaced(dir, None).map_err(files::package_failed)?;
+        keep_replaced(dir).map_err(files::package_failed)?;
         let books: Vec<_> = book_files(&data.join("books"))?.collect();
         let here: u64 = std::iter::once(dir.library())
             .chain(books.iter().map(|(path, _)| path.clone()))
@@ -200,15 +194,12 @@ impl<'a> Staging<'a> {
             }
             _ => fs::create_dir_all(incoming.join("books")).map_err(files::package_failed)?,
         }
-        let kept = new_kept_folder(&data).map_err(files::package_failed)?;
         let mut staging = Self {
             shelf,
             data,
             incoming,
-            kept,
-            kept_package: None,
             marks: Marks::new(),
-            switched: false,
+            kept: None,
         };
         // 先记再留副本：留副本的途中又写了的，不在那一份里，也要认得出来。
         for path in std::iter::once(dir.library()).chain(books.into_iter().map(|(path, _)| path)) {
@@ -223,26 +214,34 @@ impl<'a> Staging<'a> {
     }
 
     /// 写一个能用“从备份恢复”找回来的备份包。要换的那本书坏得备不出来，就只靠换下来的原文件。
-    fn keep(&mut self, scope: Scope, on: &mut On<'_>) -> Result<(), ServiceError> {
-        report(on, Step::Saving)?;
-        let to = self.kept.join(KEPT_PACKAGE);
+    fn keep(&self, scope: Scope, on: &mut On<'_>) -> Result<(), ServiceError> {
+        // 抄库、装包、读回核对各占一段。
+        const PART: u32 = 100;
+        let total = 3 * PART;
+        report(on, Step::Saving { done: 0, total })?;
+        let to = self.incoming.join(KEPT_PACKAGE);
         let mut stopped = false;
-        let written = backup::write(
+        let written = backup::write_anywhere(
             self.shelf,
             scope,
             &to,
             IfDamaged::BackUpTheRest,
-            &mut |_| {
-                let go = on(Step::Saving);
+            &mut |step| {
+                let (part, done, of) = match step {
+                    backup::Step::Snapshot => (0, 0, 1),
+                    backup::Step::Copied { done, total } => (0, done, total),
+                    backup::Step::Packed { done, total } => (1, done, total),
+                    backup::Step::Checked { done, total } => (2, done, total),
+                    backup::Step::Noted => (2, 1, 1),
+                };
+                let done = part * PART + done * PART / of.max(1);
+                let go = on(Step::Saving { done, total });
                 stopped |= go.is_break();
                 go
             },
         );
         match written {
-            Ok(_) => {
-                self.kept_package = Some(to);
-                Ok(())
-            }
+            Ok(_) => Ok(()),
             Err(error) if !stopped && is_damage(&error) => Ok(()),
             Err(error) => Err(error),
         }
@@ -295,16 +294,17 @@ impl<'a> Staging<'a> {
         Ok(broken)
     }
 
-    /// 从包里抄一本书进来。
+    /// 从包里抄一本书进来。途中报的都是 `step`。
     fn take_book(
         &self,
         package: &Package,
         book: BookId,
         on: &mut On<'_>,
+        step: Step,
     ) -> Result<(), ServiceError> {
         let to = self.book(book);
         files::remove(&to).map_err(files::package_failed)?;
-        let step = Step::Preparing { done: 0, total: 1 };
+        report(on, step)?;
         copy_database(&package.book(book), &to, on, step)
     }
 
@@ -358,21 +358,26 @@ impl<'a> Staging<'a> {
         self.finish(switched)
     }
 
+    /// 换完了，换下来的收好。换上去以后打不开的，旧库也已经挪走了，一样要收，所以不看成没成。
+    /// 换到一半的（标记还在）什么也不动。收不走就留着，下次启动时收。
     fn finish(&mut self, switched: Result<(), ServiceError>) -> Result<(), ServiceError> {
-        // 换上去以后打不开，旧库也已经挪走了：多留的那一份更不能删。所以看旧库动没动，不只看成没成。
-        // 换到一半的（标记还在）什么也不动。旧库收不走就留在 `replaced/`，下次启动时收。
-        let moved = !self.data.join("switching").exists()
-            && keep_replaced(self.shelf.dir(), Some(&self.kept)).unwrap_or(true);
-        self.switched = moved || switched.is_ok();
+        if !self.data.join("switching").exists() {
+            self.kept = keep_replaced(self.shelf.dir()).unwrap_or(None);
+        }
         switched
     }
 
-    fn replaced(&self) -> String {
-        self.kept_package
-            .as_ref()
-            .unwrap_or(&self.kept)
-            .display()
-            .to_string()
+    /// 换下来的收在哪个文件夹。还没收走的，下次启动时也会收到 `backups/` 里。
+    fn folder(&self) -> PathBuf {
+        let kept = self.kept.clone();
+        kept.unwrap_or_else(|| self.data.join("backups"))
+    }
+
+    /// 换下来的放在哪里：有备份包就说备份包，现在的库坏得备不出来就只有文件夹。
+    fn replaced(&self) -> PathBuf {
+        let folder = self.folder();
+        let package = folder.join(KEPT_PACKAGE);
+        if package.exists() { package } else { folder }
     }
 }
 
@@ -543,7 +548,7 @@ impl Package {
         on: &mut On<'_>,
     ) -> Result<RestoredBackup, ServiceError> {
         self.check_scope(scope)?;
-        let _one = exclusive(shelf.dir());
+        let _one = exclusive(shelf, on)?;
         match scope {
             BackupScope::Library => self.restore_library(shelf, on),
             BackupScope::Book { book } => self.restore_book(shelf, book, on),
@@ -564,8 +569,7 @@ impl Package {
         report(on, step)?;
         copy_database(&self.library(), &staging.library(), on, step)?;
         for (done, book) in (1..).zip(&self.manifest.books) {
-            report(on, Step::Preparing { done, total })?;
-            staging.take_book(self, book.id, on)?;
+            staging.take_book(self, book.id, on, Step::Preparing { done, total })?;
         }
         let mut books = self.manifest.books.len() as u32;
         // 包里缺了、现在还好的书留下来。
@@ -581,7 +585,7 @@ impl Package {
                 })
             });
             if good.is_ok_and(|id| id == book.id.to_string()) {
-                let step = Step::Preparing { done: 0, total };
+                let step = Step::Preparing { done: total, total };
                 // 本社库读不出来也留：包里的书目照样列着这本书。
                 let entries = view(dir.library(), self, None).ok();
                 keep_entry(&staging.library(), entries.as_deref(), book.id)?;
@@ -599,13 +603,14 @@ impl Package {
             raise(&path, here.exists().then_some(&*here))?;
         }
         staging.switch_all(on)?;
+        let replaced = if strays {
+            staging.folder()
+        } else {
+            staging.replaced()
+        };
         Ok(RestoredBackup {
             books,
-            replaced: if strays {
-                staging.kept.display().to_string()
-            } else {
-                staging.replaced()
-            },
+            replaced: replaced.display().to_string(),
             restarting: true,
         })
     }
@@ -645,7 +650,9 @@ impl Package {
         if !alone {
             staging.copy_current(on)?;
         }
-        staging.take_book(self, book, on)?;
+        // 不是只换这一本的，前面已经把现在的库都抄好了。
+        let done = u32::from(!alone);
+        staging.take_book(self, book, on, Step::Preparing { done, total: 1 })?;
         keep_originals(shelf, self)?;
         if alone {
             self.register_originals(shelf, book)?;
@@ -691,7 +698,7 @@ impl Package {
         }
         Ok(RestoredBackup {
             books: 1,
-            replaced: staging.replaced(),
+            replaced: staging.replaced().display().to_string(),
             restarting: !alone,
         })
     }
@@ -757,7 +764,7 @@ impl Package {
         on: &mut On<'_>,
     ) -> Result<MergeReport, ServiceError> {
         let chosen = seen.choose(choices, others)?;
-        let _one = exclusive(shelf.dir());
+        let _one = exclusive(shelf, on)?;
         if !seen.changes {
             return Ok(MergeReport {
                 lines: seen.preview.lines.clone(),
@@ -792,11 +799,12 @@ impl Package {
         )?;
         let total = plan.books.len() as u32;
         for (done, (book, what)) in (0..).zip(&plan.books) {
-            report(on, Step::Preparing { done, total })?;
+            let step = Step::Merging { done, total };
+            report(on, step)?;
             let id = book.id;
             match what {
                 BookPlan::Added { .. } => {
-                    staging.take_book(self, id, on)?;
+                    staging.take_book(self, id, on, step)?;
                     raise(&staging.book(id), None)?;
                 }
                 BookPlan::Merge(diff) if diff.changes() => {
@@ -815,7 +823,7 @@ impl Package {
         staging.switch_all(on)?;
         Ok(MergeReport {
             lines: merge.preview.lines,
-            replaced: staging.replaced(),
+            replaced: staging.replaced().display().to_string(),
             restarting: true,
         })
     }
@@ -902,9 +910,12 @@ pub(super) fn readable(path: &Path) -> bool {
         .is_ok()
 }
 
-/// 核一遍，读不下去是因为什么。
+/// 核一遍，读不下去是因为什么。打开时已经等过占着它的程序，这里不再等。
 fn trouble(path: &Path) -> Option<ErrorCode> {
-    let checked = read_only(path).and_then(|connection| migrate::check(&connection));
+    let checked = read_only(path).and_then(|connection| {
+        connection.busy_timeout(Duration::ZERO)?;
+        migrate::check(&connection)
+    });
     checked.err().and_then(|error| error.sqlite_error_code())
 }
 
@@ -917,13 +928,30 @@ pub(super) fn corrupt(path: &Path) -> bool {
     )
 }
 
-/// 正被别的程序占着。
-pub(super) fn held(path: &Path) -> bool {
-    let trouble = trouble(path);
-    matches!(
-        trouble,
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-    )
+/// 打开时报了 `error`，是因为正被别的程序占着。
+pub(super) fn held(path: &Path, error: &ServiceError) -> bool {
+    // 5 是占着，6 是锁着，高位是更细的原因。写锁被占着时照样读得到，要看打开时说的。
+    let detail = error.detail.as_deref();
+    let code = detail.and_then(|detail| detail.strip_prefix("sqlite ")?.parse::<i32>().ok());
+    code.is_some_and(|code| matches!(code & 0xff, 5 | 6))
+        || refused_by_system(path).is_some_and(|code| cfg!(windows) && matches!(code, 32 | 33))
+        || matches!(
+            trouble(path),
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+        )
+}
+
+/// 系统不让打开：文件好不好还不知道，不能说成坏了。
+pub(super) fn forbidden(path: &Path) -> bool {
+    let denied: &[i32] = if cfg!(windows) { &[5] } else { &[1, 13] };
+    refused_by_system(path).is_some_and(|code| denied.contains(&code))
+}
+
+/// 照写库那样打开这个文件，系统不答应的话给出错误号。Windows 上别的程序可以独占着文件不让人开
+/// （32、33），数据库只说打不开，认不出来。
+fn refused_by_system(path: &Path) -> Option<i32> {
+    let opened = fs::OpenOptions::new().read(true).write(true).open(path);
+    opened.err().and_then(|error| error.raw_os_error())
 }
 
 /// 并完的库记下“这一份和别处一样”，整库核一遍。

@@ -20,7 +20,7 @@ use ai7_store::{
 use serde::de::DeserializeOwned;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::{mpsc, oneshot, watch},
+    sync::{Notify, mpsc, oneshot, watch},
     time::{MissedTickBehavior, interval, sleep, timeout},
 };
 
@@ -73,6 +73,8 @@ impl Options {
 /// 没有正常关闭的原因。
 #[derive(Debug)]
 pub enum Stopped {
+    /// 恢复或者合并换过了库，这个进程不能再用它，要重新启动。不是出错。
+    Restart,
     DataDir(DataDirError),
     /// 对方的协议版本不同，已经告诉它了。
     Refused,
@@ -152,6 +154,7 @@ async fn talk(
     let imports = Arc::<Imports>::default();
     let packages = Arc::<Packages>::default();
     let (acting, mut acted) = mpsc::channel(1);
+    let restart = Arc::new(Notify::new());
     let acts = Acts {
         ready: ready.clone(),
         events: events.clone(),
@@ -160,6 +163,7 @@ async fn talk(
         files: files.clone(),
         imports: imports.clone(),
         packages: packages.clone(),
+        restart: restart.clone(),
         busy: acting,
     };
     let reads = Reads {
@@ -173,7 +177,12 @@ async fn talk(
     };
 
     let ended = loop {
-        let message = match incoming.next().await {
+        let next = tokio::select! {
+            biased;
+            () = restart.notified() => break Err(Stopped::Restart),
+            next = incoming.next() => next,
+        };
+        let message = match next {
             Ok(Some(ShellMessage::Page(message))) => message,
             Ok(Some(ShellMessage::Own(OwnMessage::File(grant)))) => {
                 files.grant(grant);
@@ -234,7 +243,7 @@ async fn talk(
     // 办到一半的事要停稳了才能关库：导入和备份还在往里写。停得慢的，壳到时会结束进程，
     // 两样都经得起中断。
     let _ = acted.recv().await;
-    // 自己出错停下的不算正常关闭：原因由壳按退出码说明。
+    // 自己出错停下的、换了库要重新启动的不算正常关闭：原因由壳按退出码说明。
     let _ = orders.send(Order::Close(ended.is_ok().then_some(detail)));
     tokio::task::spawn_blocking(move || dispatching.join())
         .await

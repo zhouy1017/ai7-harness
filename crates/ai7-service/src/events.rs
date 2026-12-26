@@ -6,7 +6,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::ServiceError,
+    error::{ErrorKind, ServiceError},
     ids::{OperationId, RequestId, ServiceEpoch},
     message::{EventBody, Outcome, PartitionVersion, ServerMessage, ServiceEvent, ServiceResponse},
     operation::{Operation, OperationEnd, OperationKind, OperationStatus, Progress},
@@ -182,7 +182,10 @@ impl Running {
         let cancelled = self.events.activity.finish_own(self.operation.id());
         let (end, result) = match done {
             Ok(result) => (OperationEnd::Succeeded, result),
-            Err(_) if cancelled => (OperationEnd::Cancelled, None),
+            // 叫停得太晚，换库换到了一半：做没做成说不准，不能说成停下了、什么都没有动。
+            Err(error) if cancelled && !matches!(error.kind, ErrorKind::OutcomeUnknown(_)) => {
+                (OperationEnd::Cancelled, None)
+            }
             Err(error) => (OperationEnd::Failed { error }, None),
         };
         let (kind, took) = (self.operation.kind(), self.since.elapsed());

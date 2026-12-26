@@ -78,6 +78,8 @@ pub(crate) struct Gone {
 pub(crate) enum Why {
     /// 自己退出的，不论正常不正常。
     Exited,
+    /// 恢复或者合并换过了库，自己收好尾，请壳再启动一次。不是出错。
+    AskedToRestart,
     /// 被系统或者别的程序结束的。
     Terminated,
     /// 没有心跳，由壳结束的。
@@ -90,6 +92,7 @@ impl Display for Why {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Exited => "自己退出",
+            Self::AskedToRestart => "换过了书库，请求重新启动",
             Self::Terminated => "被系统结束",
             Self::Unresponsive => "没有回应，被壳结束",
             Self::Broken => "通道坏了，被壳结束",
@@ -413,6 +416,7 @@ impl Link {
             (Some(_), _) => (Why::Unresponsive, code),
             // Windows 上被结束的也有退出码，不是服务自己会给的就是它。
             (None, true) if own.is_none() => (Why::Terminated, None),
+            (None, true) if own == Some(exit::RESTART) => (Why::AskedToRestart, own),
             (None, true) => (Why::Exited, own),
             // 退出码是壳结束它时给的，说明不了什么。
             (None, false) => (Why::Broken, Some(exit::CHANNEL_BROKEN)),

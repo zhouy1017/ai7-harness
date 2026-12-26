@@ -13,13 +13,22 @@ use std::{
 
 use ai7_manuscript::books;
 use ai7_protocol::{
-    PROTOCOL_VERSION, exit,
+    PROTOCOL_VERSION,
+    error::ErrorKind,
+    exit,
     frame::{FrameDecoder, encode},
     handshake::{Hello, LastExit, LastWork},
-    ids::{IntentId, ManuscriptId, ParagraphId, RequestId, ServiceEpoch, WriteId},
+    ids::{
+        FileToken, IntentId, ManuscriptId, PackageId, ParagraphId, RequestId, ServiceEpoch, WriteId,
+    },
     message::*,
+    operation::OperationKind,
     ops::{
-        ActData, ActOp, ReadData, ReadOp, WriteOp, backup::*, library::ReadBooks, manuscript::*,
+        ActData, ActOp, ReadData, ReadOp, WriteOp,
+        backup::*,
+        library::ReadBooks,
+        manuscript::*,
+        restore::{OpenBackup, RestoreBackup},
         system::DataState,
     },
 };
@@ -167,6 +176,26 @@ impl Service {
                 }
                 Some(_) => {}
                 None => panic!("服务不该退出"),
+            }
+        }
+    }
+
+    fn act(&mut self, op: ActOp) -> Outcome {
+        let id = self.call(Call::Act { op, known: None });
+        self.outcome(id)
+    }
+
+    /// 正在做的恢复，进度到了 `done`。
+    fn wait_for_restore_to_reach(&mut self, done: u32) {
+        loop {
+            if let Some(ServerMessage::Event(ServiceEvent {
+                body: EventBody::Operation(operation),
+                ..
+            })) = self.next()
+                && operation.kind() == OperationKind::BackupRestore
+                && operation.progress().done >= done
+            {
+                return;
             }
         }
     }
@@ -726,6 +755,89 @@ fn a_library_of_many_small_books_backs_up_whole() {
     assert_eq!(outcome, Outcome::Done { data });
     service.close();
     finish(dir);
+}
+
+/// 恢复整个书库换过了库，服务自己走，用专门的退出码请壳再启动一次。没换成、库却已经关掉的也一样：
+/// 编辑看到的是没有恢复，重新启动以后最后改的字还在。
+#[test]
+fn a_service_whose_library_was_swapped_leaves_with_its_own_code() {
+    for late in [false, true] {
+        let dir = ai7_tests::new_data_dir();
+        let to = ai7_tests::new_data_dir().join("整库.zip");
+        let slow: &[&str] = if late { &["--slow-steps", "100"] } else { &[] };
+        let mut service = Service::start_with(&dir, None, slow);
+        let (manuscript, page, version) = service.first_page();
+        let was = page.paragraphs[0].text.clone();
+        let done = service.act(ActOp::BackupWrite(WriteBackup {
+            scope: BackupScope::Library,
+            to: to.to_str().unwrap().into(),
+            back_up_damaged: false,
+        }));
+        assert!(matches!(done, Outcome::Done { .. }), "{done:?}");
+        let receipt = service.write(
+            WriteId::random(),
+            &insert(&page, manuscript, version, "备份以后，"),
+        );
+
+        let grant = FileGrant {
+            token: FileToken::random(),
+            path: to.to_str().unwrap().into(),
+            access: FileAccess::Read,
+        };
+        let (package, file) = (PackageId::random(), grant.token);
+        let frame = encode(&OwnMessage::File(grant)).unwrap();
+        service.input.as_mut().unwrap().write_all(&frame).unwrap();
+        let done = service.act(ActOp::BackupOpen(OpenBackup { package, file }));
+        assert!(matches!(done, Outcome::Done { .. }), "{done:?}");
+        let op = ActOp::BackupRestore(RestoreBackup {
+            package,
+            scope: BackupScope::Library,
+        });
+        let id = service.call(Call::Act { op, known: None });
+        let mut writing = None;
+        if late {
+            // 全备好了、马上要关库的时候又改了一笔：那以后才发现，这时库已经关了。
+            service.wait_for_restore_to_reach(200);
+            let base = receipt.changed[0].version;
+            let op = insert(&page, manuscript, base, "最后，");
+            let write_id = WriteId::random();
+            writing = Some(service.call(Call::Write { op, write_id }));
+        }
+        if let Some(writing) = writing {
+            let done = service.outcome(writing);
+            assert!(matches!(done, Outcome::Written { .. }), "{done:?}");
+        }
+        match service.outcome(id) {
+            Outcome::Done {
+                data: ActData::BackupRestore(done),
+            } => assert!(!late && done.restarting),
+            Outcome::Failed { error } => {
+                assert!(
+                    late && matches!(error.kind, ErrorKind::EditStale(_)),
+                    "{error:?}"
+                );
+            }
+            other => panic!("{late}: {other:?}"),
+        }
+        let epoch = service.epoch;
+        assert_eq!(service.wait(), Some(exit::RESTART), "{late}");
+
+        let last = told(epoch, false, Some(exit::RESTART), &[], None);
+        let mut service = Service::start(&dir, Some(last));
+        let (_, page, _) = service.first_page();
+        let now = if late {
+            format!("最后，备份以后，{was}")
+        } else {
+            was
+        };
+        assert_eq!(page.paragraphs[0].text, now);
+        assert_eq!(service.close(), Some(exit::NORMAL));
+        assert_eq!(run_of(&dir, epoch).0, "restart");
+        let log = fs::read_to_string(dir.join("log.txt")).unwrap();
+        assert!(!log.contains("没能记下正常关闭"), "{log}");
+        assert!(!log.contains("store.check"), "不当成上次出了错：{log}");
+        finish(dir);
+    }
 }
 
 #[test]

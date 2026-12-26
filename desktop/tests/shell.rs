@@ -5,6 +5,7 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,18 +17,21 @@ use ai7_desktop::{
 use ai7_protocol::{
     PROTOCOL_VERSION,
     error::*,
+    exit,
     frame::{FrameDecoder, encode},
     handshake::{Heartbeat, Hello},
     ids::*,
     message::*,
     ops::{
-        ActOp, ReadData, ReadOp, WriteOp,
+        ActData, ActOp, ReadData, ReadOp, WriteOp,
         backup::{BackupScope, WriteBackup},
         credential::CredentialAccount,
         import::OpenImport,
         legacy::LegacyFolder,
         library::ReadBooks,
         manuscript::*,
+        restore::{OpenBackup, RestoreBackup},
+        system::DataState,
     },
 };
 use tokio::sync::mpsc;
@@ -503,6 +507,120 @@ async fn a_reloaded_page_joins_the_running_service() {
     bench.finish();
 }
 
+/// 总库坏了，一路走到恢复完：打得开软件，选一份备份，换掉整个书库，服务自己重新启动，书和字都在。
+///
+/// 这次重启不算出错：以后真出了错，照样还给一次重启的机会。
+#[tokio::test]
+async fn a_broken_library_is_restored_and_the_service_comes_back() {
+    let (bench, package, text) = Bench::with_a_broken_library().await;
+    let shell = bench.shell(Limits::default());
+    let mut page = Page::open(&shell).await;
+    page.only_to_restore().await;
+    let done = page.restore(&package).await;
+    let Outcome::Done {
+        data: ActData::BackupRestore(done),
+    } = done
+    else {
+        panic!("应当恢复成了：{done:?}");
+    };
+    assert_eq!((done.books, done.restarting), (1, true));
+    page.wait_for_loss().await;
+
+    let mut again = Page::open(&shell).await;
+    assert_ne!(again.epoch, page.epoch, "是新的进程");
+    let (_, after, _) = again.first_page().await;
+    assert_eq!(after[0].text, text);
+    let log = bench.log();
+    assert_eq!(log.matches("请求重新启动").count(), 1);
+    assert!(!log.contains("store.check"), "不当成上次出了错：{log}");
+
+    bench.order("die");
+    again.wait_for_loss().await;
+    let mut again = Page::open(&shell).await;
+    let (_, after, _) = again.first_page().await;
+    assert_eq!(after[0].text, text);
+    bench.order("die");
+    again.wait_for_loss().await;
+    let error = Page::try_open(&shell).await.err().unwrap();
+    assert_eq!(
+        error.kind,
+        ErrorKind::ServiceStopped(ServiceStopped::KeepsFailing)
+    );
+    shell.close().await;
+    bench.finish();
+}
+
+/// 恢复到一半、还没开始换，服务没了：总库还是坏的那一个，什么也没多留，再来一次就好。
+#[tokio::test]
+async fn a_restore_cut_short_before_the_switch_is_done_again() {
+    let (bench, package, text) = Bench::with_a_broken_library().await;
+    let shell = bench.shell_with(Limits::default(), SLOWLY);
+    let mut page = Page::open(&shell).await;
+    page.only_to_restore().await;
+    page.lose_the_restore(&bench, &package, 150).await;
+    assert!(!bench.dir.join("switching").exists());
+
+    let mut page = Page::open(&shell).await;
+    page.only_to_restore().await;
+    assert_eq!(bench.kept(), [] as [PathBuf; 0]);
+    let done = page.restore(&package).await;
+    assert!(matches!(done, Outcome::Done { .. }), "{done:?}");
+    page.wait_for_loss().await;
+    bench.is_restored(&shell, &text).await;
+    shell.close().await;
+    bench.finish();
+}
+
+/// 已经开始换了服务才没的：重新启动时接着换完，不用编辑再做什么，书和字都在。
+#[tokio::test]
+async fn a_restore_cut_short_after_the_switch_began_is_finished() {
+    let (bench, package, text) = Bench::with_a_broken_library().await;
+    let shell = bench.shell_with(Limits::default(), SLOWLY);
+    let mut page = Page::open(&shell).await;
+    page.only_to_restore().await;
+    page.lose_the_restore(&bench, &package, 300).await;
+    assert!(bench.dir.join("switching").exists(), "正换到一半");
+    assert!(bench.dir.join("incoming").exists(), "正换到一半");
+    bench.is_restored(&shell, &text).await;
+    shell.close().await;
+    bench.finish();
+}
+
+/// 走得慢，好在说定的那一步没掉。
+const SLOWLY: &[&str] = &["--slow-steps", "150"];
+
+/// 照吩咐出毛病的服务、不开窗口的壳只供测试：安装包里带的程序只有真的服务，它也不听这些吩咐。
+#[test]
+fn the_installer_carries_only_the_real_service() {
+    let carried = |config: &str| {
+        let config: serde_json::Value = serde_json::from_str(config).unwrap();
+        config["bundle"].clone()
+    };
+    let bundle = carried(include_str!("../tauri.conf.json"));
+    assert_eq!(
+        bundle["externalBin"],
+        serde_json::json!(["dist/ai7-backend"])
+    );
+    let resources = bundle["resources"].as_object().unwrap();
+    assert!(resources.keys().all(|from| from.ends_with(".txt")));
+    let preview = carried(include_str!("../tauri.preview.conf.json"));
+    for more in ["externalBin", "resources"] {
+        assert!(preview[more].is_null(), "{more}");
+    }
+
+    let dir = ai7_tests::new_data_dir();
+    let order = ["die_at", "backup.restore", "300"];
+    let refused = Command::new(built("ai7-backend"))
+        .arg("--data-dir")
+        .arg(&dir)
+        .args(order)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(exit::USAGE));
+    fs::remove_dir(&dir).expect("没有启动，数据文件夹里什么也没有建");
+}
+
 struct Bench {
     dir: PathBuf,
     fault: PathBuf,
@@ -515,25 +633,38 @@ impl Bench {
         Self { dir, fault }
     }
 
+    /// 改过一次、备份过一次，然后总库坏了。返回备份包，和备份那时的第一段。
+    async fn with_a_broken_library() -> (Self, PathBuf, String) {
+        let bench = Self::new();
+        let shell = bench.shell(Limits::default());
+        let mut page = Page::open(&shell).await;
+        let (manuscript, before, version) = page.first_page().await;
+        let op = insert(manuscript, version, &before, "备份以前，");
+        page.write(WriteId::random(), &op).await.unwrap();
+        let package = ai7_tests::new_data_dir().join("整库.zip");
+        let done = page
+            .act(ActOp::BackupWrite(WriteBackup {
+                to: package.to_str().unwrap().into(),
+                back_up_damaged: false,
+                scope: BackupScope::Library,
+            }))
+            .await;
+        assert!(matches!(done, Outcome::Done { .. }), "{done:?}");
+        shell.close().await;
+        fs::write(bench.dir.join("library.sqlite"), "坏了".repeat(3000)).unwrap();
+        (bench, package, format!("备份以前，{}", before[0].text))
+    }
+
     fn shell(&self, limits: Limits) -> Shell {
         self.shell_with(limits, &[])
     }
 
     /// `more` 是另外给服务的参数。
     fn shell_with(&self, limits: Limits, more: &[&str]) -> Shell {
-        let built = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .parent()
-            .unwrap()
-            .join(if cfg!(debug_assertions) {
-                "debug"
-            } else {
-                "release"
-            });
-        let program = |name: &str| built.join(format!("{name}{}", env::consts::EXE_SUFFIX));
         let sample =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../SampleBooks/luxun-zhaohua-xishi.docx");
         let mut args = vec![
-            program("ai7-backend").into(),
+            built("ai7-backend").into(),
             self.fault.clone().into(),
             "--data-dir".into(),
             self.dir.clone().into(),
@@ -542,11 +673,37 @@ impl Bench {
         ];
         args.extend(more.iter().map(Into::into));
         let launch = Launch {
-            program: program("examples/faulty_service"),
+            program: built("examples/faulty_service"),
             args,
             log: self.dir.join("log.txt"),
         };
         Shell::new(launch, limits)
+    }
+
+    /// `backups/` 里换下来的，一次一个文件夹。
+    fn kept(&self) -> Vec<PathBuf> {
+        let folders = fs::read_dir(self.dir.join("backups"));
+        folders
+            .into_iter()
+            .flatten()
+            .map(|folder| folder.unwrap().path())
+            .collect()
+    }
+
+    /// 接上重新启动的服务：书和字都在，临时的都收走了，换下来的那一个坏了也留着，只有一份。
+    async fn is_restored(&self, shell: &Shell, text: &str) {
+        let mut page = Page::open(shell).await;
+        let (_, after, _) = page.first_page().await;
+        assert_eq!(after[0].text, text);
+        for left in ["switching", "incoming", "packages", "staging", "replaced"] {
+            assert!(!self.dir.join(left).exists(), "{left}");
+        }
+        let kept = self.kept();
+        let [kept] = &kept[..] else {
+            panic!("应当只有一份：{kept:?}");
+        };
+        let kept = fs::read(kept.join("files/library.sqlite")).unwrap();
+        assert_eq!(kept, "坏了".repeat(3000).as_bytes());
     }
 
     fn order(&self, what: &str) {
@@ -577,6 +734,18 @@ impl Bench {
     fn finish(self) {
         fs::remove_dir_all(self.dir).unwrap();
     }
+}
+
+/// 编好的程序。
+fn built(name: &str) -> PathBuf {
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    target.join(profile).join(name)
 }
 
 /// 页面那一端。
@@ -679,6 +848,55 @@ impl<'s> Page<'s> {
             Outcome::Done { .. } => None,
             other => panic!("办事不该得到 {other:?}"),
         }
+    }
+
+    async fn act(&mut self, op: ActOp) -> Outcome {
+        let id = self.ask(Call::Act { op, known: None });
+        self.outcome(id).await
+    }
+
+    /// 书目读不出来，状态里说的是只能从备份恢复。
+    async fn only_to_restore(&mut self) {
+        let id = self.ask(Call::Read {
+            op: ReadOp::Books(ReadBooks::default()),
+            known: None,
+        });
+        let Outcome::Failed { error } = self.outcome(id).await else {
+            panic!("总库坏了，不该读到书目");
+        };
+        assert_eq!(
+            error.kind,
+            ErrorKind::StorageFailed(StorageFailed::Unreadable)
+        );
+        let (ReadData::SystemStatus(now), _) = self.read(ReadOp::SystemStatus).await else {
+            panic!("应当是状态");
+        };
+        assert_eq!(now.data, DataState::RestoreOnly);
+    }
+
+    /// 编辑选好这份备份，打开它，恢复整个书库。
+    async fn restore(&mut self, file: &Path) -> Outcome {
+        let file = self.shell.grant(file, FileAccess::Read).unwrap().token;
+        let package = PackageId::random();
+        let opened = self.act(ActOp::BackupOpen(OpenBackup { package, file }));
+        let opened = opened.await;
+        assert!(matches!(opened, Outcome::Done { .. }), "{opened:?}");
+        let scope = BackupScope::Library;
+        self.act(ActOp::BackupRestore(RestoreBackup { package, scope }))
+            .await
+    }
+
+    /// 恢复的进度到了 `at` 格，服务就没了：说的是不知道做到哪一步，不说什么都没有动。
+    async fn lose_the_restore(&mut self, bench: &Bench, file: &Path, at: u32) {
+        bench.order(&format!("die_at backup.restore {at}"));
+        let lost = self.restore(file).await;
+        let unknown = ErrorKind::OutcomeUnknown(OutcomeUnknown::Unanswered);
+        assert!(
+            matches!(&lost, Outcome::Failed { error } if error.kind == unknown),
+            "{lost:?}"
+        );
+        self.wait_for_loss().await;
+        assert!(!bench.fault.exists(), "是照吩咐没了的");
     }
 
     async fn write(
