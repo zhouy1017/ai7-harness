@@ -109,7 +109,7 @@ pub struct Round {
 
 const LAST: &str = "SELECT coalesce(max(number), 0) FROM rounds WHERE manuscript = ?1";
 
-/// 收下一稿。只记这一稿，不动现在的稿件。
+/// 收下一稿。只记这一稿，不动现在的稿件。标记在它后面才写的，写完再叫 [`super::record_marks`] 补记。
 pub fn add(write: &mut Write<'_>, new: &NewRound) -> Result<(), ServiceError> {
     let book = book_of(write, new.manuscript)?;
     expect(write, Area::Versions, new.base)?;
@@ -133,8 +133,16 @@ pub fn add(write: &mut Write<'_>, new: &NewRound) -> Result<(), ServiceError> {
         round: Some(info.id),
         detail: Map::new(),
     };
-    let all = new.content.read(write, new.manuscript)?;
-    let hashes = store(write, new.manuscript, &received, &all, new.received_at)?;
+    let (all, marks) = new.content.read(write, new.manuscript)?;
+    let marks = marks.as_deref();
+    let hashes = store(
+        write,
+        new.manuscript,
+        &received,
+        &all,
+        marks,
+        new.received_at,
+    )?;
     if let Some(source) = &info.source {
         write
             .execute(

@@ -31,10 +31,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use super::{
-    VersionInfo, VersionKind, laid_out, order,
+    MarkThen, VersionInfo, VersionKind, laid_out, order,
     places::When,
+    recorded,
     rewrite::rewrite,
-    settling::{self, Effect, Settled},
+    settling::{self, Effect, Look, Settled, Target},
     store, twin, whole,
 };
 use crate::{
@@ -208,14 +209,16 @@ fn stale(area: Area, version: DataVersion) -> ServiceError {
     ErrorKind::EditStale(EditStale::of(area, version, version)).into()
 }
 
-/// 正好和现在一样的一版。没有就存一版，记在现在这一稿名下。
+/// 正好和现在一样的一版，标记也一样。没有就存一版，记在现在这一稿名下。
 pub(super) fn keep(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
     now: &[Paragraph],
 ) -> Result<VersionId, ServiceError> {
+    let marks = recorded::now(write, manuscript, now)?;
     let laid = laid_out(manuscript, now);
-    if let Some(same) = twin(write, manuscript, &laid)? {
+    let by_chapter = recorded::by_chapter(&laid, &marks);
+    if let Some(same) = twin(write, manuscript, &laid, &by_chapter)? {
         return Ok(same);
     }
     let kept = VersionInfo {
@@ -227,7 +230,7 @@ pub(super) fn keep(
         round: round(write, manuscript)?,
         detail: Map::new(),
     };
-    store(write, manuscript, &kept, now, None)?;
+    store(write, manuscript, &kept, now, Some(&marks), None)?;
     Ok(kept.id)
 }
 
@@ -252,22 +255,67 @@ pub(super) fn made_at(
         .ok_or_else(|| ErrorKind::NotFound(NotFound::Version).into())
 }
 
+/// 恢复到这一版的计划，和每条标记现在的样子。
 fn plan(
     connection: &Connection,
     manuscript: ManuscriptId,
     target: VersionId,
-) -> Result<Plan, ServiceError> {
+) -> Result<(Plan, Vec<MarkThen>), ServiceError> {
     let made = made_at(connection, manuscript, target)?;
     let now = paragraphs::all(connection, manuscript)?;
     let then = whole(connection, target)?;
+    let current = recorded::now(connection, manuscript, &now)?;
+    if now == then {
+        // 没有可恢复的，标记也不动。
+        let marks = Vec::new();
+        return Ok((Plan { now, then, marks }, current));
+    }
     let places = settling::places(connection, manuscript, &now, &then)?;
+    let recorded = recorded::of(connection, target)?;
+    // 记过的一版里没有的标记，都是那以后才有的。
+    let since = recorded.is_some();
     let when = |at: i64, _| match at.cmp(&made) {
+        _ if since => When::After,
         std::cmp::Ordering::Less => When::Before,
         std::cmp::Ordering::Equal => When::SameSecond,
         std::cmp::Ordering::Greater => When::After,
     };
-    let marks = settling::settle_all(connection, manuscript, &places, Some(&when))?;
-    Ok(Plan { now, then, marks })
+    let written = current.iter();
+    let written = written.filter_map(|one| Some((one.mark, one.applied.clone()?)));
+    let target = Target {
+        recorded: recorded.unwrap_or_default(),
+        written: written.collect(),
+        when: &when,
+    };
+    let marks = settling::settle_all(connection, manuscript, &places, Some(&target))?;
+    Ok((Plan { now, then, marks }, current))
+}
+
+/// 恢复到这一版以后，每条标记是什么样子。只看不做，和真恢复用的是同一份计划；字已经和那一版一样、
+/// 没有可恢复的，就是现在的样子。导出旧的一版用它。
+///
+/// 要在一次读事务里叫，免得读到一半稿件变了。
+pub fn marks_once_restored(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    version: VersionId,
+) -> Result<Vec<MarkThen>, ServiceError> {
+    book_of(connection, manuscript)?;
+    let (plan, mut marks) = plan(connection, manuscript, version)?;
+    let kept = recorded::of(connection, version)?.unwrap_or_default();
+    let mut changed: std::collections::HashMap<_, _> = plan
+        .marks
+        .iter()
+        .filter_map(|one| Some((one.mark, one.then.as_ref()?)))
+        .collect();
+    for one in &mut marks {
+        let Some(then) = changed.remove(&one.mark) else {
+            continue;
+        };
+        let was = kept.get(&one.mark).and_then(|was| was.applied.clone());
+        one.turn(&Look(then), was)?;
+    }
+    Ok(marks)
 }
 
 /// 恢复到这一版会怎样。
@@ -277,7 +325,7 @@ pub fn restore_preview(
 ) -> Result<RestorePreview, ServiceError> {
     let now = connection.transaction().map_err(unreadable)?;
     book_of(&now, asked.manuscript)?;
-    let plan = plan(&now, asked.manuscript, asked.version)?;
+    let (plan, _) = plan(&now, asked.manuscript, asked.version)?;
     let unplaced = plan.marks.iter().filter(|one| one.needs_placing());
     Ok(RestorePreview {
         basis: basis(&now, asked.manuscript)?,
@@ -292,7 +340,7 @@ pub fn restore_preview(
 pub fn restore(write: &mut Write<'_>, asked: &RestoreVersion) -> Result<Change, ServiceError> {
     book_of(write, asked.manuscript)?;
     unchanged(write, asked.manuscript, &asked.basis)?;
-    let plan = plan(write, asked.manuscript, asked.version)?;
+    let (plan, _) = plan(write, asked.manuscript, asked.version)?;
     if plan.now == plan.then {
         return Err(ErrorKind::EditInvalid(EditInvalid::NoChanges).into());
     }

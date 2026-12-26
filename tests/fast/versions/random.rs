@@ -16,7 +16,7 @@ const BOOKS: usize = 3;
 const STEPS: usize = 60;
 
 /// SplitMix64。同一个种子在哪台机器上都是同一串数。
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
     fn next(&mut self) -> u64 {
@@ -27,15 +27,15 @@ impl Random {
         mixed ^ (mixed >> 31)
     }
 
-    fn below(&mut self, end: usize) -> usize {
+    pub(super) fn below(&mut self, end: usize) -> usize {
         (self.next() % end.max(1) as u64) as usize
     }
 
-    fn one_in(&mut self, many: usize) -> bool {
+    pub(super) fn one_in(&mut self, many: usize) -> bool {
         self.below(many) == 0
     }
 
-    fn uuid(&mut self) -> String {
+    pub(super) fn uuid(&mut self) -> String {
         let (one, two) = (self.next(), self.next());
         format!(
             "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
@@ -47,12 +47,12 @@ impl Random {
         )
     }
 
-    fn id(&mut self) -> ParagraphId {
+    pub(super) fn id(&mut self) -> ParagraphId {
         self.uuid().parse().unwrap()
     }
 
     /// 自拟的几个字：重复的多，才容易认错地方。
-    fn words(&mut self, least: usize, most: usize) -> String {
+    pub(super) fn words(&mut self, least: usize, most: usize) -> String {
         const WORDS: [&str; 10] = ["春", "春", "风", "的", "𠮷", "，", "a", "夜", "绿", "灯"];
         (0..least + self.below(most - least + 1))
             .map(|_| WORDS[self.below(WORDS.len())])
@@ -60,7 +60,7 @@ impl Random {
     }
 
     /// 段里的一处，不落在接受过的那几个独一份的字中间：编辑自己把它改掉一半的，没有对错可说。
-    fn spot(&mut self, text: &str) -> u32 {
+    pub(super) fn spot(&mut self, text: &str) -> u32 {
         let nth = self.below(text.chars().count() + 1);
         let mut end: u32 = 0;
         let mut inside = false;
@@ -74,7 +74,7 @@ impl Random {
         end
     }
 
-    fn range(&mut self, text: &str) -> (u32, u32) {
+    pub(super) fn range(&mut self, text: &str) -> (u32, u32) {
         let (one, two) = (self.spot(text), self.spot(text));
         (one.min(two), one.max(two))
     }
@@ -87,7 +87,7 @@ impl Random {
     }
 
     /// 一部小稿件：几章，几段带注，注文都在。
-    fn manuscript(&mut self) -> Vec<Paragraph> {
+    pub(super) fn manuscript(&mut self) -> Vec<Paragraph> {
         let mut notes = Vec::new();
         let mut all: Vec<_> = (0..10)
             .map(|nth| {
@@ -111,7 +111,7 @@ impl Random {
         all
     }
 
-    fn change(&mut self, all: &[Paragraph]) -> Vec<EditChange> {
+    pub(super) fn change(&mut self, all: &[Paragraph]) -> Vec<EditChange> {
         let bodies: Vec<_> = all.iter().filter(|one| one.part == Part::Body).collect();
         let nth = self.below(bodies.len());
         let one = bodies[nth];

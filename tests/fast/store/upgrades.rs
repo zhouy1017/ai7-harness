@@ -146,6 +146,28 @@ fn an_old_book_keeps_every_row() {
     assert_eq!(one::<String>(&book, "SELECT kind FROM edits"), "type");
 }
 
+/// 旧库里存过的版本，升级以后是没有记过标记，不是“当时没有标记”；别的一样不变。
+#[test]
+fn versions_saved_before_have_no_record_of_marks() {
+    let marks = BOOK.migrations.iter().position(|one| one.0 == 20).unwrap();
+    let before = Format {
+        migrations: &BOOK.migrations[..marks],
+        ..BOOK
+    };
+    let book = upgraded(
+        &before,
+        &BOOK,
+        "INSERT INTO manuscripts (id, book) VALUES ('稿', '书');
+         INSERT INTO chapter_lists (hash, paragraphs) VALUES (x'01', 0);
+         INSERT INTO versions (id, manuscript, kind, name, characters, paragraphs)
+             VALUES ('版', '稿', 'milestone', '一', 0, 0);
+         INSERT INTO version_chapters (version, place, chapter, list) VALUES ('版', 1, '章', x'01');",
+    );
+    let kept = "SELECT version || place || chapter || hex(list) || (marks IS NULL)
+                FROM version_chapters";
+    assert_eq!(one::<String>(&book, kept), "版1章011");
+}
+
 /// 标记的来源写坏了，也不让整个库的标记都列不出来。
 #[test]
 fn a_mark_with_a_broken_source_is_still_a_row() {

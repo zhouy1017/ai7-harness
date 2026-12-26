@@ -31,7 +31,7 @@ use super::{
     places::{Places, Spot, When},
     restore::{Change, Plan, What, basis, keep, made_at, open_restores, unchanged},
     reworded::{Reworded, Rewordings},
-    settling::{self, Effect, Look, Settled, settle},
+    settling::{self, Effect, Look, Settled, Settling},
     whole,
 };
 use crate::{
@@ -829,7 +829,7 @@ fn plan(
         .filter(|one| old.get(&one.id) == Some(&one.text.as_str()))
         .map(|one| one.id)
         .collect();
-    let mut taken = Vec::new();
+    let mut settling = Settling::returning(&places);
     let mut marks = Vec::new();
     for (mark, paragraph, now) in found {
         let state = Look(&now).text("state");
@@ -848,9 +848,7 @@ fn plan(
                 (then != now).then_some((then, Effect::Back))
             }
             // 字照后来的处置换过了：接受着的，字已经是改后的，只跟着走；别的指着那几个字。
-            (Some(_), Some(_)) if state == Some("accepted") => {
-                settle(&places, &now, &[], &mut taken)?
-            }
+            (Some(_), Some(_)) if state == Some("accepted") => settling.settle(&now, &[])?,
             (Some((_, after)), Some(spot)) if now["quote"] == after["quote"] => {
                 let mut then = now.clone();
                 settling::put(&mut then, spot, Look(&now).quote());
@@ -865,7 +863,7 @@ fn plan(
                 };
                 let since = decided.first().is_some_and(|last| last.when == When::After);
                 let decided = if since { decided } else { Vec::new() };
-                settle(&places, &now, &decided, &mut taken)?
+                settling.settle(&now, &decided)?
             }
         };
         // 后来接受的，改上去的字跟着那一段退掉了，就不能还说它接受着，也就没有以谁为准的事；
