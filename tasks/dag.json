@@ -1218,7 +1218,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-desktop --example driver && python tools/perf/service.py self-test && python tools/desktop-driver/run.py self-test",
       "card_path": "tasks/cards/T-212.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-213",
