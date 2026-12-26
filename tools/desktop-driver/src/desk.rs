@@ -22,6 +22,9 @@ pub use win::*;
 pub enum Key {
     /// 复制、粘贴时按着的那个：Windows 上是 Ctrl，Mac 上是 ⌘。
     Main,
+    /// Mac 上的 control：按它加字母不该有反应。Windows 上就是 [`Key::Main`]。
+    #[cfg(target_os = "macos")]
+    Control,
     Shift,
     /// Windows 上是 Alt，Mac 上是 ⌥。
     Alt,

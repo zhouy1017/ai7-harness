@@ -58,24 +58,36 @@ impl App {
     }
 
     /// 只接上页面，不等稿件。
-    #[cfg(windows)]
     pub fn open_page(portable: &Portable, more: &str) -> Done<(Self, Page)> {
+        Self::open_page_with(portable, more, &[])
+    }
+
+    /// 同上，另给软件几个环境变量。
+    #[cfg(windows)]
+    pub fn open_page_with(
+        portable: &Portable,
+        more: &str,
+        extra: &[(&'static str, String)],
+    ) -> Done<(Self, Page)> {
         let browser = portable.browser();
         // 上一次的端口还写在里面，会接错。
         let _ = fs::remove_file(browser.join("EBWebView/DevToolsActivePort"));
         let arguments = format!("--remote-debugging-port=0 {more}");
-        let app = Self::open(
-            &portable.program,
-            &[("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", arguments)],
-        )?;
+        let env = page_env(portable, arguments, extra);
+        let app = Self::open(&portable.program, &env)?;
         let page = Page::open(&browser)?;
         Ok((app, page))
     }
 
     #[cfg(target_os = "macos")]
-    pub fn open_page(portable: &Portable, _: &str) -> Done<(Self, Page)> {
+    pub fn open_page_with(
+        portable: &Portable,
+        _: &str,
+        extra: &[(&'static str, String)],
+    ) -> Done<(Self, Page)> {
         let port = crate::page::free_port()?;
         let mut env = portable.env();
+        env.extend_from_slice(extra);
         env.push(("TAURI_WEBDRIVER_PORT", port.to_string()));
         let app = Self::open(&portable.program, &env)?;
         let page = Page::open(port)?;
@@ -125,6 +137,15 @@ impl App {
         self.click_at(page, &point, Button::Left)
     }
 
+    /// 从页面里的一点按住左键往下拖这么多个页面像素。
+    #[cfg(windows)]
+    pub fn drag(&self, page: &mut Page, point: &str, down: i32) -> Done {
+        let from = self.on_screen(page, point)?;
+        let ratio = desk::screen_units(page.number("devicePixelRatio")?);
+        let to = (from.0, from.1 + (f64::from(down) * ratio).round() as i32);
+        desk::drag(self.window, from, to)
+    }
+
     /// 点页面里的一点，`point` 是算出 `[x, y]` 的表达式。
     pub fn click_at(&self, page: &mut Page, point: &str, button: Button) -> Done {
         let (x, y) = self.on_screen(page, point)?;
@@ -144,8 +165,17 @@ impl App {
         wait("服务没了", 5, || (!desk::alive(service)).then_some(()))
     }
 
+    /// 要点关闭以前先看软件还在：自己崩掉的，不能算成点关闭关掉的。
+    pub fn still_there(&mut self) -> Done {
+        if self.running.gone() || !self.window.exists() {
+            return Err("没有点关闭，软件自己没了".into());
+        }
+        Ok(())
+    }
+
     /// 点窗口右上角关闭，等到全部进程都退出。
-    pub fn close(self) -> Done {
+    pub fn close(mut self) -> Done {
+        self.still_there()?;
         let all = family(self.pid());
         self.window.close();
         let left = || -> Vec<_> { all.iter().filter(|one| one.alive()).collect() };
@@ -174,6 +204,18 @@ impl Drop for App {
             pause(300);
         }
     }
+}
+
+#[cfg(windows)]
+fn page_env(
+    portable: &Portable,
+    arguments: String,
+    extra: &[(&'static str, String)],
+) -> Vec<(&'static str, String)> {
+    let mut env = portable.env();
+    env.push(("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", arguments));
+    env.extend_from_slice(extra);
+    env
 }
 
 pub fn check_cursor(page: &mut Page, start: (usize, usize), end: (usize, usize)) -> Done {
@@ -213,8 +255,15 @@ impl Portable {
         self.data().join("webview")
     }
 
+    /// 旧版书库默认放在本机数据目录下，软件看到的是旁边一个空的假目录：打开“设置”就会去找旧版，
+    /// 不能让它看见这台电脑上真的那一个。Mac 上家目录本来就换过。
     pub fn env(&self) -> Vec<(&'static str, String)> {
-        Vec::new()
+        let pretend = self.pretend().to_string_lossy().into_owned();
+        vec![("LOCALAPPDATA", pretend)]
+    }
+
+    pub fn pretend(&self) -> PathBuf {
+        self.dir.with_file_name("假的本机目录")
     }
 
     /// 放着两个程序的文件夹。
@@ -266,4 +315,34 @@ pub fn copy_dir(from: &Path, to: &Path) -> Done {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+pub mod tests {
+    use super::*;
+
+    /// 一个自己已经退出了的“软件”，不开任何窗口。
+    pub fn gone_app() -> App {
+        let args = [Path::new("/c"), Path::new("exit 3")];
+        let mut running = desk::launch(Path::new("cmd"), &args, &[]).unwrap();
+        wait("自己退出", 10, || running.gone().then_some(())).unwrap();
+        App {
+            running,
+            window: Window(Default::default()),
+        }
+    }
+
+    #[test]
+    fn a_portable_copy_never_sees_the_real_old_library() {
+        let portable = Portable::at(PathBuf::from(r"C:\work\便携 版\AI7"));
+        let empty = ("LOCALAPPDATA", r"C:\work\便携 版\假的本机目录".to_owned());
+        assert!(portable.env().contains(&empty));
+        assert!(page_env(&portable, String::new(), &[]).contains(&empty));
+    }
+
+    #[test]
+    fn closing_software_that_already_left_is_a_failure() {
+        let why = gone_app().close().unwrap_err();
+        assert!(why.contains("软件自己没了"), "{why}");
+    }
 }
