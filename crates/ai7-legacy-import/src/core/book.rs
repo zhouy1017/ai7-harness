@@ -7,7 +7,7 @@ mod marks;
 mod paragraphs;
 mod rounds;
 
-use std::path::PathBuf;
+use std::{fs, io, path::PathBuf};
 
 use ai7_manuscript::{
     books::{self, BookInfo, NewBook},
@@ -308,10 +308,26 @@ fn stored(book: &Book<'_>, digest: &str) -> Result<Option<(Hash, PathBuf, String
         return Ok(None);
     }
     let file = book.old.preserved.join("objects").join(key);
+    // 地址指着目录、或者根本不是能用的文件名：和缺了一样，只丢这一条。
+    match fs::metadata(&file) {
+        Ok(found) if found.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::NotADirectory
+                    | io::ErrorKind::InvalidFilename
+                    | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(ImportError::files(error)),
+    }
     match file_hash(&file, book.alive) {
         Ok(hash) if hex(&hash) == digest => Ok(Some((hash, file, row))),
         Ok(_) => Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(ImportError::files(error)),
     }
 }

@@ -146,7 +146,7 @@ pub struct Report {
 }
 
 /// 并进别处的那几类里，剩下没带的是为什么。
-fn left_over(table: &str) -> Option<&'static str> {
+pub(super) fn left_over(table: &str) -> Option<&'static str> {
     Some(match table {
         "manuscript_branches" | "branch_working_state" => "不是当前在用的分支",
         "manuscript_entry_positions" => "只带每本书最后一次读到的位置",
@@ -270,6 +270,14 @@ impl Report {
             notes.insert(
                 "旧版后来删掉或改过一些记录，新库里保留上次带来的（条数）".to_owned(),
                 gone,
+            );
+        }
+        // 只改了文字的，条数上看不出来。快照是整个旧目录的，旧版只打开过也会不同。
+        if changed {
+            notes.insert(
+                "上次导入以后旧版的数据有过变动（只打开过也算）。旧版后来的改动不会带过来"
+                    .to_owned(),
+                1,
             );
         }
         for text in ALWAYS {

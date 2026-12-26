@@ -94,7 +94,12 @@ fn places(dir: &DataDir, folder: &Path) -> Result<(PathBuf, PathBuf), ImportErro
     let data = data.parent().expect("本社库在数据目录里");
     let data = fs::canonicalize(data).map_err(ImportError::files)?;
     let Ok(folder) = fs::canonicalize(folder) else {
-        return Err(ImportError::not_found());
+        return Err(
+            match fs::symlink_metadata(folder).is_ok_and(|found| found.is_symlink()) {
+                true => unplugged("选中的文件夹"),
+                false => ImportError::not_found(),
+            },
+        );
     };
     if folder.starts_with(&data) || data.starts_with(&folder) {
         return Err(ImportError::overlapping());
@@ -105,6 +110,10 @@ fn places(dir: &DataDir, folder: &Path) -> Result<(PathBuf, PathBuf), ImportErro
         if fs::symlink_metadata(&link).is_ok_and(|found| found.is_symlink()) {
             check_link(&link, &folder, &data).map_err(ImportError::files)?;
         }
+    }
+    // 断了的链接先认出来：往下看只会像没有库，或者原件丢了。
+    for relative in [DATABASE, "objects"] {
+        unbroken(&folder, relative)?;
     }
     if !folder.join(DATABASE).is_file() {
         return Err(ImportError::not_found());
@@ -139,6 +148,38 @@ fn check_link(link: &Path, folder: &Path, data: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// `relative` 这条路上不许有解不开的链接：指向的盘没插、文件夹搬走了。
+///
+/// 当成文件缺失接着导，编辑会以为原件丢了，所以整个停下，接回去再导。
+fn unbroken(folder: &Path, relative: &str) -> Result<(), ImportError> {
+    let mut at = String::new();
+    for part in relative.split('/') {
+        if !at.is_empty() {
+            at.push('/');
+        }
+        at.push_str(part);
+        let path = folder.join(&at);
+        let Ok(found) = fs::symlink_metadata(&path) else {
+            break;
+        };
+        if found.is_symlink() && fs::canonicalize(&path).is_err() {
+            return Err(unplugged(&format!("旧版数据文件夹里的“{at}”")));
+        }
+    }
+    Ok(())
+}
+
+fn unplugged(what: &str) -> ImportError {
+    ImportError {
+        code: "LEGACY_BROKEN_LINK",
+        reason: format!(
+            "{what}是一个指向别处的链接，现在打不开，可能是放它的移动盘或网络盘没有接上。这次什么也没有导入。"
+        ),
+        next: "请把盘接回去，确认打得开这个位置，再导一次。",
+        detail: None,
+    }
+}
+
 /// 顺着链接能抄的文件：旧库自己指着的，别的一概不碰。
 ///
 /// 库文件也可能在链接后面，所以先只抄它出来问。问不出来（库是坏的）就只有库文件，后面打开时会报。
@@ -155,19 +196,31 @@ fn referred(
         .collect();
     let database = |relative: &str| relative.starts_with(DATABASE);
     copy_tree(folder, data, &found, first, database, alive)?;
-    let keys = || -> rusqlite::Result<Vec<String>> {
-        let db = Connection::open(first.join(DATABASE))?;
-        db.prepare("SELECT relative_key FROM content_objects")?
-            .query_map([], |row| row.get(0))?
-            .collect()
-    };
     // 库里记的相对位置，不许跳出原件目录。
-    let inside = |key: &String| {
+    let inside = |key: &str| {
         key.split('/')
             .all(|part| !part.is_empty() && part != ".." && !part.contains(['\\', ':']))
     };
-    let keys = keys().unwrap_or_default().into_iter().filter(inside);
-    found.extend(keys.map(|key| format!("objects/{key}")));
+    let mut keys = || -> rusqlite::Result<()> {
+        let db = Connection::open(first.join(DATABASE))?;
+        let mut query = db.prepare("SELECT relative_key FROM content_objects")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            // 一条地址读不出来只少这一个原件，导书时按缺失报。
+            if let Ok(key) = row.get::<_, String>(0)
+                && inside(&key)
+            {
+                found.insert(format!("objects/{key}"));
+            }
+        }
+        Ok(())
+    };
+    let _ = keys();
+    for relative in &found {
+        if !folder.join(relative).is_file() {
+            unbroken(folder, relative)?;
+        }
+    }
     Ok(found)
 }
 

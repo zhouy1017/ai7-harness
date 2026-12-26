@@ -2,6 +2,7 @@
 
 mod import;
 mod map;
+mod repairs;
 mod rework;
 mod samples;
 mod word;
