@@ -389,6 +389,7 @@ fn code(key: Key) -> Done<u16> {
     const FUNCTIONS: [u16; 12] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111];
     Ok(match key {
         Key::Main => 55,
+        Key::Control => 59,
         Key::Shift => 56,
         Key::Alt => 58,
         Key::Back => 51,

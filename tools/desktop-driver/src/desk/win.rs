@@ -144,6 +144,11 @@ impl Window {
         utf16(&name)
     }
 
+    /// 对话框挡在前面时，后面的窗口点不动。
+    pub fn enabled(self) -> bool {
+        unsafe { IsWindowEnabled(self.0) }.as_bool()
+    }
+
     pub fn exists(self) -> bool {
         unsafe { IsWindow(Some(self.0)) }.as_bool()
     }
@@ -386,6 +391,23 @@ pub fn click(to: Window, x: i32, y: i32, button: Button) -> Done {
     Ok(())
 }
 
+/// 按住左键从一点拖到另一点。拖的途中系统会在指针下放一张影子，所以只在起点核对窗口。
+pub fn drag(to: Window, from: (i32, i32), end: (i32, i32)) -> Done {
+    move_mouse(to, from.0, from.1)?;
+    let button = |flags| {
+        let sent = send(&[mouse_event(0, 0, 0, flags)]) == 1;
+        pause(80);
+        sent.then_some(())
+            .ok_or_else(|| "无法输入：系统没有收下鼠标".to_owned())
+    };
+    button(MOUSEEVENTF_LEFTDOWN)?;
+    for step in 1..=10 {
+        let part = |a: i32, b: i32| a + (b - a) * step / 10;
+        point_at(part(from.0, end.0), part(from.1, end.1));
+    }
+    button(MOUSEEVENTF_LEFTUP)
+}
+
 pub fn wheel(to: Window, x: i32, y: i32, notches: i32) -> Done {
     move_mouse(to, x, y)?;
     send(&[mouse_event(0, 0, notches * 120, MOUSEEVENTF_WHEEL)]);
@@ -403,12 +425,16 @@ fn move_mouse(to: Window, x: i32, y: i32) -> Done {
             there.title()
         ));
     }
+    point_at(x, y);
+    Ok(())
+}
+
+fn point_at(x: i32, y: i32) {
     let (width, height) = screen();
     let scale = |at: i32, full: i32| ((at * 65536 + full / 2) / full).clamp(0, 65535);
     let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
     send(&[mouse_event(scale(x, width), scale(y, height), 0, flags)]);
     pause(30);
-    Ok(())
 }
 
 fn mouse_event(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {

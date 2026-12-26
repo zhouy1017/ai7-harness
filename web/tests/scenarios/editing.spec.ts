@@ -268,27 +268,46 @@ test("存一版，改了再比较，恢复过去，又返回来", async ({ app }
 
 test("定下的标题进目录，点了跳过去，跟着改动和撤销走", async ({ app }) => {
   const outline = () => app.page.getByRole("navigation", { name: "目录" });
-  /** 目录里是这些，库里带层级的也是这些。 */
+  const headings = () =>
+    stored(
+      app,
+      "SELECT text, level FROM paragraphs WHERE level > 0 ORDER BY place",
+    ).map(({ text, level }) => `${level} ${text}`);
+  /** 目录里是这些标题，各是几级；库里带层级的也是这些。 */
   const lists = async (expected: string[]) => {
     await expect
-      .poll(() => outline().locator("button > span").allTextContents())
+      .poll(() =>
+        outline()
+          .locator("button")
+          .evaluateAll((all) =>
+            all.map(
+              (one) =>
+                `${(one as HTMLElement).dataset.level} ${one.firstElementChild?.textContent}`,
+            ),
+          ),
+      )
       .toEqual(expected);
-    const headings =
-      "SELECT text FROM paragraphs WHERE level > 0 ORDER BY place";
-    expect(stored(app, headings).map(({ text }) => text)).toEqual(expected);
+    expect(headings()).toEqual(expected);
   };
   const level = async (index: number, value: string) => {
     await toEnd(app.page, index);
     await app.page.getByLabel("标题层级").selectOption(value);
   };
+  // 导入时认出来的十二章都是一级标题，最后两章是范爱农和后记。
+  const imported = headings();
+  expect(imported).toHaveLength(12);
+  const before = imported.slice(0, 10);
+  const last = imported[11]!;
+  // 藤野先生里的一段，本来不是标题。
+  const near = original.indexOf("十月十二日。");
   const far = original.indexOf("范爱农");
-  expect(far).toBeGreaterThan(200);
+  expect(near).toBeGreaterThan(200);
 
   await button(app.page, "目录").click();
-  await expect(outline()).toContainText("还没有章，也没有标题");
-  await level(1, "1");
+  await lists(imported);
+  await level(near, "3");
   await level(far, "2");
-  await lists([original[1]!, "范爱农"]);
+  await lists([...before, "3 十月十二日。", "2 范爱农", last]);
   await toEnd(app.page, 1);
   await expect(lines(app.page).nth(far)).not.toBeInViewport();
   await button(app.page, /^范爱农/).click();
@@ -296,15 +315,15 @@ test("定下的标题进目录，点了跳过去，跟着改动和撤销走", as
 
   await toEnd(app.page, far);
   await app.page.keyboard.type("（改过）");
-  await lists([original[1]!, "范爱农（改过）"]);
+  await lists([...before, "3 十月十二日。", "2 范爱农（改过）", last]);
   await button(app.page, "撤销").click();
-  await lists([original[1]!, "范爱农"]);
+  await lists([...before, "3 十月十二日。", "2 范爱农", last]);
   await button(app.page, "撤销").click();
-  await lists([original[1]!]);
+  await lists([...before, "3 十月十二日。", "1 范爱农", last]);
 
   await app.restart(SAMPLE);
   // 上一次开着的话，这次打开就已经开着了，再点反而关上。
   const side = button(app.page, "目录");
   if ((await side.getAttribute("aria-pressed")) !== "true") await side.click();
-  await lists([original[1]!]);
+  await lists([...before, "3 十月十二日。", "1 范爱农", last]);
 });

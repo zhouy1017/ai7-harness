@@ -10,11 +10,16 @@ mod app;
 mod bench;
 mod desk;
 mod edit;
+mod files;
 mod ime;
 #[cfg(windows)]
 mod install;
+mod interrupt;
 mod layout;
 mod library;
+mod long;
+#[cfg(target_os = "macos")]
+mod mac_own;
 #[cfg(target_os = "macos")]
 mod official;
 #[cfg(target_os = "macos")]
@@ -69,7 +74,11 @@ fn run(group: &str, bench: &mut bench::Bench) {
         "locked" => edit::locked(bench),
         "restarted" => edit::after_restart(bench),
         "edit" => edit::run(bench),
+        "files" => files::run(bench),
         "ime" => ime::run(bench),
+        "ime-long" => ime::run_long(bench),
+        "interrupt" => interrupt::run(bench),
+        "long" => long::run(bench),
         "install" => install::run(bench),
         "offline" => install::offline(bench),
         "no-runtime" => install::no_runtime(bench),
@@ -96,7 +105,12 @@ fn run(group: &str, bench: &mut bench::Bench) {
         "locked" => edit::locked(bench),
         "restarted" => edit::after_restart(bench),
         "edit" => edit::run(bench),
+        "files" => files::run(bench),
         "ime" => ime::run(bench),
+        "ime-long" => ime::run_long(bench),
+        "interrupt" => interrupt::run(bench),
+        "long" => long::run(bench),
+        "mac-own" => mac_own::run(bench),
         "layout" => layout::run(bench),
         "system" => system::run(bench),
         "trouble" => trouble::run(bench),

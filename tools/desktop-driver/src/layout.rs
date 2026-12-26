@@ -302,7 +302,7 @@ fn roll(app: &App, page: &mut Page) -> Done<String> {
     page.string("ai7Measure.summary()")
 }
 
-const MEASURE: &str = r"(() => {
+pub const MEASURE: &str = r"(() => {
   let taken = [];
   let frames = false;
   window.addEventListener('input', (event) => {
@@ -316,6 +316,10 @@ const MEASURE: &str = r"(() => {
   }, true);
   window.ai7Measure = {
     start() { taken = []; frames = false; },
+    p95() {
+      const sorted = taken.toSorted((a, b) => a - b);
+      return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? null;
+    },
     frames() {
       const list = taken = []; frames = true;
       let last;
