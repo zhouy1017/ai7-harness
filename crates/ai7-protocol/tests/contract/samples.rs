@@ -297,6 +297,17 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
             }),
         ),
         (
+            "request_export_preview",
+            request(Call::Act {
+                op: ActOp::ExportPreview(PreviewExport {
+                    manuscript: id(2),
+                    version: Some(id(11)),
+                    options: ExportOptions::CLEAN,
+                }),
+                known: None,
+            }),
+        ),
+        (
             "request_export",
             request(Call::Act {
                 op: ActOp::ExportWord(ExportWord {
@@ -305,6 +316,8 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
                     version: None,
                     to: id(14),
                     options: ExportOptions::default(),
+                    seen: "a1b2c3".into(),
+                    utc_offset: 28_800,
                 }),
                 known: None,
             }),
@@ -432,6 +445,7 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                     service_version: "0.9.0".into(),
                     library_format: 5,
                     data: DataState::Preparing,
+                    unlisted: None,
                     operations: vec![
                         OperationReport {
                             operation: operation.clone(),
@@ -453,6 +467,22 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
             }),
         ),
         (
+            "response_restore_only",
+            response(Outcome::Read {
+                data: ReadData::SystemStatus(SystemStatus {
+                    service_version: "0.9.0".into(),
+                    library_format: 5,
+                    data: DataState::RestoreOnly,
+                    unlisted: Some(UnlistedBooks {
+                        count: 2,
+                        folder: "本机数据".into(),
+                    }),
+                    operations: vec![],
+                }),
+                version: DataVersion(1),
+            }),
+        ),
+        (
             "response_books",
             response(Outcome::Read {
                 data: ReadData::Books(Page {
@@ -471,6 +501,7 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                         editors: vec![],
                         characters: Some(120_000),
                         paragraphs: None,
+                        round: Some(2),
                         touched_at: 1_766_620_800,
                     }],
                     unreadable: vec![],
@@ -569,6 +600,13 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                             Anchor {
                                 at: 2,
                                 what: Anchored::Note { note: id(28) },
+                            },
+                            Anchor {
+                                at: 2,
+                                what: Anchored::Hidden {
+                                    end: 4,
+                                    why: HiddenWhy::SameColour,
+                                },
                             },
                             Anchor {
                                 at: 4,
@@ -769,6 +807,45 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
             }),
         ),
         (
+            "response_export_preview",
+            response(Outcome::Done {
+                data: ActData::ExportPreview(ExportPreview {
+                    number: "a1b2c3".into(),
+                    suggestions: 3,
+                    comments: 1,
+                    notes: 0,
+                    edits: 2,
+                    unplaced: 1,
+                    items: vec![],
+                    left_out: vec![LeftOutMark {
+                        mark: id(21),
+                        paragraph: id(3),
+                        kind: MarkKind::Suggestion,
+                        quote: "秋夜".into(),
+                        why: LeftOutWhy::NoPlace,
+                    }],
+                    lost: vec![LostComment {
+                        author: "作者".into(),
+                        body: "这一句还要改".into(),
+                    }],
+                }),
+            }),
+        ),
+        (
+            "response_export_blocked",
+            failed(ErrorKind::ExportFailed(ExportFailed::Imported(BlockedAt {
+                paragraph: None,
+                mark: Some(id(21)),
+            }))),
+        ),
+        (
+            "response_export_disk_full",
+            failed(ErrorKind::ExportFailed(ExportFailed::DiskFull {
+                free_mb: None,
+                needed_mb: 3,
+            })),
+        ),
+        (
             "response_credential_deleted",
             response(Outcome::Done {
                 data: ActData::CredentialDelete,
@@ -821,6 +898,10 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
         (
             "response_storage_failed",
             failed(ErrorKind::StorageFailed(StorageFailed::NothingWritten)),
+        ),
+        (
+            "response_library_in_use",
+            failed(ErrorKind::StorageFailed(StorageFailed::InUse)),
         ),
         (
             "response_disk_low",

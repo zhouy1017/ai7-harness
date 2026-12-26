@@ -9,6 +9,7 @@ use ai7_tests as _;
 
 pub mod books;
 pub mod edit;
+pub mod exports;
 pub mod paragraphs;
 pub mod record;
 pub mod returned;

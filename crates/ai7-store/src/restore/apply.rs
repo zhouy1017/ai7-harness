@@ -79,7 +79,7 @@ fn copy_database(from: &Path, to: &Path, on: &mut On<'_>, step: Step) -> Result<
         match backup.step(COPY_PAGES).map_err(unreadable)? {
             StepResult::Done => break,
             StepResult::More => report(on, step)?,
-            _ => return Err(files::failed(io::ErrorKind::ResourceBusy.into())),
+            _ => return Err(files::package_failed(io::ErrorKind::ResourceBusy.into())),
         }
     }
     drop(backup);
@@ -105,7 +105,7 @@ pub(super) fn view(
         return Ok(path);
     }
     let folder = package.folder.join("view");
-    fs::create_dir_all(&folder).map_err(files::failed)?;
+    fs::create_dir_all(&folder).map_err(files::package_failed)?;
     let copy = folder.join(path.file_name().expect("库文件有名字"));
     let go: &mut On<'_> = &mut |_| ControlFlow::Continue(());
     let _ = fs::remove_file(&copy);
@@ -179,7 +179,7 @@ impl<'a> Staging<'a> {
         if broken && !whole {
             return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
         }
-        keep_replaced(dir, None).map_err(files::failed)?;
+        keep_replaced(dir, None).map_err(files::package_failed)?;
         let books: Vec<_> = book_files(&data.join("books"))?.collect();
         let here: u64 = std::iter::once(dir.library())
             .chain(books.iter().map(|(path, _)| path.clone()))
@@ -196,11 +196,11 @@ impl<'a> Staging<'a> {
         let incoming = dir.incoming();
         match fs::remove_dir_all(&incoming) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(files::failed(error));
+                return Err(files::package_failed(error));
             }
-            _ => fs::create_dir_all(incoming.join("books")).map_err(files::failed)?,
+            _ => fs::create_dir_all(incoming.join("books")).map_err(files::package_failed)?,
         }
-        let kept = new_kept_folder(&data).map_err(files::failed)?;
+        let kept = new_kept_folder(&data).map_err(files::package_failed)?;
         let mut staging = Self {
             shelf,
             data,
@@ -286,7 +286,7 @@ impl<'a> Staging<'a> {
                     if fs::metadata(&log).is_ok_and(|log| log.len() > 0) {
                         return Err(error);
                     }
-                    fs::copy(&path, &to).map_err(files::failed)?;
+                    fs::copy(&path, &to).map_err(files::package_failed)?;
                     broken.insert(book);
                 }
                 Err(error) => return Err(error),
@@ -303,7 +303,7 @@ impl<'a> Staging<'a> {
         on: &mut On<'_>,
     ) -> Result<(), ServiceError> {
         let to = self.book(book);
-        files::remove(&to).map_err(files::failed)?;
+        files::remove(&to).map_err(files::package_failed)?;
         let step = Step::Preparing { done: 0, total: 1 };
         copy_database(&package.book(book), &to, on, step)
     }
@@ -512,8 +512,8 @@ fn keep_legacy(shelf: &Shelf, package: &Package) -> Result<(), ServiceError> {
         let from = package.files().join(&entry.path);
         let mut to = data.join(&entry.path);
         if to.exists() {
-            if files::hash(&to).map_err(files::failed)?
-                == files::hash(&from).map_err(files::failed)?
+            if files::hash(&to).map_err(files::package_failed)?
+                == files::hash(&from).map_err(files::package_failed)?
             {
                 continue;
             }
@@ -521,12 +521,12 @@ fn keep_legacy(shelf: &Shelf, package: &Package) -> Result<(), ServiceError> {
             name.push(format!(".from-backup-{}", package.manifest.created_at));
             to = name.into();
         }
-        fs::create_dir_all(to.parent().expect("在 legacy 里面")).map_err(files::failed)?;
+        fs::create_dir_all(to.parent().expect("在 legacy 里面")).map_err(files::package_failed)?;
         let mut temporary = to.clone().into_os_string();
         temporary.push(".new");
         let temporary = PathBuf::from(temporary);
-        files::copy_checked(&from, &temporary).map_err(files::failed)?;
-        files::put_in_place(&temporary, &to).map_err(files::failed)?;
+        files::copy_checked(&from, &temporary).map_err(files::package_failed)?;
+        files::put_in_place(&temporary, &to).map_err(files::package_failed)?;
     }
     Ok(())
 }
@@ -851,8 +851,8 @@ impl Package {
         let [keep_ours, keep_theirs] = diff.to_keep(book, chosen);
         let before = self.folder.join("before.sqlite");
         if keep_ours {
-            files::remove(&before).map_err(files::failed)?;
-            fs::copy(path, &before).map_err(files::failed)?;
+            files::remove(&before).map_err(files::package_failed)?;
+            fs::copy(path, &before).map_err(files::package_failed)?;
         }
         let changed = merge::apply_book(path, &theirs, book, diff, chosen)?;
         // 合完再存，包里带来的版本里已经有一样的就不用存了。

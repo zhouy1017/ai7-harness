@@ -10,7 +10,6 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use ai7_manuscript::edit::{self, Edited};
 use ai7_protocol::{
     error::ServiceError,
     ids::{BookId, ManuscriptId, RequestId, ServiceEpoch, WriteId},
@@ -19,19 +18,21 @@ use ai7_protocol::{
     write::{Interruption, WriteProgress, interrupted_write},
 };
 use ai7_store::{
-    queue::{DataDir, Request, Write},
+    queue::{DataDir, Request, Store, Write},
     runs::{self, Detail, LastRun},
 };
 use tokio::sync::{oneshot, watch};
 
 use crate::{
-    act::not_implemented,
     activity::{AGAIN, Stop},
-    books::Books,
+    books::{Books, Using},
     events::Events,
+    library,
     log::{self, Entry},
+    manuscript, marks,
     startup::{self, Opened},
     trial::Trial,
+    versions,
 };
 
 pub(crate) struct Setup {
@@ -163,7 +164,11 @@ fn work(setup: Setup, queue: &mpsc::Receiver<Order>) {
             .clone()
             .and_then(|()| home_of(&books, &mut homes, &job.op));
         match home {
-            Ok(book) => submit(&books, book, job, &events, &trial),
+            Ok(Home::Library) => {
+                let library = books.shelf.library();
+                put(library, None, job, events.clone(), trial.clone());
+            }
+            Ok(Home::Book(book)) => submit(&books, book, job, &events, &trial),
             Err(error) => refuse(&job, &events, &error),
         }
     };
@@ -183,30 +188,60 @@ fn work(setup: Setup, queue: &mpsc::Receiver<Order>) {
     }
 }
 
-/// 这次写入归哪本书的库。
+/// 写到哪个库。
+enum Home {
+    /// 本社库：书目、人物。
+    Library,
+    Book(BookId),
+}
+
+/// 这次写入归哪个库。
 fn home_of(
     books: &Books,
     homes: &mut HashMap<ManuscriptId, BookId>,
     op: &WriteOp,
-) -> Result<BookId, ServiceError> {
-    // 只写下做好了的。书目和人物那几种写的是本社库，做的时候这里要分两种去处。
-    let WriteOp::CommitEdit(edit) = op else {
-        return Err(not_implemented());
+) -> Result<Home, ServiceError> {
+    let manuscript = match op {
+        WriteOp::ChangeBook(_) | WriteOp::RenamePerson(_) | WriteOp::ShelveBook(_) => {
+            return Ok(Home::Library);
+        }
+        WriteOp::CommitEdit(asked) => asked.manuscript,
+        WriteOp::Undo(asked) => asked.manuscript,
+        WriteOp::ReplaceAll(asked) => asked.manuscript,
+        WriteOp::SaveVersion(asked) => asked.manuscript,
+        WriteOp::RestoreVersion(asked) => asked.manuscript,
+        WriteOp::ReturnFromRestore(asked) => asked.manuscript,
+        WriteOp::RemoveRound(asked) => asked.manuscript,
+        WriteOp::AddMarks(asked) => asked.manuscript,
+        WriteOp::ChangeMarks(asked) => asked.manuscript,
     };
-    if let Some(book) = homes.get(&edit.manuscript) {
-        return Ok(*book);
+    if let Some(book) = homes.get(&manuscript) {
+        return Ok(Home::Book(*book));
     }
-    let book = ai7_manuscript::books::find(&*books.shelf.library().read()?, edit.manuscript)?;
-    homes.insert(edit.manuscript, book);
-    Ok(book)
+    let book = ai7_manuscript::books::find(&*books.shelf.library().read()?, manuscript)?;
+    homes.insert(manuscript, book);
+    Ok(Home::Book(book))
 }
 
-/// 改完稿件，在同一次写入里让标记跟着走，再把两样一起记进操作日志。
-///
-/// 凡是动了正文的写操作，最后都走这里：正文、标记和日志要么都写下，要么都不写。
-fn with_marks(write: &mut Write<'_>, edited: &Edited) -> Result<(), ServiceError> {
-    let moved = ai7_marks::follow(write, edited)?;
-    edit::log(write, edited, &moved)
+/// 每一种写由谁写。都在一次写入里，报错就一点也不留下。
+fn change(write: &mut Write<'_>, op: &WriteOp, trial: &Trial) -> Result<(), ServiceError> {
+    match op {
+        WriteOp::ChangeBook(asked) => library::change_book(write, asked),
+        WriteOp::RenamePerson(asked) => library::rename_person(write, asked),
+        WriteOp::ShelveBook(asked) => library::shelve(write, asked),
+        WriteOp::CommitEdit(asked) => {
+            trial.before_edit(asked);
+            manuscript::commit_edit(write, asked)
+        }
+        WriteOp::Undo(asked) => manuscript::undo(write, asked),
+        WriteOp::ReplaceAll(asked) => manuscript::replace_all(write, asked),
+        WriteOp::SaveVersion(asked) => versions::save(write, asked),
+        WriteOp::RestoreVersion(asked) => versions::restore(write, asked),
+        WriteOp::ReturnFromRestore(asked) => versions::return_back(write, asked),
+        WriteOp::RemoveRound(asked) => versions::remove_round(write, asked),
+        WriteOp::AddMarks(asked) => marks::add(write, asked),
+        WriteOp::ChangeMarks(asked) => marks::change(write, asked),
+    }
 }
 
 fn refuse(job: &Job, events: &Events, error: &ServiceError) {
@@ -223,31 +258,29 @@ fn submit(books: &Arc<Books>, book: BookId, job: Job, events: &Arc<Events>, tria
             Err(error) => return refuse(&job, &events, &error),
         };
         using.visit();
-        let Job {
-            request,
-            write_id,
-            op,
-            claim,
-            queued,
-        } = job;
-        let _ = queued.send(());
-        using.store().write(Request {
-            write_id,
-            op: &op.clone(),
-            claim: Box::new(move || claim.take()),
-            change: Box::new(move |write| match &op {
-                WriteOp::CommitEdit(edit) => {
-                    trial.before_edit(edit);
-                    let edited = edit::commit_edit(write, edit)?;
-                    with_marks(write, &edited)
-                }
-                _ => Err(not_implemented()),
-            }),
-            done: Box::new(move |done| {
-                events.answer_write(request, done);
-                // 写稳了才算用完。
-                drop(using);
-            }),
-        });
+        let store = using.store();
+        put(&store, Some(using), job, events, trial);
+    });
+}
+
+/// 交给这个库的写线程，写好了由它回话。`using` 是正在用的那本书，写稳了才算用完。
+fn put(store: &Store, using: Option<Using>, job: Job, events: Arc<Events>, trial: Arc<Trial>) {
+    let Job {
+        request,
+        write_id,
+        op,
+        claim,
+        queued,
+    } = job;
+    let _ = queued.send(());
+    store.write(Request {
+        write_id,
+        op: &op.clone(),
+        claim: Box::new(move || claim.take()),
+        change: Box::new(move |write| change(write, &op, &trial)),
+        done: Box::new(move |done| {
+            events.answer_write(request, done);
+            drop(using);
+        }),
     });
 }

@@ -6,7 +6,7 @@ import type { VersionId } from "./VersionId";
 /**
  * 导出以前看一眼会带多少、哪些做不到原样。
  */
-export type ReadExportPreview = { manuscript: ManuscriptId, 
+export type PreviewExport = { manuscript: ManuscriptId, 
 /**
  * 哪一版。空的是现在的稿件。
  */

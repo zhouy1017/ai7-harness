@@ -2,7 +2,7 @@
 //!
 //! 送不成的留在书库里，下次离开这本书、关闭或者开机时再送。都只记日志，不耽误别的。
 
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 
 use ai7_manuscript::tally;
 use ai7_protocol::{
@@ -55,12 +55,9 @@ pub(crate) fn deliver_waiting(books: &Arc<Books>, unclean: &[BookId]) {
         Err(error) => return log::write(&Entry::NotCounted(None, &error)),
     };
     for book in waiting {
-        let (tell, told) = mpsc::channel();
-        books.with(book, move |using| {
-            let _ = tell.send(using);
-        });
-        let using = told.recv().expect("开得成开不成都会说");
-        let done = using.and_then(|using| settle(books.shelf.library(), &using.store(), book));
+        let done = books
+            .wait(book)
+            .and_then(|using| settle(books.shelf.library(), &using.store(), book));
         if let Err(error) = done {
             log::write(&Entry::NotCounted(Some(book), &error));
         }

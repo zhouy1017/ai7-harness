@@ -11,7 +11,8 @@ use ai7_protocol::{
     error::{ErrorKind, ServiceError, StorageFailed},
     ops::{library::ReadBooks, manuscript::CommitEdit},
 };
-use ai7_store::{queue::Reader, shelf::Shelf, unreadable};
+use ai7_store::{shelf::Shelf, unreadable};
+use rusqlite::Connection;
 
 #[derive(Debug, Clone, Default)]
 pub struct Trial {
@@ -50,12 +51,12 @@ impl Trial {
 
     pub(crate) fn before_list(
         &self,
-        reader: &Reader<'_>,
+        library: &Connection,
         stopped: impl Fn() -> bool,
     ) -> Result<(), ServiceError> {
         let (began, slow) = (Instant::now(), self.slow_list.unwrap_or_default());
         while began.elapsed() < slow && !stopped() {
-            reader
+            library
                 .query_row(
                     "WITH RECURSIVE n (x) AS (VALUES (1) UNION ALL SELECT x + 1 FROM n LIMIT 100000)
                      SELECT max(x) FROM n",

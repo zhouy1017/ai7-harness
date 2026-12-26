@@ -9,4 +9,13 @@ export type ExportWord = {
 /**
  * 发起方定的号，导出账里用它。
  */
-export: ExportId, manuscript: ManuscriptId, version: VersionId | null, to: FileToken, options: ExportOptions, };
+export: ExportId, manuscript: ManuscriptId, version: VersionId | null, to: FileToken, options: ExportOptions, 
+/**
+ * 编辑看过的那份预览的导出号。做出来的和它不同，就是这期间又改过，不写文件，
+ * 报 `EXPORT_FAILED` 的 `changed`，请编辑重看一遍。
+ */
+seen: string, 
+/**
+ * 编辑所在的地方比世界时早几秒，国内是 28800。写进文件的时间照它算。
+ */
+utc_offset: number, };

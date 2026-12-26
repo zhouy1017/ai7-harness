@@ -233,7 +233,10 @@ pub fn write(
     };
     refuse_data_files(&data, folder)?;
 
-    let staging = Scratch::folder(data.join(STAGING_DIR))?;
+    let staging = data.join(STAGING_DIR);
+    let longest = format!("books/{}.sqlite-journal", BookId::random());
+    files::check_length(&staging.join(longest))?;
+    let staging = Scratch::folder(staging)?;
     let part = Scratch::file(part_of(to)?)?;
     let staged = staging::take(shelf, &data, scope, &staging.path, folder, on)?;
     if if_damaged == IfDamaged::Stop && !staged.missing.is_empty() {
@@ -243,16 +246,16 @@ pub fn write(
     staged.note_in_sources(shelf)?;
     // 这一步以后只剩换名，取消不再理会。
     let _ = on(Step::Noted);
-    files::put_in_place(&part.path, to).map_err(files::failed)?;
+    files::put_in_place(&part.path, to).map_err(files::place_failed)?;
     Ok(Outcome::Written(manifest))
 }
 
 /// 不许把包写到数据目录里别处，免得盖掉正在用的库。`backups/` 可以。
 fn refuse_data_files(data: &Path, folder: &Path) -> Result<(), ServiceError> {
-    let data = fs::canonicalize(data).map_err(files::failed)?;
-    let folder = fs::canonicalize(folder).map_err(files::failed)?;
+    let data = fs::canonicalize(data).map_err(files::package_failed)?;
+    let folder = fs::canonicalize(folder).map_err(files::place_failed)?;
     if folder.starts_with(&data) && !folder.starts_with(data.join("backups")) {
-        return Err(files::failed(io::ErrorKind::InvalidInput.into()));
+        return Err(files::package_failed(io::ErrorKind::InvalidInput.into()));
     }
     Ok(())
 }
@@ -260,7 +263,7 @@ fn refuse_data_files(data: &Path, folder: &Path) -> Result<(), ServiceError> {
 fn part_of(to: &Path) -> Result<PathBuf, ServiceError> {
     let mut name = to
         .file_name()
-        .ok_or_else(|| files::failed(io::ErrorKind::InvalidInput.into()))?
+        .ok_or_else(|| files::package_failed(io::ErrorKind::InvalidInput.into()))?
         .to_owned();
     name.push(".part");
     Ok(to.with_file_name(name))
@@ -272,17 +275,19 @@ struct Scratch {
 }
 
 impl Scratch {
+    /// 在编辑选的地方。
     fn file(path: PathBuf) -> Result<Self, ServiceError> {
-        files::remove(&path).map_err(files::failed)?;
+        files::remove(&path).map_err(files::place_failed)?;
         Ok(Self { path })
     }
 
+    /// 在数据目录里。
     fn folder(path: PathBuf) -> Result<Self, ServiceError> {
         match fs::remove_dir_all(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => fs::create_dir(&path),
         }
-        .map_err(files::failed)?;
+        .map_err(files::package_failed)?;
         Ok(Self { path })
     }
 }

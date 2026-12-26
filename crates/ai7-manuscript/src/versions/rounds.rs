@@ -4,7 +4,10 @@ use ai7_protocol::{
     error::ServiceError,
     ids::{ManuscriptId, ParagraphId, RoundId, SourceId, VersionId},
     message::{Area, DataVersion},
-    ops::versions::{self as listed, ReadRounds},
+    ops::{
+        import::RevisionChoice,
+        versions::{self as listed, ReadRounds},
+    },
 };
 use ai7_store::{
     digest::Hash,
@@ -19,7 +22,7 @@ use serde_json::{Map, Value};
 use super::{Content, VersionInfo, VersionKind, store};
 use crate::{
     books::book_of,
-    record::{self, Cursor, FETCH, Page, expect, json, known_format, refused},
+    record::{self, Cursor, FETCH, Page, corrupt, expect, json, known_format, name, refused},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -43,10 +46,31 @@ pub struct Source {
     pub converted: Option<Hash>,
     /// 当时的文件名，不含所在目录。
     pub name: String,
-    /// 怎么来的：什么格式、哪个程序转换的、带修订的稿件按哪种读法。
+    /// 怎么来的：什么格式、哪个程序转换的。带修订的稿件按哪种读法也在这里，
+    /// 只用 [`Source::set_revisions`] 写、[`Source::revisions`] 读。
     pub detail: Map<String, Value>,
     /// 哪一版读文件的程序读出来的（`ai7_docx::model::PARSER`）。旧库带来的是空的。
     pub parser: Option<u32>,
+}
+
+/// 修订的读法在 [`Source::detail`] 里叫这个名字。
+const REVISIONS: &str = "revisions";
+
+impl Source {
+    /// 记下导入时编辑选的：修订并入正文，还是转成修改建议和批注。原件里没有修订的也记。
+    pub fn set_revisions(&mut self, choice: RevisionChoice) {
+        self.detail.insert(REVISIONS.into(), name(&choice).into());
+    }
+
+    /// 导入时编辑选的是哪一种，导出照它重读原件。旧库带来的没有记过，是空的；认不得的报错，不猜：
+    /// 并入正文的当成转过标记的，作者的批注会被当成编辑删掉了。
+    pub fn revisions(&self) -> Result<Option<RevisionChoice>, ServiceError> {
+        let choice = self.detail.get(REVISIONS).cloned();
+        choice
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| corrupt())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

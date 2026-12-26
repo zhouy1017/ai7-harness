@@ -44,6 +44,9 @@ pub enum OperationKind {
     /// 把确认过的导入写进书库。写成以前可以取消，什么也不留下。
     #[serde(rename = "import.confirm")]
     ImportConfirm,
+    /// 导出以前照样做一遍，看会带多少、哪些带不出去。可以取消，不写文件。
+    #[serde(rename = "export.preview")]
+    ExportPreview,
     /// 导出 Word。可以取消，不留下写了一半的文件。
     #[serde(rename = "export.word")]
     ExportWord,
@@ -73,6 +76,7 @@ impl OperationKind {
             Self::LegacyImport => "legacy.import",
             Self::ImportOpen => "import.open",
             Self::ImportConfirm => "import.confirm",
+            Self::ExportPreview => "export.preview",
             Self::ExportWord => "export.word",
             Self::BackupOpen => "backup.open",
             Self::BackupRestore => "backup.restore",

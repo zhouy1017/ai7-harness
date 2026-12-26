@@ -66,6 +66,24 @@ fn old_titles_get_their_place_and_new_ones_keep_it() {
     assert_eq!(one::<i64>(&library, steps), 1);
 }
 
+/// 升级上来的书没有数过第几稿，是空的，不编一个数。它不是书目的内容，记下时书目不算改过。
+#[test]
+fn an_upgraded_book_has_no_round_until_it_is_counted() {
+    let library = upgraded(
+        &OLD_LIBRARY,
+        &LIBRARY,
+        "INSERT INTO books (id, manuscript, title, state, characters, paragraphs, counted_at)
+             VALUES ('甲', '1', '呐喊', 'ready', 9, 2, 1)",
+    );
+    let round = "SELECT round FROM books";
+    assert_eq!(one::<Option<u32>>(&library, round), None);
+    let known = "SELECT hex(rev) || characters FROM books";
+    let before: String = one(&library, known);
+    library.execute_batch("UPDATE books SET round = 2").unwrap();
+    assert_eq!(one::<Option<u32>>(&library, round), Some(2));
+    assert_eq!(one::<String>(&library, known), before);
+}
+
 #[test]
 fn a_renamed_person_is_found_under_the_old_name() {
     let library = open(&ai7_tests::new_data_dir(), &LIBRARY);

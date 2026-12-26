@@ -21,6 +21,8 @@ pub mod shelf;
 pub mod switch;
 pub mod title;
 
+pub use files::free_mb;
+
 /// 读不出来。技术细节只有数据库的错误码：错误说明里可能引用稿件文字。
 pub fn unreadable(error: rusqlite::Error) -> ServiceError {
     with_code(StorageFailed::Unreadable, &error)

@@ -26,20 +26,27 @@ impl Files {
         self.0.lock().unwrap().insert(token, (path.into(), access));
     }
 
+    /// 这个令牌是哪个文件。不认得的、选来读却要写的，都当作没有这个文件。
+    pub(crate) fn find(
+        &self,
+        token: FileToken,
+        access: FileAccess,
+    ) -> Result<PathBuf, ServiceError> {
+        let granted = self.0.lock().unwrap().get(&token).cloned();
+        granted
+            .filter(|(_, granted)| *granted == access)
+            .map(|(path, _)| path)
+            .ok_or(ErrorKind::NotFound(NotFound::File).into())
+    }
+
     /// 用这个文件办一件事。办成了令牌就作废；没办成的留着，比如导出时文件正被 Word 开着，关掉可以再来。
-    ///
-    /// 不认得的、选来读却要写的，都当作没有这个文件。
     pub(crate) fn with<T>(
         &self,
         token: FileToken,
         access: FileAccess,
         work: impl FnOnce(&Path) -> Result<T, ServiceError>,
     ) -> Result<T, ServiceError> {
-        let granted = self.0.lock().unwrap().get(&token).cloned();
-        let (path, _) = granted
-            .filter(|(_, granted)| *granted == access)
-            .ok_or(ErrorKind::NotFound(NotFound::File))?;
-        let done = work(&path)?;
+        let done = work(&self.find(token, access)?)?;
         self.0.lock().unwrap().remove(&token);
         Ok(done)
     }

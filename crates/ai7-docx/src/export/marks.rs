@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use ai7_protocol::{
     ids::MarkId,
     ops::{
-        import::RevisionChoice,
+        import::{HiddenWhy, RevisionChoice},
         manuscript::Anchored,
         marks::{MarkKind, MarkSource, MarkState, ModelTier},
     },
@@ -243,6 +243,15 @@ fn export_number(request: &Request<'_>) -> String {
                 Anchored::Note { note } => ("note", note.to_string()),
                 Anchored::Image { source, original } => ("image", format!("{original} {source}")),
                 Anchored::Field { end } => ("field", end.to_string()),
+                Anchored::Hidden { end, why } => {
+                    let why = match why {
+                        HiddenWhy::Hidden => "hidden",
+                        HiddenWhy::SameColour => "same colour",
+                        HiddenWhy::TooSmall => "too small",
+                        HiddenWhy::ZeroWidth => "zero width",
+                    };
+                    ("hidden", format!("{end} {why}"))
+                }
                 Anchored::BookmarkStart { source } => ("bookmark start", source.clone()),
                 Anchored::BookmarkEnd { source } => ("bookmark end", source.clone()),
                 Anchored::CommentStart { source } => ("comment start", source.clone()),

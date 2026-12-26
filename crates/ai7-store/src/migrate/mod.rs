@@ -45,6 +45,7 @@ pub const LIBRARY: Format = Format {
     migrations: migrations! {
         "0001_common" "0002_library" "0003_rules" "0004_legacy" "0005_runs"
         "0011_titles_and_names" "0016_history_cleanup" "0018_library_filters"
+        "0019_book_rounds"
     },
 };
 

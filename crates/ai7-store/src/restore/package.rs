@@ -7,7 +7,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{ErrorKind, PackageRefused, ServiceError, StorageFailed},
+    error::{ErrorKind, ServiceError, StorageFailed},
     ids::{BookId, PackageId},
 };
 use rusqlite::{Connection, OpenFlags};
@@ -20,9 +20,6 @@ use crate::{
     shelf::Shelf,
     title,
 };
-
-/// Windows 上路径超过这么长，有些读写办不成。
-const PATH_LIMIT: usize = 250;
 
 /// 打开着的一个备份包。丢掉它就清掉解出来的临时文件。
 pub struct Package {
@@ -51,13 +48,13 @@ impl Package {
         // 先看是不是备份包，不是的话什么也不用建。
         let manifest = backup::read_manifest(file).map_err(bad_package)?;
         let packages = data.join("packages");
-        fs::create_dir_all(&packages).map_err(files::failed)?;
+        fs::create_dir_all(&packages).map_err(files::package_failed)?;
         let folder = packages.join(id.to_string());
         match fs::remove_dir_all(&folder) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(files::failed(error));
+                return Err(files::package_failed(error));
             }
-            _ => fs::create_dir(&folder).map_err(files::failed)?,
+            _ => fs::create_dir(&folder).map_err(files::package_failed)?,
         }
         let mut package = Self {
             id,
@@ -257,9 +254,7 @@ pub(super) fn damaged(what: &str) -> ServiceError {
 
 fn check_path(path: &Path) -> Result<(), ServiceError> {
     // 换下来的那一份放得更深一些。
-    let longest = path.as_os_str().len() + "/backups/before-0000000000-1/files".len();
-    if cfg!(windows) && longest > PATH_LIMIT {
-        return Err(ErrorKind::PackageRefused(PackageRefused::PathTooLong).into());
-    }
-    Ok(())
+    let mut longest = path.as_os_str().to_owned();
+    longest.push("/backups/before-0000000000-1/files");
+    files::check_length(Path::new(&longest))
 }

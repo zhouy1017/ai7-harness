@@ -1,10 +1,11 @@
-//! 办事：系统保险箱、备份包、导入旧库。
+//! 办事：系统保险箱、建书、导入导出、备份包、导入旧库。
 //!
-//! 保险箱的动作很短，当场办。长的各开一条线程，不挡读写，用“操作”报进度，做完才回话。
-//! 取消请求和取消操作都叫得停；关闭时照样叫停，停稳了才关库。
+//! 保险箱的动作很短，当场办。别的短的放到一边办完就回话。长的各开一条线程，不挡读写，用“操作”
+//! 报进度，做完才回话。取消请求和取消操作都叫得停；关闭时照样叫停，停稳了才关库。
 
 use std::{
     future::Future,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,16 +22,22 @@ use ai7_protocol::{
     operation::{OperationKind, Progress},
     ops::{ActData, ActOp, credential::SetCredential},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::spawn_blocking,
+};
 
 use crate::{
     activity::{Stop, Stopper},
     backup,
     books::Books,
     events::{Events, Running},
+    export,
     files::Files,
-    legacy,
+    import::{self, Imports},
+    legacy, library,
     machine::{Machine, vault_failed},
+    packages::{self, Packages},
     reads::{Ready, opened},
     trial::Trial,
 };
@@ -42,6 +49,8 @@ pub(crate) struct Acts {
     pub trial: Arc<Trial>,
     pub machine: Arc<Machine>,
     pub files: Arc<Files>,
+    pub imports: Arc<Imports>,
+    pub packages: Arc<Packages>,
     /// 没有别的用处，只为关闭时知道事情办完了没有。
     pub busy: mpsc::Sender<()>,
 }
@@ -95,7 +104,8 @@ impl Job {
 }
 
 impl Acts {
-    pub(crate) async fn run(self, id: RequestId, op: ActOp, stop: Stop) {
+    /// 每一件事由谁办。域里的函数只管办，找文件、开库、报进度、叫停和回话都在这个文件里。
+    pub(crate) async fn run(self, id: RequestId, op: ActOp, mut stop: Stop) {
         let done = match op {
             ActOp::CredentialWrite(SetCredential { account, secret }) => {
                 let (account, secret) = (account.to_string(), Secret::new(secret.0));
@@ -141,24 +151,137 @@ impl Acts {
                 let work = move |job: &mut Job| legacy::import(job, &request);
                 return self.long(id, stop, kind, work).await;
             }
-            // 令牌先认一遍：选文件这一段路，不等功能做好就能走通。
-            ActOp::ImportOpen(request) => self.not_ready(request.file, FileAccess::Read),
-            ActOp::ExportWord(request) => self.not_ready(request.to, FileAccess::Write),
-            ActOp::BackupOpen(request) => self.not_ready(request.file, FileAccess::Read),
-            ActOp::CreateBook(_)
-            | ActOp::ImportAdjust(_)
-            | ActOp::ImportConfirm(_)
-            | ActOp::ImportClose(_)
-            | ActOp::BackupRestore(_)
-            | ActOp::BackupClose(_)
-            | ActOp::MergeOpen(_)
-            | ActOp::MergeApply(_) => Err(not_implemented()),
+            ActOp::CreateBook(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let work = move || library::create(&books, &request).map(|()| ActData::CreateBook);
+                return self.short(id, work).await;
+            }
+
+            ActOp::ImportOpen(request) => {
+                let (imports, file) = (self.imports.clone(), request.file);
+                let work = move |job: &mut Job, file: &Path| {
+                    import::open(job, &imports, &request, file).map(ActData::ImportOpen)
+                };
+                let (kind, access) = (OperationKind::ImportOpen, FileAccess::Read);
+                return self.long_with(id, stop, kind, (file, access), work).await;
+            }
+            ActOp::ImportAdjust(request) => {
+                let imports = self.imports.clone();
+                let work = move || import::adjust(&imports, &request).map(ActData::ImportAdjust);
+                return self.short(id, work).await;
+            }
+            ActOp::ImportConfirm(request) => {
+                let imports = self.imports.clone();
+                let work = move |job: &mut Job| {
+                    import::confirm(job, &imports, &request).map(ActData::ImportConfirm)
+                };
+                let kind = OperationKind::ImportConfirm;
+                return self.long(id, stop, kind, work).await;
+            }
+            ActOp::ImportClose(request) => {
+                let imports = self.imports.clone();
+                let work = move || import::close(&imports, &request).map(|()| ActData::ImportClose);
+                return self.short(id, work).await;
+            }
+
+            ActOp::ExportPreview(request) => {
+                let work =
+                    move |job: &mut Job| export::preview(job, &request).map(ActData::ExportPreview);
+                let kind = OperationKind::ExportPreview;
+                return self.long(id, stop, kind, work).await;
+            }
+            ActOp::ExportWord(request) => {
+                let to = request.to;
+                let work = move |job: &mut Job, to: &Path| {
+                    export::word(job, &request, to).map(ActData::ExportWord)
+                };
+                let (kind, access) = (OperationKind::ExportWord, FileAccess::Write);
+                return self.long_with(id, stop, kind, (to, access), work).await;
+            }
+
+            ActOp::BackupOpen(request) => {
+                let (packages, file) = (self.packages.clone(), request.file);
+                let work = move |job: &mut Job, file: &Path| {
+                    packages::open(job, &packages, &request, file).map(ActData::BackupOpen)
+                };
+                let (kind, access) = (OperationKind::BackupOpen, FileAccess::Read);
+                return self.long_with(id, stop, kind, (file, access), work).await;
+            }
+            ActOp::BackupRestore(request) => {
+                let packages = self.packages.clone();
+                let work = move |job: &mut Job| {
+                    packages::restore(job, &packages, &request).map(ActData::BackupRestore)
+                };
+                let kind = OperationKind::BackupRestore;
+                return self.long(id, stop, kind, work).await;
+            }
+            ActOp::BackupClose(request) => {
+                let packages = self.packages.clone();
+                let work =
+                    move || packages::close(&packages, &request).map(|()| ActData::BackupClose);
+                return self.short(id, work).await;
+            }
+            ActOp::MergeOpen(request) => {
+                let packages = self.packages.clone();
+                let work = move |job: &mut Job| {
+                    packages::open_merge(job, &packages, &request).map(ActData::MergeOpen)
+                };
+                let kind = OperationKind::MergeOpen;
+                return self.long(id, stop, kind, work).await;
+            }
+            ActOp::MergeApply(request) => {
+                let packages = self.packages.clone();
+                let work = move |job: &mut Job| {
+                    packages::apply_merge(job, &packages, &request).map(ActData::MergeApply)
+                };
+                let kind = OperationKind::MergeApply;
+                return self.long(id, stop, kind, work).await;
+            }
         };
         self.answer(id, done);
     }
 
-    fn not_ready(&self, file: FileToken, access: FileAccess) -> Result<ActData, ServiceError> {
-        self.files.with(file, access, |_| Err(not_implemented()))
+    /// 等本社库开好。等的时候叫得停。
+    async fn books(&self, stop: &mut Stop) -> Result<Arc<Books>, ServiceError> {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => Err(cancelled()),
+            books = opened(self.ready.clone()) => books,
+        }
+    }
+
+    /// 一会儿就办完的：不报进度，开了头就办到底。
+    async fn short(
+        self,
+        id: RequestId,
+        work: impl FnOnce() -> Result<ActData, ServiceError> + Send + 'static,
+    ) {
+        let busy = self.busy.clone();
+        let done = spawn_blocking(move || {
+            let _busy = busy;
+            work()
+        });
+        self.answer(id, done.await.expect("办事的线程出了未处理的错误"));
+    }
+
+    /// 要用编辑选好的一个文件的长操作。不认得的令牌当场就说，不等库打开。
+    async fn long_with(
+        self,
+        id: RequestId,
+        stop: Stop,
+        kind: OperationKind,
+        (file, access): (FileToken, FileAccess),
+        work: impl FnOnce(&mut Job, &Path) -> Result<ActData, ServiceError> + Send + 'static,
+    ) {
+        if let Err(error) = self.files.find(file, access) {
+            return self.answer(id, Err(error));
+        }
+        let files = self.files.clone();
+        let work = move |job: &mut Job| files.with(file, access, |path| work(job, path));
+        self.long(id, stop, kind, work).await
     }
 
     async fn long(
@@ -168,12 +291,7 @@ impl Acts {
         kind: OperationKind,
         work: impl FnOnce(&mut Job) -> Result<ActData, ServiceError> + Send + 'static,
     ) {
-        let books = tokio::select! {
-            biased;
-            _ = stop.cancelled() => return self.answer(id, Err(cancelled())),
-            books = opened(self.ready.clone()) => books,
-        };
-        let books = match books {
+        let books = match self.books(&mut stop).await {
             Ok(books) => books,
             Err(error) => return self.answer(id, Err(error)),
         };
@@ -242,7 +360,7 @@ async fn change(
     }
 }
 
-/// 还没有做的操作，当场就答，不等库打开。
+/// 还没有做的操作。
 pub(crate) fn not_implemented() -> ServiceError {
     ErrorKind::NotImplemented(NotImplemented::Stub).into()
 }

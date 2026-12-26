@@ -1,6 +1,6 @@
 //! 每个服务进程怎么开始、怎么结束的，记在本社库。没有稿件文字：操作只留名字，像文字的一律不收。
 
-use ai7_protocol::{error::ServiceError, handshake::LastExit, ids::ServiceEpoch};
+use ai7_protocol::{error::ServiceError, exit, handshake::LastExit, ids::ServiceEpoch};
 use rusqlite::params;
 use serde::Serialize;
 
@@ -16,6 +16,13 @@ pub struct LastRun {
     /// 什么时候没的，Unix 秒。运行了多久由它和开始的时间算。
     pub ended_at: Option<i64>,
     pub detail: Detail,
+}
+
+impl LastRun {
+    /// 换了库、请壳重新启动的。各个库都关好了才走，不是出了事。
+    pub fn asked_to_restart(&self) -> bool {
+        !self.exit.unresponsive && self.exit.code == Some(exit::RESTART)
+    }
 }
 
 impl From<LastExit> for LastRun {
@@ -70,14 +77,15 @@ pub fn begin(
     epoch: ServiceEpoch,
     last: Option<&LastRun>,
 ) -> Result<(), ServiceError> {
-    if let Some(LastRun {
-        exit,
-        ended_at,
-        detail,
-    }) = last
-    {
+    if let Some(last) = last {
+        let LastRun {
+            exit,
+            ended_at,
+            detail,
+        } = last;
         let ending = match exit.code {
             _ if exit.unresponsive => "unresponsive",
+            _ if last.asked_to_restart() => "restart",
             Some(PANIC_EXIT_CODE) => "unhandled_error",
             // 没有退出码，是被系统结束的。
             None => "killed",

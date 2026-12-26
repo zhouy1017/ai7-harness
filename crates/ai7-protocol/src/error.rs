@@ -6,7 +6,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::message::{Area, DataVersion};
+use crate::{
+    ids::{MarkId, ParagraphId},
+    message::{Area, DataVersion},
+};
 
 /// 错误码和原因。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -135,6 +138,8 @@ reasons! {
         Unplaced,
         /// 只有修改建议才有改成什么，也只有它能接受。
         NotASuggestion,
+        /// 换上去的文字里有原件里看不见的字，接受以后会变成看得见的。
+        HiddenText,
     }
     RuleInvalid {
         /// 本书的规则在书库，本社和书系的在本社库。
@@ -169,6 +174,8 @@ reasons! {
         OutsideContent,
         /// 旧版 .doc 里的写法转换不了。
         OldFormat,
+        /// 选来装它的那本空书已经有内容了。文件没有毛病，要换的是书。
+        BookNotEmpty,
     }
     ExportFailed {
         /// 选的地方不让写。
@@ -176,11 +183,41 @@ reasons! {
         /// 文件正被别的软件打开。
         FileInUse,
         PathTooLong,
-        DiskFull { free_mb: u32, needed_mb: u32 },
+        /// `free_mb` 量不出来就是空的，不写成 0。
+        DiskFull { free_mb: Option<u32>, needed_mb: u32 },
         /// 写好以后核对，和稿件对不上，没有交出去。
         CheckFailed,
         /// 导入时存的 Word 原件不在或者坏了。
         OriginalMissing,
+        /// 这本书不是从 Word 导进来的，本来就没有原件可以照着写。
+        NoOriginal,
+        /// 原件还在，但这一稿是旧版软件带过来的，或者是用以前的读法读进来的，照原件写不回去。
+        /// 再导一次、换个地方、从备份恢复都没有用。
+        OldReading,
+        /// 看过预览以后稿件或者标记又变了，没有写文件。
+        Changed,
+        // 下面十种，是稿件里有一处写不回 Word：再导一次还是这样，编辑得先改那一处。
+        // 每种什么意思，见 `ai7_docx::export::BlockedWhy`。
+        /// 表格里的段改过、删过、挪过。
+        Table(BlockedAt),
+        /// 这一段里有 Word 存不下的控制字符。
+        Character(BlockedAt),
+        /// 这一段上的标记、回复或者署名里，有 Word 存不下的控制字符。
+        MarkCharacter(BlockedAt),
+        /// 这一段里有一处注号、图片或公式，原件里没有这一个。
+        Stranger(BlockedAt),
+        /// 改了的地方和图或注号是一个整体，拆不开。
+        Mixed(BlockedAt),
+        /// 新加的注文，原件里没有这种注。
+        Nowhere(BlockedAt),
+        /// 写出来核对，这一段和稿件对不上。
+        Text(BlockedAt),
+        /// 写出来核对，这一段上的批注没落在该在的字上。
+        Comments(BlockedAt),
+        /// 写出来核对，全部拒绝修订以后回不到原件。
+        Original(BlockedAt),
+        /// 这一段上作者的批注或建议，和原件里的对不上号。
+        Imported(BlockedAt),
     }
     PackageRefused {
         /// 包里只有一本书，不能拿来换掉整个书库。
@@ -189,7 +226,10 @@ reasons! {
         NoBooks,
         /// 还有几处冲突没有选。
         Undecided { conflicts: u32 },
+        /// 写备份时编辑选的地方，文件名连同所在的文件夹太长。
         PathTooLong,
+        /// 软件自己放数据的文件夹太深，备份、恢复、合并用的临时文件放不下。换包、换地方存都没有用。
+        DataFolderTooDeep,
     }
     WriteIdReused {
         DifferentParams,
@@ -230,6 +270,8 @@ reasons! {
         Damaged,
         /// 备份包损坏、打不开，或者根本不是备份包。
         PackageDamaged,
+        /// 总库正被别的程序占着。文件是好的，等它放开就行，不能引着编辑去恢复。
+        InUse,
     }
     OutcomeUnknown {
         /// 写入已经交出去，没等到回执。
@@ -263,6 +305,15 @@ reasons! {
         /// 里面没有路径和稿件文字。
         Stopped { code: String, why: String, next: String },
     }
+}
+
+/// 稿件里的哪一处写不回 Word。错误会进日志，所以只有号，没有那一处的字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BlockedAt {
+    /// 那一段已经不在稿件里的，是它前面最近的一段；一段也没有就是空的。
+    pub paragraph: Option<ParagraphId>,
+    /// 毛病在哪一条标记。`paragraph` 空着时靠它去找。
+    pub mark: Option<MarkId>,
 }
 
 /// 位置为什么不能用。与 `ai7_text::PositionError` 的错误码一一对应。
@@ -306,6 +357,8 @@ pub enum NextStep {
     ChooseAnotherFile,
     /// 换个地方存。
     ChooseAnotherPlace,
+    /// 换一本书。
+    ChooseAnotherBook,
 }
 
 /// 错误影响的范围。
@@ -357,17 +410,30 @@ impl From<ErrorKind> for ServiceError {
                 (N::RefreshCompare, false, S::Window)
             }
             K::NotFound(_) => (N::Dismiss, false, S::Window),
+            K::MarkRefused(MarkRefused::HiddenText) => (N::Dismiss, false, S::Request),
             K::MarkRefused(_) => (N::RefreshCompare, false, S::Request),
             K::RuleInvalid(_) => (N::Dismiss, false, S::Request),
             K::UndoRefused(_) => (N::Dismiss, false, S::Request),
             K::VersionRefused(_) => (N::Dismiss, false, S::Request),
+            K::ImportRefused(ImportRefused::BookNotEmpty) => {
+                (N::ChooseAnotherBook, false, S::Request)
+            }
             K::ImportRefused(_) => (N::ChooseAnotherFile, false, S::Request),
             K::ExportFailed(ExportFailed::FileInUse) => (N::Retry, true, S::Request),
-            K::ExportFailed(ExportFailed::CheckFailed | ExportFailed::OriginalMissing) => {
-                (N::Dismiss, false, S::Request)
+            K::ExportFailed(ExportFailed::Changed) => (N::RefreshCompare, false, S::Request),
+            K::ExportFailed(
+                ExportFailed::CannotWrite
+                | ExportFailed::PathTooLong
+                | ExportFailed::DiskFull { .. },
+            ) => (N::ChooseAnotherPlace, false, S::Request),
+            // 换个地方存也没有用，要先改稿件，或者先把原件找回来。
+            K::ExportFailed(_) => (N::Dismiss, false, S::Request),
+            K::PackageRefused(
+                PackageRefused::Undecided { .. } | PackageRefused::DataFolderTooDeep,
+            ) => (N::Dismiss, false, S::Request),
+            K::PackageRefused(PackageRefused::PathTooLong) => {
+                (N::ChooseAnotherPlace, false, S::Request)
             }
-            K::ExportFailed(_) => (N::ChooseAnotherPlace, false, S::Request),
-            K::PackageRefused(PackageRefused::Undecided { .. }) => (N::Dismiss, false, S::Request),
             K::PackageRefused(_) => (N::ChooseAnotherPackage, false, S::Request),
             K::WriteIdReused(_) => (N::RefreshCompare, false, S::Request),
             K::Cancelled(_) => (N::Retry, true, S::Request),

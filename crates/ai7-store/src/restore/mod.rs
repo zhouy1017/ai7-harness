@@ -166,11 +166,11 @@ pub fn tidy(dir: &DataDir) -> Result<(), ServiceError> {
         // 换到一半的，[`DataDir::lock`] 会接着换完；换完以前什么也不能动。
         return Ok(());
     }
-    keep_replaced(dir, None).map_err(files::failed)?;
+    keep_replaced(dir, None).map_err(files::package_failed)?;
     for scrap in ["packages", "incoming", "restore-work"] {
         match fs::remove_dir_all(data.join(scrap)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(files::failed(error));
+                return Err(files::package_failed(error));
             }
             _ => {}
         }
@@ -349,9 +349,9 @@ fn book_files(
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries
             .collect::<io::Result<Vec<_>>>()
-            .map_err(files::failed)?,
+            .map_err(files::package_failed)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(files::failed(error)),
+        Err(error) => return Err(files::package_failed(error)),
     };
     Ok(entries.into_iter().filter_map(|entry| {
         let path = entry.path();

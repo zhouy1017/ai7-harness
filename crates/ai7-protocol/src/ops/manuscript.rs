@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::import::HiddenWhy;
 use crate::{
     ids::{BookId, ChapterId, IntentId, ManuscriptId, ParagraphId, SourceId, WriteId},
     message::DataVersion,
@@ -104,6 +105,12 @@ pub enum Anchored {
     /// 域，如页码、目录。`end` 以前是它显示的文字。
     Field {
         end: u32,
+    },
+    /// 原件里看不见的字，到 `end` 以前。字在 `text` 里，编辑也能改；稿面上要标出来。
+    /// 位置怎么跟着编辑走，和 [`Field`](Self::Field) 一样。
+    Hidden {
+        end: u32,
+        why: HiddenWhy,
     },
     /// 书签从这里开始、到这里结束，可以跨段。
     BookmarkStart {

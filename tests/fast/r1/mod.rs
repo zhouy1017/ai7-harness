@@ -4,7 +4,7 @@
 
 mod backup;
 mod chain;
-mod client;
+pub mod client;
 mod credential;
 mod legacy;
 mod refresh;
@@ -19,7 +19,7 @@ fn cancelled() -> ServiceError {
 }
 
 /// 做一个旧格式的本社库：打开它要换格式，占着写锁就能让服务停在“正在准备”。
-fn old_format(dir: &Path) {
+pub fn old_format(dir: &Path) {
     const OLD: Format = Format {
         migrations: &[LIBRARY.migrations[0], LIBRARY.migrations[1]],
         ..LIBRARY

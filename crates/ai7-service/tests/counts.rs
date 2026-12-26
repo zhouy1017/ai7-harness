@@ -6,7 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ai7_manuscript::books;
+use ai7_manuscript::{
+    books,
+    versions::{
+        Content,
+        rounds::{self, NewRound, RoundInfo},
+    },
+};
 use ai7_protocol::{
     PROTOCOL_VERSION,
     frame::{FrameDecoder, encode},
@@ -18,7 +24,7 @@ use ai7_protocol::{
 use ai7_service::{Options, Stopped, serve};
 use ai7_store::{
     not_written,
-    queue::{DataDir, Target},
+    queue::{DataDir, Target, version},
     shelf::Shelf,
 };
 use rusqlite::Connection;
@@ -68,6 +74,44 @@ fn counted(path: &Path, book: Book) -> (i64, i64, i64) {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap()
+}
+
+/// 书目上写的是第几稿。没有数过的、没有稿次的都是空的。
+fn listed_round(path: &Path, book: Book) -> Option<u32> {
+    let shelf = open(path);
+    let library = shelf.library().read().unwrap();
+    books::get(&library, book.id).unwrap().summary.round
+}
+
+/// 收下一稿：只记稿次，正文一个字不动。
+fn receive(path: &Path, book: Book) {
+    let shelf = open(path);
+    let store = shelf.book(book.id);
+    store
+        .run(move |write| {
+            let info = RoundInfo {
+                id: RoundId::random(),
+                name: None,
+                source: None,
+                version: VersionId::random(),
+                report: Default::default(),
+            };
+            let new = NewRound {
+                manuscript: book.manuscript,
+                base: version(write, None, Area::Versions)?,
+                info,
+                number: None,
+                content: Content::Current {
+                    text: version(write, None, Area::Text)?,
+                },
+                received_at: None,
+                origins: Vec::new(),
+            };
+            rounds::add(write, &new)
+        })
+        .unwrap();
+    drop(store);
+    shelf.close(|_| Ok(())).unwrap();
 }
 
 async fn until(done: impl Fn() -> bool) {
@@ -287,6 +331,64 @@ async fn what_was_left_undelivered_is_sent_at_the_next_start() {
     client.insert(snow, "大").await;
     assert_eq!(client.paragraphs(snow).await.0[0].text, "大雪");
     client.close().await;
+}
+
+/// 书目上的稿次：建书、升级上来的都是空的，不编数；正文没有动、只多了一稿，离开时也送过去。
+#[tokio::test]
+async fn the_catalog_learns_which_round_a_book_is_at() {
+    let (path, all) = made(&["秋夜", "雪"]);
+    let (autumn, snow) = (all[0], all[1]);
+    assert_eq!(listed_round(&path, autumn), None);
+    for round in [1, 2] {
+        receive(&path, autumn);
+        let mut client = Client::open(&path, NEVER).await;
+        client.paragraphs(autumn).await;
+        client.close().await;
+        assert_eq!(listed_round(&path, autumn), Some(round));
+    }
+    // 字数还是那一版的，没有乱写。
+    let (characters, text, _) = counted(&path, autumn);
+    assert_eq!((characters, text), (2, 1));
+
+    // 没有稿次的，数过也是空的；数过了就不再数。
+    for _ in 0..2 {
+        let mut client = Client::open(&path, NEVER).await;
+        client.paragraphs(snow).await;
+        client.close().await;
+    }
+    assert_eq!(listed_round(&path, snow), None);
+    let events: i64 = Connection::open(path.join("library.sqlite"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM applied_events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(events, 2);
+}
+
+/// 换版本以前记下、还没送的那一件，没有稿次这一项：照样送得成，别的几项都在。
+#[tokio::test]
+async fn an_undelivered_count_from_before_rounds_still_arrives() {
+    let (path, all) = made(&["秋夜"]);
+    let book = all[0];
+    let shelf = open(&path);
+    let store = shelf.book(book.id);
+    store
+        .run(move |write| {
+            let old = serde_json::json!({
+                "book": book.id, "characters": 9, "paragraphs": 3, "text": 1, "at": 5000,
+            });
+            write
+                .post(Target::Library, ai7_manuscript::tally::COUNTED, &old)
+                .map(drop)
+        })
+        .unwrap();
+    drop(store);
+    shelf.close(|_| Ok(())).unwrap();
+    drop(shelf);
+    let mut client = Client::open(&path, NEVER).await;
+    client.paragraphs(book).await;
+    client.close().await;
+    assert_eq!(counted(&path, book).0, 9);
+    assert_eq!(listed_round(&path, book), None);
 }
 
 /// 按最近处理排：刚打开的在前，离开时的更新不会把刚离开的那一本顶到前面。

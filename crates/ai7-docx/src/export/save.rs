@@ -86,8 +86,8 @@ fn explain(error: &io::Error, to: &Path, size: usize) -> Failed {
     use io::ErrorKind as Kind;
     let why = match error.kind() {
         Kind::StorageFull | Kind::QuotaExceeded => ExportFailed::DiskFull {
-            // 剩多少这里查不到，服务要显示的话自己查。
-            free_mb: 0,
+            // 这里不量还剩多少。
+            free_mb: None,
             needed_mb: u32::try_from(size.div_ceil(1 << 20)).unwrap_or(u32::MAX),
         },
         Kind::InvalidFilename => ExportFailed::PathTooLong,

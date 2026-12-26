@@ -76,6 +76,8 @@ pub struct BookSummary {
     /// 正文的字数和段数。空的是还没数过。
     pub characters: Option<u32>,
     pub paragraphs: Option<u32>,
+    /// 现在是第几稿，和字数一起数。空的是还没数过，或者没有收过稿。
+    pub round: Option<u32>,
     /// 最近处理时间，Unix 秒。
     pub touched_at: i64,
 }
@@ -143,7 +145,7 @@ pub struct BookCredits {
     pub editors: String,
 }
 
-/// 新建一本还没有稿件内容的书。编号由发起方定，同一个号再来一次不会多建一本。
+/// 新建一本还没有稿件内容的书。编号由发起方定，同一个号再来一次不会多建一本，书目和人照后来的改好。
 /// 建书动两个库和文件，不是一次写入，所以是办事。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]

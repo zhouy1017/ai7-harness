@@ -55,7 +55,6 @@ const AREAS: Record<
   "import.issues": undefined,
   "import.text": undefined,
   "import.receipt": ["versions"],
-  "export.preview": undefined,
   "merge.books": undefined,
   "merge.conflicts": undefined,
   "credential.status": undefined,

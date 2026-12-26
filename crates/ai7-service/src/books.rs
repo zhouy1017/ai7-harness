@@ -8,7 +8,7 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
     mem,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -33,6 +33,8 @@ use crate::{
 
 pub(crate) struct Books {
     pub shelf: Shelf,
+    /// 建书一次只建一本：同一本来了两次，后一次要看得到前一次建好的。
+    pub creating: Mutex<()>,
     events: Arc<Events>,
     state: Mutex<State>,
     /// 有一本开好了，或者关好了。
@@ -100,6 +102,7 @@ impl Books {
     pub(crate) fn new(shelf: Shelf, events: Arc<Events>) -> Self {
         Self {
             shelf,
+            creating: Mutex::default(),
             events,
             state: Mutex::default(),
             settled: Condvar::new(),
@@ -157,6 +160,26 @@ impl Books {
         told.await.expect("开得成开不成都会说")
     }
 
+    /// 同上，占着这个线程等。写线程和异步线程里不能叫。
+    pub(crate) fn wait(self: &Arc<Self>, book: BookId) -> Result<Using, ServiceError> {
+        let (tell, told) = mpsc::channel();
+        self.with(book, move |using| {
+            let _ = tell.send(using);
+        });
+        told.recv().expect("开得成开不成都会说")
+    }
+
+    /// 书目变了，通知界面去读新的。
+    pub(crate) fn catalog_changed(&self) -> Result<(), ServiceError> {
+        let version = version(&*self.shelf.library().read()?, None, Area::Catalog)?;
+        self.events.data_changed(PartitionVersion {
+            book: None,
+            area: Area::Catalog,
+            version,
+        });
+        Ok(())
+    }
+
     /// 编辑在用这本书。刚换过来的，记下时间，并更新刚离开的那一本的字数。
     fn visit(self: &Arc<Self>, book: BookId) {
         let mut state = self.state.lock().unwrap();
@@ -188,19 +211,15 @@ impl Books {
     /// 更新书目上的字数，变了就通知。这本书要开着。
     fn count(&self, book: BookId) {
         let library = self.shelf.library();
-        let changed = counts::settle(library, &self.shelf.book(book), book).and_then(|changed| {
-            changed
-                .then(|| version(&*library.read()?, None, Area::Catalog))
-                .transpose()
+        let counted = counts::settle(library, &self.shelf.book(book), book);
+        let told = counted.and_then(|changed| {
+            if changed {
+                self.catalog_changed()?;
+            }
+            Ok(())
         });
-        match changed {
-            Ok(Some(version)) => self.events.data_changed(PartitionVersion {
-                book: None,
-                area: Area::Catalog,
-                version,
-            }),
-            Ok(None) => {}
-            Err(error) => log::write(&Line::NotCounted(Some(book), &error)),
+        if let Err(error) = told {
+            log::write(&Line::NotCounted(Some(book), &error));
         }
     }
 

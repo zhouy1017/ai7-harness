@@ -2,15 +2,14 @@
 
 use std::sync::{Arc, Mutex};
 
+use ai7_manuscript::books;
 use ai7_protocol::{
     error::ServiceError,
+    ids::{BookId, ManuscriptId},
     message::{DataVersion, Outcome},
     ops::{
         ReadData, ReadOp,
         credential::{CredentialAccount, CredentialStatus},
-        legacy::FindLegacy,
-        library::ReadBooks,
-        manuscript::ReadParagraphs,
         system::{DataState, SystemStatus},
     },
     write::{WriteProgress, interrupted_write},
@@ -19,6 +18,7 @@ use ai7_store::{
     migrate::LIBRARY,
     queue::{InterruptHandle, Reader},
 };
+use rusqlite::Connection;
 use tokio::{
     sync::{mpsc, watch},
     task::spawn_blocking,
@@ -26,13 +26,16 @@ use tokio::{
 };
 
 use crate::{
-    act::not_implemented,
     activity::{AGAIN, Stop},
     books::{Books, Using},
     events::Events,
-    legacy,
+    import::{self, Imports},
+    legacy, library,
     machine::{Machine, credential_status, recorded},
+    manuscript, marks,
+    packages::{self, Packages},
     trial::Trial,
+    versions,
 };
 
 /// 本社库打开了没有：还没有结果、开好了、打不开。
@@ -52,15 +55,113 @@ pub(crate) struct Reads {
     pub events: Arc<Events>,
     pub trial: Arc<Trial>,
     pub machine: Arc<Machine>,
+    pub imports: Arc<Imports>,
+    pub packages: Arc<Packages>,
     /// 没有别的用处，只为关闭时知道还有没有正在读的。
     pub busy: mpsc::Sender<()>,
 }
 
-/// 找到了要读的库，还没有读。
-enum Found {
-    Books(Arc<Books>, ReadBooks),
-    Paragraphs(Using, ReadParagraphs),
-    OldLibrary(Arc<Books>, FindLegacy),
+/// 读到的东西，和它的版本号。
+pub(crate) type Found<T> = Result<(T, DataVersion), ServiceError>;
+
+/// 找好了地方，就差读了。
+type Read = Box<dyn FnOnce() -> Found<ReadData> + Send>;
+/// 要先有 `T` 才能读。
+type ReadWith<T> = Box<dyn FnOnce(&T) -> Found<ReadData> + Send>;
+
+/// 一个读要去哪里读，到了那里怎么读。
+enum Plan {
+    /// 不在库里，在服务自己手上。不等库打开。
+    Here(Read),
+    Library(ReadWith<Reading>),
+    Book(Which, ReadWith<InBook>),
+}
+
+enum Which {
+    /// 编辑正在用的那本书。
+    Of(ManuscriptId),
+    /// 只是看一眼，不算在用。
+    Glance(BookId),
+}
+
+/// 读的时候手里有的。
+pub(crate) struct Reading {
+    pub books: Arc<Books>,
+    pub machine: Arc<Machine>,
+    pub trial: Arc<Trial>,
+    pub query: Arc<Query>,
+}
+
+impl Reading {
+    /// 在本社库上查。取消和超时都打断得了。
+    pub(crate) fn library<T>(
+        &self,
+        read: impl FnOnce(&mut Connection) -> Result<T, ServiceError>,
+    ) -> Result<T, ServiceError> {
+        self.query
+            .on(self.books.shelf.library().read()?, |library| read(library))
+    }
+}
+
+/// 读一本书的时候手里有的。这本书已经开好了。
+pub(crate) struct InBook {
+    pub reading: Reading,
+    using: Using,
+}
+
+impl InBook {
+    /// 在这本书自己的库上查。取消和超时都打断得了。
+    pub(crate) fn read<T>(
+        &self,
+        read: impl FnOnce(&mut Connection) -> Result<T, ServiceError>,
+    ) -> Result<T, ServiceError> {
+        self.reading
+            .query
+            .on(self.using.store().read()?, |book| read(book))
+    }
+}
+
+/// 名字是协议里的那一种，内容是读到的。
+fn named<T>(name: fn(T) -> ReadData, found: Found<T>) -> Found<ReadData> {
+    found.map(|(data, version)| (name(data), version))
+}
+
+fn here<S: Send + Sync + 'static, A: Send + 'static, T: 'static>(
+    held: &Arc<S>,
+    asked: A,
+    read: fn(&S, &A) -> Found<T>,
+    name: fn(T) -> ReadData,
+) -> Plan {
+    let held = held.clone();
+    Plan::Here(Box::new(move || named(name, read(&held, &asked))))
+}
+
+fn library<A: Send + 'static, T: 'static>(
+    asked: A,
+    read: fn(&Reading, &A) -> Found<T>,
+    name: fn(T) -> ReadData,
+) -> Plan {
+    Plan::Library(Box::new(move |reading| named(name, read(reading, &asked))))
+}
+
+fn book<A: Send + 'static, T: 'static>(
+    manuscript: ManuscriptId,
+    asked: A,
+    read: fn(&InBook, &A) -> Found<T>,
+    name: fn(T) -> ReadData,
+) -> Plan {
+    let read = move |book: &InBook| named(name, read(book, &asked));
+    Plan::Book(Which::Of(manuscript), Box::new(read))
+}
+
+fn glance<A: Send + 'static, T: 'static>(
+    book: BookId,
+    asked: A,
+    read: fn(&InBook, &A) -> Found<T>,
+    name: fn(T) -> ReadData,
+) -> Plan {
+    let read = move |book: &InBook| named(name, read(book, &asked));
+    Plan::Book(Which::Glance(book), Box::new(read))
 }
 
 impl Reads {
@@ -98,21 +199,19 @@ impl Reads {
                 Err(error) => Outcome::Failed { error },
             };
         }
-        let found = tokio::select! {
-            found = self.find(op) => found,
+        let query = Arc::new(Query::default());
+        let ready = tokio::select! {
+            ready = self.find(op, &query) => ready,
             why = stop.cancelled() => return stopped(why),
         };
-        let found = match found {
-            Ok(found) => found,
+        let read = match ready {
+            Ok(read) => read,
             Err(error) => return Outcome::Failed { error },
         };
-
-        let query = Arc::new(Query::default());
-        let running = query.clone();
         let mut read = spawn_blocking(move || {
             // 函数里的都放掉以后才算读完了。
             let _busy = self.busy;
-            read(found, &self.trial, &self.machine, &running)
+            read()
         });
         tokio::select! {
             read = &mut read => match read.expect("读线程出了未处理的错误") {
@@ -144,6 +243,7 @@ impl Reads {
             service_version: env!("CARGO_PKG_VERSION").into(),
             library_format: LIBRARY.latest(),
             data,
+            unlisted: None,
             operations,
         };
         // `data` 只会从“正在准备”变成另外两种之一，长操作的清单每变一次加一，所以只增不减。
@@ -175,94 +275,146 @@ impl Reads {
         opened(self.ready.clone()).await
     }
 
-    async fn find(&self, op: ReadOp) -> Result<Found, ServiceError> {
-        match op {
-            ReadOp::SystemStatus => unreachable!("不经过库"),
-            ReadOp::CredentialStatus(_) => unreachable!("在 `run` 里做完了"),
-            ReadOp::Books(request) => Ok(Found::Books(self.books().await?, request)),
-            ReadOp::LegacyFind(asked) => Ok(Found::OldLibrary(self.books().await?, asked)),
-            ReadOp::Paragraphs(request) => {
-                let books = self.books().await?;
-                let (library, manuscript) = (books.clone(), request.manuscript);
-                let busy = self.busy.clone();
-                let book = spawn_blocking(move || {
-                    let _busy = busy;
-                    ai7_manuscript::books::find(&*library.shelf.library().read()?, manuscript)
-                });
-                let book = book.await.expect("读线程出了未处理的错误")?;
-                let using = books.get(book).await?;
-                using.visit();
-                Ok(Found::Paragraphs(using, request))
+    /// 把要用的库开好，只差读。
+    async fn find(&self, op: ReadOp, query: &Arc<Query>) -> Result<Read, ServiceError> {
+        let reading = async || {
+            Ok::<_, ServiceError>(Reading {
+                books: self.books().await?,
+                machine: self.machine.clone(),
+                trial: self.trial.clone(),
+                query: query.clone(),
+            })
+        };
+        match self.plan(op) {
+            Plan::Here(read) => Ok(read),
+            Plan::Library(read) => {
+                let reading = reading().await?;
+                Ok(Box::new(move || read(&reading)))
             }
-            ReadOp::Book(_)
-            | ReadOp::People(_)
-            | ReadOp::Credits(_)
-            | ReadOp::SeriesList(_)
-            | ReadOp::BookRemoval(_)
-            | ReadOp::TextChanges(_)
-            | ReadOp::Outline(_)
-            | ReadOp::Find(_)
-            | ReadOp::EditHistory(_)
-            | ReadOp::Image(_)
-            | ReadOp::Versions(_)
-            | ReadOp::Rounds(_)
-            | ReadOp::VersionText(_)
-            | ReadOp::CompareVersions(_)
-            | ReadOp::CompareChapter(_)
-            | ReadOp::Restores(_)
-            | ReadOp::RestorePreview(_)
-            | ReadOp::ReturnPreview(_)
-            | ReadOp::RoundRemoval(_)
-            | ReadOp::Marks(_)
-            | ReadOp::NextMark(_)
-            | ReadOp::MarkCounts(_)
-            | ReadOp::MarkDecisions(_)
-            | ReadOp::MarkReplies(_)
-            | ReadOp::ImportChapters(_)
-            | ReadOp::ImportIssues(_)
-            | ReadOp::ImportText(_)
-            | ReadOp::ImportReceipt(_)
-            | ReadOp::ExportPreview(_)
-            | ReadOp::MergeBooks(_)
-            | ReadOp::MergeConflicts(_) => Err(not_implemented()),
+            Plan::Book(which, read) => {
+                let reading = reading().await?;
+                let (books, busy) = (reading.books.clone(), self.busy.clone());
+                let visit = matches!(which, Which::Of(_));
+                // 书目里没有的书不去开它的库，免得开出一个空的来。
+                let listed = spawn_blocking(move || {
+                    let _busy = busy;
+                    let library = books.shelf.library().read()?;
+                    match which {
+                        Which::Of(manuscript) => books::find(&library, manuscript),
+                        Which::Glance(book) => books::get(&library, book).map(|_| book),
+                    }
+                });
+                let book = listed.await.expect("读线程出了未处理的错误")?;
+                let using = reading.books.get(book).await?;
+                if visit {
+                    using.visit();
+                }
+                let book = InBook { reading, using };
+                Ok(Box::new(move || read(&book)))
+            }
         }
     }
-}
 
-fn read(
-    found: Found,
-    trial: &Trial,
-    machine: &Machine,
-    query: &Query,
-) -> Result<(ReadData, DataVersion), ServiceError> {
-    match found {
-        Found::Books(books, request) => {
-            let (page, version) = query.on(books.shelf.library().read()?, |library| {
-                trial.before_list(library, || query.stopped())?;
-                ai7_manuscript::books::page(library, &request)
-            })?;
-            Ok((ReadData::Books(page), version))
-        }
-        Found::Paragraphs(book, request) => {
-            let (page, version) = query.on(book.store().read()?, |book| {
-                ai7_manuscript::books::paragraphs(book, &request)
-            })?;
-            Ok((ReadData::Paragraphs(page), version))
-        }
-        Found::OldLibrary(books, asked) => {
-            let unfinished = query.on(books.shelf.library().read()?, |library| {
-                legacy::unfinished(library)
-            })?;
-            let found = legacy::find(asked.folder.as_deref(), &machine.old_libraries);
-            let data = legacy::found(found, unfinished);
-            Ok((ReadData::LegacyFind(data), DataVersion(0)))
+    /// 每一种读在哪里、由谁读。域里的函数只管读，找库、打断、比版本都在这个文件里。
+    fn plan(&self, op: ReadOp) -> Plan {
+        use ReadData as D;
+        use ReadOp as R;
+        match op {
+            R::SystemStatus | R::CredentialStatus(_) => unreachable!("在 `run` 里做完了"),
+
+            R::Books(asked) => library(asked, library::books, D::Books),
+            R::Book(asked) => library(asked, library::book, D::Book),
+            R::People(asked) => library(asked, library::people, D::People),
+            R::Credits(asked) => library(asked, library::credits, D::Credits),
+            R::SeriesList(asked) => library(asked, library::series, D::SeriesList),
+            R::BookRemoval(asked) => glance(asked.book, asked, library::removal, D::BookRemoval),
+
+            R::Paragraphs(asked) => book(
+                asked.manuscript,
+                asked,
+                manuscript::paragraphs,
+                D::Paragraphs,
+            ),
+            R::TextChanges(asked) => {
+                book(asked.manuscript, asked, manuscript::changes, D::TextChanges)
+            }
+            R::Outline(asked) => book(asked.manuscript, asked, manuscript::outline, D::Outline),
+            R::Find(asked) => book(asked.manuscript, asked, manuscript::find, D::Find),
+            R::EditHistory(asked) => {
+                book(asked.manuscript, asked, manuscript::history, D::EditHistory)
+            }
+            R::Image(asked) => book(asked.manuscript, asked, manuscript::image, D::Image),
+
+            R::Versions(asked) => book(asked.manuscript, asked, versions::list, D::Versions),
+            R::Rounds(asked) => book(asked.manuscript, asked, versions::rounds, D::Rounds),
+            R::VersionText(asked) => book(asked.manuscript, asked, versions::text, D::VersionText),
+            R::CompareVersions(asked) => book(
+                asked.manuscript,
+                asked,
+                versions::compare,
+                D::CompareVersions,
+            ),
+            R::CompareChapter(asked) => book(
+                asked.manuscript,
+                asked,
+                versions::compare_chapter,
+                D::CompareChapter,
+            ),
+            R::Restores(asked) => book(asked.manuscript, asked, versions::restores, D::Restores),
+            R::RestorePreview(asked) => book(
+                asked.manuscript,
+                asked,
+                versions::restore_preview,
+                D::RestorePreview,
+            ),
+            R::ReturnPreview(asked) => book(
+                asked.manuscript,
+                asked,
+                versions::return_preview,
+                D::ReturnPreview,
+            ),
+            R::RoundRemoval(asked) => book(
+                asked.manuscript,
+                asked,
+                versions::round_removal,
+                D::RoundRemoval,
+            ),
+
+            R::Marks(asked) => book(asked.manuscript, asked, marks::page, D::Marks),
+            R::NextMark(asked) => book(asked.manuscript, asked, marks::next, D::NextMark),
+            R::MarkCounts(asked) => book(asked.manuscript, asked, marks::counts, D::MarkCounts),
+            R::MarkDecisions(asked) => {
+                book(asked.manuscript, asked, marks::decisions, D::MarkDecisions)
+            }
+            R::MarkReplies(asked) => book(asked.manuscript, asked, marks::replies, D::MarkReplies),
+
+            R::ImportChapters(asked) => {
+                here(&self.imports, asked, import::chapters, D::ImportChapters)
+            }
+            R::ImportIssues(asked) => here(&self.imports, asked, import::issues, D::ImportIssues),
+            R::ImportText(asked) => here(&self.imports, asked, import::text, D::ImportText),
+            R::ImportReceipt(asked) => {
+                book(asked.manuscript, asked, import::receipt, D::ImportReceipt)
+            }
+
+            R::MergeBooks(asked) => {
+                here(&self.packages, asked, packages::merge_books, D::MergeBooks)
+            }
+            R::MergeConflicts(asked) => here(
+                &self.packages,
+                asked,
+                packages::merge_conflicts,
+                D::MergeConflicts,
+            ),
+
+            R::LegacyFind(asked) => library(asked, legacy::look, D::LegacyFind),
         }
     }
 }
 
 /// 一个正在执行的查询，和打断它的办法。
 #[derive(Default)]
-struct Query(Mutex<Stopping>);
+pub(crate) struct Query(Mutex<Stopping>);
 
 #[derive(Default)]
 struct Stopping {
@@ -287,7 +439,7 @@ impl Query {
         }
     }
 
-    fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         self.0.lock().unwrap().asked
     }
 }

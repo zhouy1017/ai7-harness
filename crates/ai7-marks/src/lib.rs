@@ -10,6 +10,7 @@ pub mod editor;
 pub mod findings;
 mod read;
 pub mod wire;
+mod word;
 mod write;
 
 use ai7_protocol::{
@@ -24,6 +25,7 @@ pub use ai7_protocol::ops::marks::{
     ModelTier as Tier,
 };
 pub use read::{Counts, Filter, before, counts, decisions, get, page, replies};
+pub use word::{Digest, FromWord, Hidden, Imported, ImportedKind, from_word, set_from_word};
 pub use write::{add, bundle, change, clash, follow, put_back, recheck, snapshot};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +185,7 @@ mod tests {
             crate::write::QUERIES,
             crate::editor::QUERIES,
             crate::wire::QUERIES,
+            crate::word::QUERIES,
         ];
         for sql in all.concat() {
             let mut query = reader

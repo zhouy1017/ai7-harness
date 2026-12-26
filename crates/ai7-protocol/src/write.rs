@@ -56,6 +56,7 @@ pub fn interrupted_act(op: &ActOp) -> ServiceError {
         | ActOp::ImportAdjust(_)
         | ActOp::ImportConfirm(_)
         | ActOp::ImportClose(_)
+        | ActOp::ExportPreview(_)
         | ActOp::ExportWord(_)
         | ActOp::BackupWrite(_)
         | ActOp::BackupVerify(_)

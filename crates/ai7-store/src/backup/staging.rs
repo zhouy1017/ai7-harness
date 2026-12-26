@@ -415,7 +415,7 @@ pub(super) fn take(
     files.push(("library.sqlite".to_owned(), staged));
     report(on, Step::Copied { done: 1, total })?;
 
-    fs::create_dir(staging.join("books")).map_err(files::failed)?;
+    fs::create_dir(staging.join("books")).map_err(files::package_failed)?;
     let mut books = Vec::new();
     for (done, (included, book)) in (2..).zip(good) {
         let id = included.id;
@@ -489,12 +489,12 @@ pub(super) fn take(
         } else {
             match files::hash(&path) {
                 Ok(found) if found == hash => {
-                    others += fs::metadata(&path).map_err(files::failed)?.len();
+                    others += fs::metadata(&path).map_err(files::package_failed)?.len();
                     files.push((format!("originals/{name}"), path.clone()));
                     continue;
                 }
                 Ok(_) => Why::DigestMismatch,
-                Err(error) if too_many_open(&error) => return Err(files::failed(error)),
+                Err(error) if too_many_open(&error) => return Err(files::package_failed(error)),
                 Err(_) => Why::Unreadable,
             }
         };
@@ -507,7 +507,7 @@ pub(super) fn take(
 
     if only.is_none() {
         for (name, path) in legacy(data)? {
-            others += fs::metadata(&path).map_err(files::failed)?.len();
+            others += fs::metadata(&path).map_err(files::package_failed)?.len();
             files.push((name, path));
         }
     }
@@ -557,7 +557,7 @@ fn copy(from: &Snapshot, to: &Path, on: &mut On<'_>, progress: Step) -> Result<C
             StepResult::Done => break,
             StepResult::More => report(on, progress)?,
             // 快照上读，临时文件只有我们在写，不该忙。
-            _ => return Err(files::failed(io::ErrorKind::ResourceBusy.into()).into()),
+            _ => return Err(files::package_failed(io::ErrorKind::ResourceBusy.into()).into()),
         }
     }
     drop(backup);
@@ -673,24 +673,24 @@ fn legacy(data: &Path) -> Result<Vec<(String, PathBuf)>, ServiceError> {
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(files::failed(error)),
+            Err(error) => return Err(files::package_failed(error)),
         };
         for entry in entries {
-            let entry = entry.map_err(files::failed)?;
-            let kind = entry.file_type().map_err(files::failed)?;
+            let entry = entry.map_err(files::package_failed)?;
+            let kind = entry.file_type().map_err(files::package_failed)?;
             let child = entry
                 .file_name()
                 .into_string()
                 .ok()
                 .filter(|child| super::package::portable(child))
-                .ok_or_else(|| files::failed(io::ErrorKind::InvalidFilename.into()))?;
+                .ok_or_else(|| files::package_failed(io::ErrorKind::InvalidFilename.into()))?;
             let name = format!("{name}/{child}");
             if kind.is_dir() {
                 folders.push((name, entry.path()));
             } else if kind.is_file() {
                 found.push((name, entry.path()));
             } else {
-                return Err(files::failed(io::ErrorKind::InvalidInput.into()));
+                return Err(files::package_failed(io::ErrorKind::InvalidInput.into()));
             }
         }
     }

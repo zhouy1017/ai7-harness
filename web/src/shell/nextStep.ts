@@ -26,6 +26,7 @@ const LABELS: Record<NextStep, string> = {
   choose_another_package: "换一份备份包",
   choose_another_file: "换一个文件",
   choose_another_place: "换个地方存",
+  choose_another_book: "重新选一本书",
 };
 
 /** 各种下一步在这里怎么做。没有给的，说明这一处做不了，不出按钮，只留文案里的话。 */

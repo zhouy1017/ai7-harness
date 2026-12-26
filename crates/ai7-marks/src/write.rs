@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::{
     AddMarks, Anchor, ChangeMarks, Decision, Kind, MarkChange, NewMark, Reply, still_there,
-    text_ids,
+    text_ids, word::source_after_rewrite,
 };
 
 pub fn add(write: &mut Write<'_>, add: &AddMarks) -> Result<(), ServiceError> {
@@ -102,8 +102,11 @@ pub fn change(write: &mut Write<'_>, change: &ChangeMarks) -> Result<(), Service
             } => {
                 check_content(*kind, replacement.as_ref())?;
                 let done = write.execute(
-                    "UPDATE marks SET kind = ?3, replacement = ?4, body = ?5
-                     WHERE id = ?1 AND manuscript = ?2",
+                    concat!(
+                        "UPDATE marks SET kind = ?3, replacement = ?4, body = ?5, source = ",
+                        source_after_rewrite!(),
+                        " WHERE id = ?1 AND manuscript = ?2"
+                    ),
                     params![mark.to_string(), manuscript, name(kind), replacement, body],
                 );
                 one_mark(done)?;
