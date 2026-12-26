@@ -13,7 +13,10 @@ use ai7_docx::{
 };
 use ai7_manuscript::exports::Entry;
 use ai7_protocol::{
-    error::{BlockedAt, Cancelled, ErrorKind, ExportFailed, NotFound, ServiceError, WriteIdReused},
+    error::{
+        BlockedAt, Cancelled, ErrorKind, ExportFailed, NotFound, ServiceError, StorageFailed,
+        WriteIdReused,
+    },
     ids::{BundleId, ExportId, ManuscriptId, MarkId, ReplyId, VersionId},
     message::{Area, CancelTarget, EventBody, FileAccess, ServerMessage},
     operation::OperationKind,
@@ -672,7 +675,184 @@ async fn an_old_version_goes_out_as_it_was() {
     assert_eq!(library.counts(), (1, 2));
 }
 
-/// 选的时候已经有的，编辑在对话框里答应过，盖掉。做的这一会儿里才冒出来的没有问过，不碰。
+/// 看一眼旧的一版，照看到的导出。
+async fn export_old(
+    library: &Library,
+    version: VersionId,
+    name: &str,
+) -> (ExportPreview, ExportedWord, PathBuf) {
+    let any = ExportOptions::default();
+    let to = library.out.join(name);
+    let mut client = Client::open(options(&library.dir)).await;
+    let found = preview(&mut client, library, Some(version), any).await;
+    let found = found.unwrap();
+    let seen = Seen {
+        version: Some(version),
+        ..Seen::of(&found, any)
+    };
+    let done = word(&mut client, library, &seen, &to).await.unwrap();
+    client.close().await;
+    (found, done, to)
+}
+
+fn ids(found: &ExportPreview) -> Vec<(MarkId, LeftOutWhy)> {
+    let all = found.left_out.iter();
+    all.map(|one| (one.mark, one.why)).collect()
+}
+
+/// 存版以后才接受的，那一版里还是原来的字：照旧作为修订带出去，作者的修订还是他自己的那一处。
+/// 拒绝了的不再带。
+#[tokio::test]
+async fn what_was_accepted_later_is_still_a_suggestion_in_an_old_version() {
+    let ins = |id: u32, author: &str, words: &str| {
+        let run = run(words);
+        format!("<w:ins w:id=\"{id}\" w:author=\"{author}\" {DATE}>{run}</w:ins>")
+    };
+    let del = format!(
+        "<w:del w:id=\"9\" w:author=\"甲\" {DATE}><w:r><w:delText>非常</w:delText></w:r></w:del>"
+    );
+    let body = [
+        para(&format!("{}{del}{}", run("灯塔"), run("高。"))),
+        para(&format!(
+            "{}{}",
+            run("潮水来了，"),
+            ins(3, "甲", "又退了。")
+        )),
+        // 两个人挨着加的字。
+        para(&format!(
+            "{}{}{}",
+            run("雾很大，"),
+            ins(4, "甲", "看不清。"),
+            ins(5, "乙", "什么也没有。")
+        )),
+        plain("岸上有人点灯，轻轻的笑，慢慢的走。"),
+    ];
+    let mut book = Book::open(docx(&body.concat(), &[]), AsMarks);
+    book.suggest(3, "岸上", "堤岸上");
+    book.suggest(3, "点灯", "");
+    book.suggest(3, "的笑", "地笑");
+    book.suggest(3, "的走", "地走");
+    let own: Vec<_> = book.marks.iter().map(|one| one.id).collect();
+    let refused = book.suggest(3, "有人", "没人").id;
+    let third = book.paragraphs[3].id;
+    let library = stock(&book);
+    let old = library.save_version("初读");
+    let (_, first, before) = export_old(&library, old, "接受以前.docx").await;
+    assert_eq!(first.suggestions, 9);
+
+    // 从后往前接受，前面的字数后来又变了，记着的位置都不准了。
+    for one in own.iter().rev() {
+        library.decide(*one, MarkState::Accepted);
+    }
+    library.decide(refused, MarkState::Rejected);
+    // 紧挨着的字编辑又改过。
+    library.retype(book.paragraphs[1].id, "了，又", "了、又");
+    library.retype(third, "堤岸上", "那天夜里，堤岸上");
+
+    let (found, done, after) = export_old(&library, old, "接受以后.docx").await;
+    assert_eq!(ids(&found), []);
+    assert!(found.lost.is_empty());
+    assert_eq!((found.suggestions, done.suggestions), (8, 8));
+    let mut accepted = texts(&before, View::Accept);
+    accepted[3] = accepted[3].replace("没人", "有人");
+    assert_eq!(texts(&after, View::Accept), accepted);
+    assert_eq!(
+        accepted,
+        [
+            "灯塔高。",
+            "潮水来了，又退了。",
+            "雾很大，看不清。什么也没有。",
+            "堤岸上有人，轻轻地笑，慢慢地走。"
+        ]
+    );
+    assert_eq!(texts(&after, View::Reject), texts(&before, View::Reject));
+    // 作者的几处修订，署名和时间一个字也没有动。
+    let theirs = |file: &Path| {
+        let body = reader::unzip(&fs::read(file).unwrap()).remove(BODY);
+        let xml = String::from_utf8(body.unwrap()).unwrap();
+        let marks = xml.split('<').filter(|one| {
+            let revision = one.starts_with("w:ins ") || one.starts_with("w:del ");
+            revision && (one.contains("甲") || one.contains("乙"))
+        });
+        marks.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(theirs(&after).len(), 4);
+    assert_eq!(theirs(&after), theirs(&before));
+}
+
+/// 接受以后存的一版，后来又恢复到接受以前，建议都转回了待处置。导出那一版时字已经改过了，再写一遍就重了：
+/// 不写，列出来。
+#[tokio::test]
+async fn words_already_changed_in_an_old_version_are_not_written_twice() {
+    let mut book = source(AsMarks);
+    book.suggest(2, "岸上", "堤岸上");
+    book.suggest(3, "末", "最末");
+    book.insert(4, "远处有人点灯。");
+    book.suggest(4, "", "——远远地");
+    book.insert(5, "船上有人灯。");
+    book.suggest(5, "灯", "点灯");
+    book.insert(6, "他笑了，哈哈。");
+    book.suggest(6, "哈哈", "哈哈哈");
+    let of = |kind| {
+        let mine = book.marks.iter().filter(move |one| one.kind == kind);
+        mine.map(|one| one.id).collect::<Vec<_>>()
+    };
+    let all = of(MarkKind::Suggestion);
+    assert_eq!(all.len(), 6);
+    let library = stock(&book);
+    for one in &all {
+        library.decide(*one, MarkState::Accepted);
+    }
+    let changed = library.save_version("都接受了");
+    let expected = [
+        "灯塔很高。",
+        "潮水来了，又退了。",
+        "堤岸上有人点灯。",
+        "最末段。",
+        "——远远地远处有人点灯。",
+        "船上有人点灯。",
+        "他笑了，哈哈哈。",
+    ];
+    // 还接受着的时候导，和那一版一样，没有什么要说的。
+    let (found, _, to) = export_old(&library, changed, "恢复以前.docx").await;
+    assert_eq!((ids(&found), found.suggestions), (vec![], 0));
+    assert_eq!(texts(&to, View::Accept), expected);
+
+    library.restore(library.received);
+    let (found, done, to) = export_old(&library, changed, "恢复以后.docx").await;
+    assert_eq!(texts(&to, View::Accept), expected);
+    assert_eq!((done.suggestions, found.unplaced), (0, 6));
+    let mut left = ids(&found);
+    left.sort_by_key(|one| one.0);
+    let mut all: Vec<_> = all.iter().map(|one| (*one, LeftOutWhy::NoPlace)).collect();
+    all.sort_by_key(|one| one.0);
+    assert_eq!(left, all);
+}
+
+/// 接受以后编辑又把那几个字改了样：在那一版里认得出原处的照样带，认不出的列出来，不能一声不吭。
+#[tokio::test]
+async fn an_accepted_suggestion_that_cannot_be_found_is_listed() {
+    let mut book = source(AsMarks);
+    let theirs = book
+        .marks
+        .iter()
+        .find(|one| one.kind == MarkKind::Suggestion);
+    let theirs = theirs.unwrap().id;
+    let own = book.suggest(2, "点灯", "点着灯").id;
+    let library = stock(&book);
+    for one in [theirs, own] {
+        library.decide(one, MarkState::Accepted);
+    }
+    library.retype(book.paragraphs[1].id, "又退了", "不久退去");
+    library.retype(book.paragraphs[2].id, "点着灯", "举着火");
+    let (found, done, to) = export_old(&library, library.received, "收稿.docx").await;
+    assert_eq!(ids(&found), [(theirs, LeftOutWhy::NoPlace)]);
+    assert_eq!(done.suggestions, 1);
+    assert_eq!(texts(&to, View::Accept)[2], "岸上有人点着灯。");
+}
+
+/// 选的时候已经有的，编辑在对话框里答应过，盖掉。做的这一会儿里才冒出来的没有问过，不碰，
+/// 再试一次也还是没有问过。
 #[tokio::test]
 async fn only_what_was_there_when_chosen_is_replaced() {
     let library = stock(&edited());
@@ -694,16 +874,75 @@ async fn only_what_was_there_when_chosen_is_replaced() {
     client.ended(OperationKind::ExportPreview).await;
     client.ended(OperationKind::ExportWord).await;
     let ask = ask(&mut client, &library, &seen, &late).await;
+    let again = ask.clone();
     let id = client.send_act(ask).await;
     client.operation(OperationKind::ExportWord).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     fs::write(&late, "别人的稿子").unwrap();
     let error = refusal(client.done(id).await);
+    assert_eq!(error, failed(ExportFailed::CannotWrite));
+    // 没办成的令牌还能用，页面上的“再试一次”拿的就是它。
+    let error = refusal(client.act(again).await);
     client.close().await;
     assert_eq!(error, failed(ExportFailed::CannotWrite));
     assert_eq!(fs::read(&late).unwrap(), "别人的稿子".as_bytes());
     assert!(library.record(seen.export).is_none());
     assert_eq!(files(&library), ["别人刚放的.docx", "稿.docx"]);
+}
+
+/// 文件写好了、账没有记上，再试一次拿的还是原来的令牌。没有人动过的只补账；编辑已经打开改过的不盖，
+/// 哪怕选的时候答应过：答应盖掉的是原来那一份，不是这一份。
+#[tokio::test]
+async fn a_file_changed_since_the_ledger_failed_is_not_replaced() {
+    let library = stock(&edited());
+    let any = ExportOptions::default();
+    let mut client = Client::open(options(&library.dir)).await;
+    let found = preview(&mut client, &library, None, any).await.unwrap();
+    let places = ["没动过.docx", "改过.docx", "原来就有.docx"];
+    let places = places.map(|name| library.out.join(name));
+    fs::write(&places[2], "上个月的稿子").unwrap();
+    let mut asks = Vec::new();
+    for to in &places {
+        let seen = Seen::of(&found, any);
+        let ask = ask(&mut client, &library, &seen, to).await;
+        asks.push((seen.export, ask));
+    }
+    let database = rusqlite::Connection::open(library.database()).unwrap();
+    let refuse =
+        "CREATE TRIGGER no_room BEFORE INSERT ON exports BEGIN SELECT RAISE(ABORT, ''); END";
+    database.execute_batch(refuse).unwrap();
+    for (_, ask) in &asks {
+        let error = refusal(client.act(ask.clone()).await);
+        let failed = matches!(
+            error,
+            ErrorKind::StorageFailed(StorageFailed::NothingWritten)
+        );
+        assert!(failed, "{error:?}");
+    }
+    database.execute_batch("DROP TRIGGER no_room").unwrap();
+    drop(database);
+    let modified = places[0].metadata().unwrap().modified().unwrap();
+    let mut changed = Vec::new();
+    for to in &places[1..] {
+        let mut bytes = fs::read(to).unwrap();
+        assert!(bytes.starts_with(b"PK"));
+        bytes.extend_from_slice(b"Word");
+        fs::write(to, &bytes).unwrap();
+        changed.push(bytes);
+    }
+    let mut done = Vec::new();
+    for (_, ask) in &asks {
+        done.push(written(client.act(ask.clone()).await).map_err(|error| error.kind));
+    }
+    client.close().await;
+    assert!(done[0].is_ok());
+    assert_eq!(places[0].metadata().unwrap().modified().unwrap(), modified);
+    for (at, bytes) in changed.iter().enumerate() {
+        assert_eq!(done[at + 1], Err(failed(ExportFailed::CannotWrite)));
+        assert!(fs::read(&places[at + 1]).unwrap() == *bytes);
+    }
+    let kept = asks.iter().map(|one| library.record(one.0).is_some());
+    assert_eq!(kept.collect::<Vec<_>>(), [true, false, false]);
 }
 
 /// 中途停下：没有文件，没有账，选好的地方还能接着用。

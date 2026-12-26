@@ -7,7 +7,10 @@ use ai7_protocol::{
     error::{ErrorKind, NotFound, ServiceError},
     ids::{ExportId, ManuscriptId, MarkId, ParagraphId, ReplyId, RoundId, VersionId},
     message::Area,
-    ops::{export::ExportOptions, versions::ReadVersions},
+    ops::{
+        export::ExportOptions,
+        versions::{ReadVersions, Version},
+    },
     page::{Cursor, Page},
 };
 use ai7_store::{
@@ -38,6 +41,8 @@ pub struct Subject {
     pub round: Option<Round>,
     /// 那一稿的原件里第几段是哪一段。
     pub origins: Vec<Origin>,
+    /// 存下的一版是什么时候存的，Unix 秒。现在的稿件没有。
+    pub saved_at: Option<i64>,
 }
 
 /// 现在的稿件，或者存下的一版。旧的一版照它所属那一稿的原件写，不照最后一稿的。
@@ -49,13 +54,14 @@ pub fn subject(
     version: Option<VersionId>,
 ) -> Result<Subject, ServiceError> {
     let mut rounds = every(|after| rounds::page(connection, manuscript, after).map(|one| one.0))?;
-    let (paragraphs, round) = match version {
-        None => (paragraphs::all(connection, manuscript)?, rounds.pop()),
+    let (paragraphs, round, saved_at) = match version {
+        None => (paragraphs::all(connection, manuscript)?, rounds.pop(), None),
         Some(version) => {
-            let round = round_of(connection, manuscript, version)?;
+            let saved = saved(connection, manuscript, version)?;
             let text = every(|after| versions::content(connection, version, after))?;
-            let round = rounds.into_iter().find(|one| Some(one.info.id) == round);
-            (text, round)
+            let mut rounds = rounds.into_iter();
+            let round = rounds.find(|one| Some(one.info.id) == saved.round);
+            (text, round, Some(saved.created_at))
         }
     };
     let origins = match &round {
@@ -66,15 +72,16 @@ pub fn subject(
         paragraphs,
         round,
         origins: origins.into_iter().map(|one| one.0).collect(),
+        saved_at,
     })
 }
 
-/// 这一版属于哪一稿，和版本列表里说的一样。没有这一版，或者是别的稿件的，报 `NOT_FOUND`。
-fn round_of(
+/// 存下的这一版。属于哪一稿，和版本列表里说的一样。没有这一版，或者是别的稿件的，报 `NOT_FOUND`。
+fn saved(
     connection: &mut Connection,
     manuscript: ManuscriptId,
     version: VersionId,
-) -> Result<Option<RoundId>, ServiceError> {
+) -> Result<Version, ServiceError> {
     let all = every(|after| {
         let asked = ReadVersions {
             manuscript,
@@ -84,9 +91,7 @@ fn round_of(
         versions::list(connection, &asked).map(|one| one.0)
     })?;
     let found = all.into_iter().find(|one| one.id == version);
-    found
-        .map(|one| one.round)
-        .ok_or_else(|| ErrorKind::NotFound(NotFound::Version).into())
+    found.ok_or_else(|| ErrorKind::NotFound(NotFound::Version).into())
 }
 
 /// 一页一页取完。有一条读不出来就不导，免得交出去的稿子悄悄少一段。

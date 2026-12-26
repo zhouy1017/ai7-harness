@@ -11,7 +11,7 @@ use std::{
 use ai7_docx::{export::Which, model::PARSER};
 use ai7_manuscript::{
     books::{self, BookInfo, NewBook},
-    exports,
+    edit, exports,
     paragraphs::{Chapter, Paragraph},
     versions::{
         self, Content, VersionInfo, VersionKind,
@@ -26,8 +26,9 @@ use ai7_protocol::{
     ids::*,
     message::{Area, DataVersion},
     ops::{
-        manuscript::Part,
-        marks::{MarkKind, MarkSource, MarkState},
+        manuscript::{CommitEdit, EditChange, Part, TextChange},
+        marks::{self as wire, MarkKind, MarkSource, MarkState},
+        versions::{ReadRestorePreview, RestoreVersion},
     },
     position::Position,
 };
@@ -368,6 +369,93 @@ impl Library {
             add.unwrap();
         });
         id
+    }
+
+    /// 服务关着的时候，编辑处置一条标记。接受的，稿件一起改好。
+    pub fn decide(&self, mark: MarkId, state: MarkState) {
+        let manuscript = self.manuscript;
+        self.within(|store| {
+            let decide = store.run(move |write| {
+                let asked = wire::ChangeMarks {
+                    manuscript,
+                    base: version(write, None, Area::Marks)?,
+                    text: version(write, None, Area::Text)?,
+                    intent: IntentId::random(),
+                    changes: vec![wire::MarkChange::Decide {
+                        decision: DecisionId::random(),
+                        mark,
+                        state,
+                        reason: None,
+                        applied: None,
+                    }],
+                };
+                ai7_marks::editor::change(write, &asked)
+            });
+            decide.unwrap();
+        });
+    }
+
+    /// 服务关着的时候，编辑把一段里头一处 `old` 改成 `new`，标记跟着走。
+    pub fn retype(&self, paragraph: ParagraphId, old: &str, new: &str) {
+        let (manuscript, new) = (self.manuscript, new.to_owned());
+        self.within(|store| {
+            let mut reader = store.read().unwrap();
+            let now = exports::subject(&mut reader, manuscript, None).unwrap();
+            drop(reader);
+            let mut all = now.paragraphs.iter();
+            let text = &all.find(|one| one.id == paragraph).unwrap().text;
+            let start = Book::units(&text[..text.find(old).unwrap()]);
+            let end = start + Book::units(old);
+            let edit = store.run(move |write| {
+                let asked = CommitEdit {
+                    manuscript,
+                    base: version(write, None, Area::Text)?,
+                    intent: IntentId::random(),
+                    changes: vec![EditChange::Text(TextChange {
+                        paragraph,
+                        start,
+                        end,
+                        text: new.clone(),
+                        before_anchors: false,
+                    })],
+                };
+                let edited = edit::commit_edit(write, &asked)?;
+                let moved = ai7_marks::follow(write, &edited)?;
+                edit::log(write, &edited, &moved)
+            });
+            edit.unwrap();
+        });
+    }
+
+    /// 服务关着的时候，把稿件恢复到一版，标记照恢复的规矩处理。
+    pub fn restore(&self, target: VersionId) {
+        let manuscript = self.manuscript;
+        self.within(|store| {
+            let asked = ReadRestorePreview {
+                manuscript,
+                version: target,
+            };
+            let preview = versions::restore_preview(&mut store.read().unwrap(), &asked).unwrap();
+            let asked = RestoreVersion {
+                manuscript,
+                restore: RestoreId::random(),
+                version: target,
+                basis: preview.basis,
+            };
+            let restore = store.run(move |write| {
+                let change = versions::restore(write, &asked)?;
+                let marks = ai7_marks::put_back(write, manuscript, change.marks())?;
+                ai7_marks::recheck(write, manuscript, change.paragraphs())?;
+                versions::finish(write, change, &marks, ai7_marks::snapshot)
+            });
+            restore.unwrap();
+        });
+    }
+
+    /// 这本书的库在哪里。
+    pub fn database(&self) -> PathBuf {
+        let name = format!("{}.sqlite", self.book);
+        self.dir.join("books").join(name)
     }
 
     /// 导出账上的这一笔和它的每一行。
