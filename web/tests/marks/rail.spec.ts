@@ -989,3 +989,31 @@ for (const read of [false, true]) {
     expect(await pages()).toBe(1);
   });
 }
+
+test("视野里的段变少不重读，露出没读过的才读", async ({ page }) => {
+  await open(page, [comment(1), comment(280)]);
+  await expect(card(page, "第1条批注")).toBeVisible();
+  const reads = () =>
+    page.evaluate(
+      () =>
+        window.marksService.calls.filter(({ op }) => op.name === "marks.page")
+          .length,
+    );
+  const painted = () =>
+    page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+  await painted();
+  const before = await reads();
+  // 段变高、窗口变矮，看得见的都是读过的。打开时字体晚换上就是这样。
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await painted();
+  await painted();
+  expect(await reads()).toBe(before);
+  await line(page, 280).scrollIntoViewIfNeeded();
+  await expect(card(page, "第280条批注")).toBeAttached();
+  expect(await reads()).toBeGreaterThan(before);
+});

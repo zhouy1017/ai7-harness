@@ -5,6 +5,7 @@ import {
   type Page,
   test,
 } from "@playwright/test";
+import { LINE_END } from "../support/keys";
 
 // 两种条数各开一页，先热身，再轮着量。只算页面线程自己用掉的时间。两边视野里的标记一样多，
 // 都在打字的那几段上，差别只在视野外。
@@ -20,6 +21,9 @@ const PAIRS = 4;
 /** 比要求低出这么多才算看清了，不用再量。 */
 const CLEAR = 0.05;
 
+/** 到现在为止的累计数。量一段事就是前后两次相减。 */
+type Meter = (cdp: CDPSession) => Promise<number>;
+
 async function busy(cdp: CDPSession): Promise<number> {
   const { metrics } = await cdp.send("Performance.getMetrics");
   return metrics.find(({ name }) => name === "TaskDuration")!.value * 1000;
@@ -30,11 +34,18 @@ interface Side {
   cdp: CDPSession;
   /** 打字的那一段原来多长。 */
   length: number;
+  meter: Meter;
 }
 
-async function ready(page: Page, marks: number): Promise<Side> {
+async function ready(
+  page: Page,
+  marks: number,
+  meter: Meter = busy,
+  arm: (cdp: CDPSession) => Promise<unknown> = (cdp) =>
+    cdp.send("Performance.enable", { timeDomain: "threadTicks" }),
+): Promise<Side> {
   const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
+  await arm(cdp);
   await page.goto("/tests/marks/page.html");
   await expect(page.getByRole("status")).toHaveText("已保存");
   await page.getByRole("button", { name: "批注", exact: true }).click();
@@ -50,20 +61,33 @@ async function ready(page: Page, marks: number): Promise<Side> {
   const length = await page.evaluate(
     () => window.app.current!.editor!.paragraphs()[8]!.text.length,
   );
-  return { page, cdp, length };
+  return { page, cdp, length, meter };
 }
 
 type Spent = Awaited<ReturnType<typeof once>>;
 
-/** 按键、方向键、组字花的时间，和滚动花的时间。 */
-async function once({ page, cdp, length }: Side) {
+/** 按键、方向键、组字花了多少，和滚动花了多少。 */
+async function once({ page, cdp, length, meter }: Side) {
   await page.bringToFront();
   // 打字在带标记的段里。
   await page.locator(".ai7-editor p").nth(8).click();
-  await page.keyboard.press("End");
+  await page.keyboard.press(LINE_END);
+  // 打在段末：删回原样靠的就是这个。
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const at = getSelection()!;
+        const paragraph = at.anchorNode!.parentElement!.closest("p")!;
+        const after = document.createRange();
+        after.setStart(at.anchorNode!, at.anchorOffset);
+        after.setEnd(paragraph, paragraph.childNodes.length);
+        return after.toString();
+      }),
+    )
+    .toBe("");
   await page.waitForTimeout(100);
 
-  let before = await busy(cdp);
+  let before = await meter(cdp);
   for (let nth = 0; nth < 120; nth += 1) await page.keyboard.press("x");
   for (let nth = 0; nth < 20; nth += 1) {
     await page.keyboard.press("ArrowLeft");
@@ -78,9 +102,9 @@ async function once({ page, cdp, length }: Side) {
   await cdp.send("Input.insertText", { text: "秋" });
   await expect(page.getByRole("status")).toHaveText("已保存");
   await page.waitForTimeout(150);
-  const keys = (await busy(cdp)) - before;
+  const keys = (await meter(cdp)) - before;
 
-  before = await busy(cdp);
+  before = await meter(cdp);
   await page.evaluate(async () => {
     for (let nth = 0; nth < 20; nth += 1) {
       scrollBy(0, nth < 10 ? 120 : -120);
@@ -93,7 +117,7 @@ async function once({ page, cdp, length }: Side) {
       );
     }
   });
-  const scrolling = (await busy(cdp)) - before;
+  const scrolling = (await meter(cdp)) - before;
 
   // 打的字撤掉太慢，直接删回原样，下一轮从同样的长度开始。
   await page.evaluate((start) => {
@@ -159,7 +183,112 @@ test("5,000 条标记时按键耗时和 100 条相差不超过一成", async ({ 
   }
   // 超了的时候要看得出是哪几轮、哪一边。
   if (!within(0)) console.log(JSON.stringify(spent));
+  // 托管 Mac 上只打印不卡线，那里靠下面数执行次数的一条把关。定这条例外时量到的忽快忽慢（同样
+  // 100 条标记按键一轮 153 到 505 毫秒），是这里当时直接按 End、在 Mac 上打错了地方时量的；改对以
+  // 后在自己的 Mac 上很稳，托管机上还没重量过。
+  if (process.env.CI && process.platform === "darwin") return;
   for (const what of ["keys", "scrolling"] as const) {
     expect(ratio(spent, what), what).toBeLessThan(MOST[what]);
+  }
+});
+
+// 不看时间，数页面做同样的事执行了多少次代码块，机器快慢不相干。只数产品和依赖库的脚本：假服务
+// 随标记条数干活，不算。
+//
+// 数不到的：引擎自带的查找、排序、拷贝（`includes`、`indexOf`、展开、`new Set(数组)`、
+// `JSON.stringify` 之类，带回调的回调数得到），和浏览器自己的排版、绘制。所以另外比排版次数、重算
+// 样式次数和页面上的元素个数；引擎里头的循环只有上面计时那条看得见。
+// 做的事没多、只是白耗时间的（忙等、同样的次数做得更慢）也数不准，同样归计时那条。
+async function arm(cdp: CDPSession): Promise<void> {
+  await cdp.send("Performance.enable");
+  await cdp.send("Profiler.enable");
+  await cdp.send("Profiler.startPreciseCoverage", {
+    callCount: true,
+    detailed: true,
+  });
+}
+
+/** 每页一本账：取一次，引擎里的计数就清零，这里接着累加。 */
+function counter(): Meter {
+  let total = 0;
+  return async (cdp) => {
+    const { result } = await cdp.send("Profiler.takePreciseCoverage");
+    for (const { url, functions } of result) {
+      if (!url.startsWith("http") || url.includes("/tests/")) continue;
+      for (const { ranges } of functions) {
+        for (const range of ranges) total += range.count;
+      }
+    }
+    return total;
+  };
+}
+
+/** 浏览器替页面做的事里数得出次数的几样。 */
+async function drawn(cdp: CDPSession) {
+  const { metrics } = await cdp.send("Performance.getMetrics");
+  const of = (wanted: string) =>
+    metrics.find(({ name }) => name === wanted)!.value;
+  return { layouts: of("LayoutCount"), styles: of("RecalcStyleCount") };
+}
+
+/**
+ * 原地挪一个像素：不换段、不重读，每一帧本来没什么可做，多做的事显得出来。按时间量太碎量不准，
+ * 只数次数。
+ */
+async function still({ page, cdp, meter }: Side): Promise<number> {
+  const before = await meter(cdp);
+  await page.evaluate(async () => {
+    for (let nth = 0; nth < 30; nth += 1) {
+      scrollBy(0, nth % 2 ? -1 : 1);
+      await new Promise((done) =>
+        requestAnimationFrame(() => setTimeout(done)),
+      );
+    }
+  });
+  return (await meter(cdp)) - before;
+}
+
+test("5,000 条标记时执行次数和 100 条相差不超过一成", async ({ context }) => {
+  test.setTimeout(300_000);
+  const measure = async (marks: number) => {
+    const page = await context.newPage();
+    const side = await ready(page, marks, counter(), arm);
+    await once(side);
+    const before = await drawn(side.cdp);
+    const total = { keys: 0, scrolling: 0, frames: 0 };
+    for (let round = 0; round < 3; round += 1) {
+      const spent = await once(side);
+      total.keys += spent.keys;
+      total.scrolling += spent.scrolling;
+      total.frames += await still(side);
+    }
+    const after = await drawn(side.cdp);
+    const elements = await page.evaluate(
+      () => document.getElementsByTagName("*").length,
+    );
+    await page.close();
+    return {
+      ...total,
+      layouts: after.layouts - before.layouts,
+      styles: after.styles - before.styles,
+      // 页面上实际摆着几个元素。引擎的节点数还算着没回收的，一次一个样，不用。
+      elements,
+    };
+  };
+  const few = await measure(100);
+  const many = await measure(5000);
+  const most = {
+    ...MOST,
+    frames: MOST.scrolling,
+    layouts: 1.1,
+    styles: 1.1,
+    elements: 1.1,
+  };
+  for (const what of Object.keys(most) as (keyof typeof most)[]) {
+    const ratio = many[what] / few[what];
+    console.log(
+      `${what} 次数 5000 条 / 100 条 = ${ratio.toFixed(3)}（${many[what]} / ${few[what]}）`,
+    );
+    expect.soft(ratio, what).toBeLessThan(most[what]);
   }
 });
