@@ -1004,7 +1004,8 @@
         "web/tests/framework/framework.spec.ts",
         "web/tests/manuscript/drafts.spec.ts",
         "web/tests/shell/pages.spec.ts",
-        "web/tests/shell/service.spec.ts"
+        "web/tests/shell/service.spec.ts",
+        "tests/fast/restore/undoing.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-4",
