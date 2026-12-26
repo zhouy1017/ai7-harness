@@ -78,15 +78,6 @@
         "needs": [
           "tool_loop"
         ]
-      },
-      {
-        "id": "quotes",
-        "op": "check.quote_verify",
-        "takes": [
-          "answer"
-        ],
-        "instructions": [],
-        "needs": []
       }
     ]
   },

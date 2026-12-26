@@ -239,7 +239,7 @@ fn the_sample_orders_keep_to_the_signatures() {
         let mut beyond = Vec::new();
         for step in &one.order.steps {
             let ours = signature(step.op);
-            assert_ne!(ours.place, Place::Head, "{name}：头上的挡板由程序补");
+            assert_eq!(ours.place, Place::Free, "{name}：焊死在头尾的由程序补");
             if !ours.allows(work) {
                 beyond.push((step.id.clone(), GapWhy::OpNotAllowed { op: step.op }));
             }

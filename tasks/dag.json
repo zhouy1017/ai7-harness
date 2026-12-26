@@ -1900,9 +1900,9 @@
         "docs/specs/03-runtime-and-tasks.md",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-protocol work:: && cargo test --locked -p ai7-runtime ops::",
+      "acceptance_cmd": "cargo test --locked -p ai7-protocol work:: && cargo test --locked -p ai7-protocol --doc work:: && cargo test --locked -p ai7-runtime ops::",
       "card_path": "tasks/cards/T-405.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-406",
@@ -1984,7 +1984,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-rules && cargo test --locked -p ai7-tests --test fast rules::",
       "card_path": "tasks/cards/T-411.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-412",

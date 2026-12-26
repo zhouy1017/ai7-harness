@@ -34,7 +34,7 @@ pub struct Brief {
 pub struct ReviewStandard {
     /// 没有另外定的部分都照它。
     pub book: Standard,
-    /// 另外定的部分。一处文字同时归几份管的，照最宽的那一档。
+    /// 另外定的部分。一处文字同时归几份管的，编辑定的优先；同一方定的几份里，照最宽的那一档。
     pub parts: Vec<PartStandard>,
 }
 
