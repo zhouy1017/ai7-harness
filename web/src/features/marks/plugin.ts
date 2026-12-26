@@ -1,7 +1,7 @@
 // 稿件里的底色。只画模型手里视野附近那几段的标记；打字时跟着字挪，只碰改到的那一段。
 
 import type { Node as ProseMirrorNode } from "prosemirror-model";
-import { Plugin, PluginKey } from "prosemirror-state";
+import { type EditorState, Plugin, PluginKey } from "prosemirror-state";
 import type { Mapping } from "prosemirror-transform";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { EditChange } from "../../generated/EditChange";
@@ -9,8 +9,14 @@ import type { Mark } from "../../generated/Mark";
 import type { MarkId } from "../../generated/MarkId";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import { follow } from "../../pages/manuscript/document";
-import { changesIn, placeOf } from "../../pages/manuscript/editor";
-import type { Model, Selected } from "./model";
+import {
+  changesIn,
+  type Moved,
+  movedIn,
+  placeOf,
+} from "../../pages/manuscript/editor";
+import type { HalfPlace } from "../../pages/manuscript/localDrafts";
+import type { Model } from "./model";
 
 interface Drawn {
   /** 按段放，打字时只看改到的那一段。 */
@@ -19,6 +25,8 @@ interface Drawn {
   set: DecorationSet;
   /** 手里的几次不作数了：稿件整个换过，或者改字碰到了标记。不作数了就要重新读。 */
   stale: number;
+  /** 最近一次改动里，光标和选区是怎么动的。 */
+  moved: Moved;
 }
 
 const key = new PluginKey<Drawn>("ai7-marks");
@@ -32,18 +40,20 @@ export function plugin(model: Model): Plugin<Drawn> {
         current: undefined,
         set: DecorationSet.empty,
         stale: 0,
+        moved: undefined,
       }),
-      apply(tr, old, before) {
+      apply(tr, was, before) {
+        const old = { ...was, moved: movedIn(tr) };
         const given = tr.getMeta(key) as Given | undefined;
         if (given) {
           // 只换了选中的：照现在挪好了的位置重画，不用模型手里那份旧的。
           const marks = given.marks ? byParagraph(given.marks) : old.marks;
           const set = drawn(tr.doc, marks.values(), given.current);
           return {
+            ...old,
             marks,
             current: given.current,
             set: DecorationSet.create(tr.doc, set),
-            stale: old.stale,
           };
         }
         if (!tr.docChanged) return old;
@@ -209,9 +219,9 @@ function paragraphsOf(change: EditChange): ParagraphId[] {
 }
 
 /** 选中的文字，跨段的一段一份。没有选字时只有起止相同的一份。 */
-function selection(view: EditorView): Selected[] {
+function selection(view: EditorView): Omit<HalfPlace, "whole">[] {
   const { from, to, empty } = view.state.selection;
-  const parts: Selected[] = [];
+  const parts: Omit<HalfPlace, "whole">[] = [];
   view.state.doc.nodesBetween(from, to, (node, position) => {
     if (!node.isTextblock) return true;
     const start = Math.max(0, from - position - 1);
@@ -287,8 +297,10 @@ function watch(model: Model, view: EditorView) {
     },
   });
   return {
-    update() {
-      const now = key.getState(view.state)!.stale;
+    update(_: EditorView, { doc, selection }: EditorState) {
+      const { stale: now, moved } = key.getState(view.state)!;
+      const same = view.state.doc === doc && view.state.selection.eq(selection);
+      if (!same) model.moved(moved);
       if (now === stale) return;
       stale = now;
       queueMicrotask(() => model.stale());

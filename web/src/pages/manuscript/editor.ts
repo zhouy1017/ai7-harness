@@ -116,6 +116,20 @@ export const changesIn = (
   transaction: Transaction,
 ): readonly EditChange[] | undefined => transaction.getMeta(CHANGES);
 
+const KEPT = "ai7-kept";
+
+/**
+ * 光标、选区是怎么到现在这里的：编辑自己点的、选的、查找带过去的，还是打字带着走的。
+ * 换了内容放回原处的、打开时回到上次读的地方的，不是他选的，就没有。
+ */
+export type Moved = "chosen" | "typed" | undefined;
+export const movedIn = (transaction: Transaction): Moved =>
+  transaction.docChanged
+    ? changesIn(transaction) && "typed"
+    : transaction.selectionSet && !transaction.getMeta(KEPT)
+      ? "chosen"
+      : undefined;
+
 /**
  * 稿件编辑器。只管编辑，不认识服务，也不依赖页面用什么框架：给它一个空的元素就能用，
  * 用完 `destroy`。
@@ -203,6 +217,7 @@ export class Editor {
       handleDOMEvents: {
         // 组字算新的一次编辑，前面打的先交。
         compositionstart: () => {
+          this.#gather();
           this.flush();
           // 选着几段就组字，浏览器会自己去拆段落，先照我们的办法删好。
           if (this.#crossing) this.#replaceSelection([""]);
@@ -224,6 +239,7 @@ export class Editor {
         beforeinput: (_, event) => this.#onInput(event),
       },
     });
+    addEventListener("mouseup", this.#gather);
     this.#line = new ReadingLine(this.#view, COVERED.top, () =>
       events.onMoved(),
     );
@@ -248,7 +264,7 @@ export class Editor {
     this.#last = undefined;
     const { state } = this.#view;
     const { doc, anchors } = docOf(all);
-    const tr = state.tr;
+    const tr = state.tr.setMeta(KEPT, true);
     replaceBlocks(tr, doc);
     this.#anchors = anchors;
     const change = toChange ? changedPlace(state.doc, tr.doc) : undefined;
@@ -257,6 +273,10 @@ export class Editor {
       ? TextSelection.create(tr.doc, change.position)
       : keptSelection(state, tr.doc);
     if (selection) tr.setSelection(selection);
+    // 原来选着的字变过了，还选在老地方就是选着别的字：接着打字、加高亮都会弄错，只留光标。
+    if (chosenText(tr.selection) !== chosenText(state.selection)) {
+      tr.setSelection(TextSelection.near(tr.selection.$head));
+    }
     this.#ahead = this.#placeAhead(
       tr.selection,
       !!this.#ahead || !!change?.typed,
@@ -286,7 +306,8 @@ export class Editor {
     if (!found) return;
     const position = found.position + 1 + Math.min(at, found.node.content.size);
     const selection = TextSelection.create(state.doc, position);
-    this.#turn(state.apply(state.tr.setSelection(selection)), true);
+    const tr = state.tr.setSelection(selection).setMeta(KEPT, true);
+    this.#turn(state.apply(tr), true);
     this.#tellLevel();
     this.#line.resume(position, top);
   }
@@ -389,6 +410,23 @@ export class Editor {
     return locate(this.#view.state.doc, paragraph)?.node.textContent;
   }
 
+  /** 这一段已经交出去的文字：手头还在打的不算。不在了就没有。 */
+  sentTextOf(paragraph: ParagraphId): string | undefined {
+    return this.#before.get(paragraph) ?? this.textOf(paragraph);
+  }
+
+  /** 这是第几段，从 1 数起。不在了就没有。 */
+  nthOf(paragraph: ParagraphId): number | undefined {
+    let nth = 0;
+    let found = false;
+    eachParagraph(this.#view.state.doc, (node) => {
+      nth += 1;
+      found = idOf(node) === paragraph;
+      return !found;
+    });
+    return found ? nth : undefined;
+  }
+
   /** 看一处是不是在光标前面，从光标往后找时用。全书的段落只走一遍，后面每处都不用再找。 */
   beforeCaret(): (position: Position) => boolean {
     const { doc, selection } = this.#view.state;
@@ -449,6 +487,7 @@ export class Editor {
     clearTimeout(this.#timer);
     clearTimeout(this.#sketch);
     removeEventListener("mouseup", this.#onMouseUp);
+    removeEventListener("mouseup", this.#gather);
     this.#line.destroy();
     this.#view.destroy();
   }
@@ -607,6 +646,18 @@ export class Editor {
     this.#pressing = false;
     const { x, y } = this.#pressed;
     this.#decideLater((position) => this.#isLeftOf(position, x, y), 0);
+  };
+
+  /**
+   * 从稿件旁边的空白处拖进来的，选区有一头在编辑器外面，中间隔着后面的整部稿件：这时不管怎么打字，
+   * 浏览器都会写到别处去。松开鼠标就收回编辑器原来的光标那里；鼠标没松就组字的，组字以前收。
+   */
+  readonly #gather = (): void => {
+    if (!this.#view.hasFocus()) return;
+    const { anchorNode, focusNode } = getSelection()!;
+    const { dom } = this.#view;
+    if (dom.contains(anchorNode) && dom.contains(focusNode)) return;
+    this.#view.focus();
   };
 
   #isLeftOf(position: number, x: number, y: number): boolean {
@@ -832,10 +883,9 @@ export class Editor {
     ];
     const lines = breaks ? ["", ""] : [type === "insertText" ? data! : ""];
     if (from < 0 || to < 0) {
-      // 从稿件旁边的空白处拖进来的，选区有一头在编辑器外面，中间隔着后面的整部稿件，不能照它换。
-      // 选区放回去，字写在原来的光标那里。
+      // 鼠标还没松开，选区有一头在编辑器外面（见 `#gather`），不能照它换。字写在原来的光标那里。
       const { head } = this.#view.state.selection;
-      this.#view.focus();
+      this.#gather();
       if (!type.startsWith("delete")) this.#rewrite(head, head, lines);
       event.preventDefault();
       return true;
@@ -986,6 +1036,9 @@ function textsBefore({ steps, docs }: Transaction): Map<ParagraphId, string> {
   });
   return before;
 }
+
+const chosenText = ({ $from, from, to }: Selection): string =>
+  $from.doc.textBetween(from, to, "\n");
 
 function inTable($from: ResolvedPos, $to: ResolvedPos): boolean {
   return [$from, $to].some(

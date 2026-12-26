@@ -13,7 +13,6 @@ import type { MarkReply } from "../../generated/MarkReply";
 import type { NewMark } from "../../generated/NewMark";
 import type { Page } from "../../generated/Page";
 import type { ParagraphId } from "../../generated/ParagraphId";
-import type { Position } from "../../generated/Position";
 import type { ReplyId } from "../../generated/ReplyId";
 import type { WhichMarks } from "../../generated/WhichMarks";
 import type { WriteOp } from "../../generated/WriteOp";
@@ -23,9 +22,11 @@ import {
   LocalDrafts,
 } from "../../pages/manuscript/localDrafts";
 import { beginning } from "../../pages/manuscript/document";
+import type { Moved } from "../../pages/manuscript/editor";
 import type { Session } from "../../pages/manuscript/session";
 import { Store } from "../../shell/store";
 import { randomId } from "../../transport/id";
+import { hasText, placesNow } from "./places";
 
 /** 右栏在看哪一份。`follow` 跟着正文，别的是整部稿件里的。 */
 export type Scope = "follow" | "all" | "unplaced" | "conflicts" | "unreviewed";
@@ -50,16 +51,8 @@ export interface State {
   /** 列表和计数各读各的，一样读成了盖不掉另一样没读成。 */
   failed: boolean;
   countsFailed: boolean;
-  /** 编辑几次说了要接着写新加的那条。每多一次，光标就放回那个框里。 */
-  asked: number;
-}
-
-/** 选中的一段里的字。 */
-export interface Selected {
-  position: Position;
-  /** 在表格里，不能改。 */
-  cell: boolean;
-  text: string;
+  /** 编辑说了要接着写的那一条：它的框一摆出来，光标就放进去。 */
+  resuming: Where | undefined;
 }
 
 export interface Review {
@@ -72,10 +65,13 @@ export interface Review {
 
 /** 卡片里写到一半的。 */
 export interface Draft {
-  form: "edit" | "reply" | "rewrite";
+  /** 卡片里点开的小表单。别的种类是新加的那条，见 `Model.adding`。 */
+  form: "edit" | "reply" | "rewrite" | MarkKind;
   value: string;
   /** 交上去以后那条回复的号。 */
-  id?: ReplyId;
+  id?: string;
+  /** 正交着，还没有回音。又写的就是下一条。 */
+  sent?: boolean;
   /** 卡片在哪一段。滚远了手里就没有那条标记了，回去时照它找。 */
   paragraph?: ParagraphId;
   /** 点开时先填着的字。没有动过的不算写了。 */
@@ -88,10 +84,10 @@ export interface Adding {
   id: MarkId;
   kind: MarkKind;
   value: string;
-  /** 写的时候选中的是哪几处。 */
+  /** 要加在哪几处，跟着稿件挪。空的是原来那几处认不准了，等编辑重新选。 */
   places: readonly HalfPlace[];
-  /** 从本机找回来的：稿件里的选区已经没有了，编辑没有另选，就照 `places` 加。 */
-  found: boolean;
+  /** 正交着，还没有回音。又写的就是下一条。 */
+  sent?: boolean;
 }
 
 /** 写到一半的批注：各是怎么开头的，本机都记下了没有。 */
@@ -110,7 +106,7 @@ export interface Text {
   shown(): boolean;
   /** 视野附近的段，按先后。没摆出来就是空的。 */
   visible(): ParagraphId[];
-  selection(): Selected[];
+  selection(): Omit<HalfPlace, "whole">[];
   /** 把这一段滚到看得见。不动光标。 */
   show(paragraph: ParagraphId): void;
 }
@@ -136,11 +132,13 @@ export interface Fold {
 /** 写之前等手头的字存好，最多等这么久。 */
 const SETTLE_MS = 5000;
 
+const FILTER: MarkFilter = { states: ["open"], kinds: [], origins: [] };
+
 export class Model {
   readonly state = new Store<State>({
     counts: undefined,
     scope: "follow",
-    filter: { states: ["open"], kinds: [], origins: [] },
+    filter: FILTER,
     near: [],
     listed: [],
     pages: [null],
@@ -152,7 +150,7 @@ export class Model {
     unfolded: new Map(),
     failed: false,
     countsFailed: false,
-    asked: 0,
+    resuming: undefined,
   });
   text: Text | undefined;
   /** 按卡片记着：卡片滚出视野拆掉了，滚回来写的字还在。 */
@@ -162,6 +160,12 @@ export class Model {
   readonly #local = new LocalDrafts();
   /** 本机没有记下来的那几条。 */
   readonly #unstored = new Set<Where>();
+  /** 编辑说了不要、本机还没清掉的。 */
+  #gone: Where[] = [];
+  /** 正交着、让出了位置、在本机另记着的那几条。 */
+  readonly #asides = new Map<MarkId, string>();
+  /** 交了还没轮到，编辑又取消了的。 */
+  readonly #withdrawn = new Set<string>();
   #storing: Promise<unknown> = Promise.resolve();
   /** 正往视野外的这一条走，它还没读出来。 */
   going: MarkId | undefined;
@@ -170,6 +174,8 @@ export class Model {
   #retry: ReturnType<typeof setTimeout> | undefined;
   /** 上一次读的是哪几段。 */
   #asked: ReadonlySet<ParagraphId> = new Set();
+  /** 手里的 `near` 是哪几段的。 */
+  #read: ReadonlySet<ParagraphId> = new Set();
   #stop: (() => void) | undefined;
 
   constructor(readonly session: Session) {}
@@ -271,8 +277,10 @@ export class Model {
         // 读的途中又打了字：读到的位置可能对不上眼前的，不用它。
         if (this.session.unsaved) this.#dirty = true;
         else {
+          this.#read = new Set(paragraphs);
           this.set({ near, ...page, failed: false });
           this.going = undefined;
+          this.#sweep();
         }
       }
     } catch {
@@ -286,7 +294,7 @@ export class Model {
     if (again) void this.#fetch();
   }
 
-  async #read(which: WhichMarks, after: string | null) {
+  async #ask(which: WhichMarks, after: string | null) {
     const params = { manuscript: this.#manuscript, which, after };
     const read = await this.session.app.client.read({
       name: "marks.page",
@@ -300,7 +308,7 @@ export class Model {
     const all: Mark[] = [];
     let after: string | null = null;
     do {
-      const page = await this.#read(which, after);
+      const page = await this.#ask(which, after);
       all.push(...page.items);
       after = page.next;
     } while (after !== null);
@@ -313,69 +321,211 @@ export class Model {
     if (scope === "follow") return { listed: [], next: null };
     const which: WhichMarks =
       scope === "all" ? { by: "matching", filter } : { by: scope };
-    const page = await this.#read(which, pages.at(-1)!);
+    const page = await this.#ask(which, pages.at(-1)!);
     return { listed: page.items, next: page.next };
   }
 
-  /** 卡片里写到了这里；没有 `draft` 是交出去了、不要了。本机跟着记下、清掉。 */
+  /** 卡片里写到了这里；没有 `draft` 是不要了。本机跟着记下、清掉。 */
   keep(mark: Mark, draft?: Pick<Draft, "form" | "value">): void {
     const { id, position, replacement } = mark;
-    if (!draft) {
-      this.drafts.delete(id);
-      return this.#forget([id]);
-    }
+    const old = this.drafts.get(id);
+    if (!draft) return this.drop(id);
     const start = draft.form === "edit" ? (replacement ?? "") : "";
-    const { paragraph } = position;
-    const reply = this.drafts.get(id)?.id ?? randomId<ReplyId>();
-    this.drafts.set(id, { ...draft, id: reply, paragraph, start });
+    const goesOn = this.#goesOn(old, draft);
+    this.drafts.set(id, {
+      ...draft,
+      id: (goesOn && old!.id) || randomId<ReplyId>(),
+      sent: goesOn && old!.sent,
+      paragraph: position.paragraph,
+      start,
+    });
+    const place = { position, text: "", whole: "", cell: false };
+    if (!goesOn) this.#setAside(old, [place], id);
     const { value } = draft;
     if (!value.trim() || value === start) return this.#forget([id]);
-    const place = { position, text: "", whole: "", cell: false };
-    this.#store(id, { ...draft, id: reply }, [place]);
+    this.#store(id, { ...draft, id: this.drafts.get(id)!.id! }, [place]);
   }
 
-  /** 新加的那条写到了这里；空着是加好了、不要了。 */
+  /** 卡片上写了一半的不要了。 */
+  drop(id: MarkId): void {
+    const old = this.drafts.get(id);
+    if (old?.sent) this.#withdrawn.add(old.id!);
+    this.drafts.delete(id);
+    this.#forget([id]);
+    this.set({});
+  }
+
+  /** 新加的那条写到了这里；空着是不要了。 */
   write(adding: Pick<Adding, "kind" | "value"> | undefined): void {
+    const old = this.adding.value;
     if (!adding) {
+      if (old?.sent) this.#withdrawn.add(old.id);
       this.adding.set(undefined);
       return this.#forget([NEW]);
     }
-    const old = this.adding.value;
-    const chosen = this.chosen();
-    // 找回来的，编辑没有另选以前，还是原来那几处。
-    const found = !!old?.found && !chosen.some(hasText);
-    const places = found
-      ? old.places
-      : chosen.map((one) => ({
-          ...one,
-          whole: this.session.editor?.textOf(one.position.paragraph) ?? "",
-        }));
     const { kind, value } = adding;
-    const id = old?.id ?? randomId<MarkId>();
-    this.adding.set({ id, kind, value, places, found });
+    const goesOn = this.#goesOn(old && { ...old, form: old.kind }, {
+      form: kind,
+      value,
+    });
+    const places = goesOn ? old!.places : this.#chosenOver(old?.places ?? []);
+    const id = goesOn ? old!.id : randomId<MarkId>();
+    this.adding.set({ id, kind, value, places, sent: goesOn && old!.sent });
+    if (old && !goesOn) {
+      this.#setAside({ ...old, form: old.kind }, old.places, NEW);
+    }
     if (!value.trim()) return this.#forget([NEW]);
     this.#store(NEW, { id, form: kind, value }, places);
   }
 
-  /** 稿件里现在选中的。 */
-  chosen(): readonly Selected[] {
-    return this.text?.selection() ?? [];
+  /** 接着写的还是不是原来那一条。交出去了又改了字的，是下一条，另有一个号。 */
+  #goesOn(
+    old: Pick<Draft, "form" | "value" | "sent"> | undefined,
+    { form, value }: Pick<Draft, "form" | "value">,
+  ): boolean {
+    return !!old && !(old.sent && (old.value !== value || old.form !== form));
   }
 
-  /**
-   * 找回来的那条原来要加在哪几处。那几段变过一个字，就说不准还是不是那里，返回空的，
-   * 以后照编辑重新选的来。
-   */
-  foundPlaces(): readonly HalfPlace[] | undefined {
-    const adding = this.adding.value!;
+  /** 正交着的那一条在本机让出了位置，另记一份：没有回音窗口就没了，写的字还找得回来。 */
+  #setAside(
+    old: Pick<Draft, "id" | "form" | "value" | "sent"> | undefined,
+    places: readonly HalfPlace[],
+    on: Where,
+  ): void {
+    if (!old?.sent) return;
+    const id = old.id as MarkId;
+    this.#asides.set(id, old.value);
+    this.#store(id, { ...old, id, on }, places);
+  }
+
+  /** 稿件里现在选中的，连所在那几段的全文。 */
+  picked(): readonly HalfPlace[] {
     const { editor } = this.session;
-    const same = adding.places.every(
-      ({ position: { paragraph }, whole }) =>
-        editor?.textOf(paragraph) === whole,
+    return (this.text?.selection() ?? []).map((one) => ({
+      ...one,
+      whole: editor?.textOf(one.position.paragraph) ?? "",
+    }));
+  }
+
+  /** 编辑又选了一回，要加在哪里。只是在别处点了一下的，原来选着字的那几处还算数。 */
+  #chosenOver(places: readonly HalfPlace[]): readonly HalfPlace[] {
+    const picked = this.picked();
+    return picked.some(hasText) || !places.some(hasText) ? picked : places;
+  }
+
+  /** 这几处现在在哪里。认不准了就没有。 */
+  placesNow(places: readonly HalfPlace[]): readonly HalfPlace[] | undefined {
+    const { editor } = this.session;
+    return placesNow(places, (paragraph) => editor?.textOf(paragraph));
+  }
+
+  /** 稿件或者选区变过了，新加的那条要加在哪里跟着变。正交着的已经定了，不变。 */
+  moved(how: Moved): void {
+    const { value: adding } = this.adding;
+    if (!adding || adding.sent) return;
+    const { places: old } = adding;
+    // 打字时光标跟着走，本来就加在光标处的也跟着走。
+    const caret = old.length > 0 && !old.some(hasText);
+    const follows = how === "chosen" || (how === "typed" && caret);
+    const places = follows
+      ? this.#chosenOver(old)
+      : (this.placesNow(old) ?? []);
+    if (follows && places !== old && adding.value.trim()) {
+      const { id, kind, value } = adding;
+      this.#store(NEW, { id, form: kind, value }, places);
+    }
+    const same = places.length === old.length;
+    if (same && places.every((one, nth) => one === old[nth])) return;
+    this.adding.set({ ...adding, places });
+  }
+
+  /** 卡片里写的交上去了。返回交的是哪一份，有了回音再叫 `heard`；正交着的不再交一遍，没有。 */
+  hand(mark: MarkId): Draft | undefined {
+    const draft = this.drafts.get(mark);
+    if (!draft || draft.sent) return undefined;
+    this.drafts.set(mark, { ...draft, sent: true });
+    return draft;
+  }
+
+  /** 交上去的有了回音。做成了，而且框里还是交的那些字，才清。 */
+  heard(mark: MarkId, handed: Draft, done: boolean): void {
+    const now = this.drafts.get(mark);
+    const same = now?.value === handed.value && now.form === handed.form;
+    if (now && done && same) {
+      this.drafts.delete(mark);
+      this.#forget([mark]);
+    } else if (now && now.id === handed.id) {
+      this.drafts.set(mark, { ...now, sent: false });
+    }
+    if (handed.id !== now?.id) this.#settleAside(handed, done);
+    this.set({});
+  }
+
+  /** 见 `hand` 和 `heard`：新加的那条。 */
+  handNew(): Adding | undefined {
+    const { value: adding } = this.adding;
+    if (!adding || adding.sent) return undefined;
+    this.adding.set({ ...adding, sent: true });
+    return adding;
+  }
+
+  heardNew(handed: Adding, done: boolean): void {
+    const now = this.adding.value;
+    const same = now?.value === handed.value && now.kind === handed.kind;
+    if (now && done && same) this.write(undefined);
+    else if (now && now.id === handed.id) {
+      this.adding.set({ ...now, sent: false });
+      // 等的时候稿件动过的，补上。
+      this.moved(undefined);
+    }
+    if (handed.id !== now?.id) {
+      const { id, kind: form, value, places } = handed;
+      const paragraph = places[0]?.position.paragraph;
+      const aside = { id, form, value };
+      this.#settleAside(paragraph ? { ...aside, paragraph } : aside, done);
+    }
+  }
+
+  /** 让出了位置的那一条有了回音：做成了就清掉，没做成的摆出来，写的字不丢。 */
+  #settleAside(handed: Draft, done: boolean): void {
+    const id = handed.id as MarkId;
+    if (this.#withdrawn.delete(handed.id!)) return;
+    this.#asides.delete(id);
+    const texts = [this.adding.value, ...this.drafts.values()];
+    const again = texts.some((one) => one?.value.includes(handed.value));
+    if (done || again) return this.#forget([id]);
+    this.drafts.set(id, handed);
+    this.set({});
+  }
+
+  /** 写了字、卡片却已经不在了的：别处办掉了、删掉了。 */
+  get strays(): readonly (Draft & { mark: MarkId })[] {
+    return [...this.drafts]
+      .filter(([id, draft]) => isWritten(draft) && this.#isStray(id, draft))
+      .map(([mark, draft]) => ({ ...draft, mark }));
+  }
+
+  #isStray(id: MarkId, { id: own, paragraph }: Draft): boolean {
+    // 让出了位置又没做成的，本来就没有卡片。
+    if (own === id) return true;
+    if (this.#read.size === 0) return false;
+    const { near, listed } = this.state.value;
+    if (this.cards().some((one) => one.id === id)) return false;
+    const mark = [...near, ...listed].find((one) => one.id === id);
+    if (mark) return mark.state !== "open";
+    // 滚远了的手里没有，不算不在。
+    return (
+      !paragraph ||
+      this.#read.has(paragraph) ||
+      this.session.editor?.textOf(paragraph) === undefined
     );
-    if (same && adding.places.length > 0) return adding.places;
-    this.adding.set({ ...adding, places: [], found: false });
-    return undefined;
+  }
+
+  /** 卡片不在了、又没有写字的，不留着：那本书会一直放不掉。 */
+  #sweep(): void {
+    for (const [id, draft] of this.drafts) {
+      if (!isWritten(draft) && this.#isStray(id, draft)) this.drafts.delete(id);
+    }
   }
 
   /** 上次写到一半的，从本机找回来。这边已经在写的不动。读不出来就抛错。 */
@@ -383,16 +533,23 @@ export class Model {
     const all = await this.#local.halfComments(this.session.book.value.id);
     for (const one of all) {
       const { mark, form, value, places } = one;
+      // 让出了位置的那一条，字都已经在接着写的那一条里了。
+      const again =
+        mark === one.id &&
+        all.some((other) => other !== one && other.value.includes(value));
+      if (again) {
+        this.#forget([mark]);
+        continue;
+      }
       if (mark === NEW ? this.adding.value : this.drafts.has(mark)) continue;
       if (await this.#received(one)) {
         this.#forget([mark]);
       } else if (mark === NEW) {
         const [id, kind] = [one.id as MarkId, form as MarkKind];
-        this.adding.set({ id, kind, value, places, found: true });
+        this.adding.set({ id, kind, value, places });
       } else {
         const paragraph = places[0]?.position.paragraph;
-        const id = one.id as ReplyId;
-        const draft = { id, form: form as Draft["form"], value };
+        const draft = { id: one.id, form: form as Draft["form"], value };
         this.drafts.set(mark, paragraph ? { ...draft, paragraph } : draft);
       }
     }
@@ -400,16 +557,17 @@ export class Model {
   }
 
   /** 上次交上去、没等到回音就没了的，服务是不是已经收下。问不出来就当没有，留着给编辑看。 */
-  async #received({ mark, id, form, places }: HalfComment): Promise<boolean> {
+  async #received(one: HalfComment): Promise<boolean> {
+    const { id, form, places, on = one.mark } = one;
     try {
-      if (mark === NEW) {
+      if (on === NEW) {
         const paragraphs = places.map(({ position }) => position.paragraph);
         const marks = await this.#all({ by: "paragraphs", paragraphs });
         return marks.some((one) => one.id === id);
       }
       let after: string | null = null;
       while (form === "reply") {
-        const params = { manuscript: this.#manuscript, mark, after };
+        const params = { manuscript: this.#manuscript, mark: on, after };
         const read: { value: Page<MarkReply> } | undefined =
           await this.session.app.client.read({
             name: "marks.replies",
@@ -429,8 +587,13 @@ export class Model {
   get halfWritten(): HalfWritten {
     const { value: adding } = this.adding;
     const all = [...(adding ? [adding] : []), ...this.drafts.values()];
-    const written = all.filter(isWritten).map(({ value }) => beginning(value));
-    return { written, stored: this.#unstored.size === 0 };
+    const written = all.filter(isWritten).map(({ value }) => value);
+    // 正交着、又接着写了别的，那一条也还没做成。
+    for (const one of this.#asides.values()) {
+      if (!written.some((other) => other.includes(one))) written.push(one);
+    }
+    const stored = this.#unstored.size === 0;
+    return { written: written.map(beginning), stored };
   }
 
   /** 正往本机记的都有了结果。 */
@@ -438,25 +601,37 @@ export class Model {
     await this.#storing;
   }
 
-  async dropHalfWritten(): Promise<void> {
-    const all: Where[] = [NEW, ...this.drafts.keys()];
+  /** 都不要了。本机真清掉了才返回 `true`，没有就可以再叫一次。 */
+  async dropHalfWritten(): Promise<boolean> {
+    this.#gone.push(NEW, ...this.drafts.keys(), ...this.#asides.keys());
+    this.#asides.clear();
     this.drafts.clear();
     this.adding.set(undefined);
     this.set({});
-    this.#forget(all);
-    await this.#storing;
+    const { id } = this.session.book.value;
+    if (!(await this.#local.dropHalf(id, this.#gone))) return false;
+    this.#gone = [];
+    return true;
   }
 
-  /** 回到写到一半的那一条。 */
+  /** 回到写到一半的那一条：把它摆到眼前，光标放进去。 */
   resumeWriting(): void {
+    // 卡片可能还没读出来。先离开稿件，免得接着打的字进了稿件。
+    (document.activeElement as HTMLElement | null)?.blur();
     if (this.adding.value && isWritten(this.adding.value)) {
-      this.set({ asked: this.state.value.asked + 1 });
-      return;
+      return this.set({ resuming: NEW });
     }
     const [id, draft] =
       [...this.drafts].find(([, one]) => isWritten(one)) ?? [];
     if (!id) return;
+    this.set({ resuming: id });
+    if (this.#isStray(id, draft!)) return;
     const { near, listed } = this.state.value;
+    // 正筛着别的，它就摆不出来。
+    if (!this.cards().some((one) => one.id === id)) {
+      this.filterBy(FILTER);
+      this.look("follow");
+    }
     const mark = [...near, ...listed].find((one) => one.id === id);
     const paragraph = mark?.position.paragraph ?? draft!.paragraph;
     if (paragraph) this.text?.show(paragraph);
@@ -465,7 +640,7 @@ export class Model {
 
   #store(
     mark: Where,
-    draft: Pick<HalfComment, "id" | "form" | "value">,
+    draft: Pick<HalfComment, "id" | "form" | "value" | "on">,
     places: readonly HalfPlace[],
   ): void {
     const { id: book } = this.session.book.value;
@@ -475,6 +650,7 @@ export class Model {
       id: draft.id,
       form: draft.form,
       value: draft.value,
+      ...(draft.on !== undefined && { on: draft.on }),
       places,
     });
     this.#storing = kept.then((stored) => {
@@ -573,7 +749,7 @@ export class Model {
     const found: Mark[] = [];
     let after: string | null = null;
     do {
-      const page = await this.#read({ by: "unreviewed" }, after);
+      const page = await this.#ask({ by: "unreviewed" }, after);
       found.push(...page.items.filter(wanted));
       after = page.next;
     } while (after !== null && found.length < count);
@@ -642,34 +818,46 @@ export class Model {
   }
 
   /**
-   * 处置和改动，一次写。`seen` 是编辑看着点的那几条：接受前再读一次，和看到的不一样了就不做。
-   * 做成了返回 `true`。
+   * 处置和改动，一次写。`seen` 是编辑看着点的那几条：轮到它时再读一次，和看到的不一样了就不做。
+   * `places` 是点下去时选中的，轮到它时还认得准才做，`changes` 拿到的是那时的位置。`id` 是写好的字
+   * 的号，等的时候取消了就不做。做成了返回 `true`。
    */
   async change(
-    changes: () => MarkChange[] | undefined,
-    seen: readonly Mark[] = [],
+    changes: (places: readonly HalfPlace[]) => MarkChange[],
+    seen: readonly Mark[],
+    { places = [], id }: { places?: readonly HalfPlace[]; id?: string } = {},
   ): Promise<boolean> {
     return this.#write(async (base, text) => {
       if (await this.#rewritten(seen)) {
         this.session.say("这一条刚才在别处改过了，看一下现在的样子再决定。");
         return undefined;
       }
-      const made = changes();
-      if (!made) return undefined;
-      const manuscript = this.#manuscript;
-      const intent = randomId<never>();
-      return {
-        name: "marks.change",
-        params: { manuscript, base, text, intent, changes: made },
+      const now = places.length > 0 ? this.#placesToWrite(places) : places;
+      if (!now) return undefined;
+      const params = {
+        manuscript: this.#manuscript,
+        base,
+        text,
+        intent: randomId<never>(),
+        changes: changes(now),
       };
-    });
+      return { name: "marks.change", params };
+    }, id);
   }
 
-  /** 加几条，跨段的连成一组。`marks` 轮到它时才叫，那时位置才对得上稿件的版本。 */
-  async add(marks: () => NewMark[] | undefined): Promise<boolean> {
+  /**
+   * 加几条，跨段的连成一组。`places` 是点下去时选中的那几处，等的时候编辑又选了别处也不跟着走；
+   * `marks` 拿到的是轮到它时各在哪里。
+   */
+  async add(
+    places: readonly HalfPlace[],
+    marks: (places: readonly HalfPlace[]) => NewMark[],
+    id?: string,
+  ): Promise<boolean> {
     return this.#write(async (_, text) => {
-      const made = marks();
-      if (!made) return undefined;
+      const now = this.#placesToWrite(places);
+      if (!now) return undefined;
+      const made = marks(now);
       const params = {
         manuscript: this.#manuscript,
         text,
@@ -678,13 +866,26 @@ export class Model {
         marks: made,
       };
       return { name: "marks.add", params };
-    });
+    }, id);
   }
 
-  /** 要接受的这几条，服务里的改法和原文还是不是编辑看到的那样。 */
+  /** 这几处在要写的那一版稿件里的位置。后来又打的字还没交，不能算进去。 */
+  #placesToWrite(
+    places: readonly HalfPlace[],
+  ): readonly HalfPlace[] | undefined {
+    const { session } = this;
+    const now = placesNow(places, (one) => session.textAtVersion(one));
+    if (!now) session.say(`${CHANGED}写了字的，字还在。`);
+    return now;
+  }
+
+  /** 这几条，服务里的改法、原文和处置还是不是编辑看到的那样。 */
   async #rewritten(seen: readonly Mark[]): Promise<boolean> {
     if (seen.length === 0) return false;
-    const paragraphs = [...new Set(seen.map((one) => one.position.paragraph))];
+    // 刚拆过、并过段的，标记可能换到了旁边的段上，眼前的几段也一起问。
+    const around = this.text?.visible() ?? [];
+    const at = seen.map((one) => one.position.paragraph);
+    const paragraphs = [...new Set([...at, ...around])];
     const now = await this.#all({ by: "paragraphs", paragraphs });
     const byId = new Map(now.map((one) => [one.id, one]));
     const missing = new Set(
@@ -700,6 +901,7 @@ export class Model {
       const found = byId.get(one.id);
       return (
         !found ||
+        found.kind !== one.kind ||
         found.quote !== one.quote ||
         found.replacement !== one.replacement ||
         found.state !== one.state
@@ -709,6 +911,7 @@ export class Model {
 
   async #write(
     make: (base: never, text: never) => Promise<WriteOp | undefined>,
+    id = "",
   ): Promise<boolean> {
     if (this.state.value.busy) return false;
     this.set({ busy: true });
@@ -735,6 +938,7 @@ export class Model {
         });
         const text = session.version;
         if (!read || text === undefined) return undefined;
+        if (this.#withdrawn.has(id)) return undefined;
         return make(read.version as never, text as never);
       });
       return !!receipt;
@@ -748,12 +952,16 @@ export class Model {
   }
 }
 
+/** 要加在哪里、改指哪里，认不准了。 */
+export const CHANGED =
+  "原来选的那一处，文字变过了，这一步没有做。请在稿件里重新选一下。";
+
+/** 又点了一下，头一下还没有做完。 */
+export const AGAIN = "刚才那一下还没有做完，做完了会自己收起来，不用再点。";
+
 /** 真写了字，不只是开着。 */
 const isWritten = ({ value, start }: { value: string; start?: string }) =>
   !!value.trim() && value !== start;
-
-export const hasText = ({ position }: Pick<Selected, "position">): boolean =>
-  position.start !== position.end;
 
 const models = new WeakMap<Session, Model>();
 

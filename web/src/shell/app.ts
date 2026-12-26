@@ -1,6 +1,7 @@
 import type { BookId } from "../generated/BookId";
 import type { BookSummary } from "../generated/BookSummary";
 import type { ImportId } from "../generated/ImportId";
+import { LocalDrafts } from "../pages/manuscript/localDrafts";
 import { Session } from "../pages/manuscript/session";
 import { type Link, ServiceClient } from "../transport/client";
 import { ServiceFailure } from "../transport/frame";
@@ -79,6 +80,13 @@ export class App {
       },
       onOperation: (operation) => this.operations.told(operation),
       onCloseAsked: () => void this.#close(),
+      onWritten: (op) => {
+        // 书删掉了，写到一半的批注也不要了，找回来时不再摆出来。
+        const removed =
+          op.name === "library.shelve_book" && op.params.shelf === "removed";
+        if (!removed) return;
+        void new LocalDrafts().dropAllHalf(op.params.book).catch(() => {});
+      },
       onDropped: (dropped) => this.#takeDropped(dropped),
     });
     this.cache = new Cache(this.client);
@@ -387,13 +395,31 @@ export class App {
           },
         ],
         ...(stored ? [keep] : []),
-        [
-          "不要这些字，直接关",
-          async () => {
-            await Promise.all(half.map((session) => session.dropHalfWritten()));
-            await this.host.answerClose(true);
-          },
-        ],
+        ["不要这些字，直接关", () => this.#clearAndClose([], half)],
+      ],
+    });
+  }
+
+  /** 编辑说了不要：等本机真清掉了才关，不然下次又会摆出来。清不掉就说清楚，由他定。 */
+  async #clearAndClose(left: Session[], half: Session[]): Promise<void> {
+    this.notice.set({
+      text: "正在清掉这台电脑上记着的那一份，清完就关…",
+      buttons: [],
+    });
+    const cleared = await Promise.all([
+      ...left.map((session) => session.discard()),
+      ...half.map((session) => session.dropHalfWritten()),
+    ]);
+    if (cleared.every((one) => one)) {
+      await this.host.answerClose(true);
+      return;
+    }
+    this.notice.set({
+      text: "你说不要的那些字，这台电脑上记着的那一份还没有清掉，窗口先没有关。现在就关的话，下次打开可能还会看到它们，到时再丢掉就行。",
+      buttons: [
+        ["再清一次", () => this.#clearAndClose(left, half)],
+        ["就这样关", () => this.host.answerClose(true)],
+        ["先不关", () => this.notice.set(undefined)],
       ],
     });
   }
@@ -414,8 +440,8 @@ export class App {
       half.length > 0
         ? `${tellOfCards(half)}另存的文件里没有它们，${
             half.every(({ halfWritten }) => halfWritten.stored)
-              ? "这台电脑上记着，下次打开还在。"
-              : "关了就没了。"
+              ? "这台电脑上记着，另存后关闭的，下次打开还在；不保存直接关，就一起不要了。"
+              : "这台电脑上没有记下来，关了就没了。"
           }`
         : "";
     this.notice.set({
@@ -429,16 +455,7 @@ export class App {
           },
         ],
         ["把文字另存成文件", saveAll],
-        [
-          "不保存，直接关",
-          async () => {
-            await Promise.all([
-              ...left.map((session) => session.discard()),
-              ...half.map((session) => session.dropHalfWritten()),
-            ]);
-            await this.host.answerClose(true);
-          },
-        ],
+        ["不保存，直接关", () => this.#clearAndClose(left, half)],
         ["先不关", () => this.notice.set(undefined)],
       ],
     });
@@ -456,6 +473,10 @@ function tellOf(sessions: readonly Session[]): string {
       ? "这台电脑上记着，接上以后自己存进去，只存一次。"
       : "这台电脑上也没有记下来，关了窗口就没了，请现在就另存。";
     const { title } = book.value.info;
+    // 撤销、处理批注这一类点了还没轮到的，本机不记。
+    if (count === 0) {
+      return `《${title}》刚才点的一步还没有做完，关了窗口就不做了。`;
+    }
     return `《${title}》有 ${count} 段还没保存${which && `：${which}${more}`}。${safe}`;
   });
   return books.join("") || "没有还没保存的字。";

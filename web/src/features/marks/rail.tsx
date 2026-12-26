@@ -1,18 +1,29 @@
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Mark } from "../../generated/Mark";
+import type { MarkId } from "../../generated/MarkId";
 import type { MarkKind } from "../../generated/MarkKind";
 import type { MarkOrigin } from "../../generated/MarkOrigin";
 import type { MarkState } from "../../generated/MarkState";
 import { beginning } from "../../pages/manuscript/document";
+import type { HalfPlace } from "../../pages/manuscript/localDrafts";
 import type { Session } from "../../pages/manuscript/session";
 import { withCommand } from "../../shell/keys";
 import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import { no, yes } from "./actions";
 import { Batch, Group, type Verb } from "./batch";
-import { Card, KINDS, STATES } from "./card";
-import { hasText, type Model, MORE, modelOf, type Scope } from "./model";
+import { Card, goOn, KINDS, STATES } from "./card";
+import {
+  type Adding,
+  AGAIN,
+  CHANGED,
+  type Model,
+  MORE,
+  modelOf,
+  type Scope,
+} from "./model";
+import { hasText } from "./places";
 import { topParagraph } from "./plugin";
 
 const ORIGINS = { editor: "编辑", model: "模型", author: "作者" } as const;
@@ -160,6 +171,7 @@ export function Rail({ session }: { session: Session }) {
         </div>
       )}
       <Add model={model} />
+      <Strays model={model} />
       {state.review && <Group model={model} review={state.review} />}
       {scope === "all" &&
         (batching ? (
@@ -293,58 +305,74 @@ const ADDS = {
   highlight: ["高亮", ""],
 } as const;
 
+/** 这几处加不了这一种，为什么。 */
+function refusal(
+  kind: MarkKind,
+  places: readonly HalfPlace[] | undefined,
+): string | undefined {
+  if (!places) return CHANGED;
+  const suggests = kind === "suggestion";
+  const [first] = places;
+  if (!first || (!suggests && !places.some(hasText))) {
+    return "先在稿件里选中要加的文字。";
+  }
+  if (suggests && places.length > 1) return "建议只能写在一段里面。";
+  if (suggests && first.cell) return "表格里的字在这里不能改，可以加批注。";
+  return undefined;
+}
+
+/** 告诉编辑会加在哪里。 */
+function whereOf(model: Model, { kind, places }: Adding): string {
+  const now = model.placesNow(places);
+  if (!now) return "原来选的那一处，文字变过了。请在稿件里重新选一下。";
+  const [first] = now;
+  const { paragraph, start } = first!.position;
+  const place = `第 ${model.session.editor?.nthOf(paragraph)} 段`;
+  if (now.some(hasText)) {
+    return `加在${place}“${beginning(now.map(({ text }) => text).join(""))}”`;
+  }
+  if (kind !== "suggestion") return "先在稿件里选中要加的文字。";
+  const before = first!.whole.slice(0, start);
+  return before
+    ? `加在${place}“${before.length > 8 ? "…" : ""}${before.slice(-8)}”后面`
+    : `加在${place}开头`;
+}
+
 /** 给选中的文字加一条。点按钮不抢走稿件里的选区。写到一半的记在模型里，拆了再装回来还在。 */
 function Add({ model }: { model: Model }) {
   const adding = useStore(model.adding);
-  const { asked } = useStore(model.state);
+  const { resuming } = useStore(model.state);
   const input = useRef<HTMLInputElement>(null);
-  // 只在新说了一次时放光标，右栏收起来再打开不抢。
-  const heard = useRef(asked);
   useEffect(() => {
-    if (asked !== heard.current) input.current?.focus();
-    heard.current = asked;
-  }, [asked]);
-  const add = async (what: MarkKind, written: string) => {
-    // 写完以后可能又改选了别处，本机跟着记下，重开时才找得到它。
-    if (what !== "highlight") model.write({ kind: what, value: written });
-    const id = model.adding.value?.id;
-    const done = await model.add(() => {
-      const chosen = model.chosen();
-      const found = what !== "highlight" && !!model.adding.value?.found;
-      const parts =
-        found && !chosen.some(hasText) ? model.foundPlaces() : chosen;
-      if (!parts) {
-        return refuse(
-          "原来要加的那一处，文字变过了。请在稿件里重新选一下，写好的字还在。",
-        );
-      }
-      const suggests = what === "suggestion";
-      const [first] = parts;
-      const nothing = !first || (!suggests && !hasText(first));
-      if (nothing) return refuse("先在稿件里选中要加的文字。");
-      if (suggests && parts.length > 1) return refuse("建议只能写在一段里面。");
-      if (suggests && first.cell) {
-        return refuse("表格里的字在这里不能改，可以加批注。");
-      }
-      return parts.map(({ position }, nth) => ({
-        id: (nth === 0 && what !== "highlight" && id) || randomId(),
-        kind: what,
-        position,
-        replacement: suggests ? written : null,
-        body: suggests || what === "highlight" ? null : written,
-      }));
-    });
-    // 等的时候又写了的，是下一条。
-    if (!done || what === "highlight") return;
-    const now = model.adding.value;
-    model.write(undefined);
-    if (now && now.value !== written) model.write(now);
+    if (resuming !== null || !input.current) return;
+    model.set({ resuming: undefined });
+    goOn(input.current);
+  }, [resuming]);
+  /** 点下去时就定了加在哪里，等的时候编辑又选了别处，不跟着走。 */
+  const add = async (kind: MarkKind, places: readonly HalfPlace[]) => {
+    const now = model.placesNow(places);
+    const why = refusal(kind, now);
+    if (why) return model.session.say(why);
+    const suggests = kind === "suggestion";
+    const handed = kind === "highlight" ? undefined : model.handNew();
+    if (kind !== "highlight" && !handed) {
+      return model.session.say(AGAIN);
+    }
+    const text = handed?.value ?? null;
+    const done = await model.add(
+      now!,
+      (all) =>
+        all.map(({ position }, nth) => ({
+          id: (nth === 0 && handed?.id) || randomId(),
+          kind,
+          position,
+          replacement: suggests ? text : null,
+          body: suggests ? null : text,
+        })),
+      handed?.id,
+    );
+    if (handed) model.heardNew(handed, done);
   };
-  const refuse = (why: string): undefined => {
-    model.session.say(why);
-    return undefined;
-  };
-  const place = adding?.found && adding.places.map(({ text }) => text).join("");
   return (
     <div class="ai7-marks-add">
       {(Object.keys(ADDS) as MarkKind[]).map((one) => (
@@ -353,7 +381,7 @@ function Add({ model }: { model: Model }) {
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
-            if (one === "highlight") return void add(one, "");
+            if (one === "highlight") return void add(one, model.picked());
             model.write({ kind: one, value: adding?.value ?? "" });
           }}
         >
@@ -364,7 +392,7 @@ function Add({ model }: { model: Model }) {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            void add(adding.kind, adding.value);
+            void add(adding.kind, adding.places);
           }}
         >
           <input
@@ -384,10 +412,59 @@ function Add({ model }: { model: Model }) {
           <button type="button" onClick={() => model.write(undefined)}>
             取消
           </button>
-          {place && <p>加在“{beginning(place)}”</p>}
+          <p>{whereOf(model, adding)}</p>
         </form>
       )}
     </div>
+  );
+}
+
+/** 写了字、卡片却已经不在了的：全文摆出来，让编辑拿走或者丢掉。 */
+function Strays({ model }: { model: Model }) {
+  const { resuming } = model.state.value;
+  const [copied, setCopied] = useState<MarkId>();
+  const section = useRef<HTMLElement>(null);
+  const { strays } = model;
+  const wanted = strays.some(({ mark }) => mark === resuming);
+  useEffect(() => {
+    if (!wanted) return;
+    model.set({ resuming: undefined });
+    section.current!.querySelector("button")!.focus();
+  }, [wanted]);
+  if (strays.length === 0) return null;
+  return (
+    <section class="ai7-batch" aria-label="没处放的字" ref={section}>
+      <p>
+        下面的字写了还没交上去，原来的卡片现在找不到了，多半是办完了，或者删掉了。要用就复制下来，不要就丢掉。
+      </p>
+      {strays.map(({ mark, value }) => (
+        <Fragment key={mark}>
+          <p class="ai7-stray" id={`ai7-stray-${mark}`}>
+            {value}
+          </p>
+          <p class="ai7-card-actions">
+            <button
+              type="button"
+              onClick={() => {
+                const text = document.getElementById(`ai7-stray-${mark}`)!;
+                getSelection()!.selectAllChildren(text);
+                if (document.execCommand("copy")) setCopied(mark);
+                else {
+                  model.session.say(
+                    "没有复制成。字已经选中，请按复制的快捷键。",
+                  );
+                }
+              }}
+            >
+              {copied === mark ? "已复制" : "复制"}
+            </button>
+            <button type="button" onClick={() => model.drop(mark)}>
+              丢掉
+            </button>
+          </p>
+        </Fragment>
+      ))}
+    </section>
   );
 }
 

@@ -84,6 +84,8 @@ class Service extends FakeService {
   dropIn: (dropped: Dropped) => void = () => {};
   /** 另存时编辑选了取消。 */
   refuseCopy = false;
+  /** 恢复旧版时，哪几段换成什么字。 */
+  oldVersion: Record<number, string> = {};
   /** 接下来这几次读稿件都说超时，链路还好好的。 */
   unreadable = 0;
   /** 下一次读稿件的这一部分，答好了先扣在路上，等 `arrive`。 */
@@ -245,9 +247,10 @@ class Service extends FakeService {
           : all;
       return { items: structuredClone(items), unreadable: [], next: null };
     });
-    this.on("marks.add", ({ manuscript, marks }) => {
-      this.added.push(...marks);
+    this.on("marks.add", ({ manuscript, text: seen, marks }) => {
       const { summary, paragraphs } = this.#of(manuscript);
+      this.#check(summary.id, seen);
+      this.added.push(...marks);
       for (const { id, kind, position, body, replacement } of marks) {
         const { start, end } = position;
         const { text } = paragraphs.find(
@@ -260,9 +263,17 @@ class Service extends FakeService {
       }
       this.#remember(summary.id);
     });
-    this.on("marks.change", ({ manuscript, changes }) => {
-      this.handled.push(...changes);
+    this.on("marks.change", ({ manuscript, text: seen, changes }) => {
+      this.#check(this.#of(manuscript).summary.id, seen);
+      const all = this.#marksOf(manuscript);
       for (const change of changes) {
+        const one = all.find(({ id }) => id === change.mark);
+        if (!one) {
+          throw failure({ code: "NOT_FOUND", reason: { kind: "mark" } });
+        }
+        this.handled.push(change);
+        if (change.kind === "decide") one.state = change.state;
+        if (change.kind === "remove") all.splice(all.indexOf(one), 1);
         if (change.kind !== "reply") continue;
         const { reply: id, body, mark } = change;
         (this.kept.replies[mark] ??= []).push({
@@ -274,6 +285,14 @@ class Service extends FakeService {
       }
       this.#remember(this.#of(manuscript).summary.id);
     });
+    // 恢复旧版：这几段换成那一版的字。
+    this.on("versions.restore", ({ manuscript }) => {
+      const nth = this.books.indexOf(this.#of(manuscript));
+      for (const [at, text] of Object.entries(this.oldVersion)) {
+        this.elsewhere(nth, Number(at), text);
+      }
+    });
+    this.on("library.shelve_book", () => {});
     this.on("marks.decisions", none);
     this.on("marks.replies", ({ mark }) => ({
       items: [...(this.kept.replies[mark] ?? [])],
@@ -301,6 +320,30 @@ class Service extends FakeService {
   #marksOf(manuscript: string): Mark[] {
     const { id } = this.#of(manuscript).summary;
     return (this.kept.marks[id] ??= []);
+  }
+
+  /** 那条批注在别处办完了，或者删掉了。 */
+  settled(book: number, nth: number, how: "done" | "removed"): void {
+    const { id, manuscript } = this.books[book]!.summary;
+    const all = this.#marksOf(manuscript);
+    const at = all.findIndex((one) => one.id === `mark-${book}-${nth}`);
+    if (how === "removed") all.splice(at, 1);
+    else all[at]!.state = "resolved";
+    this.#remember(id);
+    this.change("marks", id);
+  }
+
+  /** 给位置时看的那一版不是现在的，和真的服务一样不收。 */
+  #check(book: string, base: number): void {
+    const current = this.version("text", book) as never;
+    if (base === current) return;
+    throw failure(
+      {
+        code: "EDIT_STALE",
+        reason: { kind: "text_changed", base: base as never, current },
+      },
+      { next: "refresh_compare", scope: "window" },
+    );
   }
 
   textOf(book: number, nth: number): string {
@@ -470,6 +513,7 @@ declare global {
     failure: typeof failure;
     storedAt?: number;
     letFontsCome?: () => void;
+    go?: () => void;
   }
 }
 

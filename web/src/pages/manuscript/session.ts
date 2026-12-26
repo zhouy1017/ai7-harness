@@ -200,6 +200,16 @@ export class Session {
     return this.#open?.drafts.version;
   }
 
+  /** 这一段在 `version` 那一版里的字：还没交的、手头正打的都不算。不在了就没有。 */
+  textAtVersion(paragraph: ParagraphId): string | undefined {
+    const { editor, drafts } = this.#open!;
+    for (const { before } of drafts.waiting) {
+      const was = before.find(({ id }) => id === paragraph);
+      if (was) return was.text;
+    }
+    return editor.sentTextOf(paragraph);
+  }
+
   /** 还有没存好的字。正等编辑来定的，本机没有存下也算：窗口一关就没了。 */
   get unsaved(): boolean {
     return this.#unsent || this.#asking?.stored === false;
@@ -239,8 +249,8 @@ export class Session {
     return modelOf(this).halfWritten;
   }
 
-  /** 写到一半的批注都不要了，下次打开也没有。 */
-  dropHalfWritten(): Promise<void> {
+  /** 写到一半的批注都不要了，下次打开也没有。本机真清掉了才返回 `true`。 */
+  dropHalfWritten(): Promise<boolean> {
     return modelOf(this).dropHalfWritten();
   }
 
@@ -723,9 +733,9 @@ export class Session {
     if (this.notice.value === this.#notesNotice) this.#hideNotice();
   }
 
-  /** 编辑说了没存的都不要：下次打开不再提。 */
-  async discard(): Promise<void> {
-    await this.#open?.drafts.discard();
+  /** 编辑说了没存的都不要：下次打开不再提。本机真清掉了才返回 `true`；没清掉可以再叫。 */
+  async discard(): Promise<boolean> {
+    return (await this.#open?.drafts.discard()) ?? true;
   }
 
   async #openEditor(): Promise<void> {

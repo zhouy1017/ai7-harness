@@ -80,6 +80,8 @@ export class Drafts {
   #sketch: { id: WriteId; intent: IntentId; at: number } | undefined;
   #lastAt = 0;
   #lastIntent: IntentId | undefined;
+  /** 编辑说了不要、本机还没清掉的。 */
+  #gone: WriteId[] = [];
   /** 有一份本机没存成。后面的重开时就不能照先后直接交，中间会缺一份。 */
   #gap = false;
 
@@ -239,14 +241,16 @@ export class Drafts {
     return errands.length > 0;
   }
 
-  /** 还没存的都不要了，本机的也删掉。 */
-  async discard(): Promise<void> {
-    const gone = this.#drafts.map(({ id }) => id);
-    if (this.#sketch) gone.push(this.#sketch.id);
+  /** 还没存的都不要了，本机的也删掉。真删掉了才返回 `true`，没有就可以再叫一次。 */
+  async discard(): Promise<boolean> {
+    this.#gone.push(...this.#drafts.map(({ id }) => id));
+    if (this.#sketch) this.#gone.push(this.#sketch.id);
     this.#sketch = undefined;
     this.dropErrands();
     this.#queue = [];
-    await this.local.change([], gone);
+    if (!(await this.local.clear(this.#gone))) return false;
+    this.#gone = [];
+    return true;
   }
 
   #next(goesOn: boolean): { id: WriteId; intent: IntentId; at: number } {
@@ -274,7 +278,8 @@ export class Drafts {
       try {
         await (one.kind === "draft" ? this.#submit(one) : this.#perform(one));
       } catch (caught) {
-        const failure = toFailure(caught);
+        const failure = await this.#merged(one, toFailure(caught));
+        if (!failure) continue;
         const { error } = failure;
         if (error.retryable) {
           // 断开的那一头统一来说，这里不另外提示。
@@ -288,9 +293,6 @@ export class Drafts {
           one.reject(failure);
           continue;
         }
-        if (isStale(error) && (await this.#merge())) continue;
-        // 合的途中断开了，不算合不了，接上、核对过再来。
-        if (this.#paused || this.#resumed !== resumed) continue;
         // 等的时候编辑可能已经不要它了。
         if (!this.#queue.includes(one)) continue;
         this.#busy = false;
@@ -302,12 +304,18 @@ export class Drafts {
     this.#set({ kind: "saved" });
   }
 
-  async #merge(): Promise<boolean> {
+  /** 一份没做成。改字的依据过期了，就合到新的上面，合好了就没有失败。 */
+  async #merged(
+    one: Draft | Errand,
+    failure: ServiceFailure,
+  ): Promise<ServiceFailure | undefined> {
+    if (one.kind === "errand" || !isStale(failure.error)) return failure;
     try {
-      return await this.host.merge();
-    } catch {
-      // 没读成，就当合不了，让编辑来定。
-      return false;
+      return (await this.host.merge()) ? undefined : failure;
+    } catch (caught) {
+      // 只是没读成，不能说成合不了，再来一次就好。断开时，这个可能比断开的消息先到。
+      const unread = toFailure(caught);
+      return unread.error.retryable ? unread : failure;
     }
   }
 

@@ -188,3 +188,44 @@ export async function crash(page: Page): Promise<Page> {
   await next.goto("/tests/keepalive/page.html");
   return next;
 }
+
+export const box = (page: Page) =>
+  page.getByRole("textbox", { name: "批注内容" });
+export const reply = (page: Page) =>
+  page.getByRole("textbox", { name: "回复内容" });
+/** 服务收下的新批注，和对批注做的事。 */
+export const added = (page: Page) => page.evaluate(() => window.library.added);
+export const handled = (page: Page) =>
+  page.evaluate(() => window.library.handled);
+
+/** 右栏没开就打开。 */
+export async function rail(page: Page): Promise<void> {
+  const add = button(page, "加批注");
+  if (!(await add.isVisible())) await button(page, "批注").click();
+  await expect(add).toBeVisible();
+}
+
+/** 选中这一段开头几个字。`count` 是 0 就只点一下。 */
+export async function pick(page: Page, nth: number, count = 2): Promise<void> {
+  await line(page, nth).click({ position: { x: 1, y: 12 } });
+  for (let at = 0; at < count; at += 1) {
+    await page.keyboard.press("Shift+ArrowRight");
+  }
+  await painted(page);
+}
+
+/** 选中第 2 段开头两个字，写一条没写完的批注。 */
+export async function begin(page: Page, text = "这里要再查"): Promise<void> {
+  await rail(page);
+  await pick(page, 2);
+  await button(page, "加批注").click();
+  await box(page).fill(text);
+}
+
+/** 在作者的那条批注上写一句没写完的回复。 */
+export async function beginReply(page: Page, text = "已经核过"): Promise<void> {
+  await page.evaluate(() => window.library.comment(0, 1, "这里对吗"));
+  await rail(page);
+  await button(page, "回复").click();
+  await reply(page).fill(text);
+}

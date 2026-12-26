@@ -1,11 +1,11 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Mark } from "../../generated/Mark";
 import type { MarkDecision } from "../../generated/MarkDecision";
 import type { MarkReply } from "../../generated/MarkReply";
 import type { MarkSource } from "../../generated/MarkSource";
-import { randomId } from "../../transport/id";
+import type { ReplyId } from "../../generated/ReplyId";
 import { acceptable, decide, inTable, no, relocate, remove } from "./actions";
-import type { Draft, Model } from "./model";
+import { AGAIN, type Draft, type Model } from "./model";
 
 export const KINDS = {
   suggestion: "建议",
@@ -41,6 +41,12 @@ const RETURNED = {
   edited: "这里手改过，恢复旧版后回到了原样。手改过的字还在恢复前那一版里。",
 } as const;
 
+/** 光标放到写好的字后面，接着写。 */
+export function goOn(input: HTMLInputElement): void {
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
 export function Card({
   model,
   mark,
@@ -57,6 +63,7 @@ export function Card({
 }) {
   // 卡片里点开的小表单。写到一半的记在模型里，卡片拆了再装回来还在。
   const [, redraw] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
   const draft = model.drafts.get(mark.id);
   const keep = (next: Pick<Draft, "form" | "value"> | undefined) => {
     model.keep(mark, next);
@@ -67,33 +74,42 @@ export function Card({
   const show = (next: Draft["form"] | undefined, start = "") =>
     keep(next && { form: next, value: start });
   const setValue = (next: string) => keep({ form: form!, value: next });
+  // 编辑说了要接着写这一条：框摆出来了就把光标放进去。
+  useEffect(() => {
+    if (model.state.value.resuming !== mark.id || !input.current) return;
+    model.set({ resuming: undefined });
+    goOn(input.current);
+  });
   const submit = async () => {
-    let done: boolean;
-    if (form === "edit") {
-      done = await decide(model, mark, "accepted", { applied: value });
-    } else if (form === "reply") {
-      if (!value.trim()) return;
-      done = await model.change(() => [
-        {
-          kind: "reply",
-          reply: draft?.id ?? randomId(),
-          mark: mark.id,
-          body: value,
-        },
-      ]);
-    } else {
-      done = await model.change(() => [
-        {
-          kind: "rewrite",
-          mark: mark.id,
-          to: "suggestion",
-          replacement: value,
-          body: mark.body,
-        },
-      ]);
-    }
+    if (form === "reply" && !value.trim()) return;
+    const handed = model.hand(mark.id);
+    if (!handed) return model.session.say(AGAIN);
+    const id = handed.id!;
+    const change = (): Promise<boolean> => {
+      if (form === "edit") {
+        return decide(model, mark, "accepted", { applied: value, id });
+      }
+      if (form === "reply") {
+        return model.change(
+          () => [
+            { kind: "reply", reply: id as ReplyId, mark: mark.id, body: value },
+          ],
+          [],
+          { id },
+        );
+      }
+      const { body } = mark;
+      const to = "suggestion";
+      return model.change(
+        () => [
+          { kind: "rewrite", mark: mark.id, to, replacement: value, body },
+        ],
+        [mark],
+        { id },
+      );
+    };
     // 没做成的留着，改改再交，不用重打。
-    if (done) show(undefined);
+    model.heard(mark.id, handed, await change());
   };
   const waiting = mark.state === "open";
   const lost = waiting && !mark.placed && !mark.conflict;
@@ -155,6 +171,7 @@ export function Card({
           }}
         >
           <input
+            ref={input}
             aria-label={
               form === "edit"
                 ? "改后的文字"

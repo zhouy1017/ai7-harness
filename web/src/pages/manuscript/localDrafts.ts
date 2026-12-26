@@ -12,6 +12,8 @@ export interface HalfComment {
   readonly book: BookId;
   /** 写在哪张卡片上。正要新加的没有，一本书只有一条。 */
   readonly mark: MarkId | null;
+  /** 正交着、给接着写的让出了位置的，另有一把钥匙：原来写在哪张卡片上，新加的是空的。 */
+  readonly on?: MarkId | null;
   /** 交上去以后那条批注、那条回复的号。重开时照它认出已经收下的，不再摆出来叫人交第二遍。 */
   readonly id: string;
   readonly form: string;
@@ -40,14 +42,19 @@ const STORE = "drafts";
 const LIMIT_MS = 1000;
 /** 打开时最多等多久。上次没存的字多半就在里面，宁可慢一点。 */
 const READ_LIMIT_MS = 10_000;
+/** 编辑说了不要的，最多等多久清掉。没清掉就关窗口，下次又会摆出来。 */
+const CLEAR_LIMIT_MS = 5000;
 
 /**
  * 还没有收到回执的字，在这台电脑上另存一份，窗口没了也找得回。收到回执才删。
  * 先叫的先做，一次里的几样要么都做、要么都不做。存不了就算了，返回 `false`。
  */
 export class LocalDrafts {
-  #database: Promise<IDBDatabase> | undefined;
-  #last: Promise<unknown> = Promise.resolve();
+  // 整个窗口共用一个队：一本书的页面放掉以前排着的，也先于后来的清掉做完。
+  static #database: Promise<IDBDatabase> | undefined;
+  static #last: Promise<unknown> = Promise.resolve();
+  /** 每条写到一半的批注最近一次要存的。盘慢时排着的旧的不用再存，清掉也不用等它们。 */
+  static readonly #latest = new Map<string, HalfComment>();
 
   /** 这本书留下的，按先后。别的格式的不认识，留着不动。读不出来就抛错，不能当成没有。 */
   async of(book: BookId): Promise<LocalDraft[]> {
@@ -61,16 +68,35 @@ export class LocalDrafts {
   }
 
   keepHalf(one: HalfComment): Promise<boolean> {
-    const record = { ...one, format: HALF_FORMAT };
+    const key = halfKey(one.book, one.mark);
+    LocalDrafts.#latest.set(key, one);
     return this.#do("readwrite", (store) => {
-      store.put({ ...record, write_id: halfKey(one.book, one.mark) });
+      if (LocalDrafts.#latest.get(key) !== one) return;
+      LocalDrafts.#latest.delete(key);
+      store.put({ ...one, format: HALF_FORMAT, write_id: key });
     });
   }
 
+  /** 清掉这几条。等到真清掉了才返回 `true`。 */
   dropHalf(book: BookId, marks: readonly (MarkId | null)[]): Promise<boolean> {
-    return this.#do("readwrite", (store) => {
-      for (const mark of marks) store.delete(halfKey(book, mark));
-    });
+    const keys = marks.map((mark) => halfKey(book, mark));
+    for (const key of keys) LocalDrafts.#latest.delete(key);
+    return this.#do(
+      "readwrite",
+      (store) => {
+        for (const key of keys) store.delete(key);
+      },
+      CLEAR_LIMIT_MS,
+    );
+  }
+
+  /** 这本书写到一半的批注全清掉。书删掉了才用。 */
+  async dropAllHalf(book: BookId): Promise<void> {
+    const left = await this.halfComments(book);
+    await this.dropHalf(
+      book,
+      left.map(({ mark }) => mark),
+    );
   }
 
   async #all<One extends { book: BookId }>(
@@ -90,12 +116,22 @@ export class LocalDrafts {
   change(
     put: readonly LocalDraft[],
     remove: readonly WriteId[] = [],
+    limit = LIMIT_MS,
   ): Promise<boolean> {
     if (put.length + remove.length === 0) return Promise.resolve(true);
-    return this.#do("readwrite", (store) => {
-      for (const id of remove) store.delete(id);
-      for (const one of put) store.put(one);
-    });
+    return this.#do(
+      "readwrite",
+      (store) => {
+        for (const id of remove) store.delete(id);
+        for (const one of put) store.put(one);
+      },
+      limit,
+    );
+  }
+
+  /** 编辑说了不要的这几份，等到真清掉了才返回 `true`。 */
+  clear(gone: readonly WriteId[]): Promise<boolean> {
+    return this.change([], gone, CLEAR_LIMIT_MS);
   }
 
   #do(
@@ -103,10 +139,10 @@ export class LocalDrafts {
     work: (store: IDBObjectStore) => void,
     limit = LIMIT_MS,
   ): Promise<boolean> {
-    const done = this.#last.then(async () => {
+    const done = LocalDrafts.#last.then(async () => {
       try {
-        this.#database ??= open();
-        const database = await this.#database;
+        LocalDrafts.#database ??= open();
+        const database = await LocalDrafts.#database;
         await new Promise<void>((resolve, reject) => {
           const transaction = database.transaction(STORE, mode);
           transaction.oncomplete = () => resolve();
@@ -115,11 +151,11 @@ export class LocalDrafts {
         });
         return true;
       } catch {
-        this.#database = undefined;
+        LocalDrafts.#database = undefined;
         return false;
       }
     });
-    this.#last = done;
+    LocalDrafts.#last = done;
     const late = new Promise<false>((resolve) =>
       setTimeout(() => resolve(false), limit),
     );

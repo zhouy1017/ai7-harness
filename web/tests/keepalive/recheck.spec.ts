@@ -468,3 +468,70 @@ test.describe("断开的时候", () => {
     await ime("compositionend");
   });
 });
+
+test.describe("等的途中断开过", () => {
+  /** 做一件要等的事，头一次等着不回来。返回后写下的是第几次定的。 */
+  const start = (page: Page) =>
+    page.evaluate(() => {
+      const session = window.app.current!;
+      const { manuscript } = session.book.value;
+      const wait = new Promise<void>((resolve) => (window.go = resolve));
+      window.library.on("manuscript.undo", () => {});
+      let times = 0;
+      void session.perform(async () => {
+        const nth = (times += 1);
+        if (nth === 1) await wait;
+        const undoes = `第 ${nth} 次定的` as never;
+        const params = { manuscript, base: 1 as never, undoes };
+        const intent = crypto.randomUUID() as never;
+        return { name: "manuscript.undo", params: { ...params, intent } };
+      });
+    });
+  const undone = (page: Page) =>
+    page.evaluate(() =>
+      window.library.calls.flatMap(({ op }) =>
+        op.name === "manuscript.undo" ? [op.params.undoes as string] : [],
+      ),
+    );
+
+  test("断开以前定的撤销不照用，回来再定一次", async ({ page }) => {
+    await start(page);
+    await away(page);
+    await page.evaluate(() => window.go!());
+    await order(page, "comeBack");
+    await expect.poll(() => undone(page)).toEqual(["第 2 次定的"]);
+    await expect(status(page)).toHaveText("已保存");
+  });
+
+  test("定好以前编辑说了不要，就不做了", async ({ page }) => {
+    await start(page);
+    await page.evaluate(() => window.app.current!.discard());
+    await page.evaluate(() => window.go!());
+    await painted(page);
+    await expect(status(page)).toHaveText("已保存");
+    expect(await undone(page)).toEqual([]);
+  });
+
+  test("正往新的稿件上合：不当成合不了，回来自己存好", async ({ page }) => {
+    await page.evaluate(() =>
+      window.library.elsewhere(0, 5, "别处改过的一段。"),
+    );
+    await page.evaluate(() => window.library.hold("manuscript.paragraphs"));
+    await caret(page, 1);
+    await page.keyboard.type("我写的");
+    // 交上去说依据过期了，正在读新的。
+    await expect.poll(() => commits(page)).toHaveLength(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.library.calls.at(-1)!.op.name as string),
+      )
+      .toBe("manuscript.paragraphs");
+    await away(page);
+    await page.evaluate(() => window.library.release("manuscript.paragraphs"));
+    await order(page, "comeBack");
+    await expect(status(page)).toHaveText("已保存");
+    await expect(notice(page)).toBeHidden();
+    expect(await saved(page, 0, 1)).toMatch(/^我写的甲书第1段/);
+    await expect(line(page, 5)).toHaveText("别处改过的一段。");
+  });
+});

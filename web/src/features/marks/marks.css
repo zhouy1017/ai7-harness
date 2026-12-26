@@ -133,3 +133,10 @@
 .ai7-marks-waiting {
   color: var(--status-attention);
 }
+
+/* 没处放的字：全文摆出来，原来的换行也留着。 */
+.ai7-stray {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}

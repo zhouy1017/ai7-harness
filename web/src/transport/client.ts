@@ -42,6 +42,8 @@ export interface ClientEvents {
   /** 服务里的长操作有了进展或者结束了，比如换新格式、异常退出后的核对。 */
   onOperation(operation: Operation): void;
   onCloseAsked(): void;
+  /** 服务收下了一次写。 */
+  onWritten(op: WriteOp): void;
   /** 编辑拖了东西进窗口。 */
   onDropped(dropped: Dropped): void;
 }
@@ -98,6 +100,7 @@ export class ServiceClient {
       WRITE_LIMIT_MS,
     );
     if (outcome.status !== "written") throw toFailure("应答对不上请求");
+    this.#events.onWritten(op);
     return outcome.receipt;
   }
 

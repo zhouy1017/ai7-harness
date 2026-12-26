@@ -3,6 +3,7 @@ import {
   asked,
   button,
   caret,
+  composing,
   editor,
   kept,
   line,
@@ -218,31 +219,61 @@ test("没存上的书，编辑先回来了，就不放", async ({ page }) => {
   await expect.poll(() => saved(page, 0, 2)).toMatch(/^回来接着打甲书第2段/);
 });
 
-test("从稿件和右栏之间的空白拖进稿件，再打字：写在原来的光标那里，不动拖过的", async ({
-  page,
-}) => {
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  await button(page, "批注").click();
-  await caret(page, 2);
-  const { x, y, width } = (await line(page, 5).boundingBox())!;
-  await page.mouse.move(x + width + 25, y + 8);
-  await page.mouse.down();
-  await page.mouse.move(x + width / 2, y + 8, { steps: 3 });
-  await page.mouse.up();
-  // 选区有一头在编辑器外面，中间隔着后面的整部稿件。
-  const ends = await page.evaluate(() => {
-    const { anchorNode, focusNode } = getSelection()!;
-    const root = document.activeElement!;
-    return [anchorNode, focusNode].map((node) => root.contains(node));
-  });
-  expect(ends).toEqual([false, true]);
-  const before = await editor(page).locator("p").allTextContents();
-  await page.keyboard.insertText("写在原处");
-  await page.keyboard.insertText("，接着写");
-  before[2] = `写在原处，接着写${before[2]}`;
-  await expect(editor(page).locator("p")).toHaveText(before);
-  await expect(status(page)).toHaveText("已保存");
-  expect(await saved(page, 0, 2)).toBe(before[2]);
-  expect(errors).toEqual([]);
+test.describe("从稿件和右栏之间的空白拖进稿件，再打字", () => {
+  /** 光标点在第 2 段，从第 `nth` 段右边的空白按下，拖到它中间。 */
+  const drag = async (page: Page, nth: number) => {
+    await button(page, "批注").click();
+    await caret(page, 2);
+    const { x, y, width } = (await line(page, nth).boundingBox())!;
+    await page.mouse.move(x + width + 25, y + 8);
+    await page.mouse.down();
+    await page.mouse.move(x + width / 2, y + 8, { steps: 3 });
+  };
+  /** 选区的两头在不在编辑器里。 */
+  const ends = (page: Page) =>
+    page.evaluate(() => {
+      const { anchorNode, focusNode } = getSelection()!;
+      const root = document.activeElement!;
+      return [anchorNode, focusNode].map((node) => root.contains(node));
+    });
+  const compose = async (page: Page) => {
+    const input = await composing(page);
+    for (const letters of ["q", "qi", "qiu"]) await input.write(letters);
+    await input.choose("秋天");
+  };
+  const ways: [string, string, (page: Page) => Promise<void>][] = [
+    ["直接打", "写在原处", (page) => page.keyboard.insertText("写在原处")],
+    ["用输入法打", "秋天", compose],
+  ];
+  for (const [how, words, write] of ways) {
+    for (const nth of [3, 5]) {
+      test(`${how}：松开鼠标选区就收回来，写在原来的光标那里（第 ${nth} 段）`, async ({
+        page,
+      }) => {
+        const errors: string[] = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        await drag(page, nth);
+        // 选区有一头在编辑器外面，中间隔着后面的整部稿件。
+        expect(await ends(page)).toEqual([false, true]);
+        await page.mouse.up();
+        expect(await ends(page)).toEqual([true, true]);
+        const before = await editor(page).locator("p").allTextContents();
+        await write(page);
+        await page.keyboard.insertText("，接着写");
+        before[2] = `${words}，接着写${before[2]}`;
+        await expect(editor(page).locator("p")).toHaveText(before);
+        await expect(status(page)).toHaveText("已保存");
+        expect(await saved(page, 0, 2)).toBe(before[2]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    test(`${how}：鼠标还没松开，也写在原来的光标那里`, async ({ page }) => {
+      await drag(page, 5);
+      const before = await editor(page).locator("p").allTextContents();
+      await write(page);
+      before[2] = `${words}${before[2]}`;
+      await expect(editor(page).locator("p")).toHaveText(before);
+    });
+  }
 });
