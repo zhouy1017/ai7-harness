@@ -61,6 +61,8 @@ export interface Swap {
 export interface DraftsHost {
   write(op: WriteOp, id: WriteId): Promise<WriteReceipt>;
   onState(state: SaveState): void;
+  /** 有一份本机没存成。 */
+  onUnstored(): void;
   /** 稿件在别处变了。把等着的合到新的上面，用 `rebase` 换掉；合不了返回 `false`。 */
   merge(): Promise<boolean>;
 }
@@ -229,12 +231,12 @@ export class Drafts {
     );
   }
 
-  /** 排着队的撤销这一类不做了。 */
-  dropErrands(): void {
-    for (const one of this.#queue) {
-      if (one.kind === "errand") one.resolve(undefined);
-    }
+  /** 排着队的撤销这一类不做了。有没有这样的。 */
+  dropErrands(): boolean {
+    const errands = this.#queue.filter((one) => one.kind === "errand");
     this.#queue = this.#drafts;
+    for (const one of errands) one.resolve(undefined);
+    return errands.length > 0;
   }
 
   /** 还没存的都不要了，本机的也删掉。 */
@@ -287,6 +289,8 @@ export class Drafts {
           continue;
         }
         if (isStale(error) && (await this.#merge())) continue;
+        // 合的途中断开了，不算合不了，接上、核对过再来。
+        if (this.#paused || this.#resumed !== resumed) continue;
         // 等的时候编辑可能已经不要它了。
         if (!this.#queue.includes(one)) continue;
         this.#busy = false;
@@ -312,8 +316,8 @@ export class Drafts {
       if ((await draft.stored) !== this.base) {
         await this.#keep(draft, this.base);
       }
-      // 等的时候不要它了，就不能再交。
-      if (!this.#queue.includes(draft)) return;
+      // 等的时候不要它了，就不能再交；断开了，接上也要先核对过。
+      if (this.#paused || !this.#queue.includes(draft)) return;
       draft.op = {
         name: "manuscript.commit_edit",
         params: this.#edit(draft, this.base),
@@ -326,11 +330,16 @@ export class Drafts {
   }
 
   async #perform(errand: Errand): Promise<void> {
-    errand.op ??= await errand.make();
     if (!errand.op) {
-      this.#remove(errand);
-      errand.resolve(undefined);
-      return;
+      const op = await errand.make();
+      // 等的时候断开过，这是照原来那个库定的；接上、核对过再定一次。
+      if (this.#paused || !this.#queue.includes(errand)) return;
+      if (!op) {
+        this.#remove(errand);
+        errand.resolve(undefined);
+        return;
+      }
+      errand.op = op;
     }
     errand.receipt ??= await this.host.write(errand.op, errand.id);
     try {
@@ -372,6 +381,7 @@ export class Drafts {
   ): Promise<DataVersion | undefined> {
     if (await done) return base;
     this.#gap = true;
+    this.host.onUnstored();
     return undefined;
   }
 

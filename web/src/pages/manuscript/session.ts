@@ -4,8 +4,6 @@ import type { DataVersion } from "../../generated/DataVersion";
 import type { EditChange } from "../../generated/EditChange";
 import type { LocalDraft } from "../../generated/LocalDraft";
 import type { Paragraph } from "../../generated/Paragraph";
-import type { Mark } from "../../generated/Mark";
-import type { MarkId } from "../../generated/MarkId";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { Part } from "../../generated/Part";
 import type { PartitionVersion } from "../../generated/PartitionVersion";
@@ -13,7 +11,11 @@ import type { WriteId } from "../../generated/WriteId";
 import type { WriteOp } from "../../generated/WriteOp";
 import type { WriteReceipt } from "../../generated/WriteReceipt";
 import { marksPlugins } from "../../features/marks";
-import { modelOf, type State } from "../../features/marks/model";
+import {
+  type HalfWritten,
+  modelOf,
+  type State,
+} from "../../features/marks/model";
 import type { App } from "../../shell/app";
 import { bodyFontReady } from "../../shell/fonts";
 import { recall, remember } from "../../shell/memory";
@@ -28,7 +30,7 @@ import type { Link } from "../../transport/client";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { versionsOf } from "../versions/state";
-import { changed, idsOf, type Shown } from "./document";
+import { applyAll, beginning, changed, idsOf, type Shown } from "./document";
 import { Drafts, type SaveState, type Swap, UNKNOWN } from "./drafts";
 import { Editor, type EditorEvents, type Refusal } from "./editor";
 import { LocalDrafts } from "./localDrafts";
@@ -77,6 +79,9 @@ interface Asking {
 
 /** 打开时找没存的字，多久没找到就说一声正在找。 */
 const SLOW_MS = 800;
+/** 换过服务进程以后没核对成的，隔这么久自己再试，一次比一次隔得久。 */
+const RECHECK_MS = 1000;
+const RECHECK_AT_MOST_MS = 30_000;
 /** 读到哪里、右栏和筛选，停下来多久才记。关窗口、放掉这一页时马上记。 */
 const REMEMBER_MS = 1000;
 
@@ -137,9 +142,14 @@ export class Session {
   #restarted = false;
   /** 接上的时候正读着别的，读完马上核对。 */
   #renewNext = false;
-
-  /** 写着字的那几张批注卡片。滚远了，标记栏手里就没有它们了，回去时要知道在哪一段。 */
-  readonly #writing = new Map<MarkId, Mark>();
+  /** 断开、接上过几回。读完、等完发现变过了，读到的就不算数。 */
+  #links = 0;
+  /** 上面那次核对没做成。核对成以前这句话一直在，别的话盖不掉。 */
+  #unchecked: Notice | undefined;
+  #recheck: ReturnType<typeof setTimeout> | undefined;
+  #rechecked = 0;
+  /** 编辑点了的一步因为稿件换过没有做，还没有告诉他。 */
+  #abandoned = false;
 
   constructor(app: App, book: BookSummary) {
     this.app = app;
@@ -158,11 +168,6 @@ export class Session {
     let last = model.state.value;
     model.state.subscribe((now) => {
       const { scope, filter } = now;
-      if (model.drafts.size > 0) {
-        for (const one of [...last.near, ...last.listed]) {
-          if (model.drafts.has(one.id)) this.#writing.set(one.id, one);
-        }
-      }
       if (scope !== last.scope || filter !== last.filter) {
         this.#rememberLater();
       }
@@ -214,6 +219,7 @@ export class Session {
       this.#unread ||
       this.#leftNotes.length > 0 ||
       marks.drafts.size > 0 ||
+      !!marks.adding.value ||
       !!review ||
       busy ||
       !!versions.asking.value ||
@@ -228,36 +234,23 @@ export class Session {
     return (characters / 100_000) * 3.7 + (paragraphs / 1000) * 3.4;
   }
 
-  /** 批注卡片里写到一半的字，和在哪一条上。只在内存里，窗口一关就没了。 */
-  get halfWritten(): { mark: MarkId; begins: string }[] {
-    const { drafts, state } = modelOf(this);
-    const { near, listed } = state.value;
-    for (const one of [...near, ...listed]) this.#writing.set(one.id, one);
-    const all = [...drafts].flatMap(([mark, { form, value }]) => {
-      // “改一改再接受”点开时先填着建议的字，没有动过的不算。
-      const same = this.#writing.get(mark)?.replacement === value;
-      if (!value.trim() || (form === "edit" && same)) return [];
-      return [{ mark, begins: beginning(value) }];
-    });
-    for (const id of this.#writing.keys()) {
-      if (!drafts.has(id)) this.#writing.delete(id);
-    }
-    return all;
+  /** 写到一半的批注，新加的和卡片里的都算。 */
+  get halfWritten(): HalfWritten {
+    return modelOf(this).halfWritten;
   }
 
-  /** 回到写到一半的那张卡片。稿件页要先摆出来。 */
+  /** 写到一半的批注都不要了，下次打开也没有。 */
+  dropHalfWritten(): Promise<void> {
+    return modelOf(this).dropHalfWritten();
+  }
+
+  /** 回到写到一半的那一条。稿件页要先摆出来。 */
   resumeWriting(): void {
-    const mark = this.halfWritten[0]?.mark;
-    if (!mark) return;
     this.side.set("marks");
-    const show = (): void => {
-      const model = modelOf(this);
-      const place = this.#writing.get(mark)?.position;
-      if (place) model.text?.show(place.paragraph);
-      model.select(mark);
-    };
     // 右栏一开，正文变窄，会先滚回原来读的那一行。等那一帧过去再滚到卡片那里。
-    requestAnimationFrame(() => requestAnimationFrame(show));
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => modelOf(this).resumeWriting()),
+    );
   }
 
   /** 还有没交上去的字。 */
@@ -273,6 +266,7 @@ export class Session {
 
   /** 把手头没交的都交出去，等存好，最多等这么久。存好了没有，看 `unsaved`。 */
   async settle(limit: number): Promise<void> {
+    await modelOf(this).settle();
     const open = this.#open;
     if (!open) return;
     await open.editor.settle();
@@ -288,11 +282,16 @@ export class Session {
   /** 放掉。没存的字要先存好，见 `App.release`。 */
   destroy(): void {
     this.#gone = true;
+    clearTimeout(this.#recheck);
     if (this.#changed) this.remember();
     this.#open?.editor.destroy();
   }
 
   onLink(link: Link): void {
+    this.#links += 1;
+    clearTimeout(this.#recheck);
+    this.#unchecked = undefined;
+    this.#rechecked = 0;
     switch (link.state) {
       case "connecting":
         break;
@@ -320,9 +319,11 @@ export class Session {
   get left(): { count: number; begins: string[]; stored: boolean } | undefined {
     if (!this.unsaved) return undefined;
     const { editor, drafts } = this.#open!;
-    editor.flush();
     const all = [...drafts.waiting, ...(this.#asking?.drafts ?? [])];
-    const ids = new Set(all.flatMap(({ edit }) => edit.changes).flatMap(idsOf));
+    const ids = new Set([
+      ...all.flatMap(({ edit }) => edit.changes).flatMap(idsOf),
+      ...editor.typing,
+    ]);
     const begins = editor
       .paragraphs()
       .filter(({ id, text }) => ids.has(id) && text.trim())
@@ -347,12 +348,13 @@ export class Session {
 
   /** 向服务核对一次，还没装好的接着装。正读着就不用了：读的途中变了的，另外记着。 */
   async refresh(): Promise<void> {
-    if (this.#loading) return;
+    if (this.#loading || this.#gone) return;
     this.#stale = false;
     this.#told = UNKNOWN;
     const open = this.#open;
     if (open && this.#restarted) {
-      this.status.set("正在核对稿件…");
+      clearTimeout(this.#recheck);
+      this.#showSaveState(open.drafts.state);
       return this.#load(() => this.#renew(open));
     }
     return this.#load(
@@ -366,29 +368,58 @@ export class Session {
    */
   async #renew(open: Opened): Promise<void> {
     const { editor, drafts } = open;
-    const saved = await this.#readAll();
-    await editor.quiet();
+    const saved = await this.#readSettled(open);
     editor.flush();
     const { waiting } = drafts;
     const swapped =
       saved.version === drafts.version &&
       !isBase(saved.all, editor.paragraphs(), waiting);
     this.#restarted = false;
+    this.#rechecked = 0;
+    const told = !!this.#unchecked;
+    this.#unchecked = undefined;
     if (drafts.state.kind !== "conflict") {
       // 撤销这一类是照原来那个库定的，换了库就不做了。
-      if (swapped) drafts.dropErrands();
+      if (swapped && drafts.dropErrands()) this.#abandoned = true;
       if (waiting.length === 0) {
         editor.load(saved.all);
         drafts.rebase(saved.version, [], []);
       } else if (swapped) this.#mergeInto(open, saved, { ask: true });
     }
+    if (told || this.#abandoned) this.#hideNotice();
     drafts.resume();
     this.#showSaveState(drafts.state);
   }
 
+  /** 没核对成：说清楚，过一会儿自己再试。这时一份草稿也没有交，不能只靠编辑去点。 */
+  #tellUnchecked(): void {
+    const again = (): void => void this.refresh();
+    this.#unchecked = this.#saveCopyInstead({
+      text: "后台服务重新接上了，稿件还没有核对完，正在自己再试。这时打的字先留着，核对好了自己存进去。",
+      buttons: [["再试一次", again]],
+    });
+    this.#hideNotice();
+    const wait = RECHECK_MS * 2 ** this.#rechecked;
+    this.#rechecked += 1;
+    clearTimeout(this.#recheck);
+    this.#recheck = setTimeout(again, Math.min(wait, RECHECK_AT_MOST_MS));
+  }
+
+  /**
+   * 读一份全的，等组着的字选定。读的、等的途中断开又接上过，读到的可能是换掉的那个库，重新读。
+   */
+  async #readSettled({ editor }: Opened): Promise<Saved> {
+    for (;;) {
+      const links = this.#links;
+      const saved = await this.#readAll();
+      await editor.quiet();
+      if (links === this.#links) return saved;
+    }
+  }
+
   /** 该核对而还没有核对的，现在能不能做。每次读完、每次存好都来问一次。 */
   #checkAgain(): void {
-    // 换过服务进程的，由接上的那一次来核对，没核对成就等编辑点，不在这里一直试。
+    // 换过服务进程的，由接上的那一次来核对，没核对成的它自己再试。
     if (this.#gone || !this.shown || this.#loading || this.#restarted) return;
     if (!this.#stale && this.#told <= (this.version ?? 0)) return;
     // 有草稿就先不读：等存好了再来；依据过期的，提交时自然知道。
@@ -441,7 +472,7 @@ export class Session {
         },
         { toChange: true },
       );
-      if (!receipt && !this.#unsent) {
+      if (!receipt && !this.#unsent && !this.#abandoned) {
         const word = which === "undo" ? "撤销" : "重做";
         this.status.set(`没有可以${word}的了`);
       }
@@ -473,7 +504,8 @@ export class Session {
   }
 
   say(text: string): void {
-    if (this.#open?.drafts.state.kind === "conflict" || this.#asking) return;
+    if (this.#open?.drafts.state.kind === "conflict") return;
+    if (this.#unchecked || this.#asking) return;
     this.#showNotice(text, [["知道了", () => this.#hideNotice()]]);
   }
 
@@ -514,8 +546,7 @@ export class Session {
    * 有合不了的就什么也不动，返回 `false`。
    */
   async #merge(open: Opened, own: boolean): Promise<boolean> {
-    const saved = await this.#readAll();
-    await open.editor.quiet();
+    const saved = await this.#readSettled(open);
     return this.#mergeInto(open, saved, { own, ask: false });
   }
 
@@ -697,6 +728,7 @@ export class Session {
 
   async #openEditor(): Promise<void> {
     if (this.#open) return;
+    const links = this.#links;
     const { id, manuscript } = this.book.value;
     const { client } = this.app;
     const { place } = recall(id);
@@ -705,7 +737,7 @@ export class Session {
       () => this.status.set("正在找上次没存的字…"),
       SLOW_MS,
     );
-    const kept = await this.#local.of(id).catch(() => {
+    const kept = await this.#readLocal().catch(() => {
       this.#unread = true;
       return [];
     });
@@ -716,6 +748,8 @@ export class Session {
     if (left.length < kept.length) saved = await this.#readAll();
     await fonts;
     if (this.#gone) return;
+    // 途中断开又接上过，读到的可能是换掉的那个库，重新来。
+    if (links !== this.#links) return this.#openEditor();
     const drafts = new Drafts(
       manuscript,
       id,
@@ -728,6 +762,7 @@ export class Session {
           if (state.kind === "saved") this.#maybeLeave();
           this.app.tellLeft();
         },
+        onUnstored: () => this.app.tellLeft(),
         merge: () => this.#merge(this.#open!, false),
       },
       this.#local,
@@ -779,6 +814,16 @@ export class Session {
     if (this.shown) editor.focus();
   }
 
+  /** 本机留着的：没交的草稿返回来，写到一半的批注放回原处。 */
+  async #readLocal(): Promise<LocalDraft[]> {
+    const kept = await this.#local.of(this.book.value.id);
+    await modelOf(this).findHalfWritten();
+    // 找回来了却收着，编辑不会知道。开着别的就不换。
+    const found = this.halfWritten.written.length > 0;
+    if (found && !this.side.value) this.side.set("marks");
+    return kept;
+  }
+
   /** 本机的草稿没有读出来，不能当成没有：说清楚，让编辑能再试。 */
   #tellUnread(): void {
     this.#showNotice(
@@ -822,7 +867,7 @@ export class Session {
     const { editor, drafts } = open;
     let kept: LocalDraft[];
     try {
-      kept = await this.#local.of(this.book.value.id);
+      kept = await this.#readLocal();
     } catch {
       this.#unread = true;
       this.#hideNotice();
@@ -859,19 +904,22 @@ export class Session {
    * 上次没有收到回执的，按先后用原来的写号再交一次：服务收过的会认出来，不再写；
    * 依据的版本没变的，这次写下。从头一份交不进去的起，后面的都是接着它改的，一份也不能再直接交，
    * 返回它们，按段合。
+   *
+   * 每一份都要拿它改之前的字比过才交：库从备份恢复过，版本号可能碰巧一样，字却不一样。
    */
   async #resend(
     kept: readonly LocalDraft[],
     saved: Saved,
   ): Promise<readonly LocalDraft[]> {
-    const texts = new Map(saved.all.map(({ id, text }) => [id, text]));
-    for (const [nth, { edit, before, write_id }] of kept.entries()) {
-      // 库从备份恢复过，版本号可能碰巧一样，字却不一样。
-      const other =
-        nth === 0 &&
-        edit.base === saved.version &&
-        before.some(({ id, text }) => texts.get(id) !== text);
-      if (edit.base === UNKNOWN || other) return kept.slice(nth);
+    const links = this.#links;
+    /** 服务里现在的稿件：交进去一份，就照着改一份。 */
+    let { all, version } = saved;
+    for (const [nth, one] of kept.entries()) {
+      const { edit, write_id } = one;
+      if (links !== this.#links) return kept.slice(nth);
+      const fresh = edit.base === version;
+      const next = fresh ? applied(all, [one]) : undefined;
+      if (edit.base === UNKNOWN || (fresh && !next)) return kept.slice(nth);
       try {
         const op = { name: "manuscript.commit_edit", params: edit } as const;
         await this.app.client.write(op, write_id);
@@ -879,6 +927,10 @@ export class Session {
         // 断开了的不算数，接上再来。
         if (toFailure(caught).error.retryable) throw caught;
         return kept.slice(nth);
+      }
+      if (next) {
+        all = next;
+        version = (version + 1) as DataVersion;
       }
       await this.#local.change([], [write_id]);
     }
@@ -903,7 +955,9 @@ export class Session {
       await work();
     } catch (caught) {
       // 断开时没读成的，重新连上以后会再读。
-      if (this.app.client.link.state === "ready") {
+      if (this.app.client.link.state !== "ready") return;
+      if (this.#open && this.#restarted) this.#tellUnchecked();
+      else {
         const { text } = errorNotice(toFailure(caught).error, {});
         this.#showNotice(text, [
           ["再试一次", () => (this.#hideNotice(), this.#load(work))],
@@ -988,6 +1042,12 @@ export class Session {
 
   #showSaveState(state: SaveState): void {
     if (this.app.client.link.state !== "ready") return;
+    if (this.#restarted) {
+      this.status.set(
+        this.#unsent ? "还没存好，正在核对稿件…" : "正在核对稿件…",
+      );
+      return;
+    }
     switch (state.kind) {
       case "saved":
         this.status.set(
@@ -1057,8 +1117,7 @@ export class Session {
   async #choose(): Promise<void> {
     const open = this.#open!;
     await this.#load(async () => {
-      const saved = await this.#readAll();
-      await open.editor.quiet();
+      const saved = await this.#readSettled(open);
       this.#mergeInto(open, saved, { ask: true });
     });
   }
@@ -1070,9 +1129,8 @@ export class Session {
     editor.flush();
     const gone = new Set(drafts.waiting.map((one) => one.write_id));
     await this.#load(async () => {
-      const saved = await this.#readAll();
-      await editor.quiet();
-      drafts.dropErrands();
+      const saved = await this.#readSettled(open);
+      if (drafts.dropErrands()) this.#abandoned = true;
       this.#mergeInto(open, saved, { own: true, ask: true, gone });
     });
   }
@@ -1100,6 +1158,18 @@ export class Session {
     }
   }
 
+  /** 点了的一步没有做，不能悄悄地算了。 */
+  #tellAbandoned(): void {
+    const seen = (): void => {
+      this.#abandoned = false;
+      this.#hideNotice();
+    };
+    this.#showNotice(
+      "刚才点的那一步没有做：轮到它以前，稿件换过了。看一下现在的样子，还要做就再点一次。",
+      [["知道了", seen]],
+    );
+  }
+
   #showNotice(
     text: string,
     buttons: Button[],
@@ -1110,8 +1180,10 @@ export class Session {
 
   /** 眼前的说完了。还有等编辑来定的，就接着问，要紧的在前。 */
   #hideNotice(): void {
-    if (this.#asking) this.#ask(this.#asking);
+    if (this.#unchecked) this.notice.set(this.#unchecked);
+    else if (this.#asking) this.#ask(this.#asking);
     else if (this.#unread) this.#tellUnread();
+    else if (this.#abandoned) this.#tellAbandoned();
     else if (this.#leftNotes.length > 0) this.#askNotes();
     else this.notice.set(undefined);
   }
@@ -1129,30 +1201,46 @@ function shown(
   return { id, text, level, anchors, cell, part };
 }
 
-/** 一段的头几个字，让编辑认得出是哪一段。 */
-const beginning = (text: string): string => {
-  const all = [...text];
-  return all.length > 20 ? `${all.slice(0, 20).join("")}…` : text;
-};
+/** 这几份依次做在 `all` 上是什么样子。有一份改之前的字对不上，或者做不上去，就没有。 */
+function applied(
+  all: readonly Shown[],
+  drafts: readonly LocalDraft[],
+): Shown[] | undefined {
+  if (drafts.length === 0) return [...all];
+  try {
+    const changes = drafts.map(({ edit }) => edit.changes);
+    const done = applyAll(all, changes);
+    const right = drafts.every(({ before }, nth) => {
+      const texts = new Map(
+        done.befores[nth]!.map((one) => [one.id, one.text]),
+      );
+      return before.every(({ id, text }) => texts.get(id) === text);
+    });
+    return right ? done.all : undefined;
+  } catch {
+    // 要改的那一段不在，或者没有那么长。
+    return undefined;
+  }
+}
 
-/** 手里的稿件去掉等着交的那几份，是不是就是服务里的这一份。 */
+/** 手里的稿件，是不是就是服务里的这一份加上等着交的那几份。段落的多少、次序、级别都要一样。 */
 function isBase(
   saved: readonly Shown[],
   now: readonly Shown[],
   waiting: readonly LocalDraft[],
 ): boolean {
-  const base = new Map(now.map(({ id, text }) => [id, text]));
-  // 同一段改过几次的，最早那次以前的才是原来的字。
-  for (const { before } of [...waiting].reverse()) {
-    for (const { id, text } of before) base.set(id, text);
-  }
-  const touched = new Set(
-    waiting.flatMap(({ edit }) => edit.changes).flatMap(idsOf),
-  );
-  const here = new Set(saved.map(({ id }) => id));
+  const all = applied(saved, waiting);
   return (
-    saved.every(({ id, text }) => base.get(id) === text) &&
-    [...base.keys()].every((id) => here.has(id) || touched.has(id))
+    all?.length === now.length &&
+    all.every((one, nth) => {
+      const { id, text, level, part } = now[nth]!;
+      return (
+        one.id === id &&
+        one.text === text &&
+        one.level === level &&
+        one.part === part
+      );
+    })
   );
 }
 

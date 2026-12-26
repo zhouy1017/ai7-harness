@@ -58,9 +58,8 @@ export function Card({
   // 卡片里点开的小表单。写到一半的记在模型里，卡片拆了再装回来还在。
   const [, redraw] = useState(0);
   const draft = model.drafts.get(mark.id);
-  const keep = (next: Draft | undefined) => {
-    if (next) model.drafts.set(mark.id, next);
-    else model.drafts.delete(mark.id);
+  const keep = (next: Pick<Draft, "form" | "value"> | undefined) => {
+    model.keep(mark, next);
     redraw((times) => times + 1);
   };
   const form = draft?.form;

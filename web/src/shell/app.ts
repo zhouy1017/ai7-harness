@@ -14,7 +14,7 @@ import { randomId } from "../transport/id";
 import { Cache } from "./cache";
 import { recall, remember } from "./memory";
 import { errorText } from "./errorText";
-import { errorNotice, type Notice, type Steps } from "./nextStep";
+import { type Button, errorNotice, type Notice, type Steps } from "./nextStep";
 import { Operations } from "./operations";
 import { RECENT_BOOKS } from "./recentBooks";
 import { BOOK_PAGES, type BookPage, keyOf, type Route } from "./routes";
@@ -171,6 +171,8 @@ export class App {
    * 换书时叫；收起来的书装好了、存好了也叫，所以不用在这里等。
    */
   makeRoom(): void {
+    // 没接上时放掉了，就装不回来，断开期间也看不了。接上以后还会再来。
+    if (this.client.link.state !== "ready") return;
     const mayGo = (session: Session) => !session.unsaved && !session.engaged;
     for (const session of [...this.#voided].filter(mayGo)) this.#drop(session);
     for (const session of [...this.#sessions.values()].slice(0, -1)) {
@@ -348,7 +350,9 @@ export class App {
         sessions.map((session) => session.settle(CLOSE_WAIT_MS)),
       );
       const left = this.#left;
-      const half = sessions.filter(({ halfWritten: { length } }) => length > 0);
+      const half = sessions.filter(
+        ({ halfWritten: { written } }) => written.length > 0,
+      );
       const leaves = left.length === 0 && half.length === 0;
       await this.host.answerClose(leaves);
       if (left.length > 0) this.#askBeforeClosing(left, half);
@@ -358,12 +362,21 @@ export class App {
     }
   }
 
-  /** 稿件都存好了，只剩批注卡片里写到一半的。它们没有地方可存，只能写完或者不要。 */
+  /** 稿件都存好了，只剩写到一半的批注。本机记下了的，关了下次还在。 */
   #askAboutCards(half: Session[]): void {
     const { current } = this;
     const at = current && half.includes(current) ? current : half[0]!;
+    const stored = half.every(({ halfWritten }) => halfWritten.stored);
+    const keep: Button = [
+      "先关，下次接着写",
+      () => this.host.answerClose(true),
+    ];
     this.notice.set({
-      text: `${tellOfCards(half)}窗口先没有关，关了这些字就没了。`,
+      text: `${tellOfCards(half)}窗口先没有关。${
+        stored
+          ? "这台电脑上记着，关了下次打开还在原处。"
+          : "这台电脑上没有记下来，关了这些字就没了。"
+      }`,
       buttons: [
         [
           "回去接着写",
@@ -373,7 +386,14 @@ export class App {
             at.resumeWriting();
           },
         ],
-        ["不要这些字，直接关", () => this.host.answerClose(true)],
+        ...(stored ? [keep] : []),
+        [
+          "不要这些字，直接关",
+          async () => {
+            await Promise.all(half.map((session) => session.dropHalfWritten()));
+            await this.host.answerClose(true);
+          },
+        ],
       ],
     });
   }
@@ -392,7 +412,11 @@ export class App {
     };
     const cards =
       half.length > 0
-        ? `${tellOfCards(half)}另存的文件里没有它们，关了就没了。`
+        ? `${tellOfCards(half)}另存的文件里没有它们，${
+            half.every(({ halfWritten }) => halfWritten.stored)
+              ? "这台电脑上记着，下次打开还在。"
+              : "关了就没了。"
+          }`
         : "";
     this.notice.set({
       text: `还有文字没有保存，窗口先没有关。${tellOf(left)}${cards}`,
@@ -408,7 +432,10 @@ export class App {
         [
           "不保存，直接关",
           async () => {
-            await Promise.all(left.map((session) => session.discard()));
+            await Promise.all([
+              ...left.map((session) => session.discard()),
+              ...half.map((session) => session.dropHalfWritten()),
+            ]);
             await this.host.answerClose(true);
           },
         ],
@@ -434,11 +461,11 @@ function tellOf(sessions: readonly Session[]): string {
   return books.join("") || "没有还没保存的字。";
 }
 
-/** 每本书有几张批注卡片写到一半，写了些什么。 */
+/** 每本书有几条批注写到一半，写了些什么。 */
 function tellOfCards(sessions: readonly Session[]): string {
   return sessions
-    .map(({ halfWritten: all, book }) => {
-      const begins = all.slice(0, 3).map((one) => `“${one.begins}”`);
+    .map(({ halfWritten: { written: all }, book }) => {
+      const begins = all.slice(0, 3).map((one) => `“${one}”`);
       const more = all.length > begins.length ? "等" : "";
       const { title } = book.value.info;
       return `《${title}》的批注里有 ${all.length} 处写到一半：${begins.join("、")}${more}。`;

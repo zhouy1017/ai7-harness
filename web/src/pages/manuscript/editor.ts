@@ -304,6 +304,16 @@ export class Editor {
     return this.#pending.length > 0 || this.#view.composing;
   }
 
+  /** 手头还没交出去的，在哪几段。组着的字也算。 */
+  get typing(): ParagraphId[] {
+    const ids = this.#pending.map(({ edit }) => edit.paragraph);
+    const { $from } = this.#view.state.selection;
+    if (this.#view.composing && $from.parent.isTextblock) {
+      ids.push(idOf($from.parent));
+    }
+    return ids;
+  }
+
   /** 正在组字就等它自己结束，不打断。换稿件内容以前都要等。 */
   async quiet(): Promise<void> {
     while (!this.#view.isDestroyed && this.#view.composing) {
@@ -372,6 +382,11 @@ export class Editor {
     const { doc } = this.#view.state;
     const place = placeOf(doc, position);
     return place && doc.textBetween(place.from, place.to);
+  }
+
+  /** 这一段现在的全部文字。不在了就没有。 */
+  textOf(paragraph: ParagraphId): string | undefined {
+    return locate(this.#view.state.doc, paragraph)?.node.textContent;
   }
 
   /** 看一处是不是在光标前面，从光标往后找时用。全书的段落只走一遍，后面每处都不用再找。 */
@@ -815,9 +830,18 @@ export class Editor {
       this.#view.posAtDOM(range.startContainer, range.startOffset),
       this.#view.posAtDOM(range.endContainer, range.endOffset),
     ];
+    const lines = breaks ? ["", ""] : [type === "insertText" ? data! : ""];
+    if (from < 0 || to < 0) {
+      // 从稿件旁边的空白处拖进来的，选区有一头在编辑器外面，中间隔着后面的整部稿件，不能照它换。
+      // 选区放回去，字写在原来的光标那里。
+      const { head } = this.#view.state.selection;
+      this.#view.focus();
+      if (!type.startsWith("delete")) this.#rewrite(head, head, lines);
+      event.preventDefault();
+      return true;
+    }
     const inside = doc.resolve(from).sameParent(doc.resolve(to));
     if (inside && !breaks) return false;
-    const lines = breaks ? ["", ""] : [type === "insertText" ? data! : ""];
     this.#rewrite(from, to, lines);
     event.preventDefault();
     return true;

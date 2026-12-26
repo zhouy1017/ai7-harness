@@ -4,6 +4,7 @@ import type { Mark } from "../../generated/Mark";
 import type { MarkKind } from "../../generated/MarkKind";
 import type { MarkOrigin } from "../../generated/MarkOrigin";
 import type { MarkState } from "../../generated/MarkState";
+import { beginning } from "../../pages/manuscript/document";
 import type { Session } from "../../pages/manuscript/session";
 import { withCommand } from "../../shell/keys";
 import { useStore } from "../../shell/store";
@@ -11,7 +12,7 @@ import { randomId } from "../../transport/id";
 import { no, yes } from "./actions";
 import { Batch, Group, type Verb } from "./batch";
 import { Card, KINDS, STATES } from "./card";
-import { type Model, MORE, modelOf, type Scope } from "./model";
+import { hasText, type Model, MORE, modelOf, type Scope } from "./model";
 import { topParagraph } from "./plugin";
 
 const ORIGINS = { editor: "编辑", model: "模型", author: "作者" } as const;
@@ -292,17 +293,31 @@ const ADDS = {
   highlight: ["高亮", ""],
 } as const;
 
-/** 给选中的文字加一条。点按钮不抢走稿件里的选区。 */
+/** 给选中的文字加一条。点按钮不抢走稿件里的选区。写到一半的记在模型里，拆了再装回来还在。 */
 function Add({ model }: { model: Model }) {
-  const [kind, setKind] = useState<MarkKind>();
-  const [value, setValue] = useState("");
+  const adding = useStore(model.adding);
+  const { asked } = useStore(model.state);
+  const input = useRef<HTMLInputElement>(null);
+  // 只在新说了一次时放光标，右栏收起来再打开不抢。
+  const heard = useRef(asked);
+  useEffect(() => {
+    if (asked !== heard.current) input.current?.focus();
+    heard.current = asked;
+  }, [asked]);
   const add = async (what: MarkKind, written: string) => {
     const done = await model.add(() => {
-      const parts = model.text?.selection() ?? [];
+      const chosen = model.chosen();
+      const found = what !== "highlight" && !!model.adding.value?.found;
+      const parts =
+        found && !chosen.some(hasText) ? model.foundPlaces() : chosen;
+      if (!parts) {
+        return refuse(
+          "原来要加的那一处，文字变过了。请在稿件里重新选一下，写好的字还在。",
+        );
+      }
       const suggests = what === "suggestion";
       const [first] = parts;
-      const nothing =
-        !first || (!suggests && first.position.start === first.position.end);
+      const nothing = !first || (!suggests && !hasText(first));
       if (nothing) return refuse("先在稿件里选中要加的文字。");
       if (suggests && parts.length > 1) return refuse("建议只能写在一段里面。");
       if (suggests && first.cell) {
@@ -316,15 +331,16 @@ function Add({ model }: { model: Model }) {
         body: suggests || what === "highlight" ? null : written,
       }));
     });
-    if (done) {
-      setKind(undefined);
-      setValue("");
+    // 等的时候又写了的，是下一条。
+    if (done && what !== "highlight" && model.adding.value?.value === written) {
+      model.write(undefined);
     }
   };
   const refuse = (why: string): undefined => {
     model.session.say(why);
     return undefined;
   };
+  const place = adding?.found && adding.places.map(({ text }) => text).join("");
   return (
     <div class="ai7-marks-add">
       {(Object.keys(ADDS) as MarkKind[]).map((one) => (
@@ -334,31 +350,37 @@ function Add({ model }: { model: Model }) {
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             if (one === "highlight") return void add(one, "");
-            setKind(one);
-            setValue("");
+            model.write({ kind: one, value: adding?.value ?? "" });
           }}
         >
           {ADDS[one][0]}
         </button>
       ))}
-      {kind && (
+      {adding && (
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            void add(kind, value);
+            void add(adding.kind, adding.value);
           }}
         >
           <input
-            aria-label={ADDS[kind][1]}
-            value={value}
-            onInput={(event) => setValue(event.currentTarget.value)}
+            ref={input}
+            aria-label={ADDS[adding.kind][1]}
+            value={adding.value}
+            onInput={(event) =>
+              model.write({
+                kind: adding.kind,
+                value: event.currentTarget.value,
+              })
+            }
           />
           <button type="submit" class="primary">
             记下
           </button>
-          <button type="button" onClick={() => setKind(undefined)}>
+          <button type="button" onClick={() => model.write(undefined)}>
             取消
           </button>
+          {place && <p>加在“{beginning(place)}”</p>}
         </form>
       )}
     </div>

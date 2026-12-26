@@ -451,6 +451,12 @@ export function applyAll(
   return { all: shownIn(tr.doc, anchors), befores };
 }
 
+/** 一段的头几个字，让编辑认得出是哪一段。 */
+export const beginning = (text: string): string => {
+  const all = [...text];
+  return all.length > 20 ? `${all.slice(0, 20).join("")}…` : text;
+};
+
 /** 一项改动动到的段，包括新加的。 */
 export function idsOf(change: EditChange): ParagraphId[] {
   switch (change.kind) {

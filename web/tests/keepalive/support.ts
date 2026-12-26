@@ -129,3 +129,62 @@ export const kept = (page: Page) =>
       .filter(({ summary }) => window.app.session(summary.id))
       .map(({ summary }) => summary.info.title),
   );
+
+/** 往后本机每存一次都慢这么久，和真的慢盘一样，事务拖着不完。`window.storedAt` 记最近一次存完的时候。 */
+export const slowDisk = (page: Page, ms: number) =>
+  page.evaluate((ms) => {
+    const { put } = IDBObjectStore.prototype;
+    IDBObjectStore.prototype.put = function (...asked) {
+      const until = performance.now() + ms;
+      const wait = (): void => {
+        if (performance.now() >= until) return;
+        this.count().onsuccess = wait;
+      };
+      wait();
+      this.transaction.addEventListener("complete", () => {
+        window.storedAt = performance.now();
+      });
+      return put.apply(this, asked);
+    };
+  }, ms);
+
+/** 用输入法打字：`write` 是还没选定的，`choose` 是选定了。 */
+export async function composing(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  return {
+    write: (text: string) =>
+      cdp.send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      }),
+    choose: (text: string) => cdp.send("Input.insertText", { text }),
+  };
+}
+
+export const order = (page: Page, what: "goAway" | "comeBack" | "stop") =>
+  page.evaluate((what) => window.library[what](), what);
+/** 断开了，页面也知道了。 */
+export const away = async (page: Page) => {
+  await order(page, "goAway");
+  await expect
+    .poll(() => page.evaluate(() => window.app.link.value.state))
+    .toBe("interrupted");
+};
+export const linked = (page: Page) =>
+  expect
+    .poll(() => page.evaluate(() => window.app.link.value.state))
+    .toBe("ready");
+
+/** 页面进程没了，换一个新的窗口。 */
+export async function crash(page: Page): Promise<Page> {
+  const context = page.context();
+  const crashed = page.waitForEvent("crash");
+  const cdp = await context.newCDPSession(page);
+  void cdp.send("Page.crash").catch(() => {});
+  await crashed;
+  await page.close();
+  const next = await context.newPage();
+  await next.goto("/tests/keepalive/page.html");
+  return next;
+}

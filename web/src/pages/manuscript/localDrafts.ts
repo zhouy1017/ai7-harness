@@ -1,7 +1,36 @@
 import type { BookId } from "../../generated/BookId";
 import { LOCAL_DRAFT_FORMAT } from "../../generated/constants";
 import type { LocalDraft } from "../../generated/LocalDraft";
+import type { MarkId } from "../../generated/MarkId";
+import type { Position } from "../../generated/Position";
 import type { WriteId } from "../../generated/WriteId";
+
+/**
+ * 写到一半、还没交出去的一条批注。和草稿放在一处，格式不同，互相不认。
+ */
+export interface HalfComment {
+  readonly book: BookId;
+  /** 写在哪张卡片上。正要新加的没有，一本书只有一条。 */
+  readonly mark: MarkId | null;
+  readonly form: string;
+  readonly value: string;
+  /** 卡片所在的那一段，或者新加时选中的那几处。 */
+  readonly places: readonly HalfPlace[];
+}
+
+export interface HalfPlace {
+  readonly position: Position;
+  /** 选中的字。 */
+  readonly text: string;
+  /** 那一段当时的全部文字。回来时一个字都没变，才认得准还是那一处。 */
+  readonly whole: string;
+  /** 在表格里。 */
+  readonly cell: boolean;
+}
+
+const HALF_FORMAT = "comment-1";
+const halfKey = (book: BookId, mark: MarkId | null): string =>
+  `comment ${book} ${mark ?? "new"}`;
 
 const NAME = "ai7-drafts";
 const STORE = "drafts";
@@ -20,16 +49,40 @@ export class LocalDrafts {
 
   /** 这本书留下的，按先后。别的格式的不认识，留着不动。读不出来就抛错，不能当成没有。 */
   async of(book: BookId): Promise<LocalDraft[]> {
-    let found: LocalDraft[] | undefined;
+    const found = await this.#all<LocalDraft>(book, LOCAL_DRAFT_FORMAT);
+    return found.sort((one, other) => one.at - other.at);
+  }
+
+  /** 这本书写到一半的批注。读不出来就抛错。 */
+  halfComments(book: BookId): Promise<HalfComment[]> {
+    return this.#all<HalfComment>(book, HALF_FORMAT);
+  }
+
+  keepHalf(one: HalfComment): Promise<boolean> {
+    const record = { ...one, format: HALF_FORMAT };
+    return this.#do("readwrite", (store) => {
+      store.put({ ...record, write_id: halfKey(one.book, one.mark) });
+    });
+  }
+
+  dropHalf(book: BookId, marks: readonly (MarkId | null)[]): Promise<boolean> {
+    return this.#do("readwrite", (store) => {
+      for (const mark of marks) store.delete(halfKey(book, mark));
+    });
+  }
+
+  async #all<One extends { book: BookId }>(
+    book: BookId,
+    format: unknown,
+  ): Promise<One[]> {
+    let found: (One & { format: unknown })[] | undefined;
     const read = (store: IDBObjectStore): void => {
       const asked = store.getAll();
-      asked.onsuccess = () => (found = asked.result as LocalDraft[]);
+      asked.onsuccess = () => (found = asked.result as typeof found);
     };
     const done = await this.#do("readonly", read, READ_LIMIT_MS);
     if (!done || !found) throw new Error("本机的草稿没有读出来");
-    return found
-      .filter((one) => one.book === book && one.format === LOCAL_DRAFT_FORMAT)
-      .sort((one, other) => one.at - other.at);
+    return found.filter((one) => one.book === book && one.format === format);
   }
 
   change(

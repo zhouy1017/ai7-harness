@@ -1,15 +1,19 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
+  away,
   button,
   caret,
   commits,
+  crash,
   drafts,
   editor,
   kept,
   line,
+  linked,
   notice,
   open,
   openBook,
+  order,
   reopen,
   saved,
   sent,
@@ -19,19 +23,6 @@ import {
 
 // 服务没了又回来：断开时照样打字，回来以后用原来的写号补交，只落一次，也不写到换过的库里去。
 
-const order = (page: Page, what: "goAway" | "comeBack" | "stop") =>
-  page.evaluate((what) => window.library[what](), what);
-/** 断开了，页面也知道了。 */
-const away = async (page: Page) => {
-  await order(page, "goAway");
-  await expect
-    .poll(() => page.evaluate(() => window.app.link.value.state))
-    .toBe("interrupted");
-};
-const linked = (page: Page) =>
-  expect
-    .poll(() => page.evaluate(() => window.app.link.value.state))
-    .toBe("ready");
 /** 每个写号交过几次。 */
 const timesOf = async (page: Page) => {
   const times = new Map<string, number>();
@@ -391,10 +382,7 @@ test.describe("关窗口", () => {
   });
 });
 
-test("页面进程没了再开，字一个不少，补交只落一次", async ({
-  page,
-  context,
-}) => {
+test("页面进程没了再开，字一个不少，补交只落一次", async ({ page }) => {
   await page.evaluate(() => window.library.hold("manuscript.commit_edit"));
   await caret(page, 1);
   await page.keyboard.type("交了没有回音的");
@@ -408,14 +396,7 @@ test("页面进程没了再开，字一个不少，补交只落一次", async ({
   await page.keyboard.type("刚打的");
   await expect.poll(() => drafts(page)).toBe(3);
 
-  const crashed = page.waitForEvent("crash");
-  const cdp = await context.newCDPSession(page);
-  void cdp.send("Page.crash").catch(() => {});
-  await crashed;
-  await page.close();
-
-  const next = await context.newPage();
-  await next.goto("/tests/keepalive/page.html");
+  const next = await crash(page);
   await expect(status(next)).toHaveText("已保存");
   await expect(line(next, 1)).toHaveText(/^交了没有回音的甲书第1段/);
   await expect(line(next, 2)).toHaveText(/^排着队的甲书第2段/);

@@ -8,11 +8,17 @@ import type { MarkChange } from "../../generated/MarkChange";
 import type { MarkCounts } from "../../generated/MarkCounts";
 import type { MarkFilter } from "../../generated/MarkFilter";
 import type { MarkId } from "../../generated/MarkId";
+import type { MarkKind } from "../../generated/MarkKind";
 import type { NewMark } from "../../generated/NewMark";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { Position } from "../../generated/Position";
 import type { WhichMarks } from "../../generated/WhichMarks";
 import type { WriteOp } from "../../generated/WriteOp";
+import {
+  type HalfPlace,
+  LocalDrafts,
+} from "../../pages/manuscript/localDrafts";
+import { beginning } from "../../pages/manuscript/document";
 import type { Session } from "../../pages/manuscript/session";
 import { Store } from "../../shell/store";
 import { randomId } from "../../transport/id";
@@ -40,6 +46,8 @@ export interface State {
   /** 列表和计数各读各的，一样读成了盖不掉另一样没读成。 */
   failed: boolean;
   countsFailed: boolean;
+  /** 编辑几次说了要接着写新加的那条。每多一次，光标就放回那个框里。 */
+  asked: number;
 }
 
 /** 选中的一段里的字。 */
@@ -62,7 +70,31 @@ export interface Review {
 export interface Draft {
   form: "edit" | "reply" | "rewrite";
   value: string;
+  /** 卡片在哪一段。滚远了手里就没有那条标记了，回去时照它找。 */
+  paragraph?: ParagraphId;
+  /** 点开时先填着的字。没有动过的不算写了。 */
+  start?: string;
 }
+
+/** 正要新加、写到一半的那一条。 */
+export interface Adding {
+  kind: MarkKind;
+  value: string;
+  /** 写的时候选中的是哪几处。 */
+  places: readonly HalfPlace[];
+  /** 从本机找回来的：稿件里的选区已经没有了，编辑没有另选，就照 `places` 加。 */
+  found: boolean;
+}
+
+/** 写到一半的批注：各是怎么开头的，本机都记下了没有。 */
+export interface HalfWritten {
+  written: string[];
+  stored: boolean;
+}
+
+/** 新加的那条在本机没有卡片的号。 */
+const NEW = null;
+type Where = MarkId | typeof NEW;
 
 /** 插件交给模型的几样稿件里的事。 */
 export interface Text {
@@ -112,10 +144,17 @@ export class Model {
     unfolded: new Map(),
     failed: false,
     countsFailed: false,
+    asked: 0,
   });
   text: Text | undefined;
   /** 按卡片记着：卡片滚出视野拆掉了，滚回来写的字还在。 */
   readonly drafts = new Map<MarkId, Draft>();
+  /** 正要新加的那一条。开着小表单就有。 */
+  readonly adding = new Store<Adding | undefined>(undefined);
+  readonly #local = new LocalDrafts();
+  /** 本机没有记下来的那几条。 */
+  readonly #unstored = new Set<Where>();
+  #storing: Promise<unknown> = Promise.resolve();
   /** 正往视野外的这一条走，它还没读出来。 */
   going: MarkId | undefined;
   #dirty = false;
@@ -268,6 +307,136 @@ export class Model {
       scope === "all" ? { by: "matching", filter } : { by: scope };
     const page = await this.#read(which, pages.at(-1)!);
     return { listed: page.items, next: page.next };
+  }
+
+  /** 卡片里写到了这里；没有 `draft` 是交出去了、不要了。本机跟着记下、清掉。 */
+  keep(mark: Mark, draft?: Pick<Draft, "form" | "value">): void {
+    const { id, position, replacement } = mark;
+    if (!draft) {
+      this.drafts.delete(id);
+      return this.#forget([id]);
+    }
+    const start = draft.form === "edit" ? (replacement ?? "") : "";
+    const { paragraph } = position;
+    this.drafts.set(id, { ...draft, paragraph, start });
+    const { value } = draft;
+    if (!value.trim() || value === start) return this.#forget([id]);
+    this.#store(id, draft, [{ position, text: "", whole: "", cell: false }]);
+  }
+
+  /** 新加的那条写到了这里；空着是加好了、不要了。 */
+  write(adding: Pick<Adding, "kind" | "value"> | undefined): void {
+    if (!adding) {
+      this.adding.set(undefined);
+      return this.#forget([NEW]);
+    }
+    const old = this.adding.value;
+    const chosen = this.chosen();
+    // 找回来的，编辑没有另选以前，还是原来那几处。
+    const found = !!old?.found && !chosen.some(hasText);
+    const places = found
+      ? old.places
+      : chosen.map((one) => ({
+          ...one,
+          whole: this.session.editor?.textOf(one.position.paragraph) ?? "",
+        }));
+    const { kind, value } = adding;
+    this.adding.set({ kind, value, places, found });
+    if (!value.trim()) return this.#forget([NEW]);
+    this.#store(NEW, { form: kind, value }, places);
+  }
+
+  /** 稿件里现在选中的。 */
+  chosen(): readonly Selected[] {
+    return this.text?.selection() ?? [];
+  }
+
+  /**
+   * 找回来的那条原来要加在哪几处。那几段变过一个字，就说不准还是不是那里，返回空的，
+   * 以后照编辑重新选的来。
+   */
+  foundPlaces(): readonly HalfPlace[] | undefined {
+    const adding = this.adding.value!;
+    const { editor } = this.session;
+    const same = adding.places.every(
+      ({ position: { paragraph }, whole }) =>
+        editor?.textOf(paragraph) === whole,
+    );
+    if (same && adding.places.length > 0) return adding.places;
+    this.adding.set({ ...adding, places: [], found: false });
+    return undefined;
+  }
+
+  /** 上次写到一半的，从本机找回来。这边已经在写的不动。读不出来就抛错。 */
+  async findHalfWritten(): Promise<void> {
+    const all = await this.#local.halfComments(this.session.book.value.id);
+    for (const { mark, form, value, places } of all) {
+      if (mark === NEW) {
+        const kind = form as MarkKind;
+        if (this.adding.value) continue;
+        this.adding.set({ kind, value, places, found: true });
+      } else if (!this.drafts.has(mark)) {
+        const paragraph = places[0]?.position.paragraph;
+        const draft = { form: form as Draft["form"], value };
+        this.drafts.set(mark, paragraph ? { ...draft, paragraph } : draft);
+      }
+    }
+    if (all.length > 0) this.set({});
+  }
+
+  get halfWritten(): HalfWritten {
+    const { value: adding } = this.adding;
+    const all = [...(adding ? [adding] : []), ...this.drafts.values()];
+    const written = all.filter(isWritten).map(({ value }) => beginning(value));
+    return { written, stored: this.#unstored.size === 0 };
+  }
+
+  /** 正往本机记的都有了结果。 */
+  async settle(): Promise<void> {
+    await this.#storing;
+  }
+
+  async dropHalfWritten(): Promise<void> {
+    const all: Where[] = [NEW, ...this.drafts.keys()];
+    this.drafts.clear();
+    this.adding.set(undefined);
+    this.set({});
+    this.#forget(all);
+    await this.#storing;
+  }
+
+  /** 回到写到一半的那一条。 */
+  resumeWriting(): void {
+    if (this.adding.value && isWritten(this.adding.value)) {
+      this.set({ asked: this.state.value.asked + 1 });
+      return;
+    }
+    const [id, draft] =
+      [...this.drafts].find(([, one]) => isWritten(one)) ?? [];
+    if (!id) return;
+    const { near, listed } = this.state.value;
+    const mark = [...near, ...listed].find((one) => one.id === id);
+    const paragraph = mark?.position.paragraph ?? draft!.paragraph;
+    if (paragraph) this.text?.show(paragraph);
+    this.select(id);
+  }
+
+  #store(
+    mark: Where,
+    { form, value }: { form: string; value: string },
+    places: readonly HalfPlace[],
+  ): void {
+    const { id: book } = this.session.book.value;
+    const kept = this.#local.keepHalf({ book, mark, form, value, places });
+    this.#storing = kept.then((stored) => {
+      if (stored) this.#unstored.delete(mark);
+      else this.#unstored.add(mark);
+    });
+  }
+
+  #forget(marks: readonly Where[]): void {
+    for (const mark of marks) this.#unstored.delete(mark);
+    this.#storing = this.#local.dropHalf(this.session.book.value.id, marks);
   }
 
   look(scope: Scope): void {
@@ -529,6 +698,13 @@ export class Model {
     }
   }
 }
+
+/** 真写了字，不只是开着。 */
+const isWritten = ({ value, start }: { value: string; start?: string }) =>
+  !!value.trim() && value !== start;
+
+export const hasText = ({ position }: Pick<Selected, "position">): boolean =>
+  position.start !== position.end;
 
 const models = new WeakMap<Session, Model>();
 

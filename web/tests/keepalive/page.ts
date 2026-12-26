@@ -5,8 +5,13 @@
 
 import type { EditChange } from "../../src/generated/EditChange";
 import type { ImportPreview } from "../../src/generated/ImportPreview";
+import type { Mark } from "../../src/generated/Mark";
+import type { MarkChange } from "../../src/generated/MarkChange";
+import type { NewMark } from "../../src/generated/NewMark";
 import type { Paragraph } from "../../src/generated/Paragraph";
+import type { ClientMessage } from "../../src/generated/ClientMessage";
 import type { ServerMessage } from "../../src/generated/ServerMessage";
+import type { Part } from "../../src/generated/Part";
 import type { WriteId } from "../../src/generated/WriteId";
 import type { App } from "../../src/shell/app";
 import { mountPage } from "../../src/shell/page";
@@ -18,6 +23,8 @@ interface Kept {
   /** 每本书现在的字，和第几版。 */
   books: Record<string, { texts: string[]; version: number }>;
   written: WriteId[];
+  /** 每本书的批注。 */
+  marks: Record<string, Mark[]>;
 }
 
 export const TITLES = ["甲书", "乙书", "丙书", "丁书", "戊书"];
@@ -44,12 +51,28 @@ class Service extends FakeService {
   /** 每一版的字，答“改了哪几段”用。 */
   readonly #seen = new Map<string, string[]>();
   /** 收下的写，按先后。 */
-  readonly commits: { id: WriteId; book: string; changes: EditChange[] }[] = [];
+  readonly commits: {
+    id: WriteId;
+    book: string;
+    changes: EditChange[];
+    at: number;
+  }[] = [];
   readonly saved: { name: string; text: string }[] = [];
+  /** 新加的批注，和对批注做的事。 */
+  readonly added: NewMark[] = [];
+  readonly handled: MarkChange[] = [];
+  /** 问“改了哪几段”的那几次请求，各问的是哪部稿件。 */
+  readonly #asked = new Map<string, string>();
   /** 壳报来编辑拖进窗口的东西。 */
   dropIn: (dropped: Dropped) => void = () => {};
   /** 另存时编辑选了取消。 */
   refuseCopy = false;
+  /** 接下来这几次读稿件都说超时，链路还好好的。 */
+  unreadable = 0;
+  /** 下一次读稿件的这一部分，答好了先扣在路上，等 `arrive`。 */
+  late: Part | undefined;
+  #onTheWay: { id: string; frame?: Uint8Array } | undefined;
+  #deliver: (frame: Uint8Array) => void = () => {};
   #down = false;
   #away: Away | undefined;
   #stopped = false;
@@ -57,7 +80,9 @@ class Service extends FakeService {
   constructor() {
     super(TITLES.map((title, nth) => madeUpBook(idOf(nth), title, texts(nth))));
     const old = WIDE ? null : localStorage.getItem("service");
-    this.kept = old ? (JSON.parse(old) as Kept) : { books: {}, written: [] };
+    this.kept = old
+      ? (JSON.parse(old) as Kept)
+      : { books: {}, written: [], marks: {} };
     for (const { summary, paragraphs } of this.books) {
       const { texts, version } = (this.kept.books[summary.id] ??= {
         texts: paragraphs.map(({ text }) => text),
@@ -69,13 +94,21 @@ class Service extends FakeService {
       }
       this.#remember(summary.id);
     }
-    this.on("manuscript.commit_edit", ({ manuscript, base, changes }) => {
+    this.on("manuscript.commit_edit", (edit) => {
+      const { manuscript, base, changes } = edit;
       const { summary, paragraphs } = this.#of(manuscript);
-      const call = this.calls.findLast(
-        (one) => one.op.name === "manuscript.commit_edit",
-      ) as { write_id: WriteId };
-      const id = call.write_id;
-      this.commits.push({ id, book: summary.id, changes });
+      // 几本书同时交的，照请求认，不能拿最近的那一个。
+      const id = this.calls.flatMap((call) =>
+        call.mode === "write" && "params" in call.op && call.op.params === edit
+          ? [call.write_id]
+          : [],
+      )[0]!;
+      this.commits.push({
+        id,
+        book: summary.id,
+        changes,
+        at: performance.now(),
+      });
       if (this.kept.written.includes(id)) return;
       const current = this.version("text", summary.id) as never;
       if (base !== current) {
@@ -96,6 +129,20 @@ class Service extends FakeService {
       this.kept.written.push(id);
       this.change("text", summary.id, false);
       this.#remember(summary.id);
+    });
+    this.on("manuscript.paragraphs", ({ manuscript, part, skip }) => {
+      if (this.unreadable > 0) {
+        this.unreadable -= 1;
+        throw failure(
+          {
+            code: "TIMED_OUT",
+            reason: { kind: "nothing_written", limit_ms: 10_000 },
+          },
+          { next: "retry", retryable: true },
+        );
+      }
+      const all = part === "body" ? this.#of(manuscript).paragraphs : [];
+      return { total: all.length, paragraphs: all.slice(skip, skip + 200) };
     });
     this.on("manuscript.changes", ({ manuscript, since }) => {
       const { summary, paragraphs } = this.#of(manuscript);
@@ -171,7 +218,53 @@ class Service extends FakeService {
       conflicts: 0,
       unreviewed: 0,
     }));
-    this.on("marks.page", () => ({ items: [], unreadable: [], next: null }));
+    this.on("marks.page", ({ manuscript, which }) => {
+      const all = this.#marksOf(manuscript);
+      const items =
+        which.by === "paragraphs"
+          ? all.filter((one) =>
+              which.paragraphs.includes(one.position.paragraph),
+            )
+          : all;
+      return { items: structuredClone(items), unreadable: [], next: null };
+    });
+    this.on("marks.add", ({ marks }) => {
+      this.added.push(...marks);
+    });
+    this.on("marks.change", ({ changes }) => {
+      this.handled.push(...changes);
+    });
+  }
+
+  /** 这本书的这一段上有一条作者批注。 */
+  comment(book: number, nth: number, body: string): void {
+    const { summary, paragraphs } = this.books[book]!;
+    const { id: paragraph, text } = paragraphs[nth]!;
+    this.#marksOf(summary.manuscript).push({
+      id: `mark-${book}-${nth}` as never,
+      kind: "comment",
+      position: { paragraph, start: 0, end: 2 },
+      placed: true,
+      conflict: null,
+      quote: text.slice(0, 2),
+      replacement: null,
+      body,
+      state: "open",
+      source: { from: "author", name: "作者" } as never,
+      finding: null,
+      round: null,
+      bundle: null,
+      returned: null,
+      replies: 0,
+      created_at: 0,
+    });
+    this.#remember(summary.id);
+    this.change("marks", summary.id);
+  }
+
+  #marksOf(manuscript: string): Mark[] {
+    const { id } = this.#of(manuscript).summary;
+    return (this.kept.marks[id] ??= []);
   }
 
   textOf(book: number, nth: number): string {
@@ -186,12 +279,20 @@ class Service extends FakeService {
     this.#remember(summary.id);
   }
 
-  /** 库换成了从备份恢复的：字不一样，版本号碰巧一样。 */
-  restored(book: number, changes: Record<number, string>): void {
+  /**
+   * 库换成了从备份恢复的：字不一样，版本号碰巧一样。`rest` 动别的：段落多了少了、换了次序、
+   * 标题级别不一样。
+   */
+  restored(
+    book: number,
+    changes: Record<number, string>,
+    rest?: (paragraphs: Paragraph[]) => void,
+  ): void {
     const { summary, paragraphs } = this.books[book]!;
     for (const [nth, text] of Object.entries(changes)) {
       paragraphs[Number(nth)]!.text = text;
     }
+    rest?.(paragraphs);
     this.#remember(summary.id);
   }
 
@@ -206,6 +307,18 @@ class Service extends FakeService {
   comeBack(): void {
     this.#away?.back();
     this.#away = undefined;
+  }
+
+  /** 扣在路上的那份到了。 */
+  arrive(): void {
+    const { frame } = this.#onTheWay!;
+    this.#onTheWay = undefined;
+    this.#deliver(frame!);
+  }
+
+  /** 扣着的那份答好了没有。 */
+  get answeredLate(): boolean {
+    return !!this.#onTheWay?.frame;
   }
 
   /** 接连没了，壳不再启动它。 */
@@ -233,7 +346,14 @@ class Service extends FakeService {
       );
     }
     this.#down = false;
-    await super.connect((frame) => onFrame(this.#stamped(frame)), onCloseAsked);
+    this.#deliver = onFrame;
+    await super.connect((frame) => {
+      const stamped = this.#stamped(frame);
+      const held = this.#onTheWay;
+      if (held && !held.frame && idOfResponse(stamped) === held.id) {
+        held.frame = stamped;
+      } else onFrame(stamped);
+    }, onCloseAsked);
   }
 
   /** 断开以后、接上以前，和真的壳一样，送不出去。 */
@@ -243,6 +363,23 @@ class Service extends FakeService {
         { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
         { next: "retry", retryable: true },
       );
+    }
+    const text = new TextDecoder().decode(frame.subarray(4));
+    const message = JSON.parse(text) as ClientMessage;
+    if (message.type === "request") {
+      const { op } = message.call;
+      if (op.name === "manuscript.changes") {
+        this.#asked.set(message.id, op.params.manuscript);
+      }
+      if (op.name === "manuscript.paragraphs" && op.params.part === this.late) {
+        this.late = undefined;
+        this.#onTheWay = { id: message.id };
+      }
+      // 假服务给标记的读版本号总是 1，手里的版本不能让它拿去比。
+      if (message.call.mode === "read" && op.name.startsWith("marks.")) {
+        message.call.known = null as never;
+        return super.send(encodeFrame(message));
+      }
     }
     await super.send(frame);
   }
@@ -262,10 +399,7 @@ class Service extends FakeService {
     const { outcome } = message;
     if (outcome.status !== "read") return frame;
     if (outcome.data.name !== "manuscript.changes") return frame;
-    const asked = this.calls.findLast(
-      ({ op }) => op.name === "manuscript.changes",
-    ) as { op: { params: { manuscript: string } } };
-    const { summary } = this.#of(asked.op.params.manuscript);
+    const { summary } = this.#of(this.#asked.get(message.id)!);
     outcome.version = this.version("text", summary.id) as never;
     return encodeFrame(message as never);
   }
@@ -286,11 +420,20 @@ class Service extends FakeService {
   }
 }
 
+function idOfResponse(frame: Uint8Array): string | undefined {
+  if (frame.length === 0) return undefined;
+  const text = new TextDecoder().decode(frame.subarray(4));
+  const message = JSON.parse(text) as ServerMessage;
+  return message.type === "response" ? message.id : undefined;
+}
+
 declare global {
   interface Window {
     library: Service;
     app: App;
     failure: typeof failure;
+    storedAt?: number;
+    letFontsCome?: () => void;
   }
 }
 

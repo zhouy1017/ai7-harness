@@ -29,7 +29,7 @@ use crate::{
     browser,
     close::{CloseGate, OnClose},
     copy::write_copy,
-    files::{self, Kind},
+    files::{self, Choose, Kind},
     limits::Limits,
     place::{Place, SERVICE},
     shell::{Launch, Shell},
@@ -52,6 +52,13 @@ struct Closing {
     page: Option<Channel<()>>,
 }
 
+impl Closing {
+    fn page_came_up(&mut self, page: Channel<()>) {
+        self.gate.page_came_up();
+        self.page = Some(page);
+    }
+}
+
 impl Host {
     pub fn new(launch: Launch, limits: Limits) -> Self {
         Self {
@@ -62,13 +69,18 @@ impl Host {
         }
     }
 
-    /// 对话框里选了就告诉服务，取消了就没有。
-    fn chosen(
+    /// 请编辑选，选了就告诉服务，取消了就没有。
+    async fn choose<R: Runtime>(
         &self,
-        path: Option<FilePath>,
-        access: FileAccess,
+        how: Choose,
+        dialog: FileDialogBuilder<R>,
     ) -> Result<Option<FileGrant>, ServiceError> {
-        path.map(|path| self.shell.grant(&local(path)?, access))
+        let path = answer(|chosen| match how {
+            Choose::Open => dialog.pick_file(chosen),
+            Choose::Save => dialog.save_file(chosen),
+        })
+        .await;
+        path.map(|path| self.shell.grant(&local(path)?, how.access()))
             .transpose()
     }
 
@@ -98,7 +110,7 @@ async fn connect(
     close_asked: Channel<()>,
     dropped: Channel<Value>,
 ) -> Result<(), ServiceError> {
-    host.closing.lock().unwrap().page = Some(close_asked);
+    host.closing.lock().unwrap().page_came_up(close_asked);
     *host.drops.lock().unwrap() = Some(dropped);
     let to_page = move |frame| {
         // 页面没了就没有人要了。
@@ -150,8 +162,7 @@ async fn pick_file<R: Runtime>(
 ) -> Result<Option<FileGrant>, ServiceError> {
     let kind = Kind::named(&kind)?;
     let dialog = ask(&window).add_filter(kind.title(), kind.extensions());
-    let path = answer(|chosen| dialog.pick_file(chosen)).await;
-    host.chosen(path, FileAccess::Read)
+    host.choose(Choose::Open, dialog).await
 }
 
 /// 让编辑选个地方，由服务去写。`name` 是建议的文件名。取消了就没有。
@@ -167,8 +178,7 @@ async fn pick_save<R: Runtime>(
     let dialog = ask(&window)
         .set_file_name(name)
         .add_filter(kind.title(), &kind.extensions()[..1]);
-    let path = answer(|chosen| dialog.save_file(chosen)).await;
-    host.chosen(path, FileAccess::Write)
+    host.choose(Choose::Save, dialog).await
 }
 
 /// 让编辑选一个文件夹。取消了就没有。
@@ -228,9 +238,8 @@ pub fn assemble<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             WindowEvent::CloseRequested { api, .. } => {
                 let host = window.state::<Host>();
                 let mut closing = host.closing.lock().unwrap();
-                let up = closing.page.is_some();
                 let grace = host.limits.close_grace;
-                if closing.gate.click(Instant::now(), up, grace) == OnClose::AskPage
+                if closing.gate.click(Instant::now(), grace) == OnClose::AskPage
                     && let Some(page) = &closing.page
                 {
                     api.prevent_close();

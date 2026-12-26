@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use ai7_protocol::error::{ErrorKind, FrameMalformed, ServiceError};
+use ai7_protocol::message::FileAccess;
 
 /// 页面叫得出的几类文件，和对话框里怎么写。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,24 @@ impl Kind {
     }
 }
 
+/// 请编辑选文件做什么用。开哪一种对话框、令牌能读还是能写，都照它定，两样不会对不上。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choose {
+    /// 选一个现成的来读。
+    Open,
+    /// 选个地方去写。
+    Save,
+}
+
+impl Choose {
+    pub fn access(self) -> FileAccess {
+        match self {
+            Self::Open => FileAccess::Read,
+            Self::Save => FileAccess::Write,
+        }
+    }
+}
+
 /// 拖进来的不能收。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -79,6 +98,12 @@ mod tests {
     use std::{fs, slice::from_ref};
 
     use super::*;
+
+    #[test]
+    fn a_place_to_write_is_never_granted_for_reading() {
+        assert_eq!(Choose::Save.access(), FileAccess::Write);
+        assert_eq!(Choose::Open.access(), FileAccess::Read);
+    }
 
     #[test]
     fn only_one_word_file_is_taken() {
