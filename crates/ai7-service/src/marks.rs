@@ -1,5 +1,8 @@
 //! 标记：列出、计数、处置和回复。
+//!
+//! 读出去的位置是给稿面和标记栏摆的：整段删掉的报在附近。导出和合并不走这里，见 [`ai7_marks`]。
 
+use ai7_marks::{editor, wire};
 use ai7_protocol::{
     error::ServiceError,
     ops::marks::{
@@ -10,35 +13,32 @@ use ai7_protocol::{
 };
 use ai7_store::queue::Write;
 
-use crate::{
-    act::not_implemented,
-    reads::{Found, InBook},
-};
+use crate::reads::{Found, InBook};
 
-pub(crate) fn page(_book: &InBook, _asked: &ReadMarks) -> Found<Page<Mark>> {
-    Err(not_implemented())
+pub(crate) fn page(book: &InBook, asked: &ReadMarks) -> Found<Page<Mark>> {
+    book.read(|store| wire::page(store, asked))
 }
 
-pub(crate) fn next(_book: &InBook, _asked: &ReadNextMark) -> Found<Option<Mark>> {
-    Err(not_implemented())
+pub(crate) fn next(book: &InBook, asked: &ReadNextMark) -> Found<Option<Mark>> {
+    book.read(|store| wire::next(store, asked))
 }
 
-pub(crate) fn counts(_book: &InBook, _asked: &ReadMarkCounts) -> Found<MarkCounts> {
-    Err(not_implemented())
+pub(crate) fn counts(book: &InBook, asked: &ReadMarkCounts) -> Found<MarkCounts> {
+    book.read(|store| wire::counts(store, asked))
 }
 
-pub(crate) fn decisions(_book: &InBook, _asked: &ReadMarkThread) -> Found<Page<MarkDecision>> {
-    Err(not_implemented())
+pub(crate) fn decisions(book: &InBook, asked: &ReadMarkThread) -> Found<Page<MarkDecision>> {
+    book.read(|store| wire::decisions(store, asked))
 }
 
-pub(crate) fn replies(_book: &InBook, _asked: &ReadMarkThread) -> Found<Page<MarkReply>> {
-    Err(not_implemented())
+pub(crate) fn replies(book: &InBook, asked: &ReadMarkThread) -> Found<Page<MarkReply>> {
+    book.read(|store| wire::replies(store, asked))
 }
 
-pub(crate) fn add(_write: &mut Write<'_>, _asked: &AddMarks) -> Result<(), ServiceError> {
-    Err(not_implemented())
+pub(crate) fn add(write: &mut Write<'_>, asked: &AddMarks) -> Result<(), ServiceError> {
+    editor::add(write, asked)
 }
 
-pub(crate) fn change(_write: &mut Write<'_>, _asked: &ChangeMarks) -> Result<(), ServiceError> {
-    Err(not_implemented())
+pub(crate) fn change(write: &mut Write<'_>, asked: &ChangeMarks) -> Result<(), ServiceError> {
+    editor::change(write, asked)
 }

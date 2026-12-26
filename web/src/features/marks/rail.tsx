@@ -13,7 +13,7 @@ import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import { no, yes } from "./actions";
 import { Batch, Group, type Verb } from "./batch";
-import { Card, goOn, KINDS, STATES } from "./card";
+import { Card, goOn, KINDS, showKept, STATES } from "./card";
 import {
   type Adding,
   AGAIN,
@@ -21,6 +21,7 @@ import {
   type Model,
   MORE,
   modelOf,
+  partOf,
   type Scope,
 } from "./model";
 import { hasText } from "./places";
@@ -359,11 +360,12 @@ function Add({ model }: { model: Model }) {
       return model.tellBusy(AGAIN);
     }
     const text = handed?.value ?? null;
+    const first = handed?.id ?? randomId<MarkId>();
     const done = await model.add(
       now!,
       (all) =>
         all.map(({ position }, nth) => ({
-          id: (nth === 0 && handed?.id) || randomId(),
+          id: partOf(first, nth),
           kind,
           position,
           replacement: suggests ? text : null,
@@ -399,12 +401,10 @@ function Add({ model }: { model: Model }) {
             ref={input}
             aria-label={ADDS[adding.kind][1]}
             value={adding.value}
-            onInput={(event) =>
-              model.write({
-                kind: adding.kind,
-                value: event.currentTarget.value,
-              })
-            }
+            onInput={({ currentTarget }) => {
+              model.write({ kind: adding.kind, value: currentTarget.value });
+              showKept(currentTarget, model.adding.value!.value);
+            }}
           />
           <button type="submit" class="primary">
             记下

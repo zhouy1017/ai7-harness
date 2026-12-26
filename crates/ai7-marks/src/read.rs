@@ -211,7 +211,7 @@ fn wanted(filter: &MarkFilter) -> [String; 3] {
     [states, kinds, origins].map(|one| serde_json::to_string(&one).expect("都能写成 JSON"))
 }
 
-/// 一页标记和“标记与处置”分区的版本，取自同一时刻。
+/// 一页标记和“标记与处置”分区的版本，取自同一时刻。位置是库里真正记着的，段删掉了也不挪。
 pub fn page(
     connection: &mut Connection,
     manuscript: ManuscriptId,
@@ -347,7 +347,8 @@ const LIVE_AFTER: &str = "SELECT id FROM paragraphs
      ORDER BY place, id LIMIT 1";
 
 /// 读出去时这条标记报在哪里。整段删掉的，页面上没有那一段：报在原处前面那一段的末尾，前面没有段的
-/// 报在后面那一段的开头。`placed` 仍是假的，库里记的不动。
+/// 报在后面那一段的开头。`placed` 仍是假的，库里记的不动。只给 [`wire`](crate::wire) 用，导出和合并
+/// 不能用它。
 pub(crate) fn shown_at(connection: &Connection, mark: &Mark) -> Result<Position, ServiceError> {
     if mark.placed {
         return Ok(mark.position);
@@ -401,7 +402,7 @@ pub(crate) fn shown_at(connection: &Connection, mark: &Mark) -> Result<Position,
     })
 }
 
-/// 一条标记。应用修改建议以前，在改稿的那次写入里用它再核一遍。
+/// 一条标记，位置是库里真正记着的。应用修改建议以前，在改稿的那次写入里用它再核一遍。
 pub fn get(connection: &Connection, mark: MarkId) -> Result<Mark, ServiceError> {
     let mut query = connection.prepare_cached(ONE).map_err(unreadable)?;
     let mut rows = query.query([mark.to_string()]).map_err(unreadable)?;

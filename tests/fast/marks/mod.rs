@@ -2,6 +2,8 @@
 
 mod handling;
 mod random;
+mod refusals;
+mod resent;
 
 use ai7_manuscript::{
     edit,
@@ -148,7 +150,7 @@ fn a_place_that_does_not_exist_is_refused_with_everything_else() {
     let paragraph = Paragraph::body("𠮷田");
     let fixture = Fixture::new(std::slice::from_ref(&paragraph));
     let bad = |problem| ErrorKind::PositionInvalid(PositionInvalid::BadRange { problem });
-    let refused = ErrorKind::StorageFailed(StorageFailed::NothingWritten);
+    let refused = ErrorKind::MarkRefused(MarkRefused::NotASuggestion);
     for (mark, expected) in [
         (
             comment(&paragraph, 1, 3),

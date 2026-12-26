@@ -1,6 +1,7 @@
 // 会一下改好几处的，先一条条列出来，看过了才做。一次写，能一步撤销。
 
 import { useEffect, useState } from "preact/hooks";
+import type { BundleId } from "../../generated/BundleId";
 import type { Mark } from "../../generated/Mark";
 import { randomId } from "../../transport/id";
 import { inTable } from "./actions";
@@ -18,8 +19,8 @@ const blocked = (model: Model, mark: Mark): boolean =>
   !mark.placed || !!mark.conflict || inTable(model, mark);
 
 /**
- * 接受时，接受不了的、和别的建议抢同一处的不放进来；同一组的有一条进不来，整组不进。
- * 拒绝不改字，全部都行。
+ * 接受时，接受不了的、和别的建议抢同一处的不放进来；同一组的有一条进不来，整组不进，没有列全的也一样：
+ * 写进稿件的不能有编辑没看到的。拒绝不改字，全部都行。
  */
 function plan(model: Model, all: readonly Mark[], verb: Verb): Plan {
   if (verb === "rejected") return { take: all, left: 0 };
@@ -39,6 +40,13 @@ function plan(model: Model, all: readonly Mark[], verb: Verb): Plan {
     } else reach = one;
   }
   const groups = new Set([...out].flatMap((one) => one.bundle?.id ?? []));
+  const listed = new Map<BundleId, number>();
+  for (const { bundle } of all) {
+    if (bundle) listed.set(bundle.id, (listed.get(bundle.id) ?? 0) + 1);
+  }
+  for (const { bundle } of all) {
+    if (bundle && listed.get(bundle.id)! < bundle.size) groups.add(bundle.id);
+  }
   const take = all.filter(
     (one) => !out.has(one) && !(one.bundle && groups.has(one.bundle.id)),
   );
@@ -129,7 +137,7 @@ export function Batch({
             {verb === "accepted" ? "会写进稿件" : "会记成拒绝，稿件不动"}
             ，撤销一次整批退回。
             {found.left > 0 &&
-              `另有 ${found.left} 条不在里面：位置认不准、在表格里，或者和别的建议改同一处，请一条条看。`}
+              `另有 ${found.left} 条不在里面：位置认不准、在表格里、和别的建议改同一处，或者同一组的没有列全，请一条条看。`}
           </p>
           <Lines model={model} marks={found.take} />
           <button
@@ -186,6 +194,7 @@ export function Group({ model, review }: { model: Model; review: Review }) {
             ? `其中${handled === 1 ? "一条" : ` ${handled} 条`}已经处理过了`
             : `只列出 ${open.length} 条`}
           ，现在不能整组接受。
+          {handled > 0 && "想照剩下的改，就自己在稿件里改，再把剩下的拒绝掉。"}
         </p>
       ) : (
         <p>这一组有 {size} 条，会一起写进稿件，撤销一次整组退回。</p>

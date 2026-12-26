@@ -26,6 +26,7 @@ import type { Moved } from "../../pages/manuscript/editor";
 import type { Session } from "../../pages/manuscript/session";
 import type { Notice } from "../../shell/nextStep";
 import { Store } from "../../shell/store";
+import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { hasText, placesNow } from "./places";
 
@@ -171,6 +172,8 @@ export class Model {
   readonly #asides = new Map<MarkId, string>();
   /** 交了还没轮到，编辑又取消了的。 */
   readonly #withdrawn = new Set<string>();
+  /** 服务说这个号早就收下过别的内容的。再交要换一个号，不然怎么交都不收。 */
+  readonly #used = new Set<string>();
   #storing: Promise<unknown> = Promise.resolve();
   /** 正摆着的“上一步还没有做完”。 */
   #told: Notice | undefined;
@@ -332,13 +335,15 @@ export class Model {
     return { listed: page.items, next: page.next };
   }
 
-  /** 卡片里写到了这里；没有 `draft` 是不要了。本机跟着记下、清掉。 */
-  keep(mark: Mark, draft?: Pick<Draft, "form" | "value">): void {
+  /** 卡片里写到了这里；没有 `typed` 是不要了。本机跟着记下、清掉。 */
+  keep(mark: Mark, typed?: Pick<Draft, "form" | "value">): void {
     const { id, position, replacement } = mark;
     const old = this.drafts.get(id);
-    if (!draft) return this.drop(id);
+    if (!typed) return this.drop(id);
     this.session.app.edited();
-    const start = draft.form === "edit" ? (replacement ?? "") : "";
+    const { form } = typed;
+    const draft = { form, value: fitting(form, typed.value) };
+    const start = form === "edit" ? fitting(form, replacement ?? "") : "";
     const goesOn = this.#goesOn(old, draft);
     this.drafts.set(id, {
       ...draft,
@@ -372,7 +377,8 @@ export class Model {
       return this.#forget([NEW]);
     }
     this.session.app.edited();
-    const { kind, value } = adding;
+    const { kind } = adding;
+    const value = fitting(kind, adding.value);
     const goesOn = this.#goesOn(old && { ...old, form: old.kind }, {
       form: kind,
       value,
@@ -466,7 +472,10 @@ export class Model {
       this.drafts.delete(mark);
       this.#forget([mark]);
     } else if (now && now.id === handed.id) {
-      this.drafts.set(mark, { ...now, sent: false });
+      const id = this.#unusedOr(now.id!);
+      this.drafts.set(mark, { ...now, id, sent: false });
+      const kept = this.#kept.get(mark);
+      if (kept && id !== now.id) this.#store(mark, { ...now, id }, kept.places);
     }
     if (handed.id !== now?.id) this.#settleAside(handed, done);
     this.set({});
@@ -485,7 +494,11 @@ export class Model {
     const same = now?.value === handed.value && now.kind === handed.kind;
     if (now && done && same) this.write(undefined);
     else if (now && now.id === handed.id) {
-      this.adding.set({ ...now, sent: false });
+      const id = this.#unusedOr(now.id);
+      this.adding.set({ ...now, id, sent: false });
+      if (id !== now.id && isWritten(now)) {
+        this.#store(NEW, { id, form: now.kind, value: now.value }, now.places);
+      }
       // 等的时候稿件动过的，补上。
       this.moved(undefined);
     }
@@ -495,6 +508,11 @@ export class Model {
       const aside = { id, form, value };
       this.#settleAside(paragraph ? { ...aside, paragraph } : aside, done);
     }
+  }
+
+  /** 还是这个号；早就收下过别的内容的，换一个。 */
+  #unusedOr<Id extends string>(id: Id): Id {
+    return this.#used.delete(id) ? randomId<Id>() : id;
   }
 
   /** 让出了位置的那一条有了回音：做成了就清掉，没做成的摆出来，写的字不丢。 */
@@ -543,7 +561,8 @@ export class Model {
   async findHalfWritten(): Promise<void> {
     const all = await this.#local.halfComments(this.session.book.value.id);
     for (const one of all) {
-      const { mark, form, value, places } = one;
+      const { mark, form, places } = one;
+      const value = fitting(form, one.value);
       if (!this.#kept.has(mark)) this.#kept.set(mark, one);
       // 让出了位置的那一条，字都已经在接着写的那一条里了。
       const again =
@@ -1006,6 +1025,8 @@ export class Model {
       });
       return !!receipt;
     } catch (caught) {
+      const { code } = toFailure(caught).error;
+      if (code === "WRITE_ID_REUSED") this.#used.add(id);
       session.fail(caught);
       return false;
     } finally {
@@ -1015,6 +1036,15 @@ export class Model {
       this.stale();
     }
   }
+}
+
+/**
+ * 跨几段的一条批注，后面几部分的号。从头一部分的号数出来，不各自随机：没等到回音、重开以后再交一遍，
+ * 每一部分都还是原来的号，服务才认得出是收下过的那一条。
+ */
+export function partOf(first: MarkId, nth: number): MarkId {
+  const last = (parseInt(first.slice(-8), 16) + nth) >>> 0;
+  return `${first.slice(0, -8)}${last.toString(16).padStart(8, "0")}` as MarkId;
 }
 
 /** 要加在哪里、改指哪里，认不准了。 */
@@ -1027,6 +1057,15 @@ const BUSY =
 
 /** 又点了一下，头一下还没有做完。 */
 export const AGAIN = "刚才那一下还没有做完，做完了会自己收起来，不用再点。";
+
+/** 换行，和编辑看不见的行分隔符、段分隔符。 */
+const LINE_BREAKS = /\r\n|[\n\r\u2028\u2029]/g;
+
+/** 改法要落进一段里，不能换行：换成空格，编辑在框里看得见。批注和回复里的不动。 */
+const fitting = (form: string, value: string): string =>
+  form === "edit" || form === "rewrite" || form === "suggestion"
+    ? value.replace(LINE_BREAKS, " ")
+    : value;
 
 /** 真写了字，不只是开着。 */
 const isWritten = ({ value, start }: { value: string; start?: string }) =>
