@@ -5,6 +5,8 @@ mod assessing;
 mod checking;
 mod levels;
 mod library;
+mod quotes;
+mod report;
 mod samples;
 
 use ai7_protocol::{

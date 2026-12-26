@@ -43,6 +43,14 @@ fn the_old_works_are_kept_as_printed() {
         let texts = book(name);
         let found = assess(&texts);
         assert_eq!(found.standard.book.level, Level::Original, "{name}");
+        // 《呐喊》里的“什么话说么”“第一回是民国元年”不是章回小说的套语。
+        if name == "luxun-nahan.docx" {
+            let basis = &found.standard.book.basis;
+            assert!(
+                basis.iter().all(|one| !one.says.contains("章回")),
+                "{basis:?}"
+            );
+        }
         let report = check_with(
             &texts,
             &found.standard,
@@ -163,4 +171,17 @@ fn a_cast_of_names_brings_up_only_a_handful_of_likely_slips() {
         println!("{name} {found:?}");
         assert!(found.len() <= 5, "{name} {found:?}");
     }
+}
+
+#[test]
+fn a_few_ordinary_turns_of_speech_do_not_age_the_contemporary_sample() {
+    let mut texts = book("sample1.docx");
+    for one in [
+        "他想解释，她却说不用了。",
+        "换句话说，项目黄了。",
+        "他劝了半天，她却说算了。",
+    ] {
+        texts.push(paragraph(one));
+    }
+    assert_eq!(assess(&texts).standard.book.level, Level::Contemporary);
 }

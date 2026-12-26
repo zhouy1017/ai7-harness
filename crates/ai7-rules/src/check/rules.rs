@@ -2,14 +2,19 @@
 //!
 //! 生效的规则照 [`crate::in_force`] 给的用。`yields_to` 里管得更窄的下层规则，在它管得到、
 //! 又说到同一个写法的地方接手；范围写的话程序认不出来的，两条都照出，交复审的看。
+//! 检查和取规则用同一个判断，见 [`Precedence`]。
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use ai7_protocol::ids::RuleId;
 
 use super::{Basis, Raw, Strength, View, check_of};
 use crate::{
-    InForce, Kind, Layer, Rule, Rules,
+    Condition, InForce, Kind, Layer, Rule, Rules,
+    context::{Paragraph, Spans},
     matching::{Scope, reaches, writings},
 };
 
@@ -22,7 +27,7 @@ pub(super) struct Ruled {
     keeps: Places,
     /// 词表条目和术语推荐写法出现的地方。
     recommended: Places,
-    /// 本社和书系的词表条目。
+    /// 本社和书系的词表条目和术语。
     above_book: Vec<RuleId>,
     pub conflicts: Vec<(RuleId, RuleId)>,
 }
@@ -51,35 +56,78 @@ impl Ruled {
     }
 }
 
+/// 两条规则说到同一处时谁让谁。
+pub(crate) struct Precedence<'a> {
+    literal: HashMap<RuleId, &'a Rule>,
+    pub conflicts: Vec<(RuleId, RuleId)>,
+    /// 同一层打架的两条争的写法，两条都不用它。
+    disputed: HashSet<(RuleId, &'a str)>,
+}
+
+impl<'a> Precedence<'a> {
+    pub fn new(rules: &'a Rules) -> Self {
+        let literal: Vec<&InForce> = rules
+            .in_force
+            .iter()
+            .filter(|one| one.rule.kind.is_literal())
+            .collect();
+        let (conflicts, disputed) = conflicting(&literal);
+        Self {
+            literal: literal.iter().map(|one| (one.rule.id, &one.rule)).collect(),
+            conflicts,
+            disputed,
+        }
+    }
+
+    pub fn disputes(&self, rule: RuleId, writing: &str) -> bool {
+        self.disputed.contains(&(rule, writing))
+    }
+
+    /// `one` 让给哪几条管得更窄的下层规则。范围认不出来的不让。
+    pub fn narrower(&self, one: &InForce) -> Vec<&'a Rule> {
+        one.yields_to
+            .iter()
+            .filter_map(|id| self.literal.get(id).copied())
+            .filter(|lower| lower.scope.as_deref().map(Scope::read) != Some(Scope::Unknown))
+            .collect()
+    }
+}
+
+/// `narrower` 里有没有一条在这一处接手 `writing`。
+pub(crate) fn taken(
+    narrower: &[&Rule],
+    writing: &str,
+    paragraph: &Paragraph,
+    spans: &Spans,
+    present: &[Condition],
+    start: usize,
+) -> bool {
+    narrower.iter().any(|lower| {
+        writings(lower).any(|said| said == writing)
+            && reaches(lower, paragraph, spans, present, start)
+    })
+}
+
 pub(super) fn scan(
     views: &[View<'_>],
     rules: &Rules,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Ruled> {
     let mut found = Ruled::default();
-    let literal: Vec<&InForce> = rules
+    let precedence = Precedence::new(rules);
+    found.conflicts = precedence.conflicts.clone();
+    for one in rules
         .in_force
         .iter()
         .filter(|one| one.rule.kind.is_literal())
-        .collect();
-    let by_id: HashMap<RuleId, &Rule> =
-        literal.iter().map(|one| (one.rule.id, &one.rule)).collect();
-    let (conflicts, disputed) = conflicting(&literal);
-    found.conflicts = conflicts;
-    for one in &literal {
+    {
         let rule = &one.rule;
-        if rule.kind == Kind::Word && rule.layer != Layer::Book {
+        if rule.kind != Kind::Keep && rule.layer != Layer::Book {
             found.above_book.push(rule.id);
         }
-        let narrower: Vec<&Rule> = one
-            .yields_to
-            .iter()
-            .filter_map(|id| by_id.get(id).copied())
-            .filter(|lower| {
-                lower.kind != Kind::Keep
-                    && lower.scope.as_deref().map(Scope::read) != Some(Scope::Unknown)
-            })
-            .collect();
+        // 下层的保留用法不接手：上层的那一处照样列出来，再由它收起。
+        let mut narrower = precedence.narrower(one);
+        narrower.retain(|lower| lower.kind != Kind::Keep);
         for (nth, view) in views.iter().enumerate() {
             if cancelled() {
                 return None;
@@ -87,7 +135,16 @@ pub(super) fn scan(
             let text = view.paragraph.text.as_str();
             for writing in writings(rule) {
                 for (start, matched) in text.match_indices(writing) {
-                    if !reaches(rule, view.paragraph, &view.spans, &view.conditions, start) {
+                    if !reaches(rule, view.paragraph, &view.spans, &view.conditions, start)
+                        || taken(
+                            &narrower,
+                            writing,
+                            view.paragraph,
+                            &view.spans,
+                            &view.conditions,
+                            start,
+                        )
+                    {
                         continue;
                     }
                     let bytes = start..start + matched.len();
@@ -96,14 +153,7 @@ pub(super) fn scan(
                         found.keeps.entry(nth).or_default().push((bytes, rule.id));
                         continue;
                     }
-                    if disputed.contains(&(rule.id, writing)) {
-                        continue;
-                    }
-                    let taken = narrower.iter().any(|lower| {
-                        writings(lower).any(|said| said == writing)
-                            && reaches(lower, view.paragraph, &view.spans, &view.conditions, start)
-                    });
-                    if taken {
+                    if precedence.disputes(rule.id, writing) {
                         continue;
                     }
                     if recommended {
@@ -157,7 +207,7 @@ pub(super) fn within_recommended(
     })
 }
 
-type Conflicts<'a> = (Vec<(RuleId, RuleId)>, Vec<(RuleId, &'a str)>);
+type Conflicts<'a> = (Vec<(RuleId, RuleId)>, HashSet<(RuleId, &'a str)>);
 
 /// 同一层、同样范围和条件的两条，一条要改掉的正是另一条要留的。
 fn conflicting<'a>(literal: &[&'a InForce]) -> Conflicts<'a> {
@@ -168,7 +218,7 @@ fn conflicting<'a>(literal: &[&'a InForce]) -> Conflicts<'a> {
             .push(&one.rule);
     }
     let mut pairs = Vec::new();
-    let mut disputed = Vec::new();
+    let mut disputed = HashSet::new();
     for one in literal {
         let rule: &'a Rule = &one.rule;
         if rule.kind == Kind::Keep {
@@ -192,7 +242,8 @@ fn conflicting<'a>(literal: &[&'a InForce]) -> Conflicts<'a> {
                 if !pairs.contains(&pair) {
                     pairs.push(pair);
                 }
-                disputed.push((rule.id, avoided.as_str()));
+                disputed.insert((rule.id, avoided.as_str()));
+                disputed.insert((other.id, avoided.as_str()));
             }
         }
     }

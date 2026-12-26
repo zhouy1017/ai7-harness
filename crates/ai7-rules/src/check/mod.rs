@@ -5,8 +5,11 @@
 
 mod names;
 mod punctuation;
+mod quotes;
 mod rules;
 mod tables;
+
+pub(crate) use rules::{Precedence, taken};
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -133,7 +136,7 @@ pub enum Collapsed {
     Preferred(RuleId),
     /// 本书审阅标准里写明容许。
     Allowed,
-    /// 原貌保留的部分不按本社和书系的词表改。
+    /// 原貌保留的部分不按本社和书系的词表、术语改。
     Standard,
 }
 
@@ -368,8 +371,10 @@ pub fn run(job: &Job<'_>, cancelled: &dyn Fn() -> bool) -> Option<Report> {
             })
             .or_else(|| allows(&standard.allowed, &original).then_some(Collapsed::Allowed))
             .or_else(|| {
-                (standard.level == Level::Original && ruled.is_above_book(&one.basis))
-                    .then_some(Collapsed::Standard)
+                // 盯住的词都是本社的表。
+                (standard.level == Level::Original
+                    && (one.check == Check::WatchedWord || ruled.is_above_book(&one.basis)))
+                .then_some(Collapsed::Standard)
             });
         candidates.push((
             one.nth,

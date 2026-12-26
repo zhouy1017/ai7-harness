@@ -83,6 +83,8 @@ struct Seen {
     old: Vec<(Mark, Option<Quoted>)>,
     /// 今天白话才有的几个字出现了几种。
     modern: Vec<(char, Quoted)>,
+    /// 这几个字不止一种，而且用得密。
+    plainly_modern: bool,
     year: Option<(u16, Quoted)>,
     quotation: Option<Quoted>,
     verse: Option<Quoted>,
@@ -190,7 +192,9 @@ fn standard(seen: &Seen) -> Standard {
     let modern = seen.modern.len();
     let year = seen.year.as_ref().map(|(year, _)| *year);
     let early = year.is_some_and(|year| year < 1950);
-    let level = if strong || old >= 2 || (early && old >= 1) {
+    // 通篇今天的白话时，单凭一条旧痕迹不定成原貌保留。
+    let level = if (strong && !(old == 1 && seen.plainly_modern)) || old >= 2 || (early && old >= 1)
+    {
         Level::Original
     } else if old == 1 || early || year.is_some_and(|year| year < 1979) {
         Level::Light
@@ -261,49 +265,78 @@ fn look<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Seen {
             at: view.position(byte..byte + length),
             quote: text[byte..byte + length].to_owned(),
         };
-        let mut count = |key: &'static str, needle: &str| {
-            for (byte, _) in text.match_indices(needle) {
-                let held = counts.entry(key).or_default();
-                held.0 += 1;
-                held.1.get_or_insert_with(|| quoted(byte, needle.len()));
-            }
-        };
-        for needle in ["且听下回分解", "话说", "却说", "看官"] {
-            count("formula", needle);
+        // `counts_here` 说这个字节位置上的这一处算不算。
+        let mut count_if =
+            |key: &'static str, needle: &str, counts_here: &dyn Fn(usize) -> bool| {
+                for (byte, _) in text
+                    .match_indices(needle)
+                    .filter(|(at, _)| counts_here(*at))
+                {
+                    let held = counts.entry(key).or_default();
+                    held.0 += 1;
+                    held.1.get_or_insert_with(|| quoted(byte, needle.len()));
+                }
+            };
+        let before = |byte: usize| text[..byte].chars().next_back();
+        // 套语只认段首，不认句子中间的“她却说”“换句话说”。
+        let opening = text.len() - text.trim_start().len();
+        for (needle, not_before) in [
+            ("话说", "回得的到完起多"),
+            ("却说", "不"),
+            ("看官", "方员僚网"),
+        ] {
+            count_if("formula", needle, &|at| {
+                at == opening
+                    && !text[at + needle.len()..].starts_with(|one| not_before.contains(one))
+            });
         }
+        // 这一句要自成一句。
+        count_if("formula", "且听下回分解", &|at| {
+            before(at).is_none_or(|one| "，。！？：；".contains(one))
+                && text[at + "且听下回分解".len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|one| "。！”』」".contains(one))
+        });
         for needle in ["矣", "焉", "哉", "乎", "曰"] {
-            count("classical", needle);
+            // “几乎”“心不在焉”是今天的话。
+            count_if("classical", needle, &|at| match needle {
+                "乎" => !before(at).is_some_and(|one| "几似在合关近确于".contains(one)),
+                "焉" => before(at) != Some('在'),
+                _ => true,
+            });
         }
         for needle in ["他", "她", "它", "吗", "哪"] {
-            count(needle, needle);
+            count_if(needle, needle, &|_| true);
         }
         for needle in ["么？", "么?", "么，你", "么！"] {
-            count("mo", needle);
+            // “什么”“怎么”里的“么”不是问话的语气词。
+            count_if("mo", needle, &|at| {
+                !before(at).is_some_and(|one| "什甚怎这那多要".contains(one))
+            });
         }
-        for needle in [
-            "那里知道",
-            "那里有",
-            "那知",
-            "那能",
-            "那见",
-            "那里还",
-            "那里肯",
-        ] {
-            count("na", needle);
+        for needle in ["那里知道", "那知", "那里肯"] {
+            count_if("na", needle, &|at| {
+                !text[at + needle.len()..].starts_with(['识', '府', '县', '州'])
+            });
+        }
+        // 这几样在今天的话里是“那儿”，只在问句里才像“哪”。
+        for needle in ["那里有", "那里还", "那能", "那见"] {
+            count_if("na", needle, &|at| asks(&text[at..]));
         }
         for needle in [
             "笑著", "看著", "听著", "坐著", "站著", "拿著", "说著", "道著", "带著", "走著", "跟著",
             "望著", "等著", "念著", "陪著", "吃著",
         ] {
-            count("zhu", needle);
+            count_if("zhu", needle, &|_| true);
         }
         for needle in ["『", "「"] {
-            count("corner", needle);
+            count_if("corner", needle, &|_| true);
         }
-        count("curly", "“");
+        count_if("curly", "“", &|_| true);
 
-        if text.starts_with('第') && text.chars().take(8).any(|one| one == '回') {
-            count("return", "第");
+        if is_return(paragraph) {
+            count_if("return", "第", &|at| at == 0);
         }
         let last = nth + 1 == paragraphs.len()
             || paragraphs[nth + 1].form == Form::Heading
@@ -331,7 +364,11 @@ fn look<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Seen {
     mark(
         Mark::Chaptered,
         times("return") >= 2 || times("formula") >= 3,
-        "formula",
+        if times("formula") >= 3 {
+            "formula"
+        } else {
+            "return"
+        },
     );
     mark(
         Mark::Classical,
@@ -359,7 +396,36 @@ fn look<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Seen {
                 .push((one.chars().next().expect("一个字"), first));
         }
     }
+    let often: usize = ["吗", "哪", "她", "它"].iter().map(|one| times(one)).sum();
+    seen.plainly_modern = seen.modern.len() >= 2 && often * 1000 >= seen.chars * 3;
     seen
+}
+
+/// 回目：标题，或段首“第几回”后面空开。“第二天……回”“第一回是民国元年”不是。
+fn is_return(paragraph: &Paragraph) -> bool {
+    let Some(rest) = paragraph.text.trim_start().strip_prefix('第') else {
+        return false;
+    };
+    let after = rest.trim_start_matches(|one: char| {
+        one.is_ascii_digit() || "零〇一二三四五六七八九十百两".contains(one)
+    });
+    if after.len() == rest.len() {
+        return false;
+    }
+    after.strip_prefix('回').is_some_and(|title| {
+        title.chars().next().is_none_or(|one| {
+            one.is_whitespace()
+                || "：:".contains(one)
+                || (paragraph.form == Form::Heading && one != '合')
+        })
+    })
+}
+
+/// 从这里起的这一句是不是问句。用“吗”“呢”收尾的问的是别的，“那里”还是“那儿”。
+fn asks(rest: &str) -> bool {
+    rest.find(['。', '！', '？', '!', '?']).is_some_and(|end| {
+        rest[end..].starts_with(['？', '?']) && !rest[..end].ends_with(['吗', '呢'])
+    })
 }
 
 /// 落款里的年份：括起来的日期，或“某年某月某日某某记”。故事里说到的年份不是。

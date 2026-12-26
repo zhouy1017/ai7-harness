@@ -340,3 +340,110 @@ fn disabled_and_waiting_entries_are_skipped_and_single_characters_are_not_word_e
     );
     assert!(report.candidates.is_empty(), "{:?}", report.candidates);
 }
+
+#[test]
+fn a_narrower_lower_rule_also_takes_over_from_an_upper_kept_usage() {
+    let series = Layer::Series(ai7_protocol::ids::SeriesId::random());
+    for upper in [Layer::House, series] {
+        let mut keep = rule(upper, Kind::Keep, "帐号", &[]);
+        let mut book = rule(Layer::Book, Kind::Word, "账号", &["帐号"]);
+        book.rule.scope = Some("对话".to_owned());
+        keep.yields_to.push(book.rule.id);
+        let id = keep.rule.id;
+        let texts = paragraphs(&["帐号不对。他说：“帐号不对。”"]);
+        let all = rules(vec![book, keep]);
+        let found = check_with(&texts, &standard(Level::Contemporary), &all, &[], &[]).candidates;
+        let [spoken] = &found[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!(spoken.context, Context::Dialogue);
+        assert_eq!(spoken.collapsed, None, "本书管得更窄的规则不让上层压掉");
+
+        let picked = ai7_rules::select(&all, &texts);
+        let kept = picked.literal.iter().find(|one| one.rule.rule.id == id);
+        let hits: Vec<_> = kept.unwrap().hits.iter().map(|one| one.start).collect();
+        assert_eq!(hits, [0], "对话里的那一处让给本书");
+    }
+}
+
+#[test]
+fn what_is_picked_for_a_window_does_not_hand_over_two_rules_for_one_place() {
+    let mut house = rule(Layer::House, Kind::Word, "账号", &["帐号"]);
+    let mut book = rule(Layer::Book, Kind::Word, "户头", &["帐号"]);
+    book.rule.scope = Some("对话".to_owned());
+    house.yields_to.push(book.rule.id);
+    let texts = paragraphs(&["帐号不对。他说：“帐号不对。”"]);
+    let all = rules(vec![book, house]);
+    let picked = ai7_rules::select(&all, &texts);
+    let hits: Vec<Vec<(u32, u32)>> = picked
+        .literal
+        .iter()
+        .map(|one| one.hits.iter().map(|at| (at.start, at.end)).collect())
+        .collect();
+    assert_eq!(hits, [vec![(9, 11)], vec![(0, 2)]]);
+
+    // 本书一条保留用法管对话里，上层要改掉它的那条在那里也让开。
+    let mut house = rule(Layer::House, Kind::Word, "账号", &["帐号"]);
+    let mut keep = rule(Layer::Book, Kind::Keep, "帐号", &[]);
+    keep.rule.scope = Some("对话".to_owned());
+    house.yields_to.push(keep.rule.id);
+    let all = rules(vec![keep, house]);
+    let picked = ai7_rules::select(&all, &texts);
+    let hits: Vec<Vec<u32>> = picked
+        .literal
+        .iter()
+        .map(|one| one.hits.iter().map(|at| at.start).collect())
+        .collect();
+    assert_eq!(hits, [vec![9], vec![0]]);
+
+    // 同一层打架的两条：列出来，争的那个写法两条都不带。
+    for other in [
+        rule(Layer::Book, Kind::Keep, "帐本", &[]),
+        rule(Layer::Book, Kind::Word, "帐本", &["账本"]),
+    ] {
+        let one = rule(Layer::Book, Kind::Word, "账本", &["帐本"]);
+        let all = rules(vec![one, other]);
+        let picked = ai7_rules::select(&all, &paragraphs(&["账本和帐本。"]));
+        assert_eq!(picked.conflicts.len(), 1);
+        assert!(
+            picked
+                .literal
+                .iter()
+                .flat_map(|one| &one.hits)
+                .all(|at| at.start != 3),
+            "{:?}",
+            picked.literal
+        );
+    }
+}
+
+#[test]
+fn house_terms_and_watched_words_are_folded_in_a_book_kept_as_printed() {
+    let texts = paragraphs(&["他译过戈理基的小说，在学堂里唸书。"]);
+    let original = standard(Level::Original);
+    let watched = [table(tables::HOUSE_WORDS, vec![entry("唸书", &[])])];
+    let series = Layer::Series(ai7_protocol::ids::SeriesId::random());
+    for layer in [Layer::House, series] {
+        let all = rules(vec![rule(layer, Kind::Name, "高尔基", &["戈理基"])]);
+        let found = check_with(&texts, &original, &all, &watched, &[]).candidates;
+        let folded: Vec<_> = found.iter().map(|one| (one.check, one.collapsed)).collect();
+        assert_eq!(
+            folded,
+            [
+                (Check::Term, Some(Collapsed::Standard)),
+                (Check::WatchedWord, Some(Collapsed::Standard))
+            ]
+        );
+    }
+    let all = rules(vec![rule(Layer::Book, Kind::Name, "高尔基", &["戈理基"])]);
+    let found = check_with(&texts, &original, &all, &[], &[]).candidates;
+    assert_eq!(found[0].collapsed, None, "本书自己的术语照查");
+    let found = check_with(
+        &texts,
+        &standard(Level::Light),
+        &rules(Vec::new()),
+        &watched,
+        &[],
+    );
+    assert_eq!(found.candidates[0].collapsed, None);
+}

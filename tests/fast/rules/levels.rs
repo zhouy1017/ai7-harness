@@ -3,26 +3,29 @@
 use ai7_protocol::work::standard::Level;
 use ai7_rules::Check;
 
-use super::{check, open};
+use super::check;
 
-/// 一段文字和应该报出的那一项；空的是什么都不该报。
+/// 一段文字和应该报出的那一项连同改法；空的是什么都不该报。
 type Case = (&'static [&'static str], Option<&'static str>);
 
 const ORIGINAL: &[Case] = &[
     // 应报：几乎肯定的错字，和本书自己前后不一致的。
     (&["他说：“我们走吧。"], Some("Unpaired “")),
-    (&["天色晚了，，大家散去。"], Some("Repeated ，，")),
+    (&["天色晚了，，大家散去。"], Some("Repeated ，，→，")),
     (&["共１2人到场。"], Some("MixedDigits １2")),
     (
         &["账本、账本、账本、账本都在，只有一页帐本不见了。"],
-        Some("Inconsistent 帐本"),
+        Some("Inconsistent 帐本→账本"),
     ),
     (
         &["一个，两个，三个，四个，还有一個。"],
-        Some("Inconsistent 個"),
+        Some("Inconsistent 個→个"),
     ),
-    (&["只听得。。"], Some("Repeated 。。")),
-    (&["他来，她走，风起，云涌,天暗。"], Some("Inconsistent ,")),
+    (&["只听得。。"], Some("Repeated 。。→。")),
+    (
+        &["他来，她走，风起，云涌,天暗。"],
+        Some("Inconsistent ,→，"),
+    ),
     // 不应报：旧式用字、旧标点、异形词。
     (&["那帐本上记著许多名目。"], None),
     (&["笔划虽多，身分却低。"], None),
@@ -34,12 +37,15 @@ const ORIGINAL: &[Case] = &[
 ];
 
 const LIGHT: &[Case] = &[
-    (&["账本和帐本混在一起。"], Some("WordForm 帐本")),
-    (&["他拿了一個杯子。"], Some("CharacterForm 個")),
-    (&["风很大,雨也很大。"], Some("HalfWidth ,")),
-    (&["他想了想。。。还是走了。"], Some("DotsAsEllipsis 。。。")),
-    (&["涨幅只有.5%而已。"], Some("LeadingZero .5%")),
-    (&["利润在5～10%之间。"], Some("RangeUnit 5～10%")),
+    (&["账本和帐本混在一起。"], Some("WordForm 帐本→账本")),
+    (&["他拿了一個杯子。"], Some("CharacterForm 個→个")),
+    (&["风很大,雨也很大。"], Some("HalfWidth ,→，")),
+    (
+        &["他想了想。。。还是走了。"],
+        Some("DotsAsEllipsis 。。。→……"),
+    ),
+    (&["涨幅只有.5%而已。"], Some("LeadingZero .5%→0.5%")),
+    (&["利润在5～10%之间。"], Some("RangeUnit 5～10%→5%～10%")),
     (&["那个字写作喆，也写作堃。"], None),
     (&["他笑著说道。"], None),
     (&["好一个--英雄！"], None),
@@ -49,15 +55,15 @@ const LIGHT: &[Case] = &[
 ];
 
 const CONTEMPORARY: &[Case] = &[
-    (&["账本和帐本混在一起。"], Some("WordForm 帐本")),
-    (&["只听得一阵…响。"], Some("ShortEllipsis …")),
-    (&["好一个--英雄！"], Some("HyphenAsDash --")),
+    (&["账本和帐本混在一起。"], Some("WordForm 帐本→账本")),
+    (&["只听得一阵…响。"], Some("ShortEllipsis …→……")),
+    (&["好一个--英雄！"], Some("HyphenAsDash --→——")),
     (
         &["他说“好”，又说「不好」，再说“罢了”。"],
-        Some("CornerQuotes 「"),
+        Some("CornerQuotes 「→“"),
     ),
-    (&["风很大,雨也很大。"], Some("HalfWidth ,")),
-    (&["利润在3～5万元之间。"], Some("RangeUnit 3～5万")),
+    (&["风很大,雨也很大。"], Some("HalfWidth ,→，")),
+    (&["利润在3～5万元之间。"], Some("RangeUnit 3～5万→3万～5万")),
     (&["他著书立说，写成专著。"], None),
     (&["一共1,000元，涨了0.5%，比例是3:1。"], None),
     (&["他想了想……还是走了——头也不回。"], None),
@@ -70,7 +76,15 @@ fn run(level: Level, cases: &[Case]) {
     let reported = cases.iter().filter(|(_, want)| want.is_some()).count();
     assert_eq!(reported * 2, cases.len(), "应报和不应报要一样多");
     for (texts, want) in cases {
-        let found = open(&check(texts, level));
+        // 改法是以后要写进稿子的字，一起比。
+        let found: Vec<String> = check(texts, level)
+            .iter()
+            .filter(|one| one.collapsed.is_none())
+            .map(|one| match &one.suggestion {
+                Some(to) => format!("{:?} {}→{to}", one.check, one.original),
+                None => format!("{:?} {}", one.check, one.original),
+            })
+            .collect();
         match want {
             Some(want) => assert!(
                 found.iter().any(|one| one == want),

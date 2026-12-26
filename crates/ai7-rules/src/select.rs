@@ -1,12 +1,14 @@
 //! 按这一窗正文取规则。
 //!
-//! 字面的（保留用法、词表条目、术语）带上命中的位置，不分批；偏好看适用范围和触发条件，
+//! 字面的（保留用法、词表条目、术语）带上命中的位置，不分批，已经让给下层或两条打架的
+//! 那几处不带；偏好看适用范围和触发条件，
 //! 按本书、书系、本社和编号排好，每批最多 [`PREFERENCES_PER_BATCH`] 条，超出另起一批。
 
 use ai7_protocol::{ids::RuleId, position::Position};
 
 use crate::{
     InForce, Rules,
+    check::{Precedence, taken},
     context::{Form, Paragraph, Spans, spans},
     matching::{Text, conditions, reaches, writings},
     tuning::PREFERENCES_PER_BATCH,
@@ -26,6 +28,8 @@ pub struct Selection<'a> {
     pub batches: Vec<Vec<&'a InForce>>,
     /// 被盖住、没有进来的，和盖住它的那一条。
     pub covered: Vec<(RuleId, RuleId)>,
+    /// 同一层里互相打架的两条规则，它们争的写法这次没有带。
+    pub conflicts: Vec<(RuleId, RuleId)>,
     /// 启用着但读不出来、没有用上的。
     pub unreadable: &'a [String],
 }
@@ -39,15 +43,23 @@ pub fn select<'a>(rules: &'a Rules, window: &[Paragraph]) -> Selection<'a> {
         .map(|(one, spans)| conditions(one, spans))
         .collect();
 
+    let precedence = Precedence::new(rules);
     let mut literal = Vec::new();
     let mut preferences = Vec::new();
     for one in &rules.in_force {
         if one.rule.kind.is_literal() {
             let mut hits = Vec::new();
+            let narrower = precedence.narrower(one);
             for (nth, paragraph) in window.iter().enumerate() {
+                let (spans, present) = (&quoted[nth], &conditions[nth]);
                 for writing in writings(&one.rule) {
+                    if precedence.disputes(one.rule.id, writing) {
+                        continue;
+                    }
                     for (start, _) in paragraph.text.match_indices(writing) {
-                        if reaches(&one.rule, paragraph, &quoted[nth], &conditions[nth], start) {
+                        if reaches(&one.rule, paragraph, spans, present, start)
+                            && !taken(&narrower, writing, paragraph, spans, present, start)
+                        {
                             hits.push(texts[nth].position(start..start + writing.len()));
                         }
                     }
@@ -79,6 +91,7 @@ pub fn select<'a>(rules: &'a Rules, window: &[Paragraph]) -> Selection<'a> {
             .iter()
             .map(|one| (one.rule.id, one.by))
             .collect(),
+        conflicts: precedence.conflicts,
         unreadable: &rules.unreadable,
     }
 }

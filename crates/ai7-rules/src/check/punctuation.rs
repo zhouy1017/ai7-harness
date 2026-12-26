@@ -1,28 +1,9 @@
-//! 标点和数字。引号可以跨段，所以按章连着看。
+//! 标点和数字。成对的记号另在 [`super::quotes`]。
 
 use std::{collections::HashMap, ops::Range};
 
-use super::{Check, Raw, View};
-use crate::{
-    context::{Form, closer_of},
-    tuning::rare_limit,
-};
-
-const PAIRS: [char; 10] = ['“', '‘', '「', '『', '（', '《', '〈', '【', '〔', '［'];
-
-fn opener_of(closer: char) -> Option<char> {
-    PAIRS
-        .into_iter()
-        .find(|opener| pair_closer(*opener) == closer)
-}
-
-fn pair_closer(opener: char) -> char {
-    if opener == '［' {
-        '］'
-    } else {
-        closer_of(opener)
-    }
-}
+use super::{Check, Raw, View, quotes};
+use crate::tuning::rare_limit;
 
 pub(super) fn is_han(one: char) -> bool {
     matches!(one, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{20000}'..='\u{3ffff}')
@@ -35,7 +16,7 @@ fn is_chinese(one: char) -> bool {
 
 pub(super) fn scan(views: &[View<'_>], cancelled: &dyn Fn() -> bool) -> Option<Vec<Raw>> {
     let mut found = Vec::new();
-    unpaired(views, cancelled, &mut found)?;
+    quotes::scan(views, cancelled, &mut found)?;
 
     // 整本书的全角标点和引号各有多少，判断“和多数不一样”用。
     let mut counts: HashMap<char, usize> = HashMap::new();
@@ -143,139 +124,6 @@ pub(super) fn scan(views: &[View<'_>], cancelled: &dyn Fn() -> bool) -> Option<V
         }
     }
     Some(found)
-}
-
-fn unpaired(views: &[View<'_>], cancelled: &dyn Fn() -> bool, found: &mut Vec<Raw>) -> Option<()> {
-    // 开着还没收的：记号、第几段、第几个字节。
-    let mut open: Vec<(char, usize, usize)> = Vec::new();
-    let lone = |found: &mut Vec<Raw>, nth: usize, byte: usize, mark: char| {
-        let mut raw = Raw::new(nth, byte..byte + mark.len_utf8(), Check::Unpaired);
-        raw.note = Some("找不到和它配对的另一半".to_owned());
-        found.push(raw);
-    };
-    let mut chapter = None;
-    for (nth, view) in views.iter().enumerate() {
-        if cancelled() {
-            return None;
-        }
-        let paragraph = view.paragraph;
-        let new_chapter = paragraph.form == Form::Heading || paragraph.chapter != chapter;
-        chapter = paragraph.chapter;
-        if new_chapter {
-            for (mark, nth, byte) in open.drain(..) {
-                lone(found, nth, byte, mark);
-            }
-        }
-        let start = paragraph.text.len() - paragraph.text.trim_start().len();
-        let mut previous = None;
-        let mut chars = paragraph.text.char_indices().peekable();
-        while let Some((byte, one)) = chars.next() {
-            let next = chars.peek().map(|(_, one)| *one);
-            if PAIRS.contains(&one) {
-                let again = open.iter().rposition(|(mark, ..)| *mark == one);
-                // 引文跨段时每段开头再打一次开引号，不是错。
-                let continued = byte == start && "“‘「『".contains(one);
-                match again {
-                    Some(at) if continued && open[at].1 < nth => open[at] = (one, nth, byte),
-                    Some(at) if "“「『《".contains(one) => {
-                        let (mark, was, place) = open.remove(at);
-                        lone(found, was, place, mark);
-                        open.push((one, nth, byte));
-                    }
-                    _ => open.push((one, nth, byte)),
-                }
-            } else if let Some(opener) = opener_of(one) {
-                let apostrophe = one == '’'
-                    && previous.is_some_and(|one: char| one.is_ascii_alphabetic())
-                    && next.is_some_and(|one| one.is_ascii_alphabetic());
-                // “1）”“甲）”这样的序号只有右半边。
-                let listed = one == '）' && numbered(&paragraph.text[..byte]);
-                let quote = "”’」』".contains(one);
-                // 冒号后面的收引号是打错了的开引号：只算这一处，后面照它配对。
-                if quote && matches!(previous, Some('：' | ':')) {
-                    let mut raw = Raw::new(nth, byte..byte + one.len_utf8(), Check::Unpaired);
-                    raw.suggestion = Some(opener.to_string());
-                    found.push(raw);
-                    open.push((opener, nth, byte));
-                    previous = Some(one);
-                    continue;
-                }
-                // 里面那层引号收错了半边，而外层的另一半在后面：错在这里，只算一处。
-                let wrong_half = quote
-                    && open.last().is_some_and(|(mark, was, _)| {
-                        *was == nth && *mark != opener && "“‘「『".contains(*mark)
-                    })
-                    && spare(&paragraph.text[byte + one.len_utf8()..], opener, one);
-                match open.iter().rposition(|(mark, ..)| *mark == opener) {
-                    _ if apostrophe => {}
-                    _ if wrong_half => {
-                        let (mark, ..) = open.pop().expect("刚看过最里面那一个");
-                        let mut raw = Raw::new(nth, byte..byte + one.len_utf8(), Check::Unpaired);
-                        raw.suggestion = Some(pair_closer(mark).to_string());
-                        found.push(raw);
-                    }
-                    Some(at) => {
-                        for (mark, was, place) in open.split_off(at).into_iter().skip(1) {
-                            lone(found, was, place, mark);
-                        }
-                    }
-                    None if listed => {}
-                    None => {
-                        lone(found, nth, byte, one);
-                        // 配错了半边只算一处：把本段里等着它的那个开引号一并消掉。
-                        if quote
-                            && open.last().is_some_and(|(mark, was, _)| {
-                                *was == nth && "“‘「『".contains(*mark)
-                            })
-                        {
-                            open.pop();
-                        }
-                    }
-                }
-            }
-            previous = Some(one);
-        }
-        // 书名号和括号不跨段。
-        let mut at = 0;
-        while at < open.len() {
-            if "“‘「『".contains(open[at].0) {
-                at += 1;
-            } else {
-                let (mark, was, place) = open.remove(at);
-                lone(found, was, place, mark);
-            }
-        }
-    }
-    for (mark, nth, byte) in open {
-        lone(found, nth, byte, mark);
-    }
-    Some(())
-}
-
-/// `rest` 里有没有多出来、没有开引号配它的 `closer`。
-fn spare(rest: &str, opener: char, closer: char) -> bool {
-    let mut depth = 0;
-    for one in rest.chars() {
-        if one == opener {
-            depth += 1;
-        } else if one == closer {
-            if depth == 0 {
-                return true;
-            }
-            depth -= 1;
-        }
-    }
-    false
-}
-
-/// `before` 的结尾是不是一个序号：几位数字、一个字母或汉字数目，前面是开头、标点或空白。
-fn numbered(before: &str) -> bool {
-    let number =
-        |one: char| one.is_ascii_alphanumeric() || "一二三四五六七八九十甲乙丙丁".contains(one);
-    let rest = before.trim_end_matches(number);
-    rest.len() < before.len()
-        && before[rest.len()..].chars().count() <= 3
-        && !rest.chars().next_back().is_some_and(is_han)
 }
 
 /// 阿拉伯数字的几种写法问题。
