@@ -1252,7 +1252,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast r2::editing:: && cargo test --locked -p ai7-tests --test fast r2::versions:: && pnpm --dir web exec playwright test --project=chromium tests/manuscript tests/channel/editor.spec.ts tests/scenarios/editing.spec.ts",
       "card_path": "tasks/cards/T-213.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-214",
