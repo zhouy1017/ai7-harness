@@ -1426,7 +1426,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::recovery:: && cargo test --locked -p ai7-tests --test fast r2::startup:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
       "card_path": "tasks/cards/T-218.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-219",
@@ -1630,16 +1630,21 @@
         "tests/fast/store/kill.rs",
         "tests/fast/restore/**",
         "tests/fast/legacy/**",
-        "tests/fast/r2/startup.rs"
+        "tests/fast/r2/startup.rs",
+        "crates/ai7-store/src/switch.rs",
+        "crates/ai7-service/src/packages.rs",
+        "crates/ai7-service/src/books.rs",
+        "crates/ai7-service/tests/process.rs",
+        "tests/fast/r2/recovery.rs"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-a.md#§F-LIB-05",
         "docs/0.9/adr/0003-separate-rust-service-process.md",
         "docs/0.9/srs/quality.md#§NFR-DATA-05"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::startup:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
+      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast r2::startup:: && cargo test --locked -p ai7-tests --test fast r2::recovery:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
       "card_path": "tasks/cards/T-225.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-226",
