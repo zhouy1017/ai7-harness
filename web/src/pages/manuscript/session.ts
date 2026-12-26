@@ -45,6 +45,8 @@ export interface Difference {
 
 export interface Notice extends Plain {
   differences?: Difference[];
+  /** 按下去会改稿件的那几个按钮。看着旧版时点不动：改的是看不见的稿件。 */
+  changing?: readonly string[];
 }
 
 /** 右栏放哪一样。都不放时，稿件占满。 */
@@ -238,8 +240,13 @@ export class Session {
     this.#stale = true;
   }
 
-  /** 撤销或者重做一步。能撤什么由服务说了算，轮到它时才去问。 */
+  /**
+   * 撤销或者重做一步。能撤什么由服务说了算，轮到它时才去问。
+   *
+   * 稿件没有摆在眼前就不做：在别的输入框里连按撤销，框里的撤完了，浏览器会接着撤藏着的稿件。
+   */
   async history(which: "undo" | "redo"): Promise<void> {
+    if (!this.shown || this.cover.value) return;
     const { manuscript } = this.book.value;
     try {
       const receipt = await this.perform(
@@ -299,8 +306,9 @@ export class Session {
     this.#showNotice(text, [["知道了", () => this.#hideNotice()]]);
   }
 
-  /** 到这一段，放在最上面。 */
+  /** 到这一段，放在最上面。看着旧版时不动：回来还要在原处。 */
   jump(paragraph: ParagraphId): void {
+    if (this.cover.value) return;
     this.#open?.editor.reveal({ paragraph, start: 0, end: 0 }, { top: true });
     this.focus();
   }
@@ -425,6 +433,7 @@ export class Session {
         ["用已保存的", () => this.#answer(false)],
         [both ? "把草稿也留下" : "用我的草稿", () => this.#answer(true)],
       ],
+      changing: ["用已保存的", "把草稿也留下", "用我的草稿"],
       differences: [{ paragraph, saved, draft }],
     });
   }
@@ -480,6 +489,7 @@ export class Session {
           },
         ],
       ],
+      changing: ["注文也删掉"],
     };
     this.#notesNotice = notice;
     this.notice.set(notice);
@@ -615,6 +625,7 @@ export class Session {
           },
         ],
       ],
+      ["再试一次"],
     );
   }
 
@@ -822,12 +833,16 @@ export class Session {
       }
       case "conflict":
         this.status.set("没有存进去，草稿还在");
-        this.#showNotice(errorNotice(state.error, {}).text, [
-          ["比较两边", () => this.#compare()],
-          ["一处一处选", () => this.#choose()],
-          this.#saveCopyButton(),
-          ["丢掉草稿，用已保存的", () => this.#discard()],
-        ]);
+        this.#showNotice(
+          errorNotice(state.error, {}).text,
+          [
+            ["比较两边", () => this.#compare()],
+            ["一处一处选", () => this.#choose()],
+            this.#saveCopyButton(),
+            ["丢掉草稿，用已保存的", () => this.#discard()],
+          ],
+          ["一处一处选", "丢掉草稿，用已保存的"],
+        );
         break;
     }
   }
@@ -918,8 +933,12 @@ export class Session {
     else this.onLink(link);
   }
 
-  #showNotice(text: string, buttons: Button[]): void {
-    this.notice.set({ text, buttons });
+  #showNotice(
+    text: string,
+    buttons: Button[],
+    changing: readonly string[] = [],
+  ): void {
+    this.notice.set({ text, buttons, changing });
   }
 
   /** 眼前的说完了。还有等编辑来定的，就接着问，要紧的在前。 */

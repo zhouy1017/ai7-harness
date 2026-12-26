@@ -2,16 +2,33 @@
 //!
 //! 版本是整部稿件在某一刻的样子。段落内容和没动过的章只存一份，存下就不改。
 //! 每一稿（[`rounds`]）收到时的样子也是一个版本。
+//!
+//! 恢复、返回和删掉导错的稿次怎么接，见 [`Change`] 所在的模块。
 
+mod compare;
+mod order;
+mod places;
+mod removal;
+mod restore;
+mod returning;
+mod reworded;
+mod rewrite;
 pub mod rounds;
+mod settling;
+#[cfg(test)]
+mod tests;
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 pub use ai7_protocol::ops::versions::VersionKind;
 use ai7_protocol::{
     error::ServiceError,
     ids::{ManuscriptId, ParagraphId, RoundId, VersionId},
     message::{Area, DataVersion},
+    ops::{
+        manuscript as wire,
+        versions::{self as listed, ReadVersionText, ReadVersions, SaveVersion},
+    },
 };
 use ai7_store::{
     digest::{Digest, Hash},
@@ -26,8 +43,14 @@ use serde_json::{Map, Value};
 use crate::{
     books::book_of,
     paragraphs::{self, Chapter, Paragraph, Part},
-    record::{self, Cursor, FETCH, Page, expect, json, known_format, name, named, refused},
+    record::{
+        self, Cursor, FETCH, Page, corrupt, expect, json, known_format, name, named, refused,
+    },
 };
+pub use compare::{compare, compare_chapter};
+pub use removal::{remove_round, round_removal};
+pub use restore::{Change, finish, restore, restore_preview, restores};
+pub use returning::{return_back, return_preview};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VersionInfo {
@@ -76,14 +99,76 @@ pub struct Version {
 pub fn save(write: &mut Write<'_>, new: &NewVersion) -> Result<(), ServiceError> {
     let book = book_of(write, new.manuscript)?;
     expect(write, Area::Versions, new.base)?;
-    store(
-        write,
-        new.manuscript,
-        &new.info,
-        &new.content,
-        new.created_at,
-    )?;
+    let all = new.content.read(write, new.manuscript)?;
+    store(write, new.manuscript, &new.info, &all, new.created_at)?;
     write.touch(book, Area::Versions)
+}
+
+/// 编辑起名存一版。总会存下，哪怕和上一版一样；存的是编辑看到的那一版正文，途中变了就不存。
+pub fn save_named(write: &mut Write<'_>, asked: &SaveVersion) -> Result<(), ServiceError> {
+    if asked.name.trim().is_empty() {
+        return Err(refused("a version needs a name"));
+    }
+    let new = NewVersion {
+        manuscript: asked.manuscript,
+        base: asked.base,
+        info: VersionInfo {
+            id: asked.version,
+            kind: VersionKind::Milestone,
+            name: asked.name.clone(),
+            note: asked.note.clone(),
+            previous: None,
+            round: restore::round(write, asked.manuscript)?,
+            detail: Map::new(),
+        },
+        content: Content::Current { text: asked.text },
+        created_at: None,
+    };
+    save(write, &new)
+}
+
+impl Content {
+    fn read<'a>(
+        &'a self,
+        write: &Write<'_>,
+        manuscript: ManuscriptId,
+    ) -> Result<Cow<'a, [Paragraph]>, ServiceError> {
+        match self {
+            Self::Current { text } => {
+                expect(write, Area::Text, *text)?;
+                paragraphs::all(write, manuscript).map(Cow::Owned)
+            }
+            Self::Given(all) => Ok(Cow::Borrowed(all)),
+        }
+    }
+}
+
+/// 一章存成的样子。`list` 由每一段的号和内容依次算出：相同就是一个字也没有变。
+struct Laid<'a> {
+    chapter: String,
+    title: Option<&'a str>,
+    list: Hash,
+    items: Vec<(&'a Paragraph, Hash)>,
+}
+
+fn laid_out(manuscript: ManuscriptId, all: &[Paragraph]) -> Vec<Laid<'_>> {
+    let laid = chapters(all).into_iter().map(|(chapter, paragraphs)| {
+        let mut list = Digest::default();
+        let mut items = Vec::with_capacity(paragraphs.len());
+        for paragraph in paragraphs {
+            let hash = paragraph.content_hash();
+            list = list.text(&paragraph.id.to_string()).hash(&hash);
+            items.push((paragraph, hash));
+        }
+        Laid {
+            // 第一章以前的段没有章号，记成稿件自己的号。
+            chapter: chapter.map_or(manuscript.to_string(), |chapter| chapter.id.to_string()),
+            title: chapter.and_then(|chapter| chapter.title.as_deref()),
+            list: list.done(),
+            items,
+        }
+    });
+    laid.collect()
 }
 
 /// 返回每一段的内容摘要。
@@ -91,18 +176,9 @@ fn store(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
     info: &VersionInfo,
-    content: &Content,
+    all: &[Paragraph],
     created_at: Option<i64>,
 ) -> Result<HashMap<ParagraphId, Hash>, ServiceError> {
-    let current;
-    let all = match content {
-        Content::Current { text } => {
-            expect(write, Area::Text, *text)?;
-            current = paragraphs::all(write, manuscript)?;
-            &current
-        }
-        Content::Given(all) => all,
-    };
     let (characters, count) = paragraphs::count(all);
     write
         .execute(
@@ -126,12 +202,9 @@ fn store(
         .map_err(not_written)?;
 
     let mut hashes = HashMap::with_capacity(all.len());
-    for (place, (chapter, paragraphs)) in chapters(all).into_iter().enumerate() {
-        let mut list = Digest::default();
-        let mut items = Vec::with_capacity(paragraphs.len());
-        for paragraph in paragraphs {
-            let hash = paragraph.content_hash();
-            if hashes.insert(paragraph.id, hash).is_some() {
+    for (place, laid) in laid_out(manuscript, all).into_iter().enumerate() {
+        for (paragraph, hash) in &laid.items {
+            if hashes.insert(paragraph.id, *hash).is_some() {
                 return Err(refused("the same paragraph twice in one version"));
             }
             write
@@ -149,15 +222,12 @@ fn store(
                     ])
                 })
                 .map_err(not_written)?;
-            list = list.text(&paragraph.id.to_string()).hash(&hash);
-            items.push((paragraph.id.to_string(), hash));
         }
-        let list = list.done();
         let new = write
             .execute(
                 "INSERT INTO chapter_lists (hash, paragraphs) VALUES (?1, ?2)
                  ON CONFLICT DO NOTHING",
-                params![list, items.len() as i64],
+                params![laid.list, laid.items.len() as i64],
             )
             .map_err(not_written)?;
         if new > 0 {
@@ -167,14 +237,17 @@ fn store(
                      VALUES (?1, ?2, ?3, ?4)",
                 )
                 .map_err(not_written)?;
-            for (place, (paragraph, hash)) in items.iter().enumerate() {
+            for (place, (paragraph, hash)) in laid.items.iter().enumerate() {
                 insert
-                    .execute(params![list, place as i64 + 1, paragraph, hash])
+                    .execute(params![
+                        laid.list,
+                        place as i64 + 1,
+                        paragraph.id.to_string(),
+                        hash
+                    ])
                     .map_err(not_written)?;
             }
         }
-        // 第一章以前的段没有章号，记成稿件自己的号。
-        let id = chapter.map_or(manuscript.to_string(), |chapter| chapter.id.to_string());
         write
             .execute(
                 "INSERT INTO version_chapters (version, place, chapter, title, list)
@@ -182,14 +255,63 @@ fn store(
                 params![
                     info.id.to_string(),
                     place as i64 + 1,
-                    id,
-                    chapter.and_then(|chapter| chapter.title.as_ref()),
-                    list
+                    laid.chapter,
+                    laid.title,
+                    laid.list
                 ],
             )
             .map_err(not_written)?;
     }
     Ok(hashes)
+}
+
+const CHAPTERS_OF: &str =
+    "SELECT chapter, title, list FROM version_chapters WHERE version = ?1 ORDER BY place";
+
+/// 一个版本的每一章：章号、章名和内容摘要。两个版本的都相同，就是一模一样。
+fn chapters_of(
+    connection: &Connection,
+    version: VersionId,
+) -> Result<Vec<(String, Option<String>, Hash)>, ServiceError> {
+    let mut query = connection.prepare_cached(CHAPTERS_OF).map_err(unreadable)?;
+    let rows = query
+        .query_map([version.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(unreadable)?;
+    rows.collect::<Result<_, _>>().map_err(unreadable)
+}
+
+const STARTS_LIKE: &str = "SELECT v.id FROM versions AS v
+     JOIN version_chapters AS c ON c.version = v.id AND c.place = 1
+     WHERE v.manuscript = ?1 AND c.list = ?2 ORDER BY v.created_at DESC, v.seq DESC";
+
+/// 和这个样子一模一样的一版，有几版的给最近的。
+fn twin(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    laid: &[Laid<'_>],
+) -> Result<Option<VersionId>, ServiceError> {
+    let alike: Vec<String> = {
+        let mut query = connection.prepare_cached(STARTS_LIKE).map_err(unreadable)?;
+        let rows = query
+            .query_map(params![manuscript.to_string(), laid[0].list], |row| {
+                row.get(0)
+            })
+            .map_err(unreadable)?;
+        rows.collect::<Result<_, _>>().map_err(unreadable)?
+    };
+    for id in alike {
+        let id = parse(&id)?;
+        let chapters = chapters_of(connection, id)?;
+        let same = |(old, new): (&(String, Option<String>, Hash), &Laid<'_>)| {
+            (old.0.as_str(), old.1.as_deref(), old.2) == (new.chapter.as_str(), new.title, new.list)
+        };
+        if chapters.len() == laid.len() && chapters.iter().zip(laid).all(same) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 /// 按章分开。脚注不知道属于哪一章，都放在最后一章的后面。一段正文也没有，也有一章。
@@ -229,6 +351,61 @@ pub fn page(
         .query(params![manuscript.to_string(), time, seq, FETCH])
         .map_err(unreadable)?;
     let key = |row: &Row<'_>| Ok((row.get::<_, i64>(9)?, row.get::<_, i64>(11)?));
+    let page = record::page(rows, read, key, |_| 0)?;
+    drop(query);
+    Ok((page, version))
+}
+
+/// 列的先后和 [`PAGE_OF`] 一样。没有写是哪一稿的（全部替换以前留的、旧库带来的），或者那一稿删掉了的，
+/// 算在当时收到的那一稿里。
+const LISTED: &str = "SELECT * FROM (
+         SELECT v.id, v.kind, v.name, v.note, v.previous, coalesce(
+                    (SELECT id FROM rounds WHERE id = v.round),
+                    (SELECT r.id FROM rounds AS r JOIN versions AS got ON got.id = r.content
+                     WHERE r.manuscript = v.manuscript
+                         AND (got.created_at, got.seq) <= (v.created_at, v.seq)
+                     ORDER BY got.created_at DESC, got.seq DESC LIMIT 1)) AS round,
+                v.detail, v.characters, v.paragraphs, v.created_at, v.format, v.seq
+         FROM versions AS v
+         WHERE v.manuscript = ?1 AND (v.created_at, v.seq) < (?2, ?3))
+     WHERE ?5 IS NULL OR round = ?5
+     ORDER BY created_at DESC, seq DESC LIMIT ?4";
+
+/// 一页版本，新的在前，标出哪一版算发稿。
+pub fn list(
+    connection: &mut Connection,
+    asked: &ReadVersions,
+) -> Result<(Page<listed::Version>, DataVersion), ServiceError> {
+    let now = connection.transaction().map_err(unreadable)?;
+    book_of(&now, asked.manuscript)?;
+    let version = version(&now, None, Area::Versions)?;
+    let last = final_version(&now)?;
+    let (time, seq): (i64, i64) = record::from(asked.after.as_ref(), (i64::MAX, i64::MAX))?;
+    let mut query = now.prepare_cached(LISTED).map_err(unreadable)?;
+    let rows = query
+        .query(params![
+            asked.manuscript.to_string(),
+            time,
+            seq,
+            FETCH,
+            asked.round.map(|round| round.to_string())
+        ])
+        .map_err(unreadable)?;
+    let key = |row: &Row<'_>| Ok((row.get::<_, i64>(9)?, row.get::<_, i64>(11)?));
+    let read = |row: &Row<'_>| {
+        let one = read(row)?;
+        Ok(listed::Version {
+            id: one.info.id,
+            kind: one.info.kind,
+            name: one.info.name,
+            note: one.info.note,
+            round: one.info.round,
+            is_final: last == Some(one.info.id),
+            characters: one.characters,
+            paragraphs: one.paragraphs,
+            created_at: one.created_at,
+        })
+    };
     let page = record::page(rows, read, key, |_| 0)?;
     drop(query);
     Ok((page, version))
@@ -301,6 +478,50 @@ pub fn content(
     record::page(rows, read, key, |one| one.text.len() + one.attrs.len())
 }
 
+/// 一个版本的全部段。有一段读不出来就不能拿来恢复或者比较，免得悄悄少一段。
+fn whole(connection: &Connection, version: VersionId) -> Result<Vec<Paragraph>, ServiceError> {
+    let (mut all, mut after) = (Vec::new(), None);
+    loop {
+        let page = content(connection, version, after.as_ref())?;
+        if !page.unreadable.is_empty() {
+            return Err(corrupt());
+        }
+        all.extend(page.items);
+        after = page.next;
+        if after.is_none() {
+            return Ok(all);
+        }
+    }
+}
+
+/// 只读地看一版，正文在前，注文在后。
+pub fn text(
+    connection: &mut Connection,
+    asked: &ReadVersionText,
+) -> Result<Page<wire::Paragraph>, ServiceError> {
+    let now = connection.transaction().map_err(unreadable)?;
+    book_of(&now, asked.manuscript)?;
+    restore::made_at(&now, asked.manuscript, asked.version)?;
+    let page = content(&now, asked.version, asked.after.as_ref())?;
+    Ok(Page {
+        items: page.items.iter().map(shown).collect::<Result<_, _>>()?,
+        unreadable: page.unreadable,
+        next: page.next,
+    })
+}
+
+/// 给前端看的一段。
+fn shown(one: &Paragraph) -> Result<wire::Paragraph, ServiceError> {
+    Ok(wire::Paragraph {
+        id: one.id,
+        text: one.text.clone(),
+        level: one.level,
+        chapter: one.chapter.clone(),
+        anchors: one.anchors()?,
+        cell: one.cell()?,
+    })
+}
+
 // 从头扫：一本书定稿不过几次，不值得为它建索引，所以不在 `QUERIES` 里。
 const FINAL: &str = "SELECT version FROM final_versions AS final
      WHERE NOT EXISTS (SELECT 1 FROM final_versions WHERE replaces = final.id)
@@ -319,4 +540,4 @@ pub fn final_version(connection: &Connection) -> Result<Option<VersionId>, Servi
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[PAGE_OF, CONTENT];
+pub(crate) const QUERIES: &[&str] = &[PAGE_OF, CONTENT, LISTED, CHAPTERS_OF, STARTS_LIKE];
