@@ -47,6 +47,14 @@ export function goOn(input: HTMLInputElement): void {
   input.setSelectionRange(input.value.length, input.value.length);
 }
 
+/** 记下的和框里的不一样了（换行换成了空格）：框里当场换过来，光标留在原处。 */
+export function showKept(input: HTMLInputElement, kept: string): void {
+  if (input.value === kept) return;
+  const at = input.selectionStart;
+  input.value = kept;
+  input.setSelectionRange(at, at);
+}
+
 export function Card({
   model,
   mark,
@@ -180,7 +188,10 @@ export function Card({
                   : "建议改成"
             }
             value={value}
-            onInput={(event) => setValue(event.currentTarget.value)}
+            onInput={({ currentTarget }) => {
+              setValue(currentTarget.value);
+              showKept(currentTarget, model.drafts.get(mark.id)!.value);
+            }}
           />
           <button type="submit" class="primary">
             {form === "edit"

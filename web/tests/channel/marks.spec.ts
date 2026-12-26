@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test as base, expect, type Page } from "@playwright/test";
 import { bookIds, query } from "../scenarios/support/database";
+import { LINE_END } from "../support/keys";
 import { buildShell, DataDir, Shell } from "../support/shell";
 
 // 标记栏对着真的服务：加、处置、批量、重发。库里存下了什么，直接打开库文件看。
@@ -48,8 +49,8 @@ class Office {
     return this.rows(`SELECT count(*) AS n FROM ${table}`)[0]!.n as number;
   }
 
-  /** 窗口关着的时候在库里改一处，摆出只有导入才会带来的样子。 */
-  arrange(sql: string): void {
+  /** 窗口关着的时候在库里改 `rows` 条，摆出只有导入、恢复旧版才会带来的样子。 */
+  arrange(sql: string, rows = 1): void {
     const file = join(
       this.data.path,
       "books",
@@ -59,7 +60,7 @@ class Office {
     // 库里的触发器靠它给改过的那一行记个新的来历，这里只要没用过的就行。
     database.function("ai7_digest", { varargs: true }, () => randomBytes(32));
     try {
-      expect(database.prepare(sql).run().changes).toBe(1);
+      expect(database.prepare(sql).run().changes).toBe(rows);
     } finally {
       database.close();
     }
@@ -194,7 +195,10 @@ async function write(
 
 async function openRail(page: Page): Promise<void> {
   const button = page.getByRole("button", { name: "批注", exact: true });
-  await button.click();
+  // 重开的窗口照上次的来，右栏可能已经开着：再点一下就收起来了。上次关窗口以前记没记下，说不准。
+  if ((await button.getAttribute("aria-pressed")) !== "true") {
+    await button.click();
+  }
   await expect(rail(page).getByRole("listbox")).toBeAttached();
 }
 
@@ -358,6 +362,152 @@ test("建议里有原来看不见的字：直接接受、改一改再接受都�
   expect(office.rows("SELECT state FROM marks")).toEqual([
     { state: "rejected" },
   ]);
+});
+
+/** 在这一段打几个字，都存进了库：前面那一步没有堵住后面的。 */
+async function goesOn(office: Office, page: Page, nth: number): Promise<void> {
+  await expect(notice(page)).toBeHidden();
+  await typeAt(page, nth, 0, "接着写的");
+  await same(office, page);
+}
+
+for (const [name, sign] of [
+  ["换行", "\n"],
+  ["行分隔符", "\u2028"],
+  ["段分隔符", "\u2029"],
+] as const) {
+  test(`粘进改法里的${name}当场换成空格，存得下，也不堵住后面的字`, async ({
+    office,
+  }) => {
+    const { page } = await office.open();
+    await openRail(page);
+    const before = (await line(page, 1).textContent())!;
+    await select(page, 1, 0, 1, 2);
+    await write(page, "加建议", "头尾");
+    const adding = rail(page).getByRole("textbox", { name: "建议改成" });
+    await adding.press("ArrowLeft");
+    await page.keyboard.insertText(`中${sign}间`);
+    await expect(adding).toHaveValue("头中 间尾");
+    // 光标还在粘进来的字后面。
+    await page.keyboard.type("儿");
+    await expect(adding).toHaveValue("头中 间儿尾");
+    await press(page, "记下").click();
+    const one = card(page, "头中 间儿尾");
+    await expect(one).toBeVisible();
+    await goesOn(office, page, 2);
+
+    await one.getByRole("button", { name: "改一改再接受" }).click();
+    const box = one.getByRole("textbox", { name: "改后的文字" });
+    await box.press(LINE_END);
+    await page.keyboard.insertText(`${sign}末`);
+    await expect(box).toHaveValue("头中 间儿尾 末");
+    await one.getByRole("button", { name: "照这样接受" }).click();
+    await expect(line(page, 1)).toHaveText(`头中 间儿尾 末${before.slice(2)}`);
+    await goesOn(office, page, 1);
+    expect(office.rows("SELECT state, replacement FROM marks")).toEqual([
+      { state: "accepted", replacement: "头中 间儿尾" },
+    ]);
+  });
+}
+
+for (const [name, sign] of [
+  ["换行", "\n"],
+  ["行分隔符", "\u2028"],
+] as const) {
+  test(`旧版带来的改法里有${name}：不改字就照这样接受，写进去的是框里看到的`, async ({
+    office,
+  }) => {
+    const first = await office.open();
+    await openRail(first.page);
+    const before = (await line(first.page, 1).textContent())!;
+    await select(first.page, 1, 0, 1, 2);
+    await write(first.page, "加建议", "前半句后半句");
+    await press(first.page, "记下").click();
+    await expect(card(first.page, "前半句")).toBeVisible();
+    await office.close();
+    office.arrange(
+      `UPDATE marks SET replacement = '前半句' || char(${sign.codePointAt(0)}) || '后半句'`,
+    );
+
+    const { page } = await office.open();
+    await openRail(page);
+    const one = card(page, "前半句");
+    await one.getByRole("button", { name: "改一改再接受" }).click();
+    await expect(one.getByRole("textbox")).toHaveValue("前半句 后半句");
+    await one.getByRole("button", { name: "照这样接受" }).click();
+    await expect(line(page, 1)).toHaveText(`前半句 后半句${before.slice(2)}`);
+    await expect(one).toHaveCount(0);
+    await goesOn(office, page, 1);
+    expect(office.rows("SELECT applied FROM mark_decisions")).toEqual([
+      { applied: "前半句 后半句" },
+    ]);
+  });
+}
+
+test("一组里一条已经写进稿件、一条还开着：接受说清为什么不行，拒绝一次办成，后面的字照样存", async ({
+  office,
+}) => {
+  const first = await office.open();
+  await openRail(first.page);
+  for (const [nth, to] of [
+    [1, "写进去的"],
+    [2, "还开着的"],
+  ] as const) {
+    await select(first.page, nth, 0, nth, 2);
+    await write(first.page, "加建议", to);
+    await press(first.page, "记下").click();
+    await expect(card(first.page, to)).toBeVisible();
+  }
+  await card(first.page, "写进去的")
+    .getByRole("button", { name: "接受", exact: true })
+    .click();
+  await expect(line(first.page, 1)).toContainText("写进去的");
+  await same(office, first.page);
+  await office.close();
+  // 整组接受过，恢复旧版时只退回了一处，就是这个样子。
+  office.arrange(
+    `UPDATE marks SET source =
+       json_set(source, '$.bundle', json_object('id', '${crypto.randomUUID()}'))`,
+    2,
+  );
+
+  const { page } = await office.open();
+  await openRail(page);
+  const text = await line(page, 1).textContent();
+  const one = card(page, "还开着的");
+  await one.getByRole("button", { name: "接受", exact: true }).click();
+  const group = rail(page).getByRole("region", { name: "整组接受" });
+  await expect(group).toContainText("其中一条已经处理过了");
+  await expect(group).toContainText("自己在稿件里改");
+  await expect(group.getByRole("button", { name: /接受整组/ })).toBeDisabled();
+  await group.getByRole("button", { name: "先不做" }).click();
+  await press(page, "全书").click();
+  await press(page, "批量接受建议").click();
+  const batch = rail(page).getByRole("region", { name: "批量处理" });
+  await expect(batch).toContainText("下面这 0 条");
+  await expect(batch).toContainText("另有 1 条不在里面");
+  await batch.getByRole("button", { name: "先不做" }).click();
+  await goesOn(office, page, 2);
+
+  await one.getByRole("button", { name: "拒绝", exact: true }).click();
+  await expect(one).toHaveCount(0);
+  await goesOn(office, page, 2);
+  const states = "SELECT state FROM marks ORDER BY state";
+  const rejected = [{ state: "accepted" }, { state: "rejected" }];
+  expect(office.rows(states)).toEqual(rejected);
+
+  // 拒绝过的重新打开，也只动它自己。
+  await rail(page)
+    .getByRole("combobox", { name: "状态" })
+    .selectOption("rejected");
+  await one.getByRole("button", { name: "重新打开" }).click();
+  await expect(one).toHaveCount(0);
+  await goesOn(office, page, 2);
+  expect(office.rows(states)).toEqual([
+    { state: "accepted" },
+    { state: "open" },
+  ]);
+  expect(await line(page, 1).textContent()).toBe(text);
 });
 
 test.describe("写下了，回音断在路上", () => {

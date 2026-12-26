@@ -1,7 +1,10 @@
 //! 编辑在标记栏上做的事：加标记，处置和改动。一个请求是一次写入，要么全成要么全不成，算一步。
 //!
 //! 接受修改建议时，改稿和记决定在同一次写入里：每条先核 `placed`，对不上整单不做；改完依次叫
-//! [`follow`]、[`clash`]、[`edit::log`]。同一组的一起处置，处置其中一条就是处置整组。
+//! [`follow`]、[`clash`]、[`edit::log`]。同一组的一起处置，处置其中一条就是处置整组。只有恢复过旧版的，
+//! 一组里才会有的写进了稿件、有的又开着：那时整组接受不了，别的处置只办没写进稿件的那几条。
+//!
+//! 原样再交也做不了的，报的错都不能是可以重试的：前端会一直等着这一步，后面打的字一个也存不进。
 //!
 //! 交上来的批注和回复带着自己的号。没等到回音就断了的，前端会换一个写号再交一遍：号和内容都一样的，
 //! 就是收下过的那一条，什么也不写，照样算办成；号一样、内容不一样的不收。两种都不能落到库里去撞号：
@@ -13,11 +16,11 @@ use std::collections::{HashMap, HashSet};
 use ai7_manuscript::{
     books::book_of,
     edit::{self, Edited, MarkStep},
-    record::{expect, json, name, refused},
+    record::{expect, json, name},
     versions::{self, Content, NewVersion, VersionInfo, VersionKind},
 };
 use ai7_protocol::{
-    error::{EditInvalid, ErrorKind, MarkRefused, ServiceError, WriteIdReused},
+    error::{EditInvalid, EditStale, ErrorKind, MarkRefused, ServiceError, WriteIdReused},
     ids::{DecisionId, IntentId, ManuscriptId, MarkId, VersionId},
     message::{Area, DataVersion},
     ops::{
@@ -95,8 +98,11 @@ pub fn add(write: &mut Write<'_>, asked: &ops::AddMarks) -> Result<(), ServiceEr
 
 /// 这一批是不是早就收下过。跨几段的一条批注，只有几部分收下过的也不收：补上剩下的，就成了两条。
 fn already_added(write: &Write<'_>, asked: &ops::AddMarks) -> Result<bool, ServiceError> {
-    let mut known = 0;
+    let (mut known, mut ids) = (0, HashSet::new());
     for one in &asked.marks {
+        if !ids.insert(one.id) {
+            return Err(id_used());
+        }
         if let Some(now) = snapshot(write, one.id)? {
             if !same_mark(write, one, &now)? {
                 return Err(id_used());
@@ -210,6 +216,7 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
     };
     let mut doing = Doing {
         manuscript: asked.manuscript,
+        base: asked.base,
         intent: asked.intent,
         kind,
         steps: Vec::new(),
@@ -237,10 +244,15 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
                 .insert(*mark, verdict)
                 .is_some_and(|other| other.state != *state)
             {
-                return Err(refused("one mark cannot be decided two ways at once"));
+                return not_now(asked.base, "one mark cannot be decided two ways at once");
             }
+            let mut before = None;
             for member in together(write, asked.manuscript, *mark)? {
-                if mine(write, asked.manuscript, member)?.state != *state {
+                let now = mine(write, asked.manuscript, member)?.state;
+                if *state == State::Accepted && before.replace(now).is_some_and(|one| one != now) {
+                    return not_now(asked.base, "a half-handled group is not accepted");
+                }
+                if now != *state {
                     handled.insert(member);
                     accepts |= *state == State::Accepted;
                 }
@@ -265,9 +277,11 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
                     }
                     let verdict = match explicit.get(&member) {
                         Some(said) if said.state != *state => {
-                            return Err(refused("a group is decided one way"));
+                            return not_now(asked.base, "a group is decided one way");
                         }
                         Some(said) => *said,
+                        // 没有点到的，写进了稿件就留着，不挡着同一组里还开着的。
+                        None if applied(&mine(write, asked.manuscript, member)?) => continue,
                         None => Verdict {
                             decision: DecisionId::random(),
                             state: *state,
@@ -279,6 +293,10 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
                 }
             }
             ops::MarkChange::Reply { reply, mark, body } => {
+                // 同一个请求里可能说了两遍。
+                if already_said(write, asked.manuscript, one)? {
+                    continue;
+                }
                 if body.trim().is_empty() {
                     return Err(ErrorKind::EditInvalid(EditInvalid::NoChanges).into());
                 }
@@ -304,9 +322,10 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
                 let members = together(write, asked.manuscript, *mark)?;
                 for &member in &members {
                     let now = mine(write, asked.manuscript, member)?;
-                    applied_stays(&now)?;
+                    applied_stays(asked.base, &now)?;
+                    // 改法分不到几段上。
                     if members.len() > 1 && now.kind != *kind {
-                        return Err(refused("a group cannot turn into one suggestion"));
+                        return Err(ErrorKind::MarkRefused(MarkRefused::NotASuggestion).into());
                     }
                     if replacement.is_some() && *replacement != now.replacement {
                         nothing_hidden(write, member)?;
@@ -322,7 +341,7 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
             }
             ops::MarkChange::Place { mark, position } => {
                 let now = mine(write, asked.manuscript, *mark)?;
-                applied_stays(&now)?;
+                applied_stays(asked.base, &now)?;
                 let alteration = MarkChange::Place {
                     mark: *mark,
                     position: *position,
@@ -378,6 +397,8 @@ struct Verdict<'a> {
 /// 做到一半的一个请求。
 struct Doing {
     manuscript: ManuscriptId,
+    /// 动手以前的“标记与处置”分区版本。
+    base: DataVersion,
     intent: IntentId,
     kind: EditKind,
     /// 只动了标记、还没记进日志的。
@@ -396,7 +417,10 @@ impl Doing {
         if now.state == verdict.state {
             return Ok(());
         }
-        applied_stays(&now)?;
+        applied_stays(self.base, &now)?;
+        if known(write, verdict.decision)? {
+            return Err(id_used());
+        }
         let suggests = now.kind == Kind::Suggestion;
         let accepts = verdict.state == State::Accepted;
         if (accepts && !suggests)
@@ -489,12 +513,35 @@ impl Doing {
     }
 }
 
+/// 照标记现在的样子做不了，多半是别处刚处置过。`base` 是动手以前的版本，`why` 是固定的说明，不能带稿件文字。
+fn not_now<T>(base: DataVersion, why: &str) -> Result<T, ServiceError> {
+    Err(ServiceError {
+        detail: Some(why.into()),
+        ..ErrorKind::EditStale(EditStale::of(Area::Marks, base, base)).into()
+    })
+}
+
+/// 写进了稿件的建议。
+fn applied(mark: &Mark) -> bool {
+    mark.kind == Kind::Suggestion && mark.state == State::Accepted
+}
+
 /// 写进稿件的建议，记录不能单独改回去：改过的字要靠撤销退回。
-fn applied_stays(mark: &Mark) -> Result<(), ServiceError> {
-    if mark.kind == Kind::Suggestion && mark.state == State::Accepted {
-        return Err(refused("an applied suggestion is taken back with undo"));
+fn applied_stays(base: DataVersion, mark: &Mark) -> Result<(), ServiceError> {
+    if applied(mark) {
+        return not_now(base, "an applied suggestion is taken back with undo");
     }
     Ok(())
+}
+
+const DECIDED: &str = "SELECT 1 FROM mark_decisions WHERE id = ?1";
+
+/// 处置的号是不是用过了。
+fn known(write: &Write<'_>, decision: DecisionId) -> Result<bool, ServiceError> {
+    write
+        .prepare_cached(DECIDED)
+        .and_then(|mut query| query.exists([decision.to_string()]))
+        .map_err(not_written)
 }
 
 /// 换上去的字里有原来就看不见的，不写进稿件：它们会变成看得见的。
@@ -508,10 +555,11 @@ fn nothing_hidden(write: &Write<'_>, mark: MarkId) -> Result<(), ServiceError> {
     Err(ErrorKind::MarkRefused(MarkRefused::HiddenText).into())
 }
 
-/// 改法要落进一段里，不能带换行。
+/// 编辑写的改法要落进一段里，不能带换行。标记栏交来以前都换成了空格；还带着的，编辑在框里看不见它，
+/// 和换上去的字里有看不见的一样拦下。
 fn one_line(text: Option<&str>) -> Result<(), ServiceError> {
     if text.is_some_and(|text| text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])) {
-        return Err(refused("a replacement stays inside its paragraph"));
+        return Err(ErrorKind::MarkRefused(MarkRefused::HiddenText).into());
     }
     Ok(())
 }
@@ -580,4 +628,4 @@ pub(crate) fn together(
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[MINE, TOGETHER, ADDED, SAID];
+pub(crate) const QUERIES: &[&str] = &[MINE, TOGETHER, ADDED, SAID, DECIDED];

@@ -786,6 +786,41 @@ test("列出的条数和这一组的条数对不上，不给接受", async ({ pa
   ).toBeDisabled();
 });
 
+test("批量接受：同一组没有列全的，整组不进", async ({ page }) => {
+  const of = (id: string, nth: number, place: number): Seed => ({
+    ...paired(nth, place),
+    bundle: { id: id as never, place, size: 2 },
+  });
+  await open(page, [
+    suggestion(0),
+    of("whole", 1, 1),
+    of("whole", 2, 2),
+    // 另一条办过了、没复审、来源不是正筛着的：清单上都只看得到这一组的一条。
+    of("handled", 3, 1),
+    { ...of("handled", 4, 2), state: "accepted" },
+    of("unreviewed", 5, 1),
+    { ...of("unreviewed", 6, 2), unreviewed: true },
+    of("other", 7, 1),
+    { ...of("other", 8, 2), source: { from: "author", name: "作者甲" } },
+  ]);
+  await press(page, "全书").click();
+  await rail(page)
+    .getByRole("combobox", { name: "来源" })
+    .selectOption("editor");
+  await press(page, "批量接受建议").click();
+  const preview = rail(page).getByRole("region", { name: "批量处理" });
+  await expect(preview.getByRole("listitem")).toHaveCount(3);
+  await expect(preview).toContainText("另有 3 条不在里面");
+  await expect(preview).toContainText("同一组的没有列全");
+  await preview.getByRole("button", { name: "接受这 3 条" }).click();
+  for (const nth of [0, 1, 2]) {
+    await expect(line(page, nth)).toContainText("丹桂");
+  }
+  for (const nth of [3, 5, 6, 7, 8]) {
+    await expect(line(page, nth)).toContainText("桂花");
+  }
+});
+
 test("整组在别处办完了，接受整组 0 条点不动", async ({ page }) => {
   await open(page, [paired(1, 1), paired(250, 2)]);
   await accept(page, "第1条建议").click();
@@ -859,8 +894,8 @@ test("走查遇到页面上没有的段，接着往后走", async ({ page }) => 
   await on("第1条批注");
   await page.keyboard.press("ArrowDown");
   await on("第280条批注");
+  // 连按两下。中间不等第280条：走得快时它已经不在右栏里了，等不到。
   await page.keyboard.press("ArrowUp");
-  await expect(card(page, "第280条批注")).toBeAttached();
   await page.keyboard.press("ArrowUp");
   await on("第1条批注");
 });

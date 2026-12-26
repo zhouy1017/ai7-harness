@@ -335,13 +335,15 @@ export class Model {
     return { listed: page.items, next: page.next };
   }
 
-  /** 卡片里写到了这里；没有 `draft` 是不要了。本机跟着记下、清掉。 */
-  keep(mark: Mark, draft?: Pick<Draft, "form" | "value">): void {
+  /** 卡片里写到了这里；没有 `typed` 是不要了。本机跟着记下、清掉。 */
+  keep(mark: Mark, typed?: Pick<Draft, "form" | "value">): void {
     const { id, position, replacement } = mark;
     const old = this.drafts.get(id);
-    if (!draft) return this.drop(id);
+    if (!typed) return this.drop(id);
     this.session.app.edited();
-    const start = draft.form === "edit" ? (replacement ?? "") : "";
+    const { form } = typed;
+    const draft = { form, value: fitting(form, typed.value) };
+    const start = form === "edit" ? fitting(form, replacement ?? "") : "";
     const goesOn = this.#goesOn(old, draft);
     this.drafts.set(id, {
       ...draft,
@@ -375,7 +377,8 @@ export class Model {
       return this.#forget([NEW]);
     }
     this.session.app.edited();
-    const { kind, value } = adding;
+    const { kind } = adding;
+    const value = fitting(kind, adding.value);
     const goesOn = this.#goesOn(old && { ...old, form: old.kind }, {
       form: kind,
       value,
@@ -558,7 +561,8 @@ export class Model {
   async findHalfWritten(): Promise<void> {
     const all = await this.#local.halfComments(this.session.book.value.id);
     for (const one of all) {
-      const { mark, form, value, places } = one;
+      const { mark, form, places } = one;
+      const value = fitting(form, one.value);
       if (!this.#kept.has(mark)) this.#kept.set(mark, one);
       // 让出了位置的那一条，字都已经在接着写的那一条里了。
       const again =
@@ -1053,6 +1057,15 @@ const BUSY =
 
 /** 又点了一下，头一下还没有做完。 */
 export const AGAIN = "刚才那一下还没有做完，做完了会自己收起来，不用再点。";
+
+/** 换行，和编辑看不见的行分隔符、段分隔符。 */
+const LINE_BREAKS = /\r\n|[\n\r\u2028\u2029]/g;
+
+/** 改法要落进一段里，不能换行：换成空格，编辑在框里看得见。批注和回复里的不动。 */
+const fitting = (form: string, value: string): string =>
+  form === "edit" || form === "rewrite" || form === "suggestion"
+    ? value.replace(LINE_BREAKS, " ")
+    : value;
 
 /** 真写了字，不只是开着。 */
 const isWritten = ({ value, start }: { value: string; start?: string }) =>

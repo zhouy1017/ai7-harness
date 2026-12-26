@@ -13,7 +13,7 @@ import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import { no, yes } from "./actions";
 import { Batch, Group, type Verb } from "./batch";
-import { Card, goOn, KINDS, STATES } from "./card";
+import { Card, goOn, KINDS, showKept, STATES } from "./card";
 import {
   type Adding,
   AGAIN,
@@ -401,12 +401,10 @@ function Add({ model }: { model: Model }) {
             ref={input}
             aria-label={ADDS[adding.kind][1]}
             value={adding.value}
-            onInput={(event) =>
-              model.write({
-                kind: adding.kind,
-                value: event.currentTarget.value,
-              })
-            }
+            onInput={({ currentTarget }) => {
+              model.write({ kind: adding.kind, value: currentTarget.value });
+              showKept(currentTarget, model.adding.value!.value);
+            }}
           />
           <button type="submit" class="primary">
             记下

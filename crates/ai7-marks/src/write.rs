@@ -4,7 +4,7 @@ use ai7_manuscript::{
     record::{expect, json, name, position_problem, refused},
 };
 use ai7_protocol::{
-    error::{EditInvalid, ErrorKind, NotFound, PositionInvalid, ServiceError},
+    error::{EditInvalid, ErrorKind, MarkRefused, NotFound, PositionInvalid, ServiceError},
     ids::{BundleId, ManuscriptId, MarkId, ParagraphId, ReplyId},
     message::Area,
     position::Position,
@@ -297,7 +297,7 @@ pub fn follow(write: &mut Write<'_>, edited: &Edited) -> Result<Vec<MarkStep>, S
 /// 记成和它冲突，不算待重定位（FR-MS-025）。`with` 是接受的那一条。
 ///
 /// 在同一次写入里，紧跟着 `follow` 叫，把返回的交给 `ai7_manuscript::edit::log`，撤销就一起退回去。
-/// 批注不会和建议冲突，原文没有了仍是待重定位；早先就对不上的，不怪这一条。
+/// 批注不会和建议冲突，原文没有了仍是待重定位；早先就对不上的，不怪这一条。来源坏了的记不下，跳过它。
 pub fn clash(
     write: &mut Write<'_>,
     with: MarkId,
@@ -307,7 +307,8 @@ pub fn clash(
         let changed = write
             .execute(
                 "UPDATE marks SET source = json_set(source, '$.conflict', ?2)
-                 WHERE id = ?1 AND kind = 'suggestion' AND state = 'open' AND placed = 0",
+                 WHERE id = ?1 AND kind = 'suggestion' AND state = 'open' AND placed = 0
+                     AND json_valid(source)",
                 [step.mark.to_string(), with.to_string()],
             )
             .map_err(not_written)?;
@@ -454,7 +455,7 @@ fn check_content(kind: Kind, replacement: Option<&String>) -> Result<(), Service
     if (kind == Kind::Suggestion) == replacement.is_some() {
         Ok(())
     } else {
-        Err(refused("only a suggestion has a replacement"))
+        Err(ErrorKind::MarkRefused(MarkRefused::NotASuggestion).into())
     }
 }
 
