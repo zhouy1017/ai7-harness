@@ -15,7 +15,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use ai7_protocol::{
@@ -52,6 +52,9 @@ pub struct Shelf {
     library: Store,
     /// 打开着的各本书。整个关掉以后是 `None`，不再打开。
     books: Mutex<Option<HashMap<BookId, Arc<Store>>>>,
+    /// 只换这一本，换到一半：换不完，也退不回去。换库的标记还在，下次占住数据目录时会接着换完，
+    /// 这以前再写进去的字都会被换走，所以不再打开它。
+    half_switched: Arc<OnceLock<BookId>>,
 }
 
 impl Shelf {
@@ -73,6 +76,7 @@ impl Shelf {
             dir,
             library,
             books: Mutex::new(Some(HashMap::new())),
+            half_switched: Arc::default(),
         }
     }
 
@@ -99,6 +103,7 @@ impl Shelf {
     ///
     /// 已经排上的写入先做完，正在读的先读完。后来的读写都落在返回的这个库上，等它换好才做。
     /// 手里还留着旧的 [`Store`] 的，会被告知没有写，重新从 [`book`](Self::book) 拿。
+    /// 报“结果不明”的是换到了一半，这本书不再打开，见 [`must_restart`](Self::must_restart)。
     pub fn replace_book(
         &self,
         book: BookId,
@@ -117,9 +122,15 @@ impl Shelf {
         upgrading: impl FnMut(Stage) + Send + 'static,
     ) -> Arc<Store> {
         let mut books = self.books.lock().unwrap();
+        let half_switched = self.half_switched.clone();
         let between = move |dir: &DataDir| {
             ready()?;
-            dir.switch(What::Book(book), &mut on)
+            dir.switch(What::Book(book), &mut on).inspect_err(|error| {
+                // 要在有人知道没换成以前记下，不然那一刻又会把原来的打开。
+                if matches!(error.kind, ErrorKind::OutcomeUnknown(_)) {
+                    let _ = half_switched.set(book);
+                }
+            })
         };
         self.reopen(&mut books, book, between, upgrading)
     }
@@ -133,7 +144,8 @@ impl Shelf {
         mut upgrading: impl FnMut(Stage) + Send + 'static,
     ) -> Arc<Store> {
         let dir = self.dir.clone();
-        let Some(books) = books else {
+        let stopped = self.half_switched.get() == Some(&book);
+        let Some(books) = books.as_mut().filter(|_| !stopped) else {
             return Arc::new(Store::start(dir.book(book), || {
                 Err(ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten).into())
             }));
@@ -284,9 +296,14 @@ impl Shelf {
         self.dir.switch(What::Everything, on)
     }
 
-    /// 整套换过（或者换到一半），这个 `Shelf` 已经不能用了，要重启服务。
+    /// 整个关掉了：整套换过，或者换到一半。
     pub fn closed(&self) -> bool {
         self.books.lock().unwrap().is_none()
+    }
+
+    /// 要重启服务：整个关掉了，或者只换一本、换到了一半。后一种别的书还开着，照常关好再走。
+    pub fn must_restart(&self) -> bool {
+        self.closed() || self.half_switched.get().is_some()
     }
 }
 

@@ -52,7 +52,7 @@ pub(crate) struct Acts {
     pub files: Arc<Files>,
     pub imports: Arc<Imports>,
     pub packages: Arc<Packages>,
-    /// 库整套换过了，或者换到一半：这个进程用不了它了，说一声，收尾退出，请壳重新启动。
+    /// 库整套换过了，或者哪一本换到一半：这个进程用不了它了，说一声，收尾退出，请壳重新启动。
     pub restart: Arc<Notify>,
     /// 没有别的用处，只为关闭时知道事情办完了没有。
     pub busy: mpsc::Sender<()>,
@@ -368,8 +368,8 @@ impl Acts {
             }
         };
         self.answer(id, done.expect("办事的线程出了未处理的错误"));
-        // 没办成也要看：库可能已经关掉了。回话一定先送出去，见 `connection.rs` 的收尾。
-        if books.shelf.closed() {
+        // 没办成也要看：库可能已经关掉了，或者只换一本、换到了一半。回话一定先送出去，见 `connection.rs` 的收尾。
+        if books.shelf.must_restart() {
             self.restart.notify_one();
         }
     }

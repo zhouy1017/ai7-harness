@@ -19,7 +19,7 @@ use ai7_protocol::{
     },
 };
 use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension,
+    Connection, OpenFlags, OptionalExtension,
     backup::{Backup, StepResult},
     params, params_from_iter,
     types::Value,
@@ -59,6 +59,16 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
     digest::register(&connection)?;
     title::register(&connection)?;
     Ok(connection)
+}
+
+/// 要换上去的库最后这样关好：只剩一个文件，日志已经是服务平时用的那一种。
+///
+/// 不然换上去以后，头一次打开还要改写它，改的时候先写一份回滚日志。那一下断了，旁边留着没退回去的日志，
+/// 只读的连接打不开它，好好的库会被说成坏了。
+fn seal(path: &Path) -> rusqlite::Result<()> {
+    let connection = open(path)?;
+    connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.close().map_err(|(_, error)| error)
 }
 
 fn format_of(book: Option<BookId>) -> &'static Format {
@@ -169,6 +179,8 @@ impl<'a> Staging<'a> {
         if data.join("switching").exists() {
             return Err(ErrorKind::StorageFailed(StorageFailed::NothingWritten).into());
         }
+        // 回滚日志留在原地的话，会被当成换上来的那一份的。
+        super::roll_back(dir)?;
         let broken = super::library_unreadable(shelf)?;
         if broken && !whole {
             return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
@@ -213,7 +225,8 @@ impl<'a> Staging<'a> {
         Ok(staging)
     }
 
-    /// 写一个能用“从备份恢复”找回来的备份包。要换的那本书坏得备不出来，就只靠换下来的原文件。
+    /// 写一个能用“从备份恢复”找回来的备份包。要换的那本书坏得备不出来，就只靠换下来的原文件；正被别的程序
+    /// 占着的不是坏了，不换。
     fn keep(&self, scope: Scope, on: &mut On<'_>) -> Result<(), ServiceError> {
         // 抄库、装包、读回核对各占一段。
         const PART: u32 = 100;
@@ -240,10 +253,19 @@ impl<'a> Staging<'a> {
                 go
             },
         );
-        match written {
-            Ok(_) => Ok(()),
-            Err(error) if !stopped && is_damage(&error) => Ok(()),
-            Err(error) => Err(error),
+        let Err(error) = written else {
+            return Ok(());
+        };
+        let dir = self.shelf.dir();
+        // 总库刚刚还是好的。不留副本就换，只许是要换的那本书自己坏了。
+        let (kept, may_be_broken) = match scope {
+            Scope::Library => (dir.library(), false),
+            Scope::Book { book } => (dir.book(book), true),
+        };
+        match in_use(&kept, &error) {
+            Some(in_use) if !stopped => Err(in_use),
+            None if !stopped && may_be_broken && is_damage(&error) => Ok(()),
+            _ => Err(error),
         }
     }
 
@@ -308,15 +330,14 @@ impl<'a> Staging<'a> {
         copy_database(&package.book(book), &to, on, step)
     }
 
-    /// 全部关好、只剩一个文件，才能换。
+    /// 全部关好才能换，见 [`seal`]。
     fn seal(&self) -> Result<(), ServiceError> {
         let books: Vec<_> = book_files(&self.incoming.join("books"))?
             .map(|(path, _)| path)
             .collect();
         for path in std::iter::once(self.library()).chain(books) {
             // 原样带过来的坏书打不开，它本来就只有一个文件。
-            let _ = Connection::open(&path)
-                .and_then(|connection| connection.pragma_update(None, "journal_mode", "DELETE"));
+            let _ = seal(&path);
         }
         Ok(())
     }
@@ -674,7 +695,8 @@ impl Package {
                     if fingerprint(&here) != was.flatten() {
                         return Err(merge::outdated());
                     }
-                    raise(&incoming, here.exists().then_some(&*here))
+                    raise(&incoming, here.exists().then_some(&*here))?;
+                    seal(&incoming).map_err(sql)
                 },
                 move |step| say(Step::Switching(step)),
                 move |stage| {
@@ -905,53 +927,87 @@ fn strings(connection: &Connection, sql: &str) -> Result<Vec<String>, ServiceErr
 }
 
 pub(super) fn readable(path: &Path) -> bool {
+    check(path).is_ok()
+}
+
+pub(super) fn check(path: &Path) -> Result<(), ServiceError> {
     read_only(path)
         .and_then(|connection| migrate::check(&connection))
-        .is_ok()
+        .map_err(unreadable)
 }
 
-/// 核一遍，读不下去是因为什么。打开时已经等过占着它的程序，这里不再等。
-fn trouble(path: &Path) -> Option<ErrorCode> {
-    let checked = read_only(path).and_then(|connection| {
-        connection.busy_timeout(Duration::ZERO)?;
-        migrate::check(&connection)
-    });
-    checked.err().and_then(|error| error.sqlite_error_code())
+/// 打开、核对一个库时报了 `error`：是因为内容坏了。数据库或者我们自己认出内容不对的才算。
+///
+/// 读不了、打不开、没有权限、盘满了，都说明不了它坏没坏，不能算：编辑会照着提示拿旧备份换掉一份好的。
+pub(super) fn spoiled(path: &Path, error: &ServiceError) -> bool {
+    match error.kind {
+        ErrorKind::StorageFailed(StorageFailed::UnknownFormat) => true,
+        // 没有错误码的，是读出来的东西不像我们写的。1 是少表少列。
+        ErrorKind::StorageFailed(StorageFailed::Unreadable)
+            if code(error).is_none_or(|code| code == 1 || is_content(code)) =>
+        {
+            true
+        }
+        // 只说读不出、没有写成、没有升级成，没说是内容不对：现在看一眼是不是。
+        ErrorKind::StorageFailed(
+            StorageFailed::Unreadable
+            | StorageFailed::NothingWritten
+            | StorageFailed::Damaged
+            | StorageFailed::UpgradeFailed,
+        ) => check(path).is_err_and(|error| code(&error).is_some_and(is_content)),
+        _ => false,
+    }
 }
 
-/// 是文件自己坏了。不是盘满、被占着、没有权限这些一时读不了的。
-pub(super) fn corrupt(path: &Path) -> bool {
-    let trouble = trouble(path);
-    matches!(
-        trouble,
-        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
-    )
+/// 数据库给的错误码，低八位是大类。
+fn code(error: &ServiceError) -> Option<i32> {
+    let detail = error.detail.as_deref()?;
+    detail.strip_prefix("sqlite ")?.parse().ok()
 }
 
-/// 打开时报了 `error`，是因为正被别的程序占着。
-pub(super) fn held(path: &Path, error: &ServiceError) -> bool {
-    // 5 是占着，6 是锁着，高位是更细的原因。写锁被占着时照样读得到，要看打开时说的。
-    let detail = error.detail.as_deref();
-    let code = detail.and_then(|detail| detail.strip_prefix("sqlite ")?.parse::<i32>().ok());
-    code.is_some_and(|code| matches!(code & 0xff, 5 | 6))
-        || refused_by_system(path).is_some_and(|code| cfg!(windows) && matches!(code, 32 | 33))
-        || matches!(
-            trouble(path),
-            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+/// 11 是内容损坏，26 是不像数据库。
+fn is_content(code: i32) -> bool {
+    matches!(code & 0xff, 11 | 26)
+}
+
+/// 打开、核对、抄一个库时报了 `error`：是因为正被别的程序占着，就给出 [`StorageFailed::InUse`]。
+pub(super) fn in_use(path: &Path, error: &ServiceError) -> Option<ServiceError> {
+    let held = match error.kind {
+        ErrorKind::StorageFailed(
+            StorageFailed::Unreadable
+            | StorageFailed::NothingWritten
+            | StorageFailed::Damaged
+            | StorageFailed::UpgradeFailed,
         )
+        | ErrorKind::OutcomeUnknown(_) => {
+            // 5 是占着，6 是锁着。
+            code(error).is_some_and(|code| matches!(code & 0xff, 5 | 6)) || occupied(path)
+        }
+        _ => false,
+    };
+    held.then(|| ServiceError {
+        detail: error.detail.clone(),
+        ..ErrorKind::StorageFailed(StorageFailed::InUse).into()
+    })
 }
 
-/// 系统不让打开：文件好不好还不知道，不能说成坏了。
-pub(super) fn forbidden(path: &Path) -> bool {
-    let denied: &[i32] = if cfg!(windows) { &[5] } else { &[1, 13] };
-    refused_by_system(path).is_some_and(|code| denied.contains(&code))
-}
-
-/// 照写库那样打开这个文件，系统不答应的话给出错误号。Windows 上别的程序可以独占着文件不让人开
-/// （32、33），数据库只说打不开，认不出来。
-fn refused_by_system(path: &Path) -> Option<i32> {
-    let opened = fs::OpenOptions::new().read(true).write(true).open(path);
-    opened.err().and_then(|error| error.raw_os_error())
+/// Windows 上别的程序能让我们打不开一个文件（32），或者打得开、读不了（33）。占的是库自己，还是旁边的日志，
+/// 数据库都只说读不了、打不开，所以每个文件都照它那样打开、读一遍。别的系统上没有这种占法。
+fn occupied(path: &Path) -> bool {
+    // 在 Mac 上开了再关，会把我们自己在这个文件上的锁也放掉。
+    if !cfg!(windows) {
+        return false;
+    }
+    ["", "-wal", "-shm", "-journal"].iter().any(|tail| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(tail);
+        let read = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(Path::new(&name))
+            .and_then(|mut file| io::copy(&mut file, &mut io::sink()));
+        read.is_err_and(|error| matches!(error.raw_os_error(), Some(32 | 33)))
+    })
 }
 
 /// 并完的库记下“这一份和别处一样”，整库核一遍。

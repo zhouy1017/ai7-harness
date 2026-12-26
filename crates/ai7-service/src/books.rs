@@ -273,7 +273,12 @@ impl Books {
     /// `Shelf` 自己开库时不报进度，所以先开一次：要换格式的在这时换好，随后就关掉。
     fn open(self: &Arc<Self>, book: BookId) {
         let dir = self.shelf.dir();
-        let opened = upgrading(&self.events, Some(book), |on| dir.open_book(book, on));
+        // 有一本换到了一半：要重启了，换完以前不去碰书库的文件。
+        let opened = if self.shelf.must_restart() {
+            Err(ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten).into())
+        } else {
+            upgrading(&self.events, Some(book), |on| dir.open_book(book, on))
+        };
         self.settle(book, opened.map(drop));
     }
 

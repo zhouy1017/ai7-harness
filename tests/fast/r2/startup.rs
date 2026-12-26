@@ -180,34 +180,58 @@ async fn a_vanished_library_only_takes_a_whole_restore() {
     brought_back(|library| fs::remove_file(library).unwrap()).await;
 }
 
-/// 总库正被别的程序占着：请编辑关掉那个程序再重开，不引到恢复，连备份包也不收；放开以后一切照旧。
+/// 总库正被别的程序占着：请编辑关掉那个程序再重开，不引到恢复，连备份包也不收。那边放开了、还没有重开的时候
+/// 也一样，不能拿旧备份换掉一份好的；重开以后一切照旧。
 #[tokio::test]
 async fn a_library_in_use_elsewhere_is_not_a_broken_one() {
-    let dir = ai7_tests::new_data_dir();
-    seed(&dir, &[("秋夜", "秋夜的字")]);
-    let to = ai7_tests::new_data_dir().join("整库.zip");
-    let mut client = Client::open(options(&dir)).await;
-    back_up(&mut client, &to).await;
-    client.close().await;
+    /// 丢掉它就是放开。
+    type Held = Box<dyn Send>;
+    fn written_to(library: &Path) -> Held {
+        let busy = Connection::open(library).unwrap();
+        let all = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (a)";
+        busy.execute_batch(all).unwrap();
+        Box::new(busy)
+    }
+    /// Windows 上加了锁的，别人一个字节也读不了，数据库只说读不了，不说被占着。
+    #[cfg(windows)]
+    fn all_locked(library: &Path) -> Held {
+        let file = fs::File::open(library).unwrap();
+        file.try_lock().unwrap();
+        Box::new(file)
+    }
+    let ways: &[fn(&Path) -> Held] = &[
+        written_to,
+        #[cfg(windows)]
+        all_locked,
+    ];
+    for hold in ways {
+        let dir = ai7_tests::new_data_dir();
+        seed(&dir, &[("秋夜", "秋夜的字")]);
+        let to = ai7_tests::new_data_dir().join("整库.zip");
+        let mut client = Client::open(options(&dir)).await;
+        back_up(&mut client, &to).await;
+        client.edit("秋夜", "备份以后，").await;
+        client.close().await;
 
-    let busy = Connection::open(dir.join("library.sqlite")).unwrap();
-    busy.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (a)")
-        .unwrap();
-    let mut client = Client::open(options(&dir)).await;
-    let in_use = ErrorKind::StorageFailed(StorageFailed::InUse);
-    assert_eq!(client.read(books()).await.unwrap_err().kind, in_use);
-    assert_eq!(status(&mut client).await.data, DataState::Unavailable);
-    let opened = open(&mut client, &to).await;
-    assert_eq!(opened.unwrap_err().kind, in_use);
-    client.close().await;
-    drop(busy);
+        let busy = hold(&dir.join("library.sqlite"));
+        let mut client = Client::open(options(&dir)).await;
+        let in_use = ErrorKind::StorageFailed(StorageFailed::InUse);
+        assert_eq!(client.read(books()).await.unwrap_err().kind, in_use);
+        drop(busy);
+        assert_eq!(status(&mut client).await.data, DataState::Unavailable);
+        let opened = open(&mut client, &to).await;
+        assert_eq!(opened.unwrap_err().kind, in_use);
+        client.close().await;
 
-    let mut client = Client::open(options(&dir)).await;
-    assert_eq!(
-        status_when_open(&mut client).await,
-        (DataState::Ready, None)
-    );
-    client.close().await;
+        let mut client = Client::open(options(&dir)).await;
+        assert_eq!(
+            status_when_open(&mut client).await,
+            (DataState::Ready, None)
+        );
+        let now = [("秋夜".into(), "备份以后，秋夜的字".into())];
+        assert_eq!(texts(&mut client).await, now);
+        client.close().await;
+    }
 }
 
 async fn status_when_open(client: &mut Client) -> (DataState, Option<UnlistedBooks>) {

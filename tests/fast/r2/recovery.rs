@@ -1,6 +1,6 @@
 //! 从备份恢复和合并。
 
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use ai7_protocol::{
     error::{Cancelled, ErrorKind, NotFound, PackageRefused, ServiceError, StorageFailed},
@@ -9,7 +9,7 @@ use ai7_protocol::{
     handshake::LastExit,
     ids::{BookId, PackageId},
     message::{Area, CancelTarget, EventBody, FileAccess, ServerMessage, ServiceEvent},
-    operation::{OperationEnd, OperationKind, OperationStatus},
+    operation::{Operation, OperationEnd, OperationKind, OperationStatus},
     ops::{
         ActData, ActOp, ReadData, ReadOp,
         backup::{BackupResult, BackupScope, WriteBackup},
@@ -19,7 +19,11 @@ use ai7_protocol::{
     },
 };
 use ai7_service::Options;
-use ai7_store::queue::DataDir;
+use ai7_store::{
+    not_written,
+    queue::{DataDir, Store},
+    shelf::Shelf,
+};
 
 use super::support::{Client, choose, options, seed, status};
 
@@ -272,7 +276,7 @@ async fn a_restore_can_be_followed_and_stopped() {
     assert_eq!(texts(&mut client).await, now);
     assert!(!dir.join("incoming").exists());
 
-    // 包还开着，可以再来。备份和恢复一前一后做，不会撞在一起。
+    // 包还开着，可以再来。前面正写着备份也一样，做得成。
     let again = ai7_tests::new_data_dir().join("再来.zip");
     let writing = client.send_act(backup_to(&again, false)).await;
     client.operation(OperationKind::BackupWrite).await;
@@ -282,6 +286,70 @@ async fn a_restore_can_be_followed_and_stopped() {
     let mut client = restarted(client, &dir).await;
     assert_eq!(texts(&mut client).await, owned(&[("秋夜", "秋夜的字")]));
     client.close().await;
+}
+
+/// 备份（连同写好以后清来历）和恢复不能同时做：清掉的来历，恢复以前留的那份副本正要用。后来的等前一件
+/// 做完才动手，谁先谁后都一样。
+#[tokio::test]
+async fn a_backup_and_a_restore_never_work_at_the_same_time() {
+    let dir = ai7_tests::new_data_dir();
+    let titles = ["秋夜", "渡口", "山路", "雪天"];
+    let books = seed(&dir, &titles.map(|title| (title, "几个字")));
+    let out = ai7_tests::new_data_dir();
+    let package = out.join("整库.zip");
+    let mut client = Client::open(options(&dir)).await;
+    back_up(&mut client, &package).await;
+    client.close().await;
+
+    let mut slow = options(&dir);
+    slow.trial.slow_steps = Some(Duration::from_millis(25));
+    let mut client = Client::open(slow).await;
+    let package = open(&mut client, &package).await.unwrap().package;
+    let backup = || backup_to(&out.join("再来.zip"), false);
+    let restore = || restore(package, BackupScope::Book { book: books[0] });
+    let (backing_up, restoring) = (OperationKind::BackupWrite, OperationKind::BackupRestore);
+    for (first, second, kinds) in [
+        (backup(), restore(), [backing_up, restoring]),
+        (restore(), backup(), [restoring, backing_up]),
+    ] {
+        let first = client.send_act(first).await;
+        while !at_work(&client.operation(kinds[0]).await) {}
+        let second = client.send_act(second).await;
+        client.done(first).await.unwrap();
+        client.done(second).await.unwrap();
+
+        // 两件事的通知，照送来的先后。同一种的只看最近那一件。
+        let mut heard = FrameDecoder::default();
+        heard.push(&client.heard);
+        let mut told = Vec::new();
+        while let Some(message) = heard.next_message().unwrap() {
+            if let ServerMessage::Event(ServiceEvent {
+                body: EventBody::Operation(operation),
+                ..
+            }) = message
+            {
+                told.push(operation);
+            }
+        }
+        let [first, second] = kinds.map(|kind| {
+            let last = told.iter().rfind(|one| one.kind() == kind).unwrap().id();
+            let its = |at: &usize| told[*at].id() == last;
+            (0..told.len()).filter(its).collect::<Vec<_>>()
+        });
+        // 做完以后才说结束，那时已经轮到后一件了，所以看它最后一次报进度。
+        let [.., done, _ended] = first[..] else {
+            panic!("前一件没有报过进度：{first:?}");
+        };
+        assert!(second[0] < done, "{kinds:?}：来的时候前一件应当还在做");
+        let began = second.iter().find(|at| at_work(&told[**at]));
+        assert!(*began.unwrap() > done, "{kinds:?} 撞在一起了");
+    }
+    client.close().await;
+}
+
+/// 动手了才说得出一共有多少。还在等的说不出来。
+fn at_work(operation: &Operation) -> bool {
+    operation.progress().total.is_some()
 }
 
 /// 同一次打开重发一遍，给的还是那一份；没打开过的、没比过的，说找不到，不去动库。
@@ -337,11 +405,20 @@ async fn a_package_is_opened_once_and_used_only_after_it_is_opened() {
     client.close().await;
 }
 
-/// 两台电脑各改各的：合并以前看得到哪本会怎样、哪几处要选，照选的合，做完重新启动，两边的字都在。
+/// 一本书的库，服务没有开着的时候。
+fn in_book<T>(dir: &Path, book: BookId, read: impl FnOnce(&Store) -> T) -> T {
+    let shelf = Shelf::open(Arc::new(DataDir::lock(dir).unwrap()), |_| Ok(()));
+    let done = read(&shelf.book(book));
+    shelf.close(|_| Ok(())).unwrap();
+    done
+}
+
+/// 两台电脑各改各的：合并以前看得到哪本会怎样、哪几处要选，照选的合，做完重新启动，两边的字都在。没有选上的
+/// 正文存成一个版本；合完以后，原文对不上的标记记成位置待确认。
 #[tokio::test]
 async fn two_machines_are_merged_the_way_the_editor_chose() {
     let here = ai7_tests::new_data_dir();
-    seed(
+    let ids = seed(
         &here,
         &[
             ("秋夜", "秋夜的字"),
@@ -362,6 +439,22 @@ async fn two_machines_are_merged_the_way_the_editor_chose() {
     let mut other = restarted(other, &there).await;
     other.edit("秋夜", "那边改的，").await;
     other.edit("渡口", "那边也改，").await;
+    other.close().await;
+    // 位置还是改以前的，那边没有重新算过。
+    in_book(&there, ids[0], |book| {
+        book.run(|write| {
+            write
+                .execute_batch(
+                    "INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end,
+                                        quote, body)
+                     SELECT '00000000-0000-4000-8000-000000000001', manuscript, 'comment', id,
+                            0, 2, '秋夜', '那边的批注' FROM paragraphs",
+                )
+                .map_err(not_written)
+        })
+        .unwrap();
+    });
+    let mut other = Client::open(options(&there)).await;
     back_up(&mut other, &out.join("乙.zip")).await;
     other.close().await;
 
@@ -438,6 +531,29 @@ async fn two_machines_are_merged_the_way_the_editor_chose() {
         ])
     );
     client.close().await;
+
+    let strings = |book, sql: &str| -> Vec<(String, String)> {
+        in_book(&here, book, |book| {
+            let reader = book.read().unwrap();
+            let mut query = reader.prepare(sql).unwrap();
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+            rows.unwrap().collect::<Result<_, _>>().unwrap()
+        })
+    };
+    let versions = "SELECT version.name, body.text FROM versions AS version
+         JOIN version_chapters AS chapter ON chapter.version = version.id
+         JOIN chapter_list_items AS item ON item.list = chapter.list
+         JOIN paragraph_contents AS body ON body.hash = item.content
+         WHERE version.kind = 'milestone'";
+    assert_eq!(
+        strings(ids[1], versions),
+        owned(&[(
+            "合并备份时没有选上的正文（备份包里的）",
+            "那边也改，渡口的字"
+        )])
+    );
+    let to_place = "SELECT quote, body FROM marks WHERE placed = 0";
+    assert_eq!(strings(ids[0], to_place), owned(&[("秋夜", "那边的批注")]));
 }
 
 /// 用不着的来历只在备份真的写好以后才清：有书坏了、还没有写的那一次不清。

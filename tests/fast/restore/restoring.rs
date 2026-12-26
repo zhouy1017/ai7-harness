@@ -22,6 +22,7 @@ use ai7_store::{
     queue::DataDir,
     restore::{Package, Step, exclusive, library_unreadable, unlisted_books},
     shelf::Shelf,
+    switch::Switching,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -672,54 +673,299 @@ fn a_library_that_could_not_be_written_is_not_a_broken_one() {
     assert_eq!(restored.unwrap_err().kind, failed);
 }
 
-/// 总库正被别的程序占着：读不了的、只是写不了的、Windows 上连开都不让开的，都说正被占着。不说坏了，
-/// 也不拿备份换掉它；那边放开以后一切照旧。
+/// 像上次被强杀的那样：写过的还在旁边的日志里，没有并回库里。
+fn cut_off(database: &Path) {
+    let aside = ai7_tests::new_data_dir();
+    fs::create_dir_all(&aside).unwrap();
+    let live = rusqlite::Connection::open(database).unwrap();
+    live.execute_batch("INSERT OR REPLACE INTO service_runs (epoch) VALUES ('上次')")
+        .unwrap();
+    for (tail, to) in [("", "库"), ("-wal", "日志")] {
+        fs::copy(beside(database, tail), aside.join(to)).unwrap();
+    }
+    drop(live);
+    for (tail, from) in [("", "库"), ("-wal", "日志")] {
+        fs::copy(aside.join(from), beside(database, tail)).unwrap();
+    }
+    fs::write(beside(database, "-shm"), "").unwrap();
+    assert!(fs::metadata(beside(database, "-wal")).unwrap().len() > 0);
+}
+
+fn beside(database: &Path, tail: &str) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(tail);
+    name.into()
+}
+
+/// 别的程序占着文件。丢掉它就是放开。
+type Held = Box<dyn std::any::Any>;
+
+/// 开着文件，只许别人照 `share` 那样开：0 是谁也不许开，1 是只许读，3 是不许改名和删除。
+#[cfg(windows)]
+fn sharing(path: &Path, share: u32) -> Held {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut open = fs::OpenOptions::new();
+    Box::new(open.read(true).share_mode(share).open(path).unwrap())
+}
+
+/// 整个文件加锁：别人开得了，一个字节也读不了。
+#[cfg(windows)]
+fn all_locked(path: &Path) -> Held {
+    let file = fs::File::open(path).unwrap();
+    file.try_lock().unwrap();
+    Box::new(file)
+}
+
+/// 总库正被别的程序占着：读不了的、只是写不了的、Windows 上连开都不让开的，都说正被占着。占的是上次没有
+/// 关好、留在旁边的日志也一样。不说坏了，也不拿备份换掉它；那边放开以后一切照旧。
 #[test]
 fn a_library_held_by_another_program_is_not_a_broken_one() {
-    /// 丢掉它就是放开。
-    type Held = Box<dyn std::any::Any>;
     fn locked(library: &Path, sql: &str) -> Held {
         let holding = rusqlite::Connection::open(library).unwrap();
         holding.execute_batch(sql).unwrap();
         Box::new(holding)
     }
+    type Way = (&'static str, fn(&Path) -> Held);
+    let ways: &[Way] = &[
+        ("读写都占着", |library| {
+            let everything = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE a (a)";
+            locked(library, everything)
+        }),
+        ("正在写", |library| locked(library, "BEGIN IMMEDIATE")),
+        #[cfg(windows)]
+        ("独占", |library| sharing(library, 0)),
+        #[cfg(windows)]
+        ("只许读", |library| sharing(library, 1)),
+        #[cfg(windows)]
+        ("整个加锁", all_locked),
+        #[cfg(windows)]
+        ("日志独占", |library| {
+            sharing(&beside(library, "-wal"), 0)
+        }),
+        #[cfg(windows)]
+        ("日志只许读", |library| {
+            sharing(&beside(library, "-wal"), 1)
+        }),
+        #[cfg(windows)]
+        ("日志整个加锁", |library| {
+            all_locked(&beside(library, "-wal"))
+        }),
+        #[cfg(windows)]
+        ("日志的索引独占", |library| {
+            sharing(&beside(library, "-shm"), 0)
+        }),
+        #[cfg(windows)]
+        ("日志的索引只许读", |library| {
+            sharing(&beside(library, "-shm"), 1)
+        }),
+    ];
+    // 每一种都要等数据库自己重试完，一起做。
+    thread::scope(|scope| {
+        for (way, hold) in ways {
+            scope.spawn(move || is_said_to_be_in_use(way, *hold));
+        }
+    });
+}
+
+fn is_said_to_be_in_use(way: &str, hold: fn(&Path) -> Held) {
     let mut machine = Machine::with_two_books();
     let package = machine.backup(Scope::Library);
     machine.close();
     let library = machine.dir.join("library.sqlite");
-    let ways: &[fn(&Path) -> Held] = &[
-        |library| {
-            let everything = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE a (a)";
-            locked(library, everything)
-        },
-        |library| locked(library, "BEGIN IMMEDIATE"),
-        #[cfg(windows)]
-        |library| {
-            use std::os::windows::fs::OpenOptionsExt;
-            let mut alone = fs::OpenOptions::new();
-            Box::new(alone.read(true).share_mode(0).open(library).unwrap())
-        },
-    ];
-    for (at, hold) in ways.iter().enumerate() {
-        let held = hold(&library);
-        // 服务开库以后头一件事就是写：记下自己开始了。
-        let dir = DataDir::lock(&machine.dir).unwrap().with_low_water(0);
-        let shelf = Shelf::open(Arc::new(dir), |write| {
-            write
-                .execute_batch("CREATE TABLE begun (a); DROP TABLE begun")
-                .map_err(ai7_store::not_written)
+    cut_off(&library);
+    let held = hold(&library);
+    // 服务开库以后头一件事就是写：记下自己开始了。
+    let dir = DataDir::lock(&machine.dir).unwrap().with_low_water(0);
+    let shelf = Shelf::open(Arc::new(dir), |write| {
+        write
+            .execute_batch("CREATE TABLE begun (a); DROP TABLE begun")
+            .map_err(ai7_store::not_written)
+    });
+    let in_use = ErrorKind::StorageFailed(StorageFailed::InUse);
+    let error = library_unreadable(&shelf).expect_err(way);
+    assert_eq!(error.kind, in_use, "{way}: {:?}", error.detail);
+    let opened = Package::open(&shelf, &package, PackageId::random(), &mut go).unwrap();
+    let restored = opened.restore(&shelf, BackupScope::Library, &mut go);
+    assert_eq!(restored.unwrap_err().kind, in_use, "{way}");
+    // 那边放开了，这里还没有重新打开：照样不许换掉它。
+    drop(held);
+    let restored = opened.restore(&shelf, BackupScope::Library, &mut go);
+    assert!(restored.is_err() && !shelf.closed(), "{way}: {restored:?}");
+    drop((opened, shelf));
+    machine.restart();
+    assert!(!library_unreadable(machine.shelf()).unwrap(), "{way}");
+    assert_eq!(machine.titles(), ["秋夜集", "渡口"], "{way}");
+}
+
+/// 给现在的库留副本的时候，它忽然被别的程序占着、读不了：不是坏了，不能不留备份包就换掉它。
+#[cfg(windows)]
+#[test]
+fn what_cannot_be_kept_because_it_is_held_is_not_replaced() {
+    let mut machine = Machine::with_two_books();
+    let package = machine.backup(Scope::Library);
+    let one = BackupScope::Book { book: book(0) };
+    let books = machine.dir.join("books");
+    for (scope, database) in [
+        (BackupScope::Library, machine.dir.join("library.sqlite")),
+        (one, books.join(format!("{}.sqlite", BOOKS[0]))),
+    ] {
+        machine.edit(
+            0,
+            "UPDATE paragraphs SET text = '备份以后的。' WHERE id = '段0-0'",
+        );
+        machine.catalog("UPDATE books SET number = '备份以后的' WHERE state = 'ready'");
+        let opened = machine.open(&package).unwrap();
+        let mut held = None;
+        let restored = opened.restore(machine.shelf(), scope, &mut |step| {
+            match step {
+                Step::Saving { done: 0, .. } if held.is_none() => {
+                    held = Some(all_locked(&beside(&database, "-wal")));
+                }
+                Step::Preparing { .. } => held = None,
+                _ => {}
+            }
+            ControlFlow::Continue(())
         });
         let in_use = ErrorKind::StorageFailed(StorageFailed::InUse);
-        let error = library_unreadable(&shelf).unwrap_err();
-        assert_eq!(error.kind, in_use, "{at}: {:?}", error.detail);
-        let opened = Package::open(&shelf, &package, PackageId::random(), &mut go).unwrap();
-        let restored = opened.restore(&shelf, BackupScope::Library, &mut go);
-        assert_eq!(restored.unwrap_err().kind, in_use, "{at}");
-        drop((held, opened, shelf));
+        assert_eq!(restored.unwrap_err().kind, in_use, "{scope:?}");
+        drop((held, opened));
+        assert!(!machine.shelf().closed() && machine.is_tidy());
         machine.restart();
-        assert!(!library_unreadable(machine.shelf()).unwrap(), "{at}");
-        assert_eq!(machine.titles(), ["秋夜集", "渡口"], "{at}");
-        machine.close();
+        assert_eq!(machine.texts(0)[0], "备份以后的。");
+    }
+}
+
+/// 换上去的库已经是服务平时用的那种日志，头一次打开不用再改写它。要是还得改，改到一半断了，旁边就留下一份
+/// 只读打不开的库，好好的书会被说成坏了。
+#[test]
+fn what_is_switched_in_needs_no_rewriting_at_its_first_opening() {
+    for scope in [BackupScope::Library, BackupScope::Book { book: book(0) }] {
+        let mut machine = Machine::with_two_books();
+        let package = machine.backup(Scope::Library);
+        let opened = machine.open(&package).unwrap();
+        let mut seen = Vec::new();
+        opened
+            .restore(machine.shelf(), scope, &mut |step| {
+                if step == Step::Switching(Switching::Done) {
+                    let mut files = vec![machine.dir.join(format!("books/{}.sqlite", BOOKS[0]))];
+                    if scope == BackupScope::Library {
+                        files.push(machine.dir.join("library.sqlite"));
+                        files.push(machine.dir.join(format!("books/{}.sqlite", BOOKS[1])));
+                    }
+                    for file in files {
+                        // 文件头的第 18、19 个字节，2 是写前日志，1 是回滚日志。
+                        seen.push(fs::read(&file).unwrap()[18..20].to_vec());
+                        for log in ["-wal", "-shm", "-journal"] {
+                            assert!(!beside(&file, log).exists(), "{scope:?} {log}");
+                        }
+                    }
+                }
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        assert!(
+            !seen.is_empty() && seen.iter().all(|mode| *mode == [2, 2]),
+            "{scope:?}: {seen:?}"
+        );
+        drop(opened);
+        machine.restart();
+        assert_eq!(machine.titles(), ["秋夜集", "渡口"]);
+    }
+}
+
+/// 上次改到一半断了，旁边留着回滚日志：启动时先退回去，再说库好不好。总库和书都一样。
+#[test]
+fn a_change_cut_short_is_taken_back_before_the_library_is_judged() {
+    let mut machine = Machine::with_two_books();
+    machine.close();
+    let first = machine.dir.join(format!("books/{}.sqlite", BOOKS[0]));
+    for database in [machine.dir.join("library.sqlite"), first] {
+        let aside = ai7_tests::new_data_dir();
+        fs::create_dir_all(&aside).unwrap();
+        let live = rusqlite::Connection::open(&database).unwrap();
+        // 改得比缓存多，改到一半的页就已经写进库里了。
+        live.execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 5; BEGIN;
+             CREATE TABLE half (a);
+             WITH RECURSIVE n (x) AS (VALUES (1) UNION ALL SELECT x + 1 FROM n LIMIT 300)
+             INSERT INTO half SELECT randomblob(2000) FROM n;",
+        )
+        .unwrap();
+        for (tail, to) in [("", "库"), ("-journal", "日志")] {
+            fs::copy(beside(&database, tail), aside.join(to)).unwrap();
+        }
+        drop(live);
+        for (tail, from) in [("", "库"), ("-journal", "日志")] {
+            fs::copy(aside.join(from), beside(&database, tail)).unwrap();
+        }
+    }
+    ai7_store::restore::tidy(&DataDir::lock(&machine.dir).unwrap()).unwrap();
+    machine.start();
+    assert!(!library_unreadable(machine.shelf()).unwrap());
+    assert_eq!(machine.titles(), ["秋夜集", "渡口"]);
+    assert_eq!(machine.texts(0)[0], "第一段。");
+    let half = "SELECT name FROM sqlite_schema WHERE name = 'half'";
+    assert!(machine.in_library(half).is_empty() && machine.in_book(0, half).is_empty());
+}
+
+/// 只换一本，标记写下以后换不完、也退不回去：重启时会接着换完，所以这以前谁也不能再往这本书里写，
+/// 不然写成了的字一重启就没了。别的书照常。
+#[cfg(windows)]
+#[test]
+fn a_book_left_half_switched_takes_no_more_writing() {
+    for mark_only in [true, false] {
+        let mut machine = Machine::with_two_books();
+        let package = machine.backup(Scope::Library);
+        machine.edit(
+            0,
+            "UPDATE paragraphs SET text = '备份以后的。' WHERE id = '段0-0'",
+        );
+        let mut files = vec![machine.dir.join("switching")];
+        if !mark_only {
+            files.push(machine.dir.join(format!("books/{}.sqlite", BOOKS[0])));
+        }
+        let opened = machine.open(&package).unwrap();
+        let one = BackupScope::Book { book: book(0) };
+        let mut held: Vec<Held> = Vec::new();
+        let error = opened
+            .restore(machine.shelf(), one, &mut |step| {
+                if step == Step::Switching(Switching::Marked) {
+                    held = files.iter().map(|file| sharing(file, 3)).collect();
+                }
+                ControlFlow::Continue(())
+            })
+            .unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::OutcomeUnknown(_)),
+            "{mark_only}: {error:?}"
+        );
+        drop((held, opened));
+
+        let shelf = machine.shelf();
+        assert!(shelf.must_restart() && !shelf.closed(), "{mark_only}");
+        let interrupted = ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten);
+        for _ in 0..2 {
+            let refused = shelf.book(book(0)).run(|_| Ok(())).unwrap_err();
+            assert_eq!(refused.kind, interrupted, "{mark_only}");
+        }
+        // 备份、恢复、合并也都等重启以后。
+        let refused = exclusive(shelf, &mut go).err().unwrap();
+        assert_eq!(refused.kind, interrupted, "{mark_only}");
+        machine.edit(
+            1,
+            "UPDATE paragraphs SET text = '别的书。' WHERE id = '段1-0'",
+        );
+
+        machine.restart();
+        ai7_store::restore::tidy(machine.shelf().dir()).unwrap();
+        assert!(!machine.shelf().must_restart() && machine.is_tidy());
+        assert_eq!(machine.texts(0)[0], "第一段。");
+        assert_eq!(machine.texts(1)[0], "别的书。");
+        machine.edit(
+            0,
+            "UPDATE paragraphs SET text = '还能改。' WHERE id = '段0-0'",
+        );
+        assert_eq!(machine.texts(0)[0], "还能改。");
     }
 }
 
