@@ -3,7 +3,7 @@
 use ai7_protocol::work::standard::Level;
 use ai7_rules::{Candidate, Check};
 
-use super::check;
+use super::{check, check_with, paragraphs, rules, standard};
 
 /// 没有收起的引号问题：原字和改法。
 fn unpaired(texts: &[&str], level: Level) -> Vec<(String, Option<String>)> {
@@ -158,4 +158,30 @@ fn a_mark_closed_in_by_a_finished_pair_does_not_wait_for_later_paragraphs() {
     let texts = ["他说：“看‘这个。”", "天色晚了。", "那个’不要。"];
     let found = unpaired(&texts, Level::Contemporary);
     assert_eq!(found, [("‘".to_owned(), None), ("’".to_owned(), None)]);
+}
+
+#[test]
+fn a_mark_left_open_in_one_chapter_does_not_reach_into_the_next() {
+    let mut texts = paragraphs(&["他说：“我们走吧。", "天色晚了。”"]);
+    for one in &mut texts {
+        one.chapter = Some(ai7_protocol::ids::ChapterId::random());
+    }
+    let report = check_with(
+        &texts,
+        &standard(Level::Original),
+        &rules(Vec::new()),
+        &[],
+        &[],
+    );
+    assert_eq!(report.candidates.len(), 2, "{:?}", report.candidates);
+}
+
+#[test]
+fn a_book_that_uses_only_corner_quotes_is_told_so_once() {
+    let found = check(
+        &["他说「好」。", "她说「不好」。", "又说「罢了」。"],
+        Level::Contemporary,
+    );
+    let corner = found.iter().filter(|one| one.check == Check::CornerQuotes);
+    assert_eq!(corner.count(), 1, "{found:?}");
 }

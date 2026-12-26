@@ -288,3 +288,162 @@ fn a_long_contemporary_book_with_a_few_turns_of_speech_is_not_aged() {
         found.standard.book.allowed
     );
 }
+
+/// 一章今人加的文字。
+fn added(title: &str, body: &[&str]) -> Vec<Paragraph> {
+    let chapter = Some(ChapterId::random());
+    let mut texts = vec![Paragraph {
+        chapter,
+        form: Form::Heading,
+        ..paragraph(title)
+    }];
+    texts.extend(body.iter().map(|one| Paragraph {
+        chapter,
+        ..paragraph(one)
+    }));
+    texts
+}
+
+#[test]
+fn a_modern_front_or_back_matter_leaves_the_old_work_as_printed() {
+    let old = book("luxun-zhaohua-xishi.docx");
+    let note = [
+        "《朝花夕拾》收录了十篇回忆散文，文字一律照旧。",
+        "二〇二二年三月，写于北京。",
+    ];
+    for title in [
+        "前言",
+        "序",
+        "代序",
+        "编后记",
+        "出版后记",
+        "重版后记",
+        "整理说明",
+        "点校说明",
+        "附录",
+    ] {
+        for before in [true, false] {
+            let extra = added(title, &note);
+            let texts = if before {
+                [extra, old.clone()].concat()
+            } else {
+                [old.clone(), extra].concat()
+            };
+            let found = assess(&texts);
+            assert_eq!(
+                (found.standard.book.level, found.written_year),
+                (Level::Original, Some(1927)),
+                "{title} {before} {:?}",
+                found.standard.book.basis
+            );
+        }
+    }
+    // 书前书后都有。
+    let texts = [
+        added("前言", &note),
+        old.clone(),
+        added("编后记", &["问过编辑吗？问过。", note[1]]),
+    ]
+    .concat();
+    let found = assess(&texts);
+    assert_eq!(
+        (found.standard.book.level, found.written_year),
+        (Level::Original, Some(1927))
+    );
+    // 书末只多一行日期。
+    let mut texts = old.clone();
+    texts.push(Paragraph {
+        chapter: old.last().unwrap().chapter,
+        ..paragraph("（二〇二二年三月。）")
+    });
+    let found = assess(&texts);
+    assert_eq!(
+        (found.standard.book.level, found.written_year),
+        (Level::Original, Some(1927))
+    );
+    assert!(
+        found
+            .standard
+            .book
+            .basis
+            .iter()
+            .any(|one| one.says.contains("2022")),
+        "两个年份都写进依据"
+    );
+}
+
+/// 样书里第二章末尾插一段。
+fn with_letter(sample: &[Paragraph], letter: &str) -> Vec<Paragraph> {
+    let at = sample
+        .iter()
+        .enumerate()
+        .filter(|(_, one)| one.form == Form::Heading)
+        .map(|(at, _)| at)
+        .nth(2)
+        .unwrap_or(sample.len() / 2);
+    let mut texts = sample.to_vec();
+    texts.insert(
+        at,
+        Paragraph {
+            chapter: sample[at - 1].chapter,
+            ..paragraph(letter)
+        },
+    );
+    texts
+}
+
+#[test]
+fn a_letter_dated_inside_the_contemporary_sample_is_the_storys_day() {
+    let sample = book("sample1.docx");
+    for letter in ["民国二十六年十月三日，写于汉口。", "（一九三七年十月。）"]
+    {
+        for times in [1, 12] {
+            let mut texts: Vec<Paragraph> = Vec::new();
+            for _ in 0..times {
+                texts.extend(with_letter(&sample, letter));
+            }
+            let without_colophon = assess(&texts);
+            assert_eq!(
+                (
+                    without_colophon.standard.book.level,
+                    without_colophon.written_year
+                ),
+                (Level::Contemporary, None),
+                "{letter} {times}"
+            );
+            texts.push(paragraph("二〇二三年五月，写于武汉。"));
+            let found = assess(&texts);
+            assert_eq!(
+                (found.standard.book.level, found.written_year),
+                (Level::Contemporary, Some(2023)),
+                "{letter} {times} {:?}",
+                found.standard.book.basis
+            );
+        }
+    }
+}
+
+#[test]
+fn three_openings_that_sound_like_a_storyteller_do_not_age_a_long_new_book() {
+    let sample = book("sample1.docx");
+    for times in [12, 120] {
+        let mut texts: Vec<Paragraph> = Vec::new();
+        for _ in 0..times {
+            texts.extend(sample.iter().cloned());
+        }
+        for one in [
+            "话说公司年会那天，大家都到了。",
+            "话说这个项目拖了半年。",
+            "话说老周回到家，已经很晚。",
+        ] {
+            texts.push(paragraph(one));
+        }
+        let found = assess(&texts);
+        assert_eq!(
+            found.standard.book.level,
+            Level::Contemporary,
+            "{times} {:?}",
+            found.standard.book.basis
+        );
+    }
+}

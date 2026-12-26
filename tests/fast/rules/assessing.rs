@@ -375,3 +375,189 @@ fn a_chaptered_novel_is_still_told_by_its_formulas_and_headings() {
         assert_eq!(found.standard.book.level, Level::Original, "{texts:?}");
     }
 }
+
+/// 用“她、它、吗、哪”写的民国文字，没有“么”问话，也没有“著”。
+const REPUBLIC: [&str; 6] = [
+    "我底母亲坐在院子里，她问我吃过了吗。",
+    "进去罢，外面凉。它还在那里叫，哪肯停呢。",
+    "你到底计画什么呢？她看着我，又问了一遍。",
+    "那末，就照她说的办罢。你还记得吗？",
+    "身分很低的人，也有他的脾气。",
+    "帐本还摊在桌上，她没有收，也不记得是哪一天的事。",
+];
+
+#[test]
+fn a_signed_early_date_at_the_end_is_when_the_book_was_written() {
+    for (colophon, year) in [
+        ("一九三二年十月，写于北平。", 1932),
+        ("一九三六年五月，写于青岛。", 1936),
+        ("一九四〇年十二月二十日，香港完稿。", 1940),
+        ("民国二十五年五月，作者记于青岛。", 1936),
+    ] {
+        let mut texts = REPUBLIC.to_vec();
+        texts.push(colophon);
+        let found = assess(&paragraphs(&texts));
+        assert_eq!(
+            (found.standard.book.level, found.written_year),
+            (Level::Original, Some(year)),
+            "{colophon} {:?}",
+            found.standard.book.basis
+        );
+        let said = &found.standard.book.basis;
+        assert!(said.iter().any(|one| one.says.contains(&year.to_string())));
+    }
+}
+
+fn in_chapter(chapter: ChapterId, title: &str, body: &[&str]) -> Vec<Paragraph> {
+    let mut texts = vec![Paragraph {
+        chapter: Some(chapter),
+        form: Form::Heading,
+        ..paragraph(title)
+    }];
+    texts.extend(body.iter().map(|one| Paragraph {
+        chapter: Some(chapter),
+        ..paragraph(one)
+    }));
+    texts
+}
+
+#[test]
+fn a_modern_preface_does_not_date_the_older_work_behind_it() {
+    for title in ["前言", "序"] {
+        let front = ChapterId::random();
+        let mut texts = in_chapter(
+            front,
+            title,
+            &["这本小书里的文字一律照旧。", "二〇二二年三月，写于北京。"],
+        );
+        let mut body = REPUBLIC.to_vec();
+        body.push("一九三二年十月，写于北平。");
+        texts.extend(in_chapter(ChapterId::random(), "正文", &body));
+        let found = assess(&texts);
+        assert_eq!(
+            (found.standard.book.level, found.written_year),
+            (Level::Original, Some(1932)),
+            "{title}"
+        );
+        let [only] = &found.standard.parts[..] else {
+            panic!("{title} 只另定今人写的一章：{:?}", found.standard.parts);
+        };
+        assert_eq!(
+            (&only.part, only.standard.level),
+            (
+                &StandardPart::Chapters {
+                    chapters: vec![front]
+                },
+                Level::Contemporary
+            )
+        );
+    }
+}
+
+#[test]
+fn an_editorial_note_dated_early_is_not_taken_for_todays() {
+    let (texts, _) = introduced(
+        "出版说明",
+        &["本书依初版整理。", "一九三五年六月，记于上海。"],
+    );
+    assert!(assess(&texts).standard.parts.is_empty());
+}
+
+#[test]
+fn old_usage_quoted_by_a_modern_introduction_does_not_age_it() {
+    let (texts, front) = introduced(
+        "导读",
+        &[
+            "他常写“他笑著看著我，听著我说话，坐著不动”。",
+            "又如“你来么？你去么？你看么？”都是那时的问法。",
+        ],
+    );
+    let found = assess(&texts);
+    let [only] = &found.standard.parts[..] else {
+        panic!("{:?}", found.standard.parts);
+    };
+    assert_eq!(
+        only.part,
+        StandardPart::Chapters {
+            chapters: vec![front]
+        }
+    );
+}
+
+#[test]
+fn of_two_late_dates_the_later_one_is_when_it_was_finished() {
+    let mut texts = MODERN.to_vec();
+    texts.push("二〇一九年五月，写于长沙。");
+    texts.push("二〇二二年八月，改定于武汉。");
+    assert_eq!(assess(&paragraphs(&texts)).written_year, Some(2022));
+}
+
+#[test]
+fn a_date_in_the_middle_of_a_chapter_or_on_the_imprint_page_is_not_a_colophon() {
+    for line in ["一九三二年十月，写于北平。", "二〇一九年一月出版者记。"]
+    {
+        let mut texts = vec!["天色已晚。", line];
+        if line.starts_with('一') {
+            texts.push("众人各自散去。");
+        }
+        assert_eq!(assess(&paragraphs(&texts)).written_year, None, "{line}");
+    }
+}
+
+#[test]
+fn a_narrator_still_writing_zhu_is_not_dated_by_a_modern_reprint() {
+    let found = assess(&paragraphs(&[
+        "她看著它，问道：“你吃了吗？”",
+        "她笑著说，它还坐著不动，哪里也不去吗。",
+        "二〇二二年八月，改定于武汉。",
+    ]));
+    assert_eq!(
+        found.standard.book.level,
+        Level::Light,
+        "{:?}",
+        found.standard.book.basis
+    );
+}
+
+#[test]
+fn an_early_date_with_todays_colophon_right_under_it_is_the_storys() {
+    let mut texts = MODERN.to_vec();
+    texts.push("民国二十六年十月三日，写于汉口。");
+    texts.push("二〇二三年五月，写于武汉。");
+    let found = assess(&paragraphs(&texts));
+    assert_eq!(
+        (found.standard.book.level, found.written_year),
+        (Level::Contemporary, Some(2023))
+    );
+}
+
+#[test]
+fn an_editors_afterword_does_not_turn_the_authors_date_into_the_storys() {
+    // 旧作里看不出旧痕迹时，只能靠章名分清这行今人的日期是谁的。
+    for title in ["编后记", "出版后记", "重版后记", "整理说明", "点校说明"] {
+        let mut body = REPUBLIC.to_vec();
+        body.push("一九三二年十月，写于北平。");
+        let mut texts = in_chapter(ChapterId::random(), "正文", &body);
+        texts.extend(in_chapter(
+            ChapterId::random(),
+            title,
+            &["二〇二二年三月，写于北京。"],
+        ));
+        let found = assess(&texts);
+        assert_eq!(
+            (found.standard.book.level, found.written_year),
+            (Level::Original, Some(1932)),
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn two_old_traces_outweigh_a_modern_date() {
+    let mut texts = vec!["第一回　老客人进城"];
+    texts.extend(MODERN);
+    texts.push("第二回　小伙计报信");
+    texts.push("二〇二二年八月，改定于武汉。");
+    let found = assess(&paragraphs(&texts));
+    assert_eq!(found.standard.book.level, Level::Light);
+}

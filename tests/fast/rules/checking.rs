@@ -447,3 +447,102 @@ fn house_terms_and_watched_words_are_folded_in_a_book_kept_as_printed() {
     );
     assert_eq!(found.candidates[0].collapsed, None);
 }
+
+fn slips(text: &str, names: &[&str]) -> Vec<String> {
+    let report = check_with(
+        &paragraphs(&[text]),
+        &standard(Level::Original),
+        &rules(Vec::new()),
+        &[],
+        names,
+    );
+    open(&report.candidates)
+}
+
+#[test]
+fn another_person_a_dictionary_word_or_a_name_written_right_is_not_a_slip() {
+    // 主名单里两个人只差一个字；另一处是词典里的词。
+    let cast = ["杜少卿", "杜慎卿", "李明"];
+    assert!(slips("杜少卿来了，杜慎卿也来了。天快黎明。", &cast).is_empty());
+    // “丰”和“峰”同音，但它是写对了的“张三丰”的一部分。
+    assert!(slips("张三丰下山。", &["张三丰", "三峰"]).is_empty());
+    assert!(slips("葛玉梓下山。", &["葛玉梓", "玉紫"]).is_empty());
+}
+
+#[test]
+fn a_look_alike_or_a_flat_for_a_curled_sound_is_enough_to_ask() {
+    // 戊、戌只是形近，读音不同；志、字只差平翘舌。
+    assert_eq!(slips("王戌起身。", &["王戊"]), ["ProperName 王戌"]);
+    assert_eq!(slips("李自起身。", &["李志"]), ["ProperName 李自"]);
+}
+
+#[test]
+fn a_writing_inside_its_recommended_form_written_right_is_not_reported() {
+    let texts = paragraphs(&["他是念书人。"]);
+    let words = [table(tables::WORD_FORMS, vec![entry("念书人", &["念书"])])];
+    let by_table = check_with(
+        &texts,
+        &standard(Level::Contemporary),
+        &rules(Vec::new()),
+        &words,
+        &[],
+    );
+    assert!(by_table.candidates.is_empty(), "{:?}", by_table.candidates);
+    let by_rule = check_with(
+        &texts,
+        &standard(Level::Contemporary),
+        &rules(vec![rule(Layer::Book, Kind::Word, "念书人", &["念书"])]),
+        &[],
+        &[],
+    );
+    assert!(by_rule.candidates.is_empty(), "{:?}", by_rule.candidates);
+}
+
+#[test]
+fn a_standard_character_stays_protected_with_the_character_table_switched_off() {
+    let forms = [table(tables::CHARACTER_FORMS, vec![entry("著", &["着"])])];
+    let report = check_with(
+        &paragraphs(&["他看着。"]),
+        &standard(Level::Contemporary),
+        &rules(Vec::new()),
+        &forms,
+        &[],
+    );
+    assert!(report.candidates.is_empty(), "{:?}", report.candidates);
+}
+
+#[test]
+fn a_repeated_quotation_is_listed_apart() {
+    let long = "“山路弯弯曲曲向上伸去，两旁的松树在风里低声响着，远处有人吹笛，天边的云慢慢散开了”";
+    let report = check_with(
+        &paragraphs(&[long, "中间另有一段。", long]),
+        &standard(Level::Original),
+        &rules(Vec::new()),
+        &[],
+        &[],
+    );
+    let kinds: Vec<_> = report.duplicates.iter().map(|one| one.kind).collect();
+    assert_eq!(kinds, [Repeat::Quotation]);
+}
+
+#[test]
+fn a_lower_rule_whose_scope_cannot_be_read_does_not_push_the_upper_one_aside() {
+    let mut house = rule(Layer::House, Kind::Word, "账号", &["帐号"]);
+    let mut book = rule(Layer::Book, Kind::Word, "户头", &["帐号"]);
+    book.rule.scope = Some("写掌柜的那几段".to_owned());
+    house.yields_to.push(book.rule.id);
+    let report = check_with(
+        &paragraphs(&["帐号不对。"]),
+        &standard(Level::Contemporary),
+        &rules(vec![book, house]),
+        &[],
+        &[],
+    );
+    let mut suggested: Vec<_> = report
+        .candidates
+        .iter()
+        .filter_map(|one| one.suggestion.clone())
+        .collect();
+    suggested.sort();
+    assert_eq!(suggested, ["户头", "账号"], "两条都交给复审的看");
+}
