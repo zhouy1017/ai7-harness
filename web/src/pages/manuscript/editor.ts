@@ -22,9 +22,11 @@ import {
   applyEach,
   docOf,
   eachParagraph,
+  evenOut,
   follow,
   idOf,
   idsOf,
+  inStretches,
   isSeen,
   locate,
   moveAnchors,
@@ -165,7 +167,8 @@ export class Editor {
         this.focus();
       },
     };
-    const { doc, anchors } = docOf(all);
+    const { doc: flat, anchors } = docOf(all);
+    const doc = inStretches(flat);
     this.#anchors = anchors;
     this.#redraw(doc);
     this.#view = new EditorView(element, {
@@ -242,7 +245,7 @@ export class Editor {
     const tr = state.tr;
     replaceBlocks(tr, doc);
     this.#anchors = anchors;
-    const change = toChange ? changedPlace(state.doc, doc) : undefined;
+    const change = toChange ? changedPlace(state.doc, tr.doc) : undefined;
     const caret = change?.position;
     const selection = change
       ? TextSelection.create(tr.doc, change.position)
@@ -353,6 +356,7 @@ export class Editor {
     const pointed = notesIn(this.#anchors, changes);
     const { tr } = state;
     applyEach(tr, this.#anchors, changes);
+    if (changes.some(({ kind }) => kind !== "text")) evenOut(tr);
     const place =
       caret &&
       placeOf(tr.doc, {
@@ -934,45 +938,72 @@ const firstCharacter = (text: string): string =>
 const lastCharacter = (text: string): string =>
   [...characters.segment(text.slice(-64))].at(-1)!.segment;
 
-/** 把文档换成 `now`，一样的段落不碰。 */
+/** 把文档换成 `now`，一样的段落不碰。`now` 是没有分成一截一截的。 */
 function replaceBlocks(tr: Transaction, now: ProseMirrorNode): void {
-  const old = tr.doc;
-  const least = Math.min(old.childCount, now.childCount);
+  const old: Block[] = [];
+  const oldNotes: Block[] = [];
+  tr.doc.forEach((node, from) => {
+    if (node.type.name === "notes") oldNotes.push({ node, from });
+    else
+      node.forEach((one, at) => old.push({ node: one, from: from + 1 + at }));
+  });
+  const isNotes = ({ type }: ProseMirrorNode) => type.name === "notes";
+  const body = now.children.filter((one) => !isNotes(one));
+  // 从后往前换，前面的位置不动。
+  replaceAmong(tr, oldNotes, tr.doc.content.size, now.children.filter(isNotes));
+  // 正文加在最后的，加在最后一截里面。
+  let end = 0;
+  tr.doc.forEach((node, from) => {
+    if (!isNotes(node)) end = from + node.nodeSize - 1;
+  });
+  replaceAmong(tr, old, end, body);
+  evenOut(tr);
+}
+
+interface Block {
+  node: ProseMirrorNode;
+  from: number;
+}
+
+/** 见 `replaceBlocks`。`end` 是最后一块的后面。 */
+function replaceAmong(
+  tr: Transaction,
+  old: readonly Block[],
+  end: number,
+  now: readonly ProseMirrorNode[],
+): void {
+  const least = Math.min(old.length, now.length);
   let start = 0;
-  while (start < least && old.child(start).eq(now.child(start))) start += 1;
+  while (start < least && old[start]!.node.eq(now[start]!)) start += 1;
   let same = 0;
   while (
     same < least - start &&
-    old
-      .child(old.childCount - 1 - same)
-      .eq(now.child(now.childCount - 1 - same))
+    old[old.length - 1 - same]!.node.eq(now[now.length - 1 - same]!)
   ) {
     same += 1;
   }
-  const oldEnd = old.childCount - same;
-  const nowEnd = now.childCount - same;
-  const positions: number[] = [0];
-  old.forEach((node, offset) => positions.push(offset + node.nodeSize));
-  const put = (from: number, to: number, nodes: ProseMirrorNode[]): void => {
-    if (from === to && nodes.length === 0) return;
-    const slice = new Slice(Fragment.from(nodes), 0, 0);
-    tr.step(new ReplaceStep(positions[from]!, positions[to]!, slice));
+  const oldEnd = old.length - same;
+  const put = (first: number, last: number, all: ProseMirrorNode[]): void => {
+    if (first === last && all.length === 0) return;
+    const from = old[first]?.from ?? end;
+    const { node, from: at } = old[last - 1] ?? {};
+    const to = first === last ? from : at! + node!.nodeSize;
+    tr.step(new ReplaceStep(from, to, new Slice(Fragment.from(all), 0, 0)));
   };
-  const nodes = (from: number, to: number) =>
-    Array.from({ length: to - from }, (_, nth) => now.child(from + nth));
+  const nodes = now.slice(start, now.length - same);
   const aligned =
-    old.childCount === now.childCount &&
-    nodes(start, nowEnd).every(
-      (node, nth) => node.attrs.id === old.child(start + nth).attrs.id,
+    old.length === now.length &&
+    nodes.every(
+      ({ attrs }, nth) => attrs.id === old[start + nth]!.node.attrs.id,
     );
   if (!aligned) {
-    put(start, oldEnd, nodes(start, nowEnd));
+    put(start, oldEnd, nodes);
     return;
   }
   // 段落没有增减，只是几处换了字：从后往前一段一段换，中间没动的留着。
   for (let nth = oldEnd - 1; nth >= start; nth -= 1) {
-    const node = now.child(nth);
-    if (!old.child(nth).eq(node)) put(nth, nth + 1, [node]);
+    const node = now[nth]!;
+    if (!old[nth]!.node.eq(node)) put(nth, nth + 1, [node]);
   }
 }
 
