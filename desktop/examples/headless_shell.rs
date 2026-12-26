@@ -2,17 +2,20 @@
 //!
 //! 除了没有窗口，用的就是正式的 [`Shell`]。标准输入输出上一行一条 JSON：
 //!
-//! - 收 `{"id":1,"command":"connect"}`，`{"id":2,"command":"send","frame":[…]}`
-//! - 发 `{"id":1,"error":null}`，`{"connection":1,"frame":[…]}`
+//! - 收 `{"id":1,"command":"connect"}`，`{"id":2,"command":"send","frame":[…]}`，
+//!   `{"id":3,"command":"grant","path":"…","access":"read"}`（编辑选好了这个文件）
+//! - 发 `{"id":1,"error":null}`，`{"connection":1,"frame":[…]}`，
+//!   `{"id":3,"error":null,"value":{"token":"…","path":"…","access":"read"}}`
 //!
 //! `headless_shell <日志文件> <服务程序> <给服务的参数...>`。标准输入关上就收尾退出。
 
-use std::{env, io::Write, sync::Arc};
+use std::{env, io::Write, path::PathBuf, sync::Arc};
 
 use ai7_desktop::{
     limits::Limits,
     shell::{Launch, Shell},
 };
+use ai7_protocol::message::FileAccess;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -28,6 +31,7 @@ struct Line {
 enum Command {
     Connect,
     Send { frame: Vec<u8> },
+    Grant { path: PathBuf, access: FileAccess },
 }
 
 #[tokio::main]
@@ -52,6 +56,10 @@ async fn main() {
     while let Some(Line { id, command }) = incoming.recv().await {
         match command {
             Command::Send { frame } => say(json!({ "id": id, "error": shell.send(&frame).err() })),
+            Command::Grant { path, access } => match shell.grant(&path, access) {
+                Ok(grant) => say(json!({ "id": id, "error": null, "value": grant })),
+                Err(error) => say(json!({ "id": id, "error": error })),
+            },
             Command::Connect => {
                 let shell = shell.clone();
                 tokio::spawn(async move {

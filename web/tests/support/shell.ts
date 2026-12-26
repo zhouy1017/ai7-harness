@@ -15,13 +15,17 @@ import type { ClientMessage } from "../../src/generated/ClientMessage";
 import type { CommitEdit } from "../../src/generated/CommitEdit";
 import type { ServiceError } from "../../src/generated/ServiceError";
 import { encodeFrame } from "../../src/transport/frame";
+import type { FileKind } from "../../src/transport/host";
 
 export type FromPage = (
   message:
     | { command: "connect"; connection: number }
     | { command: "send"; frame: number[] }
     | { command: "save_copy"; name: string; text: string }
-    | { command: "answer_close"; close: boolean },
+    | { command: "answer_close"; close: boolean }
+    // 两个对话框，名字和参数同壳的命令。
+    | { command: "pick_file"; kind: FileKind }
+    | { command: "pick_save"; kind: FileKind; name: string },
 ) => Promise<{ error?: ServiceError | null; value?: unknown }>;
 
 export interface ToPage {
@@ -36,7 +40,10 @@ const program = (name: string) =>
 
 type ToShell =
   | { command: "connect"; connection: number }
-  | { command: "send"; frame: number[] };
+  | { command: "send"; frame: number[] }
+  | { command: "grant"; path: string; access: "read" | "write" };
+
+type Reply = { error?: ServiceError | null; value?: unknown };
 
 /** 编译不开窗口的壳。要先跑过 `bash desktop/prepare.sh`。 */
 export function buildShell(): void {
@@ -57,12 +64,22 @@ export class DataDir {
     randomUUID(),
   );
 
+  /** 放样稿和导出文件的地方。在数据目录外面：服务不让往数据目录里存东西。 */
+  readonly files = `${this.path}-files`;
+
   constructor() {
     mkdirSync(this.path, { recursive: true });
   }
 
   remove(): void {
-    rmSync(this.path, { recursive: true, maxRetries: 10, retryDelay: 100 });
+    for (const folder of [this.path, this.files]) {
+      rmSync(folder, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
+    }
   }
 }
 
@@ -73,10 +90,9 @@ export class DataDir {
 export class Shell {
   readonly #process: ChildProcess;
   readonly #exited: Promise<unknown>;
-  readonly #replies = new Map<
-    number,
-    (reply: { error?: ServiceError | null }) => void
-  >();
+  readonly #replies = new Map<number, (reply: Reply) => void>();
+  /** 编辑接下来在对话框里选的文件，按先后。 */
+  readonly #chosen: string[] = [];
   readonly #fault: string;
   /** 页面断开重连几次，连接号都不重复。 */
   readonly #connections = new Map<number, number>();
@@ -91,7 +107,11 @@ export class Shell {
   /** 页面对关闭窗口的答复。 */
   readonly closeAnswers: boolean[] = [];
 
-  constructor(data: DataDir, sample = "luxun-zhaohua-xishi.docx") {
+  /** `sample` 是开机就装好的公开样书；`null` 从空书库开始。 */
+  constructor(
+    data: DataDir,
+    sample: string | null = "luxun-zhaohua-xishi.docx",
+  ) {
     this.#fault = join(data.path, "fault");
     this.#process = spawn(
       program("examples/headless_shell"),
@@ -102,10 +122,16 @@ export class Shell {
         this.#fault,
         "--data-dir",
         data.path,
-        "--sample-book",
-        join(ROOT, "SampleBooks", sample),
+        ...(sample === null
+          ? []
+          : ["--sample-book", join(ROOT, "SampleBooks", sample)]),
       ],
-      { stdio: ["pipe", "pipe", "inherit"], windowsHide: true },
+      {
+        stdio: ["pipe", "pipe", "inherit"],
+        windowsHide: true,
+        // 服务按这两样找旧版的默认位置，那里可能有真书稿：只许它在自己的数据目录里找。
+        env: { ...process.env, LOCALAPPDATA: data.path, HOME: data.path },
+      },
     );
     this.#exited = new Promise((done) => this.#process.once("exit", done));
     createInterface({ input: this.#process.stdout! }).on("line", (text) => {
@@ -151,6 +177,13 @@ export class Shell {
       // 正好在删：Windows 上这一刻读不了。算还没照办，下次再看。
       return true;
     }
+  }
+
+  /**
+   * 编辑下一次在系统对话框里选这个文件，读和存都是它。没有吩咐过的，就当编辑点了取消。
+   */
+  choose(path: string): void {
+    this.#chosen.push(path);
   }
 
   askToClose(): void {
@@ -206,10 +239,22 @@ export class Shell {
       case "answer_close":
         this.closeAnswers.push(message.close);
         return {};
+      case "pick_file":
+        return this.#grant("read");
+      case "pick_save":
+        return this.#grant("write");
     }
   }
 
-  #ask(message: ToShell): Promise<{ error?: ServiceError | null }> {
+  /** 和真的壳一样：选好了就把令牌告诉服务，页面拿到的是同一份。 */
+  async #grant(access: "read" | "write"): Promise<Reply> {
+    const path = this.#chosen.shift();
+    return path === undefined
+      ? {}
+      : this.#ask({ command: "grant", path, access });
+  }
+
+  #ask(message: ToShell): Promise<Reply> {
     const id = this.#next++;
     if (message.command === "connect") {
       this.#connections.set(id, message.connection);
