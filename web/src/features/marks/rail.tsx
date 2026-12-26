@@ -21,6 +21,7 @@ import {
   type Model,
   MORE,
   modelOf,
+  partOf,
   type Scope,
 } from "./model";
 import { hasText } from "./places";
@@ -359,11 +360,12 @@ function Add({ model }: { model: Model }) {
       return model.tellBusy(AGAIN);
     }
     const text = handed?.value ?? null;
+    const first = handed?.id ?? randomId<MarkId>();
     const done = await model.add(
       now!,
       (all) =>
         all.map(({ position }, nth) => ({
-          id: (nth === 0 && handed?.id) || randomId(),
+          id: partOf(first, nth),
           kind,
           position,
           replacement: suggests ? text : null,

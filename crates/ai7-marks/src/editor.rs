@@ -2,17 +2,23 @@
 //!
 //! 接受修改建议时，改稿和记决定在同一次写入里：每条先核 `placed`，对不上整单不做；改完依次叫
 //! [`follow`]、[`clash`]、[`edit::log`]。同一组的一起处置，处置其中一条就是处置整组。
+//!
+//! 交上来的批注和回复带着自己的号。没等到回音就断了的，前端会换一个写号再交一遍：号和内容都一样的，
+//! 就是收下过的那一条，什么也不写，照样算办成；号一样、内容不一样的不收。两种都不能落到库里去撞号：
+//! 撞出来的错像是盘没写成，前端会一直原样重试，后面的字都存不进。旧库导入走的是 [`crate::add`]，
+//! 那里撞了号照旧报错。
 
 use std::collections::{HashMap, HashSet};
 
 use ai7_manuscript::{
     books::book_of,
     edit::{self, Edited, MarkStep},
-    record::{expect, refused},
+    record::{expect, json, name, refused},
+    versions::{self, Content, NewVersion, VersionInfo, VersionKind},
 };
 use ai7_protocol::{
-    error::{EditInvalid, ErrorKind, MarkRefused, ServiceError},
-    ids::{DecisionId, IntentId, ManuscriptId, MarkId},
+    error::{EditInvalid, ErrorKind, MarkRefused, ServiceError, WriteIdReused},
+    ids::{DecisionId, IntentId, ManuscriptId, MarkId, VersionId},
     message::{Area, DataVersion},
     ops::{
         manuscript::{CommitEdit, EditChange, EditKind, TextChange},
@@ -23,11 +29,13 @@ use ai7_store::{
     not_written, parse,
     queue::{Write, version},
 };
+use ai7_text::{TextRange, utf16_len};
 use rusqlite::{OptionalExtension, params};
+use serde_json::{Map, Value};
 
 use crate::{
     AddMarks, Anchor, ChangeMarks, Decision, Kind, Mark, MarkChange, NewMark, Reply, Source, State,
-    add as insert, bundle, change as alter, clash, follow, get, snapshot,
+    add as insert, bundle, change as alter, clash, follow, from_word, get, snapshot,
 };
 
 /// 编辑署在回复上的名字。
@@ -36,6 +44,10 @@ const EDITOR: &str = "编辑";
 /// 编辑自己加标记。跨段的给 `bundle`，按先后就是第几部分。
 pub fn add(write: &mut Write<'_>, asked: &ops::AddMarks) -> Result<(), ServiceError> {
     let manuscript = asked.manuscript;
+    book_of(write, manuscript)?;
+    if already_added(write, asked)? {
+        return Ok(());
+    }
     let marks = asked.marks.iter().map(|one| NewMark {
         id: one.id,
         kind: one.kind,
@@ -81,13 +93,114 @@ pub fn add(write: &mut Write<'_>, asked: &ops::AddMarks) -> Result<(), ServiceEr
     edit::log(write, &edited, &steps)
 }
 
+/// 这一批是不是早就收下过。跨几段的一条批注，只有几部分收下过的也不收：补上剩下的，就成了两条。
+fn already_added(write: &Write<'_>, asked: &ops::AddMarks) -> Result<bool, ServiceError> {
+    let mut known = 0;
+    for one in &asked.marks {
+        if let Some(now) = snapshot(write, one.id)? {
+            if !same_mark(write, one, &now)? {
+                return Err(id_used());
+            }
+            known += 1;
+        }
+    }
+    if known > 0 && known < asked.marks.len() {
+        return Err(id_used());
+    }
+    Ok(known > 0)
+}
+
+fn id_used() -> ServiceError {
+    ErrorKind::WriteIdReused(WriteIdReused::DifferentParams).into()
+}
+
+const ADDED: &str = "SELECT after FROM edit_steps
+     WHERE mark = ?1 AND before IS NULL ORDER BY edit DESC, step DESC LIMIT 1";
+
+/// 再交来的和库里的是不是同一条。收下以后可能改写过、跟着稿件挪过，所以和现在的、刚加上时的都对。
+/// 操作日志清空过的，只对得上现在的。
+fn same_mark(write: &Write<'_>, asked: &ops::NewMark, now: &Value) -> Result<bool, ServiceError> {
+    let added: Option<String> = write
+        .prepare_cached(ADDED)
+        .and_then(|mut query| {
+            query
+                .query_row([asked.id.to_string()], |row| row.get(0))
+                .optional()
+        })
+        .map_err(not_written)?;
+    let added: Option<Value> = added.as_deref().map(json).transpose()?;
+    let says = |one: &Value| {
+        one["kind"] == name(&asked.kind)
+            && one["replacement"].as_str() == asked.replacement.as_deref()
+            && one["body"].as_str() == asked.body.as_deref()
+    };
+    let there = |one: &Value| {
+        one["paragraph"] == asked.position.paragraph.to_string()
+            && covers(one, asked.position.start, asked.position.end)
+    };
+    let kept = || std::iter::once(now).chain(&added);
+    Ok(kept().any(says) && kept().any(there))
+}
+
+/// 选的是 `start..end`，收下时扩到完整的字，是不是正好成了这一条的原文。
+fn covers(kept: &Value, start: u32, end: u32) -> bool {
+    let (Some(from), Some(quote)) = (kept["range_start"].as_u64(), kept["quote"].as_str()) else {
+        return false;
+    };
+    let within = |at: u32| u64::from(at).checked_sub(from).map(|at| at as u32);
+    let (Some(start), Some(end)) = (within(start), within(end)) else {
+        return false;
+    };
+    TextRange::new(start, end).expand(quote) == Ok(TextRange::new(0, utf16_len(quote)))
+}
+
+const SAID: &str = "SELECT mark, body FROM mark_replies WHERE id = ?1";
+
+/// 这句回复是不是早就收下过。回复只加不改，标记后来怎么样都不影响。
+fn already_said(
+    write: &Write<'_>,
+    manuscript: ManuscriptId,
+    change: &ops::MarkChange,
+) -> Result<bool, ServiceError> {
+    let ops::MarkChange::Reply { reply, mark, body } = change else {
+        return Ok(false);
+    };
+    let found: Option<(String, String)> = write
+        .prepare_cached(SAID)
+        .and_then(|mut query| {
+            query
+                .query_row([reply.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(not_written)?;
+    let Some((on, said)) = found else {
+        return Ok(false);
+    };
+    let group = together(write, manuscript, *mark)?;
+    if said != *body || !group.iter().any(|one| one.to_string() == on) {
+        return Err(id_used());
+    }
+    Ok(true)
+}
+
 /// 处置和改动。只回复的请求不算一步，撤销历史里没有它：回复只加不改。
+///
+/// 一次处置几条、里面有接受的，先留一版改以前的样子。只是拒绝、办完的，稿件没有变，不留。
 pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), ServiceError> {
     let book = book_of(write, asked.manuscript)?;
+    // 收下过的回复不再做一遍，也不挡着一起交来的别的事。
+    let mut changes = Vec::with_capacity(asked.changes.len());
+    for one in &asked.changes {
+        if !already_said(write, asked.manuscript, one)? {
+            changes.push(one);
+        }
+    }
+    if changes.is_empty() && !asked.changes.is_empty() {
+        return Ok(());
+    }
     expect(write, Area::Marks, asked.base)?;
     expect(write, Area::Text, asked.text)?;
-    let kind = if asked
-        .changes
+    let kind = if changes
         .iter()
         .any(|one| matches!(one, ops::MarkChange::Decide { .. }))
     {
@@ -104,7 +217,8 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
     };
     // 同一条在一个请求里写明了几次，只能说同一个结果。
     let mut explicit: HashMap<MarkId, Verdict<'_>> = HashMap::new();
-    for one in &asked.changes {
+    let (mut handled, mut accepts) = (HashSet::new(), false);
+    for one in &changes {
         if let ops::MarkChange::Decide {
             decision,
             mark,
@@ -125,10 +239,19 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
             {
                 return Err(refused("one mark cannot be decided two ways at once"));
             }
+            for member in together(write, asked.manuscript, *mark)? {
+                if mine(write, asked.manuscript, member)?.state != *state {
+                    handled.insert(member);
+                    accepts |= *state == State::Accepted;
+                }
+            }
         }
     }
+    if accepts && handled.len() > 1 {
+        keep_a_version(write, asked)?;
+    }
     let mut decided = HashSet::new();
-    for one in &asked.changes {
+    for one in changes {
         match one {
             ops::MarkChange::Decide {
                 mark,
@@ -221,6 +344,26 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
     doing.flush(write)
 }
 
+/// 批量接受以前自动留的一版。和处置在同一次写入里，处置不成，它也不在。
+fn keep_a_version(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), ServiceError> {
+    let kept = NewVersion {
+        manuscript: asked.manuscript,
+        base: current(write, Area::Versions)?,
+        info: VersionInfo {
+            id: VersionId::random(),
+            kind: VersionKind::BeforeAccept,
+            name: "批量接受以前".into(),
+            note: None,
+            previous: None,
+            round: None,
+            detail: Map::new(),
+        },
+        content: Content::Current { text: asked.text },
+        created_at: None,
+    };
+    versions::save(write, &kept)
+}
+
 #[derive(Clone, Copy)]
 struct Verdict<'a> {
     decision: DecisionId,
@@ -263,6 +406,12 @@ impl Doing {
             return Err(ErrorKind::MarkRefused(MarkRefused::Unplaced).into());
         }
         one_line(verdict.applied)?;
+        // 换上去的字里有原来就看不见的，写进稿件就露出来了。编辑改过的字是他自己写的，不算。
+        let as_suggested =
+            verdict.applied.is_none() || verdict.applied == now.replacement.as_deref();
+        if accepts && as_suggested && !from_word(write, mark)?.hidden.is_empty() {
+            return Err(ErrorKind::MarkRefused(MarkRefused::HiddenText).into());
+        }
         let decision = MarkChange::Decide(Decision {
             id: verdict.decision,
             mark,
@@ -420,4 +569,4 @@ pub(crate) fn together(
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[MINE, TOGETHER];
+pub(crate) const QUERIES: &[&str] = &[MINE, TOGETHER, ADDED, SAID];

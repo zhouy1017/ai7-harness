@@ -3,8 +3,9 @@
 use ai7_manuscript::{
     edit,
     paragraphs::{self, Paragraph},
+    versions::{self, VersionKind},
 };
-use ai7_marks::{Source, State, editor, get, wire};
+use ai7_marks::{Filter, Source, State, editor, get, wire};
 use ai7_protocol::{
     error::*,
     ids::*,
@@ -254,6 +255,18 @@ impl Desk {
             manuscript: self.0.manuscript,
         };
         wire::counts(&mut reader, &read).unwrap().0
+    }
+
+    /// 留下的各版：怎么来的，和当时各段的字。新的在前。
+    fn versions(&self) -> Vec<(VersionKind, Vec<String>)> {
+        let mut reader = self.0.book.read().unwrap();
+        let (page, _) = versions::page(&mut reader, self.0.manuscript, None).unwrap();
+        let words = |one: versions::Version| {
+            let content = versions::content(&reader, one.info.id, None).unwrap();
+            let words = content.items.into_iter().map(|one| one.text);
+            (one.info.kind, words.collect())
+        };
+        page.items.into_iter().map(words).collect()
     }
 
     fn next(&self, from: Position, backwards: bool, filter: MarkFilter) -> Option<MarkId> {
@@ -598,6 +611,87 @@ fn a_batch_is_one_step_and_comes_back_whole() {
     assert_eq!(desk.history().0, steps.0, "整批只算一步");
     desk.redo();
     assert_eq!(desk.everything(&ids), after);
+}
+
+/// 一次接受几条的，先留一版改以前的样子，和处置在同一次写入里。一条的、只是拒绝的不留；整批没做成的，
+/// 一版也不多。
+#[test]
+fn a_batch_first_keeps_the_manuscript_as_it_was() {
+    let texts = ["秋夜的后园", "两株枣树", "一片雪"];
+    let all = texts.map(Paragraph::body);
+    let desk = Desk::new(&all);
+    let [one, two, three, four] = [(0, 0, 2), (0, 3, 5), (1, 0, 2), (2, 0, 2)]
+        .map(|(nth, start, end)| suggestion(at(&all[nth], start, end), "改"));
+    for mark in [&one, &two] {
+        desk.add(vec![mark.clone()]);
+    }
+    desk.add_as(Some(BundleId::random()), vec![three.clone(), four.clone()])
+        .unwrap();
+    let remark = comment(at(&all[0], 2, 3));
+    desk.add(vec![remark.clone()]);
+    let accept = |mark: &NewMark| decide(mark.id, MarkState::Accepted);
+
+    // 有一条做不了：什么也不留下。
+    let refused = desk.change(vec![accept(&one), accept(&two), accept(&remark)]);
+    assert!(refused.is_err());
+    assert_eq!(desk.versions(), []);
+
+    let [rejected, resolved] = [
+        decide(one.id, MarkState::Rejected),
+        decide(remark.id, MarkState::Resolved),
+    ];
+    desk.change(vec![rejected, resolved]).unwrap();
+    desk.change(vec![accept(&two)]).unwrap();
+    assert_eq!(desk.versions(), [], "没有成批接受，不留");
+    // 已经接受过的不算在这一批里。
+    let done = desk.change(vec![accept(&two), decide(remark.id, MarkState::Open)]);
+    done.unwrap();
+    assert_eq!(desk.versions(), []);
+
+    // 一组只点一下，改的也是几处。
+    let before = ["秋夜的改", "两株枣树", "一片雪"].map(String::from);
+    let receipt = desk.change(vec![accept(&three)]).unwrap();
+    assert!(receipt.changed.iter().any(|one| one.area == Area::Versions));
+    assert_eq!(desk.text(&all[1]).text, "改枣树");
+    let kept = [(VersionKind::BeforeAccept, before.to_vec())];
+    assert_eq!(desk.versions(), kept);
+    // 撤销退回字和处置，留下的那一版还在。
+    desk.undo();
+    assert_eq!(desk.text(&all[1]).text, "两株枣树");
+    assert_eq!(desk.versions(), kept);
+}
+
+/// 同一条标记有两种读法。给稿面和标记栏的（`wire`）报附近看得见的地方，只能拿来摆；导出和合并用
+/// 库内的读法（`get`、`page`），拿到的是它真正记着的那一段、那几个字，拿附近的去导出就挂错了地方。
+#[test]
+fn the_screen_reads_a_nearby_place_and_export_reads_the_real_one() {
+    let all = ["头一段", "第二段", "第三段"].map(Paragraph::body);
+    let desk = Desk::new(&all);
+    let one = comment(at(&all[1], 1, 3));
+    let kept = comment(at(&all[2], 0, 2));
+    desk.add(vec![one.clone(), kept.clone()]);
+    desk.commit(vec![EditChange::Remove {
+        paragraph: all[1].id,
+    }])
+    .unwrap();
+
+    let shown = desk.list(WhichMarks::Unplaced);
+    assert_eq!(shown[0].position, at(&all[0], 3, 3), "前面那一段的末尾");
+    let mut reader = desk.0.book.read().unwrap();
+    let unplaced = Filter::Unplaced;
+    let (real, _) = ai7_marks::page(&mut reader, desk.0.manuscript, unplaced, None).unwrap();
+    drop(reader);
+    assert_eq!(real.items[0], desk.mark(one.id));
+    let real = &real.items[0];
+    let place = (real.position, real.quote.as_str(), real.placed);
+    assert_eq!(place, (at(&all[1], 1, 3), "二段", false));
+
+    // 没有删掉的，两种读法是同一处。
+    let all_shown = desk.list(WhichMarks::Matching {
+        filter: everything_state(),
+    });
+    let shown = all_shown.iter().find(|one| one.id == kept.id).unwrap();
+    assert_eq!(shown.position, desk.mark(kept.id).position);
 }
 
 #[test]

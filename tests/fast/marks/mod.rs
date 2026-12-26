@@ -2,6 +2,7 @@
 
 mod handling;
 mod random;
+mod resent;
 
 use ai7_manuscript::{
     edit,
