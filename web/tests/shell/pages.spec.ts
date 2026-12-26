@@ -89,7 +89,13 @@ test("收起来的稿件不理键盘，也不发请求", async ({ page }) => {
   await editor(page).locator("p").first().click();
   await button(page, "设置").click();
   await expect(page.getByLabel("素玉")).toBeVisible();
-  await page.waitForTimeout(200);
+  // 画过两帧，稿件收起来了页面已经知道了。
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
   const asked = await page.evaluate(() => window.fake.calls.length);
   await page.keyboard.type("不该进稿件");
   await page.evaluate(() => {

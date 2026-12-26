@@ -65,6 +65,10 @@ const compose = (cdp: CDPSession, text: string) =>
 test.beforeEach(async ({ page }) => {
   await page.goto("/tests/framework/page.html");
   await expect(status(page)).toHaveText("已保存");
+  // 下面摆卡片会把正式的标记插件换掉。眼前的标记比“已保存”晚一点才读，等它发出去了再换。
+  await expect
+    .poll(async () => (await calls(page)).map(({ op }) => op.name))
+    .toContain("marks.page");
   await page.evaluate(() => window.harness.setMarks(100));
   await expect(page.locator(".rail article")).toHaveCount(20);
   // 不用第一段：刚聚焦的 200 毫秒里光标跑到全文开头，编辑器会当成浏览器的毛病改回去。

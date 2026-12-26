@@ -118,18 +118,16 @@ test("连着打字是一次编辑，换个地方是另一次", async ({ page, sh
 });
 
 test("没有编辑就不去打扰服务", async ({ page, shell }) => {
-  // 打开时要读的（标记比“已保存”晚一点）先读完：半秒里没有新请求才开始数。
-  let sent = -1;
+  // 打开时要读的里面，眼前的标记最晚：比“已保存”晚一点。等它发出去了才开始数。
   await expect
-    .poll(
-      () => {
-        const before = sent;
-        sent = shell.sent.length;
-        return sent - before;
-      },
-      { intervals: [500] },
+    .poll(() =>
+      shell.sent.some(
+        (message) =>
+          message.type === "request" && message.call.op.name === "marks.page",
+      ),
     )
-    .toBe(0);
+    .toBe(true);
+  const sent = shell.sent.length;
   await page.waitForTimeout(1500);
   expect(shell.sent.length).toBe(sent);
 });

@@ -465,7 +465,8 @@ test("按住 A 只接受一条", async ({ page }) => {
     await page.keyboard.down("a");
   }
   await page.keyboard.up("a");
-  await page.waitForTimeout(300);
+  // 等头一条做完：卡片少了一张，写的也只有这一次。
+  await expect(cards(page)).toHaveCount(3);
   expect(await changes(page)).toHaveLength(1);
 });
 
@@ -902,3 +903,117 @@ for (const [where, other] of [
     expect(await changes(page)).toHaveLength(0);
   });
 }
+
+test("打开稿件只读一次眼前的标记，计数答得晚也一样", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.beforeOpen = (fake) => {
+      const none = { marks: [], unplaced: 0, conflicts: 0, unreviewed: 0 };
+      fake.on("marks.counts", () => none);
+      fake.on("marks.page", () => ({ items: [], unreadable: [], next: null }));
+      fake.hold("marks.counts");
+    };
+  });
+  await page.goto("/tests/support/app.html");
+  await expect(status(page)).toHaveText("已保存");
+  const reads = () =>
+    page.evaluate(() =>
+      window.fake.calls.flatMap(({ op }) =>
+        op.name.startsWith("marks.") ? [op.name] : [],
+      ),
+    );
+  await expect.poll(reads).toContain("marks.counts");
+  // 页面画过两帧，视野早就定了；这时候计数还没回来。
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+  await page.evaluate(() => window.fake.release("marks.counts"));
+  await expect.poll(reads).toContain("marks.page");
+  // 再走一趟服务：前面要是欠着一次读，这时候一定已经发出去了。
+  await page.getByRole("button", { name: "书库", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "渡口", exact: true }),
+  ).toBeVisible();
+  expect(await reads()).toEqual(["marks.counts", "marks.page"]);
+});
+
+for (const read of [false, true]) {
+  test(`标记${read ? "读成了" : "没读成"}，切走又回来不重读`, async ({
+    page,
+  }) => {
+    // 整套页面的假服务本来不认得标记的请求，读一次败一次。
+    if (read) {
+      await page.addInitScript(() => {
+        window.beforeOpen = (fake) => {
+          const none = { marks: [], unplaced: 0, conflicts: 0, unreviewed: 0 };
+          fake.on("marks.counts", () => none);
+          fake.on("marks.page", () => ({
+            items: [],
+            unreadable: [],
+            next: null,
+          }));
+        };
+      });
+    }
+    await page.goto("/tests/support/app.html");
+    await expect(status(page)).toHaveText("已保存");
+    const pages = () =>
+      page.evaluate(
+        () =>
+          window.fake.calls.filter(({ op }) => op.name === "marks.page").length,
+      );
+    /** 画过两帧，稿件摆没摆出来页面已经知道了。 */
+    const painted = () =>
+      page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+    await expect.poll(pages).toBe(1);
+    const go = (name: string) =>
+      page.getByRole("button", { name, exact: true }).click();
+    for (let nth = 0; nth < 2; nth += 1) {
+      await go("书库");
+      await expect(
+        page.getByRole("button", { name: "渡口", exact: true }),
+      ).toBeVisible();
+      await painted();
+      await go("桂花巷");
+      await expect(page.locator(".ai7-editor:visible")).toBeVisible();
+      await painted();
+    }
+    await page.waitForTimeout(100);
+    expect(await pages()).toBe(1);
+  });
+}
+
+test("视野里的段变少不重读，露出没读过的才读", async ({ page }) => {
+  await open(page, [comment(1), comment(280)]);
+  await expect(card(page, "第1条批注")).toBeVisible();
+  const reads = () =>
+    page.evaluate(
+      () =>
+        window.marksService.calls.filter(({ op }) => op.name === "marks.page")
+          .length,
+    );
+  const painted = () =>
+    page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+  await painted();
+  const before = await reads();
+  // 段变高、窗口变矮，看得见的都是读过的。打开时字体晚换上就是这样。
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await painted();
+  await painted();
+  expect(await reads()).toBe(before);
+  await line(page, 280).scrollIntoViewIfNeeded();
+  await expect(card(page, "第280条批注")).toBeAttached();
+  expect(await reads()).toBeGreaterThan(before);
+});

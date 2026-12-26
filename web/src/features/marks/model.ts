@@ -122,7 +122,7 @@ export class Model {
   #reading = false;
   #retry: ReturnType<typeof setTimeout> | undefined;
   /** 上一次读的是哪几段。 */
-  #asked = "";
+  #asked: ReadonlySet<ParagraphId> = new Set();
   #stop: (() => void) | undefined;
 
   constructor(readonly session: Session) {}
@@ -158,7 +158,10 @@ export class Model {
     this.#stop = this.session.app.cache.watch(
       { name: "marks.counts", params },
       ({ value, error }) => {
+        const first = !this.#answered;
         this.set({ countsFailed: !!error });
+        // 头一次就读不成，眼前的标记照样读。再回话读不成的不为它多读一次。
+        if (error && first && this.#dirty) void this.#fetch();
         // 按给没给新的一份看，不比版本号：服务恢复过库，版本号可能碰巧一样。
         if (!value || value === this.state.value.counts) return;
         this.set({ counts: value });
@@ -181,18 +184,27 @@ export class Model {
     this.stale();
   }
 
-  /** 视野可能换了地方。还是那几段就不读。 */
+  /**
+   * 视野可能换了地方。露出了没读过的段才读：段变少了不算，比如打开时字体晚换上，每段变高，
+   * 看得见的段比头一次少。
+   */
   looked(): void {
     if (!this.text?.shown()) return;
-    const now = this.text.visible().join(" ");
-    if (now !== this.#asked) this.stale();
+    if (this.text.visible().some((one) => !this.#asked.has(one))) this.stale();
+  }
+
+  get #answered(): boolean {
+    const { counts, countsFailed } = this.state.value;
+    return !!counts || countsFailed;
   }
 
   async #fetch(): Promise<void> {
     if (this.#reading) return;
     this.#reading = true;
+    let again = false;
     try {
-      while (this.#dirty && this.text?.shown()) {
+      // 头一次计数还没回话就不读：它一到总要读一遍，抢在前面读的就白读了。
+      while (this.#dirty && this.text?.shown() && this.#answered) {
         // 还有没存好的字时，服务里的位置对不上眼前的字，等存好了再读。
         if (this.session.unsaved) {
           this.#retry ??= setTimeout(() => {
@@ -203,7 +215,7 @@ export class Model {
         }
         this.#dirty = false;
         const paragraphs = this.text.visible();
-        this.#asked = paragraphs.join(" ");
+        this.#asked = new Set(paragraphs);
         const near =
           paragraphs.length > 0
             ? await this.#all({ by: "paragraphs", paragraphs })
@@ -217,12 +229,14 @@ export class Model {
         }
       }
     } catch {
-      // 没读成的，等下一次变动，或者编辑点“再试一次”。
-      this.#dirty = true;
+      // 没读成的不记成欠着：收起来再摆出来不自己重读，等下一次变动，或者编辑点“再试一次”。
+      // 读的途中来过新的变动，那一次还是要读。
+      again = this.#dirty;
       this.set({ failed: true });
     } finally {
       this.#reading = false;
     }
+    if (again) void this.#fetch();
   }
 
   async #read(which: WhichMarks, after: string | null) {

@@ -29,6 +29,22 @@ const reads = (page: Page, from = 0) =>
     from,
   );
 const asked = (page: Page) => page.evaluate(() => window.fake.calls.length);
+/**
+ * 打开一本书以后，眼前的标记比“已保存”晚一点才去读。等它发出去了，再取数请求的起点。
+ */
+const marksAsked = (page: Page, manuscript: string) =>
+  expect
+    .poll(() =>
+      page.evaluate(
+        (manuscript) =>
+          window.fake.calls.some(
+            ({ op }) =>
+              op.name === "marks.page" && op.params.manuscript === manuscript,
+          ),
+        manuscript,
+      ),
+    )
+    .toBe(true);
 
 /** 别处把第一段改了。通知另外发。 */
 const editElsewhere = (page: Page) =>
@@ -40,6 +56,7 @@ const editElsewhere = (page: Page) =>
 test.beforeEach(async ({ page }) => {
   await page.goto("/tests/support/app.html");
   await expect(status(page)).toHaveText("已保存");
+  await marksAsked(page, "first-manuscript");
 });
 
 test("通知的序号断了，手里的全部重新核对", async ({ page }) => {
@@ -194,6 +211,7 @@ const openShort = async (page: Page) => {
   await button(page, "书库").click();
   await button(page, "渡口").click();
   await expect(top(page)).toHaveText("渡口的灯还亮着。");
+  await marksAsked(page, "second-manuscript");
 };
 const typeAtStart = async (page: Page, words: string) => {
   await toStart(page, top(page));
@@ -343,8 +361,11 @@ for (const [what, op, areas] of [
     let expected = 1;
     for (const area of ["text", "marks", "versions"] as const) {
       await page.evaluate((area) => window.fake.change(area, "first"), area);
-      await page.waitForTimeout(100);
-      if ((areas as Area[]).includes(area)) expected += 1;
+      // 该重读的等到它重读；不该重读的给它一点时间，看它确实没读。
+      if ((areas as Area[]).includes(area)) {
+        expected += 1;
+        await expect.poll(times, area).toBe(expected);
+      } else await page.waitForTimeout(100);
       expect(await times(), area).toBe(expected);
     }
   });
