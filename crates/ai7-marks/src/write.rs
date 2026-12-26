@@ -337,6 +337,9 @@ pub fn snapshot(write: &Write<'_>, mark: MarkId) -> Result<Option<Value>, Servic
 
 /// 倒着退回去：每条标记回到 `before` 的样子，当时没有的就删掉。决定和回复的记录不动，它们只加不改。
 ///
+/// 要写回的样子指着的稿次可能已经不在了（合并带走了它），那时当作没有稿次。`marks` 别的引用里只有
+/// 稿件有外键，稿件没了时这本账也没了；段号、发现号、冲突的那一条都不设外键，指空了照样写得进。
+///
 /// 返回这一次动了什么，再撤销一次就是重做。
 pub fn put_back(
     write: &mut Write<'_>,
@@ -348,7 +351,12 @@ pub fn put_back(
     for step in steps.iter().rev() {
         let now = snapshot(write, step.mark)?;
         let mark = step.mark.to_string();
-        match &step.before {
+        // 记账用的也是这一份：重做时拿它和那时的样子比。
+        let mut back = step.before.clone();
+        if let Some(back) = &mut back {
+            drop_missing_round(write, back)?;
+        }
+        match &back {
             Some(before) => write.execute(
                 "INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, placed,
                                     quote, replacement, body, state, finding, round, source,
@@ -373,13 +381,29 @@ pub fn put_back(
             mark: step.mark,
             paragraph: step.paragraph,
             before: now,
-            after: step.before.clone(),
+            after: back,
         });
     }
     if !done.is_empty() {
         write.touch(book, Area::Marks)?;
     }
     Ok(done)
+}
+
+const ROUND: &str = "SELECT 1 FROM rounds WHERE id = ?1";
+
+fn drop_missing_round(write: &Write<'_>, mark: &mut Value) -> Result<(), ServiceError> {
+    let Some(round) = mark.get("round").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let there = write
+        .prepare_cached(ROUND)
+        .and_then(|mut query| query.exists([round]))
+        .map_err(not_written)?;
+    if !there {
+        mark["round"] = Value::Null;
+    }
+    Ok(())
 }
 
 /// 改完这几段以后，把原文对不上的标记记成待重定位，“全部待重定位”的清单和计数才数得到它们。
@@ -479,4 +503,4 @@ fn text_of(
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[PLACED, TEXT_OF, SNAPSHOT];
+pub(crate) const QUERIES: &[&str] = &[PLACED, TEXT_OF, SNAPSHOT, ROUND];
