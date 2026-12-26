@@ -1,5 +1,6 @@
 import { type ComponentChildren, render } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { RestoreOnly } from "../pages/library/restoreOnly";
 import type { Difference, Notice, Session } from "../pages/manuscript/session";
 import { VersionsEntry } from "../pages/versions/entry";
 import { wearLast } from "../theme/theme";
@@ -31,16 +32,37 @@ export function mountPage(root: HTMLElement, host: Host): App {
 export function Shell({ app }: { app: App }) {
   return (
     <AppContext.Provider value={app}>
-      <div class="ai7-shell">
-        <GlobalNav />
-        <div class="ai7-main">
-          <Bar />
-          <NoticePlace />
-          <Pages />
-        </div>
-      </div>
+      <Frame />
       <OperationsCorner />
     </AppContext.Provider>
+  );
+}
+
+function Frame() {
+  const app = useApp();
+  // 总库坏了，别的页面一样都读不出来，整个换成恢复的画面。
+  if (useStore(app.operations.system)?.data === "restore_only") {
+    return (
+      <div class="ai7-shell">
+        <div class="ai7-main">
+          <header class="ai7-bar">
+            <h1>AI7</h1>
+          </header>
+          <NoticePlace />
+          <RestoreOnly />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div class="ai7-shell">
+      <GlobalNav />
+      <div class="ai7-main">
+        <Bar />
+        <NoticePlace />
+        <Pages />
+      </div>
+    </div>
   );
 }
 
@@ -91,6 +113,7 @@ function BookBar({ session, page }: { session: Session; page: BookPage }) {
   const app = useApp();
   const book = useStore(session.book);
   const status = useStore(session.status);
+  const reopening = useStore(app.reopening);
   return (
     <header class="ai7-bar">
       <h1>{book.info.title}</h1>
@@ -107,7 +130,7 @@ function BookBar({ session, page }: { session: Session; page: BookPage }) {
           </button>
         ))}
       </nav>
-      <span role="status">{status}</span>
+      <span role="status">{reopening ? "正在重新打开…" : status}</span>
     </header>
   );
 }
@@ -116,13 +139,16 @@ function LinkStatus() {
   const app = useApp();
   const { state } = useStore(app.link);
   const opened = useStore(app.route);
+  const reopening = useStore(app.reopening);
   const words = {
     connecting: "正在打开…",
     ready: opened ? "" : "正在打开…",
     interrupted: "后台服务断开了，正在重新连接…",
     stopped: "后台服务已停下",
   };
-  return <span role="status">{words[state]}</span>;
+  return (
+    <span role="status">{reopening ? "正在重新打开…" : words[state]}</span>
+  );
 }
 
 const NOTHING = new Store<Notice | undefined>(undefined);

@@ -1,0 +1,416 @@
+// 从备份恢复和合并现在做到哪一步，放在页面之外，照 `features/data/session.ts` 的办法挂在 App 上。
+//
+// 切页回来，状态还在这里；页面刷新以后从本地记下的一步接着来，回话没有人收了的，从服务的长操作里接。
+
+import type { BackupPreview } from "../../generated/BackupPreview";
+import type { BackupScope } from "../../generated/BackupScope";
+import type { BookId } from "../../generated/BookId";
+import type { Cursor } from "../../generated/Cursor";
+import type { MergePreview } from "../../generated/MergePreview";
+import type { MergeReport } from "../../generated/MergeReport";
+import type { MergeSide } from "../../generated/MergeSide";
+import type { OperationKind } from "../../generated/OperationKind";
+import type { PackageId } from "../../generated/PackageId";
+import type { RestoredBackup } from "../../generated/RestoredBackup";
+import type { ServiceError } from "../../generated/ServiceError";
+import type { App } from "../../shell/app";
+import type { Shown } from "../../shell/operations";
+import { Store } from "../../shell/store";
+import { ServiceFailure } from "../../transport/frame";
+import { toFailure } from "../../transport/host";
+import { randomId } from "../../transport/id";
+
+type Work = Extract<
+  OperationKind["name"],
+  "backup.open" | "backup.restore" | "merge.open" | "merge.apply"
+>;
+
+type Settled =
+  | { at: "choose" }
+  | { at: "preview" }
+  /** 恢复以前再问一遍。 */
+  | { at: "confirm"; scope: BackupScope; title?: string }
+  | { at: "merge"; merge: MergePreview }
+  /** `only` 是换下来的只有这一本书，不是整个书库。没有 `result` 的：知道做成了，细处没收到。 */
+  | { at: "restored"; result?: RestoredBackup; only: boolean }
+  | { at: "merged"; report?: MergeReport }
+  /** 和服务的连接断过，恢复、合并到哪里不知道。 */
+  | { at: "lost"; work: "backup.restore" | "merge.apply" };
+
+interface Busy {
+  at: "busy";
+  /** `collect` 是合并以前查会动到哪些书，什么都还没有写。 */
+  work: Work | "collect";
+  /** 没做成回到哪一步。 */
+  back: Settled;
+  only?: boolean;
+  /** 做完要放掉页面的书。 */
+  books?: BookId[];
+  /** 正在打开的备份包在哪里。 */
+  path?: string;
+}
+
+export type Step = Settled | Busy;
+
+export interface Picks {
+  choices: Record<string, MergeSide>;
+  /** 没有逐条选的用哪边。 */
+  others: MergeSide | null;
+}
+
+export const NO_PICKS: Picks = { choices: {}, others: null };
+
+export interface PackageState {
+  step: Step;
+  opened?: { path: string; preview: BackupPreview } | undefined;
+  /** 合并时选过的。放在这里，没合成回来还在。 */
+  picks: Picks;
+}
+
+const KEPT = "ai7.package";
+
+export class PackageSession {
+  readonly state: Store<PackageState>;
+  /** 这个页面自己发出去、还在等回话。 */
+  #asking = false;
+
+  constructor(private readonly app: App) {
+    const kept = sessionStorage.getItem(KEPT);
+    this.state = new Store<PackageState>(
+      kept
+        ? (JSON.parse(kept) as PackageState)
+        : { step: { at: "choose" }, picks: NO_PICKS },
+    );
+    app.operations.all.subscribe((all) => this.#follow(all, false));
+    this.#follow(app.operations.all.value, false);
+    // 刷新以前做到一半的：问过服务还是没有这件事，才算不知道。
+    void app.operations.sync().then(() => {
+      this.#follow(app.operations.all.value, true);
+    });
+    let ready = app.link.value.state === "ready";
+    app.link.subscribe(({ state }) => {
+      const again = state === "ready" && !ready;
+      ready = state === "ready";
+      // 换了一个服务进程，打开着的备份包就没了。
+      const { at } = this.state.value.step;
+      if (again && (at === "preview" || at === "confirm" || at === "merge")) {
+        this.#set({ step: { at: "choose" }, opened: undefined });
+      }
+    });
+  }
+
+  to(step: Settled): void {
+    this.#set({ step });
+  }
+
+  pick(change: (picks: Picks) => Picks): void {
+    this.#set({ picks: change(this.state.value.picks) });
+  }
+
+  /** 离开这一块：打开着的包关掉，回到开头。 */
+  leave(): void {
+    this.#close();
+    this.#set({ step: { at: "choose" }, opened: undefined, picks: NO_PICKS });
+  }
+
+  choose = async (): Promise<void> => {
+    try {
+      const picked = await this.app.host.pickFile("package");
+      if (!picked) return;
+      this.#close();
+      const { path } = picked;
+      this.#set({
+        step: {
+          at: "busy",
+          work: "backup.open",
+          back: { at: "choose" },
+          path,
+        },
+        opened: undefined,
+      });
+      const params = { package: randomId<PackageId>(), file: picked.token };
+      this.#asking = true;
+      const preview = await this.app.client.act({
+        name: "backup.open",
+        params,
+      });
+      this.#set({ step: { at: "preview" }, opened: { path, preview } });
+    } catch (caught) {
+      this.#set({ step: { at: "choose" } });
+      this.app.fail(caught, {
+        choose_another_package: this.choose,
+        choose_another_file: this.choose,
+      });
+    } finally {
+      this.#asking = false;
+    }
+  };
+
+  restore = async (scope: BackupScope): Promise<void> => {
+    const { preview } = this.state.value.opened!;
+    const books =
+      scope.kind === "book"
+        ? [scope.book]
+        : [
+            ...preview.books.map(({ book }) => book.id),
+            ...preview.only_here.map(({ id }) => id),
+          ];
+    if (!this.#letGo(books)) return;
+    // 现在的书库里没有的书，要整个书库一起换，换下来的就是整个书库。
+    const only =
+      scope.kind === "book" &&
+      preview.books.some(
+        ({ book, here }) => book.id === scope.book && here !== "absent",
+      );
+    const back: Settled = { at: "preview" };
+    this.#set({
+      step: { at: "busy", work: "backup.restore", back, only, books },
+    });
+    try {
+      const params = { package: preview.package, scope };
+      this.#asking = true;
+      const result = await this.app.client.act({
+        name: "backup.restore",
+        params,
+      });
+      this.#done(books, result.restarting);
+      this.#set({ step: { at: "restored", result, only } });
+    } catch (caught) {
+      const one = preview.books.find(
+        ({ book, here }) =>
+          scope.kind === "book" &&
+          book.id === scope.book &&
+          here === "unreadable",
+      );
+      // 列着的、读不出来的书换得成。换不成又说读不出来的，是没有列着的那一种。
+      const unlisted =
+        one &&
+        caught instanceof ServiceFailure &&
+        caught.error.code === "STORAGE_FAILED" &&
+        caught.error.reason.kind === "unreadable";
+      this.#failed("backup.restore", back, toFailure(caught).error, () => {
+        if (unlisted) {
+          this.app.notice.set({
+            text: `《${one.book.title}》没有恢复，什么都没有动。它的文件还在，书库里却没有列着，里面可能有备份以后写的字，所以没有换掉它。先把那个文件挪到别处收好，再来恢复这一本。`,
+            buttons: [["知道了", () => this.app.notice.set(undefined)]],
+          });
+          return;
+        }
+        this.app.fail(caught, { choose_another_package: this.choose });
+      });
+    } finally {
+      this.#asking = false;
+    }
+  };
+
+  compare = async (): Promise<void> => {
+    const back: Settled = { at: "preview" };
+    this.#set({ step: { at: "busy", work: "merge.open", back } });
+    try {
+      const params = { package: this.state.value.opened!.preview.package };
+      this.#asking = true;
+      const merge = await this.app.client.act({ name: "merge.open", params });
+      this.#set({ step: { at: "merge", merge }, picks: NO_PICKS });
+    } catch (caught) {
+      this.#set({ step: back });
+      this.app.fail(caught, { retry: this.compare });
+    } finally {
+      this.#asking = false;
+    }
+  };
+
+  apply = async (merge: MergePreview): Promise<void> => {
+    const { choices, others } = this.state.value.picks;
+    const back: Settled = { at: "merge", merge };
+    this.#set({ step: { at: "busy", work: "collect", back } });
+    this.#asking = true;
+    try {
+      // 合并会动到的书，打开着的页面要放掉。
+      const books: BookId[] = [];
+      let after: Cursor | null = null;
+      do {
+        const params: { package: PackageId; after: Cursor | null } = {
+          package: merge.package,
+          after,
+        };
+        const read = await this.app.client.read({
+          name: "merge.books",
+          params,
+        });
+        for (const one of read!.value.items) {
+          if (["updated", "removed", "conflicts"].includes(one.result.result)) {
+            books.push(one.book.id);
+          }
+        }
+        after = read!.value.next;
+      } while (after);
+      if (!this.#letGo(books)) {
+        this.#set({ step: back });
+        return;
+      }
+      this.#set({ step: { at: "busy", work: "merge.apply", back, books } });
+      const params = {
+        package: merge.package,
+        choices: Object.entries(choices).map(([record, take]) => ({
+          record,
+          take,
+        })),
+        others,
+      };
+      const report = await this.app.client.act({ name: "merge.apply", params });
+      this.#done(books, report.restarting);
+      this.#set({ step: { at: "merged", report } });
+    } catch (caught) {
+      // 书库在比较以后又改过：重新比一遍。
+      this.#failed("merge.apply", back, toFailure(caught).error, () =>
+        this.app.fail(caught, { refresh_compare: this.compare }),
+      );
+    } finally {
+      this.#asking = false;
+    }
+  };
+
+  /** 换过库了：手里读过的重新核对，打开着的页放掉。 */
+  #done(books: BookId[], restarting: boolean): void {
+    this.app.swapped(restarting);
+    for (const id of books) this.app.release(id);
+    this.app.cache.missed();
+  }
+
+  /** 没做成。库可能已经关掉，服务马上重启，话要留得住。 */
+  #failed(
+    work: "backup.restore" | "merge.apply",
+    back: Settled,
+    error: ServiceError,
+    tell: () => void,
+  ): void {
+    this.app.cache.changed("catalog");
+    if (error.code === "OUTCOME_UNKNOWN") {
+      this.#set({ step: { at: "lost", work } });
+      return;
+    }
+    this.app.swapped(false);
+    this.#set({ step: back });
+    tell();
+    this.app.stick();
+  }
+
+  /** 把这些书打开着的页面放掉。有一本还有没存好的文字，就说出来，什么都不做。 */
+  #letGo(books: BookId[]): boolean {
+    const { app } = this;
+    const unsaved = books.find((id) => app.session(id)?.unsaved);
+    if (unsaved) {
+      const { title } = app.session(unsaved)!.book.value.info;
+      app.notice.set({
+        text: `《${title}》还有没存好的文字，现在什么都没有动。先打开它，等存好了再来。`,
+        buttons: [["知道了", () => app.notice.set(undefined)]],
+      });
+      return false;
+    }
+    for (const id of books) app.release(id);
+    return true;
+  }
+
+  #close(): void {
+    const { opened } = this.state.value;
+    if (!opened) return;
+    // 关不关得掉都不碍事：服务下次启动会清掉。
+    void this.app.client
+      .act({
+        name: "backup.close",
+        params: { package: opened.preview.package },
+      })
+      .catch(() => {});
+  }
+
+  /** 回话没有人收的那一步，从长操作里接。`synced` 是刚问过服务有哪些。 */
+  #follow(all: Shown[], synced: boolean): void {
+    const { step } = this.state.value;
+    if (this.#asking) return;
+    // 做成了但细处当时没收到的，后来收到了补上。
+    const bare =
+      (step.at === "restored" && !step.result) ||
+      (step.at === "merged" && !step.report);
+    if (step.at !== "busy" && !bare) return;
+    const work =
+      step.at === "busy"
+        ? step.work
+        : step.at === "restored"
+          ? "backup.restore"
+          : "merge.apply";
+    const found = all.findLast(({ operation }) => operation.kind.name === work);
+    if (!found) {
+      // 从服务里不见了：服务换过一个，或者根本没有发出去。
+      if (step.at === "busy" && synced) this.#vanished(step);
+      return;
+    }
+    const { status } = found.operation;
+    if (status.state !== "ended") return;
+    const value =
+      found.result && "value" in found.result ? found.result.value : undefined;
+    const { end } = status;
+    if (step.at !== "busy") {
+      if (!value) return;
+      if (step.at === "restored") {
+        this.#set({ step: { ...step, result: value as RestoredBackup } });
+      } else
+        this.#set({ step: { at: "merged", report: value as MergeReport } });
+      return;
+    }
+    if (end.result !== "succeeded") {
+      this.#set({ step: step.back });
+      if (end.result === "failed") {
+        this.app.swapped(false);
+        this.app.fail(new ServiceFailure(end.error));
+        this.app.stick();
+      }
+      return;
+    }
+    if (work === "backup.restore") {
+      const result = value as RestoredBackup | undefined;
+      this.#done(step.books ?? [], result?.restarting ?? false);
+      const only = !!step.only;
+      this.#set({
+        step: { at: "restored", ...(result && { result }), only },
+      });
+    } else if (work === "merge.apply") {
+      const report = value as MergeReport | undefined;
+      this.#done(step.books ?? [], report?.restarting ?? false);
+      this.#set({ step: { at: "merged", ...(report && { report }) } });
+    } else if (!value) {
+      return;
+    } else if (work === "backup.open") {
+      const preview = value as BackupPreview;
+      const opened = { path: step.path ?? "", preview };
+      this.#set({ step: { at: "preview" }, opened });
+    } else {
+      const merge = value as MergePreview;
+      this.#set({ step: { at: "merge", merge }, picks: NO_PICKS });
+    }
+  }
+
+  #vanished(step: Busy): void {
+    const { work, back } = step;
+    if (work === "backup.restore" || work === "merge.apply") {
+      this.#set({ step: { at: "lost", work } });
+    } else this.#set({ step: back });
+  }
+
+  #set(change: Partial<PackageState>): void {
+    const next = { ...this.state.value, ...change };
+    try {
+      sessionStorage.setItem(KEPT, JSON.stringify(next));
+    } catch {
+      // 记不下就只在页面里留着。
+    }
+    this.state.set(next);
+  }
+}
+
+const sessions = new WeakMap<App, PackageSession>();
+
+export function packageSession(app: App): PackageSession {
+  let session = sessions.get(app);
+  if (!session) sessions.set(app, (session = new PackageSession(app)));
+  return session;
+}

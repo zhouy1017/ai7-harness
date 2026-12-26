@@ -13,6 +13,8 @@ import { Find } from "./find";
 import "./library.css";
 import { booksOp, Pages, type Query } from "./list";
 import { Package } from "./package";
+import { packageSession } from "./session";
+import { Unlisted } from "./unlisted";
 import { STAGES, when } from "./words";
 
 type View =
@@ -35,6 +37,10 @@ const ALL: Query = {
 export function LibraryPage() {
   const app = useApp();
   const [view, setView] = useState<View>(() => {
+    // 恢复、合并做到一半或者刚做完，回到那里。
+    if (packageSession(app).state.value.step.at !== "choose") {
+      return { at: "package" };
+    }
     const book = sessionStorage.getItem(INTO) as BookId | null;
     return book ? { at: "import", book } : { at: "list" };
   });
@@ -63,6 +69,7 @@ export function LibraryPage() {
       {view.at === "package" && <Package onBack={back} />}
       {view.at === "list" && (
         <>
+          <Unlisted />
           <p>
             <button
               type="button"

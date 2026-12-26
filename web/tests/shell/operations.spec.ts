@@ -122,8 +122,10 @@ test("没等到回话的事，刷新以后从状态里知道结果", async ({ pa
   await expect(corner(page)).toContainText("备份已经写好。");
 });
 
-test("有人等着回话的，由那一页说，角落里不再说一遍", async ({ page }) => {
+test("有人等着回话、编辑又在那一页的，角落里不再说一遍", async ({ page }) => {
   await open(page);
+  await page.evaluate(() => window.fake.on("legacy.find", () => null as never));
+  await button(page, "设置").click();
   await page.evaluate(() => {
     window.fake.operation("a", { kind: { name: "backup.write" } });
     window.fake.operation("a", {
@@ -131,5 +133,57 @@ test("有人等着回话的，由那一页说，角落里不再说一遍", async
     });
   });
   await page.waitForTimeout(200);
+  await expect(corner(page).locator("section")).toHaveCount(0);
+});
+
+const finish = (page: Page, name: string, value: unknown) =>
+  page.evaluate(
+    ([name, value]) => {
+      window.fake.operation("a", { kind: { name: name as never } });
+      window.fake.operation(
+        "a",
+        { status: { state: "ended", end: { result: "succeeded" } } },
+        value === null ? null : ({ name, value } as never),
+      );
+    },
+    [name, value] as const,
+  );
+
+test("编辑不在设置页时，备份和旧版导入做完角上说一句", async ({ page }) => {
+  await open(page);
+  await finish(page, "backup.write", {
+    result: "written",
+    books: 2,
+    missing: [],
+  });
+  await expect(corner(page)).toContainText("备份已经写好。");
+  await button(page, "知道了").click();
+  await page.evaluate(() => {
+    window.fake.operation("b", { kind: { name: "legacy.import" } });
+    window.fake.operation("b", {
+      status: { state: "ended", end: { result: "succeeded" } },
+    });
+  });
+  await expect(corner(page)).toContainText("旧版的内容已经导进来了。");
+});
+
+test("备份因为有书坏了没写的，不说成写好了", async ({ page }) => {
+  await open(page);
+  await finish(page, "backup.write", { result: "damaged", missing: [] });
+  await expect(corner(page)).toContainText("备份还没有写");
+  await expect(corner(page)).not.toContainText("备份已经写好");
+});
+
+test("在设置页看过结果的，离开以后不再说", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => window.fake.on("legacy.find", () => null as never));
+  await button(page, "设置").click();
+  await finish(page, "backup.write", {
+    result: "written",
+    books: 2,
+    missing: [],
+  });
+  await page.waitForTimeout(100);
+  await button(page, "书库").click();
   await expect(corner(page).locator("section")).toHaveCount(0);
 });

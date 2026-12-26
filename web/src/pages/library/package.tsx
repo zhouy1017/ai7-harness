@@ -1,19 +1,14 @@
 // 从备份恢复，和把一份备份合并进来。先打开备份包看清楚，编辑点了才动现在的书库。
 
-import { useState } from "preact/hooks";
 import type { BackupPreview } from "../../generated/BackupPreview";
 import type { BackupScope } from "../../generated/BackupScope";
-import type { BookId } from "../../generated/BookId";
-import type { Cursor } from "../../generated/Cursor";
 import type { MergePreview } from "../../generated/MergePreview";
 import type { MergeReport } from "../../generated/MergeReport";
 import type { MergeSide } from "../../generated/MergeSide";
-import type { PackageId } from "../../generated/PackageId";
-import type { RestoredBackup } from "../../generated/RestoredBackup";
 import { useApp } from "../../shell/context";
-import { ServiceFailure } from "../../transport/frame";
-import { randomId } from "../../transport/id";
+import { useStore } from "../../shell/store";
 import { Pages } from "./list";
+import { packageSession, type Picks, type Step } from "./session";
 import {
   HERE,
   keptLine,
@@ -24,223 +19,66 @@ import {
   when,
 } from "./words";
 
-type Step =
-  | { at: "choose" }
-  | { at: "busy"; words: string }
-  | { at: "preview" }
-  /** 恢复以前再问一遍。 */
-  | { at: "confirm"; scope: BackupScope; title?: string }
-  | { at: "merge"; merge: MergePreview }
-  /** `only` 是换下来的只有这一本书，不是整个书库。 */
-  | { at: "restored"; result: RestoredBackup; only: boolean }
-  | { at: "merged"; report: MergeReport };
+const BUSY: Record<Extract<Step, { at: "busy" }>["work"], string> = {
+  "backup.open": "正在打开备份包，先核对一遍…",
+  "backup.restore": "正在从备份恢复，请不要关掉软件…",
+  "merge.open": "正在比较两边…",
+  collect: "正在合并，请不要关掉软件…",
+  "merge.apply": "正在合并，请不要关掉软件…",
+};
 
-interface Picks {
-  choices: Record<string, MergeSide>;
-  /** 没有逐条选的用哪边。 */
-  others: MergeSide | null;
-}
-
-const NO_PICKS: Picks = { choices: {}, others: null };
-
-export function Package({ onBack }: { onBack: () => void }) {
+/** `restoreOnly` 是总库坏了时的样子：只能恢复，没有书库可回。 */
+export function Package({
+  onBack,
+  restoreOnly = false,
+}: {
+  onBack?: () => void;
+  restoreOnly?: boolean;
+}) {
   const app = useApp();
-  const [opened, setOpened] = useState<{
-    path: string;
-    preview: BackupPreview;
-  }>();
-  const [step, setStep] = useState<Step>({ at: "choose" });
-  /** 合并时选过的。放在这里，没合成回来还在。 */
-  const [picks, setPicks] = useState<Picks>(NO_PICKS);
-
-  const close = (id: PackageId): void => {
-    // 关不关得掉都不碍事：服务下次启动会清掉。
-    void app.client
-      .act({ name: "backup.close", params: { package: id } })
-      .catch(() => {});
-  };
-
+  const session = packageSession(app);
+  const { step, opened, picks } = useStore(session.state);
   const leave = (): void => {
-    if (opened) close(opened.preview.package);
-    setOpened(undefined);
-    setStep({ at: "choose" });
-    onBack();
-  };
-
-  const choose = async (): Promise<void> => {
-    try {
-      const picked = await app.host.pickFile("package");
-      if (!picked) return;
-      if (opened) close(opened.preview.package);
-      setOpened(undefined);
-      setStep({ at: "busy", words: "正在打开备份包，先核对一遍…" });
-      const params = {
-        package: randomId<PackageId>(),
-        file: picked.token,
-      };
-      const preview = await app.client.act({ name: "backup.open", params });
-      setOpened({ path: picked.path, preview });
-      setStep({ at: "preview" });
-    } catch (caught) {
-      setStep({ at: "choose" });
-      app.fail(caught, {
-        choose_another_package: choose,
-        choose_another_file: choose,
-      });
-    }
-  };
-
-  /** 把这些书打开着的页面放掉。有一本还有没存好的文字，就说出来，什么都不做。 */
-  const letGo = (books: BookId[]): boolean => {
-    const unsaved = books.find((id) => app.session(id)?.unsaved);
-    if (unsaved) {
-      const { title } = app.session(unsaved)!.book.value.info;
-      app.notice.set({
-        text: `《${title}》还有没存好的文字，现在什么都没有动。先打开它，等存好了再来。`,
-        buttons: [["知道了", () => app.notice.set(undefined)]],
-      });
-      return false;
-    }
-    for (const id of books) app.release(id);
-    return true;
-  };
-
-  const restore = async (scope: BackupScope): Promise<void> => {
-    const { preview } = opened!;
-    const books =
-      scope.kind === "book"
-        ? [scope.book]
-        : [
-            ...preview.books.map(({ book }) => book.id),
-            ...preview.only_here.map(({ id }) => id),
-          ];
-    if (!letGo(books)) return;
-    setStep({ at: "busy", words: "正在从备份恢复，请不要关掉软件…" });
-    try {
-      const params = { package: preview.package, scope };
-      const result = await app.client.act({ name: "backup.restore", params });
-      for (const id of books) app.release(id);
-      app.cache.changed("catalog");
-      // 现在的书库里没有的书，要整个书库一起换，换下来的就是整个书库。
-      const only =
-        scope.kind === "book" &&
-        preview.books.some(
-          ({ book, here }) => book.id === scope.book && here !== "absent",
-        );
-      setStep({ at: "restored", result, only });
-    } catch (caught) {
-      app.cache.changed("catalog");
-      setStep({ at: "preview" });
-      const one = preview.books.find(
-        ({ book, here }) =>
-          scope.kind === "book" &&
-          book.id === scope.book &&
-          here === "unreadable",
-      );
-      // 列着的、读不出来的书换得成。换不成又说读不出来的，是没有列着的那一种。
-      if (
-        one &&
-        caught instanceof ServiceFailure &&
-        caught.error.code === "STORAGE_FAILED" &&
-        caught.error.reason.kind === "unreadable"
-      ) {
-        app.notice.set({
-          text: `《${one.book.title}》没有恢复，什么都没有动。它的文件还在，书库里却没有列着，里面可能有备份以后写的字，所以没有换掉它。先把那个文件挪到别处收好，再来恢复这一本。`,
-          buttons: [["知道了", () => app.notice.set(undefined)]],
-        });
-        return;
-      }
-      app.fail(caught, { choose_another_package: choose });
-    }
-  };
-
-  const compare = async (): Promise<void> => {
-    setStep({ at: "busy", words: "正在比较两边…" });
-    try {
-      const params = { package: opened!.preview.package };
-      const merge = await app.client.act({ name: "merge.open", params });
-      setPicks(NO_PICKS);
-      setStep({ at: "merge", merge });
-    } catch (caught) {
-      setStep({ at: "preview" });
-      app.fail(caught, { retry: compare });
-    }
-  };
-
-  const apply = async (merge: MergePreview): Promise<void> => {
-    const { choices, others } = picks;
-    setStep({ at: "busy", words: "正在合并，请不要关掉软件…" });
-    try {
-      // 合并会动到的书，打开着的页面要放掉。
-      const books: BookId[] = [];
-      let after: Cursor | null = null;
-      do {
-        const params: { package: PackageId; after: Cursor | null } = {
-          package: merge.package,
-          after,
-        };
-        const read = await app.client.read({ name: "merge.books", params });
-        for (const one of read!.value.items) {
-          if (["updated", "removed", "conflicts"].includes(one.result.result)) {
-            books.push(one.book.id);
-          }
-        }
-        after = read!.value.next;
-      } while (after);
-      if (!letGo(books)) {
-        setStep({ at: "merge", merge });
-        return;
-      }
-      const params = {
-        package: merge.package,
-        choices: Object.entries(choices).map(([record, take]) => ({
-          record,
-          take,
-        })),
-        others,
-      };
-      const report = await app.client.act({ name: "merge.apply", params });
-      for (const id of books) app.release(id);
-      app.cache.changed("catalog");
-      setStep({ at: "merged", report });
-    } catch (caught) {
-      app.cache.changed("catalog");
-      setStep({ at: "merge", merge });
-      // 书库在比较以后又改过：重新比一遍。
-      app.fail(caught, { refresh_compare: compare });
-    }
+    session.leave();
+    onBack?.();
   };
 
   return (
     <>
-      <button type="button" disabled={step.at === "busy"} onClick={leave}>
-        返回书库
-      </button>
-      <h2>从备份恢复或合并</h2>
+      {onBack && (
+        <button type="button" disabled={step.at === "busy"} onClick={leave}>
+          返回书库
+        </button>
+      )}
+      <h2>{restoreOnly ? "从备份恢复" : "从备份恢复或合并"}</h2>
       {step.at === "choose" && (
         <>
           <p>
             选一份备份包，先看看里面有什么、和现在差在哪里。选完以后，现在的书库还不会变。
           </p>
-          <button type="button" class="primary" onClick={() => void choose()}>
-            选择备份包
+          <button
+            type="button"
+            class="primary"
+            onClick={() => void session.choose()}
+          >
+            {restoreOnly ? "从备份恢复" : "选择备份包"}
           </button>
         </>
       )}
-      {step.at === "busy" && <p role="status">{step.words}</p>}
+      {step.at === "busy" && <p role="status">{BUSY[step.work]}</p>}
       {step.at === "preview" && opened && (
         <Contents
           path={opened.path}
           preview={opened.preview}
           onRestore={(scope, title) =>
-            setStep({
+            session.to({
               at: "confirm",
               scope,
               ...(title === undefined ? {} : { title }),
             })
           }
-          onMerge={() => void compare()}
-          onChoose={() => void choose()}
+          onMerge={() => void session.compare()}
+          onChoose={() => void session.choose()}
         />
       )}
       {step.at === "confirm" && opened && (
@@ -248,8 +86,8 @@ export function Package({ onBack }: { onBack: () => void }) {
           preview={opened.preview}
           scope={step.scope}
           title={step.title}
-          onYes={() => void restore(step.scope)}
-          onNo={() => setStep({ at: "preview" })}
+          onYes={() => void session.restore(step.scope)}
+          onNo={() => session.to({ at: "preview" })}
         />
       )}
       {step.at === "merge" && (
@@ -257,32 +95,61 @@ export function Package({ onBack }: { onBack: () => void }) {
           key={step.merge.package}
           merge={step.merge}
           picks={picks}
-          onPicks={setPicks}
-          onApply={() => void apply(step.merge)}
-          onCancel={() => setStep({ at: "preview" })}
+          onPicks={(change) => session.pick(change)}
+          onApply={() => void session.apply(step.merge)}
+          onCancel={() => session.to({ at: "preview" })}
         />
       )}
       {step.at === "restored" && (
         <>
-          <p>恢复好了，{step.result.books} 本书。</p>
-          <p class="ai7-path">
-            {keptLine(step.result.replaced, step.only ? "这一本书" : "书库")}
-          </p>
+          {step.result ? (
+            <>
+              <p>恢复好了，{step.result.books} 本书。</p>
+              <p class="ai7-path">
+                {keptLine(
+                  step.result.replaced,
+                  step.only ? "这一本书" : "书库",
+                )}
+              </p>
+            </>
+          ) : (
+            <p>恢复好了。换下来的那一份另存着。</p>
+          )}
           {step.only && (
             <p>
               以后再和别的电脑合并，那边比这份备份新的改动可能又会合进来。合并以前的比较里看得到，不想要就先别合。
             </p>
           )}
-          {step.result.restarting && <Restarting />}
+          {step.result?.restarting && <Restarting />}
         </>
       )}
-      {step.at === "merged" && <Report report={step.report} />}
+      {step.at === "merged" &&
+        (step.report ? (
+          <Report report={step.report} />
+        ) : (
+          <p>合并好了。{NO_UNDO}</p>
+        ))}
+      {step.at === "lost" && (
+        <p class="ai7-attention">
+          和后台服务的连接断过，还不知道
+          {step.work === "backup.restore" ? "恢复" : "合并"}
+          做完没有。请回到书库看看里面的书是不是想要的样子，没做成就再来一次。
+        </p>
+      )}
     </>
   );
 }
 
 function Restarting() {
-  return <p>书库换过了，软件要重新接上后台，稍等一下再接着做。</p>;
+  const { link } = useApp();
+  const ready = useStore(link).state === "ready";
+  return (
+    <p>
+      {ready
+        ? "书库换过了，软件要重新接上后台，稍等一下再接着做。"
+        : "书库换过了，正在重新打开…"}
+    </p>
+  );
 }
 
 function Contents({

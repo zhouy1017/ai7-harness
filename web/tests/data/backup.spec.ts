@@ -134,22 +134,11 @@ test("有书坏了：列出是哪几本，先停下，或者备份其余的", as
 
 test("中途断了不说写没写成，让编辑核对那个文件", async ({ page }) => {
   await open(page);
-  await page.evaluate(() => {
-    window.fake.hold("backup.write");
-    window.fake.on("backup.write", () => {
-      throw window.failure(
-        { code: "OUTCOME_UNKNOWN", reason: { kind: "unanswered" } },
-        { next: "check_status" },
-      );
-    });
-  });
+  await page.evaluate(() => window.fake.hold("backup.write"));
   await button(page, "写备份").click();
   await arrived(page, "backup.write");
   await run(page, {});
-  await page.evaluate(() => {
-    window.fake.release("backup.write");
-    window.fake.disconnect();
-  });
+  await page.evaluate(() => window.fake.disconnect());
   await expect(backup(page)).toContainText("还不知道备份写好了没有");
   await expect(backup(page)).toContainText(TO);
   await expect(backup(page)).not.toContainText("什么都没有改动");

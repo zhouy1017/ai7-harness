@@ -3,13 +3,12 @@ import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
 
 /**
- * 书名旁边：点开就是稿件页右栏里的“稿次与版本”，存版、看旧版都在那里。
- *
- * 不写现在是第几稿：书目里没有这个数，为它打开每本书都要多问服务一句。
+ * 书名旁边写着现在是第几稿，点开是稿件页右栏里的“稿次与版本”，存版、看旧版都在那里。
+ * 稿次用书目里带的，不为它多问服务。
  */
 export function VersionsEntry({ session }: { session: Session }) {
   const app = useApp();
-  const { id } = useStore(session.book);
+  const { id, round } = useStore(session.book);
   return (
     <button
       type="button"
@@ -20,7 +19,7 @@ export function VersionsEntry({ session }: { session: Session }) {
         session.side.set("versions");
       }}
     >
-      版本
+      {round ? `第 ${round} 稿 · 版本` : "版本"}
     </button>
   );
 }

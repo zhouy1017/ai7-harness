@@ -1,6 +1,7 @@
 import type { BookId } from "../generated/BookId";
 import type { BookSummary } from "../generated/BookSummary";
 import type { ImportId } from "../generated/ImportId";
+import { packageSession } from "../pages/library/session";
 import { LocalDrafts } from "../pages/manuscript/localDrafts";
 import { Session } from "../pages/manuscript/session";
 import { type Link, ServiceClient } from "../transport/client";
@@ -23,6 +24,8 @@ import { Store } from "./store";
 
 /** 要关窗口时，最多等保存多久。要比壳的 `close_grace` 短，页面才来得及答复。 */
 const CLOSE_WAIT_MS = 3000;
+/** 恢复、合并结束后这么久以内断开的，是换库重启。 */
+const SWAP_MS = 5000;
 /** 断开这么久还没接上，才弹出来说。平常一下就接上了，不去打扰。 */
 const OUTAGE_MS = 1500;
 /**
@@ -63,6 +66,14 @@ export class App {
   /** 后台服务断开了、停下了：出了什么事，哪些没保存，怎么办。只有这一处说（FR-MS-060）。 */
   readonly outage = new Store<Notice | undefined>(undefined);
   #outageSoon: ReturnType<typeof setTimeout> | undefined;
+  /** 因为换了库，服务正在重启。不当成出错说。 */
+  readonly reopening = new Store(false);
+  #swappedAt = -Infinity;
+  #willRestart = false;
+  /** 重新接上以后也不收走的提示。 */
+  #sticky: Notice | undefined;
+  /** 进过只能恢复的画面，好了以后到书库看结果。 */
+  #restoreOnly = false;
   /** 留着的书，刚看过的在最后。 */
   readonly #sessions = new Map<BookId, Session>();
   /** 换过服务进程，作废了，字存好就放掉的。先回到那本书的，已经整份核对过，就接着用。 */
@@ -118,7 +129,18 @@ export class App {
       onDropped: (dropped) => this.#takeDropped(dropped),
     });
     this.cache = new Cache(this.client);
-    this.operations = new Operations(this.client);
+    this.operations = new Operations(this.client, () => this.swapped(false));
+  }
+
+  /** 一次恢复或合并结束了。`restarting` 是服务说了马上重启。 */
+  swapped(restarting: boolean): void {
+    this.#swappedAt = performance.now();
+    this.#willRestart ||= restarting;
+  }
+
+  /** 眼前这条提示，服务重启以后还要看得到。 */
+  stick(): void {
+    this.#sticky = this.notice.value;
   }
 
   /** 到这一页。记下离开的那一页滚到哪里，回来时还在原处。 */
@@ -236,9 +258,19 @@ export class App {
   }
 
   #onLink(link: Link): void {
+    if (link.state === "interrupted") {
+      if (this.#willRestart || performance.now() - this.#swappedAt < SWAP_MS) {
+        this.reopening.set(true);
+      }
+    } else if (link.state !== "connecting") {
+      if (this.reopening.value) this.#willRestart = false;
+      this.reopening.set(false);
+    }
     this.link.set(link);
     if (link.state === "ready") {
-      if (!this.#leaving) this.notice.set(undefined);
+      if (!this.#leaving && this.notice.value !== this.#sticky) {
+        this.notice.set(undefined);
+      }
       if (this.#connected) {
         this.cache.restarted();
         this.operations.restarted();
@@ -247,7 +279,7 @@ export class App {
         if (this.current) this.#voided.delete(this.current);
         this.makeRoom();
       }
-      void this.operations.sync(!this.#connected);
+      void this.#lookAtData(!this.#connected);
       this.#connected = true;
       if (!this.route.value) void this.#openLast();
     }
@@ -259,6 +291,14 @@ export class App {
     else this.outage.set(undefined);
   }
 
+  /** 读一遍状态。服务还在打开数据的，等它能读了再看一次。 */
+  async #lookAtData(first: boolean): Promise<void> {
+    await this.operations.sync(first);
+    if (this.operations.system.value?.data !== "preparing") return;
+    await this.client.read(RECENT_BOOKS).catch(() => {});
+    await this.operations.sync();
+  }
+
   #tellOutage(): void {
     const link = this.link.value;
     const stopped = link.state === "stopped" && errorText(link.error);
@@ -267,10 +307,15 @@ export class App {
       action: "一般等一会儿就好，不放心就先另存。",
     };
     const left = this.#left;
+    const reopening = this.reopening.value;
+    // 换库重启，没有没存的字就用不着另说。
+    if (reopening && left.length === 0) return this.outage.set(undefined);
     const { current } = this;
     const saving = left.length > 0 || !current?.editor ? left : [current];
     this.outage.set({
-      text: `${what}稿件照样能看、能改，窗口也能关。${tellOf(left)}${action}`,
+      text: reopening
+        ? `正在重新打开。${tellOf(left)}`
+        : `${what}稿件照样能看、能改，窗口也能关。${tellOf(left)}${action}`,
       buttons: saving.map((session) => [
         saving.length > 1
           ? `把《${session.book.value.info.title}》的文字另存成文件`
@@ -298,18 +343,33 @@ export class App {
       const books = await this.client.read(RECENT_BOOKS);
       const last = books?.value.items[0];
       if (this.route.value) return;
-      if (last) this.open(last);
+      // 从只能恢复的画面过来的，先到书库看结果；页面刷新时恢复、合并还没完的，回那里接着看。
+      const swapping = packageSession(this).state.value.step.at === "busy";
+      if (this.#restoreOnly || swapping) this.go({ page: "library" });
+      else if (last) this.open(last);
       else this.go({ page: "library" });
     } catch (caught) {
       // 断开时没读成的，重新连上以后会再读。
       if (this.link.value.state === "ready") {
+        await this.operations.sync();
+        // 总库坏了：外框换成只能恢复的画面，不在这里说。
+        if (this.operations.system.value?.data === "restore_only") {
+          this.#restoreOnly = true;
+          return;
+        }
         const { error } = toFailure(caught);
         const { text } = errorNotice(error, {});
         const again = (): void => {
           this.notice.set(undefined);
           void this.#openLast();
         };
-        this.notice.set({ text, buttons: [["再试一次", again]] });
+        // 被别的程序占着的，再读也是一样，要关掉它重开。
+        const held =
+          error.code === "STORAGE_FAILED" && error.reason.kind === "in_use";
+        this.notice.set({
+          text,
+          buttons: held ? [] : [["再试一次", again]],
+        });
       }
     } finally {
       this.#opening = false;
