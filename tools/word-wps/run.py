@@ -87,12 +87,52 @@ def without_part(source: Path, target: Path, part: str) -> None:
                 after.writestr(name, before.read(name))
 
 
+def drive_without_office(temp: Path) -> str:
+    """用 powershell -File 真跑 drive.ps1 的一份拷贝，叫起 Office 的那一句换成报错，查它找不找得到出稿。"""
+    script = (HERE / "drive.ps1").read_bytes()
+    # Windows 自带的 PowerShell 没有这个标记就按本地编码读，中文会乱。
+    assert script.startswith(b"\xef\xbb\xbf"), "drive.ps1 要带 UTF-8 标记"
+    shell = shutil.which("powershell") or shutil.which("pwsh")
+    if not shell:
+        return "（这台机器没有 PowerShell，drive.ps1 没查）"
+    text = script.decode("utf-8-sig")
+    launch = "New-Object -ComObject $id"
+    assert text.count(launch) == 1, "drive.ps1 叫起 Office 的写法变了，先改这里的替换"
+    stub = text.replace(launch, "throw 'self-test'")
+    assert "-ComObject" not in stub, "拷贝里还能叫起 Office，不能跑"
+    said = ""
+    for name, sent, switches, expected in (
+        ("有稿", SENT, ("-TestMachine",), "叫不起"),
+        ("没稿", (), ("-TestMachine",), "没有出稿"),
+        ("没确认", SENT, (), "只在测试机上跑"),
+    ):
+        folder = temp / name
+        folder.mkdir()
+        (folder / "drive.ps1").write_text(stub, encoding="utf-8-sig")
+        for stem in sent:
+            (folder / f"{stem}.docx").write_bytes(b"x")
+        done = subprocess.run(
+            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "drive.ps1", *switches, "-App", "word"],
+            cwd=folder, capture_output=True, encoding="utf-8", errors="replace",
+        )
+        assert done.returncode == 1 and expected in done.stdout, f"drive.ps1（{name}）说的是：{done.stdout}{done.stderr}"
+        said += done.stdout
+    return said
+
+
 def self_test(program: Path) -> str:
+    # 测试机上没有这两个变量：出稿、核对、拷过去的程序都得照样能跑。
+    for name in ("AI7_TASK_ID", "AI7_DATA_DIR"):
+        os.environ.pop(name, None)
     with tempfile.TemporaryDirectory() as temp:
         out = Path(temp) / "出稿"
         said = make(program, out)
         for name in ("zini.docx", "yangshu.docx", "drive.ps1", "steps.md", program.name):
             assert (out / name).is_file(), name
+
+        probed = run(out / program.name, "probe", "zini.docx", cwd=out)
+        assert "| 段 |" in probed, probed
+        said += probed + drive_without_office(Path(temp))
 
         nothing = check(program, out)
         assert "未测" in nothing and "zini.word.open.docx" in nothing, nothing
@@ -119,12 +159,9 @@ def self_test(program: Path) -> str:
         for secret in (temp, temp.replace("\\", "/"), str(ROOT), getpass.getuser()):
             assert secret not in said, "输出里带了本机路径或用户名"
 
-    script = (HERE / "drive.ps1").read_bytes()
-    # Windows 自带的 PowerShell 没有这个标记就按本地编码读，中文会乱。
-    assert script.startswith(b"\xef\xbb\xbf"), "drive.ps1 要带 UTF-8 标记"
     shell = shutil.which("powershell") or shutil.which("pwsh")
     if not shell:
-        return "self-test 通过（这台机器没有 PowerShell，drive.ps1 的语法没查）"
+        return "self-test 通过（这台机器没有 PowerShell，drive.ps1 没查）"
     # 只读进来查语法，不运行。
     parse = ("$e=$null; $null=[System.Management.Automation.Language.Parser]::ParseFile($env:AI7_SCRIPT,[ref]$null,[ref]$e); "
              "$e.Count")

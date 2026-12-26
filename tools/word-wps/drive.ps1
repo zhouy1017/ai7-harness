@@ -9,7 +9,7 @@
 # 写出来的话里不带路径和用户名。
 param(
     [Parameter(Mandatory = $true)][ValidateSet('word', 'wps')][string]$App,
-    [string]$Folder = $PSScriptRoot,
+    [string]$Folder,
     [string]$File,
     [string]$To,
     [switch]$TestMachine
@@ -85,6 +85,15 @@ function Invoke-Round($office, [string]$source, [string]$target, [bool]$edit) {
 try {
     if (-not $TestMachine) { throw '这个脚本只在测试机上跑，确认在测试机上再加 -TestMachine。' }
     if ($File -and -not $To) { throw '带 -File 时要同时给 -To。' }
+    # 先把目录算好、出稿看到了，再叫起 Office。
+    if (-not $File) {
+        # 不能写成参数的默认值：Windows 自带的 PowerShell 用 -File 跑时，那里的 $PSScriptRoot 是空的。
+        if (-not $Folder) { $Folder = $PSScriptRoot }
+        $here = (Resolve-Path -LiteralPath $Folder).Path
+        foreach ($stem in @('zini', 'yangshu')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $here "$stem.docx"))) { throw "这个目录里没有出稿 $stem.docx。" }
+        }
+    }
     $office = Start-Office
     try {
         $build = ''
@@ -97,7 +106,6 @@ try {
             if ($target -ieq $source) { throw '-To 不能是原件所在的地方。' }
             Invoke-Round $office $source $target $false
         } else {
-            $here = (Resolve-Path -LiteralPath $Folder).Path
             $returned = Join-Path $here 'returned'
             $null = New-Item -ItemType Directory -Force $returned
             foreach ($stem in @('zini', 'yangshu')) {

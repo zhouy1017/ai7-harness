@@ -13,7 +13,7 @@ use std::{
     fmt::Write as _,
     fs,
     io::{Cursor, Read, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -605,6 +605,52 @@ struct Comment {
     end: bool,
     reference: bool,
     anchored: String,
+    /// 圈着的字在正文里、插入里还是删除里，按先后。
+    inside: Vec<&'static str>,
+    /// 起、止、引用三处在哪儿。
+    at: [Option<Place>; 3],
+}
+
+/// 一处东西在哪儿。整篇的字连成一串，段与段之间是“¶”。
+#[derive(Debug, Default, Clone)]
+struct Place {
+    /// 在这串字里从哪儿到哪儿。
+    from: usize,
+    to: usize,
+    paragraph: usize,
+    before: String,
+    after: String,
+}
+
+impl Place {
+    fn new(from: usize) -> Self {
+        Self {
+            from,
+            to: from,
+            ..Default::default()
+        }
+    }
+
+    /// 走完整篇以后，取前后各十来个字。
+    fn settle(&mut self, all: &[char]) {
+        let (from, to) = (self.from.min(all.len()), self.to.min(all.len()));
+        self.paragraph = all[..from].iter().filter(|one| **one == '¶').count();
+        self.before = all[from.saturating_sub(12)..from].iter().collect();
+        self.after = all[to..(to + 12).min(all.len())].iter().collect();
+    }
+
+    /// 前面或后面有一头对得上就是原地：紧挨着的一头改了字、段末打了字，都不算挪了。
+    /// 挪到别处的，两头都对不上。
+    fn near(&self, other: &Place) -> bool {
+        self.before == other.before || self.after == other.after
+    }
+
+    fn say(&self) -> String {
+        let count = self.before.chars().count();
+        let before: String = self.before.chars().skip(count.saturating_sub(8)).collect();
+        let after: String = self.after.chars().take(8).collect();
+        format!("第{}段，前“{before}”后“{after}”", self.paragraph)
+    }
 }
 
 impl Comment {
@@ -639,6 +685,16 @@ struct Revision {
     author: String,
     date: String,
     text: String,
+    at: Place,
+}
+
+/// 插入和移来是一头，删除和移走是另一头。
+fn side(kind: &'static str) -> &'static str {
+    match kind {
+        "插入" | "移来" => "插入里",
+        "删除" | "移走" => "删除里",
+        other => other,
+    }
 }
 
 #[derive(Default)]
@@ -677,14 +733,22 @@ struct Walk {
     within: Option<(&'static str, String, String)>,
     last: Option<usize>,
     paragraph: String,
+    /// 整篇的字，记位置用。
+    all: Vec<char>,
 }
 
 impl Walk {
     fn say(&mut self, words: &str) {
         self.paragraph.push_str(words);
+        let from = self.all.len();
+        self.all.extend(words.chars());
+        let inside = self.within.as_ref().map_or("正文里", |one| side(one.0));
         for one in &mut self.found.comments {
             if self.open.contains(&one.id) {
                 one.anchored.push_str(words);
+                if one.inside.last() != Some(&inside) {
+                    one.inside.push(inside);
+                }
             }
         }
         let Some((kind, author, date)) = &self.within else {
@@ -695,6 +759,7 @@ impl Walk {
             let before = &mut self.found.revisions[at];
             if before.kind == *kind && before.author == *author {
                 before.text.push_str(words);
+                before.at.to = self.all.len();
                 return;
             }
         }
@@ -704,6 +769,10 @@ impl Walk {
             author: author.clone(),
             date: date.clone(),
             text: words.into(),
+            at: Place {
+                to: self.all.len(),
+                ..Place::new(from)
+            },
         });
     }
 
@@ -722,6 +791,7 @@ impl Walk {
             author,
             date,
             text,
+            at: Place::new(self.all.len()),
         });
     }
 
@@ -730,6 +800,8 @@ impl Walk {
             "w:p" => {
                 self.paragraph.clear();
                 self.last = None;
+                self.all.push('¶');
+                let start = self.all.len();
                 el.kids.iter().for_each(|one| self.walk(one));
                 let properties = el.child("w:pPr");
                 let mark = properties.and_then(|one| one.child("w:rPr"));
@@ -746,6 +818,10 @@ impl Walk {
                     self.formal("段落格式", change);
                 }
                 self.last = None;
+                // 空段落不占位置：Word、WPS 常自己添一段、减一段。
+                if self.all.len() == start {
+                    self.all.pop();
+                }
             }
             "w:pPr" => {}
             "w:rPr" => {
@@ -773,22 +849,28 @@ impl Walk {
                 self.say("[图]");
             }
             "w:commentRangeStart" => {
+                let here = Place::new(self.all.len());
                 if let Some(one) = self.comment(el) {
                     one.start = true;
+                    one.at[0] = Some(here);
                     let id = one.id.clone();
                     self.open.insert(id);
                 }
             }
             "w:commentRangeEnd" => {
+                let here = Place::new(self.all.len());
                 if let Some(one) = self.comment(el) {
                     one.end = true;
+                    one.at[1] = Some(here);
                     let id = one.id.clone();
                     self.open.remove(&id);
                 }
             }
             "w:commentReference" => {
+                let here = Place::new(self.all.len());
                 if let Some(one) = self.comment(el) {
                     one.reference = true;
+                    one.at[2] = Some(here);
                 }
             }
             // 同一样东西的两种写法只数一种。
@@ -853,7 +935,12 @@ impl Snapshot {
                 .and_then(|one| one.kids.first())
                 .map(|one| one.text.clone());
         }
-        Ok(walk.found)
+        let Walk { mut found, all, .. } = walk;
+        let comments = found.comments.iter_mut();
+        let places = comments.flat_map(|one| one.at.iter_mut().flatten());
+        let revisions = found.revisions.iter_mut().map(|one| &mut one.at);
+        places.chain(revisions).for_each(|one| one.settle(&all));
+        Ok(found)
     }
 }
 
@@ -891,8 +978,9 @@ impl Row {
 
 struct Report {
     rows: Vec<Row>,
-    new_comments: usize,
-    new_revisions: usize,
+    /// 出稿时没有的批注和修订，各写种类和开头几个字。
+    new_comments: Vec<String>,
+    new_revisions: Vec<String>,
 }
 
 impl Report {
@@ -923,11 +1011,16 @@ impl Report {
                 detail.join("。").replace(['\n', '|'], " ")
             );
         }
-        for (name, count) in [
-            ("多出来的批注", self.new_comments),
-            ("多出来的修订", self.new_revisions),
+        for (name, found) in [
+            ("多出来的批注", &self.new_comments),
+            ("多出来的修订", &self.new_revisions),
         ] {
-            let _ = writeln!(out, "| {file} | {name} | — | — | — | — | {count} |");
+            let mut said = found.len().to_string();
+            if !found.is_empty() {
+                let list = found.join("；").replace(['\n', '|'], " ");
+                let _ = write!(said, "：{list}");
+            }
+            let _ = writeln!(out, "| {file} | {name} | — | — | — | — | {said} |");
         }
         out
     }
@@ -972,6 +1065,42 @@ fn anchor_of(comment: &Comment) -> String {
         mark(comment.reference, "引用"),
         comment.anchored.replace('\n', " ")
     )
+}
+
+/// 标记齐不齐、圈着什么、在不在原处。
+fn same_anchor(one: &Comment, two: &Comment) -> bool {
+    let near = |(one, two): (&Option<Place>, &Option<Place>)| match (one, two) {
+        (Some(one), Some(two)) => one.near(two),
+        (one, two) => one.is_none() && two.is_none(),
+    };
+    anchor_of(one) == anchor_of(two)
+        && one.inside == two.inside
+        && one.at.iter().zip(&two.at).all(near)
+}
+
+/// 变了的锚点写成什么样：圈着什么，在哪儿。
+fn whole_anchor(comment: &Comment) -> String {
+    let place = comment.at.iter().flatten().next();
+    format!(
+        "{}（{}{}）",
+        anchor_of(comment),
+        place.map_or_else(String::new, |one| format!("{}，", one.say())),
+        comment.inside.join("、")
+    )
+}
+
+/// 两段字从不一样的地方往前几个字起各取一截，截短了也看得见差在哪儿。
+fn difference(one: &str, two: &str) -> String {
+    let same = one.chars().zip(two.chars()).take_while(|(a, b)| a == b);
+    let from = same.count().saturating_sub(6);
+    let cut = |text: &str| {
+        let mut rest = text.chars().skip(from);
+        let shown: String = rest.by_ref().take(16).collect();
+        let head = if from > 0 { "…" } else { "" };
+        let tail = if rest.next().is_some() { "…" } else { "" };
+        format!("“{head}{}{tail}”", shown.replace(['\n', '\t', '|'], " "))
+    };
+    format!("{}→{}", cut(one), cut(two))
 }
 
 fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
@@ -1049,7 +1178,16 @@ fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
                 .push(format!("{label} {}→{}", said(one), said(two))),
             None => words.lost.push(format!("{label} {}", said(one))),
         }
-        anchor.one(&label, &anchor_of(one), two.map(anchor_of).as_deref());
+        anchor.total += 1;
+        match two {
+            Some(two) if same_anchor(one, two) => anchor.kept += 1,
+            Some(two) => anchor.changed.push(format!(
+                "{label} {}→{}",
+                whole_anchor(one),
+                whole_anchor(two)
+            )),
+            None => anchor.lost.push(format!("{label} {}", whole_anchor(one))),
+        }
         if let Some(parent) = &one.parent {
             let above = sent
                 .comments
@@ -1068,13 +1206,23 @@ fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
         }
     }
 
+    // 先认原地原样的，再认挪了地方的；字改过的最后按种类、署名和位置认。
     let mut used = vec![false; back.revisions.len()];
     let mut found: Vec<Option<usize>> = vec![None; sent.revisions.len()];
     type Same = fn(&Revision, &Revision) -> bool;
-    let ways: [Same; 3] = [
+    let ways: [Same; 7] = [
+        |one, two| {
+            (one.kind, &one.text, &one.author) == (two.kind, &two.text, &two.author)
+                && one.at.near(&two.at)
+        },
+        |one, two| (one.kind, &one.text) == (two.kind, &two.text) && one.at.near(&two.at),
+        |one, two| one.text == two.text && side(one.kind) == side(two.kind) && one.at.near(&two.at),
         |one, two| (one.kind, &one.text, &one.author) == (two.kind, &two.text, &two.author),
         |one, two| (one.kind, &one.text) == (two.kind, &two.text),
         |one, two| one.text == two.text,
+        |one, two| {
+            side(one.kind) == side(two.kind) && one.author == two.author && one.at.near(&two.at)
+        },
     ];
     for same in ways {
         for (at, one) in sent.revisions.iter().enumerate() {
@@ -1096,6 +1244,12 @@ fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
             continue;
         };
         let mut differs = Vec::new();
+        if two.text != one.text {
+            differs.push(format!("字 {}", difference(&one.text, &two.text)));
+        }
+        if !one.at.near(&two.at) || side(one.kind) != side(two.kind) {
+            differs.push(format!("位置 {}→{}", one.at.say(), two.at.say()));
+        }
         if two.kind != one.kind {
             differs.push(format!("种类→{}", two.kind));
         }
@@ -1129,9 +1283,18 @@ fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
     if let Some(before) = &sent.export {
         export.one("", before, back.export.as_deref());
     }
+    let paired: HashSet<usize> = pairs.iter().flatten().copied().collect();
+    let new_comments = back.comments.iter().enumerate();
+    let new_comments = new_comments
+        .filter(|(at, _)| !paired.contains(at))
+        .map(|(_, one)| format!("{}：{}", by(&one.author), short(one.body())));
+    let new_revisions = back.revisions.iter().zip(&used);
+    let new_revisions = new_revisions
+        .filter(|(_, used)| !**used)
+        .map(|(one, _)| format!("{}（{}）“{}”", one.kind, by(&one.author), short(&one.text)));
     Report {
-        new_comments: back.comments.len() - pairs.iter().flatten().count(),
-        new_revisions: used.iter().filter(|one| !**one).count(),
+        new_comments: new_comments.collect(),
+        new_revisions: new_revisions.collect(),
         rows: rows.into(),
     }
 }
@@ -1287,8 +1450,245 @@ fn unwrap_first(text: &str, open: &str, close: &str) -> String {
     .concat()
 }
 
+/// 表里只有 `off` 列出的行不是原样，各变了几条、丢了几条；多出来的批注和修订各几条。
+fn expect(report: &Report, what: &str, off: &[(&str, usize, usize)], new: (usize, usize)) {
+    for row in &report.rows {
+        let (changed, lost) = off
+            .iter()
+            .find(|one| one.0 == row.name)
+            .map_or((0, 0), |one| (one.1, one.2));
+        assert_eq!(
+            (row.kept, row.changed.len(), row.lost.len()),
+            (row.total - changed - lost, changed, lost),
+            "{what}：{}。{}",
+            row.name,
+            report.lines("试")
+        );
+    }
+    let shown = report.lines("试");
+    for (name, count) in [("多出来的批注", new.0), ("多出来的修订", new.1)] {
+        let line = format!("| {name} | — | — | — | — | {count}");
+        assert!(shown.contains(&line), "{what}：{shown}");
+    }
+}
+
+/// 去掉头一段从 `from` 到 `to` 的字（两头都算），返回剩下的和去掉的。
+fn cut(text: &str, from: &str, to: &str) -> (String, String) {
+    let start = text.find(from).expect("自测找不到开头");
+    let end = start + text[start..].find(to).expect("自测找不到结尾") + to.len();
+    let rest = [&text[..start], &text[end..]].concat();
+    (rest, text[start..end].to_string())
+}
+
+/// 把 `from` 以后头一处 `old` 换掉。
+fn replace_after(text: &str, from: &str, old: &str, new: &str) -> String {
+    let start = text.find(from).expect("自测找不到开头");
+    [&text[..start], &text[start..].replacen(old, new, 1)].concat()
+}
+
+/// 按表里的每一行各改一份，看报得对不对。
+fn self_test_changes(bytes: &[u8], sent: &Snapshot) -> Outcome<()> {
+    const BODY: &str = "word/document.xml";
+    const COMMENTS: &str = "word/comments.xml";
+    const EXTENDED: &str = "word/commentsExtended.xml";
+    let against = |changed: Vec<u8>| -> Outcome<(Report, String)> {
+        let report = compare(sent, &Snapshot::read(&changed)?);
+        let shown = report.lines("试");
+        Ok((report, shown))
+    };
+    let one =
+        |part: &str, change: &dyn Fn(&str) -> Option<String>| against(tamper(bytes, part, change)?);
+    let starts = |words: &str| {
+        let found = sent.comments.iter().find(|one| one.text.starts_with(words));
+        found.expect("自拟稿里有这条批注")
+    };
+    let kept = starts("这一句很好");
+    let para = kept.para.clone().unwrap_or_default();
+
+    let mut renamed = bytes.to_vec();
+    for part in [COMMENTS, EXTENDED, "word/commentsIds.xml"] {
+        renamed = tamper(&renamed, part, |text| {
+            Some(text.replace(&format!("paraId=\"{para}\""), "paraId=\"0BADCAFE\""))
+        })?;
+    }
+    let (report, _) = against(renamed)?;
+    expect(&report, "paraId 改掉", &[("批注 paraId", 1, 0)], (0, 0));
+
+    let (report, _) = one(COMMENTS, &|text| {
+        Some(text.replace(&format!(" w14:paraId=\"{para}\""), ""))
+    })?;
+    let off = [("批注 paraId", 0, 1), ("批注 durableId", 0, 1)];
+    expect(&report, "paraId 去掉", &off, (0, 0));
+
+    let gone = &starts("请核实。").id;
+    let changed = tamper(bytes, COMMENTS, |text| {
+        let from = format!("<w:comment w:id=\"{gone}\"");
+        Some(cut(text, &from, "</w:comment>").0)
+    })?;
+    let changed = tamper(&changed, BODY, |text| {
+        let mut out = text.to_string();
+        for marker in [
+            format!("<w:commentRangeStart w:id=\"{gone}\"/>"),
+            format!("<w:commentRangeEnd w:id=\"{gone}\"/>"),
+            format!("<w:r><w:commentReference w:id=\"{gone}\"/></w:r>"),
+        ] {
+            out = out.replace(&marker, "");
+        }
+        Some(out)
+    })?;
+    let (report, _) = against(changed)?;
+    let off = [
+        "批注 w:id",
+        "批注 paraId",
+        "批注 durableId",
+        "批注短号",
+        "批注署名和文字",
+        "批注锚点",
+    ]
+    .map(|name| (name, 0, 1));
+    expect(&report, "整条批注删掉", &off, (0, 0));
+
+    let (report, shown) = one(BODY, &|text| Some(text.replace(">清静<", ">寂静<")))?;
+    expect(&report, "修订改字", &[("修订", 1, 0)], (0, 0));
+    assert!(shown.contains("“清静”→“寂静”"), "{shown}");
+
+    let (report, shown) = one(BODY, &|text| {
+        Some(replace_after(text, "<w:ins ", "T07:59:50Z", "T09:00:00Z"))
+    })?;
+    expect(&report, "修订改时间", &[("修订", 1, 0)], (0, 0));
+    assert!(shown.contains("T09:00:00Z"), "{shown}");
+
+    let (report, shown) = one(BODY, &|text| Some(text.replace(">老船工<", ">老船<")))?;
+    expect(&report, "圈着的字变短", &[("批注锚点", 2, 0)], (0, 0));
+    assert!(shown.contains("圈着“老船”"), "{shown}");
+
+    let (report, shown) = one(BODY, &|text| {
+        Some(cut(text, "<w:r><w:drawing>", "</w:drawing></w:r>").0)
+    })?;
+    let off = [("修订", 1, 0), ("图片", 0, 1)];
+    expect(&report, "删除修订里少一张图", &off, (0, 0));
+    assert!(shown.contains("[图]"), "{shown}");
+
+    let (report, _) = one("docProps/custom.xml", &|_| None)?;
+    expect(&report, "导出号去掉", &[("导出号", 0, 1)], (0, 0));
+
+    let (report, _) = one(EXTENDED, &|text| {
+        let above = starts("请核实：").para.clone().unwrap_or_default();
+        Some(text.replace(
+            &format!("paraIdParent=\"{above}\""),
+            &format!("paraIdParent=\"{para}\""),
+        ))
+    })?;
+    expect(&report, "回复改挂", &[("回复关系", 1, 0)], (0, 0));
+
+    let (report, shown) = one(COMMENTS, &|text| {
+        let from = format!("w:id=\"{}\"", kept.id);
+        Some(replace_after(text, &from, "编辑", "某位用户"))
+    })?;
+    expect(&report, "批注改署名", &[("批注署名和文字", 1, 0)], (0, 0));
+    assert!(
+        shown.contains("另一个署名") && !shown.contains("某位用户"),
+        "{shown}"
+    );
+
+    let code = kept.code().unwrap_or_default();
+    let (report, shown) = one(COMMENTS, &|text| {
+        Some(text.replace(&format!("〔{code}〕"), "〔99〕"))
+    })?;
+    expect(&report, "短号改掉", &[("批注短号", 1, 0)], (0, 0));
+    assert!(shown.contains(&format!("{code}→99")), "{shown}");
+
+    // 照“改一处再存”做：段末带修订打字，给第一条批注加一条回复。别的都得是原样。
+    let changed = tamper(bytes, COMMENTS, |text| {
+        let reply = "<w:comment w:id=\"999\" w:author=\"某位用户\"><w:p><w:r><w:t>试回复</w:t></w:r></w:p></w:comment></w:comments>";
+        Some(text.replace("</w:comments>", reply))
+    })?;
+    let changed = tamper(&changed, BODY, |text| {
+        let text = text.replace(">老船工<", "><");
+        let text = text.replacen(
+            "<w:t xml:space=\"preserve\"><",
+            "<w:t xml:space=\"preserve\">老船工<",
+            1,
+        );
+        let text = text.replacen(
+            "<w:commentRangeStart ",
+            "<w:commentRangeStart w:id=\"999\"/><w:commentRangeStart ",
+            1,
+        );
+        let text = text.replacen(
+            "把缆绳绕了三圈。</w:t></w:r>",
+            "把缆绳绕了三圈。</w:t></w:r><w:commentRangeEnd w:id=\"999\"/><w:r><w:commentReference w:id=\"999\"/></w:r><w:ins w:id=\"998\" w:author=\"某位用户\"><w:r><w:t>（试改）</w:t></w:r></w:ins>",
+            1,
+        );
+        Some(text)
+    })?;
+    let (report, shown) = against(changed)?;
+    expect(&report, "改一处再存", &[], (1, 1));
+    for words in ["另一个署名：试回复", "插入（另一个署名）“（试改）”"] {
+        assert!(shown.contains(words), "{shown}");
+    }
+    assert!(!shown.contains("某位用户"), "{shown}");
+
+    // 没开修订就打了字，也不能把旁边的东西说成挪了。
+    let (report, _) = one(BODY, &|text| {
+        Some(text.replace("三圈。<", "三圈。（试改）<"))
+    })?;
+    expect(&report, "段末直接打字", &[], (0, 0));
+
+    // 两条批注从新位置的“光绪年间”搬到原位置已删掉的那一份，圈着的字一样。
+    let moved = [starts("请核实年代"), starts("作者回复：查过")].map(|one| one.id.clone());
+    let (report, shown) = one(BODY, &|text| {
+        let mut out = text.to_string();
+        let (mut before, mut after) = (String::new(), String::new());
+        for id in &moved {
+            let start = format!("<w:commentRangeStart w:id=\"{id}\"/>");
+            let end = format!("<w:commentRangeEnd w:id=\"{id}\"/>");
+            let reference = format!("<w:r><w:commentReference w:id=\"{id}\"/></w:r>");
+            out = out
+                .replace(&start, "")
+                .replace(&end, "")
+                .replace(&reference, "");
+            before += &start;
+            after += &format!("{end}{reference}");
+        }
+        let run = |words: &str| format!("<w:r><w:delText>{words}</w:delText></w:r>");
+        Some(out.replace(
+            "<w:r><w:delText xml:space=\"preserve\">，灯塔建于光绪年间</w:delText></w:r>",
+            &[run("，灯塔建于"), before, run("光绪年间"), after].concat(),
+        ))
+    })?;
+    expect(
+        &report,
+        "批注挪到删掉的那一份上",
+        &[("批注锚点", 2, 0)],
+        (0, 0),
+    );
+    assert!(
+        shown.contains("插入里") && shown.contains("删除里"),
+        "{shown}"
+    );
+
+    // 插入的“好”从最后一段搬到第二段末尾。
+    let (report, shown) = one(BODY, &|text| {
+        let (rest, whole) = cut(text, "<w:ins w:id=\"9\" ", "</w:ins>");
+        assert!(whole.contains(">好<"), "{whole}");
+        Some(rest.replacen(
+            "把缆绳绕了三圈。</w:t></w:r>",
+            &format!("把缆绳绕了三圈。</w:t></w:r>{whole}"),
+            1,
+        ))
+    })?;
+    expect(&report, "修订挪了地方", &[("修订", 1, 0)], (0, 0));
+    assert!(
+        shown.contains("位置") && shown.contains("三圈。"),
+        "{shown}"
+    );
+    Ok(())
+}
+
 fn self_test() -> Outcome<()> {
-    let dir = ai7_tests::new_data_dir();
+    let base = std::env::var_os("AI7_DATA_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = base.join(format!("word-wps-{}", std::process::id()));
     make(&dir)?;
     for name in SENT {
         let bytes = read(&dir.join(name))?;
@@ -1322,7 +1722,7 @@ fn self_test() -> Outcome<()> {
                 row.name
             );
         }
-        assert_eq!((report.new_comments, report.new_revisions), (0, 0));
+        assert!(report.new_comments.is_empty() && report.new_revisions.is_empty());
     }
 
     let bytes = read(&dir.join(SENT[0]))?;
@@ -1417,6 +1817,8 @@ fn self_test() -> Outcome<()> {
         same.contains("无效") && !same.contains(&directory),
         "没存过的文件当成了通过"
     );
+
+    self_test_changes(&bytes, &sent)?;
 
     // 补试的读法：数得出引文，不打印内容。
     let cited = tamper(&own_draft()?, "word/document.xml", |text| {
