@@ -1,6 +1,6 @@
 // 从备份恢复和合并：看清楚才动手，两边都改过的由编辑选。
 
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { button, openLibrary, sent } from "./open";
 
 /** 一份打得开的备份包。`scope` 由各测试改。 */
@@ -399,4 +399,85 @@ test("不用选也会把两边改的字合到一起：说明合并以前的正�
   await expect(
     page.getByText("合并以前的整本正文在那本书的版本里能找到"),
   ).toBeVisible();
+});
+
+test("合并选到一半刷新页面：还停在选的那一步，选过的还勾着", async ({
+  page,
+}) => {
+  await openPackage(page);
+  await button(page, "合并进现在的书库").click();
+  await page.getByLabel("用备份里的：备份的甲").check();
+  await page.reload();
+  await button(page, "书库").click();
+  await expect(page.getByLabel("用备份里的：备份的甲")).toBeChecked();
+  await expect(button(page, "开始合并")).toBeDisabled();
+});
+
+/** 走到可以点“开始合并”。要动的《桂花巷》排在书单的第二页。 */
+async function readyToMerge(page: Page) {
+  await page.evaluate(() => {
+    const book = (id: string, title: string) => ({ id: id as never, title });
+    window.fake.on("merge.books", ({ after }) => ({
+      items: [
+        after
+          ? {
+              book: book("first", "桂花巷"),
+              result: { result: "conflicts" as const, count: 2 },
+            }
+          : { book: book("b", "没动的"), result: { result: "kept" as const } },
+      ],
+      unreadable: [],
+      next: after ? null : ("2" as never),
+    }));
+  });
+  await button(page, "从备份恢复或合并").click();
+  await button(page, "选择备份包").click();
+  await button(page, "合并进现在的书库").click();
+  await page.getByLabel("没有一处处选的，都").selectOption("ours");
+}
+
+const openHere = (page: Page) =>
+  page.evaluate(() => !!window.app.session("first" as never));
+
+test("合并要动的书还有没存好的字：先说出来，不合并", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await page
+    .getByRole("button", { name: /桂花巷/ })
+    .first()
+    .click();
+  await expect(page.locator(".ai7-bar").getByRole("status")).toHaveText(
+    "已保存",
+  );
+  await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
+  await page.locator(".ai7-editor p").first().click();
+  await page.keyboard.type("还没存上的字");
+  await button(page, "书库").click();
+  await readyToMerge(page);
+  await button(page, "开始合并").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "《桂花巷》还有没存好的文字，现在什么都没有动",
+  );
+  await expect(button(page, "开始合并")).toBeEnabled();
+  expect(await sent(page, "merge.apply")).toEqual([]);
+  expect(await openHere(page)).toBe(true);
+});
+
+test("合并要动的书：合并以前放掉；途中又打开的，做完回到书库、再放掉", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  expect(await openHere(page)).toBe(true);
+  await readyToMerge(page);
+  await page.evaluate(() => window.fake.hold("merge.apply"));
+  await button(page, "开始合并").click();
+  await expect
+    .poll(async () => (await sent(page, "merge.apply")).length)
+    .toBe(1);
+  expect(await openHere(page)).toBe(false);
+  await page.evaluate(() => window.app.open(window.fake.books[0]!.summary));
+  await expect(page.locator(".ai7-editor")).toBeVisible();
+  await page.evaluate(() => window.fake.release("merge.apply"));
+  await expect(page.locator(".ai7-bar h1")).toHaveText("书库");
+  await expect(page.locator(".ai7-editor")).toHaveCount(0);
+  expect(await openHere(page)).toBe(false);
 });

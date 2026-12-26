@@ -111,33 +111,33 @@ test("恢复途中服务断了，说不知道做完没有", async ({ page }) => 
   await expect(shelfOf(page)).toContainText("还不知道恢复做完没有");
 });
 
-test("恢复途中刷新页面，从长操作里接上，做完说得出结果", async ({ page }) => {
+/** 点了确认恢复、还没有回话就刷新页面。新页面接上时，服务里那件事还在跑。 */
+async function reloadWhileRestoring(page: Page) {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => window.fake.hold("backup.restore"));
+  await confirmRestore(page);
+  await expect
+    .poll(async () => (await sent(page, "backup.restore")).length)
+    .toBe(1);
   await page.addInitScript(() => {
-    sessionStorage.setItem(
-      "ai7.package",
-      JSON.stringify({
-        step: {
-          at: "busy",
-          work: "backup.restore",
-          back: { at: "choose" },
-          books: [],
-        },
-        picks: { choices: {}, others: null },
-      }),
-    );
-  });
-  await page.addInitScript(() => {
+    const prepare = window.beforeOpen!;
     window.beforeOpen = (fake) => {
-      fake.operation("r", { kind: { name: "backup.restore" } });
-      const none = () => ({ items: [], unreadable: [], next: null });
-      fake.on("library.series", none);
-      fake.on("library.credits", none);
+      prepare(fake);
+      // 做完以后再刷新的，服务里就没有这件事了。
+      if (!sessionStorage.getItem("over")) {
+        fake.operation("r", { kind: { name: "backup.restore" } });
+      }
     };
   });
+  await page.reload();
+}
+
+test("恢复途中刷新页面，从长操作里接上，做完说得出结果", async ({ page }) => {
+  await reloadWhileRestoring(page);
   // 打开就回到书库接着看，不用编辑自己找过去。
-  await page.goto("/tests/support/app.html");
   await expect(shelfOf(page)).toContainText("正在从备份恢复");
-  await page.evaluate(() =>
+  await page.evaluate(() => {
+    sessionStorage.setItem("over", "1");
     window.fake.operation(
       "r",
       { status: { state: "ended", end: { result: "succeeded" } } },
@@ -145,38 +145,20 @@ test("恢复途中刷新页面，从长操作里接上，做完说得出结果",
         name: "backup.restore",
         value: { books: 3, replaced: "D:/换下来的", restarting: true },
       },
-    ),
-  );
+    );
+  });
   await expect(shelfOf(page)).toContainText("恢复好了，3 本书。");
   expect(await sent(page, "backup.restore")).toEqual([]);
+  // 结果也记着，再刷新一次还在。
+  await page.reload();
+  await button(page, "书库").click();
+  await expect(shelfOf(page)).toContainText("恢复好了，3 本书。");
 });
 
 test("刷新接上以后服务又换了一个：说不知道做完没有，能返回", async ({
   page,
 }) => {
-  await openLibrary(page);
-  await page.evaluate(() => {
-    sessionStorage.setItem(
-      "ai7.package",
-      JSON.stringify({
-        step: {
-          at: "busy",
-          work: "backup.restore",
-          back: { at: "choose" },
-          books: [],
-        },
-        picks: { choices: {}, others: null },
-      }),
-    );
-  });
-  await page.addInitScript(() => {
-    const prepare = window.beforeOpen!;
-    window.beforeOpen = (fake) => {
-      prepare(fake);
-      fake.operation("r", { kind: { name: "backup.restore" } });
-    };
-  });
-  await page.reload();
+  await reloadWhileRestoring(page);
   await expect(shelfOf(page)).toContainText("正在从备份恢复");
   await page.evaluate(() => window.fake.disconnect());
   await expect(shelfOf(page)).toContainText("还不知道恢复做完没有");
