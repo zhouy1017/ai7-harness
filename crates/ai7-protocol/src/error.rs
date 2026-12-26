@@ -174,6 +174,8 @@ reasons! {
         OutsideContent,
         /// 旧版 .doc 里的写法转换不了。
         OldFormat,
+        /// 选来装它的那本空书已经有内容了。文件没有毛病，要换的是书。
+        BookNotEmpty,
     }
     ExportFailed {
         /// 选的地方不让写。
@@ -181,13 +183,17 @@ reasons! {
         /// 文件正被别的软件打开。
         FileInUse,
         PathTooLong,
-        DiskFull { free_mb: u32, needed_mb: u32 },
+        /// `free_mb` 量不出来就是空的，不写成 0。
+        DiskFull { free_mb: Option<u32>, needed_mb: u32 },
         /// 写好以后核对，和稿件对不上，没有交出去。
         CheckFailed,
         /// 导入时存的 Word 原件不在或者坏了。
         OriginalMissing,
         /// 这本书不是从 Word 导进来的，本来就没有原件可以照着写。
         NoOriginal,
+        /// 原件还在，但这一稿是旧版软件带过来的，或者是用以前的读法读进来的，照原件写不回去。
+        /// 再导一次、换个地方、从备份恢复都没有用。
+        OldReading,
         /// 看过预览以后稿件或者标记又变了，没有写文件。
         Changed,
         // 下面十种，是稿件里有一处写不回 Word：再导一次还是这样，编辑得先改那一处。
@@ -220,8 +226,10 @@ reasons! {
         NoBooks,
         /// 还有几处冲突没有选。
         Undecided { conflicts: u32 },
-        /// 文件名连同所在的文件夹太长。写备份、打开包、恢复、合并都报它。
+        /// 写备份时编辑选的地方，文件名连同所在的文件夹太长。
         PathTooLong,
+        /// 软件自己放数据的文件夹太深，备份、恢复、合并用的临时文件放不下。换包、换地方存都没有用。
+        DataFolderTooDeep,
     }
     WriteIdReused {
         DifferentParams,
@@ -349,6 +357,8 @@ pub enum NextStep {
     ChooseAnotherFile,
     /// 换个地方存。
     ChooseAnotherPlace,
+    /// 换一本书。
+    ChooseAnotherBook,
 }
 
 /// 错误影响的范围。
@@ -405,6 +415,9 @@ impl From<ErrorKind> for ServiceError {
             K::RuleInvalid(_) => (N::Dismiss, false, S::Request),
             K::UndoRefused(_) => (N::Dismiss, false, S::Request),
             K::VersionRefused(_) => (N::Dismiss, false, S::Request),
+            K::ImportRefused(ImportRefused::BookNotEmpty) => {
+                (N::ChooseAnotherBook, false, S::Request)
+            }
             K::ImportRefused(_) => (N::ChooseAnotherFile, false, S::Request),
             K::ExportFailed(ExportFailed::FileInUse) => (N::Retry, true, S::Request),
             K::ExportFailed(ExportFailed::Changed) => (N::RefreshCompare, false, S::Request),
@@ -415,7 +428,12 @@ impl From<ErrorKind> for ServiceError {
             ) => (N::ChooseAnotherPlace, false, S::Request),
             // 换个地方存也没有用，要先改稿件，或者先把原件找回来。
             K::ExportFailed(_) => (N::Dismiss, false, S::Request),
-            K::PackageRefused(PackageRefused::Undecided { .. }) => (N::Dismiss, false, S::Request),
+            K::PackageRefused(
+                PackageRefused::Undecided { .. } | PackageRefused::DataFolderTooDeep,
+            ) => (N::Dismiss, false, S::Request),
+            K::PackageRefused(PackageRefused::PathTooLong) => {
+                (N::ChooseAnotherPlace, false, S::Request)
+            }
             K::PackageRefused(_) => (N::ChooseAnotherPackage, false, S::Request),
             K::WriteIdReused(_) => (N::RefreshCompare, false, S::Request),
             K::Cancelled(_) => (N::Retry, true, S::Request),

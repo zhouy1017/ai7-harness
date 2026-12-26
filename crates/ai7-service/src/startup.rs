@@ -45,13 +45,17 @@ pub(crate) fn open(
     // `Shelf` 自己开库时不报进度，所以先开一次：要换格式的在这时换好，随后就关掉。
     upgrading(events, None, |on| dir.open_library(on)).map(drop)?;
 
-    let clean = Arc::new(AtomicBool::new(last.is_none()));
+    // 换了库、请壳重新启动的不算没有关好。它写不了自己的结局：那时库已经关掉了。
+    let restarted = last.as_ref().filter(|last| last.asked_to_restart());
+    let restarted = restarted.map(|last| last.exit.epoch.to_string());
+    let clean = Arc::new(AtomicBool::new(last.is_none() || restarted.is_some()));
     let known = clean.clone();
     let shelf = Shelf::open(dir, move |write| {
         let unexplained: bool = write
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM service_runs WHERE ending IS NULL)",
-                [],
+                "SELECT EXISTS
+                     (SELECT 1 FROM service_runs WHERE ending IS NULL AND epoch IS NOT ?1)",
+                [&restarted],
                 |row| row.get(0),
             )
             .map_err(unreadable)?;

@@ -6,6 +6,7 @@ mod books;
 mod history;
 mod kill;
 mod lossy;
+mod merge;
 mod migrations;
 mod paths;
 mod queue;

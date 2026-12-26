@@ -8,6 +8,8 @@ use ai7_protocol::{
     page::Page,
 };
 
+use rusqlite::Connection;
+
 use super::support::{Client, options, seed};
 
 fn info(title: &str) -> BookInfo {
@@ -165,8 +167,14 @@ async fn the_catalog_is_read_and_written_through_the_service() {
 async fn a_book_is_taken_off_the_shelf_and_put_back() {
     let dir = ai7_tests::new_data_dir();
     let id = seed(&dir, &[("自拟", "秋夜")])[0];
+    // 很久没有打开过。刚建好的，这一秒里又打开一次也看不出来。
+    Connection::open(dir.join("library.sqlite"))
+        .unwrap()
+        .execute("UPDATE books SET touched_at = 1000", [])
+        .unwrap();
     let mut client = Client::open(options(&dir)).await;
     let (before, _) = books(&mut client, BookShelf::InUse).await;
+    assert_eq!(before.items[0].touched_at, 1000);
     let look = ReadOp::BookRemoval(ReadBook { book: id });
     let impact = RemovalImpact {
         rounds: 0,

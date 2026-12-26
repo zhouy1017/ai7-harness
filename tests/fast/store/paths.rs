@@ -1,25 +1,30 @@
 //! 库外的文件夹：路径太长写不成备份时，说的是路径太长，不是盘满了，也不是库坏了；还剩多少地方量得出来。
 
-use std::{fs, ops::ControlFlow, path::Path, sync::Arc};
+use std::{
+    fs,
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use ai7_protocol::error::{ErrorKind, PackageRefused, ServiceError, StorageFailed};
+use ai7_protocol::{
+    error::{ErrorKind, PackageRefused, ServiceError, StorageFailed},
+    ids::{BookId, PackageId, ParagraphId},
+    ops::backup::BackupScope,
+};
 use ai7_store::{
     backup::{self, IfDamaged, Scope},
+    not_written,
     queue::DataDir,
+    restore::Package,
     shelf::Shelf,
 };
 
-use super::Fixture;
+use super::{Fixture, fill, make_book, one};
 
 fn back_up(shelf: &Shelf, to: &Path) -> Result<(), ServiceError> {
     let on = &mut |_| ControlFlow::Continue(());
     backup::write(shelf, Scope::Library, to, IfDamaged::Stop, on).map(drop)
-}
-
-fn assert_too_long(done: Result<(), ServiceError>) {
-    let error = done.unwrap_err();
-    let expected = ErrorKind::PackageRefused(PackageRefused::PathTooLong);
-    assert_eq!(error.kind, expected, "{:?}", error.detail);
 }
 
 #[test]
@@ -27,29 +32,104 @@ fn a_name_too_long_for_the_backup_is_said_so() {
     let fixture = Fixture::new(&["秋夜"]);
     let to = ai7_tests::new_data_dir();
     fs::create_dir_all(&to).unwrap();
-    assert_too_long(back_up(
-        &fixture.shelf,
-        &to.join(format!("{}.zip", "长".repeat(260))),
-    ));
+    let long = to.join(format!("{}.zip", "长".repeat(260)));
+    let error = back_up(&fixture.shelf, &long).unwrap_err();
+    let too_long = ErrorKind::PackageRefused(PackageRefused::PathTooLong);
+    assert_eq!(error.kind, too_long, "{:?}", error.detail);
     assert_eq!(fs::read_dir(&to).unwrap().count(), 0, "没有留下半个文件");
     // 库是好的，换个名字就成。
     back_up(&fixture.shelf, &to.join("备份.zip")).unwrap();
 }
 
-/// 软件放得太深，库自己还打得开，备份用的临时文件却放不下。
-#[test]
-#[cfg(windows)]
-fn a_data_folder_too_deep_to_back_up_is_said_so() {
-    let to = ai7_tests::new_data_dir();
-    fs::create_dir_all(&to).unwrap();
-    let mut deep = ai7_tests::new_data_dir();
-    let room = 215 - deep.as_os_str().len();
-    deep.push("深".repeat(room));
-    let shelf = Shelf::open(Arc::new(DataDir::lock(&deep).unwrap()), |_| Ok(()));
+/// 和系统、数据库数路径长短的办法一样：Windows 按 UTF-16，一个汉字算一个；Mac 按字节，算三个。
+fn length(path: &Path) -> usize {
+    #[cfg(windows)]
+    return std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).count();
+    #[cfg(not(windows))]
+    return path.as_os_str().len();
+}
+
+/// 全是汉字的数据目录，最长 `most`。
+fn deep(most: usize) -> PathBuf {
+    let mut dir = ai7_tests::new_data_dir();
+    loop {
+        let deeper = dir.join("秋夜");
+        if length(&deeper) > most {
+            return dir;
+        }
+        dir = deeper;
+    }
+}
+
+fn open(dir: &Path) -> Shelf {
+    let shelf = Shelf::open(Arc::new(DataDir::lock(dir).unwrap()), |_| Ok(()));
     shelf.library().opened().unwrap();
-    assert_too_long(back_up(&shelf, &to.join("备份.zip")));
-    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
-    assert!(!deep.join("staging").exists());
+    shelf
+}
+
+fn open_package(shelf: &Shelf, package: &Path) -> Result<Package, ServiceError> {
+    let on = &mut |_| ControlFlow::Continue(());
+    Package::open(shelf, package, PackageId::random(), on)
+}
+
+/// 汉字多的文件夹，长短没有超，照常备份和恢复。
+#[test]
+fn a_deep_folder_of_chinese_names_is_backed_up_and_restored() {
+    // 放得下恢复时最深的那个临时文件的，再长就不行了。
+    let dir = deep(if cfg!(windows) { 114 } else { 368 });
+    assert!(dir.ends_with("秋夜/秋夜"), "测试目录本身太深，试不出来");
+    let shelf = open(&dir);
+    let id = BookId::random();
+    make_book(&shelf, id, None, |write| {
+        fill(write, id, &["灯还亮着。"], &[ParagraphId::random()])
+    })
+    .unwrap();
+    let package = ai7_tests::new_data_dir().join("备份.zip");
+    back_up(&shelf, &package).unwrap();
+    shelf
+        .library()
+        .run(|write| {
+            write
+                .execute("UPDATE books SET title = '后来改的'", [])
+                .map(drop)
+                .map_err(not_written)
+        })
+        .unwrap();
+
+    let opened = open_package(&shelf, &package).unwrap();
+    let on = &mut |_| ControlFlow::Continue(());
+    opened.restore(&shelf, BackupScope::Library, on).unwrap();
+    drop((opened, shelf));
+    let shelf = open(&dir);
+    assert_eq!(
+        one::<String>(shelf.library(), "SELECT title FROM books"),
+        "自拟"
+    );
+    let text = "SELECT text FROM paragraphs";
+    assert_eq!(one::<String>(&shelf.book(id), text), "灯还亮着。");
+}
+
+/// 软件放得太深，库自己还打得开，备份和恢复用的临时文件却放不下：说的是软件放得太深，不叫人换个地方存、
+/// 换一份包，换了还是一样。
+#[test]
+fn a_data_folder_too_deep_is_said_so() {
+    let good = Fixture::new(&["秋夜"]);
+    let to = ai7_tests::new_data_dir();
+    let package = to.join("好的.zip");
+    back_up(&good.shelf, &package).unwrap();
+
+    let deep = deep(if cfg!(windows) { 215 } else { 480 });
+    let shelf = open(&deep);
+    let too_deep = ErrorKind::PackageRefused(PackageRefused::DataFolderTooDeep);
+    let error = back_up(&shelf, &to.join("备份.zip")).unwrap_err();
+    assert_eq!(error.kind, too_deep, "{:?}", error.detail);
+    let error = open_package(&shelf, &package).err().unwrap();
+    assert_eq!(error.kind, too_deep, "{:?}", error.detail);
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 1);
+    for scrap in ["staging", "packages"] {
+        let left = fs::read_dir(deep.join(scrap)).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "{scrap}");
+    }
     shelf.close(|_| Ok(())).unwrap();
 }
 

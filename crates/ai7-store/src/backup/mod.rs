@@ -246,14 +246,14 @@ pub fn write(
     staged.note_in_sources(shelf)?;
     // 这一步以后只剩换名，取消不再理会。
     let _ = on(Step::Noted);
-    files::put_in_place(&part.path, to).map_err(files::package_failed)?;
+    files::put_in_place(&part.path, to).map_err(files::place_failed)?;
     Ok(Outcome::Written(manifest))
 }
 
 /// 不许把包写到数据目录里别处，免得盖掉正在用的库。`backups/` 可以。
 fn refuse_data_files(data: &Path, folder: &Path) -> Result<(), ServiceError> {
     let data = fs::canonicalize(data).map_err(files::package_failed)?;
-    let folder = fs::canonicalize(folder).map_err(files::package_failed)?;
+    let folder = fs::canonicalize(folder).map_err(files::place_failed)?;
     if folder.starts_with(&data) && !folder.starts_with(data.join("backups")) {
         return Err(files::package_failed(io::ErrorKind::InvalidInput.into()));
     }
@@ -275,11 +275,13 @@ struct Scratch {
 }
 
 impl Scratch {
+    /// 在编辑选的地方。
     fn file(path: PathBuf) -> Result<Self, ServiceError> {
-        files::remove(&path).map_err(files::package_failed)?;
+        files::remove(&path).map_err(files::place_failed)?;
         Ok(Self { path })
     }
 
+    /// 在数据目录里。
     fn folder(path: PathBuf) -> Result<Self, ServiceError> {
         match fs::remove_dir_all(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),

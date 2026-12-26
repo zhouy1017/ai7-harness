@@ -14,8 +14,8 @@ use std::{
 use ai7_protocol::{
     PROTOCOL_VERSION,
     error::{
-        BlockedAt, ErrorKind, ErrorScope, ExportFailed, NextStep, ProtocolMismatch, ServiceError,
-        StorageFailed,
+        BlockedAt, ErrorKind, ErrorScope, ExportFailed, ImportRefused, NextStep, PackageRefused,
+        ProtocolMismatch, ServiceError, StorageFailed,
     },
     frame::{FrameDecoder, HEADER_BYTES, MAX_FRAME_BYTES, encode},
     handshake::Hello,
@@ -173,6 +173,51 @@ fn a_blocked_export_says_where_and_does_not_offer_another_place() {
     assert_eq!(kinds.len(), blocked.len());
 }
 
+/// 原件还在、照它写不回去的：不说原件丢了，也不叫人换地方或者再来一次。
+#[test]
+fn an_original_read_the_old_way_offers_nothing_that_would_not_help() {
+    let error = ServiceError::from(ErrorKind::ExportFailed(ExportFailed::OldReading));
+    assert_eq!((error.next, error.retryable), (NextStep::Dismiss, false));
+    let value = serde_json::to_value(&error).unwrap();
+    assert_eq!(value["reason"]["kind"], "old_reading");
+}
+
+/// 量不出还剩多少，送出去的是空的，不是 0。
+#[test]
+fn an_unmeasured_disk_is_not_an_empty_one() {
+    let full = |free_mb| {
+        let why = ExportFailed::DiskFull {
+            free_mb,
+            needed_mb: 3,
+        };
+        serde_json::to_value(ServiceError::from(ErrorKind::ExportFailed(why))).unwrap()
+    };
+    assert_eq!(full(None)["reason"]["free_mb"], serde_json::Value::Null);
+    assert_eq!(full(Some(0))["reason"]["free_mb"], 0);
+}
+
+/// 要换的是书、是地方、是包，还是都没有用，各说各的。
+#[test]
+fn what_to_change_is_what_was_wrong() {
+    use {ErrorKind as K, NextStep as N, PackageRefused as P};
+    for (kind, next) in [
+        (
+            K::ImportRefused(ImportRefused::BookNotEmpty),
+            N::ChooseAnotherBook,
+        ),
+        (
+            K::ImportRefused(ImportRefused::Damaged),
+            N::ChooseAnotherFile,
+        ),
+        (K::PackageRefused(P::PathTooLong), N::ChooseAnotherPlace),
+        (K::PackageRefused(P::DataFolderTooDeep), N::Dismiss),
+        (K::PackageRefused(P::NoBooks), N::ChooseAnotherPackage),
+    ] {
+        let error = ServiceError::from(kind);
+        assert_eq!((error.next, error.retryable), (next, false), "{error:?}");
+    }
+}
+
 /// 总库被别的程序占着，要的是关掉它再重开，不是恢复。
 #[test]
 fn a_library_in_use_asks_to_reopen_the_program() {
@@ -241,11 +286,13 @@ fn error_texts_are_in_plain_words() {
         "异常",
     ];
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/shell/errorText.ts");
-    let source = fs::read_to_string(path).unwrap();
+    // 句子长了，会排到下一行去。
+    let source = fs::read_to_string(path).unwrap().replace(":\n", ":");
     let texts: Vec<&str> = source
         .lines()
         .filter_map(|line| {
-            let (name, text) = line.trim().split_once(": \"")?;
+            let (name, text) = line.trim().split_once(':')?;
+            let text = text.trim_start().strip_prefix('"')?;
             ["what", "impact", "action"].contains(&name).then_some(text)
         })
         .map(|text| text.trim_end_matches("\","))

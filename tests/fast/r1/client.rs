@@ -13,7 +13,7 @@ use ai7_protocol::{
     PROTOCOL_VERSION,
     error::ServiceError,
     frame::{FrameDecoder, encode},
-    handshake::Hello,
+    handshake::{Hello, LastExit},
     ids::*,
     message::*,
     operation::{Operation, OperationEnd, OperationKind, OperationStatus},
@@ -132,6 +132,11 @@ pub struct Client {
 
 impl Client {
     pub async fn open(options: Options) -> Self {
+        Self::open_after(options, None).await
+    }
+
+    /// 扮成壳，说一声上一个服务是怎么没的。
+    pub async fn open_after(options: Options, last_exit: Option<LastExit>) -> Self {
         let (ours, theirs) = duplex(64 * 1024);
         let (input, output) = split(theirs);
         let serving = tokio::spawn(serve(input, output, options));
@@ -148,7 +153,7 @@ impl Client {
             .send(ClientMessage::Hello(Hello {
                 protocol: PROTOCOL_VERSION,
                 client_version: "0.9.0".into(),
-                last_exit: None,
+                last_exit,
                 last_work: None,
             }))
             .await;

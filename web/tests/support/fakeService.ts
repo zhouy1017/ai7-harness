@@ -96,6 +96,44 @@ export function failure(
   });
 }
 
+/**
+ * 服务没了，没答的请求真的壳怎么答：读的没有做；写的、办的说不准，不能说成没有做。
+ * 照 `crates/ai7-protocol/src/write.rs` 的 `interrupted_act` 和 `interrupted_write` 写，两边要一样。
+ */
+function unanswered(call: Call): ServiceFailure {
+  if (call.mode === "read") {
+    return failure(
+      { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
+      { next: "reconnect", retryable: true, scope: "service" },
+    );
+  }
+  if (call.mode === "write") {
+    return failure(
+      { code: "OUTCOME_UNKNOWN", reason: { kind: "no_receipt" } },
+      { next: "check_result", retryable: true },
+    );
+  }
+  switch (call.op.name) {
+    case "credential.write":
+    case "credential.replace":
+    case "credential.delete":
+      return failure(
+        { code: "CREDENTIAL_FAILED", reason: { kind: "unconfirmed" } },
+        { next: "check_status" },
+      );
+    case "legacy.import":
+      return failure(
+        { code: "OUTCOME_UNKNOWN", reason: { kind: "import_unfinished" } },
+        { next: "retry", retryable: true },
+      );
+    default:
+      return failure(
+        { code: "OUTCOME_UNKNOWN", reason: { kind: "unanswered" } },
+        { next: "check_status" },
+      );
+  }
+}
+
 export class FakeService implements Host {
   /** 收到过的请求，按先后。 */
   readonly calls: Call[] = [];
@@ -169,13 +207,10 @@ export class FakeService implements Host {
     }
   }
 
-  /** 服务没了，马上又起一个新的。没答的都算断了。 */
+  /** 服务没了，马上又起一个新的。没答的，照真的壳那样答。 */
   disconnect(): void {
-    for (const { id } of this.#waiting.keys()) {
-      const { error } = failure(
-        { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
-        { next: "retry", retryable: true },
-      );
+    for (const { id, call } of this.#waiting.keys()) {
+      const { error } = unanswered(call);
       this.#send({
         type: "response",
         id,

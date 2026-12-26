@@ -169,7 +169,12 @@ pub struct ChangeBook {
 
 pub fn change(write: &mut Write<'_>, change: &ChangeBook) -> Result<(), ServiceError> {
     expect(write, Area::Catalog, change.base)?;
-    let info = &change.info;
+    set_info(write, &change.info)?;
+    write.touch(None, Area::Catalog)
+}
+
+/// 把在用的一本书的书目信息换成这一份。
+fn set_info(write: &mut Write<'_>, info: &BookInfo) -> Result<(), ServiceError> {
     let changed = write
         .execute(
             "UPDATE books SET title = ?2, number = ?3, series = ?4, volume = ?5, stage = ?6
@@ -187,7 +192,7 @@ pub fn change(write: &mut Write<'_>, change: &ChangeBook) -> Result<(), ServiceE
     if changed == 0 {
         return Err(ErrorKind::NotFound(NotFound::Book).into());
     }
-    write.touch(None, Area::Catalog)
+    Ok(())
 }
 
 macro_rules! book_columns {

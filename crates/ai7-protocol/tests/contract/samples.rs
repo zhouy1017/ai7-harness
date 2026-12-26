@@ -839,6 +839,13 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
             }))),
         ),
         (
+            "response_export_disk_full",
+            failed(ErrorKind::ExportFailed(ExportFailed::DiskFull {
+                free_mb: None,
+                needed_mb: 3,
+            })),
+        ),
+        (
             "response_credential_deleted",
             response(Outcome::Done {
                 data: ActData::CredentialDelete,

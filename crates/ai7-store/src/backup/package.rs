@@ -32,7 +32,7 @@ const CHUNK: usize = 256 * 1024;
 /// 写成 `to`，读回核对过才返回。
 pub(super) fn pack(staged: &Staged, to: &Path, on: &mut On<'_>) -> Result<Manifest, ServiceError> {
     let total = staged.files.len() as u32;
-    let mut zip = ZipWriter::new(File::create(to).map_err(files::package_failed)?);
+    let mut zip = ZipWriter::new(File::create(to).map_err(files::place_failed)?);
     let options = SimpleFileOptions::default().large_file(true);
     let mut entries = Vec::with_capacity(staged.files.len());
     for (done, (name, from)) in (0..).zip(&staged.files) {

@@ -22,9 +22,18 @@ pub(crate) fn failed(error: io::Error) -> ServiceError {
     }
 }
 
-/// 备份、恢复、合并里没有写成：名字太长的有自己的说法，不能让编辑以为是盘满了或者库坏了。
-/// 别的和 [`failed`] 一样。
+/// 备份、恢复、合并里，数据目录里的文件没有写成：名字太长的有自己的说法，不能让编辑以为是盘满了
+/// 或者库坏了。别的和 [`failed`] 一样。
 pub(crate) fn package_failed(error: io::Error) -> ServiceError {
+    unless_too_long(error, PackageRefused::DataFolderTooDeep)
+}
+
+/// 同上，写不成的是编辑选来放备份的地方：换个地方就成。
+pub(crate) fn place_failed(error: io::Error) -> ServiceError {
+    unless_too_long(error, PackageRefused::PathTooLong)
+}
+
+fn unless_too_long(error: io::Error, why: PackageRefused) -> ServiceError {
     // 系统说的才算。程序自己借这个错误说“名字两种系统不能通用”，那是另一回事。
     let too_long = error.raw_os_error().is_some() && error.kind() == io::ErrorKind::InvalidFilename;
     let failed = failed(error);
@@ -33,21 +42,28 @@ pub(crate) fn package_failed(error: io::Error) -> ServiceError {
     }
     ServiceError {
         detail: failed.detail,
-        ..path_too_long()
+        ..ErrorKind::PackageRefused(why).into()
     }
 }
 
-fn path_too_long() -> ServiceError {
-    ErrorKind::PackageRefused(PackageRefused::PathTooLong).into()
+/// 库的路径再长，数据库就打不开了：后面还要放得下 `-journal` 这八个字。
+///
+/// Windows 的路径最长 259（`MAX_PATH` 是 260，末尾的零占一个）。Mac 由 SQLite 定，它最多收 512
+/// （`MAX_PATHNAME`），比系统的 1024 小。
+const PATH_LIMIT: usize = if cfg!(windows) { 250 } else { 504 };
+
+/// 路径多长，照系统和 SQLite 数的那样数：Windows 按 UTF-16，一个汉字算一个；Mac 按字节，算三个。
+fn length(path: &Path) -> usize {
+    #[cfg(windows)]
+    return std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).count();
+    #[cfg(not(windows))]
+    return path.as_os_str().len();
 }
 
-/// Windows 上路径超过这么长，数据库就打不开。
-const PATH_LIMIT: usize = 250;
-
-/// 备份、恢复、合并动手以前先看：要用到的最长的那个路径放得下没有。
+/// 备份、恢复、合并动手以前先看：数据目录里要用到的最长的那个路径放得下没有。
 pub(crate) fn check_length(longest: &Path) -> Result<(), ServiceError> {
-    if cfg!(windows) && longest.as_os_str().len() > PATH_LIMIT {
-        return Err(path_too_long());
+    if length(longest) > PATH_LIMIT {
+        return Err(ErrorKind::PackageRefused(PackageRefused::DataFolderTooDeep).into());
     }
     Ok(())
 }

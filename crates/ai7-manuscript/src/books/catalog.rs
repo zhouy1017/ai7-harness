@@ -20,7 +20,7 @@ use ai7_store::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{BookInfo, NewBook, change, create_with};
+use super::{BookInfo, NewBook, change, create_with, set_info};
 use crate::record::{self, FETCH, Page, expect, json, name, refused};
 
 const PEOPLE: &str = "SELECT p.id, p.name,
@@ -334,20 +334,31 @@ pub fn shelve(write: &mut Write<'_>, request: &ShelveBook) -> Result<(), Service
     write.touch(None, Area::Catalog)
 }
 
-/// 新建一本还没有稿件内容的书。同一个书号再来一次，只有一本；上一次只建了书、没记上人的，补上。
+/// 新建一本还没有稿件内容的书。同一个书号再来一次，还是那一本，书目和人照后来填的改好。
 pub fn create_empty(shelf: &Shelf, request: &CreateBook) -> Result<(), ServiceError> {
     let title = request.info.title.trim();
     if title.is_empty() {
         return Err(refused("书名不能空"));
     }
-    let id = request.book.to_string();
+    // 记人在建书以后，不能等书建好了才说。
+    if request.people.iter().any(|one| one.name.trim().is_empty()) {
+        return Err(refused("人名不能空"));
+    }
+    let info = BookInfo {
+        id: request.book,
+        title: title.to_owned(),
+        number: request.info.number.clone(),
+        series: request.info.series,
+        volume: request.info.volume,
+        stage: request.info.stage,
+    };
     let there: Option<String> = shelf
         .library()
         .read()?
         .query_row(
             // 没建成又没清掉的不算有。
             "SELECT manuscript FROM books WHERE id = ?1 AND state <> 'preparing'",
-            [&id],
+            [request.book.to_string()],
             |row| row.get(0),
         )
         .optional()
@@ -358,29 +369,22 @@ pub fn create_empty(shelf: &Shelf, request: &CreateBook) -> Result<(), ServiceEr
         }
         Some(_) => {}
         None => {
-            let info = BookInfo {
-                id: request.book,
-                title: title.to_owned(),
-                number: request.info.number.clone(),
-                series: request.info.series,
-                volume: request.info.volume,
-                stage: request.info.stage,
-            };
             let new = NewBook {
-                info,
+                info: info.clone(),
                 manuscript: request.manuscript,
                 paragraphs: &[],
                 original: None,
             };
             create_with(shelf, &new, |_| Ok(()))?;
+            if request.people.is_empty() {
+                return Ok(());
+            }
         }
     }
-    let (book, people) = (request.book, request.people.clone());
-    if people.is_empty() {
-        return Ok(());
-    }
+    let people = request.people.clone();
     shelf.library().run(move |write| {
-        set_people(write, book, &people)?;
+        set_info(write, &info)?;
+        set_people(write, info.id, &people)?;
         write.touch(None, Area::Catalog)
     })
 }

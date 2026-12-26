@@ -1,7 +1,7 @@
 //! 搜索、筛选、删掉和找回、改人名。书和人都是自拟的。
 
 use ai7_protocol::{
-    error::ErrorKind,
+    error::{ErrorKind, NotFound, StorageFailed},
     ids::{BookId, ManuscriptId, PersonId, SeriesId},
     message::DataVersion,
     ops::library::{
@@ -24,12 +24,24 @@ struct Library {
     shelf: Shelf,
 }
 
+fn open(dir: &std::path::Path) -> Shelf {
+    let dir = DataDir::lock(dir).unwrap().with_low_water(0);
+    Shelf::open(Arc::new(dir), |_| Ok(()))
+}
+
 impl Library {
     fn new() -> Self {
-        let dir = DataDir::lock(&ai7_tests::new_data_dir()).unwrap();
         Self {
-            shelf: Shelf::open(Arc::new(dir.with_low_water(0)), |_| Ok(())),
+            shelf: open(&ai7_tests::new_data_dir()),
         }
+    }
+
+    /// 像软件重开一次那样。
+    fn reopen(&mut self) {
+        let dir = self.shelf.dir().library().parent().unwrap().to_owned();
+        // 先放开数据目录，才占得上。
+        self.shelf = open(&ai7_tests::new_data_dir());
+        self.shelf = open(&dir);
     }
 
     fn base(&self) -> DataVersion {
@@ -321,6 +333,78 @@ fn pages_are_bounded_and_creating_twice_makes_one_book() {
     let detail = get(&db, request.book).unwrap();
     assert_eq!(detail.summary.paragraphs, Some(0));
     assert_eq!(detail.people.len(), 1);
+}
+
+/// 没等到回话，改了几个字又点一次：还是那一本书，存着的是后来填的。
+#[test]
+fn making_a_book_again_keeps_what_was_filled_in_last() {
+    let library = Library::new();
+    let mut request = create("秋夜", &[(PersonId::random(), "甲", PersonRole::Author)]);
+    create_empty(&library.shelf, &request).unwrap();
+    request.info = BookInfo {
+        number: Some("一〇一".into()),
+        volume: Some(2),
+        ..info("秋夜集")
+    };
+    request.people = create("", &[(PersonId::random(), "乙", PersonRole::Editor)]).people;
+    let stored = || {
+        let db = library.shelf.library().read().unwrap();
+        let detail = get(&db, request.book).unwrap();
+        (detail.summary.info, detail.people)
+    };
+    create_empty(&library.shelf, &request).unwrap();
+    assert_eq!(stored(), (request.info.clone(), request.people.clone()));
+    let nobody = CreateBook {
+        people: vec![],
+        ..request.clone()
+    };
+    create_empty(&library.shelf, &nobody).unwrap();
+    assert_eq!(stored(), (request.info.clone(), vec![]));
+    assert_eq!(library.search(""), ["秋夜集"]);
+
+    // 已经删掉的，不能说建好了。
+    let base = library.base();
+    library.run(move |write| {
+        let shelf = BookShelf::Removed;
+        let book = request.book;
+        shelve(write, &ShelveBook { base, book, shelf })
+    });
+    let gone = create_empty(&library.shelf, &nobody).unwrap_err();
+    assert_eq!(gone.kind, ErrorKind::NotFound(NotFound::Book));
+}
+
+/// 有个人名空着：建书以前就说，不留下一本没记上人的书。
+#[test]
+fn a_person_without_a_name_stops_the_book_before_it_is_made() {
+    let library = Library::new();
+    let author = (PersonId::random(), "甲", PersonRole::Author);
+    let request = create(
+        "秋夜",
+        &[author, (PersonId::random(), " ", PersonRole::Editor)],
+    );
+    create_empty(&library.shelf, &request).unwrap_err();
+    assert_eq!(library.search(""), [""; 0]);
+    assert!(!library.shelf.dir().book(request.book).exists());
+}
+
+/// 没建成、登记又没清掉的：再来一次还是没建成，不能说建好了，也不能说这本书找不到了。
+#[test]
+fn a_book_that_was_never_made_is_not_said_to_be_there() {
+    let mut library = Library::new();
+    let request = create("秋夜", &[]);
+    let place = library.shelf.dir().book(request.book);
+    std::fs::create_dir_all(place.join("占着这个名字")).unwrap();
+    for _ in 0..2 {
+        let error = create_empty(&library.shelf, &request).unwrap_err();
+        let not_made = ErrorKind::StorageFailed(StorageFailed::NothingWritten);
+        assert_eq!(error.kind, not_made);
+    }
+    assert_eq!(library.search(""), [""; 0]);
+
+    std::fs::remove_dir_all(&place).unwrap();
+    library.reopen();
+    create_empty(&library.shelf, &request).unwrap();
+    assert_eq!(library.search(""), ["秋夜"]);
 }
 
 /// 自动留的版本以后可能会清，有一个一样的也照存；已经起名存过或者合并时存过的，不重存。
