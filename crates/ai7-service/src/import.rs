@@ -1,9 +1,10 @@
 //! 导入 Word：打开、预览、调整章节、确认。确认以前不写库。
 
-use std::path::Path;
+use std::{collections::HashSet, path::Path, sync::Mutex};
 
 use ai7_protocol::{
     error::ServiceError,
+    ids::ImportId,
     ops::import::{
         AdjustImport, CloseImport, ConfirmImport, ImportChapter, ImportIssue, ImportPreview,
         ImportReceipt, ImportText, OpenImport, ReadImport, ReadImportReceipt, ReadImportText,
@@ -18,7 +19,7 @@ use crate::{
 
 /// 打开了还没有确认的导入。读的和办事的看的是同一份，服务一停就没有了。
 #[derive(Default)]
-pub(crate) struct Imports;
+pub(crate) struct Imports(Mutex<HashSet<ImportId>>);
 
 /// 读编辑选好的文件。在办事的线程里，可以慢慢读。
 pub(crate) fn open(
@@ -57,8 +58,9 @@ pub(crate) fn confirm(
     Err(not_implemented())
 }
 
-pub(crate) fn close(_imports: &Imports, _asked: &CloseImport) -> Result<(), ServiceError> {
-    Err(not_implemented())
+pub(crate) fn close(imports: &Imports, asked: &CloseImport) -> Result<(), ServiceError> {
+    imports.0.lock().unwrap().remove(&asked.import);
+    Ok(())
 }
 
 /// 导入过的一稿的回执，在那本书的库里。

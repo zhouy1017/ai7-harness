@@ -1,8 +1,8 @@
-//! 路径太长写不成备份时，说的是路径太长，不是盘满了，也不是库坏了。
+//! 库外的文件夹：路径太长写不成备份时，说的是路径太长，不是盘满了，也不是库坏了；还剩多少地方量得出来。
 
 use std::{fs, ops::ControlFlow, path::Path, sync::Arc};
 
-use ai7_protocol::error::{ErrorKind, PackageRefused, ServiceError};
+use ai7_protocol::error::{ErrorKind, PackageRefused, ServiceError, StorageFailed};
 use ai7_store::{
     backup::{self, IfDamaged, Scope},
     queue::DataDir,
@@ -51,4 +51,22 @@ fn a_data_folder_too_deep_to_back_up_is_said_so() {
     assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
     assert!(!deep.join("staging").exists());
     shelf.close(|_| Ok(())).unwrap();
+}
+
+/// 导出常常写到别的盘，还剩多少要照那个文件夹量，量的时候什么也不留在里面。量不出来是空的，不说成剩 0。
+#[test]
+fn any_folder_can_be_asked_how_much_room_is_left() {
+    let to = ai7_tests::new_data_dir();
+    fs::create_dir_all(&to).unwrap();
+    let asked = ai7_store::free_mb(&to).unwrap();
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    assert_eq!(ai7_store::free_mb(&to.join("没有这个文件夹")), None);
+
+    // 和“磁盘快满了”里说的是同一个数。别的程序这时也在写盘，差一点不算。
+    let dir = DataDir::lock(&ai7_tests::new_data_dir()).unwrap();
+    let error = dir.with_low_water(u64::MAX).check_room(0).unwrap_err();
+    let ErrorKind::StorageFailed(StorageFailed::DiskLow { free_mb, .. }) = error.kind else {
+        panic!("应当说磁盘快满了：{error:?}");
+    };
+    assert!(asked.abs_diff(free_mb) < 1024, "{asked} {free_mb}");
 }

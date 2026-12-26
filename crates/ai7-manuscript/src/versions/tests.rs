@@ -1,6 +1,12 @@
 use std::sync::Arc;
 
-use ai7_protocol::ops::versions::VersionSide;
+use ai7_protocol::{
+    ids::SourceId,
+    ops::{
+        import::RevisionChoice::{self, AsMarks, IntoText},
+        versions::VersionSide,
+    },
+};
 use ai7_store::{queue::DataDir, shelf::Shelf};
 
 use super::*;
@@ -149,6 +155,71 @@ fn a_comparison_is_not_shared_with_a_restored_copy() {
     }
     assert_eq!(seen[0].0, seen[1].0);
     assert!(!Arc::ptr_eq(&seen[0].1, &seen[1].1));
+}
+
+/// 导入时修订按哪种读法，和原件记在一起，读出来一样；没有记过的是空的，认不得的报错。
+/// 导出照它重读原件：错了，作者的批注会被当成编辑删掉的。
+#[test]
+fn how_revisions_were_read_is_kept_with_the_original() {
+    let dir = Arc::new(DataDir::lock(&ai7_tests::new_data_dir()).unwrap());
+    let shelf = Shelf::open(dir, |_| Ok(()));
+    let manuscript = books::create(&shelf, "自拟", &["秋夜。".into()]).unwrap();
+    let book = books::find(&shelf.library().read().unwrap(), manuscript).unwrap();
+    let store = shelf.book(book);
+    // 旧库带来的说明里已经有这几样。
+    let old = r#"{"format":"docx","parser":"旧版","converter":null,"imports":[]}"#;
+    let source = move |choice: Option<RevisionChoice>| {
+        let mut source = rounds::Source {
+            id: SourceId::random(),
+            original: [7; 32],
+            converted: None,
+            name: "自拟.docx".into(),
+            detail: serde_json::from_str(old).unwrap(),
+            parser: None,
+        };
+        if let Some(choice) = choice {
+            source.set_revisions(choice);
+        }
+        source
+    };
+    let choices = [None, Some(IntoText), Some(AsMarks)];
+    for choice in choices {
+        let add = move |write: &mut Write<'_>| {
+            let new = rounds::NewRound {
+                manuscript,
+                base: version_of(write, Area::Versions)?,
+                info: rounds::RoundInfo {
+                    id: RoundId::random(),
+                    name: None,
+                    source: Some(source(choice)),
+                    version: VersionId::random(),
+                    report: Map::new(),
+                },
+                number: None,
+                content: Content::Current {
+                    text: version_of(write, Area::Text)?,
+                },
+                received_at: None,
+                origins: vec![],
+            };
+            rounds::add(write, &new)
+        };
+        store.run(add).unwrap();
+    }
+    let (page, _) = rounds::page(&mut store.read().unwrap(), manuscript, None).unwrap();
+    let kept: Vec<_> = page
+        .items
+        .into_iter()
+        .map(|one| one.info.source.unwrap())
+        .collect();
+    let read: Vec<_> = kept.iter().map(|one| one.revisions().unwrap()).collect();
+    assert_eq!(read, choices);
+    assert!(kept.iter().all(|one| one.detail["format"] == "docx"));
+    assert_eq!(kept[2].detail["revisions"], "as_marks");
+
+    let mut strange = source(None);
+    strange.detail.insert("revisions".into(), "两样都要".into());
+    assert!(strange.revisions().is_err());
 }
 
 fn version_of(connection: &Connection, area: Area) -> Result<DataVersion, ServiceError> {

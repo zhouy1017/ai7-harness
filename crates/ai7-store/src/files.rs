@@ -135,6 +135,11 @@ pub(crate) fn free_space(path: &Path) -> io::Result<u64> {
     }
 }
 
+/// 这个文件夹所在的盘还剩多少 MB，给导出这类写到数据目录以外的用。查不出来是空的，不是 0。
+pub fn free_mb(folder: &Path) -> Option<u32> {
+    free_space(folder).ok().map(megabytes)
+}
+
 /// 不够 `needed` 字节就报“磁盘快满了”。查不出来就当作够用，真写满了系统会报。
 pub(crate) fn check_room(folder: &Path, needed: u64) -> Result<(), ServiceError> {
     match free_space(folder) {

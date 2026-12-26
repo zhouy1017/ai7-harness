@@ -148,8 +148,9 @@ async fn talk(
         old_libraries: options.old_libraries,
     });
     let files = Arc::new(Files::default());
-    let imports = Arc::new(Imports);
-    let packages = Arc::new(Packages);
+    // 里面放什么由各自的文件定，这里只建一份空的。
+    let imports = Arc::<Imports>::default();
+    let packages = Arc::<Packages>::default();
     let (acting, mut acted) = mpsc::channel(1);
     let acts = Acts {
         ready: ready.clone(),
