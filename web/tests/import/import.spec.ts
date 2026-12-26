@@ -176,6 +176,46 @@ test("看预览、合拆改章节、确认、打开新书", async ({ page }) => 
   await expect(page.locator(".ai7-bar h1")).toHaveText("出海记");
 });
 
+test("正在改章名时别的改动刷新了预览，打的字还在，也交上去", async ({
+  page,
+}) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await page.evaluate(() => window.fake.hold("import.chapters"));
+  await button(page, "并到上一章").last().click();
+  await expect
+    .poll(async () => (await calls(page, "import.chapters")).length)
+    .toBe(2);
+  await chapters(page).first().fill("启程");
+  await page.evaluate(() => window.fake.release("import.chapters"));
+  await expect(chapters(page)).toHaveCount(2);
+  await expect(chapters(page).first()).toHaveValue("启程");
+  await button(page, "确认导入").click();
+
+  await expect(page.getByText("导进来了")).toBeVisible();
+  expect(await calls(page, "import.adjust")).toMatchObject([
+    { changes: [{ kind: "join", paragraph: 4 }] },
+    { changes: [{ kind: "rename", paragraph: 0, title: "启程" }] },
+  ]);
+});
+
+test("章名没改成，说原因，框里退回原来的", async ({ page }) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await page.evaluate(() =>
+    window.fake.on("import.adjust", () => {
+      throw window.failure(
+        { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
+        { next: "retry", retryable: true },
+      );
+    }),
+  );
+  await chapters(page).first().fill("启程");
+  await chapters(page).first().blur();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(chapters(page).first()).toHaveValue("第一章 出海");
+});
+
 test("确认没成再点一次，书号稿号不变", async ({ page }) => {
   await button(page, "选择文件").click();
   await expect(chapters(page)).toHaveCount(3);

@@ -108,7 +108,7 @@ export function Preview({
     if (lists) void readText(skip).catch(failed);
   }, [skip]);
 
-  const adjust = (change: ImportChange): void => {
+  const adjust = (change: ImportChange): Promise<void> => {
     queue.current = queue.current.then(async () => {
       try {
         const params = { import: id, changes: [change] };
@@ -118,6 +118,7 @@ export function Preview({
         failed(caught);
       }
     });
+    return queue.current;
   };
 
   const confirm = async (): Promise<void> => {
@@ -229,14 +230,14 @@ export function Preview({
         <ol class="ai7-chapters">
           {lists?.chapters.map((chapter, nth) => (
             <li key={chapter.paragraph}>
-              <input
-                aria-label={`第 ${nth + 1} 项章名`}
-                value={chapter.title}
-                onChange={(event) =>
+              <ChapterName
+                label={`第 ${nth + 1} 项章名`}
+                title={chapter.title}
+                rename={(title) =>
                   adjust({
                     kind: "rename",
                     paragraph: chapter.paragraph,
-                    title: event.currentTarget.value,
+                    title,
                   })
                 }
               />
@@ -361,5 +362,32 @@ function Pager({
         下一页
       </button>
     </p>
+  );
+}
+
+/** 正在改的章名自己记着：别的改动刷新了预览，也不盖掉打到一半的字。 */
+function ChapterName({
+  label,
+  title,
+  rename,
+}: {
+  label: string;
+  title: string;
+  rename: (title: string) => Promise<void>;
+}) {
+  const [typed, setTyped] = useState<string>();
+  return (
+    <input
+      aria-label={label}
+      value={typed ?? title}
+      onInput={(event) => setTyped(event.currentTarget.value)}
+      onChange={(event) => {
+        const sent = event.currentTarget.value;
+        // 改完或没改成都照服务里的；这期间又接着打的留着。
+        void rename(sent).then(() =>
+          setTyped((now) => (now === sent ? undefined : now)),
+        );
+      }}
+    />
   );
 }
