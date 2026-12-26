@@ -5,7 +5,7 @@
 use std::{
     collections::HashMap,
     fs,
-    io::{Cursor as Bytes, Write as _},
+    io::Write as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -14,7 +14,7 @@ use std::{
 use ai7_docx::{
     export::{self, ExportOptions, Which},
     import as word,
-    model::PARSER,
+    model::{self, Laid, PARSER},
 };
 use ai7_manuscript::{exports, paragraphs::Paragraph, record, versions::rounds};
 use ai7_marks::{Filter, ImportedKind};
@@ -27,7 +27,7 @@ use ai7_protocol::{
         ActData, ActOp, ReadData, ReadOp,
         import::*,
         library::{BookInfo, BookShelf, BookSummary, CreateBook, ReadBook, ReadBooks},
-        manuscript::{Anchored, Part},
+        manuscript::{Anchor, Anchored, Part},
         marks::{MarkFilter, MarkKind, MarkSource, MarkState},
     },
 };
@@ -46,21 +46,47 @@ fn fixture(name: &str) -> PathBuf {
     ai7_tests::fixture(name)
 }
 
-/// 只有正文的小 Word 文件，文字自拟。
+/// 只有正文的小 Word 文件，文字自拟。包是完整的，导得回去。
 fn docx(path: &Path, body: &str) -> PathBuf {
-    let mut zip = zip::ZipWriter::new(Bytes::new(Vec::new()));
-    zip.start_file(
-        "word/document.xml",
-        zip::write::SimpleFileOptions::default(),
-    )
-    .unwrap();
-    write!(
-        zip,
-        "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
-         <w:body>{body}</w:body></w:document>"
-    )
-    .unwrap();
-    fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
+    let package = "http://schemas.openxmlformats.org/package/2006";
+    let word = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+    let relationships = |inner: &str| {
+        format!("<Relationships xmlns=\"{package}/relationships\">{inner}</Relationships>")
+    };
+    let parts = [
+        (
+            "[Content_Types].xml",
+            format!(
+                "<Types xmlns=\"{package}/content-types\">\
+                 <Default Extension=\"rels\" \
+                 ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+                 <Override PartName=\"/word/document.xml\" \
+                 ContentType=\"{word}.document.main+xml\"/></Types>"
+            ),
+        ),
+        (
+            "_rels/.rels",
+            relationships(
+                "<Relationship Id=\"rId1\" Target=\"word/document.xml\" \
+                 Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\"/>",
+            ),
+        ),
+        ("word/_rels/document.xml.rels", relationships("")),
+        (
+            "word/document.xml",
+            format!(
+                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+                 <w:body>{body}</w:body></w:document>"
+            ),
+        ),
+    ];
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, text) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
     path.to_owned()
 }
 
@@ -313,8 +339,93 @@ impl Stored {
         export::build(&request, &|| false).unwrap_or_else(|failed| match failed {
             // 出错的说明里只有哪一段、哪一样，没有稿件文字。
             export::Failed::Blocked(blocked) => panic!("写不回去：{:?}", blocked.why),
-            _ => panic!("写不回去"),
+            export::Failed::Refused { why, detail } => panic!("写不回去：{why:?} {detail}"),
+            export::Failed::Cancelled => panic!("没有叫停"),
         })
+    }
+
+    /// 每一段的层级、格子和锚点，都和原件 `file` 直接读出来的一样。写回 Word 时用不着的，
+    /// 存丢了、存错了，导出看不出来，所以单独对。
+    fn assert_as_read(&self, file: &[u8]) {
+        let preview = word::open("稿.docx", file).unwrap();
+        let document = preview.document();
+        let read = preview.manuscript(self.source.revisions().unwrap().unwrap());
+        let note_of = |laid: &Laid| document.paragraphs[laid.from[0]].note.as_ref();
+        assert_eq!(self.paragraphs.len(), read.paragraphs.len());
+        for (nth, (stored, laid)) in self.paragraphs.iter().zip(&read.paragraphs).enumerate() {
+            assert!(stored.text == laid.text, "第 {nth} 段的字不一样");
+            assert_eq!(
+                (stored.part, stored.level, stored.cell().unwrap()),
+                (laid.part, laid.level, laid.cell),
+                "第 {nth} 段"
+            );
+            // 这几份原件里的域都在一段里头，也没有套着的；别的样子另有用例。
+            let mut ends = laid.anchors.iter().filter_map(|(at, one)| match one {
+                model::Anchor::FieldEnd => Some(*at),
+                _ => None,
+            });
+            let mut anchors = Vec::new();
+            for (at, one) in &laid.anchors {
+                let mut add = |what| anchors.push(Anchor { at: *at, what });
+                let comment = |at: &usize| document.comments[*at].id.clone();
+                match one {
+                    model::Anchor::Note { part, id } => {
+                        let is_it = |one: &Laid| one.part == *part && note_of(one) == Some(id);
+                        let at = read.paragraphs.iter().position(is_it).unwrap();
+                        let note = self.paragraphs[at].id;
+                        add(Anchored::Note { note });
+                    }
+                    model::Anchor::Image { source } => add(Anchored::Image {
+                        source: source.clone(),
+                        original: self.source.id,
+                    }),
+                    model::Anchor::FieldStart => add(Anchored::Field {
+                        end: ends.next().unwrap(),
+                    }),
+                    model::Anchor::FieldEnd => {}
+                    model::Anchor::BookmarkStart { source } => add(Anchored::BookmarkStart {
+                        source: source.clone(),
+                    }),
+                    model::Anchor::BookmarkEnd { source } => add(Anchored::BookmarkEnd {
+                        source: source.clone(),
+                    }),
+                    model::Anchor::CommentStart(one) => add(Anchored::CommentStart {
+                        source: comment(one),
+                    }),
+                    model::Anchor::CommentEnd(one) => add(Anchored::CommentEnd {
+                        source: comment(one),
+                    }),
+                    model::Anchor::CommentPoint(one) => {
+                        add(Anchored::CommentStart {
+                            source: comment(one),
+                        });
+                        add(Anchored::CommentEnd {
+                            source: comment(one),
+                        });
+                    }
+                    model::Anchor::Other { source } => add(Anchored::Other {
+                        source: source.clone(),
+                    }),
+                }
+            }
+            assert_eq!(ends.next(), None);
+            let hidden = read.hidden.iter().filter(|one| one.paragraph == nth);
+            anchors.extend(hidden.map(|one| Anchor {
+                at: one.start,
+                what: Anchored::Hidden {
+                    end: one.end,
+                    why: one.why,
+                },
+            }));
+            anchors.sort_by_key(|one| one.at);
+            assert_eq!(stored.anchors().unwrap(), anchors, "第 {nth} 段");
+        }
+    }
+
+    /// 头一段是这几个字的。
+    fn paragraph(&self, text: &str) -> &Paragraph {
+        let found = self.paragraphs.iter().find(|one| one.text == text);
+        found.unwrap_or_else(|| panic!("没有这一段：{text}"))
     }
 
     fn body(&self) -> Vec<&str> {
@@ -479,12 +590,14 @@ async fn a_revised_manuscript_goes_in_whole() {
         Some(RevisionChoice::AsMarks)
     );
     assert_eq!(stored.origins.len(), stored.paragraphs.len());
-    assert!(
-        stored
-            .paragraphs
-            .iter()
-            .any(|one| one.cell().unwrap().is_some())
+    stored.assert_as_read(&original);
+    let level = |text| stored.paragraph(text).level;
+    assert_eq!(
+        ["第一章　码头", "第一节　归航", "雾散得很慢。"].map(level),
+        [1, 2, 0]
     );
+    let cell = stored.paragraph("六点").cell().unwrap().unwrap();
+    assert_eq!((cell.row, cell.column), (1, 1));
 
     // 注号指着注文那一段，图认得出在哪一份原件里。
     let anchored = stored.anchored();
@@ -499,8 +612,17 @@ async fn a_revised_manuscript_goes_in_whole() {
     assert!(notes.contains(&Part::Footnote) && notes.contains(&Part::Endnote));
     assert!(anchored.iter().any(|(_, what)| matches!(what,
         Anchored::Image { original, .. } if *original == stored.source.id)));
-    assert!(anchored.iter().any(|(one, what)| matches!(what,
-        Anchored::Field { end } if *end as usize <= one.text.encode_utf16().count())));
+    // 域只盖着它显示的那个页码，书签只盖着那两个字。
+    let page = stored.paragraph("见码头一节，或查港务公告；本页第1页。");
+    let covered = |what: &dyn Fn(&Anchored) -> bool| {
+        let anchors = page.anchors().unwrap();
+        anchors.into_iter().find(|one| what(&one.what)).unwrap()
+    };
+    let field = covered(&|one| matches!(one, Anchored::Field { .. }));
+    assert_eq!((field.at, field.what), (16, Anchored::Field { end: 17 }));
+    let start = covered(&|one| matches!(one, Anchored::BookmarkStart { .. }));
+    let end = covered(&|one| matches!(one, Anchored::BookmarkEnd { .. }));
+    assert_eq!((start.at, end.at), (1, 3));
 
     // 标记都是作者的，数目和回执一致：跨段的一条连成一组，算一条；回复也算，和预览里一样。
     // 成不了建议的修订另写成批注，所以比预览里的多。
@@ -519,6 +641,24 @@ async fn a_revised_manuscript_goes_in_whole() {
         *groups.entry(one).or_default() += 1;
     }
     assert_eq!(groups.into_values().collect::<Vec<_>>(), [2]);
+    let parts: Vec<(u32, String)> = store(&dir, book)
+        .prepare(
+            "SELECT m.source ->> '$.bundle.place', p.text
+             FROM marks AS m JOIN paragraphs AS p ON p.id = m.paragraph
+             WHERE m.source ->> '$.bundle' IS NOT NULL ORDER BY p.place",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            (1, "第一条船靠岸了。".into()),
+            (2, "第二条船还在雾里。".into())
+        ]
+    );
     assert!(stored.marks.iter().any(|one| !one.replies.is_empty()));
     assert!(
         stored
@@ -596,11 +736,9 @@ async fn revisions_go_into_the_text_when_asked_and_the_choice_is_always_kept() {
             let clean: Vec<_> = clean.iter().map(|one| one.as_str().unwrap()).collect();
             assert!(texts == clean, "{name} 的净稿不对");
         }
-        let built = stored.export(&dir);
-        assert_same_word(
-            &built.bytes,
-            &fs::read(fixture(&format!("word/{name}"))).unwrap(),
-        );
+        let original = fs::read(fixture(&format!("word/{name}"))).unwrap();
+        stored.assert_as_read(&original);
+        assert_same_word(&stored.export(&dir).bytes, &original);
     }
 }
 
@@ -643,7 +781,49 @@ async fn an_old_doc_keeps_both_files() {
             .iter()
             .any(|one| one.extension().is_some_and(|end| end == "part"))
     );
+    stored.assert_as_read(converted);
     assert_same_word(&stored.export(&dir).bytes, converted);
+}
+
+/// 域可以跨段，也可以一个套一个，如目录：各段各盖各的字，里外不混。
+#[tokio::test]
+async fn fields_cover_their_own_words() {
+    let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let begin = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>\
+                 <w:r><w:instrText> PAGE </w:instrText></w:r>\
+                 <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>";
+    let end = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+    let body = [
+        run("目录") + begin + &run("出海") + begin + &run("一") + end,
+        run("归航") + begin + &run("二") + end + &run("页") + end + &run("完"),
+    ];
+    let body: String = body.map(|one| format!("<w:p>{one}</w:p>")).concat();
+    let dir = ai7_tests::new_data_dir();
+    let mut client = Client::open(options(&dir)).await;
+    let path = docx(&dir.join("目录.docx"), &body);
+    let preview = open(&mut client, &path).await.unwrap();
+    let asked = new_book(preview.import, "目录", RevisionChoice::AsMarks);
+    let receipt = confirm(&mut client, &asked).await.unwrap();
+    client.close().await;
+    let stored = Stored::read(&dir, &receipt);
+    assert_eq!(stored.body(), ["目录出海一", "归航二页完"]);
+    let fields = stored.paragraphs.iter().map(|one| {
+        let mut all: Vec<(u32, u32)> = one
+            .anchors()
+            .unwrap()
+            .into_iter()
+            .map(|one| match one.what {
+                Anchored::Field { end } => (one.at, end),
+                _ => panic!("只该有域"),
+            })
+            .collect();
+        all.sort();
+        all
+    });
+    assert_eq!(
+        fields.collect::<Vec<_>>(),
+        [vec![(2, 5), (4, 5)], vec![(0, 4), (2, 3)]]
+    );
 }
 
 /// 看不见的字：预览里列着，进库以后标着，建议里藏的也记着。
@@ -702,6 +882,129 @@ async fn hidden_words_are_listed_and_stay_marked() {
         why: HiddenWhy::TooSmall,
     };
     assert_eq!(from.hidden, [small]);
+}
+
+/// 作者只动了一个字里的一截：看不见的连接符、异体字选择符、声调、组合表情里的一个人。
+/// 书库里的标记只圈整个的字，这个字里没动的几截不能跟着没了：建议都采纳，和写回 Word 以后
+/// 修订全部接受，字都和原件里的一样。
+#[tokio::test]
+async fn a_change_inside_one_letter_keeps_the_rest_of_it() {
+    let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let cut = |text: &str| {
+        format!(
+            "<w:del w:author=\"甲\" w:date=\"2026-11-02T08:09:10Z\"><w:r>\
+             <w:delText>{text}</w:delText></w:r></w:del>"
+        )
+    };
+    let add = |inner: String| {
+        format!("<w:ins w:author=\"甲\" w:date=\"2026-11-02T08:09:10Z\">{inner}</w:ins>")
+    };
+    let small = "<w:r><w:rPr><w:sz w:val=\"2\"/></w:rPr><w:t>小字</w:t></w:r>";
+    let concealed = |text: &str| format!("<w:r><w:rPr><w:vanish/></w:rPr><w:t>{text}</w:t></w:r>");
+    let cases = [
+        (
+            run("网上抄来的字") + &cut("\u{200d}") + &run("后面有看不见的。"),
+            "网上抄来的字后面有看不见的。",
+        ),
+        (
+            run("古书里的葛") + &cut("\u{e0100}") + &run("字写法不同。"),
+            "古书里的葛字写法不同。",
+        ),
+        (
+            run("抄来的字") + &cut("\u{200c}") + &add(run("，")) + &run("后面。"),
+            "抄来的字，后面。",
+        ),
+        (run("读作a") + &cut("\u{301}") + &run("。"), "读作a。"),
+        (run("见表①") + &cut("\u{fe0f}") + &run("。"), "见表①。"),
+        (
+            run("一家👨\u{200d}") + &cut("👩\u{200d}") + &run("👧。"),
+            "一家👨\u{200d}👧。",
+        ),
+        // 前面的一截换掉，后面的留着；中间加字的，两边都留着。
+        (
+            run("拼成") + &cut("a") + &add(run("e")) + &run("\u{325}。"),
+            "拼成e\u{325}。",
+        ),
+        (
+            run("断在字") + &add(run("，")) + &run("\u{200d}中间。"),
+            "断在字，\u{200d}中间。",
+        ),
+        // 同一个字里动了两处。
+        (
+            run("他们👨")
+                + &cut("\u{200d}👩")
+                + &run("\u{200d}👧")
+                + &cut("\u{200d}👦")
+                + &run("。"),
+            "他们👨\u{200d}👧。",
+        ),
+        // 加在看不见的几个字中间，那几个字没有动。
+        (
+            concealed("看不") + &add(run("新")) + &concealed("见") + &run("。"),
+            "看不新见。",
+        ),
+        // 带进来的一截和新加的字里都有看不见的。
+        (
+            concealed("藏") + &cut("\u{200d}") + &add(small.into()) + &run("。"),
+            "藏小字。",
+        ),
+    ];
+    let accepted = cases.each_ref().map(|one| one.1);
+    let body: String = cases.map(|one| format!("<w:p>{}</w:p>", one.0)).concat();
+
+    let dir = ai7_tests::new_data_dir();
+    let mut client = Client::open(options(&dir)).await;
+    let path = docx(&dir.join("半个字.docx"), &body);
+    let preview = open(&mut client, &path).await.unwrap();
+    let asked = new_book(preview.import, "半个字", RevisionChoice::AsMarks);
+    let receipt = confirm(&mut client, &asked).await.unwrap();
+    client.close().await;
+
+    let stored = Stored::read(&dir, &receipt);
+    assert_eq!(receipt.suggestions, accepted.len() as u32);
+    assert_eq!(stored.marks.len(), accepted.len());
+    let taken = stored.paragraphs.iter().map(|one| {
+        let mut words: Vec<u16> = one.text.encode_utf16().collect();
+        for mark in stored.marks.iter().filter(|mark| mark.paragraph == one.id) {
+            let new = mark.replacement.as_ref().unwrap().encode_utf16();
+            words.splice(mark.start as usize..mark.end as usize, new);
+        }
+        String::from_utf16(&words).unwrap()
+    });
+    assert_eq!(taken.collect::<Vec<_>>(), accepted);
+
+    let built = stored.export(&dir);
+    assert!(built.left_out.is_empty() && built.lost.is_empty());
+    let [before, after] = [&fs::read(&path).unwrap(), &built.bytes]
+        .map(|bytes| word::open("稿.docx", bytes).unwrap());
+    for choice in [RevisionChoice::IntoText, RevisionChoice::AsMarks] {
+        let [before, after] = [&before, &after].map(|one| -> Vec<String> {
+            let all = one.manuscript(choice).paragraphs.into_iter();
+            all.map(|one| one.text).collect()
+        });
+        assert_eq!(before, after);
+    }
+    let texts = after.manuscript(RevisionChoice::IntoText).paragraphs;
+    let texts: Vec<_> = texts.iter().map(|one| one.text.as_str()).collect();
+    assert_eq!(texts, accepted);
+    // 还是作者改的，不算到编辑头上。
+    let theirs = after.manuscript(RevisionChoice::AsMarks).suggestions;
+    assert!(theirs.iter().all(|one| one.author == "甲"));
+
+    // 圈进来的一截原来看不见的，换上去还记着看不见。
+    let hidden = stored.marks.iter().flat_map(|one| {
+        let from = ai7_marks::from_word(&store(&dir, receipt.book), one.id).unwrap();
+        from.hidden
+    });
+    let hidden: Vec<_> = hidden.map(|one| (one.start, one.end, one.why)).collect();
+    assert_eq!(
+        hidden,
+        [
+            (2, 3, HiddenWhy::ZeroWidth),
+            (0, 1, HiddenWhy::Hidden),
+            (1, 3, HiddenWhy::TooSmall)
+        ]
+    );
 }
 
 /// 只有自动编号、没有字的章标题：存成空字的段，章名是那个编号。编辑改的章名也存下来。

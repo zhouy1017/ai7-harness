@@ -14,7 +14,10 @@ use std::{
 
 use ai7_docx::{
     export::{self, Which, comment_digest},
-    import::{Annotation, Concealed, Exported, MAX_FILE_MB, NoSuchParagraph, Preview, Suggestion},
+    import::{
+        Annotation, Concealed, Exported, MAX_FILE_MB, Manuscript, NoSuchParagraph, Preview,
+        Suggestion,
+    },
     model::{self, Document, Laid, PARSER},
 };
 use ai7_manuscript::{
@@ -31,7 +34,9 @@ use ai7_marks::{
     AddMarks, ChangeMarks, Decision, Digest, FromWord, Hidden, ImportedKind, MarkChange, NewMark,
 };
 use ai7_protocol::{
-    error::{Cancelled, EditInvalid, ErrorKind, ImportRefused, NotFound, ServiceError},
+    error::{
+        Cancelled, EditInvalid, ErrorKind, ImportRefused, NotFound, PositionInvalid, ServiceError,
+    },
     ids::{
         BookId, BundleId, ChapterId, DecisionId, ImportId, ManuscriptId, MarkId, ParagraphId,
         ReplyId, RoundId, SourceId, VersionId,
@@ -55,7 +60,7 @@ use ai7_store::{
     queue::{Write, version},
     shelf::Shelf,
 };
-use ai7_text::utf16_len;
+use ai7_text::{TextRange, clusters, utf16_len};
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
@@ -659,7 +664,7 @@ impl Draft {
                 chapters: stored.chapters.len() as u32,
                 paragraphs: 0,
                 characters: 0,
-                suggestions: stored.suggestions.len() as u32,
+                suggestions: 0,
                 comments: 0,
                 items: summary.items,
             },
@@ -679,15 +684,12 @@ impl Draft {
                 draft.receipt.characters += seen.count() as u32;
             }
         }
+        draft.suggest(clock, &stored)?;
         for opening in stored.chapters {
             draft.paragraphs[opening.paragraph].chapter = Some(Chapter {
                 id: ChapterId::random(),
                 title: opening.title,
             });
-        }
-        for (nth, one) in stored.suggestions.into_iter().enumerate() {
-            let at = seconds(clock, one.at.as_deref());
-            draft.suggest(nth as u32, one, &stored.paragraphs, at);
         }
         for (nth, one) in stored.comments.into_iter().enumerate() {
             draft.comment(clock, nth as u32, one, &stored.paragraphs);
@@ -695,24 +697,48 @@ impl Draft {
         Ok(draft)
     }
 
-    fn suggest(&mut self, nth: u32, one: Suggestion, laid: &[Laid], at: Option<i64>) {
-        let hidden = one
-            .hidden
-            .iter()
-            .map(|&(start, end, why)| Hidden { start, end, why });
-        let hidden = hidden.collect();
-        let mark = export::Mark {
-            replacement: Some(one.replacement),
-            source: MarkSource::Author { name: one.author },
-            ..self.bare(MarkKind::Suggestion, one.paragraph, (one.start, one.end))
-        };
-        self.add(
-            mark,
-            Some(Which::Suggestion(nth)),
-            &laid[one.paragraph],
-            hidden,
-            at,
-        );
+    /// 书库里的标记只圈整个的字，作者的修订却可以只动一个字里的一截：看不见的连接符、声调、
+    /// 组合表情里的一个人。圈进来又没动的几截补进替换文字，采纳以后才和原件里采纳了一样。
+    /// 同一个人在同一个字里动了几处的合成一条：分开的话，采纳了一处，别处就对不上了。
+    fn suggest(&mut self, clock: &Connection, stored: &Manuscript) -> Result<(), ServiceError> {
+        let mut rest = stored.suggestions.iter().enumerate().peekable();
+        while let Some((nth, first)) = rest.next() {
+            let laid = &stored.paragraphs[first.paragraph];
+            let mut whole = whole_letters(&laid.text, first);
+            let mut parts = vec![first];
+            while let Some((_, next)) = rest.next_if(|(_, next)| {
+                let from = parts[parts.len() - 1].end;
+                (next.paragraph, &next.author) == (first.paragraph, &first.author)
+                    && (from..whole.end).contains(&next.start)
+            }) {
+                whole.end = whole_letters(&laid.text, next).end;
+                parts.push(next);
+            }
+            let mark = export::Mark {
+                replacement: Some(first.replacement.clone()),
+                source: MarkSource::Author {
+                    name: first.author.clone(),
+                },
+                ..self.bare(
+                    MarkKind::Suggestion,
+                    first.paragraph,
+                    (first.start, first.end),
+                )
+            };
+            // 照原件里的那一处算，不照补过的算。
+            let imported = imported(Which::Suggestion(nth as u32), &mark, laid);
+            let (replacement, hidden) = rewritten(stored, whole, &parts)?;
+            let mark = export::Mark {
+                start: whole.start,
+                end: whole.end,
+                replacement: Some(replacement),
+                ..mark
+            };
+            self.receipt.suggestions += 1;
+            let at = seconds(clock, first.at.as_deref());
+            self.add(mark, Some(imported), hidden, at);
+        }
+        Ok(())
     }
 
     fn comment(&mut self, clock: &Connection, nth: u32, one: Annotation, laid: &[Laid]) {
@@ -758,7 +784,8 @@ impl Draft {
                 at,
             }));
         }
-        self.add(mark, which, &laid[one.paragraph], Vec::new(), at);
+        let imported = which.map(|which| imported(which, &mark, &laid[one.paragraph]));
+        self.add(mark, imported, Vec::new(), at);
         match one.part_of {
             Some((1, _)) => {
                 self.receipt.comments += 1;
@@ -792,34 +819,14 @@ impl Draft {
         }
     }
 
-    /// 收下一条。`which` 是原件里的哪一条，只有作者的才有：导出时靠它和摘要认回原件。
+    /// 收下一条。`imported` 只有作者的才有。
     fn add(
         &mut self,
         mark: export::Mark,
-        which: Option<Which>,
-        laid: &Laid,
+        imported: Option<ai7_marks::Imported>,
         hidden: Vec<Hidden>,
         at: Option<i64>,
     ) {
-        let imported = which.map(|which| {
-            let from = export::Origin {
-                part: laid.part,
-                number: laid.place.number,
-                piece: laid.place.piece,
-                starts_at: laid.place.starts_at,
-                paragraph: mark.paragraph,
-            };
-            let digest = export::Imported::new(which, &mark, &from).digest;
-            let (kind, number) = match which {
-                Which::Suggestion(number) => (ImportedKind::Suggestion, number),
-                Which::Comment(number) => (ImportedKind::Comment, number),
-            };
-            ai7_marks::Imported {
-                kind,
-                number,
-                digest: Digest(digest),
-            }
-        });
         if imported.is_some() || !hidden.is_empty() {
             self.from_word
                 .push((mark.id, FromWord { imported, hidden }));
@@ -892,6 +899,86 @@ impl Draft {
         }
         Ok(())
     }
+}
+
+/// 原件里的哪一条：导出时靠编号和摘要认回去。`mark` 是原件里的样子。
+fn imported(which: Which, mark: &export::Mark, laid: &Laid) -> ai7_marks::Imported {
+    let from = export::Origin {
+        part: laid.part,
+        number: laid.place.number,
+        piece: laid.place.piece,
+        starts_at: laid.place.starts_at,
+        paragraph: mark.paragraph,
+    };
+    let digest = export::Imported::new(which, mark, &from).digest;
+    let (kind, number) = match which {
+        Which::Suggestion(number) => (ImportedKind::Suggestion, number),
+        Which::Comment(number) => (ImportedKind::Comment, number),
+    };
+    ai7_marks::Imported {
+        kind,
+        number,
+        digest: Digest(digest),
+    }
+}
+
+/// 这一处动到的整个的字。加在两个字中间的不圈字，加在一个字里面的圈这一个字。
+fn whole_letters(text: &str, one: &Suggestion) -> TextRange {
+    let mut whole = TextRange::new(one.start, one.end);
+    for letter in clusters(text) {
+        let inside = |at: u32| letter.start < at && at < letter.end;
+        if inside(one.start) {
+            whole.start = letter.start;
+        }
+        if inside(one.end) {
+            whole.end = letter.end;
+        }
+    }
+    whole
+}
+
+/// `whole` 里的字采纳了 `parts` 几处以后的样子，和其中看不见的几处。
+fn rewritten(
+    stored: &Manuscript,
+    whole: TextRange,
+    parts: &[&Suggestion],
+) -> Result<(String, Vec<Hidden>), ServiceError> {
+    let paragraph = parts[0].paragraph;
+    let text = &stored.paragraphs[paragraph].text;
+    let first = stored
+        .hidden
+        .partition_point(|one| one.paragraph < paragraph);
+    let unseen = stored.hidden[first..].iter();
+    let unseen = unseen.take_while(|one| one.paragraph == paragraph);
+    let mut pieces = Vec::new();
+    let mut from = whole.start;
+    let parts = parts.iter().map(|part| (part.start, Some(*part)));
+    for (to, part) in parts.chain([(whole.end, None)]) {
+        let kept = TextRange::new(from, to).slice(text).map_err(|error| {
+            let problem = record::position_problem(error);
+            ErrorKind::PositionInvalid(PositionInvalid::BadRange { problem })
+        })?;
+        let there = unseen.clone().filter_map(|one| {
+            let (start, end) = (one.start.max(from), one.end.min(to));
+            (start < end).then(|| (start - from, end - from, one.why))
+        });
+        pieces.push((kept, there.collect::<Vec<_>>()));
+        if let Some(part) = part {
+            pieces.push((part.replacement.as_str(), part.hidden.clone()));
+            from = part.end;
+        }
+    }
+    let (mut words, mut hidden, mut length) = (String::new(), Vec::new(), 0);
+    for (text, places) in pieces {
+        hidden.extend(places.into_iter().map(|(start, end, why)| Hidden {
+            start: length + start,
+            end: length + end,
+            why,
+        }));
+        words += text;
+        length += utf16_len(text);
+    }
+    Ok((words, hidden))
 }
 
 /// 中间结构的各段换成稿件的段：层级、表格位置、脚注、图片、域、书签和看不见的字都带上。

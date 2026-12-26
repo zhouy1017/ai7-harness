@@ -184,8 +184,9 @@ test("正在改章名时别的改动刷新了预览，打的字还在，也交�
   await page.evaluate(() => window.fake.hold("import.chapters"));
   await button(page, "并到上一章").last().click();
   await expect
+    // 头一次读三章要取两页，第三次才是改完以后重新取的。
     .poll(async () => (await calls(page, "import.chapters")).length)
-    .toBe(2);
+    .toBe(3);
   await chapters(page).first().fill("启程");
   await page.evaluate(() => window.fake.release("import.chapters"));
   await expect(chapters(page)).toHaveCount(2);
