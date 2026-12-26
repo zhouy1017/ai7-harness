@@ -1079,7 +1079,8 @@
         "web/tests/data/**",
         "web/src/features/marks/rail.tsx",
         "web/tests/marks/rail.spec.ts",
-        "web/tests/versions/versions.spec.ts"
+        "web/tests/versions/versions.spec.ts",
+        "web/tests/marks/speed.spec.ts"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-7,R2-8",
