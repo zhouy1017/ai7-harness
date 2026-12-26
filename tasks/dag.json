@@ -742,7 +742,7 @@
       ],
       "acceptance_cmd": "cargo run --locked -p ai7-lab -- report-check docs/0.9/trials/e",
       "card_path": "tasks/cards/T-304.md",
-      "status": "in_progress"
+      "status": "blocked"
     },
     {
       "id": "T-305",
@@ -766,7 +766,7 @@
       ],
       "acceptance_cmd": "python docs/0.9/trials/embedding/check_report.py",
       "card_path": "tasks/cards/T-305.md",
-      "status": "in_progress"
+      "status": "blocked"
     },
     {
       "id": "T-306",
@@ -1094,7 +1094,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/keepalive && pnpm --dir web build",
       "card_path": "tasks/cards/T-207.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-208",

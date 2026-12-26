@@ -104,23 +104,27 @@ export const sent = (page: Page) =>
   );
 
 /** 本机现在存着几份草稿。 */
-export const drafts = (page: Page) =>
+const stored = (page: Page) =>
   page.evaluate(
     () =>
-      new Promise<number>((resolve) => {
+      new Promise<unknown[]>((resolve) => {
         const asked = indexedDB.open("ai7-drafts", 1);
         asked.onsuccess = () => {
-          const counted = asked.result
+          const read = asked.result
             .transaction("drafts")
             .objectStore("drafts")
-            .count();
-          counted.onsuccess = () => {
+            .getAll();
+          read.onsuccess = () => {
             asked.result.close();
-            resolve(counted.result);
+            resolve(read.result);
           };
         };
       }),
   );
+export const drafts = async (page: Page) => (await stored(page)).length;
+/** 等到这几个字真的记在本机了。只数有几份不够：份数先到，后打的字还没有写进去。 */
+export const written = (page: Page, words: string) =>
+  expect.poll(async () => JSON.stringify(await stored(page))).toContain(words);
 
 /** 哪几本书的页面还留着。 */
 export const kept = (page: Page) =>
@@ -179,9 +183,9 @@ export const linked = (page: Page) =>
 /** 页面进程没了，换一个新的窗口。 */
 export async function crash(page: Page): Promise<Page> {
   const context = page.context();
+  // 不用 Page.crash：它要先写崩溃记录，机器忙时十几秒才算崩。
   const crashed = page.waitForEvent("crash");
-  const cdp = await context.newCDPSession(page);
-  void cdp.send("Page.crash").catch(() => {});
+  void page.goto("chrome://kill").catch(() => {});
   await crashed;
   await page.close();
   const next = await context.newPage();

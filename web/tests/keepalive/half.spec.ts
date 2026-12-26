@@ -25,6 +25,7 @@ import {
   reopen,
   slowDisk,
   status,
+  written,
 } from "./support";
 
 // 写到一半的批注：换书、断线、页面没了、强行结束，回来都还在原处；交出去、不要了才清掉。
@@ -239,6 +240,7 @@ test.describe("交出去的途中接着写", () => {
     await expect.poll(() => added(page)).toHaveLength(1);
     await box(page).fill("第一句，又补的第二句");
     await expect.poll(() => drafts(page)).toBe(2);
+    await written(page, "第一句，又补的第二句");
     const next = await crash(page);
     await expect(status(next)).toHaveText("已保存");
     await expect(box(next)).toHaveValue("第一句，又补的第二句");
@@ -262,6 +264,7 @@ test.describe("交出去的途中接着写", () => {
     await button(page, "记下").click();
     await box(page).fill("另一条");
     await expect.poll(() => drafts(page)).toBe(2);
+    await written(page, "另一条");
     const next = await crash(page);
     await expect(status(next)).toHaveText("已保存");
     await expect(box(next)).toHaveValue("另一条");

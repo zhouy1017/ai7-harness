@@ -46,8 +46,12 @@ def body() -> str:
 
     done = sum(task["status"] == "done" for task in tasks)
     now = [task for task in tasks if task["status"] == "in_progress"]
+    held = [task for task in tasks if task["status"] == "blocked"]
+    left = len(tasks) - done
     out = [
-        f"**已完成 {done} / {len(tasks)} 个任务，正在做 {len(now)} 个。**",
+        f"**已完成 {done} / {len(tasks)} 个任务，还剩 {left} 个："
+        f"正在做 {len(now)} 个，做了一半先停下的 {len(held)} 个，"
+        f"没开始的 {left - len(now) - len(held)} 个。**",
         "",
         "任务有大有小，个数不等于工作量。打勾表示代码已合入 `0.9` 分支并通过检查。",
         "",
@@ -55,14 +59,17 @@ def body() -> str:
         "",
         *([f"- {task['id']} {task['title']}" for task in now] or ["- 暂无"]),
     ]
+    if held:
+        out += ["", "## 做了一半先停下的（原因见最后一节）", ""]
+        out += [f"- {task['id']} {task['title']}" for task in held]
     for title, phases in STAGES:
         mine = [task for task in tasks if task["phase"] in phases]
         finished = sum(task["status"] == "done" for task in mine)
         out += ["", f"## {title}（{finished}/{len(mine)}）", ""]
         for task in mine:
             tick = "x" if task["status"] == "done" else " "
-            tail = {"done": "", "pending": "", "in_progress": " · **进行中**"}.get(
-                task["status"], f" · {task['status']}"
+            tail = {"in_progress": " · **进行中**", "blocked": " · **先停下**"}.get(
+                task["status"], ""
             )
             out.append(f"- [{tick}] {task['id']} {task['title']}{tail}")
     notes = (ROOT / "tasks/progress-notes.md").read_text(encoding="utf-8").strip()
