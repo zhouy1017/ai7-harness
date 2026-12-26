@@ -1169,7 +1169,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec playwright test --project=chromium tests/shell tests/contract && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-210.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-211",
@@ -1195,7 +1195,7 @@
       ],
       "acceptance_cmd": "bash desktop/prepare.sh && cargo build --locked -p ai7-desktop --bins --examples && pnpm --dir web exec playwright test --project=chromium tests/channel",
       "card_path": "tasks/cards/T-211.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-212",
@@ -1502,7 +1502,7 @@
       ],
       "acceptance_cmd": "python tools/human-test/run.py self-test",
       "card_path": "tasks/cards/T-221.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-222",
