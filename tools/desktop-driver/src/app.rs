@@ -58,24 +58,37 @@ impl App {
     }
 
     /// 只接上页面，不等稿件。
-    #[cfg(windows)]
     pub fn open_page(portable: &Portable, more: &str) -> Done<(Self, Page)> {
+        Self::open_page_with(portable, more, &[])
+    }
+
+    /// 同上，另给软件几个环境变量。
+    #[cfg(windows)]
+    pub fn open_page_with(
+        portable: &Portable,
+        more: &str,
+        extra: &[(&'static str, String)],
+    ) -> Done<(Self, Page)> {
         let browser = portable.browser();
         // 上一次的端口还写在里面，会接错。
         let _ = fs::remove_file(browser.join("EBWebView/DevToolsActivePort"));
         let arguments = format!("--remote-debugging-port=0 {more}");
-        let app = Self::open(
-            &portable.program,
-            &[("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", arguments)],
-        )?;
+        let mut env = vec![("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", arguments)];
+        env.extend_from_slice(extra);
+        let app = Self::open(&portable.program, &env)?;
         let page = Page::open(&browser)?;
         Ok((app, page))
     }
 
     #[cfg(target_os = "macos")]
-    pub fn open_page(portable: &Portable, _: &str) -> Done<(Self, Page)> {
+    pub fn open_page_with(
+        portable: &Portable,
+        _: &str,
+        extra: &[(&'static str, String)],
+    ) -> Done<(Self, Page)> {
         let port = crate::page::free_port()?;
         let mut env = portable.env();
+        env.extend_from_slice(extra);
         env.push(("TAURI_WEBDRIVER_PORT", port.to_string()));
         let app = Self::open(&portable.program, &env)?;
         let page = Page::open(port)?;
@@ -123,6 +136,15 @@ impl App {
         let name = serde_json::to_string(label).map_err(text)?;
         let point = format!("ai7Driver.button({name})");
         self.click_at(page, &point, Button::Left)
+    }
+
+    /// 从页面里的一点按住左键往下拖这么多个页面像素。
+    #[cfg(windows)]
+    pub fn drag(&self, page: &mut Page, point: &str, down: i32) -> Done {
+        let from = self.on_screen(page, point)?;
+        let ratio = desk::screen_units(page.number("devicePixelRatio")?);
+        let to = (from.0, from.1 + (f64::from(down) * ratio).round() as i32);
+        desk::drag(self.window, from, to)
     }
 
     /// 点页面里的一点，`point` 是算出 `[x, y]` 的表达式。

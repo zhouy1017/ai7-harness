@@ -26,6 +26,11 @@ pub use mac::{Page, free_port};
 pub use win::Page;
 
 impl Page {
+    /// 页面重新装过以后，观察员要再装进去。已经在的话什么也不做。
+    pub fn listen_again(&mut self) -> Done {
+        self.eval(LISTEN).map(drop)
+    }
+
     // ---- 下面按这个页面的样子来看 ----
 
     pub fn status(&mut self) -> Done<String> {
@@ -163,6 +168,7 @@ const LISTEN: &str = r"(() => {
   const button = (label) => {
     const found = [...document.querySelectorAll('button')].find((one) => one.textContent === label);
     if (!found) return null;
+    found.scrollIntoView({ block: 'nearest' });
     const box = found.getBoundingClientRect();
     return [box.left + box.width / 2, box.top + box.height / 2];
   };

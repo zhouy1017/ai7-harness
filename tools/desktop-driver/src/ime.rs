@@ -173,6 +173,83 @@ pub fn run(bench: &mut Bench) {
     });
 }
 
+/// 百万字稿上组字的地方：开头，和两截的交界（第 128、129 段）。
+const SEAMS: [usize; 3] = [0, 127, 128];
+
+/// `after` 是在 `before` 第 `at` 个字前面放进一截得来的话，是哪一截。
+fn inserted(before: &str, after: &str, at: usize) -> Option<String> {
+    let before: Vec<char> = before.chars().collect();
+    let after: Vec<char> = after.chars().collect();
+    let more = after.len().checked_sub(before.len())?;
+    let same = after[..at] == before[..at] && after[at + more..] == before[at..];
+    same.then(|| after[at..at + more].iter().collect())
+}
+
+pub fn run_long(bench: &mut Bench) {
+    bench.check(
+        5,
+        "真实拼音：两截交界和百万字稿开头",
+        |bench| {
+            let (portable, mut wanted) = bench.portable("synthetic-short-1000000")?;
+            let (app, mut page) = App::open_watched(&portable)?;
+            desk::pinyin()?;
+            let to = app.window;
+            let mut seen = Vec::new();
+            for place in SEAMS {
+                let at = format!("第 {} 段", place + 1);
+                // 组字、选词。
+                app.put_cursor(&mut page, place, 5)?;
+                compose(&app, &mut page, "nihao")?;
+                press(to, &[], Key::Space)?;
+                wait_not_composing(&mut page)?;
+                let now = page.paragraph(place)?;
+                let chosen = inserted(&wanted[place], &now, 5)
+                    .filter(|one| !one.is_empty() && !one.is_ascii())
+                    .ok_or_else(|| format!("{at}选词以后是“{now}”"))?;
+                wanted[place] = now;
+
+                // 组字当中退格，再取消。
+                compose(&app, &mut page, "beijing")?;
+                for _ in 0..3 {
+                    press(to, &[], Key::Back)?;
+                }
+                press(to, &[], Key::Escape)?;
+                wait_not_composing(&mut page)?;
+                page_is(&mut page, &wanted).map_err(|why| format!("{at}退格、取消以后：{why}"))?;
+
+                // 中途切走再回来。输入法怎么收尾由它定，字不能丢、不能重。
+                app.put_cursor(&mut page, place, 5)?;
+                compose(&app, &mut page, "nihao")?;
+                let mut other = bench.someone_else()?;
+                let left = wait("另一个软件的窗口", 30, || {
+                    desk::Window::all_of(other.pid()).first().copied()
+                })
+                .and_then(|front| front.bring_forward());
+                pause(800);
+                other.kill();
+                left?;
+                to.bring_forward()?;
+                pause(500);
+                if composing(&mut page)? {
+                    press(to, &[], Key::Space)?;
+                    wait_not_composing(&mut page)?;
+                }
+                let now = page.paragraph(place)?;
+                let kept = inserted(&wanted[place], &now, 5)
+                    .filter(|one| ["", "nihao", "ni hao", "你好"].contains(&one.as_str()))
+                    .ok_or_else(|| format!("{at}切走再回来以后是“{now}”"))?;
+                wanted[place] = now;
+                seen.push(format!("{at}选出“{chosen}”，切走再回来留下“{kept}”"));
+            }
+            page.wait_saved()?;
+            page_is(&mut page, &wanted)?;
+            app.close()?;
+            bench.library_is(&portable.data(), &wanted)?;
+            Ok(seen.join("；"))
+        },
+    );
+}
+
 /// 敲拼音，并核对输入法真的开始组字了。
 pub fn compose(app: &App, page: &mut Page, pinyin: &str) -> Done {
     let (first, rest) = pinyin.split_at(1);
@@ -239,4 +316,17 @@ fn describe(events: &[Value]) -> Done<String> {
         count("compositionend"),
         events[end]["data"].as_str().unwrap_or_default()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_inserted_is_seen_only_when_nothing_else_changed() {
+        assert_eq!(inserted("甲乙丙", "甲你好乙丙", 1).as_deref(), Some("你好"));
+        assert_eq!(inserted("甲乙丙", "甲乙丙", 1).as_deref(), Some(""));
+        assert_eq!(inserted("甲乙丙", "甲你好丙", 1), None);
+        assert_eq!(inserted("甲乙丙", "甲丙", 1), None);
+    }
 }

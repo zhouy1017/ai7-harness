@@ -50,7 +50,7 @@ class Machine:
         found = self.shell("@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -ne 0).Count")
         return found != "0"
 
-    def start(self, program, arguments, elevated=False):
+    def start(self, program, arguments, elevated=False, limit=30):
         """在桌面会话里启动。默认和编辑自己双击一样，不带管理员权限。"""
         if not self.desktop_ready():
             raise Failed(f"无法输入：{self.role}机没有人登录桌面")
@@ -58,7 +58,7 @@ class Machine:
         self.shell(f"""
 $action = New-ScheduledTaskAction -Execute '{program}' -Argument '{arguments}' -WorkingDirectory '{self.dir}'
 $who = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel {level}
-$how = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries
+$how = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes {limit}) -AllowStartIfOnBatteries
 Register-ScheduledTask -TaskName '{self.home}' -Action $action -Principal $who -Settings $how -Force | Out-Null
 Start-ScheduledTask '{self.home}'""")
 
@@ -66,7 +66,8 @@ Start-ScheduledTask '{self.home}'""")
         """跑驱动的一组检查，等它做完。ssh 中途断了不要紧，驱动照跑，接着等就是。"""
         self.shell(f"Remove-Item -Recurse -Force '{self.dir}/out' -ErrorAction SilentlyContinue; exit 0")
         more = f' --only "{only}"' if only else ""
-        self.start(f"{self.dir}/driver.exe", f'{group} --dir "{self.dir}"{more}')
+        # 系统到时候会结束它，要比这边等的长。
+        self.start(f"{self.dir}/driver.exe", f'{group} --dir "{self.dir}"{more}', limit=max(30, minutes + 5))
         until = time.time() + minutes * 60
         while time.time() < until:
             try:

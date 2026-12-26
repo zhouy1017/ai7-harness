@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import time
 
+import suite_r2
 from remote import SSH, Failed
 
 UNSEEN = ["package", "refused"]
@@ -91,6 +92,12 @@ for book in {' '.join(books)}; do cp "SampleBooks/$book.docx" "{self.dir}/books/
 cd "{self.dir}/packages"
 for one in *.dmg; do echo "$(shasum -a 256 "$one" | cut -d' ' -f1) $(stat -f %z "$one") 字节 $one"; done""").splitlines()
 
+    def put(self, files, folder):
+        """把这台电脑上现造的文件放进工作目录。"""
+        if files:
+            to = f"{self.name}:{self.dir.replace('$HOME/', '')}/{folder}/"
+            subprocess.run(["scp", "-q", *SSH, *map(str, files), to], stdin=subprocess.DEVNULL, check=True, timeout=600)
+
     def drive(self, group, only, out):
         """跑驱动的一组，取回结果。ssh 中途断了不要紧，驱动照跑，接着等就是。"""
         more = f'--only "{only}"' if only else ""
@@ -100,7 +107,8 @@ cd "{self.dir}"
 rm -rf out && mkdir out
 nohup caffeinate -di ./driver {group} --dir "{self.dir}" {more} > driver.log 2>&1 < /dev/null &
 """)
-        until = time.time() + MINUTES * 60
+        minutes = suite_r2.MINUTES.get(group, MINUTES)
+        until = time.time() + minutes * 60
         ended = ""
         while time.time() < until and not ended:
             try:
@@ -120,7 +128,7 @@ done""", timeout=60)
         found = out / "results.json"
         results = json.loads(found.read_text(encoding="utf-8")) if found.exists() else []
         if ended != "done":
-            results.append(failed(f"{group} 这一组跑完", ended or f"{MINUTES} 分钟还没做完"))
+            results.append(failed(f"{group} 这一组跑完", ended or f"{minutes} 分钟还没做完"))
         return results
 
     def booking(self, what, *more):
@@ -212,7 +220,7 @@ def failed(name, why):
     return {"item": 6, "name": name, "result": "fail", "detail": why}
 
 
-def run(options, root, task, books):
+def run(options, root, task, books, extra, out):
     """返回逐项结果和包的摘要。"""
     source = "".join(letter for letter in task.lower() if letter.isalnum())
     mac = Mac(os.environ["AI7_MAC"], source, f"{source}-desktop")
@@ -224,7 +232,11 @@ def run(options, root, task, books):
         mac.send(root)
         mac.build()
     packages = mac.stage(books)
-    out = root / ".runtime" / task / "desktop" / "Mac"
+    mac.put(extra, "books")
+    # r2 只用测试壳：没有要 Owner 放行的，也没有另外约的几组。
+    r2 = options.suite == "r2"
+    unseen, with_owner, asked = ([], [], []) if r2 else (UNSEEN[1:], WITH_OWNER, ASKED)
+    alone = suite_r2.GROUPS["mac"] if r2 else ALONE
 
     def wanted(groups):
         return [one for one in groups if options.group in (None, one)]
@@ -234,9 +246,9 @@ def run(options, root, task, books):
         # 正式包和预览版是从 DMG 里拿出来的，后面几组要用。
         results += mac.drive("package", options.only, out / "package")
         results.append(mac.check_booking())
-        for group in wanted(UNSEEN[1:]):
+        for group in wanted(unseen):
             results += mac.drive(group, options.only, out / group)
-        desktop = wanted(WITH_OWNER + ALONE + ASKED)
+        desktop = wanted(with_owner + alone + asked)
         if desktop and os.environ.get(BOOKED) != "1":
             results += [unverified(one, f"没有约好占用桌面的时间。约好以后设 {BOOKED}=1 再跑") for one in desktop]
         elif desktop:

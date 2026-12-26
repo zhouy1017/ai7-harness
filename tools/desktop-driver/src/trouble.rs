@@ -351,7 +351,7 @@ fn choose_nothing(bench: &Bench, app: &App) -> Done {
 
 /// 存成这个文件。`replace` 是已经有同名的，要盖掉。
 #[cfg(windows)]
-fn choose(app: &App, file: &Path, replace: bool) -> Done {
+pub fn choose(app: &App, file: &Path, replace: bool) -> Done {
     let screen = Screen::new()?;
     let dialog = dialog_of(app)?;
     press(dialog, &[Key::Main], Key::Char('a'))?;
@@ -383,7 +383,7 @@ fn choose_nothing(bench: &Bench, app: &App) -> Done {
 }
 
 #[cfg(target_os = "macos")]
-fn choose(app: &App, file: &Path, replace: bool) -> Done {
+pub fn choose(app: &App, file: &Path, replace: bool) -> Done {
     save_to(desk::sheet_of(app.pid(), 10)?, file, replace)
 }
 
