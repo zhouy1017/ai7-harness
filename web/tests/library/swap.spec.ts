@@ -645,3 +645,126 @@ test("停在不受影响的书里，换库重启：书名旁写正在重新打�
   await expect(bar(page)).toHaveText("正在重新打开…");
   await expect(page.locator(".ai7-bar h1")).toHaveText("渡口");
 });
+
+/**
+ * 服务重启，起来碰上书库被别的程序占着。照真服务的先后：先答“正在打开”，
+ * 书目等打开完了才答，答的是被占着。
+ */
+async function restartHeld(
+  page: Page,
+  kind: "in_use" | "upgrade_failed" = "in_use",
+) {
+  await page.evaluate(() => {
+    window.fake.data = { data: "preparing", unlisted: null };
+    window.fake.hold("library.books");
+    window.fake.disconnect();
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.app.operations.system.value?.data))
+    .toBe("preparing");
+  await page.evaluate((kind) => {
+    window.fake.data = { data: "unavailable", unlisted: null };
+    window.fake.on("library.books", () => {
+      throw window.failure(
+        { code: "STORAGE_FAILED", reason: { kind } },
+        { next: "restart_app" },
+      );
+    });
+    window.fake.release("library.books");
+  }, kind);
+}
+
+/** 说得出原因和下一步，只叫关掉那个软件再重开。 */
+async function expectHeld(page: Page) {
+  await expect(alert(page)).toContainText("正被别的软件占着");
+  await expect(alert(page)).toContainText("重新打开本软件");
+  await expect(
+    alert(page).getByRole("button", { name: "再试一次" }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "从备份恢复" })).toHaveCount(0);
+}
+
+test("恢复完换库重启、碰上书库被占着：说原因和下一步", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await confirmRestore(page);
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await restartHeld(page);
+  await expectHeld(page);
+  await expect(shelfOf(page)).toContainText("书库现在打不开");
+});
+
+test("停在书库列表时服务重启、碰上书库被占着：说原因和下一步", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  await restartHeld(page);
+  await expectHeld(page);
+  // 再重启一次，提示还在。
+  await restartHeld(page);
+  await expectHeld(page);
+});
+
+test("停在稿件页时服务重启、碰上书库被占着：说原因和下一步", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => window.app.open(window.fake.books[0]!.summary));
+  await expect(bar(page)).toHaveText("已保存");
+  await restartHeld(page);
+  await expectHeld(page);
+  await button(page, "书库").click();
+  await expectHeld(page);
+});
+
+test("书库被占着时还有没存好的字：原因和另存都在，服务停下了照样说", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => window.app.open(window.fake.books[0]!.summary));
+  await expect(bar(page)).toHaveText("已保存");
+  await restartHeld(page);
+  await expectHeld(page);
+  // 说完以后才打的字，也要能另存。
+  await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
+  await page.locator(".ai7-editor p").first().click();
+  await page.keyboard.type("还没存上的字");
+  await expectHeld(page);
+  await expect(alert(page)).toContainText("《桂花巷》有 1 段还没保存");
+  await button(page, "把文字另存成文件").click();
+  expect((await page.evaluate(() => window.fake.copies))[0]).toContain(
+    "还没存上的字",
+  );
+  await stopForGood(page);
+  await expect(alert(page)).toContainText("不再自动重新打开");
+});
+
+test("恢复没成、重启后书库又被占着：两件事都说", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() =>
+    window.fake.on("backup.restore", () => {
+      throw window.failure({
+        code: "STORAGE_FAILED",
+        reason: { kind: "nothing_written" },
+      });
+    }),
+  );
+  await confirmRestore(page);
+  await expect(alert(page)).toContainText("没有存进去");
+  await restartHeld(page);
+  await expectHeld(page);
+  await expect(alert(page)).toContainText("没有存进去");
+});
+
+test("重启后换新格式没做成：停在书库列表也说原因，再试一次还在", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  await restartHeld(page, "upgrade_failed");
+  await expect(alert(page)).toContainText("换成新格式时没有做成");
+  const before = (await sent(page, "library.books")).length;
+  await button(page, "再试一次").click();
+  await expect
+    .poll(async () => (await sent(page, "library.books")).length)
+    .toBeGreaterThan(before);
+  await expect(alert(page)).toContainText("换成新格式时没有做成");
+});

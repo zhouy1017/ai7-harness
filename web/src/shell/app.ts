@@ -1,6 +1,7 @@
 import type { BookId } from "../generated/BookId";
 import type { BookSummary } from "../generated/BookSummary";
 import type { ImportId } from "../generated/ImportId";
+import type { ServiceError } from "../generated/ServiceError";
 import { packageSession } from "../pages/library/session";
 import { LocalDrafts } from "../pages/manuscript/localDrafts";
 import { Session } from "../pages/manuscript/session";
@@ -38,6 +39,13 @@ const KEPT_MB = 60;
 const STAYING =
   "窗口先不关了。眼前的字都会接着存，刚才说不要的也在内，不想要的可以撤销。";
 
+/** 书目读不成时说的话。重启前留下的话写在 `before`，后面的字变了重说时不丢。 */
+interface Unread {
+  error: ServiceError;
+  before: string;
+  notice: Notice;
+}
+
 interface Leaving {
   sessions: ReadonlySet<Session>;
   cleared: boolean;
@@ -72,6 +80,7 @@ export class App {
   #willRestart = false;
   /** 重新接上以后也不收走的提示。 */
   #sticky: Notice | undefined;
+  #unread: Unread | undefined;
   /** 进过只能恢复的画面，好了以后到书库看结果。 */
   #restoreOnly = false;
   /** 留着的书，刚看过的在最后。 */
@@ -291,6 +300,8 @@ export class App {
       this.reopening.set(false);
     }
     this.link.set(link);
+    // 上一个服务那时的原因。断开的事另有地方说，不能盖着它。
+    if (link.state !== "ready" && this.#saying) this.notice.set(undefined);
     if (link.state === "ready") {
       if (!this.#leaving && this.notice.value !== this.#sticky) {
         this.notice.set(undefined);
@@ -318,9 +329,48 @@ export class App {
   /** 读一遍状态。服务还在打开数据的，等它能读了再看一次。 */
   async #lookAtData(first: boolean): Promise<void> {
     await this.operations.sync(first);
-    if (this.operations.system.value?.data !== "preparing") return;
-    await this.client.read(RECENT_BOOKS).catch(() => {});
-    await this.operations.sync();
+    if (this.operations.system.value?.data === "preparing") {
+      await this.client.read(RECENT_BOOKS).catch(() => {});
+      await this.operations.sync();
+    }
+    // 书库打不开的原因只在读书目的回话里。停在哪一页都要说。
+    if (this.operations.system.value?.data !== "unavailable") return;
+    await this.client
+      .read(RECENT_BOOKS)
+      .catch((caught) => this.#tellUnread(toFailure(caught).error));
+  }
+
+  /** 眼前这条是不是 `#tellUnread` 摆的。 */
+  get #saying(): boolean {
+    const now = this.notice.value;
+    return !!now && now === this.#unread?.notice;
+  }
+
+  /** 书目读不成：说原因和下一步。还有没存的字时，另存的办法跟着摆在这里。 */
+  #tellUnread(error: ServiceError): void {
+    // 断开时没读成的，重新连上以后会再读。正问着关不关窗口的，不去盖掉。
+    if (this.link.value.state !== "ready" || this.#leaving) return;
+    const now = this.notice.value;
+    const kept = now && now === this.#sticky ? now.text : "";
+    const before = this.#saying ? this.#unread!.before : kept;
+    const left = this.#left;
+    // 被别的程序占着的，再读也是一样，要关掉它重开。
+    const held =
+      error.code === "STORAGE_FAILED" && error.reason.kind === "in_use";
+    const again = (): void => {
+      this.notice.set(undefined);
+      void this.#lookAtData(false);
+      void this.#openLast();
+    };
+    const notice: Notice = {
+      text: `${before}${errorNotice(error, {}).text}${left.length > 0 ? tellOf(left) : ""}`,
+      buttons: [
+        ...(held ? [] : [["再试一次", again] satisfies Button]),
+        ...copyButtons(left),
+      ],
+    };
+    this.#unread = { error, before, notice };
+    this.notice.set(notice);
   }
 
   #tellOutage(): void {
@@ -340,17 +390,13 @@ export class App {
       text: reopening
         ? `正在重新打开。${tellOf(left)}`
         : `${what}稿件照样能看、能改，窗口也能关。${tellOf(left)}${action}`,
-      buttons: saving.map((session) => [
-        saving.length > 1
-          ? `把《${session.book.value.info.title}》的文字另存成文件`
-          : "把文字另存成文件",
-        () => session.saveCopy(),
-      ]),
+      buttons: copyButtons(saving),
     });
   }
 
   /** 没保存的有了变化。正说着断开的事，就跟着改。 */
   tellLeft(): void {
+    if (this.#saying) this.#tellUnread(this.#unread!.error);
     if (this.outage.value) this.#tellOutage();
   }
 
@@ -381,19 +427,7 @@ export class App {
           this.#restoreOnly = true;
           return;
         }
-        const { error } = toFailure(caught);
-        const { text } = errorNotice(error, {});
-        const again = (): void => {
-          this.notice.set(undefined);
-          void this.#openLast();
-        };
-        // 被别的程序占着的，再读也是一样，要关掉它重开。
-        const held =
-          error.code === "STORAGE_FAILED" && error.reason.kind === "in_use";
-        this.notice.set({
-          text,
-          buttons: held ? [] : [["再试一次", again]],
-        });
+        this.#tellUnread(toFailure(caught).error);
       }
     } finally {
       this.#opening = false;
@@ -620,6 +654,16 @@ export class App {
       ],
     });
   }
+}
+
+/** 把手里的字另存成文件，一本书一个按钮。 */
+function copyButtons(sessions: readonly Session[]): Button[] {
+  return sessions.map((session) => [
+    sessions.length > 1
+      ? `把《${session.book.value.info.title}》的文字另存成文件`
+      : "把文字另存成文件",
+    () => session.saveCopy(),
+  ]);
 }
 
 /** 每本书有哪些没保存，本机记下没有。 */
