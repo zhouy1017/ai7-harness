@@ -23,13 +23,18 @@ async function toImport(page: Page): Promise<void> {
   await expect(button(page, "选择文件")).toBeVisible();
 }
 
-// 导入还没有做好（R2 后面的任务）。服务先认令牌：认得的说功能没做好，不认得的说文件用不了。
+// 服务先认令牌，不认得的说文件用不了。认得以后是出预览还是报别的错，随导入做到哪一步，这里不管。
 test("选一个真文件，服务认得这个令牌", async ({ app }) => {
   await toImport(app.page);
   await expect(app.page.getByRole("alert")).toBeHidden();
   app.shell.choose(publicBook(app.data, "luxun-zhaohua-xishi.docx"));
   await button(app.page, "选择文件").click();
-  await expect(app.page.getByRole("alert")).toContainText("这个功能还没有做好");
+  const alert = app.page.getByRole("alert");
+  // 等服务答复了，两样总会出来一样。
+  await expect(alert.or(button(app.page, "确认导入")).first()).toBeVisible();
+  await expect(alert.filter({ hasText: "刚才选的文件用不了了" })).toHaveCount(
+    0,
+  );
   expect(app.shell.sent).toContainEqual(
     expect.objectContaining({
       call: expect.objectContaining({
