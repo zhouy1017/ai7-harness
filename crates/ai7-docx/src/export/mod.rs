@@ -5,8 +5,9 @@
 //! 全部拒绝等于原稿，注号、图片和批注都落在该在的地方；对不上就不交文件。
 //!
 //! 不碰数据库：要的东西由 [`Request`] 交进来，导出账作为数据交出去。入口是 [`build`]，
-//! 写盘是 [`save`]。
+//! 写盘是 [`save`]；上回写好了、没来得及记账的，用 [`same`] 认出来。
 
+mod again;
 mod build;
 mod check;
 mod compose;
@@ -22,6 +23,7 @@ mod write;
 mod xml;
 
 use ai7_protocol::{
+    error::BlockedAt,
     ids::{BundleId, MarkId, ParagraphId},
     ops::{
         import::RevisionChoice,
@@ -30,6 +32,7 @@ use ai7_protocol::{
     },
 };
 
+pub use again::same;
 pub use ai7_protocol::{error::ExportFailed, ops::export::ExportOptions};
 pub use build::build;
 pub use save::save;
@@ -223,8 +226,8 @@ pub struct Blocked {
     pub paragraph: Option<ParagraphId>,
     /// 给日志看的：核对时哪一样对不上。不带稿件内容。
     pub detail: &'static str,
-    /// 毛病在哪一条标记。只有 [`BlockedWhy::Imported`] 给：它那一段不在稿件里了的，
-    /// `paragraph` 是空的，靠这个号去找。
+    /// 毛病在哪一条标记。[`BlockedWhy::Imported`] 和 [`BlockedWhy::MarkCharacter`] 给：
+    /// 它那一段不在稿件里了的，`paragraph` 是空的，靠这个号去找。
     pub mark: Option<MarkId>,
 }
 
@@ -260,7 +263,7 @@ impl Blocked {
                 "在表格里，表格里的改动现在写不回 Word。请把这张表恢复成原来的样子，想改的地方写成建议或批注，再导出。".into()
             }
             BlockedWhy::Character(one) => format!(
-                "里有一个 Word 存不下的控制字符（U+{:04X}）。请删掉它，再导出。",
+                "里有一个 Word 存不下的控制字符（U+{:04X}）。请把这一段重新打一遍，删掉原来那一段，再导出。不要复制，复制会把它一起带过去。",
                 u32::from(one)
             ),
             BlockedWhy::MarkCharacter(one) => format!(
@@ -309,12 +312,28 @@ impl Failed {
         Self::refused(ExportFailed::OriginalMissing, detail)
     }
 
-    /// 协议里最接近的那一种。
+    /// 协议里的哪一种。带的只有段落号和标记号。取消的没有。
     pub fn why(&self) -> Option<ExportFailed> {
-        match self {
-            Self::Cancelled => None,
-            Self::Refused { why, .. } => Some(why.clone()),
-            Self::Blocked(_) => Some(ExportFailed::CheckFailed),
-        }
+        let blocked = match self {
+            Self::Cancelled => return None,
+            Self::Refused { why, .. } => return Some(why.clone()),
+            Self::Blocked(blocked) => blocked,
+        };
+        let why = match blocked.why {
+            BlockedWhy::Table => ExportFailed::Table,
+            BlockedWhy::Character(_) => ExportFailed::Character,
+            BlockedWhy::MarkCharacter(_) => ExportFailed::MarkCharacter,
+            BlockedWhy::Stranger => ExportFailed::Stranger,
+            BlockedWhy::Mixed => ExportFailed::Mixed,
+            BlockedWhy::Nowhere => ExportFailed::Nowhere,
+            BlockedWhy::Text => ExportFailed::Text,
+            BlockedWhy::Comments => ExportFailed::Comments,
+            BlockedWhy::Original => ExportFailed::Original,
+            BlockedWhy::Imported => ExportFailed::Imported,
+        };
+        Some(why(BlockedAt {
+            paragraph: blocked.paragraph,
+            mark: blocked.mark,
+        }))
     }
 }

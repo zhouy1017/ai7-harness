@@ -1,6 +1,9 @@
 //! 编辑各种改法写出去以后，两种读法各读出什么、别的东西有没有动。
 
-use ai7_docx::{export::ExportOptions, import::RevisionChoice};
+use ai7_docx::{
+    export::{ExportFailed, ExportOptions},
+    import::RevisionChoice,
+};
 
 use super::{
     Book,
@@ -372,8 +375,10 @@ fn input_that_does_not_fit_the_original_is_refused() {
     assert_eq!(cancelled, Err(ai7_docx::export::Failed::Cancelled));
 
     let mut request = book.request(ExportOptions::default(), super::AT);
+    // 原件还在，是读法旧了：不能说成原件找不到，叫编辑去翻备份。
     request.parser += 1;
-    assert!(ai7_docx::export::build(&request, &|| false).is_err());
+    let old = ai7_docx::export::build(&request, &|| false).unwrap_err();
+    assert_eq!(old.why(), Some(ExportFailed::OldReading));
 
     book.origins[1].starts_at = 3;
     assert!(book.build(ExportOptions::default()).is_err());

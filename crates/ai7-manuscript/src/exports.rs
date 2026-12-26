@@ -1,20 +1,111 @@
-//! 导出账：每次导出 Word 记一笔，带出去的每条标记、回复和改动各占一行，作者返稿时据此对回。
+//! 导出 Word 要用的稿件，和导出账：每次导出记一笔，带出去的每条标记、回复和改动各占一行，
+//! 作者返稿时据此对回。
 //!
-//! 只加不改。文件写成了才记，没写成的不留账。
+//! 账只加不改。文件写成了才记，没写成的不留账。
 
 use ai7_protocol::{
-    error::ServiceError,
+    error::{ErrorKind, NotFound, ServiceError},
     ids::{ExportId, ManuscriptId, MarkId, ParagraphId, ReplyId, RoundId, VersionId},
-    ops::export::ExportOptions,
+    message::Area,
+    ops::{export::ExportOptions, versions::ReadVersions},
+    page::{Cursor, Page},
 };
-use ai7_store::{not_written, parse, queue::Write, unreadable};
+use ai7_store::{
+    not_written, parse,
+    queue::{Write, version},
+    unreadable,
+};
 use rusqlite::{Connection, Row, params};
 use serde::Serialize;
+use serde_json::Map;
 
 use crate::{
     books::book_of,
+    paragraphs::{self, Paragraph},
     record::{corrupt, json, known_format, refused},
+    versions::{
+        self, Content, NewVersion, VersionInfo, VersionKind,
+        rounds::{self, Origin, Round},
+    },
 };
+
+/// 要导出的稿件，和它照着写的那一稿。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subject {
+    /// 按先后：正文，脚注，尾注。
+    pub paragraphs: Vec<Paragraph>,
+    /// 照哪一稿的原件写。还没有收过稿的是空的。
+    pub round: Option<Round>,
+    /// 那一稿的原件里第几段是哪一段。
+    pub origins: Vec<Origin>,
+}
+
+/// 现在的稿件，或者存下的一版。旧的一版照它所属那一稿的原件写，不照最后一稿的。
+///
+/// 分几次读的，调用方要前后比一比分区版本，变了就重来。
+pub fn subject(
+    connection: &mut Connection,
+    manuscript: ManuscriptId,
+    version: Option<VersionId>,
+) -> Result<Subject, ServiceError> {
+    let mut rounds = every(|after| rounds::page(connection, manuscript, after).map(|one| one.0))?;
+    let (paragraphs, round) = match version {
+        None => (paragraphs::all(connection, manuscript)?, rounds.pop()),
+        Some(version) => {
+            let round = round_of(connection, manuscript, version)?;
+            let text = every(|after| versions::content(connection, version, after))?;
+            let round = rounds.into_iter().find(|one| Some(one.info.id) == round);
+            (text, round)
+        }
+    };
+    let origins = match &round {
+        Some(round) => every(|after| rounds::origins(connection, round.info.id, after))?,
+        None => Vec::new(),
+    };
+    Ok(Subject {
+        paragraphs,
+        round,
+        origins: origins.into_iter().map(|one| one.0).collect(),
+    })
+}
+
+/// 这一版属于哪一稿，和版本列表里说的一样。没有这一版，或者是别的稿件的，报 `NOT_FOUND`。
+fn round_of(
+    connection: &mut Connection,
+    manuscript: ManuscriptId,
+    version: VersionId,
+) -> Result<Option<RoundId>, ServiceError> {
+    let all = every(|after| {
+        let asked = ReadVersions {
+            manuscript,
+            round: None,
+            after: after.cloned(),
+        };
+        versions::list(connection, &asked).map(|one| one.0)
+    })?;
+    let found = all.into_iter().find(|one| one.id == version);
+    found
+        .map(|one| one.round)
+        .ok_or_else(|| ErrorKind::NotFound(NotFound::Version).into())
+}
+
+/// 一页一页取完。有一条读不出来就不导，免得交出去的稿子悄悄少一段。
+fn every<T>(
+    mut page: impl FnMut(Option<&Cursor>) -> Result<Page<T>, ServiceError>,
+) -> Result<Vec<T>, ServiceError> {
+    let (mut all, mut after) = (Vec::new(), None);
+    loop {
+        let page = page(after.as_ref())?;
+        if !page.unreadable.is_empty() {
+            return Err(corrupt());
+        }
+        all.extend(page.items);
+        after = page.next;
+        if after.is_none() {
+            return Ok(all);
+        }
+    }
+}
 
 /// 一次导出。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -132,6 +223,97 @@ pub fn record(
     get(write, export.id)?.ok_or_else(corrupt)
 }
 
+/// 导出的是现在的稿件：同一次写入里先把导出的那些字留成一版（FR-MS-070），账上记的就是它。
+/// 已经有一模一样的一版，就记那一版，不另存。记过的和 [`record`] 一样，什么都不再写。
+///
+/// `text` 是导出时读到的，不重新读：写文件的时候编辑可能又改过。新留了一版的，“稿次与版本”分区会变。
+pub fn record_current(
+    write: &mut Write<'_>,
+    export: &Export,
+    entries: &[Entry],
+    text: &[Paragraph],
+) -> Result<Export, ServiceError> {
+    if get(write, export.id)?.is_some() {
+        return record(write, export, entries);
+    }
+    let kept = match alike(write, export.manuscript, text)? {
+        Some(version) => version,
+        None => {
+            let new = NewVersion {
+                manuscript: export.manuscript,
+                base: version(write, None, Area::Versions)?,
+                info: VersionInfo {
+                    id: VersionId::random(),
+                    kind: VersionKind::BeforeExport,
+                    name: "导出以前".into(),
+                    note: None,
+                    previous: None,
+                    round: export.round,
+                    detail: Map::new(),
+                },
+                content: Content::Given(text.to_vec()),
+                created_at: export.at,
+            };
+            versions::save(write, &new)?;
+            new.info.id
+        }
+    };
+    let export = Export {
+        version: Some(kept),
+        ..export.clone()
+    };
+    record(write, &export, entries)
+}
+
+const SAME_LENGTH: &str = "SELECT id FROM versions
+     WHERE manuscript = ?1 AND characters = ?2 AND paragraphs = ?3
+     ORDER BY created_at DESC, seq DESC";
+
+/// 和这些段一模一样的一版，有几版的给最近的。只逐段比字数和段数都相同的那几版。
+fn alike(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    text: &[Paragraph],
+) -> Result<Option<VersionId>, ServiceError> {
+    let (characters, count) = paragraphs::count(text);
+    let found: Vec<String> = connection
+        .prepare_cached(SAME_LENGTH)
+        .and_then(|mut query| {
+            query
+                .query_map(params![manuscript.to_string(), characters, count], |row| {
+                    row.get(0)
+                })?
+                .collect()
+        })
+        .map_err(unreadable)?;
+    for version in found {
+        let version = parse(&version)?;
+        if same(connection, version, text)? {
+            return Ok(Some(version));
+        }
+    }
+    Ok(None)
+}
+
+fn same(
+    connection: &Connection,
+    version: VersionId,
+    text: &[Paragraph],
+) -> Result<bool, ServiceError> {
+    let (mut rest, mut after) = (text, None);
+    loop {
+        let page = versions::content(connection, version, after.as_ref())?;
+        let Some(left) = rest.strip_prefix(&page.items[..]) else {
+            return Ok(false);
+        };
+        rest = left;
+        after = page.next;
+        if after.is_none() {
+            return Ok(rest.is_empty());
+        }
+    }
+}
+
 const ONE: &str = "SELECT id, manuscript, round, version, options, number, at, format
      FROM exports WHERE id = ?1";
 
@@ -230,13 +412,12 @@ fn read(row: &Row<'_>) -> Result<Entry, ServiceError> {
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[ONE, ENTRIES, COMMENTS];
+pub(crate) const QUERIES: &[&str] = &[SAME_LENGTH, ONE, ENTRIES, COMMENTS];
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use ai7_protocol::error::{ErrorKind, NotFound};
     use ai7_store::{
         queue::{DataDir, Store},
         shelf::Shelf,
@@ -348,6 +529,64 @@ mod tests {
         // 后面的写入照常。
         let next = export(manuscript, 6);
         store.run(move |write| record(write, &next, &[])).unwrap();
+    }
+
+    fn versions_of(store: &Store, manuscript: ManuscriptId) -> Vec<versions::Version> {
+        let mut reader = store.read().unwrap();
+        let (page, _) = versions::page(&mut reader, manuscript, None).unwrap();
+        page.items
+    }
+
+    /// 导出的是现在的稿件，账上就要说得出是哪一版：留一版，字没有变的不重复留；同一个号再来也不多留。
+    #[test]
+    fn what_went_out_is_kept_as_a_version_once() {
+        let (store, manuscript) = book();
+        let text = |version| {
+            let mut reader = store.read().unwrap();
+            subject(&mut reader, manuscript, version).unwrap()
+        };
+        let record = |export: &Export, text: &[Paragraph]| {
+            let (export, text) = (export.clone(), text.to_vec());
+            store
+                .run(move |write| record_current(write, &export, &[], &text))
+                .unwrap()
+        };
+        let now = text(None).paragraphs;
+        let first = export(manuscript, 5);
+        let kept = record(&first, &now);
+        let all = versions_of(&store, manuscript);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].info.kind, VersionKind::BeforeExport);
+        assert_eq!((kept.version, all[0].created_at), (Some(all[0].info.id), 5));
+        assert_eq!(text(kept.version).paragraphs, now);
+
+        // 编辑在写文件的时候又改过：留下的是写出去的那些字，不是现在的。
+        let mut changed = now.clone();
+        changed[0].text = "春夜。".into();
+        assert_eq!(record(&first, &changed), kept);
+        assert_eq!(versions_of(&store, manuscript).len(), 1);
+        let second = record(&export(manuscript, 6), &changed);
+        assert_ne!(second.version, kept.version);
+        assert_eq!(text(second.version).paragraphs, changed);
+        // 字一样，层级不一样，也是另一版。
+        let mut level = now.clone();
+        level[0].level = 1;
+        assert_ne!(record(&export(manuscript, 7), &level).version, kept.version);
+        assert_eq!(
+            record(&export(manuscript, 8), &now).version,
+            kept.version,
+            "和早先的一版一样，就记那一版"
+        );
+        assert_eq!(versions_of(&store, manuscript).len(), 3);
+        let missing = subject(
+            &mut store.read().unwrap(),
+            manuscript,
+            Some(VersionId::random()),
+        );
+        assert_eq!(
+            missing.unwrap_err().kind,
+            ErrorKind::NotFound(NotFound::Version)
+        );
     }
 
     /// 中间有一行写不进，整笔都不在；再来还能记成。

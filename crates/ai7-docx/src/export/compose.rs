@@ -19,7 +19,7 @@ use ai7_protocol::{
 use ai7_text::utf16_len;
 
 use super::{
-    Blocked, BlockedWhy, Failed, Paragraph, Request,
+    Blocked, BlockedWhy, Failed, Mark, Paragraph, Request,
     leaves::{End, Kind, Leaves, Reading, Role, kept, model_key},
     pair::{self, Anchors, Side},
     plan::{self, Ed, Fresh, Item, New, Old, What},
@@ -278,6 +278,16 @@ impl<'a> Book<'a> {
     /// 导不出来，毛病在现稿的这一段。
     pub(super) fn blocked(&self, why: BlockedWhy, current: usize) -> Failed {
         self.mismatch(why, "", Some(current))
+    }
+
+    /// 导不出来，毛病在这一条标记里。它那一段已经不在稿件里的，段号是空的。
+    pub(super) fn blocked_mark(&self, why: BlockedWhy, mark: &Mark) -> Failed {
+        Failed::Blocked(Blocked {
+            why,
+            paragraph: Some(mark.paragraph).filter(|one| self.index.contains_key(one)),
+            detail: "",
+            mark: Some(mark.id),
+        })
     }
 
     /// `detail` 是哪一样对不上，给日志看。

@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// 编辑自己署的名。
-const EDITOR: &str = "编辑";
+pub(super) const EDITOR: &str = "编辑";
 /// 批注号落在这一段里：避开别的软件从小往大编的号。
 const LOW: u32 = 0x1000_0000;
 const HIGH: u32 = 0x7FFF_FFFE;
@@ -189,7 +189,7 @@ pub(super) fn signed(name: &str) -> &str {
 }
 
 /// Unix 秒写成 Word 用的时间。`offset` 是当地时间早几秒。
-fn time(at: i64, offset: i32) -> String {
+pub(super) fn time(at: i64, offset: i32) -> String {
     let at = at.saturating_add(i64::from(offset));
     let (days, seconds) = (at.div_euclid(86_400), at.rem_euclid(86_400));
     // 公历换算：以三月为一年的开头，四百年一轮。
@@ -822,14 +822,14 @@ impl<'a> Marks<'a> {
                         },
                     );
                 }
-                if options.comments
-                    && let Some(body) = one.mark.body.as_ref().filter(|body| !body.is_empty())
-                {
+                // 没有说明、下面有回复的也要有一条批注，回复才有地方挂。
+                let body = one.mark.body.as_deref().unwrap_or_default();
+                if options.comments && !(body.is_empty() && one.mark.replies.is_empty()) {
                     self.threads.push(Thread {
                         mark: one.mark,
                         from: (paragraph, start),
                         to: (paragraph, end),
-                        text: body.clone(),
+                        text: body.to_string(),
                     });
                 }
                 self.suggested.push(one);
@@ -979,10 +979,17 @@ impl<'a> Marks<'a> {
         for (nth, one) in self.suggested.iter_mut().enumerate() {
             one.token = nth as u32;
             let words = one.replacement;
-            speakable(book, one.paragraph, [words, &*name_of(&one.mark.source)])?;
+            // 时间照原件写的，里面也可能有写不了的字。
+            let dates = one.dates.removed.iter().chain(&one.dates.added);
+            let own = one
+                .base
+                .and_then(|at| book.base.suggestions[at].at.as_ref());
+            let dates = dates.map(|one| &one.1).chain(own).map(String::as_str);
+            let name = name_of(&one.mark.source);
+            speakable(book, one.mark, dates.chain([words, &*name]))?;
             if words.contains('\r') {
                 let why = BlockedWhy::MarkCharacter('\r');
-                return Err(book.blocked(why, one.paragraph));
+                return Err(book.blocked_mark(why, one.mark));
             }
             let (quote, before, after) = quote(book, one.paragraph, one.start, one.end);
             self.ledger.push(Entry {
@@ -1004,7 +1011,6 @@ impl<'a> Marks<'a> {
                 Some(at) => book.base.suggestions[at].at.clone().unwrap_or_default(),
                 None => time(one.mark.at, offset),
             };
-            let name = name_of(&one.mark.source);
             let mut signer = |date: &str| {
                 let key = (name.clone(), date.to_string());
                 *signers.entry(key).or_insert_with_key(|key| {
@@ -1097,15 +1103,12 @@ impl<'a> Marks<'a> {
     ) -> Result<(), Failed> {
         for nth in 0..self.held.len() {
             let held = &self.held[nth];
-            let span = held.span;
             if !held.first.placed {
                 continue;
             }
             let (mark, comment, quote) = (held.first, held.comment, held.note.quote.clone());
             for (nth, reply) in new_replies(held).into_iter().enumerate() {
-                if let Some((from, _)) = span {
-                    speakable(book, from.0, [&*reply.author, &*reply.body])?;
-                }
+                speakable(book, mark, [&*reply.author, &*reply.body])?;
                 let words = (quote.clone(), String::new(), String::new());
                 let row = self.row(mark, words);
                 let one = Comment {
@@ -1176,7 +1179,7 @@ impl<'a> Marks<'a> {
             let replies = mark.replies.iter();
             let said = replies.flat_map(|one| [&*one.author, &*one.body]);
             let name = name_of(&mark.source);
-            speakable(book, current, said.chain([&*thread.text, &*name]))?;
+            speakable(book, mark, said.chain([&*thread.text, &*name]))?;
             let row = match rows.get(&mark.id) {
                 Some(&row) => row,
                 None => self.row(mark, quote(book, current, start, end)),
@@ -1388,15 +1391,15 @@ fn unit_with(book: &Book<'_>, paragraph: usize) -> usize {
     units.partition_point(|one| one.paragraphs.end <= paragraph)
 }
 
-/// 批注、回复和署名里没有 Word 存不下的字。
+/// 这一条标记的批注、回复和署名里没有 Word 存不下的字。
 fn speakable<'t>(
     book: &Book<'_>,
-    current: usize,
+    mark: &Mark,
     all: impl IntoIterator<Item = &'t str>,
 ) -> Result<(), Failed> {
     let mut letters = all.into_iter().flat_map(str::chars);
     match letters.find(|&one| one != '\r' && !writable(one)) {
-        Some(one) => Err(book.blocked(BlockedWhy::MarkCharacter(one), current)),
+        Some(one) => Err(book.blocked_mark(BlockedWhy::MarkCharacter(one), mark)),
         None => Ok(()),
     }
 }

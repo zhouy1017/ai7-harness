@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    Built, Failed, Request,
+    Built, ExportFailed, Failed, Request,
     check::{self, Stream},
     compose::{Book, Original, Place, Region},
     flatten::{self, How},
@@ -95,10 +95,11 @@ fn go_on(cancelled: &dyn Fn() -> bool) -> Result<(), Failed> {
 pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Built, Failed> {
     go_on(cancelled)?;
     if request.parser != PARSER {
-        return Err(Failed::original(format!(
+        let detail = format!(
             "这一稿是第 {} 版读法读的，现在是第 {PARSER} 版",
             request.parser
-        )));
+        );
+        return Err(Failed::refused(ExportFailed::OldReading, detail));
     }
     let preview: Preview = import::open("原件.docx", request.original)
         .map_err(|_| Failed::original("原件读不出来"))?;
@@ -302,7 +303,7 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
     })
 }
 
-fn main_part(package: &mut Package<'_>) -> Result<String, Failed> {
+pub(super) fn main_part(package: &mut Package<'_>) -> Result<String, Failed> {
     let found = package
         .rels("")?
         .into_iter()
@@ -311,13 +312,17 @@ fn main_part(package: &mut Package<'_>) -> Result<String, Failed> {
 }
 
 /// 正文、脚注、尾注三个部件。
-struct Texts {
+pub(super) struct Texts {
     names: [Option<String>; 3],
-    parts: Vec<Option<xml::Part>>,
+    pub parts: Vec<Option<xml::Part>>,
 }
 
 impl Texts {
-    fn read(package: &mut Package<'_>, main: &str, rels: &[Rel]) -> Result<Self, Failed> {
+    pub(super) fn read(
+        package: &mut Package<'_>,
+        main: &str,
+        rels: &[Rel],
+    ) -> Result<Self, Failed> {
         let related = |kind: &str| {
             let found = rels.iter().find(|one| one.kind == kind && !one.external);
             found.map(|one| one.target.clone())
