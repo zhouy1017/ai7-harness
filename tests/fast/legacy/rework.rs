@@ -48,7 +48,8 @@ fn imported(folder: &Path) -> (Shelved, Report) {
 /// 0.8.2 样本导好的一份新库。只读新库的测试共用它；要改新库的用 `imported` 另导一份。
 /// 要翻旧库的各解各的：旧库连打开一下都会动旁边的文件。
 fn shared() -> &'static (Shelved, Report) {
-    static ONCE: LazyLock<(Shelved, Report)> = LazyLock::new(|| imported(&old_folder("0.8.2")));
+    static ONCE: LazyLock<(Shelved, Report)> =
+        LazyLock::new(|| ai7_tests::shared_data(|| imported(&old_folder("0.8.2"))));
     &ONCE
 }
 

@@ -16,6 +16,10 @@ use std::{
     },
 };
 
+mod leftovers;
+
+pub use leftovers::shared_data;
+
 use keyring_core::{CredentialStore, mock};
 
 #[ctor::ctor(unsafe)]
@@ -31,8 +35,14 @@ pub fn task_id() -> Option<String> {
 }
 
 /// 在 `AI7_DATA_DIR` 下新建一个空目录。每次调用都是新的，测试之间不共用。
+///
+/// 测试通过以后自己删掉，没通过的留着查原因。几条测试共用的，建的时候包在 [`shared_data`] 里。
 pub fn new_data_dir() -> PathBuf {
-    new_dir_under(env::var_os("AI7_DATA_DIR").map(PathBuf::from))
+    let base = env::var_os("AI7_DATA_DIR").map(PathBuf::from);
+    leftovers::clear(base.as_deref());
+    let dir = new_dir_under(base);
+    leftovers::remember(&dir);
+    dir
 }
 
 fn new_dir_under(base: Option<PathBuf>) -> PathBuf {

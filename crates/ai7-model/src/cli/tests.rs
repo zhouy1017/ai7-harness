@@ -23,7 +23,7 @@ const ALL: [OfficialClient; 3] = [
 fn compiled() -> &'static Path {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
     PROGRAM.get_or_init(|| {
-        let program = ai7_tests::new_data_dir()
+        let program = ai7_tests::shared_data(ai7_tests::new_data_dir)
             .join("fake")
             .with_extension(std::env::consts::EXE_EXTENSION);
         let status = std::process::Command::new("rustc")
