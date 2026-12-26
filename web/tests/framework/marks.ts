@@ -36,14 +36,19 @@ export function setMarks(view: EditorView, total: number): void {
   const near: number[] = [];
   const far: number[] = [];
   let to = 0;
-  doc.forEach((node, offset) => {
+  const top = view.dom.getBoundingClientRect().top;
+  doc.descendants((node, offset) => {
+    // 段落一截一截地包着，往里走到段。
+    if (!node.isTextblock) return true;
     const element = view.nodeDOM(offset) as HTMLElement;
-    const isNear = element.offsetTop < 2 * box.clientHeight;
+    const isNear =
+      element.getBoundingClientRect().top - top < 2 * box.clientHeight;
     if (isNear) to = offset + node.nodeSize;
     const step = LENGTH + 1;
     for (let at = 1; at + LENGTH <= node.content.size; at += step) {
       (isNear ? near : far).push(offset + 1 + at);
     }
+    return false;
   });
   const starts = [...spread(near, NEAR), ...spread(far, total - NEAR)];
   const all = DecorationSet.create(

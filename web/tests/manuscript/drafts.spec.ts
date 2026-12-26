@@ -40,6 +40,20 @@ const elsewhere = (page: Page, nth: number, text: string) =>
     [nth, text] as const,
   );
 
+/** 和 `same` 一样，只是还有几处等编辑选：不能说成“已保存”。 */
+async function sameWhileAsking(page: Page): Promise<string[]> {
+  await expect(status(page)).toHaveText("有几处要你选，选好才算存好");
+  await expect
+    .poll(() => page.evaluate(() => window.app.current!.unsaved))
+    .toBe(false);
+  const { shown, saved } = await page.evaluate(() => ({
+    shown: window.app.current!.editor!.paragraphs(),
+    saved: window.service.kept.all,
+  }));
+  expect(shown).toEqual(saved);
+  return saved.map(({ text }) => text);
+}
+
 const hold = (page: Page, answered = false) =>
   page.evaluate(
     (answered) => window.service.hold("manuscript.commit_edit", { answered }),
@@ -199,13 +213,13 @@ test.describe("同一段两边都改了", () => {
     await conflict(page);
     await button(page, "用我的草稿").click();
     await expect(notice(page)).toContainText("这是第 2 处");
-    await same(page);
+    await sameWhileAsking(page);
     await reopen(page);
     await expect(both(page)).toHaveText([
       "别处他把信又看了一遍。",
       "他把信又看了一遍。我的2",
     ]);
-    const texts = await same(page);
+    const texts = await sameWhileAsking(page);
     expect(texts.slice(1, 4)).toEqual([
       "院子里的桂花开了一半。我的1",
       "别处他把信又看了一遍。",
@@ -222,7 +236,7 @@ test.describe("同一段两边都改了", () => {
     await caret(page, 0, "end");
     await page.keyboard.type("，新打的");
     await page.waitForTimeout(700);
-    expect((await same(page))[0]).toBe("头一章，新打的");
+    expect((await sameWhileAsking(page))[0]).toBe("头一章，新打的");
     await expect(notice(page)).toContainText("这是第 1 处");
   });
 });
@@ -461,7 +475,7 @@ test("版本碰巧一样、字不一样的库，不直接交", async ({ page }) 
     "恢复回来的。",
     "院子里的桂花开了一半。我的",
   ]);
-  expect((await same(page))[1]).toBe("恢复回来的。");
+  expect((await sameWhileAsking(page))[1]).toBe("恢复回来的。");
 });
 
 test("以后的版本留下的草稿，不认识就不动它", async ({ page }) => {

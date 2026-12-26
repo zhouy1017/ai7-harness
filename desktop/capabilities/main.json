@@ -6,6 +6,9 @@
     "allow-connect",
     "allow-send",
     "allow-save-copy",
+    "allow-pick-file",
+    "allow-pick-save",
+    "allow-pick-folder",
     "allow-answer-close"
   ]
 }

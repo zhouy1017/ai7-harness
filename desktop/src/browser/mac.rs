@@ -48,15 +48,21 @@ pub const NO_SYSTEM_MENU: &str = r#"window.addEventListener("contextmenu", (even
   }
 }, true);"#;
 
+/// 页面上的“打印”按钮叫壳去打，见 [`print`]。界面库在这一页开头已经把 `print` 换成它自己的，
+/// 所以等网页读完再换过来。
+pub const OWN_PRINT: &str = r#"addEventListener("DOMContentLoaded", () => {
+  window.print = () => window.webkit.messageHandlers.print.postMessage("");
+});"#;
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = Box<dyn Fn()>]
-    struct MenuAsked;
+    struct Asked;
 
-    unsafe impl NSObjectProtocol for MenuAsked {}
+    unsafe impl NSObjectProtocol for Asked {}
 
-    unsafe impl WKScriptMessageHandler for MenuAsked {
+    unsafe impl WKScriptMessageHandler for Asked {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn asked(&self, _: &WKUserContentController, _: &WKScriptMessage) {
             self.ivars()();
@@ -70,16 +76,21 @@ define_class!(
 ///
 /// `show` 是弹菜单的那一下。
 pub fn own_menu(webview: &WKWebView, show: impl Fn() + 'static) {
+    when_asked(webview, "menu", show);
+}
+
+/// 页面往 `name` 发一条，就做 `act`。
+pub fn when_asked(webview: &WKWebView, name: &str, act: impl Fn() + 'static) {
     let here = MainThreadMarker::new().expect("窗口的事都在主线程上办");
-    let asked = MenuAsked::alloc(here).set_ivars(Box::new(show));
+    let asked = Asked::alloc(here).set_ivars(Box::new(act));
     unsafe {
-        let asked: Retained<MenuAsked> = msg_send![super(asked), init];
+        let asked: Retained<Asked> = msg_send![super(asked), init];
         webview
             .configuration()
             .userContentController()
             .addScriptMessageHandler_name(
                 ProtocolObject::from_ref(&*asked),
-                &NSString::from_str("menu"),
+                &NSString::from_str(name),
             );
     }
 }
@@ -159,15 +170,20 @@ pub fn configure<'a, R: Runtime, M: Manager<R>>(
     builder
         .initialization_script_for_all_frames(NO_CALLS)
         .initialization_script(NO_SYSTEM_MENU)
+        .initialization_script(OWN_PRINT)
 }
 
 pub fn attach<R: Runtime>(window: &WebviewWindow<R>, place: &Place) -> tauri::Result<()> {
     let app = window.app_handle();
     app.set_menu(menu(app)?)?;
     let printed = window.clone();
+    let print_it = move || {
+        let _ = printed.with_webview(|webview| print(unsafe { &*webview.inner().cast() }));
+    };
+    let from_menu = print_it.clone();
     app.on_menu_event(move |_, event| {
         if event.id() == PRINT {
-            let _ = printed.with_webview(|webview| print(unsafe { &*webview.inner().cast() }));
+            from_menu();
         }
     });
     let rules = place.browser.join("rules");
@@ -179,6 +195,7 @@ pub fn attach<R: Runtime>(window: &WebviewWindow<R>, place: &Place) -> tauri::Re
         own_menu(page, move || {
             let _ = shown.with_webview(|webview| show_menu(unsafe { &*webview.inner().cast() }));
         });
+        when_asked(page, PRINT, print_it);
         refuse_network(page, &rules, |done| {
             // 内容策略还在，照常能用。
             if let Err(why) = done {

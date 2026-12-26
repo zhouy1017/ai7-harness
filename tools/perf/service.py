@@ -27,13 +27,13 @@ SENTENCES = [
 ]
 
 
-def synthetic(path, characters):
-    """合成稿，每段三四百字，和公版长篇差不多。同样的字数每次都一样。"""
+def synthetic(path, characters, length=370):
+    """合成稿，每段约 `length` 字，不给就和公版长篇差不多。同样的字数每次都一样。"""
     pick = random.Random(characters)
     body, written = [], 0
     while written < characters:
         text = ""
-        while len(text) < 370:
+        while len(text) < length:
             text += pick.choice(SENTENCES)
         text = text[: characters - written]
         body.append(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")

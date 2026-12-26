@@ -1,5 +1,5 @@
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
-import { Transform } from "prosemirror-transform";
+import { type Node as ProseMirrorNode, Schema, Slice } from "prosemirror-model";
+import { ReplaceStep, Transform } from "prosemirror-transform";
 import type { Anchor } from "../../generated/Anchor";
 import type { DraftParagraph } from "../../generated/DraftParagraph";
 import type { EditChange } from "../../generated/EditChange";
@@ -32,7 +32,12 @@ const NOTES: Part[] = ["footnote", "endnote"];
 
 export const schema = new Schema({
   nodes: {
-    doc: { content: "(paragraph | table)* notes*" },
+    doc: { content: "(stretch | paragraph | table)* notes*" },
+    // 正文挨着的一百来段。只为浏览器省事，和稿件的意思没有关系，见 `inStretches`。
+    stretch: {
+      content: "(paragraph | table)*",
+      toDOM: () => ["div", { class: "ai7-stretch" }, 0],
+    },
     paragraph: {
       content: "text*",
       whitespace: "pre",
@@ -90,7 +95,7 @@ export const schema = new Schema({
 
 export const idOf = (node: ProseMirrorNode) => node.attrs.id as ParagraphId;
 
-/** 从头排出一份文档。 */
+/** 从头排出一份文档。编辑器里用的还要过一遍 `inStretches`。 */
 export function docOf(all: readonly Shown[]): {
   doc: ProseMirrorNode;
   anchors: Anchors;
@@ -117,6 +122,40 @@ export function docOf(all: readonly Shown[]): {
     if (notes.length > 0) blocks.push(schema.node("notes", { part }, notes));
   }
   return { doc: schema.node("doc", null, blocks), anchors };
+}
+
+/** 一截最多分到几段。改来改去会多会少，多过一倍才重新分。 */
+const STRETCH = 128;
+
+/**
+ * 把正文一截一截地包起来，编辑器里的文档都是这样。
+ *
+ * 一万多段都挨着放，按一个字浏览器就要把它们挨个看一遍，百万字的稿子一次要 20 多毫秒。包起来以后，
+ * 它只看字所在的那一截。段落一段不少，都在页面上，看起来也一样。
+ */
+export function inStretches(
+  doc: ProseMirrorNode,
+  size = STRETCH,
+): ProseMirrorNode {
+  const body = doc.children.filter(({ type }) => type.name !== "notes");
+  const all: ProseMirrorNode[] = [];
+  // 一段也没有时也要有一截，加的段才有地方放。
+  for (let nth = 0; nth === 0 || nth < body.length; nth += size) {
+    all.push(schema.node("stretch", null, body.slice(nth, nth + size)));
+  }
+  return schema.node("doc", null, [...all, ...doc.children.slice(body.length)]);
+}
+
+/** 哪一截太长了就分开。每次动过段落以后叫。 */
+export function evenOut(tr: Transform, size = STRETCH): void {
+  const seams: number[] = [];
+  tr.doc.forEach((node, offset) => {
+    if (node.type.name !== "stretch" || node.childCount <= 2 * size) return;
+    node.forEach((_, inside, nth) => {
+      if (nth > 0 && nth % size === 0) seams.push(offset + 1 + inside);
+    });
+  });
+  for (const seam of seams.reverse()) tr.split(seam);
 }
 
 function paragraphOf({ id, level, part, cell, text }: Shown): ProseMirrorNode {
@@ -267,7 +306,10 @@ function together(
   return Math.max(count, 1);
 }
 
-/** 把一项改动做到文档和锚点上。稿件里没有那一段时抛错：改动不是照这份稿件排的。 */
+/**
+ * 把一项改动做到文档和锚点上，正文分没分成一截一截的都行。
+ * 稿件里没有那一段时抛错：改动不是照这份稿件排的。
+ */
 export function apply(
   tr: Transform,
   anchors: Anchors,
@@ -280,13 +322,17 @@ export function apply(
   };
   /** 新段放在哪一段后面。不能放进表格里，放在整个表格后面。 */
   const behind = (after: ParagraphId | null) => {
-    if (after === null) return { position: 0, part: "body" };
+    if (after === null) {
+      const whole = tr.doc.firstChild?.type.name === "stretch";
+      return { position: whole ? 1 : 0, part: "body" };
+    }
     const { node, position } = at(after);
+    const { part, cell } = node.attrs as Shown;
+    if (!cell) return { position: position + node.nodeSize, part };
     const $after = tr.doc.resolve(position);
-    return {
-      position: node.attrs.cell ? $after.after(1) : position + node.nodeSize,
-      part: node.attrs.part as Part,
-    };
+    let depth = $after.depth;
+    while ($after.node(depth).type.name !== "table") depth -= 1;
+    return { position: $after.after(depth), part };
   };
   switch (change.kind) {
     case "text": {
@@ -333,7 +379,15 @@ export function apply(
       const front = at(change.front);
       const rear = at(change.rear);
       const seam = front.node.content.size;
-      tr.join(rear.position);
+      const [from, to] = [front.position + 1 + seam, rear.position + 1];
+      let count = 0;
+      tr.doc.nodesBetween(from, to, ({ isTextblock }) => {
+        if (isTextblock) count += 1;
+        return !isTextblock;
+      });
+      if (count !== 2) throw new Error("两段不挨着");
+      // 两段可能分在两截里，那就连这两截也并起来。
+      tr.step(new ReplaceStep(from, to, Slice.empty));
       const kept = change.kept === "front" ? front.node : rear.node;
       for (const name of ["id", "level"]) {
         if (front.node.attrs[name] !== kept.attrs[name]) {
@@ -396,6 +450,12 @@ export function applyAll(
   });
   return { all: shownIn(tr.doc, anchors), befores };
 }
+
+/** 一段的头几个字，让编辑认得出是哪一段。 */
+export const beginning = (text: string): string => {
+  const all = [...text];
+  return all.length > 20 ? `${all.slice(0, 20).join("")}…` : text;
+};
 
 /** 一项改动动到的段，包括新加的。 */
 export function idsOf(change: EditChange): ParagraphId[] {

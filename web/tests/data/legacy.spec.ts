@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import type { Host } from "../../src/transport/host";
 import { arrived, button, legacy, openSettings, sent } from "./open";
 
 // 从旧版导入：找到、预览、导入、对账，和半路上会出的事。
@@ -155,6 +156,29 @@ test("自己指定文件夹；磁盘不够时不让开始", async ({ page }) => 
   await expect(legacy(page)).toContainText("磁盘空间不够");
   await expect(button(page, "开始导入")).toBeDisabled();
   expect(await sent(page, "legacy.preview")).toEqual([{ folder: OLD }]);
+});
+
+test("用系统的窗口选文件夹：选好就看，取消了什么也不动", async ({ page }) => {
+  await open(page);
+  const pick = (folder: string | undefined) =>
+    page.evaluate((folder) => {
+      const host = window.fake as Host;
+      host.pickFolder = async () => folder;
+    }, folder);
+  const box = legacy(page).getByLabel("旧版放数据的文件夹");
+  await box.fill("D:\\先填的");
+  await pick(undefined);
+  await button(page, "选文件夹").click();
+  await expect(box).toHaveValue("D:\\先填的");
+  expect(await sent(page, "legacy.preview")).toEqual([]);
+
+  await pick(OLD);
+  await button(page, "选文件夹").click();
+  await expect(box).toHaveValue(OLD);
+  await expect(button(page, "开始导入")).toBeEnabled();
+  expect(await sent(page, "legacy.preview")).toEqual([{ folder: OLD }]);
+  // 看一看不等于导入。
+  expect(await sent(page, "legacy.import")).toEqual([]);
 });
 
 test("旧库正被使用、旧库太新：照实说原因和下一步", async ({ page }) => {
@@ -315,6 +339,7 @@ for (const [width, height] of [
     for (const name of [
       "写备份",
       "核对备份",
+      "选文件夹",
       "看看这个文件夹",
       "开始导入",
       "先不导",

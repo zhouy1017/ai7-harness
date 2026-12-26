@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { MarksRail } from "../../features/marks";
 import { useShown } from "../../shell/context";
+import { withCommand } from "../../shell/keys";
 import { useStore } from "../../shell/store";
 import { VersionsPanel } from "../versions";
 import { FindBar } from "./find";
@@ -29,6 +30,24 @@ export function ManuscriptPage({ session }: { session: Session }) {
     session.focus();
     void session.refresh();
   }, [session, shown]);
+  const tools = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (!withCommand(event) || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "s") {
+        // 平常自己会存。编辑习惯按一下，就现在存。
+        session.editor?.flush();
+      } else if (key === "f" && !session.cover.value) {
+        session.finding.set(true);
+        tools.current!.querySelector("input")?.focus();
+      } else return;
+      event.preventDefault();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [session, shown]);
   useLayoutEffect(() => {
     if (cover || covered.current === undefined) return;
     scrollTo(0, covered.current);
@@ -37,7 +56,7 @@ export function ManuscriptPage({ session }: { session: Session }) {
   }, [cover]);
   return (
     <>
-      <div class="ai7-tools" role="toolbar" aria-label="稿件">
+      <div ref={tools} class="ai7-tools" role="toolbar" aria-label="稿件">
         <HistoryButton session={session} which="undo" label="撤销" />
         <HistoryButton session={session} which="redo" label="重做" />
         <LevelSelect session={session} />

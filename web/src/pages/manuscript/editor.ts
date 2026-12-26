@@ -22,9 +22,11 @@ import {
   applyEach,
   docOf,
   eachParagraph,
+  evenOut,
   follow,
   idOf,
   idsOf,
+  inStretches,
   isSeen,
   locate,
   moveAnchors,
@@ -43,6 +45,8 @@ import {
   take,
   type Typed,
 } from "./edits";
+import type { ReadingPlace } from "../../shell/memory";
+import { withCommand } from "../../shell/keys";
 import { difference, type Unsaved } from "./merging";
 import { ReadingLine } from "./readingLine";
 import {
@@ -92,6 +96,8 @@ export interface EditorEvents extends Pick<WidgetsHost, "image"> {
   onLevel(level: number | undefined): void;
   /** 删掉的段里有这几条注的号码，注文还留着。 */
   onLeftNotes(heads: ParagraphId[]): void;
+  /** 滚到了别处读。 */
+  onMoved(): void;
 }
 
 /** 稿件里的一个点。 */
@@ -109,6 +115,20 @@ const CHANGES = "ai7-changes";
 export const changesIn = (
   transaction: Transaction,
 ): readonly EditChange[] | undefined => transaction.getMeta(CHANGES);
+
+const KEPT = "ai7-kept";
+
+/**
+ * 光标、选区是怎么到现在这里的：编辑自己点的、选的、查找带过去的，还是打字带着走的。
+ * 换了内容放回原处的、打开时回到上次读的地方的，不是他选的，就没有。
+ */
+export type Moved = "chosen" | "typed" | undefined;
+export const movedIn = (transaction: Transaction): Moved =>
+  transaction.docChanged
+    ? changesIn(transaction) && "typed"
+    : transaction.selectionSet && !transaction.getMeta(KEPT)
+      ? "chosen"
+      : undefined;
 
 /**
  * 稿件编辑器。只管编辑，不认识服务，也不依赖页面用什么框架：给它一个空的元素就能用，
@@ -165,7 +185,8 @@ export class Editor {
         this.focus();
       },
     };
-    const { doc, anchors } = docOf(all);
+    const { doc: flat, anchors } = docOf(all);
+    const doc = inStretches(flat);
     this.#anchors = anchors;
     this.#redraw(doc);
     this.#view = new EditorView(element, {
@@ -196,6 +217,7 @@ export class Editor {
       handleDOMEvents: {
         // 组字算新的一次编辑，前面打的先交。
         compositionstart: () => {
+          this.#gather();
           this.flush();
           // 选着几段就组字，浏览器会自己去拆段落，先照我们的办法删好。
           if (this.#crossing) this.#replaceSelection([""]);
@@ -217,7 +239,10 @@ export class Editor {
         beforeinput: (_, event) => this.#onInput(event),
       },
     });
-    this.#line = new ReadingLine(this.#view, COVERED.top);
+    addEventListener("mouseup", this.#gather);
+    this.#line = new ReadingLine(this.#view, COVERED.top, () =>
+      events.onMoved(),
+    );
     this.#tellLevel();
   }
 
@@ -239,15 +264,19 @@ export class Editor {
     this.#last = undefined;
     const { state } = this.#view;
     const { doc, anchors } = docOf(all);
-    const tr = state.tr;
+    const tr = state.tr.setMeta(KEPT, true);
     replaceBlocks(tr, doc);
     this.#anchors = anchors;
-    const change = toChange ? changedPlace(state.doc, doc) : undefined;
+    const change = toChange ? changedPlace(state.doc, tr.doc) : undefined;
     const caret = change?.position;
     const selection = change
       ? TextSelection.create(tr.doc, change.position)
       : keptSelection(state, tr.doc);
     if (selection) tr.setSelection(selection);
+    // 原来选着的字变过了，还选在老地方就是选着别的字：接着打字、加高亮都会弄错，只留光标。
+    if (chosenText(tr.selection) !== chosenText(state.selection)) {
+      tr.setSelection(TextSelection.near(tr.selection.$head));
+    }
     this.#ahead = this.#placeAhead(
       tr.selection,
       !!this.#ahead || !!change?.typed,
@@ -260,9 +289,50 @@ export class Editor {
     this.#tellLevel();
   }
 
+  /** 正读到哪一行。读的是最前面就没有。 */
+  get reading(): ReadingPlace | undefined {
+    const place = this.#line.place;
+    if (!place) return undefined;
+    const { doc } = this.#view.state;
+    const found = doc.resolve(Math.min(place.position, doc.content.size));
+    const { parent, parentOffset: at } = found;
+    return { paragraph: idOf(parent), at, top: place.top };
+  }
+
+  /** 从上次读的那一行接着读，光标也放在那里，接着打字才不会跳走。那一段不在了就不动。 */
+  resume({ paragraph, at, top }: ReadingPlace): void {
+    const { state } = this.#view;
+    const found = locate(state.doc, paragraph);
+    if (!found) return;
+    const position = found.position + 1 + Math.min(at, found.node.content.size);
+    const selection = TextSelection.create(state.doc, position);
+    const tr = state.tr.setSelection(selection).setMeta(KEPT, true);
+    this.#turn(state.apply(tr), true);
+    this.#tellLevel();
+    this.#line.resume(position, top);
+  }
+
+  /** 有多长。放在内存里占多少，照它估。 */
+  get size(): { characters: number; paragraphs: number } {
+    const { doc } = this.#view.state;
+    let paragraphs = 0;
+    doc.forEach((one) => (paragraphs += Math.max(1, one.childCount)));
+    return { characters: doc.content.size, paragraphs };
+  }
+
   /** 有没有还没交出去的编辑。组字没结束也算，这时不能换稿件内容。 */
   get hasPending(): boolean {
     return this.#pending.length > 0 || this.#view.composing;
+  }
+
+  /** 手头还没交出去的，在哪几段。组着的字也算。 */
+  get typing(): ParagraphId[] {
+    const ids = this.#pending.map(({ edit }) => edit.paragraph);
+    const { $from } = this.#view.state.selection;
+    if (this.#view.composing && $from.parent.isTextblock) {
+      ids.push(idOf($from.parent));
+    }
+    return ids;
   }
 
   /** 正在组字就等它自己结束，不打断。换稿件内容以前都要等。 */
@@ -335,6 +405,28 @@ export class Editor {
     return place && doc.textBetween(place.from, place.to);
   }
 
+  /** 这一段现在的全部文字。不在了就没有。 */
+  textOf(paragraph: ParagraphId): string | undefined {
+    return locate(this.#view.state.doc, paragraph)?.node.textContent;
+  }
+
+  /** 这一段已经交出去的文字：手头还在打的不算。不在了就没有。 */
+  sentTextOf(paragraph: ParagraphId): string | undefined {
+    return this.#before.get(paragraph) ?? this.textOf(paragraph);
+  }
+
+  /** 这是第几段，从 1 数起。不在了就没有。 */
+  nthOf(paragraph: ParagraphId): number | undefined {
+    let nth = 0;
+    let found = false;
+    eachParagraph(this.#view.state.doc, (node) => {
+      nth += 1;
+      found = idOf(node) === paragraph;
+      return !found;
+    });
+    return found ? nth : undefined;
+  }
+
   /** 看一处是不是在光标前面，从光标往后找时用。全书的段落只走一遍，后面每处都不用再找。 */
   beforeCaret(): (position: Position) => boolean {
     const { doc, selection } = this.#view.state;
@@ -353,6 +445,7 @@ export class Editor {
     const pointed = notesIn(this.#anchors, changes);
     const { tr } = state;
     applyEach(tr, this.#anchors, changes);
+    if (changes.some(({ kind }) => kind !== "text")) evenOut(tr);
     const place =
       caret &&
       placeOf(tr.doc, {
@@ -394,6 +487,7 @@ export class Editor {
     clearTimeout(this.#timer);
     clearTimeout(this.#sketch);
     removeEventListener("mouseup", this.#onMouseUp);
+    removeEventListener("mouseup", this.#gather);
     this.#line.destroy();
     this.#view.destroy();
   }
@@ -554,6 +648,18 @@ export class Editor {
     this.#decideLater((position) => this.#isLeftOf(position, x, y), 0);
   };
 
+  /**
+   * 从稿件旁边的空白处拖进来的，选区有一头在编辑器外面，中间隔着后面的整部稿件：这时不管怎么打字，
+   * 浏览器都会写到别处去。松开鼠标就收回编辑器原来的光标那里；鼠标没松就组字的，组字以前收。
+   */
+  readonly #gather = (): void => {
+    if (!this.#view.hasFocus()) return;
+    const { anchorNode, focusNode } = getSelection()!;
+    const { dom } = this.#view;
+    if (dom.contains(anchorNode) && dom.contains(focusNode)) return;
+    this.#view.focus();
+  };
+
   #isLeftOf(position: number, x: number, y: number): boolean {
     const { node } = this.#view.domAtPos(position);
     const line = (node instanceof Element ? node : node.parentElement)?.closest(
@@ -678,10 +784,11 @@ export class Editor {
 
   #onKey(event: KeyboardEvent): boolean {
     const { key } = event;
+    // 两个都看：按着哪一个都不是在打字。是不是本平台的快捷键，另由 `withCommand` 认。
     const command = event.ctrlKey || event.metaKey;
     const { doc, selection } = this.#view.state;
     const { $from, $to, empty } = selection;
-    if (command && !event.altKey && ["z", "y"].includes(key.toLowerCase())) {
+    if (withCommand(event) && ["z", "y"].includes(key.toLowerCase())) {
       const redo = key.toLowerCase() === "y" || event.shiftKey;
       this.#events.onHistory(redo ? "redo" : "undo");
       return true;
@@ -774,9 +881,17 @@ export class Editor {
       this.#view.posAtDOM(range.startContainer, range.startOffset),
       this.#view.posAtDOM(range.endContainer, range.endOffset),
     ];
+    const lines = breaks ? ["", ""] : [type === "insertText" ? data! : ""];
+    if (from < 0 || to < 0) {
+      // 鼠标还没松开，选区有一头在编辑器外面（见 `#gather`），不能照它换。字写在原来的光标那里。
+      const { head } = this.#view.state.selection;
+      this.#gather();
+      if (!type.startsWith("delete")) this.#rewrite(head, head, lines);
+      event.preventDefault();
+      return true;
+    }
     const inside = doc.resolve(from).sameParent(doc.resolve(to));
     if (inside && !breaks) return false;
-    const lines = breaks ? ["", ""] : [type === "insertText" ? data! : ""];
     this.#rewrite(from, to, lines);
     event.preventDefault();
     return true;
@@ -922,6 +1037,9 @@ function textsBefore({ steps, docs }: Transaction): Map<ParagraphId, string> {
   return before;
 }
 
+const chosenText = ({ $from, from, to }: Selection): string =>
+  $from.doc.textBetween(from, to, "\n");
+
 function inTable($from: ResolvedPos, $to: ResolvedPos): boolean {
   return [$from, $to].some(
     ({ parent }) => !parent.isTextblock || !!parent.attrs.cell,
@@ -934,45 +1052,72 @@ const firstCharacter = (text: string): string =>
 const lastCharacter = (text: string): string =>
   [...characters.segment(text.slice(-64))].at(-1)!.segment;
 
-/** 把文档换成 `now`，一样的段落不碰。 */
+/** 把文档换成 `now`，一样的段落不碰。`now` 是没有分成一截一截的。 */
 function replaceBlocks(tr: Transaction, now: ProseMirrorNode): void {
-  const old = tr.doc;
-  const least = Math.min(old.childCount, now.childCount);
+  const old: Block[] = [];
+  const oldNotes: Block[] = [];
+  tr.doc.forEach((node, from) => {
+    if (node.type.name === "notes") oldNotes.push({ node, from });
+    else
+      node.forEach((one, at) => old.push({ node: one, from: from + 1 + at }));
+  });
+  const isNotes = ({ type }: ProseMirrorNode) => type.name === "notes";
+  const body = now.children.filter((one) => !isNotes(one));
+  // 从后往前换，前面的位置不动。
+  replaceAmong(tr, oldNotes, tr.doc.content.size, now.children.filter(isNotes));
+  // 正文加在最后的，加在最后一截里面。
+  let end = 0;
+  tr.doc.forEach((node, from) => {
+    if (!isNotes(node)) end = from + node.nodeSize - 1;
+  });
+  replaceAmong(tr, old, end, body);
+  evenOut(tr);
+}
+
+interface Block {
+  node: ProseMirrorNode;
+  from: number;
+}
+
+/** 见 `replaceBlocks`。`end` 是最后一块的后面。 */
+function replaceAmong(
+  tr: Transaction,
+  old: readonly Block[],
+  end: number,
+  now: readonly ProseMirrorNode[],
+): void {
+  const least = Math.min(old.length, now.length);
   let start = 0;
-  while (start < least && old.child(start).eq(now.child(start))) start += 1;
+  while (start < least && old[start]!.node.eq(now[start]!)) start += 1;
   let same = 0;
   while (
     same < least - start &&
-    old
-      .child(old.childCount - 1 - same)
-      .eq(now.child(now.childCount - 1 - same))
+    old[old.length - 1 - same]!.node.eq(now[now.length - 1 - same]!)
   ) {
     same += 1;
   }
-  const oldEnd = old.childCount - same;
-  const nowEnd = now.childCount - same;
-  const positions: number[] = [0];
-  old.forEach((node, offset) => positions.push(offset + node.nodeSize));
-  const put = (from: number, to: number, nodes: ProseMirrorNode[]): void => {
-    if (from === to && nodes.length === 0) return;
-    const slice = new Slice(Fragment.from(nodes), 0, 0);
-    tr.step(new ReplaceStep(positions[from]!, positions[to]!, slice));
+  const oldEnd = old.length - same;
+  const put = (first: number, last: number, all: ProseMirrorNode[]): void => {
+    if (first === last && all.length === 0) return;
+    const from = old[first]?.from ?? end;
+    const { node, from: at } = old[last - 1] ?? {};
+    const to = first === last ? from : at! + node!.nodeSize;
+    tr.step(new ReplaceStep(from, to, new Slice(Fragment.from(all), 0, 0)));
   };
-  const nodes = (from: number, to: number) =>
-    Array.from({ length: to - from }, (_, nth) => now.child(from + nth));
+  const nodes = now.slice(start, now.length - same);
   const aligned =
-    old.childCount === now.childCount &&
-    nodes(start, nowEnd).every(
-      (node, nth) => node.attrs.id === old.child(start + nth).attrs.id,
+    old.length === now.length &&
+    nodes.every(
+      ({ attrs }, nth) => attrs.id === old[start + nth]!.node.attrs.id,
     );
   if (!aligned) {
-    put(start, oldEnd, nodes(start, nowEnd));
+    put(start, oldEnd, nodes);
     return;
   }
   // 段落没有增减，只是几处换了字：从后往前一段一段换，中间没动的留着。
   for (let nth = oldEnd - 1; nth >= start; nth -= 1) {
-    const node = now.child(nth);
-    if (!old.child(nth).eq(node)) put(nth, nth + 1, [node]);
+    const node = now[nth]!;
+    if (!old[nth]!.node.eq(node)) put(nth, nth + 1, [node]);
   }
 }
 

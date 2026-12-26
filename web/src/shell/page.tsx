@@ -20,6 +20,8 @@ import { Store, useStore } from "./store";
 
 export function mountPage(root: HTMLElement, host: Host): App {
   wearLast();
+  // 回到哪里由各页自己定，不要浏览器在重新装入时插一手。
+  history.scrollRestoration = "manual";
   const app = new App(host);
   render(<Shell app={app} />, root);
   return app;
@@ -126,15 +128,16 @@ function LinkStatus() {
 const NOTHING = new Store<Notice | undefined>(undefined);
 const UNCOVERED = new Store<ComponentChildren>(undefined);
 
-/** 提示：整个窗口的在前，然后是这本书的。关掉以后，光标回到稿件。 */
+/** 提示：整个窗口的在前，然后是后台服务断开的，最后是这本书的。关掉以后，光标回到稿件。 */
 export function NoticePlace() {
   const app = useApp();
   useStore(app.route);
   const { current } = app;
   const ours = useStore(app.notice);
+  const outage = useStore(app.outage);
   const theirs = useStore(current?.notice ?? NOTHING);
   const covered = !!useStore(current?.cover ?? UNCOVERED);
-  const notice: Notice | undefined = ours ?? theirs;
+  const notice: Notice | undefined = ours ?? outage ?? theirs;
   const had = useRef(false);
   useLayoutEffect(() => {
     // 按钮跟着提示没了，焦点就掉在页面上。编辑正在别处打字的，不去抢。
@@ -212,7 +215,10 @@ function Pages() {
   return (
     <>
       {visited.map((one) => (
-        <ShownContext.Provider key={keyOf(one)} value={keyOf(one) === key}>
+        <ShownContext.Provider
+          key={`${keyOf(one)} ${"turn" in one ? one.turn : ""}`}
+          value={keyOf(one) === key}
+        >
           <div class="ai7-page" hidden={keyOf(one) !== key}>
             <Content route={one} />
           </div>

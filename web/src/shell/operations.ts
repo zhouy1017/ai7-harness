@@ -1,3 +1,4 @@
+import type { ActData } from "../generated/ActData";
 import type { Operation } from "../generated/Operation";
 import type { OperationId } from "../generated/OperationId";
 import type { OperationReport } from "../generated/OperationReport";
@@ -56,6 +57,27 @@ export class Operations {
     void this.#client.cancel({ kind: "operation", id });
   }
 
+  /**
+   * 外框替那一页办的事，办成了，把结果交过去。那一页没有在等回话，
+   * 就和页面刷新以后一样，从长操作里取。
+   */
+  hand(result: ActData): void {
+    this.all.set(
+      this.all.value.map((one) =>
+        one.operation.kind.name === result.name && isLive(one)
+          ? { ...one, result, late: true }
+          : one,
+      ),
+    );
+  }
+
+  /** 正在读的、读好了还没有确认的那份稿件。导完、放弃了就没有。 */
+  get importing(): Shown[] {
+    return this.all.value.filter(
+      (one) => one.operation.kind.name === "import.open" && isLive(one),
+    );
+  }
+
   /** 编辑看过了，收起来。 */
   dismiss(id: OperationId): void {
     this.#seen.add(id);
@@ -87,6 +109,11 @@ export class Operations {
         : [...this.all.value, shown],
     );
   }
+}
+
+/** 还在做，或者做成了。 */
+function isLive({ operation: { status } }: Shown): boolean {
+  return status.state !== "ended" || status.end.result === "succeeded";
 }
 
 /** 状态只往前走，进度只增不减。 */

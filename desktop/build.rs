@@ -1,7 +1,15 @@
 use std::{env, fs, path::Path};
 
 /// 页面能叫壳做的全部事情。另要在 `capabilities/main.json` 里逐条放行，不在这里的一律拒绝。
-const COMMANDS: &[&str] = &["connect", "send", "save_copy", "answer_close"];
+const COMMANDS: &[&str] = &[
+    "connect",
+    "send",
+    "save_copy",
+    "pick_file",
+    "pick_save",
+    "pick_folder",
+    "answer_close",
+];
 
 fn main() {
     // 开发版的应用标识带上任务号，几个工作区才能同时运行。

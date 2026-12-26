@@ -15,7 +15,9 @@ import { SettingsPage } from "../pages/settings";
 
 export type GlobalPage = "library" | "import" | "settings";
 export type BookPage = "manuscript" | "delivery";
-export type Route = { page: GlobalPage } | { page: BookPage; book: BookId };
+export type Route =
+  /** `turn` 是从头来过几次，变了就重新装一页。 */
+  { page: GlobalPage; turn?: number } | { page: BookPage; book: BookId };
 
 export const GLOBAL_PAGES: Record<
   GlobalPage,

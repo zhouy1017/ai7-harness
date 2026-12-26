@@ -61,6 +61,8 @@ export interface Swap {
 export interface DraftsHost {
   write(op: WriteOp, id: WriteId): Promise<WriteReceipt>;
   onState(state: SaveState): void;
+  /** 有一份本机没存成。 */
+  onUnstored(): void;
   /** 稿件在别处变了。把等着的合到新的上面，用 `rebase` 换掉；合不了返回 `false`。 */
   merge(): Promise<boolean>;
 }
@@ -72,10 +74,14 @@ export class Drafts {
   #busy = false;
   /** 服务接上过几次。交的途中断开又接上了，就接着交。 */
   #resumed = 0;
+  /** 先不交：断开了，或者接上了还没核对过。收下的照样排着、记在本机。 */
+  #paused = false;
   /** 编辑器手里还没交出来的，先在本机记着。交出来时用同一个写号，正好盖掉。 */
   #sketch: { id: WriteId; intent: IntentId; at: number } | undefined;
   #lastAt = 0;
   #lastIntent: IntentId | undefined;
+  /** 编辑说了不要、窗口正要关：手里的一份不丢，也一份不交。没关成就 `stay`。 */
+  #leaving = false;
   /** 有一份本机没存成。后面的重开时就不能照先后直接交，中间会缺一份。 */
   #gap = false;
 
@@ -98,6 +104,11 @@ export class Drafts {
 
   get unsaved(): boolean {
     return this.#queue.length > 0;
+  }
+
+  /** 没交上去的，本机都另记着。 */
+  get stored(): boolean {
+    return !this.#gap;
   }
 
   /** 有没有等着交的编辑。撤销这些不算。 */
@@ -155,8 +166,16 @@ export class Drafts {
     });
   }
 
-  /** 服务重新接上了，或者编辑点了再试。 */
+  /** 服务断开了。接上以后也要等核对过，再叫 `resume`。 */
+  pause(): void {
+    this.#paused = true;
+    // 没存上是因为断开，接上以后会自己再来，不用再留着那条“再试一次”。
+    if (this.#state.kind === "held") this.#state = { kind: "saving" };
+  }
+
+  /** 服务重新接上、核对过了，或者编辑点了再试。 */
   resume(): void {
+    this.#paused = false;
     this.#resumed += 1;
     if (this.#state.kind !== "conflict") void this.#submitAll();
   }
@@ -214,22 +233,39 @@ export class Drafts {
     );
   }
 
-  /** 排着队的撤销这一类不做了。 */
-  dropErrands(): void {
-    for (const one of this.#queue) {
-      if (one.kind === "errand") one.resolve(undefined);
-    }
+  /** 排着队的撤销这一类不做了。有没有这样的。 */
+  dropErrands(): boolean {
+    const errands = this.#queue.filter((one) => one.kind === "errand");
     this.#queue = this.#drafts;
+    for (const one of errands) one.resolve(undefined);
+    return errands.length > 0;
   }
 
-  /** 还没存的都不要了，本机的也删掉。 */
-  async discard(): Promise<void> {
+  /**
+   * 编辑说了都不要、窗口正要关：本机的删掉，真删掉了才返回 `true`，没有就可以再叫一次。
+   * 手里的都留着，只是不再交：窗口没关成的话，眼前还是这些字，队里缺了哪一份都会写错地方。
+   */
+  leave(): Promise<boolean> {
+    this.#leaving = true;
     const gone = this.#drafts.map(({ id }) => id);
     if (this.#sketch) gone.push(this.#sketch.id);
-    this.#sketch = undefined;
-    this.dropErrands();
-    this.#queue = [];
-    await this.local.change([], gone);
+    return this.local.clear(gone);
+  }
+
+  /** 窗口不关了，接着交。本机可能清掉了几份，迟到的还会再清，照手里的重新记一遍，排在它后面。 */
+  stay(): void {
+    if (!this.#leaving) return;
+    this.#leaving = false;
+    // 发过的那一份，本机要照发的时候记，重开才认得出。
+    const all = this.#drafts.map((one) => ({
+      one,
+      base: one.op ? this.base : this.#expected(one),
+    }));
+    const done = this.local.change(
+      all.map(({ one, base }) => this.#record(one, base)),
+    );
+    for (const { one, base } of all) one.stored = this.#stored(done, base);
+    this.#go();
   }
 
   #next(goesOn: boolean): { id: WriteId; intent: IntentId; at: number } {
@@ -245,18 +281,30 @@ export class Drafts {
   }
 
   async #submitAll(): Promise<void> {
-    if (this.#busy) return;
+    // 这时交不了的，也不能还说着“已保存”。
+    if (this.unsaved && this.#state.kind === "saved") {
+      this.#set({ kind: "saving" });
+    }
+    if (this.#busy || this.#paused) return;
     this.#busy = true;
     for (let one = this.#queue[0]; one; one = this.#queue[0]) {
+      if (this.#paused || this.#leaving) {
+        this.#busy = false;
+        return;
+      }
       this.#set({ kind: "saving" });
       const resumed = this.#resumed;
       try {
         await (one.kind === "draft" ? this.#submit(one) : this.#perform(one));
       } catch (caught) {
-        const failure = toFailure(caught);
+        const failure = await this.#merged(one, toFailure(caught));
+        if (!failure) continue;
+        // 窗口要关了，合不合得了、要不要再试都先不定：不关了再用原来的写号交一次。
+        if (this.#leaving && one.kind === "draft") continue;
         const { error } = failure;
         if (error.retryable) {
-          if (this.#resumed !== resumed) continue;
+          // 断开的那一头统一来说，这里不另外提示。
+          if (this.#paused || this.#resumed !== resumed) continue;
           this.#busy = false;
           this.#set({ kind: "held", error });
           return;
@@ -266,7 +314,6 @@ export class Drafts {
           one.reject(failure);
           continue;
         }
-        if (isStale(error) && (await this.#merge())) continue;
         // 等的时候编辑可能已经不要它了。
         if (!this.#queue.includes(one)) continue;
         this.#busy = false;
@@ -278,12 +325,18 @@ export class Drafts {
     this.#set({ kind: "saved" });
   }
 
-  async #merge(): Promise<boolean> {
+  /** 一份没做成。改字的依据过期了，就合到新的上面，合好了就没有失败。 */
+  async #merged(
+    one: Draft | Errand,
+    failure: ServiceFailure,
+  ): Promise<ServiceFailure | undefined> {
+    if (one.kind === "errand" || !isStale(failure.error)) return failure;
     try {
-      return await this.host.merge();
-    } catch {
-      // 没读成，就当合不了，让编辑来定。
-      return false;
+      return (await this.host.merge()) ? undefined : failure;
+    } catch (caught) {
+      // 只是没读成，不能说成合不了，再来一次就好。断开时，这个可能比断开的消息先到。
+      const unread = toFailure(caught);
+      return unread.error.retryable ? unread : failure;
     }
   }
 
@@ -292,8 +345,8 @@ export class Drafts {
       if ((await draft.stored) !== this.base) {
         await this.#keep(draft, this.base);
       }
-      // 等的时候不要它了，就不能再交。
-      if (!this.#queue.includes(draft)) return;
+      // 等的时候不要它了，就不能再交；断开了，接上也要先核对过。
+      if (this.#paused || this.#leaving || !this.#queue.includes(draft)) return;
       draft.op = {
         name: "manuscript.commit_edit",
         params: this.#edit(draft, this.base),
@@ -306,11 +359,18 @@ export class Drafts {
   }
 
   async #perform(errand: Errand): Promise<void> {
-    errand.op ??= await errand.make();
     if (!errand.op) {
-      this.#remove(errand);
-      errand.resolve(undefined);
-      return;
+      const op = await errand.make();
+      // 等的时候断开过，这是照原来那个库定的；接上、核对过再定一次。
+      if (this.#paused || this.#leaving || !this.#queue.includes(errand)) {
+        return;
+      }
+      if (!op) {
+        this.#remove(errand);
+        errand.resolve(undefined);
+        return;
+      }
+      errand.op = op;
     }
     errand.receipt ??= await this.host.write(errand.op, errand.id);
     try {
@@ -320,6 +380,8 @@ export class Drafts {
       // 断开了就等接上再读。别的毛病读不回来，后面再交会报过期，那时再合。
       if (toFailure(caught).error.retryable) throw caught;
     }
+    // 窗口要关时不往新的稿件上合，不关了再做一遍。
+    if (this.#leaving) return;
     this.#remove(errand);
     errand.resolve(errand.receipt);
   }
@@ -352,6 +414,7 @@ export class Drafts {
   ): Promise<DataVersion | undefined> {
     if (await done) return base;
     this.#gap = true;
+    this.host.onUnstored();
     return undefined;
   }
 

@@ -1,17 +1,47 @@
 import type { BookId } from "../generated/BookId";
 import type { BookSummary } from "../generated/BookSummary";
+import type { ImportId } from "../generated/ImportId";
+import { LocalDrafts } from "../pages/manuscript/localDrafts";
 import { Session } from "../pages/manuscript/session";
 import { type Link, ServiceClient } from "../transport/client";
-import { type Host, toFailure } from "../transport/host";
+import { ServiceFailure } from "../transport/frame";
+import {
+  type Dropped,
+  type Host,
+  type Picked,
+  toFailure,
+} from "../transport/host";
+import { randomId } from "../transport/id";
 import { Cache } from "./cache";
-import { errorNotice, type Notice, type Steps } from "./nextStep";
+import { recall, remember } from "./memory";
+import { errorText } from "./errorText";
+import { type Button, errorNotice, type Notice, type Steps } from "./nextStep";
 import { Operations } from "./operations";
 import { RECENT_BOOKS } from "./recentBooks";
-import { keyOf, type Route } from "./routes";
+import { BOOK_PAGES, type BookPage, keyOf, type Route } from "./routes";
 import { Store } from "./store";
 
 /** 要关窗口时，最多等保存多久。要比壳的 `close_grace` 短，页面才来得及答复。 */
 const CLOSE_WAIT_MS = 3000;
+/** 断开这么久还没接上，才弹出来说。平常一下就接上了，不去打扰。 */
+const OUTAGE_MS = 1500;
+/**
+ * 同时留着几本书的页面，连刚看过的那本在内；收起来的一共最多占多少内存，单位 MB，是估的。
+ * 定这两个数的依据见 `docs/0.9/trials/r2-long-manuscript.md`（FR-MS-037）。
+ */
+const KEPT_BOOKS = 3;
+const KEPT_MB = 60;
+
+const STAYING =
+  "窗口先不关了。眼前的字都会接着存，刚才说不要的也在内，不想要的可以撤销。";
+
+interface Leaving {
+  sessions: ReadonlySet<Session>;
+  cleared: boolean;
+  /** 说了以后编辑又改了稿件、又写了批注。 */
+  edited: boolean;
+  asked?: Notice;
+}
 
 /**
  * 整个窗口的状态，放在组件之外：连接、缓存、长操作、打开着的书，和现在在哪一页。
@@ -30,15 +60,40 @@ export class App {
   readonly visited = new Store<Route[]>([]);
   /** 和哪本书都没有关系的提示。书自己的在 `Session` 里，这一条盖在它上面。 */
   readonly notice = new Store<Notice | undefined>(undefined);
+  /** 后台服务断开了、停下了：出了什么事，哪些没保存，怎么办。只有这一处说（FR-MS-060）。 */
+  readonly outage = new Store<Notice | undefined>(undefined);
+  #outageSoon: ReturnType<typeof setTimeout> | undefined;
+  /** 留着的书，刚看过的在最后。 */
   readonly #sessions = new Map<BookId, Session>();
+  /** 换过服务进程，作废了，字存好就放掉的。先回到那本书的，已经整份核对过，就接着用。 */
+  #voided = new Set<Session>();
   /** 各页滚到了哪里。 */
   readonly #scroll = new Map<string, number>();
   #connected = false;
   #opening = false;
+  /** 拖进来的稿件，第几份。 */
+  #droppedIn = 0;
   #closing = false;
+  /**
+   * 编辑说了不要，窗口正要关：清掉了没有。没清掉，问他怎么办的那条提示是 `asked`；
+   * 它一收起来，不管是点了“先不关”、又改了稿件，还是给别的话盖掉，就是不关了。
+   */
+  #leaving: Leaving | undefined;
 
   constructor(host: Host) {
     this.host = host;
+    this.notice.subscribe((now) => {
+      const asked = this.#leaving?.asked;
+      if (!asked || now === asked) return;
+      this.#stay();
+      // 给别的话盖掉的，两句一起说。这时还正在通知各处，等通知完再换。
+      queueMicrotask(() => {
+        if (this.notice.value !== now) return;
+        this.notice.set(
+          now ? { ...now, text: `${STAYING}${now.text}` } : this.#staying,
+        );
+      });
+    });
     this.client = new ServiceClient(host, {
       onLink: (link) => this.#onLink(link),
       onChanged: (partition) => {
@@ -53,6 +108,14 @@ export class App {
       },
       onOperation: (operation) => this.operations.told(operation),
       onCloseAsked: () => void this.#close(),
+      onWritten: (op) => {
+        // 书删掉了，写到一半的批注也不要了，找回来时不再摆出来。
+        const removed =
+          op.name === "library.shelve_book" && op.params.shelf === "removed";
+        if (!removed) return;
+        void new LocalDrafts().dropAllHalf(op.params.book).catch(() => {});
+      },
+      onDropped: (dropped) => this.#takeDropped(dropped),
     });
     this.cache = new Cache(this.client);
     this.operations = new Operations(this.client);
@@ -67,18 +130,34 @@ export class App {
       this.visited.set([...this.visited.value, route]);
     }
     this.route.set(route);
+    if (!("book" in route)) return;
+    const { book, page } = route;
+    remember(book, { page });
+    const session = this.#sessions.get(book);
+    if (!session) return;
+    this.#voided.delete(session);
+    this.#sessions.delete(book);
+    this.#sessions.set(book, session);
+    this.makeRoom();
   }
 
   scrollOf(route: Route): number {
     return this.#scroll.get(keyOf(route)) ?? 0;
   }
 
-  /** 打开一本书的稿件。已经开着的就回到那里，不重新装。 */
-  open(book: BookSummary): void {
+  /**
+   * 打开一本书，回到上次的那个工作区（FR-LIB-004），没有记过就是稿件；`page` 是指定去哪里。
+   * 已经开着的不重新装。
+   */
+  open(book: BookSummary, page?: BookPage): void {
     if (!this.#sessions.has(book.id)) {
       this.#sessions.set(book.id, new Session(this, book));
     }
-    this.go({ page: "manuscript", book: book.id });
+    const last = recall(book.id).page;
+    const known = (Object.keys(BOOK_PAGES) as BookPage[]).find(
+      (one) => one === last,
+    );
+    this.go({ page: page ?? known ?? "manuscript", book: book.id });
   }
 
   session(book: BookId): Session | undefined {
@@ -100,12 +179,42 @@ export class App {
     if (!session) return true;
     if (session.unsaved) return false;
     if (this.current === session) this.go({ page: "library" });
-    this.visited.set(
-      this.visited.value.filter((one) => !("book" in one) || one.book !== book),
-    );
-    this.#sessions.delete(book);
-    session.destroy();
+    // 里面的东西换过了，再来时先看稿件。
+    remember(book, { page: undefined });
+    this.#drop(session);
     return true;
+  }
+
+  #drop(session: Session): void {
+    const { id } = session.book.value;
+    this.visited.set(
+      this.visited.value.filter((one) => !("book" in one) || one.book !== id),
+    );
+    this.#sessions.delete(id);
+    this.#voided.delete(session);
+    session.destroy();
+  }
+
+  /** 留得太多了。只有一本时总是留着：去书库转一圈再回来，不重新装。 */
+  get #crowded(): boolean {
+    const parked = [...this.#sessions.values()].slice(0, -1);
+    const weight = parked.reduce((sum, { weight }) => sum + weight, 0);
+    return parked.length >= KEPT_BOOKS || weight > KEPT_MB;
+  }
+
+  /**
+   * 从最久没用的放起，放到不挤为止。字没存上的、编辑手里还有事的先留着。
+   * 换书时叫；收起来的书装好了、存好了也叫，所以不用在这里等。
+   */
+  makeRoom(): void {
+    // 没接上时放掉了，就装不回来，断开期间也看不了。接上以后还会再来。
+    if (this.client.link.state !== "ready") return;
+    const mayGo = (session: Session) => !session.unsaved && !session.engaged;
+    for (const session of [...this.#voided].filter(mayGo)) this.#drop(session);
+    for (const session of [...this.#sessions.values()].slice(0, -1)) {
+      if (!this.#crowded) return;
+      if (mayGo(session)) this.#drop(session);
+    }
   }
 
   /** 把一次失败告诉编辑。`steps` 是各种下一步在调用的地方怎么做。 */
@@ -129,19 +238,56 @@ export class App {
   #onLink(link: Link): void {
     this.link.set(link);
     if (link.state === "ready") {
-      this.notice.set(undefined);
+      if (!this.#leaving) this.notice.set(undefined);
       if (this.#connected) {
         this.cache.restarted();
         this.operations.restarted();
+        // 收起来的页都作废，下次打开照新的数据装（FR-MS-036）。
+        this.#voided = new Set(this.#sessions.values());
+        if (this.current) this.#voided.delete(this.current);
+        this.makeRoom();
       }
       void this.operations.sync(!this.#connected);
       this.#connected = true;
       if (!this.route.value) void this.#openLast();
     }
-    if (link.state === "stopped" && this.#sessions.size === 0) {
-      this.notice.set(errorNotice(link.error, {}));
-    }
     for (const session of this.#sessions.values()) session.onLink(link);
+    clearTimeout(this.#outageSoon);
+    if (link.state === "interrupted") {
+      this.#outageSoon = setTimeout(() => this.#tellOutage(), OUTAGE_MS);
+    } else if (link.state === "stopped") this.#tellOutage();
+    else this.outage.set(undefined);
+  }
+
+  #tellOutage(): void {
+    const link = this.link.value;
+    const stopped = link.state === "stopped" && errorText(link.error);
+    const { what, action } = stopped || {
+      what: "后台服务断开了，正在自己重新接上。",
+      action: "一般等一会儿就好，不放心就先另存。",
+    };
+    const left = this.#left;
+    const { current } = this;
+    const saving = left.length > 0 || !current?.editor ? left : [current];
+    this.outage.set({
+      text: `${what}稿件照样能看、能改，窗口也能关。${tellOf(left)}${action}`,
+      buttons: saving.map((session) => [
+        saving.length > 1
+          ? `把《${session.book.value.info.title}》的文字另存成文件`
+          : "把文字另存成文件",
+        () => session.saveCopy(),
+      ]),
+    });
+  }
+
+  /** 没保存的有了变化。正说着断开的事，就跟着改。 */
+  tellLeft(): void {
+    if (this.outage.value) this.#tellOutage();
+  }
+
+  /** 还有字没保存的那几本。 */
+  get #left(): Session[] {
+    return [...this.#sessions.values()].filter(({ unsaved }) => unsaved);
   }
 
   /** 接着上次的书做：最近处理过的那一本。一本也没有，就到书库。 */
@@ -170,22 +316,256 @@ export class App {
     }
   }
 
+  /** 编辑拖了东西进窗口（FR-LIB-008）。不能收的只说一句，手里的事不动。 */
+  #takeDropped(dropped: Dropped): void {
+    if ("error" in dropped) return this.fail(new ServiceFailure(dropped.error));
+    const close = (): void => this.notice.set(undefined);
+    if ("refused" in dropped) {
+      const why = {
+        several: "一次只能拖一个稿件文件进来，这几个都没有读。",
+        not_word: "只能拖 Word 文件（.docx 或旧版 .doc）进来，这个没有读。",
+      }[dropped.refused];
+      const text = `${why}原文件没有动。`;
+      this.notice.set({ text, buttons: [["知道了", close]] });
+      return;
+    }
+    const { importing } = this.operations;
+    if (importing.length === 0) return void this.#import(dropped.file);
+    this.notice.set({
+      text: "上一份稿件还没有导完，新拖进来的先没有读。",
+      buttons: [
+        [
+          "不要那一份，读新拖的",
+          () => {
+            for (const { operation } of importing) {
+              if (operation.status.state !== "ended") {
+                this.operations.cancel(operation.id);
+              }
+              this.operations.dismiss(operation.id);
+            }
+            return this.#import(dropped.file);
+          },
+        ],
+        ["先导完那一份", close],
+      ],
+    });
+  }
+
+  /** 到导入页，从头来，读好了由那一页摆出预览。 */
+  async #import({ token }: Picked): Promise<void> {
+    this.notice.set(undefined);
+    const turn = (this.#droppedIn += 1);
+    this.visited.set(
+      this.visited.value.filter(({ page }) => page !== "import"),
+    );
+    this.go({ page: "import", turn });
+    this.#scroll.delete("import");
+    const id = randomId<ImportId>();
+    try {
+      const params = { import: id, file: token };
+      const value = await this.client.act({ name: "import.open", params });
+      if (turn === this.#droppedIn) {
+        this.operations.hand({ name: "import.open", value });
+        return;
+      }
+      // 没读完编辑就换了一份，晚到的不要了，也不留在服务里。
+      await this.client.act({ name: "import.close", params: { import: id } });
+    } catch (caught) {
+      if (turn === this.#droppedIn) this.fail(caught);
+    }
+  }
+
   /** 编辑点了关闭：先把没交的交出去，存好了再关；存不了就留着窗口，让编辑定。 */
   async #close(): Promise<void> {
     if (this.#closing) return;
     this.#closing = true;
     try {
       const sessions = [...this.#sessions.values()];
+      for (const session of sessions) session.remember();
       await Promise.all(
         sessions.map((session) => session.settle(CLOSE_WAIT_MS)),
       );
-      const left = sessions.find((session) => session.unsaved);
-      await this.host.answerClose(!left);
-      if (!left) return;
-      this.open(left.book.value);
-      left.askBeforeClosing();
+      // 说了不要、正在清的，清完自己会关；没清掉的正问着他。都不另问一遍，也不能没清完就关。
+      const leaving = this.#leaving;
+      if (leaving) return await this.host.answerClose(leaving.cleared);
+      const left = this.#left;
+      const half = sessions.filter(
+        ({ halfWritten: { written } }) => written.length > 0,
+      );
+      const leaves = left.length === 0 && half.length === 0;
+      await this.host.answerClose(leaves);
+      if (left.length > 0) this.#askBeforeClosing(left, half);
+      else if (!leaves) this.#askAboutCards(half);
     } finally {
       this.#closing = false;
     }
   }
+
+  /** 稿件都存好了，只剩写到一半的批注。本机记下了的，关了下次还在。 */
+  #askAboutCards(half: Session[]): void {
+    const { current } = this;
+    const at = current && half.includes(current) ? current : half[0]!;
+    const stored = half.every(({ halfWritten }) => halfWritten.stored);
+    const keep: Button = [
+      "先关，下次接着写",
+      () => this.host.answerClose(true),
+    ];
+    this.notice.set({
+      text: `${tellOfCards(half)}窗口先没有关。${
+        stored
+          ? "这台电脑上记着，关了下次打开还在原处。"
+          : "这台电脑上没有记下来，关了这些字就没了。"
+      }`,
+      buttons: [
+        [
+          "回去接着写",
+          () => {
+            this.notice.set(undefined);
+            this.open(at.book.value, "manuscript");
+            at.resumeWriting();
+          },
+        ],
+        ...(stored ? [keep] : []),
+        ["不要这些字，直接关", () => this.#clearAndClose([], half)],
+      ],
+    });
+  }
+
+  /**
+   * 编辑说了不要：等本机真清掉了才关，不然下次又会摆出来。清不掉就说清楚，由他定。
+   * 手里的到窗口没了才算丢。
+   */
+  async #clearAndClose(left: Session[], half: Session[]): Promise<void> {
+    this.#leaving = undefined;
+    this.notice.set({
+      text: "正在清掉这台电脑上记着的那一份，清完就关…",
+      buttons: [],
+    });
+    const clearing = Promise.all([
+      ...left.map((session) => session.leave()),
+      ...half.map((session) => session.leaveHalfWritten()),
+    ]);
+    // 上面先交了手头的，那不是又改的，所以到这里才记。
+    const sessions = new Set([...left, ...half]);
+    const leaving: Leaving = { sessions, cleared: false, edited: false };
+    this.#leaving = leaving;
+    const cleared = await clearing;
+    if (cleared.every((one) => one)) {
+      leaving.cleared = true;
+      await this.host.answerClose(true);
+      return;
+    }
+    if (leaving.edited) return this.#goOn();
+    leaving.asked = {
+      text: "你说不要的那些字，这台电脑上记着的那一份还没有清掉，窗口先没有关。现在就关的话，下次打开可能还会看到它们，到时再丢掉就行。",
+      buttons: [
+        ["再清一次", () => this.#clearAndClose(left, half)],
+        ["就这样关", () => this.host.answerClose(true)],
+        [
+          "先不关",
+          () => {
+            this.#stay();
+            this.notice.set(undefined);
+          },
+        ],
+      ],
+    };
+    this.notice.set(leaving.asked);
+  }
+
+  /**
+   * 编辑又改了稿件、又写了批注。正问着怎么办的，就是不关了：不去分哪几个字是后来打的，都接着存。
+   * 正在清的等有了结果：清掉了照样关，后打的本机记着。
+   */
+  edited(): void {
+    if (!this.#leaving) return;
+    this.#leaving.edited = true;
+    if (this.#leaving.asked) this.#goOn();
+  }
+
+  #goOn(): void {
+    this.#stay();
+    this.notice.set(this.#staying);
+  }
+
+  get #staying(): Notice {
+    const close = (): void => this.notice.set(undefined);
+    return { text: STAYING, buttons: [["知道了", close]] };
+  }
+
+  /** 说了不要，窗口却不关了：当什么都没有丢，接着存。 */
+  #stay(): void {
+    const { sessions } = this.#leaving!;
+    this.#leaving = undefined;
+    for (const session of sessions) session.stay();
+  }
+
+  /** 几本书的一次说全。另存了的、不要了的，都不用先存进服务，窗口总能关。 */
+  #askBeforeClosing(left: Session[], half: Session[]): void {
+    const { current } = this;
+    const at = current && left.includes(current) ? current : left[0]!;
+    this.open(at.book.value, "manuscript");
+    /** 一本一本来，有一本取消了就停下。 */
+    const saveAll = async (): Promise<boolean> => {
+      for (const session of left) {
+        if (!(await session.saveCopy())) return false;
+      }
+      return true;
+    };
+    const cards =
+      half.length > 0
+        ? `${tellOfCards(half)}另存的文件里没有它们，${
+            half.every(({ halfWritten }) => halfWritten.stored)
+              ? "这台电脑上记着，另存后关闭的，下次打开还在；不保存直接关，就一起不要了。"
+              : "这台电脑上没有记下来，关了就没了。"
+          }`
+        : "";
+    this.notice.set({
+      text: `还有文字没有保存，窗口先没有关。${tellOf(left)}${cards}`,
+      buttons: [
+        [
+          "另存后关闭",
+          async () => {
+            // 本机记着的那份不删：编辑没有说不要，下次打开接着存进去。
+            if (await saveAll()) await this.host.answerClose(true);
+          },
+        ],
+        ["把文字另存成文件", saveAll],
+        ["不保存，直接关", () => this.#clearAndClose(left, half)],
+        ["先不关", () => this.notice.set(undefined)],
+      ],
+    });
+  }
+}
+
+/** 每本书有哪些没保存，本机记下没有。 */
+function tellOf(sessions: readonly Session[]): string {
+  const books = sessions.flatMap(({ left, book }) => {
+    if (!left) return [];
+    const { count, begins, stored } = left;
+    const which = begins.map((one) => `“${one}”`).join("、");
+    const more = count > begins.length ? "等" : "";
+    const safe = stored
+      ? "这台电脑上记着，接上以后自己存进去，只存一次。"
+      : "这台电脑上也没有记下来，关了窗口就没了，请现在就另存。";
+    const { title } = book.value.info;
+    // 撤销、处理批注这一类点了还没轮到的，本机不记。
+    if (count === 0) {
+      return `《${title}》刚才点的一步还没有做完，关了窗口就不做了。`;
+    }
+    return `《${title}》有 ${count} 段还没保存${which && `：${which}${more}`}。${safe}`;
+  });
+  return books.join("") || "没有还没保存的字。";
+}
+
+/** 每本书有几条批注写到一半，写了些什么。 */
+function tellOfCards(sessions: readonly Session[]): string {
+  return sessions
+    .map(({ halfWritten: { written: all }, book }) => {
+      const begins = all.slice(0, 3).map((one) => `“${one}”`);
+      const more = all.length > begins.length ? "等" : "";
+      const { title } = book.value.info;
+      return `《${title}》的批注里有 ${all.length} 处写到一半：${begins.join("、")}${more}。`;
+    })
+    .join("");
 }

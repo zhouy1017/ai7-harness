@@ -1,4 +1,4 @@
-//! 窗口、四个命令和关闭。
+//! 窗口、命令、拖进来的文件和关闭。
 
 use std::{
     env,
@@ -10,21 +10,26 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ai7_protocol::error::{ErrorKind, FrameMalformed, ServiceError, StorageFailed};
+use ai7_protocol::{
+    error::{ErrorKind, FrameMalformed, NotFound, ServiceError, StorageFailed},
+    message::{FileAccess, FileGrant},
+};
+use serde_json::{Value, json};
 use tauri::{
-    AppHandle, Builder, Context, Manager, RunEvent, Runtime, State, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Builder, Context, DragDropEvent, Manager, RunEvent, Runtime, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
     async_runtime::{block_on, spawn},
     generate_context, generate_handler,
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
 };
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tokio::sync::oneshot;
 
 use crate::{
     browser,
     close::{CloseGate, OnClose},
     copy::write_copy,
+    files::{self, Choose, Kind},
     limits::Limits,
     place::{Place, SERVICE},
     shell::{Launch, Shell},
@@ -36,6 +41,8 @@ pub struct Host {
     shell: Shell,
     limits: Limits,
     closing: Mutex<Closing>,
+    /// 有文件拖进来时，从这里告诉页面。
+    drops: Mutex<Option<Channel<Value>>>,
 }
 
 #[derive(Default)]
@@ -45,13 +52,48 @@ struct Closing {
     page: Option<Channel<()>>,
 }
 
+impl Closing {
+    fn page_came_up(&mut self, page: Channel<()>) {
+        self.gate.page_came_up();
+        self.page = Some(page);
+    }
+}
+
 impl Host {
     pub fn new(launch: Launch, limits: Limits) -> Self {
         Self {
             shell: Shell::new(launch, limits.clone()),
             limits,
             closing: Default::default(),
+            drops: Default::default(),
         }
+    }
+
+    /// 请编辑选，选了就告诉服务，取消了就没有。
+    async fn choose<R: Runtime>(
+        &self,
+        how: Choose,
+        dialog: FileDialogBuilder<R>,
+    ) -> Result<Option<FileGrant>, ServiceError> {
+        let path = answer(|chosen| match how {
+            Choose::Open => dialog.pick_file(chosen),
+            Choose::Save => dialog.save_file(chosen),
+        })
+        .await;
+        path.map(|path| self.shell.grant(&local(path)?, how.access()))
+            .transpose()
+    }
+
+    /// 拖进来的怎么告诉页面，写法和 `web/src/transport/host.ts` 的 `Dropped` 一样。
+    fn dropped(&self, paths: &[PathBuf]) -> Option<Value> {
+        let dropped = files::dropped(paths)?;
+        Some(
+            match dropped.map(|path| self.shell.grant(path, FileAccess::Read)) {
+                Ok(Ok(grant)) => json!({ "file": grant }),
+                Ok(Err(error)) => json!({ "error": error }),
+                Err(refused) => json!({ "refused": refused.name() }),
+            },
+        )
     }
 
     pub async fn close(&self) {
@@ -59,14 +101,17 @@ impl Host {
     }
 }
 
-/// 接上服务。`frames` 收服务的帧，空的一帧表示断了；`close_asked` 在编辑点了关闭时收到一次。
+/// 接上服务。`frames` 收服务的帧，空的一帧表示断了；`close_asked` 在编辑点了关闭时收到一次，
+/// `dropped` 在编辑拖了文件进来时收到：`file`、`refused` 或 `error`。
 #[tauri::command]
 async fn connect(
     host: State<'_, Host>,
     frames: Channel<InvokeResponseBody>,
     close_asked: Channel<()>,
+    dropped: Channel<Value>,
 ) -> Result<(), ServiceError> {
-    host.closing.lock().unwrap().page = Some(close_asked);
+    host.closing.lock().unwrap().page_came_up(close_asked);
+    *host.drops.lock().unwrap() = Some(dropped);
     let to_page = move |frame| {
         // 页面没了就没有人要了。
         let _ = frames.send(InvokeResponseBody::Raw(frame));
@@ -92,17 +137,10 @@ async fn save_copy<R: Runtime>(
     name: String,
     text: String,
 ) -> Result<bool, ServiceError> {
-    let (chosen, choice) = oneshot::channel();
-    window
-        .dialog()
-        .file()
-        .set_parent(&window)
+    let dialog = ask(&window)
         .set_file_name(name)
-        .add_filter("文字文件", &["txt"])
-        .save_file(|path| {
-            let _ = chosen.send(path);
-        });
-    let Some(path) = choice.await.ok().flatten() else {
+        .add_filter("文字文件", &["txt"]);
+    let Some(path) = answer(|chosen| dialog.save_file(chosen)).await else {
         return Ok(false);
     };
     path.into_path()
@@ -113,6 +151,65 @@ async fn save_copy<R: Runtime>(
             detail: kind.map(|kind| format!("{kind:?}")),
             ..ErrorKind::StorageFailed(StorageFailed::NothingWritten).into()
         })
+}
+
+/// 让编辑选一个要读的文件。取消了就没有。
+#[tauri::command]
+async fn pick_file<R: Runtime>(
+    host: State<'_, Host>,
+    window: WebviewWindow<R>,
+    kind: String,
+) -> Result<Option<FileGrant>, ServiceError> {
+    let kind = Kind::named(&kind)?;
+    let dialog = ask(&window).add_filter(kind.title(), kind.extensions());
+    host.choose(Choose::Open, dialog).await
+}
+
+/// 让编辑选个地方，由服务去写。`name` 是建议的文件名。取消了就没有。
+#[tauri::command]
+async fn pick_save<R: Runtime>(
+    host: State<'_, Host>,
+    window: WebviewWindow<R>,
+    kind: String,
+    name: String,
+) -> Result<Option<FileGrant>, ServiceError> {
+    let kind = Kind::named(&kind)?;
+    // 导出的稿件只写新格式。
+    let dialog = ask(&window)
+        .set_file_name(name)
+        .add_filter(kind.title(), &kind.extensions()[..1]);
+    host.choose(Choose::Save, dialog).await
+}
+
+/// 让编辑选一个文件夹。取消了就没有。
+#[tauri::command]
+async fn pick_folder<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<Option<PathBuf>, ServiceError> {
+    let dialog = ask(&window);
+    let path = answer(|chosen| dialog.pick_folder(chosen)).await;
+    path.map(local).transpose()
+}
+
+/// 系统的文件对话框，挡在窗口前面。
+fn ask<R: Runtime>(window: &WebviewWindow<R>) -> FileDialogBuilder<R> {
+    window.dialog().file().set_parent(window)
+}
+
+type Chosen = Box<dyn FnOnce(Option<FilePath>) + Send>;
+
+/// 等编辑选好。
+async fn answer(open: impl FnOnce(Chosen)) -> Option<FilePath> {
+    let (chosen, choice) = oneshot::channel();
+    open(Box::new(|path| {
+        let _ = chosen.send(path);
+    }));
+    choice.await.ok().flatten()
+}
+
+fn local(path: FilePath) -> Result<PathBuf, ServiceError> {
+    path.into_path()
+        .map_err(|_| ErrorKind::NotFound(NotFound::File).into())
 }
 
 /// 页面答复关闭：可以关了，还是先留着。
@@ -128,20 +225,37 @@ fn answer_close<R: Runtime>(host: State<'_, Host>, window: WebviewWindow<R>, clo
 pub fn assemble<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(generate_handler![connect, send, save_copy, answer_close])
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .invoke_handler(generate_handler![
+            connect,
+            send,
+            save_copy,
+            pick_file,
+            pick_save,
+            pick_folder,
+            answer_close,
+        ])
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let host = window.state::<Host>();
                 let mut closing = host.closing.lock().unwrap();
-                let up = closing.page.is_some();
                 let grace = host.limits.close_grace;
-                if closing.gate.click(Instant::now(), up, grace) == OnClose::AskPage
+                if closing.gate.click(Instant::now(), grace) == OnClose::AskPage
                     && let Some(page) = &closing.page
                 {
                     api.prevent_close();
                     let _ = page.send(());
                 }
             }
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                let host = window.state::<Host>();
+                // 页面还没接上就不管。
+                if let Some(page) = &*host.drops.lock().unwrap()
+                    && let Some(told) = host.dropped(paths)
+                {
+                    let _ = page.send(told);
+                }
+            }
+            _ => {}
         })
 }
 
@@ -328,6 +442,28 @@ fn open_window<R: Runtime>(app: &AppHandle<R>, place: &Place) -> tauri::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_is_told_what_was_dropped_or_why_not() {
+        let dir = ai7_tests::new_data_dir();
+        let launch = Launch {
+            program: dir.join("没有这个程序"),
+            args: vec![],
+            log: dir.join("log.txt"),
+        };
+        let host = Host::new(launch, Limits::default());
+        let file = dir.join("稿件.docx");
+        fs::write(&file, "").unwrap();
+        // 服务没有接上：说没有接上，不给一个用不了的令牌。
+        let told = host.dropped(std::slice::from_ref(&file)).unwrap();
+        assert_eq!(told["error"]["code"], "SERVICE_INTERRUPTED");
+        let told = host.dropped(&[file.clone(), file]).unwrap();
+        assert_eq!(told, json!({ "refused": "several" }));
+        let told = host.dropped(std::slice::from_ref(&dir)).unwrap();
+        assert_eq!(told, json!({ "refused": "not_word" }));
+        assert_eq!(host.dropped(&[]), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_small_screen_still_shows_the_whole_window() {

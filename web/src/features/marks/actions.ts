@@ -4,6 +4,7 @@ import type { Mark } from "../../generated/Mark";
 import type { MarkState } from "../../generated/MarkState";
 import { randomId } from "../../transport/id";
 import type { Model } from "./model";
+import { hasText } from "./places";
 
 /** 这一条在表格里：稿件里的表格只能看，不能改。 */
 export const inTable = (model: Model, mark: Mark): boolean =>
@@ -47,7 +48,7 @@ export async function decide(
   model: Model,
   mark: Mark,
   state: MarkState,
-  { reason = "", applied = null as string | null } = {},
+  { applied = null as string | null, id = "" } = {},
 ): Promise<boolean> {
   // 整组里有看不到的，或者有已经单独处理过的，不能闷着写进去：先全列出来。
   if (state === "accepted" && mark.bundle) {
@@ -68,19 +69,25 @@ export async function decide(
         decision: randomId(),
         mark: mark.id,
         state,
-        reason: reason.trim() || null,
+        reason: null,
         applied,
       },
     ],
-    state === "accepted" ? group : [],
+    group,
+    { id },
   );
   if (done) move?.();
   return done;
 }
 
 export async function remove(model: Model, mark: Mark): Promise<void> {
-  const move = onward(model, grouped(model, mark));
-  if (await model.change(() => [{ kind: "remove", mark: mark.id }])) move();
+  const group = grouped(model, mark);
+  const move = onward(model, group);
+  const done = await model.change(
+    () => [{ kind: "remove", mark: mark.id }],
+    group,
+  );
+  if (done) move();
 }
 
 /** 快捷键 A：接受、已处理、办完了。没有可做的就什么也不做。 */
@@ -100,17 +107,18 @@ export function no(model: Model, mark: Mark): void {
   } else void remove(model, mark);
 }
 
-/** 重新定位到稿件里现在选中的地方。 */
+/** 重新定位到点下去时选中的地方。 */
 export async function relocate(model: Model, mark: Mark): Promise<void> {
-  await model.change(() => {
-    const [part, more] = model.text?.selection() ?? [];
-    const empty = part && part.position.start === part.position.end;
-    if (!part || more || (empty && mark.quote !== "")) {
-      model.session.say(
-        "先在稿件里选中这一条现在该指的那几个字，要在一段里面。",
-      );
-      return undefined;
-    }
-    return [{ kind: "place", mark: mark.id, position: part.position }];
-  });
+  const places = model.picked();
+  const [place, more] = places;
+  if (!place || more || (!hasText(place) && mark.quote !== "")) {
+    return model.session.say(
+      "先在稿件里选中这一条现在该指的那几个字，要在一段里面。",
+    );
+  }
+  await model.change(
+    ([now]) => [{ kind: "place", mark: mark.id, position: now!.position }],
+    [mark],
+    { places },
+  );
 }

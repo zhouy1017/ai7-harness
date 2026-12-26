@@ -51,6 +51,11 @@
   }
 }
 
+/* 自成一层，浏览器才不用为别的截里的一个字，把这里的段落也看一遍。不用 `contain`：那样段距会变。 */
+.ai7-stretch {
+  position: relative;
+}
+
 .ai7-editor p {
   /* 上边有标题栏和工具栏盖着，键盘走到的行不能停在它们下面。 */
   scroll-margin: 100px 0 40px;

@@ -100,13 +100,15 @@ export function linesOf(
   const { from, to, slice } = step;
   const text = plainText(slice);
   if (text !== undefined) return { from, to, lines: [text] };
-  if (slice.openStart !== 1 || slice.openEnd !== 1) return undefined;
-  const lines: string[] = [];
-  slice.content.forEach((node) => {
-    if (node.isTextblock) lines.push(node.textContent);
-  });
-  if (lines.length !== slice.content.childCount) return undefined;
-  return { from, to, lines };
+  // 头尾两段都要是敞开的：在同一截里是一层，跨了两截的，外面还有一层。
+  const stretches = slice.content.firstChild?.type.name === "stretch";
+  const depth = stretches ? 2 : 1;
+  if (slice.openStart !== depth || slice.openEnd !== depth) return undefined;
+  const all = stretches
+    ? slice.content.content.flatMap(({ children }) => children)
+    : slice.content.content;
+  if (!all.every(({ isTextblock }) => isTextblock)) return undefined;
+  return { from, to, lines: all.map(({ textContent }) => textContent) };
 }
 
 /**

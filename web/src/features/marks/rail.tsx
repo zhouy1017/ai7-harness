@@ -1,16 +1,29 @@
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Mark } from "../../generated/Mark";
+import type { MarkId } from "../../generated/MarkId";
 import type { MarkKind } from "../../generated/MarkKind";
 import type { MarkOrigin } from "../../generated/MarkOrigin";
 import type { MarkState } from "../../generated/MarkState";
+import { beginning } from "../../pages/manuscript/document";
+import type { HalfPlace } from "../../pages/manuscript/localDrafts";
 import type { Session } from "../../pages/manuscript/session";
+import { withCommand } from "../../shell/keys";
 import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import { no, yes } from "./actions";
 import { Batch, Group, type Verb } from "./batch";
-import { Card, KINDS, STATES } from "./card";
-import { type Model, MORE, modelOf, type Scope } from "./model";
+import { Card, goOn, KINDS, STATES } from "./card";
+import {
+  type Adding,
+  AGAIN,
+  CHANGED,
+  type Model,
+  MORE,
+  modelOf,
+  type Scope,
+} from "./model";
+import { hasText } from "./places";
 import { topParagraph } from "./plugin";
 
 const ORIGINS = { editor: "编辑", model: "模型", author: "作者" } as const;
@@ -74,7 +87,8 @@ export function Rail({ session }: { session: Session }) {
     if (target.matches("input, textarea, select")) return;
     const key = event.key.toLowerCase();
     if (event.ctrlKey || event.metaKey) {
-      if (key !== "z" && key !== "y") return;
+      // 别的平台的修饰键不算，也不能当成单按的“接受”“拒绝”。
+      if (!withCommand(event) || (key !== "z" && key !== "y")) return;
       event.preventDefault();
       const redo = key === "y" || event.shiftKey;
       void session.history(redo ? "redo" : "undo");
@@ -157,6 +171,7 @@ export function Rail({ session }: { session: Session }) {
         </div>
       )}
       <Add model={model} />
+      <Strays model={model} />
       {state.review && <Group model={model} review={state.review} />}
       {scope === "all" &&
         (batching ? (
@@ -290,38 +305,73 @@ const ADDS = {
   highlight: ["高亮", ""],
 } as const;
 
-/** 给选中的文字加一条。点按钮不抢走稿件里的选区。 */
+/** 这几处加不了这一种，为什么。 */
+function refusal(
+  kind: MarkKind,
+  places: readonly HalfPlace[] | undefined,
+): string | undefined {
+  if (!places) return CHANGED;
+  const suggests = kind === "suggestion";
+  const [first] = places;
+  if (!first || (!suggests && !places.some(hasText))) {
+    return "先在稿件里选中要加的文字。";
+  }
+  if (suggests && places.length > 1) return "建议只能写在一段里面。";
+  if (suggests && first.cell) return "表格里的字在这里不能改，可以加批注。";
+  return undefined;
+}
+
+/** 告诉编辑会加在哪里。 */
+function whereOf(model: Model, { kind, places }: Adding): string {
+  const now = model.placesNow(places);
+  if (!now) return "原来选的那一处，文字变过了。请在稿件里重新选一下。";
+  const [first] = now;
+  const { paragraph, start } = first!.position;
+  const place = `第 ${model.session.editor?.nthOf(paragraph)} 段`;
+  if (now.some(hasText)) {
+    return `加在${place}“${beginning(now.map(({ text }) => text).join(""))}”`;
+  }
+  if (kind !== "suggestion") return "先在稿件里选中要加的文字。";
+  const before = first!.whole.slice(0, start);
+  return before
+    ? `加在${place}“${before.length > 8 ? "…" : ""}${before.slice(-8)}”后面`
+    : `加在${place}开头`;
+}
+
+/** 给选中的文字加一条。点按钮不抢走稿件里的选区。写到一半的记在模型里，拆了再装回来还在。 */
 function Add({ model }: { model: Model }) {
-  const [kind, setKind] = useState<MarkKind>();
-  const [value, setValue] = useState("");
-  const add = async (what: MarkKind, written: string) => {
-    const done = await model.add(() => {
-      const parts = model.text?.selection() ?? [];
-      const suggests = what === "suggestion";
-      const [first] = parts;
-      const nothing =
-        !first || (!suggests && first.position.start === first.position.end);
-      if (nothing) return refuse("先在稿件里选中要加的文字。");
-      if (suggests && parts.length > 1) return refuse("建议只能写在一段里面。");
-      if (suggests && first.cell) {
-        return refuse("表格里的字在这里不能改，可以加批注。");
-      }
-      return parts.map(({ position }) => ({
-        id: randomId(),
-        kind: what,
-        position,
-        replacement: suggests ? written : null,
-        body: suggests || what === "highlight" ? null : written,
-      }));
-    });
-    if (done) {
-      setKind(undefined);
-      setValue("");
+  const adding = useStore(model.adding);
+  const { resuming } = useStore(model.state);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (resuming !== null || !input.current) return;
+    model.set({ resuming: undefined });
+    goOn(input.current);
+  }, [resuming]);
+  /** 点下去时就定了加在哪里，等的时候编辑又选了别处，不跟着走。 */
+  const add = async (kind: MarkKind, places: readonly HalfPlace[]) => {
+    const now = model.placesNow(places);
+    const why = refusal(kind, now);
+    if (why) return model.session.say(why);
+    const suggests = kind === "suggestion";
+    const handed = kind === "highlight" ? undefined : model.handNew();
+    if (kind !== "highlight" && !handed) {
+      return model.tellBusy(AGAIN);
     }
-  };
-  const refuse = (why: string): undefined => {
-    model.session.say(why);
-    return undefined;
+    const text = handed?.value ?? null;
+    const done = await model.add(
+      now!,
+      (all) =>
+        all.map(({ position }, nth) => ({
+          id: (nth === 0 && handed?.id) || randomId(),
+          kind,
+          position,
+          replacement: suggests ? text : null,
+          body: suggests ? null : text,
+        })),
+      handed?.id,
+    );
+    if (handed) model.heardNew(handed, done);
   };
   return (
     <div class="ai7-marks-add">
@@ -331,35 +381,90 @@ function Add({ model }: { model: Model }) {
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
-            if (one === "highlight") return void add(one, "");
-            setKind(one);
-            setValue("");
+            if (one === "highlight") return void add(one, model.picked());
+            model.write({ kind: one, value: adding?.value ?? "" });
           }}
         >
           {ADDS[one][0]}
         </button>
       ))}
-      {kind && (
+      {adding && (
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            void add(kind, value);
+            void add(adding.kind, adding.places);
           }}
         >
           <input
-            aria-label={ADDS[kind][1]}
-            value={value}
-            onInput={(event) => setValue(event.currentTarget.value)}
+            ref={input}
+            aria-label={ADDS[adding.kind][1]}
+            value={adding.value}
+            onInput={(event) =>
+              model.write({
+                kind: adding.kind,
+                value: event.currentTarget.value,
+              })
+            }
           />
           <button type="submit" class="primary">
             记下
           </button>
-          <button type="button" onClick={() => setKind(undefined)}>
+          <button type="button" onClick={() => model.write(undefined)}>
             取消
           </button>
+          <p>{whereOf(model, adding)}</p>
         </form>
       )}
     </div>
+  );
+}
+
+/** 写了字、卡片却已经不在了的：全文摆出来，让编辑拿走或者丢掉。 */
+function Strays({ model }: { model: Model }) {
+  const { resuming } = model.state.value;
+  const [copied, setCopied] = useState<MarkId>();
+  const section = useRef<HTMLElement>(null);
+  const { strays } = model;
+  const wanted = strays.some(({ mark }) => mark === resuming);
+  useEffect(() => {
+    if (!wanted) return;
+    model.set({ resuming: undefined });
+    section.current!.querySelector("button")!.focus();
+  }, [wanted]);
+  if (strays.length === 0) return null;
+  return (
+    <section class="ai7-batch" aria-label="没处放的字" ref={section}>
+      <p>
+        下面的字写了还没交上去，原来的卡片现在找不到了，多半是办完了，或者删掉了。要用就复制下来，不要就丢掉。
+      </p>
+      {strays.map(({ mark, value }) => (
+        <Fragment key={mark}>
+          <p class="ai7-stray" id={`ai7-stray-${mark}`}>
+            {value}
+          </p>
+          <p class="ai7-card-actions">
+            <button
+              type="button"
+              onClick={() => {
+                const text = document.getElementById(`ai7-stray-${mark}`)!;
+                getSelection()!.selectAllChildren(text);
+                if (document.execCommand("copy")) setCopied(mark);
+                else {
+                  model.session.say(
+                    "没有复制成。字已经选中，请按复制的快捷键。",
+                  );
+                }
+              }}
+            >
+              {copied === mark ? "已复制" : "复制"}
+            </button>
+            <button type="button" onClick={() => model.drop(mark)}>
+              丢掉
+            </button>
+          </p>
+        </Fragment>
+      ))}
+    </section>
   );
 }
 

@@ -103,11 +103,16 @@ class Service extends FakeService {
     });
     this.on("marks.page", ({ which, after }) => {
       if (which.by === "matching" && this.matchingBroken) broken();
-      // 按段取的走索引，花的时间只看这几段有几条。
+      // 按段取的走索引，花的时间只看这几段有几条。整段删掉的，跟着前面那一段一起答，只答还没办的。
       const index = which.by === "paragraphs" ? this.#index() : undefined;
       const among =
         which.by === "paragraphs"
-          ? which.paragraphs.flatMap((id) => index!.get(id) ?? [])
+          ? which.paragraphs.flatMap((id) => [
+              ...(index!.get(id) ?? []),
+              ...(index!.get(`gone-${this.#order.get(id)}`) ?? []).filter(
+                ({ state }) => state === "open",
+              ),
+            ])
           : this.marks;
       const found = among.filter((one) => {
         switch (which.by) {
@@ -132,7 +137,7 @@ class Service extends FakeService {
       const skip = Number(after ?? 0);
       const next = skip + 50 < found.length ? `${skip + 50}` : null;
       return {
-        items: structuredClone(found.slice(skip, skip + 50)),
+        items: found.slice(skip, skip + 50).map((one) => this.#shown(one)),
         unreadable: [],
         next: next as never,
       };
@@ -220,6 +225,16 @@ class Service extends FakeService {
       (frame) => onFrame(this.#stamped(frame)),
       onCloseAsked,
     );
+  }
+
+  /** 读出去的样子：整段删掉的，报在前面那一段的末尾。 */
+  #shown(one: Held): Mark {
+    const { position } = one;
+    if (!position.paragraph.startsWith("gone-")) return structuredClone(one);
+    const nth = Math.floor(this.#order.get(position.paragraph)!);
+    const { id, text } = this.paragraphs[nth]!;
+    const at = { paragraph: id, start: text.length, end: text.length };
+    return structuredClone({ ...one, position: at });
   }
 
   #indexed: { of: Held[]; size: number; by: Map<string, Held[]> } | undefined;
