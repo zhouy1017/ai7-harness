@@ -41,7 +41,7 @@ class Service extends FakeService {
   readonly kept: Kept;
   /** 每一版的字，答“改了哪几段”用。 */
   readonly #seen = new Map<string, string[]>();
-  /** 收过的写，按先后；同一个写号再来的也记。 */
+  /** 收下的写，按先后。 */
   readonly commits: { id: WriteId; book: string; changes: EditChange[] }[] = [];
   readonly saved: { name: string; text: string }[] = [];
   /** 另存时编辑选了取消。 */

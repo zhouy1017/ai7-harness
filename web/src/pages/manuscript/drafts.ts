@@ -72,6 +72,8 @@ export class Drafts {
   #busy = false;
   /** 服务接上过几次。交的途中断开又接上了，就接着交。 */
   #resumed = 0;
+  /** 先不交：断开了，或者接上了还没核对过。收下的照样排着、记在本机。 */
+  #paused = false;
   /** 编辑器手里还没交出来的，先在本机记着。交出来时用同一个写号，正好盖掉。 */
   #sketch: { id: WriteId; intent: IntentId; at: number } | undefined;
   #lastAt = 0;
@@ -98,6 +100,11 @@ export class Drafts {
 
   get unsaved(): boolean {
     return this.#queue.length > 0;
+  }
+
+  /** 没交上去的，本机都另记着。 */
+  get stored(): boolean {
+    return !this.#gap;
   }
 
   /** 有没有等着交的编辑。撤销这些不算。 */
@@ -155,8 +162,16 @@ export class Drafts {
     });
   }
 
-  /** 服务重新接上了，或者编辑点了再试。 */
+  /** 服务断开了。接上以后也要等核对过，再叫 `resume`。 */
+  pause(): void {
+    this.#paused = true;
+    // 没存上是因为断开，接上以后会自己再来，不用再留着那条“再试一次”。
+    if (this.#state.kind === "held") this.#state = { kind: "saving" };
+  }
+
+  /** 服务重新接上、核对过了，或者编辑点了再试。 */
   resume(): void {
+    this.#paused = false;
     this.#resumed += 1;
     if (this.#state.kind !== "conflict") void this.#submitAll();
   }
@@ -245,9 +260,13 @@ export class Drafts {
   }
 
   async #submitAll(): Promise<void> {
-    if (this.#busy) return;
+    if (this.#busy || this.#paused) return;
     this.#busy = true;
     for (let one = this.#queue[0]; one; one = this.#queue[0]) {
+      if (this.#paused) {
+        this.#busy = false;
+        return;
+      }
       this.#set({ kind: "saving" });
       const resumed = this.#resumed;
       try {
@@ -256,7 +275,8 @@ export class Drafts {
         const failure = toFailure(caught);
         const { error } = failure;
         if (error.retryable) {
-          if (this.#resumed !== resumed) continue;
+          // 断开的那一头统一来说，这里不另外提示。
+          if (this.#paused || this.#resumed !== resumed) continue;
           this.#busy = false;
           this.#set({ kind: "held", error });
           return;

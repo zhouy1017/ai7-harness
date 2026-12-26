@@ -91,9 +91,17 @@ export const saved = (page: Page, book: number, nth: number) =>
     nth,
   ] as const);
 
-/** 交过的写号，按先后。 */
+/** 服务收下的改字，按先后。认出是收过的，不在里面。 */
 export const commits = (page: Page) =>
   page.evaluate(() => window.library.commits);
+
+/** 交过的写号，按先后，补交的也在。 */
+export const sent = (page: Page) =>
+  page.evaluate(() =>
+    window.library.calls.flatMap((call) =>
+      call.mode === "write" ? [call.write_id] : [],
+    ),
+  );
 
 /** 本机现在存着几份草稿。 */
 export const drafts = (page: Page) =>

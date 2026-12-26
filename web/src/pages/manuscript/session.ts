@@ -26,7 +26,7 @@ import type { Link } from "../../transport/client";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { versionsOf } from "../versions/state";
-import { changed, type Shown } from "./document";
+import { changed, idsOf, type Shown } from "./document";
 import { Drafts, type SaveState, type Swap, UNKNOWN } from "./drafts";
 import { Editor, type EditorEvents, type Refusal } from "./editor";
 import { LocalDrafts } from "./localDrafts";
@@ -131,6 +131,10 @@ export class Session {
    */
   #stale = false;
   #told = UNKNOWN;
+  /** 换过服务进程，还没有整份核对。核对以前一份草稿也不交。 */
+  #restarted = false;
+  /** 接上的时候正读着别的，读完马上核对。 */
+  #renewNext = false;
 
   constructor(app: App, book: BookSummary) {
     this.app = app;
@@ -253,23 +257,37 @@ export class Session {
       case "ready":
         this.#hideNotice();
         if (this.#open) {
-          // 没交上去的字，收起来了也要接着交。先接着交再说现在怎样，不然断开时的提示又摆回来。
-          this.#open.drafts.resume();
-          this.#showSaveState(this.#open.drafts.state);
-        }
-        this.missed();
+          this.#restarted = true;
+          this.#renewNext = this.#loading;
+          void this.refresh();
+        } else this.missed();
         break;
       case "interrupted":
+        this.#open?.drafts.pause();
         this.#hideNotice();
         this.status.set("后台服务断开了，正在重新连接…");
         break;
       case "stopped":
+        this.#open?.drafts.pause();
         this.status.set("后台服务已停下");
-        this.notice.set(
-          this.#saveCopyInstead(errorNotice(link.error, this.#steps())),
-        );
         break;
     }
+  }
+
+  /** 没保存的有几段，头几段是怎么开头的，本机记下没有。没有就是都存好了。 */
+  get left(): { count: number; begins: string[]; stored: boolean } | undefined {
+    if (!this.unsaved) return undefined;
+    const { editor, drafts } = this.#open!;
+    editor.flush();
+    const all = [...drafts.waiting, ...(this.#asking?.drafts ?? [])];
+    const ids = new Set(all.flatMap(({ edit }) => edit.changes).flatMap(idsOf));
+    const begins = editor
+      .paragraphs()
+      .filter(({ id, text }) => ids.has(id) && text.trim())
+      .slice(0, 3)
+      .map(({ text }) => beginning(text));
+    const stored = drafts.stored && this.#asking?.stored !== false;
+    return { count: ids.size, begins, stored };
   }
 
   /** 这本书的某个分区变了。 */
@@ -291,14 +309,45 @@ export class Session {
     this.#stale = false;
     this.#told = UNKNOWN;
     const open = this.#open;
+    if (open && this.#restarted) {
+      this.status.set("正在核对稿件…");
+      return this.#load(() => this.#renew(open));
+    }
     return this.#load(
       open ? () => this.#check(open) : () => this.#openEditor(),
     );
   }
 
+  /**
+   * 换了一个服务进程，它手里的库可能是刚从备份恢复的：版本号碰巧一样，字却不一样。所以整份读一遍，
+   * 拿字来比，比完才接着交。一样的用原来的写号交，服务收过的会认出来；不一样的合上去，合不了就问编辑。
+   */
+  async #renew(open: Opened): Promise<void> {
+    const { editor, drafts } = open;
+    const saved = await this.#readAll();
+    await editor.quiet();
+    editor.flush();
+    const { waiting } = drafts;
+    const swapped =
+      saved.version === drafts.version &&
+      !isBase(saved.all, editor.paragraphs(), waiting);
+    this.#restarted = false;
+    if (drafts.state.kind !== "conflict") {
+      // 撤销这一类是照原来那个库定的，换了库就不做了。
+      if (swapped) drafts.dropErrands();
+      if (waiting.length === 0) {
+        editor.load(saved.all);
+        drafts.rebase(saved.version, [], []);
+      } else if (swapped) this.#mergeInto(open, saved, { ask: true });
+    }
+    drafts.resume();
+    this.#showSaveState(drafts.state);
+  }
+
   /** 该核对而还没有核对的，现在能不能做。每次读完、每次存好都来问一次。 */
   #checkAgain(): void {
-    if (this.#gone || !this.shown || this.#loading) return;
+    // 换过服务进程的，由接上的那一次来核对，没核对成就等编辑点，不在这里一直试。
+    if (this.#gone || !this.shown || this.#loading || this.#restarted) return;
     if (!this.#stale && this.#told <= (this.version ?? 0)) return;
     // 有草稿就先不读：等存好了再来；依据过期的，提交时自然知道。
     if (this.#unsent) return;
@@ -599,21 +648,9 @@ export class Session {
     if (this.notice.value === this.#notesNotice) this.#hideNotice();
   }
 
-  /** 编辑要关窗口，可是还有字没存上。 */
-  askBeforeClosing(): void {
-    const drafts = this.#open!.drafts;
-    this.#showNotice("还有文字没有保存，窗口先没有关。", [
-      this.#saveCopyButton(),
-      [
-        "不保存，直接关",
-        async () => {
-          // 编辑说了不要，下次打开就不再提。
-          await drafts.discard();
-          await this.app.host.answerClose(true);
-        },
-      ],
-      ["先不关", () => this.#afterStaying(drafts)],
-    ]);
+  /** 编辑说了没存的都不要：下次打开不再提。 */
+  async discard(): Promise<void> {
+    await this.#open?.drafts.discard();
   }
 
   async #openEditor(): Promise<void> {
@@ -647,6 +684,7 @@ export class Session {
           this.#showSaveState(state);
           this.#checkAgain();
           if (state.kind === "saved") this.#maybeLeave();
+          this.app.tellLeft();
         },
         merge: () => this.#merge(this.#open!, false),
       },
@@ -654,6 +692,7 @@ export class Session {
     );
     const pending = (): void => {
       this.#showSaveState(drafts.state);
+      this.app.tellLeft();
       this.#checkAgain();
     };
     /** 正显示着更要紧的事，就不盖掉它。 */
@@ -830,6 +869,10 @@ export class Session {
       }
     } finally {
       this.#loading = false;
+      if (this.#renewNext) {
+        this.#renewNext = false;
+        void this.refresh();
+      }
       this.#checkAgain();
       this.#maybeLeave();
     }
@@ -993,10 +1036,11 @@ export class Session {
   }
 
   #saveCopyButton(): Button {
-    return ["把文字另存成文件", () => this.#saveCopy()];
+    return ["把文字另存成文件", () => this.saveCopy()];
   }
 
-  async #saveCopy(): Promise<void> {
+  /** 让编辑选个地方，把现在的全部文字存成文本文件，不经过服务。存下了返回真。 */
+  async saveCopy(): Promise<boolean> {
     const lines = this.#open!.editor.paragraphs().map(({ text }) => text);
     // 正等着定的，我的那份不在稿件里，另写在后面。
     for (const { draft } of this.#asking?.conflicts ?? []) {
@@ -1007,18 +1051,11 @@ export class Session {
       const { title } = this.book.value.info;
       const saved = await this.app.host.saveCopy(`${title}.txt`, text);
       if (saved) this.status.set("已另存成文件");
+      return saved;
     } catch (caught) {
-      const { error } = toFailure(caught);
-      this.#showNotice(errorNotice(error, {}).text, [this.#saveCopyButton()]);
+      this.app.fail(caught, { save_copy: () => this.saveCopy() });
+      return false;
     }
-  }
-
-  /** 回到关闭之前的提示。 */
-  #afterStaying(drafts: Drafts): void {
-    this.#hideNotice();
-    const { link } = this.app.client;
-    if (link.state === "ready") this.#showSaveState(drafts.state);
-    else this.onLink(link);
   }
 
   #showNotice(
@@ -1055,6 +1092,27 @@ const beginning = (text: string): string => {
   const all = [...text];
   return all.length > 20 ? `${all.slice(0, 20).join("")}…` : text;
 };
+
+/** 手里的稿件去掉等着交的那几份，是不是就是服务里的这一份。 */
+function isBase(
+  saved: readonly Shown[],
+  now: readonly Shown[],
+  waiting: readonly LocalDraft[],
+): boolean {
+  const base = new Map(now.map(({ id, text }) => [id, text]));
+  // 同一段改过几次的，最早那次以前的才是原来的字。
+  for (const { before } of [...waiting].reverse()) {
+    for (const { id, text } of before) base.set(id, text);
+  }
+  const touched = new Set(
+    waiting.flatMap(({ edit }) => edit.changes).flatMap(idsOf),
+  );
+  const here = new Set(saved.map(({ id }) => id));
+  return (
+    saved.every(({ id, text }) => base.get(id) === text) &&
+    [...base.keys()].every((id) => here.has(id) || touched.has(id))
+  );
+}
 
 const NOTHING: Unsaved = { changes: [], before: [] };
 

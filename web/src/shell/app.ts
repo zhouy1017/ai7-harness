@@ -5,6 +5,7 @@ import { type Link, ServiceClient } from "../transport/client";
 import { type Host, toFailure } from "../transport/host";
 import { Cache } from "./cache";
 import { recall, remember } from "./memory";
+import { errorText } from "./errorText";
 import { errorNotice, type Notice, type Steps } from "./nextStep";
 import { Operations } from "./operations";
 import { RECENT_BOOKS } from "./recentBooks";
@@ -13,6 +14,8 @@ import { Store } from "./store";
 
 /** 要关窗口时，最多等保存多久。要比壳的 `close_grace` 短，页面才来得及答复。 */
 const CLOSE_WAIT_MS = 3000;
+/** 断开这么久还没接上，才弹出来说。平常一下就接上了，不去打扰。 */
+const OUTAGE_MS = 1500;
 /**
  * 同时留着几本书的页面，连刚看过的那本在内；收起来的一共最多占多少内存，单位 MB，是估的。
  * 定这两个数的依据见 `docs/0.9/trials/r2-long-manuscript.md`（FR-MS-037）。
@@ -37,8 +40,13 @@ export class App {
   readonly visited = new Store<Route[]>([]);
   /** 和哪本书都没有关系的提示。书自己的在 `Session` 里，这一条盖在它上面。 */
   readonly notice = new Store<Notice | undefined>(undefined);
+  /** 后台服务断开了、停下了：出了什么事，哪些没保存，怎么办。只有这一处说（FR-MS-060）。 */
+  readonly outage = new Store<Notice | undefined>(undefined);
+  #outageSoon: ReturnType<typeof setTimeout> | undefined;
   /** 留着的书，刚看过的在最后。 */
   readonly #sessions = new Map<BookId, Session>();
+  /** 换过服务进程，作废了，字存好就放掉的。先回到那本书的，已经整份核对过，就接着用。 */
+  #voided = new Set<Session>();
   /** 各页滚到了哪里。 */
   readonly #scroll = new Map<string, number>();
   #connected = false;
@@ -80,6 +88,7 @@ export class App {
     remember(book, { page });
     const session = this.#sessions.get(book);
     if (!session) return;
+    this.#voided.delete(session);
     this.#sessions.delete(book);
     this.#sessions.set(book, session);
     this.makeRoom();
@@ -135,6 +144,7 @@ export class App {
       this.visited.value.filter((one) => !("book" in one) || one.book !== id),
     );
     this.#sessions.delete(id);
+    this.#voided.delete(session);
     session.destroy();
   }
 
@@ -150,9 +160,11 @@ export class App {
    * 换书时叫；收起来的书装好了、存好了也叫，所以不用在这里等。
    */
   makeRoom(): void {
+    const mayGo = (session: Session) => !session.unsaved && !session.engaged;
+    for (const session of [...this.#voided].filter(mayGo)) this.#drop(session);
     for (const session of [...this.#sessions.values()].slice(0, -1)) {
       if (!this.#crowded) return;
-      if (!session.unsaved && !session.engaged) this.#drop(session);
+      if (mayGo(session)) this.#drop(session);
     }
   }
 
@@ -181,15 +193,52 @@ export class App {
       if (this.#connected) {
         this.cache.restarted();
         this.operations.restarted();
+        // 收起来的页都作废，下次打开照新的数据装（FR-MS-036）。
+        this.#voided = new Set(this.#sessions.values());
+        if (this.current) this.#voided.delete(this.current);
+        this.makeRoom();
       }
       void this.operations.sync(!this.#connected);
       this.#connected = true;
       if (!this.route.value) void this.#openLast();
     }
-    if (link.state === "stopped" && this.#sessions.size === 0) {
-      this.notice.set(errorNotice(link.error, {}));
-    }
     for (const session of this.#sessions.values()) session.onLink(link);
+    clearTimeout(this.#outageSoon);
+    if (link.state === "interrupted") {
+      this.#outageSoon = setTimeout(() => this.#tellOutage(), OUTAGE_MS);
+    } else if (link.state === "stopped") this.#tellOutage();
+    else this.outage.set(undefined);
+  }
+
+  #tellOutage(): void {
+    const link = this.link.value;
+    const stopped = link.state === "stopped" && errorText(link.error);
+    const { what, action } = stopped || {
+      what: "后台服务断开了，正在自己重新接上。",
+      action: "一般等一会儿就好，不放心就先另存。",
+    };
+    const left = this.#left;
+    const { current } = this;
+    const saving = left.length > 0 || !current?.editor ? left : [current];
+    this.outage.set({
+      text: `${what}稿件照样能看、能改，窗口也能关。${tellOf(left)}${action}`,
+      buttons: saving.map((session) => [
+        saving.length > 1
+          ? `把《${session.book.value.info.title}》的文字另存成文件`
+          : "把文字另存成文件",
+        () => session.saveCopy(),
+      ]),
+    });
+  }
+
+  /** 没保存的有了变化。正说着断开的事，就跟着改。 */
+  tellLeft(): void {
+    if (this.outage.value) this.#tellOutage();
+  }
+
+  /** 还有字没保存的那几本。 */
+  get #left(): Session[] {
+    return [...this.#sessions.values()].filter(({ unsaved }) => unsaved);
   }
 
   /** 接着上次的书做：最近处理过的那一本。一本也没有，就到书库。 */
@@ -228,13 +277,62 @@ export class App {
       await Promise.all(
         sessions.map((session) => session.settle(CLOSE_WAIT_MS)),
       );
-      const left = sessions.find((session) => session.unsaved);
-      await this.host.answerClose(!left);
-      if (!left) return;
-      this.open(left.book.value);
-      left.askBeforeClosing();
+      const left = this.#left;
+      await this.host.answerClose(left.length === 0);
+      if (left.length > 0) this.#askBeforeClosing(left);
     } finally {
       this.#closing = false;
     }
   }
+
+  /** 几本书的一次说全。另存了的、不要了的，都不用先存进服务，窗口总能关。 */
+  #askBeforeClosing(left: Session[]): void {
+    const { current } = this;
+    const at = current && left.includes(current) ? current : left[0]!;
+    this.open(at.book.value, "manuscript");
+    /** 一本一本来，有一本取消了就停下。 */
+    const saveAll = async (): Promise<boolean> => {
+      for (const session of left) {
+        if (!(await session.saveCopy())) return false;
+      }
+      return true;
+    };
+    this.notice.set({
+      text: `还有文字没有保存，窗口先没有关。${tellOf(left)}`,
+      buttons: [
+        [
+          "另存后关闭",
+          async () => {
+            // 本机记着的那份不删：编辑没有说不要，下次打开接着存进去。
+            if (await saveAll()) await this.host.answerClose(true);
+          },
+        ],
+        ["把文字另存成文件", saveAll],
+        [
+          "不保存，直接关",
+          async () => {
+            await Promise.all(left.map((session) => session.discard()));
+            await this.host.answerClose(true);
+          },
+        ],
+        ["先不关", () => this.notice.set(undefined)],
+      ],
+    });
+  }
+}
+
+/** 每本书有哪些没保存，本机记下没有。 */
+function tellOf(sessions: readonly Session[]): string {
+  const books = sessions.flatMap(({ left, book }) => {
+    if (!left) return [];
+    const { count, begins, stored } = left;
+    const which = begins.map((one) => `“${one}”`).join("、");
+    const more = count > begins.length ? "等" : "";
+    const safe = stored
+      ? "这台电脑上记着，接上以后自己存进去，只存一次。"
+      : "这台电脑上也没有记下来，关了窗口就没了，请现在就另存。";
+    const { title } = book.value.info;
+    return `《${title}》有 ${count} 段还没保存${which && `：${which}${more}`}。${safe}`;
+  });
+  return books.join("") || "没有还没保存的字。";
 }

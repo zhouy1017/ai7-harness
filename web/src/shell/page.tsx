@@ -128,15 +128,16 @@ function LinkStatus() {
 const NOTHING = new Store<Notice | undefined>(undefined);
 const UNCOVERED = new Store<ComponentChildren>(undefined);
 
-/** 提示：整个窗口的在前，然后是这本书的。关掉以后，光标回到稿件。 */
+/** 提示：整个窗口的在前，然后是后台服务断开的，最后是这本书的。关掉以后，光标回到稿件。 */
 export function NoticePlace() {
   const app = useApp();
   useStore(app.route);
   const { current } = app;
   const ours = useStore(app.notice);
+  const outage = useStore(app.outage);
   const theirs = useStore(current?.notice ?? NOTHING);
   const covered = !!useStore(current?.cover ?? UNCOVERED);
-  const notice: Notice | undefined = ours ?? theirs;
+  const notice: Notice | undefined = ours ?? outage ?? theirs;
   const had = useRef(false);
   useLayoutEffect(() => {
     // 按钮跟着提示没了，焦点就掉在页面上。编辑正在别处打字的，不去抢。
