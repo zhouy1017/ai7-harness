@@ -183,10 +183,6 @@ test("5,000 条标记时按键耗时和 100 条相差不超过一成", async ({ 
   }
   // 超了的时候要看得出是哪几轮、哪一边。
   if (!within(0)) console.log(JSON.stringify(spent));
-  // 托管 Mac 上只打印不卡线，那里靠下面数执行次数的一条把关。定这条例外时量到的忽快忽慢（同样
-  // 100 条标记按键一轮 153 到 505 毫秒），是这里当时直接按 End、在 Mac 上打错了地方时量的；改对以
-  // 后在自己的 Mac 上很稳，托管机上还没重量过。
-  if (process.env.CI && process.platform === "darwin") return;
   for (const what of ["keys", "scrolling"] as const) {
     expect(ratio(spent, what), what).toBeLessThan(MOST[what]);
   }
