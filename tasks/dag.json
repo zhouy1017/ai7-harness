@@ -1169,7 +1169,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec playwright test --project=chromium tests/shell tests/contract && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-210.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-211",
