@@ -16,11 +16,11 @@ use ai7_protocol::{
         marks::{MarkKind, MarkState},
     },
 };
-use ai7_text::utf16_len;
+use ai7_text::{TextRange, diff, utf16_len};
 
 use super::{
     Blocked, BlockedWhy, Failed, Mark, Paragraph, Request,
-    leaves::{End, Kind, Leaves, Reading, Role, kept, model_key},
+    leaves::{End, Kind, Leaves, Reading, Role, Tok, kept, model_key},
     pair::{self, Anchors, Side},
     plan::{self, Ed, Fresh, Item, New, Old, What},
     xml::El,
@@ -62,8 +62,35 @@ pub(super) struct Region {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
     There,
-    Before { paragraph: usize, table: bool },
-    After { paragraph: usize, table: bool },
+    Before {
+        paragraph: usize,
+        table: bool,
+    },
+    After {
+        paragraph: usize,
+        table: bool,
+    },
+    /// 第几条另写的注，见 [`Renewed`]。
+    Note(usize),
+}
+
+/// 注号搬到了别处的一条注。旧处的注号连着旧的一条留着，记成删掉；新处的注号另有一条自己的，
+/// 两处不能指着同一条（Word 会说文件坏了）。
+pub(super) struct Renewed {
+    /// 旧的一条叫什么，见 [`model_key`]。
+    pub key: String,
+    /// 新的一条是几号。
+    pub id: String,
+    /// 旧的一条在原件里的头一段。
+    pub like: usize,
+}
+
+impl Renewed {
+    /// 新的一条叫什么。
+    pub(super) fn name(&self) -> String {
+        let kind = &self.key[..self.key.rfind(':').map_or(0, |at| at + 1)];
+        format!("{kind}{}", self.id)
+    }
 }
 
 /// 一次导出里到处要用的。
@@ -97,6 +124,9 @@ pub(super) struct Book<'a> {
     deleted: &'a [bool],
     /// 作者记在这些段落标记上的修订要写成普通的：留着，接受或拒绝时会把稿件里分开的两段连起来。
     pub settled: HashSet<usize>,
+    /// 要另写一条的注，和现稿的哪几段是它们的注文。
+    pub renewed: Vec<Renewed>,
+    pub noted: HashMap<usize, usize>,
 }
 
 /// 原件稿件里的段落按共用的原件段落归成单元，空段填在中间。
@@ -209,18 +239,65 @@ impl<'a> Book<'a> {
             anchors: Vec::new(),
             deleted: original.deleted,
             settled: HashSet::new(),
+            renewed: Vec::new(),
+            noted: HashMap::new(),
         };
         book.pair_anchors(&note_ids)?;
         book.places = book.in_place();
+        book.settle();
+        Ok(book)
+    }
+
+    fn settle(&mut self) {
         // 记修订的，拒绝以后就该是原稿，连起来是对的。
-        if book.strip.is_none() {
-            book.settled = match (marked, book.track) {
-                (true, false) => book.settled(),
+        if self.strip.is_none() {
+            self.settled = match (self.marked, self.track) {
+                (true, false) => self.settled(),
                 (true, true) => HashSet::new(),
-                (false, _) => book.followed(),
+                (false, _) => self.followed(),
             };
         }
-        Ok(book)
+    }
+
+    /// 原件的这一段是哪一条注的，叫什么，见 [`model_key`]。
+    pub(super) fn note_of(&self, paragraph: usize) -> Option<String> {
+        let one = &self.doc.paragraphs[paragraph];
+        let (part, id) = (one.part, one.note.clone()?);
+        model_key(&Anchor::Note { part, id })
+    }
+
+    /// 这几条注另写一条：它们的注文整个搬到新的一条里去，旧的一条里的记成删掉。
+    pub(super) fn renew(&mut self, renewed: Vec<Renewed>) {
+        let laids = &self.base.paragraphs;
+        let note = |laid: usize| self.note_of(laids[laid].from[0]);
+        let mut now: HashMap<u8, Option<String>> = HashMap::new();
+        let mut noted = HashMap::new();
+        for (current, paragraph) in self.request.paragraphs.iter().enumerate() {
+            if paragraph.part == Part::Body {
+                continue;
+            }
+            // 新的段跟着前面最近的没挪过的一段，打头的归头一条，和 `regions` 排的一样。
+            let part = rank(paragraph.part);
+            let head = || {
+                let first = laids.iter().position(|one| rank(one.part) == part);
+                first.and_then(note)
+            };
+            let now = now.entry(part).or_insert_with(head);
+            if let Some(at) = self.places[current] {
+                *now = note(at);
+            }
+            let mine = now
+                .as_ref()
+                .and_then(|now| renewed.iter().position(|one| one.key == *now));
+            if let Some(nth) = mine {
+                noted.insert(current, nth);
+            }
+        }
+        for current in noted.keys() {
+            self.places[*current] = None;
+        }
+        (self.renewed, self.noted) = (renewed, noted);
+        self.settle();
     }
 
     fn pair_anchors(&mut self, note_ids: &HashMap<ParagraphId, usize>) -> Result<(), Failed> {
@@ -258,7 +335,85 @@ impl<'a> Book<'a> {
             .zip(ids)
             .map(|(places, ids)| places.into_iter().map(|one| one.0).zip(ids).collect())
             .collect();
+        self.wordless_notes();
         Ok(())
+    }
+
+    /// 一个字也没有的注没有段可指，导入不记它的注号。编辑看不见它，也就没有删过它：
+    /// 照原件补上，跟着旁边的字走，那一段连字一起没了才算没了。
+    fn wordless_notes(&mut self) {
+        let laids = &self.base.paragraphs;
+        let worded = laids.iter().filter_map(|one| self.note_of(one.from[0]));
+        let worded: HashSet<String> = worded.collect();
+        let all = (0..).zip(&self.known.keys);
+        let missing = all.filter(|one| one.1.starts_with("n:") && !worded.contains(one.1));
+        let missing: Vec<u32> = missing.map(|one| one.0).collect();
+        if missing.is_empty() {
+            return;
+        }
+        let paragraphs = &self.request.paragraphs;
+        let still: HashSet<usize> = self.base_of.iter().flatten().copied().collect();
+        for current in 0..paragraphs.len() {
+            let Some(first) = self.base_of[current] else {
+                continue;
+            };
+            // 后面没了的几段可能并进来了，后面新的几段可能是拆出去的。
+            let gone = |at: &usize| !still.contains(at) && laids[*at].part == laids[first].part;
+            let olds = first..first + 1 + (first + 1..laids.len()).take_while(gone).count();
+            let mine = missing.iter().copied();
+            let mine: Vec<u32> = mine
+                .filter(|&id| olds.contains(&self.known.laid[id as usize]))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let new = |at: &usize| {
+                self.base_of[*at].is_none() && paragraphs[*at].part == paragraphs[current].part
+            };
+            let more = (current + 1..paragraphs.len()).take_while(new).count();
+            let news = current..current + 1 + more;
+            let old: String = laids[olds.clone()].iter().map(|one| &*one.text).collect();
+            let new: String = paragraphs[news.clone()]
+                .iter()
+                .map(|one| &*one.text)
+                .collect();
+            let edits = if old == new {
+                Vec::new()
+            } else {
+                diff(&old, &new)
+            };
+            // 第几个码元前后的那两个字，有没有哪个还在。
+            let kept = |from: u32, at: u32, end: u32| {
+                let gone = |one: u32| {
+                    let mut all = edits.iter();
+                    all.any(|edit| (edit.old.start..edit.old.end).contains(&one))
+                };
+                from < at && !gone(at - 1) || at < end && !gone(at)
+            };
+            let starts = |laid: usize| -> u32 {
+                let before = laids[olds.start..laid].iter();
+                before.map(|one| utf16_len(&one.text)).sum()
+            };
+            for id in mine {
+                let laid = self.known.laid[id as usize];
+                let from = starts(laid);
+                let at = from + self.known.at[id as usize];
+                let end = from + utf16_len(&laids[laid].text);
+                if laid != first && !kept(from, at, end) {
+                    continue;
+                }
+                let mut to = plan::carried(&old, &new, &[at])[0];
+                let mut home = current;
+                // 注号跟着它前面的字。
+                while home + 1 < news.end && to > utf16_len(&paragraphs[home].text) {
+                    to -= utf16_len(&paragraphs[home].text);
+                    home += 1;
+                }
+                let here = &mut self.anchors[home];
+                let nth = here.partition_point(|one| *one < (to, id));
+                here.insert(nth, (to, id));
+            }
+        }
     }
 
     pub(super) fn sides(&self) -> Vec<Side<'a>> {
@@ -322,7 +477,10 @@ impl<'a> Book<'a> {
         let mut out = HashSet::new();
         // 前面最近的没挪过的一段在哪个单元，后面跟没跟着新段。
         let mut last: Option<(usize, bool)> = None;
-        let ends = self.places.iter().map(|one| one.map(|at| self.unit_of[at]));
+        let places = self.places.iter().enumerate();
+        // 另写一条的注文不在这些段中间。
+        let places = places.filter(|one| !self.noted.contains_key(&one.0));
+        let ends = places.map(|one| one.1.map(|at| self.unit_of[at]));
         for unit in ends.chain([Some(self.units.len())]) {
             let Some(unit) = unit else {
                 last = last.map(|one| (one.0, true));
@@ -590,40 +748,61 @@ impl<'a> Book<'a> {
     /// 这一段和原来的差别，正好是采纳了作者自己的几条建议。
     fn adopted(&self, current: usize, at: usize) -> bool {
         let first = self.base.suggestions.partition_point(|s| s.paragraph < at);
-        let mine = self.base.suggestions[first..].iter().enumerate();
-        let mine = mine.take_while(|one| one.1.paragraph == at);
-        let accepted = |nth: usize| {
+        let mine = self.base.suggestions[first..].iter();
+        let mine = mine.take_while(|one| one.paragraph == at).count();
+        // 采纳了的各把哪里换成了什么，照先后。
+        let mut changes: Vec<(usize, usize, Vec<u16>)> = Vec::new();
+        for nth in first..first + mine {
             let mut marks = self.request.marks.iter().zip(&self.originals);
-            marks.any(|(mark, &original)| {
-                (mark.kind, mark.state) == (MarkKind::Suggestion, MarkState::Accepted)
-                    && original == Some(nth)
-            })
-        };
+            let taken = marks.find_map(|(mark, &original)| {
+                let accepted =
+                    (mark.kind, mark.state) == (MarkKind::Suggestion, MarkState::Accepted);
+                match accepted && original == Some(nth) {
+                    true => {
+                        let one = &self.base.suggestions[nth];
+                        Some((TextRange::new(one.start, one.end), one.replacement.clone()))
+                    }
+                    false if accepted => pair::widened(self.base, mark, nth),
+                    false => None,
+                }
+            });
+            if let Some((range, words)) = taken {
+                let words = words.encode_utf16().collect();
+                changes.push((range.start as usize, range.end as usize, words));
+            }
+        }
+        changes.sort_by_key(|one| one.0);
         let old: Vec<u16> = self.base.paragraphs[at].text.encode_utf16().collect();
         let new: Vec<u16> = self.paragraph(current).text.encode_utf16().collect();
-        // 走到旧文字的第几个，新文字可能走到了哪里。
-        let (mut from, mut reached) = (0, BTreeSet::from([0_usize]));
         let step = |reached: &BTreeSet<usize>, words: &[u16]| -> BTreeSet<usize> {
             let all = reached.iter().map(|&at| (at, at + words.len()));
             all.filter(|one| new.get(one.0..one.1) == Some(words))
                 .map(|one| one.1)
                 .collect()
         };
-        for (nth, one) in mine {
-            let (start, end) = (one.start as usize, one.end as usize);
-            if start < from {
-                return false;
+        // 走到旧文字的第几个，新文字可能走到了哪里。
+        let ends = changes.iter().flat_map(|one| [one.0, one.1]);
+        let mut reached: BTreeMap<usize, BTreeSet<usize>> = ends
+            .chain([old.len()])
+            .map(|at| (at, BTreeSet::new()))
+            .collect();
+        reached.entry(0).or_default().insert(0);
+        let stops: Vec<usize> = reached.keys().copied().collect();
+        for (nth, &stop) in stops.iter().enumerate() {
+            // 添在这里的先走，再走从这里起头的。
+            let here = changes.iter().filter(|one| one.0 == stop);
+            let (added, replaced): (Vec<_>, Vec<_>) = here.partition(|one| one.1 == stop);
+            for (_, end, words) in added.into_iter().chain(replaced) {
+                let more = step(&reached[&stop], words);
+                reached.entry(*end).or_default().extend(more);
             }
-            reached = step(&reached, &old[from..start]);
-            let mut next = step(&reached, &old[start..end]);
-            if accepted(first + nth) {
-                let words: Vec<u16> = one.replacement.encode_utf16().collect();
-                next.extend(step(&reached, &words));
+            if let Some(&next) = stops.get(nth + 1) {
+                let more = step(&reached[&stop], &old[stop..next]);
+                reached.entry(next).or_default().extend(more);
             }
-            (from, reached) = (end, next);
         }
         let anchors = self.anchors[current].iter().map(|one| one.1);
-        step(&reached, &old[from..]).contains(&new.len()) && anchors.eq(self.known.of(at))
+        reached[&old.len()].contains(&new.len()) && anchors.eq(self.known.of(at))
     }
 
     fn anchors_kept(&self, current: usize, at: usize) -> bool {
@@ -654,7 +833,12 @@ impl<'a> Book<'a> {
         let mut extras = vec![Vec::new(); count];
         let mut heads: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
         let mut last: HashMap<u8, usize> = HashMap::new();
+        let mut renewed = vec![Vec::new(); self.renewed.len()];
         for (current, paragraph) in request.paragraphs.iter().enumerate() {
+            if let Some(&nth) = self.noted.get(&current) {
+                renewed[nth].push(current);
+                continue;
+            }
             let part = rank(paragraph.part);
             match places[current] {
                 Some(at) => {
@@ -766,6 +950,10 @@ impl<'a> Book<'a> {
             }
         }
 
+        let notes = renewed.into_iter().enumerate();
+        let notes = notes.filter(|one| !one.1.is_empty());
+        lone.extend(notes.map(|(nth, all)| (Place::Note(nth), all)));
+
         // 一处一处。
         let mut spans: Vec<(Range<usize>, Vec<usize>)> = Vec::new();
         let mut at = 0;
@@ -816,6 +1004,9 @@ impl<'a> Book<'a> {
         for region in &mut regions {
             let stays = |item: &Item| !matches!(item.what, What::Orig(tok) if gone.contains(&tok));
             region.items.retain(stays);
+            if let Place::Note(nth) = region.place {
+                sheet.numbered(&self.renewed[nth], &mut region.items);
+            }
         }
         Ok(regions)
     }
@@ -1106,11 +1297,44 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
         let mut out = Vec::with_capacity(items.len());
         for item in items {
             match item.what {
-                What::Moved(current) => out.extend(self.moved(current, gone)?),
+                What::Moved(current) => {
+                    out.extend(self.moved(current, gone)?);
+                    // 另写一条的注，导入时切开的几截在新处还是一段。
+                    let next = all.iter().position(|&one| one == current);
+                    let next = next.filter(|_| self.book.noted.contains_key(&current));
+                    let next = next.and_then(|nth| all.get(nth + 1));
+                    let what = match next.and_then(|&next| self.book.joined(current, next)) {
+                        Some(true) => What::New('\n'),
+                        Some(false) => What::Seam,
+                        None => continue,
+                    };
+                    if let Some(end) = out.last_mut() {
+                        end.what = what;
+                    }
+                }
                 _ => out.push(item),
             }
         }
         Ok(out)
+    }
+
+    /// 另写的一条注，注文前面也要有注号：原来那一处没有跟着哪一段搬来的，补在最前面。
+    fn numbered(&self, note: &Renewed, items: &mut Vec<Item>) {
+        let own = |tok: &Tok| {
+            let leaf = self.leaves.leaves.get(tok.leaf as usize);
+            leaf.is_some_and(|leaf| matches!(&*leaf.el.name, "w:footnoteRef" | "w:endnoteRef"))
+                && self.book.note_of(tok.paragraph as usize).as_ref() == Some(&note.key)
+        };
+        let copied = items.iter().any(|item| match item.what {
+            What::Copy(tok) => own(&self.leaves.toks[tok as usize]),
+            _ => false,
+        });
+        if copied {
+            return;
+        }
+        if let Some(at) = self.leaves.toks.iter().position(own) {
+            items.insert(0, Item::new(What::Copy(at as u32), Ed::Inserted));
+        }
     }
 
     /// 没挪的一段，开头和它自己原来一样的字直接对上，不和前后段里碰巧一样的字比；
@@ -1546,14 +1770,31 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
             let same = |one: &(u32, Anchor)| one.1 == Anchor::CommentPoint(comment as usize);
             laid.anchors.iter().any(same)
         };
-        let mut held: HashMap<u32, [bool; 2]> = HashMap::new();
-        for tok in toks.clone() {
-            match self.role(tok) {
-                Role::CommentStart(one) => held.entry(one).or_default()[0] = true,
-                Role::CommentEnd(one) => held.entry(one).or_default()[1] = true,
-                _ => {}
+        // 另写一条的注，整条注一起看。
+        let mut together = vec![current];
+        if let Some(note) = self.book.noted.get(&current) {
+            let mine = |one: &usize| self.book.noted.get(one) == Some(note);
+            together = (0..self.book.places.len()).filter(mine).collect();
+        }
+        let mut held: HashMap<u32, [Option<usize>; 3]> = HashMap::new();
+        for &one in &together {
+            let laid = self.book.base_of[one].map(|laid| self.laid(laid));
+            for tok in laid.into_iter().flatten() {
+                let (comment, nth) = match self.role(tok) {
+                    Role::CommentStart(comment) => (comment, 0),
+                    Role::CommentEnd(comment) => (comment, 1),
+                    Role::CommentMark(comment) => (comment, 2),
+                    _ => continue,
+                };
+                held.entry(comment).or_default()[nth] = Some(one);
             }
         }
+        let goes_along = |one: &[Option<usize>; 3]| match one {
+            [Some(start), Some(end), mark] => {
+                start == end || start < end && mark.is_some_and(|mark| mark >= *end)
+            }
+            _ => false,
+        };
         let mut out = Vec::new();
         for mut item in items {
             let What::Orig(tok) = item.what else {
@@ -1569,8 +1810,8 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
                 // 作者没处置的修订在这里另写，不抄。
                 (Kind::Unread, _) => false,
                 (_, Role::CommentStart(one) | Role::CommentEnd(one) | Role::CommentMark(one)) => {
-                    held.get(&one)
-                        .map_or_else(|| point(one), |both| both[0] && both[1])
+                    let ends = held.get(&one).filter(|one| one[..2] != [None, None]);
+                    ends.map_or_else(|| point(one), goes_along)
                 }
                 (_, Role::FieldOpens | Role::FieldEnds) => self.fielded.contains(&tok),
                 (Kind::Hidden, Role::Plain) => {

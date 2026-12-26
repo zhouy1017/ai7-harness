@@ -11,6 +11,7 @@ mod again;
 mod build;
 mod check;
 mod compose;
+mod copies;
 mod flatten;
 mod leaves;
 mod marks;

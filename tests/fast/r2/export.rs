@@ -17,18 +17,21 @@ use ai7_protocol::{
         BlockedAt, Cancelled, ErrorKind, ExportFailed, NotFound, ServiceError, StorageFailed,
         WriteIdReused,
     },
-    ids::{BundleId, ExportId, ManuscriptId, MarkId, ReplyId, VersionId},
+    ids::{
+        BookId, BundleId, ExportId, ImportId, IntentId, ManuscriptId, MarkId, ReplyId, VersionId,
+        WriteId,
+    },
     message::{Area, CancelTarget, EventBody, FileAccess, ServerMessage},
     operation::OperationKind,
     ops::{
-        ActData, ActOp,
+        ActData, ActOp, WriteOp,
         export::{
             ExportPreview, ExportWord, ExportedWord, LeftOutMark, LeftOutWhy, LostComment,
             PreviewExport,
         },
-        import::HiddenWhy,
-        manuscript::{Anchor, Anchored},
-        marks::{MarkKind, MarkState},
+        import::{self, ConfirmImport, HiddenWhy, ImportInto, OpenImport},
+        manuscript::{Anchor, Anchored, CommitEdit, EditChange, TextChange},
+        marks::{MarkFilter, MarkKind, MarkState},
     },
 };
 
@@ -542,6 +545,147 @@ async fn an_edit_since_the_preview_stops_the_export() {
             EventBody::DataChanged(changed) if changed.area == Area::Versions))
     });
     assert_eq!(versions.count(), 1);
+}
+
+/// 段落读好了、标记还没有读，编辑正好改了一笔：重读一遍，不拿改之前的字配改之后的标记。
+#[tokio::test]
+async fn an_edit_halfway_through_the_reading_is_read_again() {
+    let library = stock(&edited());
+    let any = ExportOptions::default();
+    let mut slow = options(&library.dir);
+    slow.trial.slow_steps = Some(Duration::from_millis(1500));
+    let mut client = Client::open(slow).await;
+    let whole = preview(&mut client, &library, None, any).await.unwrap();
+    client.ended(OperationKind::ExportPreview).await;
+    let ask = ActOp::ExportPreview(PreviewExport {
+        manuscript: library.manuscript,
+        version: None,
+        options: any,
+    });
+    // 改哪里先想好，那边停下来的时候只剩这一笔要写。
+    let (_, page, base) = client.open_book(library.title).await;
+    let edit = WriteOp::CommitEdit(CommitEdit {
+        manuscript: library.manuscript,
+        base,
+        intent: IntentId::random(),
+        changes: vec![EditChange::Text(TextChange {
+            paragraph: page.paragraphs[0].id,
+            start: 0,
+            end: 0,
+            text: "夜里".into(),
+            before_anchors: false,
+        })],
+    });
+    let id = client.send_act(ask).await;
+    client.operation(OperationKind::ExportPreview).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    client.write(WriteId::random(), edit).await.unwrap();
+    let ActData::ExportPreview(found) = client.done(id).await.unwrap() else {
+        panic!("不是预览");
+    };
+    let after = preview(&mut client, &library, None, any).await.unwrap();
+    client.close().await;
+    assert_ne!(whole.number, after.number);
+    // 机器太忙、这一笔来晚了的，读到的整个是改之前的，也对。
+    assert!(found == after || found == whole, "{found:?}");
+}
+
+/// 真的导入一遍再导出：格子里作者只动了半个字的几处，确认导入时补成了整个字；一个字也没有的脚注，
+/// 导入没有记。都不能挡住整本，注号也还在。
+#[tokio::test]
+async fn what_the_import_changed_or_skipped_does_not_stop_a_table() {
+    let ins = |id: u32, text: &str| {
+        let run = run(text);
+        format!("<w:ins w:id=\"{id}\" w:author=\"甲\" {DATE}>{run}</w:ins>")
+    };
+    let del = |id: u32, text: &str| {
+        let run = format!("<w:r><w:delText>{text}</w:delText></w:r>");
+        format!("<w:del w:id=\"{id}\" w:author=\"甲\" {DATE}>{run}</w:del>")
+    };
+    let note = "<w:r><w:footnoteReference w:id=\"2\"/></w:r>";
+    let cells = [
+        run("留👨\u{200d}") + &ins(1, "👩\u{200d}") + &run("👧行。"),
+        run("拼成a") + &del(2, "\u{325}") + &run("。") + note,
+        run("他们👨") + &del(3, "\u{200d}👩") + &run("\u{200d}👧") + &del(4, "\u{200d}👦"),
+    ];
+    let cells = cells.map(|one| format!("<w:tc><w:tcPr/>{}</w:tc>", para(&one)));
+    let table = format!(
+        "<w:tbl><w:tblPr/><w:tblGrid/><w:tr>{}</w:tr></w:tbl>",
+        cells.concat()
+    );
+    let blank = "<w:footnote w:id=\"2\"><w:p><w:r><w:footnoteRef/></w:r></w:p></w:footnote>";
+    let body = plain("首段。") + &table + &plain("末段。");
+    let original = docx(&body, &[("footnotes", blank)]);
+
+    let (dir, out) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
+    let from = out.join("原稿.docx");
+    fs::write(&from, &original).unwrap();
+    let mut client = Client::open(options(&dir)).await;
+    let import = ImportId::random();
+    let file = choose(&mut client, &from, FileAccess::Read).await;
+    let open = ActOp::ImportOpen(OpenImport { import, file });
+    client.act(open).await.unwrap();
+    let title = "半个字";
+    let confirm = ActOp::ImportConfirm(ConfirmImport {
+        import,
+        into: ImportInto::NewBook {
+            book: BookId::random(),
+            manuscript: ManuscriptId::random(),
+            title: title.into(),
+        },
+        revisions: import::RevisionChoice::AsMarks,
+    });
+    let ActData::ImportConfirm(receipt) = client.act(confirm).await.unwrap() else {
+        panic!("应当是回执");
+    };
+    client.close().await;
+    assert_eq!(receipt.suggestions, 3);
+    let library = Library {
+        dir,
+        out,
+        manuscript: receipt.manuscript,
+        book: receipt.book,
+        round: receipt.round,
+        received: VersionId::random(),
+        title,
+    };
+    let marks = library.within(|store| {
+        let (all, any) = (MarkFilter::default(), &mut store.read().unwrap());
+        let filter = ai7_marks::Filter::Matching(&all);
+        ai7_marks::page(any, receipt.manuscript, filter, None).unwrap()
+    });
+    // 采纳以后认不认得出，`word_export::stuck` 里照这几条试过；补法变了，那边要跟着改。
+    let marks = marks.0.items.iter();
+    let mut marks: Vec<_> = marks
+        .map(|one| (&*one.quote, one.replacement.as_deref().unwrap()))
+        .collect();
+    marks.sort();
+    let mut expected = [
+        ("👨\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
+        ("a\u{325}", "a"),
+        ("👨\u{200d}👩\u{200d}👧\u{200d}👦", "👨\u{200d}👧"),
+    ];
+    expected.sort();
+    assert_eq!(marks, expected);
+    let mut client = Client::open(options(&library.dir)).await;
+    let to = library.out.join("稿.docx");
+    export(&mut client, &library, ExportOptions::default(), &to).await;
+    client.close().await;
+    let accepted = [
+        "首段。",
+        "留👨\u{200d}👩\u{200d}👧行。",
+        "拼成a。[2]",
+        "他们👨\u{200d}👧",
+        "末段。",
+    ];
+    assert_eq!(
+        reader::laid(&fs::read(&to).unwrap(), View::Accept),
+        accepted
+    );
+    assert_eq!(
+        reader::laid(&fs::read(&to).unwrap(), View::Reject),
+        reader::laid(&original, View::Reject)
+    );
 }
 
 /// 没有原件、旧版带来的、原件丢了的，各说各的，不猜，也不说成内部错误。
@@ -1088,6 +1232,45 @@ async fn a_preview_with_many_marks_left_out_fits_in_one_message() {
     assert!(found.left_out.iter().all(|one| quote(one) == 40));
     let limit = ai7_protocol::frame::MAX_FRAME_BYTES as usize;
     assert!(size / MANY * 20_000 < limit, "{MANY} 条占 {size} 字节");
+}
+
+/// 跟着字没有了的批注，写得再长，一次预览也装得下；平常长短的一字不少。
+#[tokio::test]
+async fn a_preview_with_long_comments_lost_fits_in_one_message() {
+    const MANY: usize = 12;
+    let (mut words, mut comments) = (String::new(), String::new());
+    for id in 1..=MANY {
+        words += &format!(
+            "<w:commentRangeStart w:id=\"{id}\"/>{}<w:commentRangeEnd w:id=\"{id}\"/>\
+             <w:r><w:commentReference w:id=\"{id}\"/></w:r>",
+            run("灯")
+        );
+        let body = match id {
+            1 => "够短的。".repeat(200),
+            _ => "很长".repeat(150_000),
+        };
+        let body = plain(&body);
+        comments += &format!("<w:comment w:id=\"{id}\" w:author=\"甲\" {DATE}>{body}</w:comment>");
+    }
+    let body = para(&(words + &run("塔很高。")));
+    let mut book = Book::open(docx(&body, &[("comments", &comments)]), IntoText);
+    book.replace(0, &"灯".repeat(MANY), "");
+    let library = stock(&book);
+    let mut client = Client::open(options(&library.dir)).await;
+    let before = client.heard.len();
+    let any = ExportOptions {
+        show_edits: false,
+        ..ExportOptions::default()
+    };
+    let found = preview(&mut client, &library, None, any).await.unwrap();
+    let size = client.heard.len() - before;
+    client.close().await;
+    assert!(size < ai7_protocol::frame::MAX_FRAME_BYTES as usize / 2);
+    assert_eq!(found.lost.len(), MANY);
+    assert_eq!(found.lost[0].body, "够短的。".repeat(200));
+    for one in &found.lost[1..] {
+        assert!(one.body.starts_with("很长很长") && one.body.ends_with("长……"));
+    }
 }
 
 const LOG_DIR: &str = "AI7_EXPORT_LOG";

@@ -48,18 +48,22 @@ use rusqlite::Connection;
 use crate::{
     act::Job,
     books::{Books, Using},
+    trial::Trial,
 };
 
 /// 带不出去的标记，原文给编辑看几个字。
 const OPENING: usize = 40;
 
+/// 跟着没有了的批注，一次预览里一共说这么多字：一次应答要装进一条 8 MB 的消息。平时远远用不完，
+/// 条数实在多，才每条只给开头。
+const LOST: usize = 500_000;
+
 /// 整本照样做一遍，只看不写。
 pub(crate) fn preview(job: &mut Job, asked: &PreviewExport) -> Result<ExportPreview, ServiceError> {
-    let books = job.books.clone();
+    let (books, trial) = (job.books.clone(), job.trial.clone());
     let job = RefCell::new(job);
     let cancelled = || !job.borrow_mut().alive();
-    job.borrow().trial.step();
-    let gathered = gather(&books, asked.manuscript, asked.version, &cancelled)?;
+    let gathered = gather(&books, asked.manuscript, asked.version, &trial, &cancelled)?;
     let items = lost_in_conversion(&books, &gathered)?;
     // 时间不算进导出号，预览里也不显示，给世界时就行。
     let built = export::build(&gathered.request(asked.options, 0), &cancelled).map_err(failed)?;
@@ -93,6 +97,15 @@ pub(crate) fn preview(job: &mut Job, asked: &PreviewExport) -> Result<ExportPrev
                 .is_some_and(|one| one.kind == MarkKind::Note)
         })
         .collect();
+    let each = (LOST / built.lost.len().max(1)).max(OPENING);
+    let lost = built.lost.iter().map(|one| LostComment {
+        author: one.author.chars().take(OPENING).collect(),
+        body: match one.body.char_indices().nth(each) {
+            Some((end, _)) => format!("{}……", &one.body[..end]),
+            None => one.body.clone(),
+        },
+    });
+    let lost = lost.collect();
     let unplaced = left_out.iter().filter(|one| one.why == LeftOutWhy::NoPlace);
     Ok(ExportPreview {
         unplaced: unplaced.count() as u32,
@@ -104,14 +117,7 @@ pub(crate) fn preview(job: &mut Job, asked: &PreviewExport) -> Result<ExportPrev
         edits: built.edits,
         items,
         left_out,
-        lost: built
-            .lost
-            .into_iter()
-            .map(|one| LostComment {
-                author: one.author,
-                body: one.body,
-            })
-            .collect(),
+        lost,
     })
 }
 
@@ -143,10 +149,10 @@ pub(crate) fn word(
 ) -> Result<ExportedWord, ServiceError> {
     let agreed = may_replace(asked.to, to);
     let (books, events) = (job.books.clone(), job.events.clone());
+    let trial = job.trial.clone();
     let job = RefCell::new(job);
     let cancelled = || !job.borrow_mut().alive();
-    job.borrow().trial.step();
-    let gathered = gather(&books, asked.manuscript, asked.version, &cancelled)?;
+    let gathered = gather(&books, asked.manuscript, asked.version, &trial, &cancelled)?;
     let store = gathered.using.store();
     let kept = exports::get(&*store.read()?, asked.export)?;
     if kept.is_some_and(|kept| kept.number != asked.seen) {
@@ -328,6 +334,7 @@ fn gather(
     books: &std::sync::Arc<Books>,
     manuscript: ManuscriptId,
     version: Option<VersionId>,
+    trial: &Trial,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Gathered, ServiceError> {
     let book = books::find(&*books.shelf.library().read()?, manuscript)?;
@@ -340,7 +347,7 @@ fn gather(
             return Err(cancelled());
         }
         let before = areas(&reader)?;
-        let read = read(&mut reader, manuscript, version)?;
+        let read = read(&mut reader, manuscript, version, trial)?;
         if areas(&reader)? == before {
             break read;
         }
@@ -434,8 +441,10 @@ fn read(
     connection: &mut Connection,
     manuscript: ManuscriptId,
     version: Option<VersionId>,
+    trial: &Trial,
 ) -> Result<Read, ServiceError> {
     let subject = exports::subject(connection, manuscript, version)?;
+    trial.step();
     let marks = marks(connection, manuscript)?;
     let since = match subject.saved_at {
         Some(saved_at) => {

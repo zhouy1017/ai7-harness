@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use super::{
     Built, ExportFailed, Failed, Request,
     check::{self, Stream},
-    compose::{Book, Original, Place, Region},
+    compose::{Book, Original, Place, Region, Renewed},
+    copies::Copies,
     flatten::{self, How},
     leaves::{Kind, Leaves, is_deletion, is_insertion},
     marks::Marks,
@@ -139,7 +140,7 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
         deleted: &deleted,
         adjacent: &|one, two| adjacent(&located[one], &located[two]),
     };
-    let book = Book::new(request, original)?;
+    let mut book = Book::new(request, original)?;
     // 不带作者的修订：他新敲的回车，稿件里断开了的就是断开的。
     let before = match book.marked && book.strip.is_some() {
         true => Stream::read(doc, &elements, View::Original, &|at| book.breaks(at))?,
@@ -158,6 +159,20 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
         true => count_edits(&regions, &leaves),
         false => 0,
     };
+    // 注号写了两遍的注另写一条，注文跟着要重排。编辑动的只是那一段，处数照前面数的。
+    let renewed = renewed(&book, &regions, &leaves, &texts);
+    if !renewed.is_empty() {
+        book.renew(renewed);
+        marks = Marks::new(&book, &elements);
+        leaves = Leaves::default();
+        regions = book.regions(
+            original,
+            &marks.needs,
+            &marks.touched,
+            &mut leaves,
+            &marks.live,
+        )?;
+    }
     marks.write(&book, &leaves, &mut regions)?;
     go_on(cancelled)?;
 
@@ -182,7 +197,24 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
         .map(|(part, prefix)| part.as_ref().map(|part| Source { part, prefix }))
         .collect();
     let next_id = highest_id(&texts.parts) + 1;
-    let mut writer = Writer::new(&book, &leaves, &marks, &sources, &elements, how, next_id);
+    let mut copies = Copies::new(&book, &leaves, &regions);
+    if !copies.idle() {
+        texts
+            .parts
+            .iter()
+            .flatten()
+            .for_each(|part| copies.learn(&part.root));
+        for rel in rels.iter().filter(|one| !one.external) {
+            if matches!(rel.kind.as_str(), "header" | "footer" | "comments")
+                && let Some(bytes) = package.read(&rel.target)?
+            {
+                copies.learn(&xml::Part::parse(bytes)?.root);
+            }
+        }
+    }
+    let ids = (next_id, copies);
+    let mut writer = Writer::new(&book, &leaves, &marks, &sources, &elements, how, ids);
+    let mut notes = vec![String::new(); book.renewed.len()];
     let mut rewritten: HashMap<usize, String> = HashMap::new();
     let mut patches: [Vec<_>; 3] = Default::default();
     for (nth, region) in regions.iter().enumerate() {
@@ -195,6 +227,10 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
             let (paragraph, outside, after) = match region.place {
                 Place::Before { paragraph, table } => (paragraph, table, false),
                 Place::After { paragraph, table } => (paragraph, table, true),
+                Place::Note(nth) => {
+                    notes[nth] = written.fresh;
+                    continue;
+                }
                 Place::There => return Err(Failed::broken("新段落没有地方放")),
             };
             let place = &located[paragraph];
@@ -202,6 +238,12 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
             let at = if after { element.end } else { element.start };
             patches[place.part].push((at..at, written.fresh));
         }
+    }
+    for (nth, fresh) in notes.iter().enumerate() {
+        let part = located[book.renewed[nth].like].part;
+        let old = texts.note(part, &book.renewed[nth].key);
+        let old = old.ok_or_else(|| Failed::broken("原来的那条注找不到了"))?;
+        patches[part].push((old.end..old.end, writer.note(nth, old, fresh)?));
     }
     drop(leaves);
     keep_containers(&located, &sources, &mut rewritten);
@@ -342,6 +384,13 @@ impl Texts {
         Ok(Self { names, parts })
     }
 
+    /// 一条注。`key` 是它的叫法，见 [`model_key`](super::leaves::model_key)。
+    fn note(&self, part: usize, key: &str) -> Option<&El> {
+        let id = key.rsplit(':').next();
+        let mut all = self.parts[part].as_ref()?.root.kids.iter();
+        all.find(|one| one.attr("w:id") == id)
+    }
+
     /// 导入读出来的每一段在树里哪儿。
     fn located(&self, doc: &Document) -> Result<Vec<Located<'_>>, Failed> {
         let mut found = HashMap::new();
@@ -361,6 +410,67 @@ impl Texts {
             })
             .collect()
     }
+}
+
+/// 注号抄到了新处、旧处又还留着的注。全书里别处还有没挪的注号指着它的，照旧共用。
+fn renewed(
+    book: &Book<'_>,
+    regions: &[Region],
+    leaves: &Leaves<'_>,
+    texts: &Texts,
+) -> Vec<Renewed> {
+    if !book.track {
+        return Vec::new();
+    }
+    let mut copied = HashSet::new();
+    for item in regions.iter().flat_map(|region| &region.items) {
+        let What::Copy(tok) = item.what else { continue };
+        let tok = leaves.toks[tok as usize];
+        if let Kind::Anchor(id) = tok.kind {
+            // 作者删掉的，抄的时候不要。
+            if book.marked || !leaves.leaves[tok.leaf as usize].deleted {
+                copied.insert(id);
+            }
+        }
+    }
+    let mut keys: Vec<&str> = Vec::new();
+    for (id, key) in (0..).zip(&book.known.keys) {
+        let mut same = (0..).zip(&book.known.keys).filter(|one| one.1 == key);
+        if key.starts_with("n:")
+            && copied.contains(&id)
+            && !keys.contains(&&**key)
+            && same.all(|one| copied.contains(&one.0))
+        {
+            keys.push(key);
+        }
+    }
+    // 号从部件里最大的往上排，正文里指着的空号也避开。
+    let mut used: HashSet<String> = book.known.keys.iter().cloned().collect();
+    let mut out = Vec::new();
+    for key in keys {
+        let paragraphs = 0..book.doc.paragraphs.len();
+        let like = { paragraphs }.find(|&at| book.note_of(at).as_deref() == Some(key));
+        let part = 1 + usize::from(key.starts_with("n:e"));
+        let (Some(like), Some(_)) = (like, texts.note(part, key)) else {
+            continue;
+        };
+        let notes = texts.parts[part].iter().flat_map(|part| &part.root.kids);
+        used.extend(notes.filter_map(|one| Some(format!("{}{}", &key[..4], one.attr("w:id")?))));
+        let mine = used.iter().filter_map(|one| one.strip_prefix(&key[..4]));
+        let highest = mine.filter_map(|one| one.parse::<i32>().ok()).max();
+        let above = highest.unwrap_or(0).max(0).saturating_add(1);
+        let mut free = (above..i32::MAX).chain(1..above);
+        let id = free.find(|id| !used.contains(&format!("{}{id}", &key[..4])));
+        let Some(id) = id else { continue };
+        let new = Renewed {
+            key: key.to_string(),
+            id: id.to_string(),
+            like,
+        };
+        used.insert(new.name());
+        out.push(new);
+    }
+    out
 }
 
 /// 编辑改过几处：连在一起的算一处。

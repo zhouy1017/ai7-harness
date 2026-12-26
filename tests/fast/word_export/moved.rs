@@ -1,0 +1,417 @@
+//! 挪动过的段在记修订的文件里写了两遍：旧处记成删掉，新处记成插入。两处的编号各用各的，
+//! 脚注、尾注各有一条自己的；全部接受只剩新的，全部拒绝回到旧的。
+//!
+//! 编号重没重，[`Book::build`] 每次都查。
+
+use std::collections::BTreeMap;
+
+use ai7_docx::{
+    export::{BlockedWhy, Built, Failed},
+    import::RevisionChoice::{self, AsMarks, IntoText},
+};
+
+use super::{
+    Book,
+    make::{para, plain, run},
+    places::{
+        ALL, BODY, HIDDEN, SHOWN, comments, del, export, image, ins, note, noted, open, part,
+    },
+    reader::{self, Node, View, laid},
+    stuck::accept,
+};
+
+const FOOTNOTES: &str = "word/footnotes.xml";
+const ENDNOTES: &str = "word/endnotes.xml";
+
+/// 图多得压得住的一段：和它换位置，算挪动的总是另一段。
+fn ballast() -> String {
+    para(&(run("压舱石。") + &(80..92).map(image).collect::<String>()))
+}
+
+/// 要挪的一段在第二，挪到压舱石后面去。
+fn book(inner: &str, parts: &[(&str, &str)], choice: RevisionChoice) -> Book {
+    let body = [plain("首段。"), para(inner), ballast(), plain("末段。")];
+    open(&body, parts, choice)
+}
+
+fn footnote(id: u32, inner: &str) -> String {
+    format!("<w:footnote w:id=\"{id}\">{inner}</w:footnote>")
+}
+
+/// 带着注号的一段注文。
+fn first(inner: &str) -> String {
+    para(&format!("<w:r><w:footnoteRef/></w:r>{inner}"))
+}
+
+/// 每一条注照这种读法是哪几段字。一个字也没有的也列着。
+fn notes(built: &Built, name: &str, view: View) -> BTreeMap<String, Vec<String>> {
+    let part = reader::parse(part(built, name).as_bytes());
+    let one = |note: &Node| {
+        let lines = reader::lines(note, view);
+        let words = lines.iter().map(|one| one.show()).collect();
+        (note.attr("w:id").unwrap().to_string(), words)
+    };
+    part.kids.iter().map(one).collect()
+}
+
+fn listed(all: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+    let one = |one: &(&str, &[&str])| {
+        let words = one.1.iter().map(|one| one.to_string()).collect();
+        (one.0.to_string(), words)
+    };
+    all.iter().map(one).collect()
+}
+
+#[test]
+fn a_moved_paragraph_has_notes_of_its_own() {
+    let own = footnote(2, &(first(&run("旧志。")) + &plain("又见碑文。")));
+    let other = footnote(5, &first(&run("别的。")));
+    let end = "<w:endnote w:id=\"3\"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t>尾上说。</w:t></w:r></w:p></w:endnote>";
+    let footnotes = own + &other;
+    let parts = [("footnotes", &*footnotes), ("endnotes", end)];
+    let inner = [
+        run("潮水"),
+        note(2),
+        run("记得"),
+        "<w:r><w:endnoteReference w:id=\"3\"/></w:r>".to_string(),
+        run("每一条船。"),
+    ]
+    .concat();
+    type Change = fn(&mut Book);
+    // 怎么改注文，和改完各是哪几段。
+    let cases: [(Change, &[&str], &[&str]); 6] = [
+        (|_| (), &["旧志。", "又见碑文。"], &["尾上说。"]),
+        (
+            |book| {
+                let at = book.find("旧志");
+                book.replace(at, "旧志", "县志稿");
+                let at = book.find("尾上");
+                book.replace(at, "说", "另说");
+            },
+            &["县志稿。", "又见碑文。"],
+            &["尾上另说。"],
+        ),
+        (
+            |book| {
+                let at = book.find("又见");
+                book.split(at, "碑文");
+            },
+            &["旧志。", "又见", "碑文。"],
+            &["尾上说。"],
+        ),
+        (
+            |book| {
+                let at = book.find("又见");
+                book.remove(at);
+            },
+            &["旧志。"],
+            &["尾上说。"],
+        ),
+        (
+            |book| {
+                let at = book.find("旧志");
+                book.merge(at);
+            },
+            &["旧志。又见碑文。"],
+            &["尾上说。"],
+        ),
+        // 头一段删了，注文前面照样有注号；尾注删得一个字不剩。
+        (
+            |book| {
+                let at = book.find("旧志");
+                book.remove(at);
+                let at = book.find("尾上");
+                book.replace(at, "尾上说。", "");
+            },
+            &["又见碑文。"],
+            &[],
+        ),
+    ];
+    for choice in [IntoText, AsMarks] {
+        for (change, words, last) in cases {
+            let mut book = book(&inner, &parts, choice);
+            change(&mut book);
+            book.shift(1, 2);
+            book.replace(2, "每一条", "每条");
+            for options in ALL {
+                let built = export(&book, options);
+                let accepted = laid(&built.bytes, View::Accept);
+                if !options.show_edits {
+                    assert_eq!(accepted[2], "潮水[2]记得[3]每条船。");
+                    let found = notes(&built, FOOTNOTES, View::Accept);
+                    assert_eq!(found, listed(&[("2", words), ("5", &["别的。"])]));
+                    let found = notes(&built, ENDNOTES, View::Accept);
+                    assert_eq!(found, listed(&[("3", last)]));
+                    continue;
+                }
+                assert_eq!(accepted[2], "潮水[6]记得[4]每条船。");
+                assert_eq!(accepted.len(), 4);
+                let original = laid(&book.original, View::Reject);
+                assert_eq!(original[1], "潮水[2]记得[3]每一条船。");
+                assert_eq!(laid(&built.bytes, View::Reject), original);
+                // 接受以后旧的一条空了（注号没了，Word 连它一起去掉），拒绝以后新的一条空了。
+                let found = notes(&built, FOOTNOTES, View::Accept);
+                let wanted = [("2", &[][..]), ("6", words), ("5", &["别的。"])];
+                assert_eq!(found, listed(&wanted));
+                let found = notes(&built, FOOTNOTES, View::Reject);
+                let old: &[&str] = &["旧志。", "又见碑文。"];
+                assert_eq!(found, listed(&[("2", old), ("6", &[]), ("5", &["别的。"])]));
+                let found = notes(&built, ENDNOTES, View::Accept);
+                assert_eq!(found, listed(&[("3", &[]), ("4", last)]));
+                let found = notes(&built, ENDNOTES, View::Reject);
+                assert_eq!(found, listed(&[("3", &["尾上说。"]), ("4", &[])]));
+                // 每一条都有自己的注号，排在最前面。
+                let footnotes = reader::parse(part(&built, FOOTNOTES).as_bytes());
+                for one in &footnotes.kids {
+                    assert_eq!(one.every("w:footnoteRef").len(), 1);
+                }
+                let new = part(&built, FOOTNOTES);
+                let new = new.split("w:id=\"6\"").nth(1).unwrap();
+                assert!(new.find("w:footnoteRef") < new.find("<w:t"), "{new}");
+            }
+        }
+    }
+}
+
+/// 注文里的批注和作者的修订跟着新的一条走，不写两遍；处置过的照处置过的。
+#[test]
+fn what_is_in_a_moved_note_goes_along_once() {
+    let texts = comments(&[(0, "甲", "哪一年？"), (1, "乙", "两段都查。")]);
+    let whole = |inner: &str| {
+        let open = "<w:commentRangeStart w:id=\"1\"/>";
+        let close = "<w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r>";
+        first(&(open.to_string() + inner)) + &para(&(run("又见碑文。") + close))
+    };
+    let inner = [
+        run("旧"),
+        del(11, "甲", "县"),
+        ins(12, "甲", &run("州")),
+        noted(0, &run("志")),
+        run("。"),
+    ];
+    let footnotes = footnote(2, &whole(&inner.concat()));
+    let parts = [("comments", &*texts), ("footnotes", &*footnotes)];
+    let inner = run("潮水") + &note(2) + &run("记得。");
+    let read = |built: &Built, view| notes(built, FOOTNOTES, view);
+    for choice in [IntoText, AsMarks] {
+        let mut book = book(&inner, &parts, choice);
+        book.shift(1, 2);
+        let built = export(&book, SHOWN);
+        let new: &[&str] = &["‹1旧州‹0志0›^0。", "又见碑文。1›^1"];
+        assert_eq!(
+            read(&built, View::Accept),
+            listed(&[("2", &[]), ("3", new)])
+        );
+        // 批注不在旧的那一条里了，别的都回去。
+        let found = &read(&built, View::Reject)["2"];
+        assert_eq!(found, &["旧县志。", "又见碑文。"]);
+        assert_eq!(built.comments, 0);
+        assert!(built.lost.is_empty() && built.left_out.is_empty());
+
+        let built = export(&book, HIDDEN);
+        assert_eq!(read(&built, View::Accept), listed(&[("2", new)]));
+
+        if choice == AsMarks {
+            // 采纳了的是稿件的字，接受、拒绝都不丢。
+            accept(&mut book);
+            let built = export(&book, SHOWN);
+            assert_eq!(read(&built, View::Accept)["3"], new);
+            assert_eq!(read(&built, View::Reject)["2"], ["旧县志。", "又见碑文。"]);
+        }
+    }
+}
+
+/// 一个字也没有的注搬了家，另写的一条也是空的，注号还在里面。
+#[test]
+fn a_wordless_note_moves_too() {
+    // 作者把注文全删了：并入正文以后一个字也没有。
+    let notes_of = [first(""), first(&del(9, "甲", "不要了"))];
+    let inner = run("潮水") + &note(2) + &run("记得。");
+    for (content, choice) in notes_of.iter().zip([AsMarks, IntoText]) {
+        let footnotes = footnote(2, content);
+        let mut book = book(&inner, &[("footnotes", &footnotes)], choice);
+        assert!(book.paragraphs[1].anchors.is_empty());
+        book.shift(1, 2);
+        let built = export(&book, SHOWN);
+        assert_eq!(laid(&built.bytes, View::Accept)[2], "潮水[3]记得。");
+        assert_eq!(laid(&built.bytes, View::Reject)[1], "潮水[2]记得。");
+        assert_eq!(notes(&built, FOOTNOTES, View::Accept).len(), 2);
+        let new = reader::parse(part(&built, FOOTNOTES).as_bytes());
+        assert_eq!(new.every("w:footnoteRef").len(), 2);
+        let built = export(&book, HIDDEN);
+        assert_eq!(laid(&built.bytes, View::Accept)[2], "潮水[2]记得。");
+    }
+}
+
+/// 长得导入时切成了两截的注文，搬过去还是一段，字一个不少。
+#[test]
+fn a_long_note_stays_in_one_piece() {
+    let (front, back) = ("甲。".repeat(3000), "乙。".repeat(3000));
+    let turned = run(&front) + "<w:r><w:br/></w:r>" + &run(&back);
+    let long = "丙。".repeat(6000);
+    let cases = [
+        (turned, format!("{front}\n{back}")),
+        (run(&long), long.clone()),
+    ];
+    for (words, wanted) in cases {
+        let footnotes = footnote(2, &first(&words));
+        let inner = run("潮水") + &note(2) + &run("记得。");
+        let mut book = book(&inner, &[("footnotes", &footnotes)], IntoText);
+        assert_eq!(book.paragraphs.len(), 6);
+        book.shift(1, 2);
+        let built = export(&book, SHOWN);
+        assert_eq!(notes(&built, FOOTNOTES, View::Accept)["3"], [&*wanted]);
+        assert_eq!(notes(&built, FOOTNOTES, View::Reject)["2"], [&*wanted]);
+        let new = reader::parse(part(&built, FOOTNOTES).as_bytes());
+        assert_eq!(new.kids[1].every("w:p").len(), 1);
+        assert_eq!(new.kids[1].every("w:footnoteRef").len(), 1);
+    }
+}
+
+/// 注文里有表格的搬不了：说清是哪一段，不写一份打不开的文件。
+#[test]
+fn a_moved_note_with_a_table_is_refused_by_name() {
+    let table = super::stuck::table(&[plain("格子")]);
+    let footnotes = footnote(2, &(first(&run("见表。")) + &table + &plain("完。")));
+    let inner = run("潮水") + &note(2) + &run("记得。");
+    let mut book = book(&inner, &[("footnotes", &footnotes)], IntoText);
+    export(&book, SHOWN);
+    book.shift(1, 2);
+    match book.build(SHOWN) {
+        Err(Failed::Blocked(blocked)) => {
+            assert_eq!(blocked.why, BlockedWhy::Table);
+            let at = book.find("格子");
+            assert_eq!(blocked.paragraph, Some(book.paragraphs[at].id));
+        }
+        other => panic!("{:?}", other.map(|one| one.number)),
+    }
+    // 不记修订就只有一条，写得出来。
+    export(&book, HIDDEN);
+}
+
+/// 一个图形：图、文本框，框里有书签、批注、许可、内容控件和作者的修订。旧式写法的另有一份。
+fn drawing() -> String {
+    let words = [
+        "<w:bookmarkStart w:id=\"31\" w:name=\"框里\"/>",
+        &noted(0, &run("框里的字")),
+        "<w:permStart w:id=\"32\" w:edGrp=\"everyone\"/><w:permEnd w:id=\"32\"/>",
+        &ins(33, "甲", &run("添的")),
+        "<w:bookmarkEnd w:id=\"31\"/>",
+        "<w:sdt><w:sdtPr><w:alias w:val=\"控件\"/><w:id w:val=\"-77\"/></w:sdtPr><w:sdtContent>",
+        &run("控件里"),
+        "</w:sdtContent></w:sdt>",
+    ]
+    .concat();
+    let frame = format!(
+        "<w:txbxContent><w:p xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" \
+         w14:paraId=\"0A0B0C0D\" w14:textId=\"77777777\">{words}</w:p></w:txbxContent>"
+    );
+    // 旧式写法里的不带批注，那一条只能有一处。
+    let plain = "<w:txbxContent><w:p><w:r><w:t>框里的字</w:t></w:r></w:p></w:txbxContent>";
+    format!(
+        "<w:r><mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">\
+         <mc:Choice Requires=\"wpg\"><w:drawing>\
+         <wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
+         xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\" \
+         wp14:anchorId='1A2B3C4D' wp14:editId=\"5E6F7081\"><wp:docPr id=\"7\" name=\"组合 7\" descr=\"a > b &amp; c = 'd'\"/>\
+         <wpg:wgp xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\" \
+         xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" \
+         xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" \
+         xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+         <wps:wsp><wps:cNvPr id=\"8\" name=\"框\"/><wps:txbx>{frame}</wps:txbx></wps:wsp>\
+         <pic:pic><pic:nvPicPr><pic:cNvPr id=\"9\" name=\"图\"/></pic:nvPicPr><a:blip r:embed=\"rI1\"/></pic:pic>\
+         <wps:cxnSp><wps:cNvPr id=\"10\" name=\"线\"/><a:stCxn id=\"8\" idx=\"1\"/><a:endCxn id=\"9\" idx=\"0\"/></wps:cxnSp>\
+         </wpg:wgp></wp:inline></w:drawing></mc:Choice>\
+         <mc:Fallback><w:pict xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\">\
+         <v:shapetype id=\"_x0000_t202\"/><v:shape id=\"组合 7\" o:spid=\"_x0000_s1026\" type=\"#_x0000_t202\">\
+         <v:textbox>{plain}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>"
+    )
+}
+
+/// 嵌进来的一个对象。
+fn object() -> String {
+    "<w:r><w:object xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\">\
+     <v:shape id=\"_x0000_i1025\" type=\"#_x0000_t75\" o:ole=\"\"/>\
+     <o:OLEObject Type=\"Embed\" ProgID=\"Equation.3\" ShapeID=\"_x0000_i1025\" ObjectID=\"_1234567890\" r:id=\"rO1\"/>\
+     </w:object></w:r>"
+        .to_string()
+}
+
+#[test]
+fn everything_copied_has_its_own_numbers() {
+    let texts = comments(&[(0, "甲", "框里写什么？")]);
+    let inner = run("潮水") + &drawing() + &run("记得") + &object() + &run("每一条船。");
+    for choice in [IntoText, AsMarks] {
+        let mut book = book(&inner, &[("comments", &texts)], choice);
+        // 一处不动：一个字节也不改。
+        let before = part(&export(&book, SHOWN), BODY);
+        assert!(before.contains(&drawing()) && before.contains(&object()));
+        book.shift(1, 2);
+        let built = export(&book, SHOWN);
+        let body = reader::parse(part(&built, BODY).as_bytes());
+        let (new, old) = (body.every("w:ins"), body.every("w:del"));
+        let holds = |all: Vec<&Node>, name: &str| {
+            let all: Vec<Node> = all
+                .into_iter()
+                .filter(|one| !one.every(name).is_empty())
+                .cloned()
+                .collect();
+            all[0].clone()
+        };
+        let (new, old) = (holds(new, "wp:docPr"), holds(old, "wp:docPr"));
+        // 旧处的编号照旧；书签和许可跟着新处的走。
+        for (name, attr, value) in [
+            ("wp:docPr", "id", "7"),
+            ("pic:cNvPr", "id", "9"),
+            ("a:stCxn", "id", "8"),
+            ("w:p", "w14:paraId", "0A0B0C0D"),
+        ] {
+            assert_eq!(old.every(name)[0].attr(attr), Some(value), "{name}");
+            assert_ne!(new.every(name)[0].attr(attr), Some(value), "{name}");
+        }
+        for name in ["w:bookmarkStart", "w:permEnd"] {
+            assert_eq!(
+                (new.every(name).len(), old.every(name).len()),
+                (1, 0),
+                "{name}"
+            );
+        }
+        // 批注全文只有一处，不留在旧处。当成标记读进来的，框里的字书稿里没有，挂在开头那个字上。
+        for name in ["w:commentReference", "w:commentRangeStart"] {
+            let first = &body.every("w:p")[0];
+            let here = match choice {
+                IntoText => &new,
+                _ => first,
+            };
+            assert_eq!(here.every(name).len(), 1, "{name}");
+            assert_eq!(body.every(name).len(), 1, "{name}");
+        }
+        // 互相指着的还指着对的那一个。
+        assert_eq!(
+            new.every("a:stCxn")[0].attr("id"),
+            new.every("wps:cNvPr")[0].attr("id")
+        );
+        assert_eq!(
+            new.every("a:endCxn")[0].attr("id"),
+            new.every("pic:cNvPr")[0].attr("id")
+        );
+        assert_eq!(
+            new.every("wp:docPr")[0].attr("descr"),
+            Some("a > b & c = 'd'")
+        );
+        for one in body.every("w:object") {
+            let shape = one.child("v:shape").unwrap().attr("id");
+            assert_eq!(one.child("o:OLEObject").unwrap().attr("ShapeID"), shape);
+        }
+        assert_eq!(body.every("w:object").len(), 2);
+        // 不记修订的只有一份，原来的编号不动。
+        for options in [HIDDEN, ALL[2]] {
+            let built = export(&book, options);
+            let body = part(&built, BODY);
+            assert_eq!(body.matches("wp:docPr id=\"7\"").count(), 1);
+            assert_eq!(body.matches("<w:object").count(), 1);
+            assert!(body.contains(&object()));
+            assert_eq!(body.matches("w:name=\"框里\"").count(), 1);
+        }
+    }
+}

@@ -11,6 +11,7 @@ use std::{
 use super::{
     BlockedWhy, Failed,
     compose::{Book, Place, Region},
+    copies::Copies,
     flatten::{How, move_range, whole},
     leaves::{End, Kind, Leaf, Leaves, NONE, Role, Shell, is_deletion, is_insertion},
     marks::Marks,
@@ -115,6 +116,7 @@ pub(super) struct Writer<'w, 'a, 'x> {
     elements: &'w [(&'x El, (bool, bool))],
     how: How<'w>,
     next_id: u64,
+    pub copies: Copies,
     /// 哪几层外壳写过了。只能有一处的，合上以后不再开。
     opened: HashSet<u32>,
     /// 哪几个 run 的格式修订记录写过了。
@@ -135,7 +137,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         sources: &'w [Option<Source<'x>>],
         elements: &'w [(&'x El, (bool, bool))],
         how: How<'w>,
-        next_id: u64,
+        (next_id, copies): (u64, Copies),
     ) -> Self {
         let mut out = Self {
             book,
@@ -145,6 +147,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             elements,
             how,
             next_id,
+            copies,
             opened: HashSet::new(),
             recorded: HashSet::new(),
             known: HashMap::new(),
@@ -612,6 +615,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         };
         let place = || match region.place {
             Place::Before { paragraph, .. } | Place::After { paragraph, .. } => paragraph,
+            Place::Note(nth) => self.book.renewed[nth].like,
             Place::There => self.book.units[region.units.start].paragraphs.start,
         };
         let like = own.or_else(words).or(before).or(after);
@@ -905,6 +909,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                 ..self.how
             };
             let xml = whole(source.part, leaf.el, how)?;
+            let xml = self.numbered(source.part, (at, leaf.el), copy, xml)?;
             if field && inner != links {
                 // 域不能套在修订里面，修订写在域里面。
                 let part = source.part;
@@ -974,6 +979,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                 ..self.how
             };
             let xml = whole(source.part, leaf.el, how)?;
+            let xml = self.numbered(source.part, (at, leaf.el), copy, xml)?;
             line.body.push_str(&xml);
         }
         if let Role::CommentMark(_) = leaf.role {
@@ -981,6 +987,57 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             self.answer(line, prefix, leaf.role);
         }
         Ok(0)
+    }
+
+    fn numbered(
+        &mut self,
+        part: &Part,
+        leaf: (u32, &El),
+        copy: bool,
+        xml: String,
+    ) -> Result<String, Failed> {
+        let next = &mut self.next_id;
+        let mut id = || {
+            *next += 1;
+            *next - 1
+        };
+        self.copies.written(part, leaf, copy, xml, &mut id)
+    }
+
+    /// 另写的一条注：标签照旧的一条，换成自己的号。一个字也没有的照抄旧的。
+    pub(super) fn note(&mut self, nth: usize, old: &El, fresh: &str) -> Result<String, Failed> {
+        let note = &self.book.renewed[nth];
+        let source = self.source(note.like);
+        let (part, prefix) = (source.part, source.prefix);
+        let name = part.raw_name(old);
+        let open = renumber(part.open_tag(old), prefix, note.id.clone());
+        let worded = |one: &crate::model::Laid| self.book.note_of(one.from[0]);
+        let words = self.book.base.paragraphs.iter().filter_map(worded);
+        let inner = match (fresh, words.clone().any(|one| one == note.key)) {
+            ("", true) => format!("<{prefix}p/>"),
+            ("", false) => {
+                // 里面作者的修订照稿件的读法收拾掉：那样读着才没有字。
+                let how = How {
+                    revisions: Some(!self.book.marked),
+                    records: false,
+                    moves: false,
+                    ..self.how
+                };
+                let next = &mut self.next_id;
+                let mut id = || {
+                    *next += 1;
+                    *next - 1
+                };
+                let xml = whole(part, old, how)?;
+                let inner = xml
+                    .strip_prefix(part.open_tag(old))
+                    .and_then(|one| one.strip_suffix(&*format!("</{name}>")));
+                let inner = inner.ok_or_else(|| Failed::broken("注抄坏了"))?;
+                self.copies.renumber(part, inner, true, &mut id)?
+            }
+            (fresh, _) => fresh.to_string(),
+        };
+        Ok(format!("{open}{inner}</{name}>"))
     }
 
     /// 原有批注新加的回复，起止和引用跟着原批注放。
@@ -1347,7 +1404,7 @@ fn first_look(element: &El) -> Option<&El> {
 }
 
 /// 外壳开始标签换一个号。
-fn renumber(open: &str, prefix: &str, id: u64) -> String {
+fn renumber(open: &str, prefix: &str, id: impl std::fmt::Display) -> String {
     let key = format!("{prefix}id=");
     let Some(start) = open.find(&key).map(|at| at + key.len()) else {
         return open.to_string();

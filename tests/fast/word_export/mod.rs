@@ -6,6 +6,7 @@ mod edits;
 pub mod library;
 pub mod make;
 mod marks;
+mod moved;
 mod places;
 mod quiet;
 mod random;
