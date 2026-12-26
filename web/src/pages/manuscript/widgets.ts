@@ -1,6 +1,7 @@
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Decoration } from "prosemirror-view";
 import type { Anchor } from "../../generated/Anchor";
+import type { HiddenWhy } from "../../generated/HiddenWhy";
 import type { NotShownWhy } from "../../generated/NotShownWhy";
 import type { OriginalImage } from "../../generated/OriginalImage";
 import type { ParagraphId } from "../../generated/ParagraphId";
@@ -31,6 +32,14 @@ const NOT_SHOWN: Record<NotShownWhy, string> = {
   missing: "原件里找不到这张图",
 };
 
+/** 原件里看不见的字，鼠标停上去说为什么。 */
+const HIDDEN: Record<HiddenWhy, string> = {
+  hidden: "这些字在原件里看不见：设成了隐藏",
+  same_colour: "这些字在原件里看不见：颜色和底色一样",
+  too_small: "这些字在原件里看不见：字太小",
+  zero_width: "这里夹着看不见的字符",
+};
+
 /** 每条注是几号，号码在正文的哪一段。改字不会动它，段落有增减才重新排。 */
 export interface Numbers {
   labels: Map<ParagraphId, string>;
@@ -58,8 +67,12 @@ export function numbersOf(doc: ProseMirrorNode, anchors: Anchors): Numbers {
   return { labels, heads };
 }
 
+/** 是标在字上的，不是夹在字中间的。它旁边的字照平常删。 */
+export const isOnWords = (spec: { onWords?: boolean }): boolean =>
+  !!spec.onWords;
+
 /**
- * 一段里夹在字中间的图和注的号码。只是画出来，不占文字的位置，也不能改。
+ * 一段里夹在字中间的图和注的号码，和标出来的看不见的字。只是画出来，不占文字的位置，也不能改。
  * `ahead` 那一处的画在光标后面：光标在它们前面，接着打的字也在前面。
  */
 export function widgetsIn(
@@ -116,6 +129,16 @@ export function widgetsIn(
         return fresh;
       };
       put(at, `${key} ${nth}`, draw, after);
+    } else if (one.what === "hidden") {
+      const { why } = one;
+      const end = position + 1 + Math.min(one.end, node.content.size);
+      // 一个字也不剩了的不标。
+      if (at === end) continue;
+      const look = {
+        class: `ai7-hidden ai7-hidden-${why}`,
+        title: HIDDEN[why],
+      };
+      all.push(Decoration.inline(at, end, look, { onWords: true }));
     }
   }
   return all;

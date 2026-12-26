@@ -7,9 +7,12 @@ use ai7_manuscript::{
 use ai7_protocol::{
     ids::SourceId,
     message::WriteReceipt,
-    ops::manuscript::{
-        Anchor, Anchored, FindInManuscript, FindText, FoundInManuscript, ReadOutline,
-        ReadTextChanges, ReplaceAll, TableCell, TextChanges,
+    ops::{
+        import::HiddenWhy,
+        manuscript::{
+            Anchor, Anchored, FindInManuscript, FindText, FoundInManuscript, ReadOutline,
+            ReadTextChanges, ReplaceAll, TableCell, TextChanges,
+        },
     },
     page::Cursor,
 };
@@ -35,6 +38,24 @@ fn image(at: u32) -> Anchor {
         },
     }
 }
+
+fn field(at: u32, end: u32) -> Anchor {
+    Anchor {
+        at,
+        what: Anchored::Field { end },
+    }
+}
+
+fn hidden(at: u32, end: u32) -> Anchor {
+    let why = HiddenWhy::TooSmall;
+    Anchor {
+        at,
+        what: Anchored::Hidden { end, why },
+    }
+}
+
+/// 盖着一截字的两种，走法一样。
+const COVERS: [fn(u32, u32) -> Anchor; 2] = [field, hidden];
 
 fn anchored(text: &str, anchors: &[Anchor]) -> Paragraph {
     let mut paragraph = Paragraph::body(text);
@@ -106,16 +127,12 @@ fn a_split_keeps_every_word_note_and_mark() {
     }
 }
 
-/// 光标在注号哪一边，字就写在哪一边。图片一样；书签不动；域的两头以外打的字不进域。
+/// 光标在注号哪一边，字就写在哪一边。图片一样；书签不动；域和看不见的字，两头以外打的字不进去。
 #[test]
 fn a_note_at_the_break_goes_to_the_half_the_caret_says() {
     let bookmark = Anchor {
         at: 1,
         what: Anchored::BookmarkStart { source: "7".into() },
-    };
-    let field = |at, end| Anchor {
-        at,
-        what: Anchored::Field { end },
     };
     let (seen, shown) = (note(1), image(1));
     let paragraph = anchored(
@@ -125,6 +142,7 @@ fn a_note_at_the_break_goes_to_the_half_the_caret_says() {
             seen.clone(),
             bookmark.clone(),
             field(1, 3),
+            hidden(1, 3),
             shown.clone(),
             note(2),
         ],
@@ -156,7 +174,9 @@ fn a_note_at_the_break_goes_to_the_half_the_caret_says() {
                 assert_eq!(left.contains(one), !before);
             }
             // 从接缝开始的域整个在后一半；书签跟着留下原来段号的那一半。
-            assert!(right.contains(&Anchored::Field { end: 2 }));
+            for over in COVERS {
+                assert!(right.contains(&over(0, 2).what));
+            }
             assert_eq!(left.contains(&bookmark.what), kept == Half::Front);
             assert_eq!(book.now(front).unwrap().text, "甲");
         }
@@ -166,7 +186,6 @@ fn a_note_at_the_break_goes_to_the_half_the_caret_says() {
 #[test]
 fn words_go_on_the_side_of_the_note_the_caret_is_on() {
     let other = |at, what| Anchor { at, what };
-    let field = |at, end| other(at, Anchored::Field { end });
     let bookmark = |at| {
         let source = "7".into();
         other(at, Anchored::BookmarkStart { source })
@@ -189,7 +208,7 @@ fn words_go_on_the_side_of_the_note_the_caret_is_on() {
         let now = book.now(id).unwrap().anchors().unwrap();
         now.into_iter()
             .map(|one| match one.what {
-                Anchored::Field { end } => (one.at, end),
+                Anchored::Field { end } | Anchored::Hidden { end, .. } => (one.at, end),
                 _ => (one.at, one.at),
             })
             .collect::<Vec<_>>()
@@ -213,14 +232,40 @@ fn words_go_on_the_side_of_the_note_the_caret_is_on() {
     let with_bookmark = [note(1), bookmark(1)];
     let done = spots(&with_bookmark, vec![before(id, 1, 1, "丁")]);
     assert_eq!(done, [(1, 1), (2, 2)]);
-    // 域的里面、开头以前、末尾以后。
-    for change in [text, before] {
-        let done = |at| spots(&[field(1, 2)], vec![change(id, at, at, "丁")]);
-        assert_eq!(done(1), [(2, 3)]);
-        assert_eq!(done(2), [(1, 2)]);
+    for over in COVERS {
+        // 里面、开头以前、末尾以后。
+        for change in [text, before] {
+            let done = |at| spots(&[over(1, 2)], vec![change(id, at, at, "丁")]);
+            assert_eq!(done(1), [(2, 3)]);
+            assert_eq!(done(2), [(1, 2)]);
+        }
+        let inside = |start, end, new| spots(&[over(1, 3)], vec![text(id, start, end, new)]);
+        assert_eq!(inside(2, 2, "丁"), [(1, 4)]);
+        // 换掉的字压着它的一头：剩下的还盖着，不多盖。
+        assert_eq!(inside(0, 2, ""), [(0, 1)]);
+        assert_eq!(inside(0, 2, "丁戊己"), [(3, 4)]);
+        assert_eq!(inside(2, 3, "丁戊"), [(1, 4)]);
+        assert_eq!(inside(1, 3, ""), [(1, 1)]);
     }
-    let inside = spots(&[field(1, 3)], vec![text(id, 2, 2, "丁")]);
-    assert_eq!(inside, [(1, 4)]);
+}
+
+/// 拆开时截到接缝为止，并起来时跟着后一段挪。撤销和重做由随机序列查。
+#[test]
+fn a_covered_stretch_is_cut_at_the_break_and_moves_with_the_rear() {
+    for over in COVERS {
+        let all = [Paragraph::body("丁"), anchored("甲乙丙", &[over(0, 2)])];
+        let book = Book::new(&all);
+        let (change, rear) = split(all[1].id, 1, Half::Front);
+        book.step(vec![change]);
+        let anchors = |id| book.now(id).unwrap().anchors().unwrap();
+        assert_eq!(anchors(all[1].id), [over(0, 1)]);
+        assert_eq!(anchors(rear), []);
+
+        let book = Book::new(&all);
+        book.step(vec![merge(all[0].id, all[1].id, Half::Rear)]);
+        let whole = book.now(all[1].id).unwrap();
+        assert_eq!(whole.anchors().unwrap(), [over(1, 3)]);
+    }
 }
 
 #[test]

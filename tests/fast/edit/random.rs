@@ -4,7 +4,10 @@ use std::{collections::HashMap, fs, thread};
 
 use ai7_protocol::{
     ids::SourceId,
-    ops::manuscript::{Anchor, Anchored, TableCell},
+    ops::{
+        import::HiddenWhy,
+        manuscript::{Anchor, Anchored, TableCell},
+    },
 };
 use serde_json::{Value, json};
 
@@ -102,6 +105,11 @@ impl Random {
                     1 => Anchored::Image {
                         source,
                         original: self.uuid().parse::<SourceId>().unwrap(),
+                    },
+                    // 看不见的字和域走法一样，两种轮着来。
+                    2 if nth % 2 == 1 => Anchored::Hidden {
+                        end,
+                        why: HiddenWhy::Hidden,
                     },
                     2 => Anchored::Field { end },
                     _ => Anchored::Other { source },

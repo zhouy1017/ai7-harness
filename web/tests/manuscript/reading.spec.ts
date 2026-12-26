@@ -151,6 +151,19 @@ test("光标在很后面，下一处从光标往后找，后面没有了回到�
   await expect(page.locator(".ai7-found")).toBeInViewport();
 });
 
+test("后面几页还没读到就连着按，按几下走几处，处数不乱", async ({ page }) => {
+  await button(page, "查找替换").click();
+  await page.getByLabel("查找内容").fill("河水");
+  await expect(count(page)).toHaveText("一共 150 处");
+  await caret(page, 64, "start");
+  await page.evaluate(() => {
+    const bar = document.querySelector<HTMLFormElement>("[role=search]")!;
+    for (let nth = 0; nth < 3; nth += 1) bar.requestSubmit();
+  });
+  await expect(count(page)).toHaveText("第 149 处，一共 150 处");
+  await expect(page.locator(".ai7-found")).toBeInViewport();
+});
+
 test("替换一处；全部替换先说处数，一步撤得回", async ({ page }) => {
   await caret(page, 0, "start");
   await button(page, "查找替换").click();

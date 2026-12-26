@@ -153,8 +153,8 @@ impl Joint {
         }
         match anchor.what {
             Anchored::Note { .. } | Anchored::Image { .. } => !self.before_anchors,
-            // 从接缝开始的域没有跨过接缝，整个在后一半。
-            Anchored::Field { end } if end > self.at => false,
+            // 从接缝开始的域没有跨过接缝，整个在后一半。看不见的字也一样。
+            Anchored::Field { end } | Anchored::Hidden { end, .. } if end > self.at => false,
             _ => self.kept == Half::Front,
         }
     }
@@ -555,11 +555,19 @@ fn undone(write: &Write<'_>, kind: &str, joint: Joint) -> Result<(), ServiceErro
         .map_err(not_written)
 }
 
+/// 盖着一截字的锚点，盖到哪里为止：域和看不见的字，两种跟着编辑走的规矩一样。别的只停在一处，没有。
+pub(crate) fn end_of(what: &mut Anchored) -> Option<&mut u32> {
+    match what {
+        Anchored::Field { end } | Anchored::Hidden { end, .. } => Some(end),
+        _ => None,
+    }
+}
+
 fn shifted(anchors: Vec<Anchor>, to: impl Fn(u32) -> u32) -> Vec<Anchor> {
     let mut anchors = anchors;
     for anchor in &mut anchors {
         anchor.at = to(anchor.at);
-        if let Anchored::Field { end } = &mut anchor.what {
+        if let Some(end) = end_of(&mut anchor.what) {
             *end = to(*end);
         }
     }

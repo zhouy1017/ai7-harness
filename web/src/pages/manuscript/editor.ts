@@ -57,6 +57,7 @@ import {
   selectedParagraphs,
 } from "./structure";
 import {
+  isOnWords,
   type Numbers,
   numbersOf,
   widgetsIn,
@@ -139,7 +140,7 @@ export class Editor {
   readonly #events: EditorEvents;
   readonly #line: ReadingLine;
   #anchors: Anchors;
-  /** 图和注的号码。 */
+  /** 图和注的号码，和标出来的看不见的字。 */
   #widgets = DecorationSet.empty;
   #numbers: Numbers = { labels: new Map(), heads: new Map() };
   readonly #host: WidgetsHost;
@@ -830,7 +831,8 @@ export class Editor {
       return true;
     }
     // 光标紧挨着图或号码时，有的浏览器删的是它，不是字。自己删。
-    if (command || this.#widgets.find(pos, pos).length === 0) return false;
+    const beside = this.#widgets.find(pos, pos, (spec) => !isOnWords(spec));
+    if (command || beside.length === 0) return false;
     const [from, to] =
       key === "Backspace"
         ? [pos - lastCharacter(text.slice(0, at)).length, pos]

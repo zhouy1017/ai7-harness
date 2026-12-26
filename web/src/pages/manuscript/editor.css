@@ -85,6 +85,25 @@
   background: var(--selection);
 }
 
+/* 原件里看不见的字。这里看得见，编辑才知道它在。 */
+.ai7-hidden {
+  border-bottom: 1px dashed var(--status-attention);
+  color: var(--text-faint);
+  background: var(--status-attention-surface);
+}
+
+/* 看得见的字里夹着零宽字符：字照常显示。只有零宽字符的一截没有宽度，前面画一小块才看得见。 */
+.ai7-hidden-zero_width {
+  color: inherit;
+  background: none;
+}
+
+.ai7-hidden-zero_width::before {
+  padding: 0 1px;
+  color: var(--status-attention);
+  content: "¦";
+}
+
 .ai7-table {
   width: 100%;
   margin: 0 0 1em;
