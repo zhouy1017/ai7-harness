@@ -255,8 +255,9 @@ async fn a_slow_write_blocks_neither_heartbeats_nor_reads() {
 async fn a_database_from_another_version_is_left_alone() {
     let supported = ai7_store::migrate::LIBRARY.latest();
     let ours = ai7_store::migrate::LIBRARY.application_id;
+    // 认不出是谁存的，算总库坏了，请编辑从备份恢复；更新的软件存的不算，照原因说。两种都不动它。
     for (mark, expected) in [
-        (0, StorageFailed::UnknownFormat),
+        (0, StorageFailed::Unreadable),
         (
             ours,
             StorageFailed::NewerFormat {
