@@ -144,11 +144,12 @@ pub struct Built {
     pub edits: u32,
     /// 带不出去或者换了带法的标记。
     pub left_out: Vec<(MarkId, LeftOut)>,
-    /// 原件里的批注，圈着的字删光了，一起去掉了。并入正文的稿子里它没有标记，只能这样说。
+    /// 原件里的批注，圈着的字或所在的文本框没有了，一起去掉了。并入正文的稿子里它没有标记，
+    /// 只能这样说。一个字也没有的脚注、尾注，注号没地方放的，也在这里说。
     pub lost: Vec<Lost>,
 }
 
-/// 原件里的一条批注，没有留在文件里。
+/// 原件里的一条批注，没有留在文件里。没有字的注没有作者，`author` 是空的，`body` 说它原来在哪里。
 #[derive(Clone, PartialEq, Eq)]
 pub struct Lost {
     pub author: String,
@@ -227,8 +228,9 @@ pub struct Blocked {
     pub paragraph: Option<ParagraphId>,
     /// 给日志看的：核对时哪一样对不上。不带稿件内容。
     pub detail: &'static str,
-    /// 毛病在哪一条标记。[`BlockedWhy::Imported`] 和 [`BlockedWhy::MarkCharacter`] 给：
-    /// 它那一段不在稿件里了的，`paragraph` 是空的，靠这个号去找。
+    /// 毛病在哪一条标记。[`BlockedWhy::Imported`]、[`BlockedWhy::MarkCharacter`] 给，
+    /// [`BlockedWhy::Comments`] 说得出是哪一条的也给：它那一段不在稿件里了的，`paragraph` 是空的，
+    /// 靠这个号去找。
     pub mark: Option<MarkId>,
 }
 

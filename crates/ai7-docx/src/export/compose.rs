@@ -4,6 +4,7 @@
 //! 每一处排成一串 [`Item`]，交给 [`write`](super::write) 拼成段落。
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
 };
@@ -19,7 +20,7 @@ use ai7_protocol::{
 use ai7_text::{TextRange, diff, utf16_len};
 
 use super::{
-    Blocked, BlockedWhy, Failed, Mark, Paragraph, Request,
+    Blocked, BlockedWhy, Failed, Lost, Mark, Paragraph, Request,
     leaves::{End, Kind, Leaves, Reading, Role, Tok, kept, model_key},
     pair::{self, Anchors, Side},
     plan::{self, Ed, Fresh, Item, New, Old, What},
@@ -39,6 +40,11 @@ pub(super) struct Original<'a> {
     pub elements: &'a [(&'a El, (bool, bool))],
     /// 每个注号和图是不是作者删掉的。
     pub deleted: &'a [bool],
+    /// 见 [`Stream::shapes`](super::check::Stream::shapes)。
+    pub shapes: &'a [u32],
+    /// 整套记号都在一个文本框里的批注，和记号不成一套的批注。
+    pub boxed: &'a HashSet<usize>,
+    pub torn: &'a HashSet<usize>,
     /// 两个原件段落在 XML 里是不是紧挨着的兄弟。
     pub adjacent: &'a dyn Fn(usize, usize) -> bool,
 }
@@ -120,13 +126,26 @@ pub(super) struct Book<'a> {
     pub known: Anchors,
     /// 现稿每一段的锚点：第几个 UTF-16 码元以前、是全书第几个。
     pub anchors: Vec<Vec<(u32, u32)>>,
+    /// 没有字的注里，连着的字都没有了、注号没地方放的，各是全书第几个锚点。
+    unplaced: Vec<u32>,
     /// 每个注号和图是不是作者删掉的。
     deleted: &'a [bool],
+    /// 见 [`Original::boxed`]。
+    pub boxed: &'a HashSet<usize>,
+    pub torn: &'a HashSet<usize>,
     /// 作者记在这些段落标记上的修订要写成普通的：留着，接受或拒绝时会把稿件里分开的两段连起来。
     pub settled: HashSet<usize>,
     /// 要另写一条的注，和现稿的哪几段是它们的注文。
     pub renewed: Vec<Renewed>,
     pub noted: HashMap<usize, usize>,
+}
+
+/// 现稿第几段里原来没有的字。
+struct Added {
+    current: usize,
+    /// 那一段的全部的字，和其中的哪几截。
+    all: Vec<char>,
+    parts: Vec<Range<usize>>,
 }
 
 /// 原件稿件里的段落按共用的原件段落归成单元，空段填在中间。
@@ -237,12 +256,17 @@ impl<'a> Book<'a> {
             index,
             known,
             anchors: Vec::new(),
+            unplaced: Vec::new(),
             deleted: original.deleted,
+            boxed: original.boxed,
+            torn: original.torn,
             settled: HashSet::new(),
             renewed: Vec::new(),
             noted: HashMap::new(),
         };
         book.pair_anchors(&note_ids)?;
+        book.gather(original.shapes);
+        book.wordless_notes();
         book.places = book.in_place();
         book.settle();
         Ok(book)
@@ -335,24 +359,87 @@ impl<'a> Book<'a> {
             .zip(ids)
             .map(|(places, ids)| places.into_iter().map(|one| one.0).zip(ids).collect())
             .collect();
-        self.wordless_notes();
         Ok(())
     }
 
+    /// 同一个图形里的几样（文本框和图）是一个元素，拆不开，都放在一处。里面有图的，图在哪里图形
+    /// 就在哪里：图又抄了一份、文本框没跟着，或者拆段时留在了另一半的，都是整个图形。
+    fn gather(&mut self, shapes: &[u32]) {
+        let mut sizes: HashMap<u32, u32> = HashMap::new();
+        for shape in shapes {
+            *sizes.entry(*shape).or_default() += 1;
+        }
+        let shape = |id: u32| shapes[id as usize];
+        let several = |id: u32| sizes[&shape(id)] > 1;
+        let image = |id: u32| self.known.keys[id as usize].starts_with("i:");
+        let all = self.anchors.iter().flatten().map(|one| one.1);
+        let images = all.filter(|&id| several(id) && image(id));
+        let pictured: HashSet<u32> = images.map(shape).collect();
+        for here in &mut self.anchors {
+            here.retain(|one| image(one.1) || !pictured.contains(&shape(one.1)));
+            // 一份一份的图形，里面的几样各是这一段的第几个。停在一处的先凑成一份，
+            // 剩下不全的再照先后凑。
+            let mut parts: BTreeMap<u32, Vec<Vec<usize>>> = BTreeMap::new();
+            for nth in (0..here.len()).filter(|&nth| several(here[nth].1)) {
+                let (at, id) = here[nth];
+                let mine = parts.entry(shape(id)).or_default();
+                let mut fits = mine.iter_mut().filter(|part| {
+                    let mut part = part.iter().map(|&one| here[one]);
+                    part.all(|one| one.0 == at && one.1 != id)
+                });
+                match fits.next() {
+                    Some(part) => part.push(nth),
+                    None => mine.push(vec![nth]),
+                }
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            // 在第几个字以前、排第几、是哪一个。
+            let alone = here.iter().enumerate();
+            let alone = alone.filter(|one| !several(one.1.1));
+            let mut out: Vec<(u32, usize, u32)> =
+                alone.map(|(nth, one)| (one.0, nth, one.1)).collect();
+            for (shape, parts) in parts {
+                let mut copies: Vec<Vec<usize>> = Vec::new();
+                let has = |copy: &[usize], id: u32| copy.iter().any(|&one| here[one].1 == id);
+                for part in parts {
+                    let mut apart = copies
+                        .iter_mut()
+                        .filter(|copy| part.iter().all(|&one| !has(copy, here[one].1)));
+                    match apart.next() {
+                        Some(copy) => copy.extend(part),
+                        None => copies.push(part),
+                    }
+                }
+                for copy in copies {
+                    let mine = shape..shape + sizes[&shape];
+                    let mine = mine.filter(|&id| has(&copy, id) || pictured.contains(&shape));
+                    out.extend(mine.map(|id| (here[copy[0]].0, copy[0], id)));
+                }
+            }
+            out.sort_unstable();
+            *here = out.into_iter().map(|one| (one.0, one.2)).collect();
+        }
+    }
+
     /// 一个字也没有的注没有段可指，导入不记它的注号。编辑看不见它，也就没有删过它：
-    /// 照原件补上，跟着旁边的字走，那一段连字一起没了才算没了。
+    /// 照原件补上，跟着它前面的字走。字挪去了别的段，到那里去找；哪里都没有了，记在 `unplaced` 里。
     fn wordless_notes(&mut self) {
         let laids = &self.base.paragraphs;
         let worded = laids.iter().filter_map(|one| self.note_of(one.from[0]));
         let worded: HashSet<String> = worded.collect();
         let all = (0..).zip(&self.known.keys);
         let missing = all.filter(|one| one.1.starts_with("n:") && !worded.contains(one.1));
-        let missing: Vec<u32> = missing.map(|one| one.0).collect();
+        // 前面的字不在原来那里了的，别处也找不到的话，还可以放在哪里。
+        let mut missing: BTreeMap<u32, Option<(usize, u32)>> =
+            missing.map(|one| (one.0, None)).collect();
         if missing.is_empty() {
             return;
         }
         let paragraphs = &self.request.paragraphs;
         let still: HashSet<usize> = self.base_of.iter().flatten().copied().collect();
+        let mut placed = Vec::new();
         for current in 0..paragraphs.len() {
             let Some(first) = self.base_of[current] else {
                 continue;
@@ -360,10 +447,8 @@ impl<'a> Book<'a> {
             // 后面没了的几段可能并进来了，后面新的几段可能是拆出去的。
             let gone = |at: &usize| !still.contains(at) && laids[*at].part == laids[first].part;
             let olds = first..first + 1 + (first + 1..laids.len()).take_while(gone).count();
-            let mine = missing.iter().copied();
-            let mine: Vec<u32> = mine
-                .filter(|&id| olds.contains(&self.known.laid[id as usize]))
-                .collect();
+            let mine = self.known.first[olds.start]..self.known.first[olds.end];
+            let mine: Vec<u32> = missing.range(mine).map(|one| *one.0).collect();
             if mine.is_empty() {
                 continue;
             }
@@ -382,13 +467,10 @@ impl<'a> Book<'a> {
             } else {
                 diff(&old, &new)
             };
-            // 第几个码元前后的那两个字，有没有哪个还在。
-            let kept = |from: u32, at: u32, end: u32| {
-                let gone = |one: u32| {
-                    let mut all = edits.iter();
-                    all.any(|edit| (edit.old.start..edit.old.end).contains(&one))
-                };
-                from < at && !gone(at - 1) || at < end && !gone(at)
+            // 第几个码元那个字还在。
+            let kept = |at: u32| {
+                let mut all = edits.iter();
+                !all.any(|edit| (edit.old.start..edit.old.end).contains(&at))
             };
             let starts = |laid: usize| -> u32 {
                 let before = laids[olds.start..laid].iter();
@@ -399,9 +481,8 @@ impl<'a> Book<'a> {
                 let from = starts(laid);
                 let at = from + self.known.at[id as usize];
                 let end = from + utf16_len(&laids[laid].text);
-                if laid != first && !kept(from, at, end) {
-                    continue;
-                }
+                let after = at < end && kept(at);
+                let before = if from < at { kept(at - 1) } else { after };
                 let mut to = plan::carried(&old, &new, &[at])[0];
                 let mut home = current;
                 // 注号跟着它前面的字。
@@ -409,11 +490,128 @@ impl<'a> Book<'a> {
                     to -= utf16_len(&paragraphs[home].text);
                     home += 1;
                 }
-                let here = &mut self.anchors[home];
-                let nth = here.partition_point(|one| *one < (to, id));
-                here.insert(nth, (to, id));
+                // 那一段已经没有了的，几个字还在可能是碰巧：留下一半，或者挨着注号连着几个，才算它的。
+                let count = |range: Range<u32>| range.filter(|&at| kept(at)).count() as u32;
+                let run = (from..at).rev().take_while(|&at| kept(at)).count()
+                    + (at..end).take_while(|&at| kept(at)).count();
+                let solid =
+                    |most| laid == first || run >= most || count(from..end) * 2 >= end - from;
+                if before && solid(2) {
+                    placed.push((home, (to, id)));
+                    missing.remove(&id);
+                } else if laid == first || after && solid(4) {
+                    missing.insert(id, Some((home, to)));
+                }
             }
         }
+        if !missing.is_empty() {
+            let added = self.added();
+            for (id, near) in missing {
+                match self.sought(id, &added).or(near) {
+                    Some((home, to)) => placed.push((home, (to, id))),
+                    None => self.unplaced.push(id),
+                }
+            }
+        }
+        for (home, one) in placed {
+            let here = &mut self.anchors[home];
+            let nth = here.partition_point(|two| *two < one);
+            here.insert(nth, one);
+        }
+    }
+
+    /// 没有字的注里没地方放的，各说一声原来在哪里。记修订的还在删掉的字里，不算没了。
+    pub(super) fn lost_notes(&self) -> Vec<Lost> {
+        let all = self.unplaced.iter().map(|&id| id as usize);
+        let all = all.filter(|&id| !self.track && !self.deleted[id]);
+        all.map(|id| {
+            let text = &self.base.paragraphs[self.known.laid[id]].text;
+            let at = plan::characters(text, self.known.at[id]);
+            let before = text.chars().skip(at.saturating_sub(12)).take(at.min(12));
+            let before: String = before.collect();
+            let after: String = text.chars().skip(at).take(12).collect();
+            let kind = match self.known.keys[id].starts_with("n:e") {
+                true => "尾注",
+                false => "脚注",
+            };
+            let place = match (before.is_empty(), after.is_empty()) {
+                (false, _) => format!("在“{before}”后面，那里的字"),
+                (true, false) => format!("在“{after}”前面，那里的字"),
+                (true, true) => "自己占一段，那一段".to_string(),
+            };
+            Lost {
+                author: String::new(),
+                body: format!("一条没有写字的{kind}：注号原来{place}删掉了，注号也没有了。"),
+            }
+        })
+        .collect()
+    }
+
+    /// 现稿的哪几段里有原来那一段没有的字。
+    fn added(&self) -> Vec<Added> {
+        let mut out = Vec::new();
+        for (current, one) in self.request.paragraphs.iter().enumerate() {
+            let all: Vec<char> = one.text.chars().collect();
+            let parts = match self.base_of[current] {
+                Some(base) if self.base.paragraphs[base].text == one.text => continue,
+                Some(base) => diff(&self.base.paragraphs[base].text, &one.text)
+                    .iter()
+                    .filter(|edit| edit.new.start < edit.new.end)
+                    .map(|edit| {
+                        let at = |at| plan::characters(&one.text, at);
+                        at(edit.new.start)..at(edit.new.end)
+                    })
+                    .collect(),
+                None => std::iter::once(0..all.len()).collect(),
+            };
+            out.push(Added {
+                current,
+                all,
+                parts,
+            });
+        }
+        out
+    }
+
+    /// 没有字的注，它前后的字挪到了哪里：现稿的第几段、第几个码元以前。碰巧一样的几个字不算。
+    fn sought(&self, id: u32, added: &[Added]) -> Option<(usize, u32)> {
+        // 前后各看这么多字。
+        const AROUND: usize = 40;
+        let laid = self.known.laid[id as usize];
+        let one = &self.base.paragraphs[laid];
+        let old: Vec<char> = one.text.chars().collect();
+        let (before, after) = old.split_at(plan::characters(&one.text, self.known.at[id as usize]));
+        let before = &before[before.len().saturating_sub(AROUND)..];
+        let after = &after[..after.len().min(AROUND)];
+        let near = self.near(laid).unwrap_or(0);
+        // 对上的字最多、一样多的离得最近的。
+        let mut most = (0, Reverse(usize::MAX));
+        let mut best = None;
+        for Added {
+            current,
+            all,
+            parts,
+        } in added
+        {
+            let part = self.paragraph(*current).part;
+            for part in parts.iter().filter(|_| part == one.part) {
+                for at in part.start..=part.end {
+                    let same = |one: &(&char, &char)| one.0 == one.1;
+                    let head = all[..at].iter().rev().zip(before.iter().rev());
+                    let tail = all[at..].iter().zip(after);
+                    let size = head.take_while(same).count() + tail.take_while(same).count();
+                    let whole = size == before.len() + after.len() || size == all.len();
+                    let key = (size, Reverse(near.abs_diff(*current)));
+                    if (size >= 4 || size >= 2 && whole) && key > most {
+                        most = key;
+                        best = Some((*current, &all[..at]));
+                    }
+                }
+            }
+        }
+        let (current, before) = best?;
+        let to = before.iter().map(|one| one.len_utf16() as u32).sum();
+        Some((current, to))
     }
 
     pub(super) fn sides(&self) -> Vec<Side<'a>> {
@@ -458,6 +656,13 @@ impl<'a> Book<'a> {
             detail,
             mark: None,
         })
+    }
+
+    /// 原件的这一段（`doc` 里的第几个）现在是哪一段；没有了的，给前面最近的。
+    pub(super) fn around(&self, paragraph: usize) -> Option<usize> {
+        let laids = &self.base.paragraphs;
+        let laid = laids.iter().rposition(|one| one.from[0] <= paragraph)?;
+        self.near(laid)
     }
 
     /// 原件稿件的这一段现在是哪一段；没有了的，给前面最近的。
@@ -897,7 +1102,12 @@ impl<'a> Book<'a> {
             for at in (0..count).filter(|&at| owners[at].is_empty() && filled(at)) {
                 let laids = &self.base.paragraphs[self.units[at].laids.clone()];
                 let mut anchors = laids.iter().flat_map(|one| &one.anchors);
-                if anchors.all(|one| model_key(&one.1).is_some()) {
+                // 文本框里的批注跟着框没有了，不用放到哪里去。
+                let whole = |one: &Anchor| match one {
+                    Anchor::CommentPoint(comment) => self.boxed.contains(comment),
+                    one => model_key(one).is_some(),
+                };
+                if anchors.all(|one| whole(&one.1)) {
                     continue;
                 }
                 let before = (0..at).rev().find(|&one| filled(one));
@@ -1170,31 +1380,19 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
                 at: (current, at),
             });
         };
-        let mut anchors = self.gathered(current).into_iter().peekable();
+        let mut anchors = self.book.anchors[current].iter().peekable();
         let (mut units, mut count) = (0, 0);
         for one in paragraph.text.chars() {
             while let Some((_, id)) = anchors.next_if(|one| one.0 <= units) {
-                push(Fresh::Anchor(id), count);
+                push(Fresh::Anchor(*id), count);
             }
             push(Fresh::Char(one), count);
             units += one.len_utf16() as u32;
             count += 1;
         }
         for (_, id) in anchors {
-            push(Fresh::Anchor(id), count);
+            push(Fresh::Anchor(*id), count);
         }
-    }
-
-    /// 一段的锚点。同一个图形里的几样（文本框和图）是一个元素，拆不开，靠到头一样那里。
-    fn gathered(&self, current: usize) -> Vec<(u32, u32)> {
-        let leaf = |id: u32| self.leaves.toks[self.anchor_toks[&id] as usize].leaf;
-        let mut all = self.book.anchors[current].clone();
-        let mut first = HashMap::new();
-        for one in &mut all {
-            one.0 = *first.entry(leaf(one.1)).or_insert(one.0);
-        }
-        all.sort_by_key(|one| one.0);
-        all
     }
 
     /// `gone` 收下跟着挪走的段走了的批注记号，原处不再放。

@@ -3,7 +3,7 @@
 //! 锚点先按身份配好了再进来，这里只对字。一个字没动的段不进比对，动了的段按段配对，
 //! 只有拆段、并段才连着邻居一起比，所以每一处比对都不大。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ai7_text::{diff, utf16_len};
 
@@ -202,6 +202,9 @@ fn tidy(found: Vec<Change>, old: &[char], new: &[char]) -> Vec<Change> {
 /// 换了段的锚点抵得上几个没动的字：少于这些，多半是碰巧一样的字。
 const VISITOR: u64 = 4;
 
+/// 没挪的一段，现在的字全是它自己原来的：再短也不是碰巧，换了段的锚点再多也不顶它。
+const SURE: u64 = 1_000_000;
+
 /// 配上的里头先后没乱的。`all` 照现稿的先后。
 fn orderly(all: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     let keys: Vec<(usize, u64)> = all.iter().map(|one| (one.0, 1)).collect();
@@ -259,7 +262,6 @@ pub(super) fn compare(
         .enumerate()
         .filter_map(|(nth, one)| Some((anchor(one.tok)?, nth)))
         .collect();
-    let mut taken = HashSet::new();
     let mut both: Vec<(usize, usize)> = new
         .iter()
         .enumerate()
@@ -267,9 +269,12 @@ pub(super) fn compare(
             Fresh::Anchor(id) => Some((*places.get(&id)?, nth)),
             _ => None,
         })
-        .filter(|one| taken.insert(one.0))
-        .chain(same.iter().copied())
         .collect();
+    // 一张图抄了几份的，原来那一段里的才是原来那一张。
+    both.sort_by_key(|one| old[one.0].home != new[one.1].at.0);
+    let mut taken = HashSet::new();
+    both.retain(|one| taken.insert(one.0));
+    both.extend(same);
     both.sort_by_key(|one| one.1);
     // 跟着拆出来的一小段搬到前头去的锚点，和一大片没动的字先后冲突：以字为准，它算挪动。
     let visits = |one: &(usize, usize)| {
@@ -277,9 +282,21 @@ pub(super) fn compare(
     };
     if both.iter().any(visits) {
         let settled = both.iter().copied().filter(|one| !visits(one)).collect();
+        // 每一段有几个字、没有认准是自己的有几个。
+        let mut unsure: HashMap<usize, usize> = HashMap::new();
+        for one in new.iter().filter(|one| matches!(one.what, Fresh::Char(_))) {
+            *unsure.entry(one.at.0).or_default() += 1;
+        }
+        for one in same {
+            *unsure.entry(new[one.1].at.0).or_default() -= 1;
+        }
+        let weight = |one: usize| match unsure.get(&new[one].at.0) {
+            Some(0) => SURE,
+            _ => 1,
+        };
         let mut all: Vec<(usize, usize, u64)> = paired(old, new, orderly(settled))
             .into_iter()
-            .map(|one| (one.0, one.1, 1))
+            .map(|one| (one.0, one.1, weight(one.1)))
             .collect();
         all.extend(
             both.iter()

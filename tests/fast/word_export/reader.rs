@@ -349,6 +349,19 @@ pub fn lawful(docx: &[u8]) {
             }
             return;
         }
+        // 兼容写法的两份是同一样东西：批注只算一处，另一份里要么没有，要么一模一样。
+        if one.name == "mc:AlternateContent" {
+            let from = seen.len();
+            for kid in &one.kids {
+                let mut own = Vec::new();
+                walk(kid, within, ids, &mut own);
+                match kid.name == "mc:Fallback" && seen.len() > from {
+                    true => assert!(own.is_empty() || own == seen[from..], "{own:?}"),
+                    false => seen.extend(own),
+                }
+            }
+            return;
+        }
         within.push(one.name.clone());
         for kid in &one.kids {
             walk(kid, within, ids, seen);

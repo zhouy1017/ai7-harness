@@ -3,11 +3,14 @@
 //!
 //! 段落里的字归 [`write`](super::write) 管；这里跳过它重写的段落。
 
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use super::{
     Failed,
-    leaves::{is_deletion, is_insertion},
+    leaves::{comment_mark, is_deletion, is_insertion},
     xml::{El, Part, Patches},
 };
 
@@ -24,11 +27,17 @@ pub(super) struct How<'a> {
     pub deleted: Option<bool>,
     /// 这几条批注的起止和引用拿掉。
     pub dropped: &'a HashSet<String>,
+    /// 文本框里的批注，编辑新加的回复各是几号：紧跟着原批注的起、止、引用放。
+    pub replies: &'a HashMap<String, Vec<u32>>,
 }
 
 impl How<'_> {
     pub(super) fn idle(&self) -> bool {
-        self.revisions.is_none() && self.records && self.moves && self.dropped.is_empty()
+        self.revisions.is_none()
+            && self.records
+            && self.moves
+            && self.dropped.is_empty()
+            && self.replies.is_empty()
     }
 }
 
@@ -58,6 +67,40 @@ fn row_goes(row: &El, accept: bool) -> bool {
             .is_some_and(|one| one.child(tag).is_some())
 }
 
+/// 文本框里的这一个批注记号，后面该跟着的回复的。
+fn answers(part: &Part, mark: &El, how: How<'_>) -> String {
+    let replies = mark.attr("w:id").and_then(|id| how.replies.get(id));
+    let name = part.raw_name(mark);
+    let prefix = &name[..name.find(':').map_or(0, |at| at + 1)];
+    let one = |id: &u32| match mark.name.as_str() {
+        "w:commentReference" => format!("<{prefix}r><{name} {prefix}id=\"{id}\"/></{prefix}r>"),
+        _ => format!("<{name} {prefix}id=\"{id}\"/>"),
+    };
+    replies.into_iter().flatten().map(one).collect()
+}
+
+/// 框里的一处修订整个不要了，套在里面的批注记号留下：不然起止还在、引用没了，批注就打不开了。
+fn left(part: &Part, gone: &El, how: How<'_>) -> String {
+    let mut out = String::new();
+    // 套着整段的，段落以外没有地方放。
+    if gone.has("w:p") {
+        return out;
+    }
+    gone.walk(&mut |one| {
+        if comment_mark(&one.name) && !one.attr("w:id").is_some_and(|id| how.dropped.contains(id)) {
+            let name = part.raw_name(one);
+            let prefix = &name[..name.find(':').map_or(0, |at| at + 1)];
+            let mark = part.slice(one.range());
+            out += &match one.name == "w:commentReference" {
+                true => format!("<{prefix}r>{mark}</{prefix}r>"),
+                false => mark.to_string(),
+            };
+            out += &answers(part, one, how);
+        }
+    });
+    out
+}
+
 /// `element` 下面要改的。`owned` 是整个重写了的段落（按开头记）。
 pub(super) fn flatten(
     part: &Part,
@@ -77,12 +120,16 @@ pub(super) fn flatten(
         if name == "w:p" && owned.contains(&one.start) {
             continue;
         }
-        if matches!(
-            name,
-            "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference"
-        ) {
+        if comment_mark(name) {
             if one.attr("w:id").is_some_and(|id| how.dropped.contains(id)) {
                 patches.replace(one.range(), "");
+                continue;
+            }
+            let answers = answers(part, one, how);
+            if !answers.is_empty() {
+                // 引用自己占一个 run，回复的排在它后面。
+                let run = name == "w:commentReference" && element.name == "w:r";
+                patches.insert(if run { element.end } else { one.end }, answers);
             }
             continue;
         }
@@ -108,7 +155,11 @@ pub(super) fn flatten(
             let emptied =
                 name == "w:tbl" && rows.peek().is_some() && rows.all(|row| row_goes(row, accept));
             if emptied || row_goes(one, accept) || revision && insertion != accept {
-                patches.replace(one.range(), "");
+                let left = match revision {
+                    true => left(part, one, how),
+                    false => String::new(),
+                };
+                patches.replace(one.range(), left);
                 removed.push(one.range());
                 continue;
             }

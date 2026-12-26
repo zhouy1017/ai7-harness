@@ -8,11 +8,11 @@ use super::{
     compose::{Book, Original, Place, Region, Renewed},
     copies::Copies,
     flatten::{self, How},
-    leaves::{Kind, Leaves, is_deletion, is_insertion},
+    leaves::{Kind, Leaves, comment_mark, is_deletion, is_insertion},
     marks::Marks,
     package::{self, Package, Rel},
     plan::{Ed, What},
-    write::{Source, Writer},
+    write::{Ids, Source, Writer},
     xml::{self, El, Patches},
 };
 use crate::{
@@ -94,6 +94,15 @@ fn go_on(cancelled: &dyn Fn() -> bool) -> Result<(), Failed> {
 ///
 /// 什么也不写盘；写盘用 [`save`](super::save)。`cancelled` 在几个阶段之间问一次。
 pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Built, Failed> {
+    build_with(request, cancelled, |bytes| bytes)
+}
+
+/// `after`：文件装好以后、自检以前。测试在这里把它改坏，看自检拦不拦得住。
+fn build_with(
+    request: &Request<'_>,
+    cancelled: &dyn Fn() -> bool,
+    after: impl FnOnce(Vec<u8>) -> Vec<u8>,
+) -> Result<Built, Failed> {
     go_on(cancelled)?;
     if request.parser != PARSER {
         let detail = format!(
@@ -128,16 +137,21 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
     }
     let located = texts.located(doc)?;
     let elements: Vec<_> = located.iter().map(|one| (one.element, one.outer)).collect();
-    let before = Stream::read(doc, &elements, View::Original, &|_| false)?;
+    let mut before = Stream::read(doc, &elements, View::Original, &|_| false)?;
     go_on(cancelled)?;
 
     // 对起来，排好先后。
     let deleted: Vec<bool> = before.all.iter().map(|one| one.1).collect();
+    let shapes = std::mem::take(&mut before.shapes);
+    let (boxed, torn) = before.odd(doc);
     let original = Original {
         doc,
         base: &base,
         elements: &elements,
         deleted: &deleted,
+        shapes: &shapes,
+        boxed: &boxed,
+        torn: &torn,
         adjacent: &|one, two| adjacent(&located[one], &located[two]),
     };
     let mut book = Book::new(request, original)?;
@@ -183,12 +197,19 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
         .chain(&marks.moved_away)
         .map(|&at| doc.comments[at].id.clone())
         .collect();
+    let id = |at: usize| doc.comments[at].id.clone();
+    let replies = marks.replies.iter().map(|one| (*one.0 as usize, one.1));
+    let replies: HashMap<String, Vec<u32>> = replies
+        .filter(|one| boxed.contains(&one.0))
+        .map(|(at, all)| (id(at), all.clone()))
+        .collect();
     let how = How {
         revisions: book.strip,
         records: book.records,
         moves: !book.marked && book.track,
         deleted: None,
         dropped: &away,
+        replies: &replies,
     };
     let sources: Vec<Option<Source<'_>>> = texts
         .parts
@@ -196,7 +217,6 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
         .zip(&prefixes)
         .map(|(part, prefix)| part.as_ref().map(|part| Source { part, prefix }))
         .collect();
-    let next_id = highest_id(&texts.parts) + 1;
     let mut copies = Copies::new(&book, &leaves, &regions);
     if !copies.idle() {
         texts
@@ -212,7 +232,7 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
             }
         }
     }
-    let ids = (next_id, copies);
+    let ids = (Ids::after(texts.parts.iter().flatten()), copies);
     let mut writer = Writer::new(&book, &leaves, &marks, &sources, &elements, how, ids);
     let mut notes = vec![String::new(); book.renewed.len()];
     let mut rewritten: HashMap<usize, String> = HashMap::new();
@@ -254,7 +274,9 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
         patches[place.part].push((place.element.range(), xml));
     }
 
+    let options = request.options;
     // 没重写的地方：整行、节和表的记录、段落的格式记录、页眉页脚。
+    let mut pointed = HashSet::new();
     for (number, mut inner) in patches.into_iter().enumerate() {
         let (Some(source), Some(name)) = (sources[number], &texts.names[number]) else {
             continue;
@@ -278,8 +300,17 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
         }
         if !outer.is_empty() {
             let written = outer.apply(&part.source, 0..part.source.len())?;
+            if options.comments && !doc.comments.is_empty() {
+                let part = xml::Part::parse(written.clone().into_bytes())?;
+                commented(&part.root, &mut pointed);
+            }
             package.write(name, written)?;
+        } else {
+            commented(&part.root, &mut pointed);
         }
+    }
+    if options.comments {
+        marks.orphaned(&book, &pointed);
     }
     let aside = How {
         revisions: how.revisions.map(|_| true),
@@ -313,11 +344,10 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
     go_on(cancelled)?;
 
     // 什么也不带的净稿，不留批注的部件，也不写导出号。
-    let options = request.options;
     let bare = !options.show_edits && !options.suggestions && !options.comments && !options.notes;
     comments(&mut package, &main, doc, &marks, bare)?;
     package.number((!bare).then_some(&*marks.number))?;
-    let bytes = package.finish()?;
+    let bytes = after(package.finish()?);
     go_on(cancelled)?;
 
     let digests = verify(&bytes, &book, &marks, &before)?;
@@ -332,6 +362,7 @@ pub fn build(request: &Request<'_>, cancelled: &dyn Fn() -> bool) -> Result<Buil
                 .ok_or_else(|| Failed::broken("有一条批注没有写进去"))?;
         }
     }
+    marks.lost.extend(book.lost_notes());
     let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
     Ok(Built {
         bytes,
@@ -546,20 +577,13 @@ fn settled_before(parent: &El, table: &El) -> bool {
     before.filter(|one| one.name == "w:tbl").count() > 0
 }
 
-/// 修订号从原件里最大的往上排。批注的大号不算。
-fn highest_id(parts: &[Option<xml::Part>]) -> u64 {
-    let mut highest = 0;
-    for part in parts.iter().flatten() {
-        part.root.walk(&mut |one| {
-            if !one.name.starts_with("w:comment")
-                && let Some(id) = one.attr("w:id").and_then(|id| id.parse::<u64>().ok())
-                && id < 0x1000_0000
-            {
-                highest = highest.max(id);
-            }
-        });
-    }
-    highest
+/// 这个部件里有哪几条批注的记号。
+fn commented(root: &El, found: &mut HashSet<String>) {
+    root.walk(&mut |one| {
+        if comment_mark(&one.name) {
+            found.extend(one.attr("w:id").map(str::to_string));
+        }
+    });
 }
 
 /// 批注部件：原有的删改、新的写进去。
@@ -654,4 +678,319 @@ fn verify(
         .iter()
         .map(|one| (one.id.clone(), super::comment_digest(&one.text)))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Read as _, Write as _};
+
+    use ai7_protocol::{
+        ids::{MarkId, ParagraphId},
+        ops::{
+            import::RevisionChoice::{self, AsMarks, IntoText},
+            marks::{MarkKind, MarkSource, MarkState},
+        },
+    };
+
+    use super::{
+        super::{
+            Blocked, BlockedWhy, ExportOptions, Imported, Mark, Origin, Paragraph, Reply, Which,
+        },
+        *,
+    };
+
+    const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+    const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const SHOWN: ExportOptions = ExportOptions {
+        suggestions: true,
+        comments: true,
+        notes: false,
+        show_edits: true,
+    };
+
+    fn pack(files: &[(&str, String)]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, content) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(content.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// 正文里的一处换成别的，别的部件不动。
+    fn tampered(bytes: &[u8], old: &str, new: &str) -> Vec<u8> {
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut files = Vec::new();
+        for at in 0..zip.len() {
+            let mut file = zip.by_index(at).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut content = String::new();
+            file.read_to_string(&mut content).unwrap();
+            if name == "word/document.xml" {
+                assert_eq!(content.matches(old).count(), 1, "{old}：{content}");
+                content = content.replace(old, new);
+            }
+            files.push((name, content));
+        }
+        let files: Vec<_> = files.iter().map(|one| (&*one.0, one.1.clone())).collect();
+        pack(&files)
+    }
+
+    /// 三段：头一段圈着批注 0，第二段有个文本框、框里圈着批注 1，末段什么也没有。
+    fn original() -> Vec<u8> {
+        let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let noted = |id: u32, text: &str| {
+            format!(
+                "<w:commentRangeStart w:id=\"{id}\"/>{}<w:commentRangeEnd w:id=\"{id}\"/>\
+                 <w:r><w:commentReference w:id=\"{id}\"/></w:r>",
+                run(text)
+            )
+        };
+        let framed = format!(
+            "<w:r><w:pict><w:txbxContent><w:p>{}</w:p></w:txbxContent></w:pict></w:r>",
+            noted(1, "框里")
+        );
+        let body = format!(
+            "<w:p>{}{}</w:p><w:p>{}{framed}{}</w:p><w:p>{}</w:p>",
+            noted(0, "潮水"),
+            run("记得每一条船。"),
+            run("灯塔"),
+            run("建于光绪年间。"),
+            run("雾散得很慢。")
+        );
+        let comment = |id: u32| {
+            let text = run(&format!("第{id}条"));
+            format!("<w:comment w:id=\"{id}\" w:author=\"甲\"><w:p>{text}</w:p></w:comment>")
+        };
+        let rels = |id: &str, kind: &str, to: &str| {
+            format!(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+                 <Relationship Id=\"{id}\" Type=\"{OFFICE}/{kind}\" Target=\"{to}\"/></Relationships>"
+            )
+        };
+        let types =
+            "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>";
+        pack(&[
+            ("[Content_Types].xml", types.to_string()),
+            (
+                "_rels/.rels",
+                rels("r1", "officeDocument", "word/document.xml"),
+            ),
+            (
+                "word/_rels/document.xml.rels",
+                rels("r2", "comments", "comments.xml"),
+            ),
+            (
+                "word/document.xml",
+                format!("<w:document {W}><w:body>{body}</w:body></w:document>"),
+            ),
+            (
+                "word/comments.xml",
+                format!("<w:comments {W}>{}{}</w:comments>", comment(0), comment(1)),
+            ),
+        ])
+    }
+
+    struct Book {
+        original: Vec<u8>,
+        choice: RevisionChoice,
+        paragraphs: Vec<Paragraph>,
+        origins: Vec<Origin>,
+        marks: Vec<Mark>,
+    }
+
+    fn open(choice: RevisionChoice) -> Book {
+        let original = original();
+        let preview = import::open("稿.docx", &original).unwrap();
+        let manuscript = preview.manuscript(choice);
+        let mut book = Book {
+            original: original.clone(),
+            choice,
+            paragraphs: Vec::new(),
+            origins: Vec::new(),
+            marks: Vec::new(),
+        };
+        for one in &manuscript.paragraphs {
+            let id = ParagraphId::random();
+            let anchors = one.anchors.iter().filter_map(|(at, anchor)| match anchor {
+                crate::model::Anchor::Other { source } => {
+                    let what = ai7_protocol::ops::manuscript::Anchored::Other {
+                        source: source.clone(),
+                    };
+                    Some(ai7_protocol::ops::manuscript::Anchor { at: *at, what })
+                }
+                _ => None,
+            });
+            book.paragraphs.push(Paragraph {
+                id,
+                part: one.part,
+                level: one.level,
+                text: one.text.clone(),
+                anchors: anchors.collect(),
+                cell: one.cell,
+            });
+            book.origins.push(Origin {
+                part: one.part,
+                number: one.place.number,
+                piece: one.place.piece,
+                starts_at: one.place.starts_at,
+                paragraph: id,
+            });
+        }
+        for (nth, one) in manuscript.comments.iter().enumerate() {
+            let from = &book.origins[one.paragraph];
+            let mut mark = comment(from.paragraph, one.start, one.end, &one.body);
+            mark.source = MarkSource::Author {
+                name: one.author.clone(),
+            };
+            mark.imported = Some(Imported::new(Which::Comment(nth as u32), &mark, from));
+            book.marks.push(mark);
+        }
+        book
+    }
+
+    fn comment(paragraph: ParagraphId, start: u32, end: u32, body: &str) -> Mark {
+        Mark {
+            id: MarkId::random(),
+            kind: MarkKind::Comment,
+            state: MarkState::Open,
+            paragraph,
+            placed: true,
+            start,
+            end,
+            replacement: None,
+            body: Some(body.into()),
+            source: MarkSource::Editor,
+            imported: None,
+            at: 1_798_156_800,
+            group: None,
+            replies: Vec::new(),
+        }
+    }
+
+    impl Book {
+        /// 装好以后把正文改坏一处。
+        fn broken(
+            &self,
+            options: ExportOptions,
+            change: impl FnOnce(&Built) -> (String, String),
+        ) -> Failed {
+            let request = Request {
+                original: &self.original,
+                parser: PARSER,
+                choice: self.choice,
+                paragraphs: &self.paragraphs,
+                origins: &self.origins,
+                marks: &self.marks,
+                options,
+                at: 1_798_156_800,
+                offset: 28_800,
+            };
+            let built = build(&request, &|| false).unwrap();
+            let (old, new) = change(&built);
+            let result = build_with(&request, &|| false, |bytes| tampered(&bytes, &old, &new));
+            result
+                .map(|one| one.number)
+                .expect_err("改坏了的文件交出去了")
+        }
+    }
+
+    fn blocked(failed: Failed) -> Blocked {
+        match failed {
+            Failed::Blocked(one) => one,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// 最后那道自检不能少：装好的文件里少一个字、多一处改动、批注挪了地方，都不交，说得出是哪一段。
+    #[test]
+    fn a_file_that_went_wrong_at_the_end_is_never_handed_over() {
+        for choice in [AsMarks, IntoText] {
+            let mut book = open(choice);
+            let last = &mut book.paragraphs[2];
+            (last.text, last.level) = ("雾散得很快。".into(), 0);
+            let ids: Vec<ParagraphId> = book.paragraphs.iter().map(|one| one.id).collect();
+            let change = |old: &str, new: &str| {
+                let (old, new) = (old.to_string(), new.to_string());
+                blocked(book.broken(SHOWN, |_| (old, new)))
+            };
+            let one = change("记得每一条船", "记得每条船");
+            assert_eq!((one.why, one.paragraph), (BlockedWhy::Text, Some(ids[0])));
+            // 接受以后是对的，拒绝以后回不到原稿。
+            let one = change(">慢<", ">漫<");
+            assert_eq!(
+                (one.why, one.paragraph),
+                (BlockedWhy::Original, Some(ids[2]))
+            );
+            // 文本框没有了。
+            let one = change("<w:pict>", "<w:pict/><w:pict>");
+            assert_eq!((one.why, one.paragraph), (BlockedWhy::Text, Some(ids[1])));
+            // 净稿里冒出来的记号。
+            let failed = book.broken(ExportOptions::CLEAN, |_| {
+                let mark =
+                    "<w:bookmarkStart w:id=\"9\" w:name=\"x\"/><w:commentRangeStart w:id=\"0\"/>";
+                (
+                    "<w:t>灯塔".into(),
+                    format!("<w:t>灯塔</w:t></w:r>{mark}<w:r><w:t>"),
+                )
+            });
+            assert_eq!(failed.why(), Some(ExportFailed::CheckFailed));
+        }
+    }
+
+    /// 批注的记号少了一半：说清是哪一条标记、在哪一段，不只说一句“不成一套”。
+    #[test]
+    fn a_torn_comment_says_which_mark_it_is() {
+        let mut book = open(AsMarks);
+        let last = book.paragraphs[2].id;
+        book.marks.push(comment(last, 0, 2, "怎么散的？"));
+        for mark in &mut book.marks[..2] {
+            mark.replies.push(Reply {
+                author: "编辑".into(),
+                body: "照原稿。".into(),
+                at: 1_798_156_800,
+            });
+        }
+        // 这条标记这次写出去的头一条批注是几号。
+        let number = |built: &Built, mark: MarkId| {
+            let mut rows = built.ledger.iter().filter(|one| one.mark == mark);
+            rows.next().unwrap().comment.as_ref().unwrap().number
+        };
+        let marks: Vec<(MarkId, ParagraphId)> = book
+            .marks
+            .iter()
+            .map(|one| (one.id, one.paragraph))
+            .collect();
+        for (nth, &(mark, paragraph)) in marks.iter().enumerate() {
+            for tag in ["commentRangeStart", "commentRangeEnd", "commentReference"] {
+                let failed = book.broken(SHOWN, |built| {
+                    let id = number(built, mark);
+                    (format!("<w:{tag} w:id=\"{id}\"/>"), String::new())
+                });
+                let one = blocked(failed);
+                assert_eq!(one.why, BlockedWhy::Comments);
+                assert_eq!(
+                    (one.mark, one.paragraph),
+                    (Some(mark), Some(paragraph)),
+                    "{nth} {tag}"
+                );
+                assert_eq!(one.detail, "批注的起止和引用不成一套");
+            }
+        }
+        // 框里原有的那一条，自己的记号少了也一样。
+        let old = "<w:commentReference w:id=\"1\"/>";
+        let one = blocked(book.broken(SHOWN, |_| (old.into(), String::new())));
+        assert_eq!(
+            (one.mark, one.paragraph),
+            (Some(marks[1].0), Some(marks[1].1))
+        );
+        // 并入正文的没有标记，说得出是哪一段。
+        let book = open(IntoText);
+        let one = blocked(book.broken(SHOWN, |_| (old.into(), String::new())));
+        assert_eq!(
+            (one.mark, one.paragraph),
+            (None, Some(book.paragraphs[1].id))
+        );
+    }
 }

@@ -13,9 +13,9 @@ use ai7_protocol::{
 use ai7_text::fingerprint;
 
 use super::{
-    BlockedWhy, Entry, Failed, LeftOut, Lost, Mark, Request, Written,
+    Blocked, BlockedWhy, Entry, Failed, LeftOut, Lost, Mark, Request, Written,
     compose::{Alive, Book, Live, Region, rank},
-    leaves::{Kind, Leaves, Role, is_deletion, is_insertion},
+    leaves::{Kind, Leaves, Role, comment_mark, is_deletion, is_insertion},
     plan::{At, Ed, Item, Sg, What, characters},
     xml::{El, writable},
 };
@@ -121,6 +121,8 @@ struct Held<'a> {
     span: Option<(At, At)>,
     /// 起止写在前一段末尾、后一段开头，中间又添了东西：不挪就把添的也圈进去了。
     spilled: bool,
+    /// 原件里它的记号不成一套，或者一处也没有，回复没有地方跟：整套另写。
+    torn: bool,
     /// 回复挂在头一部分上。
     first: &'a Mark,
     note: &'a Annotation,
@@ -519,10 +521,8 @@ impl<'a> Marks<'a> {
             .collect();
         for (at, (element, _)) in elements.iter().enumerate() {
             element.walk(&mut |one| {
-                if matches!(
-                    one.name.as_str(),
-                    "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference"
-                ) && let Some(&comment) = one.attr("w:id").and_then(|id| numbers.get(id))
+                if comment_mark(&one.name)
+                    && let Some(&comment) = one.attr("w:id").and_then(|id| numbers.get(id))
                 {
                     self.spots[comment].push(at);
                     if one.name == "w:commentRangeEnd" {
@@ -623,9 +623,27 @@ impl<'a> Marks<'a> {
         for (comment, mut all) in parts {
             all.sort_by_key(|one| one.0);
             let (at, _, first) = all[0];
+            let note = &base.comments[at];
+            let said = !new_replies(first, note).is_empty();
+            let resolved = first.state == MarkState::Resolved;
+            let changed = resolved != doc.comments[comment].resolved;
+            // 在文本框里的跟着框走，挂着的那个字改没改、在不在都不管。
+            if book.boxed.contains(&comment) {
+                self.held.push(Held {
+                    comment,
+                    span: None,
+                    spilled: false,
+                    torn: false,
+                    first,
+                    note,
+                });
+                self.done.extend(changed.then_some((comment, resolved)));
+                continue;
+            }
             let held = self.held.len();
             let mut same = all.len() == count[&comment];
             let mut span: Option<(At, At)> = None;
+            let mut own = None;
             let mut whole = same;
             for &(at, current, mark) in &all {
                 let note = &base.comments[at];
@@ -637,6 +655,7 @@ impl<'a> Marks<'a> {
                 let from = characters(text, mark.start);
                 let to = characters(text, mark.end).max(from);
                 let (from, to) = ((current, from), (current, to));
+                own = own.or((mark.id == first.id).then_some((from, to)));
                 span = Some(span.map_or((from, to), |one| (one.0.min(from), one.1.max(to))));
                 same &= book.places[current] == Some(note.paragraph)
                     && *text == base.paragraphs[note.paragraph].text
@@ -644,7 +663,9 @@ impl<'a> Marks<'a> {
             }
             let span = span.filter(|_| whole);
             let spilled = span.is_some_and(|span| self.spilled(book, comment, &all, span));
-            if !same || spilled {
+            let torn = said && own.is_some() && book.torn.contains(&comment);
+            let span = span.or(own.filter(|_| torn));
+            if !same || spilled || torn {
                 self.moved.push(held);
                 self.touch_comment(book, comment);
                 self.needs
@@ -654,14 +675,13 @@ impl<'a> Marks<'a> {
                 comment,
                 span,
                 spilled,
+                torn,
                 first,
-                note: &base.comments[at],
+                note,
             });
-            let resolved = first.state == MarkState::Resolved;
-            let changed = resolved != doc.comments[comment].resolved;
             if first.placed && changed {
                 self.done.push((comment, resolved));
-            } else if !first.placed && (changed || !new_replies(&self.held[held]).is_empty()) {
+            } else if !first.placed && (changed || said) {
                 // 位置待确认的照原样留着，编辑的回复和“已解决”没有带出去。
                 self.left_out.push((first.id, LeftOut::NoParagraph));
             }
@@ -911,7 +931,11 @@ impl<'a> Marks<'a> {
         }
         for nth in 0..self.held.len() {
             let held = &self.held[nth];
-            if held.first.placed && !new_replies(held).is_empty() {
+            // 文本框里的写进框里去，那一段不用重写。
+            if held.first.placed
+                && !book.boxed.contains(&held.comment)
+                && !new_replies(held.first, held.note).is_empty()
+            {
                 self.touch_comment(book, held.comment);
             }
         }
@@ -1103,11 +1127,12 @@ impl<'a> Marks<'a> {
     ) -> Result<(), Failed> {
         for nth in 0..self.held.len() {
             let held = &self.held[nth];
-            if !held.first.placed {
+            if !held.first.placed && !book.boxed.contains(&held.comment) {
                 continue;
             }
             let (mark, comment, quote) = (held.first, held.comment, held.note.quote.clone());
-            for (nth, reply) in new_replies(held).into_iter().enumerate() {
+            let replies = new_replies(mark, held.note);
+            for (nth, reply) in replies.into_iter().enumerate() {
                 speakable(book, mark, [&*reply.author, &*reply.body])?;
                 let words = (quote.clone(), String::new(), String::new());
                 let row = self.row(mark, words);
@@ -1288,10 +1313,14 @@ impl<'a> Marks<'a> {
             if !moved.contains(&nth) && !(written && cover.is_some()) {
                 continue;
             }
-            if !held.spilled && cover.is_some_and(|one| one.is(from, to)) {
+            let fresh = held.spilled || held.torn;
+            if !fresh && cover.is_some_and(|one| one.is(from, to)) {
                 continue;
             }
-            let family = |at: &usize| self.tops[*at] == comment && !self.spots[*at].is_empty();
+            let family = |at: &usize| {
+                let own = held.torn && *at == comment;
+                self.tops[*at] == comment && (own || !self.spots[*at].is_empty())
+            };
             let mut ids: Vec<usize> = (0..self.tops.len()).filter(family).collect();
             if ids.is_empty() {
                 continue;
@@ -1341,38 +1370,96 @@ impl<'a> Marks<'a> {
                         body: one.text.clone(),
                     });
                 }
-                if let Some(held) = held {
-                    let held = self.held.swap_remove(held);
-                    let left = (held.first.id, LeftOut::NoParagraph);
-                    if !self.left_out.contains(&left) {
-                        self.left_out.push(left);
-                    }
-                    let id = &book.doc.comments[top].id;
-                    self.placed.retain(|one| one.id != *id);
-                    self.done.retain(|one| one.0 != top);
-                    let new = self.replies.remove(&comment).unwrap_or_default();
-                    self.comments.retain(|one| !new.contains(&one.number));
-                    self.ledger.retain(|row| {
-                        let number = row.comment.as_ref().map(|one| one.number);
-                        number.is_none_or(|one| !new.contains(&one))
-                    });
+                if held.is_some() {
+                    self.forget(book, top, true);
                 }
             }
         }
         Ok(())
     }
+
+    /// 原有的一条批注不在文件里了，编辑新加的回复和改过的“已解决”一起不写。
+    /// `told`：没有别处可说的，总要说一声；不然有这两样才说。
+    fn forget(&mut self, book: &Book<'_>, top: usize, told: bool) {
+        let id = &book.doc.comments[top].id;
+        self.placed.retain(|one| one.id != *id);
+        let count = self.done.len();
+        self.done.retain(|one| one.0 != top);
+        let new = self.replies.remove(&(top as u32)).unwrap_or_default();
+        self.comments.retain(|one| !new.contains(&one.number));
+        self.ledger.retain(|row| {
+            let number = row.comment.as_ref().map(|one| one.number);
+            number.is_none_or(|one| !new.contains(&one))
+        });
+        let Some(held) = self.held.iter().position(|one| one.comment == top) else {
+            return;
+        };
+        let held = self.held.swap_remove(held);
+        let left = (held.first.id, LeftOut::NoParagraph);
+        let unsaid = told || self.done.len() < count || !new.is_empty();
+        if unsaid && !self.left_out.contains(&left) {
+            self.left_out.push(left);
+        }
+    }
+
+    /// 都写好以后，正文和注文里已经没有哪一处指着的原有批注：它在的文本框、那一行没有了。
+    /// 连同回复一起去掉，说一声。`pointed` 是还有人指着的号。
+    pub(super) fn orphaned(&mut self, book: &Book<'_>, pointed: &HashSet<String>) {
+        let all = &book.doc.comments;
+        let there = |at: usize| pointed.contains(&all[at].id);
+        let gone: Vec<usize> = (0..all.len())
+            .filter(|&at| !self.spots[at].is_empty() && !self.dropped.contains(&at) && !there(at))
+            .collect();
+        for &at in &gone {
+            let top = self.tops[at];
+            // 上面那一条没了的，跟着它说；自己没了、上面那一条还在的，单说。
+            if top != at && gone.binary_search(&top).is_ok() {
+                continue;
+            }
+            let family = (0..all.len()).filter(|&one| self.tops[one] == at && !there(one));
+            let family: Vec<usize> = family.chain([at]).collect();
+            self.dropped.extend(family);
+            self.lost.push(Lost {
+                author: all[at].author.clone().unwrap_or_default(),
+                body: all[at].text.clone(),
+            });
+            self.forget(book, at, false);
+        }
+    }
+
+    /// 文件里的这一条批注，起止和引用不成一套：说清是哪一条标记，没有标记的说在哪一段。
+    pub(super) fn torn(&self, book: &Book<'_>, id: &str) -> Failed {
+        let number = |one: &&Entry| {
+            let written = one.comment.as_ref();
+            written.is_some_and(|one| one.number.to_string() == id)
+        };
+        let new = self.ledger.iter().find(number);
+        let old = book.doc.comments.iter().position(|one| one.id == id);
+        let held = old.and_then(|at| self.held.iter().find(|one| one.comment == self.tops[at]));
+        let mark = new.map(|one| (one.mark, one.paragraph));
+        let mark = mark.or(held.map(|one| (one.first.id, one.first.paragraph)));
+        let there = old.and_then(|at| book.around(*self.spots[at].first()?));
+        let own = mark
+            .map(|one| one.1)
+            .filter(|one| book.index.contains_key(one));
+        Failed::Blocked(Blocked {
+            why: BlockedWhy::Comments,
+            paragraph: own.or(there.map(|current| book.paragraph(current).id)),
+            detail: "批注的起止和引用不成一套",
+            mark: mark.map(|one| one.0),
+        })
+    }
 }
 
 /// 作者那条批注导入以后编辑新加的回复。
-fn new_replies<'a>(held: &Held<'a>) -> Vec<&'a super::Reply> {
-    let mut old: Vec<(&str, &str)> = held
-        .note
+fn new_replies<'a>(first: &'a Mark, note: &Annotation) -> Vec<&'a super::Reply> {
+    let mut old: Vec<(&str, &str)> = note
         .replies
         .iter()
         .map(|one| (&*one.author, &*one.body))
         .collect();
     let mut new = Vec::new();
-    for reply in &held.first.replies {
+    for reply in &first.replies {
         let same = old
             .iter()
             .position(|one| *one == (&*reply.author, &*reply.body));
