@@ -120,3 +120,34 @@ fn a_missing_mark_and_a_stray_one_far_apart_do_not_turn_the_speeches_between_int
             .all(|(original, _)| original.chars().count() == 1)
     );
 }
+
+/// 一章三百多个引号，只有开头漏了一个收号。
+fn long_chapter(first: &str, rest: &str) -> Vec<String> {
+    let mut texts = vec![first.to_owned()];
+    texts.extend(std::iter::repeat_n(rest.to_owned(), 170));
+    texts
+}
+
+#[test]
+fn one_slip_at_the_start_of_a_long_run_stays_one_report() {
+    let texts = long_chapter(
+        "老周说：“账对不上了。他把本子一合。",
+        "他抬头：“谁经手的？”",
+    );
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let found = check(&texts, Level::Contemporary);
+    let [one] = &found[..] else {
+        panic!("只该有一条，实际 {} 条", found.len());
+    };
+    assert_eq!((one.check, one.original.as_str()), (Check::Unpaired, "“"));
+    assert_eq!(one.at.start, 4);
+}
+
+#[test]
+fn a_long_letter_quoting_many_people_is_not_cut_in_two() {
+    let mut texts = long_chapter("他在信里写道：“见字如面。", "母亲问：‘几时回来？’");
+    texts.push("就写到这里。”".to_owned());
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let found = unpaired(&texts, Level::Contemporary);
+    assert!(found.is_empty(), "{found:?}");
+}

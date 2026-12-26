@@ -185,3 +185,106 @@ fn a_few_ordinary_turns_of_speech_do_not_age_the_contemporary_sample() {
     }
     assert_eq!(assess(&texts).standard.book.level, Level::Contemporary);
 }
+
+#[test]
+fn losing_the_headings_does_not_add_quotation_reports() {
+    for name in ["liue-laocan-youji.docx", "wujingzi-rulin-waishi.docx"] {
+        let count = |texts: &[Paragraph]| {
+            let mut found: Vec<_> = check_with(
+                texts,
+                &standard(Level::Original),
+                &rules(Vec::new()),
+                &[],
+                &[],
+            )
+            .candidates
+            .iter()
+            .filter(|one| one.check == Check::Unpaired)
+            .map(|one| {
+                let nth = texts.iter().position(|p| p.id == one.at.paragraph).unwrap();
+                (
+                    nth,
+                    one.at.start,
+                    one.original.clone(),
+                    one.suggestion.clone(),
+                )
+            })
+            .collect();
+            found.sort();
+            found
+        };
+        let headed = book(name);
+        let flat: Vec<Paragraph> = headed
+            .iter()
+            .map(|one| Paragraph {
+                chapter: None,
+                form: Form::Prose,
+                ..one.clone()
+            })
+            .collect();
+        let (flat, headed) = (count(&flat), count(&headed));
+        if name == "liue-laocan-youji.docx" {
+            assert_eq!(flat, headed);
+        } else {
+            // 没有章的分界，落单的引号可能和隔章多出来的另一半配上，只会少报。
+            assert!(
+                flat.len() <= headed.len(),
+                "{} {}",
+                flat.len(),
+                headed.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn the_afterword_alone_is_still_an_old_work() {
+    let texts = book("luxun-zhaohua-xishi.docx");
+    let from = texts
+        .iter()
+        .rposition(|one| one.form == Form::Heading && one.text.contains("后记"))
+        .expect("有后记");
+    let found = assess(&texts[from..]);
+    assert_eq!(found.written_year, Some(1927));
+    assert_eq!(found.standard.book.level, Level::Original);
+}
+
+#[test]
+fn a_long_contemporary_book_with_a_few_turns_of_speech_is_not_aged() {
+    let sample = book("sample1.docx");
+    let mut texts: Vec<Paragraph> = Vec::new();
+    while texts
+        .iter()
+        .map(|one| one.text.chars().count())
+        .sum::<usize>()
+        < 100_000
+    {
+        texts.extend(sample.iter().cloned());
+    }
+    for one in [
+        "“那能怎么办？”",
+        "“那能一样？”",
+        "话说到了年底。",
+        "话说那一天。",
+        "话说这件事。",
+    ] {
+        texts.push(paragraph(one));
+    }
+    let found = assess(&texts);
+    assert_ne!(
+        found.standard.book.level,
+        Level::Original,
+        "{:?}",
+        found.standard.book.basis
+    );
+    assert!(
+        found
+            .standard
+            .book
+            .allowed
+            .iter()
+            .all(|one| !one.contains('哪')),
+        "{:?}",
+        found.standard.book.allowed
+    );
+}

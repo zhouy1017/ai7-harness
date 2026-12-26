@@ -1,7 +1,9 @@
 //! 检查结果里除了原字以外要交代清楚的：依据、强度、用了哪些表、没用上和被盖住的规则。
 
 use ai7_protocol::{ids::RuleId, work::standard::Level};
-use ai7_rules::{Basis, Check, Collapsed, Context, Covered, Kind, Layer, Strength, tables};
+use ai7_rules::{
+    Basis, Check, Collapsed, Condition, Context, Covered, Kind, Layer, Repeat, Strength, tables,
+};
 
 use super::*;
 
@@ -141,4 +143,81 @@ fn a_name_is_grouped_apart_and_corner_quotes_keep_their_order() {
         .map(|one| (one.original.as_str(), one.suggestion.as_deref()))
         .collect();
     assert_eq!(suggested, [("「", Some("“")), ("『", Some("‘"))]);
+}
+
+#[test]
+fn a_literal_rule_waits_for_its_condition_and_what_is_covered_is_listed() {
+    let mut narrow = rule(Layer::Book, Kind::Word, "账本", &["帐本"]);
+    narrow.rule.applies_when = Some(Condition::HasNumber);
+    let mut all = rules(vec![narrow]);
+    let lost = rule(Layer::House, Kind::Word, "账薄", &["帐本"]).rule;
+    let (id, by) = (lost.id, all.in_force[0].rule.id);
+    all.covered.push(Covered { rule: lost, by });
+    for (text, found) in [("帐本在此。", 0), ("3本帐本在此。", 1)] {
+        let texts = paragraphs(&[text]);
+        let report = check_with(&texts, &standard(Level::Light), &all, &[], &[]);
+        assert_eq!(report.candidates.len(), found, "{text}");
+        let picked = ai7_rules::select(&all, &texts);
+        assert_eq!(picked.literal.len(), found, "{text}");
+        assert_eq!(picked.covered, [(id, by)]);
+    }
+}
+
+#[test]
+fn a_table_entry_hands_its_condition_to_the_reviewer() {
+    let mut words = table(tables::WORD_FORMS, vec![entry("账本", &["帐本"])]);
+    words.entries[0]
+        .detail
+        .insert("condition_note".to_owned(), "只在记账义上改".into());
+    let found = check_with(
+        &paragraphs(&["帐本。"]),
+        &standard(Level::Light),
+        &rules(Vec::new()),
+        std::slice::from_ref(&words),
+        &[],
+    );
+    assert_eq!(found.candidates[0].note.as_deref(), Some("只在记账义上改"));
+}
+
+#[test]
+fn a_formula_repeated_is_listed_as_a_formula() {
+    let long = "话说天下大势，且听下回分解，欲知后事如何，要知后事如何，版权所有翻印必究。";
+    let report = check_with(
+        &paragraphs(&[long, "中间另有一段。", long]),
+        &standard(Level::Original),
+        &rules(Vec::new()),
+        &[],
+        &[],
+    );
+    let kinds: Vec<_> = report.duplicates.iter().map(|one| one.kind).collect();
+    assert_eq!(kinds, [Repeat::Formula]);
+}
+
+#[test]
+fn a_name_slip_is_rare_up_to_a_twentieth_of_the_main_writing() {
+    let main = "申子平来了。".repeat(100);
+    for (times, found) in [(5, 5), (6, 0)] {
+        let slips = "申子萍来。".repeat(times);
+        let report = check_with(
+            &paragraphs(&[&main, &slips]),
+            &standard(Level::Original),
+            &rules(Vec::new()),
+            &[],
+            &["申子平"],
+        );
+        assert_eq!(report.candidates.len(), found, "{times}");
+        for one in &report.candidates {
+            assert_eq!(one.suggestion.as_deref(), Some("申子平"));
+            assert_eq!(one.basis, Basis::Name("申子平".to_owned()));
+        }
+    }
+}
+
+#[test]
+fn a_writing_is_inconsistent_only_when_the_other_holds_four_in_five() {
+    for (times, found) in [(4, 1), (3, 0)] {
+        let text = format!("{}帐本。", "账本。".repeat(times));
+        let candidates = check(&[&text], Level::Original);
+        assert_eq!(candidates.len(), found, "{times}");
+    }
 }

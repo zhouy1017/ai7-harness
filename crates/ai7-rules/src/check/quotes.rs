@@ -11,8 +11,10 @@ const OPENERS: [char; 10] = ['“', '‘', '「', '『', '（', '《', '〈', '�
 /// [`OPENERS`] 里前几个是引号，只有引号能跨段。
 const QUOTES: usize = 4;
 
-/// 一串里最多放这么多个记号，超出就先结掉一串。
-const LONGEST: usize = 300;
+/// 一串里放到这么多个记号，就把前面的先报掉。
+const LONGEST: usize = 150;
+/// 报前面的时候，最后这么多个记号留着不动。
+const KEPT: usize = LONGEST / 3;
 
 fn closer(kind: usize) -> char {
     if OPENERS[kind] == '［' {
@@ -111,8 +113,8 @@ struct Around {
 
 /// 一种读法里的一件事。
 enum Step {
-    /// 没人配它。
-    Lone(usize),
+    /// 没人配它。后一个值：它夹在一对已经收上的记号里面，后面的话够不着它了。
+    Lone(usize, bool),
     /// 两个配成一对，和外面那一层。
     Pair(usize, usize, Option<Around>),
 }
@@ -159,10 +161,10 @@ impl Chain {
 
     fn reading(&self) -> Vec<Step> {
         let mut steps = Vec::new();
-        // 一段子串，外面那一层，和记账用的那一套（最近的配上了的一层）。
-        let mut waiting: Vec<(usize, usize, Option<Around>, usize)> =
-            vec![(0, self.tokens.len(), None, 0)];
-        while let Some((from, end, around, held)) = waiting.pop() {
+        // 一段子串，外面那一层，记账用的那一套（最近的配上了的一层），和有没有被哪一对包住。
+        let mut waiting: Vec<(usize, usize, Option<Around>, usize, bool)> =
+            vec![(0, self.tokens.len(), None, 0, false)];
+        while let Some((from, end, around, held, enclosed)) = waiting.pop() {
             if from >= end {
                 continue;
             }
@@ -175,15 +177,15 @@ impl Chain {
             };
             match self.columns[end][from][held].1 {
                 None => {
-                    steps.push(Step::Lone(from));
+                    steps.push(Step::Lone(from, enclosed));
                     // 落单的开号照样把后面的话包在里面。
                     let inside = if first.opens { own(false) } else { around };
-                    waiting.push((from + 1, end, inside, held));
+                    waiting.push((from + 1, end, inside, held, enclosed));
                 }
                 Some(with) => {
                     steps.push(Step::Pair(from, with, around));
-                    waiting.push((from + 1, with, own(true), state(first.kind)));
-                    waiting.push((with + 1, end, around, held));
+                    waiting.push((from + 1, with, own(true), state(first.kind), true));
+                    waiting.push((with + 1, end, around, held, enclosed));
                 }
             }
         }
@@ -193,7 +195,7 @@ impl Chain {
     /// 还有引号在等后面的段落来收。
     fn waits(&self) -> bool {
         self.reading().iter().any(|step| {
-            matches!(step, Step::Lone(at) if self.tokens[*at].opens && self.tokens[*at].quote())
+            matches!(step, Step::Lone(at, false) if self.tokens[*at].opens && self.tokens[*at].quote())
         })
     }
 
@@ -229,29 +231,71 @@ impl Chain {
     fn settle(&mut self, views: &[View<'_>], found: &mut Vec<Raw>) {
         for step in self.reading() {
             match step {
-                Step::Lone(at) => {
-                    let one = self.tokens[at];
-                    if one.free {
-                        continue;
-                    }
-                    let mut raw = report(one, "找不到和它配对的另一半");
-                    // 冒号后面的收号，多半本该是开号。
-                    if !one.opens && one.after_colon {
-                        raw.suggestion = Some(OPENERS[one.kind].to_string());
-                    }
-                    found.push(raw);
-                }
+                Step::Lone(at, _) => lone(self.tokens[at], found),
                 Step::Pair(first, second, around) => {
                     let (open, close) = (self.tokens[first], self.tokens[second]);
-                    if let Some(raw) = judge(views, open, close, around) {
-                        found.push(raw);
-                    }
+                    found.extend(judge(views, open, close, around));
                 }
             }
         }
         self.tokens.clear();
         self.columns.clear();
     }
+
+    /// 一串太长时，只把前面已经看得清的报掉。还在等另一半的记号带着走，不在这里下结论：
+    /// 从中间一刀切开，写对的开号和收号就会各报一条。
+    fn trim(&mut self, views: &[View<'_>], found: &mut Vec<Raw>) {
+        let cut = self.tokens.len() - KEPT;
+        let next = self.tokens[cut].nth;
+        let mut carried = Vec::new();
+        for step in self.reading() {
+            match step {
+                Step::Lone(at, enclosed) if at < cut => {
+                    let one = self.tokens[at];
+                    // 引号可以跨段等下去，别的记号只等同一段里的。
+                    if !enclosed && one.opens && (one.quote() || one.nth == next) {
+                        carried.push(at);
+                    } else {
+                        lone(one, found);
+                    }
+                }
+                Step::Pair(first, second, around) if second < cut => {
+                    let (open, close) = (self.tokens[first], self.tokens[second]);
+                    found.extend(judge(views, open, close, around));
+                }
+                Step::Pair(first, _, _) if first < cut => carried.push(first),
+                _ => {}
+            }
+        }
+        carried.sort_unstable();
+        // 带着走的太多，最早的那些就当落单。
+        for at in carried.drain(..carried.len().saturating_sub(KEPT)) {
+            lone(self.tokens[at], found);
+        }
+        let kept: Vec<Token> = carried
+            .into_iter()
+            .map(|at| self.tokens[at])
+            .chain(self.tokens[cut..].iter().copied())
+            .collect();
+        self.tokens.clear();
+        self.columns.clear();
+        for one in kept {
+            self.push(one);
+        }
+    }
+}
+
+/// 没人配它的记号。
+fn lone(one: Token, found: &mut Vec<Raw>) {
+    if one.free {
+        return;
+    }
+    let mut raw = report(one, "找不到和它配对的另一半");
+    // 冒号后面的收号，多半本该是开号。
+    if !one.opens && one.after_colon {
+        raw.suggestion = Some(OPENERS[one.kind].to_string());
+    }
+    found.push(raw);
 }
 
 fn report(one: Token, note: &str) -> Raw {
@@ -387,7 +431,7 @@ pub(super) fn scan(
         for one in &own[skip..] {
             chain.push(*one);
             if chain.tokens.len() >= LONGEST {
-                chain.settle(views, found);
+                chain.trim(views, found);
             }
         }
         if !chain.waits() {

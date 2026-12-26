@@ -11,7 +11,7 @@ use ai7_protocol::{
 };
 
 use crate::{
-    context::{Form, Paragraph, is_verse},
+    context::{Context, Form, OPENERS, Paragraph, is_verse, spans},
     matching::Text,
 };
 
@@ -85,6 +85,8 @@ struct Seen {
     modern: Vec<(char, Quoted)>,
     /// 这几个字不止一种，而且用得密。
     plainly_modern: bool,
+    /// 引号外面还有旧用法：章回套语、问话用“么”、“著”作助词。
+    old_outside_quotes: bool,
     year: Option<(u16, Quoted)>,
     quotation: Option<Quoted>,
     verse: Option<Quoted>,
@@ -105,22 +107,36 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
         .iter()
         .filter(|(_, held)| held.iter().any(|one| introduces(one)))
         .map(|(id, held)| (*id, look(held.iter().copied())))
-        .filter(|(_, seen)| seen.old.is_empty() && seen.modern.len() >= 2)
+        // 章名已经说明是今人写的，只要引号外没有真正的旧用法、落款也不早，就按今天的看。
+        // 导读里总说作者“他”，说明文也少有“吗”“哪”，这两样不作数。
+        .filter(|(_, seen)| {
+            !seen.old_outside_quotes && seen.year.as_ref().is_none_or(|(year, _)| *year >= 1950)
+        })
         .collect();
-    let body = if introductions.is_empty() {
-        None
-    } else {
-        Some(look(paragraphs.iter().filter(|one| {
-            !introductions.iter().any(|(id, _)| one.chapter == Some(*id))
-        })))
-    };
+    let rest: Vec<&Paragraph> = paragraphs
+        .iter()
+        .filter(|one| !introductions.iter().any(|(id, _)| one.chapter == Some(*id)))
+        .collect();
+    // 整本都是导读、说明时，没有旧作可分。
+    let body = (!introductions.is_empty() && !rest.is_empty()).then(|| look(rest.into_iter()));
     let seen = body.as_ref().unwrap_or(&whole);
     let book = standard(seen);
 
     let mut parts = Vec::new();
-    if !introductions.is_empty() && book.level != Level::Contemporary {
+    if body.is_some() && book.level != Level::Contemporary {
         let mut basis: Vec<Basis> = Vec::new();
-        for (_, seen) in &introductions {
+        for (id, seen) in &introductions {
+            let title = paragraphs
+                .iter()
+                .find(|one| one.chapter == Some(*id) && introduces(one))
+                .expect("按章名认出来的");
+            basis.push(Basis {
+                says: "章名标明是今人写的导读、说明".to_owned(),
+                seen: Some(Quoted {
+                    at: Text::new(title).position(0..title.text.len()),
+                    quote: title.text.clone(),
+                }),
+            });
             basis.extend(modern_basis(seen));
         }
         parts.push(PartStandard {
@@ -192,9 +208,12 @@ fn standard(seen: &Seen) -> Standard {
     let modern = seen.modern.len();
     let year = seen.year.as_ref().map(|(year, _)| *year);
     let early = year.is_some_and(|year| year < 1950);
-    // 通篇今天的白话时，单凭一条旧痕迹不定成原貌保留。
-    let level = if (strong && !(old == 1 && seen.plainly_modern)) || old >= 2 || (early && old >= 1)
-    {
+    let level = if seen.plainly_modern && year.is_some_and(|year| year >= 1979) {
+        Level::Contemporary
+    } else if seen.plainly_modern && !early && (strong || old >= 2) {
+        // 通篇今天的白话，又没有早年的落款，旧痕迹再多也只到轻度规范。
+        Level::Light
+    } else if strong || old >= 2 || (early && (old >= 1 || !seen.plainly_modern)) {
         Level::Original
     } else if old == 1 || early || year.is_some_and(|year| year < 1979) {
         Level::Light
@@ -257,10 +276,16 @@ fn look<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Seen {
     let paragraphs: Vec<&Paragraph> = paragraphs.collect();
     // 每一样：出现几次、第一处在哪。
     let mut counts: std::collections::BTreeMap<&str, (usize, Option<Quoted>)> = Default::default();
+    // 同样几样在引号、引文、诗词外面的次数。
+    let mut outside: std::collections::BTreeMap<&str, usize> = Default::default();
+    // 落款里的年份，全收着，最后再挑。
+    let mut signed: Vec<(u16, Quoted)> = Vec::new();
     for (nth, paragraph) in paragraphs.iter().enumerate() {
         let text = paragraph.text.as_str();
         seen.chars += text.chars().count();
         let view = Text::new(paragraph);
+        let around = spans(paragraph);
+        let narrated = |byte: usize| around.at(byte) == Context::Narration;
         let quoted = |byte: usize, length: usize| Quoted {
             at: view.position(byte..byte + length),
             quote: text[byte..byte + length].to_owned(),
@@ -275,6 +300,9 @@ fn look<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Seen {
                     let held = counts.entry(key).or_default();
                     held.0 += 1;
                     held.1.get_or_insert_with(|| quoted(byte, needle.len()));
+                    if narrated(byte) {
+                        *outside.entry(key).or_default() += 1;
+                    }
                 }
             };
         let before = |byte: usize| text[..byte].chars().next_back();
@@ -300,10 +328,17 @@ fn look<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Seen {
         });
         for needle in ["矣", "焉", "哉", "乎", "曰"] {
             // “几乎”“心不在焉”是今天的话。
-            count_if("classical", needle, &|at| match needle {
-                "乎" => !before(at).is_some_and(|one| "几似在合关近确于".contains(one)),
-                "焉" => before(at) != Some('在'),
-                _ => true,
+            // 引来的古话不是这本书自己的话，“子曰：”后面接引号的也是在引。
+            count_if("classical", needle, &|at| {
+                narrated(at)
+                    && match needle {
+                        "乎" => !before(at).is_some_and(|one| "几似在合关近确于".contains(one)),
+                        "焉" => before(at) != Some('在'),
+                        "曰" => !text[at + needle.len()..]
+                            .trim_start_matches(['：', ':'])
+                            .starts_with(OPENERS),
+                        _ => true,
+                    }
             });
         }
         for needle in ["他", "她", "它", "吗", "哪"] {
@@ -338,13 +373,16 @@ fn look<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Seen {
         if is_return(paragraph) {
             count_if("return", "第", &|at| at == 0);
         }
-        let last = nth + 1 == paragraphs.len()
-            || paragraphs[nth + 1].form == Form::Heading
-            || paragraphs[nth + 1].chapter != paragraph.chapter;
-        if let Some(year) = signed_year(text, last || nth < 3)
-            && seen.year.as_ref().is_none_or(|(held, _)| year < *held)
+        // 落款在书末或篇末。章首的时间行、章名里的年月不算。
+        let last = paragraphs[nth + 1..]
+            .iter()
+            .find(|next| !next.text.trim().is_empty())
+            .is_none_or(|next| next.form == Form::Heading || next.chapter != paragraph.chapter);
+        if last
+            && paragraph.form != Form::Heading
+            && let Some(year) = signed_year(text)
         {
-            seen.year = Some((year, quoted(0, text.len())));
+            signed.push((year, quoted(0, text.len())));
         }
         if seen.verse.is_none() && (paragraph.form == Form::Verse || is_verse(text)) {
             seen.verse = Some(quoted(0, text.len()));
@@ -356,6 +394,20 @@ fn look<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Seen {
 
     let times = |key: &str| counts.get(key).map_or(0, |one| one.0);
     let at = |key: &str| counts.get(key).and_then(|one| one.1.clone());
+    for one in ["吗", "哪", "她", "它"] {
+        // 偶尔一处不算数。
+        if times(one) >= 2 {
+            let first = at(one).expect("数到了就有第一处");
+            seen.modern
+                .push((one.chars().next().expect("一个字"), first));
+        }
+    }
+    let often: usize = ["吗", "哪", "她", "它"].iter().map(|one| times(one)).sum();
+    seen.plainly_modern = seen.modern.len() >= 2 && often * 1000 >= seen.chars * 3;
+    let out = |key: &str| outside.get(key).copied().unwrap_or_default();
+    seen.old_outside_quotes =
+        out("return") >= 2 || out("formula") >= 3 || out("mo") >= 2 || out("zhu") >= 3;
+    let plainly_modern = seen.plainly_modern;
     let mut mark = |mark: Mark, there: bool, key: &str| {
         if there {
             seen.old.push((mark, at(key)));
@@ -377,27 +429,36 @@ fn look<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Seen {
     );
     mark(
         Mark::OnePronoun,
-        times("他") >= 10 && times("她") == 0,
+        // 今天的白话里写一群男人，本来就只用“他”。
+        !plainly_modern && times("他") >= 10 && times("她") == 0,
         "他",
     );
     mark(Mark::MoQuestion, times("mo") >= 2 && times("吗") == 0, "mo");
-    mark(Mark::NaAsWhich, times("na") >= 2, "na");
+    // 书里照常用“哪”的，“那能”多半就是“那样能”。
+    mark(
+        Mark::NaAsWhich,
+        times("na") >= 2 && times("na") > times("哪"),
+        "na",
+    );
     mark(Mark::ZhuParticle, times("zhu") >= 3, "zhu");
     mark(
         Mark::CornerQuotes,
         times("corner") >= 5 && times("corner") > times("curly"),
         "corner",
     );
-    for one in ["吗", "哪", "她", "它"] {
-        // 偶尔一处不算数。
-        if times(one) >= 2 {
-            let first = at(one).expect("数到了就有第一处");
-            seen.modern
-                .push((one.chars().next().expect("一个字"), first));
-        }
-    }
-    let often: usize = ["吗", "哪", "她", "它"].iter().map(|one| times(one)).sum();
-    seen.plainly_modern = seen.modern.len() >= 2 && often * 1000 >= seen.chars * 3;
+    // 今天的白话带着早年的日期，又没有别的旧痕迹，那是故事里的日子。
+    let story_dates = seen.plainly_modern && seen.old.is_empty();
+    let later = signed
+        .iter()
+        .filter(|(year, _)| seen.plainly_modern && *year >= 1979)
+        .max_by_key(|(year, _)| *year)
+        .cloned();
+    seen.year = later.or_else(|| {
+        signed
+            .into_iter()
+            .filter(|(year, _)| !story_dates || *year >= 1950)
+            .min_by_key(|(year, _)| *year)
+    });
     seen
 }
 
@@ -428,10 +489,11 @@ fn asks(rest: &str) -> bool {
     })
 }
 
-/// 落款里的年份：括起来的日期，或“某年某月某日某某记”。故事里说到的年份不是。
-fn signed_year(text: &str, at_an_end: bool) -> Option<u16> {
+/// 落款里的年份：括起来的日期，或带“写、记、改定、于某地”的那一行。光一个日期可能是信末、
+/// 日记的日子，不算。
+fn signed_year(text: &str) -> Option<u16> {
     let text = text.trim();
-    if !at_an_end || text.chars().count() > 40 {
+    if text.chars().count() > 40 {
         return None;
     }
     if ["出版", "版次", "印刷", "ISBN", "印次"]
@@ -446,14 +508,23 @@ fn signed_year(text: &str, at_an_end: bool) -> Option<u16> {
     if !rest.starts_with('年') {
         return None;
     }
-    let dated_only = rest.chars().all(|one| {
-        "年月日元初末春夏秋冬夜晨之一二三四五六七八九十〇零0123456789。，）)〕 、".contains(one)
-    });
-    let colophon = ["记", "写", "识", "序于", "书于", "于"]
-        .iter()
-        .any(|word| rest.contains(word))
-        && text.ends_with(['。', '记', '识', '）', ')', '写', '序']);
-    (bracketed || dated_only || colophon).then_some(year)
+    const DATE: &str =
+        "年月日元初末春夏秋冬夜晨之上中下旬底一二三四五六七八九十〇零0123456789。，.）)〕 、";
+    let said = rest.trim_start_matches(|one| DATE.contains(one));
+    // 括号里只有日期，或日期后面接着写作的话。
+    if said.is_empty() {
+        return bracketed.then_some(year);
+    }
+    let signing = [
+        "记于", "写于", "作于", "识于", "序于", "书于", "改定", "定稿", "写完",
+    ]
+    .iter()
+    .any(|word| said.contains(word))
+        || said.starts_with('于')
+        || said
+            .trim_end_matches(['。', '）', ')', '〕'])
+            .ends_with(['记', '识', '写', '序']);
+    signing.then_some(year)
 }
 
 /// 开头的年份，公元或民国，连同后面剩下的字。

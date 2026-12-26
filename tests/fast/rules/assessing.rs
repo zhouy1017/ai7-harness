@@ -4,7 +4,7 @@ use ai7_protocol::{
     ids::ChapterId,
     work::standard::{Level, SetBy, StandardPart},
 };
-use ai7_rules::{Form, Paragraph, assess};
+use ai7_rules::{Form, Paragraph, Script, assess};
 
 use super::*;
 
@@ -34,19 +34,19 @@ fn a_story_about_the_republic_written_today_is_still_contemporary() {
     assert_eq!(found.written_year, Some(2021), "故事里的年份不算写作年代");
 }
 
-#[test]
-fn a_modern_introduction_is_told_apart_from_the_old_work_behind_it() {
-    let (introduction, body) = (ChapterId::random(), ChapterId::random());
+/// 一章导读加一章旧作正文。导读是说明文的写法，通篇只说“他”。
+fn introduced(title: &str, introduction: &[&str]) -> (Vec<Paragraph>, ChapterId) {
+    let (front, body) = (ChapterId::random(), ChapterId::random());
     let in_chapter = |chapter, form, text: &str| Paragraph {
         chapter: Some(chapter),
         form,
         ..paragraph(text)
     };
-    let mut texts = vec![in_chapter(introduction, Form::Heading, "导读")];
+    let mut texts = vec![in_chapter(front, Form::Heading, title)];
     texts.extend(
-        MODERN
+        introduction
             .iter()
-            .map(|one| in_chapter(introduction, Form::Prose, one)),
+            .map(|one| in_chapter(front, Form::Prose, one)),
     );
     texts.push(in_chapter(body, Form::Heading, "正文"));
     texts.extend(
@@ -58,19 +58,224 @@ fn a_modern_introduction_is_told_apart_from_the_old_work_behind_it() {
         ]
         .map(|one| in_chapter(body, Form::Prose, one)),
     );
-    let found = assess(&texts);
-    assert_eq!(found.standard.book.level, Level::Original);
-    assert_eq!(found.written_year, Some(1922));
-    let [only] = &found.standard.parts[..] else {
-        panic!("只另定导读：{:?}", found.standard.parts);
-    };
-    assert_eq!(
-        only.part,
-        StandardPart::Chapters {
-            chapters: vec![introduction]
-        }
+    (texts, front)
+}
+
+#[test]
+fn a_modern_introduction_is_told_apart_from_the_old_work_behind_it() {
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "导读",
+            &[
+                "鲁迅写这组作品时，他正处在思想转变的时期。他回忆童年，也借回忆议论时事。",
+                "他笔下的人物大多有原型，他对他们的态度是复杂的。他后来说过，他并不满意。",
+                "今天的读者读他的文字，会觉得有些用词陌生，这是他那个时代的习惯。",
+                "他在文中写道“他笑著说：你来么？”，这是旧时的写法。他常这样用。",
+            ],
+        ),
+        (
+            "出版说明",
+            &["本书依据初版本整理，保留作者的用字习惯，仅改正明显的排印错误。"],
+        ),
+        (
+            "编者前言",
+            &["本编收录的作品写于二十世纪二十年代，反映了当时的社会风貌。"],
+        ),
+    ];
+    for (title, introduction) in cases {
+        let (texts, front) = introduced(title, introduction);
+        let found = assess(&texts);
+        assert_eq!(found.standard.book.level, Level::Original, "{title}");
+        assert_eq!(found.written_year, Some(1922));
+        let [only] = &found.standard.parts[..] else {
+            panic!("{title} 只另定导读：{:?}", found.standard.parts);
+        };
+        assert_eq!(
+            only.part,
+            StandardPart::Chapters {
+                chapters: vec![front]
+            }
+        );
+        assert_eq!(only.standard.level, Level::Contemporary);
+        assert!(!only.standard.basis.is_empty());
+    }
+    // 章名像导读、写法却是旧的，不另定。
+    let (texts, _) = introduced(
+        "编者的话",
+        &[
+            "他笑著说道：“你来么？”他看著我，听著我说话。",
+            "你去么？他来么？",
+        ],
     );
-    assert_eq!(only.standard.level, Level::Contemporary);
+    assert!(assess(&texts).standard.parts.is_empty());
+}
+
+/// 当代人写的战争年代故事，落款在书末。
+const WAR_STORY: [&str; 6] = [
+    "她推开门，问道：“你吃饭了吗？”",
+    "他摇摇头，说还没有。它趴在地上，一动不动。",
+    "“哪家店还开着呢？”她看了看表。",
+    "他们一起走到街口，她笑了。“那就去那家吧，你还记得吗？”",
+    "铺子里的帐本还摊着，她合上它，没有说话。",
+    "（二〇二三年五月，写于长沙。）",
+];
+
+#[test]
+fn a_date_inside_the_story_is_not_when_the_book_was_written() {
+    let chapter = |chapter, form, text: &str| Paragraph {
+        chapter: Some(chapter),
+        form,
+        ..paragraph(text)
+    };
+    let story = |title: &str, first: &str, letter: &str| {
+        let (one, two) = (ChapterId::random(), ChapterId::random());
+        let mut texts = vec![
+            chapter(one, Form::Heading, title),
+            chapter(one, Form::Prose, first),
+        ];
+        texts.extend(
+            WAR_STORY[..3]
+                .iter()
+                .map(|text| chapter(one, Form::Prose, text)),
+        );
+        texts.push(chapter(one, Form::Prose, letter));
+        texts.push(chapter(two, Form::Heading, "二"));
+        texts.extend(
+            WAR_STORY[3..]
+                .iter()
+                .map(|text| chapter(two, Form::Prose, text)),
+        );
+        texts
+    };
+    for (title, first, letter) in [
+        ("一", "1937年冬", "信写完了。"),
+        ("一九三七年十月", "民国二十六年，冬。", "信写完了。"),
+        ("一", "天很冷。", "民国二十六年十月三日"),
+        ("一", "天很冷。", "（一九三七年十月。）"),
+        ("一", "天很冷。", "一九三七年冬，他写了一封信。"),
+    ] {
+        let found = assess(&story(title, first, letter));
+        assert_eq!(
+            (found.standard.book.level, found.written_year),
+            (Level::Contemporary, Some(2023)),
+            "{title} {first} {letter} {:?}",
+            found.standard.book.basis
+        );
+    }
+    // 没有后来的落款，今天的白话里早年的括号日期也归故事年代。
+    let mut texts = WAR_STORY[..4].to_vec();
+    texts.push("（一九三七年十月。）");
+    let found = assess(&paragraphs(&texts));
+    assert_eq!(
+        (found.standard.book.level, found.written_year),
+        (Level::Contemporary, None)
+    );
+}
+
+#[test]
+fn an_early_colophon_under_prose_that_is_not_todays_keeps_the_book_as_printed() {
+    let found = assess(&paragraphs(&[
+        "天色已晚，众人各自散去。",
+        "一九二七年七月十一日，写完于广州寓楼之西窗下。",
+    ]));
+    assert_eq!(found.standard.book.level, Level::Original);
+    assert_eq!(found.written_year, Some(1927));
+}
+
+/// 当代人讲古书。
+const LECTURE: [&str; 6] = [
+    "昨天视频电话里，她问我：“古书还有人读吗？”我说有，它没有过时。",
+    "子曰：“学而不思则罔。”又曰：“三人行，必有我师焉。”",
+    "曾子曰：“传不习乎？”有子曰：“不亦君子乎？”",
+    "他发朋友圈，引了一句“逝者如斯夫，不舍昼夜，岂不哀哉”。",
+    "“有朋自远方来，不亦乐乎”，她说这句最熟，孩子也会背，不是吗？",
+    "“朝闻道，夕死可矣”，哪一代人读它，都有自己的体会。",
+];
+
+#[test]
+fn quoting_the_classics_does_not_age_a_contemporary_book() {
+    let found = assess(&paragraphs(&LECTURE));
+    assert_eq!(
+        found.standard.book.level,
+        Level::Contemporary,
+        "{:?}",
+        found.standard.book.basis
+    );
+}
+
+#[test]
+fn a_cast_of_men_and_a_turn_of_speech_do_not_keep_a_new_story_as_printed() {
+    let mut texts = vec![
+        "外卖员把手机递过来：“你看看这单是你的吗？”",
+        "老张对着电脑坐了一夜，它还是没反应。“哪里出了毛病呢？是哪个零件？”",
+        "他问儿子吃了没有，儿子说吃过了，问他：“你还不睡吗？”",
+        "“那能怎么办？”他把它关了。“那能睡得着？”",
+    ];
+    texts.extend(std::iter::repeat_n("他走了，他又回来，他坐下。", 4));
+    let found = assess(&paragraphs(&texts));
+    assert_eq!(
+        found.standard.book.level,
+        Level::Contemporary,
+        "{:?}",
+        found.standard.book.basis
+    );
+}
+
+#[test]
+fn each_basis_points_back_at_the_words_and_quoted_verse_is_set_apart() {
+    let mut texts = paragraphs(&MODERN);
+    texts.push(Paragraph {
+        form: Form::Verse,
+        ..paragraph("床前明月光")
+    });
+    texts.push(Paragraph {
+        form: Form::Quotation,
+        ..paragraph("逝者如斯")
+    });
+    let found = assess(&texts);
+    let parts: Vec<_> = found
+        .standard
+        .parts
+        .iter()
+        .map(|one| (&one.part, one.standard.level))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            (&StandardPart::Verse {}, Level::Original),
+            (&StandardPart::Quotations {}, Level::Original)
+        ]
+    );
+    let every = std::iter::once(&found.standard.book)
+        .chain(found.standard.parts.iter().map(|one| &one.standard));
+    for basis in every.flat_map(|one| &one.basis) {
+        let seen = basis.seen.as_ref().expect("都是正文里看见的");
+        let text = &texts
+            .iter()
+            .find(|one| one.id == seen.at.paragraph)
+            .unwrap()
+            .text;
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let at = &units[seen.at.start as usize..seen.at.end as usize];
+        assert!(!seen.quote.is_empty());
+        assert_eq!(
+            String::from_utf16(at).unwrap(),
+            seen.quote,
+            "{}",
+            basis.says
+        );
+    }
+}
+
+#[test]
+fn simplified_traditional_and_mixed_are_told_apart() {
+    for (text, script) in [
+        ("这个时候我们来说说。", Script::Simplified),
+        ("這個時候我們來說說。", Script::Traditional),
+        ("這個时候我們来说說。", Script::Mixed),
+    ] {
+        assert_eq!(assess(&paragraphs(&[text])).script, script, "{text}");
+    }
 }
 
 #[test]
