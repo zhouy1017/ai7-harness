@@ -1,0 +1,23 @@
+.ai7-delivery fieldset {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+}
+
+.ai7-delivery label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai7-delivery li,
+.ai7-delivery p {
+  overflow-wrap: anywhere;
+}
+
+.ai7-delivery section button + button {
+  margin-left: 8px;
+}
