@@ -8,7 +8,10 @@ use ai7_protocol::ids::BookId;
 use ai7_store::shelf::Shelf;
 use serde::Serialize;
 
-use super::{Alive, ImportError, Report, STAGE, Tally, check, house, map, old::Old, turn, wait};
+use super::{
+    Alive, ImportError, Report, STAGE, Tally, check, house, map, old::Old, report::left_over, turn,
+    wait,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PreviewLine {
@@ -97,6 +100,11 @@ pub fn preview_watched(
             preview.staying.push(line);
             continue;
         }
+        if none_coming(&old, &one.table, &one.action)? {
+            line.what = left_over(&one.table).unwrap_or_default().to_owned();
+            preview.staying.push(line);
+            continue;
+        }
         line.count = match one.table.as_str() {
             _ if one.action != "导入" => None,
             "books" => Some(preview.books),
@@ -104,12 +112,27 @@ pub fn preview_watched(
             "editorial_marks" => Some(preview.marks),
             _ => line.count.filter(|_| all_new),
         };
-        // 一本新书也没有，就不说书里的东西会带过来。
-        if preview.books > 0 || all_new {
+        // 一本新书也没有，就不说书里的东西会带过来；数出来是零的也不列。
+        if line.count != Some(0) && (preview.books > 0 || all_new) {
             preview.coming.push(line);
         }
     }
     Ok(preview)
+}
+
+/// 不读正文就能确定一条也不带的类别。
+fn none_coming(old: &Old, table: &str, action: &str) -> Result<bool, ImportError> {
+    Ok(match (table, action) {
+        ("word_revision_sources", _) => true,
+        // 自带的字表只有停用过、改过的才带。
+        ("standard_tables", "并入") => {
+            let touched = "origin = 'preinstalled' AND (enabled = 0 OR EXISTS (
+                SELECT 1 FROM standard_table_versions AS v
+                WHERE v.table_id = standard_tables.table_id AND v.ordinal > 1))";
+            old.count(table, touched)? == 0
+        }
+        _ => false,
+    })
 }
 
 /// 旧库里的书，照新库现在的样子分。
