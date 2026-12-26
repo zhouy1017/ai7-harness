@@ -122,7 +122,7 @@ export class Model {
   #reading = false;
   #retry: ReturnType<typeof setTimeout> | undefined;
   /** 上一次读的是哪几段。 */
-  #asked = "";
+  #asked: ReadonlySet<ParagraphId> = new Set();
   #stop: (() => void) | undefined;
 
   constructor(readonly session: Session) {}
@@ -184,11 +184,13 @@ export class Model {
     this.stale();
   }
 
-  /** 视野可能换了地方。还是那几段就不读。 */
+  /**
+   * 视野可能换了地方。露出了没读过的段才读：段变少了不算，比如打开时字体晚换上，每段变高，
+   * 看得见的段比头一次少。
+   */
   looked(): void {
     if (!this.text?.shown()) return;
-    const now = this.text.visible().join(" ");
-    if (now !== this.#asked) this.stale();
+    if (this.text.visible().some((one) => !this.#asked.has(one))) this.stale();
   }
 
   get #answered(): boolean {
@@ -213,7 +215,7 @@ export class Model {
         }
         this.#dirty = false;
         const paragraphs = this.text.visible();
-        this.#asked = paragraphs.join(" ");
+        this.#asked = new Set(paragraphs);
         const near =
           paragraphs.length > 0
             ? await this.#all({ by: "paragraphs", paragraphs })
