@@ -338,6 +338,53 @@ async fn contradictory_or_broken_later_streams_are_unknown() {
     }
 }
 
+/// Gemini 没有单独的结尾标记：`finishReason` 之后要读到流正常结束，来的东西照样算数。
+#[tokio::test]
+async fn gemini_is_read_to_the_end_of_the_stream() {
+    let data = |value: Value| format!("data: {value}\r\n\r\n");
+    let chunk = |text: &str, finish: &str| {
+        data(
+            json!({"candidates":[{"content":{"parts":[{"text":text}]},"finishReason":finish}],
+            "modelVersion":"m-1"}),
+        )
+    };
+    let failed = data(json!({"error":{"code":499,"status":"CANCELLED"}}));
+    for finish in ["STOP", "MAX_TOKENS"] {
+        let first = gemini("第一条。", finish);
+        for (after, reason) in [
+            (chunk("第二条。", finish), UnknownReason::Malformed),
+            (chunk("第二条。", ""), UnknownReason::Malformed),
+            (chunk("", "SAFETY"), UnknownReason::Malformed),
+            (failed.clone(), UnknownReason::FailedMidway),
+            // 后面还有东西，却没收成一条完整的消息。
+            (failed.trim_end().to_owned(), UnknownReason::NoEnding),
+            ("data: {".to_owned(), UnknownReason::NoEnding),
+            // 报错没套事件流的格式，直接写了出来。
+            (
+                "{\n  \"error\": {\"code\": 499}\n}\n".to_owned(),
+                UnknownReason::NoEnding,
+            ),
+        ] {
+            let events = format!("{first}{after}");
+            let settled = receive(Format::Gemini, stream(&events)).await;
+            assert_eq!(why(&settled), reason, "{events}");
+        }
+    }
+    // 收尾的空消息、保活的注释、网关多发的 `[DONE]` 都不碍事。
+    let events = format!(
+        "{}{}: keep-alive\n\ndata: [DONE]\n\n",
+        gemini("第一条。", "STOP"),
+        chunk("", "STOP")
+    );
+    let settled = receive(Format::Gemini, stream(&events)).await;
+    assert_eq!(settled.outcome, Outcome::Completed(answer("第一条。")));
+    // 说了写完，连接却没有正常结束。
+    let events = gemini("第一条。", "STOP");
+    let short = format!("HTTP/1.1 200 OK\r\ncontent-length: 9999\r\n\r\n{events}");
+    let settled = receive(Format::Gemini, short).await;
+    assert_eq!(why(&settled), UnknownReason::NoEnding);
+}
+
 #[tokio::test]
 async fn a_complete_chat_answer_is_accepted() {
     let settled = receive(Format::ChatCompletions, stream(&chat("第一条。", "stop"))).await;

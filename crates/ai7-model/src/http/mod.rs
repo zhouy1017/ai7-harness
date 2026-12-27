@@ -435,6 +435,10 @@ async fn read_refusal(
 trait Read {
     /// 读一条消息的数据。返回 `true` 表示见到了约定的结尾，后面不用再收。
     fn event(&mut self, data: &str) -> Result<bool, UnknownReason>;
+    /// 没有单独结尾标记的格式：流正常结束时，手里的东西够不够判定结局。
+    fn ends_at_close(&self) -> bool {
+        false
+    }
     /// 已经见到结尾，判定结局。
     fn outcome(&mut self) -> Outcome;
     /// 模型写的内容（正文或思考）到过没有。
@@ -452,7 +456,9 @@ async fn read_stream<R: Read>(
     let ended = loop {
         let piece = match watch.next(response.chunk()).await {
             Ok(Ok(Some(piece))) => piece,
-            // 连接正常关掉、半路断开都一样：没见到结尾就不算数。
+            // 靠流结束收尾的，要正常结束、收到的也都读完了才算。
+            Ok(Ok(None)) if reader.ends_at_close() && events.all_read() => break Ok(()),
+            // 别的连接正常关掉、半路断开都一样：没见到结尾就不算数。
             Ok(Ok(None) | Err(_)) => break Err(UnknownReason::NoEnding),
             Err(reason) => break Err(reason),
         };

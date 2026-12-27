@@ -194,6 +194,21 @@ async fn model_lists_are_read_page_by_page_in_each_format() {
             seen.get(1).is_none_or(|next| next.contains(second)),
             "{seen:?}"
         );
+        // 每一页都要带这一家的密钥头，密钥不进地址。
+        let wanted: &[&str] = match format {
+            Format::ChatCompletions | Format::Responses => &["authorization: Bearer fake-no-key"],
+            Format::AnthropicMessages => {
+                &["x-api-key: fake-no-key", "anthropic-version: 2023-06-01"]
+            }
+            Format::Gemini => &["x-goog-api-key: fake-no-key"],
+        };
+        for request in seen.iter() {
+            let (line, head) = request.split_once("\r\n").unwrap();
+            assert!(!line.contains("fake-no-key"), "{line}");
+            for header in wanted {
+                assert!(head.lines().any(|line| line == *header), "{request}");
+            }
+        }
     }
 }
 

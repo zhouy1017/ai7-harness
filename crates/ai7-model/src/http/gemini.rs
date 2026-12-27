@@ -4,7 +4,9 @@
 //! - <https://aistudio.google.com/api-reference/generate-content/stream-generate-content>
 //! - <https://aistudio.google.com/api-reference/generate-content>（`finishReason` 的取值）
 //!
-//! 没有单独的结尾标记，带 `finishReason` 的那一条就是终态。写到上限只认 `MAX_TOKENS`。
+//! 没有单独的结尾标记：给过 `finishReason`、流又正常结束，才算终态。服务商和网关都可能
+//! 在它后面接着发，所以一直读到底。之后又来正文按前后矛盾算，又来报错按中途失败算。
+//! 写到上限只认 `MAX_TOKENS`。
 //! `CONTINUATION` 是服务商单次请求的上限，要拿续写号接着要，这里不做，按结果不明。
 
 use serde_json::Value;
@@ -49,7 +51,11 @@ impl Reader {
             };
             if part["thought"] == true {
                 *self.tokens.thinking_chars.get_or_insert(0) += chars(text);
-            } else {
+            } else if !text.is_empty() {
+                // 说了写完又接着写，前后矛盾。
+                if self.finish.is_some() {
+                    return Err(UnknownReason::Malformed);
+                }
                 self.text.push_str(text);
             }
         }
@@ -57,6 +63,9 @@ impl Reader {
             .as_str()
             .filter(|finish| !finish.is_empty() && *finish != "FINISH_REASON_UNSPECIFIED")
         {
+            if self.finish.as_deref().is_some_and(|last| last != finish) {
+                return Err(UnknownReason::Malformed);
+            }
             self.finish = Some(finish.to_owned());
         }
         Ok(())
@@ -81,6 +90,10 @@ impl Reader {
 
 impl Read for Reader {
     fn event(&mut self, data: &str) -> Result<bool, UnknownReason> {
+        // 有的网关照对话补全的习惯多发一条，它不算终态。
+        if data == "[DONE]" {
+            return Ok(false);
+        }
         let chunk: Value = serde_json::from_str(data).map_err(|_| UnknownReason::Malformed)?;
         if !chunk["error"].is_null() {
             return Err(UnknownReason::FailedMidway);
@@ -104,7 +117,11 @@ impl Read for Reader {
             self.declined = true;
             return Ok(true);
         }
-        Ok(self.finish.is_some())
+        Ok(false)
+    }
+
+    fn ends_at_close(&self) -> bool {
+        self.finish.is_some()
     }
 
     fn outcome(&mut self) -> Outcome {
