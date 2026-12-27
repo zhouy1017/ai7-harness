@@ -20,6 +20,8 @@ pub(crate) struct Dated {
     /// 在篇末，后面没有成句的正文。
     pub closing: bool,
     pub stands: Stands,
+    /// 在序跋、说明、附录里，见 [`beside`]。
+    pub beside: bool,
 }
 
 impl Dated {
@@ -49,6 +51,9 @@ pub(crate) struct Line {
     pub signed: bool,
     /// 有年份没读出来，如“1926—27年”“一九三四年十月至次年三月”。
     pub partial: bool,
+    /// 日期旁边的话比一个名字长，又没有写着“写于、记于”：“沈从文于北平”。也可能是一个题目：
+    /// “民国二十六年的汉口码头”。
+    pub loose: bool,
     edited: bool,
     words: Words,
 }
@@ -60,7 +65,7 @@ enum Words {
     #[default]
     Colophon,
     /// 像落款，又说了别的事，如“于上海逝世”“写完《狂人日记》”；或者前面隔开写着两三个字，
-    /// 是“鲁迅”还是“逝世”认不出来。
+    /// 是“鲁迅”还是“逝世”认不出来；或者人名、地名都有，见 [`Line::loose`]。
     Unclear,
     /// 别的话，如“1936年 逝世”，说的不一定是写作；“1881—1936”这样隔着大半辈子的也是。
     Other,
@@ -79,6 +84,7 @@ pub(crate) fn dates(held: &[&Paragraph]) -> Vec<Dated> {
                 line,
                 closing: nth >= begins,
                 stands: Stands::Unclear,
+                beside: false,
             });
         }
     }
@@ -111,15 +117,37 @@ pub(crate) fn chars(held: &[&Paragraph]) -> usize {
     held.iter().map(|one| one.text.chars().count()).sum()
 }
 
-/// 编者、校者（校点者、编选者）写的，或者重印、再版时写的。
+/// 编者、校者（校点者、编选者）、编辑部写的，或者重印、再版时写的。
 fn edited(text: &str) -> bool {
-    let text = text.chars().filter(|one| !one.is_whitespace());
-    let text: String = text.map(plain).collect();
+    let text = tight(text);
+    text.contains("编辑部") || by_others(&text)
+}
+
+fn by_others(text: &str) -> bool {
     let who = |(at, _)| {
         let mut before = text[..at].chars().rev().take(2);
         before.any(|one| "编校".contains(one))
     };
     text.contains("重印") || text.contains("再版") || text.match_indices('者').any(who)
+}
+
+/// 这个题目写明是序跋、说明、附录，或者编者写的，不是正文。只认单独的词：“秩序”“引力”不是。
+pub(crate) fn beside(title: &str) -> bool {
+    const BESIDE: &str = "序 叙 自序 自叙 代序 总序 序言 序文 引 引言 前言 导言 例言 凡例 导读 说明 \
+                          缘起 跋 后记 编后记 题记 附记 附录 小传 作者简介 年表 年谱";
+    let title = tight(title);
+    let words = Lexicon::new([""; 0]).words(&title).into_iter();
+    let mut words = words.filter_map(|one| one.slice(&title).ok());
+    // “弁言”词典里没有。
+    by_others(&title)
+        || title.contains("弁言")
+        || words.any(|one| BESIDE.split(' ').any(|name| name == one))
+}
+
+/// 去掉空白，繁体换成好认的：“後　記”。
+fn tight(text: &str) -> String {
+    let text = text.chars().filter(|one| !one.is_whitespace());
+    text.map(plain).collect()
 }
 
 /// 只写着日期的一行，前后另起一行的短话说的可能是别的事：“逝世”“病逝于北京”。词典里就是一个词的，
@@ -188,7 +216,7 @@ fn last(held: &[&Paragraph], begins: usize) -> Range<usize> {
 /// 叙述的话里带着年份的、版权页的行，不是一行日期，读不出年份。
 pub(crate) fn read(text: &str) -> Line {
     let imprint = ["版", "印刷", "印行", "ISBN"];
-    let named = text.replace("再版", "");
+    let named = tight(text).replace("再版", "").replace("出版社编辑部", "");
     if text.chars().count() > COLOPHON_CHARS || imprint.iter().any(|word| named.contains(word)) {
         return Line::default();
     }
@@ -275,12 +303,16 @@ pub(crate) fn read(text: &str) -> Line {
     let told = said.contains(['他', '她', '它', '你', '们', '是', '了', '说', '“', '「']);
     let words = said.chars().count();
     found.edited = edited(text);
-    if told || !(signing || found.edited || words <= NAME_CHARS) {
+    found.loose = !signing && !found.edited && words > NAME_CHARS;
+    let lexicon = Lexicon::new([""; 0]);
+    // 成句的是叙事的话：“一九三七年冬，日军攻占南京。”落款也收句号，可是日期以外只有人名、地名。
+    let sentence = text.contains(['。', '！', '？', '…', '；', '!', '?', ';']);
+    let named = |part: &String| part.contains('于') || self::words(&lexicon, part).len() <= 2;
+    if told || found.loose && sentence && !parts.iter().all(named) {
         return Line::default();
     }
     let years = found.years.iter();
     let ages = years.clone().max().unwrap_or(&0) - years.min().unwrap_or(&0) >= LIFE_YEARS;
-    let lexicon = Lexicon::new([""; 0]);
     let mut parts = parts.iter().enumerate();
     // 前面可以另写一个名字。提到一篇东西的，说的是那一篇。
     let signs = !text.contains('《')
@@ -289,7 +321,7 @@ pub(crate) fn read(text: &str) -> Line {
         });
     found.words = if signing && signs || (words == 0 && !ages) {
         Words::Colophon
-    } else if signing || before == words && !joined && found.years.len() == 1 {
+    } else if signing || found.loose || before == words && !joined && found.years.len() == 1 {
         Words::Unclear
     } else {
         Words::Other
@@ -454,7 +486,7 @@ pub(crate) fn digit(one: char) -> Option<u32> {
     }
 }
 
-/// 落款里常见的几个繁体字和全角数字，换成好认的。
+/// 落款和序跋的题目里常见的几个繁体字，和全角数字，换成好认的。
 fn plain(one: char) -> char {
     match one {
         '國' => '国',
@@ -464,6 +496,15 @@ fn plain(one: char) -> char {
         '於' => '于',
         '書' => '书',
         '編' => '编',
+        '輯' => '辑',
+        '說' => '说',
+        '後' => '后',
+        '敘' => '叙',
+        '導' => '导',
+        '讀' => '读',
+        '錄' => '录',
+        '傳' => '传',
+        '譜' => '谱',
         '０'..='９' => char::from(b'0' + (one as u32 - '０' as u32) as u8),
         _ => one,
     }

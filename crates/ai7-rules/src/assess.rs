@@ -4,13 +4,14 @@
 //!
 //! 1. 只在原貌保留和轻度规范之间选，不定当代标准：旧作和今人的赏析混在一起时，这里分不清。
 //!    当代标准由模型或编辑定。
-//! 2. 两样以上旧痕迹，或者回目、文言，或者篇末写着早年的日期，定原貌保留。不够的取轻度规范，
+//! 2. 两样以上旧痕迹，或者两条回目、文言，或者篇末写着早年的日期，定原貌保留。不够的取轻度规范，
 //!    其中自己有够多旧痕迹的章另定原貌保留。
 //! 3. 今天才有的东西（1979 年以后的落款，民国时还没有的事物）都写进依据，写明在哪一章，不改变档位。
 //!    只防着一件事：今人加的章再长，也不能把旧作的旧痕迹冲淡。除开这些章再看一遍，看得出是旧作的，
 //!    剩下的几章都照原貌保留。
 //! 4. 写作年代只看书末、篇末写明的落款。别处还有对不上的日期，或者正文说到了那时没有的事物，就空着。
-//!    编者、校者写的，重印、再版时写的，不是写作年代；有回目、文言的书，落款多半是后人写的，也空着。
+//!    序跋、说明、附录里的，编者、校者写的，重印、再版时写的，不是写作年代：哪怕是作者自己的序，也不拿它
+//!    顶正文的。有回目、文言的书，落款多半是后人写的，也空着。
 //!    1979 年以后的，篇篇都落了款才算全书的。看到的年份都写进依据。
 //!
 //! 作者是谁不看，注释不看：注释常是后人加的。数都在 `tuning.rs`。
@@ -49,7 +50,7 @@ pub enum Script {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assessment {
-    /// 落款写明的写作年份，从最早的一处到最晚的一处；只有一处时两头相同。
+    /// 正文的落款写明的写作年份，从最早的一处到最晚的一处；只有一处时两头相同。序跋、附录的不算。
     /// 没有写明，或者几处对不上，是空的，看 `standard` 里的依据。
     pub written: Option<RangeInclusive<u16>>,
     pub script: Script,
@@ -134,23 +135,28 @@ struct Section<'a> {
 /// 一样旧痕迹。
 struct Trace {
     says: &'static str,
-    /// 本书容许的写法。回目和文言没有：它们是体裁，一样就够定原貌保留。
+    /// 本书容许的写法。回目和文言没有：它们是体裁。
     allowed: Option<&'static str>,
+    /// 只有这一样，也够定原貌保留。
+    enough: bool,
     at: Quoted,
 }
 
 /// 几章里看到的东西。
 struct Seen {
     old: Vec<Trace>,
-    /// 有回目，哪怕只有一回，或者是文言。
-    old_kind: bool,
     /// [`TODAYS`] 里说到了哪几样，各自的第一处。
     todays: Vec<(&'static str, Quoted)>,
 }
 
 impl Seen {
     fn plainly_old(&self) -> bool {
-        self.old.len() >= OLD_KINDS || self.old.iter().any(|one| one.allowed.is_none())
+        self.old.len() >= OLD_KINDS || self.old.iter().any(|one| one.enough)
+    }
+
+    /// 有回目，哪怕只有一回，或者是文言。
+    fn old_kind(&self) -> bool {
+        self.old.iter().any(|one| one.allowed.is_none())
     }
 }
 
@@ -161,17 +167,21 @@ impl Section<'_> {
         dates.flat_map(|one| one.line.years.iter().map(move |year| (one, *year)))
     }
 
-    /// 没有落款的几篇一共多少字。从题目到题目算一篇，题目认标题样式，也认普通的一行。
-    fn unsigned(&self) -> usize {
+    /// 从题目到题目算一篇。题目认标题样式，也认普通的一行。
+    fn pieces(&self) -> Vec<Range<usize>> {
         let title = |nth: &usize| *nth == 0 || starts(&self.held, *nth);
         let mut from: Vec<usize> = (0..self.held.len()).filter(title).collect();
         from.push(self.held.len());
+        from.windows(2).map(|two| two[0]..two[1]).collect()
+    }
+
+    /// 没有落款的几篇一共多少字。
+    fn unsigned(&self) -> usize {
         let signed = |piece: &Range<usize>| {
             let mut dates = self.dates.iter();
             dates.any(|one| one.stands == Stands::Colophon && piece.contains(&one.nth))
         };
-        let pieces = from.windows(2).map(|two| two[0]..two[1]);
-        let pieces = pieces.filter(|one| !signed(one));
+        let pieces = self.pieces().into_iter().filter(|one| !signed(one));
         pieces.map(|one| chars(&self.held[one])).sum()
     }
 
@@ -192,7 +202,8 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
     let whole = look(&sections);
     // 有今天的东西、自己又没有旧痕迹的章，多半是今人加的。除开它们再看一遍。
     let added = |nth: &usize| {
-        let signed = |(one, year): (&Dated, u16)| one.is_colophon() && year >= TODAY_FROM;
+        let signed =
+            |(one, year): (&Dated, u16)| (one.closing || one.is_colophon()) && year >= TODAY_FROM;
         let today = !each[*nth].todays.is_empty() || sections[*nth].years().any(signed);
         today && each[*nth].old.is_empty()
     };
@@ -217,7 +228,7 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
     // 看得出正文是旧作的，今人加的章说到的不算它说的。
     let said = if work.plainly_old() { &rest } else { &whole };
     // 有回目、文言的，前后常有后人的序和重印说明，分不清哪一处落款是谁的。
-    let old_kind = each.iter().chain([&whole]).any(|one| one.old_kind);
+    let old_kind = each.iter().chain([&whole]).any(Seen::old_kind);
     let written = written(&sections, work, !said.todays.is_empty()).filter(|_| !old_kind);
     let mut basis = old_basis(book);
     basis.extend(date_basis(&sections, written.as_ref()));
@@ -323,7 +334,8 @@ fn written(sections: &[Section], work: &Seen, todays: bool) -> Option<RangeInclu
     let old = work.plainly_old();
     // 旧作里，今天的日期是别人加的。
     let counts = |(one, year): &(&Dated, u16)| {
-        !matches!(one.stands, Stands::Life | Stands::Edited) && !(old && *year >= TODAY_FROM)
+        let others = one.beside || matches!(one.stands, Stands::Life | Stands::Edited);
+        !others && !(old && *year >= TODAY_FROM)
     };
     let dates = sections.iter().flat_map(Section::years).filter(counts);
     let signed = dates.clone().filter(|(one, _)| one.is_colophon());
@@ -359,6 +371,9 @@ fn date_basis(sections: &[Section], written: Option<&RangeInclusive<u16>>) -> Ve
                 }
                 let name = section.name();
                 let says = match one.stands {
+                    Stands::Colophon if one.beside => format!(
+                        "{name}的落款写于 {year} 年，是序跋、说明、附录一类的，不当作写作年代"
+                    ),
                     Stands::Edited => format!(
                         "{name}的落款是 {year} 年，编者、校者写的，或者重印、再版时写的，不当作写作年代"
                     ),
@@ -406,30 +421,96 @@ fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
     for section in &mut sections {
         section.dates = colophon::dates(&section.held);
     }
+    set_beside(&mut sections);
     sections
 }
 
+/// 哪些日期在序跋、说明、附录里。它们从题目起，到哪里为止不一定看得出：后面像题目的一行，只有一个数的小标题，
+/// 都可能还在里面，那里的落款是谁的就看不准。看到它的落款，它就完了。
+fn set_beside(sections: &mut [Section]) {
+    // 前面是序跋一类的，还没有看到落款；它只有一行题目；它是只有一行题目的“附录”，里面不止一篇。
+    let (mut open, mut bare, mut part) = (false, false, false);
+    for section in sections {
+        let chapter = is_beside(section.held[0]);
+        let mut title = section.held[0];
+        for piece in section.pieces() {
+            title = section.held[piece.start];
+            let beside = chapter || is_beside(title);
+            // 没有标题样式，又不是一章的开头，题目是猜的。
+            let guessed =
+                title.form != Form::Heading && (piece.start > 0 || section.chapter.is_none());
+            let unsure = !is_chapter(&title.text)
+                && (part || open && (guessed || bare || is_number(&title.text)));
+            let mut signed = false;
+            for one in &mut section.dates {
+                if piece.contains(&one.nth) {
+                    signed = true;
+                    one.beside = beside;
+                    if !beside && unsure && one.stands == Stands::Colophon {
+                        one.stands = Stands::Unclear;
+                    }
+                }
+            }
+            open = (beside || unsure) && !signed;
+            let lines = section.held[piece].iter().filter(|one| !blank(one));
+            bare = beside && lines.count() == 1;
+        }
+        part |= bare && title.text.contains("附");
+    }
+}
+
+/// 是序跋、说明、附录的题目。
+fn is_beside(title: &Paragraph) -> bool {
+    let text = title.text.as_str();
+    (title.form == Form::Heading || !prose(text)) && !is_chapter(text) && colophon::beside(text)
+}
+
+/// 编了号的章总是正文，哪怕是“第一章　序”。
+fn is_chapter(title: &str) -> bool {
+    after_number(title).is_some_and(|one| one.starts_with(['章', '回']))
+}
+
 /// 不知道分章时，这一段是不是一篇的开头：标题，或者正文前后的一行短话。旧诗、白文一行一行都不像正文，
-/// 它的题目要看前面那一段。
+/// 它的题目要看前面那一段。带着年份的一行，后面接着正文的才像题目：“民国二十六年的汉口码头”。
 fn starts(held: &[&Paragraph], nth: usize) -> bool {
-    let ends = |text: &str| {
-        text.contains(['。', '！', '？', '…', '；', '!', '?', ';']) || text.trim().ends_with('.')
-    };
-    // 太长的不是标题，哪怕没有标点。
-    let long = |text: &str| text.trim().chars().count() > TITLE_CHARS;
-    let prose = |one: &Paragraph| ends(&one.text) || long(&one.text);
-    let dated = |one: &Paragraph| !colophon::read(&one.text).years.is_empty();
-    let blank = |one: &Paragraph| one.text.trim().is_empty();
     let title = held[nth];
+    if title.form == Form::Heading {
+        return true;
+    }
+    if blank(title) || prose(&title.text) {
+        return false;
+    }
+    let dated = |one: &Paragraph| !colophon::read(&one.text).years.is_empty();
     let before = held[..nth].iter().rfind(|one| !blank(one));
-    let next = held[nth + 1..].iter().find(|one| !blank(one));
-    title.form == Form::Heading
-        || (!blank(title)
-            && !prose(title)
-            && !dated(title)
-            && next.is_some_and(|next| {
-                !dated(next) && (prose(next) || before.is_some_and(|one| prose(one)))
-            }))
+    let Some(next) = held[nth + 1..].iter().find(|one| !blank(one)) else {
+        return false;
+    };
+    let line = colophon::read(&title.text);
+    if dated(next) || !line.years.is_empty() && !line.loose {
+        return false;
+    }
+    prose(&next.text)
+        || line.years.is_empty()
+            && before
+                .is_some_and(|one| prose(&one.text) || dated(one) && colophon::beside(&title.text))
+}
+
+/// 成句的，话没有说完的，或者太长的，不是题目，哪怕没有标点。
+fn prose(text: &str) -> bool {
+    let text = text.trim();
+    text.contains(['。', '！', '？', '…', '；', '!', '?', ';'])
+        || text.ends_with(['.', '：', ':', '，', ','])
+        || text.chars().count() > TITLE_CHARS
+}
+
+fn blank(one: &Paragraph) -> bool {
+    one.text.trim().is_empty()
+}
+
+/// 只有一个数的小标题：“一”“（二）”“3.”。
+fn is_number(title: &str) -> bool {
+    let mut title = title.trim().chars();
+    title.all(|one| digit(one).is_some() || "十百（）()、.．".contains(one))
 }
 
 /// 一样东西出现了几处，第一处在哪。
@@ -445,16 +526,21 @@ impl Found {
         self.first.get_or_insert_with(at);
     }
 
-    /// 够这么多处，才算一样旧痕迹。
+    /// 够 `times` 处，才算一样旧痕迹；够 `alone` 处的，只有这一样也行。
     fn trace(
         self,
-        enough: usize,
+        times: usize,
+        alone: usize,
         says: &'static str,
         allowed: Option<&'static str>,
     ) -> Option<Trace> {
-        self.first
-            .filter(|_| self.times >= enough)
-            .map(|at| Trace { says, allowed, at })
+        let enough = self.times >= alone;
+        self.first.filter(|_| self.times >= times).map(|at| Trace {
+            says,
+            allowed,
+            enough,
+            at,
+        })
     }
 }
 
@@ -510,19 +596,14 @@ fn look<'a>(sections: impl IntoIterator<Item = &'a Section<'a>>) -> Seen {
     }
 
     let dense = CLASSICAL_TIMES.max((chars * CLASSICAL_PER_THOUSAND).div_ceil(1000));
-    let old_kind = returns.times > 0 || classical.times >= dense;
-    let returns = returns.trace(RETURNS, "章回小说的回目", None);
-    let classical = classical.trace(dense, "句末多用文言虚词", None);
+    let returns = returns.trace(1, RETURNS, "章回小说的回目", None);
+    let classical = classical.trace(dense, dense, "句末多用文言虚词", None);
     let mut old: Vec<Trace> = returns.into_iter().chain(classical).collect();
     for (way, (was, new)) in WAYS.iter().zip(ways) {
         let enough = OLD_TIMES.max(new + 1);
-        old.extend(was.trace(enough, way.says, Some(way.allowed)));
+        old.extend(was.trace(enough, usize::MAX, way.says, Some(way.allowed)));
     }
-    Seen {
-        old,
-        old_kind,
-        todays,
-    }
+    Seen { old, todays }
 }
 
 /// 这个字所在的小句。只引一个字，看不出说的是什么。
@@ -540,15 +621,18 @@ fn clause(text: &str, byte: usize) -> Range<usize> {
 
 /// 段首的“第几回”，后面空开。“第一回是民国元年”不是。
 fn is_return(text: &str) -> bool {
-    let Some(rest) = text.trim_start().strip_prefix('第') else {
-        return false;
-    };
+    let title = after_number(text).and_then(|one| one.strip_prefix('回'));
+    title.is_some_and(|title| {
+        let next = title.chars().next();
+        next.is_none_or(|one| one.is_whitespace() || "：:".contains(one))
+    })
+}
+
+/// 段首“第几”后面的话。
+fn after_number(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix('第')?;
     let after = rest.trim_start_matches(|one| digit(one).is_some() || "十百".contains(one));
-    after.len() < rest.len()
-        && after.strip_prefix('回').is_some_and(|title| {
-            let next = title.chars().next();
-            next.is_none_or(|one| one.is_whitespace() || "：:".contains(one))
-        })
+    (after.len() < rest.len()).then_some(after)
 }
 
 /// 整段是引文或者诗词的。

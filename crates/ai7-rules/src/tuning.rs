@@ -25,7 +25,7 @@ pub(crate) fn rare_limit(main: usize) -> usize {
 pub(crate) const OLD_TIMES: usize = 2;
 /// 几样旧痕迹就定原貌保留。一样可能是作者的习惯，几样凑在一起才是那个时候的写法。
 pub(crate) const OLD_KINDS: usize = 2;
-/// 几条“第几回”算章回小说。只有一条，可能是打比方。
+/// 几条“第几回”，不看别的就算章回小说。只有一条，可能是打比方，只算一样旧痕迹。
 pub(crate) const RETURNS: usize = 2;
 /// 句末的“矣焉哉乎也”每千字几处、至少几处算文言。样书里白话的篇章都不到千分之二，
 /// 《儒林外史》末回是千分之三点八。
@@ -46,7 +46,7 @@ pub(crate) const TITLE_CHARS: usize = 25;
 pub(crate) const COLOPHON_CHARS: usize = 40;
 /// 篇末“作者”“（全书完）”这样不成句的行至多几个字；落款后面的几行合起来也不能再多。
 pub(crate) const SIGNATURE_CHARS: usize = 12;
-/// 日期旁边没有写明“写于、记于”时至多几个字，像一个人名。再长的是叙事的话，不是一行日期。
+/// 日期旁边没有写明“写于、记于”时至多几个字，像一个人名。再长的看不准，成句的是叙事的话。
 pub(crate) const NAME_CHARS: usize = 3;
 /// 篇末连着几行都是年份开头，就是年表，不是落款。
 pub(crate) const CHRONOLOGY_ROWS: usize = 3;
