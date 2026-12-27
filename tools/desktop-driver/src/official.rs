@@ -323,10 +323,10 @@ pub fn opened(bench: &mut Bench) {
         |bench| {
             let program = Path::new(PLACE);
             let app = App::open(program, &[])?;
-            wait("“还没有稿件”", 60, || {
+            wait("“还没有书”", 60, || {
                 desk::words(app.window)
                     .ok()?
-                    .contains("还没有稿件")
+                    .contains("还没有书")
                     .then_some(())
             })?;
             app.window.bring_forward()?;

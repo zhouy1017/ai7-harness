@@ -12,6 +12,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -56,11 +57,34 @@ def run(program: Path, *arguments: str, cwd: Path) -> str:
     return done.stdout
 
 
+def private_places() -> list[str]:
+    """编出来的程序里可能写着的本机目录：依赖和本仓库的源码、调试符号都在这几处底下。"""
+    home = Path.home()
+    places = [ROOT, Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve(),
+              Path(os.environ.get("CARGO_HOME", home / ".cargo")), home]
+    # 长的先换，免得家目录先把它里面的换掉一半。
+    return sorted({str(one) for one in places}, key=len, reverse=True)
+
+
+def place_pattern(place: str) -> bytes:
+    """这个目录的两种斜杠写法。"""
+    return rb"[\\/]".join(re.escape(part.encode()) for part in re.split(r"[\\/]", place))
+
+
+def without_private_places(program: bytes) -> bytes:
+    """换成一样长的下划线：长度不变，程序照样能跑。"""
+    for place in private_places():
+        program = re.sub(place_pattern(place), lambda found: b"_" * len(found[0]), program, flags=re.IGNORECASE)
+    return program
+
+
 def make(program: Path, out: Path) -> str:
     out.mkdir(parents=True, exist_ok=True)
     said = run(program, "make", ".", cwd=out)
     for one in (HERE / "drive.ps1", HERE / "steps.md", program):
         shutil.copy2(one, out / one.name)
+    # 要拷去测试机的程序里不带开发机的路径。
+    (out / program.name).write_bytes(without_private_places(program.read_bytes()))
     return said + "已放好出稿、drive.ps1、steps.md 和补试用的核对程序。把整个目录拷到测试机。\n"
 
 
@@ -132,10 +156,17 @@ def stubbed_script(instead: str = "throw 'self-test'") -> str:
     require(text.count(launch) == 1, "drive.ps1 叫起 Office 的写法变了，先改这里的替换")
     stub = text.replace(launch, instead)
     require(launch not in stub and instead in stub, "替换没成，不能跑")
-    lowered = stub.lower()
-    require(not any(word in lowered for word in ("-comobject", "activator]", "start-process", "invoke-item")),
-            "拷贝里还能启动别的程序，不能跑")
+    require(not can_launch(stub), "拷贝里还能启动别的程序，不能跑")
     return stub
+
+
+# 叫起或接上别的程序的几种写法。`-com` 连 `-ComObject` 的简写一起认。
+LAUNCHERS = ("-com", "activator]", "start-process", "invoke-item", "getactiveobject", "gettypefromprogid")
+
+
+def can_launch(script: str) -> bool:
+    lowered = script.lower()
+    return any(word in lowered for word in LAUNCHERS)
 
 
 def run_shell(shell: str, folder: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -262,19 +293,35 @@ def drive_rounds(temp: Path) -> str:
     return said
 
 
-# 整份脚本从头跑到尾时顶替 Word 的假对象。稿子里的字决定它怎么出毛病：
+# 整份脚本从头跑到尾时顶替 Word、WPS 的假对象。稿子里的字决定它怎么出毛病：
 # bad 打不开；same 存了等于没存；locked 开了修订改过以后存不进去。
+# fake-mode.txt 决定软件怎么出毛病：nostart 叫不起；busy 里头开着别的文档；kingsoft 叫起来的是 WPS；
+# noreply 回复加不了。做过的每一步记在 calls.txt。
 FAKE_OFFICE = r"""
-$documents = [pscustomobject]@{ Count = 0 }
+$global:ai7Calls = Join-Path $PSScriptRoot 'calls.txt'
+function global:Add-Call([string]$what) { [IO.File]::AppendAllText($global:ai7Calls, "$what`n") }
+$global:ai7Mode = ''
+$modeFile = Join-Path $PSScriptRoot 'fake-mode.txt'
+if (Test-Path -LiteralPath $modeFile) { $global:ai7Mode = [IO.File]::ReadAllText($modeFile).Trim() }
+Add-Call "叫起 $id"
+# WPS 的头一个名字在这台假机器上没有登记，脚本要接着试下一个。
+if ($global:ai7Mode -eq 'nostart' -or $id -eq 'KWPS.Application') { throw '没有登记这个名字。' }
+$documents = [pscustomobject]@{ Count = [int]($global:ai7Mode -eq 'busy') }
 $documents | Add-Member ScriptMethod Open {
     param($path, $a, $readOnly, $c)
+    Add-Call "打开 $(Split-Path $path -Leaf) 只读=$readOnly"
     $text = [IO.File]::ReadAllText($path)
     if ($text -eq 'bad') { throw '文件可能已经损坏。' }
     $doc = [pscustomobject]@{ Path = $path; Text = $text; Added = ''; TrackRevisions = $false; Saved = $true }
     $scope = [pscustomobject]@{ Paragraphs = (New-Object psobject) }
     $scope.Paragraphs | Add-Member ScriptMethod Item { param($n) [pscustomobject]@{ Range = [pscustomobject]@{ End = 9 } } }
     $replies = [pscustomobject]@{ Doc = $doc }
-    $replies | Add-Member ScriptMethod Add { param($at, $words) $this.Doc.Added += "[回复 $words]" }
+    $replies | Add-Member ScriptMethod Add {
+        param($at, $words)
+        Add-Call '回复'
+        if ($global:ai7Mode -eq 'noreply') { throw '不支持。' }
+        $this.Doc.Added += "[回复 $words]"
+    }
     $comments = [pscustomobject]@{ Comment = [pscustomobject]@{ Scope = $scope; Replies = $replies } }
     $comments | Add-Member ScriptMethod Item { param($n) $this.Comment }
     $doc | Add-Member NoteProperty Comments $comments
@@ -283,32 +330,36 @@ $documents | Add-Member ScriptMethod Open {
         $range = [pscustomobject]@{ Doc = $this }
         $range | Add-Member ScriptMethod InsertAfter {
             param($words)
+            Add-Call '插入'
             $how = if ($this.Doc.TrackRevisions) { '修订' } else { '直接改' }
             $this.Doc.Added += "[$how $words]"
         }
         $range
     }
     $doc | Add-Member ScriptMethod Save {
+        Add-Call '存'
         if ($this.Text -eq 'same') { return }
         if ($this.Text -eq 'locked' -and $this.TrackRevisions) { throw '磁盘拒绝写入。' }
         [IO.File]::AppendAllText($this.Path, "+存$($this.Added)")
     }
-    $doc | Add-Member ScriptMethod Close { param($save) }
+    $doc | Add-Member ScriptMethod Close { param($save) Add-Call '关' }
     return $doc
 }
-$office = [pscustomobject]@{ Documents = $documents; Path = 'fake'; Visible = $false; DisplayAlerts = 1; Version = '0'; Build = '0' }
-$office | Add-Member ScriptMethod Quit { }
+$where = 'fake'
+if ($App -eq 'wps' -or $global:ai7Mode -eq 'kingsoft') { $where = 'fake\Kingsoft\WPS Office' }
+$office = [pscustomobject]@{ Documents = $documents; Path = $where; Visible = $false; DisplayAlerts = 1; Version = '0'; Build = '0' }
+$office | Add-Member ScriptMethod Quit { Add-Call '退出' }
 return $office
 """
 
 
-def drive_whole_script(temp: Path, drafts: str) -> str:
-    """叫起 Office 之后的整段主流程：整份 drive.ps1 从头跑到尾，Word 是假的。"""
+def drive_whole_script(temp: Path, drafts: str, app: str) -> str:
+    """叫起 Office 之后的整段主流程：整份 drive.ps1 从头跑到尾，Word、WPS 是假的。"""
     shell = powershell()
     if not shell:
         return ""
     stub = stubbed_script("& (Join-Path $PSScriptRoot 'fake-office.ps1')")
-    folder = temp / "整份"
+    folder = temp / f"整份-{app}"
     returned = folder / "returned"
     folder.mkdir()
     (folder / "drive.ps1").write_text(stub, encoding="utf-8-sig")
@@ -320,11 +371,13 @@ def drive_whole_script(temp: Path, drafts: str) -> str:
         (folder / name).write_text("good", encoding="ascii")
     said = ""
 
-    def drive(code: int, *arguments: str) -> str:
+    def drive(code: int, *arguments: str, mode: str = "") -> str:
         nonlocal said
-        done = run_shell(shell, folder, "-File", "drive.ps1", "-TestMachine", "-App", "word", *arguments)
+        (folder / "fake-mode.txt").write_text(mode, encoding="ascii")
+        (folder / "calls.txt").unlink(missing_ok=True)
+        done = run_shell(shell, folder, "-File", "drive.ps1", "-TestMachine", "-App", app, *arguments)
         require(done.returncode == code and not done.stderr.strip(),
-                f"假 Word 跑整份脚本，该退 {code}，退了 {done.returncode}：{done.stdout}{done.stderr}")
+                f"假 {app} 跑整份脚本，该退 {code}，退了 {done.returncode}：{done.stdout}{done.stderr}")
         said += done.stdout
         return done.stdout
 
@@ -335,44 +388,80 @@ def drive_whole_script(temp: Path, drafts: str) -> str:
     def files(root: Path) -> list[str]:
         return sorted(one.relative_to(root).as_posix() for one in root.rglob("*") if one.is_file())
 
-    results = [f"{stem}.word.{round_}.docx" for stem in SENT for round_ in ("open", "edit")]
-    every = sorted([*results, "opens.word.txt"])
+    def calls() -> list[str]:
+        return read(folder / "calls.txt").splitlines()
+
+    started = {"word": ["叫起 Word.Application"], "wps": ["叫起 KWPS.Application", "叫起 WPS.Application"]}[app]
+    results = [f"{stem}.{app}.{round_}.docx" for stem in SENT for round_ in ("open", "edit")]
+    every = sorted([*results, f"opens.{app}.txt"])
 
     drive(0)
+    # 每一步都走到，按这个先后：叫起、逐份只打开、两份各只存和改一处再存、退出。
+    opened = [line for name in names for line in (f"打开 tmp-open-{name} 只读=True", "关")]
+    rounds = [line for stem in SENT for line in (
+        f"打开 tmp-{stem}.{app}.open.docx 只读=False", "存", "关",
+        f"打开 tmp-{stem}.{app}.edit.docx 只读=False", "插入", "回复", "存", "关")]
+    require(calls() == [*started, *opened, *rounds, "退出"], f"{app} 走过的步骤不对：{calls()}")
     require(files(returned) == every, f"全做成时 returned 里应是这几份：{files(returned)}")
-    opens = [line.split("\t")[:2] for line in read(returned / "opens.word.txt").splitlines()]
+    opens = [line.split("\t")[:2] for line in read(returned / f"opens.{app}.txt").splitlines()]
     require(opens == [[name, "打得开"] for name in names], f"每份出稿要记一行：{opens}")
     for stem in SENT:
-        require(read(returned / f"{stem}.word.open.docx") == "good+存", "“只存”那份不该改过")
-        edited = read(returned / f"{stem}.word.edit.docx")
+        require(read(returned / f"{stem}.{app}.open.docx") == "good+存", "“只存”那份不该改过")
+        edited = read(returned / f"{stem}.{app}.edit.docx")
         require(edited == "good+存[修订 （试改）][回复 试回复]", f"“改一处再存”那份没有按修订改：{edited}")
 
+    require("要人点" in drive(1, mode="noreply"), "回复加不了要说出来")
+    for stem in SENT:
+        require(read(returned / f"{stem}.{app}.edit.docx") == "good+存[修订 （试改）]", "回复加不了时别的照做")
+
+    require(f"叫不起 {app}" in drive(1, mode="nostart") and calls() == started, "叫不起要说出来")
+    require("还开着别的文档" in drive(1, mode="busy") and calls() == started, "开着别的文档时不能碰它")
+    if app == "word":
+        require("叫起来的是 WPS" in drive(1, mode="kingsoft") and calls() == [*started, "退出"],
+                "冒名的 WPS 要认出来")
+
     # 重跑时有一份存不进去：这份的上一次结果不能留在原名下冒充这一次的。
-    earlier = (returned / "zini.word.edit.docx").read_bytes()
+    drive(0)
+    earlier = (returned / f"zini.{app}.edit.docx").read_bytes()
     (folder / "zini.docx").write_text("locked", encoding="ascii")
     drive(1)
-    require(not (returned / "zini.word.edit.docx").exists(), "没做成的那份，上一次的结果还在原名下")
-    require((returned / "previous" / "zini.word.edit.docx").read_bytes() == earlier, "上一次的结果没挪到 previous")
+    require(not (returned / f"zini.{app}.edit.docx").exists(), "没做成的那份，上一次的结果还在原名下")
+    require((returned / "previous" / f"zini.{app}.edit.docx").read_bytes() == earlier, "上一次的结果没挪到 previous")
 
     # 打不开的稿子：记下来，不对它做改和存，别的照做。
     (folder / "zini.docx").write_text("bad", encoding="ascii")
     out = drive(1)
-    require("zini.docx 打不开，不做改和存" in out and "zini.word." not in out, f"打不开的稿子还在往下做：{out}")
+    require("zini.docx 打不开，不做改和存" in out and f"zini.{app}." not in out, f"打不开的稿子还在往下做：{out}")
     require([name for name in files(returned) if "/" not in name] == [n for n in every if not n.startswith("zini.")],
             f"打不开时 returned 里应只剩另一份的结果：{files(returned)}")
 
     # 补试文件走另一条路：只打开再存到 -To 里。
     one = ("-File", "yangshu.docx", "-To", "补试")
     drive(0, *one)
-    require(read(folder / "补试" / "word.docx") == "good+存", "补试文件没存出来")
+    require(calls() == [*started, f"打开 tmp-{app}.docx 只读=False", "存", "关", "退出"], f"补试的步骤不对：{calls()}")
+    require(read(folder / "补试" / f"{app}.docx") == "good+存", "补试文件没存出来")
     (folder / "yangshu.docx").write_text("same", encoding="ascii")
     require("没有真的存盘" in drive(1, *one), "没存进去要说出来")
-    require(files(folder / "补试") == ["previous/word.docx"], f"上一次的补试结果没挪开：{files(folder / '补试')}")
+    require(files(folder / "补试") == [f"previous/{app}.docx"], f"上一次的补试结果没挪开：{files(folder / '补试')}")
     require(read(folder / "yangshu.docx") == "same", "原件动了")
     return said
 
 
+def self_test_checks() -> None:
+    """拦“叫起别的程序”和换掉本机目录的两条规则自己先查一遍。"""
+    safe = stubbed_script()
+    for one in ("New-Object -Com Word.Application", "New-Object -ComObject Word.Application",
+                "[Runtime.InteropServices.Marshal]::GetActiveObject('Word.Application')",
+                "[type]::GetTypeFromProgID('Word.Application')", "Start-Process winword"):
+        assert not can_launch(safe) and can_launch(safe + "\n" + one), one
+    home = str(Path.home())
+    for written in (home, home.replace("\\", "/"), home.upper()):
+        carried = without_private_places(b"\0" + written.encode() + b"\\x.rs\0")
+        assert carried == b"\0" + b"_" * len(written.encode()) + b"\\x.rs\0", "本机目录没有换掉"
+
+
 def self_test(program: Path) -> str:
+    self_test_checks()
     # 测试机上没有这两个变量：出稿、核对、拷过去的程序都得照样能跑。
     for name in ("AI7_TASK_ID", "AI7_DATA_DIR"):
         os.environ.pop(name, None)
@@ -393,10 +482,19 @@ def self_test(program: Path) -> str:
             raise AssertionError("已有出稿的目录要拒绝覆盖")
         assert (out / "zini.docx").read_bytes() == sent_bytes
 
+        # 拷去测试机的那一份不带本机目录，换过以后照样能跑（下面就跑它）。
+        carried = (out / program.name).read_bytes()
+        assert len(carried) == program.stat().st_size
+        for place in private_places():
+            assert not re.search(place_pattern(place), carried, re.IGNORECASE), "拷去测试机的程序里带着本机目录"
+        # 编出来的那一份里本来有，换得掉才说明上面查得出来。
+        assert without_private_places(program.read_bytes()) != program.read_bytes(), "这条自检什么都没有查到"
+
         probed = run(out / program.name, "probe", "zini.docx", cwd=out)
         assert "| 段 |" in probed, probed
         said += probed + drive_without_office(Path(temp)) + drive_rounds(Path(temp))
-        said += drive_whole_script(Path(temp), (out / LIST).read_text(encoding="utf-8"))
+        for app in ("word", "wps"):
+            said += drive_whole_script(Path(temp), (out / LIST).read_text(encoding="utf-8"), app)
 
         nothing = check(program, out)
         assert "未测" in nothing and "zini.word.open.docx" in nothing, nothing

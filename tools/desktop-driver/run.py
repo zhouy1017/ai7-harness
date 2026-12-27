@@ -1,4 +1,5 @@
-"""在测试机上跑桌面验证，用退出码说结果：0 全部通过，1 有失败，2 没跑起来，64 用法不对。
+"""在测试机上跑桌面验证，用退出码说结果：0 全部通过，1 有失败，2 没跑起来，3 没有失败但有要人做的、没能验证的，
+64 用法不对。
 
     bash tools/desktop-driver/run.sh --platform windows|mac --suite r0|r2 [--only <检查名里的几个字>] [--group <组>]
     python tools/desktop-driver/run.py self-test      不连测试机，核对 r2 的清单和合成稿
@@ -151,7 +152,7 @@ def on_machine(machine, groups, only, out, keep, extra=()):
 
 def main():
     if sys.argv[1:] == ["self-test"]:
-        suite_r2.self_test()
+        self_test()
         return 0
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", required=True, choices=["windows", "mac"])
@@ -236,7 +237,27 @@ def report(results, packages, out, begun):
     failed = sum(one["result"] == "fail" for one in results)
     passed = sum(one["result"] == "pass" for one in results)
     print(f"通过 {passed} 项，失败 {failed} 项，没能验证 {len(results) - passed - failed} 项，用了 {time.time() - begun:.0f} 秒")
-    return 0 if passed and passed == len(results) else 1
+    return exit_code(results)
+
+
+def exit_code(results):
+    """有失败、要人做和一项都没有，各是各的退出码。"""
+    seen = {one["result"] for one in results}
+    if "fail" in seen:
+        return 1
+    if not results:
+        return 2
+    return 3 if seen != {"pass"} else 0
+
+
+def self_test():
+    for results, code in (([], 2), (["pass"], 0), (["pass", "unverified"], 3), (["unverified"], 3),
+                          (["pass", "unverified", "fail"], 1)):
+        assert exit_code([{"result": one} for one in results]) == code, results
+    # 要人做的几项混在全部通过里，不能说成失败，也不能说成通过。
+    by_hand = suite_r2.by_hand("windows")
+    assert by_hand and exit_code([{"result": "pass"}, *by_hand]) == 3
+    suite_r2.self_test()
 
 
 if __name__ == "__main__":

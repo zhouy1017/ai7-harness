@@ -316,6 +316,7 @@ pub const MEASURE: &str = r"(() => {
   }, true);
   window.ai7Measure = {
     start() { taken = []; frames = false; },
+    count() { return taken.length; },
     p95() {
       const sorted = taken.toSorted((a, b) => a - b);
       return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? null;
