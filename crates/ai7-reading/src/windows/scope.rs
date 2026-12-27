@@ -48,7 +48,8 @@ pub struct Scope<'a> {
     pub chapters: &'a [Option<ChapterId>],
     pub changes: Changes<'a>,
     pub gaps: &'a [CoverageGap],
-    /// 底账事实变了的章。
+    /// 底账事实变了的章。补查通读缺口时，读之前还不知道：补读完以后，把同一份缺口连同这几章
+    /// 再算一次，书级步骤才出得来。
     pub facts_changed: &'a [ChapterId],
     /// 编辑选了重新通读。大改不自动重读。
     pub reread_book: bool,
@@ -70,13 +71,16 @@ pub struct Reading {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BookStep {
-    /// 跨卷疑点。
+    /// 跨卷疑点。通读只分了一个窗口的书没有卷间的事，调用方跳过。
     CrossCheck,
     /// 汇总和回读核对。
     Reconcile,
     /// 审稿报告。
     Report,
 }
+
+/// 全书有变动时要做的书级步骤。
+const BOOK_STEPS: [BookStep; 3] = [BookStep::CrossCheck, BookStep::Reconcile, BookStep::Report];
 
 /// 要做的事。没点到的不出现。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -103,7 +107,9 @@ pub fn work(range: &ReviewRange, scope: &Scope<'_>) -> Work {
         ReviewRange::Book {} => Work {
             blocks: keys(scope.blocks, |_| true),
             reading: read_all(scope.chapters),
-            steps: vec![BookStep::Reconcile, BookStep::Report],
+            local_check: scope.chapters.to_vec(),
+            recheck: scope.chapters.to_vec(),
+            steps: BOOK_STEPS.to_vec(),
             ..Work::default()
         },
         ReviewRange::Chapters { chapters } => selected(chapters, scope),
@@ -112,24 +118,54 @@ pub fn work(range: &ReviewRange, scope: &Scope<'_>) -> Work {
     }
 }
 
-/// 续审：原来那个任务要做的，减去做完的。
-pub fn remaining(planned: &Work, done: &Work) -> Work {
-    let mut left = Work {
-        blocks: planned.blocks.clone(),
-        reading: planned.reading.clone(),
-        local_check: planned.local_check.clone(),
-        recheck: planned.recheck.clone(),
-        steps: planned.steps.clone(),
+/// 续审分成两份。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resume {
+    /// 接着做的。
+    pub todo: Work,
+    /// 结果不明的，不重发；编辑确认可能重复计费以后才另外重发。
+    pub held: Work,
+}
+
+/// 续审：原来那个任务要做的，减去做完的；里面结果不明的另放，不当作没做过。
+pub fn remaining(planned: &Work, done: &Work, unknown: &Work) -> Resume {
+    let (blocks, held_blocks) = split(&planned.blocks, &done.blocks, &unknown.blocks);
+    let (reading, held_reading) = split(&planned.reading, &done.reading, &unknown.reading);
+    let (local_check, held_local) = split(
+        &planned.local_check,
+        &done.local_check,
+        &unknown.local_check,
+    );
+    let (recheck, held_recheck) = split(&planned.recheck, &done.recheck, &unknown.recheck);
+    let (steps, held_steps) = split(&planned.steps, &done.steps, &unknown.steps);
+    let mut todo = Work {
+        blocks,
+        reading,
+        local_check,
+        recheck,
+        steps,
         confirm_unknown: false,
     };
-    left.blocks.retain(|one| !done.blocks.contains(one));
-    left.reading.retain(|one| !done.reading.contains(one));
-    left.local_check
-        .retain(|one| !done.local_check.contains(one));
-    left.recheck.retain(|one| !done.recheck.contains(one));
-    left.steps.retain(|one| !done.steps.contains(one));
-    left.confirm_unknown = planned.confirm_unknown && !left.is_empty();
-    left
+    todo.confirm_unknown = planned.confirm_unknown && !todo.is_empty();
+    let mut held = Work {
+        blocks: held_blocks,
+        reading: held_reading,
+        local_check: held_local,
+        recheck: held_recheck,
+        steps: held_steps,
+        confirm_unknown: false,
+    };
+    held.confirm_unknown = !held.is_empty();
+    Resume { todo, held }
+}
+
+/// 没做完的分成两份：(能接着做的, 结果不明的)。
+fn split<T: Copy + PartialEq>(planned: &[T], done: &[T], unknown: &[T]) -> (Vec<T>, Vec<T>) {
+    planned
+        .iter()
+        .copied()
+        .filter(|one| !done.contains(one))
+        .partition(|one| !unknown.contains(one))
 }
 
 fn keys(blocks: &[Block], wanted: impl Fn(&Block) -> bool) -> Vec<Position> {
@@ -162,8 +198,10 @@ fn selected(chosen: &[ChapterId], scope: &Scope<'_>) -> Work {
     Work {
         blocks: keys(scope.blocks, |block| wanted(block.chapter)),
         reading: read_all(&chapters),
+        local_check: chapters.clone(),
+        recheck: chapters,
         steps: if moved {
-            vec![BookStep::Reconcile]
+            vec![BookStep::CrossCheck, BookStep::Reconcile]
         } else {
             Vec::new()
         },
@@ -193,19 +231,37 @@ fn changed(scope: &Scope<'_>) -> Work {
             Some(Reading { chapter, mode })
         })
         .collect();
+    let hit = |block: &Block| {
+        block
+            .own
+            .iter()
+            .any(|one| touched.contains(&one.at.paragraph))
+    };
+    // 改过的章：分级不是甲，或者里面有改到、牵连到的段。
+    let altered: Vec<_> = scope
+        .chapters
+        .iter()
+        .copied()
+        .filter(|chapter| {
+            grades
+                .get(chapter)
+                .is_some_and(|&grade| grade > Grade::Unchanged)
+                || scope
+                    .blocks
+                    .iter()
+                    .any(|block| block.chapter == *chapter && hit(block))
+        })
+        .collect();
     let book = scope.reread_book
         || changes.restructured
         || grades.values().any(|&grade| grade >= Grade::Changed);
     Work {
-        blocks: keys(scope.blocks, |block| {
-            block
-                .own
-                .iter()
-                .any(|one| touched.contains(&one.at.paragraph))
-        }),
+        blocks: keys(scope.blocks, hit),
         reading,
+        local_check: altered.clone(),
+        recheck: altered,
         steps: if book {
-            vec![BookStep::Reconcile, BookStep::Report]
+            BOOK_STEPS.to_vec()
         } else {
             Vec::new()
         },
@@ -277,6 +333,17 @@ fn gaps(chosen: &[ChapterId], states: &[CoverageState], scope: &Scope<'_>) -> Wo
             .filter(|one| wanted.contains(one))
             .collect()
     };
+    // 补读的章底账变了，汇总和报告跟着重做；补了跨卷疑点、汇总的，报告也重写。
+    if read
+        .iter()
+        .flatten()
+        .any(|one| scope.facts_changed.contains(one))
+    {
+        steps.insert(BookStep::Reconcile);
+    }
+    if steps.contains(&BookStep::CrossCheck) || steps.contains(&BookStep::Reconcile) {
+        steps.insert(BookStep::Report);
+    }
     work.blocks = blocks
         .into_iter()
         .filter(|&at| scope.blocks[at].chars > 0)

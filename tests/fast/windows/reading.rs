@@ -143,6 +143,34 @@ fn each_route_has_its_effective_length_and_calibration_never_passes_it() {
 }
 
 #[test]
+fn a_small_context_keeps_room_for_the_reply_and_the_fixed_part() {
+    let draft = book(20, 5000);
+    let small = Limits {
+        context_tokens: 100_000,
+        ..limits(64_000)
+    };
+    let windows = plan(&draft.view(), small, Calibration::default()).unwrap();
+    assert_eq!(covered(&draft, &windows), draft.body());
+    for window in &windows {
+        // 十万减去预留的输出和固定部分。
+        assert!(chars(window) <= 31_000, "{}", chars(window));
+        assert!(!window.oversize);
+    }
+}
+
+#[test]
+fn a_reply_at_the_limit_with_every_chapter_in_it_is_done() {
+    let draft = book(3, 1000);
+    let windows = plan(&draft.view(), limits(128_000), Calibration::default()).unwrap();
+    let all = [Some(cid(0)), Some(cid(1)), Some(cid(2))];
+    let done = account(&windows[0], &all, Ending::HitLimit);
+    assert_eq!(
+        (done.kept, done.missing, done.next),
+        (vec![0, 1, 2], vec![], Next::Stop)
+    );
+}
+
+#[test]
 fn a_chapter_without_a_single_character_is_not_asked_for_an_entry() {
     let mut draft = book(3, 1000);
     draft.chapters[1] = even(100, 2, 0);
@@ -204,12 +232,13 @@ fn close_check_waits_for_the_ledger_and_says_for_what() {
         gate(3, false, &[2]),
         gate(4, false, &[]),
     ];
-    let gates = |delivered: &[usize], stopped| -> Vec<Gate> {
+    // 交出来的逐个给：(第几个窗口, 第几章)。
+    let gates = |delivered: &[(usize, u32)], closed: &[usize], stopped| -> Vec<Gate> {
         let delivered: Vec<_> = delivered
             .iter()
-            .flat_map(|&window| (0..5).map(move |at| (window, Some(cid(at)))))
+            .map(|&(window, at)| (window, Some(cid(at))))
             .collect();
-        release(&chapters, &delivered, stopped)
+        release(&chapters, &delivered, closed, stopped)
             .into_iter()
             .map(|(_, gate)| gate)
             .collect()
@@ -218,17 +247,33 @@ fn close_check_waits_for_the_ledger_and_says_for_what() {
     let wait = |window, stopped| Gate::Wait { window, stopped };
     let bare = Gate::Go { ledger: false };
     assert_eq!(
-        gates(&[], None),
+        gates(&[], &[], None),
         [wait(0, false), wait(0, false), go, wait(2, false), bare]
     );
-    // 停在第 2 窗，前面各窗还没交的不算停住。
+    // 停在第 2 窗，前面两窗已经收完：没交的不会再来，写明没有底账就查。
     assert_eq!(
-        gates(&[], Some(2)),
-        [wait(0, false), wait(0, false), go, wait(2, true), bare]
+        gates(&[], &[0, 1], Some(2)),
+        [bare, bare, go, wait(2, true), bare]
     );
     // 分过的章要两截都交了才放行；停在第 1 窗，前面交过的照样放行。
     assert_eq!(
-        gates(&[0], Some(1)),
+        gates(&[(0, 0), (0, 1)], &[0], Some(1)),
         [go, wait(1, true), go, wait(2, true), bare]
     );
+    assert_eq!(
+        gates(&[(0, 0), (0, 1), (1, 1)], &[0, 1], None),
+        [go, go, go, wait(2, false), bare]
+    );
+    // 一窗里只交了一章：交了的有底账，漏掉的不算；窗口没收完时照样在等。
+    assert_eq!(
+        gates(&[(0, 0)], &[], None),
+        [go, wait(0, false), go, wait(2, false), bare]
+    );
+    assert_eq!(
+        gates(&[(0, 0), (2, 0)], &[0, 1, 2], None),
+        [go, bare, go, bare, bare]
+    );
+    // 分过的章缺了一截，另一截还没到：先等那一截，到了也只能算没有底账。
+    assert_eq!(gates(&[], &[0], None)[1], wait(1, false));
+    assert_eq!(gates(&[(1, 1)], &[0, 1], None)[1], bare);
 }

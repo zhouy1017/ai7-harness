@@ -19,20 +19,25 @@ pub enum Gate {
     Wait { window: usize, stopped: bool },
 }
 
-/// `delivered` 是交出来并核过出处的：(第几个窗口, 哪一章)。`stopped_at` 是深读停在第几个窗口。
+/// `delivered` 是交出来并核过出处的：(第几个窗口, 哪一章)。`closed` 是已经收完、不会再交东西的窗口
+/// （[`account`](super::account) 说要补缺重开的还没收完）。`stopped_at` 是深读停在第几个窗口。
+///
+/// 窗口收完而这一章没交的不再等：放行，写明没有底账。
 pub fn release(
     chapters: &[ChapterGate],
     delivered: &[(usize, Option<ChapterId>)],
+    closed: &[usize],
     stopped_at: Option<usize>,
 ) -> Vec<(Option<ChapterId>, Gate)> {
     chapters
         .iter()
         .map(|one| {
+            let given = |window: &usize| delivered.contains(&(*window, one.chapter));
             let waiting = one
                 .windows
                 .iter()
                 .copied()
-                .find(|&window| !delivered.contains(&(window, one.chapter)));
+                .find(|window| !given(window) && !closed.contains(window));
             let gate = match waiting {
                 _ if one.has_ledger => Gate::Go { ledger: true },
                 Some(window) => Gate::Wait {
@@ -40,7 +45,7 @@ pub fn release(
                     stopped: stopped_at.is_some_and(|at| at <= window),
                 },
                 None => Gate::Go {
-                    ledger: !one.windows.is_empty(),
+                    ledger: !one.windows.is_empty() && one.windows.iter().all(given),
                 },
             };
             (one.chapter, gate)

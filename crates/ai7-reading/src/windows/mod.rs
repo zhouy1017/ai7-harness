@@ -30,7 +30,9 @@ pub use read::{
 };
 pub use release::{ChapterGate, Gate, release};
 pub use sample::{Sample, sample};
-pub use scope::{BookStep, Changes, Grade, Reading, ReadingMode, Scope, Work, remaining, work};
+pub use scope::{
+    BookStep, Changes, Grade, Reading, ReadingMode, Resume, Scope, Work, remaining, work,
+};
 
 /// 一段是什么。场景分隔和小标题处优先断开。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 use ai7_protocol::position::Position;
-use ai7_reading::windows::{Block, Role, chunk, count};
+use ai7_reading::windows::{Block, Chapter, Role, chunk, count};
 
 use super::{Draft, even, pid, prose};
 
@@ -58,7 +58,7 @@ fn own_text(draft: &Draft, blocks: &[Block]) -> String {
         .collect()
 }
 
-/// 每个字恰好归一块，块不跨章，只读部分出自同一章。
+/// 每个字恰好归一块，块不跨章；只读部分出自同一章，紧贴在自有部分前后，不重叠。
 fn check(draft: &Draft, blocks: &[Block]) {
     assert_eq!(own_text(draft, blocks), draft.body());
     let chapters = draft.view();
@@ -80,7 +80,50 @@ fn check(draft: &Draft, blocks: &[Block]) {
             })
             .sum();
         assert_eq!(chars, block.chars);
+        check_context(draft, chapter, block);
     }
+}
+
+/// 只读的前文一片接一片地顶到本块第一片之前，后文从本块最后一片之后接起；中间只许隔空白。
+fn check_context(draft: &Draft, chapter: &Chapter<'_>, block: &Block) {
+    let body: String = chapter.paragraphs.iter().map(|one| one.text).collect();
+    let span = |at: &Position| {
+        let mut base = 0;
+        for one in &chapter.paragraphs {
+            if one.id == at.paragraph {
+                let piece = draft.text_of(*at);
+                let whole = draft.text_of(Position {
+                    paragraph: at.paragraph,
+                    start: 0,
+                    end: at.end,
+                });
+                return base + whole.len() - piece.len()..base + whole.len();
+            }
+            base += one.text.len();
+        }
+        panic!("段不在这一章");
+    };
+    let blank = |from: usize, to: usize| body[from..to].trim().is_empty();
+    let mut edge = span(&block.own[0].at).start;
+    for at in block.before.iter().rev() {
+        let one = span(at);
+        assert!(one.end <= edge && blank(one.end, edge), "前文没贴着本块");
+        edge = one.start;
+    }
+    assert!(!block.before.is_empty() || blank(0, edge), "少了前文");
+    let mut edge = span(&block.own.last().unwrap().at).end;
+    for at in &block.after {
+        let one = span(at);
+        assert!(
+            edge <= one.start && blank(edge, one.start),
+            "后文没贴着本块"
+        );
+        edge = one.end;
+    }
+    assert!(
+        !block.after.is_empty() || blank(edge, body.len()),
+        "少了后文"
+    );
 }
 
 #[test]
@@ -196,11 +239,25 @@ fn read_only_context_is_whole_paragraphs_or_the_nearest_sentences() {
     let before: String = second.before.iter().map(|&at| draft.text_of(at)).collect();
     assert_eq!((second.before.len(), count(&before)), (1, 400));
     assert_eq!(second.before[0].end, 1000);
+    assert_eq!(second.before[0].paragraph, pid(2));
     let after = &blocks[0].after;
+    assert_eq!(after[0].paragraph, pid(3));
     assert_eq!(
         (after[0].start, draft.text_of(after[0]).chars().count()),
         (0, 200)
     );
+}
+
+#[test]
+fn read_only_context_comes_from_the_paragraphs_next_to_the_block() {
+    let draft = Draft {
+        chapters: vec![even(0, 30, 300)],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    check(&draft, &blocks);
+    let ids = |at: &[Position]| at.iter().map(|one| one.paragraph).collect::<Vec<_>>();
+    assert_eq!(ids(&blocks[1].before), [pid(8), pid(9)]);
+    assert_eq!(ids(&blocks[1].after), [pid(20)]);
 }
 
 #[test]
@@ -287,6 +344,46 @@ fn an_edit_inside_a_split_paragraph_keeps_the_other_pieces() {
         );
     }
     assert!(words(&draft, &new[2]).contains("插进一句话"));
+}
+
+#[test]
+fn text_added_to_a_split_paragraph_goes_to_one_piece_and_leaves_the_rest() {
+    // 每句都不同：片错开一点，文字就对不上。
+    let mut long = String::new();
+    for number in 0..600 {
+        long.push_str(&format!("这是第{number:05}句，各不相同。"));
+    }
+    let draft = Draft {
+        chapters: vec![vec![(1, Role::Body, long)]],
+    };
+    let old = chunk(&draft.view(), &[]);
+    let pieces = |draft: &Draft, blocks: &[Block]| -> Vec<String> {
+        blocks
+            .iter()
+            .flat_map(|block| &block.own)
+            .map(|one| draft.text_of(one.at).to_owned())
+            .collect()
+    };
+    let was = pieces(&draft, &old);
+    assert_eq!((old.len(), was.len()), (3, 3));
+    let added = "插进一句话。";
+    let first = was[0].len();
+    let cases = [
+        // (插在哪个字节, 归第几片, 在那一片里的位置)
+        ("段尾", draft.body().len(), 2, was[2].len()),
+        ("段首", 0, 0, 0),
+        ("两片之间", first, 0, first),
+        ("中间", first + was[1].len() / 2, 1, was[1].len() / 2),
+    ];
+    for (name, at, piece, inside) in cases {
+        let mut edited = draft.clone();
+        edited.chapters[0][0].2.insert_str(at, added);
+        let new = chunk(&edited.view(), &old);
+        check(&edited, &new);
+        let mut wanted = was.clone();
+        wanted[piece].insert_str(inside, added);
+        assert_eq!(pieces(&edited, &new), wanted, "{name}");
+    }
 }
 
 #[test]

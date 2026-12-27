@@ -13,6 +13,13 @@ use ai7_reading::windows::{
 
 use super::{Draft, cid, even, pid, prose};
 
+const BOOK_STEPS: [BookStep; 3] = [BookStep::CrossCheck, BookStep::Reconcile, BookStep::Report];
+
+const EVERY_GAP: ReviewRange = ReviewRange::Gaps {
+    chapters: Vec::new(),
+    states: Vec::new(),
+};
+
 fn draft() -> Draft {
     Draft {
         chapters: vec![even(0, 12, 500), even(100, 12, 500), even(200, 12, 500)],
@@ -49,7 +56,9 @@ fn the_whole_book_and_chosen_chapters() {
     let all = work(&ReviewRange::Book {}, &scope);
     assert_eq!(all.blocks.len(), blocks.len());
     assert_eq!(all.reading.len(), 3);
-    assert_eq!(all.steps, [BookStep::Reconcile, BookStep::Report]);
+    assert_eq!(all.local_check, chapters);
+    assert_eq!(all.recheck, chapters);
+    assert_eq!(all.steps, BOOK_STEPS);
 
     let chosen = ReviewRange::Chapters {
         chapters: vec![cid(1)],
@@ -57,6 +66,8 @@ fn the_whole_book_and_chosen_chapters() {
     let one = work(&chosen, &scope);
     assert_eq!(blocks_of(&blocks, &one), [2, 3]);
     assert_eq!(read_modes(&one), [(Some(cid(1)), ReadingMode::Full)]);
+    assert_eq!(one.local_check, [Some(cid(1))]);
+    assert_eq!(one.recheck, [Some(cid(1))]);
     assert!(one.steps.is_empty());
     // 别的章的底账变了不算，选中章的变了才重做汇总。
     let other = [cid(0)];
@@ -64,7 +75,26 @@ fn the_whole_book_and_chosen_chapters() {
     assert!(work(&chosen, &scope).steps.is_empty());
     let own = [cid(1)];
     scope.facts_changed = &own;
-    assert_eq!(work(&chosen, &scope).steps, [BookStep::Reconcile]);
+    assert_eq!(
+        work(&chosen, &scope).steps,
+        [BookStep::CrossCheck, BookStep::Reconcile]
+    );
+}
+
+#[test]
+fn a_blank_chapter_has_no_block_to_check() {
+    let mut draft = draft();
+    draft.chapters[1] = vec![(100, Role::Body, "　　".to_owned())];
+    let blocks = chunk(&draft.view(), &[]);
+    assert!(blocks.iter().any(|one| one.chars == 0));
+    let chapters = chapters();
+    let scope = Scope {
+        blocks: &blocks,
+        chapters: &chapters,
+        ..Scope::default()
+    };
+    let all = work(&ReviewRange::Book {}, &scope);
+    assert_eq!(all.blocks.len(), blocks.len() - 1);
 }
 
 #[test]
@@ -120,17 +150,34 @@ fn changes_only_follows_the_grade_of_each_chapter() {
             (Some(cid(2)), ReadingMode::Full)
         ]
     );
-    assert_eq!(changed.steps, [BookStep::Reconcile, BookStep::Report]);
+    assert_eq!(changed.steps, BOOK_STEPS);
+    assert_eq!(changed.local_check, chapters);
+    assert_eq!(changed.recheck, chapters);
 
     // 只有小改：查改过的段，不动章条目和书级步骤。
     scope.changes.grades = &grades[..1];
     let minor = work(&ReviewRange::Changes {}, &scope);
     assert!(minor.reading.is_empty() && minor.steps.is_empty());
+    // 另两章没有分级，可里面有改过的段，照样复查。
+    assert_eq!(minor.local_check, chapters);
+    // 只剩分级说改过的第一章，和有一段受牵连的第三章。
+    scope.changes.paragraphs = &[];
+    let pulled_far = [pid(211)];
+    scope.changes.pulled = &pulled_far;
+    let far = work(&ReviewRange::Changes {}, &scope);
+    assert_eq!(far.recheck, [Some(cid(0)), Some(cid(2))]);
+    // 只有丙级，书级步骤也要做。
+    scope.changes.grades = &grades[1..2];
+    assert_eq!(work(&ReviewRange::Changes {}, &scope).steps, BOOK_STEPS);
+    scope.changes.grades = &grades[..1];
     // 只挪了章：书级步骤要更新。编辑选了重新通读：各章整章读。
     scope.changes.restructured = true;
-    assert_eq!(work(&ReviewRange::Changes {}, &scope).steps.len(), 2);
+    assert_eq!(work(&ReviewRange::Changes {}, &scope).steps, BOOK_STEPS);
+    scope.changes.restructured = false;
     scope.reread_book = true;
-    assert_eq!(work(&ReviewRange::Changes {}, &scope).reading.len(), 3);
+    let again = work(&ReviewRange::Changes {}, &scope);
+    assert_eq!(again.reading.len(), 3);
+    assert_eq!(again.steps, BOOK_STEPS);
 }
 
 fn gap(stage: CoverageStage, state: CoverageState, chapter: u32, spans: Vec<Span>) -> CoverageGap {
@@ -185,7 +232,7 @@ fn gaps_resend_only_what_is_missing() {
     let all = ask(Vec::new(), Vec::new());
     assert_eq!(blocks_of(&blocks, &all), [1]);
     assert_eq!(read_modes(&all), [(Some(cid(2)), ReadingMode::Full)]);
-    assert_eq!(all.steps, [BookStep::Reconcile]);
+    assert_eq!(all.steps, [BookStep::Reconcile, BookStep::Report]);
     assert!(all.confirm_unknown);
 
     let first = ask(vec![cid(0)], Vec::new());
@@ -205,17 +252,154 @@ fn gaps_resend_only_what_is_missing() {
         states: Vec::new(),
     };
     assert!(work(&asked, &scope).confirm_unknown);
+}
 
-    // 续审只做没做完的。
-    let done = Work {
-        blocks: all.blocks.clone(),
-        steps: all.steps.clone(),
-        ..Work::default()
+#[test]
+fn gaps_of_the_other_stages_are_filled_where_they_are() {
+    let draft = draft();
+    let blocks = chunk(&draft.view(), &[]);
+    let chapters = chapters();
+    let gaps_of = |gaps: &[CoverageGap]| {
+        let scope = Scope {
+            blocks: &blocks,
+            chapters: &chapters,
+            gaps,
+            ..Scope::default()
+        };
+        work(&EVERY_GAP, &scope)
     };
-    let left = remaining(&all, &done);
-    assert!(left.blocks.is_empty() && left.steps.is_empty());
-    assert_eq!(left.reading, all.reading);
-    assert!(remaining(&all, &all).is_empty());
+    let one = |stage| gaps_of(&[gap(stage, CoverageState::Unchecked, 1, Vec::new())]);
+    // 整章没查的细查缺口：那一章的各块。
+    let close = one(CoverageStage::CloseCheck);
+    assert_eq!(blocks_of(&blocks, &close), [2, 3]);
+    assert!(close.steps.is_empty());
+    assert_eq!(one(CoverageStage::LocalCheck).local_check, [Some(cid(1))]);
+    assert_eq!(one(CoverageStage::Recheck).recheck, [Some(cid(1))]);
+    assert_eq!(
+        one(CoverageStage::CrossCheck).steps,
+        [BookStep::CrossCheck, BookStep::Report]
+    );
+    assert_eq!(
+        one(CoverageStage::Reconcile).steps,
+        [BookStep::Reconcile, BookStep::Report]
+    );
+}
+
+#[test]
+fn a_gap_inside_a_paragraph_takes_only_the_pieces_it_touches() {
+    let draft = Draft {
+        chapters: vec![even(0, 1, 12_000)],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    let chapters = [Some(cid(0))];
+    let spot = |offset| Spot {
+        paragraph: pid(0),
+        offset,
+    };
+    let from = blocks[1].own[0].at.start;
+    let to = blocks[1].own[0].at.end;
+    let taken = |start, end| {
+        let span = Span {
+            from: spot(start),
+            to: spot(end),
+        };
+        let gaps = [gap(
+            CoverageStage::CloseCheck,
+            CoverageState::Unchecked,
+            0,
+            vec![span],
+        )];
+        let scope = Scope {
+            blocks: &blocks,
+            chapters: &chapters,
+            gaps: &gaps,
+            ..Scope::default()
+        };
+        blocks_of(&blocks, &work(&EVERY_GAP, &scope))
+    };
+    assert_eq!(taken(from + 10, from + 20), [1]);
+    // 正好顶到两头的不算碰到邻片。
+    assert_eq!(taken(from, to), [1]);
+    assert_eq!(taken(from - 1, to + 1), [0, 1, 2]);
+}
+
+#[test]
+fn a_filled_reading_gap_redoes_the_book_steps_when_the_ledger_moved() {
+    let draft = draft();
+    let blocks = chunk(&draft.view(), &[]);
+    let chapters = chapters();
+    let gaps = [gap(
+        CoverageStage::Read,
+        CoverageState::Unchecked,
+        2,
+        Vec::new(),
+    )];
+    let mut scope = Scope {
+        blocks: &blocks,
+        chapters: &chapters,
+        gaps: &gaps,
+        ..Scope::default()
+    };
+    let before = work(&EVERY_GAP, &scope);
+    assert_eq!(read_modes(&before), [(Some(cid(2)), ReadingMode::Full)]);
+    assert!(before.steps.is_empty());
+    // 别的章的底账变了和这次补读无关。
+    let other = [cid(0)];
+    scope.facts_changed = &other;
+    assert!(work(&EVERY_GAP, &scope).steps.is_empty());
+    let own = [cid(2)];
+    scope.facts_changed = &own;
+    assert_eq!(
+        work(&EVERY_GAP, &scope).steps,
+        [BookStep::Reconcile, BookStep::Report]
+    );
+}
+
+#[test]
+fn carrying_on_skips_what_is_done_and_holds_what_is_unknown() {
+    let draft = draft();
+    let blocks = chunk(&draft.view(), &[]);
+    let chapters = chapters();
+    let scope = Scope {
+        blocks: &blocks,
+        chapters: &chapters,
+        ..Scope::default()
+    };
+    let planned = work(&ReviewRange::Book {}, &scope);
+    let none = Work::default();
+    let part = |range: std::ops::Range<usize>| Work {
+        blocks: planned.blocks[range.clone()].to_vec(),
+        reading: planned.reading[range.clone()].to_vec(),
+        local_check: planned.local_check[range.clone()].to_vec(),
+        recheck: planned.recheck[range.clone()].to_vec(),
+        steps: planned.steps[range].to_vec(),
+        confirm_unknown: false,
+    };
+
+    let left = remaining(&planned, &part(0..1), &none);
+    let mut rest = part(1..3);
+    rest.blocks = planned.blocks[1..].to_vec();
+    assert_eq!(left.todo, rest);
+    assert!(left.held.is_empty());
+
+    // 结果不明的不在要做的里面，单独交回，要编辑确认。
+    let left = remaining(&planned, &part(0..1), &part(1..3));
+    assert!(left.todo.reading.is_empty() && left.todo.local_check.is_empty());
+    assert!(left.todo.recheck.is_empty() && left.todo.steps.is_empty());
+    assert_eq!(left.todo.blocks, planned.blocks[3..]);
+    assert!(!left.todo.confirm_unknown);
+    let mut held = part(1..3);
+    held.confirm_unknown = true;
+    assert_eq!(left.held, held);
+
+    let done = remaining(&planned, &planned, &none);
+    assert!(done.todo.is_empty() && done.held.is_empty());
+
+    // 原来要确认的，剩下的还带着；做完了就不带。
+    let mut asked = planned.clone();
+    asked.confirm_unknown = true;
+    assert!(remaining(&asked, &none, &none).todo.confirm_unknown);
+    assert!(remaining(&asked, &planned, &none).todo.is_empty());
 }
 
 /// 一本长书：当代叙述为主，里面夹着落款、长引文、一首诗和一段文言。
