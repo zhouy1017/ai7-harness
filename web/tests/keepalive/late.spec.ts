@@ -30,6 +30,8 @@ import {
 
 const SAFE = "这台电脑上记着";
 const LOST = "没有记下来";
+/** 光等着写完就要二十来秒的那几条，忙的电脑上 30 秒不够整条用例跑完。 */
+const LONG_MS = 60_000;
 
 /** 点到第 `nth` 段开头打几个字。 */
 async function type(page: Page, nth: number, words: string): Promise<void> {
@@ -186,6 +188,7 @@ test("批注：一直写不成，不给先关，重开就没有了", async ({ pa
 test("批注：说了不要又先不关，旧的那次这时才写完，不能说记着", async ({
   page,
 }) => {
+  test.setTimeout(LONG_MS);
   // 写得比关窗口等清的 5 秒还久。
   await disk(page, { ms: 9000 });
   await begin(page, "写到一半");
@@ -212,22 +215,51 @@ test("批注：说了不要又先不关，旧的那次这时才写完，不能�
 test("正文：说了不要又先不关，旧的那次这时才写完，不能改口说记着", async ({
   page,
 }) => {
+  test.setTimeout(LONG_MS);
   await away(page);
-  // 断着时关窗口要先等 3 秒，再等清 5 秒。
+  // 断着时关窗口要先等 3 秒，再等清 5 秒，到那时前两笔都要还没写完。
   await disk(page, { ms: 11_000 });
-  await type(page, 1, "说不要的字");
+  await caret(page, 1);
+  // 一次放进去，等说了没记下才关：先是还在打的那一笔，再是交出来的那一笔，电脑再忙也是这两笔。
+  await page.keyboard.insertText("说不要的字");
+  await expect.poll(() => puts(page)).toBe(1);
+  await disk(page, { ms: 4000 });
+  await expect(notice(page)).toContainText(LOST);
   await close(page);
   await button(page, "不保存，直接关").click();
   await expect(notice(page)).toContainText("还没有清掉", { timeout: 10_000 });
   await button(page, "先不关").click();
-  await disk(page, { ms: 4000 });
-  await expect.poll(() => puts(page), { timeout: 15_000 }).toBe(2);
+  // 旧的都写完了、清掉了，刚开始重记：这时本机没有。
+  await expect.poll(() => puts(page), { timeout: 20_000 }).toBe(3);
   await expect(notice(page)).toContainText(LOST);
   // 重记的写成了，才改口。
   await expect(notice(page)).toContainText(SAFE, { timeout: 10_000 });
   await idle(page);
   await reopen(page);
   await expect.poll(() => saved(page, 0, 1)).toMatch(/^说不要的字甲书/);
+});
+
+test("正文：说了不要又先不关，重记的马上就写成了，提示也跟着改口", async ({
+  page,
+}) => {
+  test.setTimeout(LONG_MS);
+  await away(page);
+  // 说完“还没有清掉”，旧的才写完、清掉。
+  await disk(page, { ms: 11_000 });
+  await type(page, 1, "说不要的字");
+  await close(page);
+  await button(page, "不保存，直接关").click();
+  await expect(notice(page)).toContainText("还没有清掉", { timeout: 10_000 });
+  await disk(page, {});
+  await idle(page);
+  await expect.poll(() => drafts(page)).toBe(0);
+  // 重记的不用排队，不到 1 秒就写成。
+  await button(page, "先不关").click();
+  await written(page, "说不要的字");
+  await expect(notice(page)).toContainText(SAFE);
+  await reopen(page);
+  await expect.poll(() => saved(page, 0, 1)).toMatch(/^说不要的字甲书/);
+  expect(await commits(page)).toHaveLength(1);
 });
 
 test("正文：断着时头一次写本机用了 1.7 秒，写成了提示跟着改口", async ({

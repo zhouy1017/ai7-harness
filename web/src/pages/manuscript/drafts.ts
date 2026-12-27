@@ -220,7 +220,7 @@ export class Drafts {
     const done = this.local.change(
       [...all.map(({ one, base }) => this.#record(one, base)), ...leftover],
       old.map(({ id }) => id).filter((id) => !kept.has(id)),
-      (ids) => this.#late(ids),
+      (ids) => this.#recorded(ids),
     );
     for (const { one, base } of all) one.stored = this.#stored(done, one, base);
     if (this.#state.kind === "conflict") this.#set({ kind: "saved" });
@@ -265,7 +265,7 @@ export class Drafts {
     const done = this.local.change(
       all.map(({ one, base }) => this.#record(one, base)),
       [],
-      (ids) => this.#late(ids),
+      (ids) => this.#recorded(ids),
     );
     for (const { one, base } of all) one.stored = this.#stored(done, one, base);
     this.#go();
@@ -409,7 +409,7 @@ export class Drafts {
     const done = this.local.change(
       [this.#record(draft, base), ...put],
       remove,
-      (ids) => this.#late(ids),
+      (ids) => this.#recorded(ids),
     );
     draft.stored = this.#stored(done, draft, base);
     return draft.stored;
@@ -421,7 +421,7 @@ export class Drafts {
     base: DataVersion,
   ): Promise<DataVersion | undefined> {
     if (await done) {
-      this.#missing.delete(id);
+      this.#recorded([id]);
       return base;
     }
     this.#missing.add(id);
@@ -429,12 +429,11 @@ export class Drafts {
     return undefined;
   }
 
-  /** 先说了没记下的这几份，后来记下了。还排着队的，页面上说过的话要跟着改。 */
-  #late(ids: readonly string[]): void {
+  /** 这几份记下了。先前说过有没记下的、现在都记下了，页面上说过的话要跟着改。 */
+  #recorded(ids: readonly string[]): void {
+    const before = this.stored;
     for (const id of ids) this.#missing.delete(id as WriteId);
-    if (this.#queue.some(({ id }) => ids.includes(id))) {
-      this.host.onState(this.#state);
-    }
+    if (!before && this.stored) this.host.onState(this.#state);
   }
 
   /** 轮到它时会依据哪一版。前面有说不准的，就是 [`UNKNOWN`]，重开时按段合，不直接交。 */
