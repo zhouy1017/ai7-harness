@@ -98,7 +98,7 @@ pub struct Conclusion {
     pub verdict: Verdict,
     /// 作数的证据，是传进来那一列的下标。
     pub basis: Vec<usize>,
-    /// 摘录对不上、作废的。
+    /// 摘录太短或者对不上、作废的。
     pub voided: Vec<usize>,
     /// 结论靠了没给正文、本机没法核对的链接。
     pub unverified: bool,
@@ -131,10 +131,13 @@ pub fn conclude(table: &SourceTable, evidence: &[Evidence], failed: bool) -> Con
             continue;
         }
         let checked = match (&one.body, &one.excerpt) {
-            (Some(body), Some(excerpt)) => matches!(
-                ground_quote(body, excerpt, None),
-                Grounding::Found { .. } | Grounding::NotUnique(_)
-            ),
+            (Some(body), Some(excerpt)) => {
+                excerpt.chars().filter(|c| c.is_alphanumeric()).count() >= tables::EXCERPT_CHARS
+                    && matches!(
+                        ground_quote(body, excerpt, None),
+                        Grounding::Found { .. } | Grounding::NotUnique(_)
+                    )
+            }
             (None, _) if one.channel == Channel::Provider => true,
             _ => false,
         };

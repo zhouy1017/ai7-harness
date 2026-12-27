@@ -139,6 +139,35 @@ fn the_same_claim_in_several_chapters_is_one() {
 }
 
 #[test]
+fn a_merged_claim_keeps_the_fastest_change_and_the_best_wording() {
+    use Checkability::Yes;
+    use ClaimKind::Date;
+    use Consequence::{High, Low};
+    use Volatility::{Fast, Slow, Stable};
+    let one = |volatility, consequence, text: &str| Claim {
+        text: text.into(),
+        volatility,
+        ..claim("1952年", grades(Date, consequence, Yes), 1)
+    };
+    // 不管哪一处先出现，快变的都不能当成永不过期。
+    for order in [
+        [Stable, Slow, Fast],
+        [Fast, Slow, Stable],
+        [Slow, Fast, Stable],
+    ] {
+        let merged = merge(order.map(|speed| one(speed, Low, "")).into());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].volatility, Fast, "{order:?}");
+    }
+    let merged = merge(vec![
+        one(Stable, Low, "随口一提"),
+        one(Stable, High, "写全了的说法"),
+        one(Stable, Low, "又提一次"),
+    ]);
+    assert_eq!(merged[0].text, "写全了的说法");
+}
+
+#[test]
 fn numbers_and_dates_are_written_one_way() {
     for (left, right) in [
         ("一九五二年", "1952年"),
@@ -350,6 +379,9 @@ fn domains_are_matched_by_whole_labels() {
     assert_eq!(tier("https://data.stats.gov.cn:443/x?y=1"), Tier::A);
     assert_eq!(tier("HTTPS://WWW.GOV.CN./zhengce"), Tier::A);
     assert_eq!(tier("https://www.news.cn/a"), Tier::B);
+    // 几行都对得上的，用最长的那一行。
+    assert_eq!(tier("https://www.nlm.nih.gov/a"), Tier::B);
+    assert_eq!(tier("https://pmc.ncbi.nlm.nih.gov/a"), Tier::A);
     assert_eq!(tier("https://zh.wikipedia.org/wiki/x"), Tier::C);
     assert_eq!(tier("https://www.zhihu.com/question/1"), Tier::D);
     // 表里没有的算 C。
@@ -514,6 +546,25 @@ fn an_excerpt_that_is_not_there_voids_only_itself() {
     loose.body = Some("青岚岛灯塔，于 一九五二年建成。".into());
     loose.excerpt = Some("青岚岛灯塔,于一九五二年建成".into());
     assert_eq!(verdict(&[loose], false), Verdict::Confirmed);
+}
+
+#[test]
+fn an_excerpt_of_a_character_or_two_proves_nothing() {
+    for (excerpt, counts) in [
+        ("", false),
+        (" ", false),
+        ("。", false),
+        ("年", false),
+        ("灯塔，于", false),
+        ("岛灯塔，于", true),
+    ] {
+        let mut one = found(A, Stance::Supports);
+        one.body = Some("青岚岛灯塔，于一九五二年建成。 ".into());
+        one.excerpt = Some(excerpt.into());
+        let result = conclude(SourceTable::built_in(), &[one], false);
+        assert_eq!(result.voided.is_empty(), counts, "{excerpt}");
+        assert_eq!(result.verdict == Verdict::Confirmed, counts, "{excerpt}");
+    }
 }
 
 #[test]

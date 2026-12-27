@@ -1,21 +1,25 @@
 //! 检索词能不能发出去。搜索出口只收这里放行的 [`Cleared`]，没过检的在类型上就发不出去。
 //!
 //! 比之前两边都折一遍：去掉空格和标点，全角折半角，大写折小写，繁体和常见异体折成一个字，汉字数字折成阿拉伯数字。
-//! 依次看：
+//! 拦下只说是哪一条，不改写后放行。
 //!
-//! 1. 总长。
-//! 2. 带没带书名、作者名，包括中间夹字、换了前后、分在两条里的。
-//! 3. 和稿件连续相同的字。
-//! 4. 抄稿件又夹了字的。
-//! 5. 同一条断言发过的和这一条合起来算：从稿件各处抄走的字，和稿件某一片里被带出去的字。
-//! 6. 同样合起来算，不看字在检索词里隔多远、排什么先后：稿件里有没有一截每个字都发出去过，
-//!    或者一片里大半的字都发出去过。
+//! # 挡的
 //!
-//! 第 5 条里的“一片”和第 6 条是一个字一个字记账的，只记汉字这类字数多的文字。数字只有十个、字母只有
-//! 二三十个，逐个记的话，稿件里一句数字或外文就能让无关的年份和词“碰巧对上”。数字和字母记账时跳过，
-//! 不算带出去，也不打断前后；照抄它们仍由第 3、4 条和第 5 条里的总数拦。
+//! 1. 超过总长。
+//! 2. 书名、作者名：整个的，中间夹字的，拆成两半换了先后、隔得远或者分在两条里的。见 [`leaks`]。
+//! 3. 带出的稿件原文超过上限。这条断言已经发的加上这一条，一起算三个数，有一个超过就拦：
+//!    - 顺着抄了几个字 [`Guard::in_order`]。原样照抄、夹一两个字的、隔一两个字取一个的都在里面。
+//!    - 从各处抄来的整截一共几个字 [`Guard::pieces`]。
+//!    - 稿件里连着的一截，字都发出去过的，最长几个字 [`Guard::carried`]。夹得再宽、怎样换序、拆成几条都一样。
 //!
-//! 拦下只说是哪一条，不改写后放行。过检只挡照抄和改头换面的照抄，换一种说法转述的挡不住。
+//! # 明知不挡的
+//!
+//! - 换一种说法转述。
+//! - 每三个字就漏掉一个，又打乱先后或者夹得宽的：带出去的已经不成句。
+//! - 打乱了的一串日期、金额：不同的汉字不到六个，拦的话毫不相干的日期和数值也查不了。照抄原样仍拦。
+//! - 夹三个以上字符或者打乱了的外文：字母只有几十个，拦的话无关的外文名也查不了。照抄原样仍拦。
+//! - 只写书名的一部分、作者名不带姓；名字的字与字之间夹三个以上，或者一个字一条地发。
+//! - 稿件里从 PDF 带来的部首字和兼容汉字，折叠表不管，和检索词里的普通汉字对不上。
 
 mod table;
 
@@ -33,14 +37,15 @@ const MAX_QUERY: usize = 40;
 const MAX_COPIED: usize = 12;
 /// 查引语时必须搜原句，放宽到这么多。
 const MAX_QUOTED: usize = 20;
+// 下面几个是怎样认“相同”，报告没有给，也是初值【待验】。
+/// 顺着抄时，前后两个字中间最多隔几个字还算接着。
+const GAP: usize = 2;
 /// 从稿件别处抄来的一截，不短于这么多字才计入总数；更短的多半是名称和常用词。
 const COUNTED_PIECE: usize = 4;
-/// 看稿件里多长的一片被带出去了。
-const PASSAGE: u32 = 40;
-/// 一片里最多几个字发出去过，不论怎么发的。常用字本来就会对上，所以放得比连续上限宽。
-const MAX_GIVEN: usize = 30;
-/// 夹字时，两个字之间最多隔几个字还算挨着。
-const GAP: usize = 2;
+/// 一截里漏发一个汉字，要有这么多个发过的抵，也就是四分之三以上发过。
+const HITS_PER_MISS: usize = 3;
+/// 一截里至少有几个不同的汉字才算原文；“年、月、日、至、万、元”配上数字，和哪本书都对得上。
+const ENOUGH_HAN: usize = 6;
 
 /// 查的是什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +97,7 @@ impl fmt::Display for Blocked {
         f.write_str(match self {
             Self::Empty => "检索词里没有可查的字，没有发出。请换一个检索词。",
             Self::TooLong => "检索词超过 40 个字，没有发出。请缩短。",
-            Self::Copied => "检索词和稿件连着相同的字太多，没有发出。请改用关键词。",
+            Self::Copied => "检索词带出的稿件原文太多，没有发出。请改用关键词。",
             Self::Reassembled => {
                 "这条说法的几个检索词合起来带出的稿件原文太多，没有发出。请少用原句里的字。"
             }
@@ -104,9 +109,9 @@ impl fmt::Display for Blocked {
 
 impl std::error::Error for Blocked {}
 
-/// 一个字单拿出来认不认得出是哪里的。U+2E80 以前的数字和字母表认不出。
-fn telling(c: &char) -> bool {
-    *c >= '\u{2E80}'
+/// 是不是汉字这类字数多的文字。U+2E80 以前是数字和各种字母，翻来覆去就那几十个。
+fn is_han(c: char) -> bool {
+    c >= '\u{2E80}'
 }
 
 /// 折好的稿件，和每个字出现在哪些位置。
@@ -132,8 +137,6 @@ impl Text {
 /// 一本书的过检依据：稿件、书名和作者名，由调用方传入。
 pub struct Guard {
     manuscript: Text,
-    /// 只留 [`telling`] 的字，逐字记账用。
-    telling: Text,
     titles: Vec<Vec<char>>,
     authors: Vec<Vec<char>>,
 }
@@ -141,11 +144,9 @@ pub struct Guard {
 impl Guard {
     pub fn new(paragraphs: &[&str], titles: &[&str], authors: &[&str]) -> Self {
         // 段落接着排：跨段抄的也是照抄。
-        let manuscript: Vec<char> = paragraphs.iter().flat_map(|one| fold(one)).collect();
-        let telling = manuscript.iter().copied().filter(telling).collect();
+        let manuscript = paragraphs.iter().flat_map(|one| fold(one)).collect();
         Self {
             manuscript: Text::new(manuscript),
-            telling: Text::new(telling),
             titles: names(titles),
             authors: names(authors),
         }
@@ -168,27 +169,24 @@ impl Guard {
         }
     }
 
-    /// 和稿件连着相同的最长一截。
-    fn longest(&self, query: &[char], from: usize) -> usize {
-        let Some(&first) = query.get(from) else {
-            return 0;
-        };
-        self.manuscript
-            .places(first)
+    /// `sent` 和 `new` 合起来带出的稿件原文超没超过上限。
+    fn over(&self, sent: &[Vec<char>], new: &[char], limit: usize) -> bool {
+        let all: Vec<&[char]> = sent.iter().map(Vec::as_slice).chain([new]).collect();
+        // 顺着抄的一句也可能拆在两条里发。
+        let joined = sent
             .iter()
-            .map(|&start| {
-                self.manuscript.chars[start as usize..]
-                    .iter()
-                    .zip(&query[from..])
-                    .take_while(|(a, b)| a == b)
-                    .count()
-            })
-            .max()
-            .unwrap_or(0)
+            .flat_map(|one| [[one, new].concat(), [new, one].concat()]);
+        joined
+            .chain([new.to_vec()])
+            .any(|one| self.in_order(&one) > limit)
+            || self.pieces(&all) > limit
+            || self.carried(&all) > limit
     }
 
-    /// 两边各允许隔 [`GAP`] 个字，最多能按先后对上多少个字。
-    fn chain(&self, query: &[char]) -> usize {
+    /// 顺着抄了多少字：按稿件的先后对得上，两边中间都隔不过 [`GAP`] 个字。
+    ///
+    /// 原样照抄也在里面。汉字少的一截，像外文、日期和数值，只有这一种和 [`Self::pieces`] 看着。
+    fn in_order(&self, query: &[char]) -> usize {
         let step = GAP + 1;
         let mut rows: Vec<HashMap<u32, usize>> = Vec::with_capacity(query.len());
         let mut best = 0;
@@ -211,82 +209,81 @@ impl Guard {
         best
     }
 
-    /// 这几条里从稿件各处抄走的、不短于 [`COUNTED_PIECE`] 的片段，去掉重复的以后一共多少字。
-    fn pieces(&self, queries: &[&Vec<char>]) -> usize {
+    /// 从稿件各处原样抄来的、不短于 [`COUNTED_PIECE`] 的片段，去掉重复的以后一共多少字。
+    fn pieces(&self, queries: &[&[char]]) -> usize {
         let mut pieces = BTreeSet::new();
         for query in queries {
             let mut end = 0;
             for from in 0..query.len() {
-                let length = self.longest(query, from);
+                let length = self.copied_from(&query[from..]);
                 if length >= COUNTED_PIECE && from + length > end {
                     // 和前一截搭着的只算多出来的。
-                    pieces.insert(query[from.max(end)..from + length].to_vec());
+                    pieces.insert(&query[from.max(end)..from + length]);
                     end = from + length;
                 }
             }
         }
-        pieces.iter().map(Vec::len).sum()
+        pieces.iter().map(|piece| piece.len()).sum()
     }
 
-    /// 这几条里出现过的字，在稿件里最长连着几个，一片 [`PASSAGE`] 个字里最多占几个。
+    /// 从头一个字起，和稿件哪一处连着相同得最长，有几个字。
+    fn copied_from(&self, query: &[char]) -> usize {
+        self.manuscript
+            .places(query[0])
+            .iter()
+            .map(|&start| {
+                self.manuscript.chars[start as usize..]
+                    .iter()
+                    .zip(query)
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// 稿件里连着的一截，字都发出去过的，最长有几个字。
     ///
-    /// 只看字发没发出去，所以夹多宽、怎样换序、拆成几条都一样。
-    fn given(&self, queries: &[&Vec<char>]) -> (usize, usize) {
+    /// 只看字发没发过，所以夹多少字、怎样换序、拆成几条都一样。
+    ///
+    /// - 漏发一个汉字，前面有 [`HITS_PER_MISS`] 个发过的就还算同一截，免得故意漏几个字就断开。
+    /// - 数字和字母总共就几十个，发过不等于抄过：紧挨着汉字、一位没漏的才算进长度，漏了也不断开。
+    /// - 不同的汉字不到 [`ENOUGH_HAN`] 个的一截不算。
+    fn carried(&self, queries: &[&[char]]) -> usize {
         let sent: HashSet<char> = queries.iter().copied().flatten().copied().collect();
-        let (mut run, mut longest, mut within, mut most) = (0, 0, 0, 0);
-        let manuscript = &self.telling.chars;
-        for (at, c) in manuscript.iter().enumerate() {
-            let hit = sent.contains(c);
-            run = if hit { run + 1 } else { 0 };
-            within += usize::from(hit);
-            if let Some(left) = at.checked_sub(PASSAGE as usize) {
-                within -= usize::from(sent.contains(&manuscript[left]));
-            }
-            longest = longest.max(run);
-            most = most.max(within);
-        }
-        (longest, most)
-    }
-
-    /// 稿件任何一片 [`PASSAGE`] 个字里，被这几条带出去的字最多有多少。
-    ///
-    /// 检索词里隔不过 [`GAP`] 个字的两个字，在稿件里也隔不过 [`GAP`] 个字，这两个字就算带出去了。
-    /// 两边都不论先后，所以窄的夹字、隔字抽取、换序、倒写和拆成几条都记在同一本账上。
-    fn exposed(&self, queries: &[&Vec<char>]) -> usize {
-        let reach = GAP + 1;
-        let mut pairs = BTreeSet::new();
-        for query in queries {
-            let query: Vec<char> = query.iter().copied().filter(telling).collect();
-            for (i, &a) in query.iter().enumerate() {
-                for &b in query[i + 1..].iter().take(reach) {
-                    pairs.insert((a.min(b), a.max(b)));
-                }
-            }
-        }
-        let mut covered = BTreeSet::new();
-        let manuscript = &self.telling.chars;
-        for (a, b) in pairs {
-            for &at in self.telling.places(a) {
-                let here = at as usize;
-                let start = here.saturating_sub(reach);
-                let end = manuscript.len().min(here + reach + 1);
-                for (near, &c) in (start..).zip(&manuscript[start..end]) {
-                    if near != here && c == b {
-                        covered.extend([at, near as u32]);
+        let mut longest = 0;
+        let mut length = 0;
+        let mut spare = 0;
+        let mut different = HashSet::new();
+        // 从上一个汉字起没漏过；漏过以后又发过的几位先记在 `loose`，等挨上下一个汉字。
+        let mut joined = false;
+        let mut loose = 0;
+        for &c in &self.manuscript.chars {
+            match (is_han(c), sent.contains(&c)) {
+                (false, true) if joined => length += 1,
+                (false, true) => loose += 1,
+                (false, false) => (joined, loose) = (false, 0),
+                (true, hit) => {
+                    if hit {
+                        spare += 1;
+                        length += 1;
+                        different.insert(c);
+                    } else if spare >= HITS_PER_MISS {
+                        spare -= HITS_PER_MISS;
+                    } else {
+                        (length, spare, joined, loose) = (0, 0, false, 0);
+                        different.clear();
+                        continue;
                     }
+                    length += loose;
+                    (joined, loose) = (true, 0);
                 }
             }
-        }
-        let covered: Vec<u32> = covered.into_iter().collect();
-        let mut from = 0;
-        let mut most = 0;
-        for (to, &at) in covered.iter().enumerate() {
-            while at - covered[from] >= PASSAGE {
-                from += 1;
+            if different.len() >= ENOUGH_HAN {
+                longest = longest.max(length);
             }
-            most = most.max(to - from + 1);
         }
-        most
+        longest
     }
 }
 
@@ -309,7 +306,12 @@ impl ClaimQueries<'_> {
             return Err(Blocked::Empty);
         }
         let guard = self.guard;
-        let all: Vec<&Vec<char>> = self.sent.iter().chain([&folded]).collect();
+        let all: Vec<&[char]> = self
+            .sent
+            .iter()
+            .chain([&folded])
+            .map(Vec::as_slice)
+            .collect();
         let tokens: Vec<Vec<char>> = text
             .split(|c: char| !c.is_alphanumeric())
             .map(fold)
@@ -320,26 +322,13 @@ impl ClaimQueries<'_> {
         if guard.authors.iter().any(|name| leaks(name, &all, &tokens)) {
             return Err(Blocked::Author);
         }
-        if (0..folded.len()).any(|from| guard.longest(&folded, from) > self.limit) {
-            return Err(Blocked::Copied);
-        }
-        // 夹字的一句也可能拆在两条里发。
-        let joined = self.sent.iter().flat_map(|one| {
-            [
-                [one.as_slice(), &folded].concat(),
-                [&folded, one.as_slice()].concat(),
-            ]
-        });
-        let (run, dense) = guard.given(&all);
-        if joined
-            .chain([folded.clone()])
-            .any(|one| guard.chain(&one) > self.limit)
-            || guard.pieces(&all) > self.limit
-            || guard.exposed(&all) > self.limit
-            || run > self.limit
-            || dense > MAX_GIVEN
-        {
-            return Err(Blocked::Reassembled);
+        if guard.over(&self.sent, &folded, self.limit) {
+            // 单这一条就超了，还是和前面的合起来才超。
+            return Err(if guard.over(&[], &folded, self.limit) {
+                Blocked::Copied
+            } else {
+                Blocked::Reassembled
+            });
         }
         self.sent.push(folded);
         Ok(Cleared {
@@ -362,13 +351,15 @@ fn names(all: &[&str]) -> Vec<Vec<char>> {
                 part.split_whitespace().collect()
             }
         });
-        found.extend(parts.map(fold).filter(|part| part.len() >= 2));
+        // 副题里的起止年份、卷号不是名字，认了的话那些年份就都查不了。
+        let is_name = |part: &Vec<char>| part.iter().filter(|c| !c.is_ascii_digit()).count() >= 2;
+        found.extend(parts.map(fold).filter(is_name));
     }
     found.into_iter().filter(|name| !name.is_empty()).collect()
 }
 
 /// 名字有没有被带出去。
-fn leaks(name: &[char], queries: &[&Vec<char>], tokens: &[Vec<char>]) -> bool {
+fn leaks(name: &[char], queries: &[&[char]], tokens: &[Vec<char>]) -> bool {
     // 一个字的名字太容易碰上，只认单独成词的。
     if name.len() == 1 {
         return tokens.iter().any(|token| token == name);
@@ -394,14 +385,18 @@ fn leaks(name: &[char], queries: &[&Vec<char>], tokens: &[Vec<char>]) -> bool {
             || queries
                 .iter()
                 .enumerate()
-                .any(|(j, b)| i != j && spread(&[a.as_slice(), b.as_slice()].concat()))
+                .any(|(j, b)| i != j && spread(&[*a, *b].concat()))
     });
     spread_across
         || (1..name.len()).any(|cut| {
             let (front, rear) = name.split_at(cut);
-            // 前后换了位置；三个字以上的，两半分在各处也认。
-            holds(&[rear, front].concat())
-                || name.len() > 2 && front.len().max(rear.len()) >= 2 && holds(front) && holds(rear)
+            if name.len() > 2 {
+                // 拆成两半，隔多远、谁先谁后、在不在一条里都认。
+                holds(front) && holds(rear)
+            } else {
+                // 两个字拆开就是两个常用字，只认紧挨着倒过来的。
+                holds(&[rear, front].concat())
+            }
         })
 }
 
@@ -445,10 +440,15 @@ mod tests {
             );
         }
         assert_eq!(fold("臺灣，髮１９"), fold("台湾发一九"));
+        assert_eq!(fold("一九零〇 ＡＢ"), fold("1900ab"));
         // 脚本里手写补的异体字。
         assert_eq!(
             fold("遊淨佔週佈託歎臥兇巖喫祕僱脣湧姪洩倖砲菸牀羣峯唸"),
             fold("游净占周布托叹卧凶岩吃秘雇唇涌侄泄幸炮烟床群峰念")
+        );
+        assert_eq!(
+            fold("衞艷豔麪溼污汙叙敍崙癒譭鵰甯濬菴"),
+            fold("卫艳艳面湿污污叙叙仑愈毁雕宁浚庵")
         );
     }
 

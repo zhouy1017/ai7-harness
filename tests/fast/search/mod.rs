@@ -125,6 +125,62 @@ fn title_and_author_never_leave() {
 }
 
 #[test]
+fn a_name_in_two_halves_far_apart_is_still_the_name() {
+    assert_eq!(one("纪事 码头年份 考证 潮声"), Err(Blocked::Title));
+    assert_eq!(one("知远 灯塔 建成年份 许"), Err(Blocked::Author));
+    let two = check(Purpose::Fact, &["潮声 灯塔建成 年份", "出处考证 纪事"]);
+    assert_eq!(two, [Ok(()), Err(Blocked::Title)]);
+}
+
+#[test]
+fn short_names_are_caught_without_catching_every_word() {
+    let guard = Guard::new(&[SENTENCE], &["渡"], &["沈鸥"]);
+    let last = |queries: &[&str]| {
+        let mut claim = guard.claim(Purpose::Fact);
+        let results = queries.iter().map(|one| claim.clear(one).map(|_| ()));
+        results.last().unwrap()
+    };
+    // 一个字的只认单独成词的。
+    assert_eq!(last(&["《渡》 初版"]), Err(Blocked::Title));
+    assert_eq!(last(&["渡口 摆渡人"]), Ok(()));
+    // 两个字的认倒过来的，也认前一条末尾接后一条开头的。
+    assert_eq!(last(&["鸥沈 生平"]), Err(Blocked::Author));
+    assert_eq!(last(&["作家 沈", "鸥 生平"]), Err(Blocked::Author));
+    assert_eq!(last(&["海鸥 迁徙 沈阳"]), Ok(()));
+}
+
+#[test]
+fn years_in_a_title_can_still_be_looked_up() {
+    let titles = [
+        "某城旧事（1937—1949）",
+        "渡口志 10",
+        "江防史讲义 1840—1919",
+        "渔歌集（上）",
+    ];
+    let guard = Guard::new(&[SENTENCE], &titles, &[]);
+    let ask = |query: &str| guard.claim(Purpose::Fact).clear(query).map(|_| ());
+    for query in [
+        "1946年 大学 迁校",
+        "1949年10月1日 礼炮",
+        "第一颗原子弹 爆炸 1964年10月16日",
+        "1908年 光绪帝 去世 日期",
+        "1840年6月 海战",
+        "上 下 两册 合订本",
+    ] {
+        assert_eq!(ask(query), Ok(()), "{query}");
+    }
+    for query in [
+        "旧事 某城",
+        "某x城x旧x事",
+        "某城旧事 1937—1949",
+        "渡口志 版本",
+        "江防史 讲义",
+    ] {
+        assert_eq!(ask(query), Err(Blocked::Title), "{query}");
+    }
+}
+
+#[test]
 fn a_refusal_says_which_rule() {
     for blocked in [
         Blocked::Empty,
@@ -205,6 +261,7 @@ fn a_thinned_sentence_split_in_two_is_still_one_chain() {
     assert!(!stopped(VILLAGE, Purpose::Quote, &[thin(0)]));
     assert!(!stopped(VILLAGE, Purpose::Quote, &[thin(33)]));
     assert!(stopped(VILLAGE, Purpose::Quote, &[thin(0), thin(33)]));
+    assert!(stopped(VILLAGE, Purpose::Quote, &[thin(33), thin(0)]));
 }
 
 #[test]
@@ -296,6 +353,11 @@ fn everyday_variant_forms_do_not_hide_a_name() {
     for query in ["周文淨 生平", "岳佔峯 访谈"] {
         assert_eq!(refused(query), Err(Blocked::Author), "{query}");
     }
+    // 港台写法。
+    let guard = Guard::new(&[SENTENCE], &["射雕英雄传"], &["张艳"]);
+    let refused = |query: &str| guard.claim(Purpose::Fact).clear(query).map(|_| ());
+    assert_eq!(refused("射鵰英雄傳 初版"), Err(Blocked::Title));
+    assert_eq!(refused("張豔 生平"), Err(Blocked::Author));
 }
 
 /// 每条单独发给一条新断言，都应放行。
@@ -356,4 +418,100 @@ fn a_long_stretch_with_every_character_sent_is_refused() {
     assert!(stopped(VILLAGE, Purpose::Fact, &queries(20, 10)));
     assert!(stopped(VILLAGE, Purpose::Quote, &queries(24, 8)));
     assert!(!stopped(VILLAGE, Purpose::Quote, &queries(20, 10)));
+}
+
+/// 数字多的一句。
+const BRIDGE: &str = "武汉长江大桥1957年10月15日正式通车，全长1670米，正桥1156米，一共八个桥墩、九个桥孔，总投资1.38亿元。";
+
+#[test]
+fn digits_inside_a_sentence_are_part_of_the_copy() {
+    let stop = |purpose, queries: &[&str]| {
+        let queries: Vec<String> = queries.iter().map(|&one| one.to_owned()).collect();
+        stopped(BRIDGE, purpose, &queries)
+    };
+    // 不夹杂字，只把两三个字一块地换先后。
+    let one = "0 67 长1 车全 式通 日正 15 0月 年1 57 19 大桥";
+    assert!(stop(Purpose::Fact, &[one]));
+    let two = ["10月 正式通 167 桥11 一", "15日 车全长 0米正 56米"];
+    assert!(stop(Purpose::Fact, &two));
+    let quote = "米正桥 670 全长1 式通车 5日正 0月1 7年1 195 江大桥 武汉长";
+    assert!(stop(Purpose::Quote, &[quote]));
+    let four: Vec<String> = letters(BRIDGE)[6..30].chunks(6).map(padded).collect();
+    assert!(stopped(BRIDGE, Purpose::Fact, &four));
+    // 数字全不发，剩下的汉字也还是这一句。
+    let words: Vec<char> = letters(BRIDGE)
+        .into_iter()
+        .filter(|c| !c.is_ascii_digit())
+        .collect();
+    let queries: Vec<String> = words[..20].chunks(5).map(padded_wide).collect();
+    assert!(stopped(BRIDGE, Purpose::Fact, &queries));
+}
+
+#[test]
+fn digits_at_either_end_count_towards_the_twelve() {
+    for (sentence, twelve, thirteen) in [
+        ("老秦1937年腊月离开渡口回乡", "1937年腊月离开渡口回", "乡"),
+        ("老秦腊月离开渡口回乡过1937年", "腊月离开渡口回乡过193", "7"),
+    ] {
+        // 原句倒着写，再夹得宽，只剩“字都发过的一截”看得出来。
+        let mut kept = letters(twelve);
+        kept.reverse();
+        let mut queries: Vec<String> = kept.chunks(6).map(padded_wide).collect();
+        assert!(!stopped(sentence, Purpose::Fact, &queries), "{sentence}");
+        queries.push(thirteen.into());
+        assert!(stopped(sentence, Purpose::Fact, &queries), "{sentence}");
+    }
+}
+
+#[test]
+fn keywords_picked_from_a_sentence_are_not_a_copy() {
+    // 一句里挑几个词，分两条发。
+    let picked = ["春耕 村口 槐树 木桌 会计", "数量 化肥 种子 登记 账本"];
+    assert!(!stopped(VILLAGE, Purpose::Fact, &picked.map(str::to_owned)));
+    // 散在各处的两字词再多也不算抄。
+    all_pass(&[VILLAGE], &["木桌 账本 种子 麻袋 黄狗 石桥 渡船 春耕"]);
+    // 隔三个字取一个，已经接不成句。
+    let sparse: String = letters(VILLAGE).iter().step_by(4).take(20).collect();
+    all_pass(&[VILLAGE], &[&sparse]);
+    // 两处都有的字只算一遍。
+    let twice = ["渡口老秦修船七年", OTHER, "修船七年不收钱"];
+    all_pass(&twice, &["渡口老秦修船七年不收钱"]);
+}
+
+#[test]
+fn dates_and_sums_in_the_manuscript_do_not_stop_other_dates_and_sums() {
+    let manuscript = [
+        "西边的山坡安静下来，大事已变，人数亡失。",
+        "1926年1月2日至1932年6月19日，县里先后开了三次会。",
+        "1978年12月18日至1979年1月5日，代表们住在招待所。",
+        "1952年 3520万元 1187万元 602万元 1953年 3610万元 1240万元 655万元",
+    ];
+    all_pass(
+        &manuscript,
+        &[
+            "西安事变 1936年12月12日",
+            "1972年2月21日至28日 访华",
+            "1928年 财政收入 43560万元",
+        ],
+    );
+    // 名称后面跟着一串数，没发过的那一位以后就不再算。
+    all_pass(
+        &["武汉长江大桥 1957 2604 1570 1955"],
+        &["武汉长江大桥 通车 1957年"],
+    );
+}
+
+#[test]
+fn a_refusal_tells_one_query_from_several() {
+    let village = letters(VILLAGE);
+    let queries: Vec<String> = village[..20].chunks(10).map(padded_wide).collect();
+    let results = |queries: &[String]| -> Vec<Result<(), Blocked>> {
+        let guard = Guard::new(&[VILLAGE], &[], &[]);
+        let mut claim = guard.claim(Purpose::Fact);
+        let results = queries.iter().map(|one| claim.clear(one).map(|_| ()));
+        results.collect()
+    };
+    assert_eq!(results(&queries), [Ok(()), Err(Blocked::Reassembled)]);
+    let backwards: String = village[..20].iter().rev().collect();
+    assert_eq!(results(&[backwards]), [Err(Blocked::Copied)]);
 }

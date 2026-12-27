@@ -35,6 +35,9 @@ pub const PASSAGES_CAP: usize = 8;
 /// 一次判断请求带几条断言。【待验】
 pub const CLAIMS_PER_JUDGEMENT: usize = 5;
 
+/// 判断摘的原文至少要有几个文字或数字；只摘一个“年”，哪一页都对得上。【待验】
+pub const EXCERPT_CHARS: usize = 4;
+
 /// 两份正文里连着相同不短于这么多字的才算“大段”。【待验】
 pub const REPRINT_RUN: usize = 12;
 /// 大段相同的字占较短那份百分之几以上算同一稿。【待验】
