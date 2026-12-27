@@ -255,11 +255,14 @@ fn a_book_that_cannot_be_cleared_is_not_said_to_be_missing() {
     shelf.library().run(at_once).unwrap();
     let other = Connection::open(dir.library()).unwrap();
     let id = BookId::random();
+    // 开到它报错为止，不按秒数算。
+    let held = std::cell::RefCell::new(None);
     let error = interrupted(&shelf, id, Making::BookPlaced, || {
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
-        drop(super::paths::hold(&dir.book(id), Duration::from_secs(4)));
+        held.replace(Some(super::paths::grip(&dir.book(id))));
     })
     .unwrap_err();
+    drop(held);
     assert!(
         matches!(error.kind, ErrorKind::OutcomeUnknown(_)),
         "{error:?}"

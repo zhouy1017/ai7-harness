@@ -28,7 +28,8 @@ CREATE TABLE document_versions (
     from_version TEXT,
     -- 怎么来的，协议的 DocumentSource：AI 写的、更新的都是 ai7。
     made_by TEXT NOT NULL,
-    -- 1 是合并两台电脑时，那边没有存成版的手改留在这里：只在版本清单里，不拿来当最新的。
+    -- 1 是只留在旁边的：只在版本清单里，不拿来当最新的。有两种：合并两台电脑时，那边没有存成版的手改；AI 写着的
+    -- 时候这一篇又有了别的改动，和它对不上的那一份草稿。
     beside INTEGER NOT NULL DEFAULT 0 CHECK (beside IN (0, 1)),
     -- 编辑给这一版起的名字。没有起的空着。
     name TEXT,

@@ -17,11 +17,11 @@ INSERT INTO tasks (id, kind, title, state, page, frozen) VALUES
     ('等额度{n}', 'review', '全面审阅', 'waiting', 'running', '{{}}'),
     ('做完{n}', 'review', '全面审阅', 'done', 'finished', '{{}}');
 INSERT INTO task_events (id, task, kind, said) VALUES ('事{n}', '{task}', 'asked', '{text}');
-INSERT INTO work_orders (task, key, kind, target, state, body) VALUES
-    ('{task}', 'check-1', 'close_check', '章{n}', 'running',
+INSERT INTO work_orders (task, key, place, kind, target, state, body) VALUES
+    ('{task}', 'check-1', 0, 'close_check', '章{n}', 'running',
         json_object('asked', '{text}', 'target', json_object('on', 'chapter', 'chapter', '章{n}')));
-INSERT INTO work_orders (task, key, kind, target, state, body, receipt) VALUES
-    ('做完{n}', 'check-1', 'close_check', '章{n}', 'done', '{{}}', '{{}}');
+INSERT INTO work_orders (task, key, place, kind, target, state, body, receipt) VALUES
+    ('做完{n}', 'check-1', 0, 'close_check', '章{n}', 'done', '{{}}', '{{}}');
 INSERT INTO artifacts (id, task, step, kind, result_key, version, model, tags, digest, body) VALUES
     ('材料{n}', '{task}', '{first}', 'finding_list', '结果键{n}', '版{n}', '模型', '[]', x'01', '{text}');
 INSERT INTO run_steps (id, task, order_key, step, place, op, state, result) VALUES

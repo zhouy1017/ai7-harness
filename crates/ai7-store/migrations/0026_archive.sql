@@ -155,19 +155,23 @@ BEGIN SELECT RAISE(ABORT, 'person_links is append-only'); END;
 CREATE TRIGGER person_links_stay BEFORE DELETE ON person_links
 BEGIN SELECT RAISE(ABORT, 'person_links is append-only'); END;
 
--- 对账算出来的可能冲突。key 由规则和两边的事实算出，同一处不会记两遍。
+-- 对账算出来的可能冲突，同一处不会记两遍。key 由规则和头一次出来时两边的事实算出，以后一直用它：参照的那一头
+-- 换了、又添了新位置，还是这一条，只把 sides 换成现在的。两台电脑合并时留这边的，下次对账再换。
 CREATE TABLE conflicts (
     key TEXT PRIMARY KEY,
     -- 哪一条对账规则。
     rule TEXT NOT NULL,
-    -- 两边各是什么说法、在哪里（JSON）。
+    -- 两边现在各是什么说法、在哪里（JSON）。对账拿它比出变了没有，变了的要重看，所以和重看的结论在同一个事务里
+    -- 换：先换了，断在中间，就没有谁知道还没重看。
     sides TEXT NOT NULL,
+    -- 头一次出来的时刻。
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 
 CREATE TRIGGER conflicts_keep BEFORE UPDATE ON conflicts
-BEGIN SELECT RAISE(ABORT, 'conflicts do not change'); END;
+WHEN (OLD.key, OLD.rule, OLD.at, OLD.format) IS NOT (NEW.key, NEW.rule, NEW.at, NEW.format)
+BEGIN SELECT RAISE(ABORT, 'only the sides of a conflict change'); END;
 CREATE TRIGGER conflicts_stay BEFORE DELETE ON conflicts
 BEGIN SELECT RAISE(ABORT, 'conflicts stay'); END;
 
