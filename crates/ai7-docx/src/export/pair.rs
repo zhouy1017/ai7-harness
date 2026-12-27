@@ -4,13 +4,21 @@
 //! 的字：自己那一段的，并进来的别的段的，哪一种来历对上的字最多。并过来、挪过来、拆开都要扣分。每样东西
 //! 只有一个，几段都像的要凑在一起看，加起来分最高的才是。换一种认法也差不多的不猜，不导出，说是哪一段。
 //!
-//! 看的是稿子现在的样子，不是编辑做过哪几步，所以有认不出的，段再长也一样：公式单独成段，旁边没有字
-//! 可认，两种改法会留下一模一样的稿子，这时当作改得少的那一种。比如“甲[公式一]”后面单独一段“[公式二]”，
-//! 把公式一拆出去删掉、公式二并进来，和只删掉公式二留下的一样，当作后一种。只有几个字的段接连改了几步，
-//! 也会这样。
+//! 扣几分照编辑要动几次手算，不照动了几个字。剪一截字贴到这一段的别处，不管多长只算一回：锚点不跟着
+//! 字走，字换了地方，锚点的先后没有变。从一段选到后面一段一起删掉也只算一回：前后两段里的都留下，中间
+//! 整段的才没了。图和注号是一类，公式和文本框是一类，在它们前面打字只有前一类会挪，所以两类分开认，都
+//! 认出来以后互相照着再认一遍，对不上的算分不清。
+//!
+//! 看的是稿子现在的样子，不是编辑做过哪几步，所以有认不出的，段再长也一样：
+//!
+//! - 选中跨段的一截删掉，留下的那一个旁边一个字也不剩，中间又有单独成段的一个：和“删掉有字的那一段，
+//!   把单独成段的并过来”留下的一模一样，说哪一个都是猜，拦下。
+//! - 公式单独成段，旁边没有字可认，当作改得少的那一种。比如“甲[公式一]”后面单独一段“[公式二]”，把
+//!   公式一拆出去删掉、公式二并进来，和只删掉公式二留下的一样，当作后一种。只有几个字的段接连改了几步，
+//!   也会这样。
 
 use std::{
-    cell::RefCell,
+    cell::{LazyCell, RefCell},
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, hash_map::Entry},
     rc::Rc,
@@ -99,6 +107,8 @@ enum Sign {
     Alike(u32),
     /// 说不出是哪一个的，这一回当作就是它。
     This(u32),
+    /// 说得出是哪一个，可是另一类的：在前在后说明不了多少。
+    Beside(u32),
     /// 原件里有一个字，可这样来的不会带着它。
     Never,
 }
@@ -111,6 +121,12 @@ struct Thing {
     id: Option<u32>,
     /// 说不出是哪一个的，当它是这一个，要扣几分。
     dear: i32,
+    /// 一截从它这里起、到它这里止，要扣几分：前面的、后面的没有跟来。
+    cut: (i32, i32),
+    /// 一截里跳过它，要扣几分。
+    skip: i32,
+    /// 它前面本来一个字也没有，现在有了，要扣几分。
+    lead: i32,
 }
 
 /// 来处和自己这一段的先后。
@@ -132,15 +148,22 @@ struct Source {
     role: Role,
     /// 别的段要并进来才算，先扣几分。
     price: i32,
-    /// 不从头起、不到尾就停的，剩下的不知道哪里去了，两头各扣这么多。自己这一段的，只看和别的段接着的
-    /// 那一头剩没剩下字：那是另外删掉的。
-    torn: (i32, i32),
     /// 挨着的，几段一起并进来的话，先后和原件里一样。
     near: bool,
+    /// 选中跨段的一截删掉，后一段打头的字没了，夹在里面的锚点还在：这样来的另排一份，不算那些字。
+    bare: bool,
+    /// 另一份从第几样起，两份一样长。
+    twin: Option<usize>,
 }
 
 /// 从别的段并来一截，扣这么多：对上的字要比自己那一段多出这么些，才算是并来的。
 const NEAR: i32 = 2;
+/// 一段里剪一截字贴到这一段的别处，不管多长都扣这么多。锚点不跟着字走，所以这比什么都便宜。
+const CUT: i32 = 2;
+/// 锚点删不掉，只会跟着整段没了。它那一段的字还在，它却不见了的：要先拆出去再删，扣这么多。
+const GONE: i32 = 2;
+/// 要多改一步才会是这样。
+const MORE: i32 = 2;
 /// 中间还隔着没动的段，或者它的批注不在这里：更不像。
 const FAR: i32 = 4;
 /// 先后倒过来了。
@@ -165,7 +188,7 @@ const MOST: usize = 1 << 27;
 
 fn worth(sign: Sign, own: bool) -> i32 {
     match sign {
-        Sign::Letter(_) => 1,
+        Sign::Letter(_) | Sign::Beside(_) => 1,
         Sign::Known(_) => 4,
         Sign::Alike(_) | Sign::This(_) => i32::from(own),
         Sign::Never => 0,
@@ -210,16 +233,14 @@ impl Way {
     };
 
     fn or(self, other: Self) -> Self {
-        let rank = |one: Self| (one.part, Reverse(one.used));
-        let best = if rank(other) > rank(self) {
-            other
-        } else {
-            self
-        };
-        Self {
-            whole: self.whole.max(other.whole),
-            ..best
+        let mut best = self;
+        if other.part > self.part || other.part == self.part && other.used < self.used {
+            (best.part, best.used) = (other.part, other.used);
         }
+        if other.whole > self.whole {
+            best.whole = other.whole;
+        }
+        best
     }
 
     fn less(self, cost: i32) -> Self {
@@ -241,12 +262,45 @@ impl Way {
     }
 }
 
+/// 剪下来贴在别处的一截字：对到这里几分，从现稿的第几样起。
+#[derive(Clone, Copy)]
+struct Moved {
+    way: Way,
+    from: usize,
+}
+
+impl Moved {
+    const NO: Self = Self {
+        way: Way::NO,
+        from: 0,
+    };
+
+    /// 现稿的第 `here` 样也是这一截里的。来处里连着的字最早从 `first` 起，再前面的连不上，不算了。
+    /// 也可以从这里另起一截，`before` 是到它前面为止的几分。
+    fn grow(self, before: Way, here: usize, first: usize) -> Self {
+        if first > here {
+            return Self::NO;
+        }
+        let from = self.from.max(first);
+        let on = self.way.less((from - self.from) as i32 - 1);
+        let new = before.less(CUT - 1);
+        // 一样多的取短的，后面连不上得晚。
+        match new.whole.max(new.part) >= on.whole.max(on.part) {
+            true => Self {
+                way: new,
+                from: here,
+            },
+            false => Self { way: on, from },
+        }
+    }
+}
+
 /// 从头往后对：现稿里每个说不出是哪一个的锚点，是 `old` 里的第几样时，连同前面的最多对上几分。
 /// `turned` 是两边都倒过来，从尾往前对。
 ///
 /// 现稿的一段由几截拼成，每截出自一个来处，挨着的排在前面、照原件的先后。自己那一段的字随便怎么改，
-/// 先后没乱的都算；别的段的要连着才多得分：不相干的两句话里总有几个一样的字。说不出是哪一个的，
-/// 每个都要有着落。
+/// 先后没乱的都算；别的段的要连着才多得分：不相干的两句话里总有几个一样的字。先后乱了的，是剪下来
+/// 贴到了别处，一截扣一回。说不出是哪一个的，每个都要有着落。
 ///
 /// `not` 说现稿的第几样不许是哪一个。
 fn forward(
@@ -256,32 +310,38 @@ fn forward(
     turned: bool,
     not: &impl Fn(usize, u32) -> bool,
 ) -> Vec<Vec<Way>> {
-    // 从第几样接上、到第几样停，各要扣几分。
-    let (mut into, mut out_of) = (vec![0; old.len()], vec![0; old.len()]);
+    let mut out = Vec::new();
+    // 最后对上的是第几样：刚刚对上的；对上以后又另外加了字的，扣一分；加的字是从那一段剪来的。
+    // 每个来处末尾多一格，是它的还一样都没有对上。
+    let count = old.len() + sources.len();
+    let mut run = vec![Way::NO; count];
+    run[old.len()..].fill(Way::START);
+    let mut past = vec![Way::NO; count];
+    let mut moved = vec![Moved::NO; count];
+    // 后两种里好的，三种里最好的。
+    let mut late = past.clone();
+    let mut so_far = run.clone();
+    let mut fresh = past.clone();
+    // 连着的字里，每一样前面的那一个；连到这里有几个字和现稿一样。
+    let mut before_it = vec![None; old.len()];
     for one in sources {
-        let counts = |at: usize| one.role != Role::Own || matches!(old[at].sign, Sign::Letter(_));
-        let all = one.from..one.to;
-        for at in all.clone().skip_while(|&at| !counts(at)).skip(1) {
-            into[at] = one.torn.0;
-        }
-        for at in all.rev().skip_while(|&at| !counts(at)).skip(1) {
-            out_of[at] = one.torn.1;
+        let mut last = None;
+        for at in one.from..one.to {
+            before_it[at] = last;
+            match old[at].sign {
+                Sign::Letter(_) => last = Some(at),
+                Sign::Never => last = None,
+                _ => {}
+            }
         }
     }
-    let mut out = Vec::new();
-    // 最后对上的是第几样：刚刚对上的，和更早对上的。隔着没有着落的字，算另外加的，扣一分。
-    let mut run = vec![Way::NO; old.len()];
-    let mut past = run.clone();
-    let mut fresh = run.clone();
-    // 还一截都没有。
-    let mut start = Way::START;
+    let mut shared = vec![0; old.len()];
+    let mut longer = shared.clone();
     for (here, &sign) in now.iter().enumerate() {
         // 每个来处的一截收了尾。
         let ends = sources.iter().map(|one| {
             let all = one.from..one.to;
-            all.fold(Way::NO, |end, at| {
-                end.or(run[at].or(past[at]).less(out_of[at]))
-            })
+            all.fold(Way::NO, |end, at| end.or(so_far[at].less(old[at].cut.1)))
         });
         let ends: Vec<Way> = ends.collect();
         // 并在前面的、并在后面的，各分远处的和挨着的：排在这一个前面的，后面的。
@@ -303,6 +363,8 @@ fn forward(
         for (nth, one) in sources.iter().enumerate() {
             let (side, near) = class(one);
             let mine = one.role == Role::Own;
+            let start = old.len() + nth;
+            let (start, typed) = (run[start], late[start]);
             // 从哪里接过来。前面的后面只能是自己，后面的再接上自己要拆开；倒着对就反过来。
             let enter = if mine {
                 let [ahead, behind] = all.map(|[far, near]| far.or(near));
@@ -319,46 +381,79 @@ fn forward(
                 let enter = far.or(late).or(first).or(close).or(twice);
                 before[side][near] = before[side][near].or(ends[nth]);
                 match (one.role, turned) {
-                    (Role::Ahead, false) => enter.or(start),
-                    (Role::Ahead, true) => enter.or(own),
-                    (_, false) => enter.or(start).or(own),
-                    (_, true) => enter.or(start).or(own.less(APART)),
+                    (Role::Ahead, false) => enter,
+                    (_, false) | (Role::Ahead, true) => enter.or(own),
+                    (_, true) => enter.or(own.less(APART)),
                 }
             };
-            let enter = enter.less(one.price);
+            // 倒着对，并在前面的后头总是自己。
+            let first = !(turned && one.role == Role::Ahead);
             let mut gap = Way::NO;
+            // 从只剩锚点的打头接到留着的字，或者倒着接回去，中间的字是一起删掉的。
+            let twin = one.twin.filter(|_| one.bare == turned);
             for at in one.from..one.to {
                 fresh[at] = Way::NO;
                 let barred = alike(sign) && old[at].id.is_some_and(|id| not(here, id));
                 if let Some(cost) = fits(sign, &old[at]).filter(|_| !barred) {
                     // 用过的字先剔掉，再比哪一种办法好。
                     let take = |way: Way| if mine { way.own(at) } else { way };
-                    let mut best = take(enter.less(into[at])).or(take(gap));
-                    if mine {
-                        best = best.or(take(start));
-                    }
+                    let start = start.or(typed.less(old[at].lead));
+                    let enter = if first { enter.or(start) } else { enter };
+                    let enter = enter.less(one.price + old[at].cut.0);
+                    let mut best = take(enter).or(take(gap));
                     if at > one.from {
                         best = best.or(take(run[at - 1]));
                     }
                     fresh[at] = best.less(cost - worth(sign, mine));
                 }
-                gap = gap.or(run[at].less(1)).or(past[at]);
+                let skip = i32::from(!one.bare);
+                gap = gap.less(old[at].skip);
+                gap = gap.or(run[at].less(skip)).or(late[at]);
+                if let Some(twin) = twin {
+                    gap = gap.or(so_far[twin + at - one.from]);
+                }
             }
         }
         if alike(sign) {
-            out.push(fresh.clone());
+            out.push(fresh[..old.len()].to_vec());
             past.fill(Way::NO);
-            start = Way::NO;
+            moved.fill(Moved::NO);
+            late.fill(Way::NO);
+            shared.fill(0);
         } else {
-            for (past, run) in past.iter_mut().zip(&run) {
-                *past = past.or(run.less(1));
+            let most = sources.iter().map(|one| {
+                let all = (one.from..one.to).map(|at| {
+                    let same = matches!(sign, Sign::Letter(_)) && old[at].sign == sign;
+                    longer[at] = match same {
+                        true => 1 + before_it[at].map_or(0, |last| shared[last]),
+                        false => 0,
+                    };
+                    longer[at]
+                });
+                all.max().unwrap_or(0)
+            });
+            let most: Vec<usize> = most.collect();
+            // 自己这一段的字，并进来的一截旁边也贴得到。
+            let mine = sources.iter().position(|one| one.role == Role::Own);
+            let mine = mine.map_or(0, |nth| most[nth]);
+            for (nth, one) in sources.iter().enumerate() {
+                let most = match one.role {
+                    Role::Own => most.iter().copied().max().unwrap_or(0),
+                    _ => mine.max(most[nth]),
+                };
+                for at in (one.from..one.to).chain([old.len() + nth]) {
+                    past[at] = past[at].or(run[at].or(moved[at].way).less(1));
+                    moved[at] = moved[at].grow(so_far[at], here, here + 1 - most);
+                    late[at] = past[at].or(moved[at].way);
+                }
             }
-            start = Way {
-                whole: start.whole.min(-1),
-                ..start
-            };
+            std::mem::swap(&mut shared, &mut longer);
         }
         std::mem::swap(&mut run, &mut fresh);
+        run[old.len()..].fill(Way::NO);
+        for (all, (run, late)) in so_far.iter_mut().zip(run.iter().zip(&late)) {
+            *all = run.or(*late);
+        }
     }
     out
 }
@@ -371,18 +466,22 @@ fn scores(
     sources: &[Source],
     not: impl Fn(usize, u32) -> bool,
 ) -> Vec<Vec<(i32, i32)>> {
-    fn turn<T: Copy>(all: &[T]) -> Vec<T> {
-        all.iter().rev().copied().collect()
-    }
     let back = sources.iter().rev().map(|one| Source {
         from: old.len() - one.to,
         to: old.len() - one.from,
-        torn: (one.torn.1, one.torn.0),
+        twin: one.twin.map(|from| old.len() - from - (one.to - one.from)),
         ..*one
     });
     let turned = |here: usize, id: u32| not(now.len() - 1 - here, id);
     let back: Vec<Source> = back.collect();
-    let back = forward(&turn(now), &turn(old), &back, true, &turned);
+    let now_back: Vec<Sign> = now.iter().rev().copied().collect();
+    let old_back = old.iter().rev().map(|one| Thing {
+        cut: (one.cut.1, one.cut.0),
+        lead: 0,
+        ..*one
+    });
+    let old_back: Vec<Thing> = old_back.collect();
+    let back = forward(&now_back, &old_back, &back, true, &turned);
     let all = forward(now, old, sources, false, &not);
     let pending = now.iter().filter(|&&sign| alike(sign));
     let both = all
@@ -422,6 +521,8 @@ fn scores(
 
 /// 认不出的锚点在现稿第几段，怎么回事。
 pub(super) type Unknown = (usize, &'static str);
+/// 认出来的，和头一处认不出的。
+type Settled = (Vec<(usize, usize, u32)>, Option<Unknown>);
 const MISSING: &str = "原件里没有这一个，或者已经用过了";
 const UNCLEAR: &str = "原件里有几个长得一样的，分不清是哪一个";
 
@@ -498,8 +599,9 @@ impl<'a> Joint<'a> {
         }
     }
 
-    /// 每一处是哪一个：现稿第几段、第几个锚点、是谁。换一种认法也差不多的，就是分不清。
-    fn settled(&self) -> Result<Vec<(usize, usize, u32)>, Unknown> {
+    /// 分得清的各是哪一个：现稿第几段、第几个锚点、是谁。换一种认法也差不多的，就是分不清：
+    /// 头一个分不清的在哪一段。
+    fn settled(&self) -> Result<Settled, Unknown> {
         let look = |id: u32| self.all.olds.looks[id as usize];
         let laid = |id: u32| self.all.olds.known.laid[id as usize];
         // 单看各段，至多几分。
@@ -512,7 +614,7 @@ impl<'a> Joint<'a> {
             each.push(most);
         }
         if self.looks.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let most: i32 = each.iter().sum();
         let best = match self.best(BTreeMap::new(), false, NONE) {
@@ -534,18 +636,21 @@ impl<'a> Joint<'a> {
             each[this] - others.map(|one| one.most).max().unwrap_or(NONE)
         };
         let lost: Vec<i32> = (0..self.looks.len()).map(lost).collect();
-        let mut out = Vec::new();
+        let (mut out, mut unclear) = (Vec::new(), None);
         for (this, one) in self.looks.iter().enumerate() {
             let rows = self.rows(this, &Bars::new(), &[]);
             // 要认别的段认了的，那一段得让出来，或者图抄了一份，至多这么多。都不要，就只看剩下的。
             let others = lost.iter().enumerate().filter(|two| two.0 != this);
             let taken = most - others.map(|two| *two.1).fold(COPY, i32::min);
-            let picks = best.picks.iter().enumerate().filter(|two| two.0 != this);
-            let picks = picks.flat_map(|two| two.1).copied();
-            let theirs = picks.filter(|&id| self.all.free(id) && !best.picks[this].contains(&id));
-            let left = self.rows(this, &theirs.map(|id| (None, id)).collect(), &[]);
-            let picks = self.all.pending(one.at).zip(&best.picks[this]);
-            for (nth, (spot, &id)) in picks.enumerate() {
+            let left = LazyCell::new(|| {
+                let picks = best.picks.iter().enumerate().filter(|two| two.0 != this);
+                let picks = picks.flat_map(|two| two.1).copied();
+                let theirs =
+                    picks.filter(|&id| self.all.free(id) && !best.picks[this].contains(&id));
+                self.rows(this, &theirs.map(|id| (None, id)).collect(), &[])
+            });
+            let picks = one.spots.iter().zip(&best.picks[this]);
+            for (nth, (&spot, &id)) in picks.enumerate() {
                 // 这一处不是 `same` 里的，几段加起来还有没有这么多。
                 let other = |least: i32, same: &dyn Fn(u32) -> bool| {
                     let few = |rows: &Rows| {
@@ -568,12 +673,13 @@ impl<'a> Joint<'a> {
                         same(one) || laid(one) == laid(id)
                     })
                 {
-                    return Err((one.at, UNCLEAR));
+                    unclear = unclear.or(Some((one.at, UNCLEAR)));
+                    break;
                 }
                 out.push((one.at, spot, id));
             }
         }
-        Ok(out)
+        Ok((out, unclear))
     }
 
     /// 各段先各认各的，一样多的让着前面的段。
@@ -653,7 +759,7 @@ impl<'a> Joint<'a> {
             }
         };
         let mut owner: HashMap<u32, Spot> = HashMap::new();
-        let mut fits: Vec<(Spot, u32)> = Vec::new();
+        let mut fits: Vec<(Spot, u32, bool)> = Vec::new();
         for (this, picks) in one.picks.iter().enumerate() {
             for (nth, &id) in picks.iter().enumerate() {
                 let spot = (this, nth);
@@ -666,15 +772,16 @@ impl<'a> Joint<'a> {
                         add(Clash::Same(*one.get(), spot), [*one.get(), spot], copied);
                     }
                 }
-                if self.all.fits(self.looks[this].at, id) {
-                    fits.push((spot, id));
-                }
+                fits.push((spot, id, self.all.fits(self.looks[this].at, id)));
             }
         }
-        for (nth, &(one, id)) in fits.iter().enumerate() {
-            for &(two, other) in &fits[nth + 1..] {
-                if one.0 != two.0 && id > other {
-                    add(Clash::Turned(one.0, two.0), [one, two], Some(BACK));
+        let laid = |id: u32| self.all.olds.known.laid[id as usize];
+        for (nth, &(one, id, still)) in fits.iter().enumerate() {
+            for &(two, other, also) in &fits[nth + 1..] {
+                let [here, there] = [one, two].map(|spot| self.looks[spot.0].at);
+                let split = laid(id) == laid(other);
+                if here != there && id > other && (still && also || split) {
+                    add(Clash::Turned(here, there), [one, two], Some(BACK));
                 }
             }
         }
@@ -803,20 +910,8 @@ pub(super) fn anchors(olds: &Olds<'_>, now: &[Now<'_>]) -> Result<Vec<Vec<u32>>,
             }
         }
     }
-    all.alone();
-    let mut looks = Vec::new();
-    for at in 0..now.len() {
-        if all.pending(at).next().is_some() {
-            looks.push(Look {
-                at,
-                field: all.field(at).ok_or((at, UNCLEAR))?,
-            });
-        }
-    }
-    let picks = Joint::new(&all, looks).settled()?;
-    for (at, nth, id) in picks {
-        all.settle(at, nth, id);
-    }
+    let kept = all.alone();
+    all.matched(&kept)?;
     let found = all.found.into_iter();
     Ok(found
         .map(|one| one.into_iter().flatten().collect())
@@ -834,10 +929,18 @@ struct Like {
     most: i32,
 }
 
-/// 现稿里还有锚点没认出来的一段。
+/// 现稿里还有锚点没认出来的一段。图和注号是一回事，公式和框是另一回事，见 [`seen`]。
 struct Look {
     at: usize,
+    /// 还没认出来的各是这一段的第几个锚点。
+    spots: Vec<usize>,
     field: Field,
+}
+
+/// 编辑看得见的：图和注号。在一处停着几样的，光标在它们前面打字，看得见的挪到字后面，看不见的（公式、
+/// 文本框）不动。所以这两类谁在前谁在后说明不了什么，各认各的；同一类的，改字乱不了先后。
+fn seen(key: &str) -> bool {
+    !key.starts_with("o:")
 }
 
 /// 现稿的一段和它可能的来处，各排成一串。
@@ -852,11 +955,6 @@ struct Field {
 impl<'a> Finding<'a> {
     fn key(&self, id: u32) -> &'a str {
         &self.olds.known.keys[id as usize]
-    }
-
-    /// 叫这个名字、说不出是哪一个的。
-    fn group(&self, key: &str) -> Sign {
-        Sign::Alike(self.named[key][0])
     }
 
     /// 还没有认给哪一处。
@@ -944,41 +1042,124 @@ impl<'a> Finding<'a> {
             .collect()
     }
 
-    /// 还没认出来的，每一种各在哪几处。
-    fn wanted(&self, at: usize) -> BTreeMap<&'a str, Vec<usize>> {
+    /// 这一类里还没认出来的，每一种各在哪几处。
+    fn wanted(&self, at: usize, class: bool) -> BTreeMap<&'a str, Vec<usize>> {
         let mut out: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for nth in self.pending(at) {
-            out.entry(&self.now[at].anchors[nth].1)
-                .or_default()
-                .push(nth);
+            let key = &*self.now[at].anchors[nth].1;
+            if seen(key) == class {
+                out.entry(key).or_default().push(nth);
+            }
         }
         out
     }
 
-    /// 每一种都只有一个，哪一段又都没有少，别处的也就没有来：都是自己的。
-    fn alone(&mut self) {
+    /// 这一段的每一种都和原来一样多，哪一段又都没有少，别处的也就没有来：都是自己的。只有一个的就是它；
+    /// 有几个的，返回是哪一段的哪一类，谁在前还要看字。
+    fn alone(&mut self) -> HashSet<(usize, bool)> {
         let loose = self.loose();
+        let mut out = HashSet::new();
         for at in 0..self.now.len() {
-            let own = |(key, all): (&str, Vec<usize>)| match self.own(at, key)[..] {
-                [id] if all.len() == 1 && !loose.contains(&(key, self.now[at].part)) => {
-                    Some((all[0], id))
+            for class in [false, true] {
+                let wanted = self.wanted(at, class);
+                let mine = wanted.iter().all(|(key, all)| {
+                    self.own(at, key).len() == all.len()
+                        && !loose.contains(&(*key, self.now[at].part))
+                });
+                if !mine {
+                    continue;
                 }
-                _ => None,
-            };
-            let all: Option<Vec<_>> = self.wanted(at).into_iter().map(own).collect();
-            for (nth, id) in all.into_iter().flatten() {
+                for (key, all) in wanted {
+                    match (&self.own(at, key)[..], &all[..]) {
+                        (&[id], &[nth]) => self.settle(at, nth, id),
+                        _ => _ = out.insert((at, class)),
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 剩下的看着字认。先认出来的那一类没有看过另一类：都认出来以后照着另一类再认一遍，还是它才算数。
+    fn matched(&mut self, kept: &HashSet<(usize, bool)>) -> Result<(), Unknown> {
+        let open = |at: usize| {
+            [false, true].map(|class| {
+                let all = self.wanted(at, class).into_values().flatten();
+                all.map(|nth| (at, nth)).collect::<Vec<Spot>>()
+            })
+        };
+        let both = (0..self.now.len()).map(open);
+        let both = both.filter(|[one, two]| !one.is_empty() && !two.is_empty());
+        let both: Vec<[Vec<Spot>; 2]> = both.collect();
+        self.rounds(kept)?;
+        for class in 0..2 {
+            let spots: Vec<Spot> = both.iter().flat_map(|two| &two[class]).copied().collect();
+            let ids = spots.iter().map(|&(at, nth)| self.found[at][nth].take());
+            let ids: Vec<Option<u32>> = ids.collect();
+            if ids.is_empty() {
+                break;
+            }
+            self.taken = self.found.iter().flatten().flatten().copied().collect();
+            self.rounds(kept)?;
+            for (&(at, nth), id) in spots.iter().zip(ids) {
+                if self.found[at][nth] != id {
+                    return Err((at, UNCLEAR));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 一轮一轮地认，直到都认出来：分不清的，等同一段里另一类的认出来了，照着它再看一遍。
+    fn rounds(&mut self, kept: &HashSet<(usize, bool)>) -> Result<(), Unknown> {
+        loop {
+            let mut looks = Vec::new();
+            for at in 0..self.now.len() {
+                for class in [false, true] {
+                    let spots = self.wanted(at, class).into_values().flatten();
+                    let mut spots: Vec<usize> = spots.collect();
+                    spots.sort_unstable();
+                    if !spots.is_empty() {
+                        let field = self.field(at, class, kept.contains(&(at, class)));
+                        let field = field.ok_or((at, UNCLEAR))?;
+                        looks.push(Look { at, spots, field });
+                    }
+                }
+            }
+            let (picks, unclear) = Joint::new(self, looks).settled()?;
+            let stuck = picks.is_empty();
+            for (at, nth, id) in picks {
                 self.settle(at, nth, id);
+            }
+            match unclear {
+                None => return Ok(()),
+                Some(unclear) if stuck => return Err(unclear),
+                Some(_) => {}
             }
         }
     }
 
-    /// 现稿的这一段可能是哪几段来的，排成两串来比。太长的不比。
-    fn field(&self, at: usize) -> Option<Field> {
-        let wanted = self.wanted(at);
+    /// 现稿的这一段可能是哪几段来的，排成两串来比，认的是哪一类。`kept` 是都是自己这一段的。
+    /// 太长的不比。
+    fn field(&self, at: usize, class: bool, kept: bool) -> Option<Field> {
+        let wanted = self.wanted(at, class);
         let one = &self.now[at];
-        let now = one.anchors.iter().zip(&self.found[at]);
-        let now = now.map(|(two, found)| (two.0, found.map_or(self.group(&two.1), Sign::Known)));
-        let now = signs(one.text, now);
+        let all = || one.anchors.iter().zip(&self.found[at]);
+        let mine = |two: &(u32, String)| seen(&two.1) == class;
+        let open = all().filter(|(two, found)| mine(two) && found.is_none());
+        let open: HashSet<u32> = open.map(|(two, _)| two.0).collect();
+        let now = all().filter_map(|(two, found)| {
+            let sign = match (seen(&two.1) == class, found) {
+                (true, &Some(id)) => Sign::Known(id),
+                (true, None) => Sign::Alike(self.named[&*two.1][0]),
+                // 停在一处的，谁先谁后说明不了什么。
+                (false, &Some(id)) if !open.contains(&two.0) => Sign::Beside(id),
+                // 另一类里还没认出来的先不看。
+                (false, _) => return None,
+            };
+            Some((two.0, seen(&two.1), sign))
+        });
+        let now = signs(one.text, now.collect(), Sign::Letter);
         let open = (0..now.len()).filter(|&at| alike(now[at])).collect();
         // 新的一段多半是从挨着的拆出来的。
         let [before, after] = match one.base {
@@ -1015,7 +1196,7 @@ impl<'a> Finding<'a> {
         let beside: BTreeSet<usize> = near
             .keys()
             .copied()
-            .filter(|&laid| has(laid) || words(laid))
+            .filter(|&laid| !kept && (has(laid) || words(laid)))
             .chain(one.base)
             .collect();
         // 远处的，要么批注在这里，要么有几个字是这里有、挨着的几段都没有的，才可能是它。
@@ -1031,7 +1212,7 @@ impl<'a> Finding<'a> {
         }
         let mut away: Vec<_> = count
             .into_iter()
-            .filter(|two| has(two.0) || words(two.0))
+            .filter(|two| !kept && (has(two.0) || words(two.0)))
             .collect();
         away.sort_by_key(|one| Reverse(one.1));
         let mut away: BTreeSet<usize> = away.into_iter().map(|one| one.0).take(MANY).collect();
@@ -1042,14 +1223,29 @@ impl<'a> Finding<'a> {
             let all = all.map(|&id| self.olds.known.laid[id as usize]);
             away.extend(all.filter(|&laid| has(laid) && !beside.contains(&laid)));
         }
+        // 它的批注，或者认得出的别的锚点已经在这里了。
+        let here_too = |laid: usize| {
+            let mut all = self.olds.known.of(laid);
+            one.brought.contains(&laid) || all.any(|id| self.found[at].contains(&Some(id)))
+        };
+        // 有一段还在的，本来在自己这一头，现在到了另一头。挪的要是自己，别的段也就一起越过去了。
+        let crossed = |role: Role| {
+            let ahead = role == Role::Ahead;
+            let all = self.still.iter().enumerate();
+            let mut all = all.filter_map(|(laid, now)| Some((laid, (*now)?)));
+            one.base.is_some_and(|base| {
+                all.any(|(laid, now)| now != at && (laid < base) != ahead && (now < at) == ahead)
+            })
+        };
         // 排成自己前面的、自己、自己后面的。没有字的一截两边都可能。
-        let mut ways: Vec<(Role, usize, i32, bool)> = Vec::new();
+        let mut ways: Vec<(Role, usize, i32, bool, bool)> = Vec::new();
         for role in [Role::Ahead, Role::Own, Role::Behind] {
             if role == Role::Own {
-                ways.extend(one.base.map(|base| (role, base, 0, false)));
+                ways.extend(one.base.map(|base| (role, base, 0, false, false)));
                 continue;
             }
             let from = ways.len();
+            let crossed = crossed(role);
             for &laid in beside.iter().chain(&away) {
                 let ahead = one
                     .base
@@ -1061,20 +1257,29 @@ impl<'a> Finding<'a> {
                 // 原来在自己后面的，现在在前面：挪过了，和别的几段的先后也就说不准了。
                 let side = near.get(&laid);
                 let turned = side.is_some_and(|side| side.is_some_and(|side| side != role));
+                let back = if turned && !crossed { BACK } else { 0 };
                 let price = match (one.base, side) {
                     // 自己的一截，拆下来挪到了另一头。
                     (Some(base), _) if base == laid => FAR + NEAR,
-                    _ if one.brought.contains(&laid) => i32::from(turned) * BACK,
+                    _ if here_too(laid) => back,
                     (_, None) => FAR,
                     _ if elsewhere(laid) => FAR,
                     _ if [before, after].contains(&Some(laid)) => 0,
-                    _ if turned => NEAR + BACK,
-                    _ => NEAR,
+                    _ => NEAR + back,
                 };
-                // 自己原来没有字的，得先加上字，别的才并得到前面来。
-                let typed = role == Role::Ahead && !one.base.is_some_and(worded);
-                let price = price + i32::from(typed);
-                ways.push((role, laid, price, side.is_some() && !turned));
+                // 自己原来没有字的，得先加上字，别的才并得到前面来；现在没有字的，是并来以后又删的。
+                let words = !blank(one.text) && one.base.is_some_and(worded);
+                let price = match role == Role::Ahead && !words {
+                    true => price + MORE,
+                    false => price,
+                };
+                let close = side.is_some() && !turned;
+                ways.push((role, laid, price, close, false));
+                // 选中跨段的一截删掉，后一段可以一个字也不剩：和本来就没有字的一段一样，不另外扣分。
+                let gone = self.still[laid].is_none();
+                if role == Role::Behind && gone && side.is_some() && worded(laid) && has(laid) {
+                    ways.push((role, laid, price, close, true));
+                }
             }
             // 原来就挨着的先并，贴着自己；挪过来以后才挨着的在外面。从前一段拆出来的一截打头，
             // 从后一段拆出来的收尾。
@@ -1090,58 +1295,90 @@ impl<'a> Finding<'a> {
             });
         }
         let (mut old, mut sources) = (Vec::new(), Vec::new());
-        for (role, laid, price, near) in ways {
-            let mut anchors = self.olds.known.of(laid);
-            let mine = anchors.clone().map(|id| {
-                let sign = match wanted.contains_key(self.key(id)) && self.usable(id) {
-                    true => self.group(self.key(id)),
-                    false => Sign::Known(id),
+        for (role, laid, price, near, bare) in ways {
+            let own = one.base == Some(laid);
+            let thing = |sign, id, dear| Thing {
+                sign,
+                id,
+                dear,
+                cut: (0, 0),
+                skip: 0,
+                lead: 0,
+            };
+            let anchors = self.olds.known.of(laid).map(|id| {
+                let key = self.key(id);
+                let here = (self.olds.known.at[id as usize], seen(key));
+                let all = match (seen(key) == class, self.usable(id)) {
+                    (true, true) if wanted.contains_key(key) => {
+                        let dear = match self.free(id) {
+                            true if !own && self.full(laid, key) => STAYS,
+                            true => 0,
+                            false => COPY,
+                        };
+                        let mut all = self.olds.known.of(laid);
+                        let gone = self.still[laid].is_none() && all.all(|id| self.free(id));
+                        let sign = Sign::Alike(self.named[key][0]);
+                        thing(sign, Some(id), dear + i32::from(gone) * GONE)
+                    }
+                    (true, _) => thing(Sign::Known(id), Some(id), 0),
+                    _ => thing(Sign::Beside(id), None, 0),
                 };
-                (self.olds.known.at[id as usize], sign)
+                (here.0, here.1, all)
             });
-            let mut text = signs(self.olds.texts[laid].1, mine);
+            let letter = |letter| thing(Sign::Letter(letter), None, 0);
+            let mut text = signs(self.olds.texts[laid].1, anchors.collect(), letter);
             // 远处的，连着三个字都没有和这里一样的，字对上了也是碰巧。本来就没几个字的还是比。
             let far = !alike.contains(&laid) && text.len() > SHORT;
-            let turned = role == Role::Behind && one.base == Some(laid);
             // 并在前面的是没有字的一截，带着的字只会是空格。
             let ahead = role == Role::Ahead;
-            if ahead || turned || far {
-                for sign in &mut text {
-                    if let Sign::Letter(letter) = sign
+            if ahead || bare || far {
+                for one in &mut text {
+                    if let Sign::Letter(letter) = one.sign
                         && (!ahead || far || !letter.is_whitespace())
                     {
-                        *sign = Sign::Never;
+                        one.sign = Sign::Never;
                     }
                 }
-                text.dedup_by(|one, two| (*one, *two) == (Sign::Never, Sign::Never));
+            }
+            // 公式和框停在段首的，在那里打字、贴字都在它后面。
+            let blank =
+                |one: &&mut Thing| ahead || !matches!(one.sign, Sign::Letter(_) | Sign::Never);
+            for one in text.iter_mut().take_while(blank).filter(|_| !class) {
+                one.lead = MORE;
+            }
+            let edges = match self.still[laid] {
+                _ if role == Role::Own => [(0, 0); 2],
+                // 那一段还在，剩下的就在那里。紧跟着它的，是它的后半截；紧挨在它前面的，是前半截。
+                Some(_) if before == Some(laid) => [(0, 0), (1, 1)],
+                Some(_) if after == Some(laid) => [(1, 1), (0, 0)],
+                Some(_) => [(0, 0); 2],
+                // 那一段没有了。接缝那一头的字，是选中跨段的一截一起删掉的；锚点却没有这样删得掉的。
+                None => {
+                    let front = i32::from(!ahead && one.base.is_none());
+                    [(front, 1 + GONE), (i32::from(!ahead && !bare), 1 + GONE)]
+                }
+            };
+            self.cuts(at, &mut text, edges);
+            // 连着的几个对不上的字和一个一样。
+            if ahead {
+                text.dedup_by(|two, one| [one.sign, two.sign] == [Sign::Never; 2]);
             }
             let from = old.len();
-            old.extend(text.into_iter().map(|sign| {
-                let id = match sign {
-                    Sign::Letter(_) | Sign::Never => None,
-                    _ => anchors.next(),
-                };
-                let dear = id.map_or(0, |id| match self.free(id) {
-                    true if one.base != Some(laid) && self.full(laid, self.key(id)) => STAYS,
-                    true => 0,
-                    false => COPY,
-                });
-                Thing { sign, id, dear }
-            }));
+            old.extend(text);
+            // 不算字的那一份排在另一份后面。
+            let twin = bare.then(|| {
+                let one: &mut Source = sources.last_mut().unwrap();
+                one.twin = Some(from);
+                one.from
+            });
             sources.push(Source {
                 from,
                 to: old.len(),
                 role,
                 price,
-                // 那一段还在，剩下的就在那里。紧跟着它的，是它的后半截；紧挨在它前面的，是前半截。
-                torn: match self.still[laid] {
-                    _ if role == Role::Own => (1, 1),
-                    Some(_) if before == Some(laid) => (0, 1),
-                    Some(_) if after == Some(laid) => (1, 0),
-                    Some(_) => (0, 0),
-                    None => (1, 1),
-                },
                 near,
+                bare,
+                twin,
             });
         }
         (now.len().saturating_mul(old.len()) <= MOST).then_some(Field {
@@ -1150,6 +1387,39 @@ impl<'a> Finding<'a> {
             old,
             sources,
         })
+    }
+
+    /// 一截从哪里起、到哪里止，要扣几分：没有跟来的，得另外有去处。`edges` 是前面、后面有没跟来的字、
+    /// 没跟来的锚点，各扣几分。
+    fn cuts(&self, at: usize, text: &mut [Thing], [front, rear]: [(i32, i32); 2]) {
+        // 另一类的，这一段里有它，或者说不出是哪一个的比自己那一段的多，都算跟来了。
+        let here = |id: u32| {
+            let key = self.key(id);
+            let all = self
+                .pending(at)
+                .filter(|&nth| self.now[at].anchors[nth].1 == key);
+            self.found[at].contains(&Some(id)) || all.count() > self.own(at, key).len()
+        };
+        let cost = |one: &Thing, (letter, anchor): (i32, i32)| match one.sign {
+            Sign::Alike(_) => anchor,
+            Sign::Beside(id) if here(id) => 0,
+            Sign::Beside(_) => anchor,
+            _ => letter,
+        };
+        let mut most = 0;
+        for one in text.iter_mut() {
+            one.cut.0 = most;
+            most = most.max(cost(one, front));
+        }
+        most = 0;
+        for one in text.iter_mut().rev() {
+            one.cut.1 = most;
+            most = most.max(cost(one, rear));
+            one.skip = match one.sign {
+                Sign::Alike(_) | Sign::Beside(_) => cost(one, front).min(cost(one, rear)),
+                _ => 0,
+            };
+        }
     }
 
     /// 现稿的这一段前后，头一个说得出是哪一段、又合得上的。
@@ -1232,19 +1502,20 @@ impl<'a> Finding<'a> {
     }
 }
 
-/// 一段排成一串：字，和插在第几个 UTF-16 码元以前的锚点。
-fn signs(text: &str, anchors: impl Iterator<Item = (u32, Sign)>) -> Vec<Sign> {
-    let mut anchors = anchors.peekable();
+/// 一段排成一串：字，和插在第几个 UTF-16 码元以前的锚点、它编辑看不看得见。停在一处的，看不见的排在前面。
+fn signs<T>(text: &str, mut anchors: Vec<(u32, bool, T)>, letter: impl Fn(char) -> T) -> Vec<T> {
+    anchors.sort_by_key(|one| (one.0, one.1));
+    let mut anchors = anchors.into_iter().peekable();
     let mut out = Vec::new();
     let mut at = 0;
-    for letter in text.chars() {
-        while let Some((_, sign)) = anchors.next_if(|one| one.0 <= at) {
-            out.push(sign);
+    for one in text.chars() {
+        while let Some((.., anchor)) = anchors.next_if(|one| one.0 <= at) {
+            out.push(anchor);
         }
-        out.push(Sign::Letter(letter));
-        at += letter.len_utf16() as u32;
+        out.push(letter(one));
+        at += one.len_utf16() as u32;
     }
-    out.extend(anchors.map(|one| one.1));
+    out.extend(anchors.map(|one| one.2));
     out
 }
 
@@ -1439,7 +1710,10 @@ pub(super) fn widened(base: &Manuscript, mark: &Mark, nth: usize) -> Option<(Tex
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        ops::Range,
+        time::{Duration, Instant},
+    };
 
     use super::*;
 
@@ -1481,7 +1755,10 @@ mod tests {
     }
 
     /// 认的时候看得见的：字、第几个字以前有框、有哪几段的批注。
-    fn seen(one: &One) -> (String, Vec<(u32, String)>, HashSet<usize>) {
+    fn seen(
+        one: &One,
+        key: impl Fn(u32) -> &'static str,
+    ) -> (String, Vec<(u32, String)>, HashSet<usize>) {
         let (mut text, mut boxes, mut notes) = (String::new(), Vec::new(), HashSet::new());
         for sign in &one.1 {
             match sign {
@@ -1490,24 +1767,20 @@ mod tests {
                     notes.insert((*letter as u8 - b'a') as usize);
                 }
                 Ok(letter) => text.push(*letter),
-                Err(_) => boxes.push((text.chars().count() as u32, String::new())),
+                Err(id) => boxes.push((text.chars().count() as u32, key(*id).into())),
             }
         }
         (text, boxes, notes)
     }
 
-    /// 认出来各是第几个。`key` 是这些框叫什么，`looks` 是每个框的长相。
+    /// 认出来各是第几个。`key` 是第几个叫什么，`looks` 是每个框的长相。
     fn found(
         old: &[One],
         now: &[One],
-        key: &str,
+        key: impl Fn(u32) -> &'static str,
         looks: impl Fn(u32) -> u128,
     ) -> Result<Vec<u32>, Unknown> {
-        let seen = |one: &One| {
-            let (text, mut boxes, notes) = seen(one);
-            boxes.iter_mut().for_each(|one| one.1 = key.into());
-            (text, boxes, notes)
-        };
+        let seen = |one: &One| seen(one, &key);
         let old: Vec<_> = old.iter().map(seen).collect();
         let now: Vec<_> = now.iter().map(|one| (one.0, seen(one))).collect();
         let mut known = Anchors {
@@ -1548,7 +1821,7 @@ mod tests {
 
     /// 每个框都不一样，认出来各是第几个。
     fn told(old: &[One], now: &[One]) -> Result<Vec<u32>, Unknown> {
-        found(old, now, BOX, u128::from)
+        found(old, now, |_| BOX, u128::from)
     }
 
     fn truth(now: &[One]) -> Vec<u32> {
@@ -1627,6 +1900,89 @@ mod tests {
         out
     }
 
+    type Signs = Vec<Result<char, u32>>;
+    /// 第几个叫什么。
+    type Key = fn(u32) -> &'static str;
+
+    fn letters(signs: &[Result<char, u32>]) -> usize {
+        signs.iter().filter(|one| one.is_ok()).count()
+    }
+
+    /// 在第几个字前面写上这几个字。那里停着的都留在前面；光标在它们前面（`before`）的，图挪到
+    /// 这几个字后面，公式和框还是不动。
+    fn write(signs: &mut Signs, spot: usize, new: &[char], before: bool, key: Key) {
+        let from = (0..=signs.len()).find(|&at| letters(&signs[..at]) == spot);
+        let from = from.unwrap();
+        let stop = signs[from..].iter().take_while(|one| one.is_err()).count();
+        let (behind, ahead): (Signs, Signs) = signs
+            .drain(from..from + stop)
+            .partition(|one| before && one.is_err_and(|id| key(id) == IMAGE));
+        let new = new.iter().copied().map(Ok);
+        signs.splice(from..from, ahead.into_iter().chain(new).chain(behind));
+    }
+
+    /// 去掉第几个到第几个字，返回去掉的。夹在里面的公式和图还在。
+    fn cut(signs: &mut Signs, letters: Range<usize>) -> Vec<char> {
+        let (mut at, mut out) = (0, Vec::new());
+        signs.retain(|one| {
+            let Ok(letter) = one else { return true };
+            at += 1;
+            let gone = letters.contains(&(at - 1));
+            out.extend(gone.then_some(*letter));
+            !gone
+        });
+        out
+    }
+
+    /// 从一段的第几个字前面选到后面一段的第几个字前面，一起删掉：中间的整段没了，前后两段剩下的并起来。
+    fn select(now: &mut Vec<One>, (front, from): Spot, (rear, to): Spot) {
+        cut(&mut now[front].1, from..usize::MAX);
+        cut(&mut now[rear].1, 0..to);
+        now.drain(front + 1..rear);
+        merge(now, front);
+    }
+
+    /// 动几个字的改法各做一步：一段里剪一截，贴到这一段的哪里都行，贴回原处也算；在图和公式前面、
+    /// 后面打字；选中跨段的一截删掉，前后两段剩下的并起来。
+    fn spans(now: &[One], key: Key) -> Vec<Vec<One>> {
+        let mut out = Vec::new();
+        for (at, one) in now.iter().enumerate() {
+            let mut with = |change: &dyn Fn(&mut Signs)| {
+                let mut all = now.to_vec();
+                change(&mut all[at].1);
+                out.push(all);
+            };
+            let size = letters(&one.1);
+            for before in [false, true] {
+                for spot in 0..=size {
+                    with(&|signs| write(signs, spot, &['添'], before, key));
+                }
+                for from in 0..size {
+                    for to in from + 1..=size {
+                        for spot in 0..=size - (to - from) {
+                            with(&|signs| {
+                                let taken = cut(signs, from..to);
+                                write(signs, spot, &taken, before, key);
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        for front in 0..now.len() {
+            for rear in front + 1..now.len() {
+                for from in 0..=letters(&now[front].1) {
+                    for to in 0..=letters(&now[rear].1) {
+                        let mut all = now.to_vec();
+                        select(&mut all, (front, from), (rear, to));
+                        out.push(all);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     #[test]
     fn a_formula_that_stayed_is_not_taken_for_the_one_that_left() {
         let known = Anchors {
@@ -1693,7 +2049,7 @@ mod tests {
                 edge.retain(|one| done.insert(one.clone()));
             }
             for (depth, truths, now) in all.values() {
-                match found(&old, now, key, u128::from) {
+                match found(&old, now, |_| key, u128::from) {
                     // 两种来历一样近，说哪一个都是猜。
                     Ok(ids) => assert!(
                         truths.len() == 1 && truths.contains(&ids),
@@ -1707,6 +2063,191 @@ mod tests {
                 }
             }
             assert!(refused <= most, "{doc:?} {key} 拦下了 {refused} 种");
+        }
+    }
+
+    /// 看得见的稿子：各段原来是第几段，字和锚点的名字。
+    type Shape = Vec<(Option<usize>, Vec<Result<char, &'static str>>)>;
+
+    fn shape(now: &[One], key: Key) -> Shape {
+        let shape = |one: &One| (one.0, one.1.iter().map(|one| one.map_err(key)).collect());
+        now.iter().map(shape).collect()
+    }
+
+    /// 编辑器做得出的改法各做一步，连同一段里剪贴、跨段选中删掉。挨着的两个锚点中间拆不开，这样拆的不算。
+    fn every(now: &[One], key: Key) -> Vec<Vec<One>> {
+        let torn = |next: &Vec<One>| {
+            let mut all = next.windows(2).zip(now);
+            next.len() > now.len()
+                && all.any(|(two, one)| {
+                    let [head, tail] = [&two[0].1, &two[1].1].map(|one| one.len());
+                    let whole = head > 0 && tail > 0 && head + tail == one.1.len();
+                    whole && blank(&one.1[head - 1..=head])
+                })
+        };
+        let all = steps(now).into_iter().chain(spans(now, key));
+        all.filter(|next| !torn(next)).collect()
+    }
+
+    /// 都是图的，都是框的。
+    const PLAIN: [Key; 2] = [|_| IMAGE, |_| BOX];
+    /// 图和框，图和公式和框，掺在一起的。
+    const MIXED: [Key; 2] = [
+        |id| [IMAGE, BOX][id as usize % 2],
+        |id| [IMAGE, "o:math", BOX, "o:math", IMAGE][id as usize % 5],
+    ];
+
+    /// 随便一步都不许认错。拦下的只有这样的：再多改一步，另一个锚点也会留在一模一样的稿子里，
+    /// 说哪一个都是猜。
+    #[test]
+    fn one_step_is_told_or_could_be_another() {
+        let docs: [(&[&str], [Key; 2], usize); 18] = [
+            (&["天地[0]玄黄", "宇宙[1]洪荒", "日月[2]盈昃"], PLAIN, 9),
+            (&["甲[0]乙丙丁[1]", "戊己[2]"], PLAIN, 0),
+            (&["[0]甲乙丙丁戊[1]", "己[2]庚", "辛"], PLAIN, 0),
+            (&["设[0]为", "[1]", "[2]", "得证"], PLAIN, 7),
+            (&["解：[0]", "解b[1]", "解：[2]"], PLAIN, 5),
+            // 选中跨段的一截删掉，留下的是前一段的还是后一段的。
+            (&["灯塔旧[0]照", "[1]", "当年的渡口"], PLAIN, 5),
+            (&["灯塔旧照", "[0]", "图一[1]渡口"], PLAIN, 5),
+            (&["灯塔旧照[0]如下", "[1]", "当年的渡口也在"], PLAIN, 7),
+            (&["灯塔旧照如下", "[0]", "图一二[1]渡口"], PLAIN, 7),
+            // 一段里剪一截贴到别处，多长都一样。
+            (&["设有[0]由此可以得[1]成立", "移项", "[2]"], PLAIN, 0),
+            (&["[0][1]由此可以得到的结果是[2]"], PLAIN, 0),
+            (&["天地[0]玄黄宇宙[1]洪荒", "日月[2]盈昃辰宿"], PLAIN, 0),
+            // 图和框、公式掺在一起，在它们前面打字。
+            (&["[0][1][2]甲乙", "丙[3]丁[4]", "戊"], MIXED, 0),
+            (&["甲[0][1]乙[2]丙", "[3]丁", "[4]戊"], MIXED, 0),
+            (&["[0][1][2]甲乙丙", "[3]丁戊", "己庚"], MIXED, 0),
+            (&["甲乙丙[0][1][2]", "丁[3]戊[4]", "己[5]庚"], MIXED, 0),
+            (&["甲乙丙丁", "戊[0][1]己", "庚辛[2][3]", "[4]壬"], MIXED, 6),
+            (&["天[0][1]玄黄宇宙[2]洪荒", "日月[3]盈昃辰[4]宿"], MIXED, 0),
+        ];
+        for (doc, keys, most) in docs {
+            for key in keys {
+                let old = original(doc);
+                let all = every(&old, key);
+                let mut refused: HashMap<Shape, Vec<u32>> = HashMap::new();
+                for now in &all {
+                    let truth = truth(now);
+                    match found(&old, now, key, u128::from) {
+                        Ok(ids) => assert_eq!(ids, truth, "{doc:?} {:?}", shown(now)),
+                        Err(_) => _ = refused.insert(shape(now, key), truth),
+                    }
+                }
+                assert!(refused.len() <= most, "{doc:?} {:?}", refused.keys());
+                if refused.is_empty() {
+                    continue;
+                }
+                for next in all.iter().flat_map(|now| every(now, key)) {
+                    let next = (shape(&next, key), truth(&next));
+                    if refused.get(&next.0).is_some_and(|truth| *truth != next.1) {
+                        refused.remove(&next.0);
+                    }
+                }
+                assert!(refused.is_empty(), "{doc:?} 白拦了 {:?}", refused.keys());
+            }
+        }
+    }
+
+    /// 剪贴、跨段选中删掉、打字和别的改法随便做两步，也不许认错；分不清而拦下的，最多写明的这么几种。
+    /// 只有一样说不出来：自己那一段还在，它的锚点却先拆了出去，再跟着选中的一截一起删掉，换成了后一段的。
+    /// 这和删几个字、删掉后一段留下的一样，当作还是自己的，也写明有几种。
+    #[test]
+    fn two_steps_with_cuts_and_pastes_are_not_mistaken() {
+        let docs: [(&[&str], [Key; 2], usize, usize); 4] = [
+            (&["甲[0]乙丙丁[1]", "戊己[2]"], PLAIN, 27, 13),
+            (&["灯塔旧[0]照", "[1]", "当年的渡口"], PLAIN, 171, 4),
+            (&["甲[0][1]乙[2]丙", "[3]丁", "[4]戊"], MIXED, 50, 8),
+            (&["[0][1][2]甲乙丙", "[3]丁戊", "己庚"], MIXED, 40, 0),
+        ];
+        for (doc, keys, refused, kept) in docs {
+            for key in keys {
+                let old = original(doc);
+                let mut all: HashMap<Shape, Reached> = HashMap::new();
+                let mut done = HashSet::from([old.clone()]);
+                let mut edge = vec![old.clone()];
+                for depth in 0..=2 {
+                    for now in std::mem::take(&mut edge) {
+                        let one = all
+                            .entry(shape(&now, key))
+                            .or_insert_with(|| (depth, BTreeSet::new(), now.clone()));
+                        if one.0 == depth {
+                            one.1.insert(truth(&now));
+                        }
+                        if depth < 2 {
+                            edge.extend(every(&now, key));
+                        }
+                    }
+                    edge.retain(|one| done.insert(one.clone()));
+                }
+                let home = |id: u32| old.iter().position(|one| one.1.contains(&Err(id)));
+                let mut count = [0; 2];
+                for (_, truths, now) in all.values() {
+                    let Ok(ids) = found(&old, now, key, u128::from) else {
+                        count[0] += 1;
+                        continue;
+                    };
+                    let stays = |id: &u32| now.iter().any(|one| one.0 == home(*id));
+                    for truth in truths.iter().filter(|truth| **truth != ids) {
+                        let mut mine = ids.iter().filter(|id| !truth.contains(id));
+                        assert!(mine.any(stays), "{:?} 认成了 {ids:?}", shown(now));
+                    }
+                    count[1] += usize::from(truths.iter().any(|truth| *truth != ids));
+                }
+                assert!(count[0] <= refused && count[1] <= kept, "{doc:?} {count:?}");
+            }
+        }
+    }
+
+    /// 长短随便的段，图、框、公式随便放：剪贴一截，跨段选中删掉一截，或者打几个字，都不许认错。
+    #[test]
+    fn a_cut_or_paste_of_any_length_is_never_mistaken() {
+        for key in PLAIN.into_iter().chain(MIXED) {
+            let mut refused = 0;
+            for seed in 0..2000 {
+                let mut next = dice(seed);
+                let mut ids = 0..;
+                let mut old: Vec<One> = Vec::new();
+                for at in 0..3 + next(4) {
+                    let count = [0, 3, 9, 25][next(4)] + next(8);
+                    let mut signs: Signs = line(&mut next, count).chars().map(Ok).collect();
+                    for _ in 0..next(3) + usize::from(count == 0) {
+                        signs.insert(next(signs.len() + 1), Err(0));
+                    }
+                    let signs = signs.into_iter();
+                    let signs = signs.map(|one| one.map_err(|_| ids.next().unwrap()));
+                    old.push((Some(at), signs.collect()));
+                }
+                let mut now = old.clone();
+                let at = next(now.len());
+                let here = letters(&now[at].1);
+                match next(3) {
+                    0 if at + 1 < now.len() => {
+                        let rear = now.len().min(at + 2 + next(2)) - 1;
+                        let (from, to) = (next(here + 1), next(letters(&now[rear].1) + 1));
+                        select(&mut now, (at, from), (rear, to));
+                    }
+                    1 if here > 1 => {
+                        let from = next(here);
+                        let to = from + 1 + next(here - from);
+                        let taken = cut(&mut now[at].1, from..to);
+                        let spot = next(letters(&now[at].1) + 1);
+                        write(&mut now[at].1, spot, &taken, next(2) == 0, key);
+                    }
+                    _ => {
+                        let count = 1 + next(6);
+                        let new: Vec<char> = line(&mut next, count).chars().collect();
+                        write(&mut now[at].1, next(here + 1), &new, next(2) == 0, key);
+                    }
+                }
+                match found(&old, &now, key, u128::from) {
+                    Ok(ids) => assert_eq!(ids, truth(&now), "{:?} {:?}", shown(&old), shown(&now)),
+                    Err(_) => refused += 1,
+                }
+            }
+            assert!(refused <= 20, "拦下了 {refused}");
         }
     }
 
@@ -1842,7 +2383,7 @@ mod tests {
         let now = written(&[(Some(0), "甲乙[1]"), (Some(3), "丙丁")]);
         assert_eq!(told(&old, &now), Err((0, UNCLEAR)));
         // 两个一模一样，用哪个都对。
-        assert_eq!(found(&old, &now, BOX, |_| 7), Ok(vec![0]));
+        assert_eq!(found(&old, &now, |_| BOX, |_| 7), Ok(vec![0]));
         // 没有那么多个。
         let now = written(&[(Some(0), "甲乙[0][1][1]"), (Some(3), "丙丁")]);
         assert!(told(&old, &now).is_err());

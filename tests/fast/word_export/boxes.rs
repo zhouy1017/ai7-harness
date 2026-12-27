@@ -17,7 +17,7 @@ use ai7_protocol::ops::{
 use super::{
     AT, Book,
     make::{para, plain, run},
-    moved::{join, paste, split},
+    moved::{join, paste, select, split, write},
     places::{
         ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, note, noted,
         open, part,
@@ -1367,6 +1367,209 @@ fn a_key_or_two_swaps_neither_pictures_nor_formulas() {
                 }
             }
         }
+    }
+}
+
+/// 长得一样的一大一小：同一张图用了两处，两个公式，两个文本框。各是怎么写的，读出来叫什么。
+fn pairs() -> [[(String, &'static str); 2]; 3] {
+    [
+        [(sized(300), "[rI7×300]"), (sized(100), "[rI7×100]")],
+        [(formula("x+1"), "{x+1}"), (formula("y+2"), "{y+2}")],
+        [
+            (frame(&plain("大框")), "【大框】"),
+            (frame(&plain("小框")), "【小框】"),
+        ],
+    ]
+}
+
+/// 正文每一段，框写成里面的字。
+fn told(built: &Built, view: View) -> Vec<String> {
+    // 两种写法各有一份。
+    let mut words = framed_words(built, view).into_iter().step_by(2);
+    let mut all = named(built, view);
+    for one in &mut all {
+        while one.contains("[图形]") {
+            *one = one.replacen("[图形]", &format!("【{}】", words.next().unwrap()), 1);
+        }
+    }
+    all
+}
+
+/// 照着改一遍，导出来是不是 `wanted`；不记的都没有，不接受还是原件。
+fn exports(body: &[String], change: &dyn Fn(&mut Book), wanted: &[String]) {
+    for choice in [AsMarks, IntoText] {
+        for options in ALL {
+            let mut book = open(body, &[], choice);
+            change(&mut book);
+            let built = export(&book, options);
+            assert_eq!(told(&built, View::Accept), wanted, "{choice:?} {options:?}");
+            assert!(lost(&built).is_empty() && built.left_out.is_empty());
+            if options == SHOWN {
+                let original = reader::laid(&book.original, View::Reject);
+                assert_eq!(named(&built, View::Reject), original);
+            }
+        }
+    }
+}
+
+/// 照着改一遍，每一种都拦下，说出是第几段、分不清是哪一个。
+fn refuses(body: &[String], change: &dyn Fn(&mut Book), at: usize) {
+    for choice in [AsMarks, IntoText] {
+        for options in ALL {
+            let mut book = open(body, &[], choice);
+            change(&mut book);
+            let Err(Failed::Blocked(blocked)) = book.build(options) else {
+                panic!("{choice:?} {options:?} 分不清的，悄悄选了一个");
+            };
+            assert_eq!(blocked.why, BlockedWhy::Stranger);
+            assert_eq!(blocked.paragraph, Some(book.paragraphs[at].id));
+            assert!(blocked.message().contains("分不清是哪一个"));
+        }
+    }
+}
+
+/// 一段里剪下一截，不管几个字，贴到这一段的别处，或者就贴回原处：图、公式、文本框都没有动，
+/// 不对调，也不拦。
+#[test]
+fn a_stretch_cut_and_pasted_swaps_nothing() {
+    let river = "河水比往年涨得更高，巷子尽头亮着一盏灯。";
+    for [one, two] in pairs() {
+        let seen = one.1.starts_with("[rI");
+        for words in ["由此可以得到的结果是", "由此可以得到", "由此可以得", river]
+        {
+            let size = Book::units(words);
+            for (front, rear) in [("", ""), ("设有", "成立。")] {
+                let from = Book::units(front);
+                let inner = run(front) + &one.0 + &run(words) + &two.0 + &run(rear);
+                let body = [plain(river), para(&inner), plain("证毕。")];
+                // 从两样东西中间剪下来，贴在它们后面、前面、段首、段末。
+                let last = from + Book::units(rear);
+                for (place, before) in [(from, false), (from, true), (0, false), (last, false)] {
+                    let mark = format!("{}{}", one.1, two.1);
+                    let mut left = format!("{front}{mark}{rear}");
+                    let byte = match place {
+                        0 if from > 0 => 0,
+                        _ if place > from => left.len(),
+                        _ if before && seen => front.len(),
+                        _ => front.len() + mark.len(),
+                    };
+                    left.insert_str(byte, words);
+                    exports(
+                        &body,
+                        &|book| {
+                            book.change(1, from, from + size, "");
+                            write(book, 1, place, words, before);
+                        },
+                        &[river.into(), left, "证毕。".into()],
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 图、公式、文本框掺在一段里，在图前面打字：图挪到字后面，公式和框不动，谁也不换成别的段里的。
+/// 旁边带着同样东西的一段，在的时候一样，先删掉、后删掉也一样。
+#[test]
+fn words_typed_before_mixed_pictures_and_formulas_swap_nothing() {
+    let [[big, small], [one, two], [first, second]] = &pairs();
+    // 这一段里的，后一段里的，打字以后这一段是什么。
+    type Pieces<'a> = &'a [&'a (String, &'static str)];
+    let cases: [(Pieces<'_>, Pieces<'_>, &str); 5] = [
+        (&[big, one, small], &[two], "{x+1}图示[rI7×300][rI7×100]"),
+        (
+            &[big, first, small],
+            &[second],
+            "【大框】图示[rI7×300][rI7×100]",
+        ),
+        (
+            &[one, big, two, small],
+            &[second],
+            "{x+1}{y+2}图示[rI7×300][rI7×100]",
+        ),
+        (
+            &[big, first, one],
+            &[small, two],
+            "【大框】{x+1}图示[rI7×300]",
+        ),
+        (
+            &[big, first, one],
+            &[small, second],
+            "【大框】{x+1}图示[rI7×300]",
+        ),
+    ];
+    let river = "河水比往年涨得更高。";
+    for (mine, other, wanted) in cases {
+        let put = |all: Pieces<'_>| all.iter().map(|one| &*one.0).collect::<String>();
+        for words in ["", "，巷子尽头亮着一盏灯。"] {
+            let body = [
+                plain(river),
+                para(&(put(mine) + &run(words))),
+                para(&(run("老人") + &put(other))),
+                plain("证毕。"),
+            ];
+            // 后一段不删；先删；后删。
+            for gone in [None, Some(true), Some(false)] {
+                let change = |book: &mut Book| {
+                    if gone == Some(true) {
+                        book.remove(2);
+                    }
+                    write(book, 1, 0, "图示", true);
+                    if gone == Some(false) {
+                        book.remove(2);
+                    }
+                };
+                let names: String = other.iter().map(|one| one.1).collect();
+                let elder = gone.is_none().then(|| format!("老人{names}"));
+                let mut whole = vec![river.into(), format!("{wanted}{words}")];
+                whole.extend(elder.into_iter().chain(["证毕。".into()]));
+                exports(&body, &change, &whole);
+            }
+        }
+    }
+}
+
+/// 从一段选到后面一段，一起删掉：留下的是前后两段里的，中间那一段的跟着没了。认得出来的照对的写。
+/// 只剩下一个、旁边的字又全删光了的，和“删掉有字的那一段、把单独成段的并过来”留下的一模一样，
+/// 说哪一个都是猜：拦下，说出是哪一段。
+#[test]
+fn a_selection_across_paragraphs_never_brings_back_the_deleted_one() {
+    let [front, only, rear] = ["灯塔旧照如下。", "当年的渡口也在这里。", "图一渡口"];
+    for [one, two] in pairs() {
+        // 单独成段的在中间，前一段的留下来。
+        let body = [
+            para(&(run("灯塔旧照") + &one.0 + &run("如下。"))),
+            para(&two.0),
+            plain(only),
+        ];
+        for from in 1..=4 {
+            let kept: String = front.chars().take(from).collect();
+            exports(
+                &body,
+                &|book| select(book, (0, from as u32), (2, 3)),
+                &[format!("{kept}{}渡口也在这里。", one.1)],
+            );
+        }
+        refuses(&body, &|book| select(book, (0, 0), (2, 3)), 0);
+        // 后一段的留下来。
+        let body = [
+            plain(front),
+            para(&one.0),
+            para(&(run("图一") + &two.0 + &run("渡口"))),
+        ];
+        for to in 0..4 {
+            let kept: Vec<char> = rear.chars().collect();
+            let mut kept: Vec<String> = kept.iter().map(char::to_string).collect();
+            kept.insert(2, two.1.into());
+            let gone = to.min(2);
+            let left = kept[gone..2].concat() + two.1 + &kept[3.max(to + 1)..].concat();
+            exports(
+                &body,
+                &|book| select(book, (0, 4), (2, to as u32)),
+                &[format!("灯塔旧照{left}")],
+            );
+        }
+        refuses(&body, &|book| select(book, (0, 4), (2, 4)), 0);
     }
 }
 

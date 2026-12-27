@@ -1,6 +1,6 @@
 //! 随机拼的稿子随机改，三种选项各导一遍。种子固定，失败了照种子重来。
 //!
-//! 该是什么从现稿直接算，文件用 [`reader`] 自己的读法读：字、注号和图的位置、批注圈着哪几个字。
+//! 该是什么从现稿直接算，文件用 [`reader`] 自己的读法读：字、注号、图和公式的位置、批注圈着哪几个字。
 //! 导不出来的也记着数：好好的稿子不该导不出来。
 
 use std::collections::{HashMap, HashSet};
@@ -20,7 +20,8 @@ use ai7_protocol::{
 use super::{
     AT, Book,
     make::{bold, docx, para, plain, run},
-    moved::{join, paste, split},
+    moved::{join, paste, split, write},
+    places::formula,
     reader::{self, Line, Node, View},
 };
 
@@ -55,7 +56,7 @@ impl Dice {
     }
 }
 
-/// 随机拼一份：批注、脚注、图、文本框、空行、挨着的两个人的修订、作者并过和拆过的段。
+/// 随机拼一份：批注、脚注、图、公式、文本框、空行、挨着的两个人的修订、作者并过和拆过的段。
 struct Maker {
     dice: Dice,
     id: u32,
@@ -168,6 +169,11 @@ impl Maker {
         )
     }
 
+    /// 一个公式，各不相同。
+    fn sum(&mut self) -> String {
+        formula(&format!("x+{}", self.next()))
+    }
+
     /// 一个字也没有的注，稿件里看不见它的注号。
     fn blank(&mut self) -> String {
         let id = self.next();
@@ -246,6 +252,9 @@ impl Maker {
             17 | 18 => self.twins(),
             19 => words + &self.blank(),
             20 => self.image() + &words,
+            21 => format!("{words}{}", self.sum()),
+            22 => self.sum() + &self.image() + &words,
+            23 => self.image() + &self.sum() + &self.image(),
             12 => format!(
                 "<w:hyperlink w:anchor=\"a\">{words}{}</w:hyperlink>",
                 bold("链")
@@ -276,23 +285,47 @@ impl Maker {
     }
 }
 
-/// 刚导入的稿件里每一处图各是原件里的哪一处，照先后。
+/// 稿件里的公式都叫这个，看不出是哪一个。测试里在后面记着它在原件里叫什么，导出以前去掉，见 [`built`]。
+const SUM: &str = "math";
+
+/// 刚导入的稿件里每一处图、每一个公式各是原件里的哪一处，照先后。
 fn named(book: &mut Book) -> HashMap<SourceId, String> {
     let mut names = HashMap::new();
     for (part, read) in PARTS {
         let found = read(&book.original, View::Accept).into_iter();
         let found = found.flat_map(|one| one.things).map(|one| one.1);
-        let mut found = found.filter(|one| one.starts_with("[rI"));
+        let found = found.filter(|one| one.starts_with("[rI") || one.starts_with('{'));
+        let (images, sums): (Vec<_>, Vec<_>) = found.partition(|one| one.starts_with('['));
+        let (mut images, mut sums) = (images.into_iter(), sums.into_iter());
         let mine = book.paragraphs.iter_mut().filter(|one| one.part == part);
         for one in mine.flat_map(|one| &mut one.anchors) {
-            if let Anchored::Image { original, .. } = &mut one.what {
-                *original = SourceId::random();
-                names.insert(*original, found.next().unwrap());
+            match &mut one.what {
+                Anchored::Image { original, .. } => {
+                    *original = SourceId::random();
+                    names.insert(*original, images.next().unwrap());
+                }
+                Anchored::Other { source } if source == SUM => *source += &sums.next().unwrap(),
+                _ => {}
             }
         }
-        assert_eq!(found.next(), None);
+        assert_eq!((images.next(), sums.next()), (None, None));
     }
     names
+}
+
+/// 照稿件真正的样子导一份：公式只说是公式。
+fn built(book: &mut Book, options: ExportOptions) -> Result<Built, Failed> {
+    let kept = book.paragraphs.clone();
+    for one in book.paragraphs.iter_mut().flat_map(|one| &mut one.anchors) {
+        if let Anchored::Other { source } = &mut one.what
+            && source.starts_with(SUM)
+        {
+            source.truncate(SUM.len());
+        }
+    }
+    let built = book.build(options);
+    book.paragraphs = kept;
+    built
 }
 
 fn length(book: &Book, at: usize) -> usize {
@@ -333,7 +366,28 @@ fn edit(book: &mut Book, dice: &mut Dice, again: bool) {
     }
     let at = dice.under(count);
     let size = length(book, at);
-    match dice.under(10) {
+    match dice.under(13) {
+        // 一段里剪下一截，贴到别处，或者贴回原处。
+        10 | 11 if size > 1 => {
+            let start = dice.under(size);
+            let end = start + 1 + dice.under(size - start);
+            let text: Vec<char> = book.paragraphs[at].text.chars().collect();
+            let taken: String = text[start..end].iter().collect();
+            book.change(at, start as u32, end as u32, "");
+            let place = match dice.under(3) {
+                0 => start,
+                _ => dice.under(size - (end - start) + 1),
+            };
+            write(book, at, place as u32, &taken, dice.under(2) == 0);
+        }
+        // 光标停在图、公式前面打字。
+        12 if !book.paragraphs[at].anchors.is_empty() => {
+            let anchors = &book.paragraphs[at].anchors;
+            let place = anchors[dice.under(anchors.len())].at;
+            let count = 1 + dice.under(4);
+            let new = dice.words(count);
+            write(book, at, place, &new, true);
+        }
         0..=2 => {
             let start = dice.under(size + 1);
             let end = (start + dice.under(4)).min(size);
@@ -348,7 +402,7 @@ fn edit(book: &mut Book, dice: &mut Dice, again: bool) {
             let place = dice.under(size + 1);
             // 图和框是一个图形，跟着框走。拆到两段里、又删了一段的，本来就要拦，不在这里试。
             let anchors = &book.paragraphs[at].anchors;
-            let framed = |one: &Anchor| matches!(one.what, Anchored::Other { .. });
+            let framed = |one: &Anchor| matches!(&one.what, Anchored::Other { source } if source == "textbox");
             let before = match anchors.iter().any(framed) {
                 true => {
                     let text: String = book.paragraphs[at].text.chars().take(place).collect();
@@ -457,7 +511,7 @@ fn touching(book: &Book, id: ParagraphId, start: u32, end: u32) -> bool {
 /// 一样东西在第几个字以前：最早、最晚。
 type Spot = (usize, usize);
 
-/// 一段该读出来的：字，注号和图。
+/// 一段该读出来的：字，注号、图和公式。
 struct Wanted {
     id: ParagraphId,
     text: Vec<char>,
@@ -540,6 +594,7 @@ fn wanted(
     let name = |one: &Anchor| match &one.what {
         Anchored::Note { note } => Some(format!("[{}]", numbers[note])),
         Anchored::Image { original, .. } => Some(images[original].clone()),
+        Anchored::Other { source } if source.starts_with(SUM) => Some(source[SUM.len()..].into()),
         // 和图是一个图形，认图就行。
         Anchored::Other { source } if source == "textbox" => None,
         other => panic!("没有拼过这种：{other:?}"),
@@ -622,7 +677,7 @@ fn compare(found: &[Line], wanted: &[Wanted], optional: &HashSet<String>) -> Res
         one.text.is_empty() && things.all(|one| optional.contains(&one.1) && !there(&one.1))
     };
     let still: Vec<&Wanted> = wanted.iter().filter(|one| !gone(one)).collect();
-    let thing = |one: &&(usize, String)| one.1.starts_with('[') && one.1 != BLANK;
+    let thing = |one: &&(usize, String)| one.1.starts_with(['[', '{']) && one.1 != BLANK;
     let solid = |one: &&Line| !one.text.is_empty() || one.things.iter().any(|one| thing(&one));
     let found: Vec<&Line> = found.iter().filter(solid).collect();
     let show = |all: &[char]| all.iter().collect::<String>();
@@ -880,10 +935,10 @@ fn notes(bytes: &[u8], view: View) -> Vec<Line> {
     notes.map_or_else(Vec::new, |one| reader::lines(&reader::parse(&one), view))
 }
 
-/// 只看字、注号和图，不看批注。
+/// 只看字、注号、图和公式，不看批注。
 fn plainly(all: Vec<Line>) -> Vec<String> {
     let all = all.into_iter().map(|mut one| {
-        one.things.retain(|one| one.1.starts_with('['));
+        one.things.retain(|one| one.1.starts_with(['[', '{']));
         one.show()
     });
     all.filter(|one| !one.is_empty()).collect()
@@ -984,7 +1039,7 @@ fn any_mess_of_edits_reads_back_as_the_manuscript() {
         mark(&mut book, &mut maker.dice);
         for options in [shown, hidden, ExportOptions::CLEAN] {
             tried += 1;
-            let why = match book.build(options) {
+            let why = match built(&mut book, options) {
                 Ok(built) => check(&book, options, &built, &maker).err(),
                 Err(Failed::Blocked(blocked)) => {
                     refused.push((seed, blocked));

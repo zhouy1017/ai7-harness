@@ -474,6 +474,33 @@ pub(super) fn split(book: &mut Book, at: usize, place: u32, before: bool) -> usi
     rear
 }
 
+/// 在第几个 UTF-16 码元前面打几个字，或者贴上一截，也照编辑器的规矩。光标在停在那里的图和注号前面
+/// （`before`），它们就挪到这几个字后面；文本框和公式不动。
+pub(super) fn write(book: &mut Book, at: usize, place: u32, new: &str, before: bool) {
+    book.change(at, place, place, new);
+    let anchors = &mut book.paragraphs[at].anchors;
+    let behind = anchors.extract_if(.., |one| {
+        let seen = !matches!(one.what, Anchored::Other { .. });
+        before && seen && one.at == place
+    });
+    let at = place + Book::units(new);
+    let behind: Vec<Anchor> = behind.map(|one| Anchor { at, ..one }).collect();
+    let next = anchors.partition_point(|one| one.at <= place);
+    anchors.splice(next..next, behind);
+}
+
+/// 从 `front` 段的第几个 UTF-16 码元前面选到 `rear` 段的第几个前面，一起删掉：中间的整段没了，
+/// 前后两段剩下的并起来，图、注号、文本框和公式都还在。
+pub(super) fn select(book: &mut Book, (front, from): (usize, u32), (rear, to): (usize, u32)) {
+    let size = Book::units(&book.paragraphs[front].text);
+    book.change(front, from, size, "");
+    book.change(rear, 0, to, "");
+    for at in (front + 1..rear).rev() {
+        book.remove(at);
+    }
+    join(book, front);
+}
+
 /// 带图的一段抄一份贴在旁边，再和原段并成一段：两张图各在各的字旁边。
 #[test]
 fn a_pasted_picture_can_join_the_paragraph_it_came_from() {
