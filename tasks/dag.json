@@ -2541,7 +2541,8 @@
         "T-415",
         "T-544",
         "T-436",
-        "T-437"
+        "T-437",
+        "T-443"
       ],
       "allowed_write_paths": [
         "crates/ai7-reading/Cargo.toml",
@@ -3009,6 +3010,31 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading windows:: && cargo test --locked -p ai7-tests --test fast windows::",
       "card_path": "tasks/cards/T-437.md",
+      "status": "done"
+    },
+    {
+      "id": "T-443",
+      "title": "审阅分块分窗接库前的补漏",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-437"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/windows/**",
+        "tests/fast/windows/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/01-chunking-and-grounding.md#§3.1 怎么切",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.2 丙：推荐的混合方案",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@5,@6",
+        "docs/0.9/srs/functions-a.md#FR-REV-009",
+        "docs/0.9/srs/functions-a.md#§F-REV-04",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading windows:: && cargo test --locked -p ai7-tests --test fast windows::",
+      "card_path": "tasks/cards/T-443.md",
       "status": "in_progress"
     },
     {
