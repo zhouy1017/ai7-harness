@@ -145,13 +145,13 @@ impl<'a> Search<'a> {
         near
     }
 
-    /// `item` 可能在哪几段：八成像的；`inside` 时整段装在里面的也算。最多列 [`SWAP_REACH`] 段。
+    /// `item` 可能在哪几段：八成像的；`inside` 时一段整个装在另一段里的也算。最多列 [`SWAP_REACH`] 段。
     /// 只用来说明它还在、分不清是哪一段，不拿来认挪动，所以多短都找。
     pub(crate) fn whereabouts(&mut self, item: &Item, inside: bool) -> Vec<usize> {
         let own = item.key().len();
         let least = |their: usize| {
-            let whole = if inside && their > own {
-                2 * own
+            let whole = if inside {
+                2 * own.min(their)
             } else {
                 own + their
             };

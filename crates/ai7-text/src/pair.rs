@@ -600,7 +600,7 @@ impl Gaps {
 /// 有一处收窄过，没有去处的段就不能说是删了、新加的：真正的去处可能没有比过，也可能在别处被归进了分不清的里面。
 /// 所以拿全书还没有配准的段再找一遍，找得到像的就归到那一处分不清里。
 ///
-/// 自己就漏比过的（`skipped`），整段装在对面某一段里的也算：那是拆并没有认出来。
+/// 自己就漏比过的（`skipped`），一段整个装在另一段里的也算：那是拆并没有认出来。
 fn tie_whereabouts(old: &Side, new: &Side, groups: &[Group], skipped: &Unclear, ties: &mut Ties) {
     let (left_old, left_new) = leftovers(old, new, groups, &[]);
     let open = |left: &[bool]| -> Vec<usize> { (0..left.len()).filter(|&at| left[at]).collect() };
@@ -918,6 +918,25 @@ mod tests {
                     "{size} 条并一段"
                 );
             }
+        }
+    }
+
+    /// 几个字的短段只差一个数，每段改一个字、又都拆成几截：没认出来是拆开的，也不能说成删了。
+    #[test]
+    fn scraps_of_a_lost_line_keep_it_from_being_removed() {
+        let old: Vec<String> = (1_000..3_000).map(|n| format!("第{n}号")).collect();
+        let scraps = |(at, line): (usize, &String)| -> Vec<String> {
+            let letters: Vec<char> = change(line, at * 7).chars().collect();
+            letters
+                .chunks(2)
+                .map(|some| some.iter().collect())
+                .collect()
+        };
+        let new: Vec<String> = old.iter().enumerate().flat_map(scraps).collect();
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        for link in pair_within(&old, &new, 0).links() {
+            assert_ne!(link.kind, LinkKind::Removed, "{link:?}");
         }
     }
 
