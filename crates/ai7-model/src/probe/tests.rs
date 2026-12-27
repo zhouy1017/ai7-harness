@@ -98,6 +98,36 @@ fn shared_quota_is_not_something_to_rotate_between() {
     assert!(serde_json::from_str::<RotationPool>(&stored).is_err());
 }
 
+/// 结果不明的全部原因，拒单状态码挑几个容易被当成额度用尽的。
+/// `match` 不写通配：新增一种原因，这里编不过。
+fn every_unknown_reason() -> Vec<UnknownReason> {
+    use UnknownReason::*;
+    let following = |reason| match reason {
+        NotConnected => Some(ClientNotStarted),
+        ClientNotStarted => Some(NoEnding),
+        NoEnding => Some(FirstByteTimeout),
+        FirstByteTimeout => Some(SilenceTimeout),
+        SilenceTimeout => Some(TotalTimeout),
+        TotalTimeout => Some(AbnormalExit),
+        AbnormalExit => Some(Malformed),
+        Malformed => Some(WrongModel),
+        WrongModel => Some(FailedMidway),
+        FailedMidway => Some(StoppedOtherwise),
+        StoppedOtherwise => Some(ClientRetried),
+        ClientRetried => Some(ToolUsed),
+        ToolUsed => Some(Compacted),
+        Compacted => Some(ClientSaysLimit),
+        ClientSaysLimit => Some(ClientSaysTooLong),
+        ClientSaysTooLong => Some(OtherRefusal { status: None }),
+        OtherRefusal { .. } => None,
+    };
+    let mut all: Vec<_> = std::iter::successors(Some(NotConnected), |r| following(*r)).collect();
+    all.extend([401, 402, 403, 429, 503].map(|status| OtherRefusal {
+        status: Some(status),
+    }));
+    all
+}
+
 #[test]
 fn only_certain_exhaustion_cools_and_switches() {
     let pool = pool();
@@ -105,23 +135,43 @@ fn only_certain_exhaustion_cools_and_switches() {
         text: Text("半截".into()),
         model: None,
     };
-    for refusal in [
+    let others = [
         Refusal::RateLimited {
             wait_seconds: Some(3),
         },
         Refusal::ContextTooLong,
         Refusal::Truncated { partial },
-        Refusal::Unknown {
-            reason: UnknownReason::NoEnding,
-        },
-        Refusal::Unknown {
-            reason: UnknownReason::ClientSaysLimit,
-        },
-    ] {
+    ];
+    let unknown = every_unknown_reason()
+        .into_iter()
+        .map(|reason| Refusal::Unknown { reason });
+    for refusal in others.into_iter().chain(unknown) {
         let mut cooling = Cooling::default();
         let step = Recovery::new(&pool).after("a", &refusal, &mut cooling, NOW);
         assert_eq!(step, Step::Stop(StopReason::NotExhausted), "{refusal:?}");
         assert_eq!(cooling, Cooling::default(), "{refusal:?}");
+    }
+}
+
+#[test]
+fn the_bound_account_is_used_while_its_pool_is_not_cooling() {
+    let pool = pool();
+    for bound in pool.members() {
+        let account = bound.account.as_str();
+        let mut cooling = Cooling::default();
+        assert_eq!(pool.pick(account, &cooling, NOW), Some(account));
+        // 别的池全在冷却也一样。
+        for other in pool.members() {
+            if other.quota_pool_id != bound.quota_pool_id {
+                Recovery::new(&pool).after(
+                    &other.account,
+                    &Refusal::BalanceExhausted,
+                    &mut cooling,
+                    NOW,
+                );
+            }
+        }
+        assert_eq!(pool.pick(account, &cooling, NOW), Some(account));
     }
 }
 
