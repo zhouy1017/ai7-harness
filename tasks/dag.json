@@ -2511,7 +2511,9 @@
         "crates/ai7-documents/src/core/**",
         "tests/fast/documents/**",
         "assets/skills/report.author.md",
-        "assets/skills/report.editorial.md"
+        "assets/skills/report.editorial.md",
+        "crates/ai7-documents/src/calc/**",
+        "tests/fast/score/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-9",
@@ -2957,7 +2959,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-documents calc:: && cargo test --locked -p ai7-tests --test fast score::",
       "card_path": "tasks/cards/T-435.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-436",
