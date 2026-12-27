@@ -1707,7 +1707,7 @@ fn chapters_merged_or_moved_while_being_checked_do_not_fail_the_write() {
     assert_eq!(desk.all().len(), 1);
     assert_eq!(
         desk.stage(S),
-        BTreeMap::from([count(C::Changed, 1), count(C::Checked, 1)])
+        BTreeMap::from([count(C::Changed, 2), count(C::Checked, 1)])
     );
 
     // 查的时候整章挪了位置：第二章挪到第三章后面，两卷按现在的章次算互相重叠。
@@ -1732,12 +1732,12 @@ fn chapters_merged_or_moved_while_being_checked_do_not_fail_the_write() {
         desk.stage(S),
         BTreeMap::from([count(C::Changed, 1), count(C::Checked, 1)])
     );
-    // 头尾次序颠倒了的卷不记，也不收别的卷。
+    // 头尾次序颠倒了的卷照记成改动后未查，不收别的卷。
     desk.cross(&[cross(Some((Some(two), Some(three))), &all[2..], C::Checked)])
         .unwrap();
     assert_eq!(
         desk.stage(S),
-        BTreeMap::from([count(C::Changed, 1), count(C::Checked, 1)])
+        BTreeMap::from([count(C::Changed, 2), count(C::Checked, 1)])
     );
 }
 
@@ -1755,7 +1755,7 @@ fn a_late_volume_whose_chapters_are_gone_leaves_the_others_alone() {
     desk.cross(&units[2..]).unwrap();
     assert_eq!(
         desk.stage(S),
-        BTreeMap::from([count(C::Changed, 1), count(C::Checked, 1)]),
+        BTreeMap::from([count(C::Changed, 2), count(C::Checked, 1)]),
         "一字没改的第一卷仍是已核"
     );
 }
@@ -2068,4 +2068,160 @@ fn a_finding_in_a_footnote_is_listed_with_its_chapter() {
         },
     );
     assert_eq!(listed.iter().map(|one| one.id).collect::<Vec<_>>(), ids);
+}
+
+#[test]
+fn a_volume_delivered_after_its_chapters_changed_reads_as_one_recorded_before() {
+    use CoverageStage::CrossCheck as S;
+    // 查的时候改章次：并掉一章；两卷的头尾都并掉了；末章整章删掉。
+    let edits: [fn(&Desk) -> Vec<EditChange>; 3] = [
+        |desk| vec![unchapter(desk, 2)],
+        |desk| vec![unchapter(desk, 2), unchapter(desk, 4)],
+        |desk| {
+            [4, 5]
+                .map(|at| EditChange::Remove {
+                    paragraph: desk.p[at],
+                })
+                .to_vec()
+        },
+    ];
+    for (which, edit) in edits.into_iter().enumerate() {
+        // 两卷一起交；第二卷还没轮到任务就停了。
+        for delivered in [2, 1] {
+            let account = |edited_first: bool| {
+                let (desk, [one, two, three], texts) = three_chapters();
+                let all: Vec<&str> = texts.iter().map(String::as_str).collect();
+                let units = [
+                    cross(
+                        Some((Some(one), Some(two))),
+                        &all[..4],
+                        CoverageState::Checked,
+                    ),
+                    cross(
+                        Some((Some(three), Some(three))),
+                        &all[4..],
+                        CoverageState::Checked,
+                    ),
+                ];
+                if edited_first {
+                    desk.edit(edit(&desk));
+                }
+                desk.cross(&units[..delivered]).unwrap();
+                if !edited_first {
+                    desk.edit(edit(&desk));
+                }
+                // 重交什么也不添。
+                if edited_first {
+                    let before = desk.page_versions();
+                    desk.cross(&units[..delivered]).unwrap();
+                    assert_eq!(desk.page_versions(), before, "改法 {which}");
+                }
+                let gaps: Vec<_> = desk
+                    .gaps(S)
+                    .into_iter()
+                    .map(|gap| (gap.state, gap.next, gap.spans.len()))
+                    .collect();
+                (desk.stage(S), gaps)
+            };
+            let (stage, gaps) = account(true);
+            assert!(!stage.is_empty(), "改法 {which}，交了 {delivered} 卷");
+            assert_eq!(
+                (stage, gaps),
+                account(false),
+                "改法 {which}，交了 {delivered} 卷"
+            );
+        }
+    }
+}
+
+/// 把这一段开头的章并进前一章。
+fn unchapter(desk: &Desk, at: usize) -> EditChange {
+    EditChange::Chapter {
+        paragraph: desk.p[at],
+        chapter: None,
+    }
+}
+
+#[test]
+fn deciding_a_mark_moves_the_version_of_every_page_that_shows_it() {
+    let desk = Desk::new();
+    let id = desk.record(vec![desk.typo()])[0];
+    let mark = desk.land(id).unwrap();
+    let versions = || {
+        let asked = ReadFindingCounts {
+            manuscript: desk.f.manuscript,
+            task: None,
+        };
+        let mut reader = desk.f.book.read().unwrap();
+        let counts = findings::counts(&mut reader, &asked).unwrap().1.0;
+        let mut all = desk.page_versions().to_vec();
+        all.push(counts);
+        all
+    };
+    let before = versions();
+    desk.change_mark(MarkChange::Decide(Decision {
+        id: DecisionId::random(),
+        mark,
+        state: MarkState::Rejected,
+        reason: None,
+        applied: None,
+        at: None,
+    }));
+    let after = versions();
+    assert!(before.iter().zip(after).all(|(one, next)| next > *one));
+}
+
+#[test]
+fn a_chapter_recorded_for_one_stage_leaves_the_paragraphs_of_the_others() {
+    use CoverageStage as S;
+    use CoverageState as C;
+    let desk = Desk::new();
+    desk.cover(S::CloseCheck, &[(3, TWO), (4, THREE)], C::Checked);
+    desk.whole_chapter(S::Read, Some(desk.chapters[1]), &[TWO, THREE], C::Checked);
+    assert_eq!(
+        desk.stage(S::CloseCheck),
+        BTreeMap::from([count(C::Checked, 2), count(C::Unchecked, 3)])
+    );
+}
+
+#[test]
+fn a_note_stays_with_the_paragraph_in_use_that_refers_to_it() {
+    use CoverageStage as S;
+    use CoverageState as C;
+    // 带注号的一段和后一段并起来，停用的那一段和留下的那一段可能都引着这条注。
+    for kept in [Half::Front, Half::Rear] {
+        let foot = Paragraph {
+            part: Part::Footnote,
+            ..Paragraph::body("注：渡口旧称。")
+        };
+        let mut noted = Paragraph::body("带注号的一段。");
+        noted
+            .set_anchors(&[Anchor {
+                at: 1,
+                what: Anchored::Note { note: foot.id },
+            }])
+            .unwrap();
+        let mut paragraphs = [OPENS, ONE, TWO, THREE].map(Paragraph::body).to_vec();
+        paragraphs.insert(1, noted);
+        paragraphs.push(foot.clone());
+        let desk = Desk::of(paragraphs, [0, 3]);
+        desk.edit(vec![EditChange::Merge {
+            front: desk.p[1],
+            rear: desk.p[2],
+            kept,
+        }]);
+        let merged = desk.read_text(match kept {
+            Half::Front => desk.p[1],
+            Half::Rear => desk.p[2],
+        });
+        let [one, two] = desk.chapters;
+        desk.whole_chapter(
+            S::Read,
+            Some(one),
+            &[OPENS, &merged, &foot.text],
+            C::Checked,
+        );
+        desk.whole_chapter(S::Read, Some(two), &[TWO, THREE], C::Checked);
+        assert_eq!(desk.gaps(S::Read), []);
+    }
 }

@@ -444,8 +444,8 @@ pub fn land(
 ///
 /// 跨卷疑点的卷按整章分，彼此不共用一章；一章分在几个窗口里的，这几个窗口合成一卷记。记一卷或整本时，
 /// 和它范围重叠的旧卷、旧整本在同一次写入里收掉，同一次交来的互相不收。分法是冻结那一版的，查的时候
-/// 稿件改了章次的：头尾有一章没有了、次序颠倒了的卷不记，像删掉的段一样；因此重叠的照记，读出来是
-/// “改动后未查”。
+/// 稿件改了章次的也照记，和记完以后才改读出来一样：头尾有一章没有了、次序颠倒了的卷是“改动后未查”，
+/// 不收别的卷；因此重叠的也是。
 #[derive(Debug, Clone, Copy)]
 pub enum Unit<'a> {
     Paragraph {
@@ -502,13 +502,13 @@ fn retire(
 struct Split {
     kind: String,
     unit: String,
-    /// 现在包哪几章。
-    span: Range<usize>,
+    /// 现在包哪几章。头尾有一章没有了、次序颠倒了的卷说不出来。
+    span: Option<Range<usize>>,
     /// 交来的文字和现在的对得上。
     fresh: bool,
 }
 
-/// 这一卷或整本现在包哪几章。头尾有一章没有了、次序颠倒了的卷没有。
+/// 交来的这一卷或整本，和现在的稿件比一比。
 fn split_of(
     layout: &Layout,
     within: &HashMap<Option<ChapterId>, Vec<usize>>,
@@ -516,25 +516,30 @@ fn split_of(
     kind: CoverageUnit,
     unit: &str,
     content: [u8; 32],
-) -> Option<Split> {
-    let (span, all) = if kind == CoverageUnit::Manuscript {
-        (0..ids.len(), layout.everything())
+) -> Split {
+    let span = if kind == CoverageUnit::Manuscript {
+        Some(0..ids.len())
     } else {
         let (span, whole) = volume_span(ids, unit);
-        if !whole {
-            return None;
-        }
-        let chapters = layout.chapters();
-        let all = chapters[span.clone()].iter();
-        let all = all.flat_map(|chapter| within[chapter].iter().copied());
-        (span, all.collect())
+        whole.then_some(span)
     };
-    Some(Split {
+    let fresh = span.as_ref().is_some_and(|span| {
+        let all: Vec<usize> = if kind == CoverageUnit::Manuscript {
+            layout.everything()
+        } else {
+            let chapters = layout.chapters();
+            let all = chapters[span.clone()].iter();
+            all.flat_map(|chapter| within[chapter].iter().copied())
+                .collect()
+        };
+        content == layout.digest(&all)
+    });
+    Split {
         kind: name(&kind),
         unit: unit.to_owned(),
-        fresh: content == layout.digest(&all),
         span,
-    })
+        fresh,
+    }
 }
 
 /// 收掉早先分法里和这次交来的范围重叠的跨卷疑点行；这次交来的单位留给 [`COVER`] 照旧更新。返回收了几行。
@@ -565,10 +570,8 @@ fn retire_splits(
         }
         let span = (kind == name(&CoverageUnit::Volume)).then(|| volume_span(ids, &unit).0);
         // 旧整本和谁都重叠。
-        if splits
-            .iter()
-            .any(|one| span.as_ref().is_none_or(|old| overlap(old, &one.span)))
-        {
+        let mut new = splits.iter().filter_map(|one| one.span.as_ref());
+        if new.any(|new| span.as_ref().is_none_or(|old| overlap(old, new))) {
             gone += retire(write, stage, &kind, &unit)?;
         }
     }
@@ -655,12 +658,13 @@ pub fn cover(
         if one.stage == CoverageStage::CrossCheck
             && matches!(kind, CoverageUnit::Volume | CoverageUnit::Manuscript)
         {
-            // 头尾对不上了的卷不记，也不收别的卷。
-            let Some(split) = split_of(&layout, &within, &ids, kind, &unit, content) else {
-                continue;
-            };
+            // 头尾对不上了的卷照记，账上才看得见它改过；它说不出包哪几章，不收别的卷。
+            let split = split_of(&layout, &within, &ids, kind, &unit, content);
             // 两卷的文字都是现在的还重叠，是调用方分错了；因为稿件后来改了章次才重叠的不算。
-            let clashes = |other: &Split| other.fresh && overlap(&other.span, &split.span);
+            let clashes = |other: &Split| {
+                let both = other.span.as_ref().zip(split.span.as_ref());
+                other.fresh && both.is_some_and(|(one, two)| overlap(one, two))
+            };
             if split.fresh && splits.iter().any(clashes) {
                 return Err(refused("volumes do not share a chapter"));
             }
