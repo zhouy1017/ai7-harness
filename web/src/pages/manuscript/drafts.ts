@@ -82,8 +82,8 @@ export class Drafts {
   #lastIntent: IntentId | undefined;
   /** 编辑说了不要、窗口正要关：手里的一份不丢，也一份不交。没关成就 `stay`。 */
   #leaving = false;
-  /** 有一份本机没存成。后面的重开时就不能照先后直接交，中间会缺一份。 */
-  #gap = false;
+  /** 本机没记下的那几份。排在它们后面的重开时不能照先后直接交，中间会缺一份。 */
+  readonly #missing = new Set<WriteId>();
 
   constructor(
     readonly manuscript: ManuscriptId,
@@ -108,7 +108,7 @@ export class Drafts {
 
   /** 没交上去的，本机都另记着。 */
   get stored(): boolean {
-    return !this.#gap;
+    return !this.#queue.some(({ id }) => this.#missing.has(id));
   }
 
   /** 有没有等着交的编辑。撤销这些不算。 */
@@ -220,8 +220,9 @@ export class Drafts {
     const done = this.local.change(
       [...all.map(({ one, base }) => this.#record(one, base)), ...leftover],
       old.map(({ id }) => id).filter((id) => !kept.has(id)),
+      (ids) => this.#recorded(ids),
     );
-    for (const { one, base } of all) one.stored = this.#stored(done, base);
+    for (const { one, base } of all) one.stored = this.#stored(done, one, base);
     if (this.#state.kind === "conflict") this.#set({ kind: "saved" });
     this.#go();
   }
@@ -263,8 +264,10 @@ export class Drafts {
     }));
     const done = this.local.change(
       all.map(({ one, base }) => this.#record(one, base)),
+      [],
+      (ids) => this.#recorded(ids),
     );
-    for (const { one, base } of all) one.stored = this.#stored(done, base);
+    for (const { one, base } of all) one.stored = this.#stored(done, one, base);
     this.#go();
   }
 
@@ -403,26 +406,41 @@ export class Drafts {
     base: DataVersion,
     { put, remove }: Swap = { put: [], remove: [] },
   ): Promise<unknown> {
-    const done = this.local.change([this.#record(draft, base), ...put], remove);
-    draft.stored = this.#stored(done, base);
+    const done = this.local.change(
+      [this.#record(draft, base), ...put],
+      remove,
+      (ids) => this.#recorded(ids),
+    );
+    draft.stored = this.#stored(done, draft, base);
     return draft.stored;
   }
 
   async #stored(
     done: Promise<boolean>,
+    { id }: Draft,
     base: DataVersion,
   ): Promise<DataVersion | undefined> {
-    if (await done) return base;
-    this.#gap = true;
+    if (await done) {
+      this.#recorded([id]);
+      return base;
+    }
+    this.#missing.add(id);
     this.host.onUnstored();
     return undefined;
+  }
+
+  /** 这几份记下了。先前说过有没记下的、现在都记下了，页面上说过的话要跟着改。 */
+  #recorded(ids: readonly string[]): void {
+    const before = this.stored;
+    for (const id of ids) this.#missing.delete(id as WriteId);
+    if (!before && this.stored) this.host.onState(this.#state);
   }
 
   /** 轮到它时会依据哪一版。前面有说不准的，就是 [`UNKNOWN`]，重开时按段合，不直接交。 */
   #expected(draft: Unsaved): DataVersion {
     const nth = this.#queue.indexOf(draft as Draft);
     const ahead = nth < 0 ? this.#queue : this.#queue.slice(0, nth);
-    if (this.#gap) return UNKNOWN;
+    if (ahead.some(({ id }) => this.#missing.has(id))) return UNKNOWN;
     if (ahead.some((one) => one.kind === "errand")) return UNKNOWN;
     return (this.base + ahead.length) as DataVersion;
   }
