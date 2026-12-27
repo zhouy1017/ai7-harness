@@ -3114,7 +3114,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-skills && cargo test --locked -p ai7-tests --test fast skill_manage:: && cargo test --locked -p ai7-tests --test fast skills::",
       "card_path": "tasks/cards/T-440.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-441",
