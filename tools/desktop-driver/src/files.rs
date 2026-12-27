@@ -30,9 +30,6 @@ const PREVIEW: &str =
 /// 备份那一块说的结果里，列出来的书。
 const LISTED: &str = "[...document.querySelectorAll('[aria-labelledby=ai7-backup] [aria-live] li')]\
     .map((one) => one.textContent).join()";
-/// 书名栏，和是不是在导入页。
-const TITLE: &str = "document.querySelector('.ai7-bar h1')?.textContent ?? ''";
-const IMPORTING: &str = "!!document.querySelector('.ai7-import')";
 
 pub fn run(bench: &mut Bench) {
     bench.check(2, "选稿件：对话框、过滤、取消和选中", choose_manuscript);
@@ -94,13 +91,8 @@ fn backup(bench: &Bench) -> Done<String> {
     let offered = offered_name(dialog)?;
     bench.shot("写备份对话框");
     save_offered(dialog, &folder)?;
-    // 看文件本身：有结尾记录的才算写完了。
     wait("文件夹里出现写完整的备份包", 120, || {
-        names_in(&folder)
-            .ok()?
-            .iter()
-            .any(|name| fs::read(folder.join(name)).is_ok_and(|one| complete_zip(&one)))
-            .then_some(())
+        backup_written(&folder).then_some(())
     })?;
     let mut names = names_in(&folder)?;
     names.retain(|name| !name.starts_with('.'));
@@ -183,6 +175,9 @@ fn judge_old_folder(shown: &str, why: Option<&str>) -> Done {
 /// 在稿件里选中三个字，拖到下面松手。
 #[cfg(windows)]
 fn drag_words(bench: &Bench) -> Done<String> {
+    // 书名栏，和是不是在导入页。
+    const TITLE: &str = "document.querySelector('.ai7-bar h1')?.textContent ?? ''";
+    const IMPORTING: &str = "!!document.querySelector('.ai7-import')";
     let (portable, wanted) = bench.portable(BOOK)?;
     let place = pick(&wanted, 1)[0];
     let (app, mut page) = App::open_watched(&portable)?;
@@ -300,7 +295,17 @@ fn pick_folder(dialog: Window, folder: &Path) -> Done {
     pick_file(dialog, folder)
 }
 
-/// 结尾记录在最后面的 64 KB 里，写到一半的包还没有它。
+/// 服务先写 `.part`，读回核对、记好原库以后才改名，改了名的才算写好了。
+fn backup_written(folder: &Path) -> bool {
+    names_in(folder).is_ok_and(|names| {
+        names.iter().any(|name| {
+            !name.ends_with(".part")
+                && fs::read(folder.join(name)).is_ok_and(|one| complete_zip(&one))
+        })
+    })
+}
+
+/// 开头和结尾记录都在。看不出写完了没有：包里原样存着的 Word 原稿自带结尾记录。
 fn complete_zip(bytes: &[u8]) -> bool {
     let tail = &bytes[bytes.len().saturating_sub(22 + 0xffff)..];
     bytes.starts_with(b"PK") && tail.windows(4).any(|part| part == b"PK\x05\x06")
@@ -372,7 +377,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_backup_still_being_written_is_not_complete() {
+    fn a_zip_without_its_end_record_is_not_complete() {
         let mut whole = b"PK\x03\x04data".to_vec();
         assert!(!complete_zip(&whole));
         whole.extend(b"PK\x05\x06");
@@ -380,6 +385,22 @@ mod tests {
         assert!(complete_zip(&whole));
         assert!(!complete_zip(&whole[..whole.len() - 20]));
         assert!(!complete_zip(b""));
+    }
+
+    #[test]
+    fn a_backup_is_written_only_once_the_service_has_renamed_it() {
+        let folder = ai7_tests::new_data_dir();
+        // 改名以前内容已经齐了（包里的原稿还自带 zip 的结尾记号）。
+        let part = folder.join("AI7备份-20261227.zip.part");
+        fs::write(
+            &part,
+            [b"PK\x03\x04PK\x05\x06".as_slice(), &[0; 18]].concat(),
+        )
+        .unwrap();
+        assert!(!backup_written(&folder));
+        fs::rename(&part, folder.join("AI7备份-20261227.zip")).unwrap();
+        assert!(backup_written(&folder));
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
