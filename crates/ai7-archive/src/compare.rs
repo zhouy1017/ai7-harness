@@ -162,7 +162,9 @@ pub(crate) fn compare(
                 delta.new.remove(&id);
             }
             Some(&after)
-                if !regrouped.contains(&id) && weigh(text, after, lexicon, harmless).counts() =>
+                if !(delta.old.contains(&id) && delta.new.contains(&id))
+                    && !regrouped.contains(&id)
+                    && weigh(text, after, lexicon, harmless).counts() =>
             {
                 delta.old.insert(id);
                 delta.new.insert(id);
