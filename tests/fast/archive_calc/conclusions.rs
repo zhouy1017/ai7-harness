@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use ai7_archive::{
-    Baselines, BookTime, BookVerdict, Chapter, Conclusion, ConclusionKind, Event, Fact, Fate,
-    Judged, Layer, Place, Reason, Structured, Thread, assess, lexicon, unchanged,
+    AgeBasis, Baselines, BookTime, BookVerdict, Chapter, Conclusion, ConclusionKind, Event, Fact,
+    Fate, Judged, Layer, Place, Reason, Structured, Thread, assess, lexicon, unchanged,
 };
 
 use super::{chapter, chapter_id, merging::fact, paragraph_id, refs, thousand};
@@ -230,12 +230,15 @@ fn whole_book_conclusions_are_measured_from_their_own_start() {
     let new = book(&parts);
     let mut quoting = conclusion(1, ConclusionKind::Judgment);
     quoting.paragraphs = vec![paragraph_id(1000)];
+    let mut layer_quoting = conclusion(4, ConclusionKind::BookLayer);
+    layer_quoting.paragraphs = vec![paragraph_id(1000)];
     let all = [
         quoting,
         conclusion(2, ConclusionKind::Judgment),
         conclusion(3, ConclusionKind::BookLayer),
+        layer_quoting,
     ];
-    let run = |layer: &[Chapter]| {
+    let run = |layer: &[Chapter], reread: bool| {
         let baselines = Baselines {
             updated: &new,
             chapter_read: &old,
@@ -251,10 +254,10 @@ fn whole_book_conclusions_are_measured_from_their_own_start() {
             &BTreeMap::new(),
             (&[], &[]),
             &all,
-            false,
+            reread,
         )
     };
-    let report = run(&old);
+    let report = run(&old, false);
     assert_eq!(report.verdict, BookVerdict::Update);
     assert_eq!(report.chapters[0].level, ai7_archive::Level::Untouched);
     assert!(
@@ -263,11 +266,20 @@ fn whole_book_conclusions_are_measured_from_their_own_start() {
             .contains(&Reason::CitedChanged)
     );
     assert!(report.conclusions[1].reasons.contains(&Reason::TextChanged));
+    assert!(
+        report.conclusions[3]
+            .reasons
+            .contains(&Reason::CitedChanged)
+    );
     // 后台只更新了章条目和全书层：判断照样要更新。
-    let report = run(&new);
+    let report = run(&new, false);
     assert_eq!(report.verdict, BookVerdict::Update);
     let fates: Vec<Fate> = report.conclusions.iter().map(|one| one.fate).collect();
-    assert_eq!(fates, [Fate::Update, Fate::Update, Fate::Keep]);
+    assert_eq!(fates, [Fate::Update, Fate::Update, Fate::Keep, Fate::Keep]);
+    // 编辑自己选了重新通读。
+    let report = run(&new, true);
+    assert_eq!(report.verdict, BookVerdict::Redo);
+    assert!(report.conclusions.iter().all(|one| one.fate == Fate::Redo));
 }
 
 #[test]
@@ -315,7 +327,49 @@ fn who_said_it_and_in_which_layer_are_part_of_a_fact() {
     spoken.layer = Layer::Dialogue;
     let mut someone = old.clone();
     someone.said_by = Some("三叔".to_owned());
-    for new in [spoken, someone] {
+    let mut counted = old.clone();
+    counted.age_basis = AgeBasis::Nominal;
+    let mut from = old.clone();
+    from.time.from = Some("1910".to_owned());
+    let mut to = old.clone();
+    to.time.to = Some("1911".to_owned());
+    for new in [spoken, someone, counted, from, to] {
         assert!(!unchanged(std::slice::from_ref(&old), &[new]));
+    }
+}
+
+/// 连着两段一样的话，改一段、删一段：账要记在那一段头上，按段号认。
+#[test]
+fn a_change_to_a_repeated_line_is_charged_to_that_paragraph() {
+    let filler = thousand();
+    let mut before = refs(&filler);
+    before.extend(["走！", "走！"]);
+    let old = [chapter(1, &before)];
+    let cite = |key, kind, at: u32| {
+        let mut one = conclusion(key, kind);
+        one.paragraphs = vec![paragraph_id(1000 + at)];
+        one
+    };
+    let all = [
+        cite(1, ConclusionKind::Finding, 10),
+        cite(2, ConclusionKind::Finding, 11),
+        cite(3, ConclusionKind::BookLayer, 10),
+    ];
+    let fates = |new: &[Chapter]| -> Vec<Fate> {
+        let judged = judge(&old, new, (&[], &[]), &all);
+        judged.iter().map(|one| one.fate).collect()
+    };
+    use Fate::{Keep, Update};
+    for (changed, first, second) in [(10, Update, Keep), (11, Keep, Update)] {
+        let mut new = old.clone();
+        new[0].paragraphs[changed].text = "别走！";
+        assert_eq!(fates(&new), [first, second, first], "改了第 {changed} 段");
+        let mut removed = old.clone();
+        removed[0].paragraphs.remove(changed);
+        assert_eq!(
+            fates(&removed),
+            [first, second, first],
+            "删了第 {changed} 段"
+        );
     }
 }

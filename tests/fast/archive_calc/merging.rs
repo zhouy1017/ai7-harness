@@ -196,7 +196,7 @@ fn generic_callings_never_merge_across_chapters() {
         })
         .collect();
     assert!(merged.is_empty(), "被自动合了：{merged:?}");
-    for name in ["沈知远", "张伟", "诸葛亮", "王冕", "范进"] {
+    for name in ["沈知远", "张伟", "王冕", "范进", "杜少卿", "赵敏"] {
         let mentions = [mention(1, name), mention(2, name)];
         assert_eq!(groups(&mentions, &[], &[]), [vec![1, 2]], "{name}");
     }
@@ -293,4 +293,58 @@ fn only_narrated_facts_tell_namesakes_apart() {
         ];
         assert_eq!(groups(&mentions, &told, &[]), [vec![1, 2]], "{layer:?}");
     }
+}
+
+/// 名单之外的泛称也不能合：整个称呼是词典里的一个词，或末字像在叫人。
+#[test]
+fn callings_outside_any_list_never_merge() {
+    // 管事、门斗、屠户在公开样书里各指不同的人。诸葛亮在词典里，宁可列候选。
+    let words = "管事 门斗 都督 屠户 郎中 班头 支书 干部 干事 文书 武官 宫女 向导 卫士 农妇 富商 童养媳 商贩 马贼 高僧 明星 管营 司务 富户 马弁 都头 边将 那女孩 那老头 那厮 那汉 白衣女 云游僧 诸葛亮";
+    let merged: Vec<&str> = words
+        .split_whitespace()
+        .filter(|word| {
+            let mentions = [mention(1, word), mention(2, word)];
+            resolve(&mentions, &[], &[], &[]).people.len() != 2
+        })
+        .collect();
+    assert!(merged.is_empty(), "被自动合了：{merged:?}");
+}
+
+/// 记过账的程序决定继续算数：撤一处、或编辑纠正一处，只拆出那一处。
+#[test]
+fn taking_back_one_program_merge_splits_only_that_one() {
+    let mentions: Vec<Mention> = (1..=60).map(|n| mention(n, "沈知远")).collect();
+    let recorded = resolve(&mentions, &[], &[], &[]).decisions;
+    assert_eq!(recorded.len(), 59);
+    let apart = [(1..=60).filter(|&n| n != 17).collect(), vec![17]];
+    let mut revoked = recorded.clone();
+    let at = revoked
+        .iter()
+        .position(|one| one.second == key(17))
+        .unwrap();
+    revoked[at].revoked = true;
+    assert_eq!(groups(&mentions, &[], &revoked), apart);
+    let mut corrected = recorded.clone();
+    corrected.push(decision(60, 1, 17, Verdict::Different, DecidedBy::Editor));
+    assert_eq!(groups(&mentions, &[], &corrected), apart);
+    let found = resolve(&mentions, &[], &[], &corrected);
+    assert!(found.candidates.is_empty() && found.decisions.is_empty());
+    // 记过账的两处现在不叫同一个名字了（章条目重做过），旧账不能把他们合起来。
+    let renamed = [mention(1, "沈知远"), mention(2, "沈怀山")];
+    let old = [decision(1, 1, 2, Verdict::Same, DecidedBy::Program)];
+    assert_eq!(groups(&renamed, &[], &old), [vec![1], vec![2]]);
+}
+
+#[test]
+fn the_last_word_of_the_editor_counts_and_unsure_blocks_namesakes() {
+    let mentions = [mention(1, "张伟"), mention(2, "张伟")];
+    let unsure = [decision(1, 1, 2, Verdict::Unsure, DecidedBy::Model)];
+    assert_eq!(groups(&mentions, &[], &unsure), [vec![1], vec![2]]);
+    let changed_mind = [
+        decision(1, 1, 2, Verdict::Same, DecidedBy::Editor),
+        decision(2, 1, 2, Verdict::Different, DecidedBy::Editor),
+    ];
+    let found = resolve(&mentions, &[], &[], &changed_mind);
+    assert_eq!(found.people.len(), 2);
+    assert!(found.candidates.is_empty(), "编辑说过不是，不再问");
 }

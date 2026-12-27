@@ -340,3 +340,55 @@ fn one_return_is_measured_the_same_way() {
     let count = counted_change(&chapter(1, &old), &chapter(1, &new), &lexicon(&[]), &[]);
     assert_eq!(count, 21);
 }
+
+/// 只改一段：待查的正好是那一段。
+#[test]
+fn only_the_changed_paragraph_is_left_unchecked() {
+    let mut texts = thousand();
+    let kept = texts.clone();
+    let before = refs(&kept);
+    let old = [chapter(1, &before)];
+    rewrite(&mut texts, 3, 0, 4);
+    let after = refs(&texts);
+    let new = [chapter(1, &after)];
+    let baselines = Baselines::all(&old);
+    let report = assess_chapters(&baselines, &new, &lexicon(&[]), &[], &BTreeMap::new());
+    assert_eq!(report.chapters[0].unchecked, [paragraph_id(1003)]);
+}
+
+/// 拆章并章就是重写，算大改的章数时也一样（ADR 0012 第 3、7 条）。
+#[test]
+fn splitting_and_merging_chapters_counts_toward_a_major_revision() {
+    // 十章，每章十五段。
+    let texts = thousand();
+    let fifteen: Vec<String> = (0..150)
+        .map(|n| {
+            let mut text: Vec<char> = texts[n % 10].chars().collect();
+            text.rotate_left(n / 10);
+            text.into_iter().collect()
+        })
+        .collect();
+    let parts: Vec<Vec<&str>> = fifteen.chunks(15).map(refs).collect();
+    let old: Vec<Chapter> = (1..=10)
+        .map(|n| chapter(n, &parts[n as usize - 1]))
+        .collect();
+    let grade = |new: &[Chapter]| {
+        let baselines = Baselines::all(&old);
+        assess_chapters(&baselines, new, &lexicon(&[]), &[], &BTreeMap::new())
+    };
+    // 前两章各把最后两段分出去成了新章，一个字没改：四章重写。
+    let mut split = old.clone();
+    for (at, id) in [(1, 12), (0, 11)] {
+        let mut part = chapter(id, &[]);
+        part.paragraphs = split[at].paragraphs.split_off(13);
+        split.insert(at + 1, part);
+    }
+    assert_eq!(grade(&split).verdict, BookVerdict::Redo);
+    // 删掉最后一章的标题，段落散进前九章。
+    let mut merged = old.clone();
+    let loose = merged.pop().unwrap().paragraphs;
+    for (at, paragraph) in loose.into_iter().enumerate() {
+        merged[at % 9].paragraphs.push(paragraph);
+    }
+    assert_eq!(grade(&merged).verdict, BookVerdict::Redo);
+}

@@ -93,7 +93,7 @@ pub fn resolve(
     // 编辑对同一对以最后一次为准。
     let mut editor: BTreeMap<(usize, usize), Verdict> = BTreeMap::new();
     let (mut barred, mut model_barred, mut model_same) = (Pairs::new(), Pairs::new(), Vec::new());
-    let mut recorded = Pairs::new();
+    let (mut recorded, mut program_same) = (Pairs::new(), Vec::new());
     for decision in decisions {
         let Some(pair) = pair_of(&decision.first, &decision.second) else {
             continue;
@@ -119,7 +119,8 @@ pub fn resolve(
             (DecidedBy::Model, Verdict::Different) => {
                 model_barred.insert(pair);
             }
-            (DecidedBy::Program, _) => {}
+            (DecidedBy::Program, Verdict::Same) => program_same.push(pair),
+            (DecidedBy::Program, Verdict::Different) => {}
         }
     }
     for group in together {
@@ -159,6 +160,16 @@ pub fn resolve(
             if matches!(classify(name), NameKind::Full { sure: true, .. }) {
                 full.entry(name).or_default().push(at);
             }
+        }
+    }
+    // 记过账、没撤的程序决定照样算数，撤一处只拆那一处。当初凭的全名现在对不上的不算。
+    for (one, other) in program_same {
+        let same_name = |name: &String| {
+            full.get(name.as_str())
+                .is_some_and(|at| at.contains(&one) && at.contains(&other))
+        };
+        if mentions[one].names.iter().any(same_name) {
+            clusters.join(one, other, cannot);
         }
     }
     let mut program = Vec::new();

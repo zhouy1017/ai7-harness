@@ -2,6 +2,8 @@
 //!
 //! 只为两件事：改动碰到称谓要计入；归并时哪些称呼不能单独当作一个人的名字。
 
+use std::sync::LazyLock;
+
 use ai7_text::Lexicon;
 
 use crate::compare::folded;
@@ -28,7 +30,11 @@ const CALLINGS: &[&str] = &[
 ];
 
 /// 以这些字收尾的像泛称（“车夫”“杭州人”），也可能真是名字（“周树人”）：程序不自己合，只列候选。
-const GENERIC_ENDS: &str = "人匠夫父母兵客长主师子民";
+const GENERIC_ENDS: &str = "人匠夫父母兵客长主师子民头将僧女";
+
+/// 不带书里名称的分词词典。整个称呼是词典里的一个词（“管事”“门斗”“都督”）就拿不准是不是名字：
+/// 按职业和身份叫人的词列不完，认得的词一律只列候选，连“诸葛亮”这样的名人名字也是。
+static DICTIONARY: LazyLock<Lexicon> = LazyLock::new(|| Lexicon::new([""; 0]));
 
 /// 只在称呼末尾认的单字称谓。
 const SHORT_TITLES: &str = "总工董爷叔伯婶姨舅姑爸妈爹娘哥姐弟妹嫂翁公婆氏某兄";
@@ -48,7 +54,7 @@ const SURNAMES: &str = concat!(
     "涂成苗谷盛曲翁冉骆蓝路游辛靳管柴蒙鲍华喻祁蒲房滕屈饶解牟艾尤阳时穆农司卓古吉缪简车项连芦麦褚娄窦戚岑景党",
     "宫费卜冷晏席卫米柏宗瞿桂全佟应臧闵苟邬边卞姬师和仇栾隋商刁沙荣巫寇桑郎甄丛仲虞敖巩明佘池查麻苑迟邝封谈匡",
     "鞠惠荆乐冀郁胥南班储原栗燕楚鄢劳谌奚皮蔺楼盘满闻位厉伊仝区郜海阚花权强帅屠豆朴盖练廉禹井祖漆巴丰支卿国狄",
-    "平计索宣晋相初门云容敬来扈晁芮都普阙浦戈伏鹿薄邸雍辜羊乌母裘亓修邰赫杭况那宿鲜印逯隆茹诸战慕危玉银亢嵇公",
+    "平计索宣晋相初门云容敬来扈晁芮都普阙浦戈伏鹿薄邸雍辜羊乌母裘亓修邰赫杭况宿鲜印逯隆茹诸战慕危玉银亢嵇公",
     "哈湛宾戎勾茅利于呼居揭干但尉冶斯元束檀衣信展阴昝智幸奉植衡富尧闭由"
 );
 
@@ -122,7 +128,7 @@ pub(crate) fn classify(name: &str) -> NameKind<'_> {
     if ends_titled || given.chars().count() > 2 {
         return NameKind::Other;
     }
-    let sure = !given.ends_with(|c| GENERIC_ENDS.contains(c));
+    let sure = !given.ends_with(|c| GENERIC_ENDS.contains(c)) && DICTIONARY.words(name).len() > 1;
     NameKind::Full {
         surname,
         given,

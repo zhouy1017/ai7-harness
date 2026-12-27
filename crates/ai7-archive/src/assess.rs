@@ -132,8 +132,8 @@ impl Inputs<'_, '_, '_> {
             conclusions,
         } = *self;
         let updated = by_id(base);
-        let read = by_id(chapter_read);
-        let now = by_id(current);
+        let sides = Sides::new(chapter_read, current);
+        let Sides { read, now, .. } = &sides;
         let whole = compare(&paragraphs(base), &paragraphs(current), lexicon, harmless);
         let cited: BTreeSet<ParagraphId> = conclusions
             .iter()
@@ -143,8 +143,6 @@ impl Inputs<'_, '_, '_> {
             .collect();
 
         let order = moved(base, current);
-        let came_from = owners(chapter_read);
-        let goes_to = owners(current);
         let chapters: Vec<ChapterGrade> = current
             .iter()
             .map(|chapter| {
@@ -158,23 +156,14 @@ impl Inputs<'_, '_, '_> {
                         unchecked: chapter.paragraphs.iter().map(|one| one.id).collect(),
                     };
                 };
-                // 分出去成了新章，或者并进了别的章。
-                let split = full.paragraphs.iter().any(|one| {
-                    goes_to
-                        .get(&one.id)
-                        .is_some_and(|to| !read.contains_key(to))
-                });
-                let merged = chapter.paragraphs.iter().any(|one| {
-                    came_from
-                        .get(&one.id)
-                        .is_some_and(|from| !now.contains_key(from))
-                });
                 let delta = compare(&before.paragraphs, &chapter.paragraphs, lexicon, harmless);
                 // 读过以后没更新过的，两个起点是同一份，不比第二遍。
                 let again = (full.paragraphs != before.paragraphs)
                     .then(|| compare(&full.paragraphs, &chapter.paragraphs, lexicon, harmless));
                 let since_read = again.as_ref().unwrap_or(&delta);
-                let level = if split || merged || rewritten(full, chapter, since_read) {
+                let level = if sides.split_or_merged(full, chapter)
+                    || rewritten(full, chapter, since_read)
+                {
                     Level::Rewritten
                 } else {
                     let cited = before.paragraphs.iter().any(|one| cited.contains(&one.id));
@@ -323,6 +312,41 @@ impl State {
     }
 }
 
+/// 上次读过的稿和现稿的章对章。
+struct Sides<'s, 't> {
+    read: BTreeMap<ChapterId, &'s Chapter<'t>>,
+    now: BTreeMap<ChapterId, &'s Chapter<'t>>,
+    /// 段落原来在哪一章、现在在哪一章。
+    came_from: BTreeMap<ParagraphId, ChapterId>,
+    goes_to: BTreeMap<ParagraphId, ChapterId>,
+}
+
+impl<'s, 't> Sides<'s, 't> {
+    fn new(read: &'s [Chapter<'t>], now: &'s [Chapter<'t>]) -> Self {
+        Self {
+            read: by_id(read),
+            now: by_id(now),
+            came_from: owners(read),
+            goes_to: owners(now),
+        }
+    }
+
+    /// 这一章有段落分出去成了新章，或者别的章并了进来。
+    fn split_or_merged(&self, read: &Chapter, now: &Chapter) -> bool {
+        let split = read.paragraphs.iter().any(|one| {
+            self.goes_to
+                .get(&one.id)
+                .is_some_and(|to| !self.read.contains_key(to))
+        });
+        let merged = now.paragraphs.iter().any(|one| {
+            self.came_from
+                .get(&one.id)
+                .is_some_and(|from| !self.now.contains_key(from))
+        });
+        split || merged
+    }
+}
+
 fn by_id<'s, 't>(book: &'s [Chapter<'t>]) -> BTreeMap<ChapterId, &'s Chapter<'t>> {
     book.iter().map(|one| (one.id, one)).collect()
 }
@@ -389,15 +413,15 @@ fn major(
     if whole.counted * 100 > MAJOR_PERCENT * whole.total {
         return true;
     }
-    let before = by_id(read);
-    let after = by_id(now);
+    let sides = Sides::new(read, now);
+    let (before, after) = (&sides.read, &sides.now);
     let deleted = before.keys().filter(|id| !after.contains_key(id)).count();
     let new_or_rewritten = now
         .iter()
         .filter(|chapter| {
             before.get(&chapter.id).is_none_or(|old| {
                 let delta = compare(&old.paragraphs, &chapter.paragraphs, lexicon, harmless);
-                rewritten(old, chapter, &delta)
+                sides.split_or_merged(old, chapter) || rewritten(old, chapter, &delta)
             })
         })
         .count();

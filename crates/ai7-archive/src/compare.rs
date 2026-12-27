@@ -67,6 +67,8 @@ pub(crate) fn compare(
     }
 
     let pairing = pair(&old_texts, &new_texts);
+    // 拆开或并起来过的旧段。
+    let mut regrouped = BTreeSet::new();
     // 没有配成对的段，序号指有内容的段。`true` 是配对时就没有对面，不是分不清。
     let (mut lone_old, mut lone_new) = (Vec::new(), Vec::new());
     for link in pairing.links() {
@@ -75,6 +77,9 @@ pub(crate) fn compare(
             LinkKind::Same => {}
             LinkKind::Edited | LinkKind::Split | LinkKind::Merged => {
                 delta.reshaped |= link.kind != LinkKind::Edited;
+                if link.kind != LinkKind::Edited {
+                    regrouped.extend(link.old.iter().map(|&at| old[olds[at]].id));
+                }
                 let before: String = link.old.iter().map(|&at| old_texts[at]).collect();
                 let after: String = link.new.iter().map(|&at| new_texts[at]).collect();
                 let ids = |side: &[Paragraph], places: &[usize], numbers: &[usize]| {
@@ -97,19 +102,27 @@ pub(crate) fn compare(
     }
 
     // 逐字相同的先抵掉：短段单独挪位置时配对器不认，但文字并没有改。
-    let mut same: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (place, &(at, _)) in lone_new.iter().enumerate().rev() {
-        same.entry(new_texts[at]).or_default().push(place);
-    }
+    // 段号也相同的先认，重复句才不会记到别的段上；其余按文字认。
     let mut used = vec![false; lone_new.len()];
-    lone_old.retain(|&(at, lone)| {
-        let Some(place) = same.get_mut(old_texts[at]).and_then(Vec::pop) else {
-            return true;
-        };
-        used[place] = true;
-        delta.reshaped |= lone || lone_new[place].1;
-        false
-    });
+    for same_paragraph in [true, false] {
+        let key = |text, id: ParagraphId| (text, same_paragraph.then_some(id));
+        let mut same: HashMap<_, Vec<usize>> = HashMap::new();
+        for (place, &(at, _)) in lone_new.iter().enumerate().rev() {
+            if !used[place] {
+                let found = same.entry(key(new_texts[at], new[news[at]].id));
+                found.or_default().push(place);
+            }
+        }
+        lone_old.retain(|&(at, lone)| {
+            let wanted = key(old_texts[at], old[olds[at]].id);
+            let Some(place) = same.get_mut(&wanted).and_then(Vec::pop) else {
+                return true;
+            };
+            used[place] = true;
+            delta.reshaped |= lone || lone_new[place].1;
+            false
+        });
+    }
 
     // 段号没变的是原地重写，不算一删一增。
     let by_id: HashMap<ParagraphId, usize> = lone_new
@@ -137,7 +150,51 @@ pub(crate) fn compare(
         }
     }
     delta.counted += removed.max(added);
+
+    // 段号还在的，这一段改没改以段号为准：有重复句时配对器可能记到文字相同的另一段上。
+    let now: HashMap<ParagraphId, &str> =
+        news.iter().map(|&at| (new[at].id, new[at].text)).collect();
+    for &at in &olds {
+        let Paragraph { id, text } = old[at];
+        match now.get(&id) {
+            Some(&after) if after == text => {
+                delta.old.remove(&id);
+                delta.new.remove(&id);
+            }
+            Some(&after)
+                if !regrouped.contains(&id) && weigh(text, after, lexicon, harmless).counts() =>
+            {
+                delta.old.insert(id);
+                delta.new.insert(id);
+            }
+            _ => {}
+        }
+    }
     delta
+}
+
+/// 一处改动：碰没碰关键词，计入几个字。
+struct Weight {
+    keyword: bool,
+    size: usize,
+}
+
+impl Weight {
+    fn counts(&self) -> bool {
+        self.keyword || self.size > 0
+    }
+}
+
+fn weigh(old: &str, new: &str, lexicon: &Lexicon, harmless: &[Harmless]) -> Weight {
+    let (before, after) = (folded(old), folded(new));
+    let keyword = !lexicon.touched(&before, &after).is_empty();
+    // 碰到关键词的一律计入，不管它是不是错别字。
+    let size = if keyword {
+        changed_words(&before, &after)
+    } else {
+        changed_words(&forgiven(before, &after, harmless), &after)
+    };
+    Weight { keyword, size }
 }
 
 impl Delta {
@@ -148,18 +205,11 @@ impl Delta {
         lexicon: &Lexicon,
         harmless: &[Harmless],
     ) {
-        let (before, after) = (folded(old.0), folded(new.0));
-        let keyword = !lexicon.touched(&before, &after).is_empty();
-        // 碰到关键词的一律计入，不管它是不是错别字。
-        let size = if keyword {
-            changed_words(&before, &after)
-        } else {
-            changed_words(&forgiven(before, &after, harmless), &after)
-        };
-        self.keyword |= keyword;
-        self.counted += size;
-        self.largest = self.largest.max(size);
-        if keyword || size > 0 {
+        let weight = weigh(old.0, new.0, lexicon, harmless);
+        self.keyword |= weight.keyword;
+        self.counted += weight.size;
+        self.largest = self.largest.max(weight.size);
+        if weight.counts() {
             self.old.extend(old.1);
             self.new.extend(new.1);
         }
