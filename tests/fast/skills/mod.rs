@@ -76,33 +76,30 @@ fn builtins() -> Vec<Skill> {
 #[test]
 fn every_builtin_passes_the_same_check_as_an_outside_skill() {
     let skills = builtins();
-    let listed: Vec<(&str, Mount)> = skills
-        .iter()
-        .map(|skill| (skill.id(), skill.mount()))
-        .collect();
     use Mount::*;
-    assert_eq!(
-        listed,
-        [
-            ("article.author-bio", DerivedDoc),
-            ("article.press", DerivedDoc),
-            ("article.recommendation", DerivedDoc),
-            ("article.select", DerivedDoc),
-            ("article.synopsis", DerivedDoc),
-            ("ask.mark", Ask),
-            ("ask.passage", Ask),
-            ("mechanical.format", MechanicalPass),
-            ("mechanical.punctuation", MechanicalPass),
-            ("mechanical.typos", MechanicalPass),
-            ("reading.cast", ReadingPass),
-            ("reading.plot", ReadingPass),
-            ("reconcile.cross", Reconcile),
-            ("report.author", ReviewReport),
-            ("report.editorial", ReviewReport),
-            ("rewrite.polish", RewriteSelection),
-            ("standard.determine", MechanicalPass),
-        ]
-    );
+    // 这几项一项不能少。清单由目录生成，往里加新技能不用改这里。
+    for (id, mount) in [
+        ("article.author-bio", DerivedDoc),
+        ("article.press", DerivedDoc),
+        ("article.recommendation", DerivedDoc),
+        ("article.select", DerivedDoc),
+        ("article.synopsis", DerivedDoc),
+        ("ask.mark", Ask),
+        ("ask.passage", Ask),
+        ("mechanical.format", MechanicalPass),
+        ("mechanical.punctuation", MechanicalPass),
+        ("mechanical.typos", MechanicalPass),
+        ("reading.cast", ReadingPass),
+        ("reading.plot", ReadingPass),
+        ("reconcile.cross", Reconcile),
+        ("report.author", ReviewReport),
+        ("report.editorial", ReviewReport),
+        ("rewrite.polish", RewriteSelection),
+        ("standard.determine", MechanicalPass),
+    ] {
+        let found = skills.iter().find(|skill| skill.id() == id);
+        assert_eq!(found.map(Skill::mount), Some(mount), "{id}");
+    }
     for skill in &skills {
         let basis = skill.basis().unwrap_or_default();
         assert!(
@@ -186,7 +183,13 @@ fn the_standard_skill_asks_for_the_four_things() {
 #[test]
 fn the_three_mechanical_checks_fit_one_request() {
     let skills = builtins();
-    let batches = check_batches(&skills, Mount::MechanicalPass, |_| Fit::No);
+    let ids = [
+        "mechanical.format",
+        "mechanical.punctuation",
+        "mechanical.typos",
+    ];
+    let three = skills.iter().filter(|skill| ids.contains(&skill.id()));
+    let batches = check_batches(three, Mount::MechanicalPass, |_| Fit::No);
     let sizes: Vec<usize> = batches.iter().map(Vec::len).collect();
     assert_eq!(sizes, [3]);
 }
@@ -323,12 +326,18 @@ fn a_directory_reports_what_is_not_a_skill() {
     let good = std::fs::read_to_string(assets().join("mechanical.typos.md")).unwrap();
     std::fs::write(dir.join("mechanical.typos.md"), &good).unwrap();
     std::fs::write(dir.join("copy.md"), &good).unwrap();
+    let untriggered = good.replace("\r\n", "\n").replace("triggers: 一律\n", "");
+    std::fs::write(dir.join("bad.md"), untriggered).unwrap();
+    std::fs::write(dir.join("latin.md"), [0xff, 0xfe]).unwrap();
     std::fs::write(dir.join("run.sh"), "echo").unwrap();
     std::fs::create_dir(dir.join("nested.md")).unwrap();
     let Loaded { skills, problems } = load(&dir, &Signatures).unwrap();
     assert_eq!(skills.len(), 1);
     let at: Vec<&str> = problems.iter().map(|problem| problem.at.as_str()).collect();
-    assert_eq!(at, ["copy.md", "nested.md", "run.sh"]);
+    assert_eq!(at, ["bad.md", "copy.md", "latin.md", "nested.md", "run.sh"]);
+    assert_eq!(problems[0].code, "E_MISSING_FIELD");
+    assert!(problems[0].why.contains("triggers"), "{}", problems[0].why);
+    assert_eq!(problems[2].code, "E_SCHEMA_VERSION");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -470,6 +479,42 @@ fn forged_labels_missing_seals_and_loose_pins_are_refused() {
     assert!(refused("CloseCheck", &unknown).contains(&"E_SKILL_PIN_MISSING"));
     let unpinned = CLOSE.replace("{mechanical.typos}", "skill=mechanical.typos");
     assert!(refused("CloseCheck", &unpinned).contains(&"E_SKILL_PIN_MISSING"));
+}
+
+#[test]
+fn a_changed_recipe_is_a_new_version() {
+    let version = |steps: &str| recipe("CloseCheck", steps).unwrap().version;
+    assert_eq!(version(CLOSE), version(CLOSE));
+    let shorter = CLOSE
+        .replace("step: seam | check.seam_splice | takes=find,rules\n", "")
+        .replace("takes=seam", "takes=find");
+    assert_ne!(version(CLOSE), version(&shorter));
+}
+
+/// 逐窗这一步的必收里没有档案视图；技能必收它，前面就得给。
+#[test]
+fn a_window_step_gets_what_its_skill_must_take() {
+    let cast = std::fs::read_to_string(assets().join("reading.cast.md"))
+        .unwrap()
+        .replace("id: reading.cast", "id: outside")
+        .replace("ArchiveView?", "ArchiveView");
+    let mut library = Library::default();
+    library.add(check_skill("outside.md", &cast, &Signatures).unwrap());
+    let skill = library.iter().next().unwrap();
+    let pinned = format!("skill=outside@{}", skill.version());
+    let without = format!(
+        "step: text | fetch.paragraphs
+         step: rules | fetch.rules
+         step: find | llm.map_windows | takes=text,rules | {pinned}
+         step: rank | check.risk_rank | takes=find
+         step: out | emit.marks | takes=rank"
+    );
+    let problems = recipe_from(&library, "DeepRead", &without).unwrap_err();
+    assert_eq!(codes(&problems), ["E_TYPE_MISMATCH"]);
+    let with = without
+        .replace("takes=text,rules", "takes=text,rules,archive")
+        .replace("step: find", "step: archive | fetch.archive\n step: find");
+    recipe_from(&library, "DeepRead", &with).unwrap();
 }
 
 /// 记人物的技能交档案条目，细查这一遍的逐窗步骤交不出来。

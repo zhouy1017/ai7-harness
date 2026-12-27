@@ -70,6 +70,30 @@ fn an_old_version_is_never_replaced() {
     assert!(old.instruction(1).text.ends_with("不适用的情形：不适用"));
 }
 
+/// 只改声明不改正文，读出来也是另一版，两版都留着。
+#[test]
+fn a_change_to_any_declared_line_is_a_new_version() {
+    let one = text("a", "Check", "一律", "正文");
+    let mut library = Library::default();
+    let changes = [
+        ("", ""),
+        ("name: 名", "name: 新名"),
+        ("summary: 简介", "summary: 新简介"),
+        ("role: Check", "role: Record"),
+        ("output: 错字", "output: 标点"),
+        ("takes: ParagraphSet", "takes: ParagraphSet, RuleSlice?"),
+        ("gives: FindingList", "gives: CheckReport"),
+        ("triggers: 一律", "triggers: 诗词"),
+        ("not_for: 不适用", "not_for: 另一种情形"),
+        ("not_for: 不适用", "not_for: 不适用\nbasis: 初值"),
+    ];
+    for (from, to) in changes {
+        assert!(one.contains(from), "{from}");
+        library.add(check_skill("a", &one.replacen(from, to, 1), &Open).unwrap());
+    }
+    assert_eq!(library.iter().count(), changes.len());
+}
+
 #[test]
 fn checks_go_three_at_a_time_and_unsure_ones_stay() {
     let skills = [
