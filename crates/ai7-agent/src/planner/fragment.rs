@@ -1,7 +1,7 @@
 //! 片段：计划里能选的一种做法。步骤、技能、写到哪里都定死在片段里，计划只能按名字挑。
 
 use ai7_protocol::work::{
-    order::{Instruction, Need, Params, Step, Target, WorkKind},
+    order::{Instruction, Need, Params, Step, WorkKind},
     terms::{Artifact, Channel, DocumentKind, Operator},
 };
 use ai7_runtime::ops::{Give, signature};
@@ -142,18 +142,13 @@ pub fn menu(desk: &Desk<'_>) -> String {
     }
     text += "【可用的范围】只能从这里挑。\n";
     for place in desk.places {
-        let what = match place.target {
-            Target::Manuscript { .. } => "稿件",
-            Target::Chapter { .. } => "一章",
-            Target::Mark { .. } => "一条标记",
-            Target::Document { .. } => "一份文档",
+        let spans = desk.readable(place).unwrap_or_default();
+        let at: Vec<_> = spans.iter().map(|span| desk.layout.say(span)).collect();
+        let at = match at[..] {
+            [] => "没有写是正文的哪几处".to_owned(),
+            _ => at.join("；"),
         };
-        text += &format!("- {}：{what}", place.id);
-        for (count, span) in place.spans.iter().enumerate() {
-            text += if count == 0 { "，" } else { "；" };
-            text += &desk.layout.say(span);
-        }
-        text.push('\n');
+        text += &format!("- {}：{}，{at}\n", place.id, words::target(place.target));
     }
     text
 }

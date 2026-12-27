@@ -86,7 +86,7 @@ fn ended(room: &mut Room, key: &str, checked: &[Span], counts: [u32; 4], said: &
     slip(&order, &facts, &room.layout).unwrap()
 }
 
-/// 做到一半：两张做完、一张在做、一张停着、一张没开始，有几十件没有定的事，有缺口。
+/// 做到一半：两张做完、一张在做、一张停着、一张没做成、一张没开始，有几十件没有定的事，有缺口。
 fn halfway() -> (Room, Vec<Slip>) {
     let mut room = Room::new(&[&said(), "查全书。"]);
     let parts = [2, 4, 6, 8].map(|number| span((number, 0), (number, 10)));
@@ -97,7 +97,12 @@ fn halfway() -> (Room, Vec<Slip>) {
         order("c", "close-check", "ch3", "E2"),
         after("d", "reconcile", "book", "E2", &["a", "b"]),
         order("e", "scan", "parts", "E2"),
+        order("f", "deep-read", "ch4", "E2"),
     ]));
+    let f = room.order("f");
+    f.begun = true;
+    f.status.state = TaskState::Failed;
+    f.status.why = Some(GapWhy::BadAnswer {});
     room.finish("a");
     room.finish("e");
     room.run("b", 1);
@@ -153,13 +158,15 @@ fn must_have(text: &str, room: &Room) {
     }
     for part in [
         "E2：查全书。",
-        "共 5 张单，没开始 1，在做 1，做完 2，停着 1",
+        "共 6 张单，没开始 1，在做 1，做完 2，停着 1，没做成 1",
         "上次重排是因为：编辑改了要求",
-        "- b｜分段细查｜第 2 章第 1 段到第 4 段｜在做，1/3 步｜连着 1 次没有进展｜已核 第 2 章第 1 段到第 2 段",
-        "- c｜分段细查｜第 3 章第 1 段到第 4 段｜停着，0/3 步｜模型服务连不上",
+        "- b｜分段细查（分段细查）｜第 2 章第 1 段到第 4 段｜接 E1｜在做，1/3 步｜连着 1 次没有进展｜已核 第 2 章第 1 段到第 2 段",
+        "- c｜分段细查（分段细查）｜第 3 章第 1 段到第 4 段｜接 E2｜停着，0/3 步｜模型服务连不上",
+        "- f｜连贯深读（连贯深读）｜第 4 章第 1 段到第 4 段｜接 E2｜没做成，0/3 步｜答复不合格式，重问过一次还是不行",
         "新发现 25，其中没有来源的 12；重复的 43；引文核不上的 61",
         "【未决项】60 条，全在这里",
         "G1：c 的 find，模型服务连不上（第 3 章第 1 段；第 3 章第 3 段；第 4 章第 1 段；第 4 章第 3 段到第 4 段）",
+        "【缺口】2 处。没有核过，不能说没有问题。",
         "做不到：要看封面图，编辑问了封面（E2）",
         PLAN_RETURNS,
     ] {
@@ -176,9 +183,10 @@ fn the_card_says_where_things_stand() {
     must_have(&page.text, &room);
     let text = &page.text;
     assert!(text.contains("- a，第 1 章第 2 段：灯灭了两回"));
-    assert!(text.contains("- d｜跨章核对｜没开始，0/3 步｜等 a、b｜交 发现"));
+    let last = "- d｜跨章核对（跨章核对）｜第 1 章第 1 段到第 4 章第 4 段｜接 E2｜没开始，0/3 步｜等 a、b｜交 发现";
+    assert!(text.contains(last), "{text}");
     // 范围处数多的只说前面几处，一定写明一共几处。
-    let some = "- e｜单轮专项｜第 1 章第 2 段；第 1 章第 4 段；第 2 章第 2 段等 4 处｜做完";
+    let some = "- e｜单轮专项（专项扫描）｜第 1 章第 2 段；第 1 章第 4 段；第 2 章第 2 段等 4 处｜接 E2｜做完";
     assert!(text.contains(some), "{text}");
     let heads: Vec<_> = text.lines().filter(|line| line.starts_with('【')).collect();
     let heads: Vec<_> = heads
@@ -199,6 +207,129 @@ fn the_card_says_where_things_stand() {
             "【约定的返回",
         ]
     );
+}
+
+/// 换场以后只有这张卡：每一行都说得出对着哪里、是哪一件、接编辑的哪句话，不然没做的会悄悄丢掉。
+#[test]
+fn every_order_can_be_told_from_the_card() {
+    let mut room = Room::new(&["核对前后矛盾。", "灯是谁修的？", "查几样专项。"]);
+    let find = |said| vec![text(), model("find", Operator::LlmMapWindows, said)];
+    for (name, said) in [("era", "年代用语专项"), ("names", "人名专项")] {
+        room.fragments
+            .push(fragment(name, WorkKind::Scan, find(said)));
+    }
+    let explain = model("answer", Operator::LlmRunSkill, "解释标记");
+    let explain = fragment("explain", WorkKind::Ask, vec![explain]);
+    room.fragments.push(explain);
+    // 不调模型的没有说明，写用的是哪几步。
+    let local = |op| vec![text(), step("check", op)];
+    for (name, op) in [
+        ("rules", Operator::CheckLocalRules),
+        ("seams", Operator::CheckSeamSplice),
+    ] {
+        room.fragments
+            .push(fragment(name, WorkKind::LocalCheck, local(op)));
+    }
+    // 同一段里的两条标记、两份文档，光看位置分不开。
+    for (name, target, at) in [
+        (
+            "m1",
+            Target::Mark { mark: id(0xe1) },
+            vec![span((2, 0), (2, 3))],
+        ),
+        (
+            "m2",
+            Target::Mark { mark: id(0xe2) },
+            vec![span((2, 5), (2, 9))],
+        ),
+        ("p1", Target::Document { document: id(0xd1) }, vec![]),
+        ("p2", Target::Document { document: id(0xd2) }, vec![]),
+    ] {
+        room.places.push(place(name, target, at));
+    }
+    room.wonder(4, &[chapter(1)], None);
+    let mut room = room.with(json!([
+        order("a", "reconcile", "ch1", "E1"),
+        order("b", "reconcile", "ch2", "E1"),
+        order("c", "reconcile", "ch3", "E1"),
+        order("d", "reconcile", "ch4", "E1"),
+        order("era-1", "era", "book", "E3"),
+        order("names-1", "names", "book", "E3"),
+        order("rules-1", "rules", "book", "E3"),
+        order("seams-1", "seams", "book", "E3"),
+        order("q1", "ask", "book", "E1"),
+        order("q2", "ask", "book", "E2 Q4"),
+        order("m-1", "explain", "m1", "E1"),
+        order("m-2", "explain", "m2", "E1"),
+        order("p-1", "reconcile", "p1", "E1"),
+        order("p-2", "reconcile", "p2", "E1"),
+    ]));
+    let all = "第 1 章第 1 段到第 4 章第 4 段";
+    let text = page(&room);
+    for line in [
+        "- a｜跨章核对（跨章核对）｜第 1 章第 1 段到第 4 段｜接 E1｜".to_owned(),
+        "- d｜跨章核对（跨章核对）｜第 4 章第 1 段到第 4 段｜接 E1｜".to_owned(),
+        format!("- era-1｜单轮专项（年代用语专项）｜{all}｜接 E3｜"),
+        format!("- names-1｜单轮专项（人名专项）｜{all}｜接 E3｜"),
+        format!("- rules-1｜本地规则检查（fetch.paragraphs、check.local_rules）｜{all}｜接 E3｜"),
+        format!("- q1｜提问（就书稿作答）｜{all}｜接 E1｜"),
+        format!("- q2｜提问（就书稿作答）｜{all}｜接 E2、Q4｜"),
+        "- m-2｜提问（解释标记）｜一条标记 m2，第 1 章第 2 段｜接 E1｜".to_owned(),
+        "- p-1｜跨章核对（跨章核对）｜一份文档 p1｜接 E1｜".to_owned(),
+    ] {
+        assert!(text.contains(&line), "少了 {line}\n{text}");
+    }
+    let rows = text.lines().filter(|line| line.starts_with("- "));
+    let rows: BTreeSet<_> = rows
+        .filter_map(|line| Some(line.split_once('｜')?.1))
+        .collect();
+    let count = room.orders.len();
+    assert_eq!(rows.len(), count, "去掉单的名字，也没有两行一样的");
+
+    // 缺口写不出是正文的哪几处的，写它那张单对着哪里。上面的号每轮会变，不写进单里。
+    let gap = |key: &str| OpenGap {
+        order: OrderKey(key.into()),
+        gap: Gap {
+            step: None,
+            spans: vec![],
+            why: GapWhy::BadAnswer {},
+        },
+    };
+    room.gaps = ["b", "p-2", "names-1", "z"].map(gap).to_vec();
+    let refs = room.basis.refs.get_mut(&OrderKey("b".into())).unwrap();
+    refs.insert(Ref::Gap(1));
+    // 原来对着的一处，这一轮不给看了，也说一声。
+    room.places.retain(|one| !["ch3", "p1"].contains(&&*one.id));
+    let text = page(&room);
+    let why = "答复不合格式，重问过一次还是不行";
+    for line in [
+        format!("G1：b，{why}（第 2 章第 1 段到第 4 段）\n"),
+        format!("G2：p-2，{why}（一份文档 p2）\n"),
+        // 按段读的，没核的地方都会写明；认不出是哪张单的，也没有地方可写。
+        format!("G3：names-1，{why}\n"),
+        format!("G4：z，{why}\n"),
+        "- b｜跨章核对（跨章核对）｜第 2 章第 1 段到第 4 段｜接 E1｜".to_owned(),
+        "- c｜跨章核对（跨章核对）｜一章，不在现在准看的范围里｜".to_owned(),
+        "- p-1｜跨章核对（跨章核对）｜一份文档，不在现在准看的范围里｜".to_owned(),
+    ] {
+        assert!(text.contains(&line), "少了 {line}\n{text}");
+    }
+}
+
+/// 没有别的缺口，只有做不到的：也是缺口，不能写成没有。
+#[test]
+fn what_cannot_be_done_is_a_gap_on_the_card() {
+    let mut room = Room::new(&["封面的字对不对？"]);
+    assert!(page(&room).contains("【缺口】没有。\n"));
+    room.basis.lacks = vec![Lack {
+        need: None,
+        what: "看封面图".into(),
+        why: "字在图里".into(),
+        refs: [Ref::Request(1)].into(),
+    }];
+    let text = page(&room);
+    let said = "【缺口】1 处。没有核过，不能说没有问题。\n做不到：要看封面图，字在图里（E1）\n";
+    assert!(text.contains(said), "{text}");
 }
 
 /// 一处也没有查成的单不算数：写成“新发现 0”，就读成了没有问题。查过而没有的，照写 0。

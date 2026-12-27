@@ -462,6 +462,16 @@ fn two_orders_do_not_write_one_place() {
         .push(place("mark", mark, vec![span((2, 0), (2, 3))]));
     let paper = Target::Document { document: id(0xd0) };
     room.places.push(place("paper", paper, vec![]));
+    // 第一章的两处缺口，隔着一段；同一章里的另一条标记。
+    let first = room.places[1].target;
+    for (name, target, number) in [
+        ("gap-1", first, 1),
+        ("gap-2", first, 3),
+        ("other-mark", Target::Mark { mark: id(0xe1) }, 4),
+    ] {
+        let at = span((number, 0), (number, 10));
+        room.places.push(place(name, target, vec![at]));
+    }
     let clash = |orders: Value| {
         let found = room.refused(orders);
         assert!(
@@ -511,6 +521,21 @@ fn two_orders_do_not_write_one_place() {
             "核对时改整本的档案，又照一份文档改",
             order("a", "reconcile-and-keep", "book", "E1"),
             order("b", "reconcile-and-keep", "paper", "E2"),
+        ),
+        (
+            "补同一章档案的两处缺口",
+            order("a", "archive", "gap-1", "E1"),
+            order("b", "archive", "gap-2", "E1"),
+        ),
+        (
+            "记一章档案的一截，核对同一章别处的标记时又改",
+            order("a", "archive", "gap-2", "E1"),
+            order("b", "reconcile-and-keep", "mark", "E2"),
+        ),
+        (
+            "核对同一章的两条标记，都改档案",
+            order("a", "reconcile-and-keep", "other-mark", "E1"),
+            order("b", "reconcile-and-keep", "mark", "E2"),
         ),
         (
             "写同一份报告",
@@ -587,6 +612,20 @@ fn two_orders_do_not_write_one_place() {
             json!([
                 order("a", "report", "book", "E1"),
                 order("b", "press", "book", "E2"),
+            ]),
+        ),
+        (
+            "补同一章档案的两处缺口，写明了先后",
+            json!([
+                order("a", "archive", "gap-1", "E1"),
+                after("b", "archive", "gap-2", "E2", &["a"]),
+            ]),
+        ),
+        (
+            "查同一章的两截，都往后添",
+            json!([
+                order("a", "close-check", "gap-1", "E1"),
+                order("b", "close-check", "gap-2", "E2"),
             ]),
         ),
         (
@@ -730,6 +769,99 @@ fn an_order_never_covers_more_than_it_was_given() {
     // 片段认不出的，不跟着多报一条。
     let found = room.refused(json!([order("a", "nope", "ch1 ch2", "E1")]));
     assert_eq!(found.len(), 1, "{found:?}");
+}
+
+/// 按段读的单一定写明读哪几处：空着就是一段也不读，收尾却是“做完，新发现 0”，没核过写成了核过。
+/// 说得出是哪里的补上，说不出的退回。
+#[test]
+fn a_reading_order_always_says_what_it_reads() {
+    let mut room = Room::new(&["核对第二章。"]).with(json!([order("a", "reconcile", "ch2", "E1")]));
+    // 跨章核对答坏了，缺口写不出是正文的哪几处；照它原来对着的放进范围。
+    let a = room.order("a");
+    a.begun = true;
+    a.status.state = TaskState::Failed;
+    a.status.why = Some(GapWhy::BadAnswer {});
+    let gap = Gap {
+        step: None,
+        spans: vec![],
+        why: GapWhy::BadAnswer {},
+    };
+    let order_of = OrderKey("a".into());
+    room.gaps = vec![ai7_agent::planner::OpenGap {
+        order: order_of,
+        gap,
+    }];
+    let second = room.places[2].target;
+    room.places.push(place("gap-1", second, vec![]));
+    let paper = Target::Document { document: id(0xd0) };
+    room.places.push(place("paper", paper, vec![]));
+    // 章在哪里漏了给。
+    let lost = Target::Chapter { chapter: id(0xcf) };
+    room.places.push(place("lost", lost, vec![]));
+    room.places.push(place("all", book(), vec![]));
+
+    let listed = menu(&room.desk());
+    for line in [
+        "- gap-1：一章，第 2 章第 1 段到第 4 段\n",
+        "- all：稿件，第 1 章第 1 段到第 4 章第 4 段\n",
+        "- paper：一份文档，没有写是正文的哪几处\n",
+        "- lost：一章，没有写是正文的哪几处\n",
+    ] {
+        assert!(listed.contains(line), "{line}{listed}");
+    }
+    let spans = |room: &Room, name: &str, scope: &str| {
+        let plan = room.plan(json!([order("a-2", name, scope, "E1 G1")]));
+        plan.orders[0].order.spans.clone()
+    };
+    for name in ["close-check", "archive", "scan"] {
+        assert_eq!(spans(&room, name, "gap-1"), [chapter(2)], "{name}");
+        assert_eq!(spans(&room, name, "all"), [whole()], "{name}");
+        for (scope, at) in [("paper", 0), ("lost", 0), ("ch1 lost", 1)] {
+            let found = problems(room.check(json!([order("a-2", name, scope, "E1")])));
+            let [one] = &found[..] else {
+                panic!("{name} {scope}：{found:#?}")
+            };
+            assert_eq!(one.code, "E_TYPE_MISMATCH", "{name} {scope}");
+            assert_eq!(one.at, format!("orders[0].scope[{at}]"));
+            assert!(one.why.contains("要按段读"), "{}", one.why);
+        }
+    }
+    // 不按段读的，对着文档、对着整章都照旧，写的还是空的。
+    for scope in ["gap-1", "paper", "lost"] {
+        assert_eq!(spans(&room, "ask", scope), [], "{scope}");
+    }
+    // 片段认不出的，不跟着多报一条。
+    let found = room.refused(json!([order("a-2", "nope", "paper", "E1")]));
+    assert_eq!(found.len(), 1, "{found:?}");
+
+    // 补上的一段没核，就是缺口，写不成“新发现 0”。
+    let plan = room.plan(json!([order("a-2", "close-check", "gap-1", "E1 G1")]));
+    let facts = ai7_agent::planner::Facts {
+        state: TaskState::Done,
+        why: None,
+        step: None,
+        gaps: vec![],
+        checked: vec![],
+        counts: Some(ai7_agent::planner::Counts::default()),
+        products: vec![],
+        instructions: vec![],
+        open: vec![],
+        notes: vec![],
+    };
+    let slip = ai7_agent::planner::slip(&plan.orders[0].order, &facts, &room.layout).unwrap();
+    assert_eq!(slip.receipt.ending.state(), TaskState::DoneWithGaps);
+    assert_eq!(slip.receipt.ending.gaps()[0].spans, [chapter(2)]);
+    assert_eq!(slip.receipt.products, []);
+
+    // 只准看其中几段的，不替它补成一整章、一整本。
+    let part = span((5, 0), (6, 10));
+    room.places[2].spans = vec![part];
+    room.places.remove(0);
+    for scope in ["gap-1", "all"] {
+        let found = room.refused(json!([order("a-2", "close-check", scope, "E1 G1")]));
+        assert_eq!(found[0].0, "E_TYPE_MISMATCH", "{scope}");
+    }
+    assert_eq!(spans(&room, "close-check", "ch2"), [part]);
 }
 
 /// 缺工具：单照建，带着写明缺口的回执，绝不发；等着它的单不收；明明有的不准说没有。

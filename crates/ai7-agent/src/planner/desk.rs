@@ -28,7 +28,7 @@ pub struct Desk<'a> {
     /// 这次准用的片段。没有放进来的，计划里写了也不认，所以不给写档案的任务就别放会写档案的。
     pub fragments: &'a [Fragment],
     /// 准看的范围，照稿件的先后。要补缺口的，把缺口也当一处放进来：对着什么照原来那张单，
-    /// 正文的哪几处照缺口。
+    /// 正文的哪几处照缺口，缺口没有写的（跨章核对、提问这些不按段读的）就空着。
     pub places: &'a [Place],
     /// 编辑说过的话，`E1`、`E2`……
     pub requests: &'a [Request],
@@ -182,8 +182,9 @@ pub struct Basis {
     pub questions: BTreeSet<u32>,
     /// 当时已经停放、停滞的单。同一张不会再叫重排一次。
     pub stopped: BTreeSet<OrderKey>,
-    /// 接着停滞的单做的几张。它们不再因为停滞重排，到第三次就停，不然永远停不下来。
-    pub retried: BTreeSet<OrderKey>,
+    /// 接着停滞的单做的几张，和各自一路接下来的是哪几张。它们不再因为停滞重排，到第三次就停，
+    /// 不然永远停不下来。
+    pub retried: BTreeMap<OrderKey, BTreeSet<OrderKey>>,
     /// 历次重排作废的单。它们不再放进 [`Desk::orders`]，名字也不能再用。
     pub withdrawn: BTreeSet<OrderKey>,
     /// 每张单接的是哪几条。
@@ -262,7 +263,7 @@ impl Desk<'_> {
 
     /// 还在做，但是数到头了：没有重排过的到 2，重排过的到 3。
     pub(super) fn stalled(&self, old: &Existing) -> bool {
-        let most = match self.basis.retried.contains(&old.order.key) {
+        let most = match self.basis.retried.contains_key(&old.order.key) {
             true => STOP,
             false => REPLAN,
         };
@@ -271,10 +272,21 @@ impl Desk<'_> {
 
     /// 没有进展的一支：正停滞着，已经为它重排过，或者停下了。做完的不算。
     pub(super) fn stuck(&self, old: &Existing) -> bool {
-        let retried = self.basis.retried.contains(&old.order.key);
+        let retried = self.basis.retried.contains_key(&old.order.key);
         self.stalled(old)
             || old.status.why == Some(GapWhy::NoProgress {})
             || (retried && self.stand(old) != Stand::Done)
+    }
+
+    /// 这一支的几张：它自己，和它一路接下来的。
+    pub(super) fn branch(&self, old: &Existing) -> Vec<&Existing> {
+        let key = &old.order.key;
+        let before = self.basis.retried.get(key);
+        let ours = |one: &&Existing| {
+            let one = &one.order.key;
+            one == key || before.is_some_and(|before| before.contains(one))
+        };
+        self.orders.iter().filter(ours).collect()
     }
 
     /// 照原样再来一遍也没有用的：停滞过，或者同样的错连着出。全做完了的不算。
@@ -314,6 +326,19 @@ impl Desk<'_> {
             [] => self.extent(target),
             _ => Some(spans.to_vec()),
         }
+    }
+
+    /// 按段读的，读这一处的哪几段。没有写的照它对着的那一整样补上；说不出在哪里的（如文档）、
+    /// 没有全准看的，补不出来。
+    pub(super) fn readable(&self, place: &Place) -> Option<Vec<Span>> {
+        if !place.spans.is_empty() {
+            return Some(place.spans.clone());
+        }
+        let given = self.places.iter();
+        let given = given.filter(|one| self.grant.scope.0.contains(&one.book));
+        let given: Vec<_> = given.flat_map(|one| one.spans.iter().copied()).collect();
+        let whole = self.extent(place.target)?;
+        (!whole.is_empty() && self.layout.within(&whole, &given)).then_some(whole)
     }
 
     /// 第几句话。没有这一句的没有。

@@ -2,8 +2,10 @@
 //!
 //! 只有摘要、计数和句柄，没有原始发现。稿件的字只从 [`Material`] 进来，它只收 [`Shown`]。
 
+use std::collections::BTreeSet;
+
 use ai7_protocol::work::{
-    order::{Product, Span},
+    order::{Product, Span, Target, WorkOrder},
     status::TaskState,
     terms::Operator,
 };
@@ -187,11 +189,17 @@ fn progress(desk: &Desk<'_>) -> String {
     text
 }
 
+/// 一张单一行。换场以后只剩这一行可看，所以是哪一件、对着哪里、接哪几条都要写。
 fn order(old: &Existing, desk: &Desk<'_>) -> String {
     let (order, status) = (&old.order, &old.status);
     let mut text = format!("- {}｜{}", order.key.0, words::work(status.work));
-    if !order.spans.is_empty() {
-        text += &format!("｜{}", places(&order.spans, desk, PLACES_SAID));
+    text += &format!("（{}）｜{}", which(order), aim(order, desk));
+    // 缺口的号每一轮重排，过后就指到别处去了，不写。
+    let refs = desk.basis.refs.get(&order.key).into_iter().flatten();
+    let refs = refs.filter(|one| !matches!(one, Ref::Gap(_)));
+    let refs: Vec<_> = refs.map(Ref::to_string).collect();
+    if !refs.is_empty() {
+        text += &format!("｜接 {}", refs.join("、"));
     }
     text += &format!("｜{}，{}", words::state(status.state), status.steps.done);
     match status.steps.total {
@@ -221,6 +229,41 @@ fn order(old: &Existing, desk: &Desk<'_>) -> String {
         text += &format!("｜交 {}", gives.join("、"));
     }
     text.push('\n');
+    text
+}
+
+/// 是哪一件：同一类活里靠用的说明分。不调模型的没有说明，写用的是哪几步。
+fn which(order: &WorkOrder) -> String {
+    let said = order.steps.iter().flat_map(|step| &step.instructions);
+    let mut seen = BTreeSet::new();
+    let said = said.filter(|one| seen.insert(&one.name));
+    let said: Vec<_> = said.map(|one| one_line(&one.name)).collect();
+    if !said.is_empty() {
+        return said.join("、");
+    }
+    let steps: Vec<_> = order.steps.iter().map(|step| step.op.name()).collect();
+    steps.join("、")
+}
+
+/// 对着哪里。标记和文档光说位置分不清，写上它在范围里的名字。
+fn aim(order: &WorkOrder, desk: &Desk<'_>) -> String {
+    let spans = desk.reach(order.target, &order.spans).unwrap_or_default();
+    let at = places(&spans, desk, PLACES_SAID);
+    let in_text = matches!(
+        order.target,
+        Target::Manuscript { .. } | Target::Chapter { .. }
+    );
+    if in_text && !at.is_empty() {
+        return at;
+    }
+    let mut text = words::target(order.target).to_owned();
+    match desk.places.iter().find(|one| one.target == order.target) {
+        Some(place) => text += &format!(" {}", place.id),
+        None => text += "，不在现在准看的范围里",
+    }
+    if !at.is_empty() {
+        text += &format!("，{at}");
+    }
     text
 }
 
@@ -299,8 +342,13 @@ fn gaps(desk: &Desk<'_>) -> String {
             text += &format!(" 的 {step}");
         }
         text += &format!("，{}", words::why(&one.gap.why));
+        // 不按段读的单写不出没核的是哪几处，就是它对着的那一整样。
+        let from = desk.orders.iter().map(|old| &old.order);
+        let mut from = from.filter(|order| order.key == one.order && order.spans.is_empty());
         if !one.gap.spans.is_empty() {
             text += &format!("（{}）", places(&one.gap.spans, desk, usize::MAX));
+        } else if let Some(order) = from.next() {
+            text += &format!("（{}）", aim(order, desk));
         }
         text.push('\n');
     }

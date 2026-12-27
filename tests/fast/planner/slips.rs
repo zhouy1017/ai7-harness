@@ -120,6 +120,42 @@ fn an_ending_is_not_made_to_look_better() {
     assert_eq!(slip.receipt.checked, checked);
 }
 
+/// 没核的那几处，说得出原因的写那个原因，不写成“跳过了”。
+#[test]
+fn a_gap_says_the_reason_it_was_given() {
+    let mut some = facts(TaskState::DoneWithGaps, &[chapter(2)]);
+    some.why = Some(GapWhy::BadAnswer {});
+    let gaps = vec![Gap {
+        step: None,
+        spans: vec![chapter(3)],
+        why: GapWhy::BadAnswer {},
+    }];
+    let ending = made(&some).receipt.ending;
+    assert_eq!(ending, Ending::DoneWithGaps { gaps });
+}
+
+/// 半路停下的，已经交出来的文档照留。
+#[test]
+fn what_was_handed_in_stays() {
+    let mut stopped = facts(TaskState::Interrupted, &[chapter(2)]);
+    stopped.why = Some(GapWhy::ServiceDown {});
+    stopped.counts = None;
+    let paper = Product::Document {
+        document: id(0xd0),
+        version: 1,
+    };
+    stopped.products = vec![paper];
+    for state in [
+        TaskState::Interrupted,
+        TaskState::Cancelled,
+        TaskState::Failed,
+    ] {
+        stopped.state = state;
+        let kept = made(&stopped).receipt.products;
+        assert_eq!(kept, stopped.products, "{state:?}");
+    }
+}
+
 /// 停下的写明因为什么、卡在哪一步；取消的没有说也写取消；没有收尾、说不出原因的没有回单。
 #[test]
 fn how_it_ended_is_kept() {

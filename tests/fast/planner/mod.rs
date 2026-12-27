@@ -343,8 +343,23 @@ impl Room {
         problems.map(|one| (one.code, one.at)).collect()
     }
 
-    /// 计划存下：作废的拿掉，停滞的收尾，新单排在后面，等着开始。
+    /// 计划存下：作废的拿掉，停滞的收尾，新单排在后面，等着开始，停滞数照写明的接过来。
     fn keep(&mut self, plan: Plan) {
+        let count = |key: &OrderKey| {
+            let mut orders = self.orders.iter();
+            orders
+                .find(|old| old.order.key == *key)
+                .unwrap()
+                .status
+                .stalled
+        };
+        let new = plan.orders.into_iter().map(|one| {
+            let stalled = one.continues.iter().map(count).max().unwrap_or(0);
+            let mut new = existing(one);
+            new.status.stalled = stalled;
+            new
+        });
+        let new: Vec<_> = new.collect();
         self.orders
             .retain(|old| !plan.withdrawn.contains(&old.order.key));
         for old in &mut self.orders {
@@ -352,7 +367,7 @@ impl Room {
                 old.status.state = TaskState::DoneWithGaps;
             }
         }
-        self.orders.extend(plan.orders.into_iter().map(existing));
+        self.orders.extend(new);
         self.basis = plan.basis;
     }
 

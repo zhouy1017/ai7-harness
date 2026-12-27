@@ -41,7 +41,7 @@ pub const PLAN_RETURNS: &str = r#"只交一个 JSON 对象，不加别的字：
 - 只有这几项，多写的不收。用不着的 constraints、params、depends_on、cannot_do 可以不写。
 - constraints：每张单都要守的编辑原话。只写编号，不转述。
 - gap_ref：这张单接编辑的哪条要求（E）、答哪个未决项（Q）、补哪个缺口（G）。编辑的每条要求至少要有一张单接着。
-- scope：写一处；几章合在一张单里的写几处。目录里写明不按段读的片段，只能写一处完整的，几章就分成几张单。
+- scope：写一处；几章合在一张单里的写几处。目录里写明不按段读的片段，只能写一处完整的，几章就分成几张单；没有写是正文的哪几处的范围，只能配这样的片段。
 - depends_on：等哪几张做完才开始。不相干的不要等。两张单不能同时写一处。
 - 没有合用的片段，或者缺能力的，写进 cannot_do。need 写 tool_loop、web_search，或者用几个字说缺什么。不要当成没有发现问题。
 - 重排的时候：没开始的旧单全部作废，还要做的另排；做完的、在做的不用写，可以写进 depends_on。新单不用旧单的名字，作废了的也不行，也不重做旧单做过的事。要把没核成的照原样再做一遍，在 gap_ref 里写上是哪个缺口。
@@ -82,7 +82,7 @@ pub struct Planned {
     pub order: WorkOrder,
     /// 接的是哪几条。
     pub refs: BTreeSet<Ref>,
-    /// 接着哪几张没有进展的单做。停滞数也从它们那里接过来，再没有进展就停下。
+    /// 接着哪几张没有进展的单做。停滞数也从它们那里接过来（几张的数不同，取最大的），再没有进展就停下。
     pub continues: Vec<OrderKey>,
     pub dispatch: Dispatch,
     /// 开不了工的，这就是它的回执：越权，或者缺工具。有它的不要发。
@@ -247,7 +247,10 @@ impl Node<'_> {
         requests(&self.refs).any(|one| desk.request(one).is_some_and(|said| !desk.knew(one, said)))
     }
 
-    /// 接着哪几张没有进展的单做：碰的是同一处，接的也是同一件事。编辑新提的要求重新数起。
+    /// 接着哪几张没有进展的单做：接的是同一件事，管的地方也全在那一支里。
+    ///
+    /// 只停停滞的那一支：比它管得大的（整本核对、报告），和原来就排着、没有停滞过的，都从自己的 0 数起。
+    /// 编辑新提的要求也重新数起。
     fn continues(&self, desk: &Desk<'_>) -> Vec<OrderKey> {
         let Some(job) = self.job().filter(|_| !self.fresh(desk)) else {
             return vec![];
@@ -263,7 +266,27 @@ impl Node<'_> {
             let shared = |one| before.refs.contains(one) || from(one) == Some(&old.order.key);
             touch(&job, &before, desk) && self.refs.iter().any(shared)
         });
-        same.map(|old| old.order.key.clone()).collect()
+        let same: Vec<_> = same.collect();
+        // 原来就排着的同样的活，还没有停滞过。照它们再排，换个名字、合成一张、分成几张，都不算停滞过。
+        let untried = desk.orders.iter().filter(|old| {
+            old.unbegun() && !desk.stuck(old) && same_job(&job, &job_of(old, desk), desk)
+        });
+        let untried: Vec<_> = untried.collect();
+        let known = inside(&job, &untried, desk);
+        let goes_on = |branch: &[&Existing]| {
+            // 它们管到这一支外面去了的，就不是照着再排，是专挑了停滞的这一处。
+            let mut untried = untried.iter().map(|old| job_of(old, desk));
+            let again = known && untried.all(|old| inside(&old, branch, desk));
+            inside(&job, branch, desk) && !again
+        };
+        let mut from = same.clone();
+        from.retain(|old| goes_on(&desk.branch(old)));
+        // 没有哪一支装得下，可是读的几章都停滞过：是把几支合成了一张。
+        let all: Vec<_> = same.iter().flat_map(|old| desk.branch(old)).collect();
+        if from.is_empty() && !job.spans.is_empty() && goes_on(&all) {
+            from = same;
+        }
+        from.iter().map(|old| old.order.key.clone()).collect()
     }
 
     /// 带上标准的活。要判断对错的，没有标准就没有。
@@ -396,7 +419,7 @@ fn node<'a>(draft: DraftOrder, desk: &Desk<'a>, found: &mut Found) -> Node<'a> {
             }
         }
     }
-    let reads = fragment.is_none_or(Fragment::reads);
+    let reads = fragment.map(Fragment::reads);
     let (target, spans) = scope(&draft.scope, reads, desk, found);
     Node {
         key: draft.key.unwrap_or_default(),
@@ -486,37 +509,42 @@ fn name(one: &impl serde::Serialize) -> String {
 
 /// 对着什么做、读哪几处。几章写在一张单里的，对着整本稿件，挨着的几章接成一片。
 ///
-/// 不读正文的（`reads` 是假）写不出读哪几处，只收完整的一样东西：收了几章合一、只剩几段的，
-/// 工单看上去就是管整本。
+/// `reads` 是片段按不按段读，片段认不出的没有。按段读的一定写明读哪几处：空着就是一段也不读。
+/// 不按段读的写不出读哪几处，只收完整的一样东西：收了几章合一、只剩几段的，工单看上去就是管整本。
 fn scope(
     said: &[Said],
-    reads: bool,
+    reads: Option<bool>,
     desk: &Desk<'_>,
     found: &mut Found,
 ) -> (Option<Target>, Vec<Span>) {
     let mut places: Vec<&Place> = Vec::new();
     for one in said {
-        let (why, next) = match desk.places.iter().find(|place| place.id == one.text) {
-            None => (format!("没有准看 {}", echo(&one.text)), "从可用的范围里挑"),
-            Some(place) if !desk.grant.scope.0.contains(&place.book) => (
-                format!("{} 不在编辑同意的范围里", place.id),
-                "从可用的范围里挑",
-            ),
-            Some(place) if !place.spans.iter().all(|span| desk.layout.knows(span)) => (
-                format!("{} 不在开工时的那一版稿件里", place.id),
-                "从可用的范围里挑",
-            ),
+        let why = match desk.places.iter().find(|place| place.id == one.text) {
+            None => format!("没有准看 {}", echo(&one.text)),
+            Some(place) if !desk.grant.scope.0.contains(&place.book) => {
+                format!("{} 不在编辑同意的范围里", place.id)
+            }
+            Some(place) if !place.spans.iter().all(|span| desk.layout.knows(span)) => {
+                format!("{} 不在开工时的那一版稿件里", place.id)
+            }
+            Some(place) if reads == Some(true) && desk.readable(place).is_none() => {
+                let why = format!("{} 没有写是正文的哪几处，这个片段要按段读", place.id);
+                let next = "挑写明了哪几段的，或者换一个不按段读的片段";
+                found.add("E_TYPE_MISMATCH", &one.at, why, next);
+                continue;
+            }
             Some(place) => {
                 places.push(place);
                 continue;
             }
         };
-        found.add("E_OUTSIDE_GRANT", &one.at, why, next);
+        found.add("E_OUTSIDE_GRANT", &one.at, why, "从可用的范围里挑");
     }
     let at = said.first().map_or("", |one| one.at.as_str());
+    let read = |place: &&Place| desk.readable(place).unwrap_or_default();
     match places[..] {
         [] => (None, vec![]),
-        [one] if reads => (Some(one.target), one.spans.clone()),
+        [one] if reads != Some(false) => (Some(one.target), read(&one)),
         [one] => {
             let whole = desk.extent(one.target).unwrap_or_default();
             if !one.spans.is_empty() && !desk.layout.within(&whole, &one.spans) {
@@ -533,11 +561,11 @@ fn scope(
             if !places.iter().all(fits) {
                 let why = "几处写在一张单里，只能是同一部稿件的几章";
                 found.add("E_TYPE_MISMATCH", at, why, "分成几张单");
-            } else if !reads {
+            } else if reads == Some(false) {
                 let why = "这个片段不按段读，一张单只能对着一处";
                 found.add("E_TYPE_MISMATCH", at, why, "几章分成几张单");
             }
-            let spans: Vec<_> = places.iter().flat_map(|one| one.spans.clone()).collect();
+            let spans: Vec<_> = places.iter().flat_map(read).collect();
             let manuscript = first.manuscript;
             let target = Target::Manuscript { manuscript };
             (Some(target), desk.layout.union(&spans))
@@ -848,6 +876,19 @@ fn touch(one: &Job<'_>, other: &Job<'_>, desk: &Desk<'_>) -> bool {
         .is_none_or(|(one, other)| desk.layout.overlap(&one, &other))
 }
 
+/// 管的地方是不是全在这几张旧单里。文档不在正文里，只认同一份；说不出在哪里的，也只认同一样。
+fn inside(job: &Job<'_>, olds: &[&Existing], desk: &Desk<'_>) -> bool {
+    let olds = olds.iter().map(|old| &old.order);
+    match desk.reach(job.target, job.spans).unwrap_or_default()[..] {
+        [] => olds.into_iter().any(|old| old.target == job.target),
+        ref mine => {
+            let theirs = olds.filter_map(|old| desk.reach(old.target, &old.spans));
+            let theirs: Vec<_> = theirs.flatten().collect();
+            desk.layout.within(mine, &theirs)
+        }
+    }
+}
+
 fn same_job(one: &Job<'_>, other: &Job<'_>, desk: &Desk<'_>) -> bool {
     let asked = || one.refs.is_subset(other.refs) || other.refs.is_subset(one.refs);
     same_way(one, other) && (!answers(one.work) || asked()) && touch(one, other, desk)
@@ -868,7 +909,13 @@ fn both_write(one: &Job<'_>, other: &Job<'_>, desk: &Desk<'_>) -> Option<&'stati
             return Some("份文档");
         }
     }
-    (both(Operator::EmitArchive) && touch(one, other, desk)).then_some("片档案")
+    // 档案一章只有一条，后写的盖掉先写的：各写它的一截，也是写同一条。
+    let chapters = |job: &Job<'_>| {
+        let here = desk.reach(job.target, job.spans).unwrap_or_default();
+        desk.layout.chapters(&here)
+    };
+    let same_chapter = || desk.layout.overlap(&chapters(one), &chapters(other));
+    (both(Operator::EmitArchive) && (touch(one, other, desk) || same_chapter())).then_some("片档案")
 }
 
 const ONLY_THE_REST: &str = "只排还没核的部分，在 gap_ref 里写上是它的哪个缺口；或者换一种做法";
@@ -1005,10 +1052,16 @@ fn build(
     questions.extend(desk.questions.iter().map(|one| one.number));
     let mut stopped = desk.basis.stopped.clone();
     stopped.extend(of(&|old| old.parked() || desk.stand(old) == Stand::Over));
-    let mut retried = desk.basis.retried.clone();
-    retried.retain(|key| !withdrawn.contains(key));
+    let before = &desk.basis.retried;
+    let mut retried = before.clone();
+    retried.retain(|key, _| !withdrawn.contains(key));
     let continuing = orders.iter().filter(|one| !one.continues.is_empty());
-    retried.extend(continuing.map(|one| one.order.key.clone()));
+    retried.extend(continuing.map(|one| {
+        let from = one.continues.iter();
+        let earlier = from.clone().filter_map(|key| before.get(key)).flatten();
+        let branch = from.chain(earlier).cloned().collect();
+        (one.order.key.clone(), branch)
+    }));
     Plan {
         intent,
         orders,

@@ -1,7 +1,7 @@
 //! 给总管看的叫法。给编辑看的话在界面那边（`web/src/features/why/words.ts`），不从这里取。
 
 use ai7_protocol::work::{
-    order::{GapWhy, Need, WorkKind},
+    order::{GapWhy, Need, Target, WorkKind},
     status::{Refusal, ReplanWhy, TaskState},
     terms::{DocumentKind, Operator},
 };
@@ -35,6 +35,15 @@ pub(super) const fn document(kind: DocumentKind) -> &'static str {
         DocumentKind::AuthorBio => "作者简介",
         DocumentKind::Recommendation => "编辑推荐语",
         DocumentKind::BookNews => "书讯",
+    }
+}
+
+pub(super) const fn target(target: Target) -> &'static str {
+    match target {
+        Target::Manuscript { .. } => "稿件",
+        Target::Chapter { .. } => "一章",
+        Target::Mark { .. } => "一条标记",
+        Target::Document { .. } => "一份文档",
     }
 }
 

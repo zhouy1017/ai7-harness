@@ -425,6 +425,21 @@ fn a_new_order_waits_for_the_one_still_writing() {
         room.plan(json!([after("b", name, scope, "E2", &["a"])]));
     }
 
+    // 一章只有一条档案：各写它的一截，也是写同一条，要等。隔着章的不用。
+    let mut room = Room::new(&["记档案。"]);
+    let first = room.places[1].target;
+    for (name, number) in [("head", 1), ("tail", 3)] {
+        let part = span((number, 0), (number, 10));
+        room.places.push(place(name, first, vec![part]));
+    }
+    let mut room = room.with(json!([order("a", "archive", "head", "E1")]));
+    room.run("a", 0);
+    room.say("档案重记。");
+    let found = room.refused(json!([order("b", "archive", "tail", "E2")]));
+    assert_eq!(found[0].0, "E_WRITE_CONFLICT");
+    room.plan(json!([after("b", "archive", "tail", "E2", &["a"])]));
+    room.plan(json!([order("b", "archive", "ch2", "E2")]));
+
     // 碰不到的不用等。
     let mut room = writing("reconcile-and-keep", "ch1");
     let apart = || json!([order("b", "archive", "ch2 ch3", "E2")]);
@@ -645,15 +660,16 @@ fn a_stalled_branch_replans_only_once() {
     assert_eq!(plan.ended, [OrderKey("b".into())]);
     let continues = |key| &named(&plan, key).continues;
     assert_eq!(*continues("b-2"), [OrderKey("b".into())]);
-    // 换成对着整本核对，也还是那一支；接的是它查出来的事，也是。
+    // 接的是它查出来的事，也还是那一支。管得比它大的不是：整本核对没有停滞过。
     room.wonder(9, &[chapter(2)], Some("b"));
-    for refs in ["E1", "Q9"] {
-        let wider = room.plan(json!([
-            order("w", "reconcile", "book", refs),
-            order("x", "close-check", "ch4", "E1 E2"),
-        ]));
-        let from = &named(&wider, "w").continues;
-        assert_eq!(*from, [OrderKey("b".into())], "{refs}");
+    for (scope, from) in [("ch2", &[OrderKey("b".into())][..]), ("book", &[])] {
+        for refs in ["E1", "Q9"] {
+            let other = room.plan(json!([
+                order("w", "reconcile", scope, refs),
+                order("x", "close-check", "ch4", "E1 E2"),
+            ]));
+            assert_eq!(named(&other, "w").continues, from, "{scope} {refs}");
+        }
     }
     room.questions.clear();
     assert!(continues("c-2").is_empty() && continues("x").is_empty());
@@ -662,14 +678,16 @@ fn a_stalled_branch_replans_only_once() {
     room.keep(plan);
     assert_eq!(room.look(), Look::default());
 
-    // 还没有开始，又因为别的事重排了，也还是那一支。
-    let again = room.plan(json!([
-        order("b-3", "scan", "ch2", "E1"),
-        order("x-2", "close-check", "ch4", "E2"),
-    ]));
-    let from = &named(&again, "b-3").continues;
-    assert_eq!(*from, [OrderKey("b-2".into())]);
-    assert_eq!(named(&again, "x-2").continues, []);
+    // 还没有开始，又因为别的事重排了，换不换做法，都还是那一支。
+    for name in ["scan", "deep-read"] {
+        let again = room.plan(json!([
+            order("b-3", name, "ch2", "E1"),
+            order("x-2", "close-check", "ch4", "E2"),
+        ]));
+        let from = &named(&again, "b-3").continues;
+        assert_eq!(*from, [OrderKey("b-2".into())], "{name}");
+        assert_eq!(named(&again, "x-2").continues, []);
+    }
 
     // 停滞的旧单还没收完尾，也不为它再排一次。
     let state = &mut room.order("b").status.state;
@@ -700,6 +718,124 @@ fn a_stalled_branch_replans_only_once() {
     assert_eq!(from, [&OrderKey("b-2".into())]);
     // 编辑新提的要求，重新数起。
     assert_eq!(named(&plan, "y").continues, []);
+}
+
+/// 停滞只算到停滞的那一支。没有停滞过的，哪怕接的是同一条要求、碰得到同一章，也从自己的 0 数起：
+/// 不然一步没做就按“第三次没有进展”停掉，报告永远写不出来。
+#[test]
+fn an_order_that_never_stalled_counts_from_zero() {
+    // 第二章停下以后，又因为第三章停放重排：整本的核对和报告照做。
+    let mut room = Room::new(&["查前三章，写份报告。"]).with(json!([
+        order("a", "close-check", "ch1", "E1"),
+        order("b", "close-check", "ch2", "E1"),
+        order("c", "close-check", "ch3", "E1"),
+        after("d", "reconcile", "book", "E1", &["c"]),
+        after("r", "report", "book", "E1", &["d"]),
+    ]));
+    room.finish("a");
+    stop(&mut room, "b", GapWhy::NoProgress {});
+    room.order("b").status.stalled = 3;
+    stop(&mut room, "c", GapWhy::NotReadWhole {});
+    assert_eq!(room.look().replan, [ReplanWhy::Blocked]);
+    let mut room = room.with(json!([
+        order("c-2", "deep-read", "ch3", "E1"),
+        after("d-2", "reconcile", "book", "E1", &["c-2"]),
+        after("r-2", "report", "book", "E1", &["d-2"]),
+    ]));
+    assert_eq!(room.look(), Look::default());
+    room.finish("c-2");
+    room.run("d-2", 1);
+    let look = room.look();
+    assert_eq!((look.remind.len(), look.stop.len()), (1, 0));
+
+    // 第二章停滞重排：接着它的只有那一章的新单，整本核对头一次没有进展只提醒。
+    let mut room = started();
+    room.run("b", 2);
+    let plan = room.plan(json!([
+        order("b-2", "deep-read", "ch2", "E1"),
+        after("d-2", "reconcile", "book", "E1", &["a", "b-2"]),
+        after("r-2", "report", "book", "E1", &["d-2"]),
+    ]));
+    let from = |key| &named(&plan, key).continues[..];
+    assert_eq!(from("b-2"), [OrderKey("b".into())]);
+    assert_eq!([from("d-2"), from("r-2")], [&[][..]; 2]);
+    room.keep(plan);
+    room.finish("b-2");
+    room.run("d-2", 1);
+    let look = room.look();
+    assert_eq!((look.remind.len(), look.stop.len()), (1, 0));
+
+    // 停滞的那张自己就管着整本：原来就排着、还没有开始的几张换个名字再排，合成一张、分成几张也好，都不算接着它。
+    let names = vec![text(), model("find", Operator::LlmMapWindows, "人名专项")];
+    let mut room = Room::new(&["通读全书，查人名，写份报告。"]);
+    room.fragments
+        .push(fragment("names", WorkKind::Scan, names));
+    let mut room = room.with(json!([
+        order("read", "deep-read", "book", "E1"),
+        order("c", "close-check", "ch1 ch2", "E1"),
+        order("e", "close-check", "ch3", "E1"),
+        order("f", "close-check", "ch4", "E1"),
+        order("n", "names", "book", "E1"),
+        after("d", "reconcile", "book", "E1", &["read"]),
+        after("r", "report", "book", "E1", &["d"]),
+    ]));
+    room.run("read", 2);
+    let plan = room.plan(json!([
+        order("read-2", "scan", "book", "E1"),
+        order("c-2", "close-check", "ch1", "E1"),
+        order("c-3", "close-check", "ch2", "E1"),
+        order("e-2", "close-check", "ch3 ch4", "E1"),
+        order("n-2", "names", "book", "E1"),
+        after("d-2", "reconcile", "book", "E1", &["read-2"]),
+        after("r-2", "report", "book", "E1", &["d-2"]),
+        order("w", "archive", "ch1", "E1"),
+    ]));
+    let counted = plan.orders.iter().filter(|one| !one.continues.is_empty());
+    let counted: Vec<_> = counted.map(|one| &*one.order.key.0).collect();
+    // 原来没有排过、又整个在它里面的，是接着它做。
+    assert_eq!(counted, ["read-2", "w"]);
+}
+
+/// 换个大小也躲不掉：只补一截的停下了，不能又拿整章从零再来；几张停滞的合成一张，数也接着。
+#[test]
+fn a_stalled_branch_cannot_be_dressed_up() {
+    let [b, b2, c] = ["b", "b-2", "c"].map(|key| OrderKey(key.into()));
+    let mut room = started();
+    room.run("b", 2);
+    room.order("b").checked = vec![span((5, 0), (6, 10))];
+    let target = room.places[2].target;
+    let rest = span((7, 0), (8, 10));
+    room.places.push(place("rest", target, vec![rest]));
+    let mut room = room.with(json!([order("b-2", "deep-read", "rest", "E1")]));
+    // 还没有开始就又重排了一次，名字换了，也还是那一支。
+    room.say("第四章也查。");
+    let fourth = |key| order(key, "close-check", "ch4", "E2");
+    let plan = room.plan(json!([order("b-3", "scan", "rest", "E1"), fourth("x")]));
+    assert_eq!(named(&plan, "b-3").continues, [b2]);
+    room.keep(plan);
+    room.run("b-3", 3);
+    assert_eq!(room.look().stop.len(), 1);
+    stop(&mut room, "b-3", GapWhy::NoProgress {});
+    room.say("标点也看看。");
+    let next = |scope| {
+        json!([
+            order("b-4", "archive", scope, "E1"),
+            order("y", "scan", "ch4", "E2 E3")
+        ])
+    };
+    for (scope, from) in [("ch2", &[OrderKey("b-3".into())][..]), ("ch2 ch3", &[])] {
+        let plan = room.plan(next(scope));
+        assert_eq!(named(&plan, "b-4").continues, from, "{scope}");
+    }
+
+    let mut room = started();
+    room.run("b", 2);
+    room.run("c", 2);
+    let plan = room.plan(json!([order("m", "deep-read", "ch2 ch3", "E1")]));
+    assert_eq!(plan.orders[0].continues, [b, c]);
+    // 多带一章没有停滞过的，就不是那几支了。
+    let plan = room.plan(json!([order("m", "deep-read", "ch2 ch3 ch4", "E1")]));
+    assert_eq!(plan.orders[0].continues, []);
 }
 
 /// 编辑自己取消的，不逼着再排一遍；没做成的还要有人接。
