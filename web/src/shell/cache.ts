@@ -59,9 +59,33 @@ const AREAS: Record<
   "merge.conflicts": undefined,
   "credential.status": undefined,
   "legacy.find": undefined,
+  "tasks.page": ["tasks"],
+  "tasks.counts": ["tasks"],
+  "tasks.one": ["tasks"],
+  "tasks.orders": ["tasks"],
+  "tasks.preview": undefined,
+  "tasks.sends": ["tasks"],
+  "tasks.usage": ["tasks"],
+  "review.schemes": ["settings"],
+  // 稿件一改，位置、改动后未查的、文档过没过时，都跟着变。
+  "findings.page": ["findings", "text"],
+  "findings.counts": ["findings"],
+  "coverage.book": ["findings", "text"],
+  "coverage.chapters": ["findings", "text"],
+  "coverage.gaps": ["findings", "text"],
+  "documents.page": ["documents", "text"],
+  "documents.one": ["documents", "text"],
+  "documents.versions": ["documents"],
+  "documents.affected": ["documents", "text"],
+  "asides.page": ["findings", "text"],
+  "brief.read": ["rules"],
+  "rules.book": ["rules"],
+  "settings.read": ["settings"],
+  // 随软件带来的，不会变。
+  "settings.providers": [],
 };
 
-function areasOf(op: ReadOp): Areas | undefined {
+export function areasOf(op: ReadOp): Areas | undefined {
   switch (op.name) {
     case "versions.compare":
     case "versions.compare_chapter": {

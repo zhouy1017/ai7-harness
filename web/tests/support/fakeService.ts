@@ -18,12 +18,15 @@ import type { Paragraph } from "../../src/generated/Paragraph";
 import type { PartitionVersion } from "../../src/generated/PartitionVersion";
 import type { ReadData } from "../../src/generated/ReadData";
 import type { ReadOp } from "../../src/generated/ReadOp";
+import { FAILURES, REPLIES } from "../../src/generated/replies";
 import type { ServerMessage } from "../../src/generated/ServerMessage";
 import type { ServiceError } from "../../src/generated/ServiceError";
 import type { SystemStatus } from "../../src/generated/SystemStatus";
+import type { TaskSummary } from "../../src/generated/TaskSummary";
 import type { WriteId } from "../../src/generated/WriteId";
 import type { WriteOp } from "../../src/generated/WriteOp";
 import type { WriteReceipt } from "../../src/generated/WriteReceipt";
+import { areasOf } from "../../src/shell/cache";
 import { encodeFrame, ServiceFailure } from "../../src/transport/frame";
 import type { Host, Picked } from "../../src/transport/host";
 
@@ -38,8 +41,17 @@ type Value<N extends Name> =
 type Request = Extract<ClientMessage, { type: "request" }>;
 /** 照着答。要答成失败，就抛 `failure(…)`。 */
 type Answer<N extends Name> = (params: Params<N>) => Value<N>;
+/** 动了哪个分区，是哪本书的。空的是本社那一份。 */
+type Touched = readonly [area: Area, book: string | null];
+
+/** 契约里有样例应答的操作，和它的哪一份。 */
+type Sample = (typeof REPLIES)[number];
+type Which<N extends Name> = Extract<Sample, { data: { name: N } }>["which"];
+type Refusal = (typeof FAILURES)[number];
 
 const PAGE_SIZE = 200;
+/** 只有本社一份的分区，不管问的是哪本书。 */
+const SHARED: readonly Area[] = ["catalog", "settings"];
 
 export interface FakeBook {
   summary: BookSummary;
@@ -153,6 +165,9 @@ export class FakeService implements Host {
   /** 编辑在系统对话框里选的。空着就是取消了。 */
   picked: Picked | undefined;
   readonly #answers = new Map<Name, (params: never) => unknown>();
+  readonly #touches = new Map<Name, (params: never) => readonly Touched[]>();
+  /** 写成了还没回话的，回话以后要通知哪些变了。 */
+  readonly #toTell = new Map<WriteId, PartitionVersion[]>();
   readonly #held = new Map<Name, { answered: boolean }>();
   /** 收到了还没答的，和已经定下来的答复。 */
   readonly #waiting = new Map<Request, Outcome | undefined>();
@@ -193,6 +208,48 @@ export class FakeService implements Host {
   }
 
   /**
+   * 这个写操作做成以后动了哪几个分区：版本号加一，写进回执，回话以后再通知，和真的服务一样。
+   * 没有吩咐过的，什么也没有变。
+   */
+  touches<N extends WriteOp["name"]>(
+    name: N,
+    which: (params: Params<N>) => readonly Touched[],
+  ): void {
+    this.#touches.set(name, which as (params: never) => readonly Touched[]);
+  }
+
+  /**
+   * 契约里的一份样例应答，如 `fake.reply("tasks.page", "needs_editor")`。有哪几份见
+   * `src/generated/replies.ts`：每种状态、每种原因、空的、很多条的都有。每次给新的一份，改了不串。
+   */
+  reply<N extends Name>(name: N, which: Which<N>): Value<N> {
+    const found = REPLIES.find(
+      (one) => one.data.name === name && one.which === which,
+    );
+    if (!found) throw new Error(`契约里没有这份样例应答：${name} ${which}`);
+    return structuredClone(found.data.value) as unknown as Value<N>;
+  }
+
+  /** 契约里的一种失败，下一步和真的服务给的一样。拿来抛。 */
+  refusal<Code extends Refusal["code"]>(
+    code: Code,
+    kind: Extract<Refusal, { code: Code }>["reason"]["kind"],
+  ): ServiceFailure {
+    const found = FAILURES.find(
+      (one) => one.code === code && one.reason.kind === kind,
+    );
+    if (!found) throw new Error(`契约里没有这种失败：${code} ${kind}`);
+    return new ServiceFailure(
+      structuredClone(found) as unknown as ServiceError,
+    );
+  }
+
+  /** 推一条任务进度。清单里增减了、换了组的，另用 `change` 说“任务”分区变了。 */
+  task(summary: TaskSummary): void {
+    this.event({ kind: "task", value: summary });
+  }
+
+  /**
    * 这个操作先收着不答，直到 `release`。`answered` 是收到时就做完了，只是答复还在路上：
    * 读到的是那一刻的样子，写的也已经写下。
    */
@@ -218,6 +275,7 @@ export class FakeService implements Host {
       });
     }
     this.#waiting.clear();
+    this.#toTell.clear();
     this.#operations.length = 0;
     const onFrame = this.#onFrame;
     setTimeout(() => onFrame(new Uint8Array()), this.delay);
@@ -318,6 +376,12 @@ export class FakeService implements Host {
     const outcome = this.#waiting.get(request) ?? this.#outcome(request.call);
     this.#waiting.delete(request);
     this.#send({ type: "response", id: request.id, outcome });
+    if (outcome.status !== "written") return;
+    const { write_id } = outcome.receipt;
+    for (const value of this.#toTell.get(write_id) ?? []) {
+      this.event({ kind: "data_changed", value });
+    }
+    this.#toTell.delete(write_id);
   }
 
   #outcome(call: Call): Outcome {
@@ -350,7 +414,11 @@ export class FakeService implements Host {
     const before = this.receipts.get(call.write_id);
     if (before) return { status: "written", receipt: before };
     answer(params as never);
-    const changed: PartitionVersion[] = [];
+    const touched = this.#touches.get(name)?.(params as never) ?? [];
+    const changed = touched.map(([area, book]) =>
+      this.change(area, book, false),
+    );
+    this.#toTell.set(call.write_id, [...changed]);
     if (call.op.name === "manuscript.commit_edit") {
       const { id } = this.#find(call.op.params.manuscript).summary;
       const version = this.version("text", id) as never;
@@ -366,14 +434,26 @@ export class FakeService implements Host {
     this.receipts.set(receipt.write_id, receipt);
   }
 
+  /** 照操作所属的分区算，几个分区的加起来，和真的服务一样。 */
   #versionFor(op: ReadOp): number {
-    if (op.name === "library.books") return this.version("catalog", null);
-    if (op.name === "manuscript.paragraphs") {
-      const { summary } = this.#find(op.params.manuscript);
-      return this.version("text", summary.id);
-    }
     // 状态每次都算变了。
-    return op.name === "system.status" ? this.calls.length : 1;
+    if (op.name === "system.status") return this.calls.length;
+    const areas = areasOf(op);
+    // 不跟着分区走的，每次都要整份，用不着比。
+    if (!areas) return 0;
+    const asked = ("params" in op ? op.params : {}) as {
+      book?: string | null;
+      manuscript?: string;
+    };
+    const { manuscript } = asked;
+    const book =
+      manuscript === undefined
+        ? (asked.book ?? null)
+        : (this.#find(manuscript)?.summary.id ?? manuscript);
+    const versions = areas.map((area) =>
+      this.version(area, SHARED.includes(area) ? null : book),
+    );
+    return versions.reduce((sum, one) => sum + one, 0);
   }
 
   #commit({ manuscript, base, changes }: CommitEdit): void {
