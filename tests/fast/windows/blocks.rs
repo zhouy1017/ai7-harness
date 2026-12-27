@@ -643,3 +643,61 @@ fn a_scene_break_far_from_the_target_is_not_preferred() {
     };
     assert_eq!(chunk(&draft.view(), &[])[0].chars, 3000);
 }
+
+/// 旧表里的块原样留下几块。
+fn untouched(old: &[Block], new: &[Block]) -> usize {
+    old.iter()
+        .filter(|was| new.iter().any(|one| one.own == was.own))
+        .count()
+}
+
+#[test]
+fn moving_what_follows_a_cut_paragraph_does_not_cut_the_rest_again() {
+    let draft = Draft {
+        chapters: vec![[even(0, 1, 5200), even(1, 1, 700), even(10, 300, 500)].concat()],
+    };
+    // 第二块是长段的尾片加第二段。
+    let old = chunk(&draft.view(), &[]);
+    assert_eq!(old[1].own.len(), 2);
+    // 第二段挪到章尾、挪到后面一章；长段整个挪到章尾。
+    let mut to_end = draft.clone();
+    let second = to_end.chapters[0].remove(1);
+    to_end.chapters[0].push(second.clone());
+    let mut next_chapter = draft.clone();
+    next_chapter.chapters[0].remove(1);
+    next_chapter.chapters.push(vec![second]);
+    let mut long_moved = draft.clone();
+    let long = long_moved.chapters[0].remove(0);
+    long_moved.chapters[0].push(long);
+    for (name, edited) in [
+        ("章尾", to_end),
+        ("后一章", next_chapter),
+        ("长段", long_moved),
+    ] {
+        let new = chunk(&edited.view(), &old);
+        check(&edited, &new);
+        let kept = untouched(&old, &new);
+        assert!(
+            kept + 3 >= old.len(),
+            "{name}：{} 块只留下 {kept}",
+            old.len()
+        );
+    }
+}
+
+#[test]
+fn moving_a_title_off_a_cut_paragraph_does_not_cut_the_rest_again() {
+    let mut chapter = [even(0, 1, 200), even(1, 1, 5200), even(10, 200, 500)].concat();
+    chapter[0].1 = Role::Heading;
+    let mut draft = Draft {
+        chapters: vec![chapter],
+    };
+    let old = chunk(&draft.view(), &[]);
+    let title = draft.chapters[0].remove(0);
+    draft.chapters[0].push(title);
+    let new = chunk(&draft.view(), &old);
+    check(&draft, &new);
+    let kept = untouched(&old, &new);
+    // 只有标题原来那一块和接了它的末一块变了。
+    assert_eq!(kept, old.len() - 2, "{} 块", old.len());
+}

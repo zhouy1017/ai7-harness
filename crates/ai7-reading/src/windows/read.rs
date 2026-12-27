@@ -320,6 +320,17 @@ fn pieces(chapter: &Chapter<'_>, only: &[Position], most: u32) -> Vec<(Position,
             .or_default()
             .push(TextRange::new(at.start, at.end));
     }
+    // 清单里重叠、相接的几处并起来，同一个字不发两遍。
+    for ranges in wanted.values_mut() {
+        ranges.sort_by_key(|one| (one.start, one.end));
+        ranges.dedup_by(|next, held| {
+            let joins = next.start <= held.end;
+            if joins {
+                held.end = held.end.max(next.end);
+            }
+            joins
+        });
+    }
     let mut found = Vec::new();
     for paragraph in &chapter.paragraphs {
         let ranges = wanted.get(&paragraph.id);

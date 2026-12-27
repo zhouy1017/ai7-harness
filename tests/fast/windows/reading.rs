@@ -109,6 +109,8 @@ fn a_chapter_too_long_for_one_window_is_split_between_paragraphs_and_marked() {
     for (number, piece) in pieces.iter().enumerate() {
         assert_eq!(piece.split, Some((number as u32 + 1, pieces.len() as u32)));
         assert!(piece.own.iter().all(|at| at.start == 0));
+        let held: u32 = piece.own.iter().map(|&at| count(draft.text_of(at))).sum();
+        assert_eq!(piece.chars, held);
     }
 }
 

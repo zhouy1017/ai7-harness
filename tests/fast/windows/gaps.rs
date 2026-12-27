@@ -246,8 +246,9 @@ fn a_gap_whose_end_paragraph_is_gone_falls_back_to_the_whole_chapter() {
             vec![gone],
         ));
         assert_eq!(blocks_of(&blocks, &close), [2, 3]);
-        assert!(close.unmatched.is_empty());
+        assert_eq!(close.unmatched.len(), 1);
         let read = ask(read_gap(CoverageState::Unchecked, 1, vec![gone]));
+        assert_eq!(read.unmatched.len(), 1);
         assert_eq!(modes(&read), [full(1)]);
         assert!(read.reading[0].own.is_empty());
     }
@@ -292,7 +293,8 @@ fn a_gap_whose_end_paragraph_is_gone_falls_back_to_the_whole_chapter() {
         )
     };
     let again = ask(low);
-    assert!(again.second_look[0].spans.is_empty() && again.unmatched.is_empty());
+    assert!(again.second_look[0].spans.is_empty());
+    assert_eq!(again.unmatched.len(), 1);
 }
 
 /// 一本没分章的书，通读要分好几窗。
@@ -582,4 +584,355 @@ fn a_reading_item_without_places_means_the_whole_chapter() {
     )
     .unwrap();
     assert_eq!(windows[0].parts[0].own.len(), 12);
+}
+
+#[test]
+fn a_half_gone_gap_is_never_dropped_when_chapters_were_cut_differently() {
+    let low = |chapter, spans| CoverageGap {
+        next: GapNext::FillLow,
+        ..gap(
+            CoverageStage::CloseCheck,
+            CoverageState::Low,
+            chapter,
+            spans,
+        )
+    };
+    let ask = |draft: &Draft, gap: CoverageGap| {
+        let blocks = chunk(&draft.view(), &[]);
+        let all: Vec<_> = (0..draft.chapters.len() as u32)
+            .map(|at| Some(cid(at)))
+            .collect();
+        let gaps = [gap];
+        let mut scope = scope(&blocks, &all);
+        scope.gaps = &gaps;
+        work(&EVERY_GAP, &scope)
+    };
+    let looked =
+        |work: &Work| -> Vec<_> { work.second_look.iter().map(|one| one.chapter).collect() };
+
+    // 原来一章 12 段，从第 6 段起拆成新的一章，末段删了：新章里的那几段认不出有多远，要交回。
+    let split = Draft {
+        chapters: vec![even(0, 6, 500), even(6, 5, 500)],
+    };
+    let spans = vec![span((4, 0), (11, 500))];
+    for missed in [
+        gap(
+            CoverageStage::CloseCheck,
+            CoverageState::Unchecked,
+            0,
+            spans.clone(),
+        ),
+        read_gap(CoverageState::Unchecked, 0, spans.clone()),
+        low(0, spans.clone()),
+    ] {
+        let out = ask(&split, missed.clone());
+        assert_eq!(out.unmatched, [missed]);
+        assert!(!out.is_empty());
+    }
+
+    // 挪了章界，又删了头段：还在的那一头到了前一章，两章都要查。
+    let moved = Draft {
+        chapters: vec![
+            [even(0, 12, 500), even(101, 5, 500)].concat(),
+            even(106, 6, 500),
+        ],
+    };
+    let spans = vec![span((100, 0), (105, 500))];
+    let close = gap(
+        CoverageStage::CloseCheck,
+        CoverageState::Unchecked,
+        1,
+        spans.clone(),
+    );
+    let out = ask(&moved, close.clone());
+    assert_eq!(out.blocks.len(), chunk(&moved.view(), &[]).len());
+    assert_eq!(out.unmatched, [close]);
+    let out = ask(&moved, read_gap(CoverageState::Unchecked, 1, spans.clone()));
+    assert_eq!(modes(&out), [full(0), full(1)]);
+    assert_eq!(out.unmatched.len(), 1);
+    let out = ask(&moved, low(1, spans.clone()));
+    assert_eq!(looked(&out), [Some(cid(0)), Some(cid(1))]);
+    assert_eq!(out.unmatched.len(), 1);
+    // 原来的章没有了，还在的那一头照查。
+    let out = ask(&moved, low(9, spans));
+    assert_eq!(looked(&out), [Some(cid(0))]);
+    assert_eq!(out.unmatched.len(), 1);
+}
+
+/// 整本只有一个长段，分成几窗。
+struct Long {
+    draft: Draft,
+    windows: Vec<Window>,
+    blocks: Vec<Block>,
+}
+
+fn long() -> Long {
+    let draft = Draft {
+        chapters: vec![even(0, 1, 60_000)],
+    };
+    let mut view = draft.view();
+    view[0].id = None;
+    let blocks = chunk(&view, &[]);
+    let windows = plan(&view, limits(10_000), Calibration::default()).unwrap();
+    assert!(windows.len() >= 3);
+    Long {
+        draft,
+        windows,
+        blocks,
+    }
+}
+
+fn long_read(state: CoverageState, spans: Vec<Span>) -> CoverageGap {
+    CoverageGap {
+        chapter: None,
+        ..read_gap(state, 0, spans)
+    }
+}
+
+fn fill(long: &Long, gaps: &[CoverageGap], grade: Option<Grade>, reread: bool) -> Work {
+    let grades: Vec<_> = grade.into_iter().map(|grade| (None, grade)).collect();
+    let mut scope = scope(&long.blocks, &[None]);
+    scope.gaps = gaps;
+    scope.changes.grades = &grades;
+    scope.reread_book = reread;
+    work(&EVERY_GAP, &scope)
+}
+
+fn sent(long: &Long, reading: &[Reading]) -> Vec<Position> {
+    let mut view = long.draft.view();
+    view[0].id = None;
+    plan_reading(&view, reading, limits(10_000), Calibration::default())
+        .unwrap()
+        .iter()
+        .flat_map(|window| &window.parts)
+        .flat_map(|part| part.own.clone())
+        .collect()
+}
+
+#[test]
+fn a_gap_in_the_middle_of_a_paragraph_is_read_from_end_to_end_and_no_further() {
+    let long = long();
+    let missed = long.windows[1].parts[0].own.clone();
+    let (from, to) = (missed[0].start, missed.last().unwrap().end);
+    let at = |start, end| Position {
+        paragraph: pid(0),
+        start,
+        end,
+    };
+    // 起止落在切开的片中间。
+    for (start, end) in [(from, to), (from + 30, to - 30), (from - 30, from + 30)] {
+        let gaps = [long_read(
+            CoverageState::Unchecked,
+            vec![span((0, start), (0, end))],
+        )];
+        let filled = fill(&long, &gaps, None, false);
+        assert_eq!(filled.reading[0].own, [at(start, end)]);
+        let out = sent(&long, &filled.reading);
+        assert_eq!((out[0].start, out.last().unwrap().end), (start, end));
+    }
+    // 清单里重叠的位置只发一遍。
+    let twice = Reading {
+        chapter: None,
+        mode: ReadingMode::Full,
+        own: vec![at(100, 300), at(200, 400), at(100, 300)],
+    };
+    assert_eq!(sent(&long, &[twice.clone(), twice]), [at(100, 400)]);
+}
+
+#[test]
+fn two_gaps_in_one_chapter_add_up() {
+    let long = long();
+    let one = long_read(CoverageState::Unchecked, vec![span((0, 100), (0, 200))]);
+    let two = long_read(CoverageState::Unchecked, vec![span((0, 500), (0, 600))]);
+    let both = fill(&long, &[one.clone(), two], None, false);
+    let own = &both.reading[0].own;
+    assert!(own[0].start <= 100 && own.last().unwrap().end >= 600);
+    // 后一处要整章，整章读。
+    let whole = long_read(CoverageState::Unchecked, Vec::new());
+    let all = fill(&long, &[one, whole], None, false);
+    assert!(all.reading[0].own.is_empty());
+}
+
+#[test]
+fn a_rewritten_or_reread_chapter_is_read_whole_even_for_a_gap_of_one_window() {
+    let long = long();
+    let gaps = [long_read(
+        CoverageState::Unchecked,
+        vec![span((0, 100), (0, 200))],
+    )];
+    for (grade, reread) in [(Some(Grade::Rewritten), false), (None, true)] {
+        let filled = fill(&long, &gaps, grade, reread);
+        assert_eq!(modes(&filled), [(None, ReadingMode::Full)]);
+        assert!(filled.reading[0].own.is_empty());
+    }
+}
+
+#[test]
+fn a_window_never_read_is_still_read_when_the_chapter_has_changed() {
+    let long = long();
+    let missed = long.windows[1].parts[0].own.clone();
+    let spans = vec![span((0, missed[0].start), (0, missed.last().unwrap().end))];
+    let update = (None, ReadingMode::Update);
+    for state in [CoverageState::Refused, CoverageState::Unchecked] {
+        let gaps = [long_read(state, spans.clone())];
+        let filled = fill(&long, &gaps, Some(Grade::Changed), false);
+        assert_eq!(modes(&filled), [update, (None, ReadingMode::Full)]);
+        assert_eq!(sent(&long, &filled.reading), missed);
+    }
+    // 读过的只按改动更新。
+    let gaps = [long_read(CoverageState::Changed, spans)];
+    let filled = fill(&long, &gaps, Some(Grade::Changed), false);
+    assert_eq!(modes(&filled), [update]);
+    // 缺的地方认不出了：整章读。
+    let gaps = [long_read(
+        CoverageState::Refused,
+        vec![span((999, 0), (999, 1))],
+    )];
+    let filled = fill(&long, &gaps, Some(Grade::Changed), false);
+    assert_eq!(modes(&filled), [(None, ReadingMode::Full)]);
+    assert!(filled.reading[0].own.is_empty());
+}
+
+#[test]
+fn carrying_on_twice_sends_only_what_is_still_missing() {
+    let (planned, windows) = windowed();
+    let draft = unchaptered();
+    let mut view = draft.view();
+    view[0].id = None;
+    let chars = |windows: &[Window]| -> u32 {
+        windows
+            .iter()
+            .flat_map(|window| &window.parts)
+            .map(|part| part.chars)
+            .sum()
+    };
+    let replan = |reading: &[Reading], calibration| {
+        plan_reading(&view, reading, limits(10_000), calibration).unwrap()
+    };
+    let done = |reading: &[Reading]| Work {
+        reading: reading.to_vec(),
+        ..Work::default()
+    };
+    let none = Work::default();
+
+    let mut calibration = Calibration::default();
+    calibration.observe(1000, 600);
+    for calibration in [Calibration::default(), calibration] {
+        let left = remaining(&planned, &done(&planned.reading[..1]), &none).todo;
+        let again = replan(&left.reading, calibration);
+        assert_eq!(chars(&again), chars(&windows[1..]));
+        // 记回清单：一窗一项，不重复。
+        let listed = by_window(&left.reading, &again);
+        assert_eq!(listed.len(), again.len());
+        assert_eq!(replan(&listed, calibration), again);
+        // 又做完一窗再断。
+        let next = Work {
+            reading: listed.clone(),
+            ..left
+        };
+        let rest = remaining(&next, &done(&listed[..1]), &none).todo;
+        assert_eq!(
+            chars(&replan(&rest.reading, calibration)),
+            chars(&again[1..])
+        );
+        assert!(
+            remaining(&next, &done(&listed), &none)
+                .todo
+                .reading
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn whatever_is_both_done_and_unknown_counts_as_done() {
+    let draft = draft();
+    let blocks = chunk(&draft.view(), &[]);
+    let all = chapters();
+    let low = [CoverageGap {
+        next: GapNext::FillLow,
+        ..gap(CoverageStage::CloseCheck, CoverageState::Low, 1, Vec::new())
+    }];
+    let mut scope = scope(&blocks, &all);
+    let mut planned = work(&ReviewRange::Book {}, &scope);
+    scope.gaps = &low;
+    planned.second_look = work(&EVERY_GAP, &scope).second_look;
+    planned.confirm_unknown = true;
+    let none = Work::default();
+
+    let left = remaining(&planned, &none, &none);
+    assert_eq!(left.todo.second_look, planned.second_look);
+    // 低把握的结果不明：另放。
+    let unknown = Work {
+        second_look: planned.second_look.clone(),
+        ..Work::default()
+    };
+    let left = remaining(&planned, &none, &unknown);
+    assert!(left.todo.second_look.is_empty());
+    assert_eq!(left.held.second_look, planned.second_look);
+
+    let left = remaining(&planned, &planned, &planned);
+    assert_eq!(left.todo, Work::default());
+    assert_eq!(left.held, Work::default());
+
+    // 只剩低把握的，也算有事可做。
+    let only = Work {
+        second_look: planned.second_look.clone(),
+        ..Work::default()
+    };
+    assert!(!only.is_empty());
+}
+
+#[test]
+fn a_gone_chapter_is_handed_back_from_the_gaps() {
+    let draft = draft();
+    let blocks = chunk(&draft.view(), &[]);
+    let all = chapters();
+    // 章没了，两处只认出一处。
+    let spans = vec![span((101, 0), (101, 10)), span((999, 0), (999, 1))];
+    for missed in [
+        gap(
+            CoverageStage::CloseCheck,
+            CoverageState::Unchecked,
+            9,
+            spans.clone(),
+        ),
+        read_gap(CoverageState::Unchecked, 9, spans),
+    ] {
+        let gaps = [missed.clone()];
+        let mut scope = scope(&blocks, &all);
+        scope.gaps = &gaps;
+        assert_eq!(work(&EVERY_GAP, &scope).unmatched, [missed]);
+    }
+    let asked = ReviewRange::Gaps {
+        chapters: vec![cid(1), cid(9)],
+        states: Vec::new(),
+    };
+    assert_eq!(
+        work(&asked, &scope(&blocks, &all)).missing_chapters,
+        [cid(9)]
+    );
+}
+
+#[test]
+fn changes_only_redoes_the_book_for_a_rewrite_and_skips_chapters_without_words() {
+    let mut draft = draft();
+    draft.chapters[1] = vec![(100, Role::Body, "　　".to_owned())];
+    let blocks = chunk(&draft.view(), &[]);
+    let all = chapters();
+    let grades = [
+        (Some(cid(1)), Grade::Rewritten),
+        (Some(cid(2)), Grade::Rewritten),
+    ];
+    let mut scope = scope(&blocks, &all);
+    scope.changes.grades = &grades;
+    let changes = work(&ReviewRange::Changes {}, &scope);
+    assert_eq!(modes(&changes), [full(2)]);
+    assert_eq!(changes.steps, BOOK_STEPS);
+}
+
+#[test]
+fn a_chapter_listed_window_by_window_is_counted_once() {
+    let (planned, _) = windowed();
+    assert_eq!(planned.counts().reread, 1);
 }

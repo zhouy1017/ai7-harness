@@ -203,17 +203,18 @@ impl<'o> Old<'o> {
             .enumerate()
             .map(|(number, one)| (one.id, number))
             .collect();
-        let mut blocks: Vec<&Block> = old.iter().collect();
-        // 一块排在哪，看它中间那一片在现在的稿子里的位置：挪走一两段带不动它。
-        blocks.sort_by_cached_key(|block| {
-            let mut at: Vec<(usize, u32)> = block
-                .own
+        // 一串排在哪，看它中间那一片在现在的稿子里的位置：挪走一两段带不动它。
+        let mut runs = runs(old);
+        runs.sort_by_cached_key(|run| {
+            let mut at: Vec<(usize, u32)> = run
                 .iter()
+                .flat_map(|block| &block.own)
                 .filter_map(|one| Some((*order.get(&one.at.paragraph)?, one.at.start)))
                 .collect();
             at.sort_unstable();
             at.get(at.len() / 2).copied()
         });
+        let blocks: Vec<&Block> = runs.into_iter().flatten().collect();
         let mut pieces: BTreeMap<ParagraphId, Vec<(usize, &Owned)>> = BTreeMap::new();
         for (number, block) in blocks.iter().enumerate() {
             for owned in &block.own {
@@ -228,6 +229,69 @@ impl<'o> Old<'o> {
         }
         Self { blocks, pieces }
     }
+}
+
+/// 旧块记着自己后面紧接着什么（只读后文的头一处），照它连回原来的先后：之后哪一段挪了、
+/// 删了都不影响。换了章、缺了块的地方接不上，分成几串。
+fn runs(old: &[Block]) -> Vec<Vec<&Block>> {
+    // 每一段的各片在哪一块：(起点, 第几块)。
+    let mut held: BTreeMap<ParagraphId, Vec<(u32, usize)>> = BTreeMap::new();
+    for (number, block) in old.iter().enumerate() {
+        for one in &block.own {
+            held.entry(one.at.paragraph)
+                .or_default()
+                .push((one.at.start, number));
+        }
+    }
+    for one in held.values_mut() {
+        one.sort_unstable();
+    }
+    // 每一块后面接的是哪一块：(后一块, 前面的几块)。
+    let mut joins: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (number, block) in old.iter().enumerate() {
+        let Some(after) = block.after.first() else {
+            continue;
+        };
+        let found = held.get(&after.paragraph).and_then(|pieces| {
+            pieces
+                .iter()
+                .rev()
+                .find(|&&(start, _)| start <= after.start)
+        });
+        if let Some(&(_, next)) = found
+            && next != number
+        {
+            joins.entry(next).or_default().push(number);
+        }
+    }
+    let mut next = vec![None; old.len()];
+    let mut followed = vec![false; old.len()];
+    for (last, mut before) in joins {
+        // 只读后文跳过没有字的块：几块指着同一块时，没有字的那些排在中间。
+        before.sort_by_key(|&one| old[one].chars == 0);
+        before.push(last);
+        for pair in before.windows(2) {
+            next[pair[0]] = Some(pair[1]);
+            followed[pair[1]] = true;
+        }
+    }
+    let mut taken = vec![false; old.len()];
+    let mut runs = Vec::new();
+    // 先从没有前一块的起头；剩下的只会出在对不上的旧表里，一块也不能丢。
+    let heads = (0..old.len()).filter(|&one| !followed[one]);
+    for head in heads.chain(0..old.len()) {
+        let mut run = Vec::new();
+        let mut at = Some(head);
+        while let Some(number) = at.filter(|&number| !taken[number]) {
+            taken[number] = true;
+            run.push(&old[number]);
+            at = next[number];
+        }
+        if !run.is_empty() {
+            runs.push(run);
+        }
+    }
+    runs
 }
 
 /// 整章的片。超过上限的段才在句界切。
