@@ -25,6 +25,7 @@ import {
   FINDINGS,
   gap,
   GAPS,
+  head,
   headTitle,
   landed,
   MANUSCRIPT,
@@ -36,6 +37,7 @@ import {
   sample,
   sent,
   settle,
+  stages,
   task,
 } from "./page";
 
@@ -661,6 +663,96 @@ test("每种覆盖状态：算不算审完，覆盖行写全", async ({ page }) 
       page.getByRole("region", { name: "查到了哪里" }),
     ).toContainText(`${says} ${nth + 1} 段`);
   }
+});
+
+test("查了一半的章、有一个阶段没查完的章，都不算审完，缺的是哪几种写全", async ({
+  page,
+}) => {
+  await mount(page, {
+    tasks: [DONE_TASK],
+    chapters: [
+      chapter("c1", "一　桂花", {
+        close_check: { checked: 30 },
+        read: { checked: 30 },
+      }),
+      chapter("c2", "二　渡口", {
+        close_check: { checked: 12, unchecked: 18 },
+      }),
+      chapter("c3", "三　信", {
+        close_check: { checked: 30 },
+        read: { checked: 20, changed: 6, low: 4 },
+      }),
+    ],
+    coverage: {
+      ...COVERAGE_BOOK,
+      stages: stages({
+        close_check: { checked: 72, unchecked: 18 },
+        read: { checked: 50, changed: 6, low: 4 },
+      }),
+    },
+  });
+  await expect(headTitle(page)).toHaveText("已审 1 / 3 章 · 做完了");
+  // 进度条上看得见的是颜色，字要指上去才有，两样都要对。
+  for (const [name, color] of [
+    ["1　一　桂花 · 已查", "done"],
+    ["2　二　渡口 · 有缺口", "gap"],
+    ["3　三　信 · 有缺口", "gap"],
+  ] as const) {
+    await expect(
+      head(page).getByRole("listitem", { name, exact: true }),
+    ).toHaveAttribute("data-state", color);
+  }
+
+  await button(page, "覆盖与缺口").click();
+  await expect(chapterList(page).locator("h3")).toHaveText(
+    "各章：已审 1 / 3 章",
+  );
+  await expect(chapterList(page).locator(".ai7-pill")).toHaveText([
+    "已查",
+    "还没查",
+    "改动以后没查、把握不大，没有复核",
+  ]);
+  // 每个阶段各写各的，哪个阶段缺都看得见。
+  const whole = page.getByRole("region", { name: "查到了哪里" });
+  await expect(whole.locator("dt")).toHaveText(["分段细查", "通读：段落已读"]);
+  await expect(whole.locator("dd")).toHaveText([
+    "已查 72 段 · 还没查 18 段",
+    "已查 50 段 · 改动以后没查 6 段 · 把握不大，没有复核 4 段",
+  ]);
+});
+
+test("一章里别的都查过，只要有一处没查到，不管哪种、在哪个阶段、排第几，都算有缺口", async ({
+  page,
+}) => {
+  const gaps = COVERAGE_STATES.filter(([, word]) => word !== "已查");
+  const places = (state: CoverageState) => [
+    { read: { checked: 20, [state]: 10 } },
+    { read: { [state]: 10, checked: 20 } },
+    { close_check: { checked: 30 }, read: { [state]: 30 } },
+    { close_check: { [state]: 30 }, read: { checked: 30 } },
+    {
+      close_check: { checked: 20, [state]: 10 },
+      read: { checked: 20, [state]: 10 },
+    },
+  ];
+  // 几种都算查过的混在一章里，还是审完了。
+  const done = {
+    close_check: { checked: 10, updated: 8, minor_kept: 7, skipped: 5 },
+    read: { updated: 30 },
+  };
+  const all = [done, ...gaps.flatMap(([state]) => places(state))];
+  await mount(page, {
+    tasks: [DONE_TASK],
+    chapters: all.map((one, nth) => chapter(`s${nth}`, `章${nth}`, one)),
+  });
+  await expect(headTitle(page)).toHaveText(
+    `已审 1 / ${all.length} 章 · 做完了`,
+  );
+  await button(page, "覆盖与缺口").click();
+  await expect(chapterList(page).locator(".ai7-pill")).toHaveText([
+    "已查",
+    ...gaps.flatMap(([state, , says]) => places(state).map(() => says)),
+  ]);
 });
 
 /** 头一条发现换成这样，它的批注也换成这样，再到审阅页。 */

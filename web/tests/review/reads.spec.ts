@@ -478,6 +478,8 @@ const ROWS: Row[] = [
     setup: { schemes: sample<Schemes>("review.schemes", "chosen_here") },
     go: async (page) => {
       await openBox(page);
+      // 读得到的先等它摆出来；没等就看，机器一忙就选不上另一个，下面“设为本书默认”那一格等于没验。
+      await settle(page);
       const select = dialog(page).getByRole("combobox");
       if (await select.isVisible()) await select.selectOption({ index: 0 });
     },

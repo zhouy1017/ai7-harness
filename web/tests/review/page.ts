@@ -5,6 +5,7 @@ import type { BriefNow } from "../../src/generated/BriefNow";
 import type { ChapterCoverage } from "../../src/generated/ChapterCoverage";
 import type { Coverage } from "../../src/generated/Coverage";
 import type { CoverageGap } from "../../src/generated/CoverageGap";
+import type { CoverageStage } from "../../src/generated/CoverageStage";
 import type { CoverageState } from "../../src/generated/CoverageState";
 import type { Finding } from "../../src/generated/Finding";
 import type { FindingCounts } from "../../src/generated/FindingCounts";
@@ -12,6 +13,7 @@ import type { Mark } from "../../src/generated/Mark";
 import type { OrderStatus } from "../../src/generated/OrderStatus";
 import { REPLIES } from "../../src/generated/replies";
 import type { Schemes } from "../../src/generated/Schemes";
+import type { StageCoverage } from "../../src/generated/StageCoverage";
 import type { TaskDetail } from "../../src/generated/TaskDetail";
 import type { TaskPreview } from "../../src/generated/TaskPreview";
 import type { TaskSummary } from "../../src/generated/TaskSummary";
@@ -83,20 +85,32 @@ export const COUNTS: FindingCounts = {
   low: 2,
 };
 
+/** 每个阶段里，每种状态各几段。先后照写的来。 */
+type Stages = Partial<
+  Record<CoverageStage, Partial<Record<CoverageState, number>>>
+>;
+
+export const stages = (of: Stages): StageCoverage[] =>
+  Object.entries(of).map(([stage, counts]) => ({
+    stage: stage as CoverageStage,
+    unit: "paragraph",
+    counts: Object.entries(counts).map(([state, count]) => ({
+      state: state as CoverageState,
+      count,
+    })),
+  }));
+
+/** 只给一种状态的，是整章 30 段都这样。真书里常见的是一章里几个阶段、几种状态都有。 */
 export const chapter = (
   id: string | null,
   title: string | null,
-  state: CoverageState,
+  covered: CoverageState | Stages,
 ): ChapterCoverage => ({
   chapter: id as never,
   title,
-  stages: [
-    {
-      stage: "close_check",
-      unit: "paragraph",
-      counts: [{ state, count: 30 }],
-    },
-  ],
+  stages: stages(
+    typeof covered === "string" ? { close_check: { [covered]: 30 } } : covered,
+  ),
   findings: 1,
   open: id === "c1" ? 2 : 0,
 });
