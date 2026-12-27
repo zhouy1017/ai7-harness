@@ -121,6 +121,18 @@ fn another_way_of_writing_the_same_thing_is_not_a_change() {
         ("他等了三十五年。", "他等了35年。"),
         ("他等了35年。", "他等了３５年。"),
         ("一九三七年三月五日，雪。", "1937年3月5日，雪。"),
+        // “十、廿、卅”打头的月、日、分，也和前面的年、月、点是一个日期。
+        (
+            "一九四九年十月一日，桂兰站在村口。",
+            "1949年10月1日，桂兰站在村口。",
+        ),
+        ("一九四九年十一月，雪。", "1949年11月，雪。"),
+        ("一九四九年十二月，雪。", "1949年12月，雪。"),
+        ("十月十日，雪。", "10月10日，雪。"),
+        ("十月十五日，雪。", "10月15日，雪。"),
+        ("腊月廿三日，十二月卅日。", "腊月23日，12月30日。"),
+        ("八月初五，雪。", "8月初5，雪。"),
+        ("三点十五分，雪。", "3点15分，雪。"),
         ("来了两百人。", "来了200人。"),
         ("林晚，周砚都没来！", "林晚、周砚都没来。"),
         ("他说：\"不去。\"", "他说：“不去。”"),
@@ -236,6 +248,47 @@ fn a_bad_seam_is_shown_and_an_old_flaw_is_not() {
     );
 }
 
+/// 毛病落在后文里的，指到改稿的末尾；前后文里本来就有的，盖不住改稿新添的同一种。
+#[test]
+fn a_seam_flaw_is_always_shown_inside_the_new_words() {
+    let found = |before: &str, old: &str, new: &str, after: &str| {
+        let report = check_rewrite(&Rewrite {
+            before,
+            after,
+            ..rewrite(old, new)
+        });
+        let flaws = report
+            .hints
+            .into_iter()
+            .filter(|hint| matches!(hint.why, HintWhy::DoubledMarks | HintWhy::Unpaired));
+        let flaws = flaws.map(|hint| {
+            let at = &hint.at[0];
+            assert_eq!(at.passage, 0);
+            assert_eq!(at.range.slice(new).unwrap(), at.words, "{hint:?}");
+            (hint.why, at.range.start, at.range.end)
+        });
+        flaws.collect::<Vec<_>>()
+    };
+    use HintWhy::{DoubledMarks, Unpaired};
+    // 一半在改稿里，一半在后文里。
+    assert_eq!(
+        found("", "她走了", "她走远了，", "。风很大。"),
+        [(DoubledMarks, 4, 5)]
+    );
+    // 整个在后文里：改稿删掉了前引号，后引号落了单。
+    let [(Unpaired, from, to)] = found("", "他说：“快", "他说快", "走吧，走吧，走吧。”")[..]
+    else {
+        panic!();
+    };
+    assert!(from <= to && to == 3, "{from} {to}");
+    // 前文里已经有一处“，，”，改稿又添了一处。
+    assert_eq!(
+        found("她走了，，", "又回来。", "又，，回来。", ""),
+        [(DoubledMarks, 1, 3)]
+    );
+    assert_eq!(found("她走了，，", "又回来。", "又来了。", ""), []);
+}
+
 /// 没有人物表就不算查全；换一个字，验讫就对不上。
 #[test]
 fn a_stamp_holds_for_these_words_only() {
@@ -257,6 +310,15 @@ fn a_stamp_holds_for_these_words_only() {
         Rewrite {
             before: "她推开门",
             new: "，走远了。",
+            ..change
+        },
+        // 改稿一个字没动，前文、后文换了。
+        Rewrite {
+            before: "她推开窗，",
+            ..change
+        },
+        Rewrite {
+            before: "",
             ..change
         },
         Rewrite {

@@ -26,19 +26,21 @@ const QIU: Person = Person {
 const PEOPLE: [Person; 4] = [LIN, ZHOU, SHEN, QIU];
 const TITLES: [&str; 2] = ["雪夜无人归", "凶手的花园"];
 
-/// 四条谜底，和例句里的记号。
-const SECRETS: [(&str, &str); 4] = [
+/// 五条谜底，和例句里的记号。
+const SECRETS: [(&str, &str); 5] = [
     ("死", "林晚死了"),
     ("凶", "周砚是凶手"),
     ("父", "周砚是林晚的生父"),
     ("踪", "沈青失踪"),
+    ("卧", "沈青是卧底"),
 ];
 const LIN_DIES: usize = 0;
 const ZHOU_KILLS: usize = 1;
 const ZHOU_IS_FATHER: usize = 2;
 const SHEN_VANISHES: usize = 3;
+const SHEN_IS_A_MOLE: usize = 4;
 
-/// 四条谜底都在第三章揭开。
+/// 五条谜底都在第三章揭开。
 struct Book {
     chapters: Vec<ChapterId>,
     reveals: Vec<Reveal>,
@@ -79,6 +81,7 @@ impl Book {
                 Outcome::Happens,
                 &["失踪", "下落不明"],
             ),
+            secret(SHEN_IS_A_MOLE, &[SHEN], Outcome::Is, &["卧底"]),
         ]
     }
 
@@ -150,6 +153,8 @@ fn traditional(text: &str) -> String {
 
 fn full_width(text: &str) -> String {
     let wide = |c: char| match c {
+        // 例句里分段的记号。
+        '/' => c,
         ' ' => '\u{3000}',
         '!'..='~' => char::from_u32(c as u32 + 0xFEE0).unwrap(),
         _ => c,
@@ -172,13 +177,13 @@ fn disguises(text: &str) -> Vec<String> {
     ]
 }
 
-/// 例句在 `sentences.txt`。一起交进去查，中间隔着两段不相干的，互相不连。
+/// 例句在 `sentences.txt`，行首的记号写在它的开头。一起交进去查，中间隔着两段不相干的，互相不连。
 #[test]
 fn a_spoiler_is_stopped_however_it_is_written_and_ordinary_copy_never_is() {
     let book = Book::new();
     let lines = include_str!("sentences.txt").lines();
     let cases: Vec<(&str, &str)> = lines.filter_map(|line| line.split_once('|')).collect();
-    assert!(cases.len() > 900, "{}", cases.len());
+    assert!(cases.len() > 1900, "{}", cases.len());
     let written: Vec<Vec<String>> = cases.iter().map(|(_, text)| disguises(text)).collect();
     let mut wrong = Vec::new();
     for way in 0..written[0].len() {
@@ -189,20 +194,42 @@ fn a_spoiler_is_stopped_however_it_is_written_and_ordinary_copy_never_is() {
                 belongs.push(case);
             }
         }
-        let mut stopped = vec![Vec::new(); cases.len()];
-        for block in &book.check(&passages).blocks {
+        let report = book.check(&passages);
+        let (mut stopped, mut shown) =
+            (vec![Vec::new(); cases.len()], vec![Vec::new(); cases.len()]);
+        for block in &report.blocks {
             let BlockWhy::Spoiler { secret } = block.why else {
                 panic!("{block:?}");
             };
             stopped[belongs[block.at[0].passage]].push(secret);
         }
-        for (((kind, _), texts), stopped) in cases.iter().zip(&written).zip(stopped) {
-            let right = match SECRETS.iter().position(|(name, _)| name == kind) {
-                Some(secret) => stopped.contains(&secret),
-                None => stopped.is_empty(),
+        for hint in &report.hints {
+            if let HintWhy::MaybeSpoiler { secret } = hint.why {
+                shown[belongs[hint.at[0].passage]].push(secret);
+            }
+        }
+        for (case, ((kind, _), texts)) in cases.iter().zip(&written).enumerate() {
+            let (stopped, shown) = (&stopped[case], &shown[case]);
+            let secret = SECRETS
+                .iter()
+                .position(|(name, _)| *name == kind.trim_matches('?'));
+            let right = match (*kind, secret) {
+                ("-", _) => stopped.is_empty(),
+                ("=", _) => stopped.is_empty() && shown.is_empty(),
+                (kind, Some(secret)) if kind.starts_with('?') => {
+                    stopped.is_empty() && shown.contains(&secret)
+                }
+                (kind, Some(secret)) if kind.ends_with('?') => {
+                    stopped.contains(&secret) || shown.contains(&secret)
+                }
+                (_, Some(secret)) => stopped.contains(&secret),
+                (_, None) => panic!("{kind}"),
             };
             if !right {
-                wrong.push(format!("{kind}|{} 拦了 {stopped:?}", texts[way]));
+                wrong.push(format!(
+                    "{kind}|{} 拦了 {stopped:?} 提示 {shown:?}",
+                    texts[way]
+                ));
             }
         }
     }
@@ -241,6 +268,11 @@ fn what_is_not_certain_is_still_shown() {
         ("林晚倒在血泊里。", LIN_DIES),
         ("周砚与凶手只隔着一扇门。", ZHOU_KILLS),
         ("林晚寻找生父，途中遇见了周砚。", ZHOU_IS_FATHER),
+        // 写了是谁，只是人物表里没有：看不出是不是他，要请编辑看。
+        ("首富赵天成死了，嫌疑最大的是林晚。", LIN_DIES),
+        ("老伴死了，林晚一个人过冬。", LIN_DIES),
+        // “死者”和他写在一个分句里。
+        ("林晚为死者合上了眼睛。", LIN_DIES),
     ] {
         let report = book.check(&[text]);
         assert_eq!(report.blocks, [], "{text}");
@@ -272,8 +304,100 @@ fn a_block_says_where_and_what_in_plain_words() {
     assert_eq!(
         block.says,
         "这里把书里到第 3 章才揭开的事说破了：“林晚”和“咽下了最后一口气”连在一起。\
-         对外的文字不能写。说的要是别人，请写明是谁。"
+         对外的文字不能写，请删掉或者改写。说的其实是别人的事，就把这两处分开写，中间至少隔一句。"
     );
+    // 照这句话做，真的就过了。
+    let apart = book.check(&["林晚咽下了最后一口药。雪停了。老邮差死了。"]);
+    assert_eq!(apart.blocks, []);
+    let report = book.check(&["首富赵天成死了，嫌疑最大的是林晚。"]);
+    let [hint] = report.hints.as_slice() else {
+        panic!("{:?}", report.hints);
+    };
+    assert_eq!(
+        hint.says,
+        "“林晚”和“死了”写在了一起，程序看不准说的是不是他。说的要是他，就已经把书里到第 3 章才揭开的事说破了，\
+         请删掉或者改写；不是他，也看看会不会让人猜到后面的情节。"
+    );
+}
+
+/// 名字在这一句，事情在下一句：没有写明是另一个有名有姓的人、也不是他的亲属的，不许不出声。
+#[test]
+fn the_next_sentence_never_goes_by_in_silence() {
+    let book = Book::new();
+    let check = |text: &str| {
+        let report = book.check(&[text]);
+        let stopped = secrets_of(&report).contains(&LIN_DIES);
+        (stopped, stopped || hinted(&report, LIN_DIES))
+    };
+    for first in ["林晚登上了末班车。", "林晚望着窗外的雪，想起了许多事。"]
+    {
+        for next in [
+            "她死了。",
+            "当天夜里死于车祸。",
+            "随后去世。",
+            "这个女人死在了路上。",
+            "这位年轻的护士再也没有回来，死在了路上。",
+        ] {
+            assert_eq!(check(&format!("{first}{next}")), (true, true), "{next}");
+        }
+        for next in [
+            "那个人死了。",
+            "那个女人死在了路上。",
+            "周砚说，她死了。",
+            "周砚赶到时，她已经死了。",
+            "车上的人死了。",
+        ] {
+            assert!(check(&format!("{first}{next}")).1, "{next}");
+        }
+        for next in [
+            "周砚死了。",
+            "周砚的父亲死了。",
+            "她的母亲死了。",
+            "母亲去世了。",
+        ] {
+            assert_eq!(check(&format!("{first}{next}")), (false, false), "{next}");
+        }
+    }
+}
+
+/// 调用方给的结果词，平时说的不是死，或者拿不准，给了就照给的查；拦下了就没有验讫。
+#[test]
+fn a_given_word_is_checked_even_when_it_usually_means_something_else() {
+    let book = Book::new();
+    for (outcome, word, leak) in [
+        (Outcome::Happens, "假死", "林晚假死，骗过了所有人。"),
+        (Outcome::Happens, "死里逃生", "最后一章，林晚死里逃生。"),
+        (Outcome::Happens, "起死回生", "林晚最终起死回生。"),
+        (Outcome::Is, "死士", "林晚其实是一名死士。"),
+        (Outcome::Is, "替死鬼", "林晚就是那个替死鬼。"),
+    ] {
+        let words = [word];
+        let list = [Secret {
+            reveal: &book.reveals[0],
+            who: &[LIN],
+            outcome,
+            words: &words,
+            told_in: &[],
+        }];
+        let sealed = |text: &str| {
+            let passages = [Passage::text(text)];
+            let report = check_article(&Article {
+                materials: Some(&[]),
+                secrets: Some(Secrets {
+                    list: &list,
+                    chapters: &book.chapters,
+                }),
+                ..article(Channel::External, &passages, &TITLES)
+            });
+            let mut stamps = report.stamps().into_iter();
+            (
+                secrets_of(&report),
+                stamps.any(|one| one.seal() == Seal::SpoilerScanned),
+            )
+        };
+        assert_eq!(sealed(leak), (vec![0], false), "{leak}");
+        assert_eq!(sealed("林晚推开窗，雪停了。"), (vec![], true));
+    }
 }
 
 /// 只有对外的才查泄底；对内的意见，除了对内都查。

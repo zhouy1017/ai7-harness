@@ -94,11 +94,14 @@ pub(super) fn figures(lexicon: &Lexicon, text: &str) -> Vec<Figure> {
                 one.end += 1;
             }
         }
+        // “一九四九年”后面的“十月”、“十月”后面的“廿三日”也以这几个字打头。
+        let first = char_at(one.start as usize);
+        let number = digit(first).is_some() || matches!(first, '十' | '拾' | '廿' | '卅');
         match ranges.last_mut() {
             Some(last)
                 if last.end == one.start
                     && OPEN_ENDS.contains(char_at(one.start as usize - 1))
-                    && digit(char_at(one.start as usize)).is_some()
+                    && number
                     && (UNITS.contains(char_at(one.end as usize - 1))
                         || char_at(one.start as usize - 1) == '点') =>
             {
@@ -365,12 +368,29 @@ mod tests {
             (&["第三章", "第3章"], "第3"),
             (&["二十多年", "20多年", "二十余年"], "20多年"),
             (&["廿三日", "二十三日", "23日"], "23日"),
+            (
+                &["一九四九年十月", "1949年10月", "1949年十月"],
+                "1949年10月",
+            ),
+            (&["一九四九年十一月", "1949年11月"], "1949年11月"),
+            (&["一九四九年十二月", "1949年12月"], "1949年12月"),
+            (&["十月十日", "10月10日", "十月10日"], "10月10日"),
+            (&["十月十五日", "10月15日", "十月拾伍日"], "10月15日"),
+            (&["十月廿三日", "十月二十三日", "10月23日"], "10月23日"),
+            (&["十二月卅日", "十二月三十日", "12月30日"], "12月30日"),
+            (
+                &["一九四九年十月一日", "1949年10月1日", "一九四九年十月一号"],
+                "1949年10月1日",
+            ),
+            (&["三点十五分", "3点15分", "三点15分"], "3点15分"),
+            (&["十一点十分", "11点10分"], "11点10分"),
         ] {
             for text in same {
                 assert_eq!(keys(text), [key], "{text}");
             }
         }
         assert_eq!(keys("三点二十分"), ["3点20分"]);
+        assert_eq!(keys("八月初五"), keys("8月初5"));
         assert_eq!(keys("三十五岁那年有两个人"), ["35岁", "2"]);
     }
 

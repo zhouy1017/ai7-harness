@@ -48,6 +48,12 @@ struct Place {
     clause: usize,
     /// 中间没有标点的一截，全篇的第几截。
     run: usize,
+    /// 在第几层括号里。
+    depth: usize,
+    /// 在全篇的第几对书名号里，不在里面的是空。
+    work: Option<usize>,
+    /// 在全篇的第几对引号里，不在里面的是空。
+    quote: Option<usize>,
 }
 
 /// 一篇文字里的字连成一串，标点、空格、零宽字符和装饰符号都不在里面。
@@ -69,12 +75,14 @@ impl Letters {
             places: Vec::new(),
             units: vec![0],
         };
-        let (mut sentence, mut clause, mut run) = (0, 0, 0);
+        let (mut sentence, mut clause, mut run, mut pairs) = (0, 0, 0, 0);
         for (passage, one) in passages.iter().enumerate() {
             let ends: Vec<u32> = sentences(one.text).iter().map(|cut| cut.end).collect();
             let (mut at, mut number) = (0, 0);
             // 上一个字以后有没有断开过。换一段总是断开的。
             let (mut new_sentence, mut new_clause, mut new_run) = (true, true, true);
+            let mut depth = 0usize;
+            let (mut work, mut quote) = (None, None);
             for c in one.text.chars() {
                 let start = at;
                 at += c.len_utf16() as u32;
@@ -83,8 +91,23 @@ impl Letters {
                     (new_sentence, new_clause) = (true, true);
                 }
                 if !c.is_alphanumeric() {
-                    new_clause |= CLAUSE_ENDS.contains(c);
+                    // “林晚（三十五岁，护士）”是一个分句。
+                    new_clause |= CLAUSE_ENDS.contains(c) && !(depth > 0 && "，,".contains(c));
                     new_run |= CLAUSE_ENDS.contains(c) || SEPARATORS.contains(c);
+                    match c {
+                        '（' | '(' => depth += 1,
+                        '）' | ')' => depth = depth.saturating_sub(1),
+                        '《' | '“' | '「' | '『' => {
+                            pairs += 1;
+                            match c {
+                                '《' => work = Some(pairs),
+                                _ => quote = Some(pairs),
+                            }
+                        }
+                        '》' => work = None,
+                        '”' | '」' | '』' => quote = None,
+                        _ => {}
+                    }
                     continue;
                 }
                 sentence += usize::from(std::mem::take(&mut new_sentence));
@@ -103,6 +126,9 @@ impl Letters {
                     sentence,
                     clause,
                     run,
+                    depth,
+                    work,
+                    quote,
                 });
             }
         }
@@ -121,6 +147,25 @@ impl Letters {
         self.places[at].clause
     }
 
+    /// 在第几层括号里：“林晚（护士）死了”里的“护士”是一层。
+    pub(super) fn depth(&self, at: usize) -> usize {
+        self.places[at].depth
+    }
+
+    /// 在哪一对书名号里：“小说《死于雪夜》”说的是一本书。
+    pub(super) fn work(&self, at: usize) -> Option<usize> {
+        self.places[at].work
+    }
+
+    /// 在哪一对引号里，这对引号从第几个字到第几个字。
+    pub(super) fn quote(&self, at: usize) -> Option<Range<usize>> {
+        self.places[at].quote?;
+        let inside = |place: &&Place| place.quote == self.places[at].quote;
+        let before = self.places[..at].iter().rev().take_while(inside).count();
+        let after = self.places[at..].iter().take_while(inside).count();
+        Some(at - before..at + after)
+    }
+
     pub(super) fn same_passage(&self, one: usize, other: usize) -> bool {
         self.places[one].passage == self.places[other].passage
     }
@@ -133,6 +178,12 @@ impl Letters {
             .places
             .partition_point(|place| place.clause <= self.places[at].clause);
         start..end
+    }
+
+    /// 第几句到第几句，从第几个字到第几个字。
+    pub(super) fn sentences(&self, from: usize, to: usize) -> Range<usize> {
+        let start = self.places.partition_point(|place| place.sentence < from);
+        start..self.places.partition_point(|place| place.sentence <= to)
     }
 
     /// 两个字之间有没有标点隔开。

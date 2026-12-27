@@ -1,7 +1,7 @@
 //! 泄底：同一句或者相邻两句里，既有这个人，又有这个结果。
 //!
-//! 先找结果词，再看这件事是谁的。句子里看得出说的是另一个人（“林晚的父亲去世后”）、没有真的发生
-//! （“差点死去”）、只是在找在查（“周砚追查真凶”）的，降成提示；看不出的一律按这个人算。
+//! 先找结果词，再看这件事是谁的。写明了是另一个人（“林晚的父亲去世后”）、写了是谁却认不出、没有真的发生
+//! （“差点死去”）、只是在找在查（“周砚追查真凶”）的，降成提示；别的一律按这个人算。
 
 use std::{collections::HashMap, ops::Range, sync::LazyLock};
 
@@ -11,7 +11,8 @@ use super::{
     Block, BlockWhy, Hint, HintWhy, Outcome, Passage, Person, Secret, Secrets,
     fold::{Letters, letters},
     limits::SPLIT_WORD_GAP,
-    whose::{Mention, Owner, Scene, Who, overlap},
+    people::{Mention, Scene, Who, apart},
+    whose::Verdict,
     words::*,
 };
 
@@ -59,7 +60,7 @@ pub(super) fn check(
             found.told += 1;
             continue;
         }
-        let scene = Scene::new(all, text, &words, &titles, &who, &everyone);
+        let scene = Scene::new(all, text, &words, &titles, &who, &everyone, &outcomes);
         for hit in scene.outcomes(secret.outcome, &outcomes) {
             scene.judge(number, secret, secrets, &hit, &mut found);
         }
@@ -124,18 +125,26 @@ pub(super) struct Hit {
 static DEATH: LazyLock<Table> = LazyLock::new(|| {
     Table::new(&[
         (NOT_DIED, Sort::Not),
+        (NOT_KILLED, Sort::Not),
         (DIED, Sort::Happened),
         (KILLED, Sort::Killed),
+        (KILLED_BY, Sort::Killed),
         (THE_DEAD, Sort::Victim),
         (REMAINS, Sort::Attached),
+        (BODY, Sort::Attached),
         (MAYBE_DIED, Sort::Maybe),
     ])
 });
 static GUILT: LazyLock<Table> = LazyLock::new(|| {
     Table::new(&[
         (NOT_DIED, Sort::Not),
+        (NOT_KILLED, Sort::Not),
+        (SELF_KILLED, Sort::Not),
         (CULPRIT, Sort::Role),
+        (KILLED_BY, Sort::Attacked),
         (KILLED, Sort::Slew),
+        (KILLED_OR_DIED, Sort::Slew),
+        (&["杀"], Sort::Slew),
         (ATTACKED, Sort::Attacked),
     ])
 });
@@ -167,42 +176,50 @@ impl Scene<'_> {
             Outcome::Happens => &*DEATH,
             Outcome::Is => &*GUILT,
         };
-        let known = |word: &String| {
-            let sort = table.sorts.get(word.as_str());
+        // 给的词在表里算数的，照表；表里没有的、表里说拿不准和不算的，听给的那个人的。
+        let known = |word: &str| {
+            let sort = table.sorts.get(word);
             sort.is_some_and(|sort| !matches!(sort, Sort::Not | Sort::Maybe))
         };
+        let given = words.iter().filter(|word| !known(word));
+        let given = self.text.find(&Lexicon::new(given));
         let mut found: Vec<Hit> = Vec::new();
         // 给的是常见的结果，它的各种说法都认；给的是别的，只认给的那几个。
-        if words.iter().any(known) {
+        if words.iter().any(|word| known(word)) {
             for range in self.text.find(&table.words) {
+                if given.contains(&range) {
+                    continue;
+                }
                 let word = self.text.slice(range.clone());
-                let sort = table.sorts[word.as_str()];
-                // “失踪案”“遇害事件”。
-                let sort = match sort {
-                    Sort::Happened if self.followed(range.end, A_KIND).is_some() => Sort::Attached,
+                if word == "杀" && self.words[range.start] != range {
+                    continue;
+                }
+                let kind = self.followed(range.end, A_KIND).is_some();
+                let sort = match table.sorts[word.as_str()] {
+                    // “失踪案”“遇害事件”。
+                    Sort::Happened if kind => Sort::Attached,
                     Sort::Happened if self.text.chars.get(range.end) == Some(&'者') => {
                         Sort::Victim
                     }
-                    Sort::Killed | Sort::Slew | Sort::Attacked
-                        if self.followed(range.end, A_KIND).is_some() =>
+                    Sort::Killed | Sort::Slew | Sort::Attacked if kind => Sort::Not,
+                    Sort::Attached
+                        if matches!(word.as_str(), "死亡" | "牺牲") && self.takes_place(&range) =>
                     {
-                        Sort::Not
+                        Sort::Happened
                     }
-                    _ => sort,
+                    sort => sort,
                 };
-                if sort != Sort::Not || self.aligned(&range) {
+                let whole = self.aligned(&range) || NEVER_A_PERSON.contains(&word.as_str());
+                if sort != Sort::Not || whole {
                     found.push(Hit { range, sort });
                 }
             }
-            if outcome == Outcome::Happens {
-                found.extend(self.split_words());
-            }
+            found.extend(match outcome {
+                Outcome::Happens => self.split_words(),
+                Outcome::Is => self.done_by(),
+            });
         }
-        for mut range in self.text.find(&Lexicon::new(words)) {
-            let word = self.text.slice(range.clone());
-            if table.sorts.contains_key(word.as_str()) {
-                continue;
-            }
+        for mut range in given {
             // 一个字的结果词落在更长的词里，多半是别的意思：“疯”和“疯长”。
             let inside = range.len() == 1 && self.words[range.start].len() > 1;
             let sort = match outcome {
@@ -219,19 +236,36 @@ impl Scene<'_> {
         }
         found.sort_by_key(|hit| {
             // “合谋杀害”是“杀害”，不是“谋杀”。
-            let bitten = !self.aligned(&hit.range);
+            let never = NEVER_A_PERSON.contains(&self.text.slice(hit.range.clone()).as_str());
+            let bitten = !self.aligned(&hit.range) && !never;
             let not = hit.sort != Sort::Not;
             (usize::MAX - hit.range.len(), bitten, not, hit.range.start)
         });
-        let mut kept: Vec<Hit> = Vec::new();
-        for hit in found {
-            if !kept.iter().any(|other| overlap(&other.range, &hit.range)) {
-                kept.push(hit);
-            }
-        }
+        let mut kept = apart(found, self.text.len(), |hit| &hit.range);
         kept.retain(|hit| hit.sort != Sort::Not && !self.in_title(&hit.range));
         kept.sort_by_key(|hit| hit.range.start);
         kept
+    }
+
+    /// “毒是周砚下的”。
+    fn done_by(&self) -> Vec<Hit> {
+        let mut found = Vec::new();
+        for (head, tail) in DONE_BY {
+            let heads = self.text.find(&Lexicon::new([head]));
+            for range in self.text.find(&Lexicon::new([tail])) {
+                let from = self
+                    .before(&range)
+                    .next()
+                    .filter(|one| one.range.end == range.start);
+                if from.is_some_and(|one| heads.iter().any(|head| head.end == one.range.start)) {
+                    found.push(Hit {
+                        range,
+                        sort: Sort::Attacked,
+                    });
+                }
+            }
+        }
+        found
     }
 
     /// “咽下了最后一口气”“停止了呼吸”。
@@ -275,51 +309,46 @@ impl Scene<'_> {
     ) {
         let here = self.text.sentence(hit.range.start);
         // 每个人离结果词最近的那一处。先看同一句，再看相邻的一句。
-        let nearest = |sentences: &[usize]| -> Option<Vec<&Mention>> {
-            (0..self.people)
-                .map(|person| {
-                    self.mentions
-                        .iter()
-                        .filter(
-                            |one| matches!(one.who, Who::Target { person: p, .. } if p == person),
-                        )
-                        .filter(|one| sentences.contains(&self.text.sentence(one.range.start)))
-                        .min_by_key(|one| {
-                            let gap = |a: usize, b: usize| a.saturating_sub(b);
-                            gap(hit.range.start, one.range.end)
-                                + gap(one.range.start, hit.range.end)
-                        })
-                })
-                .collect()
+        let nearest = |from: usize, to: usize| -> Option<Vec<&Mention>> {
+            let inside = self.within(self.text.sentences(from, to));
+            let gap = |one: &&Mention| {
+                let before = hit.range.start.saturating_sub(one.name.end);
+                before + one.name.start.saturating_sub(hit.range.end)
+            };
+            let each = (0..self.people).map(|person| {
+                let him =
+                    |one: &&Mention| matches!(one.who, Who::Target { person: p, .. } if p == person);
+                inside.iter().filter(him).min_by_key(gap)
+            });
+            each.collect()
         };
-        let same = nearest(&[here]);
+        let same = nearest(here, here);
         let together = same.is_some();
-        let near = || {
-            let before = here
-                .checked_sub(1)
-                .and_then(|before| nearest(&[before, here]));
-            before.or_else(|| nearest(&[here, here + 1]))
-        };
-        let Some(who) = same.or_else(near) else {
+        let before = || nearest(here - 1, here);
+        let Some(who) = same.or_else(before).or_else(|| nearest(here, here + 1)) else {
             return;
         };
-        let owner = self.verdict(hit);
-        if hit.sort == Sort::Victim && !matches!(owner, Some(Owner::Target | Owner::Open)) {
-            return;
-        }
         let single = who
             .iter()
             .any(|one| matches!(one.who, Who::Target { sure: false, .. }));
-        let certain = matches!(owner, Some(Owner::Target | Owner::Open)) && !single;
-        // 相邻两句里，另一句说的明摆着是别人的事，和这个人没有关系。
-        if !certain && !together {
-            return;
-        }
-        let name = self.text.slice(who[0].range.clone());
+        let clause = self.text.clause(hit.range.start);
+        let beside = who
+            .iter()
+            .any(|one| self.text.clause(one.name.start) == clause);
+        let certain = match self.verdict(hit) {
+            Verdict::Certain => !single,
+            Verdict::Unsure => false,
+            // 悬疑书里到处是“死者”，隔着逗号、又没有连起来的不出声。
+            Verdict::Other | Verdict::Apart if hit.sort == Sort::Victim && !beside => return,
+            // 相邻两句里，写明了是别人的事，和这个人没有关系。
+            Verdict::Other | Verdict::Apart if !together => return,
+            Verdict::Other | Verdict::Apart => false,
+        };
+        let name = self.text.slice(who[0].name.clone());
         let word = self.text.slice(hit.range.clone());
         let mut at: Vec<_> = who
             .iter()
-            .map(|one| one.range.clone())
+            .map(|one| one.name.clone())
             .chain([hit.range.clone()])
             .collect();
         at.sort_by_key(|range| range.start);
@@ -327,20 +356,20 @@ impl Scene<'_> {
             .into_iter()
             .flat_map(|range| self.text.spots(self.passages, range))
             .collect();
-        if certain {
-            let chapter = secrets
-                .chapters
-                .iter()
-                .position(|one| *one == secret.reveal.chapter);
-            let when = chapter.map_or_else(
+        let mut chapters = secrets.chapters.iter();
+        let when = chapters
+            .position(|one| *one == secret.reveal.chapter)
+            .map_or_else(
                 || "书里后面才揭开的事".to_owned(),
                 |at| format!("书里到第 {} 章才揭开的事", at + 1),
             );
+        if certain {
             found.blocks.push(Block {
                 why: BlockWhy::Spoiler { secret: number },
                 at,
                 says: format!(
-                    "这里把{when}说破了：“{name}”和“{word}”连在一起。对外的文字不能写。说的要是别人，请写明是谁。"
+                    "这里把{when}说破了：“{name}”和“{word}”连在一起。对外的文字不能写，请删掉或者改写。\
+                     说的其实是别人的事，就把这两处分开写，中间至少隔一句。"
                 ),
             });
         } else {
@@ -348,7 +377,10 @@ impl Scene<'_> {
                 why: HintWhy::MaybeSpoiler { secret: number },
                 at,
                 old: None,
-                says: format!("“{name}”和“{word}”在同一句里，看看会不会让人猜到后面的情节。"),
+                says: format!(
+                    "“{name}”和“{word}”写在了一起，程序看不准说的是不是他。说的要是他，就已经把{when}说破了，\
+                     请删掉或者改写；不是他，也看看会不会让人猜到后面的情节。"
+                ),
             });
         }
     }
@@ -416,6 +448,46 @@ mod tests {
         each(ATTACKED, is, true, |word| format!("是林晚{word}。"));
         each(KILLED, is, true, |word| format!("林晚{word}她。"));
         each(SOUGHT, is, false, |word| format!("林晚是在{word}凶手。"));
+        each(BODY, dies, true, |word| format!("那具{word}是林晚。"));
+        each(KILLED_BY, dies, true, |word| format!("林晚是他{word}。"));
+        each(KILLED_BY, is, true, |word| format!("人是林晚{word}。"));
+        each(KILLED_OR_DIED, dies, true, |word| {
+            format!("他{word}了林晚。")
+        });
+        each(KILLED_OR_DIED, is, true, |word| format!("林晚{word}了他。"));
+        each(NOT_KILLED, is, false, |word| format!("林晚{word}。"));
+        each(NEVER_A_PERSON, dies, false, |word| format!("林晚{word}。"));
+        each(CALLED_AFTER, dies, true, |word| format!("林晚{word}死了。"));
+        each(WITH_FAMILY, dies, true, |word| {
+            format!("林晚{word}都死了。")
+        });
+        each(FAR, dies, true, |word| format!("林晚，{word}护士，死了。"));
+        each(SUCH, dies, true, |word| format!("林晚{word}好人死了。"));
+        each(AFTERWARDS, dies, true, |word| {
+            format!("林晚回家{word}死了。")
+        });
+        each(TIMES, dies, true, |word| format!("林晚病了，{word}死了。"));
+        each(MANNERS, dies, true, |word| {
+            format!("林晚病了，{word}去世。")
+        });
+        each(CAUSES, dies, true, |word| format!("林晚病了，{word}去世。"));
+        each(UNREAL, dies, false, |word| format!("林晚{word}自杀。"));
+        each(DOUBTED, is, false, |word| format!("他{word}林晚是凶手。"));
+        each(NOT_SOMEONE, dies, true, |word| {
+            format!("林晚病了，{word}，死了。")
+        });
         assert!(wrong.is_empty(), "{} 条不对：{wrong:?}", wrong.len());
+    }
+
+    /// 调用方给的词，表里说不算、拿不准的，也照给的那个人的查。
+    #[test]
+    fn a_given_word_comes_before_the_tables() {
+        for word in MAYBE_DIED.iter().chain(NOT_DIED).chain(NOT_KILLED) {
+            let texts = [format!("林晚{word}。"), format!("小说的最后，林晚{word}。")];
+            let found = stopped(&texts, Outcome::Happens, word);
+            assert_eq!(found, [true, true], "{word}");
+            let texts = [format!("林晚就是{word}。"), format!("{word}就是林晚。")];
+            assert_eq!(stopped(&texts, Outcome::Is, word), [true, true], "{word}");
+        }
     }
 }

@@ -18,8 +18,6 @@ pub const EMPHASIS_CHARS: usize = 4;
 pub const QUOTE_CHARS: usize = 12;
 /// 引号后面几个字以内说到“某某说”，前面的话是引文【待验】。
 pub const SAID_WITHIN: usize = 8;
-/// “差点、险些”离结果词几个字以内，算没有真的发生【待验】。
-pub const NEARLY_WITHIN: usize = 8;
 /// “咽下最后一口气”这类拆开说的词，中间最多夹几个字【待验】。
 pub const SPLIT_WORD_GAP: usize = 9;
 /// “沈青的钱包失踪了”：名字和结果词之间，一样东西的叫法最多几个字【待验】。
@@ -30,3 +28,7 @@ pub const JOINED_WITHIN: usize = 6;
 pub const MODIFIER_CHARS: usize = 6;
 /// “守夜人”“歌者”：以“人、者”收尾、几个字的词算是在说人【待验】。
 pub const PERSON_WORD: std::ops::RangeInclusive<usize> = 2..=3;
+/// “这个善良的女人”“被村里最老实的木匠”：身份前面的修饰最多几个字【待验】。
+pub const NOUN_PHRASE: usize = 12;
+/// “老警察”“蒙面歹徒”：不带“的”的修饰最多几个字【待验】。
+pub const ADJECTIVE_CHARS: usize = 3;

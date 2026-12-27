@@ -93,6 +93,56 @@ fn internal_opinions_never_leave_whatever_they_are_wrapped_in() {
     assert_eq!(stopped(&[OPINION], OPINION, &[], &[]), [""; 0]);
 }
 
+/// 每一份材料、每一份范例都比，不只比第一份。
+#[test]
+fn every_material_and_every_example_is_compared() {
+    let (internal, open) = (Tags::of([Tag::InternalOnly]), Tags::of([]));
+    let material = |name, text, tags| Material { name, text, tags };
+    let materials = [
+        material(
+            "第一章的评估笔记",
+            "开头写得很稳，人物一出场就立住了。",
+            &internal,
+        ),
+        material(
+            "第二章的评估笔记",
+            "这一章没有写进来的对话太多，读着喘不过气。",
+            &open,
+        ),
+        material("第三章的评估笔记", OPINION, &internal),
+    ];
+    let long = "她把一生的积蓄都换成了种子撒在那片没有人要的荒地上";
+    let examples = [
+        Example {
+            name: "春天的那篇",
+            text: "河水涨了又落，渡口的人换了一茬又一茬。",
+        },
+        Example {
+            name: "秋天的那篇",
+            text: long,
+        },
+    ];
+    let passages = [Passage::text(OPINION), Passage::text(long)];
+    let report = check_article(&Article {
+        materials: Some(&materials),
+        examples: Some(Examples {
+            list: &examples,
+            exempt: &[],
+        }),
+        ..article(&passages)
+    });
+    let stopped: Vec<_> = report.blocks.iter().map(|block| block.why).collect();
+    assert_eq!(stopped, [BlockWhy::Internal { material: 2 }]);
+    assert!(report.blocks[0].says.contains("第三章的评估笔记"));
+    let copied = whys(&report);
+    assert_eq!(copied, [(HintWhy::SameAsExample { example: 1 }, long)]);
+    assert_eq!(
+        says(&report, Check::Internal),
+        "比过 2 份，1 处照搬了对内的意见"
+    );
+    assert_eq!(says(&report, Check::Examples), "比过 2 份范例，1 处一样");
+}
+
 /// 意见里引的稿件原文不算字数，自己的话照算。
 #[test]
 fn words_taken_from_the_manuscript_are_not_an_opinion() {
@@ -208,6 +258,117 @@ fn every_factual_sentence_answers_for_its_grounds() {
     // 没有问过模型的，不当作对照过。
     assert_eq!(report.items[&Check::Meaning], State::NotDone);
     assert_eq!(report.blocks, []);
+}
+
+/// 一句话和它的依据，查出来的提示和结论。
+fn grounded(sentence: &str, bases: &[Basis], grounds: &[Ground]) -> (Vec<HintWhy>, String) {
+    let passages = [Passage::text(sentence)];
+    let at = SentenceAt {
+        passage: 0,
+        sentence: 0,
+    };
+    let claims: Vec<_> = bases.iter().map(|&basis| Claim { at, basis }).collect();
+    let report = with_sources(
+        &passages,
+        Sources {
+            grounds,
+            claims: &claims,
+            answers: None,
+        },
+    );
+    let hints = report.hints.iter().map(|hint| hint.why).collect();
+    (hints, says(&report, Check::Grounds).to_owned())
+}
+
+#[test]
+fn a_ground_that_does_not_exist_is_no_ground() {
+    let plain = Tags::of([]);
+    let grounds = [Ground {
+        id: "甲",
+        text: "雪停了。",
+        tags: &plain,
+    }];
+    // 别的都对，只有依据号是没有的。
+    for ids in [&["没有这一条"][..], &["甲", "没有这一条"]] {
+        let found = grounded("雪停了。", &[Basis::Grounds(ids)], &grounds);
+        let without = "查了 1 句，1 句没有依据".to_owned();
+        assert_eq!(found, (vec![HintWhy::UnknownGround], without), "{ids:?}");
+    }
+    let found = grounded("雪停了。", &[Basis::Grounds(&["甲"])], &grounds);
+    assert_eq!(found, (vec![], "查了 1 句，0 句没有依据".to_owned()));
+}
+
+/// 写了依据又写明是评价的，依据照查。
+#[test]
+fn an_opinion_with_grounds_still_answers_for_them() {
+    let plain = Tags::of([]);
+    let grounds = [Ground {
+        id: "甲",
+        text: "这本书写了二十年。",
+        tags: &plain,
+    }];
+    let both = [Basis::Opinion, Basis::Grounds(&["甲"])];
+    let without = "查了 1 句，1 句没有依据".to_owned();
+    assert_eq!(
+        grounded("这本温柔的书写了三十年。", &both, &grounds),
+        (vec![HintWhy::NotInGround], without)
+    );
+    let fine = "查了 1 句，0 句没有依据".to_owned();
+    assert_eq!(
+        grounded("这本温柔的书写了二十年。", &both, &grounds),
+        (vec![], fine)
+    );
+}
+
+/// 有一条是原文的，就不能说只有转述。
+#[test]
+fn one_original_among_the_grounds_is_enough() {
+    let (plain, derived) = (Tags::of([]), Tags::of([Tag::DerivedSummary]));
+    let ground = |id, tags| Ground {
+        id,
+        text: "雪停了。",
+        tags,
+    };
+    let grounds = [ground("甲", &plain), ground("乙", &derived)];
+    let check = |ids: &[&str]| grounded("雪停了。", &[Basis::Grounds(ids)], &grounds);
+    let fine = "查了 1 句，0 句没有依据".to_owned();
+    assert_eq!(check(&["甲", "乙"]), (vec![], fine));
+    let partly = "查了 1 句，0 句没有依据，1 句只有一部分依据".to_owned();
+    assert_eq!(check(&["乙"]), (vec![HintWhy::OnlyDerived], partly));
+}
+
+/// 日期用汉字写、用数字写是同一天，差一天就不是。
+#[test]
+fn a_date_matches_its_ground_however_it_is_written() {
+    let plain = Tags::of([]);
+    let check = |sentence: &str, text: &str| {
+        let ground = Ground {
+            id: "甲",
+            text,
+            tags: &plain,
+        };
+        grounded(sentence, &[Basis::Grounds(&["甲"])], &[ground]).0
+    };
+    for (one, other) in [
+        ("他出生于1979年10月15日。", "他生于一九七九年十月十五日。"),
+        ("那是1949年10月1日。", "一九四九年十月一日，天晴。"),
+        ("那是1949年11月。", "一九四九年十一月，下了雪。"),
+        ("那是1949年12月30日。", "一九四九年十二月卅日，下了雪。"),
+        ("火车3点15分开。", "三点十五分，火车开了。"),
+    ] {
+        assert_eq!(check(one, other), [], "{one} {other}");
+        assert_eq!(check(other, one), [], "{other} {one}");
+    }
+    for (one, other) in [
+        ("他出生于1979年10月15日。", "他生于一九七九年十月五日。"),
+        ("那是1949年10月1日。", "一九四九年十一月一日，天晴。"),
+        (
+            "他生于一九七九年十月十五日。",
+            "那年是1979年，十月他满了月。",
+        ),
+    ] {
+        assert_eq!(check(one, other), [HintWhy::NotInGround], "{one} {other}");
+    }
 }
 
 /// 只认“支持、部分、不支持”。认不出的、漏答的、答了两样的，都当没答，一句句列出来。
@@ -409,6 +570,24 @@ fn twenty_words_from_an_example_are_flagged_and_names_are_not() {
     assert_eq!(found(boiler, &[]), []);
     // 机构名不算字数。
     let company = "北方文艺青年联合出版发行总公司向全国读者推荐";
+    // 书名也不算字数。
+    let titled = "这个冬天读完《雪夜无人归》你会想起某个久别的人";
+    let other = titled.replace("雪夜无人归", "春山有客来了");
+    let same = |text: &str| {
+        let passages = [Passage::text(text)];
+        let list = [Example {
+            name: "范例", text
+        }];
+        let report = check_article(&Article {
+            examples: Some(Examples {
+                list: &list,
+                exempt: &[],
+            }),
+            ..article(&passages)
+        });
+        report.hints.len()
+    };
+    assert_eq!((same(titled), same(&other)), (0, 1));
     assert_eq!(found(company, &[]).len(), 1);
     assert_eq!(found(company, &["北方文艺青年联合出版发行总公司"]), []);
 }
