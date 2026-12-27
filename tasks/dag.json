@@ -3586,7 +3586,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-factcheck calc:: && cargo test --locked -p ai7-search query:: && cargo test --locked -p ai7-tests --test fast factcheck:: && cargo test --locked -p ai7-tests --test fast search::",
       "card_path": "tasks/cards/T-544.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-550",
