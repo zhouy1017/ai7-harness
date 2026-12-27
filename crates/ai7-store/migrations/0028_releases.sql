@@ -3,6 +3,7 @@
 
 -- 技能的一版，按内容的摘要认。内容是和安装包同样的打包格式。
 CREATE TABLE skill_versions (
+    -- 技能的名字。
     skill TEXT NOT NULL,
     version TEXT NOT NULL,
     -- 这个技能的第几版，给人看的。
@@ -21,7 +22,8 @@ BEGIN SELECT RAISE(ABORT, 'skill_versions is append-only'); END;
 CREATE TRIGGER skill_versions_stay BEFORE DELETE ON skill_versions
 BEGIN SELECT RAISE(ABORT, 'skill_versions is append-only'); END;
 
--- 配方：读法、模型、思考强度这些怎么配。
+-- 配方：用哪些技能、怎么读、三档各走哪条线路。编辑能选的审阅方案（协议的 Scheme）也是配方，recipe 就是方案的号。
+-- 本社和各本书选了哪个方案，在 settings 里。
 CREATE TABLE recipe_versions (
     recipe TEXT NOT NULL,
     version TEXT NOT NULL,
@@ -43,19 +45,22 @@ BEGIN SELECT RAISE(ABORT, 'recipe_versions is append-only'); END;
 CREATE TABLE bundle_versions (
     bundle TEXT PRIMARY KEY,
     purpose TEXT NOT NULL,
+    -- 用的哪份经验快照。没有用经验的空着。
+    snapshot TEXT REFERENCES experience_snapshots (id),
     -- 清单（JSON）：输出格式、技能、配方、模型绑定、核对程序、经验快照、标准，各是哪一版。
     body TEXT NOT NULL,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 CREATE INDEX bundle_versions_by_purpose ON bundle_versions (purpose, at);
+CREATE INDEX bundle_versions_by_snapshot ON bundle_versions (snapshot) WHERE snapshot IS NOT NULL;
 
 CREATE TRIGGER bundle_versions_keep BEFORE UPDATE ON bundle_versions
 BEGIN SELECT RAISE(ABORT, 'bundle_versions is append-only'); END;
 CREATE TRIGGER bundle_versions_stay BEFORE DELETE ON bundle_versions
 BEGIN SELECT RAISE(ABORT, 'bundle_versions is append-only'); END;
 
--- 包里有哪些技能。撤回一版技能时，靠它找到用了它的包。
+-- 包里有哪些技能、哪些配方。撤回其中一版时，靠它们找到用了它的包。
 CREATE TABLE bundle_skills (
     bundle TEXT NOT NULL REFERENCES bundle_versions (bundle),
     skill TEXT NOT NULL,
@@ -63,10 +68,22 @@ CREATE TABLE bundle_skills (
     PRIMARY KEY (bundle, skill),
     FOREIGN KEY (skill, version) REFERENCES skill_versions (skill, version)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX bundle_skills_used ON bundle_skills (skill, version);
+CREATE INDEX bundle_skills_used ON bundle_skills (version);
 
 CREATE TRIGGER bundle_skills_keep BEFORE UPDATE ON bundle_skills
 BEGIN SELECT RAISE(ABORT, 'bundle_skills does not change'); END;
+
+CREATE TABLE bundle_recipes (
+    bundle TEXT NOT NULL REFERENCES bundle_versions (bundle),
+    recipe TEXT NOT NULL,
+    version TEXT NOT NULL,
+    PRIMARY KEY (bundle, recipe),
+    FOREIGN KEY (recipe, version) REFERENCES recipe_versions (recipe, version)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX bundle_recipes_used ON bundle_recipes (version);
+
+CREATE TRIGGER bundle_recipes_keep BEFORE UPDATE ON bundle_recipes
+BEGIN SELECT RAISE(ABORT, 'bundle_recipes does not change'); END;
 
 -- 一个用途现在用哪个包，只管新开的任务。切换前带着看到的 epoch 来写，对不上就是别人先改了。
 CREATE TABLE recipe_pointers (
@@ -92,7 +109,8 @@ CREATE TABLE switch_events (
     to_bundle TEXT,
     -- 切换以后是第几代。
     epoch INTEGER NOT NULL,
-    why TEXT NOT NULL,
+    -- 为什么换，给人看的一句话。
+    reason TEXT NOT NULL,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1,
     UNIQUE (purpose, epoch)
@@ -103,31 +121,55 @@ BEGIN SELECT RAISE(ABORT, 'switch_events is append-only'); END;
 CREATE TRIGGER switch_events_stay BEFORE DELETE ON switch_events
 BEGIN SELECT RAISE(ABORT, 'switch_events is append-only'); END;
 
--- 撤回：哪一版配方、技能、经验、来源，或者哪份授权不再可信。seq 就是撤销代，只增不减。
+-- 撤回：哪一样不再可信。seq 就是撤销代，只增不减。撤回了就一直算撤回，恢复到旧备份也一样。
 CREATE TABLE revocations (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
+    -- bundle 整包、recipe 配方、skill 技能、experience 经验、source 来源、grant 授权。
     kind TEXT NOT NULL,
+    -- 前三种写那一版的摘要，经验写事件的 id，来源写它的号，授权写任务号。
     target TEXT NOT NULL,
     reason TEXT NOT NULL,
-    -- 严重错误的处理做到哪一步了：noted 记下、closed 入口关了、stopped 在途停了、surveyed 查清受影响的、
-    -- repaired 逐本修过、finished 报告出了。只能往前走。
-    stage TEXT NOT NULL DEFAULT 'noted'
-        CHECK (stage IN ('noted', 'closed', 'stopped', 'surveyed', 'repaired', 'finished')),
+    -- 正在做、断了就从它接着做的那一步，协议的 RollbackStep。只能往前走。
+    step TEXT NOT NULL DEFAULT 'close_gate'
+        CHECK (step IN ('close_gate', 'stop_in_flight', 'find_affected', 'mark_gaps', 'finish')),
+    -- 五步都做完的时刻。没做完的空着。
+    finished_at INTEGER,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
-    format INTEGER NOT NULL DEFAULT 1
+    format INTEGER NOT NULL DEFAULT 1,
+    CHECK (finished_at IS NULL OR step = 'finish')
 ) STRICT;
 CREATE INDEX revocations_of ON revocations (kind, target);
-CREATE INDEX revocations_open ON revocations (seq) WHERE stage <> 'finished';
+CREATE INDEX revocations_open ON revocations (seq) WHERE finished_at IS NULL;
 
 CREATE TRIGGER revocations_forward BEFORE UPDATE ON revocations
-WHEN (OLD.seq, OLD.id, OLD.kind, OLD.target, OLD.reason)
-        IS NOT (NEW.seq, NEW.id, NEW.kind, NEW.target, NEW.reason)
-    OR instr('noted closed stopped surveyed repaired finished', NEW.stage)
-        < instr('noted closed stopped surveyed repaired finished', OLD.stage)
+WHEN (OLD.seq, OLD.id, OLD.kind, OLD.target, OLD.reason, OLD.at)
+        IS NOT (NEW.seq, NEW.id, NEW.kind, NEW.target, NEW.reason, NEW.at)
+    OR instr('close_gate stop_in_flight find_affected mark_gaps finish', NEW.step)
+        < instr('close_gate stop_in_flight find_affected mark_gaps finish', OLD.step)
+    OR (OLD.finished_at IS NOT NULL AND NEW.finished_at IS NOT OLD.finished_at)
 BEGIN SELECT RAISE(ABORT, 'a revocation only moves forward'); END;
 CREATE TRIGGER revocations_stay BEFORE DELETE ON revocations
 BEGIN SELECT RAISE(ABORT, 'revocations stay'); END;
+
+-- 哪些包不能再用：包自己撤回了，或者里面的技能、配方、经验有一样撤回了。
+CREATE VIEW revoked_bundles AS
+    SELECT target AS bundle, id AS revocation FROM revocations WHERE kind = 'bundle'
+    UNION SELECT used.bundle, one.id FROM revocations AS one
+        JOIN bundle_skills AS used ON used.version = one.target WHERE one.kind = 'skill'
+    UNION SELECT used.bundle, one.id FROM revocations AS one
+        JOIN bundle_recipes AS used ON used.version = one.target WHERE one.kind = 'recipe'
+    UNION SELECT used.bundle, one.id FROM revocations AS one
+        JOIN snapshot_members AS member ON member.event = one.target
+        JOIN bundle_versions AS used ON used.snapshot = member.snapshot WHERE one.kind = 'experience';
+
+-- 指针不许换到这样的包上。正指着的那个撤回了，这里不会自己换，由退版的第一步来换。
+CREATE TRIGGER recipe_pointers_first BEFORE INSERT ON recipe_pointers
+WHEN NEW.bundle IN (SELECT bundle FROM revoked_bundles)
+BEGIN SELECT RAISE(ABORT, 'this bundle was revoked'); END;
+CREATE TRIGGER recipe_pointers_safe BEFORE UPDATE ON recipe_pointers
+WHEN NEW.bundle IN (SELECT bundle FROM revoked_bundles)
+BEGIN SELECT RAISE(ABORT, 'this bundle was revoked'); END;
 
 -- 每次撤回要去看哪几本书。打不开的书先排着，打开时先修再用。
 CREATE TABLE repair_queue (

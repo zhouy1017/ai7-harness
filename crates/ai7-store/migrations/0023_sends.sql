@@ -37,11 +37,18 @@ CREATE TABLE attempts (
     -- 回执是哪一种。前四种拒单是服务商明确没有受理，只有它们能用同一个键再发。
     outcome TEXT CHECK (outcome IN ('completed', 'rate_limited', 'balance_exhausted',
         'window_exhausted', 'context_too_long', 'truncated', 'unknown')),
-    -- 发给谁（JSON）：服务商、站点、模型、思考强度、账号或登录、额度池、凭据代次。没有密钥。
+    -- 结果不明的是怎么不明的，协议的 UnknownWhy（JSON）。
+    why TEXT CHECK (why IS NULL OR json_type(why) = 'text'),
+    -- 发给谁（JSON）：route 是协议的 Route；另有 site 站点、pool 额度池、epoch 凭据第几代。没有密钥。
     route TEXT NOT NULL,
-    -- 发了哪几类内容、各多少字（JSON）。没有内容。
+    -- 发了哪几类内容、各多少字，一列协议的 SentContent（JSON）。没有内容。
     sent TEXT NOT NULL,
-    -- 服务商给的状态、原因码和请求标识（JSON）。认不出的报错也只留这些：它的原话里可能夹着书稿文字。
+    -- 用到的技能和规则各是第几版，一列协议的 UsedVersion（JSON）。
+    versions TEXT NOT NULL DEFAULT '[]',
+    -- 1 是应答来自回放，没有真的发。
+    replayed INTEGER NOT NULL DEFAULT 0 CHECK (replayed IN (0, 1)),
+    -- 服务商给的状态、原因码和请求标识，协议的 ProviderNote（JSON）。认不出的报错也只留这些：
+    -- 它的原话里可能夹着书稿文字。
     note TEXT,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     received_at INTEGER,
@@ -50,7 +57,8 @@ CREATE TABLE attempts (
     receipt TEXT,
     UNIQUE (send_key, number),
     CHECK ((stage = 'received') = (outcome IS NOT NULL)),
-    CHECK ((outcome IS NULL) = (receipt IS NULL))
+    CHECK ((outcome IS NULL) = (receipt IS NULL)),
+    CHECK ((outcome IS 'unknown') = (why IS NOT NULL))
 ) STRICT;
 -- 同一个键同时只能有一次在路上。重启后也靠它找出没有收尾的。
 CREATE UNIQUE INDEX attempts_in_flight ON attempts (send_key)
@@ -89,9 +97,10 @@ BEGIN
 END;
 -- 只能往前走。结果不明的，以后查清了可以改成收到的那一份；改不成“没有受理”，那等于放行重发。
 CREATE TRIGGER attempts_forward BEFORE UPDATE ON attempts
-WHEN (OLD.id, OLD.send_key, OLD.number, OLD.resends, OLD.step, OLD.process, OLD.route, OLD.sent)
+WHEN (OLD.id, OLD.send_key, OLD.number, OLD.resends, OLD.step, OLD.process, OLD.route, OLD.sent,
+        OLD.versions, OLD.replayed, OLD.at)
         IS NOT (NEW.id, NEW.send_key, NEW.number, NEW.resends, NEW.step, NEW.process, NEW.route,
-            NEW.sent)
+            NEW.sent, NEW.versions, NEW.replayed, NEW.at)
     OR NOT ((OLD.stage = 'registered' AND NEW.stage IN ('cancelled', 'maybe_sent'))
         OR (OLD.stage = 'maybe_sent' AND NEW.stage = 'received')
         OR (coalesce(OLD.outcome, '') = 'unknown'
@@ -125,7 +134,7 @@ CREATE TABLE recovery_plans (
     attempt TEXT NOT NULL REFERENCES attempts (id),
     -- 额度池，或者官方客户端的哪个登录。
     pool TEXT NOT NULL,
-    -- 时段、周、按模型的周、月，写法由协议定：session、weekly 这些。
+    -- 用尽的是哪一种额度，协议的 QuotaWindow。服务商没有说是哪一种的写 unknown。
     window TEXT NOT NULL,
     resets_at INTEGER NOT NULL,
     continue_at INTEGER NOT NULL,
@@ -134,8 +143,8 @@ CREATE TABLE recovery_plans (
         ('scheduled', 'cancelled', 'triggering', 'done', 'stopped')),
     -- 抢到它的进程代号。
     process TEXT,
-    -- 为什么没有继续。
-    why TEXT,
+    -- 为什么没有继续，协议的 PlanStopped（JSON）。
+    why TEXT CHECK (why IS NULL OR json_type(why) = 'text'),
     -- 改过几次期，连着几次到点没有进展。
     rescheduled INTEGER NOT NULL DEFAULT 0,
     idle INTEGER NOT NULL DEFAULT 0,
@@ -165,23 +174,26 @@ BEGIN SELECT RAISE(ABORT, 'recovery_plans stay'); END;
 CREATE TABLE usage_journal (
     -- 真发出去的用尝试号，所以同一次只记一条。没有发的（复用、拦下）另给号。
     id TEXT PRIMARY KEY,
+    -- sent 真发出去的、reused 直接用了以前的结果、blocked 拦下来的重复。
     kind TEXT NOT NULL,
     task TEXT NOT NULL,
+    -- 哪种工作，协议的 WorkKind。
     work TEXT NOT NULL,
     provider TEXT,
     model TEXT,
-    ended TEXT,
-    -- 下面拿不到的留空，界面写“未知”，不填 0。
-    sent_chars INTEGER,
-    received_chars INTEGER,
-    thinking_chars INTEGER,
-    elapsed_ms INTEGER,
-    first_byte_ms INTEGER,
-    input_total INTEGER,
+    -- 协议的 SendOutcome。没有发的空着。
+    outcome TEXT,
+    -- 下面拿不到的留空，界面写“未知”，不填 0。前八样的名字就是协议的 UsageKind。
+    sent_characters INTEGER,
+    received_characters INTEGER,
+    thinking_characters INTEGER,
     fresh INTEGER,
-    cache_read INTEGER,
+    cached INTEGER,
     output INTEGER,
     searches INTEGER,
+    elapsed_ms INTEGER,
+    -- 等到第一段内容用了多久；里面实际请求了几次，官方客户端不肯说。
+    first_byte_ms INTEGER,
     internal_requests INTEGER,
     at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;

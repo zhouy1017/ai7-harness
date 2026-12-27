@@ -30,7 +30,7 @@ fn book() -> Connection {
     let book = open(&BOOK);
     book.execute_batch(
         "INSERT INTO tasks (id, kind, title, frozen) VALUES
-             ('任务', 'full_review', '全面审阅', '{}'), ('别的', 'ask', '提问', '{}');
+             ('任务', 'review', '全面审阅', '{}'), ('别的', 'ask', '提问', '{}');
          INSERT INTO work_orders (task, key, kind, target, body) VALUES
              ('任务', 'check-1', 'close_check', '章', '{}');
          INSERT INTO run_steps (id, task, order_key, step, place, op, state) VALUES
@@ -61,7 +61,7 @@ fn register(id: &str, key: &str, number: u32, resends: Option<&str>) -> String {
     let resends = resends.map_or("NULL".to_owned(), |id| format!("'{id}'"));
     format!(
         "INTO attempts (id, send_key, number, resends, step, process, stage, route, sent)
-         VALUES ('{id}', '{key}', {number}, {resends}, '任务/check-1/read/0', '进程', 'registered', '{{}}', '{{}}')"
+         VALUES ('{id}', '{key}', {number}, {resends}, '任务/check-1/read/0', '进程', 'registered', '{{}}', '[]')"
     )
 }
 
@@ -70,8 +70,13 @@ fn depart(id: &str) -> String {
 }
 
 fn receive(id: &str, outcome: &str) -> String {
+    let why = if outcome == "unknown" {
+        r#"'"no_ending"'"#
+    } else {
+        "NULL"
+    };
     format!(
-        "UPDATE attempts SET stage = 'received', outcome = '{outcome}', receipt = '{{}}'
+        "UPDATE attempts SET stage = 'received', outcome = '{outcome}', why = {why}, receipt = '{{}}'
          WHERE id = '{id}'"
     )
 }
@@ -221,7 +226,7 @@ fn an_attempt_only_goes_forward() {
     }
     refused(
         &book,
-        &set("stage = 'maybe_sent', outcome = NULL, receipt = NULL"),
+        &set("stage = 'maybe_sent', outcome = NULL, why = NULL, receipt = NULL"),
     );
     refused(&book, "DELETE FROM attempts");
     done(&book, &receive("一", "completed"));
@@ -254,7 +259,10 @@ fn a_task_waits_on_one_plan_at_a_time() {
     refused(&book, &set("一", "state = 'triggering', process = '进程'"));
     done(&book, &plan("二", "任务"));
     refused(&book, &set("一", "state = 'scheduled'"));
-    done(&book, &set("二", "state = 'stopped', why = 'overdue'"));
+    done(
+        &book,
+        &set("二", r#"state = 'stopped', why = '"too_late"'"#),
+    );
     refused(&book, &set("二", "state = 'scheduled', why = NULL"));
     done(&book, &set("一", "state = 'scheduled'"));
 }
@@ -266,7 +274,7 @@ fn a_refusal_and_its_plan_are_written_together() {
     let step = "任务/check-1/read/0";
     fixture
         .sql(&format!(
-            "INSERT INTO tasks (id, kind, title, frozen) VALUES ('任务', 'full_review', '审', '{{}}');
+            "INSERT INTO tasks (id, kind, title, frozen) VALUES ('任务', 'review', '审', '{{}}');
              INSERT INTO work_orders (task, key, kind, target, body) VALUES
                  ('任务', 'check-1', 'close_check', '章', '{{}}');
              INSERT INTO run_steps (id, task, order_key, step, place, op, state) VALUES
@@ -391,7 +399,7 @@ fn what_is_only_added_to_cannot_be_changed_or_taken_away() {
     // 跟着上面那些走的，和材料一样，没有自己的时间。
     for (table, column) in [
         ("artifacts", "body"),
-        ("result_inputs", "decisive"),
+        ("result_inputs", "weight"),
         ("claims", "claim"),
         ("archive_people", "names"),
         ("facts", "value"),
@@ -401,7 +409,9 @@ fn what_is_only_added_to_cannot_be_changed_or_taken_away() {
     ] {
         refused(&book, &format!("UPDATE {table} SET {column} = 0"));
     }
-    refused(&library, "UPDATE bundle_skills SET version = '换'");
+    for table in ["bundle_skills", "bundle_recipes"] {
+        refused(&library, &format!("UPDATE {table} SET version = '换'"));
+    }
 }
 
 /// 做完的不再动，订阅只收一次。迟到的回执叫不醒撤掉的那一步。
@@ -418,6 +428,7 @@ fn what_is_finished_stays_finished() {
         // 开工时定下的不改。
         "UPDATE tasks SET frozen = '1'",
         "UPDATE tasks SET bundle = '换了' WHERE id = '任务0'",
+        "UPDATE tasks SET at = at + 1",
         "DELETE FROM tasks",
     ] {
         refused(&book, refused_now);
@@ -450,7 +461,7 @@ fn a_finding_is_where_its_latest_fate_says() {
              VALUES ('{id}', '发现0', '{fate}', '哪里', '为什么', {at})"
         )
     };
-    done(&book, "INSERT INTO findings (id, task, step, work, category, version, reason, sure, low, batch)
+    done(&book, "INSERT INTO findings (id, task, step, work, category, version, reason, sureness, low, mechanical)
                  VALUES ('没去向', '任务0', '步', 'close_check', 'typo', '版', '自拟', 'doubt', 1, 0)");
     let now = "SELECT group_concat(fate) FROM (SELECT fate FROM findings ORDER BY id)";
     assert_eq!(one::<String>(&book, now), "landed,open");
@@ -466,9 +477,155 @@ fn a_finding_is_where_its_latest_fate_says() {
         &book,
         "INSERT INTO finding_fates (id, finding, fate) VALUES ('空', '发现0', 'dropped')",
     );
-    // 位置没核对上的，不许只留下引文。
-    refused(&book, "INSERT INTO findings (id, task, step, work, category, version, quote, reason, sure, low, batch)
-                    VALUES ('冒充', '任务0', '步', 'close_check', 'typo', '版', '模型抄的', '自拟', 'doubt', 1, 0)");
+}
+
+/// 没能定位的发现可以只知道大概在哪一段；说得出引文的，段和起止也要说得出。引文是宽松对上的、这一条是判断类的，
+/// 两件事分开记。
+#[test]
+fn a_finding_says_how_well_it_was_placed() {
+    let book = open(&BOOK);
+    done(&book, &rows::book(0, "自拟"));
+    let finding = |id: &str, place: &str, kind: &str| {
+        format!(
+            "INSERT INTO findings (id, task, step, work, category, version, reason, sureness, low,
+                 paragraph, range_start, range_end, quote, mechanical, loose)
+             VALUES ('{id}', '任务0', '步', 'close_check', 'typo', '版', '自拟', 'doubt', 1, {place}, {kind})"
+        )
+    };
+    let placed = "'段', 0, 2, '引文'";
+    done(&book, &finding("大概", "'段', NULL, NULL, NULL", "0, 0"));
+    done(
+        &book,
+        &finding("全不知道", "NULL, NULL, NULL, NULL", "0, 0"),
+    );
+    for (id, kind) in [
+        ("成批", "1, 0"),
+        ("宽松", "1, 1"),
+        ("判断", "0, 0"),
+        ("宽松判断", "0, 1"),
+    ] {
+        done(&book, &finding(id, placed, kind));
+    }
+    let batch = "SELECT group_concat(id) FROM findings WHERE mechanical AND NOT loose";
+    assert_eq!(one::<String>(&book, batch), "成批");
+    for (place, kind) in [
+        ("NULL, NULL, NULL, '模型抄的'", "0, 0"),
+        ("'段', NULL, NULL, '模型抄的'", "0, 0"),
+        ("NULL, 0, 2, '引文'", "0, 0"),
+        ("'段', 0, 2, NULL", "0, 0"),
+        ("'段', NULL, NULL, NULL", "0, 1"),
+    ] {
+        refused(&book, &finding("说不通", place, kind));
+    }
+}
+
+/// 章条目和评估笔记说得出是哪一章，全书层和全书的判断不对着一章。
+#[test]
+fn a_chapter_entry_names_its_chapter() {
+    let book = open(&BOOK);
+    done(&book, &rows::book(0, "自拟"));
+    let entry = |kind: &str| {
+        format!(
+            "INSERT INTO archive_entries (id, kind, version, read_version, model, skills, task, digest, body)
+             VALUES ('{kind}', '{kind}', '版', '版', '模型', '[]', '任务0', x'01', '{{}}')"
+        )
+    };
+    refused(&book, &entry("chapter"));
+    refused(&book, &entry("notes"));
+    done(&book, &entry("book"));
+    done(&book, &entry("judgment"));
+}
+
+/// 存过几次只用来防覆盖：对得上才存得进去；只有它变了，不算草稿有了新内容。
+#[test]
+fn saving_a_draft_is_counted_but_the_count_is_not_content() {
+    let book = open(&BOOK);
+    done(&book, &rows::book(0, "自拟"));
+    let save = |table: &str, column: &str, text: &str, seen: u32| {
+        let sql = format!(
+            "UPDATE {table} SET {column} = '{text}', edits = edits + 1 WHERE edits = {seen}"
+        );
+        book.execute(&sql, []).unwrap()
+    };
+    for (table, column, kind) in [
+        ("document_drafts", "content", "document_draft"),
+        ("asides", "edited", "aside"),
+    ] {
+        assert_eq!(save(table, column, "先存的", 1), 1);
+        assert_eq!(save(table, column, "后存的，照旧的次数", 1), 0);
+        let now = format!("SELECT {column} || edits FROM {table}");
+        assert_eq!(one::<String>(&book, &now), "先存的2");
+        let known = format!("SELECT count(*) FROM record_history WHERE kind = '{kind}'");
+        let before: i64 = one(&book, &known);
+        done(&book, &format!("UPDATE {table} SET edits = 9"));
+        assert_eq!(one::<i64>(&book, &known), before);
+        refused(&book, &format!("UPDATE {table} SET edits = 0"));
+    }
+    // 没动过笔的是 0 次；提问一定有问的话，没有改稿。
+    refused(&book, "UPDATE asides SET edited = NULL");
+    let aside = |id: &str, kind: &str, asked: &str| {
+        format!(
+            "INSERT INTO asides (id, kind, task, paragraph, range_start, range_end, asked, answer)
+             VALUES ('{id}', '{kind}', '任务0', '段', 0, 1, {asked}, '{{}}')"
+        )
+    };
+    done(&book, &aside("没说要求", "rewrite", "NULL"));
+    done(&book, &aside("提问", "ask", "'这是谁'"));
+    refused(&book, &aside("没问", "ask", "NULL"));
+    refused(
+        &book,
+        "UPDATE asides SET edited = '改', edits = 1 WHERE id = '提问'",
+    );
+}
+
+/// 核定不出的站点和额度池留空。空串看着像一个池，两条没核定的会被当成共用一份额度。
+#[test]
+fn what_is_not_known_about_an_account_is_left_empty() {
+    let library = open(&LIBRARY);
+    done(
+        &library,
+        "INSERT INTO model_accounts (id, name, provider) VALUES ('一', '自拟', 'relay')",
+    );
+    for column in ["site", "pool", "address"] {
+        let is = |value: &str| format!("UPDATE model_accounts SET {column} = {value}");
+        done(&library, &is("'有'"));
+        refused(&library, &is("''"));
+        done(&library, &is("NULL"));
+    }
+}
+
+/// 整包、里面的技能、配方、经验，哪一样撤回了，指针都不能再指到这个包上，头一次写也不行。
+#[test]
+fn a_pointer_never_goes_to_a_revoked_bundle() {
+    for (kind, target) in [
+        ("bundle", "整包"),
+        ("skill", "技一"),
+        ("recipe", "配一"),
+        ("experience", "经验"),
+    ] {
+        let library = open(&LIBRARY);
+        done(&library, &rows::library("自拟"));
+        done(
+            &library,
+            &format!(
+                "INSERT INTO bundle_versions (bundle, purpose, body) VALUES ('好的', 'full_review', '{{}}');
+                 INSERT INTO revocations (id, kind, target, reason) VALUES ('撤', '{kind}', '{target}', '自拟')"
+            ),
+        );
+        let switch =
+            |to: &str| format!("UPDATE recipe_pointers SET bundle = {to}, epoch = epoch + 1");
+        done(&library, &switch("'好的'"));
+        refused(&library, &switch("'整包'"));
+        done(&library, &switch("NULL"));
+        for how in ["INSERT", "INSERT OR IGNORE", "INSERT OR REPLACE"] {
+            refused(
+                &library,
+                &format!("{how} INTO recipe_pointers (purpose, bundle) VALUES ('ask', '整包')"),
+            );
+        }
+        let used = "SELECT group_concat(bundle || revocation) FROM revoked_bundles";
+        assert_eq!(one::<String>(&library, used), "整包撤", "{kind}");
+    }
 }
 
 /// 切换带着看到的那一代来写。别人先改了，这一次就落空，要重新看过再切。
@@ -493,12 +650,26 @@ fn a_pointer_moves_one_step_at_a_time_and_a_revocation_only_forward() {
         &library,
         "INSERT INTO revocations (id, kind, target, reason) VALUES ('一', 'recipe', '配一', '自拟')",
     );
-    let stage = |stage: &str| format!("UPDATE revocations SET stage = '{stage}'");
-    for next in ["closed", "stopped", "surveyed", "surveyed", "repaired"] {
-        done(&library, &stage(next));
+    let step = |step: &str| format!("UPDATE revocations SET step = '{step}'");
+    for next in [
+        "stop_in_flight",
+        "find_affected",
+        "mark_gaps",
+        "mark_gaps",
+        "finish",
+    ] {
+        // 五步没走到头，不能说做完了。
+        refused(&library, "UPDATE revocations SET finished_at = 1");
+        done(&library, &step(next));
     }
-    for back in ["noted", "stopped"] {
-        refused(&library, &stage(back));
+    refused(&library, &step("close_gate"));
+    done(&library, "UPDATE revocations SET finished_at = 1");
+    for back in [
+        "finished_at = NULL",
+        "finished_at = 2",
+        "step = 'mark_gaps'",
+    ] {
+        refused(&library, &format!("UPDATE revocations SET {back}"));
     }
     refused(&library, "UPDATE revocations SET target = '别的'");
     refused(&library, "DELETE FROM revocations");
@@ -511,14 +682,36 @@ fn a_pointer_moves_one_step_at_a_time_and_a_revocation_only_forward() {
     assert_eq!(one::<String>(&library, seq), "1,2");
 }
 
+/// 从旧版带来的报告、发现和做过的审阅放得下：没有稿件版本、没有哪个技能写的，不用编一个；发现照样有去向。
+#[test]
+fn what_comes_from_the_old_version_has_a_place() {
+    let book = open(&BOOK);
+    done(
+        &book,
+        "INSERT INTO tasks (id, kind, title, state, page, frozen, at)
+             VALUES ('旧审阅', 'review', '全面审阅', 'done', 'finished', '{}', 1);
+         INSERT INTO findings (id, task, step, work, category, version, reason, sureness, low, mechanical, at)
+             VALUES ('旧发现', '旧审阅', '旧审阅', 'close_check', 'typo', '旧版', '自拟', 'doubt', 0, 0, 2);
+         INSERT INTO finding_fates (id, finding, fate, reason, at)
+             VALUES ('旧去向', '旧发现', 'dropped', '自拟', 3);
+         INSERT INTO documents (id, kind, channel, at) VALUES ('旧报告', 'editorial_report', 'internal', 4);
+         INSERT INTO document_versions (id, document, made_by, title, digest, at, content)
+             VALUES ('旧一版', '旧报告', 'legacy', '审稿意见', x'01', 4, '{}');
+         INSERT INTO scores (id, document, version, made_by, method, format, body, at)
+             VALUES ('旧分', '旧报告', '旧一版', 'legacy', '旧', 1, '{}', 4);",
+    );
+    let fate = "SELECT fate FROM findings";
+    assert_eq!(one::<String>(&book, fate), "dropped");
+}
+
 /// 改稿没有采用、没有丢弃以前随便改；定了就不再动，也不会两样都算。
 #[test]
 fn a_rewrite_is_settled_once() {
     let book = open(&BOOK);
     done(&book, &rows::book(0, "自拟"));
     let set = |what: &str| format!("UPDATE asides SET {what}");
-    done(&book, &set("edited = '改到一半'"));
-    done(&book, &set("edited = '又改几个字'"));
+    done(&book, &set("edited = '改到一半', edits = edits + 1"));
+    done(&book, &set("edited = '又改几个字', edits = edits + 1"));
     for refused_now in [
         "answer = '换掉模型写的'",
         "quote = '换了'",
@@ -531,7 +724,7 @@ fn a_rewrite_is_settled_once() {
     for refused_now in [
         "discarded_at = NULL",
         "discarded_at = 2",
-        "edited = '还想改'",
+        "edited = '还想改', edits = edits + 1",
     ] {
         refused(&book, &set(refused_now));
     }

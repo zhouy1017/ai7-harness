@@ -21,11 +21,15 @@ SELECT task.id, task.kind, task.title, task.state, task.why, task.page,
     task.at,
     coalesce((SELECT max(at) FROM task_events WHERE task = task.id), task.at),
     json_patch('{}', json_object(
-        'now', json((SELECT json_object('work', one.kind, 'chapter', one.target)
+        'now', json((SELECT json_object('work', one.kind, 'chapter', json_extract(one.body, '$.target.chapter'),
+                'number', (SELECT nullif(count(*), 0) FROM chapters AS up
+                    JOIN paragraphs AS opens ON opens.id = up.opens
+                    WHERE opens.place <= (SELECT place FROM chapters AS this JOIN paragraphs AS its
+                        ON its.id = this.opens WHERE this.id = json_extract(one.body, '$.target.chapter'))))
             FROM run_steps AS step JOIN work_orders AS one ON one.task = step.task AND one.key = step.order_key
             WHERE step.task = task.id AND step.state = 'running' ORDER BY step.at DESC, step.id LIMIT 1)),
         'plan', json(CASE WHEN plan.id IS NOT NULL THEN json_object('plan', plan.id, 'state', plan.state,
-            'why', plan.why, 'window', plan.window, 'resets_at', plan.resets_at,
+            'why', json(plan.why), 'window', plan.window, 'resets_at', plan.resets_at,
             'continue_at', plan.continue_at, 'rescheduled', plan.rescheduled) END),
         'gaps', (SELECT coalesce(sum(json_array_length(receipt, '$.ending.gaps')), 0) FROM work_orders
             WHERE task = task.id),
@@ -59,7 +63,7 @@ fn relist(machine: &Machine) {
                     .execute(
                         &format!(
                             "INSERT INTO task_list (book, task, kind, title, state, why, page, done_steps,
-                                 all_steps, continue_at, started_at, at, detail)
+                                 all_steps, continue_at, started_at, changed_at, detail)
                              VALUES ('{}', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                             BOOKS[0]
                         ),
@@ -74,8 +78,10 @@ fn relist(machine: &Machine) {
 
 /// 现在的整张摘要。`detail` 里各项的先后不算。
 fn listed(machine: &Machine) -> Vec<serde_json::Value> {
-    let all = "SELECT json_object('task', task, 'title', title, 'state', state, 'why', why, 'page', page,
-            'done', done_steps, 'all', all_steps, 'continue', continue_at, 'started', started_at, 'at', at,
+    let all =
+        "SELECT json_object('task', task, 'title', title, 'state', state, 'why', why, 'page', page,
+            'done', done_steps, 'all', all_steps, 'continue', continue_at, 'started', started_at,
+            'changed', changed_at,
             'detail', json(detail)) FROM task_list ORDER BY task";
     machine
         .in_library(all)
@@ -120,6 +126,26 @@ fn a_cancelled_continuation_is_still_there_to_put_back() {
     relist(&machine);
     assert_eq!(machine.in_library(plan), ["计划0 scheduled 1060"]);
     assert_eq!(machine.in_library(waiting), ["等额度0"]);
+}
+
+/// 什么时候开始的一直是那个时刻；又有动静，变的只是最近变化，任务页上排到最前。
+#[test]
+fn what_happens_later_moves_the_change_not_the_start() {
+    let machine = listed_machine();
+    let started = |machine: &Machine| -> Vec<_> {
+        let all = listed(machine);
+        all.iter().map(|one| one["started"].clone()).collect()
+    };
+    let before = started(&machine);
+    machine.edit(
+        0,
+        "INSERT INTO task_events (id, task, kind, at) VALUES ('重排', '等额度0', 'replanned', 4000000000)",
+    );
+    relist(&machine);
+    assert_eq!(started(&machine), before);
+    let first = "SELECT task || changed_at FROM task_list WHERE page = 'running'
+         ORDER BY changed_at DESC, task DESC LIMIT 1";
+    assert_eq!(machine.in_library(first), ["等额度04000000000"]);
 }
 
 /// 摘要整张没了，照书库重算回来的和原来一样，该有的都在。

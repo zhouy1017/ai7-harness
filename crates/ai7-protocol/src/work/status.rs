@@ -242,6 +242,8 @@ named! {
         ResultUnknown,
         /// 没有还要做的了。
         NothingLeft,
+        /// 从备份恢复的。
+        Restored,
     }
 }
 

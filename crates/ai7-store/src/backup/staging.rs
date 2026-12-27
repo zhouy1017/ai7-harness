@@ -121,6 +121,7 @@ pub const LIBRARY_TABLES: &[(&str, InPackage)] = &[
     ("recipe_versions", InPackage::LibraryOnly),
     ("bundle_versions", InPackage::LibraryOnly),
     ("bundle_skills", InPackage::LibraryOnly),
+    ("bundle_recipes", InPackage::LibraryOnly),
     ("recipe_pointers", InPackage::LibraryOnly),
     ("switch_events", InPackage::LibraryOnly),
     ("experience_events", InPackage::LibraryOnly),
@@ -215,23 +216,25 @@ pub const BOOK_TABLES: &[&str] = &[
 ///
 /// 登记了还没发的也算结果不明：抄的时候没发，抄完以后可能就发了，那边再发一次就重了。
 ///
+/// 为什么停下写的是协议那几个类型的 JSON：`GapWhy::Restored`、`PlanStopped::Restored`、`UnknownWhy::AppStopped`。
+///
 /// 只对 [`TASKS_SINCE`] 起的格式做。
 const SETTLE_BOOK: &str = r#"
-UPDATE tasks SET state = 'interrupted', why = 'restored', page = 'needs_editor'
+UPDATE tasks SET state = 'interrupted', why = '{"kind":"restored"}', page = 'needs_editor'
     WHERE state IN ('waiting', 'running') OR (state = 'interrupted'
         AND id IN (SELECT task FROM recovery_plans WHERE state IN ('scheduled', 'triggering')));
 UPDATE attempts SET stage = 'maybe_sent' WHERE stage = 'registered';
-UPDATE attempts SET stage = 'received', outcome = 'unknown',
+UPDATE attempts SET stage = 'received', outcome = 'unknown', why = '"app_stopped"',
     receipt = '{"kind":"refused","class":"unknown","reason":{"kind":"no_ending"}}'
     WHERE stage = 'maybe_sent';
-UPDATE recovery_plans SET state = 'stopped', process = NULL, why = 'restored'
+UPDATE recovery_plans SET state = 'stopped', process = NULL, why = '"restored"'
     WHERE state IN ('scheduled', 'triggering');
-UPDATE run_steps SET state = 'unknown', why = 'restored' WHERE state = 'running' AND EXISTS (
+UPDATE run_steps SET state = 'unknown', why = '{"kind":"restored"}' WHERE state = 'running' AND EXISTS (
     SELECT 1 FROM subscriptions JOIN attempts ON attempts.send_key = subscriptions.send_key
     WHERE subscriptions.step = run_steps.id AND subscriptions.delivery = 'waiting'
         AND attempts.outcome = 'unknown');
 UPDATE run_steps SET state = 'ready' WHERE state = 'running';
-UPDATE work_orders SET state = 'interrupted', why = 'restored' WHERE state = 'running';
+UPDATE work_orders SET state = 'interrupted', why = '{"kind":"restored"}' WHERE state = 'running';
 "#;
 
 /// 书库从几号格式起才有上面这几张表。升级以后还没有打开过的书是更旧的格式，没有正在做的事；
@@ -244,12 +247,12 @@ SELECT step.task, count(*) FROM attempts JOIN run_steps AS step ON step.id = att
     WHERE attempts.stage IN ('registered', 'maybe_sent') GROUP BY step.task";
 
 /// 任务页上的跟书库里的一样停下：不再有正在做的一步，计划还在，只是不会自己继续了。
-const SETTLE_LIBRARY: &str = "
-UPDATE task_list SET state = 'interrupted', why = 'restored', page = 'needs_editor', continue_at = NULL,
-    detail = json_remove(CASE WHEN continue_at IS NULL THEN detail
+const SETTLE_LIBRARY: &str = r#"
+UPDATE task_list SET state = 'interrupted', why = '{"kind":"restored"}', page = 'needs_editor',
+    continue_at = NULL, detail = json_remove(CASE WHEN continue_at IS NULL THEN detail
         ELSE json_set(detail, '$.plan.state', 'stopped', '$.plan.why', 'restored') END, '$.now')
     WHERE state IN ('waiting', 'running') OR continue_at IS NOT NULL;
-";
+"#;
 
 /// 一页抄多少，抄一次问一次要不要取消。
 const COPY_PAGES: i32 = 1024;

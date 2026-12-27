@@ -175,11 +175,12 @@ pub(super) const LIBRARY_APPEND: &[Append] = &[
     // 第几版在这边接着往后排，见 `merge.rs`。
     strict("skill_versions", &["skill", "version"]),
     strict("recipe_versions", &["recipe", "version"]),
-    strict("bundle_versions", &["bundle"]),
-    strict("bundle_skills", &["bundle", "skill"]),
     strict("experience_events", &["id"]),
     strict("experience_snapshots", &["id"]),
     strict("snapshot_members", &["snapshot", "event"]),
+    strict("bundle_versions", &["bundle"]),
+    strict("bundle_skills", &["bundle", "skill"]),
+    strict("bundle_recipes", &["bundle", "recipe"]),
     // 那边撤回的，这边从头处理一遍。
     strict("revocations", &["id"]),
     // 这边已经有的连接不动。带来的没有密钥，要重新填。
@@ -194,7 +195,7 @@ pub(super) const LIBRARY_APPEND: &[Append] = &[
                 "done_steps",
                 "all_steps",
                 "continue_at",
-                "at",
+                "changed_at",
                 "detail",
             ],
             // 摘要自己不判断：书库里算那边走得更远的，这里才跟着改，两处说的总是一回事。
@@ -263,7 +264,7 @@ pub(super) const BOOK_APPEND: &[Append] = &[
         what: Some(MergeWhat::Records),
         // 那边做完了，可是这边另排了那边没见过的单、还没有做完：这个任务就还没有做完。
         ahead: Some((
-            &["state", "why", "page", "at"],
+            &["state", "why", "page", "routes"],
             concat!(
                 further!(),
                 " AND (t.state IN ('cancelled', 'failed') OR NOT EXISTS (
@@ -319,7 +320,7 @@ pub(super) const BOOK_APPEND: &[Append] = &[
     Append {
         // 那边后来查清了的跟着改。这边不明、那边没提的，还是不明。
         ahead: Some((
-            &["outcome", "note", "received_at", "receipt"],
+            &["outcome", "why", "note", "received_at", "receipt"],
             "m.outcome = 'unknown' AND t.outcome IN ('completed', 'truncated')",
         )),
         ..strict("attempts", &["id"])
@@ -359,34 +360,24 @@ pub(super) const BOOK_APPEND: &[Append] = &[
 
 /// 正文并好以后才能并的：查过哪里，要看查的是不是现在这样写的一段。
 ///
-/// 两边都查过同一处，用对得上现在正文的；都对得上，用查成了的。
+/// 两边都查过同一处，用对得上现在正文的；都对得上，用查得更实的：查成了的，再是沿用和不用查的。
 pub(super) const AFTER_BODY: &[Append] = &[Append {
     ahead: Some((
         &["chapter", "state", "content", "why", "task", "at"],
-        "CASE WHEN m.content = t.content THEN m.state <> 'checked' AND t.state = 'checked'
+        "CASE WHEN m.content = t.content THEN
+             CASE t.state WHEN 'checked' THEN 2 WHEN 'updated' THEN 2
+                 WHEN 'minor_kept' THEN 1 WHEN 'kept_unchecked' THEN 1 WHEN 'skipped' THEN 1 ELSE 0 END
+             > CASE m.state WHEN 'checked' THEN 2 WHEN 'updated' THEN 2
+                 WHEN 'minor_kept' THEN 1 WHEN 'kept_unchecked' THEN 1 WHEN 'skipped' THEN 1 ELSE 0 END
          ELSE t.unit_kind = 'paragraph' AND t.content =
              (SELECT ai7_digest(p.text) FROM main.paragraphs AS p WHERE p.id = t.unit) END",
     )),
     ..strict("coverage", &["stage", "unit_kind", "unit"])
 }];
 
-/// 判断“这一边有没有另一边没见过的东西”时，看哪些只追加的表：只看合并时总会带上的。
-/// 处置和恢复的账跟着正文走，编辑没有选的那些一直不带，看它们就永远有“没见过的”。
-pub(super) const BOOK_TRACES: &[&str] = &[
-    "mark_replies",
-    "final_versions",
-    "exports",
-    "tasks",
-    "task_events",
-    "artifacts",
-    "attempts",
-    "findings",
-    "finding_fates",
-    "archive_entries",
-    "person_links",
-    "document_versions",
-    "scores",
-];
+/// 判断“这一边有没有另一边没见过的东西”时，`strict` 的都看，走得更远的也算；不是 `strict` 的只看这几张：
+/// 合并时总会带上的。处置和恢复的账跟着正文走，编辑没有选的那些一直不带，看它们就永远有“没见过的”。
+pub(super) const BOOK_TRACES: &[&str] = &["mark_replies", "final_versions", "exports"];
 
 pub(super) const WORD_LIST_APPEND: &[Append] = &[
     Append {

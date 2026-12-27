@@ -29,8 +29,8 @@ use super::{
     body::{self, BodyPlan},
     package::read_only,
     tables::{
-        AFTER_BODY, Append, BODY, BOOK, BOOK_APPEND, BOOK_TRACES, LIBRARY, LIBRARY_APPEND, Mutable,
-        WORD_LIST_APPEND,
+        AFTER_BODY, Append, BODY, BODY_APPEND, BOOK, BOOK_APPEND, BOOK_TRACES, LIBRARY,
+        LIBRARY_APPEND, Mutable, WORD_LIST_APPEND,
     },
     words,
 };
@@ -232,7 +232,8 @@ pub(super) fn not_content(table: &str, column: &str) -> bool {
             ),
             "paragraphs" => matches!(column, "place" | "shifts"),
             "rules" | "marks" => column == "created_at",
-            "document_drafts" => column == "at",
+            "document_drafts" => matches!(column, "at" | "edits"),
+            "asides" => column == "edits",
             _ => false,
         }
 }
@@ -571,23 +572,22 @@ pub(super) fn copy_appends(
                 ("skill_versions", "number") => numbered("skill_versions", "skill", "version"),
                 ("recipe_versions", "number") => numbered("recipe_versions", "recipe", "version"),
                 // 那边处理完了，说的是那边的书；这边的还没有查过。
-                ("revocations", "stage") => "'noted'".to_owned(),
+                ("revocations", "step") => "'close_gate'".to_owned(),
+                ("revocations", "finished_at") => "NULL".to_owned(),
                 _ => format!("t.{column}"),
             })
             .collect();
-        let missing = format!(
-            "NOT EXISTS (SELECT 1 FROM main.{} AS m WHERE {keys})",
-            append.name
-        );
-        let (insert, missing) = if append.strict {
-            ("INSERT", missing.as_str())
+        // `strict` 的只挑没有的来加，别处还撞上就报错。
+        let (missing, clash) = if append.strict {
+            let there = format!("SELECT 1 FROM main.{} AS m WHERE {keys}", append.name);
+            (format!("NOT EXISTS ({there})"), "")
         } else {
-            ("INSERT OR IGNORE", "1")
+            ("1".to_owned(), "ON CONFLICT DO NOTHING")
         };
         connection.execute(
             &format!(
-                "{insert} INTO main.{name} ({}) SELECT {} FROM theirs.{name} AS t
-                 WHERE ({among}) AND ({}) AND {missing} ORDER BY {order}",
+                "INSERT INTO main.{name} ({}) SELECT {} FROM theirs.{name} AS t
+                 WHERE ({among}) AND ({}) AND {missing} ORDER BY {order} {clash}",
                 all.join(", "),
                 values.join(", "),
                 append.only.unwrap_or("1"),
@@ -637,11 +637,25 @@ fn has_new(connection: &Connection, from: &str, to: &str) -> rusqlite::Result<bo
     if connection.prepare(&gone)?.exists([])? {
         return Ok(true);
     }
-    for table in BOOK_TRACES {
-        let sql = format!(
-            "SELECT 1 FROM {from}.{table} AS x
-             WHERE NOT EXISTS (SELECT 1 FROM {to}.{table} AS y WHERE y.id = x.id)"
+    let appends = [BODY_APPEND, BOOK_APPEND, AFTER_BODY];
+    for append in appends.into_iter().flatten() {
+        if !append.strict && !BOOK_TRACES.contains(&append.name) {
+            continue;
+        }
+        let mut sql = format!(
+            "SELECT 1 FROM theirs.{name} AS t
+             WHERE (({only}) AND NOT EXISTS (SELECT 1 FROM main.{name} AS m WHERE {keys}))
+                 OR EXISTS (SELECT 1 FROM main.{name} AS m WHERE {keys} AND ({further}))",
+            only = append.only.unwrap_or("1"),
+            further = append.ahead.map_or("0", |(_, further)| further),
+            keys = same_keys(append),
+            name = append.name
         );
+        // 表上的条件都是照“从包里并到这边”写的，反过来看时两边对调。
+        if from == "main" {
+            sql = sql.replace("main.", "\0").replace("theirs.", "main.");
+            sql = sql.replace('\0', "theirs.");
+        }
         if connection.prepare(&sql)?.exists([])? {
             return Ok(true);
         }
@@ -1177,6 +1191,40 @@ pub(super) fn apply_book(
     Ok(changed)
 }
 
+/// 这台上（`here`）各用途现在用着的包，连同里面的技能、配方和经验，补进要换上去的本社库。
+pub(super) fn bring_bundles(library: &Path, here: &Path) -> Result<(), ServiceError> {
+    const USED: &str = "SELECT bundle FROM theirs.recipe_pointers";
+    let condition = |append: &Append| {
+        let key = match append.name {
+            "bundle_versions" | "bundle_skills" | "bundle_recipes" => {
+                return format!("t.bundle IN ({USED})");
+            }
+            "skill_versions" => {
+                "(t.skill, t.version) IN (SELECT skill, version FROM theirs.bundle_skills"
+            }
+            "recipe_versions" => {
+                "(t.recipe, t.version) IN (SELECT recipe, version FROM theirs.bundle_recipes"
+            }
+            "experience_snapshots" => "t.id IN (SELECT snapshot FROM theirs.bundle_versions",
+            "snapshot_members" => "t.snapshot IN (SELECT snapshot FROM theirs.bundle_versions",
+            "experience_events" => {
+                "t.id IN (SELECT event FROM theirs.snapshot_members
+                          JOIN theirs.bundle_versions USING (snapshot)"
+            }
+            _ => return "0".to_owned(),
+        };
+        format!("{key} WHERE bundle IN ({USED}))")
+    };
+    let connection = joined(library, here, true)?;
+    let bring = || -> rusqlite::Result<()> {
+        note_advanced(&connection, &[])?;
+        connection.execute_batch("BEGIN")?;
+        copy_appends(&connection, LIBRARY_APPEND, &condition)?;
+        connection.execute_batch("COMMIT")
+    };
+    bring().map_err(not_written)
+}
+
 /// 恢复一本书的书目条目：这本书的行照包里的，它用到的人和书系没有的补上。
 pub(super) fn restore_entry(
     library: &Path,
@@ -1333,7 +1381,7 @@ fn apply(
             renumber(&connection, &rounds)?;
             // 在另一台做完了的，这边不再到点自己继续。
             connection.execute_batch(
-                "UPDATE recovery_plans SET state = 'stopped', process = NULL, why = 'finished'
+                "UPDATE recovery_plans SET state = 'stopped', process = NULL, why = '\"nothing_left\"'
                  WHERE state IN ('scheduled', 'triggering') AND task IN (SELECT id FROM tasks
                      WHERE state IN ('done', 'done_with_gaps', 'cancelled', 'failed'))",
             )?;
@@ -1372,14 +1420,16 @@ macro_rules! kept_id {
 
 /// 把包里的草稿存成文档的一版。
 const KEEP_DRAFT: &str = concat!(
-    "INSERT OR IGNORE INTO main.document_versions
-         (id, document, from_version, made_by, title, version, round, digest, at, format, content)
+    "INSERT INTO main.document_versions
+         (id, document, from_version, made_by, beside, name, title, version, round, digest, at, format,
+          content)
      SELECT ",
     kept_id!(),
-    ", t.id, t.from_version, 'merge', t.title, v.version, v.round, ai7_digest(t.content), t.at,
-         t.format, t.content
+    ", t.id, t.from_version, 'editor', 1, '另一台电脑上没有存成版的手改', t.title, v.version, v.round,
+         ai7_digest(t.content), t.at, t.format, t.content
      FROM theirs.document_drafts AS t LEFT JOIN theirs.document_versions AS v ON v.id = t.from_version
-     WHERE t.id = ?1"
+     WHERE t.id = ?1
+     ON CONFLICT (id) DO NOTHING"
 );
 
 /// 一条改稿采用或者丢弃了没有。
@@ -1398,9 +1448,9 @@ fn keep_aside(connection: &Connection, from: &str, other: &str, id: &str) -> rus
     connection
         .prepare_cached(&format!(
             "INSERT INTO main.asides (id, kind, task, paragraph, range_start, range_end, mark, quote,
-                 asked, answer, edited, at, format)
+                 asked, answer, edited, edits, at, format)
              SELECT {}, t.kind, t.task, t.paragraph, t.range_start, t.range_end, t.mark, t.quote,
-                 t.asked, t.answer, t.edited, t.at, t.format
+                 t.asked, t.answer, t.edited, t.edits, t.at, t.format
              FROM {from}.asides AS t
              WHERE t.id = ?1 AND t.edited IS NOT NULL AND t.adopted IS NULL AND t.discarded_at IS NULL
                  AND NOT EXISTS (SELECT 1 FROM {other}.record_history AS h
@@ -1622,8 +1672,9 @@ fn mend(connection: &Connection) -> rusqlite::Result<()> {
         let all = all.join(", ");
         connection.execute(
             &format!(
-                "INSERT OR IGNORE INTO main.{table} ({all}) SELECT {all} FROM theirs.{table}
-                 WHERE id IN ({wanted}) AND id NOT IN (SELECT id FROM main.{table})"
+                "INSERT INTO main.{table} ({all}) SELECT {all} FROM theirs.{table}
+                 WHERE id IN ({wanted}) AND id NOT IN (SELECT id FROM main.{table})
+                 ON CONFLICT DO NOTHING"
             ),
             [],
         )?;

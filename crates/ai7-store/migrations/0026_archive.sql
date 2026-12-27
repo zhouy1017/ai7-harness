@@ -1,13 +1,15 @@
--- 书库：全书档案。条目只追加，重读、更新各写新的一条，用哪一条看 at 最晚的；写的时候 at 不能比已有的小。
+-- 书库：全书档案。条目只追加，重读、更新各写新的一条，用哪一条看 at 最晚的，同一刻看 seq；写的时候 at 不能比
+-- 已有的小。
 -- 事实、事件、未决线索、泄底各有自己的表，跟着条目走，写进来就不改。位置（JSON）只有章号、段号、
 -- 起止和内容指纹，没有引文；说法本身多是照抄的，一律按书稿文字对待。
 
 CREATE TABLE archive_entries (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
-    -- chapter 章条目、notes 评估笔记、book 全书层。
+    -- chapter 章条目、notes 评估笔记，这两种一定说得出是哪一章；book 全书层、judgment 全书的判断这些不对着
+    -- 一章。各种都有自己的 version 和 read_version，全书层和全书的判断起点不同，分两条记。
     kind TEXT NOT NULL,
-    -- 全书层的没有。
+    -- 不对着一章的空着。
     chapter TEXT,
     -- 上次更新和上次整章读过，各依据哪个稿件版本。
     version TEXT NOT NULL,
@@ -22,7 +24,7 @@ CREATE TABLE archive_entries (
     format INTEGER NOT NULL DEFAULT 1,
     -- 全文（JSON）：章节概要、口语豁免、笔记这些，或者全书层。下面几张表里的不重复写。
     body TEXT NOT NULL,
-    CHECK ((kind = 'book') = (chapter IS NULL))
+    CHECK (kind NOT IN ('chapter', 'notes') OR chapter IS NOT NULL)
 ) STRICT;
 CREATE INDEX archive_entries_latest ON archive_entries (kind, chapter, at, seq);
 
@@ -47,13 +49,14 @@ CREATE INDEX archive_people_by_person ON archive_people (person);
 CREATE TRIGGER archive_people_keep BEFORE UPDATE ON archive_people
 BEGIN SELECT RAISE(ABORT, 'archive_people does not change'); END;
 
--- 谁、哪类属性、什么值、书中什么时候、谁说的。归并不改它。
+-- 谁、哪类属性、什么值、书中什么时候、谁说的，协议的 Fact。归并不改它。
 CREATE TABLE facts (
     entry TEXT NOT NULL REFERENCES archive_entries (id),
     number INTEGER NOT NULL,
     -- 说的是哪个人，对 archive_people 的 person。说的不是人的空着。
     person TEXT,
     subject TEXT NOT NULL,
+    -- 协议的 Attribute。
     attribute TEXT NOT NULL,
     -- 原话的值，和换算成的规范值。
     value TEXT NOT NULL,
@@ -63,10 +66,11 @@ CREATE TABLE facts (
     time_from TEXT,
     time_to TEXT,
     said_by TEXT,
-    -- 叙述、对白、回忆、梦或假设、不明。
+    -- 叙述、对白、回忆、梦或假设、不明，协议的 Layer。
     layer TEXT NOT NULL,
-    -- 周岁、虚岁、不明。
+    -- 周岁、虚岁、不明，协议的 AgeBasis。
     age_basis TEXT NOT NULL,
+    -- 原文在哪里，协议的 Place（JSON）。
     place TEXT,
     PRIMARY KEY (entry, number)
 ) STRICT, WITHOUT ROWID;
@@ -81,7 +85,7 @@ CREATE TABLE events (
     entry TEXT NOT NULL REFERENCES archive_entries (id),
     number INTEGER NOT NULL,
     gist TEXT NOT NULL,
-    -- 谁在场（JSON，archive_people 的 person），在书中什么地方、什么时候。
+    -- 谁在场（JSON，archive_people 的 person），在书中什么地方、什么时候。原文在哪里另写在 place 里。
     who TEXT NOT NULL,
     setting TEXT,
     time TEXT,
@@ -160,7 +164,7 @@ BEGIN SELECT RAISE(ABORT, 'conflicts do not change'); END;
 CREATE TRIGGER conflicts_stay BEFORE DELETE ON conflicts
 BEGIN SELECT RAISE(ABORT, 'conflicts stay'); END;
 
--- 读过两边原文以后怎么说，用 at 最晚的一行。没有行的还没核过。
+-- 读过两边原文以后怎么说，用 at 最晚的一行，同一刻看 seq。没有行的还没核过。
 CREATE TABLE conflict_verdicts (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,

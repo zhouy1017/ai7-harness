@@ -1,13 +1,13 @@
--- 书库：审稿报告、简介这些文档。版本只追加；编辑没有存成版本的改动在草稿里；打分另记。
+-- 书库：审稿报告、简介这些文档。版本只追加；编辑没有存成版本的手改在草稿里；打分另记。
 
 CREATE TABLE documents (
     id TEXT PRIMARY KEY,
-    -- 审稿报告、撰稿审稿稿、总结、文案、审读报告、改写、编校说明、投稿模板。
+    -- 协议的 DocumentKind。
     kind TEXT NOT NULL,
-    -- 营销文案给哪个渠道用。别的没有。
-    channel TEXT,
-    -- 来源（JSON）：哪次任务写的，或者从哪个文件导入。
-    source TEXT NOT NULL,
+    -- 交给谁看，能放什么材料由它定，协议的 Channel。
+    channel TEXT NOT NULL,
+    -- 给谁看，编辑填的。没有说的空着，按对外写。
+    audience TEXT,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1
 ) STRICT;
@@ -18,30 +18,34 @@ BEGIN SELECT RAISE(ABORT, 'documents do not change'); END;
 CREATE TRIGGER documents_stay BEFORE DELETE ON documents
 BEGIN SELECT RAISE(ABORT, 'documents stay'); END;
 
--- 用哪一版看 at 最晚的，merge 的不算；写的时候 at 不能比已有的小。第几版按先后现数，不存：两台电脑会各写
--- 一个“第 3 版”。
+-- 用哪一版看 at 最晚的，同一刻看 seq，beside 是 1 的不算；写的时候 at 不能比已有的小。第几版按先后现数，不存：
+-- 两台电脑会各写一个“第 3 版”。
 CREATE TABLE document_versions (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
     document TEXT NOT NULL REFERENCES documents (id),
-    -- 从哪一版改来。
+    -- 照哪一版来的：改的、更新的是上一版，恢复的是恢复的那一版。头一版没有。
     from_version TEXT,
-    -- model 模型写的、editor 编辑改的、import 导入的、update 按改动更新的、merge 两台电脑都改过草稿，
-    -- 合并时把另一台的那份留在这里。
+    -- 怎么来的，协议的 DocumentSource：AI 写的、更新的都是 ai7。
     made_by TEXT NOT NULL,
+    -- 1 是合并两台电脑时，那边没有存成版的手改留在这里：只在版本清单里，不拿来当最新的。
+    beside INTEGER NOT NULL DEFAULT 0 CHECK (beside IN (0, 1)),
+    -- 编辑给这一版起的名字。没有起的空着。
+    name TEXT,
+    -- 文档的标题。
     title TEXT NOT NULL,
-    -- 依据哪个稿件版本，属于哪个稿次。
+    -- 依据哪个稿件版本，属于哪个稿次。恢复、手改存版、接着改，都沿用来的那一版的。旧版带来的没有。
     version TEXT,
     round TEXT,
-    -- 评级、依据了什么、用了哪些功能（JSON）。
-    basis TEXT NOT NULL DEFAULT '{}',
+    -- 哪个任务写的，用了哪些技能（一列协议的 UsedSkill，JSON），哪个模型。编辑写的没有。
     task TEXT REFERENCES tasks,
+    skills TEXT NOT NULL DEFAULT '[]',
     model TEXT,
     -- content 的摘要，验讫章和打分按它认。
     digest BLOB NOT NULL,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1,
-    -- 全文（JSON），有书稿文字。
+    -- 全文，协议的 DocumentBody（JSON），有书稿文字。
     content TEXT NOT NULL
 ) STRICT;
 CREATE INDEX document_versions_latest ON document_versions (document, at, seq);
@@ -57,6 +61,8 @@ CREATE TABLE document_drafts (
     from_version TEXT NOT NULL,
     title TEXT NOT NULL,
     content TEXT NOT NULL,
+    -- 这一版以后手改存过几次，就是协议 DocumentAt 的 edits，每存一次加一。没有草稿就是 0 次。不算内容。
+    edits INTEGER NOT NULL DEFAULT 1 CHECK (edits > 0),
     -- 最近一次改动，不算内容。
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1,
@@ -97,18 +103,19 @@ CREATE TRIGGER document_drafts_removed AFTER DELETE ON document_drafts BEGIN
     ON CONFLICT DO UPDATE SET rev = excluded.rev, at = excluded.at;
 END;
 
--- 打分：用什么方法、内容是第几种格式、内容本身。换打分方法只加行，不改表。
+-- 打分，协议的 ScoreSheet：用什么方法、内容是第几种格式、内容本身。换打分方法只加行，不改表。
+-- 一版文档用 at 最晚的一行，同一刻看 seq；写的时候 at 不能比已有的小。
 CREATE TABLE scores (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
     document TEXT NOT NULL REFERENCES documents (id),
     -- 对着文档的哪一版打的。
     version TEXT NOT NULL REFERENCES document_versions (id),
-    -- program 程序算的、editor 编辑改的、import 导入文件里原有的。
+    -- 协议的 DocumentSource：ai7 程序照刻度算的、editor 编辑改过的、restored 跟着旧版恢复来的、legacy 从旧版带来的。
     made_by TEXT NOT NULL,
     method TEXT NOT NULL,
     format INTEGER NOT NULL,
-    -- 各维的分、理由和总分（JSON），有书稿文字。
+    -- 各项的分、依据、风险、总分和结论（JSON），有书稿文字。
     body TEXT NOT NULL,
     at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;

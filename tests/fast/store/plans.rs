@@ -10,8 +10,8 @@ const BIG_BOOK: &str = "
 CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 99999)
     SELECT i FROM n;
 INSERT INTO tasks (id, kind, title, state, page, frozen)
-    SELECT 'T' || i, 'full_review', '审', 'done', 'finished', '{}' FROM n WHERE i < 200;
-INSERT INTO tasks (id, kind, title, state, frozen) VALUES ('在做', 'full_review', '审', 'running', '{}');
+    SELECT 'T' || i, 'review', '审', 'done', 'finished', '{}' FROM n WHERE i < 200;
+INSERT INTO tasks (id, kind, title, state, frozen) VALUES ('在做', 'review', '审', 'running', '{}');
 INSERT INTO work_orders (task, key, kind, target, state, body, receipt)
     SELECT 'T' || i, 'o', 'close_check', 'C', 'done', '{}', '{}' FROM n WHERE i < 200;
 INSERT INTO work_orders (task, key, kind, target, state, body) VALUES ('在做', 'o', 'close_check', 'C1', 'running', '{}');
@@ -27,22 +27,22 @@ INSERT INTO step_needs (step, needs)
     SELECT 'T' || (i % 200) || '/o/s/' || (i + 200), 'T' || (i % 200) || '/o/s/' || i FROM n WHERE i < 19800;
 INSERT INTO repeat_guard_keys (key, result_key, body) SELECT 'K' || i, 'R' || i, '{}' FROM n WHERE i < 20000;
 INSERT INTO attempts (id, send_key, number, step, process, stage, outcome, route, sent, receipt)
-    SELECT 'S' || i, 'K' || i, 1, 'T' || (i % 200) || '/o/s/' || i, 'P', 'received', 'completed', '{}', '{}', '{}'
+    SELECT 'S' || i, 'K' || i, 1, 'T' || (i % 200) || '/o/s/' || i, 'P', 'received', 'completed', '{}', '[]', '{}'
     FROM n WHERE i < 20000;
 INSERT INTO subscriptions (send_key, step, delivery)
     SELECT 'K' || i, 'T' || (i % 200) || '/o/s/' || i, 'received' FROM n WHERE i < 20000;
 INSERT INTO usage_journal (id, kind, task, work)
     SELECT 'S' || i, 'sent', 'T' || (i % 200), 'close_check' FROM n WHERE i < 20000;
-INSERT INTO findings (id, task, step, work, category, version, chapter, reason, sure, low, batch)
+INSERT INTO findings (id, task, step, work, category, version, chapter, reason, sureness, low, mechanical)
     SELECT 'F' || i, 'T' || (i % 200), 's', 'close_check', 'c' || (i % 9), 'V', 'C' || (i % 300), '因', 'likely', 0, 0
     FROM n WHERE i < 50000;
 INSERT INTO finding_fates (id, finding, fate, went)
     SELECT 'Z' || i, 'F' || i, 'landed', 'M' || i FROM n WHERE i < 50000;
 INSERT INTO finding_checks (id, finding, verdict, step, model)
     SELECT 'J' || i, 'F' || i, 'change', 's', 'm' FROM n WHERE i < 50000;
-INSERT INTO result_inputs (result, result_kind, input_kind, input, digest, decisive)
+INSERT INTO result_inputs (result, result_kind, input_kind, input, digest, weight)
     SELECT 'F' || (i % 50000), 'finding', CASE WHEN i < 50000 THEN 'paragraph' ELSE 'rule' END,
-        'P' || (i % 12000), x'01', 1 FROM n;
+        'P' || (i % 12000), x'01', 'decisive' FROM n;
 INSERT INTO coverage (stage, unit_kind, unit, chapter, state, content, task)
     SELECT 'read', 'paragraph', 'P' || i, 'C' || (i / 40), 'checked', x'01', 'T1' FROM n WHERE i < 12000;
 INSERT INTO standings (result, result_kind, version, fate)
@@ -61,11 +61,11 @@ INSERT INTO person_links (id, first, second, verdict, decided_by, basis)
 INSERT INTO conflicts (key, rule, sides) SELECT 'X' || i, 'age', '{}' FROM n WHERE i < 5000;
 INSERT INTO conflict_verdicts (id, conflict, verdict, reason, step, model)
     SELECT 'W' || i, 'X' || i, 'consistent', '', 's', 'm' FROM n WHERE i < 5000;
-INSERT INTO documents (id, kind, source) SELECT 'O' || i, 'press', '{}' FROM n WHERE i < 50;
+INSERT INTO documents (id, kind, channel) SELECT 'O' || i, 'press', 'external' FROM n WHERE i < 50;
 INSERT INTO document_versions (id, document, made_by, title, digest, content)
     SELECT 'B' || i, 'O' || (i % 50), 'editor', '题', x'01', '{}' FROM n WHERE i < 2000;
 INSERT INTO scores (id, document, version, made_by, method, format, body)
-    SELECT 'G' || i, 'O' || (i % 50), 'B' || (i % 2000), 'program', 'x', 1, '{}' FROM n WHERE i < 4000;
+    SELECT 'G' || i, 'O' || (i % 50), 'B' || (i % 2000), 'ai7', 'x', 1, '{}' FROM n WHERE i < 4000;
 INSERT INTO asides (id, kind, task, paragraph, range_start, range_end, quote, asked, answer)
     SELECT 'U' || i, 'rewrite', 'T1', 'P' || (i % 12000), 0, 1, '引', '改', '{}' FROM n WHERE i < 5000;
 DROP TABLE n;
@@ -95,19 +95,23 @@ const POINT: &[&str] = &[
     "SELECT send_key FROM subscriptions WHERE step = 'T7/o/s/7'",
     "SELECT id FROM attempts WHERE step = 'T7/o/s/7' ORDER BY seq",
     "SELECT resets_at FROM recovery_plans WHERE task = 'T7' ORDER BY at DESC LIMIT 1",
-    "SELECT body FROM checkpoints WHERE task = 'T7' AND order_key = 'o' AND kind = 'plan' ORDER BY seq DESC LIMIT 1",
+    "SELECT body FROM checkpoints WHERE task = 'T7' AND order_key = 'o' AND kind = 'plan' ORDER BY at DESC, seq DESC LIMIT 1",
     "SELECT sum(output) FROM usage_journal WHERE task = 'T7'",
     // 一章里的发现、一条发现的来龙去脉。
     "SELECT id FROM findings WHERE chapter = 'C7' AND fate = 'open'",
     "SELECT id FROM findings WHERE task = 'T7' AND fate = 'dropped'",
     "SELECT fate, reason FROM finding_fates WHERE finding = 'F7' ORDER BY at, seq",
-    "SELECT verdict FROM finding_checks WHERE finding = 'F7' ORDER BY seq DESC LIMIT 1",
-    "SELECT input, digest FROM result_inputs WHERE result = 'F7' AND decisive = 1",
+    "SELECT verdict FROM finding_checks WHERE finding = 'F7' ORDER BY at DESC, seq DESC LIMIT 1",
+    "SELECT input, digest FROM result_inputs WHERE result = 'F7' AND weight = 'decisive'",
     // 这一段、这条规则变了，哪些结论受影响。
-    "SELECT result, result_kind FROM result_inputs WHERE input_kind = 'paragraph' AND input = 'P7' AND decisive = 1",
+    "SELECT result, result_kind FROM result_inputs WHERE input_kind = 'paragraph' AND input = 'P7' AND weight = 'decisive'",
     "SELECT fate FROM standings WHERE result = 'F7'",
     "SELECT result FROM standings WHERE result_kind = 'finding' AND fate = 'redo' AND fate <> 'keep' LIMIT 20",
-    "SELECT stage, state, count(*) FROM coverage WHERE chapter = 'C7' GROUP BY stage, state",
+    "SELECT stage, unit_kind, state, count(*) FROM coverage WHERE chapter = 'C7' GROUP BY stage, unit_kind, state",
+    // 一个任务留下的缺口，用过某个包的任务查过哪里。
+    "SELECT stage, unit FROM coverage WHERE task = '在做' AND state = 'refused'",
+    "SELECT max(at) FROM task_events WHERE task = 'T7'",
+    "SELECT body FROM change_reports WHERE version = 'V7' ORDER BY at DESC, seq DESC LIMIT 1",
     "SELECT state FROM coverage WHERE stage = 'read' AND unit_kind = 'paragraph' AND unit = 'P7'",
     "SELECT seal FROM checks WHERE digest = x'01' AND version = 'V'",
     // 一章现在用哪一条、一个人的事实、按组对账。
@@ -130,20 +134,22 @@ const POINT: &[&str] = &[
 
 /// 整本书的一览：数得完整就要走到头，但只走索引，不读每一行的正文。
 const WHOLE: &[&str] = &[
-    "SELECT chapter, stage, state, count(*) FROM coverage GROUP BY chapter, stage, state",
+    "SELECT chapter, stage, unit_kind, state, count(*) FROM coverage GROUP BY chapter, stage, unit_kind, state",
     "SELECT fate, category, count(*) FROM findings GROUP BY fate, category",
 ];
 
 /// 本社库的：任务页、启动时该打开哪几本、撤回时找谁用过。
 const IN_LIBRARY: &[&str] = &[
-    "SELECT task, title FROM task_list WHERE page = 'running' ORDER BY at DESC, task DESC LIMIT 50",
+    "SELECT task, title FROM task_list WHERE page = 'running' ORDER BY changed_at DESC, task DESC LIMIT 50",
     "SELECT page, count(*) FROM task_list WHERE page = 'needs_editor'",
-    "SELECT task FROM task_list WHERE book = 'B7' ORDER BY at DESC LIMIT 50",
+    "SELECT task FROM task_list WHERE book = 'B7' AND page = 'finished' ORDER BY changed_at DESC, task DESC LIMIT 50",
+    "SELECT page, count(*) FROM task_list WHERE book = 'B7' GROUP BY page",
     "SELECT book FROM task_list WHERE continue_at IS NOT NULL AND continue_at <= 9",
     "SELECT revocation FROM repair_queue WHERE book = 'B7' AND state = 'waiting'",
-    "SELECT id, stage FROM revocations WHERE stage <> 'finished'",
+    "SELECT id, step FROM revocations WHERE finished_at IS NULL",
     "SELECT seq FROM revocations WHERE kind = 'recipe' AND target = '配'",
-    "SELECT bundle FROM bundle_skills WHERE skill = '技' AND version = '一'",
+    "SELECT bundle FROM bundle_skills WHERE version = '一'",
+    "SELECT bundle FROM bundle_recipes WHERE version = '一'",
     "SELECT bundle FROM bundle_versions WHERE purpose = 'full_review' ORDER BY at DESC LIMIT 20",
     "SELECT from_bundle FROM switch_events WHERE purpose = 'full_review' ORDER BY epoch DESC LIMIT 1",
     "SELECT max(number) FROM skill_versions WHERE skill = '技'",
@@ -210,6 +216,9 @@ fn a_big_book_is_read_by_its_indexes() {
     for sql in POINT {
         for step in plan(&book, sql) {
             assert!(!whole_table(&book, sql, &step), "{step}\n{sql}");
+            // 只要最晚的一条，索引的先后就是要的先后，不用先取一堆再排。
+            let one = sql.contains("LIMIT 1") && !sql.contains("LIMIT 1 ");
+            assert!(!(one && step.contains("TEMP B-TREE")), "{step}\n{sql}");
         }
         let steps = effort(&book, sql);
         assert!(steps < 10_000, "走了 {steps} 步\n{sql}");

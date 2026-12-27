@@ -5,42 +5,47 @@ CREATE TABLE findings (
     id TEXT PRIMARY KEY,
     task TEXT NOT NULL REFERENCES tasks,
     step TEXT NOT NULL,
-    -- 哪一种工作找到的，用的哪个模型。本地规则找到的没有模型。
+    -- 哪一种工作找到的（协议的 WorkKind），用的哪个模型。本地规则找到的没有模型。
     work TEXT NOT NULL,
     model TEXT,
+    -- 协议的 FindingCategory。
     category TEXT NOT NULL,
     -- 依据哪个稿件版本。
     version TEXT NOT NULL,
     chapter TEXT,
-    -- 位置和原文由程序回稿件核对过才写。核对不上的三样都空着，不拿模型抄的冒充。
+    -- 有 quote 的，这几样是程序回稿件核对过的位置和原文。没有 quote 就是没能定位：起止也空着，段号写的是大概在
+    -- 哪一段，说不出的也空着。模型抄的原文不冒充，写在 reason 里。
     paragraph TEXT,
     range_start INTEGER,
     range_end INTEGER,
     -- 书稿文字。
     quote TEXT,
-    -- 矛盾的另一头这些，也是核对过的位置和原文（JSON，有书稿文字）。
+    -- 矛盾的另一头这些，也是核对过的位置和原文，一列协议的 Quoted（JSON，有书稿文字）。
     related TEXT NOT NULL DEFAULT '[]',
     reason TEXT NOT NULL,
     -- 建议改成什么。只指出问题的没有。
     fix TEXT,
-    -- 依据哪条规则或来源。空的是没有来源，要标“未核实”。
-    rule TEXT,
-    -- 依据哪一档审阅标准。和用字、标点无关的没有。
+    -- 依据哪条规则、哪个来源。空的是没有来源，要标“未核实”。
+    basis TEXT,
+    -- 依据哪一档审阅标准，协议的 Level。和用字、标点无关的没有。
     standard TEXT,
-    -- 模型按书面判据选的一档。没有 0–100 的分。
-    sure TEXT NOT NULL CHECK (sure IN ('certain', 'likely', 'doubt')),
+    -- 模型按书面判据选的一档，协议的 Sureness。没有 0–100 的分。
+    sureness TEXT NOT NULL CHECK (sureness IN ('certain', 'likely', 'doubt')),
     -- 程序定的“低把握”，不听模型一句话。只影响排序和筛选。
     low INTEGER NOT NULL CHECK (low IN (0, 1)),
-    -- 机械类，可以成批处理。引文是宽松对上的不行。
-    batch INTEGER NOT NULL CHECK (batch IN (0, 1)),
+    -- 1 是机械类，0 是判断类，要和作者谈的。
+    mechanical INTEGER NOT NULL CHECK (mechanical IN (0, 1)),
+    -- 1 是引文和稿件差几个空格、标点，宽松对上的。机械类又不是宽松对上的，才能成批处理。
+    loose INTEGER NOT NULL DEFAULT 0 CHECK (loose IN (0, 1)),
     -- 稿件改动以后更新出来的，取代的是哪一条。
     replaces TEXT,
-    -- 现在的去向，由 finding_fates 的触发器写。刚找到的是 open。
+    -- 现在的去向，协议的 FindingFate，由 finding_fates 的触发器写。刚找到的是 open。
     fate TEXT NOT NULL DEFAULT 'open',
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1,
-    CHECK ((quote IS NULL) = (paragraph IS NULL) AND (quote IS NULL) = (range_start IS NULL)
-        AND (quote IS NULL) = (range_end IS NULL)),
+    CHECK ((quote IS NULL) = (range_start IS NULL) AND (quote IS NULL) = (range_end IS NULL)),
+    CHECK (quote IS NULL OR paragraph IS NOT NULL),
+    CHECK (loose = 0 OR quote IS NOT NULL),
     CHECK (0 <= range_start AND range_start <= range_end)
 ) STRICT;
 CREATE INDEX findings_by_chapter ON findings (chapter, fate, category);
@@ -49,13 +54,14 @@ CREATE INDEX findings_by_task ON findings (task, fate);
 
 CREATE TRIGGER findings_keep BEFORE UPDATE OF
     id, task, step, work, model, category, version, chapter, paragraph, range_start, range_end,
-    quote, related, reason, fix, rule, standard, sure, low, batch, replaces, at, format
+    quote, related, reason, fix, basis, standard, sureness, low, mechanical, loose, replaces, at, format
 ON findings
 BEGIN SELECT RAISE(ABORT, 'findings do not change'); END;
 CREATE TRIGGER findings_stay BEFORE DELETE ON findings
 BEGIN SELECT RAISE(ABORT, 'findings stay'); END;
 
--- 模型复审、回读核对的答复：改、不改、拿不准都记，漏答的记拿不准。
+-- 模型复审、回读核对的答复（协议的 Recheck）：改、不改、拿不准都记，漏答的记拿不准。
+-- 答过几次的用 at 最晚的一行，同一刻看 seq；写的时候 at 不能比已有的小。
 CREATE TABLE finding_checks (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -67,14 +73,14 @@ CREATE TABLE finding_checks (
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1
 ) STRICT;
-CREATE INDEX finding_checks_in_order ON finding_checks (finding, seq);
+CREATE INDEX finding_checks_latest ON finding_checks (finding, at, seq);
 
 CREATE TRIGGER finding_checks_keep BEFORE UPDATE ON finding_checks
 BEGIN SELECT RAISE(ABORT, 'finding_checks is append-only'); END;
 CREATE TRIGGER finding_checks_stay BEFORE DELETE ON finding_checks
 BEGIN SELECT RAISE(ABORT, 'finding_checks is append-only'); END;
 
--- 每条发现去了哪里，一次一行，用 at 最晚的那一行；写的时候 at 不能比已有的小。
+-- 每条发现去了哪里，一次一行，用 at 最晚的那一行，同一刻看 seq；写的时候 at 不能比已有的小。
 CREATE TABLE finding_fates (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -82,7 +88,7 @@ CREATE TABLE finding_fates (
     -- landed 转成标记、merged 并进别的发现、dropped 舍弃、listed 只列在报告里、collate 待对底本、
     -- withdrawn 稿件改动以后撤销。没有落稿的不算编辑不采纳。
     fate TEXT NOT NULL,
-    -- 成了哪条标记，并进了哪条发现。
+    -- landed 的是成了哪条标记，merged 的是并进了哪条发现，写它的号。别的空着。
     went TEXT,
     reason TEXT,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -140,12 +146,15 @@ CREATE TABLE asides (
     mark TEXT,
     -- 选中的原文，书稿文字。
     quote TEXT,
-    -- 编辑的要求或问题，原话。
-    asked TEXT NOT NULL,
-    -- 改写后的文字和理由，或者回答（JSON）。有书稿文字。
+    -- 编辑的要求或问题，原话。改写没有另外说要求的空着。
+    asked TEXT,
+    -- 改写后的文字和理由，或者回答和引到的原文（JSON）。有书稿文字。
     answer TEXT NOT NULL,
-    -- 编辑在改稿上动过笔、还没有采用的，和改过、还没有再发的要求（JSON）。有书稿文字。没动过的空着。
+    -- 编辑在改稿上动过笔、还没有采用的（JSON）：text 改稿、asked 改过还没有再发的要求，和下面的 edits 合起来
+    -- 就是协议的 EditedRewrite。有书稿文字。没动过的空着。
     edited TEXT,
+    -- 上面那份存过几次，每存一次加一。存的时候带着看到的次数来，对不上就是别处先存了，不盖掉。不算内容。
+    edits INTEGER NOT NULL DEFAULT 0,
     -- 采用后成了哪条标记，或者什么时候丢弃的。只能有一样，定了就不再改。丢弃的不再列出来。
     adopted TEXT,
     discarded_at INTEGER,
@@ -154,7 +163,8 @@ CREATE TABLE asides (
     rev BLOB,
     CHECK ((paragraph IS NULL) = (range_start IS NULL) AND (paragraph IS NULL) = (range_end IS NULL)),
     CHECK (kind = 'ask' OR paragraph IS NOT NULL),
-    CHECK (kind = 'rewrite' OR edited IS NULL),
+    CHECK (kind = 'rewrite' OR (edited IS NULL AND asked IS NOT NULL)),
+    CHECK (edits >= 0 AND (edits = 0) = (edited IS NULL)),
     CHECK (adopted IS NULL OR discarded_at IS NULL)
 ) STRICT;
 CREATE INDEX asides_by_place ON asides (paragraph, at) WHERE paragraph IS NOT NULL;

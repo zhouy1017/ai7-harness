@@ -3,6 +3,7 @@
 //! 强杀和丢写各留一个代表在这里，逐个断点的在 `tests/extended/store/`，两边用同一份代码。
 
 mod books;
+mod bypass;
 mod carry;
 mod history;
 mod kill;
@@ -15,6 +16,7 @@ mod plans;
 mod queue;
 mod relay;
 mod replace;
+mod revoked;
 pub mod rows;
 mod runs;
 mod tables;
