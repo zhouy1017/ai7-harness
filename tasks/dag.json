@@ -1577,7 +1577,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast versions:: && pnpm --dir web exec playwright test --project=chromium tests/marks tests/manuscript tests/channel/marks.spec.ts tests/scenarios/editing.spec.ts",
       "card_path": "tasks/cards/T-223.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-224",
@@ -1809,15 +1809,16 @@
         "tests/fast/versions/**",
         "tests/fast/marks/**",
         "tests/fast/restore/**",
+        "tests/fast/edit/**",
         "docs/0.9/srs/interfaces-and-data.md"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-a.md#§F-MS-02",
         "docs/0.9/srs/functions-a.md#§F-MS-03"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast versions:: && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::",
+      "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast versions:: && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::",
       "card_path": "tasks/cards/T-230.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-209",
@@ -1950,7 +1951,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-runtime ops:: && cargo build --locked -p ai7-service && pnpm --dir web build",
       "card_path": "tasks/cards/T-400.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-401",
