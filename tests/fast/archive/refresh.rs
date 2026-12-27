@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ai7_archive::{
     AgeBasis, Attribute, Baselines, BookTime, ChapterGrade, Conclusion, ConclusionKind, EntryKind,
-    Fact, Fate, Freshness, Layer, Level, MentionKey, Now, Report, Stance, Structured, UpdateAnswer,
-    assess, changed_inputs, chapter_list_input, due, for_model, lexicon, plan_update,
-    settle_update, unplaced,
+    Fact, Fate, Freshness, Layer, Level, ListChange, MentionKey, Now, Plan, Report, Stance,
+    Structured, UpdateAnswer, assess, changed_inputs, chapter_list_input, due, for_model, lexicon,
+    plan_update, settle_update, unplaced,
 };
 use ai7_protocol::{
-    ids::ChapterId,
+    ids::{ChapterId, ParagraphId},
     work::{
         inputs::{Input, InputKind, ResultRef, Seen, Weight},
         keys::{Digest, Vote},
@@ -86,7 +86,7 @@ fn a_rename_brings_back_what_quoted_or_used_the_name() {
         &conclusions,
         &texts(),
         &report.conclusions,
-        &borrowed(&before),
+        &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
     );
     let ask = plan.ask.unwrap();
@@ -112,7 +112,7 @@ fn swapped_chapters_are_asked_with_their_order_and_no_text() {
         &conclusions,
         &texts(),
         &report.conclusions,
-        &borrowed(&before),
+        &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
     );
     let ask = plan.ask.unwrap();
@@ -138,7 +138,7 @@ fn nothing_changed_or_only_paragraphs_moved_asks_nothing() {
             &conclusions,
             &texts(),
             &report.conclusions,
-            &borrowed(&before),
+            &Baselines::all(&borrowed(&before)),
             &borrowed(&after),
         );
         assert_eq!(plan.ask, None, "没有正文、没有章序就不去问");
@@ -160,7 +160,7 @@ fn a_repeated_line_added_elsewhere_is_what_gets_sent() {
         &conclusions,
         &texts(),
         &report.conclusions,
-        &borrowed(&before),
+        &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
     );
     assert!(
@@ -222,7 +222,7 @@ fn a_void_conclusion_starts_over_and_missing_answers_are_not_agreement() {
         &conclusions,
         &texts(),
         &report.conclusions,
-        &borrowed(&before),
+        &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
     );
     assert!(plan.redo.contains(&1), "作废的从头问");
@@ -240,7 +240,7 @@ fn a_void_conclusion_starts_over_and_missing_answers_are_not_agreement() {
         &conclusions,
         &texts(),
         &report.conclusions,
-        &borrowed(&before),
+        &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
     )
     .ask
@@ -349,6 +349,13 @@ fn each_decisive_input_that_changed_is_found_and_reference_ones_are_not() {
         changed_inputs(&reader, &saved.id, now).unwrap()
     };
     assert!(changed(&now).is_empty());
+    let mut gone = now.clone();
+    gone.current.remove(&(InputKind::Fact, "条/1".to_owned()));
+    assert_eq!(
+        changed(&gone),
+        [(InputKind::Fact, "条/1".to_owned())],
+        "现在没有了的也是变了"
+    );
     for (kind, input) in [
         (InputKind::ChapterList, "chapter_list"),
         (InputKind::Fact, "条/1"),
@@ -470,4 +477,169 @@ fn a_short_line_that_moved_is_told_as_unplaced() {
     let found = unplaced(&borrowed(&before), &borrowed(&after));
     assert!(found.contains_key(&before[0].id), "{found:?}");
     assert!(unplaced(&borrowed(&before), &borrowed(&before)).is_empty());
+}
+
+/// 照 `before` 判去留，再排更新。
+fn planned(
+    before: &Baselines,
+    after: &[Draft],
+    conclusions: &[Conclusion],
+    facts: (&[Fact], &[Fact]),
+) -> Plan {
+    let after = borrowed(after);
+    let report = assess(
+        before,
+        &after,
+        &lexicon(&["沈知远", "墨生"]),
+        &[],
+        &BTreeMap::new(),
+        facts,
+        conclusions,
+        false,
+    );
+    plan_update(conclusions, &texts(), &report.conclusions, before, &after)
+}
+
+fn asked(plan: &Plan) -> Vec<u64> {
+    let items = plan.ask.iter().flat_map(|one| &one.items);
+    items.map(|one| one.key).collect()
+}
+
+fn sent(plan: &Plan) -> Vec<ParagraphId> {
+    let changes = plan.ask.iter().flat_map(|one| &one.changes);
+    changes.map(|one| one.paragraph).collect()
+}
+
+#[test]
+fn what_was_not_found_before_is_sent_with_the_line_that_has_it_now() {
+    let before = book();
+    let mut finding = Conclusion::new(1, ConclusionKind::Finding);
+    finding.paragraphs = vec![before[0].paragraphs[0].0];
+    let mut bare = Conclusion::new(2, ConclusionKind::Finding);
+    bare.chapters = vec![before[1].id];
+    let mut entry = Conclusion::new(3, ConclusionKind::ChapterEntry);
+    entry.chapters = vec![before[0].id];
+    let mut conclusions = vec![finding, bare, entry];
+    for one in &mut conclusions {
+        one.not_found = vec!["铜锁".to_owned()];
+    }
+    let mut after = before.clone();
+    let id = ParagraphId::random();
+    after[3]
+        .paragraphs
+        .push((id, "后来他在柜子里找到了那把铜锁。".to_owned()));
+    for unrelated in [false, true] {
+        if unrelated {
+            after[0].paragraphs[1].1 =
+                "他沿着河走了很久，直到天色黑下来，才想起要回去。".to_owned();
+        }
+        let was = borrowed(&before);
+        let plan = planned(&Baselines::all(&was), &after, &conclusions, (&[], &[]));
+        assert_eq!(asked(&plan), [1, 2, 3], "{unrelated}");
+        assert!(sent(&plan).contains(&id), "{unrelated}");
+        assert!(plan.keep.is_empty());
+    }
+}
+
+#[test]
+fn a_paragraph_moved_into_another_chapter_is_sent_to_both() {
+    let before = book();
+    let mut after = before.clone();
+    let moved = after[0].paragraphs.remove(0);
+    let id = moved.0;
+    after[1].paragraphs.push(moved);
+    let conclusions: Vec<Conclusion> = (1..)
+        .zip(&before[..2])
+        .map(|(key, chapter)| {
+            let mut one = Conclusion::new(key, ConclusionKind::ChapterEntry);
+            one.chapters = vec![chapter.id];
+            one
+        })
+        .collect();
+    let was = borrowed(&before);
+    let plan = planned(&Baselines::all(&was), &after, &conclusions, (&[], &[]));
+    assert_eq!(asked(&plan), [1, 2]);
+    assert_eq!(sent(&plan), [id]);
+}
+
+#[test]
+fn a_chapter_split_in_two_is_told_even_though_no_word_changed() {
+    let before: Vec<Draft> = (0..20).map(|_| Draft::new(&["甲。", "乙。"])).collect();
+    let mut after = before.clone();
+    let tail = after[0].paragraphs.split_off(1);
+    let mut new = Draft::new(&[]);
+    new.paragraphs = tail;
+    after.insert(1, new);
+    let layer = Conclusion::new(1, ConclusionKind::BookLayer);
+    let judgment = Conclusion::new(2, ConclusionKind::Judgment);
+    let was = borrowed(&before);
+    let plan = planned(
+        &Baselines::all(&was),
+        &after,
+        &[layer, judgment],
+        (&[], &[]),
+    );
+    assert_eq!(asked(&plan), [1, 2], "{plan:?}");
+    assert!(plan.keep.is_empty());
+    let added = ListChange {
+        chapter: after[1].id,
+        before: None,
+        after: Some(2),
+    };
+    assert_eq!(plan.ask.unwrap().listed, [added], "带上新增的那一章");
+}
+
+#[test]
+fn each_layer_is_updated_from_its_own_starting_text() {
+    let before = book();
+    let mut after = before.clone();
+    after[0].paragraphs[0].1 = "沈知远今年十九岁。".to_owned();
+    let mut judgment = Conclusion::new(1, ConclusionKind::Judgment);
+    judgment.paragraphs = vec![before[0].paragraphs[0].0];
+    let (was, now) = (borrowed(&before), borrowed(&after));
+    // 章条目和全书层已经更新过，全书的判断还停在旧稿。
+    let mut baselines = Baselines::all(&was);
+    baselines.updated = &now;
+    baselines.layer_updated = &now;
+    let plan = planned(&baselines, &after, &[judgment], (&[], &[]));
+    assert_eq!(asked(&plan), [1], "{plan:?}");
+    assert_eq!(sent(&plan), [before[0].paragraphs[0].0]);
+}
+
+#[test]
+fn a_conclusion_whose_facts_changed_is_marked_for_review() {
+    let before = book();
+    let age = |value: &str| Fact {
+        mention: MentionKey {
+            chapter: before[0].id,
+            number: 1,
+        },
+        subject: "沈知远".to_owned(),
+        attribute: Attribute::Age,
+        value: value.to_owned(),
+        normalized: None,
+        time: BookTime::default(),
+        said_by: None,
+        layer: Layer::Narration,
+        age_basis: AgeBasis::Unknown,
+        at: None,
+    };
+    let mut layer = Conclusion::new(1, ConclusionKind::BookLayer);
+    layer.people = vec!["沈知远".to_owned()];
+    let mut entry = Conclusion::new(2, ConclusionKind::ChapterEntry);
+    entry.chapters = vec![before[1].id];
+    entry.facts = vec![age("十七").content()];
+    let conclusions = [layer, entry];
+    let (old, new) = ([age("十七")], [age("三十")]);
+    let mut after = before.clone();
+    for unrelated in [false, true] {
+        if unrelated {
+            after[1].paragraphs[1].1 =
+                "他沿着河走了很久，直到天色黑下来，才想起要回去。".to_owned();
+        }
+        let was = borrowed(&before);
+        let plan = planned(&Baselines::all(&was), &after, &conclusions, (&old, &new));
+        assert_eq!(plan.review, [1, 2], "{unrelated} {plan:?}");
+        assert!(asked(&plan).is_empty() && plan.keep.is_empty());
+    }
 }

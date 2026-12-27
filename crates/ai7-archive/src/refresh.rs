@@ -198,21 +198,29 @@ pub fn chapter_list_input(book: &[Chapter]) -> Input {
     }
 }
 
-/// 某个称呼的全部事实的摘要：归并变了、事实变了，它就变。
+/// 某个称呼的全部事实的摘要。叫这个名字的每个人各出一份，所以事实变了、归并变了（合上或拆开）它都变。
 pub fn person_digest(table: &Table, name: &str) -> Digest {
-    let mut facts: Vec<String> = table
+    use crate::Structured;
+    let json = "事实写得成 JSON";
+    let mut people: Vec<String> = table
         .people
         .iter()
         .filter(|person| person.names.contains(name))
-        .flat_map(|person| &person.records)
-        .flat_map(|record| &record.facts)
-        .map(|fact| {
-            use crate::Structured;
-            serde_json::to_string(&fact.content()).expect("事实写得成 JSON")
+        .map(|person| {
+            let mut facts: Vec<String> = person
+                .records
+                .iter()
+                .flat_map(|record| record.facts.iter().map(move |fact| (record.chapter, fact)))
+                .map(|(chapter, fact)| {
+                    serde_json::to_string(&(chapter, fact.content())).expect(json)
+                })
+                .collect();
+            facts.sort_unstable();
+            serde_json::to_string(&facts).expect(json)
         })
         .collect();
-    facts.sort_unstable();
-    text_digest(&facts.join("\n"))
+    people.sort_unstable();
+    text_digest(&people.join("\n"))
 }
 
 /// 现在各样输入是什么样，用来和结果当时读过的比。

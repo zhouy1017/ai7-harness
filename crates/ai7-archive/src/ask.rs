@@ -19,10 +19,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
-    AgeBasis, Attribute, BookTime, Chapter, ChapterOrder, Conclusion, ConclusionKind, Event, Fact,
-    Fate, Judged, Layer, MentionKey, NewPerson, Paragraph, Place, Reason, Record, Reveal, Table,
-    Thread,
+    AgeBasis, Attribute, Baselines, BookTime, Chapter, ChapterOrder, Conclusion, ConclusionKind,
+    Event, Fact, Fate, Judged, Layer, MentionKey, NewPerson, Paragraph, Place, Reason, Record,
+    Reveal, Table, Thread,
     book::{NewLink, decide, rows},
+    compare::folded,
     names::normal_name,
 };
 
@@ -447,10 +448,14 @@ pub fn apply_merge(
             }
         }
     }
-    let mut done: BTreeSet<(String, String, String)> = rows(write)?
+    // 每一对现在算数的那句话。依据过时的不算：重问以后同样的话要照记。
+    let text = |id: &ParagraphId| paragraphs.get(id).map(|one| one.1);
+    let pair = |one: &str, other: &str| (one.min(other).to_owned(), one.max(other).to_owned());
+    let mut done: BTreeMap<(String, String), Verdict> = rows(write)?
         .into_iter()
-        .filter(|row| !row.revoked)
-        .map(|row| (row.first, row.second, crate::book::written(&row.verdict)))
+        .filter(|row| !row.revoked && !row.outdated(text))
+        .filter(|row| !(row.by == DecidedBy::Editor && row.verdict == Verdict::Unsure))
+        .map(|row| (pair(&row.first, &row.second), row.verdict))
         .collect();
     let mut applied = Applied {
         saved: Vec::new(),
@@ -504,8 +509,8 @@ pub fn apply_merge(
             applied.refused += 1;
             continue;
         };
-        let written = crate::book::written(&answer.verdict);
-        if !done.insert((answer.first.clone(), answer.second.clone(), written)) {
+        let pair = pair(&answer.first, &answer.second);
+        if done.insert(pair, answer.verdict) == Some(answer.verdict) {
             continue;
         }
         let link = NewLink {
@@ -529,6 +534,8 @@ pub fn apply_merge(
 pub struct UpdateItem {
     pub key: u64,
     pub text: String,
+    /// 它说的是哪几章。说全书的空着。
+    pub chapters: Vec<ChapterId>,
     /// 它引用的段落里改了或删了的。
     pub cited: Vec<ParagraphId>,
 }
@@ -539,13 +546,26 @@ pub struct ParagraphChange {
     pub paragraph: ParagraphId,
     pub before: Option<String>,
     pub after: Option<String>,
+    /// 挪到别的章的：原来在哪一章、现在在哪一章。
+    pub moved: Option<(ChapterId, ChapterId)>,
 }
 
-/// 只发旧结论、改动段落的旧文新文和挪动前后的章序，不发没改的正文。
+/// 新增或删掉的一章，排第几（从 1 数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ListChange {
+    pub chapter: ChapterId,
+    /// 新增的没有。
+    pub before: Option<u32>,
+    /// 删掉的没有。
+    pub after: Option<u32>,
+}
+
+/// 只发旧结论、改动段落的旧文新文、增删了哪几章和挪动前后的章序，不发没改的正文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateQuestion {
     pub items: Vec<UpdateItem>,
     pub changes: Vec<ParagraphChange>,
+    pub listed: Vec<ListChange>,
     pub order: Vec<ChapterOrder>,
 }
 
@@ -555,46 +575,98 @@ pub struct Plan {
     pub ask: Option<UpdateQuestion>,
     /// 照旧。
     pub keep: Vec<u64>,
-    /// 依据的事实变了、可是没有改动可发：标待复核。
+    /// 凭的事实变了，或要更新却挑不出可发的改动：标待复核。
     pub review: Vec<u64>,
     /// 自己已经作废的，从头问。
     pub redo: Vec<u64>,
 }
 
-/// `judged` 是 [`assess`](crate::assess) 给的去留，`texts` 是各条旧结论的话。
+/// 一段在哪一章、写的什么。
+type Placed<'t> = HashMap<ParagraphId, (ChapterId, &'t str)>;
+
+fn placed<'t>(book: &[Chapter<'t>]) -> Placed<'t> {
+    book.iter()
+        .flat_map(|chapter| {
+            let paragraphs = chapter.paragraphs.iter();
+            paragraphs.map(move |one| (one.id, (chapter.id, one.text)))
+        })
+        .collect()
+}
+
+/// 一段改动，连同它前后在哪一章。
+struct Change {
+    said: ParagraphChange,
+    chapters: [Option<ChapterId>; 2],
+}
+
+/// 现稿和一个起点差在哪里。
+struct Since<'t> {
+    old: Placed<'t>,
+    /// 改了字的和换了章的，按现稿先后，删掉的跟在后面。
+    changes: Vec<Change>,
+    listed: Vec<ListChange>,
+}
+
+fn since<'t>(before: &[Chapter<'t>], after: &[Chapter<'t>]) -> Since<'t> {
+    let (old, new) = (placed(before), placed(after));
+    let mut seen = BTreeSet::new();
+    let ids = after.iter().chain(before).flat_map(|one| &one.paragraphs);
+    let changes = ids
+        .filter(|one| seen.insert(one.id))
+        .filter_map(|one| {
+            let (was, is) = (old.get(&one.id), new.get(&one.id));
+            let text = |side: Option<&(ChapterId, &str)>| side.map(|one| one.1.to_owned());
+            let moved = was
+                .zip(is)
+                .map(|(was, is)| (was.0, is.0))
+                .filter(|(was, is)| was != is);
+            let said = ParagraphChange {
+                paragraph: one.id,
+                before: text(was),
+                after: text(is),
+                moved,
+            };
+            let chapters = [was.map(|side| side.0), is.map(|side| side.0)];
+            (said.before != said.after || moved.is_some()).then_some(Change { said, chapters })
+        })
+        .collect();
+    let places = |book: &[Chapter]| {
+        let numbered = (1..).zip(book);
+        numbered
+            .map(|(at, one)| (one.id, at))
+            .collect::<BTreeMap<ChapterId, u32>>()
+    };
+    let (was, is) = (places(before), places(after));
+    let all: BTreeSet<&ChapterId> = was.keys().chain(is.keys()).collect();
+    let listed = all
+        .into_iter()
+        .map(|id| ListChange {
+            chapter: *id,
+            before: was.get(id).copied(),
+            after: is.get(id).copied(),
+        })
+        .filter(|one| one.before.is_none() || one.after.is_none())
+        .collect();
+    Since {
+        old,
+        changes,
+        listed,
+    }
+}
+
+/// `judged` 是 [`assess`](crate::assess) 给的去留，`texts` 是各条旧结论的话。`baselines` 和判去留时用的是
+/// 同一份：每一种结论的改动从它那一层的起点算。
 pub fn plan_update(
     conclusions: &[Conclusion],
     texts: &BTreeMap<u64, String>,
     judged: &[Judged],
-    before: &[Chapter],
+    baselines: &Baselines,
     after: &[Chapter],
 ) -> Plan {
-    let by_id = |book: &[Chapter<'_>]| {
-        let all = book.iter().flat_map(|chapter| {
-            let paragraphs = chapter.paragraphs.iter();
-            paragraphs.map(move |one| (one.id, (chapter.id, one.text.to_owned())))
-        });
-        all.collect::<HashMap<_, _>>()
-    };
-    let (old, new) = (by_id(before), by_id(after));
-    // 按现稿先后，删掉的跟在后面。
-    let mut seen = BTreeSet::new();
-    let ids = after.iter().chain(before).flat_map(|one| &one.paragraphs);
-    let changes: Vec<(ParagraphChange, BTreeSet<ChapterId>)> = ids
-        .filter(|one| seen.insert(one.id))
-        .filter_map(|one| {
-            let (was, is) = (old.get(&one.id), new.get(&one.id));
-            let text = |side: Option<&(ChapterId, String)>| side.map(|one| one.1.clone());
-            let (before, after) = (text(was), text(is));
-            let chapters = was.into_iter().chain(is).map(|side| side.0).collect();
-            let change = ParagraphChange {
-                paragraph: one.id,
-                before,
-                after,
-            };
-            (change.before != change.after).then_some((change, chapters))
-        })
-        .collect();
+    let entries = since(baselines.updated, after);
+    let layer = since(baselines.layer_updated, after);
+    let judgment = since(baselines.judgment_updated, after);
+    let now = placed(after);
 
     let mut plan = Plan {
         ask: None,
@@ -603,7 +675,8 @@ pub fn plan_update(
         redo: Vec::new(),
     };
     let mut items = Vec::new();
-    let mut wanted = BTreeSet::new();
+    let mut changes: Vec<ParagraphChange> = Vec::new();
+    let mut listed: Vec<ListChange> = Vec::new();
     let mut order: Vec<ChapterOrder> = Vec::new();
     for judged in judged {
         let Some(one) = conclusions.iter().find(|one| one.key == judged.key) else {
@@ -613,36 +686,85 @@ pub fn plan_update(
             Fate::Keep => plan.keep.push(one.key),
             Fate::Redo => plan.redo.push(one.key),
             Fate::Update => {
-                let whole = matches!(
-                    one.kind,
-                    ConclusionKind::BookLayer | ConclusionKind::Judgment
-                );
+                let (base, whole) = match one.kind {
+                    ConclusionKind::ChapterEntry | ConclusionKind::Finding => (&entries, false),
+                    ConclusionKind::BookLayer => (&layer, true),
+                    ConclusionKind::Judgment => (&judgment, true),
+                };
+                let because = |reason| judged.reasons.contains(&reason);
                 let mut chapters: BTreeSet<ChapterId> = one.chapters.iter().copied().collect();
-                let homes = one.paragraphs.iter().filter_map(|id| old.get(id));
+                let homes = one.paragraphs.iter().filter_map(|id| base.old.get(id));
                 chapters.extend(homes.map(|side| side.0));
-                let scope: Vec<usize> = (0..changes.len())
-                    .filter(|&at| whole || !changes[at].1.is_disjoint(&chapters))
+
+                // 当时没搜到的词，现在写着它的新段和改过的段不管在哪一章都带上。
+                let terms: Vec<String> = one.not_found.iter().map(|term| folded(term)).collect();
+                let has = |change: &Change| {
+                    let text = change.said.after.as_ref();
+                    text.filter(|_| change.said.before != change.said.after)
+                        .is_some_and(|text| {
+                            let text = folded(text);
+                            terms.iter().any(|term| text.contains(term))
+                        })
+                };
+                let found = because(Reason::NowFound);
+                let touches = |change: &Change| {
+                    let mut at = change.chapters.iter().flatten();
+                    whole || at.any(|id| chapters.contains(id)) || found && has(change)
+                };
+                let scope: Vec<&Change> = base
+                    .changes
+                    .iter()
+                    .filter(|change| touches(change))
                     .collect();
-                if scope.is_empty() && judged.order.is_empty() {
-                    if judged.reasons.contains(&Reason::FactChanged) {
-                        plan.review.push(one.key);
-                    } else {
-                        plan.keep.push(one.key);
+                let relisted = whole
+                    && (because(Reason::ChapterList) || because(Reason::ChapterRemoved))
+                    && !base.listed.is_empty();
+
+                // 事实变了的，问题里带不出新旧事实，模型答维持不能算核过。
+                if because(Reason::FactChanged) || found && !scope.iter().any(|one| has(one)) {
+                    plan.review.push(one.key);
+                    continue;
+                }
+                if scope.is_empty() && !relisted && judged.order.is_empty() {
+                    // 只有同一章里挪了段的算照旧。
+                    let moved = |reason: &Reason| {
+                        matches!(reason, Reason::ChapterChanged | Reason::TextChanged)
+                    };
+                    match judged.reasons.iter().all(moved) {
+                        true => plan.keep.push(one.key),
+                        false => plan.review.push(one.key),
                     }
                     continue;
                 }
-                wanted.extend(scope);
+                for change in scope {
+                    if !changes.contains(&change.said) {
+                        changes.push(change.said.clone());
+                    }
+                }
+                if relisted {
+                    for change in &base.listed {
+                        if !listed.contains(change) {
+                            listed.push(*change);
+                        }
+                    }
+                }
                 for moved in &judged.order {
                     if !order.iter().any(|one| one.chapter == moved.chapter) {
                         order.push(*moved);
                     }
                 }
+                let text = |id: &ParagraphId| base.old.get(id).map(|one| one.1);
                 let cited = one.paragraphs.iter().copied();
                 items.push(UpdateItem {
                     key: one.key,
                     text: texts.get(&one.key).cloned().unwrap_or_default(),
+                    chapters: if whole {
+                        Vec::new()
+                    } else {
+                        chapters.iter().copied().collect()
+                    },
                     cited: cited
-                        .filter(|id| old.get(id).map(|a| &a.1) != new.get(id).map(|a| &a.1))
+                        .filter(|id| text(id) != now.get(id).map(|one| one.1))
                         .collect(),
                 });
             }
@@ -652,7 +774,8 @@ pub fn plan_update(
         order.sort_by_key(|one| one.after);
         plan.ask = Some(UpdateQuestion {
             items,
-            changes: wanted.iter().map(|&at| changes[at].0.clone()).collect(),
+            changes,
+            listed,
             order,
         });
     }

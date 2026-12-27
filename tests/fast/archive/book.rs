@@ -3,8 +3,8 @@
 use std::fs;
 
 use ai7_archive::{
-    Attribute, EntryKind, Layer, NewEntry, Reading, chapter_inputs, chapter_question, entries,
-    names, read_chapter_answer,
+    Attribute, EntryKind, Layer, NewEntry, Reading, Reveal, Thread, chapter_inputs,
+    chapter_question, entries, names, read_chapter_answer,
 };
 
 use super::{Book, Draft, ids, reading};
@@ -153,4 +153,55 @@ fn normal_mode_has_no_way_to_read_it() {
             path.display()
         );
     }
+}
+
+#[test]
+fn the_version_last_read_through_is_kept_apart_from_the_one_updated_to() {
+    let book = Book::new();
+    let draft = Draft::new(&["甲。"]);
+    let live = ids(std::slice::from_ref(&draft));
+    let mut entry = book.entry(draft.id, &[]);
+    entry.version = "版三".to_owned();
+    entry.read_version = "版一".to_owned();
+    book.save(100, &live, entry);
+    let reader = book.store.read().unwrap();
+    let held = entries(&reader, &reading(), EntryKind::Chapter, &live).unwrap();
+    let found = &held.get()[0];
+    assert_eq!(
+        (found.version.as_str(), found.read_version.as_str()),
+        ("版三", "版一")
+    );
+    drop(reader);
+    book.done();
+}
+
+#[test]
+fn a_new_person_name_thread_or_reveal_is_a_change() {
+    let book = Book::new();
+    let draft = Draft::new(&["甲。"]);
+    let live = ids(std::slice::from_ref(&draft));
+    let save = |at, entry| book.save(at, &live, entry).changed;
+    save(100, book.entry(draft.id, &[&["沈知远"]]));
+    assert!(!save(101, book.entry(draft.id, &[&["沈知远"]])));
+    assert!(
+        save(102, book.entry(draft.id, &[&["沈知远", "墨生"]])),
+        "称呼"
+    );
+    let two = || book.entry(draft.id, &[&["沈知远", "墨生"], &["市长"]]);
+    assert!(save(103, two()), "人");
+    let mut threaded = two();
+    threaded.threads.push(Thread {
+        gist: "自拟线索".to_owned(),
+        opened: None,
+        closed: None,
+    });
+    assert!(save(104, threaded.clone()), "线索");
+    threaded.reveals.push(Reveal {
+        secret: "自拟谜底".to_owned(),
+        chapter: draft.id,
+        at: None,
+    });
+    assert!(save(105, threaded.clone()), "泄底");
+    assert!(!save(106, threaded));
+    book.done();
 }

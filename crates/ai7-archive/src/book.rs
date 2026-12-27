@@ -16,6 +16,7 @@ use ai7_protocol::{
 };
 use ai7_runtime::gate::text_digest;
 use ai7_store::{not_written, parse, queue::Write, unreadable};
+use ai7_text::fingerprint;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
@@ -399,6 +400,8 @@ fn digest_of(entry: &NewEntry, people: &BTreeMap<u32, String>) -> Digest {
 }
 
 /// 给这一章里的人定号。
+///
+/// 先和本章上一条配对，配不上的再去删掉的章里找：删过一章以后，重读别的章不会两头打平、号号都换。
 fn numbered(
     write: &Write<'_>,
     live: &[ChapterId],
@@ -407,33 +410,12 @@ fn numbered(
     let chapter = entry.chapter.ok_or_else(invalid)?;
     let current = current_entries(write, EntryKind::Chapter)?;
     let alive: BTreeSet<ChapterId> = live.iter().copied().collect();
-    let mut taken = BTreeSet::new();
-    let mut before: Vec<(String, Who)> = Vec::new();
-    for one in &current {
-        let held = one
-            .chapter
-            .filter(|&at| at != chapter && alive.contains(&at));
-        if held.is_some() {
-            taken.extend(one.people.iter().map(|person| person.person.clone()));
-        }
-    }
-    // 本章上一条排在前面，删掉的章跟在后面。
-    let mine = current.iter().filter(|one| one.chapter == Some(chapter));
-    let gone = current
-        .iter()
-        .filter(|one| one.chapter.is_some_and(|at| !alive.contains(&at)));
-    for one in mine.chain(gone) {
-        for person in &one.people {
-            let known = before.iter().any(|(id, _)| *id == person.person);
-            if !known && !taken.contains(&person.person) {
-                let facts = one.facts.iter();
-                let facts = facts.filter(|(who, _)| who.as_deref() == Some(&*person.person));
-                let who = Who::new(&person.names, facts.map(|(_, fact)| fact));
-                before.push((person.person.clone(), who));
-            }
-        }
-    }
-    let after: Vec<Who> = entry
+    let known = |one: &Entry, person: &StoredPerson| {
+        let facts = one.facts.iter();
+        let facts = facts.filter(|(who, _)| who.as_deref() == Some(&*person.person));
+        Who::new(&person.names, facts.map(|(_, fact)| fact))
+    };
+    let mut after: Vec<Who> = entry
         .people
         .iter()
         .map(|one| {
@@ -444,12 +426,52 @@ fn numbered(
             )
         })
         .collect();
-    let old: Vec<Who> = before.iter().map(|(_, who)| who.clone()).collect();
-    let paired = pair_up(&old, &after);
+    Who::crowd(&mut after);
+
+    let mut ids: Vec<String> = Vec::new();
+    let mut mine: Vec<Who> = Vec::new();
+    let mut taken = BTreeSet::new();
+    for one in &current {
+        if one.chapter == Some(chapter) {
+            for person in &one.people {
+                ids.push(person.person.clone());
+                mine.push(known(one, person));
+            }
+        } else if one.chapter.is_some_and(|at| alive.contains(&at)) {
+            taken.extend(one.people.iter().map(|person| person.person.clone()));
+        }
+    }
+    Who::crowd(&mut mine);
+    let paired = pair_up(&mine, &after, true);
+    let mut found: Vec<Option<String>> = paired
+        .into_iter()
+        .map(|at| at.map(|at| ids[at].clone()))
+        .collect();
+
+    // 本章上一条里的号不管配没配上，都不再从删掉的章里认。
+    taken.extend(ids);
+    let mut ids = Vec::new();
+    let mut gone = Vec::new();
+    for one in &current {
+        if one.chapter.is_some_and(|at| !alive.contains(&at)) {
+            for person in &one.people {
+                if taken.insert(person.person.clone()) {
+                    ids.push(person.person.clone());
+                    gone.push(known(one, person));
+                }
+            }
+        }
+    }
+    let left: Vec<usize> = (0..after.len()).filter(|&at| found[at].is_none()).collect();
+    let others: Vec<Who> = left.iter().map(|&at| after[at].clone()).collect();
+    for (&at, old) in left.iter().zip(pair_up(&gone, &others, false)) {
+        found[at] = old.map(|old| ids[old].clone());
+    }
+
     let mut people = BTreeMap::new();
-    for (one, old) in entry.people.iter().zip(paired) {
+    for (one, old) in entry.people.iter().zip(found) {
         let id = match old {
-            Some(at) => before[at].0.clone(),
+            Some(id) => id,
             None => new_id(write)?,
         };
         if people.insert(one.number, id).is_some() {
@@ -765,6 +787,27 @@ pub(crate) struct Row {
     pub(crate) evidence: Vec<(ParagraphId, Vec<u8>)>,
 }
 
+impl Row {
+    /// 模型说的“同一人”和身份揭示，依据的段落改了、删了就不再作数，要重问。“不是”照旧挡着。
+    pub(crate) fn outdated<'t>(&self, text: impl Fn(&ParagraphId) -> Option<&'t str>) -> bool {
+        if self.by != SaidBy::Model || !matches!(self.verdict, Said::Same | Said::SameFrom) {
+            return false;
+        }
+        let evidence = self.evidence.iter().any(|(paragraph, digest)| {
+            text(paragraph).is_none_or(|one| digest_bytes(text_digest(one)) != *digest)
+        });
+        evidence || self.unrevealed(text)
+    }
+
+    /// 说破的那一段删了或改了。
+    pub(crate) fn unrevealed<'t>(&self, text: impl Fn(&ParagraphId) -> Option<&'t str>) -> bool {
+        self.revealed.as_ref().is_some_and(|at| {
+            text(&at.paragraph)
+                .is_none_or(|one| format!("{:032x}", fingerprint(one)) != at.fingerprint)
+        })
+    }
+}
+
 fn link_time(write: &Write<'_>, now: i64) -> Result<i64, ServiceError> {
     let latest: Option<i64> = write
         .query_row("SELECT max(at) FROM person_links", [], |row| row.get(0))
@@ -822,12 +865,13 @@ pub fn revoke(write: &Write<'_>, now: i64, link: &str) -> Result<(), ServiceErro
     if done == 1 { Ok(()) } else { Err(invalid()) }
 }
 
-/// 全部决定，按记账先后；撤掉的标上。撤掉那一行本身不算一条。
+/// 全部决定，按说的先后：`at`，同一刻看 `seq`。`seq` 只是抄进这个库的先后，合并进来的行排在后面，不能单凭
+/// 它认先后。撤掉的标上，撤掉那一行本身不算一条。
 pub(crate) fn rows(connection: &Connection) -> Result<Vec<Row>, ServiceError> {
     let mut statement = connection
         .prepare(
             "SELECT seq, id, first, second, verdict, revealed, decided_by, basis, revokes
-             FROM person_links ORDER BY seq",
+             FROM person_links ORDER BY at, seq",
         )
         .map_err(unreadable)?;
     let found = statement

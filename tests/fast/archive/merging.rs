@@ -1,11 +1,11 @@
 //! 归并的账：删章、重读、两台电脑、时钟往回拨、身份揭示，和归并里归这里的几样。
 
 use ai7_archive::{
-    AgeBasis, Attribute, BookTime, Fact, Layer, Mention, MentionKey, Now, Why, apply_merge,
-    changed_inputs, merge_question, read_merge_answer, resolve, revoke,
+    AgeBasis, Attribute, BookTime, Fact, Layer, Mention, MentionKey, MergeGroup, NewEntry, Now,
+    Why, apply_merge, changed_inputs, merge_question, read_merge_answer, resolve, revoke,
 };
 use ai7_protocol::{
-    ids::ChapterId,
+    ids::{ChapterId, ParagraphId},
     work::{
         archive::Verdict,
         inputs::{Input, InputKind, Seen, Weight},
@@ -554,4 +554,522 @@ fn a_merge_changes_what_is_known_about_a_name_and_old_conclusions_notice() {
     book.link(110, &people[0], &people[1], Verdict::Same);
     assert_eq!(changed(), [(InputKind::Person, "沈知远".to_owned())]);
     book.done();
+}
+
+/// 每章各读一个人，交出各自的号。
+fn read_each(book: &Book, chapters: &[Draft], names: &[&[&str]]) -> Vec<String> {
+    let live = ids(chapters);
+    chapters
+        .iter()
+        .zip(names)
+        .map(|(chapter, &names)| {
+            book.save(100, &live, book.entry(chapter.id, &[names]))
+                .people[&1]
+                .clone()
+        })
+        .collect()
+}
+
+/// 一章里的几个人，各带一条身份。
+fn with_roles(book: &Book, chapter: ChapterId, people: &[(&str, &str)]) -> NewEntry {
+    let names: Vec<[&str; 1]> = people.iter().map(|one| [one.0]).collect();
+    let names: Vec<&[&str]> = names.iter().map(|one| &one[..]).collect();
+    let mut entry = book.entry(chapter, &names);
+    for (number, &(_, role)) in (1..).zip(people) {
+        entry
+            .facts
+            .push(said(number, chapter, Attribute::Role, role));
+    }
+    entry
+}
+
+fn drafts(count: usize) -> Vec<Draft> {
+    (0..count).map(|_| Draft::new(&["甲。"])).collect()
+}
+
+/// 哪两章的记录落在同一个人身上。
+fn together(book: &Book, chapters: &[Draft], one: usize, other: usize) -> bool {
+    groups(book.table(chapters).get(), chapters)
+        .iter()
+        .any(|person| person.contains(&one) && person.contains(&other))
+}
+
+#[test]
+fn a_title_or_a_pronoun_does_not_hand_an_id_to_someone_else() {
+    for title in ["先生", "他"] {
+        let book = Book::new();
+        let chapters = drafts(2);
+        let people = read_each(&book, &chapters, &[&["王建国", title], &["老王头"]]);
+        book.link(110, &people[0], &people[1], Verdict::Same);
+        let entry = book.entry(chapters[0].id, &[&["赵德柱", title]]);
+        let again = book.save(120, &ids(&chapters), entry);
+        assert_ne!(again.people[&1], people[0], "{title}");
+        assert!(!together(&book, &chapters, 0, 1), "{title}");
+        book.done();
+    }
+    // 删掉的章里只剩称谓相同，不跨章认。
+    let book = Book::new();
+    let mut chapters = drafts(2);
+    let people = read_each(&book, &chapters, &[&["沈知远"], &["老师"]]);
+    book.link(110, &people[0], &people[1], Verdict::Same);
+    chapters[1] = Draft::new(&["甲。"]);
+    let entry = book.entry(chapters[1].id, &[&["赵德柱", "老师"]]);
+    let new = book.save(120, &ids(&chapters), entry);
+    assert_ne!(new.people[&1], people[1]);
+    assert!(!together(&book, &chapters, 0, 1));
+    book.done();
+    // 同一章、两边都只有称谓，照旧认得。
+    let book = Book::new();
+    let chapters = drafts(1);
+    let people = read_each(&book, &chapters, &[&["老师"]]);
+    let entry = book.entry(chapters[0].id, &[&["老师"]]);
+    assert_eq!(book.save(120, &ids(&chapters), entry).people[&1], people[0]);
+    book.done();
+}
+
+#[test]
+fn a_namesake_whose_identity_says_otherwise_gets_a_new_id() {
+    let born = |book: &Book, chapter, year: &str| {
+        let mut entry = book.entry(chapter, &[&["张伟"]]);
+        let mut fact = said(1, chapter, Attribute::Birth, year);
+        fact.normalized = Some(year.to_owned());
+        entry.facts.push(fact);
+        entry
+    };
+    let book = Book::new();
+    let chapters = drafts(1);
+    let live = ids(&chapters);
+    let first = book.save(100, &live, born(&book, chapters[0].id, "1900"));
+    let second = book.save(110, &live, born(&book, chapters[0].id, "1950"));
+    assert_ne!(first.people[&1], second.people[&1], "同一章换了人");
+    book.done();
+
+    let book = Book::new();
+    let mut chapters = drafts(1);
+    let entry = with_roles(&book, chapters[0].id, &[("张伟", "木匠")]);
+    let first = book.save(100, &ids(&chapters), entry);
+    chapters[0] = Draft::new(&["甲。"]);
+    let entry = with_roles(&book, chapters[0].id, &[("张伟", "县令")]);
+    let second = book.save(110, &ids(&chapters), entry);
+    assert_ne!(
+        first.people[&1], second.people[&1],
+        "删掉的章里是另一个张伟"
+    );
+    book.done();
+}
+
+#[test]
+fn the_same_person_worded_differently_is_still_recognised() {
+    let book = Book::new();
+    let chapters = drafts(2);
+    let live = ids(&chapters);
+    let first = book.save(
+        100,
+        &live,
+        with_roles(&book, chapters[0].id, &[("老张", "木匠")]),
+    );
+    let second = book.save(100, &live, book.entry(chapters[1].id, &[&["张建国"]]));
+    book.link(110, &first.people[&1], &second.people[&1], Verdict::Same);
+    let entry = with_roles(&book, chapters[0].id, &[("老张", "老木匠")]);
+    let again = book.save(120, &live, entry);
+    assert_eq!(again.people[&1], first.people[&1]);
+    assert_eq!(groups(book.table(&chapters).get(), &chapters), [vec![0, 1]]);
+    // 另一台电脑读同一章，身份又是一种写法。
+    let theirs = other_computer(&book, chapters[0].id, "老张", 200);
+    book.run(format!(
+        "INSERT INTO facts (entry, number, person, subject, attribute, value, layer, age_basis)
+         VALUES ('另一台条目-老张-200', 1, '{theirs}', '老张', 'role', '做木工的', 'narration',
+                 'unknown')"
+    ));
+    assert_eq!(groups(book.table(&chapters).get(), &chapters), [vec![0, 1]]);
+    book.done();
+}
+
+#[test]
+fn separated_namesakes_stay_apart_when_the_chapter_of_one_is_deleted() {
+    let book = Book::new();
+    let mut chapters = drafts(3);
+    let live = ids(&chapters);
+    let first = book.save(
+        100,
+        &live,
+        with_roles(&book, chapters[0].id, &[("张伟", "木匠")]),
+    );
+    book.save(
+        100,
+        &live,
+        with_roles(&book, chapters[1].id, &[("张伟", "县令")]),
+    );
+    let third = book.save(100, &live, book.entry(chapters[2].id, &[&["老伟"]]));
+    book.link(110, &first.people[&1], &third.people[&1], Verdict::Same);
+    assert_eq!(
+        groups(book.table(&chapters).get(), &chapters),
+        [vec![0, 2], vec![1]]
+    );
+    chapters.remove(0);
+    assert_eq!(
+        groups(book.table(&chapters).get(), &chapters),
+        [vec![0], vec![1]],
+        "县令和认作老伟的木匠不许合到一起"
+    );
+    book.done();
+}
+
+#[test]
+fn two_namesakes_read_back_as_one_do_not_chain_what_was_said_of_each() {
+    // 一回编辑说过两人不是同一个；一回没说，但两人同条出现过、重读只剩认得出的一个。
+    for told_apart in [true, false] {
+        let book = Book::new();
+        let chapters = drafts(3);
+        let live = ids(&chapters);
+        let two = [("张伟", "木匠"), ("张伟", "县令")];
+        let both = book.save(100, &live, with_roles(&book, chapters[0].id, &two));
+        let ink = book.save(100, &live, book.entry(chapters[1].id, &[&["墨生"]]));
+        let black = book.save(100, &live, book.entry(chapters[2].id, &[&["黑衣客"]]));
+        if told_apart {
+            book.link(110, &both.people[&1], &both.people[&2], Verdict::Different);
+        }
+        book.link(110, &both.people[&1], &ink.people[&1], Verdict::Same);
+        book.link(110, &both.people[&2], &black.people[&1], Verdict::Same);
+        assert!(!together(&book, &chapters, 1, 2));
+        let entry = if told_apart {
+            book.entry(chapters[0].id, &[&["张伟"]])
+        } else {
+            with_roles(&book, chapters[0].id, &two[..1])
+        };
+        book.save(120, &live, entry);
+        assert!(!together(&book, &chapters, 1, 2), "{told_apart}");
+        book.done();
+    }
+}
+
+#[test]
+fn an_id_used_again_while_its_chapter_was_deleted_is_one_person() {
+    // 章删了、新章沿用了号、再撤销删章：同一个号在两章里。
+    let book = Book::new();
+    let chapters = drafts(1);
+    read_each(&book, &chapters, &[&["张伟"]]);
+    let new = drafts(1);
+    read_each(&book, &new, &[&["张伟"]]);
+    let both = [chapters[0].clone(), new[0].clone()];
+    book.settle(&both);
+    book.settle(&both);
+    assert_eq!(groups(book.table(&both).get(), &both), [vec![0, 1]]);
+    book.done();
+
+    for verdict in [Verdict::Same, Verdict::Different] {
+        let book = Book::new();
+        let old = drafts(2);
+        let people = read_each(&book, &old, &[&["墨生"], &["沈知远"]]);
+        let new = Draft::new(&["甲。"]);
+        let live = [old[1].id, new.id];
+        let entry = book.entry(new.id, &[&["墨生"]]);
+        let reused = book.save(120, &live, entry).people[&1].clone();
+        assert_eq!(reused, people[0]);
+        book.link(130, &reused, &people[1], verdict);
+        let all = [old[0].clone(), old[1].clone(), new];
+        book.settle(&all);
+        let wanted: &[Vec<usize>] = match verdict {
+            Verdict::Same => &[vec![0, 1, 2]],
+            _ => &[vec![0, 2], vec![1]],
+        };
+        assert_eq!(groups(book.table(&all).get(), &all), wanted, "{verdict:?}");
+        book.done();
+    }
+}
+
+#[test]
+fn taking_one_namesake_out_then_deleting_the_first_chapter_keeps_the_rest_together() {
+    let book = Book::new();
+    let mut chapters = drafts(6);
+    let people = read_each(&book, &chapters, &[&["张伟"][..]; 6]);
+    book.settle(&chapters);
+    book.link(110, &people[3], &people[1], Verdict::Different);
+    assert_eq!(
+        groups(book.table(&chapters).get(), &chapters),
+        [vec![0, 1, 2, 4, 5], vec![3]]
+    );
+    chapters.remove(0);
+    for _ in 0..2 {
+        assert_eq!(
+            groups(book.table(&chapters).get(), &chapters),
+            [vec![0, 1, 3, 4], vec![2]]
+        );
+        book.settle(&chapters);
+    }
+    book.done();
+}
+
+#[test]
+fn another_computers_reading_of_one_chapter_stays_with_the_rest() {
+    let book = Book::new();
+    let chapters = drafts(4);
+    let people = read_each(&book, &chapters, &[&["张伟"][..]; 4]);
+    book.settle(&chapters);
+    book.link(110, &people[3], &people[0], Verdict::Different);
+    other_computer(&book, chapters[1].id, "张伟", 200);
+    assert_eq!(
+        groups(book.table(&chapters).get(), &chapters),
+        [vec![0, 1, 2], vec![3]]
+    );
+    book.done();
+}
+
+#[test]
+fn after_a_chapter_is_deleted_reading_an_unchanged_one_changes_nothing() {
+    let book = Book::new();
+    let mut chapters = drafts(3);
+    let people = read_each(&book, &chapters, &[&["张伟"][..]; 3]);
+    chapters.remove(1);
+    for at in [120, 130, 140] {
+        let entry = book.entry(chapters[0].id, &[&["张伟"]]);
+        let again = book.save(at, &ids(&chapters), entry);
+        assert_eq!((again.changed, &again.people[&1]), (false, &people[0]));
+    }
+    book.done();
+}
+
+#[test]
+fn the_word_said_later_wins_whichever_row_was_copied_in_first() {
+    let rows = [("different", 200), ("same", 150)];
+    for order in [[rows[0], rows[1]], [rows[1], rows[0]]] {
+        let book = Book::new();
+        let chapters = drafts(2);
+        let people = read_each(&book, &chapters, &[&["沈知远"], &["墨生"]]);
+        for (verdict, at) in order {
+            book.run(format!(
+                "INSERT INTO person_links (id, first, second, verdict, decided_by, basis, at)
+                 VALUES ('{verdict}', '{}', '{}', '{verdict}', 'editor', '', {at})",
+                people[0], people[1]
+            ));
+        }
+        assert!(!together(&book, &chapters, 0, 1), "{order:?}");
+        book.done();
+    }
+}
+
+/// 第一章两个人，第二章说破。模型照这一段记了身份揭示。
+struct Unmasked {
+    book: Book,
+    chapters: Vec<Draft>,
+    people: [String; 2],
+}
+
+impl Unmasked {
+    fn new() -> Self {
+        let book = Book::new();
+        let chapters = vec![
+            Draft::new(&["黑衣客和沈知远各走各路。"]),
+            Draft::new(&["原来黑衣客就是沈知远。"]),
+        ];
+        let entry = book.entry(chapters[0].id, &[&["沈知远"], &["黑衣客"]]);
+        let saved = book.save(100, &ids(&chapters), entry);
+        let people = [saved.people[&1].clone(), saved.people[&2].clone()];
+        let this = Self {
+            book,
+            chapters,
+            people,
+        };
+        let reveal = this.chapters[1].paragraphs[0].0;
+        assert_eq!(this.answer(&this.chapters, "same_from", reveal), 1);
+        assert_eq!(this.book.table(&this.chapters).get().revealed.len(), 1);
+        this
+    }
+
+    /// 模型对这一对答一句，依据是 `evidence` 这一段。交出记了几条。
+    fn answer(&self, chapters: &[Draft], verdict: &str, evidence: ParagraphId) -> usize {
+        let held = self.book.table(&self.chapters);
+        let records = held.get().people.iter().flat_map(|one| &one.records);
+        let question = vec![MergeGroup {
+            people: records.map(|one| vec![one.clone()]).collect(),
+            ruled_out: Vec::new(),
+        }];
+        let answer = serde_json::json!({ "pairs": [{
+            "first": self.people[0], "second": self.people[1], "verdict": verdict,
+            "evidence": [evidence], "revealed": evidence
+        }]});
+        let answers = read_merge_answer(&answer.to_string());
+        let kept = chapters.to_vec();
+        self.book
+            .store
+            .run(move |write| apply_merge(write, 200, &borrowed(&kept), &question, &answers))
+            .unwrap()
+            .saved
+            .len()
+    }
+
+    fn reopened(&self, chapters: &[Draft]) -> bool {
+        asked_why(chapters, &self.book).contains(&Why::Reopened)
+    }
+}
+
+#[test]
+fn a_reveal_is_no_longer_listed_after_the_editor_says_otherwise_or_it_is_taken_back() {
+    let it = Unmasked::new();
+    let [a, b] = &it.people;
+    it.book.link(300, a, b, Verdict::Different);
+    assert!(it.book.table(&it.chapters).get().revealed.is_empty());
+    it.book.done();
+
+    let it = Unmasked::new();
+    let link: String = it.book.one("SELECT id FROM person_links");
+    it.book
+        .store
+        .run(move |write| revoke(write, 300, &link))
+        .unwrap();
+    assert!(it.book.table(&it.chapters).get().revealed.is_empty());
+    it.book.done();
+}
+
+#[test]
+fn a_reveal_whose_paragraph_is_gone_or_rewritten_is_asked_again() {
+    let it = Unmasked::new();
+    assert!(!it.reopened(&it.chapters));
+    let gone = it.chapters[..1].to_vec();
+    let mut rewritten = it.chapters.clone();
+    rewritten[1].paragraphs[0].1 = "黑衣客到底是谁，沈知远也说不上来。".to_owned();
+    for changed in [gone, rewritten] {
+        let found = it.book.table(&changed);
+        assert!(found.get().revealed.is_empty());
+        assert_eq!(found.get().people.len(), 2);
+        assert!(it.reopened(&changed));
+    }
+    // 重问过了、答拿不准的，不再一直问。
+    let mut rewritten = it.chapters.clone();
+    rewritten[1].paragraphs[0].1 = "黑衣客到底是谁，沈知远也说不上来。".to_owned();
+    assert_eq!(
+        it.answer(&rewritten, "unsure", rewritten[1].paragraphs[0].0),
+        1
+    );
+    assert!(!it.reopened(&rewritten));
+    it.book.done();
+}
+
+#[test]
+fn a_later_answer_from_the_model_counts_after_an_outdated_or_unsure_one() {
+    let it = Unmasked::new();
+    let both = it.chapters[0].paragraphs[0].0;
+    let mut chapters = it.chapters.clone();
+    // 揭示依据的段改了；重问以后答同一人。
+    chapters[1].paragraphs[0].1 = "原来黑衣客正是沈知远。".to_owned();
+    assert_eq!(it.answer(&chapters, "same", both), 1);
+    assert_eq!(it.book.table(&chapters).get().people.len(), 1);
+    // 依据段又改了一个字：散开、重问，同样的话再答一次要算数。
+    chapters[0].paragraphs[0].1 = "黑衣客和沈知远各走各的路。".to_owned();
+    assert_eq!(it.book.table(&chapters).get().people.len(), 2);
+    assert_eq!(it.answer(&chapters, "same", both), 1);
+    assert_eq!(it.book.table(&chapters).get().people.len(), 1);
+    it.book.done();
+
+    for (first, second, people) in [("unsure", "same", 1), ("different", "same", 2)] {
+        let book = Book::new();
+        let chapters = vec![
+            Draft::new(&["沈知远回家。"]),
+            Draft::new(&["墨生就是沈知远。"]),
+        ];
+        let ids = read_each(&book, &chapters, &[&["沈知远"], &["墨生"]]);
+        let it = Unmasked {
+            people: [ids[0].clone(), ids[1].clone()],
+            book,
+            chapters,
+        };
+        let proof = it.chapters[1].paragraphs[0].0;
+        assert_eq!(it.answer(&it.chapters, first, proof), 1);
+        assert_eq!(it.answer(&it.chapters, second, proof), 1);
+        assert_eq!(
+            it.book.table(&it.chapters).get().people.len(),
+            people,
+            "{first} {second}"
+        );
+        it.book.done();
+    }
+}
+
+#[test]
+fn taking_namesakes_apart_changes_what_is_known_about_the_name() {
+    for editor in [false, true] {
+        let book = Book::new();
+        let chapters = drafts(2);
+        let live = ids(&chapters);
+        let mut people = Vec::new();
+        for (chapter, place) in chapters.iter().zip(["北京", "上海"]) {
+            let mut entry = book.entry(chapter.id, &[&["张伟"]]);
+            entry
+                .facts
+                .push(said(1, chapter.id, Attribute::Whereabouts, place));
+            people.push(book.save(100, &live, entry).people[&1].clone());
+        }
+        assert_eq!(book.settle(&chapters), 1);
+        let digest = || ai7_archive::person_digest(book.table(&chapters).get(), "张伟");
+        let merged = digest();
+        if editor {
+            book.link(110, &people[0], &people[1], Verdict::Different);
+        } else {
+            let link: String = book.one("SELECT id FROM person_links");
+            book.store
+                .run(move |write| revoke(write, 110, &link))
+                .unwrap();
+        }
+        assert_eq!(book.table(&chapters).get().people.len(), 2);
+        assert_ne!(digest(), merged, "{editor}");
+        book.done();
+    }
+}
+
+#[test]
+fn the_namesake_left_over_is_not_taken_for_the_one_recognised() {
+    let book = Book::new();
+    let chapters = drafts(3);
+    let live = ids(&chapters);
+    let two = book.entry(chapters[0].id, &[&["张伟", "大张"], &["张伟"]]);
+    let both = book.save(100, &live, two);
+    let ink = book.save(100, &live, book.entry(chapters[1].id, &[&["墨生"]]));
+    let black = book.save(100, &live, book.entry(chapters[2].id, &[&["黑衣客"]]));
+    book.link(110, &both.people[&1], &ink.people[&1], Verdict::Same);
+    book.link(110, &both.people[&2], &black.people[&1], Verdict::Same);
+    book.link(110, &both.people[&1], &both.people[&2], Verdict::Different);
+    // 重读只剩叫“大张”的那一个：另一个张伟说过不是他，不能认成他。
+    let entry = book.entry(chapters[0].id, &[&["张伟", "大张"]]);
+    assert_eq!(book.save(120, &live, entry).people[&1], both.people[&1]);
+    assert!(together(&book, &chapters, 0, 1));
+    assert!(!together(&book, &chapters, 1, 2));
+    book.done();
+}
+
+#[test]
+fn the_editors_reveal_is_not_listed_once_its_paragraph_is_gone() {
+    let it = Unmasked::new();
+    it.book.run(
+        "INSERT INTO person_links (id, first, second, verdict, revealed, decided_by, basis, at)
+         SELECT '编辑', first, second, verdict, revealed, 'editor', '', at + 1 FROM person_links"
+            .to_owned(),
+    );
+    assert_eq!(it.book.table(&it.chapters).get().revealed.len(), 1);
+    let found = it.book.table(&it.chapters[..1]);
+    assert!(found.get().revealed.is_empty());
+    // 编辑的话不拿去重问。
+    assert!(!it.reopened(&it.chapters[..1]));
+    it.book.done();
+}
+
+#[test]
+fn an_outdated_reveal_does_not_let_the_namesakes_merge_by_themselves() {
+    let book = Book::new();
+    let chapters = vec![
+        Draft::new(&["张伟进了门。"]),
+        Draft::new(&["原来两个张伟是一个。"]),
+    ];
+    let people = read_each(&book, &chapters, &[&["张伟"], &["张伟"]]);
+    let it = Unmasked {
+        people: [people[0].clone(), people[1].clone()],
+        book,
+        chapters,
+    };
+    let reveal = it.chapters[1].paragraphs[0].0;
+    assert_eq!(it.answer(&it.chapters, "same_from", reveal), 1);
+    let mut rewritten = it.chapters.clone();
+    rewritten[1].paragraphs[0].1 = "两个张伟到底是不是一个，没人说得准。".to_owned();
+    assert_eq!(it.book.table(&rewritten).get().people.len(), 2);
+    assert!(it.reopened(&rewritten));
+    it.book.done();
 }

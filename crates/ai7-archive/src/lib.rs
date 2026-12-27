@@ -28,10 +28,10 @@ mod types;
 pub use crate::{
     access::{Held, Reading},
     ask::{
-        Applied, ChapterQuestion, MergeAnswer, MergeGroup, Numbered, ParagraphChange, Parsed, Plan,
-        Stance, UpdateAnswer, UpdateItem, UpdateQuestion, apply_merge, chapter_inputs,
-        chapter_question, merge_question, plan_update, read_chapter_answer, read_merge_answer,
-        read_update_answer, settle_update,
+        Applied, ChapterQuestion, ListChange, MergeAnswer, MergeGroup, Numbered, ParagraphChange,
+        Parsed, Plan, Stance, UpdateAnswer, UpdateItem, UpdateQuestion, apply_merge,
+        chapter_inputs, chapter_question, merge_question, plan_update, read_chapter_answer,
+        read_merge_answer, read_update_answer, settle_update,
     },
     assess::{assess, assess_chapters},
     book::{

@@ -120,6 +120,18 @@ pub fn resolve_with(
     decisions: &[MergeDecision],
     hints: &Hints,
 ) -> Resolution {
+    resolve_reopening(mentions, facts, together, decisions, hints, &[])
+}
+
+/// 和 [`resolve_with`] 一样，`reopened` 是依据过时、要重问的几对，没说过“不是”的列成候选。
+pub(crate) fn resolve_reopening(
+    mentions: &[Mention],
+    facts: &[Fact],
+    together: &[Vec<MentionKey>],
+    decisions: &[MergeDecision],
+    hints: &Hints,
+    reopened: &[(MentionKey, MentionKey)],
+) -> Resolution {
     let places: HashMap<MentionKey, usize> =
         (0..).zip(mentions).map(|(at, one)| (one.key, at)).collect();
     let pair_of = |a: &MentionKey, b: &MentionKey| Some(ordered(*places.get(a)?, *places.get(b)?));
@@ -137,8 +149,9 @@ pub fn resolve_with(
     let mut apart = Pairs::new();
     // 编辑和模型没撤的话，各带它是第几条。撤掉的当没有过。
     let mut editor: BTreeMap<Pair, (usize, bool)> = BTreeMap::new();
-    let mut model_no: BTreeMap<Pair, usize> = BTreeMap::new();
-    let (mut model_same, mut ruled_out) = (Vec::new(), Pairs::new());
+    // 模型对一对的话以最后一条为准（先前拿不准，不挡后来的“同一人”）；说过“不是”的一直算。
+    let mut model: BTreeMap<Pair, (usize, Verdict)> = BTreeMap::new();
+    let mut ruled_out = Pairs::new();
     for (at, decision) in decisions.iter().enumerate() {
         let Some(pair) = pair_of(&decision.first, &decision.second) else {
             continue;
@@ -163,18 +176,27 @@ pub fn resolve_with(
                     *said = (at, same);
                 }
             }
-            DecidedBy::Model if same => model_same.push(pair),
             DecidedBy::Model => {
-                model_no.entry(pair).or_insert(at);
-                if matches!(
-                    decision.verdict,
-                    Verdict::Different | Verdict::SameFrom { .. }
-                ) {
-                    ruled_out.insert(pair);
+                let said = model.entry(pair).or_insert((at, decision.verdict));
+                if said.1 != Verdict::Different && said.1 != decision.verdict {
+                    *said = (at, decision.verdict);
                 }
             }
         }
     }
+    let mut model_no: BTreeMap<Pair, usize> = BTreeMap::new();
+    let mut model_same = Vec::new();
+    for (pair, (at, verdict)) in model {
+        if verdict == Verdict::Same {
+            model_same.push((at, pair));
+            continue;
+        }
+        model_no.insert(pair, at);
+        if verdict != Verdict::Unsure {
+            ruled_out.insert(pair);
+        }
+    }
+    model_same.sort_unstable();
     for group in together {
         let seen: Vec<usize> = group
             .iter()
@@ -257,15 +279,16 @@ pub fn resolve_with(
         }
     }
     join_namesakes(&mut clusters, &full, &identities, cannot);
-    for (one, other) in model_same {
+    for (_, (one, other)) in model_same {
         clusters.join(one, other, cannot);
     }
 
     ruled_out.extend(editor_no);
+    let reopened: Vec<Pair> = reopened.iter().filter_map(|(a, b)| pair_of(a, b)).collect();
     Resolution {
         people: people(mentions, facts, &places, &clusters, &kinds, hints),
         candidates: candidates(
-            mentions, facts, &places, &clusters, &ruled_out, &kinds, hints,
+            mentions, facts, &places, &clusters, &ruled_out, &kinds, hints, &reopened,
         ),
         decisions: program,
     }
@@ -445,6 +468,7 @@ pub(crate) fn name_of(members: &[&Mention], hints: &Hints) -> String {
 }
 
 /// 没合上、但可能是同一个人的，连得起来的算一组。
+#[allow(clippy::too_many_arguments)]
 fn candidates(
     mentions: &[Mention],
     facts: &[Fact],
@@ -453,6 +477,7 @@ fn candidates(
     ruled_out: &Pairs,
     kinds: &Kinds,
     hints: &Hints,
+    reopened: &[Pair],
 ) -> Vec<Candidate> {
     let mut named: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, mention) in mentions.iter().enumerate() {
@@ -591,6 +616,9 @@ fn candidates(
         }
     }
     shared_rare(facts, places, &names, person, &mut link);
+    for &(one, other) in reopened {
+        link(person(one), person(other), Why::Reopened, true);
+    }
 
     // 簇的号换成在 `people` 里排第几。
     let mut order = vec![0; mentions.len()];
