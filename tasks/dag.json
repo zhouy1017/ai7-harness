@@ -1829,7 +1829,8 @@
       "depends_on": [
         "T-229",
         "T-230",
-        "T-400"
+        "T-400",
+        "T-408"
       ],
       "allowed_write_paths": [
         "crates/ai7-protocol/src/ops/manuscript.rs",
@@ -2264,7 +2265,8 @@
       "depends_on": [
         "T-224",
         "T-225",
-        "T-405"
+        "T-405",
+        "T-400"
       ],
       "allowed_write_paths": [
         "crates/ai7-store/migrations/**",
@@ -2272,8 +2274,16 @@
         "crates/ai7-store/src/backup/staging.rs",
         "crates/ai7-store/src/restore/tables.rs",
         "crates/ai7-store/src/restore/merge.rs",
+        "crates/ai7-store/src/restore/apply.rs",
         "tests/fast/backup/mod.rs",
-        "tests/fast/store/**"
+        "tests/fast/store/**",
+        "crates/ai7-protocol/src/**",
+        "crates/ai7-protocol/tests/contract/**",
+        "web/src/generated/**",
+        "crates/ai7-service/src/r3/**",
+        "crates/ai7-service/src/writes.rs",
+        "crates/ai7-service/tests/r3.rs",
+        "web/src/features/why/words.ts"
       ],
       "read_only_refs": [
         "docs/0.9/operators-and-recipes.md#§SQLite 增量表",
@@ -2282,7 +2292,7 @@
         "docs/0.9/research/02-map-extraction.md#§数据结构",
         "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup:: && cargo test --locked -p ai7-tests --test fast restore::",
+      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-service --test r3",
       "card_path": "tasks/cards/T-408.md",
       "status": "in_progress"
     },
