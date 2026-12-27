@@ -2,7 +2,6 @@
 
 import { useState } from "preact/hooks";
 import type { BookSummary } from "../../generated/BookSummary";
-import type { Brief } from "../../generated/Brief";
 import type { BriefWords } from "../../generated/BriefWords";
 import type { DataVersion } from "../../generated/DataVersion";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
@@ -10,7 +9,7 @@ import type { ReadBrief } from "../../generated/ReadBrief";
 import { useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { StandardPanel } from "./standard";
-import { useWrite } from "./write";
+import { useSame, useWrite } from "./write";
 import { BRIEF_FIELDS } from "./words";
 
 export function BriefPart({ book }: { book: BookSummary }) {
@@ -40,7 +39,7 @@ export function BriefPart({ book }: { book: BookSummary }) {
   );
 }
 
-const wordsOf = (brief: Brief): Record<keyof BriefWords, string> =>
+const wordsOf = (brief: BriefWords): Record<keyof BriefWords, string> =>
   Object.fromEntries(
     BRIEF_FIELDS.map(([key]) => [key, brief[key] ?? ""]),
   ) as Record<keyof BriefWords, string>;
@@ -60,13 +59,14 @@ function Words({
   version,
 }: {
   manuscript: ManuscriptId;
-  brief: Brief;
+  brief: BriefWords;
   saved: number | null;
   version: DataVersion;
 }) {
   const { write, busy } = useWrite();
   const [draft, setDraft] = useState<Draft>();
   const [done, setDone] = useState(false);
+  const same = useSame(draft?.words);
   const now = wordsOf(brief);
   const shown = draft?.words ?? now;
   const moved =
@@ -86,11 +86,18 @@ function Words({
     ) as BriefWords;
     // 简报和规则同一个版本号：简报本身没变的，按最新的交。
     const base = moved ? (draft.base ?? version) : version;
+    const unchanged = same();
     void write(
       { name: "brief.save", params: { manuscript, base, words } },
       () => {
-        setDraft(undefined);
-        setDone(true);
+        if (unchanged()) {
+          setDraft(undefined);
+          setDone(true);
+          return;
+        }
+        // 交出去以后又写过的留着，拿刚存的当底接着比。
+        const from = wordsOf(words);
+        setDraft((last) => last && { ...last, from, base: undefined });
       },
       () => setDraft((last) => last && { ...last, base: undefined }),
     );

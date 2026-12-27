@@ -11,11 +11,17 @@ export const region = (page: Page, name: string) =>
 export const row = (page: Page, name: string) =>
   page.getByRole("listitem", { name, exact: true });
 
+const said = new WeakMap<Page, string[]>();
+
 /** 打开设置页。`which` 是照契约里的哪一份设置。 */
 export async function openSettings(
   page: Page,
   which: "three_tiers" | "one_model" | "nothing_set_up" = "three_tiers",
 ) {
+  const lines: string[] = [];
+  said.set(page, lines);
+  page.on("console", (message) => lines.push(message.text()));
+  page.on("pageerror", (error) => lines.push(String(error.stack ?? error)));
   await page.addInitScript((which) => {
     window.beforeOpen = (fake) => {
       const settings = fake.reply("settings.read", which);
@@ -29,7 +35,11 @@ export async function openSettings(
       fake.on("credential.write", () => undefined);
       fake.on("credential.replace", () => undefined);
       fake.on("credential.delete", () => undefined);
-      fake.on("settings.change", ({ changes }) => {
+      fake.on("settings.change", ({ base, changes }) => {
+        // 照协议核对看到的是哪一版。
+        if (base !== fake.version("settings", null)) {
+          throw fake.refusal("EDIT_STALE", "settings_changed");
+        }
         for (const change of changes) {
           if (change.kind === "save_account") {
             const rest = settings.accounts.filter(
@@ -69,7 +79,10 @@ export const sent = (page: Page, name: string) =>
     name,
   );
 
-/** 页面上、本机存储里哪里都找不到这把密钥。 */
+/**
+ * 页面上、本机存储里、控制台里、历史记录和挂在 window 上的东西里都找不到这把密钥；
+ * 交给服务的请求里，只有管密钥的那几个带着它。
+ */
 export async function nowhere(page: Page, key = KEY) {
   const held = await page.evaluate(() =>
     JSON.stringify([
@@ -79,7 +92,31 @@ export async function nowhere(page: Page, key = KEY) {
       ),
       { ...localStorage },
       { ...sessionStorage },
+      history.state,
+      window.name,
+      // 假服务记着收到过的请求，另外看。
+      ...Object.keys(window)
+        .filter((name) => name !== "fake" && name !== "window")
+        .map((name) => {
+          const seen = new WeakSet<object>();
+          try {
+            return JSON.stringify((window as any)[name], (_, value) => {
+              if (typeof value !== "object" || !value) return value;
+              if (value === window.fake || value instanceof Node) return null;
+              if (seen.has(value)) return null;
+              seen.add(value);
+              return value;
+            });
+          } catch {
+            return null;
+          }
+        }),
+      window.fake.calls
+        .filter((call) => !call.op.name.startsWith("credential."))
+        .map((call) => call.op),
     ]),
   );
-  expect(held).not.toContain(key);
+  // 不用 toContain：没过时它会把整页打出来。
+  expect(held.includes(key)).toBe(false);
+  expect(said.get(page)!.join("\n")).not.toContain(key);
 }

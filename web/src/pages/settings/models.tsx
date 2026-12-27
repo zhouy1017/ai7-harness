@@ -24,6 +24,7 @@ import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
+import { useSame } from "../knowledge/write";
 import { settingsChange, useWrite } from "./change";
 import { Sends } from "./sends";
 import { BILLING, CHECK_ITEMS, PROBLEMS, providerName, TIERS } from "./words";
@@ -177,15 +178,18 @@ function Chooser({
   );
   const known = provider?.models.find((one) => one.id === model);
   const typed = !!provider && (provider.own_address || !provider.models.length);
+  const same = useSame([account, model, effort, all]);
 
   function save(next: Route | null) {
     const tiers = next && all ? settings.tiers.map((one) => one.tier) : [tier];
+    const unchanged = same();
     void write(
       settingsChange(
         version,
         tiers.map((one) => ({ kind: "bind_tier", tier: one, route: next })),
       ),
-      close,
+      // 存的途中又改了选的，不收走。
+      () => unchanged() && close(),
     );
   }
 
@@ -517,6 +521,9 @@ function AddAccount({
   const [missing, setMissing] = useState("");
   // 账号存上以后交密钥：正在交，或者没办成。
   const [keyed, setKeyed] = useState<"sending" | ServiceError>();
+  /** 账号存上了，名字或地址后来又改过。 */
+  const [later, setLater] = useState(false);
+  const same = useSame([name, address]);
   const direct = provider.track === "direct";
 
   function submit(event: Event) {
@@ -538,9 +545,13 @@ function AddAccount({
       provider: provider.id,
       address: provider.own_address ? address.trim() : null,
     };
+    setLater(false);
+    const unchanged = same();
     void write(
       settingsChange(version, [{ kind: "save_account", account }]),
       async () => {
+        // 存的途中又改过的，表单留着，密钥等下一次一起交。
+        if (!unchanged()) return setLater(true);
         const key = secret.take();
         if (!key) return close();
         setKeyed("sending");
@@ -598,6 +609,12 @@ function AddAccount({
       )}
       {direct && secret.field(`${providerName(provider)}的密钥`)}
       {missing && <p class="ai7-attention">{missing}</p>}
+      {later && (
+        <p class="ai7-attention">
+          账号按刚才那一份存好了，后来改的还没有存。再点一次“保存账号”
+          {direct && "，密钥这时一起交"}。
+        </p>
+      )}
       <button type="submit" class="primary" disabled={busy}>
         保存账号
       </button>
@@ -770,6 +787,9 @@ function KeyForm({
   const ready = useStore(app.link).state === "ready";
   const [state, setState] = useState<"idle" | "sending" | ServiceError>("idle");
   const [swap, setSwap] = useState(replace);
+  /** 上一把存上了，框里又有了没交的。 */
+  const [kept, setKept] = useState(false);
+  const same = useSame(account);
 
   async function submit(event: Event): Promise<void> {
     event.preventDefault();
@@ -777,13 +797,20 @@ function KeyForm({
     const key = secret.take();
     if (!key) return secret.focus();
     setState("sending");
+    setKept(false);
+    const here = same();
     try {
       await app.client.act({
         name: swap ? "credential.replace" : "credential.write",
         params: { account, secret: key },
       });
       app.cache.check(statusOp(account));
-      close();
+      if (secret.filled()) {
+        // 存的途中又贴了一把：框不收走。
+        setState("idle");
+        setSwap(true);
+        setKept(true);
+      } else if (here()) close();
     } catch (caught) {
       const { error } = toFailure(caught);
       setState(error);
@@ -795,6 +822,7 @@ function KeyForm({
   return (
     <form class="ai7-panel" autocomplete="off" onSubmit={submit}>
       {secret.field(swap ? "新的密钥" : "密钥")}
+      {kept && <p>刚才那一把存好了。框里后来填的还没有存。</p>}
       {typeof state === "object" && (
         <>
           <KeyProblem account={account} error={state} />
@@ -830,11 +858,13 @@ function EditAccount({
   const [name, setName] = useState(account.name);
   const [address, setAddress] = useState(account.address ?? "");
   const [sure, setSure] = useState(true);
+  const same = useSame([name, address]);
   return (
     <form
       class="ai7-panel"
       onSubmit={(event) => {
         event.preventDefault();
+        const unchanged = same();
         void write(
           settingsChange(version, [
             {
@@ -846,7 +876,7 @@ function EditAccount({
               },
             },
           ]),
-          close,
+          () => unchanged() && close(),
         );
       }}
     >
@@ -975,7 +1005,8 @@ function Switches({ settings, version }: Loaded) {
             settingsChange(version, [
               { kind: "proxy", address: shown.trim() || null },
             ]),
-            () => setProxy(undefined),
+            // 存的途中接着写的留着。
+            () => setProxy((now) => (now === proxy ? undefined : now)),
           );
         }}
       >

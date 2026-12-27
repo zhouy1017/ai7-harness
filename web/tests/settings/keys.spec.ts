@@ -152,3 +152,100 @@ test("接一家时密钥没存上：账号在，原因写在原位，不再自�
   await nowhere(page);
   expect(await sent(page, "credential.write")).toHaveLength(1);
 });
+
+test("换密钥交给这一行的账号；换完重查状态", async ({ page }) => {
+  await openSettings(page);
+  const asked = () => sent(page, "credential.status");
+  const before = (await asked()).length;
+  await row(page, "社里的中转").getByRole("button", { name: "换密钥" }).click();
+  await page.getByLabel("新的密钥").fill(KEY);
+  await button(page, "保存密钥").click();
+  await expect(page.getByLabel("新的密钥")).toHaveCount(0);
+  const [one] = await sent(page, "credential.replace");
+  expect(one.account).toBe("00000000-0000-4000-8000-000000000051");
+  await expect.poll(async () => (await asked()).length).toBeGreaterThan(before);
+  expect((await asked()).at(-1)!.account).toBe(one.account);
+  await nowhere(page);
+});
+
+test("换密钥的途中又贴了一把：框不收走，再点才交", async ({ page }) => {
+  await openSettings(page);
+  await page.evaluate(() => window.fake.hold("credential.replace"));
+  await row(page, "社里的").getByRole("button", { name: "换密钥" }).click();
+  const box = page.getByLabel("新的密钥");
+  await box.fill(KEY);
+  await button(page, "保存密钥").click();
+  await box.fill(`${KEY}-2`);
+  await page.evaluate(() => window.fake.release("credential.replace"));
+  await expect(button(page, "保存密钥")).toBeEnabled();
+  await expect(box).toHaveValue(`${KEY}-2`);
+  await button(page, "保存密钥").click();
+  await expect(box).toHaveCount(0);
+  expect(await sent(page, "credential.replace")).toHaveLength(2);
+  await nowhere(page);
+});
+
+test("接一家：账号存的途中又改了名字，表单留着，再存一次才交密钥", async ({
+  page,
+}) => {
+  await openSettings(page);
+  await page.evaluate(() => window.fake.hold("settings.change"));
+  await row(page, NEW).getByRole("button", { name: "添加" }).click();
+  await page.getByLabel(`${NEW}的密钥`).fill(KEY);
+  await button(page, "保存账号").click();
+  await page.getByLabel("账号名字").fill("社里的套餐");
+  await page.evaluate(() => window.fake.release("settings.change"));
+  await expect(button(page, "保存账号")).toBeEnabled();
+  await expect(page.getByLabel("账号名字")).toHaveValue("社里的套餐");
+  await expect(region(page, "用密钥接入")).toContainText("后来改的还没有存");
+  expect(await sent(page, "credential.write")).toEqual([]);
+  await button(page, "保存账号").click();
+  await expect(page.getByLabel("账号名字")).toHaveCount(0);
+  await expect(row(page, "社里的套餐")).toContainText("已配置");
+  const [first, second] = await sent(page, "settings.change");
+  expect(second.changes[0].account.id).toBe(first.changes[0].account.id);
+  expect(await sent(page, "credential.write")).toEqual([
+    { account: first.changes[0].account.id, secret: KEY },
+  ]);
+  await nowhere(page);
+});
+
+test("自己填的地址改了，要重新确认才能保存", async ({ page }) => {
+  await openSettings(page);
+  await row(page, "社里的中转")
+    .getByRole("button", { name: "改名字和地址" })
+    .click();
+  await expect(button(page, "保存账号")).toBeEnabled();
+  await page.getByLabel("接口地址").fill("https://other.example.com/v1");
+  await expect(page.getByLabel(/我核对过地址/)).not.toBeChecked();
+  await expect(button(page, "保存账号")).toBeDisabled();
+  await page.getByLabel("接口地址").press("Enter");
+  expect(await sent(page, "settings.change")).toEqual([]);
+  await page.getByLabel(/我核对过地址/).check();
+  await button(page, "保存账号").click();
+  await expect(page.getByLabel("接口地址")).toHaveCount(0);
+  const [change] = await sent(page, "settings.change");
+  expect(change.changes[0].account).toMatchObject({
+    id: "00000000-0000-4000-8000-000000000051",
+    address: "https://other.example.com/v1",
+  });
+});
+
+test("账号改名：存的途中接着打的字留着，表单不关", async ({ page }) => {
+  await openSettings(page);
+  await row(page, "社里的")
+    .getByRole("button", { name: "改名字" })
+    .first()
+    .click();
+  const name = page.getByLabel("账号名字");
+  await name.fill("编辑部的");
+  await page.evaluate(() => window.fake.hold("settings.change"));
+  await name.press("Enter");
+  await name.fill("编辑部的套餐");
+  await page.evaluate(() => window.fake.release("settings.change"));
+  await expect(button(page, "保存账号")).toBeEnabled();
+  await expect(name).toHaveValue("编辑部的套餐");
+  await button(page, "保存账号").click();
+  await expect(name).toHaveCount(0);
+  await expect(row(page, "编辑部的套餐")).toBeVisible();
+});

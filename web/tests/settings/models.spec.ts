@@ -197,3 +197,54 @@ test("没有填密钥的账号挑不了", async ({ page }) => {
   await page.getByRole("button", { name: /^中档/ }).click();
   await expect(page.getByRole("radio", { name: /社里的中转/ })).toBeDisabled();
 });
+
+test("代理：存的途中、断开以后接着写的都留着", async ({ page }) => {
+  await openSettings(page);
+  const box = page.getByLabel(/本机代理/);
+  await box.fill("http://127.0.0.1:78");
+  await page.evaluate(() => window.fake.hold("settings.change"));
+  await box.press("Enter");
+  await box.fill("http://127.0.0.1:7890");
+  await page.evaluate(() => window.fake.release("settings.change"));
+  await expect(button(page, "保存代理")).toBeEnabled();
+  await expect(box).toHaveValue("http://127.0.0.1:7890");
+  await page.evaluate(() => window.fake.hold("settings.change"));
+  await button(page, "保存代理").click();
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("settings.change");
+  });
+  await expect(button(page, "查一下结果")).toBeVisible();
+  await box.fill("http://127.0.0.1:1080");
+  const receipts = () => page.evaluate(() => window.fake.receipts.size);
+  await button(page, "查一下结果").click();
+  await expect.poll(receipts).toBe(2);
+  await page.waitForTimeout(200);
+  await expect(box).toHaveValue("http://127.0.0.1:1080");
+});
+
+test("换模型的途中又改了选的：不收走", async ({ page }) => {
+  await openSettings(page);
+  await page.getByRole("button", { name: /^中档/ }).click();
+  const model = page.getByRole("combobox", { name: /^模型/ });
+  await page.evaluate(() => window.fake.hold("settings.change"));
+  await button(page, "就用这个").click();
+  await model.selectOption("sample-large");
+  await page.evaluate(() => window.fake.release("settings.change"));
+  await expect(button(page, "就用这个")).toBeEnabled();
+  await expect(model).toHaveValue("sample-large");
+});
+
+test("这一档不配了：只拿掉这一档", async ({ page }) => {
+  await openSettings(page);
+  await page.getByRole("button", { name: /^高档/ }).click();
+  await button(page, "这一档不配了").click();
+  await expect(page.getByRole("button", { name: /^高档/ })).toContainText(
+    "还没有配",
+  );
+  const [change] = await sent(page, "settings.change");
+  expect(change).toMatchObject({
+    base: 1,
+    changes: [{ kind: "bind_tier", tier: "high", route: null }],
+  });
+});

@@ -11,7 +11,7 @@ import type { RuleKind } from "../../generated/RuleKind";
 import { useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
-import { useWrite } from "./write";
+import { useSame, useWrite } from "./write";
 import { CONDITIONS, KINDS } from "./words";
 
 export function Rules({ manuscript }: { manuscript: ManuscriptId }) {
@@ -178,6 +178,10 @@ function Row({
   );
 }
 
+/** 一条规则存着的样子，和字段的先后无关。 */
+const stamp = (rule: BookRule | undefined) =>
+  rule && JSON.stringify(Object.entries(rule).sort());
+
 function Edit({
   manuscript,
   rule,
@@ -191,7 +195,7 @@ function Edit({
 }) {
   const { write, busy } = useWrite();
   // 打开时的样子和版本。
-  const [from] = useState(() => JSON.stringify(rule));
+  const [from, setFrom] = useState(() => stamp(rule));
   const [base, setBase] = useState<DataVersion | undefined>(version);
   const [id] = useState(() => rule?.id ?? randomId<RuleId>());
   const [draft, setDraft] = useState(() => ({
@@ -206,8 +210,9 @@ function Edit({
   }));
   const put = (change: Partial<typeof draft>) =>
     setDraft({ ...draft, ...change });
+  const same = useSame(draft);
   const kind = KINDS[draft.kind];
-  const moved = !!rule && JSON.stringify(rule) !== from;
+  const moved = !!rule && stamp(rule) !== from;
 
   function save(event: Event): void {
     event.preventDefault();
@@ -228,6 +233,7 @@ function Edit({
       applies_when: draft.applies_when || null,
       enabled: draft.enabled,
     };
+    const unchanged = same();
     void write(
       {
         name: "rules.save",
@@ -238,7 +244,12 @@ function Edit({
           rules: [next],
         },
       },
-      close,
+      () => {
+        if (unchanged()) return close();
+        // 交出去以后又写过的，表单不关：刚存的是自己这一份，下回改同一条。
+        setFrom(stamp(next));
+        setBase(undefined);
+      },
       () => setBase(undefined),
     );
   }

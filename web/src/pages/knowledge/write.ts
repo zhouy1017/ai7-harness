@@ -1,6 +1,6 @@
 // 简报和规则的写入：没收到回话就查回执，不说成功，也不自己再点。
 
-import { useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { WriteOp } from "../../generated/WriteOp";
 import { useApp } from "../../shell/context";
 import { useStore } from "../../shell/store";
@@ -37,4 +37,18 @@ export function useWrite() {
   }
 
   return { write, busy: busy || !ready };
+}
+
+/**
+ * 交出去的那一刻记下眼前填的，办成时问它：还是不是那一份。存的途中、断开以后接着写过的，
+ * 和这一张已经收起来的（收掉会关到后开的那一张上），都答不是：不清掉，也不关。
+ */
+export function useSame(typed: unknown): () => () => boolean {
+  const now = useRef({ typed: "", gone: false });
+  now.current.typed = JSON.stringify(typed) ?? "";
+  useLayoutEffect(() => () => void (now.current.gone = true), []);
+  return () => {
+    const sent = now.current.typed;
+    return () => !now.current.gone && now.current.typed === sent;
+  };
 }

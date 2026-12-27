@@ -15,12 +15,16 @@ export function useBooks() {
   const [pages, setPages] = useState<Record<string, Got>>({});
   const books: BookSummary[] = [];
   // 顺着游标接：书目变了以后，接不上的旧页自然不算数。
+  let last: Got | undefined;
   for (let at = pages[""]; at; at = at.next ? pages[at.next] : undefined) {
     books.push(...at.items);
+    last = at;
   }
   return {
     books,
     read: !!pages[""],
+    /** 接到了最后一页。没接到时，书目里没有的书不见得是没有了。 */
+    all: last?.next === null,
     reading: (
       <BookPage
         after={null}

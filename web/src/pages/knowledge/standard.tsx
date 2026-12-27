@@ -211,7 +211,10 @@ function One({
           event.preventDefault();
           const next = word.trim();
           if (!next || allowed.includes(next)) return;
-          void change({ allowed: [...allowed, next] }, () => setWord(""));
+          // 存的途中接着打的字留着。
+          void change({ allowed: [...allowed, next] }, () =>
+            setWord((now) => (now === word ? "" : now)),
+          );
         }}
       >
         <label>
