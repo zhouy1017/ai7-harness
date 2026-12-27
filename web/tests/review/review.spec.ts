@@ -1383,3 +1383,179 @@ test("确认框写明缺的能力和没配的模型", async ({ page }) => {
     box.getByRole("button", { name: "去设置里配模型" }),
   ).toBeVisible();
 });
+
+const EARLIER: TaskSummary = { ...DONE_TASK, task: "t0" as never };
+
+/** `tasks.page` 里这几组先读不成；`heal` 以后照常答。 */
+const brokenGroups = (
+  page: Page,
+  groups: TaskSummary["group"][],
+  tasks: TaskSummary[],
+) =>
+  page.evaluate(
+    ({ groups, tasks }) => {
+      const w = window as unknown as { broken: boolean };
+      w.broken = true;
+      window.fake.on("tasks.page", ({ group }) => {
+        if (w.broken && groups.includes(group)) {
+          throw window.failure({
+            code: "TIMED_OUT",
+            reason: { kind: "nothing_written", limit_ms: 30000 },
+          });
+        }
+        return {
+          items: tasks.filter((one) => one.group === group),
+          unreadable: [],
+          next: null,
+        };
+      });
+    },
+    { groups, tasks },
+  );
+
+const reviewsFailed = (page: Page) =>
+  page.locator(".ai7-failed").filter({ hasText: "审阅任务没有读全" });
+
+/** 框里选“续审”时，不能断定没有停下的。 */
+async function resumeUnsure(page: Page) {
+  await button(page, "开始审阅").click();
+  await dialog(page).getByRole("radio", { name: /续审/ }).check();
+  await expect(dialog(page)).toContainText("审阅任务还没读全");
+  await expect(dialog(page)).not.toContainText("没有停下的审阅可以接着做");
+  await dialog(page).getByRole("button", { name: "先不开始" }).click();
+}
+
+for (const [name, groups] of [
+  ["停下的那一组", ["needs_editor"]],
+  ["三组都", ["running", "needs_editor", "finished"]],
+] as const) {
+  test(`${name}读不成：不说做完了，说清楚，再试一次能读到`, async ({
+    page,
+  }) => {
+    await mount(page, {}, () =>
+      brokenGroups(page, [...groups], [EARLIER, task]),
+    );
+    await expect(reviewsFailed(page)).toBeVisible();
+    await expect(headTitle(page)).toHaveText("审到哪里了还没读全");
+    const head = page.getByRole("region", { name: "审阅进度" });
+    await expect(head).not.toContainText("做完了");
+    await expect(head).not.toContainText("还没有审过");
+    await resumeUnsure(page);
+    await heal(page);
+    await reviewsFailed(page).getByRole("button", { name: "再试一次" }).click();
+    await expect(headTitle(page)).toHaveText(
+      "已审 1 / 3 章 · 停在《二　渡口》",
+    );
+    await expect(page.locator(".ai7-failed")).toHaveCount(0);
+  });
+}
+
+test("读到过、后来核对没读成：不接着说做完了，说清楚，能重试", async ({
+  page,
+}) => {
+  await mount(page, { tasks: [EARLIER] });
+  await expect(headTitle(page)).toHaveText("已审 1 / 3 章 · 做完了");
+  await brokenGroups(page, ["needs_editor"], [EARLIER, task]);
+  await page.evaluate(() => window.fake.change("tasks", "first"));
+  await expect(reviewsFailed(page)).toBeVisible();
+  await expect(headTitle(page)).toHaveText("审到哪里了还没读全");
+  await heal(page);
+  await reviewsFailed(page).getByRole("button", { name: "再试一次" }).click();
+  await expect(headTitle(page)).toHaveText("已审 1 / 3 章 · 停在《二　渡口》");
+  await expect(page.locator(".ai7-failed")).toHaveCount(0);
+});
+
+test("停下的那一组还在读：先不拿早先做完的顶上", async ({ page }) => {
+  await mount(page, {}, () =>
+    page.evaluate((earlier) => {
+      window.fake.on("tasks.page", ({ group }) => {
+        // 正在做、需要处理两组答过，做完的那组还没到时扣住后面的。
+        if (group === "running") window.fake.hold("tasks.page");
+        return {
+          items: group === "finished" ? [earlier] : [],
+          unreadable: [],
+          next: null,
+        };
+      });
+    }, EARLIER),
+  );
+  await expect(headTitle(page)).toHaveText("正在看审到哪里了…");
+  await resumeUnsure(page);
+  await page.evaluate(() => window.fake.release("tasks.page"));
+  await expect(headTitle(page)).toHaveText("已审 1 / 3 章 · 做完了");
+});
+
+test("任务还在读：不说还没有审过，读到了才说", async ({ page }) => {
+  await mount(page, { tasks: [] }, () =>
+    page.evaluate(() => window.fake.hold("tasks.page")),
+  );
+  await expect(headTitle(page)).toHaveText("正在看审到哪里了…");
+  await expect(page.locator(".ai7-review")).not.toContainText("还没有审过");
+  await resumeUnsure(page);
+  await page.evaluate(() => window.fake.release("tasks.page"));
+  await expect(headTitle(page)).toHaveText("还没有审过 · 共 3 章");
+});
+
+test("早先做完的和现在停下的都在：页头说停下的那一次", async ({ page }) => {
+  await mount(page, { tasks: [EARLIER, task] });
+  await expect(headTitle(page)).toHaveText("已审 1 / 3 章 · 停在《二　渡口》");
+  await button(page, "接着做").click();
+  await expect.poll(() => sent(page, "tasks.change")).toHaveLength(1);
+  expect((await sent(page, "tasks.change"))[0]!.params.task).toBe("t1");
+});
+
+test("批注、缺口变了：换成新的，旧的不再摆", async ({ page }) => {
+  await mount(page);
+  await expect(page.getByText("理由f1")).toBeVisible();
+  await button(page, "覆盖与缺口").click();
+  const rest = page.getByRole("region", { name: "还有缺口的地方" });
+  await expect(rest.getByRole("listitem")).toHaveCount(2);
+  await page.evaluate(
+    ({ findings, gaps }) => {
+      const list = <Item>(items: Item[]) => ({
+        items,
+        unreadable: [],
+        next: null,
+      });
+      window.fake.on("findings.page", () => list(findings));
+      window.fake.on("coverage.gaps", () => list(gaps));
+      window.fake.change("findings", "first");
+    },
+    {
+      findings: [finding("f9", { views: ["with_author"], ...landed("m9") })],
+      gaps: [gap({ state: "refused" })],
+    },
+  );
+  await expect(rest.getByRole("listitem")).toHaveCount(1);
+  await expect(rest.locator(".ai7-pill")).toHaveText("服务商没有接受");
+  await button(page, "批注总览").click();
+  await expect(page.getByText("理由f9")).toBeVisible();
+  await expect(page.getByText("理由f1")).toHaveCount(0);
+});
+
+test("只改档位存下：编辑定过的可以保留、从严和别的部分原样交回", async ({
+  page,
+}) => {
+  const brief = sample<BriefNow>("brief.read", "standard_by_editor");
+  const standard = brief.brief.standard!;
+  standard.book = {
+    ...standard.book,
+    level: "light",
+    allowed: ["旧译名"],
+    strict: ["人名前后一致"],
+  };
+  await mount(page, {}, () =>
+    page.evaluate((brief) => {
+      window.fake.on("brief.read", () => brief);
+    }, brief),
+  );
+  await page.getByRole("button", { name: /^审阅标准：/ }).click();
+  const form = page.getByRole("form", { name: "改审阅标准" });
+  await form.getByRole("combobox").selectOption("contemporary");
+  await form.getByRole("button", { name: "存下" }).click();
+  await expect.poll(() => sent(page, "brief.set_standard")).toHaveLength(1);
+  expect((await sent(page, "brief.set_standard"))[0]!.params.standard).toEqual({
+    parts: standard.parts,
+    book: { ...standard.book, level: "contemporary", set_by: "editor" },
+  });
+});

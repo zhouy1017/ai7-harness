@@ -26,17 +26,18 @@ import {
   chapterState,
   progressOf,
   progressWords,
+  type Reviews,
   titlesOf,
   useAll,
 } from "./data";
-import { ListFailed, Unread } from "./unread";
+import { ListFailed, ReviewsFailed, Unread } from "./unread";
 import type { Preset } from "./start";
 import { LEVELS } from "./words";
 
 interface Props {
   session: Session;
   task: TaskSummary | undefined;
-  asked: boolean;
+  reviews: Reviews;
   chapters: Chapters;
   act: Act;
   open: (preset: Preset) => void;
@@ -44,19 +45,22 @@ interface Props {
 }
 
 export function Head(props: Props) {
-  const { task, asked, chapters, open } = props;
+  const { task, reviews, chapters, open } = props;
   const { all, done } = progressOf(chapters?.items ?? []);
   return (
     <section class="ai7-panel" aria-label="审阅进度">
+      <ReviewsFailed {...reviews} />
       {task ? (
         <Running {...props} task={task} />
       ) : (
         <>
           <div class="ai7-row">
             <h2>
-              {asked
+              {reviews.whole
                 ? `还没有审过${chapters?.whole ? ` · 共 ${all.length} 章` : ""}`
-                : "正在看审到哪里了…"}
+                : reviews.failed.length > 0
+                  ? "审到哪里了还没读全"
+                  : "正在看审到哪里了…"}
             </h2>
             <button
               type="button"

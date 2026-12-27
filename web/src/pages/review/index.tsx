@@ -7,7 +7,7 @@ import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
 import { useAct } from "./act";
 import { CoverageTab } from "./coverage";
-import { useAll } from "./data";
+import { type Reviews, useAll } from "./data";
 import { Head } from "./head";
 import { Overview } from "./overview";
 import { type Preset, StartBox } from "./start";
@@ -66,17 +66,22 @@ export function Page({ session }: { session: Session }) {
   const running = useReviews(book, manuscript, "running");
   const needs = useReviews(book, manuscript, "needs_editor");
   const finished = useReviews(book, manuscript, "finished");
+  const groups = [running, needs, finished];
+  const reviews: Reviews = {
+    // 头一次还没答，或者答过以后没核对成，都不算读全。
+    whole: groups.every((one) => one.value && !one.error),
+    failed: groups.flatMap(({ op, error }) => (error ? [{ op, error }] : [])),
+  };
+  // 做完的那一次，要另外两组读全了、确实没有别的，才算数。
   const task: TaskSummary | undefined =
-    running.task ?? needs.task ?? finished.task;
-  // 三组都读到了，才能说“还没有审过”。
-  const asked = running.read && needs.read && finished.read;
+    running.task ?? needs.task ?? (reviews.whole ? finished.task : undefined);
 
   return (
     <div class="ai7-sheet ai7-review">
       <Head
         session={session}
         task={task}
-        asked={asked}
+        reviews={reviews}
         chapters={chapters}
         act={act}
         open={(preset) => setStart(preset)}
@@ -98,6 +103,7 @@ export function Page({ session }: { session: Session }) {
           preset={start}
           chapters={chapters}
           task={task}
+          whole={reviews.whole}
           act={act}
           close={() => {
             if (act.state === "unsure") act.drop();
@@ -141,12 +147,13 @@ function useReviews(
   manuscript: TaskSummary["manuscript"],
   group: TaskSummary["group"],
 ) {
-  const { value } = useRead({
+  const op = {
     name: "tasks.page",
     params: { book, group, after: null },
-  });
+  } as const;
+  const { value, error } = useRead(op);
   const task = value?.items.find(
     (one) => one.kind === "review" && one.manuscript === manuscript,
   );
-  return { task, read: value !== undefined };
+  return { task, op, value, error };
 }

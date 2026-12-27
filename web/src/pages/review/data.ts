@@ -6,10 +6,19 @@ import type { ChapterId } from "../../generated/ChapterId";
 import type { CoverageState } from "../../generated/CoverageState";
 import type { Cursor } from "../../generated/Cursor";
 import type { Page } from "../../generated/Page";
+import type { ReadOp } from "../../generated/ReadOp";
 import type { ServiceError } from "../../generated/ServiceError";
 import type { Reading } from "../../shell/cache";
 import { COVERAGE } from "../../features/why/words";
 import { toFailure } from "../../transport/host";
+
+/** 这本书的审阅任务读到了什么地步。任务分三组读。 */
+export interface Reviews {
+  /** 三组都读到、也核对成了，才能说“做完了”“还没有审过”“没有停下的”。 */
+  whole: boolean;
+  /** 没读成的那几组。 */
+  failed: { op: ReadOp; error: ServiceError }[];
+}
 
 export interface All<Item> {
   items: readonly Item[];

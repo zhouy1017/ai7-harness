@@ -1,5 +1,6 @@
 // 开始前的确认框：审哪里、用哪个方案、这次要做多少。只弹这一个。
 
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AttemptId } from "../../generated/AttemptId";
 import type { ChapterId } from "../../generated/ChapterId";
@@ -47,6 +48,8 @@ interface Props {
   preset: Preset;
   chapters: Chapters;
   task: TaskSummary | undefined;
+  /** 审阅任务读全了。 */
+  whole: boolean;
   act: Act;
   close: () => void;
 }
@@ -394,12 +397,15 @@ function Seen({ preview, range }: { preview: TaskPreview; range: Range }) {
 }
 
 /** 续审：接着做原来那个任务，不另起一个。 */
-function Resume({ task, act, close, ...rest }: Props) {
-  return task ? (
-    <ResumeTask {...rest} task={task} act={act} close={close} />
-  ) : (
-    <p>没有停下的审阅可以接着做。</p>
+function Resume({ task, whole, ...rest }: Props) {
+  const none = (
+    <p>
+      {whole
+        ? "没有停下的审阅可以接着做。"
+        : "这本书的审阅任务还没读全，还看不出有没有停下的审阅。"}
+    </p>
   );
+  return task ? <ResumeTask {...rest} task={task} none={none} /> : none;
 }
 
 function ResumeTask({
@@ -407,7 +413,11 @@ function ResumeTask({
   act,
   close,
   session,
-}: Omit<Props, "task"> & { task: TaskSummary }) {
+  none,
+}: Omit<Props, "task" | "whole"> & {
+  task: TaskSummary;
+  none: ComponentChildren;
+}) {
   const task = useLatest(read);
   const plan = task.plan?.plan;
   const change = task.actions.includes("continue")
@@ -415,7 +425,7 @@ function ResumeTask({
     : task.actions.includes("continue_now") && plan
       ? ({ kind: "continue_now", plan } as const)
       : undefined;
-  if (!change) return <p>没有停下的审阅可以接着做。</p>;
+  if (!change) return <>{none}</>;
   return (
     <>
       <p>接着做停下的那一次，做完的不重做。</p>
