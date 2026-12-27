@@ -717,7 +717,8 @@ export class Model {
     });
     this.#storing = kept.then((stored) => {
       if (stored) this.#unstored.delete(mark);
-      else this.#unstored.add(mark);
+      // 结果回来时这一条可能已经清掉了：再记上就没有哪次写能去掉它。
+      else if (this.#kept.has(mark)) this.#unstored.add(mark);
     });
   }
 

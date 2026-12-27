@@ -3,6 +3,7 @@ import {
   added,
   away,
   begin,
+  beginReply,
   box,
   button,
   caret,
@@ -18,6 +19,7 @@ import {
   order,
   puts,
   reopen,
+  reply,
   saved,
   status,
   stored,
@@ -121,6 +123,50 @@ test("批注：写成的消息到的时候已经交给服务了，只交一次�
   await expect
     .poll(() => page.evaluate(() => window.library.closeAnswers))
     .toEqual([true]);
+});
+
+/** 只有头一笔慢 1.7 秒：等它开始写了，后面的就不慢了。 */
+async function firstSlow(page: Page, words: string): Promise<void> {
+  await expect.poll(() => page.evaluate(() => window.writing)).toContain(words);
+  await disk(page, {});
+}
+
+test("批注：头一次写得慢，交了又接着写，记着的不能说没有", async ({ page }) => {
+  await disk(page, { ms: 1700 });
+  await begin(page, "头一条");
+  await firstSlow(page, "头一条");
+  await button(page, "记下").click();
+  // 交给服务要等头一笔先答，约 1 秒。过一会儿再改写：让位的那一份到清掉以后才答没记成。
+  await page.waitForTimeout(300);
+  await box(page).fill("第二条，还没写完");
+  await expect.poll(() => added(page)).toHaveLength(1);
+  await written(page, "第二条，还没写完");
+  await idle(page);
+  await close(page);
+  await expect(notice(page)).toContainText(SAFE);
+  expect(await added(page)).toHaveLength(1);
+  await button(page, "先关，下次接着写").click();
+  await reopen(page);
+  await expect(box(page)).toHaveValue("第二条，还没写完");
+});
+
+test("批注：头一次写得慢就取消了，后来在别处写的照样说记着", async ({
+  page,
+}) => {
+  await disk(page, { ms: 1700 });
+  await begin(page, "不写了");
+  await firstSlow(page, "不写了");
+  await button(page, "取消").click();
+  await idle(page);
+  await beginReply(page, "别处写的");
+  await written(page, "别处写的");
+  await idle(page);
+  await close(page);
+  await expect(notice(page)).toContainText(SAFE);
+  await button(page, "先关，下次接着写").click();
+  await reopen(page);
+  await expect(reply(page)).toHaveValue("别处写的");
+  expect(await added(page)).toHaveLength(0);
 });
 
 test("批注：一直写不成，不给先关，重开就没有了", async ({ page }) => {
