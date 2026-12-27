@@ -8,7 +8,7 @@ use std::ops::Range;
 use aho_corasick::AhoCorasick;
 
 use crate::{
-    QuoteMatch, TextRange, align::half_width, diff::sliding_edits, find_quote, grapheme,
+    QuoteMatch, TextRange, diff::sliding_edits, find_quote, grapheme, like::half_width,
     position::Units,
 };
 

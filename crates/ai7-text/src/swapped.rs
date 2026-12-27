@@ -3,11 +3,13 @@
 //! 拿每一对和像它的另一对比：换过来配合起来更像，就换过来；两种配法差不多，两边都列为待重定位，不猜。
 //! 三段轮换靠一次次两两交换换到位。附近几段一段段比；隔得远的先按“连着的两个字”找，只看比现在配上的还像的。
 
-use std::{collections::HashMap, ops::Range};
+use std::ops::Range;
 
 use crate::{
-    align::{Group, Item, Unclear, alike, same_in_order},
+    align::{Group, Unclear},
+    like::{Item, alike, same_in_order},
     moved::{Search, likeness, surely_moved},
+    quick::QuickMap,
     tuning::{MAX_SWAP_ROUNDS, MOVED_CHARS, SWAP_REACH, UNCLEAR_PERCENT},
 };
 
@@ -43,7 +45,7 @@ pub(crate) fn recheck(
     let mut table = Table {
         partner_of_old: vec![None; old_side.ranges.len()],
         partner_of_new: vec![None; new_side.ranges.len()],
-        same: HashMap::new(),
+        same: QuickMap::default(),
         olds: old_side.items(old),
         news: new_side.items(new),
         old_ranges: &old_side.ranges,
@@ -198,7 +200,7 @@ struct Table<'a> {
     partner_of_old: Vec<Option<usize>>,
     partner_of_new: Vec<Option<usize>>,
     /// 比过的两段有几个字相同。
-    same: HashMap<(usize, usize), usize>,
+    same: QuickMap<(u32, u32), u32>,
     olds: Vec<&'a Item<'a>>,
     news: Vec<&'a Item<'a>>,
     old_ranges: &'a [Range<usize>],
@@ -216,10 +218,10 @@ impl Table<'_> {
             return 0;
         };
         let (olds, news) = (&self.olds, &self.news);
-        *self
-            .same
-            .entry((one, other))
-            .or_insert_with(|| same_in_order(&mut None, olds[one], news[other]))
+        let same = || same_in_order(&mut None, olds[one], news[other], 0);
+        let count = || same().unwrap_or(0) as u32;
+        let place = (one as u32, other as u32);
+        *self.same.entry(place).or_insert_with(count) as usize
     }
 
     /// 这一对一共有多少个字；缺了一边就不算一对。
@@ -260,7 +262,7 @@ impl Table<'_> {
         let (mine, rival) = (self.partner_of_old[one], self.partner_of_new[other]);
         let rest = mine.zip(rival).filter(|&(mine, rival)| {
             let total = self.total(Some(rival), Some(mine));
-            let same = alike(self.olds[rival], self.news[mine]);
+            let same = alike(&mut None, self.olds[rival], self.news[mine]);
             single(rival, mine)
                 && same.is_some_and(|same| edge.near || surely_moved(likeness(same, total)))
         });
@@ -302,9 +304,10 @@ impl Table<'_> {
             others.sort_unstable();
             others.dedup();
             let mut list = Vec::new();
+            let mut counter = None;
             for &other in &others {
-                if let Some(same) = alike(self.olds[one], self.news[other]) {
-                    self.same.insert((one, other), same);
+                if let Some(same) = alike(&mut counter, self.olds[one], self.news[other]) {
+                    self.same.insert((one as u32, other as u32), same as u32);
                     list.push(Edge {
                         other,
                         near: true,
@@ -314,10 +317,10 @@ impl Table<'_> {
             }
             // 换过来更像，总有一段比现在配上的更像，所以只记更像的。太短的隔远了像也是碰巧。
             let now = likeness(self.same(Some(one), mine), self.total(Some(one), mine));
-            let found = search.near(self.olds[one]);
+            let found = search.near(self.olds[one], now);
             for &(other, score) in &found.rivals {
                 let long = self.news[other].words() >= MOVED_CHARS;
-                if score > now && long && others.binary_search(&other).is_err() {
+                if long && others.binary_search(&other).is_err() {
                     list.push(Edge {
                         other,
                         near: false,
@@ -334,7 +337,7 @@ impl Table<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::align::WORK;
+    use crate::like::WORK;
 
     /// 每段都改过、都要核一遍：段落多三倍，比较次数也只该多三倍左右。数次数，不计时。
     #[test]

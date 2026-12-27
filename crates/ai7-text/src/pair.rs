@@ -1,7 +1,7 @@
 //! 新旧两稿的段落配对。规则写在包文档里。
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::Hash,
     mem,
     ops::Range,
@@ -9,11 +9,18 @@ use std::{
 
 use crate::{
     PositionError, QuoteMatch, TextRange,
-    align::{Alignment, Group, Item, Ties, Unclear, align},
+    align::{Alignment, Group, Ties, Unclear, align},
     carry,
     diff::doubtful_edits,
-    find_quote, moved, swapped,
-    tuning::{COINCIDENCE_CHARS, LOOSE_ANCHOR_CHARS, UNIQUE_QUOTE_CHARS},
+    find_quote,
+    like::{Item, alike},
+    moved::{self, likeness, surely_moved},
+    nearby::Nearby,
+    swapped,
+    tuning::{
+        COINCIDENCE_CHARS, LOOSE_ANCHOR_CHARS, MAX_NEARBY, SPARE_WORK, SWAP_REACH,
+        UNIQUE_QUOTE_CHARS,
+    },
     utf16_len,
 };
 
@@ -131,14 +138,23 @@ fn only_copy(quote: &str, before: &str, after: &str) -> Option<TextRange> {
 
 /// 给没有段号的新稿（返稿、重新导入）和旧稿配对。相同的输入永远得到相同的结果。
 pub fn pair<'a>(old: &[&'a str], new: &[&'a str]) -> Pairing<'a> {
+    pair_within(old, new, SPARE_WORK)
+}
+
+/// `spare` 是比较次数的余量，见 [`SPARE_WORK`]。测试里给得少，段数不多也能看出封没封住。
+fn pair_within<'a>(old: &[&'a str], new: &[&'a str], spare: usize) -> Pairing<'a> {
     let (olds, news) = (Side::new(old), Side::new(new));
     let mut anchors = anchors(&olds, &news);
     anchors.extend(loose_anchors(&olds, &news, &anchors));
-    let (mut groups, unclear) = fill(&olds, &news, &anchors);
+    let Alignment {
+        mut groups,
+        unclear,
+        mut skipped,
+    } = fill(&olds, &news, &anchors, spare);
     groups.extend(anchors.into_iter().map(one_to_one));
     let (mut groups, mut unclear) = settle(&olds, &news, groups, unclear);
     recheck(&olds, &news, &mut groups, &mut unclear);
-    if find_moved(&olds, &news, &mut groups, &mut unclear) {
+    if find_moved(&olds, &news, &mut groups, &mut unclear, &mut skipped, spare) {
         // 又配上了一些，再核一遍。
         recheck(&olds, &news, &mut groups, &mut unclear);
     }
@@ -147,6 +163,7 @@ pub fn pair<'a>(old: &[&'a str], new: &[&'a str]) -> Pairing<'a> {
     for (old, new) in unclear {
         ties.tie(old, new);
     }
+    tie_skipped(&olds, &news, &groups, skipped, &mut ties);
     tie_leftover_copies(&olds, &news, &groups, &mut ties);
     let (mut groups, unclear) = ties.settle(groups);
     groups.sort_by_key(|group| group.old.start);
@@ -295,7 +312,14 @@ fn recheck(old: &Side, new: &Side, groups: &mut Vec<Group>, unclear: &mut Vec<Un
 /// 返回有没有找到。
 ///
 /// 前面配上的不改。前面分不清的，紧挨着刚找到的段时才算有了新依据，可以重新分；离得远的不动。
-fn find_moved(old: &Side, new: &Side, groups: &mut Vec<Group>, unclear: &mut Vec<Unclear>) -> bool {
+fn find_moved(
+    old: &Side,
+    new: &Side,
+    groups: &mut Vec<Group>,
+    unclear: &mut Vec<Unclear>,
+    skipped: &mut Vec<Unclear>,
+    spare: usize,
+) -> bool {
     let (left_old, left_new) = leftovers(old, new, groups, unclear);
     let numbers =
         |left: &[bool]| -> Vec<usize> { (0..left.len()).filter(|&at| left[at]).collect() };
@@ -323,13 +347,14 @@ fn find_moved(old: &Side, new: &Side, groups: &mut Vec<Group>, unclear: &mut Vec
     let anchors: Vec<_> = single
         .map(|group| (group.old.start, group.new.start))
         .collect();
-    let (more, doubtful) = fill(old, new, &anchors);
+    let more = fill(old, new, &anchors, spare);
+    skipped.extend(more.skipped);
 
     let (left_old, left_new) = leftovers(old, new, groups, unclear);
     let (free_old, free_new) = leftovers(old, new, groups, &[]);
     let near_old = beside(&anchors, &moved, |one| one.0, old.items.len());
     let near_new = beside(&anchors, &moved, |one| one.1, new.items.len());
-    groups.extend(more.into_iter().filter(|group| {
+    groups.extend(more.groups.into_iter().filter(|group| {
         let (olds, news) = (group.old.clone(), group.new.clone());
         let all =
             |range: &Range<usize>, table: &[bool]| table[range.clone()].iter().all(|&yes| yes);
@@ -339,7 +364,7 @@ fn find_moved(old: &Side, new: &Side, groups: &mut Vec<Group>, unclear: &mut Vec
     }));
 
     let (free_old, free_new) = leftovers(old, new, groups, &[]);
-    unclear.extend(doubtful);
+    unclear.extend(more.unclear);
     for (old, new) in unclear.iter_mut() {
         old.retain(|&at| free_old[at]);
         new.retain(|&at| free_new[at]);
@@ -398,21 +423,29 @@ fn leftovers(
 ///
 /// 两头对得上的空当只有一种看法。挪动过的地方，旧稿的一处空当在新稿里对着两处（前一段的后面、
 /// 后一段的前面），反过来也是；从旧稿看和从新稿看得到同一个结果才算数，否则分不清。
-fn fill(old: &Side, new: &Side, anchors: &[(usize, usize)]) -> (Vec<Group>, Vec<Unclear>) {
+fn fill(old: &Side, new: &Side, anchors: &[(usize, usize)], mut spare: usize) -> Alignment {
     let old_gaps = Gaps::new(anchors.iter().copied(), old.items.len());
     let turned = anchors.iter().map(|&(old, new)| (new, old));
     let new_gaps = Gaps::new(turned, new.items.len());
 
-    let (mut groups, mut unclear) = (Vec::new(), Vec::new());
+    let mut all = Alignment::default();
     let (mut from_old, mut from_new) = (Vec::new(), Vec::new());
     for gap in &old_gaps.0 {
         let own: Vec<_> = (gap.start..gap.end).collect();
         let (after, before) = (new_gaps.after(gap.left), new_gaps.before(gap.right));
         let closed = after == before;
-        let result = view(old, new, &own, &after, if closed { &[] } else { &before });
-        unclear.extend(result.unclear);
+        let result = view(
+            old,
+            new,
+            &own,
+            &after,
+            if closed { &[] } else { &before },
+            &mut spare,
+        );
+        all.unclear.extend(result.unclear);
+        all.skipped.extend(result.skipped);
         if closed {
-            groups.extend(result.groups);
+            all.groups.extend(result.groups);
         } else {
             from_old.extend(result.groups);
         }
@@ -421,31 +454,40 @@ fn fill(old: &Side, new: &Side, anchors: &[(usize, usize)]) -> (Vec<Group>, Vec<
         let own: Vec<_> = (gap.start..gap.end).collect();
         let (after, before) = (old_gaps.after(gap.left), old_gaps.before(gap.right));
         if after != before {
-            let result = view(new, old, &own, &after, &before);
-            unclear.extend(result.unclear.into_iter().map(|(new, old)| (old, new)));
+            let result = view(new, old, &own, &after, &before, &mut spare);
+            let turned = |(new, old): Unclear| (old, new);
+            all.unclear.extend(result.unclear.into_iter().map(turned));
+            all.skipped.extend(result.skipped.into_iter().map(turned));
             from_new.extend(result.groups.into_iter().map(|group| Group {
                 old: group.new,
                 new: group.old,
             }));
         }
     }
+    let (seen_old, seen_new): (HashSet<_>, HashSet<_>) =
+        (from_old.iter().collect(), from_new.iter().collect());
+    let apart = |group: &Group| (group.old.clone().collect(), group.new.clone().collect());
     for group in &from_old {
-        if from_new.contains(group) {
-            groups.push(group.clone());
+        if seen_new.contains(group) {
+            all.groups.push(group.clone());
         } else {
-            unclear.push((group.old.clone().collect(), group.new.clone().collect()));
+            all.unclear.push(apart(group));
         }
     }
-    for group in &from_new {
-        if !from_old.contains(group) {
-            unclear.push((group.old.clone().collect(), group.new.clone().collect()));
-        }
-    }
-    (groups, unclear)
+    let only_new = from_new.iter().filter(|group| !seen_old.contains(group));
+    all.unclear.extend(only_new.map(apart));
+    all
 }
 
 /// 拿一处空当和对面的两截比，结果换回各自那一稿的编号。
-fn view(own: &Side, other: &Side, mine: &[usize], first: &[usize], second: &[usize]) -> Alignment {
+fn view(
+    own: &Side,
+    other: &Side,
+    mine: &[usize],
+    first: &[usize],
+    second: &[usize],
+    spare: &mut usize,
+) -> Alignment {
     let theirs = [first, second].concat();
     let result = align(
         &mine.iter().map(|&at| &own.items[at]).collect::<Vec<_>>(),
@@ -455,10 +497,12 @@ fn view(own: &Side, other: &Side, mine: &[usize], first: &[usize], second: &[usi
             .collect::<Vec<_>>(),
         None,
         (!second.is_empty()).then_some(first.len()),
+        spare,
     );
     let back = |numbers: Vec<usize>, table: &[usize]| -> Vec<usize> {
         numbers.into_iter().map(|at| table[at]).collect()
     };
+    let home = |(old, new): Unclear| (back(old, mine), back(new, &theirs));
     Alignment {
         groups: result
             .groups
@@ -468,11 +512,8 @@ fn view(own: &Side, other: &Side, mine: &[usize], first: &[usize], second: &[usi
                 new: theirs[group.new.start]..theirs[group.new.end - 1] + 1,
             })
             .collect(),
-        unclear: result
-            .unclear
-            .into_iter()
-            .map(|(old, new)| (back(old, mine), back(new, &theirs)))
-            .collect(),
+        unclear: result.unclear.into_iter().map(home).collect(),
+        skipped: result.skipped.into_iter().map(home).collect(),
     }
 }
 
@@ -532,6 +573,72 @@ impl Gaps {
         });
         self.numbers(place)
     }
+}
+
+/// 太多段都长得差不多时只比了附近的，没有去处的不能就说是删了、新加的：对面没配上的里面还有够像的，
+/// 就归到那一处分不清里。够不够像，和找挪走的段用同一条线。
+fn tie_skipped(old: &Side, new: &Side, groups: &[Group], skipped: Vec<Unclear>, ties: &mut Ties) {
+    let (left_old, left_new) = leftovers(old, new, groups, &[]);
+    for (mut olds, mut news) in skipped {
+        olds.retain(|&at| left_old[at]);
+        news.retain(|&at| left_new[at]);
+        let lost: Vec<_> = olds
+            .iter()
+            .copied()
+            .filter(|&at| !ties.has_old(at))
+            .collect();
+        for (at, other) in lookalikes(old, &lost, new, &news) {
+            ties.tie([at], [other]);
+        }
+        let lost: Vec<_> = news
+            .iter()
+            .copied()
+            .filter(|&at| !ties.has_new(at))
+            .collect();
+        for (at, other) in lookalikes(new, &lost, old, &olds) {
+            ties.tie([other], [at]);
+        }
+    }
+}
+
+/// `mine` 里的每一段，在 `theirs` 里找几段够像的。
+///
+/// 先看有同样少见的字的，再看长短相近、照先后又近的，各看 [`MAX_NEARBY`] 段为止。
+fn lookalikes(own: &Side, mine: &[usize], other: &Side, theirs: &[usize]) -> Vec<(usize, usize)> {
+    let items: Vec<_> = theirs.iter().map(|&at| &other.items[at]).collect();
+    let nearby = Nearby::new(&items);
+    let mut by_length: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (at, item) in items.iter().enumerate() {
+        by_length.entry(item.key().len()).or_default().push(at);
+    }
+    let mut found = Vec::new();
+    for (place, &at) in mine.iter().enumerate() {
+        let item = &own.items[at];
+        let length = item.key().len();
+        let rare = nearby.lists(item).into_iter().flatten();
+        let mut near: Vec<_> = rare.take(MAX_NEARBY).map(|&one| one as usize).collect();
+
+        let middle = place * theirs.len() / mine.len();
+        // 差得比这还远的，不可能有八成像。
+        let lengths = by_length.range(length * 2 / 3..=length.div_ceil(2) * 3);
+        let share = MAX_NEARBY.div_ceil(lengths.clone().count().max(1));
+        for (_, places) in lengths {
+            let after = places.partition_point(|&one| one < middle);
+            let from = after.saturating_sub(share / 2);
+            near.extend(places[from..].iter().take(share));
+        }
+
+        let mut counter = None;
+        let alike = |&one: &usize| {
+            let total = length + items[one].key().len();
+            let enough = |same: usize| surely_moved(likeness(same, total));
+            enough(item.most_shared(items[one]))
+                && alike(&mut counter, item, items[one]).is_some_and(enough)
+        };
+        let near = near.into_iter().filter(alike).take(SWAP_REACH);
+        found.extend(near.map(|one| (at, theirs[one])));
+    }
+    found
 }
 
 /// 第五步：配完还剩下的段里，两边都有同样的文字，说明它挪了位置又分不清是哪一处。
@@ -636,7 +743,7 @@ fn finish<'a>(old: &[&'a str], new: &[&'a str], mut links: Vec<Link>) -> Pairing
 }
 
 /// 标出最长的一组递增的数。不在里面的就是挪了位置的；同样长时取法固定。
-fn longest_rise(values: &[usize]) -> Vec<bool> {
+pub(crate) fn longest_rise(values: &[usize]) -> Vec<bool> {
     let mut tails: Vec<usize> = Vec::new();
     let mut previous = vec![None; values.len()];
     for (at, &value) in values.iter().enumerate() {
@@ -660,7 +767,7 @@ fn longest_rise(values: &[usize]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::align::WORK;
+    use crate::like::WORK;
 
     /// 段落多一倍，比较次数也只该多一倍左右。数次数，不计时。
     #[test]
@@ -683,5 +790,61 @@ mod tests {
         let (small, large) = (work(500), work(2_000));
         assert!(small > 0);
         assert!(large <= small * 5, "{small} → {large}");
+    }
+
+    /// 成片相似、又每段都改过的段落多一倍，比较次数也只该多一倍左右；没有封顶，两两全比会多到四倍。
+    /// 数次数，不计时。封了顶可以说不清，不能认错，也不能把还在的说成删了又新加。
+    #[test]
+    fn look_alikes_stay_capped_and_are_never_dropped() {
+        // 只差一个数的条文；靠姓名认得出的名录。
+        let clause = |n: usize, mark: &str| format!("第{n}条，由主管部门办理登记{mark}备案。");
+        let entry = |n: usize, mark: &str| {
+            let letter = |k: usize| char::from_u32(0x4E00 + (n * k % 2_999) as u32).unwrap();
+            let (one, two, three) = (letter(7), letter(31), letter(101));
+            format!("{one}{two}，男，汉族，{three}县人，曾任县长{mark}参事。")
+        };
+        let work = |count: usize, line: &dyn Fn(usize, &str) -> String| {
+            let lines = |mark: &str| -> Vec<String> { (0..count).map(|n| line(n, mark)).collect() };
+            let (old, new) = (lines("和"), lines("并"));
+            let old: Vec<&str> = old.iter().map(String::as_str).collect();
+            let new: Vec<&str> = new.iter().map(String::as_str).collect();
+            WORK.set(0);
+            let pairing = pair_within(&old, &new, 0);
+            let work = WORK.get();
+            let mut right = 0;
+            for link in pairing.links() {
+                match link.kind {
+                    LinkKind::Edited => {
+                        assert_eq!(link.old, link.new);
+                        right += 1;
+                    }
+                    LinkKind::Unclear => {}
+                    _ => panic!("{link:?}"),
+                }
+            }
+            (work, right)
+        };
+        for line in [&clause as &dyn Fn(usize, &str) -> String, &entry] {
+            let ((small, _), (large, _)) = (work(1_000, line), work(2_000, line));
+            assert!(large <= small * 5 / 2, "{small} → {large}");
+        }
+        // 名录里每一段都有自己的字，收窄以后一段也不该说不清。
+        assert_eq!(work(1_500, &entry).1, 1_500);
+    }
+
+    /// 前后两半对调，每段又改过：照先后收窄时有一半估不到真正的去处。可以说不清，不能说成删了又新加。
+    #[test]
+    fn what_was_not_compared_is_not_called_removed() {
+        let line = |n: usize, end: &str| format!("第{n}天，晴，铺子{end}。");
+        let count = 1_600;
+        let old: Vec<String> = (0..count).map(|n| line(n, "无事")).collect();
+        let order = (count / 2..count).chain(0..count / 2);
+        let new: Vec<String> = order.map(|n| line(n, "没事")).collect();
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        for link in pair_within(&old, &new, 0).links() {
+            let lost = matches!(link.kind, LinkKind::Removed | LinkKind::Added);
+            assert!(!lost, "{link:?}");
+        }
     }
 }

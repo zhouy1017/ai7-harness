@@ -457,3 +457,85 @@ fn ordinary_edits_stay_paired() {
         assert!(right * 100 >= old.len() * 99, "{percent}%：{right}");
     }
 }
+
+/// 大片段落都长得差不多、又每段都改过的稿子。T-425 以前两两细比，下面这两篇都要两分钟以上，所以另开一个线程等，
+/// 等太久就算没过。现在十秒左右，限的时间放得宽，慢机器也够；封没封住，`ai7-text` 里另有数次数的用例盯着。
+///
+/// `home[i]` 是旧稿第 i 段在新稿里的真正位置，删掉了的是 `None`。返回认出几段、说不清几段；
+/// 认错一段、把还在的说成删了，都不过。
+fn pair_look_alikes(
+    old: Vec<String>,
+    new: Vec<String>,
+    home: Vec<Option<usize>>,
+) -> (usize, usize) {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        // 等的那边已经放弃了，就没有人收了。
+        let _ = done.send(pair(&old, &new).links().to_vec());
+    });
+    let links = wait
+        .recv_timeout(std::time::Duration::from_secs(100))
+        .expect("成片相似的段落没有封住，一百秒还没配完");
+    let (mut right, mut waiting) = (0, 0);
+    for link in &links {
+        for &at in &link.old {
+            match (link.kind, home[at]) {
+                (LinkKind::Unclear, _) => waiting += 1,
+                (LinkKind::Removed, None) => {}
+                (LinkKind::Removed, Some(_)) => panic!("第 {at} 段还在，说成了删掉"),
+                (_, home) => {
+                    assert_eq!(Some(link.new[0]), home, "第 {at} 段认错了");
+                    right += 1;
+                }
+            }
+        }
+    }
+    (right, waiting)
+}
+
+/// 每段都只差一个数、每段都改过：分不清谁是谁的可以说不清，不能认错，也不能说成删了又新加。
+#[test]
+fn numbered_clauses_finish_without_a_wrong_guess() {
+    let mut dice = Dice(425);
+    let old: Vec<String> = (1..=1_500)
+        .map(|n| format!("第{n}条，本条所称的事项由主管部门按规定的程序办理登记和备案。"))
+        .collect();
+    let new: Vec<String> = old.iter().map(|text| garble(&mut dice, text, 1)).collect();
+    let home = (0..old.len()).map(Some).collect();
+    let (right, waiting) = pair_look_alikes(old, new, home);
+    assert_eq!(right + waiting, 1_500);
+}
+
+/// 名录：句子的骨架都一样，靠姓名、籍贯认得出。删掉一截、每段又改了字，收窄以后也还要认得出。
+#[test]
+fn a_directory_with_every_entry_changed_is_still_recognised() {
+    let mut dice = Dice(4_250);
+    let mut name = |letters: usize| -> String {
+        let letter = |_| char::from_u32(0x4E00 + dice.roll(3_000) as u32).unwrap();
+        (0..letters).map(letter).collect()
+    };
+    let old: Vec<String> = (0..2_500)
+        .map(|n| {
+            format!(
+                "{}，男，汉族，{}年{}月生，{}人，曾任{}县县长、省政府参事。",
+                name(3),
+                1880 + n % 80,
+                1 + n % 12,
+                name(2),
+                name(2)
+            )
+        })
+        .collect();
+    let gone = 700..760;
+    let kept = (0..old.len()).filter(|at| !gone.contains(at));
+    let new: Vec<String> = kept.map(|at| garble(&mut dice, &old[at], 1)).collect();
+    let home = (0..old.len()).map(|at| match at {
+        0..700 => Some(at),
+        760.. => Some(at - 60),
+        _ => None,
+    });
+    let (right, _) = pair_look_alikes(old, new, home.collect());
+    assert!(right >= 2_400, "{right}");
+}
