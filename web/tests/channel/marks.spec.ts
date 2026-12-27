@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test as base, expect, type Page } from "@playwright/test";
+import {
+  test as base,
+  expect,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import { bookIds, query } from "../scenarios/support/database";
 import { LINE_END } from "../support/keys";
 import { buildShell, DataDir, Shell } from "../support/shell";
@@ -191,6 +196,26 @@ async function write(
   await press(page, kind).click();
   const box = kind === "加批注" ? "批注内容" : "建议改成";
   await rail(page).getByRole("textbox", { name: box }).fill(text);
+}
+
+/**
+ * 往框里放带半个字符的字，`half` 是那半个的码。只能在页面里造：从这边传过去的（`fill`、键盘），路上就先
+ * 换成了 U+FFFD，页面换没换都看不出来。
+ */
+async function writeHalf(
+  box: Locator,
+  before: string,
+  half: number,
+  after: string,
+): Promise<void> {
+  await box.evaluate(
+    (input, [before, half, after]) => {
+      (input as HTMLInputElement).value =
+        before + String.fromCharCode(half) + after;
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    },
+    [before, half, after] as const,
+  );
 }
 
 async function openRail(page: Page): Promise<void> {
@@ -486,13 +511,14 @@ test("原文里有软回车：改一改再接受，框里能换行；批注框�
   await goesOn(office, page, 2);
 
   await select(page, 2, 0, 2, 2);
-  await write(page, "加批注", "半个\ud83d字");
+  await press(page, "加批注").click();
   const adding = rail(page).getByRole("textbox", { name: "批注内容" });
+  await writeHalf(adding, "半个", 0xd83d, "字");
   await expect(adding).toHaveValue("半个\ufffd字");
   await press(page, "记下").click();
   const remark = card(page, "半个\ufffd字");
   await remark.getByRole("button", { name: "回复", exact: true }).click();
-  await remark.getByRole("textbox").fill("好\udc00");
+  await writeHalf(remark.getByRole("textbox"), "好", 0xdc00, "");
   await remark.getByRole("textbox").press("Enter");
   await expect(remark.getByRole("textbox")).toHaveCount(0);
   await goesOn(office, page, 2);
