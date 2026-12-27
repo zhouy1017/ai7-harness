@@ -518,10 +518,12 @@ fn one_probe_for_two_tasks(input: &Value, expected: &Value) {
             plan,
         };
         let ticket = run.knock(By::Patrol).unwrap();
+        let queue = small(&task["queue_position"]);
         claims.push(Claim {
-            task: TaskId::random(),
+            // 排得越后，号越小：不看队序、照号挑，下面就红。
+            task: format!("{:032x}", 9 - queue).parse::<TaskId>().unwrap(),
             ticket,
-            queue: small(&task["queue_position"]),
+            queue,
         });
         names.push(text(&task["task"]));
         runs.push(run);

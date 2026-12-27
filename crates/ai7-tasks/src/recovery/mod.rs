@@ -6,14 +6,17 @@
 //! |---|---|---|---|---|
 //! | 定时、巡查 | 不理 | 到点抢到；错过太久停；总开关关着就取消 | 不理 | 不理 |
 //! | 编辑点现在就继续 | 另开一次 | 抢到 | 答：已经在试 | 试一次，计划不动 |
-//! | 复查完 | 另开的：发，或者答为什么不发 | 不发 | 发；占着就等，等过宽限停；变了停 | 编辑点的才发 |
-//! | 探路有了结局 | 另开的：接上，或者新排 | 同触发中 | 接上、改期或者停 | 只改时间 |
+//! | 复查完 | 编辑点的才发，不发就答为什么 | 同“没有” | 发；占着就等，等过宽限停；变了停 | 同“没有” |
+//! | 探路有了结局 | 编辑点的才接上，或者新排 | 同触发中 | 接上、改期或者停 | 编辑点的才接上；计划只改时间 |
 //! | 平常的一条被拒 | 三个条件齐了新排 | 只留一个时间 | 不动 | 只改时间 |
 //! | 编辑取消 | 答：没有计划 | 取消 | 取消 | 不变 |
 //! | 编辑恢复 | 答：没有计划 | 不变 | 不变 | 排上；总开关关着就答 |
 //! | 总开关关了 | 不变 | 取消 | 取消；编辑点的那一次照样试完 | 不变 |
 //! | 任务不等它了 | 不变 | 停 | 停 | 不变 |
 //! | 重启接手 | 不变 | 不变 | 看那次尝试到了哪一步 | 不变 |
+//!
+//! 编辑点的那一次，中途计划停了、取消了、重新排过，都照样试完，不成的告诉他为什么。定时、巡查的，
+//! 计划停了、取消了就作罢。
 //!
 //! 任务已经不要了，才回来的结局（`wanted` 填否），一律照“任务不等它了”那一行办：不接上，也不新排。
 //!
@@ -30,7 +33,10 @@
 //! 4. 抢分两步。先读着过一遍，得了 [`Then::Go`] 的交给 [`pick()`]，选中的占住内存里那把同池的锁；再照
 //!    第 1 条重过一遍。没写成，或者拿到的不是 [`Then::Go`]、[`Then::Send`]、[`Then::CheckAgain`]，就把锁
 //!    放掉，等着的几个再选一次，见 [`Reply::Share`]。
-//! 5. 没有结束的每一份各有一个 [`Countdown`]，到没到点由它数，不拿系统时间直接比。
+//! 5. 一个任务同时只有一路，在试的、在等同池的都算，拿着一张凭条走到有结局。这时又来敲门的，得了
+//!    [`Then::Go`] 也不写库，不另开，凭条扔掉；是编辑点的，把那一路的凭条换成 [`Ticket::asked`]。
+//!    看有没有一路、换凭条、拿凭条过 [`step`]，要在同一把锁里，不然刚好在有结局那一刻点的会漏掉。
+//! 6. 没有结束的每一份各有一个 [`Countdown`]，到没到点由它数，不拿系统时间直接比。
 //!
 //! 重置时间只从真实的回执里来（[`Ending`]）：额度快照和用量日志递不进来。
 
@@ -111,10 +117,21 @@ pub enum By {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ticket {
     by: By,
-    /// 是到点以后试的。到点以前编辑自己点的，没有进展不算次数。
+    /// 是到点以后试的。到点以前、没有在排的计划时，编辑自己点的，没有进展不算次数。
     due: bool,
-    /// 试的时候没有在排的计划。
-    anew: bool,
+}
+
+impl Ticket {
+    /// 这一路还没有结局，编辑也点了“现在就继续”：从这时起算他点的，不管 [`step`] 答的是
+    /// [`Then::Go`] 还是 [`No::AlreadyTrying`]。
+    ///
+    /// 不换的话，他再取消自动继续、关总开关，或者早就取消了、关了的，成了也不接上，没有人告诉他。
+    pub const fn asked(self) -> Self {
+        Self {
+            by: By::Editor,
+            ..self
+        }
+    }
 }
 
 /// 出了什么事。
@@ -212,7 +229,7 @@ pub enum Then {
 /// 为什么没有照编辑说的做。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum No {
-    /// 已经在试了，等结果就行。
+    /// 已经在试了，等结果就行。那一路从此也算他点的，见 [`Ticket::asked`]。
     AlreadyTrying,
     /// 账号正在登录、升级，或者被别的任务占着。
     Busy,
@@ -422,16 +439,10 @@ fn first(ending: &Ending<'_>, verdict: Verdict, switch_on: bool) -> Turn {
 
 fn knock(plan: Option<&Plan>, me: &str, by: By, late: i64, switch_on: bool) -> Turn {
     let editor = by == By::Editor;
-    let go = |anew: bool| {
-        Then::Go(Ticket {
-            by,
-            due: !anew && late >= 0,
-            anew,
-        })
-    };
+    let go = |due| Then::Go(Ticket { by, due });
     match open(plan) {
-        None if editor => keep(go(true)),
-        Some((_, Open::Cancelled)) if editor => keep(go(false)),
+        None if editor => keep(go(false)),
+        Some((_, Open::Cancelled)) if editor => keep(go(late >= 0)),
         Some((_, Open::Triggering(_))) if editor => no(No::AlreadyTrying),
         None | Some((_, Open::Cancelled | Open::Triggering(_))) => keep(Then::Nothing),
         Some((plan, Open::Scheduled)) => {
@@ -444,7 +455,7 @@ fn knock(plan: Option<&Plan>, me: &str, by: By, late: i64, switch_on: bool) -> T
                 update(plan.now(stopped), Then::Nothing)
             } else {
                 let process = me.to_owned();
-                update(plan.now(Standing::Triggering { process }), go(false))
+                update(plan.now(Standing::Triggering { process }), go(late >= 0))
             }
         }
     }
@@ -467,8 +478,6 @@ fn checked(plan: Option<&Plan>, me: &str, found: Checked, ticket: Ticket, late: 
         update(plan.now(Standing::Stopped(why)), then)
     };
     match open(plan) {
-        None if ticket.anew => answer(),
-        Some((_, Open::Cancelled)) if editor => answer(),
         Some((plan, Open::Triggering(process))) if process == me => match found {
             Checked::Fits => keep(Then::Send),
             Checked::Changed(why) => stop(plan, why),
@@ -479,7 +488,8 @@ fn checked(plan: Option<&Plan>, me: &str, found: Checked, ticket: Ticket, late: 
             Checked::Busy if late <= limits::GRACE => keep(Then::CheckAgain),
             Checked::Busy => stop(plan, PlanStopped::StillBusy),
         },
-        // 抢到以后，计划被编辑取消、停掉或者重新排过，这一次就不发了。
+        // 抢到以后，计划被编辑取消、停掉或者重新排过：编辑点的照样试，别的就不发了。
+        None | Some((_, Open::Scheduled | Open::Cancelled)) if editor => answer(),
         None | Some((_, Open::Scheduled | Open::Triggering(_) | Open::Cancelled)) => {
             keep(Then::Nothing)
         }
@@ -506,7 +516,8 @@ fn probed(
             Verdict::Open => keep(Then::Nothing),
             verdict => still_cancelled(plan, ending, verdict),
         },
-        None if ticket.anew => match ending.verdict() {
+        // 点的时候就没有在排的，或者试到一半停了：接上，或者另排一份。
+        None if ticket.by == By::Editor => match ending.verdict() {
             Verdict::Open => keep(Then::Resume),
             verdict => first(ending, verdict, switch_on),
         },

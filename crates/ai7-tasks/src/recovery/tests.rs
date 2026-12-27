@@ -98,6 +98,11 @@ const fn refusal(refusal: Kind) -> GapWhy {
 
 const WINDOW_GAP: GapWhy = refusal(Kind::WindowExhausted);
 
+/// 写死的任务号，数小的号也小。
+fn task(number: u32) -> TaskId {
+    format!("{number:032x}").parse().unwrap()
+}
+
 fn knock(by: By, late: i64) -> Event<'static> {
     Event::Knock {
         by,
@@ -214,18 +219,20 @@ fn every_state_meets_every_event() {
         ("查过",       checked(Checked::Fits, on_time()),      [N,    N,     N,     N,                 "Send",            N,             N]),
         ("占着",       checked(Checked::Busy, on_time()),      [N,    N,     N,     N,                 "CheckAgain",      N,             N]),
         ("变了",       checked(round, on_time()),              [N,    N,     N,     N,                 "RoundChanged Nothing", N,        N]),
-        ("点的，查过", checked(Checked::Fits, clicked),        [N,    N,     N,     N,                 "Send",            N,             "Send"]),
-        ("点的，占着", checked(Checked::Busy, clicked),        [N,    N,     N,     N,                 "Scheduled Refuse(Busy)", N,      BUSY]),
-        ("点的，变了", checked(round, clicked),                [N,    N,     N,     N,                 "RoundChanged Refuse(Changed(RoundChanged))", N, ROUND]),
-        ("另开，查过", checked(Checked::Fits, anew),           ["Send", "Send", "Send", N,             "Send",            N,             "Send"]),
-        ("另开，占着", checked(Checked::Busy, anew),           [BUSY, BUSY,  BUSY,  N,                 "Scheduled Refuse(Busy)", N,      BUSY]),
-        ("另开，变了", checked(round, anew),                   [ROUND, ROUND, ROUND, N,               "RoundChanged Refuse(Changed(RoundChanged))", N, ROUND]),
+        ("点的，查过", checked(Checked::Fits, clicked),        ["Send", "Send", "Send", "Send",        "Send",            N,             "Send"]),
+        ("点的，占着", checked(Checked::Busy, clicked),        [BUSY, BUSY,  BUSY,  BUSY,              "Scheduled Refuse(Busy)", N,      BUSY]),
+        ("点的，变了", checked(round, clicked),                [ROUND, ROUND, ROUND, ROUND,            "RoundChanged Refuse(Changed(RoundChanged))", N, ROUND]),
+        ("另开，查过", checked(Checked::Fits, anew),           ["Send", "Send", "Send", "Send",        "Send",            N,             "Send"]),
+        ("另开，占着", checked(Checked::Busy, anew),           [BUSY, BUSY,  BUSY,  BUSY,              "Scheduled Refuse(Busy)", N,      BUSY]),
+        ("另开，变了", checked(round, anew),                   [ROUND, ROUND, ROUND, ROUND,           "RoundChanged Refuse(Changed(RoundChanged))", N, ROUND]),
         ("探通",       probed(&good, on_time(), true),         [N,    N,     N,     "Done Resume",     "Done Resume",     N,             N]),
-        ("点的，探通", probed(&good, clicked, true),           [N,    N,     N,     "Done Resume",     "Done Resume",     N,             "Resume"]),
+        ("点的，探通", probed(&good, clicked, true),           ["Resume", "Resume", "Resume", "Done Resume", "Done Resume", N,         "Resume"]),
         ("另开，探通", probed(&good, anew, true),              ["Resume", "Resume", "Resume", "Done Resume", "Done Resume", N,         "Resume"]),
         ("又用尽",     probed(&shut, on_time(), true),         [N,    N,     N,     LATER,             LATER,             N,             TOLD]),
+        ("点的又用尽", probed(&shut, clicked, true),           [NEW,  NEW,   NEW,   LATER,             LATER,             N,             TOLD]),
         ("另开又用尽", probed(&shut, anew, true),              [NEW,  NEW,   NEW,   LATER,             LATER,             N,             TOLD]),
         ("没有答完",   probed(&unclear, on_time(), true),      [N,    N,     N,     "Scheduled Nothing", "Scheduled Nothing", N,         HUNG]),
+        ("点的没答完", probed(&unclear, clicked, true),        [HUNG, HUNG,  HUNG,  "Scheduled Nothing", "Scheduled Nothing", N,         HUNG]),
         ("另开没答完", probed(&unclear, anew, true),           [HUNG, HUNG,  HUNG,  "Scheduled Nothing", "Scheduled Nothing", N,         HUNG]),
         ("平常的用尽", Event::Refused { ending: ending(&shut, HEARD), wanted: true, switch_on: true },
                                                                [NEW,  NEW,   NEW,   "Scheduled Nothing", N,               N,             TOLD]),
@@ -665,13 +672,13 @@ fn three_fruitless_tries_in_a_row_stop_it() {
 /// 还没到点，编辑自己点了几下，不算“到点没有进展”，说的时间没变也不算改期。
 #[test]
 fn impatient_clicks_do_not_use_up_the_tries() {
-    let mut plan = Plan {
+    let mut tired = Plan {
         idle: 2,
         ..scheduled()
     };
     for click in 1..=5 {
-        let ticket = ticket(Some(&plan), By::Editor, -HOUR);
-        plan = updated(step(Some(&plan), ME, &knock(By::Editor, -HOUR)));
+        let ticket = ticket(Some(&tired), By::Editor, -HOUR);
+        tired = updated(step(Some(&tired), ME, &knock(By::Editor, -HOUR)));
         let shut = window(Some(RESET));
         let event = Event::Probed {
             ending: ending(&shut, HEARD + click),
@@ -680,9 +687,22 @@ fn impatient_clicks_do_not_use_up_the_tries() {
             left: true,
             switch_on: true,
         };
-        plan = updated(step(Some(&plan), ME, &event));
-        assert_eq!(plan.standing, Standing::Scheduled);
-        assert_eq!((plan.idle, plan.rescheduled), (2, 0));
+        tired = updated(step(Some(&tired), ME, &event));
+        assert_eq!(tired.standing, Standing::Scheduled);
+        assert_eq!((tired.idle, tired.rescheduled), (2, 0));
+    }
+    // 试到一半计划才排上、才恢复的，算不算也看敲门那一刻到点没有。
+    let cancelled = plan(Standing::Cancelled);
+    let click = |from, late| ticket(from, By::Editor, late);
+    for (ticket, idle) in [
+        (click(None, HOUR), 0),
+        (click(Some(&cancelled), -HOUR), 0),
+        (click(Some(&cancelled), HOUR), 1),
+        (on_time().asked(), 1),
+    ] {
+        let shut = window(Some(RESET + 5 * HOUR));
+        let turn = step(Some(&scheduled()), ME, &probed(&shut, ticket, true));
+        assert_eq!(updated(turn).idle, idle, "{ticket:?}");
     }
 }
 
@@ -757,9 +777,23 @@ fn a_cancelled_plan_is_never_quietly_reopened() {
             assert_eq!(turn, update(expected, Then::Halt(WINDOW_GAP)));
         }
     }
-    for outcome in [window(None), no_ending(), status(401)] {
-        let turn = step(Some(&cancelled), ME, &probed(&outcome, clicked, true));
-        assert_eq!(turn.write, Write::Keep, "{outcome:?}");
+    // 没有新时间的，计划不动，可是要停下，告诉编辑为什么。
+    let no_money = Outcome::Refused(Refusal::BalanceExhausted);
+    for (outcome, why) in [
+        (window(None), WINDOW_GAP),
+        (status(401), GapWhy::KeyRejected {}),
+        (no_money, refusal(Kind::BalanceExhausted)),
+        (no_ending(), GapWhy::ResultUnknown {}),
+    ] {
+        let running = Event::Refused {
+            ending: ending(&outcome, RESET + HOUR),
+            wanted: true,
+            switch_on: true,
+        };
+        for event in [probed(&outcome, clicked, true), running] {
+            let turn = step(Some(&cancelled), ME, &event);
+            assert_eq!(turn, keep(Then::Halt(why.clone())), "{event:?}");
+        }
     }
     // 原来排着、试的时候总开关关了：换上新时间，不再排。
     for trying in [mine(), scheduled()] {
@@ -1005,6 +1039,7 @@ impl World {
         let by_itself = self.switch_on && self.pending();
         assert!(!goes || asked || by_itself, "没有人叫它做\n{said}");
 
+        let wrote = write != Write::Keep;
         let mut next = self.clone();
         if let Write::Update(plan) | Write::Insert(plan) = write {
             // 时间在这里不要紧，写成一样的，走得完。
@@ -1020,7 +1055,103 @@ impl World {
             Then::Halt(_) => next.task = Task::Halted,
             _ => {}
         }
+        // 编辑点的那一次，查完一定有答复；有了结局，要么接上、说为什么，要么写在计划上。
+        let told = match event {
+            Event::Checked { .. } => then != Then::Nothing,
+            Event::Probed { .. } => then != Then::Nothing || wrote,
+            _ => true,
+        };
+        let wanted = self.task != Task::Cancelled;
+        assert!(told || !asked || !wanted, "编辑点了，没有下文\n{said}");
         (next, then)
+    }
+
+    /// 编辑停着看的一个任务，计划是这一份。
+    fn halted(plan: Plan) -> Self {
+        Self {
+            plan: Some(plan),
+            task: Task::Halted,
+            switch_on: true,
+            trying: None,
+        }
+    }
+
+    /// 敲一次门。已经有一路的不另开，得了 `Go` 也不写；编辑点的，那一路算他点的。
+    fn knock(&self, by: By, late: i64) -> Self {
+        let event = Event::Knock {
+            by,
+            late,
+            switch_on: self.switch_on,
+        };
+        let (world, then) = self.meet(&event);
+        match (self.trying, then) {
+            (None, Then::Go(ticket)) => world.over(Some((ticket, false))),
+            (None, _) => world,
+            (Some((trying, sent)), then) => {
+                let world = if let Then::Go(ticket) = then {
+                    let again = Claim {
+                        task: task(1),
+                        ticket,
+                        queue: 1,
+                    };
+                    assert_eq!(pick(Some(task(1)), &[again]), [Reply::Already]);
+                    self.clone()
+                } else {
+                    world
+                };
+                let ticket = if by == By::Editor {
+                    trying.asked()
+                } else {
+                    trying
+                };
+                world.over(Some((ticket, sent)))
+            }
+        }
+    }
+
+    /// 在试的那一路复查完了。
+    fn check(&self, found: Checked) -> Self {
+        let Some((ticket, false)) = self.trying else {
+            panic!("没有要复查的\n{self:#?}");
+        };
+        let event = Event::Checked {
+            found,
+            ticket,
+            late: 0,
+        };
+        let (world, then) = self.meet(&event);
+        match then {
+            Then::Send => world.over(Some((ticket, true))),
+            Then::CheckAgain => world,
+            _ => world.over(None),
+        }
+    }
+
+    /// 发出去的那一条有了结局。
+    fn hear(&self, outcome: &Outcome) -> Self {
+        let Some((ticket, true)) = self.trying else {
+            panic!("没有发出去\n{self:#?}");
+        };
+        let event = Event::Probed {
+            ending: ending(outcome, RESET + 2 * MINUTE),
+            ticket,
+            wanted: self.task != Task::Cancelled,
+            left: true,
+            switch_on: self.switch_on,
+        };
+        self.meet(&event).0.over(None)
+    }
+
+    fn switched_off(&self) -> Self {
+        Self {
+            switch_on: false,
+            ..self.meet(&Event::SwitchOff).0
+        }
+    }
+
+    fn restored(&self) -> Self {
+        let switch_on = self.switch_on;
+        self.meet(&Event::Restore { switch_on }).0
     }
 
     fn state(&self) -> Option<PlanState> {
@@ -1047,71 +1178,35 @@ impl World {
             no_ending(),
             status(401),
         ];
-        let heard = |outcome| ending(outcome, RESET + 2 * MINUTE);
-        let mut next = Vec::new();
+        let mut next = vec![self.knock(By::Timer, 0), self.knock(By::Patrol, DAY + 1)];
+        // 正在做的任务，页面上没有“现在就继续”。
+        if self.task != Task::Running {
+            next.push(self.knock(By::Editor, 0));
+        }
         match self.trying {
-            None => {
-                for by in [By::Timer, By::Editor] {
-                    let event = Event::Knock {
-                        by,
-                        late: 0,
-                        switch_on,
-                    };
-                    // 正在做的任务，页面上没有“现在就继续”。
-                    if by == By::Editor && self.task == Task::Running {
-                        continue;
-                    }
-                    let (world, then) = self.meet(&event);
-                    next.push(match then {
-                        Then::Go(ticket) => world.over(Some((ticket, false))),
-                        _ => world,
-                    });
+            None => {}
+            Some((_, false)) => {
+                next.push(self.check(Checked::Changed(PlanStopped::GrantChanged)));
+                if wanted {
+                    next.extend([Checked::Fits, Checked::Busy].map(|found| self.check(found)));
                 }
             }
-            Some((ticket, false)) => {
-                let gone = Checked::Changed(PlanStopped::GrantChanged);
-                let found = [Checked::Fits, Checked::Busy, gone];
-                for found in found.into_iter().skip(if wanted { 0 } else { 2 }) {
-                    let event = Event::Checked {
-                        found,
-                        ticket,
-                        late: 0,
-                    };
-                    let (world, then) = self.meet(&event);
-                    next.push(match then {
-                        Then::Send => world.over(Some((ticket, true))),
-                        Then::CheckAgain => world,
-                        _ => world.over(None),
-                    });
-                }
-            }
-            Some((ticket, true)) => {
-                for outcome in [&good, &shut, &unclear, &no_key] {
-                    let event = Event::Probed {
-                        ending: heard(outcome),
-                        ticket,
-                        wanted,
-                        left: true,
-                        switch_on,
-                    };
-                    next.push(self.meet(&event).0.over(None));
-                }
+            Some((_, true)) => {
+                next.extend([&good, &shut, &unclear, &no_key].map(|outcome| self.hear(outcome)));
             }
         }
         // 路上还有平常的几条，随时会被拒。
         let refused = Event::Refused {
-            ending: heard(&shut),
+            ending: ending(&shut, RESET + 2 * MINUTE),
             wanted,
             switch_on,
         };
         next.push(self.meet(&refused).0);
         if self.task == Task::Halted {
             next.push(self.meet(&Event::Cancel).0);
-            next.push(self.meet(&Event::Restore { switch_on }).0);
+            next.push(self.restored());
         }
-        let mut switched = self.meet(&Event::SwitchOff).0;
-        switched.switch_on = false;
-        next.push(switched);
+        next.push(self.switched_off());
         next.push(Self {
             switch_on: true,
             ..self.clone()
@@ -1142,8 +1237,60 @@ impl World {
     }
 }
 
-/// 点、查、答、取消、关开关、断电，先后怎么凑都走一遍：取消了的任务不再动，没有人叫的不发，也没有停在
-/// 半路上再也没人管的。
+/// 编辑点了“现在就继续”，那一路还没有结局，计划先变了：照样试完，成了就接上，又用尽就另排一份，不成的都
+/// 有个说法。计划变在发出去以前、以后都一样。
+#[test]
+fn a_click_is_seen_through_whatever_becomes_of_the_plan() {
+    let either = |world: World| [world.clone(), world.check(Checked::Fits)];
+    let cancelled = World::halted(plan(Standing::Cancelled));
+    let mut clicked = Vec::new();
+    // 几天前取消过的，点了又恢复自动继续：还没有巡查到的，和巡查说错过太久、停了的。
+    for trying in either(cancelled.knock(By::Editor, 2 * DAY)) {
+        let restored = trying.restored();
+        assert_eq!(restored.state(), Some(PlanState::Scheduled));
+        let too_late = restored.knock(By::Patrol, 2 * DAY);
+        assert_eq!(too_late.plan, Some(stopped(PlanStopped::TooLate)));
+        clicked.extend([restored, too_late]);
+    }
+    // 定时器那一路在试，编辑关了总开关，或者取消了自动继续；点在这以前、以后都算他点的。
+    for trying in either(World::halted(scheduled()).knock(By::Timer, 0)) {
+        let stop = |world: &World| [world.switched_off(), world.meet(&Event::Cancel).0];
+        for off in stop(&trying) {
+            assert_eq!(off.state(), Some(PlanState::Cancelled));
+            clicked.push(off.knock(By::Editor, 0));
+        }
+        clicked.extend(stop(&trying.knock(By::Editor, 0)));
+    }
+    // 后来恢复了，巡查又敲门，也不把它换回巡查的。
+    let again = |world: &World| world.restored().knock(By::Patrol, 0);
+    let patrolled: Vec<_> = clicked.iter().map(again).collect();
+    clicked.extend(patrolled);
+    assert_eq!(clicked.len(), 24);
+
+    for world in clicked {
+        let sent = if let Some((_, true)) = world.trying {
+            world
+        } else {
+            // 不发的，`meet` 里看有没有答复。
+            world.check(Checked::Busy);
+            world.check(Checked::Changed(PlanStopped::RoundChanged));
+            world.check(Checked::Fits)
+        };
+        assert!(matches!(sent.trying, Some((_, true))), "没有发\n{sent:#?}");
+        assert_eq!(sent.hear(&done()).task, Task::Running, "{sent:#?}");
+        let shut = sent.hear(&window(Some(RESET + 5 * HOUR)));
+        assert_eq!(shut.task, Task::Halted);
+        // 自动继续开着的接着排，取消着的不悄悄重开。
+        let expected = match sent.state() {
+            Some(PlanState::Cancelled) => PlanState::Cancelled,
+            _ => PlanState::Scheduled,
+        };
+        assert_eq!(shut.state(), Some(expected), "{sent:#?}");
+    }
+}
+
+/// 点、查、答、取消、关开关、断电，先后怎么凑都走一遍：取消了的任务不再动，没有人叫的不发，编辑点了的都有
+/// 下文，也没有停在半路上再也没人管的。
 #[test]
 fn no_order_of_events_restarts_or_strands_a_task() {
     let mut todo = vec![World {
@@ -1218,15 +1365,22 @@ fn three_knocks_at_once_let_one_through() {
 /// 同一个池的几个任务：按队里的先后放一条，编辑点的先，别的等它的结局。
 #[test]
 fn tasks_on_one_pool_wait_for_one_probe() {
-    let [a, b, c] = [(); 3].map(|()| TaskId::random());
+    // 号的大小和队里的先后是反的：照号挑，在这里红。
+    let [c, b, a] = [1, 2, 3].map(task);
     let claim = |by, queue, task| Claim {
         task,
         ticket: ticket(Some(&scheduled()), by, 0),
         queue,
     };
     let share = |with| Reply::Share { with };
+    // 队序一样的，谁写在前面都是同一个。
+    let tied = [claim(By::Timer, 1, a), claim(By::Timer, 1, b)];
+    assert_eq!(pick(None, &tied), [share(b), Reply::Go]);
+    let [first, second] = tied;
+    assert_eq!(pick(None, &[second, first]), [Reply::Go, share(b)]);
     let claims = [claim(By::Timer, 2, b), claim(By::Patrol, 1, a)];
     assert_eq!(pick(None, &claims), [share(a), Reply::Go]);
+    assert_eq!(pick(None, &[claims[1], claims[0]]), [Reply::Go, share(a)]);
     let mut claims = claims.to_vec();
     claims.push(claim(By::Editor, 9, c));
     assert_eq!(pick(None, &claims), [share(c), share(c), Reply::Go]);
