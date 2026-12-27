@@ -1879,7 +1879,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/keepalive tests/versions tests/manuscript tests/marks && cargo test --locked -p ai7-desktop --example driver && python tools/desktop-driver/run.py self-test",
       "card_path": "tasks/cards/T-232.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-233",
