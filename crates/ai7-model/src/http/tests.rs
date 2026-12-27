@@ -185,6 +185,159 @@ fn anthropic(text: &str, stop: &str) -> String {
         .collect()
 }
 
+/// 合成，事件和字段照 OpenAI Responses 流式事件页的示例。
+fn responses(text: &str, stop: &str) -> String {
+    let (kind, status, details) = match stop {
+        "completed" => ("response.completed", "completed", Value::Null),
+        reason => (
+            "response.incomplete",
+            "incomplete",
+            json!({ "reason": reason }),
+        ),
+    };
+    let head = json!({"id":"resp_1","status":"in_progress","model":"m-1","output":[],"usage":null});
+    let events = [
+        json!({"type":"response.created","response":head.clone()}),
+        json!({"type":"response.in_progress","response":head}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","summary":[]}}),
+        json!({"type":"response.reasoning_summary_text.delta","delta":"想一想"}),
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"message","role":"assistant","content":[]}}),
+        json!({"type":"response.output_text.delta","delta":text}),
+        json!({"type":kind,"response":{"id":"resp_1","status":status,"model":"m-1","error":null,"incomplete_details":details,
+            "output":[{"type":"message","content":[{"type":"output_text","text":text}]}],
+            "usage":{"input_tokens":130,"input_tokens_details":{"cached_tokens":100},"output_tokens":15,
+                "output_tokens_details":{"reasoning_tokens":8}}}}),
+    ];
+    events
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+/// 合成，字段照 Gemini `streamGenerateContent` 参考页的示例。没有单独的结尾标记。
+fn gemini(text: &str, finish: &str) -> String {
+    [
+        json!({"candidates":[{"content":{"parts":[{"text":"想一想","thought":true}],"role":"model"},"index":0}],"modelVersion":"m-1"}),
+        json!({"candidates":[{"content":{"parts":[{"text":text}],"role":"model"},"index":0}],"modelVersion":"m-1"}),
+        json!({"candidates":[{"content":{"parts":[{"text":""}],"role":"model"},"finishReason":finish,"index":0}],"modelVersion":"m-1",
+            "usageMetadata":{"promptTokenCount":130,"cachedContentTokenCount":100,"candidatesTokenCount":7,"thoughtsTokenCount":8,"totalTokenCount":145}}),
+    ]
+    .map(|data| format!("data: {data}\r\n\r\n"))
+    .concat()
+}
+
+const ALL: [Format; 4] = [
+    Format::ChatCompletions,
+    Format::AnthropicMessages,
+    Format::Responses,
+    Format::Gemini,
+];
+
+/// 每种格式正常写完、写到上限的样例。
+fn finished(format: Format, text: &str) -> String {
+    match format {
+        Format::ChatCompletions => chat(text, "stop"),
+        Format::AnthropicMessages => anthropic(text, "end_turn"),
+        Format::Responses => responses(text, "completed"),
+        Format::Gemini => gemini(text, "STOP"),
+    }
+}
+
+fn cut_off(format: Format, text: &str) -> String {
+    match format {
+        Format::ChatCompletions => chat(text, "length"),
+        Format::AnthropicMessages => anthropic(text, "max_tokens"),
+        Format::Responses => responses(text, "max_output_tokens"),
+        Format::Gemini => gemini(text, "MAX_TOKENS"),
+    }
+}
+
+#[tokio::test]
+async fn the_two_later_formats_give_the_same_result() {
+    for format in [Format::Responses, Format::Gemini] {
+        let settled = receive(format, stream(&finished(format, "第一条。"))).await;
+        assert_eq!(settled.outcome, Outcome::Completed(answer("第一条。")));
+        let tokens = settled.usage.tokens;
+        assert_eq!(tokens.received_chars, Some(4), "{format:?}");
+        assert_eq!(tokens.thinking_chars, Some(3), "{format:?}");
+        assert_eq!(tokens.input_total, Some(130), "{format:?}");
+        assert_eq!(tokens.cache_read, Some(100), "{format:?}");
+        assert_eq!(tokens.fresh, Some(30), "{format:?}");
+        // Gemini 把思考单列，加回去才和别家一个口径。
+        assert_eq!(tokens.output, Some(15), "{format:?}");
+    }
+}
+
+#[tokio::test]
+async fn contradictory_or_broken_later_streams_are_unknown() {
+    let whole = responses("好", "completed");
+    let cases = [
+        ("data: {坏的\n\n".to_owned(), UnknownReason::Malformed),
+        (whole.replace("m-1", "m-2"), UnknownReason::WrongModel),
+        (whole.replace("\"model\"", "\"x\""), UnknownReason::WrongModel),
+        // 结尾给的全文和一路收到的对不上，说明丢了一截。
+        (whole.replace("\"delta\":\"好\"", "\"delta\":\"\""), UnknownReason::Malformed),
+        (whole.replace("\"status\":\"completed\"", "\"status\":\"failed\""), UnknownReason::Malformed),
+        (responses("好", "content_filter"), UnknownReason::StoppedOtherwise),
+        (responses("好", "max_messages"), UnknownReason::StoppedOtherwise),
+        (whole.replace("response.output_text.delta", "response.refusal.delta").replace("output_text", "refusal"), UnknownReason::StoppedOtherwise),
+        (whole.replace("\"type\":\"reasoning\"", "\"type\":\"function_call\""), UnknownReason::StoppedOtherwise),
+        ("data: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"x\"}\n\n".into(), UnknownReason::FailedMidway),
+        ("data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"rate_limit_exceeded\"}}}\n\n".into(), UnknownReason::FailedMidway),
+        // 有的网关末尾多一个 `[DONE]`，但没有终态事件。
+        ("data: [DONE]\n\n".into(), UnknownReason::NoEnding),
+    ];
+    for (events, reason) in cases {
+        let settled = receive(Format::Responses, stream(&events)).await;
+        assert_eq!(why(&settled), reason, "{events}");
+    }
+
+    let whole = gemini("好", "STOP");
+    let cases = [
+        ("data: {坏的\n\n".to_owned(), UnknownReason::Malformed),
+        (whole.replace("m-1", "m-2"), UnknownReason::WrongModel),
+        (
+            whole.replace("modelVersion", "x"),
+            UnknownReason::WrongModel,
+        ),
+        (
+            whole.replace("\"index\":0", "\"index\":1"),
+            UnknownReason::Malformed,
+        ),
+        (gemini("好", "SAFETY"), UnknownReason::StoppedOtherwise),
+        (gemini("好", "RECITATION"), UnknownReason::StoppedOtherwise),
+        // 一次请求的上限，不是我们设的那个。
+        (
+            gemini("好", "CONTINUATION"),
+            UnknownReason::StoppedOtherwise,
+        ),
+        (gemini("好", "将来新加的"), UnknownReason::StoppedOtherwise),
+        (gemini("好", ""), UnknownReason::NoEnding),
+        (
+            whole.replace("\"text\":\"好\"", "\"functionCall\":{}"),
+            UnknownReason::StoppedOtherwise,
+        ),
+        (
+            "data: {\"modelVersion\":\"m-1\",\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}\n\n"
+                .into(),
+            UnknownReason::StoppedOtherwise,
+        ),
+        (
+            "data: {\"error\":{\"code\":500,\"status\":\"INTERNAL\"}}\n\n".into(),
+            UnknownReason::FailedMidway,
+        ),
+    ];
+    for (events, reason) in cases {
+        let settled = receive(Format::Gemini, stream(&events)).await;
+        assert_eq!(why(&settled), reason, "{events}");
+    }
+}
+
 #[tokio::test]
 async fn a_complete_chat_answer_is_accepted() {
     let settled = receive(Format::ChatCompletions, stream(&chat("第一条。", "stop"))).await;
@@ -247,6 +400,10 @@ async fn truncation_needs_a_trusted_ending() {
         .await;
         assert_eq!(settled.outcome, partial, "{stop}");
     }
+    for format in [Format::Responses, Format::Gemini] {
+        let settled = receive(format, stream(&cut_off(format, "第一条。"))).await;
+        assert_eq!(settled.outcome, partial, "{format:?}");
+    }
     // 说了写到上限，但没等到结尾标记。
     let cut = long.replace("data: [DONE]\n\n", "");
     let settled = receive(Format::ChatCompletions, stream(&cut)).await;
@@ -256,10 +413,8 @@ async fn truncation_needs_a_trusted_ending() {
 /// 从第一条正文断到最后一条收尾，断在哪里都不算数。
 #[tokio::test]
 async fn a_stream_cut_anywhere_is_unknown() {
-    for (format, whole) in [
-        (Format::ChatCompletions, chat("第一条。", "stop")),
-        (Format::AnthropicMessages, anthropic("第一条。", "end_turn")),
-    ] {
+    for (format, whole) in ALL.map(|format| (format, finished(format, "第一条。"))) {
+        let whole = whole.replace("\r\n", "\n");
         let ends: Vec<_> = whole.match_indices("\n\n").map(|(at, _)| at).collect();
         // 每条消息的末尾各断一次；最后一条只差收尾的空行。
         for end in ends {
@@ -595,11 +750,13 @@ async fn a_refusal_is_read_off_the_wire_and_sent_once() {
 
 #[tokio::test]
 async fn a_redirect_is_not_followed() {
-    let elsewhere = Server::start(stream(&chat("好", "stop")), Then::Close).await;
-    let location = format!("location: {}\r\n", elsewhere.address);
-    let settled = receive(Format::ChatCompletions, error(307, &location, "")).await;
-    assert_eq!(settled.outcome, Outcome::Refused(other(307)));
-    assert!(elsewhere.requests().is_empty());
+    for format in ALL {
+        let elsewhere = Server::start(stream(&finished(format, "好")), Then::Close).await;
+        let location = format!("location: {}\r\n", elsewhere.address);
+        let settled = receive(format, error(307, &location, "")).await;
+        assert_eq!(settled.outcome, Outcome::Refused(other(307)));
+        assert!(elsewhere.requests().is_empty(), "{format:?}");
+    }
 }
 
 #[tokio::test]
@@ -701,21 +858,17 @@ async fn cancelling_midway_leaves_it_maybe_sent() {
 
 #[tokio::test]
 async fn requests_match_each_format() {
-    let whole = [
-        (Format::ChatCompletions, stream(&chat("好", "stop"))),
-        (
-            Format::AnthropicMessages,
-            stream(&anthropic("好", "end_turn")),
-        ),
-    ];
-    for (format, reply) in whole {
-        let server = Server::start(reply, Then::Close).await;
+    for format in ALL {
+        let server = Server::start(stream(&finished(format, "好")), Then::Close).await;
         send(request(format, &server.address)).await;
         let sent = server.requests().remove(0);
         let (head, body) = sent.split_once("\r\n\r\n").unwrap();
         let body: Value = serde_json::from_str(body).unwrap();
-        assert_eq!(body["model"], MODEL);
-        assert_eq!(body["stream"], true);
+        // Gemini 的模型名和是否流式都在地址里。
+        if format != Format::Gemini {
+            assert_eq!(body["model"], MODEL);
+            assert_eq!(body["stream"], true);
+        }
         assert!(!head.contains(MANUSCRIPT));
         match format {
             Format::ChatCompletions => {
@@ -729,6 +882,22 @@ async fn requests_match_each_format() {
                 assert!(head.contains("anthropic-version: "));
                 assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
                 assert_eq!(body["messages"][0]["content"], MANUSCRIPT);
+            }
+            Format::Responses => {
+                assert!(head.contains(&format!("authorization: Bearer {HEADER_KEY}")));
+                assert_eq!(body["input"][0]["role"], "developer");
+                assert_eq!(body["input"][0]["content"], "找出错字。");
+                assert_eq!(body["input"][1]["content"], MANUSCRIPT);
+                assert_eq!(body["max_output_tokens"], 100);
+                // 不让服务商替我们存稿件。
+                assert_eq!(body["store"], false);
+            }
+            Format::Gemini => {
+                assert!(head.contains(&format!("x-goog-api-key: {HEADER_KEY}")));
+                assert!(head.starts_with("POST /v1?alt=sse "), "{head}");
+                assert_eq!(body["systemInstruction"]["parts"][0]["text"], "找出错字。");
+                assert_eq!(body["contents"][0]["parts"][0]["text"], MANUSCRIPT);
+                assert_eq!(body["generationConfig"]["maxOutputTokens"], 100);
             }
         }
     }
@@ -748,6 +917,8 @@ fn unsafe_addresses_and_keys_are_stopped_before_sending() {
         "http://127.0.0.1.example.com/v1",
         "ftp://127.0.0.1/v1",
         "不是地址",
+        // 账号写在地址里会变成另一个密钥头。
+        "https://user:pw@example.com/v1",
     ] {
         assert_eq!(refused(endpoint, HEADER_KEY), NotSendable::BadAddress);
     }
@@ -792,7 +963,7 @@ async fn a_request_carries_these_headers_and_nothing_else() {
     let program = concat!("ai7/", env!("CARGO_PKG_VERSION"));
     let id = Session::random_id();
     assert_ne!(id, Session::random_id());
-    for format in [Format::ChatCompletions, Format::AnthropicMessages] {
+    for format in ALL {
         for with in [false, true] {
             let server = Server::start(String::new(), Then::Close).await;
             let session = with.then(|| Session::new("x-opencode-session", &id).unwrap());
@@ -807,9 +978,10 @@ async fn a_request_carries_these_headers_and_nothing_else() {
                 ("user-agent", program.to_owned()),
             ];
             match format {
-                Format::ChatCompletions => {
+                Format::ChatCompletions | Format::Responses => {
                     expected.push(("authorization", format!("Bearer {HEADER_KEY}")));
                 }
+                Format::Gemini => expected.push(("x-goog-api-key", HEADER_KEY.to_owned())),
                 Format::AnthropicMessages => {
                     expected.push(("x-api-key", HEADER_KEY.to_owned()));
                     expected.push(("anthropic-version", anthropic::VERSION.to_owned()));
@@ -883,13 +1055,8 @@ async fn refusal_words_reach_the_caller_and_nothing_printable() {
 
 #[tokio::test]
 async fn first_byte_is_the_first_piece_of_content() {
-    for (format, reply) in [
-        (Format::ChatCompletions, stream(&chat("好", "stop"))),
-        (
-            Format::AnthropicMessages,
-            stream(&anthropic("好", "end_turn")),
-        ),
-    ] {
+    for format in ALL {
+        let reply = stream(&finished(format, "好"));
         let settled = receive(format, reply).await;
         let first = settled.usage.first_byte_ms.unwrap();
         assert!(first <= settled.usage.elapsed_ms);
@@ -909,4 +1076,215 @@ async fn first_byte_is_the_first_piece_of_content() {
     .await;
     assert_eq!(why(&settled), UnknownReason::SilenceTimeout);
     assert_eq!(settled.usage.first_byte_ms, None);
+}
+
+/// OpenAI 的两种格式是同一套错误码。
+#[test]
+fn responses_refusals_use_the_openai_codes() {
+    let body = |code: &str| json!({"error":{"message":"x","type":"x","code":code}}).to_string();
+    let cases = [
+        (
+            429,
+            Some(20),
+            body("rate_limit_exceeded"),
+            limited(Some(20)),
+        ),
+        (
+            429,
+            None,
+            body("credit_balance_exhausted"),
+            Refusal::BalanceExhausted,
+        ),
+        (
+            429,
+            None,
+            body("project_spend_limit_exceeded"),
+            window(None),
+        ),
+        (
+            400,
+            None,
+            body("context_length_exceeded"),
+            Refusal::ContextTooLong,
+        ),
+        (429, None, body("x"), other(429)),
+    ];
+    for (status, retry_after, body, expected) in cases {
+        let got = refusal::classify(Format::Responses, status, retry_after, body.as_bytes(), NOW);
+        assert_eq!(got, expected, "{status} {body}");
+    }
+}
+
+/// 官方页面只给了余额用尽的状态码；别的只认服务商给的等待时间。
+#[test]
+fn gemini_refusals_only_use_what_is_documented() {
+    let body = |status: u16, name: &str, message: &str| {
+        json!({"error":{"code":status,"message":message,"status":name}}).to_string()
+    };
+    let exhausted = body(429, "RESOURCE_EXHAUSTED", "x");
+    let cases = [
+        (
+            402,
+            None,
+            body(402, "FAILED_PRECONDITION", "x"),
+            Refusal::BalanceExhausted,
+        ),
+        (429, Some(20), exhausted.clone(), limited(Some(20))),
+        (429, Some(7200), exhausted.clone(), window(Some(NOW + 7200))),
+        // 没有等待时间的不猜是限流还是当天额度用完。
+        (429, None, exhausted, other(429)),
+        // 装不下没有可信的认法，原样挂起。
+        (
+            400,
+            None,
+            body(
+                400,
+                "INVALID_ARGUMENT",
+                "The input token count exceeds the maximum",
+            ),
+            other(400),
+        ),
+        (403, None, body(403, "PERMISSION_DENIED", "x"), other(403)),
+        (503, Some(5), body(503, "UNAVAILABLE", "x"), other(503)),
+    ];
+    for (status, retry_after, body, expected) in cases {
+        let got = refusal::classify(Format::Gemini, status, retry_after, body.as_bytes(), NOW);
+        assert_eq!(got, expected, "{status} {body}");
+    }
+}
+
+async fn noted(format: Format, reply: String) -> (Settled, Option<ErrorNote>) {
+    let server = Server::start(reply, Then::Close).await;
+    let ledger = FakeLedger::new("p1");
+    let prepared = prepare(request(format, &server.address)).unwrap();
+    let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
+    let departure = registered.depart().await.unwrap();
+    let (arrived, note) = prepared.send_noting(departure).await;
+    (arrived.settle().await.unwrap(), note)
+}
+
+fn note(status: u16, code: Option<&str>, request_id: Option<&str>) -> Option<ErrorNote> {
+    Some(ErrorNote {
+        status,
+        code: code.map(Into::into),
+        request_id: request_id.map(Into::into),
+    })
+}
+
+#[tokio::test]
+async fn an_unrecognized_error_keeps_only_status_code_and_request_id() {
+    let echo = |code: &str| {
+        json!({"error":{"type":"invalid_request_error","code":code,"message":MANUSCRIPT},"request_id":"req_body"})
+            .to_string()
+    };
+    let cases = [
+        (
+            error(400, "x-request-id: req_1\r\n", &echo("bad_thing")),
+            note(400, Some("bad_thing"), Some("req_1")),
+        ),
+        (
+            error(400, "request-id: req_2\r\n", &echo("bad_thing")),
+            note(400, Some("bad_thing"), Some("req_2")),
+        ),
+        // 头里没有就取应答里的。
+        (
+            error(404, "", &echo("gone")),
+            note(404, Some("gone"), Some("req_body")),
+        ),
+        // 原因码里塞了稿件或密钥的，整个不要，退到下一项。
+        (
+            error(400, "", &echo(MANUSCRIPT)),
+            note(400, Some("invalid_request_error"), Some("req_body")),
+        ),
+        (
+            error(400, &format!("x-request-id: {HEADER_KEY}\r\n"), MANUSCRIPT),
+            note(400, None, None),
+        ),
+        (
+            stream(&format!(
+                "data: {}\n\n",
+                json!({"type":"error","code":"server_error","message":MANUSCRIPT})
+            )),
+            note(200, Some("server_error"), None),
+        ),
+    ];
+    for (reply, expected) in cases {
+        let (settled, got) = noted(Format::Responses, reply).await;
+        assert_eq!(got, expected);
+        let kept = format!(
+            "{got:?}{}",
+            serde_json::to_string(&settled.outcome).unwrap()
+        );
+        assert!(!kept.contains("镇纸"), "{kept}");
+    }
+    // 认得的拒单和正常写完的都不用记。
+    let limited = error(429, "retry-after: 3\r\n", &echo("rate_limit_exceeded"));
+    assert_eq!(noted(Format::Responses, limited).await.1, None);
+    let fine = stream(&finished(Format::Responses, "好"));
+    assert_eq!(noted(Format::Responses, fine).await.1, None);
+}
+
+#[test]
+fn a_confirmed_address_is_used_only_while_it_stays_the_same() {
+    let confirmed = ConfirmedAddress::confirm("https://Gate.example.com:443/v1/").unwrap();
+    assert_eq!(confirmed.as_str(), "https://gate.example.com/v1");
+    let endpoint = |current: &str, format| confirmed.endpoint(current, format, MODEL);
+    for (format, expected) in [
+        (
+            Format::ChatCompletions,
+            "https://gate.example.com/v1/chat/completions",
+        ),
+        (Format::Responses, "https://gate.example.com/v1/responses"),
+        (
+            Format::AnthropicMessages,
+            "https://gate.example.com/v1/v1/messages",
+        ),
+        (
+            Format::Gemini,
+            "https://gate.example.com/v1/v1beta/models/m-1:streamGenerateContent?alt=sse",
+        ),
+    ] {
+        assert_eq!(
+            endpoint("https://gate.example.com/v1", format).unwrap(),
+            expected
+        );
+    }
+    for changed in [
+        "https://gate.example.com/v2",
+        "https://gate.example.com/V1",
+        "https://gate.example.com:8443/v1",
+        "https://evil.example.com/v1",
+    ] {
+        assert_eq!(
+            endpoint(changed, Format::Responses),
+            Err(AddressError::NeedsConfirmation),
+            "{changed}"
+        );
+    }
+    for bad in [
+        "http://gate.example.com/v1",
+        "https://user@gate.example.com/v1",
+        "https://gate.example.com/v1?key=1",
+        "https://gate.example.com/v1#x",
+    ] {
+        assert_eq!(
+            ConfirmedAddress::confirm(bad),
+            Err(AddressError::Bad),
+            "{bad}"
+        );
+    }
+    // 存盘再读回来也过同样的检查。
+    let saved = serde_json::to_string(&confirmed).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ConfirmedAddress>(&saved).unwrap(),
+        confirmed
+    );
+    assert!(serde_json::from_str::<ConfirmedAddress>("\"http://example.com\"").is_err());
+    for model in ["", "a/b", "a?b", "..", "a:b"] {
+        assert_eq!(
+            confirmed.endpoint(confirmed.as_str(), Format::Gemini, model),
+            Err(AddressError::Bad),
+            "{model}"
+        );
+    }
 }

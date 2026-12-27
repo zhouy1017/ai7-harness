@@ -7,6 +7,8 @@ use crate::send::{Lines, UnknownReason};
 pub(super) struct Events {
     lines: Lines,
     data: Vec<String>,
+    /// 读出错的那一条，好从里面取原因码。
+    failed: String,
 }
 
 impl Events {
@@ -26,11 +28,20 @@ impl Events {
                     .push(data.strip_prefix(' ').unwrap_or(data).to_owned());
             } else if line.is_empty() && !self.data.is_empty() {
                 let data = std::mem::take(&mut self.data).join("\n");
-                if reader.event(&data)? {
-                    return Ok(true);
+                match reader.event(&data) {
+                    Ok(true) => return Ok(true),
+                    Ok(false) => {}
+                    Err(reason) => {
+                        self.failed = data;
+                        return Err(reason);
+                    }
                 }
             }
         }
         Ok(false)
+    }
+
+    pub(super) fn failed(self) -> String {
+        self.failed
     }
 }
