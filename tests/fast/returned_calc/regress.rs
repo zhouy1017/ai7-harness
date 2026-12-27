@@ -3,7 +3,7 @@
 use ai7_docx::{
     export::ExportOptions,
     import::{self, Exported, RevisionChoice},
-    model::Document,
+    model::{Document, View},
 };
 use ai7_protocol::ids::MarkId;
 use ai7_reading::returned::{Answer, Place, Report, RevisionFate, Row, Sent};
@@ -297,4 +297,300 @@ fn an_accepted_suggestion_beside_the_same_character_is_done() {
     let new = "他慢慢地推开门，把灯轻轻放在桌子上。";
     let (report, _) = case.run(&document(&[vec![t(new)], vec![t(BRIDGE)]], Vec::new()));
     assert_eq!(report.responses[0].answer, Answer::Done);
+}
+
+const LAMP: &str = "渡口的灯亮了一夜。风从河面上吹过来。船工把缆绳收好，回屋睡下了。";
+
+/// 一段返稿，账上是照旧稿的几处建议。返回回应和新稿的头一段。
+fn answers(old: &str, changes: &[(&str, &str)], pieces: Vec<Piece>) -> (Vec<Answer>, String) {
+    let mut case = Case::new(&[old, BRIDGE]);
+    for &(quote, replacement) in changes {
+        let from = old[..old.find(quote).unwrap()].chars().count();
+        let (mark, id) = (MarkId::random(), case.ids[0]);
+        let row = suggested(mark, id, old, from, quote, replacement);
+        case.ledger.push(row);
+    }
+    let (report, new) = case.run(&document(&[pieces, vec![t(BRIDGE)]], Vec::new()));
+    let all = report.responses.into_iter().map(|one| one.answer);
+    (all.collect(), new[0].clone())
+}
+
+fn held_back(answer: &Answer) -> bool {
+    matches!(answer, Answer::Pending | Answer::Unsure)
+}
+
+/// 三条挨着、两头照改、中间没碰：没点头的删除一个字都不少。
+#[test]
+fn an_untouched_deletion_survives_when_both_its_neighbours_changed() {
+    let wind = "风从河面上吹过来。";
+    let (all, new) = answers(
+        LAMP,
+        &[("亮了一夜。", "亮到天明。"), (wind, ""), ("船工", "老周")],
+        vec![
+            t("渡口的灯亮到天明。"),
+            del(EDITOR, wind),
+            t("老周把缆绳收好，回屋睡下了。"),
+        ],
+    );
+    assert_eq!(
+        new,
+        "渡口的灯亮到天明。风从河面上吹过来。老周把缆绳收好，回屋睡下了。"
+    );
+    assert!(held_back(&all[1]), "{all:?}");
+
+    let (all, new) = answers(
+        HARBOR,
+        &[("每天", ""), ("天不亮", "拂晓前"), ("就起来", "便起身")],
+        vec![
+            t("渡口的船工"),
+            del(EDITOR, "天不亮"),
+            ins(EDITOR, "拂晓前"),
+            t("便起身修补渔网。"),
+        ],
+    );
+    assert_eq!(new, "渡口的船工天不亮便起身修补渔网。");
+    assert!(held_back(&all[1]), "{all:?}");
+
+    // 只有一条建议，两边是作者自己改的。
+    let (all, new) = answers(
+        HARBOR,
+        &[("天不亮", "")],
+        vec![
+            t("渡口的船工天天"),
+            del(EDITOR, "天不亮"),
+            t("忙着修补渔网。"),
+        ],
+    );
+    assert_eq!(new, "渡口的船工天天天不亮忙着修补渔网。");
+    assert!(held_back(&all[0]), "{all:?}");
+}
+
+/// 开着修订把我们插的字整个划掉、没在那里另写字：只处理了一半，原字不丢。
+#[test]
+fn striking_out_our_insertion_keeps_the_words_we_would_delete() {
+    for (quote, replacement) in [
+        ("天不亮", "拂晓前"),
+        ("每天天不亮就起来修补渔网。", "日日早起。"),
+    ] {
+        let from = HARBOR.find(quote).unwrap();
+        let struck = Piece::Both(EDITOR.into(), "作者".into(), replacement.into());
+        let pieces = vec![
+            t(&HARBOR[..from]),
+            del(EDITOR, quote),
+            struck,
+            t(&HARBOR[from + quote.len()..]),
+        ];
+        let (all, new) = answers(HARBOR, &[(quote, replacement)], pieces);
+        assert_eq!(new, HARBOR);
+        assert!(matches!(all[0], Answer::Kept | Answer::Unsure), "{all:?}");
+    }
+}
+
+/// Word 删除个人信息以后，一条没处理的返稿不能说成已照改。
+#[test]
+fn a_manuscript_with_its_signatures_removed_is_not_taken_as_accepted() {
+    for name in [Some("作者"), None] {
+        let (case, mut document) = round_trip(&[LAMP, BRIDGE], |book| {
+            book.suggest(0, "风从河面上吹过来。", "").body = Some("这句多了".into());
+            book.suggest(0, "船工", "老周");
+        });
+        for one in &mut document.revisions {
+            one.author = name.map(str::to_string);
+        }
+        for one in &mut document.comments {
+            one.author = name.map(str::to_string);
+        }
+        let (report, new) = case.run(&document);
+        assert_eq!(new, case.old, "{name:?}");
+        for response in &report.responses {
+            assert!(held_back(&response.answer), "{name:?} {response:?}");
+        }
+        for fate in &report.revisions {
+            assert!(matches!(fate, RevisionFate::Unsettled { .. }), "{fate:?}");
+        }
+    }
+}
+
+/// 挨着的几条照账拼，同一段别处另改了字不连累它们。
+#[test]
+fn a_change_elsewhere_in_the_paragraph_does_not_blur_neighbouring_suggestions() {
+    let old = "渡口的船工每天天不亮就起来修补渔网，太阳出来才回家吃饭。";
+    let dawn = "就起来修补渔网，太阳出来才回家用饭。";
+    // 加字的建议没有原文，说清加在哪个词前面。
+    let run = |changes: &[(&str, &str, &str)], new: &str| {
+        let mut case = Case::new(&[old, BRIDGE]);
+        for &(at, quote, replacement) in changes {
+            let from = old[..old.find(at).unwrap()].chars().count();
+            let (mark, id) = (MarkId::random(), case.ids[0]);
+            let row = suggested(mark, id, old, from, quote, replacement);
+            case.ledger.push(row);
+        }
+        let (report, _) = case.run(&document(&[vec![t(new)], vec![t(BRIDGE)]], Vec::new()));
+        let all = report.responses.into_iter().map(|one| one.answer);
+        all.collect::<Vec<_>>()
+    };
+    let every = ("每天", "每天", "");
+    let dawn_word = ("天不亮", "天不亮", "拂晓前");
+    let all = run(&[every, dawn_word], &format!("渡口的船工拂晓前{dawn}"));
+    assert_eq!(all, [Answer::Done, Answer::Done]);
+    let always = ("天不亮", "", "总是");
+    let all = run(&[every, always], &format!("渡口的船工总是天不亮{dawn}"));
+    assert_eq!(all, [Answer::Done, Answer::Done]);
+    let wind = ("就起来", "", "，顶着风，");
+    let all = run(&[dawn_word, wind], &format!("渡口的船工每天拂晓前{dawn}"));
+    assert_eq!(all, [Answer::Done, Answer::Kept]);
+}
+
+/// 短句改过、紧挨着又写了一句原样的：标记不带到抄的那一句上。
+#[test]
+fn a_short_sentence_typed_again_beside_the_original_does_not_take_its_mark() {
+    let nod = "他点了点头。";
+    let old = [HARBOR, BRIDGE, nod, SCHOOL];
+    for (quote, replacement, pieces) in [
+        // 建议没碰，修订还挂着。
+        (
+            "头",
+            "脑袋",
+            vec![
+                vec![t(nod)],
+                vec![
+                    t("林嫂低下"),
+                    del(EDITOR, "头"),
+                    ins(EDITOR, "脑袋"),
+                    t("。"),
+                ],
+            ],
+        ),
+        (
+            "他点了点头",
+            "林嫂没有应声",
+            vec![vec![t(nod)], vec![t("林嫂没有应声。")]],
+        ),
+    ] {
+        for apart in [false, true] {
+            let mut case = Case::new(&old);
+            let mark = MarkId::random();
+            let from = nod[..nod.find(quote).unwrap()].chars().count();
+            case.ledger = vec![suggested(mark, case.ids[2], nod, from, quote, replacement)];
+            case.held = vec![held(mark, span(case.ids[2], nod, quote))];
+            let new = match apart {
+                false => [
+                    vec![vec![t(HARBOR)], vec![t(BRIDGE)]],
+                    pieces.clone(),
+                    vec![vec![t(SCHOOL)]],
+                ]
+                .concat(),
+                true => vec![
+                    vec![t(HARBOR)],
+                    pieces[0].clone(),
+                    vec![t(BRIDGE)],
+                    pieces[1].clone(),
+                    vec![t(SCHOOL)],
+                ],
+            };
+            let (report, _) = case.run(&document(&new, Vec::new()));
+            let answer = &report.responses[0].answer;
+            assert!(held_back(answer), "{quote} {apart} {answer:?}");
+            let place = report.held[0].place;
+            let typed = if apart { 1 } else { 2 };
+            assert!(
+                !matches!(place, Place::Kept(at) if at.paragraph == typed),
+                "{quote} {apart} {place:?}"
+            );
+        }
+    }
+}
+
+/// 改过的短对白并进前一段、旧稿里的前邻又挪走了：那句还在。
+#[test]
+fn a_line_merged_away_is_not_called_deleted_when_its_neighbour_moved() {
+    let old = [HARBOR, SCHOOL, "算了吧。", BRIDGE, MARKET];
+    let joined = format!("{HARBOR}“罢了吧。”");
+    let new = [&*joined, BRIDGE, MARKET, SCHOOL];
+    let report = suggesting(&old, 2, "算了", "罢了", &new);
+    let answer = &report.responses[0].answer;
+    assert!(
+        matches!(answer, Answer::Done | Answer::Unsure),
+        "{answer:?}"
+    );
+    assert_ne!(report.held[0].place, Place::Gone);
+}
+
+/// 短句照改以后，作者在附近又写了一句原样的：不说没有改。
+#[test]
+fn an_accepted_short_sentence_typed_again_nearby_is_not_called_untouched() {
+    for (line, quote, replacement, done) in [
+        ("他点了点头。", "点了点头", "应了一声", "他应了一声。"),
+        ("天已经黑了。", "已经黑了", "擦黑", "天擦黑。"),
+        ("老周没有说话。", "没有说话", "一声不响", "老周一声不响。"),
+    ] {
+        let old = [HARBOR, line, SCHOOL, MARKET, BRIDGE];
+        for new in [
+            [line, HARBOR, done, SCHOOL, MARKET, BRIDGE],
+            [HARBOR, line, done, SCHOOL, MARKET, BRIDGE],
+            [HARBOR, done, line, SCHOOL, MARKET, BRIDGE],
+        ] {
+            let report = suggesting(&old, 1, quote, replacement, &new);
+            let answer = &report.responses[0].answer;
+            assert!(
+                matches!(answer, Answer::Done | Answer::Unsure),
+                "{new:?} {answer:?}"
+            );
+            let place = report.held[0].place;
+            assert!(!matches!(place, Place::Kept(_)), "{new:?} {place:?}");
+        }
+    }
+}
+
+/// 整本公开样书只改一成：没改、没挪、全书只有一份的段上，标记几乎全部给出新位置。
+#[test]
+fn marks_on_untouched_paragraphs_of_a_whole_book_keep_their_places() {
+    let bytes = crate::word_export::sample("SampleBooks/luxun-nahan.docx");
+    let book = import::open("呐喊.docx", &bytes).unwrap();
+    let body: Vec<String> = book
+        .document()
+        .lay_out(View::Clean)
+        .into_iter()
+        .map(|one| one.text)
+        .filter(|one| !one.trim().is_empty())
+        .collect();
+    let old: Vec<&str> = body.iter().map(String::as_str).collect();
+    let mut case = Case::new(&old);
+    let mut new: Vec<String> = Vec::new();
+    let mut steady = Vec::new();
+    for (at, one) in body.iter().enumerate() {
+        match at % 33 {
+            // 删掉。
+            5 => continue,
+            // 改字。
+            8 | 18 | 28 => new.push(format!("又说{one}")),
+            _ => {
+                let long = one.chars().count() >= 2;
+                if long && old.iter().filter(|other| *other == one).count() == 1 {
+                    steady.push((at, new.len()));
+                }
+                new.push(one.clone());
+            }
+        }
+        // 添一段。
+        if at % 33 == 13 {
+            new.push(format!("这一段是后来添上的第{at}处。"));
+        }
+    }
+    for &(at, _) in &steady {
+        let quote: String = body[at].chars().take(2).collect();
+        let span = span(case.ids[at], &body[at], &quote);
+        case.held.push(held(MarkId::random(), span));
+    }
+    let pieces: Vec<Vec<Piece>> = new.iter().map(|one| vec![t(one)]).collect();
+    let (report, _) = case.run(&document(&pieces, Vec::new()));
+    let mut lost = 0;
+    for (carried, &(at, to)) in report.held.iter().zip(&steady) {
+        match carried.place {
+            Place::Kept(found) => assert_eq!(found.paragraph, to, "{at}"),
+            _ => lost += 1,
+        }
+    }
+    assert!(steady.len() > 500, "{}", steady.len());
+    assert!(lost * 100 < steady.len(), "{lost}/{}", steady.len());
 }

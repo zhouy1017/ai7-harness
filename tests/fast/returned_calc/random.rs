@@ -50,6 +50,8 @@ enum Action {
     /// 只点了一半：删的那一半还挂着（插的被拒绝），或者插的那一半还挂着（删的被接受）。
     KeptDeletion,
     KeptInsertion,
+    /// 开着修订把我们插的字整个划掉，删的那一半还挂着。
+    Struck,
 }
 
 struct Marked {
@@ -60,6 +62,8 @@ struct Marked {
     replacement: Option<String>,
     action: Action,
     sent: Comment,
+    /// 作者紧挨着这一处另打了字。
+    typed_beside: bool,
 }
 
 /// 返稿里的一小截。
@@ -78,13 +82,21 @@ fn text_of(bit: &Bit, marks: &[Marked]) -> String {
         Bit::Spot(mark) => {
             let one = &marks[*mark];
             match one.action {
-                Action::Leave | Action::Reject | Action::KeptDeletion => one.quote.clone(),
+                Action::Leave | Action::Reject | Action::KeptDeletion | Action::Struck => {
+                    one.quote.clone()
+                }
                 Action::Accept | Action::KeptInsertion => one.replacement.clone().unwrap(),
                 Action::Modify | Action::Tracked => {
-                    format!("改{}", one.quote.chars().rev().collect::<String>())
-                        .chars()
-                        .map(|c| common((c as usize * 7 + 3) % COMMON))
-                        .collect()
+                    let typed: String =
+                        format!("改{}", one.quote.chars().rev().collect::<String>())
+                            .chars()
+                            .map(|c| common((c as usize * 7 + 3) % COMMON))
+                            .collect();
+                    // 和建议一字不差的另打，从文件里看和照改分不开，不造。
+                    match one.replacement.as_deref() {
+                        Some(words) if !words.is_empty() && typed.contains(words) => "了了".into(),
+                        _ => typed,
+                    }
                 }
             }
         }
@@ -98,16 +110,21 @@ struct Tally {
     comments_missed: usize,
     answers: usize,
     answers_missed: usize,
+    /// 只加字的建议另数：没有原字可认，作者在旁边动过手的只能说不准。
+    added: usize,
+    added_missed: usize,
     held: usize,
     held_missed: usize,
     revisions: usize,
     revisions_missed: usize,
-    stray: usize,
+    lost: Vec<u64>,
     wrong: Vec<String>,
 }
 
 fn one_case(seed: u64, tally: &mut Tally) {
     let dice = &mut Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    // Word 删除个人信息：修订和批注的署名都换成一个。
+    let renamed = dice.chance(8);
     let count = 3 + dice.roll(7);
     let mut old: Vec<String> = Vec::new();
     for _ in 0..count {
@@ -127,10 +144,18 @@ fn one_case(seed: u64, tally: &mut Tally) {
         let letters: Vec<char> = words.chars().collect();
         let mut from = dice.roll(4);
         while from + 4 < letters.len() && marks.len() < 8 && dice.chance(45) {
-            let length = 2 + dice.roll(2);
+            // 有的建议只加字，不删字。
+            let length = match dice.chance(12) {
+                true => 0,
+                false => 2 + dice.roll(2),
+            };
             let quote: String = letters[from..from + length].iter().collect();
-            let replacement = dice.chance(60).then(|| {
+            let replacement = (length == 0 || dice.chance(60)).then(|| {
                 let next = letters[from + length];
+                if length == 0 {
+                    let added = 1 + dice.roll(3);
+                    return dice.words(added);
+                }
                 match dice.roll(6) {
                     // 只删。
                     0 => String::new(),
@@ -164,9 +189,11 @@ fn one_case(seed: u64, tally: &mut Tally) {
                         Action::Tracked,
                         Action::KeptDeletion,
                         Action::KeptInsertion,
+                        Action::Struck,
                     ];
-                    // 只删的建议没有“一半”。
-                    all[dice.roll(if words.is_empty() { 5 } else { 7 })]
+                    // 只删、只加的建议没有“一半”；换过署名的稿子这里不造点一半的。
+                    let halved = !words.is_empty() && !quote.is_empty() && !renamed;
+                    all[dice.roll(if halved { 8 } else { 5 })]
                 }
                 None => Action::Reject,
             };
@@ -178,6 +205,7 @@ fn one_case(seed: u64, tally: &mut Tally) {
                 replacement,
                 action,
                 sent,
+                typed_beside: false,
             });
             from += length + dice.roll(5);
         }
@@ -205,12 +233,50 @@ fn one_case(seed: u64, tally: &mut Tally) {
         }
         bits.push(Bit::Plain(letters[at..].iter().collect()));
         // 标记以外打几个字。
+        let size = letters.len();
         if dice.chance(25) {
             let length = 1 + dice.roll(3);
             let typed = Bit::Plain(dice.words(length));
-            match dice.chance(50) {
+            let first = dice.chance(50);
+            match first {
                 true => bits.insert(0, typed),
                 false => bits.push(typed),
+            }
+            for mark in marks.iter_mut().filter(|one| one.paragraph == paragraph) {
+                let end = mark.from + mark.quote.chars().count();
+                mark.typed_beside |= first && mark.from == 0 || !first && end == size;
+            }
+        }
+        // 同一段别处改一个字。
+        if dice.chance(20) {
+            let plain: Vec<usize> = (0..bits.len())
+                .filter(|&nth| matches!(&bits[nth], Bit::Plain(x) if !x.is_empty()))
+                .filter(|&nth| !matches!(bits.get(nth.wrapping_sub(1)), Some(Bit::Start(_))))
+                .collect();
+            if !plain.is_empty() {
+                let nth = plain[dice.roll(plain.len())];
+                let Bit::Plain(text) = &bits[nth] else {
+                    unreachable!()
+                };
+                let mut all: Vec<char> = text.chars().collect();
+                let at = dice.roll(all.len());
+                let length = 1 + dice.roll(2);
+                let typed: Vec<char> = dice.words(length).chars().collect();
+                let edge = (at == 0, at + 1 == all.len());
+                all.splice(at..=at, typed);
+                bits[nth] = Bit::Plain(all.into_iter().collect());
+                let mut near = Vec::new();
+                for (other, bit) in bits.iter().enumerate() {
+                    if let Bit::Spot(mark) = bit
+                        && (edge.0 && other < nth && nth - other <= 3
+                            || edge.1 && other > nth && other - nth <= 3)
+                    {
+                        near.push(*mark);
+                    }
+                }
+                for mark in near {
+                    marks[mark].typed_beside = true;
+                }
             }
         }
         paragraphs.push(bits);
@@ -248,6 +314,14 @@ fn one_case(seed: u64, tally: &mut Tally) {
                         _ => {}
                     }
                     (open == 0 && matches!(bit, Bit::End(_))).then_some(nth + 1)
+                })
+                // 两半都要留着几个原字：单把加的字拆出去再挪走，从原处看不出来。
+                .filter(|&cut| {
+                    let plain = |bits: &[Bit]| {
+                        bits.iter()
+                            .any(|bit| matches!(bit, Bit::Plain(x) if x.chars().count() > 1))
+                    };
+                    plain(&bits[..cut]) && plain(&bits[cut..])
                 })
                 .collect();
             if !breaks.is_empty() {
@@ -327,7 +401,7 @@ fn one_case(seed: u64, tally: &mut Tally) {
                 one.durable_id = other.durable_id.clone();
             }
         }
-        if dice.chance(10) {
+        if dice.chance(10) || renamed {
             one.author = Some("作者".into());
         }
         comments.push(one);
@@ -343,6 +417,9 @@ fn one_case(seed: u64, tally: &mut Tally) {
             copy.id = "77".into();
             copy.para_id = Some("00000077".into());
             copy.durable_id = Some("00000077".into());
+            if renamed {
+                copy.author = Some("作者".into());
+            }
             let nth = comments.len();
             comments.push(copy);
             truth.push(Some((of, true)));
@@ -366,13 +443,41 @@ fn one_case(seed: u64, tally: &mut Tally) {
         }
     }
 
+    // 作者的批注、抄来的批注带进的几个字，旁边那条建议上另打的字，都算紧挨着打了字。
+    {
+        let written: Vec<&Bit> = order
+            .iter()
+            .flatten()
+            .filter(|bit| !text_of(bit, &marks).is_empty() || matches!(bit, Bit::Spot(_)))
+            .collect();
+        let mut near = Vec::new();
+        for two in written.windows(2) {
+            for (spot, other) in [(two[0], two[1]), (two[1], two[0])] {
+                let Bit::Spot(nth) = spot else { continue };
+                let typed = match other {
+                    Bit::Plain(x) => x == "又" || x == "。",
+                    Bit::Spot(one) => {
+                        matches!(marks[*one].action, Action::Modify | Action::Tracked)
+                    }
+                    _ => false,
+                };
+                if typed {
+                    near.push(*nth);
+                }
+            }
+        }
+        for nth in near {
+            marks[nth].typed_beside = true;
+        }
+    }
+
     // 拼出返稿，顺手记下每条标记的字在新稿哪里。
     let mut pieces: Vec<Vec<Piece>> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
     let mut spots: Vec<Vec<(usize, u32)>> = vec![Vec::new(); marks.len()];
-    let mut pending: Vec<usize> = Vec::new();
     // 带着修订的每一截是哪条标记的，作者自己改的空着；照先后。
     let mut signed: Vec<Option<usize>> = Vec::new();
+    let editor = if renamed { "作者" } else { EDITOR };
     for bits in &order {
         let mut mine = Vec::new();
         let mut text = String::new();
@@ -392,15 +497,19 @@ fn one_case(seed: u64, tally: &mut Tally) {
                     let mut sides: Vec<(Piece, Option<usize>)> = Vec::new();
                     match mark.action {
                         Action::Leave => {
-                            sides.push((del(EDITOR, &mark.quote), Some(*nth)));
-                            sides.push((ins(EDITOR, &new), Some(*nth)));
-                            pending.push(*nth);
+                            sides.push((del(editor, &mark.quote), Some(*nth)));
+                            sides.push((ins(editor, &new), Some(*nth)));
                         }
                         Action::KeptDeletion => {
-                            sides.push((del(EDITOR, &mark.quote), Some(*nth)));
+                            sides.push((del(editor, &mark.quote), Some(*nth)));
                         }
                         Action::KeptInsertion => {
-                            sides.push((ins(EDITOR, &new), Some(*nth)));
+                            sides.push((ins(editor, &new), Some(*nth)));
+                        }
+                        Action::Struck => {
+                            sides.push((del(editor, &mark.quote), Some(*nth)));
+                            let struck = Piece::Both(editor.into(), "作者".into(), new.clone());
+                            sides.push((struck, Some(*nth)));
                         }
                         Action::Tracked => {
                             sides.push((del("作者", &mark.quote), None));
@@ -410,7 +519,10 @@ fn one_case(seed: u64, tally: &mut Tally) {
                     }
                     for (piece, whose) in sides {
                         // 一个字也没有的不成一截修订。
-                        if matches!(&piece, Piece::Del(_, x) | Piece::Ins(_, x) if x.is_empty()) {
+                        if matches!(
+                            &piece,
+                            Piece::Del(_, x) | Piece::Ins(_, x) | Piece::Both(_, _, x) if x.is_empty()
+                        ) {
                             continue;
                         }
                         mine.push(piece);
@@ -443,6 +555,9 @@ fn one_case(seed: u64, tally: &mut Tally) {
         } else {
             case.ledger.push(noted(mark.id, id, &mark.sent));
         }
+        if mark.quote.is_empty() {
+            continue;
+        }
         let start = utf16_len(
             &old[mark.paragraph]
                 .chars()
@@ -462,7 +577,7 @@ fn one_case(seed: u64, tally: &mut Tally) {
     let mut revisions: Vec<Vec<Option<usize>>> = vec![Vec::new(); file.revisions.len()];
     let runs = file.paragraphs.iter().flat_map(|one| &one.content);
     let revised = runs.filter_map(|one| match one {
-        Inline::Text(run) => run.revised.deleted.or(run.revised.inserted),
+        Inline::Text(run) => run.revised.inserted.or(run.revised.deleted),
         Inline::Anchor(_) => None,
     });
     for (revision, whose) in revised.zip(&signed) {
@@ -473,43 +588,13 @@ fn one_case(seed: u64, tally: &mut Tally) {
     if texts.iter().any(String::is_empty) {
         return;
     }
-    // 建议的两边都被改掉、挪走时认不出它还没处理：那一处按采纳排出来。这样的必须说成说不准。
-    let stray = new != texts;
-    if stray {
-        tally.stray += 1;
-        let lost = report.responses.iter().any(|response| {
-            let waiting = marks.iter().any(|mark| {
-                let waiting = matches!(mark.action, Action::Leave | Action::KeptDeletion);
-                mark.id == response.mark && waiting
-            });
-            waiting && response.answer == Answer::Unsure
-        });
-        if !lost {
-            let diff: Vec<_> = new.iter().zip(&texts).filter(|(a, b)| a != b).collect();
-            let shown: Vec<_> = marks
-                .iter()
-                .map(|m| (m.paragraph, m.from, &m.quote, &m.replacement, m.action))
-                .collect();
-            for one in &pieces {
-                let shown: Vec<String> = one
-                    .iter()
-                    .map(|p| match p {
-                        Piece::Text(x) => format!("t:{x}"),
-                        Piece::Del(b, x) => format!("-{b}:{x}"),
-                        Piece::Ins(b, x) => format!("+{b}:{x}"),
-                        _ => String::new(),
-                    })
-                    .filter(|x| !x.is_empty() && x != "t:")
-                    .collect();
-                println!("{shown:?}");
-            }
-            println!(
-                "seed {seed}\n diff {diff:?}\n {shown:?}\n {:?}",
-                report.responses
-            );
-        }
-        assert!(lost, "seed {seed}: 排出来的段不对，却没有一条说不准");
+    // 作者没点头的删除一个字都不能少：该在的字照先后都在新稿里。
+    let joined: String = new.concat();
+    let mut rest = joined.chars();
+    if !texts.concat().chars().all(|one| rest.any(|x| x == one)) {
+        tally.lost.push(seed);
     }
+    let stray = new != texts;
 
     let wrong = |tally: &mut Tally, what: String| tally.wrong.push(format!("seed {seed}: {what}"));
     // 一条标记的字在新稿哪几处（抄过整段的不带批注锚点，按整段文字认）。那一处改过以后
@@ -577,12 +662,18 @@ fn one_case(seed: u64, tally: &mut Tally) {
             .unwrap();
         let mark = &marks[nth];
         let gone = removed.contains(&mark.paragraph);
-        tally.answers += 1;
+        let added = mark.quote.is_empty();
+        tally.answers += usize::from(!added);
+        tally.added += usize::from(added);
         let right = match &response.answer {
             Answer::Unsure => {
-                // 只点了一半的，说不准就是对的。
-                let half = matches!(mark.action, Action::KeptDeletion | Action::KeptInsertion);
-                tally.answers_missed += usize::from(!half);
+                // 只点了一半的、换过署名还挂着的，说不准就是对的。
+                let half = matches!(
+                    mark.action,
+                    Action::KeptDeletion | Action::KeptInsertion | Action::Struck
+                ) || renamed && mark.action == Action::Leave;
+                tally.answers_missed += usize::from(!half && !added);
+                tally.added_missed += usize::from(!half && added);
                 true
             }
             Answer::Gone => gone,
@@ -591,18 +682,34 @@ fn one_case(seed: u64, tally: &mut Tally) {
             Answer::Kept => {
                 // 作者自己改的字里原样包着引文的，看起来就是紧挨着打了字。
                 let wrapped = matches!(mark.action, Action::Modify | Action::Tracked)
+                    && !mark.quote.is_empty()
                     && text_of(&Bit::Spot(nth), &marks).contains(&mark.quote);
-                !gone && (mark.action == Action::Reject || wrapped)
+                !gone && (matches!(mark.action, Action::Reject | Action::Struck) || wrapped)
             }
             Answer::Other { now, .. } => {
                 // 照删了、又在原地另打了字，看起来和另改一样。
                 let retyped = mark.action == Action::Accept
+                    && mark.typed_beside
                     && mark.replacement.as_deref() == Some("")
                     && !now.is_empty();
                 !gone && (matches!(mark.action, Action::Modify | Action::Tracked) || retyped)
             }
         };
         if !right {
+            let kind = match &response.answer {
+                Answer::Other { .. } => "Other",
+                Answer::Done => "Done",
+                Answer::Kept => "Kept",
+                Answer::Pending => "Pending",
+                _ => "x",
+            };
+            println!(
+                "CAT q0={} r0={} {:?} {kind} typed={} renamed={renamed} seed={seed} nth={nth}",
+                mark.quote.is_empty(),
+                mark.replacement.as_deref() == Some(""),
+                mark.action,
+                mark.typed_beside
+            );
             wrong(
                 tally,
                 format!(
@@ -620,11 +727,15 @@ fn one_case(seed: u64, tally: &mut Tally) {
         let nth = marks.iter().position(|one| one.id == id).unwrap();
         let mark = &marks[nth];
         let gone = removed.contains(&mark.paragraph);
+        // 换过署名时，作者另打的改动里带着和只删的建议一字不差的删除，从文件里分不开。
+        if renamed && mark.action == Action::Tracked && mark.replacement.as_deref() == Some("") {
+            continue;
+        }
         let there = !gone
             && (mark.replacement.is_none()
                 || matches!(
                     mark.action,
-                    Action::Leave | Action::Reject | Action::KeptDeletion
+                    Action::Leave | Action::Reject | Action::KeptDeletion | Action::Struck
                 ));
         let holds = !gone
             && mark.replacement.is_some()
@@ -633,6 +744,11 @@ fn one_case(seed: u64, tally: &mut Tally) {
         match carried.place {
             Place::Kept(at) => {
                 if !there && !holds || !stray && !true_place(nth, at) {
+                    println!(
+                        "CAT place renamed={renamed} stray={stray} {:?} q0={} seed={seed}",
+                        mark.action,
+                        mark.quote.is_empty()
+                    );
                     wrong(tally, format!("标记 {nth} 带错了地方 {at:?}"));
                 }
             }
@@ -687,8 +803,17 @@ fn ten_thousand_returned_manuscripts_are_never_matched_wrongly() {
         rate(tally.revisions_missed, tally.revisions),
         tally.revisions,
     );
-    println!("排出来和实际不一样的 {} 份", tally.stray);
-    assert!(tally.stray < 50);
+    println!(
+        "只加字的建议认不出 {:.2}%（{}）",
+        rate(tally.added_missed, tally.added),
+        tally.added
+    );
+    let few: Vec<_> = tally.lost.iter().take(15).collect();
+    assert!(
+        tally.lost.is_empty(),
+        "丢字 {} 份：{few:?}",
+        tally.lost.len()
+    );
     let shown: Vec<_> = tally.wrong.iter().take(15).collect();
     assert!(
         tally.wrong.is_empty(),

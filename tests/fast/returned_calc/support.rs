@@ -232,16 +232,16 @@ impl Case {
     }
 
     pub fn run(&self, document: &Document) -> (Report, Vec<String>) {
-        let draft = Draft::new(document, &self.ledger, &self.signers);
-        let new: Vec<&str> = draft.texts();
         let old: Vec<&str> = self.old.iter().map(String::as_str).collect();
-        let pairing = pair(&old, &new);
         let paragraphs: Vec<OldParagraph<'_>> = self
             .ids
             .iter()
             .zip(&old)
             .map(|(&id, &text)| OldParagraph { id, text })
             .collect();
+        let draft = Draft::new(document, &paragraphs, &self.ledger, &self.signers);
+        let new: Vec<&str> = draft.texts();
+        let pairing = pair(&old, &new);
         let grade = self.grade;
         let input = Input {
             old: &paragraphs,

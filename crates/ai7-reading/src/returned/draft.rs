@@ -11,7 +11,7 @@ use ai7_docx::model::{Anchor, Document, Inline, Laid, Run, View};
 use ai7_protocol::ids::MarkId;
 use ai7_text::{TextRange, utf16_len};
 
-use super::{At, Row};
+use super::{At, OldParagraph, Row, comments::code};
 
 /// 一个署名在一段里挨着的一处修订：先删后插。我们的署名下，几条建议挨在一起的已经拆开。
 #[derive(Debug)]
@@ -27,14 +27,22 @@ pub(super) struct Hunk {
     nested: bool,
     /// 署名是我们的。
     pub ours: bool,
+    /// 插的字里还有没被别人删掉的。
+    live: bool,
     /// 是账上一条建议的原样修订，还没处理。
     pub pending: bool,
     /// 账上说得出是我们的哪条建议：还没处理的，或者作者在上面又动过手的。
     pub suggested: bool,
     /// 只剩一半（或者一截）的，是哪几条建议的。
     pub half: Vec<MarkId>,
-    /// 字和一条建议一样，前后文两边都对不上。
+    /// 字和一条建议一样，前后文两边都对不上，又查得出是编辑直接改的字。
     pub stray: bool,
+    /// 查得出是编辑直接改的字：账上有这一行，或者旧稿这里本来就是改完的样子。
+    pub direct: bool,
+    /// 署着我们的名，说不出来历，删的字没有采纳。
+    pub held_back: bool,
+    /// 署名不是我们的，字和位置却是账上的一条建议：换过署名。没有采纳。
+    pub renamed: bool,
     /// 在新稿里的位置。整段没了的空着。
     pub at: Option<At>,
 }
@@ -102,10 +110,14 @@ fn hunks(document: &Document, paragraph: usize, breaks: &HashSet<usize>, out: &m
                 inserted: String::new(),
                 nested: false,
                 ours: false,
+                live: false,
                 pending: false,
                 suggested: false,
                 half: Vec::new(),
                 stray: false,
+                direct: false,
+                held_back: false,
+                renamed: false,
                 at: None,
             });
             hunk.runs.1 = nth;
@@ -115,6 +127,7 @@ fn hunks(document: &Document, paragraph: usize, breaks: &HashSet<usize>, out: &m
                 }
             }
             if inserted.is_some() {
+                hunk.live |= run.revised.deleted.is_none() && !run.text.is_empty();
                 hunk.inserted.push_str(&run.text);
             } else {
                 hunk.removed.push_str(&run.text);
@@ -182,7 +195,7 @@ impl<'a> Words<'a> {
     /// 一处修订该在哪里切开。去掉的字和换上的字首尾相接地看，账上的一行（或者它的一半）在里面是
     /// 连着的一截：盖住的字最多的那种切法；一样多的，整行盖得多的、条数少的。返回切口的字节位置。
     fn cuts(&self, removed: &str, inserted: &str) -> Vec<usize> {
-        let (cuts, covered) = self.tile(removed, inserted, true);
+        let (cuts, covered, _) = self.tile(removed, inserted, true);
         // 删的字有一截对不上任何一行：可能是某条删的那一半只剩一截，换上的字要和它留在一起看。
         match covered {
             true => cuts,
@@ -190,8 +203,16 @@ impl<'a> Words<'a> {
         }
     }
 
-    /// 切口，和删掉的字是不是全盖住了。
-    fn tile(&self, removed: &str, inserted: &str, halved: bool) -> (Vec<usize>, bool) {
+    /// 署名不是我们的一处，只在整处正好由账上的几行拼成时才切：切不齐的是作者自己的改动。
+    fn whole_cuts(&self, removed: &str, inserted: &str) -> Vec<usize> {
+        match self.tile(removed, inserted, false) {
+            (cuts, _, true) => cuts,
+            _ => Vec::new(),
+        }
+    }
+
+    /// 切口，删掉的字是不是全盖住了，两边的字是不是全盖住了。
+    fn tile(&self, removed: &str, inserted: &str, halved: bool) -> (Vec<usize>, bool, bool) {
         let (middle, length) = (removed.len(), removed.len() + inserted.len());
         // 从哪里起：(到哪里, 是整行)。
         let mut found: Vec<Vec<(usize, bool)>> = vec![Vec::new(); length];
@@ -237,7 +258,7 @@ impl<'a> Words<'a> {
             best[at] = here;
         }
         let mut cuts = BTreeSet::new();
-        let (mut at, mut covered) = (0, true);
+        let (mut at, mut covered, mut all) = (0, true, true);
         while at < length {
             match best[at].3 {
                 Some(end) => {
@@ -246,13 +267,14 @@ impl<'a> Words<'a> {
                 }
                 None => {
                     covered &= at >= middle;
+                    all = false;
                     at += 1;
                 }
             }
         }
         cuts.remove(&0);
         cuts.remove(&length);
-        (cuts.into_iter().collect(), covered)
+        (cuts.into_iter().collect(), covered, all)
     }
 }
 
@@ -261,6 +283,7 @@ fn split(
     document: &mut Document,
     paragraph: usize,
     signers: &[String],
+    stripped: bool,
     words: &Words,
 ) -> HashSet<usize> {
     let mut found = Vec::new();
@@ -269,10 +292,11 @@ fn split(
     let mut cuts = BTreeSet::new();
     for hunk in &found {
         let name = author(document, hunk.revisions[0]);
-        if !name.is_some_and(|name| signers.iter().any(|one| one == name)) {
-            continue;
-        }
-        let at = words.cuts(&hunk.removed, &hunk.inserted);
+        let ours = name.is_some_and(|name| signers.iter().any(|one| one == name));
+        let at = match ours || stripped {
+            true => words.cuts(&hunk.removed, &hunk.inserted),
+            false => words.whole_cuts(&hunk.removed, &hunk.inserted),
+        };
         let mut at = at.into_iter().peekable();
         let mut before = 0;
         let mine = |one: Option<usize>| one.is_some_and(|one| author(document, one) == name);
@@ -421,6 +445,115 @@ fn around(
     }
 }
 
+/// 一处的两边各两个字夹着 `middle`，段首段末垫空字。返回两头接缝上的四个字。
+fn grams(head: &str, middle: &str, tail: &str) -> [[char; 4]; 2] {
+    let mut all = vec!['\0'; 2];
+    all.extend(head.chars());
+    let mut all = all.split_off(all.len() - 2);
+    all.extend(middle.chars());
+    all.extend(tail.chars().chain(['\0', '\0']).take(2));
+    let four = |at: usize| [all[at], all[at + 1], all[at + 2], all[at + 3]];
+    [four(0), four(all.len() - 4)]
+}
+
+/// 旧稿里本来就是这一处改完的样子、而不是改之前的样子的几处。所有要查的一起扫一遍旧稿。
+fn proven(
+    document: &Document,
+    old: &[OldParagraph<'_>],
+    hunks: &[Hunk],
+    waiting: &HashSet<usize>,
+    wanted: &[usize],
+) -> HashSet<usize> {
+    let mut found: HashMap<[char; 4], bool> = HashMap::new();
+    let asked: Vec<_> = wanted
+        .iter()
+        .map(|&at| {
+            let hunk = &hunks[at];
+            let words = |from: usize, to: usize| -> String {
+                let all = runs(document, hunk.paragraph).skip(from);
+                let kept = all.take(to - from).filter(|run| kept(run, waiting));
+                kept.map(|run| run.text.as_str()).collect()
+            };
+            let head = words(0, hunk.runs.0);
+            let tail = words(hunk.runs.1 + 1, usize::MAX);
+            let done = grams(&head, &hunk.inserted, &tail);
+            let undone = grams(&head, &hunk.removed, &tail);
+            for gram in done.into_iter().chain(undone) {
+                found.insert(gram, false);
+            }
+            (at, done, undone)
+        })
+        .collect();
+    if found.is_empty() {
+        return HashSet::new();
+    }
+    for one in old {
+        let mut four = ['\0'; 4];
+        let padded = ['\0', '\0'].into_iter().chain(one.text.chars());
+        for (nth, next) in padded.chain(['\0', '\0']).enumerate() {
+            four.rotate_left(1);
+            four[3] = next;
+            if nth >= 3
+                && let Some(seen) = found.get_mut(&four)
+            {
+                *seen = true;
+            }
+        }
+    }
+    let all = |two: &[[char; 4]; 2]| two.iter().all(|gram| found[gram]);
+    let right = asked
+        .into_iter()
+        .filter(|(_, done, undone)| all(done) && !all(undone));
+    right.map(|(at, _, _)| at).collect()
+}
+
+/// 账上的建议按字找，只点了一半的不用每处把整本账看一遍。
+struct Halves<'a> {
+    /// 按换上的字。
+    inserted: HashMap<&'a str, Vec<&'a Row>>,
+    /// 按去掉的字里的每个字、每两个字。
+    removed: HashMap<(char, Option<char>), Vec<&'a Row>>,
+}
+
+fn keys(text: &str) -> impl Iterator<Item = (char, Option<char>)> {
+    let next = text.chars().skip(1).map(Some).chain([None]);
+    text.chars().zip(next)
+}
+
+impl<'a> Halves<'a> {
+    fn new(rows: &[&'a Row]) -> Self {
+        let mut all = Self {
+            inserted: HashMap::new(),
+            removed: HashMap::new(),
+        };
+        for &row in rows {
+            all.inserted.entry(inserted_of(row)).or_default().push(row);
+            let mut seen = HashSet::new();
+            let single = removed_of(row).chars().map(|one| (one, None));
+            let pairs = keys(removed_of(row)).filter(|key| key.1.is_some());
+            for key in single.chain(pairs) {
+                if seen.insert(key) {
+                    all.removed.entry(key).or_default().push(row);
+                }
+            }
+        }
+        all
+    }
+
+    /// 可能只剩这一处的那些行。
+    fn of(&self, hunk: &Hunk) -> &[&'a Row] {
+        if hunk.removed.is_empty() {
+            let found = self.inserted.get(hunk.inserted.as_str());
+            return found.map_or(&[], |one| one);
+        }
+        let long = hunk.removed.chars().nth(1).is_some();
+        let found = keys(&hunk.removed)
+            .filter(|key| key.1.is_some() == long)
+            .map(|key| self.removed.get(&key).map_or(&[][..], |one| one));
+        found.min_by_key(|one| one.len()).unwrap_or_default()
+    }
+}
+
 impl Around {
     /// 前面紧挨着的两个字是 `before` 的末两个。
     fn follows(&self, before: &str) -> bool {
@@ -474,59 +607,149 @@ impl Around {
 }
 
 impl<'a> Draft<'a> {
-    /// `signers` 是我们导出时用过的署名。
-    pub fn new(document: &'a Document, ledger: &'a [Row], signers: &'a [String]) -> Self {
+    /// `old` 是导出的那一版，`signers` 是我们导出时用过的署名。
+    pub fn new(
+        document: &'a Document,
+        old: &[OldParagraph<'_>],
+        ledger: &'a [Row],
+        signers: &'a [String],
+    ) -> Self {
         let words = Words::new(ledger);
+        let signer =
+            |name: Option<&str>| name.is_some_and(|name| signers.iter().any(|x| x == name));
+        // 整份的署名都换过了（Word 的删除个人信息）：我们的批注换了署名，没有一条批注、一处修订
+        // 还署着我们的名。这时别人名下的修订也照我们的切。
+        let codes: HashSet<&str> = ledger
+            .iter()
+            .filter_map(|row| row.comment.as_ref().map(|sent| sent.code.as_str()))
+            .collect();
+        // 只有一条批注改了名，说明不了整份都换过。
+        let comments = document.comments.iter();
+        let revisions = document.revisions.iter().map(|one| &one.author);
+        let stripped = comments
+            .clone()
+            .filter(|one| code(&one.text).is_some_and(|code| codes.contains(code)))
+            .nth(1)
+            .is_some()
+            && !comments
+                .map(|one| &one.author)
+                .chain(revisions)
+                .any(|one| signer(one.as_deref()));
         let mut parted = document.clone();
         let mut found = Vec::new();
         for paragraph in 0..document.paragraphs.len() {
-            let breaks = split(&mut parted, paragraph, signers, &words);
+            let breaks = split(&mut parted, paragraph, signers, stripped, &words);
             hunks(&parted, paragraph, &breaks, &mut found);
         }
-        // 账上的建议，按去掉和换上的字找。
+        // 账上的建议，按去掉和换上的字找；编辑直接改的字另放。
         let mut suggested: HashMap<(&str, &str), Vec<&Row>> = HashMap::new();
+        let mut direct: HashMap<(&str, &str), Vec<&Row>> = HashMap::new();
         let mut all: Vec<&Row> = Vec::new();
-        for row in ledger.iter().filter(|row| row.mark.is_some()) {
-            if row.reply.is_none() && (row.removed.is_some() || row.inserted.is_some()) {
-                let key = (removed_of(row), inserted_of(row));
-                suggested.entry(key).or_default().push(row);
-                all.push(row);
+        for row in ledger.iter().filter(|row| row.reply.is_none()) {
+            if row.removed.is_none() && row.inserted.is_none() {
+                continue;
+            }
+            let key = (removed_of(row), inserted_of(row));
+            match row.mark {
+                Some(_) => {
+                    suggested.entry(key).or_default().push(row);
+                    all.push(row);
+                }
+                None => direct.entry(key).or_default().push(row),
             }
         }
         let mut waiting = HashSet::new();
         let mut fresh = Vec::with_capacity(found.len());
         for hunk in &mut found {
-            let name = author(&parted, hunk.revisions[0]);
-            hunk.ours = name.is_some_and(|name| signers.iter().any(|one| one == name));
+            hunk.ours = signer(author(&parted, hunk.revisions[0]));
             let key = (hunk.removed.as_str(), hunk.inserted.as_str());
-            hunk.suggested = hunk.ours && suggested.contains_key(&key);
+            let known = suggested.contains_key(&key);
+            hunk.suggested = hunk.ours && known;
             hunk.pending = hunk.suggested && !hunk.nested;
-            let own = match hunk.ours {
+            let own = match hunk.ours || known {
                 true => renumber(&mut parted, hunk),
                 false => Vec::new(),
             };
-            if hunk.pending {
+            // 别人名下和建议一字不差的几处先当没处理来看前后文：换过署名时它们是挨着的。
+            if hunk.pending || known && !hunk.ours && !hunk.nested {
                 waiting.extend(own.iter().copied());
             }
             fresh.push(own);
         }
-        // 前后文对不上的不是那条建议：可能是编辑在别处直接改的一样的字。
-        for hunk in found.iter_mut().filter(|hunk| hunk.pending) {
+
+        // 哪几处查得出是编辑直接改的字。
+        let asked: Vec<usize> = (0..found.len())
+            .filter(|&at| !fresh[at].is_empty() && !found[at].nested)
+            .collect();
+        let shown = proven(&parted, old, &found, &waiting, &asked);
+        for (at, hunk) in found.iter_mut().enumerate() {
+            if fresh[at].is_empty() {
+                continue;
+            }
             let key = (hunk.removed.as_str(), hunk.inserted.as_str());
+            let known = suggested.get(&key);
+            let rows = direct.get(&key);
+            if known.is_none() {
+                hunk.direct = rows.is_some() || shown.contains(&at);
+                continue;
+            }
             let near = around(&parted, hunk.paragraph, hunk.runs, &waiting);
-            if !suggested[&key].iter().any(|row| near.beside(row)) {
-                hunk.pending = false;
-                hunk.suggested = false;
-                hunk.stray = true;
+            let fits = known.is_some_and(|all| all.iter().any(|row| near.beside(row)));
+            let edited = shown.contains(&at)
+                || rows.is_some_and(|all| all.iter().any(|row| near.beside(row)));
+            if hunk.ours {
+                // 前后文对不上、又查得出是直接改的字，才不是那条建议：查不出的一律算没处理，
+                // 删了没人同意删的字比多留几个字坏得多。
+                if hunk.pending && !fits && edited {
+                    hunk.pending = false;
+                    hunk.suggested = false;
+                    hunk.stray = true;
+                    hunk.direct = true;
+                }
+            } else {
+                // 只加字的一处不采纳就少了字，位置对得上才算。
+                let placed = fits || stripped && !hunk.removed.is_empty();
+                hunk.renamed = !hunk.nested && !edited && placed;
             }
         }
         for (hunk, own) in found.iter().zip(&fresh) {
-            if hunk.stray {
+            if hunk.stray || !hunk.ours && !hunk.renamed {
                 own.iter().for_each(|one| {
                     waiting.remove(one);
                 });
             }
         }
+
+        // 作者把我们插的字整个划掉、又没在那里另写字，我们删的那一半还在：只处理了一半。
+        for (at, hunk) in found.iter_mut().enumerate() {
+            if !hunk.suggested || !hunk.nested || hunk.live {
+                continue;
+            }
+            if hunk.removed.is_empty() || hunk.inserted.is_empty() {
+                continue;
+            }
+            let from = hunk.runs.0.saturating_sub(1);
+            let mut near = runs(&parted, hunk.paragraph)
+                .skip(from)
+                .take(hunk.runs.1 + 2 - from);
+            let written = near.any(|run| {
+                run.revised.deleted.is_none()
+                    && !run.text.is_empty()
+                    && run
+                        .revised
+                        .inserted
+                        .is_some_and(|one| !signer(author(&parted, one)))
+            });
+            if written {
+                continue;
+            }
+            let key = (hunk.removed.as_str(), hunk.inserted.as_str());
+            hunk.half = suggested[&key].iter().filter_map(|row| row.mark).collect();
+            hunk.half.dedup();
+            hunk.suggested = false;
+            waiting.extend(fresh[at].iter().copied());
+        }
+
         // 作者只点了一半的。原样留着的建议不再有另一半。
         let whole: HashSet<MarkId> = found
             .iter()
@@ -534,12 +757,14 @@ impl<'a> Draft<'a> {
             .flat_map(|hunk| &suggested[&(hunk.removed.as_str(), hunk.inserted.as_str())])
             .filter_map(|row| row.mark)
             .collect();
+        let halves = Halves::new(&all);
         for (at, hunk) in found.iter_mut().enumerate() {
-            if !hunk.ours || hunk.suggested {
+            if !hunk.ours || hunk.suggested || hunk.stray || !hunk.half.is_empty() {
                 continue;
             }
             let mut near = None;
-            for row in &all {
+            let mut listed = HashSet::new();
+            for row in halves.of(hunk) {
                 let mine = |one: &str, two: &str| one.is_empty() || two.contains(one);
                 if !mine(&hunk.removed, removed_of(row)) || !mine(&hunk.inserted, inserted_of(row))
                 {
@@ -549,18 +774,30 @@ impl<'a> Draft<'a> {
                 let near = near
                     .get_or_insert_with(|| around(&parted, hunk.paragraph, hunk.runs, &waiting));
                 if (!whole.contains(&mark) || removed_of(row).is_empty())
-                    && !hunk.half.contains(&mark)
+                    && !listed.contains(&mark)
                     && near.half_of(hunk, row)
                 {
+                    listed.insert(mark);
                     hunk.half.push(mark);
                 }
             }
-            if !hunk.half.is_empty() {
-                hunk.stray = false;
-                // 删的那一半不采纳：作者没有说要删。
-                if !hunk.removed.is_empty() {
-                    waiting.extend(fresh[at].iter().copied());
-                }
+            // 删的那一半不采纳：作者没有说要删。
+            if !hunk.half.is_empty() && !hunk.removed.is_empty() {
+                waiting.extend(fresh[at].iter().copied());
+            }
+        }
+
+        // 署着我们的名、带删除、又说不出来历的，删的字一律留着。
+        for (at, hunk) in found.iter_mut().enumerate() {
+            if hunk.ours
+                && !hunk.suggested
+                && hunk.half.is_empty()
+                && !hunk.direct
+                && !hunk.nested
+                && !hunk.removed.is_empty()
+            {
+                hunk.held_back = true;
+                waiting.extend(fresh[at].iter().copied());
             }
         }
         let pending = waiting;

@@ -7,6 +7,8 @@
 //!
 //! 1. [`Draft::new`] 从返稿排出新稿次的段落：我们导出去、作者还没处理的建议不采纳（只点了一半的，删
 //!    的那一半也不采纳），别的修订都采纳。紧挨着的几条建议在文件里合成一处，照账拆开各算各的。
+//!    删字只在有根据时采纳：署着我们的名、查不出是编辑直接改的字的，原字留着；换过署名、字和
+//!    位置却是账上一条建议的，也不采纳。
 //! 2. 用 `ai7_text::pair` 配旧稿和 [`Draft::texts`]。
 //! 3. [`reconcile`] 出结果。所有位置都是 [`Draft::texts`] 里第几段的第几个 UTF-16 码元。
 //!
@@ -286,7 +288,7 @@ pub fn reconcile(input: &Input<'_>, draft: &Draft<'_>, pairing: &Pairing<'_>) ->
     let chapters = chapters::changes(input, draft, pairing);
     let numbering = chapters::numbering(input.new_chapters);
     let comments = comments::fates(&carry, input.digest);
-    let (responses, revisions, held) = carry.settle(input.held);
+    let (responses, revisions, held) = carry.settle(input.held, &comments);
     Report {
         chapters,
         numbering,

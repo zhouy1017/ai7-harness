@@ -10,8 +10,8 @@ use ai7_protocol::ids::{MarkId, ParagraphId};
 use ai7_text::{Edit, Link, LinkKind, Pairing, QuoteMatch, TextRange, diff, find_quote, utf16_len};
 
 use super::{
-    Answer, At, Carried, Draft, Held, HeldId, Lost, OldParagraph, Place, Response, RevisionFate,
-    Row, Span, Why, draft::Hunk,
+    Answer, At, By, Carried, CommentFate, Draft, Held, HeldId, Lost, OldParagraph, Place, Response,
+    RevisionFate, Row, Span, Why, draft::Hunk,
 };
 
 /// 一组配上的段连起来的新旧文字和改动。
@@ -38,9 +38,12 @@ pub(super) struct Carry<'a> {
     strays: bool,
     /// 旧稿第几段像不像某个改过、添出来的新段，算过的记着。
     echoed: RefCell<HashMap<usize, bool>>,
-    /// 改过、添出来的新段里有哪些相邻两字，在哪几段。
+    /// 改过、添出来的新段里有哪些相邻两字是它原段里没有的，在哪几段。
     changed: HashMap<(char, char), Vec<usize>>,
-    /// 旧稿里几段一字不差、到了新稿不再都原样留在原处的那几段。
+    /// 长出一截的那几组里，原来没有、现在有的两个字，各长出了多少。
+    grown: HashMap<(char, char), u32>,
+    /// 旧稿里几段一字不差、到了新稿不再都原样留在原处的那几段；还有建议改完的样子出现在
+    /// 来历不明的新段里的那几段。
     doubled: HashSet<usize>,
 }
 
@@ -72,7 +75,7 @@ fn bigrams(text: &str) -> impl Iterator<Item = (char, char)> {
     pairs.into_iter()
 }
 
-/// 出现在这么多段里的两个字说明不了是哪一段。跳过不数，按“像”算：宁可说不准。
+/// 出现在这么多段里的两个字说明不了是哪一段，不算像。
 const COMMON: usize = 256;
 
 /// 不到这么多种两字组的短段，改几个字就面目全非，凭字认不出它挪到哪里去了。
@@ -85,19 +88,14 @@ fn shared(
     besides: &[usize],
 ) -> usize {
     let mut found: HashMap<usize, usize> = HashMap::new();
-    let mut common = 0;
     for pair in pairs {
-        match changed.get(pair) {
-            Some(list) if list.len() > COMMON => common += 1,
-            list => {
-                let all = list.into_iter().flatten();
-                for &new in all.filter(|new| !besides.contains(new)) {
-                    *found.entry(new).or_insert(0) += 1;
-                }
-            }
+        let list = changed.get(pair).filter(|list| list.len() <= COMMON);
+        let all = list.into_iter().flatten();
+        for &new in all.filter(|new| !besides.contains(new)) {
+            *found.entry(new).or_insert(0) += 1;
         }
     }
-    common + found.values().max().copied().unwrap_or(0)
+    found.values().max().copied().unwrap_or(0)
 }
 
 /// 某个改过、添出来的新段像是从 `text` 来的：两成半以上的两字组相同，至少两个。
@@ -134,7 +132,8 @@ struct Parsed {
 }
 
 /// `new` 是不是 `old` 的各处（按先后、不重叠）各取原文或换上的字拼成的。拼不成返回空。
-fn parse(old: &str, new: &str, sites: &[(TextRange, &str)]) -> Option<Vec<Parsed>> {
+/// `whole` 是假的时候，`new` 后面可以还有字。
+fn parse(old: &str, new: &str, sites: &[(TextRange, &str)], whole: bool) -> Option<Vec<Parsed>> {
     // 每一处的走法：(从哪里起, 哪一边, 到哪里)，都是 `new` 里的字节位置。
     let mut steps = Vec::with_capacity(sites.len());
     let mut literals = Vec::with_capacity(sites.len());
@@ -164,7 +163,10 @@ fn parse(old: &str, new: &str, sites: &[(TextRange, &str)]) -> Option<Vec<Parsed
         before = range.end;
     }
     let rest = cut(old, TextRange::new(before, utf16_len(old)));
-    reached.retain(|&at| &new[at..] == rest);
+    reached.retain(|&at| match whole {
+        true => &new[at..] == rest,
+        false => new[at..].starts_with(rest),
+    });
     if reached.is_empty() {
         return None;
     }
@@ -197,6 +199,75 @@ fn parse(old: &str, new: &str, sites: &[(TextRange, &str)]) -> Option<Vec<Parsed
     }
     out.reverse();
     Some(out)
+}
+
+/// 挨得这么近（UTF-16 码元）的几处建议算一片。
+const CLUSTER: u32 = 4;
+
+/// 整组拼不成时，一小片连同两头的几个字单独拼：同一段别处另改了字，不该连累这里。
+/// 两头先各取三个字，拼不成再少取；到了段首段末的，要正好在段首段末。几处拼得成的并起来看。
+fn parse_near(old: &str, new: &str, sites: &[(TextRange, &str)]) -> Option<Vec<Parsed>> {
+    let (first, last) = (sites[0].0.start, sites[sites.len() - 1].0.end);
+    let head = cut(old, TextRange::new(0, first));
+    let tail = cut(old, TextRange::new(last, utf16_len(old)));
+    let (heads, tails) = (head.chars().count(), tail.chars().count());
+    // 新稿比旧稿长短了多少，这一片就可能前后错开多少。
+    let slack = old.len().abs_diff(new.len()) + 24;
+    let middle = head.len();
+    for (before, after) in [(3, 3), (2, 2), (3, 2), (2, 3)] {
+        // 某一头不够这么多字的，就要正好在段首、段末。
+        let (at_start, at_end) = (heads < before, tails < after);
+        let from = head.char_indices().rev().nth(before - 1);
+        let from = from.map_or(0, |one| one.0);
+        let to = tail
+            .char_indices()
+            .nth(after)
+            .map_or(tail.len(), |one| one.0);
+        let window = &old[from..old.len() - tail.len() + to];
+        let skipped = utf16_len(&old[..from]);
+        let inside: Vec<(TextRange, &str)> = sites
+            .iter()
+            .map(|&(range, words)| {
+                let range = TextRange::new(range.start - skipped, range.end - skipped);
+                (range, words)
+            })
+            .collect();
+        let expected = middle - (head.len() - from);
+        let low = expected.saturating_sub(slack);
+        let high = (expected + slack).min(new.len());
+        let mut out: Option<Vec<Parsed>> = None;
+        for start in low..=high {
+            if !new.is_char_boundary(start) || at_start && start != 0 {
+                continue;
+            }
+            let Some(found) = parse(window, &new[start..], &inside, at_end) else {
+                continue;
+            };
+            let shift = utf16_len(&new[..start]);
+            let found = found.into_iter().map(|one| Parsed {
+                at: one
+                    .at
+                    .map(|at| TextRange::new(at.start + shift, at.end + shift)),
+                ..one
+            });
+            match &mut out {
+                None => out = Some(found.collect()),
+                Some(all) => {
+                    for (all, one) in all.iter_mut().zip(found) {
+                        all.kept |= one.kept;
+                        all.done |= one.done;
+                        if all.at != one.at {
+                            all.at = None;
+                        }
+                    }
+                }
+            }
+        }
+        if out.is_some() {
+            return out;
+        }
+    }
+    None
 }
 
 /// 添字的建议，添的字原文旁边本来就有，作者又在紧跟着的地方动过手：分不出看到的是添的还是原有的。
@@ -255,6 +326,85 @@ fn spelled(region: &Region, words: &str, context: usize) -> bool {
     false
 }
 
+/// 哪几段旧稿的建议，改完的样子在新稿里另有来历：
+///
+/// - 一个来历不明的新段正好等于这一段按建议改完的样子；
+/// - 配上的那一份原样没动，紧挨着一个来历不明的新段，里面有建议换上的字。
+///
+/// 这时原样那一份可能是后来又写的，改过的原段是那一个。
+fn copied(
+    old: &[OldParagraph<'_>],
+    ledger: &[Row],
+    pairing: &Pairing<'_>,
+    new: &[&str],
+    number: &HashMap<ParagraphId, usize>,
+    from: &HashMap<usize, usize>,
+) -> Vec<usize> {
+    let stray = |new: usize| {
+        let link = from.get(&new).map(|&at| &pairing.links()[at]);
+        link.is_none_or(|link| link.old.is_empty())
+    };
+    let strays: HashSet<&str> = (0..new.len())
+        .filter(|&at| stray(at))
+        .map(|at| new[at])
+        .collect();
+    if strays.is_empty() {
+        return Vec::new();
+    }
+    let mut suggested: HashMap<usize, Vec<(TextRange, &str)>> = HashMap::new();
+    for row in ledger.iter().filter(|row| row.mark.is_some()) {
+        let Some(&at) = number.get(&row.paragraph) else {
+            continue;
+        };
+        if row.reply.is_some() || row.removed.is_none() && row.inserted.is_none() {
+            continue;
+        }
+        if let Some(range) = quoted(old[at].text, row) {
+            let words = row.inserted.as_deref().unwrap_or_default();
+            suggested.entry(at).or_default().push((range, words));
+        }
+    }
+    let mut place: HashMap<usize, usize> = HashMap::new();
+    for link in pairing.links() {
+        if let (LinkKind::Same, [one], [two]) = (link.kind, &link.old[..], &link.new[..]) {
+            place.insert(*one, *two);
+        }
+    }
+    let mut out = Vec::new();
+    for (at, mut all) in suggested {
+        let text = old[at].text;
+        let mut done = all
+            .iter()
+            .any(|&(range, words)| strays.contains(replaced(text, range, words).as_str()));
+        all.sort_by_key(|one| (one.0.start, one.0.end));
+        all.dedup();
+        let mut every = text.to_string();
+        let mut before = u32::MAX;
+        for &(range, words) in all.iter().rev() {
+            if range.end <= before {
+                every = replaced(&every, range, words);
+                before = range.start;
+            }
+        }
+        done |= every != text && strays.contains(every.as_str());
+        if let Some(&mine) = place.get(&at) {
+            done |= [mine.checked_sub(1), Some(mine + 1)]
+                .into_iter()
+                .flatten()
+                .filter(|&near| near < new.len() && stray(near))
+                .any(|near| {
+                    all.iter().any(|&(_, words)| {
+                        words.chars().nth(1).is_some() && new[near].contains(words)
+                    })
+                });
+        }
+        if done {
+            out.push(at);
+        }
+    }
+    out
+}
+
 /// 账上的一条建议在旧稿里是哪几个字。说不清是哪一处的空着。
 fn quoted(text: &str, row: &Row) -> Option<TextRange> {
     let removed = row.removed.as_deref().unwrap_or_default();
@@ -298,15 +448,35 @@ impl<'a> Carry<'a> {
             }
         }
         let mut changed: HashMap<(char, char), Vec<usize>> = HashMap::new();
+        let mut grown: HashMap<(char, char), u32> = HashMap::new();
         for one in pairing.links() {
             if one.kind == LinkKind::Same {
                 continue;
             }
+            // 认得清原段的改过的段，原段里本来就有的两个字不说明它像别的哪一段。
+            let origin: HashSet<(char, char)> = match one.kind {
+                LinkKind::Unclear => HashSet::new(),
+                _ => one
+                    .old
+                    .iter()
+                    .flat_map(|&at| bigrams(old[at].text))
+                    .collect(),
+            };
+            let was: u32 = one.old.iter().map(|&at| utf16_len(old[at].text)).sum();
+            let now: u32 = one.new.iter().map(|&at| utf16_len(new[at])).sum();
+            let growth = match one.old.is_empty() {
+                true => 0,
+                false => now.saturating_sub(was),
+            };
             for &at in &one.new {
-                for pair in bigrams(new[at]) {
+                for pair in bigrams(new[at]).filter(|pair| !origin.contains(pair)) {
                     let list = changed.entry(pair).or_default();
                     if list.last() != Some(&at) {
                         list.push(at);
+                    }
+                    if growth > 0 {
+                        let most = grown.entry(pair).or_default();
+                        *most = growth.max(*most);
                     }
                 }
             }
@@ -325,13 +495,14 @@ impl<'a> Carry<'a> {
             let one = link.get(*at).and_then(|&at| pairing.links().get(at));
             one.is_some_and(|one| one.kind == LinkKind::Same && !one.moved)
         };
-        let doubled = alike
+        let mut doubled: HashSet<usize> = alike
             .into_iter()
             .filter(|(text, all)| {
                 all.len() > 1 && (!all.iter().all(steady) || resembled(&changed, text))
             })
             .flat_map(|(_, all)| all)
             .collect();
+        doubled.extend(copied(old, draft.ledger, pairing, &new, &number, &from));
         let strays = pairing
             .links()
             .iter()
@@ -344,6 +515,7 @@ impl<'a> Carry<'a> {
             strays,
             echoed: RefCell::default(),
             changed,
+            grown,
             doubled,
             pairing,
             number,
@@ -403,6 +575,14 @@ impl<'a> Carry<'a> {
         };
         let either = before.into_iter().chain(after);
         if either.map(|(_, link)| link).any(merged) {
+            return false;
+        }
+        // 前后邻段可能挪走过：全书哪一段长出了一截、多出来和这一段相同的两个字，也说不准。
+        let need = utf16_len(self.old[old].text).div_ceil(2);
+        if pairs
+            .iter()
+            .any(|pair| self.grown.get(pair).is_some_and(|&most| most >= need))
+        {
             return false;
         }
         let from = before.map_or(0, |(_, link)| link.new[link.new.len() - 1] + 1);
@@ -472,12 +652,35 @@ impl<'a> Carry<'a> {
                 };
                 return pairs.len() >= 2 && shared(&self.changed, &pairs, &link.new) >= needed;
             }
+            // 前后两段都原样、没挪、仍然挨着它：还在原处。
+            if !link.moved && self.between(old, link.new[0]) {
+                return false;
+            }
             // 原样配上的这一份可能是后来又写的，改过的原段在别处。
             resembled(&self.changed, text)
                 // 几个字的短段改一个字就没有相同的两字了。
                 || pairs.len() <= 2 && link.moved && self.strays
                 || pairs.is_empty() && self.added.iter().any(|&new| self.new[new].contains(text))
         })
+    }
+
+    /// 旧稿前后两段都原样没挪，在新稿里还是紧挨着 `new` 的前后两段。全书头一段、末一段
+    /// 另一边要正好也是新稿的头尾。
+    fn between(&self, old: usize, new: usize) -> bool {
+        let still = |old: usize, new: usize| {
+            self.link_of(old).is_some_and(|(_, link)| {
+                link.kind == LinkKind::Same && !link.moved && link.new == [new]
+            })
+        };
+        let before = match old.checked_sub(1) {
+            Some(one) => new > 0 && still(one, new - 1),
+            None => new == 0,
+        };
+        let after = match old + 1 < self.old.len() {
+            true => still(old + 1, new + 1),
+            false => new + 1 == self.new.len(),
+        };
+        before && after
     }
 
     /// 添出来的新段里有没有这几个字。
@@ -639,17 +842,75 @@ impl<'a> Carry<'a> {
                     (range, row.inserted.as_deref().unwrap_or_default())
                 })
                 .collect();
-            if let Some(found) = parse(&joined.old, &joined.new, &each) {
+            if let Some(found) = parse(&joined.old, &joined.new, &each, true) {
                 for ((_, at), one) in sites.into_iter().zip(found) {
                     out[at] = Some(one);
                 }
+                continue;
+            }
+            let mut start = 0;
+            while start < each.len() {
+                let mut end = start + 1;
+                while end < each.len() && each[end].0.start <= each[end - 1].0.end + CLUSTER {
+                    end += 1;
+                }
+                // 单独的一处仍照下面的逐字比对看：它认得出几处一样的字删了哪一处说不清。
+                // 只加字的建议单独一处也拼：没有原字可认，逐字比对分不清添的和旁边的。
+                let added = cut(&joined.old, each[start].0).is_empty();
+                if end - start > 1 || added {
+                    if let Some(found) = parse_near(&joined.old, &joined.new, &each[start..end]) {
+                        for ((_, at), one) in sites[start..end].iter().zip(found) {
+                            out[*at] = Some(one);
+                        }
+                    } else {
+                        // 旁边那一处被作者另改了：加字的这一处两头原样的，单独拼。
+                        for nth in start..end {
+                            if cut(&joined.old, each[nth].0).is_empty()
+                                && let Some(mut found) =
+                                    parse_near(&joined.old, &joined.new, &each[nth..=nth])
+                            {
+                                out[sites[nth].1] = found.pop();
+                            }
+                        }
+                    }
+                }
+                start = end;
             }
         }
         out
     }
 
-    /// 没有原样修订的一条建议，看新稿那个位置的字。
-    fn answer(&self, row: &Row, parsed: Option<&Parsed>) -> (Answer, Option<At>) {
+    /// 现在这一处左右冒出了紧挨着的另一条建议换上的字：看到的可能是它的，不是这一条的。
+    fn borrowed(&self, region: &Region, neighbours: &[&str]) -> bool {
+        let reach = utf16_len(&region.now) + 2;
+        neighbours.iter().any(|words| {
+            let long = words.chars().nth(1).is_some();
+            let reach = reach + utf16_len(words);
+            let near = |text: &str, range: TextRange| {
+                let from = range.start.saturating_sub(reach);
+                let to = (range.end + reach).min(utf16_len(text));
+                let beside = TextRange::new(from, to).expand(text);
+                beside.is_ok_and(|one| cut(text, one).contains(words))
+            };
+            match long {
+                true => {
+                    region.now.contains(words)
+                        || near(&region.joined.new, region.found)
+                            && !near(&region.joined.old, region.exact)
+                }
+                // 一个字的到处都是：现在那几个字正好是它才算。
+                false => region.now == *words,
+            }
+        })
+    }
+
+    /// 没有原样修订的一条建议，看新稿那个位置的字。`neighbours` 是挨着它的建议换上的字。
+    fn answer(
+        &self,
+        row: &Row,
+        parsed: Option<&Parsed>,
+        neighbours: &[&str],
+    ) -> (Answer, Option<At>) {
         let unsure = (Answer::Unsure, None);
         let Some(&old) = self.number.get(&row.paragraph) else {
             return unsure;
@@ -665,6 +926,13 @@ impl<'a> Carry<'a> {
             Spot::Unsure => return unsure,
             Spot::Found(region) => region,
         };
+        // 段首、段末加的字拆出去成了单独一段。
+        if removed.is_empty()
+            && (self.strayed_beside(&region)
+                || inserted.chars().nth(1).is_some() && self.added_holds(inserted))
+        {
+            return unsure;
+        }
         if removed != inserted && self.astray(&region, removed, inserted) {
             return unsure;
         }
@@ -679,6 +947,10 @@ impl<'a> Carry<'a> {
                 (false, true) => (Answer::Done, at),
                 _ => unsure,
             };
+        }
+        // 只加字的建议没有原字可认，拼不出是哪一边的不猜。
+        if removed.is_empty() {
+            return unsure;
         }
         let joined = &region.joined;
         let done = replaced(&joined.old, region.exact, inserted);
@@ -733,7 +1005,11 @@ impl<'a> Carry<'a> {
                     TextRange::new(region.exact.start, utf16_len(&joined.old)),
                 )
                 .starts_with(inserted);
-            return match blur || grown || removed != inserted && near(inserted, 1) {
+            return match blur
+                || grown
+                || removed != inserted && near(inserted, 1)
+                || self.borrowed(&region, neighbours)
+            {
                 true => unsure,
                 false => (Answer::Kept, Some(at)),
             };
@@ -781,7 +1057,7 @@ impl<'a> Carry<'a> {
                             .flatten()
                             .any(|new| self.new.get(new).is_some_and(|text| text.contains(words))))
         };
-        if turned_up(inserted) || turned_up(removed) {
+        if turned_up(inserted) || turned_up(removed) || self.borrowed(&region, neighbours) {
             return unsure;
         }
         let other = Answer::Other {
@@ -790,6 +1066,35 @@ impl<'a> Carry<'a> {
             now: region.now,
         };
         (other, Some(region.at))
+    }
+
+    /// 每条建议挨着的别的建议换上的字。
+    fn neighbours(&self, suggestions: &[(MarkId, Vec<&'a Row>)]) -> Vec<Vec<&'a str>> {
+        let mut groups: BTreeMap<usize, Vec<(TextRange, usize)>> = BTreeMap::new();
+        for (at, (_, rows)) in suggestions.iter().enumerate() {
+            if let Some((number, range)) = self.site(rows[rows.len() - 1]) {
+                groups.entry(number).or_default().push((range, at));
+            }
+        }
+        let mut out = vec![Vec::new(); suggestions.len()];
+        let words = |at: usize| {
+            let row: &'a Row = suggestions[at].1[suggestions[at].1.len() - 1];
+            row.inserted.as_deref().unwrap_or_default()
+        };
+        for mut sites in groups.into_values() {
+            sites.sort_by_key(|(range, at)| (range.start, range.end, *at));
+            for two in sites.windows(2) {
+                let ((one, a), (other, b)) = (two[0], two[1]);
+                if other.start <= one.end + CLUSTER {
+                    for (mine, theirs) in [(a, b), (b, a)] {
+                        if !words(theirs).is_empty() {
+                            out[mine].push(words(theirs));
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// 账上的建议，一条标记一项。
@@ -894,6 +1199,13 @@ impl<'a> Carry<'a> {
                 }
             }
         }
+        // 换过署名的：字还挂着，却没有别的证据说是哪一条没处理。
+        for hunk in hunks.iter().filter(|hunk| hunk.renamed) {
+            let key = (hunk.removed.as_str(), hunk.inserted.as_str());
+            for &one in by_words.get(&key).into_iter().flatten() {
+                doubtful[one] = true;
+            }
+        }
         // 原样的修订还在、位置却对不上的：那几条建议不能说成别的。
         for hunk in hunks.iter().filter(|hunk| hunk.stray) {
             let key = (hunk.removed.as_str(), hunk.inserted.as_str());
@@ -980,7 +1292,30 @@ impl<'a> Carry<'a> {
         })
     }
 
-    pub fn settle(&self, held: &[Held]) -> (Vec<Response>, Vec<RevisionFate>, Vec<Carried>) {
+    /// 我们的批注按编号认出来的标记，锚在哪里。
+    fn anchored(&self, comments: &[CommentFate]) -> HashMap<MarkId, At> {
+        let mut out = HashMap::new();
+        for (fate, at) in comments.iter().zip(&self.draft.anchors) {
+            if let (
+                CommentFate::Own {
+                    mark,
+                    reply: None,
+                    by: By::IdAndText,
+                },
+                Some(at),
+            ) = (fate, at)
+            {
+                out.insert(*mark, *at);
+            }
+        }
+        out
+    }
+
+    pub fn settle(
+        &self,
+        held: &[Held],
+        comments: &[CommentFate],
+    ) -> (Vec<Response>, Vec<RevisionFate>, Vec<Carried>) {
         let suggestions = self.suggestions();
         let mut assigned = self.assign(&suggestions);
         self.doubt_pieces(&suggestions, &mut assigned);
@@ -991,6 +1326,8 @@ impl<'a> Carry<'a> {
             }
         }
         let parsed = self.parsed(&suggestions);
+        let neighbours = self.neighbours(&suggestions);
+        let anchored = self.anchored(comments);
         let unknown = self.unknown(!suggestions.is_empty());
         let responses: Vec<Response> = suggestions
             .iter()
@@ -1000,15 +1337,30 @@ impl<'a> Carry<'a> {
                     Some(&at) => (Answer::Pending, Some(at)),
                     None if assigned.doubtful[at] => (Answer::Unsure, None),
                     // 导出过几次的，看最后记的那一行。
-                    None => self.answer(rows[rows.len() - 1], parsed[at].as_ref()),
+                    None => {
+                        let row = rows[rows.len() - 1];
+                        self.answer(row, parsed[at].as_ref(), &neighbours[at])
+                    }
                 };
-                // 碰着署着我们的名、又说不出来历的修订：不说已照改、另改。
-                let strange = matches!(answer, Answer::Done | Answer::Other { .. })
+                // 碰着署着我们的名、又说不出来历的修订：不说已照改、另改；字没采纳的，
+                // 也不说没有改。
+                let strange = at.is_some_and(|at| {
+                    let near = unknown.get(&at.paragraph);
+                    near.is_some_and(|all| {
+                        all.iter().any(|&(one, held_back)| {
+                            touches(at, one)
+                                && (matches!(answer, Answer::Done | Answer::Other { .. })
+                                    || held_back && answer == Answer::Kept)
+                        })
+                    })
+                });
+                // 我们的批注认出来锚在另一段：看的不是那一处。
+                let elsewhere = answer != Answer::Pending
                     && at.is_some_and(|at| {
-                        let near = unknown.get(&at.paragraph);
-                        near.is_some_and(|all| all.iter().any(|&one| touches(at, one)))
+                        let anchor = anchored.get(mark);
+                        anchor.is_some_and(|one| one.paragraph != at.paragraph)
                     });
-                let (answer, at) = match strange {
+                let (answer, at) = match strange || elsewhere {
                     true => (Answer::Unsure, None),
                     false => (answer, at),
                 };
@@ -1035,6 +1387,14 @@ impl<'a> Carry<'a> {
         let mut carried = Vec::new();
         for one in held {
             let (mut place, _) = self.place(&one.at);
+            // 标记自己的修订还挂着、批注认出来了，它们在哪一段，标记就该在哪一段。
+            if let HeldId::Mark(mark) = one.id
+                && let Place::Kept(at) = place
+                && let Some(&near) = alive.get(&mark).or_else(|| anchored.get(&mark))
+                && near.paragraph != at.paragraph
+            {
+                place = Place::Relocate { near: Some(near) };
+            }
             // 回应说这一处已经换掉了的，别处凑出来的同样几个字不是它。
             if let HeldId::Mark(mark) = one.id
                 && let Place::Kept(_) = place
@@ -1099,19 +1459,21 @@ impl<'a> Carry<'a> {
         hunk.ours
             && !hunk.suggested
             && hunk.half.is_empty()
+            && !hunk.direct
             && !direct.contains(&(hunk.removed.as_str(), hunk.inserted.as_str()))
-            && !hunk.at.is_some_and(|at| self.already(at))
+            && (hunk.held_back || !hunk.at.is_some_and(|at| self.already(at)))
     }
 
-    /// 那样的几处各在新稿哪里。没有建议就不用找。
-    fn unknown(&self, wanted: bool) -> HashMap<usize, Vec<At>> {
-        let mut found: HashMap<usize, Vec<At>> = HashMap::new();
+    /// 那样的几处各在新稿哪里、字采纳了没有。没有建议就不用找。
+    fn unknown(&self, wanted: bool) -> HashMap<usize, Vec<(At, bool)>> {
+        let mut found: HashMap<usize, Vec<(At, bool)>> = HashMap::new();
         let direct = self.direct();
         for hunk in self.draft.hunks.iter().filter(|_| wanted) {
             if let Some(at) = hunk.at
                 && self.strange(hunk, &direct)
             {
-                found.entry(at.paragraph).or_default().push(at);
+                let all = found.entry(at.paragraph).or_default();
+                all.push((at, hunk.held_back));
             }
         }
         found
@@ -1134,6 +1496,10 @@ impl<'a> Carry<'a> {
         let one = |revision: usize| {
             let mine = &hunks[revision];
             let at = mine.iter().find_map(|&at| self.draft.hunks[at].at);
+            if mine.iter().any(|&at| self.draft.hunks[at].renamed) {
+                let why = Why::LooksOurs;
+                return RevisionFate::Unsettled { why, at };
+            }
             let name = document.revisions[revision].author.as_ref();
             if !name.is_some_and(|name| self.draft.signers.contains(name)) {
                 let mut marks = Vec::new();

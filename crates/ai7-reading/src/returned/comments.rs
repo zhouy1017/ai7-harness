@@ -24,7 +24,7 @@ impl Identity<'_> {
 }
 
 /// 批注末尾的短号，如“〔12〕”里的 12。
-fn code(text: &str) -> Option<&str> {
+pub(super) fn code(text: &str) -> Option<&str> {
     let (_, code) = text.strip_suffix('〕')?.rsplit_once('〔')?;
     let number = !code.is_empty() && code.bytes().all(|one| one.is_ascii_digit());
     number.then_some(code)

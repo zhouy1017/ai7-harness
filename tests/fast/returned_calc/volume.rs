@@ -1,10 +1,12 @@
-//! 十万段、两千条标记：除段落配对以外一秒内算完。
+//! 十万段、两千条标记、两成的段上有编辑直接改的字：除段落配对以外一秒内算完。
 
 use std::time::Instant;
 
 use ai7_docx::{export::comment_digest, model::Comment};
 use ai7_protocol::ids::{MarkId, ParagraphId};
-use ai7_reading::returned::{Answer, Chapter, Draft, Grade, Input, OldParagraph, Row, reconcile};
+use ai7_reading::returned::{
+    Answer, Chapter, Draft, Grade, Input, OldParagraph, RevisionFate, Row, reconcile,
+};
 use ai7_text::pair;
 
 use super::support::*;
@@ -88,6 +90,17 @@ fn a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing() {
             _ if !marked && mixed(at).is_multiple_of(10) => {
                 returned.push(vec![t(&format!("{}又{}", letters(at, 2), old[at]))]);
             }
+            // 编辑直接改的字：采纳了正是旧稿。账上没有它们的行。
+            _ if !marked && at % 5 == 2 => {
+                let all: Vec<char> = old[at].chars().collect();
+                let cut = |from: usize, to: usize| -> String { all[from..to].iter().collect() };
+                returned.push(vec![
+                    t(&cut(0, 1)),
+                    del(EDITOR, "原先"),
+                    ins(EDITOR, &cut(1, 3)),
+                    t(&cut(3, all.len())),
+                ]);
+            }
             _ => returned.push(mine),
         }
         if at % 20 == 11 {
@@ -110,7 +123,7 @@ fn a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing() {
     let signers = [EDITOR.to_string()];
 
     let began = Instant::now();
-    let draft = Draft::new(&document, &ledger, &signers);
+    let draft = Draft::new(&document, &paragraphs, &ledger, &signers);
     let drafted = began.elapsed();
     let new = draft.texts();
     let texts: Vec<&str> = old.iter().map(String::as_str).collect();
@@ -147,5 +160,10 @@ fn a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing() {
     assert_eq!(count(|one| *one == Answer::Kept), MARKS / 4);
     assert_eq!(count(|one| matches!(one, Answer::Other { .. })), MARKS / 4);
     assert_eq!(report.comments.len(), MARKS);
+    let edited = report.revisions.iter();
+    let edited =
+        edited.filter(|one| matches!(one, RevisionFate::Own { marks } if marks.is_empty()));
+    assert!(edited.count() > PARAGRAPHS / 10);
+    assert!(new.iter().all(|one| !one.contains("原先")));
     assert_eq!(report.chapters.len(), PARAGRAPHS / 100);
 }
