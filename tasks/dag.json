@@ -1997,6 +1997,7 @@
         "crates/ai7-model/src/send/**",
         "crates/ai7-model/src/http/**",
         "crates/ai7-model/src/cli/**",
+        "crates/ai7-replay/src/**",
         "tests/fast/tasks/**",
         "tests/extended/tasks/**"
       ],
@@ -3454,7 +3455,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-801.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-802",
