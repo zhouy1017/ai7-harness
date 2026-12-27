@@ -3168,7 +3168,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup::",
       "card_path": "tasks/cards/T-442.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-500",
@@ -3178,7 +3178,6 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-408",
-        "T-411",
         "T-442"
       ],
       "allowed_write_paths": [
@@ -3220,7 +3219,6 @@
         "crates/ai7-manuscript/Cargo.toml",
         "crates/ai7-model/Cargo.toml",
         "crates/ai7-reading/Cargo.toml",
-        "crates/ai7-rules/Cargo.toml",
         "crates/ai7-search/Cargo.toml",
         "crates/ai7-series/Cargo.toml",
         "crates/ai7-skills/Cargo.toml",
@@ -3238,7 +3236,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo build --locked -p ai7-service && pnpm --dir web build && cargo test --locked -p ai7-store",
       "card_path": "tasks/cards/T-500.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-510",
@@ -3328,7 +3326,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-411"
       ],
       "allowed_write_paths": [
         "crates/ai7-rules/**",
