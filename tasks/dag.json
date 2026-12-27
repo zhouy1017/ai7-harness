@@ -2323,7 +2323,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-service --test r3",
       "card_path": "tasks/cards/T-408.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-409",
@@ -2375,7 +2375,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks findings:: && cargo test --locked -p ai7-tests --test fast findings::",
       "card_path": "tasks/cards/T-410.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-411",
@@ -3116,6 +3116,35 @@
       "status": "in_progress"
     },
     {
+      "id": "T-442",
+      "title": "第三阶段的表冻结前收尾",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-408"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-store/migrations/0022_tasks.sql",
+        "crates/ai7-store/migrations/0023_sends.sql",
+        "crates/ai7-store/migrations/0024_results.sql",
+        "crates/ai7-store/migrations/0025_findings.sql",
+        "crates/ai7-store/migrations/0026_archive.sql",
+        "crates/ai7-store/migrations/0027_documents.sql",
+        "crates/ai7-store/src/restore/apply.rs",
+        "crates/ai7-store/src/backup/staging.rs",
+        "tests/fast/store/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/interfaces-and-data.md#3.5　两库边界与提交顺序",
+        "docs/0.9/srs/functions-a.md#FR-MS-076",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup::",
+      "card_path": "tasks/cards/T-442.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-500",
       "title": "R4 契约：六段共用的操作、迁移与页面登记",
       "phase": "r4_contract",
@@ -3123,7 +3152,8 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-408",
-        "T-411"
+        "T-411",
+        "T-442"
       ],
       "allowed_write_paths": [
         "crates/ai7-protocol/**",
