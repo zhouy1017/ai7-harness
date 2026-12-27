@@ -43,6 +43,10 @@ dependencies = [
  "ai7-tasks",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -63,7 +67,9 @@ dependencies = [
  "ai7-tasks",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -109,6 +115,9 @@ dependencies = [
  "ai7-tasks",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -316,6 +325,10 @@ dependencies = [
  "ai7-tasks",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -356,6 +369,9 @@ dependencies = [
  "ai7-store",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -432,6 +448,7 @@ dependencies = [
  "ai7-store",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
  "serde",
  "serde_json",
 ]
@@ -463,6 +480,10 @@ dependencies = [
  "ai7-store",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

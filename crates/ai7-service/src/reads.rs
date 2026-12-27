@@ -34,6 +34,7 @@ use crate::{
     machine::{Machine, credential_status, recorded},
     manuscript, marks,
     packages::{self, Packages},
+    r3::{asides, documents, findings, review, rules, settings, tasks, usage::UsageJournal},
     trial::Trial,
     versions,
 };
@@ -422,6 +423,53 @@ impl Reads {
             ),
 
             R::LegacyFind(asked) => library(asked, legacy::look, D::LegacyFind),
+
+            // 看任务不等于在编那本书：任务页列着各本书的，点开一个不把它算成刚处理过。
+            R::Tasks(asked) => match asked.book {
+                Some(book) => glance(book, asked, tasks::page, D::Tasks),
+                None => library(asked, tasks::everywhere, D::Tasks),
+            },
+            R::TaskCounts(asked) => match asked.book {
+                Some(book) => glance(book, asked, tasks::counts, D::TaskCounts),
+                None => library(asked, tasks::counts_everywhere, D::TaskCounts),
+            },
+            R::Task(asked) => glance(asked.book, asked, tasks::one, |one| D::Task(Box::new(one))),
+            R::TaskOrders(asked) => glance(asked.book, asked, tasks::orders, D::TaskOrders),
+            R::PreviewTask(asked) => book(asked.manuscript, asked, tasks::preview, D::PreviewTask),
+            R::Sends(asked) => glance(asked.book, asked, tasks::sends, D::Sends),
+            R::Usage(asked) => glance(asked.book, asked, UsageJournal::summary, D::Usage),
+
+            R::Schemes(asked) => library(asked, review::schemes, D::Schemes),
+            R::Findings(asked) => book(asked.manuscript, asked, findings::page, D::Findings),
+            R::FindingCounts(asked) => {
+                book(asked.manuscript, asked, findings::counts, D::FindingCounts)
+            }
+            R::Coverage(asked) => book(asked.manuscript, asked, findings::coverage, D::Coverage),
+            R::ChapterCoverage(asked) => book(
+                asked.manuscript,
+                asked,
+                findings::chapters,
+                D::ChapterCoverage,
+            ),
+            R::Gaps(asked) => book(asked.manuscript, asked, findings::gaps, D::Gaps),
+
+            R::Documents(asked) => book(asked.manuscript, asked, documents::page, D::Documents),
+            R::Document(asked) => book(asked.manuscript, asked, documents::one, |one| {
+                D::Document(Box::new(one))
+            }),
+            R::DocumentVersions(asked) => book(
+                asked.manuscript,
+                asked,
+                documents::versions,
+                D::DocumentVersions,
+            ),
+            R::Affected(asked) => book(asked.manuscript, asked, documents::affected, D::Affected),
+            R::Asides(asked) => book(asked.manuscript, asked, asides::page, D::Asides),
+
+            R::Brief(asked) => book(asked.manuscript, asked, rules::brief, D::Brief),
+            R::BookRules(asked) => book(asked.manuscript, asked, rules::page, D::BookRules),
+            R::Settings => library((), settings::read, D::Settings),
+            R::Providers => library((), settings::providers, D::Providers),
         }
     }
 }
