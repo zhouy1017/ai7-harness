@@ -1,0 +1,119 @@
+// 审阅页读的几份清单，和由它们算出来的数。每个数只在这里算一次，几处用同一份。
+
+import { useEffect, useState } from "preact/hooks";
+import type { ChapterCoverage } from "../../generated/ChapterCoverage";
+import type { ChapterId } from "../../generated/ChapterId";
+import type { CoverageState } from "../../generated/CoverageState";
+import type { Cursor } from "../../generated/Cursor";
+import type { Page } from "../../generated/Page";
+import type { ServiceError } from "../../generated/ServiceError";
+import type { Reading } from "../../shell/cache";
+import { COVERAGE } from "../../features/why/words";
+import { toFailure } from "../../transport/host";
+
+export interface All<Item> {
+  items: readonly Item[];
+  unreadable: number;
+  /** 读到底了。 */
+  whole: boolean;
+  error: ServiceError | undefined;
+}
+
+/**
+ * 整份清单。头一页一到就先给出来，后面的接着读；变了重读的时候，读完以前手里的旧份照摆，
+ * 处置一条不会让整页闪空。切换看法只在手里这份上挑，不再问服务。
+ */
+export function useAll<Item>(
+  first: Reading<Page<Item>>,
+  read: (
+    after: Cursor,
+  ) => Promise<{ value: Page<Item>; version: unknown } | undefined>,
+): All<Item> | undefined {
+  const { value, version, error } = first;
+  const [kept, setKept] = useState<All<Item>>();
+  useEffect(() => {
+    if (!value) return;
+    let current = true;
+    const items = [...value.items];
+    let unreadable = value.unreadable.length;
+    const give = (whole: boolean, failed?: ServiceError) =>
+      current &&
+      setKept((last) =>
+        !whole && !failed && last?.whole
+          ? last
+          : { items: [...items], unreadable, whole, error: failed },
+      );
+    const readOn = async () => {
+      let { next } = value;
+      give(!next);
+      while (next && current) {
+        const page = await read(next);
+        // 读到一半变了：头一页会跟着换，那时再从头来。
+        if (page?.version !== version) return;
+        items.push(...page!.value.items);
+        unreadable += page!.value.unreadable.length;
+        next = page!.value.next;
+        give(!next);
+      }
+    };
+    readOn().catch((caught) => give(false, toFailure(caught).error));
+    return () => {
+      current = false;
+    };
+  }, [value]);
+  // 头一页没核对成：手里有旧份的照摆，同时说清楚。
+  if (!error) return kept;
+  return { items: [], unreadable: 0, whole: false, ...kept, error };
+}
+
+export type ChapterState = "done" | "gap" | "none";
+
+/** 这几种都算还没有查到，不能写成“审完”。 */
+const NOT_CHECKED: readonly CoverageState[] = [
+  "unchecked",
+  "changed",
+  "low",
+  "kept_unchecked",
+  "refused",
+  "unknown",
+  "unplaced",
+  "not_read_whole",
+  "to_recheck",
+];
+
+export function statesOf({ stages }: ChapterCoverage): CoverageState[] {
+  const all = stages.flatMap(({ counts }) =>
+    counts.filter(({ count }) => count > 0).map(({ state }) => state),
+  );
+  return [...new Set(all)];
+}
+
+export function chapterState(chapter: ChapterCoverage): ChapterState {
+  const all = statesOf(chapter);
+  if (all.every((one) => one === "unchecked")) return "none";
+  return all.some((one) => NOT_CHECKED.includes(one)) ? "gap" : "done";
+}
+
+export const CHAPTER_STATES: Record<ChapterState, string> = {
+  done: COVERAGE.checked,
+  gap: "有缺口",
+  none: COVERAGE.unchecked,
+};
+
+export const BEFORE_FIRST = "第一章以前";
+
+/** 章号到篇名。 */
+export function titlesOf(
+  chapters: readonly ChapterCoverage[],
+): (id: ChapterId | null) => string {
+  const all = new Map(chapters.map((one) => [one.chapter, one.title]));
+  return (id) =>
+    id === null ? BEFORE_FIRST : (all.get(id) ?? "（这一章读不到标题）");
+}
+
+/** 全书的几章和审完了几章。“第一章以前”不算一章。 */
+export function progressOf(chapters: readonly ChapterCoverage[]) {
+  const all = chapters.filter((one) => one.chapter !== null);
+  const done = all.filter((one) => chapterState(one) === "done").length;
+  return { all, done };
+}
