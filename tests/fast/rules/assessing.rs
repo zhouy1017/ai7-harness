@@ -257,6 +257,110 @@ fn an_old_work_without_full_stops_is_still_the_text_of_the_book() {
     }
 }
 
+/// 今人写的导读和编后记，都没有落款，合起来说到三样今天的事物。`more` 是各自再长几段。
+fn unsigned(more: usize) -> [Vec<Paragraph>; 2] {
+    const MORE: &str = "他的文章几代人都读过，各人读出来的东西并不一样，不必急着下结论。";
+    let piece = |title: &str, body: [&str; 2]| {
+        let body: Vec<&str> = body.into_iter().chain(vec![MORE; more]).collect();
+        chapter(title, &body)
+    };
+    let guide = [
+        "今天的读者放下手机读他，会觉得有些用词陌生。这不要紧，读几页就惯了。",
+        "那时候的人这样说话，也这样写信。",
+    ];
+    let back = [
+        "稿子先在电脑上排好，再对照初版校过两遍。",
+        "有几处拿不准的，从网络上查了旧刊的影印件，仍旧照初版。",
+    ];
+    [piece("导读", guide), piece("编后记", back)]
+}
+
+/// 自拟的民国白话两章，没有落款。
+fn plain_old() -> Vec<Paragraph> {
+    let one = [
+        "天色晚了，铺子都上了门板，只有药店里还点着一盏洋灯。",
+        "她把信交给跑街的，问他几时能到汉口。跑街的说，轮船要走三天。",
+    ];
+    let two = [
+        "第二天早上下雨，黄包车都不肯过桥。先生走到学堂，袍子下摆全湿了。",
+        "校工说，今天停课，城外又打起来了。先生坐在空的教室里，没有说话。",
+    ];
+    [chapter("一", &one), chapter("二", &two)].concat()
+}
+
+#[test]
+fn an_old_work_between_two_unsigned_pieces_of_today_is_not_held_to_todays_standard() {
+    let nahan = chapters(&book("luxun-nahan.docx"));
+    let diary = nahan.iter().position(|one| one[0].text == "狂人日记");
+    let curly = |mut texts: Vec<Paragraph>| {
+        for one in &mut texts {
+            one.text = one
+                .text
+                .replace(['「', '『'], "“")
+                .replace(['」', '』'], "”");
+        }
+        texts
+    };
+    let bare = |mut texts: Vec<Paragraph>| {
+        texts.retain(|one| colophon_free(&one.text));
+        for one in &mut texts {
+            one.text
+                .retain(|one| !"，。！？；：、…—“”‘’「」『』（）《》".contains(one));
+        }
+        texts
+    };
+    let piece = respelled(only(undated(), "五猖会"), "");
+    // 没有标题样式时，这样的题目认不出来，和前面的导读连成一篇。
+    let mut asking = piece.clone();
+    asking[0].text = "会到哪里去看？".to_owned();
+    for (name, old) in [
+        ("狂人日记，二，原文", nahan[diary.unwrap() + 2].clone()),
+        ("阿Q正传，第四章", curly(only(nahan.concat(), "第四章"))),
+        ("呐喊前十二章，白文", bare(nahan[..12].concat())),
+        ("五猖会", piece),
+        ("问句作题目", asking),
+        ("民国白话", plain_old()),
+        ("旧诗", poems()),
+    ] {
+        let alone = assess(&old);
+        assert_eq!(alone.standard.book.level, Level::Light, "{name}");
+        let count = |found: &Assessment| {
+            let none = rules(Vec::new());
+            let report = check_with(&old, &found.standard, &none, &usual_tables(), &[]);
+            report.candidates.len()
+        };
+        // 这两篇合起来比旧作短的，和比旧作还长的。
+        for more in [0, 15] {
+            let [front, back] = unsigned(more);
+            let mut texts = [front, old.clone(), back].concat();
+            let found = assess(&texts);
+            assert_eq!(judged(&texts), (Level::Light, None), "{name} {more}");
+            assert_eq!(count(&found), count(&alone), "{name} {more}");
+            assert_eq!(judged(&flat(&texts)).0, Level::Light, "{name} {more} 全平");
+            for one in &mut texts {
+                one.chapter = None;
+            }
+            assert_eq!(judged(&texts).0, Level::Light, "{name} {more} 没有章号");
+        }
+    }
+}
+
+/// 不是单独一行日期。
+fn colophon_free(text: &str) -> bool {
+    text.chars().count() > 40 || !text.trim_start_matches('（').starts_with("一九")
+}
+
+#[test]
+fn a_chapter_that_says_nothing_of_today_is_not_carried_along_by_the_others() {
+    let sample = book("sample1.docx");
+    let filled = after(&sample, &[55, 65, 75, 85].map(|at| (at, "超市关门了。")));
+    assert_eq!(judged(&filled).0, Level::Contemporary);
+    let texts = [filled, plain_old()].concat();
+    assert_eq!(judged(&texts), (Level::Light, None));
+    assert_eq!(titles(&texts), ["壹", "贰"], "自己说到了的照样算");
+    assert_eq!(judged(&flat(&texts)).0, Level::Light, "没有章号就分不开");
+}
+
 #[test]
 fn what_is_added_after_an_old_piece_does_not_reach_back_over_it() {
     // 只留整段的：短短一句对白，没有章号时会当成标题，把这一篇切碎。
@@ -278,9 +382,29 @@ fn what_is_added_after_an_old_piece_does_not_reach_back_over_it() {
         assert_eq!(judged(&texts), (Level::Light, None), "{note}{stop}");
     }
     // 篇末提到今天的一年，说的不是写作。
-    for line in ["1990年 逝世", "二〇〇五年 校"] {
+    for line in [
+        "1990年 逝世",
+        "二〇〇五年 校",
+        "1988年5月10日于北京逝世。",
+        "1988年 写完《回忆录》",
+        "1985年 与人创办杂志",
+    ] {
         let texts = signed(piece.clone(), line);
         assert_eq!(judged(&texts), (Level::Light, None), "{line}");
+    }
+    // 拆成两行也一样；编者自己署名的，才是他写的日子。
+    for (lines, wanted) in [
+        (["1988年5月10日", "于北京逝世"], (Level::Light, None)),
+        (["1988年5月10日", "病逝於北京"], (Level::Light, None)),
+        (["1988年5月10日", "逝世"], (Level::Light, None)),
+        (["逝世", "1988年5月10日"], (Level::Light, None)),
+        (
+            ["编者", "1988年5月"],
+            (Level::Contemporary, Some(1988..=1988)),
+        ),
+    ] {
+        let texts = signed(signed(piece.clone(), lines[0]), lines[1]);
+        assert_eq!(judged(&texts), wanted, "{lines:?}");
     }
 }
 
@@ -500,7 +624,13 @@ fn a_colophon_is_read_in_the_ways_people_write_it() {
         ("民国廿六年十月", 1937, 1937),
         ("民國三十八年，寫於廣州寓所。", 1949, 1949),
         ("（一九三二年十月。）", 1932, 1932),
-        ("鲁迅 一九三二年十月", 1932, 1932),
+        ("鲁迅，一九三二年十月，写于上海", 1932, 1932),
+        ("一九三二年十月一日，鲁迅于广州白云楼记。", 1932, 1932),
+        ("一九三二年十月三日夜，于武汉", 1932, 1932),
+        ("一九三二年十月三日夜，鲁迅题记", 1932, 1932),
+        ("一九三六年冬至，写于上海", 1936, 1936),
+        ("1932年10月创作于上海", 1932, 1932),
+        ("1932年5月第二稿", 1932, 1932),
         ("一九三五，六，十", 1935, 1935),
         ("1932.10.8", 1932, 1932),
         ("１９３２年秋，于上海", 1932, 1932),
@@ -537,7 +667,24 @@ fn a_colophon_is_read_in_the_ways_people_write_it() {
         "逝世1936年",
         "（1881—1936）",
         "鲁迅（1881—1936）",
+        "鲁迅 一九三二年十月",
+        "逝世 1936年10月19日",
+        "1936年10月19日于上海逝世。",
+        "一九三六年十月十九日于上海寓所病逝，享年五十五岁。",
+        "1933年2月于上海与萧伯纳合影",
+        "1935年春于上海演讲",
+        "1918年 写完《狂人日记》",
+        "1921年 《药》脱稿",
+        "1907年 筹办杂志",
+        "1925年 相识于北京",
+        "1910年 教书于绍兴",
+        "1935年 代人作序",
         // 起止年份没有读全。
+        "一九三四年十月至次年三月写于上海",
+        "1934年10月—次年3月作于上海",
+        "写于一九三四年冬至次年春",
+        "写于一九三四年冬至翌春",
+        "1934年11月至2月，写于上海",
         "1926—27年",
         "1926-27",
         "写于一九二六、二七年",
@@ -613,6 +760,52 @@ fn the_dates_of_a_life_are_not_the_years_of_writing() {
                 years.is_none() || years == Some(1926..=1927),
                 "{rows:?} {years:?}"
             );
+        }
+    }
+    // 说到在哪里、做什么的，写着“写完”的，年表里只写了地方的，都一样。
+    let about = "关于他的生平，知道的不多，这里只记下查得到的几件事，别的留给读者。";
+    for rows in [
+        vec![about, "一九〇九年八月二十三日于迪化病逝。"],
+        vec![about, "1936年10月19日于上海逝世。"],
+        vec![
+            "1881年9月25日于浙江绍兴出生。",
+            "1936年10月19日于上海逝世。",
+        ],
+        vec![
+            "1881年 出生",
+            "1909年 回国",
+            "1918年 写完《狂人日记》",
+            "1936年 于上海病逝",
+        ],
+        vec![
+            "1881年 出生",
+            "1909年 回国",
+            "1926年 于厦门",
+            "1936年 写于上海",
+        ],
+        vec![
+            "1881年 9月25日于浙江绍兴出生。",
+            "1902年 往日本留学。",
+            "1909年 回国教书。",
+            "1918年 发表小说，开始用笔名。",
+            "1927年 定居上海。",
+            "1936年 10月19日于上海寓所逝世，享年五十五岁。",
+        ],
+        vec![
+            "姓名 鲁迅",
+            "出生 1881年9月25日，浙江绍兴",
+            "逝世 1936年10月19日",
+        ],
+    ] {
+        let table = chapter("附录 作者小传", &rows);
+        for (old, wanted) in [(&laocan, None), (&zhaohua, Some(1926..=1927))] {
+            let texts = [old.clone(), table.clone()].concat();
+            for texts in [flat(&texts), texts] {
+                let years = judged(&texts).1;
+                assert!(years.is_none() || years == wanted, "{rows:?} {years:?}");
+                let found = assess(&texts);
+                assert!(says(&found, "1936") || says(&found, "1909"), "{rows:?}");
+            }
         }
     }
     // 扉页上的是出版的日子。
@@ -775,7 +968,8 @@ fn an_old_piece_inside_a_new_book_is_set_apart_too() {
     let sample = book("sample1.docx");
     let filled = after(&sample, &[55, 65, 75, 85].map(|at| (at, "超市关门了。")));
     for (new, level) in [(filled, Level::Contemporary), (sample, Level::Light)] {
-        // 新写的占绝大多数，旧的那一章合在里面数不出来。
+        // 新写的占绝大多数，旧的那一章合在里面数不出来。扉页不跟着重复三遍。
+        let new = chapters(&new)[1..].concat();
         let texts = [new.clone(), new.clone(), new, old.clone()].concat();
         let found = assess(&texts);
         assert_eq!(found.standard.book.level, level);

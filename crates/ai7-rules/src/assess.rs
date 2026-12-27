@@ -3,7 +3,8 @@
 //! 它给模型的判断作参考，模型用不了时直接用。错把旧作定严比错把当代稿定宽严重得多，所以：
 //!
 //! 1. 当代标准要有正面证据：1979 年以后的落款，或者民国时还没有的事物说得够多；又没有旧痕迹。
-//!    落款只管它所在的那一章。只有“她、它、吗、哪”的，最多定到轻度规范。
+//!    落款只管它所在的那一章，几章合起来才说得够多的，也只管自己说到了的章：旧作夹在今人的导读和
+//!    编后记中间，自己什么也没说到。只有“她、它、吗、哪”的，最多定到轻度规范。
 //! 2. 两样以上旧痕迹，或者回目、文言，或者篇末写明的早年落款，定原貌保留。一样旧痕迹取轻度规范。
 //! 3. 写作年代只看书末、篇末写明的落款。别处还有对不上的日期，或者正文说到了那时没有的事物，
 //!    就空着；看到的年份都写进依据。
@@ -32,7 +33,8 @@ use crate::{
     matching::{Edges, Text},
     tuning::{
         CLASSICAL_PER_THOUSAND, CLASSICAL_TIMES, EARLY_BEFORE, OLD_KINDS, OLD_TIMES, RETURNS,
-        TITLE_CHARS, TITLE_PAGE_CHARS, TODAY_FROM, TODAY_KINDS, TODAY_SLICE, TODAY_SLICES,
+        SILENT_PERCENT, TITLE_CHARS, TITLE_PAGE_CHARS, TODAY_FROM, TODAY_KINDS, TODAY_SLICE,
+        TODAY_SLICES,
     },
 };
 
@@ -155,7 +157,7 @@ struct Seen {
     dates: Vec<Dated>,
     /// [`TODAYS`] 里说到了哪几样，各自的第一处。
     todays: Vec<(&'static str, Quoted)>,
-    /// 说得够多：样数够，又散在大半的正文里。
+    /// 说得够多：样数够，散在大半的正文里，中间又没有空着一大段。
     todays_enough: bool,
     /// 一共多少字。
     chars: usize,
@@ -197,9 +199,23 @@ impl Seen {
 pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
     let sections = sections(paragraphs);
     let each: Vec<Seen> = sections.iter().map(|one| look([one])).collect();
-    let today: Vec<bool> = each.iter().map(Seen::written_today).collect();
-    let left = (0..sections.len()).filter(|nth| !today[*nth]);
-    let left = look(left.map(|nth| &sections[nth]));
+    let mut today: Vec<bool> = each.iter().map(Seen::written_today).collect();
+    let rest = |today: &[bool]| {
+        let left = sections.iter().zip(today).filter(|(_, today)| !**today);
+        look(left.map(|(one, _)| one))
+    };
+    let mut left = rest(&today);
+    let says = |nth: usize| each[nth].nothing_old() && !each[nth].todays.is_empty();
+    // 自己有旧痕迹的章另定得了，不用替它担心。
+    let apart = |nth: usize| sections[nth].chapter.is_some() && !each[nth].old.is_empty();
+    let silent = (0..sections.len()).filter(|nth| !today[*nth] && !says(*nth) && !apart(*nth));
+    let silent: usize = silent.map(|nth| each[nth].chars).sum();
+    if left.level() == Level::Contemporary && silent > TITLE_PAGE_CHARS {
+        for (nth, today) in today.iter_mut().enumerate() {
+            *today |= says(nth);
+        }
+        left = rest(&today);
+    }
     // 除了今天写的章，只剩一张扉页，全书就是今天写的。
     let wholly = today.contains(&true) && left.nothing_old() && left.chars <= TITLE_PAGE_CHARS;
     let alone = |nth: usize| !wholly && today[nth];
@@ -388,7 +404,7 @@ fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
     for (nth, one) in held.iter().enumerate() {
         let at = match one.chapter {
             Some(chapter) => *known.entry(chapter).or_insert(sections.len()),
-            None if starts(&held[nth..]) => sections.len(),
+            None if starts(&held, nth) => sections.len(),
             None => match sections.last() {
                 Some(last) if last.chapter.is_none() => sections.len() - 1,
                 _ => sections.len(),
@@ -405,22 +421,27 @@ fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
     sections
 }
 
-/// 不知道分章时，这一段是不是一篇的开头。
-fn starts(held: &[&Paragraph]) -> bool {
+/// 不知道分章时，这一段是不是一篇的开头：标题，或者正文前后的一行短话。旧诗、白文一行一行都不像正文，
+/// 它的题目要看前面那一段。
+fn starts(held: &[&Paragraph], nth: usize) -> bool {
     let ends = |text: &str| {
         text.contains(['。', '！', '？', '…', '；', '!', '?', ';']) || text.trim().ends_with('.')
     };
     // 太长的不是标题，哪怕没有标点。
     let long = |text: &str| text.trim().chars().count() > TITLE_CHARS;
-    let dated = |text: &str| !colophon::read(text).years.is_empty();
-    let title = held[0].text.trim();
-    let next = held[1..].iter().find(|one| !one.text.trim().is_empty());
-    held[0].form == Form::Heading
-        || (!title.is_empty()
-            && !ends(title)
-            && !long(title)
+    let prose = |one: &Paragraph| ends(&one.text) || long(&one.text);
+    let dated = |one: &Paragraph| !colophon::read(&one.text).years.is_empty();
+    let blank = |one: &Paragraph| one.text.trim().is_empty();
+    let title = held[nth];
+    let before = held[..nth].iter().rfind(|one| !blank(one));
+    let next = held[nth + 1..].iter().find(|one| !blank(one));
+    title.form == Form::Heading
+        || (!blank(title)
+            && !prose(title)
             && !dated(title)
-            && next.is_some_and(|one| (ends(&one.text) || long(&one.text)) && !dated(&one.text)))
+            && next.is_some_and(|next| {
+                !dated(next) && (prose(next) || before.is_some_and(|one| prose(one)))
+            }))
 }
 
 /// 一样东西出现了几处，第一处在哪。
@@ -522,8 +543,12 @@ fn look<'a>(sections: impl IntoIterator<Item = &'a Section<'a>>) -> Seen {
     seen.chars = chars;
     let slice = TODAY_SLICE.min(chars.div_ceil(TODAY_SLICES)).max(1);
     let slices: BTreeSet<usize> = told.iter().map(|at| at / slice).collect();
-    seen.todays_enough =
-        seen.todays.len() >= TODAY_KINDS && slices.len() * 2 > chars.div_ceil(slice);
+    told.extend([0, chars]);
+    told.sort_unstable();
+    let silent = told.windows(2).map(|two| two[1] - two[0]).max();
+    seen.todays_enough = seen.todays.len() >= TODAY_KINDS
+        && slices.len() * 2 > chars.div_ceil(slice)
+        && silent.is_some_and(|silent| silent * 100 <= chars * SILENT_PERCENT);
 
     let dense = CLASSICAL_TIMES.max((chars * CLASSICAL_PER_THOUSAND).div_ceil(1000));
     let returns = returns.trace(RETURNS, "章回小说的回目", None);

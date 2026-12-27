@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use ai7_text::Lexicon;
+
 use crate::{
     context::{Form, Paragraph},
     tuning::{CHRONOLOGY_ROWS, COLOPHON_CHARS, LIFE_ROWS, LIFE_YEARS, NAME_CHARS, SIGNATURE_CHARS},
@@ -34,7 +36,7 @@ pub(crate) struct Line {
     pub years: Vec<u16>,
     /// 括起来的、单单一个日期收着句号的，或者写着“写于、记于、改定”：不在篇末，也可能是哪一篇的落款。
     pub signed: bool,
-    /// 有年份没读出来，如“1926—27年”。
+    /// 有年份没读出来，如“1926—27年”“一九三四年十月至次年三月”。
     pub partial: bool,
     words: Words,
 }
@@ -42,11 +44,12 @@ pub(crate) struct Line {
 /// 日期以外还有什么话。
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Words {
-    /// 没有，或者写着“写于、记于、改定”。
+    /// 没有，或者整行都是落款的话，如“写于上海”“作者识”。
     #[default]
     Colophon,
-    /// 前面隔开写着一个名字，如“鲁迅 一九三二年十月”。
-    Name,
+    /// 像落款，又说了别的事，如“于上海逝世”“写完《狂人日记》”；或者前面隔开写着两三个字，
+    /// 是“鲁迅”还是“逝世”认不出来。
+    Unclear,
     /// 别的话，如“1936年 逝世”，说的不一定是写作；“1881—1936”这样隔着大半辈子的也是。
     Other,
 }
@@ -71,16 +74,34 @@ pub(crate) fn dates(held: &[&Paragraph]) -> Vec<Dated> {
     let life = found.iter().filter(told).count() >= LIFE_ROWS;
     let bare = |one: &&Dated| last.contains(&one.nth) && !one.line.signed;
     let rows = found.iter().filter(bare).count() >= CHRONOLOGY_ROWS;
+    let doubtful = !last.is_empty() && doubtful(&held[begins..last.start], &held[last.end..]);
     for one in &mut found {
         one.stands = match one.line.words {
             Words::Other if life => Stands::Life,
-            Words::Other => Stands::Unclear,
-            Words::Name if life => Stands::Unclear,
-            _ if last.contains(&one.nth) && !rows => Stands::Colophon,
+            Words::Colophon if doubtful && !one.line.signed => Stands::Unclear,
+            // 生卒年表里的“1926年 于厦门”说的是人在哪里。
+            Words::Colophon if last.contains(&one.nth) && !rows && !life => Stands::Colophon,
             _ => Stands::Unclear,
         };
     }
     found
+}
+
+/// 只写着日期的一行，前后另起一行的短话说的可能是别的事：“逝世”“病逝于北京”。词典里就是一个词的，
+/// 认不出是不是人名；“编者、作者”认得出。
+fn doubtful(before: &[&Paragraph], after: &[&Paragraph]) -> bool {
+    let lexicon = Lexicon::new([""; 0]);
+    let there = |one: &&&Paragraph| !one.text.trim().is_empty();
+    let mut beside = before
+        .iter()
+        .rfind(there)
+        .into_iter()
+        .chain(after.iter().filter(there));
+    beside.any(|one| {
+        let text: String = one.text.trim().chars().map(plain).collect();
+        let word = text.chars().count() > 1 && lexicon.words(&text).len() == 1;
+        !signs(&lexicon, &text) && (text.contains('于') || word && !text.ends_with('者'))
+    })
 }
 
 /// 从第几段起是落款：最后一句正文以后的日期，和“作者”“（全书完）”这样不成句的短行。
@@ -139,30 +160,64 @@ pub(crate) fn read(text: &str) -> Line {
     let mut found = Line::default();
     // 去掉日期还剩什么话；第一个年份前面有几个字，和它是不是连着说的，如“逝世于1936年”。
     let (mut said, mut before, mut joined) = (String::new(), 0, false);
+    // 年份和标点隔开的一截一截，连着月日；第一个年份前面有几截。
+    let (mut parts, mut lead) = (vec![String::new()], 0);
     // 上一个年份，和它后面是不是写着“到”。刚读完它，还没有读到别的数。
     let mut from: Option<Year> = None;
     let (mut until, mut fresh) = (false, false);
+    let mut month = 0;
     let mut at = 0;
     while let Some(one) = line.get(at) {
         if let Some(year) = year_at(&line[at..], from.filter(|_| until)) {
             if found.years.is_empty() {
                 before = said.chars().count();
                 joined = at > 0 && is_said(line[at - 1]) || said.ends_with('于');
+                lead = parts.len();
             }
             found.years.push(year.year);
+            parts.push(String::new());
             at += year.length;
-            (from, until, fresh) = (Some(year), false, true);
+            (from, until, fresh, month) = (Some(year), false, true, 0);
             continue;
         }
+        let part = parts.last_mut().expect("至少有一截");
         let length = numeral(&line[at..]);
         if length > 0 {
+            let this = number(&line[at..at + length]).unwrap_or(0);
+            let spaces = line[at + length..]
+                .iter()
+                .take_while(|one| one.is_whitespace());
+            let after = at + length + spaces.count();
+            let unit = line.get(after).copied();
             // 紧跟着年份又当不成月份的，和自己带着“年”字的，也是年份，只是没读出来。
-            let month = number(&line[at..at + length]).is_some_and(|one| (1..=12).contains(&one));
-            let next = line[at + length..].iter().find(|one| !one.is_whitespace());
-            found.partial |= from.is_some() && (next == Some(&'年') || (fresh && !month));
-            at += length;
+            // “十一月至二月”跨到了下一年。
+            found.partial |= from.is_some()
+                && (unit == Some('年')
+                    || (fresh && !(1..=12).contains(&this))
+                    || (until && unit == Some('月') && this < month));
             fresh = false;
+            if unit.is_some_and(|unit| "月日号".contains(unit)) {
+                // “十月八日夜”都是日期。
+                at = after + 1 + usize::from(line.get(after + 1) == Some(&'夜'));
+                month = if unit == Some('月') { this } else { month };
+                parts.push(String::new());
+            } else {
+                part.extend(&line[at..at + length]);
+                at += length;
+            }
             continue;
+        }
+        // “次年、翌年”，和“到”后面读不懂的“翌春、今”，也是没读出来的年份。
+        let next_year = *one == '年' && at > 0 && is_said(line[at - 1]);
+        let unread = until && is_said(*one) && !WRITING.contains(*one);
+        found.partial |= from.is_some() && (next_year || unread);
+        if next_year {
+            part.clear();
+        } else if is_mark(*one) || "。（）()〔〕".contains(*one) {
+            parts.push(String::new());
+            until = false;
+        } else if !one.is_whitespace() {
+            part.push(*one);
         }
         until |= UNTIL.contains(*one);
         if is_said(*one) {
@@ -170,6 +225,9 @@ pub(crate) fn read(text: &str) -> Line {
             (until, fresh) = (false, false);
         }
         at += 1;
+    }
+    if found.years.is_empty() {
+        return Line::default();
     }
     const SIGNING: [&str; 16] = [
         "写于", "写在", "作于", "记于", "识于", "序于", "书于", "稿于", "改于", "写完", "写毕",
@@ -185,10 +243,17 @@ pub(crate) fn read(text: &str) -> Line {
     }
     let years = found.years.iter();
     let ages = years.clone().max().unwrap_or(&0) - years.min().unwrap_or(&0) >= LIFE_YEARS;
-    found.words = if signing || (words == 0 && !ages) {
+    let lexicon = Lexicon::new([""; 0]);
+    let mut parts = parts.iter().enumerate();
+    // 前面可以另写一个名字。提到一篇东西的，说的是那一篇。
+    let signs = !text.contains('《')
+        && parts.all(|(nth, part)| {
+            nth < lead && part.chars().count() <= NAME_CHARS || signs(&lexicon, part)
+        });
+    found.words = if signing && signs || (words == 0 && !ages) {
         Words::Colophon
-    } else if before == words && !joined && found.years.len() == 1 {
-        Words::Name
+    } else if signing || before == words && !joined && found.years.len() == 1 {
+        Words::Unclear
     } else {
         Words::Other
     };
@@ -198,12 +263,63 @@ pub(crate) fn read(text: &str) -> Line {
     found
 }
 
+/// “写”和意思一样的几个字。
+const WRITING: &str = "写作书改记识序志稿于";
+
+/// 整截都是落款的话：谁，写、记或改定，在哪里。只写“于上海”也算；“于上海逝世”多说了一件事，不算。
+fn signs(lexicon: &Lexicon, part: &str) -> bool {
+    let place = part.split_once('于').or_else(|| part.split_once('在'));
+    let who = words(lexicon, place.map_or(part, |(who, _)| who));
+    let place = place.map(|(_, place)| words(lexicon, place));
+    // 一两个词的人名、地名。“改稿”里的“改”不是。
+    let name = |words: &[&str]| {
+        words.iter().map(|one| one.chars().count()).sum::<usize>() <= NAME_CHARS
+            && !words
+                .iter()
+                .any(|one| ["写", "作", "书", "改"].contains(one))
+    };
+    match (wrote(&who), place) {
+        // “写于某地”，“作者识”。
+        (Some(_), Some(_)) => true,
+        (Some(who), None) => name(who),
+        // “于某地”，“鲁迅于某地记”。
+        (None, Some(place)) => {
+            who.is_empty() && place.len() <= 1
+                || name(&who) && wrote(&place).is_some_and(|place| place.len() <= NAME_CHARS)
+        }
+        (None, None) => who.is_empty(),
+    }
+}
+
+/// 按词典切开。开头的“晚”“秋夜”还是日期，不要。
+fn words<'a>(lexicon: &Lexicon, text: &'a str) -> Vec<&'a str> {
+    let date = |one: char| DATE.contains(one) || digit(one).is_some();
+    let words = lexicon.words(text).into_iter();
+    let words = words.filter_map(|one| one.slice(text).ok());
+    words.skip_while(|one| one.chars().all(date)).collect()
+}
+
+/// 末了写着“写、记、改定”的，前面还有什么。词典里连成一个词的不算，如“杂志”“相识”“教书”。
+fn wrote<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
+    const WROTE: [&str; 22] = [
+        "写", "作", "书", "改", "记", "识", "序", "志", "稿", "写作", "创作", "改写", "修改",
+        "修订", "初稿", "完稿", "脱稿", "定稿", "改定", "附记", "补记", "题记",
+    ];
+    match words {
+        [who @ .., "写", "完" | "毕"] => Some(who),
+        [who @ .., last] if WROTE.contains(last) => Some(who),
+        _ => None,
+    }
+}
+
 /// 两个年份之间的“到”。
 const UNTIL: &str = "-—－–~～〜至到";
 
+/// 说日期的字。
+const DATE: &str = "十廿卅年月日号元初末春夏秋冬夜晨早晚旦除夕节之上中下旬底间";
+
 /// 日期以外的话。
 fn is_said(one: char) -> bool {
-    const DATE: &str = "十廿卅年月日号元初末春夏秋冬夜晨早晚旦除夕节之上中下旬底间";
     let mark = "。，、.,．/·（）()〔〕".contains(one) || UNTIL.contains(one);
     !(one.is_whitespace() || digit(one).is_some() || DATE.contains(one) || mark)
 }
