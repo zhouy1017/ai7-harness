@@ -112,9 +112,13 @@
       ],
       "tools": true,
       "web_search": ["AnthropicMessages", "Responses"],
+      "web_search_tool": [
+        { "format": "AnthropicMessages", "type": "web_search_20250305", "name": "web_search" },
+        { "format": "Responses", "type": "web_search" }
+      ],
       "cache_min_tokens": "未知",
       "legacy": false,
-      "src": ["pricing", "models", "chat", "thinking", "messages", "response-ref", "anthropic", "responses", "cache"]
+      "src": ["pricing", "models", "chat", "thinking", "messages", "response-ref", "anthropic", "responses", "web", "cache"]
     }
   ],
   "model_list": {

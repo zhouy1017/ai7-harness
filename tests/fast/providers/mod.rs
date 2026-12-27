@@ -873,6 +873,43 @@ fn balances_that_need_another_key_say_so() {
     );
 }
 
+/// 模型没写例外就沿用端点上的联网工具名；官方写明按型号分工具的，逐个型号、逐种格式钉住。
+#[test]
+fn deepseek_models_get_their_own_web_search_tool() {
+    let profile = profiles().remove("deepseek").unwrap();
+    let mut found = BTreeMap::new();
+    for model in profile["models"].as_array().unwrap() {
+        for format in model["web_search"].as_array().unwrap() {
+            let exception = model["web_search_tool"]
+                .as_array()
+                .and_then(|list| list.iter().find(|item| item["format"] == *format));
+            let tool = exception.unwrap_or_else(|| {
+                let endpoints = profile["endpoints"].as_array().unwrap();
+                let endpoint = endpoints.iter().find(|e| e["format"] == *format);
+                &endpoint.unwrap()["web_search_tool"]
+            });
+            let key = (model["id"].as_str().unwrap(), format.as_str().unwrap());
+            found.insert(key, tool["type"].as_str().unwrap());
+        }
+    }
+    assert_eq!(
+        found,
+        BTreeMap::from([
+            (
+                ("deepseek-flash", "AnthropicMessages"),
+                "deepseek_web_search"
+            ),
+            (("deepseek-flash", "ChatCompletions"), "deepseek_web_search"),
+            (("deepseek-flash", "Responses"), "deepseek_web_search"),
+            (
+                ("deepseek-v4-pro", "AnthropicMessages"),
+                "web_search_20250305"
+            ),
+            (("deepseek-v4-pro", "Responses"), "web_search"),
+        ])
+    );
+}
+
 /// 故意改坏样本，每条检查都要叫出来。
 #[test]
 fn each_check_catches_a_broken_profile() {
