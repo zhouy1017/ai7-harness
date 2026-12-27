@@ -1,14 +1,19 @@
 import { DataSettings } from "../../features/data";
-import { useRead } from "../../shell/context";
+import { ModelSettings } from "./models";
+import "./settings.css";
+import { useApp, useRead } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { theme, THEMES, type Theme, wear } from "../../theme/theme";
 
-/** 设置。现在有外观、备份、从旧版导入和版本。 */
+/** 设置。先后照样稿：模型和账号、外观、数据与备份、开发者模式。 */
 export function SettingsPage() {
   const worn = useStore(theme);
   const { value } = useRead({ name: "system.status" });
+  // 书库打不开时，设置也读写不了，原因由数据那一块说。
+  const shut = useStore(useApp().operations.system)?.data === "unavailable";
   return (
-    <div class="ai7-sheet">
+    <div class="ai7-sheet ai7-settings">
+      {!shut && <ModelSettings part="models" />}
       <fieldset>
         <legend>外观</legend>
         {(Object.keys(THEMES) as Theme[]).map((name) => (
@@ -24,6 +29,7 @@ export function SettingsPage() {
         ))}
       </fieldset>
       <DataSettings />
+      {!shut && <ModelSettings part="developer" />}
       {value && <p>版本 {value.service_version}</p>}
     </div>
   );

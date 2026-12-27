@@ -1,0 +1,15 @@
+@import "../settings/settings.css";
+
+.ai7-knowledge {
+  padding-bottom: 120px;
+  overflow-wrap: anywhere;
+}
+
+.ai7-knowledge blockquote {
+  margin: 4px 0 4px 16px;
+  color: var(--text-subdued);
+}
+
+.ai7-off {
+  color: var(--text-subdued);
+}
