@@ -431,6 +431,15 @@ async fn read_refusal(
     Ok((retry_after, body))
 }
 
+/// 放正文的字段：没给就是没有；给了却不是字符串，跳过去会丢字，算读不懂。
+fn body_text(value: &Value) -> Result<&str, UnknownReason> {
+    match value {
+        Value::Null => Ok(""),
+        Value::String(text) => Ok(text),
+        _ => Err(UnknownReason::Malformed),
+    }
+}
+
 /// 一种流式应答的读法。
 trait Read {
     /// 读一条消息的数据。返回 `true` 表示见到了约定的结尾，后面不用再收。

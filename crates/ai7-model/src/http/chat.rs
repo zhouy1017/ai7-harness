@@ -3,6 +3,13 @@
 //! 依据 <https://api-docs.deepseek.com/api/create-chat-completion>（2026-12-25 查）：
 //! 每条是一个 `chat.completion.chunk`，写完给 `finish_reason`，最后一条是 `[DONE]`。
 //! 用量可能跟在最后一条正文上，也可能单独一条、`choices` 为空，两种都收。
+//!
+//! `delta.content` 多数是字符串。Mistral 会思考的模型先给数组，转到正文的那一条数组里
+//! 带着第一段正文，之后才是字符串。依据（均为 2026-12-27 查）：
+//! - <https://docs.mistral.ai/inference/conversations/reasoning>
+//! - <https://docs.mistral.ai/api/endpoint/chat>
+//!
+//! 数组里只认 `text` 和 `thinking`。别的形状读不懂，跳过去可能丢正文，按结果不明。
 
 use serde_json::Value;
 
@@ -36,12 +43,15 @@ impl Reader {
             return Err(UnknownReason::Malformed);
         }
         let delta = &choice["delta"];
-        if let Some(text) = delta["content"].as_str().filter(|text| !text.is_empty()) {
-            // 说了写完又接着写，前后矛盾。
-            if self.finish.is_some() {
-                return Err(UnknownReason::Malformed);
+        match &delta["content"] {
+            Value::Null => {}
+            Value::String(text) => self.write(text)?,
+            Value::Array(pieces) => {
+                for piece in pieces {
+                    self.piece(piece)?;
+                }
             }
-            self.text.push_str(text);
+            _ => return Err(UnknownReason::Malformed),
         }
         if let Some(thinking) = delta["reasoning_content"].as_str() {
             *self.tokens.thinking_chars.get_or_insert(0) += chars(thinking);
@@ -56,6 +66,33 @@ impl Reader {
             self.finish = Some(finish.to_owned());
         }
         Ok(())
+    }
+
+    fn write(&mut self, text: &str) -> Result<(), UnknownReason> {
+        // 说了写完又接着写，前后矛盾。
+        if !text.is_empty() && self.finish.is_some() {
+            return Err(UnknownReason::Malformed);
+        }
+        self.text.push_str(text);
+        Ok(())
+    }
+
+    /// `content` 是数组时的一项。
+    fn piece(&mut self, piece: &Value) -> Result<(), UnknownReason> {
+        match piece["type"].as_str() {
+            Some("text") => self.write(piece["text"].as_str().ok_or(UnknownReason::Malformed)?),
+            Some("thinking") => {
+                // 里面还可能夹着引用，只数文字。
+                let thought = piece["thinking"]
+                    .as_array()
+                    .ok_or(UnknownReason::Malformed)?;
+                for text in thought.iter().filter_map(|item| item["text"].as_str()) {
+                    *self.tokens.thinking_chars.get_or_insert(0) += chars(text);
+                }
+                Ok(())
+            }
+            _ => Err(UnknownReason::Malformed),
+        }
     }
 
     fn usage(&mut self, usage: &Value) {

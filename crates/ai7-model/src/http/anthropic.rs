@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::Read;
+use super::{Read, body_text};
 use crate::send::{Outcome, Tokens, UnknownReason, chars, same_model};
 
 /// 兼容网关普遍认这一版。更新的 2026-10-21 版没有改流式格式。
@@ -60,7 +60,7 @@ impl Reader {
             return Err(UnknownReason::Malformed);
         }
         if block["type"] == "text" {
-            self.text.push_str(block["text"].as_str().unwrap_or(""));
+            self.text.push_str(body_text(&block["text"])?);
         }
         Ok(())
     }

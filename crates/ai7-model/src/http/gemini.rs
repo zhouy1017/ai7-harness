@@ -11,7 +11,7 @@
 
 use serde_json::Value;
 
-use super::Read;
+use super::{Read, body_text};
 use crate::send::{Outcome, Tokens, UnknownReason, chars, same_model};
 
 pub(super) struct Reader {
@@ -40,15 +40,14 @@ impl Reader {
         if candidate["index"].as_u64().is_some_and(|index| index != 0) {
             return Err(UnknownReason::Malformed);
         }
-        for part in candidate["content"]["parts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
+        let parts = match &candidate["content"]["parts"] {
+            Value::Null => &[][..],
+            Value::Array(parts) => parts,
+            _ => return Err(UnknownReason::Malformed),
+        };
+        for part in parts {
             self.declined |= !part["functionCall"].is_null();
-            let Some(text) = part["text"].as_str() else {
-                continue;
-            };
+            let text = body_text(&part["text"])?;
             if part["thought"] == true {
                 *self.tokens.thinking_chars.get_or_insert(0) += chars(text);
             } else if !text.is_empty() {

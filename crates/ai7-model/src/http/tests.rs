@@ -576,6 +576,115 @@ async fn contradictory_or_broken_streams_are_unknown() {
     }
 }
 
+/// 合成，形状照 Mistral 文档：思考时 `content` 是数组，转到正文的那一条里带着第一段正文，
+/// 之后是字符串。
+fn chat_pieces(deltas: &[Value], finish: &str) -> String {
+    let event = |delta: Value, finish: Value| {
+        let chunk =
+            json!({"model":"m-1","choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
+        format!("data: {chunk}\n\n")
+    };
+    let mut events: String = deltas
+        .iter()
+        .map(|content| event(json!({ "content": content }), Value::Null))
+        .collect();
+    events.push_str(&event(json!({}), json!(finish)));
+    events + "data: [DONE]\n\n"
+}
+
+#[tokio::test]
+async fn chat_text_that_comes_in_pieces_is_kept() {
+    let thinking = json!({"type":"thinking","thinking":[{"type":"text","text":"想一想"}]});
+    let closing = json!({"type":"thinking","thinking":[],"closed":true});
+    let first = json!({"type":"text","text":"第一条。"});
+    let deltas = [
+        json!([thinking]),
+        json!([closing, first]),
+        json!("第二条。"),
+        Value::Null,
+    ];
+    let settled = receive(
+        Format::ChatCompletions,
+        stream(&chat_pieces(&deltas, "stop")),
+    )
+    .await;
+    assert_eq!(
+        settled.outcome,
+        Outcome::Completed(answer("第一条。第二条。"))
+    );
+    assert_eq!(settled.usage.tokens.received_chars, Some(8));
+    assert_eq!(settled.usage.tokens.thinking_chars, Some(3));
+
+    let settled = receive(
+        Format::ChatCompletions,
+        stream(&chat_pieces(&deltas, "length")),
+    )
+    .await;
+    assert_eq!(
+        settled.outcome,
+        Outcome::truncated("第一条。第二条。".into(), Some(MODEL.into()))
+    );
+
+    // 说了写完，又在数组里接着写。
+    let events = chat_pieces(&[json!("好")], "stop").replace(
+        "data: [DONE]",
+        r#"data: {"model":"m-1","choices":[{"index":0,"delta":{"content":[{"type":"text","text":"又"}]}}]}"#,
+    );
+    let settled = receive(Format::ChatCompletions, stream(&events)).await;
+    assert_eq!(why(&settled), UnknownReason::Malformed);
+}
+
+/// 正文的位置上来了不认得的东西，不能跳过去还说写完了。四种格式一样。
+#[tokio::test]
+async fn body_text_in_an_unrecognized_shape_is_unknown() {
+    let mut cases: Vec<(Format, String)> = [
+        json!(5),
+        json!({"type":"text","text":"丢"}),
+        json!(["丢"]),
+        json!([{"text":"丢"}]),
+        json!([{"type":"将来新加的","text":"丢"}]),
+        json!([{"type":"text","text":["丢"]}]),
+        json!([{"type":"thinking","thinking":"丢"}]),
+    ]
+    .into_iter()
+    .map(|content| {
+        (
+            Format::ChatCompletions,
+            chat_pieces(&[content, json!("好")], "stop"),
+        )
+    })
+    .collect();
+    let broken = r#""text":["丢"]"#;
+    cases.extend([
+        // 开块时带的正文。
+        (
+            Format::AnthropicMessages,
+            anthropic("好", "end_turn").replacen(r#""text":"""#, broken, 1),
+        ),
+        (
+            Format::AnthropicMessages,
+            anthropic("好", "end_turn").replace(r#""text":"好""#, broken),
+        ),
+        (
+            Format::Responses,
+            responses("好", "completed").replace(r#""delta":"好""#, r#""delta":["好"]"#),
+        ),
+        (
+            Format::Gemini,
+            gemini("好", "STOP").replace(r#""text":"好""#, broken),
+        ),
+        (
+            Format::Gemini,
+            gemini("好", "STOP").replace(r#"[{"text":"好"}]"#, r#"{"text":"好"}"#),
+        ),
+    ]);
+    for (format, events) in cases {
+        assert_ne!(events, finished(format, "好"), "样例没改到：{format:?}");
+        let settled = receive(format, stream(&events)).await;
+        assert_eq!(why(&settled), UnknownReason::Malformed, "{events}");
+    }
+}
+
 /// 时刻取 2026-08-20 00:00 UTC。
 const NOW: u64 = 1_787_184_000;
 /// 2026-09-01 00:00 UTC。
