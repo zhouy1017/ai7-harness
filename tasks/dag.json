@@ -2106,7 +2106,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast runtime::",
       "card_path": "tasks/cards/T-401.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-402",
@@ -2437,7 +2437,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive::",
       "card_path": "tasks/cards/T-412.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-413",
@@ -2879,7 +2879,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast gate::",
       "card_path": "tasks/cards/T-431.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-432",
