@@ -1,7 +1,6 @@
 // 页头：审到哪里了，任务能做什么，按什么标准审。
 
 import { useState } from "preact/hooks";
-import type { ChapterCoverage } from "../../generated/ChapterCoverage";
 import type { ChapterId } from "../../generated/ChapterId";
 import type { Level } from "../../generated/Level";
 import type { OrderStatus } from "../../generated/OrderStatus";
@@ -23,11 +22,14 @@ import { timeOf } from "../versions/state";
 import type { Act } from "./act";
 import {
   CHAPTER_STATES,
+  type Chapters,
   chapterState,
   progressOf,
+  progressWords,
   titlesOf,
   useAll,
 } from "./data";
+import { Unread } from "./unread";
 import type { Preset } from "./start";
 import { LEVELS } from "./words";
 
@@ -35,7 +37,7 @@ interface Props {
   session: Session;
   task: TaskSummary | undefined;
   asked: boolean;
-  chapters: readonly ChapterCoverage[];
+  chapters: Chapters;
   act: Act;
   open: (preset: Preset) => void;
   see: () => void;
@@ -43,7 +45,7 @@ interface Props {
 
 export function Head(props: Props) {
   const { task, asked, chapters, open } = props;
-  const { all, done } = progressOf(chapters);
+  const { all, done } = progressOf(chapters?.items ?? []);
   return (
     <section class="ai7-panel" aria-label="审阅进度">
       {task ? (
@@ -52,7 +54,9 @@ export function Head(props: Props) {
         <>
           <div class="ai7-row">
             <h2>
-              {asked ? `还没有审过 · 共 ${all.length} 章` : "正在看审到哪里了…"}
+              {asked
+                ? `还没有审过${chapters?.whole ? ` · 共 ${all.length} 章` : ""}`
+                : "正在看审到哪里了…"}
             </h2>
             <button
               type="button"
@@ -63,6 +67,7 @@ export function Head(props: Props) {
             </button>
           </div>
           {done > 0 && <p>已审 {done} 章。</p>}
+          <Unread chapters={chapters} />
           <Segments chapters={chapters} />
         </>
       )}
@@ -75,11 +80,11 @@ function Segments({
   now,
   stopped,
 }: {
-  chapters: readonly ChapterCoverage[];
+  chapters: Chapters;
   now?: ChapterId | null | undefined;
   stopped?: ChapterId | null | undefined;
 }) {
-  const { all } = progressOf(chapters);
+  const { all } = progressOf(chapters?.items ?? []);
   if (all.length === 0) return null;
   const few = all.length <= 16;
   return (
@@ -153,14 +158,16 @@ function Running({
     !running && !finished && orders?.whole ? stoppedAt(orders.items) : null;
   const now = running ? (task.now?.chapter ?? null) : null;
   const title = titlesOf(chapters);
-  const { all, done } = progressOf(chapters);
+  // 清单还没读到那一章时，不摆它的篇名。
+  const named = (id: ChapterId) =>
+    chapters?.whole || chapters?.items.some((one) => one.chapter === id);
   const where = running
-    ? now
+    ? now && named(now)
       ? ` · 正在审《${title(now)}》`
       : ` · ${TASK_STATES[state]}`
     : finished
       ? ` · ${TASK_STATES[state]}`
-      : stopped
+      : stopped && named(stopped)
         ? ` · 停在《${title(stopped)}》`
         : ` · ${TASK_STATES[state]}`;
   const [sure, setSure] = useState(false);
@@ -201,12 +208,14 @@ function Running({
     <>
       <div class="ai7-row">
         <h2>
-          已审 {done} / {all.length} 章{where}
+          {progressWords(chapters)}
+          {where}
         </h2>
         <span class="ai7-pill" data-state={state}>
           {TASK_STATES[state]}
         </span>
       </div>
+      <Unread chapters={chapters} />
       <Segments chapters={chapters} now={now} stopped={stopped} />
       {orders?.error && <ReadFailed op={orderOp} error={orders.error} />}
       {why && (

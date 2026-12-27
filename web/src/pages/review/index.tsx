@@ -1,4 +1,4 @@
-import { useMemo, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import type { ChapterCoverage } from "../../generated/ChapterCoverage";
 import type { Finding } from "../../generated/Finding";
 import type { TaskSummary } from "../../generated/TaskSummary";
@@ -71,15 +71,13 @@ export function Page({ session }: { session: Session }) {
   // 三组都读到了，才能说“还没有审过”。
   const asked = running.read && needs.read && finished.read;
 
-  const list = useMemo(() => chapters?.items ?? [], [chapters]);
-
   return (
     <div class="ai7-sheet ai7-review">
       <Head
         session={session}
         task={task}
         asked={asked}
-        chapters={list}
+        chapters={chapters}
         act={act}
         open={(preset) => setStart(preset)}
         see={() => setTab("overview")}
@@ -98,7 +96,7 @@ export function Page({ session }: { session: Session }) {
           key={JSON.stringify(start)}
           session={session}
           preset={start}
-          chapters={list}
+          chapters={chapters}
           task={task}
           act={act}
           close={() => {
@@ -124,12 +122,12 @@ export function Page({ session }: { session: Session }) {
           {findings?.error && (
             <ReadFailed op={findingOp} error={findings.error} />
           )}
-          <Overview session={session} findings={findings} chapters={list} />
+          <Overview session={session} findings={findings} chapters={chapters} />
         </>
       ) : (
         <CoverageTab
           session={session}
-          chapters={list}
+          chapters={chapters}
           findings={findings?.items ?? []}
           act={act}
           open={(preset) => setStart(preset)}

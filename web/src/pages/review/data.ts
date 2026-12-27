@@ -102,18 +102,29 @@ export const CHAPTER_STATES: Record<ChapterState, string> = {
 
 export const BEFORE_FIRST = "第一章以前";
 
-/** 章号到篇名。 */
-export function titlesOf(
-  chapters: readonly ChapterCoverage[],
-): (id: ChapterId | null) => string {
-  const all = new Map(chapters.map((one) => [one.chapter, one.title]));
-  return (id) =>
-    id === null ? BEFORE_FIRST : (all.get(id) ?? "（这一章读不到标题）");
+/** 各章那一份清单。空的是头一页还没到。 */
+export type Chapters = All<ChapterCoverage> | undefined;
+
+/** 章号到篇名。清单还没读全时找不到的，不说成读不到。 */
+export function titlesOf(chapters: Chapters): (id: ChapterId | null) => string {
+  const all = new Map(chapters?.items.map((one) => [one.chapter, one.title]));
+  const lost = chapters?.whole
+    ? "（这一章读不到标题）"
+    : "（这一章的篇名还没读到）";
+  return (id) => (id === null ? BEFORE_FIRST : (all.get(id) ?? lost));
 }
 
-/** 全书的几章和审完了几章。“第一章以前”不算一章。 */
+/** 读到的里面有几章、审完了几章。“第一章以前”不算一章。 */
 export function progressOf(chapters: readonly ChapterCoverage[]) {
   const all = chapters.filter((one) => one.chapter !== null);
   const done = all.filter((one) => chapterState(one) === "done").length;
   return { all, done };
+}
+
+/** 审到几章了。清单没读到底时不报“几章里的几章”：没读到的不能算审完。 */
+export function progressWords(chapters: Chapters): string {
+  const { all, done } = progressOf(chapters?.items ?? []);
+  if (chapters?.whole) return `已审 ${done} / ${all.length} 章`;
+  const short = chapters?.error ? "各章没有读全" : "各章还在读";
+  return all.length === 0 ? short : `${short}，读到的里面已审 ${done} 章`;
 }

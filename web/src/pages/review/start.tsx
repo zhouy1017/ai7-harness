@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AttemptId } from "../../generated/AttemptId";
-import type { ChapterCoverage } from "../../generated/ChapterCoverage";
 import type { ChapterId } from "../../generated/ChapterId";
 import type { CoverageState } from "../../generated/CoverageState";
 import type { Reread } from "../../generated/Reread";
@@ -11,6 +10,7 @@ import type { SchemeId } from "../../generated/SchemeId";
 import type { TaskPreview } from "../../generated/TaskPreview";
 import type { TaskRequest } from "../../generated/TaskRequest";
 import type { TaskSummary } from "../../generated/TaskSummary";
+import type { WriteOp } from "../../generated/WriteOp";
 import { gapWords, TASK_ACTIONS, unknownWords } from "../../features/why/words";
 import { useApp, useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
@@ -19,7 +19,7 @@ import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import type { Act } from "./act";
-import { titlesOf } from "./data";
+import { type Chapters, titlesOf } from "./data";
 import { LEVELS, TIERS } from "./words";
 
 export type Range = "book" | "chapters" | "changes" | "gaps" | "continue";
@@ -45,7 +45,7 @@ const SETTLE_MS = 5_000;
 interface Props {
   session: Session;
   preset: Preset;
-  chapters: readonly ChapterCoverage[];
+  chapters: Chapters;
   task: TaskSummary | undefined;
   act: Act;
   close: () => void;
@@ -59,13 +59,17 @@ export function StartBox(props: Props) {
   const [scheme, setScheme] = useState<SchemeId>();
   const [everything, setEverything] = useState(false);
   const [big, setBig] = useState<Reread>();
-  const [agreed, setAgreed] = useState(false);
+  // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
+  const [agreed, setAgreed] = useState<readonly AttemptId[]>();
   const [unsaved, setUnsaved] = useState(false);
   const schemesOp = { name: "review.schemes", params: { book } } as const;
   const schemes = useRead(schemesOp);
   const chosen = scheme ?? schemes.value?.current;
   const place = useRef<HTMLElement>(null);
   useEffect(() => place.current!.focus(), []);
+  // 框收起来了，或者换成了另一个：还在等存盘的那一次不再交。
+  useEffect(() => () => act.abandon(), []);
+  const locked = act.state !== "idle";
 
   const request: TaskRequest | undefined = (() => {
     if (range === "continue" || !chosen) return undefined;
@@ -96,31 +100,41 @@ export function StartBox(props: Props) {
   const scope = preview.value?.review;
   const major = !!scope?.major && !everything;
   const unknown = preview.value?.unknown ?? [];
+  const resend = unknown.map(({ attempt }) => attempt);
+  const seen =
+    agreed?.length === resend.length &&
+    resend.every((one) => agreed.includes(one));
   const nothing = range === "gaps" && scope?.gaps === 0;
   const ready =
     !!request &&
     !!scope &&
     !nothing &&
     (!major || !!big) &&
-    (unknown.length === 0 || agreed);
+    (resend.length === 0 || seen);
   const title = range === "gaps" ? "补查缺口" : "开始审阅";
 
-  const go = async () => {
+  const go = () => {
     if (!ready || request?.kind !== "review") return;
+    // 交出去的就是点下去这一刻看到的；等存盘的时候各选项都锁着。
+    const op: WriteOp = {
+      name: "tasks.start",
+      params: {
+        task: randomId(),
+        manuscript,
+        request: major ? { ...request, reread: big! } : request,
+        routes: [],
+        resend,
+      },
+    };
     setUnsaved(false);
-    await session.settle(SETTLE_MS);
-    if (session.unsaved) return setUnsaved(true);
-    const resend: AttemptId[] = unknown.map(({ attempt }) => attempt);
+    // 按钮要变灰了，焦点留在框里，Esc 才还管用。
+    place.current!.focus();
     act.run(
-      {
-        name: "tasks.start",
-        params: {
-          task: randomId(),
-          manuscript,
-          request: major ? { ...request, reread: big! } : request,
-          routes: [],
-          resend,
-        },
+      async () => {
+        await session.settle(SETTLE_MS);
+        if (!session.unsaved) return op;
+        setUnsaved(true);
+        return undefined;
       },
       () => {
         close();
@@ -145,7 +159,7 @@ export function StartBox(props: Props) {
       <h2>
         {title}《{info.title}》
       </h2>
-      <fieldset>
+      <fieldset disabled={locked}>
         <legend>范围</legend>
         {RANGES.map(([key, word, more]) => (
           <label key={key}>
@@ -161,9 +175,13 @@ export function StartBox(props: Props) {
         ))}
       </fieldset>
       {range === "chapters" && (
-        <fieldset>
+        <fieldset disabled={locked}>
           <legend>选哪几章</legend>
-          {chapters.flatMap(({ chapter, title: name }) =>
+          {!chapters?.whole && <p>各章还没有读全，下面只是读到的。</p>}
+          {!!chapters?.unreadable && (
+            <p>有 {chapters.unreadable} 章读不出来，这里选不了。</p>
+          )}
+          {(chapters?.items ?? []).flatMap(({ chapter, title: name }) =>
             chapter === null
               ? []
               : [
@@ -206,6 +224,7 @@ export function StartBox(props: Props) {
               审阅方案
               <select
                 value={chosen}
+                disabled={locked}
                 onChange={(event) =>
                   setScheme(event.currentTarget.value as SchemeId)
                 }
@@ -220,7 +239,7 @@ export function StartBox(props: Props) {
               {chosen !== schemes.value.current && (
                 <button
                   type="button"
-                  disabled={act.state !== "idle"}
+                  disabled={locked}
                   onClick={() =>
                     act.run({
                       name: "review.choose_scheme",
@@ -245,7 +264,7 @@ export function StartBox(props: Props) {
           {preview.value && <Seen preview={preview.value} range={range} />}
           {nothing && <p>没有要补的缺口。</p>}
           {major && (
-            <fieldset>
+            <fieldset disabled={locked}>
               <legend>全书改动很大，全书的判断怎么办</legend>
               {(
                 [
@@ -270,6 +289,7 @@ export function StartBox(props: Props) {
               <input
                 type="checkbox"
                 checked={everything}
+                disabled={locked}
                 onChange={() => setEverything(!everything)}
               />
               全部重读（换了模型想重做，也勾这里）
@@ -286,8 +306,9 @@ export function StartBox(props: Props) {
               <label>
                 <input
                   type="checkbox"
-                  checked={agreed}
-                  onChange={() => setAgreed(!agreed)}
+                  checked={seen}
+                  disabled={locked}
+                  onChange={() => setAgreed(seen ? undefined : resend)}
                 />
                 我看过了，同意重发，可能多算一次钱
               </label>
@@ -305,15 +326,20 @@ export function StartBox(props: Props) {
           <button
             type="button"
             class="primary"
-            disabled={!ready || act.state !== "idle"}
-            onClick={() => void go()}
+            disabled={!ready || locked}
+            onClick={go}
           >
             {range === "gaps" ? "开始补查" : "开始审阅"}
           </button>
         )}
         <button type="button" onClick={close}>
-          {act.state === "idle" ? "先不开始" : "关掉"}
+          {act.state === "idle" || act.state === "preparing"
+            ? "先不开始"
+            : "关掉"}
         </button>
+        {act.state === "preparing" && (
+          <span role="status">正在存手头的字…</span>
+        )}
         {act.state === "sending" && <span role="status">正在交给服务…</span>}
       </div>
     </section>

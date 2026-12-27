@@ -1,7 +1,6 @@
 // 覆盖与缺口：如实分列查了什么、没查什么，每处缺口带一个下一步。
 
 import { useState } from "preact/hooks";
-import type { ChapterCoverage } from "../../generated/ChapterCoverage";
 import type { CoverageGap } from "../../generated/CoverageGap";
 import type { Finding } from "../../generated/Finding";
 import type { Span } from "../../generated/Span";
@@ -15,19 +14,21 @@ import type { Session } from "../manuscript/session";
 import type { Act } from "./act";
 import {
   CHAPTER_STATES,
+  type Chapters,
   chapterState,
-  progressOf,
+  progressWords,
   statesOf,
   titlesOf,
   useAll,
 } from "./data";
 import { Row } from "./overview";
 import type { Preset } from "./start";
+import { Unread } from "./unread";
 import { STAGES, UNITS, WHOLE } from "./words";
 
 interface Props {
   session: Session;
-  chapters: readonly ChapterCoverage[];
+  chapters: Chapters;
   findings: readonly Finding[];
   act: Act;
   open: (preset: Preset) => void;
@@ -53,7 +54,6 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
   );
   const app = useApp();
   const title = titlesOf(chapters);
-  const { all, done } = progressOf(chapters);
   const items = gaps?.items ?? [];
   const changed = items.filter((one) => one.state === "changed");
   const rest = items.filter((one) => one.state !== "changed");
@@ -77,6 +77,15 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
     />
   );
   const value = whole.value;
+  const unchecked = value?.changed ?? 0;
+  // 缺口清单读全了、一处不少，总数也核对到了，才能说没有别的。
+  const nothingElse =
+    gaps?.whole &&
+    !gaps.error &&
+    gaps.unreadable === 0 &&
+    value &&
+    !whole.error &&
+    rest.length === 0;
   return (
     <div>
       {whole.error && <ReadFailed op={bookOp} error={whole.error} />}
@@ -110,9 +119,9 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
       {gaps && gaps.unreadable > 0 && (
         <p>有 {gaps.unreadable} 处缺口读不出来，没有列在这里。</p>
       )}
-      {value && value.changed > 0 && (
+      {(changed.length > 0 || unchecked > 0) && (
         <section class="ai7-panel" aria-label="改动以后没查的段落">
-          <h3>改动以后没查的段落：{value.changed} 段</h3>
+          <h3>改动以后没查的段落{unchecked > 0 ? `：${unchecked} 段` : ""}</h3>
           <ul>{changed.map(row)}</ul>
         </section>
       )}
@@ -126,15 +135,17 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
           )}
         </div>
         {!gaps && <p role="status">正在读…</p>}
-        {gaps?.whole && rest.length === 0 && <p>没有别的缺口。</p>}
+        {nothingElse && <p>没有别的缺口。</p>}
         <ul>{rest.map(row)}</ul>
       </section>
       <section class="ai7-panel" aria-label="各章">
         <h3>
-          各章：已审 {done} / {all.length} 章
+          {chapters?.whole ? "各章：" : ""}
+          {progressWords(chapters)}
         </h3>
+        <Unread chapters={chapters} />
         <ul>
-          {chapters.map((chapter) => (
+          {chapters?.items.map((chapter) => (
             <li key={chapter.chapter ?? "front"} class="ai7-row">
               <span>{title(chapter.chapter)}</span>
               <span class="ai7-faint">

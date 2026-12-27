@@ -1,7 +1,6 @@
 // 批注总览：同一份数据的三种看法，切换只是在手里这份上挑。
 
 import { useMemo, useState } from "preact/hooks";
-import type { ChapterCoverage } from "../../generated/ChapterCoverage";
 import type { Finding } from "../../generated/Finding";
 import type { FindingView } from "../../generated/FindingView";
 import type { Mark } from "../../generated/Mark";
@@ -14,7 +13,7 @@ import { useApp, useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
-import { type All, titlesOf } from "./data";
+import { type All, type Chapters, titlesOf } from "./data";
 import { CATEGORIES, FATES, MARK_STATES, SURENESS, VIEWS } from "./words";
 
 /** 一次摆这么多条，点一次多摆这么多。条目一条不少，只是分批画。 */
@@ -23,7 +22,7 @@ const FEW = 200;
 interface Props {
   session: Session;
   findings: All<Finding> | undefined;
-  chapters: readonly ChapterCoverage[];
+  chapters: Chapters;
 }
 
 export function Overview({ session, findings, chapters }: Props) {
