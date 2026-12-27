@@ -161,7 +161,6 @@ impl<'a> Search<'a> {
             worth.select_nth_unstable(MAX_RIVALS);
             worth.truncate(MAX_RIVALS);
         }
-        worth.sort_unstable();
 
         let mut counter = None;
         for at in worth {

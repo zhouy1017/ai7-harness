@@ -2,7 +2,7 @@
 
 use crate::{
     diff::matching,
-    quick::{QuickMap, QuickSet, scatter},
+    quick::{QuickSet, scatter},
     tuning::{EXACT_COUNT_WORK, SIMILAR_PERCENT},
 };
 
@@ -187,8 +187,9 @@ pub(crate) fn most_in_common(one: &Item, other: &Item) -> usize {
 ///
 /// 一个机器字一次算 64 个字。对方可以分几截喂进来，每喂一截都能问一次结果。
 pub(crate) struct Counter {
-    /// 每种字在 `masks` 里从哪里开始，`None` 是这一段里没有。
-    places: QuickMap<char, usize>,
+    /// 每种字在 `masks` 里从哪里开始。要查的次数极多，所以自己排一张稀疏的表：撞上了就往后挪一格，
+    /// [`Counter::NONE`] 是空格。
+    places: Vec<(char, u32)>,
     /// 每种字出现在哪些位置，一位一个字。
     masks: Vec<u64>,
     /// 还没有配上的位置是 1。
@@ -196,22 +197,36 @@ pub(crate) struct Counter {
 }
 
 impl Counter {
+    const NONE: u32 = u32::MAX;
+
     pub(crate) fn new(key: &[char]) -> Self {
         let width = key.len().div_ceil(64);
-        let mut places = QuickMap::with_capacity_and_hasher(key.len(), Default::default());
-        let mut masks = Vec::with_capacity(key.len() * width.min(4));
-        for (at, &c) in key.iter().enumerate() {
-            let place = *places.entry(c).or_insert_with(|| {
-                masks.resize(masks.len() + width, 0);
-                masks.len() - width
-            });
-            masks[place + at / 64] |= 1 << (at % 64);
-        }
-        Self {
-            places,
-            masks,
+        let size = (key.len() * 4).next_power_of_two();
+        let mut counter = Self {
+            places: vec![(char::MAX, Self::NONE); size],
+            masks: Vec::with_capacity(key.len() * width.min(4)),
             open: vec![u64::MAX; width],
+        };
+        for (at, &c) in key.iter().enumerate() {
+            let slot = counter.slot(c);
+            if counter.places[slot].1 == Self::NONE {
+                counter.places[slot] = (c, counter.masks.len() as u32);
+                counter.masks.resize(counter.masks.len() + width, 0);
+            }
+            let place = counter.places[slot].1 as usize;
+            counter.masks[place + at / 64] |= 1 << (at % 64);
         }
+        counter
+    }
+
+    /// `c` 在表里的那一格；表里没有时是它该放的空格。表里至少空着四分之三，总能找到。
+    fn slot(&self, c: char) -> usize {
+        let last = self.places.len() - 1;
+        let mut slot = scatter(u32::from(c).into()) as usize & last;
+        while self.places[slot].1 != Self::NONE && self.places[slot].0 != c {
+            slot = (slot + 1) & last;
+        }
+        slot
     }
 
     pub(crate) fn restart(&mut self) {
@@ -219,12 +234,13 @@ impl Counter {
     }
 
     pub(crate) fn feed(&mut self, key: &[char]) {
-        for c in key {
-            let Some(&place) = self.places.get(c) else {
+        for &c in key {
+            let place = self.places[self.slot(c)].1;
+            if place == Self::NONE {
                 continue;
-            };
+            }
             let mut carry = false;
-            for (open, mask) in self.open.iter_mut().zip(&self.masks[place..]) {
+            for (open, mask) in self.open.iter_mut().zip(&self.masks[place as usize..]) {
                 let sum;
                 (sum, carry) = open.carrying_add(*open & mask, carry);
                 *open = sum | (*open & !mask);
