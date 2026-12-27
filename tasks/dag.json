@@ -3090,7 +3090,7 @@
     {
       "id": "T-440",
       "title": "技能核心和外来包转换的补漏",
-      "phase": "r4b_rules_library_skills",
+      "phase": "r4b_knowledge",
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
