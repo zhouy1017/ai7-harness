@@ -429,7 +429,7 @@ fn size(path: &Path) -> u64 {
 }
 
 /// 包里没有只留本机的设置和服务运行记录，从现在的库抄过去。现在的库坏了，读得出几行抄几行，
-/// 不能为了它们恢复不成。
+/// 不能为了它们恢复不成。没有坏、只是这会儿读不了的要报错：少抄几行，这台上的设置就悄悄没了。
 fn carry_local(library: &Path, here: &Path) -> Result<(), ServiceError> {
     let connection = open(library).map_err(sql)?;
     for (table, key, which) in [
@@ -437,7 +437,7 @@ fn carry_local(library: &Path, here: &Path) -> Result<(), ServiceError> {
         ("service_runs", "epoch", "1"),
     ] {
         let select = format!("SELECT * FROM {table} WHERE {which}");
-        let (Rows { columns, rows }, _) = read_rows(here, &select);
+        let (Rows { columns, rows }, _) = salvage(here, &select)?;
         if rows.is_empty() {
             continue;
         }
@@ -1273,4 +1273,49 @@ fn replace_tasks(library: &Connection, book: &str, tasks: &Rows) -> rusqlite::Re
         insert.execute(params_from_iter(row))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migrate::Target;
+
+    fn library(dir: &Path, name: &str, sql: &str) -> PathBuf {
+        let path = dir.join(name);
+        let target = Target {
+            path: &path,
+            copies: dir,
+            low_water: 0,
+        };
+        let connection = migrate::open(&target, &LIBRARY, Some("号"), &mut |_| {}).unwrap();
+        connection.execute_batch(sql).unwrap();
+        connection.close().unwrap();
+        path
+    }
+
+    /// 只留本机的设置：读得全的抄过去；坏了的不拦着恢复；没有坏、这会儿打不开的要报错，不能当成一条也没有。
+    #[test]
+    fn local_settings_are_carried_or_the_restore_stops() {
+        let dir = ai7_tests::new_data_dir();
+        let mine = "INSERT INTO settings (id, value, local) VALUES ('窗口', '自拟', 1)";
+        let here = library(&dir, "here.sqlite", mine);
+        let incoming = library(&dir, "incoming.sqlite", "");
+        let carried = || -> i64 {
+            let connection = open(&incoming).unwrap();
+            let count = "SELECT count(*) FROM settings WHERE local = 1";
+            connection.query_row(count, [], |row| row.get(0)).unwrap()
+        };
+        // 一个文件夹：打不开，可是说不上内容坏了。
+        let error = carry_local(&incoming, &dir).unwrap_err();
+        assert_eq!(
+            error.kind,
+            ErrorKind::StorageFailed(StorageFailed::Unreadable)
+        );
+        let broken = dir.join("broken.sqlite");
+        fs::write(&broken, [7; 4096]).unwrap();
+        carry_local(&incoming, &broken).unwrap();
+        assert_eq!(carried(), 0);
+        carry_local(&incoming, &here).unwrap();
+        assert_eq!(carried(), 1);
+    }
 }

@@ -871,6 +871,56 @@ fn a_rewrite_freed_by_undoing_its_adoption_stays_free() {
     assert!(try_edit(&here, "UPDATE asides SET adopted = '标0-2'"));
 }
 
+/// 两台都采用过同一份改稿，一台后来撤销了：合过去，那台的草稿也能再用。撤销了又采用、撤销了丢弃的，
+/// 也照走得更远的那一台。反过来拿没有撤销的来合，不会又变回采用了的。
+#[test]
+fn an_adoption_undone_on_one_machine_is_undone_on_the_other() {
+    let adopted = "UPDATE asides SET adopted = '标0-1' WHERE id = '改写0'";
+    let undo = "UPDATE asides SET adopted = NULL WHERE id = '改写0'";
+    for (then, left) in [
+        ("", "adopted IS NULL AND discarded_at IS NULL"),
+        (
+            "UPDATE asides SET edited = '又改过', edits = edits + 1;
+             UPDATE asides SET adopted = '标0-2'",
+            "adopted = '标0-2' AND edited = '又改过'",
+        ),
+        ("UPDATE asides SET discarded_at = 7", "discarded_at = 7"),
+    ] {
+        let mut here = at_work();
+        here.edit(0, adopted);
+        let there = here.copy();
+        there.edit(0, undo);
+        there.edit(0, then);
+        // 没有撤销的来合，撤销了的不动。
+        assert!(!there.preview(&here.backup(Scope::Library)).changes);
+        let package = there.backup(Scope::Library);
+        assert!(here.preview(&package).changes, "{then}");
+        here.merge(&package, None);
+        let now = format!("SELECT id FROM asides WHERE {left}");
+        assert_eq!(here.in_book(0, &now).len(), 1, "{then}");
+        assert_eq!(here.in_book(0, "SELECT id FROM asides").len(), 1);
+        assert!(!here.preview(&package).changes);
+        assert!(!there.preview(&here.backup(Scope::Library)).changes);
+    }
+}
+
+/// 各自采用以后又合过，两台仍各照各的：来历里见过那边那一版，不等于这边这一版是从它来的。
+/// 其中一台再撤销，撤的是它自己的那一次，另一台的不动。
+#[test]
+fn undoing_one_adoption_leaves_a_different_one_alone() {
+    let first = at_work();
+    let mut here = first.copy();
+    let mut there = first.copy();
+    here.edit(0, "UPDATE asides SET adopted = '标0-1'");
+    there.edit(0, "UPDATE asides SET discarded_at = 7");
+    here.merge(&there.backup(Scope::Library), None);
+    there.merge(&here.backup(Scope::Library), None);
+    here.edit(0, "UPDATE asides SET adopted = NULL");
+    there.merge(&here.backup(Scope::Library), None);
+    let now = "SELECT coalesce(adopted, '') || coalesce(discarded_at, '') FROM asides";
+    assert_eq!(there.in_book(0, now), ["7"]);
+}
+
 /// 改稿在两台电脑上各走各的：了结了的算了结，手改过的字一处不丢，两边都改过的两份都留。
 #[test]
 fn no_rewrite_is_lost_between_two_machines() {

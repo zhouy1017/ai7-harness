@@ -318,6 +318,26 @@ pub(super) fn known(
         .exists(params![record, rev])
 }
 
+/// 包里的 `now` 这一版，沿着来历一版一版往前，追不追得到这边的 `then`。
+///
+/// 来历里有 `then` 还不够：合并时没有选上的那一边，来历也抄过来，见 [`known`]。
+fn went_on(
+    connection: &Connection,
+    record: &str,
+    now: &[u8],
+    then: &[u8],
+) -> rusqlite::Result<bool> {
+    connection
+        .prepare_cached(
+            "WITH RECURSIVE back (rev) AS (
+                 SELECT ?2 UNION
+                 SELECT h.prev FROM back JOIN theirs.record_history AS h
+                     ON h.record = ?1 AND h.rev = back.rev WHERE h.prev IS NOT NULL)
+             SELECT 1 FROM back WHERE rev = ?3",
+        )?
+        .exists(params![record, now, then])
+}
+
 /// 一本书一边删掉了，另一边在那以后改过稿子。改了没有只有书库知道，由看过书库的告诉这里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Contest {
@@ -445,12 +465,18 @@ fn compare(
                     (Some(Action::Updated), Some(UPDATED))
                 };
             }
-            // 改稿也不问：哪一边采用或丢弃了，就算了结；两边都了结了、都没了结，用这边的。
-            // 没用上的那一边如果手改过，它的字另存一份。
+            // 改稿也不问。那边是从这边这一版接着走的（采用以后又撤销），照那边的。不然哪一边采用或丢弃了，
+            // 就算了结；两边都了结了、都没了结，用这边的。没用上的那一边如果手改过，它的字另存一份。
             if table.name == "asides" && matches!(action, Some(Action::Updated | Action::Conflict))
             {
-                (action, column) = if settled(connection, "main", id)?
-                    || (action == Some(Action::Conflict) && !settled(connection, "theirs", id)?)
+                let went_on = match ours.get(id) {
+                    Some(ours) => went_on(connection, id, &theirs.rev, &ours.rev)?,
+                    None => false,
+                };
+                (action, column) = if !went_on
+                    && (settled(connection, "main", id)?
+                        || (action == Some(Action::Conflict)
+                            && !settled(connection, "theirs", id)?))
                 {
                     (Some(Action::Beside), Some(KEPT))
                 } else {
@@ -1320,6 +1346,13 @@ fn apply(
                 }
                 if table.name == "asides" {
                     keep_aside(&connection, "main", "theirs", &item.id)?;
+                    // 表上只许先撤销采用，再改别的：那边撤销以后又走了几步的，这边也先撤这一步。
+                    connection
+                        .prepare_cached(
+                            "UPDATE main.asides SET adopted = NULL
+                             WHERE id = ?1 AND adopted IS NOT NULL",
+                        )?
+                        .execute([&item.id])?;
                 }
                 connection
                     .prepare_cached("INSERT INTO temp.taking VALUES (?1)")?
