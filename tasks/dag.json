@@ -2061,16 +2061,19 @@
         "T-401",
         "T-406",
         "T-552",
-        "T-409"
+        "T-409",
+        "T-554"
       ],
       "allowed_write_paths": [
         "crates/ai7-tasks/src/engine/**",
         "crates/ai7-model/src/send/**",
         "crates/ai7-model/src/http/**",
         "crates/ai7-model/src/cli/**",
+        "crates/ai7-model/src/probe/**",
         "crates/ai7-replay/src/**",
         "tests/fast/tasks/**",
-        "tests/extended/tasks/**"
+        "tests/extended/tasks/**",
+        "tests/fast/quota/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-3",
@@ -2457,7 +2460,8 @@
         "T-403",
         "T-404",
         "T-411",
-        "T-415"
+        "T-415",
+        "T-544"
       ],
       "allowed_write_paths": [
         "crates/ai7-reading/**",
@@ -2925,7 +2929,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-525"
       ],
       "allowed_write_paths": [
         "crates/ai7-skills/src/manage/**",
@@ -2994,6 +2999,32 @@
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/knowledge && pnpm --dir web exec playwright test --project=chromium tests/skills",
       "card_path": "tasks/cards/T-524.md",
       "status": "pending"
+    },
+    {
+      "id": "T-525",
+      "title": "外来技能包：收进来、查一遍、转成草稿",
+      "phase": "r4b_knowledge",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-413"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-skills/src/convert/**",
+        "crates/ai7-skills/src/core/**",
+        "tests/fast/skill_manage/**",
+        "tests/fast/skills/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-SKL-04",
+        "docs/0.9/adr/0015-no-executable-third-party-plugins.md",
+        "docs/0.9/srs/quality.md#§NFR-SEC-05",
+        "docs/0.9/research/11-gaps.md#§3.6 技能",
+        "docs/0.9/research/11-gaps.md#§夹带指令"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-skills && cargo test --locked -p ai7-tests --test fast skill_manage:: && cargo test --locked -p ai7-tests --test fast skills::",
+      "card_path": "tasks/cards/T-525.md",
+      "status": "in_progress"
     },
     {
       "id": "T-530",
@@ -3140,7 +3171,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-542"
+        "T-542",
+        "T-544"
       ],
       "allowed_write_paths": [
         "crates/ai7-factcheck/**",
@@ -3167,7 +3199,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-544"
       ],
       "allowed_write_paths": [
         "crates/ai7-search/**",
@@ -3210,6 +3243,32 @@
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/returned && pnpm --dir web exec playwright test --project=chromium tests/factcheck",
       "card_path": "tasks/cards/T-543.md",
       "status": "pending"
+    },
+    {
+      "id": "T-544",
+      "title": "查证里只算不发的那一半",
+      "phase": "r4d_returned_factcheck",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-factcheck/src/calc/**",
+        "crates/ai7-search/src/query/**",
+        "assets/sources/**",
+        "tests/fast/factcheck/**",
+        "tests/fast/search/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0021-web-fact-check-by-necessity-and-tier.md",
+        "docs/0.9/research/07-other-key-functions.md#§3.2 联网事实核查",
+        "docs/0.9/srs/functions-a.md#§F-REV-03",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-factcheck calc:: && cargo test --locked -p ai7-search query:: && cargo test --locked -p ai7-tests --test fast factcheck:: && cargo test --locked -p ai7-tests --test fast search::",
+      "card_path": "tasks/cards/T-544.md",
+      "status": "in_progress"
     },
     {
       "id": "T-550",
@@ -3333,7 +3392,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model probe:: && cargo test --locked -p ai7-tests --test fast quota::",
       "card_path": "tasks/cards/T-554.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-555",
