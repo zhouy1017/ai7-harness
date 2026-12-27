@@ -29,14 +29,26 @@ fn closes(one: char) -> bool {
     matches!(one, '}' | '｝')
 }
 
-/// 开头连着的括号占几个字节，和一共几个。中间空了格的也算连着。
+/// 开头连着的括号占几个字节，和一共几个。括号之间空了格的也算连着；开头的空格不算。
 fn run(text: &str, of: fn(char) -> bool) -> (usize, usize) {
+    if !text.starts_with(of) {
+        return (0, 0);
+    }
     text.char_indices()
         .take_while(|(_, one)| of(*one) || *one == ' ')
         .filter(|(_, one)| of(*one))
         .fold((0, 0), |(_, count), (at, one)| {
             (at + one.len_utf8(), count + 1)
         })
+}
+
+/// 占位内容后面的右括号占几个字节，连着它前面的空格。后面没有右括号就是零。
+fn braces_after(text: &str) -> usize {
+    let rest = text.trim_start_matches(' ');
+    match run(rest, closes) {
+        (_, 0) => 0,
+        (length, _) => text.len() - rest.len() + length,
+    }
 }
 
 fn says_quote(text: &str) -> bool {
@@ -69,6 +81,42 @@ fn span_tail(text: &str) -> Option<usize> {
     (!text[end..].starts_with(|one: char| one.is_ascii_alphanumeric())).then_some(end)
 }
 
+/// 写半截的范围在最后一个 `:sN` 后面还剩的尾巴：连字符、顿号、逗号，带着可有可无的 s 和数字。
+/// 顿号后面要有 s 或数字，逗号后面要有 s，不然是正文的标点。
+fn range_tail(text: &str) -> usize {
+    let mut taken = 0;
+    loop {
+        let rest = text[taken..].trim_start_matches(' ');
+        let Some(sign) = rest
+            .chars()
+            .next()
+            .filter(|one| matches!(one, '-' | '、' | '，' | ','))
+        else {
+            return taken;
+        };
+        let after = rest[sign.len_utf8()..].trim_start_matches(' ');
+        let named = after
+            .strip_prefix(['s', 'S'])
+            .filter(|rest| !rest.starts_with(|one: char| one.is_ascii_alphabetic()));
+        let number = named.unwrap_or(after);
+        let end = number.trim_start_matches(|one: char| one.is_ascii_digit());
+        let belongs = match sign {
+            '-' => true,
+            '、' => named.is_some() || end.len() < number.len(),
+            _ => named.is_some(),
+        };
+        if !belongs {
+            return taken;
+        }
+        taken = text.len() - end.len();
+    }
+}
+
+/// 开头的 `:sN`、`:sN-sM`，连着它后面写坏的尾巴。
+fn broken_span(text: &str) -> Option<usize> {
+    span_tail(text).map(|end| end + range_tail(&text[end..]))
+}
+
 /// 开头的残片占几个字节：段号（连着它的句号），或者单独的句号。
 fn residue(text: &str) -> Option<usize> {
     let id = text.get(..36).is_some_and(|head| {
@@ -78,9 +126,9 @@ fn residue(text: &str) -> Option<usize> {
         })
     });
     if id {
-        Some(36 + span_tail(&text[36..]).unwrap_or(0))
+        Some(36 + broken_span(&text[36..]).unwrap_or(0))
     } else {
-        span_tail(text)
+        broken_span(text)
     }
 }
 
@@ -99,7 +147,10 @@ fn unfinished(text: &str, named: bool) -> usize {
                 .max()
         })
         .flatten();
-    last.unwrap_or_else(|| leading(text, body))
+    match last {
+        Some(end) => end + range_tail(&text[end..]),
+        None => leading(text, body),
+    }
 }
 
 /// 配这个左括号的右括号在哪。到下一个左括号或空行为止。
@@ -122,7 +173,7 @@ fn closer(text: &str) -> Option<usize> {
 /// 开头是不是一个占位，或者占位的残片：是的话占几个字节。
 fn placeholder(text: &str, before: Option<char>) -> Option<usize> {
     if let Some(length) = residue(text) {
-        return Some(length + run(&text[length..], closes).0);
+        return Some(length + braces_after(&text[length..]));
     }
     let (open, braces) = run(text, opens);
     if open > 0 {
@@ -142,7 +193,7 @@ fn placeholder(text: &str, before: Option<char>) -> Option<usize> {
             Some(at) => open + at + run(&rest[at..], closes).0,
             None => {
                 let taken = open + unfinished(rest, named);
-                taken + run(&text[taken..], closes).0
+                taken + braces_after(&text[taken..])
             }
         });
     }
@@ -155,7 +206,7 @@ fn placeholder(text: &str, before: Option<char>) -> Option<usize> {
         && text[5..].trim_start().starts_with([':', '：']);
     bare.then(|| {
         let taken = unfinished(text, true);
-        taken + run(&text[taken..], closes).0
+        taken + braces_after(&text[taken..])
     })
 }
 
@@ -228,7 +279,51 @@ fn wrapper(written: &str, next: &str) -> Option<char> {
     (close != open || line.matches(open).count() % 2 == 1).then_some(close)
 }
 
-/// 引号里的话。引号对得上的取里面；只有左边的算到这一行末尾；
+/// 左右同形的引号。
+const SAME_SHAPED: [char; 4] = ['"', '＂', '\'', '＇'];
+
+/// `from` 到 `to` 之间每一行从哪到哪。
+fn lines_between(text: &str, from: usize, to: usize) -> impl Iterator<Item = (usize, usize)> {
+    text[from..to].split('\n').scan(from, |at, line| {
+        let start = *at;
+        *at += line.len() + 1;
+        Some((start, start + line.len()))
+    })
+}
+
+/// 左右同形的引号里的话，按行配。一行里个数是单数的分不出左右，每一截都算；
+/// 有这样的行两个以上时，一段话可能从一行开到另一行，中间的整行也算。
+fn same_shaped_spans(text: &str, signs: &[usize], width: usize) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut odd = Vec::new();
+    for (start, end) in lines_between(text, 0, text.len()) {
+        let here: Vec<usize> = signs
+            .iter()
+            .copied()
+            .filter(|&at| at >= start && at < end)
+            .collect();
+        if here.len().is_multiple_of(2) {
+            let pairs = here.as_chunks::<2>().0.iter();
+            found.extend(pairs.map(|pair| (pair[0] + width, pair[1])));
+            continue;
+        }
+        odd.push((start, end));
+        let mut from = start;
+        for at in here {
+            found.push((from, at));
+            from = at + width;
+        }
+        found.push((from, end));
+    }
+    if let (Some(first), Some(last)) = (odd.first(), odd.last())
+        && first.1 + 1 < last.0
+    {
+        found.extend(lines_between(text, first.1 + 1, last.0 - 1));
+    }
+    found
+}
+
+/// 引号里的话。引号对得上的取里面，跨了空行的每一行单独算；只有左边的算到这一行末尾；
 /// 只有右边的，前后两段都算。宁可多核，不可漏核。
 fn quoted_spans(text: &str) -> Vec<&str> {
     let marks: Vec<(usize, char)> = text
@@ -248,19 +343,36 @@ fn quoted_spans(text: &str) -> Vec<&str> {
         let between = lines.get(1..lines.len().saturating_sub(1));
         between.is_some_and(|between| between.iter().any(|line| line.trim().is_empty()))
     };
+    // 没有等到右引号的，算到行尾。
+    let open_ended = |(open, sign): (usize, char)| (open + sign.len_utf8(), line_end(open));
     let mut found: Vec<(usize, usize)> = Vec::new();
+    for sign in SAME_SHAPED {
+        let signs: Vec<usize> = marks
+            .iter()
+            .filter(|mark| mark.1 == sign)
+            .map(|mark| mark.0)
+            .collect();
+        found.extend(same_shaped_spans(text, &signs, sign.len_utf8()));
+    }
     let mut waiting: Vec<(usize, char)> = Vec::new();
     for (index, &(at, one)) in marks.iter().enumerate() {
-        let after = at + one.len_utf8();
-        if waiting.last().is_some_and(|&(open, _)| apart(open, at)) {
-            found.extend(waiting.drain(..).map(|(open, _)| (open, line_end(open))));
+        if SAME_SHAPED.contains(&one) {
+            continue;
         }
+        let after = at + one.len_utf8();
         let pairs = waiting
-            .last()
-            .is_some_and(|&(_, open)| closing(open).is_some_and(|all| all.contains(&one)));
-        if pairs {
+            .iter()
+            .rposition(|&(_, open)| closing(open).is_some_and(|all| all.contains(&one)));
+        if let Some(depth) = pairs {
+            // 夹在里面没收住的。
+            found.extend(waiting.drain(depth + 1..).map(open_ended));
             if let Some((open, sign)) = waiting.pop() {
-                found.push((open + sign.len_utf8(), at));
+                let from = open + sign.len_utf8();
+                if apart(open, at) {
+                    found.extend(lines_between(text, from, at));
+                } else {
+                    found.push((from, at));
+                }
             }
         } else if closing(one).is_some() {
             waiting.push((at, one));
@@ -274,11 +386,7 @@ fn quoted_spans(text: &str) -> Vec<&str> {
             found.push((after, next.min(line_end(after))));
         }
     }
-    found.extend(
-        waiting
-            .into_iter()
-            .map(|(open, sign)| (open + sign.len_utf8(), line_end(open))),
-    );
+    found.extend(waiting.into_iter().map(open_ended));
     // 套在别的里面的不用再核一遍。
     found.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
     let mut reached = 0;

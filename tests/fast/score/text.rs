@@ -255,3 +255,88 @@ fn each_listed_quote_is_matched_with_its_own_source_words() {
         ["他喊𠮷田三十里外就看见了灯。"]
     );
 }
+
+#[test]
+fn spaces_before_a_placeholder_stay_and_the_quote_is_filled() {
+    let one = mark(1, "s1");
+    let two = mark(2, "s1");
+    let first = "渡口很冷。";
+    let second = "𠮷田三十里外就看见了灯。";
+    for (draft, expected) in [
+        (format!("他写道 {one}。"), format!("他写道 {first}。")),
+        (format!("- {one}"), format!("- {first}")),
+        (format!("1. {one}"), format!("1. {first}")),
+        (format!("> {one}"), format!("> {first}")),
+        (format!("甲 {one} 乙"), format!("甲 {first} 乙")),
+        (format!("{one} {two}"), format!("{first} {second}")),
+    ] {
+        let filled = fill(&draft, &source());
+        assert_eq!(
+            (filled.text.as_str(), filled.dropped),
+            (expected.as_str(), 0),
+            "{draft}"
+        );
+    }
+}
+
+#[test]
+fn the_tail_of_a_cut_off_range_leaves_with_it() {
+    let id = paragraph(1);
+    for (cut, expected) in [
+        ("s1-s", "甲"),
+        ("s1-", "甲"),
+        ("s1-2乙", "甲乙"),
+        ("s1 - s2乙", "甲乙"),
+        ("s1、s2乙", "甲乙"),
+        ("s1、2乙", "甲乙"),
+        ("s1，s2乙", "甲乙"),
+        ("s1-s2-乙", "甲乙"),
+        ("s1-s\n乙", "甲\n乙"),
+        ("s1-s，写得好。", "甲，写得好。"),
+        ("s1，2024年", "甲，2024年"),
+    ] {
+        for draft in [
+            format!("甲{{{{quote:{id}:{cut}"),
+            format!("甲quote:{id}:{cut}"),
+            format!("甲{id}:{cut}"),
+        ] {
+            let filled = fill(&draft, &source());
+            assert_eq!(filled.text, expected, "{draft}");
+            assert!(filled.dropped >= 1, "{draft}");
+        }
+    }
+}
+
+#[test]
+fn a_missing_or_lone_mark_does_not_hide_words() {
+    for draft in [
+        "他写灯灭了\"。",
+        "他写灯灭了＂。",
+        "他写灯灭了'。",
+        "他写\"渡口很冷\"，又写灯灭了\"。",
+        "他写\"渡口很冷。又写\"灯灭了\"。",
+        "他写灯灭了\"。\n又写\"渡口很冷\"。",
+        "他写渡口很冷\"。\n他又写\"灯灭了\"。",
+        "他写“船要绕到对岸。\n\n灯灭了。\n\n他说”。",
+        "他写「船要绕到对岸。\n\n灯灭了。\n\n他说」。",
+        "他写\"船要绕到对岸。\n\n灯灭了。\n\n他说\"。",
+        "他写“船要绕「到对岸。\n\n灯灭了。\n\n他说”。",
+    ] {
+        let unverified = fill(draft, &source()).unverified;
+        assert!(
+            unverified.iter().any(|one| one.contains("灯灭了")),
+            "{draft:?} -> {unverified:?}"
+        );
+    }
+    // 跨空行的引文逐段核：列出来的只是编的那一段。
+    let filled = fill("他写“渡口很冷。\n\n灯灭了。\n\n他说”。", &source());
+    assert_eq!(filled.unverified, ["灯灭了。"]);
+    // 挨着的两行、隔一个空行的两行都各缺一个引号。
+    for gap in ["\n", "\n\n", "\r\n\r\n"] {
+        fill(&format!("他写灯\"。{gap}又写\"灭了。"), &source());
+        fill(&format!("\"{gap}\""), &source());
+    }
+    // 真引文不因为前面一个没收住的引号被列出来。
+    let filled = fill("他写“渡口很冷。\n\n他又写“船要绕到对岸”。", &source());
+    assert!(filled.unverified.is_empty(), "{:?}", filled.unverified);
+}

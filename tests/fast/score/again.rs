@@ -3,10 +3,11 @@
 use ai7_documents::calc::{Answer, Fine, Method, Note, Scored, change, score};
 use ai7_protocol::{
     ops::documents::{Conclusion, Grade, RiskLevel, ScoreChange, ScoreEvidence},
-    work::standard::SetBy,
+    position::Position,
+    work::standard::{Quoted, SetBy},
 };
 
-use super::{KEYS, crucial, e4, evidence, fresh, item, needs_rejudge, of, risk};
+use super::{KEYS, crucial, e4, evidence, fresh, item, needs_rejudge, of, paragraph, risk};
 
 const FIRST: &str = KEYS[0];
 
@@ -387,4 +388,252 @@ fn a_rewrite_keeps_the_editors_conclusion_and_lists_unplaced_scores() {
 #[test]
 fn the_overall_grade_follows_the_total() {
     assert_eq!(fresh(&e4()).sheet.grade, Some(Grade::Weak));
+}
+
+/// 一条扣分依据，原话按（段号，起点，字）给。
+fn said(number: u32, says: &str, quotes: &[(u32, u32, &str)]) -> ScoreEvidence {
+    let mut one = evidence(number, false);
+    one.says = says.to_owned();
+    one.seen = quotes
+        .iter()
+        .map(|&(at, start, quote)| Quoted {
+            at: Position {
+                paragraph: paragraph(at),
+                start,
+                end: start + quote.encode_utf16().count() as u32,
+            },
+            quote: quote.to_owned(),
+        })
+        .collect();
+    one
+}
+
+fn unsure(scored: &Scored, number: u32) -> bool {
+    scored.notes.contains(&Note::Unsure {
+        item: FIRST.to_owned(),
+        number,
+    })
+}
+
+/// 一条好的 1 号加这一条扣分的。
+fn with(grade: Grade, fine: Fine, deduction: ScoreEvidence) -> Answer {
+    answer(grade, fine, vec![evidence(1, true), deduction])
+}
+
+#[test]
+fn full_marks_do_not_swallow_a_deduction_that_comes_back() {
+    let weak = answer(Grade::Weak, Fine::Low, cited(&[2]));
+    let stuck = overrule(&fresh(&weak), &[2], true);
+    assert!(needs_rejudge(&stuck, FIRST));
+    let top = answer(Grade::Outstanding, Fine::High, cited(&[2]));
+    let without = answer(Grade::Outstanding, Fine::High, cited(&[]));
+    // 直接重写成满分；中间一次没引、下一次又引回来，也一样。
+    let direct = rewrite(&top, &stuck);
+    let around = rewrite(&top, &rewrite(&without, &stuck));
+    for full in [direct, around] {
+        assert_eq!(computed(&full), Some(200));
+        let back = overrule(&full, &[2], false);
+        assert_eq!(computed(&back), None);
+        assert!(needs_rejudge(&back, FIRST));
+        // 之后照现有依据重判，按新给的算。
+        assert_eq!(computed(&rewrite(&weak, &back)), Some(60));
+    }
+}
+
+#[test]
+fn unchanged_evidence_never_turns_full_marks_into_nothing() {
+    let mut first = answer(Grade::Outstanding, Fine::High, cited(&[2]));
+    first.items[0].stale.insert(2);
+    let old = fresh(&first);
+    assert_eq!(computed(&old), Some(200));
+    for (grade, fine) in [(Grade::Outstanding, Fine::Low), (Grade::Weak, Fine::Low)] {
+        let mut next = first.clone();
+        next.items[0].grade = Some(grade);
+        next.items[0].fine = fine;
+        let again = rewrite(&next, &old);
+        assert_eq!(computed(&again), Some(200), "{grade:?}");
+        assert!(!needs_rejudge(&again, FIRST));
+    }
+}
+
+#[test]
+fn an_overruled_deduction_without_a_quote_is_not_quietly_charged_again() {
+    let base = with(
+        Grade::Adequate,
+        Fine::Low,
+        said(2, "全书没交代凶器去向", &[]),
+    );
+    let after = overrule(&fresh(&base), &[2], true);
+    for says in ["全书没交代凶器去向。", "全书没交代，凶器去向 "] {
+        let again = rewrite(
+            &with(Grade::Adequate, Fine::Low, said(2, says, &[])),
+            &after,
+        );
+        assert_eq!(overruled(&again), [false, true], "{says}");
+        assert_eq!(computed(&again), None, "{says}");
+    }
+    // 换了说法认不出，请编辑看一眼。
+    let reworded = said(2, "凶器去向，全书没有交代。", &[]);
+    let again = rewrite(&with(Grade::Adequate, Fine::Low, reworded), &after);
+    assert!(unsure(&again, 2));
+    // 这次带上了原话，说法不同，也要看一眼。
+    let quoted = said(2, "凶器没有下落", &[(2, 0, "他把刀扔了")]);
+    let again = rewrite(&with(Grade::Adequate, Fine::Low, quoted), &after);
+    assert!(unsure(&again, 2));
+
+    let base = with(
+        Grade::Adequate,
+        Fine::Low,
+        said(2, "凶器没有下落", &[(2, 0, "他把刀扔了")]),
+    );
+    let after = overrule(&fresh(&base), &[2], true);
+    for quotes in [&[][..], &[(5, 0, "天亮了")][..]] {
+        let next = with(
+            Grade::Adequate,
+            Fine::Low,
+            said(2, "凶器没有下落。", quotes),
+        );
+        let again = rewrite(&next, &after);
+        assert!(unsure(&again, 2), "{quotes:?}");
+    }
+}
+
+#[test]
+fn a_rewritten_sentence_at_the_same_place_is_not_the_same_evidence() {
+    let old = said(2, "年龄写错", &[(2, 0, "他今年三十岁了")]);
+    let new = said(2, "把两个人的名字弄混", &[(2, 0, "张三其实就是李四")]);
+    // 推翻不带到改稿后的新问题上。
+    let after = overrule(
+        &fresh(&with(Grade::Adequate, Fine::Low, old.clone())),
+        &[2],
+        true,
+    );
+    let again = rewrite(&with(Grade::Adequate, Fine::Low, new.clone()), &after);
+    assert_eq!(overruled(&again), [false, false]);
+    assert_eq!(computed(&again), Some(100));
+    // 依据变了，分可以动。
+    let first = fresh(&with(Grade::Outstanding, Fine::Low, old));
+    let moved = rewrite(&with(Grade::Weak, Fine::Low, new), &first);
+    assert_eq!(computed(&moved), Some(60));
+    assert!(!held(&moved));
+}
+
+#[test]
+fn an_overrule_matched_only_by_overlap_is_pointed_out() {
+    let whole = said(2, "这一段太长", &[(2, 0, "他走了很久。他才三岁。")]);
+    let after = overrule(&fresh(&with(Grade::Adequate, Fine::Low, whole)), &[2], true);
+    let part = said(2, "年龄前后矛盾", &[(2, 6, "他才三岁。")]);
+    let again = rewrite(&with(Grade::Adequate, Fine::Low, part), &after);
+    assert_eq!(overruled(&again), [false, true]);
+    assert!(unsure(&again, 2));
+    // 部分重叠、重叠那一截一样的也认。
+    let shifted = said(2, "这一段太长", &[(2, 6, "他才三岁。后来呢")]);
+    let again = rewrite(&with(Grade::Adequate, Fine::Low, shifted), &after);
+    assert_eq!(overruled(&again), [false, true]);
+}
+
+#[test]
+fn unchanged_evidence_notes_a_crucial_answer_it_does_not_follow() {
+    let open = answer(Grade::Outstanding, Fine::Low, cited(&[2]));
+    let mut closed = open.clone();
+    closed.items[0].crucial = vec![crucial("q1", &[2])];
+    let again = rewrite(&closed, &fresh(&open));
+    assert_eq!(computed(&again), Some(180));
+    assert!(held(&again));
+    let again = rewrite(&open, &fresh(&closed));
+    assert_eq!(computed(&again), Some(135));
+    assert!(held(&again));
+    assert!(!held(&rewrite(&closed, &fresh(&closed))));
+}
+
+#[test]
+fn a_report_of_another_method_or_format_is_not_leaned_on() {
+    let method = Method::builtin();
+    let first = answer(Grade::Outstanding, Fine::Low, cited(&[2]));
+    let lower = answer(Grade::Weak, Fine::Low, cited(&[2]));
+    for format in [false, true] {
+        let mut old = fresh(&first);
+        if format {
+            old.sheet.format = 2;
+        } else {
+            old.sheet.method = "本社方案".to_owned();
+        }
+        old.sheet.items[0].computed = Some(177);
+        // 旧格式的分一个也不按现在的刻度重算。
+        let kept = change(&method, &old, &[]).unwrap();
+        assert_eq!(computed(&kept), Some(177), "{format}");
+        // 换了方案就不照旧档。
+        assert_eq!(computed(&rewrite(&lower, &old)), Some(60), "{format}");
+    }
+}
+
+#[test]
+fn an_unusable_entry_in_the_old_version_does_not_free_the_grade() {
+    let mut first = answer(Grade::Outstanding, Fine::Low, cited(&[2, 3]));
+    first.items[0].unverified.insert(3);
+    let old = fresh(&first);
+    let mut lower = first.clone();
+    lower.items[0].grade = Some(Grade::Weak);
+    let again = rewrite(&lower, &old);
+    assert_eq!(computed(&again), Some(180));
+    assert!(held(&again));
+}
+
+#[test]
+fn a_deduction_dropped_and_quoted_again_still_needs_rejudging_when_restored() {
+    let base = answer(Grade::Adequate, Fine::Low, cited(&[2]));
+    let after = overrule(&fresh(&base), &[2], true);
+    let gone = rewrite(&answer(Grade::Good, Fine::Low, cited(&[])), &after);
+    let back = rewrite(&base, &gone);
+    assert_eq!(computed(&back), Some(140));
+    let restored = overrule(&back, &[2], false);
+    assert_eq!(computed(&restored), None);
+    assert!(needs_rejudge(&restored, FIRST));
+}
+
+#[test]
+fn an_overruled_deduction_listed_twice_is_overruled_both_times() {
+    let base = answer(Grade::Adequate, Fine::Low, cited(&[2]));
+    let after = overrule(&fresh(&base), &[2], true);
+    let mut twice = base.clone();
+    let mut copy = evidence(2, false);
+    copy.number = 3;
+    twice.items[0].evidence.push(copy);
+    let again = rewrite(&twice, &after);
+    assert_eq!(overruled(&again), [false, true, true]);
+    assert_eq!(computed(&again), None);
+}
+
+#[test]
+fn nothing_left_standing_gives_no_score_even_at_the_top() {
+    let only = answer(Grade::Outstanding, Fine::High, vec![evidence(2, false)]);
+    let after = overrule(&fresh(&only), &[2], true);
+    assert_eq!(computed(&after), None);
+}
+
+#[test]
+fn one_overrule_covers_one_of_two_deductions_on_the_same_words() {
+    let base = answer(
+        Grade::Adequate,
+        Fine::Low,
+        vec![evidence(1, true), evidence(2, false), sibling(3, 2)],
+    );
+    let after = overrule(&fresh(&base), &[2], true);
+    let mut reworded = base.clone();
+    reworded.items[0].evidence[1].says = "甲说法".to_owned();
+    reworded.items[0].evidence[2].says = "乙说法".to_owned();
+    let again = rewrite(&reworded, &after);
+    assert_eq!(overruled(&again).iter().filter(|one| **one).count(), 1);
+    assert!(unsure(&again, 2) || unsure(&again, 3));
+}
+
+#[test]
+fn an_item_answered_twice_counts_as_not_answered() {
+    let mut answer = e4();
+    answer.items.push(item(FIRST, Grade::Weak, Fine::Low));
+    let scored = fresh(&answer);
+    assert_eq!(computed(&scored), None);
+    assert!(scored.notes.contains(&Note::MissingGrade {
+        item: FIRST.to_owned()
+    }));
 }
