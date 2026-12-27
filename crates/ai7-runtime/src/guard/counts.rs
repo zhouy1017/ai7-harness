@@ -135,7 +135,7 @@ pub fn progress(
     now: &Now,
 ) -> Result<Checked, ServiceError> {
     let mut checked = Checked::default();
-    let found = Shelf::new(book, order, draft, now).of_this_branch(order)?;
+    let found = Shelf::new(book, order, draft, None, now).of_this_branch(order)?;
     for past in found {
         let ask = Ask {
             task: order.task,

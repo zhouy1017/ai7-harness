@@ -1,11 +1,12 @@
 //! 以前做成的什么时候照用，改了稿以后怎么放行，剩下的只发哪几处。
 
 use ai7_protocol::{
-    ids::{AttemptId, ParagraphId},
+    ids::{AttemptId, ParagraphId, VersionId},
     work::{
         inputs::{Input, ResultRef, Seen, Weight},
         keys::Vote,
         order::{GapWhy, Span, Work, WorkOrder},
+        samples::sample,
         status::{Denial, SendOutcome},
         terms::{Artifact, Operator},
     },
@@ -35,6 +36,13 @@ fn stale<T: std::fmt::Debug>(answered: Answered<T>, artifact: AttemptId) {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// 换一类工作做，要问模型的那一步带技能跑。
+fn doing(order: &mut WorkOrder, work: Work) {
+    order.work = work;
+    let step = order.steps.iter_mut().find(|one| one.id == "find").unwrap();
+    step.op = Operator::LlmRunSkill;
 }
 
 /// 照改动更新那一份：改的是第几段，从什么改成了现在这样。
@@ -142,6 +150,47 @@ fn untouched_windows_are_reused_as_they_are() {
     assert!(go(desk.look(&only, &line)).old.is_none());
 }
 
+/// 连着读的，段落一个字没有变，可是对调了两段、末尾几段挪去了别的章：没有比过以前不照用。一段段分开查的不
+/// 看先后，照旧直接用。
+#[test]
+fn reading_in_order_notices_what_moved() {
+    let standard = || sample("normal").order.work.standard().unwrap().clone();
+    let reading = || Work::DeepRead {
+        standard: standard(),
+    };
+    let checking = || Work::CloseCheck {
+        standard: standard(),
+    };
+    for (work, in_order) in [(reading(), true), (checking(), false)] {
+        let mut desk = Desk::new();
+        let line = through(LINE);
+        let open = |desk: &Desk| desk.open_as(1, |order| doing(order, work.clone()));
+        let order = open(&desk);
+        let done = desk.done(&desk.whole(&order), &line);
+        // 同一版里只问前几段，没有什么可比的。
+        reuses(desk.look(&desk.window(&order, 0, 0, 6), &line), done);
+
+        // 换了一版，这一章没有动。
+        desk.version = VersionId::random();
+        reuses(desk.look(&desk.whole(&open(&desk)), &line), done);
+        let mut swapped = desk.whole(&open(&desk));
+        swapped.draft.swap(2, 7);
+        // 末尾三段归了下一章：还在稿件里，这一章不再问它们。
+        let shorter = desk.window(&open(&desk), 0, 0, 6);
+        for piece in [&swapped, &shorter] {
+            if in_order {
+                stale(desk.register(piece, &line), done);
+            } else {
+                reuses(desk.register(piece, &line), done);
+            }
+        }
+        // 比过了、说照用的，照用。
+        desk.compared(done, "keep");
+        reuses(desk.look(&shorter, &line), done);
+        reuses(desk.look(&swapped, &line), done);
+    }
+}
+
 /// 中间插了一段：旧结论还是这一处的，可是新插的那一段没有查过，不能当成没有变。
 #[test]
 fn an_inserted_paragraph_is_a_change() {
@@ -155,7 +204,7 @@ fn an_inserted_paragraph_is_a_change() {
         "INSERT INTO paragraphs (id, manuscript, place, text) VALUES ('段0-10', '稿0', ({place}), '船上下来一个人。')"
     ));
     desk.texts.push("船上下来一个人。".into());
-    desk.version = ai7_protocol::ids::VersionId::random();
+    desk.version = VersionId::random();
     desk.compared(done, "keep");
     let order = desk.open(1);
     let mut piece = desk.whole(&order);
@@ -245,7 +294,56 @@ fn a_kept_result_must_still_point_somewhere() {
     reuses(desk.look(&piece, &line), done);
 }
 
-/// 存结果要拿登记时的那两把键；没有答完的存不成结果，写到上限的要说写完了哪几处。
+/// 落了稿的看标记：标记指不准了，旧结果不照用；处理掉以后又照用。没有落稿就撤了的不管。
+#[test]
+fn a_landed_finding_is_judged_by_its_mark() {
+    let mut desk = Desk::new();
+    let line = through(LINE);
+    let done = desk.done(&desk.whole(&desk.open(1)), &line);
+    desk.sql(&format!(
+        "INSERT INTO findings (id, task, step, work, category, version, paragraph, range_start, range_end,
+                quote, reason, sureness, low, mechanical)
+            SELECT '找到的', task, step, 'close_check', 'typo', version, '段0-4', 0, 3, '第4天', '自拟', 'likely', 0, 0
+            FROM artifacts WHERE id = '{done}';
+         INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, finding)
+            VALUES ('标0', '稿0', 'comment', '段0-4', 0, 3, '第4天', '找到的');
+         INSERT INTO finding_fates (id, finding, fate, went) VALUES ('落稿', '找到的', 'landed', '标0')"
+    ));
+    desk.edit(4, "渡船没有来。");
+    desk.compared(done, "keep");
+    let piece = desk.whole(&desk.open(1));
+    // 引的字不在了，可是标记还认得出在哪里。
+    reuses(desk.look(&piece, &line), done);
+    desk.sql("UPDATE marks SET placed = 0");
+    let lost = |desk: &Desk| {
+        let open = go(desk.look(&piece, &line));
+        assert_eq!(open.not_reused.unwrap().why, Some(GapWhy::Unplaced {}));
+    };
+    lost(&desk);
+    for state in ["rejected", "accepted"] {
+        desk.sql(&format!("UPDATE marks SET state = '{state}'"));
+        reuses(desk.look(&piece, &line), done);
+        desk.sql("UPDATE marks SET state = 'open'");
+        lost(&desk);
+    }
+    let fates = [
+        ("listed", false),
+        ("withdrawn", true),
+        ("open", false),
+        ("merged", true),
+        ("dropped", true),
+    ];
+    for (fate, settled) in fates {
+        desk.sql(&format!("UPDATE findings SET fate = '{fate}'"));
+        if settled {
+            reuses(desk.look(&piece, &line), done);
+        } else {
+            lost(&desk);
+        }
+    }
+}
+
+/// 问的不是这件事的，存不进来；没有答完的存不成结果，写到上限的要说写完了哪几处。
 #[test]
 fn only_its_own_answer_becomes_a_result() {
     let desk = Desk::new();
@@ -286,9 +384,7 @@ fn two_sentences_of_one_paragraph_are_two_questions() {
     let line = through(LINE);
     let rewrite = |order: &mut WorkOrder| {
         let standard = order.work.standard().unwrap().clone();
-        order.work = Work::RewriteSelection { standard };
-        let step = order.steps.iter_mut().find(|one| one.id == "find").unwrap();
-        step.op = Operator::LlmRunSkill;
+        doing(order, Work::RewriteSelection { standard });
     };
     let chosen = |desk: &Desk, from: u32, to: u32| {
         let order = desk.open_as(1, rewrite);
@@ -339,32 +435,76 @@ fn among_several_results_the_one_that_still_counts_is_used() {
     assert_eq!(open.not_reused.unwrap().denial, Denial::RolledBack);
 }
 
-/// 来源过期了的不再用。隔了很久原样再做的一份，从它自己那次算起。
+/// 来源过期了的不再用。期限是哪一天就是哪一天：过一阵照同一份来源重做，到期的时刻不往后推；重做时来源换了
+/// 新的期限，才用得到那时候。
 #[test]
 fn an_expired_source_is_asked_again() {
     let desk = Desk::new();
     let line = through(LINE);
-    let mut piece = desk.whole(&desk.open(1));
     let now = desk.now();
-    piece.valid_until = Some(now.at + 1000);
-    let done = desk.done(&piece, &line);
-    reuses(desk.look(&piece, &line), done);
+    let ask = |until: Option<i64>| {
+        let mut piece = desk.whole(&desk.open(1));
+        piece.valid_until = until.map(|after| now.at + after);
+        piece
+    };
     let store = desk.store();
     let look = |after: i64| {
         let mut later = now.clone();
         later.at += after;
-        guard::look(&store.read().unwrap(), &piece, &line, &later).unwrap()
+        guard::look(&store.read().unwrap(), &ask(None), &line, &later).unwrap()
     };
-    reuses(look(900), done);
-    let open = go(look(1001));
-    assert_eq!(open.not_reused.unwrap().denial, Denial::StaleResult);
-    assert_eq!(open.resends, Some(done));
-    // 五百秒以后原样再做了一份。
+    let expired = |after, done: AttemptId| {
+        let open = go(look(after));
+        assert_eq!(open.not_reused.unwrap().denial, Denial::StaleResult);
+        assert_eq!(open.resends, Some(done));
+    };
+    // 编辑要求重做的，隔了一阵又做一遍。
+    let again = |until, after: i64| {
+        let mut piece = ask(until);
+        piece.redo = true;
+        let done = desk.done(&piece, &line);
+        desk.sql(&format!(
+            "DROP TRIGGER IF EXISTS attempts_forward;
+             UPDATE attempts SET at = at + {after} WHERE id = '{done}'"
+        ));
+        done
+    };
+    let first = desk.done(&ask(Some(1000)), &line);
+    reuses(look(999), first);
+    expired(1000, first);
+    let second = again(Some(1000), 900);
+    reuses(look(999), second);
+    expired(1000, second);
+    let third = again(Some(3000), 900);
+    reuses(look(2999), third);
+    expired(3000, third);
+}
+
+/// 头一次没有期限、后来重做时有了的，照后来的算，不当成永远有效。
+#[test]
+fn a_limit_that_came_later_still_counts() {
+    let desk = Desk::new();
+    let line = through(LINE);
+    let now = desk.now();
+    desk.done(&desk.whole(&desk.open(1)), &line);
+    let mut again = desk.whole(&desk.open(1));
+    (again.redo, again.valid_until) = (true, Some(now.at + 1000));
+    let done = desk.done(&again, &line);
+    // 没有期限的那一份，用的整包后来撤回了。
     desk.sql(&format!(
-        "DROP TRIGGER attempts_forward; UPDATE attempts SET at = at + 500 WHERE id = '{done}'"
+        "DROP TRIGGER tasks_keep; UPDATE tasks SET bundle = '还在用的' WHERE id = '{}'",
+        again.order.task
     ));
-    reuses(look(1400), done);
-    go(look(1501));
+    let mut later = now;
+    later.revoked.insert("整包".into());
+    let store = desk.store();
+    let look = |later: &guard::Now| {
+        let piece = desk.whole(&desk.open(1));
+        guard::look(&store.read().unwrap(), &piece, &line, later).unwrap()
+    };
+    reuses(look(&later), done);
+    later.at += 1000;
+    go(look(&later));
 }
 
 /// 核过的减掉：不到两成新的只发新的，全核过的不发，多的照发。
@@ -447,6 +587,54 @@ fn a_cut_off_answer_is_only_filled_in() {
         desk.all(weights),
         ["decisive 3", "reference 7", "decisive 7"]
     );
+}
+
+/// 报告、对账、规划不读正文，写到上限的那半截说不出写完了哪几处：哪个任务来问，都不当成做完的直接给。
+#[test]
+fn half_a_report_is_never_handed_out_as_a_whole_one() {
+    let standard = || sample("normal").order.work.standard().unwrap().clone();
+    for work in [
+        Work::Report {
+            standard: standard(),
+        },
+        Work::Reconcile {
+            standard: standard(),
+        },
+        Work::Plan {},
+    ] {
+        let desk = Desk::new();
+        let line = through(LINE);
+        let ask = |order: &WorkOrder| {
+            let read = |at: u32| Input {
+                read: Seen::Fact {
+                    fact: format!("条目/{at}"),
+                    digest: text_digest("林舟，三十岁"),
+                },
+                weight: Weight::Decisive,
+            };
+            Piece {
+                spans: vec![],
+                read: (0..2).map(read).collect(),
+                ..desk.whole(order)
+            }
+        };
+        let open = || desk.open_as(1, |order| doing(order, work.clone()));
+        let order = open();
+        let half = desk.send(&ask(&order), &line).attempt();
+        desk.receive(half, receipt(SendOutcome::Truncated));
+        desk.keep(&ask(&order), &line, half, Some(vec![]));
+        let Answered::Refused { refused, .. } = desk.register(&ask(&order), &line) else {
+            panic!("{work:?} 原样再问也是半截");
+        };
+        assert_eq!(refused.denial, Denial::AlreadyDone, "{work:?}");
+        assert!(matches!(refused.why, Some(GapWhy::Refused { .. })));
+        // 编辑另开一个任务，是又要做一次：写明替哪一次，整份再问。
+        let another = go(desk.look(&ask(&open()), &line));
+        assert_eq!((another.resends, another.old), (Some(half), None));
+        // 问全了的那一份才直接用。
+        let whole = desk.done(&ask(&open()), &line);
+        reuses(desk.look(&ask(&order), &line), whole);
+    }
 }
 
 /// 只作参考的变了，照用旧结果，说得出变的是哪一样；决定性的变了不照用。

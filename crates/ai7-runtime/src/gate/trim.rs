@@ -115,7 +115,7 @@ fn asked_for(pieces: &[(usize, Ranges)]) -> u64 {
 /// 一段一段分开查、少给几段也不影响别的段的，才能裁。
 ///
 /// 连贯深读和报告少了哪一段都读不通；复审核的是一条条候选，不是一段段正文；别的都要看全了才答得了。
-const fn by_paragraph(work: WorkKind) -> bool {
+pub(crate) const fn by_paragraph(work: WorkKind) -> bool {
     match work {
         WorkKind::LocalCheck | WorkKind::CloseCheck | WorkKind::Scan => true,
         WorkKind::Recheck

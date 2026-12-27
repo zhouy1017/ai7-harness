@@ -99,6 +99,24 @@ fn two_models_at_once_still_send_once() {
     }
 }
 
+/// 同一步换着分窗同时来，键各不相同，沾着的还是只登记一份。
+#[test]
+fn shifting_windows_at_once_still_send_once() {
+    let desk = Desk::new();
+    for _ in 0..5 {
+        let order = desk.open(8);
+        let asked: Vec<_> = (0..8)
+            .map(|at| {
+                let piece = desk.window(&order, at as u32 % 3, at / 4, 4 + at % 4);
+                (piece, through("甲模型"))
+            })
+            .collect();
+        only_one(at_once(&desk, &asked))
+            .cancel(&desk.store())
+            .unwrap();
+    }
+}
+
 /// 不相干的几窗同时来，都放行。
 #[test]
 fn different_windows_do_not_wait_for_each_other() {

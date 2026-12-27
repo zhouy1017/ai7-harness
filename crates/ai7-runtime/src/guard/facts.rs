@@ -12,7 +12,7 @@ use ai7_protocol::{
         inputs::{Input, InputKind, ResultRef, Seen, Weight},
         keys::{Digest, SendKey},
         order::{AuthScope, GapWhy, Grant, Span, Target, WorkKind, WorkOrder},
-        status::{Denial, TaskState, UnknownWhy},
+        status::{Denial, TaskState},
     },
 };
 use ai7_store::parse;
@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Now, Piece, all, broken, json, name, named, one, read_json};
 use crate::gate::{
-    Answer, Asked, Checked, Kept, Keys, Para, Place, Refused, Sent, only_in, overlaps, same_place,
-    unknown,
+    Answer, Asked, Checked, Kept, Keys, Para, Place, Refused, Sent, by_paragraph, only_in,
+    overlaps, paragraphs_in, result_text, same_place, send_text,
 };
 
 /// `repeat_guard_keys.body`。`purpose` 放在最前面。没有稿件文字。
@@ -36,8 +36,6 @@ pub(super) struct Body {
     pub rules: Vec<Digest>,
     /// 问到的那几段，当时的长度和摘要。问的是哪几处，看 `key.spans`。
     pub paragraphs: Vec<Was>,
-    /// 凭的来源管到什么时候，Unix 秒。没有期限的空着。
-    pub valid_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -112,6 +110,63 @@ pub(super) fn allowed(
     }))
 }
 
+/// 以前的外发。`?1` 是这一次的发送键，`?2` 是这个进程。
+const SENT: &str = "SELECT sent.id, sent.step, sent.send_key = ?1, sent.stage, sent.outcome, sent.why,
+        sent.process <> ?2, sent.resends, EXISTS (SELECT 1 FROM artifacts WHERE id = sent.id),
+        (SELECT what FROM failure_counts WHERE scope = substr(sent.step, 1, instr(sent.step, '/') - 1)
+            AND what IN ('unusable ' || sent.id, 'forgiven ' || sent.id)), key.body
+     FROM attempts AS sent JOIN repeat_guard_keys AS key ON key.key = sent.send_key WHERE ";
+
+struct Went {
+    id: String,
+    step: String,
+    same_send: bool,
+    stage: String,
+    outcome: Option<String>,
+    why: Option<String>,
+    sender_gone: bool,
+    resends: Option<String>,
+    taken: bool,
+    bad: Option<String>,
+}
+
+fn went(row: &Row<'_>) -> rusqlite::Result<Went> {
+    Ok(Went {
+        id: row.get(0)?,
+        step: row.get(1)?,
+        same_send: row.get(2)?,
+        stage: row.get(3)?,
+        outcome: row.get(4)?,
+        why: row.get(5)?,
+        sender_gone: row.get(6)?,
+        resends: row.get(7)?,
+        taken: row.get(8)?,
+        bad: row.get(9)?,
+    })
+}
+
+impl Went {
+    fn read(self) -> Result<Sent, ServiceError> {
+        let answer = match self.bad {
+            _ if self.taken => Answer::Taken,
+            Some(bad) if bad.starts_with("unusable") => Answer::Malformed,
+            Some(_) => Answer::Passed,
+            None => Answer::Unread,
+        };
+        Ok(Sent {
+            attempt: parse(&self.id)?,
+            task: task_of(&self.step)?,
+            same_send: self.same_send,
+            stage: named(self.stage)?,
+            outcome: self.outcome.map(named).transpose()?,
+            why: self.why.as_deref().map(read_json).transpose()?,
+            sender_gone: self.sender_gone,
+            resends: self.resends.as_deref().map(parse).transpose()?,
+            answer,
+        })
+    }
+}
+
 /// 同一把结果键下的全部外发。
 pub(super) fn sent(
     book: &Connection,
@@ -119,85 +174,59 @@ pub(super) fn sent(
     send_key: &str,
     now: &Now,
 ) -> Result<Vec<Sent>, ServiceError> {
-    all(
-        book,
-        "SELECT sent.id, sent.step, sent.send_key = ?2, sent.stage, sent.outcome, sent.why,
-            sent.process <> ?3, sent.resends, EXISTS (SELECT 1 FROM artifacts WHERE id = sent.id),
-            (SELECT what FROM failure_counts WHERE scope = substr(sent.step, 1, instr(sent.step, '/') - 1)
-                AND what IN ('unusable ' || sent.id, 'forgiven ' || sent.id))
-         FROM repeat_guard_keys AS key JOIN attempts AS sent ON sent.send_key = key.key
-         WHERE key.result_key = ?1 ORDER BY sent.seq",
-        [result_key, send_key, &now.process.to_string()],
-        |row| {
-            let texts: [String; 3] = [row.get(0)?, row.get(1)?, row.get(3)?];
-            let maybe: [Option<String>; 4] = [row.get(4)?, row.get(5)?, row.get(7)?, row.get(9)?];
-            let flags: [bool; 3] = [row.get(2)?, row.get(6)?, row.get(8)?];
-            Ok((texts, maybe, flags))
-        },
-        |([id, step, stage], [outcome, why, resends, bad], [same_send, sender_gone, taken])| {
-            let answer = match bad {
-                _ if taken => Answer::Taken,
-                Some(bad) if bad.starts_with("unusable") => Answer::Malformed,
-                Some(_) => Answer::Passed,
-                None => Answer::Unread,
-            };
-            Ok(Sent {
-                attempt: parse(&id)?,
-                task: task_of(&step)?,
-                same_send,
-                stage: named(stage)?,
-                outcome: outcome.map(named).transpose()?,
-                why: why.as_deref().map(read_json).transpose()?,
-                sender_gone,
-                resends: resends.as_deref().map(parse).transpose()?,
-                answer,
-            })
-        },
-    )
+    let sql = format!("{SENT} key.result_key = ?3 ORDER BY sent.seq");
+    let params = [send_key, &now.process.to_string(), result_key];
+    all(book, &sql, params, went, Went::read)
 }
 
-/// 两把键都变了的：同一张工单的这一步，在沾着的地方有没有结果不明、还没有处理的。
+/// 两把键都变了的：同一张工单的这一步，在沾着的地方还没有收尾的那几次，在路上的、结果不明的、应答还没有取用的。
 ///
-/// 换了分窗、改了稿，问的还是那件事，`gate` 照键认不出来。号一样的那一步，问的事变了也算：它重新展开过。
-/// 同一步里另一窗问的是另一件事的（规则分几批查、另一票），各等各的。
-pub(super) fn unsettled(
+/// 换了分窗、改了稿，问的还是那件事，照键认不出来，只认得出步骤号。
+///
+/// - 同一步里另一窗问的是另一件事的（规则分几批查、另一票），各走各的。
+/// - 还是这一窗，问的事变了的，它重新展开过：前一次没有答复的照算。答了的不算，受理没受理是清楚的，那份应答
+///   存下来也用不到这一次上。
+pub(super) fn nearby(
     book: &Connection,
     piece: &Piece,
     here: &Place,
     keys: &Keys,
-    result_key: &str,
-) -> Result<Option<GapWhy>, ServiceError> {
+    now: &Now,
+) -> Result<Vec<Sent>, ServiceError> {
     let this = step_id(&piece.order, &piece.step, piece.place);
     let step = this.trim_end_matches(|one: char| one.is_ascii_digit());
     // “0”紧跟在“/”后面，所以这一段正好是以它打头的全部。
     let end = format!("{}0", step.trim_end_matches('/'));
+    // 上一个进程登记了没有发的，收拾的时候就取消，替不掉原来那一次。
+    let sql = format!(
+        "{SENT} sent.step >= ?3 AND sent.step < ?4 AND key.result_key <> ?5
+            AND (sent.stage IN ('registered', 'maybe_sent')
+                OR sent.outcome IN ('completed', 'truncated', 'unknown'))
+            AND NOT EXISTS (SELECT 1 FROM artifacts WHERE id = sent.id)
+            AND (NOT EXISTS (SELECT 1 FROM attempts_replaced AS again WHERE again.id = sent.id)
+                OR EXISTS (SELECT 1 FROM attempts AS again WHERE again.resends = sent.id
+                    AND again.stage = 'registered' AND again.process <> ?2))
+         ORDER BY sent.seq"
+    );
+    let (process, result_key) = (now.process.to_string(), result_text(&keys.result));
     let found = all(
         book,
-        "SELECT sent.id, sent.step, sent.why, key.body FROM attempts AS sent
-            JOIN repeat_guard_keys AS key ON key.key = sent.send_key
-         WHERE sent.step >= ?1 AND sent.step < ?2 AND sent.outcome = 'unknown' AND key.result_key <> ?3
-            AND NOT EXISTS (SELECT 1 FROM attempts_replaced AS again WHERE again.id = sent.id)
-         ORDER BY sent.seq",
-        [step, &end, result_key],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        |(id, step, why, body): (String, String, String, String)| {
-            let id: AttemptId = parse(&id)?;
-            let why: UnknownWhy = read_json(&why)?;
-            Ok((id, step, why, read_json::<Body>(&body)?))
-        },
+        &sql,
+        [&send_text(&keys.send), &process, step, &end, &result_key],
+        |row| Ok((went(row)?, row.get::<_, String>(10)?)),
+        |(went, body)| Ok((went.step == this, went.read()?, read_json::<Body>(&body)?)),
     )?;
-    let held = found.into_iter().find(|(id, step, _, body)| {
+    let unfinished = found.into_iter().filter(|(same_step, sent, body)| {
         let paras: Vec<Para> = body.paragraphs.iter().copied().map(Para::from).collect();
         let before = Place::of(Asked {
             paras: &paras,
             spans: &body.key.spans,
         });
-        !piece.agreed.contains(id)
-            && (*step == this || body.purpose == keys.purpose)
+        (body.purpose == keys.purpose || (*same_step && !sent.answered()))
             // 指不准的，当作沾着。
             && before.is_none_or(|before| overlaps(here, &before))
     });
-    Ok(held.map(|(_, _, why, _)| unknown(why)))
+    Ok(unfinished.map(|(_, sent, _)| sent).collect())
 }
 
 /// 以前做成的一份结果。
@@ -231,7 +260,8 @@ impl Past {
 /// 按什么找，`?2` 是现在的稿件版本。
 const PAST: &str = "SELECT made.id, made.task, made.step, made.version, sent.outcome = 'truncated',
         (SELECT bundle FROM tasks WHERE id = made.task),
-        (SELECT fate FROM standings WHERE result = made.id AND version = ?2), key.body, sent.at - key.at
+        (SELECT fate FROM standings WHERE result = made.id AND version = ?2), key.body,
+        json_extract(sent.route, '$.valid_until')
      FROM artifacts AS made JOIN attempts AS sent ON sent.id = made.id
         JOIN repeat_guard_keys AS key ON key.key = sent.send_key WHERE ";
 
@@ -244,8 +274,7 @@ struct Raw {
     bundle: Option<String>,
     fate: Option<String>,
     body: String,
-    /// 登记它的时候，这把键已经记下多少秒了。
-    later: i64,
+    valid_until: Option<i64>,
 }
 
 fn raw(row: &Row<'_>) -> rusqlite::Result<Raw> {
@@ -258,7 +287,7 @@ fn raw(row: &Row<'_>) -> rusqlite::Result<Raw> {
         bundle: row.get(5)?,
         fate: row.get(6)?,
         body: row.get(7)?,
-        later: row.get(8)?,
+        valid_until: row.get(8)?,
     })
 }
 
@@ -268,19 +297,32 @@ pub(super) struct Shelf<'a> {
     /// 这张单做的是稿件的哪一版。
     version: String,
     now: &'a Now,
-    /// 现在的稿件。
-    draft: HashMap<ParagraphId, Digest>,
+    /// 现在的稿件，和各段的文字。
+    draft: &'a [Para],
+    texts: HashMap<ParagraphId, Digest>,
+    /// 这一次问的那几段，按先后。只数进展的没有。
+    asked: Option<Vec<Para>>,
     /// 查过的几版里各有哪些段。
     versions: HashMap<String, Option<HashSet<ParagraphId>>>,
 }
 
 impl<'a> Shelf<'a> {
-    pub fn new(book: &'a Connection, order: &WorkOrder, draft: &[Para], now: &'a Now) -> Self {
+    /// `asked` 是这一次问的哪几处。只数进展、不是来问的不给。
+    pub fn new(
+        book: &'a Connection,
+        order: &WorkOrder,
+        draft: &'a [Para],
+        asked: Option<&[Span]>,
+        now: &'a Now,
+    ) -> Self {
+        let paras = draft;
         Self {
             book,
             version: order.grant.version.to_string(),
             now,
-            draft: draft.iter().map(|one| (one.id, one.text)).collect(),
+            draft,
+            texts: draft.iter().map(|one| (one.id, one.text)).collect(),
+            asked: asked.map(|spans| paragraphs_in(Asked { paras, spans })),
             versions: HashMap::new(),
         }
     }
@@ -346,26 +388,38 @@ impl<'a> Shelf<'a> {
     ) -> Result<Vec<Past>, ServiceError> {
         let sql = format!("{PAST}{what}");
         let params = params![value, self.version];
-        all(self.book, &sql, params, raw, |raw| self.past(raw, grounds))
+        let found = all(self.book, &sql, params, raw, |raw| self.past(raw, grounds))?;
+        Ok(found.into_iter().flatten().collect())
     }
 
-    fn past(&self, raw: Raw, grounds: Option<&str>) -> Result<Past, ServiceError> {
+    /// 写到上限、又说不出写完了哪几处的，当作没有：给了出去，会当成整份的用。不读正文的写到上限都是这样。
+    fn past(&self, raw: Raw, grounds: Option<&str>) -> Result<Option<Past>, ServiceError> {
         let body: Body = read_json(&raw.body)?;
         let paragraphs: Vec<Para> = body.paragraphs.into_iter().map(Para::from).collect();
-        let mut spans = body.key.spans;
+        let asked = body.key.spans;
+        let mut spans = asked.clone();
         if raw.cut_off {
             let whole = Asked {
                 paras: &paragraphs,
-                spans: &spans,
+                spans: &asked,
             };
             spans = only_in(whole, &self.finished(&raw.artifact)?);
+            if spans.is_empty() {
+                return Ok(None);
+            }
         }
-        let same = |one: &Para| self.draft.get(&one.id) == Some(&one.text);
+        let same = |one: &Para| self.texts.get(&one.id) == Some(&one.text);
         let unchanged = paragraphs.iter().all(same);
         let mut standing = raw.fate.map(named).transpose()?;
         // 当时问的那几段、凭的那些东西都一个字没有变，用不着等比对：别的章改了，和它没有关系。
         let same_grounds = grounds.is_none_or(|now| now == body.grounds);
-        if standing.is_none() && unchanged && same_grounds {
+        // 要连着读的，换了先后、少了几段，字没有变也不是原来那一处了。同一版稿件里没有这种事。
+        let as_it_was = || {
+            by_paragraph(body.key.work)
+                || raw.version == self.version
+                || self.in_place(&paragraphs, &asked)
+        };
+        if standing.is_none() && unchanged && same_grounds && as_it_was() {
             standing = Some(Standing::Keep);
         }
         let kept = Kept {
@@ -376,13 +430,12 @@ impl<'a> Shelf<'a> {
             scope: body.key.scope,
             standing,
             placed: unchanged || self.placed(&raw.step)?,
-            // 同一把键只记过一次有效期。后来原样再做的那一次，从它自己登记的时候算起。
-            valid_until: body.valid_until.map(|until| until + raw.later),
+            valid_until: raw.valid_until,
             rolled_back: raw
                 .bundle
                 .is_some_and(|one| self.now.revoked.contains(&one)),
         };
-        Ok(Past {
+        Ok(Some(Past {
             artifact: raw.artifact,
             kept,
             work: body.key.work,
@@ -390,7 +443,16 @@ impl<'a> Shelf<'a> {
             version: raw.version,
             paragraphs,
             spans,
-        })
+        }))
+    }
+
+    /// 那一次问的那几段，是不是正好还是这一次问的，先后也一样。只数进展的，照当时那几处在现在的稿件里再取一遍。
+    fn in_place(&self, then: &[Para], spans: &[Span]) -> bool {
+        let paras = self.draft;
+        self.asked.as_ref().map_or_else(
+            || paragraphs_in(Asked { paras, spans }) == then,
+            |now| now == then,
+        )
     }
 
     /// 写到上限的那一份，写完了哪几段。

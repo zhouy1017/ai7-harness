@@ -116,6 +116,16 @@ pub struct Keys {
     pub read: Vec<Input>,
 }
 
+impl Keys {
+    /// 照 `sent` 发出去的那一次，真的读过的是哪几样。两边的结果键要一样，所以决定性的都在。只作参考的后来可能
+    /// 变了：现在手里的这一份，那时候没有发出去，不算读过。
+    pub(crate) fn read_by(&self, sent: &SendKey) -> impl Iterator<Item = &Input> {
+        self.read.iter().filter(|one| {
+            one.weight == Weight::Decisive || sent.inputs.contains(&digest("reference", &one.read))
+        })
+    }
+}
+
 impl Question<'_> {
     /// 算两把键。这一次要读的地方在稿件里指不准，算不出来。
     pub fn keys(&self, via: &Via<'_>) -> Result<Keys, GapWhy> {

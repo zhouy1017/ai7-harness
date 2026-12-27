@@ -10,3 +10,5 @@ mod listing;
 mod races;
 mod restart;
 mod reuse;
+mod stored;
+mod windows;

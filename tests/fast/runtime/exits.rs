@@ -261,6 +261,47 @@ fn one_changed_word_voids_every_seal() {
     allowed(&desk, &order, "修过的", version).unwrap_err();
 }
 
+/// 对着旧稿查的、照旧查法盖的，再全也不顶用：在这一版上只重跑一样检查，别的几枚带不过来。
+#[test]
+fn old_seals_do_not_follow_to_a_new_draft() {
+    let desk = Desk::new();
+    let order = desk.open(1);
+    let now = desk.version;
+    let list = |body, version| Content {
+        replaces: true,
+        ..content(Artifact::FindingList, body, version)
+    };
+    let checks = [
+        Operator::CheckQuoteVerify,
+        Operator::CheckSeamSplice,
+        Operator::CheckRiskRank,
+    ];
+    let stamp = |by, body: &'static str, version| {
+        desk.write(move |write| exit::stamp(write, by, body, &list(body, version), "{}"));
+    };
+    let missing = |body: &'static str| {
+        let store = desk.store();
+        let reader = store.read().unwrap();
+        exit::allow(&reader, &order, Operator::EmitMarks, &[list(body, now)])
+            .unwrap()
+            .is_err()
+    };
+    // 旧稿上查全了的；这一版上照旧查法查全了的。
+    let before = VersionId::random();
+    for by in checks {
+        stamp(by, "旧稿上的", before);
+        stamp(by, "旧查法的", now);
+    }
+    desk.sql("UPDATE checks SET checker = 0 WHERE digest = ai7_digest('旧查法的')");
+    for body in ["旧稿上的", "旧查法的"] {
+        assert!(missing(body), "{body}");
+        for (at, by) in checks.into_iter().enumerate() {
+            stamp(by, body, now);
+            assert_eq!(missing(body), at + 1 < checks.len(), "{body} {by:?}");
+        }
+    }
+}
+
 /// 几份一起交的，每一份都要齐。
 #[test]
 fn a_report_and_its_scores_leave_together() {

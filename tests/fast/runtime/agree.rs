@@ -8,6 +8,7 @@
 //! 3. 有结果不明、还没有处理的，表的视图和轻门说的一样。
 //! 4. 上一个进程没收尾的，收拾以前和收拾以后，轻门说的一样。
 //! 5. 从库里取出来判的，和照手里这份历史直接判的一样。
+//! 6. 同一步换了分窗再问，两把键都变了，表一概肯收，全靠轻门：没有收尾的一样等着、挂起、先取用。
 
 use ai7_protocol::{
     ids::{AttemptId, TaskId},
@@ -407,6 +408,101 @@ fn agree(write: &mut Write<'_>, scene: &Scene, sent: &[Sent], next: Next) -> Res
         }
     }
     Ok(())
+}
+
+/// 换了分窗再问，该是哪一种答复。照历史从头推一遍，不借轻门的判断。
+fn elsewhere(sent: &[Sent], agreed: bool) -> &'static str {
+    let dropped = |one: &Sent| match one.stage {
+        Cancelled => true,
+        Registered => one.sender_gone,
+        MaybeSent => false,
+        Received => !matches!(
+            one.outcome,
+            Some(SendOutcome::Completed | SendOutcome::Truncated | SendOutcome::Unknown)
+        ),
+    };
+    let replaced = |one: &Sent| {
+        let by = |again: &Sent| again.resends == Some(one.attempt) && !dropped(again);
+        sent.iter().any(by)
+    };
+    let left = || sent.iter().filter(|one| !dropped(one) && !replaced(one));
+    if left().any(|one| one.stage != Received && !one.sender_gone) {
+        return "等";
+    }
+    let unclear = |one: &Sent| one.stage == MaybeSent || one.outcome == Some(SendOutcome::Unknown);
+    if !agreed && left().any(unclear) {
+        return "不行";
+    }
+    if left().any(|one| !unclear(one) && one.answer == Answer::Unread) {
+        return "取";
+    }
+    "发"
+}
+
+/// 同一步还是这一窗，少问几段、不多问；发它的模型换不换都一样。
+#[test]
+fn new_windows_do_not_slip_past_what_is_unfinished() {
+    let desk = Desk::new();
+    let order = desk.open(2);
+    let whole = desk.whole(&order);
+    let lines = ["甲模型", "乙模型"].map(through);
+    for line in &lines {
+        let permit = go(desk.register(&whole, line));
+        permit.cancel(&desk.store()).unwrap();
+    }
+    let pieces = [desk.window(&order, 0, 0, 6), desk.window(&order, 1, 5, 9)];
+    let now = desk.now();
+    let step = format!("{}/check-1/find/0", order.task);
+    let (compared, wrong) = desk.write(move |write| {
+        let scene = Scene {
+            other_task: false,
+            pieces: [whole.clone(), whole.clone()],
+            keys: lines.each_ref().map(|line| whole.keys(line).unwrap()),
+            lines: lines.clone(),
+            now: now.clone(),
+            gone: TaskId::random().to_string(),
+            step: step.clone(),
+        };
+        let mut wrong = Vec::new();
+        let mut compared = 0;
+        for history in histories() {
+            apart(write, |write| {
+                let Some(sent) = scene.lay(write, &history).unwrap() else {
+                    return;
+                };
+                for (piece, agreed) in pieces.iter().flat_map(|one| [(one, false), (one, true)]) {
+                    let mut piece = piece.clone();
+                    if agreed {
+                        piece.agreed = sent.iter().map(|one| one.attempt).collect();
+                    }
+                    let look = |write: &Write<'_>| {
+                        told(&guard::look(write, &piece, &scene.lines[0], &scene.now).unwrap())
+                    };
+                    let wanted = elsewhere(&sent, agreed);
+                    let before = look(write);
+                    let after = apart(write, |write| {
+                        guard::settle(write, scene.now.process).unwrap();
+                        look(write)
+                    });
+                    compared += 1;
+                    if before != after || !after.starts_with(wanted) {
+                        let at = piece.place;
+                        wrong.push(format!(
+                            "第 {at} 窗该{wanted}，{before}，{after}：{history:?}，{agreed}"
+                        ));
+                    }
+                }
+            });
+        }
+        Ok((compared, wrong))
+    });
+    assert!(
+        wrong.is_empty(),
+        "{} 处：\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(5)].join("\n")
+    );
+    assert!(compared > 3_000, "{compared}");
 }
 
 #[test]

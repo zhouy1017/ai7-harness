@@ -26,7 +26,7 @@ use super::{
     go, json, name, named, one, read_json,
 };
 use crate::{
-    gate::{Asked, Checked, Failure, Keys, Para, paragraphs_in, send_text, text_digest},
+    gate::{Asked, Checked, Failure, Keys, Para, paragraphs_in, result_text, text_digest},
     listing,
 };
 
@@ -210,9 +210,19 @@ pub fn answer(book: &Connection, attempt: AttemptId) -> Result<Option<Receipt>, 
         .transpose()
 }
 
+/// 那一次问的是稿件的哪几处。不读正文的是空的。
+///
+/// [`register`](super::register) 叫人去取的，不一定是手里这一窗问的：软件重启以后分窗可能变了。解析它、把它
+/// 存成结果，都要照它那一次问的这几处来。
+pub fn asked(book: &Connection, attempt: AttemptId) -> Result<Vec<Span>, ServiceError> {
+    Ok(Sent::of(book, attempt)?.body.key.spans)
+}
+
 /// 把那一次的应答存成结果：材料、读过的每一样输入，和“这类工作做成了一次”。交回材料的号，就是那一次外发的号。
 ///
-/// `keys` 要是登记时的那两把。步骤自己的状态、覆盖和订阅，由调用方在同一个事务里接着写。
+/// `keys` 的结果键要和登记时的一样，也就是问的是同一件事、同样几处（[`asked`]）。换了模型、只作参考的输入
+/// 后来变了，都不要紧：订着这次回执的另一单、重启以后重做的同一步，用自己手里的键就存得成。步骤自己的状态、
+/// 覆盖和订阅，由调用方在同一个事务里接着写。
 pub fn keep(
     write: &mut Write<'_>,
     attempt: AttemptId,
@@ -222,8 +232,8 @@ pub fn keep(
     let sent = Sent::of(write, attempt)?;
     let cut_off = sent.outcome == Some(SendOutcome::Truncated);
     let whole = sent.outcome == Some(SendOutcome::Completed);
-    if !(whole || cut_off) || cut_off != made.checked.is_some() || send_text(&keys.send) != sent.key
-    {
+    let same = result_text(&keys.result) == sent.result_key;
+    if !(whole || cut_off) || cut_off != made.checked.is_some() || !same {
         return Err(broken());
     }
     let unfinished = match made.checked {
@@ -249,7 +259,7 @@ pub fn keep(
             made.body,
         ],
     )?;
-    for Input { read, weight } in &keys.read {
+    for Input { read, weight } in keys.read_by(&sent.body.key) {
         // 没有写完的那几段不算核过，照记，只是不作数。
         let missed =
             matches!(read, Seen::Paragraph { paragraph, .. } if unfinished.contains(paragraph));
@@ -322,7 +332,6 @@ pub(super) const fn digest_of(seen: &Seen) -> Option<Digest> {
 /// 登记过的一次外发。
 struct Sent {
     step: String,
-    key: String,
     result_key: String,
     route: Route,
     outcome: Option<SendOutcome>,
@@ -341,22 +350,20 @@ impl Sent {
         }
         let found = one(
             book,
-            "SELECT sent.step, sent.send_key, key.result_key, sent.route, sent.outcome,
-                sent.resends IS NOT NULL, key.body
+            "SELECT sent.step, key.result_key, sent.route, sent.outcome, sent.resends IS NOT NULL, key.body
              FROM attempts AS sent JOIN repeat_guard_keys AS key ON key.key = sent.send_key
              WHERE sent.id = ?1",
             [attempt.to_string()],
             |row| {
-                let texts: [String; 4] = [row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?];
-                let outcome: Option<String> = row.get(4)?;
-                Ok((texts, outcome, row.get(5)?, row.get::<_, String>(6)?))
+                let texts: [String; 3] = [row.get(0)?, row.get(1)?, row.get(2)?];
+                let outcome: Option<String> = row.get(3)?;
+                Ok((texts, outcome, row.get(4)?, row.get::<_, String>(5)?))
             },
         )?;
-        let ([step, key, result_key, route], outcome, resends, body) = found.ok_or_else(broken)?;
+        let ([step, result_key, route], outcome, resends, body) = found.ok_or_else(broken)?;
         let outcome: Option<SendOutcome> = outcome.map(named).transpose()?;
         Ok(Self {
             step,
-            key,
             result_key,
             route: read_json::<Went>(&route)?.route,
             outcome,

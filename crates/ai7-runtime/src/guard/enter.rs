@@ -58,7 +58,7 @@ pub struct Piece {
     pub seen: Vec<Tags>,
     /// 让模型自己多轮取材料的，给它的是哪几样工具。
     pub tools: Vec<Tool>,
-    /// 凭的来源管到什么时候，Unix 秒，几样里最早的那个。没有期限的空着。
+    /// 凭的来源管到什么时候，Unix 秒，几样里最早的那个。没有期限的空着。每一次外发各记各的。
     pub valid_until: Option<i64>,
     /// 编辑选了全部重读：只认这个任务自己做出来的。
     pub redo: bool,
@@ -122,11 +122,13 @@ pub enum Answered<T> {
     Covered {
         artifacts: Vec<String>,
     },
-    /// 不发，同一件事正在发。已经替这一步订上那一次的回执。
+    /// 不发，同一件事正在发。已经替这一步订上那一次的回执。它的应答存成结果以后，重新来问：等的可能是同一步
+    /// 换分窗以前的那一次，和这一次问的不是正好一样的几处。
     Wait {
         attempt: AttemptId,
     },
-    /// 不发，那一次的应答已经在本机：用 [`answer`](super::answer) 取来。
+    /// 不发，那一次的应答已经在本机：用 [`answer`](super::answer) 取来，照 [`asked`](super::asked) 说的那几处
+    /// 存下，再重新来问。
     Collect {
         attempt: AttemptId,
     },
@@ -252,7 +254,6 @@ fn enter(
         paragraphs: paragraphs_in(asked).into_iter().map(Into::into).collect(),
         key: keys.send,
         rules: piece.rules.iter().copied().collect(),
-        valid_until: piece.valid_until,
     };
     go(
         write,
@@ -260,8 +261,10 @@ fn enter(
             WHERE NOT EXISTS (SELECT 1 FROM repeat_guard_keys WHERE key = ?1)",
         [&key, &result_text(&keys.result), &json(&body)],
     )?;
+    // 来源的期限跟着每一次外发：同一把键过一阵重做，凭的可能是另一个期限的来源，而键只记一次。
     let route = serde_json::json!({
         "route": through.route, "site": through.site, "pool": through.pool, "epoch": through.credential,
+        "valid_until": piece.valid_until,
     });
     go(
         write,
@@ -411,7 +414,7 @@ fn judge(
         spans: &keys.send.spans,
     });
     let place = place.ok_or_else(broken)?;
-    let mut shelf = Shelf::new(book, order, &piece.draft, now);
+    let mut shelf = Shelf::new(book, order, &piece.draft, Some(&keys.send.spans), now);
     let sent = facts::sent(book, &result_key, &send_text(&keys.send), now)?;
     let ask = Ask {
         task: order.task,
@@ -472,8 +475,18 @@ fn judge(
         } => (resends, not_reused, whole),
     };
 
-    if let Some(why) = facts::unsettled(book, piece, &place, &keys, &result_key)? {
-        return no(Refused::told(Denial::ResultUnknown, why));
+    // 换了分窗、改了稿，上面照键认不出前一次。照步骤号找出来，用同一套判断核清了再说。
+    let near = facts::nearby(book, piece, &place, &keys, now)?;
+    let ask_near = Ask {
+        kept: None,
+        sent: &near,
+        ..ask
+    };
+    match decide(&ask_near) {
+        Verdict::Wait { attempt } => return Ok(Answered::Wait { attempt }),
+        Verdict::Collect { attempt } => return Ok(Answered::Collect { attempt }),
+        Verdict::Refused(refused) => return no(refused),
+        Verdict::Send { .. } | Verdict::Reuse => {}
     }
     let errors = counts::errors(book, order.task)?;
     let stopped = counts::tally(book, order.task, &order.key)?;

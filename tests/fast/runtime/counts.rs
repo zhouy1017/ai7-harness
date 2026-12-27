@@ -1,14 +1,14 @@
 //! 取用不了的应答、同样的错、停滞：什么时候停下，编辑点“继续试”以后怎么接着来。
 
 use ai7_protocol::{
-    ids::{AttemptId, ManuscriptId},
+    ids::{AttemptId, ManuscriptId, VersionId},
     work::{
         order::{GapWhy, Target, Work, WorkOrder},
         status::{Denial, SendOutcome, UnknownWhy},
     },
 };
 use ai7_runtime::{
-    gate::Checked,
+    gate::{Checked, Para},
     guard::{self, Answered, Now, Receipt},
 };
 
@@ -107,6 +107,32 @@ fn the_same_error_three_times_stops_this_task_only() {
     go(desk.look(&window(9), &line));
     // 放开的是计数，不是那几次不明的。
     assert_eq!(denied(desk.look(&window(8), &line)), Denial::ResultUnknown);
+}
+
+/// 连着读的，在自己那一版上一窗一窗都算核过；换到对调过两段的一版上，还没有比过，不算。
+#[test]
+fn progress_on_a_reading_counts_only_what_is_still_in_place() {
+    let desk = Desk::new();
+    let line = through("甲模型");
+    let order = desk.open_as(2, |order| {
+        let standard = order.work.standard().unwrap().clone();
+        order.work = Work::DeepRead { standard };
+    });
+    desk.done(&desk.window(&order, 0, 0, 4), &line);
+    desk.done(&desk.window(&order, 1, 5, 9), &line);
+    let (draft, now, store) = (desk.draft(), desk.now(), desk.store());
+    let left = |order: &WorkOrder, draft: &[Para]| {
+        let checked = guard::progress(&store.read().unwrap(), order, draft, &now).unwrap();
+        let spans = desk.whole(order).spans;
+        checked.left(draft, &spans).unwrap()
+    };
+    assert!(left(&order, &draft).is_empty());
+    let mut newer = order;
+    newer.grant.version = VersionId::random();
+    assert!(left(&newer, &draft).is_empty(), "一段也没有动");
+    let mut swapped = draft;
+    swapped.swap(1, 3);
+    assert_eq!(left(&newer, &swapped), desk.window(&newer, 0, 0, 4).spans);
 }
 
 /// 进展的账照库里的发送记录重排：重启前后一样，换个切法再核一遍不算，别的任务核过的不接进来。

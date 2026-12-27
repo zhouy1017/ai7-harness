@@ -38,8 +38,8 @@ mod trim;
 use ai7_protocol::work::{order::GapWhy, status::Denial};
 
 pub use allow::{op_allowed, standard_first};
+pub(crate) use decide::still_granted;
 pub use decide::{Answer, Ask, Kept, Sent, Verdict, decide};
-pub(crate) use decide::{still_granted, unknown};
 pub use keys::{Change, Keys, Question, Update, Via, result_text, send_text, text_digest};
 pub use labels::{
     ForAuthor, Inside, Told, Tool, carried, channel_allowed, for_author, taste_allowed,
@@ -49,6 +49,7 @@ pub use places::Para;
 pub use repeats::{Call, Errors, Failure, same_as_before, spins};
 pub use same::{Asked, Place, only_in, overlaps, paragraphs_in, same_place};
 pub use stall::{Batch, Because, Evidence, Item, ItemState, Judged, Next, Stance, Tally};
+pub(crate) use trim::by_paragraph;
 pub use trim::{Checked, Cut};
 
 /// 没有放行。

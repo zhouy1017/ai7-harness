@@ -35,6 +35,8 @@ pub struct Ask<'a> {
     pub kept: Option<&'a Kept>,
     /// 同一把**结果键**下的全部外发，先后不论。不能只取同一把发送键的：换了模型、换了服务商，
     /// 靠它才认得出上一次结果不明。
+    ///
+    /// 换了分窗、改了稿的那几次，结果键也不同，由 [`guard`](crate::guard) 照步骤号另找，用同一套另判一遍。
     pub sent: &'a [Sent],
     /// 编辑看过说明、同意重发的那几次。
     pub agreed: &'a [AttemptId],
@@ -310,7 +312,7 @@ impl Sent {
     }
 
     /// 服务商受理了，也答了：完整的，或者写到上限的半截。
-    fn answered(&self) -> bool {
+    pub(crate) fn answered(&self) -> bool {
         self.stage == AttemptStage::Received
             && matches!(
                 self.outcome,
@@ -355,7 +357,7 @@ impl Sent {
 }
 
 /// 说得清是怎么回事的，不说成“不知道”。服务商报错的状态码不在这里，由存着它的一方补上。
-pub(crate) fn unknown(why: UnknownWhy) -> GapWhy {
+fn unknown(why: UnknownWhy) -> GapWhy {
     match why {
         UnknownWhy::KeyRejected => GapWhy::KeyRejected {},
         UnknownWhy::ModelMissing => GapWhy::ModelMissing {},
