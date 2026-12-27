@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ai7_protocol::{
     ids::{ChapterId, ParagraphId},
     ops::{
-        findings::{CoverageGap, CoverageStage, CoverageState},
+        findings::{CoverageGap, CoverageStage, CoverageState, GapNext},
         review::ReviewRange,
     },
     position::Position,
@@ -286,6 +286,10 @@ fn gaps(chosen: &[ChapterId], states: &[CoverageState], scope: &Scope<'_>) -> Wo
     let mut steps = BTreeSet::new();
     let mut work = Work::default();
     for gap in scope.gaps {
+        // 模型已经查完、只是一条发现没定住位置的，重发补不上，留给编辑自己看、自己定位。
+        if matches!(gap.next, GapNext::Place | GapNext::SeeFinding) {
+            continue;
+        }
         let named = chosen.is_empty() || gap.chapter.is_some_and(|one| chosen.contains(&one));
         if !named || !(states.is_empty() || states.contains(&gap.state)) {
             continue;

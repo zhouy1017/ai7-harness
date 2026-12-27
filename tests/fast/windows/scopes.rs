@@ -255,6 +255,60 @@ fn gaps_resend_only_what_is_missing() {
 }
 
 #[test]
+fn gaps_that_resending_cannot_close_are_left_to_the_editor() {
+    let draft = draft();
+    let blocks = chunk(&draft.view(), &[]);
+    let chapters = chapters();
+    // 引文核不上的没有位置；待重定位的带着标记所在的那一处。
+    let unfound = CoverageGap {
+        why: Some(GapWhy::QuoteNotFound {}),
+        next: GapNext::SeeFinding,
+        ..gap(
+            CoverageStage::CloseCheck,
+            CoverageState::Unplaced,
+            0,
+            Vec::new(),
+        )
+    };
+    let spot = |offset| Spot {
+        paragraph: pid(101),
+        offset,
+    };
+    let unplaced = CoverageGap {
+        why: Some(GapWhy::Unplaced {}),
+        next: GapNext::Place,
+        ..gap(
+            CoverageStage::CloseCheck,
+            CoverageState::Unplaced,
+            1,
+            vec![Span {
+                from: spot(0),
+                to: spot(10),
+            }],
+        )
+    };
+    let gaps = [unfound, unplaced];
+    let mut scope = Scope {
+        blocks: &blocks,
+        chapters: &chapters,
+        gaps: &gaps,
+        ..Scope::default()
+    };
+    assert!(work(&EVERY_GAP, &scope).is_empty());
+    // 混着一处真缺的：只发那一处。
+    let [unfound, unplaced] = gaps.clone();
+    let missing = gap(
+        CoverageStage::CloseCheck,
+        CoverageState::Unchecked,
+        2,
+        Vec::new(),
+    );
+    let mixed = [unfound, unplaced, missing];
+    scope.gaps = &mixed;
+    assert_eq!(blocks_of(&blocks, &work(&EVERY_GAP, &scope)), [4, 5]);
+}
+
+#[test]
 fn gaps_of_the_other_stages_are_filled_where_they_are() {
     let draft = draft();
     let blocks = chunk(&draft.view(), &[]);

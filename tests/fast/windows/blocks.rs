@@ -387,6 +387,17 @@ fn text_added_to_a_split_paragraph_goes_to_one_piece_and_leaves_the_rest() {
 }
 
 #[test]
+fn a_cut_from_repeated_sentences_still_gives_each_character_one_block() {
+    let mut draft = Draft {
+        chapters: vec![even(0, 1, 15_000)],
+    };
+    let old = chunk(&draft.view(), &[]);
+    // 每片文字都一样：删掉一截以后，从前面认和从后面认的片会叠在一起。
+    draft.chapters[0] = even(0, 1, 11_000);
+    check(&draft, &chunk(&draft.view(), &old));
+}
+
+#[test]
 fn a_finding_goes_to_the_block_its_start_is_in() {
     let draft = Draft {
         chapters: vec![even(0, 13, 500)],

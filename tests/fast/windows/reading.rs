@@ -1,6 +1,6 @@
 use ai7_reading::windows::{
-    Calibration, ChapterGate, Ending, Gate, Limits, Next, NoRoom, Route, Window, account, plan,
-    release,
+    Calibration, ChapterGate, Ending, Gate, Limits, Next, NoRoom, Role, Route, Window, account,
+    plan, release,
 };
 
 use super::{Draft, cid, even};
@@ -159,6 +159,41 @@ fn a_small_context_keeps_room_for_the_reply_and_the_fixed_part() {
 }
 
 #[test]
+fn a_paragraph_longer_than_a_window_is_cut_between_sentences() {
+    let draft = Draft {
+        chapters: vec![even(0, 1, 85_000)],
+    };
+    let small = Limits {
+        context_tokens: 100_000,
+        ..limits(64_000)
+    };
+    let windows = plan(&draft.view(), small, Calibration::default()).unwrap();
+    assert_eq!(covered(&draft, &windows), draft.body());
+    assert_eq!(windows.len(), 3);
+    for window in &windows {
+        assert!(chars(window) <= 31_000, "{}", chars(window));
+        assert!(!window.oversize);
+        let own = window.parts.iter().flat_map(|part| &part.own);
+        assert!(own.into_iter().all(|&at| draft.text_of(at).ends_with('。')));
+    }
+}
+
+#[test]
+fn a_single_sentence_that_no_window_holds_is_marked_oversize() {
+    let draft = Draft {
+        chapters: vec![vec![(0, Role::Body, "字".repeat(50_000))]],
+    };
+    let small = Limits {
+        context_tokens: 100_000,
+        ..limits(64_000)
+    };
+    let windows = plan(&draft.view(), small, Calibration::default()).unwrap();
+    assert_eq!(covered(&draft, &windows), draft.body());
+    assert_eq!(windows.len(), 1);
+    assert!(windows[0].oversize);
+}
+
+#[test]
 fn a_reply_at_the_limit_with_every_chapter_in_it_is_done() {
     let draft = book(3, 1000);
     let windows = plan(&draft.view(), limits(128_000), Calibration::default()).unwrap();
@@ -215,6 +250,23 @@ fn replies_are_matched_to_chapters() {
     assert_eq!(
         (lost.kept, lost.missing, lost.next),
         (vec![], vec![0, 1, 2], Next::Suspend)
+    );
+}
+
+#[test]
+fn a_reply_at_the_limit_asks_again_only_for_the_chapters_in_between() {
+    let draft = book(4, 1000);
+    let windows = plan(&draft.view(), limits(128_000), Calibration::default()).unwrap();
+    let window = &windows[0];
+    assert_eq!(window.parts.len(), 4);
+    let cut = account(window, &[Some(cid(0)), Some(cid(2))], Ending::HitLimit);
+    assert_eq!((cut.kept, cut.missing), (vec![0, 2], vec![1, 3]));
+    let Next::Reopen(rest) = cut.next else {
+        panic!("要重开缺的章")
+    };
+    assert_eq!(
+        rest.parts,
+        [window.parts[1].clone(), window.parts[3].clone()]
     );
 }
 
