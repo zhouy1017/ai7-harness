@@ -3392,7 +3392,9 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-500",
-        "T-501"
+        "T-501",
+        "T-526",
+        "T-527"
       ],
       "allowed_write_paths": [
         "crates/ai7-library/**",
@@ -3409,6 +3411,52 @@
       "acceptance_cmd": "cargo test --locked -p ai7-library && cargo test --locked -p ai7-tests --test fast library::",
       "card_path": "tasks/cards/T-521.md",
       "status": "pending"
+    },
+    {
+      "id": "T-526",
+      "title": "资料里的文字：取出来、分段、看能不能用",
+      "phase": "r4b_knowledge",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-200",
+        "T-223"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-library/src/extract/**",
+        "tests/fast/extract/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-REF-04",
+        "docs/0.9/research/11-gaps.md#§资料库提取文字,§夹带指令",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-library extract:: && cargo test --locked -p ai7-tests --test fast extract::",
+      "card_path": "tasks/cards/T-526.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-527",
+      "title": "译文和字表：程序逐条回查",
+      "phase": "r4b_knowledge",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-301"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-library/src/translate/**",
+        "crates/ai7-library/src/tables/**",
+        "tests/fast/library_calc/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-REF-04",
+        "docs/0.9/research/11-gaps.md#§外文资料的译文,§拆条款和整理字表",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-library translate:: && cargo test --locked -p ai7-library tables:: && cargo test --locked -p ai7-tests --test fast library_calc::",
+      "card_path": "tasks/cards/T-527.md",
+      "status": "in_progress"
     },
     {
       "id": "T-522",
