@@ -826,6 +826,9 @@ fn a_reading_order_always_says_what_it_reads() {
             assert!(one.why.contains("要按段读"), "{}", one.why);
         }
     }
+    // 和别的章合在一张里的，也照样补上，不悄悄少一章。
+    let two = span((1, 0), (8, 10));
+    assert_eq!(spans(&room, "close-check", "ch1 gap-1"), [two]);
     // 不按段读的，对着文档、对着整章都照旧，写的还是空的。
     for scope in ["gap-1", "paper", "lost"] {
         assert_eq!(spans(&room, "ask", scope), [], "{scope}");
@@ -862,6 +865,52 @@ fn a_reading_order_always_says_what_it_reads() {
         assert_eq!(found[0].0, "E_TYPE_MISMATCH", "{scope}");
     }
     assert_eq!(spans(&room, "close-check", "ch2"), [part]);
+}
+
+/// 准看另一部稿件，没有写正文在哪里：程序说不出是哪几处，不能拿这一部的顶上。
+#[test]
+fn another_manuscript_is_not_this_one() {
+    let mut room = Room::new(&["核对两卷。"]);
+    let other = Place {
+        id: "vol1".into(),
+        book: id(0xaa),
+        manuscript: id(0xab),
+        target: Target::Manuscript {
+            manuscript: id(0xab),
+        },
+        spans: vec![],
+    };
+    room.grant.scope.0.insert(other.book);
+    room.places.push(other.clone());
+    let listed = menu(&room.desk());
+    for line in [
+        "- book：稿件，第 1 章第 1 段到第 4 章第 4 段\n",
+        "- vol1：稿件，没有写是正文的哪几处\n",
+    ] {
+        assert!(listed.contains(line), "{line}{listed}");
+    }
+    for name in ["close-check", "archive"] {
+        let found = room.refused(json!([order("a", name, "vol1", "E1")]));
+        let at = "orders[0].scope[0]".to_owned();
+        assert_eq!(found, [("E_TYPE_MISMATCH", at)], "{name}");
+    }
+    // 不按段读的照收，卡上和这一部分得开。
+    let mut room = room.with(json!([
+        order("a", "reconcile", "book", "E1"),
+        order("b", "reconcile", "vol1", "E1"),
+    ]));
+    assert_eq!(room.order("b").order.target, other.target);
+    let page = super::cards::page(&room);
+    for line in [
+        "- a｜跨章核对（跨章核对）｜第 1 章第 1 段到第 4 章第 4 段｜",
+        "- b｜跨章核对（跨章核对）｜稿件 vol1｜",
+    ] {
+        assert!(page.contains(line), "{line}\n{page}");
+    }
+    // 只剩另一部的核对，没有人会去定这一部里的事。
+    room.finish("a");
+    room.wonder(1, &[chapter(2)], None);
+    assert_eq!(room.look().replan.len(), 1);
 }
 
 /// 缺工具：单照建，带着写明缺口的回执，绝不发；等着它的单不收；明明有的不准说没有。

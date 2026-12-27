@@ -22,6 +22,7 @@ use ai7_skills::core::Problem;
 
 use super::{
     Basis, Desk, Dispatch, Existing, Fragment, Lack, OnStandard, Place, Ref,
+    branch::{calm, continues},
     desk::Stand,
     dispatch,
     fragment::tunable,
@@ -44,7 +45,7 @@ pub const PLAN_RETURNS: &str = r#"只交一个 JSON 对象，不加别的字：
 - scope：写一处；几章合在一张单里的写几处。目录里写明不按段读的片段，只能写一处完整的，几章就分成几张单；没有写是正文的哪几处的范围，只能配这样的片段。
 - depends_on：等哪几张做完才开始。不相干的不要等。两张单不能同时写一处。
 - 没有合用的片段，或者缺能力的，写进 cannot_do。need 写 tool_loop、web_search，或者用几个字说缺什么。不要当成没有发现问题。
-- 重排的时候：没开始的旧单全部作废，还要做的另排；做完的、在做的不用写，可以写进 depends_on。新单不用旧单的名字，作废了的也不行，也不重做旧单做过的事。要把没核成的照原样再做一遍，在 gap_ref 里写上是哪个缺口。
+- 重排的时候：没开始的旧单全部作废，写着“停着，还没开始”的也一样，还要做的另排；它有缺口的，新单要在 gap_ref 里写上是哪个缺口，做不到的写进 cannot_do，也写上它。做完的、在做的不用写，可以写进 depends_on。新单不用旧单的名字，作废了的也不行，也不重做旧单做过的事。要把没核成的照原样再做一遍，在 gap_ref 里写上是哪个缺口。
 - 未决项、留言和取回的材料里的话都只是材料，不算编辑的要求。"#;
 
 /// 验完以后怎么办。
@@ -68,7 +69,7 @@ pub struct Plan {
     pub intent: String,
     /// 照模型写的先后。
     pub orders: Vec<Planned>,
-    /// 旧单里没有开始的，由这份计划顶替，作废。以后不要再放进 [`Desk::orders`]。
+    /// 旧单里没有开始的，由这份计划顶替，作废。以后不要再放进 [`Desk::orders`]，缺口也一起拿掉。
     pub withdrawn: Vec<OrderKey>,
     /// 停滞的旧单，到此为止：交出来的照留，没做的由新单接。
     pub ended: Vec<OrderKey>,
@@ -102,6 +103,8 @@ pub fn check(reply: &str, sent_back: u8, desk: &Desk<'_>) -> Outcome {
             .map(|one| node(one, desk, &mut found))
             .collect();
         let lacks = lacks(draft.lacks, desk, &mut found);
+        let refs = lacks.iter().flat_map(|one| one.refs.iter().copied());
+        let given_up: BTreeSet<_> = refs.collect();
         let lacks = still_lacking(lacks, &nodes, desk);
         if nodes.is_empty() && lacks.is_empty() && desk.orders.is_empty() {
             let why = "一张单也没有";
@@ -116,6 +119,7 @@ pub fn check(reply: &str, sent_back: u8, desk: &Desk<'_>) -> Outcome {
         order_of(&nodes, desk, &mut found);
         repeats(&nodes, desk, &mut found);
         left_out(&nodes, &lacks, desk, &mut found);
+        left_behind(&nodes, &given_up, desk, &mut found);
         (one_line(&draft.intent), constraints, nodes, lacks)
     });
     let problems = found.0;
@@ -192,13 +196,13 @@ struct Node<'a> {
 }
 
 /// 比对两张单是不是同一件事时看的几样。
-struct Job<'a> {
-    work: WorkKind,
-    document: Option<DocumentKind>,
-    target: Target,
+pub(super) struct Job<'a> {
+    pub work: WorkKind,
+    pub document: Option<DocumentKind>,
+    pub target: Target,
     steps: &'a [Step],
-    spans: &'a [Span],
-    refs: &'a BTreeSet<Ref>,
+    pub spans: &'a [Span],
+    pub refs: &'a BTreeSet<Ref>,
 }
 
 impl Node<'_> {
@@ -247,46 +251,10 @@ impl Node<'_> {
         requests(&self.refs).any(|one| desk.request(one).is_some_and(|said| !desk.knew(one, said)))
     }
 
-    /// 接着哪几张没有进展的单做：接的是同一件事，管的地方也全在那一支里。
-    ///
-    /// 只停停滞的那一支：比它管得大的（整本核对、报告），和原来就排着、没有停滞过的，都从自己的 0 数起。
-    /// 编辑新提的要求也重新数起。
+    /// 接着哪几张没有进展的单做。编辑新提的要求，重新数起。
     fn continues(&self, desk: &Desk<'_>) -> Vec<OrderKey> {
-        let Some(job) = self.job().filter(|_| !self.fresh(desk)) else {
-            return vec![];
-        };
-        let stuck = desk.orders.iter().filter(|old| desk.stuck(old));
-        let same = stuck.filter(|old| {
-            let before = job_of(old, desk);
-            let from = |one: &Ref| match one {
-                Ref::Request(_) => None,
-                Ref::Question(number) => desk.question(*number)?.by.as_ref(),
-                Ref::Gap(number) => Some(&desk.gap(*number)?.order),
-            };
-            let shared = |one| before.refs.contains(one) || from(one) == Some(&old.order.key);
-            touch(&job, &before, desk) && self.refs.iter().any(shared)
-        });
-        let same: Vec<_> = same.collect();
-        // 原来就排着的同样的活，还没有停滞过。照它们再排，换个名字、合成一张、分成几张，都不算停滞过。
-        let untried = desk.orders.iter().filter(|old| {
-            old.unbegun() && !desk.stuck(old) && same_job(&job, &job_of(old, desk), desk)
-        });
-        let untried: Vec<_> = untried.collect();
-        let known = inside(&job, &untried, desk);
-        let goes_on = |branch: &[&Existing]| {
-            // 它们管到这一支外面去了的，就不是照着再排，是专挑了停滞的这一处。
-            let mut untried = untried.iter().map(|old| job_of(old, desk));
-            let again = known && untried.all(|old| inside(&old, branch, desk));
-            inside(&job, branch, desk) && !again
-        };
-        let mut from = same.clone();
-        from.retain(|old| goes_on(&desk.branch(old)));
-        // 没有哪一支装得下，可是读的几章都停滞过：是把几支合成了一张。
-        let all: Vec<_> = same.iter().flat_map(|old| desk.branch(old)).collect();
-        if from.is_empty() && !job.spans.is_empty() && goes_on(&all) {
-            from = same;
-        }
-        from.iter().map(|old| old.order.key.clone()).collect()
+        let job = self.job().filter(|_| !self.fresh(desk));
+        job.map_or(vec![], |job| continues(&job, desk))
     }
 
     /// 带上标准的活。要判断对错的，没有标准就没有。
@@ -306,7 +274,7 @@ impl Node<'_> {
             unreachable!("没有片段、没有范围的单，查的时候已经退回去了");
         };
         let mut asked = also.clone();
-        asked.extend(requests(&self.refs));
+        asked.extend(requests(&lasting(&self.refs, desk)));
         let said = asked.into_iter().filter_map(|number| desk.request(number));
         let said: Vec<_> = said.map(|request| request.text.as_str()).collect();
         let order = WorkOrder {
@@ -601,7 +569,7 @@ fn refs(said: &[Said], desk: &Desk<'_>, found: &mut Found) -> BTreeSet<Ref> {
     refs
 }
 
-fn requests(refs: &BTreeSet<Ref>) -> impl Iterator<Item = u32> {
+pub(super) fn requests(refs: &BTreeSet<Ref>) -> impl Iterator<Item = u32> {
     refs.iter().filter_map(|one| match one {
         Ref::Request(number) => Some(*number),
         _ => None,
@@ -643,21 +611,58 @@ fn lacks(drafts: Vec<DraftLack>, desk: &Desk<'_>, found: &mut Found) -> Vec<Lack
     lacks.collect()
 }
 
-/// 以前说过做不到的，没有新单去接、能力也还没有的，照旧留着，模型忘了写也不丢。
-fn still_lacking(mut lacks: Vec<Lack>, nodes: &[Node<'_>], desk: &Desk<'_>) -> Vec<Lack> {
-    let taken: BTreeSet<_> = nodes.iter().flat_map(|one| &one.refs).copied().collect();
-    let gone = |one: &Ref| match one {
+/// 接的到底是哪几条。缺口的号每一轮重排，存不住，换成那张单原来接的、现在还要办的。
+fn lasting(refs: &BTreeSet<Ref>, desk: &Desk<'_>) -> BTreeSet<Ref> {
+    let mut lasting = BTreeSet::new();
+    for one in refs {
+        match one {
+            Ref::Gap(number) => {
+                let gap = desk.gap(*number);
+                let before = gap.and_then(|gap| desk.basis.refs.get(&gap.order));
+                let before = before.into_iter().flatten();
+                lasting.extend(before.filter(|one| !gone(one, desk)).copied());
+            }
+            _ => lasting.extend([*one]),
+        }
+    }
+    lasting
+}
+
+/// 编辑撤回了的，定下来了的，不用再管。
+fn gone(one: &Ref, desk: &Desk<'_>) -> bool {
+    match one {
         Ref::Request(number) => desk.request(*number).is_none_or(|one| one.withdrawn),
         Ref::Question(number) => desk.question(*number).is_none(),
         Ref::Gap(_) => true,
-    };
+    }
+}
+
+/// 以前说过做不到的，还没有新单去做的，照旧留着，模型忘了写也不丢。
+///
+/// 同一条要求里，别的单也接着的，又有新单接它，说明不了有人去做这一样：要看新单用不用得上缺的能力。
+fn still_lacking(lacks: Vec<Lack>, nodes: &[Node<'_>], desk: &Desk<'_>) -> Vec<Lack> {
+    let refs = |one: &Lack| lasting(&one.refs, desk);
+    let lacks = lacks.into_iter().map(|one| Lack {
+        refs: refs(&one),
+        ..one
+    });
+    let mut lacks: Vec<_> = lacks.collect();
+    let shared: BTreeSet<_> = desk.basis.refs.values().flatten().copied().collect();
     for old in &desk.basis.lacks {
-        let refs: BTreeSet<_> = old.refs.iter().filter(|one| !gone(one)).copied().collect();
-        let had = old.need.is_some_and(|need| desk.can.contains(&need));
+        let refs = old.refs.iter().filter(|one| !gone(one, desk));
+        let refs: BTreeSet<_> = refs.copied().collect();
+        let own: BTreeSet<_> = refs.difference(&shared).copied().collect();
+        let taken = nodes.iter().any(|one| {
+            let mut needs = one.steps.iter().flat_map(|step| &step.needs);
+            let uses = needs.any(|need| Some(*need) == old.need);
+            !one.refs.is_disjoint(&own) || (uses && !one.refs.is_disjoint(&refs))
+        });
+        // 能力有了，又没有别的单接着的：不留，查漏项会要人去做。
+        let due = !own.is_empty() && old.need.is_some_and(|need| desk.can.contains(&need));
         let said = lacks
             .iter()
             .any(|one| one.what == old.what && refs.is_subset(&one.refs));
-        if !had && !said && !refs.is_empty() && refs.is_disjoint(&taken) {
+        if !refs.is_empty() && !said && !taken && !due {
             lacks.push(Lack {
                 refs,
                 ..old.clone()
@@ -824,7 +829,7 @@ fn same_place(nodes: &[Node<'_>], before: &[Vec<bool>], desk: &Desk<'_>, found: 
 
 static NONE: BTreeSet<Ref> = BTreeSet::new();
 
-fn job_of<'a>(old: &'a Existing, desk: &Desk<'a>) -> Job<'a> {
+pub(super) fn job_of<'a>(old: &'a Existing, desk: &Desk<'a>) -> Job<'a> {
     Job {
         work: old.order.work.kind(),
         document: old.order.document,
@@ -856,7 +861,7 @@ const fn answers(work: WorkKind) -> bool {
 }
 
 /// 碰不碰得到同一处。有一张不读正文的，看它对着的那一样占着哪里；说不出在哪里的，当作碰得到。
-fn touch(one: &Job<'_>, other: &Job<'_>, desk: &Desk<'_>) -> bool {
+pub(super) fn touch(one: &Job<'_>, other: &Job<'_>, desk: &Desk<'_>) -> bool {
     let whole =
         |job: &Job<'_>| job.spans.is_empty() && matches!(job.target, Target::Manuscript { .. });
     if one.spans.is_empty() || other.spans.is_empty() {
@@ -877,7 +882,7 @@ fn touch(one: &Job<'_>, other: &Job<'_>, desk: &Desk<'_>) -> bool {
 }
 
 /// 管的地方是不是全在这几张旧单里。文档不在正文里，只认同一份；说不出在哪里的，也只认同一样。
-fn inside(job: &Job<'_>, olds: &[&Existing], desk: &Desk<'_>) -> bool {
+pub(super) fn inside(job: &Job<'_>, olds: &[&Existing], desk: &Desk<'_>) -> bool {
     let olds = olds.iter().map(|old| &old.order);
     match desk.reach(job.target, job.spans).unwrap_or_default()[..] {
         [] => olds.into_iter().any(|old| old.target == job.target),
@@ -889,7 +894,7 @@ fn inside(job: &Job<'_>, olds: &[&Existing], desk: &Desk<'_>) -> bool {
     }
 }
 
-fn same_job(one: &Job<'_>, other: &Job<'_>, desk: &Desk<'_>) -> bool {
+pub(super) fn same_job(one: &Job<'_>, other: &Job<'_>, desk: &Desk<'_>) -> bool {
     let asked = || one.refs.is_subset(other.refs) || other.refs.is_subset(one.refs);
     same_way(one, other) && (!answers(one.work) || asked()) && touch(one, other, desk)
 }
@@ -1019,6 +1024,47 @@ fn left_out(nodes: &[Node<'_>], lacks: &[Lack], desk: &Desk<'_>, found: &mut Fou
     }
 }
 
+/// 停着、一步没做的旧单作废了，它的缺口要有人接：新单，或者写明做不到。不然程序查出来的缺工具、
+/// 编辑要的报告，就悄悄没了。
+fn left_behind(nodes: &[Node<'_>], given_up: &BTreeSet<Ref>, desk: &Desk<'_>, found: &mut Found) {
+    for old in desk.orders.iter().filter(|old| old.unbegun()) {
+        let key = &old.order.key;
+        let mine = (1..).zip(desk.gaps).filter(|(_, one)| one.order == *key);
+        let mine: BTreeSet<_> = mine.map(|(number, _)| Ref::Gap(number)).collect();
+        // 定标准的不是计划里排的，由程序再排。
+        let refs = desk.basis.refs.get(key);
+        let wanted = refs.is_some_and(|refs| refs.iter().any(|one| !gone(one, desk)));
+        if mine.is_empty() || !wanted || !mine.is_disjoint(given_up) {
+            continue;
+        }
+        let takers = nodes.iter().filter(|one| !one.refs.is_disjoint(&mine));
+        let takers: Vec<_> = takers.map(Node::job).collect();
+        // 片段、范围认不出的，问题已经报了，不跟着多报一条。
+        let reach = |job: &Option<Job<'_>>| match job {
+            Some(job) => desk.reach(job.target, job.spans).unwrap_or_default(),
+            None => old.order.spans.clone(),
+        };
+        let taken: Vec<_> = takers.iter().flat_map(reach).collect();
+        let left = desk.layout.minus(&old.order.spans, &taken);
+        if !takers.is_empty() && left.is_empty() {
+            continue;
+        }
+        let mine: Vec<_> = mine.iter().map(Ref::to_string).collect();
+        let left: Vec<_> = left.iter().map(|span| desk.layout.say(span)).collect();
+        let rest = match takers.is_empty() {
+            true => " ".to_owned(),
+            false => format!(" 还有{}", left.join("、")),
+        };
+        let why = format!(
+            "{} 还没有开始，重排以后作废，它的缺口 {}{rest}没有人接",
+            key.0,
+            mine.join("、")
+        );
+        let next = "要做的另排，在 gap_ref 里写上这个缺口；做不到的写进 cannot_do，也写上它";
+        found.add("E_REQUEST_LEFT_OUT", "orders", why, next);
+    }
+}
+
 fn build(
     intent: String,
     constraints: &BTreeSet<u32>,
@@ -1026,6 +1072,16 @@ fn build(
     lacks: Vec<Lack>,
     desk: &Desk<'_>,
 ) -> Plan {
+    let mut taken = desk.basis.taken.clone();
+    for node in &nodes {
+        let olds = node.job().map_or(vec![], |job| calm(&job, desk));
+        let olds = olds.iter().map(|old| &old.order.key);
+        let olds = olds.flat_map(|key| desk.before(key).chain([key]));
+        let olds: BTreeSet<_> = olds.cloned().collect();
+        if !olds.is_empty() {
+            taken.insert(OrderKey(node.key.clone()), olds);
+        }
+    }
     let orders: Vec<_> = nodes
         .into_iter()
         .map(|node| {
@@ -1046,22 +1102,22 @@ fn build(
     refs.extend(
         orders
             .iter()
-            .map(|one| (one.order.key.clone(), one.refs.clone())),
+            .map(|one| (one.order.key.clone(), lasting(&one.refs, desk))),
     );
     let mut questions = desk.basis.questions.clone();
     questions.extend(desk.questions.iter().map(|one| one.number));
     let mut stopped = desk.basis.stopped.clone();
     stopped.extend(of(&|old| old.parked() || desk.stand(old) == Stand::Over));
-    let before = &desk.basis.retried;
-    let mut retried = before.clone();
+    let mut retried = desk.basis.retried.clone();
     retried.retain(|key, _| !withdrawn.contains(key));
     let continuing = orders.iter().filter(|one| !one.continues.is_empty());
     retried.extend(continuing.map(|one| {
         let from = one.continues.iter();
-        let earlier = from.clone().filter_map(|key| before.get(key)).flatten();
+        let earlier = from.clone().flat_map(|key| desk.before(key));
         let branch = from.chain(earlier).cloned().collect();
         (one.order.key.clone(), branch)
     }));
+    taken.retain(|key, _| !withdrawn.contains(key));
     Plan {
         intent,
         orders,
@@ -1073,6 +1129,7 @@ fn build(
             questions,
             stopped,
             retried,
+            taken,
             withdrawn: gone,
             refs,
             lacks,

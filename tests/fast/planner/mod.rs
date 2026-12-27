@@ -10,12 +10,13 @@ mod stages;
 use std::{collections::BTreeSet, fmt::Debug, str::FromStr};
 
 use ai7_agent::planner::{
-    Basis, Block, Desk, Existing, Fragment, Layout, Look, OnStandard, Outcome, Place, Plan,
-    Planned, Question, Request, check, look,
+    Basis, Block, Desk, Existing, Fragment, Layout, Look, OnStandard, OpenGap, Outcome, Place,
+    Plan, Planned, Question, Request, check, look,
 };
 use ai7_protocol::work::{
     order::{
-        Grant, Instruction, Need, OrderKey, Params, Span, Spot, Step, Target, WorkKind, WorkOrder,
+        Gap, Grant, Instruction, Need, OrderKey, Params, Span, Spot, Step, Target, WorkKind,
+        WorkOrder,
     },
     samples::sample,
     standard::ReviewStandard,
@@ -231,7 +232,7 @@ struct Room {
     places: Vec<Place>,
     requests: Vec<Request>,
     questions: Vec<Question>,
-    gaps: Vec<ai7_agent::planner::OpenGap>,
+    gaps: Vec<OpenGap>,
     can: BTreeSet<Need>,
     layout: Layout,
     orders: Vec<Existing>,
@@ -343,7 +344,8 @@ impl Room {
         problems.map(|one| (one.code, one.at)).collect()
     }
 
-    /// 计划存下：作废的拿掉，停滞的收尾，新单排在后面，等着开始，停滞数照写明的接过来。
+    /// 计划存下：作废的连同它的缺口拿掉，停滞的收尾，新单排在后面，等着开始，停滞数照写明的接过来。
+    /// 开不了工的，回执里的缺口留着。
     fn keep(&mut self, plan: Plan) {
         let count = |key: &OrderKey| {
             let mut orders = self.orders.iter();
@@ -353,6 +355,15 @@ impl Room {
                 .status
                 .stalled
         };
+        let stopped = plan.orders.iter().filter_map(|one| one.stopped.as_ref());
+        let left = stopped.flat_map(|receipt| {
+            let gap = |gap: &Gap| OpenGap {
+                order: receipt.order.clone(),
+                gap: gap.clone(),
+            };
+            receipt.ending.gaps().iter().map(gap)
+        });
+        let left: Vec<_> = left.collect();
         let new = plan.orders.into_iter().map(|one| {
             let stalled = one.continues.iter().map(count).max().unwrap_or(0);
             let mut new = existing(one);
@@ -362,6 +373,8 @@ impl Room {
         let new: Vec<_> = new.collect();
         self.orders
             .retain(|old| !plan.withdrawn.contains(&old.order.key));
+        self.gaps.retain(|one| !plan.withdrawn.contains(&one.order));
+        self.gaps.extend(left);
         for old in &mut self.orders {
             if plan.ended.contains(&old.order.key) {
                 old.status.state = TaskState::DoneWithGaps;

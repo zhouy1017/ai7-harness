@@ -44,10 +44,11 @@ pub struct Halt {
 ///
 /// 停滞数是 [`OrderStatus::stalled`](ai7_protocol::work::status::OrderStatus::stalled)，调用方照轻门数的填；
 /// 接着停滞的单做的（[`Planned::continues`](super::Planned::continues)），数也接着，不从零数起。
+/// 接过来的数再大，自己还没有做过的也不停：做过一批，还是没有进展，才停。
 pub fn look(desk: &Desk<'_>) -> Look {
     let mut look = Look::default();
     let mut stalled = false;
-    for old in desk.orders.iter().filter(|old| old.live()) {
+    for old in desk.orders.iter().filter(|old| old.live() && old.begun) {
         match old.status.stalled {
             0 => {}
             STOP.. => look.stop.push(halt(old, desk)),
@@ -55,8 +56,7 @@ pub fn look(desk: &Desk<'_>) -> Look {
                 let known = &desk.basis.stopped;
                 stalled |= desk.stalled(old) && !known.contains(&old.order.key);
             }
-            REMIND.. if old.begun => look.remind.push(remind(old, desk)),
-            REMIND.. => {}
+            REMIND.. => look.remind.push(remind(old, desk)),
         }
     }
     if !desk.basis.planned {

@@ -13,5 +13,5 @@ pub const KEY_CHARS: usize = 40;
 /// 退回计划时，模型自己写的字最多照抄几个。
 pub const ECHO_CHARS: usize = 40;
 
-/// 状态卡上，一张单的范围最多说几处，多的写“等几处”。未决项和缺口的每一处都写。
+/// 状态卡上，收了尾的单、取回的材料，最多说几处，多的写“等几处”。没收尾的单、未决项和缺口，每一处都写。
 pub const PLACES_SAID: usize = 3;

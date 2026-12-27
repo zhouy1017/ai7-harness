@@ -35,6 +35,11 @@ pub struct Desk<'a> {
     /// 还没有定下来的，`Q` 加它自己的号。
     pub questions: &'a [Question],
     /// 现在的缺口，`G1`、`G2`……这一轮里不变就行。
+    ///
+    /// [`Desk::orders`] 里每一张的都放进来，还没开始就停着的也要：开不了工的
+    /// （[`Planned::stopped`](super::Planned::stopped)）、跟着别的一起停的
+    /// （[`Halt::behind`](super::Halt::behind)）。作废的单拿掉时，它的缺口一起拿掉：
+    /// 那份计划里一定有新单，或者 [`Basis::lacks`] 接着它，没有的 [`check`](super::check) 已经退回了。
     pub gaps: &'a [OpenGap],
     /// 现在配好的线路有哪几样能力。
     pub can: &'a BTreeSet<Need>,
@@ -182,12 +187,15 @@ pub struct Basis {
     pub questions: BTreeSet<u32>,
     /// 当时已经停放、停滞的单。同一张不会再叫重排一次。
     pub stopped: BTreeSet<OrderKey>,
-    /// 接着停滞的单做的几张，和各自一路接下来的是哪几张。它们不再因为停滞重排，到第三次就停，
+    /// 接着停滞的单做的几张，和各自一路接下来的是哪几张。它们不再因为停滞重排，再没有进展就停，
     /// 不然永远停不下来。
     pub retried: BTreeMap<OrderKey, BTreeSet<OrderKey>>,
+    /// 照着没有停滞过的单排的几张（补它的缺口、重排时换了名字），和各自一路接下来的是哪几张。
+    /// 它们从 0 数起；自己停滞了，再来补同一处的就是接着它们，不能又从 0 数起。
+    pub taken: BTreeMap<OrderKey, BTreeSet<OrderKey>>,
     /// 历次重排作废的单。它们不再放进 [`Desk::orders`]，名字也不能再用。
     pub withdrawn: BTreeSet<OrderKey>,
-    /// 每张单接的是哪几条。
+    /// 每张单接的是哪几条。补缺口的，存的是那张单原来接的：缺口的号每一轮重排，存不住。
     pub refs: BTreeMap<OrderKey, BTreeSet<Ref>>,
     /// 总管说做不到的。
     pub lacks: Vec<Lack>,
@@ -261,39 +269,19 @@ impl Desk<'_> {
         }
     }
 
-    /// 还在做，但是数到头了：没有重排过的到 2，重排过的到 3。
+    /// 还在做，但是数到头了：没有重排过的到 2，重排过的到 3。数是接过来的、自己还没有开始的不算。
     pub(super) fn stalled(&self, old: &Existing) -> bool {
         let most = match self.basis.retried.contains_key(&old.order.key) {
             true => STOP,
             false => REPLAN,
         };
-        old.live() && old.status.stalled >= most
-    }
-
-    /// 没有进展的一支：正停滞着，已经为它重排过，或者停下了。做完的不算。
-    pub(super) fn stuck(&self, old: &Existing) -> bool {
-        let retried = self.basis.retried.contains_key(&old.order.key);
-        self.stalled(old)
-            || old.status.why == Some(GapWhy::NoProgress {})
-            || (retried && self.stand(old) != Stand::Done)
-    }
-
-    /// 这一支的几张：它自己，和它一路接下来的。
-    pub(super) fn branch(&self, old: &Existing) -> Vec<&Existing> {
-        let key = &old.order.key;
-        let before = self.basis.retried.get(key);
-        let ours = |one: &&Existing| {
-            let one = &one.order.key;
-            one == key || before.is_some_and(|before| before.contains(one))
-        };
-        self.orders.iter().filter(ours).collect()
+        old.live() && old.begun && old.status.stalled >= most
     }
 
     /// 照原样再来一遍也没有用的：停滞过，或者同样的错连着出。全做完了的不算。
     pub(super) fn no_use(&self, old: &Existing) -> bool {
-        let status = &old.status;
-        let failing = status.stalled >= REPLAN || status.why == Some(GapWhy::SameError {});
-        self.stuck(old) || (failing && status.state != TaskState::Done)
+        let failing = old.status.why == Some(GapWhy::SameError {});
+        self.spent(old) || (failing && old.status.state != TaskState::Done)
     }
 
     /// 这个名字用过没有，作废了的也算。
@@ -304,7 +292,7 @@ impl Desk<'_> {
 
     /// 这一样东西占着正文的哪几处：整本、整章，标记所在的地方；文档不在正文里，空着。
     ///
-    /// 章和标记在哪里，照准看的范围找，找不到的没有。
+    /// 是不是这一部稿件、章和标记在哪里，照准看的范围找，找不到的没有。
     pub(super) fn extent(&self, target: Target) -> Option<Vec<Span>> {
         let placed = || {
             let same = self.places.iter().filter(|place| place.target == target);
@@ -313,7 +301,15 @@ impl Desk<'_> {
             (!spans.is_empty()).then_some(spans)
         };
         match target {
-            Target::Manuscript { .. } => Some(self.layout.whole()),
+            // 准看的可以不止一部，`layout` 只是其中一部的：给过这一部正文在哪里的才是它。
+            Target::Manuscript { manuscript } => {
+                let mut same = self
+                    .places
+                    .iter()
+                    .filter(|one| one.manuscript == manuscript);
+                let known = same.any(|one| !self.layout.union(&one.spans).is_empty());
+                known.then(|| self.layout.whole())
+            }
             Target::Chapter { .. } => Some(self.layout.chapters(&placed()?)),
             Target::Mark { .. } => placed(),
             Target::Document { .. } => Some(vec![]),
