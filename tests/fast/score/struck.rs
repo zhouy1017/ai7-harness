@@ -191,34 +191,70 @@ fn a_struck_statement_that_comes_back_on_another_sentence_is_pointed_out() {
     }
 }
 
-/// 推翻过的换了一次说法，再下一次原来的说法才回来，一样要提示。推翻以后有分没分都一样。
+/// 推翻过的改过一次，换了说法或者只少引了一截，再下一次原来的样子才回来，一样要提示。
+/// 推翻以后有分没分都一样。
 #[test]
-fn a_struck_statement_is_remembered_after_it_was_reworded() {
+fn a_struck_statement_is_remembered_after_it_was_reworded_or_requoted() {
     let line = (2, 0, "他走了很久。他才三岁。");
     let rest = said(3, "结尾仓促", &[]);
     let base = [said(2, "年龄前后矛盾", &[line]), rest.clone()];
-    let shorter = said(2, "三岁写成了大人", &[(2, 6, "他才三岁。")]);
-    let reworded = answer(Grade::Good, Fine::Low, &[shorter.clone(), rest.clone()]);
-    for (caps, left) in [(vec![], None), (vec![crucial("q1", &[2])], Some(175))] {
-        let mut base = answer(Grade::Good, Fine::High, &base);
-        base.items[0].crucial = caps;
-        let after = mark(&fresh(&base), 2, true);
-        assert_eq!(computed(&after), left);
-        let first = rewrite(&reworded, &after);
-        assert_eq!((struck(&first), unsure(&first)), (vec![2], vec![2]));
-        // 中间隔一次照抄的重写也不忘。
-        let same = rewrite(&reworded, &first);
-        assert!(unsure(&same).is_empty());
-        for back in [
-            said(4, "年龄前后矛盾", &[(7, 0, "他今年才两岁。")]),
-            // 原来那一条引过、后来不引了的一句。
-            said(4, "这一句多余", &[(2, 0, "他走了很久。")]),
-        ] {
-            let next = [shorter.clone(), rest.clone(), back];
-            let again = rewrite(&answer(Grade::Weak, Fine::Low, &next), &same);
-            assert_eq!((struck(&again), unsure(&again)), (vec![2], vec![4]));
-            assert_eq!(computed(&again), Some(60));
+    for (says, asked) in [("三岁写成了大人", vec![2]), ("年龄前后矛盾", vec![])] {
+        let shorter = said(2, says, &[(2, 6, "他才三岁。")]);
+        let changed = answer(Grade::Good, Fine::Low, &[shorter.clone(), rest.clone()]);
+        for (caps, left) in [(vec![], None), (vec![crucial("q1", &[2])], Some(175))] {
+            let mut base = answer(Grade::Good, Fine::High, &base);
+            base.items[0].crucial = caps;
+            let after = mark(&fresh(&base), 2, true);
+            assert_eq!(computed(&after), left);
+            let first = rewrite(&changed, &after);
+            assert_eq!((struck(&first), unsure(&first)), (vec![2], asked.clone()));
+            // 中间隔一次照抄的重写也不忘。
+            let same = rewrite(&changed, &first);
+            assert!(unsure(&same).is_empty());
+            for back in [
+                said(4, "年龄前后矛盾", &[(7, 0, "他今年才两岁。")]),
+                // 原来那一条引过、后来不引了的一句。
+                said(4, "这一句多余", &[(2, 0, "他走了很久。")]),
+            ] {
+                let next = [shorter.clone(), rest.clone(), back];
+                let again = rewrite(&answer(Grade::Weak, Fine::Low, &next), &same);
+                assert_eq!((struck(&again), unsure(&again)), (vec![2], vec![4]));
+                assert_eq!(computed(&again), Some(60));
+            }
         }
+    }
+}
+
+/// 稿子改过，位置挪了、中间添了字、段拆开换了段号，推翻过的原话换个说法又来扣分，还是要提示。
+/// 只有几个字碰巧一样的不提示。
+#[test]
+fn a_struck_quote_is_still_met_after_the_manuscript_was_changed() {
+    let short = "他走了很久。他才三岁。";
+    let long = "他走了很久。他才三岁。后来他独自渡河。";
+    let rest = said(3, "结尾仓促", &[(9, 0, "天亮了。")]);
+    for (before, now, met) in [
+        // 段前加了三个字。
+        (short, (2, 9, "他才三岁。后来他独自渡河。"), true),
+        // 句子中间添了两个字。
+        (short, (2, 0, "他走了很久很久。他才三岁。"), true),
+        // 段拆开，后一半换了段号；引文跨过拆开的地方也一样。
+        (short, (12, 0, short), true),
+        (long, (12, 0, "他才三岁。后来他独自渡河。天亮了。"), true),
+        // 同一段里连着四个字，别的段里连着八个字，少一个都不算。
+        (short, (2, 40, "他才三岁的妹妹"), true),
+        (short, (2, 40, "刚才三岁的妹妹"), false),
+        (short, (12, 0, "走了很久，他才三岁的妹妹"), true),
+        (short, (12, 0, "走了很久，他才三十"), false),
+    ] {
+        let old = [said(2, "年龄前后矛盾", &[(2, 0, before)]), rest.clone()];
+        let after = mark(&fresh(&answer(Grade::Adequate, Fine::Low, &old)), 2, true);
+        let settled = rewrite(&answer(Grade::Good, Fine::Low, &old), &after);
+        assert_eq!(computed(&settled), Some(140));
+        let next = [rest.clone(), said(4, "三岁的孩子渡不了河", &[now])];
+        let again = rewrite(&answer(Grade::Weak, Fine::Low, &next), &settled);
+        assert_eq!((computed(&again), struck(&again)), (Some(60), vec![]));
+        let expected = if met { vec![4] } else { vec![] };
+        assert_eq!(unsure(&again), expected, "{before} {now:?}");
     }
 }
 
@@ -319,6 +355,9 @@ fn the_same_words_are_the_same_place_only_inside_one_paragraph() {
         let elsewhere = next(said(2, "这一笔多余", &[quote]));
         assert_eq!((struck(&elsewhere), unsure(&elsewhere)), (vec![], vec![]));
     }
+    // 整句的字都在，只是标点改过、位置也挪了：不当成同一条，但要提示。
+    let marked = next(said(2, "这一笔多余", &[(2, 30, "他笑了！天亮了。")]));
+    assert_eq!((struck(&marked), unsure(&marked)), (vec![], vec![2]));
     for quote in ["他笑了。天亮了。", "笑了"] {
         let moved = next(said(2, "笑得没来由", &[(2, 30, quote)]));
         assert_eq!(

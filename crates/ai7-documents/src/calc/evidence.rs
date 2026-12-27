@@ -8,8 +8,9 @@
 //!   是那一条又列了一遍，也跟着推翻；和没推翻的也都对得上的除外。
 //! - 要不要请编辑看一眼只有一条规矩：说法和原话都对得上一条旧依据的不用；其余的，
 //!   说法或者原话碰得上推翻过的就要，不管这次算数还是跟着推翻。
-//!   推翻过的后来换了说法，原来的样子也拿来比。
+//!   推翻过的后来换了说法、改了引文，原来的样子也拿来比。
 //!   哪一条旧的都没认到、又有一边没引原话比不了的，推翻过的那条这次没照原样列着，也算碰得上。
+//! - 原话碰得上比同一处宽：稿子改过，位置和段号会变，所以只看字，有够长的一截连着一样就算。
 
 use std::{cmp::Reverse, collections::BTreeSet};
 
@@ -19,7 +20,10 @@ use ai7_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::judge::ItemState;
+use super::{
+    judge::ItemState,
+    tuning::{MEETS_ELSEWHERE, MEETS_IN_PARAGRAPH},
+};
 
 /// 认一条依据：好坏、说法和引的原话。编号不算。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -72,6 +76,23 @@ impl Seen {
         };
         let mine = cut(self);
         (!mine.is_empty() && mine == cut(other)).then(|| mine.chars().count())
+    }
+
+    /// 碰不碰得上，只用来提示。不是同一处的只看字，标点不计：同一段里短的那一处整个在另一处里面，
+    /// 或者有一截连着一样；段号不同的，连着一样的要更长，免得碰巧。
+    fn meets(&self, other: &Self) -> bool {
+        let letters = |one: &Self| bare(&one.quote).chars().collect::<Vec<_>>();
+        let (mine, its) = (letters(self), letters(other));
+        let enough = if self.paragraph == other.paragraph {
+            MEETS_IN_PARAGRAPH.min(mine.len()).min(its.len())
+        } else {
+            MEETS_ELSEWHERE
+        };
+        self.shared(other).is_some()
+            || enough > 0
+                && mine
+                    .windows(enough)
+                    .any(|run| its.windows(enough).any(|one| run == one))
     }
 }
 
@@ -129,6 +150,13 @@ impl Cited {
             .iter()
             .flat_map(|x| other.seen.iter().filter_map(|y| x.shared(y)))
             .reduce(|sum, one| sum + one)
+    }
+
+    /// 有一处原话碰得上。
+    fn meets(&self, other: &Self) -> bool {
+        self.seen
+            .iter()
+            .any(|x| other.seen.iter().any(|y| x.meets(y)))
     }
 }
 
@@ -216,7 +244,7 @@ pub(super) fn carry(
         let meets = |old: &Cited, incomparable: bool| {
             old.good == new.good
                 && (new.same_says(old)
-                    || new.shared(old).is_some()
+                    || new.meets(old)
                     || incomparable && (new.seen.is_empty() || old.seen.is_empty()))
         };
         let struck = known.iter().enumerate().any(|(at, (old, was))| {
@@ -234,10 +262,17 @@ pub(super) fn carry(
         .collect();
     let mut rejected = BTreeSet::new();
     for (at, (old, was)) in known.into_iter().enumerate() {
-        if was && !found.contains(&Some(at)) {
-            rejected.insert(old);
-        } else if was && !exact.contains(&Some(at)) {
-            former.insert(old);
+        let now = found.iter().position(|hit| *hit == Some(at));
+        match now.map(|index| &cited[index]) {
+            _ if !was => {}
+            None => {
+                rejected.insert(old);
+            }
+            // 有一点不同就记下：少引的那一截下次可能换个说法回来。
+            Some(new) if *new != old => {
+                former.insert(old);
+            }
+            Some(_) => {}
         }
     }
     Carried {

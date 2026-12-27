@@ -57,11 +57,13 @@ impl Dice {
 /// 三段各二十四个字，个个不同，每六个字一个句号。
 const PARAGRAPHS: u32 = 3;
 const LENGTH: u32 = 24;
+/// 第一段的第一个字。
+const FIRST_LETTER: u32 = 0x4E00;
 
 fn quote(at: u32, start: u32, end: u32) -> Quoted {
     let letter = |one: u32| match one % 6 {
         5 => '。',
-        _ => char::from_u32(0x4E00 + at * LENGTH + one).unwrap(),
+        _ => char::from_u32(FIRST_LETTER + at * LENGTH + one).unwrap(),
     };
     Quoted {
         at: Position {
@@ -70,6 +72,40 @@ fn quote(at: u32, start: u32, end: u32) -> Quoted {
             end,
         },
         quote: (start..end).map(letter).collect(),
+    }
+}
+
+/// 稿子现在的样子：每段前面加过几个字，换过几次段号。依据先照没改过的稿子写，交上去时再换。
+#[derive(Default)]
+struct Book {
+    pushed: [u32; PARAGRAPHS as usize],
+    renamed: [u32; PARAGRAPHS as usize],
+}
+
+impl Book {
+    /// 编辑有时改一段。
+    fn edit(&mut self, dice: &mut Dice) {
+        let at = dice.below(PARAGRAPHS) as usize;
+        match dice.below(6) {
+            0..2 => self.pushed[at] += 1 + dice.below(8),
+            2 => self.renamed[at] += 1,
+            _ => {}
+        }
+    }
+
+    fn placed(&self, item: &ItemAnswer) -> ItemAnswer {
+        let mut item = item.clone();
+        for seen in item.evidence.iter_mut().flat_map(|one| &mut one.seen) {
+            let at = (0..PARAGRAPHS).find(|&at| paragraph(at) == seen.at.paragraph);
+            let at = at.unwrap();
+            let (pushed, renamed) = (self.pushed[at as usize], self.renamed[at as usize]);
+            seen.at = Position {
+                paragraph: paragraph(at + PARAGRAPHS * renamed),
+                start: seen.at.start + pushed,
+                end: seen.at.end + pushed,
+            };
+        }
+        item
     }
 }
 
@@ -303,8 +339,10 @@ fn brief(scored: &Scored) -> String {
     )];
     for one in &item.evidence {
         let seen = one.seen.iter().map(|seen| {
-            let at = (0..PARAGRAPHS).find(|&at| paragraph(at) == seen.at.paragraph);
-            format!("{}段{}-{}", at.unwrap(), seen.at.start, seen.at.end)
+            let paragraph = seen.at.paragraph.to_string();
+            let number: u32 = paragraph[24..].parse().unwrap();
+            let letters = letters(seen);
+            format!("段{number} {}-{} {letters:?}", seen.at.start, seen.at.end)
         });
         lines.push(format!(
             "  {}{}{} {} {:?}",
@@ -334,12 +372,31 @@ fn brief(scored: &Scored) -> String {
     lines.join("\n")
 }
 
-/// 有一处原话碰得上：同一段，位置重叠，重叠里有字。
+/// 引的是没改过的稿子里的哪几个字，句号不算。
+fn letters(seen: &Quoted) -> Vec<u32> {
+    let letters = seen.quote.chars().filter(|one| *one != '。');
+    letters.map(|one| u32::from(one) - FIRST_LETTER).collect()
+}
+
+/// 有一处原话碰得上。稿里的字个个不同，字一样就是同一处。位置也对得齐的，有一个字就算；
+/// 段前加过字、对不齐的，要短的那一处整个在里面，或者有四个字；换了段号的，要八个字。
 fn touches(a: &ScoreEvidence, b: &ScoreEvidence) -> bool {
+    // 引的第一个字现在的位置，比没改过的稿子靠后多少。
+    let pushed = |one: &Quoted| {
+        let lead = u32::from(one.quote.starts_with('。'));
+        one.at.start + lead - letters(one)[0] % LENGTH
+    };
     a.seen.iter().any(|x| {
         b.seen.iter().any(|y| {
-            let (from, to) = (x.at.start.max(y.at.start), x.at.end.min(y.at.end));
-            x.at.paragraph == y.at.paragraph && (from..to).any(|at| at % 6 != 5)
+            let (mine, its) = (letters(x), letters(y));
+            let enough = if x.at.paragraph != y.at.paragraph {
+                8
+            } else if pushed(x) == pushed(y) {
+                1
+            } else {
+                mine.len().min(its.len()).min(4)
+            };
+            mine.iter().filter(|one| its.contains(one)).count() >= enough
         })
     })
 }
@@ -349,8 +406,8 @@ fn touches(a: &ScoreEvidence, b: &ScoreEvidence) -> bool {
 struct Record {
     /// 标过推翻的说法。
     ever: BTreeSet<(bool, String)>,
-    /// 其中没有撤回的，连着标的时候那一条。
-    struck: BTreeMap<(bool, String), ScoreEvidence>,
+    /// 其中没有撤回的，连着标着推翻的时候写成过的每一个样子。
+    struck: BTreeMap<(bool, String), Vec<ScoreEvidence>>,
     edited: BTreeMap<String, u32>,
     /// 复核过的风险：哪一类，说明是什么。
     reviewed: BTreeSet<(String, String)>,
@@ -361,7 +418,7 @@ impl Record {
         let evidence = of(scored, FIRST).evidence.iter();
         for one in evidence.filter(|one| one.overruled) {
             self.ever.insert(said(one));
-            self.struck.insert(said(one), one.clone());
+            self.struck.entry(said(one)).or_default().push(one.clone());
         }
     }
 
@@ -390,7 +447,8 @@ impl Record {
                     && said(old) == said(one)
                     && (touches(old, one) || old.seen.is_empty() && one.seen.is_empty())
             });
-            let mut struck = self.struck.values().filter(|old| old.good == one.good);
+            let struck = self.struck.values().flatten();
+            let mut struck = struck.filter(|old| old.good == one.good);
             let near = struck.any(|old| said(old) == said(one) || touches(old, one));
             let doubtful = if one.overruled {
                 !self.ever.contains(&said(one))
@@ -419,6 +477,7 @@ fn nothing_the_editor_decided_is_ever_undone_in_silence() {
     for _ in 0..ROUNDS {
         let mut sayings = Sayings(0);
         let mut record = Record::default();
+        let mut book = Book::default();
         let mut item = first(&mut dice, &mut sayings);
         let mut scored = fresh(&whole(&item));
         record.mark(&scored);
@@ -472,9 +531,10 @@ fn nothing_the_editor_decided_is_ever_undone_in_silence() {
                 }
             }
 
-            // 模型再重写一份。
+            // 稿子有时改了，模型再重写一份。
+            book.edit(&mut dice);
             item = rewritten(&mut dice, &mut sayings, &item);
-            let mut answer = whole(&item);
+            let mut answer = whole(&book.placed(&item));
             answer.risks.clear();
             for key in ["facts-and-sources", "law-rights-ethics-policy", "law"] {
                 if !dice.one_in(6) {

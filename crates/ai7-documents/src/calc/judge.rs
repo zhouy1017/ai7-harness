@@ -46,7 +46,7 @@ pub struct ItemState {
     pub deducted: bool,
     /// 编辑推翻过、眼下评分里没有列着的依据。模型再引出来，还是推翻的。
     pub rejected: BTreeSet<Cited>,
-    /// 编辑推翻过、后来换了说法的依据，原来的样子。只用来提示，不拿来认。
+    /// 编辑推翻过、后来换了说法或者改了引文的依据，原来的样子。只用来提示，不拿来认。
     pub former: BTreeSet<Cited>,
 }
 

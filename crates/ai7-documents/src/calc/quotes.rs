@@ -131,31 +131,49 @@ fn numbered(text: &str) -> Option<usize> {
     id.then(|| 36 + broken_span(&text[36..]).unwrap_or(0))
 }
 
-/// `before` 是不是以段号或 quote 的残留收尾：半截段号至少八位，quote 至少剩三个字母。
+/// 段号里的字。
+fn of_id(one: char) -> bool {
+    one.is_ascii_hexdigit() || one == '-'
+}
+
+/// 半截段号至少这么长才认，再短的可能是正文里的数。
+const HALF_ID: usize = 8;
+
+/// `before` 是不是以段号或 quote 的残留收尾：半截段号够长，quote 至少剩三个字母。
 fn trails(before: &str) -> bool {
     let before = before.trim_end_matches(' ');
     let word = |one: char| one.is_ascii_alphanumeric() || one == '-';
     let tail = before[before.trim_end_matches(word).len()..].to_ascii_lowercase();
-    let id = |one: char| one.is_ascii_hexdigit() || one == '-';
-    tail.len() >= 8 && tail.chars().all(id) || tail.len() >= 3 && "quote".contains(&tail)
+    tail.len() >= HALF_ID && tail.chars().all(of_id) || tail.len() >= 3 && "quote".contains(&tail)
 }
 
-/// 没有右括号的占位带走多少：说了 quote 的，同一句里有 `:sN` 就带到那里；不然只带走像占位的字。
-fn unfinished(text: &str, named: bool) -> usize {
+/// 同一小句里最后一个 `:sN` 或 `:sN-sM` 到哪里为止。
+fn last_span(text: &str) -> Option<usize> {
     let sentence = text
         .find(|one| {
             matches!(one, '。' | '！' | '？' | '；' | '，' | '!' | '?' | '\n') || opens(one)
         })
         .unwrap_or(text.len());
-    let last = named
-        .then(|| {
-            text[..sentence]
-                .char_indices()
-                .filter_map(|(at, _)| Some(at + span_tail(&text[at..])?))
-                .max()
-        })
-        .flatten();
-    match last {
+    text[..sentence]
+        .char_indices()
+        .filter_map(|(at, _)| Some(at + span_tail(&text[at..])?))
+        .max()
+}
+
+/// `text` 开头是不是没带左括号的 `quote:`。前面紧挨着字母的可能是一个英文词，如 Unquote，
+/// 后面跟着段号、半截段号，或者同一小句里有 `:sN` 的才是。
+fn unbraced(text: &str, before: &str) -> bool {
+    let colon = |one: char| matches!(one, ':' | '：' | ' ');
+    says_quote(text)
+        && text[5..].trim_start().starts_with([':', '：'])
+        && (!before.ends_with(|one: char| one.is_ascii_alphabetic())
+            || leading(text[5..].trim_start_matches(colon), of_id) >= HALF_ID
+            || last_span(text).is_some())
+}
+
+/// 没有右括号的占位带走多少：说了 quote 的，同一句里有 `:sN` 就带到那里；不然只带走像占位的字。
+fn unfinished(text: &str, named: bool) -> usize {
+    match named.then(|| last_span(text)).flatten() {
         Some(end) => end + range_tail(&text[end..]),
         None => leading(text, body),
     }
@@ -213,10 +231,7 @@ fn placeholder(text: &str, before: &str, follows: bool) -> Option<usize> {
     if close > 0 {
         return (braces > 1).then_some(close);
     }
-    let bare = says_quote(text)
-        && !before.ends_with(|one: char| one.is_ascii_alphanumeric())
-        && text[5..].trim_start().starts_with([':', '：']);
-    bare.then(|| {
+    unbraced(text, before).then(|| {
         let taken = unfinished(text, true);
         taken + braces_after(&text[taken..])
     })

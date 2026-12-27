@@ -1,4 +1,4 @@
-//! 算分用到的数，全在这里。都是初值【待验】。
+//! 算分和提示用到的数，全在这里。都是初值【待验】。
 
 use super::scale::Tenths;
 
@@ -10,6 +10,11 @@ pub(super) const FLOORS: [u32; 5] = [0, 30, 50, 70, 90];
 
 /// 影响全书的要害问题答“否”：到这么多道封顶薄弱，不到的（至少一道）封顶合格。
 pub(super) const CRUCIAL_FOR_WEAK: usize = 2;
+
+/// 不在同一处的两句原话，连着这么多个字一样就算碰得上，请编辑看一眼。标点不计。
+/// 不同的段里要长一些：不足八个字的可能是碰巧相同（ADR 0012）。
+pub(super) const MEETS_IN_PARAGRAPH: usize = 4;
+pub(super) const MEETS_ELSEWHERE: usize = 8;
 
 /// 范围词后面这么多个字以内出现否定，算一句“全书没有”。
 pub(super) const CLAIM_REACH: usize = 12;

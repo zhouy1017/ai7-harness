@@ -185,6 +185,13 @@ fn a_line_or_model_number_after_a_colon_is_ordinary_text() {
         "见附表:s2。",
         "note:s1，s2",
         "地铁：S1、S2两条线",
+        // 前面的字母、数字不够长，不是段号和 quote 的残留。
+        "第12：S1线停运。",
+        "附录B：S1线",
+        "B12：S5 的手机",
+        "编号B120012：S5 的手机",
+        "甲e：S1线",
+        "甲te：S1线",
     ] {
         let filled = fill(text, &source());
         assert_eq!((filled.text.as_str(), filled.dropped), (text, 0));
@@ -193,10 +200,44 @@ fn a_line_or_model_number_after_a_colon_is_ordinary_text() {
     let filled = fill(&format!("{}地铁：S1线", mark(1, "s1")), &source());
     assert_eq!(filled.text, "渡口很冷。地铁：S1线");
     // 半截的段号和 quote 自己留不留另说，跟着的句号要走。
-    for (left, dropped) in [("0000-4000-8000-000000000001", 1), ("uote", 1), ("Quo", 1)] {
+    for left in ["0000-4000-8000-000000000001", "00000001", "uote", "Quo"] {
         let filled = fill(&format!("甲{left}:s1乙"), &source());
         assert_eq!(filled.text, format!("甲{left}乙"));
-        assert_eq!(filled.dropped, dropped);
+        assert_eq!(filled.dropped, 1);
+    }
+}
+
+/// 丢了左花括号的占位，前面紧挨着数字或字母也要拿掉。
+#[test]
+fn a_placeholder_without_its_braces_leaves_after_a_letter_or_a_number_too() {
+    let id = paragraph(1).to_string();
+    for before in ["见第3", "见附录B", "甲"] {
+        for inside in [
+            "第三段:s1".to_owned(),
+            "p12:s1".to_owned(),
+            "p12：s1-s2}}".to_owned(),
+            format!("{id}:s1"),
+            format!(" {id}"),
+        ] {
+            let filled = fill(&format!("{before}quote:{inside}好"), &source());
+            assert_eq!(filled.text, format!("{before}好"), "{inside}");
+            assert_eq!(filled.dropped, 1, "{before} {inside}");
+        }
+    }
+    // 段号断在哪里都一样。前面是字母的可能是一个英文词，至少要有八位。
+    for (before, least) in [("见第3", 0), ("甲", 0), ("见附录B", 8)] {
+        for length in least..=id.len() {
+            let filled = fill(&format!("{before}quote:{}", &id[..length]), &source());
+            assert_eq!((filled.text.as_str(), filled.dropped), (before, 1));
+        }
+    }
+    for text in [
+        "Unquote: x",
+        "Misquote：他记错了，地铁：S1线",
+        "Unquote: 1998 年",
+    ] {
+        let filled = fill(text, &source());
+        assert_eq!((filled.text.as_str(), filled.dropped), (text, 0));
     }
 }
 
