@@ -58,6 +58,7 @@
       "web_search": ["ChatCompletions"],
       "cache_min_tokens": "未知",
       "web_search_tool": [{ "format": "ChatCompletions", "field": "web_search" }],
+      "cache": [{ "format": "ChatCompletions", "mode": "无", "marker": "无" }],
       "legacy": false,
       "src": ["list", "thinking", "tools", "search", "anthropic", "list2", "prompt-cache"]
     },

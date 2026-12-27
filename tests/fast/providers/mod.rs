@@ -1,6 +1,12 @@
 //! 服务商档案（`assets/providers/`）的检查。字段说明在那个目录的 README。
 
-use std::{collections::BTreeMap, collections::BTreeSet, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    collections::BTreeSet,
+    fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use ai7_model::http::{ConfirmedAddress, Format};
 use serde_json::{Map, Value, json};
@@ -24,6 +30,51 @@ const EXPECTED: [&str; 17] = [
     "zhipu-bigmodel",
     "zhipu-zai",
 ];
+
+/// 各家自己的文档站、条款页和仓库。出处只许从这里来，第三方文章不算。
+fn official(id: &str) -> &'static [&'static str] {
+    match id {
+        "alibaba-bailian" => &["https://help.aliyun.com/", "https://terms.alicdn.com/"],
+        "anthropic" => &["https://platform.claude.com/", "https://www.anthropic.com/"],
+        "baidu-qianfan" => &["https://cloud.baidu.com/"],
+        "deepseek" => &[
+            "https://api-docs.deepseek.com/",
+            "https://cdn.deepseek.com/",
+        ],
+        "google-gemini" => &["https://aistudio.google.com/"],
+        "minimax" => &["https://platform.minimax.cn/"],
+        "mistral" => &[
+            "https://docs.mistral.ai/",
+            "https://legal.mistral.ai/",
+            "https://huggingface.co/mistralai/",
+        ],
+        "moonshot-kimi" => &["https://platform.kimi.com/"],
+        "openai" => &["https://developers.openai.com/", "https://openai.com/"],
+        "opencode-go" | "opencode-zen" => &[
+            "https://opencode.ai/",
+            "https://github.com/anomalyco/opencode/",
+        ],
+        "tencent-hunyuan" => &["https://cloud.tencent.com/"],
+        "volcengine-ark" => &[
+            "https://docs.volcengine.com/",
+            "https://www.volcengine.com/",
+        ],
+        // 前两个分别是文档站和条款页，文档站自己链到条款页。
+        "xai" => &[
+            "https://docs.grok.com/",
+            "https://spacexsi.com/",
+            "https://github.com/xai-org/",
+        ],
+        "xiaomi-mimo" => &["https://mimo.mi.com/"],
+        "zhipu-bigmodel" => &["https://docs.bigmodel.cn/"],
+        "zhipu-zai" => &[
+            "https://docs.z.ai/",
+            "https://zcode.z.ai/",
+            "https://docs.bigmodel.cn/",
+        ],
+        _ => &[],
+    }
+}
 
 const UNKNOWN: &str = "未知";
 const ABSENT: &str = "厂商未提供";
@@ -85,6 +136,42 @@ fn date_ok(text: &str) -> bool {
         _ => 0,
     };
     year >= 2026 && (1..=days).contains(&day)
+}
+
+/// 今天的日期，按全世界最早进入新一天的时区算：查的人在哪个时区都不会冤枉。
+fn today() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut days = (now.as_secs() + 14 * 3600) / 86400;
+    let mut year = 1970;
+    let leap =
+        |year: u64| year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400);
+    while days >= 365 + u64::from(leap(year)) {
+        days -= 365 + u64::from(leap(year));
+        year += 1;
+    }
+    let lengths = [
+        31,
+        28 + u64::from(leap(year)),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 1;
+    for length in lengths {
+        if days < length {
+            break;
+        }
+        days -= length;
+        month += 1;
+    }
+    format!("{year:04}-{month:02}-{:02}", days + 1)
 }
 
 /// 像不像一把密钥。
@@ -641,6 +728,11 @@ fn check(name: &str, profile: &Value) -> Vec<String> {
         return check.errors;
     }
     let empty = Map::new();
+    let (official, today) = (official(name), today());
+    let from_official = |url: &Value| {
+        let url = url.as_str().unwrap_or_default();
+        official.iter().any(|site| url.starts_with(site))
+    };
     for (key, source) in profile["sources"].as_object().unwrap_or(&empty) {
         let at = format!("/sources/{key}");
         check.object(&at, source, &["url", "read"], &[]);
@@ -649,9 +741,13 @@ fn check(name: &str, profile: &Value) -> Vec<String> {
             .is_some_and(|url| url.starts_with("https://"))
         {
             check.fail(&at, "出处网址要是 https");
+        } else if !from_official(&source["url"]) {
+            check.fail(&at, "出处不是这家自己的网站");
         }
         if !source["read"].as_str().is_some_and(date_ok) {
             check.fail(&at, "查阅日期不合法");
+        } else if source["read"].as_str() > Some(&today) {
+            check.fail(&at, "查阅日期比今天还晚");
         }
         check.sources.insert(key.clone());
     }
@@ -677,6 +773,9 @@ fn check(name: &str, profile: &Value) -> Vec<String> {
     check.object("/terms", terms, &["url", "src"], &[]);
     if terms["url"] != UNKNOWN {
         check.address("/terms/url", &terms["url"]);
+        if !from_official(&terms["url"]) {
+            check.fail("/terms/url", "条款不在这家自己的网站上");
+        }
     }
     check.keys("/terms/src", &terms["src"]);
 
@@ -738,7 +837,8 @@ fn check(name: &str, profile: &Value) -> Vec<String> {
     check.keys("/model_list/src", &list["src"]);
 
     let balance = &profile["balance"];
-    check.object("/balance", balance, &["url", "src"], &["kind", "fields"]);
+    let shapes = ["kind", "fields", "windows"];
+    check.object("/balance", balance, &["url", "src"], &shapes);
     if balance["url"] == OTHER_KEY {
         check.object("/balance", balance, &["url", "src"], &[]);
     } else if balance["url"] != UNKNOWN && balance["url"] != ABSENT {
@@ -756,13 +856,42 @@ fn check(name: &str, profile: &Value) -> Vec<String> {
             "topped_up",
             "resets_at",
         ];
-        check.object("/balance/fields", &balance["fields"], &[], &meanings);
-        let fields = balance["fields"].as_object().unwrap_or(&empty);
-        if fields.is_empty() {
-            check.fail("/balance/fields", "至少一项");
+        // 有几层时段额度的一层一项，别的只有一份。
+        let layers = match balance.get("windows") {
+            None => vec![("/balance/fields".to_owned(), &balance["fields"])],
+            Some(windows) => {
+                if balance.get("fields").is_some() {
+                    check.fail("/balance", "fields 和 windows 只写一个");
+                }
+                let mut spans = BTreeSet::new();
+                let windows = check.list("/balance/windows", windows);
+                for window in windows {
+                    let span = &window["span"];
+                    check.one_of("/balance/windows", span, &["5小时", "每周", "每月"]);
+                    if !spans.insert(span.to_string()) {
+                        check.fail("/balance/windows", "同一层写了两遍");
+                    }
+                }
+                let at = |(index, window)| (format!("/balance/windows/{index}"), window);
+                windows.iter().enumerate().map(at).collect()
+            }
+        };
+        if layers.is_empty() {
+            check.fail("/balance/windows", "至少一项");
         }
-        for (meaning, path) in fields {
-            check.text(&format!("/balance/fields/{meaning}"), path);
+        for (at, fields) in layers {
+            let mut allowed = meanings.to_vec();
+            if at != "/balance/fields" {
+                allowed.push("span");
+            }
+            check.object(&at, fields, &[], &allowed);
+            let fields = fields.as_object().unwrap_or(&empty);
+            if fields.keys().all(|key| key == "span") {
+                check.fail(&at, "至少一项");
+            }
+            for (meaning, path) in fields {
+                check.text(&format!("{at}/{meaning}"), path);
+            }
         }
     }
     check.keys("/balance/src", &balance["src"]);
@@ -831,11 +960,15 @@ fn twin_providers_are_kept_apart() {
             urls(get(one)).is_disjoint(&urls(get(other))),
             "{one} {other}"
         );
+        // 凭据名一样，就会拿着这家的密钥去敲那家的门。
+        assert_ne!(
+            get(one)["credential"],
+            get(other)["credential"],
+            "{one} {other}"
+        );
     }
-    assert_ne!(
-        get("zhipu-zai")["credential"],
-        get("zhipu-bigmodel")["credential"]
-    );
+    let credentials: BTreeSet<_> = all.values().map(|p| p["credential"].to_string()).collect();
+    assert_eq!(credentials.len(), all.len());
     // 任务卡：Go 套餐要求每个对话带固定的会话头，按量的那个不要求。
     let session = json!({"name": "x-opencode-session", "value": "{session}"});
     let carries = |id: &str| {
@@ -889,7 +1022,7 @@ fn deepseek_models_get_their_own_web_search_tool() {
                 &endpoint.unwrap()["web_search_tool"]
             });
             let key = (model["id"].as_str().unwrap(), format.as_str().unwrap());
-            found.insert(key, tool["type"].as_str().unwrap());
+            found.insert(key, (tool["type"].as_str().unwrap(), tool["name"].as_str()));
         }
     }
     assert_eq!(
@@ -897,15 +1030,21 @@ fn deepseek_models_get_their_own_web_search_tool() {
         BTreeMap::from([
             (
                 ("deepseek-flash", "AnthropicMessages"),
-                "deepseek_web_search"
+                ("deepseek_web_search", Some("deepseek_web_search"))
             ),
-            (("deepseek-flash", "ChatCompletions"), "deepseek_web_search"),
-            (("deepseek-flash", "Responses"), "deepseek_web_search"),
+            (
+                ("deepseek-flash", "ChatCompletions"),
+                ("deepseek_web_search", None)
+            ),
+            (
+                ("deepseek-flash", "Responses"),
+                ("deepseek_web_search", None)
+            ),
             (
                 ("deepseek-v4-pro", "AnthropicMessages"),
-                "web_search_20250305"
+                ("web_search_20250305", Some("web_search"))
             ),
-            (("deepseek-v4-pro", "Responses"), "web_search"),
+            (("deepseek-v4-pro", "Responses"), ("web_search", None)),
         ])
     );
 }
@@ -919,7 +1058,8 @@ fn each_check_catches_a_broken_profile() {
     assert_eq!(check("deepseek", &good), Vec::<String>::new());
     assert!(!check("other", &good).is_empty());
 
-    let cases: [(&str, Value, &str); 32] = [
+    let window = json!({"span": "每周", "used": "usage.weekly.percent"});
+    let cases: [(&str, Value, &str); 40] = [
         ("/id", json!("other"), "和文件名不同"),
         ("/models/0/price", json!(1), "认不得的字段"),
         ("/sources/home/extra", json!(1), "认不得的字段"),
@@ -930,7 +1070,23 @@ fn each_check_catches_a_broken_profile() {
             json!("http://a.example/"),
             "出处网址要是 https",
         ),
+        (
+            "/sources/home/url",
+            json!("https://a.example/api-docs.deepseek.com/"),
+            "不是这家自己的网站",
+        ),
+        (
+            "/sources/home/url",
+            json!("https://api-docs.deepseek.com.example/"),
+            "不是这家自己的网站",
+        ),
+        (
+            "/terms/url",
+            json!("https://a.example/terms"),
+            "不在这家自己的网站上",
+        ),
         ("/sources/home/read", json!("2026-02-30"), "查阅日期不合法"),
+        ("/sources/home/read", json!("9999-12-31"), "比今天还晚"),
         (
             "/sources/spare",
             json!({"url": "https://a.example/", "read": "2026-12-27"}),
@@ -975,6 +1131,10 @@ fn each_check_catches_a_broken_profile() {
         ),
         ("/balance/kind", json!("balance"), "<id>-balance"),
         ("/balance/url", json!("模型密钥查不了"), "认不得的字段"),
+        ("/balance/fields", json!({}), "至少一项"),
+        ("/balance/windows", json!([window]), "只写一个"),
+        ("/balance/windows", json!([window, window]), "写了两遍"),
+        ("/balance/windows", json!([{"span": "每年"}]), "只能是"),
         ("/model_list/url", json!("模型密钥查不了"), "https"),
         (
             "/endpoints/0/errors/order",
@@ -1035,4 +1195,22 @@ fn each_check_catches_a_broken_profile() {
             .iter()
             .any(|error| error.contains("缺字段 terms"))
     );
+}
+
+/// 只有套餐那一家有几层额度，三层都要查得到。
+#[test]
+fn the_plan_has_all_three_quota_layers() {
+    for (name, profile) in profiles() {
+        let spans: Vec<&str> = profile["balance"]["windows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|window| window["span"].as_str().unwrap())
+            .collect();
+        if name == "opencode-go" {
+            assert_eq!(spans, ["5小时", "每周", "每月"]);
+        } else {
+            assert!(spans.is_empty(), "{name}");
+        }
+    }
 }

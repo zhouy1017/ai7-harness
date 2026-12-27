@@ -326,7 +326,13 @@
             "status": 402
           }
         ],
-        "window": "未知",
+        "window": [
+          {
+            "status": 429,
+            "field": "error.details[].reason",
+            "equals": "BudgetLimitError"
+          }
+        ],
         "context_too_long": "未知"
       },
       "src": [
@@ -1111,11 +1117,26 @@
   "balance": {
     "url": "https://opencode.ai/inference/go/v1/usage",
     "kind": "opencode-go-balance",
-    "fields": {
-      "available": "usage.rolling.status",
-      "used": "usage.rolling.percent",
-      "resets_at": "usage.rolling.resetsAt"
-    },
+    "windows": [
+      {
+        "span": "5小时",
+        "available": "usage.rolling.status",
+        "used": "usage.rolling.percent",
+        "resets_at": "usage.rolling.resetsAt"
+      },
+      {
+        "span": "每周",
+        "available": "usage.weekly.status",
+        "used": "usage.weekly.percent",
+        "resets_at": "usage.weekly.resetsAt"
+      },
+      {
+        "span": "每月",
+        "available": "usage.monthly.status",
+        "used": "usage.monthly.percent",
+        "resets_at": "usage.monthly.resetsAt"
+      }
+    ],
     "src": [
       "plan"
     ]
@@ -1227,18 +1248,6 @@
         "code_errors"
       ],
       "note": "网关把原厂的报错原话转出来，每家措辞不同；官方仓库的测试里只有一例：400，error.message 是 “Upstream request failed: [400003] Input tokens exceed the model context limit.”"
-    },
-    "/endpoints/3/errors/window": {
-      "pages": [
-        "inference",
-        "catalog",
-        "batches",
-        "plan",
-        "budgets",
-        "code_errors",
-        "code_limits"
-      ],
-      "note": "429；官方仓库只给了 Gemini 格式里预算用尽的样子（error.details[].reason 是 BudgetLimitError），没给套餐额度用尽的样子"
     },
     "/endpoints/3/errors/context_too_long": {
       "pages": [
