@@ -1,6 +1,6 @@
 // 一本书的书目：看和改书名、书号、书系、谁担任什么；删掉。新建一本书用的是同一张表。
 
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { BookDetail } from "../../generated/BookDetail";
 import type { BookId } from "../../generated/BookId";
 import type { BookInfo } from "../../generated/BookInfo";
@@ -10,6 +10,7 @@ import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { PersonId } from "../../generated/PersonId";
 import type { PersonRole } from "../../generated/PersonRole";
 import { useApp, useRead } from "../../shell/context";
+import type { Notice } from "../../shell/nextStep";
 import { ReadFailed } from "../../shell/pieces";
 import { ServiceFailure } from "../../transport/frame";
 import { randomId } from "../../transport/id";
@@ -47,15 +48,18 @@ export function NewBook({
   }));
   const [draft, setDraft] = useState(NOTHING);
   const [busy, setBusy] = useState(false);
+  /** 上一次没建成时说的话。建成了要收走。 */
+  const told = useRef<Notice>(undefined);
   const create = async (): Promise<void> => {
     setBusy(true);
     try {
       const params = { ...ids, ...draft };
       await app.client.act({ name: "library.create_book", params });
       app.cache.changed("catalog");
+      app.withdraw(told.current);
       onDone(ids.book);
     } catch (caught) {
-      app.fail(caught, { retry: create });
+      told.current = app.fail(caught, { retry: create });
     } finally {
       setBusy(false);
     }

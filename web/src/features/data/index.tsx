@@ -1,11 +1,18 @@
 // 备份和旧版导入的界面。设置页用 `DataSettings`；书库页没有书时用 `LegacyOffer`。
 
+import { WhyShut } from "../../pages/library/shut";
 import { useApp } from "../../shell/context";
+import { useStore } from "../../shell/store";
 import { Backup } from "./backup";
 import "./data.css";
 import { Legacy, useFound } from "./legacy";
 
 export function DataSettings() {
+  const { operations } = useApp();
+  // 书库打不开时，备份和导入一件都做不成，按钮不摆出来。
+  if (useStore(operations.system)?.data === "unavailable") {
+    return <WhyShut cannot="书库现在打不开，备份和从旧版导入都做不了。" />;
+  }
   return (
     <>
       <Backup />

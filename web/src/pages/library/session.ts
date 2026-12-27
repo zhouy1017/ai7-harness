@@ -13,6 +13,7 @@ import type { MergeSide } from "../../generated/MergeSide";
 import type { OperationKind } from "../../generated/OperationKind";
 import type { PackageId } from "../../generated/PackageId";
 import type { RestoredBackup } from "../../generated/RestoredBackup";
+import type { ServiceEpoch } from "../../generated/ServiceEpoch";
 import type { ServiceError } from "../../generated/ServiceError";
 import type { App } from "../../shell/app";
 import type { Shown } from "../../shell/operations";
@@ -34,8 +35,14 @@ type Settled =
   | { at: "confirm"; scope: BackupScope; title?: string }
   | { at: "merge"; merge: MergePreview }
   /** `only` 是换下来的只有这一本书，不是整个书库。没有 `result` 的：知道做成了，细处没收到。 */
-  | { at: "restored"; result?: RestoredBackup; only: boolean }
-  | { at: "merged"; report?: MergeReport }
+  | {
+      at: "restored";
+      result?: RestoredBackup;
+      only: boolean;
+      /** 换库时接着的那个服务进程。换了一个，就是重启完了。 */
+      from?: ServiceEpoch;
+    }
+  | { at: "merged"; report?: MergeReport; from?: ServiceEpoch }
   /** 和服务的连接断过，恢复、合并到哪里不知道。 */
   | { at: "lost"; work: "backup.restore" | "merge.apply" };
 
@@ -215,7 +222,8 @@ export class PackageSession {
         params,
       });
       this.#done(books, result.restarting);
-      this.#set({ step: { at: "restored", result, only } });
+      const from = this.#epoch;
+      this.#set({ step: { at: "restored", result, only, ...from } });
     } catch (caught) {
       const one = preview.books.find(
         ({ book, here }) =>
@@ -300,7 +308,7 @@ export class PackageSession {
       };
       const report = await this.app.client.act({ name: "merge.apply", params });
       this.#done(books, report.restarting);
-      this.#set({ step: { at: "merged", report } });
+      this.#set({ step: { at: "merged", report, ...this.#epoch } });
     } catch (caught) {
       // 书库在比较以后又改过：重新比一遍。
       this.#failed("merge.apply", back, toFailure(caught).error, () =>
@@ -310,6 +318,11 @@ export class PackageSession {
       this.#asking = false;
     }
   };
+
+  get #epoch(): { from?: ServiceEpoch } {
+    const { value } = this.app.link;
+    return value.state === "ready" ? { from: value.epoch } : {};
+  }
 
   /** 换过库了：手里读过的重新核对，打开着的页放掉。 */
   #done(books: BookId[], restarting: boolean): void {
@@ -446,8 +459,9 @@ export class PackageSession {
       if (!value) return;
       if (step.at === "restored") {
         this.#set({ step: { ...step, result: value as RestoredBackup } });
-      } else
-        this.#set({ step: { at: "merged", report: value as MergeReport } });
+      } else if (step.at === "merged") {
+        this.#set({ step: { ...step, report: value as MergeReport } });
+      }
       return;
     }
     if (end.result !== "succeeded") {
@@ -464,12 +478,19 @@ export class PackageSession {
       this.#done(step.books ?? [], result?.restarting ?? false);
       const only = !!step.only;
       this.#set({
-        step: { at: "restored", ...(result && { result }), only },
+        step: {
+          at: "restored",
+          ...(result && { result }),
+          only,
+          ...this.#epoch,
+        },
       });
     } else if (work === "merge.apply") {
       const report = value as MergeReport | undefined;
       this.#done(step.books ?? [], report?.restarting ?? false);
-      this.#set({ step: { at: "merged", ...(report && { report }) } });
+      this.#set({
+        step: { at: "merged", ...(report && { report }), ...this.#epoch },
+      });
     } else if (!value) {
       return;
     } else if (work === "backup.open") {

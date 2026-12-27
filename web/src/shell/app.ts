@@ -17,7 +17,13 @@ import { randomId } from "../transport/id";
 import { Cache } from "./cache";
 import { recall, remember } from "./memory";
 import { errorText } from "./errorText";
-import { type Button, errorNotice, type Notice, type Steps } from "./nextStep";
+import {
+  type Button,
+  errorNotice,
+  type Notice,
+  type Steps,
+  unopened,
+} from "./nextStep";
 import { Operations } from "./operations";
 import { RECENT_BOOKS } from "./recentBooks";
 import { BOOK_PAGES, type BookPage, keyOf, type Route } from "./routes";
@@ -29,6 +35,8 @@ const CLOSE_WAIT_MS = 3000;
 const SWAP_MS = 5000;
 /** 断开这么久还没接上，才弹出来说。平常一下就接上了，不去打扰。 */
 const OUTAGE_MS = 1500;
+/** 服务还在打开数据时，一次没读到，隔这么久再读。 */
+const PREPARING_MS = 1000;
 /**
  * 同时留着几本书的页面，连刚看过的那本在内；收起来的一共最多占多少内存，单位 MB，是估的。
  * 定这两个数的依据见 `docs/0.9/trials/r2-long-manuscript.md`（FR-MS-037）。
@@ -80,6 +88,13 @@ export class App {
   #willRestart = false;
   /** 重新接上以后也不收走的提示。 */
   #sticky: Notice | undefined;
+  /**
+   * 说着“还不知道办成了没有”的那条提示的按钮：重新接上也不收。
+   * 记按钮不记整条：前面拼了别的话，还是这一条。
+   */
+  #unsure: Button[] | undefined;
+  /** 接上过几次。 */
+  #linked = 0;
   #unread: Unread | undefined;
   /** 进过只能恢复的画面，好了以后到书库看结果。 */
   #restoreOnly = false;
@@ -272,8 +287,11 @@ export class App {
     }
   }
 
-  /** 把一次失败告诉编辑。`steps` 是各种下一步在调用的地方怎么做。 */
-  fail(caught: unknown, steps: Steps = {}): void {
+  /**
+   * 把一次失败告诉编辑。`steps` 是各种下一步在调用的地方怎么做。
+   * 返回说的那一条：同一件事后来办成了，拿它去 `withdraw`。
+   */
+  fail(caught: unknown, steps: Steps = {}): Notice {
     const { error } = toFailure(caught);
     const again: Steps = {};
     for (const [step, act] of Object.entries(steps)) {
@@ -287,7 +305,24 @@ export class App {
       ...again,
     });
     const close = (): void => this.notice.set(undefined);
-    this.notice.set({ text, buttons: [...buttons, ["知道了", close]] });
+    const notice: Notice = { text, buttons: [...buttons, ["知道了", close]] };
+    if (error.code === "OUTCOME_UNKNOWN") this.#unsure = notice.buttons;
+    this.notice.set(notice);
+    return notice;
+  }
+
+  /** 这条提示说的事有结果了，还摆着就收走。 */
+  withdraw(notice: Notice | undefined): void {
+    if (notice && this.notice.value?.buttons === notice.buttons) {
+      this.notice.set(undefined);
+    }
+  }
+
+  /** 这条提示，重新接上以后要不要留着。 */
+  #lasts(notice: Notice | undefined): boolean {
+    return (
+      !!notice && (notice === this.#sticky || notice.buttons === this.#unsure)
+    );
   }
 
   #onLink(link: Link): void {
@@ -303,7 +338,8 @@ export class App {
     // 上一个服务那时的原因。断开的事另有地方说，不能盖着它。
     if (link.state !== "ready" && this.#saying) this.notice.set(undefined);
     if (link.state === "ready") {
-      if (!this.#leaving && this.notice.value !== this.#sticky) {
+      this.#linked += 1;
+      if (!this.#leaving && !this.#lasts(this.notice.value)) {
         this.notice.set(undefined);
       }
       if (this.#connected) {
@@ -326,12 +362,27 @@ export class App {
     else this.outage.set(undefined);
   }
 
-  /** 读一遍状态。服务还在打开数据的，等它能读了再看一次。 */
+  /**
+   * 读一遍状态。服务还在打开数据的，一直读到它说准了为止：读请求有时限，打开可能比它久，
+   * 状态变了也没有通知。
+   */
   async #lookAtData(first: boolean): Promise<void> {
+    const turn = this.#linked;
     await this.operations.sync(first);
-    if (this.operations.system.value?.data === "preparing") {
-      await this.client.read(RECENT_BOOKS).catch(() => {});
+    let missed = false;
+    while (this.operations.system.value?.data === "preparing") {
+      await this.client.read(RECENT_BOOKS).catch(() => (missed = true));
       await this.operations.sync();
+      // 又换了一个服务进程的，由接上的那一次去看。
+      if (turn !== this.#linked || this.link.value.state !== "ready") return;
+      if (this.operations.system.value?.data !== "preparing") break;
+      await new Promise((resolve) => setTimeout(resolve, PREPARING_MS));
+    }
+    // 等的时候没读成的，现在再读。
+    if (missed && this.operations.system.value?.data !== "unavailable") {
+      if (this.#saying) this.notice.set(undefined);
+      this.cache.missed();
+      if (!this.route.value) void this.#openLast();
     }
     // 书库打不开的原因只在读书目的回话里。停在哪一页都要说。
     if (this.operations.system.value?.data !== "unavailable") return;
@@ -351,19 +402,21 @@ export class App {
     // 断开时没读成的，重新连上以后会再读。正问着关不关窗口的，不去盖掉。
     if (this.link.value.state !== "ready" || this.#leaving) return;
     const now = this.notice.value;
-    const kept = now && now === this.#sticky ? now.text : "";
+    const kept = this.#lasts(now) ? now!.text : "";
     const before = this.#saying ? this.#unread!.before : kept;
     const left = this.#left;
-    // 被别的程序占着的，再读也是一样，要关掉它重开。
+    // 书库没打开成的，服务不会再开第二次；被别的程序占着的，再读也是一样。都要重开软件。
+    const shut = this.#shut;
     const held =
-      error.code === "STORAGE_FAILED" && error.reason.kind === "in_use";
+      shut ||
+      (error.code === "STORAGE_FAILED" && error.reason.kind === "in_use");
     const again = (): void => {
       this.notice.set(undefined);
       void this.#lookAtData(false);
       void this.#openLast();
     };
     const notice: Notice = {
-      text: `${before}${errorNotice(error, {}).text}${left.length > 0 ? tellOf(left) : ""}`,
+      text: `${before}${shut ? unopened(error) : errorNotice(error, {}).text}${left.length > 0 ? tellOf(left, this.#laterWords) : ""}`,
       buttons: [
         ...(held ? [] : [["再试一次", again] satisfies Button]),
         ...copyButtons(left),
@@ -371,6 +424,21 @@ export class App {
     };
     this.#unread = { error, before, notice };
     this.notice.set(notice);
+  }
+
+  /** 书库这次没打开成。 */
+  get #shut(): boolean {
+    return this.operations.system.value?.data === "unavailable";
+  }
+
+  /** 本机记着的字什么时候存进去。服务自己接得上的，接上就存；接不上的要重开软件。 */
+  get #laterWords(): string {
+    if (this.#shut) {
+      return "现在存不进书库，要等书库打得开、重新打开本软件以后才能接着存。";
+    }
+    return this.link.value.state === "stopped"
+      ? "重新打开本软件以后接着存。"
+      : "接上以后自己存进去，只存一次。";
   }
 
   #tellOutage(): void {
@@ -388,8 +456,8 @@ export class App {
     const saving = left.length > 0 || !current?.editor ? left : [current];
     this.outage.set({
       text: reopening
-        ? `正在重新打开。${tellOf(left)}`
-        : `${what}稿件照样能看、能改，窗口也能关。${tellOf(left)}${action}`,
+        ? `正在重新打开。${tellOf(left, this.#laterWords)}`
+        : `${what}稿件照样能看、能改，窗口也能关。${tellOf(left, this.#laterWords)}${action}`,
       buttons: copyButtons(saving),
     });
   }
@@ -436,7 +504,10 @@ export class App {
 
   /** 编辑拖了东西进窗口（FR-LIB-008）。不能收的只说一句，手里的事不动。 */
   #takeDropped(dropped: Dropped): void {
-    if ("error" in dropped) return this.fail(new ServiceFailure(dropped.error));
+    if ("error" in dropped) {
+      this.fail(new ServiceFailure(dropped.error));
+      return;
+    }
     const close = (): void => this.notice.set(undefined);
     if ("refused" in dropped) {
       const why = {
@@ -639,7 +710,7 @@ export class App {
           }`
         : "";
     this.notice.set({
-      text: `还有文字没有保存，窗口先没有关。${tellOf(left)}${cards}`,
+      text: `还有文字没有保存，窗口先没有关。${tellOf(left, this.#laterWords)}${cards}`,
       buttons: [
         [
           "另存后关闭",
@@ -666,15 +737,15 @@ function copyButtons(sessions: readonly Session[]): Button[] {
   ]);
 }
 
-/** 每本书有哪些没保存，本机记下没有。 */
-function tellOf(sessions: readonly Session[]): string {
+/** 每本书有哪些没保存，本机记下没有。`later` 是记下的什么时候存进去。 */
+function tellOf(sessions: readonly Session[], later: string): string {
   const books = sessions.flatMap(({ left, book }) => {
     if (!left) return [];
     const { count, begins, stored } = left;
     const which = begins.map((one) => `“${one}”`).join("、");
     const more = count > begins.length ? "等" : "";
     const safe = stored
-      ? "这台电脑上记着，接上以后自己存进去，只存一次。"
+      ? `这台电脑上记着，${later}`
       : "这台电脑上也没有记下来，关了窗口就没了，请现在就另存。";
     const { title } = book.value.info;
     // 撤销、处理批注这一类点了还没轮到的，本机不记。

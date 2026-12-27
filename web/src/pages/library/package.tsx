@@ -5,6 +5,7 @@ import type { BackupScope } from "../../generated/BackupScope";
 import type { MergePreview } from "../../generated/MergePreview";
 import type { MergeReport } from "../../generated/MergeReport";
 import type { MergeSide } from "../../generated/MergeSide";
+import type { ServiceEpoch } from "../../generated/ServiceEpoch";
 import { useApp } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { Pages } from "./list";
@@ -38,6 +39,11 @@ export function Package({
   const app = useApp();
   const session = packageSession(app);
   const { step, opened, picks } = useStore(session.state);
+  const link = useStore(app.link);
+  const judged = useStore(app.operations.judged);
+  const data = useStore(app.operations.system)?.data;
+  // 只能恢复的画面里：换上来的服务说了总库还是坏的，才叫他再恢复一次。
+  const broken = link.state === "ready" && judged && data === "restore_only";
   const leave = (): void => {
     session.leave();
     onBack?.();
@@ -114,12 +120,12 @@ export function Package({
               以后再和别的电脑合并，那边比这份备份新的改动可能又会合进来。合并以前的比较里看得到，不想要就先别合。
             </p>
           )}
-          {step.result?.restarting && <Restarting />}
+          {step.result?.restarting && <Restarting from={step.from} />}
         </>
       )}
       {step.at === "merged" &&
         (step.report ? (
-          <Report report={step.report} />
+          <Report report={step.report} from={step.from} />
         ) : (
           <p>合并好了。{NO_UNDO}</p>
         ))}
@@ -128,12 +134,15 @@ export function Package({
           和后台服务的连接断过，还不知道
           {step.work === "backup.restore" ? "恢复" : "合并"}
           做完没有。
-          {restoreOnly
-            ? "书库还是打不开，请再恢复一次。"
-            : "请回到书库看看里面的书是不是想要的样子，没做成就再来一次。"}
+          {!restoreOnly
+            ? "请回到书库看看里面的书是不是想要的样子，没做成就再来一次。"
+            : broken
+              ? "书库还是打不开，请再恢复一次。"
+              : "等软件重新打开了再看做成了没有。"}
         </p>
       )}
-      {(step.at === "choose" || (restoreOnly && over)) && (
+      {(step.at === "choose" ||
+        (restoreOnly && over && (step.at !== "lost" || broken))) && (
         <button
           type="button"
           class="primary"
@@ -146,16 +155,19 @@ export function Package({
   );
 }
 
-function Restarting() {
-  const { link } = useApp();
-  const { state } = useStore(link);
+/** `from` 是换库时接着的那个服务进程。 */
+function Restarting({ from }: { from: ServiceEpoch | undefined }) {
+  const now = useStore(useApp().link);
+  const back = now.state === "ready" && now.epoch !== from;
   const words = {
-    ready: "软件要重新接上后台，稍等一下再接着做。",
+    ready: back
+      ? "已经重新接上，可以接着做了。"
+      : "软件要重新接上后台，稍等一下再接着做。",
     connecting: "正在重新打开…",
     interrupted: "正在重新打开…",
     stopped: "关掉软件，重新打开，就能接着做。",
   };
-  return <p>书库换过了，{words[state]}</p>;
+  return <p>书库换过了，{words[now.state]}</p>;
 }
 
 function Contents({
@@ -520,7 +532,13 @@ function Merge({
   );
 }
 
-function Report({ report }: { report: MergeReport }) {
+function Report({
+  report,
+  from,
+}: {
+  report: MergeReport;
+  from: ServiceEpoch | undefined;
+}) {
   // 没有另存、也不用重新接上，就是什么都没有动。
   if (!report.replaced && !report.restarting) {
     return <p>没有要合进来的改动，书库没有变。</p>;
@@ -539,7 +557,7 @@ function Report({ report }: { report: MergeReport }) {
       )}
       <p>{NO_UNDO}</p>
       <p class="ai7-path">{keptLine(report.replaced, "书库")}</p>
-      {report.restarting && <Restarting />}
+      {report.restarting && <Restarting from={from} />}
     </>
   );
 }

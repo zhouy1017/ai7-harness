@@ -23,8 +23,11 @@ type Step =
 /** 不带 `into` 是导成一本新书；带着是把稿件导进这本已经建好、还没有内容的书。 */
 export function ImportPage({
   into,
+  onOtherBook,
 }: {
   into?: BookSummary;
+  /** 选的这本书不能导时，回去另选。 */
+  onOtherBook?: () => void;
   /** 页面登记表按没有参数的组件收它。 */
   children?: ComponentChildren;
 }) {
@@ -126,6 +129,17 @@ export function ImportPage({
         key={step.preview.import}
         first={step.preview}
         into={into}
+        importing={operations.some(
+          ({ operation: { kind, status } }) =>
+            kind.name === "import.confirm" && status.state !== "ended",
+        )}
+        onOtherBook={
+          onOtherBook &&
+          (() => {
+            drop(step.preview.import);
+            onOtherBook();
+          })
+        }
         onCancel={() => drop(step.preview.import)}
         onDone={(receipt) => {
           forget();

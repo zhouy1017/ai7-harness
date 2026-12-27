@@ -15,6 +15,7 @@ import "./library.css";
 import { booksOp, Pages, type Query } from "./list";
 import { Package } from "./package";
 import { packageSession } from "./session";
+import { WhyShut } from "./shut";
 import { Unlisted } from "./unlisted";
 import { STAGES, when } from "./words";
 
@@ -57,9 +58,7 @@ export function LibraryPage() {
   if (useStore(app.operations.system)?.data === "unavailable") {
     return (
       <div class="ai7-sheet ai7-library">
-        <p class="ai7-attention">
-          书库现在打不开，导入、新建、恢复和合并都做不了。
-        </p>
+        <WhyShut cannot="书库现在打不开，导入、新建、恢复和合并都做不了。" />
       </div>
     );
   }
@@ -258,10 +257,15 @@ function Into({ book, onBack }: { book: BookId; onBack: () => void }) {
       </button>
       {error && !first && <ReadFailed op={op} error={error} />}
       {first && first.paragraphs === 0 && (
-        <ImportPage into={first} key={first.id} />
+        <ImportPage into={first} key={first.id} onOtherBook={onBack} />
       )}
       {first && first.paragraphs !== 0 && (
-        <p>《{first.info.title}》已经有稿件了。</p>
+        <p>
+          《{first.info.title}》已经有稿件了。{" "}
+          <button type="button" onClick={onBack}>
+            重新选一本
+          </button>
+        </p>
       )}
     </>
   );

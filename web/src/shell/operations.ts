@@ -26,6 +26,8 @@ export class Operations {
   readonly system = new Store<
     Pick<SystemStatus, "data" | "unlisted"> | undefined
   >(undefined);
+  /** 换过服务进程以后，它说准了数据怎么样没有。没说准以前，换库成没成不算数。 */
+  readonly judged = new Store(true);
   readonly #client: ServiceClient;
   #seen = new Set<string>(
     JSON.parse(sessionStorage.getItem(SEEN) ?? "[]") as string[],
@@ -54,6 +56,7 @@ export class Operations {
     for (const { operation, result } of status?.value.operations ?? []) {
       this.#take(operation, { result, first });
     }
+    if (status && status.value.data !== "preparing") this.judged.set(true);
   }
 
   /** 通知来的进展。 */
@@ -71,6 +74,7 @@ export class Operations {
 
   /** 换了一个服务进程，上一个里的都没有了。刚做完的恢复、合并，结果还要给编辑看。 */
   restarted(): void {
+    this.judged.set(false);
     this.all.set(
       this.all.value.filter(
         ({ operation: { kind, status } }) =>
