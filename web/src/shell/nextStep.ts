@@ -27,6 +27,9 @@ const LABELS: Record<NextStep, string> = {
   choose_another_file: "换一个文件",
   choose_another_place: "换个地方存",
   choose_another_book: "重新选一本书",
+  set_up_model: "去设置里配模型",
+  see_task: "看那个任务",
+  see_sends: "看发送记录",
 };
 
 type Unopened = Extract<ServiceError, { code: "STORAGE_FAILED" }>["reason"];

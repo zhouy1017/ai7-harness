@@ -41,6 +41,8 @@
         "parts": []
       }
     },
+    "channel": "internal",
+    "document": null,
     "target": {
       "on": "manuscript",
       "manuscript": "00000000-0000-4000-8000-0000000000b1"
@@ -52,13 +54,15 @@
       ],
       "epoch": 1,
       "revocation": 0,
-      "round": "00000000-0000-4000-8000-0000000000b2"
+      "round": "00000000-0000-4000-8000-0000000000b2",
+      "version": "00000000-0000-4000-8000-0000000000e3"
     },
     "steps": [
       {
         "id": "notes",
         "op": "fetch.archive",
         "takes": [],
+        "params": null,
         "instructions": [],
         "needs": []
       },
@@ -68,6 +72,7 @@
         "takes": [
           "notes"
         ],
+        "params": null,
         "instructions": [
           {
             "name": "就书稿作答",
@@ -123,6 +128,8 @@
       "on": "manuscript",
       "manuscript": "00000000-0000-4000-8000-0000000000b1"
     },
+    "round": "00000000-0000-4000-8000-0000000000b2",
+    "version": "00000000-0000-4000-8000-0000000000e3",
     "ending": {
       "state": "interrupted",
       "gaps": [

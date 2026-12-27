@@ -7,6 +7,7 @@ import type { Paragraph } from "../../generated/Paragraph";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { Part } from "../../generated/Part";
 import type { PartitionVersion } from "../../generated/PartitionVersion";
+import type { Position } from "../../generated/Position";
 import type { WriteId } from "../../generated/WriteId";
 import type { WriteOp } from "../../generated/WriteOp";
 import type { WriteReceipt } from "../../generated/WriteReceipt";
@@ -524,10 +525,18 @@ export class Session {
     this.#showNotice(text, [["知道了", () => this.#hideNotice()]]);
   }
 
-  /** 到这一段，放在最上面。看着旧版时不动：回来还要在原处。 */
-  jump(paragraph: ParagraphId): void {
+  /**
+   * 到这一段，放在最上面；给了起止位置的，把那几个字选中。看着旧版时不动：回来还要在原处。
+   */
+  jump(to: ParagraphId | Position): void {
     if (this.cover.value) return;
-    this.#open?.editor.reveal({ paragraph, start: 0, end: 0 }, { top: true });
+    const editor = this.#open?.editor;
+    const at =
+      typeof to === "string" ? { paragraph: to, start: 0, end: 0 } : to;
+    // 这一段改短了，那几个字已经不在，就到段首。
+    if (!editor?.reveal(at, { top: true })) {
+      editor?.reveal({ ...at, start: 0, end: 0 }, { top: true });
+    }
     this.focus();
   }
 

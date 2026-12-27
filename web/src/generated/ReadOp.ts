@@ -4,10 +4,23 @@ import type { CompareVersions } from "./CompareVersions";
 import type { CredentialAccount } from "./CredentialAccount";
 import type { FindInManuscript } from "./FindInManuscript";
 import type { FindLegacy } from "./FindLegacy";
+import type { PreviewTask } from "./PreviewTask";
+import type { ReadAffected } from "./ReadAffected";
+import type { ReadAsides } from "./ReadAsides";
 import type { ReadBook } from "./ReadBook";
+import type { ReadBookRules } from "./ReadBookRules";
 import type { ReadBooks } from "./ReadBooks";
+import type { ReadBrief } from "./ReadBrief";
+import type { ReadChapterCoverage } from "./ReadChapterCoverage";
+import type { ReadCoverage } from "./ReadCoverage";
 import type { ReadCredits } from "./ReadCredits";
+import type { ReadDocument } from "./ReadDocument";
+import type { ReadDocumentVersions } from "./ReadDocumentVersions";
+import type { ReadDocuments } from "./ReadDocuments";
 import type { ReadEditHistory } from "./ReadEditHistory";
+import type { ReadFindingCounts } from "./ReadFindingCounts";
+import type { ReadFindings } from "./ReadFindings";
+import type { ReadGaps } from "./ReadGaps";
 import type { ReadImage } from "./ReadImage";
 import type { ReadImport } from "./ReadImport";
 import type { ReadImportReceipt } from "./ReadImportReceipt";
@@ -25,12 +38,19 @@ import type { ReadRestores } from "./ReadRestores";
 import type { ReadReturnPreview } from "./ReadReturnPreview";
 import type { ReadRoundRemoval } from "./ReadRoundRemoval";
 import type { ReadRounds } from "./ReadRounds";
+import type { ReadSchemes } from "./ReadSchemes";
+import type { ReadSends } from "./ReadSends";
 import type { ReadSeries } from "./ReadSeries";
+import type { ReadTask } from "./ReadTask";
+import type { ReadTaskCounts } from "./ReadTaskCounts";
+import type { ReadTaskOrders } from "./ReadTaskOrders";
+import type { ReadTasks } from "./ReadTasks";
 import type { ReadTextChanges } from "./ReadTextChanges";
+import type { ReadUsage } from "./ReadUsage";
 import type { ReadVersionText } from "./ReadVersionText";
 import type { ReadVersions } from "./ReadVersions";
 
 /**
  * 读操作。
  */
-export type ReadOp = { "name": "system.status" } | { "name": "library.books", "params": ReadBooks } | { "name": "library.book", "params": ReadBook } | { "name": "library.people", "params": ReadPeople } | { "name": "library.credits", "params": ReadCredits } | { "name": "library.series", "params": ReadSeries } | { "name": "library.removal", "params": ReadBook } | { "name": "manuscript.paragraphs", "params": ReadParagraphs } | { "name": "manuscript.changes", "params": ReadTextChanges } | { "name": "manuscript.outline", "params": ReadOutline } | { "name": "manuscript.find", "params": FindInManuscript } | { "name": "manuscript.history", "params": ReadEditHistory } | { "name": "manuscript.image", "params": ReadImage } | { "name": "versions.list", "params": ReadVersions } | { "name": "versions.rounds", "params": ReadRounds } | { "name": "versions.text", "params": ReadVersionText } | { "name": "versions.compare", "params": CompareVersions } | { "name": "versions.compare_chapter", "params": CompareChapter } | { "name": "versions.restores", "params": ReadRestores } | { "name": "versions.restore_preview", "params": ReadRestorePreview } | { "name": "versions.return_preview", "params": ReadReturnPreview } | { "name": "versions.round_removal", "params": ReadRoundRemoval } | { "name": "marks.page", "params": ReadMarks } | { "name": "marks.next", "params": ReadNextMark } | { "name": "marks.counts", "params": ReadMarkCounts } | { "name": "marks.decisions", "params": ReadMarkThread } | { "name": "marks.replies", "params": ReadMarkThread } | { "name": "import.chapters", "params": ReadImport } | { "name": "import.issues", "params": ReadImport } | { "name": "import.text", "params": ReadImportText } | { "name": "import.receipt", "params": ReadImportReceipt } | { "name": "merge.books", "params": ReadMerge } | { "name": "merge.conflicts", "params": ReadMerge } | { "name": "credential.status", "params": CredentialAccount } | { "name": "legacy.find", "params": FindLegacy };
+export type ReadOp = { "name": "system.status" } | { "name": "library.books", "params": ReadBooks } | { "name": "library.book", "params": ReadBook } | { "name": "library.people", "params": ReadPeople } | { "name": "library.credits", "params": ReadCredits } | { "name": "library.series", "params": ReadSeries } | { "name": "library.removal", "params": ReadBook } | { "name": "manuscript.paragraphs", "params": ReadParagraphs } | { "name": "manuscript.changes", "params": ReadTextChanges } | { "name": "manuscript.outline", "params": ReadOutline } | { "name": "manuscript.find", "params": FindInManuscript } | { "name": "manuscript.history", "params": ReadEditHistory } | { "name": "manuscript.image", "params": ReadImage } | { "name": "versions.list", "params": ReadVersions } | { "name": "versions.rounds", "params": ReadRounds } | { "name": "versions.text", "params": ReadVersionText } | { "name": "versions.compare", "params": CompareVersions } | { "name": "versions.compare_chapter", "params": CompareChapter } | { "name": "versions.restores", "params": ReadRestores } | { "name": "versions.restore_preview", "params": ReadRestorePreview } | { "name": "versions.return_preview", "params": ReadReturnPreview } | { "name": "versions.round_removal", "params": ReadRoundRemoval } | { "name": "marks.page", "params": ReadMarks } | { "name": "marks.next", "params": ReadNextMark } | { "name": "marks.counts", "params": ReadMarkCounts } | { "name": "marks.decisions", "params": ReadMarkThread } | { "name": "marks.replies", "params": ReadMarkThread } | { "name": "import.chapters", "params": ReadImport } | { "name": "import.issues", "params": ReadImport } | { "name": "import.text", "params": ReadImportText } | { "name": "import.receipt", "params": ReadImportReceipt } | { "name": "merge.books", "params": ReadMerge } | { "name": "merge.conflicts", "params": ReadMerge } | { "name": "credential.status", "params": CredentialAccount } | { "name": "legacy.find", "params": FindLegacy } | { "name": "tasks.page", "params": ReadTasks } | { "name": "tasks.counts", "params": ReadTaskCounts } | { "name": "tasks.one", "params": ReadTask } | { "name": "tasks.orders", "params": ReadTaskOrders } | { "name": "tasks.preview", "params": PreviewTask } | { "name": "tasks.sends", "params": ReadSends } | { "name": "tasks.usage", "params": ReadUsage } | { "name": "review.schemes", "params": ReadSchemes } | { "name": "findings.page", "params": ReadFindings } | { "name": "findings.counts", "params": ReadFindingCounts } | { "name": "coverage.book", "params": ReadCoverage } | { "name": "coverage.chapters", "params": ReadChapterCoverage } | { "name": "coverage.gaps", "params": ReadGaps } | { "name": "documents.page", "params": ReadDocuments } | { "name": "documents.one", "params": ReadDocument } | { "name": "documents.versions", "params": ReadDocumentVersions } | { "name": "documents.affected", "params": ReadAffected } | { "name": "asides.page", "params": ReadAsides } | { "name": "brief.read", "params": ReadBrief } | { "name": "rules.book", "params": ReadBookRules } | { "name": "settings.read" } | { "name": "settings.providers" };

@@ -30,6 +30,7 @@ use crate::{
     library,
     log::{self, Entry},
     manuscript, marks,
+    r3::{asides, documents, review, rules, settings, tasks},
     startup::{self, Opened},
     trial::Trial,
     versions,
@@ -195,7 +196,7 @@ fn work(setup: Setup, queue: &mpsc::Receiver<Order>) {
 
 /// 写到哪个库。
 enum Home {
-    /// 本社库：书目、人物。
+    /// 本社库：书目、人物、设置、审阅方案。
     Library,
     Book(BookId),
 }
@@ -207,9 +208,11 @@ fn home_of(
     op: &WriteOp,
 ) -> Result<Home, ServiceError> {
     let manuscript = match op {
-        WriteOp::ChangeBook(_) | WriteOp::RenamePerson(_) | WriteOp::ShelveBook(_) => {
-            return Ok(Home::Library);
-        }
+        WriteOp::ChangeBook(_)
+        | WriteOp::RenamePerson(_)
+        | WriteOp::ShelveBook(_)
+        | WriteOp::ChooseScheme(_)
+        | WriteOp::ChangeSettings(_) => return Ok(Home::Library),
         WriteOp::CommitEdit(asked) => asked.manuscript,
         WriteOp::Undo(asked) => asked.manuscript,
         WriteOp::ReplaceAll(asked) => asked.manuscript,
@@ -219,6 +222,18 @@ fn home_of(
         WriteOp::RemoveRound(asked) => asked.manuscript,
         WriteOp::AddMarks(asked) => asked.manuscript,
         WriteOp::ChangeMarks(asked) => asked.manuscript,
+        WriteOp::StartTask(asked) => asked.manuscript,
+        WriteOp::ChangeTask(asked) => asked.manuscript,
+        WriteOp::SaveDocument(asked) => asked.manuscript,
+        WriteOp::SaveDocumentVersion(asked) => asked.manuscript,
+        WriteOp::RestoreDocument(asked) => asked.manuscript,
+        WriteOp::ChangeScore(asked) => asked.manuscript,
+        WriteOp::AdoptRewrite(asked) => asked.manuscript,
+        WriteOp::DiscardAside(asked) => asked.manuscript,
+        WriteOp::SaveBrief(asked) => asked.manuscript,
+        WriteOp::SetStandard(asked) => asked.manuscript,
+        WriteOp::SaveBookRules(asked) => asked.manuscript,
+        WriteOp::RemoveBookRules(asked) => asked.manuscript,
     };
     if let Some(book) = homes.get(&manuscript) {
         return Ok(Home::Book(*book));
@@ -246,6 +261,20 @@ fn change(write: &mut Write<'_>, op: &WriteOp, trial: &Trial) -> Result<(), Serv
         WriteOp::RemoveRound(asked) => versions::remove_round(write, asked),
         WriteOp::AddMarks(asked) => marks::add(write, asked),
         WriteOp::ChangeMarks(asked) => marks::change(write, asked),
+        WriteOp::StartTask(asked) => tasks::start(write, asked),
+        WriteOp::ChangeTask(asked) => tasks::change(write, asked),
+        WriteOp::ChooseScheme(asked) => review::choose(write, asked),
+        WriteOp::SaveDocument(asked) => documents::save(write, asked),
+        WriteOp::SaveDocumentVersion(asked) => documents::save_version(write, asked),
+        WriteOp::RestoreDocument(asked) => documents::restore(write, asked),
+        WriteOp::ChangeScore(asked) => documents::score(write, asked),
+        WriteOp::AdoptRewrite(asked) => asides::adopt(write, asked),
+        WriteOp::DiscardAside(asked) => asides::discard(write, asked),
+        WriteOp::SaveBrief(asked) => rules::save_brief(write, asked),
+        WriteOp::SetStandard(asked) => rules::set_standard(write, asked),
+        WriteOp::SaveBookRules(asked) => rules::save(write, asked),
+        WriteOp::RemoveBookRules(asked) => rules::remove(write, asked),
+        WriteOp::ChangeSettings(asked) => settings::change(write, asked),
     }
 }
 

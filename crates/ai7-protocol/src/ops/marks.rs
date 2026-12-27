@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
+    fixed::named,
     ids::{
         BundleId, DecisionId, FindingId, IntentId, ManuscriptId, MarkId, ParagraphId, ReplyId,
         RoundId, VersionId,
@@ -61,12 +62,13 @@ pub enum MarkSource {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelTier {
-    Low,
-    Medium,
-    High,
+named! {
+    /// 模型的三档。
+    ModelTier {
+        Low,
+        Medium,
+        High,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

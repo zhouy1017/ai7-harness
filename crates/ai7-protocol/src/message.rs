@@ -5,10 +5,11 @@ use ts_rs::TS;
 
 use crate::{
     error::ServiceError,
+    fixed::named,
     handshake::{Heartbeat, Hello, Refused, Welcome},
     ids::{BookId, FileToken, OperationId, RequestId, ServiceEpoch, WriteId},
     operation::Operation,
-    ops::{ActData, ActOp, ReadData, ReadOp, WriteOp},
+    ops::{ActData, ActOp, ReadData, ReadOp, WriteOp, tasks::TaskSummary},
 };
 
 /// 客户端发给服务的消息。
@@ -181,20 +182,37 @@ pub struct PartitionVersion {
     pub version: DataVersion,
 }
 
-/// 数据按什么分区。书目只有本社一份，规则本社和每本书各有一份，其余每本书一份。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum Area {
-    /// 正文与结构。
-    Text,
-    /// 标记与处置。
-    Marks,
-    /// 稿次与版本。
-    Versions,
-    /// 规则和本书简报。
-    Rules,
-    /// 书目、书系和人物。
-    Catalog,
+named! {
+    /// 数据按什么分区。书目和设置只有本社一份；规则、任务本社和每本书各有一份，其余每本书一份。
+    ///
+    /// 恢复和合并按 `ALL` 把每个分区的版本号都往前推，所以加一个分区不用另外登记。
+    Area {
+        /// 正文与结构。
+        Text,
+        /// 标记与处置。
+        Marks,
+        /// 稿次与版本。
+        Versions,
+        /// 规则、本书简报和审阅标准。
+        Rules,
+        /// 书目、书系和人物。
+        Catalog,
+        /// 任务。本社的那一份是各本书任务的摘要，照书库重算得出来。
+        Tasks,
+        /// 发现与覆盖，连同改这段的草稿和提问的回答。
+        Findings,
+        /// 文档。
+        Documents,
+        /// 设置：账号、三档、审阅方案和几个开关。
+        Settings,
+    }
+}
+
+impl Area {
+    /// 每本书自己有没有这一份。以后加的不写明就算有：多通知一次只是多核对一次，漏了会拿旧的当新的。
+    pub const fn in_book(self) -> bool {
+        !matches!(self, Self::Catalog | Self::Settings)
+    }
 }
 
 /// 服务推给前端的事件。代号不同的丢掉；序号不连续说明漏了，要重新读数据。
@@ -213,4 +231,7 @@ pub enum EventBody {
     DataChanged(PartitionVersion),
     /// 长操作的进度或状态变了。
     Operation(Operation),
+    /// 一个任务的进度或状态变了，带着它现在的样子。和“数据变化”分开：做得快的时候一秒几条，
+    /// 不必为它重读清单。清单里增减了任务、换了组，另有“任务”分区的数据变化。
+    Task(TaskSummary),
 }

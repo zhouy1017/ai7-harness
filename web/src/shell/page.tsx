@@ -68,12 +68,14 @@ function Frame() {
 function GlobalNav() {
   const app = useApp();
   const route = useStore(app.route);
+  useStore(app.showsUnfinished);
   const page = route && !("book" in route) ? route.page : undefined;
   return (
     <nav class="ai7-nav" aria-label="全局">
       {(Object.keys(GLOBAL_PAGES) as GlobalPage[])
-        .filter((name) => !GLOBAL_PAGES[name].under)
-        .map((name) => (
+        .map((name) => [name, GLOBAL_PAGES[name]] as const)
+        .filter(([, one]) => !one.under && app.offers(one))
+        .map(([name, { title }]) => (
           <button
             key={name}
             type="button"
@@ -84,7 +86,7 @@ function GlobalNav() {
             }
             onClick={() => app.go({ page: name })}
           >
-            {GLOBAL_PAGES[name].title}
+            {title}
           </button>
         ))}
     </nav>
@@ -113,21 +115,24 @@ function BookBar({ session, page }: { session: Session; page: BookPage }) {
   const book = useStore(session.book);
   const status = useStore(session.status);
   const reopening = useStore(app.reopening);
+  useStore(app.showsUnfinished);
   return (
     <header class="ai7-bar">
       <h1>{book.info.title}</h1>
       <VersionsEntry session={session} />
       <nav aria-label="书内">
-        {(Object.keys(BOOK_PAGES) as BookPage[]).map((name) => (
-          <button
-            key={name}
-            type="button"
-            aria-current={name === page ? "page" : undefined}
-            onClick={() => app.go({ page: name, book: book.id })}
-          >
-            {BOOK_PAGES[name].title}
-          </button>
-        ))}
+        {(Object.keys(BOOK_PAGES) as BookPage[])
+          .filter((name) => app.offers(BOOK_PAGES[name]))
+          .map((name) => (
+            <button
+              key={name}
+              type="button"
+              aria-current={name === page ? "page" : undefined}
+              onClick={() => app.go({ page: name, book: book.id })}
+            >
+              {BOOK_PAGES[name].title}
+            </button>
+          ))}
       </nav>
       <span role="status">{reopening ? "正在重新打开…" : status}</span>
     </header>
