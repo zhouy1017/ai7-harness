@@ -1847,7 +1847,8 @@
         "T-228",
         "T-229",
         "T-230",
-        "T-400"
+        "T-400",
+        "T-408"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
@@ -1897,7 +1898,7 @@
     },
     {
       "id": "T-400",
-      "title": "R3 契约：工单、算子声明、迁移与页面登记",
+      "title": "R3 契约：工单、操作、事件与页面登记",
       "phase": "r3_core",
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
@@ -1909,7 +1910,6 @@
       ],
       "allowed_write_paths": [
         "crates/ai7-protocol/**",
-        "crates/ai7-store/migrations/**",
         "crates/ai7-service/src/lib.rs",
         "crates/ai7-service/src/act.rs",
         "crates/ai7-service/src/reads.rs",
@@ -1931,13 +1931,7 @@
         "crates/ai7-service/Cargo.toml",
         "crates/ai7-skills/Cargo.toml",
         "crates/ai7-tasks/Cargo.toml",
-        "tools/deps/rust.tsv",
-        "crates/ai7-store/src/migrate/mod.rs",
-        "crates/ai7-store/src/backup/staging.rs",
-        "crates/ai7-store/src/restore/tables.rs",
-        "crates/ai7-store/src/restore/merge.rs",
-        "tests/fast/backup/mod.rs",
-        "tests/fast/store/**"
+        "tools/deps/rust.tsv"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-1",
@@ -1960,7 +1954,8 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-400"
+        "T-400",
+        "T-408"
       ],
       "allowed_write_paths": [
         "crates/ai7-runtime/**",
@@ -2147,13 +2142,45 @@
       "status": "in_progress"
     },
     {
+      "id": "T-408",
+      "title": "R3 的表：迁移、备份与合并归类",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-224",
+        "T-225",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-store/migrations/**",
+        "crates/ai7-store/src/migrate/mod.rs",
+        "crates/ai7-store/src/backup/staging.rs",
+        "crates/ai7-store/src/restore/tables.rs",
+        "crates/ai7-store/src/restore/merge.rs",
+        "tests/fast/backup/mod.rs",
+        "tests/fast/store/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/operators-and-recipes.md#§SQLite 增量表",
+        "docs/0.9/architecture.md#§八块随书常驻",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定",
+        "docs/0.9/research/02-map-extraction.md#§数据结构",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup:: && cargo test --locked -p ai7-tests --test fast restore::",
+      "card_path": "tasks/cards/T-408.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-410",
       "title": "原始发现与覆盖账",
       "phase": "r3_core",
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-400"
+        "T-400",
+        "T-408"
       ],
       "allowed_write_paths": [
         "crates/ai7-marks/src/findings/**",
