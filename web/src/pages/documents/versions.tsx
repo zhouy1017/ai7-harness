@@ -7,7 +7,12 @@ import { useApp, useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { useWhole } from "../versions/reading";
 import { timeOf } from "../versions/state";
+import { useSteady } from "./fresh";
 import { SOURCES } from "./words";
+
+/** 各稿的号。看旧版时，它依据的是第几稿，也从这里认。 */
+export const roundsOf = (manuscript: ManuscriptId) =>
+  ({ name: "versions.rounds", params: { manuscript, after: null } }) as const;
 
 export function VersionsRail({
   manuscript,
@@ -33,10 +38,8 @@ export function VersionsRail({
   const versions = useWhole(useRead(op), (after) =>
     client.read({ name: op.name, params: { ...op.params, after } }),
   );
-  const rounds = useRead({
-    name: "versions.rounds",
-    params: { manuscript, after: null },
-  });
+  const whole = useSteady(versions.whole, doc.id);
+  const rounds = useRead(roundsOf(manuscript));
   const [name, setName] = useState("");
   const save = async () => {
     const wanted = name.trim();
@@ -76,7 +79,7 @@ export function VersionsRail({
             <span>现在的样子</span>
           </button>
         </li>
-        {versions.whole?.items.map((one) => {
+        {whole?.items.map((one) => {
           const round = rounds.value?.items.find(({ id }) => id === one.round);
           return (
             <li key={one.number}>
@@ -101,8 +104,8 @@ export function VersionsRail({
           );
         })}
       </ul>
-      {!!versions.whole?.unreadable && (
-        <p>有 {versions.whole.unreadable} 版读不出来，别的照常。</p>
+      {!!whole?.unreadable && (
+        <p>有 {whole.unreadable} 版读不出来，别的照常。</p>
       )}
     </div>
   );

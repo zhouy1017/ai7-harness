@@ -10,7 +10,10 @@ const PREFIX = "ai7-document-draft ";
 /** 记一次最多等多久。过了还没做完的，不算记下。 */
 const LIMIT_MS = 2000;
 /** 打开时最多等多久。上次没存的字多半就在里面，宁可慢一点。 */
-const READ_LIMIT_MS = 10_000;
+const READ_LIMIT_MS = 30_000;
+/** 没读成的，隔这么久再读，一共读几次。刚被强行结束过，头一次打开偶尔打不开。 */
+const READ_AGAIN_MS = 500;
+const READ_TIMES = 5;
 
 interface Row {
   key: string;
@@ -45,8 +48,11 @@ export class Local {
     void this.#put({ key, stamp, text: null });
   }
 
-  /** 记着的各份。读不懂的不动它。 */
-  async load(): Promise<[key: string, value: unknown][]> {
+  /** 记着的各份，读不懂的不动它。`whole` 是都读出来了；没有的，可能还有几份没看到。 */
+  async load(): Promise<{
+    found: [key: string, value: unknown][];
+    whole: boolean;
+  }> {
     const rows = new Map<string, Row>();
     const take = (row: Row): void => {
       if (row.stamp > (rows.get(row.key)?.stamp ?? -1)) rows.set(row.key, row);
@@ -73,7 +79,7 @@ export class Local {
         // 读不懂的不动它。
       }
     }
-    return found;
+    return { found, whole: !!kept };
   }
 
   #next(): number {
@@ -87,8 +93,12 @@ export class Local {
   }
 
   async #all(): Promise<Row[] | undefined> {
-    const asked = await this.#run("readonly", (store) => store.getAll());
-    return asked?.result as Row[] | undefined;
+    for (let nth = 1; ; nth++) {
+      const asked = await this.#run("readonly", (store) => store.getAll());
+      if (asked) return asked.result as Row[];
+      if (nth === READ_TIMES) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, READ_AGAIN_MS));
+    }
   }
 
   /** 一个事务。做完了返回那个请求，做不成是空的。先叫的先做。 */

@@ -4,9 +4,16 @@ import type { BookId } from "../../generated/BookId";
 import type { DocumentId } from "../../generated/DocumentId";
 import type { TaskDetail } from "../../generated/TaskDetail";
 import type { TaskId } from "../../generated/TaskId";
+import type { TaskState } from "../../generated/TaskState";
 import { gapWords, TASK_ACTIONS, TASK_STATES } from "../../features/why/words";
-import { useRead } from "../../shell/context";
+import { useApp, useRead } from "../../shell/context";
 import { useLatest } from "../../shell/tasks";
+
+const STOPPED: readonly TaskState[] = [
+  "interrupted",
+  "failed",
+  "done_with_gaps",
+];
 
 export function TaskCard(props: {
   book: BookId;
@@ -32,6 +39,7 @@ function Card({
   onStop: (task: TaskId) => void;
   onOpen: (document: DocumentId, version: number) => void;
 }) {
+  const app = useApp();
   const task = useLatest(detail.summary);
   const why = task.why && gapWords(task.why);
   return (
@@ -51,6 +59,15 @@ function Card({
             {TASK_ACTIONS.cancel}
           </button>
         )}
+      {/* 停下了怎么接着做、要不要重发，都在任务那里办。 */}
+      {(why || STOPPED.includes(task.state)) && (
+        <button
+          type="button"
+          onClick={() => app.go({ page: "tasks", task: task.task })}
+        >
+          看那个任务
+        </button>
+      )}
       {task.state === "cancelled" && <p>没有存成版本，原来的各版都没动。</p>}
       {detail.products.map(
         (one) =>

@@ -2,28 +2,35 @@
 // 切页、换书、这一页被放掉再装，都还在。
 
 import type { BookId } from "../../generated/BookId";
+import type { Channel } from "../../generated/Channel";
 import type { DocumentId } from "../../generated/DocumentId";
 import type { DocumentKind } from "../../generated/DocumentKind";
 import type { TaskId } from "../../generated/TaskId";
 import type { App } from "../../shell/app";
 import { Store } from "../../shell/store";
 import { HandEdits } from "./edits";
+import type { Doubt } from "./intent";
 
-export interface Choice {
-  label: string;
-  /** 点了做什么：改这一篇、新写这一种，或者打开这一版。 */
-  doc?: DocumentId;
-  kind?: DocumentKind;
-  open?: number;
-  anyVersion?: boolean;
+/** 要新写的一篇：写哪一种、给谁看、发到哪。 */
+export interface Wanted {
+  what: DocumentKind;
+  audience: string | null;
+  channel: Channel;
 }
+
+/** 追问里能点的一样。按钮上的字由画的时候照清单现写，写着的是哪一版，做的就是哪一版。 */
+export type Choice =
+  | { do: "revise"; document: DocumentId }
+  /** 把框换成“另写一篇”。 */
+  | { do: "write" }
+  /** 只是打开旧版看。 */
+  | { do: "open"; document: DocumentId; version: number };
 
 export interface Message {
   from: "me" | "ai";
   text: string;
-  /** 追问：编辑原来说的话和能点的几样。 */
-  asked?: string;
-  choices?: Choice[];
+  /** 追问：为什么问，编辑原来说的话，能点的几样。 */
+  ask?: { about: Doubt["about"]; text: string; choices: Choice[] };
   /** 这句话开了哪个任务。 */
   task?: TaskId;
   /** 要配模型的，给一个去设置的按钮。 */
@@ -35,6 +42,8 @@ export class Desk {
   /** 变了就加一。 */
   readonly tick = new Store(0);
   readonly #typed = new Map<DocumentId, string>();
+  /** 框里要做的是另写一篇。没有的就是改开着的这一篇。 */
+  readonly #drafts = new Map<DocumentId, Wanted>();
   readonly #messages = new Map<DocumentId, Message[]>();
   /** 正在发的那几篇。连点、连着说两句，第二下不收。 */
   readonly #busy = new Set<DocumentId>();
@@ -90,6 +99,24 @@ export class Desk {
   type(document: DocumentId, text: string): void {
     this.#typed.set(document, text);
     this.#changed();
+  }
+
+  draft(document: DocumentId): Wanted | undefined {
+    return this.#drafts.get(document);
+  }
+
+  /** 框旁边改成写这样一篇；空着是改回开着的这一篇。 */
+  aim(document: DocumentId, draft?: Wanted): void {
+    if (draft) this.#drafts.set(document, draft);
+    else this.#drafts.delete(document);
+    this.#changed();
+  }
+
+  /** 没开始成的放回框里，不用重打、重选。编辑已经又写了别的，就不去动它。 */
+  back(document: DocumentId, text: string, draft?: Wanted): void {
+    if (this.typed(document) || this.draft(document)) return;
+    this.#typed.set(document, text);
+    this.aim(document, draft);
   }
 
   /** 只清掉真正发出去的字：框里后来又打了别的，留着。 */

@@ -2,7 +2,13 @@
 //
 // 左边是这本书的文档，中间是开着的那一篇，右边是“和 AI 改这一篇”或者版本清单。
 
-import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "preact/hooks";
 import type { AttemptId } from "../../generated/AttemptId";
 import type { BookId } from "../../generated/BookId";
 import type { DocumentId } from "../../generated/DocumentId";
@@ -15,51 +21,50 @@ import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
 import { useWhole } from "../versions/reading";
-import { timeOf } from "../versions/state";
 import { useActions } from "./actions";
 import { Chat } from "./chat";
-import { type Choice, deskOf, type Message } from "./desk";
-import { ConfirmRevise, NewDocument, type Wanted } from "./dialogs";
+import { type Choice, deskOf, type Message, type Wanted } from "./desk";
+import { ConfirmRevise, NewDocument, type Written } from "./dialogs";
 import { unsaved } from "./edits";
-import { type Intent, intentOf, writing } from "./intent";
+import { useSteady } from "./fresh";
+import { type Doubt, doubtOf } from "./intent";
 import { Reader } from "./reader";
 import { VersionsRail } from "./versions";
-import {
-  CHANNELS,
-  GROUPS,
-  KINDS,
-  roundWords,
-  SOURCES,
-  standingFlag,
-  WRITABLE,
-} from "./words";
+import { tidy, wantedFor } from "./wanted";
+import { callAll, GROUPS, roundWords, SOURCES, standingFlag } from "./words";
 import "./documents.css";
 
 type Rail = "ai" | "versions" | undefined;
 
+const NONE: readonly DocumentSummary[] = [];
+
 /** 窗口够宽，右栏一开始就摆着。 */
 const WIDE = 1280;
 
-/** 追问里能点的几篇。重名的写明第几版、给谁看、什么时候改的，好认。 */
-function choicesOf(
-  some: readonly DocumentSummary[],
-  here: DocumentId,
-): Choice[] {
-  const used = new Set<string>();
-  return some.map((one) => {
-    const twins = some.filter(({ title }) => title === one.title);
-    const about = [
-      `第 ${one.at.version} 版`,
-      ...(one.audience ? [`给${one.audience}看`] : []),
-      `${timeOf(one.changed_at)} 改过`,
-    ];
-    const name =
-      twins.length > 1 ? `${one.title}（${about.join("，")}）` : one.title;
-    let label = one.id === here ? `改开着的这篇：${name}` : name;
-    for (let nth = 2; used.has(label); nth++) label = `${name} ${nth}`;
-    used.add(label);
-    return { label, doc: one.id };
-  });
+/**
+ * 右栏的下沿贴着窗口的下沿。上面多出一条提示时也一样：不然说话的框正好给挤到窗口外面。
+ */
+function useFit(on: boolean) {
+  const box = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const rail = box.current;
+    if (!rail || !on) return;
+    const fit = () => {
+      const { top } = rail.getBoundingClientRect();
+      rail.style.height = `${innerHeight - top}px`;
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(document.body);
+    addEventListener("resize", fit);
+    addEventListener("scroll", fit);
+    return () => {
+      watch.disconnect();
+      removeEventListener("resize", fit);
+      removeEventListener("scroll", fit);
+    };
+  }, [on]);
+  return box;
 }
 
 export function Page({ session }: { session: Session }) {
@@ -78,7 +83,9 @@ export function Page({ session }: { session: Session }) {
   const list = useWhole(useRead(op), (after) =>
     app.client.read({ name: op.name, params: { manuscript, after } }),
   );
-  const docs = list.whole?.items ?? [];
+  const whole = useSteady(list.whole, manuscript);
+  const docs = whole?.items ?? NONE;
+  const called = useMemo(() => callAll(docs), [docs]);
   const chosen = desk.current(book);
   const found = docs.find(({ id }) => id === chosen);
   // 刚叫写的那一篇，清单里还没有。
@@ -103,13 +110,20 @@ export function Page({ session }: { session: Session }) {
   const [rail, setRail] = useState<Rail>(() =>
     innerWidth >= WIDE ? "ai" : undefined,
   );
-  const [creating, setCreating] = useState(false);
+  const railBox = useFit(shown && !!rail && !!doc);
+  /** 正开着“新建”。`first` 是上回没有开始成的。 */
+  const [creating, setCreating] = useState<{ first?: Written }>();
+  /** 正请编辑确认的。`whole` 是打开时那一版的样子：写着哪一版，开始的就是哪一版。 */
   const [confirming, setConfirming] = useState<{
     doc: DocumentSummary;
+    whole: string;
     name: string;
     how: Revision;
-    said: string;
   }>();
+  const focus = useRef<"box" | "fields" | undefined>(undefined);
+  /** 现在开着哪一篇。等回话的时候编辑可能换了篇。 */
+  const open = useRef<DocumentId | undefined>(undefined);
+  open.current = doc?.id;
 
   // 从别处过来指着哪一篇、第几版的，照它打开。离开这一页，旧版就收起来。
   useLayoutEffect(() => {
@@ -181,145 +195,191 @@ export function Page({ session }: { session: Session }) {
     document: target,
   });
 
+  const confirm = (target: DocumentSummary, how: Revision, name: string) => {
+    const whole = called.get(target.id)?.whole ?? target.title;
+    setConfirming({ doc: target, whole, name, how });
+  };
+
+  /** 照编辑看见的那一篇那一版 `target` 改。 */
   const revise = async (
     target: DocumentSummary,
     how: Revision,
-    said: string,
     name: string,
     resend: AttemptId[] = [],
   ) => {
     setView(undefined);
+    const asked = how.kind === "continue" ? how.asked : undefined;
+    // 没有开始的，话放回框里，不用重打。说不准的先不放，免得顺手又发一遍。
+    const back = () => {
+      if (asked !== undefined) desk.back(target.id, asked);
+    };
     const done = await actions.revise(
       where(target.id),
-      (base) => ({ kind: "revise", document: target.id, base, how }),
-      said,
-      { resend },
+      target.title,
+      target.at.version,
+      how,
+      asked === undefined ? name : `改：${asked}`,
+      resend,
+      back,
     );
-    if (done === "resend") {
-      setConfirming({ doc: target, name, how, said });
-    } else if (done && how.kind === "continue") {
-      desk.sent(target.id, how.asked);
-    }
-    return done;
+    if (done === "resend") confirm(target, how, name);
+    if (done === false || done === "resend") back();
+    else if (asked !== undefined) desk.sent(target.id, asked);
   };
 
+  /** 编辑没有在写别的，才可以替他换到新的一篇。 */
+  const idle = (from: DocumentId | undefined): boolean => {
+    const route = app.route.value;
+    const here =
+      !!route &&
+      "book" in route &&
+      route.book === book &&
+      route.page === "documents";
+    const at = document.activeElement;
+    const typing =
+      !!at?.matches("textarea, input") && !at.closest(".ai7-doc-chat");
+    const saying = !!from && (!!desk.typed(from) || !!desk.draft(from));
+    return (
+      here &&
+      open.current === from &&
+      !typing &&
+      !saying &&
+      !document.querySelector("dialog[open]")
+    );
+  };
+
+  /** 另写一篇，照编辑选好的写。没有开始成的，选的和说的都还给他。 */
   const create = async (
-    wanted: Wanted,
-    said: string,
-    from: DocumentId | undefined,
+    { wanted, asked }: Written,
     resend: AttemptId[] = [],
   ) => {
+    const from = doc?.id;
+    const back = () => {
+      if (from) desk.back(from, asked, wanted);
+      else setCreating({ first: { wanted, asked } });
+    };
     const made = await actions.create(
       { book, manuscript },
-      (id) => ({ kind: "write", document: id, ...wanted }),
-      said,
+      tidy(wanted),
+      asked || null,
       from,
-      { resend },
+      resend,
+      back,
     );
-    if (made) look(made, undefined);
+    if (!made) return back();
+    if (made === "unsure" || !idle(from)) return;
+    // 光标在说话的框里的，跟到新的一篇那里。
+    if (document.activeElement?.closest(".ai7-doc-chat")) focus.current = "box";
+    look(made, undefined);
   };
 
-  /** 右栏里说的一句话，或者点了追问里的一样。 */
-  const send = (text: string, choice?: Choice) => {
+  /** 框换成另写一篇，或者换回来。 */
+  const aim = (draft: Wanted | "start" | undefined, moved: boolean) => {
     if (!doc) return;
-    const target = docs.find(({ id }) => id === choice?.doc);
-    const intent: Intent = choice?.kind
-      ? writing(text, choice.kind, false)
-      : intentOf(text, docs, doc, target);
-    // 说的是另一篇的，话和卡片记在那一篇名下。
-    const at = target?.id ?? doc.id;
-    if (at !== doc.id) look(at, undefined);
-    const say = (reply: Omit<Message, "from">) =>
-      desk.say(at, { from: "ai", ...reply });
-    // 认错了的时候，一点就回到开着的这一篇。
-    const keepHere: Choice = { label: "就改开着的这篇", doc: doc.id };
-    desk.say(at, { from: "me", text });
-    desk.sent(doc.id, text);
-    switch (intent.op) {
-      case "new": {
-        const { kind, audience, channel, several } = intent;
-        const said = `好，另写一篇${KINDS[kind]}，不动已有的。${
-          audience ? `给${audience}看，` : "按"
-        }${CHANNELS[channel]}${audience ? "用" : "来写"}。${
-          several ? "一次写一篇，还要的话再说一次。" : ""
-        }`;
-        const wanted = { what: kind, audience, channel, asked: text };
-        void create(wanted, said, at);
-        return;
-      }
-      case "askKind":
-        return say({
-          text: "要写哪一种？",
-          asked: text,
-          choices: [
-            ...WRITABLE.map((kind) => ({ label: KINDS[kind], kind })),
-            keepHere,
-          ],
-        });
-      case "which": {
-        const clash = intent.why === "named";
-        return say({
-          text: clash
-            ? "你开着的和话里指的不是同一篇。改哪一篇？"
-            : "改哪一篇？",
-          asked: text,
-          choices: choicesOf(intent.choices, doc.id),
-        });
-      }
-      case "none":
-        return say({
-          text: `这本书还没有${KINDS[intent.kind]}。要改哪一篇，点名告诉我；要新写，说“写一篇${KINDS[intent.kind]}”。`,
-          asked: text,
-          choices: [keepHere],
-        });
-      case "busy":
-        return say({
-          text: `“${intent.doc.title}”正在写。等它写完，或者先取消那个任务，再说怎么改。`,
-        });
-      case "readonly":
-        return say({
-          text: `“${intent.doc.title}”是旧版带来的，只能看。要接着写，就新写一篇。`,
-        });
-      case "oldVersion": {
-        const { doc: it, want } = intent;
-        if (!choice?.anyVersion) {
-          const asked = want > 0 ? `第 ${want} 版` : "上一版";
-          return say({
-            text: `你说的是${asked}，“${it.title}”现在是第 ${it.at.version} 版。我只在现在的样子上改，不动旧版。要从旧版改起，先打开它，点“恢复到这一版”。`,
-            asked: text,
-            choices: [
-              {
-                label: `就在现在的第 ${it.at.version} 版上改`,
-                doc: it.id,
-                anyVersion: true,
-              },
-              ...(want > 0 && want < it.at.version
-                ? [{ label: `打开第 ${want} 版`, doc: it.id, open: want }]
-                : []),
-            ],
-          });
-        }
-        return reviseBy(it, text);
-      }
-      case "revise":
-        return reviseBy(intent.doc, text);
-    }
+    if (moved) focus.current = draft ? "fields" : "box";
+    desk.aim(
+      doc.id,
+      draft === "start" ? wantedFor(desk.typed(doc.id), doc) : draft,
+    );
   };
 
-  const reviseBy = (target: DocumentSummary, text: string) => {
-    const said = `在“${target.title}”现在的样子上改：${text}`;
-    const how: Revision = { kind: "continue", asked: text };
-    void revise(target, how, said, "接着改这一篇").then((started) => {
-      // 确定没有开始的，话放回框里，不用重打。说不准的不放，免得顺手又发一遍。
-      const back = started === false || started === "resend";
-      if (back && !desk.typed(target.id)) desk.type(target.id, text);
-    });
+  /** 换成别的篇：打开那一篇，框里的话带过去。那边本来就有没发的话，两边的都留着。 */
+  const switchTo = (target: DocumentId) => {
+    if (!doc) return;
+    const text = desk.typed(doc.id);
+    if (text && !desk.typed(target)) {
+      desk.type(target, text);
+      desk.type(doc.id, "");
+    }
+    focus.current = "box";
+    look(target, undefined);
+  };
+
+  /** 右栏里说的一句话。做的就是框旁边写着的；话里明说了别的，先问。 */
+  const send = (text: string) => {
+    if (!doc) return;
+    const draft = desk.draft(doc.id);
+    // 点按钮发的，按钮跟着就灰了，光标回到框里。
+    focus.current = "box";
+    if (text) desk.say(doc.id, { from: "me", text });
+    desk.sent(doc.id, text);
+    if (!draft) return consider(doc, text);
+    desk.aim(doc.id);
+    void create({ wanted: draft, asked: text });
+  };
+
+  const consider = (
+    target: DocumentSummary,
+    text: string,
+    asked?: Doubt["about"],
+  ) => {
+    // 问过版本的不再问；问过是哪一篇的，还要再核版本。
+    const doubt =
+      asked === "version"
+        ? undefined
+        : doubtOf(text, docs, target, asked !== undefined);
+    if (doubt) return ask(target, text, doubt);
+    void revise(target, { kind: "continue", asked: text }, "接着改这一篇");
+  };
+
+  const ask = (target: DocumentSummary, text: string, doubt: Doubt) => {
+    const { about } = doubt;
+    const here: Choice = { do: "revise", document: target.id };
+    const say = (words: string, choices: Choice[]) =>
+      desk.say(target.id, {
+        from: "ai",
+        text: words,
+        ask: { about, text, choices },
+      });
+    switch (about) {
+      case "new":
+        return say(
+          "听着是要另写一篇。要另写，点“另写一篇”，在框上面选好再开始；要改的就是开着的这篇，点后一个。",
+          [{ do: "write" }, here],
+        );
+      case "other":
+        return say("话里提到了书里的另一篇。这句话对哪一篇做？", [
+          ...doubt.docs.map(({ id }): Choice => ({
+            do: "revise",
+            document: id,
+          })),
+          here,
+        ]);
+      case "version": {
+        const { want } = doubt;
+        const { id, title, at } = target;
+        return say(
+          `你说了第 ${want} 版，“${title}”现在是第 ${at.version} 版。AI 只在现在的样子上改，不动旧版。要从旧版改起，先打开它，点“恢复到这一版”。`,
+          [
+            here,
+            ...(want < at.version
+              ? [{ do: "open", document: id, version: want } as const]
+              : []),
+          ],
+        );
+      }
+    }
   };
 
   const choose = (message: Message, choice: Choice) => {
-    if (choice.open !== undefined) return look(choice.doc!, choice.open);
+    if (!doc || !message.ask) return;
+    if (choice.do === "open") return look(choice.document, choice.version);
     if (!desk.answer(message)) return;
-    send(message.asked!, choice);
+    const { about, text } = message.ask;
+    if (choice.do === "write") {
+      const typed = desk.typed(doc.id);
+      desk.type(doc.id, typed ? `${text}\n${typed}` : text);
+      focus.current = "fields";
+      return desk.aim(doc.id, desk.draft(doc.id) ?? wantedFor(text, doc));
+    }
+    focus.current = "box";
+    const target = docs.find(({ id }) => id === choice.document);
+    if (!target) return;
+    if (target.id !== doc.id) {
+      look(target.id, undefined);
+      desk.say(target.id, { from: "me", text });
+    }
+    consider(target, text, about);
   };
 
   const stop = (target: DocumentSummary, task: TaskId) =>
@@ -327,8 +387,6 @@ export function Page({ session }: { session: Session }) {
 
   const jump = (at: Parameters<typeof app.showPlace>[1]) =>
     void app.showPlace(book, at);
-
-  const openCard = (target: DocumentId, wanted: number) => look(target, wanted);
 
   const request = (target: DocumentSummary, how: Revision): TaskRequest => ({
     kind: "revise",
@@ -338,21 +396,23 @@ export function Page({ session }: { session: Session }) {
   });
 
   return (
-    <div class={`ai7-documents${rail && doc ? " has-rail" : ""}`}>
+    <div
+      class={`ai7-documents${rail && doc ? " has-rail" : ""}`}
+      onInput={() => {
+        // 在顶上来的那一篇上动了手，就认它：要看的那一篇这时才到，也不能把它换走。
+        if (doc && !found) desk.select(book, doc.id);
+      }}
+    >
       <aside aria-label="这本书的文档">
         <header>
           <h2>这本书的文档</h2>
-          <button
-            type="button"
-            class="primary"
-            onClick={() => setCreating(true)}
-          >
+          <button type="button" class="primary" onClick={() => setCreating({})}>
             新建
           </button>
         </header>
         {list.error && <ReadFailed op={op} error={list.error} />}
-        {!list.whole && !list.error && <p>正在读…</p>}
-        {list.whole && docs.length === 0 && (
+        {!whole && !list.error && <p>正在读…</p>}
+        {whole && docs.length === 0 && (
           <p>还没有文档。要写新闻稿、内容简介这一类，点“新建”。</p>
         )}
         {(Object.keys(GROUPS) as (keyof typeof GROUPS)[]).map((group) => {
@@ -365,6 +425,7 @@ export function Page({ session }: { session: Session }) {
                 {rows.map((one) => {
                   const edited = desk.edits.entry(manuscript, one.id);
                   const flag = standingFlag(one);
+                  const apart = called.get(one.id)?.apart;
                   return (
                     <li key={one.id}>
                       <button
@@ -373,6 +434,7 @@ export function Page({ session }: { session: Session }) {
                         onClick={() => look(one.id, undefined)}
                       >
                         <span>{one.title}</span>
+                        {apart && <small>{apart}</small>}
                         <small>
                           {one.at.version === 0
                             ? "在写…"
@@ -389,12 +451,12 @@ export function Page({ session }: { session: Session }) {
             </section>
           );
         })}
-        {!!list.whole?.unreadable && (
-          <p>有 {list.whole.unreadable} 篇读不出来，别的照常。</p>
+        {!!whole?.unreadable && (
+          <p>有 {whole.unreadable} 篇读不出来，别的照常。</p>
         )}
       </aside>
       <main>
-        {chosen && list.whole && !found && !starting && (
+        {chosen && whole && !found && !starting && (
           <p role="status">要看的那一篇已经不在了。</p>
         )}
         {starting && (
@@ -412,13 +474,13 @@ export function Page({ session }: { session: Session }) {
             rail={rail}
             onRail={setRail}
             onLook={(wanted) => look(doc.id, wanted, true)}
-            onRevise={(name, how) =>
-              setConfirming({ doc, name, how, said: `${name}。` })
-            }
+            onRevise={(name, how) => confirm(doc, how, name)}
             onRestore={(wanted) =>
-              void actions
-                .restore(where(doc.id), wanted)
-                .then((done) => done && setView(undefined))
+              void actions.restore(where(doc.id), wanted).then((done) => {
+                // 等的时候又去看别的篇的旧版了，不去收它。
+                if (done)
+                  setView((now) => (now?.of === doc.id ? undefined : now));
+              })
             }
             onStop={() => doc.writing && stop(doc, doc.writing)}
             onJump={jump}
@@ -427,6 +489,7 @@ export function Page({ session }: { session: Session }) {
       </main>
       {rail && doc && (
         <section
+          ref={railBox}
           class="ai7-doc-rail"
           aria-label={rail === "ai" ? "和 AI 改这一篇" : "全部版本"}
         >
@@ -443,10 +506,16 @@ export function Page({ session }: { session: Session }) {
               desk={desk}
               doc={doc}
               docs={docs}
+              called={called}
+              dirty={dirty(doc)}
+              looking={version}
+              focus={focus}
               onSend={send}
+              onDraft={aim}
+              onSwitch={switchTo}
               onChoose={choose}
               onStop={(task) => stop(doc, task)}
-              onOpen={openCard}
+              onOpen={look}
             />
           ) : (
             <VersionsRail
@@ -464,32 +533,20 @@ export function Page({ session }: { session: Session }) {
       {creating && (
         <NewDocument
           manuscript={manuscript}
-          onClose={() => setCreating(false)}
-          onStart={(wanted, resend) =>
-            void create(
-              wanted,
-              `好，写一篇${KINDS[wanted.what]}。`,
-              undefined,
-              resend,
-            )
-          }
+          first={creating.first}
+          onClose={() => setCreating(undefined)}
+          onStart={(written, resend) => void create(written, resend)}
         />
       )}
       {confirming && (
         <ConfirmRevise
           manuscript={manuscript}
           name={confirming.name}
-          title={confirming.doc.title}
+          whole={confirming.whole}
           request={request(confirming.doc, confirming.how)}
           onClose={() => setConfirming(undefined)}
           onStart={(resend) =>
-            void revise(
-              confirming.doc,
-              confirming.how,
-              confirming.said,
-              confirming.name,
-              resend,
-            )
+            void revise(confirming.doc, confirming.how, confirming.name, resend)
           }
         />
       )}

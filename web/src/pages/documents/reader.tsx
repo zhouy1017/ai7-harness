@@ -1,6 +1,6 @@
 // 开着的那一篇：标题一行、稿件改过的提醒、手改存得怎么样、正文。旧版盖在原处只读地看。
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { DocumentDetail } from "../../generated/DocumentDetail";
 import type { DocumentSummary } from "../../generated/DocumentSummary";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
@@ -16,7 +16,9 @@ import { Body, Scores } from "./body";
 import type { Desk } from "./desk";
 import { unsaved } from "./edits";
 import { Field } from "./field";
+import { useFresh, useSteady } from "./fresh";
 import { atOf, compare, type Content, contentOf, lines } from "./model";
+import { roundsOf } from "./versions";
 import { AFFECTED, CHANNELS, KINDS, roundWords, standingFlag } from "./words";
 
 export interface ReaderProps {
@@ -44,6 +46,8 @@ export function Reader(props: ReaderProps) {
   } as const;
   const { value, error } = useRead(nothing ? undefined : op);
   useStore(desk.edits.tick);
+  const current = props.version === undefined ? value : undefined;
+  const fresh = useFresh(desk.edits, op, current, error);
   const entry = desk.edits.entry(manuscript, doc.id);
   // 正在写的时候没存上的，写完了再交一次，多半要编辑来定。
   useEffect(() => {
@@ -57,21 +61,38 @@ export function Reader(props: ReaderProps) {
     <>
       {error && <ReadFailed op={op} error={error} />}
       {!value && !error && <p class="ai7-doc-in">正在读…</p>}
-      {value && <Loaded {...props} detail={value} />}
+      {value && <Loaded {...props} detail={value} fresh={fresh} />}
     </>
   );
 }
 
-function Writing({ doc, onStop }: ReaderProps) {
+/** 正在写它的那个任务上能做的。停下了、要重发，都在任务那里办。 */
+function OnTask({ doc, onStop }: ReaderProps) {
+  const app = useApp();
+  return (
+    <>
+      <button type="button" onClick={onStop}>
+        {TASK_ACTIONS.cancel}
+      </button>{" "}
+      <button
+        type="button"
+        onClick={() => app.go({ page: "tasks", task: doc.writing! })}
+      >
+        看那个任务
+      </button>
+    </>
+  );
+}
+
+function Writing(props: ReaderProps) {
+  const { doc } = props;
   return (
     <div class="ai7-doc-in">
       <h2>{doc.title}</h2>
       {doc.writing ? (
         <p role="status">
           在写…
-          <button type="button" onClick={onStop}>
-            {TASK_ACTIONS.cancel}
-          </button>
+          <OnTask {...props} />
         </p>
       ) : (
         <p role="status">这一篇还没有写成任何一版。</p>
@@ -80,8 +101,14 @@ function Writing({ doc, onStop }: ReaderProps) {
   );
 }
 
-function Loaded(props: ReaderProps & { detail: DocumentDetail }) {
-  const { manuscript, desk, doc, detail, version, rail } = props;
+/** 光标在正文里。这时把框换成只能看的，会打断输入法。 */
+const typingHere = (): boolean =>
+  !!document.activeElement?.matches(".ai7-doc-in textarea");
+
+function Loaded(
+  props: ReaderProps & { detail: DocumentDetail; fresh: boolean },
+) {
+  const { manuscript, desk, doc, detail, fresh, version, rail } = props;
   const [asking, setAsking] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -89,21 +116,38 @@ function Loaded(props: ReaderProps & { detail: DocumentDetail }) {
     setAsking(false);
     setComparing(false);
   }, [version]);
+  // 键盘点了“恢复到这一版”，光标跟到“确认恢复”上；说不恢复，再回来。
+  const confirm = useRef<HTMLButtonElement>(null);
+  const restore = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
+  useLayoutEffect(() => {
+    if (asking) confirm.current?.focus();
+    else if (asked.current) restore.current?.focus();
+    asked.current = asking;
+  }, [asking]);
 
   const old = version !== undefined;
-  const read = { at: atOf(detail), content: contentOf(detail) };
+  // 每一版各记各的依据：旧版依据的稿次，不是最新一版的。
+  const rounds = useRead(old ? roundsOf(manuscript) : undefined);
+  const round = old
+    ? (rounds.value?.items.find(({ id }) => id === detail.version.round)
+        ?.number ?? null)
+    : doc.round_number;
+  const read = { at: atOf(detail), content: contentOf(detail), fresh };
   const content = old
     ? read.content
     : desk.edits.shown(manuscript, doc.id, read);
   const entry = desk.edits.entry(manuscript, doc.id);
-  const at = entry && desk.edits.ahead(entry, read.at) ? entry.base : read.at;
+  const at = entry && desk.edits.ahead(entry, read) ? entry.base : read.at;
   const writing = !!doc.writing;
   const editable =
     !old &&
     !doc.read_only &&
     !writing &&
     !desk.busy(doc.id) &&
-    desk.edits.loaded;
+    desk.edits.loaded &&
+    // 刚换过服务、还没有重读：先不让改。正打着的不拦，交以前会再对一次。
+    (fresh || (!!entry && unsaved(entry)) || typingHere());
   const change = (now: Content) =>
     desk.edits.change(manuscript, doc.id, read, now);
   const revisable = !doc.read_only && !writing && !desk.busy(doc.id);
@@ -120,6 +164,7 @@ function Loaded(props: ReaderProps & { detail: DocumentDetail }) {
           </button>
           {!doc.read_only && !asking && (
             <button
+              ref={restore}
               type="button"
               class="primary"
               disabled={writing || desk.busy(doc.id)}
@@ -135,6 +180,7 @@ function Loaded(props: ReaderProps & { detail: DocumentDetail }) {
             <p>
               照第 {version} 版另起一版。现在没存成版的手改先存成一版，不丢。
               <button
+                ref={confirm}
                 type="button"
                 class="primary"
                 onClick={() => {
@@ -208,7 +254,7 @@ function Loaded(props: ReaderProps & { detail: DocumentDetail }) {
           >
             第 {old ? version : at.version} 版 · 版本
           </button>
-          <span>{roundWords(doc.round_number)}</span>
+          {(!old || rounds.value) && <span>{roundWords(round)}</span>}
           {flag && !changed && <span class="ai7-doc-flag">{flag}</span>}
           {!old && !doc.read_only && (
             <button
@@ -224,12 +270,10 @@ function Loaded(props: ReaderProps & { detail: DocumentDetail }) {
         {writing && (
           <p>
             这一篇正在写，写完以前不能改。
-            <button type="button" onClick={props.onStop}>
-              {TASK_ACTIONS.cancel}
-            </button>
+            <OnTask {...props} />
           </p>
         )}
-        {!old && <Saving {...props} edits={at.edits} />}
+        {!old && <Saving {...props} edits={at.edits} fresh={fresh} />}
         {old && comparing ? (
           <Compared {...props} before={content} />
         ) : (
@@ -257,7 +301,8 @@ function Saving({
   desk,
   doc,
   edits,
-}: ReaderProps & { edits: number }) {
+  fresh,
+}: ReaderProps & { edits: number; fresh: boolean }) {
   const app = useApp();
   const entry = desk.edits.entry(manuscript, doc.id);
   const copy = () =>
@@ -302,9 +347,11 @@ function Saving({
       ? "正在保存手改…"
       : entry?.status === "held"
         ? ""
-        : edits > 0
-          ? "手改已自动保存，还没存成版本"
-          : "已保存";
+        : !fresh || !desk.edits.loaded
+          ? "正在重新读这一篇…"
+          : edits > 0
+            ? "手改已自动保存，还没存成版本"
+            : "已保存";
   return (
     <>
       <p role="status" class="ai7-doc-saved">
@@ -322,6 +369,11 @@ function Saving({
         </p>
       )}
       {unstored}
+      {desk.edits.missed && (
+        <p role="alert">
+          这台电脑上记着的字这次没有读出来。上次要是有没存上的字，先别在这里接着打，关掉软件再打开，多半就找得回来。
+        </p>
+      )}
     </>
   );
 }
@@ -336,12 +388,13 @@ function Affected({ manuscript, doc, onJump }: ReaderProps) {
   const places = useWhole(useRead(op), (after) =>
     client.read({ name: op.name, params: { ...op.params, after } }),
   );
+  const whole = useSteady(places.whole, doc.id);
   if (places.error) return <ReadFailed op={op} error={places.error} />;
-  if (!places.whole) return <p>正在核对…</p>;
-  if (places.whole.items.length === 0) return <p>没有列出牵涉的地方。</p>;
+  if (!whole) return <p>正在核对…</p>;
+  if (whole.items.length === 0) return <p>没有列出牵涉的地方。</p>;
   return (
     <ul aria-label="牵涉的地方" class="ai7-doc-affected">
-      {places.whole.items.map((one, nth) => (
+      {whole.items.map((one, nth) => (
         <li key={nth}>
           <strong>{AFFECTED[one.why]}</strong>
           {one.then && (

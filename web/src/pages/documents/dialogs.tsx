@@ -4,9 +4,7 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AttemptId } from "../../generated/AttemptId";
-import type { Channel } from "../../generated/Channel";
 import type { DocumentId } from "../../generated/DocumentId";
-import type { DocumentKind } from "../../generated/DocumentKind";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { TaskPreview } from "../../generated/TaskPreview";
 import type { TaskRequest } from "../../generated/TaskRequest";
@@ -14,7 +12,8 @@ import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
-import { CHANNELS, KINDS, WRITABLE } from "./words";
+import type { Wanted } from "./desk";
+import { WantedFields } from "./wanted";
 
 const TIERS = { low: "低", medium: "中", high: "高" } as const;
 
@@ -124,7 +123,7 @@ function Seen({
 export function ConfirmRevise({
   manuscript,
   name,
-  title,
+  whole,
   request,
   onClose,
   onStart,
@@ -132,8 +131,8 @@ export function ConfirmRevise({
   manuscript: ManuscriptId;
   /** 做什么：按改动更新另起一版、整篇重写…… */
   name: string;
-  /** 哪一篇。 */
-  title: string;
+  /** 哪一篇哪一版。 */
+  whole: string;
   request: TaskRequest;
   onClose: () => void;
   onStart: (resend: AttemptId[]) => void;
@@ -141,7 +140,7 @@ export function ConfirmRevise({
   const check = useCheck(manuscript, request);
   return (
     <Dialog label={name} onClose={onClose}>
-      <p>范围：“{title}”这一篇。写完另起一版，原来的各版不动。</p>
+      <p>范围：{whole}。写完另起一版，原来的各版不动。</p>
       {check.node}
       <footer>
         <button type="button" onClick={onClose}>
@@ -163,74 +162,37 @@ export function ConfirmRevise({
   );
 }
 
-export interface Wanted {
-  what: DocumentKind;
-  audience: string | null;
-  channel: Channel;
-  asked: string | null;
-}
+/** `asked` 是编辑提的要求。 */
+export type Written = { wanted: Wanted; asked: string };
 
 export function NewDocument({
   manuscript,
+  first,
   onClose,
   onStart,
 }: {
   manuscript: ManuscriptId;
+  /** 上回没有开始成的，照着再摆出来。 */
+  first: Written | undefined;
   onClose: () => void;
-  onStart: (wanted: Wanted, resend: AttemptId[]) => void;
+  onStart: (written: Written, resend: AttemptId[]) => void;
 }) {
-  const [what, setWhat] = useState<DocumentKind>("press");
-  const [audience, setAudience] = useState("");
-  const [channel, setChannel] = useState<Channel>("external");
-  const [asked, setAsked] = useState("");
+  const [wanted, setWanted] = useState<Wanted>(
+    first?.wanted ?? { what: "press", audience: null, channel: "external" },
+  );
+  const [asked, setAsked] = useState(first?.asked ?? "");
   // 看模型用不着那几个字：打一个字就问一次服务不值得。
   const [document] = useState(() => randomId<DocumentId>());
   const check = useCheck(manuscript, {
     kind: "write",
     document,
-    what,
+    ...wanted,
     audience: null,
-    channel,
     asked: null,
   });
   return (
     <Dialog label="新建文档" onClose={onClose}>
-      <fieldset>
-        <legend>写什么</legend>
-        {WRITABLE.map((kind) => (
-          <label key={kind}>
-            <input
-              type="radio"
-              name="kind"
-              checked={what === kind}
-              onChange={() => setWhat(kind)}
-            />
-            {KINDS[kind]}
-          </label>
-        ))}
-      </fieldset>
-      <label>
-        给谁看
-        <input
-          value={audience}
-          placeholder="可以不填，不填按对外写"
-          onInput={(event) => setAudience(event.currentTarget.value)}
-        />
-      </label>
-      <fieldset>
-        <legend>发到哪</legend>
-        {(["external", "internal", "author"] as const).map((one) => (
-          <label key={one}>
-            <input
-              type="radio"
-              name="channel"
-              checked={channel === one}
-              onChange={() => setChannel(one)}
-            />
-            {CHANNELS[one]}
-          </label>
-        ))}
-      </fieldset>
+      <WantedFields name="new" value={wanted} onChange={setWanted} />
       <label>
         要求
         <textarea
@@ -251,13 +213,7 @@ export function NewDocument({
           disabled={!check.ready}
           onClick={() => {
             onClose();
-            const wanted = {
-              what,
-              audience: audience.trim() || null,
-              channel,
-              asked: asked.trim() || null,
-            };
-            onStart(wanted, check.resend);
+            onStart({ wanted, asked: asked.trim() }, check.resend);
           }}
         >
           开始写

@@ -14,6 +14,7 @@ import {
   test,
 } from "@playwright/test";
 import { LINE_END } from "../support/keys";
+import { left, openDoc, para as paraOf } from "./helpers";
 
 function alive(pid: number): boolean {
   try {
@@ -84,10 +85,7 @@ async function press(browser: Browser, base: string): Promise<Page> {
   await expect(page.getByRole("status").first()).toHaveText("已保存");
   await page.evaluate(() => window.app.showsUnfinished.set(true));
   await page.getByRole("button", { name: "文档", exact: true }).click();
-  await page
-    .getByRole("complementary", { name: "这本书的文档" })
-    .getByRole("button", { name: /^新闻稿\s*第/ })
-    .click();
+  await openDoc(page, "新闻稿");
   return page;
 }
 
@@ -100,17 +98,20 @@ test("存不进服务时打的字，软件被强行结束再开还在", async ({
   try {
     let page = await press(one.browser, baseURL!);
     await page.evaluate(() => window.fake.hold("documents.save"));
-    const para = () => page.getByRole("textbox", { name: "导语的一段" });
+    const para = () => paraOf(page);
     await para().click();
     await para().press(LINE_END);
     await page.keyboard.type("强行结束以前打的。");
-    // 给本机那一份做完的工夫，仍远短于 localStorage 落盘的间隔。
-    await page.waitForTimeout(1000);
+    // 说了记下了的，马上强行结束也在。
+    await expect.poll(() => left(page)).toMatchObject([{ stored: true }]);
     await one.kill();
 
     one = await start(profile);
     page = await press(one.browser, baseURL!);
-    await expect(para()).toHaveValue("新闻稿第二版。强行结束以前打的。");
+    // 刚被结束过的库，机器忙时头一次打开要等一会儿。
+    await expect(para()).toHaveValue("新闻稿第二版。强行结束以前打的。", {
+      timeout: 40_000,
+    });
   } finally {
     await one.kill();
     // 浏览器的目录偶尔还没放开：删不掉不算这一条没过。

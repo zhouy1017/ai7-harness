@@ -12,9 +12,18 @@
 .ai7-doc-rail {
   position: sticky;
   top: var(--bar-height);
-  max-height: calc(100vh - var(--bar-height));
   overflow-y: auto;
   padding: 12px;
+}
+
+.ai7-documents > aside {
+  max-height: calc(100vh - var(--bar-height));
+}
+
+/* 高由 index.tsx 量：下沿一直贴着窗口的下沿。 */
+.ai7-doc-rail {
+  display: flex;
+  flex-direction: column;
 }
 
 .ai7-documents > aside {
@@ -212,9 +221,85 @@ textarea.ai7-doc-para:hover {
   background: var(--status-attention-surface);
 }
 
-.ai7-doc-chat ol {
+.ai7-doc-chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+/* 头朝下：一打开就在最后一句，后面长高了也还在最后。 */
+.ai7-doc-talk {
+  display: flex;
+  flex: 1;
+  flex-direction: column-reverse;
+  min-height: 72px;
+  overflow-y: auto;
+}
+
+.ai7-doc-chat ol,
+.ai7-doc-aim ul {
+  margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.ai7-doc-chat form {
+  flex: none;
+  padding-top: 8px;
+  border-top: 1px solid var(--boundary);
+}
+
+.ai7-doc-chat form p {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.ai7-doc-aim {
+  margin-bottom: 8px;
+}
+
+.ai7-doc-aim ul {
+  max-height: 30vh;
+  margin-top: 4px;
+  overflow-y: auto;
+}
+
+.ai7-doc-chat .ai7-doc-aim li {
+  margin: 4px 0;
+}
+
+.ai7-doc-aim li > button {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.ai7-doc-wanted > label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.ai7-doc-wanted input:not([type]) {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ai7-doc-wanted fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 6px 0;
+  padding: 4px 8px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
 }
 
 .ai7-doc-chat li {
@@ -235,6 +320,11 @@ textarea.ai7-doc-para:hover {
 
 .ai7-doc-chat li > button {
   margin: 2px 4px 2px 0;
+  text-align: left;
+}
+
+.ai7-doc-chat textarea {
+  max-height: 160px;
 }
 
 .ai7-doc-card {
@@ -246,7 +336,6 @@ textarea.ai7-doc-para:hover {
 
 .ai7-doc-chat textarea,
 .ai7-doc-versions input,
-.ai7-doc-dialog input:not([type]),
 .ai7-doc-dialog textarea {
   width: 100%;
   padding: 4px 8px;
@@ -268,18 +357,6 @@ textarea.ai7-doc-para:hover {
   border-radius: 10px;
   color: var(--text);
   background: var(--surface);
-}
-
-.ai7-doc-dialog fieldset {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  margin: 8px 0;
-}
-
-.ai7-doc-dialog > label {
-  display: block;
-  margin: 8px 0;
 }
 
 .ai7-doc-dialog footer {

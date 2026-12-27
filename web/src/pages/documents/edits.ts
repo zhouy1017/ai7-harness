@@ -3,9 +3,10 @@
 // 放在页面之外，换篇、换书、切页都照样交；关窗、崩掉、刷新以后，本机那一份读回来接着交。
 // 交出去没有回音的，用原来的写号和原样的内容再交：服务认得，不会改两遍。
 // 服务里已经不是改之前那一份了（AI 写了新的一版、别处改过、从备份恢复过），两份都留着，请编辑定。
-// 存上了的只在换库以前算数：换了服务进程、这本书重新装过，一律照读到的摆。
+// 存上了的只在换库以前算数：换了服务进程、这本书重新装过，一律照那以后读到的摆。
 
 import type { DocumentAt } from "../../generated/DocumentAt";
+import type { DocumentDetail } from "../../generated/DocumentDetail";
 import type { DocumentId } from "../../generated/DocumentId";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { ServiceEpoch } from "../../generated/ServiceEpoch";
@@ -17,6 +18,7 @@ import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { Local } from "./local";
 import { atOf, type Content, contentOf, older, same } from "./model";
+import type { UnsavedEdit } from "./unsaved";
 
 /** 停手这么久才交。字早就记在本机了，不怕晚。 */
 const WAIT_MS = 600;
@@ -52,8 +54,10 @@ export interface Entry extends Kept {
   epoch: ServiceEpoch | undefined;
   /** 最早一个没交的字是什么时候打的。 */
   since?: number;
-  /** 本机记下了没有。没记下、又没存上的，关了窗口就没了。 */
+  /** 上一次往本机记，记下了没有。 */
   stored: boolean;
+  /** 本机记着的是哪一份字。和 `now` 是同一份，才是连最后一个字都记下了。 */
+  recorded?: Content;
   /** 读回来的、断开过的：交以前先看服务里现在是什么。 */
   check: boolean;
   busy: boolean;
@@ -68,28 +72,47 @@ const keyOf = (manuscript: ManuscriptId, document: DocumentId): string =>
 export const unsaved = (one: Entry): boolean =>
   !!one.sent || !same(one.now, one.was);
 
+/** 画面读到的那一份。`fresh` 是现在这个服务进程里读的；不是的，可能比手里的还旧。 */
+export interface Read {
+  at: DocumentAt;
+  content: Content;
+  fresh: boolean;
+}
+
 export class HandEdits {
   /** 变了就加一，画面照着重画。 */
   readonly tick = new Store(0);
+  /** 还没存上的各篇。外壳从 `unsaved.ts` 拿。 */
+  readonly left = new Store<readonly UnsavedEdit[]>([]);
   readonly #all = new Map<string, Entry>();
   readonly #local = new Local();
   /** 各本稿件现在装着的是哪一份页面。 */
   readonly #opened = new Map<ManuscriptId, object>();
   /** 最近接上的服务进程。断开的时候还算它。 */
   #epoch: ServiceEpoch | undefined;
+  /** 换过几次服务进程、有书重新装过几次。在这以前读的，不能再信。 */
+  #turn = 0;
+  /** 哪一份是第几次换过以后读的。 */
+  readonly #fresh = new WeakMap<DocumentDetail, number>();
   /** 本机记着的读回来了没有。没读回来以前不让改，免得盖掉它们。 */
   loaded = false;
+  /** 本机记着的没有读全：上次没存上的字可能还有。 */
+  missed = false;
   readonly #loading: Promise<void>;
 
   constructor(readonly app: App) {
     const now = app.client.link;
     if (now.state === "ready") this.#epoch = now.epoch;
     app.link.subscribe((link) => {
-      if (link.state === "ready") this.#epoch = link.epoch;
+      if (link.state === "ready") {
+        if (this.#epoch && this.#epoch !== link.epoch) this.#turn += 1;
+        this.#epoch = link.epoch;
+      }
       for (const one of this.#all.values()) {
         if (link.state !== "ready") one.check = true;
         else if (one.status !== "conflict") void this.#flush(one);
       }
+      this.#changed();
     });
     this.#loading = this.#load();
   }
@@ -102,6 +125,7 @@ export class HandEdits {
     const before = this.#opened.get(manuscript);
     this.#opened.set(manuscript, session);
     if (!before || before === session) return;
+    this.#turn += 1;
     for (const [key, one] of this.#all) {
       if (one.manuscript !== manuscript) continue;
       if (!unsaved(one) && !one.busy) this.#all.delete(key);
@@ -113,9 +137,29 @@ export class HandEdits {
     }
   }
 
-  /** 这一份存上了、读到的还是存上以前的。换库以后读到的旧，是库本来就旧。 */
-  ahead(one: Entry, read: DocumentAt): boolean {
-    return one.epoch === this.#epoch && older(read, one.base);
+  get turn(): number {
+    return this.#turn;
+  }
+
+  /** 这一份是不是现在这个服务进程里读的。没有换过，就都是。 */
+  isFresh(read: DocumentDetail): boolean {
+    return this.#turn === 0 || this.#fresh.get(read) === this.#turn;
+  }
+
+  /** 认定这一份是现在读的。`tell` 是在画面之外认定的，要重画。 */
+  markFresh(read: DocumentDetail, tell = false): void {
+    this.#fresh.set(read, this.#turn);
+    if (tell) this.#changed();
+  }
+
+  /**
+   * 手里这一份存上了、读到的还是存上以前的。换库以后重新读到的旧，是库本来就旧；
+   * 还没有重读的，照手里的摆。
+   */
+  ahead(one: Entry, read: Read): boolean {
+    return (
+      (one.epoch === this.#epoch || !read.fresh) && older(read.at, one.base)
+    );
   }
 
   entry(manuscript: ManuscriptId, document: DocumentId): Entry | undefined {
@@ -125,13 +169,9 @@ export class HandEdits {
   /**
    * 画面上该摆哪一份：还没存上的、刚存上而读到的还是旧的，摆手里的；别的摆读到的。
    */
-  shown(
-    manuscript: ManuscriptId,
-    document: DocumentId,
-    read: { at: DocumentAt; content: Content },
-  ): Content {
+  shown(manuscript: ManuscriptId, document: DocumentId, read: Read): Content {
     const one = this.entry(manuscript, document);
-    if (one && (unsaved(one) || this.ahead(one, read.at))) return one.now;
+    if (one && (unsaved(one) || this.ahead(one, read))) return one.now;
     return read.content;
   }
 
@@ -139,12 +179,12 @@ export class HandEdits {
   change(
     manuscript: ManuscriptId,
     document: DocumentId,
-    read: { at: DocumentAt; content: Content },
+    read: Read,
     now: Content,
   ): void {
     const key = keyOf(manuscript, document);
     let one = this.#all.get(key);
-    if (!one || (!unsaved(one) && !this.ahead(one, read.at))) {
+    if (!one || (!unsaved(one) && !this.ahead(one, read))) {
       one = {
         format: 1,
         manuscript,
@@ -161,6 +201,8 @@ export class HandEdits {
       };
       this.#all.set(key, one);
     }
+    // 照旧画面改的，交以前先对一次。
+    if (!read.fresh) one.check = true;
     one.now = now;
     one.since ??= Date.now();
     this.#keep(one);
@@ -370,14 +412,16 @@ export class HandEdits {
     if (!unsaved(one)) return this.#local.erase(key);
     const kept: Kept = { format, manuscript, document, base, was, now, sent };
     void this.#local.keep(key, kept).then((stored) => {
-      if (one.stored === stored) return;
       one.stored = stored;
+      if (stored) one.recorded = now;
       this.#changed();
     });
   }
 
   async #load(): Promise<void> {
-    for (const [key, value] of await this.#local.load()) {
+    const { found, whole } = await this.#local.load();
+    this.missed = !whole;
+    for (const [key, value] of found) {
       const kept = value as Kept;
       if (kept.format !== 1 || this.#all.has(key)) continue;
       this.#all.set(key, {
@@ -385,6 +429,7 @@ export class HandEdits {
         epoch: undefined,
         status: "saving",
         stored: true,
+        recorded: kept.now,
         check: true,
         busy: false,
         moved: 0,
@@ -397,5 +442,12 @@ export class HandEdits {
 
   #changed(): void {
     this.tick.set(this.tick.value + 1);
+    const left = [...this.#all.values()].filter(unsaved).map((one) => ({
+      manuscript: one.manuscript,
+      document: one.document,
+      title: one.now.title,
+      stored: one.recorded === one.now,
+    }));
+    if (!same(left, this.left.value)) this.left.set(left);
   }
 }

@@ -4,11 +4,13 @@ import type { AffectedWhy } from "../../generated/AffectedWhy";
 import type { Channel } from "../../generated/Channel";
 import type { Conclusion } from "../../generated/Conclusion";
 import type { DocumentGroup } from "../../generated/DocumentGroup";
+import type { DocumentId } from "../../generated/DocumentId";
 import type { DocumentKind } from "../../generated/DocumentKind";
 import type { DocumentSource } from "../../generated/DocumentSource";
 import type { DocumentSummary } from "../../generated/DocumentSummary";
 import type { Grade } from "../../generated/Grade";
 import type { RiskLevel } from "../../generated/RiskLevel";
+import { timeOf } from "../versions/state";
 
 export const GROUPS: Record<DocumentGroup, string> = {
   report: "报告",
@@ -88,3 +90,55 @@ export function standingFlag({
 
 export const roundWords = (round: number | null): string =>
   round === null ? "没有记下依据哪一稿" : `依据第 ${round} 稿`;
+
+const whoOf = ({ audience, channel }: DocumentSummary): string =>
+  `${audience ? `给${audience}看 · ` : ""}${CHANNELS[channel]}`;
+
+/** 一篇怎么写，才不会和别的篇认错。 */
+export interface Called {
+  /** 篇名、给谁看、对内对外、第几版。 */
+  whole: string;
+  /** 有重名的，除了篇名还写些什么。没有重名的是空的。 */
+  apart: string;
+}
+
+/** 给谁看、对内对外都一样的，写上什么时候改的；还一样的，写第几篇。 */
+export function callAll(
+  docs: readonly DocumentSummary[],
+): Map<DocumentId, Called> {
+  const groupBy = (keyOf: (one: DocumentSummary) => string) => {
+    const groups = new Map<string, DocumentId[]>();
+    for (const one of docs) {
+      const key = keyOf(one);
+      const group = groups.get(key);
+      if (group) group.push(one.id);
+      else groups.set(key, [one.id]);
+    }
+    return (one: DocumentSummary) => groups.get(keyOf(one))!;
+  };
+  const alike = groupBy((one) => JSON.stringify([one.title, whoOf(one)]));
+  const timed = (one: DocumentSummary): string =>
+    alike(one).length > 1 ? ` · ${timeOf(one.changed_at)} 改过` : "";
+  const twins = groupBy((one) =>
+    JSON.stringify([one.title, whoOf(one), timed(one)]),
+  );
+  const named = groupBy(({ title }) => title);
+  return new Map(
+    docs.map((one) => {
+      const same = twins(one);
+      const nth =
+        same.length > 1 ? ` · 一样的第 ${same.indexOf(one.id) + 1} 篇` : "";
+      const about = `${whoOf(one)}${timed(one)}${nth}`;
+      return [
+        one.id,
+        {
+          whole: `${one.title} · ${about} · ${versionWords(one)}`,
+          apart: named(one).length > 1 ? about : "",
+        },
+      ];
+    }),
+  );
+}
+
+const versionWords = ({ at }: DocumentSummary): string =>
+  at.version === 0 ? "还没有写成" : `第 ${at.version} 版`;
