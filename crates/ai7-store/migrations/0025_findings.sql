@@ -1,0 +1,163 @@
+-- 书库：原始发现和它们的去向，待核的说法，改这段和提问的记录。
+
+-- 找到就写下，以后不改；去向另记在 finding_fates。要落稿的才变成标记，标记的 finding 指回这里。
+CREATE TABLE findings (
+    id TEXT PRIMARY KEY,
+    task TEXT NOT NULL REFERENCES tasks,
+    step TEXT NOT NULL,
+    -- 哪一种工作找到的，用的哪个模型。本地规则找到的没有模型。
+    work TEXT NOT NULL,
+    model TEXT,
+    category TEXT NOT NULL,
+    -- 依据哪个稿件版本。
+    version TEXT NOT NULL,
+    chapter TEXT,
+    -- 位置和原文由程序回稿件核对过才写。核对不上的三样都空着，不拿模型抄的冒充。
+    paragraph TEXT,
+    range_start INTEGER,
+    range_end INTEGER,
+    -- 书稿文字。
+    quote TEXT,
+    -- 矛盾的另一头这些，也是核对过的位置和原文（JSON，有书稿文字）。
+    related TEXT NOT NULL DEFAULT '[]',
+    reason TEXT NOT NULL,
+    -- 建议改成什么。只指出问题的没有。
+    fix TEXT,
+    -- 依据哪条规则或来源。空的是没有来源，要标“未核实”。
+    rule TEXT,
+    -- 依据哪一档审阅标准。和用字、标点无关的没有。
+    standard TEXT,
+    -- 模型按书面判据选的一档。没有 0–100 的分。
+    sure TEXT NOT NULL CHECK (sure IN ('certain', 'likely', 'doubt')),
+    -- 程序定的“低把握”，不听模型一句话。只影响排序和筛选。
+    low INTEGER NOT NULL CHECK (low IN (0, 1)),
+    -- 机械类，可以成批处理。引文是宽松对上的不行。
+    batch INTEGER NOT NULL CHECK (batch IN (0, 1)),
+    -- 稿件改动以后更新出来的，取代的是哪一条。
+    replaces TEXT,
+    -- 现在的去向，由 finding_fates 的触发器写。刚找到的是 open。
+    fate TEXT NOT NULL DEFAULT 'open',
+    at INTEGER NOT NULL DEFAULT (unixepoch()),
+    format INTEGER NOT NULL DEFAULT 1,
+    CHECK ((quote IS NULL) = (paragraph IS NULL) AND (quote IS NULL) = (range_start IS NULL)
+        AND (quote IS NULL) = (range_end IS NULL)),
+    CHECK (0 <= range_start AND range_start <= range_end)
+) STRICT;
+CREATE INDEX findings_by_chapter ON findings (chapter, fate, category);
+CREATE INDEX findings_by_fate ON findings (fate, category, chapter);
+CREATE INDEX findings_by_task ON findings (task, fate);
+
+CREATE TRIGGER findings_keep BEFORE UPDATE OF
+    id, task, step, work, model, category, version, chapter, paragraph, range_start, range_end,
+    quote, related, reason, fix, rule, standard, sure, low, batch, replaces, at, format
+ON findings
+BEGIN SELECT RAISE(ABORT, 'findings do not change'); END;
+CREATE TRIGGER findings_stay BEFORE DELETE ON findings
+BEGIN SELECT RAISE(ABORT, 'findings stay'); END;
+
+-- 模型复审、回读核对的答复：改、不改、拿不准都记，漏答的记拿不准。
+CREATE TABLE finding_checks (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    finding TEXT NOT NULL REFERENCES findings,
+    verdict TEXT NOT NULL CHECK (verdict IN ('change', 'keep', 'unsure')),
+    reason TEXT,
+    step TEXT NOT NULL,
+    model TEXT NOT NULL,
+    at INTEGER NOT NULL DEFAULT (unixepoch()),
+    format INTEGER NOT NULL DEFAULT 1
+) STRICT;
+CREATE INDEX finding_checks_in_order ON finding_checks (finding, seq);
+
+CREATE TRIGGER finding_checks_keep BEFORE UPDATE ON finding_checks
+BEGIN SELECT RAISE(ABORT, 'finding_checks is append-only'); END;
+CREATE TRIGGER finding_checks_stay BEFORE DELETE ON finding_checks
+BEGIN SELECT RAISE(ABORT, 'finding_checks is append-only'); END;
+
+-- 每条发现去了哪里，一次一行，用 at 最晚的那一行；写的时候 at 不能比已有的小。
+CREATE TABLE finding_fates (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    finding TEXT NOT NULL REFERENCES findings,
+    -- landed 转成标记、merged 并进别的发现、dropped 舍弃、listed 只列在报告里、collate 待对底本、
+    -- withdrawn 稿件改动以后撤销。没有落稿的不算编辑不采纳。
+    fate TEXT NOT NULL,
+    -- 成了哪条标记，并进了哪条发现。
+    went TEXT,
+    reason TEXT,
+    at INTEGER NOT NULL DEFAULT (unixepoch()),
+    format INTEGER NOT NULL DEFAULT 1,
+    CHECK (fate NOT IN ('landed', 'merged') OR went IS NOT NULL),
+    CHECK (fate <> 'dropped' OR reason IS NOT NULL)
+) STRICT;
+CREATE INDEX finding_fates_latest ON finding_fates (finding, at, seq);
+
+CREATE TRIGGER finding_fates_set AFTER INSERT ON finding_fates BEGIN
+    UPDATE findings SET fate = (
+        SELECT fate FROM finding_fates WHERE finding = NEW.finding ORDER BY at DESC, seq DESC LIMIT 1
+    ) WHERE id = NEW.finding;
+END;
+CREATE TRIGGER finding_fates_keep BEFORE UPDATE ON finding_fates
+BEGIN SELECT RAISE(ABORT, 'finding_fates is append-only'); END;
+CREATE TRIGGER finding_fates_stay BEFORE DELETE ON finding_fates
+BEGIN SELECT RAISE(ABORT, 'finding_fates is append-only'); END;
+
+-- 书里说到的、可以拿去核查的事实。每本都抽，不联网时先排着；查出来的结论由联网核查另记，按 key 对。
+CREATE TABLE claims (
+    id TEXT PRIMARY KEY,
+    task TEXT NOT NULL REFERENCES tasks,
+    -- 通读抽的，跟着这一章的条目；这一章重读以后，旧条目的不再算。临时专项抽的没有。
+    entry TEXT REFERENCES archive_entries (id),
+    -- 说的是同一件事，键就相同。
+    key TEXT NOT NULL,
+    -- 原文在哪里（JSON），和原文。书稿文字。
+    place TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    claim TEXT NOT NULL,
+    -- 模型选的四项分类和理由（JSON），和程序查表加出来的必要度。
+    ratings TEXT NOT NULL,
+    need INTEGER NOT NULL CHECK (need BETWEEN 0 AND 100),
+    at INTEGER NOT NULL DEFAULT (unixepoch()),
+    format INTEGER NOT NULL DEFAULT 1
+) STRICT;
+CREATE INDEX claims_by_key ON claims (key);
+CREATE INDEX claims_by_entry ON claims (entry) WHERE entry IS NOT NULL;
+CREATE INDEX claims_by_need ON claims (need);
+
+CREATE TRIGGER claims_keep BEFORE UPDATE ON claims
+BEGIN SELECT RAISE(ABORT, 'claims do not change'); END;
+
+-- 改这段和提问，收到回答就记一行。没有采用的也留着，不算待处置的标记，跟着自己那一段。
+CREATE TABLE asides (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('rewrite', 'ask')),
+    task TEXT NOT NULL REFERENCES tasks,
+    -- 选中的哪一段文字，或者哪条标记。问整本书的都空着。
+    paragraph TEXT,
+    range_start INTEGER,
+    range_end INTEGER,
+    mark TEXT,
+    -- 选中的原文，书稿文字。
+    quote TEXT,
+    -- 编辑的要求或问题，原话。
+    asked TEXT NOT NULL,
+    -- 改写后的文字和理由，或者回答（JSON）。有书稿文字。
+    answer TEXT NOT NULL,
+    -- 采用后成了哪条标记。
+    adopted TEXT,
+    at INTEGER NOT NULL DEFAULT (unixepoch()),
+    format INTEGER NOT NULL DEFAULT 1,
+    CHECK ((paragraph IS NULL) = (range_start IS NULL) AND (paragraph IS NULL) = (range_end IS NULL)),
+    CHECK (kind = 'ask' OR paragraph IS NOT NULL)
+) STRICT;
+CREATE INDEX asides_by_place ON asides (paragraph, at) WHERE paragraph IS NOT NULL;
+CREATE INDEX asides_in_order ON asides (at, id);
+
+CREATE TRIGGER asides_keep BEFORE UPDATE ON asides
+WHEN OLD.adopted IS NOT NULL OR (OLD.id, OLD.kind, OLD.task, OLD.paragraph, OLD.range_start,
+    OLD.range_end, OLD.mark, OLD.quote, OLD.asked, OLD.answer)
+    IS NOT (NEW.id, NEW.kind, NEW.task, NEW.paragraph, NEW.range_start, NEW.range_end, NEW.mark,
+    NEW.quote, NEW.asked, NEW.answer)
+BEGIN SELECT RAISE(ABORT, 'asides only become adopted'); END;
+CREATE TRIGGER asides_stay BEFORE DELETE ON asides
+BEGIN SELECT RAISE(ABORT, 'asides stay'); END;

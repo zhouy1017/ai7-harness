@@ -36,6 +36,11 @@ fn child() {
     let (what, at) = at.split_once(':').unwrap();
     match what {
         "migrate" => upgrade(dir, at),
+        "stage three" => {
+            open(dir, &migrate::BOOK, &mut |stage| {
+                stop_if(&format!("{stage:?}"), at)
+            });
+        }
         "make" => make(dir, at),
         "relay" => send_events(dir, at),
         "queue" => write_two(dir, at),
@@ -141,6 +146,55 @@ pub fn migration_killed(at: &str) {
     let copy = Connection::open(dir.join("copies/old.v1.sqlite")).unwrap();
     migrate::check(&copy).unwrap();
     assert_eq!(kinds(&copy, "kind"), "一二");
+}
+
+/// 真的脚本，书库升到第三阶段的一半被杀：原来的格式和内容都在，再打开就升完。
+#[test]
+fn a_book_killed_halfway_through_stage_three_is_finished_next_time() {
+    let all = migrate::BOOK.migrations;
+    let before = Format {
+        migrations: &all[..all.partition_point(|one| one.0 <= 20)],
+        ..migrate::BOOK
+    };
+    let dir = ai7_tests::new_data_dir();
+    let old = open(&dir, &before, &mut |_| {});
+    old.execute_batch(
+        "INSERT INTO manuscripts (id, book) VALUES ('稿', '库');
+         INSERT INTO paragraphs (id, manuscript, place, text) VALUES ('段', '稿', 0, '秋夜');",
+    )
+    .unwrap();
+    drop(old);
+    let text = |connection: &Connection| -> String {
+        connection
+            .query_row("SELECT hex(rev) || text FROM paragraphs", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    let version = |connection: &Connection| -> u32 {
+        connection
+            .query_row("SELECT user_version FROM pragma_user_version", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    let was = text(&open(&dir, &before, &mut |_| {}));
+    for at in ["Applied(24)", "Applied(27)", "Checked"] {
+        kill_at(&dir, &format!("stage three:{at}"));
+        let old = open(&dir, &before, &mut |_| {});
+        assert_eq!(
+            (version(&old), text(&old)),
+            (before.latest(), was.clone()),
+            "{at}"
+        );
+    }
+    let new = open(&dir, &migrate::BOOK, &mut |_| {});
+    assert_eq!((version(&new), text(&new)), (migrate::BOOK.latest(), was));
+    migrate::check(&new).unwrap();
+    new.execute_batch(
+        "INSERT INTO tasks (id, kind, title, frozen) VALUES ('任', 'ask', '问', '{}')",
+    )
+    .unwrap();
 }
 
 fn kinds(connection: &Connection, column: &str) -> String {

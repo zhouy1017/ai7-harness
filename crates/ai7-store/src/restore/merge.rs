@@ -29,7 +29,7 @@ use super::{
     body::{self, BodyPlan},
     package::read_only,
     tables::{
-        Append, BODY, BOOK, BOOK_APPEND, BOOK_TRACES, LIBRARY, LIBRARY_APPEND, Mutable,
+        AFTER_BODY, Append, BODY, BOOK, BOOK_APPEND, BOOK_TRACES, LIBRARY, LIBRARY_APPEND, Mutable,
         WORD_LIST_APPEND,
     },
     words,
@@ -65,6 +65,8 @@ enum Action {
     Adopt,
     /// 只抄删除记号和来历。
     Gone,
+    /// 文档的草稿两边都改过：这边的留着，包里的存成文档的一版。
+    Beside,
     Conflict,
 }
 
@@ -152,16 +154,19 @@ impl Among<'_> {
         match self {
             Self::Without(_) => match table {
                 "books" => "t.id NOT IN (SELECT id FROM temp.chosen)",
-                "book_people" | "book_credits" | "series_changes" | "original_uses" => {
-                    "t.book NOT IN (SELECT id FROM temp.chosen)"
-                }
+                "book_people" | "book_credits" | "series_changes" | "original_uses"
+                | "task_list" => "t.book NOT IN (SELECT id FROM temp.chosen)",
                 "legacy_objects" => "t.record NOT IN (SELECT id FROM temp.chosen)",
                 _ => "1",
             },
             Self::Only(_) => match table {
                 "books" => "t.id IN (SELECT id FROM temp.chosen)",
-                "book_people" | "book_credits" | "original_uses" => {
+                "book_people" | "book_credits" | "original_uses" | "task_list" => {
                     "t.book IN (SELECT id FROM temp.chosen)"
+                }
+                "revocations" => {
+                    "t.id IN (SELECT revocation FROM theirs.repair_queue WHERE book IN
+                             (SELECT id FROM temp.chosen))"
                 }
                 "series" => {
                     "t.id IN (SELECT series FROM theirs.books WHERE id IN
@@ -225,6 +230,7 @@ pub(super) fn not_content(table: &str, column: &str) -> bool {
             ),
             "paragraphs" => matches!(column, "place" | "shifts"),
             "rules" | "marks" => column == "created_at",
+            "document_drafts" => column == "at",
             _ => false,
         }
 }
@@ -401,6 +407,14 @@ fn compare(
                 Some(_) => (Some(Action::Conflict), Some(CONFLICTS)),
             };
             let mut column = column;
+            // 没存成一版的草稿不拿去问编辑：这边没有草稿就用包里的，两边都有就都留下。
+            if table.name == "document_drafts" && action == Some(Action::Conflict) {
+                (action, column) = if ours.get(id).is_some_and(|ours| ours.row) {
+                    (Some(Action::Beside), Some(KEPT))
+                } else {
+                    (Some(Action::Updated), Some(UPDATED))
+                };
+            }
             // 选过“用现在的”以后，包里的删除已经见过，不再动手，也就不再问。
             let contest = contested.get(id).filter(|_| table.name == "books");
             if contest.is_some_and(|contest| {
@@ -432,7 +446,7 @@ fn compare(
     Ok(plan)
 }
 
-/// 只追加的记录里包里有几条、这边没有的有几条，记进 `lines`。返回没有的条数。
+/// 只追加的记录里包里有几条、这边没有的有几条、包里走得更远的有几条，记进 `lines`。返回后两样的条数。
 pub(super) fn count_appends(
     connection: &Connection,
     appends: &[Append],
@@ -441,35 +455,57 @@ pub(super) fn count_appends(
 ) -> rusqlite::Result<u32> {
     let mut all = 0;
     for append in appends {
-        let Some(what) = append.what else {
+        if append.what.is_none() && !append.strict {
             continue;
-        };
-        let condition = condition(append);
-        let (total, added): (u32, u32) = connection.query_row(
+        }
+        let only = append.only.filter(|_| append.strict).unwrap_or("1");
+        let further = append.ahead.map_or("0", |(_, further)| further);
+        let (total, added, ahead): (u32, u32, u32) = connection.query_row(
             &format!(
-                "SELECT count(*), count(*) FILTER (WHERE NOT EXISTS
-                     (SELECT 1 FROM main.{name} AS m WHERE {}))
-                 FROM theirs.{name} AS t WHERE {condition}",
-                same_keys(append),
+                "SELECT count(*),
+                     count(*) FILTER (WHERE ({only}) AND NOT EXISTS
+                         (SELECT 1 FROM main.{name} AS m WHERE {keys})),
+                     count(*) FILTER (WHERE EXISTS
+                         (SELECT 1 FROM main.{name} AS m WHERE {keys} AND ({further})))
+                 FROM theirs.{name} AS t WHERE {}",
+                condition(append),
+                keys = same_keys(append),
                 name = append.name
             ),
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        lines.count(what, ADDED, added);
-        lines.count(what, SAME, total - added);
-        all += added;
+        if let Some(what) = append.what {
+            lines.count(what, ADDED, added);
+            lines.count(what, UPDATED, ahead);
+            lines.count(what, SAME, total - added - ahead);
+        }
+        all += added + ahead;
     }
     Ok(all)
 }
 
-/// 补上这边没有的只追加的记录。按写下的先后抄：`seq` 在这边重新排，次序不能乱。
+/// 包里走得更远的照包里的改，再补上这边没有的。按写下的先后抄：`seq` 在这边重新排，次序不能乱。
 pub(super) fn copy_appends(
     connection: &Connection,
     appends: &[Append],
     condition: &dyn Fn(&Append) -> String,
 ) -> rusqlite::Result<()> {
     for append in appends {
+        let (keys, among) = (same_keys(append), condition(append));
+        if let Some((columns, further)) = append.ahead {
+            connection.execute(
+                &format!(
+                    "UPDATE main.{name} AS m SET ({}) = (SELECT t.{} FROM theirs.{name} AS t WHERE {keys})
+                     WHERE EXISTS (SELECT 1 FROM theirs.{name} AS t
+                                   WHERE {keys} AND ({among}) AND ({further}))",
+                    columns.join(", "),
+                    columns.join(", t."),
+                    name = append.name
+                ),
+                [],
+            )?;
+        }
         let mut all = columns(connection, append.name)?;
         let mut order = append.keys.join(", ");
         for first in ["at", "seq"] {
@@ -489,22 +525,47 @@ pub(super) fn copy_appends(
                 }
                 // 对方库里的版本号，在这边不作数。写 0，这边的撤销不拿它当界。
                 ("restores", "text_version" | "marks_version") => "0".to_owned(),
+                // 两边各数各的，会撞：接在这边已有的后面。
+                ("attempts", "number") => numbered("attempts", "send_key", "id"),
+                ("skill_versions", "number") => numbered("skill_versions", "skill", "version"),
+                ("recipe_versions", "number") => numbered("recipe_versions", "recipe", "version"),
+                // 那边处理完了，说的是那边的书；这边的还没有查过。
+                ("revocations", "stage") => "'noted'".to_owned(),
                 _ => format!("t.{column}"),
             })
             .collect();
+        let missing = format!(
+            "NOT EXISTS (SELECT 1 FROM main.{} AS m WHERE {keys})",
+            append.name
+        );
+        let (insert, missing) = if append.strict {
+            ("INSERT", missing.as_str())
+        } else {
+            ("INSERT OR IGNORE", "1")
+        };
         connection.execute(
             &format!(
-                "INSERT OR IGNORE INTO main.{name} ({}) SELECT {} FROM theirs.{name} AS t
-                 WHERE {} ORDER BY {order}",
+                "{insert} INTO main.{name} ({}) SELECT {} FROM theirs.{name} AS t
+                 WHERE ({among}) AND ({}) AND {missing} ORDER BY {order}",
                 all.join(", "),
                 values.join(", "),
-                condition(append),
+                append.only.unwrap_or("1"),
                 name = append.name
             ),
             [],
         )?;
     }
     Ok(())
+}
+
+/// `of` 相同的一组里排第几：这边已有的不动，新来的照原来的先后接在后面。`own` 认一组里的哪一个。
+fn numbered(table: &str, of: &str, own: &str) -> String {
+    format!(
+        "(SELECT coalesce(max(m.number), 0) FROM main.{table} AS m WHERE m.{of} = t.{of})
+         + (SELECT count(*) FROM theirs.{table} AS u WHERE u.{of} = t.{of} AND u.number <= t.number
+                AND NOT EXISTS (SELECT 1 FROM main.{table} AS m
+                                WHERE m.{of} = u.{of} AND m.{own} = u.{own}))"
+    )
 }
 
 fn same_keys(append: &Append) -> String {
@@ -704,7 +765,7 @@ pub(super) fn plan(
             let records = compare(
                 &connection,
                 BOOK,
-                &[BOOK_APPEND],
+                &[BOOK_APPEND, AFTER_BODY],
                 None,
                 false,
                 &HashMap::new(),
@@ -1054,6 +1115,7 @@ pub(super) fn apply_book(
         let record = |id: &str| record(Some(book), "paragraphs", id);
         let changed = plan.body.apply(&connection, chosen, record)?;
         mend(&connection)?;
+        copy_appends(&connection, AFTER_BODY, &|_| "1".to_owned())?;
         // 撤销记录是照原来的稿子记的，稿子并过以后退回去会对不上。
         if changed {
             connection.execute_batch("DELETE FROM edit_steps; DELETE FROM edits")?;
@@ -1103,6 +1165,8 @@ pub(super) fn restore_entry(
                 [&id],
             )?;
         }
+        // 这本书的任务照包里的列。
+        connection.execute("DELETE FROM main.task_list WHERE book = ?1", [&id])?;
         connection.execute_batch("COMMIT")
     };
     extra().map_err(not_written)?;
@@ -1132,7 +1196,7 @@ fn apply(
     };
     let take = |item: &Item| match item.action {
         Action::Added | Action::Updated | Action::Adopt => true,
-        Action::Gone => false,
+        Action::Gone | Action::Beside => false,
         Action::Conflict => {
             chosen.get(&record(book, item.table, &item.id)) == Some(&MergeSide::Theirs)
         }
@@ -1178,10 +1242,15 @@ fn apply(
         }
         let condition = |append: &Append| {
             let among = among.map_or("1", |among| among.condition(append.name));
-            format!("({among}) AND ({})", append.only.unwrap_or("1"))
+            among.to_owned()
         };
         for appends in appends {
             copy_appends(&connection, appends, &condition)?;
+        }
+        for item in &plan.items {
+            if item.action == Action::Beside {
+                connection.execute(KEEP_DRAFT, [&item.id])?;
+            }
         }
         for table in tables.iter().rev() {
             for item in plan.items.iter().filter(|item| item.table == table.name) {
@@ -1204,11 +1273,20 @@ fn apply(
         }
         if book.is_some() {
             renumber(&connection, &rounds)?;
+            // 在另一台做完了的，这边不再到点自己继续。
+            connection.execute_batch(
+                "UPDATE recovery_plans SET state = 'stopped', process = NULL, why = 'finished'
+                 WHERE state IN ('scheduled', 'triggering') AND task IN (SELECT id FROM tasks
+                     WHERE state IN ('done', 'done_with_gaps', 'cancelled', 'failed'))",
+            )?;
         } else {
+            requeue_repairs(&connection, among.expect("并本社库时都说明范围"))?;
             connection.execute_batch(
                 "DELETE FROM original_uses WHERE book NOT IN (SELECT id FROM books);
                  DELETE FROM book_people WHERE book NOT IN (SELECT id FROM books);
                  DELETE FROM book_credits WHERE book NOT IN (SELECT id FROM books);
+                 DELETE FROM task_list WHERE book NOT IN (SELECT id FROM books);
+                 DELETE FROM repair_queue WHERE book NOT IN (SELECT id FROM books);
                  INSERT OR IGNORE INTO people (id, name, note) SELECT id, name, note
                      FROM theirs.people WHERE id IN (SELECT person FROM main.book_people)
                      AND id NOT IN (SELECT id FROM main.people);
@@ -1224,6 +1302,32 @@ fn apply(
     };
     body().map_err(not_written)?;
     connection.close().map_err(|(_, error)| not_written(error))
+}
+
+/// 把包里的草稿存成文档的一版。号由它的版次算出，同一份再并一次还是这个号。
+const KEEP_DRAFT: &str = "
+    INSERT OR IGNORE INTO main.document_versions
+        (id, document, from_version, made_by, title, version, round, digest, at, format, content)
+    SELECT lower(printf('%s-%s-%s-%s-%s', hex(substr(t.rev, 1, 4)), hex(substr(t.rev, 5, 2)),
+            hex(substr(t.rev, 7, 2)), hex(substr(t.rev, 9, 2)), hex(substr(t.rev, 11, 6)))),
+        t.id, t.from_version, 'merge', t.title, v.version, v.round, ai7_digest(t.content), t.at,
+        t.format, t.content
+    FROM theirs.document_drafts AS t LEFT JOIN theirs.document_versions AS v ON v.id = t.from_version
+    WHERE t.id = ?1";
+
+/// 从包里来的书，里面可能有撤回以前做的结果：这里记过的每一次撤回，都重新排上看一遍。
+fn requeue_repairs(connection: &Connection, among: Among<'_>) -> rusqlite::Result<()> {
+    connection
+        .execute(
+            &format!(
+                "INSERT INTO main.repair_queue (revocation, book)
+                 SELECT r.id, t.id FROM main.revocations AS r, theirs.books AS t WHERE {}
+                 ON CONFLICT DO UPDATE SET state = excluded.state, body = excluded.body, at = excluded.at",
+                among.condition("books")
+            ),
+            [],
+        )
+        .map(drop)
 }
 
 fn has_row(connection: &Connection, schema: &str, table: &str, id: &str) -> rusqlite::Result<bool> {

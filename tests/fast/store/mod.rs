@@ -3,17 +3,22 @@
 //! 强杀和丢写各留一个代表在这里，逐个断点的在 `tests/extended/store/`，两边用同一份代码。
 
 mod books;
+mod carry;
 mod history;
 mod kill;
 mod lossy;
 mod merge;
 mod migrations;
 mod paths;
+mod plans;
 mod queue;
 mod relay;
 mod replace;
+pub mod rows;
 mod runs;
+mod tables;
 mod upgrades;
+mod values;
 mod versions;
 
 use std::sync::Arc;

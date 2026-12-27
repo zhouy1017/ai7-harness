@@ -20,6 +20,10 @@ pub(super) struct Append {
     pub what: Option<MergeWhat>,
     /// 只抄得进的条件，`t` 是包里的行。
     pub only: Option<&'static str>,
+    /// 有一条写不进去就整个不并，不悄悄少一条；预览里不数的，这边没有的也算有东西可并。
+    pub strict: bool,
+    /// 两边都有、包里的走得更远时，把这几列照包里的改。`m` 是这边的行。
+    pub ahead: Option<(&'static [&'static str], &'static str)>,
 }
 
 const fn mutable(
@@ -77,6 +81,8 @@ pub(super) const BOOK: &[Mutable] = &[
     mutable("versions", "version", MergeWhat::Versions, &[]),
     mutable("rounds", "round", MergeWhat::Rounds, &[]),
     mutable("rules", "rule", MergeWhat::Rules, &[]),
+    // 两边都改过也不问编辑，两份都留着，见 `merge.rs`。
+    mutable("document_drafts", "document_draft", MergeWhat::Records, &[]),
 ];
 
 const fn append(name: &'static str, keys: &'static [&'static str]) -> Append {
@@ -85,26 +91,38 @@ const fn append(name: &'static str, keys: &'static [&'static str]) -> Append {
         keys,
         what: None,
         only: None,
+        strict: false,
+        ahead: None,
+    }
+}
+
+const fn strict(name: &'static str, keys: &'static [&'static str]) -> Append {
+    Append {
+        strict: true,
+        ..append(name, keys)
     }
 }
 
 const fn counted(name: &'static str, keys: &'static [&'static str], what: MergeWhat) -> Append {
     Append {
-        name,
-        keys,
         what: Some(what),
-        only: None,
+        ..append(name, keys)
     }
 }
 
 const fn under(name: &'static str, keys: &'static [&'static str], only: &'static str) -> Append {
     Append {
-        name,
-        keys,
-        what: None,
         only: Some(only),
+        ..append(name, keys)
     }
 }
+
+/// 任务和工单走到哪里：做完的最远，其次是有缺口的，再是取消和没做成的。一样远的用这边的。
+const FURTHER: &str = "
+    CASE t.state WHEN 'done' THEN 3 WHEN 'done_with_gaps' THEN 2
+        WHEN 'cancelled' THEN 1 WHEN 'failed' THEN 1 ELSE 0 END
+    > CASE m.state WHEN 'done' THEN 3 WHEN 'done_with_gaps' THEN 2
+        WHEN 'cancelled' THEN 1 WHEN 'failed' THEN 1 ELSE 0 END";
 
 pub(super) const LIBRARY_APPEND: &[Append] = &[
     counted("series_changes", &["id"], MergeWhat::Records),
@@ -122,6 +140,34 @@ pub(super) const LIBRARY_APPEND: &[Append] = &[
     append("legacy_objects", &["source", "domain", "old_id"]),
     // 两台电脑的旧库副本略有差别，`core/done` 两边不同是正常的，留自己的。
     append("legacy_domains", &["source", "domain"]),
+    // 第几版在这边接着往后排，见 `merge.rs`。
+    strict("skill_versions", &["skill", "version"]),
+    strict("recipe_versions", &["recipe", "version"]),
+    strict("bundle_versions", &["bundle"]),
+    strict("bundle_skills", &["bundle", "skill"]),
+    strict("experience_events", &["id"]),
+    strict("experience_snapshots", &["id"]),
+    strict("snapshot_members", &["snapshot", "event"]),
+    // 那边撤回的，这边从头处理一遍。
+    strict("revocations", &["id"]),
+    // 这边已经有的连接不动。带来的没有密钥，要重新填。
+    strict("model_accounts", &["id"]),
+    Append {
+        only: Some("t.book IN (SELECT id FROM main.books)"),
+        ahead: Some((
+            &[
+                "state",
+                "why",
+                "page",
+                "done_steps",
+                "all_steps",
+                "continue_at",
+                "at",
+            ],
+            FURTHER,
+        )),
+        ..strict("task_list", &["task"])
+    },
 ];
 
 /// 跟着正文走的只追加记录：用哪一边的正文，就带哪一边的，见 `body.rs`。
@@ -135,14 +181,13 @@ pub(super) const BODY_APPEND: &[Append] = &[
     counted("mark_decisions", &["id"], MergeWhat::Marks),
     counted("mark_replies", &["id"], MergeWhat::Marks),
     Append {
-        name: "restores",
-        keys: &["id"],
         what: Some(MergeWhat::Records),
         // 两台都从同一次恢复返回过的，留自己的那一笔。
         only: Some(
             "NOT EXISTS (SELECT 1 FROM main.restores AS own
                          WHERE own.returns = t.returns AND own.id <> t.id)",
         ),
+        ..append("restores", &["id"])
     },
     under(
         "restore_marks",
@@ -180,18 +225,122 @@ pub(super) const BOOK_APPEND: &[Append] = &[
     ),
     append("legacy_objects", &["source", "domain", "old_id"]),
     append("legacy_domains", &["source", "domain"]),
+    Append {
+        what: Some(MergeWhat::Records),
+        ahead: Some((&["state", "why", "page", "at"], FURTHER)),
+        ..strict("tasks", &["id"])
+    },
+    strict("task_events", &["id"]),
+    Append {
+        ahead: Some((
+            &["state", "why", "stalled", "progress", "at", "receipt"],
+            FURTHER,
+        )),
+        ..strict("work_orders", &["task", "key"])
+    },
+    strict("artifacts", &["id"]),
+    Append {
+        // 这边已经分好窗口的，不掺进另一种分法。
+        only: Some(
+            "NOT EXISTS (SELECT 1 FROM main.run_steps AS own WHERE own.task = t.task
+                         AND own.order_key = t.order_key AND own.step = t.step)",
+        ),
+        ahead: Some((
+            &["state", "why", "not_before", "result", "at"],
+            "t.state = 'done' AND m.state <> 'done' AND m.spans = t.spans",
+        )),
+        ..strict("run_steps", &["id"])
+    },
+    Append {
+        only: Some(
+            "t.step IN (SELECT id FROM main.run_steps) AND t.needs IN (SELECT id FROM main.run_steps)",
+        ),
+        ..strict("step_needs", &["step", "needs"])
+    },
+    strict("checkpoints", &["id"]),
+    strict("repeat_guard_keys", &["key"]),
+    Append {
+        // 那边后来查清了的跟着改。这边不明、那边没提的，还是不明。
+        ahead: Some((
+            &["outcome", "note", "received_at", "receipt"],
+            "m.outcome = 'unknown' AND t.outcome IN ('completed', 'truncated')",
+        )),
+        ..strict("attempts", &["id"])
+    },
+    Append {
+        only: Some("t.step IN (SELECT id FROM main.run_steps)"),
+        ahead: Some((
+            &["delivery", "at"],
+            "m.delivery = 'waiting' AND t.delivery = 'received'
+                 AND (SELECT state FROM main.run_steps WHERE id = t.step) = 'done'",
+        )),
+        ..strict("subscriptions", &["send_key", "step"])
+    },
+    strict("recovery_plans", &["id"]),
+    append("usage_journal", &["id"]),
+    append("failure_counts", &["scope", "what"]),
+    strict("result_inputs", &["result", "input_kind", "input"]),
+    strict("checks", &["digest", "seal", "version", "checker"]),
+    strict("change_reports", &["id"]),
+    strict("findings", &["id"]),
+    strict("finding_checks", &["id"]),
+    strict("finding_fates", &["id"]),
+    strict("archive_entries", &["id"]),
+    strict("archive_people", &["entry", "number"]),
+    strict("facts", &["entry", "number"]),
+    strict("events", &["entry", "number"]),
+    strict("threads", &["entry", "number"]),
+    strict("reveals", &["entry", "number"]),
+    strict("claims", &["id"]),
+    Append {
+        ahead: Some((&["adopted"], "m.adopted IS NULL AND t.adopted IS NOT NULL")),
+        ..strict("asides", &["id"])
+    },
+    strict("person_links", &["id"]),
+    strict("conflicts", &["key"]),
+    strict("conflict_verdicts", &["id"]),
+    strict("documents", &["id"]),
+    strict("document_versions", &["id"]),
+    strict("scores", &["id"]),
 ];
+
+/// 正文并好以后才能并的：查过哪里，要看查的是不是现在这样写的一段。
+///
+/// 两边都查过同一处，用对得上现在正文的；都对得上，用查成了的。
+pub(super) const AFTER_BODY: &[Append] = &[Append {
+    ahead: Some((
+        &["chapter", "state", "content", "why", "task", "at"],
+        "CASE WHEN m.content = t.content THEN m.state <> 'checked' AND t.state = 'checked'
+         ELSE t.unit_kind = 'paragraph' AND t.content =
+             (SELECT ai7_digest(p.text) FROM main.paragraphs AS p WHERE p.id = t.unit) END",
+    )),
+    ..strict("coverage", &["stage", "unit_kind", "unit"])
+}];
 
 /// 判断“这一边有没有另一边没见过的东西”时，看哪些只追加的表：只看合并时总会带上的。
 /// 处置和恢复的账跟着正文走，编辑没有选的那些一直不带，看它们就永远有“没见过的”。
-pub(super) const BOOK_TRACES: &[&str] = &["mark_replies", "final_versions", "exports"];
+pub(super) const BOOK_TRACES: &[&str] = &[
+    "mark_replies",
+    "final_versions",
+    "exports",
+    "tasks",
+    "task_events",
+    "artifacts",
+    "attempts",
+    "findings",
+    "finding_fates",
+    "archive_entries",
+    "asides",
+    "person_links",
+    "document_versions",
+    "scores",
+];
 
 pub(super) const WORD_LIST_APPEND: &[Append] = &[
     Append {
-        name: "word_list_versions",
-        keys: &["id"],
         what: Some(MergeWhat::WordLists),
         only: Some("t.list IN (SELECT id FROM main.word_lists)"),
+        ..append("word_list_versions", &["id"])
     },
     under(
         "word_list_entries",
@@ -199,3 +348,89 @@ pub(super) const WORD_LIST_APPEND: &[Append] = &[
         "t.version IN (SELECT id FROM main.word_list_versions)",
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::migrate::{self, Target};
+
+    /// 不并的表，和为什么。
+    const NOT_MERGED: [&[(&str, &str)]; 2] = [
+        &[
+            ("store_identity", "各是各的"),
+            ("writes", "只认自己收过的写号"),
+            ("partition_versions", "并完另加"),
+            ("record_history", "跟着记录抄"),
+            ("tombstones", "跟着记录抄"),
+            ("copy_points", "各记各的"),
+            ("outbox", "各送各的"),
+            ("applied_events", "各记各的"),
+            ("dropped_writes", "各数各的"),
+            ("service_runs", "只留本机"),
+            ("failure_counts", "数的是这台电脑连出去的错"),
+            ("quota_snapshots", "只留本机"),
+            ("recipe_pointers", "现在用哪个包，各台自己定"),
+            ("switch_events", "说的是自己的指针"),
+            ("repair_queue", "并完按这里记过的撤回重新排"),
+        ],
+        &[
+            ("store_identity", "两边是同一本"),
+            ("writes", "只认自己收过的写号"),
+            ("partition_versions", "并完另加"),
+            ("record_history", "跟着记录抄"),
+            ("tombstones", "跟着记录抄"),
+            ("copy_points", "各记各的"),
+            ("outbox", "各送各的"),
+            ("applied_events", "各记各的"),
+            ("dropped_writes", "各数各的"),
+            ("edits", "撤销只管自己这边的"),
+            ("edit_steps", "撤销只管自己这边的"),
+            ("standings", "并完按现在的稿子重新比"),
+        ],
+    ];
+
+    /// 加了表就要在这里想清楚两台电脑合并时怎么办。漏了，那边做的事并过来会悄悄不见。
+    #[test]
+    fn every_table_is_merged_or_says_why_not() {
+        let of = |mutable: &[&[Mutable]], append: &[&[Append]]| -> Vec<&str> {
+            let mutable = mutable
+                .iter()
+                .flat_map(|all| all.iter())
+                .map(|one| one.name);
+            let append = append.iter().flat_map(|all| all.iter()).map(|one| one.name);
+            mutable.chain(append).collect()
+        };
+        let merged = [
+            of(&[LIBRARY], &[LIBRARY_APPEND, WORD_LIST_APPEND]),
+            of(&[BODY, BOOK], &[BODY_APPEND, BOOK_APPEND, AFTER_BODY]),
+        ];
+        let formats = [&migrate::LIBRARY, &migrate::BOOK];
+        for ((format, merged), left) in formats.into_iter().zip(merged).zip(NOT_MERGED) {
+            let dir = ai7_tests::new_data_dir();
+            let target = Target {
+                path: &dir.join("one.sqlite"),
+                copies: &dir,
+                low_water: 0,
+            };
+            let connection = migrate::open(&target, format, Some("号"), &mut |_| {}).unwrap();
+            let tables: BTreeSet<String> = connection
+                .prepare(
+                    "SELECT name FROM sqlite_schema
+                     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                )
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let left = left.iter().map(|&(table, _)| table);
+            let mut known: Vec<String> = merged.into_iter().chain(left).map(Into::into).collect();
+            known.sort();
+            let known_once: BTreeSet<String> = known.iter().cloned().collect();
+            assert_eq!(known.len(), known_once.len(), "有的表写了两处：{known:?}");
+            assert_eq!(tables, known_once, "{} 库", format.kind);
+        }
+    }
+}
