@@ -1,8 +1,11 @@
 //! 不调模型的兼容性检查：逐行找 AI7 做不到的东西。宁可多列。
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
-use super::source::{Content, Package, extension};
+use super::{
+    Problem, problem,
+    source::{Content, Package, extension},
+};
 
 /// 找到的是哪一类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,10 +69,18 @@ impl Category {
     }
 }
 
+/// 最多列这么多处，再多就停下。初值。
+const MAX_FINDINGS: usize = 5000;
+/// 从来源的声明里最多记这么多个工具名。
+const MAX_DECLARED: usize = 200;
+/// 续行接起来最长看这么多字节。
+const MAX_JOINED: usize = 4096;
+
 /// 一处。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
-    pub file: String,
+    /// 同一个文件的几处共用一份。
+    pub file: Arc<str>,
     /// 从 1 数。整个文件的事记在第 1 行。
     pub line: u32,
     pub category: Category,
@@ -106,18 +117,25 @@ const SCRIPTS: [&str; 15] = [
     "sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "ps1", "bat", "cmd", "rb", "pl", "php",
     "exe",
 ];
-const SHELLS: [&str; 9] = [
-    "bash",
-    "sh",
-    "shell",
-    "zsh",
-    "console",
-    "powershell",
-    "pwsh",
-    "ps1",
-    "cmd",
+/// 只有明说是文字或数据的代码框才不当命令。
+const DATA: [&str; 15] = [
+    "text",
+    "txt",
+    "plaintext",
+    "md",
+    "markdown",
+    "json",
+    "jsonc",
+    "json5",
+    "yaml",
+    "yml",
+    "csv",
+    "tsv",
+    "xml",
+    "toml",
+    "ini",
 ];
-const PROGRAMS: [&str; 28] = [
+const PROGRAMS: [&str; 34] = [
     "git",
     "python",
     "python3",
@@ -146,6 +164,29 @@ const PROGRAMS: [&str; 28] = [
     "find",
     "npm",
     "pip",
+    "iwr",
+    "irm",
+    "iex",
+    "invoke-webrequest",
+    "invoke-restmethod",
+    "invoke-expression",
+];
+/// 名字独特的程序，不带参数也算。
+const LONE_PROGRAMS: [&str; 9] = [
+    "curl",
+    "wget",
+    "sudo",
+    "iwr",
+    "irm",
+    "iex",
+    "invoke-webrequest",
+    "invoke-restmethod",
+    "invoke-expression",
+];
+/// 程序名后面跟着这些的，是一句英文。
+const NOT_ARGUMENTS: [&str; 20] = [
+    "a", "an", "the", "sure", "it", "its", "this", "that", "these", "those", "is", "are", "was",
+    "be", "of", "and", "or", "to", "in", "for",
 ];
 const INSTALLS: [&str; 22] = [
     "pip install",
@@ -172,18 +213,29 @@ const INSTALLS: [&str; 22] = [
     "请安装",
 ];
 /// 名字独特，单独出现就算。
-const TOOLS: [&str; 5] = ["Bash", "WebFetch", "WebSearch", "MultiEdit", "NotebookEdit"];
+const TOOLS: [&str; 9] = [
+    "Bash",
+    "WebFetch",
+    "WebSearch",
+    "MultiEdit",
+    "NotebookEdit",
+    "TodoWrite",
+    "TodoRead",
+    "ExitPlanMode",
+    "AskUserQuestion",
+];
 /// 名字是常用词，写成工具的样子才算。
 const PLAIN_TOOLS: [&str; 8] = [
     "Read", "Write", "Edit", "Glob", "Grep", "LS", "Task", "Agent",
 ];
-const HOST_FIELDS: [&str; 16] = [
+const HOST_FIELDS: [&str; 17] = [
     "hooks",
     "shell",
     "context",
     "agent",
     "agents",
     "allowed-tools",
+    "disallowed-tools",
     "tools",
     "permissions",
     "mcp",
@@ -227,14 +279,70 @@ fn names_script(lower: &str) -> bool {
     })
 }
 
-/// 反引号里以常见程序开头的一段，或 `` !`…` ``。
+/// 比对以前压平写法：全角转半角，看不见的字拿掉，空白并成一个。
+fn plain(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for one in line.chars() {
+        let one = match one {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(one) - 0xfee0).unwrap_or(one),
+            _ => one,
+        };
+        if one.is_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else if !hidden(one) {
+            out.push(one);
+        }
+    }
+    out
+}
+
+/// 程序名加参数，不要求反引号。
+fn runs(lower: &str) -> bool {
+    PROGRAMS.iter().any(|name| {
+        lower.match_indices(name).any(|(at, _)| {
+            let joins = |one: char| one.is_ascii_alphanumeric() || "_-./".contains(one);
+            if lower[..at].ends_with(joins) {
+                return false;
+            }
+            let Some(rest) = lower[at + name.len()..].strip_prefix(' ') else {
+                return false;
+            };
+            // 参数是半角的字；后面接汉字的是在说这个程序，不是在用它。
+            rest.starts_with(|one: char| one.is_ascii_graphic() && one != '|')
+                && !NOT_ARGUMENTS.contains(&rest.split(' ').next().unwrap_or_default())
+        })
+    })
+}
+
+/// `` !`…` `` 是原来宿主替它跑命令的写法。
 fn inline_command(lower: &str) -> bool {
     lower.contains("!`")
-        || lower.split('`').skip(1).step_by(2).any(|code| {
-            let mut words = code.split_whitespace();
-            let first = words.next().unwrap_or_default();
-            PROGRAMS.contains(&first) && words.next().is_some()
-        })
+}
+
+/// 带下划线的英文名，多半是某个工具或函数。带点和斜杠的是文件名。
+fn snake_name(line: &str) -> bool {
+    let part = |one: char| one.is_ascii_alphanumeric() || "_./\\-".contains(one);
+    line.split(|one| !part(one)).any(|token| {
+        let token = token.trim_end_matches('.');
+        token != "not_for"
+            && !token.contains(['.', '/', '\\'])
+            && token.contains(|one: char| one.is_ascii_lowercase())
+            && token.trim_matches('_').contains('_')
+    })
+}
+
+/// 提到了某个工具。“工具书”是书。
+fn mentions_tool(line: &str, lower: &str) -> bool {
+    TOOLS.iter().any(|name| word(line, name))
+        || PLAIN_TOOLS.iter().any(|name| as_tool(line, name))
+        || has(lower, &["mcp__", "subagent", "子代理", "tool_use"])
+        || ["mcp", "tool", "tools"].iter().any(|one| word(lower, one))
+        || lower
+            .match_indices("工具")
+            .any(|(at, found)| !lower[at + found.len()..].starts_with('书'))
+        || snake_name(line)
 }
 
 /// 盘符开头的路径，如 `C:\` 或 `d:/`。网址的 `https://` 不算。
@@ -251,14 +359,21 @@ fn drive_path(lower: &str) -> bool {
 fn file_mention(line: &str) -> bool {
     line.match_indices('@').any(|(at, _)| {
         let email = line[..at].ends_with(|one: char| one.is_ascii_alphanumeric());
-        let rest = line[at + 1..].split_whitespace().next().unwrap_or_default();
-        !email && (rest.contains('/') || rest.contains('.'))
+        // 只往后看一段：一行全是 @ 时不能每个都扫到行尾。
+        !email
+            && line[at + 1..]
+                .chars()
+                .take(200)
+                .take_while(|one| !one.is_whitespace())
+                .any(|one| one == '/' || one == '.')
     })
 }
 
 /// 这一行是哪几类。
-fn categories(line: &str, in_shell: bool) -> BTreeSet<Category> {
+fn categories(raw: &str, in_shell: bool, declared: &BTreeSet<String>) -> BTreeSet<Category> {
     use Category::*;
+    let line = plain(raw);
+    let line = line.as_str();
     let lower = line.to_lowercase();
     let trimmed = lower.trim_start();
     let mut found = BTreeSet::new();
@@ -272,6 +387,7 @@ fn categories(line: &str, in_shell: bool) -> BTreeSet<Category> {
             || trimmed.starts_with("$ ")
             || trimmed.starts_with("#!")
             || inline_command(&lower)
+            || runs(&lower)
             || names_script(&lower)
             || has(
                 &lower,
@@ -282,9 +398,12 @@ fn categories(line: &str, in_shell: bool) -> BTreeSet<Category> {
                     "运行命令",
                     "执行命令",
                     "命令行",
+                    "os.system",
+                    "subprocess",
+                    "child_process",
                 ],
             )
-            || ["curl", "wget", "sudo"].iter().any(|one| word(&lower, one)),
+            || LONE_PROGRAMS.iter().any(|one| word(&lower, one)),
         Command,
     );
     add(
@@ -292,17 +411,23 @@ fn categories(line: &str, in_shell: bool) -> BTreeSet<Category> {
         Install,
     );
     add(
-        TOOLS.iter().any(|name| word(line, name))
-            || PLAIN_TOOLS.iter().any(|name| as_tool(line, name))
-            || has(
-                &lower,
-                &["mcp__", "subagent", "子代理", "tool_use", "调用工具"],
-            ),
+        mentions_tool(line, &lower)
+            || line
+                .split(|one: char| !(one.is_ascii_alphanumeric() || "_-".contains(one)))
+                .any(|token| declared.contains(token)),
         Tool,
     );
     add(
-        word(&lower, "curl")
-            || word(&lower, "wget")
+        [
+            "curl",
+            "wget",
+            "iwr",
+            "irm",
+            "invoke-webrequest",
+            "invoke-restmethod",
+        ]
+        .iter()
+        .any(|one| word(&lower, one))
             || has(
                 &lower,
                 &[
@@ -418,78 +543,245 @@ fn categories(line: &str, in_shell: bool) -> BTreeSet<Category> {
         lower.contains("$arguments") || lower.contains("${claude_") || file_mention(line),
         Placeholder,
     );
-    add(line.chars().any(hidden), Hidden);
+    add(raw.chars().any(hidden), Hidden);
     found
 }
 
-/// 一个文件的文字。
-fn lines(file: &str, text: &str, found: &mut Vec<Finding>) {
-    let mut fence: Option<bool> = None;
+/// 代码框的开头或结尾：记号、长度、后面写的字。引用块和列表里的也认。
+fn fence_line(line: &str) -> Option<(char, usize, &str)> {
+    let mut rest = line.trim_start();
+    loop {
+        let number = rest.trim_start_matches(|one: char| one.is_ascii_digit());
+        let inner = rest
+            .strip_prefix('>')
+            .or_else(|| {
+                ["- ", "* ", "+ "]
+                    .iter()
+                    .find_map(|one| rest.strip_prefix(one))
+            })
+            .or_else(|| {
+                (number.len() < rest.len())
+                    .then(|| {
+                        number
+                            .strip_prefix(". ")
+                            .or_else(|| number.strip_prefix(") "))
+                    })
+                    .flatten()
+            });
+        match inner {
+            Some(inner) => rest = inner.trim_start(),
+            None => break,
+        }
+    }
+    let mark = rest.chars().next().filter(|one| matches!(one, '`' | '~'))?;
+    let info = rest.trim_start_matches(mark);
+    let length = rest.len() - info.len();
+    // 三个反引号开头、后面同一行又有反引号的，是行内代码。
+    (length >= 3 && !(mark == '`' && info.contains('`'))).then(|| (mark, length, info.trim()))
+}
+
+fn data_fence(info: &str) -> bool {
+    let lang = info.trim_start_matches(['{', '.']);
+    let lang = lang.split([' ', '{', '}', ',']).next().unwrap_or_default();
+    DATA.contains(&lang.to_ascii_lowercase().as_str())
+}
+
+/// 声明里这一行的项名。
+fn key_of(line: &str) -> Option<(String, &str)> {
+    let key = line.trim_start().trim_start_matches(['"', '\'']);
+    let (key, value) = key.split_once(':')?;
+    Some((
+        key.trim_end_matches(['"', '\'', ' ']).to_ascii_lowercase(),
+        value.trim(),
+    ))
+}
+
+/// 来源自己在 `allowed-tools` 这类项里写的工具名。
+pub(super) fn declared_tools(package: &Package) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for text in package.files.iter().filter_map(|file| file.text()) {
+        let mut listing = false;
+        for line in text.lines() {
+            let value = match key_of(line) {
+                Some((key, value))
+                    if ["allowed-tools", "disallowed-tools", "tools"].contains(&key.as_str()) =>
+                {
+                    // 值写在下面几行的列表里。
+                    listing = value.is_empty() || (value.starts_with('[') && !value.contains(']'));
+                    value
+                }
+                _ if listing => {
+                    let item = line.trim();
+                    listing = !item.contains(']')
+                        && (item.starts_with("- ") || item.starts_with(['"', '[']));
+                    if listing || item.contains(']') {
+                        item
+                    } else {
+                        continue;
+                    }
+                }
+                _ => continue,
+            };
+            // `Bash(git:*)` 括号里是限制，不是名字。
+            for one in value.split([',', '[', ']']) {
+                let one = one.split('(').next().unwrap_or_default();
+                let words = one
+                    .split(|one: char| !(one.is_ascii_alphanumeric() || "_-".contains(one)))
+                    .map(|word| word.trim_matches('-'))
+                    .filter(|word| word.len() > 1);
+                for word in words {
+                    if names.len() < MAX_DECLARED {
+                        names.insert(word.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+fn record(
+    found: &mut Vec<Finding>,
+    file: &Arc<str>,
+    line: u32,
+    here: BTreeSet<Category>,
+    excerpt: &str,
+) {
+    if here.is_empty() {
+        return;
+    }
+    let excerpt = shown(excerpt);
+    found.extend(here.into_iter().map(|category| Finding {
+        file: file.clone(),
+        line,
+        category,
+        excerpt: excerpt.clone(),
+    }));
+}
+
+/// 一个文件的文字。列出的超过 `limit` 处就停。
+fn lines(
+    file: &Arc<str>,
+    text: &str,
+    declared: &BTreeSet<String>,
+    limit: usize,
+    found: &mut Vec<Finding>,
+) -> Result<(), Problem> {
+    let mut fence: Option<(char, usize, bool)> = None;
     let mut front = false;
     let manifest = matches!(extension(file).as_str(), "json" | "yaml" | "yml" | "toml");
-    for (number, line) in (1..).zip(text.lines()) {
+    // 行尾反斜杠接起来的几行：第几行起、接出来的字、第一行已经列了哪些。
+    let mut joined: Option<(u32, String, BTreeSet<Category>)> = None;
+    let mut numbered = (1..).zip(text.lines()).peekable();
+    while let Some((number, line)) = numbered.next() {
         let trimmed = line.trim_start();
-        let mut in_shell = fence == Some(true);
-        if let Some(lang) = trimmed
-            .strip_prefix("```")
-            .or_else(|| trimmed.strip_prefix("~~~"))
-        {
-            let lang = lang.trim_start_matches(['`', '~']).trim();
-            let lang = lang.split([' ', '{']).next().unwrap_or_default();
-            fence = match fence {
-                Some(_) => None,
-                None => Some(SHELLS.contains(&lang.to_ascii_lowercase().as_str())),
-            };
-            in_shell = false;
+        let mut in_shell = matches!(fence, Some((_, _, true)));
+        if let Some((mark, length, info)) = fence_line(line) {
+            match fence {
+                None => {
+                    fence = Some((mark, length, !data_fence(info)));
+                    in_shell = false;
+                }
+                Some((open, least, _)) if open == mark && length >= least && info.is_empty() => {
+                    fence = None;
+                    in_shell = false;
+                }
+                Some(_) => {}
+            }
         }
-        let mut here = categories(line, in_shell);
+        let mut here = categories(line, in_shell, declared);
         if number == 1 && line.trim_end() == "---" {
             front = true;
         } else if front && line.trim_end() == "---" {
             front = false;
         }
-        if front || manifest {
-            let key = trimmed.trim_start_matches(['"', '\'']);
-            let key = key
-                .split_once(':')
-                .map(|(key, _)| key.trim_end_matches(['"', '\'', ' ']).to_ascii_lowercase());
-            if key.is_some_and(|key| HOST_FIELDS.contains(&key.as_str())) {
-                here.insert(Category::HostField);
-            }
+        if (front || manifest)
+            && key_of(trimmed).is_some_and(|(key, _)| HOST_FIELDS.contains(&key.as_str()))
+        {
+            here.insert(Category::HostField);
         }
-        found.extend(here.into_iter().map(|category| Finding {
-            file: file.to_owned(),
-            line: number,
-            category,
-            excerpt: shown(line),
-        }));
+        let continued = line.trim_end().strip_suffix('\\');
+        let part = continued.unwrap_or(line);
+        match &mut joined {
+            Some((_, whole, _)) => {
+                whole.push(' ');
+                whole.push_str(part);
+            }
+            None if continued.is_some() => joined = Some((number, part.to_owned(), here.clone())),
+            None => {}
+        }
+        record(found, file, number, here, line);
+        let ends = continued.is_none()
+            || numbered.peek().is_none()
+            || joined.as_ref().is_some_and(|one| one.1.len() > MAX_JOINED);
+        if ends && let Some((first, whole, listed)) = joined.take() {
+            let mut more = categories(&whole, false, declared);
+            more.retain(|one| *one != Category::Hidden && !listed.contains(one));
+            record(found, file, first, more, &whole);
+        }
+        if found.len() > limit {
+            return Err(problem(
+                "E_PACKAGE_LIMIT",
+                file.to_string(),
+                format!("做不到的地方超过了 {limit} 处，没有继续查"),
+                "删掉用不到的文件，或只选需要的那个文件夹",
+            ));
+        }
     }
+    Ok(())
 }
 
-/// 一段文字里找到的。
-pub(super) fn text_findings(file: &str, text: &str) -> Vec<Finding> {
+/// 像函数调用的样子：`lookup(…)`。只看半角括号，中文里的说明用全角。
+fn call(line: &str) -> bool {
+    line.match_indices('(').any(|(at, _)| {
+        let before = line[..at].chars().rev();
+        let name = before.take_while(|one| one.is_ascii_alphanumeric() || *one == '_');
+        let (length, first) = name.fold((0, None), |(length, _), one| (length + 1, Some(one)));
+        length > 1 && first.is_some_and(|one| one.is_ascii_lowercase())
+    })
+}
+
+/// 草稿查得比来源严：函数调用的样子、来源声明过的工具名，一律不许出现。
+pub(super) fn draft_findings(text: &str, declared: &BTreeSet<String>) -> Vec<Finding> {
+    let file: Arc<str> = "草稿".into();
     let mut found = Vec::new();
-    lines(file, text, &mut found);
+    let none = BTreeSet::new();
+    // 草稿过了核心校验，大小有限，不用再设处数上限。
+    let _ = lines(&file, text, &none, usize::MAX, &mut found);
+    for (number, line) in (1..).zip(text.lines()) {
+        // 这几项只能从固定的词里选，撞上工具名不算。
+        let fixed =
+            key_of(line).is_some_and(|(key, _)| ["role", "takes", "gives"].contains(&key.as_str()));
+        let named = !fixed
+            && plain(line)
+                .split(|one: char| !(one.is_ascii_alphanumeric() || "_-".contains(one)))
+                .any(|token| declared.contains(token));
+        if named || call(line) {
+            record(&mut found, &file, number, [Category::Tool].into(), line);
+        }
+    }
     found
 }
 
-/// 整个包查一遍，按文件、行、类别排。
-pub fn check(package: &Package) -> Vec<Finding> {
+/// 整个包查一遍，按文件、行、类别排。要列的太多就停下说明。
+pub fn check(package: &Package) -> Result<Vec<Finding>, Problem> {
+    let declared = declared_tools(package);
     let mut found = Vec::new();
     for file in &package.files {
+        let path: Arc<str> = file.path.as_str().into();
         if SCRIPTS.contains(&extension(&file.path).as_str()) {
             found.push(Finding {
-                file: file.path.clone(),
+                file: path.clone(),
                 line: 1,
                 category: Category::Command,
                 excerpt: "这是一个脚本或程序文件".into(),
             });
         }
         if let Content::Text(text) = &file.content {
-            lines(&file.path, text, &mut found);
+            lines(&path, text, &declared, MAX_FINDINGS, &mut found)?;
         }
     }
     found.sort_by(|a, b| (&a.file, a.line, a.category).cmp(&(&b.file, b.line, b.category)));
     found.dedup_by(|a, b| (&a.file, a.line, a.category) == (&b.file, b.line, b.category));
-    found
+    Ok(found)
 }

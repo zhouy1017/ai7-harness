@@ -52,6 +52,8 @@ pub enum Why {
     Special,
     /// 读不出来。
     Unreadable,
+    /// 名字是目录，里面却有字节。
+    DirectoryWithData,
 }
 
 impl Why {
@@ -71,6 +73,7 @@ impl Why {
             Self::Encrypted => "加了密",
             Self::Special => "不是普通文件",
             Self::Unreadable => "读不出来，可能坏了或用了不支持的压缩方法",
+            Self::DirectoryWithData => "名字是目录，却带着内容",
         }
     }
 }
@@ -171,6 +174,10 @@ fn damaged(name: &str) -> Problem {
         "这个包打不开",
         "重新取一份完整的包再试",
     )
+}
+
+fn mismatched(name: &str, why: &str) -> Problem {
+    problem("E_PACKAGE_DAMAGED", name, why, "重新打一份包再试")
 }
 
 fn over(at: &str, limit: String) -> Problem {
@@ -452,6 +459,13 @@ pub fn read_zip(name: &str, bytes: &[u8]) -> Result<Package, Problem> {
     if zip.len() > MAX_ENTRIES {
         return Err(over_entries(name));
     }
+    // 这个库按名字存条目，重名的后一个盖掉前一个；件数照结尾记录读，多出来的当没有。
+    // 两样都会让内容不声不响地少掉，整包停下。
+    if zip.has_duplicate_names() {
+        return Err(mismatched(name, "包里有重名的两件，只读得到其中一件"));
+    }
+    zip.validate_header_consistency()
+        .map_err(|_| mismatched(name, "包的目录和里面实际装的对不上，有的内容读不到"))?;
     let mut intake = Intake::new();
     for at in 0..zip.len() {
         let (path, is_dir, refusal) = {
@@ -476,7 +490,15 @@ pub fn read_zip(name: &str, bytes: &[u8]) -> Result<Package, Problem> {
         if let Some(why) = refusal {
             intake.refuse(path, why);
         } else if is_dir {
-            intake.dirs.push(path);
+            // 目录不该有字节。声称的大小不可信，读一个试试。
+            let empty = zip
+                .by_index(at)
+                .is_ok_and(|mut file| matches!(file.read(&mut [0]), Ok(0)));
+            if empty {
+                intake.dirs.push(path);
+            } else {
+                intake.refuse(path, Why::DirectoryWithData);
+            }
         } else {
             match zip.by_index(at) {
                 Ok(mut file) => intake.take(path, &mut file)?,
@@ -485,4 +507,29 @@ pub fn read_zip(name: &str, bytes: &[u8]) -> Result<Package, Problem> {
         }
     }
     Ok(intake.finish(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 到限就停：远大于上限的来源，只取走上限多一个字节。
+    #[test]
+    fn taking_stops_at_the_limit() {
+        struct Endless(u64);
+        impl Read for Endless {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                // 给到上限的四倍就没有了，免得改坏以后把内存吃光。
+                let left = 4 * MAX_FILE_BYTES - self.0;
+                let length = buffer.len().min(left as usize);
+                buffer[..length].fill(b'a');
+                self.0 += length as u64;
+                Ok(length)
+            }
+        }
+        let mut source = Endless(0);
+        let stopped = Intake::new().take("a.md".into(), &mut source).unwrap_err();
+        assert_eq!(stopped.code, "E_PACKAGE_LIMIT");
+        assert_eq!(source.0, MAX_FILE_BYTES + 1);
+    }
 }

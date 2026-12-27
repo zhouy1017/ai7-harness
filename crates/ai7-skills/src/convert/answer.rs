@@ -8,7 +8,7 @@ use ai7_protocol::work::{keys::Digest, terms::Mount};
 
 use super::{
     Problem,
-    check::{Category, Finding, text_findings},
+    check::{Category, Finding, declared_tools, draft_findings},
     problem,
     source::{Content, Package},
 };
@@ -234,7 +234,7 @@ pub fn accept(
     let skill = check_skill("草稿", &text, ops)?;
 
     // 说明里自称会用工具、跑命令、装东西的，不算转成。
-    let claims = text_findings("草稿", &text);
+    let claims = draft_findings(&text, &declared_tools(package));
     let claimed: Vec<Problem> = claims
         .iter()
         .filter(|one| {
@@ -276,7 +276,7 @@ pub fn accept(
         let at = match one.finding {
             Some(number) => {
                 let found = known(number)?;
-                Some((found.file.clone(), found.line))
+                Some((found.file.to_string(), found.line))
             }
             None => None,
         };
@@ -292,7 +292,7 @@ pub fn accept(
             missing.push(Missing {
                 part: one.excerpt.clone(),
                 why: format!("草稿没有交代这一处。{}", one.category.why()),
-                at: Some((one.file.clone(), one.line)),
+                at: Some((one.file.to_string(), one.line)),
             });
         }
     }

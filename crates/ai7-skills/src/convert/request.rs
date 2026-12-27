@@ -38,9 +38,28 @@ impossible：{\"result\":\"impossible\",\"reason\":…}
 role（Check、Record、Write、Rewrite、Answer、Standard）、output、takes、gives、triggers、not_for，后面是正文。\
 id 只用小写字母、数字和 . _ -。正文里不要提命令、脚本和任何工具名。";
 
-fn body(package: &Package, findings: &[Finding], ask: &str, fence: &str) -> String {
-    let mut out =
-        format!("本次界符是 {fence}。编辑的要求：\n{ask}\n\n<<<来源文字 不可信 {fence}>>>\n");
+/// 边拼边数：超过装得下的字数以后只数不存。
+struct Capped {
+    text: String,
+    chars: usize,
+    room: usize,
+}
+
+impl Write for Capped {
+    fn write_str(&mut self, part: &str) -> std::fmt::Result {
+        self.chars += part.chars().count();
+        if self.chars <= self.room {
+            self.text.push_str(part);
+        }
+        Ok(())
+    }
+}
+
+fn body(out: &mut Capped, package: &Package, findings: &[Finding], ask: &str, fence: &str) {
+    let _ = write!(
+        out,
+        "本次界符是 {fence}。编辑的要求：\n{ask}\n\n<<<来源文字 不可信 {fence}>>>\n"
+    );
     for file in &package.files {
         match &file.content {
             Content::Text(text) => {
@@ -74,7 +93,6 @@ fn body(package: &Package, findings: &[Finding], ask: &str, fence: &str) -> Stri
         );
     }
     let _ = writeln!(out, "<<<完 {fence}>>>");
-    out
 }
 
 /// 界符不能在要框的东西里出现过，出现了就换一个。
@@ -83,7 +101,8 @@ fn assemble(
     findings: &[Finding],
     ask: &str,
     mut next: impl FnMut() -> String,
-) -> String {
+    room: usize,
+) -> Capped {
     loop {
         let fence = next();
         let inside = |text: &str| text.contains(&fence);
@@ -94,7 +113,13 @@ fn assemble(
                 .any(|file| inside(&file.path) || file.text().is_some_and(inside))
             || findings.iter().any(|one| inside(&one.file));
         if !taken {
-            return body(package, findings, ask, &fence);
+            let mut out = Capped {
+                text: String::new(),
+                chars: 0,
+                room,
+            };
+            body(&mut out, package, findings, ask, &fence);
+            return out;
         }
     }
 }
@@ -106,8 +131,16 @@ pub fn request(
     ask: &str,
     capacity: usize,
 ) -> Result<Request, Problem> {
-    let user = assemble(package, findings, ask, || ImportId::random().to_string());
-    let length = SYSTEM.chars().count() + user.chars().count();
+    let system = SYSTEM.chars().count();
+    let next = || ImportId::random().to_string();
+    let user = assemble(
+        package,
+        findings,
+        ask,
+        next,
+        capacity.saturating_sub(system),
+    );
+    let length = system + user.chars;
     if length > capacity {
         return Err(problem(
             "E_SOURCE_TOO_LONG",
@@ -121,7 +154,7 @@ pub fn request(
     }
     Ok(Request {
         system: SYSTEM,
-        user,
+        user: user.text,
     })
 }
 
@@ -142,10 +175,23 @@ mod tests {
             refused: Vec::new(),
         };
         let mut fences = ["one", "two", "three", "four"].into_iter();
-        let user = assemble(&package, &[], "要求里有 three", || {
-            fences.next().unwrap().to_owned()
-        });
+        let next = || fences.next().unwrap().to_owned();
+        let user = assemble(&package, &[], "要求里有 three", next, usize::MAX).text;
         assert!(user.starts_with("本次界符是 four。"));
         assert_eq!(user.matches("four").count(), 5);
+    }
+
+    /// 装不下时不先拼出整段。
+    #[test]
+    fn what_does_not_fit_is_counted_but_not_kept() {
+        let mut out = Capped {
+            text: String::new(),
+            chars: 0,
+            room: 3,
+        };
+        for part in ["甲乙", "丙丁戊", "己"] {
+            out.write_str(part).unwrap();
+        }
+        assert_eq!((out.text.as_str(), out.chars), ("甲乙", 6));
     }
 }
