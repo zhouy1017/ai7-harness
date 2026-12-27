@@ -23,7 +23,7 @@ use crate::files;
 
 const MARK: &str = "switching";
 /// 旧库上次没有正常关掉时，日志还在旁边，要一起挪走，不然会被当成新库的。
-const LOGS: [&str; 2] = ["-wal", "-shm"];
+const LOGS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// 换全部，还是换一本书。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +120,7 @@ fn prepare(dir: &Path, parts: &[PathBuf]) -> io::Result<()> {
         let old = replaced.join(part);
         fs::create_dir_all(old.parent().expect("都在 replaced 里面"))?;
         // 空目录可以拿掉，里面有东西就拿不掉。
-        let _ = fs::remove_dir(&old);
+        let _ = files::patiently(files::held, || fs::remove_dir(&old));
         if old.exists() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }

@@ -918,7 +918,7 @@ fn copy_folder(from: &Path, to: &Path) {
 }
 
 /// 只恢复一本，换到一半，换库的标记和那本书都被别的程序开着，换不完也退不回去：编辑看到的是结果不明，
-/// 服务自己走，请壳再启动一次，启动时接着换完。
+/// 服务自己走，请壳再启动一次，松开以后的那次启动接着换完。
 #[cfg(windows)]
 #[test]
 fn a_service_with_a_book_half_switched_leaves_to_be_started_again() {
@@ -953,13 +953,26 @@ fn a_service_with_a_book_half_switched_leaves_to_be_started_again() {
         }
     });
     let done = service.outcome(id);
-    drop(held);
     assert!(
         matches!(&done, Outcome::Failed { error } if matches!(error.kind, ErrorKind::OutcomeUnknown(_))),
         "{done:?}"
     );
     let epoch = service.epoch;
     assert_eq!(service.wait(), Some(exit::RESTART));
+
+    // 再启动时还占着：说得清是被占着，不是目录用不了。等过一会儿才说，但不久。
+    let begun = Instant::now();
+    let again = Command::new(env!("CARGO_BIN_EXE_ai7-service"))
+        .arg("--data-dir")
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(again.code(), Some(exit::DATA_DIR_IN_USE));
+    assert!(begun.elapsed() < Duration::from_secs(8), "{begun:?}");
+    drop(held);
 
     let last = told(epoch, false, Some(exit::RESTART), &[], None);
     let mut service = Service::start(&dir, Some(last));

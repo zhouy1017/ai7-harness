@@ -2,7 +2,8 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs, io,
+    fs,
+    io::{self, Read, Seek},
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::mpsc,
@@ -39,6 +40,7 @@ use crate::{
     not_written, parse,
     queue::Write,
     shelf::Shelf,
+    switch::Switching,
     title, unreadable,
 };
 
@@ -156,7 +158,7 @@ impl Drop for Staging<'_> {
         let unfinished =
             self.data.join("switching").exists() || taken_out(self.shelf.dir()).unwrap_or(true);
         if !unfinished {
-            let _ = fs::remove_dir_all(&self.incoming);
+            let _ = files::remove_folder(&self.incoming);
         }
     }
 }
@@ -200,12 +202,9 @@ impl<'a> Staging<'a> {
         // 现在的库抄一套、留一份备份，包里的再抄一套。
         dir.check_room(2 * here + 2 * theirs)?;
         let incoming = dir.incoming();
-        match fs::remove_dir_all(&incoming) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(files::package_failed(error));
-            }
-            _ => fs::create_dir_all(incoming.join("books")).map_err(files::package_failed)?,
-        }
+        files::remove_folder(&incoming)
+            .and_then(|()| fs::create_dir_all(incoming.join("books")))
+            .map_err(files::package_failed)?;
         let mut staging = Self {
             shelf,
             data,
@@ -256,16 +255,19 @@ impl<'a> Staging<'a> {
         let Err(error) = written else {
             return Ok(());
         };
-        let dir = self.shelf.dir();
+        if stopped {
+            return Err(error);
+        }
         // 总库刚刚还是好的。不留副本就换，只许是要换的那本书自己坏了。
         let (kept, may_be_broken) = match scope {
-            Scope::Library => (dir.library(), false),
-            Scope::Book { book } => (dir.book(book), true),
+            // 哪一本书被占着，都抄不成。
+            Scope::Library => (self.marks.keys().cloned().collect(), false),
+            Scope::Book { book } => (vec![self.shelf.dir().book(book)], true),
         };
-        match in_use(&kept, &error) {
-            Some(in_use) if !stopped => Err(in_use),
-            None if !stopped && may_be_broken && is_damage(&error) => Ok(()),
-            _ => Err(error),
+        match kept.iter().find_map(|path| in_use(path, &error)) {
+            Some(in_use) => Err(in_use),
+            None if may_be_broken && is_damage(&error) => Ok(()),
+            None => Err(error),
         }
     }
 
@@ -284,7 +286,8 @@ impl<'a> Staging<'a> {
         let total = 1 + books.len() as u32;
         let step = Step::Preparing { done: 0, total };
         report(on, step)?;
-        copy_database(&dir.library(), &self.library(), on, step)?;
+        copy_database(&dir.library(), &self.library(), on, step)
+            .map_err(|error| or_in_use(&dir.library(), error))?;
         upgrade(
             &self.library(),
             &LIBRARY,
@@ -301,6 +304,9 @@ impl<'a> Staging<'a> {
             match copied {
                 Ok(()) => {}
                 Err(error) if is_damage(&error) => {
+                    if let Some(in_use) = in_use(&path, &error) {
+                        return Err(in_use);
+                    }
                     // 坏的那一本原样带过去，不能因为换库就没了。日志里还有东西的带不全，就不换。
                     let mut log = path.clone().into_os_string();
                     log.push("-wal");
@@ -596,8 +602,13 @@ impl Package {
         // 包里缺了、现在还好的书留下来。
         for book in self.missing_books() {
             let here = dir.book(book.id);
-            let Ok(current) = view(here.clone(), self, Some(book.id)) else {
-                continue;
+            let current = match view(here.clone(), self, Some(book.id)) {
+                Ok(current) => current,
+                Err(error) => match in_use(&here, &error) {
+                    // 占着的不是坏了，不能当成没有就丢下它。
+                    Some(in_use) => return Err(in_use),
+                    None => continue,
+                },
             };
             let good = read_only(&current).and_then(|connection| {
                 migrate::check(&connection)?;
@@ -705,12 +716,16 @@ impl Package {
                     }
                 },
             );
+            let mut switched = false;
             for (step, reported) in steps {
+                switched |= step == Step::Switching(Switching::Done);
                 let _ = on(step);
                 let _ = reported.send(());
             }
             let opened = store.opened();
-            staging.finish(opened)?;
+            // 换上去了、接着打不开的（多半是正被别的程序占着），也是恢复好了：报错的话编辑会以为没有恢复。
+            // 用到这本书时会再打开，打不开的原因那时照实说。
+            staging.finish(if switched { Ok(()) } else { opened })?;
         } else {
             raise(&staging.book(book), here.exists().then_some(&*here))?;
             let library = staging.library();
@@ -758,15 +773,25 @@ impl Package {
             return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
         }
         let dir = shelf.dir();
-        let library = view(dir.library(), self, None)?;
+        let library =
+            view(dir.library(), self, None).map_err(|error| or_in_use(&dir.library(), error))?;
         let total = self.manifest.books.len() as u32;
         let mut views = BTreeMap::new();
         for (done, book) in (0..).zip(&self.manifest.books) {
             report(on, Step::Preparing { done, total })?;
-            if let Ok(found) = view(dir.book(book.id), self, Some(book.id))
-                && readable(&found)
-            {
-                views.insert(book.id, found);
+            let here = dir.book(book.id);
+            let found = view(here.clone(), self, Some(book.id))
+                .and_then(|found| check(&found).map(|()| found));
+            match found {
+                Ok(found) => {
+                    views.insert(book.id, found);
+                }
+                // 正被占着的不是读不出来：报成读不出来，编辑会以为这本书坏了，合并也会漏掉它。
+                Err(error) => {
+                    if let Some(in_use) = in_use(&here, &error) {
+                        return Err(in_use);
+                    }
+                }
             }
         }
         let ours = |book: BookId| views.get(&book).cloned();
@@ -991,6 +1016,11 @@ pub(super) fn in_use(path: &Path, error: &ServiceError) -> Option<ServiceError> 
     })
 }
 
+/// 同上，不是被占着的就还是原来的错误。
+pub(crate) fn or_in_use(path: &Path, error: ServiceError) -> ServiceError {
+    in_use(path, &error).unwrap_or(error)
+}
+
 /// Windows 上别的程序能让我们打不开一个文件（32），或者打得开、读不了（33）。占的是库自己，还是旁边的日志，
 /// 数据库都只说读不了、打不开，所以每个文件都照它那样打开、读一遍。别的系统上没有这种占法。
 fn occupied(path: &Path) -> bool {
@@ -998,14 +1028,26 @@ fn occupied(path: &Path) -> bool {
     if !cfg!(windows) {
         return false;
     }
-    ["", "-wal", "-shm", "-journal"].iter().any(|tail| {
+    // 数据库自己加锁的那几个字节不读：我们正在写、正在并日志的时候也锁着，不是别的程序。
+    // 库的在 1 GB 那一处，`-shm` 的在第 120 个字节起的九个，里面都不放内容。
+    let files = [
+        ("", 0x4000_0000..0x4000_0200),
+        ("-wal", 0..0),
+        ("-shm", 120..129),
+        ("-journal", 0..0),
+    ];
+    files.into_iter().any(|(tail, locks)| {
         let mut name = path.as_os_str().to_owned();
         name.push(tail);
         let read = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(Path::new(&name))
-            .and_then(|mut file| io::copy(&mut file, &mut io::sink()));
+            .and_then(|mut file| {
+                io::copy(&mut (&mut file).take(locks.start), &mut io::sink())?;
+                file.seek(io::SeekFrom::Start(locks.end))?;
+                io::copy(&mut file, &mut io::sink())
+            });
         read.is_err_and(|error| matches!(error.raw_os_error(), Some(32 | 33)))
     })
 }

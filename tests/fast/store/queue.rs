@@ -2,7 +2,8 @@
 
 use std::{
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use ai7_protocol::{
@@ -12,7 +13,7 @@ use ai7_protocol::{
 };
 use ai7_store::{
     not_written,
-    queue::{Committed, DataDir, LOW_LIMIT, RECEIPT_DAYS, Request, Store, Write},
+    queue::{Committed, DataDir, DataDirError, LOW_LIMIT, RECEIPT_DAYS, Request, Store, Write},
     shelf::Shelf,
 };
 use rusqlite::params;
@@ -414,4 +415,27 @@ fn sqlite_does_not_count_memory_under_one_lock() {
         )
         .unwrap();
     assert!(set);
+}
+
+/// 上一个服务刚被结束，系统过一会儿才放开它占着的数据目录：等一等就接上。真有另一份开着的，等过了照旧
+/// 说正被占用。
+#[test]
+fn a_data_dir_let_go_a_moment_later_is_taken() {
+    let path = ai7_tests::new_data_dir();
+    let held = DataDir::lock(&path).unwrap();
+    let begun = Instant::now();
+    assert!(matches!(DataDir::lock(&path), Err(DataDirError::InUse)));
+    let waited = begun.elapsed();
+    // 壳数着心跳，等得太久会被当成挂死。
+    assert!(
+        waited > Duration::from_secs(1) && waited < Duration::from_secs(5),
+        "{waited:?}"
+    );
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(500));
+            drop(held);
+        });
+        assert!(DataDir::lock(&path).is_ok());
+    });
 }

@@ -50,6 +50,28 @@ fn ask(alive: Alive<'_>) -> io::Result<()> {
     }
 }
 
+/// 改名、删除碰上别的程序（杀毒、索引、同步）正占着：隔这么久再试一次，最多再试这么多次，约一秒半。
+const PAUSE: Duration = Duration::from_millis(50);
+const TRIES: u32 = 30;
+
+/// 做 `how`，被占着就等一会儿再做，等的时候叫得停；一直占着就照原来的错误报。
+///
+/// 5、32、33 是 Windows 上别的程序开着文件时报的。别的系统上开着也能改名、删除。
+fn patiently(alive: Alive<'_>, how: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    let held =
+        |error: &io::Error| cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33));
+    for _ in 0..TRIES {
+        match how() {
+            Err(error) if held(&error) => {
+                ask(alive)?;
+                thread::sleep(PAUSE);
+            }
+            done => return done,
+        }
+    }
+    how()
+}
+
 /// 打开着的旧库。
 pub struct Old {
     db: Connection,
@@ -72,10 +94,10 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     /// 每次一个自己的目录。导入和预览在进程里排着队做，上次没删掉的可以一起清掉。
-    fn new(data: &Path) -> Result<Self, ImportError> {
+    fn new(data: &Path, alive: Alive<'_>) -> Result<Self, ImportError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let all = data.join("legacy-incoming");
-        match fs::remove_dir_all(&all) {
+        match patiently(alive, || fs::remove_dir_all(&all)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(ImportError::files(error));
             }
@@ -272,7 +294,7 @@ impl Old {
     ) -> Result<Self, ImportError> {
         let (folder, data) = places(dir, folder)?;
         dir.check_room(database_size(&folder))?;
-        let scratch = Scratch::new(&data)?;
+        let scratch = Scratch::new(&data, alive)?;
         let through = referred(&folder, &data, &scratch.0.join("first"), alive)?;
         // 原样留一份，打开的又是一份，新库里还要放下原件和内容。
         let room = room_for(&folder, &data, &through, alive).map_err(ImportError::files)?;
@@ -300,7 +322,7 @@ impl Old {
     ) -> Result<(Self, u64), ImportError> {
         let (folder, data) = places(dir, folder)?;
         dir.check_room(database_size(&folder))?;
-        let scratch = Scratch::new(&data)?;
+        let scratch = Scratch::new(&data, alive)?;
         let through = referred(&folder, &data, &scratch.0.join("first"), alive)?;
         let room = room_for(&folder, &data, &through, alive).map_err(ImportError::files)?;
         let copy = scratch.0.join("copy");
@@ -755,9 +777,9 @@ fn keep(
             .map(|nth| parent.join(format!("{snapshot}.damaged-{nth}")))
             .find(|path| !path.exists())
             .expect("总有没用过的号");
-        fs::rename(&kept, aside).map_err(ImportError::files)?;
+        patiently(alive, || fs::rename(&kept, &aside)).map_err(ImportError::files)?;
     }
-    fs::rename(copy, &kept).map_err(ImportError::files)?;
+    patiently(alive, || fs::rename(copy, &kept)).map_err(ImportError::files)?;
     Ok(kept)
 }
 

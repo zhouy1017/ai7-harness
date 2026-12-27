@@ -192,6 +192,12 @@ async fn a_library_in_use_elsewhere_is_not_a_broken_one() {
         busy.execute_batch(all).unwrap();
         Box::new(busy)
     }
+    /// 读得了，写不进去。
+    fn being_written(library: &Path) -> Held {
+        let busy = Connection::open(library).unwrap();
+        busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+        Box::new(busy)
+    }
     /// Windows 上加了锁的，别人一个字节也读不了，数据库只说读不了，不说被占着。
     #[cfg(windows)]
     fn all_locked(library: &Path) -> Held {
@@ -201,6 +207,7 @@ async fn a_library_in_use_elsewhere_is_not_a_broken_one() {
     }
     let ways: &[fn(&Path) -> Held] = &[
         written_to,
+        being_written,
         #[cfg(windows)]
         all_locked,
     ];
@@ -291,5 +298,32 @@ async fn unlisted_books_are_told_and_scraps_are_cleared() {
         assert!(stray.exists());
         assert!(!dir.join("incoming").exists());
         assert_eq!(dir.join("packages").exists(), blocked);
+    }
+}
+
+/// 上次导入到一半没了，留下的半份原件开机时收走；放好了的不动。有一样收不走，别的照样收，软件也照常打开。
+#[tokio::test]
+async fn what_an_import_left_half_written_is_cleared() {
+    let dir = ai7_tests::new_data_dir();
+    seed(&dir, &[("秋夜", "秋夜的字")]);
+    let originals = dir.join("originals");
+    fs::create_dir_all(&originals).unwrap();
+    let part = dir.join("import.part");
+    let half = originals.join(format!("{}.new", "ab".repeat(32)));
+    let kept = originals.join("cd".repeat(32));
+    fs::write(&kept, "自拟的原件").unwrap();
+    for blocked in [false, true] {
+        fs::write(&half, "半份").unwrap();
+        if blocked {
+            // 是个文件夹，当成文件删不掉。
+            fs::create_dir(&part).unwrap();
+        } else {
+            fs::write(&part, "半份").unwrap();
+        }
+        let mut client = Client::open(options(&dir)).await;
+        assert_eq!(texts(&mut client).await.len(), 1);
+        client.close().await;
+        assert!(!half.exists() && kept.exists());
+        assert_eq!(part.exists(), blocked);
     }
 }
