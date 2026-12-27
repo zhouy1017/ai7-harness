@@ -12,7 +12,7 @@
     "process_now": "p2",
     "now": 1787191300,
     "plan": {
-      "state": "已排程",
+      "state": "触发中",
       "resets_at": 1787191200,
       "continue_at": 1787191260,
       "grace_until": 1787191860,
@@ -35,7 +35,8 @@
         "paused": false
       },
       "login_or_upgrade_busy": true,
-      "consecutive_no_progress": 0
+      "consecutive_no_progress": 0,
+      "process": "p2"
     },
     "occupation": {
       "kind": "upgrade",

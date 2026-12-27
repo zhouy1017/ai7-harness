@@ -39,7 +39,8 @@
       "process": "p2"
     },
     "probe_result": {
-      "kind": "no_progress"
+      "kind": "no_progress",
+      "complete_receipts_since_due": 0
     }
   },
   "expected": {
@@ -53,8 +54,9 @@
     ],
     "stop_reason": "连续 3 次到点无进展哨兵止损",
     "handling": [
-      "记录每次到点后的进展；连续 3 次到点无进展即哨兵止损。",
-      "停止自动继续并写明‘未能继续’原因；不发第 4 次自动探路。"
+      "“无进展”指这一次到点后没有一条请求拿到完整回执。",
+      "连续 3 次到点无进展即哨兵止损。",
+      "停止自动继续，记“未能继续”，原因另存；不发第 4 次自动探路。"
     ]
   },
   "basis": [
@@ -66,7 +68,12 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 15 条",
-      "point": "止损后记成“未能继续”，以及什么算“无进展”：条文没写。"
+      "point": "“无进展”指这一次到点后没有一条请求拿到完整回执。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "停续和超过 24 小时都落在 未能继续，原因另存；编辑点“立即重试”另开一次，不改旧记录。"
     }
   ],
   "implementation": [],

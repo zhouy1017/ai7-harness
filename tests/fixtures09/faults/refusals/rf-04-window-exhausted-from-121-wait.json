@@ -1,20 +1,20 @@
 {
   "format": "ai7.fault/1",
-  "id": "refusals/rf-04-window-exhausted-from-601-wait",
+  "id": "refusals/rf-04-window-exhausted-from-121-wait",
   "category": "五类服务端拒单",
   "subcategory": "②b 窗口用尽（明确未受理，带重置时间）",
   "source": {
     "kind": "synthetic",
     "label": "合成"
   },
-  "scene": "接口直连对话格式收到 429，错误码 rate_limit_exceeded，retry-after 为 601 秒，跨过短时限流上限。",
+  "scene": "接口直连对话格式收到 429，错误码 rate_limit_exceeded，retry-after 为 121 秒，跨过短时限流上限。",
   "input": {
     "protocol": "chat_completions",
     "now": 1787184000,
     "response": {
       "status": 429,
       "headers": {
-        "retry-after": "601"
+        "retry-after": "121"
       },
       "body": {
         "error": {
@@ -24,20 +24,20 @@
     }
   },
   "expected": {
-    "summary": "超过 600 秒改判为带重置时间的窗口用尽，重置时间为 now+601，可排程到点继续。",
+    "summary": "超过 120 秒改判为带重置时间的窗口用尽，重置时间为 now+121，可排程到点继续。",
     "outcome": {
       "kind": "refused",
       "class": "window_exhausted",
-      "resets_at": 1787184601
+      "resets_at": 1787184121
     },
     "retry": {
       "rule": "at",
-      "unix_seconds": 1787184601
+      "unix_seconds": 1787184121
     },
     "certainly_not_accepted": true,
     "schedule_auto_continue": true,
     "handling": [
-      "超过 600 秒按②b 窗口用尽处理。",
+      "超过 120 秒按②b 窗口用尽处理。",
       "直连轮换池里还有可用的独立额度池时先换池；全池用尽或只有一个槽时才排程。",
       "排程时在转“已中断”的同一事务里写恢复计划。"
     ]
@@ -46,7 +46,7 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ①",
-      "point": "601 秒起不再算短时限流、按重置时间为 now+等待秒数的窗口用尽处理：条文没写，来自代码（send/outcome.rs 的 Refusal::wait）。"
+      "point": "服务商要求等 120 秒以内【待验】才算短时；更久的一律按②b，有时间就排程。"
     },
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
@@ -57,11 +57,21 @@
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 14 条",
       "point": "明确未受理、窗口用尽、回执带 ≤31 天 resets_at 三条件齐备时写恢复计划。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ①②",
+      "point": "重置时间按 now+等待秒数算：条文没写，来自代码（send/outcome.rs 的 Refusal::wait）。"
+    },
+    {
+      "file": "governance/assumptions.md",
+      "clause": "第 138 条",
+      "point": "短时限流上限统一为 120 秒；T-402 接闸门时改成一处常量。"
     }
   ],
   "implementation": [
     "crates/ai7-model/src/http/refusal.rs",
     "crates/ai7-model/src/send/outcome.rs"
   ],
-  "notes": "合成样本；边界值用于区分 600 秒与 601 秒两侧。"
+  "notes": "合成样本；边界值用于区分 120 秒与 121 秒两侧。ai7-model 现在的界是 600 秒，会把这份判成短时限流，要等 T-402 改完才对得上。"
 }

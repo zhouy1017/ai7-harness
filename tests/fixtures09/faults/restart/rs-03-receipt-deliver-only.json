@@ -42,14 +42,14 @@
   },
   "basis": [
     {
-      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
-      "clause": "第 11 条",
-      "point": "回执落盘后不再重发。"
+      "file": "docs/0.9/srs/functions-a.md",
+      "clause": "FR-TSK-047",
+      "point": "回执落盘后通知前崩溃，重启只对未收活跃订阅执行本机补投，绝不重发模型请求。"
     },
     {
-      "file": "docs/0.9/plan.md",
-      "clause": "E-1 共用轨迹",
-      "point": "回执落盘后、通知前崩溃，重启只对未收活跃订阅本机补投。"
+      "file": "docs/0.9/srs/quality.md",
+      "clause": "NFR-REL-03",
+      "point": "回执落盘后通知前崩溃，重启只对未收活跃订阅做本机补投、绝不重发模型请求。"
     }
   ],
   "implementation": [

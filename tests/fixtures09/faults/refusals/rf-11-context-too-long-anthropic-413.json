@@ -46,11 +46,16 @@
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ③",
       "point": "用哪个状态码和错误码认出“装不下”：条文没写，来自代码（http/refusal.rs）。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ③",
+      "point": "“装不下”算明确未受理：条文没写，来自代码（send/outcome.rs 的 certainly_not_accepted）。"
     }
   ],
   "implementation": [
     "crates/ai7-model/src/http/refusal.rs",
     "crates/ai7-model/src/send/outcome.rs"
   ],
-  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。expected 里的“明确未受理”条文没写，来自代码。"
 }

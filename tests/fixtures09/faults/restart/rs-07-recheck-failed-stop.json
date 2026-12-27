@@ -12,7 +12,7 @@
     "process_now": "p2",
     "now": 1787191300,
     "plan": {
-      "state": "已排程",
+      "state": "触发中",
       "resets_at": 1787191200,
       "continue_at": 1787191260,
       "grace_until": 1787191860,
@@ -35,7 +35,8 @@
         "paused": true
       },
       "login_or_upgrade_busy": false,
-      "consecutive_no_progress": 0
+      "consecutive_no_progress": 0,
+      "process": "p2"
     },
     "pending_items": [
       {
@@ -52,7 +53,12 @@
     "probes": 0,
     "handling": [
       "本机复查项：计划由当前进程代号持有且为触发中、根任务未取消或暂停、各授权/撤销/稿次/账号代号与绑定五元组未变、无登录或升级占用。",
-      "任一项不符即停续，并写明原因；不得发探路。"
+      "任一项不符即停续，并写明原因；不得发探路。",
+      "计划记成“未能继续”，原因另存。"
+    ],
+    "plan_transition": [
+      "触发中（p2）",
+      "未能继续"
     ]
   },
   "basis": [
@@ -64,7 +70,7 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 15 条",
-      "point": "停续后计划记成什么状态：条文没写，本样本不作规定。"
+      "point": "停续和超过 24 小时都落在 未能继续，原因另存；编辑点“立即重试”另开一次，不改旧记录。"
     }
   ],
   "implementation": [],

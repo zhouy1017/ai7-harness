@@ -54,20 +54,26 @@
     "probes": 0,
     "handling": [
       "错过超过 24 小时不自动触发，也不发探路。",
-      "提示待编辑点击；编辑可手动‘立即重试’。"
+      "计划记成“未能继续”，原因另存，提示待编辑点击。",
+      "编辑点“立即重试”另开一次，不改这条旧记录。"
     ],
-    "triggered": false
+    "triggered": false,
+    "plan_transition": [
+      "已排程",
+      "未能继续"
+    ],
+    "stop_reason": "关闭期间错过超过 24 小时"
   },
   "basis": [
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 14 条",
-      "point": "关闭期间错过 ≤24 小时自动续，超 24 小时改提示待点。阈值标着【待验】。"
+      "point": "关闭期间错过 ≤24 小时自动续，超 24 小时改提示待点【待验】，从 continue_at 起算。"
     },
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
-      "clause": "第 14 条",
-      "point": "提示待点时计划记成什么状态：条文没写，本样本不作规定。"
+      "clause": "第 15 条",
+      "point": "停续和超过 24 小时都落在 未能继续，原因另存；编辑点“立即重试”另开一次，不改旧记录。"
     }
   ],
   "implementation": [],

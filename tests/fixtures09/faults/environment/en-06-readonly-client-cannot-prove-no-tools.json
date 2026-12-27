@@ -39,6 +39,8 @@
       "point": "实测证明不了没有任何自带工具的客户端，不给书稿。"
     }
   ],
-  "implementation": [],
+  "implementation": [
+    "crates/ai7-tasks/src/engine/mod.rs"
+  ],
   "notes": "自拟反例，不是任何客户端的真实输出；不含密钥、账号或书稿。"
 }

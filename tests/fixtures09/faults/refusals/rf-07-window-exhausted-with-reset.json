@@ -56,7 +56,7 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ①②",
-      "point": "用 retry-after 超过 600 秒来认出窗口用尽：条文没写，来自代码。"
+      "point": "按 retry-after 超过短时上限来认出窗口用尽（条文 120 秒，ai7-model 现在是 600，本份 7200 两个界下都一样）：认法来自代码。"
     }
   ],
   "implementation": [
