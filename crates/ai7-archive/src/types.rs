@@ -443,6 +443,11 @@ pub enum Verdict {
     Same,
     Different,
     Unsure,
+    /// 身份揭示：照两个人写，从这一章的这一段起才说破是同一个。两个人不合，也不再问。
+    SameFrom {
+        chapter: ChapterId,
+        paragraph: ParagraphId,
+    },
 }
 
 /// 谁定的。
@@ -486,6 +491,23 @@ pub enum Why {
     SurnameTitle,
     /// 差一个字，可能是写错了。
     Spelling,
+    /// 全半角、简繁写法不同的同一称呼。
+    Variant,
+    /// 一个称呼去掉头一两个字就是另一个。
+    Suffix,
+    /// 原文写明的别名（字、号、又名）。
+    Alias,
+    /// 称呼里有同一个不常见的字，身份的说法也有共同的词。
+    SharedRare,
+}
+
+/// 归并时另外给的两样，都是程序从书和规则里取的。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hints {
+    /// 术语和专名规则指定的标准名。
+    pub standard: Vec<String>,
+    /// 原文写明是同一个人的两个称呼，见 [`aliases`](crate::aliases)。只列候选，不自动合。
+    pub aliases: Vec<(String, String)>,
 }
 
 /// 疑心是同一个人的两位。
