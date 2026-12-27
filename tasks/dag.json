@@ -2704,6 +2704,27 @@
       "status": "pending"
     },
     {
+      "id": "T-425",
+      "title": "整本配对遇到成片相似的段落也不能慢",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-306"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-text/src/**",
+        "tests/fast/text/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/01-chunking-and-grounding.md#§返稿配对",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
+      "card_path": "tasks/cards/T-425.md",
+      "status": "pending"
+    },
+    {
       "id": "T-428",
       "title": "R3 故障反例集",
       "phase": "r3_core",
@@ -2742,7 +2763,8 @@
         "T-421",
         "T-422",
         "T-424",
-        "T-428"
+        "T-428",
+        "T-425"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
