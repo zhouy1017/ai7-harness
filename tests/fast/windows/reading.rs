@@ -143,6 +143,36 @@ fn each_route_has_its_effective_length_and_calibration_never_passes_it() {
 }
 
 #[test]
+fn usage_above_one_token_a_character_makes_the_windows_smaller() {
+    // 实际一字两 token。
+    let mut calibration = Calibration::default();
+    calibration.observe(10_000, 20_000);
+
+    // 输入先到顶：十万减去预留的输出和固定部分，剩 31_000 token。
+    let draft = book(20, 5000);
+    let small = Limits {
+        context_tokens: 100_000,
+        ..limits(64_000)
+    };
+    let windows = plan(&draft.view(), small, calibration).unwrap();
+    assert_eq!(covered(&draft, &windows), draft.body());
+    for window in &windows {
+        assert!(chars(window) * 2 <= 31_000, "{}", chars(window));
+        assert!(!window.oversize);
+    }
+
+    // 输出先到顶：64_000 的输出用得上 38_400 token。
+    let draft = book(40, 2000);
+    let windows = plan(&draft.view(), limits(64_000), calibration).unwrap();
+    assert_eq!(covered(&draft, &windows), draft.body());
+    for window in &windows {
+        let written = window.parts.len() * 1100 + chars(window) as usize / 5;
+        assert!(written * 2 <= 38_400, "{written}");
+        assert!(!window.oversize);
+    }
+}
+
+#[test]
 fn a_small_context_keeps_room_for_the_reply_and_the_fixed_part() {
     let draft = book(20, 5000);
     let small = Limits {

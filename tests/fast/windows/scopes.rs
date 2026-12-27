@@ -190,7 +190,13 @@ fn gap(stage: CoverageStage, state: CoverageState, chapter: u32, spans: Vec<Span
         task: None,
         finding: None,
         mark: None,
-        next: GapNext::Fill,
+        // 协议里状态和下一步的对应关系。
+        next: match state {
+            CoverageState::Refused => GapNext::Continue,
+            CoverageState::Low => GapNext::FillLow,
+            CoverageState::Unknown => GapNext::SeeSends,
+            _ => GapNext::Fill,
+        },
     }
 }
 
@@ -306,6 +312,35 @@ fn gaps_that_resending_cannot_close_are_left_to_the_editor() {
     let mixed = [unfound, unplaced, missing];
     scope.gaps = &mixed;
     assert_eq!(blocks_of(&blocks, &work(&EVERY_GAP, &scope)), [4, 5]);
+}
+
+#[test]
+fn every_other_gap_is_resent() {
+    let draft = draft();
+    let blocks = chunk(&draft.view(), &[]);
+    let chapters = chapters();
+    for (state, next) in [
+        (CoverageState::Refused, GapNext::Continue),
+        (CoverageState::Unchecked, GapNext::Fill),
+        (CoverageState::Low, GapNext::FillLow),
+        (CoverageState::Unknown, GapNext::SeeSends),
+        // 没配模型。
+        (CoverageState::Unchecked, GapNext::SetUpModel),
+    ] {
+        let gaps = [CoverageGap {
+            next,
+            ..gap(CoverageStage::CloseCheck, state, 1, Vec::new())
+        }];
+        let scope = Scope {
+            blocks: &blocks,
+            chapters: &chapters,
+            gaps: &gaps,
+            ..Scope::default()
+        };
+        let filled = work(&EVERY_GAP, &scope);
+        assert_eq!(blocks_of(&blocks, &filled), [2, 3], "{next:?}");
+        assert_eq!(filled.confirm_unknown, state == CoverageState::Unknown);
+    }
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use ai7_protocol::position::Position;
 use ai7_reading::windows::{Block, Chapter, Role, chunk, count};
+use ai7_text::{sentences, utf16_len};
 
 use super::{Draft, even, pid, prose};
 
@@ -58,9 +59,41 @@ fn own_text(draft: &Draft, blocks: &[Block]) -> String {
         .collect()
 }
 
-/// 每个字恰好归一块，块不跨章；只读部分出自同一章，紧贴在自有部分前后，不重叠。
+/// 每段的各片按位置首尾相接，从 0 盖到段尾。重复的文字比不出位置错，要单看。
+fn check_places(draft: &Draft, blocks: &[Block]) {
+    for (id, _, text) in draft.chapters.iter().flatten() {
+        let mut reached = 0;
+        for piece in blocks.iter().flat_map(|block| &block.own) {
+            if piece.at.paragraph == pid(*id) {
+                assert_eq!(piece.at.start, reached, "段 {id} 的片没接上");
+                reached = piece.at.end;
+            }
+        }
+        assert_eq!(reached, utf16_len(text), "段 {id} 没盖到段尾");
+    }
+}
+
+/// 一块不超过 5000 字，章尾并进来的不足 1000 字可以多出来；单单一句就超过的不切。
+fn check_size(draft: &Draft, block: &Block) {
+    let sentence = block
+        .own
+        .iter()
+        .map(|one| draft.text_of(one.at))
+        .filter(|text| sentences(text).len() == 1)
+        .map(count)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        block.chars < 6000 || block.chars - sentence < 1000,
+        "一块 {} 字",
+        block.chars
+    );
+}
+
+/// 每个字恰好归一块，块不超长、不跨章；只读部分出自同一章，紧贴在自有部分前后，不重叠。
 fn check(draft: &Draft, blocks: &[Block]) {
     assert_eq!(own_text(draft, blocks), draft.body());
+    check_places(draft, blocks);
     let chapters = draft.view();
     for block in blocks {
         let chapter = chapters.iter().find(|one| one.id == block.chapter).unwrap();
@@ -80,6 +113,7 @@ fn check(draft: &Draft, blocks: &[Block]) {
             })
             .sum();
         assert_eq!(chars, block.chars);
+        check_size(draft, block);
         check_context(draft, chapter, block);
     }
 }
@@ -384,6 +418,29 @@ fn text_added_to_a_split_paragraph_goes_to_one_piece_and_leaves_the_rest() {
         wanted[piece].insert_str(inside, added);
         assert_eq!(pieces(&edited, &new), wanted, "{name}");
     }
+}
+
+#[test]
+fn a_split_paragraph_that_grows_past_the_limit_is_cut_again_where_it_grew() {
+    // 每句都不同：片的位置错了，文字就对不上。
+    let numbered = |numbers: std::ops::Range<u32>| -> Vec<String> {
+        numbers
+            .map(|number| format!("这是第{number:05}句，各不相同。"))
+            .collect()
+    };
+    let mut sentences = numbered(0..600);
+    let draft = Draft {
+        chapters: vec![vec![(1, Role::Body, sentences.concat())]],
+    };
+    let old = chunk(&draft.view(), &[]);
+    assert_eq!(old.len(), 3);
+    sentences.splice(300..300, numbered(10_000..10_400));
+    let edited = Draft {
+        chapters: vec![vec![(1, Role::Body, sentences.concat())]],
+    };
+    let new = chunk(&edited.view(), &old);
+    check(&edited, &new);
+    assert!(new.iter().all(|one| one.chars <= 5000));
 }
 
 #[test]
