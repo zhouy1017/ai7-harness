@@ -1,0 +1,458 @@
+{
+  "id": "xiaomi-mimo",
+  "display_name": "小米 MiMo 开放平台",
+  "site": "不分站",
+  "credential": "xiaomi-mimo",
+  "billing": {
+    "mode": "按量",
+    "src": [
+      "pricing"
+    ]
+  },
+  "terms": {
+    "url": "https://mimo.mi.com/docs/en-US/quick-start/terms/user-agreement",
+    "src": [
+      "terms"
+    ]
+  },
+  "note": "按用量计费，从账户余额里扣。填 sk- 开头的按量密钥。订阅套餐（Token Plan）用另一种密钥和地址，是给编程工具用的，这里不能混用。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://api.xiaomimimo.com/v1",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [],
+      "output_limit_field": "max_completion_tokens",
+      "web_search_tool": { "type": "web_search" },
+      "cache": {
+        "mode": "自动",
+        "marker": "无"
+      },
+      "usage": {
+        "fresh": [
+          "prompt_tokens",
+          "-prompt_tokens_details.cached_tokens"
+        ],
+        "cache_read": [
+          "prompt_tokens_details.cached_tokens"
+        ],
+        "output": [
+          "completion_tokens"
+        ],
+        "thinking": [
+          "completion_tokens_details.reasoning_tokens"
+        ]
+      },
+      "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
+        "rate_limit": [
+          {
+            "status": 429
+          }
+        ],
+        "balance": [
+          {
+            "status": 402
+          }
+        ],
+        "window": "厂商未提供",
+        "context_too_long": "未知"
+      },
+      "src": [
+        "chat",
+        "errors",
+        "pricing",
+        "search"
+      ]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://api.xiaomimimo.com/anthropic",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": {
+        "mode": "自动",
+        "marker": "无"
+      },
+      "usage": {
+        "fresh": [
+          "input_tokens"
+        ],
+        "cache_read": [
+          "cache_read_input_tokens"
+        ],
+        "output": [
+          "output_tokens"
+        ],
+        "thinking": "厂商未提供"
+      },
+      "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
+        "rate_limit": [
+          {
+            "status": 429
+          }
+        ],
+        "balance": [
+          {
+            "status": 402
+          }
+        ],
+        "window": "厂商未提供",
+        "context_too_long": "未知"
+      },
+      "src": [
+        "messages",
+        "errors",
+        "pricing"
+      ]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://api.xiaomimimo.com/v1",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "cache": {
+        "mode": "自动",
+        "marker": "无"
+      },
+      "usage": {
+        "fresh": [
+          "input_tokens",
+          "-input_tokens_details.cached_tokens"
+        ],
+        "cache_read": [
+          "input_tokens_details.cached_tokens"
+        ],
+        "output": [
+          "output_tokens"
+        ],
+        "thinking": [
+          "output_tokens_details.reasoning_tokens"
+        ]
+      },
+      "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
+        "rate_limit": [
+          {
+            "status": 429
+          }
+        ],
+        "balance": [
+          {
+            "status": 402
+          }
+        ],
+        "window": "厂商未提供",
+        "context_too_long": "未知"
+      },
+      "src": [
+        "responses",
+        "errors",
+        "pricing"
+      ]
+    }
+  ],
+  "models": [
+    {
+      "id": "mimo-v2.6-pro",
+      "display_name": "MiMo V2.6 Pro",
+      "formats": [
+        "ChatCompletions",
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": [
+        "ChatCompletions"
+      ],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "models",
+        "chat",
+        "messages",
+        "responses",
+        "thinking",
+        "search",
+        "pricing"
+      ]
+    },
+    {
+      "id": "mimo-v2.6-flash",
+      "display_name": "MiMo V2.6 Flash",
+      "formats": [
+        "ChatCompletions",
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": [
+        "ChatCompletions"
+      ],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "models",
+        "chat",
+        "messages",
+        "responses",
+        "thinking",
+        "search",
+        "pricing"
+      ]
+    },
+    {
+      "id": "mimo-v2.6-pro-ultraspeed",
+      "display_name": "MiMo V2.6 Pro 极速版",
+      "formats": [
+        "ChatCompletions",
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": [
+        "ChatCompletions"
+      ],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "models",
+        "chat",
+        "messages",
+        "responses",
+        "thinking",
+        "search",
+        "pricing"
+      ]
+    }
+  ],
+  "model_list": {
+    "url": "https://api.xiaomimimo.com/v1/models",
+    "format": "ChatCompletions",
+    "src": [
+      "list"
+    ]
+  },
+  "balance": {
+    "url": "https://api.xiaomimimo.com/v1/platform/balance",
+    "kind": "xiaomi-mimo-balance",
+    "fields": {
+      "available": "is_available",
+      "currency": "balance_infos[].currency",
+      "remaining": "balance_infos[].total_available",
+      "granted": "balance_infos[].gift_balance",
+      "topped_up": "balance_infos[].cash_balance"
+    },
+    "src": [
+      "balance"
+    ]
+  },
+  "sources": {
+    "models": {
+      "url": "https://mimo.mi.com/docs/en-US/quick-start/summary/model",
+      "read": "2026-12-27"
+    },
+    "chat": {
+      "url": "https://mimo.mi.com/docs/en-US/api/chat/openai-api-post",
+      "read": "2026-12-27"
+    },
+    "messages": {
+      "url": "https://mimo.mi.com/docs/en-US/api/chat/anthropic-api-post",
+      "read": "2026-12-27"
+    },
+    "responses": {
+      "url": "https://mimo.mi.com/docs/en-US/api/chat/responses-post",
+      "read": "2026-12-27"
+    },
+    "thinking": {
+      "url": "https://mimo.mi.com/docs/en-US/quick-start/usage-guide/text-generation/deep-thinking",
+      "read": "2026-12-27"
+    },
+    "search": {
+      "url": "https://mimo.mi.com/docs/en-US/quick-start/usage-guide/text-generation/tool-calling/web-search",
+      "read": "2026-12-27"
+    },
+    "pricing": {
+      "url": "https://mimo.mi.com/docs/en-US/price/pay-as-you-go",
+      "read": "2026-12-27"
+    },
+    "errors": {
+      "url": "https://mimo.mi.com/docs/en-US/api/guidance/error-codes",
+      "read": "2026-12-27"
+    },
+    "list": {
+      "url": "https://mimo.mi.com/docs/en-US/api/model/list-models-get",
+      "read": "2026-12-27"
+    },
+    "balance": {
+      "url": "https://mimo.mi.com/docs/en-US/api/asset/balance-get",
+      "read": "2026-12-27"
+    },
+    "terms": {
+      "url": "https://mimo.mi.com/docs/en-US/quick-start/terms/user-agreement",
+      "read": "2026-12-27"
+    }
+  },
+  "unknown": {
+    "/endpoints/0/errors/context_too_long": {
+      "pages": [
+        "chat",
+        "errors",
+        "pricing"
+      ]
+    },
+    "/endpoints/1/errors/context_too_long": {
+      "pages": [
+        "messages",
+        "errors",
+        "pricing"
+      ]
+    },
+    "/endpoints/2/errors/context_too_long": {
+      "pages": [
+        "responses",
+        "errors",
+        "pricing"
+      ]
+    },
+    "/models/0/effort/0/default": {
+      "pages": [
+        "models",
+        "chat",
+        "messages",
+        "responses",
+        "thinking",
+        "search",
+        "pricing"
+      ],
+      "note": "文档只说默认开启思考，没说默认等于哪一档"
+    },
+    "/models/0/cache_min_tokens": {
+      "pages": [
+        "models",
+        "chat",
+        "messages",
+        "responses",
+        "thinking",
+        "search",
+        "pricing"
+      ]
+    },
+    "/models/1/effort/0/default": {
+      "pages": [
+        "models",
+        "chat",
+        "messages",
+        "responses",
+        "thinking",
+        "search",
+        "pricing"
+      ],
+      "note": "文档只说默认开启思考，没说默认等于哪一档"
+    },
+    "/models/1/cache_min_tokens": {
+      "pages": [
+        "models",
+        "chat",
+        "messages",
+        "responses",
+        "thinking",
+        "search",
+        "pricing"
+      ]
+    },
+    "/models/2/effort/0/default": {
+      "pages": [
+        "models",
+        "chat",
+        "messages",
+        "responses",
+        "thinking",
+        "search",
+        "pricing"
+      ],
+      "note": "文档只说默认开启思考，没说默认等于哪一档"
+    },
+    "/models/2/cache_min_tokens": {
+      "pages": [
+        "models",
+        "chat",
+        "messages",
+        "responses",
+        "thinking",
+        "search",
+        "pricing"
+      ]
+    }
+  }
+}
