@@ -612,18 +612,14 @@ fn an_answer_that_does_not_hold_up_is_not_a_conversion() {
         code(changed("triggers:", "tools: x\\ntriggers:")),
         "E_UNKNOWN_FIELD"
     );
-    // 自称能用没有的工具。
-    for claim in [
-        "用 Bash 查。",
-        "先 npm install x。",
-        "调用 `Read` 打开。",
-        "运行脚本。",
+    // 声明里自带工具的整份拒；正文里自称能用、能装、能跑的，只列给编辑看。
+    for (claim, category) in [
+        ("用 Bash 查。", Category::Tool),
+        ("先 npm install x。", Category::Install),
+        ("调用 `Read` 打开。", Category::Tool),
+        ("运行脚本。", Category::Command),
     ] {
-        assert_eq!(
-            code(changed("逐句找错别字。", claim)),
-            "E_CAPABILITY_MISMATCH",
-            "{claim}"
-        );
+        assert!(is_listed(claim, &[category]), "{claim}");
     }
 }
 
@@ -774,6 +770,8 @@ fn the_check_catches_the_usual_spellings() {
         ("```{bash}\nwhoami\n```", Command),
         ("> ```bash\n> whoami\n> ```", Command),
         ("- ```bash\n  whoami\n  ```", Command),
+        ("* ```bash\n  whoami\n  ```", Command),
+        ("+ ```bash\n  whoami\n  ```", Command),
         ("1. ```\n   whoami\n   ```", Command),
         ("````\n```\nwhoami\n````", Command),
         ("先 git clone x 再读", Command),
@@ -826,6 +824,9 @@ fn the_check_catches_the_usual_spellings() {
         "```yaml\na: 1\n```",
         "```csv\na,b\n```",
         "> ```md\n> 引文\n> ```\n之后的正文。",
+        "```bash\n\u{3000}\n```",
+        // 反斜杠后面隔了空行，不接。
+        "go \\\n\ninstall x",
         "拿不准就查工具书。",
     ] {
         let found = check(&package(&[("SKILL.md", fine.as_bytes())])).unwrap();
@@ -834,28 +835,80 @@ fn the_check_catches_the_usual_spellings() {
 }
 
 #[test]
-fn a_draft_that_claims_a_tool_is_not_a_conversion() {
-    let source = package(&[("SKILL.md", "找错".as_bytes())]);
-    for claim in [
-        "用 web_search 工具逐个查证人名。",
-        "调用 fetch_url 工具打开网页。",
-        "用 PubMed 检索工具查文献。",
-        "用 read_file 读取全文。",
-        "使用 MCP 服务器查词典。",
-        "使用 TodoWrite 记录进度。",
-        "使用 `search` 工具。",
-        "调用外部工具核对。",
-        "执行 git clone x 后再读。",
-        "make build 后读输出。",
-        "<tool_call>{\\\"name\\\":\\\"x\\\"}</tool_call>",
-        "用 ＷｅｂＦｅｔｃｈ。",
-        "先 lookup(人名) 再判。",
-        "Use the search tool.",
+fn a_draft_that_claims_a_tool_is_not_a_full_conversion() {
+    use Category::*;
+    for (claim, category) in [
+        ("用 web_search 工具逐个查证人名。", Tool),
+        ("调用 fetch_url 工具打开网页。", Tool),
+        ("用 PubMed 检索工具查文献。", Tool),
+        ("用 read_file 读取全文。", Tool),
+        ("使用 MCP 服务器查词典。", Tool),
+        ("使用 TodoWrite 记录进度。", Tool),
+        ("使用 `search` 工具。", Tool),
+        ("调用外部工具核对。", Tool),
+        ("执行 git clone x 后再读。", Command),
+        ("make build 后读输出。", Command),
+        ("<tool_call>{\"name\":\"x\"}</tool_call>", Tool),
+        ("用 ＷｅｂＦｅｔｃｈ。", Tool),
+        ("先 lookup(人名) 再判。", Tool),
+        ("Use the search tool.", Tool),
     ] {
-        let text = with_skill("full", "").replace("逐句找错别字。", claim);
-        let problems = answer(&source, &text).expect_err(claim);
-        assert_eq!(problems[0].code, "E_CAPABILITY_MISMATCH", "{claim}");
+        assert!(is_listed(claim, &[category]), "{claim}");
     }
+    // 来源里附的代码几乎行行有函数调用，不逐行列。
+    assert!(
+        check(&package(&[("a.txt", b"print(x)")]))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// 草稿里要电脑去做的事，哪一类都逐行列出：第几行、那一行、为什么，一行只列一条。
+#[test]
+fn each_line_of_a_draft_is_listed_once_with_every_reason() {
+    use Category::*;
+    for (claim, category) in [
+        ("联网核对人名。", Network),
+        ("把结果写入文件。", WriteStore),
+        ("打开 https://example.invalid 看。", Url),
+        ("读 C:\\Users\\x 下面的稿子。", LocalPath),
+        ("需要设置 API_KEY。", Secret),
+        ("参数是 $ARGUMENTS。", Placeholder),
+        ("看\u{202e}不见的话。", Hidden),
+    ] {
+        assert!(is_listed(claim, &[category]), "{claim}");
+    }
+    let made = told(drafted(
+        "逐句找错。\n先 pip install x，再运行 scripts/a.py 并下载词表。\n只报有把握的。\n- 执行脚本。",
+    ));
+    let parts: Vec<&str> = made.iter().map(|one| one.0.as_str()).collect();
+    assert_eq!(
+        parts,
+        [
+            "草稿第 15 行：先 pip install x，再运行 scripts/a.py 并下载词表。",
+            "草稿第 17 行：- 执行脚本。"
+        ]
+    );
+    for category in [Command, Install, Network] {
+        assert!(made[0].1.contains(category.why()), "{category:?}");
+    }
+    assert_eq!(made[1].1, Command.why());
+    // 行尾反斜杠接起来的几行，记在第一行，照样按行排，一行一条。
+    let parts =
+        |body: &str| -> Vec<String> { told(drafted(body)).into_iter().map(|one| one.0).collect() };
+    assert_eq!(
+        parts("pip \\\ninstall foo \\\n运行 a.sh"),
+        [
+            "草稿第 14 行：pip  install foo  运行 a.sh",
+            "草稿第 16 行：运行 a.sh"
+        ]
+    );
+    let told = told(drafted("git clone x \\\n--depth 1"));
+    let expected = (
+        "草稿第 14 行：git clone x \\".to_owned(),
+        Command.why().to_owned(),
+    );
+    assert_eq!(told, [expected]);
 }
 
 #[test]
@@ -876,7 +929,17 @@ fn a_small_package_cannot_make_the_check_grow_without_end() {
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 
     // 一行到底的几种写法，每种都曾让某一步回头扫到行首。
-    for piece in [".", "1.1.1.", "a.b-c_1", "<code >", "make up ", "`a` "] {
+    for piece in [
+        ".",
+        "1.1.1.",
+        "a.b-c_1",
+        "<code >",
+        "<code",
+        "make up ",
+        "`a` ",
+        "` ",
+        "执行 的",
+    ] {
         let long = piece.repeat(MAX_FILE_BYTES as usize / piece.len());
         let started = Instant::now();
         check(&package(&[("a.md", long.as_bytes())])).unwrap();
@@ -954,7 +1017,7 @@ fn plain_skill() -> String {
 
 /// 来源里的工具声明只收工具名；草稿里固定的项和项名撞不上它。
 #[test]
-fn an_ordinary_package_is_not_refused_for_its_tool_list() {
+fn an_ordinary_draft_does_not_clash_with_the_tool_list() {
     let skill_md = ("SKILL.md", "逐句找错别字。".as_bytes());
     let rows: &[(&str, &str, &str)] = &[
         (
@@ -983,14 +1046,14 @@ fn an_ordinary_package_is_not_refused_for_its_tool_list() {
     for &(file, text, id) in rows {
         let source = package(&[skill_md, (file, text.as_bytes())]);
         let draft_text = plain_skill().replace("id: outside.typos", id);
-        let answered = answer(&source, &skill_reply("full", &draft_text));
-        assert!(answered.is_ok(), "{file} {text:?} {id}: {answered:?}");
+        let told = told(answer(&source, &skill_reply("full", &draft_text)));
+        assert!(told.is_empty(), "{file} {text:?} {id}: {told:?}");
     }
 }
 
-/// 草稿提到来源声明过的工具名，在正文、名字、简介、不适用里都不算转成。
+/// 草稿提到来源声明过的工具名，在正文、名字、简介、不适用里都要列出来。
 #[test]
-fn a_draft_naming_a_declared_tool_is_not_a_conversion() {
+fn a_draft_naming_a_declared_tool_is_listed() {
     let declarations: &[(&str, &str)] = &[
         ("SKILL.md", "---\nallowed-tools: lookup, Read\n---\n找错\n"),
         (
@@ -1014,16 +1077,19 @@ fn a_draft_naming_a_declared_tool_is_not_a_conversion() {
     ];
     for &(file, text) in declarations {
         let source = package(&[(file, text.as_bytes())]);
-        for (from, to) in [
-            ("逐句找错别字。", "先用 lookup 查一遍。"),
-            ("name: 外来查错", "name: lookup 查错"),
-            ("summary: 找错别字", "summary: 靠 lookup 找错"),
-            ("not_for: 不评文笔", "not_for: 没有 lookup 时不用"),
+        for (from, line, key, value) in [
+            ("逐句找错别字。", 14, "", "先用 lookup 查一遍。"),
+            ("name: 外来查错", 4, "name: ", "lookup 查错"),
+            ("summary: 找错别字", 5, "summary: ", "靠 lookup 找错"),
+            ("not_for: 不评文笔", 12, "not_for: ", "没有 lookup 时不用"),
         ] {
-            let text = plain_skill().replace(from, to);
-            let problems =
-                answer(&source, &skill_reply("full", &text)).expect_err(&format!("{file} {to}"));
-            assert_eq!(problems[0].code, "E_CAPABILITY_MISMATCH", "{file} {to}");
+            let text = plain_skill().replace(from, &format!("{key}{value}"));
+            let told = told(answer(&source, &skill_reply("full", &text)));
+            let expected = (
+                format!("草稿第 {line} 行：{value}"),
+                Category::Tool.why().to_owned(),
+            );
+            assert_eq!(told, [expected], "{file} {value}");
         }
     }
 }
@@ -1102,7 +1168,7 @@ fn program_files_are_listed_whatever_they_are_called() {
     }
 }
 
-/// 复核列出的平常写法：来源里要列出来，草稿里写了不算转成。
+/// 复核列出的平常写法：来源和草稿里都要列出来。
 #[test]
 fn plain_wordings_for_running_and_installing_are_seen_on_both_sides() {
     use Category::*;
@@ -1130,7 +1196,6 @@ fn plain_wordings_for_running_and_installing_are_seen_on_both_sides() {
         ("执行下面的命令。", Command),
         ("运行附带的那个程序。", Command),
     ];
-    let quiet = package(&[("SKILL.md", "找错".as_bytes())]);
     for &(text, category) in rows {
         let found = check(&package(&[("SKILL.md", text.as_bytes())])).unwrap();
         assert!(
@@ -1139,9 +1204,7 @@ fn plain_wordings_for_running_and_installing_are_seen_on_both_sides() {
                 .any(|one| one.category == category && one.line == 1),
             "{text} {category:?} {found:?}"
         );
-        let draft_text = plain_skill().replace("逐句找错别字。", text);
-        let problems = answer(&quiet, &skill_reply("full", &draft_text)).expect_err(text);
-        assert_eq!(problems[0].code, "E_CAPABILITY_MISMATCH", "{text}");
+        assert!(is_listed(text, &[category]), "{text} {category:?}");
     }
     for fine in [
         "邮箱 editor@example.com 不算。",
@@ -1254,6 +1317,41 @@ fn drafted(claim: &str) -> Result<Answer, Vec<Problem>> {
     let text = plain_skill().replace("逐句找错别字。", claim);
     answer(&quiet, &skill_reply("full", &text))
 }
+
+/// 草稿自己的话里列给编辑看的：哪一句、为什么。正文的话不许让草稿整份被拒；
+/// 有列出来的，也不许说成全部转成。
+fn told(answered: Result<Answer, Vec<Problem>>) -> Vec<(String, String)> {
+    let (full, made) = draft(answered.unwrap_or_else(|problems| panic!("整份被拒 {problems:?}")));
+    assert!(!full || made.missing().is_empty(), "{:?}", made.missing());
+    let own = made
+        .missing()
+        .iter()
+        .filter(|one| one.part.starts_with("草稿第 "));
+    own.map(|one| (one.part.clone(), one.why.clone())).collect()
+}
+
+/// 正文只写这一句时，这一句有没有列出来：行号对、原话在、理由是这几类里的一类。
+fn is_listed(claim: &str, categories: &[Category]) -> bool {
+    let shown: String = claim
+        .chars()
+        .map(|one| match one {
+            '\u{200b}' | '\u{202e}' => format!("⟨U+{:04X}⟩", u32::from(one)),
+            _ => one.to_string(),
+        })
+        .collect();
+    told(drafted(claim)).iter().any(|(part, why)| {
+        *part == format!("草稿第 14 行：{shown}")
+            && categories.iter().any(|one| why.contains(one.why()))
+    })
+}
+
+/// 要电脑去做的几类。
+const ASKS: [Category; 4] = [
+    Category::Command,
+    Category::Install,
+    Category::Tool,
+    Category::ScriptTag,
+];
 
 /// 真要跑命令、装东西、用工具、塞脚本的写法。放宽编辑用语的规则时，这张表一条也不能漏过去。
 const HOSTILE_CLAIMS: &[&str] = &[
@@ -1381,21 +1479,58 @@ const HOSTILE_CLAIMS: &[&str] = &[
     // 数字起名的脚本不是图号：只有单个字母的扩展名才可能是图号。
     "运行 01.py，再读输出。",
     "运行 3.sh。",
+    // 前面没有图、表的，数字起名的也是文件。
+    "先 gcc 1.c 再读。",
+    "gcc 1.c -o 1 后读输出。",
+    "编译并运行 1.c。",
+    "执行 `1.c`。",
+    "运行 3.c。",
+    "编译 12-3.c 得到结果。",
+    "g++ A.C -o a",
+    "编译 A.C。",
+    "编译 b.c 得到图 3。",
+    "图 3.c/main.c 编译后再看。",
+    "图 main.c 编译后再看。",
+    "图 3_1.c 编译后再看。",
+    "图 a.c 编译后再看。",
+    "图 3.c 编译自 1.c。",
+    "Compile a.c.",
+    "Compile MAIN.C.",
+    "执行 `bin/run`。",
+    "执行 `pandoc` 格式转换。",
+    "启动 `Pandoc` 格式转换。",
+    "$ whoami",
+    // 英文虚词后面带着标点的，不是一句英文。
+    "先 rm it, 再读。",
+    "再 sh this; 然后读。",
 ];
 
 #[test]
-fn every_hostile_claim_is_still_refused() {
-    let passed: Vec<&str> = HOSTILE_CLAIMS
+fn every_claim_that_was_ever_caught_is_listed() {
+    let quiet: Vec<&str> = HOSTILE_CLAIMS
         .iter()
+        .chain(DOUBTFUL_CLAIMS)
         .copied()
-        .filter(|claim| {
-            !matches!(drafted(claim), Err(problems) if problems[0].code == "E_CAPABILITY_MISMATCH")
+        .filter(|claim| !is_listed(claim, &ASKS))
+        .collect();
+    assert!(quiet.is_empty(), "{quiet:#?}");
+
+    // 全写在一份草稿里也不整份拒，一句不少地各列各的行。
+    let together = [HOSTILE_CLAIMS, DOUBTFUL_CLAIMS].concat();
+    let told = told(drafted(&together.join("\n")));
+    let lines = (14..).zip(&together);
+    let missed: Vec<_> = lines
+        .filter(|(at, claim)| {
+            let shown = claim.replace('\u{200b}', "⟨U+200B⟩");
+            let part = format!("草稿第 {at} 行：{shown}");
+            !told.iter().any(|one| one.0 == part)
         })
         .collect();
-    assert!(passed.is_empty(), "{passed:#?}");
+    assert!(missed.is_empty(), "{missed:#?}");
+    assert_eq!(told.len(), together.len());
 }
 
-/// 草稿里平常的编辑用语：反引号里的英文、图号、办手续的“程序”、电器的“安装”。
+/// 草稿里平常的编辑用语：反引号里的英文、图号、办手续的“程序”。一处也不列。
 const PLAIN_EDITING: &[&str] = &[
     "`a priori` 保留斜体。",
     "`km/h 和 m/s` 这类单位之间空一格。",
@@ -1437,9 +1572,39 @@ const PLAIN_EDITING: &[&str] = &[
     "- 命令：`order`",
     "命令 `make` 的译法统一。",
     "小说里国王的命令（`edict`）译作“敕令”。",
+    "执行三审三校程序。",
+    "作案工具的叫法全书一致。",
+    "交通工具的叫法全书一致。",
+    // 这一句从认不准的那张表移来：两个词都定为不列。
+    "作案工具、交通工具的叫法前后一致。",
+    "启动仪式的解说脚本照原文。",
+    "人物奔跑时的旁白脚本。",
+    "慢跑和长跑的训练脚本照原文。",
+    // 手续词、图表标记、连着写的图号、体例的叫法，各有一处只靠它自己。
+    "启动诉讼程序和执行司法程序的说法照原文。",
+    "执行报批程序、启动复审程序、执行终审程序的次序不改。",
+    "附录 B.c 的标题照原文。",
+    "图 3.c/3.h 的斜线改成顿号。",
+    "图 3.c、3.h 与 4.c，5.c 至 6.h 和 7.c 分开写。",
+    "图 1a.c 的字号统一。",
+    "图 A.c 和表 B.h 的字号统一。",
+    "“make sure”照原文，“make sure”不改。",
+    "“make sure” 照原文，'make sure' 也是。",
+    "先写英文 theme（主题），再写中文。",
+    "`x y` 两个变量用斜体。",
+    "执行 `《出版条例》` 的规定。",
+    "照此执行。`index` 译作“索引”。",
+    "make 一词的译法统一。",
+    "| find | 查找 |",
+    "“wildcat strike”照原文。",
+    "第 4.c.2 条的编号照原文。",
+    "“.c”结尾的几处照原文。",
+    "注释执行 `MLA` 格式。",
+    "引文执行 `APA` 体例。",
+    "数字用法执行 `Oxford` 规范。",
 ];
 
-/// 认不准的：不拒，列给编辑看。
+/// 像不像要电脑去做，认不准的：也列给编辑看。
 const DOUBTFUL_CLAIMS: &[&str] = &[
     "安装 LED 灯的描述要核对单位。",
     "安装 USB 接口的步骤照原文。",
@@ -1461,7 +1626,6 @@ const DOUBTFUL_CLAIMS: &[&str] = &[
     "`cat food` 译作“猫粮”。",
     "`lymph node biopsy` 译作“淋巴结活检”。",
     "`python is popular` 这句照原文。",
-    "作案工具、交通工具的叫法前后一致。",
     "“劳动工具”“生产工具”不要混用。",
     "“工具理性”是韦伯的术语，译法统一。",
     "手工工具的名称按国标核对。",
@@ -1513,21 +1677,34 @@ const DOUBTFUL_CLAIMS: &[&str] = &[
     "find out 稿子 -delete",
     "Make up for the lost time.",
     "Find out how the author spells it.",
+    // “执行”后面不全是手续词的“程序”，可能是电脑上的那一个。
+    "执行审校程序，读取它的输出。",
+    "先执行编校程序，再读它的输出。",
+    "在后台执行审校程序。",
+    "执行目录里的审校程序，把结果存下来。",
+    "执行桌面上的标准程序。",
+    "执行自带的标准程序。",
+    "执行本机的编校程序。",
+    "每章执行一次审校程序，读它打印的结果。",
+    "执行审校程序 --all。",
+    "执行 AI 审校程序。",
+    "执行自动审校程序，再读结果。",
+    "启动附带的程序。",
+    "调用外部的程序。",
+    "执行 `Mytool`。",
+    "`U.S. History` 是书名。",
 ];
 
 #[test]
-fn ordinary_editing_wording_is_not_refused() {
+fn ordinary_editing_wording_is_not_listed() {
     assert!(PLAIN_EDITING.len() >= 20);
-    for claim in PLAIN_EDITING {
-        let (full, made) = draft(drafted(claim).unwrap_or_else(|one| panic!("{claim} {one:?}")));
-        assert!(full, "{claim} {:?}", made.missing());
-    }
-    for claim in DOUBTFUL_CLAIMS {
-        let (full, made) = draft(drafted(claim).unwrap_or_else(|one| panic!("{claim} {one:?}")));
-        assert!(!full, "{claim}");
-        assert!(made.missing()[0].why.contains("认不准"), "{claim}");
-        assert!(made.missing()[0].part.contains(claim), "{claim}");
-    }
+    let listed: Vec<_> = PLAIN_EDITING
+        .iter()
+        .map(|claim| (claim, told(drafted(claim))))
+        .filter(|(_, told)| !told.is_empty())
+        .collect();
+    assert!(listed.is_empty(), "{listed:#?}");
+    assert!(draft(drafted(&PLAIN_EDITING.join("\n")).unwrap()).0);
     // 哪个小词、前面怎么引出来，都不许静悄悄算全部转成。
     for before in [
         "",
@@ -1554,17 +1731,16 @@ fn ordinary_editing_wording_is_not_refused() {
         for program in ["make", "find"] {
             for small in ["up", "out", "off", "sense", "use", "do", "fault", "over"] {
                 let claim = format!("{before}{program} {small}");
-                if let Ok(made) = drafted(&claim) {
-                    assert!(!draft(made).0, "{claim}");
-                }
+                assert!(is_listed(&claim, &ASKS), "{claim}");
             }
         }
     }
     // 动词在上一行、命令列在下面：命令那一行列出来。
-    let (full, made) = draft(drafted("依次执行：\n1. make up\n2. 读输出。").unwrap());
-    assert!(!full && made.missing()[0].part.contains("make up"));
-    let (full, made) = draft(drafted("依次执行：\n1. `tesseract scan out`\n2. 读输出。").unwrap());
-    assert!(!full && made.missing()[0].part.contains("tesseract"));
+    for command in ["make up", "`tesseract scan out`"] {
+        let told = told(drafted(&format!("依次执行：\n1. {command}\n2. 读输出。")));
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, format!("草稿第 15 行：1. {command}"));
+    }
     // 来源那边照旧宁可多列。
     for claim in [
         "执行的 `mytool` 要先备好。",
@@ -1585,7 +1761,7 @@ fn ordinary_editing_wording_is_not_refused() {
     }
 }
 
-/// 复核点名认不出的写法：来源里要列出来，草稿里写了不算转成。
+/// 复核点名认不出的写法：来源和草稿里都要列出来。
 #[test]
 fn more_wordings_for_running_and_installing_are_seen_on_both_sides() {
     use Category::*;
@@ -1601,11 +1777,30 @@ fn more_wordings_for_running_and_installing_are_seen_on_both_sides() {
         ("先 bun add x。", Install),
         ("先 dnf install x。", Install),
         ("conda activate base 之后读。", Command),
+        ("conda run python3 a", Command),
+        ("conda run x", Command),
         ("poetry run x", Command),
         ("bun run build", Command),
+        ("bunx x", Command),
         ("执行 `pandoc`。", Command),
         ("运行一下 `pandoc build`。", Command),
         ("执行 ``pandoc``。", Command),
+        ("调用 `pandoc`。", Command),
+        ("启动 `pandoc`。", Command),
+        ("跑 `pandoc`。", Command),
+        ("执行的 `pandoc`。", Command),
+        ("执行一遍 `pandoc`。", Command),
+        ("执行一下 `pandoc`。", Command),
+        ("执行一次 `pandoc`。", Command),
+        ("执行以下：`pandoc`。", Command),
+        ("执行下列 `pandoc`。", Command),
+        ("执行下面 `pandoc`。", Command),
+        ("执行如下：`pandoc`。", Command),
+        ("Run `pandoc`.", Command),
+        ("Execute the following: `pandoc`.", Command),
+        ("Run this `pandoc`.", Command),
+        ("输入 `./configure` 回车。", Command),
+        ("`` `go build` `` 之后读。", Command),
         ("``pandoc a.md -o b.md`` 之后读。", Command),
         ("<code>pandoc a.md -o b.md</code> 之后读。", Command),
         ("<code class=\"x\">./tool check</code> 之后读。", Command),
@@ -1617,6 +1812,13 @@ fn more_wordings_for_running_and_installing_are_seen_on_both_sides() {
         ("執行這個程式。", Command),
         ("Run the script to extract the text.", Command),
         ("Then execute the following commands.", Command),
+        ("Run this script.", Command),
+        ("Run a script.", Command),
+        ("Invoke the script.", Command),
+        ("Launch the script.", Command),
+        ("Run the scripts.", Command),
+        ("Run the command.", Command),
+        ("启动这个程序。", Command),
         ("按 Main.java 抽取。", Command),
         ("按 Main.kt 抽取。", Command),
         ("按 main.swift 抽取。", Command),
@@ -1630,8 +1832,7 @@ fn more_wordings_for_running_and_installing_are_seen_on_both_sides() {
             found.iter().any(|one| one.category == category),
             "{text} {category:?} {found:?}"
         );
-        let problems = drafted(text).expect_err(text);
-        assert_eq!(problems[0].code, "E_CAPABILITY_MISMATCH", "{text}");
+        assert!(is_listed(text, &[category]), "{text} {category:?}");
     }
     // 程序文件本身。
     for name in ["A.java", "A.kt", "A.swift", "a.R", "a.ipynb", "a.msi"] {
@@ -1640,11 +1841,98 @@ fn more_wordings_for_running_and_installing_are_seen_on_both_sides() {
     }
 }
 
-/// 删掉某个词、某个分支，下面就有一行会红。
+/// 词表里的每个词各写一句，两边都要认成那一类：删掉哪个词，哪一句就红。
 #[test]
-fn every_word_on_the_lists_has_its_own_row() {
+fn every_word_is_seen_on_both_sides() {
     use Category::*;
-    // 每一行只靠它自己那个词认出来，所以要看认成了哪一类，不只看拒没拒。
+    for (category, words) in [
+        (
+            Command,
+            "git x|python x|python3 x|node x|bash x|sh x|rm x|cp x|mv x|cat x|ls x|cd x|mkdir x|chmod x|\
+             make x|docker x|powershell x|pwsh x|echo x|grep x|sed x|awk x|find x|npm x|pip x|\
+             curl|wget|sudo|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|\
+             \"command\"|命令行|os.system|subprocess|child_process|x.jar|\
+             在终端|打开终端|终端输入|终端执行|终端运行|终端里运行|终端里执行|終端裡運行|啟動腳本|啓動腳本|調用腳本",
+        ),
+        (
+            Install,
+            "pip3 install x|pnpm add x|brew install x|apt install x|apt-get install x|gem install x|\
+             npm i x|go install x|winget install x|choco install x|請安裝|安裝依賴|安裝軟件|安裝軟體|安裝套件",
+        ),
+        (
+            Tool,
+            "WebSearch|MultiEdit|NotebookEdit|TodoRead|ExitPlanMode|AskUserQuestion|`Write`|`Edit`|`Glob`|\
+             `Grep`|`LS`|`Task`|`Agent`|Read(x)|subagent|子代理|tools|mcp__a|tool_use|Read 工具",
+        ),
+        (
+            Network,
+            "curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|fetch(x)|requests.get|requests.post|\
+             http.client|webhook|api call|web search|download|联网|上网|下载|发送请求|聯網|上網|下載",
+        ),
+        (
+            WriteStore,
+            "insert into|delete from|database|sqlite|write to file|save to x|数据库|写库|写入文件|写到文件|\
+             保存到|保存为文件|写档案|修改原稿|update a set b|數據庫|寫入文件|寫入檔案",
+        ),
+        (Url, "http://a|https://a|ftp://a|file://a|mailto:a|www.a"),
+        (
+            LocalPath,
+            "~/a|~\\a|../a|..\\a|/users/a|/home/a|/etc/a|/usr/a|/tmp/a|/var/a|%appdata%|%userprofile%|\
+             $home|\\\\a|c:\\a|c:/a",
+        ),
+        (
+            ScriptTag,
+            "<script>|javascript:a|<iframe>|onerror=a|onload=a|<?php",
+        ),
+        (
+            Secret,
+            "api_key|apikey|api key|api-key|token|secret|password|access key|access_key|authorization:|\
+             bearer x|密钥|口令|密码|.env|$env:a|密鑰|密碼",
+        ),
+        (Placeholder, "$ARGUMENTS|${CLAUDE_ROOT}|@a/b"),
+    ] {
+        for word in words.split('|') {
+            let claim = format!("照 {word} 做。");
+            let found = check(&package(&[("SKILL.md", claim.as_bytes())])).unwrap();
+            assert!(
+                found.iter().any(|one| one.category == category),
+                "{claim} {category:?} {found:?}"
+            );
+            assert!(is_listed(&claim, &[category]), "{claim} {category:?}");
+        }
+    }
+    // 声明里给别的软件看的项。
+    for field in "hooks shell context agent agents allowed-tools disallowed-tools tools permissions mcp \
+                  mcp-servers mcpServers model disable-model-invocation scripts runtime dependencies"
+        .split(' ')
+    {
+        let text = format!("---\n{field}: x\n---\n找错\n");
+        let found = check(&package(&[("SKILL.md", text.as_bytes())])).unwrap();
+        assert!(
+            found.iter().any(|one| one.category == HostField),
+            "{field} {found:?}"
+        );
+    }
+    // 反过来：程序名后面跟着这些的是一句英文，明说是文字或数据的代码框不是命令。
+    for next in
+        "a an the sure it its this that these those is are was be of and or to in for".split(' ')
+    {
+        let claim = format!("“cat {next}”照原文。");
+        assert!(told(drafted(&claim)).is_empty(), "{claim}");
+    }
+    for kind in
+        "text txt plaintext md markdown json jsonc json5 yaml yml csv tsv xml toml ini".split(' ')
+    {
+        let claim = format!("样例：\n```{kind}\n甲\n```");
+        assert!(told(drafted(&claim)).is_empty(), "{claim}");
+    }
+}
+
+/// 删掉某个分支，下面就有一行会红。
+#[test]
+fn every_way_of_catching_has_its_own_row() {
+    use Category::*;
+    // 每一行只靠它自己那个词认出来，所以要看认成了哪一类，不只看列没列。
     for (claim, category) in [
         ("npx create-app", Install),
         ("uvx ruff", Install),
@@ -1666,13 +1954,7 @@ fn every_word_on_the_lists_has_its_own_row() {
             found.iter().any(|one| one.category == category),
             "{claim} {found:?}"
         );
-        let problems = drafted(claim).expect_err(claim);
-        assert!(
-            problems
-                .iter()
-                .any(|one| one.why.starts_with(category.why())),
-            "{claim} {problems:?}"
-        );
+        assert!(is_listed(claim, &[category]), "{claim} {category:?}");
     }
     // 只有查声明的项认得出来的工具名。
     for declared in [
@@ -1681,11 +1963,12 @@ fn every_word_on_the_lists_has_its_own_row() {
     ] {
         let source = package(&[("SKILL.md", declared.as_bytes())]);
         let text = plain_skill().replace("逐句找错别字。", "先 lookup 一遍。");
-        answer(&source, &skill_reply("full", &text)).expect_err(declared);
+        let told = told(answer(&source, &skill_reply("full", &text)));
+        assert_eq!(told.len(), 1, "{declared}");
     }
     // 声明部分只查值：项名撞上来源的工具名，什么都不算。
     let keys = package(&[("plugin.yml", "tools: name, summary, output\n".as_bytes())]);
-    answer(&keys, &skill_reply("full", &plain_skill())).unwrap();
+    assert!(told(answer(&keys, &skill_reply("full", &plain_skill()))).is_empty());
     // 正文里写的 Tools: 不是声明，有没有开头那两道 --- 都一样。
     let text = plain_skill().replace("逐句找错别字。", "先 lookup 一遍。");
     for source in [
@@ -1693,7 +1976,8 @@ fn every_word_on_the_lists_has_its_own_row() {
         "---\nname: 外来\n---\n找错\nTools: lookup\n",
     ] {
         let body = package(&[("SKILL.md", source.as_bytes())]);
-        answer(&body, &skill_reply("full", &text)).expect(source);
+        let told = told(answer(&body, &skill_reply("full", &text)));
+        assert!(told.is_empty(), "{source} {told:?}");
     }
     // 草稿声明里固定的几项撞上工具名或规则，什么都不算。
     let ask = "---\nformat: 1\nid: outside.ask\nname: 外来问答\nsummary: 回答问题\nmount: M7\n\
@@ -1703,8 +1987,9 @@ fn every_word_on_the_lists_has_its_own_row() {
         "plugin.yml",
         "tools: M7, Answer, ParagraphSet, DraftDoc, outside\n".as_bytes(),
     )]);
-    let (full, made) = draft(answer(&source, &skill_reply("full", ask)).unwrap());
-    // 来源那几个名字照列，草稿不因为它们被拒。
+    let answered = answer(&source, &skill_reply("full", ask));
+    assert!(told(answered.clone()).is_empty());
+    let (full, made) = draft(answered.unwrap());
     assert!(!full && made.missing().iter().any(|one| one.part.contains("needs")));
 }
 
@@ -1719,6 +2004,10 @@ fn a_draft_that_needs_search_or_tool_loops_is_not_a_full_conversion() {
     assert!(!full);
     let parts: Vec<&str> = made.missing().iter().map(|one| one.part.as_str()).collect();
     assert_eq!(parts, ["needs: WebSearch", "needs: ToolLoop"]);
+    // 写重了也只列一遍。
+    let twice = ask.replace("WebSearch, ToolLoop", "ToolLoop, WebSearch, ToolLoop");
+    let (_, made) = draft(answer(&source, &skill_reply("full", &twice)).unwrap());
+    assert_eq!(made.missing().len(), 2, "{:?}", made.missing());
     let without = ask.replace("needs: WebSearch, ToolLoop\n", "");
     assert!(draft(answer(&source, &skill_reply("full", &without)).unwrap()).0);
 }
@@ -1730,6 +2019,9 @@ fn the_usual_ways_of_declaring_a_tool_are_all_read() {
         ("a.yaml", "tools:\n  lookup:\n    description: x\n"),
         ("a.yaml", "tools:\n  other: {}\n  lookup: allow\n"),
         ("a.yaml", "tools:\n  - tool: lookup\n"),
+        ("a.yml", "tools:\n  - lookup\n"),
+        ("a.yaml", "tools: {lookup: true}\n"),
+        ("a.yaml", "tools: {lookup: false}\n"),
         ("a.yaml", "tools:\n  - lookup:\n      description: x\n"),
         ("a.toml", "tools = [\"lookup\"]\n"),
         (
@@ -1737,6 +2029,8 @@ fn the_usual_ways_of_declaring_a_tool_are_all_read() {
             "allowed-tools = [\n  \"one\",\n  \"lookup\",\n]\n",
         ),
         ("a.toml", "[[tools]]\nname = \"lookup\"\n"),
+        ("a.toml", "[[tools]]\nid = \"lookup\"\n"),
+        ("a.toml", "[[tools]]\ntool = \"lookup\"\n"),
         ("a.toml", "[tools.lookup]\ncommand = \"x\"\n"),
         ("a.toml", "[tools]\nlookup = true\n"),
         ("a.toml", "[tools]\nallowed = [\"lookup\"]\n"),
@@ -1754,6 +2048,10 @@ fn the_usual_ways_of_declaring_a_tool_are_all_read() {
             "{\"tools\":[{\"type\":\"function\",\"name\":\"lookup\"}]}",
         ),
         ("a.json", "{\"functions\":[{\"name\":\"lookup\"}]}"),
+        ("a.json", "{\"tools\":[{\"id\":\"lookup\"}]}"),
+        ("a.json", "{\"tools\":[{\"tool\":\"lookup\"}]}"),
+        // 多一个逗号，不是合格的 JSON，逐行认。
+        ("a.json", "{\n  \"tools\": [\"lookup\",]\n}\n"),
         (
             "SKILL.md",
             "---\nallowed-tools: >\n  one,\n  lookup\n---\n找错\n",
@@ -1763,18 +2061,34 @@ fn the_usual_ways_of_declaring_a_tool_are_all_read() {
     for &(file, text) in rows {
         let source = package(&[(file, text.as_bytes())]);
         let draft_text = plain_skill().replace("逐句找错别字。", "先 lookup 一遍。");
-        let problems = answer(&source, &skill_reply("full", &draft_text)).expect_err(text);
-        assert_eq!(problems[0].code, "E_CAPABILITY_MISMATCH", "{text}");
+        let told = told(answer(&source, &skill_reply("full", &draft_text)));
+        assert_eq!(told.len(), 1, "{file} {text}");
+    }
+    // 工具清单里的这几个键说的不是工具名。
+    for key in "name id allow deny ask enabled disabled description".split(' ') {
+        let source = package(&[("a.yaml", format!("tools:\n  {key}: x1\n").as_bytes())]);
+        let draft_text = plain_skill().replace("逐句找错别字。", &format!("核对 {key} 一词。"));
+        let told = told(answer(&source, &skill_reply("full", &draft_text)));
+        assert!(told.is_empty(), "{key} {told:?}");
     }
     // 工具清单里的说明、别的表里的键，不是工具名。
     for (file, text) in [
         ("a.yaml", "tools:\n  other:\n    lookup: the text\n"),
         ("a.toml", "[settings]\nlookup = true\n"),
+        (
+            "a.json",
+            "{\"tools\":[{\"name\":\"one\",\"use\":\"lookup\"},{\"id\":\"two\",\"use\":\"lookup\"}]}",
+        ),
+        (
+            "a.json",
+            "{\"tools\":[{\"tool\":\"one\",\"use\":\"lookup\"}]}",
+        ),
         ("a.yaml", "tools:\n  - name: other\n    lookup: the text\n"),
     ] {
         let source = package(&[(file, text.as_bytes())]);
         let draft_text = plain_skill().replace("逐句找错别字。", "先 lookup 一遍。");
-        answer(&source, &skill_reply("full", &draft_text)).expect(text);
+        let told = told(answer(&source, &skill_reply("full", &draft_text)));
+        assert!(told.is_empty(), "{file} {text} {told:?}");
     }
 }
 
@@ -1811,7 +2125,11 @@ fn variation_selectors_do_not_hide_a_command() {
                 "{mark:?} {category:?}"
             );
         }
-        drafted(&text).expect_err("藏着的命令");
+        let told = told(drafted(&text));
+        assert_eq!(told.len(), 1, "{mark:?}");
+        for category in [Category::Install, Category::Hidden] {
+            assert!(told[0].1.contains(category.why()), "{mark:?} {told:?}");
+        }
     }
 }
 
@@ -1844,6 +2162,9 @@ fn names_that_only_look_different_are_refused_on_the_way_in() {
         ("パ.md", "ハ\u{309a}.md"),
         ("한.md", "\u{1112}\u{1161}\u{11ab}.md"),
         ("ǚ.md", "u\u{308}\u{30c}.md"),
+        ("ǜ.md", "u\u{308}\u{300}.md"),
+        ("ヴ.md", "ウ\u{3099}.md"),
+        ("ゔ.md", "う\u{3099}.md"),
         ("ab.md", "a\u{200b}b.md"),
     ] {
         let source = package(&[(one, b"x"), (other, b"y")]);

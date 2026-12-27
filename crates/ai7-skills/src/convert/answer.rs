@@ -8,7 +8,7 @@ use ai7_protocol::work::{keys::Digest, order::Need, terms::Mount};
 
 use super::{
     Problem,
-    check::{Category, Finding, declared_tools, draft_findings},
+    check::{Finding, declared_tools, draft_findings},
     problem,
     source::{Content, Package},
 };
@@ -233,29 +233,6 @@ pub fn accept(
     let text = raw.skill.ok_or_else(|| invalid("没有交技能文件"))?;
     let skill = check_skill("草稿", &text, ops)?;
 
-    // 说明里自称会用工具、跑命令、装东西的，不算转成。
-    let (claims, doubtful) = draft_findings(&text, &declared_tools(package));
-    let claimed: Vec<Problem> = claims
-        .iter()
-        .filter(|one| {
-            matches!(
-                one.category,
-                Category::Command | Category::Install | Category::Tool | Category::ScriptTag
-            )
-        })
-        .map(|one| {
-            problem(
-                "E_CAPABILITY_MISMATCH",
-                format!("草稿第 {} 行", one.line),
-                format!("{}：{}", one.category.why(), one.excerpt),
-                "这次不算转成，可以重新转一次",
-            )
-        })
-        .collect();
-    if !claimed.is_empty() {
-        return Err(claimed);
-    }
-
     let mut told = BTreeSet::new();
     let mut known = |number: usize| {
         let finding = number.checked_sub(1).and_then(|at| findings.get(at));
@@ -316,21 +293,17 @@ pub fn accept(
             at: None,
         });
     }
-    // 草稿自己还提到联网、写库、网址、路径、密钥，或带着看不见的字的，照列。
-    let listed = |one: &Finding, why: String| Missing {
-        part: format!("草稿第 {} 行：{}", one.line, one.excerpt),
-        why,
-        at: None,
-    };
-    for one in &claims {
-        missing.push(listed(one, one.category.why().into()));
-    }
-    for one in &doubtful {
-        let why = format!(
-            "认不准，请看一下是不是要电脑去做的事。{}",
-            one.category.why()
-        );
-        missing.push(listed(one, why));
+    // 草稿里还有像是要电脑去做的，一行一条列给编辑看。技能加不了工具、跑不了命令，所以只列不拒。
+    let claims = draft_findings(&text, &declared_tools(package));
+    for same in claims.chunk_by(|a, b| a.line == b.line) {
+        // 行尾反斜杠接起来的，接好的那一句排在后面。
+        let Some(last) = same.last() else { continue };
+        let why: Vec<&str> = same.iter().map(|one| one.category.why()).collect();
+        missing.push(Missing {
+            part: format!("草稿第 {} 行：{}", last.line, last.excerpt),
+            why: why.join("；"),
+            at: None,
+        });
     }
     // 要搜索、要多轮查找的做法，让编辑看见。
     for need in skill.needs() {

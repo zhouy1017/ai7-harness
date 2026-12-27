@@ -800,6 +800,14 @@ step: answer | llm.run_skill | takes=marks,text,rules | {ask.mark}";
         let codes = refused("Ask", &format!("{answered}\n{after}"));
         assert!(codes.contains(&"E_MISSING_FIELD"), "{after} {codes:?}");
     }
+    // 最后一步是模型步，改的却是取来的原文：交的不是答复。
+    let repairs_the_text = "\
+step: text | fetch.paragraphs
+step: archive | fetch.archive
+step: answer | llm.run_skill | takes=text | {ask.passage}
+step: scan | check.fact_scan | takes=answer,archive
+step: fix | control.repair_once | takes=text,scan";
+    assert_eq!(refused("Ask", repairs_the_text), ["E_MISSING_FIELD"]);
     for emit in [
         "step: out | emit.marks | takes=answer",
         "step: out | emit.document | takes=answer",
