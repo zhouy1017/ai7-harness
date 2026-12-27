@@ -81,6 +81,7 @@ T1 用 `governance/prompts/escalate-t1.md` 接手，设 `AI7_TIER=T1_FLAGSHIP` �
 - `verify_task.sh` 会设好 `AI7_TASK_ID`、`AI7_DATA_DIR`、临时目录和编译线程数。手动跑测试时先设 `AI7_TASK_ID`；没设时测试会拒绝启动。
 - 数据库、日志、临时文件都放在 `.runtime/<任务号>/`。每个工作区用自己的 `target/`。
 - 测试目录用 `ai7_tests::new_data_dir()` 建，通过了自己删；几条测试共用的包在 `shared_data` 里。自己写脚本反复跑的，数据用完就删，不留在盘上。
+- 每次合入以后主指挥跑 `python scripts/clean_runtime.py go`：任务已合入、或者一天没动过的测试数据（`.runtime/<任务号>/data`）和编译缓存（`target/`）直接删（Owner 2026-12-27 定）。别的东西不在此列。
 - 端口一律由系统分配，不写死。凭据测试用内存假实现。
 - 真窗口、输入法和安装包测试全机同时只跑一个，由主指挥排到后台测试机。
 - 本机的 `claude`、`codex`、`agy` 登录状态正在被开发代理使用，测试不得读取或改动。
