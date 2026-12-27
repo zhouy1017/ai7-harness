@@ -14,8 +14,67 @@ use super::{
 /// 没有边的一头。
 pub(super) const OPEN: Day = 1_000_000_000;
 
-/// 一天里的几点到几点。
-pub(super) type Clock = (i64, i64);
+/// 一天里的什么时候。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Clock {
+    /// 几点到几点。
+    pub from: i64,
+    pub to: i64,
+    /// 写的是第几个时段。写到了几点的没有。
+    part: Option<u8>,
+}
+
+const SMALL_HOURS: Clock = Clock::part(0, 0, 6);
+const DAWN: Clock = Clock::part(1, 4, 9);
+const MORNING: Clock = Clock::part(2, 4, 10);
+const FORENOON: Clock = Clock::part(3, 6, 12);
+const NOON: Clock = Clock::part(4, 11, 14);
+const AFTERNOON: Clock = Clock::part(5, 12, 19);
+const DUSK: Clock = Clock::part(6, 16, 20);
+const EVENING: Clock = Clock::part(7, 17, 24);
+/// “夜里”“半夜”分不清是前半夜还是后半夜，钟点没有用；和“晚上”也分不开，算一个时段。
+const NIGHT: Clock = Clock::part(7, 0, 24);
+
+impl Clock {
+    const fn part(nth: u8, from: i64, to: i64) -> Self {
+        Self {
+            from,
+            to,
+            part: Some(nth),
+        }
+    }
+
+    const fn hours(from: i64, to: i64) -> Self {
+        Self {
+            from,
+            to,
+            part: None,
+        }
+    }
+
+    /// 写明了一先一后。两个不同的时段（“下午”和“晚上”）就算，钟点上挨着也不管。
+    pub fn apart(self, other: Self) -> bool {
+        let daytime = |hours: Self| hours.from >= 6 && hours.to <= 18;
+        match (self.part, other.part) {
+            (Some(one), Some(other)) => one != other,
+            (Some(_), None) if self == NIGHT => daytime(other),
+            (None, Some(_)) if other == NIGHT => daytime(self),
+            _ => self.to <= other.from || other.to <= self.from,
+        }
+    }
+
+    /// 在一个时段里，却是两种说法：“晚上”和“夜里”。
+    pub fn loose(self, other: Self) -> bool {
+        self != other && self.part.is_some() && self.part == other.part
+    }
+
+    /// 照先后排的时候用。“夜里”排在“晚上”后面。
+    pub fn order(self) -> (i64, i64, bool) {
+        let night = self == NIGHT;
+        let one = if night { EVENING } else { self };
+        (one.from, one.to, night)
+    }
+}
 
 /// 从哪一天到哪一天，两头都算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,26 +116,31 @@ impl Span {
 
 /// 几段时间，能很快查出有没有哪一段碰着给定的一段。
 pub(super) struct Spans {
-    /// 照开头排好；第二个数是到这里为止最晚的结尾。
-    ends: Vec<(i64, i64)>,
+    /// 照开头排好；第二个数是到这里为止最晚的结尾，第三个数说是哪一条的。
+    ends: Vec<(i64, i64, usize)>,
 }
 
 impl Spans {
-    pub fn new(mut spans: Vec<Span>) -> Self {
-        spans.sort_by_key(|span| (span.from, span.to));
-        let mut last = i64::MIN;
-        let ends = spans.iter().map(|span| {
-            last = last.max(span.to);
-            (span.from, last)
+    /// 每段带着它是哪一条的。
+    pub fn new(mut spans: Vec<(Span, usize)>) -> Self {
+        spans.sort_by_key(|&(span, at)| (span.from, span.to, at));
+        let mut last = (i64::MIN, 0);
+        let ends = spans.iter().map(|&(span, at)| {
+            if span.to > last.0 {
+                last = (span.to, at);
+            }
+            (span.from, last.0, last.1)
         });
         Self {
             ends: ends.collect(),
         }
     }
 
-    pub fn touch(&self, span: Span) -> bool {
+    /// 碰着的是哪一条。
+    pub fn touch(&self, span: Span) -> Option<usize> {
         let before = self.ends.partition_point(|end| end.0 <= span.to);
-        before > 0 && self.ends[before - 1].1 >= span.from
+        let last = self.ends[..before].last()?;
+        (last.1 >= span.from).then_some(last.2)
     }
 }
 
@@ -450,7 +514,8 @@ struct Scan<'a> {
 
 /// 隔几天的说法。
 const DAY_WORDS: &[(&[&str], i64, i64, Option<Clock>)] = &[
-    (&["当晚", "那天晚上", "那晚", "今晚"], 0, 0, Some((17, 24))),
+    (&["当晚", "那天晚上", "那晚", "今晚"], 0, 0, Some(EVENING)),
+    (&["当夜", "那夜"], 0, 0, Some(NIGHT)),
     (
         &[
             "同一天",
@@ -467,26 +532,13 @@ const DAY_WORDS: &[(&[&str], i64, i64, Option<Clock>)] = &[
             "是日",
             "今天",
             "今日",
-            "当夜",
-            "那夜",
         ],
         0,
         0,
         None,
     ),
-    (
-        &[
-            "次日清晨",
-            "次晨",
-            "翌晨",
-            "次早",
-            "第二天早上",
-            "第二天一早",
-        ],
-        1,
-        1,
-        Some((4, 10)),
-    ),
+    (&["次日清晨", "次晨", "翌晨"], 1, 1, Some(DAWN)),
+    (&["次早", "第二天早上", "第二天一早"], 1, 1, Some(MORNING)),
     (
         &["第二天", "第二日", "次日", "翌日", "明天", "明日", "转天"],
         1,
@@ -495,18 +547,10 @@ const DAY_WORDS: &[(&[&str], i64, i64, Option<Clock>)] = &[
     ),
     (&["隔天", "隔日"], 1, 2, None),
     (&["后天"], 2, 2, None),
+    (&["前一晚", "昨晚"], -1, -1, Some(EVENING)),
+    (&["昨夜"], -1, -1, Some(NIGHT)),
     (
-        &[
-            "前一天",
-            "前一日",
-            "头一天",
-            "头天",
-            "昨天",
-            "昨日",
-            "前一晚",
-            "昨晚",
-            "昨夜",
-        ],
+        &["前一天", "前一日", "头一天", "头天", "昨天", "昨日"],
         -1,
         -1,
         None,
@@ -577,22 +621,19 @@ const ABOUT: &[&str] = &[
     "约",
 ];
 
-/// 一天里的时候。“夜里”“半夜”分不清是前半夜还是后半夜，不当钟点用。
-const CLOCKS: &[(&[&str], Option<Clock>)] = &[
-    (&["凌晨"], Some((0, 6))),
-    (
-        &["大清早", "清晨", "早晨", "清早", "拂晓", "黎明", "一早"],
-        Some((4, 9)),
-    ),
-    (&["早上", "早"], Some((4, 10))),
-    (&["上午"], Some((6, 12))),
-    (&["正午", "中午", "晌午"], Some((11, 14))),
-    (&["下午", "午后"], Some((12, 19))),
-    (&["傍晚", "黄昏"], Some((16, 20))),
-    (&["晚上", "晚间", "入夜", "晚"], Some((17, 24))),
+/// 一天里的时候。
+const CLOCKS: &[(&[&str], Clock)] = &[
+    (&["凌晨"], SMALL_HOURS),
+    (&["大清早", "清晨", "拂晓", "黎明"], DAWN),
+    (&["早上", "早晨", "清早", "一早", "早"], MORNING),
+    (&["上午"], FORENOON),
+    (&["正午", "中午", "晌午"], NOON),
+    (&["下午", "午后"], AFTERNOON),
+    (&["傍晚", "黄昏"], DUSK),
+    (&["晚上", "晚间", "入夜", "晚"], EVENING),
     (
         &["深夜", "半夜", "午夜", "夜里", "夜晚", "夜间", "夜"],
-        None,
+        NIGHT,
     ),
 ];
 
@@ -1257,13 +1298,13 @@ impl<'a> Scan<'a> {
             {
                 self.at = minutes.end + 1;
             }
-            let evening = self.clock.is_some_and(|clock| clock.0 >= 12);
-            let morning = self.clock.is_some_and(|clock| clock.1 <= 12);
+            let evening = self.clock.is_some_and(|clock| clock.from >= 12);
+            let morning = self.clock.is_some_and(|clock| clock.to <= 12);
             // “八点”不说早晚，分不清。
             self.clock = match (count.from, count.to) {
                 (from, to) if to > 24 || from > to => None,
-                (from, to) if from > 12 || morning => Some((from, to + 1)),
-                (from, to) if evening && to < 12 => Some((from + 12, to + 13)),
+                (from, to) if from > 12 || morning => Some(Clock::hours(from, to + 1)),
+                (from, to) if evening && to < 12 => Some(Clock::hours(from + 12, to + 13)),
                 _ => self.clock,
             };
             return true;
@@ -1277,12 +1318,12 @@ impl<'a> Scan<'a> {
         {
             self.at += 2;
             let branch = branch as i64;
-            self.clock = (branch > 0).then_some((branch * 2 - 1, branch * 2 + 1));
+            self.clock = (branch > 0).then_some(Clock::hours(branch * 2 - 1, branch * 2 + 1));
             return true;
         }
         for &(words, clock) in CLOCKS {
             if self.eat(words) {
-                self.clock = clock;
+                self.clock = Some(clock);
                 return true;
             }
         }
@@ -1583,13 +1624,18 @@ mod tests {
 
     #[test]
     fn hours_when_written() {
-        let clock = |text: &str| parse(text).unwrap().clock;
+        let clock = |text: &str| {
+            let clock = parse(text).unwrap().clock?;
+            Some((clock.from, clock.to))
+        };
         assert_eq!(clock("1937年7月7日上午"), Some((6, 12)));
         assert_eq!(clock("1937年7月7日晚八点"), Some((20, 21)));
         assert_eq!(clock("1937年7月7日15时30分"), Some((15, 16)));
         assert_eq!(clock("1937年7月7日八点"), None, "分不清早晚");
-        assert_eq!(clock("1937年7月7日夜"), None);
         assert_eq!(clock("当天傍晚"), Some((16, 20)));
+        // 夜里分不清是前半夜还是后半夜：说不出比什么时候早、比什么时候晚。
+        assert_eq!(clock("1937年7月7日夜"), Some((0, 24)));
+        assert_eq!(clock("当夜"), Some((0, 24)));
     }
 
     #[test]

@@ -76,7 +76,11 @@ fn compare(table: &Table, ledger: &mut Ledger, line: usize, narrated: &[Claim], 
     for claim in narrated.iter().chain(told).filter(|claim| !holds(claim)) {
         let against = if claim.born.from > point { first } else { last };
         let superseded = corrected.is_some_and(|corrected| claim.at < corrected.at);
-        if superseded || claim.born.touches(against.born) {
+        if claim.born.touches(against.born) {
+            continue;
+        }
+        if superseded {
+            ledger.skip(Rule::Age, Reason::Corrected, claim.at);
             continue;
         }
         let note = format!(
@@ -270,11 +274,40 @@ const AGE_WORDS: &[(&[&str], i64, i64)] = &[
     (&["期颐"], 100, 100),
     (&["垂髫", "总角"], 5, 12),
 ];
+/// 写在岁数前面的：不到、超过、大约。长的写在前面。
 const NEARLY: &[&str] = &[
-    "年近", "将近", "接近", "快到", "不到", "未到", "未满", "不满", "不足", "未及", "近", "快",
+    "不超过",
+    "没超过",
+    "没过",
+    "未过",
+    "没有",
+    "还没",
+    "年近",
+    "将近",
+    "接近",
+    "临近",
+    "快要",
+    "眼看",
+    "就要",
+    "即将",
+    "快到",
+    "不到",
+    "未到",
+    "没到",
+    "未满",
+    "不满",
+    "不足",
+    "未及",
+    "顶多",
+    "最多",
+    "至多",
+    "近",
+    "快",
+    "奔",
 ];
 const OVER: &[&str] = &[
-    "年过", "年逾", "已过", "超过", "过了", "刚过", "已逾", "逾", "过",
+    "不止", "不只", "年过", "年逾", "已过", "超过", "过了", "刚过", "已逾", "少说", "至少", "起码",
+    "逾", "过", "足",
 ];
 const ROUGHLY: &[&str] = &[
     "大约",
@@ -283,24 +316,81 @@ const ROUGHLY: &[&str] = &[
     "约摸",
     "差不多",
     "估摸",
+    "估计",
     "看上去",
+    "看起来",
     "看去",
+    "看来",
+    "看着",
+    "瞧着",
     "像是",
+    "好像",
     "似乎",
+    "仿佛",
+    "也许",
+    "可能",
+    "恐怕",
     "约",
+    "像",
+    "怕",
+    "总",
+];
+/// 夹在“大约”“快”和岁数中间，或者只是起头，不改岁数的意思。
+const FILLERS: &[&str] = &[
+    "不过", "其实", "那年", "当时", "已经", "刚刚", "整整", "他", "她", "也", "就", "都", "才",
+    "只", "刚", "正", "有", "是", "了", "着", "得", "的", "要", "该", "已", "还",
+];
+/// 说的就是年纪。
+const AGED: &[(&str, Option<AgeBasis>)] = &[
+    ("虚岁", Some(AgeBasis::Nominal)),
+    ("虚龄", Some(AgeBasis::Nominal)),
+    ("虚", Some(AgeBasis::Nominal)),
+    ("周岁", Some(AgeBasis::Full)),
+    ("年满", Some(AgeBasis::Full)),
+    ("已满", Some(AgeBasis::Full)),
+    ("刚满", Some(AgeBasis::Full)),
+    ("刚刚满", Some(AgeBasis::Full)),
+    ("年方", None),
+    ("今年", None),
+    ("时年", None),
+    ("现年", None),
+    ("享年", None),
+    ("年纪", None),
+    ("年龄", None),
+];
+/// 写在岁数后面的。
+const NOT_YET: &[&str] = &["不到", "未到", "没到", "未满", "不满", "不足"];
+const JUST: &[&str] = &["出头", "挂零", "冒头"];
+const MORE: &[&str] = &[
+    "开外", "以上", "往上", "朝上", "不止", "不只", "好几", "过了", "刚过", "已过", "有余", "多",
+];
+const ABOUT: &[&str] = &[
+    "怕是",
+    "怕有",
+    "恐怕",
+    "总有",
+    "大概",
+    "大约",
+    "估计",
+    "差不多",
     "上下",
     "左右",
     "光景",
     "模样",
+    "样子",
     "前后",
 ];
-const JUST: &[&str] = &["出头", "挂零", "冒头"];
-const MORE: &[&str] = &["开外", "以上", "好几", "多"];
+const TRAILING: &[&str] = &[
+    "要", "有", "了", "的", "还", "都", "也", "早", "就", "刚", "已",
+];
 /// 原话里有这些，就不是确数。
 const VAGUE: &[&str] = &[
     "近",
     "快",
+    "奔",
+    "眼看",
     "不到",
+    "没到",
     "未满",
     "不满",
     "过",
@@ -308,20 +398,28 @@ const VAGUE: &[&str] = &[
     "约",
     "大概",
     "差不多",
-    "估摸",
+    "估",
     "看上去",
+    "看起来",
+    "看着",
     "像",
     "似乎",
+    "仿佛",
+    "怕",
     "上下",
     "左右",
     "光景",
     "模样",
+    "样子",
     "出头",
     "开外",
     "多",
     "几",
     "来岁",
     "余",
+    "顶多",
+    "至少",
+    "少说",
 ];
 
 fn about(years: Years) -> Years {
@@ -334,30 +432,28 @@ fn about(years: Years) -> Years {
 }
 
 fn read(text: &str) -> Said {
-    let chars = tidy(text);
     let mut found: Vec<Years> = Vec::new();
-    let mut at = 0;
-    while at < chars.len() {
-        let word = AGE_WORDS
-            .iter()
-            .find_map(|(words, from, to)| Some((leading(&chars[at..], words)?, *from, *to)));
-        if let Some((len, from, to)) = word {
-            found.push(shade(
-                &chars[..at],
-                &chars[at + len..],
-                Years {
-                    from,
-                    to,
-                    basis: None,
-                },
-                true,
-            ));
-            at += len;
-        } else if let Some(count) = number::read(&chars, at) {
-            found.extend(counted(&chars, at, count));
-            at = count.end;
-        } else {
-            at += 1;
+    // “看着老相，其实才四十岁”：前半句的“看着”管不到后半句。
+    for clause in text.split(['，', '。', '；', '！', '？', ',', ';', '!', '?', '\n']) {
+        let chars = tidy(clause);
+        let mut at = 0;
+        while at < chars.len() {
+            let word = AGE_WORDS
+                .iter()
+                .find_map(|(words, from, to)| Some((leading(&chars[at..], words)?, *from, *to)));
+            if let Some((len, from, to)) = word {
+                let mut hedge = Hedge::before(&chars[..at]);
+                hedge.after(&chars[at + len..]);
+                hedge.word = true;
+                let basis = None;
+                found.push(hedge.shade(Years { from, to, basis }));
+                at += len;
+            } else if let Some(count) = number::read(&chars, at) {
+                found.extend(counted(&chars, at, count));
+                at = count.end;
+            } else {
+                at += 1;
+            }
         }
     }
     found.dedup();
@@ -385,68 +481,137 @@ fn counted(chars: &[char], at: usize, count: number::Count) -> Option<Years> {
         ['岁', ..] => Some((1, None)),
         _ => None,
     };
-    let text: String = before.iter().collect();
-    let ends = |words: &[&str]| words.iter().any(|word| text.ends_with(word));
-    let (mut rest, mut basis) = (after, None);
+    let mut hedge = Hedge::before(before);
+    let mut basis = hedge.basis;
     if let Some((len, said)) = marked(after) {
-        rest = &after[len..];
-        basis = said;
+        let rest = &after[len..];
+        // “三十岁以下”从几岁起不知道；“五十岁差两岁”不是五十。
+        if leading(rest, &["以下", "以内", "差", "还差", "欠"]).is_some() {
+            return None;
+        }
+        hedge.after(rest);
+        basis = basis.or(said);
     } else {
         // 没写“岁”的，要么自己成句，要么跟着“出头”“上下”。
-        let shaded = [JUST, ROUGHLY, &["开外", "好几"]]
-            .iter()
-            .any(|words| leading(after, words).is_some());
-        let plain = before.is_empty()
-            || ends(&[
-                "虚岁", "虚", "周岁", "年方", "今年", "时年", "现年", "年满", "享年", "年纪",
-                "年龄",
-            ])
-            || [NEARLY, OVER, ROUGHLY]
-                .iter()
-                .any(|words| words.contains(&text.as_str()));
-        if !shaded && !(after.is_empty() && plain) {
+        let shaded = hedge.after(after);
+        let alone = [&[][..], &['了'], &['的', '人'], &['的', '人', '了']].contains(&after);
+        if !shaded && !(alone && hedge.plain) {
             return None;
         }
     }
-    if ends(&["虚岁", "虚龄", "虚"]) {
-        basis = Some(AgeBasis::Nominal);
-    } else if ends(&["周岁", "年满", "已满", "刚满", "刚刚满"]) {
-        basis = Some(AgeBasis::Full);
-    }
     // “二十出头岁”少见，“十七岁出头”常见，两处都看。
-    let years = Years {
+    Some(hedge.shade(Years {
         from: count.from,
         to: count.to,
         basis,
-    };
-    Some(shade(before, rest, years, false))
+    }))
 }
 
-/// 前后的“约”“近”“出头”“以上”把岁数放宽。
-fn shade(before: &[char], after: &[char], years: Years, word: bool) -> Years {
-    let text: String = before.iter().collect();
-    let ends = |words: &[&str]| words.iter().any(|word| text.ends_with(word));
-    let Years { from, to, basis } = years;
-    let (from, to) = if ends(NEARLY) {
-        (
-            from - (from * NEARLY_PERCENT / 100).max(ROUND_AGE_SLACK),
+/// 岁数前后的“约”“近”“出头”“以上”。
+#[derive(Debug, Clone, Copy, Default)]
+struct Hedge {
+    nearly: bool,
+    over: bool,
+    just: bool,
+    rough: bool,
+    /// “半百”“花甲”这样的说法。
+    word: bool,
+    basis: Option<AgeBasis>,
+    /// 前面没有别的话，或者说明了讲的是年纪。
+    plain: bool,
+}
+
+impl Hedge {
+    /// 从岁数往前一个词一个词地认，中间隔着“有”“是”也认得到。
+    fn before(chars: &[char]) -> Self {
+        let text: String = chars.iter().collect();
+        let mut found = Self::default();
+        let mut rest = text.as_str();
+        let mut aged = false;
+        fn cut<'t>(text: &'t str, words: &[&str]) -> Option<&'t str> {
+            words.iter().find_map(|word| text.strip_suffix(word))
+        }
+        loop {
+            let basis = AGED
+                .iter()
+                .filter_map(|(word, basis)| Some((rest.strip_suffix(word)?, *basis)))
+                .min_by_key(|one| one.0.len());
+            rest = if let Some((rest, basis)) = basis {
+                aged = true;
+                found.basis = found.basis.or(basis);
+                rest
+            } else if let Some(rest) = cut(rest, NEARLY) {
+                found.nearly = true;
+                rest
+            } else if let Some(rest) = cut(rest, &FILLERS[..1]) {
+                // “不过四十岁”是才四十岁，不是“过四十岁”。
+                rest
+            } else if let Some(rest) = cut(rest, OVER) {
+                found.over = true;
+                rest
+            } else if let Some(rest) = cut(rest, ROUGHLY) {
+                found.rough = true;
+                rest
+            } else if let Some(rest) = cut(rest, FILLERS) {
+                rest
+            } else {
+                break;
+            };
+        }
+        found.plain = aged || rest.is_empty();
+        found
+    }
+
+    /// 岁数后面紧跟着的。给出有没有。
+    fn after(&mut self, chars: &[char]) -> bool {
+        let mut rest = chars;
+        let mut any = false;
+        loop {
+            let kinds = [
+                (NOT_YET, &mut self.nearly),
+                (JUST, &mut self.just),
+                (MORE, &mut self.over),
+                (ABOUT, &mut self.rough),
+            ];
+            let mut len = None;
+            for (words, found) in kinds {
+                if let Some(found_len) = leading(rest, words) {
+                    *found = true;
+                    len = Some(found_len);
+                    break;
+                }
+            }
+            any |= len.is_some();
+            let Some(len) = len.or_else(|| leading(rest, TRAILING)) else {
+                return any;
+            };
+            rest = &rest[len..];
+        }
+    }
+
+    /// 把岁数放宽。
+    fn shade(self, years: Years) -> Years {
+        let Years { from, to, basis } = years;
+        let (from, to) = if self.nearly {
+            (
+                from - (from * NEARLY_PERCENT / 100).max(ROUND_AGE_SLACK),
+                to,
+            )
+        } else if self.over {
+            (from, to + if from % 10 == 0 { WELL_OVER } else { 1 })
+        } else if self.just {
+            (from, to + JUST_OVER)
+        } else if self.word && !self.rough {
+            (from - ROUND_AGE_SLACK, to + ROUND_AGE_SLACK)
+        } else {
+            (from, to)
+        };
+        let years = Years {
+            from: from.max(0),
             to,
-        )
-    } else if ends(OVER) || leading(after, MORE).is_some() {
-        (from, to + if from % 10 == 0 { WELL_OVER } else { 1 })
-    } else if leading(after, JUST).is_some() {
-        (from, to + JUST_OVER)
-    } else if ends(ROUGHLY) || leading(after, ROUGHLY).is_some() {
-        return about(years);
-    } else if word {
-        (from - ROUND_AGE_SLACK, to + ROUND_AGE_SLACK)
-    } else {
-        (from, to)
-    };
-    Years {
-        from: from.max(0),
-        to,
-        basis,
+            basis,
+        };
+        if self.rough { about(years) } else { years }
     }
 }
 
@@ -486,6 +651,23 @@ mod tests {
             ("半百", 48, 52),
             ("花甲之年", 58, 62),
             ("几十岁", 20, 99),
+            ("看上去有四十岁", 32, 48),
+            ("四十岁的样子", 32, 48),
+            ("五十岁还不到", 45, 50),
+            ("眼看就要五十岁了", 45, 50),
+            ("奔五十的人了", 45, 50),
+            ("看上去不过四十岁", 32, 48),
+            ("看上去四十出头", 32, 52),
+            ("四十岁早过了", 40, 49),
+            ("不止四十岁", 40, 49),
+            ("不超过五十岁", 45, 50),
+            ("没过五十岁", 45, 50),
+            ("四十岁不止", 40, 49),
+            ("四十岁还要多", 40, 49),
+            ("四十岁怕是有了", 32, 48),
+            ("不过四十岁", 40, 40),
+            ("看着老相，其实才四十岁", 40, 40),
+            ("四十岁的人", 40, 40),
         ] {
             assert_eq!(
                 one(text).map(|one| (one.0, one.1)),
@@ -506,6 +688,8 @@ mod tests {
             "第十七",
             "老了",
             "十七岁的他和十九岁的她",
+            "三十岁以下",
+            "五十岁差两岁",
         ] {
             assert_eq!(one(text), None, "{text}");
         }

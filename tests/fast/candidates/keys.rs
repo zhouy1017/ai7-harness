@@ -1,7 +1,10 @@
 //! 去重键：换了先后、加了别的事实、参照换了人，处置过的都还认得出。
 
-use ai7_protocol::{ids::ParagraphId, work::archive::Attribute::*};
-use ai7_reading::candidates::{Candidate, Item, Known, Report, Rule};
+use ai7_protocol::{
+    ids::ParagraphId,
+    work::archive::{Attribute::*, Place},
+};
+use ai7_reading::candidates::{Candidate, Item, Known, Proposal, Report, Rule};
 
 use super::{Book, Dice, book::novel, kept};
 
@@ -297,4 +300,443 @@ fn two_people_with_one_name_have_two_keys() {
         let (other, ..) = shuffled(&book, &mut Dice::new(seed));
         assert_eq!(fixed(&other.run()), fixed(&first));
     }
+}
+
+/// 在同一段里再记一条事实，占哪几个字自己定。
+fn beside(
+    book: &mut Book,
+    item: Item,
+    name: &str,
+    attribute: ai7_protocol::work::archive::Attribute,
+    value: &str,
+    (start, end): (u32, u32),
+) -> Item {
+    let place = book.place_of(item);
+    let number = book
+        .chapters
+        .iter()
+        .position(|one| one.id == place.chapter)
+        .unwrap() as u32
+        + 1;
+    let added = book.fact(number, name, attribute, value, "");
+    book.facts.last_mut().unwrap().at = Some(Place {
+        start,
+        end,
+        ..place
+    });
+    added
+}
+
+/// 这一条还是原来那条：键没变，处置认得出，也不用重看，没有别的说是没了。
+#[track_caller]
+fn still(book: &Book, first: &Report) -> Report {
+    let report = book.run();
+    assert_eq!(first.candidates.len(), 1);
+    assert_eq!(report.candidates.len(), 1, "{:#?}", report.candidates);
+    let (old, now) = (&first.candidates[0], &report.candidates[0]);
+    assert_eq!((&now.key, now.known), (&old.key, true), "{now:#?}");
+    assert!(!now.changed && report.gone.is_empty(), "{report:#?}");
+    report
+}
+
+/// 模型提的那条，照它自己指的地方认：那句话里多记一条事实、同一处又提了一遍，键都不变。
+#[test]
+fn what_the_model_noticed_keeps_its_key() {
+    let mut book = Book::default();
+    let left = book.fact(1, "沈知远", Appearance, "左眉有疤", "");
+    let right = book.fact(9, "沈知远", Appearance, "右眉有疤", "");
+    book.propose(Rule::Other, &[left, right], "疤换了一边");
+    let bare = {
+        // 两头什么事实都没压着的。
+        let mut book = book.clone();
+        book.facts.clear();
+        book
+    };
+    for mut book in [bare, book.clone()] {
+        let first = book.run();
+        book.known = kept(&first);
+        still(&book, &first);
+        // 那句话里又记了不相干的：换多少种写法都一样。
+        for nth in 0..40 {
+            let mut book = book.clone();
+            for (end, name) in ["人甲", "人乙"].into_iter().enumerate() {
+                let place = book.proposals[0].ends[end].clone();
+                book.fact(1, name, Role, &format!("第{nth}号差事"), "");
+                book.facts.last_mut().unwrap().at = Some(Place {
+                    start: 12,
+                    end: 18,
+                    ..place
+                });
+            }
+            still(&book, &first);
+        }
+        // 又提了一遍，圈的字多两个；换一条先看到也一样；原来那遍没了，只剩新的也一样。
+        let mut again = book.proposals[0].clone();
+        for end in &mut again.ends {
+            (end.start, end.end) = (8, 30);
+        }
+        book.proposals.push(again);
+        still(&book, &first);
+        book.proposals.reverse();
+        still(&book, &first);
+        book.proposals.pop();
+        let report = still(&book, &first);
+        // 照这回的存下来，再算还是它。
+        book.known = kept(&report);
+        still(&book, &first);
+    }
+}
+
+/// 模型先提、处置过，后来程序也对出同一处；反过来，程序的那条没了，模型还在提：都是同一条。
+#[test]
+fn from_the_model_to_the_program_and_back() {
+    let mut book = Book::default();
+    let one = book.fact(1, "周敏", Appearance, "圆脸", "");
+    let other = book.fact(9, "周敏", Appearance, "长脸", "");
+    book.propose(Rule::Other, &[one, other], "两处说得不一样");
+    let first = book.run();
+    book.known = kept(&first);
+    let suzhou = beside(&mut book, one, "周敏", Origin, "苏州人", (14, 24));
+    let ningbo = beside(&mut book, other, "周敏", Origin, "宁波人", (14, 24));
+    let report = still(&book, &first);
+    assert_eq!(
+        (
+            &report.candidates[0].items[..],
+            &report.candidates[0].against[..]
+        ),
+        (&[ningbo][..], &[suzhou][..])
+    );
+    // 照程序那条存的，籍贯又重读没了：靠模型还指着的那两处认。
+    let mut gone = book.clone();
+    gone.known = kept(&report);
+    gone.facts.truncate(2);
+    still(&gone, &first);
+    // 先是程序对出来的，后来说不准是不是同一个人、程序不对了，模型却提了：靠压着的事实认。
+    let mut late = book.clone();
+    late.known.clear();
+    let proposals = std::mem::take(&mut late.proposals);
+    let program = late.run();
+    late.known = kept(&program);
+    late.proposals = proposals;
+    late.people.clear();
+    still(&late, &program);
+}
+
+/// 碰着一头、或者同一段里不挨着的，是另一回事，不能把别人的处置拿走。
+#[test]
+fn another_spot_does_not_take_the_disposition() {
+    let mut book = Book::default();
+    let one = book.fact(1, "周敏", Appearance, "圆脸", "");
+    let other = book.fact(9, "周敏", Appearance, "长脸", "");
+    let third = book.fact(12, "周敏", Appearance, "方脸", "");
+    book.propose(Rule::Other, &[one, other], "两处说得不一样");
+    let first = book.run();
+    book.known = kept(&first);
+    let ends = |items: [Item; 2], shift: u32, book: &Book| -> Vec<Place> {
+        let place = |item: Item| {
+            let mut place = book.place_of(item);
+            (place.start, place.end) = (place.start + shift, place.end + shift);
+            place
+        };
+        items.map(place).to_vec()
+    };
+    for ends in [ends([one, third], 0, &book), ends([one, other], 40, &book)] {
+        let mut book = book.clone();
+        book.proposals = vec![Proposal {
+            rule: Rule::Other,
+            ends,
+            reason: "别的地方".into(),
+        }];
+        let report = book.run();
+        assert_eq!(report.candidates.len(), 1);
+        assert!(!report.candidates[0].known, "{report:#?}");
+        assert_ne!(report.candidates[0].key, first.candidates[0].key);
+        assert_eq!(report.gone, [first.candidates[0].key.clone()]);
+    }
+}
+
+/// 同一回丢失书里又提了一次，不管写得粗还是细、写在前还是后，还是那一条。
+#[test]
+fn the_same_loss_told_again_keeps_the_key() {
+    for (when, again) in [
+        ("1938年5月26日", "1938年"),
+        ("1938年5月26日", "1938年5月20日"),
+        ("1938年5月26日", "1938年8月"),
+        ("1938年", "1938年5月26日"),
+    ] {
+        let mut book = Book::default();
+        book.fact(3, "沈知远", Possession, "怀表丢了", when);
+        let used = book.fact(5, "沈知远", Possession, "掏出怀表", "1939年8月14日");
+        let first = book.run();
+        book.known = kept(&first);
+        for chapter in [1, 9] {
+            let mut book = book.clone();
+            book.fact(chapter, "沈知远", Possession, "怀表丢了", again);
+            let report = still(&book, &first);
+            assert_eq!(report.candidates[0].items, [used]);
+        }
+    }
+}
+
+/// 同名的另一个人出了一样的矛盾，处置过的那条不换主人。
+#[test]
+fn a_namesake_does_not_take_the_disposition() {
+    let trouble = |book: &mut Book, chapter: u32, name: &str| {
+        [
+            book.fact(chapter, name, Alive, "战死", "1939年"),
+            book.fact(chapter, name, Whereabouts, "茶馆", "1942年"),
+            book.fact(chapter, name, Origin, "苏州人", ""),
+            book.fact(chapter, name, Origin, "宁波人", ""),
+        ]
+    };
+    let mut book = Book::default();
+    let own = trouble(&mut book, 10, "王强");
+    let first = book.run();
+    assert_eq!(first.candidates.len(), 2);
+    let of = |report: &Report, items: &[Item]| -> Vec<Candidate> {
+        let all = report.candidates.iter().cloned();
+        all.filter(|one| one.items.iter().any(|item| items.contains(item)))
+            .collect()
+    };
+    book.known = kept(&first);
+    let other = trouble(&mut book, 1, "王强#二");
+    let report = book.run();
+    assert_eq!(report.candidates.len(), 4);
+    for old in &first.candidates {
+        let now = report.candidates.iter().find(|one| one.key == old.key);
+        let now = now.unwrap();
+        assert_eq!(
+            (&now.items, now.known, now.changed),
+            (&old.items, true, false)
+        );
+    }
+    for new in of(&report, &other) {
+        assert!(!new.known && !new.changed, "{new:#?}");
+    }
+    assert!(report.gone.is_empty());
+    // 两个人的都处置过，改好其中一个：剩下的键和处置不变，改好的那两条说是没有再出。
+    book.known = kept(&report);
+    for (fixed, left) in [(other, own), (own, other)] {
+        let mut book = book.clone();
+        for (item, value) in [(fixed[0], "活着"), (fixed[3], "苏州人")] {
+            let Item::Fact(at) = item else { unreachable!() };
+            book.facts[at].value = value.into();
+        }
+        let after = book.run();
+        assert_eq!(after.candidates.len(), 2, "{after:#?}");
+        for old in of(&report, &left) {
+            let now = of(&after, &old.items);
+            assert_eq!(
+                (&now[0].key, now[0].known, now[0].changed),
+                (&old.key, true, false)
+            );
+        }
+        let mut gone: Vec<String> = of(&report, &fixed).into_iter().map(|one| one.key).collect();
+        gone.sort_unstable();
+        assert_eq!(after.gone, gone);
+    }
+}
+
+/// 只处置过一个人的，他那条改好了，同名的另一个人才写出一样的矛盾：是新的一条，键也不能和旧的重样。
+#[test]
+fn a_new_namesake_after_the_old_one_is_fixed() {
+    let mut book = Book::default();
+    let death = book.fact(1, "王强", Alive, "战死", "1939年");
+    book.fact(2, "王强", Whereabouts, "茶馆", "1942年");
+    let first = book.run();
+    book.known = kept(&first);
+    let Item::Fact(at) = death else {
+        unreachable!()
+    };
+    book.facts[at].value = "活着".into();
+    book.fact(10, "王强#二", Alive, "战死", "1939年");
+    book.fact(11, "王强#二", Whereabouts, "渡口", "1942年");
+    let report = book.run();
+    assert_eq!(report.candidates.len(), 1);
+    assert!(!report.candidates[0].known, "{report:#?}");
+    assert_ne!(report.candidates[0].key, first.candidates[0].key);
+    assert_eq!(report.gone, [first.candidates[0].key.clone()]);
+}
+
+/// 一句话里两种说法都有，模型圈了整句、又圈了后面一处；后面那处删了，参照也换了个说法：靠那句话里的两条事实还认得出。
+#[test]
+fn both_ends_in_one_sentence_are_two_ends() {
+    let mut book = Book::default();
+    let suzhou = book.fact(3, "周敏", Origin, "苏州人", "");
+    let ningbo = beside(&mut book, suzhou, "周敏", Origin, "宁波人", (14, 24));
+    let again = book.fact(5, "周敏", Origin, "苏州人", "");
+    book.propose(Rule::Identity, &[suzhou, again], "籍贯两样");
+    let first = book.run();
+    assert_eq!(first.candidates[0].items, [ningbo]);
+    book.known = kept(&first);
+    book.proposals.clear();
+    book.facts.pop();
+    book.fact(1, "周敏", Origin, "宁波人", "");
+    let report = still(&book, &first);
+    assert_eq!(report.candidates[0].items, [suzhou]);
+}
+
+/// 只有一个人叫这个名字的，两处原文都重写过、一条旧的都认不出了，还是说他：键不变，要重看。
+#[test]
+fn both_ends_rewritten_is_still_the_same_person() {
+    let mut book = Book::default();
+    book.fact(1, "王强", Alive, "战死", "1939年");
+    book.fact(2, "王强", Whereabouts, "茶馆", "1942年");
+    let first = book.run();
+    book.known = kept(&first);
+    book.facts[0].value = "中弹身亡".into();
+    book.facts[1].value = "渡口".into();
+    let report = book.run();
+    let now = &report.candidates[0];
+    assert_eq!(now.key, first.candidates[0].key);
+    assert!(now.known && now.changed && report.gone.is_empty());
+}
+
+/// 挂出来的那处挪到了新的段落，对照的那处没动：还是这一条，要重看。那句话里还说到别人也不碍事。
+#[test]
+fn the_untouched_end_is_enough_for_the_same_person() {
+    let mut book = Book::default();
+    let death = book.fact(1, "王强", Alive, "战死", "1939年");
+    let present = book.fact(2, "王强", Whereabouts, "茶馆", "1942年");
+    beside(&mut book, death, "周敏", Appearance, "圆脸", (14, 24));
+    book.propose(Rule::Life, &[death, present], "死了又在");
+    let first = book.run();
+    assert_eq!(first.candidates.len(), 1);
+    book.known = kept(&first);
+    book.proposals.clear();
+    book.facts[1].at = Some(book.paragraph(9));
+    let report = book.run();
+    let now = &report.candidates[0];
+    assert_eq!(now.key, first.candidates[0].key);
+    assert!(now.known && now.changed && report.gone.is_empty());
+}
+
+/// 随便写的小书，好几个人同名：存一遍，再添几条、改一条，处置不换主人，没动过的那些键不变。
+#[test]
+fn dispositions_stay_with_their_people() {
+    let names = ["王强", "王强#二", "王强#三", "李明", "李明#二"];
+    let values = [
+        (Alive, "战死"),
+        (Alive, "活着"),
+        (Whereabouts, "茶馆"),
+        (Whereabouts, "渡口"),
+        (Origin, "苏州人"),
+        (Origin, "宁波人"),
+        (Possession, "怀表丢了"),
+        (Possession, "掏出怀表"),
+        (Role, "文书"),
+        (Role, "连长"),
+        (Age, "十八岁"),
+        (Age, "四十岁"),
+    ];
+    let relations = ["父亲", "叔叔", "儿子", "哥哥"];
+    let times = [
+        "",
+        "1937年",
+        "1938年3月5日",
+        "1938年3月",
+        "1940年",
+        "1942年",
+    ];
+    let add = |book: &mut Book, dice: &mut Dice| {
+        let (chapter, name) = (dice.between(1, 6) as u32, *dice.pick(&names));
+        let other = *dice.pick(&names);
+        if dice.below(5) == 0 && other != name {
+            book.kin(chapter, name, other, dice.pick(&relations));
+        } else {
+            let (attribute, value) = *dice.pick(&values);
+            book.fact(chapter, name, attribute, value, dice.pick(&times));
+        }
+    };
+    let (mut same, mut moved, mut fresh) = (0, 0, 0);
+    for seed in 1..=2_000 {
+        let mut dice = Dice::new(seed);
+        let mut book = Book::default();
+        for _ in 0..dice.between(8, 24) {
+            add(&mut book, &mut dice);
+        }
+        for _ in 0..dice.below(3) {
+            let mut end = || Item::Fact(dice.below(book.facts.len()));
+            let ends = [end(), end()];
+            book.propose(Rule::Other, &ends, "说得不一样");
+        }
+        let first = book.run();
+        book.known = kept(&first);
+        let edited = (dice.below(2) == 0).then(|| dice.below(book.facts.len()));
+        if let Some(at) = edited {
+            let same = book.facts[at].attribute;
+            let other = values.iter().filter(|one| one.0 == same);
+            if let Some(other) = other
+                .map(|one| one.1)
+                .find(|one| *one != book.facts[at].value)
+            {
+                book.facts[at].value = other.into();
+            }
+        }
+        for _ in 0..dice.below(4) {
+            add(&mut book, &mut dice);
+        }
+        let report = book.run();
+        let people = |one: &Candidate| -> std::collections::BTreeSet<&str> {
+            let at = |item: &Item| match item {
+                Item::Fact(at) => *at,
+                _ => unreachable!(),
+            };
+            let facts: Vec<usize> = one.items.iter().chain(&one.against).map(at).collect();
+            let heads = facts.iter().flat_map(|at| {
+                let other = book.kin.iter().find(|kin| kin.0 == *at).map(|kin| kin.1);
+                [Some(book.facts[*at].mention), other]
+            });
+            let name = |mention| {
+                let mut all = book.people.iter();
+                let found = all.find(|one| one.1.values().any(|known| *known == mention));
+                found.unwrap().0.as_str()
+            };
+            heads.flatten().map(name).collect()
+        };
+        let old = |key: &str| first.candidates.iter().find(|one| one.key == key);
+        let mut keys: Vec<&str> = Vec::new();
+        for now in &report.candidates {
+            let before = old(&now.key);
+            assert_eq!(now.known, before.is_some(), "第{seed}本 {now:#?}");
+            keys.push(&now.key);
+            let Some(before) = before else {
+                fresh += 1;
+                continue;
+            };
+            let both = [before, now].map(|one| !one.items.is_empty());
+            if both == [true, true] {
+                let shared = people(before).intersection(&people(now)).count();
+                assert!(shared > 0, "第{seed}本 {before:#?} {now:#?}");
+                assert_eq!(before.rule, now.rule, "第{seed}本 {before:#?} {now:#?}");
+            }
+            moved += 1;
+        }
+        keys.extend(report.gone.iter().map(String::as_str));
+        let count = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(count, keys.len(), "第{seed}本：键重样了");
+        for before in &first.candidates {
+            assert!(keys.contains(&before.key.as_str()), "第{seed}本：键不见了");
+            let touched = |item: &Item| edited.map(Item::Fact) == Some(*item);
+            if before.items.iter().chain(&before.against).any(touched) {
+                continue;
+            }
+            let mut now = report.candidates.iter();
+            let now = now.find(|now| {
+                (now.rule, &now.items, &now.against)
+                    == (before.rule, &before.items, &before.against)
+                    && now.places == before.places
+            });
+            if let Some(now) = now {
+                assert_eq!((&now.key, now.changed), (&before.key, false), "第{seed}本");
+                same += 1;
+            }
+        }
+    }
+    assert!(
+        same > 2_000 && moved > same && fresh > 300,
+        "{same} {moved} {fresh}"
+    );
 }

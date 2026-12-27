@@ -61,20 +61,25 @@ pub(super) struct When {
     pub moment: Option<(usize, i64, i64)>,
 }
 
+/// 哪一天、几点，只用来比先后。
+pub(super) type Point = (i64, i64);
+
 impl When {
     /// 一定比 `other` 晚。
     pub fn after(&self, other: &Self) -> bool {
-        if self.line != other.line {
-            return false;
-        }
-        let hours = self.same_day(other)
-            && matches!((self.clock, other.clock), (Some(own), Some(other)) if own.0 >= other.1);
-        self.span.from > other.span.to || hours
+        self.line == other.line && other.end() <= self.begin()
     }
 
-    /// 都写到了哪一天，是同一天。
-    pub fn same_day(&self, other: &Self) -> bool {
-        self.line == other.line && self.day().is_some() && self.day() == other.day()
+    /// 最早从什么时候起：哪一天、几点。一个的 [`When::end`] 不晚于另一个的起头，就一定在它前面。
+    pub fn begin(&self) -> Point {
+        let clock = self.clock.filter(|_| self.day().is_some());
+        (self.span.from, clock.map_or(-1, |clock| clock.from))
+    }
+
+    /// 最晚到什么时候止。
+    pub fn end(&self) -> Point {
+        let clock = self.clock.filter(|_| self.day().is_some());
+        (self.span.to, clock.map_or(i64::MAX, |clock| clock.to))
     }
 
     pub fn day(&self) -> Option<i64> {

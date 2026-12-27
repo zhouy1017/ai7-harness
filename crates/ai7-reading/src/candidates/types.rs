@@ -101,6 +101,8 @@ pub enum Kept {
     PerhapsInside,
     /// 书里写过找回来、治好了，但没写在什么时候。
     PerhapsRecovered,
+    /// 书里交代过没死（误传、假死），但分不清说的是不是这一回。
+    PerhapsNotDead,
 }
 
 /// 一条候选。只说这几处可能说不到一块儿。
@@ -123,7 +125,7 @@ pub struct Candidate {
     /// 哪里对不上，给核对的模型看。
     pub note: String,
     pub kept: Vec<Kept>,
-    /// 两头各是什么，和键一起存，重算时靠它认出还是这一条。
+    /// 两头各是什么（事实的指纹，模型圈的是哪一段第几个字到第几个字），和键一起存，重算时靠它认出还是这一条。
     pub ends: Vec<String>,
     /// 以前出过。
     pub known: bool,
@@ -156,6 +158,8 @@ pub enum Reason {
     NoOther,
     /// 要绕太多条关系，两头放在一起也看不出来。
     TooFar,
+    /// 书里后来自己更正了，照更正后的说法算，这条旧说法不再对。
+    Corrected,
     /// 这一类没有规则。
     NoRule,
     /// 模型只给了一头，或者两头是同一处。
@@ -191,7 +195,7 @@ pub struct Report {
     pub batches: Vec<Range<usize>>,
     pub unchecked: Vec<Unchecked>,
     pub alarms: Vec<Alarm>,
-    /// 这些规则找环找到了顶，可能还有没找出来的。
+    /// 这些规则找到了顶，可能还有没找出来的。
     pub unfinished: Vec<Rule>,
     /// 以前出过、这次没有再出的键。
     pub gone: Vec<String>,

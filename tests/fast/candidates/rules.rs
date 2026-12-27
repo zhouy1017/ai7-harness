@@ -435,6 +435,81 @@ fn getting_there_in_time_is_no_contradiction() {
     }
 }
 
+/// 写的是两个时段，就当先后错开；同一个时段、写到几点又重叠的才比。“夜里”和“晚上”分不开，照比。
+#[test]
+fn one_part_of_the_day_after_another() {
+    let day = "1938年3月5日";
+    let clash = |one: &str, other: &str| {
+        let run = |one: &str, other: &str| {
+            let mut book = Book::default();
+            book.fact(1, "沈知远", Whereabouts, "码头", &format!("{day}{one}"));
+            book.fact(2, "沈知远", Whereabouts, "茶馆", &format!("{day}{other}"));
+            !book.run().candidates.is_empty()
+        };
+        assert_eq!(run(one, other), run(other, one), "{one} {other}");
+        run(one, other)
+    };
+    let parts = [
+        "凌晨", "清晨", "早上", "上午", "中午", "下午", "傍晚", "晚上",
+    ];
+    for (nth, one) in parts.iter().enumerate() {
+        for (other_nth, other) in parts.iter().enumerate() {
+            assert_eq!(clash(one, other), nth == other_nth, "{one} {other}");
+        }
+        assert!(clash(one, ""), "只写了哪一天的，说不清错没错开");
+        assert_eq!(clash(one, "夜里"), *one == "晚上", "{one} 夜里");
+    }
+    for (one, other, expected) in [
+        ("傍晚", "黄昏", true),
+        ("夜里", "深夜", true),
+        ("下午", "下午三点", true),
+        ("下午三点", "下午三点半", true),
+        ("下午三点", "下午五点", false),
+        ("上午", "下午三点", false),
+        ("上午九点", "夜里", false),
+        ("晚上十点", "夜里", true),
+        ("早上", "上午九点", true),
+    ] {
+        assert_eq!(clash(one, other), expected, "{one} {other}");
+    }
+}
+
+/// 平常的一天：在家，下午去码头，晚上坐茶馆，夜里回家。只有晚上和夜里分不开，说明为什么留着。
+#[test]
+fn an_ordinary_day() {
+    let mut book = Book::default();
+    book.fact(1, "沈知远", Whereabouts, "家里", "1938年3月5日");
+    book.fact(2, "沈知远", Whereabouts, "码头", "1938年3月5日下午");
+    let tea = book.fact(3, "沈知远", Whereabouts, "茶馆", "1938年3月5日晚上");
+    let home = book.fact(4, "沈知远", Whereabouts, "家里", "1938年3月5日上午");
+    nothing(&book);
+    book.facts[3].time.text = Some("1938年3月5日夜里".into());
+    let report = only(&book, Rule::Place, &[home], &[tea]);
+    assert_eq!(
+        report.candidates[0].kept,
+        [Kept::LooseTime, Kept::PerhapsInside]
+    );
+    // 嘴里说他晚上在码头：上午、下午在哪儿都不碍事，和晚上那处对不上。
+    let mut book = Book::default();
+    book.fact(1, "沈知远", Whereabouts, "家里", "1938年3月5日上午");
+    book.fact(1, "沈知远", Whereabouts, "茶馆", "1938年3月5日上午");
+    book.facts[1].time.text = Some("1938年3月5日中午".into());
+    let tea = book.fact(3, "沈知远", Whereabouts, "茶馆", "1938年3月5日晚上");
+    let said = book.told(
+        Layer::Dialogue,
+        5,
+        "沈知远",
+        Whereabouts,
+        "码头",
+        "1938年3月5日晚上",
+    );
+    let report = book.run();
+    assert_eq!(
+        found(&report, Rule::Place),
+        [(Tier::Told, vec![said], vec![tea])]
+    );
+}
+
 /// 只写了哪一年、没写时间的不比，也不拿章序代替。
 #[test]
 fn places_without_a_day_are_left_alone() {
@@ -676,6 +751,46 @@ fn a_lost_thing_in_use_again() {
     assert!(all.contains(&(Tier::Narrated, vec![three], vec![sold])));
 }
 
+/// 同一回丢失写了好几遍，有粗有细：拿哪一遍比得出来就算哪一遍，多写一句合得上的，矛盾不会没了。
+#[test]
+fn a_loss_told_loosely_and_exactly() {
+    let mut book = Book::default();
+    let lost = book.fact(1, "沈知远", Possession, "怀表丢了", "1937年6月22日");
+    let used = book.fact(2, "沈知远", Possession, "掏出怀表", "1937年12月2日");
+    only(&book, Rule::Thing, &[used], &[lost]);
+    for loose in ["1937年", "1937年上半年", "1930年代"] {
+        for chapter in [1, 9] {
+            let mut book = book.clone();
+            book.fact(chapter, "沈知远", Possession, "怀表丢了", loose);
+            only(&book, Rule::Thing, &[used], &[lost]);
+        }
+    }
+    // 先丢了、找回来，又丢了：头一回写得粗，第二回写得细。
+    let mut book = Book::default();
+    book.fact(1, "沈知远", Possession, "怀表丢了", "1937年");
+    book.fact(2, "沈知远", Possession, "怀表找回来了", "1938年3月");
+    let again = book.fact(3, "沈知远", Possession, "怀表丢了", "1938年5月6日");
+    let used = book.fact(4, "沈知远", Possession, "掏出怀表", "1938年9月");
+    only(&book, Rule::Thing, &[used], &[again]);
+    // 嘴里说的也一样比：丢了几遍里有一遍能说清先后就行。
+    let mut book = Book::default();
+    let lost = book.fact(1, "沈知远", Possession, "怀表丢了", "1937年6月22日");
+    book.fact(1, "沈知远", Possession, "怀表丢了", "1937年");
+    let said = book.told(
+        Layer::Dialogue,
+        2,
+        "沈知远",
+        Possession,
+        "掏出怀表",
+        "1937年12月2日",
+    );
+    let report = book.run();
+    assert_eq!(
+        found(&report, Rule::Thing),
+        [(Tier::Told, vec![said], vec![lost])]
+    );
+}
+
 /// 只写了哪一年找回来的，那一年里丢了又在用，不算。
 #[test]
 fn found_some_time_that_year() {
@@ -738,6 +853,55 @@ fn two_jobs_at_the_same_time() {
     let cook = book.fact(5, "孙二", Role, "炊事班长", "");
     let report = only(&book, Rule::Identity, &[cook], &[clerk]);
     assert_eq!(report.candidates[0].kept, [Kept::NoTime]);
+}
+
+/// 先换过差事的人，后面同一段日子里写成两种，照样出；嘴里说的和同一段日子里的叙述比。
+#[test]
+fn two_jobs_after_an_earlier_one() {
+    for before in [0, 1, 2] {
+        let mut book = Book::default();
+        for (value, year) in [("学徒", "1930年"), ("邮差", "1935年")].iter().take(before) {
+            book.fact(1, "孙二", Role, value, year);
+        }
+        let teacher = book.fact(8, "孙二", Role, "教员", "1945年3月");
+        let clerk = book.fact(9, "孙二", Role, "税务局职员", "1945年3月");
+        let report = only(&book, Rule::Identity, &[clerk], &[teacher]);
+        assert_eq!(report.candidates[0].kept, [Kept::LooseTime]);
+        book.facts.last_mut().unwrap().layer = Layer::Dialogue;
+        let report = book.run();
+        assert_eq!(
+            found(&report, Rule::Identity),
+            [(Tier::Told, vec![clerk], vec![teacher])]
+        );
+        // 又换了一次，后来再写成两种。
+        book.fact(12, "孙二", Role, "县长", "1950年");
+        let other = book.fact(13, "孙二", Role, "木匠", "1950年5月");
+        let report = book.run();
+        assert_eq!(found(&report, Rule::Identity).len(), 2);
+        assert_eq!(report.candidates[0].items, [other]);
+    }
+    // 嘴里说的差事，叙述里别的时候真做过，这时候却是另一种。
+    let mut book = Book::default();
+    let clerk = book.fact(1, "孙二", Role, "文书", "1930年");
+    book.fact(2, "孙二", Role, "连长", "1945年");
+    let said = book.told(Layer::Dialogue, 3, "孙二", Role, "连长", "1930年");
+    let report = book.run();
+    assert_eq!(
+        found(&report, Rule::Identity),
+        [(Tier::Told, vec![said], vec![clerk])]
+    );
+    book.facts[2].time.text = Some("1945年".into());
+    nothing(&book);
+}
+
+/// 同一种差事写了两回，拿来对照的是时候碰得上的那回，不是最早那回。
+#[test]
+fn the_reference_is_from_the_same_days() {
+    let mut book = Book::default();
+    book.fact(1, "孙二", Role, "文书", "1930年");
+    let clerk = book.fact(4, "孙二", Role, "文书", "1941年");
+    let captain = book.fact(9, "孙二", Role, "连长", "1941年");
+    only(&book, Rule::Identity, &[captain], &[clerk]);
 }
 
 /// 籍贯、排行不随时间变；说得更细的不算两种。

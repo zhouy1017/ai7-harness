@@ -11,12 +11,15 @@ use super::{
     tuning::*,
 };
 
-/// 定了键的一条，和认它要用的几样。
+/// 一条候选，和认它要用的几样。里面的数是在 [`Table::entries`] 里的序号。
 struct Sifted {
     candidate: Candidate,
+    person: Option<usize>,
     side: Option<usize>,
-    /// 挂出来的那一头各是什么。
-    own: Vec<String>,
+    /// 挂出来的那一头。只有模型提的是空的。
+    own: Vec<usize>,
+    /// 拿来对照的那一头。
+    beside: Vec<usize>,
 }
 
 pub(super) fn finish(table: &Table, ledger: Ledger) -> Report {
@@ -49,12 +52,12 @@ pub(super) fn finish(table: &Table, ledger: Ledger) -> Report {
         .collect();
     let alarms = alarms(table, &drafts);
     let mut found = keyed(table, drafts);
-    for lone in take_in(table, &sides, &mut found) {
+    let ground = Ground::new(table);
+    for lone in take_in(&ground, &sides, &mut found) {
         let why = (table.input.proposals[lone].rule, Reason::OneEnd);
         unchecked.entry(why).or_default().push(Item::Proposal(lone));
     }
-    tell_apart(&mut found);
-    let gone = recall(table, &sides, &mut found);
+    let gone = recall(&ground, &sides, &mut found);
     let mut candidates: Vec<Candidate> = found.into_iter().map(|one| one.candidate).collect();
     sort(table, &mut candidates);
     let batches = batches(table, &candidates);
@@ -121,9 +124,7 @@ fn keyed(table: &Table, drafts: Vec<Draft>) -> Vec<Sifted> {
                 .map(|&at| table.entries[at].tag.clone())
                 .collect::<Vec<_>>()
         };
-        let own = tags(&items);
-        let mut ends = own.clone();
-        ends.extend(tags(&against));
+        let ends = [tags(&items), tags(&against)].concat();
         let mut places: Vec<Place> = Vec::new();
         let mut placed = HashSet::new();
         let mut unplaced = 0;
@@ -151,49 +152,123 @@ fn keyed(table: &Table, drafts: Vec<Draft>) -> Vec<Sifted> {
                 known: false,
                 changed: false,
             },
+            person: draft.person,
             side: draft.side,
-            own,
+            own: items,
+            beside: against,
         });
     }
     found
 }
 
+/// 哪一段的第几个字到第几个字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Spot {
+    paragraph: ParagraphId,
+    start: u32,
+    end: u32,
+}
+
+impl From<&Place> for Spot {
+    fn from(place: &Place) -> Self {
+        Self {
+            paragraph: place.paragraph,
+            start: place.start,
+            end: place.end,
+        }
+    }
+}
+
+impl std::fmt::Display for Spot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}-{}", self.paragraph, self.start, self.end)
+    }
+}
+
+impl Spot {
+    /// 模型圈的一处和事实的指纹一起存在 [`Candidate::ends`] 里，是一处位置的就读回来。
+    fn read(end: &str) -> Option<Self> {
+        let (paragraph, range) = end.rsplit_once(':')?;
+        let (start, last) = range.split_once('-')?;
+        Some(Self {
+            paragraph: paragraph.parse().ok()?,
+            start: start.parse().ok()?,
+            end: last.parse().ok()?,
+        })
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        let empty = self.start == self.end || other.start == other.end;
+        let crossed = self.start < other.end && other.start < self.end;
+        let inside = empty && self.start <= other.end && other.start <= self.end;
+        self.paragraph == other.paragraph && (crossed || inside)
+    }
+}
+
 fn overlap(one: &Place, other: &Place) -> bool {
-    let empty = one.start == one.end || other.start == other.end;
-    let crossed = one.start < other.end && other.start < one.end;
-    let inside = empty && one.start <= other.end && other.start <= one.end;
-    one.paragraph == other.paragraph && (crossed || inside)
+    Spot::from(one).overlaps(other.into())
 }
 
-/// 每一头站在哪几条候选里：挂出来的那一头，还是参照那一边。
-struct Seats<'a> {
-    own: HashMap<&'a str, Vec<usize>>,
+/// 哪一段里有哪几条，哪个指纹是哪几条。
+struct Ground<'t, 'a> {
+    table: &'t Table<'a>,
+    near: HashMap<ParagraphId, Vec<usize>>,
+    tags: HashMap<&'t str, Vec<usize>>,
+}
+
+impl<'t, 'a> Ground<'t, 'a> {
+    fn new(table: &'t Table<'a>) -> Self {
+        let mut near: HashMap<ParagraphId, Vec<usize>> = HashMap::new();
+        let mut tags: HashMap<&str, Vec<usize>> = HashMap::new();
+        if !table.input.proposals.is_empty() || !table.input.known.is_empty() {
+            for (at, entry) in table.entries.iter().enumerate() {
+                if let Some(place) = entry.place() {
+                    near.entry(place.paragraph).or_default().push(at);
+                }
+                tags.entry(&entry.tag).or_default().push(at);
+            }
+        }
+        Self { table, near, tags }
+    }
+
+    fn spot(&self, at: usize) -> Option<Spot> {
+        self.table.entries[at].place().map(Spot::from)
+    }
+
+    /// 这一处压着哪几条。
+    fn under(&self, spot: Spot) -> Vec<usize> {
+        let near = self.near.get(&spot.paragraph).into_iter().flatten();
+        let crossed = |at: &usize| self.spot(*at).is_some_and(|own| own.overlaps(spot));
+        near.copied().filter(crossed).collect()
+    }
+}
+
+/// 每条事实站在哪几条候选里：挂出来的那一头，还是参照那一边。
+struct Seats {
+    own: HashMap<usize, Vec<usize>>,
     /// 参照那一边：直接写在候选里的，和同一边的别的事实。
-    beside: HashMap<&'a str, HashSet<usize>>,
-    grouped: HashMap<&'a str, HashSet<usize>>,
+    beside: HashMap<usize, HashSet<usize>>,
+    grouped: HashMap<usize, HashSet<usize>>,
 }
 
-impl<'a> Seats<'a> {
-    fn new(table: &'a Table, sides: &[Vec<usize>], found: &'a [Sifted]) -> Self {
-        let mut own: HashMap<&str, Vec<usize>> = HashMap::new();
-        let mut beside: HashMap<&str, HashSet<usize>> = HashMap::new();
+impl Seats {
+    fn new(sides: &[Vec<usize>], found: &[Sifted]) -> Self {
+        let mut own: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut beside: HashMap<usize, HashSet<usize>> = HashMap::new();
         let mut used = BTreeSet::new();
         for (at, one) in found.iter().enumerate() {
-            for tag in &one.own {
-                own.entry(tag).or_default().push(at);
+            for &item in &one.own {
+                own.entry(item).or_default().push(at);
             }
-            for tag in &one.candidate.ends[one.own.len()..] {
-                beside.entry(tag).or_default().insert(at);
+            for &item in &one.beside {
+                beside.entry(item).or_default().insert(at);
             }
             used.extend(one.side);
         }
-        let mut grouped: HashMap<&str, HashSet<usize>> = HashMap::new();
+        let mut grouped: HashMap<usize, HashSet<usize>> = HashMap::new();
         for side in used {
             for &member in &sides[side] {
-                grouped
-                    .entry(&table.entries[member].tag)
-                    .or_default()
-                    .insert(side);
+                grouped.entry(member).or_default().insert(side);
             }
         }
         Self {
@@ -203,28 +278,33 @@ impl<'a> Seats<'a> {
         }
     }
 
-    /// 这一头在不在这条候选的参照那一边。
-    fn stands(&self, tag: &str, at: usize, side: Option<usize>) -> bool {
-        self.beside.get(tag).is_some_and(|all| all.contains(&at))
-            || side.is_some_and(|side| self.grouped.get(tag).is_some_and(|all| all.contains(&side)))
+    fn hung(&self, item: usize, at: usize) -> bool {
+        self.own.get(&item).is_some_and(|all| all.contains(&at))
     }
 
-    /// 两头都落在同一条候选里的是哪些：至少一头是挂出来的，另一头也在里面。
+    /// 这一条在不在这条候选的参照那一边。
+    fn stands(&self, item: usize, at: usize, side: Option<usize>) -> bool {
+        self.beside.get(&item).is_some_and(|all| all.contains(&at))
+            || side.is_some_and(|side| {
+                self.grouped
+                    .get(&item)
+                    .is_some_and(|all| all.contains(&side))
+            })
+    }
+
+    /// 两头都落在同一条候选里的是哪些：至少一头是挂出来的，另一头也在里面、又不是同一条。
     /// 每一头可以对上几条事实。
-    fn matching(&self, ends: &[Vec<&str>], found: &[Sifted]) -> Vec<usize> {
+    fn matching(&self, ends: &[Vec<usize>], found: &[Sifted]) -> Vec<usize> {
         let mut hits = BTreeSet::new();
         for (nth, end) in ends.iter().enumerate() {
-            for tag in end {
-                for &at in self.own.get(tag).into_iter().flatten() {
-                    let inside = |tag: &&str| {
-                        self.stands(tag, at, found[at].side)
-                            || self.own.get(tag).is_some_and(|all| all.contains(&at))
+            for item in end {
+                for &at in self.own.get(item).into_iter().flatten() {
+                    let inside = |one: &usize| {
+                        one != item
+                            && (self.stands(*one, at, found[at].side) || self.hung(*one, at))
                     };
-                    let other = ends
-                        .iter()
-                        .enumerate()
-                        .any(|(other, end)| other != nth && end.iter().any(inside));
-                    if other {
+                    let mut others = ends.iter().enumerate();
+                    if others.any(|(other, end)| other != nth && end.iter().any(inside)) {
                         hits.insert(at);
                     }
                 }
@@ -235,19 +315,12 @@ impl<'a> Seats<'a> {
 }
 
 /// 模型提的并进来：和程序对出来的说的是同一处的只留一条，剩下的自成一条。给出只有一头的那些。
-fn take_in(table: &Table, sides: &[Vec<usize>], found: &mut Vec<Sifted>) -> Vec<usize> {
-    let mut near: HashMap<ParagraphId, Vec<usize>> = HashMap::new();
-    if !table.input.proposals.is_empty() {
-        for (at, entry) in table.entries.iter().enumerate() {
-            if let Some(place) = entry.place() {
-                near.entry(place.paragraph).or_default().push(at);
-            }
-        }
-    }
+fn take_in(ground: &Ground, sides: &[Vec<usize>], found: &mut Vec<Sifted>) -> Vec<usize> {
+    let table = ground.table;
     let mut lone = Vec::new();
     let mut joined: Vec<(usize, usize)> = Vec::new();
-    let mut fresh: Vec<(Vec<&Place>, Vec<String>, usize)> = Vec::new();
-    let seats = Seats::new(table, sides, found);
+    let mut fresh: Vec<(Vec<&Place>, usize)> = Vec::new();
+    let seats = Seats::new(sides, found);
     // 换了先后结果不变：照内容排好再并。
     let mut order: Vec<usize> = (0..table.input.proposals.len()).collect();
     let content = |at: usize| {
@@ -280,19 +353,7 @@ fn take_in(table: &Table, sides: &[Vec<usize>], found: &mut Vec<Sifted>) -> Vec<
             lone.push(at);
             continue;
         }
-        let hits: Vec<Vec<&str>> = ends
-            .iter()
-            .map(|end| {
-                let all = near
-                    .get(&end.paragraph)
-                    .into_iter()
-                    .flatten()
-                    .map(|&at| &table.entries[at]);
-                let hit =
-                    all.filter(|entry| entry.place().is_some_and(|place| overlap(place, end)));
-                hit.map(|entry| entry.tag.as_str()).collect()
-            })
-            .collect();
+        let hits: Vec<Vec<usize>> = ends.iter().map(|&end| ground.under(end.into())).collect();
         let same = seats.matching(&hits, found);
         // 同样两处，优先并进同一条规则的。
         let best = same
@@ -301,17 +362,9 @@ fn take_in(table: &Table, sides: &[Vec<usize>], found: &mut Vec<Sifted>) -> Vec<
             .or(same.first());
         if let Some(&best) = best {
             joined.push((best, at));
-            continue;
+        } else {
+            fresh.push((ends, at));
         }
-        let tags = ends
-            .iter()
-            .zip(&hits)
-            .map(|(end, hit)| match hit.iter().min() {
-                Some(tag) => (*tag).to_owned(),
-                None => tag(&format!("{}|{}|{}", end.paragraph, end.start, end.end)),
-            });
-        let tags = tags.collect();
-        fresh.push((ends, tags, at));
     }
     lone.sort_unstable();
     for (one, at) in joined {
@@ -324,13 +377,26 @@ fn take_in(table: &Table, sides: &[Vec<usize>], found: &mut Vec<Sifted>) -> Vec<
         }
     }
     group(table, fresh, found);
+    // 模型圈的地方也存下来：事实重读没了，靠它还认得出。
+    for one in found {
+        for &at in &one.candidate.proposals {
+            for end in &table.input.proposals[at].ends {
+                let end = Spot::from(end).to_string();
+                if !one.candidate.ends.contains(&end) {
+                    one.candidate.ends.push(end);
+                }
+            }
+        }
+    }
     lone
 }
 
 /// 模型自己提了几遍的同一处并成一条。
-fn group(table: &Table, fresh: Vec<(Vec<&Place>, Vec<String>, usize)>, found: &mut Vec<Sifted>) {
+///
+/// 键只照它圈的地方算。压着哪几条事实不写进键里：那句话里多记一条不相干的，键不该变。
+fn group(table: &Table, fresh: Vec<(Vec<&Place>, usize)>, found: &mut Vec<Sifted>) {
     let mut buckets: HashMap<(Rule, Vec<ParagraphId>), Vec<usize>> = HashMap::new();
-    for (ends, tags, at) in fresh {
+    for (ends, at) in fresh {
         let proposal = &table.input.proposals[at];
         let mut paragraphs: Vec<ParagraphId> = ends.iter().map(|end| end.paragraph).collect();
         paragraphs.sort_unstable();
@@ -346,7 +412,11 @@ fn group(table: &Table, fresh: Vec<(Vec<&Place>, Vec<String>, usize)>, found: &m
             continue;
         }
         bucket.push(found.len());
-        let mut sorted = tags.clone();
+        let spots: Vec<String> = ends
+            .iter()
+            .map(|&end| Spot::from(end).to_string())
+            .collect();
+        let mut sorted = spots.clone();
         sorted.sort_unstable();
         found.push(Sifted {
             candidate: Candidate {
@@ -360,83 +430,276 @@ fn group(table: &Table, fresh: Vec<(Vec<&Place>, Vec<String>, usize)>, found: &m
                 unplaced: 0,
                 note: proposal.reason.clone(),
                 kept: Vec::new(),
-                ends: tags.clone(),
+                ends: spots,
                 known: false,
                 changed: false,
             },
+            person: None,
             side: None,
-            own: tags,
+            own: Vec::new(),
+            beside: Vec::new(),
         });
     }
 }
 
-/// 同名的两个人出了一模一样的一条，键也一样：从第二个起加上序号。
-fn tell_apart(found: &mut [Sifted]) {
-    let mut used: HashMap<String, usize> = HashMap::new();
-    for one in found {
-        let count = used.entry(one.candidate.key.clone()).or_default();
-        *count += 1;
-        if *count > 1 {
-            one.candidate.key = tag(&format!("{}|{count}", one.candidate.key));
+/// 存着的一条的一头，现在是哪几条事实、在哪几处。
+#[derive(Default)]
+struct End {
+    items: Vec<usize>,
+    spots: Vec<Spot>,
+}
+
+/// 存着的一条。
+struct Old<'k> {
+    key: &'k str,
+    tags: HashSet<&'k str>,
+    /// 模型圈过的各处。
+    circled: Vec<Spot>,
+    /// 照指纹认出来的各是哪几条事实。
+    exact: Vec<Vec<usize>>,
+    /// 指纹、圈过的地方都算上，挨在一起的是一头。
+    ends: Vec<End>,
+}
+
+impl<'k> Old<'k> {
+    fn new(ground: &Ground, known: &'k Known) -> Self {
+        let mut tags = HashSet::new();
+        let mut circled = Vec::new();
+        let mut ends: Vec<End> = Vec::new();
+        for end in &known.ends {
+            let Some(spot) = Spot::read(end) else {
+                tags.insert(end.as_str());
+                continue;
+            };
+            circled.push(spot);
+            let near = |one: &End| one.spots.iter().any(|one| one.overlaps(spot));
+            let at = ends.iter().position(near).unwrap_or(ends.len());
+            if at == ends.len() {
+                ends.push(End::default());
+            }
+            ends[at].spots.push(spot);
         }
+        for end in &mut ends {
+            let all = end.spots.iter().flat_map(|&spot| ground.under(spot));
+            end.items = all.collect::<BTreeSet<_>>().into_iter().collect();
+        }
+        let exact: Vec<Vec<usize>> = known
+            .ends
+            .iter()
+            .filter_map(|end| ground.tags.get(end.as_str()).cloned())
+            .collect();
+        for items in &exact {
+            let spots = items.iter().filter_map(|&at| ground.spot(at));
+            let inside = |one: &&mut End| items.iter().any(|at| one.items.contains(at));
+            match ends.iter_mut().find(inside) {
+                Some(end) => end.spots.extend(spots),
+                None => ends.push(End {
+                    spots: spots.collect(),
+                    items: items.clone(),
+                }),
+            }
+        }
+        Self {
+            key: &known.key,
+            tags,
+            circled,
+            exact,
+            ends,
+        }
+    }
+
+    fn items(&self) -> impl Iterator<Item = usize> {
+        self.ends.iter().flat_map(|end| &end.items).copied()
+    }
+
+    /// 只有模型提的那条，圈的几处里有两处在这条的两头上。
+    fn holds(&self, places: &[Place]) -> bool {
+        let on = |end: &End, place: &Place| {
+            let mut spots = end.spots.iter();
+            spots.any(|one| one.overlaps(place.into()))
+        };
+        let covered = places
+            .iter()
+            .filter(|place| self.ends.iter().any(|end| on(end, place)));
+        let used = self
+            .ends
+            .iter()
+            .filter(|end| places.iter().any(|place| on(end, place)));
+        covered.count() > 1 && used.count() > 1
+    }
+
+    /// 添了新的位置，或者对照的那一头换掉了。
+    fn changed(&self, ground: &Ground, seats: &Seats, at: usize, one: &Sifted) -> bool {
+        if one.own.is_empty() {
+            let known = |place: &Place| {
+                let mut spots = self.ends.iter().flat_map(|end| &end.spots);
+                spots.any(|one| one.overlaps(place.into()))
+            };
+            return !one.candidate.places.iter().all(known);
+        }
+        let known = |&item: &usize| {
+            let spot = ground.spot(item);
+            let circled = |spot: Spot| self.circled.iter().any(|one| one.overlaps(spot));
+            self.tags.contains(ground.table.entries[item].tag.as_str()) || spot.is_some_and(circled)
+        };
+        let kept = |item: usize| !seats.hung(item, at) && seats.stands(item, at, one.side);
+        !one.own.iter().all(known) || !one.beside.is_empty() && !self.items().any(kept)
     }
 }
 
-/// 以前出过的还用原来的键。给出这次没有再出的那些。
-fn recall(table: &Table, sides: &[Vec<usize>], found: &mut [Sifted]) -> Vec<String> {
-    let mut known: Vec<&Known> = table.input.known.iter().collect();
+/// 以前出过的还用原来的键，别的各给一个没用过的。给出这次没有再出的那些。
+///
+/// 同名的两个人会算出一样的键，所以不能见键就认：先看两头还是不是那几条事实、那几处原文。
+fn recall(ground: &Ground, sides: &[Vec<usize>], found: &mut [Sifted]) -> Vec<String> {
+    let mut known: Vec<&Known> = ground.table.input.known.iter().collect();
     known.sort_by(|one, other| (&one.key, &one.ends).cmp(&(&other.key, &other.ends)));
     known.dedup_by(|one, other| one.key == other.key);
-    let keys: HashMap<String, usize> = found
+    let old: Vec<Old> = known.iter().map(|one| Old::new(ground, one)).collect();
+    let keys: HashMap<&str, usize> = old
         .iter()
         .enumerate()
-        .map(|(at, one)| (one.candidate.key.clone(), at))
+        .map(|(nth, one)| (one.key, nth))
         .collect();
-    let mut taken: HashMap<usize, &Known> = HashMap::new();
-    let mut left = Vec::new();
-    for one in known {
-        match keys.get(&one.key) {
-            Some(&at) => {
-                taken.insert(at, one);
+    let mut families: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (at, one) in found.iter().enumerate() {
+        let family = families.entry(one.candidate.key.clone()).or_default();
+        family.push(at);
+    }
+    // 存着的哪一条是哪几条候选本来的键，或者那个键加了序号。
+    let mut kin: HashMap<usize, &[usize]> = HashMap::new();
+    for (base, family) in &families {
+        let family = family.as_slice();
+        kin.extend(keys.get(base.as_str()).map(|&nth| (nth, family)));
+        let mut misses = 0;
+        for count in 2.. {
+            match keys.get(numbered(base, count).as_str()) {
+                Some(&nth) => {
+                    kin.insert(nth, family);
+                }
+                None => misses += 1,
             }
-            None => left.push(one),
+            // 序号是挨着给的，隔了这么多没有，后面也不会有。
+            if misses > family.len() {
+                break;
+            }
         }
     }
-    let seats = Seats::new(table, sides, found);
-    let mut gone = Vec::new();
-    for one in left {
-        // 参照和挂出来的颠倒过来了，说的还是这两头。
-        let ends: Vec<Vec<&str>> = one.ends.iter().map(|end| vec![end.as_str()]).collect();
-        let same = seats.matching(&ends, found);
-        match same.into_iter().find(|at| !taken.contains_key(at)) {
-            Some(at) => {
-                taken.insert(at, one);
+    let seats = Seats::new(sides, found);
+    // 只有模型提的那些，圈的各处在哪一段。
+    let mut circled: HashMap<ParagraphId, BTreeSet<usize>> = HashMap::new();
+    // 叫这个名字的有哪几个人。
+    let mut names: HashMap<&str, HashSet<usize>> = HashMap::new();
+    if !old.is_empty() {
+        for (at, one) in found.iter().enumerate().filter(|one| one.1.own.is_empty()) {
+            for place in &one.candidate.places {
+                circled.entry(place.paragraph).or_default().insert(at);
             }
-            None => gone.push(one.key.clone()),
+        }
+        for entry in &ground.table.entries {
+            if let Some(fact) = entry.fact() {
+                names.entry(&fact.subject).or_default().extend(&entry.who);
+            }
         }
     }
-    let changed: Vec<(usize, String, bool)> = taken
+    // 两头的原文都重写过、一条旧的都认不出：只有一个人叫这个名字，才敢说还是他。
+    let alone = |old: &Old, at: usize| {
+        let Some(person) = found[at].person else {
+            return false;
+        };
+        let entries = &ground.table.entries;
+        let mut left = old.items().peekable();
+        if left.peek().is_some() {
+            return left.all(|item| entries[item].who.contains(&person));
+        }
+        let own = found[at].own.iter().chain(&found[at].beside);
+        let mut subjects = own.filter_map(|&item| entries[item].fact());
+        subjects.all(|fact| names[fact.subject.as_str()].len() == 1)
+    };
+    // 一遍比一遍宽：前面几遍认定了的，后面不再动。
+    let look = |pass: usize, nth: usize| -> Vec<usize> {
+        let one = &old[nth];
+        let all = kin.get(&nth).copied().unwrap_or_default();
+        let family = all.iter().copied();
+        match pass {
+            // 键没变，挂出来的还是那几条；对照的还是那几条；模型圈的还是那几处。
+            // 同名的人可能很多，从事实找到候选，不把同名的全翻一遍。
+            0 => {
+                let hung = one.items().filter_map(|item| seats.own.get(&item));
+                let hung: BTreeSet<usize> = hung.flatten().copied().collect();
+                let same = |at: &usize| all.binary_search(at).is_ok();
+                hung.into_iter().filter(same).collect()
+            }
+            1 => family
+                .filter(|&at| {
+                    let side = found[at].side;
+                    one.items().any(|item| seats.stands(item, at, side))
+                })
+                .collect(),
+            2 => family.filter(|&at| found[at].own.is_empty()).collect(),
+            // 参照和挂出来的颠倒过来了，说的还是这两头。
+            3 => seats.matching(&one.exact, found),
+            // 程序和模型换了一路提，圈的还是这两头。
+            4 => {
+                let ends: Vec<Vec<usize>> = one.ends.iter().map(|end| end.items.clone()).collect();
+                let spots = one.ends.iter().flat_map(|end| &end.spots);
+                let near = spots.filter_map(|spot| circled.get(&spot.paragraph));
+                let near: BTreeSet<usize> = near.flatten().copied().collect();
+                let same = |at: &usize| one.holds(&found[*at].candidate.places);
+                let mut all = seats.matching(&ends, found);
+                all.extend(near.into_iter().filter(same));
+                all
+            }
+            _ => family.filter(|&at| alone(one, at)).collect(),
+        }
+    };
+    let mut owner: Vec<Option<usize>> = vec![None; old.len()];
+    let mut taken: BTreeMap<usize, usize> = BTreeMap::new();
+    for pass in 0..=5 {
+        for (nth, owner) in owner.iter_mut().enumerate() {
+            if owner.is_none()
+                && let Some(at) = look(pass, nth)
+                    .into_iter()
+                    .find(|at| !taken.contains_key(at))
+            {
+                *owner = Some(at);
+                taken.insert(at, nth);
+            }
+        }
+    }
+    let lost = old.iter().zip(&owner).filter(|one| one.1.is_none());
+    let gone = lost.map(|one| one.0.key.to_owned()).collect();
+    let changed: Vec<bool> = found
         .iter()
-        .map(|(&at, one)| {
-            let ends: HashSet<&str> = one.ends.iter().map(String::as_str).collect();
-            let new = found[at].own.iter().any(|tag| !ends.contains(tag.as_str()));
-            let own: HashSet<&str> = found[at].own.iter().map(String::as_str).collect();
-            let others = |tag: &&&str| !own.contains(**tag);
-            let kept = ends
-                .iter()
-                .filter(others)
-                .any(|tag| seats.stands(tag, at, found[at].side));
-            let lost = !kept && !found[at].candidate.against.is_empty();
-            (at, one.key.clone(), new || lost)
+        .enumerate()
+        .map(|(at, one)| {
+            let old = taken.get(&at).map(|&nth| &old[nth]);
+            old.is_some_and(|old| old.changed(ground, &seats, at, one))
         })
         .collect();
-    for (at, key, changed) in changed {
-        let candidate = &mut found[at].candidate;
-        candidate.key = key;
-        candidate.known = true;
-        candidate.changed = changed;
+    // 每个本来的键用到第几号了，免得同名的人多时每个都从头找。
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut used: HashSet<String> = old.iter().map(|one| one.key.to_owned()).collect();
+    for (at, one) in found.iter_mut().enumerate() {
+        let candidate = &mut one.candidate;
+        if let Some(&nth) = taken.get(&at) {
+            candidate.key = old[nth].key.to_owned();
+            candidate.known = true;
+            candidate.changed = changed[at];
+            continue;
+        }
+        // 同名的两个人出了一模一样的一条，键也一样：从第二个起加上序号。
+        let base = candidate.key.clone();
+        let count = counts.entry(base.clone()).or_insert(1);
+        while !used.insert(candidate.key.clone()) {
+            *count += 1;
+            candidate.key = numbered(&base, *count);
+        }
     }
     gone
+}
+
+fn numbered(key: &str, count: usize) -> String {
+    tag(&format!("{key}|{count}"))
 }
 
 /// 叙述对叙述的在前；两路都提了的在前；规则拿不太准的在后；再照规则和稿中先后。

@@ -103,6 +103,25 @@ fn one_person(count: usize) -> Book {
     book
 }
 
+/// 全都同名，各有一条一模一样的矛盾，都处置过；还有一样东西丢了、用了说过许多遍。
+fn namesakes(count: usize) -> Book {
+    let mut book = Book::default();
+    for at in 0..count / 4 {
+        let (chapter, name) = (1 + at as u32 % 100, format!("王强#{at}"));
+        book.fact(chapter, &name, Alive, "战死", "1939年");
+        book.fact(chapter, &name, Whereabouts, "茶馆", "1942年");
+        for (value, year) in [("怀表丢了", 1900), ("掏出怀表", 1901)] {
+            let time = format!("{}年", year + at % 97);
+            book.fact(chapter, "沈知远", Possession, value, &time);
+            if at % 3 == 0 {
+                book.facts.last_mut().unwrap().layer = Layer::Dialogue;
+            }
+        }
+    }
+    book.known = kept(&book.run());
+    book
+}
+
 /// 一整串“第二天”连到底，末了的日子对不上。
 fn one_chain(count: usize) -> Book {
     let mut book = Book::default();
@@ -127,15 +146,12 @@ fn one_chain(count: usize) -> Book {
     book
 }
 
-/// 算几遍取最快的一遍，免得碰上机器正忙。
+/// 算一遍要多久。
 fn spent(book: &Book) -> Duration {
-    let once = || {
-        let start = Instant::now();
-        let report = book.run();
-        assert!(!report.unchecked.is_empty() || !report.candidates.is_empty());
-        start.elapsed()
-    };
-    (0..3).map(|_| once()).min().unwrap()
+    let start = Instant::now();
+    let report = book.run();
+    assert!(!report.unchecked.is_empty() || !report.candidates.is_empty());
+    start.elapsed()
 }
 
 #[test]
@@ -143,11 +159,22 @@ fn twice_the_facts_take_about_twice_as_long() {
     for (what, make) in [
         ("平常", ordinary as fn(usize) -> Book),
         ("一个人", one_person),
+        ("同名", namesakes),
         ("一长串", one_chain),
     ] {
-        let (small, large) = (spent(&make(2_500)), spent(&make(10_000)));
+        let (few, many) = (make(2_500), make(10_000));
+        let (mut small, mut large) = (Duration::MAX, Duration::MAX);
         // 四倍的条数，照翻倍算是四倍的时间，成平方就是十六倍。中间划线，留出机器忙闲的余地。
-        let times = large.as_secs_f64() / small.as_secs_f64();
+        let mut times = f64::MAX;
+        // 两头轮着算，各取最快的一遍：机器忙只会算得更慢，多算几遍就露出真正要用的时间；
+        // 真成了平方的，算多少遍也还是十六倍。
+        for round in 0..12 {
+            if round >= 3 && times < 9.0 {
+                break;
+            }
+            (small, large) = (small.min(spent(&few)), large.min(spent(&many)));
+            times = large.as_secs_f64() / small.as_secs_f64();
+        }
         assert!(times < 9.0, "{what}：{small:?} 到 {large:?}，{times:.1} 倍");
         // 发布版一秒内；这里没有优化，放宽到几倍。
         assert!(

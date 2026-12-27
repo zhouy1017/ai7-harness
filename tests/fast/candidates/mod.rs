@@ -3,8 +3,10 @@
 mod book;
 mod keys;
 mod merged;
+mod pairs;
 mod random;
 mod rules;
+mod said;
 mod scale;
 
 use std::collections::BTreeMap;

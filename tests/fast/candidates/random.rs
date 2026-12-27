@@ -32,10 +32,13 @@ const LUNAR_DAYS: [(&str, (i64, i64, i64)); 8] = [
     ("1941年中秋节", (1941, 10, 5)),
 ];
 
-/// 从 1890 年元旦数起的第几天。
+/// 最早从哪一年数起。
+const SINCE: i64 = 1860;
+
+/// 从那年元旦数起的第几天。
 fn day(year: i64, month: i64, date: i64) -> i64 {
     let leap = |year: i64| year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let years: i64 = (1890..year).map(|year| 365 + i64::from(leap(year))).sum();
+    let years: i64 = (SINCE..year).map(|year| 365 + i64::from(leap(year))).sum();
     let months: i64 = (1..month).map(|month| length(leap(year), month)).sum();
     years + months + date - 1
 }
@@ -49,7 +52,7 @@ fn length(leap: bool, month: i64) -> i64 {
 }
 
 fn date(at: i64) -> (i64, i64, i64) {
-    let mut year = 1890;
+    let mut year = SINCE;
     while day(year + 1, 1, 1) <= at {
         year += 1;
     }
@@ -93,7 +96,8 @@ fn reign(year: i64) -> String {
     let (name, before) = match year {
         1912.. => ("民国", 1911),
         1909..=1911 => ("宣统", 1908),
-        _ => ("光绪", 1874),
+        1875..=1908 => ("光绪", 1874),
+        _ => ("同治", 1861),
     };
     match year - before {
         1 => format!("{name}元年"),
@@ -136,6 +140,8 @@ struct World {
     written: Vec<(Item, i64)>,
 }
 
+/// 一家几口。
+const FAMILY: usize = 8;
 const FIRST: i64 = 1932;
 const LAST: i64 = 1946;
 
@@ -170,7 +176,7 @@ impl World {
         world
     }
 
-    /// 祖父、父母、叔叔、三个孩子。
+    /// 祖父、父母、叔叔、三个孩子，最后是曾祖父。
     fn family(&mut self, family: usize) {
         let first = self.people.len();
         let root = 1890 + family as i64;
@@ -182,6 +188,7 @@ impl World {
             root + 40,
             root + 42,
             root + 45,
+            root - 22,
         ];
         let males = [
             true,
@@ -191,6 +198,7 @@ impl World {
             self.dice.below(2) == 0,
             self.dice.below(2) == 0,
             self.dice.below(2) == 0,
+            true,
         ];
         for (nth, (year, male)) in births.into_iter().zip(males).enumerate() {
             // 生日避开正二月，虚岁就是差几年加一。
@@ -211,7 +219,7 @@ impl World {
                 name: format!("甲{family}乙{nth}"),
                 male,
                 born,
-                died: (nth == 0 || self.dice.below(5) == 0)
+                died: (nth % 7 == 0 || self.dice.below(5) == 0)
                     .then(|| day(self.dice.between(LAST - 6, LAST), 5, 5)),
                 home: self.dice.below(HOMES.len()),
                 jobs,
@@ -232,7 +240,21 @@ impl World {
             (uncle, father, "弟弟"),
             (grand, mother, "公公"),
         ]);
-        for child in first + 4..first + 7 {
+        let great = first + 7;
+        // 不分长幼、不定男女的，有两种意思的，四代人里都用得上。
+        self.kin.extend([
+            (great, grand, "父亲"),
+            (grand, great, "儿子"),
+            (great, father, "祖父"),
+            (father, great, "孙子"),
+            (father, uncle, "兄弟"),
+            (uncle, father, "兄弟"),
+            (father, mother, "夫妻"),
+            (mother, father, "夫妻"),
+            (uncle, mother, "小叔"),
+            (mother, uncle, "嫂子"),
+        ]);
+        for child in first + 4..great {
             let male = self.people[child].male;
             let by = |man, woman| if male { man } else { woman };
             self.kin.extend([
@@ -243,16 +265,31 @@ impl World {
                 (child, father, by("儿子", "女儿")),
                 (child, grand, by("孙子", "孙女")),
                 (child, uncle, by("侄子", "侄女")),
+                (uncle, child, "小叔"),
+                (great, child, "曾祖父"),
+                (great, child, "太爷爷"),
+                (child, great, by("曾孙", "曾孙女")),
+                (child, great, by("重孙子", "重孙女")),
             ]);
-            for younger in child + 1..first + 7 {
+            for younger in child + 1..great {
                 let elder = by("哥哥", "姐姐");
                 let small = if self.people[younger].male {
                     "弟弟"
                 } else {
                     "妹妹"
                 };
-                self.kin
-                    .extend([(child, younger, elder), (younger, child, small)]);
+                let both = match (male, self.people[younger].male) {
+                    (true, true) => "兄弟",
+                    (true, false) => "兄妹",
+                    (false, true) => "姐弟",
+                    (false, false) => "姐妹",
+                };
+                self.kin.extend([
+                    (child, younger, elder),
+                    (younger, child, small),
+                    (child, younger, both),
+                    (younger, child, both),
+                ]);
             }
         }
     }
@@ -639,14 +676,14 @@ fn one_planted_contradiction_is_the_only_candidate() {
             }
             3 => {
                 // 祖父先死，三年后又听说了什么。书里可能早写过他死了，对照的是最早那一处。
-                let grand = who / 7 * 7;
+                let grand = who / FAMILY * FAMILY;
                 let name = world.people[grand].name.clone();
                 world.exact(5, &name, Alive, "病故", day(LAST + 1, 5, 5));
                 let back = world.exact(6, &name, Knowledge, "听说了这件事", day(LAST + 4, 5, 5));
                 (Rule::Life, vec![back])
             }
             4 => {
-                let grand = who / 7 * 7;
+                let grand = who / FAMILY * FAMILY;
                 let (one, other) = (
                     world.people[grand].name.clone(),
                     world.people[grand + 4].name.clone(),
@@ -780,7 +817,7 @@ fn a_hopeless_book_stays_within_bounds() {
 /// 认不出的话、对不上号的序号、倒着的位置、大得没边的数：都不能崩，也不当成矛盾的依据丢掉别的。
 #[test]
 fn nonsense_never_breaks_it() {
-    let marks: Vec<char> = "零一二三四五六七八九十百千万两几半多0123456789-/~、约近不到过出头岁周虚年月日号正腊闰初廿前后次隔第天个星期民国光绪至元甲子午丁丑春夏秋冬除夕中秋上下早晚点时死活丢找回左腿眼的是父哥叔二姐".chars().collect();
+    let marks: Vec<char> = "零一二三四五六七八九十百千万两几半多0123456789-/~、约近不到过出头岁周虚年月日号正腊闰初廿前后次隔第天个星期：:，。“”‘’（）()《》！？!?；;、·—…～ \u{3000}叫为之一没未能不再也无民国光绪至元甲子午丁丑春夏秋冬除夕中秋上下早晚点时死活丢找回左腿眼的是父哥叔二姐".chars().collect();
     let kinds = [
         Age,
         Birth,
