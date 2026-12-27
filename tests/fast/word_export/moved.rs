@@ -491,9 +491,19 @@ pub(super) fn write(book: &mut Book, at: usize, place: u32, new: &str, before: b
 
 /// 从 `front` 段的第几个 UTF-16 码元前面选到 `rear` 段的第几个前面，一起删掉：中间的整段没了，
 /// 前后两段剩下的并起来，图、注号、文本框和公式都还在。
-pub(super) fn select(book: &mut Book, (front, from): (usize, u32), (rear, to): (usize, u32)) {
+pub(super) fn select(book: &mut Book, front: (usize, u32), rear: (usize, u32)) {
+    type_over(book, front, rear, "");
+}
+
+/// 选中跨段的一截、打字换掉。前后两段里选中了的图、注号、文本框和公式，都留在换上的字后面。
+pub(super) fn type_over(
+    book: &mut Book,
+    (front, from): (usize, u32),
+    (rear, to): (usize, u32),
+    new: &str,
+) {
     let size = Book::units(&book.paragraphs[front].text);
-    book.change(front, from, size, "");
+    book.change(front, from, size, new);
     book.change(rear, 0, to, "");
     for at in (front + 1..rear).rev() {
         book.remove(at);

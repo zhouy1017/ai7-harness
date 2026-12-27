@@ -17,7 +17,7 @@ use ai7_protocol::ops::{
 use super::{
     AT, Book,
     make::{para, plain, run},
-    moved::{join, paste, select, split, write},
+    moved::{join, paste, select, split, type_over, write},
     places::{
         ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, note, noted,
         open, part,
@@ -1570,6 +1570,105 @@ fn a_selection_across_paragraphs_never_brings_back_the_deleted_one() {
             );
         }
         refuses(&body, &|book| select(book, (0, 4), (2, 4)), 0);
+    }
+}
+
+/// 从前一段选到后面单独成段的一个前面，打字换掉：留下的是后面那一个，中间那段里的跟着没了。换上的字
+/// 和删掉的一样，看着就像中间那段还在，拦下。
+#[test]
+fn typing_over_a_selection_never_brings_back_the_deleted_one() {
+    let (long, short) = ("由此得到下面的结果。", "上文说过");
+    for [one, two] in pairs() {
+        let body = |front: &str, words: [&str; 2], last: &str| {
+            [
+                plain(front),
+                para(&(run(words[0]) + &one.0 + &run(words[1]))),
+                para(&two.0),
+                plain(last),
+            ]
+        };
+        let longer = body(long, ["移项，得", "，等式成立。"], "证毕。");
+        let shorter = body(short, ["移项得", "成立"], "证毕");
+        for (body, last, front, from, new) in [
+            (&longer, "证毕。", long, 0, "于是"),
+            (&longer, "证毕。", long, 0, "根据题意"),
+            (&longer, "证毕。", long, 4, "于是"),
+            (&shorter, "证毕", short, 0, "换"),
+            (&shorter, "证毕", short, 4, "换"),
+        ] {
+            let kept: String = front.chars().take(from).collect();
+            exports(
+                body,
+                &|book| type_over(book, (0, from as u32), (2, 0), new),
+                &[format!("{kept}{new}{}", two.1), last.into()],
+            );
+        }
+        let ending = body(long, ["移项，得", ""], "证毕。");
+        for (body, from, new) in [
+            (&longer, 0, "移项，得"),
+            (&shorter, 0, "移项得"),
+            // 接在前一段后面打的，和把中间那段并过来、再删掉后面那一个，一模一样。
+            (&ending, 10, "移项，得"),
+        ] {
+            refuses(body, &|book| type_over(book, (0, from), (2, 0), new), 0);
+        }
+    }
+}
+
+/// 在后一段的图后面按回车，再从书的开头选到后半截前面删掉：后一段的跟着它前半截没了，留下的是前一段的。
+/// 前面还有别的段的，也可能是删了前一段、又把后一段拆开，拦下。
+#[test]
+fn a_selection_up_to_a_split_never_brings_back_the_deleted_one() {
+    for [one, two] in pairs() {
+        let body = [
+            plain("雾散了。"),
+            para(&(run("灯塔旧照") + &one.0 + &run("拍于那一年。"))),
+            para(&(run("当年的渡口") + &two.0 + &run("也在这里。"))),
+            plain("老人慢慢抬起头来。"),
+        ];
+        let change = |at: usize| {
+            move |book: &mut Book| {
+                split(book, at + 1, 5, false);
+                select(book, (at, 0), (at + 2, 0));
+            }
+        };
+        let left = format!("{}也在这里。", one.1);
+        exports(&body[1..], &change(0), &[left, "老人慢慢抬起头来。".into()]);
+        refuses(&body, &change(1), 1);
+    }
+}
+
+/// 连着几段的字分两回都删掉，只剩图、公式、文本框的，照原来的先后排。
+#[test]
+fn a_row_left_without_a_word_is_written_in_order() {
+    let kinds: [fn(usize) -> (String, String); 3] = [
+        |nth| (sized(100 + nth as u32), format!("[rI7×{}]", 100 + nth)),
+        |nth| (formula(&format!("x+{nth}")), format!("{{x+{nth}}}")),
+        |nth| (frame(&plain(&format!("框{nth}"))), format!("【框{nth}】")),
+    ];
+    for kind in kinds {
+        let mut all = 0..9;
+        let mut line = |words: &[&str]| {
+            let (first, others) = words.split_first().unwrap();
+            let others = others.iter();
+            let others = others.map(|words| kind(all.next().unwrap()).0 + &run(words));
+            para(&(run(first) + &others.collect::<String>()))
+        };
+        let body = [
+            plain("上文。"),
+            line(&["在区间上", "同理可证", "移项", "即可知", "所以"]),
+            line(&["", ""]),
+            line(&["", "是常数", "，则", "递增", "成立"]),
+            plain("证毕。"),
+        ];
+        let row: String = (0..9).map(|nth| kind(nth).1).collect();
+        let wanted = ["上文。".into(), row, "证毕。".into()];
+        let last = Book::units("是常数，则递增成立");
+        let change = |book: &mut Book| {
+            select(book, (1, 0), (2, 0));
+            select(book, (1, 0), (2, last));
+        };
+        exports(&body, &change, &wanted);
     }
 }
 
