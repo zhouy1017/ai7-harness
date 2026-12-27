@@ -3,8 +3,9 @@
 //! 它给模型的判断作参考，模型用不了时直接用。错把旧作定严比错把当代稿定宽严重得多，所以：
 //!
 //! 1. 当代标准要有正面证据：1979 年以后的落款，或者民国时还没有的事物说得够多；又没有旧痕迹。
-//!    落款只管它所在的那一章，几章合起来才说得够多的，也只管自己说到了的章：旧作夹在今人的导读和
-//!    编后记中间，自己什么也没说到。只有“她、它、吗、哪”的，最多定到轻度规范。
+//!    证据只管它旁边的文字：落款只管它所在的那一章；几章合起来才说得够多的，只管自己说到了的章，
+//!    剩下的不跟着定当代。一章里也可能有旧作，又有今人的导读、赏析，所以事物要说得满章都有，
+//!    不能连着空出一多半；分了小标题的，一节一节都要有证据。只有“她、它、吗、哪”的，最多定到轻度规范。
 //! 2. 两样以上旧痕迹，或者回目、文言，或者篇末写明的早年落款，定原貌保留。一样旧痕迹取轻度规范。
 //! 3. 写作年代只看书末、篇末写明的落款。别处还有对不上的日期，或者正文说到了那时没有的事物，
 //!    就空着；看到的年份都写进依据。
@@ -157,8 +158,10 @@ struct Seen {
     dates: Vec<Dated>,
     /// [`TODAYS`] 里说到了哪几样，各自的第一处。
     todays: Vec<(&'static str, Quoted)>,
-    /// 说得够多：样数够，散在大半的正文里，中间又没有空着一大段。
-    todays_enough: bool,
+    /// 说到的地方散在大半的正文里，没有连着空出一多半。
+    spread: bool,
+    /// 有一节什么证据也没有：没说到今天的事物，也没有落款。没有小标题的，一章是一节。
+    bare: bool,
     /// 一共多少字。
     chars: usize,
 }
@@ -177,10 +180,21 @@ impl Seen {
                 .any(|one| one.year < TODAY_FROM && (one.closing || one.signed))
     }
 
+    /// 说得够多：样数够，也散得开。
+    fn todays_enough(&self) -> bool {
+        self.todays.len() >= TODAY_KINDS && self.spread
+    }
+
     /// 单看这一章，是不是今天写的。
     fn written_today(&self) -> bool {
         let signed = |one: &Dated| one.stands == Stands::Colophon;
-        self.nothing_old() && (self.todays_enough || self.dates.iter().any(signed))
+        let proved = self.todays_enough() || self.dates.iter().any(signed);
+        self.nothing_old() && !self.bare && proved
+    }
+
+    /// 这一章自己说到了今天，只是样数不一定够。
+    fn speaks(&self) -> bool {
+        self.nothing_old() && !self.bare && self.spread
     }
 
     /// 没有单独成立的章以后，剩下的合起来定哪一档。落款各管各的章，在这里只有早年的还算数。
@@ -188,7 +202,7 @@ impl Seen {
         let early = |one: &Dated| one.closing && one.year < EARLY_BEFORE;
         if self.plainly_old() || self.dates.iter().any(early) {
             Level::Original
-        } else if self.nothing_old() && self.todays_enough {
+        } else if self.nothing_old() && self.todays_enough() {
             Level::Contemporary
         } else {
             Level::Light
@@ -205,16 +219,18 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
         look(left.map(|(one, _)| one))
     };
     let mut left = rest(&today);
-    let says = |nth: usize| each[nth].nothing_old() && !each[nth].todays.is_empty();
     // 自己有旧痕迹的章另定得了，不用替它担心。
     let apart = |nth: usize| sections[nth].chapter.is_some() && !each[nth].old.is_empty();
-    let silent = (0..sections.len()).filter(|nth| !today[*nth] && !says(*nth) && !apart(*nth));
+    let silent = 0..sections.len();
+    let silent = silent.filter(|nth| !today[*nth] && !each[*nth].speaks() && !apart(*nth));
     let silent: usize = silent.map(|nth| each[nth].chars).sum();
     if left.level() == Level::Contemporary && silent > TITLE_PAGE_CHARS {
         for (nth, today) in today.iter_mut().enumerate() {
-            *today |= says(nth);
+            *today |= each[nth].speaks();
         }
         left = rest(&today);
+        // 剩下的各章自己没有说到，凑起来也不算。
+        left.spread = false;
     }
     // 除了今天写的章，只剩一张扉页，全书就是今天写的。
     let wholly = today.contains(&true) && left.nothing_old() && left.chars <= TITLE_PAGE_CHARS;
@@ -378,7 +394,7 @@ fn date_basis(dates: &[Dated], written: Option<&RangeInclusive<u16>>) -> Vec<Bas
             } else if written.is_some_and(|years| years.contains(&year)) {
                 format!("落款写于 {year} 年")
             } else if year >= TODAY_FROM {
-                format!("有一处落款写于 {year} 年，只管它所在的那一章")
+                format!("有一处落款写于 {year} 年，只管它所在的那一部分")
             } else {
                 format!("有一处落款写于 {year} 年，和别处对不上")
             };
@@ -476,11 +492,14 @@ fn look<'a>(sections: impl IntoIterator<Item = &'a Section<'a>>) -> Seen {
     let (mut returns, mut classical) = (Found::default(), Found::default());
     // 每一种写法：旧的，和今天的有几处。
     let mut ways = [(); WAYS.len()].map(|()| (Found::default(), 0));
-    // 在第几个字说到了今天的事物。
-    let mut told = Vec::new();
+    // 在第几个字说到了今天的事物；落款在第几个字；每一节从第几个字起。
+    let (mut told, mut signed, mut pieces) = (Vec::new(), Vec::new(), Vec::new());
     let lexicon = Lexicon::new([""; 0]);
     for section in sections {
-        for date in colophon::dates(&section.held) {
+        let dates = colophon::dates(&section.held);
+        let colophons = dates.iter().filter(|one| one.stands == Stands::Colophon);
+        let colophons: Vec<usize> = colophons.map(|one| one.nth).collect();
+        for date in dates {
             let text = section.held[date.nth].text.as_str();
             let at = Text::new(section.held[date.nth]).position(0..text.len());
             seen.dates.extend(date.line.years.iter().map(|year| Dated {
@@ -495,7 +514,13 @@ fn look<'a>(sections: impl IntoIterator<Item = &'a Section<'a>>) -> Seen {
                 },
             }));
         }
-        for paragraph in &section.held {
+        for (nth, paragraph) in section.held.iter().enumerate() {
+            if nth == 0 || paragraph.form == Form::Heading {
+                pieces.push(chars);
+            }
+            if colophons.contains(&nth) {
+                signed.push(chars);
+            }
             let text = paragraph.text.as_str();
             let view = LazyCell::new(|| Text::new(paragraph));
             let quoted = |range: Range<usize>| Quoted {
@@ -541,13 +566,17 @@ fn look<'a>(sections: impl IntoIterator<Item = &'a Section<'a>>) -> Seen {
         }
     }
     seen.chars = chars;
+    pieces.push(chars);
+    seen.bare = pieces.windows(2).any(|two| {
+        let inside = |at: &usize| (two[0]..two[1]).contains(at);
+        two[1] - two[0] > TITLE_PAGE_CHARS && !told.iter().chain(&signed).any(inside)
+    });
     let slice = TODAY_SLICE.min(chars.div_ceil(TODAY_SLICES)).max(1);
     let slices: BTreeSet<usize> = told.iter().map(|at| at / slice).collect();
     told.extend([0, chars]);
     told.sort_unstable();
     let silent = told.windows(2).map(|two| two[1] - two[0]).max();
-    seen.todays_enough = seen.todays.len() >= TODAY_KINDS
-        && slices.len() * 2 > chars.div_ceil(slice)
+    seen.spread = slices.len() * 2 > chars.div_ceil(slice)
         && silent.is_some_and(|silent| silent * 100 <= chars * SILENT_PERCENT);
 
     let dense = CLASSICAL_TIMES.max((chars * CLASSICAL_PER_THOUSAND).div_ceil(1000));

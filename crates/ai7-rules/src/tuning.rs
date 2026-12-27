@@ -38,8 +38,8 @@ pub(crate) const TODAY_KINDS: usize = 3;
 pub(crate) const TODAY_SLICE: usize = 2_000;
 /// 短的也至少分成这么几段，免得开头一句导读就占了“多半”。
 pub(crate) const TODAY_SLICES: usize = 3;
-/// 一样也没说到的，连着至多占百分之几。没有章号，旧作和前面的导读连成了一篇时，三段里也能占到两段。
-pub(crate) const SILENT_PERCENT: usize = 66;
+/// 一样也没说到的，连着至多占百分之几。同一章里前面是旧作、后面是赏析的，旧作占到一半以上就不会定严。
+pub(crate) const SILENT_PERCENT: usize = 50;
 
 /// 这一年以前的落款算早年：五十年代起才推行简化字、整理异体字。
 pub(crate) const EARLY_BEFORE: u16 = 1950;

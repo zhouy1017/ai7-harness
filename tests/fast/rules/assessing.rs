@@ -128,12 +128,13 @@ fn todays_grammar_alone_is_no_proof_of_today() {
 fn things_of_today_said_all_through_the_book_are_proof() {
     let sample = book("sample1.docx");
     let (one, two) = ("他去了一趟超市。", "超市关门了。");
-    let enough = after(&sample, &[(55, one), (75, two)]);
+    let enough = after(&sample, &[(30, "他放下手机。"), (65, one), (75, two)]);
     let found = assess(&enough);
     assert_eq!(judged(&enough), (Level::Contemporary, None));
     assert!(found.standard.parts.is_empty() && says(&found, "超市"));
-    // 样数不够；散得不够开，像只有前言里说到。
+    // 样数不够；散得不够开，像只有前言里说到；或者有一章只在一处说到，后面空着大半章，也许是接着的旧作。
     for places in [
+        [(55, one), (75, two)],
         [(55, "他接了一个电话。"), (75, "电影散场了。")],
         [(55, "他放下手机。"), (75, "他拿起手机。")],
         [(15, one), (55, two)],
@@ -152,6 +153,12 @@ fn things_of_today_said_all_through_the_book_are_proof() {
     let texts = signed(after(&enough, &[(40, one)]), TODAY);
     assert_eq!(judged(&texts), (Level::Contemporary, Some(2022..=2022)));
     assert!(titles(&texts).is_empty());
+}
+
+/// 当代样稿，两章都从头到尾说到今天的事物。
+fn filled(sample: &[Paragraph]) -> Vec<Paragraph> {
+    let shop = [55, 65, 75, 85].map(|at| (at, "超市关门了。"));
+    after(sample, &[&[(30, "他放下手机。")], &shop[..]].concat())
 }
 
 #[test]
@@ -345,6 +352,192 @@ fn an_old_work_between_two_unsigned_pieces_of_today_is_not_held_to_todays_standa
     }
 }
 
+/// 今人写在旧作同一章里的话，句句说到今天的事物。
+const REMARKS: [&str; 4] = [
+    "今天的网络上还有人拿这几句话来说笑，说的人未必读过原文。",
+    "像现在低头看手机的人，走在街上也听不见别人说话。",
+    "编辑在电脑上放大了旧刊，才看清这一行的字。",
+    "这样的铺子今天早换成了超市，只有招牌还认得出来。",
+];
+
+/// 今人在每一章里都添几句，至少一句，添到占全章的百分之 `share`。`title` 是另起的小标题；
+/// `place` 是添在旧作的百分之几后面，0 是紧接着章名，100 是章末。
+fn remarked(
+    old: &[Vec<Paragraph>],
+    title: Option<&str>,
+    share: usize,
+    place: usize,
+) -> Vec<Vec<Paragraph>> {
+    let length = |one: &Paragraph| one.text.chars().count();
+    let old = old.iter().enumerate().map(|(nth, one)| {
+        let own: usize = one.iter().map(length).sum();
+        // 每一章从不同的一句说起。
+        let mut chars = 0;
+        let mut lines = REMARKS.iter().cycle().skip(nth);
+        let mut added = Vec::new();
+        while added.is_empty() || chars * 100 < (own + chars) * share {
+            let line = paragraph(lines.next().unwrap());
+            chars += length(&line);
+            added.push(line);
+        }
+        if let Some(title) = title {
+            added.splice(..0, chapter(title, &[]));
+        }
+        for added in &mut added {
+            added.chapter = one[0].chapter;
+        }
+        let mut passed = 0;
+        let ahead = one.iter().take_while(|one| {
+            passed += length(one);
+            passed * 100 <= own * place
+        });
+        let at = ahead.count().max(1);
+        [&one[..at], &added, &one[at..]].concat()
+    });
+    old.collect()
+}
+
+/// 看不出新旧的几本：《狂人日记》短的几则，原文一字未改；《阿Q正传》九章和《朝花夕拾》十二篇，换成今天的写法；
+/// 自拟的民国白话，一章两段，差不多长。
+fn unmarked() -> [(&'static str, Vec<Vec<Paragraph>>); 4] {
+    let nahan = chapters(&book("luxun-nahan.docx"));
+    let start = nahan.iter().position(|one| one[0].text == "狂人日记");
+    let diary = nahan[start.unwrap()..][..14].iter();
+    let diary = diary.filter(|one| ["二", "九", "十一", "十二"].contains(&&*one[0].text));
+    let ah_q = nahan
+        .iter()
+        .filter(|one| one[0].text.starts_with('第'))
+        .map(|one| {
+            let mut one = respelled(one.clone(), "");
+            one.retain(|one| colophon_free(&one.text));
+            for one in &mut one {
+                one.text = one
+                    .text
+                    .replace(['「', '『'], "“")
+                    .replace(['」', '』'], "”");
+            }
+            one
+        });
+    let zhaohua = chapters(&respelled(undated(), ""))[1..].to_vec();
+    [
+        ("狂人日记", diary.cloned().collect()),
+        ("阿Q正传", ah_q.collect()),
+        ("朝花夕拾", zhaohua),
+        ("民国白话", chapters(&[plain_old(), plain_old()].concat())),
+    ]
+}
+
+#[test]
+fn what_is_said_of_today_in_a_chapter_does_not_vouch_for_the_old_text_beside_it() {
+    for (name, old) in unmarked() {
+        assert!(old.len() >= 4, "{name}");
+        let whole = old.concat();
+        let alone = assess(&whole);
+        assert_eq!(alone.standard.book.level, Level::Light, "{name}");
+        let count = |found: &Assessment| {
+            let none = rules(Vec::new());
+            let report = check_with(&whole, &found.standard, &none, &usual_tables(), &[]);
+            report.candidates.len()
+        };
+        let wanted = count(&alone);
+        let title = Some("赏析");
+        for (title, share, place) in [
+            // 一句，在末尾，或者夹在中间；占四成，句句都说到。
+            (None, 0, 100),
+            (None, 0, 50),
+            (None, 40, 100),
+            (None, 40, 0),
+            // 有小标题分开的，比旧作还长也一样。
+            (title, 0, 100),
+            (title, 70, 100),
+        ] {
+            let case = format!("{name} {title:?} {share} {place}");
+            let every = remarked(&old, title, share, place);
+            // 只有前面大半的章里有。
+            let most = old.len() * 2 / 3;
+            for texts in [
+                every.concat(),
+                [&every[..most], &old[most..]].concat().concat(),
+            ] {
+                let found = assess(&texts);
+                assert_eq!(judged(&texts), (Level::Light, None), "{case}");
+                assert!(titles(&texts).is_empty(), "{case}");
+                assert_eq!(count(&found), wanted, "{case}");
+                assert!(says(&found, "民国时还没有"), "{case}");
+            }
+            // 赏析自己落了款的，管的是那一节。
+            if title.is_some() {
+                let every = every.into_iter().map(|one| signed(one, TODAY));
+                let texts = every.collect::<Vec<_>>().concat();
+                assert_eq!(judged(&texts), (Level::Light, None), "{case} 落款");
+                assert!(titles(&texts).is_empty(), "{case} 落款");
+                assert_eq!(count(&assess(&texts)), wanted, "{case} 落款");
+                assert!(says(&assess(&texts), "2022"), "{case} 落款");
+            }
+        }
+        // 篇末写着早年的日期，后面才是赏析：看不准，写进依据。
+        let dated = old
+            .iter()
+            .map(|one| signed(one.clone(), "一九二五年十月在北京"));
+        let dated: Vec<_> = dated.collect();
+        let texts = remarked(&dated, title, 0, 100).concat();
+        assert_eq!(judged(&texts), (Level::Light, None), "{name} 1925");
+        assert!(titles(&texts).is_empty() && says(&assess(&texts), "1925"));
+    }
+}
+
+#[test]
+fn a_few_remarks_scattered_through_a_long_old_text_prove_nothing_about_it() {
+    // 《朝花夕拾》连成一章，今人的三句话隔得很匀，没有连着空出一半。
+    let mut old = respelled(undated(), "");
+    let chapter = Some(ChapterId::random());
+    for one in &mut old {
+        (one.chapter, one.form) = (chapter, Form::Prose);
+    }
+    let length = |texts: &[Paragraph]| -> usize {
+        let each = texts.iter().map(|one| one.text.chars().count());
+        each.sum()
+    };
+    let whole = length(&old);
+    let places = [1, 2, 3].map(|nth| {
+        let at = (0..old.len()).find(|at| length(&old[..=*at]) * 4 >= whole * nth);
+        (at.unwrap(), REMARKS[nth])
+    });
+    let texts = after(&old, &places);
+    let found = assess(&texts);
+    assert_eq!(judged(&texts), (Level::Light, None));
+    assert!(found.standard.parts.is_empty());
+    let kinds = ["手机", "电脑", "超市"];
+    assert!(kinds.iter().all(|one| says(&found, one)));
+}
+
+#[test]
+fn a_guide_that_runs_into_the_old_text_proves_nothing_about_it() {
+    // 《狂人日记》“二”没有题目那一行，和前面的导读连成一篇。
+    let old = unmarked()[0].1[0][1..].to_vec();
+    let guide = [
+        "放下手机，关掉电脑，离开网络，读一读他。",
+        "这一篇写在许多年以前，那时候的人这样说话，也这样写信。",
+    ];
+    let [_, back] = unsigned(0);
+    let texts = [chapter("导读", &guide), old.clone(), back].concat();
+    let mut together = texts.clone();
+    for one in &mut together {
+        one.chapter = texts[0].chapter;
+    }
+    for texts in [flat(&texts), together, texts] {
+        let found = assess(&texts);
+        assert_eq!(judged(&texts), (Level::Light, None));
+        let old = texts
+            .iter()
+            .filter(|one| old.iter().any(|old| old.id == one.id));
+        let old: Vec<_> = old.cloned().collect();
+        let none = rules(Vec::new());
+        let report = check_with(&old, &found.standard, &none, &usual_tables(), &[]);
+        assert!(report.candidates.is_empty(), "{:?}", report.candidates);
+    }
+}
+
 /// 不是单独一行日期。
 fn colophon_free(text: &str) -> bool {
     text.chars().count() > 40 || !text.trim_start_matches('（').starts_with("一九")
@@ -353,7 +546,7 @@ fn colophon_free(text: &str) -> bool {
 #[test]
 fn a_chapter_that_says_nothing_of_today_is_not_carried_along_by_the_others() {
     let sample = book("sample1.docx");
-    let filled = after(&sample, &[55, 65, 75, 85].map(|at| (at, "超市关门了。")));
+    let filled = filled(&sample);
     assert_eq!(judged(&filled).0, Level::Contemporary);
     let texts = [filled, plain_old()].concat();
     assert_eq!(judged(&texts), (Level::Light, None));
@@ -812,6 +1005,11 @@ fn the_dates_of_a_life_are_not_the_years_of_writing() {
     let page = chapter("呐喊", &["鲁迅", "一九二三年八月"]);
     let texts = [page, book("luxun-nahan.docx")].concat();
     assert_eq!(judged(&texts), (Level::Original, None));
+    // 旁边只有作者名，看上去和落款没有两样。
+    let page = chapter("老残游记", &["洪都百炼生 著", "一九〇七年"]);
+    let texts = [page, laocan].concat();
+    assert_eq!(judged(&texts), (Level::Original, None));
+    assert!(says(&assess(&texts), "1907"));
 }
 
 #[test]
@@ -966,7 +1164,7 @@ fn what_people_add_today_is_set_apart_and_the_old_work_stays_as_printed() {
 fn an_old_piece_inside_a_new_book_is_set_apart_too() {
     let old = only(undated(), "五猖会");
     let sample = book("sample1.docx");
-    let filled = after(&sample, &[55, 65, 75, 85].map(|at| (at, "超市关门了。")));
+    let filled = filled(&sample);
     for (new, level) in [(filled, Level::Contemporary), (sample, Level::Light)] {
         // 新写的占绝大多数，旧的那一章合在里面数不出来。扉页不跟着重复三遍。
         let new = chapters(&new)[1..].concat();
