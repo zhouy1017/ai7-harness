@@ -91,6 +91,27 @@ fn what_is_left_is_exact() {
     assert_eq!(layout.minus(&[], &whole), []);
 }
 
+/// 整本从头到尾，章外的也在内；补全一章，不带出别的章，也不带出章外的。
+#[test]
+fn whole_books_and_chapters_are_complete() {
+    let layout = layout();
+    assert_eq!(layout.whole(), [span((1, 0), (5, 3))]);
+    assert_eq!(Layout::default().whole(), []);
+    let first = span((1, 0), (3, 5));
+    let second = span((4, 0), (4, 8));
+    for (some, all) in [
+        (&[span((3, 1), (3, 2))][..], &[first][..]),
+        (&[span((2, 0), (2, 0))], &[first]),
+        (&[span((3, 4), (4, 1))], &[span((1, 0), (4, 8))]),
+        (&[span((4, 7), (5, 2))], &[span((4, 0), (5, 2))]),
+        (&[span((5, 1), (5, 2))], &[span((5, 1), (5, 2))]),
+        (&[second, span((9, 0), (9, 1))], &[second]),
+        (&[], &[]),
+    ] {
+        assert_eq!(layout.chapters(some), all, "{some:?}");
+    }
+}
+
 /// 随便切几刀：核过的和没核的合起来正好是全部，两边不重叠，再算一遍也不变。
 #[test]
 fn checked_and_left_always_add_up() {

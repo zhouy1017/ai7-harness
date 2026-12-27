@@ -121,6 +121,15 @@ fn one_broken_thing_is_one_problem() {
             "orders[1].key".into(),
         ),
         (
+            "没写接哪一条",
+            |plan| {
+                plan["orders"][0]["gap_ref"] = json!(["E1", "E2"]);
+                plan["orders"][1]["gap_ref"] = Value::Null;
+            },
+            "E_MISSING_FIELD",
+            "orders[1].gap_ref".into(),
+        ),
+        (
             "没有范围",
             |plan| plan["orders"][0]["scope"] = json!([]),
             "E_MISSING_FIELD",
@@ -156,6 +165,12 @@ fn one_broken_thing_is_one_problem() {
             |plan| plan["orders"][1]["key"] = json!("a/b"),
             "E_TYPE_MISMATCH",
             "orders[1]（“a/b”）.key".into(),
+        ),
+        (
+            "两张单同名",
+            |plan| plan["orders"][1]["key"] = json!("read-1"),
+            "E_DUP_ORDER_KEY",
+            "orders[1]（“read-1”）.key".into(),
         ),
         (
             "占了留给程序的名字",
@@ -242,6 +257,15 @@ fn one_broken_thing_is_one_problem() {
         change(&mut plan);
         assert_eq!(codes(&room, &plan), [(*code, at.clone())], "{what}");
     }
+
+    // 同一步的参数写了两次，不挑一个用。
+    let once = r#""text":{"around":0}"#;
+    let twice = sound().to_string();
+    let twice = twice.replace(once, &format!("{once},{once}"));
+    let found = problems(check(&twice, 0, &room.desk()));
+    let found: Vec<_> = found.iter().map(|one| (one.code, &one.at)).collect();
+    let at = format!("{second}.params.“text”");
+    assert_eq!(found, [("E_UNKNOWN_FIELD", &at)]);
 }
 
 /// 几处毛病一次列全，每一处都有位置、原因和改法；退两轮，第三次让编辑选起手式。
@@ -432,7 +456,12 @@ fn an_empty_plan_is_not_a_plan() {
 /// 两张单写同一处的拒；各写各的、写明先后的、发现往后添的都行。
 #[test]
 fn two_orders_do_not_write_one_place() {
-    let room = Room::new(&["查全书。", "看看灯是谁修的。"]);
+    let mut room = Room::new(&["查全书。", "看看灯是谁修的。"]);
+    let mark = Target::Mark { mark: id(0xe0) };
+    room.places
+        .push(place("mark", mark, vec![span((2, 0), (2, 3))]));
+    let paper = Target::Document { document: id(0xd0) };
+    room.places.push(place("paper", paper, vec![]));
     let clash = |orders: Value| {
         let found = room.refused(orders);
         assert!(
@@ -464,6 +493,26 @@ fn two_orders_do_not_write_one_place() {
             order("b", "archive", "ch1", "E1"),
         ),
         (
+            "记整本的档案，核对时又改其中一章",
+            order("a", "archive", "book", "E1"),
+            order("b", "reconcile-and-keep", "ch1", "E2"),
+        ),
+        (
+            "记两章的档案，核对时又改其中一章",
+            order("a", "archive", "ch1 ch2", "E1"),
+            order("b", "reconcile-and-keep", "ch2", "E2"),
+        ),
+        (
+            "记两章的档案，核对其中一条标记时又改",
+            order("a", "archive", "ch1 ch2", "E1"),
+            order("b", "reconcile-and-keep", "mark", "E2"),
+        ),
+        (
+            "核对时改整本的档案，又照一份文档改",
+            order("a", "reconcile-and-keep", "book", "E1"),
+            order("b", "reconcile-and-keep", "paper", "E2"),
+        ),
+        (
             "写同一份报告",
             order("a", "report", "book", "E1"),
             order("b", "report", "book", "E2"),
@@ -479,7 +528,9 @@ fn two_orders_do_not_write_one_place() {
             order("b", "press", "book", "E2"),
         ),
     ] {
-        assert_eq!(clash(json!([cover(), one, other])), 1, "{what}");
+        for two in [json!([cover(), one, other]), json!([cover(), other, one])] {
+            assert_eq!(clash(two), 1, "{what}");
+        }
     }
     // 写明先后也还是同一件事。
     let mut later = order("b", "close-check", "ch1", "E1");
@@ -543,6 +594,20 @@ fn two_orders_do_not_write_one_place() {
             json!([
                 order("a", "archive", "ch1", "E1"),
                 order("b", "archive", "ch2", "E2"),
+            ]),
+        ),
+        (
+            "记两章的档案，核对时改的是另一章",
+            json!([
+                order("a", "archive", "ch1 ch2", "E1"),
+                order("b", "reconcile-and-keep", "ch4", "E2"),
+            ]),
+        ),
+        (
+            "记两章的档案，核对的标记在另一章",
+            json!([
+                order("a", "archive", "ch2 ch3", "E1"),
+                order("b", "reconcile-and-keep", "mark", "E2"),
             ]),
         ),
     ] {
@@ -614,12 +679,57 @@ fn a_plan_brings_in_nothing_new() {
 #[test]
 fn several_chapters_make_one_order() {
     let room = Room::new(&["通读第一、二、四章。"]);
-    let mut read = order("read-1", "deep-read", "ch1", "E1");
-    read["scope"] = json!(["ch4", "ch2", "ch1"]);
-    let plan = room.plan(json!([read]));
+    let plan = room.plan(json!([order("read-1", "deep-read", "ch4 ch2 ch1", "E1")]));
     let order = &plan.orders[0].order;
     assert_eq!(order.target, book());
     assert_eq!(order.spans, [span((1, 0), (8, 10)), chapter(4)]);
+}
+
+/// 不按段读的片段写不出读哪几处，只能对着完整的一样东西：几章合一、只剩几段的缺口都会变成管整本，退回。
+#[test]
+fn an_order_never_covers_more_than_it_was_given() {
+    let mut room = Room::new(&["只看第一、二章。"]);
+    room.places.retain(|one| ["ch1", "ch2"].contains(&&*one.id));
+    let [first, second] = [0, 1].map(|at| room.places[at].target);
+    let left = span((7, 0), (7, 10));
+    room.places.push(place("left", second, vec![left]));
+    room.places.push(place("left-of-two", book(), vec![left]));
+    room.places
+        .push(place("all-left", second, vec![chapter(2)]));
+    let listed = menu(&room.desk());
+    for name in ["reconcile", "press", "ask", "report"] {
+        for scope in ["ch1 ch2", "left", "left-of-two"] {
+            let found = problems(room.check(json!([order("a", name, scope, "E1")])));
+            let [one] = &found[..] else {
+                panic!("{name} {scope}：{found:#?}")
+            };
+            assert_eq!(
+                (one.code, &*one.at),
+                ("E_TYPE_MISMATCH", "orders[0].scope[0]")
+            );
+            assert!(one.why.contains("不按段读"), "{}", one.why);
+        }
+        for (scope, target) in [("ch1", first), ("all-left", second)] {
+            let plan = room.plan(json!([order("a", name, scope, "E1")]));
+            assert_eq!(plan.orders[0].order.target, target, "{name} {scope}");
+        }
+        // 目录里先说清楚，不等退回。
+        let mut lines = listed.lines();
+        let line = lines.find(|line| line.starts_with(&format!("- {name}：")));
+        assert!(line.unwrap().contains("不按段读"), "{listed}");
+    }
+    // 按段读的都行，写的是哪几处就是哪几处。
+    for (scope, spans) in [
+        ("ch1 ch2", span((1, 0), (8, 10))),
+        ("left", left),
+        ("left-of-two", left),
+    ] {
+        let plan = room.plan(json!([order("a", "close-check", scope, "E1")]));
+        assert_eq!(plan.orders[0].order.spans, [spans], "{scope}");
+    }
+    // 片段认不出的，不跟着多报一条。
+    let found = room.refused(json!([order("a", "nope", "ch1 ch2", "E1")]));
+    assert_eq!(found.len(), 1, "{found:?}");
 }
 
 /// 缺工具：单照建，带着写明缺口的回执，绝不发；等着它的单不收；明明有的不准说没有。

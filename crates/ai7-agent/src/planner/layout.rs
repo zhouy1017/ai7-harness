@@ -1,7 +1,7 @@
 //! 稿件一版里各段的先后：区间的并、交、差照它算，也照它把位置说成“第几章第几段”。
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
 };
 
@@ -106,6 +106,28 @@ impl Layout {
         inner.iter().all(|span| self.knows(span)) && self.minus(inner, outer).is_empty()
     }
 
+    /// 从头到尾，整本。
+    pub fn whole(&self) -> Vec<Span> {
+        let end = self.rows.last().map(Row::end);
+        self.spans(end.map(|end| 0..end).into_iter().collect())
+    }
+
+    /// 这几处所在的那几章，每一章都补全。不在哪一章里的照原样。
+    pub fn chapters(&self, spans: &[Span]) -> Vec<Span> {
+        let mut all = self.ranges(spans);
+        let rows = |one: &Range<u64>| self.row_at(one.start)..=self.row_at(one.end - 1);
+        let touched = all.iter().flat_map(rows);
+        let touched: BTreeSet<_> = touched
+            .filter_map(|at| self.rows[at].block.chapter)
+            .collect();
+        let inside = self.rows.iter().filter(|row| {
+            let chapter = row.block.chapter;
+            chapter.is_some_and(|number| touched.contains(&number))
+        });
+        all.extend(inside.map(|row| row.start..row.end()));
+        self.spans(merged(all))
+    }
+
     /// 说成“第 3 章第 2 段到第 16 段”。
     pub fn say(&self, span: &Span) -> String {
         let Some(range) = self.range(span) else {
@@ -164,17 +186,7 @@ impl Layout {
 
     /// 排好、并好、不重叠的几段。
     fn ranges(&self, spans: &[Span]) -> Vec<Range<u64>> {
-        let mut ranges: Vec<_> = spans.iter().filter_map(|span| self.range(span)).collect();
-        ranges.retain(|one| !one.is_empty());
-        ranges.sort_by_key(|one| (one.start, one.end));
-        let mut merged: Vec<Range<u64>> = Vec::with_capacity(ranges.len());
-        for one in ranges {
-            match merged.last_mut() {
-                Some(last) if one.start <= last.end => last.end = last.end.max(one.end),
-                _ => merged.push(one),
-            }
-        }
-        merged
+        merged(spans.iter().filter_map(|span| self.range(span)).collect())
     }
 
     fn row_at(&self, at: u64) -> usize {
@@ -194,4 +206,18 @@ impl Layout {
             })
             .collect()
     }
+}
+
+/// 排好，挨着的、重叠的并成一段。空的不要。
+fn merged(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    ranges.retain(|one| !one.is_empty());
+    ranges.sort_by_key(|one| (one.start, one.end));
+    let mut merged: Vec<Range<u64>> = Vec::with_capacity(ranges.len());
+    for one in ranges {
+        match merged.last_mut() {
+            Some(last) if one.start <= last.end => last.end = last.end.max(one.end),
+            _ => merged.push(one),
+        }
+    }
+    merged
 }

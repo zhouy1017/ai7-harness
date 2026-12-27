@@ -48,9 +48,19 @@ fn a_second_try_has_its_own_name() {
     room.orders.push(existing(first));
     let next = first_standard(&room.desk()).unwrap();
     assert_eq!(next.order.key.0, "standard-2");
+
+    // 没开始就作废了的，名字也用过了。
+    room.standard = sample("normal").order.work.standard().cloned();
+    let plan = room.plan(json!([order("a", "close-check", "ch1", "E1")]));
+    assert_eq!(plan.withdrawn, [OrderKey("standard".into())]);
+    room.keep(plan);
+    room.standard = None;
+    let next = first_standard(&room.desk()).unwrap();
+    assert_eq!(next.order.key.0, "standard-2");
 }
 
-/// 标准改了：没开始的换成带新标准的，名字和别的都不变；在做的、做完的、不判断对错的不动。
+/// 标准改了：没开始的换成带新标准的，名字和别的都不变，停着、一步没做的也算没开始；
+/// 在做的、做完的、做到一半停下的、不判断对错的不动。
 #[test]
 fn only_orders_not_begun_take_the_new_standard() {
     let mut room = Room::new(&["查全书。", "记档案。"]).with(json!([
@@ -58,22 +68,29 @@ fn only_orders_not_begun_take_the_new_standard() {
         order("b", "close-check", "ch2", "E1"),
         order("c", "close-check", "ch3", "E1"),
         order("notes", "archive", "book", "E2"),
+        order("half", "scan", "ch1", "E1"),
+        order("held", "scan", "ch2", "E1"),
     ]));
     room.finish("a");
     room.run("b", 0);
+    room.run("half", 0);
+    for key in ["half", "held"] {
+        room.order(key).status.state = TaskState::Interrupted;
+    }
     let old = room.standard.clone().unwrap();
     assert_eq!(restandard(&room.orders, &old), []);
     let mut new = old;
     new.book.allowed.push("书名里的异体字".into());
     let changed = restandard(&room.orders, &new);
-    let [one] = &changed[..] else {
-        panic!("只换一张：{changed:#?}")
-    };
-    assert_eq!(one.work.standard(), Some(&new));
-    let before = &room.order("c").order;
-    let same = WorkOrder {
-        work: before.work.clone(),
-        ..one.clone()
-    };
-    assert_eq!(same, *before);
+    let names: Vec<_> = changed.iter().map(|one| &*one.key.0).collect();
+    assert_eq!(names, ["c", "held"]);
+    for one in changed {
+        assert_eq!(one.work.standard(), Some(&new));
+        let before = &room.order(&one.key.0).order;
+        let same = WorkOrder {
+            work: before.work.clone(),
+            ..one
+        };
+        assert_eq!(same, *before);
+    }
 }

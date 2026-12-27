@@ -425,10 +425,10 @@ fn reply(orders: Value) -> String {
     json!({"intent": "照编辑的要求查", "orders": orders}).to_string()
 }
 
-/// 一张单。`refs` 用空格隔开。
+/// 一张单。`scope`、`refs` 有几样的用空格隔开。
 fn order(key: &str, fragment: &str, scope: &str, refs: &str) -> Value {
-    let refs: Vec<_> = refs.split(' ').collect();
-    json!({"key": key, "fragment": fragment, "scope": [scope], "gap_ref": refs})
+    let [scope, refs] = [scope, refs].map(|one| one.split(' ').collect::<Vec<_>>());
+    json!({"key": key, "fragment": fragment, "scope": scope, "gap_ref": refs})
 }
 
 /// 同上，等着这几张。

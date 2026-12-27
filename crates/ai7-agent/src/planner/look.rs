@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use ai7_protocol::{
     initial::stalled::{REMIND, REPLAN, STOP},
     work::{
-        order::{Gap, GapWhy, OrderKey, Target, WorkKind},
+        order::{Gap, GapWhy, OrderKey, Span, WorkKind},
         status::ReplanWhy,
     },
 };
@@ -40,7 +40,7 @@ pub struct Halt {
     pub behind: Vec<OrderKey>,
 }
 
-/// 用 `desk` 里的旧单、话、未决项，和上次排计划时存下的比。只看不改。
+/// 用 `desk` 里的旧单、话、未决项，和上次排计划时存下的比。只看不改。还没有排过计划的，不会叫重排。
 ///
 /// 停滞数是 [`OrderStatus::stalled`](ai7_protocol::work::status::OrderStatus::stalled)，调用方照轻门数的填；
 /// 接着停滞的单做的（[`Planned::continues`](super::Planned::continues)），数也接着，不从零数起。
@@ -58,6 +58,9 @@ pub fn look(desk: &Desk<'_>) -> Look {
             REMIND.. if old.begun => look.remind.push(remind(old, desk)),
             REMIND.. => {}
         }
+    }
+    if !desk.basis.planned {
+        return look;
     }
     let now: Vec<_> = desk.active().collect();
     let before = (1..).zip(&desk.basis.requests);
@@ -99,14 +102,15 @@ fn planned_for(question: &Question, desk: &Desk<'_>) -> bool {
         let order = &old.order;
         let settles = matches!(order.work.kind(), WorkKind::Reconcile | WorkKind::Recheck);
         let coming = matches!(desk.stand(old), Stand::Unbegun | Stand::Going) && !old.parked();
-        // 不读正文、只照档案核的，管的是整本。
-        let whole = order.spans.is_empty() && matches!(order.target, Target::Manuscript { .. });
-        let left = desk.layout.minus(&order.spans, &old.checked);
+        let covers = |all: Vec<Span>| {
+            let left = desk.layout.minus(&all, &old.checked);
+            desk.layout.within(&question.at, &left)
+        };
         settles
             && coming
             && question.by.as_ref() != Some(&order.key)
             && !question.at.is_empty()
-            && (whole || desk.layout.within(&question.at, &left))
+            && desk.reach(order.target, &order.spans).is_some_and(covers)
     })
 }
 

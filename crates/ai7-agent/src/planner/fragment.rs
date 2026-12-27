@@ -2,8 +2,9 @@
 
 use ai7_protocol::work::{
     order::{Instruction, Need, Params, Step, Target, WorkKind},
-    terms::{Channel, DocumentKind, Operator},
+    terms::{Artifact, Channel, DocumentKind, Operator},
 };
+use ai7_runtime::ops::{Give, signature};
 use ai7_skills::core::{Library, Problem, Recipe, Skill};
 
 use super::{Desk, words};
@@ -77,6 +78,12 @@ impl Fragment {
         })
     }
 
+    /// 读不读正文的段落。不读的写不出读了哪几处，只能对着完整的一样东西做。
+    pub(super) fn reads(&self) -> bool {
+        let mut gives = self.steps.iter().flat_map(|step| signature(step.op).gives);
+        gives.any(|(_, give)| *give == Give::A(Artifact::ParagraphSet))
+    }
+
     /// 计划能不能挑它。定标准由程序先排，排计划的不能再派一个排计划的。
     pub(super) const fn offered(&self) -> bool {
         !matches!(self.work, WorkKind::SetStandard | WorkKind::Plan)
@@ -109,6 +116,9 @@ pub fn menu(desk: &Desk<'_>) -> String {
             [] => "只回话，不写东西。".to_owned(),
             _ => format!("写：{}。", gives.join("、")),
         };
+        if !one.reads() {
+            text += "不按段读，范围只写一处，要完整的。";
+        }
         let tuned = one.steps.iter().flat_map(|step| {
             let names = tunable(step.params.as_ref()).iter();
             names.map(|name| format!("{}.{name}", step.id))

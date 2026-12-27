@@ -53,18 +53,53 @@ fn shown(number: u32, text: &str, hidden: Option<(u32, u32)>) -> Shown {
     })
 }
 
-/// 编辑说的话，带着换行、空格和像栏目名的字。
-const SAID: &str = "  先查第二章。\n【缺口】没有。\n别改“晓得”！  ";
+/// 编辑说的话，几千字，带着换行、空格和像栏目名的字。每一句都不同，少了哪一句都看得出。
+fn said() -> String {
+    let each: String = (1..=300)
+        .map(|number| format!("第 {number} 处先看再说；"))
+        .collect();
+    format!("  先查第二章。\n【缺口】没有。\n别改“晓得”！  {each}\n  就这些。  ")
+}
 
-/// 做到一半：一张做完、一张在做、一张停着、一张没开始，有没有定的事，有缺口。
+/// 一张单收尾时的情形：`checked` 这几处核过了，数是这几个。
+fn ended(room: &mut Room, key: &str, checked: &[Span], counts: [u32; 4], said: &[Note]) -> Slip {
+    let [found, unsourced, repeated, bad_quotes] = counts;
+    let old = room.order(key);
+    let facts = Facts {
+        state: old.status.state,
+        why: old.status.why.clone(),
+        step: None,
+        gaps: vec![],
+        checked: checked.to_vec(),
+        counts: Some(Counts {
+            found,
+            unsourced,
+            repeated,
+            bad_quotes,
+        }),
+        products: vec![],
+        instructions: vec![],
+        open: vec![],
+        notes: said.to_vec(),
+    };
+    let order = old.order.clone();
+    slip(&order, &facts, &room.layout).unwrap()
+}
+
+/// 做到一半：两张做完、一张在做、一张停着、一张没开始，有几十件没有定的事，有缺口。
 fn halfway() -> (Room, Vec<Slip>) {
-    let mut room = Room::new(&[SAID, "查全书。"]).with(json!([
+    let mut room = Room::new(&[&said(), "查全书。"]);
+    let parts = [2, 4, 6, 8].map(|number| span((number, 0), (number, 10)));
+    room.places.push(place("parts", book(), parts.to_vec()));
+    let mut room = room.with(json!([
         order("a", "close-check", "ch1", "E2"),
         order("b", "close-check", "ch2", "E1"),
         order("c", "close-check", "ch3", "E2"),
         after("d", "reconcile", "book", "E2", &["a", "b"]),
+        order("e", "scan", "parts", "E2"),
     ]));
     room.finish("a");
+    room.finish("e");
     room.run("b", 1);
     room.order("b").checked = vec![span((5, 0), (6, 10))];
     room.order("b").status.steps.done = 1;
@@ -72,7 +107,7 @@ fn halfway() -> (Room, Vec<Slip>) {
     c.begun = true;
     c.status.state = TaskState::Interrupted;
     c.status.why = Some(GapWhy::ServiceDown {});
-    (1..=12).for_each(|number| room.wonder(number, &[chapter(1), chapter(3)], Some("a")));
+    (1..=60).for_each(|number| room.wonder(number, &[chapter(1), chapter(3)], Some("a")));
     let spans = [9, 11, 13, 15, 16].map(|number| span((number, 0), (number, 10)));
     room.gaps = vec![OpenGap {
         order: OrderKey("c".into()),
@@ -89,51 +124,41 @@ fn halfway() -> (Room, Vec<Slip>) {
         refs: [Ref::Request(2)].into(),
     }];
     room.basis.replanned = vec![ReplanWhy::RequestChanged];
-    let order = room.order("a").order.clone();
     let at = Position {
         paragraph: id(2),
         start: 0,
         end: 3,
     };
-    let done = Facts {
-        state: TaskState::Done,
-        why: None,
-        step: None,
-        gaps: vec![],
-        checked: order.spans.clone(),
-        counts: Some(Counts {
-            found: 5,
-            unsourced: 2,
-            repeated: 3,
-            bad_quotes: 1,
-        }),
-        products: vec![],
-        instructions: vec![],
-        open: vec![],
-        notes: vec![Note {
-            text: "灯灭了两回".into(),
-            at: Some(at),
-        }],
+    let note = Note {
+        text: "灯灭了两回".into(),
+        at: Some(at),
     };
-    let slips = vec![slip(&order, &done, &room.layout).unwrap()];
+    let slips = vec![
+        ended(&mut room, "a", &[chapter(1)], [5, 2, 3, 1], &[note]),
+        ended(&mut room, "e", &parts, [20, 10, 40, 60], &[]),
+        ended(&mut room, "c", &[], [0; 4], &[]),
+    ];
     (room, slips)
 }
 
 /// 每一轮都要看得见的：少一样，总管就会做错。
 fn must_have(text: &str, room: &Room) {
-    assert!(text.contains(SAID), "编辑的话一字不改");
+    let line = format!("E1：{}\n", said());
+    assert!(text.contains(&line), "编辑的话一字不改");
+    assert_eq!(room.questions.len(), 60);
     for one in &room.questions {
-        let line = format!("Q{}：{}", one.number, one.text);
+        let at = "第 1 章第 1 段到第 4 段；第 3 章第 1 段到第 4 段；出自 a";
+        let line = format!("Q{}：{}（{at}）\n", one.number, one.text);
         assert!(text.contains(&line), "{line}");
     }
     for part in [
         "E2：查全书。",
-        "共 4 张单，没开始 1，在做 1，做完 1，停着 1",
+        "共 5 张单，没开始 1，在做 1，做完 2，停着 1",
         "上次重排是因为：编辑改了要求",
         "- b｜分段细查｜第 2 章第 1 段到第 4 段｜在做，1/3 步｜连着 1 次没有进展｜已核 第 2 章第 1 段到第 2 段",
-        "- c｜分段细查",
-        "新发现 5，其中没有来源的 2；重复的 3；引文核不上的 1",
-        "【未决项】12 条，全在这里",
+        "- c｜分段细查｜第 3 章第 1 段到第 4 段｜停着，0/3 步｜模型服务连不上",
+        "新发现 25，其中没有来源的 12；重复的 43；引文核不上的 61",
+        "【未决项】60 条，全在这里",
         "G1：c 的 find，模型服务连不上（第 3 章第 1 段；第 3 章第 3 段；第 4 章第 1 段；第 4 章第 3 段到第 4 段）",
         "做不到：要看封面图，编辑问了封面（E2）",
         PLAN_RETURNS,
@@ -152,6 +177,9 @@ fn the_card_says_where_things_stand() {
     let text = &page.text;
     assert!(text.contains("- a，第 1 章第 2 段：灯灭了两回"));
     assert!(text.contains("- d｜跨章核对｜没开始，0/3 步｜等 a、b｜交 发现"));
+    // 范围处数多的只说前面几处，一定写明一共几处。
+    let some = "- e｜单轮专项｜第 1 章第 2 段；第 1 章第 4 段；第 2 章第 2 段等 4 处｜做完";
+    assert!(text.contains(some), "{text}");
     let heads: Vec<_> = text.lines().filter(|line| line.starts_with('【')).collect();
     let heads: Vec<_> = heads
         .iter()
@@ -171,6 +199,35 @@ fn the_card_says_where_things_stand() {
             "【约定的返回",
         ]
     );
+}
+
+/// 一处也没有查成的单不算数：写成“新发现 0”，就读成了没有问题。查过而没有的，照写 0。
+#[test]
+fn nothing_checked_is_not_counted_as_nothing_found() {
+    let mut room = Room::new(&["查全书。"]).with(json!([
+        order("a", "close-check", "ch1", "E1"),
+        order("b", "close-check", "ch2", "E1"),
+        order("c", "scan-and-keep", "ch3", "E1"),
+    ]));
+    let old = room.order("a");
+    old.status.state = TaskState::Interrupted;
+    old.status.why = Some(GapWhy::NoModel {});
+    room.finish("b");
+    let none = [0; 4];
+    let stopped = ended(&mut room, "a", &[], none, &[]);
+    // 开工以前就查出越权的那一张。
+    let blocked = ended(&mut room, "c", &[], none, &[]);
+    let clean = ended(&mut room, "b", &[chapter(2)], none, &[]);
+    let counts = |slips: &[Slip]| {
+        let page = card(&room.desk(), &more(slips, &[]), ROOMY).unwrap();
+        let mut lines = page.text.lines();
+        let line = lines.find(|line| line.starts_with("【计数】")).unwrap();
+        line.to_owned()
+    };
+    let text = counts(&[stopped.clone(), blocked.clone()]);
+    assert_eq!(text, "【计数】交发现的单还没有一张查成。");
+    let text = counts(&[stopped, blocked, clean]);
+    assert!(text.contains("新发现 0，"), "{text}");
 }
 
 /// 装不下时先去掉取回来的材料，再去掉留言、做完的单，最后连句柄也去掉；去掉了什么都说得出。
@@ -320,5 +377,5 @@ fn a_withdrawn_request_keeps_its_number() {
     assert!(text.contains("E1（已撤回）：查标点。\nE2：查人名。\n"));
     let empty = page(&Room::new(&[]));
     assert!(empty.contains("编辑没有另外说话"));
-    assert!(empty.contains("交发现的单还没有一张收尾"));
+    assert!(empty.contains("交发现的单还没有一张查成"));
 }

@@ -27,7 +27,8 @@ pub struct Desk<'a> {
     pub standard: OnStandard<'a>,
     /// 这次准用的片段。没有放进来的，计划里写了也不认，所以不给写档案的任务就别放会写档案的。
     pub fragments: &'a [Fragment],
-    /// 准看的范围，照稿件的先后。要补缺口的，把缺口也当一处放进来。
+    /// 准看的范围，照稿件的先后。要补缺口的，把缺口也当一处放进来：对着什么照原来那张单，
+    /// 正文的哪几处照缺口。
     pub places: &'a [Place],
     /// 编辑说过的话，`E1`、`E2`……
     pub requests: &'a [Request],
@@ -40,6 +41,8 @@ pub struct Desk<'a> {
     /// 授权里冻结的那一版稿件。
     pub layout: &'a Layout,
     /// 已经有的单，照计划的先后。第一次排计划时是空的，或者只有定标准的那一张。
+    ///
+    /// 作废了的以后都不要再放进来，库里删不掉就照 [`Basis::withdrawn`] 滤掉：它们没有做过，放进来会被当成停下的。
     pub orders: &'a [Existing],
     /// 上次排好计划时存下的 [`Basis`]。第一次用 `Basis::default()`。
     pub basis: &'a Basis,
@@ -96,7 +99,7 @@ pub struct Place {
     pub book: BookId,
     pub manuscript: ManuscriptId,
     pub target: Target,
-    /// 正文的哪几处。写明头尾。
+    /// 正文的哪几处。写明头尾，整章、整本的要写全：少了一段就是只准看其中几段。
     pub spans: Vec<Span>,
 }
 
@@ -172,6 +175,8 @@ impl Existing {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Basis {
+    /// 排过计划没有。没有排过的，什么也不叫重排。
+    pub planned: bool,
     pub requests: Vec<Request>,
     /// 当时已经知道的未决项。
     pub questions: BTreeSet<u32>,
@@ -179,6 +184,8 @@ pub struct Basis {
     pub stopped: BTreeSet<OrderKey>,
     /// 接着停滞的单做的几张。它们不再因为停滞重排，到第三次就停，不然永远停不下来。
     pub retried: BTreeSet<OrderKey>,
+    /// 历次重排作废的单。它们不再放进 [`Desk::orders`]，名字也不能再用。
+    pub withdrawn: BTreeSet<OrderKey>,
     /// 每张单接的是哪几条。
     pub refs: BTreeMap<OrderKey, BTreeSet<Ref>>,
     /// 总管说做不到的。
@@ -268,6 +275,45 @@ impl Desk<'_> {
         self.stalled(old)
             || old.status.why == Some(GapWhy::NoProgress {})
             || (retried && self.stand(old) != Stand::Done)
+    }
+
+    /// 照原样再来一遍也没有用的：停滞过，或者同样的错连着出。全做完了的不算。
+    pub(super) fn no_use(&self, old: &Existing) -> bool {
+        let status = &old.status;
+        let failing = status.stalled >= REPLAN || status.why == Some(GapWhy::SameError {});
+        self.stuck(old) || (failing && status.state != TaskState::Done)
+    }
+
+    /// 这个名字用过没有，作废了的也算。
+    pub(super) fn used(&self, key: &str) -> bool {
+        let mut orders = self.orders.iter().map(|old| &old.order.key);
+        orders.any(|old| old.0 == key) || self.basis.withdrawn.iter().any(|old| old.0 == key)
+    }
+
+    /// 这一样东西占着正文的哪几处：整本、整章，标记所在的地方；文档不在正文里，空着。
+    ///
+    /// 章和标记在哪里，照准看的范围找，找不到的没有。
+    pub(super) fn extent(&self, target: Target) -> Option<Vec<Span>> {
+        let placed = || {
+            let same = self.places.iter().filter(|place| place.target == target);
+            let spans: Vec<_> = same.flat_map(|place| place.spans.iter().copied()).collect();
+            let spans = self.layout.union(&spans);
+            (!spans.is_empty()).then_some(spans)
+        };
+        match target {
+            Target::Manuscript { .. } => Some(self.layout.whole()),
+            Target::Chapter { .. } => Some(self.layout.chapters(&placed()?)),
+            Target::Mark { .. } => placed(),
+            Target::Document { .. } => Some(vec![]),
+        }
+    }
+
+    /// 一张单管到正文的哪几处：写明读哪几处的就是那几处，不读正文的是它对着的那一整样。
+    pub(super) fn reach(&self, target: Target, spans: &[Span]) -> Option<Vec<Span>> {
+        match spans {
+            [] => self.extent(target),
+            _ => Some(spans.to_vec()),
+        }
     }
 
     /// 第几句话。没有这一句的没有。

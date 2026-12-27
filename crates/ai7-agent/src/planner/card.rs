@@ -2,7 +2,11 @@
 //!
 //! 只有摘要、计数和句柄，没有原始发现。稿件的字只从 [`Material`] 进来，它只收 [`Shown`]。
 
-use ai7_protocol::work::{order::Span, status::TaskState, terms::Operator};
+use ai7_protocol::work::{
+    order::{Product, Span},
+    status::TaskState,
+    terms::Operator,
+};
 use ai7_runtime::ops::shown::Shown;
 
 use super::{
@@ -176,6 +180,10 @@ fn progress(desk: &Desk<'_>) -> String {
             .collect();
         text += &format!("上次重排是因为：{}。\n", why.join("；"));
     }
+    let gone: Vec<_> = desk.basis.withdrawn.iter().map(|key| &*key.0).collect();
+    if !gone.is_empty() {
+        text += &format!("作废的单用过、不能再用的名字：{}。\n", gone.join("、"));
+    }
     text
 }
 
@@ -240,7 +248,12 @@ fn places(spans: &[Span], desk: &Desk<'_>, most: usize) -> String {
 
 fn counts(slips: &[Slip]) -> String {
     let mut all: Option<Counts> = None;
-    for one in slips.iter().filter_map(|slip| slip.counts) {
+    // 一处也没有查成的，回执里不列“发现”，这里也不算：写成 0，就读成了没有问题。
+    let found = |slip: &&Slip| {
+        let mut products = slip.receipt.products.iter();
+        products.any(|one| matches!(one, Product::Findings { .. }))
+    };
+    for one in slips.iter().filter(found).filter_map(|slip| slip.counts) {
         let all = all.get_or_insert_default();
         all.found = all.found.saturating_add(one.found);
         all.unsourced = all.unsourced.saturating_add(one.unsourced);
@@ -248,7 +261,7 @@ fn counts(slips: &[Slip]) -> String {
         all.bad_quotes = all.bad_quotes.saturating_add(one.bad_quotes);
     }
     let Some(all) = all else {
-        return "【计数】交发现的单还没有一张收尾。\n".to_owned();
+        return "【计数】交发现的单还没有一张查成。\n".to_owned();
     };
     format!(
         "【计数】新发现 {}，其中没有来源的 {}；重复的 {}；引文核不上的 {}。明细在库里，按单号取。\n",

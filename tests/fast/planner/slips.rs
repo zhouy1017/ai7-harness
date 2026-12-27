@@ -14,9 +14,7 @@ use super::*;
 /// 细查第二、三章的一张单。
 fn checking() -> (Room, WorkOrder) {
     let room = Room::new(&["查全书。"]);
-    let mut check = order("check-1", "close-check", "ch2", "E1");
-    check["scope"] = json!(["ch2", "ch3"]);
-    let plan = room.plan(json!([check]));
+    let plan = room.plan(json!([order("check-1", "close-check", "ch2 ch3", "E1")]));
     let order = plan.orders[0].order.clone();
     assert_eq!(order.spans, [span((5, 0), (12, 10))]);
     (room, order)
@@ -84,6 +82,42 @@ fn what_was_not_checked_is_a_gap() {
     let whys: Vec<_> = gaps.iter().map(|gap| gap.why.clone()).collect();
     assert_eq!(whys, [GapWhy::BadAnswer {}, GapWhy::Skipped {}]);
     assert_eq!(gaps[1].spans, [chapter(3)]);
+}
+
+/// 收在哪个状态就写哪个状态，不往好里说；几处缺口原因不同，一处也不少，都不算核过。
+#[test]
+fn an_ending_is_not_made_to_look_better() {
+    let all = [chapter(2), chapter(3)];
+    let mut failed = facts(TaskState::Failed, &all);
+    failed.why = Some(GapWhy::BadAnswer {});
+    let ending = made(&failed).receipt.ending;
+    assert_eq!(ending.state(), TaskState::Failed);
+    assert_eq!(ending.gaps()[0].why, GapWhy::BadAnswer {});
+
+    // 说有缺口却没有说是哪一处的，也不能写成做完。
+    let ending = made(&facts(TaskState::DoneWithGaps, &all)).receipt.ending;
+    assert_eq!(ending.state(), TaskState::DoneWithGaps);
+    assert_eq!(ending.gaps().len(), 1);
+
+    let gap = |step: &str, number, why| Gap {
+        step: Some(step.into()),
+        spans: vec![span((number, 0), (number, 10))],
+        why,
+    };
+    let gaps = vec![
+        gap("find", 6, GapWhy::BadAnswer {}),
+        gap("quote", 10, GapWhy::QuoteNotFound {}),
+    ];
+    let mut two = facts(TaskState::DoneWithGaps, &all);
+    two.gaps = gaps.clone();
+    let slip = made(&two);
+    assert_eq!(slip.receipt.ending, Ending::DoneWithGaps { gaps });
+    let checked = [
+        span((5, 0), (5, 10)),
+        span((7, 0), (9, 10)),
+        span((11, 0), (12, 10)),
+    ];
+    assert_eq!(slip.receipt.checked, checked);
 }
 
 /// 停下的写明因为什么、卡在哪一步；取消的没有说也写取消；没有收尾、说不出原因的没有回单。
