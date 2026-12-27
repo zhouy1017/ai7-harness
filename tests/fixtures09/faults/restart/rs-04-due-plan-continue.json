@@ -1,0 +1,97 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-04-due-plan-continue",
+  "category": "跨重启接管",
+  "subcategory": "到期恢复计划（可续）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "新进程启动后处理已到 continue_at 的‘已排程’计划；本机复查全部通过。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787191300,
+    "plan": {
+      "state": "已排程",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 0
+    },
+    "pending_items": [
+      {
+        "id": "item-1",
+        "send_state": "未发"
+      },
+      {
+        "id": "item-2",
+        "send_state": "已落盘明确未受理"
+      }
+    ],
+    "unknown_items": [
+      {
+        "id": "item-3",
+        "send_state": "结果不明"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "可接着做：抢占探路锁后本机复查通过，发一条探路，只续未发和明确未受理项。",
+    "can_continue": true,
+    "plan_transition": [
+      "已排程",
+      "触发中（p2）"
+    ],
+    "local_recheck": "通过",
+    "probe": {
+      "concurrency": 1,
+      "probes": 1
+    },
+    "continue_items": [
+      "item-1",
+      "item-2"
+    ],
+    "keep_hanging_items": [
+      "item-3"
+    ],
+    "on_probe_success": "恢复并发；同池多待续任务按队序共用探路结果。",
+    "handling": [
+      "自动触发先带进程代号原子抢占：已排程 → 触发中（p2）。",
+      "抢占后先本机复查进程归属、任务状态、各代号与绑定五元组，以及无登录或升级占用。",
+      "只续未发与已落盘明确未受理项，结果不明继续挂起；先并发 1 发一条探路。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "自动触发先带进程代号原子抢占：已排程 → 触发中；手动与定时共用同池/同槽探路锁。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "抢占后先本机复查；仅续未发和已落盘明确未受理项，结果不明继续挂起；先并发 1 发一条探路。"
+    }
+  ],
+  "implementation": [],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

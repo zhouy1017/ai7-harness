@@ -1,0 +1,76 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-02-base-url-leak",
+  "category": "环境净化反例",
+  "subcategory": "变量白名单：*_BASE_URL 未清零",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "父进程带有多个接口地址变量；若未强制清零，请求会被带到错误端点或携带密钥跨域。",
+  "input": {
+    "parent_environment": [
+      {
+        "name": "PATH",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "NO_PROXY",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "HTTPS_PROXY",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "ANTHROPIC_BASE_URL",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "OPENAI_BASE_URL",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "DEEPSEEK_BASE_URL",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "CUSTOM_BASE_URL",
+        "value": "合成-不是真的"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "接口地址必须清零：*_BASE_URL 不能带进子进程，避免错发或把密钥带到别家地址。",
+    "child_environment_kept": [
+      "HTTPS_PROXY",
+      "NO_PROXY",
+      "PATH"
+    ],
+    "child_environment_dropped": [
+      "ANTHROPIC_BASE_URL",
+      "CUSTOM_BASE_URL",
+      "DEEPSEEK_BASE_URL",
+      "OPENAI_BASE_URL"
+    ],
+    "must_not_contain_suffixes": [
+      "_API_KEY",
+      "_BASE_URL"
+    ],
+    "handling": [
+      "编译期强制清零全部 *_BASE_URL，即使通过其他方式写入也不放行。",
+      "只保留获准的本机代理变量和登录槽变量。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "强制清零全部 *_API_KEY 与 *_BASE_URL，防误扣接口费或错发。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/environment.rs"
+  ],
+  "notes": "自拟环境净化反例；部分变量名是自拟的：CUSTOM_BASE_URL、DEEPSEEK_BASE_URL；所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+}

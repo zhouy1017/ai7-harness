@@ -1,0 +1,72 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-13-cancelled-plan-not-triggered",
+  "category": "跨重启接管",
+  "subcategory": "到期恢复计划（已取消）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "计划已被取消；重启后到期巡检走到这条计划。",
+  "input": {
+    "trigger": "timer_tick",
+    "process_now": "p2",
+    "now": 1787191300,
+    "master_switch_on": true,
+    "plan": {
+      "state": "已取消",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 0
+    },
+    "pending_items": [
+      {
+        "id": "item-1",
+        "send_state": "未发"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "不触发：计划已取消，到点不自动续，也不发探路。",
+    "triggered": false,
+    "can_continue": false,
+    "probes": 0,
+    "plan_transition": [
+      "已取消",
+      "已取消"
+    ],
+    "handling": [
+      "单任务取消后该计划不再自动继续；到点巡检跳过。",
+      "只有编辑重新打开或手动‘立即重试’才另走对应规则。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "到点自动继续受总开关与单任务取消约束。"
+    }
+  ],
+  "implementation": [],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

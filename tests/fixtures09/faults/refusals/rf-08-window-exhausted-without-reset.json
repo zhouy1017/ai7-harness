@@ -1,0 +1,57 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-08-window-exhausted-without-reset",
+  "category": "五类服务端拒单",
+  "subcategory": "②b 窗口用尽（明确未受理，无重置时间）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连对话格式收到 429，错误码 organization_spend_limit_exceeded，没有 retry-after。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 429,
+      "body": {
+        "error": {
+          "code": "organization_spend_limit_exceeded"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "判为②b 窗口用尽但没有重置时间；不排程，显示‘重置时间未知’，只给‘立即重试’。",
+    "outcome": {
+      "kind": "refused",
+      "class": "window_exhausted",
+      "resets_at": null
+    },
+    "retry": {
+      "rule": "editor_only"
+    },
+    "certainly_not_accepted": true,
+    "schedule_auto_continue": false,
+    "handling": [
+      "没有重置时间则不写恢复计划，界面显示‘重置时间未知’。",
+      "只给编辑‘立即重试’入口，不自动续跑。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ②b",
+      "point": "无重置时间则不排程，显示“重置时间未知”并只给“立即重试”。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ②b",
+      "point": "错误码 organization_spend_limit_exceeded 归窗口用尽：条文没写，来自代码（http/refusal.rs）。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

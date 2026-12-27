@@ -1,0 +1,81 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-15-consecutive-3-no-progress-stop",
+  "category": "跨重启接管",
+  "subcategory": "到期恢复计划（连续无进展止损）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "同一计划已有 2 次到点无进展，本次是第 3 次触发后探路仍无进展。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787191300,
+    "plan": {
+      "state": "触发中",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 2,
+      "process": "p2"
+    },
+    "probe_result": {
+      "kind": "no_progress",
+      "complete_receipts_since_due": 0
+    }
+  },
+  "expected": {
+    "summary": "哨兵止损：连续第 3 次到点无进展，停止自动继续。",
+    "can_continue": false,
+    "auto_continue": false,
+    "consecutive_no_progress_after": 3,
+    "plan_transition": [
+      "触发中（p2）",
+      "未能继续"
+    ],
+    "stop_reason": "连续 3 次到点无进展哨兵止损",
+    "handling": [
+      "“无进展”指这一次到点后没有一条请求拿到完整回执。",
+      "连续 3 次到点无进展即哨兵止损。",
+      "停止自动继续，记“未能继续”，原因另存；不发第 4 次自动探路。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "连续 3 次到点无进展哨兵止损，次数标着【待验】。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "“无进展”指这一次到点后没有一条请求拿到完整回执。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "停续和超过 24 小时都落在 未能继续，原因另存；编辑点“立即重试”另开一次，不改旧记录。"
+    }
+  ],
+  "implementation": [],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

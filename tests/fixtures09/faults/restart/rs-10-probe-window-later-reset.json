@@ -1,0 +1,103 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-10-probe-window-later-reset",
+  "category": "跨重启接管",
+  "subcategory": "探路再遇窗口拒单（带更晚重置时间）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "p2 持有触发中并发出单条探路，探路收到带 retry-after=3600 秒的 429 窗口拒单。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787191300,
+    "plan": {
+      "state": "触发中",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 0,
+      "process": "p2"
+    },
+    "probe_response": {
+      "status": 429,
+      "headers": {
+        "retry-after": "3600"
+      },
+      "body": {
+        "error": {
+          "code": "rate_limit_exceeded"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "改期并回到已排程：探路再遇带 ≤31 天更晚重置时间的窗口拒单，更新时间并置 rescheduled。",
+    "can_continue": true,
+    "auto_continue": true,
+    "probe_outcome": {
+      "kind": "refused",
+      "class": "window_exhausted",
+      "resets_at": 1787194900
+    },
+    "plan_transition": [
+      "触发中（p2）",
+      "已排程"
+    ],
+    "new_resets_at": 1787194900,
+    "new_continue_at": 1787194960,
+    "rescheduled": true,
+    "handling": [
+      "探路再遇窗口拒单，给了 ≤31 天更晚 resets_at 时更新重置时间。",
+      "置 rescheduled 标记并原子回到已排程；新 continue_at = 新 resets_at + 60 秒。",
+      "这一次到点后没有一条请求拿到完整回执，算一次无进展，计数从 0 记到 1。"
+    ],
+    "consecutive_no_progress_after": 1
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "探路再遇窗口拒单给了 ≤31 天更晚重置时间则改期并原子回到已排程。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "新的 continue_at 按 resets_at + 60 秒【待验】算。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "“无进展”指这一次到点后没有一条请求拿到完整回执。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "窗口拒单的回执不算“完整回执”，所以这次计 1：条文没写明，是推断。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

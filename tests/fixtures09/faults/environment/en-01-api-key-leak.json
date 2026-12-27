@@ -1,0 +1,81 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-01-api-key-leak",
+  "category": "环境净化反例",
+  "subcategory": "变量白名单：*_API_KEY 未清零",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "父进程带有多种接口密钥环境变量；若过滤不彻底，密钥会被带进官方客户端子进程。",
+  "input": {
+    "parent_environment": [
+      {
+        "name": "PATH",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "HTTPS_PROXY",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "CLAUDE_CONFIG_DIR",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "CODEX_HOME",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "ANTHROPIC_API_KEY",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "OPENAI_API_KEY",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "DEEPSEEK_API_KEY",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "GEMINI_API_KEY",
+        "value": "合成-不是真的"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "接口密钥必须清零：*_API_KEY 即使出现在父进程，也不能带进子进程。",
+    "child_environment_kept": [
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "HTTPS_PROXY",
+      "PATH"
+    ],
+    "child_environment_dropped": [
+      "ANTHROPIC_API_KEY",
+      "DEEPSEEK_API_KEY",
+      "GEMINI_API_KEY",
+      "OPENAI_API_KEY"
+    ],
+    "must_not_contain_suffixes": [
+      "_API_KEY",
+      "_BASE_URL"
+    ],
+    "handling": [
+      "每次请求新进程，空临时工作目录，只透传白名单环境变量。",
+      "白名单之外，编译期强制清零全部 *_API_KEY 与 *_BASE_URL，防误扣接口费。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "每次请求新进程、白名单环境变量，强制清零全部 *_API_KEY 与 *_BASE_URL。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/environment.rs"
+  ],
+  "notes": "自拟环境净化反例；变量名照常见写法写，没有逐个核对官方出处（CUSTOM_BASE_URL 等几个点了名的自拟名字本份没有用到）；所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+}
