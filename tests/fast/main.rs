@@ -1,6 +1,7 @@
 //! 快集：每次合入都跑。一个域一个模块，任务只写自己域的目录。
 
 mod archive;
+mod archive_calc;
 mod ask;
 mod backup;
 mod builtin_skills;
@@ -9,6 +10,7 @@ mod cli_track;
 mod cli_updater;
 mod delivery;
 mod document_kinds;
+mod document_writing;
 mod documents;
 mod edit;
 mod entry;

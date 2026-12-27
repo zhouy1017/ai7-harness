@@ -63,6 +63,7 @@ dependencies = [
  "ai7-tasks",
  "ai7-tests",
  "ai7-text",
+ "serde",
 ]
 
 [[package]]
@@ -431,6 +432,8 @@ dependencies = [
  "ai7-store",
  "ai7-tests",
  "ai7-text",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
