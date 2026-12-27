@@ -27,7 +27,7 @@ use ai7_protocol::{
 use ai7_store::{parse, unreadable};
 use rusqlite::{Connection, Row};
 
-use super::{Layout, Marked, digest_of, digest_over, live, versions};
+use super::{Layout, Marked, digest_of, live, versions};
 use crate::still_there;
 
 const ROWS: &str = "SELECT stage, unit_kind, unit, state, content, why, task FROM coverage";
@@ -120,16 +120,17 @@ fn account(connection: &Connection, manuscript: ManuscriptId) -> Result<Account,
     let id_of = |chapter: Option<ChapterId>| chapter.map_or(front.clone(), |c| c.to_string());
     // 每一章现在的摘要，和它里面头尾两段。
     let chapters = layout.chapters();
-    let mut within: HashMap<String, Vec<usize>> = HashMap::new();
-    for (at, p) in layout.live() {
-        within.entry(id_of(p.chapter)).or_default().push(at);
-    }
-    let digest =
-        |all: &[usize]| digest_over(all.iter().map(|at| layout.paragraphs[*at].text.as_str()));
-    let chapter_digests: HashMap<&String, [u8; 32]> =
-        within.iter().map(|(id, all)| (id, digest(all))).collect();
-    let everything: Vec<usize> = layout.live().map(|(at, _)| at).collect();
-    let whole_digest = digest(&everything);
+    let within: HashMap<String, Vec<usize>> = layout
+        .within()
+        .into_iter()
+        .map(|(chapter, all)| (id_of(chapter), all))
+        .collect();
+    let chapter_digests: HashMap<&String, [u8; 32]> = within
+        .iter()
+        .map(|(id, all)| (id, layout.digest(all)))
+        .collect();
+    let everything = layout.everything();
+    let whole_digest = layout.digest(&everything);
 
     // 整卷、整本的一个单位。
     let spanning = |stage, row: Option<&Written>, all: &[usize], now: [u8; 32]| {
@@ -174,7 +175,7 @@ fn account(connection: &Connection, manuscript: ManuscriptId) -> Result<Account,
                             .iter()
                             .flat_map(|id| within[id].iter().copied())
                             .collect();
-                        let now = if whole { digest(&all) } else { [0; 32] };
+                        let now = if whole { layout.digest(&all) } else { [0; 32] };
                         let row = rows.get(&(stage, U::Volume, volume.clone()));
                         spanning(stage, row, &all, now)
                     })

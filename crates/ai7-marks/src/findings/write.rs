@@ -1,6 +1,9 @@
 //! 写：记下发现、复审答复、去向、落稿、查过哪里。
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use ai7_manuscript::{
     books::book_of,
@@ -436,8 +439,13 @@ pub fn land(
 /// - 一卷：里面各章依次，每章照上面排。
 /// - 整本：全部正文，再全部脚注，再全部尾注。
 ///
+/// 记整章时，查成了的结论（不是未核、拒单、不明、没读全）文字又和现在的对得上，里面各段早先的行在同一次
+/// 写入里收掉；同一次交来的段不收，照旧盖在整章上面。
+///
 /// 跨卷疑点的卷按整章分，彼此不共用一章；一章分在几个窗口里的，这几个窗口合成一卷记。记一卷或整本时，
-/// 和它范围重叠的旧卷、旧整本在同一次写入里收掉。
+/// 和它范围重叠的旧卷、旧整本在同一次写入里收掉，同一次交来的互相不收。分法是冻结那一版的，查的时候
+/// 稿件改了章次的：头尾有一章没有了、次序颠倒了的卷不记，像删掉的段一样；因此重叠的照记，读出来是
+/// “改动后未查”。
 #[derive(Debug, Clone, Copy)]
 pub enum Unit<'a> {
     Paragraph {
@@ -478,31 +486,90 @@ const SPLITS: &str = "SELECT unit_kind, unit FROM coverage
      WHERE stage = ?1 AND unit_kind IN ('volume', 'manuscript')";
 const RETIRE: &str = "DELETE FROM coverage WHERE stage = ?1 AND unit_kind = ?2 AND unit = ?3";
 
-/// 收掉早先分法里和这一处范围重叠的跨卷疑点行，单位完全相同的留给 [`COVER`] 照旧更新。返回收了几行。
-fn retire_split(
+fn retire(
+    write: &Write<'_>,
+    stage: CoverageStage,
+    kind: &str,
+    unit: &str,
+) -> Result<usize, ServiceError> {
+    write
+        .prepare_cached(RETIRE)
+        .and_then(|mut delete| delete.execute([&name(&stage), kind, unit]))
+        .map_err(not_written)
+}
+
+/// 这次交来的跨卷疑点的一卷或整本。
+struct Split {
+    kind: String,
+    unit: String,
+    /// 现在包哪几章。
+    span: Range<usize>,
+    /// 交来的文字和现在的对得上。
+    fresh: bool,
+}
+
+/// 这一卷或整本现在包哪几章。头尾有一章没有了、次序颠倒了的卷没有。
+fn split_of(
+    layout: &Layout,
+    within: &HashMap<Option<ChapterId>, Vec<usize>>,
+    ids: &[String],
+    kind: CoverageUnit,
+    unit: &str,
+    content: [u8; 32],
+) -> Option<Split> {
+    let (span, all) = if kind == CoverageUnit::Manuscript {
+        (0..ids.len(), layout.everything())
+    } else {
+        let (span, whole) = volume_span(ids, unit);
+        if !whole {
+            return None;
+        }
+        let chapters = layout.chapters();
+        let all = chapters[span.clone()].iter();
+        let all = all.flat_map(|chapter| within[chapter].iter().copied());
+        (span, all.collect())
+    };
+    Some(Split {
+        kind: name(&kind),
+        unit: unit.to_owned(),
+        fresh: content == layout.digest(&all),
+        span,
+    })
+}
+
+/// 收掉早先分法里和这次交来的范围重叠的跨卷疑点行；这次交来的单位留给 [`COVER`] 照旧更新。返回收了几行。
+fn retire_splits(
     write: &Write<'_>,
     ids: &[String],
-    keep: (CoverageUnit, &str),
-    span: &Range<usize>,
+    splits: &[Split],
 ) -> Result<usize, ServiceError> {
-    let stage = name(&CoverageStage::CrossCheck);
+    if splits.is_empty() {
+        return Ok(0);
+    }
+    let stage = CoverageStage::CrossCheck;
     let rows: Vec<(String, String)> = write
         .prepare_cached(SPLITS)
         .and_then(|mut query| {
             query
-                .query_map([&stage], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .query_map([name(&stage)], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect()
         })
         .map_err(not_written)?;
     let mut gone = 0;
     for (kind, unit) in rows {
-        let volume = kind == name(&CoverageUnit::Volume);
-        let same = kind == name(&keep.0) && unit == keep.1;
-        if !same && (!volume || overlap(&volume_span(ids, &unit).0, span)) {
-            gone += write
-                .prepare_cached(RETIRE)
-                .and_then(|mut delete| delete.execute([&stage, &kind, &unit]))
-                .map_err(not_written)?;
+        if splits
+            .iter()
+            .any(|one| one.kind == kind && one.unit == unit)
+        {
+            continue;
+        }
+        let span = (kind == name(&CoverageUnit::Volume)).then(|| volume_span(ids, &unit).0);
+        // 旧整本和谁都重叠。
+        if splits
+            .iter()
+            .any(|one| span.as_ref().is_none_or(|old| overlap(old, &one.span)))
+        {
+            gone += retire(write, stage, &kind, &unit)?;
         }
     }
     Ok(gone)
@@ -532,7 +599,16 @@ pub fn cover(
     let front = manuscript.to_string();
     let chapter_id = |chapter: Option<ChapterId>| chapter.map_or(front.clone(), |c| c.to_string());
     let ids: Vec<String> = layout.chapters().into_iter().map(chapter_id).collect();
-    let mut volumes: Vec<Range<usize>> = Vec::new();
+    let within = layout.within();
+    // 这次按段记了的，记整章时不收。
+    let named: HashSet<(CoverageStage, ParagraphId)> = covered
+        .iter()
+        .filter_map(|one| match one.unit {
+            Unit::Paragraph { id, .. } => Some((one.stage, id)),
+            _ => None,
+        })
+        .collect();
+    let mut splits: Vec<Split> = Vec::new();
     let mut changed = 0;
     for one in covered {
         if one.state == CoverageState::Changed
@@ -579,15 +655,35 @@ pub fn cover(
         if one.stage == CoverageStage::CrossCheck
             && matches!(kind, CoverageUnit::Volume | CoverageUnit::Manuscript)
         {
-            let span = match kind {
-                CoverageUnit::Volume => volume_span(&ids, &unit).0,
-                _ => 0..ids.len(),
+            // 头尾对不上了的卷不记，也不收别的卷。
+            let Some(split) = split_of(&layout, &within, &ids, kind, &unit, content) else {
+                continue;
             };
-            if volumes.iter().any(|other| overlap(other, &span)) {
+            // 两卷的文字都是现在的还重叠，是调用方分错了；因为稿件后来改了章次才重叠的不算。
+            let clashes = |other: &Split| other.fresh && overlap(&other.span, &split.span);
+            if split.fresh && splits.iter().any(clashes) {
                 return Err(refused("volumes do not share a chapter"));
             }
-            changed += retire_split(write, &ids, (kind, &unit), &span)?;
-            volumes.push(span);
+            splits.push(split);
+        }
+        let concluded = !matches!(
+            one.state,
+            CoverageState::Unchecked
+                | CoverageState::Refused
+                | CoverageState::Unknown
+                | CoverageState::NotReadWhole
+        );
+        if let Unit::Chapter { chapter, .. } = one.unit
+            && concluded
+            && let Some(all) = within.get(&chapter)
+            && content == layout.digest(all)
+        {
+            for id in all.iter().map(|at| layout.paragraphs[*at].id) {
+                if !named.contains(&(one.stage, id)) {
+                    let kind = name(&CoverageUnit::Paragraph);
+                    changed += retire(write, one.stage, &kind, &id.to_string())?;
+                }
+            }
         }
         changed += write
             .prepare_cached(COVER)
@@ -605,6 +701,7 @@ pub fn cover(
             })
             .map_err(not_written)?;
     }
+    changed += retire_splits(write, &ids, &splits)?;
     if changed > 0 {
         write.touch(book, Area::Findings)?;
     }

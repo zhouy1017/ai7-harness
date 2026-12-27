@@ -374,6 +374,62 @@ impl Desk {
         })
     }
 
+    /// 按整章记：哪一章、那一章现在交的全文。
+    fn whole_chapter(
+        &self,
+        stage: CoverageStage,
+        chapter: Option<ChapterId>,
+        texts: &[&str],
+        state: CoverageState,
+    ) {
+        let (m, task) = (self.f.manuscript, self.task);
+        let texts: Vec<String> = texts.iter().map(|one| (*one).to_owned()).collect();
+        let why = (state == CoverageState::Unknown).then_some(GapWhy::ResultUnknown {});
+        self.run(move |write| {
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let covered = [Covered {
+                stage,
+                unit: Unit::Chapter {
+                    chapter,
+                    texts: &texts,
+                },
+                state,
+                why: why.clone(),
+            }];
+            findings::cover(write, m, task, &covered)
+        })
+        .unwrap();
+    }
+
+    /// 发现清单、覆盖账、各章、缺口四处的版本号。
+    fn page_versions(&self) -> [u64; 4] {
+        let manuscript = self.f.manuscript;
+        let mut reader = self.f.book.read().unwrap();
+        let page = ReadFindings {
+            manuscript,
+            view: None,
+            filter: Box::default(),
+            after: None,
+        };
+        let coverage = ReadCoverage { manuscript };
+        let chapters = ReadChapterCoverage {
+            manuscript,
+            after: None,
+        };
+        let gaps = ReadGaps {
+            manuscript,
+            task: None,
+            states: vec![],
+            after: None,
+        };
+        [
+            findings::page(&mut reader, &page).unwrap().1.0,
+            findings::coverage(&mut reader, &coverage).unwrap().1.0,
+            findings::chapters(&mut reader, &chapters).unwrap().1.0,
+            findings::gaps(&mut reader, &gaps).unwrap().1.0,
+        ]
+    }
+
     fn marks(&self) -> usize {
         let mut reader = self.f.book.read().unwrap();
         let (counts, _) = ai7_marks::counts(&mut reader, self.f.manuscript).unwrap();
@@ -1089,11 +1145,15 @@ fn only_the_latest_way_of_splitting_is_counted() {
     assert_eq!(desk.stage(S), BTreeMap::from([count(C::Checked, 1)]));
     assert_eq!(desk.gaps(S), []);
 
-    // 一次交来的两卷不能共用一章。
+    // 一次交来、文字都对得上的两卷不能共用一章。
     assert!(
         desk.cross(&[
-            cross(first, &head, C::Checked),
-            cross(Some((Some(one), Some(two))), &tail, C::Checked),
+            cross(first, &[FRONT, OPENS, new], C::Checked),
+            cross(
+                Some((Some(one), Some(two))),
+                &[OPENS, new, TWO, THREE],
+                C::Checked
+            ),
         ])
         .is_err()
     );
@@ -1556,4 +1616,456 @@ fn a_book_with_nothing_left_still_reads_its_old_volumes() {
     );
     assert_eq!(desk.stage(CoverageStage::CrossCheck), BTreeMap::new());
     assert_eq!(desk.gaps(CoverageStage::CrossCheck), []);
+}
+
+/// 六段三章，每章两段。
+fn three_chapters() -> (Desk, [ChapterId; 3], [String; 6]) {
+    let texts = [
+        "第一章　渡口",
+        "船靠了岸。",
+        "第二章　入伏",
+        "天很热。",
+        "第三章　秋分",
+        "叶子黄了。",
+    ]
+    .map(str::to_owned);
+    let desk = Desk::of(
+        texts.iter().map(|t| Paragraph::body(t.as_str())).collect(),
+        [0, 2],
+    );
+    let third = ChapterId::random();
+    desk.edit(vec![EditChange::Chapter {
+        paragraph: desk.p[4],
+        chapter: Some(Chapter {
+            id: third,
+            title: None,
+        }),
+    }]);
+    let [one, two] = desk.chapters;
+    (desk, [one, two, third], texts)
+}
+
+/// 冻结那一版的分法：一章一卷。
+fn volumes(chapters: [ChapterId; 3], texts: &[String; 6]) -> Vec<Cross> {
+    chapters
+        .iter()
+        .zip(texts.chunks(2))
+        .map(|(chapter, texts)| {
+            let ends = Some((Some(*chapter), Some(*chapter)));
+            Cross {
+                volume: ends,
+                texts: texts.to_vec(),
+                state: CoverageState::Checked,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn chapters_merged_or_moved_while_being_checked_do_not_fail_the_write() {
+    use CoverageStage::CrossCheck as S;
+    use CoverageState as C;
+    // 查的时候第二章并进第一章，三卷和一条发现在同一次写入里交。
+    let (desk, chapters, texts) = three_chapters();
+    desk.edit(vec![EditChange::Chapter {
+        paragraph: desk.p[2],
+        chapter: None,
+    }]);
+    let (m, task, version) = (desk.f.manuscript, desk.task, desk.version);
+    let units = volumes(chapters, &texts);
+    let found = found(quoted(desk.p[1], &texts[1], "船"));
+    desk.run(move |write| {
+        let batch = Batch {
+            task,
+            step: "cross/0".into(),
+            work: WorkKind::CloseCheck,
+            model: Some("sample".into()),
+            version,
+            findings: vec![found.clone()],
+        };
+        findings::record(write, m, &batch)?;
+        let texts: Vec<Vec<&str>> = units
+            .iter()
+            .map(|one| one.texts.iter().map(String::as_str).collect())
+            .collect();
+        let covered: Vec<Covered<'_>> = units
+            .iter()
+            .zip(&texts)
+            .map(|(one, texts)| {
+                let (first, last) = one.volume.unwrap();
+                Covered {
+                    stage: S,
+                    unit: Unit::Volume { first, last, texts },
+                    state: one.state,
+                    why: None,
+                }
+            })
+            .collect();
+        findings::cover(write, m, task, &covered)
+    })
+    .unwrap();
+    assert_eq!(desk.all().len(), 1);
+    assert_eq!(
+        desk.stage(S),
+        BTreeMap::from([count(C::Changed, 1), count(C::Checked, 1)])
+    );
+
+    // 查的时候整章挪了位置：第二章挪到第三章后面，两卷按现在的章次算互相重叠。
+    let (desk, [one, two, three], texts) = three_chapters();
+    desk.edit(vec![
+        EditChange::Move {
+            paragraph: desk.p[2],
+            after: Some(desk.p[5]),
+        },
+        EditChange::Move {
+            paragraph: desk.p[3],
+            after: Some(desk.p[2]),
+        },
+    ]);
+    let all: Vec<&str> = texts.iter().map(String::as_str).collect();
+    desk.cross(&[
+        cross(Some((Some(one), Some(two))), &all[..4], C::Checked),
+        cross(Some((Some(three), Some(three))), &all[4..], C::Checked),
+    ])
+    .unwrap();
+    assert_eq!(
+        desk.stage(S),
+        BTreeMap::from([count(C::Changed, 1), count(C::Checked, 1)])
+    );
+    // 头尾次序颠倒了的卷不记，也不收别的卷。
+    desk.cross(&[cross(Some((Some(two), Some(three))), &all[2..], C::Checked)])
+        .unwrap();
+    assert_eq!(
+        desk.stage(S),
+        BTreeMap::from([count(C::Changed, 1), count(C::Checked, 1)])
+    );
+}
+
+#[test]
+fn a_late_volume_whose_chapters_are_gone_leaves_the_others_alone() {
+    use CoverageStage::CrossCheck as S;
+    use CoverageState as C;
+    let (desk, chapters, texts) = three_chapters();
+    let units = volumes(chapters, &texts);
+    desk.cross(&units[..2]).unwrap();
+    desk.edit(vec![EditChange::Chapter {
+        paragraph: desk.p[4],
+        chapter: None,
+    }]);
+    desk.cross(&units[2..]).unwrap();
+    assert_eq!(
+        desk.stage(S),
+        BTreeMap::from([count(C::Changed, 1), count(C::Checked, 1)]),
+        "一字没改的第一卷仍是已核"
+    );
+}
+
+#[test]
+fn recording_a_whole_chapter_replaces_what_its_paragraphs_said() {
+    use CoverageStage as S;
+    use CoverageState as C;
+    let desk = Desk::new();
+    let [one, two] = desk.chapters;
+    let new = "船要绕到对岸才能靠岸。";
+    let all = [(0, FRONT), (1, OPENS), (2, ONE), (3, TWO), (4, THREE)];
+
+    // 改过一段以后整章重读。
+    desk.cover(S::Read, &all, C::Checked);
+    desk.text(2, new);
+    desk.whole_chapter(S::Read, Some(one), &[OPENS, new], C::Updated);
+    assert_eq!(
+        desk.stage(S::Read),
+        BTreeMap::from([count(C::Checked, 3), count(C::Updated, 2)])
+    );
+    assert_eq!(desk.gaps(S::Read), []);
+
+    // 拿着改稿以前文字的整章结论，不收掉现在各段的。
+    desk.whole_chapter(S::Read, Some(one), &[OPENS, ONE], C::Checked);
+    desk.cover(S::Read, &[(2, new)], C::Checked);
+    desk.whole_chapter(S::Read, Some(one), &[OPENS, ONE], C::Checked);
+    assert_eq!(desk.stage(S::Read)[&format!("{:?}", C::Checked)], 4);
+
+    // 按段记过不明、没读全，整章补读以后缺口没有了。
+    for state in [C::Unknown, C::NotReadWhole] {
+        desk.cover(S::LocalCheck, &[(3, TWO)], C::Checked);
+        desk.cover_why(S::LocalCheck, &[(4, THREE)], state, None);
+        desk.whole_chapter(S::LocalCheck, Some(two), &[TWO, THREE], C::Checked);
+        assert_eq!(
+            desk.stage(S::LocalCheck),
+            BTreeMap::from([count(C::Checked, 2), count(C::Unchecked, 3)])
+        );
+    }
+
+    // 按段已核以后，整章记待补查、沿用旧稿，缺口要看得见。
+    let all = [(0, FRONT), (1, OPENS), (2, new), (3, TWO), (4, THREE)];
+    for state in [C::ToRecheck, C::KeptUnchecked] {
+        desk.cover(S::CloseCheck, &all, C::Checked);
+        desk.whole_chapter(S::CloseCheck, Some(two), &[TWO, THREE], state);
+        assert_eq!(desk.stage(S::CloseCheck)[&format!("{state:?}")], 2);
+        assert_eq!(desk.gaps(S::CloseCheck).len(), 1);
+    }
+
+    // 整章没查成，不抹掉查过的段。
+    desk.cover(S::Recheck, &[(3, TWO)], C::Checked);
+    desk.whole_chapter(S::Recheck, Some(two), &[TWO, THREE], C::Unknown);
+    assert_eq!(
+        desk.stage(S::Recheck),
+        BTreeMap::from([
+            count(C::Checked, 1),
+            count(C::Unknown, 1),
+            count(C::Unchecked, 3)
+        ])
+    );
+
+    // 同一次写入里另记了的段照旧盖在整章上面，重交也不变。
+    let (m, task) = (desk.f.manuscript, desk.task);
+    let third = desk.p[4];
+    for _ in 0..2 {
+        desk.run(move |write| {
+            let covered = [
+                Covered {
+                    stage: S::Read,
+                    unit: Unit::Paragraph {
+                        id: third,
+                        text: THREE,
+                    },
+                    state: C::Skipped,
+                    why: None,
+                },
+                Covered {
+                    stage: S::Read,
+                    unit: Unit::Chapter {
+                        chapter: Some(two),
+                        texts: &[TWO, THREE],
+                    },
+                    state: C::Checked,
+                    why: None,
+                },
+            ];
+            findings::cover(write, m, task, &covered)
+        })
+        .unwrap();
+        assert_eq!(desk.stage(S::Read)[&format!("{:?}", C::Skipped)], 1);
+    }
+    desk.whole_chapter(S::Read, Some(one), &[OPENS, new], C::Updated);
+    let after = desk.page_versions();
+    desk.whole_chapter(S::Read, Some(one), &[OPENS, new], C::Updated);
+    assert_eq!(desk.page_versions(), after, "重交什么也不添");
+}
+
+#[test]
+fn a_note_whose_referring_paragraph_was_taken_out_goes_to_the_last_chapter() {
+    use CoverageStage as S;
+    use CoverageState as C;
+    // 引注的那一段一回是第一章中间的，一回是卷首唯一的一段。
+    for front in [false, true] {
+        let foot = Paragraph {
+            part: Part::Footnote,
+            ..Paragraph::body("注：渡口旧称。")
+        };
+        let mut noted = Paragraph::body("带注号的一段。");
+        noted
+            .set_anchors(&[Anchor {
+                at: 1,
+                what: Anchored::Note { note: foot.id },
+            }])
+            .unwrap();
+        let mut paragraphs = [OPENS, ONE, TWO, THREE].map(Paragraph::body).to_vec();
+        let at = if front { 0 } else { 1 };
+        paragraphs.insert(at, noted);
+        paragraphs.push(foot.clone());
+        let opens = if front { [1, 3] } else { [0, 3] };
+        let desk = Desk::of(paragraphs, opens);
+        desk.edit(vec![EditChange::Remove {
+            paragraph: desk.p[at],
+        }]);
+        let [one, two] = desk.chapters;
+        let head = [OPENS, ONE];
+        let tail = [TWO, THREE, foot.text.as_str()];
+        desk.whole_chapter(S::Read, Some(one), &head, C::Checked);
+        desk.whole_chapter(S::Read, Some(two), &tail, C::Checked);
+        desk.cross(&[
+            cross(Some((Some(one), Some(one))), &head, C::Checked),
+            cross(Some((Some(two), Some(two))), &tail, C::Checked),
+        ])
+        .unwrap();
+        assert_eq!(desk.stage(S::Read), BTreeMap::from([count(C::Checked, 5)]));
+        assert_eq!(
+            desk.stage(S::CrossCheck),
+            BTreeMap::from([count(C::Checked, 2)])
+        );
+        assert_eq!(desk.gaps(S::CrossCheck), []);
+        let chapters: Vec<_> = desk.chapters().iter().map(|c| c.chapter).collect();
+        assert_eq!(chapters, [Some(one), Some(two)]);
+    }
+}
+
+#[test]
+fn a_change_of_words_alone_moves_the_version_of_every_page_that_shows_them() {
+    let desk = Desk::new();
+    desk.record(vec![desk.typo()]);
+    let before = desk.page_versions();
+    // 改的是没有标记、没有发现的一段。
+    desk.text(0, "卷首另写的话。");
+    let after = desk.page_versions();
+    assert!(before.iter().zip(after).all(|(one, next)| next > *one));
+}
+
+#[test]
+fn what_cannot_be_placed_has_no_chapter_and_leaves_the_gaps_once_settled() {
+    let desk = Desk::new();
+    let ids = desk.record(vec![desk.unlocated()]);
+    let stored: Option<String> = desk
+        .f
+        .book
+        .read()
+        .unwrap()
+        .query_row("SELECT chapter FROM findings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored, None);
+    let by_chapter = FindingFilter {
+        chapters: desk.chapters.to_vec(),
+        ..FindingFilter::default()
+    };
+    assert_eq!(desk.page(None, by_chapter), []);
+
+    // 没能定位又是低把握的两处缺口：舍弃以后都没有了。
+    let pending = |id| {
+        desk.gaps(CoverageStage::CloseCheck)
+            .iter()
+            .filter(|gap| gap.finding == Some(id))
+            .count()
+    };
+    assert_eq!(pending(ids[0]), 2);
+    desk.dispose(
+        ids[0],
+        Disposal::Dropped {
+            reason: "核不上".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(pending(ids[0]), 0);
+
+    let doubts = desk.record(vec![
+        NewFinding {
+            sureness: Sureness::Doubt,
+            ..desk.plot()
+        },
+        NewFinding {
+            sureness: Sureness::Doubt,
+            ..desk.typo()
+        },
+        NewFinding {
+            sureness: Sureness::Doubt,
+            reason: "并掉的那一条。".into(),
+            ..desk.typo()
+        },
+    ]);
+    desk.check(doubts[0], Recheck::Change);
+    desk.dispose(doubts[1], Disposal::Withdrawn { reason: None })
+        .unwrap();
+    desk.dispose(
+        doubts[2],
+        Disposal::Merged {
+            into: doubts[0],
+            reason: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(doubts.iter().map(|id| pending(*id)).sum::<usize>(), 0);
+
+    // 处置过的标记对不上了，也不再列成待重定位。
+    let typo = desk.record_as(desk.task, "check-1/read/1", vec![desk.typo()]);
+    let mark = desk.land(typo[0]).unwrap();
+    desk.change_mark(MarkChange::Decide(Decision {
+        id: DecisionId::random(),
+        mark,
+        state: MarkState::Rejected,
+        reason: None,
+        applied: None,
+        at: None,
+    }));
+    desk.text(2, "船绕过去。");
+    assert_eq!(pending(typo[0]), 0);
+}
+
+#[test]
+fn gaps_stop_at_the_chapter_and_a_quote_found_twice_stays_put() {
+    let desk = Desk::new();
+    let gaps = desk.gaps(CoverageStage::CloseCheck);
+    let chapters: Vec<Option<ChapterId>> = gaps.iter().map(|gap| gap.chapter).collect();
+    let [one, two] = desk.chapters;
+    assert_eq!(chapters, [None, Some(one), Some(two)]);
+
+    let text = "渡口在东，渡口在西。";
+    let desk = Desk::of([OPENS, text, TWO].map(Paragraph::body).to_vec(), [0, 2]);
+    let seen = quoted(desk.p[1], text, "渡口");
+    desk.record(vec![found(seen.clone())]);
+    desk.text(1, "那个渡口在东，渡口在西。");
+    assert_eq!(desk.all()[0].seen.as_ref(), Some(&seen));
+}
+
+#[test]
+fn what_is_set_aside_is_not_counted_and_a_task_counts_only_its_own() {
+    let desk = Desk::new();
+    let unfixable = NewFinding {
+        fix: None,
+        ..desk.typo()
+    };
+    let ids = desk.record(vec![unfixable, desk.typo(), desk.typo()]);
+    desk.dispose(ids[1], Disposal::Listed).unwrap();
+    let batch: Vec<FindingId> = desk
+        .page(Some(FindingView::Batch), FindingFilter::default())
+        .iter()
+        .map(|one| one.id)
+        .collect();
+    assert_eq!(batch, [ids[2]]);
+
+    desk.land(ids[2]).unwrap();
+    assert_eq!(desk.chapters()[1].findings, 3);
+    desk.dispose(ids[2], Disposal::Withdrawn { reason: None })
+        .unwrap();
+    assert_eq!(desk.chapters()[1].findings, 2);
+
+    let counted = |task| {
+        let asked = ReadFindingCounts {
+            manuscript: desk.f.manuscript,
+            task: Some(task),
+        };
+        let mut reader = desk.f.book.read().unwrap();
+        let counts = findings::counts(&mut reader, &asked).unwrap().0;
+        counts.fates.iter().map(|one| one.count).sum::<u32>()
+    };
+    assert_eq!((counted(desk.task), counted(TaskId::random())), (3, 0));
+}
+
+#[test]
+fn a_finding_in_a_footnote_is_listed_with_its_chapter() {
+    let foot = Paragraph {
+        part: Part::Footnote,
+        ..Paragraph::body("注：渡口旧称。")
+    };
+    let mut noted = Paragraph::body(ONE);
+    noted
+        .set_anchors(&[Anchor {
+            at: 1,
+            what: Anchored::Note { note: foot.id },
+        }])
+        .unwrap();
+    let paragraphs = vec![
+        Paragraph::body(OPENS),
+        noted,
+        Paragraph::body(TWO),
+        foot.clone(),
+    ];
+    let desk = Desk::of(paragraphs, [0, 2]);
+    let ids = desk.record(vec![found(quoted(foot.id, &foot.text, "旧称"))]);
+    let listed = desk.page(
+        None,
+        FindingFilter {
+            chapters: vec![desk.chapters[0]],
+            ..FindingFilter::default()
+        },
+    );
+    assert_eq!(listed.iter().map(|one| one.id).collect::<Vec<_>>(), ids);
 }

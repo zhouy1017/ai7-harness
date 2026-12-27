@@ -14,11 +14,13 @@
 //!
 //! # 覆盖账怎么数
 //!
-//! - 细查、通读、本地检查、复审按段数。一段没有自己那一行，就看它那一章的整章结论；都没有是“未核”。
+//! - 细查、通读、本地检查、复审按段数。一段没有自己那一行，就看它那一章的整章结论；都没有是“未核”。记下
+//!   整章的结论时，里面各段早先的行一起收掉（见 [`cover`]），之后另记的段照旧盖在整章上面。
 //!   用不着查的段（如复审时没有候选的）要记“跳过”，不记就算没查。空白段不数。
 //! - 通读和细查、汇总这三样总是列出来；别的阶段有一行才列。
 //! - 跨卷疑点按卷数，没有分卷的和汇总一样整本算一个。只算最近一次的分法：记一卷或整本时，和它范围重叠的
-//!   旧卷、旧整本一起收掉。有卷的行而哪一卷都没包进去的章，挨着的算一处“未核”。
+//!   旧卷、旧整本一起收掉；同一次交来的互相不收。查的时候头尾的章没有了、次序颠倒了的卷不记。有卷的行而
+//!   哪一卷都没包进去的章，挨着的算一处“未核”。
 //! - 记的时候的文字和现在的对不上，一律按“改动后未查”。
 
 mod coverage;
@@ -105,7 +107,8 @@ impl Layout {
         let mut rows = query.query([manuscript.to_string()]).map_err(unreadable)?;
         let mut found = Vec::new();
         let mut titles = HashMap::new();
-        // 哪条注被哪一段引用。在用的段说了算，没有在用的引它才看停用的。
+        // 哪条注被哪一段引用。在用的注只看在用的段引不引它，和冻结的稿件一个算法（versions/compare.rs）；
+        // 停用的注没有在用的段引它，才看停用的段。
         let mut refers: HashMap<ParagraphId, (ParagraphId, bool)> = HashMap::new();
         while let Some(row) = rows.next().map_err(unreadable)? {
             let text = |at: usize| row.get::<_, String>(at).map_err(unreadable);
@@ -144,7 +147,11 @@ impl Layout {
                     of.insert(id, current);
                     current
                 } else {
-                    let referred = refers.get(&id).and_then(|(from, _)| of.get(from)).copied();
+                    let referred = refers
+                        .get(&id)
+                        .filter(|(_, by_retired)| gone || !by_retired)
+                        .and_then(|(from, _)| of.get(from))
+                        .copied();
                     let follows = before.filter(|one| one.0 == part).map(|one| one.1);
                     let chapter = referred.or(follows).unwrap_or(current);
                     if !gone {
@@ -184,6 +191,25 @@ impl Layout {
     /// 在用的段，连同它在 [`Self::paragraphs`] 里的位置。
     fn live(&self) -> impl Iterator<Item = (usize, &Para)> {
         self.paragraphs.iter().enumerate().filter(|(_, p)| !p.gone)
+    }
+
+    /// 每一章里在用的段（连空段），是它们在 [`Self::paragraphs`] 里的位置：先正文，再脚注、尾注。
+    fn within(&self) -> HashMap<Option<ChapterId>, Vec<usize>> {
+        let mut within: HashMap<_, Vec<usize>> = HashMap::new();
+        for (at, p) in self.live() {
+            within.entry(p.chapter).or_default().push(at);
+        }
+        within
+    }
+
+    /// 这几段现在的文字合起来的摘要。
+    fn digest(&self, all: &[usize]) -> [u8; 32] {
+        digest_over(all.iter().map(|at| self.paragraphs[*at].text.as_str()))
+    }
+
+    /// 全书在用的段：全部正文，再全部脚注，再全部尾注。
+    fn everything(&self) -> Vec<usize> {
+        self.live().map(|(at, _)| at).collect()
     }
 
     /// 有在用段落的各章，按稿件先后。空的是第一章以前。
