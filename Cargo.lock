@@ -289,10 +289,12 @@ dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",
  "windows-native-keyring-store",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

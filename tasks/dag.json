@@ -2126,7 +2126,6 @@
         "crates/ai7-tasks/src/engine/**",
         "crates/ai7-model/src/send/**",
         "crates/ai7-model/src/http/**",
-        "crates/ai7-model/src/cli/**",
         "crates/ai7-model/src/probe/**",
         "crates/ai7-model/src/profile/gateway.rs",
         "crates/ai7-replay/src/**",
@@ -3778,6 +3777,36 @@
       "status": "done"
     },
     {
+      "id": "T-559",
+      "title": "官方客户端：检测、自检和看住它（不接引擎）",
+      "phase": "r4e_models_settings",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-300",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-model/src/cli/**",
+        "tests/fast/cli_track/**",
+        "tests/extended/cli_track/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/plan.md#R4e-1",
+        "docs/0.9/adr/0020-model-channel-and-providers.md",
+        "docs/0.9/srs/quality.md#§NFR-SEC-02",
+        "docs/0.9/srs/quality.md#§NFR-SEC-05",
+        "docs/0.9/srs/interfaces-and-data.md#§官方客户端",
+        "docs/0.9/research/11-gaps.md#§夹带指令",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.2 丙：推荐的混合方案",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§节流、退避、断路",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-model cli:: && cargo test --locked -p ai7-tests --test fast cli_track::",
+      "card_path": "tasks/cards/T-559.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-550",
       "title": "官方客户端轨",
       "phase": "r4e_models_settings",
@@ -3786,7 +3815,8 @@
       "depends_on": [
         "T-500",
         "T-402",
-        "T-501"
+        "T-501",
+        "T-559"
       ],
       "allowed_write_paths": [
         "crates/ai7-model/src/cli/**",
