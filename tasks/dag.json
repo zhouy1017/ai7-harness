@@ -1730,7 +1730,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/shell tests/library tests/import tests/delivery tests/data",
       "card_path": "tasks/cards/T-227.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-228",
@@ -3155,7 +3155,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-tests --test fast http_track::",
       "card_path": "tasks/cards/T-552.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-553",
