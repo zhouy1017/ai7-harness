@@ -68,8 +68,8 @@ INSERT INTO archive_entries (id, kind, chapter, version, read_version, model, sk
     VALUES ('条目{n}', 'chapter', '章{n}', '版{n}', '版{n}', '模型', '[]', '{task}', x'03', '{text}');
 INSERT INTO claims (id, task, entry, key, place, quote, claim, ratings, need) VALUES
     ('说法{n}', '{task}', '条目{n}', '说法键{n}', '{{}}', '{text}', '{text}', '{{}}', 60);
-INSERT INTO asides (id, kind, task, paragraph, range_start, range_end, quote, asked, answer) VALUES
-    ('改写{n}', 'rewrite', '{task}', '段{n}', 0, 2, '{text}', '改短些', '{text}');
+INSERT INTO asides (id, kind, task, paragraph, range_start, range_end, quote, asked, answer, edited) VALUES
+    ('改写{n}', 'rewrite', '{task}', '段{n}', 0, 2, '{text}', '改短些', '{text}', '{text}');
 INSERT INTO archive_people (entry, number, person, names) VALUES ('条目{n}', 1, '人物{n}', '["{text}"]');
 INSERT INTO facts (entry, number, person, subject, attribute, value, layer, age_basis) VALUES
     ('条目{n}', 1, '人物{n}', '{text}', 'age', '{text}', 'narration', 'unknown');
@@ -118,10 +118,13 @@ INSERT INTO quota_snapshots (account, bucket, body) VALUES ('连接', 'five_hour
 /// 本社库里属于一本书的：任务页的两行，和一次撤回要修它。`id` 是书号。
 pub fn listed(n: usize, id: &str, text: &str) -> String {
     format!(
-        "INSERT INTO task_list (task, book, kind, title, state, page, continue_at, started_at) VALUES
-             ('任务{n}', '{id}', 'full_review', '{text}', 'running', 'running', NULL, 1),
-             ('等额度{n}', '{id}', 'full_review', '{text}', 'waiting', 'running', 1060, 1),
-             ('做完{n}', '{id}', 'full_review', '{text}', 'done', 'finished', NULL, 1);
+        "INSERT INTO task_list (task, book, kind, title, state, page, started_at) VALUES
+             ('任务{n}', '{id}', 'full_review', '{text}', 'running', 'running', 1),
+             ('做完{n}', '{id}', 'full_review', '{text}', 'done', 'finished', 1);
+         INSERT INTO task_list (task, book, kind, title, state, page, continue_at, started_at, detail) VALUES
+             ('等额度{n}', '{id}', 'full_review', '{text}', 'waiting', 'running', 1060, 1,
+              json_object('plan', json_object('plan', '计划{n}', 'state', 'scheduled', 'window', 'weekly',
+                  'resets_at', 1000, 'continue_at', 1060, 'rescheduled', 0)));
          INSERT INTO revocations (id, kind, target, reason) VALUES ('撤回{n}', 'recipe', '配{n}', '{text}');
          INSERT INTO repair_queue (revocation, book) VALUES ('撤回{n}', '{id}');"
     )

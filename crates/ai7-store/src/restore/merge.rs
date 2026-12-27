@@ -65,7 +65,7 @@ enum Action {
     Adopt,
     /// 只抄删除记号和来历。
     Gone,
-    /// 文档的草稿两边都改过：这边的留着，包里的存成文档的一版。
+    /// 草稿两边都改过：这边的不动，包里的另存一份，见 [`KEEP_DRAFT`] 和 [`keep_aside`]。
     Beside,
     Conflict,
 }
@@ -116,6 +116,8 @@ pub(super) struct DbPlan {
     pub lines: Lines,
     /// 只追加的记录里，这边没有的有几条。
     appended: u32,
+    /// 并本社库时用：各本书里算下来，那边走得更远的任务。任务页的摘要照它改，见 `tables.rs`。
+    advanced: Vec<String>,
 }
 
 impl DbPlan {
@@ -324,7 +326,34 @@ enum Contest {
     RemovedThere,
 }
 
+/// 各本书里那边走得更远的任务，写在 `temp.advanced` 上给本社库的条件用。
+fn note_advanced(connection: &Connection, tasks: &[String]) -> rusqlite::Result<()> {
+    connection.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS advanced (id TEXT PRIMARY KEY);
+         DELETE FROM temp.advanced",
+    )?;
+    let mut insert = connection.prepare("INSERT INTO temp.advanced VALUES (?1)")?;
+    for task in tasks {
+        insert.execute([task])?;
+    }
+    Ok(())
+}
+
+/// 一本书里有哪些任务那边走得更远。和并书库时用的是同一个条件。
+fn advanced(connection: &Connection) -> rusqlite::Result<Vec<String>> {
+    let tasks = BOOK_APPEND.iter().find(|append| append.name == "tasks");
+    let (_, further) = tasks.and_then(|tasks| tasks.ahead).expect("任务有先后");
+    connection
+        .prepare(&format!(
+            "SELECT t.id FROM theirs.tasks AS t JOIN main.tasks AS m ON m.id = t.id WHERE {further}"
+        ))?
+        .query_map([], |row| row.get(0))?
+        .collect()
+}
+
 /// 比一个库。`force` 是恢复：不问谁新，一律照包里的。`contested` 里的书目记录不自动定，交编辑。
+///
+/// 比本社库以前要先 [`note_advanced`]。
 fn compare(
     connection: &Connection,
     tables: &'static [Mutable],
@@ -410,6 +439,18 @@ fn compare(
             // 没存成一版的草稿不拿去问编辑：这边没有草稿就用包里的，两边都有就都留下。
             if table.name == "document_drafts" && action == Some(Action::Conflict) {
                 (action, column) = if ours.get(id).is_some_and(|ours| ours.row) {
+                    (Some(Action::Beside), Some(KEPT))
+                } else {
+                    (Some(Action::Updated), Some(UPDATED))
+                };
+            }
+            // 改稿也不问：哪一边采用或丢弃了，就算了结；两边都了结了、都没了结，用这边的。
+            // 没用上的那一边如果手改过，它的字另存一份。
+            if table.name == "asides" && matches!(action, Some(Action::Updated | Action::Conflict))
+            {
+                (action, column) = if settled(connection, "main", id)?
+                    || (action == Some(Action::Conflict) && !settled(connection, "theirs", id)?)
+                {
                     (Some(Action::Beside), Some(KEPT))
                 } else {
                     (Some(Action::Updated), Some(UPDATED))
@@ -731,6 +772,7 @@ pub(super) fn plan(
         .map_err(unreadable)?;
     let mut books = Vec::new();
     let mut contested = HashMap::new();
+    let mut further = Vec::new();
     for one in &package.manifest.books {
         let book = BackupBook {
             id: one.id,
@@ -758,7 +800,7 @@ pub(super) fn plan(
             books.push((book, plan));
             continue;
         };
-        let diff = || -> rusqlite::Result<(BookDiff, Option<Contest>)> {
+        let mut diff = || -> rusqlite::Result<(BookDiff, Option<Contest>)> {
             let path = ours(one.id).ok_or(rusqlite::Error::InvalidQuery)?;
             let connection = joined(&path, &package.book(one.id), false)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -770,6 +812,7 @@ pub(super) fn plan(
                 false,
                 &HashMap::new(),
             )?;
+            further.extend(advanced(&connection)?);
             let body = body::compare(&connection)?;
             let kept = body.kept()
                 || records.lines.0.values().any(|counts| counts[KEPT] > 0)
@@ -815,15 +858,19 @@ pub(super) fn plan(
         books,
     };
     let skip = plan.left_alone();
-    plan.library = compare(
-        &catalog,
-        LIBRARY,
-        &[LIBRARY_APPEND, WORD_LIST_APPEND],
-        Some(Among::Without(&skip)),
-        false,
-        &contested,
-    )
-    .map_err(unreadable)?;
+    plan.library = note_advanced(&catalog, &further)
+        .and_then(|()| {
+            compare(
+                &catalog,
+                LIBRARY,
+                &[LIBRARY_APPEND, WORD_LIST_APPEND],
+                Some(Among::Without(&skip)),
+                false,
+                &contested,
+            )
+        })
+        .map_err(unreadable)?;
+    plan.library.advanced = further;
     Ok(plan)
 }
 
@@ -1138,6 +1185,8 @@ pub(super) fn restore_entry(
 ) -> Result<(), ServiceError> {
     let connection = joined(library, theirs, false)?;
     let among = Among::Only(book);
+    // 照包里的整个换，不比谁走得远。
+    note_advanced(&connection, &[]).map_err(unreadable)?;
     let mut plan = compare(
         &connection,
         LIBRARY,
@@ -1205,6 +1254,7 @@ fn apply(
         if let Some(among) = among {
             among.prepare(&connection)?;
         }
+        note_advanced(&connection, &plan.advanced)?;
         // 父记录删不删、补不补，最后一起收拾；收拾完再整库核外键。
         connection.execute_batch("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE")?;
         let mut rounds = HashMap::new();
@@ -1219,6 +1269,9 @@ fn apply(
                 }
                 if let Some(other) = &item.instead_of {
                     delete_row(&connection, table.name, other)?;
+                }
+                if table.name == "asides" {
+                    keep_aside(&connection, "main", "theirs", &item.id)?;
                 }
                 connection
                     .prepare_cached("INSERT INTO temp.taking VALUES (?1)")?
@@ -1248,7 +1301,12 @@ fn apply(
             copy_appends(&connection, appends, &condition)?;
         }
         for item in &plan.items {
-            if item.action == Action::Beside {
+            if item.action != Action::Beside {
+                continue;
+            }
+            if item.table == "asides" {
+                keep_aside(&connection, "theirs", "main", &item.id)?;
+            } else {
                 connection.execute(KEEP_DRAFT, [&item.id])?;
             }
         }
@@ -1304,16 +1362,57 @@ fn apply(
     connection.close().map_err(|(_, error)| not_written(error))
 }
 
-/// 把包里的草稿存成文档的一版。号由它的版次算出，同一份再并一次还是这个号。
-const KEEP_DRAFT: &str = "
-    INSERT OR IGNORE INTO main.document_versions
-        (id, document, from_version, made_by, title, version, round, digest, at, format, content)
-    SELECT lower(printf('%s-%s-%s-%s-%s', hex(substr(t.rev, 1, 4)), hex(substr(t.rev, 5, 2)),
-            hex(substr(t.rev, 7, 2)), hex(substr(t.rev, 9, 2)), hex(substr(t.rev, 11, 6)))),
-        t.id, t.from_version, 'merge', t.title, v.version, v.round, ai7_digest(t.content), t.at,
-        t.format, t.content
-    FROM theirs.document_drafts AS t LEFT JOIN theirs.document_versions AS v ON v.id = t.from_version
-    WHERE t.id = ?1";
+/// 另存的那一份的号，由 `t` 的版次算出：同一份再并一次，在哪台电脑上并，都是这个号。
+macro_rules! kept_id {
+    () => {
+        "lower(printf('%s-%s-%s-%s-%s', hex(substr(t.rev, 1, 4)), hex(substr(t.rev, 5, 2)),
+             hex(substr(t.rev, 7, 2)), hex(substr(t.rev, 9, 2)), hex(substr(t.rev, 11, 6))))"
+    };
+}
+
+/// 把包里的草稿存成文档的一版。
+const KEEP_DRAFT: &str = concat!(
+    "INSERT OR IGNORE INTO main.document_versions
+         (id, document, from_version, made_by, title, version, round, digest, at, format, content)
+     SELECT ",
+    kept_id!(),
+    ", t.id, t.from_version, 'merge', t.title, v.version, v.round, ai7_digest(t.content), t.at,
+         t.format, t.content
+     FROM theirs.document_drafts AS t LEFT JOIN theirs.document_versions AS v ON v.id = t.from_version
+     WHERE t.id = ?1"
+);
+
+/// 一条改稿采用或者丢弃了没有。
+fn settled(connection: &Connection, schema: &str, id: &str) -> rusqlite::Result<bool> {
+    connection
+        .prepare_cached(&format!(
+            "SELECT 1 FROM {schema}.asides
+             WHERE id = ?1 AND (adopted IS NOT NULL OR discarded_at IS NOT NULL)"
+        ))?
+        .exists([id])
+}
+
+/// 一条改稿要用 `other` 那一边的：`from` 这一边手改过、还没有了结，`other` 又没见过这些字的，
+/// 另存成一条，和原来那条挨着，照样能接着改、采用、丢弃。
+fn keep_aside(connection: &Connection, from: &str, other: &str, id: &str) -> rusqlite::Result<()> {
+    connection
+        .prepare_cached(&format!(
+            "INSERT INTO main.asides (id, kind, task, paragraph, range_start, range_end, mark, quote,
+                 asked, answer, edited, at, format)
+             SELECT {}, t.kind, t.task, t.paragraph, t.range_start, t.range_end, t.mark, t.quote,
+                 t.asked, t.answer, t.edited, t.at, t.format
+             FROM {from}.asides AS t
+             WHERE t.id = ?1 AND t.edited IS NOT NULL AND t.adopted IS NULL AND t.discarded_at IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM {other}.record_history AS h
+                                 WHERE h.record = t.id AND h.rev = t.rev)
+                 AND NOT EXISTS (SELECT 1 FROM {other}.asides AS o
+                                 WHERE o.id = t.id AND o.edited = t.edited)
+             ON CONFLICT (id) DO NOTHING",
+            kept_id!()
+        ))?
+        .execute([id])
+        .map(drop)
+}
 
 /// 从包里来的书，里面可能有撤回以前做的结果：这里记过的每一次撤回，都重新排上看一遍。
 fn requeue_repairs(connection: &Connection, among: Among<'_>) -> rusqlite::Result<()> {

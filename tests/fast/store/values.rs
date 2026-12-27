@@ -228,7 +228,8 @@ const IN_BOOK: &[Values] = &[
         ],
         |_| ", went = '哪里', reason = '为什么'",
     ),
-    values("asides", "kind", &["rewrite", "ask"]),
+    // 只有改稿才手改得了。
+    along("asides", "kind", &["rewrite", "ask"], |_| ", edited = NULL"),
     along(
         "archive_entries",
         "kind",

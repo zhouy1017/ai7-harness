@@ -510,3 +510,54 @@ fn a_pointer_moves_one_step_at_a_time_and_a_revocation_only_forward() {
     let seq = "SELECT group_concat(seq) FROM revocations";
     assert_eq!(one::<String>(&library, seq), "1,2");
 }
+
+/// 改稿没有采用、没有丢弃以前随便改；定了就不再动，也不会两样都算。
+#[test]
+fn a_rewrite_is_settled_once() {
+    let book = open(&BOOK);
+    done(&book, &rows::book(0, "自拟"));
+    let set = |what: &str| format!("UPDATE asides SET {what}");
+    done(&book, &set("edited = '改到一半'"));
+    done(&book, &set("edited = '又改几个字'"));
+    for refused_now in [
+        "answer = '换掉模型写的'",
+        "quote = '换了'",
+        "paragraph = '别的段'",
+    ] {
+        refused(&book, &set(refused_now));
+    }
+    refused(&book, &set("adopted = '标', discarded_at = 1"));
+    done(&book, &set("discarded_at = 1"));
+    for refused_now in [
+        "discarded_at = NULL",
+        "discarded_at = 2",
+        "edited = '还想改'",
+    ] {
+        refused(&book, &set(refused_now));
+    }
+    refused(&book, &set("discarded_at = NULL, adopted = '标'"));
+    refused(&book, "DELETE FROM asides");
+    // 来历一版不少，合并时靠它认出两边谁先谁后。
+    let known = "SELECT count(*) FROM record_history WHERE kind = 'aside'";
+    assert_eq!(one::<i64>(&book, known), 4);
+}
+
+/// 任务页上“到点自动继续”只有一个说法：计划取消了，时刻就不能还排着；还排着，也不能没有时刻。
+#[test]
+fn a_task_is_listed_to_continue_only_while_its_plan_is_on() {
+    let library = open(&LIBRARY);
+    done(
+        &library,
+        &format!(
+            "INSERT INTO books (id, manuscript, title) VALUES ('书', '稿', '自拟'); {}",
+            rows::listed(0, "书", "自拟")
+        ),
+    );
+    let set = |what: &str| format!("UPDATE task_list SET {what} WHERE task = '等额度0'");
+    let cancelled = "detail = json_set(detail, '$.plan.state', 'cancelled')";
+    refused(&library, &set("continue_at = NULL"));
+    refused(&library, &set("continue_at = 9999"));
+    refused(&library, &set(cancelled));
+    done(&library, &set(&format!("{cancelled}, continue_at = NULL")));
+    refused(&library, &set("continue_at = 1060"));
+}

@@ -1,15 +1,21 @@
 //! 第三阶段的表带到另一台电脑、恢复回来、两台合并，各是什么样子。
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fs, ops::ControlFlow};
 
 use ai7_model::send::Outcome;
 use ai7_protocol::ops::{backup::BackupScope, restore::MergeWhat};
-use ai7_store::{backup::Scope, digest::Digest, migrate::BOOK, not_written};
+use ai7_store::{
+    backup::{self, IfDamaged, Scope},
+    digest::Digest,
+    migrate::BOOK,
+    not_written,
+};
 use rusqlite::{Connection, types::Value};
 
 use super::{
     rows,
     tables::{before_stage_three, dump, open, tables},
+    upgrades::older,
 };
 use crate::restore::{BOOKS, Machine, book, real};
 
@@ -201,7 +207,10 @@ fn what_both_machines_did_is_kept_and_merging_twice_changes_nothing() {
     let records = seen.preview.lines.iter();
     let records = records.clone().find(|line| line.what == MergeWhat::Records);
     let added = records.unwrap().added;
-    assert_eq!(added, 4, "预览里数三个任务和一份草稿，不数每一条事实");
+    assert_eq!(
+        added, 5,
+        "预览里数三个任务、一份文档草稿和一份改稿，不数每一条事实"
+    );
     here.merge(&package, None);
     let (ours, theirs) = (
         contents(&mut here, &book_file()),
@@ -256,7 +265,8 @@ fn work_finished_on_the_other_machine_is_finished_here() {
         ),
     );
     there.catalog(
-        "UPDATE task_list SET state = 'done', page = 'finished', why = NULL, continue_at = NULL",
+        "UPDATE task_list SET state = 'done', page = 'finished', why = NULL, continue_at = NULL,
+             detail = '{}'",
     );
     let package = there.backup(Scope::Library);
     here.merge(&package, None);
@@ -313,6 +323,101 @@ fn work_finished_on_the_other_machine_is_finished_here() {
         after,
         "旧包把做完的退回去了"
     );
+}
+
+/// 分开以后两台各自重排，排出两张同号的单，说的不是一件事：这边的单还是这边的，照样往下做；
+/// 那边做出来的东西都并过来。
+#[test]
+fn two_orders_with_one_number_are_not_mixed() {
+    let mut here = at_work();
+    here.catalog(&rows::listed(1, BOOKS[1], "乙书"));
+    let mut there = here.copy();
+    here.edit(
+        0,
+        r#"INSERT INTO work_orders (task, key, kind, target, state, body) VALUES
+               ('任务0', 'check-2', 'close_check', '章五', 'running', '{"查":"第五章"}');
+           INSERT INTO run_steps (id, task, order_key, step, place, op, state) VALUES
+               ('任务0/check-2/judge/0', '任务0', 'check-2', 'judge', 0, 'llm.map_windows', 'ready');
+           INSERT INTO checkpoints (id, task, kind, body) VALUES ('这边存的', '任务0', 'plan', '第五章没查');"#,
+    );
+    there.edit(
+        0,
+        &format!(
+            r#"{} {}
+           INSERT INTO work_orders (task, key, kind, target, state, body, receipt) VALUES
+               ('任务0', 'check-2', 'close_check', '章七', 'done', '{{"查":"第七章"}}', '{{"查完":"第七章"}}');
+           INSERT INTO artifacts (id, task, step, kind, version, tags, digest, body) VALUES
+               ('第七章的结果', '任务0', '任务0/check-2/judge/0', 'finding_list', '版0', '[]', x'09', '自拟');
+           INSERT INTO run_steps (id, task, order_key, step, place, op, state, result) VALUES
+               ('任务0/check-2/judge/0', '任务0', 'check-2', 'judge', 0, 'llm.map_windows', 'done', '第七章的结果'),
+               ('任务0/check-2/emit/0', '任务0', 'check-2', 'emit', 0, 'emit.findings', 'done', '第七章的结果');
+           INSERT INTO step_needs (step, needs) VALUES
+               ('任务0/check-2/emit/0', '任务0/check-2/judge/0'),
+               ('任务0/check-2/judge/0', '任务0/check-1/read/0');
+           INSERT INTO subscriptions (send_key, step, delivery) VALUES
+               ('第七章的键', '任务0/check-2/judge/0', 'received');
+           INSERT INTO checkpoints (id, task, order_key, kind, body) VALUES
+               ('那边接力', '任务0', 'check-2', 'relay', '第七章的疑问'), ('那边存的', '任务0', NULL, 'plan', '查完了');
+           INSERT INTO findings (id, task, step, work, category, version, reason, sure, low, batch) VALUES
+               ('第七章的发现', '任务0', '任务0/check-2/judge/0', 'close_check', 'typo', '版0', '自拟', 'doubt', 0, 0);
+           INSERT INTO coverage (stage, unit_kind, unit, state, content, task) VALUES
+               ('close_check', 'chapter', '章七', 'checked', x'02', '任务0');
+           UPDATE work_orders SET state = 'done', why = NULL, receipt = '{{}}'
+               WHERE task = '任务0' AND key = 'check-1';
+           UPDATE tasks SET state = 'done', page = 'finished', why = NULL WHERE id = '任务0';"#,
+            "INSERT INTO repeat_guard_keys (key, result_key, body) VALUES ('第七章的键', '第七章', '{}');",
+            send("第七章的键", "第七章的外发", 1, "NULL")
+                .replace("check-1/read/1", "check-2/judge/0")
+                + &receive("第七章的外发", "completed"),
+        ),
+    );
+    let done =
+        "UPDATE task_list SET state = 'done', page = 'finished', why = NULL WHERE task = '任务0'";
+    there.catalog(done);
+    let package = there.backup(Scope::Library);
+    here.merge(&package, None);
+
+    let order = "SELECT target || state || body || coalesce(receipt, '') FROM work_orders WHERE key = 'check-2'";
+    let steps = "SELECT step || ' ' || state || coalesce(result, '') FROM run_steps WHERE order_key = 'check-2'";
+    let same = |here: &Machine| {
+        assert_eq!(here.in_book(0, order), [r#"章五running{"查":"第五章"}"#]);
+        assert_eq!(here.in_book(0, steps), ["judge ready"]);
+        for (table, column) in [("step_needs", "needs"), ("subscriptions", "send_key")] {
+            let mixed = format!("SELECT {column} FROM {table} WHERE step LIKE '任务0/check-2/%'");
+            assert!(here.in_book(0, &mixed).is_empty(), "{table}");
+        }
+        // 接着做的时候用最后一个存盘点：不能是那边的。
+        let last = "SELECT id FROM checkpoints WHERE task = '任务0' AND id <> '存盘0'";
+        assert_eq!(here.in_book(0, last), ["这边存的"]);
+        // 第五章还没有查，这个任务就没有做完；任务页上也一样。
+        assert_eq!(here.in_book(0, TASKS)[0], "任务0 running running ");
+        let list = "SELECT state || page FROM task_list WHERE task = '任务0'";
+        assert_eq!(here.in_library(list), ["runningrunning"]);
+    };
+    same(&here);
+    for (table, id) in [
+        ("artifacts", "第七章的结果"),
+        ("findings", "第七章的发现"),
+        ("attempts", "第七章的外发"),
+        ("coverage", "章七"),
+    ] {
+        let column = if table == "coverage" { "unit" } else { "id" };
+        let found = format!("SELECT {column} FROM {table} WHERE {column} = '{id}'");
+        assert_eq!(here.in_book(0, &found), [id]);
+    }
+    // 说的是同一件事的那一张，照样跟着算做完。
+    let first = "SELECT state FROM work_orders WHERE task = '任务0' AND key = 'check-1'";
+    assert_eq!(here.in_book(0, first), ["done"]);
+    assert!(!here.preview(&package).changes);
+    same(&here);
+
+    // 反过来并，那边做完的也还是那边的。
+    there.merge(&here.backup(Scope::Library), None);
+    assert_eq!(
+        there.in_book(0, order),
+        [r#"章七done{"查":"第七章"}{"查完":"第七章"}"#]
+    );
+    assert_eq!(there.in_book(0, TASKS)[0], "任务0 done finished ");
 }
 
 /// 分开以后，两台各把同一件事发了一次：两次都留着，号不撞；一台不明、另一台没提的，还是不明。
@@ -425,6 +530,142 @@ fn no_draft_is_lost() {
     assert_eq!(third.in_book(0, DRAFT), ["第三台写的"]);
     here.merge(&third.backup(Scope::Library), None);
     assert_eq!(here.in_book(0, DRAFT), ["第三台写的"]);
+}
+
+/// 改这段的草稿，没有采用也没有丢弃的。
+const DRAFTS: &str = "SELECT id || ' ' || coalesce(edited, '') FROM asides
+    WHERE kind = 'rewrite' AND adopted IS NULL AND discarded_at IS NULL ORDER BY id";
+
+fn aside(id: &str, paragraph: &str, edited: &str) -> String {
+    format!(
+        "INSERT INTO asides (id, kind, task, paragraph, range_start, range_end, quote, asked, answer, edited)
+             VALUES ('{id}', 'rewrite', '任务0', '{paragraph}', 0, 1, '第', '改短些', '自拟', {edited});"
+    )
+}
+
+/// 改到一半的改稿跟着书和段落保存，重开还在；丢弃的不再列出来，也不能再采用。
+#[test]
+fn a_rewrite_is_there_after_reopening_until_it_is_discarded() {
+    let mut here = at_work();
+    here.edit(0, &aside("二稿", "段0-1", "NULL"));
+    here.edit(0, "UPDATE asides SET edited = '改到一半' WHERE id = '二稿'");
+    here.restart();
+    assert_eq!(here.in_book(0, DRAFTS), ["二稿 改到一半", "改写0 甲书的字"]);
+    let on = "SELECT id || edited FROM asides WHERE paragraph = '段0-1'";
+    assert_eq!(here.in_book(0, on), ["二稿改到一半"]);
+
+    here.edit(0, "UPDATE asides SET discarded_at = 9 WHERE id = '二稿'");
+    here.restart();
+    assert_eq!(here.in_book(0, DRAFTS), ["改写0 甲书的字"]);
+    assert!(!try_edit(
+        &here,
+        "UPDATE asides SET adopted = '标0-1' WHERE id = '二稿'"
+    ));
+}
+
+/// 改稿在两台电脑上各走各的：了结了的算了结，手改过的字一处不丢，两边都改过的两份都留。
+#[test]
+fn no_rewrite_is_lost_between_two_machines() {
+    let discard =
+        |id: &str, at: u32| format!("UPDATE asides SET discarded_at = {at} WHERE id = '{id}';");
+    let adopt = |id: &str| format!("UPDATE asides SET adopted = '标0-1' WHERE id = '{id}';");
+    let write =
+        |id: &str, text: &str| format!("UPDATE asides SET edited = '{text}' WHERE id = '{id}';");
+    let first = at_work();
+    first.edit(0, "UPDATE asides SET discarded_at = 1");
+    for id in [
+        "没动-丢弃",
+        "丢弃-没动",
+        "手改-没动",
+        "没动-手改",
+        "手改-手改",
+        "手改-丢弃",
+        "丢弃-手改",
+        "手改-采用",
+        "采用-手改",
+        "丢弃-采用",
+        "同时丢弃",
+    ] {
+        first.edit(0, &aside(id, "段0-1", "NULL"));
+    }
+    first.edit(0, &aside("接着改", "段0-1", "'早先改的'"));
+    let mut here = first.copy();
+    let mut there = first.copy();
+    here.edit(
+        0,
+        &[
+            discard("丢弃-没动", 2),
+            write("手改-没动", "这边一"),
+            write("手改-手改", "这边二"),
+            write("手改-丢弃", "这边三"),
+            discard("丢弃-手改", 2),
+            write("手改-采用", "这边四"),
+            adopt("采用-手改"),
+            discard("丢弃-采用", 2),
+            discard("同时丢弃", 5),
+        ]
+        .concat(),
+    );
+    there.edit(
+        0,
+        &[
+            discard("没动-丢弃", 3),
+            write("没动-手改", "那边一"),
+            write("手改-手改", "那边二"),
+            discard("手改-丢弃", 3),
+            write("丢弃-手改", "那边三"),
+            adopt("手改-采用"),
+            write("采用-手改", "那边四"),
+            adopt("丢弃-采用"),
+            discard("同时丢弃", 5),
+            write("接着改", "那边接着改的"),
+        ]
+        .concat(),
+    );
+    let package = there.backup(Scope::Library);
+    let seen = here.preview(&package);
+    assert!(seen.changes);
+    assert_eq!(seen.preview.conflicts, 0, "不拿去问编辑");
+    here.merge(&package, None);
+
+    // 另存的一份编号是算出来的，这里只看有几份、写着什么。
+    let all = "SELECT CASE WHEN length(id) = 36 THEN '另存' ELSE id END || ' ' || coalesce(edited, '')
+            || CASE WHEN adopted IS NOT NULL THEN ' 采用' WHEN discarded_at IS NOT NULL THEN ' 丢弃' ELSE '' END
+        FROM asides WHERE id <> '改写0' ORDER BY 1";
+    let mut expected = vec![
+        "没动-丢弃  丢弃",
+        "丢弃-没动  丢弃",
+        "手改-没动 这边一",
+        "没动-手改 那边一",
+        "手改-手改 这边二",
+        "另存 那边二",
+        "手改-丢弃  丢弃",
+        "另存 这边三",
+        "丢弃-手改  丢弃",
+        "另存 那边三",
+        "手改-采用  采用",
+        "另存 这边四",
+        "采用-手改  采用",
+        "另存 那边四",
+        "丢弃-采用  丢弃",
+        "同时丢弃  丢弃",
+        "接着改 那边接着改的",
+    ];
+    expected.sort_unstable();
+    assert_eq!(here.in_book(0, all), expected);
+    // 另存的那份跟着原来那一段，和别的草稿一样能采用。
+    let beside = "SELECT DISTINCT paragraph || asked || quote FROM asides WHERE length(id) = 36";
+    assert_eq!(here.in_book(0, beside).len(), 1);
+    assert!(!here.preview(&package).changes);
+
+    there.merge(&here.backup(Scope::Library), None);
+    // 两台各自了结成两样的，各照各的；别的都一样。
+    expected.retain(|line| !line.starts_with("丢弃-采用"));
+    expected.push("丢弃-采用  采用");
+    expected.sort_unstable();
+    assert_eq!(there.in_book(0, all), expected);
+    assert!(!there.preview(&here.backup(Scope::Library)).changes);
+    assert!(!here.preview(&there.backup(Scope::Library)).changes);
 }
 
 /// 在一段上记“查过”，查的是 `text` 这几个字。
@@ -595,4 +836,75 @@ fn deleting_a_book_takes_its_tasks_and_repairs_along() {
     let left = "SELECT (SELECT count(*) FROM task_list) || (SELECT count(*) FROM repair_queue)
                     || (SELECT count(*) FROM revocations) || (SELECT count(*) FROM experience_events)";
     assert_eq!(here.in_library(left), ["0012"]);
+}
+
+/// 软件升级以后还没有打开过的书，书库是旧格式。书是用到哪本才升级哪本，所以带着它也要备份得了、
+/// 恢复得了、合并得了，不能逼编辑把每本书都点开一遍。
+#[test]
+fn a_book_not_opened_since_the_upgrade_goes_into_every_package() {
+    let mut here = at_work();
+    let good = here.backup(Scope::Library);
+    let mut there = Machine::empty();
+    there.restore(&good, BackupScope::Library).unwrap();
+    there.edit(
+        1,
+        "UPDATE paragraphs SET text = '那边改的。' WHERE id = '段1-0'",
+    );
+    let theirs = there.backup(Scope::Library);
+
+    let path = here.dir.join(format!("books/{}.sqlite", BOOKS[1]));
+    let age = |here: &mut Machine| {
+        here.close();
+        let (dir, old) = older(&path, &BOOK);
+        old.close().unwrap();
+        for log in ["-wal", "-shm"] {
+            let _ = fs::remove_file(path.with_extension(format!("sqlite{log}")));
+        }
+        fs::copy(dir.join("one.sqlite"), &path).unwrap();
+        here.start();
+    };
+    let version = || -> u32 {
+        let book = Connection::open(&path).unwrap();
+        book.query_row("SELECT user_version FROM pragma_user_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    let written = |here: &Machine, scope: Scope| {
+        let to = ai7_tests::new_data_dir().join("包.zip");
+        let go = &mut |_| ControlFlow::Continue(());
+        let outcome = backup::write(here.shelf(), scope, &to, IfDamaged::Stop, go).unwrap();
+        let backup::Outcome::Written(manifest) = outcome else {
+            panic!("说这本书坏了");
+        };
+        assert!(manifest.missing.is_empty());
+        assert_eq!(version(), 20, "备份不该动原来的书");
+        to
+    };
+
+    age(&mut here);
+    let whole = written(&here, Scope::Library);
+    let one = written(&here, Scope::Book { book: book(1) });
+    let texts = ["渡口的灯还亮着。", "船来了。"];
+    let mut again = Machine::empty();
+    again.restore(&whole, BackupScope::Library).unwrap();
+    assert_eq!(again.texts(1), texts);
+    assert_eq!(again.in_book(0, TASKS).len(), 3);
+    let mut single = Machine::empty();
+    let scope = BackupScope::Book { book: book(1) };
+    single.restore(&one, scope).unwrap();
+    assert_eq!(single.texts(1), texts);
+
+    // 删掉了、还能找回来的也在备份里。
+    here.catalog(&format!(
+        "UPDATE books SET state = 'removed' WHERE id = '{}'",
+        BOOKS[1]
+    ));
+    written(&here, Scope::Library);
+    // 换库、合并以前都要先给现在的留一份。
+    here.restore(&good, BackupScope::Library).unwrap();
+    assert_eq!(here.texts(1), texts);
+    age(&mut here);
+    here.merge(&theirs, None);
+    assert_eq!(here.texts(1), ["那边改的。", "船来了。"]);
 }

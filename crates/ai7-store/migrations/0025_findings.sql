@@ -128,6 +128,7 @@ CREATE TRIGGER claims_keep BEFORE UPDATE ON claims
 BEGIN SELECT RAISE(ABORT, 'claims do not change'); END;
 
 -- 改这段和提问，收到回答就记一行。没有采用的也留着，不算待处置的标记，跟着自己那一段。
+-- 有版次和来历：两台电脑都改过的认得出来，两份都留，见 restore/merge.rs。
 CREATE TABLE asides (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('rewrite', 'ask')),
@@ -143,21 +144,50 @@ CREATE TABLE asides (
     asked TEXT NOT NULL,
     -- 改写后的文字和理由，或者回答（JSON）。有书稿文字。
     answer TEXT NOT NULL,
-    -- 采用后成了哪条标记。
+    -- 编辑在改稿上动过笔、还没有采用的，和改过、还没有再发的要求（JSON）。有书稿文字。没动过的空着。
+    edited TEXT,
+    -- 采用后成了哪条标记，或者什么时候丢弃的。只能有一样，定了就不再改。丢弃的不再列出来。
     adopted TEXT,
+    discarded_at INTEGER,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1,
+    rev BLOB,
     CHECK ((paragraph IS NULL) = (range_start IS NULL) AND (paragraph IS NULL) = (range_end IS NULL)),
-    CHECK (kind = 'ask' OR paragraph IS NOT NULL)
+    CHECK (kind = 'ask' OR paragraph IS NOT NULL),
+    CHECK (kind = 'rewrite' OR edited IS NULL),
+    CHECK (adopted IS NULL OR discarded_at IS NULL)
 ) STRICT;
 CREATE INDEX asides_by_place ON asides (paragraph, at) WHERE paragraph IS NOT NULL;
 CREATE INDEX asides_in_order ON asides (at, id);
 
-CREATE TRIGGER asides_keep BEFORE UPDATE ON asides
-WHEN OLD.adopted IS NOT NULL OR (OLD.id, OLD.kind, OLD.task, OLD.paragraph, OLD.range_start,
-    OLD.range_end, OLD.mark, OLD.quote, OLD.asked, OLD.answer)
+CREATE TRIGGER asides_keep BEFORE UPDATE OF
+    id, kind, task, paragraph, range_start, range_end, mark, quote, asked, answer, edited, adopted,
+    discarded_at
+ON asides
+WHEN (OLD.id, OLD.kind, OLD.task, OLD.paragraph, OLD.range_start, OLD.range_end, OLD.mark, OLD.quote,
+        OLD.asked, OLD.answer)
     IS NOT (NEW.id, NEW.kind, NEW.task, NEW.paragraph, NEW.range_start, NEW.range_end, NEW.mark,
-    NEW.quote, NEW.asked, NEW.answer)
-BEGIN SELECT RAISE(ABORT, 'asides only become adopted'); END;
+        NEW.quote, NEW.asked, NEW.answer)
+    OR ((OLD.adopted IS NOT NULL OR OLD.discarded_at IS NOT NULL)
+        AND (OLD.edited, OLD.adopted, OLD.discarded_at)
+            IS NOT (NEW.edited, NEW.adopted, NEW.discarded_at))
+BEGIN SELECT RAISE(ABORT, 'a draft is edited until it is adopted or discarded'); END;
 CREATE TRIGGER asides_stay BEFORE DELETE ON asides
 BEGIN SELECT RAISE(ABORT, 'asides stay'); END;
+
+CREATE TRIGGER asides_added AFTER INSERT ON asides BEGIN
+    UPDATE asides SET rev = ai7_digest(NEW.id, NEW.edited, NEW.adopted, NEW.discarded_at)
+        WHERE id = NEW.id;
+    INSERT INTO record_history (record, kind, rev)
+    SELECT NEW.id, 'aside', rev FROM asides WHERE id = NEW.id
+    ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER asides_changed AFTER UPDATE OF edited, adopted, discarded_at ON asides
+WHEN (OLD.edited, OLD.adopted, OLD.discarded_at) IS NOT (NEW.edited, NEW.adopted, NEW.discarded_at)
+BEGIN
+    UPDATE asides SET rev = ai7_digest(OLD.rev, NEW.edited, NEW.adopted, NEW.discarded_at)
+        WHERE id = NEW.id;
+    INSERT INTO record_history (record, kind, rev, prev)
+    SELECT NEW.id, 'aside', rev, OLD.rev FROM asides WHERE id = NEW.id
+    ON CONFLICT DO NOTHING;
+END;

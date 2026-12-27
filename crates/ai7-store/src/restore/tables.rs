@@ -81,8 +81,9 @@ pub(super) const BOOK: &[Mutable] = &[
     mutable("versions", "version", MergeWhat::Versions, &[]),
     mutable("rounds", "round", MergeWhat::Rounds, &[]),
     mutable("rules", "rule", MergeWhat::Rules, &[]),
-    // 两边都改过也不问编辑，两份都留着，见 `merge.rs`。
+    // 下面两样两边都改过也不问编辑，两份都留着，见 `merge.rs`。
     mutable("document_drafts", "document_draft", MergeWhat::Records, &[]),
+    mutable("asides", "aside", MergeWhat::Records, &[]),
 ];
 
 const fn append(name: &'static str, keys: &'static [&'static str]) -> Append {
@@ -118,11 +119,42 @@ const fn under(name: &'static str, keys: &'static [&'static str], only: &'static
 }
 
 /// 任务和工单走到哪里：做完的最远，其次是有缺口的，再是取消和没做成的。一样远的用这边的。
-const FURTHER: &str = "
-    CASE t.state WHEN 'done' THEN 3 WHEN 'done_with_gaps' THEN 2
-        WHEN 'cancelled' THEN 1 WHEN 'failed' THEN 1 ELSE 0 END
-    > CASE m.state WHEN 'done' THEN 3 WHEN 'done_with_gaps' THEN 2
-        WHEN 'cancelled' THEN 1 WHEN 'failed' THEN 1 ELSE 0 END";
+macro_rules! further {
+    () => {
+        "CASE t.state WHEN 'done' THEN 3 WHEN 'done_with_gaps' THEN 2
+             WHEN 'cancelled' THEN 1 WHEN 'failed' THEN 1 ELSE 0 END
+         > CASE m.state WHEN 'done' THEN 3 WHEN 'done_with_gaps' THEN 2
+             WHEN 'cancelled' THEN 1 WHEN 'failed' THEN 1 ELSE 0 END"
+    };
+}
+
+/// 分开以后两台各自重排，会排出同号不同内容的单，说的不是一件事。那边的这一张和它底下的步骤、
+/// 等谁、等哪个键、存盘点都不并过来，一样也不能记到这边的单上；它交出来的结果有自己的号，照样并。
+/// 后面接条件，`own` 是这边的单。
+macro_rules! no_other_order {
+    ($which:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM main.work_orders AS own JOIN theirs.work_orders AS other
+                             ON other.task = own.task AND other.key = own.key AND other.body <> own.body
+                         WHERE ",
+            $which,
+            ")"
+        )
+    };
+}
+
+/// `t.step` 在两边是同一张单里、读同几处的同一步。
+macro_rules! same_step {
+    () => {
+        concat!(
+            "EXISTS (SELECT 1 FROM main.run_steps AS here JOIN theirs.run_steps AS there
+                         ON there.id = here.id AND there.spans = here.spans
+                     WHERE here.id = t.step AND ",
+            no_other_order!("own.task = here.task AND own.key = here.order_key"),
+            ")"
+        )
+    };
+}
 
 pub(super) const LIBRARY_APPEND: &[Append] = &[
     counted("series_changes", &["id"], MergeWhat::Records),
@@ -163,8 +195,10 @@ pub(super) const LIBRARY_APPEND: &[Append] = &[
                 "all_steps",
                 "continue_at",
                 "at",
+                "detail",
             ],
-            FURTHER,
+            // 摘要自己不判断：书库里算那边走得更远的，这里才跟着改，两处说的总是一回事。
+            "t.task IN (SELECT id FROM temp.advanced)",
         )),
         ..strict("task_list", &["task"])
     },
@@ -227,37 +261,60 @@ pub(super) const BOOK_APPEND: &[Append] = &[
     append("legacy_domains", &["source", "domain"]),
     Append {
         what: Some(MergeWhat::Records),
-        ahead: Some((&["state", "why", "page", "at"], FURTHER)),
+        // 那边做完了，可是这边另排了那边没见过的单、还没有做完：这个任务就还没有做完。
+        ahead: Some((
+            &["state", "why", "page", "at"],
+            concat!(
+                further!(),
+                " AND (t.state IN ('cancelled', 'failed') OR NOT EXISTS (
+                      SELECT 1 FROM main.work_orders AS own WHERE own.task = t.id
+                          AND own.state NOT IN ('done', 'done_with_gaps', 'cancelled', 'failed')
+                          AND NOT EXISTS (SELECT 1 FROM theirs.work_orders AS other
+                              WHERE other.task = own.task AND other.key = own.key
+                                  AND other.body = own.body)))"
+            ),
+        )),
         ..strict("tasks", &["id"])
     },
     strict("task_events", &["id"]),
     Append {
         ahead: Some((
             &["state", "why", "stalled", "progress", "at", "receipt"],
-            FURTHER,
+            concat!("t.body = m.body AND ", further!()),
         )),
         ..strict("work_orders", &["task", "key"])
     },
     strict("artifacts", &["id"]),
     Append {
         // 这边已经分好窗口的，不掺进另一种分法。
-        only: Some(
+        only: Some(concat!(
             "NOT EXISTS (SELECT 1 FROM main.run_steps AS own WHERE own.task = t.task
-                         AND own.order_key = t.order_key AND own.step = t.step)",
-        ),
+                         AND own.order_key = t.order_key AND own.step = t.step) AND ",
+            no_other_order!("own.task = t.task AND own.key = t.order_key")
+        )),
         ahead: Some((
             &["state", "why", "not_before", "result", "at"],
-            "t.state = 'done' AND m.state <> 'done' AND m.spans = t.spans",
+            concat!(
+                "t.state = 'done' AND m.state <> 'done' AND m.spans = t.spans AND ",
+                no_other_order!("own.task = t.task AND own.key = t.order_key")
+            ),
         )),
         ..strict("run_steps", &["id"])
     },
     Append {
-        only: Some(
-            "t.step IN (SELECT id FROM main.run_steps) AND t.needs IN (SELECT id FROM main.run_steps)",
-        ),
+        only: Some(concat!(
+            same_step!(),
+            " AND t.needs IN (SELECT id FROM main.run_steps)"
+        )),
         ..strict("step_needs", &["step", "needs"])
     },
-    strict("checkpoints", &["id"]),
+    Append {
+        // 接着做的时候用最后一个。总管自己存的说的是整个任务怎么排，排得不一样就用自己的。
+        only: Some(no_other_order!(
+            "own.task = t.task AND (t.order_key IS NULL OR own.key = t.order_key)"
+        )),
+        ..strict("checkpoints", &["id"])
+    },
     strict("repeat_guard_keys", &["key"]),
     Append {
         // 那边后来查清了的跟着改。这边不明、那边没提的，还是不明。
@@ -268,7 +325,7 @@ pub(super) const BOOK_APPEND: &[Append] = &[
         ..strict("attempts", &["id"])
     },
     Append {
-        only: Some("t.step IN (SELECT id FROM main.run_steps)"),
+        only: Some(same_step!()),
         ahead: Some((
             &["delivery", "at"],
             "m.delivery = 'waiting' AND t.delivery = 'received'
@@ -292,10 +349,6 @@ pub(super) const BOOK_APPEND: &[Append] = &[
     strict("threads", &["entry", "number"]),
     strict("reveals", &["entry", "number"]),
     strict("claims", &["id"]),
-    Append {
-        ahead: Some((&["adopted"], "m.adopted IS NULL AND t.adopted IS NOT NULL")),
-        ..strict("asides", &["id"])
-    },
     strict("person_links", &["id"]),
     strict("conflicts", &["key"]),
     strict("conflict_verdicts", &["id"]),
@@ -330,7 +383,6 @@ pub(super) const BOOK_TRACES: &[&str] = &[
     "findings",
     "finding_fates",
     "archive_entries",
-    "asides",
     "person_links",
     "document_versions",
     "scores",

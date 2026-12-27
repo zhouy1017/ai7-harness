@@ -124,8 +124,8 @@ const POINT: &[&str] = &[
     // 文档现在的一版、这一版的分，这一段上改过什么。
     "SELECT id, title FROM document_versions WHERE document = 'O7' ORDER BY at DESC, seq DESC LIMIT 1",
     "SELECT body FROM scores WHERE version = 'B7' ORDER BY at DESC, seq DESC LIMIT 1",
-    "SELECT id FROM asides WHERE paragraph = 'P7' ORDER BY at",
-    "SELECT id FROM asides ORDER BY at DESC, id DESC LIMIT 20",
+    "SELECT id FROM asides WHERE paragraph = 'P7' AND discarded_at IS NULL ORDER BY at",
+    "SELECT id FROM asides WHERE discarded_at IS NULL ORDER BY at DESC, id DESC LIMIT 20",
 ];
 
 /// 整本书的一览：数得完整就要走到头，但只走索引，不读每一行的正文。

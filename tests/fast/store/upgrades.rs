@@ -1,6 +1,9 @@
 //! 换格式：原有的行一条不少，新的列算得对，新的账只能加。
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use ai7_store::migrate::{self, BOOK, Format, LIBRARY, Target};
 use rusqlite::{Connection, types::FromSql};
@@ -230,9 +233,8 @@ fn a_restore_is_returned_from_once() {
     }
 }
 
-/// 把 `source` 里的内容照第三阶段以前的格式装一份，再升上来：原有的表一行不变，新表都空着，
-/// 样子和从头新建的一样。
-fn stage_three_leaves_everything(source: &Path, format: &Format) {
+/// 把 `source` 里的内容照第三阶段以前的格式装一份，放在 `one.sqlite`。
+pub fn older(source: &Path, format: &Format) -> (PathBuf, Connection) {
     let dir = ai7_tests::new_data_dir();
     let old = open(&dir, &before_stage_three(format));
     let triggers = "SELECT 'DROP TRIGGER \"' || name || '\"', sql FROM main.sqlite_schema
@@ -251,8 +253,7 @@ fn stage_three_leaves_everything(source: &Path, format: &Format) {
     for (drop, _) in &triggers {
         old.execute_batch(drop).unwrap();
     }
-    let kept = tables(&old);
-    for table in &kept {
+    for table in &tables(&old) {
         let columns: String = one(
             &old,
             &format!(
@@ -269,6 +270,13 @@ fn stage_three_leaves_everything(source: &Path, format: &Format) {
         old.execute_batch(create).unwrap();
     }
     old.execute_batch("COMMIT; DETACH now").unwrap();
+    (dir, old)
+}
+
+/// 照以前的格式装一份再升上来：原有的表一行不变，新表都空着，样子和从头新建的一样。
+fn stage_three_leaves_everything(source: &Path, format: &Format) {
+    let (dir, old) = older(source, format);
+    let kept = tables(&old);
     // 升级时自己记一笔留过副本，不算内容。
     let contents = |connection: &Connection| -> Vec<_> {
         let kept = kept.iter().filter(|table| *table != "copy_points");

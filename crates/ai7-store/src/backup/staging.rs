@@ -14,7 +14,7 @@ use ai7_protocol::{
 use rusqlite::{
     Connection, OpenFlags,
     backup::{Backup, StepResult},
-    params_from_iter,
+    params, params_from_iter,
     types::Value,
 };
 
@@ -214,6 +214,8 @@ pub const BOOK_TABLES: &[&str] = &[
 /// 包里没有正在做的事：装包时在做的，到了别处都是停下的，要编辑来继续。原来的库不动，照样往下做。
 ///
 /// 登记了还没发的也算结果不明：抄的时候没发，抄完以后可能就发了，那边再发一次就重了。
+///
+/// 只对 [`TASKS_SINCE`] 起的格式做。
 const SETTLE_BOOK: &str = r#"
 UPDATE tasks SET state = 'interrupted', why = 'restored', page = 'needs_editor'
     WHERE state IN ('waiting', 'running') OR (state = 'interrupted'
@@ -232,9 +234,20 @@ UPDATE run_steps SET state = 'ready' WHERE state = 'running';
 UPDATE work_orders SET state = 'interrupted', why = 'restored' WHERE state = 'running';
 "#;
 
-/// 任务页上的跟书库里的一样停下。
+/// 书库从几号格式起才有上面这几张表。升级以后还没有打开过的书是更旧的格式，没有正在做的事；
+/// 包里的它到了那边，打开时自己升级。
+const TASKS_SINCE: u32 = 23;
+
+/// 每个任务有几次外发，装进包就成了结果不明的。
+const IN_FLIGHT: &str = "
+SELECT step.task, count(*) FROM attempts JOIN run_steps AS step ON step.id = attempts.step
+    WHERE attempts.stage IN ('registered', 'maybe_sent') GROUP BY step.task";
+
+/// 任务页上的跟书库里的一样停下：不再有正在做的一步，计划还在，只是不会自己继续了。
 const SETTLE_LIBRARY: &str = "
-UPDATE task_list SET state = 'interrupted', why = 'restored', page = 'needs_editor', continue_at = NULL
+UPDATE task_list SET state = 'interrupted', why = 'restored', page = 'needs_editor', continue_at = NULL,
+    detail = json_remove(CASE WHEN continue_at IS NULL THEN detail
+        ELSE json_set(detail, '$.plan.state', 'stopped', '$.plan.why', 'restored') END, '$.now')
     WHERE state IN ('waiting', 'running') OR continue_at IS NOT NULL;
 ";
 
@@ -283,6 +296,8 @@ struct Snapshot {
     connection: Connection,
     path: PathBuf,
     seq: i64,
+    /// 几号格式。升级以后还没有打开过的书是旧的。
+    version: u32,
 }
 
 /// 一个库做不下去的原因。
@@ -378,6 +393,7 @@ fn snapshot(path: PathBuf, format: &Format) -> Result<Snapshot, Fault> {
         connection,
         path,
         seq,
+        version,
     })
 }
 
@@ -414,16 +430,33 @@ fn book_snapshot(dir: &DataDir, book: BookId) -> Result<(Snapshot, Vec<digest::H
     Ok((snapshot, originals))
 }
 
-/// 抄出一本书的库，核完整。
-fn book_copy(book: &Snapshot, to: &Path, on: &mut On<'_>, progress: Step) -> Result<(), Fault> {
+/// 抄出一本书的库，核完整。返回哪几个任务有几次外发停成了结果不明。
+fn book_copy(
+    book: &Snapshot,
+    to: &Path,
+    on: &mut On<'_>,
+    progress: Step,
+) -> Result<Vec<(String, u32)>, Fault> {
     let copy = copy(book, to, on, progress)?;
     // 要在压缩以前核：压缩会重建索引，把坏处盖掉。
     migrate::check(&copy).map_err(|error| match why_damaged(&error) {
         Some(why) => Fault::Damaged(why, unreadable(error)),
         None => Fault::Failed(not_written(error)),
     })?;
-    copy.execute_batch(SETTLE_BOOK).map_err(not_written)?;
-    Ok(finish(copy, book.seq)?)
+    let mut unsure = Vec::new();
+    if book.version >= TASKS_SINCE {
+        unsure = copy
+            .prepare(IN_FLIGHT)
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()
+            })
+            .and_then(|unsure| copy.execute_batch(SETTLE_BOOK).map(|()| unsure))
+            .map_err(not_written)?;
+    }
+    finish(copy, book.seq)?;
+    Ok(unsure)
 }
 
 /// 取快照，做出临时副本。`destination` 是包要写到的目录，用来先查空间。
@@ -493,15 +526,16 @@ pub(super) fn take(
     let mut files = Vec::new();
     let mut sources = vec![(None, library.seq)];
     let staged = staging.join("library.sqlite");
-    match only.as_deref() {
+    let catalog = match only.as_deref() {
         None => whole_library(&library, &staged, on, total)?,
         Some(book) => one_book(&library, book, staging, &staged, on)?,
-    }
+    };
     files.push(("library.sqlite".to_owned(), staged));
     report(on, Step::Copied { done: 1, total })?;
 
     fs::create_dir(staging.join("books")).map_err(files::package_failed)?;
     let mut books = Vec::new();
+    let mut unsure = Vec::new();
     for (done, (included, book)) in (2..).zip(good) {
         let id = included.id;
         let name = format!("books/{id}.sqlite");
@@ -511,7 +545,8 @@ pub(super) fn take(
             total,
         };
         match book_copy(&book, &staged, on, progress) {
-            Ok(()) => {
+            Ok(tasks) => {
+                unsure.extend(tasks);
                 files.push((name, staged));
                 sources.push((Some(id), book.seq));
                 books.push(included);
@@ -523,6 +558,9 @@ pub(super) fn take(
         }
         report(on, Step::Copied { done, total })?;
     }
+    // 各本书停下了什么，要抄完才知道。
+    settle_library(&catalog, &unsure).map_err(not_written)?;
+    finish(catalog, library.seq)?;
 
     let titled = |id: BookId| Titled {
         id,
@@ -661,12 +699,23 @@ fn finish(copy: Connection, seq: i64) -> Result<(), ServiceError> {
     copy.close().map_err(|(_, error)| not_written(error))
 }
 
+fn settle_library(copy: &Connection, unsure: &[(String, u32)]) -> rusqlite::Result<()> {
+    for (task, more) in unsure {
+        copy.execute(
+            "UPDATE task_list SET detail = json_set(detail, '$.unknown',
+                 coalesce(json_extract(detail, '$.unknown'), 0) + ?2) WHERE task = ?1",
+            params![task, more],
+        )?;
+    }
+    copy.execute_batch(SETTLE_LIBRARY)
+}
+
 fn whole_library(
     library: &Snapshot,
     to: &Path,
     on: &mut On<'_>,
     total: u32,
-) -> Result<(), ServiceError> {
+) -> Result<Connection, ServiceError> {
     let copy = copy(library, to, on, Step::Copied { done: 0, total }).map_err(Fault::error)?;
     digest::register(&copy).map_err(not_written)?;
     // 没建完的书没有书库文件，它的登记不带走。
@@ -678,9 +727,8 @@ fn whole_library(
          DELETE FROM settings WHERE local = 1;
          DELETE FROM books WHERE state = 'preparing';",
     )
-    .and_then(|()| copy.execute_batch(SETTLE_LIBRARY))
     .map_err(not_written)?;
-    finish(copy, library.seq)
+    Ok(copy)
 }
 
 /// 新建一个本社库，只把这本书的行一条一条放进去。
@@ -692,7 +740,7 @@ fn one_book(
     staging: &Path,
     to: &Path,
     on: &mut On<'_>,
-) -> Result<(), ServiceError> {
+) -> Result<Connection, ServiceError> {
     let id: String = crate::queue::identity(&library.connection)?;
     let target = Target {
         path: to,
@@ -746,14 +794,11 @@ fn one_book(
         }
         report(on, Step::Copied { done: 0, total: 2 })?;
     }
-    transaction
-        .execute_batch(SETTLE_LIBRARY)
-        .map_err(not_written)?;
     for (_, sql) in &triggers {
         transaction.execute_batch(sql).map_err(not_written)?;
     }
     transaction.commit().map_err(not_written)?;
-    finish(copy, library.seq)
+    Ok(copy)
 }
 
 /// `legacy/` 里的全部文件。链接不跟：它可能指到任何地方。
