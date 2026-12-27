@@ -63,11 +63,11 @@ pub fn run(bench: &mut Bench) {
             let window = wait("装完自动打开的 AI7", 30, || {
                 titled("AI7").filter(|window| window.pid() != setup.pid())
             })?;
-            wait("“还没有稿件”", 30, || {
+            wait("“还没有书”", 30, || {
                 screen
                     .words(window)
                     .ok()?
-                    .contains("还没有稿件")
+                    .contains("还没有书")
                     .then_some(())
             })?;
             let pid = window.pid();
@@ -227,11 +227,11 @@ pub fn run(bench: &mut Bench) {
             let first = Portable::at(place.join("便携").join("AI7"));
             let seen = open_downloaded(bench, &screen, &first.program, "便携版")?;
             let window = wait("便携版的窗口", 30, || titled("AI7"))?;
-            wait("“还没有稿件”", 30, || {
+            wait("“还没有书”", 30, || {
                 screen
                     .words(window)
                     .ok()?
-                    .contains("还没有稿件")
+                    .contains("还没有书")
                     .then_some(())
             })?;
             let pid = window.pid();
@@ -398,11 +398,11 @@ pub fn no_runtime(bench: &mut Bench) {
         let window = wait("装完自动打开的 AI7", 60, || {
             titled("AI7").filter(|window| window.pid() != setup.pid())
         })?;
-        wait("“还没有稿件”", 60, || {
+        wait("“还没有书”", 60, || {
             screen
                 .words(window)
                 .ok()?
-                .contains("还没有稿件")
+                .contains("还没有书")
                 .then_some(())
         })?;
         bench.shot("补好后打开");

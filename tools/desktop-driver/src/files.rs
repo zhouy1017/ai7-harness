@@ -5,12 +5,18 @@
 
 use std::{fs, path::Path};
 
+#[cfg(any(windows, test))]
+use serde_json::Value;
+
+#[cfg(any(windows, test))]
+use crate::bench::UNVERIFIED;
 #[cfg(target_os = "macos")]
 use crate::desk;
 use crate::{
     app::App,
     bench::{Bench, names_in},
     desk::{Done, Key, Window, characters, pause, press, text, wait},
+    library,
     page::Page,
 };
 #[cfg(windows)]
@@ -18,6 +24,15 @@ use crate::{bench::pick, screen::Screen};
 
 const BOOK: &str = "luxun-nahan";
 const CHOOSE_PAGE: &str = "选一个稿件文件";
+/// 读完稿件以后导入页上的章节清单。
+const PREVIEW: &str =
+    "document.querySelectorAll('.ai7-import section[aria-label=\"章节\"] li').length";
+/// 备份那一块说的结果里，列出来的书。
+const LISTED: &str = "[...document.querySelectorAll('[aria-labelledby=ai7-backup] [aria-live] li')]\
+    .map((one) => one.textContent).join()";
+/// 书名栏，和是不是在导入页。
+const TITLE: &str = "document.querySelector('.ai7-bar h1')?.textContent ?? ''";
+const IMPORTING: &str = "!!document.querySelector('.ai7-import')";
 
 pub fn run(bench: &mut Bench) {
     bench.check(2, "选稿件：对话框、过滤、取消和选中", choose_manuscript);
@@ -52,19 +67,18 @@ fn choose_manuscript(bench: &Bench) -> Done<String> {
 
     click_when_there(&app, &mut page, "选择文件")?;
     pick_file(system_dialog(&app)?, &bench.book("sample1"))?;
-    wait("离开选文件那一步", 60, || {
-        (!body(&mut page).ok()?.contains(CHOOSE_PAGE)).then_some(())
-    })?;
-    // 读不出来的话，过一会儿会退回来，或者弹出提示。
-    pause(5000);
-    let now = body(&mut page)?;
-    let notice = page.notice()?;
-    if now.contains("找不到这个文件") || now.contains(CHOOSE_PAGE) {
+    // 读出来了才有章节清单；读不出来页面会退回去，或者弹出提示。
+    if wait("章节清单", 60, || {
+        (page.number(PREVIEW).ok()? > 0.0).then_some(())
+    })
+    .is_err()
+    {
+        let notice = page.notice()?;
         return Err(format!("选了以后没有走到下一步。提示：“{notice}”"));
     }
     bench.shot("选了稿件以后");
     app.close()?;
-    Ok("取消了页面不变；选公版样书走到了下一步".into())
+    Ok("取消了页面不变；选公版样书以后列出了章节".into())
 }
 
 fn backup(bench: &Bench) -> Done<String> {
@@ -80,24 +94,34 @@ fn backup(bench: &Bench) -> Done<String> {
     let offered = offered_name(dialog)?;
     bench.shot("写备份对话框");
     save_offered(dialog, &folder)?;
-    wait_text(&mut page, "备份写好了", 120)?;
+    // 看文件本身：有结尾记录的才算写完了。
+    wait("文件夹里出现写完整的备份包", 120, || {
+        names_in(&folder)
+            .ok()?
+            .iter()
+            .any(|name| fs::read(folder.join(name)).is_ok_and(|one| complete_zip(&one)))
+            .then_some(())
+    })?;
     let mut names = names_in(&folder)?;
     names.retain(|name| !name.starts_with('.'));
     judge_backup(&offered, &names)?;
     let file = folder.join(&names[0]);
     let written = fs::read(&file).map_err(text)?;
-    if !written.starts_with(b"PK") {
-        return Err("写出来的不是 zip".into());
+    if !written.starts_with(b"PK") || !complete_zip(&written) {
+        return Err("写出来的不是完整的 zip".into());
     }
 
     click_when_there(&app, &mut page, "核对备份")?;
     pick_file(system_dialog(&app)?, &file)?;
-    wait_text(&mut page, "核对完了", 120)?;
+    // 核对的结果要列出这本书。
+    wait("核对出来的书里有这一本", 120, || {
+        page.string(LISTED).ok()?.contains(BOOK).then_some(())
+    })?;
     bench.shot("核对完了");
     app.close()?;
     fs::remove_file(&file).map_err(text)?;
     Ok(format!(
-        "建议的名字是“{offered}”，原样存出“{}”，{} 字节，核对通过",
+        "建议的名字是“{offered}”，原样存出“{}”，{} 字节，是完整的 zip，核对列出了这本书",
         names[0],
         written.len()
     ))
@@ -105,8 +129,11 @@ fn backup(bench: &Bench) -> Done<String> {
 
 fn old_folder(bench: &Bench) -> Done<String> {
     const FOLDER: &str = "document.querySelector('[aria-labelledby=ai7-legacy] input').value";
-    const ANSWERED: &str = "!!(document.querySelector('[aria-labelledby=ai7-legacy] [aria-live]')\
-        ?.textContent || document.querySelector('[role=alert]:not([hidden]) p')?.textContent)";
+    // 还在看的时候有进度条，那时的话不算结果。
+    const ANSWER: &str =
+        "(() => { const said = document.querySelector('[aria-labelledby=ai7-legacy] [aria-live]');
+        if (!said || said.querySelector('progress')) return '';
+        return said.querySelector('h3, .ai7-attention')?.outerHTML ?? ''; })()";
     let (portable, _) = bench.portable(BOOK)?;
     let chosen = bench.dir.join("work").join("自拟 旧版文件夹");
     fs::create_dir_all(&chosen).map_err(text)?;
@@ -119,8 +146,8 @@ fn old_folder(bench: &Bench) -> Done<String> {
     let before = page.string(FOLDER)?;
     dismiss(system_dialog(&app)?)?;
     pause(500);
-    if page.string(FOLDER)? != before {
-        return Err("取消了，框里却变了".into());
+    if page.string(FOLDER)? != before || !page.string(ANSWER)?.is_empty() {
+        return Err("取消了，页面却变了".into());
     }
     click_when_there(&app, &mut page, "选文件夹")?;
     pick_folder(system_dialog(&app)?, &chosen)?;
@@ -131,12 +158,26 @@ fn old_folder(bench: &Bench) -> Done<String> {
         (found == wanted).then_some(())
     })
     .map_err(|_| format!("框里应当是“{wanted}”，实际是“{found}”"))?;
-    wait("马上开始看，说出结果", 30, || {
-        (page.eval(ANSWERED).ok()? == true).then_some(())
+    let answer = wait("马上开始看，说出结果", 30, || {
+        page.string(ANSWER).ok().filter(|said| !said.is_empty())
     })?;
     bench.shot("选了旧版文件夹");
     app.close()?;
-    Ok("取消了框里不变；选了以后路径填进框里，马上看了".into())
+    // 软件退出以后直接问服务同一个文件夹，页面上说的要对得上。
+    let why = library::why_not_old(&bench.service(), &portable.data(), &wanted)?;
+    judge_old_folder(&answer, why.as_deref())?;
+    Ok("取消了页面不变；选了以后路径填进框里，马上看了，说的和服务对这个文件夹的答复一致".into())
+}
+
+/// `shown` 是页面上结果那一块，`why` 是服务说这个文件夹看不成的原因，看得成就没有。
+fn judge_old_folder(shown: &str, why: Option<&str>) -> Done {
+    let matches = match why {
+        Some(why) => shown.contains("ai7-attention") && shown.contains(why),
+        None => shown.starts_with("<h3"),
+    };
+    matches
+        .then_some(())
+        .ok_or_else(|| format!("页面上说的和服务答的对不上。页面：{shown}；服务：{why:?}"))
 }
 
 /// 在稿件里选中三个字，拖到下面松手。
@@ -147,19 +188,40 @@ fn drag_words(bench: &Bench) -> Done<String> {
     let (app, mut page) = App::open_watched(&portable)?;
     app.put_cursor(&mut page, place, 4)?;
     app.select_forward(&mut page, 3)?;
+    let title = page.string(TITLE)?;
+    page.events()?;
     app.drag(&mut page, &format!("ai7Driver.place({place}, 5)"), 150)?;
     pause(1500);
+    let events = page.events()?;
     let notice = page.notice()?;
+    let stayed = page.string(TITLE)? == title && page.eval(IMPORTING)? == false;
     bench.shot("拖字以后");
-    if notice.contains("只能拖") {
-        return Err(format!("拖字被当成拖文件：“{notice}”"));
-    }
+    judge_drag(&events, &notice, stayed)?;
     if page.paragraphs()? != wanted {
         return Err("稿件里的字变了".into());
     }
     app.close()?;
     bench.library_is(&portable.data(), &wanted)?;
-    Ok(format!("字没有变；提示是“{notice}”"))
+    Ok(format!(
+        "拖起来了，还在这本书上，字没有变；提示是“{notice}”"
+    ))
+}
+
+/// 真的拖起来了才算数；拖的是字，页面不能换。页面收到了落下的事件时，提示是稿件自己说的；没有收到
+/// 时页面什么都不该说，有话就是外面把它当别的东西收了。
+#[cfg(any(windows, test))]
+fn judge_drag(events: &[Value], notice: &str, stayed: bool) -> Done {
+    let seen = |kind: &str| events.iter().any(|one| one["kind"] == kind);
+    if !seen("dragstart") {
+        return Err(format!("{UNVERIFIED}字没有拖起来"));
+    }
+    if !stayed {
+        return Err("拖字以后页面换了".into());
+    }
+    if !seen("drop") && !notice.is_empty() {
+        return Err(format!("拖字被当成了别的：“{notice}”"));
+    }
+    Ok(())
 }
 
 pub fn click_when_there(app: &App, page: &mut Page, label: &str) -> Done {
@@ -238,6 +300,12 @@ fn pick_folder(dialog: Window, folder: &Path) -> Done {
     pick_file(dialog, folder)
 }
 
+/// 结尾记录在最后面的 64 KB 里，写到一半的包还没有它。
+fn complete_zip(bytes: &[u8]) -> bool {
+    let tail = &bytes[bytes.len().saturating_sub(22 + 0xffff)..];
+    bytes.starts_with(b"PK") && tail.windows(4).any(|part| part == b"PK\x05\x06")
+}
+
 /// 建议的名字，和照它原样存出来的文件。系统可能把扩展名藏起来，显示出来的就要是 zip。
 fn judge_backup(offered: &str, written: &[String]) -> Done {
     let shown_wrong = offered
@@ -299,7 +367,46 @@ fn save_offered(dialog: Window, folder: &Path) -> Done {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_backup_still_being_written_is_not_complete() {
+        let mut whole = b"PK\x03\x04data".to_vec();
+        assert!(!complete_zip(&whole));
+        whole.extend(b"PK\x05\x06");
+        whole.extend([0; 18]);
+        assert!(complete_zip(&whole));
+        assert!(!complete_zip(&whole[..whole.len() - 20]));
+        assert!(!complete_zip(b""));
+    }
+
+    #[test]
+    fn the_old_folder_answer_has_to_be_the_services_own() {
+        let refused = r#"<p class="ai7-attention">这里没有旧版的库。请另选。</p>"#;
+        assert!(judge_old_folder(refused, Some("这里没有旧版的库。")).is_ok());
+        assert!(judge_old_folder(refused, Some("旧版太新。")).is_err());
+        assert!(judge_old_folder(refused, None).is_err());
+        assert!(judge_old_folder("<h3>导入以前先看一看</h3>", None).is_ok());
+        assert!(judge_old_folder("<h3>导入以前先看一看</h3>", Some("没有")).is_err());
+    }
+
+    #[test]
+    fn a_drag_that_never_started_or_was_taken_as_a_file_does_not_pass() {
+        let one = |kind: &str| json!({ "kind": kind });
+        let started = [one("dragstart")];
+        let dropped = [one("dragstart"), one("drop")];
+        assert!(
+            judge_drag(&[], "", true)
+                .unwrap_err()
+                .starts_with(UNVERIFIED)
+        );
+        assert!(judge_drag(&started, "", true).is_ok());
+        assert!(judge_drag(&dropped, "稿件自己的话", true).is_ok());
+        assert!(judge_drag(&started, "只能读一个文件", true).is_err());
+        assert!(judge_drag(&dropped, "", false).is_err());
+    }
 
     #[test]
     fn the_suggested_backup_name_has_to_end_in_zip() {

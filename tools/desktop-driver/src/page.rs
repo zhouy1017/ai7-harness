@@ -131,7 +131,7 @@ const LISTEN: &str = r"(() => {
   let composing = false;
   const paragraphs = () => [...document.querySelectorAll('.ai7-editor p')];
   const kinds = ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input',
-    'keydown', 'focus', 'blur'];
+    'keydown', 'focus', 'blur', 'dragstart', 'drop'];
   for (const kind of kinds) {
     window.addEventListener(kind, (event) => {
       if (kind === 'compositionstart') composing = true;

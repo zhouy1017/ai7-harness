@@ -14,10 +14,14 @@ use ai7_desktop::{
     shell::{Launch, Shell},
 };
 use ai7_protocol::{
+    error::{ErrorKind, LegacyImport},
     frame::{FrameDecoder, encode},
     ids::{BookId, ImportId, ManuscriptId, RequestId},
     message::*,
-    ops::{ActData, ActOp, ReadData, ReadOp, import::*, library::ReadBooks, manuscript::*},
+    ops::{
+        ActData, ActOp, ReadData, ReadOp, import::*, legacy::LegacyFolder, library::ReadBooks,
+        manuscript::*,
+    },
 };
 use tokio::{
     runtime::Runtime,
@@ -71,6 +75,22 @@ async fn in_turn<T>(books: &[T], mut one: impl AsyncFnMut(&T) -> Done) -> Done {
 pub fn seed(service: &Path, data: &Path, book: &Path) -> Done<Vec<String>> {
     fs::create_dir_all(data).map_err(text)?;
     talk(service, data, Some(book), all_paragraphs)
+}
+
+/// 服务看这个旧版文件夹，看不成时给编辑的原话；看得成就没有。软件要先退出。
+pub fn why_not_old(service: &Path, data: &Path, folder: &str) -> Done<Option<String>> {
+    talk(service, data, None, async |shell, frames| {
+        let folder = folder.to_owned();
+        let op = ActOp::LegacyPreview(LegacyFolder { folder });
+        match call(shell, frames, Call::Act { op, known: None }).await? {
+            Outcome::Done { .. } => Ok(None),
+            Outcome::Failed { error } => match error.kind {
+                ErrorKind::LegacyImport(LegacyImport::Stopped { why, .. }) => Ok(Some(why)),
+                other => Err(format!("服务看不了这个文件夹：{other:?}")),
+            },
+            other => Err(format!("问旧版文件夹得到了别的：{other:?}")),
+        }
+    })
 }
 
 /// 库里存着的全部段落。软件要先退出，它占着库。
