@@ -178,28 +178,38 @@ fn the_bound_account_is_used_while_its_pool_is_not_cooling() {
 #[test]
 fn each_pool_is_tried_once_in_one_recovery() {
     let pool = pool();
-    let mut cooling = Cooling::default();
-    let mut recovery = Recovery::new(&pool);
-    let empty = Refusal::BalanceExhausted;
-    // `b` 和 `a` 是一份额度，跳过。
-    assert_eq!(
-        recovery.after("a", &empty, &mut cooling, NOW),
-        Step::SwitchTo("c".into())
-    );
-    assert_eq!(
-        recovery.after("c", &empty, &mut cooling, NOW),
-        Step::SwitchTo("d".into())
-    );
-    // 中途解除了冷却，这一次恢复里也不回头。
-    cooling.clear(&PoolId("1".into()));
-    assert_eq!(
-        recovery.after("d", &empty, &mut cooling, NOW),
-        Step::Stop(StopReason::AllExhausted { resets_at: None })
-    );
-    assert_eq!(
-        recovery.after("x", &empty, &mut cooling, NOW),
-        Step::Stop(StopReason::NotAMember)
-    );
+    // 回执里没有恢复时间的两种用尽：一样冷却换号，不许编一个时间。
+    for empty in [
+        Refusal::BalanceExhausted,
+        Refusal::WindowExhausted { resets_at: None },
+    ] {
+        let mut cooling = Cooling::default();
+        let mut recovery = Recovery::new(&pool);
+        // `b` 和 `a` 是一份额度，跳过。
+        assert_eq!(
+            recovery.after("a", &empty, &mut cooling, NOW),
+            Step::SwitchTo("c".into()),
+            "{empty:?}"
+        );
+        // 过多久都不自己回来。
+        assert_eq!(pool.pick("a", &cooling, u64::MAX), Some("c"), "{empty:?}");
+        assert_eq!(
+            recovery.after("c", &empty, &mut cooling, NOW),
+            Step::SwitchTo("d".into()),
+            "{empty:?}"
+        );
+        // 中途解除了冷却，这一次恢复里也不回头。
+        cooling.clear(&PoolId("1".into()));
+        assert_eq!(
+            recovery.after("d", &empty, &mut cooling, NOW),
+            Step::Stop(StopReason::AllExhausted { resets_at: None }),
+            "{empty:?}"
+        );
+        assert_eq!(
+            recovery.after("x", &empty, &mut cooling, NOW),
+            Step::Stop(StopReason::NotAMember)
+        );
+    }
 }
 
 #[test]

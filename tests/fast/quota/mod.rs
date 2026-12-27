@@ -173,7 +173,11 @@ async fn a_failed_query_keeps_the_last_one_with_its_time() {
         windows: Vec::new(),
         fetched_at: 123,
     };
-    let big = format!(r#"{{"x":"{}"}}"#, "a".repeat(300 * 1024));
+    // 余额是读得懂的，只有超大这一点让它作废。
+    let big = format!(
+        r#"{{"balance_infos":[{{"total_balance":"5"}}],"x":"{}"}}"#,
+        "a".repeat(300 * 1024)
+    );
     for (answer, failure) in [
         (reply(401, "", "{}"), QueryFailure::Refused(401)),
         (ok("<html>"), QueryFailure::Unreadable),
