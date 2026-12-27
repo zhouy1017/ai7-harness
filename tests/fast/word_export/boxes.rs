@@ -18,6 +18,7 @@ use super::{
         ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, noted, open,
         part,
     },
+    random::Dice,
     reader::{self, Node, View},
     stuck::table,
 };
@@ -1040,5 +1041,128 @@ fn a_formula_nobody_can_tell_is_refused() {
     book.remove(1);
     for options in ALL {
         assert_eq!(named(&export(&book, options), View::Accept)[1], "{y+2}");
+    }
+}
+
+/// 中间一段挪到了前头，再连并两次：头一段后面接上一段字，再接上单独成段的那一样东西。
+fn gathered(book: &mut Book) {
+    book.shift(0, 1);
+    book.merge(1);
+    book.merge(1);
+}
+
+const DERIVED: [&str; 4] = [
+    "由上面两式相减，移项以后得到",
+    "远处传来几声犬吠",
+    "再把两边同时除以质量，就得到",
+    "孩子们沿堤岸奔跑",
+];
+
+/// 并进来的那段字分得出先后：它前面的是头一段自己的，后面的是跟着它来的。
+#[test]
+fn formulas_do_not_swap_when_the_words_between_them_were_merged_in() {
+    let [first, away, words, last] = DERIVED;
+    for head in [String::new(), run("已知") + &formula("a") + &run("，")] {
+        let body = [
+            para(&(head.clone() + &run(first) + &formula("x+1"))),
+            plain(away),
+            plain(words),
+            para(&formula("y+2")),
+            plain(last),
+        ];
+        let head = if head.is_empty() { "" } else { "已知{a}，" };
+        for options in ALL {
+            let mut book = open(&body, &[], IntoText);
+            gathered(&mut book);
+            let built = export(&book, options);
+            let joined = format!("{head}{first}{{x+1}}{words}{{y+2}}");
+            assert_eq!(named(&built, View::Accept), [away, &joined, last]);
+            if options == SHOWN {
+                let first = format!("{head}{first}{{x+1}}");
+                let wanted = [&first, away, words, "{y+2}", last];
+                assert_eq!(named(&built, View::Reject), wanted);
+            }
+        }
+    }
+}
+
+/// 带批注的框也一样，回复写在它回的那一条旁边。
+#[test]
+fn boxes_do_not_swap_when_the_words_between_them_were_merged_in() {
+    let [first, away, words, last] = DERIVED;
+    let body = [
+        para(&(run(first) + &noted_frame(0, "头一个框"))),
+        plain(away),
+        plain(words),
+        para(&noted_frame(1, "后一个框")),
+        plain(last),
+    ];
+    let asked = comments(&[(0, "甲", "头一个？"), (1, "乙", "后一个？")]);
+    for choice in [AsMarks, IntoText] {
+        for options in ALL {
+            let mut book = open(&body, &[("comments", &asked)], choice);
+            gathered(&mut book);
+            let answered = options.comments && !book.marks.is_empty();
+            if answered {
+                let mut marks = book.marks.iter();
+                let mark = marks.position(|one| one.body.as_deref() == Some("后一个？"));
+                answer(&mut book, mark.unwrap(), "是后一个。");
+            }
+            let built = export(&book, options);
+            let mut all = framed_words(&built, View::Accept);
+            all.dedup();
+            let wanted: &[&str] = match (options.comments, answered) {
+                (false, _) => &["头一个框", "后一个框"],
+                (_, false) => &["‹0头一个框0›^0", "‹1后一个框1›^1"],
+                _ => &["‹0头一个框0›^0", "‹1‹新1后一个框1›新1›^1^新1"],
+            };
+            assert_eq!(all, wanted, "{choice:?} {options:?}");
+            assert!(lost(&built).is_empty());
+        }
+    }
+}
+
+/// 每段多少字随机，挪开一段、连并两次：两样长得一样的东西，先后都不对调，也不拦。
+#[test]
+fn any_lengths_keep_two_of_a_kind_in_order() {
+    for seed in 0..60 {
+        let mut dice = Dice::new(seed);
+        let mut words = || {
+            let count = 3 + dice.under(28);
+            dice.words(count)
+        };
+        let [first, away, between, last] = [(); 4].map(|()| words());
+        let body = |one: &str, two: &str| {
+            [
+                para(&(run(&first) + one)),
+                plain(&away),
+                plain(&between),
+                para(two),
+                plain(&last),
+            ]
+        };
+        let asked = comments(&[(0, "甲", "头一个？"), (1, "乙", "后一个？")]);
+        let sums = body(&formula("x+1"), &formula("y+2"));
+        let frames = body(&noted_frame(0, "头一个框"), &noted_frame(1, "后一个框"));
+        for options in ALL {
+            let mut book = open(&sums, &[], IntoText);
+            gathered(&mut book);
+            let joined = format!("{first}{{x+1}}{between}{{y+2}}");
+            let built = export(&book, options);
+            let wanted = [&*away, &*joined, &*last];
+            assert_eq!(named(&built, View::Accept), wanted, "种子 {seed}");
+
+            let choice = [AsMarks, IntoText][seed as usize % 2];
+            let mut book = open(&frames, &[("comments", &asked)], choice);
+            gathered(&mut book);
+            let built = export(&book, options);
+            let mut all = framed_words(&built, View::Accept);
+            all.dedup();
+            let wanted = match options.comments {
+                true => ["‹0头一个框0›^0", "‹1后一个框1›^1"],
+                false => ["头一个框", "后一个框"],
+            };
+            assert_eq!(all, wanted, "种子 {seed} {options:?}");
+        }
     }
 }

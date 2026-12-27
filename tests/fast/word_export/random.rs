@@ -33,17 +33,21 @@ const PARTS: [(Part, Read); 2] = [(Part::Body, body), (Part::Footnote, notes)];
 const RUBY: [char; 3] = ['鼋', '鼍', '亳'];
 
 /// 固定种子的小随机数。
-struct Dice(u64);
+pub(super) struct Dice(u64);
 
 impl Dice {
-    fn under(&mut self, n: usize) -> usize {
+    pub(super) fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    pub(super) fn under(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         ((self.0 >> 11) as usize) % n.max(1)
     }
 
-    fn words(&mut self, count: usize) -> String {
+    pub(super) fn words(&mut self, count: usize) -> String {
         let all: Vec<char> = "潮水记得每一条船灯塔建于光绪年间雾散很慢的是了，。"
             .chars()
             .collect();
@@ -905,7 +909,7 @@ fn any_mess_of_edits_reads_back_as_the_manuscript() {
     let (mut tried, mut refused) = (0, Vec::new());
     for seed in SEEDS {
         let mut maker = Maker {
-            dice: Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            dice: Dice::new(seed),
             // 有的稿子编号跨在大小两边。
             id: if seed % 8 == 0 { 0x0FFF_FFF0 } else { 1 },
             notes: String::new(),
