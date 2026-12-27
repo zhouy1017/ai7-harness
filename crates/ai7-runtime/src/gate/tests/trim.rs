@@ -8,15 +8,16 @@ use ai7_protocol::{
     },
 };
 
-use super::{Para, Setup, all, draft, sample, span, text_digest};
-use crate::gate::{Checked, Cut};
+use super::{OTHER_THINGS, Para, Setup, VIA, all, draft, sample, span, text_digest};
+use crate::gate::{Checked, Cut, Update};
 
 impl Setup {
     /// 核过这几处以后，还要发哪些。
     fn cut_after(&self, before: &[Para], done: &[Span]) -> Cut {
         let mut checked = Checked::of(self.keys().purpose);
         checked.add(before, done).unwrap();
-        checked.cut(&self.question(), &self.keys()).unwrap()
+        let cut = checked.cut(&self.question(), &self.keys(), false);
+        cut.unwrap()
     }
 }
 
@@ -66,7 +67,7 @@ fn the_rest_is_sent_as_the_places_it_is_in() {
         other.add(draft, &[*one]).unwrap();
     }
     assert_eq!(checked, other);
-    let cut = checked.cut(&setup.question(), &setup.keys());
+    let cut = checked.cut(&setup.question(), &setup.keys(), false);
     assert_eq!(cut, Ok(Cut::Nothing));
 }
 
@@ -142,19 +143,9 @@ fn what_was_checked_for_something_else_does_not_count() {
     let setup = Setup::new();
     let mut checked = Checked::of(setup.keys().purpose);
     checked.add(&setup.draft, &setup.spans).unwrap();
-    let cut = |other: &Setup| checked.cut(&other.question(), &other.keys());
+    let cut = |other: &Setup| checked.cut(&other.question(), &other.keys(), false);
     assert_eq!(cut(&setup), Ok(Cut::Nothing));
-    let changes: [fn(&mut Setup); 4] = [
-        |it| it.versions = BTreeSet::new(),
-        |it| it.vote = it.vote.next().unwrap(),
-        |it| it.order.asked = Some("专查年份".into()),
-        |it| {
-            let mut standard = it.order.work.standard().unwrap().clone();
-            standard.book.allowed.push("晓得".into());
-            it.order.work = Work::CloseCheck { standard };
-        },
-    ];
-    for change in changes {
+    for change in OTHER_THINGS {
         let mut other = setup.clone();
         change(&mut other);
         assert_eq!(cut(&other), Ok(Cut::Whole));
@@ -162,8 +153,23 @@ fn what_was_checked_for_something_else_does_not_count() {
     // 数进展的那一本不分目的，拿来裁也裁不动。
     let mut rough = Checked::default();
     rough.add(&setup.draft, &setup.spans).unwrap();
-    let cut = rough.cut(&setup.question(), &setup.keys());
+    let cut = rough.cut(&setup.question(), &setup.keys(), false);
     assert_eq!(cut, Ok(Cut::Whole));
+}
+
+/// 照改动更新，问的是旧结论还站不站得住：正文全核过了也要问，不裁。
+#[test]
+fn an_update_is_never_trimmed() {
+    let setup = Setup::new();
+    let mut checked = Checked::of(setup.keys().purpose);
+    checked.add(&setup.draft, &setup.spans).unwrap();
+    let mut question = setup.question();
+    question.update = Some(Update {
+        old: &[],
+        changes: &[],
+    });
+    let keys = question.keys(&VIA).unwrap();
+    assert_eq!(checked.cut(&question, &keys, false), Ok(Cut::Whole));
 }
 
 /// 连贯深读和报告不裁，全核过了也照发。能裁的只有逐段独立的三种。
@@ -234,6 +240,9 @@ fn checking_again_in_other_pieces_is_not_new() {
     // 一次给几处叠着的，也只数一遍。
     let twice = [span(&draft, (6, 0), (6, 6)), span(&draft, (6, 4), (6, 10))];
     assert_eq!(checked.add(&draft, &twice), Ok(10));
+    // 先核过后半段，再核前半段：没有核的几个字不多算。
+    assert_eq!(add(&mut checked, &draft, (8, 8), (8, 10)), 2);
+    assert_eq!(add(&mut checked, &draft, (8, 0), (8, 5)), 5);
     // 改过的段要重新核，算新的。
     draft[0].text = text_digest("第0天，渡船来了呀。");
     assert_eq!(add(&mut checked, &draft, (0, 0), (1, 10)), 10);

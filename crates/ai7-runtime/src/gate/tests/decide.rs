@@ -7,13 +7,14 @@ use ai7_protocol::{
     },
 };
 
-use super::sample;
-use crate::gate::{Answer, Ask, Kept, Refused, Sent, Verdict, decide};
+use super::{OTHER_THINGS, Setup, sample, span, text_digest};
+use crate::gate::{Answer, Ask, Checked, Cut, Kept, Refused, Sent, Verdict, decide};
 
 const NOW: i64 = 1_800_000_000;
 
 struct Case {
     task: TaskId,
+    purpose: String,
     redo: bool,
     grant: Grant,
     now: Grant,
@@ -26,6 +27,7 @@ fn case() -> Case {
     let grant = sample("normal").order.grant;
     Case {
         task: TaskId::random(),
+        purpose: "细查第七章".into(),
         redo: false,
         now: grant.clone(),
         grant,
@@ -36,9 +38,10 @@ fn case() -> Case {
 }
 
 impl Case {
-    fn verdict(&self) -> Verdict {
-        decide(&Ask {
+    fn ask(&self) -> Ask<'_> {
+        Ask {
             task: self.task,
+            purpose: &self.purpose,
             redo: self.redo,
             frozen: &self.grant,
             now: &self.now,
@@ -46,13 +49,18 @@ impl Case {
             kept: self.kept.as_ref(),
             sent: &self.sent,
             agreed: &self.agreed,
-        })
+        }
+    }
+
+    fn verdict(&self) -> Verdict {
+        decide(&self.ask())
     }
 
     /// 别的任务做成过一份，合格。
     fn with_old(mut self) -> Self {
         self.kept = Some(Kept {
             same_key: true,
+            purpose: self.purpose.clone(),
             task: TaskId::random(),
             scope: self.grant.scope.clone(),
             standing: None,
@@ -90,6 +98,7 @@ impl Case {
 const SEND: Verdict = Verdict::Send {
     resends: None,
     not_reused: None,
+    whole: false,
 };
 
 fn refused(denial: Denial, why: GapWhy) -> Verdict {
@@ -97,11 +106,21 @@ fn refused(denial: Denial, why: GapWhy) -> Verdict {
     Verdict::Refused(Refused { denial, why })
 }
 
-/// 没有用上旧结果，可以发。
+/// 旧结果作废了，整份重发。
 fn sends_because(denial: Denial, why: Option<GapWhy>) -> Verdict {
     Verdict::Send {
         resends: None,
         not_reused: Some(Refused { denial, why }),
+        whole: true,
+    }
+}
+
+/// 替这一次重发。
+fn sends_again(one: &Sent) -> Verdict {
+    Verdict::Send {
+        resends: Some(one.attempt),
+        not_reused: None,
+        whole: false,
     }
 }
 
@@ -122,7 +141,7 @@ fn a_good_old_result_is_used_before_anything_is_sent() {
     let mut case = case().with_old();
     assert_eq!(case.verdict(), Verdict::Reuse);
     assert_eq!(case.verdict().denial(), Some(Denial::AlreadyDone));
-    // 比过、仍然有效的照用，键对不上也一样。
+    // 比过、仍然有效的照用。改过稿、键对不上也一样，只要问的是同一件事。
     for same_key in [true, false] {
         case.old().same_key = same_key;
         case.old().standing = Some(Standing::Keep);
@@ -134,6 +153,87 @@ fn a_good_old_result_is_used_before_anything_is_sent() {
         case.sent(AttemptStage::MaybeSent, None),
     ];
     assert_eq!(case.verdict(), Verdict::Reuse);
+}
+
+/// 改稿以前的结论仍然有效，也只给问同一件事的用：换了问的话、标准、技能版本、第几票，都当作没有旧结果。
+#[test]
+fn a_conclusion_about_something_else_is_never_used() {
+    let setup = Setup::new();
+    let mut case = case().with_old();
+    case.purpose = setup.keys().purpose;
+    for same_key in [true, false] {
+        case.old().same_key = same_key;
+        case.old().standing = Some(Standing::Keep);
+        for change in OTHER_THINGS {
+            let mut other = setup.clone();
+            change(&mut other);
+            case.old().purpose = other.keys().purpose;
+            assert_eq!(case.verdict(), SEND);
+            // 这件事自己的应答取用过、结果却不在：照样取来用，别的事的结果顶不了。
+            let mut taken = case.received(SendOutcome::Completed);
+            taken.answer = Answer::Taken;
+            case.sent = vec![taken];
+            assert!(matches!(case.verdict(), Verdict::Collect { .. }));
+            case.sent.clear();
+        }
+        case.old().purpose = case.purpose.clone();
+        assert_eq!(case.verdict(), Verdict::Reuse);
+    }
+}
+
+/// 旧结果作废了，它核过的地方也就不算核过：刚说了要发，不许接着又裁成“都核过了，用旧的”。
+///
+/// 只是照改动更新的，没有改的段落还算核过，只发改过的那一段。
+#[test]
+fn what_a_void_result_had_checked_is_not_trimmed() {
+    let mut setup = Setup::new();
+    let mut checked = Checked::of(setup.keys().purpose);
+    checked.add(&setup.draft, &setup.spans).unwrap();
+    // 编辑改了最后一段。
+    setup.draft[9].text = text_digest("第9天，渡船来了呀。");
+    let edited = Cut::Only(vec![span(&setup.draft, (9, 0), (9, 10))]);
+
+    let cut = |standing, same_key, change: fn(&mut Case)| {
+        let mut case = case().with_old();
+        case.old().same_key = same_key;
+        case.old().standing = standing;
+        change(&mut case);
+        let verdict = case.verdict();
+        let Verdict::Send { whole, .. } = verdict else {
+            panic!("{verdict:?}");
+        };
+        // 从库里排出核过哪里时，问的也是同一个答案。
+        let counts = case.kept.as_ref().unwrap().still_counts(&case.ask());
+        assert_eq!(counts, !whole);
+        let cut = checked.cut(&setup.question(), &setup.keys(), whole);
+        cut.unwrap()
+    };
+    let (keep, update, redo) = (Standing::Keep, Standing::Update, Standing::Redo);
+    let voids: [fn(&mut Case); 4] = [
+        |it| it.redo = true,
+        |it| it.old().rolled_back = true,
+        |it| it.old().valid_until = Some(NOW),
+        |it| it.old().scope = AuthScope([BookId::random()].into()),
+    ];
+    for void in voids {
+        for (standing, same_key) in [
+            (None, true),
+            (Some(keep), true),
+            (Some(keep), false),
+            (Some(update), false),
+        ] {
+            assert_eq!(cut(standing, same_key, void), Cut::Whole, "{standing:?}");
+        }
+    }
+    for same_key in [true, false] {
+        assert_eq!(cut(Some(redo), same_key, |_| {}), Cut::Whole);
+        let unplaced = cut(Some(keep), same_key, |it| it.old().placed = false);
+        assert_eq!(unplaced, Cut::Whole);
+    }
+    assert_eq!(cut(Some(update), false, |_| {}), edited);
+    // 改过的段落里那几条，位置本来就指不准了，反正要重查；没有改的段落不受牵连。
+    let unplaced = cut(Some(update), false, |it| it.old().placed = false);
+    assert_eq!(unplaced, edited);
 }
 
 /// 旧结果不能直接用的每一种，各说各的原因，然后接着看能不能发。
@@ -231,9 +331,17 @@ fn a_conclusion_that_needs_updating_is_not_taken_as_checked() {
     case.old().same_key = false;
     case.old().standing = None;
     assert_eq!(case.verdict(), stale);
-    // 换成带着旧结论和改动的问法，键不同了，可以发。
+    // 比过、键也不同了，可以发；没有改的段落还算核过，裁得动。
     case.old().standing = Some(Standing::Update);
-    assert_eq!(case.verdict(), sends_because(Denial::StaleResult, None));
+    let update = Verdict::Send {
+        resends: None,
+        not_reused: Some(Refused {
+            denial: Denial::StaleResult,
+            why: None,
+        }),
+        whole: false,
+    };
+    assert_eq!(case.verdict(), update);
 }
 
 /// 编辑要全部重读：别的任务做的不用，这个任务自己刚做好的照用，不会做两遍。
@@ -241,16 +349,24 @@ fn a_conclusion_that_needs_updating_is_not_taken_as_checked() {
 fn redoing_only_trusts_what_this_task_made() {
     let mut case = case().with_old();
     case.redo = true;
-    assert_eq!(case.verdict(), SEND);
+    let whole = |resends| Verdict::Send {
+        resends,
+        not_reused: None,
+        whole: true,
+    };
+    assert_eq!(case.verdict(), whole(None));
+    // 换了切法，一份旧结果也对不上的，也一样：别的任务核过哪里都不算。
+    let none = Case {
+        kept: None,
+        redo: true,
+        ..self::case()
+    };
+    assert_eq!(none.verdict(), whole(None));
     let mut answered = case.received(SendOutcome::Completed);
     answered.task = TaskId::random();
     for answer in [Answer::Unread, Answer::Taken] {
         case.sent = vec![Sent { answer, ..answered }];
-        let resends = Some(answered.attempt);
-        let again = Verdict::Send {
-            resends,
-            not_reused: None,
-        };
+        let again = whole(Some(answered.attempt));
         assert_eq!(case.verdict(), again, "{answer:?}");
     }
     // 重做也绕不过结果不明。
@@ -353,11 +469,7 @@ fn an_unknown_result_holds_whoever_asks_again() {
                 case.agreed = vec![case.sent[1].attempt];
                 assert_eq!(case.verdict(), unknown_result());
                 case.agreed = vec![one.attempt];
-                let agreed = Verdict::Send {
-                    resends: Some(one.attempt),
-                    not_reused: None,
-                };
-                assert_eq!(case.verdict(), agreed);
+                assert_eq!(case.verdict(), sends_again(&one));
             }
         }
     }
@@ -402,16 +514,55 @@ fn a_resend_that_was_turned_away_uses_nothing_up() {
     case.sent = vec![first, turned_away];
     assert_eq!(case.verdict(), unknown_result());
     case.agreed = vec![first.attempt];
-    let again = Verdict::Send {
-        resends: Some(first.attempt),
-        not_reused: None,
-    };
+    let again = sends_again(&first);
     assert_eq!(case.verdict(), again);
     // 格式坏了重问的那一次也是。
     case.agreed.clear();
     case.sent[0].outcome = Some(SendOutcome::Completed);
     case.sent[0].answer = Answer::Malformed;
     assert_eq!(case.verdict(), again);
+}
+
+/// 结果不明的那一次由别的模型重发、答了，再换回原来的模型：原来的键还占着，要写明替的是最后作数的那一次。
+/// 不写，发送账不给登记，叫人去等一次永远不会来的结果。
+#[test]
+fn going_back_to_the_first_model_says_whom_it_resends() {
+    let mut case = case();
+    case.redo = true;
+    let sent = |same_send, outcome, resends: Option<&Sent>| Sent {
+        attempt: AttemptId::random(),
+        task: TaskId::random(),
+        same_send,
+        resends: resends.map(|one| one.attempt),
+        answer: Answer::Taken,
+        ..case.received(outcome)
+    };
+    let first = sent(true, SendOutcome::Unknown, None);
+    let other = sent(false, SendOutcome::Completed, Some(&first));
+    let third = sent(false, SendOutcome::Completed, Some(&other));
+    let back = sent(true, SendOutcome::Completed, Some(&third));
+    // 又一个模型自己答过一次，和这一串不相干，不管编号排在前还是后。
+    let apart: Vec<_> = (0..20)
+        .map(|_| sent(false, SendOutcome::Completed, None))
+        .collect();
+    let turned_away = sent(false, SendOutcome::RateLimited, Some(&other));
+    let mut resends = |chain: &[Sent]| {
+        case.sent = [chain, &apart].concat();
+        let verdict = case.verdict();
+        case.sent.reverse();
+        assert_eq!(case.verdict(), verdict);
+        match verdict {
+            Verdict::Send { resends, .. } => resends,
+            verdict => panic!("{verdict:?}"),
+        }
+    };
+    assert_eq!(resends(&[]), None);
+    assert_eq!(resends(&[first, other]), Some(other.attempt));
+    // 替它重发而没有被受理的，不算替上了。
+    let chain = [first, other, turned_away];
+    assert_eq!(resends(&chain), Some(other.attempt));
+    assert_eq!(resends(&[first, other, third]), Some(third.attempt));
+    assert_eq!(resends(&[first, other, third, back]), Some(back.attempt));
 }
 
 /// 说得清怎么不明的，各说各的，编辑才知道该去换密钥、换模型，还是同意重发。
@@ -499,6 +650,7 @@ fn an_answer_whose_result_went_stale_is_asked_again() {
     let again = Verdict::Send {
         resends: Some(one.attempt),
         not_reused: Some(stale),
+        whole: true,
     };
     assert_eq!(case.verdict(), again);
 }
@@ -512,11 +664,7 @@ fn a_malformed_answer_is_asked_again_once() {
         ..case.received(SendOutcome::Completed)
     };
     case.sent = vec![first];
-    let again = |resends: Sent| Verdict::Send {
-        resends: Some(resends.attempt),
-        not_reused: None,
-    };
-    assert_eq!(case.verdict(), again(first));
+    assert_eq!(case.verdict(), sends_again(&first));
     let second = Sent {
         attempt: AttemptId::random(),
         resends: Some(first.attempt),
@@ -532,11 +680,11 @@ fn a_malformed_answer_is_asked_again_once() {
 
     // 换一个模型答过一次坏的，不占这一个的次数。
     case.sent[0].same_send = false;
-    assert_eq!(case.verdict(), again(second));
+    assert_eq!(case.verdict(), sends_again(&second));
     // 编辑另开一个任务再做，从头算。
     case.sent[0].same_send = true;
     case.task = TaskId::random();
-    assert_eq!(case.verdict(), again(second));
+    assert_eq!(case.verdict(), sends_again(&second));
 }
 
 /// 写到上限的，写完的几条已经存下：只补缺的，不把原来那一窗再问一遍。
@@ -552,11 +700,7 @@ fn a_cut_off_answer_is_not_asked_whole_again() {
     let stop = refused(Denial::AlreadyDone, GapWhy::Refused { refusal });
     assert_eq!(case.verdict(), stop);
     case.task = TaskId::random();
-    let again = Verdict::Send {
-        resends: Some(cut.attempt),
-        not_reused: None,
-    };
-    assert_eq!(case.verdict(), again);
+    assert_eq!(case.verdict(), sends_again(&cut));
 }
 
 /// 几次外发，谁先谁后给，判出来都一样。

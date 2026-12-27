@@ -2,7 +2,7 @@
 //!
 //! 次序固定：授权还作不作数 → 旧结果能不能直接用 → 是不是正在发 → 上一次是不是结果不明 → 能不能发。
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeMap, iter};
 
 use ai7_protocol::{
     ids::{AttemptId, TaskId},
@@ -20,6 +20,8 @@ use super::{Refused, limits};
 pub struct Ask<'a> {
     /// 替哪个任务问。
     pub task: TaskId,
+    /// 问的是哪件事，见 [`Keys::purpose`](super::Keys)。
+    pub purpose: &'a str,
     /// 编辑明确要重做（全部重读）：只有这个任务自己做出来的才算数。
     pub redo: bool,
     /// 工单里冻结的授权，和现在的。
@@ -36,11 +38,13 @@ pub struct Ask<'a> {
     pub agreed: &'a [AttemptId],
 }
 
-/// 以前做成、合格的一份结果。先按结果键找；没有的，再找改稿以前对着同一处下的结论。
+/// 以前做成、合格的一份结果。先按结果键找；没有的，再找同一个目的、改稿以前对着同一处下的结论。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
     /// 真是按结果键找到的。
     pub same_key: bool,
+    /// 当时的 [`Keys::purpose`](super::Keys)。和这一次的不同，就是另一件事的结果，当作没有。
+    pub purpose: String,
     /// 哪个任务做的。
     pub task: TaskId,
     /// 里面用了哪几本书的材料。
@@ -60,7 +64,7 @@ pub struct Kept {
 pub struct Sent {
     pub attempt: AttemptId,
     pub task: TaskId,
-    /// 发送键也一样。
+    /// 发送键也一样。按 `SendKey` 比，不管登记时用的是原来的键，还是重发时另起的那一个。
     pub same_send: bool,
     pub stage: AttemptStage,
     /// 有了回执的才有。该有而没有的，当作结果不明。
@@ -100,11 +104,15 @@ pub enum Verdict {
     },
     /// 可以发。
     Send {
-        /// 替哪一次重发，登记时照着写明。这时发送账按原来的键不给登记（见 `ai7_model::send::may_register`），
-        /// 要另起一个键；空着的，原来的键就登记得上。
+        /// 替哪一次重发，登记时照着写明，并另起一个键：原来的键多半占着，发送账不给登记
+        /// （见 `ai7_model::send::may_register`）。发送键加上替的是哪一次，就不会和以前的撞。
+        /// 空着的，原来的键一定登记得上。
         resends: Option<AttemptId>,
         /// 有旧结果而没有用上的，为什么。
         not_reused: Option<Refused>,
+        /// 整份发，不许裁，原样交给 [`Checked::cut`](super::Checked::cut)。编辑要重做，或者旧结果作废了：
+        /// 以前核过的地方也就不算核过。只是照改动更新的不在内，没有改的段落还算。
+        whole: bool,
     },
     Refused(Refused),
 }
@@ -126,20 +134,30 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
     if let Err(refused) = still_granted(ask.frozen, ask.now) {
         return Verdict::Refused(refused);
     }
-    let not_reused = match ask.kept.map(|kept| reuse(kept, ask)) {
-        None => None,
-        Some(Old::Good) => return Verdict::Reuse,
-        Some(Old::Wrong(refused)) => return Verdict::Refused(refused),
-        Some(Old::Unfit(why)) => why,
+    let old = old(ask);
+    let missing = matches!(old, Old::Missing);
+    let (not_reused, void) = match old {
+        Old::Missing => (None, false),
+        Old::Good => return Verdict::Reuse,
+        Old::Wrong(refused) => return Verdict::Refused(refused),
+        Old::Edited => (Some(STALE), false),
+        Old::Void(why) => (why, true),
     };
 
-    // 重发过的，以重发的那一次为准；重发的那一次根本没有被受理的，原来的那一次还在，照旧看它。
+    // 没有被受理的几次什么也没有留下，不看；它们替的那一次还在，照旧看那一次。
     // 排好先后，免得同样的几次外发因为给的次序不同判出两样。
-    let went = ask.sent.iter().filter(|one| !one.never_accepted());
-    let replaced: BTreeSet<_> = went.filter_map(|one| one.resends).collect();
-    let standing = |one: &&Sent| !replaced.contains(&one.attempt);
-    let mut sent: Vec<&Sent> = ask.sent.iter().filter(standing).collect();
-    sent.sort_by_key(|one| one.attempt);
+    let mut went: Vec<&Sent> = ask.sent.iter().collect();
+    went.retain(|one| !one.never_accepted());
+    went.sort_by_key(|one| one.attempt);
+    // 重发过的，以重发的那一次为准。
+    let mut replaced = BTreeMap::new();
+    for one in &went {
+        if let Some(first) = one.resends {
+            replaced.insert(first, one.attempt);
+        }
+    }
+    let mut sent = went.clone();
+    sent.retain(|one| !replaced.contains_key(&one.attempt));
 
     if let Some(one) = sent.iter().find(|one| one.is_out()) {
         return Verdict::Wait {
@@ -155,23 +173,29 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
         agreed = agreed.or(Some(one.attempt));
     }
     // 应答已经在本机的，先取来用，不管是哪个模型答的。
-    if let Some(one) = sent.iter().find(|one| one.uncollected(ask)) {
+    if let Some(one) = sent.iter().find(|one| one.uncollected(ask, missing)) {
         return Verdict::Collect {
             attempt: one.attempt,
         };
     }
-    let mut again = agreed;
     for one in sent.iter().filter(|one| one.same_send && one.answered()) {
         if one.task == ask.task
             && let Some(refused) = one.no_use_asking(ask.sent)
         {
             return Verdict::Refused(refused);
         }
-        again = again.or(Some(one.attempt));
     }
+    // 原来的键用过一次就一直占着，哪怕那一次后来由别的模型重发了。顺着找到最后作数的那一次，替它重发。
+    let last = |one: &Sent| {
+        // 只有这么多次，数到头为止：记乱了、互相替来替去的，也停得下来。
+        let chain = iter::successors(Some(one.attempt), |at| replaced.get(at).copied());
+        chain.take(went.len()).last()
+    };
+    let taken = went.iter().filter(|one| one.same_send);
     Verdict::Send {
-        resends: again,
+        resends: agreed.or_else(|| taken.filter_map(|one| last(one)).min()),
         not_reused,
+        whole: ask.redo || void,
     }
 }
 
@@ -195,43 +219,65 @@ fn still_granted(frozen: &Grant, now: &Grant) -> Result<(), Refused> {
     Ok(())
 }
 
+impl Kept {
+    /// 它核过的地方现在还算不算核过。从库里排 [`Checked`](super::Checked) 时，只放答“算”的那些结果的。
+    ///
+    /// 和 [`decide`] 判旧结果是同一套，还没有比过的不算。改过的段落不用管，`Checked` 自己认得出来。
+    pub fn still_counts(&self, ask: &Ask<'_>) -> bool {
+        let ask = Ask {
+            kept: Some(self),
+            ..*ask
+        };
+        matches!(old(&ask), Old::Good | Old::Edited)
+    }
+}
+
+const STALE: Refused = Refused::unsaid(Denial::StaleResult);
+
 /// 旧结果怎么样。
 enum Old {
+    /// 这件事没有旧结果。
+    Missing,
     Good,
-    /// 用不上，接着看能不能发。
-    Unfit(Option<Refused>),
+    /// 改过稿，要照改动更新。没有改的段落还算核过。
+    Edited,
+    /// 作废了，它核过的地方也不算。编辑要重做的不说为什么：不是旧结果有什么不对。
+    Void(Option<Refused>),
     /// 问得不对，不能照这样发。
     Wrong(Refused),
 }
 
-fn reuse(kept: &Kept, ask: &Ask<'_>) -> Old {
-    // 编辑要重做，不是旧结果有什么不对。
+fn old(ask: &Ask<'_>) -> Old {
+    // 另一件事的结果：换了问的话、标准、技能版本，或者是另一票。
+    let Some(kept) = ask.kept.filter(|kept| kept.purpose == ask.purpose) else {
+        return Old::Missing;
+    };
     if ask.redo && kept.task != ask.task {
-        return Old::Unfit(None);
+        return Old::Void(None);
     }
-    let stale = Refused::unsaid(Denial::StaleResult);
     match (kept.same_key, kept.standing) {
-        (_, Some(Standing::Keep)) | (true, None) => {}
         // 还没有比过：先在本机比，不花钱，比完再来。
-        (false, None) => return Old::Wrong(stale),
+        (false, None) => return Old::Wrong(STALE),
         // 该照改动更新，却原样又问一遍：要换成带 `update` 的问法。
-        (true, Some(Standing::Update)) => return Old::Wrong(stale),
-        (false, Some(Standing::Update)) | (_, Some(Standing::Redo)) => {
-            return Old::Unfit(Some(stale));
-        }
+        (true, Some(Standing::Update)) => return Old::Wrong(STALE),
+        _ => {}
     }
-    let unfit = if kept.rolled_back {
+    let void = if kept.rolled_back {
         Refused::told(Denial::RolledBack, GapWhy::RolledBack {})
     } else if !kept.scope.0.is_subset(&ask.frozen.scope.0) {
         Refused::told(Denial::OutsideGrant, GapWhy::OutsideGrant {})
-    } else if !kept.placed {
-        Refused::told(Denial::StaleResult, GapWhy::Unplaced {})
     } else if kept.valid_until.is_some_and(|until| ask.at >= until) {
-        stale
+        STALE
     } else {
-        return Old::Good;
+        match kept.standing {
+            Some(Standing::Redo) => STALE,
+            // 要更新的不看位置：改过的段落里那几条本来就指不准，反正要重查。
+            Some(Standing::Update) => return Old::Edited,
+            _ if !kept.placed => Refused::told(Denial::StaleResult, GapWhy::Unplaced {}),
+            _ => return Old::Good,
+        }
     };
-    Old::Unfit(Some(unfit))
+    Old::Void(Some(void))
 }
 
 impl Sent {
@@ -268,10 +314,10 @@ impl Sent {
         !self.is_out() && self.unclear().is_none() && !self.answered()
     }
 
-    /// 应答在本机，还没有变成能用的结果。
-    fn uncollected(&self, ask: &Ask<'_>) -> bool {
+    /// 应答在本机，还没有变成能用的结果。`missing` 是这件事一份旧结果也没有。
+    fn uncollected(&self, ask: &Ask<'_>, missing: bool) -> bool {
         let ours = !ask.redo || self.task == ask.task;
-        let lost = self.outcome == Some(SendOutcome::Completed) && ask.kept.is_none();
+        let lost = self.outcome == Some(SendOutcome::Completed) && missing;
         ours && self.answered()
             && match self.answer {
                 Answer::Unread => true,

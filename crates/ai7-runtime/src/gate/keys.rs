@@ -13,7 +13,10 @@
 //! 参考性输入变了，发送键跟着变，但是放行先看结果键：同一把结果键下正在发的、结果不明的，照样等着、
 //! 照样挂起（见 [`decide`](super::decide)），所以多不出一次外发。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    iter,
+};
 
 use ai7_protocol::{
     ids::ParagraphId,
@@ -82,7 +85,9 @@ pub struct Via<'a> {
 pub struct Keys {
     pub result: ResultKey,
     pub send: SendKey,
-    /// 问的是不是同一件事，不看问的是哪几段。核过的地方按它分开记，见 [`Checked`](super::Checked)。
+    /// 问的是不是同一件事：不看问的是哪几段，也不看是从头问还是照改动更新。和结果一起存下。
+    ///
+    /// 改稿以前的结论，它相同的才能拿来用；核过的地方按它分开记，见 [`Checked`](super::Checked)。
     pub purpose: String,
     /// 读过的全部输入，参考性的也在内，每样一条。照着写进输入表。
     pub read: Vec<Input>,
@@ -120,6 +125,28 @@ impl Question<'_> {
                 digest: text_digest(asked),
             });
         }
+        // 每样只记一条：正文里有的不再另记，已经算决定性的不再当参考。
+        for seen in &text {
+            decisive.drop(seen);
+            reference.drop(seen);
+        }
+        // 给谁看、写哪种文档不同，写出来的就不是一样东西，不能互相顶替。
+        let made_for = digest("made_for", &(order.channel, order.document));
+        let about = |decisive: &Heap| -> Vec<Digest> {
+            let decisive = decisive.digests("decisive");
+            iter::once(made_for).chain(decisive).collect()
+        };
+        let mut result = ResultKey {
+            scope: order.grant.scope.clone(),
+            work: order.work.kind(),
+            target: order.target,
+            decisive: about(&decisive),
+            versions: self.versions.clone(),
+            vote: self.vote,
+        };
+        let purpose = written("purpose", &result);
+
+        // 照改动更新的是同一件事的另一次：目的不变，键要变。
         let mut changes = BTreeSet::new();
         if let Some(update) = self.update {
             for (result, digest) in update.old {
@@ -130,19 +157,9 @@ impl Question<'_> {
             }
             changes.extend(update.changes.iter().map(|one| digest("change", one)));
         }
-        // 每样只记一条：正文里有的不再另记，已经算决定性的不再当参考。
-        for seen in &text {
-            decisive.drop(seen);
-            reference.drop(seen);
-        }
         for seen in decisive.0.values() {
             reference.drop(seen);
         }
-
-        // 给谁看、写哪种文档不同，写出来的就不是一样东西，不能互相顶替。
-        let mut about = vec![digest("made_for", &(order.channel, order.document))];
-        about.extend(decisive.digests("decisive"));
-        about.extend(changes);
 
         let mut inputs = Vec::new();
         if !text.is_empty() {
@@ -150,17 +167,9 @@ impl Question<'_> {
             inputs.push(digest("spans", &spans));
         }
         inputs.extend(text.iter().map(|seen| digest("decisive", seen)));
-        inputs.extend(&about);
+        inputs.extend(about(&decisive));
+        inputs.extend(changes);
 
-        let mut result = ResultKey {
-            scope: order.grant.scope.clone(),
-            work: order.work.kind(),
-            target: order.target,
-            decisive: about,
-            versions: self.versions.clone(),
-            vote: self.vote,
-        };
-        let purpose = written("purpose", &result);
         result.decisive.clone_from(&inputs);
         inputs.extend(reference.digests("reference"));
         let send = SendKey {

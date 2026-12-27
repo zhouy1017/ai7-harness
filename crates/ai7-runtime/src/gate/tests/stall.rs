@@ -239,6 +239,19 @@ fn a_quote_is_new_only_once() {
     }
 }
 
+/// 同一段里先引后面、再引前面，前面那一处再引一遍还是引过的。
+#[test]
+fn quoting_backwards_is_remembered_too() {
+    let place = ParagraphId::random();
+    let mut tally = Tally::default();
+    let counts = [(20, 25), (10, 15), (10, 15), (10, 15), (10, 15)].map(|(start, end)| {
+        let evidence = vec![quote(place, start, end)];
+        Done::item("他几岁", ItemState::Settled, evidence).into(&mut tally);
+        tally.stalled()
+    });
+    assert_eq!(counts, [0, 0, 1, 2, 3]);
+}
+
 /// 定了又翻开，第一次不罚，第二次起记“来回翻案”，每次加一。
 #[test]
 fn going_back_and_forth_is_a_setback() {
@@ -309,6 +322,16 @@ fn four_rounds_of_evidence_without_a_conclusion_is_a_setback() {
     ] {
         let judged = Done::item("他几岁", state, vec![fresh()]).into(&mut tally);
         assert_eq!(judged.next, Next::GoOn);
+    }
+}
+
+/// 只是列着、还没有查到什么的，不算“只添证据”：别处在往前走，不为它受罚。
+#[test]
+fn an_open_item_without_evidence_costs_nothing() {
+    let mut tally = Tally::default();
+    for _ in 0..8 {
+        let done = Done::checked(500).and("谁送的信", ItemState::Open, vec![]);
+        assert_eq!(done.into(&mut tally).next, Next::GoOn);
     }
 }
 

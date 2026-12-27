@@ -19,6 +19,9 @@ use super::{
 ///
 /// 按段落永久编号加段内位置记，连同当时那一段的文字：段落改过，以前核的就不算；改回去，又算。
 /// 所以该更新而没有更新的，混不成核过的。
+///
+/// 它认得出稿件改过，认不出结果作废：来源过期、技能退版、要重做的，它们核过的地方不要放进来，
+/// 见 [`Kept::still_counts`](super::Kept::still_counts)。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Checked {
     purpose: String,
@@ -62,13 +65,15 @@ impl Checked {
         Ok(newly)
     }
 
-    /// 从这一次要问的里减去核过的。
+    /// 从这一次要问的里减去核过的。`whole` 照 [`Verdict::Send`](super::Verdict::Send) 里的那一项给。
     ///
-    /// 只有逐段独立的检查能裁；目的不同的不裁；一处都没有读的没有什么可裁。
-    pub fn cut(&self, question: &Question<'_>, keys: &Keys) -> Result<Cut, GapWhy> {
+    /// 只有逐段独立的检查能裁；目的不同的不裁；一处都没有读的没有什么可裁。照改动更新的也不裁：
+    /// 它问的是旧结论还站不站得住，不是哪几段还没有核。
+    pub fn cut(&self, question: &Question<'_>, keys: &Keys, whole: bool) -> Result<Cut, GapWhy> {
         let draft = question.draft;
         let mut asked = expand(draft, question.spans)?;
-        if !by_paragraph(question.order.work.kind()) || self.purpose != keys.purpose {
+        let trims = by_paragraph(question.order.work.kind()) && question.update.is_none();
+        if whole || !trims || self.purpose != keys.purpose {
             return Ok(Cut::Whole);
         }
         let total = asked_for(&asked);

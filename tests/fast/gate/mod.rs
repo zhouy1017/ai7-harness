@@ -92,9 +92,10 @@ fn outcomes() -> Vec<(Outcome, SendOutcome)> {
         .collect()
 }
 
-/// 同一把发送键，这边说能不能发，和发送账说能不能登记，是同一个答案：两道门不会一道放、一道拦。
+/// 这边说能发、不用另起一个键的，发送账按原来的键一定给登记：两道门不会一道放、一道拦。
 ///
-/// 这边说“替哪一次重发”的，正是发送账按原来的键不给登记的，那几次要换一个新键。
+/// 发送账只看原来那把键下的几次，这边还看别的模型、别的任务的，所以会多拦，不会少拦。几次都在原来那把键下的，
+/// 两边正好是同一个答案。
 #[test]
 fn the_gate_and_the_send_ledger_agree() {
     let mut stages = vec![
@@ -108,10 +109,11 @@ fn the_gate_and_the_send_ledger_agree() {
     }
     let grant = sample("normal").order.grant;
     let task = TaskId::random();
-    let ask = |sent: &[Sent], agreed: &[AttemptId]| {
+    let ask = |redo, sent: &[Sent], agreed: &[AttemptId]| {
         decide(&Ask {
             task,
-            redo: false,
+            purpose: "细查第七章",
+            redo,
             frozen: &grant,
             now: &grant,
             at: 0,
@@ -122,7 +124,7 @@ fn the_gate_and_the_send_ledger_agree() {
     };
     let is_fresh = |verdict: &Verdict| matches!(verdict, Verdict::Send { resends: None, .. });
     assert!(may_register(None, false));
-    assert!(is_fresh(&ask(&[], &[])));
+    assert!(is_fresh(&ask(false, &[], &[])));
 
     let mut every = Vec::new();
     for (on_disk, stage, outcome) in stages {
@@ -140,7 +142,7 @@ fn the_gate_and_the_send_ledger_agree() {
             };
             every.push((sent, may_register(Some(&on_disk), sender_gone)));
             let attempt = sent.attempt;
-            let verdict = ask(&[sent], &[]);
+            let verdict = ask(false, &[sent], &[]);
             let what = format!("{on_disk:?} {sender_gone}");
             match after_restart(&on_disk, sender_gone) {
                 AfterRestart::Nothing | AfterRestart::TakeOver => {
@@ -164,22 +166,32 @@ fn the_gate_and_the_send_ledger_agree() {
             }
         }
     }
-    // 一次；两次互不相干；第二次是替第一次重发的。编辑同意没同意都一样。
-    for (first, first_ok) in &every {
-        for agreed in [vec![], vec![first.attempt]] {
-            assert_eq!(is_fresh(&ask(&[*first], &agreed)), *first_ok);
+    // 一次；两次互不相干；第二次是替第一次重发的。各是不是原来的键，编辑同意没同意，是不是要全部重读，都试一遍。
+    let of = |one: &Sent, same_send, resends, redo| Sent {
+        attempt: AttemptId::random(),
+        task: if redo { TaskId::random() } else { task },
+        same_send,
+        resends,
+        ..*one
+    };
+    for pick in 0..32 {
+        let on = |bit: u32| pick & (1 << bit) != 0;
+        let (redo, agree) = (on(0), on(1));
+        for (first, first_ok) in &every {
+            let first = of(first, on(2), None, redo);
+            let first_ok = !first.same_send || *first_ok;
+            let agreed = if agree { vec![first.attempt] } else { vec![] };
+            let fresh = is_fresh(&ask(redo, &[first], &agreed));
+            assert!(first_ok || !fresh, "{first:?}");
             for (second, second_ok) in &every {
-                for resends in [None, Some(first.attempt)] {
-                    let attempt = AttemptId::random();
-                    let second = Sent {
-                        attempt,
-                        resends,
-                        ..*second
-                    };
-                    let verdict = ask(&[*first, second], &agreed);
-                    let both_ok = *first_ok && *second_ok;
-                    assert_eq!(is_fresh(&verdict), both_ok, "{first:?} {second:?}");
+                let second = of(second, on(3), on(4).then_some(first.attempt), redo);
+                let free = first_ok && (!second.same_send || *second_ok);
+                let verdict = ask(redo, &[first, second], &agreed);
+                let what = format!("{redo} {agree} {first:?} {second:?}");
+                if first.same_send && second.same_send {
+                    assert_eq!(is_fresh(&verdict), free, "{what}");
                 }
+                assert!(free || !is_fresh(&verdict), "{what}");
             }
         }
     }
@@ -250,7 +262,7 @@ fn one_close_check_from_question_to_the_next_round() {
 
     let mut draft = draft(&CHAPTER);
     let versions = BTreeSet::from([text_digest("细查，第一版")]);
-    let ask = |order: &WorkOrder, draft: &[Para], spans: &[Span], checked: &Checked| {
+    let trim = |order: &WorkOrder, draft: &[Para], spans: &[Span], checked: &Checked, whole| {
         let question = Question {
             order,
             draft,
@@ -261,7 +273,10 @@ fn one_close_check_from_question_to_the_next_round() {
             vote: Vote::FIRST,
         };
         let keys = question.keys(&VIA).unwrap();
-        (checked.cut(&question, &keys).unwrap(), keys)
+        (checked.cut(&question, &keys, whole).unwrap(), keys)
+    };
+    let ask = |order: &WorkOrder, draft: &[Para], spans: &[Span], checked: &Checked| {
+        trim(order, draft, spans, checked, false)
     };
     let all = |draft: &[Para]| vec![paragraphs(draft, 0, draft.len() - 1)];
 
@@ -271,10 +286,11 @@ fn one_close_check_from_question_to_the_next_round() {
     let mut checked = Checked::of(first.purpose.clone());
     let (cut, _) = ask(&order, &draft, &spans, &checked);
     assert_eq!(cut, Cut::Whole);
-    let verdict = |order: &WorkOrder, kept: Option<&Kept>| {
+    let verdict = |order: &WorkOrder, redo, kept: Option<&Kept>| {
         decide(&Ask {
             task: order.task,
-            redo: false,
+            purpose: &first.purpose,
+            redo,
             frozen: &order.grant,
             now: &order.grant,
             at: 0,
@@ -283,13 +299,15 @@ fn one_close_check_from_question_to_the_next_round() {
             agreed: &[],
         })
     };
-    let send = Verdict::Send {
+    let send = |whole| Verdict::Send {
         resends: None,
         not_reused: None,
+        whole,
     };
-    assert_eq!(verdict(&order, None), send);
+    assert_eq!(verdict(&order, false, None), send(false));
     let kept = Kept {
         same_key: true,
+        purpose: first.purpose.clone(),
         task: order.task,
         scope: order.grant.scope.clone(),
         standing: None,
@@ -310,7 +328,11 @@ fn one_close_check_from_question_to_the_next_round() {
     let (cut, keys) = ask(&again, &draft, &spans, &checked);
     assert_eq!(cut, Cut::Nothing);
     assert_eq!(result_text(&keys.result), result_text(&first.result));
-    assert_eq!(verdict(&again, Some(&kept)), Verdict::Reuse);
+    assert_eq!(verdict(&again, false, Some(&kept)), Verdict::Reuse);
+    // 编辑明确要全部重读：不用旧的，也不因为上回核过就裁掉。
+    assert_eq!(verdict(&again, true, Some(&kept)), send(true));
+    let (cut, _) = trim(&again, &draft, &spans, &checked, true);
+    assert_eq!(cut, Cut::Whole);
 
     // 编辑改了一句：键变了，只发那一段；发的那一段算出的键，和从头问这一段的一样。
     draft[5].text = text_digest("他在河边坐了两夜。");

@@ -477,6 +477,8 @@ fn an_update_is_known_by_the_old_conclusion_and_the_change() {
         question.update = Some(update(&changes));
         let keys = question.keys(&VIA).unwrap();
         assert!(seen.insert(result_text(&keys.result)), "{changes:?}");
+        // 问的还是那件事：更新出来的这一份，以后稿件小改，照样算它的旧结论。
+        assert_eq!(keys.purpose, setup.keys().purpose);
         // 写进输入表，以后旧结论再变，查得到这一份要跟着变。
         for (result, digest) in old {
             let read = Seen::Result {

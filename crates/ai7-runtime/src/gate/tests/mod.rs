@@ -15,7 +15,7 @@ use ai7_protocol::{
     work::{
         inputs::Input,
         keys::{Digest, Vote},
-        order::{Span, Spot, WorkOrder},
+        order::{Span, Spot, Work, WorkOrder},
         samples::sample,
     },
 };
@@ -107,3 +107,15 @@ impl Setup {
         self.question().keys(&VIA).unwrap()
     }
 }
+
+/// 换一样，就不是同一件事了：技能版本、第几票、编辑问的话、审阅标准。
+const OTHER_THINGS: [fn(&mut Setup); 4] = [
+    |it| it.versions = BTreeSet::new(),
+    |it| it.vote = it.vote.next().unwrap(),
+    |it| it.order.asked = Some("专查年份".into()),
+    |it| {
+        let mut standard = it.order.work.standard().unwrap().clone();
+        standard.book.allowed.push("晓得".into());
+        it.order.work = Work::CloseCheck { standard };
+    },
+];
