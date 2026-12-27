@@ -35,7 +35,7 @@ SELECT task.id, task.kind, task.title, task.state, task.why, task.page,
             WHERE task = task.id),
         'unknown', (SELECT count(*) FROM attempts JOIN run_steps AS step ON step.id = attempts.step
             WHERE step.task = task.id AND attempts.outcome = 'unknown' AND NOT EXISTS (
-                SELECT 1 FROM attempts AS again WHERE again.resends = attempts.id))))
+                SELECT 1 FROM attempts_replaced AS again WHERE again.id = attempts.id))))
 FROM tasks AS task LEFT JOIN recovery_plans AS plan ON plan.id = (
     SELECT id FROM recovery_plans WHERE task = task.id ORDER BY at DESC, id DESC LIMIT 1)
 ORDER BY task.id";
@@ -192,4 +192,48 @@ fn the_list_in_a_package_agrees_with_the_book_in_it() {
         relist(&there);
         assert_eq!(brought, listed(&there));
     }
+}
+
+/// 编辑同意重发以后，重发的那一次没有被受理：什么也没有发成，任务页上那处不明还在，照样等编辑处理。
+/// 真发出去了才不再算。带到另一台电脑上，摘要和书说的也一样。
+#[test]
+fn an_unknown_result_stays_listed_until_a_resend_gets_through() {
+    let machine = listed_machine();
+    let unknown = |machine: &Machine| {
+        relist(machine);
+        listed(machine)[0]["detail"]["unknown"].clone()
+    };
+    assert_eq!(unknown(&machine), 1);
+    for (number, turned_away) in (2..).zip(["cancelled", "rate_limited", "window_exhausted"]) {
+        machine.edit(
+            0,
+            &format!(
+                "INSERT INTO attempts (id, send_key, number, resends, step, process, stage, route, sent)
+                     SELECT '{turned_away}', send_key, {number}, id, step, '进程', 'registered', '{{}}', '[]'
+                     FROM attempts WHERE id = '不明0';"
+            ),
+        );
+        assert_eq!(unknown(&machine), 0, "正在重发");
+        let settle = match turned_away {
+            "cancelled" => "stage = 'cancelled'".to_owned(),
+            outcome => format!("stage = 'received', outcome = '{outcome}', receipt = '{{}}'"),
+        };
+        if turned_away != "cancelled" {
+            let depart =
+                format!("UPDATE attempts SET stage = 'maybe_sent' WHERE id = '{turned_away}'");
+            machine.edit(0, &depart);
+        }
+        machine.edit(
+            0,
+            &format!("UPDATE attempts SET {settle} WHERE id = '{turned_away}'"),
+        );
+        assert_eq!(unknown(&machine), 1, "{turned_away}");
+    }
+    let mut there = Machine::empty();
+    let package = machine.backup(Scope::Library);
+    there.restore(&package, BackupScope::Library).unwrap();
+    let brought = listed(&there);
+    assert_eq!(brought[0]["detail"]["unknown"], 3);
+    relist(&there);
+    assert_eq!(brought, listed(&there));
 }

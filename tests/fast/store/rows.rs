@@ -79,6 +79,9 @@ INSERT INTO threads (entry, number, gist) VALUES ('条目{n}', 1, '{text}');
 INSERT INTO reveals (entry, number, secret, chapter) VALUES ('条目{n}', 1, '{text}', '章{n}');
 INSERT INTO person_links (id, first, second, verdict, decided_by, basis) VALUES
     ('归并{n}', '人物{n}', '另一处{n}', 'same', 'editor', '{text}');
+INSERT INTO person_links (id, first, second, verdict, revealed, decided_by, basis) VALUES
+    ('揭示{n}', '人物{n}', '化名{n}', 'same_from',
+        '{{"chapter":"章{n}","paragraph":"段{n}","start":0,"end":2,"fingerprint":"01"}}', 'model', '{text}');
 INSERT INTO conflicts (key, rule, sides) VALUES ('冲突{n}', 'age', '{text}');
 INSERT INTO conflict_verdicts (id, conflict, verdict, reason, step, model) VALUES
     ('核过{n}', '冲突{n}', 'consistent', '{text}', '{first}', '模型');

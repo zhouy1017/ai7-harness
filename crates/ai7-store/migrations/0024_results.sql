@@ -31,9 +31,9 @@ BEGIN SELECT RAISE(ABORT, 'artifacts do not change'); END;
 
 -- 每条结果读过哪些输入，协议的 ResultInputs。一次查询也算输入：清单、命中变了，结论可能要变。
 CREATE TABLE result_inputs (
-    -- 结果自己的号：材料、发现、档案条目、文档那一版（document_versions 的 id）、冲突、改稿或回答。
+    -- 结果自己的号：材料、发现、档案条目、归并决定、文档那一版（document_versions 的 id）、冲突、改稿或回答。
     result TEXT NOT NULL,
-    -- 是哪一种，协议的 ResultKind。
+    -- 是哪一种，协议的 ResultKind。档案条目和归并决定都算 archive，号不会相同。
     result_kind TEXT NOT NULL,
     -- 读的是哪一种，协议的 InputKind。
     input_kind TEXT NOT NULL,

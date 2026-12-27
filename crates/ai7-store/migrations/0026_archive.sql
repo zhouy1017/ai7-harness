@@ -130,14 +130,21 @@ CREATE TABLE person_links (
     id TEXT NOT NULL UNIQUE,
     first TEXT NOT NULL,
     second TEXT NOT NULL,
-    verdict TEXT CHECK (verdict IN ('same', 'different', 'unsure')),
+    -- 协议的 Verdict。same_from 是身份揭示：先当两个人写，从某一处起才说破是同一个（化名、隐瞒身份）。照两个人
+    -- 分开记，揭示前后的事实都留着，不当成前后矛盾。撤掉别的一条的那一行空着。
+    verdict TEXT CHECK (verdict IN ('same', 'different', 'unsure', 'same_from')),
+    -- 从哪里起说破，协议的 Place（JSON）。same_from 一定有，别的没有。
+    revealed TEXT CHECK (revealed IS NULL OR json_type(revealed) = 'object'),
     decided_by TEXT NOT NULL CHECK (decided_by IN ('program', 'model', 'editor')),
+    -- 凭什么，说成一句话，里面常有书里的称呼，按书稿文字对待。模型指出的依据位置不写在这里：程序核对过，依据的
+    -- 那几段记进 result_inputs（result 写这一条的 id，result_kind 写 archive），段落改了才知道要重判。
     basis TEXT NOT NULL,
     -- 撤的是哪一条。
     revokes TEXT,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1,
-    CHECK ((verdict IS NULL) = (revokes IS NOT NULL))
+    CHECK ((verdict IS NULL) = (revokes IS NOT NULL)),
+    CHECK ((verdict IS 'same_from') = (revealed IS NOT NULL))
 ) STRICT;
 CREATE INDEX person_links_first ON person_links (first);
 CREATE INDEX person_links_second ON person_links (second);

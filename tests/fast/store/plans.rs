@@ -90,7 +90,7 @@ const POINT: &[&str] = &[
     "SELECT stage, outcome FROM attempts WHERE send_key = 'K7' ORDER BY number DESC LIMIT 1",
     "SELECT last.id FROM repeat_guard_keys AS same JOIN attempts AS last ON last.send_key = same.key
      WHERE same.result_key = 'R7' AND last.outcome = 'unknown'
-         AND NOT EXISTS (SELECT 1 FROM attempts AS again WHERE again.resends = last.id)",
+         AND NOT EXISTS (SELECT 1 FROM attempts_replaced AS again WHERE again.id = last.id)",
     "SELECT step FROM subscriptions WHERE send_key = 'K7' AND delivery = 'waiting'",
     "SELECT send_key FROM subscriptions WHERE step = 'T7/o/s/7'",
     "SELECT id FROM attempts WHERE step = 'T7/o/s/7' ORDER BY seq",

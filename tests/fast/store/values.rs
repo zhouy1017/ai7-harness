@@ -239,7 +239,18 @@ const FROM_PROTOCOL: &[(&str, Lands)] = &[
     ("Attribute", In(&[at("facts", "attribute", Name)])),
     ("Layer", In(&[at("facts", "layer", Name)])),
     ("AgeBasis", In(&[at("facts", "age_basis", Name)])),
-    ("Verdict", In(&[at("person_links", "verdict", Name)])),
+    (
+        "Verdict",
+        In(&[along(
+            "person_links",
+            "verdict",
+            Name,
+            |verdict| match verdict {
+                "same_from" => "revealed = '{}'",
+                _ => "revealed = NULL",
+            },
+        )]),
+    ),
     ("DecidedBy", In(&[at("person_links", "decided_by", Name)])),
     (
         "ModelTier",

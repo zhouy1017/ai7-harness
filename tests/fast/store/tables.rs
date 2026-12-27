@@ -1,7 +1,12 @@
 //! 第三阶段的表自己拦得住的事：同一件不发两次、三步只往前走、恢复计划只有一条、做完的不改。
 
+use ai7_protocol::{
+    ids::{ChapterId, ParagraphId},
+    work::archive::Place,
+};
 use ai7_store::migrate::{self, BOOK, Format, LIBRARY, Target};
 use rusqlite::{Connection, types::Value};
+use serde_json::json;
 
 use super::{Fixture, rows};
 
@@ -131,10 +136,8 @@ fn the_same_content_is_not_sent_twice() {
         &book,
         &format!("INSERT {}", register("二", "甲", 2, Some("一"))),
     );
-    done(
-        &book,
-        "UPDATE attempts SET stage = 'cancelled' WHERE id = '二'",
-    );
+    done(&book, &depart("二"));
+    done(&book, &receive("二", "completed"));
     no_way_in(&book, &register("三", "甲", 3, Some("一")));
     // 用过的号不能再用。
     no_way_in(&book, &register("二", "丙", 1, None));
@@ -198,6 +201,54 @@ fn an_unknown_result_holds_the_work_not_just_the_key() {
         &book,
         &receive("不明", "completed").replace("stage = 'received', ", ""),
     );
+}
+
+/// 重发的那一次没有发成（取消了、服务商没有受理），什么也没有替掉：原来那一次还在，不写明替它的照样拦，
+/// 换一家也一样；写明了的放行。真发出去一次，才算替过。
+#[test]
+fn a_resend_that_was_turned_away_uses_nothing_up() {
+    let not_taken = [
+        "cancelled",
+        "rate_limited",
+        "balance_exhausted",
+        "window_exhausted",
+        "context_too_long",
+    ];
+    let mut got_through = ["maybe_sent", "unknown", "completed", "truncated"]
+        .into_iter()
+        .cycle();
+    for (first, turned_away) in ["unknown", "completed", "truncated"]
+        .into_iter()
+        .flat_map(|first| not_taken.map(|turned_away| (first, turned_away)))
+    {
+        let book = book();
+        sent(&book, "原来", "甲", 1, first);
+        let resend = register("没发成", "乙", 1, Some("原来"));
+        done(&book, &format!("INSERT {resend}"));
+        // 正要发的时候也算替着，不能同时再替一次。
+        no_way_in(&book, &register("再替", "甲", 2, Some("原来")));
+        if turned_away == "cancelled" {
+            let cancel = "UPDATE attempts SET stage = 'cancelled' WHERE id = '没发成'";
+            done(&book, cancel);
+        } else {
+            done(&book, &depart("没发成"));
+            done(&book, &receive("没发成", turned_away));
+        }
+        no_way_in(&book, &register("不写", "甲", 2, None));
+        if first == "unknown" {
+            no_way_in(&book, &register("不写", "乙", 2, None));
+        }
+        no_way_in(&book, &register("指错", "甲", 2, Some("没发成")));
+
+        let again = register("再替", "甲", 2, Some("原来"));
+        done(&book, &format!("INSERT {again}"));
+        done(&book, &depart("再替"));
+        match got_through.next().unwrap() {
+            "maybe_sent" => {}
+            outcome => done(&book, &receive("再替", outcome)),
+        }
+        no_way_in(&book, &register("第三次", "乙", 2, Some("原来")));
+    }
 }
 
 #[test]
@@ -534,6 +585,40 @@ fn a_chapter_entry_names_its_chapter() {
     refused(&book, &entry("notes"));
     done(&book, &entry("book"));
     done(&book, &entry("judgment"));
+}
+
+/// 身份揭示要说得出从哪里起是同一个人；别的几种没有这一处，撤掉一条的那一行也没有。
+#[test]
+fn who_turns_out_to_be_someone_else_says_from_where() {
+    let book = open(&BOOK);
+    let link = |id: &str, verdict: &str, revealed: &str| {
+        let (verdict, revokes) = match verdict {
+            "撤掉" => ("NULL".to_owned(), "'先前'"),
+            verdict => (format!("'{verdict}'"), "NULL"),
+        };
+        format!(
+            "INSERT INTO person_links (id, first, second, verdict, revealed, decided_by, basis, revokes)
+             VALUES ('{id}', '周二', '账房先生', {verdict}, {revealed}, 'model', '自拟', {revokes})"
+        )
+    };
+    let place = Place {
+        chapter: ChapterId::random(),
+        paragraph: ParagraphId::random(),
+        start: 0,
+        end: 4,
+        fingerprint: "ab".into(),
+    };
+    let written = format!("'{}'", json!(place));
+    done(&book, &link("揭示", "same_from", &written));
+    let back: String = one(&book, "SELECT revealed FROM person_links");
+    assert_eq!(serde_json::from_str::<Place>(&back).unwrap(), place);
+    for missing in ["NULL", "'null'", "'第三章'", "''"] {
+        refused(&book, &link("没说从哪里", "same_from", missing));
+    }
+    for verdict in ["same", "different", "unsure", "撤掉"] {
+        refused(&book, &link(verdict, verdict, &written));
+        done(&book, &link(verdict, verdict, "NULL"));
+    }
 }
 
 /// 存过几次只用来防覆盖：对得上才存得进去；只有它变了，不算草稿有了新内容。

@@ -29,6 +29,7 @@ CREATE TABLE attempts (
     -- 同一个键第几次，从 1 数，重启不归零。
     number INTEGER NOT NULL CHECK (number > 0),
     -- 替哪一次重发的：那次结果不明，编辑看过说明同意再发；或者那次的应答格式坏，原样重问。
+    -- 登记的时候写下，不等于替成了：替成了没有，看 attempts_replaced。
     resends TEXT,
     -- 哪一步发的，和当时的进程代号。
     step TEXT NOT NULL,
@@ -67,6 +68,13 @@ CREATE INDEX attempts_unknown ON attempts (send_key) WHERE outcome = 'unknown';
 CREATE INDEX attempts_resent ON attempts (resends) WHERE resends IS NOT NULL;
 CREATE INDEX attempts_by_step ON attempts (step, seq);
 
+-- 已经有另一次替了的。重发的那一次取消了、服务商明确没有受理，就什么也没有替掉：原来那一次照旧，还等着处理，
+-- 也还能再替。哪几次“不明、还没有处理”，能不能再替一次，都照这里算，不另写一套。
+CREATE VIEW attempts_replaced AS
+SELECT resends AS id FROM attempts
+WHERE resends IS NOT NULL AND stage <> 'cancelled' AND coalesce(outcome, '') NOT IN
+    ('rate_limited', 'balance_exhausted', 'window_exhausted', 'context_too_long');
+
 -- 用触发器拦，不只靠唯一索引：写成 INSERT OR IGNORE、OR REPLACE 也会报错，不会悄悄不写或者盖掉。
 CREATE TRIGGER attempts_once BEFORE INSERT ON attempts WHEN EXISTS (
     SELECT 1 FROM attempts WHERE id = NEW.id OR (send_key = NEW.send_key AND number = NEW.number))
@@ -85,15 +93,15 @@ BEGIN
         WHERE new.key = NEW.send_key
             AND (last.outcome = 'unknown'
                 OR (last.send_key = NEW.send_key AND last.outcome IN ('completed', 'truncated')))
-            AND NOT EXISTS (SELECT 1 FROM attempts AS again WHERE again.resends = last.id));
-    -- 替的要是同一件事、有过回执或结果不明的那一次，而且只能替一次。
+            AND NOT EXISTS (SELECT 1 FROM attempts_replaced AS again WHERE again.id = last.id));
+    -- 替的要是同一件事、有过回执或结果不明的那一次，而且只能替成一次。
     SELECT RAISE(ABORT, 'that one cannot be sent again') WHERE NEW.resends IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM attempts AS last
             JOIN repeat_guard_keys AS same ON same.key = last.send_key
             JOIN repeat_guard_keys AS new ON new.result_key = same.result_key
         WHERE last.id = NEW.resends AND new.key = NEW.send_key
             AND last.outcome IN ('completed', 'truncated', 'unknown')
-            AND NOT EXISTS (SELECT 1 FROM attempts AS again WHERE again.resends = last.id));
+            AND NOT EXISTS (SELECT 1 FROM attempts_replaced AS again WHERE again.id = last.id));
 END;
 -- 只能往前走。结果不明的，以后查清了可以改成收到的那一份；改不成“没有受理”，那等于放行重发。
 CREATE TRIGGER attempts_forward BEFORE UPDATE ON attempts

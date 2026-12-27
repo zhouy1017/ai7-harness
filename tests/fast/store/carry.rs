@@ -264,7 +264,7 @@ fn what_both_machines_did_is_kept_and_merging_twice_changes_nothing() {
     }
     let mine =
         |rows: &[(String, String)]| rows.iter().filter(|row| row.1.contains("这边的字")).count();
-    assert_eq!(mine(&ours), 24, "这边自己的一处不少");
+    assert_eq!(mine(&ours), 25, "这边自己的一处不少");
 
     assert!(!here.preview(&package).changes);
     let back = here.backup(Scope::Library);

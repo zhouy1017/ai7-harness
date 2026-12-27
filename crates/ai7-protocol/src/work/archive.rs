@@ -76,6 +76,9 @@ named! {
         Different,
         /// 拿不准，不合。
         Unsure,
+        /// 身份揭示：先当两个人写，从某一处起才说破是同一个（化名、隐瞒身份）。照两个人分开记，
+        /// 揭示前后的事实都留着。
+        SameFrom,
     }
 }
 
@@ -176,7 +179,10 @@ pub struct MergeDecision {
     pub first: MentionKey,
     pub second: MentionKey,
     pub verdict: Verdict,
+    /// 从哪里起说破。[`Verdict::SameFrom`] 一定有，别的没有。
+    pub revealed: Option<Place>,
     pub by: DecidedBy,
+    /// 凭什么，说成一句话。模型指出的依据位置核对过以后，依据的那几段记进这一条的输入表，不写在这里。
     pub basis: String,
     pub revoked: bool,
 }
