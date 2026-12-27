@@ -51,25 +51,25 @@
     "auto_continue": false,
     "requires_manual_click": true,
     "presentation": "提示待点",
-    "plan_transition": [
-      "已排程",
-      "已排程"
-    ],
     "probes": 0,
     "handling": [
       "错过超过 24 小时不自动触发，也不发探路。",
-      "保持原计划状态并提示待编辑点击；编辑可手动‘立即重试’。"
-    ]
+      "提示待编辑点击；编辑可手动‘立即重试’。"
+    ],
+    "triggered": false
   },
   "basis": [
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 14 条",
-      "point": "关闭期间错过 ≤24 小时自动续，超过 24 小时改提示待点。"
+      "point": "关闭期间错过 ≤24 小时自动续，超 24 小时改提示待点。阈值标着【待验】。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "提示待点时计划记成什么状态：条文没写，本样本不作规定。"
     }
   ],
-  "implementation": [
-    "crates/ai7-model/src/send/mod.rs"
-  ],
+  "implementation": [],
   "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
 }

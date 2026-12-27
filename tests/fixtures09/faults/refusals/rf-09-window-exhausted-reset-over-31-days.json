@@ -34,7 +34,6 @@
       "rule": "editor_only"
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": true,
     "schedule_auto_continue": false,
     "handling": [
       "只相信未来 31 天以内的重置时间；超过 31 天当不知道。",
@@ -44,8 +43,13 @@
   "basis": [
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "只有回执带 ≤31 天 resets_at 才写恢复计划。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ②b",
-      "point": "只有 ≤31 天的窗口重置时间才可用来排程。"
+      "point": "超过 31 天的重置时间整个丢掉、当作没有重置时间：条文没写，来自代码（send/outcome.rs 的 Refusal::window）。"
     }
   ],
   "implementation": [

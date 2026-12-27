@@ -52,25 +52,36 @@
     }
   },
   "expected": {
-    "summary": "挂起并先核对：旧进程遗留的‘触发中’关联尝试可能已出站，按结果不明处理，不重复探路。",
+    "summary": "旧进程那次尝试按结果不明挂起、不重发；新进程不持有这条计划，不能拿旧的“触发中”直接发探路。",
+    "after_restart": "hang_as_unknown",
+    "may_register": false,
     "can_continue": false,
-    "in_flight_recovery": "hang_as_unknown",
-    "probes": 0,
-    "plan_action": "先完成在途尝试崩溃恢复；遗留触发中（p1）不得由新进程直接当作探路凭据",
+    "probes_with_stale_claim": 0,
     "handling": [
-      "重启先做在途尝试崩溃恢复，再核对遗留‘触发中（旧进程代号）’关联的尝试。",
-      "关联尝试停在‘可能已出站’，挂起为结果不明；不自动盲重发、不重复探路。"
+      "重启先做在途尝试崩溃恢复，再核对遗留“触发中（旧进程代号）”关联的尝试。",
+      "关联尝试停在“可能已出站”，挂起为结果不明，永不自动盲重发。",
+      "之后处理到期计划；这条计划最终记成什么状态、其余未发项是否另行探路，条文没写，本样本不作规定。"
     ]
   },
   "basis": [
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
-      "clause": "第 14 条、第 15 条",
-      "point": "重启先恢复在途尝试并核对遗留触发中关联尝试，再处理到期计划。"
+      "clause": "第 14 条",
+      "point": "重启先做在途尝试崩溃恢复并核对遗留“触发中（旧进程代号）”关联尝试，再处理到期计划。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "探路前先复查计划确由当前进程代号持有且为触发中。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ⑤",
+      "point": "强杀且无法确认受理归结果不明挂起。"
     }
   ],
   "implementation": [
     "crates/ai7-model/src/send/mod.rs"
   ],
-  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。can_continue 只指这次尝试，不指整条计划。"
 }

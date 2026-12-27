@@ -6,7 +6,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "c0e96bfe53b5509b14af1afd805583ee97aa06ee3eb3ced304a93b47111eba61",
+      "sha256": "c52fc809cdec0d866c253fbd6a4877bee9bb65f28a2ea44834a346d6578c7855",
       "basis": "自拟的三步发送态崩溃合成样本，不含密钥、账号或稿件"
     },
     {
@@ -30,7 +30,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "1d65c2a52508a17107128622fa86c86434b2bb0b5f4fe1922f7c4144b7bbd919",
+      "sha256": "e009fca556746b97202281fb70786217f673b8eb3cd9f79a37c4a62d52a1ad10",
       "basis": "自拟的三步发送态崩溃合成样本，不含密钥、账号或稿件"
     },
     {
@@ -38,7 +38,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "92f70da085e392de4f59f16aa4e74c56d36032d2ce2831777b1fb083d9c5d71c",
+      "sha256": "85f9309350cc3a31825d79c796a9be3dd4e3c708e27c53aaade0a78b951fe382",
       "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
     },
     {
@@ -46,7 +46,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "9463646642fb27089a57c68b85c1b0aca711e442c98e95768837eac3806e2417",
+      "sha256": "16d6e6d018ef81dd9791700c556f7a3f1ec98c7ddf4a1a68caa2fee468d95a7a",
       "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
     },
     {
@@ -54,7 +54,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "4fa20832768637c3ffc91bf162c808c1bb9a18c7ae49b34ffe834da71d91546d",
+      "sha256": "60c93030ec953e15a65c527a39c6ef149711fdf4a5a6d0e60a404f07ff650d6c",
       "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
     },
     {
@@ -62,7 +62,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "5b1d7fdd8483cc32e5824ab16e73dab91946b08deda19b2fe3445d7fa1a839df",
+      "sha256": "8f319375949ca4aeee857c0fcc094970f80618ae1731a463f25709077df06624",
       "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
     },
     {
@@ -70,7 +70,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "d057a3d464046170f85125ac685016f97912865402b39e53523c383b26a77aa0",
+      "sha256": "953cb59d4f7f0d87005bf8d35959a2878fc89de78b45036a04405113e10d56f4",
       "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
     },
     {
@@ -78,7 +78,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "8eba7f5857806ecf2d7caafd02fd294d1fa4f479e7e556ecdc7f8730127821ff",
+      "sha256": "5c9676a56af8cb251c1e3144c3bc5cc31f05e38a820fad7570b6d57aafc3bd53",
       "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
     },
     {
@@ -86,7 +86,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "cc52001897dba9b8627b0b2d093a0b432eae3d8e4d9f87910d8b8253550711f4",
+      "sha256": "3d1d6aa6a9d655694c7c4a798bb2afe9361e455b746ed2617a3ef2cba6b5d555",
       "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
     },
     {
@@ -94,7 +94,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "b122cf119c67e99fd6a3634c05aa1ca13abca355a356b2bb190ba995e37b4067",
+      "sha256": "284139121f27fd2a61097bebbd0ed7c43ea90c73a69456539a08351f39fa5b72",
       "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
     },
     {
@@ -102,7 +102,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "9f765ceba4815252707c222a7a4412275542961122010e1064669b7b4ff1d377",
+      "sha256": "a150b36154fa44554647d732108fe6b0430b7d7939e29f8929967a90c568ba47",
       "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
     },
     {
@@ -110,7 +110,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "71a7de08a9082935ade8945f13b1ecb6a67bfc3d5ad8e83e5d70a6574478a41b",
+      "sha256": "08ea1a17089f660f5859c8d985ce57082b89cdb39950c8684a51369fabb682e4",
       "basis": "说明文字，不含书稿、密钥或账号"
     },
     {
@@ -118,7 +118,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "4ce09c18153c6e044751261c3dfd34d707ae9c0bf5eaf45798a5799445c2f0ea",
+      "sha256": "82b7413c2712fdf0885b517babebf5968dec9318aa41dcdb879ceb2c8c0f5cc4",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -126,7 +126,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "742b7bfeacc4c80c29c497a8e77d78c200069b130fdb99c85bfa8745135410b7",
+      "sha256": "59fc98941d046e975bb6e69b12ce46014a26a44b4ec5b9ec9fd1343bbe67a020",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -134,7 +134,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "bb24ee5be5e12725efeb73a0ad7fb5c400b3ee6ddcff8919cdb53fe6a37bc45d",
+      "sha256": "105af08551588544e6a20aff7fcfc720d5ab8b9eeb02deb9d14cc228a633cfef",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -142,7 +142,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "0a16e71a0ed248c809dbbd1b352f35eeef1aa23c3d0e93979b1749f3b3fbc94e",
+      "sha256": "992b00d00541b91040c15a8af984b4d6b98d194dac3edba3d5c64897fe99bfc4",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -150,7 +150,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "cf17ea8413152fd1bb34c5d00f5555c26a4c3afc1ba282736825270a4341da4a",
+      "sha256": "b5cf22a1e37df79796c3951157cee3c7e4eb1454005fc8b4db331d0826c682f1",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -158,7 +158,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "f695c5ec5dea26c3c0f27acc350e88bfe35430d9a3eb003fd348cfdbd3e073a0",
+      "sha256": "df71671d6a52a691f1930f3ea8800d5ec7d2eda695094f626c383bf4a40c7663",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -166,7 +166,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "e9ee8612f7c9613a5ee8d54ecaee1eaece96c88406e612461c4f1860eca7f41b",
+      "sha256": "09b904ec16d288f6f42bb46c280528350ddf0161f63d6c0801342f00f65180eb",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -174,7 +174,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "f521e74b8c73311cdd76230b3d9fe9aee73fef265ace622bbe63a253e8a1b9f1",
+      "sha256": "2e8e178c58f2fd2497b9645fda3f2cdc5e41584f3a064abb813a13cf85a483c4",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -182,7 +182,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "f300093ae32ef6ee1ff333bd6b23453900ec48079bf4644a8264225f97768ab2",
+      "sha256": "495f0cbb79ce794d8bc9470e09e32d03c4b9a6e4a0b9e5a6ed4f6c03baf2eafe",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -190,7 +190,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "037c2abf2dc293e8acff6ac37f6eff345050a755fad4aaceb0ad4bda278047c3",
+      "sha256": "a85f9b1b4e57549cd50538eefc102ec5c571df29f1368456fb7799826dd5d91f",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -198,7 +198,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "9773c99c8f40c517f490b454a97c7e1c5fc2fd736f092c0eb0ae53f64244c998",
+      "sha256": "e8e42337fe9dc3124e1cef391914dd5b09bcca3abc950e6602110190a5bd2851",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -206,7 +206,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "840675df6599f5f5cb032952eab1e8973b0a0ef9d40761a2cd9778dd71d567e6",
+      "sha256": "05aaecdf82430f8567e3dcb921c7008fcf5bb66ea6656a62dff09012082e65be",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -214,7 +214,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "124d82ad502e73f9ba0c4a4d3256e338c6eb9db689ee4086890cc8646755224a",
+      "sha256": "57f85d0554f89da800041c041085a6201b599301062fc96521cdfd36dba4d6c3",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -222,7 +222,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "8888ceb73c277ee2b8f03a763392d6f925f4fe8d111f5cf90dda0e84636c1def",
+      "sha256": "fcb1b88e6590c9140bfd1862bc844692cd0c15cf6a65ffa612f0670c3fd6d15f",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -230,7 +230,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "6501e5d20f09524d2b43650d05e82fe10827cdbb20e5bc0c87fbee27ac1e0977",
+      "sha256": "dfd8dfa7a2d866908128b75b8d2d45a747b015a6d6d539bbd75f30cf51d8b146",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -238,7 +238,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "edb79dc8124159f637982314c9754d6a9b5bd8bf37c07ee50093b34e86ab24a2",
+      "sha256": "5ba9c46dea074e341e4f42eb0f1c1e4c04c9a16f895880794b0295e15271382d",
       "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
     },
     {
@@ -246,7 +246,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "f54ec285032b501301519ad1f2eedcdd0c099a127d32d8c5c15d39fd2d6ae590",
+      "sha256": "2cf0799387984928277b71914b66e82ab4c1366ff6a88681286d17811d13da36",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -270,7 +270,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "f3376a8c826e5a980dcfc969c0cf07c94d2a27b4d1ddf4ee10738b5f69e6bf57",
+      "sha256": "9c0b50764417e08d21b2e25b667ccba21c428fff8519244be0324f3cd9321d22",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -278,7 +278,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "3609a0178469d0fbd938f7d441058a959cbacc2e1174fafc73a038d7a4819671",
+      "sha256": "12185e1b5867f002564ee59e7aa71bd50e084529918b9bc63cdceba802d4ce64",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -286,7 +286,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "73905a5c717ad06968e4bd023cbfd563d6623f1972853d326ca88cdb09beeb5b",
+      "sha256": "bc8a2f3f89bf5611f098e5fbe5bfdd5b51c67030bf02c2cbb07f811901498255",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -294,7 +294,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "2d4f7ece112a69294357e4638c2cff0974458e0abccaeb70aa2663b784ce390d",
+      "sha256": "68d871f1ce7f6a138a842c702c49d7beb56894a3d245855a5d2d8815164a5ec5",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -302,7 +302,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "6589972c4866af5b1596c006d59b54e74ba0affb665bc8bd78fbd1a0492dd777",
+      "sha256": "d9757237cdd0ca62cafeff186065fd52289ebf105961d22e20461085ee89f425",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -310,7 +310,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "456a9b8b9a679728f80b34c24a9b2f12148bf904473163ff212cd210d20d643b",
+      "sha256": "fe30747a783f3031ab1b7ef5e10fdc9946a1fec1e046d0ddac4f99ee18602ebb",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -318,7 +318,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "7c8e32a75873ecc5636ce66095fb91e2a63b0af265dd24c6d1106b205fbbd760",
+      "sha256": "6d6771f162b94c095135af7edf2ac253413a5f4d053f0bb4924e34b3af008ba5",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -326,7 +326,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "c11a21eeefb7d063b240a5f6c295ecf1e8535dbdd69b3ca23245c1c9755c64a3",
+      "sha256": "46db3525b10e830b3b15b23a1dc95e60c247e5381456abdc648a66e4aaba88f1",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -334,7 +334,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "4cd721a3698d05331acc8c77ac42042416fa71d0dffe1a3c7e285f2fd4415bc6",
+      "sha256": "8c8738f90abf04d23b238cd9e5c06f9297a87d15e051b8ff06b67e30e08ee954",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -342,7 +342,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "0b7d8a48395806e283e5e33338c63989218809997a2a6d6df62a10295dc2eb4a",
+      "sha256": "7a743174536e4a4fa2d4be3ebaaa65673749dd34b13daba90d3baeb4dc986d72",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -350,7 +350,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "e4f0440f11ed199306b44df857c62218b975e334280f4146e08acf0f4f2aecb7",
+      "sha256": "e302c0554f77ca85ea85898881a4525f055e8718766904cc729d12e1aea10e9a",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {
@@ -358,7 +358,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "972dd3ceecc4707ee49e333d2100f4d2cc7c09c24aacfe9a373ce1cc0760ff95",
+      "sha256": "df53140bd8dc77f7d425e2cc3b1bde2f3e898695e12d6edf4a2b467458363564",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     }
   ]

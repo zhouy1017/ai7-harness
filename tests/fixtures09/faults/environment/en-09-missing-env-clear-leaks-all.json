@@ -36,9 +36,12 @@
   },
   "expected": {
     "summary": "反例：不清环境就启动会把密钥、地址和非白名单变量带进子进程；必须先清空再只传白名单。",
-    "allowed_to_start": false,
     "verdict": "反例：不允许这样启动",
-    "leaked_if_not_fixed": [
+    "child_environment_kept": [
+      "PATH",
+      "TEMP"
+    ],
+    "child_environment_dropped": [
       "AI7_LAST_TEXT",
       "ANTHROPIC_API_KEY",
       "OPENAI_BASE_URL"

@@ -35,11 +35,11 @@
       "unix_seconds": 1787191200
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": true,
     "schedule_auto_continue": true,
     "handling": [
-      "明确未受理且回执带 ≤31 天 resets_at，在转‘已中断’同事务写恢复计划。",
-      "continue_at = resets_at + 60 秒，grace_until = continue_at + 10 分钟；到点前受开关与复查约束。"
+      "直连轮换池里还有可用的独立额度池时先换池；全池用尽或只有一个槽时才排程。",
+      "明确未受理且回执带 ≤31 天 resets_at，在转“已中断”同事务写恢复计划。",
+      "continue_at = resets_at + 60 秒【待验】，grace_until = continue_at + 10 分钟。"
     ]
   },
   "basis": [
@@ -51,7 +51,12 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 14 条",
-      "point": "continue_at = resets_at + 60 秒，grace_until = continue_at + 10 分钟。"
+      "point": "continue_at = resets_at + 60 秒，grace_until = continue_at + 10 分钟。60 秒偏移标着【待验】。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ①②",
+      "point": "用 retry-after 超过 600 秒来认出窗口用尽：条文没写，来自代码。"
     }
   ],
   "implementation": [

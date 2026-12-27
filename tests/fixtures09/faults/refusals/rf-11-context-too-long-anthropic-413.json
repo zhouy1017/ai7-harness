@@ -30,7 +30,6 @@
       "rule": "with_less_input"
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": false,
     "schedule_auto_continue": false,
     "handling": [
       "缩小单段接读后重发，原样重发没有用。",
@@ -42,6 +41,11 @@
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ③",
       "point": "上下文装不下时缩小单段接读，连续失败按无进展止损列缺口。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ③",
+      "point": "用哪个状态码和错误码认出“装不下”：条文没写，来自代码（http/refusal.rs）。"
     }
   ],
   "implementation": [

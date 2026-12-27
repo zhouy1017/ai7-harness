@@ -44,9 +44,14 @@
       "point": "发送记录严格走已登记 → 可能已出站 → 已回执，写稳才交网络或启动进程。"
     },
     {
+      "file": "docs/0.9/plan.md",
+      "clause": "E-1 共用轨迹",
+      "point": "给出进程失效后接管的条件。"
+    },
+    {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
-      "clause": "第 12 条 ⑤",
-      "point": "发出前取消属干净取消；未出站不归结果不明。"
+      "clause": "第 11 条",
+      "point": "旧进程不在时接管同一发送键、尝试号加 1：条文没写，来自代码（send/mod.rs 的 Attempt 和 may_register）。"
     }
   ],
   "implementation": [

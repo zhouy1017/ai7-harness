@@ -33,7 +33,6 @@
     "may_register": true,
     "can_continue": true,
     "continue_via": "recovery_plan",
-    "local_redelivery_only": true,
     "recovery_plan": {
       "state": "已排程",
       "resets_at": 1787191200,
@@ -56,6 +55,16 @@
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ②b、第 14 条",
       "point": "带 ≤31 天重置时间的窗口用尽写入持久恢复计划。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "60 秒偏移标着【待验】。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条",
+      "point": "明确未受理的同一发送键可以再登记：条文没写，来自代码（send/mod.rs 的 may_register）。"
     }
   ],
   "implementation": [

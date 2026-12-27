@@ -24,7 +24,7 @@
         "account_generation": 3,
         "binding": {
           "provider": "合成服务商",
-          "site_or_track": "api",
+          "site_or_track": "official_client",
           "account_or_pool": "合成额度池-1",
           "model_or_deployment": "m-1",
           "effort": "high"
@@ -51,8 +51,6 @@
   },
   "expected": {
     "summary": "先等：登录或升级占用中，在 10 分钟宽限内等待占用结束再复查，不立即发探路。",
-    "can_continue_now": false,
-    "will_retry": true,
     "wait_until": 1787191860,
     "probes": 0,
     "handling": [
@@ -67,8 +65,6 @@
       "point": "复查发现登录或升级占用则在 10 分钟宽限内等待。"
     }
   ],
-  "implementation": [
-    "crates/ai7-model/src/send/mod.rs"
-  ],
-  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+  "implementation": [],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。登录和升级只发生在官方客户端一轨，所以绑定写 official_client。"
 }

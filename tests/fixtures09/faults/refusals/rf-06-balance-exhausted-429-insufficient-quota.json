@@ -33,7 +33,6 @@
       "rule": "next_pool_or_pause"
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": false,
     "schedule_auto_continue": false,
     "handling": [
       "错误码表明余额或配额用尽，优先于 retry-after 的等待秒数，不算短时限流。",
@@ -44,7 +43,12 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ②a",
-      "point": "明确未受理的 402/429 余额用尽归②a，不当作短时限流。"
+      "point": "429 也可以是余额用尽。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ②a",
+      "point": "用错误码 insufficient_quota 认余额用尽、并且盖过 retry-after：条文没写，来自代码（http/refusal.rs）。"
     }
   ],
   "implementation": [

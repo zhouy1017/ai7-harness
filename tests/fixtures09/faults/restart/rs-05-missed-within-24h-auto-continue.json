@@ -71,11 +71,9 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 14 条",
-      "point": "重启先恢复在途尝试，再处理到期计划；关闭期间错过 ≤24 小时自动续。"
+      "point": "重启先恢复在途尝试，再处理到期计划；关闭期间错过 ≤24 小时自动续。24 小时阈值标着【待验】。"
     }
   ],
-  "implementation": [
-    "crates/ai7-model/src/send/mod.rs"
-  ],
+  "implementation": [],
   "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
 }

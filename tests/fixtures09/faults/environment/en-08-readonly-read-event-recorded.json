@@ -7,36 +7,51 @@
     "kind": "synthetic",
     "label": "合成"
   },
-  "scene": "只读模式运行中客户端读取了本机文件，输出里出现读取事件；只读不等于看不见本机文件。",
+  "scene": "没有关工具开关的客户端在只读模式下做无稿自测，输出里出现读本机文件的事件。",
   "input": {
-    "client": "codex",
+    "client": "agy",
     "mode": "read_only",
-    "observed_events": [
+    "purpose": "无稿自测",
+    "model": "m-1",
+    "output_lines": [
       {
-        "kind": "read",
-        "target": "本机文件（路径省略）"
+        "event": "init",
+        "init": {
+          "model": "m-1"
+        }
+      },
+      {
+        "event": "step_update",
+        "step_update": {
+          "step_type": "tool",
+          "tool_name": "read_file"
+        }
       }
     ]
   },
   "expected": {
-    "summary": "记入运行记录：只读模式仍可能读取本机文件，读取事件如实记入运行记录。",
+    "summary": "读取事件记入运行记录；只读模式不等于看不见本机文件。",
     "verdict": "记入运行记录",
     "record_in_run_log": true,
-    "invalidate_answer": false,
     "handling": [
-      "只读模式不等于没有工具，它仍可能看到本机文件；读取事件记入运行记录。",
-      "不得因只读参数而对外宣称全程未接触本机文件。"
+      "读取事件如实记入运行记录。",
+      "不得因为只给了只读参数就对外说全程没碰本机文件。"
     ]
   },
   "basis": [
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
-      "clause": "第 10 条及验收",
-      "point": "只读模式不等于没有工具，仍可能看到本机文件；只读模式读取事件记入运行记录。"
+      "clause": "第 10 条",
+      "point": "只读模式不等于没有工具，仍可能看到本机文件。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条（验收）",
+      "point": "只读模式读取事件记入运行记录。这次结果要不要作废：条文没写明。"
     }
   ],
   "implementation": [
-    "crates/ai7-model/src/cli/codex.rs"
+    "crates/ai7-model/src/cli/agy.rs"
   ],
-  "notes": "自拟环境净化反例；变量名为真实常见名称，所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+  "notes": "自拟反例，不是任何客户端的真实输出；不含密钥、账号或书稿。现在的代码见到工具事件一律作废，没有单独记运行记录的路径，见 README。"
 }

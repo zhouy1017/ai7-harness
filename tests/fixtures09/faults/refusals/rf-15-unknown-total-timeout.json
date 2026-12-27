@@ -34,7 +34,6 @@
       "rule": "never"
     },
     "certainly_not_accepted": false,
-    "reset_time_applicable": false,
     "schedule_auto_continue": false,
     "handling": [
       "单请求首字节、静默、总时限三道超时中命中总时限，结果归‘结果不明’。",
@@ -45,7 +44,7 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 11 条",
-      "point": "单请求设首字节、静默、总时限三道超时。"
+      "point": "单请求设首字节、静默、总时限三道超时。具体秒数标着【待验】。"
     },
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
@@ -55,7 +54,8 @@
   ],
   "implementation": [
     "crates/ai7-model/src/http/mod.rs",
+    "crates/ai7-model/src/send/timeouts.rs",
     "crates/ai7-model/src/send/outcome.rs"
   ],
-  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。limit_seconds 是随手取的数，不是定下的时限；测试时用很短的总时限即可。"
 }

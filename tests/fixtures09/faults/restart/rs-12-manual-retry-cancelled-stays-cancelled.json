@@ -76,7 +76,7 @@
     }
   ],
   "implementation": [
-    "crates/ai7-model/src/send/mod.rs",
+    "crates/ai7-model/src/http/refusal.rs",
     "crates/ai7-model/src/send/outcome.rs"
   ],
   "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"

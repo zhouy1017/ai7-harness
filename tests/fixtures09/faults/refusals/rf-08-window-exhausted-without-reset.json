@@ -31,7 +31,6 @@
       "rule": "editor_only"
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": true,
     "schedule_auto_continue": false,
     "handling": [
       "没有重置时间则不写恢复计划，界面显示‘重置时间未知’。",
@@ -42,7 +41,12 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ②b",
-      "point": "无重置时间不排程，显示‘重置时间未知’并只给‘立即重试’。"
+      "point": "无重置时间则不排程，显示“重置时间未知”并只给“立即重试”。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ②b",
+      "point": "错误码 organization_spend_limit_exceeded 归窗口用尽：条文没写，来自代码（http/refusal.rs）。"
     }
   ],
   "implementation": [

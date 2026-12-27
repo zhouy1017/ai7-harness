@@ -39,8 +39,18 @@
   "basis": [
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
-      "clause": "第 11 条、第 14 条",
-      "point": "重启先做在途尝试崩溃恢复；已登记且发送进程不在时可接管。"
+      "clause": "第 14 条",
+      "point": "重启先做在途尝试崩溃恢复。"
+    },
+    {
+      "file": "docs/0.9/plan.md",
+      "clause": "E-1 共用轨迹",
+      "point": "给出进程失效后接管的条件。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 11 条",
+      "point": "旧进程不在时接管同一发送键、尝试号加 1：条文没写，来自代码（send/mod.rs 的 Attempt 和 may_register）。"
     }
   ],
   "implementation": [

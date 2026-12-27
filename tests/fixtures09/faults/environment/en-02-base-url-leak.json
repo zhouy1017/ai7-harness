@@ -57,7 +57,6 @@
       "_API_KEY",
       "_BASE_URL"
     ],
-    "allowed_to_start": true,
     "handling": [
       "编译期强制清零全部 *_BASE_URL，即使通过其他方式写入也不放行。",
       "只保留获准的本机代理变量和登录槽变量。"

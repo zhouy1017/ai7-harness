@@ -84,16 +84,14 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 14 条",
-      "point": "同池原子探路锁抢锁后自动触发先原子把已排程改为触发中并带进程代号。"
+      "point": "自动触发先带进程代号原子抢占：已排程 → 触发中；手动与定时共用同池/同槽探路锁。"
     },
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 15 条",
-      "point": "抢占后先本机复查；仅续未发和明确未受理项，先单条探路。"
+      "point": "抢占后先本机复查；仅续未发和已落盘明确未受理项，结果不明继续挂起；先并发 1 发一条探路。"
     }
   ],
-  "implementation": [
-    "crates/ai7-model/src/send/mod.rs"
-  ],
+  "implementation": [],
   "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
 }

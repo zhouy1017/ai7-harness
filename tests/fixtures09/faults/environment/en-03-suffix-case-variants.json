@@ -47,17 +47,20 @@
       "_API_KEY",
       "_BASE_URL"
     ],
-    "allowed_to_start": true,
     "handling": [
-      "变量名先转大写再判断后缀和比对白名单，大小写混写不能绕过。",
-      "同样是真实变量名，值在样本中均为‘合成-不是真的’。"
+      "变量名先转大写再判断后缀和比对白名单，大小写混写不能绕过。"
     ]
   },
   "basis": [
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 10 条",
-      "point": "强制清零全部 *_API_KEY 与 *_BASE_URL，变量名比较不分大小写。"
+      "point": "强制清零全部 *_API_KEY 与 *_BASE_URL。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "变量名比较不分大小写：条文没写，来自代码（cli/environment.rs）。"
     }
   ],
   "implementation": [

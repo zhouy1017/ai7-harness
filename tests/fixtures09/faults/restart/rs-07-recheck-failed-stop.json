@@ -60,10 +60,13 @@
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 15 条",
       "point": "抢占锁后先本机复查，任一项不符即停续并写明原因。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "停续后计划记成什么状态：条文没写，本样本不作规定。"
     }
   ],
-  "implementation": [
-    "crates/ai7-model/src/send/mod.rs"
-  ],
+  "implementation": [],
   "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
 }

@@ -72,10 +72,15 @@
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 15 条、第 12 条 ②b",
       "point": "探路再遇无重置时间的窗口拒单则停止自动继续。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "停止自动继续后记成“未能继续”：条文只列了这个状态名，没写这一步对应哪个，是推断。"
     }
   ],
   "implementation": [
-    "crates/ai7-model/src/send/mod.rs",
+    "crates/ai7-model/src/http/refusal.rs",
     "crates/ai7-model/src/send/outcome.rs"
   ],
   "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"

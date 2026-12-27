@@ -30,7 +30,6 @@
       "rule": "next_pool_or_pause"
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": false,
     "schedule_auto_continue": false,
     "handling": [
       "若属接口直连轮换池且有下一独立可用 quota_pool_id：冷却本池并切下一池，重签新 Permit。",
@@ -42,7 +41,7 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ②a",
-      "point": "余额用尽优先同池轮换或暂停，不跨商、不换模型。"
+      "point": "明确未受理的 402/429 余额用尽：轮换池里有下一独立可用池就切换，否则暂停并保成果，绝不跨商或换模型。"
     }
   ],
   "implementation": [

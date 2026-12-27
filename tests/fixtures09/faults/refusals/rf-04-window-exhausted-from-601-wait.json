@@ -35,23 +35,28 @@
       "unix_seconds": 1787184601
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": true,
     "schedule_auto_continue": true,
     "handling": [
-      "超过 600 秒不算短时限流，按②b 窗口用尽处理。",
-      "重置时间在 31 天以内时，在转‘已中断’同事务写恢复计划，到点自动继续。"
+      "超过 600 秒按②b 窗口用尽处理。",
+      "直连轮换池里还有可用的独立额度池时先换池；全池用尽或只有一个槽时才排程。",
+      "排程时在转“已中断”的同一事务里写恢复计划。"
     ]
   },
   "basis": [
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
-      "clause": "第 12 条 ①、②b",
-      "point": "超过短时上限的等待按带重置时间的窗口用尽处理。"
+      "clause": "第 12 条 ①",
+      "point": "601 秒起不再算短时限流、按重置时间为 now+等待秒数的窗口用尽处理：条文没写，来自代码（send/outcome.rs 的 Refusal::wait）。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ②b",
+      "point": "带 ≤31 天重置时间的窗口用尽优先同池轮换；全池用尽或单槽时持久化排程到点自动继续。"
     },
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 14 条",
-      "point": "明确未受理、窗口用尽、回执带 ≤31 天 resets_at 时写入恢复计划。"
+      "point": "明确未受理、窗口用尽、回执带 ≤31 天 resets_at 三条件齐备时写恢复计划。"
     }
   ],
   "implementation": [

@@ -33,7 +33,6 @@
       "rule": "missing_part_only"
     },
     "certainly_not_accepted": false,
-    "reset_time_applicable": false,
     "schedule_auto_continue": false,
     "handling": [
       "只认有可信结束状态且写明写到上限的截断。",
@@ -45,10 +44,15 @@
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ④",
       "point": "有可信结束状态并写明写到上限才算截断，只补缺段残条。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ④",
+      "point": "结束原因的字串（length / max_tokens）：条文没写，来自代码。"
     }
   ],
   "implementation": [
-    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/http/anthropic.rs",
     "crates/ai7-model/src/send/outcome.rs"
   ],
   "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"

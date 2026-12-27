@@ -35,7 +35,6 @@
       "wait_seconds": 20
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": true,
     "schedule_auto_continue": false,
     "handling": [
       "相关队列共用退避等待，等待不算重试。",

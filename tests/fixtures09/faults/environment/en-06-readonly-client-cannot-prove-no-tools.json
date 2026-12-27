@@ -39,9 +39,6 @@
       "point": "实测证明不了没有任何自带工具的客户端，不给书稿。"
     }
   ],
-  "implementation": [
-    "crates/ai7-model/src/cli/agy.rs",
-    "crates/ai7-model/src/cli/mod.rs"
-  ],
-  "notes": "自拟环境净化反例；变量名为真实常见名称，所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+  "implementation": [],
+  "notes": "自拟反例，不是任何客户端的真实输出；不含密钥、账号或书稿。"
 }

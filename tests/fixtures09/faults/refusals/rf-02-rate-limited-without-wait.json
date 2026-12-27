@@ -32,7 +32,6 @@
       "wait_seconds": null
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": true,
     "schedule_auto_continue": false,
     "handling": [
       "没给等待秒数时用共用的退避时间。",
@@ -43,7 +42,7 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ①",
-      "point": "短时限流按服务商提示或共用退避等待，自动重试至多 1 次。"
+      "point": "短时限流共用退避，按服务商提示自动重试至多 1 次，仍失败挂起。服务商没给提示时照样用共用退避重试一次：条文没写，来自代码（send/outcome.rs 的 Retry::OnceAfter）。"
     }
   ],
   "implementation": [

@@ -35,17 +35,16 @@
       "wait_seconds": 600
     },
     "certainly_not_accepted": true,
-    "reset_time_applicable": true,
     "schedule_auto_continue": false,
     "handling": [
-      "600 秒是短时限流上限，含 600 秒；超过 600 秒才归②b 窗口用尽（见 rf-04）。"
+      "600 秒含在短时限流内，601 秒起归②b（见 rf-04）。分界值来自代码。"
     ]
   },
   "basis": [
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ①",
-      "point": "短时限流与窗口用尽的分界：等待不超过 600 秒仍算短时限流。"
+      "point": "条文只说短时限流是“数秒至数分钟”。600 秒整仍算短时：条文没写，来自代码（send/outcome.rs 的 LONGEST_SHORT_WAIT）。"
     }
   ],
   "implementation": [

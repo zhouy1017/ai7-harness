@@ -76,10 +76,15 @@
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 15 条",
       "point": "探路再遇窗口拒单给了 ≤31 天更晚重置时间则改期并原子回到已排程。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "新的 continue_at 按 resets_at + 60 秒【待验】算。"
     }
   ],
   "implementation": [
-    "crates/ai7-model/src/send/mod.rs",
+    "crates/ai7-model/src/http/refusal.rs",
     "crates/ai7-model/src/send/outcome.rs"
   ],
   "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"

@@ -62,11 +62,9 @@
       "_API_KEY",
       "_BASE_URL"
     ],
-    "allowed_to_start": true,
     "handling": [
       "每次请求新进程，空临时工作目录，只透传白名单环境变量。",
-      "白名单之外，编译期强制清零全部 *_API_KEY 与 *_BASE_URL，防误扣接口费。",
-      "若发现任何 *_API_KEY 进入子进程，按反例拒绝启动并修复过滤。"
+      "白名单之外，编译期强制清零全部 *_API_KEY 与 *_BASE_URL，防误扣接口费。"
     ]
   },
   "basis": [

@@ -16,12 +16,14 @@
       {
         "task": "job-a",
         "plan_state": "已排程",
-        "continue_at": 1787191260
+        "continue_at": 1787191260,
+        "queue_position": 1
       },
       {
         "task": "job-b",
         "plan_state": "已排程",
-        "continue_at": 1787191260
+        "continue_at": 1787191260,
+        "queue_position": 2
       }
     ]
   },
@@ -48,10 +50,13 @@
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 15 条",
       "point": "同池多待续任务按队序共用探路结果。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "由队首任务发探路：条文只说按队序共用结果，这一点是推断。"
     }
   ],
-  "implementation": [
-    "crates/ai7-model/src/send/mod.rs"
-  ],
+  "implementation": [],
   "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
 }

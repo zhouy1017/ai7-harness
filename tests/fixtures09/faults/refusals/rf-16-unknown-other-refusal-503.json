@@ -34,7 +34,6 @@
       "rule": "never"
     },
     "certainly_not_accepted": false,
-    "reset_time_applicable": false,
     "schedule_auto_continue": false,
     "handling": [
       "不属于前四类的服务端拒单（密钥不对、模型不存在、服务过载等）归⑤结果不明。",
@@ -45,7 +44,12 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 12 条 ⑤",
-      "point": "无法归入前四类的服务端错误按结果不明挂起处理。"
+      "point": "无法确认受理的归结果不明，永不自动盲重发。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ⑤",
+      "point": "503 等前四类之外的报错一律按“无法确认受理”处理：条文没写，来自代码（http/refusal.rs）。"
     }
   ],
   "implementation": [

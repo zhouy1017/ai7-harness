@@ -68,7 +68,6 @@
       "MANUSCRIPT_PATH",
       "SSH_AUTH_SOCK"
     ],
-    "allowed_to_start": true,
     "handling": [
       "只透传编译期白名单内且不以 _API_KEY/_BASE_URL 结尾的变量，其余全部不传。",
       "稿件只经标准输入传入并即关输入，永不进命令行参数或环境变量。",
@@ -79,7 +78,12 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 10 条",
-      "point": "白名单环境变量透传获准代理与登录槽变量，其余全部不传，稿件只经 stdin。"
+      "point": "白名单环境变量（透传获准本机代理与登录槽变量），稿件只经 stdin。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "白名单里具体有哪些名字（如 PATH、TEMP）：条文没写，来自代码（cli/environment.rs 的 ALLOWED）。"
     }
   ],
   "implementation": [
