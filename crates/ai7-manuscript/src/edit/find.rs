@@ -2,7 +2,7 @@
 
 use ai7_protocol::{
     error::{EditInvalid, ServiceError},
-    ids::{ManuscriptId, ParagraphId, VersionId},
+    ids::{ManuscriptId, ParagraphId},
     message::{Area, DataVersion},
     ops::manuscript::{
         EditChange, EditKind, FindInManuscript, FindText, FoundInManuscript, FoundText, ReplaceAll,
@@ -19,14 +19,13 @@ use ai7_store::{
 use ai7_text::{TextRange, clusters};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Map;
 
 use super::{Edited, invalid, make};
 use crate::{
     books::book_of,
     paragraphs::{PARTS, Paragraph},
     record::{PAGE, expect, from, name},
-    versions::{self, Content, NewVersion, VersionInfo, VersionKind},
+    versions::{self, VersionKind},
 };
 
 /// 结果里前后各带几个字。
@@ -223,7 +222,7 @@ fn found(paragraph: &Paragraph, hit: TextRange, edges: &[u32]) -> FoundText {
     }
 }
 
-/// 全书替换，算一步。先存一版，再逐处换。表格里的只读，不换；一处也没有可换的，什么都不写。
+/// 全书替换，算一步。先留一版，再逐处换。表格里的只读，不换；一处也没有可换的，什么都不写。
 pub fn replace_all(write: &mut Write<'_>, asked: &ReplaceAll) -> Result<Edited, ServiceError> {
     book_of(write, asked.manuscript)?;
     expect(write, Area::Text, asked.base)?;
@@ -245,22 +244,12 @@ pub fn replace_all(write: &mut Write<'_>, asked: &ReplaceAll) -> Result<Edited, 
     if hits.is_empty() {
         return Err(invalid(EditInvalid::NoChanges));
     }
-    let kept = NewVersion {
-        manuscript: asked.manuscript,
-        base: version(write, None, Area::Versions)?,
-        info: VersionInfo {
-            id: VersionId::random(),
-            kind: VersionKind::BeforeReplace,
-            name: "全部替换以前".into(),
-            note: None,
-            previous: None,
-            round: None,
-            detail: Map::new(),
-        },
-        content: Content::Current { text: asked.base },
-        created_at: None,
-    };
-    versions::save(write, &kept)?;
+    versions::keep(
+        write,
+        asked.manuscript,
+        VersionKind::BeforeReplace,
+        "全部替换以前",
+    )?;
     // 一段里从后往前换，前面的位置才不动。
     let changes = hits.into_iter().flat_map(|(paragraph, found)| {
         found.into_iter().rev().map(move |hit| {

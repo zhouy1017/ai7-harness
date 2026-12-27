@@ -141,18 +141,20 @@ pub(super) struct Stretch {
 const AFTER: usize = 8;
 
 /// 从现在的稿件到换成的样子。
-pub(super) struct Places {
+pub(super) struct Places<'a> {
+    /// 换成的样子，全书。
+    then: &'a [Paragraph],
     stretches: Vec<Stretch>,
     of: HashMap<ParagraphId, usize>,
     /// 曾经拆过并过的每一段，和同一伙里字变了的那几片。
     kin: HashMap<ParagraphId, Rc<Vec<usize>>>,
 }
 
-impl Places {
+impl<'a> Places<'a> {
     /// `seams` 是拆过、并过的：哪两段曾经是一段。
     pub(super) fn new(
         now: &[Paragraph],
-        then: &[Paragraph],
+        then: &'a [Paragraph],
         seams: &[(ParagraphId, ParagraphId)],
     ) -> Self {
         let text = |all: &'_ [Paragraph]| -> HashMap<ParagraphId, usize> {
@@ -171,6 +173,7 @@ impl Places {
             joined.extend([*one, *other]);
         }
         let mut places = Self {
+            then,
             stretches: Vec::new(),
             of: HashMap::new(),
             kin: HashMap::new(),
@@ -218,6 +221,22 @@ impl Places {
             .into_iter()
             .chain(others.filter(move |nth| Some(*nth) != own));
         all.map(|nth| &self.stretches[nth])
+    }
+
+    /// 这几个字现在稿面上有，换过以后全书一处也没有了。
+    pub(super) fn vanished(&self, words: &str) -> bool {
+        // 没有变的段两边一样。先看变了的，多半到这里就知道了，不用翻全书。
+        let changed = || self.stretches.iter();
+        changed().any(|one| one.had(words))
+            && !changed().any(|one| one.has(words))
+            && !self.then.iter().any(|one| one.text.contains(words))
+    }
+
+    /// 换过以后，这一处正好是这几个字。
+    pub(super) fn reads(&self, spot: Spot, words: &str) -> bool {
+        let there = self.then.iter().find(|one| one.id == spot.paragraph);
+        let there = there.map(|one| TextRange::new(spot.start, spot.end).slice(&one.text));
+        there.is_some_and(|there| there == Ok(words))
     }
 
     /// 这一段的字，或者曾经和它是一段的字，变了没有。

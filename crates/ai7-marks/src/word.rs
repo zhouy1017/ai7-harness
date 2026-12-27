@@ -1,5 +1,8 @@
 //! 从 Word 带进来的标记，除了内容还要记住的两样：它是原件里的哪一条，替换文字里哪几处原来看不见。
-//! 都存在 `source` 里，标记怎么挪、怎么撤销都跟着它。只由导入写、导出和处置读。
+//! 都存在 `source` 里，标记怎么挪、怎么撤销都跟着它。只由导入写，导出、处置和标记栏读。
+//!
+//! 有看不见的字的建议转成了批注，替换文字和那几处一起放在一边（[`SetAside`]）：转回来的字一样就都回来，
+//! 不一样的不收，和改写它一样。放在一边的不算这条标记的来历，导出看不到。
 
 use std::fmt;
 
@@ -78,6 +81,13 @@ pub struct Hidden {
     pub why: HiddenWhy,
 }
 
+/// 转成批注以后放在一边的：原来的替换文字，和里面看不见的几处。怎么放、怎么放回来见
+/// [`source_after_rewrite`]。
+#[derive(Deserialize)]
+struct SetAside {
+    replacement: String,
+}
+
 /// 记下这几条标记的来历。加标记以后在同一次写入里叫；再记一次就换成新的，给空的就是没有。
 pub fn set_from_word(
     write: &mut Write<'_>,
@@ -105,8 +115,6 @@ pub fn set_from_word(
 }
 
 /// 这条标记的来历。不是从 Word 带进来的，两样都是空的。
-///
-/// 替换文字改写过的，原来看不见的那几处就不再记着：文字已经是编辑自己写的。
 pub fn from_word(connection: &Connection, mark: MarkId) -> Result<FromWord, ServiceError> {
     let mut kept = kept(connection, mark, None)?;
     let mut take = |name: &str| kept.source.get_mut(name).map(Value::take);
@@ -114,22 +122,50 @@ pub fn from_word(connection: &Connection, mark: MarkId) -> Result<FromWord, Serv
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| corrupt())?;
-    let hidden = take("hidden")
-        .map(serde_json::from_value::<Vec<Hidden>>)
-        .transpose()
-        .map_err(|_| corrupt())?
-        .unwrap_or_default();
-    if !in_place(&hidden, kept.replacement.as_deref()) {
-        return Err(corrupt());
-    }
+    let hidden = kept.hidden()?;
     Ok(FromWord { imported, hidden })
 }
 
-/// 改写建议时叫：替换文字换了，原来看不见的那几处就对不上了。`?4` 是新的替换文字。
+/// 替换文字里看不见的几处，给标记栏看。记坏了的当作没有：不能因为一条就整页都读不出来，接受时还会核。
+pub(crate) fn hidden_words(
+    connection: &Connection,
+    mark: MarkId,
+) -> Result<Vec<Hidden>, ServiceError> {
+    Ok(kept(connection, mark, None)?.hidden().unwrap_or_default())
+}
+
+/// 替换文字能不能写成这几个字。有看不见的字的，只能还是原来那几个：字一改，哪几个看不见就对不上了。放在一边的
+/// 也一样。
+pub(crate) fn may_say(
+    connection: &Connection,
+    mark: MarkId,
+    words: &str,
+) -> Result<bool, ServiceError> {
+    let mut kept = kept(connection, mark, None)?;
+    if kept.replacement.as_deref() == Some(words) {
+        return Ok(true);
+    }
+    let aside = kept.source.get_mut("set_aside").map(Value::take);
+    let aside = aside.map(serde_json::from_value::<SetAside>).transpose();
+    let aside = aside.map_err(|_| corrupt())?;
+    Ok(kept.hidden()?.is_empty() && aside.is_none_or(|aside| aside.replacement == words))
+}
+
+/// 改写标记时叫，`?4` 是新的替换文字。有看不见的字的：
+///
+/// - 转成了批注，替换文字和那几处放到一边；
+/// - 从批注转回来，字和放在一边的一样，那几处就跟着回来；
+/// - 换成了别的字，那几处对不上了，都去掉。编辑这样改在 [`may_say`] 那里就拦下了。
 macro_rules! source_after_rewrite {
     () => {
         "CASE WHEN replacement IS ?4 OR NOT json_valid(source) THEN source
-              ELSE json_remove(source, '$.hidden') END"
+              WHEN ?4 IS NULL AND json_type(source, '$.hidden') IS NOT NULL
+                  THEN json_set(json_remove(source, '$.hidden'), '$.set_aside', json_object(
+                      'replacement', replacement, 'hidden', json_extract(source, '$.hidden')))
+              WHEN replacement IS NULL AND source ->> '$.set_aside.replacement' = ?4
+                  THEN json_set(json_remove(source, '$.set_aside'),
+                      '$.hidden', json_extract(source, '$.set_aside.hidden'))
+              ELSE json_remove(source, '$.hidden', '$.set_aside') END"
     };
 }
 pub(crate) use source_after_rewrite;
@@ -138,6 +174,20 @@ struct Kept {
     source: Value,
     origin: Option<String>,
     replacement: Option<String>,
+}
+
+impl Kept {
+    /// 替换文字里看不见的几处。和替换文字对不上的就是记坏了。
+    fn hidden(&mut self) -> Result<Vec<Hidden>, ServiceError> {
+        let hidden = self.source.get_mut("hidden").map(Value::take);
+        let hidden = hidden.map(serde_json::from_value::<Vec<Hidden>>);
+        let hidden = hidden.transpose().map_err(|_| corrupt())?;
+        let hidden = hidden.unwrap_or_default();
+        if !in_place(&hidden, self.replacement.as_deref()) {
+            return Err(corrupt());
+        }
+        Ok(hidden)
+    }
 }
 
 const KEPT: &str = "SELECT source, origin, replacement FROM marks
@@ -284,6 +334,21 @@ mod tests {
                 .unwrap();
         }
 
+        /// 改写成这几个字的建议，空的是转成批注。
+        fn say(&self, mark: MarkId, replacement: Option<&str>) {
+            self.change(vec![MarkChange::Rewrite {
+                mark,
+                kind: replacement.map_or(Kind::Comment, |_| Kind::Suggestion),
+                replacement: replacement.map(str::to_owned),
+                body: None,
+            }]);
+        }
+
+        fn source(&self, mark: MarkId) -> Value {
+            let reader = self.store.read().unwrap();
+            super::kept(&reader, mark, None).unwrap().source
+        }
+
         fn origin(&self, mark: MarkId) -> FromWord {
             from_word(&self.store.read().unwrap(), mark).unwrap()
         }
@@ -376,18 +441,72 @@ mod tests {
             let mark = fixture.add(author(), Some("春夜"));
             let from = from(0, &[hidden(0, 2)]);
             fixture.set(mark, &from).unwrap();
-            fixture.change(vec![MarkChange::Rewrite {
-                mark,
-                kind: replacement.map_or(Kind::Comment, |_| Kind::Suggestion),
-                replacement: replacement.map(str::to_owned),
-                body: None,
-            }]);
+            fixture.say(mark, replacement);
             let left = FromWord {
                 hidden: vec![],
                 ..from
             };
             assert_eq!(fixture.origin(mark), left);
         }
+    }
+
+    /// 转成批注再转回来：字一样，看不见的几处都回来，中间改过批注的话、又转成别的也不丢；字不一样，一处也
+    /// 不留，以后再写回原来的字也没有了。
+    #[test]
+    fn hidden_places_come_back_with_the_same_words() {
+        let fixture = fixture();
+        let from = from(0, &[hidden(0, 1), hidden(2, 4)]);
+        let words = Some("春夜𠮷啊");
+        let may_say = |mark, words| {
+            let reader = fixture.store.read().unwrap();
+            super::may_say(&reader, mark, words).unwrap()
+        };
+        let plain = |mark| fixture.origin(mark).hidden.is_empty();
+        let mark = fixture.add(author(), words);
+        fixture.set(mark, &from).unwrap();
+        let before = fixture.source(mark);
+        for turns in [vec![None], vec![None, None]] {
+            for to in turns {
+                fixture.say(mark, to);
+                assert!(plain(mark));
+                assert!(may_say(mark, "春夜𠮷啊") && !may_say(mark, "春夜"));
+            }
+            fixture.say(mark, words);
+            assert_eq!(fixture.origin(mark), from);
+            assert!(may_say(mark, "春夜𠮷啊") && !may_say(mark, "春夜"));
+            assert_eq!(fixture.source(mark), before, "没有剩下放在一边的");
+        }
+        for words in [Some("春夜"), None, Some("春夜𠮷啊")] {
+            fixture.say(mark, None);
+            fixture.say(mark, Some("别的字"));
+            fixture.say(mark, words);
+            assert!(plain(mark));
+        }
+        assert!(may_say(mark, "什么都行"));
+        // 本来就没有看不见的，转来转去什么也不多记。
+        let mark = fixture.add(author(), Some("春夜"));
+        let before = fixture.source(mark);
+        fixture.say(mark, None);
+        assert_eq!(fixture.source(mark), before);
+        assert!(may_say(mark, "别的字"));
+    }
+
+    /// 记坏了的一条：接受时说得出坏了，标记栏照样列得出来。
+    #[test]
+    fn a_broken_record_does_not_hide_the_mark() {
+        let fixture = fixture();
+        let mark = fixture.add(author(), Some("春夜"));
+        fixture.set(mark, &from(0, &[hidden(0, 1)])).unwrap();
+        fixture
+            .store
+            .run(move |write| {
+                let sql = "UPDATE marks SET source = json_set(source, '$.hidden[0].end', 9)";
+                write.execute(sql, []).map(drop).map_err(not_written)
+            })
+            .unwrap();
+        let reader = fixture.store.read().unwrap();
+        assert!(from_word(&reader, mark).is_err());
+        assert_eq!(hidden_words(&reader, mark).unwrap(), []);
     }
 
     /// 编辑和模型的标记填了编号，整份 Word 都导不出去，所以在这里就拦下。

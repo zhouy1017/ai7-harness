@@ -524,3 +524,133 @@ fn marks_are_not_recorded_on_another_text() {
     assert!(refused.is_err());
     assert_eq!(book.records(old), before);
 }
+
+/// 事先说的原文，是恢复以后的原文，不是现在的。
+#[test]
+fn the_quote_foreseen_is_the_one_that_comes_back() {
+    let all = body(&["第一章", "他在秋夜里走着，灯亮着。"]);
+    let book = Book::new(&all);
+    let mark = book.mark(all[1].id, "秋夜", None);
+    let kept = book.save("那一版");
+    let manuscript = book.manuscript;
+    let position = at(all[1].id, 8, 10);
+    book.write(move |write| {
+        let change = ai7_marks::ChangeMarks {
+            manuscript,
+            base: version(write, None, Area::Marks)?,
+            changes: vec![MarkChange::Place {
+                mark,
+                position,
+                text: version(write, None, Area::Text)?,
+            }],
+        };
+        ai7_marks::change(write, &change)
+    })
+    .unwrap();
+    book.retype(all[1].id, "走着", "慢慢走着");
+    assert_eq!(book.get(mark).quote, "灯亮");
+    let foreseen = book.foreseen(kept);
+    assert_eq!(foreseen.len(), 1);
+    assert_eq!(foreseen[0].quote, "秋夜");
+    assert_eq!(foreseen[0].position, at(all[1].id, 2, 4));
+    book.restore(kept);
+    assert_eq!(book.get(mark).quote, "秋夜");
+}
+
+/// 存版以后、同一秒里新加又接受了的标记，那一版里没有它：恢复过去要等着处置，哪怕那里碰巧有一样的字。
+#[test]
+fn a_mark_added_in_the_same_second_is_later_than_the_version() {
+    let all = body(&["第一章", "他来了。"]);
+    let book = Book::new(&all);
+    let kept = book.save("那一版");
+    book.retype(all[1].id, "了。", "，");
+    let mark = book.mark_at(at(all[1].id, 2, 2), Some("了".into()));
+    book.decide(mark, State::Accepted, None).unwrap();
+    assert_eq!(book.everything().texts()[1], "他来了，");
+    let foreseen = book.foreseen(kept);
+    assert_eq!(foreseen.len(), 1);
+    assert_eq!(foreseen[0].state, ai7_protocol::ops::marks::MarkState::Open);
+    book.restore(kept);
+    assert_eq!(book.get(mark).state, State::Open);
+}
+
+/// 全部替换，照服务的样子写。
+fn replace_all(book: &Book, find: &str, with: &str) {
+    let (manuscript, find, with) = (book.manuscript, find.to_owned(), with.to_owned());
+    book.write(move |write| {
+        let asked = ReplaceAll {
+            manuscript,
+            base: version(write, None, Area::Text)?,
+            intent: IntentId::random(),
+            find: FindText {
+                text: find.clone(),
+                match_case: false,
+            },
+            with: with.clone(),
+        };
+        let edited = edit::replace_all(write, &asked)?;
+        let moved = ai7_marks::follow(write, &edited)?;
+        edit::log(write, &edited, &moved)
+    })
+    .unwrap();
+}
+
+/// 自动留的一版，和已有的字、标记都一样就不另存，交回的是已有的那一版（FR-MS-070）；标记动过的另存；记上是
+/// 哪一稿。编辑自己起名存的，一样也存。
+#[test]
+fn nothing_new_is_not_kept_twice() {
+    let all = body(&["第一章", "他在秋夜里走着。"]);
+    let book = Book::new(&all);
+    let received = book.received(&[(MarkId::random(), at(all[1].id, 4, 4), "的风".into())]);
+    let round = book.versions(None)[0].round;
+    assert!(round.is_some());
+    let count = || book.versions(None).len();
+    let manuscript = book.manuscript;
+    let keep = |kind: VersionKind, name: &'static str| {
+        book.write(move |write| versions::keep(write, manuscript, kind, name))
+            .unwrap()
+    };
+
+    // 收下以后什么也没有动过。
+    let at = book.at(Area::Versions);
+    assert_eq!(keep(VersionKind::BeforeAccept, "批量接受以前"), received);
+    assert_eq!((count(), book.at(Area::Versions)), (1, at));
+    // 只多了一条标记，字一样，也不是同一版。
+    let mark = book.mark(all[1].id, "走着", Some("走过"));
+    let marked = keep(VersionKind::BeforeAccept, "批量接受以前");
+    assert_ne!(marked, received);
+    assert_eq!(count(), 2);
+    assert_ne!(book.at(Area::Versions), at);
+    // 不管是哪一种，都走同一处。
+    for kind in [
+        VersionKind::BeforeReplace,
+        VersionKind::BeforeExport,
+        VersionKind::BeforeRestore,
+    ] {
+        assert_eq!(keep(kind, "以前"), marked);
+    }
+    // 处置变过，又是另一版。
+    book.decide(mark, State::Rejected, None).unwrap();
+    replace_all(&book, "秋夜", "冬夜");
+    assert_eq!(count(), 3);
+    let replaced = &book.versions(None)[0];
+    assert_eq!(replaced.kind, VersionKind::BeforeReplace);
+    assert_eq!(book.content(replaced.id)[1].text, "他在秋夜里走着。");
+    // 换完撤销，再换一次：和换以前一模一样。
+    let before = replaced.id;
+    book.undo_last().unwrap();
+    replace_all(&book, "秋夜", "春夜");
+    assert_eq!((count(), book.versions(None)[0].id), (3, before));
+    for one in book.versions(None) {
+        assert_eq!(one.round, round, "{:?}", one.kind);
+    }
+
+    // 起名的照旧总会存。
+    let first = book.save("送审");
+    assert_ne!(book.save("送审"), first);
+    assert_eq!(count(), 5);
+    // 存过一样的了，再要自动留，用的就是最近存的那一版。
+    let last = book.versions(None)[0].id;
+    assert_eq!(keep(VersionKind::BeforeExport, "导出以前"), last);
+    assert_eq!(count(), 5);
+}

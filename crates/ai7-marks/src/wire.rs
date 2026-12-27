@@ -1,6 +1,7 @@
 //! 照协议读标记。一页标记、下一条、计数、一条标记的决定和回复。
 //!
-//! 组里几条、几条回复、是不是恢复旧版退回来的，在这里和标记一起读出来。
+//! 组里几条、几条写进了稿件、几条回复、是不是恢复旧版退回来的、改上去的字里哪几处原来看不见，在这里和标记
+//! 一起读出来。
 //!
 //! 这里报的位置是给人看的：整段删掉的标记报在附近（`read::shown_at`）。要真位置的用
 //! [`crate::get`] 和 [`crate::page`]。
@@ -15,7 +16,7 @@ use ai7_protocol::{
 use ai7_store::{parse, queue::version, unreadable};
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::{Filter, Mark, Reply, State, read};
+use crate::{Filter, Kind, Mark, Reply, State, read, word};
 
 pub fn page(
     connection: &mut Connection,
@@ -174,6 +175,10 @@ const HEAD: &str = "SELECT id FROM marks
      ORDER BY bundle_place, id LIMIT 1";
 const SIZE: &str = "SELECT count(*) FROM marks
      WHERE bundle = (SELECT bundle FROM marks WHERE id = ?1)";
+/// 一组里写进了稿件的。
+const WRITTEN: &str = "SELECT count(*) FROM marks
+     WHERE bundle = (SELECT bundle FROM marks WHERE id = ?1)
+         AND kind = 'suggestion' AND state = 'accepted'";
 const REPLY_COUNT: &str = "SELECT count(*) FROM mark_replies WHERE mark = ?1";
 
 fn head(connection: &Connection, mark: MarkId) -> Result<MarkId, ServiceError> {
@@ -198,12 +203,12 @@ fn count(connection: &Connection, sql: &str, mark: MarkId) -> Result<u32, Servic
 fn full(connection: &Connection, mark: Mark) -> Result<ops::Mark, ServiceError> {
     let (bundle, replies) = match mark.bundle {
         Some(bundle) => {
-            let size = count(connection, SIZE, mark.id)?;
             let head = head(connection, mark.id)?;
             let bundle = ops::MarkBundle {
                 id: bundle.id,
                 place: bundle.place,
-                size,
+                size: count(connection, SIZE, mark.id)?,
+                written: count(connection, WRITTEN, mark.id)?,
             };
             (Some(bundle), count(connection, REPLY_COUNT, head)?)
         }
@@ -214,6 +219,16 @@ fn full(connection: &Connection, mark: Mark) -> Result<ops::Mark, ServiceError> 
     } else {
         None
     };
+    let hidden = match mark.kind {
+        Kind::Suggestion => word::hidden_words(connection, mark.id)?,
+        _ => Vec::new(),
+    };
+    let hidden = hidden.into_iter().map(|one| ops::HiddenWords {
+        start: one.start,
+        end: one.end,
+        why: one.why,
+    });
+    let hidden: Vec<_> = hidden.collect();
     Ok(ops::Mark {
         id: mark.id,
         kind: mark.kind,
@@ -222,6 +237,7 @@ fn full(connection: &Connection, mark: Mark) -> Result<ops::Mark, ServiceError> 
         conflict: mark.conflict,
         quote: mark.quote,
         replacement: mark.replacement,
+        hidden: (!hidden.is_empty()).then_some(hidden),
         body: mark.body,
         state: mark.state,
         source: mark.source,
@@ -287,4 +303,4 @@ fn returned(
 }
 
 #[cfg(test)]
-pub(crate) const QUERIES: &[&str] = &[MINE, HEAD, SIZE, REPLY_COUNT, RETURNED, LAST_SINCE];
+pub(crate) const QUERIES: &[&str] = &[MINE, HEAD, SIZE, WRITTEN, REPLY_COUNT, RETURNED, LAST_SINCE];

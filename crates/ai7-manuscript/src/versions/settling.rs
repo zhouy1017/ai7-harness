@@ -8,7 +8,7 @@
 //!
 //! 换成的那一版记着当时的标记的（[`MarkThen`]），位置和原文照记录，不去比字；上面几条只给没有记着的用。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ai7_protocol::{
     error::ServiceError,
@@ -164,7 +164,7 @@ pub(super) struct Target<'a> {
 
 /// 没有记着的标记，一条一条对着换过的稿面过。
 pub(super) struct Settling<'a> {
-    places: &'a Places,
+    places: &'a Places<'a>,
     /// 从恢复返回。这时的“以后”是那次恢复以后，那以后改的字都留着，换成的样子里照样有。
     returning: bool,
     /// 退回待处置的放在了哪几处：先挑别处，同一处不放两条建议。
@@ -175,7 +175,7 @@ pub(super) struct Settling<'a> {
 }
 
 impl<'a> Settling<'a> {
-    pub(super) fn new(places: &'a Places) -> Self {
+    pub(super) fn new(places: &'a Places<'a>) -> Self {
         Self {
             places,
             returning: false,
@@ -185,7 +185,7 @@ impl<'a> Settling<'a> {
         }
     }
 
-    pub(super) fn returning(places: &'a Places) -> Self {
+    pub(super) fn returning(places: &'a Places<'a>) -> Self {
         Self {
             returning: true,
             ..Self::new(places)
@@ -276,7 +276,9 @@ impl<'a> Settling<'a> {
         last: Spot,
         insertion: &Insertion<'_>,
     ) -> Option<(Value, Effect)> {
-        let around = self.places.around(last.paragraph)?;
+        let Some(around) = self.places.around(last.paragraph) else {
+            return self.settle_moved_out(now, last, insertion);
+        };
         let words = if self.returning {
             insertion.words(around, last)
         } else {
@@ -303,26 +305,59 @@ impl<'a> Settling<'a> {
                 put(&mut then, spot, look.quote());
             }
             Added::Still(None) => then["placed"] = json!(0),
-            Added::Gone(spot) => {
-                then["state"] = json!("open");
-                then["quote"] = json!("");
-                match spot.filter(|spot| !self.gaps.contains_key(spot)) {
-                    Some(spot) => {
-                        self.gaps.insert(spot, last);
-                        put(&mut then, spot, "");
-                    }
-                    None => then["placed"] = json!(0),
-                }
-                let own = insertion.replacement != words && !insertion.old;
-                let effect = if own {
-                    Effect::Edited
-                } else {
-                    Effect::Reopened
-                };
-                return Some((then, effect));
-            }
+            Added::Gone(spot) => return Some(self.reopen_added(now, last, spot, insertion, words)),
         }
         changed(now, then)
+    }
+
+    /// 自己这一段没有变的：加上的字早就剪到了别的段。接受在换成的那一版以后，字现在稿面上有、换过以后全书都
+    /// 没有了，就是这一次退掉的，转回待处置，还在原来加字的地方。别的都和换稿面不相干。
+    fn settle_moved_out(
+        &mut self,
+        now: &Value,
+        last: Spot,
+        insertion: &Insertion<'_>,
+    ) -> Option<(Value, Effect)> {
+        let words = insertion.tried[0].0;
+        let taken_back =
+            !self.returning && insertion.when(words) != When::Before && self.places.vanished(words);
+        if !taken_back {
+            return None;
+        }
+        let gap = Spot {
+            start: last.end,
+            ..last
+        };
+        let spot = Look(now).placed().then_some(gap);
+        Some(self.reopen_added(now, last, spot, insertion, words))
+    }
+
+    /// 加上的 `words` 退掉了，转回待处置。`spot` 是当初加字的地方，放不准的是空的。
+    fn reopen_added(
+        &mut self,
+        now: &Value,
+        last: Spot,
+        spot: Option<Spot>,
+        insertion: &Insertion<'_>,
+        words: &str,
+    ) -> (Value, Effect) {
+        let mut then = now.clone();
+        then["state"] = json!("open");
+        then["quote"] = json!("");
+        match spot.filter(|spot| !self.gaps.contains_key(spot)) {
+            Some(spot) => {
+                self.gaps.insert(spot, last);
+                put(&mut then, spot, "");
+            }
+            None => then["placed"] = json!(0),
+        }
+        let own = insertion.replacement != words && !insertion.old;
+        let effect = if own {
+            Effect::Edited
+        } else {
+            Effect::Reopened
+        };
+        (then, effect)
     }
 
     /// 早就接受了的，改上去的字没有了，是因为拆过并过的段又换了地方：现在只有这一处，换过以后曾经和它是
@@ -468,7 +503,7 @@ fn as_recorded(now: &Value, was: &MarkThen, written: Option<&str>) -> Option<(Va
 
 /// 处置时改过的字是不是退掉了：原来的字现在在哪里，原文是什么，算哪一种。
 fn undone(
-    places: &Places,
+    places: &Places<'_>,
     look: &Look<'_>,
     last: Spot,
     decided: &[Decided],
@@ -527,7 +562,18 @@ fn undone(
                 return None;
             }
             let mut near = places.kin(last.paragraph);
-            let spot = near.find_map(|around| around.taken_back(&applied, taken))?;
+            let spot = match near.find_map(|around| around.taken_back(&applied, taken)) {
+                Some(spot) => spot,
+                // 附近看不出来，字却是这一次从全书里退掉的：剪到了别的段，见 `settle_moved_out`。
+                None if !returning
+                    && latest.when != When::Before
+                    && !text.is_empty()
+                    && places.vanished(text) =>
+                {
+                    Some(last).filter(|last| places.reads(*last, quote))
+                }
+                None => return None,
+            };
             let effect = if own.is_some_and(|own| own != replacement) {
                 Effect::Edited
             } else {
@@ -619,18 +665,21 @@ fn known_first(now: &Value, words: &str, mut decided: Vec<Decided>, unknown: Whe
     decided
 }
 
-/// 全部标记对着换过的稿面过一遍，要变的列出来。`target` 空的只挪位置，不动处置。
+/// 标记对着换过的稿面过一遍，要变的列出来。`target` 空的只挪位置，不动处置。`leaving` 是马上要删掉的，
+/// 不看它们，也不让它们占地方。
 pub(super) fn settle_all(
     connection: &Connection,
     manuscript: ManuscriptId,
-    places: &Places,
+    places: &Places<'_>,
     target: Option<&Target<'_>>,
+    leaving: &HashSet<MarkId>,
 ) -> Result<Vec<Settled>, ServiceError> {
     let recorded = |mark: &MarkId| target.and_then(|target| target.recorded.get(mark));
-    // 有照记录放回去的，字没有变的段里也可能挤到一处，要全部看过。
-    let every = target.is_some_and(|target| !target.recorded.is_empty());
-    let near = |_, paragraph| every || places.near(paragraph);
-    let mut all = marks(connection, manuscript, near)?;
+    // 恢复旧版要全部看过：照记录放回去的，字没有变的段里也可能挤到一处；接受以后把字剪到别处的，自己那一段
+    // 也可能没有变。
+    let every = target.is_some();
+    let wanted = |mark, paragraph| !leaving.contains(&mark) && (every || places.near(paragraph));
+    let mut all = marks(connection, manuscript, wanted)?;
     // 说得准的先放：照记录的，再是一直待处置、跟着字走的，最后是接受过又退回来的。
     all.sort_by_key(|(mark, _, now)| {
         let accepted = Look(now).text("state") == Some("accepted");
@@ -678,12 +727,12 @@ pub(super) fn settle_all(
 const SEAMS: &str = "SELECT kept_paragraph, other_paragraph FROM seams WHERE manuscript = ?1";
 
 /// 拆过、并过的：哪两段曾经是一段。一次读完整张表，不值得为它建索引，所以不在 `QUERIES` 里。
-pub(super) fn places(
+pub(super) fn places<'a>(
     connection: &Connection,
     manuscript: ManuscriptId,
     now: &[Paragraph],
-    then: &[Paragraph],
-) -> Result<Places, ServiceError> {
+    then: &'a [Paragraph],
+) -> Result<Places<'a>, ServiceError> {
     let mut query = connection.prepare_cached(SEAMS).map_err(unreadable)?;
     let mut rows = query.query([manuscript.to_string()]).map_err(unreadable)?;
     let mut seams = Vec::new();

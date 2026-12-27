@@ -257,13 +257,22 @@ fn a_suggestion_with_hidden_words_is_never_written_in() {
         .unwrap();
     refused(decide(one.id, MarkState::Accepted));
 
-    // 转成批注，那几个字就不在了；再转回来，写的是编辑自己的字。
-    desk.change(vec![rewrite(MarkKind::Comment, None)]).unwrap();
-    desk.change(vec![rewrite(MarkKind::Suggestion, Some("院子"))])
-        .unwrap();
-    desk.change(vec![decide(one.id, MarkState::Accepted)])
-        .unwrap();
-    assert_eq!(desk.text(&all[0]).text, "秋夜的院子");
+    // 转成批注，那几个字还记着：转回来只能还是原来的字，看不见的跟着回来。撤销转批注也一样。
+    let suggested = desk.everything(&[one.id]);
+    for back in [true, false] {
+        desk.change(vec![rewrite(MarkKind::Comment, None)]).unwrap();
+        refused(rewrite(MarkKind::Suggestion, Some("院子")));
+        if back {
+            desk.change(vec![rewrite(MarkKind::Suggestion, Some("旧院子"))])
+                .unwrap();
+        } else {
+            desk.undo();
+        }
+        assert_eq!(desk.everything(&[one.id]), suggested);
+        refused(decide(one.id, MarkState::Accepted));
+        refused(rewrite(MarkKind::Suggestion, Some("院子")));
+    }
+    assert_eq!(desk.text(&all[0]).text, "秋夜的后园");
 }
 
 /// 段拆开以后标记换到了新的段上，再交原来那一份，仍认得出。

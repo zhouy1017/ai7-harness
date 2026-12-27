@@ -1,5 +1,7 @@
 //! 只加字的修订：接受以后编辑又动过旁边的字，恢复以后还在加字的那一处，不写到别处，也不写两遍。
 
+use ai7_protocol::ops::marks::MarkState;
+
 use super::*;
 
 /// 两次动作之间隔多久。版本的时间只到秒，同一秒里的先后分不出。
@@ -244,4 +246,112 @@ fn two_marks_found_later_do_not_share_one_place() {
     let mut placed = looks.iter().filter(|one| one.1);
     assert_eq!(placed.next(), Some(&(State::Open, true, 2, 2)));
     assert_eq!(placed.next(), None);
+}
+
+/// 接受以后把加上的字剪到了别的段，自己这一段又和那一版一样了：恢复过去，字全书都没有了，要再等着处置，
+/// 事先也说得出来。那一版记没记过标记都一样。
+#[test]
+fn words_cut_to_another_paragraph_still_reopen_the_mark() {
+    for gap in GAPS {
+        for recorded in [true, false] {
+            for words in ["得很晚", "了"] {
+                let all = body(&["第一章", "他来。", "海上起雾。"]);
+                let (book, own, other) = (Book::new(&all), all[1].id, all[2].id);
+                let kept = book.save("还没有这条标记");
+                let mark = book.mark_at(at(own, 2), Some(words.into()));
+                book.wait(gap);
+                book.decide(mark, State::Accepted, None).unwrap();
+                book.wait(gap);
+                book.retype(own, words, "");
+                book.retype(other, "起", &format!("起{words}"));
+                if !recorded {
+                    book.forget(kept);
+                }
+                let told = format!("“{words}”，隔 {gap}，记过 {recorded}");
+                let before = book.everything();
+                assert_eq!(before.text(own), Some("他来。"), "{told}");
+                assert_eq!(book.preview(kept).reopened, 1, "{told}");
+                assert_eq!(book.foreseen(kept)[0].state, MarkState::Open, "{told}");
+                let restore = book.restore(kept);
+                assert_eq!(look(&book.get(mark)), (State::Open, true, 2, 2), "{told}");
+                assert_eq!(book.effect(restore, mark).as_deref(), Some("reopened"));
+                book.go_back(restore);
+                assert_eq!(book.everything(), before, "{told}");
+            }
+        }
+    }
+}
+
+/// 换字的建议也一样：换上去的字剪走了，编辑又把原来的字打了回来，自己这一段和那一版一样。原文还在原处的放回
+/// 原处，不在的由编辑来放。
+#[test]
+fn replaced_words_cut_to_another_paragraph_reopen_the_mark() {
+    for (typed, placed) in [("秋夜", true), ("深夜", false)] {
+        for recorded in [true, false] {
+            let all = body(&["第一章", "他在秋夜里走着。", "海上起雾。"]);
+            let (book, own, other) = (Book::new(&all), all[1].id, all[2].id);
+            book.retype(own, "秋夜", typed);
+            let kept = book.save("还没有这条标记");
+            book.retype(own, typed, "秋夜");
+            let mark = book.mark(own, "秋夜", Some("月光"));
+            book.decide(mark, State::Accepted, None).unwrap();
+            book.retype(own, "月光", typed);
+            book.retype(other, "起雾", "起雾，月光");
+            if !recorded {
+                book.forget(kept);
+            }
+            let told = format!("{typed}，记过 {recorded}");
+            let before = book.everything();
+            assert_eq!(book.preview(kept).reopened, 1, "{told}");
+            let restore = book.restore(kept);
+            let now = book.get(mark);
+            assert_eq!(
+                (look(&now), now.quote.as_str()),
+                ((State::Open, placed, 2, 4), "秋夜"),
+                "{told}"
+            );
+            book.go_back(restore);
+            assert_eq!(book.everything(), before, "{told}");
+        }
+    }
+}
+
+/// 字还在书里的，或者恢复以前就被编辑删掉了的，和这一次恢复不相干，仍算接受着。
+#[test]
+fn words_that_did_not_leave_the_book_with_the_restore_change_nothing() {
+    for (third, typed) in [
+        ("得很晚的雾。", "得很晚的浓雾。"),
+        ("海上起雾。", "海上起了雾。"),
+    ] {
+        let all = body(&["第一章", "他来。", third]);
+        let (book, own, other) = (Book::new(&all), all[1].id, all[2].id);
+        let kept = book.save("还没有这条标记");
+        let mark = book.mark_at(at(own, 2), Some("得很晚".into()));
+        book.decide(mark, State::Accepted, None).unwrap();
+        book.retype(own, "得很晚", "");
+        book.retype(other, third, typed);
+        assert_eq!(book.preview(kept).reopened, 0, "{third}");
+        book.restore(kept);
+        assert_eq!(book.get(mark).state, State::Accepted, "{third}");
+    }
+}
+
+/// 两条加字的建议加在同一处，字都剪走了：恢复以后只放一条，另一条由编辑来放。
+#[test]
+fn two_reopened_marks_do_not_share_one_place() {
+    let all = body(&["第一章", "他来。", "海上起雾。"]);
+    let (book, own, other) = (Book::new(&all), all[1].id, all[2].id);
+    let kept = book.save("还没有标记");
+    let marks = ["得很晚", "过两回"].map(|words| {
+        let mark = book.mark_at(at(own, 2), Some(words.into()));
+        book.decide(mark, State::Accepted, None).unwrap();
+        book.retype(own, words, "");
+        book.retype(other, "雾", &format!("雾{words}"));
+        mark
+    });
+    book.restore(kept);
+    let mut looks = marks.map(|mark| look(&book.get(mark)));
+    looks.sort_by_key(|one| one.1);
+    assert!(looks.iter().all(|one| one.0 == State::Open), "{looks:?}");
+    assert_eq!(looks.map(|one| one.1), [false, true]);
 }

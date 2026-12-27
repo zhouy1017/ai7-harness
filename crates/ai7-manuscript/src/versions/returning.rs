@@ -30,7 +30,7 @@ use super::{
     order::{Arranging, Groups, Held, moved},
     places::{Places, Spot, When},
     recorded,
-    restore::{Change, Plan, What, basis, keep, made_at, open_restores, unchanged},
+    restore::{Change, Plan, What, basis, keep_before, made_at, open_restores, unchanged},
     reworded::{Reworded, Rewordings},
     settling::{self, Effect, Look, Settled, Settling},
     whole,
@@ -750,7 +750,7 @@ impl Later {
 /// 全书只有一处的才算。
 fn written(
     kept: &[Paragraph],
-    places: &Places,
+    places: &Places<'_>,
     before: &Value,
     after: &Value,
     text: &str,
@@ -916,7 +916,7 @@ fn marks_of(connection: &Connection, restore: RestoreId) -> Result<BeforeAndAfte
 
 /// 把恢复动过、之后没有改判的标记放回去。
 struct Back<'a> {
-    places: &'a Places,
+    places: &'a Places<'a>,
     words: &'a Rewordings,
     /// 字全回到了恢复以前的段。
     whole_again: &'a HashSet<ParagraphId>,
@@ -988,7 +988,7 @@ pub fn return_back(
     let what = What::Restore {
         id: asked.restore,
         target: done.kept,
-        kept: keep(write, asked.manuscript, &plan.now)?,
+        kept: keep_before(write, asked.manuscript, &plan.now)?,
         returns: Some(done.id),
     };
     plan.carry_out(write, asked.manuscript, what)

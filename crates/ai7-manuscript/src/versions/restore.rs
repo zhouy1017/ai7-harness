@@ -213,10 +213,35 @@ fn stale(area: Area, version: DataVersion) -> ServiceError {
     ErrorKind::EditStale(EditStale::of(area, version, version)).into()
 }
 
-/// 正好和现在一样的一版，标记也一样。没有就存一版，记在现在这一稿名下。
-pub(super) fn keep(
+/// 自动留一版现在的样子（批量接受、全部替换、导出、恢复以前），记在现在这一稿名下。已经有正好一样的一版，
+/// 就不另存；字和标记都一样才算一样，不然指着旧的那一版，回不到这时的处置。
+///
+/// 交回实际用的是哪一版，要记账的记它：不一定是新存的。
+pub fn keep(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
+    kind: VersionKind,
+    name: &str,
+) -> Result<VersionId, ServiceError> {
+    let now = paragraphs::all(write, manuscript)?;
+    keep_as(write, manuscript, kind, name, &now)
+}
+
+/// 恢复、返回以前留的。`now` 是现在的正文。
+pub(super) fn keep_before(
+    write: &mut Write<'_>,
+    manuscript: ManuscriptId,
+    now: &[Paragraph],
+) -> Result<VersionId, ServiceError> {
+    let kind = VersionKind::BeforeRestore;
+    keep_as(write, manuscript, kind, "恢复以前", now)
+}
+
+fn keep_as(
+    write: &mut Write<'_>,
+    manuscript: ManuscriptId,
+    kind: VersionKind,
+    name: &str,
     now: &[Paragraph],
 ) -> Result<VersionId, ServiceError> {
     let marks = recorded::now(write, manuscript, now)?;
@@ -227,14 +252,16 @@ pub(super) fn keep(
     }
     let kept = VersionInfo {
         id: VersionId::random(),
-        kind: VersionKind::BeforeRestore,
-        name: "恢复以前".into(),
+        kind,
+        name: name.into(),
         note: None,
         previous: None,
         round: round(write, manuscript)?,
         detail: Map::new(),
     };
     store(write, manuscript, &kept, now, Some(&marks), None)?;
+    let book = book_of(write, manuscript)?;
+    write.touch(book, Area::Versions)?;
     Ok(kept.id)
 }
 
@@ -293,7 +320,8 @@ fn plan(
         // 接受是在别的电脑上做的，没有时间可比：那一版没有记过标记的，说不清先后。
         unknown: if since { When::After } else { When::SameSecond },
     };
-    let marks = settling::settle_all(connection, manuscript, &places, Some(&target))?;
+    let leaving = Default::default();
+    let marks = settling::settle_all(connection, manuscript, &places, Some(&target), &leaving)?;
     Ok((Plan { now, then, marks }, current))
 }
 
@@ -359,7 +387,7 @@ pub fn restore(write: &mut Write<'_>, asked: &RestoreVersion) -> Result<Change, 
     let what = What::Restore {
         id: asked.restore,
         target: asked.version,
-        kept: keep(write, asked.manuscript, &plan.now)?,
+        kept: keep_before(write, asked.manuscript, &plan.now)?,
         returns: None,
     };
     plan.carry_out(write, asked.manuscript, what)

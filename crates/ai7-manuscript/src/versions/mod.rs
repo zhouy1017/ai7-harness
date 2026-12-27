@@ -52,7 +52,7 @@ use crate::{
 pub use compare::{compare, compare_chapter};
 pub use recorded::{MarkThen, record_marks};
 pub use removal::{remove_round, round_removal};
-pub use restore::{Change, finish, marks_once_restored, restore, restore_preview, restores};
+pub use restore::{Change, finish, keep, marks_once_restored, restore, restore_preview, restores};
 pub use returning::{return_back, return_preview};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -383,7 +383,7 @@ pub fn page(
     Ok((page, version))
 }
 
-/// 列的先后和 [`PAGE_OF`] 一样。没有写是哪一稿的（全部替换以前留的、旧库带来的），或者那一稿删掉了的，
+/// 列的先后和 [`PAGE_OF`] 一样。没有写是哪一稿的（早先的程序留的、旧库带来的），或者那一稿删掉了的，
 /// 算在当时收到的那一稿里。
 const LISTED: &str = "SELECT * FROM (
          SELECT v.id, v.kind, v.name, v.note, v.previous, coalesce(

@@ -9,6 +9,7 @@ use crate::{
         RoundId, VersionId,
     },
     message::DataVersion,
+    ops::import::HiddenWhy,
     page::Cursor,
     position::Position,
 };
@@ -82,6 +83,11 @@ pub struct Mark {
     pub quote: String,
     /// 修改建议才有：换成什么。
     pub replacement: Option<String>,
+    /// `replacement` 里在原件上看不见的几处，按先后排，不重叠。没有就不带。带着的接受不了：写进稿件，
+    /// 它们就变成看得见的了。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hidden: Option<Vec<HiddenWords>>,
     pub body: Option<String>,
     pub state: MarkState,
     pub source: MarkSource,
@@ -94,6 +100,14 @@ pub struct Mark {
     pub replies: u32,
     /// Unix 秒。
     pub created_at: i64,
+}
+
+/// 换上去的字里在原件上看不见的一处：第几个 UTF-16 单位起、到第几个以前，是怎么藏的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HiddenWords {
+    pub start: u32,
+    pub end: u32,
+    pub why: HiddenWhy,
 }
 
 /// 处置过的一条，为什么又等着处置。
@@ -121,6 +135,9 @@ pub struct MarkBundle {
     pub place: Option<u32>,
     /// 这一组一共几条。
     pub size: u32,
+    /// 其中几条已经写进稿件了。只有恢复过旧版的，才会有的写进了、有的又开着：那时整组接受不了，拒绝和
+    /// 重新打开也只办没写进去的那几条。
+    pub written: u32,
 }
 
 /// 取一页标记。应答里的版本号是“标记与处置”分区的。
@@ -250,7 +267,8 @@ pub struct NewMark {
 
 /// 处置和改动标记，一条或者一批：要么全成，要么全不成，算一步。
 ///
-/// 接受修改建议时，稿件里的字在同一次写入里换掉。一次处置几条的，服务先自动留一版。
+/// 接受修改建议时，稿件里的字在同一次写入里换掉。一次接受几条的，服务先自动留一版；已经有一模一样的一版，
+/// 就不另留。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeMarks {
