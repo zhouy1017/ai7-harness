@@ -92,7 +92,7 @@
     {
       "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
       "clause": "第 15 条",
-      "point": "窗口拒单的回执不算“完整回执”，所以这次计 1：条文没写明，是推断。"
+      "point": "窗口拒单不算“完整回执”，改期也计数，所以这次计 1。"
     }
   ],
   "implementation": [

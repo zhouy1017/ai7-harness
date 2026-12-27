@@ -3455,7 +3455,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-801.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-802",

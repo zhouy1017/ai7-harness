@@ -110,7 +110,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "245a24050fa067a63f8fe3a81caff664f54891bd8ace58e6c033def3e0f8e9a8",
+      "sha256": "749d06660eace928ba7c03b79931ffd34b9f4d5550a3b7e911cd582c16a6b03b",
       "basis": "说明文字，不含书稿、密钥或账号"
     },
     {
@@ -318,7 +318,7 @@
       "source": {
         "kind": "synthetic"
       },
-      "sha256": "379fc10fc466e933c6a56092a6a9702329cd7ced0a48b95a4bfa2eebf3167b8d",
+      "sha256": "f4f182df023c4e3b53e778d97a314f2cebaa52f8774b4218c30c4bc1b5eb9233",
       "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
     },
     {

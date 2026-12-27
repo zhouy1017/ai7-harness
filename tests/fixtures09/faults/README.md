@@ -83,7 +83,7 @@
 | restart/rs-07-recheck-failed-stop | 停止续跑：本机复查发现根任务已暂停，不发探路，记“未能继续”加原因。 | 第 15 条 | 无 |
 | restart/rs-08-login-or-upgrade-busy-wait-grace | 先等：登录或升级占用中，在 10 分钟宽限内等待占用结束再复查，不立即发探路。 | 第 15 条 | 无 |
 | restart/rs-09-stale-triggering-old-process | 旧进程那次尝试按结果不明挂起、不重发；还有未发项，计划回到“已排程”，不拿旧的“触发中”直接发探路。 | 第 14 条；第 15 条；第 12 条 ⑤；T-403 卡第 4 节 | 部分（那次尝试） |
-| restart/rs-10-probe-window-later-reset | 改期并回到已排程：探路再遇带 ≤31 天更晚重置时间的窗口拒单，更新时间并置 rescheduled，无进展计 1。 | 第 15 条；第 14 条（有条文没写的部分） | 部分（探路回执分类） |
+| restart/rs-10-probe-window-later-reset | 改期并回到已排程：探路再遇带 ≤31 天更晚重置时间的窗口拒单，更新时间并置 rescheduled，无进展计 1。 | 第 15 条；第 14 条 | 部分（探路回执分类） |
 | restart/rs-11-probe-window-no-reset-stop | 停止自动继续：探路再遇窗口拒单但没给重置时间，不再自动续，只保留‘立即重试’。 | 第 15 条、第 12 条 ②b；第 15 条 | 部分（探路回执分类） |
 | restart/rs-12-manual-retry-cancelled-stays-cancelled | 保持已取消：手动立即重试遇带重置时间的窗口拒单，只更新重置时间展示，不悄悄重开自动继续。 | 第 15 条 | 部分（探路回执分类） |
 | restart/rs-13-cancelled-plan-not-triggered | 不触发：计划已取消，到点不自动续，也不发探路。 | 第 15 条 | 无 |
