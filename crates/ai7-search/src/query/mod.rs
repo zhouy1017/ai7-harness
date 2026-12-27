@@ -8,13 +8,15 @@
 //! 3. 和稿件连续相同的字。
 //! 4. 抄稿件又夹了字的。
 //! 5. 同一条断言发过的和这一条合起来算：从稿件各处抄走的字，和稿件某一片里被带出去的字。
+//! 6. 同样合起来算，不看字在检索词里隔多远、排什么先后：稿件里有没有一截每个字都发出去过，
+//!    或者一片里大半的字都发出去过。
 //!
 //! 拦下只说是哪一条，不改写后放行。过检只挡照抄和改头换面的照抄，换一种说法转述的挡不住。
 
 mod table;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt,
 };
 
@@ -31,6 +33,8 @@ const MAX_QUOTED: usize = 20;
 const COUNTED_PIECE: usize = 4;
 /// 看稿件里多长的一片被带出去了。
 const PASSAGE: u32 = 40;
+/// 一片里最多几个字发出去过，不论怎么发的。常用字本来就会对上，所以放得比连续上限宽。
+const MAX_GIVEN: usize = 30;
 /// 夹字时，两个字之间最多隔几个字还算挨着。
 const GAP: usize = 2;
 
@@ -196,10 +200,29 @@ impl Guard {
         pieces.iter().map(Vec::len).sum()
     }
 
+    /// 这几条里出现过的字，在稿件里最长连着几个，一片 [`PASSAGE`] 个字里最多占几个。
+    ///
+    /// 只看字发没发出去，所以夹多宽、怎样换序、拆成几条都一样。
+    fn given(&self, queries: &[&Vec<char>]) -> (usize, usize) {
+        let sent: HashSet<char> = queries.iter().copied().flatten().copied().collect();
+        let (mut run, mut longest, mut within, mut most) = (0, 0, 0, 0);
+        for (at, c) in self.manuscript.iter().enumerate() {
+            let hit = sent.contains(c);
+            run = if hit { run + 1 } else { 0 };
+            within += usize::from(hit);
+            if let Some(left) = at.checked_sub(PASSAGE as usize) {
+                within -= usize::from(sent.contains(&self.manuscript[left]));
+            }
+            longest = longest.max(run);
+            most = most.max(within);
+        }
+        (longest, most)
+    }
+
     /// 稿件任何一片 [`PASSAGE`] 个字里，被这几条带出去的字最多有多少。
     ///
     /// 检索词里隔不过 [`GAP`] 个字的两个字，在稿件里也隔不过 [`GAP`] 个字，这两个字就算带出去了。
-    /// 两边都不论先后，所以夹字、隔字抽取、换序、倒写和拆成几条都记在同一本账上。
+    /// 两边都不论先后，所以窄的夹字、隔字抽取、换序、倒写和拆成几条都记在同一本账上。
     fn exposed(&self, queries: &[&Vec<char>]) -> usize {
         let reach = GAP + 1;
         let mut pairs = BTreeSet::new();
@@ -276,11 +299,14 @@ impl ClaimQueries<'_> {
                 [&folded, one.as_slice()].concat(),
             ]
         });
+        let (run, dense) = guard.given(&all);
         if joined
             .chain([folded.clone()])
             .any(|one| guard.chain(&one) > self.limit)
             || guard.pieces(&all) > self.limit
             || guard.exposed(&all) > self.limit
+            || run > self.limit
+            || dense > MAX_GIVEN
         {
             return Err(Blocked::Reassembled);
         }

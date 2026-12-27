@@ -12,6 +12,6 @@
 
 表里没有的算 C。下级域名的某一段含有 `bbs`、`blog`、`boke`、`club`、`community`、`discuss`、`forum`、`list`、`liuyan`、`luntan`、`mail`、`tousu`、`wiki` 的是谁都能发言的地方，不沿用上级的级别。
 
-`w3.org` 和 `ietf.org` 不收：正式标准和个人来信、草稿、维基页面在同一个主机名下，按域名分不开。RFC 认 `rfc-editor.org`。
+`w3.org`、`ietf.org` 和 `ec.europa.eu` 不收：正式内容和个人来信、草稿、维基页面、公开讨论、公众意见在同一个主机名下，按域名分不开。RFC 认 `rfc-editor.org`。
 
 收录办法：只收打开依据页能看出是谁办的；拿不准归哪一级的不收。依据页是 2026-12-27 实际取回的页面，有些只凭页面标题认出主办者，有些依据页就是网站首页。

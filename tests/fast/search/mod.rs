@@ -224,3 +224,64 @@ fn a_copy_across_two_paragraphs_is_a_copy() {
         Err(Blocked::Copied)
     );
 }
+
+/// 每个字后面夹三个字，挨着的检查全都对不上。
+fn padded_wide(part: &[char]) -> String {
+    part.iter().flat_map(|&c| [c, '囧', '囧', '囧']).collect()
+}
+
+#[test]
+fn padding_wider_than_the_neighbour_gap_still_adds_up() {
+    let village = letters(VILLAGE);
+    let queries: Vec<String> = village[..40].chunks(10).map(padded_wide).collect();
+    assert!(stopped(VILLAGE, Purpose::Fact, &queries));
+    assert!(stopped(VILLAGE, Purpose::Quote, &queries));
+}
+
+#[test]
+fn a_copy_dealt_into_columns_is_a_copy() {
+    let village = letters(VILLAGE);
+    let dealt: String = (0..4)
+        .flat_map(|column| village[column..40].iter().step_by(4))
+        .collect();
+    assert!(stopped(VILLAGE, Purpose::Fact, &[dealt]));
+}
+
+#[test]
+fn every_fourth_character_in_four_queries_adds_up() {
+    let village = letters(VILLAGE);
+    let queries: Vec<String> = (0..4)
+        .map(|from| village[from..].iter().step_by(4).take(26).collect())
+        .collect();
+    let guard = Guard::new(&[VILLAGE], &[], &[]);
+    let mut claim = guard.claim(Purpose::Fact);
+    let sent: Vec<char> = queries
+        .iter()
+        .filter(|query| claim.clear(query).is_ok())
+        .flat_map(|query| query.chars())
+        .collect();
+    assert!(longest_given_away(&village, &sent) <= 12, "{sent:?}");
+}
+
+/// 稿件里每个字都发出去过的最长一截。
+fn longest_given_away(text: &[char], sent: &[char]) -> usize {
+    text.split(|c| !sent.contains(c))
+        .map(<[char]>::len)
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn leaving_out_a_character_now_and_then_does_not_open_the_way() {
+    // 每十个字丢一个，没有哪一截连着超过上限，可一片里九成都出去了。
+    let village = letters(VILLAGE);
+    let kept: Vec<char> = village[..40]
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| at % 10 != 9)
+        .map(|(_, &c)| c)
+        .collect();
+    let queries: Vec<String> = kept.chunks(9).map(padded_wide).collect();
+    assert!(stopped(VILLAGE, Purpose::Fact, &queries));
+    assert!(stopped(VILLAGE, Purpose::Quote, &queries));
+}

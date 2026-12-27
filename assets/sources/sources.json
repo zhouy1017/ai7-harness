@@ -32,7 +32,6 @@
   {"domain": "un.org", "subdomains": true, "tier": "A", "owner": "联合国", "why": "政府间国际组织的官方网站，发布本组织的公报和统计", "basis": "https://www.un.org/zh/about-us", "checked": "2026-12-27"},
   {"domain": "who.int", "subdomains": true, "tier": "A", "owner": "世界卫生组织", "why": "政府间国际组织的官方网站，发布本组织的公报和统计", "basis": "https://www.who.int/about", "checked": "2026-12-27"},
   {"domain": "worldbank.org", "subdomains": true, "tier": "A", "owner": "世界银行", "why": "政府间国际组织的官方网站，发布本组织的公报和统计", "basis": "https://www.worldbank.org/ext/en/who-we-are", "checked": "2026-12-27"},
-  {"domain": "ec.europa.eu", "subdomains": true, "tier": "A", "owner": "欧盟委员会", "why": "官方统计或数据机构的网站，是统计公报和数据的原始出处", "basis": "https://ec.europa.eu/eurostat/web/main/home", "checked": "2026-12-27"},
   {"domain": "legislation.gov.uk", "subdomains": true, "tier": "A", "owner": "英国国家档案馆", "why": "国家机关发布法律法规、司法解释或立法文件的官方网站，是条文的原始出处", "basis": "https://www.legislation.gov.uk/about-us", "checked": "2026-12-27"},
   {"domain": "ons.gov.uk", "subdomains": true, "tier": "A", "owner": "英国国家统计局", "why": "官方统计或数据机构的网站，是统计公报和数据的原始出处", "basis": "https://www.ons.gov.uk/aboutus", "checked": "2026-12-27"},
   {"domain": "govinfo.gov", "subdomains": true, "tier": "A", "owner": "美国政府出版局", "why": "国家机关发布法律法规、司法解释或立法文件的官方网站，是条文的原始出处", "basis": "https://www.govinfo.gov/about", "checked": "2026-12-27"},

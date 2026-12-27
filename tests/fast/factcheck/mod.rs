@@ -379,6 +379,10 @@ fn domains_are_matched_by_whole_labels() {
         "https://my-forum.nasa.gov/t/1",
         "https://listserv.loc.gov/cgi-bin/wa",
         "https://community.worldbank.org/x",
+        // 公开讨论区、公众意见和正式内容同在一个主机名下。
+        "https://interoperable-europe.ec.europa.eu/collection/eupl/discussion/what-are-your-thoughts-eupl-license",
+        "https://ec.europa.eu/info/law/better-regulation/have-your-say/initiatives/x_en",
+        "https://ec.europa.eu/info/law/better-regulation/api/allFeedback?publicationId=14488",
     ] {
         assert_eq!(tier(url), Tier::C, "{url}");
     }
