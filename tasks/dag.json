@@ -1855,6 +1855,36 @@
       "status": "pending"
     },
     {
+      "id": "T-232",
+      "title": "真窗口头一遍查出的毛病，工具的和页面的",
+      "phase": "r2_manuscript",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-223",
+        "T-227",
+        "T-228"
+      ],
+      "allowed_write_paths": [
+        "web/src/pages/manuscript/drafts.ts",
+        "web/src/pages/manuscript/localDrafts.ts",
+        "web/src/pages/manuscript/editor.ts",
+        "web/src/features/marks/model.ts",
+        "web/src/pages/versions/**",
+        "web/tests/keepalive/**",
+        "web/tests/versions/**",
+        "web/tests/manuscript/**",
+        "tools/desktop-driver/src/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#FR-MS-003..FR-MS-004",
+        "docs/0.9/trials/r2-long-manuscript.md#§欠着的"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/keepalive tests/versions tests/manuscript tests/marks && cargo test --locked -p ai7-desktop --example driver && python tools/desktop-driver/run.py self-test",
+      "card_path": "tasks/cards/T-232.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1882,6 +1912,7 @@
         "T-229",
         "T-230",
         "T-231",
+        "T-232",
         "T-400",
         "T-408"
       ],
