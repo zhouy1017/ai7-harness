@@ -2,7 +2,7 @@
 //!
 //! 只为两件事：改动碰到称谓要计入；归并时哪些称呼不能单独当作一个人的名字。
 
-use std::sync::LazyLock;
+use std::{collections::HashMap, sync::LazyLock};
 
 use ai7_text::{Lexicon, TextRange};
 
@@ -97,7 +97,7 @@ pub(crate) fn is_accidental(text: &str, hit: TextRange) -> bool {
         })
 }
 
-/// 称呼属于哪一类。
+/// 称呼属于哪一类。看全书的用 [`classify_all`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NameKind<'a> {
     /// 姓加名。只有拿得准不是泛称的（`sure`）能让程序自己合。
@@ -123,7 +123,35 @@ fn is_title(name: &str) -> bool {
     listed(name) || listed(bare) || (bare.chars().count() == 1 && SHORT_TITLES.contains(bare))
 }
 
-pub(crate) fn classify(name: &str) -> NameKind<'_> {
+/// 一本书里用过的称呼各属哪一类。
+///
+/// 单看“文卿”，像是姓文名卿；书里有“鲍文卿”，它就是去了姓的名，那个“文”不是姓。
+/// 有没有这样的全名要看遍全书才知道，所以归并一律用这里的结果，不单看一个称呼。
+pub(crate) fn classify_all<'a>(
+    names: impl Iterator<Item = &'a str>,
+) -> HashMap<&'a str, NameKind<'a>> {
+    let mut kinds = HashMap::new();
+    for name in names {
+        kinds.entry(name).or_insert_with(|| classify(name));
+    }
+    let bare: Vec<&str> = kinds
+        .values()
+        .filter_map(|kind| match kind {
+            NameKind::Full { given, .. } => Some(*given),
+            _ => None,
+        })
+        .collect();
+    for given in bare {
+        if let Some(kind @ (NameKind::Full { .. } | NameKind::Titled { .. })) = kinds.get_mut(given)
+        {
+            *kind = NameKind::Other;
+        }
+    }
+    kinds
+}
+
+/// 单看这一个称呼。
+fn classify(name: &str) -> NameKind<'_> {
     if PRONOUNS.contains(&name) {
         return NameKind::Pronoun;
     }

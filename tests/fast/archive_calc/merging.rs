@@ -13,9 +13,14 @@ fn key(chapter: u32) -> MentionKey {
 }
 
 fn mention(chapter: u32, name: &str) -> Mention {
+    called(chapter, &[name])
+}
+
+/// 一章里用过几个称呼的一个人。
+fn called(chapter: u32, names: &[&str]) -> Mention {
     Mention {
         key: key(chapter),
-        names: vec![name.to_owned()],
+        names: names.iter().map(|&one| one.to_owned()).collect(),
     }
 }
 
@@ -127,6 +132,87 @@ fn conflicting_identity_and_shared_scenes_block_merging() {
     assert_eq!(groups(&mentions, &said, &[]), [vec![1, 2]]);
     let together = [vec![key(1), key(2)]];
     assert_eq!(resolve(&mentions, &[], &together, &[]).people.len(), 2);
+    let born =
+        [(1, "1890"), (2, "1923")].map(|(n, year)| of(n, "沈知远", "出生", year, Layer::Narration));
+    assert_eq!(groups(&mentions, &born, &[]), [vec![1], vec![2]]);
+}
+
+/// “文卿”的头一个字也是姓。书里有“鲍文卿”，它就是去了姓的名：同名不同姓的两个人不能凭它合。
+#[test]
+fn a_given_name_that_starts_like_a_surname_never_merges_two_people() {
+    for (one, other, given) in [
+        ("李文卿", "鲍文卿", "文卿"),
+        ("赵文秀", "王文秀", "文秀"),
+        ("钱国强", "孙国强", "国强"),
+        ("欧阳云仙", "萧云仙", "云仙"),
+    ] {
+        let mentions = [called(1, &[one, given]), called(2, &[other, given])];
+        let found = resolve(&mentions, &[], &[], &[]);
+        let names: Vec<&str> = found.people.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(names, [one, other]);
+        assert!(asked(&found, 1, 2) && found.decisions.is_empty(), "{given}");
+
+        let mentions = [
+            called(1, &[one]),
+            called(2, &[given, one]),
+            called(3, &[given, other]),
+            called(4, &[other]),
+            called(5, &[given]),
+            called(6, &[given]),
+        ];
+        let found = resolve(&mentions, &[], &[], &[]);
+        let expected = [vec![1, 2], vec![3, 4], vec![5], vec![6]];
+        assert_eq!(groups(&mentions, &[], &[]), expected, "{given}");
+        assert_eq!(found.people[0].name, one, "去了姓的名不当标准名");
+        assert!(asked(&found, 1, 3) && asked(&found, 1, 5) && asked(&found, 3, 6));
+    }
+
+    // 早先只见过“文卿”，合了，也记了账；后来才见着“鲍文卿”，旧账不能再算。
+    let mut book = Ledger {
+        mentions: vec![mention(1, "文卿"), mention(2, "文卿")],
+        ..Ledger::default()
+    };
+    settles(&mut book, &[vec![1, 2]], "只见过文卿");
+    book.mentions.push(mention(3, "鲍文卿"));
+    settles(&mut book, &[vec![1], vec![2], vec![3]], "见着了鲍文卿");
+    assert!(asked(&book.resolve(), 1, 3) && asked(&book.resolve(), 2, 3));
+}
+
+/// 全名对去姓的名都要问，不管名的头一个字是不是姓、末一个字像不像职务，也不管哪个称呼排在前面。
+#[test]
+fn a_full_name_and_its_given_name_are_always_asked_about() {
+    let full = "沈知远 杜慎卿 鲍文卿 虞华轩 邹吉甫 萧云仙 萧金铉 牛玉圃 萧柏泉 陈和甫 牛浦郎 迟衡山 景兰江 欧阳文忠 孙文台";
+    let silent: Vec<&str> = full
+        .split_whitespace()
+        .filter(|full| {
+            let surname = if full.starts_with("欧阳") { 2 } else { 1 };
+            let given: String = full.chars().skip(surname).collect();
+            [[*full, &given], [&given, *full]].iter().any(|names| {
+                let mentions = [mention(1, names[0]), mention(2, names[1])];
+                let found = resolve(&mentions, &[], &[], &[]);
+                let links = found.candidates.iter().flat_map(|one| &one.links);
+                !links.map(|one| one.why).eq([Why::FullAndGiven])
+            })
+        })
+        .collect();
+    assert!(silent.is_empty(), "没列候选：{silent:?}");
+    // “大家”是代词，书里有“曹大家”也不作键。
+    let mentions = [mention(1, "曹大家"), mention(2, "大家")];
+    assert!(resolve(&mentions, &[], &[], &[]).candidates.is_empty());
+}
+
+/// 无姓称谓不跨章认，同一章里的要问。
+#[test]
+fn the_same_bare_title_is_asked_about_only_within_a_chapter() {
+    let mut mentions = [mention(1, "三叔"), mention(1, "三叔"), mention(2, "三叔")];
+    mentions[1].key.number = 2;
+    let found = resolve(&mentions, &[], &[], &[]);
+    assert_eq!(found.people.len(), 3);
+    let [group] = &found.candidates[..] else {
+        panic!("该是一组：{}", found.candidates.len());
+    };
+    assert_eq!(group.people, [0, 1]);
+    assert_eq!(group.links[0].why, Why::SameName);
 }
 
 #[test]
@@ -158,6 +244,10 @@ fn unsure_stays_apart_and_the_editor_wins() {
     ];
     let unsure = [decision(1, 1, 2, Verdict::Unsure, DecidedBy::Model)];
     assert_eq!(groups(&mentions, &[], &unsure), [vec![1, 3], vec![2]]);
+    // 拿不准不是“说过不是”：该问的还要问。
+    let named = [mention(1, "沈知远"), mention(2, "知远")];
+    let found = resolve(&named, &[], &[], &unsure);
+    assert!(asked(&found, 1, 2) && found.candidates[0].ruled_out.is_empty());
     // 编辑说不是同一个人，程序和模型都不能再合，也不能绕道第三个合上。
     let no = [
         decision(1, 1, 3, Verdict::Different, DecidedBy::Editor),

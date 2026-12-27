@@ -11,13 +11,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::{
     Attribute, Candidate, DecidedBy, Fact, Link, Mention, MentionKey, MergeDecision, Person,
     Resolution, Verdict, Why,
-    names::{NameKind, classify},
+    names::{NameKind, classify_all},
     tuning::MAX_SAME_SURNAME,
 };
 
 /// 记录在 `mentions` 里的序号对，小的在前。
 type Pair = (usize, usize);
 type Pairs = BTreeSet<Pair>;
+/// 全书的称呼各属哪一类。
+type Kinds<'a> = HashMap<&'a str, NameKind<'a>>;
 
 fn ordered(one: usize, other: usize) -> Pair {
     (one.min(other), one.max(other))
@@ -159,10 +161,12 @@ pub fn resolve(
         }
     }
 
+    let names = mentions.iter().flat_map(|one| &one.names);
+    let kinds = classify_all(names.map(String::as_str));
     let mut full: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, mention) in mentions.iter().enumerate() {
         for name in &mention.names {
-            if matches!(classify(name), NameKind::Full { sure: true, .. }) {
+            if matches!(kinds[name.as_str()], NameKind::Full { sure: true, .. }) {
                 full.entry(name).or_default().push(at);
             }
         }
@@ -233,8 +237,8 @@ pub fn resolve(
 
     ruled_out.extend(editor_no);
     Resolution {
-        people: people(mentions, facts, &places, &clusters),
-        candidates: candidates(mentions, &clusters, &ruled_out),
+        people: people(mentions, facts, &places, &clusters, &kinds),
+        candidates: candidates(mentions, &clusters, &ruled_out, &kinds),
         decisions: program,
     }
 }
@@ -344,6 +348,7 @@ fn people(
     facts: &[Fact],
     places: &HashMap<MentionKey, usize>,
     clusters: &Clusters,
+    kinds: &Kinds,
 ) -> Vec<Person> {
     let mut held: Vec<Vec<usize>> = vec![Vec::new(); mentions.len()];
     for (at, fact) in facts.iter().enumerate() {
@@ -361,7 +366,7 @@ fn people(
             for &at in members {
                 for name in &mentions[at].names {
                     names.insert(name.clone());
-                    if !matches!(classify(name), NameKind::Full { .. }) {
+                    if !matches!(kinds[name.as_str()], NameKind::Full { .. }) {
                         continue;
                     }
                     let chapter = mentions[at].key.chapter;
@@ -390,7 +395,12 @@ fn people(
 }
 
 /// 没合上、但可能是同一个人的，连得起来的算一组。
-fn candidates(mentions: &[Mention], clusters: &Clusters, ruled_out: &Pairs) -> Vec<Candidate> {
+fn candidates(
+    mentions: &[Mention],
+    clusters: &Clusters,
+    ruled_out: &Pairs,
+    kinds: &Kinds,
+) -> Vec<Candidate> {
     let mut named: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, mention) in mentions.iter().enumerate() {
         for name in &mention.names {
@@ -398,8 +408,8 @@ fn candidates(mentions: &[Mention], clusters: &Clusters, ruled_out: &Pairs) -> V
         }
     }
     let mut surnames: BTreeMap<&str, usize> = BTreeMap::new();
-    for name in named.keys() {
-        if let NameKind::Full { surname, .. } = classify(name) {
+    for kind in kinds.values() {
+        if let NameKind::Full { surname, .. } = kind {
             *surnames.entry(surname).or_default() += 1;
         }
     }
@@ -425,7 +435,7 @@ fn candidates(mentions: &[Mention], clusters: &Clusters, ruled_out: &Pairs) -> V
 
     let mut names: Vec<(&str, NameKind, BTreeSet<usize>)> = Vec::new();
     for (&name, at) in &named {
-        let kind = classify(name);
+        let kind = kinds[name];
         let people: BTreeSet<usize> = at.iter().map(|&one| person(one)).collect();
         match kind {
             NameKind::Pronoun => {}

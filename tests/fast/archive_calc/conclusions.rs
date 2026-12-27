@@ -5,7 +5,7 @@ use ai7_archive::{
     Fate, Judged, Layer, Place, Reason, Structured, Thread, assess, lexicon, unchanged,
 };
 
-use super::{chapter, chapter_id, merging::fact, paragraph_id, refs, thousand};
+use super::{chapter, chapter_id, merging::fact, paragraph_id, refs, returned, thousand};
 
 fn conclusion(key: u64, kind: ConclusionKind) -> Conclusion {
     Conclusion::new(key, kind)
@@ -393,6 +393,27 @@ fn a_finding_on_a_swapped_short_paragraph_is_reopened() {
         for one in judged {
             assert_eq!(one.fate, Fate::Update, "隔 {gap} 段：{}", one.key);
         }
+    }
+}
+
+/// 挪了位置的短段只差一个小数点：字一样，数字变了，引用它的发现要更新；只换标点的不用。
+#[test]
+fn a_moved_short_paragraph_still_has_its_numbers_compared() {
+    let filler = thousand();
+    for (from, to, fate) in [
+        ("共3.5吨。", "共35吨。", Fate::Update),
+        ("共35吨。", "共35吨！", Fate::Keep),
+    ] {
+        let mut before = refs(&filler);
+        before.insert(1, from);
+        let old = [chapter(1, &before)];
+        let mut after = refs(&filler);
+        after.insert(8, to);
+        let new = [returned(&before, &after)];
+        let mut quoting = conclusion(1, ConclusionKind::Finding);
+        quoting.paragraphs = vec![paragraph_id(1001)];
+        let judged = judge(&old, &new, (&[], &[]), &[quoting]);
+        assert_eq!(judged[0].fate, fate, "{from} → {to}");
     }
 }
 

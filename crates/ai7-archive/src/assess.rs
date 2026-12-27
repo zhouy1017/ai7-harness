@@ -12,7 +12,7 @@ use ai7_text::Lexicon;
 use crate::{
     Baselines, BookVerdict, Chapter, ChapterGrade, ChapterOrder, Conclusion, ConclusionKind, Fact,
     Fate, Harmless, Judged, Level, Paragraph, Reason, Report, Structured,
-    compare::{Delta, compare, folded},
+    compare::{Delta, compare, folded, has_words},
     tuning::{
         MAJOR_CHAPTERS_PERCENT, MAJOR_PERCENT, MINOR_PARAGRAPH_CHARS, MINOR_PERCENT,
         MINOR_RETURN_PERCENT, REWRITE_PARAGRAPHS_PERCENT, REWRITE_PERCENT,
@@ -373,14 +373,17 @@ impl<'s, 't> Sides<'s, 't> {
         }
     }
 
-    /// 这一章有段落分出去成了新章，或者别的章并了进来。
+    /// 这一章有段落分出去成了新章，或者别的章并了进来。没有字的段归谁都不算。
     fn split_or_merged(&self, read: &Chapter, now: &Chapter) -> bool {
-        let split = read.paragraphs.iter().any(|one| {
+        fn worded<'c>(chapter: &'c Chapter) -> impl Iterator<Item = &'c Paragraph<'c>> {
+            chapter.paragraphs.iter().filter(|one| has_words(one.text))
+        }
+        let split = worded(read).any(|one| {
             self.goes_to
                 .get(&one.id)
                 .is_some_and(|to| !self.read.contains_key(to))
         });
-        let merged = now.paragraphs.iter().any(|one| {
+        let merged = worded(now).any(|one| {
             self.came_from
                 .get(&one.id)
                 .is_some_and(|from| !self.now.contains_key(from))

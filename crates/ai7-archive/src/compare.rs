@@ -12,7 +12,7 @@ use crate::{Chapter, Harmless, Paragraph, names::is_accidental};
 pub(crate) struct Delta {
     /// 计入的改动字数。
     pub(crate) counted: usize,
-    /// 旧的一共多少字、多少个有内容的段。
+    /// 旧的一共多少字、多少个有字的段。
     pub(crate) total: usize,
     pub(crate) paragraphs: usize,
     /// 改动最多的一处（一段，或拆并的一组）改了几个字。
@@ -52,12 +52,19 @@ pub(crate) fn compare(
     lexicon: &Lexicon,
     harmless: &[Harmless],
 ) -> Delta {
-    let filled = |all: &[Paragraph]| -> Vec<usize> {
+    // 没有字的段（空段、只有标点的段）增删挪动都不算改动，不参加比对。
+    // 只有标点、可段号没变、对面有字的留着：那是把字改没了，或者新写上了字。
+    let worded = |all: &[Paragraph]| -> BTreeSet<ParagraphId> {
+        let worded = all.iter().filter(|one| has_words(one.text));
+        worded.map(|one| one.id).collect()
+    };
+    let filled = |all: &[Paragraph], other: BTreeSet<ParagraphId>| -> Vec<usize> {
+        let rewritten = |one: &Paragraph| !one.text.trim().is_empty() && other.contains(&one.id);
         (0..all.len())
-            .filter(|&at| !all[at].text.trim().is_empty())
+            .filter(|&at| has_words(all[at].text) || rewritten(&all[at]))
             .collect()
     };
-    let (olds, news) = (filled(old), filled(new));
+    let (olds, news) = (filled(old, worded(new)), filled(new, worded(old)));
     let old_texts: Vec<&str> = olds.iter().map(|&at| old[at].text).collect();
     let new_texts: Vec<&str> = news.iter().map(|&at| new[at].text).collect();
     let mut delta = Delta {
@@ -81,7 +88,7 @@ pub(crate) fn compare(
     let pairing = pair(&old_texts, &new_texts);
     // 拆开或并起来过的旧段。
     let mut regrouped = BTreeSet::new();
-    // 没有配成对的段，序号指有内容的段。`true` 是配对时就没有对面，不是分不清。
+    // 没有配成对的段，序号指参加比对的段。`true` 是配对时就没有对面，不是分不清。
     let (mut lone_old, mut lone_new) = (Vec::new(), Vec::new());
     for link in pairing.links() {
         delta.reshaped |= link.moved;
@@ -113,11 +120,22 @@ pub(crate) fn compare(
         }
     }
 
-    // 逐字相同的先抵掉：短段单独挪位置时配对器不认，但文字并没有改。
+    // 逐字相同的先抵掉：短段单独挪位置时配对器不认，但文字并没有改。然后是字相同、只差标点空白的。
     // 段号也相同的先认，重复句才不会记到别的段上；其余按文字认。
     let mut used = vec![false; lone_new.len()];
-    for same_paragraph in [true, false] {
-        let key = |text, id: ParagraphId| (text, same_paragraph.then_some(id));
+    for (exact, same_paragraph) in [(true, true), (true, false), (false, true), (false, false)] {
+        let key = |text: &str, id: ParagraphId| {
+            let mut bare = String::new();
+            if !exact {
+                bare.extend(letters(&folded(text)));
+            }
+            let text = if bare.is_empty() {
+                text.to_owned()
+            } else {
+                bare
+            };
+            (text, same_paragraph.then_some(id))
+        };
         let mut same: HashMap<_, Vec<usize>> = HashMap::new();
         for (place, &(at, _)) in lone_new.iter().enumerate().rev() {
             if !used[place] {
@@ -131,7 +149,18 @@ pub(crate) fn compare(
                 return true;
             };
             used[place] = true;
-            delta.reshaped |= lone || lone_new[place].1;
+            let (found, found_lone) = lone_new[place];
+            if exact {
+                delta.reshaped |= lone || found_lone;
+            } else {
+                // 数字的小数点、正负号也是标点，变了要算，所以照样比一遍。
+                delta.edited(
+                    (old_texts[at], &[old[olds[at]].id]),
+                    (new_texts[found], &[new[news[found]].id]),
+                    lexicon,
+                    harmless,
+                );
+            }
             false
         });
     }
@@ -264,6 +293,11 @@ pub(crate) fn folded(text: &str) -> String {
 
 fn letters(text: &str) -> impl Iterator<Item = char> {
     text.chars().filter(|c| c.is_alphanumeric())
+}
+
+/// 有没有文字或数字。没有的段（空段、只有标点的段）增删挪动都不算改动。
+pub(crate) fn has_words(text: &str) -> bool {
+    letters(text).next().is_some()
 }
 
 fn words(text: &str) -> usize {

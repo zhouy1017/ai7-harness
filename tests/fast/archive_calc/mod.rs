@@ -33,6 +33,17 @@ pub(crate) fn chapter<'a>(number: u32, texts: &[&'a str]) -> Chapter<'a> {
     }
 }
 
+/// 第一章 `old` 的返稿：段号照配对结果沿用，配不上的给新号。
+pub(crate) fn returned<'a>(old: &[&'a str], new: &[&'a str]) -> Chapter<'a> {
+    let pairing = ai7_text::pair(old, new);
+    let mut back = chapter(1, new);
+    for (at, one) in (0..).zip(&mut back.paragraphs) {
+        let heir = (0..old.len()).find(|&place| pairing.heir(place) == Some(at));
+        one.id = paragraph_id(heir.map_or(9000 + at, |place| 1000 + place) as u32);
+    }
+    back
+}
+
 /// 不含数字、否定词和名称的字。
 const PLAIN: &str =
     "山河林泉云霞松竹梅兰桥舟灯窗帘席墙瓦砖石路径田园坡溪湖海岸礁滩沙草藤叶枝根花果穗谷麦豆瓜菜";

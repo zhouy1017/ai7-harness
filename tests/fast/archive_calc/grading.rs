@@ -4,7 +4,7 @@ use ai7_archive::{
     Baselines, BookVerdict, Chapter, Harmless, Level, assess_chapters, counted_change, lexicon,
 };
 
-use super::{chapter, chapter_id, paragraph_id, refs, rewrite, thousand};
+use super::{chapter, chapter_id, paragraph_id, refs, returned, rewrite, thousand};
 
 /// 三个起点都是 `old` 时，第一章判成什么级。
 fn level(old: &[&str], new: &[&str]) -> Level {
@@ -522,6 +522,91 @@ fn moving_a_short_paragraph_counts_like_moving_a_long_one() {
             assert!(grade.unchecked.is_empty(), "{first}{second} 隔 {gap} 段");
         }
     }
+}
+
+/// 只有标点的段换写法、增删、挪动，都不算改动：一个字没改，不能说章变了。
+#[test]
+fn a_paragraph_without_words_is_never_a_change() {
+    let (first, last) = ("他把信又看了一遍。", "天慢慢黑下来了。");
+    let before = ["　　他把信又看了一遍。", "　　“……”", "　　天慢慢黑下来了。"];
+    let old = [chapter(1, &before)];
+    let untouched = |new: Chapter, why: &str| {
+        let baselines = Baselines::all(&old);
+        let report = assess_chapters(&baselines, &[new], &lexicon(&[]), &[], &BTreeMap::new());
+        assert_eq!(report.chapters[0].level, Level::Untouched, "{why}");
+        assert!(report.chapters[0].unchecked.is_empty(), "{why}");
+        assert_eq!(report.verdict, BookVerdict::Keep, "{why}");
+    };
+    let cases: [&[&str]; 8] = [
+        &[first, "“……”", last],
+        &[first, "「……」", last],
+        &[first, "“......”", last],
+        &[first, "＊＊＊", last],
+        &[first, last],
+        &[first, "……", "——", last],
+        &["……", first, last],
+        &[first, last, "　　“……”"],
+    ];
+    for after in cases {
+        untouched(returned(&before, after), &format!("返稿 {after:?}"));
+    }
+    let mut own = old[0].clone();
+    own.paragraphs.swap(1, 2);
+    untouched(own.clone(), "本机连段号一起挪");
+    own.paragraphs.pop();
+    untouched(own, "本机删掉");
+}
+
+/// 有字的段改得只剩标点，段还在：算改了字，不算删一段。反过来也一样。
+#[test]
+fn a_paragraph_that_loses_its_words_is_an_edit_not_a_removal() {
+    assert_eq!(one("“好。”", "“……”"), Level::Minor);
+    assert_eq!(one("“……”", "“好。”"), Level::Minor);
+}
+
+/// 整本换引号，又挪了一个短段：和不换引号、只挪它一样，不算删一段加一段。
+#[test]
+fn a_short_paragraph_moved_and_requoted_is_only_moved() {
+    let before = [
+        "他把信又看了一遍。",
+        "“好。”",
+        "天慢慢黑下来了。",
+        "灯一盏盏亮了。",
+    ];
+    let old = [chapter(1, &before)];
+    let moved = |to: &str| {
+        let mut own = old[0].clone();
+        own.paragraphs[1].text = to;
+        own.paragraphs[1..].rotate_left(1);
+        let back = returned(&before, &[before[0], before[2], before[3], to]);
+        [own, back].map(|new| {
+            let baselines = Baselines::all(&old);
+            assess_chapters(&baselines, &[new], &lexicon(&[]), &[], &BTreeMap::new()).chapters
+        })
+    };
+    let [own, back] = moved("「好。」");
+    assert_eq!(
+        [own[0].level, back[0].level],
+        moved(before[1]).map(|one| one[0].level)
+    );
+    assert_eq!(own[0].level, Level::Changed, "段号跟着挪的，看得出挪过");
+    assert!(own[0].unchecked.is_empty() && back[0].unchecked.is_empty());
+}
+
+/// 在章末的“……”前面插进一章，它跟着归了新章：原来那章的字都在，不算拆开。
+#[test]
+fn a_trailing_paragraph_without_words_does_not_split_a_chapter() {
+    let old = [chapter(
+        1,
+        &["他把信又看了一遍。", "天慢慢黑下来了。", "……", ""],
+    )];
+    let mut new = [old[0].clone(), chapter(2, &["第二天落了雪。"])];
+    let tail = new[0].paragraphs.split_off(2);
+    new[1].paragraphs.extend(tail);
+    let baselines = Baselines::all(&old);
+    let report = assess_chapters(&baselines, &new, &lexicon(&[]), &[], &BTreeMap::new());
+    assert_eq!(report.chapters[0].level, Level::Untouched);
+    assert_eq!(report.chapters[1].level, Level::Rewritten);
 }
 
 /// “社会计划”里没有会计，“机会长久”里没有会长：改到旁边的字，不算碰到称谓。
