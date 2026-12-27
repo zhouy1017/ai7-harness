@@ -39,6 +39,8 @@ export class Desk {
   /** 正在发的那几篇。连点、连着说两句，第二下不收。 */
   readonly #busy = new Set<DocumentId>();
   readonly #current = new Map<BookId, DocumentId>();
+  /** 点过了的追问。 */
+  readonly #answered = new WeakSet<Message>();
 
   constructor(app: App) {
     this.edits = new HandEdits(app);
@@ -86,6 +88,18 @@ export class Desk {
   say(document: DocumentId, message: Message): void {
     this.#messages.set(document, [...this.messages(document), message]);
     this.#changed();
+  }
+
+  answered(message: Message): boolean {
+    return this.#answered.has(message);
+  }
+
+  /** 这句追问答过了。已经答过的返回假：连点两下只算一次。 */
+  answer(message: Message): boolean {
+    if (this.#answered.has(message)) return false;
+    this.#answered.add(message);
+    this.#changed();
+    return true;
   }
 
   busy(document: DocumentId): boolean {

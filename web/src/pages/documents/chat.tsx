@@ -69,6 +69,8 @@ export function Chat({
               <button
                 key={choice.label}
                 type="button"
+                // 打开旧版只是看，点几次都行；别的点一次就算答过了。
+                disabled={choice.open === undefined && desk.answered(message)}
                 onClick={() => onChoose(message, choice)}
               >
                 {choice.label}

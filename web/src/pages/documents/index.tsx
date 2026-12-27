@@ -15,6 +15,7 @@ import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
 import { useWhole } from "../versions/reading";
+import { timeOf } from "../versions/state";
 import { useActions } from "./actions";
 import { Chat } from "./chat";
 import { type Choice, deskOf, type Message } from "./desk";
@@ -38,6 +39,28 @@ type Rail = "ai" | "versions" | undefined;
 /** 窗口够宽，右栏一开始就摆着。 */
 const WIDE = 1280;
 
+/** 追问里能点的几篇。重名的写明第几版、给谁看、什么时候改的，好认。 */
+function choicesOf(
+  some: readonly DocumentSummary[],
+  here: DocumentId,
+): Choice[] {
+  const used = new Set<string>();
+  return some.map((one) => {
+    const twins = some.filter(({ title }) => title === one.title);
+    const about = [
+      `第 ${one.at.version} 版`,
+      ...(one.audience ? [`给${one.audience}看`] : []),
+      `${timeOf(one.changed_at)} 改过`,
+    ];
+    const name =
+      twins.length > 1 ? `${one.title}（${about.join("，")}）` : one.title;
+    let label = one.id === here ? `改开着的这篇：${name}` : name;
+    for (let nth = 2; used.has(label); nth++) label = `${name} ${nth}`;
+    used.add(label);
+    return { label, doc: one.id };
+  });
+}
+
 export function Page({ session }: { session: Session }) {
   const app = useApp();
   const shown = useShown();
@@ -45,6 +68,7 @@ export function Page({ session }: { session: Session }) {
   const desk = deskOf(app);
   useStore(desk.tick);
   useStore(desk.edits.tick);
+  desk.edits.opened(manuscript, session);
   const actions = useActions();
   const op = {
     name: "documents.page",
@@ -197,6 +221,7 @@ export function Page({ session }: { session: Session }) {
           kind: choice.kind,
           audience: null,
           channel: "external",
+          several: false,
         }
       : intentOf(text, docs, doc, target);
     // 说的是另一篇的，话和卡片记在那一篇名下。
@@ -208,10 +233,12 @@ export function Page({ session }: { session: Session }) {
     desk.sent(doc.id, text);
     switch (intent.op) {
       case "new": {
-        const { kind, audience, channel } = intent;
+        const { kind, audience, channel, several } = intent;
         const said = `好，另写一篇${KINDS[kind]}，不动已有的。${
           audience ? `给${audience}看，` : "按"
-        }${CHANNELS[channel]}${audience ? "用" : "来写"}。`;
+        }${CHANNELS[channel]}${audience ? "用" : "来写"}。${
+          several ? "一次写一篇，还要的话再说一次。" : ""
+        }`;
         const wanted = { what: kind, audience, channel, asked: text };
         void create(wanted, said, at);
         return;
@@ -237,10 +264,7 @@ export function Page({ session }: { session: Session }) {
             ? "你开着的和话里指的不是同一篇。改哪一篇？"
             : "改哪一篇？",
           asked: text,
-          choices: intent.choices.map((one) => ({
-            label: one.id === doc.id ? `改开着的这篇：${one.title}` : one.title,
-            doc: one.id,
-          })),
+          choices: choicesOf(intent.choices, doc.id),
         });
       }
       case "none":
@@ -293,6 +317,7 @@ export function Page({ session }: { session: Session }) {
 
   const choose = (message: Message, choice: Choice) => {
     if (choice.open !== undefined) return look(choice.doc!, choice.open);
+    if (!desk.answer(message)) return;
     send(message.asked!, choice);
   };
 

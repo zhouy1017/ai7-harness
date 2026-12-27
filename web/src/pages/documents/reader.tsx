@@ -16,7 +16,7 @@ import { Body, Scores } from "./body";
 import type { Desk } from "./desk";
 import { unsaved } from "./edits";
 import { Field } from "./field";
-import { atOf, compare, type Content, contentOf, lines, older } from "./model";
+import { atOf, compare, type Content, contentOf, lines } from "./model";
 import { AFFECTED, CHANNELS, KINDS, roundWords, standingFlag } from "./words";
 
 export interface ReaderProps {
@@ -96,9 +96,14 @@ function Loaded(props: ReaderProps & { detail: DocumentDetail }) {
     ? read.content
     : desk.edits.shown(manuscript, doc.id, read);
   const entry = desk.edits.entry(manuscript, doc.id);
-  const at = entry && older(read.at, entry.base) ? entry.base : read.at;
+  const at = entry && desk.edits.ahead(entry, read.at) ? entry.base : read.at;
   const writing = !!doc.writing;
-  const editable = !old && !doc.read_only && !writing && !desk.busy(doc.id);
+  const editable =
+    !old &&
+    !doc.read_only &&
+    !writing &&
+    !desk.busy(doc.id) &&
+    desk.edits.loaded;
   const change = (now: Content) =>
     desk.edits.change(manuscript, doc.id, read, now);
   const revisable = !doc.read_only && !writing && !desk.busy(doc.id);
