@@ -39,6 +39,8 @@ export class Desk {
   /** 正在发的那几篇。连点、连着说两句，第二下不收。 */
   readonly #busy = new Set<DocumentId>();
   readonly #current = new Map<BookId, DocumentId>();
+  /** 要看的那一篇不在了，顶上来摆着的那一篇。 */
+  readonly #stead = new Map<BookId, DocumentId>();
   /** 点过了的追问。 */
   readonly #answered = new WeakSet<Message>();
 
@@ -57,7 +59,21 @@ export class Desk {
     return one;
   }
 
+  stead(book: BookId): DocumentId | undefined {
+    return this.#stead.get(book);
+  }
+
+  /**
+   * 顶上来的那一篇也要认住，清单头上再多出别的不能换走。
+   * 要看的那一篇的号照旧记着：清单是旧的话，它到了还开它。
+   */
+  standIn(book: BookId, document: DocumentId): void {
+    this.#stead.set(book, document);
+    this.#changed();
+  }
+
   select(book: BookId, document: DocumentId): void {
+    this.#stead.delete(book);
     this.#current.set(book, document);
     try {
       localStorage.setItem(`ai7-documents ${book}`, document);

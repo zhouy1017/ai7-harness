@@ -21,7 +21,7 @@ import { Chat } from "./chat";
 import { type Choice, deskOf, type Message } from "./desk";
 import { ConfirmRevise, NewDocument, type Wanted } from "./dialogs";
 import { unsaved } from "./edits";
-import { type Intent, intentOf } from "./intent";
+import { type Intent, intentOf, writing } from "./intent";
 import { Reader } from "./reader";
 import { VersionsRail } from "./versions";
 import {
@@ -31,6 +31,7 @@ import {
   roundWords,
   SOURCES,
   standingFlag,
+  WRITABLE,
 } from "./words";
 import "./documents.css";
 
@@ -83,7 +84,14 @@ export function Page({ session }: { session: Session }) {
   // 刚叫写的那一篇，清单里还没有。
   const starting =
     !found && !!chosen && desk.messages(chosen).some(({ task }) => task);
-  const doc = found ?? (starting ? undefined : docs[0]);
+  const stead = docs.find(({ id }) => id === desk.stead(book));
+  const doc = found ?? (starting ? undefined : (stead ?? docs[0]));
+  // 摆出来的就记住：编辑多半不会先去清单里点它。要赶在他能打字以前。
+  useLayoutEffect(() => {
+    if (!doc || found) return;
+    if (!chosen) desk.select(book, doc.id);
+    else if (doc.id !== desk.stead(book)) desk.standIn(book, doc.id);
+  }, [book, doc?.id, chosen]);
 
   // `picked` 是编辑在版本清单里点的：就是要看那一版存下的样子，最新一版也一样。
   const [view, setView] = useState<{
@@ -216,19 +224,15 @@ export function Page({ session }: { session: Session }) {
     if (!doc) return;
     const target = docs.find(({ id }) => id === choice?.doc);
     const intent: Intent = choice?.kind
-      ? {
-          op: "new",
-          kind: choice.kind,
-          audience: null,
-          channel: "external",
-          several: false,
-        }
+      ? writing(text, choice.kind, false)
       : intentOf(text, docs, doc, target);
     // 说的是另一篇的，话和卡片记在那一篇名下。
     const at = target?.id ?? doc.id;
     if (at !== doc.id) look(at, undefined);
     const say = (reply: Omit<Message, "from">) =>
       desk.say(at, { from: "ai", ...reply });
+    // 认错了的时候，一点就回到开着的这一篇。
+    const keepHere: Choice = { label: "就改开着的这篇", doc: doc.id };
     desk.say(at, { from: "me", text });
     desk.sent(doc.id, text);
     switch (intent.op) {
@@ -247,15 +251,10 @@ export function Page({ session }: { session: Session }) {
         return say({
           text: "要写哪一种？",
           asked: text,
-          choices: (
-            [
-              "press",
-              "synopsis",
-              "author_bio",
-              "recommendation",
-              "book_news",
-            ] as const
-          ).map((kind) => ({ label: KINDS[kind], kind })),
+          choices: [
+            ...WRITABLE.map((kind) => ({ label: KINDS[kind], kind })),
+            keepHere,
+          ],
         });
       case "which": {
         const clash = intent.why === "named";
@@ -270,6 +269,8 @@ export function Page({ session }: { session: Session }) {
       case "none":
         return say({
           text: `这本书还没有${KINDS[intent.kind]}。要改哪一篇，点名告诉我；要新写，说“写一篇${KINDS[intent.kind]}”。`,
+          asked: text,
+          choices: [keepHere],
         });
       case "busy":
         return say({

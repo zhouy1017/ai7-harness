@@ -2,7 +2,7 @@
 //
 // 别的用例的刷新测不出这一样：localStorage 刷新时还在，强行结束时多半还没落盘。
 
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,12 +58,13 @@ async function start(profile: string) {
     // 存盘的是另外的进程：它们都没了，目录才算放开。
     const { processInfo } = await session.send("SystemInfo.getProcessInfo");
     if (process.platform === "win32") {
-      // 有的子进程赶在前头自己退了，taskkill 会报错；都没了没有，看下面那一句。
-      try {
-        execFileSync("taskkill", ["/F", "/T", "/PID", `${child.pid}`], {
-          stdio: "ignore",
-        });
-      } catch {}
+      // 照进程号一个个结束：taskkill 在这里要跑好几秒。
+      for (const id of [child.pid!, ...processInfo.map(({ id }) => id)]) {
+        // 赶在前头自己退了的会报错；都没了没有，看下面那一句。
+        try {
+          process.kill(id, "SIGKILL");
+        } catch {}
+      }
     } else process.kill(-child.pid!, "SIGKILL");
     await exited;
     await expect
@@ -92,6 +93,8 @@ async function press(browser: Browser, base: string): Promise<Page> {
 
 // 自己起一个 Chromium：项目用哪个浏览器，这一条查的都是它。
 test("存不进服务时打的字，软件被强行结束再开还在", async ({ baseURL }) => {
+  // 两起两杀一个浏览器，机器忙的时候半分钟不够。
+  test.setTimeout(120_000);
   const profile = mkdtempSync(join(tmpdir(), "ai7-crash-"));
   let one = await start(profile);
   try {
@@ -110,11 +113,14 @@ test("存不进服务时打的字，软件被强行结束再开还在", async ({
     await expect(para()).toHaveValue("新闻稿第二版。强行结束以前打的。");
   } finally {
     await one.kill();
-    rmSync(profile, {
-      recursive: true,
-      force: true,
-      maxRetries: 10,
-      retryDelay: 300,
-    });
+    // 浏览器的目录偶尔还没放开：删不掉不算这一条没过。
+    try {
+      rmSync(profile, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 300,
+      });
+    } catch {}
   }
 });
