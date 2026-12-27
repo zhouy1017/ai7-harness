@@ -541,6 +541,8 @@ declare global {
     app: App;
     failure: typeof failure;
     storedAt?: number;
+    /** 本机最近开始写的那一样，见 `disk`。 */
+    writing?: string;
     letFontsCome?: () => void;
     go?: () => void;
   }

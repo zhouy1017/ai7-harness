@@ -50,6 +50,8 @@ impl App {
     pub fn open_watched_with(portable: &Portable, more: &str) -> Done<(Self, Page)> {
         let (app, mut page) = Self::open_page(portable, more)?;
         page.wait_status("已保存", 30)?;
+        // 接得早时，观察员装在了还没换成稿件的那一页上。
+        page.listen_again()?;
         app.window.bring_forward()?;
         wait("光标在稿件里", 5, || {
             page.in_manuscript().ok()?.then_some(())
@@ -129,7 +131,13 @@ impl App {
         let from = self.on_screen(page, point)?;
         let ratio = desk::screen_units(page.number("devicePixelRatio")?);
         let to = (from.0, from.1 + (f64::from(down) * ratio).round() as i32);
-        desk::drag(self.window, from, to)
+        desk::drag(self.window, from, to, || {
+            // 没拖起来由叫它的地方来说。
+            let _ = wait("拖起来", 5, || {
+                let started = "ai7Driver.log.some((one) => one.kind === 'dragstart')";
+                (page.eval(started).ok()? == true).then_some(())
+            });
+        })
     }
 
     /// 点页面里的一点，`point` 是算出 `[x, y]` 的表达式。

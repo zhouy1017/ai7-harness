@@ -67,14 +67,20 @@ export class LocalDrafts {
     return this.#all<HalfComment>(book, HALF_FORMAT);
   }
 
-  keepHalf(one: HalfComment): Promise<boolean> {
+  /** `late` 见 `#do`。 */
+  keepHalf(one: HalfComment, late: () => void): Promise<boolean> {
     const key = halfKey(one.book, one.mark);
     LocalDrafts.#latest.set(key, one);
-    return this.#do("readwrite", (store) => {
-      if (LocalDrafts.#latest.get(key) !== one) return;
-      LocalDrafts.#latest.delete(key);
-      store.put({ ...one, format: HALF_FORMAT, write_id: key });
-    });
+    return this.#do(
+      "readwrite",
+      (store) => {
+        if (LocalDrafts.#latest.get(key) !== one) return;
+        LocalDrafts.#latest.delete(key);
+        store.put({ ...one, format: HALF_FORMAT, write_id: key });
+      },
+      LIMIT_MS,
+      late,
+    );
   }
 
   /** 清掉这几条。等到真清掉了才返回 `true`。 */
@@ -116,6 +122,7 @@ export class LocalDrafts {
   change(
     put: readonly LocalDraft[],
     remove: readonly WriteId[] = [],
+    late?: () => void,
     limit = LIMIT_MS,
   ): Promise<boolean> {
     if (put.length + remove.length === 0) return Promise.resolve(true);
@@ -126,18 +133,21 @@ export class LocalDrafts {
         for (const one of put) store.put(one);
       },
       limit,
+      late,
     );
   }
 
   /** 编辑说了不要的这几份，等到真清掉了才返回 `true`。 */
   clear(gone: readonly WriteId[]): Promise<boolean> {
-    return this.change([], gone, CLEAR_LIMIT_MS);
+    return this.change([], gone, undefined, CLEAR_LIMIT_MS);
   }
 
+  /** 到 `limit` 还没做完就先答 `false`，活照做；后来做成了叫 `late`，好改口。 */
   #do(
     mode: IDBTransactionMode,
     work: (store: IDBObjectStore) => void,
     limit = LIMIT_MS,
+    late?: () => void,
   ): Promise<boolean> {
     const done = LocalDrafts.#last.then(async () => {
       try {
@@ -156,10 +166,17 @@ export class LocalDrafts {
       }
     });
     LocalDrafts.#last = done;
-    const late = new Promise<false>((resolve) =>
-      setTimeout(() => resolve(false), limit),
+    let given = false;
+    const waited = new Promise<false>((resolve) =>
+      setTimeout(() => {
+        given = true;
+        resolve(false);
+      }, limit),
     );
-    return Promise.race([done, late]);
+    void done.then((stored) => {
+      if (stored && given) late?.();
+    });
+    return Promise.race([done, waited]);
   }
 }
 

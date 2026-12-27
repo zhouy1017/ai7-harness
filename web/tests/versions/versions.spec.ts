@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { LINE_END, LINE_START } from "../support/keys";
 
 const button = (page: Page, name: string | RegExp) =>
@@ -654,4 +654,59 @@ test("版本清单读不成的，和别的读不成一样说，不说还没做�
   );
   await expect(panel(page)).not.toContainText("这一部分还没有做好");
   await expect(page.getByLabel("版本的名字")).toBeVisible();
+});
+
+/** 换到还没看过的《渡口》，版本清单还没有读过。 */
+async function openOther(page: Page): Promise<Locator> {
+  await button(page, "书库").click();
+  await button(page, "渡口").click();
+  await expect(page.locator(".ai7-bar h1")).toHaveText("渡口");
+  const side = button(page, "稿次与版本");
+  if ((await side.getAttribute("aria-pressed")) !== "true") await side.click();
+  // 头一本的右栏收着没拆，按名字找要认看得见的。
+  return page.getByRole("textbox", { name: "版本的名字" });
+}
+
+test("清单还没读回来，“存为版本”按不动，读回来就能按", async ({ page }) => {
+  await page.evaluate(() => window.book.hold("versions.list"));
+  const name = await openOther(page);
+  await name.fill("送作者前");
+  await expect(button(page, "存为版本")).toBeDisabled();
+  await name.press("Enter");
+  await sent(page);
+  expect(await calls(page, "versions.save")).toEqual([]);
+  await page.evaluate(() => window.book.release("versions.list"));
+  await button(page, "存为版本").click();
+  await expect.poll(() => calls(page, "versions.save")).toHaveLength(1);
+  await expect(name).toHaveValue("");
+});
+
+test("清单读不回来，说原因、给重试；读回来了能存", async ({ page }) => {
+  await page.evaluate(() => {
+    const { book, failure } = window;
+    let failing = true;
+    book.on("versions.list", ({ round }) => {
+      // 只让存版要看的那一份读不成。
+      if (round === null && failing) {
+        failing = false;
+        throw failure(
+          {
+            code: "TIMED_OUT",
+            reason: { kind: "nothing_written", limit_ms: 10_000 },
+          },
+          { next: "retry", retryable: true },
+        );
+      }
+      return { items: [], unreadable: [], next: null };
+    });
+  });
+  const name = await openOther(page);
+  await name.fill("送作者前");
+  await expect(button(page, "存为版本")).toBeDisabled();
+  const failed = panel(page).locator(".ai7-failed");
+  await expect(failed).toContainText(/\S/);
+  await failed.getByRole("button", { name: "再试一次" }).click();
+  await expect(failed).toHaveCount(0);
+  await button(page, "存为版本").click();
+  await expect.poll(() => calls(page, "versions.save")).toHaveLength(1);
 });
