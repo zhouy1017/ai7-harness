@@ -22,5 +22,5 @@ pub use rewrite::{
 pub use scale::{Fine, Tenths, from_sheet, median_offset, points, to_sheet};
 pub use score::{
     Answer, Cited, CrucialNo, ItemAnswer, ItemState, KeptCrucial, Method, MethodItem, MethodRisk,
-    Note, Refusal, RiskAnswer, Scored, change, score,
+    Note, Refusal, RiskAnswer, Scored, Seen, change, score,
 };

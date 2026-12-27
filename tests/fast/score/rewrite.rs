@@ -6,7 +6,7 @@ use ai7_documents::calc::{
     Method, Relies, Update, affected, change, changed, recomment, splice, updated,
 };
 use ai7_protocol::{
-    ops::documents::{Block, DocumentBody, ScoreChange, Section},
+    ops::documents::{Block, Conclusion, DocumentBody, ScoreChange, Section},
     work::standard::SetBy,
 };
 
@@ -134,4 +134,107 @@ fn an_unanswered_old_conclusion_is_not_kept() {
     assert_eq!(done.withdrawn, [3]);
     assert_eq!(done.insufficient, [4]);
     assert_eq!(done.not_updated, [5, 6]);
+}
+
+#[test]
+fn an_empty_answer_does_not_wipe_a_section() {
+    let mut old = body();
+    old.sections[0].title = Some("标题".to_owned());
+    let wanted = BTreeSet::from(["overall".to_owned()]);
+    for blocks in [
+        Vec::new(),
+        vec![Block::Paragraph {
+            text: "  ".to_owned(),
+        }],
+        vec![Block::List { items: Vec::new() }],
+        vec![Block::List {
+            items: vec![" ".to_owned()],
+        }],
+    ] {
+        let mut reply = section("overall", "", SetBy::Ai7);
+        reply.blocks = blocks;
+        let done = splice(&old, &wanted, &[reply]);
+        assert_eq!(done.body, old);
+        assert_eq!(done.missing, ["overall"]);
+        assert!(done.rewritten.is_empty());
+    }
+    let done = splice(&old, &wanted, &[section("overall", "新的", SetBy::Ai7)]);
+    assert_eq!(done.body.sections[0].title.as_deref(), Some("标题"));
+    assert_eq!(done.rewritten, ["overall"]);
+}
+
+#[test]
+fn each_kind_of_change_touches_its_own_sections() {
+    let method = Method::builtin();
+    let before = fresh(&e4());
+    let one = |change_: ScoreChange| {
+        let after = change(&method, &before, &[change_]).unwrap();
+        changed(&before.sheet, &after.sheet)
+    };
+
+    // 只推翻一条优点，分不动，这一项也算改了。
+    let what = one(ScoreChange::Evidence {
+        item: KEYS[0].to_owned(),
+        number: 1,
+        overruled: true,
+    });
+    assert_eq!(what.items, BTreeSet::from([KEYS[0].to_owned()]));
+    assert!(!what.total);
+
+    let reviewed = one(ScoreChange::Risk {
+        risk: "facts-and-sources".to_owned(),
+        reviewed: true,
+    });
+    assert_eq!(
+        reviewed.risks,
+        BTreeSet::from(["facts-and-sources".to_owned()])
+    );
+    assert!(reviewed.items.is_empty() && !reviewed.conclusion);
+
+    let concluded = one(ScoreChange::Conclude {
+        conclusion: Conclusion::Postpone,
+    });
+    assert!(concluded.conclusion && concluded.items.is_empty() && concluded.risks.is_empty());
+
+    let mut on_risk = Relies::default();
+    on_risk.risks.insert("facts-and-sources".to_owned());
+    let on_conclusion = Relies {
+        conclusion: true,
+        ..Relies::default()
+    };
+    let map = BTreeMap::from([
+        ("overall".to_owned(), on_risk),
+        ("strengths".to_owned(), on_conclusion),
+        ("problems".to_owned(), Relies::default()),
+        ("advice".to_owned(), Relies::default()),
+        ("verdict".to_owned(), Relies::default()),
+    ]);
+    assert_eq!(
+        affected(&body(), &map, &reviewed),
+        BTreeSet::from(["overall".to_owned()])
+    );
+    assert_eq!(
+        affected(&body(), &map, &concluded),
+        BTreeSet::from(["strengths".to_owned()])
+    );
+}
+
+#[test]
+fn an_edited_section_is_never_spliced_and_blank_comments_do_not_count() {
+    let mut old = body();
+    old.sections[0].set_by = SetBy::Editor;
+    let wanted = BTreeSet::from(["overall".to_owned()]);
+    let done = splice(&old, &wanted, &[section("overall", "新的", SetBy::Ai7)]);
+    assert_eq!(done.body, old);
+
+    let scored = fresh(&e4());
+    let wanted = BTreeSet::from([KEYS[0].to_owned(), KEYS[1].to_owned()]);
+    let reply = [
+        (KEYS[0].to_owned(), " ".to_owned()),
+        (KEYS[1].to_owned(), "甲".to_owned()),
+        (KEYS[1].to_owned(), "乙".to_owned()),
+    ];
+    let (sheet, missing) = recomment(&scored.sheet, &wanted, &reply);
+    assert_eq!(sheet, scored.sheet);
+    assert_eq!(missing, [KEYS[0], KEYS[1]]);
 }

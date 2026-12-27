@@ -6,11 +6,16 @@
 //! 规则：
 //!
 //! - 要害：影响全书的要害问题答“否”，一道封顶合格，两道封顶薄弱。答案没有站得住的依据的不算。
-//! - 依据没变：站得住的依据和上一次一条不差，就照上一次的档。原话相同就是同一条，编号和说法可以不同。
+//! - 依据没变：上一版这一项算出了分，那一版现在站得住的依据和这次的一样，就照那一版的档。
+//!   按集合比，重复的不算；引的原话在同一段里位置重叠或互相包含就是同一处，编号和说法可以不同。
+//!   上一版没算出分的（要重判、缺档位、缺依据）按这次给的重新定。
 //! - 站得住：没有被编辑推翻，不是只来自“沿用旧稿未复核”，引文核得上。
-//! - 有扣分依据但没有一条站得住，而档又不是最高的，标“要重判”，不给分。
-//! - 推翻了打分时靠着的扣分依据：封顶解开的照模型原来的档；封顶还在、或者本来就是最高的照旧；
-//!   其余标“要重判”，不猜着涨分。
+//! - 有扣分依据但打分时没有一条站得住，现在也没有，而档又不是卓越高位的，标“要重判”，不给分。
+//! - 打分时没算进去的扣分依据后来又算数了（撤回推翻），标“要重判”。卓越高位除外。
+//! - 推翻了打分时靠着的扣分依据：推翻的全是解开的那道封顶所用的，照模型原来的档；
+//!   封顶没动，或者本来就是最高的照旧；其余标“要重判”，不猜着涨分。
+//! - 编辑推翻过的依据，重写时先按原话加说法认，认不出再只按原话认，一条只认一条。
+//!   认不准的记一条。
 //! - 打分方法的名字或格式号对不上，或者没有打分记录的项（旧版带来的），算出来的分一个也不动。
 
 use std::collections::BTreeSet;
@@ -124,12 +129,31 @@ pub struct RiskAnswer {
     pub note: String,
 }
 
-/// 认一条依据：好坏和引的原话。没有引文的认它的说法。编号不算。
+/// 认一条依据：好坏、说法和引的原话。编号不算。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Cited {
     pub good: bool,
     pub says: String,
-    pub seen: Vec<(ParagraphId, String)>,
+    pub seen: Vec<Seen>,
+}
+
+/// 引的一处原话。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Seen {
+    pub paragraph: ParagraphId,
+    pub quote: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Seen {
+    /// 同一段里位置重叠，或者一句包着另一句：多抄漏抄一个标点不算换了一处。
+    fn alike(&self, other: &Self) -> bool {
+        self.paragraph == other.paragraph
+            && (self.start < other.end && other.start < self.end
+                || self.quote.contains(&other.quote)
+                || other.quote.contains(&self.quote))
+    }
 }
 
 impl Cited {
@@ -137,20 +161,83 @@ impl Cited {
         let mut seen: Vec<_> = evidence
             .seen
             .iter()
-            .map(|one| (one.at.paragraph, one.quote.clone()))
+            .map(|one| Seen {
+                paragraph: one.at.paragraph,
+                quote: one.quote.clone(),
+                start: one.at.start,
+                end: one.at.end,
+            })
             .collect();
         seen.sort();
-        let says = if seen.is_empty() {
-            evidence.says.clone()
-        } else {
-            String::new()
-        };
+        seen.dedup();
         Self {
             good: evidence.good,
-            says,
+            says: evidence.says.clone(),
             seen,
         }
     }
+
+    /// 是不是同一条：好坏一样，引的几处两边都找得到。没有引文的认它的说法。
+    fn alike(&self, other: &Self) -> bool {
+        let covered = |a: &[Seen], b: &[Seen]| a.iter().all(|x| b.iter().any(|y| x.alike(y)));
+        self.good == other.good
+            && if self.seen.is_empty() || other.seen.is_empty() {
+                self.seen.is_empty() && other.seen.is_empty() && self.says == other.says
+            } else {
+                covered(&self.seen, &other.seen) && covered(&other.seen, &self.seen)
+            }
+    }
+
+    /// 原话一字不差。
+    fn same_words(&self, other: &Self) -> bool {
+        let words = |one: &Self| -> BTreeSet<(ParagraphId, String)> {
+            one.seen
+                .iter()
+                .map(|seen| (seen.paragraph, seen.quote.clone()))
+                .collect()
+        };
+        !self.seen.is_empty() && self.good == other.good && words(self) == words(other)
+    }
+
+    /// 有一处原话碰得上，但不一定是同一条。
+    fn touches(&self, other: &Self) -> bool {
+        self.good == other.good
+            && self
+                .seen
+                .iter()
+                .any(|x| other.seen.iter().any(|y| x.alike(y)))
+    }
+}
+
+/// `from` 里每一条认到 `to` 里的哪一条。一条只认一条：
+/// 先认说法和原话都对得上的，剩下的再只按原话认。第二样是只按原话认上的。
+fn align(from: &[Cited], to: &[Cited]) -> Vec<Option<(usize, bool)>> {
+    let passes: [fn(&Cited, &Cited) -> bool; 4] = [
+        |a, b| a == b,
+        |a, b| a.says == b.says && a.alike(b),
+        Cited::same_words,
+        Cited::alike,
+    ];
+    let mut found = vec![None; from.len()];
+    let mut used = vec![false; to.len()];
+    for (pass, matches) in passes.iter().enumerate() {
+        for (at, one) in from.iter().enumerate() {
+            if found[at].is_some() {
+                continue;
+            }
+            if let Some(hit) = (0..to.len()).find(|&hit| !used[hit] && matches(one, &to[hit])) {
+                used[hit] = true;
+                found[at] = Some((hit, pass >= 2));
+            }
+        }
+    }
+    found
+}
+
+/// 两份站得住的依据是不是一回事，按集合比。
+fn same(a: &[Cited], b: &[Cited]) -> bool {
+    let covered = |a: &[Cited], b: &[Cited]| a.iter().all(|x| b.iter().any(|y| x.alike(y)));
+    covered(a, b) && covered(b, a)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,9 +258,11 @@ pub struct ItemState {
     pub unusable: BTreeSet<u32>,
     /// 定这个档的时候站得住的依据。
     pub basis: Vec<Cited>,
-    /// 打分那一次有扣分依据，但没有一条站得住。
-    pub unfounded: bool,
-    /// 编辑推翻过的依据。模型再引出来，还是推翻的。
+    /// 定这个档的时候因为编辑推翻过而没算进去的依据。
+    pub set_aside: Vec<Cited>,
+    /// 定这个档的时候模型交了扣分依据（算不算数都算交了）。
+    pub deducted: bool,
+    /// 编辑推翻过、眼下评分里没有列着的依据。模型再引出来，还是推翻的。
     pub rejected: BTreeSet<Cited>,
 }
 
@@ -198,6 +287,10 @@ pub enum Note {
     MissingEvidence { item: String },
     /// 打分方法里没有这一项。
     UnknownItem { item: String },
+    /// 打分方法里没有这一类风险。高风险照样列着，没复核不能推荐出版。
+    UnknownRisk { risk: String },
+    /// 认不准这条依据是不是编辑推翻过的那一条，请看一眼。
+    Unsure { item: String, number: u32 },
     /// 高风险或风险没标全，撤掉了“推荐出版”。
     RecommendWithdrawn,
 }
@@ -284,42 +377,41 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
             Some((item, state))
         });
 
-        let mut rejected = BTreeSet::new();
-        if let Some((item, state)) = before {
-            rejected = state.map(|one| one.rejected.clone()).unwrap_or_default();
-            for one in &item.evidence {
-                if one.overruled {
-                    rejected.insert(Cited::of(one));
-                } else {
-                    rejected.remove(&Cited::of(one));
-                }
-            }
-        }
         let mut evidence = given.map(|one| one.evidence.clone()).unwrap_or_default();
-        for one in &mut evidence {
-            one.overruled = rejected.contains(&Cited::of(one));
-        }
+        let rejected = carry_overrules(&spec.key, &mut evidence, before, &mut notes);
         let unusable: BTreeSet<u32> = given
             .map(|one| one.stale.union(&one.unverified).copied().collect())
             .unwrap_or_default();
-        let standing = standing(&evidence, &unusable);
+        let now = standing(&evidence, &unusable);
 
         let offered = given.and_then(|one| Some((one.grade?, one.fine)));
         let held = comparable
             .and(before)
-            .and_then(|(_, state)| state)
-            .filter(|old| old.judged.is_some() && old.basis == standing);
+            .filter(|(item, _)| item.computed.is_some())
+            .and_then(|(item, state)| Some((item, state?)))
+            .filter(|(item, old)| same(&standing(&item.evidence, &old.unusable), &now))
+            .and_then(|(_, old)| Some((old, old.judged?)));
         let state = match (held, offered) {
-            (Some(old), Some((grade, fine))) => {
-                let kept = old.judged.expect("上面筛过");
+            (Some((old, kept)), Some((grade, fine))) => {
                 if kept.0 != grade {
                     notes.push(Note::Held {
                         item: spec.key.clone(),
                         offered: grade,
                     });
                 }
+                // 靠着的扣分依据推翻过的，细位也照旧：分是按原来那一档一位定下的。
+                let intact = old
+                    .basis
+                    .iter()
+                    .chain(&old.set_aside)
+                    .filter(|one| !one.good)
+                    .all(|one| now.iter().any(|other| one.alike(other)));
                 ItemState {
-                    judged: Some(if kept.0 == grade { (grade, fine) } else { kept }),
+                    judged: Some(if kept.0 == grade && intact {
+                        (grade, fine)
+                    } else {
+                        kept
+                    }),
                     unusable,
                     rejected,
                     ..old.clone()
@@ -340,16 +432,18 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
                         })
                         .collect()
                 });
-                let unfounded = evidence.iter().any(|one| !one.good)
-                    && !standing.iter().any(|one| !one.good)
-                    && offered.is_some_and(|(grade, _)| grade != Grade::Outstanding);
                 ItemState {
                     key: spec.key.clone(),
                     judged: offered,
                     crucial: crucial.unwrap_or_default(),
+                    set_aside: evidence
+                        .iter()
+                        .filter(|one| one.overruled && !unusable.contains(&one.number))
+                        .map(Cited::of)
+                        .collect(),
+                    deducted: evidence.iter().any(|one| !one.good),
                     unusable,
-                    basis: standing,
-                    unfounded,
+                    basis: now,
                     rejected,
                 }
             }
@@ -376,33 +470,25 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         }
     }
 
-    let risks = method
+    let mut risks: Vec<Risk> = method
         .risks
         .iter()
-        .filter_map(|spec| {
-            // 同一类标了两次，按高的算。
-            let given = answer
-                .risks
-                .iter()
-                .filter(|one| one.key == spec.key)
-                .max_by(|a, b| (a.level, &a.note).cmp(&(b.level, &b.note)))?;
-            let reviewed = previous.is_some_and(|one| {
-                one.sheet.risks.iter().any(|old| {
-                    old.key == spec.key
-                        && old.reviewed
-                        && old.level == given.level
-                        && old.note == given.note
-                })
-            });
-            Some(Risk {
-                key: spec.key.clone(),
-                name: spec.name.clone(),
-                level: given.level,
-                note: given.note.clone(),
-                reviewed,
-            })
-        })
+        .filter_map(|spec| rated(answer, &spec.key, &spec.name, previous))
         .collect();
+    let unknown: BTreeSet<&str> = answer
+        .risks
+        .iter()
+        .map(|one| one.key.as_str())
+        .filter(|key| !method.risks.iter().any(|spec| spec.key == *key))
+        .collect();
+    for key in unknown {
+        notes.push(Note::UnknownRisk {
+            risk: key.to_owned(),
+        });
+        let name = format!("另报的风险（{key}）");
+        risks
+            .extend(rated(answer, key, &name, previous).filter(|one| one.level == RiskLevel::High));
+    }
 
     let mut unmatched = Vec::new();
     if let Some(old) = previous {
@@ -446,6 +532,91 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
     };
     settle(method, &mut scored);
     scored
+}
+
+/// 一类风险的这一次。标了几条的按最高的算，最高的几条说明都留下；
+/// 每一条上次都复核过、高低也没变，才算复核过。
+fn rated(answer: &Answer, key: &str, name: &str, previous: Option<&Scored>) -> Option<Risk> {
+    let given = || answer.risks.iter().filter(|one| one.key == key);
+    let level = given().map(|one| one.level).max()?;
+    // 一条说明占一行。
+    let notes: BTreeSet<String> = given()
+        .filter(|one| one.level == level)
+        .map(|one| one.note.replace(['\r', '\n'], " "))
+        .collect();
+    let reviewed = previous.is_some_and(|one| {
+        one.sheet.risks.iter().any(|old| {
+            old.key == key
+                && old.reviewed
+                && old.level == level
+                && notes
+                    .iter()
+                    .all(|note| old.note.split('\n').any(|seen| seen == note))
+        })
+    });
+    Some(Risk {
+        key: key.to_owned(),
+        name: name.to_owned(),
+        level,
+        note: notes.into_iter().collect::<Vec<_>>().join("\n"),
+        reviewed,
+    })
+}
+
+/// 把编辑推翻过的依据标到这一次的依据上，返回这一次没有引出来、还得记着的那些。
+fn carry_overrules(
+    key: &str,
+    evidence: &mut [ScoreEvidence],
+    before: Option<(&ScoreItem, Option<&ItemState>)>,
+    notes: &mut Vec<Note>,
+) -> BTreeSet<Cited> {
+    let mut known: Vec<(Cited, bool)> = Vec::new();
+    if let Some((item, state)) = before {
+        known.extend(
+            item.evidence
+                .iter()
+                .map(|one| (Cited::of(one), one.overruled)),
+        );
+        if let Some(state) = state {
+            known.extend(state.rejected.iter().map(|one| (one.clone(), true)));
+        }
+    }
+    // 两条都像的时候先认推翻过的：宁可请编辑看一眼，不能悄悄又扣分。
+    known.sort_by_key(|one| !one.1);
+    let olds: Vec<Cited> = known.iter().map(|one| one.0.clone()).collect();
+    let cited: Vec<Cited> = evidence.iter().map(Cited::of).collect();
+    let found = align(&cited, &olds);
+    for ((one, new), hit) in evidence.iter_mut().zip(&cited).zip(&found) {
+        let any = |overruled: bool| {
+            known
+                .iter()
+                .any(|old| old.1 == overruled && new.alike(&old.0))
+        };
+        let unsure = match *hit {
+            Some((at, words_only)) => {
+                one.overruled = known[at].1;
+                words_only && any(!known[at].1)
+            }
+            // 同一条又列了一遍。
+            None => {
+                one.overruled = any(true) && !any(false);
+                any(true) && any(false)
+                    || !any(true) && known.iter().any(|old| old.1 && new.touches(&old.0))
+            }
+        };
+        if unsure {
+            notes.push(Note::Unsure {
+                item: key.to_owned(),
+                number: one.number,
+            });
+        }
+    }
+    known
+        .into_iter()
+        .enumerate()
+        .filter(|(at, one)| one.1 && !found.iter().flatten().any(|hit| hit.0 == *at))
+        .map(|(_, one)| one.0)
+        .collect()
 }
 
 /// 照编辑的改动重算。先改分、依据和复核，最后定结论，和这一批里的先后无关。
@@ -544,17 +715,22 @@ fn standing(evidence: &[ScoreEvidence], unusable: &BTreeSet<u32>) -> Vec<Cited> 
         .map(Cited::of)
         .collect();
     found.sort();
+    found.dedup();
     found
 }
 
-/// 照站得住的依据封顶以后的档和细位。
-fn capped(state: &ItemState, judged: (Grade, Fine), standing: &[Cited]) -> (Grade, Fine) {
-    let questions: BTreeSet<&str> = state
+/// 照这些依据算得上数的要害题。
+fn capping<'a>(state: &'a ItemState, stands: &dyn Fn(&Cited) -> bool) -> Vec<&'a KeptCrucial> {
+    state
         .crucial
         .iter()
-        .filter(|no| no.whole_book && no.evidence.iter().any(|one| standing.contains(one)))
-        .map(|no| no.question.as_str())
-        .collect();
+        .filter(|no| no.whole_book && no.evidence.iter().any(stands))
+        .collect()
+}
+
+/// 按这些要害题封顶以后的档和细位。
+fn capped(caps: &[&KeptCrucial], judged: (Grade, Fine)) -> (Grade, Fine) {
+    let questions: BTreeSet<&str> = caps.iter().map(|no| no.question.as_str()).collect();
     let cap = match questions.len() {
         0 => return judged,
         count if count < CRUCIAL_FOR_WEAK => Grade::Adequate,
@@ -578,36 +754,105 @@ fn judge(spec: &MethodItem, item: &ScoreItem, state: &ItemState, notes: &mut Vec
     let Some(judged) = state.judged else {
         return Outcome::MissingGrade;
     };
-    let standing = standing(&item.evidence, &state.unusable);
-    let lost: Vec<&Cited> = state
+    // 评分里现在列着的每一条，和它算不算数。
+    let listed: Vec<Cited> = item.evidence.iter().map(Cited::of).collect();
+    let counts: Vec<bool> = item
+        .evidence
+        .iter()
+        .map(|one| !one.overruled && !state.unusable.contains(&one.number))
+        .collect();
+    let mut known: Vec<Cited> = state
         .basis
         .iter()
-        .filter(|one| !one.good && !standing.contains(one))
+        .chain(&state.set_aside)
+        .chain(state.crucial.iter().flat_map(|no| &no.evidence))
+        .cloned()
         .collect();
-    let (grade, fine) = capped(state, judged, &standing);
+    known.sort();
+    known.dedup();
+    let found = align(&known, &listed);
+    let stands = |one: &Cited| match known.binary_search(one).ok().and_then(|at| found[at]) {
+        Some((at, _)) => counts[at],
+        None => listed
+            .iter()
+            .zip(&counts)
+            .any(|(other, counts)| *counts && one.alike(other)),
+    };
+    let deducting = |at: usize| counts[at] && !listed[at].good;
+    let any_deduction = (0..listed.len()).any(deducting);
 
-    if !lost.is_empty() {
-        let before = capped(state, judged, &state.basis);
-        let lifted = points(spec.full, grade, fine) > points(spec.full, before.0, before.1);
-        let settled =
-            lifted || grade < judged.0 || (grade, fine) == (Grade::Outstanding, Fine::High);
-        if !settled || standing.is_empty() {
-            let numbers: Vec<String> = item
-                .evidence
+    // 打分那一次有没有站得住的扣分依据（或者根本没有扣分依据）。
+    let founded = !state.deducted || state.basis.iter().any(|one| !one.good);
+    // 这个档是照哪些依据给的。打分时一条扣分都不站得住的，推翻过的撤回来就算上。
+    let mut relied: Vec<&Cited> = state.basis.iter().collect();
+    if !founded {
+        relied.extend(&state.set_aside);
+    }
+    let top = judged == (Grade::Outstanding, Fine::High);
+    let was = capping(state, &|one| relied.contains(&one));
+    let caps = capping(state, &stands);
+    let (grade, fine) = capped(&caps, judged);
+    let lost: Vec<&Cited> = relied
+        .iter()
+        .copied()
+        .filter(|one| !one.good && !stands(one))
+        .collect();
+    let numbers = |wanted: &dyn Fn(usize) -> bool| {
+        (0..listed.len())
+            .filter(|&at| wanted(at))
+            .map(|at| format!("第 {} 条", item.evidence[at].number))
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    // 打分时没算进去、现在又算数的扣分依据。
+    let extra = |at: usize| {
+        deducting(at)
+            && match found
                 .iter()
-                .filter(|one| lost.contains(&&Cited::of(one)))
-                .map(|one| format!("第 {} 条", one.number))
-                .collect();
-            return Outcome::Rejudge(format!(
-                "打分时靠着的扣分依据（{}）已经推翻，缺一次照现有依据的重新判定。",
-                numbers.join("、")
-            ));
-        }
-    } else if state.unfounded {
+                .position(|hit| hit.is_some_and(|hit| hit.0 == at))
+            {
+                Some(owner) => !relied.contains(&&known[owner]),
+                None => !relied.iter().any(|one| one.alike(&listed[at])),
+            }
+    };
+
+    if !founded && !any_deduction && !top {
         return Outcome::Rejudge(
             "扣分依据都被推翻、没有复核或引文核不上，缺一条站得住的扣分依据。".to_owned(),
         );
-    } else if standing.is_empty() {
+    }
+    if !top && (0..listed.len()).any(extra) {
+        return Outcome::Rejudge(format!(
+            "{}扣分依据打分时没有算进去，现在又算数了，缺一次照现有依据的重新判定。",
+            numbers(&extra)
+        ));
+    }
+    if !lost.is_empty() {
+        let before = capped(&was, judged);
+        let lifted = points(spec.full, grade, fine) > points(spec.full, before.0, before.1);
+        let settled = top
+            || if lifted {
+                // 只有推翻的全是解开的那道封顶所用的，才照模型原来的档。
+                lost.iter().all(|one| {
+                    was.iter()
+                        .any(|no| !caps.contains(no) && no.evidence.contains(one))
+                })
+            } else {
+                grade < judged.0
+            };
+        if !settled || !counts.contains(&true) {
+            let gone = |at: usize| {
+                !counts[at]
+                    && found.iter().enumerate().any(|(owner, hit)| {
+                        hit.is_some_and(|hit| hit.0 == at) && lost.contains(&&known[owner])
+                    })
+            };
+            return Outcome::Rejudge(format!(
+                "打分时靠着的扣分依据（{}）已经推翻，缺一次照现有依据的重新判定。",
+                numbers(&gone)
+            ));
+        }
+    } else if !counts.contains(&true) {
         return Outcome::MissingEvidence;
     }
 

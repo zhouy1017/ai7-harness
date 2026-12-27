@@ -132,3 +132,126 @@ fn an_unread_book_may_not_be_said_to_lack_something() {
         2
     );
 }
+
+/// 模型写坏的占位，连里面自己默写的话和段号都不进成稿。
+#[test]
+fn nothing_inside_a_miswritten_placeholder_survives() {
+    let first = format!("{}:s1", paragraph(1));
+    let second = format!("{}:s1", paragraph(2));
+    let invented = "渡口很冷，风从对岸吹过来，他一个人站在那里等船，等了很久很久也没有等到";
+    let broken = [
+        format!("{{{{quote:{first}、{second}}}}}"),
+        format!("{{{{quote:{first}，{second}}}}}"),
+        format!("{{{{quote:{first}; {second}}}}}"),
+        format!("{{{{quote:{first}|{}{invented}}}}}", invented),
+        format!("{{{{quote:\n{first}}}}}"),
+        "{{quote:第三段:s1".to_owned(),
+        format!("{{{first}}}"),
+        format!("{{quote {first}"),
+        format!("{first}}}}}"),
+        first.clone(),
+        ":s2".to_owned(),
+        "：s1-s3".to_owned(),
+    ];
+    for one in broken {
+        let filled = fill(&format!("甲{one}乙"), &source());
+        assert_eq!(filled.text, "甲乙", "{one}");
+        assert!(filled.dropped >= 1, "{one}");
+    }
+    // 原话里本来像残片的字不动。
+    let odd = BTreeMap::from([(paragraph(3), format!("代号是 {}:s1。", paragraph(9)))]);
+    let filled = fill(&mark(3, "s1"), &odd);
+    assert_eq!(filled.text, odd[&paragraph(3)]);
+    assert_eq!(filled.dropped, 0);
+}
+
+#[test]
+fn dropping_a_placeholder_never_eats_a_filled_quote_or_the_next_opening_mark() {
+    let source = BTreeMap::from([(paragraph(3), "\"你好。\"她说。\"再见。\"".to_owned())]);
+    let good = mark(3, "s1");
+    let bad = mark(9, "s1");
+    let quote = fill(&good, &source).quotes[0].quote.clone();
+
+    let filled = fill(&format!("他写道：\"{good}{good}\"。"), &source);
+    assert_eq!(filled.text, format!("他写道：\"{quote}\"。"));
+
+    let filled = fill(&format!("他写道：{good}{bad}\"另一句\"。"), &source);
+    assert_eq!(filled.text, format!("他写道：{quote}\"另一句\"。"));
+    assert_eq!(filled.unverified, ["另一句"]);
+
+    let filled = fill(&format!("\"渡口很冷\"{bad}\"他走了\""), &source);
+    assert_eq!(filled.text, "\"渡口很冷\"\"他走了\"");
+    assert_eq!(filled.unverified, ["渡口很冷", "他走了"]);
+
+    // 真是包着它的那一对还是要走。
+    assert_eq!(fill(&format!("甲\"{bad}\"乙"), &source).text, "甲乙");
+}
+
+#[test]
+fn oddly_quoted_words_are_still_checked() {
+    for draft in [
+        "他写”灯灭了”。",
+        "他写”灯灭了“。",
+        "他写灯灭了”。",
+        "他写“灯灭了“。",
+        "他写＂灯灭了＂。",
+        "他写〝灯灭了〞。",
+        "他写﹁灯灭了﹂。",
+        "他写﹃灯灭了﹄。",
+        "他写｢灯灭了｣。",
+        "他写„灯灭了‟。",
+        "他写‘灯灭了’。",
+        "他写'灯灭了'。",
+        "他写“渡口很冷。\n灯灭了”。",
+    ] {
+        let unverified = fill(draft, &source()).unverified;
+        assert!(
+            unverified.iter().any(|one| one.contains("灯灭了")),
+            "{draft} -> {unverified:?}"
+        );
+    }
+    // 英文撇号不是引号。
+    assert!(fill("It's late, isn't it", &source()).unverified.is_empty());
+}
+
+/// 引号字表和 `ai7-text` 的宽松核对一致：它当引号的，这里都当引号。
+#[test]
+fn every_mark_grounding_treats_as_a_quote_is_checked() {
+    let marks: Vec<char> = ('\u{20}'..='\u{FFEF}')
+        .filter(|&one| {
+            let written = format!("甲{one}乙");
+            one != '"'
+                && matches!(
+                    ai7_text::ground_quote("甲\"乙", &written, None),
+                    ai7_text::Grounding::Found { .. }
+                )
+        })
+        .collect();
+    assert!(marks.len() > 20);
+    for one in marks {
+        let draft = format!("他写{one}灯灭了{one}。");
+        let unverified = fill(&draft, &source()).unverified;
+        assert!(
+            unverified.iter().any(|said| said.contains("灯灭了")),
+            "{one} {:?}",
+            u32::from(one)
+        );
+    }
+}
+
+#[test]
+fn positions_count_the_indent_and_wide_characters() {
+    let source = BTreeMap::from([(paragraph(4), "　　𠮷田到了。𠮷田走了。".to_owned())]);
+    let filled = fill(&mark(4, "s1"), &source);
+    assert_eq!(filled.quotes[0].quote, "𠮷田到了。");
+    assert_eq!((filled.quotes[0].at.start, filled.quotes[0].at.end), (2, 8));
+}
+
+#[test]
+fn each_listed_quote_is_matched_with_its_own_source_words() {
+    let draft = format!("“{}”，又写“他喊{}”。", mark(1, "s1"), mark(2, "s1"));
+    assert_eq!(
+        fill(&draft, &source()).unverified,
+        ["他喊𠮷田三十里外就看见了灯。"]
+    );
+}

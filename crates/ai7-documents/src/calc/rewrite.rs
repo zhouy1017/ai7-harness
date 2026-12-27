@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ai7_protocol::{
-    ops::documents::{DocumentBody, ScoreItem, ScoreSheet, Section},
+    ops::documents::{Block, DocumentBody, ScoreItem, ScoreSheet, Section},
     work::standard::SetBy,
 };
 
@@ -90,10 +90,22 @@ pub fn affected(
 pub struct Spliced {
     pub body: DocumentBody,
     pub rewritten: Vec<String>,
-    /// 要重写、答复里没给（或给了不止一次）的，还是旧的。
+    /// 要重写、答复里没给（给了空的、或给了不止一次）的，还是旧的。
     pub missing: Vec<String>,
     /// 答复里多给的，没有用。
     pub ignored: Vec<String>,
+}
+
+/// 这一节有没有实际的字。
+fn has_words(section: &Section) -> bool {
+    let said = |one: &String| !one.trim().is_empty();
+    section.blocks.iter().any(|block| match block {
+        Block::Paragraph { text } | Block::Quote { text, .. } | Block::Item { text, .. } => {
+            said(text)
+        }
+        Block::List { items } => items.iter().any(said),
+        Block::Table { rows, .. } => rows.iter().flatten().any(said),
+    })
 }
 
 /// 只把 `wanted` 里的节换成答复里的，其余原样。
@@ -102,15 +114,19 @@ pub fn splice(old: &DocumentBody, wanted: &BTreeSet<String>, reply: &[Section]) 
     let (mut rewritten, mut missing) = (Vec::new(), Vec::new());
     for key in wanted {
         let mut given = reply.iter().filter(|one| one.key == *key);
-        let given = given.next().filter(|_| given.next().is_none());
+        let given = given
+            .next()
+            .filter(|one| given.next().is_none() && has_words(one));
         let place = body
             .sections
             .iter_mut()
             .find(|one| one.key == *key && one.set_by != SetBy::Editor);
         match (place, given) {
             (Some(place), Some(new)) => {
+                let title = new.title.clone().filter(|one| !one.trim().is_empty());
                 *place = Section {
                     set_by: SetBy::Ai7,
+                    title: title.or_else(|| place.title.take()),
                     ..new.clone()
                 };
                 rewritten.push(key.clone());
