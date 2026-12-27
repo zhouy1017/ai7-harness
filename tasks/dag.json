@@ -1334,13 +1334,16 @@
       "depends_on": [
         "T-210",
         "T-213",
-        "T-215"
+        "T-215",
+        "T-224"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/src/export.rs",
         "crates/ai7-manuscript/src/exports.rs",
         "tests/fast/r2/export.rs",
-        "tests/fast/word_export/library.rs"
+        "tests/fast/word_export/library.rs",
+        "crates/ai7-service/src/import.rs",
+        "tests/fast/r2/import.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-5",
@@ -1350,7 +1353,7 @@
         "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
         "docs/0.9/srs/interfaces-and-data.md#§其余跨库动作"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast r2::export::",
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast r2::export:: && cargo test --locked -p ai7-tests --test fast r2::import::",
       "card_path": "tasks/cards/T-216.md",
       "status": "in_progress"
     },
@@ -1559,6 +1562,7 @@
         "tests/fast/edit/**",
         "tests/fast/r2/marks.rs",
         "tests/fast/versions/**",
+        "tests/fast/r2/versions.rs",
         "tasks/cards/T-214.md"
       ],
       "read_only_refs": [
@@ -1568,7 +1572,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast versions:: && pnpm --dir web exec playwright test --project=chromium tests/marks tests/channel/marks.spec.ts",
       "card_path": "tasks/cards/T-223.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-224",
@@ -1600,7 +1604,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast versions:: && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast r2::import::",
       "card_path": "tasks/cards/T-224.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-225",
@@ -1644,7 +1648,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast r2::startup:: && cargo test --locked -p ai7-tests --test fast r2::recovery:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
       "card_path": "tasks/cards/T-225.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-226",
