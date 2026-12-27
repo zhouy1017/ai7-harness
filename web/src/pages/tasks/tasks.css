@@ -129,6 +129,12 @@
   padding: 4px 0;
 }
 
+.ai7-ask .ai7-lines {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
 .ai7-ask select {
   max-width: 100%;
 }

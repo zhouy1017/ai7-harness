@@ -336,20 +336,39 @@ export function FillDialog({
     params: { manuscript: task.manuscript, request },
   } as const;
   const { value: preview, error } = useRead(op);
-  const settings = useRead({ name: "settings.read" }).value;
-  const providers = useRead({ name: "settings.providers" }).value;
+  const settingsOp = { name: "settings.read" } as const;
+  const providersOp = { name: "settings.providers" } as const;
+  const settings = useRead(settingsOp);
+  const providers = useRead(providersOp);
+  // 账号和服务商的名字读到了，线路才认得全。
+  const named = settings.value && providers.value;
+  const name = (route: Route) => nameOf(route, settings.value, providers.value);
   const [other, setOther] = useState<number>();
-  const [agreed, setAgreed] = useState(false);
+  /** 勾“同意重发”时看着的是哪几次。清单变了就不算同意过。 */
+  const [agreedTo, setAgreedTo] = useState<string>();
   const [reread, setReread] = useState<Reread>();
   const picked = other === undefined ? undefined : preview?.others[other];
   const unset = preview?.routes.some((one) => !one.route) && !picked;
   const lacking = preview?.missing.length && !picked;
   const unknown = preview?.unknown ?? [];
+  const listed = unknown.map(({ attempt }) => attempt).join();
+  const agreed = agreedTo === listed;
+  // 这一次实际走的线路；走同一条的几档合成一行。
+  const lines = new Map<string, string[]>();
+  for (const { tier, route } of preview?.routes ?? []) {
+    const used = picked ?? route;
+    const line = used ? name(used) : "还没有配";
+    lines.set(line, [...(lines.get(line) ?? []), TIERS[tier]]);
+  }
   const major = preview?.review?.major;
   return (
     <Modal title="补查没查到的" onClose={onClose}>
       <p>{task.title} · 只补没查到的部分，别的不重做</p>
       {error && <ReadFailed op={op} error={error} />}
+      {settings.error && <ReadFailed op={settingsOp} error={settings.error} />}
+      {providers.error && (
+        <ReadFailed op={providersOp} error={providers.error} />
+      )}
       {!preview && !error && <p>正在看要做多少…</p>}
       {preview && (
         <>
@@ -366,22 +385,21 @@ export function FillDialog({
                 setOther(value === "" ? undefined : Number(value));
               }}
             >
-              <option value="">
-                照设置：
-                {preview.routes
-                  .map(
-                    ({ tier, route }) =>
-                      `${TIERS[tier]} ${route?.model ?? "还没有配"}`,
-                  )
-                  .join("，")}
-              </option>
+              <option value="">照设置</option>
               {preview.others.map((route, nth) => (
                 <option key={`${route.account} ${route.model}`} value={nth}>
-                  只这一次改用 {nameOf(route, settings, providers)}
+                  只这一次改用 {name(route)}
                 </option>
               ))}
             </select>
           </label>
+          <ul class="ai7-lines" aria-label="这一次用的模型">
+            {[...lines].map(([line, tiers]) => (
+              <li key={line}>
+                {tiers.join("、")}：{line}
+              </li>
+            ))}
+          </ul>
           {(unset || !!lacking) && (
             <p>
               {lacking
@@ -435,7 +453,11 @@ export function FillDialog({
                 <input
                   type="checkbox"
                   checked={agreed}
-                  onChange={(event) => setAgreed(event.currentTarget.checked)}
+                  onChange={(event) =>
+                    setAgreedTo(
+                      event.currentTarget.checked ? listed : undefined,
+                    )
+                  }
                 />{" "}
                 看过了，同意重发这 {unknown.length} 次
               </label>
@@ -454,6 +476,7 @@ export function FillDialog({
           disabled={
             !online ||
             !preview ||
+            !named ||
             !!unset ||
             !!lacking ||
             (unknown.length > 0 && !agreed) ||

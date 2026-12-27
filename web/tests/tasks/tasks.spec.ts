@@ -10,6 +10,8 @@ declare global {
     tasks: TaskSummary[];
     developer: boolean;
     refuse: unknown;
+    /** 补查的确认框里，结果不明的有几次。 */
+    unknownSends: number;
   }
 }
 
@@ -122,7 +124,14 @@ async function setUp(page: Page): Promise<void> {
         const all = fake.reply("tasks.preview", "sent_before_and_unknown");
         const first = all.unknown[0]!;
         return {
-          items: [first, { ...first, attempt: "second-send" as never }],
+          items: [
+            first,
+            {
+              ...first,
+              attempt: "second-send" as never,
+              why: "no_ending" as const,
+            },
+          ],
           unreadable: [],
           next: null,
         };
@@ -143,19 +152,33 @@ async function setUp(page: Page): Promise<void> {
         if (window.refuse) throw window.refuse;
       });
       fake.on("tasks.change", ({ task, change }) => {
+        if (window.refuse) throw window.refuse;
         const one = window.tasks.find((each) => each.task === task)!;
         let { plan, actions } = one;
         if (change.kind === "cancel_plan") {
           plan = { ...plan!, state: "cancelled" };
-          actions = ["continue_now", "restore_plan", "switch_route", "cancel"];
+          actions = ["restore_plan", "continue", "switch_route", "cancel"];
         }
         if (change.kind === "restore_plan") {
           plan = { ...plan!, state: "scheduled" };
           actions = ["continue_now", "cancel_plan", "switch_route", "cancel"];
         }
+        let { state, group } = one;
+        if (change.kind === "continue") {
+          state = "running";
+          group = "running";
+          actions = ["cancel"];
+        }
         // 新动过的排到最前。
         window.tasks = [
-          { ...one, plan, actions, changed_at: one.changed_at + 1 },
+          {
+            ...one,
+            plan,
+            actions,
+            state,
+            group,
+            changed_at: one.changed_at + 1,
+          },
           ...window.tasks.filter((each) => each !== one),
         ];
       });
@@ -263,6 +286,10 @@ test("现在就继续：回话没收到，不说办成了也不自己再发；�
   await expect.poll(() => calls(page, "tasks.change")).toHaveLength(2);
   const [first, second] = await calls(page, "tasks.change");
   expect(second).toEqual(first);
+  expect(first!.params.change).toEqual({
+    kind: "continue_now",
+    plan: "plan-1",
+  });
 });
 
 test("说不准的那一步之后又点了别的，旧的“查一下结果”就收走", async ({
@@ -289,7 +316,10 @@ test("结果不明的，看过说明才重发，只发说明里列出的", async
     .getByRole("button", { name: "看说明，再决定重发" })
     .click();
   await expect(dialog(page)).toContainText("可能会多算一次钱");
-  await expect(dialog(page).getByRole("listitem")).toHaveCount(2);
+  await expect(dialog(page).getByRole("listitem")).toHaveText([
+    /没有连上服务商/,
+    /还没有答完，连接就断了/,
+  ]);
   expect(await calls(page, "tasks.change")).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toHaveCount(0);
@@ -319,6 +349,11 @@ test("取消任务先说后果", async ({ page }) => {
   await cancel.click();
   await dialog(page).getByRole("button", { name: "取消任务" }).click();
   await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+  const [sent] = await calls(page, "tasks.change");
+  expect(sent!.params).toMatchObject({
+    task: "running",
+    change: { kind: "cancel" },
+  });
 });
 
 test("改用别的模型：只列配好的；每一档都换成选的那个", async ({ page }) => {
@@ -491,6 +526,275 @@ test("页面收起来时不读", async ({ page }) => {
   await page.evaluate(() => window.fake.change("tasks", null));
   await page.waitForTimeout(200);
   expect(await calls(page, "tasks.page")).toHaveLength(before);
+});
+
+const changes = async (page: Page) =>
+  (await calls(page, "tasks.change")).map(({ params }) => params.change.kind);
+
+test("连点两下只算一下：停住自动继续的不会跟着开工", async ({ page }) => {
+  const quota = card(page, "等额度的审阅");
+  await quota
+    .getByRole("button", { name: "不自动继续" })
+    .dblclick({ delay: 60 });
+  await expect(quota).toContainText("不会自动继续");
+  await expect(
+    quota.getByRole("button", { name: "恢复自动继续" }),
+  ).toBeEnabled();
+  expect(await changes(page)).toEqual(["cancel_plan"]);
+  await quota
+    .getByRole("button", { name: "恢复自动继续" })
+    .dblclick({ delay: 60 });
+  await expect(quota.getByRole("button", { name: "不自动继续" })).toBeEnabled();
+  expect(await changes(page)).toEqual(["cancel_plan", "restore_plan"]);
+});
+
+test("隔四分之一秒的第二下，落在换上来的按钮上也不算", async ({ page }) => {
+  const stop = card(page, "等额度的审阅").getByRole("button", {
+    name: "不自动继续",
+  });
+  const box = (await stop.boundingBox())!;
+  const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  await page.mouse.click(...at);
+  await page.waitForTimeout(250);
+  await page.mouse.click(...at);
+  await expect(card(page, "等额度的审阅")).toContainText("不会自动继续");
+  await page.waitForTimeout(300);
+  expect(await changes(page)).toEqual(["cancel_plan"]);
+});
+
+test("接着做以后下面那一行挪上来，第二下不会点着它", async ({ page }) => {
+  await page.evaluate(() => {
+    const base = window.tasks.find((one) => one.task === "unknown")!;
+    window.tasks = ["甲", "乙"].map((name) => ({
+      ...base,
+      task: name as never,
+      title: `停下的审阅${name}`,
+      actions: ["continue", "cancel"],
+      changed_at: base.changed_at + 1,
+    }));
+    window.fake.change("tasks", null);
+  });
+  await card(page, "停下的审阅甲")
+    .getByRole("button", { name: "接着做" })
+    .dblclick({ delay: 60 });
+  await expect(titles(page, "进行中")).toHaveText([/停下的审阅甲/]);
+  await page.waitForTimeout(300);
+  expect(
+    (await calls(page, "tasks.change")).map(({ params }) => params),
+  ).toEqual([
+    {
+      manuscript: "first-manuscript",
+      task: "甲",
+      change: { kind: "continue" },
+    },
+  ]);
+});
+
+test("那一步服务不接受，说清楚", async ({ page }) => {
+  const quota = card(page, "等额度的审阅");
+  await quota.getByRole("button", { name: "不自动继续" }).click();
+  await expect(quota).toContainText("不会自动继续");
+  await page.evaluate(() => {
+    window.refuse = window.fake.refusal("TASK_REFUSED", "plan_moved");
+  });
+  await quota.getByRole("button", { name: "恢复自动继续" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+});
+
+test("停下的原因、没能自动继续的原因都写在任务上", async ({ page }) => {
+  await expect(card(page, "审到一半的审阅")).toContainText(
+    "模型答得不合要求，重问过一次还是不行。补查这一部分",
+  );
+  await page.evaluate(() => {
+    window.tasks = window.tasks.map((one) =>
+      one.task === "quota"
+        ? {
+            ...one,
+            plan: { ...one.plan!, state: "stopped", why: "grant_changed" },
+            changed_at: one.changed_at + 1,
+          }
+        : one,
+    );
+    window.fake.change("tasks", null);
+  });
+  await expect(card(page, "等额度的审阅")).toContainText(
+    "没有自动继续：你改过这个任务的范围",
+  );
+});
+
+test("清单、汇总、下一页没读成都说，读到过的照旧摆着", async ({ page }) => {
+  await page.evaluate(() => {
+    const refuse = () => {
+      throw window.fake.refusal("TASK_REFUSED", "nothing_to_do");
+    };
+    window.fake.on("tasks.page", refuse);
+    window.fake.on("tasks.counts", refuse);
+    window.fake.change("tasks", null);
+  });
+  await expect(page.locator(".ai7-tasks > .ai7-failed")).toBeVisible();
+  for (const name of ["需要我处理", "进行中", "已完成"]) {
+    await expect(
+      group(page, name).getByRole("button", { name: "再试一次" }),
+    ).toBeVisible();
+  }
+  await expect(card(page, "等额度的审阅")).toBeVisible();
+
+  await page.evaluate(() => {
+    const many = window.fake.reply("tasks.page", "many");
+    window.fake.on("tasks.page", ({ group, after }) => {
+      if (after) {
+        throw window.fake.refusal("TASK_REFUSED", "nothing_to_do");
+      }
+      return group === "finished"
+        ? many
+        : { items: [], unreadable: [], next: null };
+    });
+    window.fake.change("tasks", null);
+  });
+  const finished = group(page, "已完成");
+  await expect(finished.getByRole("button", { name: "再试一次" })).toHaveCount(
+    0,
+  );
+  await finished.getByRole("button", { name: "显示更多" }).click();
+  await expect(
+    finished.getByRole("button", { name: "再试一次" }),
+  ).toBeVisible();
+  await expect(finished.getByRole("article").first()).toBeVisible();
+});
+
+async function openFill(page: Page) {
+  await card(page, "审到一半的审阅")
+    .getByRole("button", { name: "补查没查到的" })
+    .click();
+  return dialog(page);
+}
+
+/** 补查的确认框里有结果不明的。 */
+const unknownBefore = (page: Page, sends: number) =>
+  page.evaluate((sends) => {
+    window.unknownSends = sends;
+    window.fake.on("tasks.preview", () => {
+      const all = window.fake.reply("tasks.preview", "sent_before_and_unknown");
+      return { ...all, unknown: all.unknown.slice(0, window.unknownSends) };
+    });
+  }, sends);
+
+test("补查碰上结果不明的：看过说明勾了才能开始，只带列出的那几次", async ({
+  page,
+}) => {
+  await unknownBefore(page, 2);
+  const box = await openFill(page);
+  await expect(box.getByRole("listitem").filter({ hasText: "约" })).toHaveCount(
+    2,
+  );
+  const start = box.getByRole("button", { name: "开始补查" });
+  await expect(start).toBeDisabled();
+  await box.getByRole("checkbox", { name: "同意重发这 2 次" }).check();
+  await start.click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  const [{ params }] = (await calls(page, "tasks.start")) as [any];
+  expect(params.resend).toEqual([
+    "00000000-0000-4000-8000-000000006028",
+    "00000000-0000-4000-8000-000000006029",
+  ]);
+});
+
+test("勾了以后结果不明的又多出来，勾自己去掉，要重新看", async ({ page }) => {
+  await unknownBefore(page, 1);
+  const box = await openFill(page);
+  await box.getByRole("checkbox").check();
+  const start = box.getByRole("button", { name: "开始补查" });
+  await expect(start).toBeEnabled();
+  await page.evaluate(() => {
+    window.unknownSends = 3;
+    window.fake.disconnect();
+  });
+  await expect(
+    box.getByRole("checkbox", { name: "同意重发这 3 次" }),
+  ).not.toBeChecked();
+  await expect(start).toBeDisabled();
+  await box.getByRole("checkbox").check();
+  await expect(start).toBeEnabled();
+});
+
+test("补查没配模型、改动很大没选怎么办，都开始不了", async ({ page }) => {
+  await page.evaluate(() => {
+    window.fake.on("tasks.preview", () =>
+      window.fake.reply("tasks.preview", "no_model"),
+    );
+  });
+  const box = await openFill(page);
+  await expect(box).toContainText("还没有配模型");
+  const start = box.getByRole("button", { name: "开始补查" });
+  await expect(start).toBeDisabled();
+  await box.getByRole("button", { name: "先不开始" }).click();
+  await page.evaluate(() => {
+    window.fake.on("tasks.preview", () =>
+      window.fake.reply("tasks.preview", "review_after_a_big_change"),
+    );
+    window.fake.change("tasks", null);
+    window.fake.change("text", "first");
+  });
+  await openFill(page);
+  await expect(box).toContainText("稿件改动很大");
+  await expect(start).toBeDisabled();
+  await box.getByRole("radio", { name: "重新通读全书" }).check();
+  await start.click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  const [{ params }] = (await calls(page, "tasks.start")) as [any];
+  expect(params.request.reread).toBe("book");
+});
+
+for (const size of [
+  { width: 1024, height: 720 },
+  { width: 1920, height: 1080 },
+]) {
+  test(`${size.width} 宽：两个账号有同名模型，看得出默认扣哪一份`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(size);
+    await page.evaluate(() => {
+      window.fake.on("tasks.preview", () => {
+        const sample = window.fake.reply("tasks.preview", "first_review");
+        const direct = sample.routes[1]!.route!;
+        return {
+          ...sample,
+          routes: sample.routes.map(({ tier }) => ({
+            tier,
+            route: {
+              ...direct,
+              provider: "sample-client",
+              track: "official_client" as const,
+              account: "00000000-0000-4000-8000-000000000050" as never,
+            },
+          })),
+          others: [direct],
+        };
+      });
+    });
+    const box = await openFill(page);
+    const lines = box.getByRole("list", { name: "这一次用的模型" });
+    // 三档走同一条的合成一行。
+    await expect(lines.getByRole("listitem")).toHaveText([
+      "低档、中档、高档：sample-medium · 自己的订阅 · 样例官方客户端 · 用官方客户端",
+    ]);
+    await expect(lines).toBeInViewport({ ratio: 1 });
+    await box.getByRole("combobox").selectOption({ index: 1 });
+    await expect(lines.getByRole("listitem")).toHaveText([
+      "低档、中档、高档：sample-medium · 社里的 · 样例服务商国内站 · 用密钥接入",
+    ]);
+  });
+}
+
+test("账号名没读成，补查开始不了", async ({ page }) => {
+  await page.evaluate(() => {
+    window.fake.on("settings.read", () => {
+      throw window.fake.refusal("TASK_REFUSED", "nothing_to_do");
+    });
+  });
+  const box = await openFill(page);
+  await expect(box.getByRole("button", { name: "再试一次" })).toBeVisible();
+  await expect(box.getByRole("button", { name: "开始补查" })).toBeDisabled();
 });
 
 for (const size of [

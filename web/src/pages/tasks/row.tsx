@@ -40,7 +40,7 @@ function planLine({ plan }: TaskSummary): string | undefined {
 
 export interface RowProps {
   read: TaskSummary;
-  /** 这个任务有一步正在办。 */
+  /** 这个任务有一步正在办，或者清单上刚办完一步。 */
   busy: boolean;
   offline: boolean;
   open: boolean;

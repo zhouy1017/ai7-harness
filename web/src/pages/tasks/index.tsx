@@ -29,6 +29,12 @@ import "./tasks.css";
 
 const COUNTS = { name: "tasks.counts", params: { book: null } } as const;
 
+/**
+ * 一步办完以后，清单上的按钮缓这么久（毫秒）才接受下一下点击。比系统认作双击的间隔长一点：
+ * 办完以后原处会换上别的按钮，下面的行也会挪上来，第二下点着的不是编辑看见的那个。
+ */
+const SETTLE_MS = 600;
+
 type Asking = {
   what: "cancel" | "resend" | "switch_route" | "fill_gaps";
   task: TaskSummary;
@@ -59,6 +65,9 @@ export function Page() {
   /** 动过的那几行留在原来的位置：新动过的排最前，可编辑要在原地接着点。 */
   const [pinned, setPinned] = useState<ReadonlyMap<TaskId, number>>(new Map());
   const acting = useRef(new Set<TaskId>());
+  const [settling, setSettling] = useState(false);
+  const settled = useRef<number>(undefined);
+  useEffect(() => () => clearTimeout(settled.current), []);
   const sure = useSureWrite();
   const page = useRef<HTMLDivElement>(null);
 
@@ -137,6 +146,9 @@ export function Page() {
     });
     acting.current.delete(id);
     setBusy(new Set(acting.current));
+    setSettling(true);
+    clearTimeout(settled.current);
+    settled.current = window.setTimeout(() => setSettling(false), SETTLE_MS);
   };
 
   const change = (task: TaskSummary, one: TaskChange) =>
@@ -240,7 +252,7 @@ export function Page() {
               <Row
                 key={one.task}
                 read={one}
-                busy={busy.has(one.task)}
+                busy={settling || busy.has(one.task)}
                 offline={offline}
                 open={open.has(one.task)}
                 onToggle={() =>
