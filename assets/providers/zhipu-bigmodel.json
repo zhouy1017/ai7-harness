@@ -1,0 +1,231 @@
+{
+  "id": "zhipu-bigmodel",
+  "display_name": "智谱开放平台（国内站）",
+  "site": "国内站",
+  "credential": "zhipu-bigmodel",
+  "billing": { "mode": "按量", "src": ["pricing", "keys"] },
+  "terms": { "url": "https://docs.bigmodel.cn/cn/terms/user-agreement", "src": ["terms"] },
+  "note": "按用量计费，这里填按量付费的接口密钥。GLM Coding Plan 套餐只给官方支持的编程工具用，它的密钥不能和这里的混用；国际站的密钥也不能混用。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
+        "cache_read": ["prompt_tokens_details.cached_tokens"],
+        "output": ["completion_tokens"],
+        "thinking": ["completion_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [
+          { "status": 429, "field": "error.code", "equals": "1302" },
+          { "status": 429, "field": "error.code", "equals": "1305" }
+        ],
+        "balance": [{"status": 429, "field": "error.code", "equals": "1113"}],
+        "window": [
+          { "status": 429, "field": "error.code", "equals": "1308" },
+          { "status": 429, "field": "error.code", "equals": "1310" },
+          { "status": 429, "field": "error.code", "equals": "1316" },
+          { "status": 429, "field": "error.code", "equals": "1317" },
+          { "status": 429, "field": "error.code", "equals": "1318" },
+          { "status": 429, "field": "error.code", "equals": "1319" },
+          { "status": 429, "field": "error.code", "equals": "1320" },
+          { "status": 429, "field": "error.code", "equals": "1321" }
+        ],
+        "context_too_long": [{"status": 400, "field": "error.code", "equals": "1261"}]
+      },
+      "src": ["intro", "chat", "cache", "errors"]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://open.bigmodel.cn/api/anthropic",
+      "auth": { "header": "x-api-key", "prefix": "" },
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": { "mode": "未知", "marker": "未知" },
+      "usage": { "fresh": "未知", "cache_read": "未知", "output": "未知", "thinking": "未知" },
+      "errors": { "rate_limit": "未知", "balance": "未知", "window": "未知", "context_too_long": "未知" },
+      "src": ["claude"]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://open.bigmodel.cn/api/v1",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
+        "cache_read": ["input_tokens_details.cached_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.reasoning_tokens"]
+      },
+      "errors": { "rate_limit": "未知", "balance": "未知", "window": "未知", "context_too_long": "未知" },
+      "src": ["responses", "response-ref", "cache"]
+    }
+  ],
+  "models": [
+    {
+      "id": "glm-5.4",
+      "display_name": "GLM-5.4",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "high", "max"],
+          "default": "max"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["low", "high", "max"],
+          "default": "max"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["low", "high", "max"],
+          "default": "max"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["overview", "glm54", "releases", "chat", "limits", "claude", "switch", "codex", "response-ref"]
+    },
+    {
+      "id": "glm-5.3",
+      "display_name": "GLM-5.3",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "high", "max"],
+          "default": "max"
+        },
+        { "format": "AnthropicMessages", "field": "output_config.effort", "values": "未知", "default": "未知" },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["low", "high", "max"],
+          "default": "max"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["overview", "glm53", "chat", "limits", "response-ref"]
+    },
+    {
+      "id": "glm-5.3-flash",
+      "display_name": "GLM-5.3-Flash",
+      "formats": ["ChatCompletions"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "high", "max"],
+          "default": "max"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["overview", "flash", "chat", "thinking", "limits"]
+    },
+    {
+      "id": "glm-5.3-flashx",
+      "display_name": "GLM-5.3-FlashX",
+      "formats": ["ChatCompletions"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "high", "max"],
+          "default": "max"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["overview", "flash", "chat", "thinking", "limits"]
+    }
+  ],
+  "model_list": { "url": "厂商未提供", "src": ["index"] },
+  "balance": { "url": "厂商未提供", "src": ["index"] },
+  "sources": {
+    "intro": { "url": "https://docs.bigmodel.cn/cn/api/introduction", "read": "2026-12-27" },
+    "chat": { "url": "https://docs.bigmodel.cn/api-reference/模型-api/对话补全", "read": "2026-12-27" },
+    "cache": { "url": "https://docs.bigmodel.cn/cn/guide/capabilities/cache", "read": "2026-12-27" },
+    "errors": { "url": "https://docs.bigmodel.cn/cn/api/api-code", "read": "2026-12-27" },
+    "claude": { "url": "https://docs.bigmodel.cn/cn/guide/develop/claude/introduction", "read": "2026-12-27" },
+    "responses": { "url": "https://docs.bigmodel.cn/cn/guide/develop/responses/introduction", "read": "2026-12-27" },
+    "response-ref": { "url": "https://docs.bigmodel.cn/api-reference/response/创建-response", "read": "2026-12-27" },
+    "overview": { "url": "https://docs.bigmodel.cn/cn/guide/start/model-overview", "read": "2026-12-27" },
+    "glm54": { "url": "https://docs.bigmodel.cn/cn/guide/models/glm-5.4", "read": "2026-12-27" },
+    "glm53": { "url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3", "read": "2026-12-27" },
+    "flash": { "url": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash", "read": "2026-12-27" },
+    "switch": { "url": "https://docs.bigmodel.cn/cn/coding-plan/latest-model", "read": "2026-12-27" },
+    "codex": { "url": "https://docs.bigmodel.cn/cn/coding-plan/tool/codex", "read": "2026-12-27" },
+    "releases": { "url": "https://docs.bigmodel.cn/cn/update/new-releases", "read": "2026-12-27" },
+    "limits": { "url": "https://docs.bigmodel.cn/cn/guide/start/concept-param", "read": "2026-12-27" },
+    "thinking": { "url": "https://docs.bigmodel.cn/cn/guide/capabilities/thinking", "read": "2026-12-27" },
+    "pricing": { "url": "https://docs.bigmodel.cn/cn/guide/start/pricing", "read": "2026-12-27" },
+    "keys": { "url": "https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management", "read": "2026-12-27" },
+    "terms": { "url": "https://docs.bigmodel.cn/cn/terms/user-agreement", "read": "2026-12-27" },
+    "index": { "url": "https://docs.bigmodel.cn/llms.txt", "read": "2026-12-27" }
+  },
+  "unknown": {
+    "/endpoints/1/cache/mode": { "pages": ["claude", "cache"] },
+    "/endpoints/1/cache/marker": { "pages": ["claude", "cache"] },
+    "/endpoints/1/usage/fresh": { "pages": ["claude", "cache"] },
+    "/endpoints/1/usage/cache_read": { "pages": ["claude", "cache"] },
+    "/endpoints/1/usage/output": { "pages": ["claude", "cache"] },
+    "/endpoints/1/usage/thinking": { "pages": ["claude", "cache"] },
+    "/endpoints/1/errors/rate_limit": { "pages": ["claude", "errors"] },
+    "/endpoints/1/errors/balance": { "pages": ["claude", "errors"] },
+    "/endpoints/1/errors/window": { "pages": ["claude", "errors"] },
+    "/endpoints/1/errors/context_too_long": { "pages": ["claude", "errors"] },
+    "/endpoints/2/errors/rate_limit": {
+      "pages": ["response-ref", "responses", "errors"],
+      "note": "error.code 是 rate_limit_exceeded，没给状态码；和对话格式的数字码不是一套"
+    },
+    "/endpoints/2/errors/balance": {
+      "pages": ["response-ref", "responses", "errors"],
+      "note": "error.code 有 insufficient_quota、quota_exceeded、usage_limit_reached、usage_not_included，没给状态码，也没分哪个是余额"
+    },
+    "/endpoints/2/errors/window": { "pages": ["response-ref", "responses", "errors"], "note": "同上" },
+    "/endpoints/2/errors/context_too_long": {
+      "pages": ["response-ref", "responses", "errors"],
+      "note": "error.code 是 context_length_exceeded，没给状态码"
+    },
+    "/models/0/cache_min_tokens": { "pages": ["cache", "pricing"] },
+    "/models/1/effort/1/values": {
+      "pages": ["switch", "glm53", "claude", "thinking"],
+      "note": "模型页只写了对话格式的 low、high、max；这个格式的对照表只写了 GLM-5.4"
+    },
+    "/models/1/effort/1/default": { "pages": ["switch", "glm53", "claude", "thinking"], "note": "同上" },
+    "/models/1/cache_min_tokens": { "pages": ["cache", "pricing"] },
+    "/models/2/cache_min_tokens": { "pages": ["cache", "pricing"] },
+    "/models/3/cache_min_tokens": { "pages": ["cache", "pricing"] }
+  }
+}

@@ -1,0 +1,226 @@
+{
+  "id": "tencent-hunyuan",
+  "display_name": "腾讯混元（TokenHub）",
+  "site": "国内站",
+  "credential": "tencent-hunyuan",
+  "billing": {"mode": "按量", "src": ["price"]},
+  "terms": {"url": "https://cloud.tencent.com/document/product/301/129852", "src": ["terms"]},
+  "note": "按用量计费，这里用广州地域的密钥，和新加坡地域的不通用。联网搜索要先在控制台开通资源包，没开通时照样回答，只是没有搜。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://tokenhub.tencentmaas.com/v1",
+      "auth": {"header": "authorization", "prefix": "Bearer "},
+      "headers": [],
+      "output_limit_field": "max_completion_tokens",
+      "cache": {"mode": "未知", "marker": "未知"},
+      "usage": {
+        "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
+        "cache_read": ["prompt_tokens_details.cached_tokens"],
+        "output": ["completion_tokens"],
+        "thinking": ["completion_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [{"status": 429}],
+        "balance": [{"status": 402}],
+        "window": [
+          {"status": 429, "field": "error.code", "equals": "429004"},
+          {"status": 429, "field": "error.message", "starts_with": "Token usage exceeds the current model TPD"}
+        ],
+        "context_too_long": [{"status": 400, "field": "error.code", "equals": "400003"}]
+      },
+      "src": ["overview", "chat", "errors"]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://tokenhub.tencentmaas.com",
+      "auth": {"header": "x-api-key", "prefix": ""},
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": {"mode": "未知", "marker": "cache_control"},
+      "usage": {
+        "fresh": ["input_tokens", "cache_creation_input_tokens"],
+        "cache_read": ["cache_read_input_tokens"],
+        "output": ["output_tokens"],
+        "thinking": "未知"
+      },
+      "errors": {
+        "rate_limit": [{"status": 429}],
+        "balance": [{"status": 402}],
+        "window": [
+          {"status": 429, "field": "error.message", "starts_with": "Token usage exceeds the current model TPD"}
+        ],
+        "context_too_long": [{"status": 400, "field": "error.message", "starts_with": "Input tokens "}]
+      },
+      "src": ["overview", "messages", "errors"]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://tokenhub.tencentmaas.com/v1",
+      "auth": {"header": "authorization", "prefix": "Bearer "},
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "cache": {"mode": "未知", "marker": "未知"},
+      "usage": {
+        "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
+        "cache_read": ["input_tokens_details.cached_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [{"status": 429}],
+        "balance": [{"status": 402}],
+        "window": [
+          {"status": 429, "field": "error.code", "equals": "429004"},
+          {"status": 429, "field": "error.message", "starts_with": "Token usage exceeds the current model TPD"}
+        ],
+        "context_too_long": [{"status": 400, "field": "error.code", "equals": "400003"}]
+      },
+      "src": ["overview", "responses", "errors"]
+    }
+  ],
+  "models": [
+    {
+      "id": "hy4",
+      "display_name": "混元 Hy4",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 64000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["no_think", "high"],
+          "default": "high"
+        },
+        {"format": "AnthropicMessages", "field": "output_config.effort", "values": "未知", "default": "未知"},
+        {"format": "Responses", "field": "reasoning.effort", "values": "未知", "default": "未知"}
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["list", "guide", "thinking", "search", "price", "responses", "messages"]
+    },
+    {
+      "id": "hy3",
+      "display_name": "混元 Hy3",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 256000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["no_think", "low", "high"],
+          "default": "high"
+        },
+        {"format": "AnthropicMessages", "field": "output_config.effort", "values": "未知", "default": "未知"},
+        {"format": "Responses", "field": "reasoning.effort", "values": "未知", "default": "未知"}
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["list", "guide", "thinking", "search", "price", "responses", "messages"]
+    },
+    {
+      "id": "hy4-flash",
+      "display_name": "混元 Hy4.1 Flash",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 64000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["no_think", "high"],
+          "default": "high"
+        },
+        {"format": "AnthropicMessages", "field": "output_config.effort", "values": "未知", "default": "未知"},
+        {"format": "Responses", "field": "reasoning.effort", "values": "未知", "default": "未知"}
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["list", "guide", "thinking", "search", "price", "responses", "messages"]
+    }
+  ],
+  "model_list": {
+    "url": "https://tokenhub.tencentmaas.com/v1/models",
+    "format": "ChatCompletions",
+    "src": ["overview"]
+  },
+  "balance": {"url": "未知", "src": ["balance-api"]},
+  "sources": {
+    "list": {"url": "https://cloud.tencent.com/document/product/1823/130051", "read": "2026-12-27"},
+    "overview": {"url": "https://cloud.tencent.com/document/product/1823/130079", "read": "2026-12-27"},
+    "guide": {"url": "https://cloud.tencent.com/document/product/1823/132252", "read": "2026-12-27"},
+    "thinking": {"url": "https://cloud.tencent.com/document/product/1823/131208", "read": "2026-12-27"},
+    "chat": {"url": "https://cloud.tencent.com/document/product/1823/135872", "read": "2026-12-27"},
+    "responses": {"url": "https://cloud.tencent.com/document/product/1823/135873", "read": "2026-12-27"},
+    "messages": {"url": "https://cloud.tencent.com/document/product/1823/135874", "read": "2026-12-27"},
+    "search": {"url": "https://cloud.tencent.com/document/product/1823/132358", "read": "2026-12-27"},
+    "errors": {"url": "https://cloud.tencent.com/document/product/1823/131595", "read": "2026-12-27"},
+    "cache-guide": {"url": "https://cloud.tencent.com/document/product/1823/131410", "read": "2026-12-27"},
+    "price": {"url": "https://cloud.tencent.com/document/product/1823/130055", "read": "2026-12-27"},
+    "balance-api": {"url": "https://cloud.tencent.com/document/product/555/20253", "read": "2026-12-27"},
+    "terms": {"url": "https://cloud.tencent.com/document/product/301/129852", "read": "2026-12-27"}
+  },
+  "unknown": {
+    "/endpoints/0/cache/mode": {
+      "pages": ["chat", "cache-guide", "list"],
+      "note": "模型表写支持缓存，另有可选的 prompt_cache_key，但没写不带它会不会自动缓存"
+    },
+    "/endpoints/0/cache/marker": {
+      "pages": ["chat", "cache-guide", "list"],
+      "note": "模型表写支持缓存，另有可选的 prompt_cache_key，但没写不带它会不会自动缓存"
+    },
+    "/endpoints/1/cache/mode": {
+      "pages": ["messages", "cache-guide", "list"],
+      "note": "只说部分支持 cache_control，没写混元算不算、不标会不会自动缓存"
+    },
+    "/endpoints/1/usage/thinking": {"pages": ["messages"], "note": "用量字段清单里没有单列思考的一项"},
+    "/endpoints/2/cache/mode": {"pages": ["responses", "cache-guide", "list"], "note": "同对话格式"},
+    "/endpoints/2/cache/marker": {"pages": ["responses", "cache-guide", "list"], "note": "同对话格式"},
+    "/models/0/effort/1/values": {
+      "pages": ["thinking", "messages"],
+      "note": "接口字段收 low、medium、high、xhigh、max，但写明各模型支持不一，没列混元收哪几档"
+    },
+    "/models/0/effort/1/default": {"pages": ["thinking", "messages"]},
+    "/models/0/effort/2/values": {
+      "pages": ["thinking", "responses"],
+      "note": "接口字段收 none、low、medium、high，没写混元各档怎么对应、默认哪档"
+    },
+    "/models/0/effort/2/default": {"pages": ["thinking", "responses"]},
+    "/models/0/cache_min_tokens": {"pages": ["list", "cache-guide", "price"]},
+    "/models/1/effort/1/values": {
+      "pages": ["thinking", "messages"],
+      "note": "接口字段收 low、medium、high、xhigh、max，但写明各模型支持不一，没列混元收哪几档"
+    },
+    "/models/1/effort/1/default": {"pages": ["thinking", "messages"]},
+    "/models/1/effort/2/values": {
+      "pages": ["thinking", "responses"],
+      "note": "接口字段收 none、low、medium、high，没写混元各档怎么对应、默认哪档"
+    },
+    "/models/1/effort/2/default": {"pages": ["thinking", "responses"]},
+    "/models/1/cache_min_tokens": {"pages": ["list", "cache-guide", "price"]},
+    "/models/2/effort/1/values": {
+      "pages": ["thinking", "messages"],
+      "note": "接口字段收 low、medium、high、xhigh、max，但写明各模型支持不一，没列混元收哪几档"
+    },
+    "/models/2/effort/1/default": {"pages": ["thinking", "messages"]},
+    "/models/2/effort/2/values": {
+      "pages": ["thinking", "responses"],
+      "note": "接口字段收 none、low、medium、high，没写混元各档怎么对应、默认哪档"
+    },
+    "/models/2/effort/2/default": {"pages": ["thinking", "responses"]},
+    "/models/2/cache_min_tokens": {"pages": ["list", "cache-guide", "price"]},
+    "/balance/url": {
+      "pages": ["balance-api", "price", "errors"],
+      "note": "费用中心有 DescribeAccountBalance，但它是云账号的管理接口，TokenHub 的密钥查不了"
+    }
+  }
+}

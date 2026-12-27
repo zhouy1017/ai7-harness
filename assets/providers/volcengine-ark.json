@@ -1,0 +1,285 @@
+{
+  "id": "volcengine-ark",
+  "display_name": "火山引擎方舟（豆包）",
+  "site": "国内站",
+  "credential": "volcengine-ark",
+  "billing": {"mode": "按量", "src": ["price"]},
+  "terms": {"url": "https://www.volcengine.com/docs/82379/1104498", "src": ["terms"]},
+  "note": "按用量计费。方舟另卖的 Coding Plan、Agent Plan 套餐用另外的地址，不能填在这里。联网搜索要先在控制台开通。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "auth": {"header": "authorization", "prefix": "Bearer "},
+      "headers": [],
+      "output_limit_field": "max_completion_tokens",
+      "cache": {"mode": "自动", "marker": "无"},
+      "usage": {
+        "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
+        "cache_read": ["prompt_tokens_details.cached_tokens"],
+        "output": ["completion_tokens"],
+        "thinking": ["completion_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [
+          {"status": 429, "field": "error.code", "starts_with": "RateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "ModelAccountRpmRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "ModelAccountTpmRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "APIAccountRpmRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "AccountRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "ModelAccountConcurrentRequestsLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "RequestBurstTooFast"},
+          {"status": 429, "field": "error.code", "equals": "ServerOverloaded"}
+        ],
+        "balance": [
+          {"status": 403, "field": "error.code", "equals": "AccountOverdueError"},
+          {"status": 403, "field": "error.code", "equals": "OperationDenied.ServiceOverdue"},
+          {"status": 429, "field": "error.code", "equals": "SetLimitExceeded"},
+          {"status": 429, "field": "error.message", "starts_with": "Your account ["}
+        ],
+        "window": [
+          {"status": 429, "field": "error.code", "equals": "ModelAccountTpdRateLimitExceeded"},
+          {"status": 429, "field": "error.message", "starts_with": "You have exceeded the "}
+        ],
+        "context_too_long": [{"status": 400, "field": "error.code", "equals": "OutofContextError"}]
+      },
+      "src": ["chat", "cache", "errors"]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://ark.cn-beijing.volces.com/api/compatible",
+      "auth": {"header": "x-api-key", "prefix": ""},
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": {"mode": "自动", "marker": "无"},
+      "usage": {
+        "fresh": ["input_tokens", "cache_creation_input_tokens"],
+        "cache_read": ["cache_read_input_tokens"],
+        "output": ["output_tokens"],
+        "thinking": "未知"
+      },
+      "errors": {
+        "rate_limit": [
+          {"status": 429, "field": "error.code", "starts_with": "RateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "ModelAccountRpmRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "ModelAccountTpmRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "APIAccountRpmRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "AccountRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "ModelAccountConcurrentRequestsLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "RequestBurstTooFast"},
+          {"status": 429, "field": "error.code", "equals": "ServerOverloaded"}
+        ],
+        "balance": [
+          {"status": 403, "field": "error.code", "equals": "AccountOverdueError"},
+          {"status": 403, "field": "error.code", "equals": "OperationDenied.ServiceOverdue"},
+          {"status": 429, "field": "error.code", "equals": "SetLimitExceeded"},
+          {"status": 429, "field": "error.message", "starts_with": "Your account ["}
+        ],
+        "window": [
+          {"status": 429, "field": "error.code", "equals": "ModelAccountTpdRateLimitExceeded"},
+          {"status": 429, "field": "error.message", "starts_with": "You have exceeded the "}
+        ],
+        "context_too_long": [{"status": 400, "field": "error.code", "equals": "OutofContextError"}]
+      },
+      "src": ["messages", "cache", "errors"]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "auth": {"header": "authorization", "prefix": "Bearer "},
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "cache": {"mode": "两者", "marker": "caching"},
+      "usage": {
+        "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
+        "cache_read": ["input_tokens_details.cached_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [
+          {"status": 429, "field": "error.code", "starts_with": "RateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "ModelAccountRpmRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "ModelAccountTpmRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "APIAccountRpmRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "AccountRateLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "ModelAccountConcurrentRequestsLimitExceeded"},
+          {"status": 429, "field": "error.code", "equals": "RequestBurstTooFast"},
+          {"status": 429, "field": "error.code", "equals": "ServerOverloaded"}
+        ],
+        "balance": [
+          {"status": 403, "field": "error.code", "equals": "AccountOverdueError"},
+          {"status": 403, "field": "error.code", "equals": "OperationDenied.ServiceOverdue"},
+          {"status": 429, "field": "error.code", "equals": "SetLimitExceeded"},
+          {"status": 429, "field": "error.message", "starts_with": "Your account ["}
+        ],
+        "window": [
+          {"status": 429, "field": "error.code", "equals": "ModelAccountTpdRateLimitExceeded"},
+          {"status": 429, "field": "error.message", "starts_with": "You have exceeded the "}
+        ],
+        "context_too_long": [{"status": 400, "field": "error.code", "equals": "OutofContextError"}]
+      },
+      "src": ["responses", "migration", "resp-thinking", "cache", "errors"]
+    }
+  ],
+  "models": [
+    {
+      "id": "doubao-seed-2-1-pro-260915",
+      "display_name": "豆包 Seed 2.1 Pro",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 262144,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["minimal", "low", "medium", "high"],
+          "default": "high"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["minimal", "low", "medium", "high"],
+          "default": "high"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["minimal", "low", "medium", "high"],
+          "default": "high"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["list", "models-api", "thinking", "cache", "web"]
+    },
+    {
+      "id": "doubao-seed-2-2-turbo-261215",
+      "display_name": "豆包 Seed 2.2 Turbo",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1024000,
+      "max_output_tokens": 262144,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["minimal", "low", "high", "max"],
+          "default": "high"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["minimal", "low", "high", "max"],
+          "default": "high"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["minimal", "low", "high", "max"],
+          "default": "high"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["list", "responses", "thinking", "cache", "web"]
+    },
+    {
+      "id": "doubao-seed-2-1-lite-260915",
+      "display_name": "豆包 Seed 2.1 Lite",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1024000,
+      "max_output_tokens": 256000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["minimal", "low", "medium", "high"],
+          "default": "high"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["minimal", "low", "medium", "high"],
+          "default": "high"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["minimal", "low", "medium", "high"],
+          "default": "high"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["list", "thinking", "cache", "web"]
+    },
+    {
+      "id": "doubao-seed-2-0-mini-260428",
+      "display_name": "豆包 Seed 2.0 Mini",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 256000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["minimal", "low", "medium", "high"],
+          "default": "medium"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["minimal", "low", "medium", "high"],
+          "default": "medium"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["minimal", "low", "medium", "high"],
+          "default": "medium"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["list", "thinking", "cache", "web"]
+    }
+  ],
+  "model_list": {
+    "url": "https://ark.cn-beijing.volces.com/api/v3/models",
+    "format": "ChatCompletions",
+    "src": ["models-api"]
+  },
+  "balance": {"url": "未知", "src": ["balance-api"]},
+  "sources": {
+    "list": {"url": "https://docs.volcengine.com/docs/ark/model-list?lang=zh", "read": "2026-12-27"},
+    "price": {"url": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh", "read": "2026-12-27"},
+    "thinking": {"url": "https://docs.volcengine.com/docs/ark/deep-thinking", "read": "2026-12-27"},
+    "resp-thinking": {"url": "https://docs.volcengine.com/docs/ark/responses-api-deep-thinking", "read": "2026-12-27"},
+    "chat": {"url": "https://docs.volcengine.com/docs/82379/1494384?lang=zh", "read": "2026-12-27"},
+    "responses": {"url": "https://docs.volcengine.com/docs/ark/create-model-responses-api?lang=zh", "read": "2026-12-27"},
+    "migration": {"url": "https://docs.volcengine.com/docs/ark/responses-api-migration?lang=zh", "read": "2026-12-27"},
+    "messages": {"url": "https://docs.volcengine.com/docs/ark/messages-api?lang=zh", "read": "2026-12-27"},
+    "cache": {"url": "https://docs.volcengine.com/docs/ark/context-cache?lang=zh", "read": "2026-12-27"},
+    "web": {"url": "https://docs.volcengine.com/docs/ark/web-search?lang=zh", "read": "2026-12-27"},
+    "errors": {"url": "https://docs.volcengine.com/docs/ark/error-codes?lang=zh", "read": "2026-12-27"},
+    "models-api": {"url": "https://docs.volcengine.com/docs/ark/models-api?lang=zh", "read": "2026-12-27"},
+    "balance-api": {"url": "https://docs.volcengine.com/docs/6269/1223898?lang=zh", "read": "2026-12-27"},
+    "terms": {"url": "https://docs.volcengine.com/docs/82379/1104498", "read": "2026-12-27"}
+  },
+  "unknown": {
+    "/endpoints/1/usage/thinking": {"pages": ["messages", "cache"], "note": "用量字段清单里没有单列思考的一项"},
+    "/balance/url": {
+      "pages": ["balance-api", "price", "errors"],
+      "note": "费用中心有 QueryBalanceAcct，但它在云账号的管理接口上，方舟的密钥查不了"
+    }
+  }
+}

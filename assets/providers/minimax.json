@@ -1,0 +1,597 @@
+{
+  "id": "minimax",
+  "display_name": "MiniMax 开放平台",
+  "site": "国内站",
+  "credential": "minimax",
+  "billing": {
+    "mode": "按量",
+    "src": [
+      "pricing",
+      "usage"
+    ]
+  },
+  "terms": {
+    "url": "https://platform.minimax.cn/protocol/user-agreement",
+    "src": [
+      "terms"
+    ]
+  },
+  "note": "按用量计费，从账户余额里扣。填普通的按量付费密钥。订阅套餐（M Plan）是另一种密钥，不能混用。查余额要另外申请的管理密钥。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://api.minimax.cn/v1",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [],
+      "output_limit_field": "max_completion_tokens",
+      "cache": {
+        "mode": "自动",
+        "marker": "无"
+      },
+      "usage": {
+        "fresh": [
+          "prompt_tokens",
+          "-prompt_tokens_details.cached_tokens"
+        ],
+        "cache_read": [
+          "prompt_tokens_details.cached_tokens"
+        ],
+        "output": [
+          "completion_tokens"
+        ],
+        "thinking": "未知"
+      },
+      "errors": {
+        "rate_limit": "未知",
+        "balance": "未知",
+        "window": "未知",
+        "context_too_long": "未知"
+      },
+      "src": [
+        "chat",
+        "openai",
+        "cache",
+        "errors"
+      ]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://api.minimax.cn/anthropic",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": {
+        "mode": "自动",
+        "marker": "无"
+      },
+      "usage": {
+        "fresh": [
+          "input_tokens",
+          "cache_creation_input_tokens"
+        ],
+        "cache_read": [
+          "cache_read_input_tokens"
+        ],
+        "output": [
+          "output_tokens"
+        ],
+        "thinking": "厂商未提供"
+      },
+      "errors": {
+        "rate_limit": [
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "rate_limit_error"
+          }
+        ],
+        "balance": "未知",
+        "window": "未知",
+        "context_too_long": "未知"
+      },
+      "src": [
+        "messages",
+        "anthropic",
+        "cache",
+        "errors"
+      ]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://api.minimax.cn/v1",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "cache": {
+        "mode": "自动",
+        "marker": "无"
+      },
+      "usage": {
+        "fresh": [
+          "input_tokens",
+          "-input_tokens_details.cached_tokens"
+        ],
+        "cache_read": [
+          "input_tokens_details.cached_tokens"
+        ],
+        "output": [
+          "output_tokens"
+        ],
+        "thinking": [
+          "output_tokens_details.reasoning_tokens"
+        ]
+      },
+      "errors": {
+        "rate_limit": "未知",
+        "balance": "未知",
+        "window": "未知",
+        "context_too_long": "未知"
+      },
+      "src": [
+        "responses",
+        "cache",
+        "errors"
+      ]
+    }
+  ],
+  "models": [
+    {
+      "id": "MiniMax-M4",
+      "display_name": "MiniMax M4",
+      "formats": [
+        "ChatCompletions",
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 256000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        }
+      ],
+      "tools": true,
+      "web_search": [
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "matrix",
+        "chat",
+        "messages",
+        "responses",
+        "search",
+        "cache"
+      ]
+    },
+    {
+      "id": "MiniMax-M4-Highspeed",
+      "display_name": "MiniMax M4 高速版",
+      "formats": [
+        "ChatCompletions",
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 256000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        }
+      ],
+      "tools": true,
+      "web_search": [
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "matrix",
+        "chat",
+        "messages",
+        "responses",
+        "search",
+        "cache"
+      ]
+    },
+    {
+      "id": "MiniMax-M3.1-Flash",
+      "display_name": "MiniMax M3.1 Flash",
+      "formats": [
+        "ChatCompletions",
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 512000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        }
+      ],
+      "tools": true,
+      "web_search": [
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "matrix",
+        "chat",
+        "messages",
+        "responses",
+        "search",
+        "cache"
+      ]
+    },
+    {
+      "id": "MiniMax-M3",
+      "display_name": "MiniMax M3",
+      "formats": [
+        "ChatCompletions",
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 512000,
+      "effort": [],
+      "tools": true,
+      "web_search": [
+        "AnthropicMessages",
+        "Responses"
+      ],
+      "cache_min_tokens": "未知",
+      "legacy": true,
+      "src": [
+        "matrix",
+        "chat",
+        "messages",
+        "responses",
+        "search",
+        "cache",
+        "pricing"
+      ]
+    }
+  ],
+  "model_list": {
+    "url": "https://api.minimax.cn/v1/models",
+    "format": "ChatCompletions",
+    "src": [
+      "models"
+    ]
+  },
+  "balance": {
+    "url": "https://api.minimax.cn/v1/admin/balance",
+    "kind": "minimax-balance",
+    "fields": {
+      "remaining": "available_amount",
+      "currency": "currency",
+      "granted": "voucher_balance",
+      "topped_up": "cash_balance"
+    },
+    "src": [
+      "balance",
+      "admin"
+    ]
+  },
+  "sources": {
+    "matrix": {
+      "url": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+      "read": "2026-12-27"
+    },
+    "chat": {
+      "url": "https://platform.minimax.cn/docs/api-reference/text-chat-openai",
+      "read": "2026-12-27"
+    },
+    "openai": {
+      "url": "https://platform.minimax.cn/docs/api-reference/text-openai-api",
+      "read": "2026-12-27"
+    },
+    "messages": {
+      "url": "https://platform.minimax.cn/docs/api-reference/text-chat-anthropic",
+      "read": "2026-12-27"
+    },
+    "anthropic": {
+      "url": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+      "read": "2026-12-27"
+    },
+    "responses": {
+      "url": "https://platform.minimax.cn/docs/api-reference/responses-create",
+      "read": "2026-12-27"
+    },
+    "search": {
+      "url": "https://platform.minimax.cn/docs/guides/server-tools",
+      "read": "2026-12-27"
+    },
+    "cache": {
+      "url": "https://platform.minimax.cn/docs/api-reference/text-prompt-caching",
+      "read": "2026-12-27"
+    },
+    "errors": {
+      "url": "https://platform.minimax.cn/docs/api-reference/errorcode",
+      "read": "2026-12-27"
+    },
+    "pricing": {
+      "url": "https://platform.minimax.cn/docs/pricing/overview",
+      "read": "2026-12-27"
+    },
+    "usage": {
+      "url": "https://platform.minimax.cn/docs/m-plan/usage-rules",
+      "read": "2026-12-27"
+    },
+    "models": {
+      "url": "https://platform.minimax.cn/docs/api-reference/models/openai/list-models",
+      "read": "2026-12-27"
+    },
+    "balance": {
+      "url": "https://platform.minimax.cn/docs/api-reference/admin/account/balance",
+      "read": "2026-12-27"
+    },
+    "admin": {
+      "url": "https://platform.minimax.cn/docs/api-reference/admin/overview",
+      "read": "2026-12-27"
+    },
+    "terms": {
+      "url": "https://platform.minimax.cn/protocol/user-agreement",
+      "read": "2026-12-27"
+    }
+  },
+  "unknown": {
+    "/endpoints/0/usage/thinking": {
+      "pages": [
+        "chat",
+        "openai",
+        "cache",
+        "errors"
+      ]
+    },
+    "/endpoints/0/errors/rate_limit": {
+      "pages": [
+        "chat",
+        "openai",
+        "cache",
+        "errors"
+      ],
+      "note": "应答里有 base_resp.status_code 1002，但没写 HTTP 状态码"
+    },
+    "/endpoints/0/errors/balance": {
+      "pages": [
+        "chat",
+        "openai",
+        "cache",
+        "errors"
+      ],
+      "note": "错误码 1008 是余额不足，但没写 HTTP 状态码"
+    },
+    "/endpoints/0/errors/window": {
+      "pages": [
+        "chat",
+        "openai",
+        "cache",
+        "errors"
+      ],
+      "note": "套餐额度类错误码是 2056、2062、2067，没写 HTTP 状态码"
+    },
+    "/endpoints/0/errors/context_too_long": {
+      "pages": [
+        "chat",
+        "openai",
+        "cache",
+        "errors"
+      ],
+      "note": "错误码页只有 1039「Token 限制」，没写是不是装不下，也没写 HTTP 状态码"
+    },
+    "/endpoints/1/errors/balance": {
+      "pages": [
+        "messages",
+        "anthropic",
+        "cache",
+        "errors"
+      ],
+      "note": "错误码 1008 是余额不足，但没写 HTTP 状态码"
+    },
+    "/endpoints/1/errors/window": {
+      "pages": [
+        "messages",
+        "anthropic",
+        "cache",
+        "errors"
+      ],
+      "note": "套餐额度类错误码是 2056、2062、2067，没写 HTTP 状态码"
+    },
+    "/endpoints/1/errors/context_too_long": {
+      "pages": [
+        "messages",
+        "anthropic",
+        "cache",
+        "errors"
+      ],
+      "note": "错误码页只有 1039「Token 限制」，没写是不是装不下，也没写 HTTP 状态码"
+    },
+    "/endpoints/2/errors/rate_limit": {
+      "pages": [
+        "responses",
+        "cache",
+        "errors"
+      ],
+      "note": "应答里有 base_resp.status_code 1002，但没写 HTTP 状态码"
+    },
+    "/endpoints/2/errors/balance": {
+      "pages": [
+        "responses",
+        "cache",
+        "errors"
+      ],
+      "note": "错误码 1008 是余额不足，但没写 HTTP 状态码"
+    },
+    "/endpoints/2/errors/window": {
+      "pages": [
+        "responses",
+        "cache",
+        "errors"
+      ],
+      "note": "套餐额度类错误码是 2056、2062、2067，没写 HTTP 状态码"
+    },
+    "/endpoints/2/errors/context_too_long": {
+      "pages": [
+        "responses",
+        "cache",
+        "errors"
+      ],
+      "note": "错误码页只有 1039「Token 限制」，没写是不是装不下，也没写 HTTP 状态码"
+    },
+    "/models/0/cache_min_tokens": {
+      "pages": [
+        "matrix",
+        "chat",
+        "messages",
+        "responses",
+        "search",
+        "cache"
+      ]
+    },
+    "/models/1/cache_min_tokens": {
+      "pages": [
+        "matrix",
+        "chat",
+        "messages",
+        "responses",
+        "search",
+        "cache"
+      ]
+    },
+    "/models/2/cache_min_tokens": {
+      "pages": [
+        "matrix",
+        "chat",
+        "messages",
+        "responses",
+        "search",
+        "cache"
+      ]
+    },
+    "/models/3/cache_min_tokens": {
+      "pages": [
+        "matrix",
+        "chat",
+        "messages",
+        "responses",
+        "search",
+        "cache"
+      ]
+    }
+  }
+}

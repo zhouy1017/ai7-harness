@@ -1,0 +1,185 @@
+{
+  "id": "google-gemini",
+  "display_name": "Google Gemini 官方",
+  "site": "不分站",
+  "credential": "google-gemini",
+  "billing": { "mode": "按量", "src": ["billing"] },
+  "terms": { "url": "https://aistudio.google.com/docs/terms", "src": ["terms"] },
+  "note": "按用量计费，有预付和后付两种。部分模型有免费额度，旗舰模型只能付费用。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "Gemini",
+      "base_url": "https://generativelanguage.googleapis.com",
+      "auth": { "header": "x-goog-api-key", "prefix": "" },
+      "headers": [],
+      "output_limit_field": "generationConfig.maxOutputTokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["promptTokenCount", "toolUsePromptTokenCount", "-cachedContentTokenCount"],
+        "cache_read": ["cachedContentTokenCount"],
+        "output": ["candidatesTokenCount", "thoughtsTokenCount"],
+        "thinking": ["thoughtsTokenCount"]
+      },
+      "errors": {
+        "rate_limit": [{"status": 429}],
+        "balance": [{"status": 402}],
+        "window": "未知",
+        "context_too_long": "未知"
+      },
+      "src": ["generate", "key", "caching", "billing", "api-errors", "trouble", "limits", "pricing"]
+    }
+  ],
+  "models": [
+    {
+      "id": "gemini-4-carbon",
+      "display_name": "Gemini Carbon",
+      "formats": ["Gemini"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "Gemini",
+          "field": "generationConfig.thinkingConfig.thinkingLevel",
+          "values": ["LOW", "MEDIUM", "HIGH"],
+          "default": "MEDIUM"
+        }
+      ],
+      "tools": true,
+      "web_search": ["Gemini"],
+      "cache_min_tokens": 4096,
+      "legacy": false,
+      "src": ["carbon", "models", "thinking", "generate", "caching", "pricing"]
+    },
+    {
+      "id": "gemini-4-neon",
+      "display_name": "Gemini Neon",
+      "formats": ["Gemini"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "Gemini",
+          "field": "generationConfig.thinkingConfig.thinkingLevel",
+          "values": ["LOW", "MEDIUM", "HIGH", "XHIGH"],
+          "default": "HIGH"
+        }
+      ],
+      "tools": true,
+      "web_search": ["Gemini"],
+      "cache_min_tokens": 4096,
+      "legacy": false,
+      "src": ["neon", "models", "thinking", "generate", "caching", "pricing"]
+    },
+    {
+      "id": "gemini-helium",
+      "display_name": "Gemini Helium",
+      "formats": ["Gemini"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "Gemini",
+          "field": "generationConfig.thinkingConfig.thinkingLevel",
+          "values": ["MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"],
+          "default": "HIGH"
+        }
+      ],
+      "tools": true,
+      "web_search": ["Gemini"],
+      "cache_min_tokens": 4096,
+      "legacy": false,
+      "src": ["helium", "models", "thinking", "generate", "caching", "pricing"]
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "display_name": "Gemini Hydrogen",
+      "formats": ["Gemini"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "Gemini",
+          "field": "generationConfig.thinkingConfig.thinkingLevel",
+          "values": ["LOW", "MEDIUM", "HIGH", "XHIGH"],
+          "default": "HIGH"
+        }
+      ],
+      "tools": true,
+      "web_search": ["Gemini"],
+      "cache_min_tokens": 4096,
+      "legacy": false,
+      "src": ["hydrogen", "models", "thinking", "generate", "caching", "pricing"]
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "display_name": "Gemini 3.8 Flash",
+      "formats": ["Gemini"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "Gemini",
+          "field": "generationConfig.thinkingConfig.thinkingLevel",
+          "values": ["LOW", "MEDIUM", "HIGH"],
+          "default": "MEDIUM"
+        }
+      ],
+      "tools": true,
+      "web_search": ["Gemini"],
+      "cache_min_tokens": 4096,
+      "legacy": false,
+      "src": ["flash", "models", "thinking", "generate", "caching", "pricing"]
+    },
+    {
+      "id": "gemini-3.5-flash-lite",
+      "display_name": "Gemini 3.5 Flash-Lite",
+      "formats": ["Gemini"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "Gemini",
+          "field": "generationConfig.thinkingConfig.thinkingLevel",
+          "values": ["MINIMAL", "LOW", "MEDIUM", "HIGH"],
+          "default": "MINIMAL"
+        }
+      ],
+      "tools": true,
+      "web_search": ["Gemini"],
+      "cache_min_tokens": 4096,
+      "legacy": false,
+      "src": ["lite", "models", "thinking", "generate", "caching", "pricing"]
+    }
+  ],
+  "model_list": {
+    "url": "https://generativelanguage.googleapis.com/v1beta/models",
+    "format": "Gemini",
+    "src": ["list", "key"]
+  },
+  "balance": { "url": "厂商未提供", "src": ["billing"] },
+  "sources": {
+    "generate": { "url": "https://aistudio.google.com/api-reference/generate-content", "read": "2026-12-27" },
+    "key": { "url": "https://aistudio.google.com/docs/api-key", "read": "2026-12-27" },
+    "caching": { "url": "https://aistudio.google.com/docs/caching", "read": "2026-12-27" },
+    "billing": { "url": "https://aistudio.google.com/docs/billing", "read": "2026-12-27" },
+    "api-errors": { "url": "https://aistudio.google.com/docs/api-errors", "read": "2026-12-27" },
+    "trouble": { "url": "https://aistudio.google.com/docs/troubleshooting", "read": "2026-12-27" },
+    "limits": { "url": "https://aistudio.google.com/docs/rate-limits", "read": "2026-12-27" },
+    "pricing": { "url": "https://aistudio.google.com/docs/pricing", "read": "2026-12-27" },
+    "models": { "url": "https://aistudio.google.com/docs/models", "read": "2026-12-27" },
+    "thinking": { "url": "https://aistudio.google.com/docs/thinking", "read": "2026-12-27" },
+    "carbon": { "url": "https://aistudio.google.com/docs/models/gemini-4-carbon", "read": "2026-12-27" },
+    "neon": { "url": "https://aistudio.google.com/docs/models/gemini-4-neon", "read": "2026-12-27" },
+    "helium": { "url": "https://aistudio.google.com/docs/models/gemini-helium", "read": "2026-12-27" },
+    "hydrogen": { "url": "https://aistudio.google.com/docs/models/gemini-4-hydrogen", "read": "2026-12-27" },
+    "flash": { "url": "https://aistudio.google.com/docs/models/gemini-3.8-flash", "read": "2026-12-27" },
+    "lite": { "url": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite", "read": "2026-12-27" },
+    "list": { "url": "https://aistudio.google.com/api-reference/models/list-models", "read": "2026-12-27" },
+    "terms": { "url": "https://aistudio.google.com/docs/terms", "read": "2026-12-27" }
+  },
+  "unknown": {
+    "/endpoints/0/errors/window": { "pages": ["billing", "limits", "api-errors"], "note": "每日额度、10 分钟花费上限和每分钟限流同为 429，分不开；月度花费上限停服时返回什么没写" },
+    "/endpoints/0/errors/context_too_long": { "pages": ["api-errors", "trouble", "generate"] }
+  }
+}

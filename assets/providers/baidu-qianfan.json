@@ -1,0 +1,150 @@
+{
+  "id": "baidu-qianfan",
+  "display_name": "百度智能云千帆（文心）",
+  "site": "国内站",
+  "credential": "baidu-qianfan",
+  "billing": {"mode": "按量", "src": ["price", "product"]},
+  "terms": {"url": "https://cloud.baidu.com/doc/qianfan/s/Cmh4stmpy", "src": ["terms"]},
+  "note": "按用量计费。千帆另卖的 Coding Plan、Token Plan 用专门的密钥和地址，不能填在这里。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://qianfan.baidubce.com/v2",
+      "auth": {"header": "authorization", "prefix": "Bearer "},
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": {"mode": "自动", "marker": "无"},
+      "usage": {
+        "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
+        "cache_read": ["prompt_tokens_details.cached_tokens"],
+        "output": ["completion_tokens"],
+        "thinking": ["completion_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [{"status": 429, "field": "error.type", "equals": "rate_limit_exceeded"}],
+        "balance": [{"status": 403, "field": "error.code", "equals": "account_overdue"}],
+        "window": "厂商未提供",
+        "context_too_long": [
+          {"status": 400, "field": "error.code", "equals": "tokens_too_long"},
+          {"status": 400, "field": "error.code", "equals": "characters_too_long"}
+        ]
+      },
+      "src": ["chat", "usage", "thinking", "prompt-cache", "errors-api"]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://qianfan.baidubce.com/anthropic",
+      "auth": {"header": "x-api-key", "prefix": ""},
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": {"mode": "未知", "marker": "未知"},
+      "usage": {"fresh": "未知", "cache_read": "未知", "output": "未知", "thinking": "未知"},
+      "errors": {"rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知"},
+      "src": ["anthropic", "errors-api"]
+    }
+  ],
+  "models": [
+    {
+      "id": "ernie-5.1",
+      "display_name": "文心 ERNIE 5.1",
+      "formats": ["ChatCompletions", "AnthropicMessages"],
+      "context_tokens": 128000,
+      "max_output_tokens": 65536,
+      "effort": [{"format": "AnthropicMessages", "field": "未知", "values": "未知", "default": "未知"}],
+      "tools": true,
+      "web_search": ["ChatCompletions"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["list", "thinking", "tools", "search", "anthropic", "list2", "prompt-cache"]
+    },
+    {
+      "id": "ernie-5.5-flash-preview",
+      "display_name": "文心 ERNIE 5.5 Flash（预览版）",
+      "formats": ["ChatCompletions", "AnthropicMessages"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 1000000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "medium", "high"],
+          "default": "high"
+        },
+        {"format": "AnthropicMessages", "field": "未知", "values": "未知", "default": "未知"}
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["list", "thinking", "tools", "search", "anthropic", "prompt-cache"]
+    },
+    {
+      "id": "ernie-light-dt-1.0",
+      "display_name": "文心 ERNIE Light DT 1.0",
+      "formats": ["ChatCompletions", "AnthropicMessages"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "high", "max"],
+          "default": "max"
+        },
+        {"format": "AnthropicMessages", "field": "未知", "values": "未知", "default": "未知"}
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["list", "thinking", "tools", "search", "anthropic", "prompt-cache"]
+    }
+  ],
+  "model_list": {"url": "https://qianfan.baidubce.com/v2/models", "format": "ChatCompletions", "src": ["models-api"]},
+  "balance": {"url": "未知", "src": ["balance-api"]},
+  "sources": {
+    "list": {"url": "https://cloud.baidu.com/doc/qianfan-docs/s/7m95lyy43", "read": "2026-12-27"},
+    "list2": {"url": "https://cloud.baidu.com/doc/qianfan/s/rmh4stp0j", "read": "2026-12-27"},
+    "chat": {"url": "https://cloud.baidu.com/doc/qianfan-api/s/3m7of64lb", "read": "2026-12-27"},
+    "anthropic": {"url": "https://cloud.baidu.com/doc/qianfan-docs/s/6mh3e6gjp", "read": "2026-12-27"},
+    "thinking": {"url": "https://cloud.baidu.com/doc/qianfan-docs/s/Wm95lyynv", "read": "2026-12-27"},
+    "tools": {"url": "https://cloud.baidu.com/doc/qianfan-docs/s/xm95lyys5", "read": "2026-12-27"},
+    "search": {"url": "https://cloud.baidu.com/doc/qianfan-docs/s/Wm8r4sw29", "read": "2026-12-27"},
+    "prompt-cache": {"url": "https://cloud.baidu.com/doc/qianfan-docs/s/7m8r1wke3", "read": "2026-12-27"},
+    "usage": {"url": "https://cloud.baidu.com/doc/qianfan-docs/s/km96ryv9w", "read": "2026-12-27"},
+    "errors-api": {"url": "https://cloud.baidu.com/doc/qianfan-api/s/Om9b4yj3w", "read": "2026-12-27"},
+    "price": {"url": "https://cloud.baidu.com/doc/qianfan-docs/s/Jm8r1826a", "read": "2026-12-27"},
+    "product": {"url": "https://cloud.baidu.com/product/qianfan.html", "read": "2026-12-27"},
+    "balance-api": {"url": "https://cloud.baidu.com/doc/Finance/s/Skhtyytwu", "read": "2026-12-27"},
+    "models-api": {"url": "https://cloud.baidu.com/doc/qianfan-api/s/Dmba8k71y", "read": "2026-12-27"},
+    "terms": {"url": "https://cloud.baidu.com/doc/qianfan/s/Cmh4stmpy", "read": "2026-12-27"}
+  },
+  "unknown": {
+    "/endpoints/1/cache/mode": {"pages": ["anthropic", "errors-api"]},
+    "/endpoints/1/cache/marker": {"pages": ["anthropic", "errors-api"]},
+    "/endpoints/1/usage/fresh": {"pages": ["anthropic", "errors-api"]},
+    "/endpoints/1/usage/cache_read": {"pages": ["anthropic", "errors-api"]},
+    "/endpoints/1/usage/output": {"pages": ["anthropic", "errors-api"]},
+    "/endpoints/1/usage/thinking": {"pages": ["anthropic", "errors-api"]},
+    "/endpoints/1/errors/balance": {"pages": ["anthropic", "errors-api"]},
+    "/endpoints/1/errors/window": {"pages": ["anthropic", "errors-api"]},
+    "/endpoints/1/errors/context_too_long": {"pages": ["anthropic", "errors-api"]},
+    "/models/0/effort/0/field": {"pages": ["anthropic", "thinking"]},
+    "/models/0/effort/0/values": {"pages": ["anthropic", "thinking"]},
+    "/models/0/effort/0/default": {"pages": ["anthropic", "thinking"]},
+    "/models/0/cache_min_tokens": {"pages": ["prompt-cache", "chat"], "note": "缓存页的支持清单里没有这个模型"},
+    "/models/1/effort/1/field": {"pages": ["anthropic", "thinking"]},
+    "/models/1/effort/1/values": {"pages": ["anthropic", "thinking"]},
+    "/models/1/effort/1/default": {"pages": ["anthropic", "thinking"]},
+    "/models/1/cache_min_tokens": {"pages": ["prompt-cache", "chat"]},
+    "/models/2/effort/1/field": {"pages": ["anthropic", "thinking"]},
+    "/models/2/effort/1/values": {"pages": ["anthropic", "thinking"]},
+    "/models/2/effort/1/default": {"pages": ["anthropic", "thinking"]},
+    "/models/2/cache_min_tokens": {"pages": ["prompt-cache", "chat"]},
+    "/balance/url": {
+      "pages": ["balance-api", "price", "errors-api"],
+      "note": "财务中心有查余额的接口，但要用云账号的 AccessKey，千帆的密钥查不了"
+    }
+  }
+}

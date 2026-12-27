@@ -1,0 +1,149 @@
+{
+  "id": "mistral",
+  "display_name": "Mistral 官方",
+  "site": "不分站",
+  "credential": "mistral",
+  "billing": { "mode": "按量", "src": ["billing"] },
+  "terms": { "url": "https://legal.mistral.ai/terms/commercial-terms-of-service/", "src": ["terms"] },
+  "note": "按用量计费：先用套餐内含的月额度，超出部分从预付额度里扣，要先开通按量付费。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://api.mistral.ai/v1",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": { "mode": "显式标记", "marker": "prompt_cache_key" },
+      "usage": {
+        "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
+        "cache_read": ["prompt_tokens_details.cached_tokens"],
+        "output": ["completion_tokens"],
+        "thinking": "厂商未提供"
+      },
+      "errors": {
+        "rate_limit": [
+          { "status": 429, "field": "code", "equals": "1300" },
+          { "status": 429, "field": "code", "equals": "3505" },
+          { "status": 429, "field": "code", "equals": "3801" }
+        ],
+        "balance": [
+          { "status": 402, "field": "code", "equals": "2308" },
+          { "status": 402, "field": "code", "equals": "2302" },
+          { "status": 402, "field": "code", "equals": "2314" }
+        ],
+        "window": [
+          { "status": 402, "field": "code", "equals": "2303" },
+          { "status": 402, "field": "code", "equals": "2300" },
+          { "status": 402, "field": "code", "equals": "2309" },
+          { "status": 402, "field": "code", "equals": "2310" },
+          { "status": 402, "field": "code", "equals": "2311" },
+          { "status": 402, "field": "code", "equals": "2312" },
+          { "status": 402, "field": "code", "equals": "2313" }
+        ],
+        "context_too_long": [{"status": 400, "field": "code", "equals": "3059"}]
+      },
+      "src": ["chat", "cache", "errors"]
+    }
+  ],
+  "models": [
+    {
+      "id": "mistral-large-4",
+      "display_name": "Mistral Large 4",
+      "formats": ["ChatCompletions"],
+      "context_tokens": 1000000,
+      "max_output_tokens": "未知",
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "medium", "high"],
+          "default": "high"
+        }
+      ],
+      "tools": true,
+      "web_search": [],
+      "cache_min_tokens": 64,
+      "legacy": false,
+      "src": ["large", "models", "reasoning", "cache", "web"]
+    },
+    {
+      "id": "mistral-small-2603",
+      "display_name": "Mistral Small 4",
+      "formats": ["ChatCompletions"],
+      "context_tokens": 256000,
+      "max_output_tokens": "未知",
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["none", "high"],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": [],
+      "cache_min_tokens": 64,
+      "legacy": false,
+      "src": ["small", "models", "reasoning", "cache", "web"]
+    },
+    {
+      "id": "mistral-5-flash",
+      "display_name": "Mistral 5 Flash（预览版）",
+      "formats": ["ChatCompletions"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 256000,
+      "effort": "未知",
+      "tools": true,
+      "web_search": [],
+      "cache_min_tokens": 64,
+      "legacy": false,
+      "src": ["flash", "models", "reasoning", "cache", "web"]
+    },
+    {
+      "id": "mistral-5-nano",
+      "display_name": "Mistral 5 Nano（预览版）",
+      "formats": ["ChatCompletions"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 256000,
+      "effort": "未知",
+      "tools": true,
+      "web_search": [],
+      "cache_min_tokens": 64,
+      "legacy": false,
+      "src": ["nano", "models", "reasoning", "cache", "web"]
+    }
+  ],
+  "model_list": { "url": "https://api.mistral.ai/v1/models", "format": "ChatCompletions", "src": ["list"] },
+  "balance": { "url": "厂商未提供", "src": ["billing"] },
+  "sources": {
+    "chat": { "url": "https://docs.mistral.ai/api/endpoint/chat", "read": "2026-12-27" },
+    "cache": { "url": "https://docs.mistral.ai/inference/conversations/advanced/prompt-caching", "read": "2026-12-27" },
+    "errors": { "url": "https://docs.mistral.ai/resources/error-glossary", "read": "2026-12-27" },
+    "models": { "url": "https://docs.mistral.ai/models.md", "read": "2026-12-27" },
+    "reasoning": { "url": "https://docs.mistral.ai/inference/conversations/reasoning", "read": "2026-12-27" },
+    "web": { "url": "https://docs.mistral.ai/studio/agents/agent-tools/websearch.md", "read": "2026-12-27" },
+    "large": { "url": "https://docs.mistral.ai/models/mistral-large-4-0.md", "read": "2026-12-27" },
+    "small": { "url": "https://docs.mistral.ai/models/mistral-small-4-0-26-03.md", "read": "2026-12-27" },
+    "flash": { "url": "https://docs.mistral.ai/models/mistral-5-flash.md", "read": "2026-12-27" },
+    "nano": { "url": "https://docs.mistral.ai/models/mistral-5-nano.md", "read": "2026-12-27" },
+    "flash-card": { "url": "https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview", "read": "2026-12-27" },
+    "nano-card": { "url": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview", "read": "2026-12-27" },
+    "list": { "url": "https://docs.mistral.ai/api/endpoint/models", "read": "2026-12-27" },
+    "billing": { "url": "https://docs.mistral.ai/admin/billing-usage/billing", "read": "2026-12-27" },
+    "terms": { "url": "https://legal.mistral.ai/terms/commercial-terms-of-service/", "read": "2026-12-27" }
+  },
+  "unknown": {
+    "/models/0/max_output_tokens": { "pages": ["large", "small", "chat"] },
+    "/models/1/max_output_tokens": { "pages": ["large", "small", "chat"] },
+    "/models/1/effort/0/default": { "pages": ["small", "reasoning", "chat"] },
+    "/models/2/effort": {
+      "pages": ["flash", "reasoning", "flash-card"],
+      "note": "官方权重页写 low、high、max，默认 high，但那是自己部署用的；接口文档没列这个模型"
+    },
+    "/models/3/effort": {
+      "pages": ["nano", "reasoning", "nano-card"],
+      "note": "官方权重页写 low、high、max，默认 high，但那是自己部署用的；接口文档没列这个模型"
+    }
+  }
+}

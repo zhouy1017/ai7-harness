@@ -1,0 +1,212 @@
+{
+  "id": "alibaba-bailian",
+  "display_name": "阿里云百炼（通义千问）",
+  "site": "国内站",
+  "credential": "alibaba-bailian",
+  "billing": {"mode": "按量", "src": ["base-url"]},
+  "terms": {
+    "url": "https://terms.alicdn.com/legal-agreement/terms/common_platform_service/20230728213935489/20230728213935489.html",
+    "src": ["terms"]
+  },
+  "note": "按用量计费，这里用的是北京地域的按量密钥。百炼另卖的 Coding Plan 和 Token Plan 套餐只许在编程工具里交互使用，密钥和地址都不同，不能填在这里。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth": {"header": "authorization", "prefix": "Bearer "},
+      "headers": [],
+      "output_limit_field": "max_completion_tokens",
+      "cache": {"mode": "两者", "marker": "cache_control"},
+      "usage": {
+        "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
+        "cache_read": ["prompt_tokens_details.cached_tokens"],
+        "output": ["completion_tokens"],
+        "thinking": ["completion_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [{"status": 429}],
+        "balance": [
+          {"status": 400, "field": "error.code", "equals": "Arrearage"},
+          {"status": 403, "field": "error.code", "equals": "Arrearage"},
+          {"status": 403, "field": "error.code", "equals": "AllocationQuota.FreeTierOnly"},
+          {"status": 429, "field": "error.code", "equals": "PrepaidBillOverdue"},
+          {"status": 429, "field": "error.code", "equals": "PostpaidBillOverdue"}
+        ],
+        "window": [{"status": 429, "field": "error.code", "equals": "BudgetLimitExceeded"}],
+        "context_too_long": [
+          {"status": 400, "field": "error.code", "equals": "context_length_exceeded"},
+          {"status": 400, "field": "error.message", "starts_with": "Range of input length should be"}
+        ]
+      },
+      "src": ["base-url", "chat", "cache", "cache-qwen4", "errors"]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://dashscope.aliyuncs.com/apps/anthropic",
+      "auth": {"header": "x-api-key", "prefix": ""},
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": {"mode": "两者", "marker": "cache_control"},
+      "usage": {
+        "fresh": ["input_tokens", "cache_creation_input_tokens"],
+        "cache_read": ["cache_read_input_tokens"],
+        "output": ["output_tokens"],
+        "thinking": "未知"
+      },
+      "errors": {"rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知"},
+      "src": ["base-url", "messages", "cache", "cache-qwen4", "errors"]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth": {"header": "authorization", "prefix": "Bearer "},
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "cache": {"mode": "自动", "marker": "无"},
+      "usage": {
+        "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
+        "cache_read": ["input_tokens_details.cached_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [{"status": 429}],
+        "balance": [
+          {"status": 400, "field": "error.code", "equals": "Arrearage"},
+          {"status": 403, "field": "error.code", "equals": "Arrearage"},
+          {"status": 403, "field": "error.code", "equals": "AllocationQuota.FreeTierOnly"},
+          {"status": 429, "field": "error.code", "equals": "PrepaidBillOverdue"},
+          {"status": 429, "field": "error.code", "equals": "PostpaidBillOverdue"}
+        ],
+        "window": [{"status": 429, "field": "error.code", "equals": "BudgetLimitExceeded"}],
+        "context_too_long": [
+          {"status": 400, "field": "error.code", "equals": "context_length_exceeded"},
+          {"status": 400, "field": "error.message", "starts_with": "Range of input length should be"}
+        ]
+      },
+      "src": ["base-url", "responses", "cache", "errors"]
+    }
+  ],
+  "models": [
+    {
+      "id": "qwen4-max",
+      "display_name": "千问4 Max",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["none", "low", "high", "xhigh"],
+          "default": "high"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["low", "high", "xhigh"],
+          "default": "high"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["none", "low", "high", "xhigh"],
+          "default": "high"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["qwen4", "models", "chat", "messages", "responses", "web", "cache", "cache-qwen4"]
+    },
+    {
+      "id": "qwen3.7-plus",
+      "display_name": "千问3.7 Plus",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [],
+      "tools": true,
+      "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["qwen37", "models", "chat", "messages", "responses", "web", "cache"]
+    },
+    {
+      "id": "qwen3.8-flash",
+      "display_name": "千问3.8 Flash",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["none", "low", "medium", "xhigh"],
+          "default": "xhigh"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["low", "medium", "xhigh"],
+          "default": "xhigh"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["none", "low", "medium", "xhigh"],
+          "default": "xhigh"
+        }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["qwen38f", "models", "chat", "messages", "responses", "web", "cache"]
+    }
+  ],
+  "model_list": {
+    "url": "https://dashscope.aliyuncs.com/api/v1/models",
+    "format": "ChatCompletions",
+    "src": ["list-api", "base-url"]
+  },
+  "balance": {"url": "未知", "src": ["balance-api"]},
+  "sources": {
+    "base-url": {"url": "https://help.aliyun.com/zh/model-studio/base-url", "read": "2026-12-27"},
+    "models": {"url": "https://help.aliyun.com/zh/model-studio/text-generation-model/", "read": "2026-12-27"},
+    "qwen4": {"url": "https://help.aliyun.com/zh/model-studio/qwen4-max", "read": "2026-12-27"},
+    "qwen37": {"url": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus", "read": "2026-12-27"},
+    "qwen38f": {"url": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash", "read": "2026-12-27"},
+    "chat": {
+      "url": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
+      "read": "2026-12-27"
+    },
+    "messages": {"url": "https://help.aliyun.com/zh/model-studio/anthropic-api-messages", "read": "2026-12-27"},
+    "responses": {"url": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-responses", "read": "2026-12-27"},
+    "web": {"url": "https://help.aliyun.com/zh/model-studio/web-search", "read": "2026-12-27"},
+    "cache": {"url": "https://help.aliyun.com/zh/model-studio/context-cache", "read": "2026-12-27"},
+    "cache-qwen4": {"url": "https://help.aliyun.com/zh/model-studio/explicit-cache-qwen4", "read": "2026-12-27"},
+    "errors": {"url": "https://help.aliyun.com/zh/model-studio/error-code", "read": "2026-12-27"},
+    "list-api": {"url": "https://help.aliyun.com/zh/model-studio/list-models", "read": "2026-12-27"},
+    "balance-api": {
+      "url": "https://help.aliyun.com/en/user-center/developer-reference/api-bssopenapi-2017-12-14-overview",
+      "read": "2026-12-27"
+    },
+    "terms": {
+      "url": "https://terms.alicdn.com/legal-agreement/terms/common_platform_service/20230728213935489/20230728213935489.html",
+      "read": "2026-12-27"
+    }
+  },
+  "unknown": {
+    "/endpoints/1/usage/thinking": {"pages": ["messages", "cache"], "note": "用量字段清单里没有单列思考的一项"},
+    "/endpoints/1/errors/balance": {"pages": ["errors", "messages"]},
+    "/endpoints/1/errors/window": {"pages": ["errors", "messages"]},
+    "/endpoints/1/errors/context_too_long": {"pages": ["errors", "messages"]},
+    "/balance/url": {
+      "pages": ["balance-api", "base-url", "errors"],
+      "note": "费用中心有 QueryAccountBalance，但要用云账号的 AccessKey，百炼的密钥查不了"
+    }
+  }
+}

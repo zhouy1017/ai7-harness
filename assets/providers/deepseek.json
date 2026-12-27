@@ -1,0 +1,161 @@
+{
+  "id": "deepseek",
+  "display_name": "DeepSeek 开放平台",
+  "site": "不分站",
+  "credential": "deepseek",
+  "billing": { "mode": "按量", "src": ["pricing", "balance"] },
+  "terms": {
+    "url": "https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html",
+    "src": ["terms"]
+  },
+  "note": "按用量计费，从账户余额里扣。北京时间工作日 9 点到 12 点、14 点到 18 点价格加倍，法定节假日除外。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://api.deepseek.com",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["prompt_cache_miss_tokens"],
+        "cache_read": ["prompt_cache_hit_tokens"],
+        "output": ["completion_tokens"],
+        "thinking": ["completion_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [{ "status": 429 }],
+        "balance": [{ "status": 402 }],
+        "window": "厂商未提供",
+        "context_too_long": "未知"
+      },
+      "src": ["home", "chat", "cache", "errors", "rate"]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://api.deepseek.com/anthropic",
+      "auth": { "header": "x-api-key", "prefix": "" },
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["input_tokens", "cache_creation_input_tokens"],
+        "cache_read": ["cache_read_input_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.thinking_tokens"]
+      },
+      "errors": {
+        "rate_limit": [{ "status": 429, "field": "error.type", "equals": "rate_limit_error" }],
+        "balance": [{ "status": 402, "field": "error.type", "equals": "billing_error" }],
+        "window": "厂商未提供",
+        "context_too_long": "未知"
+      },
+      "src": ["anthropic", "messages", "cache", "errors"]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://api.deepseek.com",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
+        "cache_read": ["input_tokens_details.cached_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [{ "status": 429 }],
+        "balance": [{ "status": 402 }],
+        "window": "厂商未提供",
+        "context_too_long": "未知"
+      },
+      "src": ["home", "responses", "response-ref", "cache", "errors"]
+    }
+  ],
+  "models": [
+    {
+      "id": "deepseek-flash",
+      "display_name": "DeepSeek V4.1 Flash",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 393216,
+      "effort": [
+        { "format": "ChatCompletions", "field": "reasoning_effort", "values": ["none", "low", "high", "max"], "default": "high" },
+        { "format": "AnthropicMessages", "field": "output_config.effort", "values": ["none", "low", "high", "max"], "default": "high" },
+        { "format": "Responses", "field": "reasoning.effort", "values": ["none", "low", "high", "max"], "default": "high" }
+      ],
+      "tools": true,
+      "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["pricing", "models", "chat", "thinking", "messages", "response-ref", "web", "cache"]
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "display_name": "DeepSeek V4 Pro",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 393216,
+      "effort": [
+        { "format": "ChatCompletions", "field": "reasoning_effort", "values": ["none", "low", "high", "max"], "default": "high" },
+        { "format": "AnthropicMessages", "field": "output_config.effort", "values": ["none", "low", "high", "max"], "default": "high" },
+        { "format": "Responses", "field": "reasoning.effort", "values": ["none", "low", "high", "max"], "default": "high" }
+      ],
+      "tools": true,
+      "web_search": ["AnthropicMessages", "Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["pricing", "models", "chat", "thinking", "messages", "response-ref", "anthropic", "responses", "cache"]
+    }
+  ],
+  "model_list": {
+    "url": "https://api.deepseek.com/models",
+    "format": "ChatCompletions",
+    "src": ["models", "home"]
+  },
+  "balance": {
+    "url": "https://api.deepseek.com/user/balance",
+    "kind": "deepseek-balance",
+    "fields": {
+      "available": "is_available",
+      "currency": "balance_infos[].currency",
+      "remaining": "balance_infos[].total_balance",
+      "granted": "balance_infos[].granted_balance",
+      "topped_up": "balance_infos[].topped_up_balance"
+    },
+    "src": ["balance", "home"]
+  },
+  "sources": {
+    "home": { "url": "https://api-docs.deepseek.com/", "read": "2026-12-27" },
+    "pricing": { "url": "https://api-docs.deepseek.com/quick_start/pricing", "read": "2026-12-27" },
+    "chat": { "url": "https://api-docs.deepseek.com/api/create-chat-completion", "read": "2026-12-27" },
+    "thinking": { "url": "https://api-docs.deepseek.com/guides/thinking_mode", "read": "2026-12-27" },
+    "cache": { "url": "https://api-docs.deepseek.com/guides/kv_cache", "read": "2026-12-27" },
+    "errors": { "url": "https://api-docs.deepseek.com/quick_start/error_codes", "read": "2026-12-27" },
+    "rate": { "url": "https://api-docs.deepseek.com/quick_start/rate_limit", "read": "2026-12-27" },
+    "anthropic": { "url": "https://api-docs.deepseek.com/guides/anthropic_api", "read": "2026-12-27" },
+    "messages": { "url": "https://api-docs.deepseek.com/api/create-message", "read": "2026-12-27" },
+    "responses": { "url": "https://api-docs.deepseek.com/guides/responses_api", "read": "2026-12-27" },
+    "response-ref": { "url": "https://api-docs.deepseek.com/api/create-response", "read": "2026-12-27" },
+    "web": { "url": "https://api-docs.deepseek.com/guides/web_tools", "read": "2026-12-27" },
+    "models": { "url": "https://api-docs.deepseek.com/api/list-models", "read": "2026-12-27" },
+    "balance": { "url": "https://api-docs.deepseek.com/api/get-user-balance", "read": "2026-12-27" },
+    "terms": {
+      "url": "https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html",
+      "read": "2026-12-27"
+    }
+  },
+  "unknown": {
+    "/endpoints/0/errors/context_too_long": { "pages": ["errors", "chat", "rate"] },
+    "/endpoints/1/errors/context_too_long": { "pages": ["errors", "messages", "anthropic"] },
+    "/endpoints/2/errors/context_too_long": {
+      "pages": ["errors", "responses", "response-ref"],
+      "note": "只说装不下返回 400，没给能和别的 400 区分的错误码"
+    },
+    "/models/0/cache_min_tokens": { "pages": ["cache", "pricing"] },
+    "/models/1/cache_min_tokens": { "pages": ["cache", "pricing"] }
+  }
+}

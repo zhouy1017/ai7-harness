@@ -1,0 +1,144 @@
+{
+  "id": "anthropic",
+  "display_name": "Claude 官方（Anthropic）",
+  "site": "不分站",
+  "credential": "anthropic",
+  "billing": { "mode": "按量", "src": ["pricing"] },
+  "terms": { "url": "https://www.anthropic.com/legal/commercial-terms", "src": ["terms"] },
+  "note": "按用量计费。每月有花费上限，到顶后要等下个月或提高上限。Haiku 5.5 一次送入超过 10 万个计费单位时单价更高。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://api.anthropic.com",
+      "auth": { "header": "x-api-key", "prefix": "" },
+      "headers": [{"name": "anthropic-version", "value": "2023-06-01"}],
+      "output_limit_field": "max_tokens",
+      "cache": { "mode": "显式标记", "marker": "cache_control" },
+      "usage": {
+        "fresh": ["input_tokens", "cache_creation_input_tokens"],
+        "cache_read": ["cache_read_input_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.thinking_tokens"]
+      },
+      "errors": {
+        "rate_limit": [{"status": 429, "field": "error.type", "equals": "rate_limit_error"}],
+        "balance": [{"status": 402, "field": "error.type", "equals": "billing_error"}],
+        "window": [
+          { "status": 429, "field": "error.details.error_code", "equals": "enforced_spend_limit_reached" },
+          { "status": 400, "field": "error.message", "starts_with": "You have reached your specified API usage limits" },
+          { "status": 400, "field": "error.message", "starts_with": "You have reached your specified workspace API usage limits" }
+        ],
+        "context_too_long": [
+          { "status": 400, "field": "error.message", "starts_with": "prompt is too long" },
+          { "status": 413, "field": "error.type", "equals": "request_too_large" }
+        ]
+      },
+      "src": ["api", "versions", "errors", "limits", "cache", "thinking-bill", "context"]
+    }
+  ],
+  "models": [
+    {
+      "id": "claude-fable-5-2",
+      "display_name": "Claude Fable 5.2",
+      "formats": ["AnthropicMessages"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["low", "medium", "high", "xhigh", "max"],
+          "default": "high"
+        }
+      ],
+      "tools": true,
+      "web_search": ["AnthropicMessages"],
+      "cache_min_tokens": 512,
+      "legacy": false,
+      "src": ["models", "effort", "cache", "search"]
+    },
+    {
+      "id": "claude-opus-5-6",
+      "display_name": "Claude Opus 5.6",
+      "formats": ["AnthropicMessages"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["low", "medium", "high", "xhigh", "max"],
+          "default": "medium"
+        }
+      ],
+      "tools": true,
+      "web_search": ["AnthropicMessages"],
+      "cache_min_tokens": 512,
+      "legacy": false,
+      "src": ["models", "effort", "cache", "search"]
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "display_name": "Claude Sonnet 5.6",
+      "formats": ["AnthropicMessages"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["low", "medium", "high", "xhigh", "max"],
+          "default": "medium"
+        }
+      ],
+      "tools": true,
+      "web_search": ["AnthropicMessages"],
+      "cache_min_tokens": 512,
+      "legacy": false,
+      "src": ["models", "effort", "cache", "search"]
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "display_name": "Claude Haiku 5.5",
+      "formats": ["AnthropicMessages"],
+      "context_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": ["low", "medium", "high", "xhigh", "max"],
+          "default": "medium"
+        }
+      ],
+      "tools": true,
+      "web_search": ["AnthropicMessages"],
+      "cache_min_tokens": 512,
+      "legacy": false,
+      "src": ["models", "effort", "cache", "search"]
+    }
+  ],
+  "model_list": { "url": "https://api.anthropic.com/v1/models", "format": "AnthropicMessages", "src": ["list", "api"] },
+  "balance": { "url": "厂商未提供", "src": ["api", "limits", "cost"] },
+  "sources": {
+    "api": { "url": "https://platform.claude.com/docs/en/api/overview", "read": "2026-12-27" },
+    "versions": { "url": "https://platform.claude.com/docs/en/api/versioning", "read": "2026-12-27" },
+    "errors": { "url": "https://platform.claude.com/docs/en/api/errors", "read": "2026-12-27" },
+    "limits": { "url": "https://platform.claude.com/docs/en/api/rate-limits", "read": "2026-12-27" },
+    "cache": { "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching", "read": "2026-12-27" },
+    "thinking-bill": { "url": "https://platform.claude.com/docs/en/build-with-claude/thinking/pricing", "read": "2026-12-27" },
+    "context": { "url": "https://platform.claude.com/docs/en/build-with-claude/context-windows", "read": "2026-12-27" },
+    "models": { "url": "https://platform.claude.com/docs/en/about-claude/models/overview", "read": "2026-12-27" },
+    "effort": { "url": "https://platform.claude.com/docs/en/build-with-claude/effort", "read": "2026-12-27" },
+    "search": {
+      "url": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool",
+      "read": "2026-12-27"
+    },
+    "list": { "url": "https://platform.claude.com/docs/en/api/models/list", "read": "2026-12-27" },
+    "pricing": { "url": "https://platform.claude.com/docs/en/about-claude/pricing", "read": "2026-12-27" },
+    "cost": { "url": "https://platform.claude.com/docs/en/manage-claude/usage-cost-api", "read": "2026-12-27" },
+    "terms": { "url": "https://www.anthropic.com/legal/commercial-terms", "read": "2026-12-27" }
+  },
+  "unknown": {}
+}

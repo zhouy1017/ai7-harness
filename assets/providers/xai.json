@@ -1,0 +1,153 @@
+{
+  "id": "xai",
+  "display_name": "xAI 官方（Grok）",
+  "site": "不分站",
+  "credential": "xai",
+  "billing": { "mode": "按量", "src": ["billing"] },
+  "terms": { "url": "https://spacexsi.com/legal/terms-of-service-enterprise", "src": ["terms", "faq"] },
+  "note": "按用量计费，预付额度或月结。一次送入满 20 万个计费单位时整单单价翻倍。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://api.grok.com/v1",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_completion_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
+        "cache_read": ["prompt_tokens_details.cached_tokens"],
+        "output": ["completion_tokens", "completion_tokens_details.reasoning_tokens"],
+        "thinking": ["completion_tokens_details.reasoning_tokens"]
+      },
+      "errors": { "rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知" },
+      "src": ["api", "sdk", "chat", "cache", "cache-usage", "rate", "debug"]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://api.grok.com/v1",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
+        "cache_read": ["input_tokens_details.cached_tokens"],
+        "output": ["output_tokens", "output_tokens_details.reasoning_tokens"],
+        "thinking": ["output_tokens_details.reasoning_tokens"]
+      },
+      "errors": { "rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知" },
+      "src": ["api", "sdk", "responses", "cache", "cache-usage", "rate", "debug"]
+    }
+  ],
+  "models": [
+    {
+      "id": "grok-4.7",
+      "display_name": "Grok 4.7",
+      "formats": ["ChatCompletions", "Responses"],
+      "context_tokens": 500000,
+      "max_output_tokens": "未知",
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "medium", "high", "xhigh"],
+          "default": "high"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["low", "medium", "high", "xhigh"],
+          "default": "high"
+        }
+      ],
+      "tools": true,
+      "web_search": ["Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["grok47", "pricing", "reasoning", "tools", "compare"]
+    },
+    {
+      "id": "grok-4.3",
+      "display_name": "Grok 4.3",
+      "formats": ["ChatCompletions", "Responses"],
+      "context_tokens": 1000000,
+      "max_output_tokens": "未知",
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["none", "low", "medium"],
+          "default": "low"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["none", "low", "medium"],
+          "default": "low"
+        }
+      ],
+      "tools": true,
+      "web_search": ["Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["grok43", "pricing", "reasoning", "tools", "compare"]
+    }
+  ],
+  "model_list": { "url": "https://api.grok.com/v1/models", "format": "ChatCompletions", "src": ["list"] },
+  "balance": { "url": "未知", "src": ["balance", "api"] },
+  "sources": {
+    "api": { "url": "https://docs.grok.com/developers/api-reference", "read": "2026-12-27" },
+    "sdk": { "url": "https://github.com/xai-org/xai-sdk-ts/pull/74", "read": "2026-12-27" },
+    "chat": {
+      "url": "https://docs.grok.com/developers/rest-api-reference/inference/chat-completions",
+      "read": "2026-12-27"
+    },
+    "responses": { "url": "https://docs.grok.com/developers/rest-api-reference/inference/responses", "read": "2026-12-27" },
+    "list": { "url": "https://docs.grok.com/developers/rest-api-reference/inference/models", "read": "2026-12-27" },
+    "cache": { "url": "https://docs.grok.com/developers/advanced-api-usage/prompt-caching", "read": "2026-12-27" },
+    "cache-usage": {
+      "url": "https://docs.grok.com/developers/advanced-api-usage/prompt-caching/usage-and-pricing",
+      "read": "2026-12-27"
+    },
+    "rate": { "url": "https://docs.grok.com/developers/rate-limits", "read": "2026-12-27" },
+    "debug": { "url": "https://docs.grok.com/developers/debugging", "read": "2026-12-27" },
+    "pricing": { "url": "https://docs.grok.com/developers/pricing", "read": "2026-12-27" },
+    "reasoning": { "url": "https://docs.grok.com/developers/model-capabilities/text/reasoning", "read": "2026-12-27" },
+    "compare": { "url": "https://docs.grok.com/developers/model-capabilities/text/comparison", "read": "2026-12-27" },
+    "tools": { "url": "https://docs.grok.com/docs/guides/tools/overview", "read": "2026-12-27" },
+    "grok47": { "url": "https://docs.grok.com/docs/models/grok-4.7", "read": "2026-12-27" },
+    "grok43": { "url": "https://docs.grok.com/docs/models/grok-4.3", "read": "2026-12-27" },
+    "balance": { "url": "https://docs.grok.com/developers/rest-api-reference/management/billing", "read": "2026-12-27" },
+    "billing": { "url": "https://docs.grok.com/console/faq/billing", "read": "2026-12-27" },
+    "manage-billing": { "url": "https://docs.grok.com/console/billing.md", "read": "2026-12-27" },
+    "faq": { "url": "https://docs.grok.com/developers/faq/general", "read": "2026-12-27" },
+    "terms": { "url": "https://spacexsi.com/legal/terms-of-service-enterprise", "read": "2026-12-27" }
+  },
+  "unknown": {
+    "/endpoints/0/errors/balance": {
+      "pages": ["debug", "rate", "billing", "manage-billing"],
+      "note": "只写了额度用完或到花费上限后请求会被拒，没写状态码和错误码"
+    },
+    "/endpoints/0/errors/window": {
+      "pages": ["debug", "rate", "billing", "manage-billing"],
+      "note": "只写了额度用完或到花费上限后请求会被拒，没写状态码和错误码"
+    },
+    "/endpoints/0/errors/context_too_long": { "pages": ["debug", "chat", "responses"] },
+    "/endpoints/1/errors/balance": {
+      "pages": ["debug", "rate", "billing", "manage-billing"],
+      "note": "只写了额度用完或到花费上限后请求会被拒，没写状态码和错误码"
+    },
+    "/endpoints/1/errors/window": {
+      "pages": ["debug", "rate", "billing", "manage-billing"],
+      "note": "只写了额度用完或到花费上限后请求会被拒，没写状态码和错误码"
+    },
+    "/endpoints/1/errors/context_too_long": { "pages": ["debug", "chat", "responses"] },
+    "/models/0/max_output_tokens": { "pages": ["grok47", "grok43", "pricing", "chat"], "note": "只写了上限参数的默认值 128000，没写模型最大输出" },
+    "/models/0/cache_min_tokens": { "pages": ["cache", "cache-usage", "pricing"] },
+    "/models/1/max_output_tokens": { "pages": ["grok47", "grok43", "pricing", "chat"], "note": "只写了上限参数的默认值 128000，没写模型最大输出" },
+    "/models/1/cache_min_tokens": { "pages": ["cache", "cache-usage", "pricing"] },
+    "/balance/url": { "pages": ["balance", "api"], "note": "有公开接口，但要另发的管理密钥和团队编号，现在的格式写不下" }
+  }
+}

@@ -1,0 +1,174 @@
+{
+  "id": "moonshot-kimi",
+  "display_name": "月之暗面 Kimi 开放平台",
+  "site": "国内站",
+  "credential": "moonshot-kimi",
+  "billing": { "mode": "按量", "src": ["pricing"] },
+  "terms": { "url": "https://platform.kimi.com/docs/agreement/modeluse", "src": ["terms"] },
+  "note": "按用量计费，要先充值；和 Kimi 会员、Kimi Code 订阅不是一回事。国内站和国际站的密钥不能混用。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://api.moonshot.cn/v1",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_completion_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
+        "cache_read": ["prompt_tokens_details.cached_tokens"],
+        "output": ["completion_tokens"],
+        "thinking": ["completion_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [
+          { "status": 429, "field": "error.type", "equals": "rate_limit_reached_error" },
+          { "status": 429, "field": "error.type", "equals": "engine_overloaded_error" }
+        ],
+        "balance": [{ "status": 429, "field": "error.type", "equals": "exceeded_current_quota_error" }],
+        "window": "未知",
+        "context_too_long": [{ "status": 400, "field": "error.message", "starts_with": "Input token length too long" }]
+      },
+      "src": ["overview", "chat", "cache", "errors"]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://api.moonshot.cn/anthropic",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["input_tokens", "cache_creation_input_tokens"],
+        "cache_read": ["cache_read_input_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.thinking_tokens"]
+      },
+      "errors": {
+        "rate_limit": [
+          { "status": 429, "field": "error.type", "equals": "rate_limit_reached_error" },
+          { "status": 429, "field": "error.type", "equals": "engine_overloaded_error" }
+        ],
+        "balance": [{ "status": 429, "field": "error.type", "equals": "exceeded_current_quota_error" }],
+        "window": "未知",
+        "context_too_long": [{ "status": 400, "field": "error.message", "starts_with": "Input token length too long" }]
+      },
+      "src": ["overview", "messages", "cache", "errors"]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://api.moonshot.cn/v1",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "cache": { "mode": "自动", "marker": "无" },
+      "usage": {
+        "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
+        "cache_read": ["input_tokens_details.cached_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "rate_limit": [
+          { "status": 429, "field": "error.type", "equals": "rate_limit_reached_error" },
+          { "status": 429, "field": "error.type", "equals": "engine_overloaded_error" }
+        ],
+        "balance": [{ "status": 429, "field": "error.type", "equals": "exceeded_current_quota_error" }],
+        "window": "未知",
+        "context_too_long": [{ "status": 400, "field": "error.message", "starts_with": "Input token length too long" }]
+      },
+      "src": ["overview", "responses", "cache", "errors"]
+    }
+  ],
+  "models": [
+    {
+      "id": "kimi-k3.1-pro",
+      "display_name": "Kimi K3.1 Pro",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 1048576,
+      "effort": [
+        { "format": "ChatCompletions", "field": "reasoning_effort", "values": ["low", "high", "max"], "default": "max" },
+        { "format": "AnthropicMessages", "field": "output_config.effort", "values": ["low", "high", "max"], "default": "max" },
+        { "format": "Responses", "field": "reasoning.effort", "values": ["low", "high", "max"], "default": "max" }
+      ],
+      "tools": true,
+      "web_search": ["Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["models", "params", "pricing", "chat", "messages", "responses", "cache"]
+    },
+    {
+      "id": "kimi-k3.1-pro-highspeed",
+      "display_name": "Kimi K3.1 Pro 高速版",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 1048576,
+      "effort": [
+        { "format": "ChatCompletions", "field": "reasoning_effort", "values": ["low", "high", "max"], "default": "max" },
+        { "format": "AnthropicMessages", "field": "output_config.effort", "values": ["low", "high", "max"], "default": "max" },
+        { "format": "Responses", "field": "reasoning.effort", "values": ["low", "high", "max"], "default": "max" }
+      ],
+      "tools": true,
+      "web_search": ["Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": ["models", "params", "pricing", "chat", "messages", "responses", "cache"]
+    },
+    {
+      "id": "kimi-k3",
+      "display_name": "Kimi K3",
+      "formats": ["ChatCompletions", "AnthropicMessages", "Responses"],
+      "context_tokens": 1048576,
+      "max_output_tokens": 1048576,
+      "effort": [
+        { "format": "ChatCompletions", "field": "reasoning_effort", "values": ["low", "high", "max"], "default": "max" },
+        { "format": "AnthropicMessages", "field": "output_config.effort", "values": ["low", "high", "max"], "default": "max" },
+        { "format": "Responses", "field": "reasoning.effort", "values": ["low", "high", "max"], "default": "max" }
+      ],
+      "tools": true,
+      "web_search": ["Responses"],
+      "cache_min_tokens": "未知",
+      "legacy": true,
+      "src": ["models", "params", "pricing", "chat", "messages", "responses", "cache"]
+    }
+  ],
+  "model_list": { "url": "https://api.moonshot.cn/v1/models", "format": "ChatCompletions", "src": ["list"] },
+  "balance": {
+    "url": "https://api.moonshot.cn/v1/users/me/balance",
+    "kind": "moonshot-kimi-balance",
+    "fields": {
+      "remaining": "data.available_balance",
+      "granted": "data.voucher_balance",
+      "topped_up": "data.cash_balance"
+    },
+    "src": ["balance"]
+  },
+  "sources": {
+    "overview": { "url": "https://platform.kimi.com/docs/api/overview", "read": "2026-12-27" },
+    "models": { "url": "https://platform.kimi.com/docs/models", "read": "2026-12-27" },
+    "params": { "url": "https://platform.kimi.com/docs/api/models-overview", "read": "2026-12-27" },
+    "pricing": { "url": "https://platform.kimi.com/docs/pricing/chat", "read": "2026-12-27" },
+    "chat": { "url": "https://platform.kimi.com/docs/api/chat", "read": "2026-12-27" },
+    "messages": { "url": "https://platform.kimi.com/docs/api/messages", "read": "2026-12-27" },
+    "responses": { "url": "https://platform.kimi.com/docs/api/responses", "read": "2026-12-27" },
+    "cache": { "url": "https://platform.kimi.com/docs/guide/context-caching", "read": "2026-12-27" },
+    "errors": { "url": "https://platform.kimi.com/docs/api/errors", "read": "2026-12-27" },
+    "trouble": { "url": "https://platform.kimi.com/docs/guide/troubleshooting", "read": "2026-12-27" },
+    "list": { "url": "https://platform.kimi.com/docs/api/list-models", "read": "2026-12-27" },
+    "balance": { "url": "https://platform.kimi.com/docs/api/balance", "read": "2026-12-27" },
+    "terms": { "url": "https://platform.kimi.com/docs/agreement/modeluse", "read": "2026-12-27" }
+  },
+  "unknown": {
+    "/endpoints/0/errors/window": {
+      "pages": ["errors", "trouble"],
+      "note": "有按天的量（TPD），错误类型和短时限流相同；原文样例只给了每分钟的（TPM）"
+    },
+    "/endpoints/1/errors/window": { "pages": ["errors", "trouble", "messages"], "note": "同上" },
+    "/endpoints/2/errors/window": { "pages": ["errors", "trouble", "responses"], "note": "同上" },
+    "/models/0/cache_min_tokens": { "pages": ["cache"], "note": "只说不满一块的内容不进缓存，没给块大小" },
+    "/models/1/cache_min_tokens": { "pages": ["cache"] },
+    "/models/2/cache_min_tokens": { "pages": ["cache"] }
+  }
+}
