@@ -25,11 +25,14 @@ pub(crate) struct Delta {
     /// 有计入改动的旧段（含删掉的）和新段。
     pub(crate) old: BTreeSet<ParagraphId>,
     pub(crate) new: BTreeSet<ParagraphId>,
+    /// 新旧两边按同一个段号比过的段。
+    weighed: BTreeSet<ParagraphId>,
 }
 
 impl Delta {
     pub(crate) fn untouched(&self) -> bool {
-        self.counted == 0 && !self.keyword && !self.reshaped
+        // 字数记在别处、段里的字却换了的（两段短话对调），也不算没动。
+        self.counted == 0 && !self.keyword && !self.reshaped && self.new.is_empty()
     }
 }
 
@@ -154,6 +157,7 @@ pub(crate) fn compare(
     // 段号还在的，这一段改没改以段号为准：有重复句时配对器可能记到文字相同的另一段上。
     let now: HashMap<ParagraphId, &str> =
         news.iter().map(|&at| (new[at].id, new[at].text)).collect();
+    // 字数不在这里再加：挪过的段会算两遍。关键词要认。
     for &at in &olds {
         let Paragraph { id, text } = old[at];
         match now.get(&id) {
@@ -161,13 +165,13 @@ pub(crate) fn compare(
                 delta.old.remove(&id);
                 delta.new.remove(&id);
             }
-            Some(&after)
-                if !(delta.old.contains(&id) && delta.new.contains(&id))
-                    && !regrouped.contains(&id)
-                    && weigh(text, after, lexicon, harmless).counts() =>
-            {
-                delta.old.insert(id);
-                delta.new.insert(id);
+            Some(&after) if !delta.weighed.contains(&id) && !regrouped.contains(&id) => {
+                let weight = weigh(text, after, lexicon, harmless);
+                delta.keyword |= weight.keyword;
+                if weight.counts() {
+                    delta.old.insert(id);
+                    delta.new.insert(id);
+                }
             }
             _ => {}
         }
@@ -208,6 +212,9 @@ impl Delta {
         harmless: &[Harmless],
     ) {
         let weight = weigh(old.0, new.0, lexicon, harmless);
+        if old.1 == new.1 {
+            self.weighed.extend(old.1);
+        }
         self.keyword |= weight.keyword;
         self.counted += weight.size;
         self.largest = self.largest.max(weight.size);

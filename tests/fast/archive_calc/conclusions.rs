@@ -373,3 +373,25 @@ fn a_change_to_a_repeated_line_is_charged_to_that_paragraph() {
         );
     }
 }
+
+/// 短段对调后，引用其中一段的发现和全书判断都要更新。
+#[test]
+fn a_finding_on_a_swapped_short_paragraph_is_reopened() {
+    let filler = thousand();
+    for gap in [0, 1, 3, 8] {
+        let mut before = refs(&filler);
+        before.insert(1, "十七岁。");
+        before.insert(2 + gap, "十九岁。");
+        let old = [chapter(1, &before)];
+        let mut new = old.clone();
+        new[0].paragraphs[1].text = "十九岁。";
+        new[0].paragraphs[2 + gap].text = "十七岁。";
+        let mut quoting = conclusion(1, ConclusionKind::Finding);
+        quoting.paragraphs = vec![paragraph_id(1001)];
+        let judgment = conclusion(2, ConclusionKind::Judgment);
+        let judged = judge(&old, &new, (&[], &[]), &[quoting, judgment]);
+        for one in judged {
+            assert_eq!(one.fate, Fate::Update, "隔 {gap} 段：{}", one.key);
+        }
+    }
+}

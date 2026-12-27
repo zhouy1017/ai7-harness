@@ -348,3 +348,61 @@ fn the_last_word_of_the_editor_counts_and_unsure_blocks_namesakes() {
     assert_eq!(found.people.len(), 2);
     assert!(found.candidates.is_empty(), "编辑说过不是，不再问");
 }
+
+/// 姓加职务、功名、排行不是全名：程序不自己合，和同姓的全名列候选。
+#[test]
+fn a_surname_with_a_title_is_not_a_full_name() {
+    let titled = "虞秀才 张教授 王警官 陈法官 张记者 李导演 孙会计 刘秘书 赵护士 李律师 张博士 张知县 王知府 王县令 王太守 王员外 李举人 李进士 李监生 李贡生 李御史 王翰林 王侍郎 王尚书 张局 李处 王队 刘导 李科 赵所 李老四 张老大";
+    // 名单里没有，但去掉姓是一个现成的词。
+    let worded = "张法医 王厨师 李镖师";
+    let merged: Vec<&str> = titled
+        .split_whitespace()
+        .chain(worded.split_whitespace())
+        .filter(|word| {
+            let mentions = [mention(1, word), mention(5, word)];
+            resolve(&mentions, &[], &[], &[]).people.len() != 2
+        })
+        .collect();
+    assert!(merged.is_empty(), "被自动合了：{merged:?}");
+    let silent: Vec<&str> = titled
+        .split_whitespace()
+        .filter(|word| {
+            let surname: String = word.chars().take(1).collect();
+            let full = format!("{surname}建国");
+            let mentions = [mention(1, word), mention(5, &full)];
+            resolve(&mentions, &[], &[], &[]).candidates.is_empty()
+        })
+        .collect();
+    assert!(silent.is_empty(), "没列候选：{silent:?}");
+}
+
+#[test]
+fn a_withdrawn_editor_decision_leaves_no_trace() {
+    let mentions = [
+        mention(1, "沈知远"),
+        mention(2, "墨生"),
+        mention(3, "沈知远"),
+    ];
+    let plain = resolve(&mentions, &[], &[], &[]);
+    let cases = [(1, 2, Verdict::Same), (1, 3, Verdict::Different)];
+    for (a, b, verdict) in cases {
+        let mut said = decision(1, a, b, verdict, DecidedBy::Editor);
+        assert_ne!(
+            resolve(&mentions, &[], &[], std::slice::from_ref(&said)),
+            plain
+        );
+        said.revoked = true;
+        assert_eq!(resolve(&mentions, &[], &[], &[said]), plain, "{verdict:?}");
+    }
+}
+
+#[test]
+fn editor_decisions_that_fight_each_other_never_chain_two_apart_people_together() {
+    let mentions = [mention(1, "知远"), mention(2, "墨生"), mention(3, "阿远")];
+    let said = [
+        decision(1, 1, 2, Verdict::Same, DecidedBy::Editor),
+        decision(2, 2, 3, Verdict::Same, DecidedBy::Editor),
+        decision(3, 1, 3, Verdict::Different, DecidedBy::Editor),
+    ];
+    assert_eq!(groups(&mentions, &[], &said).len(), 2);
+}

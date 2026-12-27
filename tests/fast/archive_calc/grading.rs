@@ -392,3 +392,111 @@ fn splitting_and_merging_chapters_counts_toward_a_major_revision() {
     }
     assert_eq!(grade(&merged).verdict, BookVerdict::Redo);
 }
+
+/// 读过以后更新过一次，两步各改一部分；大改要从上次通读算起。
+fn verdict_in_two_steps(sizes: &[usize], steps: [&[(usize, usize)]; 2]) -> BookVerdict {
+    let filler = thousand();
+    let read: Vec<Vec<String>> = sizes
+        .iter()
+        .map(|&size| filler.iter().cycle().take(size).cloned().collect())
+        .collect();
+    // 每一步：第几章的哪一段整段换掉。
+    let step = |from: &[Vec<String>], edits: &[(usize, usize)]| {
+        let mut to = from.to_vec();
+        for &(c, p) in edits {
+            rewrite(&mut to[c], p, 0, 100);
+        }
+        to
+    };
+    let updated = step(&read, steps[0]);
+    let current = step(&updated, steps[1]);
+    fn book(parts: &[Vec<String>]) -> Vec<Chapter<'_>> {
+        (1..)
+            .zip(parts)
+            .map(|(n, part)| chapter(n, &refs(part)))
+            .collect()
+    }
+    let (read, updated, current) = (book(&read), book(&updated), book(&current));
+    let baselines = Baselines {
+        updated: &updated,
+        chapter_read: &read,
+        layer_updated: &updated,
+        judgment_updated: &updated,
+        book_read: &read,
+    };
+    assess_chapters(&baselines, &current, &lexicon(&[]), &[], &BTreeMap::new()).verdict
+}
+
+#[test]
+fn small_steps_add_up_against_the_last_full_read_on_both_lines() {
+    // 字数线：第一章占全书大半，两步各改八段；只重写了一章，过不了章数线。
+    let mut uneven = [2; 10];
+    uneven[0] = 54;
+    let first: Vec<(usize, usize)> = (0..8).map(|p| (0, p)).collect();
+    let second: Vec<(usize, usize)> = (8..16).map(|p| (0, p)).collect();
+    assert_eq!(
+        verdict_in_two_steps(&uneven, [&first, &second]),
+        BookVerdict::Redo
+    );
+    // 章数线：三章分两步各改到两成五，全书只改了百分之七点五。
+    assert_eq!(
+        verdict_in_two_steps(
+            &[8; 10],
+            [&[(0, 0), (1, 0), (2, 0)], &[(0, 1), (1, 1), (2, 1)]]
+        ),
+        BookVerdict::Redo
+    );
+}
+
+#[test]
+fn a_keyword_change_counts_even_when_listed_as_harmless() {
+    let filler = thousand();
+    let mut before = refs(&filler);
+    before.push("沈知远在镇上读书写字。");
+    let mut after = refs(&filler);
+    after.push("沈志远在镇上读书写字。");
+    let listed = [Harmless::new("沈知远", "沈志远")];
+    assert_eq!(
+        level_with(&before, &after, &["沈知远"], &listed),
+        Level::Changed
+    );
+}
+
+#[test]
+fn a_new_title_in_front_of_the_same_surname_counts() {
+    assert_eq!(
+        one("他在镇上认识张教授。", "他在镇上认识张警官。"),
+        Level::Changed
+    );
+}
+
+/// 两处短段的文字对调、段号不动：每一段都改了，隔几段都一样。
+#[test]
+fn swapping_the_words_of_two_short_paragraphs_is_a_change() {
+    let filler = thousand();
+    let keyword = [
+        ("沈知远。", "陈默。"),
+        ("十七岁。", "十九岁。"),
+        ("“我去。”", "“我不去。”"),
+        ("“好。”", "“不好。”"),
+        ("沈知远：", "陈默："),
+        ("三月初五。", "腊月二十。"),
+    ];
+    let plain = [("他爱她。", "她恨他。")];
+    for gap in [0, 1, 3, 8] {
+        for (at, &(first, second)) in keyword.iter().chain(&plain).enumerate() {
+            let mut before = refs(&filler);
+            before.insert(1, first);
+            before.insert(2 + gap, second);
+            let mut after = before.clone();
+            after.swap(1, 2 + gap);
+            let got = level_with(&before, &after, &["沈知远", "陈默"], &[]);
+            if at < keyword.len() {
+                assert_eq!(got, Level::Changed, "{first}{second} 隔 {gap} 段");
+            } else {
+                // 不碰关键词的，至少不能说“无改动”。
+                assert_ne!(got, Level::Untouched, "{first}{second} 隔 {gap} 段");
+            }
+        }
+    }
+}

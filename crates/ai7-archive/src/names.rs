@@ -18,7 +18,9 @@ const HONORIFICS: &[&str] = &[
     "妈妈", "父亲", "母亲", "爹爹", "哥哥", "姐姐", "弟弟", "妹妹", "嫂子", "姐夫", "妹夫",
     "叔叔", "婶婶", "伯伯", "伯父", "伯母", "舅舅", "舅妈", "姑妈", "姨妈", "儿子", "女儿",
     "媳妇", "女婿", "丈夫", "妻子", "老太太", "老头子", "老人家", "祖父", "祖母", "岳父", "岳母",
-    "皇帝", "皇后", "太后", "太子", "王子", "王后", "国王", "公主",
+    "皇帝", "皇后", "太后", "太子", "王子", "王后", "国王", "公主", "教授", "博士", "律师", "警官",
+    "法官", "记者", "导演", "会计", "护士", "秘书", "知县", "知府", "县令", "太守", "员外", "秀才",
+    "举人", "进士", "监生", "贡生", "御史", "翰林", "侍郎", "尚书",
 ];
 
 /// 按职业和身份叫人的泛称，归并时和称谓一样看。只列像“姓加名”、末字又不在 [`GENERIC_ENDS`] 里的。
@@ -32,15 +34,18 @@ const CALLINGS: &[&str] = &[
 /// 以这些字收尾的像泛称（“车夫”“杭州人”），也可能真是名字（“周树人”）：程序不自己合，只列候选。
 const GENERIC_ENDS: &str = "人匠夫父母兵客长主师子民头将僧女";
 
-/// 不带书里名称的分词词典。整个称呼是词典里的一个词（“管事”“门斗”“都督”）就拿不准是不是名字：
+/// 不带书里名称的分词词典。整个称呼或去掉姓的部分是词典里的一个词（“管事”“门斗”“都督”）就拿不准是不是名字：
 /// 按职业和身份叫人的词列不完，认得的词一律只列候选，连“诸葛亮”这样的名人名字也是。
 static DICTIONARY: LazyLock<Lexicon> = LazyLock::new(|| Lexicon::new([""; 0]));
 
 /// 只在称呼末尾认的单字称谓。
 const SHORT_TITLES: &str = "总工董爷叔伯婶姨舅姑爸妈爹娘哥姐弟妹嫂翁公婆氏某兄";
 
-/// 排行和“老、大、小”，加在称谓前面仍是称谓：“三叔”“大嫂”。
+/// 排行和“老、大、小”，加在称谓前面仍是称谓：“三叔”“大嫂”。跟在姓后面也是：“李老四”“张老大”。
 const RANKS: &str = "一二三四五六七八九十大小老幺阿";
+
+/// 只跟在姓后面认的单字职务：“张局”“王队”。它们也常是名字里的字，所以不在别处认。
+const OFFICES: &str = "局处队科导所律校台编连营团";
 
 const PRONOUNS: &[&str] = &[
     "我", "你", "您", "他", "她", "它", "我们", "你们", "他们", "她们", "它们", "自己", "人家",
@@ -120,7 +125,9 @@ pub(crate) fn classify(name: &str) -> NameKind<'_> {
     if given.is_empty() {
         return NameKind::Other;
     }
-    if is_title(given) {
+    let office = given.chars().count() == 1 && OFFICES.contains(given);
+    let ranked = given.chars().all(|c| RANKS.contains(c));
+    if is_title(given) || office || ranked {
         return NameKind::Titled { surname };
     }
     let ends_titled = HONORIFICS.iter().any(|title| given.ends_with(title))
@@ -128,7 +135,9 @@ pub(crate) fn classify(name: &str) -> NameKind<'_> {
     if ends_titled || given.chars().count() > 2 {
         return NameKind::Other;
     }
-    let sure = !given.ends_with(|c| GENERIC_ENDS.contains(c)) && DICTIONARY.words(name).len() > 1;
+    // 去掉姓以后整个是一个现成的词（“张法医”），多半是姓加职业，不是名字。
+    let worded = |text: &str| text.chars().count() > 1 && DICTIONARY.words(text).len() == 1;
+    let sure = !given.ends_with(|c| GENERIC_ENDS.contains(c)) && !worded(name) && !worded(given);
     NameKind::Full {
         surname,
         given,
@@ -144,7 +153,8 @@ mod tests {
     fn only_surname_and_given_name_count_as_a_full_name() {
         assert!(matches!(classify("沈知远"), NameKind::Full { .. }));
         assert!(matches!(classify("诸葛亮"), NameKind::Full { .. }));
-        for name in ["张总", "王老爷", "沈先生", "王妈", "张氏"] {
+        for name in ["张总", "王老爷", "沈先生", "王妈", "张氏", "张局", "李老四"]
+        {
             assert!(matches!(classify(name), NameKind::Titled { .. }), "{name}");
         }
         for name in ["三叔", "老爷", "妈", "先生", "大嫂"] {
