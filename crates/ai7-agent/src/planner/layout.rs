@@ -1,0 +1,197 @@
+//! 稿件一版里各段的先后：区间的并、交、差照它算，也照它把位置说成“第几章第几段”。
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
+
+use ai7_protocol::{
+    ids::ParagraphId,
+    work::order::{Span, Spot},
+};
+
+/// 一段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Block {
+    pub paragraph: ParagraphId,
+    /// 有几个字，按 UTF-16 码元数。
+    pub len: u32,
+    /// 在全书第几章，从 1 数。不在哪一章里的没有。
+    pub chapter: Option<u32>,
+}
+
+/// 一版稿件的全部段落。只记先后和长短，没有文字。
+#[derive(Debug, Clone, Default)]
+pub struct Layout {
+    rows: Vec<Row>,
+    at: HashMap<ParagraphId, usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    block: Block,
+    /// 前面一共有多长。每段多算一格，算作段尾的换行：上一段的末尾和这一段的开头挨着，空段也占地方。
+    start: u64,
+    /// 在这一章里第几段，从 1 数。
+    number: u32,
+}
+
+impl Row {
+    fn end(&self) -> u64 {
+        self.start + u64::from(self.block.len) + 1
+    }
+}
+
+impl Layout {
+    /// 照稿件里的先后给。
+    pub fn new(blocks: impl IntoIterator<Item = Block>) -> Self {
+        let mut layout = Self::default();
+        let mut counts: BTreeMap<Option<u32>, u32> = BTreeMap::new();
+        for block in blocks {
+            let number = counts.entry(block.chapter).or_default();
+            *number += 1;
+            layout.at.insert(block.paragraph, layout.rows.len());
+            layout.rows.push(Row {
+                block,
+                start: layout.rows.last().map_or(0, Row::end),
+                number: *number,
+            });
+        }
+        layout
+    }
+
+    /// 这一处在不在这一版里：段落认得，没有超出段末，也不是倒着的。
+    pub fn knows(&self, span: &Span) -> bool {
+        self.range(span).is_some()
+    }
+
+    /// 并起来，挨着的接成一片。不在这一版里的不算。
+    pub fn union(&self, spans: &[Span]) -> Vec<Span> {
+        self.spans(self.ranges(spans))
+    }
+
+    /// 两边都有的。
+    pub fn common(&self, one: &[Span], other: &[Span]) -> Vec<Span> {
+        self.minus(one, &self.minus(one, other))
+    }
+
+    /// `whole` 里去掉 `taken` 还剩哪些。
+    pub fn minus(&self, whole: &[Span], taken: &[Span]) -> Vec<Span> {
+        let taken = self.ranges(taken);
+        let (mut left, mut next) = (Vec::new(), 0);
+        for one in self.ranges(whole) {
+            let mut start = one.start;
+            while taken.get(next).is_some_and(|gone| gone.end <= start) {
+                next += 1;
+            }
+            for gone in taken[next..].iter().take_while(|gone| gone.start < one.end) {
+                if gone.start > start {
+                    left.push(start..gone.start);
+                }
+                start = gone.end;
+            }
+            if start < one.end {
+                left.push(start..one.end);
+            }
+        }
+        self.spans(left)
+    }
+
+    pub fn overlap(&self, one: &[Span], other: &[Span]) -> bool {
+        !self.common(one, other).is_empty()
+    }
+
+    /// `inner` 是不是整个在 `outer` 里。有一处不在这一版里的不算。
+    pub fn within(&self, inner: &[Span], outer: &[Span]) -> bool {
+        inner.iter().all(|span| self.knows(span)) && self.minus(inner, outer).is_empty()
+    }
+
+    /// 说成“第 3 章第 2 段到第 16 段”。
+    pub fn say(&self, span: &Span) -> String {
+        let Some(range) = self.range(span) else {
+            return "这一版稿件里找不到的一处".to_owned();
+        };
+        let (first, last) = if range.is_empty() {
+            let row = self.at[&span.from.paragraph];
+            (self.rows[row], self.rows[row])
+        } else {
+            let row = |at| self.rows[self.row_at(at)];
+            (row(range.start), row(range.end - 1))
+        };
+        let chapter = |row: Row| match row.block.chapter {
+            Some(number) => format!("第 {number} 章"),
+            None => "章外".to_owned(),
+        };
+        let from = format!("{}第 {} 段", chapter(first), first.number);
+        if first.start == last.start {
+            from
+        } else if first.block.chapter == last.block.chapter {
+            format!("{from}到第 {} 段", last.number)
+        } else {
+            format!("{from}到{}第 {} 段", chapter(last), last.number)
+        }
+    }
+
+    /// 整整一段。不在这一版里的没有。
+    pub fn paragraph(&self, paragraph: ParagraphId) -> Option<Span> {
+        let len = self.rows[*self.at.get(&paragraph)?].block.len;
+        let spot = |offset| Spot { paragraph, offset };
+        Some(Span {
+            from: spot(0),
+            to: spot(len),
+        })
+    }
+
+    /// 换成从头数的一段。从一段的末尾起，就是从下一段的开头起；到一段的末尾止，连段尾的换行一起算。
+    fn range(&self, span: &Span) -> Option<Range<u64>> {
+        let spot = |spot: Spot| {
+            let row = self.rows[*self.at.get(&spot.paragraph)?];
+            (spot.offset <= row.block.len).then_some((row, spot.offset))
+        };
+        let ((first, from), (last, to)) = (spot(span.from)?, spot(span.to)?);
+        let start = if from == first.block.len && from > 0 {
+            first.end()
+        } else {
+            first.start + u64::from(from)
+        };
+        let end = if to == last.block.len {
+            last.end()
+        } else {
+            last.start + u64::from(to)
+        };
+        (start <= end).then_some(start..end)
+    }
+
+    /// 排好、并好、不重叠的几段。
+    fn ranges(&self, spans: &[Span]) -> Vec<Range<u64>> {
+        let mut ranges: Vec<_> = spans.iter().filter_map(|span| self.range(span)).collect();
+        ranges.retain(|one| !one.is_empty());
+        ranges.sort_by_key(|one| (one.start, one.end));
+        let mut merged: Vec<Range<u64>> = Vec::with_capacity(ranges.len());
+        for one in ranges {
+            match merged.last_mut() {
+                Some(last) if one.start <= last.end => last.end = last.end.max(one.end),
+                _ => merged.push(one),
+            }
+        }
+        merged
+    }
+
+    fn row_at(&self, at: u64) -> usize {
+        self.rows.partition_point(|row| row.start <= at) - 1
+    }
+
+    fn spans(&self, ranges: Vec<Range<u64>>) -> Vec<Span> {
+        let spot = |row: Row, at: u64| Spot {
+            paragraph: row.block.paragraph,
+            offset: ((at - row.start) as u32).min(row.block.len),
+        };
+        ranges
+            .into_iter()
+            .map(|one| Span {
+                from: spot(self.rows[self.row_at(one.start)], one.start),
+                to: spot(self.rows[self.row_at(one.end - 1)], one.end),
+            })
+            .collect()
+    }
+}

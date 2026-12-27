@@ -1,0 +1,146 @@
+//! 给总管看的叫法。给编辑看的话在界面那边（`web/src/features/why/words.ts`），不从这里取。
+
+use ai7_protocol::work::{
+    order::{GapWhy, Need, WorkKind},
+    status::{Refusal, ReplanWhy, TaskState},
+    terms::{DocumentKind, Operator},
+};
+
+pub(super) const fn work(work: WorkKind) -> &'static str {
+    match work {
+        WorkKind::LocalCheck => "本地规则检查",
+        WorkKind::Recheck => "复审候选",
+        WorkKind::CloseCheck => "分段细查",
+        WorkKind::Scan => "单轮专项",
+        WorkKind::DeepRead => "连贯深读",
+        WorkKind::Reconcile => "跨章核对",
+        WorkKind::Report => "审稿报告",
+        WorkKind::RewriteSelection => "改这段",
+        WorkKind::Ask => "提问",
+        WorkKind::SetStandard => "定审阅标准",
+        WorkKind::BuildArchive => "记章条目",
+        WorkKind::RewriteComments => "重写评语",
+        WorkKind::DerivedDocument => "衍生文章",
+        WorkKind::Plan => "排计划",
+    }
+}
+
+pub(super) const fn document(kind: DocumentKind) -> &'static str {
+    match kind {
+        DocumentKind::EditorialReport => "审读报告",
+        DocumentKind::AuthorReport => "给作者的修改意见",
+        DocumentKind::ItemizedReport => "条目式专项报告",
+        DocumentKind::Press => "新闻稿",
+        DocumentKind::Synopsis => "内容简介",
+        DocumentKind::AuthorBio => "作者简介",
+        DocumentKind::Recommendation => "编辑推荐语",
+        DocumentKind::BookNews => "书讯",
+    }
+}
+
+/// 交稿的算子交的是什么。别的算子不交稿。
+pub(super) fn delivers(op: Operator, kind: Option<DocumentKind>) -> Option<&'static str> {
+    match op {
+        Operator::EmitMarks => Some("发现"),
+        Operator::EmitDocument => Some(kind.map_or("文档", document)),
+        Operator::EmitScoreEvidence => Some("评分"),
+        Operator::EmitArchive => Some("档案"),
+        _ => None,
+    }
+}
+
+pub(super) const fn need(need: Need) -> &'static str {
+    match need {
+        Need::ToolLoop => "多轮取材料",
+        Need::WebSearch => "联网搜索",
+    }
+}
+
+pub(super) const fn state(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Waiting => "没开始",
+        TaskState::Running => "在做",
+        TaskState::Done => "做完",
+        TaskState::DoneWithGaps => "做完但有缺口",
+        TaskState::Interrupted => "停着",
+        TaskState::Cancelled => "取消",
+        TaskState::Failed => "没做成",
+    }
+}
+
+pub(super) const fn replan(why: ReplanWhy) -> &'static str {
+    match why {
+        ReplanWhy::Blocked => "停放的单挡住了后面",
+        ReplanWhy::NewQuestions => "新的未决项超出了计划",
+        ReplanWhy::RequestChanged => "编辑改了要求",
+        ReplanWhy::Stalled => "连着两次没有进展",
+    }
+}
+
+/// 为什么没有做到。
+pub(super) fn why(why: &GapWhy) -> String {
+    let fixed = match why {
+        GapWhy::OpNotAllowed { op } => return format!("越权：这类工作不能用 {}", op.name()),
+        GapWhy::ToolMissing { need: lack } => return format!("缺工具：没有{}", need(*lack)),
+        GapWhy::Blocked { order } => return format!("等着的 {} 没有做成", order.0),
+        GapWhy::ProviderError { status } => {
+            let status = status.map_or("没有给状态码".to_owned(), |code| {
+                format!("状态码 {code}")
+            });
+            return format!("服务商报错，{status}");
+        }
+        GapWhy::Refused { refusal } => match refusal {
+            Refusal::RateLimited => "服务商限流，等一会儿再发",
+            Refusal::BalanceExhausted => "账号余额用尽",
+            Refusal::WindowExhausted => "这一时段的额度用尽",
+            Refusal::ContextTooLong => "内容太长，模型一次装不下",
+            Refusal::Truncated => "写到一次能写的上限，停在半截",
+        },
+        GapWhy::OutsideGrant {} => "要用的材料不在授权里",
+        GapWhy::NoModel {} => "要用的那一档还没有配模型",
+        GapWhy::SameError {} => "同样的错连着出",
+        GapWhy::NoProgress {} => "提醒过、重排过，还是没有进展",
+        GapWhy::ServiceDown {} => "模型服务连不上",
+        GapWhy::BadAnswer {} => "答复不合格式，重问过一次还是不行",
+        GapWhy::ResultUnknown {} => "发出去了，不知道服务商收没收到，等编辑看",
+        GapWhy::KeyRejected {} => "密钥被拒，或者登录失效",
+        GapWhy::ModelMissing {} => "服务商没有这个模型",
+        GapWhy::WouldNotAnswer {} => "模型不肯答",
+        GapWhy::NotReadWhole {} => "前文半路被压缩，这一遍不算读过",
+        GapWhy::StorageFailed {} => "本机存不下发送记录",
+        GapWhy::Skipped {} => "跳过了，没有核",
+        GapWhy::Unplaced {} => "在现在的稿件里认不准是哪一处",
+        GapWhy::QuoteNotFound {} => "引文回稿件核不上",
+        GapWhy::Spoiler {} => "写出来的会泄底",
+        GapWhy::Withdrawn {} => "编辑取消了这一部分",
+        GapWhy::RolledBack {} => "用的技能退了版，要重查",
+        GapWhy::DraftReplaced {} => "稿件换了一稿",
+        GapWhy::Restored {} => "从备份恢复的，不知道做到了哪里",
+    };
+    fixed.to_owned()
+}
+
+/// 压成一行：模型写的字和材料里的字不许自己起一行，冒充别的栏目。
+pub(super) fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for word in text.split(breaks_line).filter(|part| !part.is_empty()) {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word.trim());
+    }
+    line
+}
+
+/// 会另起一行，或者看不见的控制字。
+pub(super) fn breaks_line(one: char) -> bool {
+    one.is_control() || matches!(one, '\u{2028}' | '\u{2029}')
+}
+
+/// 有没有看得见的字。只有标点、空白和零宽字符的不算。
+pub(super) fn has_words(text: &str) -> bool {
+    // 这几个在字符表里算字母，画出来却是空的。
+    let blank = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];
+    text.chars()
+        .any(|one| one.is_alphanumeric() && !blank.contains(&one))
+}
