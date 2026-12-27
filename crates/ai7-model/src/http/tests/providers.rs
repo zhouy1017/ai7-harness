@@ -565,7 +565,9 @@ async fn every_refusal_a_profile_names_is_recognised() {
                             ("balance", _) => got == Refusal::BalanceExhausted,
                             ("context_too_long", _) => got == Refusal::ContextTooLong,
                             (_, Some(7200)) => resets_later(&got),
-                            (_, None) if vague => got == other(status),
+                            (_, None) if vague || rule["needs_wait"] == true => {
+                                got == other(status)
+                            }
                             _ => got == limited(wait),
                         };
                         assert!(right, "{at} 认成了 {got:?}");
@@ -678,8 +680,8 @@ async fn documented_refusals_are_told_apart() {
             Refusal::BalanceExhausted,
         ),
     ];
-    // OpenCode 官方仓库里归为额度的 429 就这四个名字。Gemini 格式的名字在 `ErrorInfo` 里，
-    // 那里只给了 `BudgetLimitError` 的原样，另三个照它写。
+    // OpenCode 归为额度的 429 有两种写法。这四个有名字，Gemini 格式的名字在 `ErrorInfo` 里，
+    // 官方仓库只给了 `BudgetLimitError` 的原样，另三个照它写。
     for (name, message) in [
         ("GoUsageLimitError", "Go usage limit exceeded"),
         (
@@ -707,6 +709,19 @@ async fn documented_refusals_are_told_apart() {
             cases.push((provider, Format::Gemini, 429, google.clone(), window(None)));
         }
     }
+    // 另两句没有名字，只有话，出自官方的预算页和仓库的 `provider-error.test.ts`。
+    // 没说只用在哪种格式，四种都要认；放进 Google 信封的样子是照上面那份推的。
+    for message in ["Policy budget exceeded", "Account budget exceeded"] {
+        let message = format!("Upstream request failed: {message}");
+        let plain = json!({"error":{"type":"server_error","message":message}});
+        let google = json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":message}});
+        for provider in ["opencode-go", "opencode-zen"] {
+            for format in [chat, claude, Format::Responses, Format::Gemini] {
+                cases.push((provider, format, 429, plain.clone(), window(None)));
+            }
+            cases.push((provider, Format::Gemini, 429, google.clone(), window(None)));
+        }
+    }
     for (provider, format, status, body, expected) in cases {
         for header in ["", "retry-after: 120\r\n"] {
             let reply = error(status, header, &body.to_string());
@@ -717,27 +732,74 @@ async fn documented_refusals_are_told_apart() {
     }
 }
 
-/// Kimi 按天的量（TPD）用完，和短时限流用同一个错误类型：
-/// <https://platform.kimi.com/docs/api/errors>，2026-12-27 查。没说等多久就分不开。
+/// 按天、按月的量用完，和短时限流报同一个码的：没说等多久就分不开，不能自动再发。
+/// 都是 2026-12-27 查：
+/// - Kimi 的 TPD：<https://platform.kimi.com/docs/api/errors>；
+/// - Mistral 的 1300 按秒、按分钟、按月都用，免费模式额度为 0 也是它：
+///   <https://docs.mistral.ai/resources/error-glossary>；
+/// - OpenAI 的 RPD、TPD：<https://developers.openai.com/api/docs/guides/rate-limits>，
+///   超限的码只列了 `rate_limit_exceeded` 一个；应答没给原样，这里的话是合成的。
 #[tokio::test]
-async fn a_daily_limit_named_like_throttling_is_not_waited_out() {
-    let body = json!({"error":{"type":"rate_limit_reached_error",
+async fn a_long_limit_named_like_throttling_is_not_waited_out() {
+    let chat = Format::ChatCompletions;
+    let claude = Format::AnthropicMessages;
+    let responses = Format::Responses;
+    let kimi = json!({"error":{"type":"rate_limit_reached_error",
         "message":"Your request reached organization TPD rate limit"}});
-    for format in [
-        Format::ChatCompletions,
-        Format::AnthropicMessages,
-        Format::Responses,
+    let mistral = json!({"object":"error","message":"Rate limit exceeded","type":"rate_limited",
+        "param":null,"code":"1300","raw_status_code":429});
+    let openai = json!({"error":{"code":"rate_limit_exceeded","type":"requests",
+        "message":"Rate limit reached on requests per day (RPD)"}});
+    let free = "x-ratelimit-limit-req-minute: 0\r\n";
+    for (provider, format, also, body) in [
+        ("moonshot-kimi", chat, "", &kimi),
+        ("moonshot-kimi", claude, "", &kimi),
+        ("moonshot-kimi", responses, "", &kimi),
+        ("mistral", chat, "", &mistral),
+        ("mistral", chat, free, &mistral),
+        ("openai", chat, "", &openai),
+        ("openai", responses, "", &openai),
     ] {
-        for (header, expected) in [
+        for (wait, expected) in [
             ("", other(429)),
             // 说了等多久的照旧认，正常限流不受影响。
             ("retry-after: 5\r\n", limited(Some(5))),
         ] {
-            let reply = error(429, header, &body.to_string());
-            let (settled, _) = receive_from(ask("moonshot-kimi", format, "kimi-k3"), reply).await;
-            let at = format!("{format:?} {header}");
+            let reply = error(429, &format!("{also}{wait}"), &body.to_string());
+            let (settled, _) = receive_from(ask(provider, format, "m-1"), reply).await;
+            let at = format!("{provider} {format:?} {also} {wait}");
             assert_eq!(settled.outcome, Outcome::Refused(expected), "{at}");
         }
+    }
+}
+
+/// 官方归为短时限流的照旧自动等，没说等多久也一样。
+#[tokio::test]
+async fn plain_throttling_is_still_waited_out() {
+    let opencode = json!({"error":{"type":"server_error",
+        "message":"Upstream request failed: Rate limit exceeded."}});
+    let busy = json!({"object":"error","message":"x","type":"x","param":null,"code":"3505"});
+    let ramp = json!({"error":{"code":"slow_down","type":"rate_limit_error","message":"x"}});
+    let mut cases = vec![
+        ("mistral", Format::ChatCompletions, &busy),
+        ("openai", Format::ChatCompletions, &ramp),
+        ("openai", Format::Responses, &ramp),
+    ];
+    for provider in ["opencode-go", "opencode-zen"] {
+        for format in [
+            Format::ChatCompletions,
+            Format::AnthropicMessages,
+            Format::Responses,
+            Format::Gemini,
+        ] {
+            cases.push((provider, format, &opencode));
+        }
+    }
+    for (provider, format, body) in cases {
+        let reply = error(429, "", &body.to_string());
+        let (settled, _) = receive_from(ask(provider, format, "m-1"), reply).await;
+        let expected = Outcome::Refused(limited(None));
+        assert_eq!(settled.outcome, expected, "{provider} {format:?}");
     }
 }
 

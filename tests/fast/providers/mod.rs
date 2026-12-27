@@ -391,7 +391,14 @@ impl Check {
                 self.fail(&at, "空数组说明不了什么，写未知或厂商未提供");
             }
             for rule in list {
-                self.object(&at, rule, &["status"], &["field", "equals", "starts_with"]);
+                let mut optional = vec!["field", "equals", "starts_with"];
+                if class == "rate_limit" {
+                    optional.push("needs_wait");
+                }
+                self.object(&at, rule, &["status"], &optional);
+                if rule.get("needs_wait").is_some_and(|value| value != true) {
+                    self.fail(&at, "needs_wait 只写 true，用不着就不写");
+                }
                 if !rule["status"]
                     .as_u64()
                     .is_some_and(|s| (100..600).contains(&s))
@@ -1059,7 +1066,7 @@ fn each_check_catches_a_broken_profile() {
     assert!(!check("other", &good).is_empty());
 
     let window = json!({"span": "每周", "used": "usage.weekly.percent"});
-    let cases: [(&str, Value, &str); 40] = [
+    let cases: [(&str, Value, &str); 42] = [
         ("/id", json!("other"), "和文件名不同"),
         ("/models/0/price", json!(1), "认不得的字段"),
         ("/sources/home/extra", json!(1), "认不得的字段"),
@@ -1128,6 +1135,16 @@ fn each_check_catches_a_broken_profile() {
             "/endpoints/0/errors/balance",
             json!([{"status": 402, "equals": "x"}]),
             "成对",
+        ),
+        (
+            "/endpoints/0/errors/balance",
+            json!([{"status": 402, "needs_wait": true}]),
+            "认不得的字段",
+        ),
+        (
+            "/endpoints/0/errors/rate_limit",
+            json!([{"status": 429, "needs_wait": false}]),
+            "只写 true",
         ),
         ("/balance/kind", json!("balance"), "<id>-balance"),
         ("/balance/url", json!("模型密钥查不了"), "认不得的字段"),

@@ -42,7 +42,7 @@ fn the_gateway_default_covers_every_format() {
 #[test]
 fn a_broken_profile_does_not_load() {
     type Break = fn(&mut Value);
-    let breaks: [(&str, Break); 24] = [
+    let breaks: [(&str, Break); 25] = [
         ("id 对不上", |p| p["id"] = "deepseek2".into()),
         ("多了键", |p| p["x"] = 1.into()),
         ("少了键", |p| {
@@ -112,6 +112,10 @@ fn a_broken_profile_does_not_load() {
         ("开头是空的，什么都中", |p| {
             p["endpoints"][0]["errors"]["balance"] =
                 serde_json::json!([{"status": 402, "field": "error.code", "starts_with": ""}]);
+        }),
+        ("要等多久写在了余额上", |p| {
+            p["endpoints"][0]["errors"]["balance"] =
+                serde_json::json!([{"status": 402, "needs_wait": true}]);
         }),
         ("成功的状态码", |p| {
             p["endpoints"][0]["errors"]["balance"] = serde_json::json!([{"status": 200}]);

@@ -341,6 +341,16 @@
             "status": 429,
             "field": "error.details[].reason",
             "equals": "FreeLimitGoActiveError"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Policy budget exceeded"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Account budget exceeded"
           }
         ],
         "context_too_long": "未知"

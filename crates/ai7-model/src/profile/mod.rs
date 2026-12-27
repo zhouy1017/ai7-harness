@@ -262,6 +262,9 @@ pub struct Rule {
     pub field: Option<String>,
     pub equals: Option<String>,
     pub starts_with: Option<String>,
+    /// 按天、按月的量用完也报这个码，服务商说了等多久才当限流。只写在限流的规则上。
+    #[serde(default)]
+    pub needs_wait: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -505,7 +508,8 @@ impl Errors {
                     }
                     None => wanted.is_empty(),
                 };
-                if !complete || !(400..600).contains(&rule.status) {
+                let placed = !rule.needs_wait || *class == Class::RateLimit;
+                if !complete || !placed || !(400..600).contains(&rule.status) {
                     return Err(format!("{class:?} 有一条写得不对"));
                 }
             }

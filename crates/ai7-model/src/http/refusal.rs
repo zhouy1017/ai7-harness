@@ -34,7 +34,7 @@ pub(super) fn classify(
                 _ => Refusal::window(told, now),
             }
         }
-        Some(Class::RateLimit) if retry_after.is_some() || told_apart(errors) => {
+        Some(Class::RateLimit) if retry_after.is_some() || told_apart(errors, status, &body) => {
             Refusal::wait(retry_after, now)
         }
         _ => unknown(UnknownReason::OtherRefusal {
@@ -47,12 +47,14 @@ fn rules(errors: &Errors, class: Class) -> impl Iterator<Item = &Rule> {
     errors.rules(class).known().into_iter().flatten()
 }
 
-/// 额度和余额用完各是什么样，档案都写清了，剩下的才是限流。有一样没写清就可能是它：
-/// Kimi 按天的量用完，和短时限流连错误类型都一样。这时服务商没说等多久，就不当限流。
-fn told_apart(errors: &Errors) -> bool {
-    [Class::Window, Class::Balance]
+/// 服务商没说等多久，也能断定是短时限流：额度和余额用完各是什么样，档案都写清了，
+/// 中的这条限流规则也没写明按天、按月的量用完同样报它。
+fn told_apart(errors: &Errors, status: u16, body: &Value) -> bool {
+    let listed = [Class::Window, Class::Balance]
         .iter()
-        .all(|class| !matches!(errors.rules(*class), Stated::Unknown))
+        .all(|class| !matches!(errors.rules(*class), Stated::Unknown));
+    listed
+        && !rules(errors, Class::RateLimit).any(|rule| rule.needs_wait && hit(rule, status, body))
 }
 
 fn hit(rule: &Rule, status: u16, body: &Value) -> bool {

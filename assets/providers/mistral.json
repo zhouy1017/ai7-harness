@@ -24,7 +24,7 @@
       "errors": {
         "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
-          { "status": 429, "field": "code", "equals": "1300" },
+          { "status": 429, "field": "code", "equals": "1300", "needs_wait": true },
           { "status": 429, "field": "code", "equals": "3505" },
           { "status": 429, "field": "code", "equals": "3801" }
         ],
