@@ -158,23 +158,77 @@ fn habits_need_more() {
     }
 }
 
+/// 固定种子打乱，不靠随机库。
+fn shuffle<T>(items: &mut [T], seed: &mut u64) {
+    for last in (1..items.len()).rev() {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        items.swap(last, usize::try_from(*seed % (last as u64 + 1)).unwrap());
+    }
+}
+
+/// 同一处反复、撤销、一批、关着时段都有，数目卡在门槛边上：认错任何一处的最后一件，结果就不同。
 #[test]
 fn order_replay_and_splitting_do_not_matter() {
     let place = Place::new();
     let mut log = Log::default();
-    log.accept(place, 2);
-    log.reject(place, 8);
-    let straight = log.run();
-    assert!(!straight.suggestions.is_empty() && !straight.habits.is_empty());
+    // 先接受后拒绝：算拒绝。
+    let mark = log.push(place, MarkState::Accepted).mark;
+    log.push(place, MarkState::Rejected).mark = mark;
+    // 先拒绝后接受：算接受。
+    let mark = log.push(place, MarkState::Rejected).mark;
+    log.push(place, MarkState::Accepted).mark = mark;
+    // 拒绝后重新打开：不算。
+    let mark = log.push(place, MarkState::Rejected).mark;
+    log.push(place, MarkState::Open).mark = mark;
+    // 拒绝后撤销，撤销的那一件是原事件号、同一时间重交的：不算。
+    let mut undone = log.push(place, MarkState::Rejected).clone();
+    undone.withdrawn = true;
+    log.events.push(undone);
+    // 一批三件算一次。
+    let batch = IntentId::random();
+    for _ in 0..3 {
+        log.push(place, MarkState::Rejected).batch = Some(batch);
+    }
+    // 关着的时候的一件不数。
+    let shut = log.push(place, MarkState::Rejected).at;
+    log.reject(place, 3);
 
-    let mut shuffled = log.input();
-    shuffled.events.reverse();
-    shuffled.events.rotate_left(3);
-    assert_eq!(calculate(&shuffled).unwrap(), straight);
+    let mut input = log.input();
+    input.off.push(Period {
+        from: shut,
+        until: Some(shut + 1),
+    });
+    let straight = calculate(&input).unwrap();
+    let suggestion = &straight.suggestions[0];
+    assert_eq!((suggestion.rejected, suggestion.accepted), (5, 1));
+    let events = input.events.clone();
+    let check = |events: Vec<Disposal>, how: &str| {
+        let mut input = input.clone();
+        input.events = events;
+        assert_eq!(calculate(&input).unwrap(), straight, "{how}");
+    };
 
-    let mut replayed = log.input();
-    replayed.events.extend(log.events[..6].to_vec());
-    assert_eq!(calculate(&replayed).unwrap(), straight);
+    let mut reversed = events.clone();
+    reversed.reverse();
+    check(reversed, "倒序");
+    for by in 1..events.len() {
+        let mut rotated = events.clone();
+        rotated.rotate_left(by);
+        check(rotated, "轮转");
+    }
+    let mut seed = 0x9e37_79b9_7f4a_7c15;
+    for _ in 0..200 {
+        let mut shuffled = events.clone();
+        shuffle(&mut shuffled, &mut seed);
+        check(shuffled.clone(), "打乱");
+        // 一部分重放，夹在前后都行。
+        let mut replayed = shuffled[..events.len() / 2].to_vec();
+        replayed.extend(events.clone());
+        replayed.extend_from_slice(&shuffled[events.len() / 3..]);
+        check(replayed, "重放");
+    }
 }
 
 #[test]
@@ -192,6 +246,41 @@ fn one_batch_counts_once() {
     assert!(proposed(&output, &word()));
     assert_eq!(output.suggestions[0].rejected, 3);
     assert_eq!(output.suggestions[0].evidence.len(), 8);
+}
+
+#[test]
+fn one_batch_with_an_amended_item_is_still_one_acceptance() {
+    let first = Place::new();
+    let mut log = Log::default();
+    log.reject(first, 5);
+    let batch = IntentId::random();
+    for _ in 0..3 {
+        log.push(first, MarkState::Accepted).batch = Some(batch);
+    }
+    log.events[6].amended = true;
+    // 接受只加 1，卡在 m=1、k=5 上。
+    let output = log.run();
+    assert!(proposed(&output, &word()));
+    assert_eq!(output.suggestions[0].accepted, 1);
+}
+
+#[test]
+fn a_batch_with_any_amended_item_is_overturned_once() {
+    let place = Place::new();
+    let mut log = Log::default();
+    for _ in 0..3 {
+        let batch = IntentId::random();
+        for amended in [true, false] {
+            let event = log.push(place, MarkState::Accepted);
+            event.batch = Some(batch);
+            event.amended = amended;
+            event.habit = Some("h1".to_owned());
+        }
+    }
+    let mut input = log.input();
+    input.habits.push(live("h1"));
+    let retired = &calculate(&input).unwrap().retired[0];
+    assert_eq!((retired.overturned, retired.total), (3, 3));
 }
 
 #[test]
@@ -396,6 +485,132 @@ fn dismissed_stays_dismissed() {
     assert!(!proposed(&calculate(&input).unwrap(), &word()));
 }
 
+/// 排除掉现在提出来的第一条。
+fn dismiss(log: &Log) -> Input {
+    let first = log.run().suggestions.remove(0);
+    let mut input = log.input();
+    input.dismissed.push(Dismissed {
+        subject: first.subject,
+        evidence: first.evidence,
+    });
+    input
+}
+
+fn after(input: &Input, log: &Log) -> Output {
+    let mut input = input.clone();
+    input.events = log.events.clone();
+    calculate(&input).unwrap()
+}
+
+#[test]
+fn a_dismissed_wording_does_not_come_back_as_its_category() {
+    let place = Place::new();
+    let mut log = Log::default();
+    log.reject(place, 3);
+    let input = dismiss(&log);
+    log.reject(place, 5);
+    log.push(place, MarkState::Rejected).wording = Some("其它".to_owned());
+    assert!(after(&input, &log).suggestions.is_empty());
+}
+
+#[test]
+fn a_dismissed_rule_does_not_come_back_as_its_category() {
+    let place = Place::new();
+    let rule = RuleId::random();
+    let mut log = Log::default();
+    let by_rule = |log: &mut Log, count| {
+        for _ in 0..count {
+            let event = log.push(place, MarkState::Rejected);
+            event.wording = None;
+            event.rule = Some(rule);
+        }
+    };
+    by_rule(&mut log, 3);
+    let input = dismiss(&log);
+    assert_eq!(input.dismissed[0].subject, Subject::Rule(rule));
+    by_rule(&mut log, 4);
+    log.push(place, MarkState::Rejected).wording = None;
+    assert!(after(&input, &log).suggestions.is_empty());
+}
+
+/// 认“还是当时那些”按处认：重新拒绝一遍事件号是新的。过半才算旧的。
+#[test]
+fn mostly_the_same_places_stay_dismissed() {
+    let place = Place::new();
+    let mut log = Log::default();
+    log.reject(place, 3);
+    let input = dismiss(&log);
+    let marks: Vec<_> = log.events.iter().map(|one| one.mark).collect();
+    for mark in marks {
+        let event = log.push(place, MarkState::Rejected);
+        event.mark = mark;
+        event.wording = None;
+    }
+    assert!(after(&input, &log).suggestions.is_empty());
+    for new in 1..=3 {
+        log.push(place, MarkState::Rejected).wording = None;
+        // 五处里三处是旧的还不提；六处里三处不过半，是新的一条。
+        assert_eq!(
+            after(&input, &log).suggestions.is_empty(),
+            new < 3,
+            "new={new}"
+        );
+    }
+}
+
+/// 只挡更宽的说法：排除了“这一类”，以后某个写法够格了还能提。
+#[test]
+fn a_dismissed_category_does_not_block_a_wording() {
+    let place = Place::new();
+    let mut log = Log::default();
+    log.reject(place, 3);
+    for event in &mut log.events {
+        event.wording = None;
+    }
+    let input = dismiss(&log);
+    log.reject(place, 3);
+    assert!(proposed(&after(&input, &log), &word()));
+}
+
+#[test]
+fn a_rule_that_also_finds_hard_errors_is_never_stopped() {
+    let [a, b] = [Place::new(), Place::new()];
+    let rule = RuleId::random();
+    // 硬伤在依据里、是 AI 说错了的、滑出窗的、别的书的、接受了的真错。
+    for case in ["evidence", "ai_wrong", "old", "other_book", "accepted"] {
+        let mut log = Log::default();
+        let under = |log: &mut Log, place, state, category, count| {
+            for _ in 0..count {
+                let event = log.push(place, state);
+                event.wording = None;
+                event.rule = Some(rule);
+                event.category = Some(category);
+                event.ai_wrong = case == "ai_wrong" && category == FindingCategory::Fact;
+            }
+        };
+        let (place, state, count) = match case {
+            "other_book" => (b, MarkState::Rejected, 3),
+            "old" => (a, MarkState::Rejected, 5),
+            "accepted" => (a, MarkState::Accepted, 1),
+            _ => (a, MarkState::Rejected, 3),
+        };
+        under(&mut log, place, state, FindingCategory::Fact, count);
+        let soft = match case {
+            "old" => 30,
+            "accepted" => 5,
+            _ => 3,
+        };
+        under(
+            &mut log,
+            a,
+            MarkState::Rejected,
+            FindingCategory::Wording,
+            soft,
+        );
+        assert!(!proposed(&log.run(), &Subject::Rule(rule)), "{case}");
+    }
+}
+
 #[test]
 fn stopped_and_live_habits_are_not_proposed_again() {
     let place = Place::new();
@@ -415,6 +630,13 @@ fn stopped_and_live_habits_are_not_proposed_again() {
         category: FindingCategory::Wording,
     });
     assert!(calculate(&input).unwrap().habits.is_empty());
+}
+
+fn live(id: &str) -> LiveHabit {
+    LiveHabit {
+        id: id.to_owned(),
+        category: FindingCategory::Wording,
+    }
 }
 
 fn influenced(overturned: u32, kept: u32) -> Output {
@@ -521,6 +743,81 @@ fn moving_up_to_series_and_house() {
 }
 
 #[test]
+fn moving_up_still_needs_enough_rejections_and_share() {
+    let series = SeriesId::random();
+    let [a, b, c] = [Place::new(), Place::new(), Place::new()];
+
+    // 三本不相干的书各拒一次，接受多了：不提本社。
+    let mut log = Log::default();
+    for place in [a, b, c] {
+        log.reject(place, 1);
+    }
+    log.accept(a, 3);
+    assert!(scopes(&log.run()).is_empty());
+
+    // 书系两本各拒两次，接受多了：不提书系。
+    let mut log = Log::default();
+    log.reject(a, 2);
+    log.reject(b, 2);
+    log.accept(a, 4);
+    let mut input = log.input();
+    input.series.insert(a.book, series);
+    input.series.insert(b.book, series);
+    assert!(scopes(&calculate(&input).unwrap()).is_empty());
+}
+
+#[test]
+fn a_batch_is_one_piece_of_evidence_for_a_series() {
+    let series = SeriesId::random();
+    let books = [Place::new(), Place::new(), Place::new()];
+    let mut log = Log::default();
+    for place in books {
+        let batch = IntentId::random();
+        for _ in 0..2 {
+            log.push(place, MarkState::Rejected).batch = Some(batch);
+        }
+    }
+    let mut input = log.input();
+    for place in books {
+        input.series.insert(place.book, series);
+    }
+    assert!(scopes(&calculate(&input).unwrap()).is_empty());
+}
+
+#[test]
+fn only_the_overturned_habit_retires() {
+    let place = Place::new();
+    let mut log = Log::default();
+    log.reject(place, 4);
+    log.accept(place, 1);
+    for (i, event) in log.events.iter_mut().enumerate() {
+        event.habit = Some(if i < 4 { "h1" } else { "h2" }.to_owned());
+    }
+    let mut input = log.input();
+    input.habits = vec![live("h1"), live("h2")];
+    let retired = calculate(&input).unwrap().retired;
+    let ids: Vec<_> = retired.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["h1"]);
+}
+
+#[test]
+fn excluding_one_book_leaves_the_others() {
+    let [a, b] = [Place::new(), Place::new()];
+    let mut log = Log::default();
+    log.reject(a, 3);
+    log.reject(b, 3);
+    let mut input = log.input();
+    input.excluded.push((
+        a.book,
+        Period {
+            from: 0,
+            until: None,
+        },
+    ));
+    assert_eq!(scopes(&calculate(&input).unwrap()), [Scope::Book(b.book)]);
+}
+
+#[test]
 fn excluded_books_and_off_periods_never_count() {
     let place = Place::new();
     let mut log = Log::default();
@@ -606,5 +903,31 @@ fn long_text_is_sent_back() {
                 .to_string()
                 .contains('字'.to_string().repeat(20).as_str())
         );
+    }
+}
+
+#[test]
+fn long_text_in_the_lists_is_sent_back() {
+    let fits = "字".repeat(limits::MAX_TEXT_CHARS);
+    let long = "字".repeat(limits::MAX_TEXT_CHARS + 1);
+    for field in ["habit", "dismissed"] {
+        for (text, ok) in [(&fits, true), (&long, false)] {
+            let mut input = Input::default();
+            if field == "habit" {
+                input.habits.push(live(text));
+            } else {
+                input.dismissed.push(Dismissed {
+                    subject: Subject::Wording(text.clone()),
+                    evidence: Vec::new(),
+                });
+            }
+            let result = calculate(&input);
+            if ok {
+                assert!(result.is_ok(), "{field}");
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!((error.event, error.field), (None, field));
+            }
+        }
     }
 }

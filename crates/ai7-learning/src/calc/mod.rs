@@ -180,7 +180,7 @@ pub struct Output {
 /// 交进来的文字太长，整批退回，一件不算。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLong {
-    /// 哪一件。习惯清单里的超长没有。
+    /// 哪一件。习惯清单、排除清单里的超长没有。
     pub event: Option<EventId>,
     pub field: &'static str,
     pub chars: usize,
@@ -244,9 +244,14 @@ fn check_lengths(input: &Input) -> Result<(), TooLong> {
         .habits
         .iter()
         .map(|habit| too_long(None, "habit", Some(&habit.id)));
+    let dismissed = input.dismissed.iter().map(|old| match &old.subject {
+        Subject::Wording(text) => too_long(None, "dismissed", Some(text)),
+        Subject::Rule(_) | Subject::Category(_) => None,
+    });
     // 有几处超长时回哪一处也不随先后变。
     let worst = events
         .chain(habits)
+        .chain(dismissed)
         .flatten()
         .min_by_key(|one| (one.event, one.field, one.chars));
     worst.map_or(Ok(()), Err)
@@ -305,7 +310,8 @@ fn counted(input: &Input) -> Vec<&Disposal> {
         .collect()
 }
 
-/// 一次机会：一件，或者一起处置的同一批里同一个结果的几件。
+/// 一次机会：一件，或者一起处置的同一批里同是接受、同是拒绝的几件。
+/// 这一批里有一件改过，整批这一次就算又改掉了。
 struct Chance<'a> {
     rejected: bool,
     overturned: bool,
@@ -327,20 +333,17 @@ fn chances<'a>(events: &[&'a Disposal]) -> Vec<Chance<'a>> {
         if rejected && one.ai_wrong {
             continue;
         }
-        let overturned = rejected || one.amended;
         let key = match one.batch {
-            Some(batch) => (one.book, Some(batch), None, rejected, overturned),
-            None => (one.book, None, Some(one.event), rejected, overturned),
+            Some(batch) => (one.book, Some(batch), None, rejected),
+            None => (one.book, None, Some(one.event), rejected),
         };
-        grouped
-            .entry(key)
-            .or_insert_with(|| Chance {
-                rejected,
-                overturned,
-                events: Vec::new(),
-            })
-            .events
-            .push(one);
+        let chance = grouped.entry(key).or_insert_with(|| Chance {
+            rejected,
+            overturned: rejected,
+            events: Vec::new(),
+        });
+        chance.overturned |= one.amended;
+        chance.events.push(one);
     }
     let mut all: Vec<_> = grouped.into_values().collect();
     all.sort_by_key(|chance| std::cmp::Reverse(chance.when()));
@@ -423,16 +426,47 @@ fn soft(category: Option<FindingCategory>) -> bool {
     category.is_some_and(|category| limits::SOFT.contains(&category))
 }
 
-/// 排除过的：说的是同一件事，或者换了个说法但依据过半还是当时那些。
-fn dismissed(input: &Input, subject: &Subject, evidence: &[EventId]) -> bool {
-    input.dismissed.iter().any(|old| {
-        let same = match (&old.subject, subject) {
-            (Subject::Wording(old), Subject::Wording(new)) => old.trim() == new,
-            (old, new) => old == new,
-        };
-        let old: BTreeSet<_> = old.evidence.iter().collect();
-        same || evidence.iter().filter(|one| old.contains(one)).count() * 2 > evidence.len()
-    })
+/// 编辑排除过的那些建议。
+struct Rejections<'a> {
+    input: &'a Input,
+    /// 当时依据的那几处。按处认：同一处再处置一遍，事件号是新的。
+    places: BTreeSet<(BookId, MarkId)>,
+}
+
+impl<'a> Rejections<'a> {
+    fn new(input: &'a Input) -> Self {
+        let cited: BTreeSet<_> = input
+            .dismissed
+            .iter()
+            .flat_map(|old| &old.evidence)
+            .collect();
+        let places = input
+            .events
+            .iter()
+            .filter(|one| cited.contains(&one.event))
+            .map(|one| (one.book, one.mark))
+            .collect();
+        Self { input, places }
+    }
+
+    /// 排除过的：说的是同一件事，或者换了个说法，但依据过半还是旧的。旧的是指当时那几处，
+    /// 和归在某条排除过的、更窄的说法名下的。只对更宽的说法这样认：排除了一类，不挡以后某个写法。
+    fn cover(&self, subject: &Subject, against: &[&Disposal]) -> bool {
+        let said: Vec<_> = self
+            .input
+            .dismissed
+            .iter()
+            .map(|old| match &old.subject {
+                Subject::Wording(text) => Subject::Wording(text.trim().to_owned()),
+                other => other.clone(),
+            })
+            .collect();
+        let old = against.iter().filter(|one| {
+            self.places.contains(&(one.book, one.mark))
+                || subjects(one).any(|own| own < *subject && said.contains(&own))
+        });
+        said.contains(subject) || old.count() * 2 > against.len()
+    }
 }
 
 fn suggestions(input: &Input, counted: &[&Disposal]) -> (Vec<Suggestion>, Vec<Tally>) {
@@ -442,6 +476,7 @@ fn suggestions(input: &Input, counted: &[&Disposal]) -> (Vec<Suggestion>, Vec<Ta
             about.entry(subject).or_default().push(one);
         }
     }
+    let rejections = Rejections::new(input);
     let mut found = Vec::new();
     let mut said: Vec<BTreeSet<EventId>> = Vec::new();
     let mut tallies = Vec::new();
@@ -465,10 +500,13 @@ fn suggestions(input: &Input, counted: &[&Disposal]) -> (Vec<Suggestion>, Vec<Ta
             accepted: whole.accepted,
             ai_wrong: u32::try_from(ai_wrong.len()).unwrap_or(u32::MAX),
         });
+        // 这一条名下只要处置过硬伤或事实类的，停查就会连它一起不查。看全部数得上的处置，
+        // 不只是依据：接受了的、AI 说错了的、窗外的、别的书的都算。
+        let only_soft = events.iter().all(|one| soft(one.category));
         for (scope, weighed) in placed(input, &events, whole) {
             let offer = match subject {
                 Subject::Wording(_) => Offer::KeepWording,
-                _ if weighed.against.iter().all(|one| soft(one.category)) => Offer::StopChecking,
+                _ if only_soft => Offer::StopChecking,
                 _ => continue,
             };
             let evidence = weighed.evidence();
@@ -480,7 +518,7 @@ fn suggestions(input: &Input, counted: &[&Disposal]) -> (Vec<Suggestion>, Vec<Ta
                 continue;
             }
             said.push(evidence.iter().copied().collect());
-            if dismissed(input, &subject, &evidence) {
+            if rejections.cover(&subject, &weighed.against) {
                 continue;
             }
             found.push(Suggestion {
