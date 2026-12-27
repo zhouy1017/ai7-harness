@@ -15,6 +15,8 @@ use super::{KEYS, crucial, e4, fresh, of, paragraph, risk};
 
 const FIRST: &str = KEYS[0];
 const FINES: [Fine; 3] = [Fine::Low, Fine::Mid, Fine::High];
+/// 依据在哪两项之间挪。后一项换方案时改代号。
+const PLACES: [usize; 2] = [0, 2];
 
 /// 每条规矩试几回，一回里改几次、重写几次。
 const ROUNDS: u32 = 1000;
@@ -226,10 +228,10 @@ fn first(dice: &mut Dice, sayings: &mut Sayings) -> ItemAnswer {
     judged(dice, evidence)
 }
 
-/// 照着上一份重写：照抄、换说法、换引文长短、挪地方、少列、添新的，随便来。
-fn rewritten(dice: &mut Dice, sayings: &mut Sayings, old: &ItemAnswer) -> ItemAnswer {
+/// 照着上一份重写几条依据：照抄、换说法、换引文长短、挪地方、少列、添新的，随便来。
+fn relisted(dice: &mut Dice, sayings: &mut Sayings, old: &[ScoreEvidence]) -> Vec<ScoreEvidence> {
     let mut evidence = Vec::new();
-    for one in &old.evidence {
+    for one in old {
         if dice.one_in(6) {
             continue;
         }
@@ -258,16 +260,45 @@ fn rewritten(dice: &mut Dice, sayings: &mut Sayings, old: &ItemAnswer) -> ItemAn
         if dice.one_in(3) {
             one.says = sayings.old(dice);
         }
-        if !old.evidence.is_empty() && dice.one_in(2) {
-            one.seen.clone_from(&dice.pick(&old.evidence).seen);
+        if !old.is_empty() && dice.one_in(2) {
+            one.seen.clone_from(&dice.pick(old).seen);
         }
         evidence.push(one);
     }
+    evidence
+}
+
+/// 这几条依据编上号，别的都随便给。
+fn given(dice: &mut Dice, mut evidence: Vec<ScoreEvidence>) -> ItemAnswer {
     for (one, number) in evidence.iter_mut().zip(1..) {
         one.number = number;
     }
     let next = judged(dice, evidence);
     renumbered(dice, next)
+}
+
+fn rewritten(dice: &mut Dice, sayings: &mut Sayings, old: &ItemAnswer) -> ItemAnswer {
+    let evidence = relisted(dice, sayings, &old.evidence);
+    given(dice, evidence)
+}
+
+/// 两项各重写一遍，有的依据换到另一项下面，有的两项都列。
+fn both_rewritten(
+    dice: &mut Dice,
+    sayings: &mut Sayings,
+    old: &[ItemAnswer; 2],
+) -> [ItemAnswer; 2] {
+    let mut lists = [Vec::new(), Vec::new()];
+    for (at, item) in old.iter().enumerate() {
+        for one in relisted(dice, sayings, &item.evidence) {
+            let to = if dice.one_in(5) { 1 - at } else { at };
+            if dice.one_in(10) {
+                lists[1 - to].push(one.clone());
+            }
+            lists[to].push(one);
+        }
+    }
+    lists.map(|evidence| given(dice, evidence))
 }
 
 /// 一字不差列了两遍的只留一遍：编辑推翻其中一遍、下次又各换各的说法，分不清是哪一遍。
@@ -306,16 +337,35 @@ fn whole(item: &ItemAnswer) -> Answer {
     answer
 }
 
-fn rewrite(answer: &Answer, previous: &Scored) -> Scored {
-    let method = Method::builtin();
-    let next = score(&method, answer, Some(previous));
-    assert_eq!(next, score(&method, answer, Some(previous)));
+/// 本社方案：后一项换了代号。
+fn house() -> Method {
+    let mut method = Method::builtin();
+    method.name = "本社方案".to_owned();
+    method.items[PLACES[1]].key = "structure".to_owned();
+    method
+}
+
+/// 两项都换成这两份，代号照这个方案的。
+fn placed(method: &Method, items: &[ItemAnswer; 2]) -> Answer {
+    let mut answer = e4();
+    for (at, item) in PLACES.into_iter().zip(items) {
+        answer.items[at] = item.clone();
+    }
+    for (item, spec) in answer.items.iter_mut().zip(&method.items) {
+        item.key.clone_from(&spec.key);
+    }
+    answer
+}
+
+fn rewrite(method: &Method, answer: &Answer, previous: &Scored) -> Scored {
+    let next = score(method, answer, Some(previous));
+    assert_eq!(next, score(method, answer, Some(previous)));
     next
 }
 
-fn strike(number: u32, overruled: bool) -> ScoreChange {
+fn strike(item: &str, number: u32, overruled: bool) -> ScoreChange {
     ScoreChange::Evidence {
-        item: FIRST.to_owned(),
+        item: item.to_owned(),
         number,
         overruled,
     }
@@ -329,13 +379,12 @@ fn numbers(scored: &Scored, wanted: impl Fn(&ScoreEvidence) -> bool) -> Vec<u32>
         .collect()
 }
 
-/// 出了错时看的：每条依据一行，后面是打分记录。
-fn brief(scored: &Scored) -> String {
-    let item = of(scored, FIRST);
-    let state = &scored.states[0];
+/// 出了错时看的：这一项每条依据一行，后面是打分记录。
+fn brief(scored: &Scored, at: usize) -> String {
+    let (item, state) = (&scored.sheet.items[at], &scored.states[at]);
     let mut lines = vec![format!(
-        "{:?} {:?}，用的是 {:?}，不能算数 {:?}",
-        item.grade, item.computed, state.judged, state.unusable
+        "{} {:?} {:?}，用的是 {:?}，不能算数 {:?}",
+        item.key, item.grade, item.computed, state.judged, state.unusable
     )];
     for one in &item.evidence {
         let seen = one.seen.iter().map(|seen| {
@@ -401,13 +450,20 @@ fn touches(a: &ScoreEvidence, b: &ScoreEvidence) -> bool {
     })
 }
 
+/// 哪一项里的哪一句，见 [`said`]。
+type Place = (String, (bool, String));
+
+fn place(item: &str, one: &ScoreEvidence) -> Place {
+    (item.to_owned(), said(one))
+}
+
 /// 编辑点过的，和写出去过的。
 #[derive(Default)]
 struct Record {
     /// 标过推翻的说法。
-    ever: BTreeSet<(bool, String)>,
+    ever: BTreeSet<Place>,
     /// 其中没有撤回的，连着标着推翻的时候写成过的每一个样子。
-    struck: BTreeMap<(bool, String), Vec<ScoreEvidence>>,
+    struck: BTreeMap<Place, Vec<ScoreEvidence>>,
     edited: BTreeMap<String, u32>,
     /// 复核过的风险：哪一类，说明是什么。
     reviewed: BTreeSet<(String, String)>,
@@ -415,10 +471,12 @@ struct Record {
 
 impl Record {
     fn mark(&mut self, scored: &Scored) {
-        let evidence = of(scored, FIRST).evidence.iter();
-        for one in evidence.filter(|one| one.overruled) {
-            self.ever.insert(said(one));
-            self.struck.entry(said(one)).or_default().push(one.clone());
+        for item in &scored.sheet.items {
+            for one in item.evidence.iter().filter(|one| one.overruled) {
+                let place = place(&item.key, one);
+                self.ever.insert(place.clone());
+                self.struck.entry(place).or_default().push(one.clone());
+            }
         }
     }
 
@@ -437,64 +495,84 @@ impl Record {
         }
     }
 
-    /// 重写了一次：推翻过的不许悄悄又算数，也不许悄悄替编辑推翻一条新的。
-    fn check_rewrite(&self, before: &Scored, after: &Scored) {
-        let olds = &of(before, FIRST).evidence;
-        for one in &of(after, FIRST).evidence {
-            // 上一版就这么说、引的也是这一处、没有推翻的，编辑见过了。
-            let seen_before = olds.iter().any(|old| {
-                !old.overruled
-                    && said(old) == said(one)
-                    && (touches(old, one) || old.seen.is_empty() && one.seen.is_empty())
-            });
-            let struck = self.struck.values().flatten();
-            let mut struck = struck.filter(|old| old.good == one.good);
-            let near = struck.any(|old| said(old) == said(one) || touches(old, one));
-            let doubtful = if one.overruled {
-                !self.ever.contains(&said(one))
-            } else {
-                !one.good && !seen_before && near
-            };
-            let note = Note::Unsure {
-                item: FIRST.to_owned(),
-                number: one.number,
-            };
-            assert!(
-                !doubtful || after.notes.contains(&note),
-                "第 {} 条\n{}\n{}",
-                one.number,
-                brief(before),
-                brief(after)
-            );
+    /// 重写了一次：推翻过的不许悄悄又算数，换到另一项下面也一样；也不许悄悄替编辑推翻一条新的。
+    /// 交回只碰得上另一项里推翻过的有几条。
+    fn check_rewrite(&self, before: &Scored, after: &Scored) -> u32 {
+        let mut crossed = 0;
+        for at in PLACES {
+            let item = &after.sheet.items[at];
+            let mut olds = before.sheet.items.iter();
+            let olds = olds.find(|old| old.key == item.key);
+            let olds = olds.map_or(&[][..], |old| &old.evidence);
+            for one in &item.evidence {
+                // 上一版这一项里就这么说、引的也是这一处、没有推翻的，编辑见过了。
+                let seen_before = olds.iter().any(|old| {
+                    !old.overruled
+                        && said(old) == said(one)
+                        && (touches(old, one) || old.seen.is_empty() && one.seen.is_empty())
+                });
+                let near = |wanted: &dyn Fn(&str) -> bool| {
+                    let mut struck = self.struck.iter().filter(|(place, _)| wanted(&place.0));
+                    struck.any(|(place, olds)| {
+                        place.1.0 == one.good
+                            && (place.1 == said(one) || olds.iter().any(|old| touches(old, one)))
+                    })
+                };
+                let doubtful = if one.overruled {
+                    !self.ever.contains(&place(&item.key, one))
+                } else {
+                    !one.good && !seen_before && near(&|_| true)
+                };
+                let note = Note::Unsure {
+                    item: item.key.clone(),
+                    number: one.number,
+                };
+                assert!(
+                    !doubtful || after.notes.contains(&note),
+                    "{} 第 {} 条\n{}\n{}\n{}\n{}\n推翻过的 {:?}",
+                    item.key,
+                    one.number,
+                    brief(before, PLACES[0]),
+                    brief(before, PLACES[1]),
+                    brief(after, PLACES[0]),
+                    brief(after, PLACES[1]),
+                    self.struck.keys()
+                );
+                crossed += u32::from(doubtful && !near(&|key| key == item.key));
+            }
         }
+        crossed
     }
 }
 
 #[test]
 fn nothing_the_editor_decided_is_ever_undone_in_silence() {
-    let method = Method::builtin();
     let mut dice = Dice(435);
+    let mut crossed = 0;
     for _ in 0..ROUNDS {
+        let (mut method, mut other) = (Method::builtin(), house());
         let mut sayings = Sayings(0);
         let mut record = Record::default();
         let mut book = Book::default();
-        let mut item = first(&mut dice, &mut sayings);
-        let mut scored = fresh(&whole(&item));
+        let mut items = [(); 2].map(|()| first(&mut dice, &mut sayings));
+        let mut scored = fresh(&placed(&method, &items));
         record.mark(&scored);
         assert!(record.struck.is_empty());
         for _ in 0..6 {
             // 编辑先改几处。
             let mut changes = Vec::new();
-            for one in &of(&scored, FIRST).evidence {
-                if dice.one_in(4) {
-                    changes.push(strike(one.number, !one.overruled));
-                    if one.overruled {
-                        record.struck.remove(&said(one));
+            for item in PLACES.map(|at| &scored.sheet.items[at]) {
+                for one in &item.evidence {
+                    if dice.one_in(4) {
+                        changes.push(strike(&item.key, one.number, !one.overruled));
+                        if one.overruled {
+                            record.struck.remove(&place(&item.key, one));
+                        }
                     }
                 }
             }
             if dice.one_in(4) {
-                let key = *dice.pick(&KEYS);
+                let key = dice.pick(&scored.sheet.items).key.as_str();
                 let set = (!dice.one_in(3)).then(|| dice.below(201));
                 match set {
                     Some(set) => record.edited.insert(key.to_owned(), set),
@@ -531,10 +609,18 @@ fn nothing_the_editor_decided_is_ever_undone_in_silence() {
                 }
             }
 
-            // 稿子有时改了，模型再重写一份。
+            // 稿子有时改了，评估方案有时换了，模型再重写一份。
             book.edit(&mut dice);
-            item = rewritten(&mut dice, &mut sayings, &item);
-            let mut answer = whole(&book.placed(&item));
+            if dice.one_in(4) {
+                std::mem::swap(&mut method, &mut other);
+                // 放不回去的分列着等编辑看，不再算在这一项上。
+                let specs = &method.items;
+                let stays = |key: &str| specs.iter().any(|spec| spec.key == key);
+                record.edited.retain(|key, _| stays(key));
+            }
+            items = both_rewritten(&mut dice, &mut sayings, &items);
+            let sent = [book.placed(&items[0]), book.placed(&items[1])];
+            let mut answer = placed(&method, &sent);
             answer.risks.clear();
             for key in ["facts-and-sources", "law-rights-ethics-policy", "law"] {
                 if !dice.one_in(6) {
@@ -544,9 +630,9 @@ fn nothing_the_editor_decided_is_ever_undone_in_silence() {
                 }
             }
             answer.conclusion = dice.one_in(2).then_some(Conclusion::Recommend);
-            let next = rewrite(&answer, &scored);
+            let next = rewrite(&method, &answer, &scored);
             record.check(&next);
-            record.check_rewrite(&scored, &next);
+            crossed += record.check_rewrite(&scored, &next);
             // 高低变了的要重新复核。
             for one in &next.sheet.risks {
                 if !one.reviewed {
@@ -557,6 +643,7 @@ fn nothing_the_editor_decided_is_ever_undone_in_silence() {
             record.mark(&scored);
         }
     }
+    assert!(crossed > ROUNDS, "{crossed}");
 }
 
 #[test]
@@ -573,7 +660,7 @@ fn new_words_and_numbers_for_the_same_evidence_move_no_points() {
             let changes: Vec<_> = dice
                 .some(&listed, 3)
                 .into_iter()
-                .map(|number| strike(number, !dice.one_in(4)))
+                .map(|number| strike(FIRST, number, !dice.one_in(4)))
                 .collect();
             scored = change(&method, &scored, &changes).unwrap();
             if let Some(kept) = scored.states[0].judged
@@ -586,20 +673,20 @@ fn new_words_and_numbers_for_the_same_evidence_move_no_points() {
                 if item.grade == Some(kept.0) {
                     item.fine = kept.1;
                 }
-                let next = rewrite(&whole(&item), &scored);
+                let next = rewrite(&method, &whole(&item), &scored);
                 let points = |one: &Scored| (of(one, FIRST).grade, of(one, FIRST).computed);
                 assert_eq!(
                     points(&next),
                     points(&scored),
                     "{}\n{}",
-                    brief(&scored),
-                    brief(&next)
+                    brief(&scored, 0),
+                    brief(&next, 0)
                 );
                 scored = next;
                 held += 1;
             }
             item = without_twins(rewritten(&mut dice, &mut sayings, &item));
-            scored = rewrite(&whole(&item), &scored);
+            scored = rewrite(&method, &whole(&item), &scored);
         }
     }
     assert!(held > ROUNDS, "{held}");
@@ -620,27 +707,27 @@ fn taking_every_overrule_back_and_rewriting_the_same_returns_the_points() {
             let changes: Vec<_> = dice
                 .some(&listed, 2)
                 .into_iter()
-                .map(|number| strike(number, true))
+                .map(|number| strike(FIRST, number, true))
                 .collect();
             scored = change(&method, &scored, &changes).unwrap();
             if dice.one_in(2) {
                 last = reworded(&mut dice, &mut sayings, &last, true);
-                scored = rewrite(&whole(&last), &scored);
+                scored = rewrite(&method, &whole(&last), &scored);
             }
         }
         let back: Vec<_> = numbers(&scored, |one| one.overruled)
             .into_iter()
-            .map(|number| strike(number, false))
+            .map(|number| strike(FIRST, number, false))
             .collect();
         scored = change(&method, &scored, &back).unwrap();
-        scored = rewrite(&whole(&item), &scored);
+        scored = rewrite(&method, &whole(&item), &scored);
         let points = |one: &Scored| (of(one, FIRST).grade, of(one, FIRST).computed);
         assert_eq!(
             points(&scored),
             points(&start),
             "{}\n{}",
-            brief(&start),
-            brief(&scored)
+            brief(&start, 0),
+            brief(&scored, 0)
         );
     }
 }

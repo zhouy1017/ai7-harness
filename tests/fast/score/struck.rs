@@ -521,6 +521,170 @@ fn a_rejudged_item_remembers_what_was_left_out_of_it() {
     }
 }
 
+/// 提示过的每一条：哪一项，几号。
+fn asked(scored: &Scored) -> Vec<(&str, u32)> {
+    let notes = scored.notes.iter();
+    let asked = notes.filter_map(|note| match note {
+        Note::Unsure { item, number } => Some((item.as_str(), *number)),
+        _ => None,
+    });
+    asked.collect()
+}
+
+const OTHER: &str = KEYS[2];
+
+/// 五项都是优秀低位，`at` 那一项的依据是一条好的 1 号加这几条。
+fn all_good(at: usize, deductions: &[ScoreEvidence]) -> Answer {
+    let mut answer = e4();
+    for one in &mut answer.items {
+        one.grade = Some(Grade::Good);
+    }
+    answer.items[at].evidence.truncate(1);
+    answer.items[at].evidence.extend_from_slice(deductions);
+    answer
+}
+
+fn strike_in(method: &Method, scored: &Scored, item: &str, number: u32, overruled: bool) -> Scored {
+    let one = ScoreChange::Evidence {
+        item: item.to_owned(),
+        number,
+        overruled,
+    };
+    change(method, scored, &[one]).unwrap()
+}
+
+/// “结构”那一项里推翻过的，重写时换到“文学品质”下面又来扣分：说法或者原话碰得上的要提示，
+/// 不替编辑在这一项里也推翻。
+#[test]
+fn a_struck_deduction_listed_under_another_item_is_pointed_out() {
+    let builtin = Method::builtin();
+    let line = (2, 0, "他走了很久。他才三岁。");
+    let two = said(2, "年龄前后矛盾", &[line]);
+    let rest = said(3, "结尾仓促", &[(9, 0, "天亮了。")]);
+    let first = fresh(&all_good(2, &[two.clone(), rest.clone()]));
+    let after = strike_in(&builtin, &first, OTHER, 2, true);
+    let mut praise = said(4, "年龄前后矛盾", &[line]);
+    praise.good = true;
+    // “结构”那一项这次照样列着、不列了、改了说法和引文，都一样。
+    let shorter = said(2, "三岁写成了大人", &[(2, 6, "他才三岁。")]);
+    for left in [
+        vec![two, rest.clone()],
+        vec![rest.clone()],
+        vec![shorter, rest],
+    ] {
+        let kept = rewrite(&all_good(2, &left), &after);
+        // 有时中间隔一次重写才换过去。
+        for previous in [&after, &kept] {
+            for (one, met) in [
+                (said(4, "年龄前后矛盾", &[line]), true),
+                (said(4, "这么小的孩子走不了夜路", &[line]), true),
+                (said(4, "年龄前后矛盾。", &[(7, 0, "他今年才两岁。")]), true),
+                (said(4, "年龄前后矛盾", &[]), true),
+                // 稿子改过，换了段号。
+                (
+                    said(4, "这一句多余", &[(12, 3, "他走了很久。他才三岁。")]),
+                    true,
+                ),
+                (said(4, "对白太长", &[(7, 0, "他今年才两岁。")]), false),
+                (said(4, "全书没交代凶器去向", &[]), false),
+                (praise.clone(), false),
+            ] {
+                let mut moved = all_good(2, &left);
+                moved.items[0].grade = Some(Grade::Weak);
+                moved.items[0].evidence.push(one.clone());
+                let again = rewrite(&moved, previous);
+                let expected = if met { vec![(FIRST, 4)] } else { vec![] };
+                let here = asked(&again).into_iter().filter(|one| one.0 == FIRST);
+                assert_eq!(here.collect::<Vec<_>>(), expected, "{one:?}");
+                assert_eq!((computed(&again), struck(&again)), (Some(60), vec![]));
+                // 照抄的下一次，编辑见过了，不反复提示。
+                assert_eq!(asked(&rewrite(&moved, &again)), vec![]);
+            }
+        }
+    }
+}
+
+/// 同一处硬伤两项里都写着，只推翻了其中一项的：另一项照原样列着的那条编辑见过，不提示，照样扣分。
+#[test]
+fn the_same_deduction_left_standing_in_another_item_is_not_questioned() {
+    let two = said(2, "年龄前后矛盾", &[(2, 0, "他才三岁。")]);
+    let mut both = all_good(2, std::slice::from_ref(&two));
+    both.items[0].evidence = both.items[2].evidence.clone();
+    let after = strike_in(&Method::builtin(), &fresh(&both), OTHER, 2, true);
+    let again = rewrite(&both, &after);
+    assert_eq!((asked(&again), struck(&again)), (vec![], vec![]));
+    assert_eq!(computed(&again), Some(140));
+    // 说法改了的，认得出是它自己，可是也碰得上推翻过的，要提示。
+    both.items[0].evidence[1].says = "三岁写成了大人".to_owned();
+    assert_eq!(asked(&rewrite(&both, &after)), [(FIRST, 2)]);
+}
+
+/// 换了评估方案，这一项改了代号或者没有了，推翻过的也不忘：在新的项里碰得上的要提示，
+/// 隔几次重写也一样；换回来还是推翻的。
+#[test]
+fn a_struck_deduction_is_remembered_through_a_change_of_method() {
+    let builtin = Method::builtin();
+    let mut renamed = Method::builtin();
+    renamed.name = "本社方案".to_owned();
+    renamed.items[2].key = "structure".to_owned();
+    let mut fewer = renamed.clone();
+    fewer.items.remove(2);
+
+    let line = (2, 0, "他走了很久。他才三岁。");
+    let two = said(2, "年龄前后矛盾", &[line]);
+    let rest = said(3, "结尾仓促", &[(9, 0, "天亮了。")]);
+    let listed = all_good(2, &[two.clone(), rest.clone()]);
+    let first = fresh(&listed);
+    let after = strike_in(&builtin, &first, OTHER, 2, true);
+    let shorter = said(2, "三岁写成了大人", &[(2, 6, "他才三岁。")]);
+    let reworded = rewrite(&all_good(2, &[shorter, rest.clone()]), &after);
+    let gone = rewrite(&all_good(2, std::slice::from_ref(&rest)), &after);
+    let under = |method: &Method, mut answer: Answer| {
+        if method.items.len() < answer.items.len() {
+            answer.items.remove(2);
+        }
+        for (item, spec) in answer.items.iter_mut().zip(&method.items) {
+            item.key.clone_from(&spec.key);
+        }
+        answer
+    };
+    let mut elsewhere = all_good(2, std::slice::from_ref(&rest));
+    elsewhere.items[0]
+        .evidence
+        .push(said(4, "年龄前后矛盾", &[line]));
+
+    // 换方案的时候，那一条正列着、已经不列了、列着改过的样子。改过的换回来认得出，说法对不上，要问。
+    let changed = vec![(OTHER, 2)];
+    for (old, on_return) in [(&after, vec![]), (&gone, vec![]), (&reworded, changed)] {
+        let same = score(&renamed, &under(&renamed, listed.clone()), Some(old));
+        assert_eq!(asked(&same), [("structure", 2)]);
+        assert!(!of(&same, "structure").evidence[1].overruled);
+        assert_eq!(of(&same, "structure").computed, Some(140));
+
+        for method in [&renamed, &fewer] {
+            let quiet = under(method, all_good(2, std::slice::from_ref(&rest)));
+            let mut last = score(method, &quiet, Some(old));
+            assert_eq!(asked(&last), vec![]);
+            for _ in 0..2 {
+                last = score(method, &quiet, Some(&last));
+                assert_eq!(asked(&last), vec![]);
+            }
+            let moved = score(method, &under(method, elsewhere.clone()), Some(&last));
+            assert_eq!(asked(&moved), [(FIRST, 4)]);
+            assert!(struck(&moved).is_empty());
+            // 换回来，在原来那一项里还是推翻的。
+            let back = score(&builtin, &listed, Some(&last));
+            assert!(of(&back, OTHER).evidence[1].overruled);
+            assert_eq!(asked(&back), on_return);
+        }
+    }
+
+    // 撤回了推翻的，换方案以后不提示。
+    let taken_back = strike_in(&builtin, &after, OTHER, 2, false);
+    let same = score(&renamed, &under(&renamed, listed), Some(&taken_back));
+    assert_eq!(asked(&same), vec![]);
+}
+
 /// 不该提示的：说的是优点、旁边没有推翻过的、换了说法但认得出是没推翻的那一条。
 #[test]
 fn nothing_is_pointed_out_without_a_struck_deduction_nearby() {

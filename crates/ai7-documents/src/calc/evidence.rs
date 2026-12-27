@@ -6,10 +6,12 @@
 //!   两条一样像的，先认上一版列着的，里面先认推翻过的。
 //! - 认到推翻过的，还是推翻的。哪一条旧的都没认到，说法和原话却都对得上推翻过的，
 //!   是那一条又列了一遍，也跟着推翻；和没推翻的也都对得上的除外。
-//! - 要不要请编辑看一眼只有一条规矩：说法和原话都对得上一条旧依据的不用；其余的，
-//!   说法或者原话碰得上推翻过的就要，不管这次算数还是跟着推翻。
+//! - 上面几条都只在同一项里认。模型重写时把一条换到别的项下面，不替编辑在那一项里也推翻，只提示。
+//! - 要不要请编辑看一眼只有一条规矩：说法和原话都对得上这一项里一条旧依据的不用；其余的，
+//!   说法或者原话碰得上推翻过的就要，不管是在哪一项里推翻的，也不管这次算数还是跟着推翻。
 //!   推翻过的后来换了说法、改了引文，原来的样子也拿来比。
-//!   哪一条旧的都没认到、又有一边没引原话比不了的，推翻过的那条这次没照原样列着，也算碰得上。
+//!   哪一条旧的都没认到、又有一边没引原话比不了的，这一项里推翻过的那条这次没照原样列着，
+//!   也算碰得上；别的项里推翻过的不这样算，不然没引原话的条条都要看。
 //! - 原话碰得上比同一处宽：稿子改过，位置和段号会变，所以只看字，有够长的一截连着一样就算。
 
 use std::{cmp::Reverse, collections::BTreeSet};
@@ -22,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     judge::ItemState,
+    score::Scored,
     tuning::{MEETS_ELSEWHERE, MEETS_IN_PARAGRAPH},
 };
 
@@ -204,22 +207,34 @@ pub(super) struct Carried {
     pub unsure: Vec<u32>,
 }
 
+/// 编辑在别的项里推翻过的依据：上一版列着的、没列着的，和它们原来的样子。
+pub(super) fn struck_elsewhere(previous: &Scored, key: &str) -> Vec<Cited> {
+    let items = previous.sheet.items.iter().filter(|one| one.key != key);
+    let listed = items.flat_map(|one| &one.evidence);
+    let states = previous.states.iter().filter(|one| one.key != key);
+    listed
+        .filter(|one| one.overruled)
+        .map(Cited::of)
+        .chain(states.flat_map(|one| one.rejected.iter().chain(&one.former).cloned()))
+        .collect()
+}
+
 /// 把编辑推翻过的依据标到这一次的依据上，顺带记下新旧依据怎么对应。
+/// `item` 和 `state` 是上一版的这一项，`elsewhere` 是别的项里推翻过的，只用来提示。
 pub(super) fn carry(
     evidence: &mut [ScoreEvidence],
-    before: Option<(&ScoreItem, Option<&ItemState>)>,
+    item: Option<&ScoreItem>,
+    state: Option<&ItemState>,
+    elsewhere: &[Cited],
 ) -> Carried {
     // 每条旧依据，和它推翻了没有。排在前面的先认：宁可请编辑看一眼，不能悄悄又扣分。
-    let mut known: Vec<(Cited, bool)> = Vec::new();
+    let listed = item.into_iter().flat_map(|one| &one.evidence);
+    let mut known: Vec<(Cited, bool)> = listed.map(|one| (Cited::of(one), one.overruled)).collect();
+    known.sort_by_key(|one| !one.1);
     let mut former = BTreeSet::new();
-    if let Some((item, state)) = before {
-        let listed = item.evidence.iter();
-        known.extend(listed.map(|one| (Cited::of(one), one.overruled)));
-        known.sort_by_key(|one| !one.1);
-        if let Some(state) = state {
-            known.extend(state.rejected.iter().map(|one| (one.clone(), true)));
-            former.clone_from(&state.former);
-        }
+    if let Some(state) = state {
+        known.extend(state.rejected.iter().map(|one| (one.clone(), true)));
+        former.clone_from(&state.former);
     }
     let olds: Vec<Cited> = known.iter().map(|one| one.0.clone()).collect();
     let cited: Vec<Cited> = evidence.iter().map(Cited::of).collect();
@@ -250,7 +265,8 @@ pub(super) fn carry(
         let struck = known.iter().enumerate().any(|(at, (old, was))| {
             *was && meets(old, hit.is_none() && !exact.contains(&Some(at)))
         });
-        if !certain && (struck || former.iter().any(|old| meets(old, false))) {
+        let mut others = former.iter().chain(elsewhere);
+        if !certain && (struck || others.any(|old| meets(old, false))) {
             unsure.push(one.number);
         }
     }

@@ -10,6 +10,8 @@
 //!   照这次的档和要害答案会得到的档，和沿用的不一样，记一条。
 //! - 编辑定的分带到每一次重写。换了评估方案、放不回去的（没有这一项，或者超过了新的满分）
 //!   列进 `unmatched` 等编辑看。
+//! - 编辑推翻过的依据也带到每一次重写。新方案里没有这一项的，打分记录里留着推翻过的那些：
+//!   在别的项下面又列出来的要提示，换回来还是推翻的。
 //! - 打分方法的名字或格式号对不上，或者没有打分记录的项（旧版带来的），算出来的分一个也不动。
 //! - 怎么认依据、怎么提示见 [`super::evidence`]，怎么定档见 [`super::judge`]。
 
@@ -24,7 +26,7 @@ use ai7_protocol::{
 };
 
 use super::{
-    evidence::{Cited, carry, same},
+    evidence::{Cited, carry, same, struck_elsewhere},
     judge::{ItemState, KeptCrucial, Outcome, hold, judge, standing},
     scale::{Fine, Tenths, from_sheet, grade_of, to_sheet},
 };
@@ -155,6 +157,7 @@ pub enum Note {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scored {
     pub sheet: ScoreSheet,
+    /// 先是评分里的每一项，后面是方案里已经没有、编辑在里面推翻过依据的项。
     pub states: Vec<ItemState>,
     pub notes: Vec<Note>,
 }
@@ -220,6 +223,14 @@ fn show(score: Tenths) -> String {
 pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Scored {
     let comparable =
         previous.filter(|one| one.sheet.method == method.name && one.sheet.format == method.format);
+    let old_item = |key: &str| {
+        let mut items = previous.into_iter().flat_map(|one| &one.sheet.items);
+        items.find(|one| one.key == key)
+    };
+    let old_state = |key: &str| {
+        let mut states = previous.into_iter().flat_map(|one| &one.states);
+        states.find(|one| one.key == key)
+    };
     let mut notes = Vec::new();
     let mut items = Vec::new();
     let mut states = Vec::new();
@@ -228,14 +239,12 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         let mut given = answer.items.iter().filter(|one| one.key == spec.key);
         // 同一项答了两次，不知道算哪个，当没答。
         let given = given.next().filter(|_| given.next().is_none());
-        let before = previous.and_then(|one| {
-            let item = one.sheet.items.iter().find(|item| item.key == spec.key)?;
-            let state = one.states.iter().find(|state| state.key == spec.key);
-            Some((item, state))
-        });
+        let (before, record) = (old_item(&spec.key), old_state(&spec.key));
 
         let mut evidence = given.map(|one| one.evidence.clone()).unwrap_or_default();
-        let carried = carry(&mut evidence, before);
+        let elsewhere = previous.map(|one| struck_elsewhere(one, &spec.key));
+        let elsewhere = elsewhere.unwrap_or_default();
+        let carried = carry(&mut evidence, before, record, &elsewhere);
         notes.extend(carried.unsure.into_iter().map(|number| Note::Unsure {
             item: spec.key.clone(),
             number,
@@ -249,7 +258,7 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
             full: to_sheet(spec.full),
             grade: None,
             computed: None,
-            edited: before.and_then(|(item, _)| item.edited.filter(|_| fits(item, spec))),
+            edited: before.and_then(|item| item.edited.filter(|_| fits(item, spec))),
             comment: given.map(|one| one.comment.clone()).unwrap_or_default(),
             evidence,
         };
@@ -279,8 +288,8 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         };
         let held = comparable
             .and(before)
-            .filter(|(item, _)| item.computed.is_some())
-            .and_then(|(item, old)| old.map(|old| (standing(&item.evidence, &old.unusable), old)))
+            .filter(|item| item.computed.is_some())
+            .and_then(|item| record.map(|old| (standing(&item.evidence, &old.unusable), old)))
             .filter(|(basis, _)| same(basis, &anew.basis));
         let state = match held {
             Some((_, old)) => {
@@ -298,8 +307,30 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         states.push(state);
     }
 
+    // 新方案里没有的项，编辑在里面推翻过的依据留着往后带。
+    let known = |key: &str| method.items.iter().any(|spec| spec.key == key);
+    let gone: BTreeSet<&str> = previous
+        .into_iter()
+        .flat_map(|one| {
+            let items = one.sheet.items.iter().map(|one| one.key.as_str());
+            items.chain(one.states.iter().map(|one| one.key.as_str()))
+        })
+        .filter(|key| !known(key))
+        .collect();
+    for key in gone {
+        let carried = carry(&mut [], old_item(key), old_state(key), &[]);
+        if !carried.rejected.is_empty() || !carried.former.is_empty() {
+            states.push(ItemState {
+                key: key.to_owned(),
+                rejected: carried.rejected,
+                former: carried.former,
+                ..ItemState::default()
+            });
+        }
+    }
+
     for one in &answer.items {
-        if !method.items.iter().any(|spec| spec.key == one.key) {
+        if !known(&one.key) {
             notes.push(Note::UnknownItem {
                 item: one.key.clone(),
             });

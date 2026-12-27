@@ -29,8 +29,8 @@ pub struct KeptCrucial {
     pub evidence: Vec<Cited>,
 }
 
-/// 一项的打分记录，和评分一起存。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 一项的打分记录，和评分一起存。现在的评估方案里没有的项，只留 `rejected` 和 `former`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemState {
     pub key: String,
     /// 这一项现在用的、封顶以前的档和细位。模型没给档的没有。
