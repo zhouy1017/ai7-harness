@@ -79,7 +79,7 @@ fn a_change_to_any_declared_line_is_a_new_version() {
         ("", ""),
         ("name: 名", "name: 新名"),
         ("summary: 简介", "summary: 新简介"),
-        ("role: Check", "role: Record"),
+        ("role: Check", "role: Rewrite"),
         ("output: 错字", "output: 标点"),
         ("takes: ParagraphSet", "takes: ParagraphSet, RuleSlice?"),
         ("gives: FindingList", "gives: CheckReport"),
@@ -105,7 +105,7 @@ fn checks_go_three_at_a_time_and_unsure_ones_stay() {
         skill("e", "Check", "表格、诗词"),
         skill("f", "Check", "一律"),
         skill("h", "Check", "一律"),
-        skill("w", "Write", "一律"),
+        skill("w", "Rewrite", "一律"),
     ];
     let fits = |trigger| match trigger {
         Trigger::Verse => Fit::Unsure,

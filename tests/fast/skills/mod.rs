@@ -8,12 +8,12 @@ use ai7_protocol::work::{
 };
 use ai7_runtime::ops::{self, Give, Place, Take};
 use ai7_skills::core::{
-    Accepts, Fit, Gives, Library, Loaded, Operators, Output, Ports, Problem, Recipe, Role, Skill,
-    When, check_batches, check_recipe, check_skill, load,
+    Accepts, Fit, Gives, Library, Loaded, MAX_DECLARATION_BYTES, Operators, Output, Ports, Problem,
+    Recipe, Role, Skill, When, check_batches, check_recipe, check_skill, load,
 };
 
 /// 把运行层的算子签名原样递给校验。哪一边多出一种，这里编不过。
-struct Signatures;
+pub(crate) struct Signatures;
 
 impl Operators for Signatures {
     fn allows(&self, op: Operator, work: WorkKind) -> bool {
@@ -610,4 +610,109 @@ step: doc | emit.document | takes=scan"
         check("Plan"),
         Err(vec!["E_CAPABILITY_MISMATCH", "E_TAINT_LEAK"])
     );
+}
+
+/// 一项写得对的外来技能，下面的坏样子都从它改一处。
+const SOUND: &str = "---\nformat: 1\nid: outside\nname: 名\nsummary: 简介\nmount: M1\n\
+    role: Check\noutput: 错字\ntakes: ParagraphSet\ngives: FindingList\ntriggers: 一律\n\
+    not_for: 不适用\n---\n正文\n";
+
+#[test]
+fn bad_skills_one_per_row() {
+    checked(SOUND).unwrap();
+    let id = |new: &str| SOUND.replace("id: outside", &format!("id: {new}"));
+    let large = format!("{SOUND}{}", "字".repeat(MAX_DECLARATION_BYTES / 3));
+    let role = |role: &str| SOUND.replace("role: Check", &format!("role: {role}"));
+    let rows: [(&str, String, &str); 14] = [
+        ("超过单件上限", large, "E_SCHEMA_VERSION"),
+        ("id 是一个点", id("."), "E_UNKNOWN_FIELD"),
+        ("id 是两个点", id(".."), "E_UNKNOWN_FIELD"),
+        ("id 是保留名", id("con"), "E_UNKNOWN_FIELD"),
+        ("id 是带扩展名的保留名", id("lpt1.x"), "E_UNKNOWN_FIELD"),
+        ("id 以点结尾", id("a."), "E_UNKNOWN_FIELD"),
+        (
+            "名字只有标点",
+            SOUND.replace("name: 名", "name: ——。"),
+            "E_MISSING_FIELD",
+        ),
+        (
+            "简介只有零宽字符",
+            SOUND.replace("summary: 简介", "summary: \u{200b}\u{feff}\u{200d}"),
+            "E_MISSING_FIELD",
+        ),
+        (
+            "不适用只有占位空字",
+            SOUND.replace("not_for: 不适用", "not_for: \u{3164}\u{115f}"),
+            "E_MISSING_FIELD",
+        ),
+        (
+            "正文只有标点和零宽字符",
+            SOUND.replace("\n正文\n", "\n。\u{200b}…\n"),
+            "E_MISSING_FIELD",
+        ),
+        ("记录的角色交发现", role("Record"), "E_TYPE_MISMATCH"),
+        ("写稿的角色交发现", role("Write"), "E_TYPE_MISMATCH"),
+        ("定标准的角色交发现", role("Standard"), "E_TYPE_MISMATCH"),
+        (
+            "takes 写两次",
+            SOUND.replace("gives:", "takes: ParagraphSet\ngives:"),
+            "E_UNKNOWN_FIELD",
+        ),
+    ];
+    for (case, text, code) in rows {
+        let problems = checked(&text).expect_err(case);
+        assert_eq!(problems, [code], "{case}");
+    }
+}
+
+#[test]
+fn bad_recipes_one_per_row() {
+    let rows = [
+        (
+            "takes 写两次",
+            CLOSE.replace("takes=rank", "takes=rank | takes=rank"),
+            "E_UNKNOWN_FIELD",
+        ),
+        (
+            "skill 写两次",
+            CLOSE.replace(
+                "{mechanical.typos}",
+                "{mechanical.typos} | {mechanical.typos}",
+            ),
+            "E_UNKNOWN_FIELD",
+        ),
+    ];
+    for (case, steps, code) in rows {
+        assert_eq!(refused("CloseCheck", &steps), [code], "{case}");
+    }
+    let library = library();
+    for id in ["..", "nul", "。"] {
+        let text = format!("---\nformat: 1\nid: {id}\nname: 名\nwork: CloseCheck\n---\n");
+        let problems = check_recipe("r.md", &text, &library, &Signatures).unwrap_err();
+        assert!(
+            codes(&problems).contains(&"E_UNKNOWN_FIELD") || id == "。",
+            "{id}"
+        );
+        assert!(problems.iter().any(|one| one.why.contains("id")), "{id}");
+    }
+}
+
+/// 编辑这次的要求是任务带来的，没有哪个算子交它。
+#[test]
+fn a_skill_may_insist_on_the_editor_brief() {
+    let text = std::fs::read_to_string(assets().join("article.synopsis.md"))
+        .unwrap()
+        .replace("id: article.synopsis", "id: outside")
+        .replace("EditorBrief?", "EditorBrief");
+    let mut library = Library::default();
+    library.add(check_skill("outside.md", &text, &Signatures).unwrap());
+    let skill = library.iter().next().unwrap();
+    let steps = format!(
+        "step: archive | fetch.archive
+         step: write | llm.run_skill | takes=archive | skill=outside@{}
+         step: scan | check.fact_scan | takes=write,archive
+         step: doc | emit.document | takes=scan",
+        skill.version()
+    );
+    recipe_from(&library, "DerivedDocument", &steps).unwrap();
 }

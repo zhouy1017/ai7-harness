@@ -10,7 +10,7 @@ use ai7_protocol::work::{
 
 use super::{
     Accepts, Gives, Library, Operators, Output, Problem, Skill, When,
-    declare::{Declared, FORGED, Report, code_of, list, named, version_of},
+    declare::{Declared, FORGED, Report, check_id, code_of, list, named, version_of},
 };
 
 const FIELDS: [&str; 5] = ["format", "id", "name", "work", "needs"];
@@ -56,7 +56,7 @@ pub fn check_recipe(
     let Some(declared) = Declared::read(text, &FIELDS, &mut report) else {
         return Err(report.problems);
     };
-    let id = declared.required("id", &mut report);
+    let id = check_id(&declared, &mut report);
     let name = declared.required("name", &mut report);
     let work_name = declared.required("work", &mut report);
     let work = named(&WorkKind::ALL, &work_name);
@@ -122,9 +122,18 @@ fn step(line: &str, report: &mut Report) -> Option<RecipeStep> {
         );
     }
     let (mut takes, mut skill) = (Vec::new(), None);
+    let mut written = BTreeSet::new();
     for part in parts {
         let (key, value) = part.split_once('=').unwrap_or((part, ""));
-        match key.trim() {
+        let key = key.trim();
+        if matches!(key, "takes" | "skill") && !written.insert(key) {
+            report.add(
+                "E_UNKNOWN_FIELD",
+                format!("{id} 里 {key} 写了两次"),
+                "只留一处",
+            );
+        }
+        match key {
             "takes" => takes = list(value).map(str::to_owned).collect(),
             "skill" => {
                 let pinned = value.trim().split_once('@').and_then(|(skill, version)| {
@@ -260,7 +269,9 @@ fn flow(
             if let Accepts::AsSkillSays = accepts {
                 for take in skill.map(Skill::takes).unwrap_or_default() {
                     let found: Vec<_> = inputs.iter().filter(|one| one.kind == take.kind).collect();
-                    if found.is_empty() && !take.optional {
+                    // 编辑这次的要求是任务带来的，没有算子交它。
+                    let brought = take.kind == Artifact::EditorBrief;
+                    if found.is_empty() && !take.optional && !brought {
                         report.add(
                             "E_TYPE_MISMATCH",
                             format!("{at}：技能要收 {:?}，前面没有给", take.kind),
@@ -322,6 +333,7 @@ fn flow(
             };
             let lacking = skill.takes().iter().any(|take| {
                 !take.optional
+                    && take.kind != Artifact::EditorBrief
                     && !required(take.kind)
                     && !inputs.iter().any(|one| one.kind == take.kind)
             });
