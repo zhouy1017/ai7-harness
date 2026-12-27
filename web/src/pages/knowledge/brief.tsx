@@ -6,16 +6,15 @@ import type { BriefWords } from "../../generated/BriefWords";
 import type { DataVersion } from "../../generated/DataVersion";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { ReadBrief } from "../../generated/ReadBrief";
-import { useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { StandardPanel } from "./standard";
-import { useSame, useWrite } from "./write";
+import { useKept, useSame, useWrite } from "./write";
 import { BRIEF_FIELDS } from "./words";
 
 export function BriefPart({ book }: { book: BookSummary }) {
   const params: ReadBrief = { manuscript: book.manuscript };
   const op = { name: "brief.read", params } as const;
-  const { value, version, error } = useRead(op);
+  const { value, version, error } = useKept(op);
   return (
     <>
       {error && <ReadFailed op={op} error={error} />}

@@ -248,3 +248,35 @@ test("这一档不配了：只拿掉这一档", async ({ page }) => {
     changes: [{ kind: "bind_tier", tier: "high", route: null }],
   });
 });
+
+test("离开很久、读过的被挤掉了：没存的代理和账号表单还在", async ({ page }) => {
+  await openSettings(page);
+  const proxy = page.getByLabel(/本机代理/);
+  await proxy.fill("http://127.0.0.1:9999");
+  await row(page, "自己填地址")
+    .getByRole("button", { name: "再加一个账号" })
+    .click();
+  await page.getByLabel("接口地址").fill("https://relay.example.com/v2");
+  const kept = async () => {
+    await expect(proxy).toHaveValue("http://127.0.0.1:9999");
+    await expect(page.getByLabel("接口地址")).toHaveValue(
+      "https://relay.example.com/v2",
+    );
+  };
+
+  for (const name of ["settings.read", "settings.providers"] as const) {
+    await button(page, "书库").click();
+    await page.evaluate((name) => {
+      // 读上几百份别的东西，缓存里没人看的旧读数就被挤掉了。
+      for (let at = 0; at < 250; at++) {
+        const params = { search: `${at}`, after: null };
+        window.app.cache.watch({ name: "library.people", params }, () => {})();
+      }
+      window.fake.hold(name);
+    }, name);
+    await button(page, "设置").click();
+    await kept();
+    await page.evaluate((name) => window.fake.release(name), name);
+    await kept();
+  }
+});

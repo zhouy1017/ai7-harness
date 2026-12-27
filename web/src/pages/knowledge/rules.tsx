@@ -8,10 +8,9 @@ import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { RuleCondition } from "../../generated/RuleCondition";
 import type { RuleId } from "../../generated/RuleId";
 import type { RuleKind } from "../../generated/RuleKind";
-import { useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
-import { useSame, useWrite } from "./write";
+import { useKept, useSame, useWrite } from "./write";
 import { CONDITIONS, KINDS } from "./words";
 
 export function Rules({ manuscript }: { manuscript: ManuscriptId }) {
@@ -47,7 +46,7 @@ function RulePage({
   close: () => void;
 }) {
   const op = { name: "rules.book", params: { manuscript, after } } as const;
-  const { value, version, error } = useRead(op);
+  const { value, version, error } = useKept(op);
   const [more, setMore] = useState(false);
   return (
     <>

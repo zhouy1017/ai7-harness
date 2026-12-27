@@ -231,6 +231,37 @@ test("自己填的地址改了，要重新确认才能保存", async ({ page }) 
   });
 });
 
+test("自己填地址加账号：确认后又改地址要重新确认，交出去的是填的地址", async ({
+  page,
+}) => {
+  await openSettings(page);
+  await row(page, "自己填地址")
+    .getByRole("button", { name: "再加一个账号" })
+    .click();
+  const address = page.getByLabel("接口地址");
+  const sure = page.getByLabel(/我核对过地址/);
+  await address.fill("https://relay.example.com/v2");
+  await sure.check();
+  await page.getByLabel("自己填地址的密钥").fill(KEY);
+  await address.fill("https://other.example.com/v1");
+  await expect(sure).not.toBeChecked();
+  await button(page, "保存账号").click();
+  await expect(region(page, "用密钥接入")).toContainText("先确认密钥只发到");
+  expect(await sent(page, "settings.change")).toEqual([]);
+  expect(await sent(page, "credential.write")).toEqual([]);
+  await sure.check();
+  await button(page, "保存账号").click();
+  await expect(address).toHaveCount(0);
+  const [change] = await sent(page, "settings.change");
+  expect(change.changes[0].account.address).toBe(
+    "https://other.example.com/v1",
+  );
+  expect(await sent(page, "credential.write")).toEqual([
+    { account: change.changes[0].account.id, secret: KEY },
+  ]);
+  await nowhere(page);
+});
+
 test("账号改名：存的途中接着打的字留着，表单不关", async ({ page }) => {
   await openSettings(page);
   await row(page, "社里的")

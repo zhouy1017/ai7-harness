@@ -24,7 +24,7 @@ import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
-import { useSame } from "../knowledge/write";
+import { useKept, useSame } from "../knowledge/write";
 import { settingsChange, useWrite } from "./change";
 import { Sends } from "./sends";
 import { BILLING, CHECK_ITEMS, PROBLEMS, providerName, TIERS } from "./words";
@@ -47,8 +47,8 @@ interface Loaded {
 
 /** `part` 是画哪一段：模型和账号在最前，开发者开关在最后。 */
 export function ModelSettings({ part }: { part: "models" | "developer" }) {
-  const settings = useRead({ name: "settings.read" });
-  const providers = useRead({ name: "settings.providers" });
+  const settings = useKept({ name: "settings.read" });
+  const providers = useKept({ name: "settings.providers" });
   const failed = settings.error
     ? ({ name: "settings.read" } as const)
     : providers.error

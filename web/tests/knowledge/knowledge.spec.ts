@@ -591,3 +591,50 @@ test("只改某一部分的标准；不用我定的交空", async ({ page }) => 
   await expect(standard).toContainText("还没有定");
   expect((await sent(page, "brief.set_standard")).at(-1)!.standard).toBeNull();
 });
+
+/** 读上几百份别的东西，缓存里没人看的旧读数就被挤掉了（和在书库里一个字一个字地搜书一样）。 */
+const crowdOut = (page: Page) =>
+  page.evaluate(() => {
+    for (let at = 0; at < 250; at++) {
+      const params = { search: `${at}`, after: null };
+      window.app.cache.watch({ name: "library.people", params }, () => {})();
+    }
+  });
+
+test("离开很久、读过的被挤掉了：没存的简报和规则还在；重读不成照样说", async ({
+  page,
+}) => {
+  await open(page, "nothing_written");
+  await page.getByLabel("作品体裁").fill("没存的简报");
+  await button(page, "加一条规则").click();
+  const rules = region(page, "本书规则");
+  await rules.getByLabel("怎样写").fill("没存的规则");
+  const kept = async () => {
+    await expect(page.getByLabel("作品体裁")).toHaveValue("没存的简报");
+    await expect(rules.getByLabel("怎样写")).toHaveValue("没存的规则");
+  };
+
+  await button(page, "书库").click();
+  await crowdOut(page);
+  await page.evaluate(() => window.fake.hold("brief.read"));
+  await page.evaluate(() => window.app.go({ page: "knowledge" }));
+  await kept();
+  await page.evaluate(() => window.fake.release("brief.read"));
+  await kept();
+
+  await button(page, "书库").click();
+  await crowdOut(page);
+  await page.evaluate(() => {
+    for (const name of ["brief.read", "rules.book"] as const) {
+      window.fake.on(name, () => {
+        throw window.failure({
+          code: "STORAGE_FAILED",
+          reason: { kind: "disk_low", free_mb: 1, needed_mb: 9 },
+        });
+      });
+    }
+  });
+  await page.evaluate(() => window.app.go({ page: "knowledge" }));
+  await expect(button(page, "再试一次")).toHaveCount(2);
+  await kept();
+});
