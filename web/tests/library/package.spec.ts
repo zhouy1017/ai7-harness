@@ -481,3 +481,51 @@ test("合并要动的书：合并以前放掉；途中又打开的，做完回�
   await expect(page.locator(".ai7-editor")).toHaveCount(0);
   expect(await openHere(page)).toBe(false);
 });
+
+/** 把这件事收着不答，服务没了、又起一个新的，页面接上。 */
+async function cutOff(
+  page: Parameters<typeof openLibrary>[0],
+  name: "backup.open" | "merge.open",
+  start: () => Promise<void>,
+): Promise<void> {
+  await page.evaluate((name) => window.fake.hold(name), name);
+  const asked = (await sent(page, name)).length;
+  await start();
+  await expect
+    .poll(async () => (await sent(page, name)).length)
+    .toBe(asked + 1);
+  const before = (await sent(page, "system.status")).length;
+  await page.evaluate(() => window.fake.disconnect());
+  await expect
+    .poll(async () => (await sent(page, "system.status")).length)
+    .toBeGreaterThan(before);
+  await page.evaluate((name) => window.fake.release(name), name);
+}
+
+test("打开备份包时断开：说没读完，重选打开了就收走", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await button(page, "从备份恢复或合并").click();
+  await cutOff(page, "backup.open", () => button(page, "选择备份包").click());
+  await expect(page.getByRole("alert")).toContainText("这次没有读完");
+  await expect(page.getByText("还不知道刚才那件事")).toHaveCount(0);
+  await button(page, "选择备份包").click();
+  await expect(button(page, "合并进现在的书库")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("比较两边时断开：说没比完，再比成了就收走", async ({ page }) => {
+  await openPackage(page);
+  await cutOff(page, "merge.open", () =>
+    button(page, "合并进现在的书库").click(),
+  );
+  await expect(page.getByRole("alert")).toContainText("这次没有比完");
+  await expect(page.getByText("还不知道刚才那件事")).toHaveCount(0);
+  // 打开的回话一到，那句话就收走；收着回话，看点下去的这一会儿。
+  await page.evaluate(() => window.fake.hold("backup.open"));
+  await button(page, "选择备份包").click();
+  await expect(page.getByRole("alert")).toContainText("这次没有比完");
+  await page.evaluate(() => window.fake.release("backup.open"));
+  await button(page, "合并进现在的书库").click();
+  await expect(button(page, "开始合并")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});

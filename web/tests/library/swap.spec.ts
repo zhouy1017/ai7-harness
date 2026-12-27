@@ -585,7 +585,14 @@ test("总库被别的程序占着：请关掉再重开，不引到恢复", async
   await expect(page.getByText("从备份恢复")).toHaveCount(0);
   await button(page, "书库").click();
   await expect(shelfOf(page)).toContainText("书库现在打不开");
+  await expect(shelfOf(page)).toContainText("正被别的软件占着");
   await expect(shelfOf(page).getByRole("button")).toHaveCount(0);
+  // 提示给别的话顶掉了，原因这一页上还有。
+  await page.evaluate(() =>
+    window.app.notice.set({ text: "别的话。", buttons: [] }),
+  );
+  await expect(alert(page)).toHaveText("别的话。");
+  await expect(shelfOf(page)).toContainText("重新打开本软件");
   await expect(bar(page)).not.toContainText("正在打开");
 });
 
@@ -675,7 +682,14 @@ test("停在不受影响的书里，换库重启：书名旁写正在重新打�
  */
 async function restartHeld(
   page: Page,
-  kind: "in_use" | "upgrade_failed" = "in_use",
+  kind:
+    | "in_use"
+    | "upgrade_failed"
+    | "upgrade_needs_space"
+    | "disk_low"
+    | "newer_format"
+    | "damaged"
+    | "unreadable" = "in_use",
 ) {
   await page.evaluate(() => {
     window.fake.data = { data: "preparing", unlisted: null };
@@ -689,7 +703,7 @@ async function restartHeld(
     window.fake.data = { data: "unavailable", unlisted: null };
     window.fake.on("library.books", () => {
       throw window.failure(
-        { code: "STORAGE_FAILED", reason: { kind } },
+        { code: "STORAGE_FAILED", reason: { kind } as never },
         { next: "restart_app" },
       );
     });
@@ -753,6 +767,9 @@ test("书库被占着时还有没存好的字：原因和另存都在，服务�
   await page.keyboard.type("还没存上的字");
   await expectHeld(page);
   await expect(alert(page)).toContainText("《桂花巷》有 1 段还没保存");
+  await expect(alert(page)).toContainText("这台电脑上记着");
+  await expect(alert(page)).toContainText("重新打开本软件以后才能接着存");
+  await expect(alert(page)).not.toContainText("接上以后自己存进去");
   await button(page, "把文字另存成文件").click();
   expect((await page.evaluate(() => window.fake.copies))[0]).toContain(
     "还没存上的字",
@@ -778,16 +795,85 @@ test("恢复没成、重启后书库又被占着：两件事都说", async ({ pa
   await expect(alert(page)).toContainText("没有存进去");
 });
 
-test("重启后换新格式没做成：停在书库列表也说原因，再试一次还在", async ({
-  page,
-}) => {
+for (const [kind, todo] of [
+  ["upgrade_failed", "重新打开软件再试"],
+  ["upgrade_needs_space", "清理一下磁盘，再重新打开软件"],
+  ["disk_low", "清理一下磁盘，再重新打开软件"],
+  ["newer_format", "把软件更新到最新版"],
+  ["damaged", "关掉软件，重新打开"],
+  ["unreadable", "关掉软件，重新打开"],
+] as const) {
+  test(`书库打不开（${kind}）：说清要做什么，不给没用的“再试一次”`, async ({
+    page,
+  }) => {
+    await openLibrary(page, withPackage);
+    await restartHeld(page, kind);
+    await expect(alert(page)).toContainText(todo);
+    await expect(shelfOf(page)).toContainText(todo);
+    await expect(button(page, "再试一次")).toHaveCount(0);
+    // 提示和书库页一个说法：这时恢复做不了。
+    if (kind === "unreadable") {
+      await expect(alert(page)).not.toContainText("从备份恢复");
+    }
+  });
+}
+
+test("恢复完、重新接上以后：不再写“稍等一下”", async ({ page }) => {
   await openLibrary(page, withPackage);
-  await restartHeld(page, "upgrade_failed");
-  await expect(alert(page)).toContainText("换成新格式时没有做成");
-  const before = (await sent(page, "library.books")).length;
-  await button(page, "再试一次").click();
+  await confirmRestore(page);
+  await expect(shelfOf(page)).toContainText("稍等一下");
+  await page.evaluate(() => window.fake.disconnect());
+  await expect(shelfOf(page)).toContainText("已经重新接上，可以接着做了");
+  await expect(shelfOf(page)).not.toContainText("稍等一下");
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+});
+
+test("恢复完重启还是坏的：角上不说“已经从备份恢复”", async ({ page }) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => window.fake.hold("backup.restore"));
+  await confirmRestore(page);
+  await button(page, "设置").click();
+  await page.evaluate(() => {
+    window.fake.operation("r", { kind: { name: "backup.restore" } });
+    window.fake.operation("r", {
+      status: { state: "ended", end: { result: "succeeded" } },
+    });
+    window.fake.release("backup.restore");
+  });
+  await expect(corner(page)).toContainText("已经从备份恢复");
+  await page.evaluate(() => {
+    window.fake.data = { data: "preparing", unlisted: null };
+    window.fake.hold("library.books");
+    window.fake.disconnect();
+  });
+  // 还没有结果，先不说。
+  await expect(corner(page)).not.toContainText("已经从备份恢复");
   await expect
-    .poll(async () => (await sent(page, "library.books")).length)
-    .toBeGreaterThan(before);
-  await expect(alert(page)).toContainText("换成新格式时没有做成");
+    .poll(() => page.evaluate(() => window.app.operations.system.value?.data))
+    .toBe("preparing");
+  await page.evaluate(() => {
+    window.fake.data = { data: "restore_only", unlisted: null };
+    window.fake.release("library.books");
+  });
+  await expect(page.getByText("总目录坏了或者不见了")).toBeVisible();
+  await expect(corner(page)).not.toContainText("已经从备份恢复");
+});
+
+test("只能恢复时断开：没有结果以前不说“请再恢复一次”", async ({ page }) => {
+  await openWithPackage(page, { broken: true });
+  await page.evaluate(() => window.fake.hold("backup.restore"));
+  await confirmInRestoreOnly(page);
+  await expect
+    .poll(async () => (await sent(page, "backup.restore")).length)
+    .toBe(1);
+  await page.evaluate(() => {
+    window.fake.hold("system.status");
+    window.fake.disconnect();
+  });
+  await expect(shelfOf(page)).toContainText("还不知道恢复做完没有");
+  await expect(shelfOf(page)).not.toContainText("请再恢复一次");
+  await expect(button(page, "从备份恢复")).toHaveCount(0);
+  await page.evaluate(() => window.fake.release("system.status"));
+  await expect(shelfOf(page)).toContainText("请再恢复一次");
+  await expect(button(page, "从备份恢复")).toBeVisible();
 });

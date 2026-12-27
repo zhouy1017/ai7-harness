@@ -17,6 +17,7 @@ import { useApp } from "../../shell/context";
 import type { Steps } from "../../shell/nextStep";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
+import { useTold } from "../library/told";
 import { askAboutUnsaved } from "./unsaved";
 import { issueLine, itemLine } from "./words";
 
@@ -31,6 +32,8 @@ interface Lists {
 export function Preview({
   first,
   into: target,
+  importing,
+  onOtherBook,
   onCancel,
   onDone,
   onGone,
@@ -38,6 +41,9 @@ export function Preview({
   first: ImportPreview;
   /** 导进这本书；不带就是新书。 */
   into?: BookSummary;
+  /** 服务里有一份正在导：页面刷新以前点过确认的，不能再点。 */
+  importing: boolean;
+  onOtherBook?: (() => void) | undefined;
   onCancel: () => void;
   onDone: (receipt: ImportReceipt) => void;
   /** 服务里已经没有这一份了。 */
@@ -64,10 +70,32 @@ export function Preview({
   const shown = useRef(skip);
   shown.current = skip;
 
-  const failed = (caught: unknown, steps: Steps = {}): void => {
+  /** 上一次没办成时说的话。办成了、这一份不在眼前了都要收走。 */
+  const told = useTold();
+
+  /** `cut` 是这件事什么都不写的，被断开打断时说的话。 */
+  const failed = (caught: unknown, steps: Steps = {}, cut?: string): void => {
     const { error } = toFailure(caught);
-    app.fail(caught, { choose_another_file: onCancel, ...steps });
-    if (error.code === "NOT_FOUND" && error.reason.kind === "import") onGone();
+    const closed = error.code === "NOT_FOUND" && error.reason.kind === "import";
+    // 这一份已经不在眼前了：什么都不写的事不用说，确认没成的照说，不带按钮。
+    if (told.gone) {
+      if (!cut && !closed) app.fail(caught);
+      return;
+    }
+    // 预览没了，回去重新选。这句话要留在那一页上，不带这一份的按钮。
+    if (closed) {
+      app.fail(caught);
+      onGone();
+      return;
+    }
+    const offered: Steps = {
+      choose_another_file: onCancel,
+      ...(onOtherBook && { choose_another_book: onOtherBook }),
+      ...steps,
+    };
+    told.notice = cut
+      ? app.failReading(caught, cut, offered)
+      : app.fail(caught, offered);
   };
 
   const all = async <Item,>(
@@ -115,9 +143,10 @@ export function Preview({
       try {
         const params = { import: id, changes: [change] };
         setPreview(await app.client.act({ name: "import.adjust", params }));
+        app.readAgain();
         await reload();
       } catch (caught) {
-        failed(caught);
+        failed(caught, {}, "刚才这处章节没有改成，什么都没有存。");
       }
     });
     return queue.current;
@@ -134,10 +163,12 @@ export function Preview({
         ? { kind: "empty_book" as const, manuscript: target.manuscript }
         : { kind: "new_book" as const, ...ids, title: title.trim() };
       const params = { import: id, into, revisions };
-      onDone(await app.client.act({ name: "import.confirm", params }));
+      const receipt = await app.client.act({ name: "import.confirm", params });
+      app.withdraw(told.notice);
+      onDone(receipt);
     } catch (caught) {
       setConfirming(false);
-      // 说不准导成了没有的，照样再确认一次：同一个导入号，服务只会给出同一本书。
+      // 说不准导成了没有的，照样再确认一次：服务换过一个，预览没有了，导过的答那一份回执，没导过的导不了。
       failed(caught, { retry: confirm, check_status: confirm });
     }
   };
@@ -151,11 +182,13 @@ export function Preview({
     );
   };
 
+  const busy = confirming || importing;
   const marked = preview.revisions + preview.comments > 0;
   return (
     <div class="ai7-sheet ai7-import">
       <p>
-        {preview.file_name}：{preview.chapters} 章，{preview.paragraphs} 段，
+        {preview.file_name}：{lists?.chapters.length ?? preview.chapters} 章，
+        {preview.paragraphs} 段，
         {preview.characters} 字。
         {preview.converted && "这是旧格式的文件，已经转换过。"}
         确认以前什么都没有存。
@@ -327,12 +360,12 @@ export function Preview({
         <button
           type="button"
           class="primary"
-          disabled={confirming || (!target && !title.trim()) || !lists}
+          disabled={busy || (!target && !title.trim()) || !lists}
           onClick={() => void confirm()}
         >
-          {confirming ? "正在导进来…" : "确认导入"}
+          {busy ? "正在导进来…" : "确认导入"}
         </button>
-        <button type="button" disabled={confirming} onClick={onCancel}>
+        <button type="button" disabled={busy} onClick={onCancel}>
           取消
         </button>
       </div>

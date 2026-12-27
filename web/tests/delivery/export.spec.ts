@@ -675,3 +675,155 @@ for (const after of ["running", "succeeded", "gone"] as const) {
     expect((await calls(page, "export.word"))[0]!["export"]).toBe(id);
   });
 }
+
+test("连点两下只导一次", async ({ page }) => {
+  await look(page);
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await button(page, "看过了，选存的地方").dblclick();
+  await expect(page.getByText("正在导出…")).toBeVisible();
+  await page.evaluate(() => window.fake.release("export.word"));
+  await expect(page.getByRole("region", { name: "导出好了" })).toBeVisible();
+  expect(await calls(page, "export.word")).toHaveLength(1);
+});
+
+test("离开以后因为字没存好没导：弹出来说", async ({ page }) => {
+  await look(page);
+  await button(page, "稿件").click();
+  await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
+  await page.locator(".ai7-editor:visible p").first().click();
+  await page.keyboard.type("新打的字");
+  await button(page, "交付").click();
+  await confirm(page);
+  await button(page, "书库").click();
+  await expect(notice(page)).toContainText("还有字没有存好，没有导出", {
+    timeout: 10_000,
+  });
+  expect(await calls(page, "export.word")).toEqual([]);
+});
+
+/** 多摆两本书，一本一本打开过去，头一本的页面就收掉了。 */
+async function openOthers(page: Page): Promise<void> {
+  for (const title of ["渡口", "山那边", "河这边"]) {
+    await button(page, "书库").click();
+    await button(page, title).click();
+  }
+}
+
+const moreBooks = async (page: Page) => {
+  await page.addInitScript(() => {
+    const first = window.beforeOpen!;
+    window.beforeOpen = (fake) => {
+      first(fake);
+      for (const [nth, title] of ["山那边", "河这边"].entries()) {
+        const { summary, paragraphs } = fake.books[1]!;
+        fake.books.push({
+          paragraphs,
+          summary: {
+            ...summary,
+            id: `more-${nth}` as never,
+            info: { ...summary.info, title },
+          },
+        });
+      }
+    };
+  });
+  await page.reload();
+};
+
+test("导到一半稿件页收掉了：照样说得出哪一段，点得过去", async ({ page }) => {
+  await moreBooks(page);
+  await look(page);
+  await fail(page, {
+    kind: "table",
+    paragraph: "first-p200" as never,
+    mark: null,
+  });
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await confirm(page);
+  await expect.poll(() => calls(page, "export.word")).toHaveLength(1);
+  await openOthers(page);
+  expect(
+    await page.evaluate(() => !!window.app.session("first" as never)),
+  ).toBe(false);
+  await page.evaluate(() => window.fake.release("export.word"));
+  await button(page, "去看看").click();
+  await expect(page.getByText(`是这一段：“${WORDS}`)).toBeVisible();
+  // 稿件还没装好就点。
+  await page.evaluate(() => window.fake.hold("manuscript.paragraphs"));
+  await button(page, "去这一段").click();
+  await page.waitForTimeout(200);
+  await page.evaluate(() => window.fake.release("manuscript.paragraphs"));
+  await expect(page.locator(".ai7-editor:visible p").nth(200)).toBeInViewport();
+});
+
+test("那一段的字没读到：不说认不出，还能过去", async ({ page }) => {
+  await moreBooks(page);
+  await look(page);
+  await fail(page, {
+    kind: "table",
+    paragraph: "first-p200" as never,
+    mark: null,
+  });
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await confirm(page);
+  await expect.poll(() => calls(page, "export.word")).toHaveLength(1);
+  await openOthers(page);
+  await page.evaluate(() => {
+    window.fake.on("manuscript.paragraphs", () => {
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written" } as never,
+      });
+    });
+    window.fake.release("export.word");
+  });
+  await button(page, "去看看").click();
+  await expect(page.getByText("这次没能读出那一段开头的字")).toBeVisible();
+  await expect(page.getByText("认不出是哪一段")).toHaveCount(0);
+  await expect(button(page, "去这一段")).toBeVisible();
+});
+
+test("弹出来的话和别的话拼在一起，两个按钮照样收得掉", async ({ page }) => {
+  await look(page);
+  await fail(page, { kind: "cannot_write" });
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await confirm(page);
+  await button(page, "设置").click();
+  await page.evaluate(() => window.fake.release("export.word"));
+  await expect(notice(page)).toContainText("没有导出成功");
+  const join = () =>
+    page.evaluate(() => {
+      const now = window.app.notice.value!;
+      window.app.notice.set({ ...now, text: `前面一句。${now.text}` });
+    });
+  await join();
+  await button(page, "知道了").click();
+  await expect(notice(page)).toBeHidden();
+
+  await button(page, "书库").click();
+  await button(page, "桂花巷").click();
+  await button(page, "交付").click();
+  await fail(page, { kind: "cannot_write" });
+  await page.evaluate(() => window.fake.hold("export.word"));
+  await button(page, "换个地方存").click();
+  await button(page, "设置").click();
+  await page.evaluate(() => window.fake.release("export.word"));
+  await expect(notice(page)).toContainText("没有导出成功");
+  await join();
+  await button(page, "去看看").click();
+  await expect(notice(page)).toBeHidden();
+});
+
+test("重新接上以后版本号还没有，不误说又变了", async ({ page }) => {
+  await look(page);
+  await expect(button(page, "看过了，选存的地方")).toBeVisible();
+  await page.evaluate(() => {
+    // 稿件这一页重装中：手里还没有版本号。
+    const session = window.app.session("first" as never)!;
+    Object.defineProperty(session, "version", { get: () => undefined });
+  });
+  await confirm(page);
+  await expect(page.getByRole("region", { name: "导出好了" })).toBeVisible();
+  await expect(alert(page)).toHaveCount(0);
+  expect(await calls(page, "export.preview")).toHaveLength(1);
+});

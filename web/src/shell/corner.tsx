@@ -129,7 +129,16 @@ function Ended({ one }: { one: Shown }) {
   useEffect(() => {
     if (seenThere) operations.dismiss(id);
   }, [seenThere]);
-  const words = said(one, away);
+  // 恢复、合并办完服务要重启。重启完还可能打不开，等它说准了再说做成了。
+  const link = useStore(app.link);
+  const judged = useStore(operations.judged);
+  const data = useStore(operations.system)?.data;
+  const swapped =
+    (kind.name === "backup.restore" || kind.name === "merge.apply") &&
+    one.operation.status.state === "ended" &&
+    one.operation.status.end.result === "succeeded";
+  const unsure = link.state !== "ready" || !judged || data === "restore_only";
+  const words = swapped && unsure ? undefined : said(one, away);
   if (!words) return null;
   return (
     <section aria-label="刚才的结果">

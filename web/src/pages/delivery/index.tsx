@@ -12,8 +12,8 @@ import {
   exportingOf,
   type Exporting,
   type Failure,
-  goTo,
   type Phase,
+  type Place,
 } from "./exporting";
 import { itemLine, KINDS, WHY } from "./words";
 import "./delivery.css";
@@ -251,7 +251,6 @@ function Failed({
   to: Extract<Phase, { at: "failed" }>["to"];
   waiting: boolean;
 }) {
-  const { app, book } = exporting;
   const button = (label: string, where?: typeof to) => (
     <button
       type="button"
@@ -264,20 +263,7 @@ function Failed({
   return (
     <section aria-label="没有导出">
       <p role="alert">{text}</p>
-      {place &&
-        (place.words === undefined ? (
-          <p>在现在的稿件里认不出是哪一段。</p>
-        ) : (
-          <p>
-            是这一段：“{place.words}”
-            <button
-              type="button"
-              onClick={() => goTo(app, book, place.paragraph!)}
-            >
-              去这一段
-            </button>
-          </p>
-        ))}
+      {place && <Where exporting={exporting} place={place} />}
       {preview && (
         <p>
           {again.includes("same") && to && button("再试一次", to)}{" "}
@@ -286,5 +272,24 @@ function Failed({
         </p>
       )}
     </section>
+  );
+}
+
+/** 导不出来的是哪一段。知道是哪一段就能过去，读没读到那几个字都一样。 */
+function Where({ exporting, place }: { exporting: Exporting; place: Place }) {
+  const { paragraph, words, unread } = place;
+  if (words === undefined && !unread) {
+    return <p>在现在的稿件里认不出是哪一段。</p>;
+  }
+  if (!paragraph) return <p>这次没能查出是哪一段。</p>;
+  return (
+    <p>
+      {words === undefined
+        ? "这次没能读出那一段开头的字。"
+        : `是这一段：“${words}”`}
+      <button type="button" onClick={() => exporting.goTo(paragraph)}>
+        去这一段
+      </button>
+    </p>
   );
 }

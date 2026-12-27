@@ -198,6 +198,7 @@ const HALFWAY = [
   "LEGACY_DISK_LOW",
   "LEGACY_WRITE_FAILED",
   "LEGACY_BOOK_UNFINISHED",
+  "LEGACY_BROKEN_LINK",
 ];
 
 function importStopped(error: ServiceError): string {

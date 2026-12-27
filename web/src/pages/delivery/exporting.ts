@@ -7,6 +7,7 @@ import type { ExportPreview } from "../../generated/ExportPreview";
 import type { ExportedWord } from "../../generated/ExportedWord";
 import type { BookId } from "../../generated/BookId";
 import type { BookSummary } from "../../generated/BookSummary";
+import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { Mark } from "../../generated/Mark";
 import type { MarkId } from "../../generated/MarkId";
 import type { Operation } from "../../generated/Operation";
@@ -39,6 +40,8 @@ export interface Choice {
 export interface Place {
   paragraph: ParagraphId | null;
   words: string | undefined;
+  /** 没读成，没查出来：和查过了、稿件里没有，不是一回事。 */
+  unread?: boolean;
 }
 
 /** 失败以后能做什么：原样再试、换个地方，或者重选同一处。 */
@@ -244,8 +247,11 @@ export class Exporting {
       this.#set({ at: "seen", preview }, UNSAVED);
       return this.#tell(TOLD.unsaved);
     }
+    // 稿件这一页正在重装时还没有版本号，说不上变没变，交给服务去认（它认看过的那个号）。
     const changed =
-      this.#seenAt !== undefined && session.version !== this.#seenAt;
+      this.#seenAt !== undefined &&
+      session.version !== undefined &&
+      session.version !== this.#seenAt;
     if (choice.version === null && changed) return this.#lookAgain();
     const { manuscript, info } = session.book.value;
     let picked = to;
@@ -255,7 +261,8 @@ export class Exporting {
         fileName(info.title, choice.named),
       );
     } catch (caught) {
-      return this.app.fail(caught);
+      this.app.fail(caught);
+      return;
     }
     if (!picked) return;
     const id = (this.#id ??= randomId<ExportId>());
@@ -372,7 +379,8 @@ export class Exporting {
       this.#untell = () => {};
       offLink();
       offRoute();
-      if (app.notice.value === notice) app.notice.set(undefined);
+      // 前面可能拼了别的话：认按钮。
+      app.withdraw(notice);
     };
     app.notice.set(notice);
   }
@@ -424,17 +432,38 @@ export class Exporting {
     paragraph: ParagraphId | null,
     mark: MarkId | null,
   ): Promise<Place> {
+    let found = paragraph;
     try {
-      const found = paragraph ?? (mark && (await this.#paragraphOf(mark)));
-      const words = found ? await this.#words(found) : undefined;
-      return { paragraph: found ?? null, words };
+      const { manuscript } = await this.#book();
+      found ??= mark && (await this.#paragraphOf(manuscript, mark));
+      const words = found ? await this.#words(manuscript, found) : undefined;
+      return { paragraph: found, words };
     } catch {
-      return { paragraph, words: undefined };
+      return { paragraph: found, words: undefined, unread: true };
     }
   }
 
-  async #paragraphOf(mark: MarkId): Promise<ParagraphId | null> {
-    const { manuscript } = this.app.session(this.book)!.book.value;
+  /** 这本书。导的途中它那一页可能收掉了。 */
+  async #book(): Promise<BookSummary> {
+    const known = this.app.session(this.book)?.book.value ?? this.#summary;
+    if (known) return (this.#summary = known);
+    const params = { book: this.book };
+    const read = await this.app.client.read({ name: "library.book", params });
+    return (this.#summary = read!.value.summary);
+  }
+
+  /** 到稿件里的那一段。那本书的页面收掉了的，重新打开。 */
+  goTo(paragraph: ParagraphId): void {
+    if (!this.app.session(this.book) && this.#summary) {
+      this.app.open(this.#summary, "manuscript");
+    }
+    goTo(this.app, this.book, paragraph);
+  }
+
+  async #paragraphOf(
+    manuscript: ManuscriptId,
+    mark: MarkId,
+  ): Promise<ParagraphId | null> {
     const which: WhichMarks = {
       by: "matching",
       filter: { states: [], kinds: [], origins: [] },
@@ -454,12 +483,13 @@ export class Exporting {
   }
 
   /** 那一段开头的字。编辑器还没装好的，向服务读。 */
-  async #words(paragraph: ParagraphId): Promise<string | undefined> {
-    const session = this.app.session(this.book)!;
-    const open = session.editor?.paragraphs();
+  async #words(
+    manuscript: ManuscriptId,
+    paragraph: ParagraphId,
+  ): Promise<string | undefined> {
+    const open = this.app.session(this.book)?.editor?.paragraphs();
     let text = open?.find(({ id }) => id === paragraph)?.text;
     if (!open) {
-      const { manuscript } = session.book.value;
       for (const part of ["body", "footnote", "endnote"] satisfies Part[]) {
         let skip = 0;
         let total = 0;
