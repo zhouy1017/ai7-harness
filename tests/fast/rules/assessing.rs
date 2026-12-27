@@ -985,6 +985,29 @@ const EARLY: &[&str] = &[
     "民国丁丑十月",
     "壬寅年",
     "一千九百三十二年",
+    "三五年十月，写于上海。",
+    "四九年冬，写于北平。",
+    "三十五年，写于重庆。",
+    "三十五年间写于重庆",
+    "巴金三十五年十月于上海",
+    "三十一年中秋，昆明。",
+    "廿九年岁暮，桂林。",
+    // 写着民国，写法稍有不同的；别的年号。
+    "民　国　二　十　年",
+    "民 国 二 十 六 年 十 月",
+    "写于民 国 二 十 六 年冬",
+    "民国二十六载十月",
+    "民国七载，写于北京。",
+    "民国廿六秋",
+    "民国二十六岁暮，于上海。",
+    "民国纪元二十六年",
+    "民国纪元前二年",
+    "民国贰拾陆年十月",
+    "万历四十三年",
+    "萬曆四十三年",
+    "崇祯五年",
+    "顺治二年",
+    "洪宪元年",
     // 四位年份，各种写法。
     "一九三二",
     "1932",
@@ -1009,6 +1032,17 @@ const EARLY: &[&str] = &[
     "1926～1936年",
     "1926 至 1936 年间",
     "1926.10-1927.3",
+    "一九三二岁暮，于上海。",
+    "一九三二初稿",
+    "一 九 三 二 年 十 月",
+    "鲁迅写于北平阜成门内西三条寓所，1932。",
+    "（上海：商务印书馆，1932）",
+    "（上海商务印书馆1932）",
+    "写于1932，北平",
+    "写于1932北平",
+    "生于1881，卒于1936",
+    "据1938版校订。",
+    "1932除夕于上海",
     "一九三四年十月至次年三月写于上海",
     "写于一九三四年冬至翌春",
     "写于一九三四年冬至次年春",
@@ -1093,8 +1127,8 @@ const EARLY: &[&str] = &[
     "逝世于1936年10月19日",
 ];
 
-/// 1950 到 1978 年的。
-const BETWEEN: &[&str] = &[
+/// 1950 年以后的：1950 到 1978 年，和只写后两位、看得出在 1950 年以后的。
+const LATER: &[&str] = &[
     "一九五〇年一月，写于北京。",
     "一九五六年三月，改定于北京。",
     "1956年 北京",
@@ -1103,6 +1137,14 @@ const BETWEEN: &[&str] = &[
     "一九五八年四月",
     "一九六五年三月，写于汉口。",
     "一九七八年十二月，写于武汉。",
+    "一九五六岁末，写于北京。",
+    "那是九八年夏天。",
+    "那是八六年春天，他刚刚毕业。",
+    "那是08年夏天。",
+    "零三年十月，写于武汉。",
+    "98年10月",
+    "七六年十月，他回了城。",
+    "五〇年秋，于北京。",
 ];
 
 /// 今天的。
@@ -1137,6 +1179,21 @@ const LATE: &[&str] = &[
     "2022 武汉",
     "二○○五年三月",
     "二OO五年三月",
+    "二〇二二岁末，写于武汉。",
+    "二〇二二初冬",
+    "2022国庆于北京",
+    "2022岁末，武汉",
+    "（人民文学出版社，2005）",
+    "（人民文学出版社2005）",
+    "鲁迅：《鲁迅全集》第一卷，北京：人民文学出版社，2005，第 415 页。",
+    "据2005版《鲁迅全集》校订。",
+    "《读书》2005第3期",
+    "写于2022，武汉",
+    "写于 2022 武汉",
+    "中华书局2005初版",
+    "二千零二十二年",
+    "谨以此书纪念1998年的那场大水。",
+    "他从大陆2005年去了台北。",
 ];
 
 /// 单独一行，不是日期，或者是引来的话。
@@ -1162,6 +1219,29 @@ const NOT_DATES: &[&str] = &[
     "那一年冬天，他走了。",
     "第二年春天，她也走了。",
     "民国的事，他不肯说。",
+    // 说的是过了多久，不是哪一年。
+    "他们已经分开三十年，春天又来了。",
+    "隔了三年，十月的一个下午，他又来了。",
+    "过了五年，除夕夜里，门响了。",
+    "三十年，于他不过是一转眼。",
+    "他们一起过了三十年春节。",
+    "整整二十年春节，他没有回家。",
+    "三年级春游那天，她丢了鞋。",
+    "五十年春秋，弹指一挥间。",
+    "十年青春，都留在了这条街上。",
+    "这座塔荒了一百二十年，冬天没有人来。",
+    "塔成到现在已有一千三百五十二年。",
+    "一百二十年春天，这棵树年年开花。",
+    // 是数，不是年份。
+    "他住在一八〇六号房。",
+    "他还记得那扇门，房号一八〇六。",
+    "电话是一八六〇一二三四五六七。",
+    "他只要1800块钱。",
+    "他把袋子里的钱数了一遍，还剩￥1800。",
+    "少于1800字的不收。",
+    "他数到1800，于是停下来。",
+    "人称民国四公子。",
+    "他爱读民国五四那一辈的文章。",
 ];
 
 /// 三种排法：分了章的，没有章号只有标题样式的，两样都没有的。
@@ -1204,7 +1284,7 @@ fn a_dated_line_at_the_end_is_copied_as_it_stands_and_an_early_one_keeps_the_boo
     for (name, old) in plain_works() {
         for (lines, early, dated) in [
             (EARLY, true, true),
-            (BETWEEN, false, true),
+            (LATER, false, true),
             (LATE, false, true),
             (NOT_DATES, false, false),
         ] {
@@ -1231,7 +1311,7 @@ fn a_dated_line_with_more_after_it_is_copied_and_only_the_end_sets_the_level() {
     ];
     let front = "这部书多年没有印过了，这一回依初印本排出，文字一律照旧。";
     let piece = respelled(only(undated(), "五猖会"), "");
-    for line in EARLY.iter().chain(BETWEEN).chain(LATE) {
+    for line in EARLY.iter().chain(LATER).chain(LATE) {
         let together = |mut texts: Vec<Paragraph>| {
             for nth in 1..texts.len() {
                 texts[nth].chapter = texts[0].chapter;
@@ -1296,6 +1376,150 @@ fn a_date_run_on_to_the_last_paragraph_or_after_a_line_break_still_counts() {
     let found = judge(&parts.concat());
     assert_eq!(found.standard.book.level, Level::Light);
     assert!(shows(&found, "第一部　一九三七年"));
+}
+
+#[test]
+fn a_novel_of_today_that_ends_a_chapter_on_a_late_year_or_on_how_long_ago_is_not_kept_as_printed() {
+    let long = format!("{MORE}{MORE}{MORE}");
+    let sample = book("sample1.docx");
+    let durations = NOT_DATES.iter().filter(|one| one.contains('年'));
+    for line in durations.chain(LATER) {
+        if line.starts_with(['“', '「']) {
+            continue;
+        }
+        // 接在“壹”末尾一大段的后面，和单独成段的。
+        for line in [format!("{long}{line}"), line.to_string()] {
+            for texts in layouts(after(&sample, &[(49, &line)])) {
+                assert_eq!(level(&texts), Level::Light, "{line}");
+            }
+        }
+    }
+}
+
+/// 自拟的民国短篇《花楼街》：`told` 写在正文中间，后面一行 `scene` 隔开场景，再往后还有一处。
+fn a_story(told: &str, scene: &str) -> Vec<Paragraph> {
+    let lines = [
+        "德昌里的人都说，王家的老二是被一碗热干面留下来的。",
+        "那天他从码头上来，手里只有一只藤箱。巷口的面摊刚支起来，芝麻酱的香味一直飘到江边。",
+        "老板娘问他：“吃面吗？”",
+        "他点点头，坐下来，一口气吃了两碗。",
+        told,
+        scene,
+        "第二天一早，他就在巷口的布店里当了学徒。",
+        "掌柜的不大说话，只把一把尺子交给他，叫他从量布学起。",
+        "“量错一寸，扣一天工钱。”掌柜的说。",
+        scene,
+        "日子过得很快，藤箱放在床底下，落了一层灰。",
+        "后来布店关了门，他还住在花楼街，替人看着那间空铺子。",
+        "有人问起从前的事，他总是笑一笑，说都忘了。",
+    ];
+    chapter("花楼街", &lines)
+}
+
+#[test]
+fn a_line_between_two_scenes_does_not_turn_the_story_before_it_into_an_ending() {
+    let scenes = [
+        "",
+        "* * *",
+        "＊＊＊",
+        "◇",
+        "————————",
+        "……",
+        "一",
+        "2",
+        "（二）",
+        "第二节",
+        "花楼街口",
+    ];
+    for told in [
+        "他第一次来汉口，是在民国十六年。",
+        "民国十六年，他第一次来汉口。",
+        "民国十六年春，王德昌第一次来汉口。",
+        "民国十六年，王德昌终于到了汉口。",
+        "那是民国二十六年的冬天。",
+        "一九三七年冬，巷子里起了火，烧掉半条街。",
+        "一九三七年冬，他写了一封信回家。",
+        "花楼街建于民国八年十月。",
+        "王德昌死于民国三十四年。",
+    ] {
+        for scene in scenes {
+            for texts in layouts(a_story(told, scene)) {
+                let found = judge(&texts);
+                assert_eq!(found.standard.book.level, Level::Light, "{told} {scene}");
+                let says = "“花楼街”里有一行写着日期，看不出是谁写的";
+                assert!(
+                    dated_lines(&found).contains(&(says, told)),
+                    "{told} {scene}"
+                );
+            }
+        }
+    }
+    // 分了章的、下一篇有标题样式的，到哪里为止不用猜，讲故事的一句也在篇末。
+    let line = "他第一次来汉口，是在民国十六年。";
+    let two = [chapter("花楼街", &[MORE, line]), chapter("后来", &[MORE])].concat();
+    let wanted = [Level::Original, Level::Light, Level::Original];
+    for (texts, wanted) in layouts(two).iter().zip(wanted) {
+        let found = judge(texts);
+        assert_eq!(found.standard.book.level, wanted);
+        assert!(shows(&found, line));
+    }
+    // 正文中间录了一封信，信末的日期后面是几个符号，信也不是篇末。
+    for scene in ["* * *", "◇", "————————"] {
+        for texts in layouts(a_story("民国十六年十月，写于汉口。", scene)) {
+            assert_eq!(level(&texts), Level::Light, "{scene}");
+        }
+    }
+    // 真是落款的，后面一行只有编号，也还是篇末；中间的几行符号不算数。
+    for line in [
+        "民国十六年十月，写于汉口。",
+        "一九三二年十月，北平西四牌楼。",
+        "（一九三七年十月。）",
+        "他走了。民国十六年十月于汉口。",
+        "民国十六年十月，改了三遍。",
+        "民国十六年十月，于汉口的寓所。",
+        "民国十六年十月，译了两遍。",
+        "改定于民国十六年十月。",
+    ] {
+        for scene in ["一", "2", "（二）", "花楼街口"] {
+            let story = a_story(line, scene);
+            for texts in [after(&story, &[(5, "* * *")]), story] {
+                let found = judge(&flat(&texts));
+                assert_eq!(found.standard.book.level, Level::Original, "{line} {scene}");
+                assert!(closes(&found, "花楼街", line), "{line} {scene}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_source_or_a_rule_under_the_date_still_leaves_it_at_the_end() {
+    let line = "一九三二年十月，写于北平。";
+    for below in [
+        &["（原载《小说月报》第十三卷第十号）"][..],
+        &["（选自《朝花夕拾》，北新书局版）"],
+        &["〔原载《小说月报》第十三卷第十号，收进集子时改动了几个字。〕"],
+        &["原载《小说月报》第十三卷第十号"],
+        &["————————————————————"],
+        &["…………………………………………"],
+        &["* * * * * * * * * *"],
+        &[
+            "————————————————————",
+            "（原载《小说月报》第十三卷第十号）",
+            "作者",
+        ],
+    ] {
+        for (name, old) in plain_works() {
+            for texts in layouts(ended(&old, &[&[line], below].concat())) {
+                let found = judge(&texts);
+                assert_eq!(
+                    found.standard.book.level,
+                    Level::Original,
+                    "{name} {below:?}"
+                );
+                assert!(shows(&found, line), "{name} {below:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1895,21 +2119,60 @@ fn an_old_piece_inside_a_new_book_is_set_apart() {
         assert_eq!(set_apart(&assess(&texts)), [old[0].chapter.unwrap()]);
         assert_eq!(assess(&texts).standard.parts.len(), 1, "诗已经在旧作里");
     }
-    // 没有章号的没法另定，只有里面的诗另列。
+    // 没有旧痕迹的，只有里面的诗另列。
+    let short = with_verse(chapter("旧稿", &["天色晚了，明天再看吧。"]));
+    let found = judge(&flat(&[new_chapters("他走了。"), short].concat())).standard;
+    assert_eq!(found.book.level, Level::Light);
+    let found = judge(&with_verse(new_chapters("他走了。"))).standard;
+    assert_eq!(found.book.level, Level::Light);
+    assert_eq!(found.parts.len(), 1);
+    assert_eq!(found.parts[0].part, StandardPart::Verse {});
+}
+
+#[test]
+fn an_old_piece_without_a_chapter_makes_the_whole_book_keep_its_writing() {
+    // 今人的文字：样书的正文，不说今天的事物，也没有写着年份的行。
+    let mut new = book("sample1.docx");
+    new.retain(|one| !one.text.contains(['年', '手', '邮', '网']));
+    let mut olds = Vec::new();
+    for name in OLD_BOOKS {
+        for mut one in chapters(&book(name)) {
+            one.retain(|one| colophon_free(&one.text));
+            olds.push(one);
+        }
+    }
+    // 单看就该原貌保留，又没有一行日期作证的。每四篇试一篇。
+    olds.retain(|one| {
+        let found = judge(one);
+        found.standard.book.level == Level::Original && dated_lines(&found).is_empty()
+    });
+    let mut olds: Vec<_> = olds.into_iter().step_by(4).collect();
+    assert!(olds.len() > 20, "{}", olds.len());
     let short = [
         "天色晚了，明天再看罢，也只好这样罢。",
         "你明天来么？他也来么？",
     ];
-    let short = with_verse(chapter("旧稿", &short));
-    assert_eq!(level(&short), Level::Original);
-    let mut texts = [new_chapters("他走了。"), short].concat();
-    for one in &mut texts {
-        one.chapter = None;
+    olds.push(chapter("旧稿", &short));
+    for old in &olds {
+        let title = &old[0].text;
+        let alone = judge(old);
+        for times in [1, 8] {
+            let new = vec![new.clone(); times].concat();
+            let [headed, plain, _] = layouts([new.clone(), old.clone(), new.clone()].concat());
+            // 只有旧作没有章号的，它在第一章以前。
+            let [bare, ..] = layouts(old.clone());
+            for texts in [headed, plain, [bare, new].concat()] {
+                let found = judge(&texts);
+                let book = &found.standard.book;
+                assert_eq!(book.level, Level::Original, "{title} {times}");
+                assert!(found.standard.parts.is_empty(), "{title} {times}");
+                // 依据里说得出是从哪里看出来的，旧作上不多报。
+                let mut basis = alone.standard.book.basis.iter();
+                assert!(basis.any(|one| says(&found, &one.says)), "{title}");
+                assert_eq!(reported(old, &found), reported(old, &alone), "{title}");
+            }
+        }
     }
-    let found = judge(&texts).standard;
-    assert_eq!(found.book.level, Level::Light);
-    assert_eq!(found.parts.len(), 1);
-    assert_eq!(found.parts[0].part, StandardPart::Verse {});
 }
 
 #[test]
@@ -2160,7 +2423,7 @@ fn any_line(dice: &mut Dice, year: &str) -> String {
 
 #[test]
 fn however_a_date_is_written_and_wherever_it_stands_the_same_few_rules_hold() {
-    const OLD_YEARS: [&str; 24] = [
+    const OLD_YEARS: [&str; 28] = [
         "民国二十六年",
         "民國卅一年",
         "民国三十七八年",
@@ -2185,8 +2448,12 @@ fn however_a_date_is_written_and_wherever_it_stands_the_same_few_rules_hold() {
         "公元1926年",
         "一九三七八年",
         "1926—1936年",
+        "民国二十六载",
+        "民　国　二　十　六　年",
+        "崇祯五年",
+        "民国贰拾陆年",
     ];
-    const MIDDLE_YEARS: [&str; 3] = ["1956年", "一九七八年", "１９６５年"];
+    const LATER_YEARS: [&str; 5] = ["1956年", "一九七八年", "１９６５年", "九八年", "零三年"];
     const NEW_YEARS: [&[&str]; 3] = [
         &["2022年", "二〇二二年", "２０２２年", "公元 2022 年"],
         &["1979年", "一九七九年"],
@@ -2226,8 +2493,8 @@ fn however_a_date_is_written_and_wherever_it_stands_the_same_few_rules_hold() {
                 }
                 let new = NEW_YEARS[dice.below(3)];
                 let (year, forms) = match dice.below(3) {
-                    0 => (OLD_YEARS[dice.below(24)], None),
-                    1 => (MIDDLE_YEARS[dice.below(3)], None),
+                    0 => (OLD_YEARS[dice.below(OLD_YEARS.len())], None),
+                    1 => (LATER_YEARS[dice.below(LATER_YEARS.len())], None),
                     _ => (new[dice.below(new.len())], Some(new)),
                 };
                 let line = any_line(&mut dice, year);
@@ -2253,8 +2520,8 @@ fn however_a_date_is_written_and_wherever_it_stands_the_same_few_rules_hold() {
             if tail > 0 {
                 let new = NEW_YEARS[dice.below(3)];
                 let year = match tail {
-                    1 => OLD_YEARS[dice.below(24)],
-                    2 => MIDDLE_YEARS[dice.below(3)],
+                    1 => OLD_YEARS[dice.below(OLD_YEARS.len())],
+                    2 => LATER_YEARS[dice.below(LATER_YEARS.len())],
                     _ => new[dice.below(new.len())],
                 };
                 let line = any_line(&mut dice, year);

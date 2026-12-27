@@ -5,7 +5,7 @@
 //! 1. 只在原貌保留和轻度规范之间选，不定当代标准：旧作和今人的赏析混在一起时，这里分不清。
 //!    当代标准由模型或编辑定。
 //! 2. 两样以上旧痕迹，或者两条回目、文言，或者篇末有一行日期看不出是 1950 年以后的，定原貌保留。
-//!    不够的取轻度规范，其中自己有够多旧痕迹的章另定原貌保留。
+//!    不够的取轻度规范，其中自己有够多旧痕迹的章另定原貌保留；没有章号的没法另定，全书跟着它取宽。
 //! 3. 写着日期的行原样抄进依据，写明在哪一章。不给写作年代，也不说是谁写的：那由模型或编辑定。
 //! 4. 今天才有的东西（1979 年以后的年份，民国时还没有的事物）都写进依据，不改变档位。
 //!    只防着一件事：今人加的章再长，也不能把旧作的旧痕迹冲淡。除开这些章再看一遍，看得出是旧作的，
@@ -28,7 +28,7 @@ use ai7_protocol::{
 use ai7_text::Lexicon;
 
 use crate::{
-    colophon::{self, Dated, When, digit, is_dated, prose},
+    colophon::{self, Dated, When, digit, is_dated, is_wordless, prose},
     context::{Context, Form, Paragraph, is_verse, spans},
     matching::{Edges, Text},
     tuning::{
@@ -125,6 +125,8 @@ struct Section<'a> {
     /// 注释以外的。
     held: Vec<&'a Paragraph>,
     notes: Vec<&'a Paragraph>,
+    /// 到这里为止是猜的：下一段没有章号，也不是标题样式，只是像题目。
+    guessed: bool,
     dates: Vec<Dated<'a>>,
 }
 
@@ -175,25 +177,31 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
     };
     let others: Vec<usize> = (0..sections.len()).filter(|nth| !added(nth)).collect();
     let rest = look(others.iter().map(|nth| &sections[*nth]));
-    let work = match whole.plainly_old() || !rest.plainly_old() {
-        true => &whole,
-        false => &rest,
-    };
     // 没有章号的没法另定，全书跟着它取宽。
     let nameless = |nth: &usize| {
         let held = sections[*nth].held.iter();
         let chars: usize = held.map(|one| one.text.chars().count()).sum();
         sections[*nth].chapter.is_none() && chars > TITLE_PAGE_CHARS
     };
+    let alone = others
+        .iter()
+        .any(|nth| nameless(nth) && each[*nth].plainly_old());
     let mut dates = sections.iter().flat_map(|one| &one.dates);
     let original = whole.plainly_old()
         || rest.plainly_old() && others.iter().any(nameless)
+        || alone
         || dates.any(|one| one.closing && one.when == When::Early);
-    let (level, book) = match original {
-        true => (Level::Original, work),
-        false => (Level::Light, &whole),
+    let level = match original {
+        true => Level::Original,
+        false => Level::Light,
     };
-    let mut basis = old_basis(book);
+    // 旧痕迹从哪里看出来的：全书，除开今人加的章，或者自己就看得出的那几篇。
+    let book: Vec<&Seen> = match original && !whole.plainly_old() {
+        true if rest.plainly_old() => vec![&rest],
+        true if alone => each.iter().filter(|one| one.plainly_old()).collect(),
+        _ => vec![&whole],
+    };
+    let mut basis: Vec<Basis> = book.iter().flat_map(|one| old_basis(one)).collect();
     basis.extend(sections.iter().flat_map(date_basis));
     for (section, seen) in sections.iter().zip(&each) {
         let name = section.name();
@@ -208,7 +216,7 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
             seen: None,
         });
     }
-    let book = by_ai7(level, [book], basis);
+    let book = by_ai7(level, book, basis);
 
     // 全书定轻度规范的，旧作那几章另定：合起来看得出是旧作的一起定，不然只定自己有够多旧痕迹的。
     let apart = |nth: &usize| {
@@ -293,7 +301,7 @@ fn seen_at(says: String, at: &Quoted) -> Basis {
 /// 写着日期的行，原样抄下来。篇末的都抄；别处今天的年份，一章里同一年抄一处就够，注释里的也抄。
 fn date_basis(section: &Section) -> Vec<Basis> {
     let name = section.name();
-    let mut notes = colophon::dates(&section.notes);
+    let mut notes = colophon::dates(&section.notes, false);
     notes.retain(|one| one.when.is_today());
     notes.iter_mut().for_each(|one| one.closing = false);
     let (mut years, mut lines) = (BTreeSet::new(), BTreeSet::new());
@@ -329,10 +337,15 @@ fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
             (None, _) => sections.len(),
         };
         if at == sections.len() {
+            if let Some(open) = sections.last_mut() {
+                let named = open.chapter.or(one.chapter).is_some();
+                open.guessed = !named && one.form != Form::Heading;
+            }
             sections.push(Section {
                 chapter: one.chapter,
                 held: Vec::new(),
                 notes: Vec::new(),
+                guessed: false,
                 dates: Vec::new(),
             });
         }
@@ -343,20 +356,20 @@ fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
         nth += usize::from(!is_note(one));
     }
     for section in &mut sections {
-        section.dates = colophon::dates(&section.held);
+        section.dates = colophon::dates(&section.held, section.guessed);
     }
     sections
 }
 
-/// 不知道分章时，这一段是不是一篇的开头：标题，或者挨着正文、落款的一行短话。旧诗、白文一行一行都不像正文，
-/// 它的题目要看前面那一段；正文和日期中间的一行是署名。写着日期的一行多半是落款，上一行已经是落款、
-/// 后面又接着正文的才是题目：“民国二十六年的汉口码头”。
+/// 不知道分章时，这一段是不是一篇的开头：标题，或者挨着正文、落款的一行短话。没有一个字的行当作空行，
+/// “* * *”不是题目。旧诗、白文一行一行都不像正文，它的题目要看前面那一段；正文和日期中间的一行是署名。
+/// 写着日期的一行多半是落款，上一行已经是落款、后面又接着正文的才是题目：“民国二十六年的汉口码头”。
 fn starts(held: &[&Paragraph], nth: usize) -> bool {
     let title = held[nth];
     if title.form == Form::Heading {
         return true;
     }
-    let blank = |one: &Paragraph| one.text.trim().is_empty();
+    let blank = |one: &Paragraph| is_wordless(&one.text);
     if blank(title) || prose(&title.text) {
         return false;
     }

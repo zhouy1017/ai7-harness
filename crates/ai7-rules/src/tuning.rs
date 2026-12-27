@@ -33,9 +33,11 @@ pub(crate) const CLASSICAL_PER_THOUSAND: usize = 3;
 pub(crate) const CLASSICAL_TIMES: usize = 5;
 
 /// 这一年以前的年份算早年：五十年代起才推行简化字、整理异体字。
-pub(crate) const EARLY_BEFORE: u16 = 1950;
+pub(crate) const EARLY_BEFORE: u32 = 1950;
 /// 这一年起的算今天的。
-pub(crate) const TODAY_FROM: u16 = 1979;
+pub(crate) const TODAY_FROM: u32 = 1979;
+/// 没写朝代的“几十几年”，至多是几：年号用得最久的是康熙，六十一年。再多的是过了多少年。
+pub(crate) const LONGEST_REIGN: u32 = 61;
 
 /// 书名、作者名、题词合起来至多几个字。再多就是正文，哪怕没有一个句号：旧诗、白文都不加标点。
 pub(crate) const TITLE_PAGE_CHARS: usize = 30;
