@@ -1898,6 +1898,8 @@
       "allowed_write_paths": [
         "crates/ai7-manuscript/src/books/**",
         "web/src/pages/manuscript/**",
+        "web/src/features/marks/model.ts",
+        "web/src/shell/app.ts",
         "web/tests/manuscript/**",
         "web/tests/keepalive/**",
         "tests/fast/manuscript/**",
