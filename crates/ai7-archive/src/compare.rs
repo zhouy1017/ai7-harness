@@ -1,0 +1,237 @@
+//! 两批段落的净改动。配对、逐字比对和关键词都用 `ai7-text`。
+
+use std::collections::{BTreeSet, HashMap};
+
+use ai7_protocol::ids::ParagraphId;
+use ai7_text::{Lexicon, LinkKind, diff, pair};
+
+use crate::{Chapter, Harmless, Paragraph};
+
+/// 从旧到新的净改动。字数只数文字和数字，标点空白不算。
+#[derive(Debug, Default)]
+pub(crate) struct Delta {
+    /// 计入的改动字数。
+    pub(crate) counted: usize,
+    /// 旧的一共多少字、多少个有内容的段。
+    pub(crate) total: usize,
+    pub(crate) paragraphs: usize,
+    /// 改动最多的一处（一段，或拆并的一组）改了几个字。
+    pub(crate) largest: usize,
+    pub(crate) keyword: bool,
+    /// 段落增删、拆并或挪动。
+    pub(crate) reshaped: bool,
+    /// 增加和删掉的段数。
+    pub(crate) added_removed: usize,
+    /// 有计入改动的旧段（含删掉的）和新段。
+    pub(crate) old: BTreeSet<ParagraphId>,
+    pub(crate) new: BTreeSet<ParagraphId>,
+}
+
+impl Delta {
+    pub(crate) fn untouched(&self) -> bool {
+        self.counted == 0 && !self.keyword && !self.reshaped
+    }
+}
+
+/// 一章从 `old` 到 `new` 计入了多少字。调用方用它记每一次返稿带来的改动。
+pub fn counted_change(
+    old: &Chapter,
+    new: &Chapter,
+    lexicon: &Lexicon,
+    harmless: &[Harmless],
+) -> usize {
+    compare(&old.paragraphs, &new.paragraphs, lexicon, harmless).counted
+}
+
+pub(crate) fn compare(
+    old: &[Paragraph],
+    new: &[Paragraph],
+    lexicon: &Lexicon,
+    harmless: &[Harmless],
+) -> Delta {
+    let filled = |all: &[Paragraph]| -> Vec<usize> {
+        (0..all.len())
+            .filter(|&at| !all[at].text.trim().is_empty())
+            .collect()
+    };
+    let (olds, news) = (filled(old), filled(new));
+    let old_texts: Vec<&str> = olds.iter().map(|&at| old[at].text).collect();
+    let new_texts: Vec<&str> = news.iter().map(|&at| new[at].text).collect();
+    let mut delta = Delta {
+        total: old_texts.iter().map(|text| words(text)).sum(),
+        paragraphs: olds.len(),
+        ..Delta::default()
+    };
+    if old_texts == new_texts {
+        return delta;
+    }
+
+    let pairing = pair(&old_texts, &new_texts);
+    // 没有配成对的段，序号指有内容的段。`true` 是配对时就没有对面，不是分不清。
+    let (mut lone_old, mut lone_new) = (Vec::new(), Vec::new());
+    for link in pairing.links() {
+        delta.reshaped |= link.moved;
+        match link.kind {
+            LinkKind::Same => {}
+            LinkKind::Edited | LinkKind::Split | LinkKind::Merged => {
+                delta.reshaped |= link.kind != LinkKind::Edited;
+                let before: String = link.old.iter().map(|&at| old_texts[at]).collect();
+                let after: String = link.new.iter().map(|&at| new_texts[at]).collect();
+                let ids = |side: &[Paragraph], places: &[usize], numbers: &[usize]| {
+                    let ids = numbers.iter().map(|&at| side[places[at]].id);
+                    ids.collect::<Vec<_>>()
+                };
+                delta.edited(
+                    (&before, &ids(old, &olds, &link.old)),
+                    (&after, &ids(new, &news, &link.new)),
+                    lexicon,
+                    harmless,
+                );
+            }
+            kind => {
+                let lone = kind != LinkKind::Unclear;
+                lone_old.extend(link.old.iter().map(|&at| (at, lone)));
+                lone_new.extend(link.new.iter().map(|&at| (at, lone)));
+            }
+        }
+    }
+
+    // 逐字相同的先抵掉：短段单独挪位置时配对器不认，但文字并没有改。
+    let mut same: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (place, &(at, _)) in lone_new.iter().enumerate().rev() {
+        same.entry(new_texts[at]).or_default().push(place);
+    }
+    let mut used = vec![false; lone_new.len()];
+    lone_old.retain(|&(at, lone)| {
+        let Some(place) = same.get_mut(old_texts[at]).and_then(Vec::pop) else {
+            return true;
+        };
+        used[place] = true;
+        delta.reshaped |= lone || lone_new[place].1;
+        false
+    });
+
+    // 段号没变的是原地重写，不算一删一增。
+    let by_id: HashMap<ParagraphId, usize> = lone_new
+        .iter()
+        .enumerate()
+        .filter(|&(place, _)| !used[place])
+        .map(|(place, &(at, _))| (new[news[at]].id, place))
+        .collect();
+    let (mut removed, mut added) = (0, 0);
+    for (at, _) in lone_old {
+        let id = old[olds[at]].id;
+        if let Some(&place) = by_id.get(&id) {
+            used[place] = true;
+            let other = new_texts[lone_new[place].0];
+            delta.edited((old_texts[at], &[id]), (other, &[id]), lexicon, harmless);
+        } else {
+            removed += delta.lone(old_texts[at], lexicon);
+            delta.old.insert(id);
+        }
+    }
+    for (place, &(at, _)) in lone_new.iter().enumerate() {
+        if !used[place] {
+            added += delta.lone(new_texts[at], lexicon);
+            delta.new.insert(new[news[at]].id);
+        }
+    }
+    delta.counted += removed.max(added);
+    delta
+}
+
+impl Delta {
+    fn edited(
+        &mut self,
+        old: (&str, &[ParagraphId]),
+        new: (&str, &[ParagraphId]),
+        lexicon: &Lexicon,
+        harmless: &[Harmless],
+    ) {
+        let (before, after) = (folded(old.0), folded(new.0));
+        let keyword = !lexicon.touched(&before, &after).is_empty();
+        // 碰到关键词的一律计入，不管它是不是错别字。
+        let size = if keyword {
+            changed_words(&before, &after)
+        } else {
+            changed_words(&forgiven(before, &after, harmless), &after)
+        };
+        self.keyword |= keyword;
+        self.counted += size;
+        self.largest = self.largest.max(size);
+        if keyword || size > 0 {
+            self.old.extend(old.1);
+            self.new.extend(new.1);
+        }
+    }
+
+    /// 整段新增或删掉。返回它的字数。
+    fn lone(&mut self, text: &str, lexicon: &Lexicon) -> usize {
+        let text = folded(text);
+        // 整句的否定按字数判，不在这里认。
+        self.keyword |= !lexicon.names(&text).is_empty() || !lexicon.numbers(&text).is_empty();
+        self.reshaped = true;
+        self.added_removed += 1;
+        let size = words(&text);
+        self.largest = self.largest.max(size);
+        size
+    }
+}
+
+/// 全角换半角。长度按 UTF-16 数不变。
+pub(crate) fn folded(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(c) - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+fn letters(text: &str) -> impl Iterator<Item = char> {
+    text.chars().filter(|c| c.is_alphanumeric())
+}
+
+fn words(text: &str) -> usize {
+    letters(text).count()
+}
+
+fn changed_words(old: &str, new: &str) -> usize {
+    if letters(old).eq(letters(new)) {
+        return 0;
+    }
+    diff(old, new)
+        .iter()
+        .map(|edit| {
+            let old = edit.old.slice(old).map(words).unwrap_or_default();
+            old.max(edit.new.slice(new).map(words).unwrap_or_default())
+        })
+        .sum()
+}
+
+/// 把旧文字里认得出的错处照着改掉，只留下改了以后确实更接近新文字的。
+fn forgiven(mut old: String, new: &str, harmless: &[Harmless]) -> String {
+    let mut left = changed_words(&old, new);
+    for one in harmless {
+        let (from, to) = (folded(&one.from), folded(&one.to));
+        if from.is_empty() {
+            continue;
+        }
+        let mut at = 0;
+        while left > 0
+            && let Some(found) = old[at..].find(&from)
+        {
+            let start = at + found;
+            let mut fixed = old.clone();
+            fixed.replace_range(start..start + from.len(), &to);
+            let now = changed_words(&fixed, new);
+            if now < left {
+                (old, left) = (fixed, now);
+                at = start + to.len();
+            } else {
+                at = start + from.chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+    old
+}

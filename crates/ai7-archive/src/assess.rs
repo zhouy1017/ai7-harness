@@ -1,0 +1,387 @@
+//! 改动分级和旧结论去留（ADR 0012 第 3、5、7 条）。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ai7_protocol::ids::{ChapterId, ParagraphId};
+use ai7_text::Lexicon;
+
+use crate::{
+    Baselines, BookVerdict, Chapter, ChapterGrade, ChapterOrder, Conclusion, ConclusionKind, Fact,
+    Fate, Harmless, Judged, Level, Paragraph, Reason, Report, Structured,
+    compare::{Delta, compare, folded},
+    tuning::{
+        MAJOR_CHAPTERS_PERCENT, MAJOR_PERCENT, MINOR_PARAGRAPH_CHARS, MINOR_PERCENT,
+        MINOR_RETURN_PERCENT, REWRITE_PARAGRAPHS_PERCENT, REWRITE_PERCENT,
+    },
+};
+
+/// 只分级，不判结论。
+pub fn assess_chapters(
+    baselines: &Baselines,
+    current: &[Chapter],
+    lexicon: &Lexicon,
+    harmless: &[Harmless],
+    largest_returns: &BTreeMap<ChapterId, usize>,
+) -> Report {
+    assess(
+        baselines,
+        current,
+        lexicon,
+        harmless,
+        largest_returns,
+        (&[], &[]),
+        &[],
+        false,
+    )
+}
+
+/// 比出各章的级别、全书的档，和每条旧结论的去留。
+///
+/// - `largest_returns`：各章自上次更新以来单次返稿带来的最大改动字数（[`counted_change`](crate::counted_change)）。
+/// - `facts`：旧结论依据的事实表，和现在的事实表。
+/// - `reread`：编辑主动选了重新通读。
+#[allow(clippy::too_many_arguments)]
+pub fn assess(
+    baselines: &Baselines,
+    current: &[Chapter],
+    lexicon: &Lexicon,
+    harmless: &[Harmless],
+    largest_returns: &BTreeMap<ChapterId, usize>,
+    facts: (&[Fact], &[Fact]),
+    conclusions: &[Conclusion],
+    reread: bool,
+) -> Report {
+    let updated = by_id(baselines.updated);
+    let read = by_id(baselines.chapter_read);
+    let now = by_id(current);
+    // 整本比一次：挪到别的章而没改字的段，不算依据变了。
+    let whole = compare(
+        &paragraphs(baselines.updated),
+        &paragraphs(current),
+        lexicon,
+        harmless,
+    );
+    let cited: BTreeSet<ParagraphId> = conclusions
+        .iter()
+        .flat_map(|one| &one.paragraphs)
+        .copied()
+        .filter(|id| whole.old.contains(id))
+        .collect();
+
+    let order = moved(baselines.updated, current);
+    let came_from = owners(baselines.chapter_read);
+    let goes_to = owners(current);
+    let chapters: Vec<ChapterGrade> = current
+        .iter()
+        .map(|chapter| {
+            let id = chapter.id;
+            let moved = order.contains_key(&id);
+            let (Some(before), Some(full)) = (updated.get(&id), read.get(&id)) else {
+                return ChapterGrade {
+                    chapter: id,
+                    level: Level::Rewritten,
+                    moved,
+                    unchecked: chapter.paragraphs.iter().map(|one| one.id).collect(),
+                };
+            };
+            // 分出去成了新章，或者并进了别的章。
+            let split = full.paragraphs.iter().any(|one| {
+                goes_to
+                    .get(&one.id)
+                    .is_some_and(|to| !read.contains_key(to))
+            });
+            let merged = chapter.paragraphs.iter().any(|one| {
+                came_from
+                    .get(&one.id)
+                    .is_some_and(|from| !now.contains_key(from))
+            });
+            let delta = compare(&before.paragraphs, &chapter.paragraphs, lexicon, harmless);
+            // 读过以后没更新过的，两个起点是同一份，不比第二遍。
+            let again = (full.paragraphs != before.paragraphs)
+                .then(|| compare(&full.paragraphs, &chapter.paragraphs, lexicon, harmless));
+            let since_read = again.as_ref().unwrap_or(&delta);
+            let level = if split || merged || rewritten(full, chapter, since_read) {
+                Level::Rewritten
+            } else {
+                let cited = before.paragraphs.iter().any(|one| cited.contains(&one.id));
+                let returned = largest_returns.get(&id).copied().unwrap_or(0);
+                if delta.untouched() && !cited {
+                    Level::Untouched
+                } else if !cited && minor(&delta, returned) {
+                    Level::Minor
+                } else {
+                    Level::Changed
+                }
+            };
+            ChapterGrade {
+                chapter: id,
+                level,
+                moved,
+                unchecked: delta.new.into_iter().collect(),
+            }
+        })
+        .collect();
+
+    let removed: Vec<ChapterId> = baselines
+        .updated
+        .iter()
+        .map(|one| one.id)
+        .filter(|id| !now.contains_key(id))
+        .collect();
+    let added = current.iter().any(|one| !updated.contains_key(&one.id));
+    let list_changed = added || !removed.is_empty() || !order.is_empty();
+    let again = (baselines.book_read != baselines.updated).then(|| {
+        let read = paragraphs(baselines.book_read);
+        compare(&read, &paragraphs(current), lexicon, harmless)
+    });
+    let since_read = again.as_ref().unwrap_or(&whole);
+    let verdict = if reread || major(since_read, baselines.book_read, current, lexicon, harmless) {
+        BookVerdict::Redo
+    } else if !list_changed && chapters.iter().all(|one| one.level <= Level::Minor) {
+        BookVerdict::Keep
+    } else {
+        BookVerdict::Update
+    };
+
+    let state = State {
+        levels: chapters
+            .iter()
+            .map(|one| (one.chapter, one.level))
+            .collect(),
+        home: owners(baselines.updated),
+        text_changed: added
+            || !removed.is_empty()
+            || chapters.iter().any(|one| one.level != Level::Untouched),
+        list_changed,
+        removed: removed.iter().copied().collect(),
+        verdict,
+        changed: whole.old,
+        order,
+        facts: facts.1.iter().map(Fact::content).collect(),
+        people: changed_people(facts.0, facts.1),
+        found: found(conclusions, current),
+    };
+    Report {
+        conclusions: conclusions.iter().map(|one| state.judge(one)).collect(),
+        chapters,
+        removed,
+        verdict,
+    }
+}
+
+struct State {
+    levels: BTreeMap<ChapterId, Level>,
+    /// 依据稿里每一段在哪一章。
+    home: BTreeMap<ParagraphId, ChapterId>,
+    removed: BTreeSet<ChapterId>,
+    verdict: BookVerdict,
+    text_changed: bool,
+    list_changed: bool,
+    changed: BTreeSet<ParagraphId>,
+    order: BTreeMap<ChapterId, ChapterOrder>,
+    facts: BTreeSet<crate::FactContent>,
+    people: BTreeSet<String>,
+    found: BTreeSet<String>,
+}
+
+impl State {
+    fn judge(&self, one: &Conclusion) -> Judged {
+        let mut chapters: BTreeSet<ChapterId> = one.chapters.iter().copied().collect();
+        chapters.extend(one.paragraphs.iter().filter_map(|id| self.home.get(id)));
+        let mut fate = Fate::Keep;
+        let mut reasons = BTreeSet::new();
+        let mut mark = |to: Fate, reason: Reason| {
+            fate = fate.max(to);
+            reasons.insert(reason);
+        };
+
+        if one.paragraphs.iter().any(|id| self.changed.contains(id)) {
+            mark(Fate::Update, Reason::CitedChanged);
+        }
+        if one.facts.iter().any(|fact| !self.facts.contains(fact))
+            || one.people.iter().any(|name| self.people.contains(name))
+        {
+            mark(Fate::Update, Reason::FactChanged);
+        }
+        if one
+            .not_found
+            .iter()
+            .any(|term| self.found.contains(&folded(term)))
+        {
+            mark(Fate::Update, Reason::NowFound);
+        }
+
+        match one.kind {
+            ConclusionKind::ChapterEntry | ConclusionKind::Finding => {
+                for chapter in &chapters {
+                    if self.removed.contains(chapter) {
+                        mark(Fate::Redo, Reason::ChapterRemoved);
+                        continue;
+                    }
+                    match self.levels.get(chapter) {
+                        Some(Level::Rewritten) => mark(Fate::Redo, Reason::ChapterRewritten),
+                        // 发现指着段落的，只看那几段改了没有。
+                        Some(Level::Changed)
+                            if one.kind == ConclusionKind::ChapterEntry
+                                || one.paragraphs.is_empty() =>
+                        {
+                            mark(Fate::Update, Reason::ChapterChanged);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ConclusionKind::BookLayer | ConclusionKind::Judgment => {
+                if self.verdict == BookVerdict::Redo {
+                    mark(Fate::Redo, Reason::MajorRevision);
+                }
+                // 章的增删和先后变化本身就是改动，一个字没改也一样（FR-REV-086）。
+                if self.list_changed {
+                    mark(Fate::Update, Reason::ChapterList);
+                }
+                if chapters.iter().any(|id| self.removed.contains(id)) {
+                    mark(Fate::Update, Reason::ChapterRemoved);
+                }
+                // 全书判断还要看改动段落本身；事实表和全书层只认变了的事实。
+                if one.kind == ConclusionKind::Judgment
+                    && self.verdict == BookVerdict::Update
+                    && self.text_changed
+                {
+                    mark(Fate::Update, Reason::TextChanged);
+                }
+            }
+        }
+
+        // 全书层的结论带上全部挪过的章；章一级的只有涉及先后次序的才带。
+        let whole_book = matches!(
+            one.kind,
+            ConclusionKind::BookLayer | ConclusionKind::Judgment
+        );
+        let involved = |at: &&ChapterOrder| {
+            whole_book || one.ordered && (chapters.is_empty() || chapters.contains(&at.chapter))
+        };
+        let order: Vec<ChapterOrder> = self.order.values().filter(involved).copied().collect();
+        if !order.is_empty() {
+            mark(Fate::Update, Reason::OrderChanged);
+        }
+        Judged {
+            key: one.key,
+            fate,
+            reasons,
+            order,
+        }
+    }
+}
+
+fn by_id<'s, 't>(book: &'s [Chapter<'t>]) -> BTreeMap<ChapterId, &'s Chapter<'t>> {
+    book.iter().map(|one| (one.id, one)).collect()
+}
+
+fn paragraphs<'t>(book: &[Chapter<'t>]) -> Vec<Paragraph<'t>> {
+    book.iter()
+        .flat_map(|one| one.paragraphs.iter().copied())
+        .collect()
+}
+
+fn owners(book: &[Chapter]) -> BTreeMap<ParagraphId, ChapterId> {
+    book.iter()
+        .flat_map(|chapter| chapter.paragraphs.iter().map(|one| (one.id, chapter.id)))
+        .collect()
+}
+
+/// 两稿都有的章里，和别的章换了先后的。
+fn moved(old: &[Chapter], new: &[Chapter]) -> BTreeMap<ChapterId, ChapterOrder> {
+    let places: BTreeMap<ChapterId, u32> = (1..).zip(new).map(|(at, one)| (one.id, at)).collect();
+    let both: Vec<ChapterOrder> = (1..)
+        .zip(old)
+        .filter_map(|(before, one)| {
+            places.get(&one.id).map(|&after| ChapterOrder {
+                chapter: one.id,
+                before,
+                after,
+            })
+        })
+        .collect();
+    let mut found = BTreeMap::new();
+    for (at, first) in both.iter().enumerate() {
+        for second in &both[at + 1..] {
+            if first.after > second.after {
+                found.insert(first.chapter, *first);
+                found.insert(second.chapter, *second);
+            }
+        }
+    }
+    found
+}
+
+fn minor(delta: &Delta, largest_return: usize) -> bool {
+    !delta.keyword
+        && !delta.reshaped
+        && delta.counted * 100 <= MINOR_PERCENT * delta.total
+        && largest_return * 100 <= MINOR_RETURN_PERCENT * delta.total
+        && delta.largest <= MINOR_PARAGRAPH_CHARS
+}
+
+fn rewritten(read: &Chapter, now: &Chapter, delta: &Delta) -> bool {
+    read.level != now.level
+        || delta.counted * 100 > REWRITE_PERCENT * delta.total
+        || delta.added_removed * 100 > REWRITE_PARAGRAPHS_PERCENT * delta.paragraphs
+}
+
+/// 自上次通读以来是不是大改。
+fn major(
+    whole: &Delta,
+    read: &[Chapter],
+    now: &[Chapter],
+    lexicon: &Lexicon,
+    harmless: &[Harmless],
+) -> bool {
+    if whole.counted * 100 > MAJOR_PERCENT * whole.total {
+        return true;
+    }
+    let before = by_id(read);
+    let after = by_id(now);
+    let deleted = before.keys().filter(|id| !after.contains_key(id)).count();
+    let new_or_rewritten = now
+        .iter()
+        .filter(|chapter| {
+            before.get(&chapter.id).is_none_or(|old| {
+                let delta = compare(&old.paragraphs, &chapter.paragraphs, lexicon, harmless);
+                rewritten(old, chapter, &delta)
+            })
+        })
+        .count();
+    (deleted + new_or_rewritten) * 100 > MAJOR_CHAPTERS_PERCENT * read.len()
+}
+
+/// 事实有增删改的那些人。
+fn changed_people(old: &[Fact], new: &[Fact]) -> BTreeSet<String> {
+    let set = |all: &[Fact]| all.iter().map(Fact::content).collect::<BTreeSet<_>>();
+    let (old, new) = (set(old), set(new));
+    old.symmetric_difference(&new)
+        .map(|fact| fact.subject.clone())
+        .collect()
+}
+
+/// 当时没搜到的词里，现稿里有了的（全角换成半角）。所有的词一遍找完。
+fn found(conclusions: &[Conclusion], current: &[Chapter]) -> BTreeSet<String> {
+    let terms: BTreeSet<String> = conclusions
+        .iter()
+        .flat_map(|one| &one.not_found)
+        .map(|term| folded(term))
+        .collect();
+    if terms.is_empty() {
+        return BTreeSet::new();
+    }
+    let search = Lexicon::new(&terms);
+    let mut found = BTreeSet::new();
+    for paragraph in current.iter().flat_map(|one| &one.paragraphs) {
+        let text = folded(paragraph.text);
+        for range in search.names(&text) {
+            if let Ok(hit) = range.slice(&text) {
+                found.insert(hit.to_owned());
+            }
+        }
+    }
+    found
+}
