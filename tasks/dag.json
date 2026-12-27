@@ -1885,6 +1885,39 @@
       "status": "in_progress"
     },
     {
+      "id": "T-233",
+      "title": "百万字短段稿开得快一点，崩了以后说一声，量数要挑电脑闲的时候",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-230",
+        "T-232",
+        "T-400"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-manuscript/src/books/**",
+        "web/src/pages/manuscript/**",
+        "web/tests/manuscript/**",
+        "web/tests/keepalive/**",
+        "tests/fast/manuscript/**",
+        "tools/desktop-driver/src/**",
+        "tools/desktop-driver/run.py",
+        "tools/desktop-driver/suite_r2.py",
+        "tools/desktop-driver/remote.py",
+        "tools/perf/budgets.json",
+        "tools/perf/budgets.py"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/quality.md#§NFR-PERF-04",
+        "docs/0.9/srs/functions-a.md#FR-MS-003..FR-MS-004",
+        "docs/0.9/trials/r2-long-manuscript.md#§欠着的"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-manuscript books:: && cargo test --locked -p ai7-tests --test fast manuscript:: && pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/manuscript tests/keepalive && cargo test --locked -p ai7-desktop --example driver && python tools/desktop-driver/run.py self-test && python tools/perf/service.py self-test",
+      "card_path": "tasks/cards/T-233.md",
+      "status": "pending"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1913,6 +1946,7 @@
         "T-230",
         "T-231",
         "T-232",
+        "T-233",
         "T-400",
         "T-408"
       ],
