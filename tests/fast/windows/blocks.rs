@@ -531,3 +531,115 @@ fn empty_chapters_title_only_chapters_and_blank_paragraphs() {
     let sizes: Vec<u32> = blocks.iter().map(|one| one.chars).collect();
     assert_eq!(sizes, [3, 0]);
 }
+
+#[test]
+fn an_old_table_in_any_order_gives_the_same_blocks() {
+    let mut draft = Draft {
+        chapters: vec![even(0, 30, 500), even(100, 2, 8000)],
+    };
+    let old = chunk(&draft.view(), &[]);
+    draft.chapters[0].insert(8, (500, Role::Body, prose(400)));
+    let wanted = chunk(&draft.view(), &old);
+    let mut reversed = old.clone();
+    reversed.reverse();
+    assert_eq!(chunk(&draft.view(), &reversed), wanted);
+    let mut rotated = old.clone();
+    rotated.rotate_left(old.len() / 2);
+    assert_eq!(chunk(&draft.view(), &rotated), wanted);
+}
+
+#[test]
+fn a_missing_or_holed_old_table_never_loses_a_character() {
+    let draft = Draft {
+        chapters: vec![even(0, 12, 500), vec![(100, Role::Body, prose(15_000))]],
+    };
+    let old = chunk(&draft.view(), &[]);
+    for missing in 0..old.len() {
+        let mut holed = old.clone();
+        holed.remove(missing);
+        check(&draft, &chunk(&draft.view(), &holed));
+    }
+    // 长段改过，同时缺了一片。
+    let mut edited = draft.clone();
+    edited.chapters[1][0].2.push_str("又添了一句。");
+    for missing in 0..old.len() {
+        let mut holed = old.clone();
+        holed.remove(missing);
+        check(&edited, &chunk(&edited.view(), &holed));
+    }
+}
+
+#[test]
+fn splitting_a_chapter_in_two_does_not_cut_unchanged_blocks_again() {
+    let mut whole = Draft {
+        chapters: vec![even(0, 30, 500)],
+    };
+    let first = chunk(&whole.view(), &[]);
+    // 第三块长过一段，和从头切出来的不一样。
+    whole.chapters[0].insert(14, (500, Role::Body, prose(1500)));
+    let old = chunk(&whole.view(), &first);
+    // 从第二块末尾分成两章：分界正好是块界，每一块都不变。
+    let at = old[..2].iter().map(|one| one.own.len()).sum::<usize>();
+    let split = Draft {
+        chapters: vec![
+            whole.chapters[0][..at].to_vec(),
+            whole.chapters[0][at..].to_vec(),
+        ],
+    };
+    let new = chunk(&split.view(), &old);
+    check(&split, &new);
+    let owns = |blocks: &[Block]| blocks.iter().map(|one| one.own.clone()).collect::<Vec<_>>();
+    assert_eq!(owns(&new), owns(&old));
+}
+
+#[test]
+fn read_only_context_has_a_hard_cap_even_without_a_full_stop() {
+    // 整段没有句号：前后文不许把整段带上。
+    let draft = Draft {
+        chapters: vec![vec![
+            (0, Role::Body, "字".repeat(4000)),
+            (1, Role::Body, prose(3000)),
+            (2, Role::Body, "字".repeat(4000)),
+        ]],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    check(&draft, &blocks);
+    let size = |at: &[Position]| -> u32 { at.iter().map(|&one| count(draft.text_of(one))).sum() };
+    assert_eq!(size(&blocks[1].before), 800);
+    assert_eq!(blocks[1].before.last().unwrap().end, 4000);
+    assert_eq!(size(&blocks[1].after), 400);
+    assert_eq!(blocks[1].after[0].start, 0);
+}
+
+#[test]
+fn five_thousand_characters_is_the_most_a_block_takes_on_purpose() {
+    let sizes = |paragraphs: &[usize]| -> Vec<u32> {
+        let chapter = paragraphs
+            .iter()
+            .enumerate()
+            .map(|(at, &chars)| (at as u32, Role::Body, prose(chars)))
+            .collect();
+        let draft = Draft {
+            chapters: vec![chapter],
+        };
+        chunk(&draft.view(), &[])
+            .iter()
+            .map(|one| one.chars)
+            .collect()
+    };
+    assert_eq!(sizes(&[5000]), [5000]);
+    assert!(sizes(&[5001]).len() > 1);
+    assert_eq!(sizes(&[1000, 4000]), [5000]);
+    assert_eq!(sizes(&[1000, 4001]), [1000, 4001]);
+}
+
+#[test]
+fn a_scene_break_far_from_the_target_is_not_preferred() {
+    // 目标 3000：1500 处的分隔不在“附近”，照常在 3000 处断。
+    let mut chapter = even(0, 12, 500);
+    chapter[2].1 = Role::Divider;
+    let draft = Draft {
+        chapters: vec![chapter],
+    };
+    assert_eq!(chunk(&draft.view(), &[])[0].chars, 3000);
+}

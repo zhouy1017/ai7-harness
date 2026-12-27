@@ -9,10 +9,13 @@ use ai7_protocol::{
         review::ReviewRange,
     },
     position::Position,
-    work::order::{GapWhy, Spot},
+    work::order::{GapWhy, Span},
 };
 
-use super::Block;
+use super::{
+    Block, Window,
+    effort::{self, Step},
+};
 
 /// 改动分级，由档案那边判好传进来。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -34,6 +37,8 @@ pub struct Changes<'a> {
     pub paragraphs: &'a [ParagraphId],
     /// 受改动牵连、要一并核对的段。
     pub pulled: &'a [ParagraphId],
+    /// 只删了段的地方，挨着删掉处的前后两段。
+    pub beside_removed: &'a [ParagraphId],
     pub grades: &'a [(Option<ChapterId>, Grade)],
     /// 章有增删或者先后变了。
     pub restructured: bool,
@@ -42,15 +47,16 @@ pub struct Changes<'a> {
 /// 定范围要看的东西。
 #[derive(Debug, Clone, Default)]
 pub struct Scope<'a> {
-    /// 现在的块表。
+    /// 现在的块表，按稿件先后。
     pub blocks: &'a [Block],
     /// 现在的各章，按稿件先后。
     pub chapters: &'a [Option<ChapterId>],
+    /// 改动和分级。甲、乙级说明这一章读过；没有分级的当作没读过。
     pub changes: Changes<'a>,
     pub gaps: &'a [CoverageGap],
-    /// 底账事实变了的章。补查通读缺口时，读之前还不知道：补读完以后，把同一份缺口连同这几章
-    /// 再算一次，书级步骤才出得来。
-    pub facts_changed: &'a [ChapterId],
+    /// 底账事实变了的章，章号为空的是第一章以前的内容。补查通读缺口时，读之前还不知道：
+    /// 补读完以后，把同一份缺口连同这几章再算一次，书级步骤才出得来。
+    pub facts_changed: &'a [Option<ChapterId>],
     /// 编辑选了重新通读。大改不自动重读。
     pub reread_book: bool,
 }
@@ -63,10 +69,13 @@ pub enum ReadingMode {
     Update,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 通读清单上的一项。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
     pub chapter: Option<ChapterId>,
     pub mode: ReadingMode,
+    /// 整章读时只读这几处（缺的窗口）。空的是整章。
+    pub own: Vec<Position>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,83 +97,194 @@ pub struct Work {
     /// 要细查的块，用各块负责的第一片认（[`Block::key`]）。
     pub blocks: Vec<Position>,
     pub reading: Vec<Reading>,
+    /// 读过、这次沿用、不要求再读的章。
+    pub kept: Vec<Option<ChapterId>>,
     /// 要重跑本地规则、本地候选复审的章。
     pub local_check: Vec<Option<ChapterId>>,
     pub recheck: Vec<Option<ChapterId>>,
     pub steps: Vec<BookStep>,
-    /// 里面有结果不明、或者从备份恢复时没做完的缺口：先让编辑确认，可能重复计费。
+    /// 低把握的，再核一次的地方。不混在 `blocks` 里：那一块按结果键会被判成做过。
+    pub second_look: Vec<CoverageGap>,
+    /// 在现在的稿件里认不出、也退不到整章的缺口。
+    pub unmatched: Vec<CoverageGap>,
+    /// 点名要查、现在已经没有的章。
+    pub missing_chapters: Vec<ChapterId>,
+    /// 里面有结果不明、或者从备份恢复时没做完的缺口要重发：先让编辑确认，可能重复计费。
     pub confirm_unknown: bool,
 }
 
+/// 确认框要写的章数。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChapterCounts {
+    /// 按改动更新。
+    pub updated: usize,
+    /// 整章读。
+    pub reread: usize,
+    /// 沿用。
+    pub kept: usize,
+}
+
 impl Work {
+    /// 没有要做的。沿用的章、认不出的缺口和没有了的章不算要做的。
     pub fn is_empty(&self) -> bool {
-        *self == Self::default()
+        self.blocks.is_empty()
+            && self.reading.is_empty()
+            && self.local_check.is_empty()
+            && self.recheck.is_empty()
+            && self.steps.is_empty()
+            && self.second_look.is_empty()
     }
+
+    pub fn counts(&self) -> ChapterCounts {
+        let of = |mode| {
+            self.reading
+                .iter()
+                .filter(|one| one.mode == mode)
+                .map(|one| one.chapter)
+                .collect::<BTreeSet<_>>()
+                .len()
+        };
+        ChapterCounts {
+            updated: of(ReadingMode::Update),
+            reread: of(ReadingMode::Full),
+            kept: self.kept.len(),
+        }
+    }
+}
+
+/// 分好窗口以后，把整章读的项换成一窗里的一章一项，续审按窗口记账。
+/// `windows` 是用同一份清单分出来的（[`plan_reading`](super::plan_reading)）。
+pub fn by_window(reading: &[Reading], windows: &[Window]) -> Vec<Reading> {
+    let mut out = Vec::new();
+    for one in reading {
+        match one.mode {
+            ReadingMode::Update => out.push(one.clone()),
+            ReadingMode::Full => out.extend(
+                windows
+                    .iter()
+                    .flat_map(|window| &window.parts)
+                    .filter(|part| part.chapter == one.chapter)
+                    .map(|part| Reading {
+                        chapter: one.chapter,
+                        mode: ReadingMode::Full,
+                        own: part.own.clone(),
+                    }),
+            ),
+        }
+    }
+    out
 }
 
 pub fn work(range: &ReviewRange, scope: &Scope<'_>) -> Work {
     match range {
-        ReviewRange::Book {} => Work {
-            blocks: keys(scope.blocks, |_| true),
-            reading: read_all(scope.chapters),
-            local_check: scope.chapters.to_vec(),
-            recheck: scope.chapters.to_vec(),
-            steps: BOOK_STEPS.to_vec(),
-            ..Work::default()
-        },
+        ReviewRange::Book {} => {
+            let (reading, kept) = read_graded(scope.chapters, scope);
+            Work {
+                blocks: keys(scope.blocks, |_| true),
+                reading,
+                kept,
+                local_check: scope.chapters.to_vec(),
+                recheck: scope.chapters.to_vec(),
+                steps: BOOK_STEPS.to_vec(),
+                ..Work::default()
+            }
+        }
         ReviewRange::Chapters { chapters } => selected(chapters, scope),
         ReviewRange::Changes {} => changed(scope),
         ReviewRange::Gaps { chapters, states } => gaps(chapters, states, scope),
     }
 }
 
-/// 续审分成两份。
+/// 续审分成三份。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Resume {
-    /// 接着做的。
+    /// 现在能做的。
     pub todo: Work,
+    /// 等着结果不明的那一项有了着落才能做的。
+    pub waiting: Work,
     /// 结果不明的，不重发；编辑确认可能重复计费以后才另外重发。
     pub held: Work,
 }
 
-/// 续审：原来那个任务要做的，减去做完的；里面结果不明的另放，不当作没做过。
+/// 续审：原来那个任务要做的，减去做完的；里面结果不明的另放，不当作没做过。一项既做完又不明的算做完。
+///
+/// `planned`、`done`、`unknown` 里的通读项要是同一份切法（[`by_window`]）。结果不明的那一窗以后的窗
+/// 先不读，汇总和报告也等着。
 pub fn remaining(planned: &Work, done: &Work, unknown: &Work) -> Resume {
     let (blocks, held_blocks) = split(&planned.blocks, &done.blocks, &unknown.blocks);
-    let (reading, held_reading) = split(&planned.reading, &done.reading, &unknown.reading);
     let (local_check, held_local) = split(
         &planned.local_check,
         &done.local_check,
         &unknown.local_check,
     );
     let (recheck, held_recheck) = split(&planned.recheck, &done.recheck, &unknown.recheck);
-    let (steps, held_steps) = split(&planned.steps, &done.steps, &unknown.steps);
+    let (second_look, held_second) = split(
+        &planned.second_look,
+        &done.second_look,
+        &unknown.second_look,
+    );
+    let (mut reading, mut later_reading, mut held_reading) = (Vec::new(), Vec::new(), Vec::new());
+    for one in planned
+        .reading
+        .iter()
+        .filter(|one| !done.reading.contains(one))
+    {
+        if unknown.reading.contains(one) {
+            held_reading.push(one.clone());
+        } else if held_reading.is_empty() {
+            reading.push(one.clone());
+        } else {
+            later_reading.push(one.clone());
+        }
+    }
+    let (mut steps, mut later_steps, mut held_steps) = (Vec::new(), Vec::new(), Vec::new());
+    for &one in planned.steps.iter().filter(|one| !done.steps.contains(one)) {
+        if unknown.steps.contains(&one) {
+            held_steps.push(one);
+        } else if held_reading.is_empty() && held_steps.is_empty() {
+            steps.push(one);
+        } else {
+            later_steps.push(one);
+        }
+    }
     let mut todo = Work {
         blocks,
         reading,
         local_check,
         recheck,
         steps,
-        confirm_unknown: false,
+        second_look,
+        ..Work::default()
     };
     todo.confirm_unknown = planned.confirm_unknown && !todo.is_empty();
+    let waiting = Work {
+        reading: later_reading,
+        steps: later_steps,
+        ..Work::default()
+    };
     let mut held = Work {
         blocks: held_blocks,
         reading: held_reading,
         local_check: held_local,
         recheck: held_recheck,
         steps: held_steps,
-        confirm_unknown: false,
+        second_look: held_second,
+        ..Work::default()
     };
     held.confirm_unknown = !held.is_empty();
-    Resume { todo, held }
+    Resume {
+        todo,
+        waiting,
+        held,
+    }
 }
 
 /// 没做完的分成两份：(能接着做的, 结果不明的)。
-fn split<T: Copy + PartialEq>(planned: &[T], done: &[T], unknown: &[T]) -> (Vec<T>, Vec<T>) {
+fn split<T: Clone + PartialEq>(planned: &[T], done: &[T], unknown: &[T]) -> (Vec<T>, Vec<T>) {
     planned
         .iter()
-        .copied()
         .filter(|one| !done.contains(one))
+        .cloned()
         .partition(|one| !unknown.contains(one))
 }
 
@@ -176,13 +296,56 @@ fn keys(blocks: &[Block], wanted: impl Fn(&Block) -> bool) -> Vec<Position> {
         .collect()
 }
 
-fn read_all(chapters: &[Option<ChapterId>]) -> Vec<Reading> {
-    chapters
+/// 有字的章。一个字也没有的不列进要读的，不然续审永远做不完。
+fn written(blocks: &[Block]) -> BTreeSet<Option<ChapterId>> {
+    blocks
         .iter()
-        .map(|&chapter| Reading {
-            chapter,
-            mode: ReadingMode::Full,
-        })
+        .filter(|block| block.chars > 0)
+        .map(|block| block.chapter)
+        .collect()
+}
+
+fn whole(chapter: Option<ChapterId>, mode: ReadingMode) -> Reading {
+    Reading {
+        chapter,
+        mode,
+        own: Vec::new(),
+    }
+}
+
+/// 一章按分级怎么读；空的是读过、沿用。
+fn mode_of(grade: Option<Grade>, reread: bool) -> Option<ReadingMode> {
+    match grade {
+        _ if reread => Some(ReadingMode::Full),
+        None | Some(Grade::Rewritten) => Some(ReadingMode::Full),
+        Some(Grade::Changed) => Some(ReadingMode::Update),
+        Some(Grade::Unchanged | Grade::Minor) => None,
+    }
+}
+
+/// 全书、所选章：(要读的, 沿用的)。
+fn read_graded(
+    chapters: &[Option<ChapterId>],
+    scope: &Scope<'_>,
+) -> (Vec<Reading>, Vec<Option<ChapterId>>) {
+    let grades: BTreeMap<_, _> = scope.changes.grades.iter().copied().collect();
+    let written = written(scope.blocks);
+    let (mut reading, mut kept) = (Vec::new(), Vec::new());
+    for &chapter in chapters.iter().filter(|one| written.contains(one)) {
+        match mode_of(grades.get(&chapter).copied(), scope.reread_book) {
+            Some(mode) => reading.push(whole(chapter, mode)),
+            None => kept.push(chapter),
+        }
+    }
+    (reading, kept)
+}
+
+/// 点名要查、现在没有的章。
+fn gone(chosen: &[ChapterId], scope: &Scope<'_>) -> Vec<ChapterId> {
+    chosen
+        .iter()
+        .copied()
+        .filter(|&one| !scope.chapters.contains(&Some(one)))
         .collect()
 }
 
@@ -194,10 +357,12 @@ fn selected(chosen: &[ChapterId], scope: &Scope<'_>) -> Work {
         .copied()
         .filter(|&one| wanted(one))
         .collect();
-    let moved = scope.facts_changed.iter().any(|one| chosen.contains(one));
+    let moved = scope.facts_changed.iter().any(|&one| wanted(one));
+    let (reading, kept) = read_graded(&chapters, scope);
     Work {
         blocks: keys(scope.blocks, |block| wanted(block.chapter)),
-        reading: read_all(&chapters),
+        reading,
+        kept,
         local_check: chapters.clone(),
         recheck: chapters,
         steps: if moved {
@@ -205,6 +370,7 @@ fn selected(chosen: &[ChapterId], scope: &Scope<'_>) -> Work {
         } else {
             Vec::new()
         },
+        missing_chapters: gone(chosen, scope),
         ..Work::default()
     }
 }
@@ -215,22 +381,23 @@ fn changed(scope: &Scope<'_>) -> Work {
         .paragraphs
         .iter()
         .chain(changes.pulled)
+        .chain(changes.beside_removed)
         .copied()
         .collect();
     let grades: BTreeMap<_, _> = changes.grades.iter().copied().collect();
-    let reading = scope
-        .chapters
-        .iter()
-        .filter_map(|&chapter| {
-            let mode = match grades.get(&chapter) {
-                _ if scope.reread_book => ReadingMode::Full,
-                Some(Grade::Changed) => ReadingMode::Update,
-                Some(Grade::Rewritten) => ReadingMode::Full,
-                _ => return None,
-            };
-            Some(Reading { chapter, mode })
-        })
-        .collect();
+    let written = written(scope.blocks);
+    let (mut reading, mut kept) = (Vec::new(), Vec::new());
+    for &chapter in scope.chapters.iter().filter(|one| written.contains(one)) {
+        let grade = grades.get(&chapter).copied();
+        // 只审改动不去读没有分级的章：新增的章分级是丁。
+        if grade.is_none() && !scope.reread_book {
+            continue;
+        }
+        match mode_of(grade, scope.reread_book) {
+            Some(mode) => reading.push(whole(chapter, mode)),
+            None => kept.push(chapter),
+        }
+    }
     let hit = |block: &Block| {
         block
             .own
@@ -256,8 +423,12 @@ fn changed(scope: &Scope<'_>) -> Work {
         || changes.restructured
         || grades.values().any(|&grade| grade >= Grade::Changed);
     Work {
-        blocks: keys(scope.blocks, hit),
+        // 丁级的章重查这一章，整章的块都列出来。
+        blocks: keys(scope.blocks, |block| {
+            grades.get(&block.chapter) == Some(&Grade::Rewritten) || hit(block)
+        }),
         reading,
+        kept,
         local_check: altered.clone(),
         recheck: altered,
         steps: if book {
@@ -269,22 +440,140 @@ fn changed(scope: &Scope<'_>) -> Work {
     }
 }
 
-fn gaps(chosen: &[ChapterId], states: &[CoverageState], scope: &Scope<'_>) -> Work {
-    // 每一段在稿件里的先后。
-    let mut order: BTreeMap<ParagraphId, usize> = BTreeMap::new();
-    for block in scope.blocks {
-        for piece in &block.own {
-            let next = order.len();
-            order.entry(piece.at.paragraph).or_insert(next);
+/// 现在稿件里的各片，按先后排好，缺口换成段序号以后在这里找。
+struct Pieces {
+    order: BTreeMap<ParagraphId, usize>,
+    /// 按段序号。
+    paragraphs: Vec<ParagraphId>,
+    /// (第几段, 起, 止, 第几块)。
+    all: Vec<(usize, u32, u32, usize)>,
+    by_chapter: BTreeMap<Option<ChapterId>, Vec<usize>>,
+}
+
+impl Pieces {
+    fn new(blocks: &[Block]) -> Self {
+        let mut pieces = Self {
+            order: BTreeMap::new(),
+            paragraphs: Vec::new(),
+            all: Vec::new(),
+            by_chapter: BTreeMap::new(),
+        };
+        for (number, block) in blocks.iter().enumerate() {
+            for owned in &block.own {
+                let paragraph = *pieces.order.entry(owned.at.paragraph).or_insert_with(|| {
+                    pieces.paragraphs.push(owned.at.paragraph);
+                    pieces.paragraphs.len() - 1
+                });
+                pieces
+                    .by_chapter
+                    .entry(block.chapter)
+                    .or_default()
+                    .push(pieces.all.len());
+                pieces
+                    .all
+                    .push((paragraph, owned.at.start, owned.at.end, number));
+            }
+        }
+        pieces
+    }
+
+    /// 缺口的一处碰到哪几片。头一段或末一段现在没有了、或者一片也碰不到的没有。
+    fn touched(&self, span: &Span) -> Option<Vec<(usize, u32, u32)>> {
+        let from = (*self.order.get(&span.from.paragraph)?, span.from.offset);
+        let to = (*self.order.get(&span.to.paragraph)?, span.to.offset);
+        let first = self
+            .all
+            .partition_point(|&(paragraph, _, end, _)| (paragraph, end) <= from);
+        let found: Vec<_> = self.all[first..]
+            .iter()
+            .enumerate()
+            .take_while(|&(_, &(paragraph, start, ..))| {
+                effort::note(Step::GapPiece, 1);
+                (paragraph, start) < to
+            })
+            .map(|(at, &(paragraph, start, end, _))| {
+                let start = if paragraph == from.0 {
+                    start.max(from.1)
+                } else {
+                    start
+                };
+                let end = if paragraph == to.0 {
+                    end.min(to.1)
+                } else {
+                    end
+                };
+                (first + at, start, end)
+            })
+            .collect();
+        (!found.is_empty()).then_some(found)
+    }
+}
+
+/// 缺口指的地方。
+struct Aim {
+    /// (第几片, 起, 止)。
+    hit: Vec<(usize, u32, u32)>,
+    /// 有一处认不出了，退回整章。
+    lost: bool,
+    /// 要整章。
+    whole: bool,
+}
+
+fn aim(gap: &CoverageGap, pieces: &Pieces) -> Aim {
+    let mut hit = Vec::new();
+    let mut lost = false;
+    for span in &gap.spans {
+        match pieces.touched(span) {
+            Some(found) => hit.extend(found),
+            None => lost = true,
         }
     }
-    let spot = |at: Spot| order.get(&at.paragraph).map(|&number| (number, at.offset));
+    let whole = gap.spans.is_empty() || lost;
+    if whole {
+        for &at in pieces.by_chapter.get(&gap.chapter).into_iter().flatten() {
+            let (_, start, end, _) = pieces.all[at];
+            hit.push((at, start, end));
+        }
+    }
+    Aim { hit, lost, whole }
+}
+
+/// 一章要读多少。
+enum Want {
+    Update,
+    Whole,
+    /// 只读这几处：第几片 -> (起, 止)。
+    Parts(BTreeMap<usize, (u32, u32)>),
+}
+
+/// 这几种状态的通读缺口，说明这一章从前读过。
+fn read_before(state: CoverageState) -> bool {
+    matches!(
+        state,
+        CoverageState::MinorKept | CoverageState::Changed | CoverageState::KeptUnchecked
+    )
+}
+
+fn gaps(chosen: &[ChapterId], states: &[CoverageState], scope: &Scope<'_>) -> Work {
+    let pieces = Pieces::new(scope.blocks);
+    let grades: BTreeMap<_, _> = scope.changes.grades.iter().copied().collect();
+    let written = written(scope.blocks);
+    let exists: BTreeSet<Option<ChapterId>> = scope
+        .chapters
+        .iter()
+        .copied()
+        .chain(pieces.by_chapter.keys().copied())
+        .collect();
     let mut blocks = BTreeSet::new();
-    let mut read = Vec::new();
-    let mut local = Vec::new();
-    let mut recheck = Vec::new();
+    let mut wants: BTreeMap<Option<ChapterId>, Want> = BTreeMap::new();
+    let mut kept = BTreeSet::new();
+    let mut local = BTreeSet::new();
+    let mut recheck = BTreeSet::new();
     let mut steps = BTreeSet::new();
-    let mut work = Work::default();
+    let mut work = Work {
+        missing_chapters: gone(chosen, scope),
+        ..Work::default()
+    };
     for gap in scope.gaps {
         // 模型已经查完、只是一条发现没定住位置的，重发补不上，留给编辑自己看、自己定位。
         if matches!(gap.next, GapNext::Place | GapNext::SeeFinding) {
@@ -294,42 +583,108 @@ fn gaps(chosen: &[ChapterId], states: &[CoverageState], scope: &Scope<'_>) -> Wo
         if !named || !(states.is_empty() || states.contains(&gap.state)) {
             continue;
         }
-        work.confirm_unknown |=
-            gap.state == CoverageState::Unknown || matches!(gap.why, Some(GapWhy::Restored {}));
-        match gap.stage {
-            CoverageStage::LocalCheck => local.push(gap.chapter),
-            CoverageStage::Recheck => recheck.push(gap.chapter),
-            CoverageStage::Read => read.push(gap.chapter),
-            CoverageStage::CrossCheck => {
-                steps.insert(BookStep::CrossCheck);
+        let there = exists.contains(&gap.chapter);
+        // 这个缺口有没有带来要发给模型的东西。
+        let mut sends = false;
+        let mut found = true;
+        if gap.next == GapNext::FillLow {
+            let aim = aim(gap, &pieces);
+            if !there && (aim.lost || gap.spans.is_empty()) {
+                found = false;
+            } else {
+                let mut place = gap.clone();
+                if aim.lost {
+                    place.spans.clear();
+                }
+                work.second_look.push(place);
+                sends = true;
             }
-            CoverageStage::Reconcile => {
-                steps.insert(BookStep::Reconcile);
-            }
-            CoverageStage::CloseCheck => {
-                for (number, block) in scope.blocks.iter().enumerate() {
-                    let hit = if gap.spans.is_empty() {
-                        block.chapter == gap.chapter
-                    } else {
-                        block.own.iter().any(|piece| {
-                            let at = piece.at;
-                            let Some(&number) = order.get(&at.paragraph) else {
-                                return false;
-                            };
-                            gap.spans.iter().any(|span| {
-                                spot(span.from).is_some_and(|from| from < (number, at.end))
-                                    && spot(span.to).is_some_and(|to| (number, at.start) < to)
-                            })
-                        })
-                    };
-                    if hit {
-                        blocks.insert(number);
+        } else {
+            match gap.stage {
+                CoverageStage::LocalCheck if there => {
+                    local.insert(gap.chapter);
+                }
+                CoverageStage::Recheck if there => {
+                    recheck.insert(gap.chapter);
+                    sends = true;
+                }
+                CoverageStage::LocalCheck | CoverageStage::Recheck => found = false,
+                CoverageStage::CrossCheck => {
+                    steps.insert(BookStep::CrossCheck);
+                    sends = true;
+                }
+                CoverageStage::Reconcile => {
+                    steps.insert(BookStep::Reconcile);
+                    sends = true;
+                }
+                CoverageStage::CloseCheck => {
+                    let aim = aim(gap, &pieces);
+                    let mut any = false;
+                    for (at, ..) in aim.hit {
+                        let number = pieces.all[at].3;
+                        if scope.blocks[number].chars > 0 {
+                            blocks.insert(number);
+                            any = true;
+                        }
                     }
+                    sends = any;
+                    found = if aim.lost { any && there } else { any || there };
+                }
+                CoverageStage::Read => {
+                    let aim = aim(gap, &pieces);
+                    let mut chapters: BTreeMap<Option<ChapterId>, Vec<(usize, u32, u32)>> =
+                        BTreeMap::new();
+                    for one in aim.hit {
+                        let chapter = scope.blocks[pieces.all[one.0].3].chapter;
+                        chapters.entry(chapter).or_default().push(one);
+                    }
+                    let mut any = false;
+                    for (chapter, hit) in chapters {
+                        if !written.contains(&chapter) {
+                            continue;
+                        }
+                        any = true;
+                        let grade = grades.get(&chapter).copied();
+                        let mode = match mode_of(grade, scope.reread_book) {
+                            // 读过而且没什么变的沿用；缺口说明没读过的，照样补。
+                            None if read_before(gap.state) => {
+                                kept.insert(chapter);
+                                continue;
+                            }
+                            None => ReadingMode::Full,
+                            Some(mode) => mode,
+                        };
+                        sends = true;
+                        // 重写的章和编辑选了重新通读的，读过的窗口也作废。
+                        let whole =
+                            aim.whole || scope.reread_book || grade == Some(Grade::Rewritten);
+                        let want = wants.entry(chapter).or_insert_with(|| match mode {
+                            ReadingMode::Update => Want::Update,
+                            ReadingMode::Full => Want::Parts(BTreeMap::new()),
+                        });
+                        match want {
+                            Want::Parts(_) if whole => *want = Want::Whole,
+                            Want::Parts(parts) => {
+                                for (at, start, end) in hit {
+                                    let held = parts.entry(at).or_insert((start, end));
+                                    *held = (held.0.min(start), held.1.max(end));
+                                }
+                            }
+                            Want::Update | Want::Whole => {}
+                        }
+                    }
+                    found = if aim.lost { any && there } else { any || there };
                 }
             }
         }
+        if !found {
+            work.unmatched.push(gap.clone());
+        }
+        work.confirm_unknown |= sends
+            && (gap.state == CoverageState::Unknown
+                || matches!(gap.why, Some(GapWhy::Restored {})));
     }
-    let in_order = |wanted: &[Option<ChapterId>]| -> Vec<Option<ChapterId>> {
+    let in_order = |wanted: &BTreeSet<Option<ChapterId>>| -> Vec<Option<ChapterId>> {
         scope
             .chapters
             .iter()
@@ -337,25 +692,59 @@ fn gaps(chosen: &[ChapterId], states: &[CoverageState], scope: &Scope<'_>) -> Wo
             .filter(|one| wanted.contains(one))
             .collect()
     };
-    // 补读的章底账变了，汇总和报告跟着重做；补了跨卷疑点、汇总的，报告也重写。
-    if read
+    // 补读的章底账变了，跨卷疑点和汇总跟着重做；做了这两样的，报告也重写。
+    if scope
+        .facts_changed
         .iter()
-        .flatten()
-        .any(|one| scope.facts_changed.contains(one))
+        .any(|one| wants.contains_key(one))
     {
+        steps.insert(BookStep::CrossCheck);
         steps.insert(BookStep::Reconcile);
     }
     if steps.contains(&BookStep::CrossCheck) || steps.contains(&BookStep::Reconcile) {
         steps.insert(BookStep::Report);
     }
+    kept.retain(|one| !wants.contains_key(one));
     work.blocks = blocks
         .into_iter()
-        .filter(|&at| scope.blocks[at].chars > 0)
         .filter_map(|at| scope.blocks[at].key())
         .collect();
-    work.reading = read_all(&in_order(&read));
+    work.reading = scope
+        .chapters
+        .iter()
+        .filter_map(|&chapter| {
+            Some(match wants.get(&chapter)? {
+                Want::Update => whole(chapter, ReadingMode::Update),
+                Want::Whole => whole(chapter, ReadingMode::Full),
+                Want::Parts(parts) => Reading {
+                    chapter,
+                    mode: ReadingMode::Full,
+                    own: joined(parts, &pieces),
+                },
+            })
+        })
+        .collect();
+    work.kept = in_order(&kept);
     work.local_check = in_order(&local);
     work.recheck = in_order(&recheck);
     work.steps = steps.into_iter().collect();
     work
+}
+
+/// 各片上要读的几处，同一段里首尾相接的并起来。
+fn joined(parts: &BTreeMap<usize, (u32, u32)>, pieces: &Pieces) -> Vec<Position> {
+    let mut out: Vec<Position> = Vec::new();
+    for (&at, &(start, end)) in parts {
+        let paragraph = pieces.paragraphs[pieces.all[at].0];
+        match out.last_mut() {
+            Some(last) if last.paragraph == paragraph && last.end == start => last.end = end,
+            _ if start < end => out.push(Position {
+                paragraph,
+                start,
+                end,
+            }),
+            _ => {}
+        }
+    }
+    out
 }

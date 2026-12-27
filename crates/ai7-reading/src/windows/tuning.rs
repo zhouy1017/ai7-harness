@@ -11,11 +11,16 @@ pub(super) const BLOCK_NEAR: u32 = 1000;
 /// 只读的前文、后文大约多少字。
 pub(super) const CONTEXT_BEFORE: u32 = 400;
 pub(super) const CONTEXT_AFTER: u32 = 200;
+/// 只读前后文的硬上限：约定字数的这么多倍，没有句号的长段也不超过。
+pub(super) const CONTEXT_HARD: u32 = 2;
 
 /// 起算时每字几 token，以千分之一计。1000 就是一字一 token。
 pub(super) const TOKENS_PER_MILLE: u32 = 1000;
-/// 校准的下限，挡住明显不对的用量。
+/// 这个范围以外的用量明显不对，不采用。
 pub(super) const TOKENS_PER_MILLE_FLOOR: u32 = 300;
+pub(super) const TOKENS_PER_MILLE_CEILING: u32 = 3000;
+/// 校准看最近几次用量，取中间那一个。
+pub(super) const CALIBRATION_SAMPLES: usize = 5;
 /// 通读时每一章（或一章的一段）要交的章条目和评估笔记字数。
 pub(super) const ENTRY_CHARS: u64 = 800 + 300;
 /// 发现、状态记录和断言另按正文的千分之几算。
@@ -24,6 +29,9 @@ pub(super) const OTHER_OUTPUT_PER_MILLE: u64 = 200;
 pub(super) const OUTPUT_USABLE_PER_MILLE: u64 = 600;
 /// 通读窗口装的少于均值的这么多（千分之几），就算“很小”，尽量避免。
 pub(super) const SMALL_PER_MILLE: u64 = 500;
+
+/// 装不下的章分窗时，零碎的段先并成一块再排：每块最多是一窗能装的几分之一。
+pub(super) const WINDOW_GRAINS: u32 = 64;
 
 /// 各通道验证过的有效长度（token）。出处是 04 号报告 3.2 节。
 pub(super) const DIRECT_TOKENS: u32 = 500_000;

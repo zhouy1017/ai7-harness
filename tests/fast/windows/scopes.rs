@@ -20,13 +20,13 @@ const EVERY_GAP: ReviewRange = ReviewRange::Gaps {
     states: Vec::new(),
 };
 
-fn draft() -> Draft {
+pub(super) fn draft() -> Draft {
     Draft {
         chapters: vec![even(0, 12, 500), even(100, 12, 500), even(200, 12, 500)],
     }
 }
 
-fn chapters() -> Vec<Option<ChapterId>> {
+pub(super) fn chapters() -> Vec<Option<ChapterId>> {
     (0..3).map(|at| Some(cid(at))).collect()
 }
 
@@ -37,7 +37,7 @@ fn read_modes(work: &Work) -> Vec<(Option<ChapterId>, ReadingMode)> {
         .collect()
 }
 
-fn blocks_of(blocks: &[Block], work: &Work) -> Vec<usize> {
+pub(super) fn blocks_of(blocks: &[Block], work: &Work) -> Vec<usize> {
     (0..blocks.len())
         .filter(|&at| work.blocks.contains(&blocks[at].key().unwrap()))
         .collect()
@@ -70,10 +70,10 @@ fn the_whole_book_and_chosen_chapters() {
     assert_eq!(one.recheck, [Some(cid(1))]);
     assert!(one.steps.is_empty());
     // 别的章的底账变了不算，选中章的变了才重做汇总。
-    let other = [cid(0)];
+    let other = [Some(cid(0))];
     scope.facts_changed = &other;
     assert!(work(&chosen, &scope).steps.is_empty());
-    let own = [cid(1)];
+    let own = [Some(cid(1))];
     scope.facts_changed = &own;
     assert_eq!(
         work(&chosen, &scope).steps,
@@ -136,13 +136,15 @@ fn changes_only_follows_the_grade_of_each_chapter() {
         changes: Changes {
             paragraphs: &paragraphs,
             pulled: &pulled,
+            beside_removed: &[],
             grades: &grades,
             restructured: false,
         },
         ..Scope::default()
     };
     let changed = work(&ReviewRange::Changes {}, &scope);
-    assert_eq!(blocks_of(&blocks, &changed), [0, 1, 2, 5]);
+    // 第三章是丁级：整章的块都重查。
+    assert_eq!(blocks_of(&blocks, &changed), [0, 1, 2, 4, 5]);
     assert_eq!(
         read_modes(&changed),
         [
@@ -180,7 +182,12 @@ fn changes_only_follows_the_grade_of_each_chapter() {
     assert_eq!(again.steps, BOOK_STEPS);
 }
 
-fn gap(stage: CoverageStage, state: CoverageState, chapter: u32, spans: Vec<Span>) -> CoverageGap {
+pub(super) fn gap(
+    stage: CoverageStage,
+    state: CoverageState,
+    chapter: u32,
+    spans: Vec<Span>,
+) -> CoverageGap {
     CoverageGap {
         stage,
         state,
@@ -338,7 +345,14 @@ fn every_other_gap_is_resent() {
             ..Scope::default()
         };
         let filled = work(&EVERY_GAP, &scope);
-        assert_eq!(blocks_of(&blocks, &filled), [2, 3], "{next:?}");
+        // 低把握的单独列成再核一次的地方，不混在要细查的块里。
+        if next == GapNext::FillLow {
+            assert!(filled.blocks.is_empty());
+            assert_eq!(filled.second_look, gaps);
+        } else {
+            assert_eq!(blocks_of(&blocks, &filled), [2, 3], "{next:?}");
+            assert!(filled.second_look.is_empty());
+        }
         assert_eq!(filled.confirm_unknown, state == CoverageState::Unknown);
     }
 }
@@ -433,15 +447,12 @@ fn a_filled_reading_gap_redoes_the_book_steps_when_the_ledger_moved() {
     assert_eq!(read_modes(&before), [(Some(cid(2)), ReadingMode::Full)]);
     assert!(before.steps.is_empty());
     // 别的章的底账变了和这次补读无关。
-    let other = [cid(0)];
+    let other = [Some(cid(0))];
     scope.facts_changed = &other;
     assert!(work(&EVERY_GAP, &scope).steps.is_empty());
-    let own = [cid(2)];
+    let own = [Some(cid(2))];
     scope.facts_changed = &own;
-    assert_eq!(
-        work(&EVERY_GAP, &scope).steps,
-        [BookStep::Reconcile, BookStep::Report]
-    );
+    assert_eq!(work(&EVERY_GAP, &scope).steps, BOOK_STEPS);
 }
 
 #[test]
@@ -462,7 +473,7 @@ fn carrying_on_skips_what_is_done_and_holds_what_is_unknown() {
         local_check: planned.local_check[range.clone()].to_vec(),
         recheck: planned.recheck[range.clone()].to_vec(),
         steps: planned.steps[range].to_vec(),
-        confirm_unknown: false,
+        ..Work::default()
     };
 
     let left = remaining(&planned, &part(0..1), &none);

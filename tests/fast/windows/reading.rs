@@ -1,6 +1,6 @@
 use ai7_reading::windows::{
     Calibration, ChapterGate, Ending, Gate, Limits, Next, NoRoom, Role, Route, Window, account,
-    plan, release,
+    count, plan, release,
 };
 
 use super::{Draft, cid, even};
@@ -358,4 +358,51 @@ fn close_check_waits_for_the_ledger_and_says_for_what() {
     // 分过的章缺了一截，另一截还没到：先等那一截，到了也只能算没有底账。
     assert_eq!(gates(&[], &[0], None)[1], wait(1, false));
     assert_eq!(gates(&[(1, 1)], &[0, 1], None)[1], bare);
+}
+
+#[test]
+fn one_odd_usage_figure_does_not_move_the_calibration() {
+    let mut calibration = Calibration::default();
+    calibration.observe(1000, 600);
+    calibration.observe(1000, 620);
+    calibration.observe(1000, 640);
+    // 中间那一次，不是最后一次。
+    calibration.observe(1000, 2900);
+    assert_eq!(calibration.tokens(1000), 640);
+    // 太高、太低的不采用。
+    let before = calibration;
+    calibration.observe(1000, 3001);
+    calibration.observe(1000, 299);
+    assert_eq!(calibration, before);
+    // 只记最近几次。
+    for _ in 0..5 {
+        calibration.observe(1000, 900);
+    }
+    assert_eq!(calibration.tokens(1000), 900);
+}
+
+#[test]
+fn a_book_with_volumes_that_fits_is_still_one_window() {
+    let draft = book(6, 3000);
+    let mut chapters = draft.view();
+    for (at, chapter) in chapters.iter_mut().enumerate() {
+        chapter.volume = Some((at / 2) as u32);
+    }
+    let windows = plan(&chapters, limits(128_000), Calibration::default()).unwrap();
+    assert_eq!(windows.len(), 1);
+}
+
+#[test]
+fn a_chapter_that_fits_is_never_split_and_a_part_counts_what_it_holds() {
+    let draft = Draft {
+        chapters: vec![even(0, 10, 500), even(10, 60, 500), even(100, 10, 500)],
+    };
+    for output in [20_000, 60_000] {
+        let windows = plan(&draft.view(), limits(output), Calibration::default()).unwrap();
+        for part in windows.iter().flat_map(|window| &window.parts) {
+            assert_eq!(part.split, None, "装得下的章拆开了");
+            let held: u32 = part.own.iter().map(|&at| count(draft.text_of(at))).sum();
+            assert_eq!(part.chars, held);
+        }
+    }
 }

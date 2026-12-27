@@ -1,6 +1,7 @@
 //! 切块、分窗、范围、放行和抽样。文字全部是自拟的合成内容。
 
 mod blocks;
+mod gaps;
 mod reading;
 mod scopes;
 

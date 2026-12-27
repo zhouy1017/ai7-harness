@@ -1,15 +1,22 @@
 //! 通读怎么分窗，应答怎么对章。
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
-use ai7_protocol::{ids::ChapterId, position::Position};
+use ai7_protocol::{
+    ids::{ChapterId, ParagraphId},
+    position::Position,
+};
+use ai7_text::TextRange;
 
 use super::{
-    Chapter, count, cut, piece_chars, position,
+    Chapter, Reading, ReadingMode, cut,
+    effort::{self, Step},
+    piece_chars, position,
     tuning::{
-        CLAUDE_CLIENT_TOKENS, CODEX_CLIENT_TOKENS, DIRECT_TOKENS, DOUBAO_256K_TOKENS, ENTRY_CHARS,
-        GPT_DIRECT_TOKENS, OTHER_OUTPUT_PER_MILLE, OUTPUT_USABLE_PER_MILLE, SMALL_PER_MILLE,
-        TOKENS_PER_MILLE, TOKENS_PER_MILLE_FLOOR,
+        CALIBRATION_SAMPLES, CLAUDE_CLIENT_TOKENS, CODEX_CLIENT_TOKENS, DIRECT_TOKENS,
+        DOUBAO_256K_TOKENS, ENTRY_CHARS, GPT_DIRECT_TOKENS, OTHER_OUTPUT_PER_MILLE,
+        OUTPUT_USABLE_PER_MILLE, SMALL_PER_MILLE, TOKENS_PER_MILLE, TOKENS_PER_MILLE_CEILING,
+        TOKENS_PER_MILLE_FLOOR, WINDOW_GRAINS,
     },
 };
 
@@ -48,34 +55,43 @@ pub struct Limits {
 }
 
 /// 一字几 token。起算一字一 token，收到实际用量后校准。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Calibration {
-    per_mille: u32,
-}
-
-impl Default for Calibration {
-    fn default() -> Self {
-        Self {
-            per_mille: TOKENS_PER_MILLE,
-        }
-    }
+    /// 最近几次的每字 token 数（千分之一计），按先后循环覆盖。
+    recent: [u32; CALIBRATION_SAMPLES],
+    seen: usize,
 }
 
 impl Calibration {
-    /// 用一次请求实际的字数和输入 token 数校准。没有数的不改。
-    /// 只改每字算几 token，token 的上限不动，所以窗口超不过有效长度。
+    /// 用一次请求实际的字数和输入 token 数校准。输入 token 数要含命中缓存的那部分，
+    /// 不然算出来偏低。没有数的、过高过低的都不采用；采用最近几次里中间的那一个，
+    /// 一次异常的用量带不动它。只改每字算几 token，token 的上限不动，所以窗口超不过有效长度。
     pub fn observe(&mut self, chars: u64, tokens: u64) {
         if chars == 0 || tokens == 0 {
             return;
         }
-        let per_mille = tokens.saturating_mul(1000).div_ceil(chars);
-        self.per_mille = u32::try_from(per_mille)
-            .unwrap_or(u32::MAX)
-            .max(TOKENS_PER_MILLE_FLOOR);
+        let Ok(per_mille) = u32::try_from(tokens.saturating_mul(1000).div_ceil(chars)) else {
+            return;
+        };
+        if !(TOKENS_PER_MILLE_FLOOR..=TOKENS_PER_MILLE_CEILING).contains(&per_mille) {
+            return;
+        }
+        self.recent[self.seen % CALIBRATION_SAMPLES] = per_mille;
+        self.seen += 1;
+    }
+
+    fn per_mille(&self) -> u32 {
+        let mut held = self.recent;
+        let held = &mut held[..self.seen.min(CALIBRATION_SAMPLES)];
+        held.sort_unstable();
+        // 两个中间值取大的，窗口偏小。
+        held.get(held.len() / 2)
+            .copied()
+            .unwrap_or(TOKENS_PER_MILLE)
     }
 
     pub fn tokens(&self, chars: u64) -> u64 {
-        chars.saturating_mul(self.per_mille.into()).div_ceil(1000)
+        chars.saturating_mul(self.per_mille().into()).div_ceil(1000)
     }
 }
 
@@ -143,6 +159,7 @@ impl Budget {
 
     /// 装了多满（千分之几），超过 1000 就是装不下。
     fn load(&self, chars: u64, entries: u64) -> u64 {
+        effort::note(Step::Load, 1);
         let input = self.calibration.tokens(chars);
         let written = entries * ENTRY_CHARS + chars * OTHER_OUTPUT_PER_MILLE / 1000;
         let output = self.calibration.tokens(written);
@@ -172,8 +189,53 @@ pub fn plan(
     limits: Limits,
     calibration: Calibration,
 ) -> Result<Vec<Window>, NoRoom> {
+    arrange(
+        chapters,
+        &vec![Some(&[][..]); chapters.len()],
+        limits,
+        calibration,
+    )
+}
+
+/// 只分清单里要整章读的章；点了哪几处的只分那几处。按改动更新的章不发正文，不在这里。
+pub fn plan_reading(
+    chapters: &[Chapter<'_>],
+    reading: &[Reading],
+    limits: Limits,
+    calibration: Calibration,
+) -> Result<Vec<Window>, NoRoom> {
+    let mut wanted: BTreeMap<Option<ChapterId>, Vec<Position>> = BTreeMap::new();
+    let mut whole = BTreeMap::new();
+    for one in reading {
+        if one.mode == ReadingMode::Full {
+            let at = wanted.entry(one.chapter).or_default();
+            at.extend_from_slice(&one.own);
+            *whole.entry(one.chapter).or_insert(false) |= one.own.is_empty();
+        }
+    }
+    let only: Vec<Option<&[Position]>> = chapters
+        .iter()
+        .map(|chapter| {
+            let at = wanted.get(&chapter.id)?;
+            Some(if whole[&chapter.id] {
+                &[][..]
+            } else {
+                at.as_slice()
+            })
+        })
+        .collect();
+    arrange(chapters, &only, limits, calibration)
+}
+
+/// `only` 和 `chapters` 一一对应：空的这一章不读；里面没有位置是整章。
+fn arrange(
+    chapters: &[Chapter<'_>],
+    only: &[Option<&[Position]>],
+    limits: Limits,
+    calibration: Calibration,
+) -> Result<Vec<Window>, NoRoom> {
     let budget = Budget::new(limits, calibration)?;
-    let units = units(chapters, budget.most());
+    let units = units(chapters, only, budget.most());
     if units.is_empty() {
         return Ok(Vec::new());
     }
@@ -211,44 +273,75 @@ pub fn plan(
     Ok(windows)
 }
 
-/// 整章装得下的是一块，装不下的按段拆，段也装不下的按句。
-fn units(chapters: &[Chapter<'_>], most: u32) -> Vec<Unit> {
+/// 整章装得下的是一块，装不下的按段拆，段也装不下的按句；零碎的段并起来。
+fn units(chapters: &[Chapter<'_>], only: &[Option<&[Position]>], most: u32) -> Vec<Unit> {
     let mut units = Vec::new();
-    for (number, chapter) in chapters.iter().enumerate() {
+    for (number, (chapter, only)) in chapters.iter().zip(only).enumerate() {
+        let Some(only) = only else { continue };
+        let pieces = pieces(chapter, only, most);
+        let whole: u64 = pieces.iter().map(|&(_, chars)| chars).sum();
         // 一个字也没有的章不向模型要条目。
-        if chapter
-            .paragraphs
-            .iter()
-            .all(|one| one.text.trim().is_empty())
-        {
+        if whole == 0 {
             continue;
         }
-        let pieces = chapter.paragraphs.iter().flat_map(|paragraph| {
-            cut(paragraph.text, most, most).into_iter().map(|at| {
-                let chars = u64::from(piece_chars(paragraph.text, at));
-                (position(paragraph.id, at), chars)
-            })
-        });
-        let whole: u64 = chapter
-            .paragraphs
-            .iter()
-            .map(|one| u64::from(count(one.text)))
-            .sum();
         if whole <= u64::from(most) {
             units.push(Unit {
                 chapter: number,
-                own: pieces.map(|(at, _)| at).collect(),
+                own: pieces.into_iter().map(|(at, _)| at).collect(),
                 chars: whole,
             });
-        } else {
-            units.extend(pieces.map(|(at, chars)| Unit {
-                chapter: number,
-                own: vec![at],
-                chars,
-            }));
+            continue;
+        }
+        let grain = u64::from(most / WINDOW_GRAINS);
+        let first = units.len();
+        for (at, chars) in pieces {
+            match units[first..].last_mut() {
+                Some(open) if open.chars + chars <= grain => {
+                    open.own.push(at);
+                    open.chars += chars;
+                }
+                _ => units.push(Unit {
+                    chapter: number,
+                    own: vec![at],
+                    chars,
+                }),
+            }
         }
     }
     units
+}
+
+/// 一章要读的各片和字数。超过一窗的段在句界切开。
+fn pieces(chapter: &Chapter<'_>, only: &[Position], most: u32) -> Vec<(Position, u64)> {
+    let mut wanted: BTreeMap<ParagraphId, Vec<TextRange>> = BTreeMap::new();
+    for at in only {
+        wanted
+            .entry(at.paragraph)
+            .or_default()
+            .push(TextRange::new(at.start, at.end));
+    }
+    let mut found = Vec::new();
+    for paragraph in &chapter.paragraphs {
+        let ranges = wanted.get(&paragraph.id);
+        if !only.is_empty() && ranges.is_none() {
+            continue;
+        }
+        for piece in cut(paragraph.text, most, most) {
+            let clipped: Vec<TextRange> = match ranges {
+                None => vec![piece],
+                Some(ranges) => ranges
+                    .iter()
+                    .map(|one| TextRange::new(one.start.max(piece.start), one.end.min(piece.end)))
+                    .filter(|one| one.start < one.end)
+                    .collect(),
+            };
+            for at in clipped {
+                let chars = u64::from(piece_chars(paragraph.text, at));
+                found.push((position(paragraph.id, at), chars));
+            }
+        }
+    }
+    found
 }
 
 /// 比大小从前往后：窗口数、很小的窗口数、章内断开几处、不在卷部处断开几处、各窗口装量的平方和。
@@ -256,24 +349,24 @@ type Cost = (u64, u64, u64, u64, u64);
 
 /// 返回每个窗口到第几块为止。
 fn partition(chapters: &[Chapter<'_>], units: &[Unit], budget: &Budget) -> Vec<usize> {
-    let entries = |from: usize, to: usize| {
-        1 + units[from..to]
-            .windows(2)
-            .filter(|pair| pair[0].chapter != pair[1].chapter)
-            .count() as u64
-    };
-    // 先按能装就装数出最少几个窗口。
-    let (mut fewest, mut chars, mut opened) = (0, 0, 0);
+    // 先按能装就装数出最少几个窗口。`entries` 是窗口里有几章，一路记着，不回头数。
+    let (mut fewest, mut chars, mut entries) = (0, 0, 0);
+    let mut chapters_all = 0;
     for (number, unit) in units.iter().enumerate() {
-        if number == 0 || budget.load(chars + unit.chars, entries(opened, number + 1)) > 1000 {
+        let new = number == 0 || units[number - 1].chapter != unit.chapter;
+        chapters_all += u64::from(new);
+        let held = entries + u64::from(new);
+        if number == 0 || budget.load(chars + unit.chars, held) > 1000 {
             fewest += 1;
             chars = 0;
-            opened = number;
+            entries = 1;
+        } else {
+            entries = held;
         }
         chars += unit.chars;
     }
     let all: u64 = units.iter().map(|unit| unit.chars).sum();
-    let floor = budget.load(all, entries(0, units.len())) / fewest * SMALL_PER_MILLE / 1000;
+    let floor = budget.load(all, chapters_all) / fewest * SMALL_PER_MILLE / 1000;
 
     let mut best: Vec<(Cost, usize)> = vec![((0, 0, 0, 0, 0), 0)];
     for end in 1..=units.len() {
@@ -343,6 +436,8 @@ pub enum Ending {
     HitLimit,
     /// 断线、没有结束状态、异常退出。
     Unknown,
+    /// 回执完整成功，只是整份解析不出来。`asked_again` 是这一次已经是原样重问的那一次。
+    Garbled { asked_again: bool },
 }
 
 /// 接下来怎么办。
@@ -356,6 +451,8 @@ pub enum Next {
     Smaller,
     /// 结果不明，挂起，不补。
     Suspend,
+    /// 原样重问一次。再解析不出来才记缺口。
+    AskAgain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,6 +474,15 @@ pub fn account(window: &Window, received: &[Option<ChapterId>], ending: Ending) 
             kept.clear();
             missing = (0..window.parts.len()).collect();
             Next::Suspend
+        }
+        Ending::Garbled { asked_again } => {
+            kept.clear();
+            missing = (0..window.parts.len()).collect();
+            if asked_again {
+                Next::Stop
+            } else {
+                Next::AskAgain
+            }
         }
         Ending::Complete => Next::Stop,
         Ending::HitLimit if missing.is_empty() => Next::Stop,
