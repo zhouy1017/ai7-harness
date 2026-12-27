@@ -9,6 +9,13 @@
 //! - <https://developers.openai.com/api/docs/guides/error-codes>
 //! - <https://developers.openai.com/api/docs/guides/rate-limits>
 //! - <https://api-docs.deepseek.com/quick_start/error_codes>
+//!
+//! Responses 格式和对话补全是同一套 OpenAI 错误码。
+//!
+//! Gemini（2026-12-27 查 <https://aistudio.google.com/docs/troubleshooting>）：官方页面只说
+//! 402 是预付款用尽。`generateContent` 的错误结构没有官方参考页（那里的错误页写的是另一套
+//! Interactions 接口），所以装不下、按天的额度都认不出，归结果不明；429 只认等待时间。
+//! 拿到真实样例再加。
 
 use serde_json::Value;
 
@@ -25,7 +32,8 @@ pub(super) fn classify(
     let body: Value = serde_json::from_slice(body).unwrap_or_default();
     let error = &body["error"];
     let known = error.is_object().then(|| match format {
-        Format::ChatCompletions => chat(status, retry_after, error, now),
+        Format::ChatCompletions | Format::Responses => chat(status, retry_after, error, now),
+        Format::Gemini => gemini(status, retry_after, now),
         Format::AnthropicMessages => anthropic(status, retry_after, error, now),
     });
     known
@@ -54,6 +62,14 @@ fn chat(status: u16, retry_after: Option<u64>, error: &Value, now: u64) -> Optio
         // 不认得错误码，但明说了等多久再来。欠费不会带这一项。
         (429, _) if retry_after.is_some() => Some(Refusal::wait(retry_after, now)),
         (400 | 413, "context_length_exceeded") => Some(Refusal::ContextTooLong),
+        _ => None,
+    }
+}
+
+fn gemini(status: u16, retry_after: Option<u64>, now: u64) -> Option<Refusal> {
+    match status {
+        402 => Some(Refusal::BalanceExhausted),
+        429 if retry_after.is_some() => Some(Refusal::wait(retry_after, now)),
         _ => None,
     }
 }
