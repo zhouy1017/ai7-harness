@@ -2001,7 +2001,7 @@
       "title": "本地规则检查与字表",
       "phase": "r3_core",
       "execution_mode": "parallel_worktree",
-      "model_tier": "T2_STANDARD",
+      "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-405"
       ],
