@@ -1792,6 +1792,34 @@
       "status": "pending"
     },
     {
+      "id": "T-230",
+      "title": "接受时写进稿子的字记在标记上",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-216",
+        "T-223"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-marks/src/write.rs",
+        "crates/ai7-manuscript/src/versions/**",
+        "crates/ai7-manuscript/src/exports.rs",
+        "crates/ai7-store/src/restore/**",
+        "tests/fast/versions/**",
+        "tests/fast/marks/**",
+        "tests/fast/restore/**",
+        "docs/0.9/srs/interfaces-and-data.md"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#§F-MS-02",
+        "docs/0.9/srs/functions-a.md#§F-MS-03"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast versions:: && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::",
+      "card_path": "tasks/cards/T-230.md",
+      "status": "pending"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1816,7 +1844,8 @@
         "T-226",
         "T-227",
         "T-228",
-        "T-229"
+        "T-229",
+        "T-230"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
