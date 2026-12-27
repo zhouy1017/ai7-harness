@@ -21,8 +21,6 @@ use ai7_store::{
     shelf::Shelf,
 };
 
-#[cfg(windows)]
-use super::books::placing;
 use super::{Fixture, fill, make_book, one};
 
 fn back_up(shelf: &Shelf, to: &Path) -> Result<(), ServiceError> {
@@ -173,12 +171,17 @@ pub(super) fn hold(path: &Path, long: std::time::Duration) -> std::thread::JoinH
 fn a_file_held_for_a_moment_is_waited_for() {
     use std::time::{Duration, Instant};
 
+    use super::books::interrupted;
+    use ai7_store::shelf::Making;
+
+    // 书库写稳了、还没换成正式名字的那一刻。
+    let at = Making::OriginalPlaced;
     let moment = Duration::from_millis(400);
     let path = ai7_tests::new_data_dir();
     let shelf = open(&path);
     let id = BookId::random();
     let new = path.join("books").join(format!("{id}.new"));
-    placing(&shelf, id, || drop(hold(&new, moment))).unwrap();
+    interrupted(&shelf, id, at, || drop(hold(&new, moment))).unwrap();
     assert_eq!(fs::read_dir(path.join("books")).unwrap().count(), 1);
 
     // 备份换掉同名的旧包时，删旧的、换上新的都一样。
@@ -192,7 +195,7 @@ fn a_file_held_for_a_moment_is_waited_for() {
     let id = BookId::random();
     let new = path.join("books").join(format!("{id}.new"));
     let begun = Instant::now();
-    let error = placing(&shelf, id, || drop(hold(&new, 10 * moment))).unwrap_err();
+    let error = interrupted(&shelf, id, at, || drop(hold(&new, 10 * moment))).unwrap_err();
     assert_eq!(
         error.kind,
         ErrorKind::StorageFailed(StorageFailed::NothingWritten)

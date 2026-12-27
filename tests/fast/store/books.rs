@@ -1,6 +1,6 @@
 //! 建书：登记、临时文件、写稳换名、最后发布。
 
-use std::{fs, sync::Arc};
+use std::{fs, sync::Arc, time::Duration};
 
 use ai7_protocol::{
     error::{ErrorKind, ServiceError, StorageFailed},
@@ -8,9 +8,10 @@ use ai7_protocol::{
 };
 use ai7_store::{
     not_written,
-    queue::DataDir,
+    queue::{DataDir, Write},
     shelf::{Making, Shelf},
 };
+use rusqlite::Connection;
 
 use super::{failure, fill, kill, make_book, one, register};
 
@@ -121,15 +122,20 @@ fn a_page_of_the_catalog_reads_only_that_page() {
     }
 }
 
-/// 建一本书，书库写稳了、还没换成正式名字的那一刻做 `then`。
-pub(super) fn placing(shelf: &Shelf, id: BookId, then: impl Fn()) -> Result<(), ServiceError> {
+/// 建一本书，走到 `at` 的那一刻做 `then`。
+pub(super) fn interrupted(
+    shelf: &Shelf,
+    id: BookId,
+    at: Making,
+    then: impl Fn(),
+) -> Result<(), ServiceError> {
     shelf.create_book(
         id,
         None,
         move |write| register(write, id),
         |write| fill(write, id, &[], &[]),
         &mut |step| {
-            if step == Making::OriginalPlaced {
+            if step == at {
                 then();
             }
         },
@@ -141,6 +147,29 @@ fn in_library(shelf: &Shelf, sql: &'static str) {
         .library()
         .run(move |write| write.execute_batch(sql).map_err(not_written));
     done.unwrap();
+}
+
+/// 书目里、盘上都只有这一本，重新打开以后也一样，准备中的也不留。
+fn stays_the_only_one(shelf: Shelf, id: BookId, case: &str) {
+    let dir = shelf.dir().clone();
+    let check = |shelf: &Shelf| {
+        let ready: String = one(
+            shelf.library(),
+            "SELECT group_concat(id) FROM books WHERE state = 'ready'",
+        );
+        assert_eq!(ready, id.to_string(), "{case}");
+        assert!(shelf.book(id).opened().is_ok(), "{case}");
+        let files = fs::read_dir(dir.book(id).parent().unwrap()).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let books = files.filter(|file| file.extension().is_some_and(|end| end == "sqlite"));
+        assert_eq!(books.collect::<Vec<_>>(), [dir.book(id)], "{case}");
+    };
+    check(&shelf);
+    shelf.close(|_| Ok(())).unwrap();
+    let shelf = Shelf::open(dir.clone(), |_| Ok(()));
+    check(&shelf);
+    let left: i64 = one(shelf.library(), "SELECT count(*) FROM books");
+    assert_eq!(left, 1, "{case}");
 }
 
 /// 最后一步“改成建好了”没有写成：再来一次建得成，用原来的号、换一个号都一样；重新打开以后也只有一本。
@@ -182,24 +211,36 @@ fn a_book_that_failed_at_the_last_step_is_made_again_only_once() {
 
         let again = if same { id } else { BookId::random() };
         make(&shelf, again).unwrap();
-        let only_one = |shelf: &Shelf| {
-            let ready: String = one(
-                shelf.library(),
-                "SELECT group_concat(id) FROM books WHERE state = 'ready'",
-            );
-            assert_eq!(ready, again.to_string(), "{cleaned} {same}");
-            assert!(shelf.book(again).opened().is_ok());
-            let files = fs::read_dir(path.join("books")).unwrap();
-            let files = files.map(|file| file.unwrap().path());
-            let books = files.filter(|file| file.extension().is_some_and(|end| end == "sqlite"));
-            assert_eq!(books.collect::<Vec<_>>(), [dir.book(again)]);
-        };
-        only_one(&shelf);
-        shelf.close(|_| Ok(())).unwrap();
+        stays_the_only_one(shelf, again, &format!("{cleaned} {same}"));
+    }
+}
+
+/// 最后一步的时候本社库正被别的程序占着，一个字也写不进去，连清掉都轮不到做：书库的文件照样不能留下。留着它，
+/// 重新打开会当成建好了，编辑却以为没有建成，已经另建了一本。
+#[test]
+fn a_library_held_at_the_last_step_does_not_leave_a_second_book() {
+    for same in [true, false] {
+        let dir = Arc::new(DataDir::lock(&ai7_tests::new_data_dir()).unwrap());
         let shelf = Shelf::open(dir.clone(), |_| Ok(()));
-        only_one(&shelf);
-        let left: i64 = one(shelf.library(), "SELECT count(*) FROM books");
-        assert_eq!(left, 1, "准备中的也不留");
+        // 被占着平时要等上几秒才算写不进去，这里不等。
+        let at_once =
+            |write: &mut Write<'_>| write.busy_timeout(Duration::ZERO).map_err(not_written);
+        shelf.library().run(at_once).unwrap();
+        let other = Connection::open(dir.library()).unwrap();
+        let id = BookId::random();
+        let error = interrupted(&shelf, id, Making::BookPlaced, || {
+            assert!(dir.book(id).exists());
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        })
+        .unwrap_err();
+        assert_eq!(error.kind, failure().kind);
+        assert_eq!(error.detail.as_deref(), Some("sqlite 5"));
+        assert!(!dir.book(id).exists(), "{same}");
+        drop(other);
+
+        let again = if same { id } else { BookId::random() };
+        make_book(&shelf, again, None, |write| fill(write, again, &[], &[])).unwrap();
+        stays_the_only_one(shelf, again, &format!("{same}"));
     }
 }
 
