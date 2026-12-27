@@ -180,13 +180,54 @@ pub fn read(docx: &[u8], part: &str, view: View) -> Vec<String> {
         .map_or_else(Vec::new, |bytes| paragraphs(&parse(bytes), view))
 }
 
-/// 包是完整的：每个关系指着的部件都在、每个部件都登记了类型、每个 XML 部件读得出来。
+/// 用到的前缀都声明过，`mc:Ignorable` 里列着的也是；换成命名空间以后，一个元素上没有两个一样的属性。
+/// 不这样的不是合规矩的 XML（Namespaces in XML 1.0 第 5、6 节）。
+fn declared(one: &Node, name: &str, known: &mut Vec<(String, String)>) {
+    let outside = known.len();
+    for (key, value) in &one.attrs {
+        if let Some(prefix) = key.strip_prefix("xmlns") {
+            known.push((prefix.trim_start_matches(':').into(), value.clone()));
+        }
+    }
+    let find = |prefix: &str| {
+        let found = known.iter().rev().find(|one| one.0 == prefix);
+        match found {
+            Some(found) => found.1.clone(),
+            None if ["", "xml"].contains(&prefix) => String::new(),
+            None => panic!(
+                "{name} 里用了没声明的前缀 {prefix}：{} {:?}",
+                one.name, one.attrs
+            ),
+        }
+    };
+    find(one.name.split_once(':').map_or("", |one| one.0));
+    let mut names = Vec::new();
+    for (key, value) in &one.attrs {
+        let Some((prefix, local)) = key.split_once(':').filter(|one| one.0 != "xmlns") else {
+            continue;
+        };
+        names.push((find(prefix), local));
+        if local == "Ignorable" {
+            value.split_whitespace().for_each(|prefix| _ = find(prefix));
+        }
+    }
+    let count = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), count, "{name} 里有重复的属性：{:?}", one.attrs);
+    for kid in &one.kids {
+        declared(kid, name, known);
+    }
+    known.truncate(outside);
+}
+
+/// 包是完整的：每个关系指着的部件都在、每个部件都登记了类型、每个 XML 部件按带命名空间的规矩读得出来。
 pub fn sound(docx: &[u8]) {
     let parts = unzip(docx);
     let types = parse(&parts["[Content_Types].xml"]);
     for (name, bytes) in &parts {
         if name.ends_with(".xml") || name.ends_with(".rels") {
-            parse(bytes);
+            declared(&parse(bytes), name, &mut Vec::new());
         }
         let listed = types.kids.iter().any(|one| {
             one.attr("PartName") == Some(&format!("/{name}"))

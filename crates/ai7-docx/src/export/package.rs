@@ -398,6 +398,19 @@ fn comment_xml(comment: &Comment) -> Result<String, Failed> {
     Ok(out)
 }
 
+/// 回复关系表里的一条：哪条批注、回的是哪一条、解决了没有。
+fn thread(id: &str, parent: Option<&str>, done: bool) -> Result<String, Failed> {
+    let one = |text| attribute(text).map_err(unchecked);
+    let parent = match parent {
+        Some(parent) => format!(" w15:paraIdParent=\"{}\"", one(parent)?),
+        None => String::new(),
+    };
+    let (id, done) = (one(id)?, u8::from(done));
+    Ok(format!(
+        "<w15:commentEx w15:paraId=\"{id}\"{parent} w15:done=\"{done}\"/>"
+    ))
+}
+
 /// 改批注的三个部件。没有的、要用到的就新建。
 pub(super) fn comments(
     package: &mut Package<'_>,
@@ -493,14 +506,7 @@ pub(super) fn comments(
     let mut ids = String::new();
     for comment in what.new {
         let id = format!("{:08X}", comment.number);
-        let parent = parent(comment).map_or_else(String::new, |parent| {
-            format!(" w15:paraIdParent=\"{parent}\"")
-        });
-        let done = u8::from(comment.resolved);
-        let _ = write!(
-            extended,
-            "<w15:commentEx w15:paraId=\"{id}\"{parent} w15:done=\"{done}\"/>"
-        );
+        extended += &thread(&id, parent(comment).as_deref(), comment.resolved)?;
         let _ = write!(
             ids,
             "<w16cid:commentId w16cid:paraId=\"{id}\" w16cid:durableId=\"{id}\"/>"
@@ -542,6 +548,8 @@ pub(super) fn comments(
             .clone()
             .unwrap_or_else(|| resolve(folder, &format!("{file}.xml")));
         let mut source = package.text(&name)?;
+        // 改了“已解决”的，原来就有的那几条。
+        let mut listed = HashSet::new();
         // 删掉的批注在这两个部件里的记录一起删。
         if let Some(text) = &source
             && kind != "comments"
@@ -553,19 +561,14 @@ pub(super) fn comments(
                 if id.is_some_and(|id| gone.contains(id)) {
                     durable.extend(one.attr("w16cid:durableId").map(str::to_string));
                     patches.replace(one.range(), "");
-                } else if let Some(&done) = id.and_then(|id| done.get(id)) {
-                    let mut tag = part.open_tag(one).to_string();
-                    let value = u8::from(done);
-                    for old in ["0", "1", "true", "false"] {
-                        tag = tag.replace(
-                            &format!("w15:done=\"{old}\""),
-                            &format!("w15:done=\"{value}\""),
-                        );
-                    }
-                    if !tag.contains("w15:done=") {
-                        tag = tag.replace("/>", &format!(" w15:done=\"{value}\"/>"));
-                    }
-                    patches.replace(one.start..one.open_end, tag);
+                } else if kind == "commentsExtended"
+                    && let Some((id, &done)) = id.and_then(|id| done.get_key_value(id))
+                {
+                    // 解决了没有只有这个部件记，别的部件连这个前缀都没声明。原件用的可能是另一个前缀，
+                    // 整条重写。
+                    listed.insert(id);
+                    let parent = one.attr("w15:paraIdParent");
+                    patches.replace(one.range(), thread(id, parent, done)?);
                 }
             }
             source = Some(patches.apply(&part.source, 0..part.source.len())?);
@@ -573,18 +576,11 @@ pub(super) fn comments(
         // 原来没有这一条记录、现在要标成已解决的。
         let mut content = content;
         if kind == "commentsExtended" {
-            let listed = source.clone().unwrap_or_default();
-            for (id, &done) in &done {
-                if !listed.contains(&format!("w15:paraId=\"{id}\"")) {
-                    let value = u8::from(done);
-                    let _ = write!(
-                        content,
-                        "<w15:commentEx w15:paraId=\"{id}\" w15:done=\"{value}\"/>"
-                    );
-                }
+            for (id, &done) in done.iter().filter(|one| !listed.contains(one.0)) {
+                content += &thread(id, None, done)?;
             }
         }
-        if content.is_empty() {
+        if content.is_empty() && listed.is_empty() {
             if let Some(source) = source {
                 package.write(&name, source)?;
             }

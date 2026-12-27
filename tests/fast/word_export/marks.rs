@@ -12,7 +12,7 @@ use ai7_protocol::ops::{
 use super::{
     AT, Book,
     make::{docx, para, plain, run},
-    places::{SHOWN, footnotes, note, open},
+    places::{HIDDEN, SHOWN, footnotes, note, open},
     reader::{self, View},
     sample,
 };
@@ -492,5 +492,118 @@ fn the_export_number_follows_every_word_that_goes_out() {
         other.marks = book.marks.clone();
         change(&mut other);
         assert_ne!(first, number(&other), "{what}");
+    }
+}
+
+/// 每条批注写了什么（AI7 写的末尾另有短号，不看），和它在回复关系表里解决了没有。
+fn settled(bytes: &[u8]) -> Vec<(String, Option<bool>)> {
+    let threads = reader::parse(&reader::unzip(bytes)["word/commentsExtended.xml"]);
+    let part = reader::parse(&reader::unzip(bytes)["word/comments.xml"]);
+    let one = |one: &reader::Node| {
+        let paragraphs = one.every("w:p");
+        let id = paragraphs.last().unwrap().attr("w14:paraId").unwrap();
+        // 前缀可以是别的，看冒号后面的。
+        let get = |one: &reader::Node, name: &str| {
+            let mut all = one.attrs.iter();
+            let found = all.find(|one| one.0.rsplit(':').next() == Some(name));
+            found.map(|one| one.1.clone())
+        };
+        let mut mine = threads
+            .kids
+            .iter()
+            .filter(|one| get(one, "paraId").as_deref() == Some(id));
+        let done = mine.next().and_then(|one| get(one, "done"));
+        assert!(mine.next().is_none(), "一条批注记了两遍");
+        let text = one.every("w:t")[0].text.clone();
+        let end = text.find(['。', '？']).unwrap() + "。".len();
+        (text[..end].to_string(), done.map(|one| one == "1"))
+    };
+    part.every("w:comment").into_iter().map(one).collect()
+}
+
+fn resolve(book: &mut Book, body: &str, state: MarkState) {
+    let mark = book.marks.iter_mut();
+    let mut mark = mark.filter(|one| one.body.as_ref().is_some_and(|one| one.starts_with(body)));
+    mark.next().unwrap().state = state;
+}
+
+/// AI7 导出的文件换一台电脑接着改：里面 AI7 写的批注标了已解决、又重新打开，每次导出的部件都读得通。
+#[test]
+fn comments_from_an_exported_file_can_be_resolved_and_reopened() {
+    let body = [plain("潮水记得每一条船。"), plain("灯塔建于光绪年间。")];
+    for options in [SHOWN, HIDDEN] {
+        for choice in [RevisionChoice::AsMarks, RevisionChoice::IntoText] {
+            let mut book = open(&body, &[], choice);
+            book.comment(0, "潮水", "请核实。");
+            book.comment(1, "灯塔", "哪一座？");
+            let mut last = book.export(options).bytes;
+            reader::sound(&last);
+            for (state, done) in [(MarkState::Resolved, true), (MarkState::Open, false)] {
+                let mut book = Book::open(last, RevisionChoice::AsMarks);
+                resolve(&mut book, "请核实。", state);
+                let built = book.export(options);
+                reader::sound(&built.bytes);
+                reader::lawful(&built.bytes);
+                assert_eq!(
+                    settled(&built.bytes),
+                    [
+                        ("请核实。".to_string(), Some(done)),
+                        ("哪一座？".to_string(), Some(false)),
+                    ],
+                    "{options:?} {choice:?}"
+                );
+                last = built.bytes;
+            }
+        }
+    }
+}
+
+/// 原件的回复关系表用的是别的前缀、别的写法，标已解决照它自己的写。
+#[test]
+fn a_comment_is_resolved_in_the_words_of_the_original() {
+    let word = "http://schemas.microsoft.com/office/word";
+    let body = [para(
+        "<w:commentRangeStart w:id=\"0\"/><w:r><w:t>潮水</w:t></w:r><w:commentRangeEnd w:id=\"0\"/>\
+         <w:r><w:commentReference w:id=\"0\"/></w:r>",
+    )];
+    let comment = format!(
+        "<w:comment w:id=\"0\" w:author=\"甲\"><w:p xmlns:w14=\"{word}/2010/wordml\" \
+         w14:paraId=\"0000000A\">{}</w:p></w:comment>",
+        run("请核实。")
+    );
+    let ids = format!(
+        "<w16cid:commentId xmlns:w16cid=\"{word}/2016/wordml/cid\" w16cid:paraId=\"0000000A\" \
+         w16cid:durableId=\"1000000A\"/>"
+    );
+    for rest in [
+        " w15:done=\"0\"/>",
+        " w15:done=\"false\"></w15:commentEx>",
+        " w15:done='0'/>",
+        "/>",
+        "></w15:commentEx>",
+    ] {
+        for prefix in ["w15", "x15"] {
+            let extended = format!(
+                "<w15:commentEx xmlns:w15=\"{word}/2012/wordml\" w15:paraId=\"0000000A\"{rest}"
+            );
+            let extended = extended.replace("w15", prefix);
+            let parts = [
+                ("comments", &*comment),
+                ("commentsExtended", &*extended),
+                ("commentsIds", &*ids),
+            ];
+            let mut book = open(&body, &parts, RevisionChoice::AsMarks);
+            resolve(&mut book, "请核实。", MarkState::Resolved);
+            for options in [SHOWN, HIDDEN] {
+                let built = book.export(options);
+                reader::sound(&built.bytes);
+                let wanted = [("请核实。".to_string(), Some(true))];
+                assert_eq!(settled(&built.bytes), wanted, "{extended}");
+                // 编号表里没有“已解决”这回事，原样不动。
+                let [before, after] =
+                    [&book.original, &built.bytes].map(|bytes| xml(bytes, "word/commentsIds.xml"));
+                assert_eq!(before, after);
+            }
+        }
     }
 }

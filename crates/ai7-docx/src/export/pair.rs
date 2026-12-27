@@ -43,10 +43,31 @@ impl Anchors {
     pub(super) fn of(&self, laid: usize) -> std::ops::Range<u32> {
         self.first[laid]..self.first[laid + 1]
     }
+
+    /// 去掉这几个，剩下的照原来的先后重排；连同剩下的各是原来的第几个。
+    pub(super) fn without(&self, gone: &BTreeSet<u32>) -> (Self, Vec<u32>) {
+        let all = 0..self.keys.len() as u32;
+        let ids: Vec<u32> = all.filter(|id| !gone.contains(id)).collect();
+        let left = Self {
+            keys: ids
+                .iter()
+                .map(|&id| self.keys[id as usize].clone())
+                .collect(),
+            laid: ids.iter().map(|&id| self.laid[id as usize]).collect(),
+            at: ids.iter().map(|&id| self.at[id as usize]).collect(),
+            first: self
+                .first
+                .iter()
+                .map(|&id| ids.partition_point(|&one| one < id) as u32)
+                .collect(),
+        };
+        (left, ids)
+    }
 }
 
 /// 原件这一边，认锚点用的。
 pub(super) struct Olds<'a> {
+    /// 只有稿件里看得见的。
     pub known: &'a Anchors,
     /// 每个锚点里面写了什么、长什么样，见 [`Stream::looks`](super::check::Stream::looks)。
     pub looks: &'a [u128],

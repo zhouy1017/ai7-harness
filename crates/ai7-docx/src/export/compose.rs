@@ -266,9 +266,10 @@ impl<'a> Book<'a> {
             renewed: Vec::new(),
             noted: HashMap::new(),
         };
-        book.pair_anchors(&note_ids, original.looks)?;
+        let unseen = book.unseen();
+        book.pair_anchors(&note_ids, original.looks, &unseen)?;
         book.gather(original.shapes);
-        book.wordless_notes();
+        book.wordless_notes(unseen);
         book.places = book.in_place();
         book.settle();
         Ok(book)
@@ -330,6 +331,7 @@ impl<'a> Book<'a> {
         &mut self,
         note_ids: &HashMap<ParagraphId, usize>,
         looks: &[u128],
+        unseen: &BTreeSet<u32>,
     ) -> Result<(), Failed> {
         let laids = &self.base.paragraphs;
         // 作者的标记原来在哪一段、现在在哪一段。
@@ -383,20 +385,30 @@ impl<'a> Book<'a> {
                 brought: std::mem::take(&mut brought[at]),
             });
         }
+        // 稿件里看不见的不参加认：没动过的段看着就像少了一样，别的段也多出一处对不上的。
+        let (seen, ids) = self.known.without(unseen);
+        let looks: Vec<u128> = ids.iter().map(|&id| looks[id as usize]).collect();
         let olds = Olds {
-            known: &self.known,
-            looks,
+            known: &seen,
+            looks: &looks,
             texts: laids
                 .iter()
                 .map(|one| (rank(one.part), &*one.text))
                 .collect(),
             marked: marks.iter().map(|one| one.0).collect(),
         };
-        let ids = pair::anchors(&olds, &now)
+        let found = pair::anchors(&olds, &now)
             .map_err(|(at, detail)| self.mismatch(BlockedWhy::Stranger, detail, Some(at)))?;
-        let all = now.into_iter().zip(ids);
+        let all = now.into_iter().zip(found);
         self.anchors = all
-            .map(|(one, ids)| one.anchors.into_iter().map(|one| one.0).zip(ids).collect())
+            .map(|(one, found)| {
+                let found = found.into_iter().map(|nth| ids[nth as usize]);
+                one.anchors
+                    .into_iter()
+                    .map(|one| one.0)
+                    .zip(found)
+                    .collect()
+            })
             .collect();
         Ok(())
     }
@@ -462,17 +474,22 @@ impl<'a> Book<'a> {
         }
     }
 
-    /// 一个字也没有的注没有段可指，导入不记它的注号。编辑看不见它，也就没有删过它：
-    /// 照原件补上，跟着它前面的字走。字挪去了别的段，到那里去找；哪里都没有了，记在 `unplaced` 里。
-    fn wordless_notes(&mut self) {
-        let laids = &self.base.paragraphs;
-        let worded = laids.iter().filter_map(|one| self.note_of(one.from[0]));
-        let worded: HashSet<String> = worded.collect();
+    /// 一个字也没有的注没有段可指，导入不记它的注号，稿件里看不见。各是全书第几个锚点。
+    fn unseen(&self) -> BTreeSet<u32> {
+        let laids = self.base.paragraphs.iter();
+        let worded: HashSet<String> = laids.filter_map(|one| self.note_of(one.from[0])).collect();
         let all = (0..).zip(&self.known.keys);
         let missing = all.filter(|one| one.1.starts_with("n:") && !worded.contains(one.1));
+        missing.map(|one| one.0).collect()
+    }
+
+    /// 稿件里看不见的注号，编辑也就没有删过：照原件补上，跟着它前面的字走。字挪去了别的段，
+    /// 到那里去找；哪里都没有了，记在 `unplaced` 里。
+    fn wordless_notes(&mut self, unseen: BTreeSet<u32>) {
+        let laids = &self.base.paragraphs;
         // 前面的字不在原来那里了的，别处也找不到的话，还可以放在哪里。
         let mut missing: BTreeMap<u32, Option<(usize, u32)>> =
-            missing.map(|one| (one.0, None)).collect();
+            unseen.into_iter().map(|id| (id, None)).collect();
         if missing.is_empty() {
             return;
         }

@@ -3,20 +3,24 @@
 //!
 //! Word 把一个文本框写两份：新写法一份，给旧软件看的一份，两份里的批注是同一条。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use ai7_docx::{
     export::{Blocked, BlockedWhy, Built, ExportOptions, Failed, LeftOut, Reply},
     import::RevisionChoice::{self, AsMarks, IntoText},
 };
-use ai7_protocol::ops::marks::{MarkKind, MarkState};
+use ai7_protocol::ops::{
+    manuscript::Anchored,
+    marks::{MarkKind, MarkState},
+};
 
 use super::{
     AT, Book,
     make::{para, plain, run},
+    moved::paste,
     places::{
-        ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, noted, open,
-        part,
+        ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, note, noted,
+        open, part,
     },
     random::Dice,
     reader::{self, Node, View},
@@ -1165,4 +1169,330 @@ fn any_lengths_keep_two_of_a_kind_in_order() {
             assert_eq!(all, wanted, "种子 {seed} {options:?}");
         }
     }
+}
+
+/// 这几条脚注一个字也没有。
+fn wordless(ids: std::ops::Range<u32>) -> String {
+    let mark = para("<w:r><w:footnoteRef/></w:r>");
+    let one = |id| format!("<w:footnote w:id=\"{id}\">{mark}</w:footnote>");
+    ids.map(one).collect()
+}
+
+/// 编辑没碰过的一段，里面的公式还是它自己的。那一段里有一条没有字的脚注，稿件里看不见，也一样：
+/// 别处贴了同样的字、又并了一个公式进去，不把两个对调，也不拦。
+#[test]
+fn an_untouched_paragraph_keeps_its_formula_beside_a_wordless_note() {
+    let (words, bark) = ("孩子们沿堤岸奔跑", "远处传来几声犬吠");
+    let [one, two] = ["x+1", "x+2"].map(formula);
+    type Change = fn(&mut Book);
+    let cases: [(Vec<String>, Change, &[&str]); 4] = [
+        // 贴上同样的字，再和单独一行的公式并起来。
+        (
+            vec![para(&one), para(&(two.clone() + &run(words) + &note(2)))],
+            |book| {
+                book.insert(0, "孩子们沿堤岸奔跑");
+                book.merge(0);
+            },
+            &["孩子们沿堤岸奔跑{x+1}", "{x+2}孩子们沿堤岸奔跑[2]"],
+        ),
+        // 抄一份带图的，贴到最前，再并起来。
+        (
+            vec![
+                para(&one),
+                para(
+                    &[
+                        two.clone(),
+                        run("孩子们沿"),
+                        image(7),
+                        note(2),
+                        run("堤岸奔跑"),
+                    ]
+                    .concat(),
+                ),
+            ],
+            |book| {
+                paste(book, 1, 0);
+                book.merge(0);
+            },
+            &[
+                "孩子们沿[rI7]堤岸奔跑{x+1}",
+                "{x+2}孩子们沿[rI7][2]堤岸奔跑",
+            ],
+        ),
+        // 抄的是前面一段，贴在旁边，并进单独一行的公式。
+        (
+            vec![
+                para(&(run(bark) + &image(7))),
+                para(&one),
+                para(&(two.clone() + &run(words) + &note(2))),
+            ],
+            |book| {
+                paste(book, 0, 1);
+                book.merge(1);
+            },
+            &[
+                "远处传来几声犬吠[rI7]",
+                "远处传来几声犬吠[rI7]{x+1}",
+                "{x+2}孩子们沿堤岸奔跑[2]",
+            ],
+        ),
+        // 没有字的注不止一条，散在几处。
+        (
+            vec![
+                para(&(run(bark) + &note(2) + &image(7) + &note(3))),
+                para(&one),
+                para(&(note(4) + &two + &run(words) + &note(5))),
+            ],
+            |book| {
+                paste(book, 0, 1);
+                book.merge(1);
+            },
+            &[
+                "远处传来几声犬吠[2][rI7][3]",
+                "远处传来几声犬吠[rI7]{x+1}",
+                "[4]{x+2}孩子们沿堤岸奔跑[5]",
+            ],
+        ),
+    ];
+    let notes = wordless(2..6);
+    for (nth, (body, change, wanted)) in cases.iter().enumerate() {
+        let body = [&body[..], &[plain("末段。")]].concat();
+        for choice in [AsMarks, IntoText] {
+            for options in ALL {
+                let mut book = open(&body, &[("footnotes", &notes)], choice);
+                change(&mut book);
+                let built = export(&book, options);
+                let wanted = [wanted, &["末段。"][..]].concat();
+                assert_eq!(
+                    named(&built, View::Accept),
+                    wanted,
+                    "{nth} {choice:?} {options:?}"
+                );
+                assert!(lost(&built).is_empty());
+                if options == SHOWN {
+                    let original = reader::laid(&book.original, View::Reject);
+                    assert_eq!(named(&built, View::Reject), original, "{nth}");
+                }
+            }
+        }
+    }
+}
+
+/// 带批注的框也一样：批注和编辑的回复都跟着自己的框。
+#[test]
+fn an_untouched_paragraph_keeps_its_box_beside_a_wordless_note() {
+    let words = "孩子们沿堤岸奔跑";
+    let body = [
+        para(&noted_frame(0, "头一个框")),
+        para(&(noted_frame(1, "后一个框") + &run(words) + &note(2))),
+        plain("末段。"),
+    ];
+    let asked = comments(&[(0, "甲", "头一个？"), (1, "乙", "后一个？")]);
+    let notes = wordless(2..3);
+    let parts = [("comments", &*asked), ("footnotes", &*notes)];
+    for choice in [AsMarks, IntoText] {
+        for options in ALL {
+            let mut book = open(&body, &parts, choice);
+            book.insert(0, words);
+            book.merge(0);
+            let mut replies = Vec::new();
+            for at in 0..book.marks.len() {
+                let first = book.marks[at].body.as_deref() == Some("头一个？");
+                answer(
+                    &mut book,
+                    at,
+                    if first {
+                        "回头一个"
+                    } else {
+                        "回后一个"
+                    },
+                );
+                replies.push(first);
+            }
+            let built = export(&book, options);
+            let one = |first: bool, id: u32, words: &str| match options.comments {
+                false => words.to_string(),
+                true => match replies.iter().position(|one| *one == first) {
+                    None => format!("‹{id}{words}{id}›^{id}"),
+                    Some(nth) => {
+                        let new = nth + 1;
+                        format!("‹{id}‹新{new}{words}{id}›新{new}›^{id}^新{new}")
+                    }
+                },
+            };
+            let [one, two] = [one(true, 0, "头一个框"), one(false, 1, "后一个框")];
+            let found = framed_words(&built, View::Accept);
+            assert_eq!(found, [&*one, &one, &two, &two], "{choice:?} {options:?}");
+            assert_eq!(
+                named(&built, View::Accept)[..2],
+                ["孩子们沿堤岸奔跑[图形]", "[图形]孩子们沿堤岸奔跑[2]"],
+                "{choice:?} {options:?}"
+            );
+            assert!(lost(&built).is_empty());
+        }
+    }
+}
+
+/// 随机拼的一段：两样长得一样的东西里的哪一样，图，字，没有字的脚注。
+enum Piece {
+    Alike(usize),
+    Image(u32),
+    Words(String),
+    Blank(u32),
+}
+
+/// 随机改几步：抄一份贴在旁边再并起来的最多。
+fn shuffle(book: &mut Book, dice: &mut Dice) {
+    for _ in 0..1 + dice.under(3) {
+        let count = book.paragraphs.len();
+        let at = dice.under(count);
+        let size = Book::units(&book.paragraphs[at].text);
+        match dice.under(9) {
+            0..=3 => {
+                let to = dice.under(count + 1);
+                paste(book, at, to);
+                if to < count && dice.under(3) > 0 {
+                    book.merge(to);
+                }
+            }
+            4 if at + 1 < count => book.merge(at),
+            5 => book.shift(at, dice.under(count)),
+            6 if size > 2 => _ = book.cut(at, 1 + dice.under(size as usize - 1) as u32),
+            7 if count > 2 => book.remove(at),
+            _ => {
+                let start = dice.under(size as usize + 1) as u32;
+                let end = (start + dice.under(3) as u32).min(size);
+                let new = dice.words(2);
+                book.change(at, start, end, &new);
+            }
+        }
+    }
+}
+
+/// 没有字的脚注编辑看不见，有没有它，别的都该导得一样：长得一样的公式、带批注的框还是那几个，
+/// 导不出来的也还是那几份。没碰过的段，里面的东西一定是它自己的。
+#[test]
+fn a_wordless_note_changes_nothing_else() {
+    let mut kept = 0;
+    for seed in 0..200 {
+        let mut dice = Dice::new(seed);
+        let framed = dice.under(2) == 0;
+        let (mut alike, mut other) = (0, 1);
+        let paragraphs: Vec<Vec<Piece>> = (0..3 + dice.under(3))
+            .map(|_| {
+                let mut all = Vec::new();
+                for _ in 0..1 + dice.under(3) {
+                    other += 1;
+                    all.push(match dice.under(4) {
+                        0 | 1 => {
+                            alike += 1;
+                            Piece::Alike(alike - 1)
+                        }
+                        2 => Piece::Image(other),
+                        _ => {
+                            let count = 2 + dice.under(9);
+                            Piece::Words(dice.words(count))
+                        }
+                    });
+                }
+                if all.iter().any(|one| matches!(one, Piece::Words(_))) {
+                    other += 1;
+                    all.insert(dice.under(all.len() + 1), Piece::Blank(other));
+                }
+                all
+            })
+            .collect();
+        let body = |blank: bool| -> Vec<String> {
+            let piece = |one: &Piece| match one {
+                Piece::Alike(nth) if framed => noted_frame(*nth as u32, &format!("第{nth}框")),
+                Piece::Alike(nth) => formula(&format!("x+{nth}")),
+                Piece::Image(id) => image(*id),
+                Piece::Words(words) => run(words),
+                Piece::Blank(id) if blank => note(*id),
+                Piece::Blank(_) => String::new(),
+            };
+            let one = |all: &Vec<Piece>| para(&all.iter().map(piece).collect::<String>());
+            paragraphs.iter().map(one).collect()
+        };
+        let asked: Vec<(u32, &str, &str)> = match framed {
+            true => (0..alike).map(|id| (id as u32, "甲", "哪里？")).collect(),
+            false => Vec::new(),
+        };
+        let (asked, notes) = (comments(&asked), wordless(2..other + 1));
+        let choice = [AsMarks, IntoText][dice.under(2)];
+        let steps = dice.under(1 << 30) as u64;
+        let [with, without] = [true, false].map(|blank| {
+            let parts = [("comments", &*asked), ("footnotes", &*notes)];
+            let parts = if blank { &parts[..] } else { &parts[..1] };
+            let mut book = open(&body(blank), parts, choice);
+            let alikes = |one: &ai7_docx::export::Paragraph| {
+                let all = one.anchors.iter();
+                all.filter(|one| matches!(one.what, Anchored::Other { .. }))
+                    .count()
+            };
+            let mut nth = 0..;
+            let opened: HashMap<_, _> = book
+                .paragraphs
+                .iter()
+                .map(|one| {
+                    let mine: Vec<usize> = nth.by_ref().take(alikes(one)).collect();
+                    (one.id, (one.clone(), mine))
+                })
+                .collect();
+            shuffle(&mut book, &mut Dice::new(steps));
+            // 现稿里的每一样，没碰过的段里的说得出是第几个。
+            let mine = book.paragraphs.iter().flat_map(|one| {
+                let old = opened.get(&one.id).filter(|old| old.0 == *one);
+                match old {
+                    Some((_, mine)) => mine.iter().copied().map(Some).collect(),
+                    None => vec![None; alikes(one)],
+                }
+            });
+            let mine: Vec<Option<usize>> = mine.collect();
+            ALL.map(|options| {
+                let built = match book.build(options) {
+                    Ok(built) => built,
+                    Err(Failed::Blocked(blocked)) => return Err(blocked.detail),
+                    Err(other) => panic!("种子 {seed}：{other:?}"),
+                };
+                reader::sound(&built.bytes);
+                reader::lawful(&built.bytes);
+                let found: Vec<String> = match framed {
+                    true => {
+                        let all = framed_words(&built, View::Accept).into_iter();
+                        all.step_by(2).collect()
+                    }
+                    false => {
+                        let body = reader::parse(part(&built, BODY).as_bytes());
+                        let all = reader::lines(&body, View::Accept).into_iter();
+                        let all = all.flat_map(|one| one.things).map(|one| one.1);
+                        all.filter(|one| one.starts_with('{')).collect()
+                    }
+                };
+                assert_eq!(found.len(), mine.len(), "种子 {seed} {options:?}");
+                for (found, nth) in found.iter().zip(&mine) {
+                    let Some(nth) = nth else { continue };
+                    let wanted = match (framed, options.comments) {
+                        (true, true) => format!("‹{nth}第{nth}框{nth}›^{nth}"),
+                        (true, false) => format!("第{nth}框"),
+                        (false, _) => format!("{{x+{nth}}}"),
+                    };
+                    assert_eq!(*found, wanted, "种子 {seed} {blank} {choice:?} {options:?}");
+                }
+                // 只差没有字的注的注号。
+                let mut lines = named(&built, View::Accept);
+                for line in &mut lines {
+                    for id in 0..other + 9 {
+                        *line = line.replace(&format!("[{id}]"), "");
+                    }
+                }
+                lines.retain(|one| !one.is_empty());
+                Ok((found, lines))
+            })
+        });
+        assert_eq!(with, without, "种子 {seed} {choice:?}");
+        kept += with.iter().filter(|one| one.is_ok()).count();
+    }
+    // 拦下的都是真分不清的，占不了多少。
+    assert!(kept * 10 >= 200 * ALL.len() * 9, "只导出了 {kept} 份");
 }
