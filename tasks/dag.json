@@ -1986,7 +1986,8 @@
       "depends_on": [
         "T-401",
         "T-406",
-        "T-552"
+        "T-552",
+        "T-409"
       ],
       "allowed_write_paths": [
         "crates/ai7-tasks/src/engine/**",
@@ -2171,6 +2172,31 @@
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup:: && cargo test --locked -p ai7-tests --test fast restore::",
       "card_path": "tasks/cards/T-408.md",
       "status": "in_progress"
+    },
+    {
+      "id": "T-409",
+      "title": "发送照服务商档案办",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-552",
+        "T-553"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-model/src/http/**",
+        "crates/ai7-model/src/profile/**",
+        "crates/ai7-model/src/lib.rs",
+        "tests/fast/http_track/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0020-model-channel-and-providers.md#@11,@12,@13",
+        "docs/0.9/srs/functions-b.md#FR-SET-001..FR-SET-010",
+        "docs/0.9/srs/interfaces-and-data.md#§接口直连"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-model profile:: && cargo test --locked -p ai7-tests --test fast http_track::",
+      "card_path": "tasks/cards/T-409.md",
+      "status": "pending"
     },
     {
       "id": "T-410",
