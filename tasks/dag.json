@@ -2503,7 +2503,8 @@
         "T-410",
         "T-412",
         "T-413",
-        "T-435"
+        "T-435",
+        "T-441"
       ],
       "allowed_write_paths": [
         "crates/ai7-documents/src/core/**",
@@ -2580,7 +2581,8 @@
       "depends_on": [
         "T-404",
         "T-411",
-        "T-209"
+        "T-209",
+        "T-441"
       ],
       "allowed_write_paths": [
         "crates/ai7-agent/src/quick/**",
@@ -3087,6 +3089,33 @@
       "status": "in_progress"
     },
     {
+      "id": "T-441",
+      "title": "文章和改写交出去以前的核对，只算的那一半",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-documents/src/check/**",
+        "tests/fast/document_check/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#FR-DOC-024",
+        "docs/0.9/srs/functions-b.md#FR-DOC-027",
+        "docs/0.9/srs/functions-b.md#FR-DOC-063",
+        "docs/0.9/srs/functions-b.md#§F-DOC-05",
+        "docs/0.9/research/07-other-key-functions.md#§3.5 改这段、衍生文章的检查",
+        "docs/0.9/research/11-gaps.md#§夹带指令",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-documents check:: && cargo test --locked -p ai7-tests --test fast document_check::",
+      "card_path": "tasks/cards/T-441.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-500",
       "title": "R4 契约：六段共用的操作、迁移与页面登记",
       "phase": "r4_contract",
@@ -3163,7 +3192,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-500",
-        "T-415"
+        "T-415",
+        "T-441"
       ],
       "allowed_write_paths": [
         "crates/ai7-documents/src/kinds/**",

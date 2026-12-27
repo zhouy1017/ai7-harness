@@ -10,6 +10,7 @@ mod channel;
 mod cli_track;
 mod cli_updater;
 mod delivery;
+mod document_check;
 mod document_kinds;
 mod document_writing;
 mod documents;

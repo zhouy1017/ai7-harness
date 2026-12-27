@@ -4,6 +4,7 @@
 use ai7_tests as _;
 
 pub mod calc;
+pub mod check;
 pub mod core;
 pub mod delivery;
 pub mod evaluation;
