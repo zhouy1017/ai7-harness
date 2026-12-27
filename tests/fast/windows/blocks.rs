@@ -1,0 +1,368 @@
+use ai7_protocol::position::Position;
+use ai7_reading::windows::{Block, Role, chunk, count};
+
+use super::{Draft, even, pid, prose};
+
+/// 简单的可复现随机数。
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, below: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (self.0 >> 33) % below
+    }
+}
+
+fn random_draft(seed: u64) -> Draft {
+    let mut dice = Dice(seed);
+    let mut draft = Draft::default();
+    let mut id = 0;
+    for _ in 0..1 + dice.roll(6) {
+        let mut chapter = Vec::new();
+        // 空章、只有一段、只有标题都要出现。
+        let paragraphs = match dice.roll(6) {
+            0 => 0,
+            1 => 1,
+            _ => dice.roll(40),
+        };
+        for number in 0..paragraphs {
+            id += 1;
+            let role = match dice.roll(10) {
+                0 => Role::Divider,
+                1 => Role::Heading,
+                _ if number == 0 => Role::Heading,
+                _ => Role::Body,
+            };
+            let text = match dice.roll(12) {
+                0 => String::new(),
+                1 => "　　".to_owned(),
+                2 => prose(5000 + dice.roll(9000) as usize),
+                3 => "没有句号的长段𠮷👨‍👩‍👧".repeat(1 + dice.roll(900) as usize),
+                _ => format!("　　{}", prose(1 + dice.roll(900) as usize)),
+            };
+            chapter.push((id, role, text));
+        }
+        draft.chapters.push(chapter);
+    }
+    draft
+}
+
+fn own_text(draft: &Draft, blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .flat_map(|block| &block.own)
+        .map(|piece| draft.text_of(piece.at))
+        .collect()
+}
+
+/// 每个字恰好归一块，块不跨章，只读部分出自同一章。
+fn check(draft: &Draft, blocks: &[Block]) {
+    assert_eq!(own_text(draft, blocks), draft.body());
+    let chapters = draft.view();
+    for block in blocks {
+        let chapter = chapters.iter().find(|one| one.id == block.chapter).unwrap();
+        let inside = |at: &Position| chapter.paragraphs.iter().any(|one| one.id == at.paragraph);
+        assert!(block.own.iter().all(|one| inside(&one.at)));
+        assert!(block.before.iter().chain(&block.after).all(inside));
+        let chars: u32 = block
+            .own
+            .iter()
+            .map(|one| {
+                let text = draft.text_of(one.at);
+                if one.at.start == 0 {
+                    count(text)
+                } else {
+                    text.chars().count() as u32
+                }
+            })
+            .sum();
+        assert_eq!(chars, block.chars);
+    }
+}
+
+#[test]
+fn every_character_belongs_to_exactly_one_block_in_random_drafts() {
+    for seed in 0..60 {
+        let draft = random_draft(seed);
+        let blocks = chunk(&draft.view(), &[]);
+        check(&draft, &blocks);
+        assert_eq!(blocks, chunk(&draft.view(), &[]), "种子 {seed}");
+        // 拿旧块表再切一次没改的稿子，一块不变。
+        assert_eq!(blocks, chunk(&draft.view(), &blocks), "种子 {seed}");
+    }
+}
+
+#[test]
+fn every_character_still_belongs_to_one_block_after_random_edits() {
+    for seed in 0..60 {
+        let mut draft = random_draft(seed);
+        let old = chunk(&draft.view(), &[]);
+        let mut dice = Dice(seed ^ 0xabcd);
+        for step in 0..8 {
+            let at = dice.roll(draft.chapters.len() as u64) as usize;
+            let chapter = &mut draft.chapters[at];
+            let many = chapter.len() as u64;
+            match dice.roll(5) {
+                0 => {
+                    let to = dice.roll(many + 1) as usize;
+                    let text = prose(dice.roll(7000) as usize);
+                    chapter.insert(to, (10_000 + step, Role::Body, text));
+                }
+                1 if many > 0 => {
+                    chapter.remove(dice.roll(many) as usize);
+                }
+                2 if many > 1 => {
+                    let one = chapter.remove(dice.roll(many) as usize);
+                    chapter.insert(dice.roll(many) as usize, one);
+                }
+                3 if many > 0 => {
+                    let one = &mut chapter[dice.roll(many) as usize].2;
+                    *one = format!("改过。{one}又加一句。");
+                }
+                _ if many > 0 => {
+                    // 长段中间删一截。
+                    let one = &mut chapter[dice.roll(many) as usize].2;
+                    let chars: Vec<char> = one.chars().collect();
+                    let from = chars.len() / 3;
+                    *one = chars[..from]
+                        .iter()
+                        .chain(&chars[chars.len() * 2 / 3..])
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        check(&draft, &chunk(&draft.view(), &old));
+    }
+}
+
+#[test]
+fn blocks_add_whole_paragraphs_to_the_target_and_keep_no_small_tail() {
+    let draft = Draft {
+        chapters: vec![even(0, 13, 500), even(100, 9, 500), even(200, 1, 300)],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    check(&draft, &blocks);
+    let sizes: Vec<u32> = blocks.iter().map(|one| one.chars).collect();
+    // 第一章 6500 字：3000、3500（末尾 500 字并进前一块）。第二章 4500 字：3000、1500。
+    // 第三章很短，不并到别的章里。
+    assert_eq!(sizes, [3000, 3500, 3000, 1500, 300]);
+}
+
+#[test]
+fn a_scene_break_near_the_target_wins_over_a_plain_paragraph_end() {
+    let mut chapter = even(0, 12, 500);
+    chapter[4].1 = Role::Divider;
+    let draft = Draft {
+        chapters: vec![chapter.clone()],
+    };
+    assert_eq!(chunk(&draft.view(), &[])[0].chars, 2500);
+    chapter[4].1 = Role::Body;
+    chapter[7].1 = Role::Heading;
+    let draft = Draft {
+        chapters: vec![chapter],
+    };
+    assert_eq!(chunk(&draft.view(), &[])[0].chars, 3500);
+}
+
+#[test]
+fn only_a_paragraph_over_the_limit_is_cut_and_only_between_sentences() {
+    let draft = Draft {
+        chapters: vec![even(0, 1, 4800), even(1, 1, 12_000)],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    check(&draft, &blocks);
+    assert_eq!(blocks[0].own.len(), 1);
+    assert_eq!(blocks[0].chars, 4800);
+    assert!(blocks.len() > 3);
+    for piece in blocks[1..].iter().flat_map(|block| &block.own) {
+        assert!(draft.text_of(piece.at).ends_with('。'));
+    }
+}
+
+#[test]
+fn read_only_context_is_whole_paragraphs_or_the_nearest_sentences() {
+    let mut chapter = even(0, 6, 1000);
+    chapter.extend(even(6, 6, 150));
+    let draft = Draft {
+        chapters: vec![chapter],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    let second = &blocks[1];
+    // 前一段有 1000 字：只取贴边的几句。
+    let before: String = second.before.iter().map(|&at| draft.text_of(at)).collect();
+    assert_eq!((second.before.len(), count(&before)), (1, 400));
+    assert_eq!(second.before[0].end, 1000);
+    let after = &blocks[0].after;
+    assert_eq!(
+        (after[0].start, draft.text_of(after[0]).chars().count()),
+        (0, 200)
+    );
+}
+
+#[test]
+fn a_paragraph_added_or_removed_elsewhere_leaves_other_blocks_alone() {
+    let mut draft = Draft {
+        chapters: vec![even(0, 30, 500), even(100, 30, 500)],
+    };
+    let old = chunk(&draft.view(), &[]);
+    draft.chapters[0].insert(8, (500, Role::Body, prose(400)));
+    draft.chapters[1].remove(14);
+    let new = chunk(&draft.view(), &old);
+    check(&draft, &new);
+    assert_eq!(new.len(), old.len());
+    let changed: Vec<usize> = (0..old.len())
+        .filter(|&at| old[at].own != new[at].own)
+        .collect();
+    assert_eq!(changed.len(), 2, "只有加段和删段的那两块变：{changed:?}");
+    // 新段并进前一段所在的块。
+    assert!(
+        new[changed[0]]
+            .own
+            .iter()
+            .any(|one| one.at.paragraph == pid(500))
+    );
+}
+
+#[test]
+fn a_moved_paragraph_does_not_drag_later_blocks_with_it() {
+    let mut draft = Draft {
+        chapters: vec![even(0, 30, 500)],
+    };
+    let old = chunk(&draft.view(), &[]);
+    let one = draft.chapters[0].remove(27);
+    draft.chapters[0].insert(3, one);
+    let new = chunk(&draft.view(), &old);
+    check(&draft, &new);
+    let same = new
+        .iter()
+        .filter(|block| old.iter().any(|was| was.own == block.own));
+    assert_eq!(same.count(), old.len() - 2);
+}
+
+#[test]
+fn an_old_block_is_cut_again_only_when_it_grows_past_the_limit() {
+    let mut draft = Draft {
+        chapters: vec![even(0, 12, 500)],
+    };
+    let old = chunk(&draft.view(), &[]);
+    draft.chapters[0].insert(1, (500, Role::Body, prose(1500)));
+    let kept = chunk(&draft.view(), &old);
+    assert_eq!(kept.len(), old.len());
+    assert_eq!(kept[0].chars, 4500);
+    draft.chapters[0].insert(1, (501, Role::Body, prose(1500)));
+    let cut = chunk(&draft.view(), &old);
+    check(&draft, &cut);
+    assert!(cut.len() > old.len());
+    assert_eq!(cut.last().unwrap().own, old.last().unwrap().own);
+}
+
+#[test]
+fn an_edit_inside_a_split_paragraph_keeps_the_other_pieces() {
+    let mut draft = Draft {
+        chapters: vec![even(0, 1, 15_000)],
+    };
+    let old = chunk(&draft.view(), &[]);
+    assert_eq!(old.len(), 5);
+    let text = &mut draft.chapters[0][0].2;
+    let middle = text.char_indices().nth(7000).unwrap().0;
+    text.insert_str(middle, "插进一句话。");
+    let new = chunk(&draft.view(), &old);
+    check(&draft, &new);
+    let words = |draft: &Draft, block: &Block| -> String {
+        block
+            .own
+            .iter()
+            .map(|one| draft.text_of(one.at).to_owned())
+            .collect()
+    };
+    assert_eq!(new.len(), 5);
+    for at in [0, 1, 3, 4] {
+        assert_eq!(
+            new[at].own[0].piece_print, old[at].own[0].piece_print,
+            "{at}"
+        );
+    }
+    assert!(words(&draft, &new[2]).contains("插进一句话"));
+}
+
+#[test]
+fn a_finding_goes_to_the_block_its_start_is_in() {
+    let draft = Draft {
+        chapters: vec![even(0, 13, 500)],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    let at = |paragraph: u32, start: u32| Position {
+        paragraph: pid(paragraph),
+        start,
+        end: start + 2,
+    };
+    let second = &blocks[1];
+    let found = [
+        at(second.own_first(), 0),
+        // 只读的前文、后文和别处的都丢掉。
+        at(5, 0),
+        at(999, 0),
+        // 从本块末尾起、越过段尾的，归起点这一块。
+        at(12, 499),
+    ];
+    let claimed = second.claim(&found);
+    assert_eq!((claimed.kept, claimed.dropped), (vec![0, 3], 2));
+    assert_eq!(blocks[0].claim(&found).kept, [1]);
+}
+
+#[test]
+fn in_a_split_paragraph_only_the_owning_piece_claims() {
+    let draft = Draft {
+        chapters: vec![even(0, 1, 9000)],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    let start = blocks[1].own[0].at.start;
+    let found = [start - 1, start].map(|start| Position {
+        paragraph: pid(0),
+        start,
+        end: start + 1,
+    });
+    assert_eq!(blocks[0].claim(&found).kept, [0]);
+    assert_eq!(blocks[1].claim(&found).kept, [1]);
+}
+
+trait First {
+    fn own_first(&self) -> u32;
+}
+
+impl First for Block {
+    fn own_first(&self) -> u32 {
+        (0..1000)
+            .find(|&number| pid(number) == self.own[0].at.paragraph)
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_book_made_of_one_huge_paragraph_is_still_quick() {
+    let draft = Draft {
+        chapters: vec![even(0, 1, 300_000)],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    assert!(blocks.len() >= 100);
+    assert_eq!(chunk(&draft.view(), &blocks).len(), blocks.len());
+}
+
+#[test]
+fn empty_chapters_title_only_chapters_and_blank_paragraphs() {
+    let draft = Draft {
+        chapters: vec![
+            Vec::new(),
+            vec![(1, Role::Heading, "第二章".to_owned())],
+            vec![(2, Role::Body, String::new())],
+        ],
+    };
+    let blocks = chunk(&draft.view(), &[]);
+    check(&draft, &blocks);
+    let sizes: Vec<u32> = blocks.iter().map(|one| one.chars).collect();
+    assert_eq!(sizes, [3, 0]);
+}
