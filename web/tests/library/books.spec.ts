@@ -404,10 +404,23 @@ test("断开后又改了几个字再查结果：后改的留着，能接着存",
     landed: false,
   });
   await page.getByLabel("本社书号").fill("A-12");
+  const info = () =>
+    page.evaluate(
+      () =>
+        window.fake.books.find(({ summary }) =>
+          summary.info.title.startsWith("渡口"),
+        )!.summary.info,
+    );
+  const reads = (await sent(page, "library.book")).length;
   await button(page, "查一下结果").click();
-  await expect(notice(page)).toBeHidden();
+  // 提示一点就收，说明不了什么。假服务写下了不发通知，页面再读书目，就是回话到了、存成了。
+  await expect
+    .poll(async () => (await sent(page, "library.book")).length)
+    .toBeGreaterThan(reads);
+  expect(await info()).toMatchObject({ title: "渡口故人", number: null });
   await expect(page.getByLabel("本社书号")).toHaveValue("A-12");
-  await expect(button(page, "存好修改")).toBeEnabled();
+  await button(page, "存好修改").click();
+  await expect.poll(info).toMatchObject({ title: "渡口故人", number: "A-12" });
 });
 
 test("改书目断开后又存成了：那句“还不知道”收走", async ({ page }) => {
