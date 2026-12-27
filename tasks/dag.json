@@ -2230,16 +2230,18 @@
         "crates/ai7-model/src/http/**",
         "crates/ai7-model/src/profile/**",
         "crates/ai7-model/src/lib.rs",
-        "tests/fast/http_track/**"
+        "tests/fast/http_track/**",
+        "assets/providers/**",
+        "tests/fast/providers/**"
       ],
       "read_only_refs": [
         "docs/0.9/adr/0020-model-channel-and-providers.md#@11,@12,@13",
         "docs/0.9/srs/functions-b.md#FR-SET-001..FR-SET-010",
         "docs/0.9/srs/interfaces-and-data.md#§接口直连"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-model profile:: && cargo test --locked -p ai7-tests --test fast http_track::",
+      "acceptance_cmd": "cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-model profile:: && cargo test --locked -p ai7-tests --test fast http_track:: && cargo test --locked -p ai7-tests --test fast providers::",
       "card_path": "tasks/cards/T-409.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-410",
@@ -3278,7 +3280,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast providers::",
       "card_path": "tasks/cards/T-553.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-554",
