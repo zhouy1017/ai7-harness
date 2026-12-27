@@ -740,3 +740,185 @@ fn dispositions_stay_with_their_people() {
         "{same} {moved} {fresh}"
     );
 }
+
+const TOWNS: [&str; 10] = [
+    "茶馆", "渡口", "汉口", "重庆", "长沙", "宜昌", "上海", "南京", "昆明", "桂林",
+];
+
+/// 同一天在两个地方，处置过了；哪一处又写了一遍、写成一件事、写明是上午，都还是那一条。
+#[test]
+fn the_same_place_told_again_keeps_the_key() {
+    for place in TOWNS.into_iter().filter(|place| *place != "码头") {
+        let mut book = Book::default();
+        book.fact(5, "老魏", Whereabouts, place, "1938年3月5日");
+        book.fact(6, "老魏", Whereabouts, "码头", "1938年3月5日");
+        let first = book.run();
+        assert_eq!(first.candidates.len(), 1);
+        for (again, time) in [place, "码头"].into_iter().flat_map(|place| {
+            let times = ["1938年3月5日", "1938-03-05"];
+            times.map(|time| (place, time))
+        }) {
+            for chapter in 1..=9 {
+                let mut book = book.clone();
+                book.fact(chapter, "老魏", Whereabouts, again, time);
+                let mut event = book.clone();
+                event.facts.pop();
+                event.event(chapter, "碰头", &["老魏", "周敏"], again, time);
+                for mut book in [book, event] {
+                    let fresh = book.run();
+                    assert_eq!(fresh.candidates[0].key, first.candidates[0].key);
+                    // 新添的那处也在候选里，不管站在哪一头。
+                    assert_eq!(
+                        fresh.candidates[0].items.len() + fresh.candidates[0].against.len(),
+                        3
+                    );
+                    book.known = kept(&first);
+                    let report = book.run();
+                    assert_eq!(report.candidates.len(), 1, "{again} {chapter}");
+                    let now = &report.candidates[0];
+                    assert_eq!((&now.key, now.known), (&first.candidates[0].key, true));
+                    assert!(report.gone.is_empty(), "{again} {chapter}");
+                }
+            }
+        }
+    }
+}
+
+/// 不知道是哪一天的，和嘴里说的，也认得出。
+#[test]
+fn the_same_place_on_an_unknown_day_keeps_the_key() {
+    use ai7_protocol::work::archive::Layer;
+    for place in TOWNS {
+        for (date, gap) in [("", "当天"), ("1938年", "第二天"), ("1938年3月5日", "当天")]
+        {
+            for layer in [Layer::Narration, Layer::Dialogue] {
+                let mut book = Book::default();
+                let ferry = book.event(5, "渡江", &["周敏"], "", date);
+                let one = book.fact(5, "老魏", Whereabouts, place, gap);
+                let two = book.told(layer, 6, "老魏", Whereabouts, "码头", gap);
+                book.after(one, ferry);
+                book.after(two, ferry);
+                let first = book.run();
+                assert_eq!(first.candidates.len(), 1);
+                book.known = kept(&first);
+                // 嘴里说的那处，叙述里也写了，就换成叙述和叙述对不上，不是原来那条了。
+                let narrated = layer == Layer::Narration;
+                let again = [place, "码头"].into_iter().take(1 + usize::from(narrated));
+                for chapter in 1..=9 {
+                    for again in again.clone() {
+                        let mut book = book.clone();
+                        let more = book.fact(chapter, "老魏", Whereabouts, again, gap);
+                        book.after(more, ferry);
+                        let report = book.run();
+                        let known = report.candidates.iter().filter(|one| one.known).count();
+                        assert_eq!(known, 1, "{place} {again} {chapter} {report:#?}");
+                        assert!(report.gone.is_empty(), "{place} {again} {chapter}");
+                        // 对照的那处多写了一遍，不算换了参照。
+                        let old = report.candidates.iter().find(|one| one.known).unwrap();
+                        let new = old.items.contains(&more);
+                        assert_eq!(old.changed, new, "{place} {again} {chapter}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 处置过的是时间先后对不上；改了一处以后变成了生死、岁数对不上，那是另一条，不能说已经处置过。
+#[test]
+fn another_rule_does_not_take_the_disposition() {
+    let change = |book: &mut Book, at: usize, date: &str| {
+        let time = &mut book.facts[at].time;
+        time.text = Some(date.into());
+    };
+    let check = |mut book: Book, at: usize, date: &str, rule: Rule| {
+        let first = book.run();
+        let old = &first.candidates;
+        assert_eq!((old.len(), old[0].rule), (1, Rule::Order), "{first:#?}");
+        book.known = kept(&first);
+        change(&mut book, at, date);
+        let report = book.run();
+        let now = &report.candidates;
+        assert_eq!((now.len(), now[0].rule), (1, rule), "{report:#?}");
+        assert!(!now[0].known && !now[0].changed, "{:#?}", now[0]);
+        assert_ne!(now[0].key, old[0].key);
+        assert_eq!(report.gone, [old[0].key.clone()]);
+        // 换成模型提的，说的是同样两处，还是认得出：它不照规则提。
+        let ends = [now[0].items[0], now[0].against[0]];
+        book.people.clear();
+        book.known = kept(&first);
+        book.propose(Rule::Other, &ends, "说不到一块儿");
+        let lone = &book.run().candidates;
+        assert_eq!((lone.len(), lone[0].known), (1, true));
+        assert_eq!(lone[0].key, old[0].key);
+    };
+    let mut book = Book::default();
+    let death = book.fact(3, "老魏", Alive, "战死", "1940年");
+    let later = book.fact(5, "老魏", Whereabouts, "长沙", "三天后");
+    book.after(later, death);
+    book.dated(later, "1939-03-05");
+    check(book, 0, "1939年3月2日", Rule::Life);
+    let mut book = Book::default();
+    let young = book.fact(3, "沈知远", Age, "十七岁", "1930年");
+    let grown = book.fact(5, "沈知远", Age, "二十五岁", "第二天");
+    book.after(grown, young);
+    book.dated(grown, "1938-03-05");
+    check(book, 0, "1938年3月4日", Rule::Age);
+    let mut book = Book::default();
+    let lost = book.fact(3, "沈知远", Possession, "怀表丢了", "1940年");
+    let used = book.fact(5, "沈知远", Possession, "掏出怀表", "三天后");
+    book.after(used, lost);
+    book.dated(used, "1939-03-05");
+    check(book, 0, "1939年3月2日", Rule::Thing);
+}
+
+/// 一处接不上的，又添了一处和它也接不上：原来那一头还算在里面，处置不丢。
+#[test]
+fn a_second_contradiction_does_not_push_the_first_out() {
+    let check = |mut book: Book, more: &dyn Fn(&mut Book), why: &str| {
+        let first = book.run();
+        assert_eq!(first.candidates.len(), 1, "{why} {first:#?}");
+        book.known = kept(&first);
+        more(&mut book);
+        let report = book.run();
+        assert!(report.gone.is_empty(), "{why} {report:#?}");
+        let now = report.candidates.iter().find(|one| one.known);
+        let now = now.unwrap_or_else(|| panic!("{why} {report:#?}"));
+        assert_eq!(now.key, first.candidates[0].key, "{why}");
+    };
+    for relative in ["哥哥", "父亲", "弟弟", "舅舅"] {
+        for times in 1..=3 {
+            for chapter in 1..=9 {
+                let mut book = Book::default();
+                book.kin(5, "周敏", "阿兰", "阿兰的姐姐");
+                book.fact(6, "周敏", Address, "大爷", "");
+                let more = |book: &mut Book| {
+                    for _ in 0..times {
+                        book.kin(chapter, "周敏", "阿兰", &format!("阿兰的{relative}"));
+                    }
+                };
+                check(book, &more, &format!("{relative} {times} {chapter}"));
+            }
+        }
+    }
+    for (more, date) in [("左腿截肢", "1938年"), ("右腿瘸了", "1937年3月")] {
+        for chapter in 1..=9 {
+            let mut book = Book::default();
+            book.fact(5, "赵团长", Health, "右腿瘸了", "1937年6月");
+            book.fact(6, "赵团长", Health, "双腿健步如飞", "1940年");
+            let add = |book: &mut Book| {
+                book.fact(chapter, "赵团长", Health, more, date);
+            };
+            check(book, &add, &format!("{more} {chapter}"));
+        }
+    }
+    // 两样都添上。
+    let mut book = Book::default();
+    book.fact(5, "赵团长", Health, "右腿瘸了", "1937年6月");
+    book.fact(6, "赵团长", Health, "双腿健步如飞", "1940年");
+    let add = |book: &mut Book| {
+        book.fact(1, "赵团长", Health, "左腿截肢", "1938年");
+        book.fact(2, "赵团长", Health, "右腿瘸了", "1937年3月");
+    };
+    check(book, &add, "两样");
+}

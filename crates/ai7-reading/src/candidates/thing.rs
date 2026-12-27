@@ -2,20 +2,26 @@
 //!
 //! 同一个人的同一样东西（同一处残疾）按书中时间排好，丢了以后、找回来以前又在用的，丢一回出一条。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
 use ai7_protocol::work::archive::Attribute;
 
 use super::{
     Kept, Reason, Rule, Tier,
+    belongings::{Known, plain_names, possession},
     ledger::{Draft, Ledger},
-    table::{Table, When},
+    table::{Table, written},
     time::{Span, Spans},
-    words::{has, mentions, says},
+    timeline::Timeline,
+    tuning::MAX_TOGETHER,
+    words::{clauses, has, mentions, says},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+pub(super) enum State {
     /// 丢了、毁了；残了。
     Lost,
     /// 找回来、换了新的；治好了、装了假肢。
@@ -23,110 +29,6 @@ enum State {
     /// 还在用；完好。
     Held,
 }
-
-const LOST: &[&str] = &[
-    "丢",
-    "遗失",
-    "失落",
-    "失窃",
-    "被偷",
-    "被抢",
-    "偷走",
-    "抢走",
-    "当掉",
-    "当了",
-    "典当",
-    "卖掉",
-    "卖了",
-    "变卖",
-    "送人",
-    "送走",
-    "转送",
-    "转赠",
-    "烧毁",
-    "烧掉",
-    "焚毁",
-    "损毁",
-    "毁了",
-    "毁坏",
-    "摔碎",
-    "打碎",
-    "砸碎",
-    "碎了",
-    "砸坏",
-    "摔坏",
-    "沉入",
-    "沉没",
-    "沉到",
-    "沉进",
-    "沉了",
-    "折断",
-    "断了",
-    "没收",
-    "扔了",
-    "扔掉",
-    "扔进",
-    "撕碎",
-    "撕毁",
-    "报废",
-    "不见了",
-    "不知去向",
-    "不翼而飞",
-    "被没收",
-    "下落不明",
-    "没了",
-    "不在了",
-];
-/// 回来了、修好了。说“没找回来”“修不好了”就是还丢着、还坏着。
-const RECOVERED: &[&str] = &[
-    "找回",
-    "找到",
-    "找着",
-    "寻回",
-    "寻到",
-    "追回",
-    "讨回",
-    "赎回",
-    "捡回",
-    "拾回",
-    "取回",
-    "捞回",
-    "捞上",
-    "捞起",
-    "买回",
-    "要回",
-    "夺回",
-    "还回",
-    "归还",
-    "失而复得",
-    "修好",
-    "补好",
-    "修复",
-    "复原",
-];
-/// 又有了一样的，不是原来那一样。
-const ANOTHER: &[&str] = &[
-    "重新",
-    "另买",
-    "又买",
-    "新买",
-    "新的",
-    "又得",
-    "仿",
-    "复制",
-    "赝",
-    "同款",
-    "一模一样",
-    "备用",
-];
-/// 没真的丢，或者还没有。
-const NOT_SO: &[&str] = &[
-    "别丢", "怕丢", "差点", "险些", "几乎", "以为", "想要", "要买", "想买", "缺",
-];
-/// 手里有。“没带”“没有”说不上是丢了，还是压根没有。
-const HAVING: &[&str] = &[
-    "有", "带", "戴", "拿", "用", "佩", "挂", "揣", "见", "买", "在身",
-];
 
 /// 去掉了一部分，不会再长出来：伤口治好了也还是残的。
 const GONE: &[&str] = &[
@@ -169,7 +71,13 @@ const CURED: &[&str] = &[
     "重见光明",
     "手术成功",
     "手术很成功",
+    "痊愈",
+    "康复",
+    "恢复",
+    "好了",
 ];
+/// “又看得见了”“重新站起来”：先前是残的，又好了。
+const AGAIN: &[&str] = &["又", "重新", "再次", "终于", "总算", "渐渐", "慢慢", "逐渐"];
 const FIT: &[&str] = &[
     "完好",
     "健全",
@@ -188,10 +96,6 @@ const FIT: &[&str] = &[
     "听见",
     "开口",
     "说话",
-    "痊愈",
-    "康复",
-    "恢复",
-    "好了",
     "没事",
     "保住",
 ];
@@ -255,33 +159,54 @@ type Named = (usize, String, State);
 struct Track {
     narrated: Vec<(usize, State)>,
     told: Vec<(usize, State)>,
+    /// 叙述里说治好了的。腿锯掉以后说的是伤口，不是腿又有了。
+    healed: BTreeSet<usize>,
+    /// 叙述里说锯掉了、炸没了的。
+    gone: Vec<usize>,
 }
 
 pub(super) fn check(table: &Table, ledger: &mut Ledger) {
     // 东西先按叫法的末两个字归拢，再看里面有几样。
     let mut things: BTreeMap<(usize, String), Vec<Named>> = BTreeMap::new();
     let mut limbs: BTreeMap<(usize, usize, Side), Track> = BTreeMap::new();
+    let mut names: BTreeMap<usize, Vec<(&str, &str)>> = BTreeMap::new();
+    for entry in &table.entries {
+        if let Some(fact) = entry.fact()
+            && fact.attribute == Attribute::Possession
+        {
+            let texts = [fact.value.as_str(), written(fact)];
+            let all = names.entry(entry.who[0]).or_default();
+            all.extend(texts.map(|text| (text, fact.subject.as_str())));
+        }
+    }
+    let names: BTreeMap<usize, BTreeSet<String>> = names
+        .into_iter()
+        .map(|(who, texts)| (who, plain_names(texts.into_iter())))
+        .collect();
     for (at, entry) in table.entries.iter().enumerate() {
         let Some(fact) = entry.fact() else {
             continue;
         };
         match fact.attribute {
-            Attribute::Possession => match possession(&fact.value, &entry.said) {
-                Some((name, state)) => {
-                    let head = name.chars().rev().take(2).collect();
-                    things
-                        .entry((entry.who[0], head))
-                        .or_default()
-                        .push((at, name, state));
-                }
-                None => ledger.skip(Rule::Thing, Reason::Value, at),
-            },
-            Attribute::Health => {
-                let Some(found) = injury(&fact.value, &entry.said) else {
+            Attribute::Possession => {
+                let known = Known {
+                    own: &fact.subject,
+                    things: &names[&entry.who[0]],
+                };
+                let Some((name, state)) = possession(&fact.value, written(fact), &known) else {
                     ledger.skip(Rule::Thing, Reason::Value, at);
                     continue;
                 };
-                for (part, side, state) in found {
+                let head = name.chars().rev().take(2).collect();
+                let all = things.entry((entry.who[0], head)).or_default();
+                all.push((at, name, state));
+            }
+            Attribute::Health => {
+                let Some(found) = injury(&fact.value, written(fact)) else {
+                    ledger.skip(Rule::Thing, Reason::Value, at);
+                    continue;
+                };
+                for (part, side, state, limb) in found {
                     // 说了哪一边的只和那一边比；没说哪边的完好、治好，两边都算。
                     let sides: &[Side] = match (side, state) {
                         (Side::Either, State::Held | State::Back) => {
@@ -292,11 +217,17 @@ pub(super) fn check(table: &Table, ledger: &mut Ledger) {
                         (Side::Either, State::Lost) => &[Side::Either],
                     };
                     for &side in sides {
-                        limbs.entry((entry.who[0], part, side)).or_default().add(
-                            entry.narrated,
-                            at,
-                            state,
-                        );
+                        let track = limbs.entry((entry.who[0], part, side)).or_default();
+                        track.add(entry.narrated, at, state);
+                        if entry.narrated {
+                            match (state, limb) {
+                                (State::Lost, true) => track.gone.push(at),
+                                (State::Back, false) => {
+                                    track.healed.insert(at);
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
             }
@@ -337,159 +268,227 @@ impl Track {
     }
 }
 
-/// 一条时间线上丢过几回：两次“丢了”中间没有找回来的，说的是同一回。
-struct Losses {
-    /// 各是哪一条、什么时候、哪一回，照丢完的时候先后排。
-    all: Vec<(usize, When, usize)>,
-    /// 到这里为止，丢得最晚的是第几条。
-    latest: Vec<usize>,
-    backs: Spans,
+/// 接不上的两处：丢了的，和丢了以后又在用的。
+type Clash = (usize, usize);
+
+/// 丢了以后、没找回来又在用的，每一处在用的（`by_use`），或者每一处丢了的，各给一对。
+/// 写的是一段时间的，只要可能找回来过就不算。
+///
+/// 只看各自写着的日子，一遍扫完：一处在用的，拿在它以前丢完的里面丢得最晚的那处来比，
+/// 中间隔得最短，别的比得出的它一定比得出；反过来也一样。
+fn dated(times: &Timeline, [lost, backs, held]: [&[usize]; 3], by_use: bool) -> Vec<Clash> {
+    let spans = |all: &[usize]| -> Vec<(Span, usize)> {
+        let known = all.iter().filter(|&&at| times.span(at).is_some());
+        known.map(|&at| (times.hours(at), at)).collect()
+    };
+    let (mut lost, mut held) = (spans(lost), spans(held));
+    let backs = Spans::new(spans(backs));
+    let missing = |&(lost, _): &(Span, usize), &(used, _): &(Span, usize)| {
+        let between = Span {
+            from: lost.from,
+            to: used.to,
+        };
+        backs.touch(between).is_none()
+    };
+    let mut found = Vec::new();
+    if by_use {
+        lost.sort_by_key(|&(span, at)| (span.to, at));
+        // 到这里为止，丢得最晚的那处。
+        let mut last = Vec::with_capacity(lost.len());
+        for one in &lost {
+            let old = last
+                .last()
+                .copied()
+                .filter(|old: &(Span, usize)| old.0.from >= one.0.from);
+            last.push(old.unwrap_or(*one));
+        }
+        for used in &held {
+            let before = lost.partition_point(|one| one.0.to < used.0.from);
+            let loss = before.checked_sub(1).map(|nth| last[nth]);
+            found.extend(
+                loss.filter(|loss| missing(loss, used))
+                    .map(|loss| (loss.1, used.1)),
+            );
+        }
+    } else {
+        held.sort_by_key(|&(span, at)| (Reverse(span.from), at));
+        // 从这里往后，用完得最早的那处。
+        let mut next = Vec::with_capacity(held.len());
+        for one in &held {
+            let old = next
+                .last()
+                .copied()
+                .filter(|old: &(Span, usize)| old.0.to <= one.0.to);
+            next.push(old.unwrap_or(*one));
+        }
+        for loss in &lost {
+            let after = held.partition_point(|one| one.0.from > loss.0.to);
+            let used = after.checked_sub(1).map(|nth| next[nth]);
+            found.extend(
+                used.filter(|used| missing(loss, used))
+                    .map(|used| (loss.1, used.1)),
+            );
+        }
+    }
+    found
 }
 
-impl Losses {
-    fn new(lost: Vec<(usize, When)>, backs: Vec<(Span, usize)>) -> Self {
-        let mut ends: Vec<i64> = backs.iter().map(|one| one.0.to).collect();
-        ends.sort_unstable();
-        let mut all: Vec<(usize, When, usize)> = lost
-            .into_iter()
-            .map(|(at, when)| {
-                let nth = ends.partition_point(|&end| end < when.span.from);
-                (at, when, nth)
-            })
-            .collect();
-        all.sort_by_key(|one| (one.1.end(), one.0));
-        let mut last = 0;
-        let latest = (0..all.len()).map(|nth| {
-            if all[nth].1.span.from > all[last].1.span.from {
-                last = nth;
+/// 有“三天后”牵着的，两两照实际隔的时间比，接不上的全给出来。
+/// 找回来的那处和两头都说不上先后的，不当成找回来过。
+fn linked(times: &Timeline, [lost, backs, held]: [&[usize]; 3]) -> Vec<Clash> {
+    // 每一处和每一回找回来：找回来的那回可不可能在中间，说不说得上隔了多久。
+    let around = |all: &[usize], clear: &dyn Fn(usize, usize) -> bool| -> Vec<Vec<_>> {
+        let one = |at: usize, back: usize| (!clear(at, back), times.near(at, back));
+        let row = |&at: &usize| backs.iter().map(|&back| one(at, back)).collect();
+        all.iter().map(row).collect()
+    };
+    let losses: Vec<Vec<(bool, bool)>> = around(lost, &|at, back| times.before(back, at));
+    let uses: Vec<Vec<(bool, bool)>> = around(held, &|at, back| times.before(at, back));
+    let mut found = Vec::new();
+    for (&used, after) in held.iter().zip(&uses) {
+        for (&loss, before) in lost.iter().zip(&losses) {
+            let mut both = before.iter().zip(after);
+            if times.before(loss, used)
+                && !both.any(|(one, other)| one.0 && other.0 && (one.1 || other.1))
+            {
+                found.push((loss, used));
             }
-            last
-        });
-        Self {
-            latest: latest.collect(),
-            all,
-            backs: Spans::new(backs),
         }
     }
-
-    /// 丢了以后、找回来以前。写的是一段时间的，只要可能找回来过就不算。
-    fn missing(&self, lost: &When, used: &When) -> bool {
-        lost.end() <= used.begin() && !self.returned(lost, used)
-    }
-
-    fn returned(&self, lost: &When, used: &When) -> bool {
-        let between = Span {
-            from: lost.span.from,
-            to: used.span.to,
-        };
-        self.backs.touch(between).is_some()
-    }
-
-    /// 这时候还在用，是和哪一回接不上。
-    ///
-    /// 写得粗的、写得细的都算：只要有一处能说清丢在前面、中间又没有找回来，就接不上。
-    /// 在它以前丢完的里面，丢得最晚的那处中间隔得最短，别的比得出的它一定比得出。
-    fn against(&self, used: &When) -> Option<usize> {
-        let before = self.all.partition_point(|one| one.1.end() <= used.begin());
-        let (_, lost, nth) = &self.all[self.latest[before.checked_sub(1)?]];
-        (!self.returned(lost, used)).then_some(*nth)
-    }
-
-    /// 每一回写了几处，头一处是最早丢完的。
-    fn spells(&self) -> BTreeMap<usize, Vec<usize>> {
-        let mut spells: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for &(at, _, nth) in &self.all {
-            spells.entry(nth).or_default().push(at);
-        }
-        spells
-    }
+    found
 }
 
 fn follow(table: &Table, ledger: &mut Ledger, track: &Track) {
-    let entries = &table.entries;
-    let all = || track.narrated.iter().chain(&track.told);
-    if all().all(|one| one.1 != State::Lost) {
+    let times = &table.times;
+    let all = || track.narrated.iter().chain(&track.told).map(|one| one.0);
+    let of = |all: &[(usize, State)], state: State| -> Vec<usize> {
+        let mut same: Vec<usize> = all
+            .iter()
+            .filter(|one| one.1 == state)
+            .map(|one| one.0)
+            .collect();
+        same.sort_by_key(|&at| (times.hours(at).to, at));
+        same
+    };
+    let lost = of(&track.narrated, State::Lost);
+    let told_lost = of(&track.told, State::Lost);
+    if lost.is_empty() && told_lost.is_empty() || track.narrated.is_empty() {
         return;
     }
-    let mut lines: BTreeMap<usize, Vec<(usize, State, When)>> = BTreeMap::new();
-    let mut undated_back = false;
-    for &(at, state) in &track.narrated {
-        match entries[at].when.filter(|when| when.span.closed()) {
-            Some(when) => lines.entry(when.line).or_default().push((at, state, when)),
-            None => {
-                undated_back |= state == State::Back;
-                ledger.skip(Rule::Thing, entries[at].no_time(), at);
-            }
-        }
+    let mut together = times.linked(all());
+    if together && all().count() > MAX_TOGETHER {
+        ledger.unfinished.insert(Rule::Thing);
+        together = false;
     }
-    let kept: &[Kept] = if undated_back {
+    let first_gone = track.gone.iter().map(|&at| times.hours(at).to).min();
+    let mut backs = of(&track.narrated, State::Back);
+    backs.retain(|&back| {
+        let after = if together {
+            track.gone.iter().any(|&gone| times.before(gone, back))
+        } else {
+            first_gone.is_some_and(|gone| gone < times.hours(back).from)
+        };
+        !(after && track.healed.contains(&back))
+    });
+    let held = of(&track.narrated, State::Held);
+    let told_held = of(&track.told, State::Held);
+    let strays = strays(times, [&lost, &told_lost], &backs, [&held, &told_held]);
+    for &at in &strays {
+        ledger.skip(Rule::Thing, table.no_time(at), at);
+    }
+    let kept: &[Kept] = if backs.iter().any(|at| strays.contains(at)) {
         &[Kept::PerhapsRecovered]
     } else {
         &[]
     };
-    let mut told: BTreeMap<usize, Vec<(usize, State, When)>> = BTreeMap::new();
-    for &(at, state) in &track.told {
-        let when = entries[at].when.filter(|when| when.span.closed());
-        match when.filter(|when| lines.contains_key(&when.line)) {
-            Some(when) => told.entry(when.line).or_default().push((at, state, when)),
-            None if track.narrated.is_empty() => {}
-            None => ledger.skip(Rule::Thing, entries[at].no_time(), at),
-        }
-    }
-    for (line, facts) in lines {
-        let of = |state: State| -> Vec<(usize, When)> {
-            let same = facts.iter().filter(move |one| one.1 == state);
-            same.map(|one| (one.0, one.2)).collect()
+    // 每一处在用的（丢了的）只留头一对。
+    let clashes = |lost: &[usize], held: &[usize], by_use: bool| -> BTreeMap<usize, usize> {
+        let all = if together {
+            linked(times, [lost, &backs, held])
+        } else {
+            dated(times, [lost, &backs, held], by_use)
         };
-        let backs = of(State::Back)
-            .iter()
-            .map(|one| (one.1.span, one.0))
-            .collect();
-        let losses = Losses::new(of(State::Lost), backs);
-        // 一回写过几处的都算参照那一边：重算时换了哪一处打头，也认得出是同一回。
-        let spells: BTreeMap<usize, (usize, Option<usize>)> = losses
-            .spells()
-            .into_iter()
-            .map(|(nth, all)| (nth, (all[0], ledger.side(all))))
-            .collect();
-        let mut used: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        let mut held = of(State::Held);
-        for (at, when) in &held {
-            if let Some(nth) = losses.against(when) {
-                used.entry(nth).or_default().push(*at);
-            }
+        let mut found = BTreeMap::new();
+        for (loss, used) in all {
+            let (at, against) = if by_use { (used, loss) } else { (loss, used) };
+            found.entry(at).or_insert(against);
         }
-        for (nth, items) in used {
-            hang(table, ledger, items, spells[&nth], kept);
-        }
-        // 嘴里说丢了的，和叙述里后来在用的比：用完得最早的那处中间隔得最短。
-        held.sort_by_key(|one| (one.1.begin(), one.0));
-        let mut soonest: Vec<usize> = (0..held.len()).collect();
-        for nth in (1..held.len()).rev() {
-            let next = soonest[nth];
-            if held[next].1.span.to < held[nth - 1].1.span.to {
-                soonest[nth - 1] = next;
-            }
-        }
-        for &(at, state, when) in told.get(&line).into_iter().flatten() {
-            let against = match state {
-                State::Held => losses.against(&when).map(|nth| spells[&nth]),
-                State::Lost => {
-                    let next = held.partition_point(|one| one.1.begin() < when.end());
-                    let using = soonest.get(next).map(|&nth| held[nth]);
-                    using
-                        .filter(|using| losses.missing(&when, &using.1))
-                        .map(|using| (using.0, None))
-                }
-                State::Back => None,
-            };
-            if let Some((against, side)) = against {
-                let name = |at: usize| format!("“{}”", entries[at].name());
-                let note = format!("按书中时间排，{}和{}接不上。", name(at), name(against));
-                ledger.hang_one(Rule::Thing, at, vec![against], side, note, kept);
-            }
-        }
+        found
+    };
+    // 两次“丢了”中间没有找回来的，说的是同一回。
+    let mut ends: Vec<i64> = backs.iter().map(|&at| times.hours(at).to).collect();
+    ends.sort_unstable();
+    let mut spells: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
+    for &at in &lost {
+        let nth = if together {
+            let before = backs.iter().filter(|&&back| times.before(back, at));
+            before.copied().collect()
+        } else {
+            vec![ends.partition_point(|&end| end < times.hours(at).from)]
+        };
+        spells.entry(nth).or_default().push(at);
     }
+    // 一回写过几处的都算参照那一边：重算时换了哪一处打头，也认得出是同一回。
+    let mut spell_of = HashMap::new();
+    let spells: Vec<(Vec<usize>, usize)> = spells
+        .into_values()
+        .zip(0..)
+        .map(|(all, nth)| {
+            spell_of.extend(all.iter().map(|&at| (at, nth)));
+            (all.clone(), ledger.side(all))
+        })
+        .collect();
+    // 对照的是这一回里最早丢完、又说得清在它前面的那处。
+    let first = |loss: usize, at: usize| {
+        let mut all = spells[spell_of[&loss]].0.iter().copied();
+        all.find(|&one| times.before(one, at)).unwrap_or(loss)
+    };
+    let mut again: BTreeMap<usize, (Vec<usize>, BTreeSet<usize>)> = BTreeMap::new();
+    for (at, loss) in clashes(&lost, &held, true) {
+        let (items, against) = again.entry(spell_of[&loss]).or_default();
+        items.push(at);
+        against.insert(first(loss, at));
+    }
+    for (nth, (items, against)) in again {
+        let (all, side) = &spells[nth];
+        let against = all.iter().copied().filter(|at| against.contains(at));
+        hang(table, ledger, items, (against.collect(), *side), kept);
+    }
+    // 嘴里说还在用的，和叙述里丢了的比；嘴里说丢了的，和叙述里后来在用的比。
+    let mut told: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+    for (at, loss) in clashes(&lost, &told_held, true) {
+        told.push((at, first(loss, at), vec![spells[spell_of[&loss]].1]));
+    }
+    for (at, used) in clashes(&told_lost, &held, false) {
+        told.push((at, used, Vec::new()));
+    }
+    told.sort_unstable();
+    for (at, against, side) in told {
+        let name = |at: usize| format!("“{}”", table.entries[at].name());
+        let note = format!("按书中时间排，{}和{}接不上。", name(at), name(against));
+        ledger.hang_one(Rule::Thing, at, vec![against], side, note, kept);
+    }
+}
+
+/// 和要对的那一头都说不上隔了多久的。没有可对的，只算压根没有时间的。
+fn strays(
+    times: &Timeline,
+    [lost, told_lost]: [&[usize]; 2],
+    backs: &[usize],
+    [held, told_held]: [&[usize]; 2],
+) -> BTreeSet<usize> {
+    let any_lost = [lost, told_lost].concat();
+    let any_held = [held, told_held].concat();
+    let any = [&any_lost[..], &any_held].concat();
+    let pairs: [(&[usize], &[usize]); 5] = [
+        (lost, &any_held),
+        (held, &any_lost),
+        (backs, &any),
+        (told_lost, held),
+        (told_held, lost),
+    ];
+    let strays = pairs.map(|(all, others)| times.strays(all, others));
+    strays.into_iter().flatten().collect()
 }
 
 /// 丢了的这一回以后又在用的几处，出一条。
@@ -497,119 +496,30 @@ fn hang(
     table: &Table,
     ledger: &mut Ledger,
     items: Vec<usize>,
-    (loss, side): (usize, Option<usize>),
+    (losses, side): (Vec<usize>, usize),
     kept: &[Kept],
 ) {
     let entries = &table.entries;
-    let name = |at: usize| format!("“{}”", entries[at].name());
-    let names: Vec<String> = items.iter().map(|&at| name(at)).collect();
+    let names = |all: &[usize]| {
+        let name = |&at: &usize| format!("“{}”", entries[at].name());
+        all.iter().map(name).collect::<Vec<_>>().join("、")
+    };
     ledger.hang(Draft {
         rule: Rule::Thing,
         tier: Tier::Narrated,
         // 键是丢的这一回，后面又添了几处在用都不变。
-        key: entries[loss].tag.clone(),
-        person: entries[loss].who.first().copied(),
+        key: entries[losses[0]].tag.clone(),
+        person: entries[losses[0]].who.first().copied(),
+        note: format!(
+            "按书中时间排，{}之后又有{}。",
+            names(&losses),
+            names(&items)
+        ),
         items,
-        against: vec![loss],
-        side,
-        note: format!("按书中时间排，{}之后又有{}。", name(loss), names.join("、")),
+        against: losses,
+        side: vec![side],
         kept: kept.iter().copied().collect(),
     });
-}
-
-/// 说的是哪样东西，丢了、找回来了，还是在用。认不出是什么东西、说不准有没有的是 `None`。
-fn possession(value: &str, said: &str) -> Option<(String, State)> {
-    // 原话没说怎么样的，看规范值；两边都没说的，就是还在用。
-    let state = became(value)
-        .or_else(|| became(said))
-        .unwrap_or(Some(State::Held))?;
-    named(said).map(|name| (name, state))
-}
-
-/// 一句话说东西怎么样了。没提的是 `None`，提了却说不准的是 `Some(None)`。
-fn became(text: &str) -> Option<Option<State>> {
-    let lost = says(text, LOST);
-    // “以为丢了，其实没丢”
-    if has(text, NOT_SO) && lost != Some(false) {
-        return Some(None);
-    }
-    let another = says(text, ANOTHER) == Some(true);
-    Some(Some(match (says(text, RECOVERED), lost) {
-        _ if lost_again(text) => State::Lost,
-        (Some(true), _) => State::Back,
-        _ if another => State::Back,
-        // “一直没找到”“找不回来了”
-        (Some(false), _) | (None, Some(true)) => State::Lost,
-        (None, Some(false)) => State::Held,
-        (None, None) => {
-            let having = mentions(text, &[HAVING]);
-            let none = !having.is_empty() && having.iter().all(|one| !one.yes);
-            return none.then_some(None);
-        }
-    }))
-}
-
-/// “修好了又摔坏了”。“找回了丢掉的怀表”不是。
-fn lost_again(text: &str) -> bool {
-    let said = mentions(text, &[RECOVERED, LOST]);
-    let Some([back, lost]) = said.last_chunk() else {
-        return false;
-    };
-    let between: String = text.chars().take(lost.at.0).skip(back.at.1).collect();
-    let then = has(&between, &["又", "再", "还是", "最后", "终究"]);
-    (back.list, lost.list) == (0, 1) && back.yes && lost.yes && then
-}
-
-/// 东西前面的动词。
-const HOLDING: &[&str] = &[
-    "戴着", "拿着", "掏出", "取出", "佩着", "佩戴", "挂着", "揣着", "带着", "握着", "使用", "持有",
-    "拥有", "随身", "用", "有", "戴", "拿",
-];
-/// 东西后面跟着这些，说的就是它怎么样了，不是它的叫法。
-const THEN: &[&str] = &[
-    "掉", "落", "沉", "被人", "被他", "被她", "被日", "给", "让", "不", "没", "早", "已", "又",
-    "还", "在", "是", "看", "也", "仍", "一直", "放", "忘", "留", "再", "未", "从没", "从未",
-    "从来", "从此", "始终", "终究", "到底", "谁", "找不", "寻不", "修不", "至今", "后来", "当时",
-    "终于", "总算", "忽然", "突然", "其实", "竟", "却", "就",
-];
-/// “再也没找到怀表”“一直没能找回怀表”：东西前面这些也不是它的叫法。
-const SAID_BEFORE: &[&str] = &[
-    "一直",
-    "始终",
-    "终于",
-    "总算",
-    "找不到",
-    "找不着",
-    "找不回",
-    "来过",
-    "来了",
-];
-
-/// 是什么东西。“父亲留下的那块怀表掉进江里丢了”只留“怀表”。
-fn named(said: &str) -> Option<String> {
-    let text = said.split([':', '|']).next()?;
-    let mut name = text.rsplit('的').find(|part| !part.is_empty())?;
-    loop {
-        let before = name;
-        let words = SAID_BEFORE.iter().chain(HOLDING).chain(LOST);
-        for lead in words.chain(RECOVERED).chain(ANOTHER) {
-            name = name.strip_prefix(lead).unwrap_or(name);
-        }
-        name = name.trim_start_matches(|c| "了着过把将又还仍也在是再没未不能曾".contains(c));
-        if name == before {
-            break;
-        }
-    }
-    let bare =
-        name.trim_start_matches(|c| "一两几那这块只把个件封支枝枚串条张本副顶对双".contains(c));
-    let name = if bare.is_empty() { name } else { bare };
-    let tails = THEN.iter().chain(LOST).chain(RECOVERED).chain(ANOTHER);
-    let end = tails.filter_map(|tail| name.find(tail).filter(|at| *at > 0));
-    let name = &name[..end.min().unwrap_or(name.len())];
-    // 再长就是一句话，不是一样东西的叫法。
-    (1..=8)
-        .contains(&name.chars().count())
-        .then(|| name.to_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -642,11 +552,14 @@ const PARTS: [&[&str]; 5] = [
     &["臂", "胳膊", "手", "肘", "四肢"],
 ];
 
+/// 哪一处身体、哪一边、怎么样了，说的是不是手脚没了、装了假的。
+type Hurt = (usize, Side, State, bool);
+
 /// 说到哪几处身体、哪一边，残了、治好了，还是完好。会自己长好的伤不算残，是空的；认不出的是 `None`。
-fn injury(value: &str, said: &str) -> Option<Vec<(usize, Side, State)>> {
-    let state = match condition(value).or_else(|| condition(said))? {
+fn injury(value: &str, said: &str) -> Option<Vec<Hurt>> {
+    let (state, limb) = match condition(value).or_else(|| condition(said))? {
         Condition::Passing => return Some(Vec::new()),
-        Condition::Lasting(state) => state,
+        Condition::Lasting(state, limb) => (state, limb),
     };
     // “动了手术”说的不是手。
     let text = format!("{value}，{said}").replace("手术", "");
@@ -659,7 +572,7 @@ fn injury(value: &str, said: &str) -> Option<Vec<(usize, Side, State)>> {
         .iter()
         .enumerate()
         .filter(|(_, words)| has(&text, words));
-    let found: Vec<_> = parts.map(|(part, _)| (part, side, state)).collect();
+    let found: Vec<_> = parts.map(|(part, _)| (part, side, state, limb)).collect();
     // “落下残疾”没说是哪里，比不了。
     (!found.is_empty()).then_some(found)
 }
@@ -669,17 +582,17 @@ fn injury(value: &str, said: &str) -> Option<Vec<(usize, Side, State)>> {
 enum Condition {
     /// 过些日子自己会好，或者没真的伤着。
     Passing,
-    Lasting(State),
+    /// 残了、好了；说的是不是手脚没了、装了假的。
+    Lasting(State, bool),
 }
 
 fn condition(text: &str) -> Option<Condition> {
     use Condition::{Lasting, Passing};
     if says(text, FALSE_LIMB) == Some(true) {
-        return Some(Lasting(State::Back));
+        return Some(Lasting(State::Back, true));
     }
     let hurt = |text: &str| mentions(text, &[GONE, CRIPPLED]).iter().any(|one| one.yes);
-    let clauses = || text.split(['，', '。', '；', '！', '？', ',', ';']);
-    if clauses().any(|part| hurt(part) && has(part, FALSE_ALARM)) {
+    if clauses(text).any(|part| hurt(part) && has(part, FALSE_ALARM)) {
         return Some(Passing);
     }
     // “双目失明，不过是暂时的”：说不准。
@@ -688,19 +601,35 @@ fn condition(text: &str) -> Option<Condition> {
     }
     let (gone, crippled) = (says(text, GONE), says(text, CRIPPLED));
     if gone == Some(true) || says(text, &["保住"]) == Some(false) {
-        return Some(Lasting(State::Lost));
+        return Some(Lasting(State::Lost, true));
     }
-    if says(text, CURED) == Some(true) {
-        return Some(Lasting(State::Back));
+    let fit = says(text, FIT) == Some(true);
+    let cured = says(text, CURED) == Some(true) || fit && has(text, AGAIN);
+    if cured && !crippled_again(text) {
+        return Some(Lasting(State::Back, false));
     }
     if crippled == Some(true) {
-        return Some(Lasting(State::Lost));
+        return Some(Lasting(State::Lost, false));
     }
     let both = has(text, PAIRS) && !has(text, &["不", "没", "无", "失"]);
-    if gone.or(crippled) == Some(false) || says(text, FIT) == Some(true) || both {
-        return Some(Lasting(State::Held));
+    if gone.or(crippled) == Some(false) || fit || both {
+        return Some(Lasting(State::Held, false));
     }
     has(text, PASSING).then_some(Passing)
+}
+
+/// “治好了，后来又瞎了”。“治好了失明的双眼”不是。
+fn crippled_again(text: &str) -> bool {
+    let said = mentions(text, &[CURED, CRIPPLED]);
+    let Some([cured, hurt]) = said.last_chunk() else {
+        return false;
+    };
+    let between = text.chars().take(hurt.at.0).skip(cured.at.1);
+    let then = has(
+        &between.collect::<String>(),
+        &["又", "再", "还是", "最后", "终究", "后来", "却"],
+    );
+    (cured.list, hurt.list) == (0, 1) && cured.yes && hurt.yes && then
 }
 
 #[cfg(test)]
@@ -708,52 +637,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn things_and_what_became_of_them() {
-        let named = |value: &str| possession(value, value);
-        for (value, state) in [
-            ("怀表", State::Held),
-            ("一块怀表", State::Held),
-            ("戴着父亲留下的那块怀表", State::Held),
-            ("怀表丢了", State::Lost),
-            ("丢了怀表", State::Lost),
-            ("怀表掉进江里丢了", State::Lost),
-            ("父亲留下的怀表早就丢了", State::Lost),
-            ("怀表找回来了", State::Back),
-            ("怀表被人偷走了", State::Lost),
-            ("怀表至今下落不明", State::Lost),
-            ("怀表修好了又摔坏了", State::Lost),
-            ("找回了丢掉的怀表", State::Back),
-            ("怀表沉到江底，捞不上来", State::Lost),
-            ("怀表沉到江底，捞了三天才捞上来", State::Back),
-            ("再也没能找回那块怀表", State::Lost),
-        ] {
-            assert_eq!(named(value), Some(("怀表".into(), state)), "{value}");
-        }
-        for (value, state) in [
-            ("把怀表当了换米", State::Lost),
-            ("怀表其实没丢", State::Held),
-        ] {
-            assert_eq!(
-                possession(value, "怀表"),
-                Some(("怀表".into(), state)),
-                "{value}"
-            );
-        }
-        assert_eq!(named("没有怀表"), None);
-        assert_eq!(named("想买一块怀表"), None);
-    }
-
-    #[test]
     fn lasting_injuries_only() {
         let injury = |text: &str| super::injury(text, text);
-        for (text, part, side, state) in [
-            ("左腿截肢", 3, Side::Left, State::Lost),
-            ("左腿做了截肢手术", 3, Side::Left, State::Lost),
-            ("双目失明", 0, Side::Either, State::Lost),
-            ("健步如飞", 3, Side::Either, State::Held),
-            ("左腿装了假肢", 3, Side::Left, State::Back),
+        for (text, part, side, state, limb) in [
+            ("左腿截肢", 3, Side::Left, State::Lost, true),
+            ("左腿做了截肢手术", 3, Side::Left, State::Lost, true),
+            ("双目失明", 0, Side::Either, State::Lost, false),
+            ("右腿治好了，后来又瘸了", 3, Side::Right, State::Lost, false),
+            ("治好了失明的双眼", 0, Side::Either, State::Back, false),
+            ("健步如飞", 3, Side::Either, State::Held, false),
+            ("左腿装了假肢", 3, Side::Left, State::Back, true),
         ] {
-            assert_eq!(injury(text), Some(vec![(part, side, state)]), "{text}");
+            assert_eq!(
+                injury(text),
+                Some(vec![(part, side, state, limb)]),
+                "{text}"
+            );
         }
         for text in ["左腿骨折", "嗓子哑了", "短暂失明", "差点瞎了", "受了凉"] {
             assert_eq!(injury(text), Some(Vec::new()), "{text}");

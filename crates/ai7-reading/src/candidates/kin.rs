@@ -24,8 +24,10 @@ struct Term {
     /// 比对方高几辈。
     up: i64,
     male: Option<bool>,
-    /// 同辈里比对方大，还是小。
+    /// 同辈里排在对方前面，还是后面。嫂子、姐夫照她丈夫、他妻子排，不是说年纪大。
     elder: Option<bool>,
+    /// 表哥、表妹这些：可以成亲。
+    cousin: bool,
     /// 有两种意思的，另一种是哪一类：“小叔”是父亲的弟弟，也是丈夫的弟弟。那一种都是平辈。
     or: Option<&'static str>,
 }
@@ -149,18 +151,32 @@ const TERMS: &[Row] = &[
     (&["外甥"], "外甥", -1, MALE, None),
     (&["侄女"], "侄", -1, FEMALE, None),
     (&["侄子", "侄儿"], "侄", -1, MALE, None),
-    (&["嫂子", "嫂嫂", "嫂"], "嫂", 0, FEMALE, None),
-    (&["弟媳妇", "弟媳", "弟妹"], "弟媳", 0, FEMALE, None),
-    (&["姐夫"], "姐夫", 0, MALE, None),
-    (&["妹夫"], "妹夫", 0, MALE, None),
-    (&["大伯子"], "夫兄姐", 0, MALE, None),
-    (&["大姑子"], "夫兄姐", 0, FEMALE, None),
-    (&["小叔子"], "夫弟妹", 0, MALE, None),
-    (&["小姑子"], "夫弟妹", 0, FEMALE, None),
-    (&["大舅子", "大舅哥"], "妻兄姐", 0, MALE, None),
-    (&["大姨子"], "妻兄姐", 0, FEMALE, None),
-    (&["小舅子"], "妻弟妹", 0, MALE, None),
-    (&["小姨子"], "妻弟妹", 0, FEMALE, None),
+    (&["嫂子", "嫂嫂", "嫂"], "嫂", 0, FEMALE, Some(true)),
+    (&["弟媳妇", "弟媳", "弟妹"], "弟媳", 0, FEMALE, Some(false)),
+    (&["姐夫"], "姐夫", 0, MALE, Some(true)),
+    (&["妹夫"], "妹夫", 0, MALE, Some(false)),
+    (&["大伯子", "夫兄"], "夫兄姐", 0, MALE, Some(true)),
+    (&["大姑子", "夫姐"], "夫兄姐", 0, FEMALE, Some(true)),
+    (&["小叔子", "夫弟"], "夫弟妹", 0, MALE, Some(false)),
+    (&["小姑子", "夫妹"], "夫弟妹", 0, FEMALE, Some(false)),
+    (
+        &["大舅子", "大舅哥", "内兄", "妻兄", "舅兄"],
+        "妻兄姐",
+        0,
+        MALE,
+        Some(true),
+    ),
+    (&["大姨子", "妻姐", "姨姐"], "妻兄姐", 0, FEMALE, Some(true)),
+    (&["小舅子", "内弟", "妻弟"], "妻弟妹", 0, MALE, Some(false)),
+    (
+        &["小姨子", "内妹", "妻妹", "姨妹"],
+        "妻弟妹",
+        0,
+        FEMALE,
+        Some(false),
+    ),
+    // 妻子的哥哥或者弟弟，见 [`TWO_WAYS`]。
+    (&["妻舅"], "妻兄姐", 0, MALE, None),
     (&["丈夫", "老公", "夫君"], "配偶", 0, MALE, None),
     (
         &["妻子", "老婆", "太太", "夫人", "妻"],
@@ -227,38 +243,46 @@ const TWO_WAYS: &[(&str, &str)] = &[
     ("大姨", "妻兄姐"),
     ("小舅", "妻弟妹"),
     ("小姨", "妻弟妹"),
+    ("妻舅", "妻弟妹"),
 ];
 
-/// 哪一类，反过来对方是这个人的哪一类。
-const CLASSES: &[(&[&str], &str, &str)] = &[
-    (&["高祖"], "高祖", "玄孙"),
-    (&["玄孙"], "玄孙", "高祖"),
-    (&["曾祖"], "曾祖", "曾孙"),
-    (&["曾孙"], "曾孙", "曾祖"),
-    (&["祖父", "祖母"], "祖", "孙"),
-    (&["孙"], "孙", "祖"),
-    (&["外祖父", "外祖母"], "外祖", "外孙"),
-    (&["外孙"], "外孙", "外祖"),
-    (&["父", "母"], "父母", "子女"),
-    (&["子", "女"], "子女", "父母"),
-    (&["岳父", "岳母"], "岳父母", "女婿"),
-    (&["女婿"], "女婿", "岳父母"),
-    (&["公公", "婆婆"], "公婆", "儿媳"),
-    (&["儿媳"], "儿媳", "公婆"),
-    (&["伯", "叔", "姑", "伯母", "婶", "姑父"], "伯叔姑", "侄"),
-    (&["侄"], "侄", "伯叔姑"),
-    (&["舅", "姨", "舅母", "姨父"], "舅姨", "外甥"),
-    (&["外甥"], "外甥", "舅姨"),
-    (&["配偶"], "配偶", "配偶"),
-    (&["同胞", "哥", "姐", "弟", "妹"], "同胞", "同胞"),
-    (&["嫂"], "嫂", "夫弟妹"),
-    (&["夫弟妹"], "夫弟妹", "嫂"),
-    (&["弟媳"], "弟媳", "夫兄姐"),
-    (&["夫兄姐"], "夫兄姐", "弟媳"),
-    (&["姐夫"], "姐夫", "妻弟妹"),
-    (&["妻弟妹"], "妻弟妹", "姐夫"),
-    (&["妹夫"], "妹夫", "妻兄姐"),
-    (&["妻兄姐"], "妻兄姐", "妹夫"),
+/// 哪一类，反过来对方可以是这个人的哪几类。
+///
+/// 平辈的姻亲不止一种：“嫂子”是哥哥的妻子，也是丈夫的嫂子（她叫对方弟媳）、妻子的嫂子（她叫对方妹夫）；
+/// 跟着丈夫、妻子叫的，对方也可以是弟弟、妹妹。
+const CLASSES: &[(&[&str], &str, &[&str])] = &[
+    (&["高祖"], "高祖", &["玄孙"]),
+    (&["玄孙"], "玄孙", &["高祖"]),
+    (&["曾祖"], "曾祖", &["曾孙"]),
+    (&["曾孙"], "曾孙", &["曾祖"]),
+    (&["祖父", "祖母"], "祖", &["孙"]),
+    (&["孙"], "孙", &["祖"]),
+    (&["外祖父", "外祖母"], "外祖", &["外孙"]),
+    (&["外孙"], "外孙", &["外祖"]),
+    (&["父", "母"], "父母", &["子女"]),
+    (&["子", "女"], "子女", &["父母"]),
+    (&["岳父", "岳母"], "岳父母", &["女婿"]),
+    (&["女婿"], "女婿", &["岳父母"]),
+    (&["公公", "婆婆"], "公婆", &["儿媳"]),
+    (&["儿媳"], "儿媳", &["公婆"]),
+    (&["伯", "叔", "姑", "伯母", "婶", "姑父"], "伯叔姑", &["侄"]),
+    (&["侄"], "侄", &["伯叔姑"]),
+    (&["舅", "姨", "舅母", "姨父"], "舅姨", &["外甥"]),
+    (&["外甥"], "外甥", &["舅姨"]),
+    (&["配偶"], "配偶", &["配偶"]),
+    (
+        &["同胞", "哥", "姐", "弟", "妹"],
+        "同胞",
+        &["同胞", "嫂", "弟媳", "姐夫", "妹夫"],
+    ),
+    (&["嫂"], "嫂", &["夫弟妹", "弟媳", "妹夫", "同胞"]),
+    (&["弟媳"], "弟媳", &["夫兄姐", "嫂", "同胞"]),
+    (&["姐夫"], "姐夫", &["妻弟妹", "妹夫", "同胞"]),
+    (&["妹夫"], "妹夫", &["妻兄姐", "姐夫", "嫂", "同胞"]),
+    (&["夫弟妹"], "夫弟妹", &["嫂"]),
+    (&["夫兄姐"], "夫兄姐", &["弟媳"]),
+    (&["妻弟妹"], "妻弟妹", &["姐夫"]),
+    (&["妻兄姐"], "妻兄姐", &["妹夫"]),
 ];
 
 /// 前面有这些字的不是亲属：师父、徒弟、干爹、义兄、学姐、教母、把兄弟。
@@ -297,7 +321,7 @@ const NOT_THESE: &[&str] = &[
 ];
 
 impl Term {
-    fn classes(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+    fn classes(self) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
         let of = |kind: &'static str| {
             let row = CLASSES.iter().find(|row| row.0.contains(&kind));
             row.map(|row| (row.1, row.2))
@@ -314,11 +338,15 @@ impl Term {
         let plain = |term: Self| ["同胞", "配偶"].contains(&term.kind);
         let shared = || {
             self.classes()
-                .any(|one| other.classes().any(|two| one == two))
+                .any(|one| other.classes().any(|two| one.0 == two.0))
         };
         // “小叔”也可以是“小叔子”。
         let or = |one: Self, two: Self| one.or == Some(two.kind) && fits(one.male, two.male);
+        let married =
+            |one: Self, two: Self| one.cousin && two.kind == "配偶" && fits(one.male, two.male);
         self.kind == other.kind
+            || married(self, other)
+            || married(other, self)
             || or(self, other)
             || or(other, self)
             || (plain(self) || plain(other))
@@ -329,11 +357,16 @@ impl Term {
 
     /// 甲是乙的这个，乙是甲的那个，说得通。
     fn answers(self, other: Self) -> bool {
-        let back = |one: (&str, &str)| other.classes().any(|two| one.1 == two.0);
+        let mut all = self.classes();
+        let known = all.any(|one| other.classes().any(|two| one.1.contains(&two.0)));
         let alike = |one: Option<bool>, other: Option<bool>| one.is_some() && one == other;
-        self.classes().any(back)
+        let couple = [self, other].map(|one| one.kind == "配偶");
+        let married = couple == [true, false] && other.cousin
+            || couple == [false, true] && self.cousin
+            || known;
+        married
             && !alike(self.elder, other.elder)
-            && !(self.kind == "配偶" && alike(self.male, other.male))
+            && !(couple.contains(&true) && alike(self.male, other.male))
     }
 
     /// 高这么几辈，说不说得通。
@@ -355,14 +388,17 @@ fn suffix(text: &str) -> Option<(&str, Term)> {
         .find(|one| one.0.ends_with(word) && text.ends_with(one.0))
         .map(|one| one.1);
     let &(_, kind, up, male, elder) = row;
+    let before = &text[..text.len() - word.len()];
+    let sibling = ["同胞", "哥", "姐", "弟", "妹"].contains(&kind);
     let term = Term {
         kind,
         up,
         male,
         elder,
+        cousin: sibling && before.ends_with('表'),
         or,
     };
-    Some((&text[..text.len() - word.len()], term))
+    Some((before, term))
 }
 
 /// 句尾的亲属称呼。
@@ -622,7 +658,7 @@ fn pairs(table: &Table, ledger: &mut Ledger, ties: &[Tie], told: &[Tie]) -> BTre
         let side = ledger.side(all);
         for (at, against, path) in hung {
             if let Some(path) = path {
-                broken(table, ledger, at, path, side);
+                broken(table, ledger, at, path, vec![side]);
                 continue;
             }
             let first = against.all[0];
@@ -631,7 +667,7 @@ fn pairs(table: &Table, ledger: &mut Ledger, ties: &[Tie], told: &[Tie]) -> BTre
                 table.entries[at].name(),
                 table.entries[first].name()
             );
-            ledger.hang_one(Rule::Kin, at, vec![first], side, note, &[]);
+            ledger.hang_one(Rule::Kin, at, vec![first], vec![side], note, &[]);
         }
     }
     settled
@@ -647,13 +683,13 @@ fn generations(table: &Table, ledger: &mut Ledger, ties: &[Tie], told: &[Tie]) {
             continue;
         }
         match tree.path(tie) {
-            Some(path) => broken(table, ledger, tie.at, path, None),
+            Some(path) => broken(table, ledger, tie.at, path, Vec::new()),
             None => ledger.skip(Rule::Kin, Reason::TooFar, tie.at),
         }
     }
 }
 
-fn broken(table: &Table, ledger: &mut Ledger, item: usize, path: Vec<usize>, side: Option<usize>) {
+fn broken(table: &Table, ledger: &mut Ledger, item: usize, path: Vec<usize>, side: Vec<usize>) {
     let note = format!(
         "“{}”和这几条连起来辈分对不上：{}。",
         table.entries[item].name(),
@@ -774,6 +810,8 @@ impl Forest {
 fn elders(ledger: &Ledger, ties: &[Tie]) -> Vec<(usize, usize, usize)> {
     ties.iter()
         .filter(|tie| !ledger.is_hung(Rule::Kin, tie.at))
+        // 只有哥哥姐姐、弟弟妹妹说的是年纪大小。
+        .filter(|tie| ["哥", "姐", "弟", "妹"].contains(&tie.term.kind))
         .filter_map(|tie| match tie.term.elder? {
             true => Some((tie.person, tie.other, tie.at)),
             false => Some((tie.other, tie.person, tie.at)),
@@ -863,7 +901,7 @@ fn circle(table: &Table, ledger: &mut Ledger, item: usize, rest: Vec<usize>) {
         table.entries[item].name(),
         names(table, &rest)
     );
-    ledger.hang_one(Rule::Kin, item, rest, None, note, &[]);
+    ledger.hang_one(Rule::Kin, item, rest, Vec::new(), note, &[]);
 }
 
 /// 比一个人小的有哪些，各是从谁、靠哪一条连过来的。
@@ -988,7 +1026,7 @@ fn sex(table: &Table, ledger: &mut Ledger, person: usize, Sexes { narrated, told
                 table.entries[*at].name(),
                 table.entries[first].name()
             );
-            ledger.hang_one(Rule::Kin, *at, vec![first], side, note, &[]);
+            ledger.hang_one(Rule::Kin, *at, vec![first], vec![side], note, &[]);
         }
         return;
     }
@@ -1013,7 +1051,7 @@ fn sex(table: &Table, ledger: &mut Ledger, person: usize, Sexes { narrated, told
         person: Some(person),
         items,
         against: vec![against[0]],
-        side,
+        side: vec![side],
         note,
         kept: BTreeSet::new(),
     });

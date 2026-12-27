@@ -146,6 +146,42 @@ fn one_chain(count: usize) -> Book {
     book
 }
 
+/// 时间全靠“第二天”牵着：生死、东西、差事、年龄、地点都有。`each` 条归一个人，一个人一串。
+fn told_day_by_day(count: usize, each: usize) -> Book {
+    let mut book = Book::default();
+    for at in 0..count {
+        let chapter = 1 + at as u32 * 100 / count as u32;
+        let name = format!("人{}", at / each);
+        let time = if at % each == 0 {
+            "1937年3月5日"
+        } else {
+            "第二天"
+        };
+        let (what, value) = match at % 7 {
+            0 => (Whereabouts, format!("第{at}街")),
+            1 => (Possession, "怀表丢了".to_owned()),
+            2 => (Possession, "掏出怀表".to_owned()),
+            3 => (Role, format!("第{at}号差事")),
+            4 => (Age, format!("{}岁", at % 90 + 1)),
+            5 => (Health, "左腿截肢".to_owned()),
+            _ => (Alive, ["活着", "战死"][at / 7 % 2].to_owned()),
+        };
+        let item = book.fact(chapter, &name, what, &value, time);
+        if at % each > 0 {
+            book.after(item, Item::Fact(at - 1));
+        }
+    }
+    book
+}
+
+fn short_chains(count: usize) -> Book {
+    told_day_by_day(count, 50)
+}
+
+fn one_life_in_a_chain(count: usize) -> Book {
+    told_day_by_day(count, count)
+}
+
 /// 算一遍要多久。
 fn spent(book: &Book) -> Duration {
     let start = Instant::now();
@@ -161,6 +197,8 @@ fn twice_the_facts_take_about_twice_as_long() {
         ("一个人", one_person),
         ("同名", namesakes),
         ("一长串", one_chain),
+        ("一人一串", short_chains),
+        ("一个人一长串", one_life_in_a_chain),
     ] {
         let (few, many) = (make(2_500), make(10_000));
         let (mut small, mut large) = (Duration::MAX, Duration::MAX);

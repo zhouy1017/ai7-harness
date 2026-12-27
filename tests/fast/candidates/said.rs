@@ -64,6 +64,17 @@ fn not_coming_back_alive_is_a_death() {
         "投江死了",
         "活着的时候常来，去年病逝",
         "不是假死，是真的死了",
+        "没能活下来",
+        "没挺过来",
+        "没抢救过来",
+        "没能抢救过来",
+        "终究没抢救过来",
+        "抢救了一夜，没抢救过来",
+        "没有抢救回来",
+        "没能挽救过来",
+        "抢救无效",
+        "抢救无效死亡",
+        "医生没有把他抢救过来",
     ] {
         for normalized in [None, Some("死亡"), Some("已死亡")] {
             let mut book = Book::default();
@@ -99,6 +110,13 @@ fn not_dying_is_not_a_death() {
         "幸存",
         "还在世",
         "不但活着，还升了官",
+        "抢救过来了",
+        "抢救了一夜，抢救回来了",
+        "没过多久就抢救过来了",
+        "没几天就活着回来了",
+        "没等医生来就抢救过来了",
+        "侥幸活了下来",
+        "好歹保住了命",
     ] {
         let mut book = Book::default();
         let alive = book.fact(3, "老魏", Alive, value, "1939年");
@@ -111,6 +129,207 @@ fn not_dying_is_not_a_death() {
         assert_eq!(report.candidates.len(), 1, "{value}");
         assert_eq!(report.candidates[0].against, [death]);
         assert!(report.candidates[0].items.contains(&alive), "{value}");
+    }
+}
+
+/// “没”字管不管得到“活着”说不准的，不当他死了，也不当他还在，记下来。
+#[test]
+fn hardly_anyone_came_back_alive() {
+    for value in [
+        "没几个活着回来的",
+        "没见他活着回来",
+        "再没人见他活着",
+        "没听说谁还活着",
+        "无人见他活着回来",
+    ] {
+        let mut book = Book::default();
+        let odd = book.fact(3, "老魏", Alive, value, "1939年");
+        book.fact(9, "老魏", Whereabouts, "茶馆", "1942年");
+        let report = nothing(&book, value);
+        assert_eq!(unchecked(&report, Rule::Life, Reason::Value), [odd]);
+        // 先写了战死的，这句也不是人还在。
+        book.fact(1, "老魏", Alive, "战死", "1935年");
+        let report = book.run();
+        assert_eq!(report.candidates.len(), 1, "{value}");
+        assert!(!report.candidates[0].items.contains(&odd), "{value}");
+        assert_eq!(unchecked(&report, Rule::Life, Reason::Value), [odd]);
+    }
+}
+
+/// 死了以后，说的话里带着丧事、别人的死、说起谁：是不是他本人在场，看他在那句话里做什么。
+#[test]
+fn who_is_there_when_someone_dies_or_is_buried() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Is {
+        Present,
+        Absent,
+        /// 看不出来，记下来。
+        Unsure,
+    }
+    use Is::*;
+    let check = |fill: &dyn Fn(&mut Book) -> Item, is: Is, why: &str| {
+        let mut book = Book::default();
+        let death = book.fact(3, "老魏", Alive, "战死", "1939年3月");
+        let after = fill(&mut book);
+        let report = book.run();
+        let found: Vec<_> = report
+            .candidates
+            .iter()
+            .filter(|one| one.rule == Rule::Life)
+            .map(|one| (one.items.clone(), one.against.clone()))
+            .collect();
+        let expected = if is == Present {
+            vec![(vec![after], vec![death])]
+        } else {
+            vec![]
+        };
+        assert_eq!(found, expected, "{why}");
+        let odd = unchecked(&report, Rule::Life, Reason::Value).contains(&after);
+        assert_eq!(odd, is == Unsure, "{why}");
+    };
+    for (gist, is) in [
+        ("老魏和沈知远谈到战局", Present),
+        ("沈知远和老魏谈到战局", Present),
+        ("老魏带沈知远上坟", Present),
+        ("老魏说起自己的老家", Present),
+        ("老魏把遗物交给沈知远", Present),
+        ("两人去给周老爷送葬", Present),
+        ("两人参加追悼会", Present),
+        ("老魏安葬了战友", Present),
+        ("老魏参加建校十周年庆典", Present),
+        ("老魏吓得魂飞魄散", Present),
+        ("老魏冥思苦想", Present),
+        ("老魏替沈知远收尸", Present),
+        ("周老爷病逝，老魏守在床前", Present),
+        ("老魏得知周老爷的死讯", Present),
+        ("老魏在灵堂前磕头", Present),
+        ("老魏在坟前烧纸", Present),
+        ("老魏想起从前的日子", Present),
+        ("老魏立下遗嘱", Present),
+        ("沈知远陪老魏去扫墓", Present),
+        ("沈知远得知老魏牺牲的消息", Absent),
+        ("沈知远查清老魏的死因", Absent),
+        ("沈知远为老魏守灵", Absent),
+        ("沈知远给老魏上坟", Absent),
+        ("沈知远安葬了老魏", Absent),
+        ("沈知远想起老魏", Absent),
+        ("沈知远说起老魏生前的事", Absent),
+        ("沈知远梦见老魏", Absent),
+        ("众人把老魏葬在后山", Absent),
+        ("众人祭奠老魏", Absent),
+        ("老魏下葬", Absent),
+        ("老魏的葬礼", Absent),
+        ("老魏的灵柩运回老家", Absent),
+        ("老魏之死", Absent),
+        ("老魏去世的消息传来", Absent),
+        ("老魏被追认为烈士", Absent),
+        ("老魏托梦给沈知远", Absent),
+        ("老魏逝世三周年", Absent),
+        ("沈知远讲起老魏", Absent),
+        ("沈知远给老魏烧纸", Absent),
+        ("老魏的名字刻在碑上", Absent),
+        ("老魏被打死", Absent),
+        ("老魏打死一只狼", Present),
+        ("老魏死了儿子", Present),
+        ("老魏被埋在瓦砾下", Unsure),
+        ("老魏家出殡", Unsure),
+    ] {
+        let fill = |book: &mut Book| book.event(9, gist, &["老魏", "沈知远"], "", "1942年");
+        check(&fill, is, gist);
+    }
+    for (place, is) in [
+        ("死胡同口", Present),
+        ("死牢里", Present),
+        ("坟地旁的茶馆", Present),
+        ("墓园对面的客栈", Present),
+        ("老坟前", Present),
+        ("埋在后山", Absent),
+        ("葬在后山", Absent),
+        ("长眠于魏家庄", Absent),
+        ("牌位供在祠堂", Absent),
+        ("骨头埋在江边", Absent),
+        ("碑立在村口", Absent),
+        ("骨灰撒在江里", Absent),
+        ("停灵在祠堂", Absent),
+        ("灵堂", Unsure),
+        ("后山坟地", Unsure),
+    ] {
+        let fill = |book: &mut Book| book.fact(9, "老魏", Whereabouts, place, "1942年");
+        check(&fill, is, place);
+    }
+    for (health, is) in [
+        ("咳嗽不止", Present),
+        ("疼得要死", Present),
+        ("遗体已经火化", Absent),
+        ("快死了", Unsure),
+    ] {
+        let fill = |book: &mut Book| book.fact(9, "老魏", Health, health, "1942年");
+        check(&fill, is, health);
+    }
+    for (known, is) in [
+        ("得知儿子牺牲", Present),
+        ("知道周老爷病死了", Present),
+        ("听说老周葬在后山", Present),
+        ("生前知道这件事", Absent),
+        ("临终前才知道", Absent),
+    ] {
+        let fill = |book: &mut Book| book.fact(9, "老魏", Knowledge, known, "1942年");
+        check(&fill, is, known);
+    }
+    // 没写过他死了的，说不说得准都不用提。
+    let mut book = Book::default();
+    book.fact(9, "老魏", Whereabouts, "灵堂", "1942年");
+    let report = nothing(&book, "没死过");
+    assert!(unchecked(&report, Rule::Life, Reason::Value).is_empty());
+}
+
+/// 书里换各种说法交代没死：写在后面、说得明白的，前面那次死不算；只说没死的，照出，说明可能没死。
+#[test]
+fn however_the_book_says_he_did_not_die() {
+    let run = |value: &str| {
+        let mut book = Book::default();
+        book.fact(3, "老魏", Alive, "坠崖身亡", "1939年3月");
+        let said = book.fact(6, "老魏", Alive, value, "1942年9月");
+        book.fact(9, "老魏", Whereabouts, "茶馆", "1942年10月");
+        (book.run(), said)
+    };
+    for value in [
+        "原来他没死",
+        "原来当年没死",
+        "其实没有死",
+        "并没有真的死",
+        "当年没死，被人救起",
+        "死讯有误，人还活着",
+        "当年报错了，人没死",
+        "还活着，当年的死讯是误报",
+        "死讯是假的",
+        "去世的消息是假的",
+        "原来死的是替身",
+        "死的是别人",
+        "当年死的不是他",
+    ] {
+        let (report, said) = run(value);
+        assert!(report.candidates.is_empty(), "{value} {report:#?}");
+        let odd = unchecked(&report, Rule::Life, Reason::Value);
+        assert!(!odd.contains(&said), "{value}");
+    }
+    for value in [
+        "没有死，只是受了重伤",
+        "没死成",
+        "大难不死",
+        "没死",
+        "还活着",
+        "幸免于难",
+    ] {
+        let (report, _) = run(value);
+        assert_eq!(report.candidates.len(), 1, "{value} {report:#?}");
+        assert_eq!(report.candidates[0].kept, [Kept::PerhapsNotDead], "{value}");
+    }
+    // 又说了一遍他死了的，不是交代没死。
+    for value in ["死讯传来", "死讯是真的", "死的正是他", "原来他早就死了"] {
+        let (report, _) = run(value);
+        assert_eq!(report.candidates.len(), 1, "{value} {report:#?}");
+        assert!(report.candidates[0].kept.is_empty(), "{value}");
     }
 }
 
@@ -270,6 +489,217 @@ fn found_or_never_lost() {
     }
 }
 
+/// 东西没了有许多说法，说的都是丢了；后来又在用，出一条。先丢了、后来又说一遍丢了，不是还在用。
+#[test]
+fn gone_however_it_is_put() {
+    for value in [
+        "怀表掉进江里",
+        "怀表掉了",
+        "怀表落在火车上",
+        "怀表落在车上了",
+        "怀表砸了",
+        "怀表摔成两半",
+        "怀表烧了",
+        "怀表被烧了",
+        "怀表撕了",
+        "怀表被人摸走",
+        "怀表被拿走了",
+        "怀表让人偷了",
+        "怀表叫人偷了",
+        "怀表被人抢了",
+        "怀表被缴了",
+        "怀表被搜走",
+        "土匪抢走了怀表",
+        "怀表进了当铺",
+        "怀表换了米",
+        "拿怀表换了三斗米",
+        "用怀表换了两块大洋",
+        "怀表送给周敏",
+        "把怀表送给了周敏",
+        "怀表给了周敏",
+        "把怀表给了周敏",
+        "怀表捐了",
+        "怀表卖给了当铺",
+        "怀表毁于大火",
+        "怀表弄丢了",
+        "不小心把怀表弄丢了",
+        "怀表葬身火海",
+        "怀表随船沉没",
+        "新买的怀表丢了",
+        "找回来的怀表又丢了",
+        "修好的怀表丢了",
+        "丢了周敏送他的怀表",
+        "怀表丢了，买了一支钢笔",
+        "怀表让人偷了，没敢告诉周敏",
+        "怀表找回来了，没过几天又给了周敏",
+        "怀表掉下山崖",
+        "怀表充公了",
+        "失去了怀表",
+        "怀表输给了赵团长",
+        "怀表让他当了路费",
+    ] {
+        for normalized in [None, Some("怀表")] {
+            let mut book = Book::default();
+            let lost = book.fact(1, "沈知远", Possession, value, "1938年3月");
+            book.facts[0].normalized = normalized.map(Into::into);
+            let used = book.fact(5, "沈知远", Possession, "掏出怀表", "1940年8月");
+            only(&book, Rule::Thing, Tier::Narrated, &[used], &[lost], value);
+            let mut book = Book::default();
+            book.fact(1, "沈知远", Possession, "怀表丢了", "1937年");
+            book.fact(5, "沈知远", Possession, value, "1940年");
+            book.facts[1].normalized = normalized.map(Into::into);
+            let report = nothing(&book, value);
+            let odd = unchecked(&report, Rule::Thing, Reason::Value);
+            assert!(odd.is_empty(), "{value}");
+        }
+    }
+    // 话里没提是什么东西，看规范值。
+    for value in ["掉进江里", "进了当铺", "被人摸走", "换了米", "送给周敏了"] {
+        let mut book = Book::default();
+        let lost = book.fact(1, "沈知远", Possession, value, "1938年3月");
+        book.facts[0].normalized = Some("怀表".into());
+        let used = book.fact(5, "沈知远", Possession, "掏出怀表", "1940年8月");
+        only(&book, Rule::Thing, Tier::Narrated, &[used], &[lost], value);
+    }
+}
+
+/// 又买了一块、别人送的、还回来了，后来在用就不奇怪。
+#[test]
+fn had_again_however_it_is_put() {
+    for value in [
+        "买了一块",
+        "换了一块",
+        "配了一块",
+        "周敏送他一块",
+        "周敏送给他一块",
+        "周敏给了他一块",
+        "领到一块",
+        "在箱底翻出了",
+        "被送回来了",
+        "物归原主",
+        "周敏把怀表还给了他",
+        "周敏把怀表还给了沈知远",
+        "买了一块怀表",
+        "换了一块怀表",
+        "怀表换了一块",
+        "怀表换了块新的",
+        "周敏送他一块怀表",
+        "在箱底翻出了怀表",
+        "怀表在箱底翻出了",
+        "怀表被送回来了",
+        "怀表物归原主",
+        "怀表失而复得，原来是掉在床底下了",
+        "怀表找回来了，当初是被人偷走的",
+        "怀表回来了",
+        "怀表又回到他手里",
+        "周敏把怀表送了回来",
+    ] {
+        // 单写一条的，和接在“丢了”后头的。
+        for text in [value.to_owned(), format!("怀表丢了，{value}")] {
+            let mut book = Book::default();
+            book.fact(1, "沈知远", Possession, "怀表丢了", "1937年");
+            book.fact(2, "沈知远", Possession, &text, "1938年3月");
+            book.facts[1].normalized = Some("怀表".into());
+            book.fact(5, "沈知远", Possession, "掏出怀表", "1940年8月");
+            let report = nothing(&book, &text);
+            let odd = unchecked(&report, Rule::Thing, Reason::Value);
+            assert!(odd.is_empty(), "{text}");
+        }
+    }
+}
+
+/// 光说名字，写明了有、戴着、掏出来的，才是在用。
+#[test]
+fn in_hand_however_it_is_put() {
+    for value in [
+        "怀表",
+        "一块怀表",
+        "有块怀表",
+        "戴着怀表",
+        "拿着怀表",
+        "掏出怀表看了看",
+        "沈知远从怀里掏出那块怀表",
+        "沈知远的怀表",
+        "怀表还在",
+        "怀表一直带在身上",
+        "怀表还放在桌上",
+        "怀表完好",
+        "怀表没丢",
+        "父亲留给他的怀表",
+        "掏出父亲留给他的怀表",
+        "戴着周敏送的怀表",
+        "金怀表",
+        "怀表一块",
+        "怀表（父亲遗物）",
+        "把怀表掏出来看了看",
+        "把怀表收好",
+        "怀表揣在怀里",
+        "只剩下怀表",
+        "舍不得当掉怀表",
+    ] {
+        let mut book = Book::default();
+        let lost = book.fact(1, "沈知远", Possession, "怀表丢了", "1937年");
+        let used = book.fact(5, "沈知远", Possession, value, "1940年8月");
+        only(&book, Rule::Thing, Tier::Narrated, &[used], &[lost], value);
+    }
+}
+
+/// 没见过的说法不猜：不当还在用，也不当丢了，记下来。
+#[test]
+fn an_unknown_wording_is_recorded() {
+    for value in [
+        "怀表喂了鱼",
+        "怀表喂鱼",
+        "怀表化作尘土",
+        "怀表停了",
+        "怀表借给周敏",
+        "怀表交给周敏保管",
+        "怀表掉在地上",
+        "怀表掉了漆",
+        "怀表换了表带",
+        "怀表在周敏手里",
+        "怀表玻璃碎了",
+        "怀表和钢笔都丢了",
+        "从前有块怀表",
+        "寻怀表",
+        "惦记着怀表",
+        "拿走了怀表",
+        "偷了怀表",
+        "掏出丢失多年的怀表",
+        "想把怀表卖掉",
+        "没舍得卖掉怀表",
+        "擦拭怀表",
+        "把怀表留给周敏",
+    ] {
+        for normalized in [None, Some("怀表")] {
+            for (year, lost, used) in [("1940年", "1937年", ""), ("1937年", "", "1940年")] {
+                let mut book = Book::default();
+                let odd = book.fact(3, "沈知远", Possession, value, year);
+                book.facts[0].normalized = normalized.map(Into::into);
+                if !lost.is_empty() {
+                    book.fact(1, "沈知远", Possession, "怀表丢了", lost);
+                    // 找回来过一次，叫法也写明了是哪样。
+                    book.fact(1, "沈知远", Possession, "掏出怀表", "1936年");
+                }
+                if !used.is_empty() {
+                    book.fact(5, "沈知远", Possession, "掏出怀表", used);
+                }
+                let report = nothing(&book, value);
+                let found = unchecked(&report, Rule::Thing, Reason::Value);
+                assert_eq!(found, [odd], "{value} {year}");
+            }
+        }
+    }
+    // 是另一样东西，不是这样东西怎么样了。
+    let mut book = Book::default();
+    book.fact(1, "沈知远", Possession, "怀表链丢了", "1937年");
+    book.fact(2, "沈知远", Possession, "银怀表丢了", "1937年");
+    book.fact(5, "沈知远", Possession, "掏出金怀表", "1940年");
+    book.fact(5, "沈知远", Possession, "拿着手摇留声机", "1940年");
+    let report = nothing(&book, "另一样东西");
+    assert!(unchecked(&report, Rule::Thing, Reason::Value).is_empty());
+}
+
 /// 没治好、动了手术把腿锯了，都是还残着。
 #[test]
 fn never_cured_is_still_injured() {
@@ -312,6 +742,42 @@ fn never_cured_is_still_injured() {
     }
 }
 
+/// 治好了，后来看得见就不奇怪。锯掉的腿，伤口长好了也还是没有。
+#[test]
+fn cured_however_it_is_put() {
+    for value in [
+        "手术后恢复了视力",
+        "眼疾痊愈",
+        "眼睛治好了",
+        "视力恢复了",
+        "双眼又看得见了",
+        "眼睛渐渐好了",
+        "双目康复",
+    ] {
+        let mut book = Book::default();
+        book.fact(1, "赵团长", Health, "双目失明", "1937年");
+        book.fact(2, "赵团长", Health, value, "1938年3月");
+        book.fact(5, "赵团长", Health, "双眼看得见", "1943年");
+        let report = nothing(&book, value);
+        let odd = unchecked(&report, Rule::Thing, Reason::Value);
+        assert!(odd.is_empty(), "{value}");
+    }
+    for value in ["左腿伤口痊愈", "左腿的伤治好了"] {
+        let mut book = Book::default();
+        let lost = book.fact(1, "赵团长", Health, "左腿截肢", "1937年");
+        book.fact(2, "赵团长", Health, value, "1938年3月");
+        let runs = book.fact(5, "赵团长", Health, "双腿健步如飞", "1943年");
+        only(&book, Rule::Thing, Tier::Narrated, &[runs], &[lost], value);
+    }
+    // 先瘸过、治好了，后来才截肢的，中间能跑不奇怪。
+    let mut book = Book::default();
+    book.fact(1, "赵团长", Health, "左腿瘸了", "1935年");
+    book.fact(2, "赵团长", Health, "左腿治好了", "1936年");
+    book.fact(3, "赵团长", Health, "双腿健步如飞", "1937年");
+    book.fact(4, "赵团长", Health, "左腿截肢", "1938年");
+    nothing(&book, "先治好后截肢");
+}
+
 /// 认不出是残了还是好了的伤病，记下来。
 #[test]
 fn an_unreadable_injury_is_recorded() {
@@ -331,14 +797,32 @@ fn an_unreadable_injury_is_recorded() {
 /// 约数的说法不管离数字隔着什么字、写在前面还是后面，都不当确数。
 #[test]
 fn rough_ages_however_they_are_put() {
-    let run = |value: &str, layer: Layer| {
+    let at = |value: &str, layer: Layer, when: &str| {
         let mut book = Book::default();
         book.fact(1, "周老爷", Birth, "1890年6月", "");
         book.fact(1, "周老爷", Birth, "1890年6月", "");
-        book.told(layer, 2, "周老爷", Age, value, "1935年8月");
+        book.told(layer, 2, "周老爷", Age, value, when);
         book.run()
     };
+    let run = |value: &str, layer: Layer| at(value, layer, "1935年8月");
     for value in [
+        "像个四十岁的人",
+        "看着像个四十岁的人",
+        "看上去是个四十岁的汉子",
+        "看样子四十岁",
+        "看模样四十岁",
+        "看模样这人有四十岁",
+        "看面相有四十岁",
+        "看他的打扮四十岁",
+        "看样子，四十岁",
+        "貌似四十岁",
+        "四十岁左近",
+        "四十岁年纪上下",
+        "四十岁的人模样",
+        "四十岁的汉子模样",
+        "模样四十岁",
+        "五年前四十岁",
+        "前年四十三岁",
         "看上去有四十岁",
         "大约有四十岁",
         "约莫有四十岁",
@@ -378,8 +862,57 @@ fn rough_ages_however_they_are_put() {
             );
         }
     }
+    // 还没到的岁数：那年八月他三十八岁。
+    for value in [
+        "明年四十岁",
+        "明年就四十了",
+        "过两年就四十岁了",
+        "再过两年四十岁",
+        "再过两年，就四十岁了",
+        "两年后四十岁",
+        "还差两年四十岁",
+        "过了年就四十岁了",
+        "将满四十岁",
+        "差一点四十岁",
+        "差点就四十岁了",
+        "差几个月四十岁",
+        "还有几个月就四十岁了",
+        "眼瞅着四十岁",
+        "眼瞅着就要四十岁了",
+        "奔四的人了",
+    ] {
+        for layer in [Layer::Narration, Layer::Dialogue] {
+            let report = at(value, layer, "1928年8月");
+            assert!(report.candidates.is_empty(), "{value}");
+            let odd = unchecked(&report, Rule::Age, Reason::Value);
+            assert!(odd.is_empty(), "{value}");
+        }
+    }
+    // 说的不是他现在多大，记下来。
+    for value in [
+        "不像四十岁的人",
+        "看不出有四十岁",
+        "离四十岁还有两年",
+        "活不到四十岁",
+        "四十岁以后",
+        "谎称四十岁",
+    ] {
+        let report = run(value, Layer::Narration);
+        assert!(report.candidates.is_empty(), "{value}");
+        let odd = unchecked(&report, Rule::Age, Reason::Value);
+        assert_eq!(odd, [Item::Fact(2)], "{value}");
+    }
     // 差得远的还是出；确数照样是确数，前半句的“看着”管不到后半句。
     for value in [
+        "像个三十岁的人",
+        "看模样三十岁",
+        "明年三十岁",
+        "再过两年四十岁",
+        "是个四十岁的汉子",
+        "当了将军，四十岁",
+        "这位将军四十岁",
+        "四十岁的看守",
+        "他当年四十岁",
         "看上去有三十岁",
         "三十岁的样子",
         "三十岁不到",
@@ -392,6 +925,187 @@ fn rough_ages_however_they_are_put() {
         let report = run(value, Layer::Narration);
         assert_eq!(report.candidates.len(), 1, "{value}");
     }
+}
+
+// ---- 称谓身份 ----
+
+/// 刚换的、眼下的差事，照时候对；从前做过的、冒充的不对，记下来。
+#[test]
+fn jobs_however_they_are_put() {
+    for value in [
+        "现在是税务局职员",
+        "如今是税务局职员",
+        "当上了税务局职员",
+        "成了税务局职员",
+        "新任税务局长",
+        "调任税务局长",
+        "升任税务局长",
+        "被提拔为税务局长",
+        "辞典编辑",
+        "曾家的账房",
+        "升旗手",
+    ] {
+        for layer in [Layer::Narration, Layer::Dialogue] {
+            let mut book = Book::default();
+            let teacher = book.fact(1, "孙二", Role, "教员", "1945年3月");
+            let clerk = book.told(layer, 2, "孙二", Role, value, "1945年3月");
+            let tier = if layer == Layer::Narration {
+                Tier::Narrated
+            } else {
+                Tier::Told
+            };
+            only(&book, Rule::Identity, tier, &[clerk], &[teacher], value);
+            // 说的是同一种差事，或者是另一段日子里的，不出。
+            for (job, when) in [("税务局职员", "1945年3月"), ("教员", "1939年3月")] {
+                if when == "1945年3月" && !value.ends_with(job) {
+                    continue;
+                }
+                let mut book = Book::default();
+                book.fact(1, "孙二", Role, job, when);
+                book.told(layer, 2, "孙二", Role, value, "1945年3月");
+                let report = nothing(&book, value);
+                assert!(unchecked(&report, Rule::Identity, Reason::Value).is_empty());
+            }
+        }
+    }
+    for value in [
+        "曾任税务局职员",
+        "曾是税务局职员",
+        "原任税务局职员",
+        "从前是税务局职员",
+        "当过税务局职员",
+        "退休职员",
+        "前税务局长",
+        "不再是税务局职员",
+        "冒充税务局职员",
+        "化名税务局职员",
+    ] {
+        let mut book = Book::default();
+        book.fact(1, "孙二", Role, "教员", "1945年3月");
+        let odd = book.fact(2, "孙二", Role, value, "1945年3月");
+        let report = nothing(&book, value);
+        let found = unchecked(&report, Rule::Identity, Reason::Value);
+        assert_eq!(found, [odd], "{value}");
+    }
+    // 那一年里先当文书、后升排长，不奇怪；只写到哪一年的，说清楚没比。
+    for (clerk, promoted, reason) in [
+        ("1941年", "1941年", Some(Reason::Coarse)),
+        ("1941年", "", Some(Reason::NoTime)),
+        ("1941年", "1941年5月", None),
+    ] {
+        let mut book = Book::default();
+        book.fact(1, "孙二", Role, "文书", clerk);
+        let odd = book.fact(2, "孙二", Role, "升任排长", promoted);
+        let report = nothing(&book, promoted);
+        if let Some(reason) = reason {
+            assert_eq!(unchecked(&report, Rule::Identity, reason), [odd]);
+        }
+    }
+}
+
+/// 规范值只留了差事、地名的，是从前的、刚换上的、在哪里出生的，看原话。
+#[test]
+fn what_the_summary_leaves_out() {
+    let run = |attribute, first: &str, (value, normalized): (&str, &str), when: &str| {
+        let mut book = Book::default();
+        book.fact(1, "孙二", attribute, first, when);
+        book.fact(2, "孙二", attribute, value, when);
+        book.facts[1].normalized = Some(normalized.into());
+        let report = nothing(&book, value);
+        let odd = |reason| unchecked(&report, Rule::Identity, reason).len();
+        (odd(Reason::Value), odd(Reason::Coarse))
+    };
+    let clerk = ("从前是税务局职员", "税务局职员");
+    assert_eq!(run(Role, "教员", clerk, "1945年3月"), (1, 0));
+    assert_eq!(run(Role, "教员", ("前局长", "局长"), "1945年3月"), (1, 0));
+    let promoted = ("升任排长", "排长");
+    assert_eq!(run(Role, "文书", promoted, "1941年"), (0, 1));
+    for (one, value) in [
+        ("绍兴", ("生于上海", "上海")),
+        ("绍兴", ("祖籍宁波", "宁波")),
+        ("上海", ("贫农出身", "贫农")),
+    ] {
+        assert_eq!(run(Origin, one, value, ""), (0, 0));
+    }
+}
+
+/// 家里是干什么的，和是哪里人，是两回事；在哪里出生，和籍贯也是两回事。
+#[test]
+fn what_an_origin_is_about() {
+    for (one, other) in [
+        ("贫农", "绍兴人"),
+        ("地主", "山东人"),
+        ("孤儿", "山东济南"),
+        ("商人", "苏州人"),
+        ("生于上海", "绍兴人"),
+        ("出生于上海", "绍兴人"),
+        ("回族", "宁夏人"),
+        ("江苏人", "苏州人"),
+        ("苏州", "江苏省苏州府"),
+        ("北平人", "北京人"),
+        ("孤儿", "贫农"),
+        ("贫农", "贫农出身"),
+        ("贫农", "农民家庭"),
+        ("祖籍绍兴", "生于上海"),
+    ] {
+        for (one, other) in [(one, other), (other, one)] {
+            for layer in [Layer::Narration, Layer::Dialogue] {
+                let mut book = Book::default();
+                book.fact(1, "周敏", Origin, one, "");
+                book.told(layer, 2, "周敏", Origin, other, "");
+                nothing(&book, &format!("{one} {other}"));
+            }
+        }
+    }
+    for (one, other, unsure) in [
+        ("苏州人", "宁波人", false),
+        ("江苏人", "浙江人", false),
+        ("江苏人", "宁波人", false),
+        ("山东济南", "山东青岛", false),
+        ("商丘人", "开封人", false),
+        ("生于上海", "生于汉口", false),
+        ("贫农", "地主", false),
+        // 哪个在哪个里头不知道的，照出，说清楚。
+        ("苏州人", "昆山人", true),
+        ("山东人", "孤山村人", true),
+        ("四川人", "重庆人", true),
+    ] {
+        for (one, other) in [(one, other), (other, one)] {
+            for layer in [Layer::Narration, Layer::Dialogue] {
+                let mut book = Book::default();
+                let first = book.fact(1, "周敏", Origin, one, "");
+                let second = book.told(layer, 2, "周敏", Origin, other, "");
+                let report = book.run();
+                let found: Vec<_> = report
+                    .candidates
+                    .iter()
+                    .map(|one| (one.rule, one.items.clone(), one.against.clone()))
+                    .collect();
+                let expected = (Rule::Identity, vec![second], vec![first]);
+                assert_eq!(found, [expected], "{one} {other}");
+                let kept = report.candidates[0].kept.contains(&Kept::PerhapsInside);
+                assert_eq!(kept, unsure, "{one} {other}");
+            }
+        }
+    }
+    // 先说得粗的不挡后面两种细的。
+    let mut book = Book::default();
+    book.fact(1, "周敏", Origin, "江苏人", "");
+    let suzhou = book.fact(2, "周敏", Origin, "苏州人", "");
+    let wuxi = book.fact(3, "周敏", Origin, "无锡人", "");
+    only(
+        &book,
+        Rule::Identity,
+        Tier::Narrated,
+        &[wuxi],
+        &[suzhou],
+        "",
+    );
+    // 是不是孤儿没有规则，记下来。
+    let mut book = Book::default();
+    let orphan = book.fact(1, "周敏", Origin, "孤儿", "");
+    let report = nothing(&book, "孤儿");
+    assert_eq!(unchecked(&report, Rule::Identity, Reason::NoRule), [orphan]);
 }
 
 // ---- 更正 ----
@@ -612,6 +1326,14 @@ fn the_same_two_people_from_both_ends() {
         ("周敏的岳父", "周老爷的女儿"),
         ("周敏的姐夫", "周老爷的弟媳"),
         ("周敏的大伯", "周老爷的女儿"),
+        // 长幼、男女反了的，照样出。
+        ("周敏的内弟", "周老爷的妹夫"),
+        ("周敏的妻兄", "周老爷的姐夫"),
+        ("周敏的表姐夫", "周老爷的表哥"),
+        ("周敏的大哥", "周老爷的嫂子"),
+        ("周敏的表哥", "周老爷的丈夫"),
+        ("周敏的亲哥哥", "周老爷的妻子"),
+        ("周敏的内弟", "周老爷的弟弟"),
     ] {
         let mut book = Book::default();
         let first = book.kin(1, "周老爷", "周敏", one);
@@ -644,12 +1366,80 @@ fn the_same_two_people_from_both_ends() {
         ("周敏的小叔", "周老爷的嫂子"),
         ("周敏的小叔", "周老爷的侄女"),
         ("周敏的曾祖父", "周老爷的曾孙女"),
+        // 妻子娘家的人。
+        ("周敏的内弟", "周老爷的姐夫"),
+        ("周敏的妻弟", "周老爷的姐夫"),
+        ("周敏的内兄", "周老爷的妹夫"),
+        ("周敏的妻兄", "周老爷的妹夫"),
+        ("周敏的妻妹", "周老爷的姐夫"),
+        ("周敏的妻姐", "周老爷的妹夫"),
+        ("周敏的妻舅", "周老爷的姐夫"),
+        ("周敏的妻舅", "周老爷的妹夫"),
+        ("周敏的小舅子", "周老爷的姐夫"),
+        ("周敏的大舅子", "周老爷的妹夫"),
+        // 妯娌，连襟，妻子的嫂子。
+        ("周敏的嫂子", "周老爷的弟媳"),
+        ("周敏的姐夫", "周老爷的妹夫"),
+        ("周敏的嫂子", "周老爷的妹夫"),
+        // 跟着丈夫、妻子叫。
+        ("周敏的大哥", "周老爷的弟媳"),
+        ("周敏的姐姐", "周老爷的弟媳"),
+        ("周敏的姐夫", "周老爷的妹妹"),
+        ("周敏的嫂子", "周老爷的弟弟"),
+        ("周敏的表姐夫", "周老爷的表弟"),
+        ("周敏的表嫂", "周老爷的表弟"),
+        ("周敏的堂嫂", "周老爷的堂弟"),
+        ("周敏的堂姐夫", "周老爷的堂妹"),
+        ("周敏的堂妹夫", "周老爷的堂兄"),
+        ("周敏的表妹夫", "周老爷的表哥"),
+        // 表兄妹成亲。
+        ("周敏的表哥", "周老爷的妻子"),
+        ("周敏的表妹", "周老爷的丈夫"),
+    ] {
+        for (one, other) in [(one, other), (other, one)] {
+            let swap = |text: &str| text.replace("周敏的", "").replace("周老爷的", "");
+            let mut book = Book::default();
+            book.kin(1, "周老爷", "周敏", &swap(one));
+            book.kin(2, "周敏", "周老爷", &swap(other));
+            nothing(&book, &format!("{one} {other}"));
+        }
+    }
+    // 从同一头写的，两种叫法是一回事。
+    for (one, other) in [
+        ("内弟", "小舅子"),
+        ("妻弟", "内弟"),
+        ("内兄", "大舅子"),
+        ("妻舅", "小舅子"),
+        ("妻舅", "大舅哥"),
+        ("妻妹", "小姨子"),
+        ("妻姐", "大姨子"),
+        ("表哥", "丈夫"),
+        ("妻子", "表妹"),
+    ] {
+        for (one, other) in [(one, other), (other, one)] {
+            let mut book = Book::default();
+            book.kin(1, "甲", "乙", one);
+            book.kin(2, "甲", "乙", other);
+            nothing(&book, &format!("{one} {other}"));
+        }
+    }
+    for (one, other) in [
+        ("内弟", "弟弟"),
+        ("内兄", "内弟"),
+        ("表哥", "妻子"),
+        ("堂哥", "丈夫"),
     ] {
         let mut book = Book::default();
-        book.kin(1, "周老爷", "周敏", one);
-        book.kin(2, "周敏", "周老爷", other);
-        nothing(&book, other);
+        book.kin(1, "甲", "乙", one);
+        book.kin(2, "甲", "乙", other);
+        assert!(!book.run().candidates.is_empty(), "{one} {other}");
     }
+    // 嫂子未必比小叔子年纪大，不拿来排长幼。
+    let mut book = Book::default();
+    book.kin(1, "甲", "乙", "嫂子");
+    book.kin(1, "乙", "丙", "哥哥");
+    book.kin(1, "丙", "甲", "姐姐");
+    nothing(&book, "嫂子不排长幼");
 }
 
 /// 嘴里说的亲属关系：反方向写的、连出来的辈分、长幼、男女，对不上的都另列一条，自己不进关系图。

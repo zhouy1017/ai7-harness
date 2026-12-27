@@ -15,7 +15,7 @@ use super::{
 struct Sifted {
     candidate: Candidate,
     person: Option<usize>,
-    side: Option<usize>,
+    side: Vec<usize>,
     /// 挂出来的那一头。只有模型提的是空的。
     own: Vec<usize>,
     /// 拿来对照的那一头。
@@ -124,7 +124,7 @@ fn keyed(table: &Table, drafts: Vec<Draft>) -> Vec<Sifted> {
                 .map(|&at| table.entries[at].tag.clone())
                 .collect::<Vec<_>>()
         };
-        let ends = [tags(&items), tags(&against)].concat();
+        let ends = [vec![ruled(draft.rule)], tags(&items), tags(&against)].concat();
         let mut places: Vec<Place> = Vec::new();
         let mut placed = HashSet::new();
         let mut unplaced = 0;
@@ -159,6 +159,11 @@ fn keyed(table: &Table, drafts: Vec<Draft>) -> Vec<Sifted> {
         });
     }
     found
+}
+
+/// 程序照哪条规则对出来的，写在 [`Candidate::ends`] 的头一个。
+fn ruled(rule: Rule) -> String {
+    format!("规则|{rule:?}")
 }
 
 /// 哪一段的第几个字到第几个字。
@@ -263,7 +268,7 @@ impl Seats {
             for &item in &one.beside {
                 beside.entry(item).or_default().insert(at);
             }
-            used.extend(one.side);
+            used.extend(&one.side);
         }
         let mut grouped: HashMap<usize, HashSet<usize>> = HashMap::new();
         for side in used {
@@ -283,13 +288,10 @@ impl Seats {
     }
 
     /// 这一条在不在这条候选的参照那一边。
-    fn stands(&self, item: usize, at: usize, side: Option<usize>) -> bool {
+    fn stands(&self, item: usize, at: usize, side: &[usize]) -> bool {
+        let grouped = self.grouped.get(&item);
         self.beside.get(&item).is_some_and(|all| all.contains(&at))
-            || side.is_some_and(|side| {
-                self.grouped
-                    .get(&item)
-                    .is_some_and(|all| all.contains(&side))
-            })
+            || grouped.is_some_and(|all| side.iter().any(|side| all.contains(side)))
     }
 
     /// 两头都落在同一条候选里的是哪些：至少一头是挂出来的，另一头也在里面、又不是同一条。
@@ -301,7 +303,7 @@ impl Seats {
                 for &at in self.own.get(item).into_iter().flatten() {
                     let inside = |one: &usize| {
                         one != item
-                            && (self.stands(*one, at, found[at].side) || self.hung(*one, at))
+                            && (self.stands(*one, at, &found[at].side) || self.hung(*one, at))
                     };
                     let mut others = ends.iter().enumerate();
                     if others.any(|(other, end)| other != nth && end.iter().any(inside)) {
@@ -435,7 +437,7 @@ fn group(table: &Table, fresh: Vec<(Vec<&Place>, usize)>, found: &mut Vec<Sifted
                 changed: false,
             },
             person: None,
-            side: None,
+            side: Vec::new(),
             own: Vec::new(),
             beside: Vec::new(),
         });
@@ -452,6 +454,7 @@ struct End {
 /// 存着的一条。
 struct Old<'k> {
     key: &'k str,
+    /// 各条的指纹，和照哪条规则出的。
     tags: HashSet<&'k str>,
     /// 模型圈过的各处。
     circled: Vec<Spot>,
@@ -508,6 +511,14 @@ impl<'k> Old<'k> {
         }
     }
 
+    /// 两回都是程序对出来的，得是同一条规则：先后对不上的处置过，不等于生死对不上的也处置过。
+    /// 模型不照规则提，和哪条规则的都认。
+    fn same_rule(&self, one: &Sifted) -> bool {
+        let program = self.tags.iter().any(|tag| tag.starts_with("规则|"));
+        let same = self.tags.contains(ruled(one.candidate.rule).as_str());
+        !program || one.own.is_empty() || same
+    }
+
     fn items(&self) -> impl Iterator<Item = usize> {
         self.ends.iter().flat_map(|end| &end.items).copied()
     }
@@ -542,7 +553,7 @@ impl<'k> Old<'k> {
             let circled = |spot: Spot| self.circled.iter().any(|one| one.overlaps(spot));
             self.tags.contains(ground.table.entries[item].tag.as_str()) || spot.is_some_and(circled)
         };
-        let kept = |item: usize| !seats.hung(item, at) && seats.stands(item, at, one.side);
+        let kept = |item: usize| !seats.hung(item, at) && seats.stands(item, at, &one.side);
         !one.own.iter().all(known) || !one.beside.is_empty() && !self.items().any(kept)
     }
 }
@@ -631,13 +642,16 @@ fn recall(ground: &Ground, sides: &[Vec<usize>], found: &mut [Sifted]) -> Vec<St
             }
             1 => family
                 .filter(|&at| {
-                    let side = found[at].side;
+                    let side = &found[at].side;
                     one.items().any(|item| seats.stands(item, at, side))
                 })
                 .collect(),
             2 => family.filter(|&at| found[at].own.is_empty()).collect(),
             // 参照和挂出来的颠倒过来了，说的还是这两头。
-            3 => seats.matching(&one.exact, found),
+            3 => {
+                let same = seats.matching(&one.exact, found).into_iter();
+                same.filter(|&at| one.same_rule(&found[at])).collect()
+            }
             // 程序和模型换了一路提，圈的还是这两头。
             4 => {
                 let ends: Vec<Vec<usize>> = one.ends.iter().map(|end| end.items.clone()).collect();
@@ -647,6 +661,7 @@ fn recall(ground: &Ground, sides: &[Vec<usize>], found: &mut [Sifted]) -> Vec<St
                 let same = |at: &usize| one.holds(&found[*at].candidate.places);
                 let mut all = seats.matching(&ends, found);
                 all.extend(near.into_iter().filter(same));
+                all.retain(|&at| one.same_rule(&found[at]));
                 all
             }
             _ => family.filter(|&at| alone(one, at)).collect(),

@@ -17,9 +17,19 @@ pub(super) struct Mention {
     pub list: usize,
     /// 说的是有这回事。“没能找回来”“不在世”“治不好”是假。
     pub yes: bool,
+    /// 说的是有，同一个分句前头却还有个“没”，不知道管不管得到：“没几个活着回来的”“没人见他找回来”。
+    pub vague: bool,
     /// 从第几个字到第几个字。
     pub at: (usize, usize),
 }
+
+/// 一个个分句。
+pub(super) fn clauses(text: &str) -> impl Iterator<Item = &str> {
+    let all = text.split(PAUSES);
+    all.map(str::trim).filter(|part| !part.is_empty())
+}
+
+const PAUSES: [char; 11] = ['，', '。', '；', '！', '？', '、', ',', ';', '!', '?', '\n'];
 
 /// 说没有这回事的字。
 const DENYING: &[&str] = &["没", "未", "不", "无", "难以", "很难"];
@@ -88,13 +98,60 @@ const TURNING: &str = "就才又再终竟却已后而但倒仍了";
 /// “没能把……找回来”中间最多隔几个字。
 const REACH: usize = 12;
 
+/// 带着“没”“未”“无”，不是说没有这回事。
+const NOT_DENYING: &[&str] = &[
+    "没过",
+    "没多",
+    "没几天",
+    "没几年",
+    "没几日",
+    "没几个月",
+    "没等",
+    "没想",
+    "没料",
+    "没收",
+    "没落",
+    "没命",
+    "没头",
+    "没脸",
+    "没日没夜",
+    "未婚",
+    "未来",
+    "未时",
+    "无意",
+    "无端",
+    "无名",
+    "无论",
+    "无比",
+    "无锡",
+    "无线",
+    "无数",
+    "无家可归",
+    "无奈",
+];
+
+/// 这几个字里有没有一个不知道管到哪里的“没”。
+fn unsettled(chars: &[char]) -> bool {
+    let mut text: String = chars.iter().collect();
+    for word in NOT_DENYING {
+        text = text.replace(word, "就");
+    }
+    let last = text.rfind(['没', '未', '无']);
+    last.is_some_and(|at| !text[at..].contains(|c| TURNING.contains(c)))
+}
+
 /// 照先后给出这句话里提到的词，和各是怎么说的。几个词从同一个字开头时认最长的，认过的字不再认。
 /// “能不能救活”这样问的不算提到。
 pub(super) fn mentions(text: &str, lists: &[&[&str]]) -> Vec<Mention> {
     let chars: Vec<char> = text.chars().collect();
     let mut found = Vec::new();
     let mut at = 0;
+    // 眼下这个分句里，还没有归到哪个词名下的话从哪里起。
+    let mut free = 0;
     while at < chars.len() {
+        if PAUSES.contains(&chars[at]) {
+            free = at + 1;
+        }
         let mut best: Option<(usize, usize, bool)> = None;
         for (list, words) in lists.iter().enumerate() {
             for word in *words {
@@ -120,9 +177,11 @@ pub(super) fn mentions(text: &str, lists: &[&[&str]]) -> Vec<Mention> {
         found.extend(denied.map(|denied| Mention {
             list,
             yes: !denied,
+            vague: !denied && unsettled(&chars[free..at]),
             at: (at, at + len),
         }));
         at += len;
+        free = at;
     }
     found
 }

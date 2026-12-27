@@ -99,7 +99,7 @@ impl Span {
         }
     }
 
-    fn common(self, other: Self) -> Option<Self> {
+    pub fn common(self, other: Self) -> Option<Self> {
         self.touches(other).then(|| Self {
             from: self.from.max(other.from),
             to: self.to.min(other.to),
@@ -1070,21 +1070,15 @@ impl<'a> Scan<'a> {
                 None,
             );
         }
-        if self.eat(&["半年"]) {
-            return self.directed(
-                start,
-                passed,
-                Shift::days(HALF_YEAR_DAYS.0, HALF_YEAR_DAYS.1),
-                None,
-            );
-        }
-        if self.eat(&["半个月", "半个多月", "半月"]) {
-            return self.directed(
-                start,
-                passed,
-                Shift::days(HALF_MONTH_DAYS.0, HALF_MONTH_DAYS.1),
-                None,
-            );
+        for (words, (from, to)) in [
+            (&["半年多"][..], OVER_HALF_YEAR_DAYS),
+            (&["半年"], HALF_YEAR_DAYS),
+            (&["半个多月", "半月多"], OVER_HALF_MONTH_DAYS),
+            (&["半个月", "半月"], HALF_MONTH_DAYS),
+        ] {
+            if self.eat(words) {
+                return self.directed(start, passed, Shift::days(from, to), None);
+            }
         }
         self.eat(&["好"]);
         let Some(count) = number::read(self.chars, self.at) else {
@@ -1104,11 +1098,17 @@ impl<'a> Scan<'a> {
             return false;
         };
         self.at = count.end + if half { 2 } else { 0 } + len;
-        let half = half || self.eat(&["半"]);
-        if !half {
-            self.eat(&["多", "余"]);
-        }
-        let (from, to) = unit.days(count.from, count.to, half);
+        // “两年多”“三个多月”“十余年”：满了这么多，再加一个就不到了。
+        let more = ['多', '余'];
+        let inside = self.chars[count.end - 1..self.at].iter();
+        let over = inside.clone().any(|c| more.contains(c));
+        let half = half || !over && self.eat(&["半"]);
+        let over = over || !half && self.eat(&["多", "余"]);
+        let (from, to) = if over {
+            unit.over(count.from, count.to)
+        } else {
+            unit.days(count.from, count.to, half)
+        };
         // “三年后的春天”可能落在第三个年头，也可能在第四个。
         let years = (unit == Unit::Year).then_some((count.from, count.to + 1));
         self.directed(start, passed, Shift::days(from, to), years)
@@ -1379,24 +1379,52 @@ impl Unit {
     fn at(chars: &[char]) -> Option<(usize, Self)> {
         [
             (&["天", "日"][..], Self::Day),
-            (&["个星期", "个礼拜", "星期", "礼拜", "周"], Self::Week),
+            (
+                &[
+                    "个多星期",
+                    "个多礼拜",
+                    "个星期",
+                    "个礼拜",
+                    "星期",
+                    "礼拜",
+                    "周",
+                ],
+                Self::Week,
+            ),
             (&["旬"], Self::Ten),
-            (&["个月"], Self::Month),
+            (&["个多月", "个月"], Self::Month),
             (&["个年头", "年", "载"], Self::Year),
         ]
         .into_iter()
         .find_map(|(words, unit)| Some((leading(chars, words)?, unit)))
     }
 
-    /// 从几个到几个这样的单位，最少、最多是几天。前后各放宽半个单位，数大了按百分之几放宽。
-    fn days(self, from: i64, to: i64, half: bool) -> (i64, i64) {
-        let (short, long, slack) = match self {
+    /// 一个这样的单位最少、最多是几天，说得粗时前后各放宽几天。
+    fn size(self) -> (i64, i64, i64) {
+        match self {
             Self::Day => (1, 1, 1),
             Self::Week => (7, 7, 3),
             Self::Ten => (10, 10, 3),
             Self::Month => (MONTH_DAYS.0, MONTH_DAYS.1, 15),
             Self::Year => (YEAR_DAYS.0, YEAR_DAYS.1, 183),
+        }
+    }
+
+    /// “两年多”：满了两年，不到三年，两头都不再放宽。
+    fn over(self, from: i64, to: i64) -> (i64, i64) {
+        let (short, long, _) = self.size();
+        // “二十多天”的数里已经带着“多”了，到二十九天。
+        let more = if from == to {
+            1
+        } else {
+            i64::from(self != Self::Day)
         };
+        (from * short, (to + more) * long)
+    }
+
+    /// 从几个到几个这样的单位，最少、最多是几天。前后各放宽半个单位，数大了按百分之几放宽。
+    fn days(self, from: i64, to: i64, half: bool) -> (i64, i64) {
+        let (short, long, slack) = self.size();
         let half = |days: i64| if half { days / 2 } else { 0 };
         let (from, to) = (from * short + half(short), to * long + half(long));
         // “一天后”是第二天，至多第三天。“几天后”本来就是一段。
@@ -1578,6 +1606,21 @@ mod tests {
             ("两个月后", 41, 77),
             ("半年后", 150, 200),
             ("一个半月后", 27, 61),
+            // “多”是满了还有余，不到下一个；两头都不放宽。
+            ("一年多后", 365, 732),
+            ("两年多后", 730, 1098),
+            ("过了两年多", 730, 1098),
+            ("两年多以前", -1098, -730),
+            ("十多年后", 3650, 7320),
+            ("十余年后", 3650, 7320),
+            ("三个多月后", 84, 124),
+            ("三个月多后", 84, 124),
+            ("一个多月后", 28, 62),
+            ("一个多星期后", 7, 14),
+            ("二十余天后", 20, 29),
+            ("二十多天后", 20, 29),
+            ("半年多后", 180, 366),
+            ("半个多月后", 15, 31),
             ("后来", 0, OPEN),
             ("之前", -OPEN, 0),
         ] {

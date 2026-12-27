@@ -14,8 +14,8 @@ pub(super) struct Draft {
     pub person: Option<usize>,
     pub items: Vec<usize>,
     pub against: Vec<usize>,
-    /// 和参照站在一边的全部事实，在 [`Ledger::sides`] 里的序号。
-    pub side: Option<usize>,
+    /// 和参照站在一边的全部事实，在 [`Ledger::sides`] 里的序号。同一条挂过两回的，两边都留着。
+    pub side: Vec<usize>,
     pub note: String,
     pub kept: BTreeSet<Kept>,
 }
@@ -52,9 +52,9 @@ impl<'t, 'a> Ledger<'t, 'a> {
     }
 
     /// 参照那一边的全部事实，几条候选可以共用。
-    pub fn side(&mut self, members: Vec<usize>) -> Option<usize> {
+    pub fn side(&mut self, members: Vec<usize>) -> usize {
         self.sides.push(members);
-        Some(self.sides.len() - 1)
+        self.sides.len() - 1
     }
 
     /// 挂出一条。已经在这条规则下挂过的事实不再挂，把新找到的参照并进原来那条。
@@ -80,6 +80,8 @@ impl<'t, 'a> Ledger<'t, 'a> {
             let old = &mut self.drafts[old];
             old.items.append(&mut draft.items);
             old.against.append(&mut draft.against);
+            draft.side.retain(|side| !old.side.contains(side));
+            old.side.append(&mut draft.side);
             old.kept.append(&mut draft.kept);
             if !old.note.contains(&draft.note) {
                 old.note.push_str(&draft.note);
@@ -96,7 +98,7 @@ impl<'t, 'a> Ledger<'t, 'a> {
         rule: Rule,
         item: usize,
         against: Vec<usize>,
-        side: Option<usize>,
+        side: Vec<usize>,
         note: String,
         kept: &[Kept],
     ) {

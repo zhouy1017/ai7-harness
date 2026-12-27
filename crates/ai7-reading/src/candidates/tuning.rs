@@ -4,6 +4,12 @@ use ai7_protocol::work::archive::Attribute;
 
 /// 一串互相牵着的日期（或长幼关系）里最多找几个环。到了顶在 [`Report::unfinished`](super::Report::unfinished) 里说。
 pub(super) const MAX_LOOPS: usize = 20;
+/// 找到顶以后还要去掉几个环，剩下的“三天后”才好拿来推时间。再多就是整串都乱了，这一串的“三天后”全不用。
+pub(super) const MAX_CUTS: usize = 200;
+/// 一串时间里，绕另一条路也推得出相隔多久的，最多看几处岔口。平常一条只从一件事算起，没有岔口。
+pub(super) const MAX_DETOURS: usize = 32;
+/// 一个人的同一样东西、岁数、差事，有“三天后”牵着、得两两比的，最多拿几条来比。再多的在 `unfinished` 里说。
+pub(super) const MAX_TOGETHER: usize = 160;
 /// 辈分是绕着几个人推出来的时候，最多绕几条事实。再远的两头原文放在一起也看不出来，记“没能检查”。
 pub(super) const MAX_KIN_STEPS: usize = 12;
 
@@ -42,8 +48,16 @@ pub(super) const YEAR_DAYS: (i64, i64) = (365, 366);
 /// “半年”“半个月”是多少天。
 pub(super) const HALF_YEAR_DAYS: (i64, i64) = (150, 200);
 pub(super) const HALF_MONTH_DAYS: (i64, i64) = (12, 18);
+/// “半年多”“半个多月”：过了一半，不到一整个。
+pub(super) const OVER_HALF_YEAR_DAYS: (i64, i64) = (180, 366);
+pub(super) const OVER_HALF_MONTH_DAYS: (i64, i64) = (15, 31);
 /// “三年后”是两年半到三年半：前后各差半个单位；满十以后按百分之几算，取大的。
 pub(super) const LONG_SPAN_PERCENT: i64 = 10;
+
+/// 一样东西的叫法最多几个字，再长就是一句话。
+pub(super) const MOST_NAME_CHARS: usize = 8;
+/// 叫法前面说是什么样的（“金”“瑞士”“祖传的”）最多几个字，再长就是在说干了什么。
+pub(super) const MOST_KIND_CHARS: usize = 3;
 
 /// “1937年前后”上下各差几年。
 pub(super) const ABOUT_YEARS: i64 = 2;

@@ -5,6 +5,7 @@ mod keys;
 mod merged;
 mod pairs;
 mod random;
+mod relative;
 mod rules;
 mod said;
 mod scale;
