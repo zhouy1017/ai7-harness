@@ -1,6 +1,5 @@
-//! 占位。做这一块的任务把它换成真的测试。
+//! 文章和改写交出去以前的核对。例句全是自拟的，不出自任何一本书。
 
-#[test]
-fn placeholder() {
-    assert!(ai7_tests::task_id().is_some());
-}
+mod article;
+mod rewrite;
+mod spoilers;
