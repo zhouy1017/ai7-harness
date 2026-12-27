@@ -4,7 +4,7 @@ use ai7_archive::{
     Baselines, BookVerdict, Chapter, Harmless, Level, assess_chapters, counted_change, lexicon,
 };
 
-use super::{chapter, chapter_id, refs, rewrite, thousand};
+use super::{chapter, chapter_id, paragraph_id, refs, rewrite, thousand};
 
 /// 三个起点都是 `old` 时，第一章判成什么级。
 fn level(old: &[&str], new: &[&str]) -> Level {
@@ -32,6 +32,101 @@ fn one(old: &str, new: &str) -> Level {
     let mut after = refs(&filler);
     after.push(new);
     level(&before, &after)
+}
+
+#[test]
+fn a_full_width_name_is_still_a_name() {
+    let rename = |name: &str, old: &str, new: &str| {
+        let filler = thousand();
+        let mut before = refs(&filler);
+        before.push(old);
+        let mut after = refs(&filler);
+        after.push(new);
+        level_with(&before, &after, &[name], &[])
+    };
+    assert_eq!(
+        rename(
+            "阿Ｑ",
+            "那天阿Ｑ从村口慢慢走来。",
+            "那天阿Ｄ从村口慢慢走来。"
+        ),
+        Level::Changed
+    );
+    assert_eq!(
+        rename("ＡＢ公司", "他在ＡＢ公司里做工。", "他在甲乙公司里做工。"),
+        Level::Changed
+    );
+}
+
+#[test]
+fn a_moved_or_split_paragraph_is_a_structural_change() {
+    let texts = thousand();
+    let before = refs(&texts);
+    let mut swapped = before.clone();
+    swapped.swap(2, 7);
+    assert_eq!(level(&before, &swapped), Level::Changed, "挪段");
+    let (front, rear) = texts[0].split_at(texts[0].char_indices().nth(50).unwrap().0);
+    let mut split = before.clone();
+    split.splice(..1, [front, rear]);
+    let old = [chapter(1, &before)];
+    let mut new = [chapter(1, &split)];
+    // 拆开的前半段沿用段号，后面的段号不变。
+    new[0].paragraphs[1].id = paragraph_id(999);
+    for (at, one) in new[0].paragraphs.iter_mut().enumerate().skip(2) {
+        one.id = paragraph_id(1000 + at as u32 - 1);
+    }
+    let report = assess_chapters(
+        &Baselines::all(&old),
+        &new,
+        &lexicon(&[]),
+        &[],
+        &BTreeMap::new(),
+    );
+    assert_eq!(report.chapters[0].level, Level::Changed, "拆段");
+}
+
+/// 十章的书，各章字数按 `sizes`（段数，每段一百字）。
+fn verdict_after(sizes: &[usize], edits: &[(usize, usize)]) -> BookVerdict {
+    let filler = thousand();
+    let old: Vec<Vec<String>> = sizes
+        .iter()
+        .map(|&size| filler.iter().cycle().take(size).cloned().collect())
+        .collect();
+    let mut new = old.clone();
+    for &(c, count) in edits {
+        for p in 0..count / 100 {
+            rewrite(&mut new[c], p, 0, 100);
+        }
+    }
+    fn book(parts: &[Vec<String>]) -> Vec<Chapter<'_>> {
+        (1..)
+            .zip(parts)
+            .map(|(n, part)| chapter(n, &refs(part)))
+            .collect()
+    }
+    let report = assess_chapters(
+        &Baselines::all(&book(&old)),
+        &book(&new),
+        &lexicon(&[]),
+        &[],
+        &BTreeMap::new(),
+    );
+    report.verdict
+}
+
+#[test]
+fn each_of_the_two_lines_alone_makes_a_major_revision() {
+    // 章数线：十章一样大，重写的字数只占全书的一成左右。
+    let even = [4; 10];
+    let two = [(0, 100), (1, 100)];
+    let three = [(0, 100), (1, 100), (2, 100)];
+    assert_eq!(verdict_after(&even, &two), BookVerdict::Update);
+    assert_eq!(verdict_after(&even, &three), BookVerdict::Redo);
+    // 字数线：只重写了一章，可它占了全书四分之三。
+    let mut uneven = [2; 10];
+    uneven[0] = 54;
+    assert_eq!(verdict_after(&uneven, &[(0, 1400)]), BookVerdict::Update);
+    assert_eq!(verdict_after(&uneven, &[(0, 1500)]), BookVerdict::Redo);
 }
 
 #[test]
@@ -180,6 +275,8 @@ fn many_small_steps_cannot_dodge_a_full_reread() {
     let baselines = Baselines {
         updated: &updated,
         chapter_read: &read,
+        layer_updated: &updated,
+        judgment_updated: &updated,
         book_read: &read,
     };
     let current = [chapter(1, &current)];

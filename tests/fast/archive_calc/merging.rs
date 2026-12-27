@@ -183,3 +183,114 @@ fn what_gets_stored_survives_serde() {
     let (back, content): (Resolution, FactContent) = serde_json::from_str(&text).unwrap();
     assert_eq!((back, content), (resolution, facts[0].content()));
 }
+
+/// 泛称在两章里多半不是同一个人，程序不能自己合。
+#[test]
+fn generic_callings_never_merge_across_chapters() {
+    let words = "祖父 祖母 外祖父 岳父 岳母 公公 婆婆 堂兄 表哥 表妹 干爹 师兄 师弟 师姐 师妹 徒弟 管家 车夫 马夫 轿夫 船夫 樵夫 渔夫 农夫 屠夫 伙夫 马车夫 司机 房东 房客 门卫 门房 门子 和尚 师太 尼姑 道士 道人 居士 施主 方丈 公主 国王 王子 王后 皇帝 皇后 太后 太子 王爷 童生 秀才 举人 进士 监生 公差 差人 皂隶 衙役 皮匠 石匠 花匠 木匠 铁匠 瓦匠 裁缝 强盗 土匪 乡绅 员外 掌柜的 连长 排长 营长 团长 师长 军长 司令 参谋 士兵 蒙面人 黑衣人 陌生人 中年人 高个子 单身汉 老汉 杭州人 南京人 乡下人 客人 主人 仆人 丫头 丫鬟 书童 船家 店家 车主 房主 东家 牛贩子 方士 严父 慈母";
+    let merged: Vec<&str> = words
+        .split_whitespace()
+        .filter(|word| {
+            let mentions = [mention(1, word), mention(2, word)];
+            resolve(&mentions, &[], &[], &[]).people.len() != 2
+        })
+        .collect();
+    assert!(merged.is_empty(), "被自动合了：{merged:?}");
+    for name in ["沈知远", "张伟", "诸葛亮", "王冕", "范进"] {
+        let mentions = [mention(1, name), mention(2, name)];
+        assert_eq!(groups(&mentions, &[], &[]), [vec![1, 2]], "{name}");
+    }
+}
+
+#[test]
+fn a_model_saying_different_stops_the_program_but_not_the_editor() {
+    let mentions = [mention(1, "张伟"), mention(2, "张伟")];
+    let mut said = vec![decision(1, 1, 2, Verdict::Different, DecidedBy::Model)];
+    assert_eq!(groups(&mentions, &[], &said), [vec![1], vec![2]]);
+    assert!(resolve(&mentions, &[], &[], &said).decisions.is_empty());
+    said.push(decision(2, 1, 2, Verdict::Same, DecidedBy::Editor));
+    assert_eq!(groups(&mentions, &[], &said), [vec![1, 2]]);
+}
+
+/// 归并的三样输入。
+type Case<'a> = (&'a [Fact], &'a [Vec<MentionKey>], &'a [MergeDecision]);
+
+/// 已经知道有两个张伟时，第三处说不清是哪一个，不能按记录先后归给谁。
+#[test]
+fn an_unclear_third_namesake_is_only_a_candidate() {
+    let mentions = [mention(1, "张伟"), mention(2, "张伟"), mention(3, "张伟")];
+    let apart = [[1], [2], [3]].map(Vec::from);
+    let together = [vec![key(1), key(2)]];
+    let editor = [decision(1, 1, 2, Verdict::Different, DecidedBy::Editor)];
+    let model = [decision(1, 1, 2, Verdict::Different, DecidedBy::Model)];
+    let mut withdrawn = resolve(&mentions[..2], &[], &[], &[]).decisions;
+    withdrawn[0].revoked = true;
+    let conflicting = [
+        of(1, "张伟", "身份职务", "门卫", Layer::Narration),
+        of(2, "张伟", "身份职务", "教授", Layer::Narration),
+    ];
+    let cases: [Case; 5] = [
+        (&[], &together, &[]),
+        (&[], &[], &editor),
+        (&[], &[], &model),
+        (&[], &[], &withdrawn),
+        (&conflicting, &[], &[]),
+    ];
+    for (facts, together, decisions) in cases {
+        let found = resolve(&mentions, facts, together, decisions);
+        let people: Vec<Vec<MentionKey>> = found
+            .people
+            .iter()
+            .map(|one| one.mentions.clone())
+            .collect();
+        assert_eq!(people, apart.clone().map(|one| vec![key(one[0])]));
+        let asked = |a, b| {
+            found
+                .candidates
+                .iter()
+                .any(|one| (one.first, one.second) == (key(a), key(b)))
+        };
+        assert!(asked(1, 3) && asked(2, 3), "第三处归谁要有人看");
+    }
+}
+
+/// 身份对得上的照合；记录倒过来排，分法不变。
+#[test]
+fn how_namesakes_split_does_not_depend_on_record_order() {
+    let mut mentions: Vec<Mention> = (1..=4).map(|n| mention(n, "张伟")).collect();
+    let facts = [1, 2, 3].map(|n| of(n, "张伟", "身份职务", "门卫", Layer::Narration));
+    let split = |mentions: &[Mention], together: &[Vec<MentionKey>]| {
+        let mut people: Vec<Vec<MentionKey>> = resolve(mentions, &facts, together, &[])
+            .people
+            .into_iter()
+            .map(|mut one| {
+                one.mentions.sort();
+                one.mentions
+            })
+            .collect();
+        people.sort();
+        people
+    };
+    let apart = [1, 2, 3, 4].map(|n| vec![key(n)]);
+    // 三处都是门卫，可其中两处同场出现过：第三处归谁说不清。
+    let together = [vec![key(1), key(3)]];
+    let free = [vec![key(1), key(4)]];
+    assert_eq!(split(&mentions, &together), apart);
+    let kept = vec![vec![key(1), key(2), key(3)], vec![key(4)]];
+    assert_eq!(split(&mentions, &free), kept);
+    mentions.reverse();
+    assert_eq!(split(&mentions, &together), apart);
+    assert_eq!(split(&mentions, &free), kept);
+}
+
+#[test]
+fn only_narrated_facts_tell_namesakes_apart() {
+    let mentions = [mention(1, "沈知远"), mention(2, "沈知远")];
+    for layer in [Layer::Memory, Layer::Dream, Layer::Unknown] {
+        let told = [
+            of(1, "沈知远", "籍贯出身", "绍兴", Layer::Narration),
+            of(2, "沈知远", "籍贯出身", "扬州", layer),
+        ];
+        assert_eq!(groups(&mentions, &told, &[]), [vec![1, 2]], "{layer:?}");
+    }
+}

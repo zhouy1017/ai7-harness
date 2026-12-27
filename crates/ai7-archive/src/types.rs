@@ -25,23 +25,33 @@ pub struct Chapter<'a> {
     pub paragraphs: Vec<Paragraph<'a>>,
 }
 
-/// 和现稿比的三个起点。章按稿中先后排列。
+/// 和现稿比的几个起点。章按稿中先后排列。
+///
+/// 章条目、全书层、全书判断各有各的上次更新时间（后台维护只更新前两样），
+/// 每一层的旧结论只和自己的起点比：拿别人的起点比，会把没更新的说成仍算数。
+/// 一层里几条结论的起点不同时，分开各调一次。
 #[derive(Debug, Clone, Copy)]
 pub struct Baselines<'s, 't> {
     /// 各章条目上次更新时依据的章。
     pub updated: &'s [Chapter<'t>],
     /// 各章上次整章读过的章。
     pub chapter_read: &'s [Chapter<'t>],
+    /// 全书层、事实表、跨章核对上次更新时依据的整本。
+    pub layer_updated: &'s [Chapter<'t>],
+    /// 全书判断和审稿报告上次更新时依据的整本。
+    pub judgment_updated: &'s [Chapter<'t>],
     /// 上次通读全书时的整本。
     pub book_read: &'s [Chapter<'t>],
 }
 
 impl<'s, 't> Baselines<'s, 't> {
-    /// 读过以后还没更新过：三个起点是同一稿。
+    /// 读过以后还没更新过：几个起点是同一稿。
     pub fn all(book: &'s [Chapter<'t>]) -> Self {
         Self {
             updated: book,
             chapter_read: book,
+            layer_updated: book,
+            judgment_updated: book,
             book_read: book,
         }
     }
@@ -326,8 +336,13 @@ pub trait Structured {
 
 /// 重算出的结构化条目和旧的相同，就不再往下传。
 pub fn unchanged<T: Structured>(old: &[T], new: &[T]) -> bool {
-    let set = |all: &[T]| all.iter().map(T::content).collect::<BTreeSet<_>>();
-    set(old) == set(new)
+    // 条数也要比：人物、地点、时间相同的两件事，少一件也是变了。
+    let sorted = |all: &[T]| {
+        let mut contents: Vec<_> = all.iter().map(T::content).collect();
+        contents.sort_unstable();
+        contents
+    };
+    sorted(old) == sorted(new)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -374,11 +389,18 @@ pub struct Event {
 }
 
 impl Structured for Event {
-    type Content = (BTreeSet<MentionKey>, Option<String>, BookTime);
+    /// 带上原文所在段：人物、地点、时间没变，换了一件事也看得出来。
+    type Content = (
+        BTreeSet<MentionKey>,
+        Option<String>,
+        BookTime,
+        Option<ParagraphId>,
+    );
 
     fn content(&self) -> Self::Content {
         let who = self.who.iter().copied().collect();
-        (who, self.place.clone(), self.time.clone())
+        let at = self.at.as_ref().map(|at| at.paragraph);
+        (who, self.place.clone(), self.time.clone(), at)
     }
 }
 

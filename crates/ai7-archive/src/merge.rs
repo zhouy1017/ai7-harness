@@ -149,51 +149,75 @@ pub fn resolve(
         let pair = ordered(a, b);
         editor_no.contains(&pair)
             || barred.contains(&pair)
+            || model_barred.contains(&pair)
             || conflict(&identities[a], &identities[b])
     };
 
     let mut full: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, mention) in mentions.iter().enumerate() {
         for name in &mention.names {
-            if matches!(classify(name), NameKind::Full { .. }) {
+            if matches!(classify(name), NameKind::Full { sure: true, .. }) {
                 full.entry(name).or_default().push(at);
             }
         }
     }
     let mut program = Vec::new();
     for (name, group) in &full {
-        // 同名里已经看得出不止一个人时，只合身份对得上的；没说身份的分不清归谁。
-        let split = group.iter().any(|&a| {
-            group
+        // 同名记录现在分在哪几簇，每簇记下它第一处用这个名字的记录。
+        let mut held: BTreeMap<usize, usize> = BTreeMap::new();
+        for &at in group {
+            held.entry(clusters.of[at]).or_insert(at);
+        }
+        let any = |a: usize, b: usize, test: &dyn Fn(usize, usize) -> bool| {
+            let others = &clusters.members[b];
+            clusters.members[a]
                 .iter()
-                .any(|&b| conflict(&identities[a], &identities[b]))
-        });
-        for (at, &other) in group.iter().enumerate() {
-            for &one in &group[..at] {
-                if split && identities[one].is_disjoint(&identities[other]) {
-                    continue;
-                }
-                if clusters.join(one, other, cannot) {
-                    if !recorded.contains(&ordered(one, other)) {
-                        program.push(MergeDecision {
-                            id: 0,
-                            first: mentions[one].key,
-                            second: mentions[other].key,
-                            verdict: Verdict::Same,
-                            by: DecidedBy::Program,
-                            basis: format!("全名相同：{name}"),
-                            revoked: false,
-                        });
-                    }
-                    break;
+                .any(|&x| others.iter().any(|&y| test(x, y)))
+        };
+        let clash = |all: &[usize]| {
+            let mut pairs = (0..).zip(all);
+            pairs.any(|(at, &a)| all[..at].iter().any(|&b| any(a, b, &cannot)))
+        };
+        // 同名里已经看得出不止一个人时，只有身份对得上的才连在一起；说不清的归谁都不归。
+        let mut left: Vec<usize> = held.keys().copied().collect();
+        let split = clash(&left);
+        let mut parts = Vec::new();
+        while !left.is_empty() {
+            let mut part = vec![left.remove(0)];
+            let mut seen = 0;
+            while seen < part.len() {
+                let from = part[seen];
+                seen += 1;
+                let (near, far): (Vec<usize>, Vec<usize>) = left.into_iter().partition(|&to| {
+                    !split || any(from, to, &|x, y| !identities[x].is_disjoint(&identities[y]))
+                });
+                part.extend(near);
+                left = far;
+            }
+            // 一片里还有不能合的，先合哪两处只能看记录先后：整片都不合。
+            if !clash(&part) {
+                parts.push(part);
+            }
+        }
+        for part in parts {
+            let one = held[&part[0]];
+            for other in part[1..].iter().map(|cluster| held[cluster]) {
+                if clusters.join(one, other, cannot) && !recorded.contains(&ordered(one, other)) {
+                    program.push(MergeDecision {
+                        id: 0,
+                        first: mentions[one].key,
+                        second: mentions[other].key,
+                        verdict: Verdict::Same,
+                        by: DecidedBy::Program,
+                        basis: format!("全名相同：{name}"),
+                        revoked: false,
+                    });
                 }
             }
         }
     }
     for (one, other) in model_same {
-        clusters.join(one, other, |a, b| {
-            cannot(a, b) || model_barred.contains(&ordered(a, b))
-        });
+        clusters.join(one, other, cannot);
     }
 
     let mut ruled_out = editor_no;

@@ -51,143 +51,192 @@ pub fn assess(
     conclusions: &[Conclusion],
     reread: bool,
 ) -> Report {
-    let updated = by_id(baselines.updated);
-    let read = by_id(baselines.chapter_read);
-    let now = by_id(current);
-    // 整本比一次：挪到别的章而没改字的段，不算依据变了。
-    let whole = compare(
-        &paragraphs(baselines.updated),
-        &paragraphs(current),
+    let inputs = Inputs {
+        chapter_read: baselines.chapter_read,
+        current,
         lexicon,
         harmless,
-    );
-    let cited: BTreeSet<ParagraphId> = conclusions
-        .iter()
-        .flat_map(|one| &one.paragraphs)
-        .copied()
-        .filter(|id| whole.old.contains(id))
-        .collect();
-
-    let order = moved(baselines.updated, current);
-    let came_from = owners(baselines.chapter_read);
-    let goes_to = owners(current);
-    let chapters: Vec<ChapterGrade> = current
-        .iter()
-        .map(|chapter| {
-            let id = chapter.id;
-            let moved = order.contains_key(&id);
-            let (Some(before), Some(full)) = (updated.get(&id), read.get(&id)) else {
-                return ChapterGrade {
-                    chapter: id,
-                    level: Level::Rewritten,
-                    moved,
-                    unchecked: chapter.paragraphs.iter().map(|one| one.id).collect(),
-                };
-            };
-            // 分出去成了新章，或者并进了别的章。
-            let split = full.paragraphs.iter().any(|one| {
-                goes_to
-                    .get(&one.id)
-                    .is_some_and(|to| !read.contains_key(to))
-            });
-            let merged = chapter.paragraphs.iter().any(|one| {
-                came_from
-                    .get(&one.id)
-                    .is_some_and(|from| !now.contains_key(from))
-            });
-            let delta = compare(&before.paragraphs, &chapter.paragraphs, lexicon, harmless);
-            // 读过以后没更新过的，两个起点是同一份，不比第二遍。
-            let again = (full.paragraphs != before.paragraphs)
-                .then(|| compare(&full.paragraphs, &chapter.paragraphs, lexicon, harmless));
-            let since_read = again.as_ref().unwrap_or(&delta);
-            let level = if split || merged || rewritten(full, chapter, since_read) {
-                Level::Rewritten
-            } else {
-                let cited = before.paragraphs.iter().any(|one| cited.contains(&one.id));
-                let returned = largest_returns.get(&id).copied().unwrap_or(0);
-                if delta.untouched() && !cited {
-                    Level::Untouched
-                } else if !cited && minor(&delta, returned) {
-                    Level::Minor
-                } else {
-                    Level::Changed
-                }
-            };
-            ChapterGrade {
-                chapter: id,
-                level,
-                moved,
-                unchecked: delta.new.into_iter().collect(),
-            }
-        })
-        .collect();
-
-    let removed: Vec<ChapterId> = baselines
-        .updated
-        .iter()
-        .map(|one| one.id)
-        .filter(|id| !now.contains_key(id))
-        .collect();
-    let added = current.iter().any(|one| !updated.contains_key(&one.id));
-    let list_changed = added || !removed.is_empty() || !order.is_empty();
+        largest_returns,
+        conclusions,
+    };
+    let mut entries = inputs.view(baselines.updated);
     let again = (baselines.book_read != baselines.updated).then(|| {
         let read = paragraphs(baselines.book_read);
         compare(&read, &paragraphs(current), lexicon, harmless)
     });
-    let since_read = again.as_ref().unwrap_or(&whole);
-    let verdict = if reread || major(since_read, baselines.book_read, current, lexicon, harmless) {
-        BookVerdict::Redo
-    } else if !list_changed && chapters.iter().all(|one| one.level <= Level::Minor) {
-        BookVerdict::Keep
-    } else {
-        BookVerdict::Update
-    };
+    let since_read = again.as_ref().unwrap_or(&entries.delta);
+    let redo = reread || major(since_read, baselines.book_read, current, lexicon, harmless);
+    // 全书层和全书判断各和自己的起点比；起点相同的不比第二遍。
+    let layer = (baselines.layer_updated != baselines.updated)
+        .then(|| inputs.view(baselines.layer_updated));
+    let judgment = (baselines.judgment_updated != baselines.updated)
+        .then(|| inputs.view(baselines.judgment_updated));
+    let layer = layer.as_ref().unwrap_or(&entries);
+    let judgment = judgment.as_ref().unwrap_or(&entries);
 
     let state = State {
-        levels: chapters
-            .iter()
-            .map(|one| (one.chapter, one.level))
-            .collect(),
-        home: owners(baselines.updated),
-        text_changed: added
-            || !removed.is_empty()
-            || chapters.iter().any(|one| one.level != Level::Untouched),
-        list_changed,
-        removed: removed.iter().copied().collect(),
-        verdict,
-        changed: whole.old,
-        order,
+        redo,
         facts: facts.1.iter().map(Fact::content).collect(),
         people: changed_people(facts.0, facts.1),
         found: found(conclusions, current),
     };
+    let judged = conclusions
+        .iter()
+        .map(|one| match one.kind {
+            ConclusionKind::ChapterEntry | ConclusionKind::Finding => state.judge(&entries, one),
+            ConclusionKind::BookLayer => state.judge(layer, one),
+            ConclusionKind::Judgment => state.judge(judgment, one),
+        })
+        .collect();
+    let verdict = state.verdict(judgment);
     Report {
-        conclusions: conclusions.iter().map(|one| state.judge(one)).collect(),
-        chapters,
-        removed,
+        chapters: std::mem::take(&mut entries.chapters),
+        removed: entries.removed.into_iter().collect(),
         verdict,
+        conclusions: judged,
+    }
+}
+
+/// 和哪个起点比都要用的东西。
+struct Inputs<'a, 's, 't> {
+    chapter_read: &'s [Chapter<'t>],
+    current: &'a [Chapter<'a>],
+    lexicon: &'a Lexicon,
+    harmless: &'a [Harmless],
+    largest_returns: &'a BTreeMap<ChapterId, usize>,
+    conclusions: &'a [Conclusion],
+}
+
+/// 现稿和一个起点比出来的结果。
+struct View {
+    /// 现稿的每一章，按现稿先后。
+    chapters: Vec<ChapterGrade>,
+    /// 起点稿里每一段在哪一章。
+    home: BTreeMap<ParagraphId, ChapterId>,
+    removed: Vec<ChapterId>,
+    order: BTreeMap<ChapterId, ChapterOrder>,
+    list_changed: bool,
+    text_changed: bool,
+    /// 整本比一次：挪到别的章而没改字的段，不算依据变了。
+    delta: Delta,
+}
+
+impl Inputs<'_, '_, '_> {
+    fn view(&self, base: &[Chapter]) -> View {
+        let Self {
+            chapter_read,
+            current,
+            lexicon,
+            harmless,
+            largest_returns,
+            conclusions,
+        } = *self;
+        let updated = by_id(base);
+        let read = by_id(chapter_read);
+        let now = by_id(current);
+        let whole = compare(&paragraphs(base), &paragraphs(current), lexicon, harmless);
+        let cited: BTreeSet<ParagraphId> = conclusions
+            .iter()
+            .flat_map(|one| &one.paragraphs)
+            .copied()
+            .filter(|id| whole.old.contains(id))
+            .collect();
+
+        let order = moved(base, current);
+        let came_from = owners(chapter_read);
+        let goes_to = owners(current);
+        let chapters: Vec<ChapterGrade> = current
+            .iter()
+            .map(|chapter| {
+                let id = chapter.id;
+                let moved = order.contains_key(&id);
+                let (Some(before), Some(full)) = (updated.get(&id), read.get(&id)) else {
+                    return ChapterGrade {
+                        chapter: id,
+                        level: Level::Rewritten,
+                        moved,
+                        unchecked: chapter.paragraphs.iter().map(|one| one.id).collect(),
+                    };
+                };
+                // 分出去成了新章，或者并进了别的章。
+                let split = full.paragraphs.iter().any(|one| {
+                    goes_to
+                        .get(&one.id)
+                        .is_some_and(|to| !read.contains_key(to))
+                });
+                let merged = chapter.paragraphs.iter().any(|one| {
+                    came_from
+                        .get(&one.id)
+                        .is_some_and(|from| !now.contains_key(from))
+                });
+                let delta = compare(&before.paragraphs, &chapter.paragraphs, lexicon, harmless);
+                // 读过以后没更新过的，两个起点是同一份，不比第二遍。
+                let again = (full.paragraphs != before.paragraphs)
+                    .then(|| compare(&full.paragraphs, &chapter.paragraphs, lexicon, harmless));
+                let since_read = again.as_ref().unwrap_or(&delta);
+                let level = if split || merged || rewritten(full, chapter, since_read) {
+                    Level::Rewritten
+                } else {
+                    let cited = before.paragraphs.iter().any(|one| cited.contains(&one.id));
+                    let returned = largest_returns.get(&id).copied().unwrap_or(0);
+                    if delta.untouched() && !cited {
+                        Level::Untouched
+                    } else if !cited && minor(&delta, returned) {
+                        Level::Minor
+                    } else {
+                        Level::Changed
+                    }
+                };
+                ChapterGrade {
+                    chapter: id,
+                    level,
+                    moved,
+                    unchecked: delta.new.into_iter().collect(),
+                }
+            })
+            .collect();
+        let removed: Vec<ChapterId> = base
+            .iter()
+            .map(|one| one.id)
+            .filter(|id| !now.contains_key(id))
+            .collect();
+        let added = current.iter().any(|one| !updated.contains_key(&one.id));
+        View {
+            list_changed: added || !removed.is_empty() || !order.is_empty(),
+            text_changed: added
+                || !removed.is_empty()
+                || chapters.iter().any(|one| one.level != Level::Untouched),
+            chapters,
+            home: owners(base),
+            removed,
+            order,
+            delta: whole,
+        }
     }
 }
 
 struct State {
-    levels: BTreeMap<ChapterId, Level>,
-    /// 依据稿里每一段在哪一章。
-    home: BTreeMap<ParagraphId, ChapterId>,
-    removed: BTreeSet<ChapterId>,
-    verdict: BookVerdict,
-    text_changed: bool,
-    list_changed: bool,
-    changed: BTreeSet<ParagraphId>,
-    order: BTreeMap<ChapterId, ChapterOrder>,
+    /// 自上次通读以来大改了，或编辑要重新通读。
+    redo: bool,
     facts: BTreeSet<crate::FactContent>,
     people: BTreeSet<String>,
     found: BTreeSet<String>,
 }
 
 impl State {
-    fn judge(&self, one: &Conclusion) -> Judged {
+    fn verdict(&self, view: &View) -> BookVerdict {
+        if self.redo {
+            BookVerdict::Redo
+        } else if !view.list_changed && view.chapters.iter().all(|one| one.level <= Level::Minor) {
+            BookVerdict::Keep
+        } else {
+            BookVerdict::Update
+        }
+    }
+
+    fn judge(&self, view: &View, one: &Conclusion) -> Judged {
         let mut chapters: BTreeSet<ChapterId> = one.chapters.iter().copied().collect();
-        chapters.extend(one.paragraphs.iter().filter_map(|id| self.home.get(id)));
+        chapters.extend(one.paragraphs.iter().filter_map(|id| view.home.get(id)));
         let mut fate = Fate::Keep;
         let mut reasons = BTreeSet::new();
         let mut mark = |to: Fate, reason: Reason| {
@@ -195,7 +244,7 @@ impl State {
             reasons.insert(reason);
         };
 
-        if one.paragraphs.iter().any(|id| self.changed.contains(id)) {
+        if one.paragraphs.iter().any(|id| view.delta.old.contains(id)) {
             mark(Fate::Update, Reason::CitedChanged);
         }
         if one.facts.iter().any(|fact| !self.facts.contains(fact))
@@ -214,11 +263,12 @@ impl State {
         match one.kind {
             ConclusionKind::ChapterEntry | ConclusionKind::Finding => {
                 for chapter in &chapters {
-                    if self.removed.contains(chapter) {
+                    if view.removed.contains(chapter) {
                         mark(Fate::Redo, Reason::ChapterRemoved);
                         continue;
                     }
-                    match self.levels.get(chapter) {
+                    let grade = view.chapters.iter().find(|one| one.chapter == *chapter);
+                    match grade.map(|one| one.level) {
                         Some(Level::Rewritten) => mark(Fate::Redo, Reason::ChapterRewritten),
                         // 发现指着段落的，只看那几段改了没有。
                         Some(Level::Changed)
@@ -232,20 +282,20 @@ impl State {
                 }
             }
             ConclusionKind::BookLayer | ConclusionKind::Judgment => {
-                if self.verdict == BookVerdict::Redo {
+                if self.redo {
                     mark(Fate::Redo, Reason::MajorRevision);
                 }
                 // 章的增删和先后变化本身就是改动，一个字没改也一样（FR-REV-086）。
-                if self.list_changed {
+                if view.list_changed {
                     mark(Fate::Update, Reason::ChapterList);
                 }
-                if chapters.iter().any(|id| self.removed.contains(id)) {
+                if chapters.iter().any(|id| view.removed.contains(id)) {
                     mark(Fate::Update, Reason::ChapterRemoved);
                 }
                 // 全书判断还要看改动段落本身；事实表和全书层只认变了的事实。
                 if one.kind == ConclusionKind::Judgment
-                    && self.verdict == BookVerdict::Update
-                    && self.text_changed
+                    && self.verdict(view) == BookVerdict::Update
+                    && view.text_changed
                 {
                     mark(Fate::Update, Reason::TextChanged);
                 }
@@ -260,7 +310,7 @@ impl State {
         let involved = |at: &&ChapterOrder| {
             whole_book || one.ordered && (chapters.is_empty() || chapters.contains(&at.chapter))
         };
-        let order: Vec<ChapterOrder> = self.order.values().filter(involved).copied().collect();
+        let order: Vec<ChapterOrder> = view.order.values().filter(involved).copied().collect();
         if !order.is_empty() {
             mark(Fate::Update, Reason::OrderChanged);
         }

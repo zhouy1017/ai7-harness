@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use ai7_archive::{
-    Baselines, Chapter, Conclusion, ConclusionKind, Fact, Fate, Judged, Layer, Reason, Structured,
-    assess, lexicon, unchanged,
+    Baselines, BookTime, BookVerdict, Chapter, Conclusion, ConclusionKind, Event, Fact, Fate,
+    Judged, Layer, Place, Reason, Structured, Thread, assess, lexicon, unchanged,
 };
 
 use super::{chapter, chapter_id, merging::fact, paragraph_id, refs, thousand};
@@ -164,4 +164,158 @@ fn the_same_structured_facts_stop_here() {
     assert!(unchanged(std::slice::from_ref(&old), &[reworded]));
     let other = fact("沈知远", "年龄", "十九", Layer::Narration);
     assert!(!unchanged(&[old], &[other]));
+}
+
+#[test]
+fn changed_text_reaches_the_judgment_and_a_cited_paragraph_lifts_the_grade() {
+    let mut parts = parts();
+    let kept = parts.clone();
+    let old = book(&kept);
+    super::rewrite(&mut parts[0], 0, 0, 5);
+    let new = book(&parts);
+    let judged = judge(
+        &old,
+        &new,
+        (&[], &[]),
+        &[conclusion(1, ConclusionKind::Judgment)],
+    );
+    // 没引用的话是小改，全书保留。
+    assert_eq!(
+        judged[0].fate,
+        Fate::Keep,
+        "{:?} {:?}",
+        judged[0].reasons,
+        old[0].paragraphs[0].text
+    );
+    let mut quoting = conclusion(1, ConclusionKind::ChapterEntry);
+    quoting.chapters = vec![chapter_id(1)];
+    quoting.paragraphs = vec![paragraph_id(1000)];
+    let judged = judge(
+        &old,
+        &new,
+        (&[], &[]),
+        &[quoting, conclusion(2, ConclusionKind::Judgment)],
+    );
+    assert_eq!(judged[0].fate, Fate::Update);
+    assert!(judged[0].reasons.contains(&Reason::ChapterChanged));
+    assert!(judged[1].reasons.contains(&Reason::TextChanged));
+}
+
+#[test]
+fn someones_facts_and_a_removed_chapter_reopen_what_used_them() {
+    let parts: Vec<Vec<String>> = thousand().into_iter().map(|one| vec![one]).collect();
+    let old = book(&parts);
+    let mut new = old.clone();
+    new.remove(9);
+    let mut all_of_him = conclusion(1, ConclusionKind::BookLayer);
+    all_of_him.people = vec!["沈知远".to_owned()];
+    let mut entry = conclusion(2, ConclusionKind::ChapterEntry);
+    entry.chapters = vec![chapter_id(10)];
+    let age = fact("沈知远", "年龄", "十七", Layer::Narration);
+    let other = fact("沈知远", "年龄", "十九", Layer::Narration);
+    let judged = judge(&old, &new, (&[age], &[other]), &[all_of_him, entry]);
+    assert!(judged[0].reasons.contains(&Reason::FactChanged));
+    assert_eq!(judged[1].fate, Fate::Redo);
+    assert!(judged[1].reasons.contains(&Reason::ChapterRemoved));
+}
+
+/// 章条目刚更新过，全书层和全书判断还是照旧稿做的。
+#[test]
+fn whole_book_conclusions_are_measured_from_their_own_start() {
+    let mut parts = parts();
+    let kept = parts.clone();
+    let old = book(&kept);
+    super::rewrite(&mut parts[0], 0, 0, 4);
+    parts[0][0].push_str("那年他十九岁。");
+    let new = book(&parts);
+    let mut quoting = conclusion(1, ConclusionKind::Judgment);
+    quoting.paragraphs = vec![paragraph_id(1000)];
+    let all = [
+        quoting,
+        conclusion(2, ConclusionKind::Judgment),
+        conclusion(3, ConclusionKind::BookLayer),
+    ];
+    let run = |layer: &[Chapter]| {
+        let baselines = Baselines {
+            updated: &new,
+            chapter_read: &old,
+            layer_updated: layer,
+            judgment_updated: &old,
+            book_read: &old,
+        };
+        assess(
+            &baselines,
+            &new,
+            &lexicon(&[]),
+            &[],
+            &BTreeMap::new(),
+            (&[], &[]),
+            &all,
+            false,
+        )
+    };
+    let report = run(&old);
+    assert_eq!(report.verdict, BookVerdict::Update);
+    assert_eq!(report.chapters[0].level, ai7_archive::Level::Untouched);
+    assert!(
+        report.conclusions[0]
+            .reasons
+            .contains(&Reason::CitedChanged)
+    );
+    assert!(report.conclusions[1].reasons.contains(&Reason::TextChanged));
+    // 后台只更新了章条目和全书层：判断照样要更新。
+    let report = run(&new);
+    assert_eq!(report.verdict, BookVerdict::Update);
+    let fates: Vec<Fate> = report.conclusions.iter().map(|one| one.fate).collect();
+    assert_eq!(fates, [Fate::Update, Fate::Update, Fate::Keep]);
+}
+
+#[test]
+fn one_more_or_one_less_event_or_thread_is_a_change() {
+    let event = |gist: &str, paragraph: u32| Event {
+        gist: gist.to_owned(),
+        who: Vec::new(),
+        place: None,
+        time: BookTime::default(),
+        at: (paragraph > 0).then(|| Place {
+            chapter: chapter_id(1),
+            paragraph: paragraph_id(paragraph),
+            start: 0,
+            end: 1,
+            fingerprint: String::new(),
+        }),
+    };
+    let back = event("沈知远回到镇上", 0);
+    let died = event("沈知远在河边遇害", 0);
+    let two = [back.clone(), died];
+    assert!(!unchanged(std::slice::from_ref(&back), &two));
+    assert!(!unchanged(&two, std::slice::from_ref(&back)));
+    // 换了一件事，原文在别的段。
+    assert!(!unchanged(&[event("回家", 1)], &[event("出门", 2)]));
+    // 措辞和先后不算。
+    assert!(unchanged(
+        &[event("回家", 1), event("出门", 2)],
+        &[event("出了门", 2), event("到家", 1)]
+    ));
+    let thread = Thread {
+        gist: "铜钥匙的来历".to_owned(),
+        opened: None,
+        closed: None,
+    };
+    assert!(!unchanged(
+        std::slice::from_ref(&thread),
+        &[thread.clone(), thread.clone()]
+    ));
+}
+
+#[test]
+fn who_said_it_and_in_which_layer_are_part_of_a_fact() {
+    let old = fact("沈知远", "年龄", "十七", Layer::Narration);
+    let mut spoken = old.clone();
+    spoken.layer = Layer::Dialogue;
+    let mut someone = old.clone();
+    someone.said_by = Some("三叔".to_owned());
+    for new in [spoken, someone] {
+        assert!(!unchanged(std::slice::from_ref(&old), &[new]));
+    }
 }

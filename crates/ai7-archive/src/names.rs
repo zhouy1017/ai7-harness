@@ -4,6 +4,8 @@
 
 use ai7_text::Lexicon;
 
+use crate::compare::folded;
+
 /// 常用称谓。改动碰到它们按碰到关键词算。只收两个字以上的：单字的“总、哥”会撞上普通的词。
 #[rustfmt::skip]
 const HONORIFICS: &[&str] = &[
@@ -13,8 +15,20 @@ const HONORIFICS: &[&str] = &[
     "村长", "将军", "元帅", "陛下", "殿下", "爷爷", "奶奶", "外公", "外婆", "姥姥", "姥爷", "爸爸",
     "妈妈", "父亲", "母亲", "爹爹", "哥哥", "姐姐", "弟弟", "妹妹", "嫂子", "姐夫", "妹夫",
     "叔叔", "婶婶", "伯伯", "伯父", "伯母", "舅舅", "舅妈", "姑妈", "姨妈", "儿子", "女儿",
-    "媳妇", "女婿", "丈夫", "妻子", "老太太", "老头子", "老人家",
+    "媳妇", "女婿", "丈夫", "妻子", "老太太", "老头子", "老人家", "祖父", "祖母", "岳父", "岳母",
+    "皇帝", "皇后", "太后", "太子", "王子", "王后", "国王", "公主",
 ];
+
+/// 按职业和身份叫人的泛称，归并时和称谓一样看。只列像“姓加名”、末字又不在 [`GENERIC_ENDS`] 里的。
+/// 它们不是称谓，改动碰到不算碰到关键词。
+#[rustfmt::skip]
+const CALLINGS: &[&str] = &[
+    "和尚", "师太", "居士", "方丈", "童生", "公差", "强盗", "管家", "房东", "门房", "门卫",
+    "司机", "司令", "单身汉", "方士",
+];
+
+/// 以这些字收尾的像泛称（“车夫”“杭州人”），也可能真是名字（“周树人”）：程序不自己合，只列候选。
+const GENERIC_ENDS: &str = "人匠夫父母兵客长主师子民";
 
 /// 只在称呼末尾认的单字称谓。
 const SHORT_TITLES: &str = "总工董爷叔伯婶姨舅姑爸妈爹娘哥姐弟妹嫂翁公婆氏某兄";
@@ -44,17 +58,21 @@ const COMPOUND_SURNAMES: &[&str] = &[
 ];
 
 /// 一本书的分词和关键词：`names` 是事实表里的名称和别名，常用称谓表一起放进去。
+///
+/// 比对前正文会把全角折成半角，名称也照样折，交出的关键词表只用来查折过的文字。
 pub fn lexicon(names: &[&str]) -> Lexicon {
-    Lexicon::new(names.iter().chain(HONORIFICS))
+    let names = names.iter().map(|name| folded(name));
+    Lexicon::new(names.chain(HONORIFICS.iter().map(|&one| one.to_owned())))
 }
 
 /// 称呼属于哪一类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NameKind<'a> {
-    /// 姓加名。只有它能让程序自己合。
+    /// 姓加名。只有拿得准不是泛称的（`sure`）能让程序自己合。
     Full {
         surname: &'a str,
         given: &'a str,
+        sure: bool,
     },
     /// 带姓的称谓：“张总”“王老爷”。
     Titled {
@@ -69,9 +87,8 @@ pub(crate) enum NameKind<'a> {
 
 fn is_title(name: &str) -> bool {
     let bare = name.trim_start_matches(|c| RANKS.contains(c));
-    HONORIFICS.contains(&name)
-        || HONORIFICS.contains(&bare)
-        || (bare.chars().count() == 1 && SHORT_TITLES.contains(bare))
+    let listed = |one| HONORIFICS.contains(&one) || CALLINGS.contains(&one);
+    listed(name) || listed(bare) || (bare.chars().count() == 1 && SHORT_TITLES.contains(bare))
 }
 
 pub(crate) fn classify(name: &str) -> NameKind<'_> {
@@ -105,7 +122,12 @@ pub(crate) fn classify(name: &str) -> NameKind<'_> {
     if ends_titled || given.chars().count() > 2 {
         return NameKind::Other;
     }
-    NameKind::Full { surname, given }
+    let sure = !given.ends_with(|c| GENERIC_ENDS.contains(c));
+    NameKind::Full {
+        surname,
+        given,
+        sure,
+    }
 }
 
 #[cfg(test)]
