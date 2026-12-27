@@ -48,6 +48,14 @@ pub(crate) async fn opened(mut ready: Ready) -> Result<Arc<Books>, ServiceError>
     opened.clone().expect("等到有了才过来")
 }
 
+/// 总库坏了，只收恢复用的几件事：别的为什么不行。库还没有开好时不知道，等开好了再说。
+pub(crate) fn refused(ready: &Ready) -> Option<ServiceError> {
+    match &*ready.borrow() {
+        Some(Ok(books)) => books.usable().err(),
+        _ => None,
+    }
+}
+
 /// 每个读都要用的。
 #[derive(Clone)]
 pub(crate) struct Reads {
@@ -178,6 +186,9 @@ impl Reads {
             let (data, version) = self.status();
             return Outcome::Read { data, version };
         }
+        if let Some(error) = refused(&self.ready) {
+            return Outcome::Failed { error };
+        }
         let stopped = |why| interrupted_write(WriteProgress::NotWritten, why);
         if let ReadOp::CredentialStatus(asked) = op {
             // 查状态要等系统保险箱，是异步的，不进读线程。
@@ -233,20 +244,21 @@ impl Reads {
     }
 
     fn status(&self) -> (ReadData, DataVersion) {
-        let data = match &*self.ready.borrow() {
-            None => DataState::Preparing,
-            Some(Ok(_)) => DataState::Ready,
-            Some(Err(_)) => DataState::Unavailable,
+        let (data, unlisted) = match &*self.ready.borrow() {
+            None => (DataState::Preparing, None),
+            Some(Ok(books)) if books.usable().is_err() => (DataState::RestoreOnly, None),
+            Some(Ok(books)) => (DataState::Ready, books.unlisted.clone()),
+            Some(Err(_)) => (DataState::Unavailable, None),
         };
         let (operations, changes) = self.events.operations();
         let status = SystemStatus {
             service_version: env!("CARGO_PKG_VERSION").into(),
             library_format: LIBRARY.latest(),
             data,
-            unlisted: None,
+            unlisted,
             operations,
         };
-        // `data` 只会从“正在准备”变成另外两种之一，长操作的清单每变一次加一，所以只增不减。
+        // `data` 只会从“正在准备”变成另外几种之一，长操作的清单每变一次加一，所以只增不减。
         let opened = u64::from(data != DataState::Preparing);
         let version = DataVersion(1 + opened + changes);
         (ReadData::SystemStatus(status), version)
@@ -272,7 +284,9 @@ impl Reads {
 
     /// 等本社库开好。
     async fn books(&self) -> Result<Arc<Books>, ServiceError> {
-        opened(self.ready.clone()).await
+        let books = opened(self.ready.clone()).await?;
+        books.usable()?;
+        Ok(books)
     }
 
     /// 把要用的库开好，只差读。

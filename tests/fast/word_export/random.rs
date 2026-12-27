@@ -26,6 +26,8 @@ use super::{
 const SEEDS: std::ops::Range<u64> = 0..200;
 const BODY: &str = "word/document.xml";
 const NOTES: &str = "word/footnotes.xml";
+type Read = fn(&[u8], View) -> Vec<Line>;
+const PARTS: [(Part, Read); 2] = [(Part::Body, body), (Part::Footnote, notes)];
 /// 带注音的字只用这几个，别处不出现：圈着半个词的批注，写出来圈着整个词。
 const RUBY: [char; 3] = ['鼋', '鼍', '亳'];
 
@@ -93,8 +95,48 @@ impl Maker {
             let [start, end] = self.comment("甲", None, None);
             text = format!("{start}{text}{end}");
         }
-        self.notes += &format!("<w:footnote w:id=\"{id}\">{}</w:footnote>", para(&text));
+        text = format!("<w:r><w:footnoteRef/></w:r>{text}");
+        match self.dice.under(6) {
+            0 => text += &self.inserted("甲"),
+            1 => text += &self.deleted("乙"),
+            2 => text += &self.image(),
+            _ => {}
+        }
+        // 有的注不止一段。
+        let mut all = para(&text);
+        if self.dice.under(5) == 0 {
+            all += &plain(&self.dice.words(3));
+        }
+        self.notes += &format!("<w:footnote w:id=\"{id}\">{all}</w:footnote>");
         format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
+    }
+
+    /// 一张图。有的和一个文本框在同一个图形里，框里有书签、内容控件和修订。
+    fn image(&mut self) -> String {
+        let id = self.next();
+        // Word 自己存的图，里面那个编号常常都是 0。
+        let inner = self.dice.under(2) * id as usize;
+        let mut framed = String::new();
+        if self.dice.under(3) == 0 {
+            let words = self.inserted("甲") + &run("框里");
+            let (mark, control) = (self.next(), self.next());
+            framed = format!(
+                "<wps:wsp xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\">\
+                 <wps:cNvPr id=\"{control}\" name=\"框\"/><wps:txbx><w:txbxContent>\
+                 <w:p xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" w14:paraId=\"0A{id:06X}\">\
+                 <w:bookmarkStart w:id=\"{mark}\" w:name=\"签{mark}\"/>{words}<w:bookmarkEnd w:id=\"{mark}\"/>\
+                 <w:sdt><w:sdtPr><w:id w:val=\"{control}\"/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>\
+                 </w:p></w:txbxContent></wps:txbx></wps:wsp>",
+                run("控件")
+            );
+        }
+        format!(
+            "<w:r><w:drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">\
+             <wp:docPr id=\"{id}\" name=\"图 {id}\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+             <a:graphicData>{framed}<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+             <pic:nvPicPr><pic:cNvPr id=\"{inner}\" name=\"图\"/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rI{id}\"/></pic:blipFill>\
+             </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+        )
     }
 
     /// 同一段里两条一模一样的批注，各带一条回复；回复里写着是回第几条的。
@@ -141,12 +183,7 @@ impl Maker {
         let words = run(&self.dice.words(count));
         match self.dice.under(24) {
             0 | 1 => words + &self.note(),
-            2 | 3 => {
-                let id = self.next();
-                format!(
-                    "<w:r><w:drawing><a:blip xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" r:embed=\"rI{id}\"/></w:drawing></w:r>"
-                )
-            }
+            2 | 3 => self.image(),
             4 => self.inserted("甲") + &self.inserted("乙"),
             5 => self.inserted("甲") + &self.deleted("乙"),
             6 => self.deleted("甲") + &self.inserted("甲"),
@@ -203,9 +240,38 @@ fn length(book: &Book, at: usize) -> usize {
     Book::units(&book.paragraphs[at].text) as usize
 }
 
-/// 改一下。只动正文。
+/// 改注文：换几个字、拆开、并回去、删掉一段。写着号的头几个字不动，靠它认是哪一条。
+fn annotate(book: &mut Book, dice: &mut Dice) {
+    let from = bodies(book);
+    let at = from + dice.under(book.paragraphs.len() - from);
+    let Some(text) = book.paragraphs.get(at).map(|one| &*one.text) else {
+        return;
+    };
+    let named = |text: &str| text.starts_with('注');
+    let head = text.find('。').filter(|_| named(text));
+    let head = head.map_or(0, |at| Book::units(&text[..at]) as usize + 1);
+    let size = length(book, at);
+    let next = book.paragraphs.get(at + 1);
+    match dice.under(6) {
+        0 => drop(book.cut(at, (head + dice.under(size + 1 - head)) as u32)),
+        1 if next.is_some_and(|next| !named(&next.text)) => book.merge(at),
+        2 if head == 0 => book.remove(at),
+        _ => {
+            let start = head + dice.under(size + 1 - head);
+            let end = (start + dice.under(3)).min(size);
+            let count = dice.under(4);
+            let new = dice.words(count);
+            book.change(at, start as u32, end as u32, &new);
+        }
+    }
+}
+
+/// 改一下。
 fn edit(book: &mut Book, dice: &mut Dice) {
     let count = bodies(book);
+    if count < book.paragraphs.len() && dice.under(4) == 0 {
+        return annotate(book, dice);
+    }
     let at = dice.under(count);
     let size = length(book, at);
     match dice.under(8) {
@@ -357,8 +423,8 @@ impl Wanted {
     }
 }
 
-/// 现稿的正文，`suggested` 是用上哪几条建议。
-fn wanted(book: &Book, suggested: &HashSet<ai7_protocol::ids::MarkId>) -> Vec<Wanted> {
+/// 现稿的正文（或者注文），`suggested` 是用上哪几条建议。
+fn wanted(book: &Book, part: Part, suggested: &HashSet<ai7_protocol::ids::MarkId>) -> Vec<Wanted> {
     let mut numbers = HashMap::new();
     for one in &book.paragraphs {
         if one.part == Part::Footnote {
@@ -368,12 +434,14 @@ fn wanted(book: &Book, suggested: &HashSet<ai7_protocol::ids::MarkId>) -> Vec<Wa
         }
     }
     let name = |one: &Anchor| match &one.what {
-        Anchored::Note { note } => format!("[{}]", numbers[note]),
-        Anchored::Image { source, .. } => format!("[{source}]"),
+        Anchored::Note { note } => Some(format!("[{}]", numbers[note])),
+        Anchored::Image { source, .. } => Some(format!("[{source}]")),
+        // 和图是一个图形，认图就行。
+        Anchored::Other { source } if source == "textbox" => None,
         other => panic!("没有拼过这种：{other:?}"),
     };
     let mut out = Vec::new();
-    for one in book.paragraphs.iter().filter(|one| one.part == Part::Body) {
+    for one in book.paragraphs.iter().filter(|one| one.part == part) {
         // 制表符读回来是空格。
         let old: Vec<char> = one.text.replace('\t', " ").chars().collect();
         let mut mine: Vec<&Mark> = open_in(book, one.id)
@@ -427,7 +495,7 @@ fn wanted(book: &Book, suggested: &HashSet<ai7_protocol::ids::MarkId>) -> Vec<Wa
         let anchors = book.paragraphs.iter().find(|p| p.id == one.id).unwrap();
         for anchor in &anchors.anchors {
             let spot = one.spot(anchor.at as usize);
-            one.things.push((spot, name(anchor)));
+            one.things.extend(name(anchor).map(|name| (spot, name)));
         }
         out.push(one);
     }
@@ -476,8 +544,12 @@ fn compare(found: &[Line], wanted: &[Wanted], optional: &HashSet<String>) -> Res
     Ok(())
 }
 
-/// 位置认准的批注，一条条看圈着哪一段的哪几个字。
-fn covers(book: &Book, built: &Built, found: &[Line], wanted: &[Wanted]) -> Result<(), String> {
+/// 位置认准的批注，一条条看圈着哪一段的哪几个字。`all` 是正文和注文，各是读出来的和该是的。
+fn covers(
+    book: &Book,
+    built: &Built,
+    all: &[(Part, Vec<Line>, Vec<Wanted>)],
+) -> Result<(), String> {
     let mut numbers: HashMap<String, String> = HashMap::new();
     for row in &built.ledger {
         let one = row.comment.as_ref().filter(|_| row.removed.is_none());
@@ -485,10 +557,6 @@ fn covers(book: &Book, built: &Built, found: &[Line], wanted: &[Wanted]) -> Resu
             numbers.insert(format!("{:?}", row.mark), one.number.to_string());
         }
     }
-    let notes = reader::unzip(&built.bytes).remove(NOTES);
-    let notes = notes.map_or_else(Vec::new, |one| {
-        reader::lines(&reader::parse(&one), View::Accept)
-    });
     for mark in &book.marks {
         let body = mark.body.as_deref().unwrap_or_default();
         if mark.kind != MarkKind::Comment {
@@ -502,7 +570,10 @@ fn covers(book: &Book, built: &Built, found: &[Line], wanted: &[Wanted]) -> Resu
             && mark.state == MarkState::Rejected
         {
             let name = format!("^{own}");
-            let mut all = found.iter().chain(&notes).flat_map(|one| &one.things);
+            let mut all = all
+                .iter()
+                .flat_map(|one| &one.1)
+                .flat_map(|one| &one.things);
             match all.any(|one| one.1 == name) {
                 true => return Err(format!("不要的批注 {own} 还在")),
                 false => continue,
@@ -521,25 +592,8 @@ fn covers(book: &Book, built: &Built, found: &[Line], wanted: &[Wanted]) -> Resu
             },
         };
         let home = book.paragraphs.iter().find(|one| one.id == mark.paragraph);
-        if let Some(home) = home.filter(|one| one.part == Part::Footnote) {
-            // 批在注文里的，注文没动过，圈着的字一个不差。
-            let words: Vec<char> = home.text.chars().collect();
-            let words = &words[mark.start as usize..mark.end as usize];
-            let line = notes
-                .iter()
-                .find(|one| one.text == home.text.chars().collect::<Vec<_>>());
-            let line = line.ok_or("注文不在了")?;
-            let at = |name: String| {
-                line.things
-                    .iter()
-                    .find(|one| one.1 == name)
-                    .map(|one| one.0)
-            };
-            return match (at(format!("‹{id}")), at(format!("{id}›"))) {
-                (Some(from), Some(to)) if line.text.get(from..to) == Some(words) => continue,
-                _ => Err(format!("注文里的批注 {id} 圈错了：{}", line.show())),
-            };
-        }
+        let home = home.ok_or("批注的段不在了")?.part;
+        let (_, found, wanted) = all.iter().find(|one| one.0 == home).unwrap();
         let paragraph = wanted.iter().position(|one| one.id == mark.paragraph);
         let paragraph = paragraph.ok_or("批注的段不在了")?;
         let place = |name: String| {
@@ -590,6 +644,37 @@ fn lines(bytes: &[u8], view: View) -> Vec<Line> {
     reader::lines(&reader::parse(&reader::unzip(bytes)[BODY]), view)
 }
 
+/// 正文，注号换成那条注自己写着的号：“注12。”
+fn body(bytes: &[u8], view: View) -> Vec<Line> {
+    let mut all = lines(bytes, view);
+    let Some(notes) = reader::unzip(bytes).remove(NOTES) else {
+        return all;
+    };
+    let notes = reader::parse(&notes);
+    let numbers = notes.kids.iter().map(|note| {
+        let words = reader::lines(note, view).into_iter();
+        let number = words.flat_map(|one| one.text).filter(char::is_ascii_digit);
+        let id = note.attr("w:id").unwrap();
+        (
+            format!("[{id}]"),
+            format!("[{}]", number.collect::<String>()),
+        )
+    });
+    let numbers: HashMap<String, String> = numbers.collect();
+    for (_, name) in all.iter_mut().flat_map(|one| &mut one.things) {
+        if let Some(number) = numbers.get(name) {
+            name.clone_from(number);
+        }
+    }
+    all
+}
+
+/// 注文，先后照部件里的。
+fn notes(bytes: &[u8], view: View) -> Vec<Line> {
+    let notes = reader::unzip(bytes).remove(NOTES);
+    notes.map_or_else(Vec::new, |one| reader::lines(&reader::parse(&one), view))
+}
+
 /// 只看字、注号和图，不看批注。
 fn plainly(all: Vec<Line>) -> Vec<String> {
     let all = all.into_iter().map(|mut one| {
@@ -616,28 +701,37 @@ fn check(book: &Book, options: ExportOptions, built: &Built) -> Result<(), Strin
         all.flat_map(|one| one.things).map(|one| one.1).collect()
     };
     let optional = &names(View::Reject) - &names(View::Accept);
-    let accepted = lines(&built.bytes, View::Accept);
-    let wanted_now = wanted(book, &suggested);
-    compare(&accepted, &wanted_now, &optional)?;
-    if options.comments {
-        covers(book, built, &accepted, &wanted_now)?;
+    let mut accepted = Vec::new();
+    for (part, read) in PARTS {
+        let (found, wanted) = (
+            read(&built.bytes, View::Accept),
+            wanted(book, part, &suggested),
+        );
+        compare(&found, &wanted, &optional)?;
+        accepted.push((part, found, wanted));
     }
-    let rejected = lines(&built.bytes, View::Reject);
+    if options.comments {
+        covers(book, built, &accepted)?;
+    }
     if options.show_edits {
         // 全部拒绝就是原件。
-        let (found, original) = (
-            plainly(rejected),
-            plainly(lines(&book.original, View::Reject)),
-        );
-        return match found == original {
-            true => Ok(()),
-            false => Err(format!("拒绝以后 {found:?}\n该是 {original:?}")),
-        };
+        for (_, read) in PARTS {
+            let found = plainly(read(&built.bytes, View::Reject));
+            let original = plainly(read(&book.original, View::Reject));
+            if found != original {
+                return Err(format!("拒绝以后 {found:?}\n该是 {original:?}"));
+            }
+        }
+        return Ok(());
     }
     // 不记修订：全部拒绝就是没用建议的现稿。作者插的注号拒绝以后可以没有。
     let author = &names(View::Accept) - &names(View::Reject);
     let optional = &optional | &author;
-    compare(&rejected, &wanted(book, &HashSet::new()), &optional)
+    for (part, read) in PARTS {
+        let found = read(&built.bytes, View::Reject);
+        compare(&found, &wanted(book, part, &HashSet::new()), &optional)?;
+    }
+    Ok(())
 }
 
 #[test]

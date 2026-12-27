@@ -142,8 +142,13 @@ fn work(setup: Setup, queue: &mpsc::Receiver<Order>) {
         }
     };
     log::write(&Entry::Started(epoch));
-    let usable = trial.import(&books.shelf);
-    let _ = ready.send(Some(usable.clone().map(|()| books.clone())));
+    let imported = match books.usable() {
+        Ok(()) => trial.import(&books.shelf),
+        // 总库坏了，什么也不放进去，照样交出去：恢复要用它。
+        Err(_) => Ok(()),
+    };
+    let _ = ready.send(Some(imported.clone().map(|()| books.clone())));
+    let usable = imported.and_then(|()| books.usable());
     let checking = to_check.map(|left| {
         let (books, events) = (books.clone(), events.clone());
         thread::Builder::new()

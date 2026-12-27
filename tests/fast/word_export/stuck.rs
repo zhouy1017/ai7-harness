@@ -504,7 +504,7 @@ fn an_author_paragraph_before_a_blank_one_can_become_a_heading() {
     }
 }
 
-fn table(cells: &[String]) -> String {
+pub(super) fn table(cells: &[String]) -> String {
     let cells: String = cells
         .iter()
         .map(|one| format!("<w:tc><w:tcPr/>{one}</w:tc>"))
@@ -560,6 +560,221 @@ fn author_suggestions_taken_inside_a_table_go_out() {
     all.replace(at, "后添", "后加");
     for options in ALL {
         assert!(all.build(options).is_err());
+    }
+}
+
+/// 格子里作者只动了半个字：确认导入时补成了整个字，采纳以后还认得出是他的。
+#[test]
+fn half_a_letter_an_author_changed_inside_a_table_can_be_taken() {
+    let cell = |inner: &[String]| para(&inner.concat());
+    // 各格的字、补成整个字以后的建议（盖着哪里、换成什么），和采纳以后的字。
+    let cells = [
+        (
+            cell(&[
+                run("留👨\u{200d}"),
+                ins(1, "甲", &run("👩\u{200d}")),
+                run("👧行。"),
+            ]),
+            ("👨\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
+            "留👨\u{200d}👩\u{200d}👧行。",
+        ),
+        (
+            cell(&[run("拼成a"), del(2, "甲", "\u{325}"), run("。")]),
+            ("a\u{325}", "a"),
+            "拼成a。",
+        ),
+        // 同一个字里动了两处，后面又另改了一处。
+        (
+            cell(&[
+                run("他们👨"),
+                del(3, "甲", "\u{200d}👩"),
+                run("\u{200d}👧"),
+                del(4, "甲", "\u{200d}👦"),
+                run("来"),
+                ins(5, "甲", &run("过")),
+            ]),
+            ("👨\u{200d}👩\u{200d}👧\u{200d}👦", "👨\u{200d}👧"),
+            "他们👨\u{200d}👧来过",
+        ),
+    ];
+    let inner = cells.each_ref().map(|one| one.0.clone());
+    let body = [plain("首段。"), table(&inner), plain("末段。")];
+    let mut book = open(&body, &[], AsMarks);
+    for (_, (quote, words), _) in &cells {
+        let at = book.find(quote);
+        let id = book.paragraphs[at].id;
+        let text = &book.paragraphs[at].text;
+        let start = Book::units(&text[..text.find(quote).unwrap()]);
+        let end = start + Book::units(quote);
+        // 并在头一条里的不另成一条。
+        let mut parts = 0;
+        book.marks.retain_mut(|one| {
+            if one.paragraph != id || !(start..end).contains(&one.start) {
+                return true;
+            }
+            parts += 1;
+            (one.start, one.end) = (start, end);
+            one.replacement = Some(words.to_string());
+            parts == 1
+        });
+        assert!(parts > 0, "{quote}");
+    }
+    assert_eq!(book.marks.len(), 4);
+    let mut accepted = vec!["首段。"];
+    accepted.extend(cells.each_ref().map(|one| one.2));
+    accepted.push("末段。");
+    let original = laid(&book.original, View::Reject);
+    // 没处置的照样带得出去。
+    let built = export(&book, SHOWN);
+    assert_eq!(laid(&built.bytes, View::Accept), accepted);
+    assert_eq!(laid(&built.bytes, View::Reject), original);
+    accept(&mut book);
+    for options in ALL {
+        let built = export(&book, options);
+        assert_eq!(laid(&built.bytes, View::Accept), accepted);
+        if options.show_edits {
+            assert_eq!(laid(&built.bytes, View::Reject), original);
+        }
+    }
+    // 采纳以后编辑自己又动了一个字：还是拒绝。
+    let at = book.find("留");
+    book.replace(at, "行", "成");
+    for options in ALL {
+        assert!(book.build(options).is_err());
+    }
+}
+
+/// 一个字也没有的脚注：导入没有段可以给它，稿件里不记它的注号。编辑没有动过它，导出就不能把它删了。
+#[test]
+fn a_note_without_a_word_keeps_its_number() {
+    let mark = "<w:r><w:footnoteRef/></w:r>";
+    let notes: String = [(2, ""), (3, "有字。"), (4, "")]
+        .map(|(id, words)| {
+            let inner = match words {
+                "" => mark.to_string(),
+                words => mark.to_string() + &run(words),
+            };
+            format!("<w:footnote w:id=\"{id}\">{}</w:footnote>", para(&inner))
+        })
+        .concat();
+    let body = [
+        plain("首段。"),
+        para(&(run("潮水") + &note(2) + &run("来了，又") + &note(3) + &run("退了。"))),
+        plain("灯塔。"),
+        table(&[
+            plain("船名"),
+            para(&(run("乙格") + &note(4) + &del(1, "甲", "旧") + &run("号"))),
+        ]),
+        plain("末段。"),
+    ];
+    let fresh = || open(&body, &[("footnotes", &notes)], AsMarks);
+    assert_eq!(fresh().paragraphs[1].anchors.len(), 1);
+    let original = laid(&fresh().original, View::Reject);
+    let (head, tide, lamp) = ("首段。", "潮水[2]来了，又[3]退了。", "灯塔。");
+    type Change = fn(&mut Book);
+    let cases: [(Change, &[&str]); 9] = [
+        (|_| (), &[head, tide, lamp]),
+        (
+            |book| book.replace(1, "水来", "水真的来"),
+            &[head, "潮水[2]真的来了，又[3]退了。", lamp],
+        ),
+        (
+            |book| _ = book.split(1, "来了"),
+            &[head, "潮水[2]", "来了，又[3]退了。", lamp],
+        ),
+        (
+            |book| _ = book.split(1, "水"),
+            &[head, "潮", "水[2]来了，又[3]退了。", lamp],
+        ),
+        (
+            |book| book.merge(0),
+            &["首段。潮水[2]来了，又[3]退了。", lamp],
+        ),
+        (
+            |book| book.insert(2, "新添的潮水来了。"),
+            &[head, tide, "新添的潮水来了。", lamp],
+        ),
+        (|book| book.remove(1), &[head, lamp]),
+        // 注号夹在换掉的字中间，还是留在那里。
+        (
+            |book| book.replace(1, "潮水来了，", ""),
+            &[head, "[2]又[3]退了。", lamp],
+        ),
+        (|book| book.shift(1, 2), &[head, lamp, tide]),
+    ];
+    for (change, words) in cases {
+        for taken in [false, true] {
+            let mut book = fresh();
+            change(&mut book);
+            if taken {
+                accept(&mut book);
+            }
+            for options in ALL {
+                let built = export(&book, options);
+                let cell = match taken || options.suggestions {
+                    true => "乙格[4]号",
+                    false => "乙格[4]旧号",
+                };
+                let wanted = [words, &["船名", cell, "末段。"]].concat();
+                assert_eq!(laid(&built.bytes, View::Accept), wanted, "{options:?}");
+                if options.show_edits {
+                    assert_eq!(laid(&built.bytes, View::Reject), original);
+                }
+            }
+        }
+    }
+    // 作者的删除并进正文的那种导入，一样。
+    let book = open(&body, &[("footnotes", &notes)], IntoText);
+    for options in ALL {
+        let built = export(&book, options);
+        let wanted = [head, tide, lamp, "船名", "乙格[4]号", "末段。"];
+        assert_eq!(laid(&built.bytes, View::Accept), wanted);
+    }
+}
+
+/// 一个字母带两个符号，头一个和字母合得上，后一个合不上。
+#[test]
+fn a_letter_with_two_marks_of_which_one_joins_goes_out() {
+    let (one, two) = ("e\u{301}\u{325}", "a\u{301}\u{301}");
+    let field = |kind: &str| format!("<w:fldChar w:fldCharType=\"{kind}\"/>");
+    let body = [
+        plain(&format!("读作{one}和{two}，也读u\u{308}\u{30c}。")),
+        // 收尾的域和后面的字在同一个 run 里。
+        para(&format!(
+            "<w:r>{}<w:instrText>PAGE</w:instrText>{}<w:t>七</w:t>{}<w:t>页{one}止</w:t></w:r>",
+            field("begin"),
+            field("separate"),
+            field("end")
+        )),
+        plain(&format!("{two}是拼写。")),
+    ];
+    for choice in [IntoText, AsMarks] {
+        let fresh = || open(&body, &[], choice);
+        let original = laid(&fresh().original, View::Accept);
+        let changes: [(&str, &str); 5] = [
+            ("和", "跟"),
+            ("é\u{325}", "e"),
+            ("á\u{301}，", "a，"),
+            ("页", "章"),
+            ("是拼写", "是另一种拼写"),
+        ];
+        for (old, new) in [("", "")].into_iter().chain(changes) {
+            let mut book = fresh();
+            let at = book.find(old);
+            if !old.is_empty() {
+                book.replace(at, old, new);
+            }
+            let raw = |text: &str| text.replace('é', "e\u{301}").replace('á', "a\u{301}");
+            for options in ALL {
+                let built = export(&book, options);
+                let mut wanted = original.clone();
+                wanted[at] = wanted[at].replacen(&raw(old), new, 1);
+                assert_eq!(laid(&built.bytes, View::Accept), wanted, "{old}");
+                if options.show_edits {
+                    assert_eq!(laid(&built.bytes, View::Reject), original);
+                }
+            }
+        }
     }
 }
 

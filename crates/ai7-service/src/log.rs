@@ -30,6 +30,12 @@ pub enum Entry<'a> {
     /// 书目上的字数没能更新，下次再试。没有书号的是连该看哪些书都没查出来。
     NotCounted(Option<BookId>, &'a ServiceError),
     NotRecorded(&'a ServiceError),
+    /// 上次换库、备份留下的没有收拾干净，下次再收拾。
+    NotTidied(&'a ServiceError),
+    /// 备份写好了，用不着的来历没有清完，下次备份再清。
+    NotCleaned(&'a ServiceError),
+    /// 总库坏了，只能从备份恢复。
+    OnlyToRestore,
     Stopped(&'a Stopped),
     /// 没处理的错误：在哪里，当时在做什么。错误说明里可能引用稿件文字，所以不记。
     Unhandled(&'a Location<'a>, Option<Detail>),
@@ -80,7 +86,17 @@ impl Display for Entry<'_> {
                 f.write_str("没能记下正常关闭 ")?;
                 code(f, error)
             }
+            Self::NotTidied(error) => {
+                f.write_str("没能收拾上次留下的 ")?;
+                code(f, error)
+            }
+            Self::NotCleaned(error) => {
+                f.write_str("没能清完来历 ")?;
+                code(f, error)
+            }
+            Self::OnlyToRestore => f.write_str("总库坏了，只能从备份恢复"),
             Self::Stopped(stopped) => match stopped {
+                Stopped::Restart => f.write_str("停下：换过了书库，请壳重新启动"),
                 Stopped::DataDir(DataDirError::InUse) => f.write_str("停下：数据目录正被占用"),
                 Stopped::DataDir(DataDirError::Io(error)) => {
                     write!(f, "停下：数据目录用不了 {:?}", error.kind())

@@ -91,11 +91,11 @@ pub(super) fn pack(staged: &Staged, to: &Path, on: &mut On<'_>) -> Result<Manife
     )
     .map_err(zip_failed)?;
     let text = serde_json::to_vec(&manifest).expect("清单能写成 JSON");
-    zip.write_all(&text).map_err(files::package_failed)?;
+    zip.write_all(&text).map_err(files::place_failed)?;
     zip.set_comment(format!("{SEAL}{}", "0".repeat(64)))
         .map_err(zip_failed)?;
     drop(zip.finish().map_err(zip_failed)?);
-    seal(to).map_err(files::package_failed)?;
+    seal(to).map_err(files::place_failed)?;
 
     let read = verify(to, on)?;
     if read != manifest {
@@ -428,9 +428,10 @@ fn zip_damaged(_: ZipError) -> ServiceError {
     damaged("not a readable zip")
 }
 
+/// 往编辑选的地方写包时出的错。
 fn zip_failed(error: ZipError) -> ServiceError {
     match error {
-        ZipError::Io(error) => files::package_failed(error),
-        _ => files::package_failed(io::ErrorKind::InvalidData.into()),
+        ZipError::Io(error) => files::place_failed(error),
+        _ => files::place_failed(io::ErrorKind::InvalidData.into()),
     }
 }

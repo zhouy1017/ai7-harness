@@ -1,4 +1,6 @@
-//! 开机要做的：打开本社库、记下开始、补投，上次没有正常关闭就核对一遍。
+//! 开机要做的：收拾上次换库留下的，打开本社库、记下开始，看它坏了没有，补投，上次没有正常关闭就核对一遍。
+//!
+//! 本社库坏了也留着它，只收恢复用的几件事：编辑要从备份恢复。
 
 use std::{
     fs,
@@ -12,11 +14,12 @@ use ai7_protocol::{
     error::{ErrorKind, ServiceError, StorageFailed},
     ids::{BookId, ServiceEpoch},
     operation::{OperationEnd, OperationKind},
+    ops::system::UnlistedBooks,
 };
 use ai7_store::{
     migrate::Stage,
     queue::{DataDir, Reader, Store},
-    runs,
+    restore, runs,
     shelf::Shelf,
     unreadable,
 };
@@ -26,6 +29,7 @@ use crate::{
     books::Books,
     counts::deliver_waiting,
     events::{Events, Running},
+    log::{self, Entry},
 };
 
 pub(crate) struct Opened {
@@ -34,7 +38,7 @@ pub(crate) struct Opened {
     pub to_check: Option<Vec<BookId>>,
 }
 
-/// 打开本社库，并记下这个进程开始了。
+/// 打开本社库，并记下这个进程开始了。坏了的也算打开，见 [`Books::usable`]。
 pub(crate) fn open(
     dir: Arc<DataDir>,
     epoch: ServiceEpoch,
@@ -42,8 +46,18 @@ pub(crate) fn open(
     events: &Arc<Events>,
 ) -> Result<Opened, ServiceError> {
     let left = left_open(&dir);
+    // 收拾不成的下次再收拾，不耽误打开。
+    if let Err(error) = restore::tidy(&dir) {
+        log::write(&Entry::NotTidied(&error));
+    }
     // `Shelf` 自己开库时不报进度，所以先开一次：要换格式的在这时换好，随后就关掉。
-    upgrading(events, None, |on| dir.open_library(on)).map(drop)?;
+    // 正被别的程序占着的，这一次已经等过它了，不再开一次、又等一遍。别的原因打不开的，下面再开一次还是
+    // 打不开，由那里分清是不是坏了。
+    let first = upgrading(events, None, |on| dir.open_library(on)).map(drop);
+    if let Some(in_use) = first.err().and_then(|error| restore::in_use(&dir, &error)) {
+        return Err(in_use);
+    }
+    let folder = dir.library().with_file_name("books");
 
     // 换了库、请壳重新启动的不算没有关好。它写不了自己的结局：那时库已经关掉了。
     let restarted = last.as_ref().filter(|last| last.asked_to_restart());
@@ -62,8 +76,20 @@ pub(crate) fn open(
         known.fetch_and(!unexplained, Ordering::Relaxed);
         runs::begin(write, epoch, last.as_ref())
     });
-    shelf.library().opened()?;
-    let books = Arc::new(Books::new(shelf, events.clone()));
+    // 打得开也要问：总库文件不见了的，刚才已经建了一个空的。
+    if restore::library_unreadable(&shelf)? {
+        log::write(&Entry::OnlyToRestore);
+        return Ok(Opened {
+            books: Arc::new(Books::broken(shelf, events.clone())),
+            to_check: None,
+        });
+    }
+    let unlisted = restore::unlisted_books(&shelf)?;
+    let unlisted = (!unlisted.is_empty()).then(|| UnlistedBooks {
+        count: unlisted.len() as u32,
+        folder: folder.to_string_lossy().into_owned(),
+    });
+    let books = Arc::new(Books::new(shelf, events.clone(), unlisted));
     deliver_waiting(&books, &left);
     Ok(Opened {
         books,

@@ -85,6 +85,24 @@ fn ledger_rows(built: &Built) -> Vec<Exported> {
         .collect()
 }
 
+/// 编辑在一条没有说明的建议下面写了回复：回复要有批注可挂，不能悄悄不见。
+#[test]
+fn a_reply_to_a_suggestion_without_a_word_of_why_goes_out() {
+    let mut book = book();
+    book.suggest(0, "潮水", "海潮").replies = vec![ai7_docx::export::Reply {
+        author: "编辑".into(),
+        body: "作者电话里同意了。".into(),
+        at: super::AT,
+    }];
+    book.suggest(1, "灯塔", "塔");
+    let built = book.export(ExportOptions::default());
+    reader::sound(&built.bytes);
+    assert_eq!((built.suggestions, built.comments), (2, 2));
+    let written = comments(&built.bytes);
+    let found = |one: &&(String, String)| one.1.starts_with("作者电话里同意了。");
+    assert_eq!(written.iter().filter(found).count(), 1, "{written:?}");
+}
+
 fn book() -> Book {
     let body = [plain("潮水记得每一条船。"), plain("灯塔建于光绪年间。")].concat();
     Book::open(docx(&body, &[]), RevisionChoice::IntoText)

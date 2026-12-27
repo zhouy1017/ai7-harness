@@ -9,8 +9,9 @@ use std::{
 };
 
 use super::{
-    Blocked, BlockedWhy, Failed,
+    BlockedWhy, Failed,
     compose::{Book, Place, Region},
+    copies::Copies,
     flatten::{How, move_range, whole},
     leaves::{End, Kind, Leaf, Leaves, NONE, Role, Shell, is_deletion, is_insertion},
     marks::Marks,
@@ -115,6 +116,7 @@ pub(super) struct Writer<'w, 'a, 'x> {
     elements: &'w [(&'x El, (bool, bool))],
     how: How<'w>,
     next_id: u64,
+    pub copies: Copies,
     /// 哪几层外壳写过了。只能有一处的，合上以后不再开。
     opened: HashSet<u32>,
     /// 哪几个 run 的格式修订记录写过了。
@@ -135,7 +137,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         sources: &'w [Option<Source<'x>>],
         elements: &'w [(&'x El, (bool, bool))],
         how: How<'w>,
-        next_id: u64,
+        (next_id, copies): (u64, Copies),
     ) -> Self {
         let mut out = Self {
             book,
@@ -145,6 +147,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             elements,
             how,
             next_id,
+            copies,
             opened: HashSet::new(),
             recorded: HashSet::new(),
             known: HashMap::new(),
@@ -228,11 +231,11 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         let signer = &self.marks.signers[signer as usize];
         let mut open = format!(
             "<{prefix}{tag} {prefix}id=\"{id}\" {prefix}author=\"{}\"",
-            attribute(&signer.name).map_err(unwritable)?
+            attribute(&signer.name).map_err(unchecked)?
         );
         // 原件里有的修订可能没记时间。
         if !signer.date.is_empty() {
-            let date = attribute(&signer.date).map_err(unwritable)?;
+            let date = attribute(&signer.date).map_err(unchecked)?;
             let _ = write!(open, " {prefix}date=\"{date}\"");
         }
         Ok(open)
@@ -504,7 +507,17 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         line.pen = Some(pen);
     }
 
-    fn text(&mut self, line: &mut Line, prefix: &str, text: &str) -> Result<(), Failed> {
+    /// 第几项上有一个写不了的字，说清在哪一段。删掉的字不在稿件里，给它旁边的那一段。
+    fn unwritable(&self, items: &[Item], nth: usize, one: char) -> Failed {
+        let (before, after) = items.split_at(nth);
+        let near = after.iter().chain(before.iter().rev());
+        let current = near.filter_map(|item| item.at).map(|at| at.0).next();
+        let why = BlockedWhy::Character(one);
+        self.book.mismatch(why, "", current)
+    }
+
+    /// 写不了的，返回是哪一个字。
+    fn text(&mut self, line: &mut Line, prefix: &str, text: &str) -> Result<(), char> {
         if !line.text {
             let name = match line.pen.is_some_and(|pen| pen.deleted) {
                 true => "delText",
@@ -513,10 +526,10 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             let _ = write!(line.body, "<{prefix}{name} xml:space=\"preserve\">");
             line.text = true;
         }
-        escape(text, &mut line.body).map_err(unwritable)
+        escape(text, &mut line.body)
     }
 
-    fn letter(&mut self, line: &mut Line, prefix: &str, one: char) -> Result<(), Failed> {
+    fn letter(&mut self, line: &mut Line, prefix: &str, one: char) -> Result<(), char> {
         let element = match one {
             '\n' => "br",
             '\t' => "tab",
@@ -602,6 +615,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         };
         let place = || match region.place {
             Place::Before { paragraph, .. } | Place::After { paragraph, .. } => paragraph,
+            Place::Note(nth) => self.book.renewed[nth].like,
             Place::There => self.book.units[region.units.start].paragraphs.start,
         };
         let like = own.or_else(words).or(before).or(after);
@@ -788,15 +802,11 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                         deleted: self.deletes(&links),
                     };
                     self.take_pen(line, source, pen);
-                    if *one == '\r' || !writable(*one) {
-                        let current = items[range].iter().find_map(|item| item.at);
-                        let why = BlockedWhy::Character(*one);
-                        return Err(match current {
-                            Some((current, _)) => self.book.blocked(why, current),
-                            None => unwritable(*one),
-                        });
-                    }
-                    self.letter(line, prefix, *one)?;
+                    let written = match one {
+                        '\r' => Err('\r'),
+                        one => self.letter(line, prefix, *one),
+                    };
+                    written.map_err(|one| self.unwritable(items, at, one))?;
                     line.solid = true;
                 }
                 What::Marker(xml) => {
@@ -899,6 +909,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                 ..self.how
             };
             let xml = whole(source.part, leaf.el, how)?;
+            let xml = self.numbered(source.part, (at, leaf.el), copy, xml)?;
             if field && inner != links {
                 // 域不能套在修订里面，修订写在域里面。
                 let part = source.part;
@@ -959,7 +970,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         self.take_pen(line, source, pen);
         if leaf.text {
             let text = &leaf.el.text[one.from as usize..one.to as usize];
-            self.text(line, prefix, text)?;
+            let written = self.text(line, prefix, text);
+            written.map_err(|one| self.unwritable(items, nth, one))?;
         } else {
             self.close_text(line, prefix);
             let how = How {
@@ -967,6 +979,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                 ..self.how
             };
             let xml = whole(source.part, leaf.el, how)?;
+            let xml = self.numbered(source.part, (at, leaf.el), copy, xml)?;
             line.body.push_str(&xml);
         }
         if let Role::CommentMark(_) = leaf.role {
@@ -974,6 +987,57 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             self.answer(line, prefix, leaf.role);
         }
         Ok(0)
+    }
+
+    fn numbered(
+        &mut self,
+        part: &Part,
+        leaf: (u32, &El),
+        copy: bool,
+        xml: String,
+    ) -> Result<String, Failed> {
+        let next = &mut self.next_id;
+        let mut id = || {
+            *next += 1;
+            *next - 1
+        };
+        self.copies.written(part, leaf, copy, xml, &mut id)
+    }
+
+    /// 另写的一条注：标签照旧的一条，换成自己的号。一个字也没有的照抄旧的。
+    pub(super) fn note(&mut self, nth: usize, old: &El, fresh: &str) -> Result<String, Failed> {
+        let note = &self.book.renewed[nth];
+        let source = self.source(note.like);
+        let (part, prefix) = (source.part, source.prefix);
+        let name = part.raw_name(old);
+        let open = renumber(part.open_tag(old), prefix, note.id.clone());
+        let worded = |one: &crate::model::Laid| self.book.note_of(one.from[0]);
+        let words = self.book.base.paragraphs.iter().filter_map(worded);
+        let inner = match (fresh, words.clone().any(|one| one == note.key)) {
+            ("", true) => format!("<{prefix}p/>"),
+            ("", false) => {
+                // 里面作者的修订照稿件的读法收拾掉：那样读着才没有字。
+                let how = How {
+                    revisions: Some(!self.book.marked),
+                    records: false,
+                    moves: false,
+                    ..self.how
+                };
+                let next = &mut self.next_id;
+                let mut id = || {
+                    *next += 1;
+                    *next - 1
+                };
+                let xml = whole(part, old, how)?;
+                let inner = xml
+                    .strip_prefix(part.open_tag(old))
+                    .and_then(|one| one.strip_suffix(&*format!("</{name}>")));
+                let inner = inner.ok_or_else(|| Failed::broken("注抄坏了"))?;
+                self.copies.renumber(part, inner, true, &mut id)?
+            }
+            (fresh, _) => fresh.to_string(),
+        };
+        Ok(format!("{open}{inner}</{name}>"))
     }
 
     /// 原有批注新加的回复，起止和引用跟着原批注放。
@@ -1284,10 +1348,13 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             name.starts_with("heading") || name.starts_with("标题")
         };
         let styles = self.book.doc.styles.iter();
-        let mut same = styles.filter(|style| !style.inline && style.level == level);
+        // 名字里有写不了的字的样式用不上，只记层级。
+        let mut same = styles.filter(|style| {
+            !style.inline && style.level == level && style.id.chars().all(writable)
+        });
         let style = same.clone().find(named).or_else(|| same.next());
         if let Some(style) = style {
-            let id = attribute(&style.id).map_err(unwritable)?;
+            let id = attribute(&style.id).map_err(unchecked)?;
             let xml = format!("<{prefix}pStyle {prefix}val=\"{id}\"/>");
             body.insert(0, ("w:pStyle", xml));
         }
@@ -1310,14 +1377,9 @@ impl Done {
     }
 }
 
-/// 批注、署名里有写不了的字：说不出是哪一段。
-pub(super) fn unwritable(one: char) -> Failed {
-    Failed::Blocked(Blocked {
-        why: BlockedWhy::Character(one),
-        paragraph: None,
-        detail: "原件自带的",
-        mark: None,
-    })
+/// 前面已经查过一遍、还是有写不了的字，是程序漏了，不怪稿件。
+pub(super) fn unchecked(_: char) -> Failed {
+    Failed::broken("有写不了的字，前面没有拦下来")
 }
 
 /// 段落里第一处字的格式。
@@ -1342,7 +1404,7 @@ fn first_look(element: &El) -> Option<&El> {
 }
 
 /// 外壳开始标签换一个号。
-fn renumber(open: &str, prefix: &str, id: u64) -> String {
+fn renumber(open: &str, prefix: &str, id: impl std::fmt::Display) -> String {
     let key = format!("{prefix}id=");
     let Some(start) = open.find(&key).map(|at| at + key.len()) else {
         return open.to_string();

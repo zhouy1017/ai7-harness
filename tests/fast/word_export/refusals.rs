@@ -1,11 +1,12 @@
 //! 每一种导不出来：照着提示做，真能导出来。提示和错误里都不带稿件的字，只带段落号。
 
 use ai7_docx::{
-    export::{Blocked, BlockedWhy, Built, ExportOptions, Failed, Reply},
+    export::{Blocked, BlockedWhy, Built, ExportFailed, ExportOptions, Failed, Reply},
     import::RevisionChoice::{AsMarks, IntoText},
 };
 use ai7_protocol::{
-    ids::ParagraphId,
+    error::BlockedAt,
+    ids::{MarkId, ParagraphId},
     ops::{
         manuscript::{Anchor, Anchored, Part},
         marks::MarkKind,
@@ -81,15 +82,42 @@ fn a_table_put_back_with_the_change_as_a_suggestion() {
 }
 
 #[test]
-fn a_letter_word_cannot_keep_is_taken_out() {
+fn a_paragraph_with_a_letter_word_cannot_keep_is_typed_again() {
     let body = [plain("潮水记得船。"), plain("末段。")];
     for letter in ["\u{b}", "\u{c}", "\0", "\u{1f}", "\u{fffe}", "\r"] {
         let one = letter.chars().next().unwrap();
         let mut book = open(&body, &[], IntoText);
         book.replace(1, "末", &format!("末{letter}"));
-        refused(&book, 1, BlockedWhy::Character(one), "删掉它");
-        book.replace(1, letter, "");
+        refused(
+            &book,
+            1,
+            BlockedWhy::Character(one),
+            "重新打一遍，删掉原来那一段",
+        );
+        // 重新打，那个字就没有了；原样复制过去的还在。
+        retype(&mut book, 1);
+        refused(&book, 1, BlockedWhy::Character(one), "不要复制");
+        book.remove(1);
+        book.insert(1, "末段。");
         fine(&book);
+    }
+}
+
+/// 字是原件里就有的，编辑改的是旁边的字，也要说得出是哪一段。
+#[test]
+fn such_a_letter_from_the_original_is_said_where_it_is() {
+    let body = [plain("首段。"), plain("潮水记得&#11;船。"), plain("末段。")];
+    let mut book = open(&body, &[], AsMarks);
+    fine(&book);
+    book.replace(1, "潮水", "海水");
+    refused(&book, 1, BlockedWhy::Character('\u{b}'), "重新打一遍");
+    // 只删掉它：显示改动的，删掉的字还要写进修订里。
+    book.replace(1, "\u{b}", "");
+    let blocked = blocked(&book, SHOWN);
+    assert_eq!(blocked.why, BlockedWhy::Character('\u{b}'));
+    assert_eq!(blocked.paragraph, Some(book.paragraphs[1].id));
+    for options in [HIDDEN, ExportOptions::CLEAN] {
+        export(&book, options);
     }
 }
 
@@ -129,6 +157,8 @@ fn a_mark_with_such_a_letter_is_written_again() {
             let blocked = blocked(&book, options);
             assert_eq!(blocked.why, BlockedWhy::MarkCharacter('\u{b}'), "{nth}");
             assert_eq!(blocked.paragraph, Some(book.paragraphs[0].id));
+            let bad = if nth == 4 { 0 } else { book.marks.len() - 1 };
+            assert_eq!(blocked.mark, Some(book.marks[bad].id), "{nth}");
             assert!(blocked.message().contains("删掉重写"));
             assert!(!format!("{blocked:?}{}", blocked.message()).contains("极"));
         }
@@ -138,6 +168,66 @@ fn a_mark_with_such_a_letter_is_written_again() {
         book.comment(0, "很高", "看看。");
         fine(&book);
     }
+}
+
+/// 作者的一条批注圈着两段，后一段删掉了，编辑又回了它一句：这一条没有地方挂，也说得出是它。
+#[test]
+fn a_bad_reply_names_its_mark_even_when_half_the_place_is_gone() {
+    let texts = comments(&[(1, "甲", "多高？")]);
+    let body = [
+        para(&format!(
+            "<w:commentRangeStart w:id=\"1\"/>{}",
+            run("灯塔很高。")
+        )),
+        para(&format!(
+            "{}<w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r>",
+            run("潮水记得船。")
+        )),
+        plain("末段。"),
+    ];
+    let mut book = open(&body, &[("comments", &texts)], AsMarks);
+    assert_eq!(book.marks.len(), 2);
+    book.remove(1);
+    book.marks[0].replies = vec![Reply {
+        author: "编辑".into(),
+        body: "看\u{b}看".into(),
+        at: AT,
+    }];
+    let blocked = blocked(&book, SHOWN);
+    assert_eq!(blocked.why, BlockedWhy::MarkCharacter('\u{b}'));
+    assert_eq!(blocked.mark, Some(book.marks[0].id));
+    assert_eq!(blocked.paragraph, Some(book.paragraphs[0].id));
+}
+
+/// 十种原因逐一对应到协议，段落号和标记号都带过去，一个也不并成“核对不上”。
+#[test]
+fn every_reason_keeps_its_own_name() {
+    let (paragraph, mark) = (Some(ParagraphId::random()), Some(MarkId::random()));
+    let at = BlockedAt { paragraph, mark };
+    for (why, said) in [
+        (BlockedWhy::Table, ExportFailed::Table(at)),
+        (BlockedWhy::Character('\0'), ExportFailed::Character(at)),
+        (
+            BlockedWhy::MarkCharacter('\0'),
+            ExportFailed::MarkCharacter(at),
+        ),
+        (BlockedWhy::Stranger, ExportFailed::Stranger(at)),
+        (BlockedWhy::Mixed, ExportFailed::Mixed(at)),
+        (BlockedWhy::Nowhere, ExportFailed::Nowhere(at)),
+        (BlockedWhy::Text, ExportFailed::Text(at)),
+        (BlockedWhy::Comments, ExportFailed::Comments(at)),
+        (BlockedWhy::Original, ExportFailed::Original(at)),
+        (BlockedWhy::Imported, ExportFailed::Imported(at)),
+    ] {
+        let failed = Failed::Blocked(Blocked {
+            why,
+            paragraph,
+            detail: "",
+            mark,
+        });
+        assert_eq!(failed.why(), Some(said));
+    }
+    assert_eq!(Failed::Cancelled.why(), None);
 }
 
 #[test]

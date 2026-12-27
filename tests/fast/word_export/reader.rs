@@ -386,3 +386,71 @@ pub fn lawful(docx: &[u8]) {
     let marks = seen.iter().filter(|one| one.starts_with('引')).count();
     assert_eq!(marks, listed.len(), "正文里有没登记的批注");
 }
+
+/// 每一种编号各有几个。兼容写法里的另一份不算：Word 自己就写成一样的。
+fn numbered(docx: &[u8]) -> BTreeMap<(&'static str, String), usize> {
+    fn walk(one: &Node, found: &mut impl FnMut(&'static str, Option<&str>)) {
+        let local = one.name.rsplit(':').next().unwrap();
+        match local {
+            "docPr" => found("图的编号", one.attr("id")),
+            "cNvPr" => found("图里面的编号", one.attr("id")),
+            "OLEObject" => found("嵌入对象的编号", one.attr("ObjectID")),
+            _ => {}
+        }
+        match one.name.as_str() {
+            "w:footnote" => found("脚注", one.attr("w:id")),
+            "w:endnote" => found("尾注", one.attr("w:id")),
+            "w:footnoteReference" => found("脚注的引用", one.attr("w:id")),
+            "w:endnoteReference" => found("尾注的引用", one.attr("w:id")),
+            "w:bookmarkStart" => {
+                found("书签", one.attr("w:id"));
+                found("书签的名字", one.attr("w:name"));
+            }
+            "w:bookmarkEnd" => found("书签的收尾", one.attr("w:id")),
+            "w:permStart" => found("许可", one.attr("w:id")),
+            "w:permEnd" => found("许可的收尾", one.attr("w:id")),
+            "w:sdtPr" => found(
+                "内容控件",
+                one.child("w:id").and_then(|one| one.attr("w:val")),
+            ),
+            "w:p" => found("段号", one.attr("w14:paraId")),
+            "v:shapetype" => {}
+            name if name.starts_with("v:") => found("图形的名字", one.attr("id")),
+            _ => {}
+        }
+        for kid in one.kids.iter().filter(|kid| kid.name != "mc:Fallback") {
+            walk(kid, found);
+        }
+    }
+    let mut all = BTreeMap::new();
+    for (name, bytes) in unzip(docx) {
+        if name.starts_with("word/") && name.ends_with(".xml") {
+            walk(&parse(&bytes), &mut |kind, id| {
+                if let Some(id) = id {
+                    *all.entry((kind, id.to_string())).or_default() += 1;
+                }
+            });
+        }
+    }
+    all
+}
+
+/// 编号各用各的：图、书签、内容控件这些全份里不重复，每条注只有一个注号指着它，注号指着的注都在。
+/// 原件自己就重了、就缺了的，不比原件更坏。真 Word 打不开重号的文件。
+pub fn apart(docx: &[u8], original: &[u8]) {
+    let (found, before) = (numbered(docx), numbered(original));
+    for (key, count) in &found {
+        let allowed = before.get(key).copied().unwrap_or(1).max(1);
+        assert!(*count <= allowed, "{}重复：{} 有 {count} 个", key.0, key.1);
+    }
+    for (kind, id) in found.keys() {
+        let note = match *kind {
+            "脚注的引用" => "脚注",
+            "尾注的引用" => "尾注",
+            _ => continue,
+        };
+        let note = (note, id.clone());
+        let known = before.contains_key(&(*kind, id.clone())) && !before.contains_key(&note);
+        assert!(known || found.contains_key(&note), "{note:?} 没有注文");
+    }
+}

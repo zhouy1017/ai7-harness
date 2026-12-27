@@ -14,9 +14,10 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{ErrorKind, ServiceError, ServiceInterrupted},
+    error::{ErrorKind, ServiceError, ServiceInterrupted, StorageFailed},
     ids::BookId,
     message::{Area, PartitionVersion},
+    ops::system::UnlistedBooks,
 };
 use ai7_store::{
     queue::{Store, Write, version},
@@ -32,7 +33,11 @@ use crate::{
 };
 
 pub(crate) struct Books {
+    /// 总库坏了的话，只拿它来恢复整个书库，别的都不要碰，见 [`usable`](Self::usable)。
     pub shelf: Shelf,
+    broken: bool,
+    /// 文件在、书目里却没有列的书。
+    pub unlisted: Option<UnlistedBooks>,
     /// 建书一次只建一本：同一本来了两次，后一次要看得到前一次建好的。
     pub creating: Mutex<()>,
     events: Arc<Events>,
@@ -99,14 +104,32 @@ impl Drop for Using {
 }
 
 impl Books {
-    pub(crate) fn new(shelf: Shelf, events: Arc<Events>) -> Self {
+    pub(crate) fn new(shelf: Shelf, events: Arc<Events>, unlisted: Option<UnlistedBooks>) -> Self {
         Self {
             shelf,
+            broken: false,
+            unlisted,
             creating: Mutex::default(),
             events,
             state: Mutex::default(),
             settled: Condvar::new(),
         }
+    }
+
+    /// 总库坏了的书库，留着好从备份恢复。
+    pub(crate) fn broken(shelf: Shelf, events: Arc<Events>) -> Self {
+        Self {
+            broken: true,
+            ..Self::new(shelf, events, None)
+        }
+    }
+
+    /// 能不能照常读写。总库坏了就不能，只收恢复用的几件事。
+    pub(crate) fn usable(&self) -> Result<(), ServiceError> {
+        if self.broken {
+            return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
+        }
+        Ok(())
     }
 
     /// 书开好以后做 `work`，已经开着就当场做。同一本书先来的先做。打不开就把原因给它。
@@ -180,6 +203,30 @@ impl Books {
         Ok(())
     }
 
+    /// 这本书的库刚换成了备份里的：通知界面把它全部重读，书目上的字数也重新数。
+    ///
+    /// 书已经换好了，这里没做成的只记日志：下次打开、离开这本书时会补上。
+    pub(crate) fn replaced(self: &Arc<Self>, book: BookId) {
+        const AREAS: [Area; 4] = [Area::Text, Area::Marks, Area::Versions, Area::Rules];
+        let told = self.wait(book).and_then(|using| {
+            let store = using.store();
+            let reader = store.read()?;
+            for area in AREAS {
+                self.events.data_changed(PartitionVersion {
+                    book: Some(book),
+                    area,
+                    version: version(&reader, Some(book), area)?,
+                });
+            }
+            drop(reader);
+            self.count(book);
+            Ok(())
+        });
+        if let Err(error) = told {
+            log::write(&Line::NotCounted(Some(book), &error));
+        }
+    }
+
     /// 编辑在用这本书。刚换过来的，记下时间，并更新刚离开的那一本的字数。
     fn visit(self: &Arc<Self>, book: BookId) {
         let mut state = self.state.lock().unwrap();
@@ -226,7 +273,12 @@ impl Books {
     /// `Shelf` 自己开库时不报进度，所以先开一次：要换格式的在这时换好，随后就关掉。
     fn open(self: &Arc<Self>, book: BookId) {
         let dir = self.shelf.dir();
-        let opened = upgrading(&self.events, Some(book), |on| dir.open_book(book, on));
+        // 有一本换到了一半：要重启了，换完以前不去碰书库的文件。
+        let opened = if self.shelf.must_restart() {
+            Err(ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten).into())
+        } else {
+            upgrading(&self.events, Some(book), |on| dir.open_book(book, on))
+        };
         self.settle(book, opened.map(drop));
     }
 
@@ -290,6 +342,10 @@ impl Books {
         state.closed = true;
         let busy = |state: &mut State| state.homes.values().any(|home| home.waiting.is_some());
         let state = self.settled.wait_while(state, busy).unwrap();
+        // 整套换过了，都已经关好。这个进程怎么结束的，由重新启动它的壳来说明。
+        if self.shelf.closed() {
+            return Ok(());
+        }
         let open = state.homes.iter().filter(|(_, home)| home.open);
         let open: Vec<_> = open.map(|(book, _)| *book).collect();
         drop(state);

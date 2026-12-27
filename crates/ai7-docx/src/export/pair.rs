@@ -12,13 +12,13 @@ use ai7_protocol::{
         marks::{MarkKind, MarkSource},
     },
 };
-use ai7_text::fingerprint;
+use ai7_text::{TextRange, clusters, fingerprint};
 
 use super::{
     Blocked, BlockedWhy, Failed, Imported, Mark, Origin, Request, Which, marks::signed,
     plan::carried,
 };
-use crate::import::Manuscript;
+use crate::import::{Manuscript, Suggestion};
 
 /// 先后不乱地配：位置正好相同的先配，剩下的夹在中间按先后配。两边都从小到大。
 fn align(olds: &[u64], news: &[u64]) -> Vec<(usize, usize)> {
@@ -134,33 +134,45 @@ pub(super) fn anchors(
         }
     }
     // 跟着拆段、并段到了别的段里的：在前后两个认得的段之间找，没有再找最近的。
-    let mut before = 0;
-    for (at, one) in now.iter().enumerate() {
-        before = sides[at].base.unwrap_or(before);
-        for (nth, (_, key)) in one.iter().enumerate() {
-            if found[at][nth].is_some() {
-                continue;
+    // 注号和图说得出自己是哪一个，先认；公式、文本框都叫一样的，后认。
+    for alike in [false, true] {
+        let mut before = 0;
+        for (at, one) in now.iter().enumerate() {
+            before = sides[at].base.unwrap_or(before);
+            for (nth, (_, key)) in one.iter().enumerate() {
+                if found[at][nth].is_some() || key.starts_with("o:") != alike {
+                    continue;
+                }
+                let from = known.first[before.min(known.first.len() - 1)];
+                let set = left.get_mut(&**key);
+                // 一个图形里有文本框又有图：图认出来了，挨着它的就是同一个图形里的。
+                let beside = [
+                    found[at]
+                        .get(nth + 1)
+                        .and_then(|one| (*one)?.checked_sub(1)),
+                    nth.checked_sub(1).and_then(|nth| Some(found[at][nth]? + 1)),
+                ];
+                let pick = set.as_ref().and_then(|set| {
+                    let mut beside = beside.into_iter().flatten();
+                    let same = beside.find(|id| set.contains(id));
+                    let next = same.or_else(|| set.range(from..).next().copied());
+                    next.or_else(|| set.range(..from).next_back().copied())
+                });
+                found[at][nth] = match pick {
+                    Some(id) => {
+                        set.into_iter().for_each(|set| {
+                            set.remove(&id);
+                        });
+                        Some(id)
+                    }
+                    // 用过了又来一个：图认得出是哪一个，照抄；公式这些分不清，一条注不能有两个注号。
+                    None if key.starts_with("i:") => {
+                        let same = known.keys.iter().position(|one| one == key);
+                        Some(same.ok_or(at)? as u32)
+                    }
+                    None => return Err(at),
+                };
             }
-            let from = known.first[before.min(known.first.len() - 1)];
-            let set = left.get_mut(&**key);
-            let pick = set.as_ref().and_then(|set| {
-                let next = set.range(from..).next();
-                next.or_else(|| set.range(..from).next_back()).copied()
-            });
-            found[at][nth] = match pick {
-                Some(id) => {
-                    set.into_iter().for_each(|set| {
-                        set.remove(&id);
-                    });
-                    Some(id)
-                }
-                // 用过了又来一个：注号和图认得出是哪一个，照抄；公式这些分不清。
-                None if !key.starts_with("o:") => {
-                    let same = known.keys.iter().position(|one| one == key);
-                    Some(same.ok_or(at)? as u32)
-                }
-                None => return Err(at),
-            };
         }
     }
     Ok(found
@@ -317,6 +329,45 @@ pub(super) fn originals(
         all.push((mark.kind == kind && words(mark) == born.words).then_some(at));
     }
     Ok(all)
+}
+
+/// 作者只动了半个字的建议，确认导入时补成了整个字：同一个字里他动的另外几处也并在里面，
+/// 编号记的是头一处。`mark` 要是原件第 `nth` 条建议这样补来的，给出它换掉哪里、换成什么。
+pub(super) fn widened(base: &Manuscript, mark: &Mark, nth: usize) -> Option<(TextRange, String)> {
+    let which = mark.imported.map(|one| one.which);
+    if which != Some(Which::Suggestion(nth as u32)) {
+        return None;
+    }
+    let first = &base.suggestions[nth];
+    let text = &base.paragraphs[first.paragraph].text;
+    let whole = |one: &Suggestion| {
+        let mut range = TextRange::new(one.start, one.end);
+        for letter in clusters(text) {
+            let inside = |at: u32| letter.start < at && at < letter.end;
+            if inside(one.start) {
+                range.start = letter.start;
+            }
+            if inside(one.end) {
+                range.end = letter.end;
+            }
+        }
+        range
+    };
+    let mut range = whole(first);
+    let mut words = String::new();
+    let mut from = range.start;
+    for (more, one) in base.suggestions[nth..].iter().enumerate() {
+        let near = (one.paragraph, &one.author) == (first.paragraph, &first.author);
+        if more > 0 && !(near && (from..range.end).contains(&one.start)) {
+            break;
+        }
+        range.end = whole(one).end;
+        words += TextRange::new(from, one.start).slice(text).ok()?;
+        words += &one.replacement;
+        from = one.end;
+    }
+    words += TextRange::new(from, range.end).slice(text).ok()?;
+    (mark.replacement.as_deref() == Some(&*words)).then_some((range, words))
 }
 
 #[cfg(test)]

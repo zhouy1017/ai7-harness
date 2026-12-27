@@ -329,9 +329,13 @@ impl Expected {
                 let place = characters(&paragraph.text, place);
                 let (low, high) = bounds(&swaps, place, Side::Fixed);
                 let optional = deleted && gone || inserted && alien;
+                let key = &book.known.keys[id as usize];
                 let fixed = Fixed {
                     at: here + low,
-                    key: book.known.keys[id as usize].clone(),
+                    key: match book.renewed.iter().find(|one| one.key == *key) {
+                        Some(new) if suggested => new.name(),
+                        _ => key.clone(),
+                    },
                     print,
                 };
                 out.fixed
@@ -347,7 +351,10 @@ impl Expected {
             }
             out.places[current] = (here, swaps);
 
-            let still = |at: usize| book.base_of[at].is_none() || book.places[at].is_some();
+            let still = |at: usize| {
+                let kept = book.places[at].is_some() || book.noted.contains_key(&at);
+                book.base_of[at].is_none() || kept
+            };
             let next = order.get(nth + 1).copied();
             let joined = next
                 .filter(|&next| still(current) && still(next))

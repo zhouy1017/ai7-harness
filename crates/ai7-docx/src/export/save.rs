@@ -1,9 +1,12 @@
 //! 写盘：写进同一个目录的临时文件、读回来核对、换名。哪一步出错都不留半份，原有的文件不动。
 
 use std::{
+    cell::Cell,
     fs::{self, File, OpenOptions},
     io::{self, Write as _},
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use ai7_protocol::ids::ExportId;
@@ -12,6 +15,10 @@ use super::{ExportFailed, Failed};
 
 /// 一次写多少。两次之间问一下取消。
 const CHUNK: usize = 1 << 20;
+
+/// 换名碰上文件被占着，隔多久再试、一次导出里最多再试几回。
+const PAUSE: Duration = Duration::from_millis(50);
+const TRIES: u32 = 30;
 
 /// 把做好的文件放到 `to`。
 ///
@@ -48,6 +55,7 @@ fn save_with(
         ));
     }
     let temporary = temporary(to, export);
+    let tries = Cell::new(TRIES);
     let done = (|| {
         let failed = |error: io::Error| explain(&error, to, bytes.len());
         let mut file = File::create(&temporary).map_err(failed)?;
@@ -65,21 +73,50 @@ fn save_with(
         if cancelled() {
             return Err(Failed::Cancelled);
         }
+        let put = |how: &dyn Fn() -> io::Result<()>| {
+            patiently(&tries, cancelled, how)?.map_err(|error| explain(&error, to, bytes.len()))
+        };
         if overwrite {
-            return fs::rename(&temporary, to).map_err(failed);
+            return put(&|| fs::rename(&temporary, to));
         }
         // 硬链接在目标已经有了时会失败，不会盖掉别人刚放进去的文件。
         match fs::hard_link(&temporary, to) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(failed(error)),
-            // 有的盘不支持硬链接。
-            Err(_) if to.symlink_metadata().is_err() => fs::rename(&temporary, to).map_err(failed),
+            // 有的盘不支持硬链接。每次都再看一眼，等的时候冒出来的文件不能盖。
+            Err(_) if to.symlink_metadata().is_err() => put(&|| match to.symlink_metadata() {
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(_) => fs::rename(&temporary, to),
+            }),
             Err(error) => Err(failed(error)),
         }
     })();
-    // 成了的话临时文件已经换了名，或者只是多出来的一个链接。
-    let _ = fs::remove_file(&temporary);
+    // 成了的话临时文件已经换了名，或者只是多出来的一个链接。它也可能还被占着。
+    let _ = patiently(&tries, &|| false, &|| fs::remove_file(&temporary));
     done
+}
+
+/// 刚写好的文件，杀毒软件可能要占住看一眼，过一会儿就放开：隔几十毫秒再试，等不到就照实报。
+/// 等着的时候取消了，就不做了。
+fn patiently(
+    tries: &Cell<u32>,
+    cancelled: &dyn Fn() -> bool,
+    how: &dyn Fn() -> io::Result<()>,
+) -> Result<io::Result<()>, Failed> {
+    loop {
+        let done = how();
+        // 拒绝访问、别人开着、别人锁着一段。
+        let held = |error: &io::Error| matches!(error.raw_os_error(), Some(5 | 32 | 33));
+        let busy = cfg!(windows) && done.as_ref().is_err_and(held);
+        if !busy || tries.get() == 0 {
+            return Ok(done);
+        }
+        tries.set(tries.get() - 1);
+        thread::sleep(PAUSE);
+        if cancelled() {
+            return Err(Failed::Cancelled);
+        }
+    }
 }
 
 fn explain(error: &io::Error, to: &Path, size: usize) -> Failed {
@@ -224,5 +261,84 @@ mod tests {
         drop(held);
         save(b"new", &to, export, true, &|| false).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"new");
+    }
+    /// 杀毒软件占住看一眼就放开：目标和刚写好的临时文件都可能碰上，等一等就好，不用编辑再来一次。
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        // 别人能读能写，就是不能换名、不能删。
+        let hold = |path: &Path| {
+            let held = OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .open(path)
+                .unwrap();
+            assert_eq!(
+                fs::rename(path, path.with_extension("新"))
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(32)
+            );
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(400));
+                drop(held);
+            })
+        };
+        let folder = folder("moment");
+        let to = folder.join("稿.docx");
+        fs::write(&to, b"old").unwrap();
+        let release = hold(&to);
+        save(b"new", &to, ExportId::random(), true, &|| false).unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert_eq!(files(&folder), ["稿.docx"]);
+
+        for overwrite in [true, false] {
+            if !overwrite {
+                fs::remove_file(&to).unwrap();
+            }
+            let export = ExportId::random();
+            let mut release = None;
+            save_with(
+                b"newer",
+                &to,
+                export,
+                overwrite,
+                &|| false,
+                |file, chunk| {
+                    file.write_all(chunk)?;
+                    release = Some(hold(&temporary(&to, export)));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            release.unwrap().join().unwrap();
+            assert_eq!(fs::read(&to).unwrap(), b"newer");
+            assert_eq!(files(&folder), ["稿.docx"], "{overwrite}");
+        }
+    }
+
+    /// 等着的时候取消了：原来的文件不动，临时文件也收走。
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_while_waiting_touches_nothing() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let folder = folder("waiting");
+        let to = folder.join("稿.docx");
+        fs::write(&to, b"old").unwrap();
+        let held = OpenOptions::new().read(true).share_mode(1).open(&to);
+        let asked = Cell::new(0);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 4
+        };
+        let result = save(b"new", &to, ExportId::random(), true, &cancelled);
+        assert_eq!(result, Err(Failed::Cancelled));
+        drop(held.unwrap());
+        assert_eq!(fs::read(&to).unwrap(), b"old");
+        assert_eq!(files(&folder), ["稿.docx"]);
     }
 }

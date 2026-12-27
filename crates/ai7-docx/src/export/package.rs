@@ -11,7 +11,7 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 use super::{
     Failed,
     marks::Comment,
-    write::unwritable,
+    write::unchecked,
     xml::{El, Part, Patches, W, W14, attribute, escape},
 };
 
@@ -209,7 +209,7 @@ impl<'a> Package<'a> {
         });
         let entry = format!(
             "<Relationship Id=\"{id}\" Type=\"{relationship}\" Target=\"/{}\"/>",
-            attribute(target).map_err(unwritable)?
+            attribute(target).map_err(unchecked)?
         );
         let table = append(table, &[], &entry)?;
         self.write(&name, table)?;
@@ -219,7 +219,7 @@ impl<'a> Package<'a> {
             .ok_or_else(|| Failed::broken("原件缺内容类型表"))?;
         let entry = format!(
             "<Override PartName=\"/{}\" ContentType=\"{content_type}\"/>",
-            attribute(target).map_err(unwritable)?
+            attribute(target).map_err(unchecked)?
         );
         let types = append(types, &[], &entry)?;
         self.write(TYPES, types)
@@ -279,6 +279,22 @@ impl<'a> Package<'a> {
             }
         }
         Ok(out.finish().map_err(zipped)?.into_inner())
+    }
+
+    /// 文件里记着的导出号。没有记的是空的。
+    pub(super) fn exported(&mut self) -> Result<Option<String>, Failed> {
+        let rel = self.rels("")?;
+        let Some(rel) = rel.iter().find(|one| one.kind == "custom-properties") else {
+            return Ok(None);
+        };
+        let Some(source) = self.read(&rel.target)? else {
+            return Ok(None);
+        };
+        let part = Part::parse(source)?;
+        let mut kids = part.root.kids.iter();
+        let one = kids.find(|one| one.attr("name") == Some(PROPERTY));
+        let value = one.and_then(|one| one.kids.first());
+        Ok(value.map(|one| one.text.clone()))
     }
 
     /// 记下导出号。空的是不留：原来有的也去掉。
@@ -361,21 +377,21 @@ fn comment_xml(comment: &Comment) -> Result<String, Failed> {
     let mut out = format!(
         "<w:comment w:id=\"{}\" w:author=\"{}\"",
         comment.number,
-        attribute(&comment.signer).map_err(unwritable)?
+        attribute(&comment.signer).map_err(unchecked)?
     );
     let id = format!("{:08X}", comment.number);
     let _ = write!(
         out,
         " w:date=\"{}\"><w:p w14:paraId=\"{id}\" w14:textId=\"77777777\"><w:r><w:annotationRef/>\
          </w:r><w:r>",
-        attribute(&comment.date).map_err(unwritable)?
+        attribute(&comment.date).map_err(unchecked)?
     );
     for (nth, line) in comment.text.split('\n').enumerate() {
         if nth > 0 {
             out.push_str("<w:br/>");
         }
         out.push_str("<w:t xml:space=\"preserve\">");
-        escape(line, &mut out).map_err(unwritable)?;
+        escape(line, &mut out).map_err(unchecked)?;
         out.push_str("</w:t>");
     }
     out.push_str("</w:r></w:p></w:comment>");

@@ -1911,10 +1911,15 @@ fn self_test_changes(bytes: &[u8], sent: &Snapshot) -> Outcome<()> {
     }
 
     let (report, shown) = one("word/footnotes.xml", &|text| {
-        Some(text.replacen("自拟的脚注。", "自拟脚注。", 1))
+        Some(replace_after(
+            text,
+            "<w:footnote w:id=\"3\"",
+            "自拟的脚注。",
+            "自拟脚注。",
+        ))
     })?;
     expect(&report, "脚注丢字", &[("正文和脚注的字", 0, 1)], (0, 0));
-    assert!(shown.contains("脚注第1段丢了字"), "{shown}");
+    assert!(shown.contains("脚注第4段丢了字"), "{shown}");
 
     let (report, shown) = one(BODY, &|text| {
         Some(text.replace("<w:t>第一章　渡口</w:t>", ""))

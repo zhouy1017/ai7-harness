@@ -1,13 +1,16 @@
 //! Word 导出的验收。核对用 [`reader`] 自己的读法，不用产品的导入器自证。
 
+mod again;
 mod book;
 mod edits;
-mod make;
+pub mod library;
+pub mod make;
 mod marks;
+mod moved;
 mod places;
 mod quiet;
 mod random;
-mod reader;
+pub mod reader;
 mod refusals;
 mod round_trip;
 mod stuck;
