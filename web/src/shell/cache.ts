@@ -67,12 +67,12 @@ const AREAS: Record<
   "tasks.sends": ["tasks"],
   "tasks.usage": ["tasks"],
   "review.schemes": ["settings"],
-  // 稿件一改，位置、改动后未查的、文档过没过时，都跟着变。
-  "findings.page": ["findings", "text"],
-  "findings.counts": ["findings"],
-  "coverage.book": ["findings", "text"],
-  "coverage.chapters": ["findings", "text"],
-  "coverage.gaps": ["findings", "text"],
+  // 稿件一改，位置、改动后未查的、文档过没过时，都跟着变；处置一条标记，还剩几条、哪几处待重新定位也变。
+  "findings.page": ["findings", "marks", "text"],
+  "findings.counts": ["findings", "marks"],
+  "coverage.book": ["findings", "marks", "text"],
+  "coverage.chapters": ["findings", "marks", "text"],
+  "coverage.gaps": ["findings", "marks", "text"],
   "documents.page": ["documents", "text"],
   "documents.one": ["documents", "text"],
   "documents.versions": ["documents"],

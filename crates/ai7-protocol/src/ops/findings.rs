@@ -1,10 +1,11 @@
 //! 原始发现和覆盖账。
 //!
-//! 应答里的版本号是“发现与覆盖”和“正文与结构”两个分区的版本之和：稿件一改，位置和“改动后未查”就跟着变。
-//! 只有 [`FindingCounts`] 不看稿件，单是“发现与覆盖”的。
+//! 应答里的版本号是“发现与覆盖”“标记与处置”“正文与结构”三个分区的版本之和：处置一条，还剩几条就跟着变；
+//! 稿件一改，位置和“改动后未查”也跟着变。只有 [`FindingCounts`] 不看稿件，是前两个分区的。
 //!
 //! 发现和标记分开存：要落稿的才变成标记，没有落稿的不算编辑不采纳。处置标记用
-//! [`marks.change`](super::marks::ChangeMarks)，在哪一页处置都一样。
+//! [`marks.change`](super::marks::ChangeMarks)，在哪一页处置都一样。编辑自己写的、作者带来的批注不是发现，
+//! 在 [`marks.page`](super::marks::ReadMarks) 里。
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -12,6 +13,7 @@ use ts_rs::TS;
 use crate::{
     fixed::named,
     ids::{ChapterId, FindingId, ManuscriptId, MarkId, RoundId, TaskId},
+    ops::marks::MarkState,
     page::Cursor,
     work::{
         order::{GapWhy, Span},
@@ -90,6 +92,16 @@ named! {
 }
 
 named! {
+    /// 一条发现是谁找到的。
+    FindingOrigin {
+        /// 本地规则。
+        Rules,
+        /// 模型。
+        Model,
+    }
+}
+
+named! {
     /// 模型复审、回读核对怎么答的。漏答的算拿不准。
     Recheck {
         /// 该改。
@@ -120,7 +132,7 @@ pub struct ReadFindings {
     pub manuscript: ManuscriptId,
     /// 空的是不分看法，全部。
     pub view: Option<FindingView>,
-    pub filter: FindingFilter,
+    pub filter: Box<FindingFilter>,
     pub after: Option<Cursor>,
 }
 
@@ -128,10 +140,15 @@ pub struct ReadFindings {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct FindingFilter {
+    /// 只要这几条，如从一处缺口点过来看的那一条。
+    pub ids: Vec<FindingId>,
     pub chapters: Vec<ChapterId>,
     pub categories: Vec<FindingCategory>,
     pub sureness: Vec<Sureness>,
     pub fates: Vec<FindingFate>,
+    /// 转成的标记处置到了哪一步。给了的，没有转成标记的就不列。
+    pub states: Vec<MarkState>,
+    pub origins: Vec<FindingOrigin>,
     /// 只要这个任务找到的。
     pub task: Option<TaskId>,
     /// 真的是只要低把握的，假的是只要不低的。
@@ -143,6 +160,8 @@ pub struct Finding {
     pub id: FindingId,
     pub task: TaskId,
     pub category: FindingCategory,
+    /// 在哪几种看法里看得到。空的是哪一种里都没有，如并掉的、舍弃的。
+    pub views: Vec<FindingView>,
     pub chapter: Option<ChapterId>,
     /// 位置和原文，程序回稿件核对过的。空的是没能定位。
     pub seen: Option<Quoted>,
@@ -162,8 +181,9 @@ pub struct Finding {
     pub batch: bool,
     pub recheck: Option<Recheck>,
     pub fate: FindingFate,
-    /// 转成了哪条标记。
+    /// 转成了哪条标记，它现在处置到了哪一步。没有转成标记的，两样都空着。
     pub mark: Option<MarkId>,
+    pub mark_state: Option<MarkState>,
     /// 并进了哪一条。
     pub merged_into: Option<FindingId>,
     /// 舍弃、合并、撤销的理由。
@@ -199,7 +219,10 @@ pub struct FindingCounts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ViewCount {
     pub view: FindingView,
-    pub count: u32,
+    /// 这种看法里一共几条，处置过的也在内。
+    pub total: u32,
+    /// 其中转成了标记、还等着处置的。页签上写的是它，0 就是“这一类没有了”。
+    pub open: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -259,8 +282,10 @@ named! {
         Unchecked,
         /// 改动后未查。
         Changed,
-        /// 跳过，含没有复核的低把握。
+        /// 跳过：条件不成立，不用查。
         Skipped,
+        /// 低把握的，没有复核。
+        Low,
         /// 服务商拒单。
         Refused,
         /// 结果不明。
@@ -295,12 +320,14 @@ named! {
     GapNext {
         /// 续审：接着做那个任务。
         Continue,
-        /// 补查。
+        /// 补查：用 [`ReviewRange::Gaps`](super::review::ReviewRange::Gaps) 另起一个，给这一章、这一种。
         Fill,
-        /// 补查低把握的。
+        /// 补查低把握的：也是 `Gaps`，`states` 只给 `low`。
         FillLow,
-        /// 重新定位。
+        /// 重新定位 [`CoverageGap::mark`] 那条标记，用 [`MarkChange::Place`](super::marks::MarkChange::Place)。
         Place,
+        /// 看 [`CoverageGap::finding`] 那一条：它没有定住位置，也就没有标记可挪，编辑看过说明自己去找。
+        SeeFinding,
         /// 先看发送记录。
         SeeSends,
         /// 先去配模型。
@@ -357,6 +384,8 @@ pub struct ChapterCoverage {
     pub title: Option<String>,
     pub stages: Vec<StageCoverage>,
     pub findings: u32,
+    /// 其中转成了标记、还等着处置的。
+    pub open: u32,
 }
 
 /// 缺口，按稿件先后，一次一页。
@@ -382,5 +411,9 @@ pub struct CoverageGap {
     pub why: Option<GapWhy>,
     /// 哪个任务留下的。改动以后没查的没有。
     pub task: Option<TaskId>,
+    /// 说的是哪一条发现。整段、整章没有查的没有。
+    pub finding: Option<FindingId>,
+    /// 要重新定位的是哪条标记。别的没有。
+    pub mark: Option<MarkId>,
     pub next: GapNext,
 }

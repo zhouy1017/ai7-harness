@@ -8,6 +8,7 @@ use crate::{
     fixed::named,
     ids::{BookId, ChapterId, SchemeId},
     message::DataVersion,
+    ops::findings::CoverageState,
     work::standard::{Level, SetBy},
 };
 
@@ -24,8 +25,13 @@ pub enum ReviewRange {
     Chapters { chapters: Vec<ChapterId> },
     /// 只审改动，和受改动牵连的。
     Changes {},
-    /// 只补缺口。`chapters` 空的是全部缺口。
-    Gaps { chapters: Vec<ChapterId> },
+    /// 只补缺口。
+    Gaps {
+        /// 只补这几章的。空的是全书的。
+        chapters: Vec<ChapterId>,
+        /// 只补这几种。空的是都补。一键补低把握的，给 `low` 一种。
+        states: Vec<CoverageState>,
+    },
 }
 
 named! {

@@ -13,7 +13,7 @@ export type RecoveryPlan = { plan: PlanId, state: PlanState,
  */
 why: PlanStopped | null, window: QuotaWindow, 
 /**
- * 服务商说的重置时间。
+ * 服务商说的重置时间。因为 `no_reset_time` 停下的，这是上一次说的，已经过了，不拿来显示。
  */
 resets_at: number, 
 /**

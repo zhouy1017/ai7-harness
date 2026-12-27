@@ -3,4 +3,4 @@
 /**
  * 一处缺口的下一步。
  */
-export type GapNext = "continue" | "fill" | "fill_low" | "place" | "see_sends" | "set_up_model";
+export type GapNext = "continue" | "fill" | "fill_low" | "place" | "see_finding" | "see_sends" | "set_up_model";

@@ -3,8 +3,10 @@ import type { ChapterId } from "./ChapterId";
 import type { FindingCategory } from "./FindingCategory";
 import type { FindingFate } from "./FindingFate";
 import type { FindingId } from "./FindingId";
+import type { FindingView } from "./FindingView";
 import type { Level } from "./Level";
 import type { MarkId } from "./MarkId";
+import type { MarkState } from "./MarkState";
 import type { Quoted } from "./Quoted";
 import type { Recheck } from "./Recheck";
 import type { RoundId } from "./RoundId";
@@ -12,7 +14,11 @@ import type { Standing } from "./Standing";
 import type { Sureness } from "./Sureness";
 import type { TaskId } from "./TaskId";
 
-export type Finding = { id: FindingId, task: TaskId, category: FindingCategory, chapter: ChapterId | null, 
+export type Finding = { id: FindingId, task: TaskId, category: FindingCategory, 
+/**
+ * 在哪几种看法里看得到。空的是哪一种里都没有，如并掉的、舍弃的。
+ */
+views: Array<FindingView>, chapter: ChapterId | null, 
 /**
  * 位置和原文，程序回稿件核对过的。空的是没能定位。
  */
@@ -42,9 +48,9 @@ low: boolean,
  */
 batch: boolean, recheck: Recheck | null, fate: FindingFate, 
 /**
- * 转成了哪条标记。
+ * 转成了哪条标记，它现在处置到了哪一步。没有转成标记的，两样都空着。
  */
-mark: MarkId | null, 
+mark: MarkId | null, mark_state: MarkState | null, 
 /**
  * 并进了哪一条。
  */

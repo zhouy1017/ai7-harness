@@ -8,8 +8,15 @@ use ai7_protocol::{
     ids::{BookId, DocumentId, ManuscriptId, TaskId},
     message::{Call, DataVersion},
     ops::{
-        ActData, ActOp, ReadData, ReadOp, WriteOp, asides::*, documents::*, findings::*,
-        marks::ModelTier, review::*, rules::*, settings::*, tasks::*,
+        ActData, ActOp, ReadData, ReadOp, WriteOp,
+        asides::*,
+        documents::*,
+        findings::*,
+        marks::{MarkState, ModelTier},
+        review::*,
+        rules::*,
+        settings::*,
+        tasks::*,
     },
     page::{Cursor, Page},
     position::Position,
@@ -174,17 +181,25 @@ pub fn task(number: usize) -> TaskSummary {
 
 /// 停着，要编辑看一眼的。
 fn stopped(number: usize, why: GapWhy) -> TaskSummary {
-    use TaskAction as A;
-    let unknown = u32::from(why == GapWhy::ResultUnknown {});
-    let failed = why == GapWhy::DraftReplaced {};
+    use {GapWhy as W, TaskAction as A};
+    let failed = why == W::DraftReplaced {};
     let actions = match why {
-        GapWhy::ResultUnknown {} => vec![A::Resend, A::Cancel],
-        GapWhy::DraftReplaced {} => vec![A::SeeResult],
-        GapWhy::Refused { .. } | GapWhy::ServiceDown {} | GapWhy::NoModel {} => {
-            vec![A::Continue, A::SwitchRoute, A::Cancel]
+        W::NoModel {} | W::ToolMissing { .. } => {
+            vec![A::SetUpModel, A::Continue, A::SwitchRoute, A::Cancel]
         }
+        // 设置里换过了，那一次仍要编辑同意才重发。
+        W::KeyRejected {} | W::ModelMissing {} => {
+            vec![A::SetUpModel, A::Resend, A::SwitchRoute, A::Cancel]
+        }
+        W::WouldNotAnswer {} | W::ProviderError { .. } => {
+            vec![A::Resend, A::SwitchRoute, A::Cancel]
+        }
+        W::ResultUnknown {} => vec![A::Resend, A::Cancel],
+        W::DraftReplaced {} => vec![A::SeeResult],
+        W::Refused { .. } | W::ServiceDown {} => vec![A::Continue, A::SwitchRoute, A::Cancel],
         _ => vec![A::Continue, A::Cancel],
     };
+    let unknown = u32::from(actions.contains(&A::Resend));
     TaskSummary {
         state: if failed {
             TaskState::Failed
@@ -281,6 +296,15 @@ fn running_tasks() -> Vec<TaskSummary> {
     tasks
 }
 
+/// 到点探路没有被受理，又不是时段额度的事：为什么写的是那一样，能做的也照那一样。
+fn probe_refused(number: usize, why: GapWhy) -> TaskSummary {
+    let plan = quota(number, PlanState::Stopped, Some(PlanStopped::ProbeRefused)).plan;
+    TaskSummary {
+        plan,
+        ..stopped(number, why)
+    }
+}
+
 /// 停下的每一种原因、恢复计划的每一种样子、有缺口的，各一个。
 fn waiting_tasks() -> Vec<TaskSummary> {
     let mut tasks: Vec<_> = GapWhy::every()
@@ -304,9 +328,13 @@ fn waiting_tasks() -> Vec<TaskSummary> {
     tasks.extend(
         PlanStopped::ALL
             .into_iter()
+            .filter(|why| *why != PlanStopped::ProbeRefused)
             .enumerate()
             .map(|(at, why)| quota(220 + at, PlanState::Stopped, Some(why))),
     );
+    let refusal = Refusal::BalanceExhausted;
+    tasks.push(probe_refused(240, GapWhy::Refused { refusal }));
+    tasks.push(probe_refused(241, GapWhy::KeyRejected {}));
     tasks.push(TaskSummary {
         state: TaskState::DoneWithGaps,
         group: TaskGroup::NeedsEditor,
@@ -417,6 +445,7 @@ fn task_details() -> Vec<(&'static str, TaskDetail)> {
             "result_unknown",
             detail(stopped(109, GapWhy::ResultUnknown {})),
         ),
+        ("key_rejected", detail(stopped(110, GapWhy::KeyRejected {}))),
         (
             "done",
             TaskDetail {
@@ -592,6 +621,8 @@ fn sends() -> Vec<SendRecord> {
         route: route("sample-medium"),
         stage,
         outcome,
+        why: None,
+        note: None,
         sent: ContentKind::ALL
             .into_iter()
             .zip([4_000, 300, 260, 900, 90, 200, 100, 20])
@@ -617,9 +648,28 @@ fn sends() -> Vec<SendRecord> {
     all.extend(
         SendOutcome::ALL
             .into_iter()
+            .filter(|one| *one != SendOutcome::Unknown)
             .enumerate()
             .map(|(at, one)| send(10 + at, AttemptStage::Received, Some(one))),
     );
+    // 怎么不明的，每一种各一次。服务商答了话的，状态、原因码和请求标识也在。
+    all.extend(UnknownWhy::ALL.into_iter().enumerate().map(|(at, why)| {
+        let told = match why {
+            UnknownWhy::KeyRejected => Some((401, "invalid_api_key")),
+            UnknownWhy::ModelMissing => Some((404, "model_not_found")),
+            UnknownWhy::ProviderError => Some((500, "internal_error")),
+            _ => None,
+        };
+        SendRecord {
+            why: Some(why),
+            note: told.map(|(status, code)| ProviderNote {
+                status: Some(status),
+                code: Some(code.into()),
+                request: Some("req-sample-1".into()),
+            }),
+            ..send(40 + at, AttemptStage::Received, Some(SendOutcome::Unknown))
+        }
+    }));
     // 服务商把用量全报了的。
     let counted = all
         .iter_mut()
@@ -728,6 +778,7 @@ fn finding(number: usize) -> Finding {
         id: n(0x7000 + number),
         task: n(0x4001),
         category: FindingCategory::Typo,
+        views: vec![FindingView::ByChapter],
         chapter: Some(n(19)),
         seen: Some(seen("船要绕到对岸才能靠")),
         related: vec![],
@@ -741,6 +792,7 @@ fn finding(number: usize) -> Finding {
         recheck: Some(Recheck::Change),
         fate: FindingFate::Open,
         mark: None,
+        mark_state: None,
         merged_into: None,
         fate_reason: None,
         standing: Some(Standing::Keep),
@@ -755,13 +807,21 @@ fn findings() -> Vec<Finding> {
     let mut all: Vec<_> = FindingCategory::ALL
         .into_iter()
         .enumerate()
-        .map(|(at, category)| Finding {
-            category,
-            batch: matches!(
+        .map(|(at, category)| {
+            use {FindingCategory as C, FindingView as V};
+            let batch = matches!(category, C::Punctuation | C::Format);
+            let judged = matches!(category, C::Plot | C::Timeline | C::Character | C::Fact);
+            Finding {
                 category,
-                FindingCategory::Punctuation | FindingCategory::Format
-            ),
-            ..finding(at)
+                // 一条可以同时在几种看法里。
+                views: match (judged, batch) {
+                    (true, _) => vec![V::WithAuthor, V::ByChapter],
+                    (_, true) => vec![V::ByChapter, V::Batch],
+                    _ => vec![V::ByChapter],
+                },
+                batch,
+                ..finding(at)
+            }
         })
         .collect();
     all.extend(FindingFate::ALL.into_iter().enumerate().map(|(at, fate)| {
@@ -769,9 +829,16 @@ fn findings() -> Vec<Finding> {
             fate,
             FindingFate::Merged | FindingFate::Dropped | FindingFate::Withdrawn
         );
+        let landed = fate == FindingFate::Landed;
         Finding {
             fate,
-            mark: (fate == FindingFate::Landed).then(|| n(21)),
+            views: if gone {
+                vec![]
+            } else {
+                vec![FindingView::ByChapter]
+            },
+            mark: landed.then(|| n(21)),
+            mark_state: landed.then_some(MarkState::Open),
             merged_into: (fate == FindingFate::Merged).then(|| n(0x7000)),
             fate_reason: gone.then(|| "和前面那一条说的是同一处。".into()),
             ..finding(20 + at)
@@ -819,16 +886,28 @@ fn findings() -> Vec<Finding> {
     all
 }
 
-fn finding_counts() -> FindingCounts {
-    let views = [
-        (FindingView::WithAuthor, 6),
-        (FindingView::ByChapter, 20),
-        (FindingView::Batch, 4),
-    ];
+/// 都转成了标记，处置到哪一步的都有，头一条还等着。
+fn handled() -> Vec<Finding> {
+    use MarkState as S;
+    [S::Open, S::Accepted, S::Rejected, S::Resolved]
+        .into_iter()
+        .enumerate()
+        .map(|(at, state)| Finding {
+            fate: FindingFate::Landed,
+            mark: Some(n(0x9000 + at)),
+            mark_state: Some(state),
+            ..finding(60 + at)
+        })
+        .collect()
+}
+
+/// `open` 是三种看法各还剩几条。
+fn finding_counts(open: [u32; 3]) -> FindingCounts {
+    let views = FindingView::ALL.into_iter().zip([6, 20, 4]).zip(open);
     FindingCounts {
         views: views
-            .map(|(view, count)| ViewCount { view, count })
-            .to_vec(),
+            .map(|((view, total), open)| ViewCount { view, total, open })
+            .collect(),
         categories: FindingCategory::ALL
             .map(|category| CategoryCount { category, count: 2 })
             .to_vec(),
@@ -892,46 +971,64 @@ fn chapters(from: usize, how_many: usize) -> Vec<ChapterCoverage> {
                 }],
             }],
             findings: count(at % 5),
+            open: count(at % 5 / 2),
         })
         .collect()
 }
 
-/// 每一种查得怎样、每一种没有查到的原因、每一种下一步。
+/// 每一种查得怎样、每一种没有查到的原因、每一种下一步。下一步要用的号都带着。
 fn gaps() -> Vec<CoverageGap> {
+    use {CoverageState as S, GapNext as N, GapWhy as W};
     let gap = |state, next| CoverageGap {
         stage: CoverageStage::CloseCheck,
         state,
         chapter: Some(n(19)),
         spans: vec![span()],
         why: None,
-        task: Some(n(0x4001)),
+        // 改动以后没查的，不是哪个任务留下的。
+        task: (state != S::Changed).then(|| n(0x4001)),
+        // 三条都在 `findings` 里：低把握的、落成了那条标记的、没能定位的。
+        finding: match next {
+            N::FillLow => Some(n(0x7000 + 32)),
+            N::Place => Some(n(0x7000 + 21)),
+            N::SeeFinding => Some(n(0x7000 + 50)),
+            _ => None,
+        },
+        mark: (next == N::Place).then(|| n(21)),
         next,
     };
-    let mut all: Vec<_> = CoverageState::ALL
+    let mut all: Vec<_> = S::ALL
         .into_iter()
         .map(|state| {
             let next = match state {
-                CoverageState::Unknown => GapNext::SeeSends,
-                CoverageState::Unplaced => GapNext::Place,
-                CoverageState::Refused => GapNext::Continue,
-                CoverageState::Skipped => GapNext::FillLow,
-                _ => GapNext::Fill,
+                S::Unknown => N::SeeSends,
+                S::Unplaced => N::Place,
+                S::Refused => N::Continue,
+                S::Low => N::FillLow,
+                _ => N::Fill,
             };
-            CoverageGap {
-                task: (state != CoverageState::Changed).then(|| n(0x4001)),
-                ..gap(state, next)
-            }
+            gap(state, next)
         })
         .collect();
-    all.extend(GapWhy::every().into_iter().map(|why| {
-        let next = if why == (GapWhy::NoModel {}) {
-            GapNext::SetUpModel
-        } else {
-            GapNext::Continue
+    all.extend(W::every().into_iter().map(|why| {
+        let (state, next) = match why {
+            W::NoModel {} | W::ToolMissing { .. } => (S::Unchecked, N::SetUpModel),
+            W::KeyRejected {} | W::ModelMissing {} => (S::Unknown, N::SetUpModel),
+            W::ResultUnknown {} | W::WouldNotAnswer {} | W::ProviderError { .. } => {
+                (S::Unknown, N::SeeSends)
+            }
+            W::Refused { .. } => (S::Refused, N::Continue),
+            W::Unplaced {} => (S::Unplaced, N::Place),
+            // 引文核不上，定不了位，也就没有落成标记。
+            W::QuoteNotFound {} => (S::Unplaced, N::SeeFinding),
+            W::Skipped {} => (S::Skipped, N::Fill),
+            W::NotReadWhole {} => (S::NotReadWhole, N::Fill),
+            W::RolledBack {} => (S::ToRecheck, N::Fill),
+            _ => (S::Unchecked, N::Continue),
         };
         CoverageGap {
             why: Some(why),
-            ..gap(CoverageState::Unchecked, next)
+            ..gap(state, next)
         }
     }));
     all
@@ -1626,8 +1723,8 @@ pub fn read_replies() -> Vec<(&'static str, ReadData)> {
         (
             "some",
             R::TaskCounts(TaskCounts {
-                running: 8,
-                needs_editor: 40,
+                running: count(running_tasks().len()),
+                needs_editor: count(waiting_tasks().len()),
                 waiting_for_quota: 1,
                 finished: 45,
             }),
@@ -1646,18 +1743,24 @@ pub fn read_replies() -> Vec<(&'static str, ReadData)> {
         ("every_outcome", R::Sends(page(sends()))),
         ("empty", R::Sends(page(vec![]))),
         ("every_kind", R::Findings(page(findings()))),
+        ("some_handled", R::Findings(page(handled()))),
         ("empty", R::Findings(page(vec![]))),
         ("many", R::Findings(more((100..150).map(finding).collect()))),
         (
             "many_rest",
             R::Findings(page((150..155).map(finding).collect())),
         ),
-        ("some", R::FindingCounts(finding_counts())),
+        ("some", R::FindingCounts(finding_counts([4, 13, 0]))),
+        ("all_handled", R::FindingCounts(finding_counts([0; 3]))),
         (
             "none",
             R::FindingCounts(FindingCounts {
                 views: FindingView::ALL
-                    .map(|view| ViewCount { view, count: 0 })
+                    .map(|view| ViewCount {
+                        view,
+                        total: 0,
+                        open: 0,
+                    })
                     .to_vec(),
                 categories: vec![],
                 fates: vec![],
@@ -1830,7 +1933,23 @@ pub fn calls() -> Vec<(&'static str, Call)> {
         ),
         (
             "start_filling_gaps",
-            review(ReviewRange::Gaps { chapters: vec![] }, Reread::Everything),
+            review(
+                ReviewRange::Gaps {
+                    chapters: vec![n(19)],
+                    states: vec![],
+                },
+                Reread::Everything,
+            ),
+        ),
+        (
+            "start_filling_the_low_ones",
+            review(
+                ReviewRange::Gaps {
+                    chapters: vec![],
+                    states: vec![CoverageState::Low],
+                },
+                Reread::Reuse,
+            ),
         ),
         (
             "start_scan",
@@ -1956,14 +2075,17 @@ pub fn calls() -> Vec<(&'static str, Call)> {
             R::Findings(ReadFindings {
                 manuscript,
                 view: Some(FindingView::WithAuthor),
-                filter: FindingFilter {
+                filter: Box::new(FindingFilter {
+                    ids: vec![n(0x7020)],
                     chapters: vec![n(19)],
                     categories: vec![FindingCategory::Plot, FindingCategory::Timeline],
                     sureness: vec![Sureness::Certain],
                     fates: vec![FindingFate::Landed],
+                    states: vec![MarkState::Open],
+                    origins: vec![FindingOrigin::Model],
                     task: Some(task),
                     low: Some(false),
-                },
+                }),
                 after: after(),
             }),
         ),

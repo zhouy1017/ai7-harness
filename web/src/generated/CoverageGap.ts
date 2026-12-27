@@ -2,8 +2,10 @@
 import type { ChapterId } from "./ChapterId";
 import type { CoverageStage } from "./CoverageStage";
 import type { CoverageState } from "./CoverageState";
+import type { FindingId } from "./FindingId";
 import type { GapNext } from "./GapNext";
 import type { GapWhy } from "./GapWhy";
+import type { MarkId } from "./MarkId";
 import type { Span } from "./Span";
 import type { TaskId } from "./TaskId";
 
@@ -18,4 +20,12 @@ spans: Array<Span>, why: GapWhy | null,
 /**
  * 哪个任务留下的。改动以后没查的没有。
  */
-task: TaskId | null, next: GapNext, };
+task: TaskId | null, 
+/**
+ * 说的是哪一条发现。整段、整章没有查的没有。
+ */
+finding: FindingId | null, 
+/**
+ * 要重新定位的是哪条标记。别的没有。
+ */
+mark: MarkId | null, next: GapNext, };

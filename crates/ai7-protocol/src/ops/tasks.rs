@@ -27,6 +27,7 @@ use crate::{
         standard::ReviewStandard,
         status::{
             AttemptStage, PlanState, PlanStopped, QuotaWindow, SendOutcome, StepCount, TaskState,
+            UnknownWhy,
         },
         terms::{Channel, DocumentKind},
     },
@@ -75,6 +76,8 @@ named! {
         RestorePlan,
         /// 剩下的改用别的线路。没有别的线路时不给。
         SwitchRoute,
+        /// 去设置里配模型、换密钥、换模型。不改过，接着做、重发都还是同样的错。
+        SetUpModel,
         /// 有结果不明的，看过说明以后重发。
         Resend,
         /// 补查缺口：另起一个只补缺口的审阅。
@@ -132,7 +135,7 @@ pub struct RecoveryPlan {
     /// 只有未能继续的才有。
     pub why: Option<PlanStopped>,
     pub window: QuotaWindow,
-    /// 服务商说的重置时间。
+    /// 服务商说的重置时间。因为 `no_reset_time` 停下的，这是上一次说的，已经过了，不拿来显示。
     pub resets_at: i64,
     /// 到这一刻继续，比重置晚一点。
     pub continue_at: i64,
@@ -361,6 +364,10 @@ pub struct SendRecord {
     pub route: Route,
     pub stage: AttemptStage,
     pub outcome: Option<SendOutcome>,
+    /// 结果不明的，是怎么不明的。别的没有。
+    pub why: Option<UnknownWhy>,
+    /// 服务商给的状态、原因码和请求标识。什么都没有给的是空的。
+    pub note: Option<ProviderNote>,
     /// 发了哪几类内容、各多少字。
     pub sent: Vec<SentContent>,
     pub usage: Usage,
@@ -369,6 +376,18 @@ pub struct SendRecord {
     /// 应答来自回放，没有真的发送。
     pub replayed: bool,
     pub at: i64,
+}
+
+/// 服务商随应答给的几样记号，查问题时用。没有它的原话，开发者模式里也没有：里面可能夹着稿件文字。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderNote {
+    /// 状态码，如 401。官方客户端的没有。
+    pub status: Option<u16>,
+    /// 它自己的原因码，照它的写法，如 `invalid_api_key`。
+    pub code: Option<String>,
+    /// 这一次请求的标识，找服务商查的时候报给它。
+    pub request: Option<String>,
 }
 
 named! {

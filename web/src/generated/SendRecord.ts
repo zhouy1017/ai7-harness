@@ -2,9 +2,11 @@
 import type { AttemptId } from "./AttemptId";
 import type { AttemptStage } from "./AttemptStage";
 import type { OrderKey } from "./OrderKey";
+import type { ProviderNote } from "./ProviderNote";
 import type { Route } from "./Route";
 import type { SendOutcome } from "./SendOutcome";
 import type { SentContent } from "./SentContent";
+import type { UnknownWhy } from "./UnknownWhy";
 import type { Usage } from "./Usage";
 import type { UsedVersion } from "./UsedVersion";
 import type { WorkKind } from "./WorkKind";
@@ -17,6 +19,14 @@ export type SendRecord = { attempt: AttemptId, order: OrderKey, work: WorkKind,
  * 同一件事的第几次。
  */
 number: number, route: Route, stage: AttemptStage, outcome: SendOutcome | null, 
+/**
+ * 结果不明的，是怎么不明的。别的没有。
+ */
+why: UnknownWhy | null, 
+/**
+ * 服务商给的状态、原因码和请求标识。什么都没有给的是空的。
+ */
+note: ProviderNote | null, 
 /**
  * 发了哪几类内容、各多少字。
  */

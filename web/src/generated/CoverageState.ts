@@ -3,4 +3,4 @@
 /**
  * 查到了没有。
  */
-export type CoverageState = "checked" | "updated" | "minor_kept" | "kept_unchecked" | "unchecked" | "changed" | "skipped" | "refused" | "unknown" | "unplaced" | "not_read_whole" | "to_recheck";
+export type CoverageState = "checked" | "updated" | "minor_kept" | "kept_unchecked" | "unchecked" | "changed" | "skipped" | "low" | "refused" | "unknown" | "unplaced" | "not_read_whole" | "to_recheck";

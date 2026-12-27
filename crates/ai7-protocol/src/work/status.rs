@@ -85,8 +85,45 @@ named! {
         WindowExhausted,
         ContextTooLong,
         Truncated,
-        /// 结果不明：可能受理了，也可能没有。不自动重发。
+        /// 结果不明：可能受理了，也可能没有。不自动重发。怎么不明的看 [`UnknownWhy`]。
         Unknown,
+    }
+}
+
+named! {
+    /// 结果不明的，是怎么不明的。哪一种都不自动重发；分开说，编辑才知道该去换密钥、换模型，
+    /// 还是同意重发一次。发送那边认得出的每一种，这里都有归处。
+    UnknownWhy {
+        /// 没有连上服务商。
+        NotConnected,
+        /// 没有等到答完：断了、等得太久，或者客户端中途退出了。
+        NoEnding,
+        /// 发出去以后软件关掉了，回执没有存下。
+        AppStopped,
+        /// 密钥被拒，或者登录失效了。
+        KeyRejected,
+        /// 服务商没有这个模型，或者这个账号用不了它。
+        ModelMissing,
+        /// 模型不肯答。
+        WouldNotAnswer,
+        /// 服务商报了别的错，含答到一半报错的。
+        ProviderError,
+        /// 答了，读不懂，或者前后对不上。
+        Unreadable,
+        /// 答的不是要的那个模型，或者没有说是哪个。
+        WrongModel,
+        /// 官方客户端没有启动起来。
+        ClientNotStarted,
+        /// 官方客户端自己重发过，前一次可能已经受理了。
+        ClientRetried,
+        /// 官方客户端动用了工具。
+        ToolUsed,
+        /// 官方客户端中途压缩了前文，这一遍不算。
+        NotReadWhole,
+        /// 官方客户端说额度用完了，说不准前面受理过没有。
+        ClientOutOfQuota,
+        /// 官方客户端说内容太长，说不准前面受理过没有。
+        ClientTooLong,
     }
 }
 
@@ -143,6 +180,8 @@ named! {
         Failing,
         /// 同一种报错在不同步骤上连着出了两次，这一类步骤先停。
         SameError,
+        /// 要编辑处理过才能再发：余额用尽、密钥被拒、没有这个模型、额度用尽又没有说什么时候重置。
+        NeedsEditor,
     }
 }
 
@@ -187,12 +226,18 @@ named! {
         RoundChanged,
         /// 账号、登录或者绑定的模型换了。
         AccountChanged,
+        /// 官方客户端换了版本，检查没有通过。
+        ClientChanged,
         /// 用的技能退了版。
         RolledBack,
         /// 几次到点都没有进展。
         NoProgress,
         /// 宽限用完了，线路还被别的占着。
         StillBusy,
+        /// 探路又说额度用尽，这次没有能用的重置时间：没有给、已经过了，或者超过 31 天。界面写“重置时间未知”。
+        NoResetTime,
+        /// 探路没有被受理，不是时段额度的事，如余额用尽、密钥被拒。是哪一样看任务的 [`GapWhy`]。
+        ProbeRefused,
         /// 上一次探路的结果不明，也没有别的能接着做。
         ResultUnknown,
         /// 没有还要做的了。

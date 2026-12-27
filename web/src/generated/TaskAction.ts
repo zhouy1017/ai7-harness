@@ -3,4 +3,4 @@
 /**
  * 编辑现在能对一个任务做的。由服务给，界面有哪一样就放哪个按钮，不自己推。
  */
-export type TaskAction = "continue" | "continue_now" | "cancel_plan" | "restore_plan" | "switch_route" | "resend" | "fill_gaps" | "see_result" | "cancel";
+export type TaskAction = "continue" | "continue_now" | "cancel_plan" | "restore_plan" | "switch_route" | "set_up_model" | "resend" | "fill_gaps" | "see_result" | "cancel";

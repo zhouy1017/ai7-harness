@@ -6,4 +6,8 @@ export type ChapterCoverage = {
 /**
  * 空的是第一章以前的内容。
  */
-chapter: ChapterId | null, title: string | null, stages: Array<StageCoverage>, findings: number, };
+chapter: ChapterId | null, title: string | null, stages: Array<StageCoverage>, findings: number, 
+/**
+ * 其中转成了标记、还等着处置的。
+ */
+open: number, };

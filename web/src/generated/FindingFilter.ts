@@ -2,13 +2,24 @@
 import type { ChapterId } from "./ChapterId";
 import type { FindingCategory } from "./FindingCategory";
 import type { FindingFate } from "./FindingFate";
+import type { FindingId } from "./FindingId";
+import type { FindingOrigin } from "./FindingOrigin";
+import type { MarkState } from "./MarkState";
 import type { Sureness } from "./Sureness";
 import type { TaskId } from "./TaskId";
 
 /**
  * 每一项给几种就是其中任一种，空的是都要。
  */
-export type FindingFilter = { chapters: Array<ChapterId>, categories: Array<FindingCategory>, sureness: Array<Sureness>, fates: Array<FindingFate>, 
+export type FindingFilter = { 
+/**
+ * 只要这几条，如从一处缺口点过来看的那一条。
+ */
+ids: Array<FindingId>, chapters: Array<ChapterId>, categories: Array<FindingCategory>, sureness: Array<Sureness>, fates: Array<FindingFate>, 
+/**
+ * 转成的标记处置到了哪一步。给了的，没有转成标记的就不列。
+ */
+states: Array<MarkState>, origins: Array<FindingOrigin>, 
 /**
  * 只要这个任务找到的。
  */

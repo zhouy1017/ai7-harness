@@ -435,7 +435,17 @@ tagged! {
         /// 答得不合格式，原样重问过一次还是不行。
         BadAnswer {}
         /// 发出去了，不知道服务商收没收到。编辑看过说明才能重发。
+        ///
+        /// 知道是怎么回事的，用下面四种，不说成“不知道”。能不能重发一样：不自动重发，要编辑同意。
         ResultUnknown {}
+        /// 密钥被拒，或者登录失效了。要去设置里换，不换再发也一样。
+        KeyRejected {}
+        /// 服务商没有这个模型，或者这个账号用不了它。要去设置里换。
+        ModelMissing {}
+        /// 模型不肯答这一段。
+        WouldNotAnswer {}
+        /// 服务商报了别的错。只带状态码，没有给就空着；原话不留，里面可能夹着稿件文字。
+        ProviderError { status: Option<u16> = Some(500) }
         /// 客户端半路压缩了前文，这一遍不算读过。
         NotReadWhole {}
         /// 本机存不下发送记录，停住不发。
@@ -470,9 +480,13 @@ impl GapWhy {
             | Self::ToolMissing { .. }
             | Self::NoModel {} => Some(Pause::OutOfBounds),
             Self::SameError {} | Self::NoProgress {} => Some(Pause::SentinelStop),
-            Self::Refused { .. } | Self::ServiceDown {} | Self::ResultUnknown {} => {
-                Some(Pause::Refused)
-            }
+            Self::Refused { .. }
+            | Self::ServiceDown {}
+            | Self::ResultUnknown {}
+            | Self::KeyRejected {}
+            | Self::ModelMissing {}
+            | Self::WouldNotAnswer {}
+            | Self::ProviderError { .. } => Some(Pause::Refused),
             Self::StorageFailed {} => Some(Pause::StorageFailed),
             Self::BadAnswer {}
             | Self::NotReadWhole {}

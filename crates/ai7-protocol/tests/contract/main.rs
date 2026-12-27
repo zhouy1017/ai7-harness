@@ -4,6 +4,7 @@
 
 mod replies;
 mod samples;
+mod steps;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -68,7 +69,7 @@ fn every_message_survives_the_wire() {
 #[test]
 fn the_replies_leave_nothing_out() {
     /// 不会出现在应答里的：只在工单里、只存在库里、只由前端给的。
-    const NOT_SHOWN: [&str; 31] = [
+    const NOT_SHOWN: [&str; 32] = [
         "Operator",
         "Mount",
         "Artifact",
@@ -102,6 +103,8 @@ fn the_replies_leave_nothing_out() {
         "Channel",
         // 编辑能定哪几种结论，前端自己列。
         "Conclusion",
+        // 只在筛选里。应答里看有没有写是哪个模型。
+        "FindingOrigin",
     ];
     fn words(value: &serde_json::Value, found: &mut BTreeSet<String>) {
         match value {

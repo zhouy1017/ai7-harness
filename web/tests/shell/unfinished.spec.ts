@@ -132,6 +132,65 @@ test("跳回稿件：选中那几个字，书没开着的先打开", async ({ pa
   expect(at).toContain("渡口的灯");
 });
 
+test("正看着旧版时跳回稿件：先回到现在，再选中那几个字", async ({ page }) => {
+  await page.goto("/tests/versions/page.html");
+  await expect(status(page)).toHaveText("已保存");
+  await page.getByRole("button", { name: "稿次与版本" }).click();
+  await page.getByRole("button", { name: /^收到第 2 稿/ }).click();
+  const old = page.getByRole("article", { name: /^看旧版/ });
+  await expect(old).toBeVisible();
+  await page.evaluate(() =>
+    window.app.showPlace("first" as never, {
+      paragraph: `00000000-0000-4000-8000-${"200".padStart(12, "0")}` as never,
+      start: 6,
+      end: 8,
+    }),
+  );
+  await expect(old).toHaveCount(0);
+  await expect(editor(page)).toBeFocused();
+  await expect(
+    editor(page).locator("p", { hasText: "第200段" }),
+  ).toBeInViewport();
+  await expect.poll(() => chosen(page)).toBe("河水");
+});
+
+test("去文档页说得出第几版：写着第 1 版的，到的就是第 1 版", async ({
+  page,
+}) => {
+  const at = () => page.evaluate(() => window.app.route.value);
+  await page.evaluate(() => {
+    window.fake.on("library.book", ({ book }) => ({
+      summary: window.fake.books.find(({ summary }) => summary.id === book)!
+        .summary,
+      people: [],
+      credits: null,
+      created_at: 0,
+    }));
+  });
+  for (const book of ["first", "second"]) {
+    const route = { page: "documents", book, document: "d", version: 1 };
+    await page.evaluate(
+      ([book, document]) =>
+        window.app.visit({ page: "documents", book, document, version: 1 }),
+      [book as never, "d" as never] as const,
+    );
+    await expect.poll(at).toEqual(route);
+  }
+  // 不说第几版的，是最新一版；上一次说的不留着。
+  await page.evaluate(() =>
+    window.app.go({
+      page: "documents",
+      book: "second" as never,
+      document: "d" as never,
+    }),
+  );
+  expect(await at()).toEqual({
+    page: "documents",
+    book: "second",
+    document: "d",
+  });
+});
+
 test("要跳去的那本书没打开成：说清楚，留在这一页", async ({ page }) => {
   await page.evaluate(() => {
     window.fake.on("library.book", () => {

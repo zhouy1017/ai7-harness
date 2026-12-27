@@ -1,6 +1,8 @@
-//! 第三阶段的操作：分派接到了该去的地方；没做好的照实说没做好，不留下东西；恢复一本书，新的分区也说变了。
+//! 第三阶段的操作：分派接到了该去的地方；没做好的照实说没做好，不留下东西；恢复、合并以后，每个分区的
+//! 版本都比原来大，恢复一本书时也都说变了。
 
 use std::{
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -22,7 +24,13 @@ use ai7_protocol::{
     },
 };
 use ai7_service::{Options, Stopped, serve};
-use ai7_store::{queue::DataDir, shelf::Shelf};
+use ai7_store::{
+    backup::{self, IfDamaged, Scope},
+    not_written,
+    queue::DataDir,
+    restore::{BookWork, Package, Step},
+    shelf::Shelf,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf, duplex, split},
     task::JoinHandle,
@@ -219,7 +227,187 @@ async fn a_restored_book_tells_every_area_it_has() {
     let changed = client.close().await;
     std::fs::remove_file(to).unwrap();
     for area in Area::ALL.into_iter().filter(|area| area.in_book()) {
-        let told = |one: &PartitionVersion| one.book == Some(book) && one.area == area;
+        let told = |one: &PartitionVersion| {
+            one.book == Some(book) && one.area == area && one.version > DataVersion(0)
+        };
         assert!(changed.iter().any(told), "没有说{area:?}变了：{changed:?}");
     }
+}
+
+/// 一个数据目录，里面一本书。不经过服务，直接恢复和合并。
+struct Machine {
+    path: PathBuf,
+    book: BookId,
+    shelf: Option<Shelf>,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let path = ai7_tests::new_data_dir();
+        let shelf = Shelf::open(Arc::new(DataDir::lock(&path).unwrap()), |_| Ok(()));
+        let manuscript = books::create(&shelf, "渡口", &["渡口的灯还亮着。".into()]).unwrap();
+        let book = books::find(&shelf.library().read().unwrap(), manuscript).unwrap();
+        let shelf = Some(shelf);
+        Self { path, book, shelf }
+    }
+
+    fn shelf(&self) -> &Shelf {
+        self.shelf.as_ref().unwrap()
+    }
+
+    /// 改一次正文，每个分区的版本都往前走一步：备份以后又做过事，才看得出恢复回来的有没有倒退。
+    fn write(&self, text: &str) {
+        let (book, text) = (self.book, text.to_owned());
+        self.shelf()
+            .book(book)
+            .run(move |write| {
+                write
+                    .execute("UPDATE paragraphs SET text = ?1", [&text])
+                    .map_err(not_written)?;
+                Area::ALL
+                    .into_iter()
+                    .try_for_each(|area| write.touch(book, area))
+            })
+            .unwrap();
+        self.shelf()
+            .library()
+            .run(|write| {
+                Area::ALL
+                    .into_iter()
+                    .try_for_each(|area| write.touch(None, area))
+            })
+            .unwrap();
+    }
+
+    fn backup(&self) -> PathBuf {
+        let to = self
+            .path
+            .with_extension(format!("{}.zip", PackageId::random()));
+        let (scope, damaged) = (Scope::Library, IfDamaged::BackUpTheRest);
+        backup::write(self.shelf(), scope, &to, damaged, &mut |_| {
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        to
+    }
+
+    /// 打开这个包做一件事，用完删掉。换过整个库的，像服务那样重新打开。
+    fn with(&mut self, package: &Path, act: impl FnOnce(&Shelf, &Package) -> bool) {
+        let shelf = self.shelf();
+        let opened = Package::open(shelf, package, PackageId::random(), &mut go).unwrap();
+        let restarting = act(shelf, &opened);
+        drop(opened);
+        std::fs::remove_file(package).unwrap();
+        if restarting {
+            self.shelf = None;
+            let dir = Arc::new(DataDir::lock(&self.path).unwrap());
+            self.shelf = Some(Shelf::open(dir, |_| Ok(())));
+        }
+    }
+
+    /// 每个分区到了第几版：这本书的，和本社的。先后照 `Area::ALL`，从来没有动过的是 0。
+    fn versions(&self) -> [Vec<i64>; 2] {
+        let book = self.shelf().book(self.book);
+        [
+            versions(&book.read().unwrap()),
+            versions(&self.shelf().library().read().unwrap()),
+        ]
+    }
+
+    fn text(&self) -> String {
+        let book = self.shelf().book(self.book);
+        let reader = book.read().unwrap();
+        reader
+            .query_row("SELECT text FROM paragraphs", [], |row| row.get(0))
+            .unwrap()
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        self.shelf = None;
+        if !std::thread::panicking() {
+            std::fs::remove_dir_all(&self.path).unwrap();
+        }
+    }
+}
+
+fn go(_: Step) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
+fn versions(library: &rusqlite::Connection) -> Vec<i64> {
+    let find = "SELECT coalesce(max(version), 0) FROM partition_versions WHERE area = ?1";
+    let version = |area: Area| {
+        let name = serde_json::to_value(area).unwrap();
+        let found = library.query_row(find, [name.as_str().unwrap()], |row| row.get(0));
+        found.unwrap()
+    };
+    Area::ALL.map(version).to_vec()
+}
+
+/// 清单照 `Area::ALL`，以后加的分区自己就在里面。
+fn all_went_up(what: &str, before: &[i64], after: &[i64]) {
+    for (at, area) in Area::ALL.into_iter().enumerate() {
+        let (before, after) = (before[at], after[at]);
+        assert!(after > before, "{what}的{area:?}：{before} 变成了 {after}");
+    }
+}
+
+/// 版本没有比原来大，旧页面会以为自己的依据还是最新的，拿旧内容盖掉新的。
+#[test]
+fn a_whole_restore_raises_every_area() {
+    let mut machine = Machine::new();
+    let package = machine.backup();
+    machine.write("备份以后改的。");
+    let before = machine.versions();
+    machine.with(&package, |shelf, package| {
+        let done = package.restore(shelf, BackupScope::Library, &mut go);
+        done.unwrap().restarting
+    });
+    let after = machine.versions();
+    assert_eq!(machine.text(), "渡口的灯还亮着。");
+    all_went_up("这本书", &before[0], &after[0]);
+    all_went_up("本社", &before[1], &after[1]);
+}
+
+#[test]
+fn restoring_one_book_raises_every_area_of_it() {
+    let mut machine = Machine::new();
+    let package = machine.backup();
+    machine.write("备份以后改的。");
+    let before = machine.versions();
+    let scope = BackupScope::Book { book: machine.book };
+    machine.with(&package, |shelf, package| {
+        package.restore(shelf, scope, &mut go).unwrap().restarting
+    });
+    assert_eq!(machine.text(), "渡口的灯还亮着。");
+    all_went_up("这本书", &before[0], &machine.versions()[0]);
+}
+
+#[test]
+fn a_merge_raises_every_area() {
+    let mut machine = Machine::new();
+    let first = machine.backup();
+    machine.write("那边改的。");
+    let theirs = machine.backup();
+    // 退回去，再把改过的那一份并进来：只有包里动过，用包里的。
+    machine.with(&first, |shelf, package| {
+        let done = package.restore(shelf, BackupScope::Library, &mut go);
+        done.unwrap().restarting
+    });
+    let before = machine.versions();
+    machine.with(&theirs, |shelf, package| {
+        let work = BookWork {
+            keep_text: books::keep_text,
+            recheck: ai7_marks::recheck,
+        };
+        let seen = package.preview_merge(shelf, &mut go).unwrap();
+        let done = package.apply_merge(shelf, &seen, &[], None, work, &mut go);
+        done.unwrap().restarting
+    });
+    let after = machine.versions();
+    assert_eq!(machine.text(), "那边改的。");
+    all_went_up("这本书", &before[0], &after[0]);
+    all_went_up("本社", &before[1], &after[1]);
 }
