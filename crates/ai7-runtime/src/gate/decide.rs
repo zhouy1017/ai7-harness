@@ -70,7 +70,7 @@ pub struct Kept {
 pub struct Sent {
     pub attempt: AttemptId,
     pub task: TaskId,
-    /// 发送键也一样。按 `SendKey` 比，不管登记时用的是原来的键，还是重发时另起的那一个。
+    /// 发送键也一样。重发不另起一个键，用的还是原来那一个。
     pub same_send: bool,
     pub stage: AttemptStage,
     /// 有了回执的才有。该有而没有的，当作结果不明。
@@ -93,6 +93,8 @@ pub enum Answer {
     Taken,
     /// 取用不了：格式不对。没能存成结果的都写它，不然会一直叫人再取。
     Malformed,
+    /// 取用不了，可是编辑后来点过“继续试”：不再取它，也不再算进重问过几次。
+    Passed,
 }
 
 /// 判下来怎么办。
@@ -110,9 +112,8 @@ pub enum Verdict {
     },
     /// 可以发。
     Send {
-        /// 替哪一次重发，登记时照着写明，并另起一个键：原来的键多半占着，发送账不给登记
-        /// （见 `ai7_model::send::may_register`）。发送键加上替的是哪一次，就不会和以前的撞。
-        /// 空着的，原来的键一定登记得上。
+        /// 替哪一次重发。不另起一个键：登记时用原来的发送键，次数加一，把它写进 `attempts.resends`。
+        /// 不写明，发送账不给登记；空着的，一定登记得上。
         resends: Option<AttemptId>,
         /// 有旧结果而没有用上的，为什么。
         not_reused: Option<Refused>,
@@ -206,7 +207,7 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
 }
 
 /// 开工时冻结的授权，现在还作不作数。对不上的，旧结果不能用，也不能发。
-fn still_granted(frozen: &Grant, now: &Grant) -> Result<(), Refused> {
+pub(crate) fn still_granted(frozen: &Grant, now: &Grant) -> Result<(), Refused> {
     if frozen.revocation != now.revocation {
         return Err(Refused::told(Denial::RolledBack, GapWhy::RolledBack {}));
     }
@@ -330,7 +331,7 @@ impl Sent {
             && match self.answer {
                 Answer::Unread => true,
                 Answer::Taken => lost,
-                Answer::Malformed => false,
+                Answer::Malformed | Answer::Passed => false,
             }
     }
 
@@ -354,7 +355,7 @@ impl Sent {
 }
 
 /// 说得清是怎么回事的，不说成“不知道”。服务商报错的状态码不在这里，由存着它的一方补上。
-fn unknown(why: UnknownWhy) -> GapWhy {
+pub(crate) fn unknown(why: UnknownWhy) -> GapWhy {
     match why {
         UnknownWhy::KeyRejected => GapWhy::KeyRejected {},
         UnknownWhy::ModelMissing => GapWhy::ModelMissing {},

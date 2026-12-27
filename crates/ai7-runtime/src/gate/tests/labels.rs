@@ -1,10 +1,16 @@
-use ai7_protocol::work::{
-    order::{Need, WorkKind},
-    status::Denial,
-    terms::{Operator, Tag, Tags},
+use ai7_protocol::{
+    ids::{FindingId, RoundId, TaskId},
+    ops::findings::{Finding, FindingCategory, FindingFate, FindingView, Sureness},
+    work::{
+        order::{Need, WorkKind},
+        status::Denial,
+        terms::{Channel, Operator, Tag, Tags},
+    },
 };
 
-use crate::gate::{Refused, Tool, carried, taste_allowed, tool_allowed};
+use crate::gate::{
+    Refused, Tool, carried, channel_allowed, for_author, taste_allowed, tool_allowed,
+};
 
 const EVERY_TOOL: [(Tool, bool); 4] = [
     (Tool::Read, true),
@@ -104,4 +110,98 @@ fn taste_stays_out_of_finding_and_judging() {
     let judge = Operator::LlmJudgeBatch;
     let allowed = taste_allowed(WorkKind::CloseCheck, judge, &[], &[&clean]);
     assert_eq!(allowed, Ok(()));
+}
+
+/// 几份原文由程序拼成一份，就不再是稿件里的哪一处了，不能再当原文引。
+#[test]
+fn originals_put_together_are_not_an_original() {
+    let exact = Tags::of([Tag::ManuscriptExact]);
+    assert!(!carried(&[&exact, &exact]).has(Tag::ManuscriptExact));
+    assert!(!carried(&[&exact]).has(Tag::ManuscriptExact));
+}
+
+/// 只给内部看的进不了给作者的、对外的和工具；对外的还不能泄底，也不能是没有说过能给外面看的。
+#[test]
+fn each_way_out_takes_only_what_may_go_there() {
+    let safe = Tags::of([Tag::ExternalSafe]);
+    let every = [
+        (Channel::Internal, [true, true, true]),
+        (Channel::Author, [false, true, true]),
+        (Channel::Tool, [false, true, true]),
+        (Channel::External, [false, false, false]),
+    ];
+    for (channel, expected) in every {
+        let bad = [
+            safe.clone().with(Tag::InternalOnly),
+            safe.clone().with(Tag::NoSpoiler),
+            Tags::of([Tag::ManuscriptExact]),
+        ];
+        for (one, fits) in bad.iter().zip(expected) {
+            let allowed = channel_allowed(channel, &[&safe, one]);
+            assert_eq!(allowed.is_ok(), fits, "{channel:?} {one:?}");
+        }
+        assert_eq!(channel_allowed(channel, &[&safe]), Ok(()));
+        assert_eq!(channel_allowed(channel, &[]), Ok(()));
+    }
+}
+
+/// 写“给作者的提纲”：只有要和作者谈的能拆，把握、依据、复审和内部理由都留在里面，标签一张不摘。
+#[test]
+fn only_what_is_for_the_author_is_told() {
+    let mut finding = finding();
+    let own = Tags::of([Tag::Untrusted, Tag::DerivedSummary]);
+    assert_eq!(for_author(&finding, &own), None);
+    finding.views.push(FindingView::WithAuthor);
+    let split = for_author(&finding, &own).unwrap();
+    let told = serde_json::to_string(&split.told).unwrap();
+    let inside = serde_json::to_string(&split.inside).unwrap();
+    for (word, may) in [
+        ("两处说法不一", true),
+        ("改成初七", true),
+        ("凭的是内部手册", false),
+        ("编辑私下说的", false),
+    ] {
+        assert_eq!(told.contains(word), may, "{word}");
+        assert_eq!(inside.contains(word), !may, "{word}");
+    }
+    assert!(!told.contains("sureness") && !told.contains("recheck"));
+    assert_eq!(split.told_tags, own);
+    assert_eq!(
+        channel_allowed(Channel::Author, &[&split.told_tags]),
+        Ok(())
+    );
+    assert_eq!(split.inside_tags, own.clone().with(Tag::InternalOnly));
+    channel_allowed(Channel::Author, &[&split.inside_tags]).unwrap_err();
+    // 本来就沾了内部材料的，拆出来的也还是。
+    let split = for_author(&finding, &split.inside_tags.clone()).map(|one| one.told_tags);
+    channel_allowed(Channel::Author, &[&split.unwrap()]).unwrap_err();
+}
+
+fn finding() -> Finding {
+    Finding {
+        id: FindingId::random(),
+        task: TaskId::random(),
+        category: FindingCategory::Timeline,
+        views: vec![FindingView::ByChapter],
+        chapter: None,
+        seen: None,
+        related: vec![],
+        reason: "两处说法不一".into(),
+        fix: Some("改成初七".into()),
+        basis: Some("凭的是内部手册".into()),
+        standard: None,
+        sureness: Sureness::Certain,
+        low: true,
+        batch: false,
+        recheck: None,
+        fate: FindingFate::Open,
+        mark: None,
+        mark_state: None,
+        merged_into: None,
+        fate_reason: Some("编辑私下说的".into()),
+        standing: None,
+        model: None,
+        round: RoundId::random(),
+        found_at: 0,
+    }
 }

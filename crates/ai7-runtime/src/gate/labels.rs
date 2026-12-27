@@ -3,12 +3,17 @@
 //! 经过模型的用 [`Tags::after_model`]；由程序拼起来的，如状态卡、子任务的回单、存下来再读的摘要，
 //! 用 [`carried`]。两样都只会多、不会少。
 
-use ai7_protocol::work::{
-    order::{Need, WorkKind},
-    status::Denial,
-    terms::{Artifact, Operator, Tag, Tags},
+use ai7_protocol::{
+    ops::findings::{Finding, FindingView, Recheck, Sureness},
+    work::{
+        order::{Need, WorkKind},
+        standard::Quoted,
+        status::Denial,
+        terms::{Artifact, Channel, Operator, Tag, Tags},
+    },
 };
 use ai7_skills::core::{Output, Role, Skill};
+use serde::Serialize;
 
 use super::Refused;
 use crate::ops::signature;
@@ -63,6 +68,76 @@ pub fn tool_allowed(seen: &[&Tags], tool: Tool) -> Result<(), Refused> {
         return Ok(());
     }
     Err(Refused::unsaid(Denial::UntrustedInput))
+}
+
+/// 要给模型的材料里，有没有不该进这个去向的。
+///
+/// 剔除归头上的 `guard.channel`，整条拿掉。这里在发以前再认一遍：它漏了一条，也发不出去。
+pub fn channel_allowed(channel: Channel, seen: &[&Tags]) -> Result<(), Refused> {
+    let fits = |one: &&Tags| match channel {
+        Channel::External => {
+            !one.has(Tag::InternalOnly) && !one.has(Tag::NoSpoiler) && one.has(Tag::ExternalSafe)
+        }
+        Channel::Author | Channel::Tool => !one.has(Tag::InternalOnly),
+        Channel::Internal => true,
+    };
+    if seen.iter().all(fits) {
+        return Ok(());
+    }
+    Err(Refused::unsaid(Denial::ChannelBlocked))
+}
+
+/// 一条“要和作者谈的”发现，拆成两份材料。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForAuthor<'a> {
+    pub told: Told<'a>,
+    pub told_tags: Tags,
+    pub inside: Inside<'a>,
+    pub inside_tags: Tags,
+}
+
+/// 能写进给作者的提纲的：在哪里、逐字原文、什么问题、建议怎么改。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Told<'a> {
+    pub seen: Option<&'a Quoted>,
+    pub related: &'a [Quoted],
+    pub reason: &'a str,
+    pub fix: Option<&'a str>,
+}
+
+/// 只给内部看的：把握多大、凭什么、复审怎么答、为什么这样处理。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Inside<'a> {
+    pub sureness: Sureness,
+    pub low: bool,
+    pub basis: Option<&'a str>,
+    pub recheck: Option<Recheck>,
+    pub fate_reason: Option<&'a str>,
+}
+
+/// 编辑叫写“给作者的提纲”时，按字段把一条发现拆开，不靠模型。只有“要和作者谈的”那几条能拆，别的没有。
+///
+/// 这是发现不整条算“只给内部看”的唯一例外，也不摘标签：`tags` 是这条发现自己身上已经有的，能说的那一份
+/// 原样带着；它本来就沾了内部材料的，照旧进不了给作者的去向。
+pub fn for_author<'a>(finding: &'a Finding, tags: &Tags) -> Option<ForAuthor<'a>> {
+    let with_author = finding.views.contains(&FindingView::WithAuthor);
+    with_author.then(|| ForAuthor {
+        told: Told {
+            seen: finding.seen.as_ref(),
+            related: &finding.related,
+            reason: &finding.reason,
+            fix: finding.fix.as_deref(),
+        },
+        told_tags: tags.clone(),
+        inside: Inside {
+            sureness: finding.sureness,
+            low: finding.low,
+            basis: finding.basis.as_deref(),
+            recheck: finding.recheck,
+            fate_reason: finding.fate_reason.as_deref(),
+        },
+        inside_tags: tags.clone().with(Tag::InternalOnly),
+    })
 }
 
 /// 带着个人口味的材料，这一步能不能收。找错和判定一律不收，口味绕了几道转述也一样。

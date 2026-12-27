@@ -735,3 +735,23 @@ fn a_text_has_the_same_digest_as_in_the_library() {
     let stored = ai7_store::digest::Digest::default().text("灯灭了。").done();
     assert_eq!(text_digest("灯灭了。"), Digest::from(stored));
 }
+
+/// 正文里的一段又当决定性输入给了一遍：只记一条，键不变。
+#[test]
+fn a_paragraph_given_twice_is_written_down_once() {
+    let mut setup = Setup::new();
+    let bare = setup.keys();
+    let again = Seen::Paragraph {
+        paragraph: setup.draft[3].id,
+        digest: setup.draft[3].text,
+    };
+    for weight in [Weight::Decisive, Weight::Reference] {
+        setup.read = vec![Input {
+            read: again.clone(),
+            weight,
+        }];
+        assert_eq!(setup.keys(), bare, "{weight:?}");
+    }
+    let times = bare.read.iter().filter(|one| one.read == again).count();
+    assert_eq!(times, 1);
+}

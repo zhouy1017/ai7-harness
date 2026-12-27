@@ -966,3 +966,22 @@ fn the_order_of_attempts_does_not_matter() {
         assert_eq!(case.verdict(), verdict, "{picked:b}");
     }
 }
+
+/// 编辑点过“继续试”的坏应答：不再去取，也不算问过几次；要重问，照样写明替的是它。
+#[test]
+fn a_forgiven_answer_is_neither_collected_nor_counted() {
+    let mut case = case();
+    let first = Sent {
+        answer: Answer::Passed,
+        ..case.received(SendOutcome::Completed)
+    };
+    let second = Sent {
+        attempt: AttemptId::random(),
+        resends: Some(first.attempt),
+        ..first
+    };
+    case.sent = vec![first, second];
+    assert_eq!(case.verdict(), sends_again(&second));
+    case.sent[1].answer = Answer::Malformed;
+    assert_eq!(case.verdict(), sends_again(&second));
+}

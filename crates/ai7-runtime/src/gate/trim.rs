@@ -65,6 +65,23 @@ impl Checked {
         Ok(newly)
     }
 
+    /// 这几处里还没有核的是哪几处，一处不漏，剩得再多也只列缺的。写到上限以后只补缺的、回单和缺口里写哪里
+    /// 没有核，都用它；[`cut`](Self::cut) 剩得多时会整份发，拿来补缺就重发了核过的。
+    pub fn left(&self, draft: &[Para], spans: &[Span]) -> Result<Vec<Span>, GapWhy> {
+        let mut asked = expand(draft, spans)?;
+        self.take_away(draft, &mut asked);
+        asked.retain(|(_, ranges)| size(ranges) > 0);
+        Ok(join(draft, &asked))
+    }
+
+    fn take_away(&self, draft: &[Para], asked: &mut [(usize, Ranges)]) {
+        for (at, ranges) in asked {
+            if let Some(done) = self.done.get(&(draft[*at].id, draft[*at].text)) {
+                *ranges = minus(ranges, done);
+            }
+        }
+    }
+
     /// 从这一次要问的里减去核过的。`whole` 照 [`Verdict::Send`](super::Verdict::Send) 里的那一项给。
     ///
     /// 只有逐段独立的检查能裁；目的不同的不裁；一处都没有读的没有什么可裁。照改动更新的也不裁：
@@ -77,11 +94,7 @@ impl Checked {
             return Ok(Cut::Whole);
         }
         let total = asked_for(&asked);
-        for (at, ranges) in &mut asked {
-            if let Some(done) = self.done.get(&(draft[*at].id, draft[*at].text)) {
-                *ranges = minus(ranges, done);
-            }
-        }
+        self.take_away(draft, &mut asked);
         let new = asked_for(&asked);
         Ok(match new {
             _ if total == 0 => Cut::Whole,

@@ -7,18 +7,22 @@ use std::collections::BTreeMap;
 use ai7_protocol::{
     ids::ParagraphId,
     position::Position,
-    work::{order::GapWhy, status::ReplanWhy},
+    work::{
+        order::GapWhy,
+        status::{Denial, ReplanWhy},
+    },
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-    limits,
+    Refused, limits,
     places::{Ranges, minus, size, tidy},
 };
 
 /// 一支活的停滞账。和这一批的结果在同一个事务里存下，重启不清零。里面只有编号、位置和计数，没有稿件文字。
 ///
-/// 总管每发一批、收齐了，调一次 [`Tally::after`]。
+/// 总管每发一批、收齐了，调一次 [`Tally::after`]。一张单里规则分几批查的，各批都收齐了才算一批：一批批调，
+/// 同一处查第二批规则时没有新核的字，会当成没有进展。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tally {
@@ -140,6 +144,14 @@ impl Tally {
     pub fn open(&self) -> impl Iterator<Item = &str> {
         let open = self.items.iter().filter(|(_, known)| !known.closed);
         open.map(|(id, _)| id.as_str())
+    }
+
+    /// 这一支还能不能发。停下了的一条也不发，等编辑点“继续试”。
+    pub fn allow(&self) -> Result<(), Refused> {
+        if self.stalled >= limits::STOP_AT {
+            return Err(Refused::told(Denial::NoProgress, GapWhy::NoProgress {}));
+        }
+        Ok(())
     }
 
     /// 编辑点了“继续试”：计数清零一次，记下来。引过哪里、定过什么照样记得，不会再算一遍进展。

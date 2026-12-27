@@ -268,3 +268,40 @@ fn a_place_that_is_not_there_is_not_recorded() {
     assert_eq!(checked.add(&setup.draft, &spans), Err(GapWhy::Unplaced {}));
     assert_eq!(checked, before);
 }
+
+/// 只补缺的：剩得再多也只列没有核过的，核过的一个字也不带；改过的段落、没有问的地方分得清。
+#[test]
+fn what_is_left_is_only_what_was_not_checked() {
+    let setup = Setup::new();
+    let mut checked = Checked::of(setup.keys().purpose);
+    let left = |checked: &Checked, draft: &[Para]| checked.left(draft, &setup.spans).unwrap();
+    assert_eq!(left(&checked, &setup.draft), setup.spans);
+    checked
+        .add(&setup.draft, &[span(&setup.draft, (1, 0), (2, 5))])
+        .unwrap();
+    // 九成没有核，整份发就会把那一成再发一遍。
+    assert_eq!(
+        checked.cut(&setup.question(), &setup.keys(), false),
+        Ok(Cut::Whole)
+    );
+    let rest = |draft: &[Para]| vec![span(draft, (0, 0), (0, 10)), span(draft, (2, 5), (9, 10))];
+    assert_eq!(left(&checked, &setup.draft), rest(&setup.draft));
+
+    let mut edited = setup.draft.clone();
+    edited[1].text = text_digest("改过的这一段");
+    assert_eq!(
+        left(&checked, &edited),
+        [
+            span(&edited, (0, 0), (1, 10)),
+            span(&edited, (2, 5), (9, 10))
+        ]
+    );
+    checked.add(&setup.draft, &rest(&setup.draft)).unwrap();
+    assert!(left(&checked, &setup.draft).is_empty());
+    // 空段没有字可核，不列。
+    let with_empty = draft(&["", "一段。"]);
+    let rest = checked.left(&with_empty, &all(&with_empty)).unwrap();
+    assert_eq!(rest, [span(&with_empty, (1, 0), (1, 3))]);
+    let elsewhere = draft(&["不在这一稿里。"]);
+    checked.left(&setup.draft, &all(&elsewhere)).unwrap_err();
+}
