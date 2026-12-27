@@ -192,26 +192,35 @@ test("查找：处数对得上，一处一处看，换一处就少一处", async
   await counted("一共 1 处");
 });
 
-test("整书替换：一处不落，先留一版，一步撤得回来", async ({ app }) => {
-  const replaced = original.map((text) => text.replaceAll("父亲", "爹爹"));
+test("整书替换：一处不落，一步撤得回来；没改过的不另存一版，改过的先留一版", async ({
+  app,
+}) => {
   const total = times(original, "父亲");
   expect(total).toBeGreaterThan(1);
+  /** 稿件现在是 `before`，把“父亲”全换掉，交回换好的样子。 */
+  const replaceAll = async (before: string[]) => {
+    await button(app.page, "查找替换").click();
+    await app.page.getByLabel("查找内容").fill("父亲");
+    await app.page.getByLabel("替换成").fill("爹爹");
+    const search = app.page.getByRole("search");
+    await expect(search).toContainText(`一共 ${total} 处`);
+    await button(app.page, "全部替换").click();
+    await isEverywhere(app, before);
+    await button(app.page, `换掉这 ${total} 处`).click();
+    await expect(status(app.page)).toHaveText("全部换好了，可以一步撤销");
+    const replaced = before.map((text) => text.replaceAll("父亲", "爹爹"));
+    await isEverywhere(app, replaced);
+    await expect(search).toContainText("没有找到");
+    return replaced;
+  };
+  const versions = () =>
+    stored(app, "SELECT kind, name FROM versions ORDER BY seq");
 
-  await button(app.page, "查找替换").click();
-  await app.page.getByLabel("查找内容").fill("父亲");
-  await app.page.getByLabel("替换成").fill("爹爹");
-  await expect(app.page.getByRole("search")).toContainText(`一共 ${total} 处`);
-  await button(app.page, "全部替换").click();
-  await isEverywhere(app, original);
-  await button(app.page, `换掉这 ${total} 处`).click();
-  await expect(status(app.page)).toHaveText("全部换好了，可以一步撤销");
-  await isEverywhere(app, replaced);
-  await expect(app.page.getByRole("search")).toContainText("没有找到");
+  // 刚导入、一字没改：能退回的就是第 1 稿，不另存一样的。
+  const replaced = await replaceAll(original);
   expect(edits(app)).toEqual(["改稿"]);
-  const versions = "SELECT kind, name FROM versions ORDER BY seq DESC LIMIT 1";
-  expect(stored(app, versions)).toEqual([
-    { kind: "before_replace", name: "全部替换以前" },
-  ]);
+  const received = { kind: "received", name: "第 1 稿" };
+  expect(versions()).toEqual([received]);
   await staysAfterReopening(app, replaced);
 
   // 改了几十段，也只撤一步。
@@ -219,6 +228,18 @@ test("整书替换：一处不落，先留一版，一步撤得回来", async ({
   await isEverywhere(app, original);
   await staysAfterReopening(app, original);
   expect(edits(app)).toEqual(["改稿", "撤销"]);
+
+  // 改过一个字，和第 1 稿不一样了：再全部替换，先把替换以前的样子留下来。
+  await toEnd(app.page, 0);
+  await app.page.keyboard.type("改");
+  const typed = [...original];
+  typed[0] += "改";
+  await isEverywhere(app, typed);
+  await replaceAll(typed);
+  expect(versions()).toEqual([
+    received,
+    { kind: "before_replace", name: "全部替换以前" },
+  ]);
 });
 
 test("存一版，改了再比较，恢复过去，又返回来", async ({ app }) => {
