@@ -276,10 +276,11 @@ async fn a_restore_can_be_followed_and_stopped() {
     assert_eq!(texts(&mut client).await, now);
     assert!(!dir.join("incoming").exists());
 
-    // 包还开着，可以再来。前面正写着备份也一样，做得成。
+    // 包还开着，可以再来。前面正写着备份也一样，做得成。要等备份真的动了手：只是报了到的，恢复可能先
+    // 轮到，换完库就重新启动，还在等的备份算停下。
     let again = ai7_tests::new_data_dir().join("再来.zip");
     let writing = client.send_act(backup_to(&again, false)).await;
-    client.operation(OperationKind::BackupWrite).await;
+    while !at_work(&client.operation(OperationKind::BackupWrite).await) {}
     let id = client.send_act(asked).await;
     assert!(client.done(writing).await.is_ok());
     assert!(client.done(id).await.is_ok());
