@@ -3177,7 +3177,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast providers::",
       "card_path": "tasks/cards/T-553.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-554",
@@ -3199,7 +3199,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model probe:: && cargo test --locked -p ai7-tests --test fast quota::",
       "card_path": "tasks/cards/T-554.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-555",
