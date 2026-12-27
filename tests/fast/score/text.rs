@@ -101,6 +101,9 @@ fn no_broken_placeholder_ever_reaches_the_text() {
     // 半截的后面跟着好的，好的照填。
     let mixed = fill(&format!("{{{{quote:{id}:s\n{good}"), &source());
     assert_eq!(mixed.text, "\n渡口很冷。");
+    // 中间不换行也一样。
+    let mixed = fill(&format!("甲{{{{quote:{id}:s{good}乙"), &source());
+    assert_eq!((mixed.text.as_str(), mixed.dropped), ("甲渡口很冷。乙", 1));
 }
 
 #[test]
@@ -146,23 +149,55 @@ fn nothing_inside_a_miswritten_placeholder_survives() {
         format!("{{{{quote:{first}|{}{invented}}}}}", invented),
         format!("{{{{quote:\n{first}}}}}"),
         "{{quote:第三段:s1".to_owned(),
+        "{第三段:s1}".to_owned(),
         format!("{{{first}}}"),
         format!("{{quote {first}"),
         format!("{first}}}}}"),
         first.clone(),
-        ":s2".to_owned(),
-        "：s1-s3".to_owned(),
+        // 占位只剩句号的那一截：紧跟着别的占位、带着右括号、或者范围里多写了冒号。
+        format!("{first}}}}}:s2"),
+        ":s2}}".to_owned(),
+        "{{quote}}:s2".to_owned(),
+        format!("{first}，:s2"),
+        format!("{{{{quote:{first}，：s2"),
     ];
     for one in broken {
         let filled = fill(&format!("甲{one}乙"), &source());
         assert_eq!(filled.text, "甲乙", "{one}");
         assert!(filled.dropped >= 1, "{one}");
     }
+    // 隔着空格也算紧跟着，空格是正文的，留着。
+    let spaced = fill(&format!("甲{first} ：s1-s3乙"), &source());
+    assert_eq!(spaced.text, "甲 乙");
     // 原话里本来像残片的字不动。
     let odd = BTreeMap::from([(paragraph(3), format!("代号是 {}:s1。", paragraph(9)))]);
     let filled = fill(&mark(3, "s1"), &odd);
     assert_eq!(filled.text, odd[&paragraph(3)]);
     assert_eq!(filled.dropped, 0);
+}
+
+/// 正文里冒号后面本来就会有 S 加数字，只有跟在段号或 quote 的残留后面的才拿掉。
+#[test]
+fn a_line_or_model_number_after_a_colon_is_ordinary_text() {
+    for text in [
+        "地铁：S1线到底。",
+        "型号：S5 的手机",
+        "见附表:s2。",
+        "note:s1，s2",
+        "地铁：S1、S2两条线",
+    ] {
+        let filled = fill(text, &source());
+        assert_eq!((filled.text.as_str(), filled.dropped), (text, 0));
+    }
+    // 好的占位在前面，中间隔着字，也还是正文。
+    let filled = fill(&format!("{}地铁：S1线", mark(1, "s1")), &source());
+    assert_eq!(filled.text, "渡口很冷。地铁：S1线");
+    // 半截的段号和 quote 自己留不留另说，跟着的句号要走。
+    for (left, dropped) in [("0000-4000-8000-000000000001", 1), ("uote", 1), ("Quo", 1)] {
+        let filled = fill(&format!("甲{left}:s1乙"), &source());
+        assert_eq!(filled.text, format!("甲{left}乙"));
+        assert_eq!(filled.dropped, dropped);
+    }
 }
 
 #[test]

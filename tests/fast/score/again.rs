@@ -3,11 +3,10 @@
 use ai7_documents::calc::{Answer, Fine, Method, Note, Scored, change, score};
 use ai7_protocol::{
     ops::documents::{Conclusion, Grade, RiskLevel, ScoreChange, ScoreEvidence, UnmatchedScore},
-    position::Position,
-    work::standard::{Quoted, SetBy},
+    work::standard::SetBy,
 };
 
-use super::{KEYS, crucial, e4, evidence, fresh, item, needs_rejudge, of, paragraph, risk};
+use super::{KEYS, crucial, e4, evidence, fresh, item, needs_rejudge, of, risk, said};
 
 const FIRST: &str = KEYS[0];
 
@@ -388,24 +387,6 @@ fn a_rewrite_keeps_the_editors_conclusion_and_lists_unplaced_scores() {
 #[test]
 fn the_overall_grade_follows_the_total() {
     assert_eq!(fresh(&e4()).sheet.grade, Some(Grade::Weak));
-}
-
-/// 一条扣分依据，原话按（段号，起点，字）给。
-fn said(number: u32, says: &str, quotes: &[(u32, u32, &str)]) -> ScoreEvidence {
-    let mut one = evidence(number, false);
-    one.says = says.to_owned();
-    one.seen = quotes
-        .iter()
-        .map(|&(at, start, quote)| Quoted {
-            at: Position {
-                paragraph: paragraph(at),
-                start,
-                end: start + quote.encode_utf16().count() as u32,
-            },
-            quote: quote.to_owned(),
-        })
-        .collect();
-    one
 }
 
 fn unsure(scored: &Scored, number: u32) -> bool {
@@ -860,4 +841,56 @@ fn an_unplaced_score_stays_listed_through_later_rewrites() {
     }];
     let again = rewrite(&e4(), &rewrite(&e4(), &old));
     assert_eq!(again.sheet.unmatched, old.sheet.unmatched);
+}
+
+#[test]
+fn a_withdrawn_recommendation_leaves_the_conclusion_open_again() {
+    let method = Method::builtin();
+    let mut answer = e4();
+    answer.risks[0] = risk("facts-and-sources", RiskLevel::High);
+    let review = |reviewed| ScoreChange::Risk {
+        risk: "facts-and-sources".to_owned(),
+        reviewed,
+    };
+    let recommend = ScoreChange::Conclude {
+        conclusion: Conclusion::Recommend,
+    };
+    let done = change(&method, &fresh(&answer), &[review(true), recommend]).unwrap();
+    assert_eq!(done.sheet.concluded_by, SetBy::Editor);
+    let withdrawn = change(&method, &done, &[review(false)]).unwrap();
+    assert!(withdrawn.notes.contains(&Note::RecommendWithdrawn));
+    // 编辑的结论已经撤了，下一次重写照模型的给。
+    answer.conclusion = Some(Conclusion::Postpone);
+    let again = rewrite(&answer, &withdrawn);
+    assert_eq!(again.sheet.conclusion, Some(Conclusion::Postpone));
+    assert_eq!(again.sheet.concluded_by, SetBy::Ai7);
+}
+
+#[test]
+fn a_score_above_the_new_full_marks_waits_for_the_editor() {
+    let set = |item: &str, score| ScoreChange::Score {
+        item: item.to_owned(),
+        score: Some(score),
+    };
+    let changes = [set(FIRST, 165), set(KEYS[1], 100)];
+    let edited = change(&Method::builtin(), &fresh(&e4()), &changes).unwrap();
+    let mut smaller = Method::builtin();
+    smaller.format += 1;
+    smaller.items[0].full = 100;
+    smaller.items[1].full = 100;
+    let first = score(&smaller, &e4(), Some(&edited));
+    // 再重写一次，等着看的还是那一条。
+    for again in [&first, &score(&smaller, &e4(), Some(&first))] {
+        assert_eq!(of(again, FIRST).edited, None);
+        assert_eq!(of(again, FIRST).computed, Some(90));
+        let waiting = UnmatchedScore {
+            name: "文学品质与作者声音".to_owned(),
+            score: Some("16.5".to_owned()),
+            comment: Some("评语".to_owned()),
+        };
+        assert_eq!(again.sheet.unmatched, [waiting]);
+        // 正好是新满分的，放得下。
+        assert_eq!(of(again, KEYS[1]).edited, Some(100));
+        assert_eq!(again.sheet.total, Some(90 + 100 + 100 + 60));
+    }
 }

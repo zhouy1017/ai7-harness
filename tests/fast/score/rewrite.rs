@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ai7_documents::calc::{
-    Method, Relies, Update, affected, change, changed, recomment, splice, updated,
+    Fine, Method, Relies, Update, affected, change, changed, recomment, splice, updated,
 };
 use ai7_protocol::{
     ops::documents::{Block, Conclusion, DocumentBody, RiskLevel, ScoreChange, Section},
@@ -62,6 +62,10 @@ fn only_the_sections_that_rest_on_a_change_are_rewritten() {
         ("problems".to_owned(), relies(&[KEYS[1]], false)),
         ("verdict".to_owned(), relies(&[], false)),
     ]);
+    // 照改了的那一项写的、照总分写的、没写明照什么写的，三节。
+    let wanted = affected(&body(), &map, &what);
+    let three = ["overall", "problems", "advice"].map(str::to_owned);
+    assert_eq!(wanted, BTreeSet::from(three));
     let mut old = body();
     old.sections[2].set_by = SetBy::Editor;
     let wanted = affected(&old, &map, &what);
@@ -149,6 +153,10 @@ fn an_empty_answer_does_not_wipe_a_section() {
         vec![Block::List { items: Vec::new() }],
         vec![Block::List {
             items: vec![" ".to_owned()],
+        }],
+        vec![Block::Table {
+            columns: vec!["章".to_owned()],
+            rows: vec![vec![" ".to_owned()]],
         }],
     ] {
         let mut reply = section("overall", "", SetBy::Ai7);
@@ -255,6 +263,16 @@ fn a_change_inside_one_grade_still_counts() {
     .unwrap();
     assert_eq!(after.sheet.grade, before.sheet.grade);
     assert!(changed(&before.sheet, &after.sheet).total);
+
+    // 程序算的分在同一档里变了，这一项也算改了。
+    let mut answer = e4();
+    answer.items[2].fine = Fine::Mid;
+    let moved = fresh(&answer);
+    assert_eq!(moved.sheet.items[2].grade, before.sheet.items[2].grade);
+    assert_eq!(
+        changed(&before.sheet, &moved.sheet).items,
+        BTreeSet::from([KEYS[2].to_owned()])
+    );
 
     // 风险从低变高，复核与否都没变。
     let mut answer = e4();

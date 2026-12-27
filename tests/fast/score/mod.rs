@@ -3,8 +3,10 @@
 mod again;
 mod gates;
 mod lists;
+mod random;
 mod rewrite;
 mod scale;
+mod struck;
 mod text;
 
 use std::collections::BTreeSet;
@@ -47,6 +49,27 @@ pub(super) fn evidence(number: u32, good: bool) -> ScoreEvidence {
         }],
         overruled: false,
     }
+}
+
+/// 一处原话：第几段，从哪个字起，写的什么。
+pub(super) type Words<'a> = (u32, u32, &'a str);
+
+/// 一条扣分依据，说法和引的原话都写明。
+pub(super) fn said(number: u32, says: &str, quotes: &[Words<'_>]) -> ScoreEvidence {
+    let mut one = evidence(number, false);
+    one.says = says.to_owned();
+    one.seen = quotes
+        .iter()
+        .map(|&(at, start, quote)| Quoted {
+            at: Position {
+                paragraph: paragraph(at),
+                start,
+                end: start + quote.encode_utf16().count() as u32,
+            },
+            quote: quote.to_owned(),
+        })
+        .collect();
+    one
 }
 
 pub(super) fn item(key: &str, grade: Grade, fine: Fine) -> ItemAnswer {

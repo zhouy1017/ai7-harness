@@ -4,7 +4,9 @@
 //! 分一律按十分之一分记（200 是 20 分）。
 
 mod claims;
+mod evidence;
 mod itemized;
+mod judge;
 mod merge;
 mod quotes;
 mod rewrite;
@@ -13,7 +15,9 @@ mod score;
 mod tuning;
 
 pub use claims::absence_claims;
+pub use evidence::{Cited, Seen};
 pub use itemized::{Itemized, itemize};
+pub use judge::{ItemState, KeptCrucial};
 pub use merge::{Merged, PlacedTwice, Point, merge};
 pub use quotes::{Filled, fill};
 pub use rewrite::{
@@ -21,6 +25,6 @@ pub use rewrite::{
 };
 pub use scale::{Fine, Tenths, from_sheet, median_offset, points, to_sheet};
 pub use score::{
-    Answer, Cited, CrucialNo, ItemAnswer, ItemState, KeptCrucial, Method, MethodItem, MethodRisk,
-    Note, Refusal, RiskAnswer, Scored, Seen, change, score,
+    Answer, CrucialNo, ItemAnswer, Method, MethodItem, MethodRisk, Note, Refusal, RiskAnswer,
+    Scored, change, score,
 };

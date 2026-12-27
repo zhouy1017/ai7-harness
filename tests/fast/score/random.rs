@@ -1,0 +1,586 @@
+//! 推翻、撤回、改分、复核、定结论和重写乱着来几千回，几条规矩一次也不许破。种子固定，每次跑的一样。
+//!
+//! 对不对由这里自己判：只看写出去的说法、原话的位置和编辑点过什么，不看程序怎么认的。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ai7_documents::calc::{Answer, Cited, Fine, ItemAnswer, Method, Note, Scored, change, score};
+use ai7_protocol::{
+    ops::documents::{Conclusion, Grade, RiskLevel, ScoreChange, ScoreEvidence},
+    position::Position,
+    work::standard::Quoted,
+};
+
+use super::{KEYS, crucial, e4, fresh, of, paragraph, risk};
+
+const FIRST: &str = KEYS[0];
+const FINES: [Fine; 3] = [Fine::Low, Fine::Mid, Fine::High];
+
+/// 每条规矩试几回，一回里改几次、重写几次。
+const ROUNDS: u32 = 1000;
+
+/// 算得出来的骰子（splitmix64）。
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, sides: u32) -> u32 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut one = self.0;
+        one = (one ^ (one >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        one = (one ^ (one >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((one ^ (one >> 31)) % u64::from(sides)) as u32
+    }
+
+    fn one_in(&mut self, sides: u32) -> bool {
+        self.below(sides) == 0
+    }
+
+    fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
+        &from[self.below(from.len() as u32) as usize]
+    }
+
+    fn shuffle<T>(&mut self, list: &mut [T]) {
+        for at in (1..list.len()).rev() {
+            list.swap(at, self.below(at as u32 + 1) as usize);
+        }
+    }
+
+    /// 随便挑几个，可能一个也没有。
+    fn some(&mut self, from: &[u32], sides: u32) -> BTreeSet<u32> {
+        from.iter()
+            .copied()
+            .filter(|_| self.one_in(sides))
+            .collect()
+    }
+}
+
+/// 三段各二十四个字，个个不同，每六个字一个句号。
+const PARAGRAPHS: u32 = 3;
+const LENGTH: u32 = 24;
+
+fn quote(at: u32, start: u32, end: u32) -> Quoted {
+    let letter = |one: u32| match one % 6 {
+        5 => '。',
+        _ => char::from_u32(0x4E00 + at * LENGTH + one).unwrap(),
+    };
+    Quoted {
+        at: Position {
+            paragraph: paragraph(at),
+            start,
+            end,
+        },
+        quote: (start..end).map(letter).collect(),
+    }
+}
+
+/// 随便一处原话，至少两个字，免得只剩一个句号。
+fn anywhere(dice: &mut Dice) -> Quoted {
+    let start = dice.below(LENGTH - 2);
+    let end = start + 2 + dice.below((LENGTH - start - 1).min(10));
+    quote(dice.below(PARAGRAPHS), start, end.min(LENGTH))
+}
+
+/// 同一处，前后伸一点或缩一点，至少还有两个字是原来的。
+fn stretched(dice: &mut Dice, old: &Quoted) -> Quoted {
+    let (start, end) = (old.at.start, old.at.end);
+    let (from, to) = if dice.one_in(2) {
+        (
+            start.saturating_sub(dice.below(5)),
+            (end + dice.below(5)).min(LENGTH),
+        )
+    } else {
+        let from = start + dice.below(end - start - 1);
+        (from, from + 2 + dice.below(end - from - 1))
+    };
+    let at = (0..PARAGRAPHS).find(|&at| paragraph(at) == old.at.paragraph);
+    quote(at.unwrap(), from, to)
+}
+
+/// 没说过的一句，后面有时多个句号。
+struct Sayings(u32);
+
+impl Sayings {
+    fn fresh(&mut self, dice: &mut Dice) -> String {
+        self.0 += 1;
+        let tail = if dice.one_in(5) { "。" } else { "" };
+        format!("说法{}{tail}", self.0)
+    }
+
+    /// 说过的里面随便一句。
+    fn old(&self, dice: &mut Dice) -> String {
+        format!("说法{}", 1 + dice.below(self.0))
+    }
+}
+
+/// 好的还是坏的，说的是什么。句号不算。
+fn said(one: &ScoreEvidence) -> (bool, String) {
+    (one.good, one.says.trim_end_matches('。').to_owned())
+}
+
+fn deduction(dice: &mut Dice, sayings: &mut Sayings) -> ScoreEvidence {
+    ScoreEvidence {
+        number: 0,
+        good: dice.one_in(6),
+        says: sayings.fresh(dice),
+        seen: match dice.below(8) {
+            0 => Vec::new(),
+            1 => vec![anywhere(dice), anywhere(dice)],
+            _ => vec![anywhere(dice)],
+        },
+        // 模型交上来的不算数，乱写也没关系。
+        overruled: dice.one_in(3),
+    }
+}
+
+/// 打乱先后，重新编号；要害题、沿用旧稿的、核不上的都跟着改号。
+fn renumbered(dice: &mut Dice, mut item: ItemAnswer) -> ItemAnswer {
+    dice.shuffle(&mut item.evidence);
+    let mut numbers: Vec<u32> = (1..=item.evidence.len() as u32 + 2).collect();
+    dice.shuffle(&mut numbers);
+    let mut moved = BTreeMap::new();
+    for (one, number) in item.evidence.iter_mut().zip(numbers) {
+        moved.insert(one.number, number);
+        one.number = number;
+    }
+    let follow = |old: &u32| moved.get(old).copied();
+    item.stale = item.stale.iter().filter_map(follow).collect();
+    item.unverified = item.unverified.iter().filter_map(follow).collect();
+    for no in &mut item.crucial {
+        no.evidence = no.evidence.iter().filter_map(follow).collect();
+    }
+    item
+}
+
+/// 除了依据，这一项的别的都随便给。核不核得上、复没复核过，跟着原话在哪一段走。
+fn judged(dice: &mut Dice, evidence: Vec<ScoreEvidence>) -> ItemAnswer {
+    let numbers: Vec<u32> = evidence.iter().map(|one| one.number).collect();
+    let mut resting = |sides: u32| -> BTreeSet<u32> {
+        let bad = paragraph(dice.below(PARAGRAPHS * sides));
+        let on = |one: &&ScoreEvidence| one.seen.iter().any(|seen| seen.at.paragraph == bad);
+        let evidence = evidence.iter().filter(on);
+        evidence.map(|one| one.number).collect()
+    };
+    let (stale, unverified) = (resting(5), resting(5));
+    let mut asked = Vec::new();
+    for question in ["q1", "q2"] {
+        if dice.one_in(3) {
+            let on: Vec<u32> = dice.some(&numbers, 2).into_iter().collect();
+            asked.push(crucial(question, &on));
+        }
+    }
+    ItemAnswer {
+        key: FIRST.to_owned(),
+        grade: (!dice.one_in(20)).then(|| *dice.pick(&Grade::ALL)),
+        fine: *dice.pick(&FINES),
+        comment: "评语".to_owned(),
+        stale,
+        unverified,
+        crucial: asked,
+        evidence,
+    }
+}
+
+/// 一份全新的，一条好的加几条扣分的。
+fn first(dice: &mut Dice, sayings: &mut Sayings) -> ItemAnswer {
+    let count = 2 + dice.below(4);
+    let mut evidence: Vec<_> = (0..count).map(|_| deduction(dice, sayings)).collect();
+    for (one, number) in evidence.iter_mut().zip(1..) {
+        one.number = number;
+    }
+    judged(dice, evidence)
+}
+
+/// 照着上一份重写：照抄、换说法、换引文长短、挪地方、少列、添新的，随便来。
+fn rewritten(dice: &mut Dice, sayings: &mut Sayings, old: &ItemAnswer) -> ItemAnswer {
+    let mut evidence = Vec::new();
+    for one in &old.evidence {
+        if dice.one_in(6) {
+            continue;
+        }
+        let mut one = one.clone();
+        one.overruled = dice.one_in(3);
+        match dice.below(9) {
+            0..3 => one.says = sayings.fresh(dice),
+            3 => one.says = sayings.old(dice),
+            _ => {}
+        }
+        match dice.below(12) {
+            0..3 => {
+                for seen in &mut one.seen {
+                    *seen = stretched(dice, seen);
+                }
+            }
+            3 => one.seen = vec![anywhere(dice)],
+            4 => one.seen.clear(),
+            5 => one.seen.truncate(1),
+            _ => {}
+        }
+        evidence.push(one);
+    }
+    while dice.one_in(2) {
+        let mut one = deduction(dice, sayings);
+        if dice.one_in(3) {
+            one.says = sayings.old(dice);
+        }
+        if !old.evidence.is_empty() && dice.one_in(2) {
+            one.seen.clone_from(&dice.pick(&old.evidence).seen);
+        }
+        evidence.push(one);
+    }
+    for (one, number) in evidence.iter_mut().zip(1..) {
+        one.number = number;
+    }
+    let next = judged(dice, evidence);
+    renumbered(dice, next)
+}
+
+/// 一字不差列了两遍的只留一遍：编辑推翻其中一遍、下次又各换各的说法，分不清是哪一遍。
+fn without_twins(mut item: ItemAnswer) -> ItemAnswer {
+    let mut listed = Vec::new();
+    item.evidence.retain(|one| {
+        let one = (said(one), one.seen.clone());
+        let new = !listed.contains(&one);
+        if new {
+            listed.push(one);
+        }
+        new
+    });
+    item
+}
+
+/// 同样的几条依据：换说法和编号，`stretch` 的再换引文长短。没引原话的不换说法，那就是另一条了。
+fn reworded(dice: &mut Dice, sayings: &mut Sayings, old: &ItemAnswer, stretch: bool) -> ItemAnswer {
+    let mut next = old.clone();
+    for one in &mut next.evidence {
+        if !one.seen.is_empty() && dice.one_in(2) {
+            one.says = sayings.fresh(dice);
+        }
+        if stretch && dice.one_in(3) {
+            for seen in &mut one.seen {
+                *seen = stretched(dice, seen);
+            }
+        }
+    }
+    renumbered(dice, next)
+}
+
+fn whole(item: &ItemAnswer) -> Answer {
+    let mut answer = e4();
+    answer.items[0] = item.clone();
+    answer
+}
+
+fn rewrite(answer: &Answer, previous: &Scored) -> Scored {
+    let method = Method::builtin();
+    let next = score(&method, answer, Some(previous));
+    assert_eq!(next, score(&method, answer, Some(previous)));
+    next
+}
+
+fn strike(number: u32, overruled: bool) -> ScoreChange {
+    ScoreChange::Evidence {
+        item: FIRST.to_owned(),
+        number,
+        overruled,
+    }
+}
+
+fn numbers(scored: &Scored, wanted: impl Fn(&ScoreEvidence) -> bool) -> Vec<u32> {
+    let evidence = of(scored, FIRST).evidence.iter();
+    evidence
+        .filter(|one| wanted(one))
+        .map(|one| one.number)
+        .collect()
+}
+
+/// 出了错时看的：每条依据一行，后面是打分记录。
+fn brief(scored: &Scored) -> String {
+    let item = of(scored, FIRST);
+    let state = &scored.states[0];
+    let mut lines = vec![format!(
+        "{:?} {:?}，用的是 {:?}，不能算数 {:?}",
+        item.grade, item.computed, state.judged, state.unusable
+    )];
+    for one in &item.evidence {
+        let seen = one.seen.iter().map(|seen| {
+            let at = (0..PARAGRAPHS).find(|&at| paragraph(at) == seen.at.paragraph);
+            format!("{}段{}-{}", at.unwrap(), seen.at.start, seen.at.end)
+        });
+        lines.push(format!(
+            "  {}{}{} {} {:?}",
+            one.number,
+            if one.good { " 好" } else { " 坏" },
+            if one.overruled { " 推翻" } else { "" },
+            one.says,
+            seen.collect::<Vec<_>>(),
+        ));
+    }
+    let says = |all: &mut dyn Iterator<Item = &Cited>| {
+        let all: Vec<_> = all.map(|one| one.says.clone()).collect();
+        all.join("、")
+    };
+    lines.push(format!("  靠着 {}", says(&mut state.basis.iter())));
+    lines.push(format!("  没算进去 {}", says(&mut state.set_aside.iter())));
+    lines.push(format!("  没列着的 {}", says(&mut state.rejected.iter())));
+    lines.push(format!("  原来的样子 {}", says(&mut state.former.iter())));
+    for no in &state.crucial {
+        lines.push(format!(
+            "  {} {}",
+            no.question,
+            says(&mut no.evidence.iter())
+        ));
+    }
+    lines.push(format!("  {:?}", scored.notes));
+    lines.join("\n")
+}
+
+/// 有一处原话碰得上：同一段，位置重叠，重叠里有字。
+fn touches(a: &ScoreEvidence, b: &ScoreEvidence) -> bool {
+    a.seen.iter().any(|x| {
+        b.seen.iter().any(|y| {
+            let (from, to) = (x.at.start.max(y.at.start), x.at.end.min(y.at.end));
+            x.at.paragraph == y.at.paragraph && (from..to).any(|at| at % 6 != 5)
+        })
+    })
+}
+
+/// 编辑点过的，和写出去过的。
+#[derive(Default)]
+struct Record {
+    /// 标过推翻的说法。
+    ever: BTreeSet<(bool, String)>,
+    /// 其中没有撤回的，连着标的时候那一条。
+    struck: BTreeMap<(bool, String), ScoreEvidence>,
+    edited: BTreeMap<String, u32>,
+    /// 复核过的风险：哪一类，说明是什么。
+    reviewed: BTreeSet<(String, String)>,
+}
+
+impl Record {
+    fn mark(&mut self, scored: &Scored) {
+        let evidence = of(scored, FIRST).evidence.iter();
+        for one in evidence.filter(|one| one.overruled) {
+            self.ever.insert(said(one));
+            self.struck.insert(said(one), one.clone());
+        }
+    }
+
+    /// 不管走到哪一步都得对的。
+    fn check(&self, scored: &Scored) {
+        for item in &scored.sheet.items {
+            assert_eq!(item.edited, self.edited.get(&item.key).copied());
+        }
+        let marked = |key: &str| scored.sheet.risks.iter().any(|one| one.key == key);
+        let open = scored.sheet.risks.iter().any(|one| {
+            one.level == RiskLevel::High
+                && !self.reviewed.contains(&(one.key.clone(), one.note.clone()))
+        });
+        if open || !marked("facts-and-sources") || !marked("law-rights-ethics-policy") {
+            assert_ne!(scored.sheet.conclusion, Some(Conclusion::Recommend));
+        }
+    }
+
+    /// 重写了一次：推翻过的不许悄悄又算数，也不许悄悄替编辑推翻一条新的。
+    fn check_rewrite(&self, before: &Scored, after: &Scored) {
+        let olds = &of(before, FIRST).evidence;
+        for one in &of(after, FIRST).evidence {
+            // 上一版就这么说、引的也是这一处、没有推翻的，编辑见过了。
+            let seen_before = olds.iter().any(|old| {
+                !old.overruled
+                    && said(old) == said(one)
+                    && (touches(old, one) || old.seen.is_empty() && one.seen.is_empty())
+            });
+            let mut struck = self.struck.values().filter(|old| old.good == one.good);
+            let near = struck.any(|old| said(old) == said(one) || touches(old, one));
+            let doubtful = if one.overruled {
+                !self.ever.contains(&said(one))
+            } else {
+                !one.good && !seen_before && near
+            };
+            let note = Note::Unsure {
+                item: FIRST.to_owned(),
+                number: one.number,
+            };
+            assert!(
+                !doubtful || after.notes.contains(&note),
+                "第 {} 条\n{}\n{}",
+                one.number,
+                brief(before),
+                brief(after)
+            );
+        }
+    }
+}
+
+#[test]
+fn nothing_the_editor_decided_is_ever_undone_in_silence() {
+    let method = Method::builtin();
+    let mut dice = Dice(435);
+    for _ in 0..ROUNDS {
+        let mut sayings = Sayings(0);
+        let mut record = Record::default();
+        let mut item = first(&mut dice, &mut sayings);
+        let mut scored = fresh(&whole(&item));
+        record.mark(&scored);
+        assert!(record.struck.is_empty());
+        for _ in 0..6 {
+            // 编辑先改几处。
+            let mut changes = Vec::new();
+            for one in &of(&scored, FIRST).evidence {
+                if dice.one_in(4) {
+                    changes.push(strike(one.number, !one.overruled));
+                    if one.overruled {
+                        record.struck.remove(&said(one));
+                    }
+                }
+            }
+            if dice.one_in(4) {
+                let key = *dice.pick(&KEYS);
+                let set = (!dice.one_in(3)).then(|| dice.below(201));
+                match set {
+                    Some(set) => record.edited.insert(key.to_owned(), set),
+                    None => record.edited.remove(key),
+                };
+                changes.push(ScoreChange::Score {
+                    item: key.to_owned(),
+                    score: set,
+                });
+            }
+            for one in &scored.sheet.risks {
+                if dice.one_in(3) {
+                    let what = (one.key.clone(), one.note.clone());
+                    let reviewed = !record.reviewed.remove(&what);
+                    if reviewed {
+                        record.reviewed.insert(what);
+                    }
+                    changes.push(ScoreChange::Risk {
+                        risk: one.key.clone(),
+                        reviewed,
+                    });
+                }
+            }
+            scored = change(&method, &scored, &changes).unwrap();
+            record.mark(&scored);
+            record.check(&scored);
+            if dice.one_in(3) {
+                let recommend = ScoreChange::Conclude {
+                    conclusion: Conclusion::Recommend,
+                };
+                if let Ok(done) = change(&method, &scored, &[recommend]) {
+                    record.check(&done);
+                    scored = done;
+                }
+            }
+
+            // 模型再重写一份。
+            item = rewritten(&mut dice, &mut sayings, &item);
+            let mut answer = whole(&item);
+            answer.risks.clear();
+            for key in ["facts-and-sources", "law-rights-ethics-policy", "law"] {
+                if !dice.one_in(6) {
+                    let mut one = risk(key, *dice.pick(&RiskLevel::ALL));
+                    one.note = format!("说明{}", dice.below(2));
+                    answer.risks.push(one);
+                }
+            }
+            answer.conclusion = dice.one_in(2).then_some(Conclusion::Recommend);
+            let next = rewrite(&answer, &scored);
+            record.check(&next);
+            record.check_rewrite(&scored, &next);
+            // 高低变了的要重新复核。
+            for one in &next.sheet.risks {
+                if !one.reviewed {
+                    record.reviewed.remove(&(one.key.clone(), one.note.clone()));
+                }
+            }
+            scored = next;
+            record.mark(&scored);
+        }
+    }
+}
+
+#[test]
+fn new_words_and_numbers_for_the_same_evidence_move_no_points() {
+    let method = Method::builtin();
+    let mut dice = Dice(4350);
+    let mut held = 0;
+    for _ in 0..ROUNDS {
+        let mut sayings = Sayings(0);
+        let mut item = first(&mut dice, &mut sayings);
+        let mut scored = fresh(&whole(&item));
+        for _ in 0..4 {
+            let listed = numbers(&scored, |_| true);
+            let changes: Vec<_> = dice
+                .some(&listed, 3)
+                .into_iter()
+                .map(|number| strike(number, !dice.one_in(4)))
+                .collect();
+            scored = change(&method, &scored, &changes).unwrap();
+            if let Some(kept) = scored.states[0].judged
+                && of(&scored, FIRST).computed.is_some()
+            {
+                item = reworded(&mut dice, &mut sayings, &item, false);
+                // 这次给什么档都一样；同一档里换细位的另有说法，不在这里试。
+                item.grade = Some(*dice.pick(&Grade::ALL));
+                item.fine = *dice.pick(&FINES);
+                if item.grade == Some(kept.0) {
+                    item.fine = kept.1;
+                }
+                let next = rewrite(&whole(&item), &scored);
+                let points = |one: &Scored| (of(one, FIRST).grade, of(one, FIRST).computed);
+                assert_eq!(
+                    points(&next),
+                    points(&scored),
+                    "{}\n{}",
+                    brief(&scored),
+                    brief(&next)
+                );
+                scored = next;
+                held += 1;
+            }
+            item = without_twins(rewritten(&mut dice, &mut sayings, &item));
+            scored = rewrite(&whole(&item), &scored);
+        }
+    }
+    assert!(held > ROUNDS, "{held}");
+}
+
+#[test]
+fn taking_every_overrule_back_and_rewriting_the_same_returns_the_points() {
+    let method = Method::builtin();
+    let mut dice = Dice(43500);
+    for _ in 0..ROUNDS {
+        let mut sayings = Sayings(0);
+        let item = first(&mut dice, &mut sayings);
+        let start = fresh(&whole(&item));
+        let mut last = item.clone();
+        let mut scored = start.clone();
+        for _ in 0..3 {
+            let listed = numbers(&scored, |_| true);
+            let changes: Vec<_> = dice
+                .some(&listed, 2)
+                .into_iter()
+                .map(|number| strike(number, true))
+                .collect();
+            scored = change(&method, &scored, &changes).unwrap();
+            if dice.one_in(2) {
+                last = reworded(&mut dice, &mut sayings, &last, true);
+                scored = rewrite(&whole(&last), &scored);
+            }
+        }
+        let back: Vec<_> = numbers(&scored, |one| one.overruled)
+            .into_iter()
+            .map(|number| strike(number, false))
+            .collect();
+        scored = change(&method, &scored, &back).unwrap();
+        scored = rewrite(&whole(&item), &scored);
+        let points = |one: &Scored| (of(one, FIRST).grade, of(one, FIRST).computed);
+        assert_eq!(
+            points(&scored),
+            points(&start),
+            "{}\n{}",
+            brief(&start),
+            brief(&scored)
+        );
+    }
+}

@@ -82,7 +82,7 @@ fn span_tail(text: &str) -> Option<usize> {
 }
 
 /// 写半截的范围在最后一个 `:sN` 后面还剩的尾巴：连字符、顿号、逗号，带着可有可无的 s 和数字。
-/// 顿号后面要有 s 或数字，逗号后面要有 s，不然是正文的标点。
+/// 顿号后面要有 s 或数字，逗号后面要有 s，不然是正文的标点。s 前面多写一个冒号的也算。
 fn range_tail(text: &str) -> usize {
     let mut taken = 0;
     loop {
@@ -96,6 +96,7 @@ fn range_tail(text: &str) -> usize {
         };
         let after = rest[sign.len_utf8()..].trim_start_matches(' ');
         let named = after
+            .trim_start_matches([':', '：', ' '])
             .strip_prefix(['s', 'S'])
             .filter(|rest| !rest.starts_with(|one: char| one.is_ascii_alphabetic()));
         let number = named.unwrap_or(after);
@@ -117,19 +118,26 @@ fn broken_span(text: &str) -> Option<usize> {
     span_tail(text).map(|end| end + range_tail(&text[end..]))
 }
 
-/// 开头的残片占几个字节：段号（连着它的句号），或者单独的句号。
-fn residue(text: &str) -> Option<usize> {
-    let id = text.get(..36).is_some_and(|head| {
-        head.bytes().enumerate().all(|(at, one)| match at {
+/// 开头是段号的，连着它的句号占几个字节。
+fn numbered(text: &str) -> Option<usize> {
+    let id = text
+        .get(..36)?
+        .bytes()
+        .enumerate()
+        .all(|(at, one)| match at {
             8 | 13 | 18 | 23 => one == b'-',
             _ => one.is_ascii_hexdigit(),
-        })
-    });
-    if id {
-        Some(36 + broken_span(&text[36..]).unwrap_or(0))
-    } else {
-        broken_span(text)
-    }
+        });
+    id.then(|| 36 + broken_span(&text[36..]).unwrap_or(0))
+}
+
+/// `before` 是不是以段号或 quote 的残留收尾：半截段号至少八位，quote 至少剩三个字母。
+fn trails(before: &str) -> bool {
+    let before = before.trim_end_matches(' ');
+    let word = |one: char| one.is_ascii_alphanumeric() || one == '-';
+    let tail = before[before.trim_end_matches(word).len()..].to_ascii_lowercase();
+    let id = |one: char| one.is_ascii_hexdigit() || one == '-';
+    tail.len() >= 8 && tail.chars().all(id) || tail.len() >= 3 && "quote".contains(&tail)
 }
 
 /// 没有右括号的占位带走多少：说了 quote 的，同一句里有 `:sN` 就带到那里；不然只带走像占位的字。
@@ -170,9 +178,13 @@ fn closer(text: &str) -> Option<usize> {
     None
 }
 
-/// 开头是不是一个占位，或者占位的残片：是的话占几个字节。
-fn placeholder(text: &str, before: Option<char>) -> Option<usize> {
-    if let Some(length) = residue(text) {
+/// 开头是不是一个占位，或者占位的残片：是的话占几个字节。`before` 是它前面、上一个占位以后的字，
+/// `follows` 是紧跟着上一个占位。单写的 `:sN` 只在紧跟着占位、段号或 quote 的残留，
+/// 或者后面还带着占位的右括号时才是残片，不然是正文，如“地铁：S1线”。
+fn placeholder(text: &str, before: &str, follows: bool) -> Option<usize> {
+    let closed = |end: usize| run(text[end..].trim_start_matches(' '), closes).1 > 1;
+    let lone = || broken_span(text).filter(|&end| follows || trails(before) || closed(end));
+    if let Some(length) = numbered(text).or_else(lone) {
         return Some(length + braces_after(&text[length..]));
     }
     let (open, braces) = run(text, opens);
@@ -182,9 +194,9 @@ fn placeholder(text: &str, before: Option<char>) -> Option<usize> {
         let named = says_quote(rest.trim_start());
         // 单个花括号，没说 quote，里面也没有段号和句号的，是正文。
         let holds = |end: usize| {
-            rest[..end]
-                .char_indices()
-                .any(|(at, _)| residue(&rest[at..]).is_some())
+            rest[..end].char_indices().any(|(at, _)| {
+                numbered(&rest[at..]).is_some() || broken_span(&rest[at..]).is_some()
+            })
         };
         if braces < 2 && !named && !end.is_some_and(holds) {
             return None;
@@ -202,7 +214,7 @@ fn placeholder(text: &str, before: Option<char>) -> Option<usize> {
         return (braces > 1).then_some(close);
     }
     let bare = says_quote(text)
-        && !before.is_some_and(|one| one.is_ascii_alphanumeric())
+        && !before.ends_with(|one: char| one.is_ascii_alphanumeric())
         && text[5..].trim_start().starts_with([':', '：']);
     bare.then(|| {
         let taken = unfinished(text, true);
@@ -410,11 +422,15 @@ pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
     let mut quotes: Vec<Quoted> = Vec::new();
     let mut dropped = 0;
     let mut at = 0;
+    // 上一个占位在 `draft` 里的结尾，没有就是零。
+    let mut passed = 0;
     // 上一个填进去的占位，和它在 `text` 里的结尾。
     let mut last: Option<(&str, usize)> = None;
     while let Some(one) = draft[at..].chars().next() {
         let rest = &draft[at..];
-        let Some(length) = placeholder(rest, draft[..at].chars().next_back()) else {
+        let before = &draft[passed..at];
+        let follows = passed > 0 && before.trim_matches(' ').is_empty();
+        let Some(length) = placeholder(rest, before, follows) else {
             text.push(one);
             marked.push(one);
             at += one.len_utf8();
@@ -422,6 +438,7 @@ pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
         };
         let token = &rest[..length];
         at += length;
+        passed = at;
         let twice = last.is_some_and(|(old, end)| old == token && text[end..].trim().is_empty());
         match resolve(token, source).filter(|_| !twice) {
             Some(found) => {
