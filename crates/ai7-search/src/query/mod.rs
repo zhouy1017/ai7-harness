@@ -10,21 +10,24 @@
 //! 3. 带出的稿件原文超过上限。这条断言已经发的加上这一条，一起算三个数，有一个超过就拦：
 //!    - 顺着抄了几个字 [`Guard::in_order`]。原样照抄、夹一两个字的、隔一两个字取一个的都在里面。
 //!    - 从各处抄来的整截一共几个字 [`Guard::pieces`]。
-//!    - 稿件里连着的一截，字都发出去过的，最长几个字 [`Guard::carried`]。夹得再宽、怎样换序、拆成几条都一样。
+//!    - 稿件里四分之三以上都发出去过的一截，一共发了几个字 [`Guard::carried`]。夹得再宽、怎样换序、拆成几条、
+//!      去掉“的、了、在”这些虚字，都一样。
 //!
 //! # 明知不挡的
 //!
 //! - 换一种说法转述。
-//! - 每三个字就漏掉一个，又打乱先后或者夹得宽的：带出去的已经不成句。
+//! - 又漏字、又打乱先后或者夹得宽的，两种：漏掉的超过四分之一；没漏那么多，但只比上限多带出两三个字（查事实最多
+//!   14 个，查引语最多 23 个）。它们和从一句里挑几个词去查分不开。
 //! - 打乱了的一串日期、金额：不同的汉字不到六个，拦的话毫不相干的日期和数值也查不了。照抄原样仍拦。
 //! - 夹三个以上字符或者打乱了的外文：字母只有几十个，拦的话无关的外文名也查不了。照抄原样仍拦。
+//! - 书名用标点分开以后，单独成一部分的年份、卷号和别的数，像“1937”“卷三”“五四”：认了的话，带这些数的年份都查不了。
 //! - 只写书名的一部分、作者名不带姓；名字的字与字之间夹三个以上，或者一个字一条地发。
 //! - 稿件里从 PDF 带来的部首字和兼容汉字，折叠表不管，和检索词里的普通汉字对不上。
 
 mod table;
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     fmt,
 };
 
@@ -44,6 +47,8 @@ const GAP: usize = 2;
 const COUNTED_PIECE: usize = 4;
 /// 一截里漏发一个汉字，要有这么多个发过的抵，也就是四分之三以上发过。
 const HITS_PER_MISS: usize = 3;
+/// 漏发的汉字，每这么多个少算一个发过的，零头也算一次。
+const MISSES_PER_HIT: usize = 3;
 /// 一截里至少有几个不同的汉字才算原文；“年、月、日、至、万、元”配上数字，和哪本书都对得上。
 const ENOUGH_HAN: usize = 6;
 
@@ -147,8 +152,8 @@ impl Guard {
         let manuscript = paragraphs.iter().flat_map(|one| fold(one)).collect();
         Self {
             manuscript: Text::new(manuscript),
-            titles: names(titles),
-            authors: names(authors),
+            titles: names(titles, |part| is_year(part) || is_volume(part)),
+            authors: names(authors, is_year),
         }
     }
 
@@ -242,48 +247,47 @@ impl Guard {
             .unwrap_or(0)
     }
 
-    /// 稿件里连着的一截，字都发出去过的，最长有几个字。
+    /// 稿件里四分之三以上发出去过的一截，一共发了几个字。取最多的一截。
     ///
     /// 只看字发没发过，所以夹多少字、怎样换序、拆成几条都一样。
     ///
-    /// - 漏发一个汉字，前面有 [`HITS_PER_MISS`] 个发过的就还算同一截，免得故意漏几个字就断开。
-    /// - 数字和字母总共就几十个，发过不等于抄过：紧挨着汉字、一位没漏的才算进长度，漏了也不断开。
+    /// - 漏没漏过四分之一按整截算总账 [`HITS_PER_MISS`]，不管漏的是不是挨在一起。
+    /// - 发过几次最多算几个：附近又出现一个“的”，不等于又发了一个。所以发出去的字一共没超过上限的，怎样都不会拦。
+    /// - 漏发的少算一点 [`MISSES_PER_HIT`]，从一句里挑几个词去查才过得了。
+    /// - 漏发数字和字母不算漏：不发它们，剩下的也还是这一句。
     /// - 不同的汉字不到 [`ENOUGH_HAN`] 个的一截不算。
     fn carried(&self, queries: &[&[char]]) -> usize {
-        let sent: HashSet<char> = queries.iter().copied().flatten().copied().collect();
-        let mut longest = 0;
-        let mut length = 0;
-        let mut spare = 0;
-        let mut different = HashSet::new();
-        // 从上一个汉字起没漏过；漏过以后又发过的几位先记在 `loose`，等挨上下一个汉字。
-        let mut joined = false;
-        let mut loose = 0;
-        for &c in &self.manuscript.chars {
-            match (is_han(c), sent.contains(&c)) {
-                (false, true) if joined => length += 1,
-                (false, true) => loose += 1,
-                (false, false) => (joined, loose) = (false, 0),
-                (true, hit) => {
-                    if hit {
-                        spare += 1;
-                        length += 1;
-                        different.insert(c);
-                    } else if spare >= HITS_PER_MISS {
-                        spare -= HITS_PER_MISS;
-                    } else {
-                        (length, spare, joined, loose) = (0, 0, false, 0);
-                        different.clear();
-                        continue;
+        let mut sent: HashMap<char, usize> = HashMap::new();
+        for &c in queries.iter().copied().flatten() {
+            *sent.entry(c).or_default() += 1;
+        }
+        let most_misses = queries.concat().len() / HITS_PER_MISS;
+        let chars = &self.manuscript.chars;
+        let hit = |at: usize| sent.contains_key(&chars[at]);
+        let mut most = 0;
+        // 从漏发的字后面起头就够了：往前多带几个发过的，只会更多。
+        for start in (0..chars.len()).filter(|&at| hit(at) && (at == 0 || !hit(at - 1))) {
+            let (mut hits, mut misses, mut different) = (0, 0, 0);
+            let mut seen = HashMap::new();
+            for c in &chars[start..] {
+                if let Some(&times) = sent.get(c) {
+                    let seen = seen.entry(c).or_insert(0);
+                    *seen += 1;
+                    hits += usize::from(*seen <= times);
+                    different += usize::from(*seen == 1 && is_han(*c));
+                } else if is_han(*c) {
+                    misses += 1;
+                    // 发过的全凑上也抵不完，不用再往后看。
+                    if misses > most_misses {
+                        break;
                     }
-                    length += loose;
-                    (joined, loose) = (true, 0);
+                }
+                if different >= ENOUGH_HAN && hits >= misses * HITS_PER_MISS {
+                    most = most.max(hits - misses.div_ceil(MISSES_PER_HIT));
                 }
             }
-            if different.len() >= ENOUGH_HAN {
-                longest = longest.max(length);
-            }
         }
-        longest
+        most
     }
 }
 
@@ -337,8 +341,25 @@ impl ClaimQueries<'_> {
     }
 }
 
+/// 四位的年份，后面带不带“年”都算。
+fn is_year(part: &[char]) -> bool {
+    let number = part.strip_suffix(&['年']).unwrap_or(part);
+    number.len() == 4 && number.iter().all(char::is_ascii_digit)
+}
+
+/// 卷号，像“10”“卷三”“第十二集”。“六朝”“五代”不是。
+fn is_volume(part: &[char]) -> bool {
+    let number = |c: &char| c.is_ascii_digit() || *c == '十';
+    part.iter().any(number)
+        && part
+            .iter()
+            .all(|c| number(c) || "第卷册集辑部编".contains(*c))
+}
+
 /// 要认的名字：整个的，加上按标点分开的各部分（主书名和副题、合著者、译名的姓）。
-fn names(all: &[&str]) -> Vec<Vec<char>> {
+///
+/// `not_a_name` 是分开以后不算名字的部分：认了书名里的起止年份、作者的生卒年，那些年份就都查不了。
+fn names(all: &[&str], not_a_name: impl Fn(&[char]) -> bool) -> Vec<Vec<char>> {
     let mut found = BTreeSet::new();
     for name in all {
         found.insert(fold(name));
@@ -351,8 +372,7 @@ fn names(all: &[&str]) -> Vec<Vec<char>> {
                 part.split_whitespace().collect()
             }
         });
-        // 副题里的起止年份、卷号不是名字，认了的话那些年份就都查不了。
-        let is_name = |part: &Vec<char>| part.iter().filter(|c| !c.is_ascii_digit()).count() >= 2;
+        let is_name = |part: &Vec<char>| part.len() >= 2 && !not_a_name(part);
         found.extend(parts.map(fold).filter(is_name));
     }
     found.into_iter().filter(|name| !name.is_empty()).collect()
@@ -454,7 +474,9 @@ mod tests {
 
     #[test]
     fn words_of_a_foreign_title_are_not_blocked_one_by_one() {
-        let found = names(&["The Old Lighthouse: A Memoir", "潮声 灯塔"]);
+        let found = names(&["The Old Lighthouse: A Memoir", "潮声 灯塔"], |_| {
+            false
+        });
         assert!(found.contains(&fold("theoldlighthouse")));
         assert!(found.contains(&fold("灯塔")));
         assert!(!found.contains(&fold("old")));

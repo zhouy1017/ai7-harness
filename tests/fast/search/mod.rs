@@ -181,6 +181,54 @@ fn years_in_a_title_can_still_be_looked_up() {
 }
 
 #[test]
+fn only_numbers_in_a_title_are_left_out() {
+    let title = |title: &str, query: &str| {
+        let guard = Guard::new(&[SENTENCE], &[title], &[]);
+        guard.claim(Purpose::Fact).clear(query).map(|_| ())
+    };
+    // 主书名里带着数目，不是年份。
+    for (name, query) in [
+        ("六朝：江边的旧城", "六朝 江边"),
+        ("五代：渡口往事", "渡口 五代"),
+        ("三国（渡江篇）", "三国 年表"),
+    ] {
+        assert_eq!(title(name, query), Err(Blocked::Title), "{name}");
+    }
+    for (name, query) in [
+        ("某城旧事（一九三七—一九四九）", "1949年10月1日 礼炮"),
+        ("某城旧事 一九三七年", "一九三七年 大学 迁校"),
+        ("某城旧事（1937年）", "1937年 大学 迁校"),
+        ("渡口志（十二）", "二十世纪 十二月 海战"),
+        ("渡口志（第十二卷）", "某省通志 第十二卷"),
+        ("渡口志 卷三", "某省通志 卷三"),
+    ] {
+        assert_eq!(title(name, query), Ok(()), "{name}");
+    }
+}
+
+#[test]
+fn every_author_in_one_line_is_a_name() {
+    // 旧版带来的作者可能是没拆开的一段文字；名字里的“三”“一”折成了数字，也还是名字。
+    for (authors, queries) in [
+        ("三毛、荷西", ["三毛 撒哈拉", "荷西 潜水"]),
+        ("丁一 周文净", ["丁一 生平", "周文净 生平"]),
+        ("周文净、丁一（整理）", ["丁一 生平", "周文净 籍贯"]),
+        ("陈三，王五 著", ["陈三 籍贯", "五王 籍贯"]),
+        ("六六、海岩", ["六六 小说", "海岩 小说"]),
+    ] {
+        let guard = Guard::new(&[SENTENCE], &[], &[authors]);
+        for query in queries {
+            let result = guard.claim(Purpose::Fact).clear(query).map(|_| ());
+            assert_eq!(result, Err(Blocked::Author), "{authors}: {query}");
+        }
+    }
+    // 生卒年不是名字。
+    let guard = Guard::new(&[SENTENCE], &[], &["周文净（1937—2001）"]);
+    let result = guard.claim(Purpose::Fact).clear("1937年 大学 迁校");
+    assert_eq!(result.map(|_| ()), Ok(()));
+}
+
+#[test]
 fn a_refusal_says_which_rule() {
     for blocked in [
         Blocked::Empty,
@@ -343,6 +391,64 @@ fn leaving_out_a_character_now_and_then_does_not_open_the_way() {
     assert!(stopped(VILLAGE, Purpose::Quote, &queries));
 }
 
+const CONVOY: &str = "押粮队在暴雨中走了七天七夜，到了的时候骡马只剩下三匹，领队的左脚已经冻烂。";
+const HALL: &str = "那年腊月族长当着众人的面把祠堂里的铜锁砸开了，在场的老人都别过脸去不肯看。";
+
+#[test]
+fn dropping_the_small_words_does_not_open_the_way() {
+    let stop = |text, purpose, queries: &[&str]| {
+        let queries: Vec<String> = queries.iter().map(|&one| one.to_owned()).collect();
+        stopped(text, purpose, &queries)
+    };
+    // 只少“在、了、的”几个字，按先后拆成三条。
+    let convoy = [
+        "押粮队暴雨中走七天七",
+        "夜时候骡马只剩下三匹",
+        "领队左脚已经冻烂",
+    ];
+    assert!(stop(CONVOY, Purpose::Quote, &convoy));
+    let hall = [
+        "那年腊月族长当众人",
+        "面祠堂里铜锁砸开场",
+        "老人别过脸去不肯看",
+    ];
+    assert!(stop(HALL, Purpose::Quote, &hall));
+    // 换了先后，一条发完。
+    let one = "领队左脚 押粮队暴雨中 七天七夜 走 时候骡马 剩下三匹";
+    assert!(stop(CONVOY, Purpose::Fact, &[one]));
+    // 四个字一块地换先后。
+    for (text, dropped) in [(CONVOY, "在了的只"), (HALL, "着的把了在都")] {
+        let kept: Vec<char> = letters(text)
+            .into_iter()
+            .filter(|&c| !dropped.contains(c))
+            .collect();
+        let blocks: Vec<String> = kept.rchunks(4).map(|four| four.iter().collect()).collect();
+        assert!(stop(text, Purpose::Quote, &[&blocks.join(" ")]), "{text}");
+        assert!(
+            stop(text, Purpose::Fact, &[&blocks[..5].join(" ")]),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn characters_that_happen_to_match_nearby_do_not_add_to_a_copy() {
+    // 前后又出现的“的、了、人”只发过一次，不能算发了几次。
+    for (text, purpose, most) in [
+        (HALL, Purpose::Fact, 12),
+        (HALL, Purpose::Quote, 20),
+        (CONVOY, Purpose::Fact, 12),
+        (CONVOY, Purpose::Quote, 20),
+        (STORY, Purpose::Fact, 12),
+        (STORY, Purpose::Quote, 20),
+    ] {
+        for part in letters(text).windows(most) {
+            let copy = [part.iter().collect()];
+            assert!(!stopped(text, purpose, &copy), "{copy:?}");
+        }
+    }
+}
+
 #[test]
 fn everyday_variant_forms_do_not_hide_a_name() {
     let guard = Guard::new(&[SENTENCE], &["老残游记"], &["周文净", "岳占峰"]);
@@ -438,12 +544,12 @@ fn digits_inside_a_sentence_are_part_of_the_copy() {
     assert!(stop(Purpose::Quote, &[quote]));
     let four: Vec<String> = letters(BRIDGE)[6..30].chunks(6).map(padded).collect();
     assert!(stopped(BRIDGE, Purpose::Fact, &four));
-    // 数字全不发，剩下的汉字也还是这一句。
+    // 数字全不发，剩下的汉字也还是这一句。取到“一共”之前，“一”也是数字。
     let words: Vec<char> = letters(BRIDGE)
         .into_iter()
         .filter(|c| !c.is_ascii_digit())
         .collect();
-    let queries: Vec<String> = words[..20].chunks(5).map(padded_wide).collect();
+    let queries: Vec<String> = words[..19].chunks(5).map(padded_wide).collect();
     assert!(stopped(BRIDGE, Purpose::Fact, &queries));
 }
 
