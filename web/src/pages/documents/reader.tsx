@@ -1,0 +1,392 @@
+// 开着的那一篇：标题一行、稿件改过的提醒、手改存得怎么样、正文。旧版盖在原处只读地看。
+
+import { useEffect, useState } from "preact/hooks";
+import type { DocumentDetail } from "../../generated/DocumentDetail";
+import type { DocumentSummary } from "../../generated/DocumentSummary";
+import type { ManuscriptId } from "../../generated/ManuscriptId";
+import type { Position } from "../../generated/Position";
+import type { Revision } from "../../generated/Revision";
+import { TASK_ACTIONS } from "../../features/why/words";
+import { useApp, useRead } from "../../shell/context";
+import { errorNotice } from "../../shell/nextStep";
+import { ReadFailed } from "../../shell/pieces";
+import { useStore } from "../../shell/store";
+import { useWhole } from "../versions/reading";
+import { Body, Scores } from "./body";
+import type { Desk } from "./desk";
+import { unsaved } from "./edits";
+import { Field } from "./field";
+import { atOf, compare, type Content, contentOf, lines, older } from "./model";
+import { AFFECTED, CHANNELS, KINDS, roundWords, standingFlag } from "./words";
+
+export interface ReaderProps {
+  manuscript: ManuscriptId;
+  desk: Desk;
+  doc: DocumentSummary;
+  /** 只读地看着的那一版。没有的是现在的样子。 */
+  version: number | undefined;
+  rail: "ai" | "versions" | undefined;
+  onRail: (rail: "ai" | "versions" | undefined) => void;
+  onLook: (version: number | undefined) => void;
+  onRevise: (name: string, how: Revision) => void;
+  onRestore: (version: number) => void;
+  onStop: () => void;
+  onJump: (at: Position) => void;
+}
+
+export function Reader(props: ReaderProps) {
+  const { manuscript, desk, doc } = props;
+  // 头一版还在写，没有可读的。
+  const nothing = doc.at.version === 0;
+  const op = {
+    name: "documents.one",
+    params: { manuscript, document: doc.id, version: props.version ?? null },
+  } as const;
+  const { value, error } = useRead(nothing ? undefined : op);
+  useStore(desk.edits.tick);
+  const entry = desk.edits.entry(manuscript, doc.id);
+  // 正在写的时候没存上的，写完了再交一次，多半要编辑来定。
+  useEffect(() => {
+    if (!doc.writing && entry?.status === "held") {
+      desk.edits.retry(manuscript, doc.id);
+    }
+  }, [doc.writing]);
+
+  if (nothing) return <Writing {...props} />;
+  return (
+    <>
+      {error && <ReadFailed op={op} error={error} />}
+      {!value && !error && <p class="ai7-doc-in">正在读…</p>}
+      {value && <Loaded {...props} detail={value} />}
+    </>
+  );
+}
+
+function Writing({ doc, onStop }: ReaderProps) {
+  return (
+    <div class="ai7-doc-in">
+      <h2>{doc.title}</h2>
+      {doc.writing ? (
+        <p role="status">
+          在写…
+          <button type="button" onClick={onStop}>
+            {TASK_ACTIONS.cancel}
+          </button>
+        </p>
+      ) : (
+        <p role="status">这一篇还没有写成任何一版。</p>
+      )}
+    </div>
+  );
+}
+
+function Loaded(props: ReaderProps & { detail: DocumentDetail }) {
+  const { manuscript, desk, doc, detail, version, rail } = props;
+  const [asking, setAsking] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const [checking, setChecking] = useState(false);
+  useEffect(() => {
+    setAsking(false);
+    setComparing(false);
+  }, [version]);
+
+  const old = version !== undefined;
+  const read = { at: atOf(detail), content: contentOf(detail) };
+  const content = old
+    ? read.content
+    : desk.edits.shown(manuscript, doc.id, read);
+  const entry = desk.edits.entry(manuscript, doc.id);
+  const at = entry && older(read.at, entry.base) ? entry.base : read.at;
+  const writing = !!doc.writing;
+  const editable = !old && !doc.read_only && !writing && !desk.busy(doc.id);
+  const change = (now: Content) =>
+    desk.edits.change(manuscript, doc.id, read, now);
+  const revisable = !doc.read_only && !writing && !desk.busy(doc.id);
+  const changed = doc.standing === "changed" || doc.standing === "needs_update";
+  const flag = standingFlag(doc);
+
+  return (
+    <>
+      {old && (
+        <div class="ai7-doc-bar" role="region" aria-label="正在看旧版">
+          <strong>正在看：第 {version} 版（只读）</strong>
+          <button type="button" onClick={() => setComparing(!comparing)}>
+            {comparing ? "不比了" : "和现在比较"}
+          </button>
+          {!doc.read_only && !asking && (
+            <button
+              type="button"
+              class="primary"
+              disabled={writing || desk.busy(doc.id)}
+              onClick={() => setAsking(true)}
+            >
+              恢复到这一版
+            </button>
+          )}
+          <button type="button" onClick={() => props.onLook(undefined)}>
+            回到现在
+          </button>
+          {asking && (
+            <p>
+              照第 {version} 版另起一版。现在没存成版的手改先存成一版，不丢。
+              <button
+                type="button"
+                class="primary"
+                onClick={() => {
+                  setAsking(false);
+                  props.onRestore(version);
+                }}
+              >
+                确认恢复
+              </button>
+              <button type="button" onClick={() => setAsking(false)}>
+                不恢复
+              </button>
+            </p>
+          )}
+        </div>
+      )}
+      {changed && (
+        <div class="ai7-doc-bar stale" role="region" aria-label="稿件改过了">
+          <span>▲ 这一篇写成以后，稿件又改过。不会自动重写。</span>
+          <button type="button" onClick={() => setChecking(!checking)}>
+            {checking ? "收起" : "核对引文"}
+          </button>
+          {!doc.read_only && (
+            <>
+              <button
+                type="button"
+                disabled={!revisable}
+                onClick={() =>
+                  props.onRevise("按改动更新另起一版", { kind: "update" })
+                }
+              >
+                按改动更新另起一版
+              </button>
+              <button
+                type="button"
+                disabled={!revisable}
+                onClick={() =>
+                  props.onRevise("整篇重写", { kind: "rewrite", asked: null })
+                }
+              >
+                整篇重写
+              </button>
+            </>
+          )}
+          {checking && <Affected {...props} />}
+        </div>
+      )}
+      <div class="ai7-doc-in">
+        {!old && !doc.read_only ? (
+          <Field
+            class="ai7-doc-title"
+            aria-label="标题"
+            readOnly={!editable}
+            value={content.title}
+            onChange={(title) => change({ ...content, title })}
+          />
+        ) : (
+          <h2>{content.title}</h2>
+        )}
+        <div class="ai7-doc-meta">
+          <span>
+            {KINDS[doc.kind]}
+            {doc.audience && ` · 给${doc.audience}看`} · {CHANNELS[doc.channel]}
+          </span>
+          <button
+            type="button"
+            aria-pressed={rail === "versions"}
+            onClick={() =>
+              props.onRail(rail === "versions" ? undefined : "versions")
+            }
+          >
+            第 {old ? version : at.version} 版 · 版本
+          </button>
+          <span>{roundWords(doc.round_number)}</span>
+          {flag && !changed && <span class="ai7-doc-flag">{flag}</span>}
+          {!old && !doc.read_only && (
+            <button
+              type="button"
+              aria-pressed={rail === "ai"}
+              onClick={() => props.onRail(rail === "ai" ? undefined : "ai")}
+            >
+              和 AI 改这一篇
+            </button>
+          )}
+        </div>
+        {doc.read_only && <p>旧版带来的，只能看和导出。</p>}
+        {writing && (
+          <p>
+            这一篇正在写，写完以前不能改。
+            <button type="button" onClick={props.onStop}>
+              {TASK_ACTIONS.cancel}
+            </button>
+          </p>
+        )}
+        {!old && <Saving {...props} edits={at.edits} />}
+        {old && comparing ? (
+          <Compared {...props} before={content} />
+        ) : (
+          <>
+            <Body
+              body={content.body}
+              onJump={props.onJump}
+              onChange={
+                editable ? (body) => change({ ...content, body }) : undefined
+              }
+            />
+            {detail.score && (
+              <Scores sheet={detail.score} onJump={props.onJump} />
+            )}
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** 手改存得怎么样。没有收到回执的，不说存上了。 */
+function Saving({
+  manuscript,
+  desk,
+  doc,
+  edits,
+}: ReaderProps & { edits: number }) {
+  const app = useApp();
+  const entry = desk.edits.entry(manuscript, doc.id);
+  const copy = () =>
+    void app.host
+      .saveCopy(`${entry!.now.title}.txt`, lines(entry!.now).join("\n\n"))
+      .catch((caught) => app.fail(caught));
+  const unstored = entry && unsaved(entry) && !entry.stored && (
+    <p role="alert">
+      这台电脑上没有记下这些字，关了窗口就没了。
+      <button type="button" onClick={copy}>
+        把我写的另存成文件
+      </button>
+    </p>
+  );
+  if (entry?.status === "conflict") {
+    return (
+      <div class="ai7-doc-conflict" role="alert">
+        <p>
+          这一篇在别处改过了，你写的这一份还没有存进去。上面正摆着你写的，两份都在。
+        </p>
+        <button
+          type="button"
+          onClick={() => void desk.edits.overwrite(manuscript, doc.id)}
+        >
+          用我写的这一份
+        </button>
+        <button type="button" onClick={copy}>
+          把我写的另存成文件
+        </button>
+        <button
+          type="button"
+          onClick={() => desk.edits.drop(manuscript, doc.id)}
+        >
+          不要我写的，看现在的
+        </button>
+        {unstored}
+      </div>
+    );
+  }
+  const words =
+    entry?.status === "saving"
+      ? "正在保存手改…"
+      : entry?.status === "held"
+        ? ""
+        : edits > 0
+          ? "手改已自动保存，还没存成版本"
+          : "已保存";
+  return (
+    <>
+      <p role="status" class="ai7-doc-saved">
+        {words}
+      </p>
+      {entry?.status === "held" && (
+        <p role="alert">
+          手改还没有存上。{errorNotice(entry.error!, {}).text}
+          <button
+            type="button"
+            onClick={() => desk.edits.retry(manuscript, doc.id)}
+          >
+            再存一次
+          </button>
+        </p>
+      )}
+      {unstored}
+    </>
+  );
+}
+
+/** 稿件改过、牵涉到的地方。 */
+function Affected({ manuscript, doc, onJump }: ReaderProps) {
+  const { client } = useApp();
+  const op = {
+    name: "documents.affected",
+    params: { manuscript, document: doc.id, after: null },
+  } as const;
+  const places = useWhole(useRead(op), (after) =>
+    client.read({ name: op.name, params: { ...op.params, after } }),
+  );
+  if (places.error) return <ReadFailed op={op} error={places.error} />;
+  if (!places.whole) return <p>正在核对…</p>;
+  if (places.whole.items.length === 0) return <p>没有列出牵涉的地方。</p>;
+  return (
+    <ul aria-label="牵涉的地方" class="ai7-doc-affected">
+      {places.whole.items.map((one, nth) => (
+        <li key={nth}>
+          <strong>{AFFECTED[one.why]}</strong>
+          {one.then && (
+            <p>
+              当时：<q>{one.then}</q>
+            </p>
+          )}
+          {one.now && (
+            <p>
+              现在：<q>{one.now.quote}</q>
+              <button type="button" onClick={() => onJump(one.now!.at)}>
+                跳到原文
+              </button>
+            </p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Compared({
+  manuscript,
+  doc,
+  before,
+}: ReaderProps & { before: Content }) {
+  const op = {
+    name: "documents.one",
+    params: { manuscript, document: doc.id, version: null },
+  } as const;
+  const { value, error } = useRead(op);
+  if (error) return <ReadFailed op={op} error={error} />;
+  if (!value) return <p>正在读现在的样子…</p>;
+  const changes = compare(lines(before), lines(contentOf(value)));
+  return (
+    <div class="ai7-doc-compare">
+      <p>
+        {changes.every(([how]) => how === "same")
+          ? "这一版和现在一模一样。"
+          : "红的是现在去掉的，绿的是现在加上的。"}
+      </p>
+      {changes.map(([how, text], nth) =>
+        how === "gone" ? (
+          <del key={nth}>{text}</del>
+        ) : how === "new" ? (
+          <ins key={nth}>{text}</ins>
+        ) : (
+          <p key={nth}>{text}</p>
+        ),
+      )}
+    </div>
+  );
+}
