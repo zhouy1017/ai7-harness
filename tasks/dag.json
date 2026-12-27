@@ -1355,7 +1355,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast r2::export:: && cargo test --locked -p ai7-tests --test fast r2::import::",
       "card_path": "tasks/cards/T-216.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-217",
@@ -1763,6 +1763,35 @@
       "status": "in_progress"
     },
     {
+      "id": "T-229",
+      "title": "导出去、收回来、再导出去",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-216",
+        "T-226"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-docx/src/export/**",
+        "crates/ai7-docx/src/import/**",
+        "crates/ai7-docx/examples/word_wps.rs",
+        "crates/ai7-service/src/import.rs",
+        "crates/ai7-service/src/export.rs",
+        "tests/fast/word_export/**",
+        "tests/fast/word_import/**",
+        "tests/fast/r2/export.rs",
+        "tests/fast/r2/import.rs"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r2:: && cargo run --locked -p ai7-docx --example word_wps -- self-test",
+      "card_path": "tasks/cards/T-229.md",
+      "status": "pending"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1786,7 +1815,8 @@
         "T-225",
         "T-226",
         "T-227",
-        "T-228"
+        "T-228",
+        "T-229"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
