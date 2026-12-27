@@ -170,6 +170,8 @@ works! {
         SeriesArchive,
         /// 把外文资料译成中文。发的是资料，不是书稿。
         Translate,
+        /// 把不规整的字表整理成一条一条。发的是字表，不是书稿。
+        ArrangeWords,
         /// 把外来的说明转成技能草稿。
         DraftSkill,
         /// 从处置和修改里归纳规则建议和习惯。只发短片段和理由。
@@ -199,9 +201,12 @@ impl WorkKind {
             Self::DerivedDocument => Mount::DerivedDoc,
             Self::RewriteSelection => Mount::RewriteSelection,
             Self::Ask => Mount::Ask,
-            Self::Plan | Self::Translate | Self::DraftSkill | Self::Learn | Self::Converse => {
-                Mount::AgentWorkspace
-            }
+            Self::Plan
+            | Self::Translate
+            | Self::ArrangeWords
+            | Self::DraftSkill
+            | Self::Learn
+            | Self::Converse => Mount::AgentWorkspace,
         }
     }
 }

@@ -5,4 +5,4 @@
  *
  * R3、R4 要做的都在这里。
  */
-export type WorkKind = "local_check" | "recheck" | "close_check" | "scan" | "deep_read" | "reconcile" | "report" | "rewrite_selection" | "ask" | "fact_check" | "compare_document" | "compare_volumes" | "sample_review" | "set_standard" | "build_archive" | "rewrite_comments" | "derived_document" | "plan" | "series_archive" | "translate" | "draft_skill" | "learn" | "converse";
+export type WorkKind = "local_check" | "recheck" | "close_check" | "scan" | "deep_read" | "reconcile" | "report" | "rewrite_selection" | "ask" | "fact_check" | "compare_document" | "compare_volumes" | "sample_review" | "set_standard" | "build_archive" | "rewrite_comments" | "derived_document" | "plan" | "series_archive" | "translate" | "arrange_words" | "draft_skill" | "learn" | "converse";

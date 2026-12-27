@@ -227,6 +227,7 @@ fn deep_reading_and_reports_are_never_trimmed() {
         Work::Plan {},
         Work::SeriesArchive {},
         Work::Translate {},
+        Work::ArrangeWords {},
         Work::DraftSkill {},
         Work::Learn {},
         Work::Converse {},

@@ -198,7 +198,7 @@ fn a_digest_holds_nothing_but_a_digest() {
 /// 不判断对错、因此不带审阅标准的，只有这几种。出处是 FR-REF-065、066：别的都要先有标准。
 ///
 /// 照需求写死，不问 `judges()`：它和类型出自同一份名单，放错了组会跟着改口。
-const WITHOUT_STANDARD: [WorkKind; 10] = [
+const WITHOUT_STANDARD: [WorkKind; 11] = [
     // 定标准这件事自己不能要求先有标准，不然谁也开不了头。
     WorkKind::SetStandard,
     WorkKind::BuildArchive,
@@ -207,6 +207,7 @@ const WITHOUT_STANDARD: [WorkKind; 10] = [
     WorkKind::Plan,
     WorkKind::SeriesArchive,
     WorkKind::Translate,
+    WorkKind::ArrangeWords,
     WorkKind::DraftSkill,
     WorkKind::Learn,
     WorkKind::Converse,

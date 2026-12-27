@@ -122,6 +122,7 @@ const fn by_paragraph(work: WorkKind) -> bool {
         | WorkKind::SampleReview
         | WorkKind::SeriesArchive
         | WorkKind::Translate
+        | WorkKind::ArrangeWords
         | WorkKind::DraftSkill
         | WorkKind::Learn
         | WorkKind::Converse => false,

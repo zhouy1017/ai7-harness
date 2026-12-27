@@ -65,6 +65,7 @@ fn every_work() -> Vec<(Work, bool)> {
         Work::Plan {},
         Work::SeriesArchive {},
         Work::Translate {},
+        Work::ArrangeWords {},
         Work::DraftSkill {},
         Work::Learn {},
         Work::Converse {},

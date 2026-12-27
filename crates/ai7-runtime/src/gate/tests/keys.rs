@@ -323,7 +323,7 @@ fn what_is_asked_and_what_it_rests_on_are_kept_apart() {
 }
 
 /// 核查问的是哪一条断言：换一条是另一件事；多搜到一段摘录、多取回一段资料，还是那一条，凭的不同了。
-/// 译资料问的是哪一段：换一段是另一件事，那一段改了还是它。
+/// 译资料、整理字表问的是哪一段：换一段是另一件事，那一段改了还是它。
 #[test]
 fn checking_asks_about_a_claim_and_translating_about_a_piece() {
     let standard = Setup::new().order.work.standard().unwrap().clone();
@@ -357,12 +357,13 @@ fn checking_asks_about_a_claim_and_translating_about_a_piece() {
         assert_ne!(grounds, first.1, "{more:?}");
     }
 
-    let translate = Work::Translate {};
-    let first = ask(&translate, &[material("m-1", old)]);
-    assert_ne!(ask(&translate, &[material("m-2", old)]).0, first.0);
-    let edited = ask(&translate, &[material("m-1", new)]);
-    assert_eq!(edited.0, first.0);
-    assert_ne!(edited.1, first.1);
+    for work in [Work::Translate {}, Work::ArrangeWords {}] {
+        let first = ask(&work, &[material("m-1", old)]);
+        assert_ne!(ask(&work, &[material("m-2", old)]).0, first.0, "{work:?}");
+        let edited = ask(&work, &[material("m-1", new)]);
+        assert_eq!(edited.0, first.0, "{work:?}");
+        assert_ne!(edited.1, first.1, "{work:?}");
+    }
 }
 
 /// 命中了却没有说分到这一次的规则，不当作早就核过：多一条、换一条，都是另一件事。

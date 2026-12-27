@@ -286,7 +286,8 @@ const fn by_item(work: WorkKind) -> bool {
         | WorkKind::CompareDocument
         | WorkKind::CompareVolumes
         | WorkKind::SampleReview
-        | WorkKind::Translate => true,
+        | WorkKind::Translate
+        | WorkKind::ArrangeWords => true,
         WorkKind::LocalCheck
         | WorkKind::CloseCheck
         | WorkKind::DeepRead
@@ -313,8 +314,10 @@ fn item(work: WorkKind, seen: &Seen) -> Option<Digest> {
         Seen::Word { word, .. } | Seen::NotFound { word } => Some(digest("word", word)),
         Seen::Result { result, .. } => Some(digest("result", result)),
         Seen::Claim { claim, .. } => Some(digest("claim", claim)),
-        // 译的就是这一段资料。别的工作里资料是依据：多取回一段，问的还是那一条。
-        Seen::Material { material, .. } if matches!(work, WorkKind::Translate) => {
+        // 译的、整理的就是这一段。别的工作里资料是依据：多取回一段，问的还是那一条。
+        Seen::Material { material, .. }
+            if matches!(work, WorkKind::Translate | WorkKind::ArrangeWords) =>
+        {
             Some(digest("material", material))
         }
         _ => None,

@@ -32,6 +32,7 @@ export const WORK: Record<WorkKind, string> = {
   sample_review: "抽样复核",
   series_archive: "整理书系资料",
   translate: "翻译资料",
+  arrange_words: "整理字表",
   draft_skill: "拟技能草稿",
   learn: "归纳规则建议和习惯",
   converse: "工作区对话",
