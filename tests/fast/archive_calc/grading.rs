@@ -500,3 +500,49 @@ fn swapping_the_words_of_two_short_paragraphs_is_a_change() {
         }
     }
 }
+
+/// 短段连段号一起挪动，和长段一样算结构变化，隔几段都一样；字没改，不进待查。
+#[test]
+fn moving_a_short_paragraph_counts_like_moving_a_long_one() {
+    let filler = thousand();
+    let long: String = filler[9].chars().rev().take(40).collect();
+    let short = [("十七岁。", "十九岁。"), ("“好。”", "灯亮了。")];
+    for gap in [0, 1, 3, 8] {
+        for (first, second) in short.into_iter().chain([("十七岁。", long.as_str())]) {
+            let mut before = refs(&filler);
+            before.insert(1, first);
+            before.insert(2 + gap, second);
+            let old = [chapter(1, &before)];
+            let mut new = old.clone();
+            new[0].paragraphs.swap(1, 2 + gap);
+            let baselines = Baselines::all(&old);
+            let report = assess_chapters(&baselines, &new, &lexicon(&[]), &[], &BTreeMap::new());
+            let grade = &report.chapters[0];
+            assert_eq!(grade.level, Level::Changed, "{first}{second} 隔 {gap} 段");
+            assert!(grade.unchecked.is_empty(), "{first}{second} 隔 {gap} 段");
+        }
+    }
+}
+
+/// “社会计划”里没有会计，“机会长久”里没有会长：改到旁边的字，不算碰到称谓。
+#[test]
+fn a_title_that_is_part_of_other_words_is_not_a_keyword() {
+    for (old, new) in [
+        (
+            "这是社会计划里的一部分内容。",
+            "这是社会规划里的一部分内容。",
+        ),
+        ("他从来都不会计较这些小事。", "他从来都不会比较这些小事。"),
+        ("这样的机会长久等不来。", "这样的机会很久等不来。"),
+    ] {
+        assert_eq!(one(old, new), Level::Minor, "{old}");
+    }
+    for (old, new) in [
+        ("他去找会计把账算清楚。", "他去找秘书把账算清楚。"),
+        // 切词会切出“记录”，前面有姓就照算。
+        ("刘书记录下了这一句话。", "刘小宝录下了这一句话。"),
+        ("他在镇上当了主簿。", "他在镇上当了典史。"),
+    ] {
+        assert_eq!(one(old, new), Level::Changed, "{old}");
+    }
+}

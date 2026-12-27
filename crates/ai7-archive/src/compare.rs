@@ -3,9 +3,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use ai7_protocol::ids::ParagraphId;
-use ai7_text::{Lexicon, LinkKind, diff, pair};
+use ai7_text::{KeywordKind, Lexicon, LinkKind, Version, diff, pair};
 
-use crate::{Chapter, Harmless, Paragraph};
+use crate::{Chapter, Harmless, Paragraph, names::is_accidental};
 
 /// 从旧到新的净改动。字数只数文字和数字，标点空白不算。
 #[derive(Debug, Default)]
@@ -68,6 +68,15 @@ pub(crate) fn compare(
     if old_texts == new_texts {
         return delta;
     }
+    // 两边都有的段换了先后。短段挪动时配对器不认，按段号认。
+    let ids = |all: &[Paragraph], places: &[usize]| -> Vec<ParagraphId> {
+        places.iter().map(|&at| all[at].id).collect()
+    };
+    let (old_ids, new_ids) = (ids(old, &olds), ids(new, &news));
+    let in_old: BTreeSet<_> = old_ids.iter().collect();
+    let in_new: BTreeSet<_> = new_ids.iter().collect();
+    let stayed = old_ids.iter().filter(|id| in_new.contains(id));
+    delta.reshaped = stayed.ne(new_ids.iter().filter(|id| in_old.contains(id)));
 
     let pairing = pair(&old_texts, &new_texts);
     // 拆开或并起来过的旧段。
@@ -193,7 +202,13 @@ impl Weight {
 
 fn weigh(old: &str, new: &str, lexicon: &Lexicon, harmless: &[Harmless]) -> Weight {
     let (before, after) = (folded(old), folded(new));
-    let keyword = !lexicon.touched(&before, &after).is_empty();
+    let keyword = lexicon.touched(&before, &after).iter().any(|touch| {
+        let text = match touch.version {
+            Version::Old => &before,
+            Version::New => &after,
+        };
+        touch.kind != KeywordKind::Name || !is_accidental(text, touch.range)
+    });
     // 碰到关键词的一律计入，不管它是不是错别字。
     let size = if keyword {
         changed_words(&before, &after)

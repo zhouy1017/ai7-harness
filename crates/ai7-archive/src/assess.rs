@@ -1,6 +1,10 @@
 //! 改动分级和旧结论去留（ADR 0012 第 3、5、7 条）。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use ai7_protocol::ids::{ChapterId, ParagraphId};
 use ai7_text::Lexicon;
@@ -58,6 +62,7 @@ pub fn assess(
         harmless,
         largest_returns,
         conclusions,
+        compared: RefCell::default(),
     };
     let mut entries = inputs.view(baselines.updated);
     let again = (baselines.book_read != baselines.updated).then(|| {
@@ -65,7 +70,7 @@ pub fn assess(
         compare(&read, &paragraphs(current), lexicon, harmless)
     });
     let since_read = again.as_ref().unwrap_or(&entries.delta);
-    let redo = reread || major(since_read, baselines.book_read, current, lexicon, harmless);
+    let redo = reread || inputs.major(since_read, baselines.book_read);
     // 全书层和全书判断各和自己的起点比；起点相同的不比第二遍。
     let layer = (baselines.layer_updated != baselines.updated)
         .then(|| inputs.view(baselines.layer_updated));
@@ -105,7 +110,11 @@ struct Inputs<'a, 's, 't> {
     harmless: &'a [Harmless],
     largest_returns: &'a BTreeMap<ChapterId, usize>,
     conclusions: &'a [Conclusion],
+    /// 现稿的每一章和哪几稿比过、比出什么。
+    compared: RefCell<BTreeMap<ChapterId, Compared<'s, 't>>>,
 }
+
+type Compared<'s, 't> = Vec<(&'s Chapter<'t>, Rc<Delta>)>;
 
 /// 现稿和一个起点比出来的结果。
 struct View {
@@ -121,8 +130,24 @@ struct View {
     delta: Delta,
 }
 
-impl Inputs<'_, '_, '_> {
-    fn view(&self, base: &[Chapter]) -> View {
+impl<'s, 't> Inputs<'_, 's, 't> {
+    /// 一章从旧稿到现稿的净改动。几个起点常是同一稿，文字一样的不比第二遍。
+    fn delta(&self, old: &'s Chapter<'t>, new: &Chapter) -> Rc<Delta> {
+        let mut compared = self.compared.borrow_mut();
+        let compared = compared.entry(new.id).or_default();
+        let same = compared
+            .iter()
+            .find(|(one, _)| one.paragraphs == old.paragraphs);
+        if let Some((_, delta)) = same {
+            return Rc::clone(delta);
+        }
+        let (lexicon, harmless) = (self.lexicon, self.harmless);
+        let delta = Rc::new(compare(&old.paragraphs, &new.paragraphs, lexicon, harmless));
+        compared.push((old, Rc::clone(&delta)));
+        delta
+    }
+
+    fn view(&self, base: &'s [Chapter<'t>]) -> View {
         let Self {
             chapter_read,
             current,
@@ -130,10 +155,10 @@ impl Inputs<'_, '_, '_> {
             harmless,
             largest_returns,
             conclusions,
+            ..
         } = *self;
-        let updated = by_id(base);
+        let (updated, read) = (by_id(base), by_id(chapter_read));
         let sides = Sides::new(chapter_read, current);
-        let Sides { read, now, .. } = &sides;
         let whole = compare(&paragraphs(base), &paragraphs(current), lexicon, harmless);
         let cited: BTreeSet<ParagraphId> = conclusions
             .iter()
@@ -156,13 +181,9 @@ impl Inputs<'_, '_, '_> {
                         unchecked: chapter.paragraphs.iter().map(|one| one.id).collect(),
                     };
                 };
-                let delta = compare(&before.paragraphs, &chapter.paragraphs, lexicon, harmless);
-                // 读过以后没更新过的，两个起点是同一份，不比第二遍。
-                let again = (full.paragraphs != before.paragraphs)
-                    .then(|| compare(&full.paragraphs, &chapter.paragraphs, lexicon, harmless));
-                let since_read = again.as_ref().unwrap_or(&delta);
+                let delta = self.delta(before, chapter);
                 let level = if sides.split_or_merged(full, chapter)
-                    || rewritten(full, chapter, since_read)
+                    || rewritten(full, chapter, &self.delta(full, chapter))
                 {
                     Level::Rewritten
                 } else {
@@ -180,14 +201,14 @@ impl Inputs<'_, '_, '_> {
                     chapter: id,
                     level,
                     moved,
-                    unchecked: delta.new.into_iter().collect(),
+                    unchecked: delta.new.iter().copied().collect(),
                 }
             })
             .collect();
         let removed: Vec<ChapterId> = base
             .iter()
             .map(|one| one.id)
-            .filter(|id| !now.contains_key(id))
+            .filter(|id| !sides.now.contains_key(id))
             .collect();
         let added = current.iter().any(|one| !updated.contains_key(&one.id));
         View {
@@ -201,6 +222,27 @@ impl Inputs<'_, '_, '_> {
             order,
             delta: whole,
         }
+    }
+
+    /// 自上次通读以来是不是大改。`whole` 是整本从那时到现在的净改动。
+    fn major(&self, whole: &Delta, read: &'s [Chapter<'t>]) -> bool {
+        if whole.counted * 100 > MAJOR_PERCENT * whole.total {
+            return true;
+        }
+        let (before, sides) = (by_id(read), Sides::new(read, self.current));
+        let after = &sides.now;
+        let deleted = before.keys().filter(|id| !after.contains_key(id)).count();
+        let new_or_rewritten = self
+            .current
+            .iter()
+            .filter(|chapter| {
+                before.get(&chapter.id).is_none_or(|old| {
+                    sides.split_or_merged(old, chapter)
+                        || rewritten(old, chapter, &self.delta(old, chapter))
+                })
+            })
+            .count();
+        (deleted + new_or_rewritten) * 100 > MAJOR_CHAPTERS_PERCENT * read.len()
     }
 }
 
@@ -400,32 +442,6 @@ fn rewritten(read: &Chapter, now: &Chapter, delta: &Delta) -> bool {
     read.level != now.level
         || delta.counted * 100 > REWRITE_PERCENT * delta.total
         || delta.added_removed * 100 > REWRITE_PARAGRAPHS_PERCENT * delta.paragraphs
-}
-
-/// 自上次通读以来是不是大改。
-fn major(
-    whole: &Delta,
-    read: &[Chapter],
-    now: &[Chapter],
-    lexicon: &Lexicon,
-    harmless: &[Harmless],
-) -> bool {
-    if whole.counted * 100 > MAJOR_PERCENT * whole.total {
-        return true;
-    }
-    let sides = Sides::new(read, now);
-    let (before, after) = (&sides.read, &sides.now);
-    let deleted = before.keys().filter(|id| !after.contains_key(id)).count();
-    let new_or_rewritten = now
-        .iter()
-        .filter(|chapter| {
-            before.get(&chapter.id).is_none_or(|old| {
-                let delta = compare(&old.paragraphs, &chapter.paragraphs, lexicon, harmless);
-                sides.split_or_merged(old, chapter) || rewritten(old, chapter, &delta)
-            })
-        })
-        .count();
-    (deleted + new_or_rewritten) * 100 > MAJOR_CHAPTERS_PERCENT * read.len()
 }
 
 /// 事实有增删改的那些人。

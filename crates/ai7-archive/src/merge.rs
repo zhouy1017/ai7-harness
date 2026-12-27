@@ -1,21 +1,25 @@
 //! 人物归并（落地约定 A12）。
 //!
-//! 结果只由传进来的记录、事实和决定算出，撤掉一条决定重算，就和从没有过它一样。
+//! 分两步算。先是程序自己的看法：只看记录、事实和程序自己记过的账，不看编辑和模型说了什么。
+//! 再把编辑和模型没撤的话盖上去，次序是编辑、程序、模型。
+//! 程序要记的账只出自第一步，编辑和模型的话加不加、撤不撤，账都一个样；
+//! 所以撤掉一条重算，就和从没有过它一样。
 //! 拿不准就不合。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{
-    Attribute, Candidate, DecidedBy, Fact, Mention, MentionKey, MergeDecision, Person, Resolution,
-    Verdict, Why,
+    Attribute, Candidate, DecidedBy, Fact, Link, Mention, MentionKey, MergeDecision, Person,
+    Resolution, Verdict, Why,
     names::{NameKind, classify},
     tuning::MAX_SAME_SURNAME,
 };
 
 /// 记录在 `mentions` 里的序号对，小的在前。
-type Pairs = BTreeSet<(usize, usize)>;
+type Pair = (usize, usize);
+type Pairs = BTreeSet<Pair>;
 
-fn ordered(one: usize, other: usize) -> (usize, usize) {
+fn ordered(one: usize, other: usize) -> Pair {
     (one.min(other), one.max(other))
 }
 
@@ -34,6 +38,7 @@ fn conflict(one: &Identity, other: &Identity) -> bool {
     })
 }
 
+#[derive(Clone)]
 struct Clusters {
     of: Vec<usize>,
     members: Vec<Vec<usize>>,
@@ -47,16 +52,17 @@ impl Clusters {
         }
     }
 
+    /// 两簇各出一条记录，有没有哪一对合得上 `test`。
+    fn any(&self, one: usize, other: usize, test: impl Fn(usize, usize) -> bool) -> bool {
+        self.members[one]
+            .iter()
+            .any(|&a| self.members[other].iter().any(|&b| test(a, b)))
+    }
+
     /// 两簇之间没有任何“不能合”才并，防止甲等于乙、乙等于丙串出甲等于丙。
     fn join(&mut self, one: usize, other: usize, barred: impl Fn(usize, usize) -> bool) -> bool {
         let (keep, drop) = ordered(self.of[one], self.of[other]);
-        if keep == drop {
-            return false;
-        }
-        let clash = self.members[keep]
-            .iter()
-            .any(|&a| self.members[drop].iter().any(|&b| barred(a, b)));
-        if clash {
+        if keep == drop || self.any(keep, drop, barred) {
             return false;
         }
         let moved = std::mem::take(&mut self.members[drop]);
@@ -65,9 +71,21 @@ impl Clusters {
         self.members[keep].sort_unstable();
         true
     }
+
+    /// 不管能不能合，都算到一起。
+    fn lump(&mut self, (one, other): Pair) -> bool {
+        self.join(one, other, |_, _| false)
+    }
 }
 
 /// 归并。`mentions` 按书中先后排列；`together` 是同一场事件或对话里作为不同的人同时出现的几组记录。
+///
+/// `decisions` 是记过的全部决定，撤掉的也在内，**按记账先后传**：编辑对同一对改了口，以后一条为准；
+/// 程序的一条账，要记在编辑和模型说“不是”的前头，才算当时已经合上、现在只拆那一处。
+///
+/// 交出的 `decisions` 接在后面存下来，下次一起传进来；存了再算，结果不变。
+/// 靠编辑的“同一人”才顺势合上的同名记录不另记账，它们跟着编辑那一条走：那条撤了就散，
+/// 要单拆一处，就加一条“不是同一人”。
 pub fn resolve(
     mentions: &[Mention],
     facts: &[Fact],
@@ -90,37 +108,43 @@ pub fn resolve(
         }
     }
 
-    // 编辑对同一对以最后一次为准。
-    let mut editor: BTreeMap<(usize, usize), Verdict> = BTreeMap::new();
-    let (mut barred, mut model_barred, mut model_same) = (Pairs::new(), Pairs::new(), Vec::new());
-    let (mut recorded, mut program_same) = (Pairs::new(), Vec::new());
-    for decision in decisions {
+    // 程序记过的账，和其中没撤的（连同它是第几条）。
+    let (mut known, mut recorded) = (Pairs::new(), Vec::new());
+    // 事实和程序自己的账说明不能合的。撤掉程序合的，要拦住它下次又合上。
+    let mut apart = Pairs::new();
+    // 编辑和模型没撤的话，各带它是第几条。撤掉的当没有过。
+    let mut editor: BTreeMap<Pair, (usize, bool)> = BTreeMap::new();
+    let mut model_no: BTreeMap<Pair, usize> = BTreeMap::new();
+    let (mut model_same, mut ruled_out) = (Vec::new(), Pairs::new());
+    for (at, decision) in decisions.iter().enumerate() {
         let Some(pair) = pair_of(&decision.first, &decision.second) else {
             continue;
         };
-        if decision.by == DecidedBy::Program {
-            recorded.insert(pair);
-        }
-        // 撤掉的当没有过；只有撤掉程序自己合的，才要拦住它下次又合上。
-        if decision.revoked {
-            if decision.by == DecidedBy::Program {
-                barred.insert(pair);
+        let same = decision.verdict == Verdict::Same;
+        match decision.by {
+            DecidedBy::Program => {
+                known.insert(pair);
+                if same && !decision.revoked {
+                    recorded.push((at, pair));
+                } else {
+                    apart.insert(pair);
+                }
             }
-            continue;
-        }
-        match (decision.by, decision.verdict) {
-            (DecidedBy::Editor, verdict) => {
-                editor.insert(pair, verdict);
+            _ if decision.revoked => {}
+            DecidedBy::Editor => {
+                // 同一句说两遍，从头一遍算起；改了口才以后一条为准。
+                let said = editor.entry(pair).or_insert((at, same));
+                if said.1 != same {
+                    *said = (at, same);
+                }
             }
-            (_, Verdict::Unsure) => {
-                barred.insert(pair);
+            DecidedBy::Model if same => model_same.push(pair),
+            DecidedBy::Model => {
+                model_no.entry(pair).or_insert(at);
+                if decision.verdict == Verdict::Different {
+                    ruled_out.insert(pair);
+                }
             }
-            (DecidedBy::Model, Verdict::Same) => model_same.push(pair),
-            (DecidedBy::Model, Verdict::Different) => {
-                model_barred.insert(pair);
-            }
-            (DecidedBy::Program, Verdict::Same) => program_same.push(pair),
-            (DecidedBy::Program, Verdict::Different) => {}
         }
     }
     for group in together {
@@ -130,29 +154,10 @@ pub fn resolve(
             .collect();
         for (at, &one) in seen.iter().enumerate() {
             seen[at + 1..].iter().for_each(|&other| {
-                barred.insert(ordered(one, other));
+                apart.insert(ordered(one, other));
             });
         }
     }
-    let editor_no: Pairs = editor
-        .iter()
-        .filter(|&(_, &verdict)| verdict != Verdict::Same)
-        .map(|(&pair, _)| pair)
-        .collect();
-
-    let mut clusters = Clusters::new(mentions.len());
-    for (&(one, other), &verdict) in &editor {
-        if verdict == Verdict::Same {
-            clusters.join(one, other, |a, b| editor_no.contains(&ordered(a, b)));
-        }
-    }
-    let cannot = |a: usize, b: usize| {
-        let pair = ordered(a, b);
-        editor_no.contains(&pair)
-            || barred.contains(&pair)
-            || model_barred.contains(&pair)
-            || conflict(&identities[a], &identities[b])
-    };
 
     let mut full: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, mention) in mentions.iter().enumerate() {
@@ -162,82 +167,175 @@ pub fn resolve(
             }
         }
     }
-    // 记过账、没撤的程序决定照样算数，撤一处只拆那一处。当初凭的全名现在对不上的不算。
-    for (one, other) in program_same {
-        let same_name = |name: &String| {
+
+    // 第一步，程序自己的看法。记过账、没撤的照样算数，撤一处只拆那一处；当初凭的全名现在对不上的不算。
+    recorded.retain(|&(_, (one, other))| {
+        let mut names = mentions[one].names.iter();
+        names.any(|name| {
             full.get(name.as_str())
                 .is_some_and(|at| at.contains(&one) && at.contains(&other))
-        };
-        if mentions[one].names.iter().any(same_name) {
+        })
+    });
+    let program_no = |a: usize, b: usize| {
+        apart.contains(&ordered(a, b)) || conflict(&identities[a], &identities[b])
+    };
+    let mut own = Clusters::new(mentions.len());
+    for &(_, (one, other)) in &recorded {
+        own.join(one, other, program_no);
+    }
+    let mut program = Vec::new();
+    for (one, other, name) in join_namesakes(&mut own, &full, &identities, program_no) {
+        // 刚合的和存过再传进来的一样看，都排在已有的话后面。
+        recorded.push((decisions.len(), ordered(one, other)));
+        if !known.contains(&ordered(one, other)) {
+            program.push(MergeDecision {
+                id: 0,
+                first: mentions[one].key,
+                second: mentions[other].key,
+                verdict: Verdict::Same,
+                by: DecidedBy::Program,
+                basis: format!("全名相同：{name}"),
+                revoked: false,
+            });
+        }
+    }
+
+    // 第二步，编辑先说了算。模型说的“不是”，编辑认定同一人的就不再管。
+    let editor_said = |wanted: bool| {
+        let said = editor.iter().filter(move |(_, one)| one.1 == wanted);
+        said.map(|(&pair, _)| pair).collect::<Pairs>()
+    };
+    let editor_no = editor_said(false);
+    let mut clusters = Clusters::new(mentions.len());
+    for (one, other) in editor_said(true) {
+        clusters.join(one, other, |a, b| editor_no.contains(&ordered(a, b)));
+    }
+    model_no.retain(|&(one, other), _| clusters.of[one] != clusters.of[other]);
+
+    let mut said: Vec<(usize, Pair, bool)> = Vec::new();
+    said.extend(editor.iter().map(|(&pair, &(at, same))| (at, pair, same)));
+    said.extend(model_no.iter().map(|(&pair, &at)| (at, pair, false)));
+    said.sort_unstable();
+    let since = doubted_since(own, &known, &said, program_no);
+    let cannot = |a: usize, b: usize| {
+        let pair = ordered(a, b);
+        editor_no.contains(&pair) || model_no.contains_key(&pair) || program_no(a, b)
+    };
+    for (at, (one, other)) in recorded {
+        if at < since[one] {
             clusters.join(one, other, cannot);
         }
     }
-    let mut program = Vec::new();
-    for (name, group) in &full {
-        // 同名记录现在分在哪几簇，每簇记下它第一处用这个名字的记录。
-        let mut held: BTreeMap<usize, usize> = BTreeMap::new();
-        for &at in group {
-            held.entry(clusters.of[at]).or_insert(at);
-        }
-        let any = |a: usize, b: usize, test: &dyn Fn(usize, usize) -> bool| {
-            let others = &clusters.members[b];
-            clusters.members[a]
-                .iter()
-                .any(|&x| others.iter().any(|&y| test(x, y)))
-        };
-        let clash = |all: &[usize]| {
-            let mut pairs = (0..).zip(all);
-            pairs.any(|(at, &a)| all[..at].iter().any(|&b| any(a, b, &cannot)))
-        };
-        // 同名里已经看得出不止一个人时，只有身份对得上的才连在一起；说不清的归谁都不归。
-        let mut left: Vec<usize> = held.keys().copied().collect();
-        let split = clash(&left);
-        let mut parts = Vec::new();
-        while !left.is_empty() {
-            let mut part = vec![left.remove(0)];
-            let mut seen = 0;
-            while seen < part.len() {
-                let from = part[seen];
-                seen += 1;
-                let (near, far): (Vec<usize>, Vec<usize>) = left.into_iter().partition(|&to| {
-                    !split || any(from, to, &|x, y| !identities[x].is_disjoint(&identities[y]))
-                });
-                part.extend(near);
-                left = far;
-            }
-            // 一片里还有不能合的，先合哪两处只能看记录先后：整片都不合。
-            if !clash(&part) {
-                parts.push(part);
-            }
-        }
-        for part in parts {
-            let one = held[&part[0]];
-            for other in part[1..].iter().map(|cluster| held[cluster]) {
-                if clusters.join(one, other, cannot) && !recorded.contains(&ordered(one, other)) {
-                    program.push(MergeDecision {
-                        id: 0,
-                        first: mentions[one].key,
-                        second: mentions[other].key,
-                        verdict: Verdict::Same,
-                        by: DecidedBy::Program,
-                        basis: format!("全名相同：{name}"),
-                        revoked: false,
-                    });
-                }
-            }
-        }
-    }
+    join_namesakes(&mut clusters, &full, &identities, cannot);
     for (one, other) in model_same {
         clusters.join(one, other, cannot);
     }
 
-    let mut ruled_out = editor_no;
-    ruled_out.extend(model_barred);
-    let candidates = candidates(mentions, &clusters, &ruled_out);
+    ruled_out.extend(editor_no);
     Resolution {
         people: people(mentions, facts, &places, &clusters),
-        candidates,
+        candidates: candidates(mentions, &clusters, &ruled_out),
         decisions: program,
+    }
+}
+
+/// 每条记录所属的那个人，从第几条决定起说不清了：有人说其中两处不是同一人，
+/// 或者编辑把合不到一起的人算了进来。那以后程序记的账，记的时候就没有照着合，不能当成合过。
+///
+/// `said` 是编辑认定的“同一人”（`true`）和各方说的“不是”，按记账先后。
+fn doubted_since(
+    own: Clusters,
+    known: &Pairs,
+    said: &[(usize, Pair, bool)],
+    program_no: impl Fn(usize, usize) -> bool,
+) -> Vec<usize> {
+    let mut since = vec![usize::MAX; own.of.len()];
+    // 程序合过、后来又拆开的也算在一起：拆开以前说的“不是”照样管着他们。
+    let mut whole = own.clone();
+    known.iter().for_each(|&pair| {
+        whole.lump(pair);
+    });
+    let mut together = own;
+    let mut waiting: Vec<Pair> = Vec::new();
+    for &(at, pair, same) in said {
+        let mut doubt = false;
+        if same {
+            let (a, b) = (together.of[pair.0], together.of[pair.1]);
+            doubt = a != b && together.any(a, b, &program_no);
+            together.lump(pair);
+            whole.lump(pair);
+        } else {
+            waiting.push(pair);
+        }
+        // 说“不是”的两处要在一个人身上，才让这个人说不清。
+        waiting.retain(|&(a, b)| {
+            let apart = whole.of[a] != whole.of[b];
+            doubt |= !apart;
+            apart
+        });
+        if doubt {
+            for &one in &whole.members[whole.of[pair.0]] {
+                since[one] = since[one].min(at);
+            }
+        }
+    }
+    since
+}
+
+/// 全名相同的合起来，直到再也合不动。交出每一次合的是哪两条记录、凭哪个名字。
+fn join_namesakes<'a>(
+    clusters: &mut Clusters,
+    full: &BTreeMap<&'a str, Vec<usize>>,
+    identities: &[Identity],
+    cannot: impl Fn(usize, usize) -> bool,
+) -> Vec<(usize, usize, &'a str)> {
+    let mut joined = Vec::new();
+    loop {
+        let before = joined.len();
+        for (&name, group) in full {
+            // 同名记录现在分在哪几簇，每簇记下它第一处用这个名字的记录。
+            let mut held: BTreeMap<usize, usize> = BTreeMap::new();
+            for &at in group {
+                held.entry(clusters.of[at]).or_insert(at);
+            }
+            let clash = |all: &[usize]| {
+                let mut pairs = (0..).zip(all);
+                pairs.any(|(at, &a)| all[..at].iter().any(|&b| clusters.any(a, b, &cannot)))
+            };
+            // 同名里已经看得出不止一个人时，只有身份对得上的才连在一起；说不清的归谁都不归。
+            let mut left: Vec<usize> = held.keys().copied().collect();
+            let split = clash(&left);
+            let mut parts = Vec::new();
+            while !left.is_empty() {
+                let mut part = vec![left.remove(0)];
+                let mut seen = 0;
+                while seen < part.len() {
+                    let from = part[seen];
+                    seen += 1;
+                    let (near, far): (Vec<usize>, Vec<usize>) = left.into_iter().partition(|&to| {
+                        let alike = |x: usize, y: usize| !identities[x].is_disjoint(&identities[y]);
+                        !split || clusters.any(from, to, alike)
+                    });
+                    part.extend(near);
+                    left = far;
+                }
+                // 一片里还有不能合的，先合哪两处只能看记录先后：整片都不合。
+                if !clash(&part) {
+                    parts.push(part);
+                }
+            }
+            for part in parts {
+                let one = held[&part[0]];
+                for other in part[1..].iter().map(|cluster| held[cluster]) {
+                    if clusters.join(one, other, &cannot) {
+                        joined.push((one, other, name));
+                    }
+                }
+            }
+        }
+        if joined.len() == before {
+            return joined;
+        }
     }
 }
 
@@ -291,7 +389,7 @@ fn people(
         .collect()
 }
 
-/// 没合上、但可能是同一个人的。按称呼分组比，每对簇只列一次。
+/// 没合上、但可能是同一个人的，连得起来的算一组。
 fn candidates(mentions: &[Mention], clusters: &Clusters, ruled_out: &Pairs) -> Vec<Candidate> {
     let mut named: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, mention) in mentions.iter().enumerate() {
@@ -306,39 +404,53 @@ fn candidates(mentions: &[Mention], clusters: &Clusters, ruled_out: &Pairs) -> V
         }
     }
 
-    let mut found: BTreeMap<(usize, usize), Why> = BTreeMap::new();
-    let mut add = |one: usize, other: usize, why: Why| {
-        let (a, b) = (clusters.of[one], clusters.of[other]);
-        if a == b {
-            return;
+    // 从这里起按人算，不按记录算：簇的号就是它最早那条记录。
+    let person = |at: usize| clusters.of[at];
+    let ruled_out: Pairs = ruled_out
+        .iter()
+        .map(|&(one, other)| ordered(person(one), person(other)))
+        .collect();
+    let mut groups = Clusters::new(mentions.len());
+    let mut links: Vec<(Pair, Why)> = Vec::new();
+    // 连得起来就不再多列；`always` 的已经连着也列。
+    let mut link = |one: usize, other: usize, why: Why, always: bool| {
+        let pair = ordered(one, other);
+        let open = one != other && !ruled_out.contains(&pair);
+        let listed = open && (groups.lump(pair) || always);
+        if listed {
+            links.push((pair, why));
         }
-        let barred = clusters.members[a].iter().any(|&x| {
-            let others = &clusters.members[b];
-            others.iter().any(|&y| ruled_out.contains(&ordered(x, y)))
-        });
-        if !barred {
-            found.entry(ordered(a, b)).or_insert(why);
-        }
+        listed
     };
 
-    let names: Vec<(&str, NameKind, &[usize])> = named
-        .iter()
-        .map(|(&name, at)| (name, classify(name), at.as_slice()))
-        .collect();
-    for (number, &(name, kind, at)) in names.iter().enumerate() {
-        if kind == NameKind::Pronoun {
-            continue;
-        }
-        for (place, &one) in at.iter().enumerate() {
-            for &other in &at[place + 1..] {
-                // 无姓称谓只在同一章里认。
-                let same_chapter = mentions[one].key.chapter == mentions[other].key.chapter;
-                if kind != NameKind::Title || same_chapter {
-                    add(one, other, Why::SameName);
+    let mut names: Vec<(&str, NameKind, BTreeSet<usize>)> = Vec::new();
+    for (&name, at) in &named {
+        let kind = classify(name);
+        let people: BTreeSet<usize> = at.iter().map(|&one| person(one)).collect();
+        match kind {
+            NameKind::Pronoun => {}
+            // 无姓称谓只在同一章里认。
+            NameKind::Title => {
+                let chapter = |at: usize| mentions[at].key.chapter;
+                for (place, &one) in at.iter().enumerate() {
+                    let near = at[place + 1..].iter();
+                    for &other in near.take_while(|&&other| chapter(one) == chapter(other)) {
+                        link(person(one), person(other), Why::SameName, false);
+                    }
                 }
             }
+            _ => {
+                for (place, &one) in people.iter().enumerate() {
+                    for &other in people.iter().skip(place + 1) {
+                        link(one, other, Why::SameName, false);
+                    }
+                }
+                names.push((name, kind, people));
+            }
         }
-        for &(other, other_kind, others) in &names[number + 1..] {
+    }
+    for (number, &(name, kind, ref people)) in names.iter().enumerate() {
+        for &(other, other_kind, ref others) in &names[number + 1..] {
             let why = match (kind, other_kind) {
                 (NameKind::Full { given, .. }, NameKind::Other) if given == other => {
                     Some(Why::FullAndGiven)
@@ -360,18 +472,42 @@ fn candidates(mentions: &[Mention], clusters: &Clusters, ruled_out: &Pairs) -> V
             // 单字的名太容易撞上别的称呼。
             let short = |text: &str| text.chars().count() < 2;
             if let Some(why) = why.filter(|_| !short(name) && !short(other)) {
-                for &one in at {
-                    others.iter().for_each(|&two| add(one, two, why));
+                let mut listed = false;
+                for &one in people {
+                    for &two in others {
+                        listed |= link(one, two, why, !listed);
+                    }
                 }
             }
         }
     }
-    found
-        .into_iter()
-        .map(|((a, b), why)| Candidate {
-            first: mentions[clusters.members[a][0]].key,
-            second: mentions[clusters.members[b][0]].key,
-            why,
+
+    // 簇的号换成在 `people` 里排第几。
+    let mut order = vec![0; mentions.len()];
+    let filled = clusters.members.iter().enumerate();
+    let filled = filled.filter(|(_, members)| !members.is_empty());
+    for (place, (cluster, _)) in filled.enumerate() {
+        order[cluster] = place;
+    }
+    let numbered = |(one, other): Pair| (order[one], order[other]);
+    let grouped = groups.members.iter().enumerate();
+    grouped
+        .filter(|(_, people)| people.len() > 1)
+        .map(|(group, people)| Candidate {
+            people: people.iter().map(|&one| order[one]).collect(),
+            links: links
+                .iter()
+                .filter(|(pair, _)| groups.of[pair.0] == group)
+                .map(|&(pair, why)| {
+                    let (first, second) = numbered(pair);
+                    Link { first, second, why }
+                })
+                .collect(),
+            ruled_out: ruled_out
+                .iter()
+                .filter(|&&(a, b)| a != b && groups.of[a] == group && groups.of[b] == group)
+                .map(|&pair| numbered(pair))
+                .collect(),
         })
         .collect()
 }

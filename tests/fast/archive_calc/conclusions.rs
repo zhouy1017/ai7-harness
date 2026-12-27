@@ -395,3 +395,23 @@ fn a_finding_on_a_swapped_short_paragraph_is_reopened() {
         }
     }
 }
+
+/// 当时没搜到的词和新写的字，一边全角一边半角，也算搜到了。
+#[test]
+fn a_missing_query_is_found_across_full_and_half_width() {
+    let mut parts = parts();
+    let kept = parts.clone();
+    let old = book(&kept);
+    for (term, written) in [("ＡＢ公司", "AB公司"), ("AB公司", "ＡＢ公司")] {
+        parts[1][0] = format!("{}后来他进了{written}做工。", kept[1][0]);
+        let new = book(&parts);
+        let mut searched = conclusion(1, ConclusionKind::Finding);
+        searched.not_found = vec![term.to_owned()];
+        let mut missing = conclusion(2, ConclusionKind::Finding);
+        missing.not_found = vec!["ＡＣ公司".to_owned()];
+        let judged = judge(&old, &new, (&[], &[]), &[searched, missing]);
+        assert_eq!(judged[0].fate, Fate::Update, "{term}");
+        assert!(judged[0].reasons.contains(&Reason::NowFound), "{term}");
+        assert_eq!(judged[1].fate, Fate::Keep, "{term}");
+    }
+}

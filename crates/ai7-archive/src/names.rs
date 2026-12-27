@@ -4,11 +4,12 @@
 
 use std::sync::LazyLock;
 
-use ai7_text::Lexicon;
+use ai7_text::{Lexicon, TextRange};
 
 use crate::compare::folded;
 
-/// 常用称谓。改动碰到它们按碰到关键词算。只收两个字以上的：单字的“总、哥”会撞上普通的词。
+/// 常用称谓。改动碰到它们按碰到关键词算，撞上别的词的除外（见 [`is_accidental`]）。
+/// 只收两个字以上的：单字的“总、哥”会撞上普通的词。
 #[rustfmt::skip]
 const HONORIFICS: &[&str] = &[
     "先生", "太太", "夫人", "小姐", "女士", "老爷", "少爷", "公子", "姑娘", "大人", "娘子", "相公",
@@ -20,7 +21,9 @@ const HONORIFICS: &[&str] = &[
     "媳妇", "女婿", "丈夫", "妻子", "老太太", "老头子", "老人家", "祖父", "祖母", "岳父", "岳母",
     "皇帝", "皇后", "太后", "太子", "王子", "王后", "国王", "公主", "教授", "博士", "律师", "警官",
     "法官", "记者", "导演", "会计", "护士", "秘书", "知县", "知府", "县令", "太守", "员外", "秀才",
-    "举人", "进士", "监生", "贡生", "御史", "翰林", "侍郎", "尚书",
+    "举人", "进士", "监生", "贡生", "御史", "翰林", "侍郎", "尚书", "市长", "省长", "团长", "连长",
+    "主席", "会长", "总督", "巡抚", "状元", "师兄", "学道", "学台", "典史", "主簿", "道台", "抚台",
+    "藩台", "臬台", "制台", "镇台", "押司",
 ];
 
 /// 按职业和身份叫人的泛称，归并时和称谓一样看。只列像“姓加名”、末字又不在 [`GENERIC_ENDS`] 里的。
@@ -37,6 +40,9 @@ const GENERIC_ENDS: &str = "人匠夫父母兵客长主师子民头将僧女";
 /// 不带书里名称的分词词典。整个称呼或去掉姓的部分是词典里的一个词（“管事”“门斗”“都督”）就拿不准是不是名字：
 /// 按职业和身份叫人的词列不完，认得的词一律只列候选，连“诸葛亮”这样的名人名字也是。
 static DICTIONARY: LazyLock<Lexicon> = LazyLock::new(|| Lexicon::new([""; 0]));
+
+/// 职务多半以这些字收尾。去掉姓以后是词典里的词、又这样收尾的（“王厨师”“陈营长”），按带姓称谓认。
+const POST_ENDS: &str = "长员官师尉校";
 
 /// 只在称呼末尾认的单字称谓。
 const SHORT_TITLES: &str = "总工董爷叔伯婶姨舅姑爸妈爹娘哥姐弟妹嫂翁公婆氏某兄";
@@ -74,6 +80,21 @@ const COMPOUND_SURNAMES: &[&str] = &[
 pub fn lexicon(names: &[&str]) -> Lexicon {
     let names = names.iter().map(|name| folded(name));
     Lexicon::new(names.chain(HONORIFICS.iter().map(|&one| one.to_owned())))
+}
+
+/// 认出的称谓是不是撞上了别的词：“社会计划”里的“会计”，“机会长久”里的“会长”。
+///
+/// 有一个词和它咬着，各占对方一半，就是撞上的。一个词整个包住它（“大会计”），或它正好是几个词，都照算。
+/// 前面紧挨着姓的也照算：“刘书记录下这句话”会切出“记录”，宁可多核对。
+pub(crate) fn is_accidental(text: &str, hit: TextRange) -> bool {
+    let is_honorific = hit.slice(text).is_ok_and(|hit| HONORIFICS.contains(&hit));
+    let before = TextRange::new(0, hit.start).slice(text).unwrap_or_default();
+    is_honorific
+        && !before.ends_with(|c| SURNAMES.contains(c))
+        && DICTIONARY.words(text).iter().any(|word| {
+            word.start < hit.start && hit.start < word.end && word.end < hit.end
+                || hit.start < word.start && word.start < hit.end && hit.end < word.end
+        })
 }
 
 /// 称呼属于哪一类。
@@ -127,7 +148,10 @@ pub(crate) fn classify(name: &str) -> NameKind<'_> {
     }
     let office = given.chars().count() == 1 && OFFICES.contains(given);
     let ranked = given.chars().all(|c| RANKS.contains(c));
-    if is_title(given) || office || ranked {
+    // 整个是词典里的一个词。
+    let worded = |text: &str| text.chars().count() > 1 && DICTIONARY.words(text).len() == 1;
+    let post = given.ends_with(|c| POST_ENDS.contains(c)) && worded(given);
+    if is_title(given) || office || ranked || post {
         return NameKind::Titled { surname };
     }
     let ends_titled = HONORIFICS.iter().any(|title| given.ends_with(title))
@@ -136,7 +160,6 @@ pub(crate) fn classify(name: &str) -> NameKind<'_> {
         return NameKind::Other;
     }
     // 去掉姓以后整个是一个现成的词（“张法医”），多半是姓加职业，不是名字。
-    let worded = |text: &str| text.chars().count() > 1 && DICTIONARY.words(text).len() == 1;
     let sure = !given.ends_with(|c| GENERIC_ENDS.contains(c)) && !worded(name) && !worded(given);
     NameKind::Full {
         surname,
@@ -160,9 +183,40 @@ mod tests {
         for name in ["三叔", "老爷", "妈", "先生", "大嫂"] {
             assert_eq!(classify(name), NameKind::Title, "{name}");
         }
+        for name in ["王厨师", "陈营长", "赵司令员", "孙少校", "李科员"] {
+            assert!(matches!(classify(name), NameKind::Titled { .. }), "{name}");
+        }
         assert_eq!(classify("他"), NameKind::Pronoun);
         for name in ["知远", "老张", "小王", "阿强"] {
             assert_eq!(classify(name), NameKind::Other, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_title_cut_out_of_other_words_is_an_accident() {
+        let accidental = |text: &str, title: &str| {
+            let start = text.find(title).unwrap();
+            let start = text[..start].chars().count() as u32;
+            let end = start + title.chars().count() as u32;
+            is_accidental(text, TextRange::new(start, end))
+        };
+        for (text, title) in [
+            ("这是社会计划的一部分。", "会计"),
+            ("他从不会计较这些。", "会计"),
+            ("孩子会长大成人。", "会长"),
+            ("这座城市长大了。", "市长"),
+            ("他接连长叹了几声。", "连长"),
+        ] {
+            assert!(accidental(text, title), "{text}");
+        }
+        for (text, title) in [
+            ("会计回来了。", "会计"),
+            ("他去找老会计说话。", "会计"),
+            ("刘书记录下了这句话。", "书记"),
+            ("李连长长叹一声。", "连长"),
+            ("张教授回来了。", "教授"),
+        ] {
+            assert!(!accidental(text, title), "{text}");
         }
     }
 }

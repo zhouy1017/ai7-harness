@@ -478,7 +478,7 @@ pub struct Person {
     pub facts: Vec<usize>,
 }
 
-/// 为什么列为可能是同一个人。
+/// 为什么疑心是同一个人。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Why {
     SameName,
@@ -488,19 +488,34 @@ pub enum Why {
     Spelling,
 }
 
+/// 疑心是同一个人的两位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub first: usize,
+    pub second: usize,
+    pub why: Why,
+}
+
+/// 没合上、但里面可能有同一个人的一组。整组送去看，在组里挑谁和谁是同一人，不要两两送。
+///
+/// 数字都是 [`Resolution::people`] 里的序号，各章的记录、称呼和事实在那里。一个人最多在一组里。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
-    pub first: MentionKey,
-    pub second: MentionKey,
-    pub why: Why,
+    pub people: Vec<usize>,
+    /// 为什么疑心。同一个称呼的只列能连起来的最少几对，两个称呼之间至少列一对；
+    /// 没列出的两位也可能是同一人。
+    pub links: Vec<Link>,
+    /// 编辑或模型说过不是同一个人的，不再问。
+    pub ruled_out: Vec<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resolution {
     /// 按最早那条记录的先后。
     pub people: Vec<Person>,
-    /// 没合、要人或模型看的。
+    /// 没合、要人或模型看的，一组一条。
     pub candidates: Vec<Candidate>,
-    /// 程序这次自己合的，还没记过账的。
+    /// 程序自己认定、还没记过账的。只凭记录、事实和程序自己的账，不管编辑和模型怎么说；
+    /// 他们说了不是的，这里照记，`people` 里不合。
     pub decisions: Vec<MergeDecision>,
 }
