@@ -2055,7 +2055,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-runtime ops:: && cargo build --locked -p ai7-service && pnpm --dir web build",
       "card_path": "tasks/cards/T-400.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-401",
@@ -2628,7 +2628,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/tasks",
       "card_path": "tasks/cards/T-420.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-421",
@@ -2651,7 +2651,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/review",
       "card_path": "tasks/cards/T-421.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-422",
@@ -2674,7 +2674,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/documents",
       "card_path": "tasks/cards/T-422.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-424",
@@ -2701,7 +2701,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/settings && pnpm --dir web exec playwright test --project=chromium tests/knowledge",
       "card_path": "tasks/cards/T-424.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-425",
@@ -2722,7 +2722,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
       "card_path": "tasks/cards/T-425.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-428",
