@@ -104,8 +104,8 @@ fn print(element: &El) -> Option<u128> {
     (!revised).then(|| fingerprint(&words))
 }
 
-/// 一个注号、图、公式连着它的样子写了什么，编号不算。图认得出是哪一张，里面没有字的都算一样。
-fn look(key: &str, element: &El) -> u128 {
+/// 一个注号、图、公式连着它的样子写了什么，编号不算。同一张图，大小、裁剪不同的是两样东西。
+fn look(element: &El) -> u128 {
     // 这些每个都不同，不管样子。批注、书签的号要算：指着的是两样东西。
     const IDS: [&str; 6] = [
         "paraId",
@@ -140,9 +140,6 @@ fn look(key: &str, element: &El) -> u128 {
             write(one, out);
         }
         out.push('/');
-    }
-    if key.starts_with("i:") && !element.has("w:txbxContent") {
-        return 0;
     }
     let mut out = String::new();
     write(element, &mut out);
@@ -212,7 +209,7 @@ impl Stream {
                         out.shapes.push(shape.1);
                         // 作者插的、删的，和别的不是一回事。
                         let revised = u128::from(leaf.inserted) | u128::from(leaf.deleted) << 1;
-                        out.looks.push(look(&key, leaf.el) ^ revised);
+                        out.looks.push(look(leaf.el) ^ revised);
                         out.all.push((leaf.inserted, leaf.deleted, print));
                         if kept(view, leaf.inserted, leaf.deleted) {
                             let at = out.text.len();

@@ -1,7 +1,7 @@
 //! 拆开原件的包、换掉改过的部件、加上批注和导出号，再装回去。没改的部件原样拷。
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
     io::{Cursor, Read as _, Write as _},
 };
@@ -486,7 +486,8 @@ pub(super) fn comments(
 
     let gone: HashSet<_> = gone.into_iter().collect();
     let mut durable = HashSet::new();
-    let done: HashMap<_, _> = what
+    // 排好先后：同一份稿子再导一次，写出来的一个字节也不差。
+    let done: BTreeMap<_, _> = what
         .done
         .iter()
         .filter_map(|(id, done)| Some((what.paragraphs.get(id)?.clone(), *done)))

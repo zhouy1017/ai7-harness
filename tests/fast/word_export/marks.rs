@@ -558,6 +558,41 @@ fn comments_from_an_exported_file_can_be_resolved_and_reopened() {
     }
 }
 
+/// 原件没有回复关系表，十来条批注都标了已解决：同一份稿子再导一次，一个字节也不差。
+/// 断电以后靠字节全等认出已经写好的那一份。
+#[test]
+fn resolving_many_comments_writes_the_same_bytes_every_time() {
+    let word = "http://schemas.microsoft.com/office/word/2010/wordml";
+    let noted = |id: usize| {
+        para(&format!(
+            "<w:commentRangeStart w:id=\"{id}\"/>{}<w:commentRangeEnd w:id=\"{id}\"/>\
+             <w:r><w:commentReference w:id=\"{id}\"/></w:r>",
+            run("潮水")
+        ))
+    };
+    let comment = |id: usize| {
+        format!(
+            "<w:comment w:id=\"{id}\" w:author=\"甲\"><w:p xmlns:w14=\"{word}\" \
+             w14:paraId=\"0000{:02X}0A\">{}</w:p></w:comment>",
+            id * 37 % 251,
+            run(&format!("请核实第{id}处。"))
+        )
+    };
+    let body: Vec<String> = (0..12).map(noted).collect();
+    let comments: String = (0..12).map(comment).collect();
+    let mut book = open(&body, &[("comments", &comments)], RevisionChoice::AsMarks);
+    for mark in &mut book.marks {
+        mark.state = MarkState::Resolved;
+    }
+    for options in [SHOWN, HIDDEN] {
+        let [one, two] = [(); 2].map(|()| book.export(options).bytes);
+        let done = settled(&one);
+        assert_eq!(done.len(), 12);
+        assert!(done.iter().all(|one| one.1 == Some(true)), "{done:?}");
+        assert!(one == two, "两次导出来的不一样");
+    }
+}
+
 /// 原件的回复关系表用的是别的前缀、别的写法，标已解决照它自己的写。
 #[test]
 fn a_comment_is_resolved_in_the_words_of_the_original() {

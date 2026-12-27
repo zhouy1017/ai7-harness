@@ -427,6 +427,53 @@ pub(super) fn paste(book: &mut Book, from: usize, to: usize) {
     book.paragraphs.insert(to, new);
 }
 
+/// 换掉一段的号，批在上面的标记跟着换。
+fn renamed(book: &mut Book, at: usize, new: ParagraphId) {
+    let old = std::mem::replace(&mut book.paragraphs[at].id, new);
+    let marks = book.marks.iter_mut();
+    let mine = marks.filter(|one| one.paragraph == old);
+    mine.for_each(|one| one.paragraph = new);
+}
+
+/// 前一半没有字（只有空格也算没有）、后一半有的，号归后一半。
+fn rear_kept(front: &str, rear: &str) -> bool {
+    front.trim().is_empty() && !rear.trim().is_empty()
+}
+
+/// 和后一段并起来，留哪一段的号照编辑器的规矩。
+pub(super) fn join(book: &mut Book, at: usize) {
+    let [front, rear] = [at, at + 1].map(|at| &book.paragraphs[at]);
+    let kept = match rear_kept(&front.text, &rear.text) {
+        true => rear.id,
+        false => front.id,
+    };
+    book.merge(at);
+    renamed(book, at, kept);
+}
+
+/// 在第几个 UTF-16 码元前面拆成两段，也照编辑器的规矩。停在那里的图和注号，光标在它们前面（`before`）
+/// 就跟着后一半；文本框和公式跟着号走。返回后一半是第几段。
+pub(super) fn split(book: &mut Book, at: usize, place: u32, before: bool) -> usize {
+    let rear = book.cut(at, place);
+    let kept = rear_kept(&book.paragraphs[at].text, &book.paragraphs[rear].text);
+    let seam = book.paragraphs[at].anchors.extract_if(.., |one| {
+        let follows = match one.what {
+            Anchored::Other { .. } => kept,
+            _ => before,
+        };
+        one.at == place && follows
+    });
+    let seam: Vec<Anchor> = seam.map(|one| Anchor { at: 0, ..one }).collect();
+    book.paragraphs[rear].anchors.splice(0..0, seam);
+    if kept {
+        let [old, new] = [at, rear].map(|at| book.paragraphs[at].id);
+        renamed(book, at, ParagraphId::random());
+        renamed(book, rear, old);
+        renamed(book, at, new);
+    }
+    rear
+}
+
 /// 带图的一段抄一份贴在旁边，再和原段并成一段：两张图各在各的字旁边。
 #[test]
 fn a_pasted_picture_can_join_the_paragraph_it_came_from() {

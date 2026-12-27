@@ -17,7 +17,7 @@ use ai7_protocol::ops::{
 use super::{
     AT, Book,
     make::{para, plain, run},
-    moved::paste,
+    moved::{join, paste, split},
     places::{
         ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, note, noted,
         open, part,
@@ -997,15 +997,9 @@ fn the_formula_that_was_merged_in_is_not_the_deleted_one() {
     }
 }
 
-/// 单独成段的两个公式，删了一个，剩下的一个并进前一段：从稿子里看不出剩下的是哪一个。
-fn halved(formulas: [&str; 2]) -> Book {
-    let own = |text: &str| para(&formula(text));
-    let body = [
-        plain("由此得到"),
-        own(formulas[0]),
-        own(formulas[1]),
-        plain("证毕。"),
-    ];
+/// 单独成段的两个公式或两处图，删了一个，剩下的一个并进前一段：从稿子里看不出剩下的是哪一个。
+fn halved([one, two]: &[String; 2]) -> Book {
+    let body = [plain("由此得到"), para(one), para(two), plain("证毕。")];
     let mut book = open(&body, &[], IntoText);
     book.remove(1);
     book.merge(0);
@@ -1015,24 +1009,30 @@ fn halved(formulas: [&str; 2]) -> Book {
 /// 分不清的不猜：拦下来，说出在哪一段、怎么办。撤销合并就能导出，留下的是对的那一个。
 #[test]
 fn a_formula_nobody_can_tell_is_refused() {
-    let mut book = halved(["x+1", "y+2"]);
-    for options in ALL {
-        let Err(Failed::Blocked(blocked)) = book.build(options) else {
-            panic!("分不清的两个公式，悄悄选了一个");
-        };
-        let Blocked { why, paragraph, .. } = &blocked;
-        assert_eq!(*why, BlockedWhy::Stranger);
-        assert_eq!(*paragraph, Some(book.paragraphs[0].id));
-        assert!(blocked.message().contains("分不清是哪一个"));
-        assert!(blocked.detail.contains("分不清"));
+    // 两个不同的公式；同一张图用了两处，大小不同。
+    for two in [["x+1", "y+2"].map(formula), [300, 100].map(sized)] {
+        let book = halved(&two);
+        for options in ALL {
+            let Err(Failed::Blocked(blocked)) = book.build(options) else {
+                panic!("分不清的两个，悄悄选了一个");
+            };
+            let Blocked { why, paragraph, .. } = &blocked;
+            assert_eq!(*why, BlockedWhy::Stranger);
+            assert_eq!(*paragraph, Some(book.paragraphs[0].id));
+            assert!(blocked.message().contains("分不清是哪一个"));
+            assert!(blocked.detail.contains("分不清"));
+        }
     }
-    // 写的一样的两个公式，留哪个都对。
-    for options in ALL {
-        let built = export(&halved(["x+1", "x+1"]), options);
-        assert_eq!(named(&built, View::Accept)[0], "由此得到{x+1}");
+    // 一模一样的两个，留哪个都对。
+    let same = [(formula("x+1"), "{x+1}"), (sized(300), "[rI7×300]")];
+    for (one, name) in same {
+        for options in ALL {
+            let built = export(&halved(&[one.clone(), one.clone()]), options);
+            assert_eq!(named(&built, View::Accept)[0], format!("由此得到{name}"));
+        }
     }
     // 并进来以前。
-    book = open(
+    let mut book = open(
         &[
             plain("由此得到"),
             para(&formula("x+1")),
@@ -1269,6 +1269,98 @@ fn an_untouched_paragraph_keeps_its_formula_beside_a_wordless_note() {
                     "{nth} {choice:?} {options:?}"
                 );
                 assert!(lost(&built).is_empty());
+                if options == SHOWN {
+                    let original = reader::laid(&book.original, View::Reject);
+                    assert_eq!(named(&built, View::Reject), original, "{nth}");
+                }
+            }
+        }
+    }
+}
+
+/// 同一张图，写着多宽。
+fn sized(wide: u32) -> String {
+    image(7).replace(
+        "<w:drawing>",
+        &format!(
+            "<w:drawing><wp:extent xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
+             cx=\"{wide}\" cy=\"9\"/>"
+        ),
+    )
+}
+
+/// 光标停在后一段的开头，按退格并进前一段，再按回车拆开。
+fn back_and_enter(book: &mut Book, at: usize) {
+    let size = Book::units(&book.paragraphs[at].text);
+    join(book, at);
+    split(book, at, size, true);
+}
+
+/// 只改了几个键，认得出来的不拦，也不对调：两处的图大小不同，两个公式不同。
+#[test]
+fn a_key_or_two_swaps_neither_pictures_nor_formulas() {
+    let river = "河水比往年涨得更高，巷子尽头亮着一盏灯。";
+    let elder = "老人慢慢抬起头来，窗外的梧桐落尽了叶。";
+    let [big, small] = [300, 100].map(sized);
+    let [one, two] = ["x+1", "y+2"].map(formula);
+    let flood = para(&(run("河水比往年涨得更高") + &big + &run("，巷子尽头亮着一盏灯。")));
+    let flooded = "河水比往年涨得更高[rI7×300]，巷子尽头亮着一盏灯。";
+    type Change = fn(&mut Book);
+    let cases: [(Vec<String>, Change, Vec<String>); 5] = [
+        // 退格，把单独一行的小图并进后一段。
+        (
+            vec![flood.clone(), para(&small), plain(elder)],
+            |book| join(book, 1),
+            vec![flooded.into(), format!("[rI7×100]{elder}")],
+        ),
+        // 退格再回车，稿子和原来一模一样，只有后一段换了号。大图在前面，在后面。
+        (
+            vec![flood, para(&small), plain(elder)],
+            |book| back_and_enter(book, 0),
+            vec![flooded.into(), "[rI7×100]".into(), elder.into()],
+        ),
+        (
+            vec![plain(river), para(&small), para(&(run(elder) + &big))],
+            |book| back_and_enter(book, 0),
+            vec![
+                river.into(),
+                "[rI7×100]".into(),
+                format!("{elder}[rI7×300]"),
+            ],
+        ),
+        // 只有空格的一段里两个公式，从中间拆开。
+        (
+            vec![para(&(run("　") + &one + &run("　") + &two)), plain(elder)],
+            |book| _ = split(book, 0, 1, false),
+            vec!["　{x+1}".into(), "　{y+2}".into(), elder.into()],
+        ),
+        // 框并进后一段；把那一段的字抄成新的一段，再和公式打头的一段并起来。
+        (
+            vec![
+                para(&(one.clone() + &run("好起"))),
+                para(&frame(&plain("框里的话。"))),
+                para(&(run(river) + &two)),
+            ],
+            |book| {
+                join(book, 1);
+                book.insert(0, "河水比往年涨得更高，巷子尽头亮着一盏灯。");
+                join(book, 0);
+            },
+            vec![
+                format!("{river}{{x+1}}好起"),
+                format!("[图形]{river}{{y+2}}"),
+            ],
+        ),
+    ];
+    for (nth, (body, change, wanted)) in cases.iter().enumerate() {
+        for choice in [AsMarks, IntoText] {
+            for options in ALL {
+                let mut book = open(body, &[], choice);
+                change(&mut book);
+                let built = export(&book, options);
+                let found = named(&built, View::Accept);
+                assert_eq!(found, *wanted, "{nth} {choice:?} {options:?}");
+                assert!(lost(&built).is_empty() && built.left_out.is_empty());
                 if options == SHOWN {
                     let original = reader::laid(&book.original, View::Reject);
                     assert_eq!(named(&built, View::Reject), original, "{nth}");

@@ -264,8 +264,21 @@ pub fn sound(docx: &[u8]) {
     }
 }
 
-/// 一段连着里面的东西：第几个字以前有什么。注号写成 `[2]`，图写成 `[rI3]`，公式写成 `{x}`，
-/// 批注的起、止、引用写成 `‹0`、`0›`、`^0`。
+/// 一个图形是哪一张图、多宽：同一张图用在两处，大小可以不同。
+pub fn pictured(one: &Node) -> String {
+    let mut found = None;
+    for inner in one.every("a:blip") {
+        found = inner.attr("r:embed").or(found);
+    }
+    let found = found.unwrap_or("图形");
+    match one.every("wp:extent").first() {
+        Some(wide) => format!("[{found}×{}]", wide.attr("cx").unwrap()),
+        None => format!("[{found}]"),
+    }
+}
+
+/// 一段连着里面的东西：第几个字以前有什么。注号写成 `[2]`，图写成 `[rI3]`，写着多宽的写成
+/// `[rI3×100]`，公式写成 `{x}`，批注的起、止、引用写成 `‹0`、`0›`、`^0`。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Line {
     pub text: Vec<char>,
@@ -308,13 +321,7 @@ impl Line {
                 | "w:txbxContent" => {}
                 _ if hidden => self.fill(one, view, true),
                 "w:footnoteReference" | "w:endnoteReference" => self.put(format!("[{}]", id())),
-                "w:drawing" | "w:pict" | "w:object" => {
-                    let mut found = None;
-                    for inner in one.every("a:blip") {
-                        found = inner.attr("r:embed").or(found);
-                    }
-                    self.put(format!("[{}]", found.unwrap_or("图形")));
-                }
+                "w:drawing" | "w:pict" | "w:object" => self.put(pictured(one)),
                 "m:oMath" => {
                     let letters = one.every("m:t");
                     let letters: String = letters.iter().map(|one| &*one.text).collect();

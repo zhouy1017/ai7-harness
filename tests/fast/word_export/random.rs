@@ -10,7 +10,7 @@ use ai7_docx::{
     import::RevisionChoice::{AsMarks, IntoText},
 };
 use ai7_protocol::{
-    ids::ParagraphId,
+    ids::{ParagraphId, SourceId},
     ops::{
         manuscript::{Anchor, Anchored, Part},
         marks::{MarkKind, MarkState},
@@ -20,7 +20,7 @@ use ai7_protocol::{
 use super::{
     AT, Book,
     make::{bold, docx, para, plain, run},
-    moved::paste,
+    moved::{join, paste, split},
     reader::{self, Line, Node, View},
 };
 
@@ -65,7 +65,13 @@ struct Maker {
     threads: String,
     count: u32,
     /// 批在文本框里的：第几条批注、框和哪一张图在一起。
-    boxed: Vec<(u32, u32)>,
+    boxed: Vec<(u32, String)>,
+    /// 同一张图可以用在几处，大小不同。这样的稿子里不抄图：编辑贴进来的只有字，几处又认不出抄的是哪一处。
+    again: bool,
+    /// 画过的图：是哪一张、多宽。
+    drawn: Vec<(u32, u32)>,
+    /// 稿件里的每一处图写出去叫什么。稿件只记是哪一张，不记多宽，靠 `original` 认。
+    names: HashMap<SourceId, String>,
 }
 
 impl Maker {
@@ -118,16 +124,24 @@ impl Maker {
         format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
     }
 
-    /// 一张图。有的和一个文本框在同一个图形里，框里有书签、内容控件和修订。
+    /// 一张图。有的和一个文本框在同一个图形里，框里有书签、内容控件和修订。有的前面用过，
+    /// 多半大小不同；一模一样的两处，认成哪一处都对。
     fn image(&mut self) -> String {
         let id = self.next();
+        let (kind, nth) = (self.dice.under(4), self.dice.under(self.drawn.len()));
+        let (source, wide) = match self.drawn.get(nth).filter(|_| self.again) {
+            Some(&same) if kind == 0 => same,
+            Some(&(source, _)) => (source, id),
+            None => (id, id),
+        };
         // Word 自己存的图，里面那个编号常常都是 0。
         let inner = self.dice.under(2) * id as usize;
         let mut framed = String::new();
-        if self.dice.under(3) == 0 {
+        if self.dice.under(3) == 0 && wide == id {
             let mut words = self.inserted("甲") + &run("框里");
             if self.dice.under(2) == 0 {
-                self.boxed.push((self.count, id));
+                self.boxed
+                    .push((self.count, format!("[rI{source}×{wide}]")));
                 let [start, end] = self.comment("乙", None, None);
                 words = format!("{start}{words}{end}");
             }
@@ -142,12 +156,14 @@ impl Maker {
                 id & 0xFF_FFFF,
                 run("控件")
             );
+        } else {
+            self.drawn.push((source, wide));
         }
         format!(
             "<w:r><w:drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">\
-             <wp:docPr id=\"{id}\" name=\"图 {id}\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+             <wp:extent cx=\"{wide}\" cy=\"9\"/><wp:docPr id=\"{id}\" name=\"图 {id}\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
              <a:graphicData>{framed}<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
-             <pic:nvPicPr><pic:cNvPr id=\"{inner}\" name=\"图\"/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rI{id}\"/></pic:blipFill>\
+             <pic:nvPicPr><pic:cNvPr id=\"{inner}\" name=\"图\"/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rI{source}\"/></pic:blipFill>\
              </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
         )
     }
@@ -253,10 +269,30 @@ impl Maker {
         let count = 4 + self.dice.under(7);
         let one = |_| match self.dice.under(6) {
             0 => "<w:p/>".to_string(),
+            1..=3 if self.again => para(&self.image()),
             _ => self.paragraph(),
         };
         (0..count).map(one).collect::<String>() + &plain("末段。")
     }
+}
+
+/// 刚导入的稿件里每一处图各是原件里的哪一处，照先后。
+fn named(book: &mut Book) -> HashMap<SourceId, String> {
+    let mut names = HashMap::new();
+    for (part, read) in PARTS {
+        let found = read(&book.original, View::Accept).into_iter();
+        let found = found.flat_map(|one| one.things).map(|one| one.1);
+        let mut found = found.filter(|one| one.starts_with("[rI"));
+        let mine = book.paragraphs.iter_mut().filter(|one| one.part == part);
+        for one in mine.flat_map(|one| &mut one.anchors) {
+            if let Anchored::Image { original, .. } = &mut one.what {
+                *original = SourceId::random();
+                names.insert(*original, found.next().unwrap());
+            }
+        }
+        assert_eq!(found.next(), None);
+    }
+    names
 }
 
 fn length(book: &Book, at: usize) -> usize {
@@ -289,8 +325,8 @@ fn annotate(book: &mut Book, dice: &mut Dice) {
     }
 }
 
-/// 改一下。
-fn edit(book: &mut Book, dice: &mut Dice) {
+/// 改一下。`again`：同一张图用在了几处，不抄图。
+fn edit(book: &mut Book, dice: &mut Dice, again: bool) {
     let count = bodies(book);
     if count < book.paragraphs.len() && dice.under(4) == 0 {
         return annotate(book, dice);
@@ -308,12 +344,25 @@ fn edit(book: &mut Book, dice: &mut Dice) {
             }
             book.change(at, start as u32, end as u32, &new);
         }
-        3 | 4 => drop(book.cut(at, dice.under(size + 1) as u32)),
-        5 if at + 1 < count => book.merge(at),
+        3 | 4 => {
+            let place = dice.under(size + 1);
+            // 图和框是一个图形，跟着框走。拆到两段里、又删了一段的，本来就要拦，不在这里试。
+            let anchors = &book.paragraphs[at].anchors;
+            let framed = |one: &Anchor| matches!(one.what, Anchored::Other { .. });
+            let before = match anchors.iter().any(framed) {
+                true => {
+                    let text: String = book.paragraphs[at].text.chars().take(place).collect();
+                    text.trim().is_empty() && !book.paragraphs[at].text.trim().is_empty()
+                }
+                false => dice.under(2) == 0,
+            };
+            split(book, at, place as u32, before);
+        }
+        5 if at + 1 < count => join(book, at),
         6 if count > 3 => book.remove(at),
         7 => book.shift(at, dice.under(count)),
         // 带图的一段抄一份，多半贴在旁边，有的再和原段并起来。
-        8 if pictured(book, at) => {
+        8 if !again && pictured(book, at) => {
             let to = match dice.under(3) {
                 0 => dice.under(count + 1),
                 one => at + one - 1,
@@ -321,7 +370,7 @@ fn edit(book: &mut Book, dice: &mut Dice) {
             paste(book, at, to);
             let front = at.min(to);
             if dice.under(2) == 0 {
-                book.merge(front);
+                join(book, front);
             }
         }
         _ => {
@@ -474,7 +523,12 @@ impl Wanted {
 }
 
 /// 现稿的正文（或者注文），`suggested` 是用上哪几条建议。
-fn wanted(book: &Book, part: Part, suggested: &HashSet<ai7_protocol::ids::MarkId>) -> Vec<Wanted> {
+fn wanted(
+    book: &Book,
+    part: Part,
+    suggested: &HashSet<ai7_protocol::ids::MarkId>,
+    images: &HashMap<SourceId, String>,
+) -> Vec<Wanted> {
     let mut numbers = HashMap::new();
     for one in &book.paragraphs {
         if one.part == Part::Footnote {
@@ -485,7 +539,7 @@ fn wanted(book: &Book, part: Part, suggested: &HashSet<ai7_protocol::ids::MarkId
     }
     let name = |one: &Anchor| match &one.what {
         Anchored::Note { note } => Some(format!("[{}]", numbers[note])),
-        Anchored::Image { source, .. } => Some(format!("[{source}]")),
+        Anchored::Image { original, .. } => Some(images[original].clone()),
         // 和图是一个图形，认图就行。
         Anchored::Other { source } if source == "textbox" => None,
         other => panic!("没有拼过这种：{other:?}"),
@@ -625,17 +679,17 @@ fn blanks(book: &Book, options: ExportOptions, built: &Built) -> Result<(), Stri
 fn framed(
     book: &Book,
     built: &Built,
-    boxed: &[(u32, u32)],
+    boxed: &[(u32, String)],
     all: &[(Part, Vec<Line>, Vec<Wanted>)],
 ) -> Result<(), String> {
     /// 各处图形里的批注：在哪一张图旁边、是几号、在不在删掉的里面。
     fn walk(one: &Node, gone: bool, out: &mut Vec<(String, String, bool)>) {
         let gone = gone || one.name == "w:del";
         if one.name == "w:drawing" {
-            let image = one.every("a:blip")[0].attr("r:embed").unwrap();
+            let image = reader::pictured(one);
             let marks = one.every("w:commentReference").into_iter();
             let marks = marks.map(|one| one.attr("w:id").unwrap());
-            out.extend(marks.map(|id| (image.to_string(), id.to_string(), gone)));
+            out.extend(marks.map(|id| (image.clone(), id.to_string(), gone)));
             return;
         }
         one.kids.iter().for_each(|kid| walk(kid, gone, out));
@@ -648,19 +702,17 @@ fn framed(
         walk(&reader::parse(part), false, &mut found);
     }
     for (comment, image) in boxed {
-        let image = format!("rI{image}");
         let words = format!("原批{comment}。");
         let mark = book
             .marks
             .iter()
             .find(|one| one.body.as_ref() == Some(&words));
-        let name = format!("[{image}]");
         let lines = all.iter().flat_map(|one| &one.1);
-        let there = lines.flat_map(|one| &one.things).any(|one| one.1 == name);
+        let there = lines.flat_map(|one| &one.things).any(|one| one.1 == *image);
         let number = comment.to_string();
         let here: Vec<bool> = found
             .iter()
-            .filter(|one| (&one.0, &one.1) == (&image, &number))
+            .filter(|one| (&one.0, &one.1) == (image, &number))
             .map(|one| one.2)
             .collect();
         let anywhere = found.iter().filter(|one| one.1 == number).count();
@@ -696,7 +748,7 @@ fn framed(
 fn covers(
     book: &Book,
     built: &Built,
-    boxed: &[(u32, u32)],
+    boxed: &[(u32, String)],
     all: &[(Part, Vec<Line>, Vec<Wanted>)],
 ) -> Result<(), String> {
     let mut numbers: HashMap<String, String> = HashMap::new();
@@ -837,12 +889,7 @@ fn plainly(all: Vec<Line>) -> Vec<String> {
     all.filter(|one| !one.is_empty()).collect()
 }
 
-fn check(
-    book: &Book,
-    options: ExportOptions,
-    built: &Built,
-    boxed: &[(u32, u32)],
-) -> Result<(), String> {
+fn check(book: &Book, options: ExportOptions, built: &Built, made: &Maker) -> Result<(), String> {
     reader::sound(&built.bytes);
     reader::lawful(&built.bytes);
     let left: HashSet<_> = built.left_out.iter().map(|one| one.0).collect();
@@ -863,15 +910,15 @@ fn check(
     for (part, read) in PARTS {
         let (found, wanted) = (
             read(&built.bytes, View::Accept),
-            wanted(book, part, &suggested),
+            wanted(book, part, &suggested, &made.names),
         );
         compare(&found, &wanted, &optional)?;
         accepted.push((part, found, wanted));
     }
     blanks(book, options, built)?;
     if options.comments {
-        covers(book, built, boxed, &accepted)?;
-        framed(book, built, boxed, &accepted)?;
+        covers(book, built, &made.boxed, &accepted)?;
+        framed(book, built, &made.boxed, &accepted)?;
     }
     if options.show_edits {
         // 全部拒绝就是原件。
@@ -889,7 +936,8 @@ fn check(
     let optional = &optional | &author;
     for (part, read) in PARTS {
         let found = read(&built.bytes, View::Reject);
-        compare(&found, &wanted(book, part, &HashSet::new()), &optional)?;
+        let wanted = wanted(book, part, &HashSet::new(), &made.names);
+        compare(&found, &wanted, &optional)?;
     }
     Ok(())
 }
@@ -917,6 +965,9 @@ fn any_mess_of_edits_reads_back_as_the_manuscript() {
             threads: String::new(),
             count: 0,
             boxed: Vec::new(),
+            again: seed % 2 == 0,
+            drawn: Vec::new(),
+            names: HashMap::new(),
         };
         let body = maker.body();
         let parts = [
@@ -926,14 +977,15 @@ fn any_mess_of_edits_reads_back_as_the_manuscript() {
         ];
         let choice = [IntoText, AsMarks][maker.dice.under(2)];
         let mut book = Book::open(docx(&body, &parts), choice);
+        maker.names = named(&mut book);
         for _ in 0..maker.dice.under(7) {
-            edit(&mut book, &mut maker.dice);
+            edit(&mut book, &mut maker.dice, maker.again);
         }
         mark(&mut book, &mut maker.dice);
         for options in [shown, hidden, ExportOptions::CLEAN] {
             tried += 1;
             let why = match book.build(options) {
-                Ok(built) => check(&book, options, &built, &maker.boxed).err(),
+                Ok(built) => check(&book, options, &built, &maker).err(),
                 Err(Failed::Blocked(blocked)) => {
                     refused.push((seed, blocked));
                     None
