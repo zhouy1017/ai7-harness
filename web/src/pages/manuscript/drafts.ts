@@ -220,7 +220,7 @@ export class Drafts {
     const done = this.local.change(
       [...all.map(({ one, base }) => this.#record(one, base)), ...leftover],
       old.map(({ id }) => id).filter((id) => !kept.has(id)),
-      () => this.#late(all.map(({ one }) => one.id)),
+      (ids) => this.#late(ids),
     );
     for (const { one, base } of all) one.stored = this.#stored(done, one, base);
     if (this.#state.kind === "conflict") this.#set({ kind: "saved" });
@@ -265,7 +265,7 @@ export class Drafts {
     const done = this.local.change(
       all.map(({ one, base }) => this.#record(one, base)),
       [],
-      () => this.#late(all.map(({ one }) => one.id)),
+      (ids) => this.#late(ids),
     );
     for (const { one, base } of all) one.stored = this.#stored(done, one, base);
     this.#go();
@@ -409,7 +409,7 @@ export class Drafts {
     const done = this.local.change(
       [this.#record(draft, base), ...put],
       remove,
-      () => this.#late([draft.id]),
+      (ids) => this.#late(ids),
     );
     draft.stored = this.#stored(done, draft, base);
     return draft.stored;
@@ -430,8 +430,8 @@ export class Drafts {
   }
 
   /** 先说了没记下的这几份，后来记下了。还排着队的，页面上说过的话要跟着改。 */
-  #late(ids: readonly WriteId[]): void {
-    for (const id of ids) this.#missing.delete(id);
+  #late(ids: readonly string[]): void {
+    for (const id of ids) this.#missing.delete(id as WriteId);
     if (this.#queue.some(({ id }) => ids.includes(id))) {
       this.host.onState(this.#state);
     }

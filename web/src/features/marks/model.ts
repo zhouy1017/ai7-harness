@@ -713,8 +713,7 @@ export class Model {
     const { mark } = one;
     // 同一条再记一次也要是新的一份：排在清掉前面的旧的那次不能顶掉它。
     const kept = this.#local.keepHalf({ ...one }, () => {
-      // 后来又接着写了的，记没记下看后面那一次。
-      if (this.#kept.get(mark) === one) this.#unstored.delete(mark);
+      this.#unstored.delete(mark);
     });
     this.#storing = kept.then((stored) => {
       if (stored) this.#unstored.delete(mark);

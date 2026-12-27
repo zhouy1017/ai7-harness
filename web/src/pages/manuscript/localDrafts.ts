@@ -55,6 +55,8 @@ export class LocalDrafts {
   static #last: Promise<unknown> = Promise.resolve();
   /** 每条写到一半的批注最近一次要存的。盘慢时排着的旧的不用再存，清掉也不用等它们。 */
   static readonly #latest = new Map<string, HalfComment>();
+  /** 正排着队的，每一样最后轮到哪一次写或清。改口只认它：前面那次做成的，后面还要动。 */
+  static readonly #touched = new Map<string, symbol>();
 
   /** 这本书留下的，按先后。别的格式的不认识，留着不动。读不出来就抛错，不能当成没有。 */
   async of(book: BookId): Promise<LocalDraft[]> {
@@ -79,6 +81,7 @@ export class LocalDrafts {
         store.put({ ...one, format: HALF_FORMAT, write_id: key });
       },
       LIMIT_MS,
+      [key],
       late,
     );
   }
@@ -93,6 +96,7 @@ export class LocalDrafts {
         for (const key of keys) store.delete(key);
       },
       CLEAR_LIMIT_MS,
+      keys,
     );
   }
 
@@ -122,7 +126,7 @@ export class LocalDrafts {
   change(
     put: readonly LocalDraft[],
     remove: readonly WriteId[] = [],
-    late?: () => void,
+    late?: (ids: readonly string[]) => void,
     limit = LIMIT_MS,
   ): Promise<boolean> {
     if (put.length + remove.length === 0) return Promise.resolve(true);
@@ -133,6 +137,7 @@ export class LocalDrafts {
         for (const one of put) store.put(one);
       },
       limit,
+      [...remove, ...put.map(({ write_id }) => write_id)],
       late,
     );
   }
@@ -142,13 +147,19 @@ export class LocalDrafts {
     return this.change([], gone, undefined, CLEAR_LIMIT_MS);
   }
 
-  /** 到 `limit` 还没做完就先答 `false`，活照做；后来做成了叫 `late`，好改口。 */
+  /**
+   * 到 `limit` 还没做完就先答 `false`，活照做；后来做成了叫 `late`，好改口。`keys` 是动到的几样，
+   * 给 `late` 的只有其中没有再排上别的写、别的清的；一样也不剩就不叫。
+   */
   #do(
     mode: IDBTransactionMode,
     work: (store: IDBObjectStore) => void,
     limit = LIMIT_MS,
-    late?: () => void,
+    keys: readonly string[] = [],
+    late?: (keys: readonly string[]) => void,
   ): Promise<boolean> {
+    const mine = Symbol();
+    for (const key of keys) LocalDrafts.#touched.set(key, mine);
     const done = LocalDrafts.#last.then(async () => {
       try {
         LocalDrafts.#database ??= open();
@@ -174,7 +185,9 @@ export class LocalDrafts {
       }, limit),
     );
     void done.then((stored) => {
-      if (stored && given) late?.();
+      const last = keys.filter((key) => LocalDrafts.#touched.get(key) === mine);
+      for (const key of last) LocalDrafts.#touched.delete(key);
+      if (stored && given && last.length > 0) late?.(last);
     });
     return Promise.race([done, waited]);
   }

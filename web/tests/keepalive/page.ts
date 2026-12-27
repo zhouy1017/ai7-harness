@@ -543,6 +543,8 @@ declare global {
     storedAt?: number;
     /** 本机最近开始写的那一样，见 `disk`。 */
     writing?: string;
+    /** 本机开始写过几样，见 `disk`。 */
+    puts?: number;
     letFontsCome?: () => void;
     go?: () => void;
   }

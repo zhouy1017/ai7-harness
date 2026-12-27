@@ -172,6 +172,7 @@ export const disk = (page: Page, how: { ms?: number; fail?: string }) =>
         fail !== undefined && JSON.stringify(asked[0]).includes(fail);
       const until = performance.now() + ms;
       window.writing = JSON.stringify(asked[0]);
+      window.puts = (window.puts ?? 0) + 1;
       const done = real.apply(this, asked);
       const wait = (): void => {
         if (performance.now() < until) this.count().onsuccess = wait;
@@ -181,6 +182,9 @@ export const disk = (page: Page, how: { ms?: number; fail?: string }) =>
       return done;
     };
   }, how);
+
+/** 装了 `disk` 以后，本机开始写过几样。 */
+export const puts = (page: Page) => page.evaluate(() => window.puts ?? 0);
 
 /** 用输入法打字：`write` 是还没选定的，`choose` 是选定了。 */
 export async function composing(page: Page) {

@@ -16,6 +16,7 @@ import {
   open,
   openBook,
   order,
+  puts,
   reopen,
   saved,
   status,
@@ -42,8 +43,8 @@ const baseOf = async (page: Page, words: string) =>
     .filter((one) => JSON.stringify(one).includes(words))
     .map((one) => (one as { edit: { base: number } }).edit.base);
 
-/** 排着的写都做完了。 */
-const idle = (page: Page) =>
+/** 等手头这一笔写完。软件是写完一笔才开下一笔的。 */
+const finished = (page: Page) =>
   page.evaluate(
     () =>
       new Promise<void>((resolve) => {
@@ -57,6 +58,16 @@ const idle = (page: Page) =>
         };
       }),
   );
+
+/** 排着的写都做完了：连着一小会儿没有新的开始。先装 `disk`。 */
+async function idle(page: Page): Promise<void> {
+  for (;;) {
+    const before = await puts(page);
+    await finished(page);
+    await page.waitForTimeout(500);
+    if ((await puts(page)) === before) return;
+  }
+}
 
 test.beforeEach(async ({ page }) => {
   await open(page);
@@ -113,8 +124,10 @@ test("批注：写成的消息到的时候已经交给服务了，只交一次�
 });
 
 test("批注：一直写不成，不给先关，重开就没有了", async ({ page }) => {
-  await disk(page, { fail: "" });
+  // 过了 1 秒先答了，后来才知道没写成：不能改口。
+  await disk(page, { ms: 1700, fail: "" });
   await begin(page, "记不下的");
+  await idle(page);
   await close(page);
   await expect(notice(page)).toContainText(LOST);
   await expect(button(page, "先关，下次接着写")).toBeHidden();
@@ -122,6 +135,53 @@ test("批注：一直写不成，不给先关，重开就没有了", async ({ pa
   await expect(status(page)).toHaveText("已保存");
   await expect(box(page)).toBeHidden();
   expect(await added(page)).toHaveLength(0);
+});
+
+test("批注：说了不要又先不关，旧的那次这时才写完，不能说记着", async ({
+  page,
+}) => {
+  // 写得比关窗口等清的 5 秒还久。
+  await disk(page, { ms: 9000 });
+  await begin(page, "写到一半");
+  await close(page);
+  await button(page, "不要这些字，直接关").click();
+  await expect(notice(page)).toContainText("还没有清掉", { timeout: 10_000 });
+  await button(page, "先不关").click();
+  await disk(page, { ms: 4000 });
+  // 旧的写完了、清掉了，刚开始重记：这时本机没有。
+  await expect.poll(() => puts(page), { timeout: 10_000 }).toBe(2);
+  await close(page);
+  await expect(notice(page)).toContainText(LOST);
+  await expect(button(page, "先关，下次接着写")).toBeHidden();
+  // 重记的写成了才算。
+  await idle(page);
+  await button(page, "回去接着写").click();
+  await close(page);
+  await expect(notice(page)).toContainText(SAFE);
+  await button(page, "先关，下次接着写").click();
+  await reopen(page);
+  await expect(box(page)).toHaveValue("写到一半");
+});
+
+test("正文：说了不要又先不关，旧的那次这时才写完，不能改口说记着", async ({
+  page,
+}) => {
+  await away(page);
+  // 断着时关窗口要先等 3 秒，再等清 5 秒。
+  await disk(page, { ms: 11_000 });
+  await type(page, 1, "说不要的字");
+  await close(page);
+  await button(page, "不保存，直接关").click();
+  await expect(notice(page)).toContainText("还没有清掉", { timeout: 10_000 });
+  await button(page, "先不关").click();
+  await disk(page, { ms: 4000 });
+  await expect.poll(() => puts(page), { timeout: 15_000 }).toBe(2);
+  await expect(notice(page)).toContainText(LOST);
+  // 重记的写成了，才改口。
+  await expect(notice(page)).toContainText(SAFE, { timeout: 10_000 });
+  await idle(page);
+  await reopen(page);
+  await expect.poll(() => saved(page, 0, 1)).toMatch(/^说不要的字甲书/);
 });
 
 test("正文：断着时头一次写本机用了 1.7 秒，写成了提示跟着改口", async ({
@@ -239,10 +299,10 @@ test("正文：写成的消息到的时候已经交给服务、书也放掉了�
 
 test("正文：一直写不成，说没有记下来，重开就没有了", async ({ page }) => {
   await away(page);
-  await disk(page, { fail: "" });
+  await disk(page, { ms: 1700, fail: "" });
   await type(page, 1, "记不下的字");
   await expect(notice(page)).toContainText(LOST);
-  await page.waitForTimeout(1500);
+  await idle(page);
   await expect(notice(page)).toContainText(LOST);
   await reopen(page);
   await expect(status(page)).toHaveText("已保存");
