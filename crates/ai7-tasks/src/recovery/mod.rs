@@ -11,19 +11,25 @@
 //! | 平常的一条被拒 | 三个条件齐了新排 | 只留一个时间 | 不动 | 只改时间 |
 //! | 编辑取消 | 答：没有计划 | 取消 | 取消 | 不变 |
 //! | 编辑恢复 | 答：没有计划 | 不变 | 不变 | 排上；总开关关着就答 |
-//! | 总开关关了 | 不变 | 取消 | 等结局 | 不变 |
+//! | 总开关关了 | 不变 | 取消 | 取消；编辑点的那一次照样试完 | 不变 |
 //! | 任务不等它了 | 不变 | 停 | 停 | 不变 |
-//! | 重启接手 | 不变 | 系统时间往回拨过就挪 | 看那次尝试到了哪一步 | 同已排程 |
+//! | 重启接手 | 不变 | 不变 | 看那次尝试到了哪一步 | 不变 |
+//!
+//! 任务已经不要了，才回来的结局（`wanted` 填否），一律照“任务不等它了”那一行办：不接上，也不新排。
 //!
 //! 用的时候：
 //!
-//! 1. 读那一行、[`step`]、照 [`Turn::write`] 写，三步在同一个事务里；复查时书库里的几样（授权、稿次、
-//!    还剩什么）也在这个事务里读。写稳了，才照 [`Turn::then`] 办。
-//! 2. 被拒的（[`Event::Refused`]、[`Event::Probed`]），回执落盘、任务转“已中断”也在这个事务里。
-//! 3. 重启后的（[`Event::TakeOver`]），那次尝试记成“结果不明”也在这个事务里；做完这些才开始巡查。
+//! 1. 一个事务里做完：读那一行和要对的几样（授权、稿次、任务还要不要、还剩什么），过一遍 [`step`]，照
+//!    [`Turn::write`] 写那一行；得了 [`Then::Resume`]、[`Then::Halt`] 的，任务那一行也在这里改。写稳了，
+//!    才派发、复查、发、答复编辑。计划和任务分两次写，中间断电，就成了计划说接上了、任务还停着，以后
+//!    没有谁再叫它。
+//! 2. 引出这件事的那次改动，也在这个事务里：[`Event::Refused`]、[`Event::Probed`] 的回执落盘；
+//!    [`Event::TakeOver`] 的那次尝试记成“结果不明”；[`Event::GiveUp`] 的任务取消、做完、换线路；
+//!    [`Event::SwitchOff`] 的开关存下。
+//! 3. 重启后先给每一份“触发中”的过 [`Event::TakeOver`]，再开始巡查。
 //! 4. 抢分两步。先读着过一遍，得了 [`Then::Go`] 的交给 [`pick()`]，选中的占住内存里那把同池的锁；再照
-//!    第 1 条在事务里重过一遍。没写成，或者拿到的不是 [`Then::Go`]、[`Then::Send`]、
-//!    [`Then::CheckAgain`]，就把锁放掉。
+//!    第 1 条重过一遍。没写成，或者拿到的不是 [`Then::Go`]、[`Then::Send`]、[`Then::CheckAgain`]，就把锁
+//!    放掉，等着的几个再选一次，见 [`Reply::Share`]。
 //! 5. 没有结束的每一份各有一个 [`Countdown`]，到没到点由它数，不拿系统时间直接比。
 //!
 //! 重置时间只从真实的回执里来（[`Ending`]）：额度快照和用量日志递不进来。
@@ -52,11 +58,12 @@ pub use recheck::{Checked, Client, Frozen, Local, Revocation, recheck};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub standing: Standing,
-    /// 哪个额度池，或者官方客户端的哪个登录。探路的锁按它分。
+    /// 等的是哪个额度池，或者官方客户端的哪个登录。探路的锁按它分，探路用的也是它的账号，不另挑。
     pub pool: String,
     /// 服务商说的重置时间，Unix 秒。
     pub resets_at: i64,
-    /// 得知这个重置时间的那一刻，也就是那次回执到的时候，Unix 秒。跟着重置时间一起存。
+    /// 得知这个重置时间的那一刻，Unix 秒。不用另存一列：就是计划记着的那次尝试，回执到的时刻。
+    /// 所以它变了，记着的尝试也换成这一次的；没变就不换。
     pub since: i64,
     /// 改过几次期。
     pub rescheduled: u32,
@@ -120,7 +127,7 @@ pub enum Event<'a> {
         late: i64,
         switch_on: bool,
     },
-    /// 本机复查完了。
+    /// 本机复查完了。等着的几个后来选中了，也从这里进，见 [`Reply::Share`]。
     Checked {
         found: Checked,
         ticket: Ticket,
@@ -130,30 +137,40 @@ pub enum Event<'a> {
     Probed {
         ending: Ending<'a>,
         ticket: Ticket,
+        /// 任务还要不要做下去，同 [`Local::wanted`]。取消了、叫停了、做完了的填否。
+        wanted: bool,
         /// 除了这一条，还有没有能接着做的。同 [`Local::left`]。
         left: bool,
         switch_on: bool,
     },
     /// 任务里平常的一条（不是探路）没有做成，要停下。
-    Refused { ending: Ending<'a>, switch_on: bool },
+    Refused {
+        ending: Ending<'a>,
+        /// 同 [`Event::Probed`] 的。
+        wanted: bool,
+        switch_on: bool,
+    },
     /// 编辑取消自动继续。
     Cancel,
     /// 编辑恢复自动继续。
     Restore { switch_on: bool },
-    /// 编辑关了总开关。每一份计划都过一遍。打开的时候不用：取消了的不悄悄重开。
+    /// 编辑关了总开关。每一份计划都过一遍。自己在试的也停：没有发的不发了，发出去的有了结局也不接着做；
+    /// 编辑点的那一次照样试完。打开的时候不用过：取消了的不悄悄重开。
     SwitchOff,
-    /// 任务不再等它了：取消了、做完了、换了线路。写上是哪一样。
+    /// 任务不再等它了：取消了、叫停了、做完了、换了线路。写上是哪一样。
+    ///
+    /// 换了线路的，旧线路上还没有回来的先退订，迟到的结局不再交进来。
     GiveUp(PlanStopped),
-    /// 重启后，每一份没有结束的都过一遍。探路的那一支没有交回结局就没了，也用它。
+    /// 重启后，每一份“触发中”的都过一遍。探路的那一支没有交回结局就没了，也用它。
     TakeOver {
-        /// 系统时间，Unix 秒。
-        now: i64,
         /// 原来在试的那一个确实不在了。拿不准就填否，什么也不动。
         gone: bool,
         /// 那一次探路，盘上记到了哪一步。没有登记过的空着。
         probe: Option<&'a Stage>,
         /// 那一次的回执是什么时候到的，Unix 秒。没有回执就不看它。
         received_at: i64,
+        /// 同 [`Event::Probed`] 的。
+        wanted: bool,
         /// 除了那一条，还有没有能接着做的。同 [`Local::left`]。
         left: bool,
         switch_on: bool,
@@ -171,7 +188,8 @@ pub enum Write {
     Insert(Plan),
 }
 
-/// 写稳以后做什么。
+/// 写稳以后做什么。只有任务那一行不等写稳：[`Resume`](Self::Resume)、[`Halt`](Self::Halt) 说的，
+/// 和计划在同一个事务里改。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Then {
     Nothing,
@@ -183,9 +201,9 @@ pub enum Then {
     Send,
     /// 账号被占着：锁不放，过一会儿再查一遍。
     CheckAgain,
-    /// 接上了：恢复并发，接着做没有做完的。
+    /// 接上了。任务那一行转“进行中”；写稳以后恢复并发，接着做没有做完的。
     Resume,
-    /// 停着。任务上的“为什么”换成这个。
+    /// 停着。任务那一行是“已中断”，“为什么”换成这个。
     Halt(GapWhy),
     /// 没有照编辑说的做，答复为什么。
     Refuse(No),
@@ -216,6 +234,12 @@ pub struct Turn {
 ///
 /// `plan` 是这个任务最近的一份，没有就空着；`me` 是现在这个进程的代号。
 pub fn step(plan: Option<&Plan>, me: &str, event: &Event<'_>) -> Turn {
+    if let Event::Probed { wanted: false, .. }
+    | Event::Refused { wanted: false, .. }
+    | Event::TakeOver { wanted: false, .. } = event
+    {
+        return give_up(plan, PlanStopped::GrantChanged);
+    }
     match *event {
         Event::Knock {
             by,
@@ -230,10 +254,15 @@ pub fn step(plan: Option<&Plan>, me: &str, event: &Event<'_>) -> Turn {
         Event::Probed {
             ending,
             ticket,
+            wanted: _,
             left,
             switch_on,
         } => probed(plan, me, &ending, ticket, left, switch_on),
-        Event::Refused { ending, switch_on } => refused(plan, &ending, switch_on),
+        Event::Refused {
+            ending,
+            wanted: _,
+            switch_on,
+        } => refused(plan, &ending, switch_on),
         Event::Cancel => match open(plan) {
             None => no(No::NoPlan),
             Some((plan, Open::Scheduled | Open::Triggering(_))) => {
@@ -256,31 +285,26 @@ pub fn step(plan: Option<&Plan>, me: &str, event: &Event<'_>) -> Turn {
             }
         },
         Event::SwitchOff => match open(plan) {
-            Some((plan, Open::Scheduled)) => update(plan.now(Standing::Cancelled), Then::Nothing),
-            None | Some((_, Open::Triggering(_) | Open::Cancelled)) => keep(Then::Nothing),
-        },
-        Event::GiveUp(why) => match open(plan) {
             Some((plan, Open::Scheduled | Open::Triggering(_))) => {
-                update(plan.now(Standing::Stopped(why)), Then::Nothing)
+                update(plan.now(Standing::Cancelled), Then::Nothing)
             }
             None | Some((_, Open::Cancelled)) => keep(Then::Nothing),
         },
+        Event::GiveUp(why) => give_up(plan, why),
         Event::TakeOver {
-            now,
             gone,
             probe,
             received_at,
+            wanted: _,
             left,
             switch_on,
         } => match open(plan) {
-            Some((plan, Open::Scheduled | Open::Cancelled)) => {
-                moved(plan, now, keep(Then::Nothing))
-            }
             Some((plan, Open::Triggering(_))) if gone => {
-                let turn = take_over(plan, probe, received_at, left, switch_on);
-                moved(plan, now, turn)
+                take_over(plan, probe, received_at, left, switch_on)
             }
-            None | Some((_, Open::Triggering(_))) => keep(Then::Nothing),
+            None | Some((_, Open::Scheduled | Open::Triggering(_) | Open::Cancelled)) => {
+                keep(Then::Nothing)
+            }
         },
     }
 }
@@ -361,6 +385,16 @@ impl Plan {
             Standing::Scheduled
         };
         Self { standing, ..self }
+    }
+}
+
+/// 任务不等它了。还会自己动的停下，别的不动。
+fn give_up(plan: Option<&Plan>, why: PlanStopped) -> Turn {
+    match open(plan) {
+        Some((plan, Open::Scheduled | Open::Triggering(_))) => {
+            update(plan.now(Standing::Stopped(why)), Then::Nothing)
+        }
+        None | Some((_, Open::Cancelled)) => keep(Then::Nothing),
     }
 }
 
@@ -525,20 +559,23 @@ fn refused(plan: Option<&Plan>, ending: &Ending<'_>, switch_on: bool) -> Turn {
     match open(plan) {
         None => first(ending, verdict, switch_on),
         Some((plan, Open::Cancelled)) => still_cancelled(plan, ending, verdict),
-        // 同时在路上的几条接连被拒，还是这一份。同一个池取晚的，免得试早了；别的池先空出来，就先等它。
-        Some((plan, Open::Scheduled)) => match verdict {
-            Verdict::Shut(at)
-                if (plan.pool == ending.pool && at > plan.resets_at)
-                    || (plan.pool != ending.pool && at < plan.resets_at) =>
-            {
-                update(plan.told(ending, at), Then::Nothing)
+        // 同时在路上的几条接连被拒，还是这一份。同一个池的、说的是全部账号的，取晚的，免得试早了；
+        // 别的池先空出来，就先等它。
+        Some((plan, Open::Scheduled)) => {
+            let same = plan.pool == ending.pool || ending.for_every_account();
+            match verdict {
+                Verdict::Shut(at)
+                    if (same && at > plan.resets_at) || (!same && at < plan.resets_at) =>
+                {
+                    update(plan.told(ending, at), Then::Nothing)
+                }
+                Verdict::Open
+                | Verdict::Shut(_)
+                | Verdict::Untold
+                | Verdict::Refused(_)
+                | Verdict::Unclear(_) => keep(Then::Nothing),
             }
-            Verdict::Open
-            | Verdict::Shut(_)
-            | Verdict::Untold
-            | Verdict::Refused(_)
-            | Verdict::Unclear(_) => keep(Then::Nothing),
-        },
+        }
         Some((_, Open::Triggering(_))) => keep(Then::Nothing),
     }
 }
@@ -579,22 +616,4 @@ fn take_over(
         return update(progressed.again(switch_on), Then::Nothing);
     }
     settle(plan, &ending, due, left, switch_on)
-}
-
-/// 系统时间比得知重置时间那一刻还早，就是往回拨过。两个时间一起挪过来，要等的还是当时那么久。
-fn moved(plan: &Plan, now: i64, turn: Turn) -> Turn {
-    let next = match &turn.write {
-        Write::Keep => plan,
-        Write::Update(next) | Write::Insert(next) => next,
-    };
-    if now >= next.since {
-        return turn;
-    }
-    let back = next.since.saturating_sub(now);
-    let next = Plan {
-        resets_at: next.resets_at.saturating_sub(back),
-        since: now,
-        ..next.clone()
-    };
-    update(next, turn.then)
 }

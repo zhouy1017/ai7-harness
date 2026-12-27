@@ -123,6 +123,7 @@ fn probed(outcome: &Outcome, ticket: Ticket, left: bool) -> Event<'_> {
     Event::Probed {
         ending: ending(outcome, RESET + 2 * MINUTE),
         ticket,
+        wanted: true,
         left,
         switch_on: true,
     }
@@ -186,10 +187,10 @@ fn every_state_meets_every_event() {
         late: 0,
     };
     let taken = |probe| Event::TakeOver {
-        now: RESET + DAY,
         gone: true,
         probe,
         received_at: RESET + 2 * MINUTE,
+        wanted: true,
         left: true,
         switch_on: true,
     };
@@ -203,6 +204,7 @@ fn every_state_meets_every_event() {
     const BUSY: &str = "Refuse(Busy)";
     const ROUND: &str = "Refuse(Changed(RoundChanged))";
     const HUNG: &str = "Halt(ResultUnknown)";
+    const GONE: &str = "GrantChanged Nothing";
     #[rustfmt::skip]
     let table: Vec<(&str, Event<'_>, [&str; 7])> = vec![
         // 事件                                                没有   做完了  停了    已排程             触发中（我）        触发中（别的）  已取消
@@ -225,17 +227,23 @@ fn every_state_meets_every_event() {
         ("另开又用尽", probed(&shut, anew, true),              [NEW,  NEW,   NEW,   LATER,             LATER,             N,             TOLD]),
         ("没有答完",   probed(&unclear, on_time(), true),      [N,    N,     N,     "Scheduled Nothing", "Scheduled Nothing", N,         HUNG]),
         ("另开没答完", probed(&unclear, anew, true),           [HUNG, HUNG,  HUNG,  "Scheduled Nothing", "Scheduled Nothing", N,         HUNG]),
-        ("平常的用尽", Event::Refused { ending: ending(&shut, HEARD), switch_on: true },
+        ("平常的用尽", Event::Refused { ending: ending(&shut, HEARD), wanted: true, switch_on: true },
                                                                [NEW,  NEW,   NEW,   "Scheduled Nothing", N,               N,             TOLD]),
-        ("平常的不明", Event::Refused { ending: ending(&unclear, HEARD), switch_on: true },
+        ("平常的不明", Event::Refused { ending: ending(&unclear, HEARD), wanted: true, switch_on: true },
                                                                [HUNG, HUNG,  HUNG,  N,                 N,                 N,             HUNG]),
+        ("探通，不要了", Event::Probed { ending: ending(&good, HEARD), ticket: clicked, wanted: false, left: true, switch_on: true },
+                                                               [N,    N,     N,     GONE,              GONE,              GONE,          N]),
+        ("被拒，不要了", Event::Refused { ending: ending(&shut, HEARD), wanted: false, switch_on: true },
+                                                               [N,    N,     N,     GONE,              GONE,              GONE,          N]),
         ("取消",       Event::Cancel,                          [NO,   NO,    NO,    "Cancelled Nothing", "Cancelled Nothing", "Cancelled Nothing", N]),
         ("恢复",       Event::Restore { switch_on: true },     [NO,   NO,    NO,    N,                 N,                 N,             "Scheduled Nothing"]),
         ("恢复不了",   Event::Restore { switch_on: false },    [NO,   NO,    NO,    N,                 N,                 N,             "Refuse(SwitchedOff)"]),
-        ("关总开关",   Event::SwitchOff,                       [N,    N,     N,     "Cancelled Nothing", N,               N,             N]),
+        ("关总开关",   Event::SwitchOff,                       [N,    N,     N,     "Cancelled Nothing", "Cancelled Nothing", "Cancelled Nothing", N]),
         ("不等了",     Event::GiveUp(PlanStopped::NothingLeft), [N,   N,     N,     "NothingLeft Nothing", "NothingLeft Nothing", "NothingLeft Nothing", N]),
         ("重启，没发", taken(None),                            [N,    N,     N,     N,                 "Scheduled Nothing", "Scheduled Nothing", N]),
         ("重启，不明", taken(Some(&Stage::MaybeSent)),         [N,    N,     N,     N,                 "Scheduled Nothing", "Scheduled Nothing", N]),
+        ("重启，不要了", Event::TakeOver { gone: true, probe: None, received_at: 0, wanted: false, left: true, switch_on: true },
+                                                               [N,    N,     N,     GONE,              GONE,              GONE,          N]),
     ];
     for (name, event, expected) in &table {
         for (at, (from, expected)) in columns.iter().zip(expected).enumerate() {
@@ -345,6 +353,7 @@ fn only_a_dated_refusal_for_quota_is_scheduled() {
     let ask = |outcome: &Outcome| {
         let event = Event::Refused {
             ending: ending(outcome, HEARD),
+            wanted: true,
             switch_on: true,
         };
         step(None, ME, &event)
@@ -404,6 +413,7 @@ fn only_a_dated_refusal_for_quota_is_scheduled() {
     let shut = window(Some(RESET));
     let event = Event::Refused {
         ending: ending(&shut, HEARD),
+        wanted: true,
         switch_on: false,
     };
     let new = inserted(step(None, ME, &event));
@@ -425,6 +435,7 @@ fn a_whole_pool_waits_for_its_earliest_reset() {
         };
         let event = Event::Refused {
             ending,
+            wanted: true,
             switch_on: true,
         };
         step(None, ME, &event)
@@ -459,6 +470,7 @@ fn siblings_refused_together_share_one_plan() {
         };
         let event = Event::Refused {
             ending,
+            wanted: true,
             switch_on: true,
         };
         step(Some(&scheduled()), ME, &event).write
@@ -477,6 +489,36 @@ fn siblings_refused_together_share_one_plan() {
         ("pool-2", RESET + HOUR),
     ] {
         assert_eq!(hear(pool, at), Write::Keep, "{pool} {at}");
+    }
+}
+
+/// 说的是全部账号的，时间只会往后，哪怕换成了别的池：早先那个池后来又被拒了更久，照旧的时间去试，
+/// 一个能用的账号也没有。
+#[test]
+fn an_answer_for_every_account_moves_the_plan_later() {
+    let hear = |pool, at| {
+        let outcome = window(Some(RESET + 9 * HOUR));
+        let resets_at = Some(u64::try_from(at).unwrap());
+        let ending = Ending {
+            pool,
+            exhausted: Some(StopReason::AllExhausted { resets_at }),
+            ..ending(&outcome, HEARD + 2)
+        };
+        let event = Event::Refused {
+            ending,
+            wanted: true,
+            switch_on: true,
+        };
+        step(Some(&scheduled()), ME, &event).write
+    };
+    for pool in ["pool-1", "pool-2"] {
+        let Write::Update(next) = hear(pool, RESET + HOUR) else {
+            panic!("{pool} 没有改");
+        };
+        let told = (pool, RESET + HOUR);
+        assert_eq!((next.pool.as_str(), next.resets_at), told);
+        // 迟到的旧答复不许把时间往前拨。
+        assert_eq!(hear(pool, RESET - HOUR), Write::Keep);
     }
 }
 
@@ -545,41 +587,32 @@ fn changing_the_system_clock_moves_nothing() {
     assert_eq!(again(RESET + 60 + DAY), DAY);
 }
 
-/// 关着的时候系统时间往回拨过：等的还是当时那么久，不会一直不试；再重启也不会越等越久。
+/// 开软件那一刻系统时间错在过去：等的不比原来久，错的时间不写进计划。时间改对了再开，还是原来那一刻。
 #[test]
-fn a_clock_set_back_while_closed_does_not_postpone_forever() {
-    let restarted = |plan: &Plan, now| {
-        let event = Event::TakeOver {
-            now,
-            gone: true,
-            probe: None,
-            received_at: 0,
-            left: true,
-            switch_on: true,
-        };
-        step(Some(plan), ME, &event).write
-    };
-    let wait = |plan: &Plan, wall| -Countdown::start(plan, Now { wall, steady: 0 }).late(0);
-    let year_ago = HEARD - 365 * DAY;
+fn a_wrong_clock_at_startup_is_never_written_down() {
+    let late = |plan: &Plan, wall| Countdown::start(plan, Now { wall, steady: 0 }).late(0);
     let mine = mine();
-    for plan in [scheduled(), mine] {
-        let Write::Update(moved) = restarted(&plan, year_ago) else {
-            panic!("没有挪");
-        };
-        assert_eq!(moved.standing, Standing::Scheduled);
-        assert_eq!(moved.since, year_ago);
-        assert_eq!(wait(&moved, year_ago), 3 * HOUR + 60);
-        // 过了一个钟头又重启一次，接着等剩下的，不从头等。
-        assert_eq!(restarted(&moved, year_ago + HOUR), Write::Keep);
-        assert_eq!(wait(&moved, year_ago + HOUR), 2 * HOUR + 60);
+    for wrong in [HEARD - 400 * DAY, HEARD - 8 * HOUR, HEARD] {
+        for from in [scheduled(), plan(Standing::Cancelled), mine.clone()] {
+            let event = Event::TakeOver {
+                gone: true,
+                probe: None,
+                received_at: 0,
+                wanted: true,
+                left: true,
+                switch_on: true,
+            };
+            let kept = match step(Some(&from), ME, &event).write {
+                Write::Update(plan) => plan,
+                _ => from,
+            };
+            assert_eq!((kept.resets_at, kept.since), (RESET, HEARD));
+            assert_eq!(late(&kept, wrong), -(3 * HOUR + 60));
+            // 改对了，真实只过了两个钟头：还差一个钟头多，不提前试，也不当成错过太久。
+            assert_eq!(late(&kept, HEARD + 2 * HOUR), -(HOUR + 60));
+            assert_eq!(late(&kept, RESET + 60), 0);
+        }
     }
-    assert_eq!(restarted(&scheduled(), HEARD), Write::Keep);
-    // 取消着的也挪，恢复以后等的一样长。
-    let Write::Update(moved) = restarted(&plan(Standing::Cancelled), year_ago) else {
-        panic!("没有挪");
-    };
-    assert_eq!(moved.standing, Standing::Cancelled);
-    assert_eq!(wait(&moved, year_ago), 3 * HOUR + 60);
 }
 
 /// 再被拒：改期、记次数，连着三次就停；中间接上过一次就从头数。
@@ -594,6 +627,7 @@ fn three_fruitless_tries_in_a_row_stop_it() {
         let event = Event::Probed {
             ending: ending(&shut, heard),
             ticket,
+            wanted: true,
             left: true,
             switch_on: true,
         };
@@ -642,6 +676,7 @@ fn impatient_clicks_do_not_use_up_the_tries() {
         let event = Event::Probed {
             ending: ending(&shut, HEARD + click),
             ticket,
+            wanted: true,
             left: true,
             switch_on: true,
         };
@@ -702,12 +737,14 @@ fn a_cancelled_plan_is_never_quietly_reopened() {
             Event::Probed {
                 ending: ending(&later, RESET + HOUR),
                 ticket: clicked,
+                wanted: true,
                 left: true,
                 switch_on,
             },
             // 接上以后又做了一阵，再用尽，也还是取消着。
             Event::Refused {
                 ending: ending(&later, RESET + HOUR),
+                wanted: true,
                 switch_on,
             },
         ] {
@@ -729,6 +766,7 @@ fn a_cancelled_plan_is_never_quietly_reopened() {
         let event = Event::Probed {
             ending: ending(&later, RESET + HOUR),
             ticket: on_time(),
+            wanted: true,
             left: true,
             switch_on: false,
         };
@@ -742,7 +780,7 @@ fn a_cancelled_plan_is_never_quietly_reopened() {
     assert_eq!((restored.standing, restored.idle), (Standing::Scheduled, 0));
 }
 
-/// 自己试到一半，编辑取消了任务或者自动继续：迟到的结局不开新的一份，也不接着发。
+/// 自己试到一半，编辑取消了自动继续：迟到的结局不开新的一份，也不接着发。
 #[test]
 fn a_late_answer_does_not_bring_a_plan_back() {
     let ticket = on_time();
@@ -759,6 +797,112 @@ fn a_late_answer_does_not_bring_a_plan_back() {
     }
 }
 
+/// 任务取消以后才回来的结局，不管是谁点的、哪一条的，都不让它接着跑，也不替它新排一份。
+#[test]
+fn an_answer_for_a_cancelled_task_restarts_nothing() {
+    let outcomes = [
+        done(),
+        cut_off(),
+        window(Some(RESET + 5 * HOUR)),
+        window(None),
+        no_ending(),
+        status(401),
+    ];
+    let before = [
+        None,
+        Some(stopped(PlanStopped::TooLate)),
+        Some(plan(Standing::Done)),
+        Some(plan(Standing::Cancelled)),
+        Some(scheduled()),
+    ];
+    for from in before {
+        // 编辑点了“现在就继续”，发出去了，还没答完又取消了任务。
+        let clicked = step(from.as_ref(), ME, &knock(By::Editor, 0));
+        let Then::Go(ticket) = clicked.then else {
+            panic!("没有抢到");
+        };
+        let trying = match clicked.write {
+            Write::Update(plan) => Some(plan),
+            _ => from,
+        };
+        let give_up = Event::GiveUp(PlanStopped::GrantChanged);
+        let given_up = match step(trying.as_ref(), ME, &give_up).write {
+            Write::Update(plan) => Some(plan),
+            _ => trying.clone(),
+        };
+        for outcome in &outcomes {
+            let ending = ending(outcome, RESET + 2 * MINUTE);
+            let events = [
+                Event::Probed {
+                    ending,
+                    ticket,
+                    wanted: false,
+                    left: true,
+                    switch_on: true,
+                },
+                Event::Refused {
+                    ending,
+                    wanted: false,
+                    switch_on: true,
+                },
+            ];
+            for event in &events {
+                let turn = step(given_up.as_ref(), ME, event);
+                assert_eq!(turn, keep(Then::Nothing), "{given_up:?} {event:?}");
+                // 就算计划那一行还没有跟着停，也是停下，不接着走。
+                let turn = step(trying.as_ref(), ME, event);
+                assert_eq!(turn.then, Then::Nothing, "{trying:?} {event:?}");
+                if let Write::Update(next) = turn.write {
+                    let why = PlanStopped::GrantChanged;
+                    assert_eq!(next.standing, Standing::Stopped(why));
+                } else {
+                    assert_eq!(turn.write, Write::Keep, "{trying:?} {event:?}");
+                }
+            }
+        }
+    }
+    // 重启时才发现的也一样。
+    for left in [true, false] {
+        let event = Event::TakeOver {
+            gone: true,
+            probe: Some(&Stage::Received(done())),
+            received_at: RESET + 2 * MINUTE,
+            wanted: false,
+            left,
+            switch_on: true,
+        };
+        let turn = step(Some(&mine()), ME, &event);
+        assert_eq!(show(&turn), "GrantChanged Nothing");
+    }
+}
+
+/// 到点时账号被占着，一条还没有发，编辑关了总开关：账号空出来也不发。编辑自己点的那一次照样试完。
+#[test]
+fn the_switch_also_stops_a_try_still_waiting_for_the_account() {
+    let check = |plan: &Plan, found, ticket| {
+        let event = Event::Checked {
+            found,
+            ticket,
+            late: 8 * MINUTE,
+        };
+        step(Some(plan), ME, &event)
+    };
+    let waiting = on_time();
+    let turn = check(&mine(), Checked::Busy, waiting);
+    assert_eq!(turn, keep(Then::CheckAgain));
+    let off = updated(step(Some(&mine()), ME, &Event::SwitchOff));
+    assert_eq!(off.standing, Standing::Cancelled);
+    assert_eq!(check(&off, Checked::Fits, waiting), keep(Then::Nothing));
+    let good = done();
+    let answer = probed(&good, waiting, true);
+    assert_eq!(step(Some(&off), ME, &answer), keep(Then::Nothing));
+
+    let clicked = ticket(Some(&scheduled()), By::Editor, 0);
+    assert_eq!(check(&off, Checked::Fits, clicked), keep(Then::Send));
+    let answer = probed(&good, clicked, true);
+    assert_eq!(step(Some(&off), ME, &answer), keep(Then::Resume));
+}
+
 /// 重启接手：没有发出去的重新排，说不清的只挂那一条，有回执的照回执办。哪一种都不直接接着发。
 #[test]
 fn a_leftover_try_is_settled_by_how_far_it_got() {
@@ -770,10 +914,10 @@ fn a_leftover_try_is_settled_by_how_far_it_got() {
     };
     let restart = |idle, gone, probe: Option<&Stage>, left| {
         let event = Event::TakeOver {
-            now: RESET + 6 * HOUR,
             gone,
             probe,
             received_at: RESET + 2 * MINUTE,
+            wanted: true,
             left,
             switch_on: true,
         };
@@ -813,10 +957,10 @@ fn a_leftover_try_is_settled_by_how_far_it_got() {
     }
     // 总开关关着的，不重新排上。
     let event = Event::TakeOver {
-        now: RESET + HOUR,
         gone: true,
         probe: None,
         received_at: 0,
+        wanted: true,
         left: true,
         switch_on: false,
     };
@@ -825,6 +969,205 @@ fn a_leftover_try_is_settled_by_how_far_it_got() {
     // 每次一发软件就崩：第三次停下，不把整本书一条条都挂起来。
     let turn = restart(2, true, Some(&sent), true);
     assert_eq!(show(&turn), "NoProgress Nothing");
+}
+
+/// 照 `mod.rs` 写的用法接起来的一个任务。
+#[derive(Debug, Clone)]
+struct World {
+    plan: Option<Plan>,
+    task: Task,
+    switch_on: bool,
+    /// 在试的那一次的凭条，和发出去了没有。
+    trying: Option<(Ticket, bool)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Task {
+    Halted,
+    Running,
+    Cancelled,
+}
+
+impl World {
+    /// 过一遍，计划和任务一起改。放行了不该放的，在这里红。
+    fn meet(&self, event: &Event<'_>) -> (Self, Then) {
+        let Turn { write, then } = step(self.plan.as_ref(), ME, event);
+        let said = format!("{self:#?}\n{event:#?}\n{write:#?}\n{then:?}");
+        let goes = matches!(then, Then::Send | Then::Resume);
+        let starts = goes || matches!(then, Then::Halt(_)) || matches!(write, Write::Insert(_));
+        assert!(
+            self.task != Task::Cancelled || !starts,
+            "任务取消了\n{said}"
+        );
+        let asked = self
+            .trying
+            .is_some_and(|(ticket, _)| ticket.by == By::Editor);
+        let by_itself = self.switch_on && self.pending();
+        assert!(!goes || asked || by_itself, "没有人叫它做\n{said}");
+
+        let mut next = self.clone();
+        if let Write::Update(plan) | Write::Insert(plan) = write {
+            // 时间在这里不要紧，写成一样的，走得完。
+            next.plan = Some(Plan {
+                resets_at: RESET,
+                since: HEARD,
+                rescheduled: 0,
+                ..plan
+            });
+        }
+        match then {
+            Then::Resume => next.task = Task::Running,
+            Then::Halt(_) => next.task = Task::Halted,
+            _ => {}
+        }
+        (next, then)
+    }
+
+    fn state(&self) -> Option<PlanState> {
+        Some(self.plan.as_ref()?.standing.state())
+    }
+
+    /// 计划还会自己动。
+    fn pending(&self) -> bool {
+        use PlanState::{Scheduled, Triggering};
+        matches!(self.state(), Some(Scheduled | Triggering))
+    }
+
+    fn over(self, trying: Option<(Ticket, bool)>) -> Self {
+        Self { trying, ..self }
+    }
+
+    /// 接下来可能出的每一件事。
+    fn futures(&self) -> Vec<Self> {
+        let wanted = self.task != Task::Cancelled;
+        let switch_on = self.switch_on;
+        let [good, shut, unclear, no_key] = [
+            done(),
+            window(Some(RESET + 5 * HOUR)),
+            no_ending(),
+            status(401),
+        ];
+        let heard = |outcome| ending(outcome, RESET + 2 * MINUTE);
+        let mut next = Vec::new();
+        match self.trying {
+            None => {
+                for by in [By::Timer, By::Editor] {
+                    let event = Event::Knock {
+                        by,
+                        late: 0,
+                        switch_on,
+                    };
+                    // 正在做的任务，页面上没有“现在就继续”。
+                    if by == By::Editor && self.task == Task::Running {
+                        continue;
+                    }
+                    let (world, then) = self.meet(&event);
+                    next.push(match then {
+                        Then::Go(ticket) => world.over(Some((ticket, false))),
+                        _ => world,
+                    });
+                }
+            }
+            Some((ticket, false)) => {
+                let gone = Checked::Changed(PlanStopped::GrantChanged);
+                let found = [Checked::Fits, Checked::Busy, gone];
+                for found in found.into_iter().skip(if wanted { 0 } else { 2 }) {
+                    let event = Event::Checked {
+                        found,
+                        ticket,
+                        late: 0,
+                    };
+                    let (world, then) = self.meet(&event);
+                    next.push(match then {
+                        Then::Send => world.over(Some((ticket, true))),
+                        Then::CheckAgain => world,
+                        _ => world.over(None),
+                    });
+                }
+            }
+            Some((ticket, true)) => {
+                for outcome in [&good, &shut, &unclear, &no_key] {
+                    let event = Event::Probed {
+                        ending: heard(outcome),
+                        ticket,
+                        wanted,
+                        left: true,
+                        switch_on,
+                    };
+                    next.push(self.meet(&event).0.over(None));
+                }
+            }
+        }
+        // 路上还有平常的几条，随时会被拒。
+        let refused = Event::Refused {
+            ending: heard(&shut),
+            wanted,
+            switch_on,
+        };
+        next.push(self.meet(&refused).0);
+        if self.task == Task::Halted {
+            next.push(self.meet(&Event::Cancel).0);
+            next.push(self.meet(&Event::Restore { switch_on }).0);
+        }
+        let mut switched = self.meet(&Event::SwitchOff).0;
+        switched.switch_on = false;
+        next.push(switched);
+        next.push(Self {
+            switch_on: true,
+            ..self.clone()
+        });
+        let give_up = Event::GiveUp(PlanStopped::GrantChanged);
+        let mut cancelled = self.meet(&give_up).0;
+        cancelled.task = Task::Cancelled;
+        next.push(cancelled);
+        // 断电，再开软件。
+        let received = Stage::Received(good.clone());
+        let on_disk = match self.trying {
+            Some((_, true)) => vec![Some(&Stage::MaybeSent), Some(&received)],
+            _ => vec![None, Some(&Stage::Registered)],
+        };
+        for (probe, left) in on_disk.iter().flat_map(|one| [(*one, true), (*one, false)]) {
+            let event = Event::TakeOver {
+                gone: true,
+                probe,
+                received_at: RESET + 2 * MINUTE,
+                wanted,
+                left,
+                switch_on,
+            };
+            let restarted = self.clone().over(None);
+            next.push(restarted.meet(&event).0);
+        }
+        next
+    }
+}
+
+/// 点、查、答、取消、关开关、断电，先后怎么凑都走一遍：取消了的任务不再动，没有人叫的不发，也没有停在
+/// 半路上再也没人管的。
+#[test]
+fn no_order_of_events_restarts_or_strands_a_task() {
+    let mut todo = vec![World {
+        plan: None,
+        task: Task::Running,
+        switch_on: true,
+        trying: None,
+    }];
+    let mut seen = BTreeSet::new();
+    while let Some(world) = todo.pop() {
+        if !seen.insert(format!("{world:?}")) {
+            continue;
+        }
+        let quiet = !world.pending();
+        assert!(quiet || world.task != Task::Cancelled, "{world:#?}");
+        assert!(quiet || world.switch_on, "开关关了还排着\n{world:#?}");
+        if world.trying.is_none() {
+            assert_ne!(world.state(), Some(PlanState::Triggering), "{world:#?}");
+            let stranded = world.task == Task::Halted && world.state() == Some(PlanState::Done);
+            assert!(!stranded, "说接上了，任务还停着\n{world:#?}");
+        }
+        todo.extend(world.futures());
+    }
+    assert!(seen.len() > 100, "只走到 {} 种", seen.len());
 }
 
 /// 三路同时来只放一条，谁先谁后都是同一个；选不上的都有答复。
@@ -902,6 +1245,35 @@ fn tasks_on_one_pool_wait_for_one_probe() {
         Outcome::Refused(Refusal::ContextTooLong),
     ] {
         assert!(!shared(&outcome), "{outcome:?}");
+    }
+}
+
+/// 前一个的结局不能共用，等着的再选一个：它早就是“触发中”，再敲门敲不开，拿原来的凭条复查了就能发。
+#[test]
+fn a_waiting_one_goes_on_with_the_ticket_it_has() {
+    let [first, next] = [(); 2].map(|()| TaskId::random());
+    for by in [By::Timer, By::Patrol, By::Editor] {
+        let ticket = ticket(Some(&scheduled()), by, 0);
+        let waiting = Claim {
+            task: next,
+            ticket,
+            queue: 2,
+        };
+        assert_eq!(
+            pick(Some(first), &[waiting]),
+            [Reply::Share { with: first }]
+        );
+        let trying = updated(step(Some(&scheduled()), ME, &knock(by, 0)));
+        assert!(!shared(&no_ending()));
+        assert_eq!(pick(None, &[waiting]), [Reply::Go]);
+        let again = step(Some(&trying), ME, &knock(by, 0));
+        assert!(!matches!(again.then, Then::Go(_)));
+        let event = Event::Checked {
+            found: Checked::Fits,
+            ticket,
+            late: MINUTE,
+        };
+        assert_eq!(step(Some(&trying), ME, &event), keep(Then::Send));
     }
 }
 

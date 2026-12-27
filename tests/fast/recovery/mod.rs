@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use ai7_model::{
-    probe::{Cooling, Member, PoolId, Recovery, RotationPool, Same, Step},
+    probe::{Cooling, Member, PoolId, Recovery, RotationPool, Same, Step, StopReason},
     send::{Attempt, Outcome, Refusal, Stage, UnknownReason, after_restart, may_register},
 };
 use ai7_protocol::{
@@ -206,6 +206,7 @@ impl Run {
                 received_at: at,
             },
             ticket,
+            wanted: true,
             left: true,
             switch_on: true,
         });
@@ -434,10 +435,10 @@ fn leftover_attempt(input: &Value, expected: &Value) {
         idle: 0,
     };
     let event = Event::TakeOver {
-        now: heard + 2 * 3600,
         gone,
         probe: Some(&stage),
         received_at: heard + 3700,
+        wanted: true,
         left: false,
         switch_on: true,
     };
@@ -457,10 +458,10 @@ fn stale_triggering(input: &Value, expected: &Value) {
     let stage: Stage = serde_json::from_value(old["stage_on_disk"].clone()).unwrap();
     let left = input["pending_items"].as_array().unwrap();
     let take_over = |left| Event::TakeOver {
-        now: number(&input["now"]),
         gone: is(&old["sender_is_gone"]),
         probe: Some(&stage),
         received_at: 0,
+        wanted: true,
         left,
         switch_on: true,
     };
@@ -542,10 +543,10 @@ fn one_probe_for_two_tasks(input: &Value, expected: &Value) {
     }
 }
 
-/// 两个账号先后用尽：真的轮换池说没有可换的了，排的是最早的那个时间，不是最后被拒的那个。
-#[test]
-fn a_real_pool_hands_over_its_earliest_reset() {
-    const NOW: u64 = 1_787_191_300;
+const NOW: u64 = 1_787_191_300;
+
+/// 两个账号，各是一份额度。
+fn two_accounts() -> RotationPool {
     let member = |account: &str| Member {
         account: account.into(),
         same: Same {
@@ -557,33 +558,90 @@ fn a_real_pool_hands_over_its_earliest_reset() {
         },
         quota_pool_id: Some(PoolId(format!("quota-{account}"))),
     };
-    let pool = RotationPool::new(vec![member("a"), member("b")]).unwrap();
-    let window = |after| Refusal::WindowExhausted {
+    RotationPool::new(vec![member("a"), member("b")]).unwrap()
+}
+
+fn shut(after: u64) -> Refusal {
+    Refusal::WindowExhausted {
         resets_at: Some(NOW + after),
-    };
-    for last in [window(7200), Refusal::BalanceExhausted] {
-        let mut cooling = Cooling::default();
-        let mut recovery = Recovery::new(&pool);
-        let first = recovery.after("a", &window(3600), &mut cooling, NOW);
-        assert_eq!(first, Step::SwitchTo("b".into()));
-        let Step::Stop(exhausted) = recovery.after("b", &last, &mut cooling, NOW) else {
-            panic!("没有可换的了");
-        };
-        let outcome = Outcome::Refused(last);
-        let ending = Ending {
-            outcome: &outcome,
-            pool: "quota-b",
-            exhausted: Some(exhausted),
-            received_at: i64::try_from(NOW).unwrap(),
-        };
-        let event = Event::Refused {
-            ending,
-            switch_on: true,
-        };
-        let Write::Insert(plan) = step(None, ME, &event).write else {
-            panic!("没有排上");
-        };
-        assert_eq!(plan.resets_at, i64::try_from(NOW).unwrap() + 3600);
-        assert_eq!(plan.standing, Standing::Scheduled);
     }
+}
+
+/// 平常的一条被拒，两个账号都用尽了，照 [`Ending::pool`] 说的填。
+fn refused_everywhere(
+    plan: Option<&Plan>,
+    pool: &RotationPool,
+    account: &str,
+    last: Refusal,
+    cooling: &mut Cooling,
+) -> Write {
+    let mut recovery = Recovery::new(pool);
+    let Step::Stop(exhausted) = recovery.after(account, &last, cooling, NOW) else {
+        panic!("还有可换的");
+    };
+    let StopReason::AllExhausted { resets_at } = exhausted else {
+        panic!("没有全用尽");
+    };
+    let first = pool.pick(account, cooling, resets_at.unwrap()).unwrap();
+    let owner = pool_of(pool, first);
+    let ending = Ending {
+        outcome: &Outcome::Refused(last),
+        pool: &owner,
+        exhausted: Some(exhausted),
+        received_at: i64::try_from(NOW).unwrap(),
+    };
+    let event = Event::Refused {
+        ending,
+        wanted: true,
+        switch_on: true,
+    };
+    step(plan, ME, &event).write
+}
+
+fn pool_of(pool: &RotationPool, account: &str) -> String {
+    let member = pool.members().iter().find(|one| one.account == account);
+    member.unwrap().quota_pool_id.clone().unwrap().0
+}
+
+/// 两个账号先后用尽：排的是最早的那个时间，池也写那一个的，不写最后被拒的那个。不然两个任务等的是同一个账号，
+/// 拿的却是两把锁，到点各发一条。
+#[test]
+fn a_real_pool_hands_over_its_earliest_reset() {
+    let pool = two_accounts();
+    for last in [shut(7200), Refusal::BalanceExhausted] {
+        let mut cooling = Cooling::default();
+        let first = Recovery::new(&pool).after("a", &shut(3600), &mut cooling, NOW);
+        assert_eq!(first, Step::SwitchTo("b".into()));
+        // 一个任务最后被拒的是 b，另一个任务路上那一条被拒的是 a。
+        for (account, refusal) in [("b", last), ("a", shut(3600))] {
+            let write = refused_everywhere(None, &pool, account, refusal, &mut cooling);
+            let Write::Insert(plan) = write else {
+                panic!("没有排上");
+            };
+            assert_eq!(plan.resets_at, i64::try_from(NOW).unwrap() + 3600);
+            assert_eq!(plan.standing, Standing::Scheduled);
+            assert_eq!(plan.pool, "quota-a", "{account} 最后被拒");
+            // 到点能用的就是它。
+            let next = pool.pick("b", &cooling, NOW + 3600).unwrap();
+            assert_eq!(pool_of(&pool, next), plan.pool);
+        }
+    }
+}
+
+/// 排好了等 a，a 又说还要更久，b 先空出来：改等 b。照旧的时间去试，一个能用的账号也没有。
+#[test]
+fn a_plan_follows_the_account_that_frees_up_first() {
+    let pool = two_accounts();
+    let mut cooling = Cooling::default();
+    Recovery::new(&pool).after("a", &shut(3600), &mut cooling, NOW);
+    let write = refused_everywhere(None, &pool, "b", shut(7200), &mut cooling);
+    let Write::Insert(plan) = write else {
+        panic!("没有排上");
+    };
+    let write = refused_everywhere(Some(&plan), &pool, "a", shut(9000), &mut cooling);
+    let Write::Update(plan) = write else {
+        panic!("没有改");
+    };
+    let at = i64::try_from(NOW).unwrap() + 7200;
+    assert_eq!((plan.pool.as_str(), plan.resets_at), ("quota-b", at));
 }

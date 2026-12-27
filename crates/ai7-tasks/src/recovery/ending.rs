@@ -12,7 +12,11 @@ use super::limits;
 #[derive(Debug, Clone, Copy)]
 pub struct Ending<'a> {
     pub outcome: &'a Outcome,
-    /// 用的是哪个额度池，或者官方客户端的哪个登录。
+    /// 重置时间是哪个额度池的，或者官方客户端的哪个登录的。
+    ///
+    /// 一般就是这一条用的那个。`exhausted` 说几个账号全用尽了的，填最早空出来的那个，不填最后被拒的那个：
+    /// 拿它给的时间去问 [`RotationPool::pick`](ai7_model::probe::RotationPool::pick)，挑中的账号就是。
+    /// 填错了，等同一个账号的两个任务拿的是两把锁，到点各发一条。
     pub pool: &'a str,
     /// 有轮换池的，填 [`Recovery::after`](ai7_model::probe::Recovery::after) 说的为什么不再换：
     /// 几个账号全用尽时，最早的重置时间在它里面。没有轮换池的空着。
@@ -68,6 +72,11 @@ impl Ending<'_> {
             Some(StopReason::AllExhausted { resets_at }) => Some(resets_at),
             Some(StopReason::NotExhausted | StopReason::NotAMember) | None => None,
         }
+    }
+
+    /// 时间说的是全部账号，不只是被拒的那一个。
+    pub(super) fn for_every_account(&self) -> bool {
+        self.earliest().is_some()
     }
 
     /// 已经过去的、超过 31 天的，当作没有给。

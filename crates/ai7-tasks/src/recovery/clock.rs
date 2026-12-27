@@ -18,7 +18,10 @@ pub struct Now {
 /// 开的那一刻看一次系统时间，算出还差多久，以后只看走得稳的那个钟。所以软件开着的时候，系统时间
 /// 往前跳不会提前试，往回拨也不会一直不试。
 ///
-/// 软件关着的时候往前跳，看不出来：和真的过了那么久一个样。最多是早试一条，被拒了照样改期。
+/// 开的那一刻系统时间错在过去的，最多等满得知重置时间时要等的那么久。错的时间哪里也不写，改对以后再开，
+/// 还是原来的继续时刻。
+///
+/// 软件关着的时候往前跳，看不出来：和真的过了那么久一个样。早试了一条，被拒了照样改期。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Countdown {
     /// 走得稳的那个钟数到这里，就是继续时刻。
@@ -26,9 +29,9 @@ pub struct Countdown {
 }
 
 impl Countdown {
-    /// 重启后读出来的，先过一遍 [`Event::TakeOver`](super::Event::TakeOver) 再开。
     pub fn start(plan: &Plan, now: Now) -> Self {
-        let wait = plan.continue_at().saturating_sub(now.wall);
+        let until = |from| plan.continue_at().saturating_sub(from);
+        let wait = until(now.wall).min(until(plan.since));
         Self {
             due: now.steady.saturating_add(wait),
         }
