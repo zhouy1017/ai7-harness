@@ -30,6 +30,7 @@ import {
   type Got,
   inHand,
   type List,
+  neverReviewed,
   type Review,
   useList,
 } from "./reads";
@@ -51,11 +52,6 @@ export function Head(props: Props) {
   const { session, reviews, chapters, brief, act, open } = props;
   const task = inHand(reviews)?.value.task;
   const { all, done } = progressOf(chapters);
-  // 只是变了、正在重新读的，照上一次的说，不闪。
-  const none =
-    reviews.state === "sure" ||
-    (reviews.state === "unsure" &&
-      reviews.doubts.every(({ why }) => why === "changed"));
   return (
     <section class="ai7-panel" aria-label="审阅进度">
       <Say got={reviews} of="reviews" quiet={!task} />
@@ -65,7 +61,7 @@ export function Head(props: Props) {
         <>
           <div class="ai7-row">
             <h2>
-              {none
+              {neverReviewed(reviews)
                 ? `还没有审过${chapters.state === "sure" ? ` · 共 ${all.length} 章` : ""}`
                 : reviews.state === "reading" || doubted(reviews, "more")
                   ? "正在看审到哪里了…"
@@ -84,7 +80,12 @@ export function Head(props: Props) {
           <Segments chapters={chapters} />
         </>
       )}
-      <StandardRow session={session} brief={brief} task={task} act={act} />
+      <StandardRow
+        session={session}
+        brief={brief}
+        reviews={reviews}
+        act={act}
+      />
     </section>
   );
 }

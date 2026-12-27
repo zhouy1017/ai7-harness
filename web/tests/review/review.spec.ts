@@ -35,6 +35,7 @@ import {
   QUOTE,
   sample,
   sent,
+  settle,
   task,
 } from "./page";
 
@@ -373,6 +374,33 @@ for (const [how, quit] of [
   });
 }
 
+test("等手头的字存好时又点了另一处缺口：先点的那一处不交", async ({ page }) => {
+  await mount(page, {}, typeUnsaved(page));
+  await button(page, "覆盖与缺口").click();
+  const fill = (region: string) =>
+    page
+      .getByRole("region", { name: region })
+      .getByRole("button", { name: "补查这一部分" })
+      .click();
+  const box = dialog(page);
+  await fill("还有缺口的地方");
+  await box.getByRole("button", { name: "开始补查" }).click();
+  await expect(box).toContainText("正在存手头的字…");
+  await fill("改动以后没查的段落");
+  await expect(box).toContainText("只补《三　信》");
+  await expect(box).not.toContainText("正在存手头的字…");
+  await saveNow(page);
+  await page.waitForTimeout(500);
+  expect(await sent(page, "tasks.start")).toHaveLength(0);
+  await box.getByRole("button", { name: "开始补查" }).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  expect((await sent(page, "tasks.start"))[0]!.params.request.range).toEqual({
+    kind: "gaps",
+    chapters: ["c3"],
+    states: ["changed"],
+  });
+});
+
 test("双击开始只交一次", async ({ page }) => {
   await mount(page, { tasks: [] });
   await button(page, "开始审阅").click();
@@ -380,6 +408,25 @@ test("双击开始只交一次", async ({ page }) => {
   await expect(dialog(page)).toHaveCount(0);
   await page.waitForTimeout(300);
   expect(await sent(page, "tasks.start")).toHaveLength(1);
+});
+
+test("页面还没来得及变灰就点了第二下：接着做、改标准也只交一次", async ({
+  page,
+}) => {
+  await mount(page);
+  const twice = (name: string) =>
+    button(page, name).evaluate((one: HTMLButtonElement) => {
+      one.click();
+      one.click();
+    });
+  await twice("接着做");
+  await expect.poll(() => sent(page, "tasks.change")).toHaveLength(1);
+  await page.getByRole("button", { name: /^审阅标准：/ }).click();
+  await twice("存下");
+  await expect.poll(() => sent(page, "brief.set_standard")).toHaveLength(1);
+  await settle(page);
+  expect(await sent(page, "tasks.change")).toHaveLength(1);
+  expect(await sent(page, "brief.set_standard")).toHaveLength(1);
 });
 
 test("字一直没存好：不开始，说清楚", async ({ page }) => {

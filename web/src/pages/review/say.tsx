@@ -77,7 +77,8 @@ function Failed({
   );
 }
 
-function Lasting({ children }: { children: ComponentChildren }) {
+/** 半秒还没过去的不摆。 */
+export function Lasting({ children }: { children: ComponentChildren }) {
   const [due, setDue] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setDue(true), SOON_MS);

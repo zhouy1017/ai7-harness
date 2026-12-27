@@ -62,6 +62,10 @@ export function inHand<Value>(
 export const doubted = (got: Got<unknown>, ...whys: Doubt["why"][]): boolean =>
   got.state === "unsure" && got.doubts.some(({ why }) => whys.includes(why));
 
+/** 旁边摆着“再试一次”的那几种。 */
+export const retryable = (got: Got<unknown>): boolean =>
+  got.state === "failed" || doubted(got, "stale", "broken");
+
 /** 有一条说不准的就是 `unsure`。 */
 const weigh = <Value>(
   value: Value,
@@ -231,6 +235,16 @@ export function useFresh<Name extends ReadOp["name"]>(
 export interface Review {
   /** 说得准的时候空着，就是还没有审过。 */
   task: TaskSummary | undefined;
+}
+
+/** 说得准还没有审过。只是变了、正在重新读的，照上一次的说，页面不闪。 */
+export function neverReviewed(reviews: Got<Review>): boolean {
+  if (inHand(reviews)?.value.task) return false;
+  return (
+    reviews.state === "sure" ||
+    (reviews.state === "unsure" &&
+      reviews.doubts.every(({ why }) => why === "changed"))
+  );
 }
 
 /**
