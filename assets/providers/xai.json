@@ -21,7 +21,7 @@
         "output": ["completion_tokens", "completion_tokens_details.reasoning_tokens"],
         "thinking": ["completion_tokens_details.reasoning_tokens"]
       },
-      "errors": { "rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知" },
+      "errors": { "order": ["window", "balance", "context_too_long", "rate_limit"], "rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知" },
       "src": ["api", "sdk", "chat", "cache", "cache-usage", "rate", "debug"]
     },
     {
@@ -30,6 +30,7 @@
       "auth": { "header": "authorization", "prefix": "Bearer " },
       "headers": [],
       "output_limit_field": "max_output_tokens",
+      "web_search_tool": { "type": "web_search" },
       "cache": { "mode": "自动", "marker": "无" },
       "usage": {
         "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
@@ -37,8 +38,8 @@
         "output": ["output_tokens", "output_tokens_details.reasoning_tokens"],
         "thinking": ["output_tokens_details.reasoning_tokens"]
       },
-      "errors": { "rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知" },
-      "src": ["api", "sdk", "responses", "cache", "cache-usage", "rate", "debug"]
+      "errors": { "order": ["window", "balance", "context_too_long", "rate_limit"], "rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知" },
+      "src": ["api", "sdk", "responses", "cache", "cache-usage", "rate", "debug", "tools"]
     }
   ],
   "models": [
@@ -96,7 +97,7 @@
     }
   ],
   "model_list": { "url": "https://api.grok.com/v1/models", "format": "ChatCompletions", "src": ["list"] },
-  "balance": { "url": "未知", "src": ["balance", "api"] },
+  "balance": { "url": "模型密钥查不了", "src": ["balance", "api"] },
   "sources": {
     "api": { "url": "https://docs.grok.com/developers/api-reference", "read": "2026-12-27" },
     "sdk": { "url": "https://github.com/xai-org/xai-sdk-ts/pull/74", "read": "2026-12-27" },
@@ -147,7 +148,6 @@
     "/models/0/max_output_tokens": { "pages": ["grok47", "grok43", "pricing", "chat"], "note": "只写了上限参数的默认值 128000，没写模型最大输出" },
     "/models/0/cache_min_tokens": { "pages": ["cache", "cache-usage", "pricing"] },
     "/models/1/max_output_tokens": { "pages": ["grok47", "grok43", "pricing", "chat"], "note": "只写了上限参数的默认值 128000，没写模型最大输出" },
-    "/models/1/cache_min_tokens": { "pages": ["cache", "cache-usage", "pricing"] },
-    "/balance/url": { "pages": ["balance", "api"], "note": "有公开接口，但要另发的管理密钥和团队编号，现在的格式写不下" }
+    "/models/1/cache_min_tokens": { "pages": ["cache", "cache-usage", "pricing"] }
   }
 }

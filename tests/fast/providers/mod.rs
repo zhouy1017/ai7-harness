@@ -27,6 +27,9 @@ const EXPECTED: [&str; 17] = [
 
 const UNKNOWN: &str = "未知";
 const ABSENT: &str = "厂商未提供";
+/// 只用于查余额：官方有接口，但要另外的管理密钥或云账号，模型密钥查不了。
+const OTHER_KEY: &str = "模型密钥查不了";
+const CLASSES: [&str; 4] = ["rate_limit", "balance", "window", "context_too_long"];
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/providers")
@@ -227,8 +230,14 @@ impl Check {
             "errors",
             "src",
         ];
-        if self.object(at, value, &fields, &[]).is_none() {
+        if self
+            .object(at, value, &fields, &["web_search_tool"])
+            .is_none()
+        {
             return;
+        }
+        if let Some(tool) = value.get("web_search_tool") {
+            self.search_tool(&format!("{at}/web_search_tool"), tool, &[]);
         }
         self.format(&format!("{at}/format"), &value["format"]);
         if value["base_url"] != UNKNOWN {
@@ -255,19 +264,8 @@ impl Check {
             &value["output_limit_field"],
         );
 
-        let cache = &value["cache"];
         let here = format!("{at}/cache");
-        self.object(&here, cache, &["mode", "marker"], &[]);
-        self.one_of(
-            &here,
-            &cache["mode"],
-            &["自动", "显式标记", "两者", "无", UNKNOWN],
-        );
-        self.text(&here, &cache["marker"]);
-        if (cache["mode"] == "显式标记" || cache["mode"] == "两者") && cache["marker"] == "无"
-        {
-            self.fail(&here, "要显式标记就得写标记字段");
-        }
+        self.cache(&here, &value["cache"], &[]);
 
         let usage = &value["usage"];
         let items = ["fresh", "cache_read", "output", "thinking"];
@@ -291,9 +289,11 @@ impl Check {
         }
 
         let errors = &value["errors"];
-        let classes = ["rate_limit", "balance", "window", "context_too_long"];
-        self.object(&format!("{at}/errors"), errors, &classes, &[]);
-        for class in classes {
+        let mut required = CLASSES.to_vec();
+        required.push("order");
+        self.object(&format!("{at}/errors"), errors, &required, &[]);
+        self.precedence(&format!("{at}/errors"), errors);
+        for class in CLASSES {
             let at = format!("{at}/errors/{class}");
             let value = &errors[class];
             if value == UNKNOWN || value == ABSENT {
@@ -323,7 +323,72 @@ impl Check {
         self.keys(&format!("{at}/src"), &value["src"]);
     }
 
-    fn model(&mut self, at: &str, value: &Value, offered: &[&Value]) {
+    /// `also` 是模型上的例外多带的键。
+    fn cache(&mut self, at: &str, value: &Value, also: &[&str]) {
+        let mut required = vec!["mode", "marker"];
+        required.extend(also);
+        self.object(at, value, &required, &[]);
+        self.one_of(
+            at,
+            &value["mode"],
+            &["自动", "显式标记", "两者", "无", UNKNOWN],
+        );
+        self.text(at, &value["marker"]);
+        if (value["mode"] == "显式标记" || value["mode"] == "两者") && value["marker"] == "无"
+        {
+            self.fail(at, "要显式标记就得写标记字段");
+        }
+    }
+
+    /// 联网工具的名字：放进 `tools` 的写 `type`（有的还要 `name`），请求体字段写 `field`。
+    fn search_tool(&mut self, at: &str, value: &Value, also: &[&str]) {
+        let by_field = value.get("field").is_some();
+        let mut required = vec![if by_field { "field" } else { "type" }];
+        required.extend(also);
+        let optional: &[&str] = if by_field { &[] } else { &["name"] };
+        if let Some(map) = self.object(at, value, &required, optional) {
+            for (key, item) in map {
+                if !also.contains(&key.as_str()) {
+                    self.text(at, item);
+                }
+            }
+        }
+    }
+
+    /// 按 `order` 判应答：时段额度和余额要先于限流，每条规则造出的应答都落在自己那一类。
+    fn precedence(&mut self, at: &str, errors: &Value) {
+        let order: Vec<&str> = errors["order"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let sorted: BTreeSet<&str> = order.iter().copied().collect();
+        if order.len() != CLASSES.len() || sorted != BTreeSet::from(CLASSES) {
+            self.fail(at, "order 要把四类各写一次");
+            return;
+        }
+        let place = |class: &str| order.iter().position(|c| *c == class);
+        if place("window") > place("rate_limit") || place("balance") > place("rate_limit") {
+            self.fail(at, "时段额度和余额要先判，再判限流");
+        }
+        for class in CLASSES {
+            for rule in errors[class].as_array().into_iter().flatten() {
+                for (status, body) in responses(rule, &errors["rate_limit"]) {
+                    let found = classify(errors, status, &body);
+                    if found != Some(class) {
+                        self.fail(
+                            at,
+                            &format!("{class} 的应答 {status} {body} 判成 {found:?}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn model(&mut self, at: &str, value: &Value, endpoints: &[Value]) {
+        let offered: Vec<&Value> = endpoints.iter().map(|e| &e["format"]).collect();
         let fields = [
             "id",
             "display_name",
@@ -337,7 +402,8 @@ impl Check {
             "legacy",
             "src",
         ];
-        if self.object(at, value, &fields, &[]).is_none() {
+        let exceptions = ["cache", "web_search_tool"];
+        if self.object(at, value, &fields, &exceptions).is_none() {
             return;
         }
         self.text(&format!("{at}/id"), &value["id"]);
@@ -370,7 +436,18 @@ impl Check {
                 }
             }
         }
-        self.flag(&format!("{at}/tools"), &value["tools"]);
+        // 只有部分格式能调工具时写格式名单。
+        match value["tools"].as_array() {
+            Some(list) => {
+                if list.is_empty()
+                    || list.len() >= formats.len()
+                    || list.iter().any(|f| !formats.contains(f))
+                {
+                    self.fail(&format!("{at}/tools"), "要是 formats 里的一部分");
+                }
+            }
+            None => self.flag(&format!("{at}/tools"), &value["tools"]),
+        }
         self.flag(&format!("{at}/legacy"), &value["legacy"]);
         if value["web_search"] != UNKNOWN {
             let at = format!("{at}/web_search");
@@ -382,8 +459,136 @@ impl Check {
                 self.fail(&at, "格式不在这个模型的 formats 里");
             }
         }
+        for key in exceptions {
+            let Some(list) = value.get(key) else {
+                continue;
+            };
+            let at = format!("{at}/{key}");
+            for item in self.list(&at, list) {
+                let format = &item["format"];
+                let searches = value["web_search"]
+                    .as_array()
+                    .is_some_and(|list| list.contains(format));
+                if !formats.contains(format) || (key == "web_search_tool" && !searches) {
+                    self.fail(&at, "例外里的格式这个模型用不上");
+                    continue;
+                }
+                if key == "cache" {
+                    self.cache(&at, item, &["format"]);
+                } else {
+                    self.search_tool(&at, item, &["format"]);
+                }
+                let mut bare = item.clone();
+                bare.as_object_mut().map(|map| map.remove("format"));
+                let endpoint = endpoints.iter().find(|e| e["format"] == *format);
+                if endpoint.is_some_and(|e| e[key] == bare) {
+                    self.fail(&at, "和端点写的一样，不用写例外");
+                }
+            }
+        }
         self.keys(&format!("{at}/src"), &value["src"]);
     }
+}
+
+/// 照一条规则造应答：只带规则要看的内容；同状态码的限流规则看别的字段时再带上它。
+/// 数字错误码另造一份整数的。
+fn responses(rule: &Value, rate_limit: &Value) -> Vec<(u64, Value)> {
+    let status = rule["status"].as_u64().unwrap_or_default();
+    let mut bare = json!({});
+    let mut all = Vec::new();
+    if let Some(field) = rule["field"].as_str() {
+        let text = match rule["equals"].as_str() {
+            Some(text) => text.to_owned(),
+            None => format!("{}…", rule["starts_with"].as_str().unwrap_or_default()),
+        };
+        if let Ok(number) = text.parse::<u64>() {
+            let mut body = json!({});
+            put(&mut body, field, json!(number));
+            all.push((status, body));
+        }
+        put(&mut bare, field, json!(text));
+    }
+    for other in rate_limit.as_array().into_iter().flatten() {
+        let (Some(field), Some(text)) = (
+            other["field"].as_str(),
+            other["equals"].as_str().or(other["starts_with"].as_str()),
+        ) else {
+            continue;
+        };
+        let mut body = bare.clone();
+        if other["status"] == status && other != rule && put(&mut body, field, json!(text)) {
+            all.push((status, body));
+        }
+    }
+    all.push((status, bare));
+    all
+}
+
+/// 在 `a.b[].c` 处放值；那里已经有别的值就不动，返回假。
+fn put(body: &mut Value, path: &str, value: Value) -> bool {
+    let mut at = body;
+    for part in path.split('.') {
+        let (key, many) = match part.strip_suffix("[]") {
+            Some(key) => (key, true),
+            None => (part, false),
+        };
+        let Some(map) = at.as_object_mut() else {
+            return false;
+        };
+        at = map.entry(key).or_insert(Value::Null);
+        if many {
+            if at.is_null() {
+                *at = json!([{}]);
+            }
+            at = &mut at[0];
+        } else if at.is_null() {
+            *at = json!({});
+        }
+    }
+    if *at != json!({}) {
+        return false;
+    }
+    *at = value;
+    true
+}
+
+/// `path` 处的值，转成文字后是否有一个满足 `test`。
+fn any_at(body: &Value, path: &[&str], test: &dyn Fn(&str) -> bool) -> bool {
+    let Some((part, rest)) = path.split_first() else {
+        return match body {
+            Value::String(text) => test(text),
+            Value::Number(number) => test(&number.to_string()),
+            _ => false,
+        };
+    };
+    match part.strip_suffix("[]") {
+        Some(key) => body[key]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|item| any_at(item, rest, test))),
+        None => any_at(&body[*part], rest, test),
+    }
+}
+
+/// 照 README 读错误规则：按 `order` 一类一类比，先中的算数。
+fn classify<'a>(errors: &'a Value, status: u64, body: &Value) -> Option<&'a str> {
+    let matches = |rule: &Value| {
+        rule["status"] == status
+            && rule["field"].as_str().is_none_or(|field| {
+                let path: Vec<&str> = field.split('.').collect();
+                any_at(body, &path, &|text| match rule["equals"].as_str() {
+                    Some(equals) => text == equals,
+                    None => rule["starts_with"]
+                        .as_str()
+                        .is_some_and(|start| text.starts_with(start)),
+                })
+            })
+    };
+    let order = errors["order"].as_array()?;
+    order.iter().filter_map(Value::as_str).find(|class| {
+        errors[*class]
+            .as_array()
+            .is_some_and(|rules| rules.iter().any(matches))
+    })
 }
 
 /// 所有是“未知”的地方，按 JSON 指针记。顺手查密钥。
@@ -503,9 +708,24 @@ fn check(name: &str, profile: &Value) -> Vec<String> {
     }
     let mut ids = BTreeSet::new();
     for (index, model) in models.iter().enumerate() {
-        check.model(&format!("/models/{index}"), model, &offered);
+        check.model(&format!("/models/{index}"), model, endpoints);
         if !ids.insert(model["id"].to_string()) {
             check.fail("/models", "模型 id 重复");
+        }
+    }
+
+    // 有模型在某种格式上自带联网，那个端点就要写工具名字；没有就不写。
+    for (index, endpoint) in endpoints.iter().enumerate() {
+        let searches = models.iter().any(|model| {
+            model["web_search"]
+                .as_array()
+                .is_some_and(|list| list.contains(&endpoint["format"]))
+        });
+        if searches != endpoint.get("web_search_tool").is_some() {
+            check.fail(
+                &format!("/endpoints/{index}/web_search_tool"),
+                "有模型自带联网时才写，且必须写",
+            );
         }
     }
 
@@ -519,7 +739,9 @@ fn check(name: &str, profile: &Value) -> Vec<String> {
 
     let balance = &profile["balance"];
     check.object("/balance", balance, &["url", "src"], &["kind", "fields"]);
-    if balance["url"] != UNKNOWN && balance["url"] != ABSENT {
+    if balance["url"] == OTHER_KEY {
+        check.object("/balance", balance, &["url", "src"], &[]);
+    } else if balance["url"] != UNKNOWN && balance["url"] != ABSENT {
         check.address("/balance/url", &balance["url"]);
         if balance["kind"] != format!("{name}-balance") {
             check.fail("/balance/kind", "应当是 <id>-balance");
@@ -631,14 +853,36 @@ fn twin_providers_are_kept_apart() {
     assert_eq!(carries("opencode-zen"), BTreeSet::from([false]));
 }
 
+#[test]
+fn balances_that_need_another_key_say_so() {
+    let found: Vec<String> = profiles()
+        .into_iter()
+        .filter(|(_, profile)| profile["balance"]["url"] == OTHER_KEY)
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "alibaba-bailian",
+            "baidu-qianfan",
+            "minimax",
+            "tencent-hunyuan",
+            "volcengine-ark",
+            "xai",
+        ]
+    );
+}
+
 /// 故意改坏样本，每条检查都要叫出来。
 #[test]
 fn each_check_catches_a_broken_profile() {
-    let good = profiles().remove("deepseek").unwrap();
+    let mut good = profiles().remove("deepseek").unwrap();
+    good["models"][0]["web_search_tool"] =
+        json!([{"format": "ChatCompletions", "type": "another_search"}]);
     assert_eq!(check("deepseek", &good), Vec::<String>::new());
     assert!(!check("other", &good).is_empty());
 
-    let cases: [(&str, Value, &str); 22] = [
+    let cases: [(&str, Value, &str); 32] = [
         ("/id", json!("other"), "和文件名不同"),
         ("/models/0/price", json!(1), "认不得的字段"),
         ("/sources/home/extra", json!(1), "认不得的字段"),
@@ -693,6 +937,44 @@ fn each_check_catches_a_broken_profile() {
             "成对",
         ),
         ("/balance/kind", json!("balance"), "<id>-balance"),
+        ("/balance/url", json!("模型密钥查不了"), "认不得的字段"),
+        ("/model_list/url", json!("模型密钥查不了"), "https"),
+        (
+            "/endpoints/0/errors/order",
+            json!(["rate_limit", "window", "balance", "context_too_long"]),
+            "先判",
+        ),
+        (
+            "/endpoints/0/errors/order",
+            json!(["window", "balance", "rate_limit"]),
+            "四类各写一次",
+        ),
+        (
+            "/endpoints/0/errors/balance",
+            json!([{"status": 429}]),
+            "rate_limit 的应答",
+        ),
+        ("/models/0/tools", json!(["Gemini"]), "formats 里的一部分"),
+        (
+            "/endpoints/0/web_search_tool",
+            json!({"type": "a", "field": "b"}),
+            "认不得的字段",
+        ),
+        (
+            "/models/0/web_search",
+            json!([]),
+            "例外里的格式这个模型用不上",
+        ),
+        (
+            "/models/0/cache",
+            json!([{"format": "ChatCompletions", "mode": "自动", "marker": "无"}]),
+            "不用写例外",
+        ),
+        (
+            "/models/0/cache",
+            json!([{"format": "Gemini", "mode": "自动", "marker": "无"}]),
+            "用不上",
+        ),
     ];
     for (pointer, value, expected) in cases {
         let mut bad = good.clone();

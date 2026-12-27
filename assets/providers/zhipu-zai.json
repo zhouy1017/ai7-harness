@@ -14,6 +14,7 @@
       "auth": { "header": "authorization", "prefix": "Bearer " },
       "headers": [],
       "output_limit_field": "max_tokens",
+      "web_search_tool": { "type": "web_search" },
       "cache": { "mode": "自动", "marker": "无" },
       "usage": {
         "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
@@ -22,6 +23,7 @@
         "thinking": "未知"
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           { "status": 429, "field": "error.code", "equals": "1302" },
           { "status": 429, "field": "error.code", "equals": "1305" }
@@ -49,7 +51,7 @@
       "output_limit_field": "未知",
       "cache": { "mode": "未知", "marker": "未知" },
       "usage": { "fresh": "未知", "cache_read": "未知", "output": "未知", "thinking": "未知" },
-      "errors": { "rate_limit": "未知", "balance": "未知", "window": "未知", "context_too_long": "未知" },
+      "errors": { "order": ["window", "balance", "context_too_long", "rate_limit"], "rate_limit": "未知", "balance": "未知", "window": "未知", "context_too_long": "未知" },
       "src": ["keys", "claude"]
     },
     {
@@ -60,7 +62,7 @@
       "output_limit_field": "未知",
       "cache": { "mode": "未知", "marker": "未知" },
       "usage": { "fresh": "未知", "cache_read": "未知", "output": "未知", "thinking": "未知" },
-      "errors": { "rate_limit": "未知", "balance": "未知", "window": "未知", "context_too_long": "未知" },
+      "errors": { "order": ["window", "balance", "context_too_long", "rate_limit"], "rate_limit": "未知", "balance": "未知", "window": "未知", "context_too_long": "未知" },
       "src": ["keys", "codex", "intro"]
     }
   ],

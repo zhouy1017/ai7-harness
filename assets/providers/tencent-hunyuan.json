@@ -14,6 +14,7 @@
       "auth": {"header": "authorization", "prefix": "Bearer "},
       "headers": [],
       "output_limit_field": "max_completion_tokens",
+      "web_search_tool": { "field": "web_search_options" },
       "cache": {"mode": "未知", "marker": "未知"},
       "usage": {
         "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
@@ -22,6 +23,7 @@
         "thinking": ["completion_tokens_details.reasoning_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{"status": 429}],
         "balance": [{"status": 402}],
         "window": [
@@ -30,7 +32,7 @@
         ],
         "context_too_long": [{"status": 400, "field": "error.code", "equals": "400003"}]
       },
-      "src": ["overview", "chat", "errors"]
+      "src": ["overview", "chat", "errors", "search"]
     },
     {
       "format": "AnthropicMessages",
@@ -46,6 +48,7 @@
         "thinking": "未知"
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{"status": 429}],
         "balance": [{"status": 402}],
         "window": [
@@ -61,6 +64,7 @@
       "auth": {"header": "authorization", "prefix": "Bearer "},
       "headers": [],
       "output_limit_field": "max_output_tokens",
+      "web_search_tool": { "type": "web_search" },
       "cache": {"mode": "未知", "marker": "未知"},
       "usage": {
         "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
@@ -69,6 +73,7 @@
         "thinking": ["output_tokens_details.reasoning_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{"status": 429}],
         "balance": [{"status": 402}],
         "window": [
@@ -77,7 +82,7 @@
         ],
         "context_too_long": [{"status": 400, "field": "error.code", "equals": "400003"}]
       },
-      "src": ["overview", "responses", "errors"]
+      "src": ["overview", "responses", "errors", "search"]
     }
   ],
   "models": [
@@ -153,7 +158,7 @@
     "format": "ChatCompletions",
     "src": ["overview"]
   },
-  "balance": {"url": "未知", "src": ["balance-api"]},
+  "balance": {"url": "模型密钥查不了", "src": ["balance-api"]},
   "sources": {
     "list": {"url": "https://cloud.tencent.com/document/product/1823/130051", "read": "2026-12-27"},
     "overview": {"url": "https://cloud.tencent.com/document/product/1823/130079", "read": "2026-12-27"},
@@ -217,10 +222,6 @@
       "note": "接口字段收 none、low、medium、high，没写混元各档怎么对应、默认哪档"
     },
     "/models/2/effort/2/default": {"pages": ["thinking", "responses"]},
-    "/models/2/cache_min_tokens": {"pages": ["list", "cache-guide", "price"]},
-    "/balance/url": {
-      "pages": ["balance-api", "price", "errors"],
-      "note": "费用中心有 DescribeAccountBalance，但它是云账号的管理接口，TokenHub 的密钥查不了"
-    }
+    "/models/2/cache_min_tokens": {"pages": ["list", "cache-guide", "price"]}
   }
 }

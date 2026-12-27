@@ -14,6 +14,7 @@
       "auth": { "header": "x-goog-api-key", "prefix": "" },
       "headers": [],
       "output_limit_field": "generationConfig.maxOutputTokens",
+      "web_search_tool": { "type": "googleSearch" },
       "cache": { "mode": "自动", "marker": "无" },
       "usage": {
         "fresh": ["promptTokenCount", "toolUsePromptTokenCount", "-cachedContentTokenCount"],
@@ -22,6 +23,7 @@
         "thinking": ["thoughtsTokenCount"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{"status": 429}],
         "balance": [{"status": 402}],
         "window": "未知",

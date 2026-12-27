@@ -14,6 +14,7 @@
       "auth": {"header": "authorization", "prefix": "Bearer "},
       "headers": [],
       "output_limit_field": "max_tokens",
+      "web_search_tool": { "field": "web_search_options" },
       "cache": {"mode": "自动", "marker": "无"},
       "usage": {
         "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
@@ -22,6 +23,7 @@
         "thinking": ["completion_tokens_details.reasoning_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{"status": 429, "field": "error.type", "equals": "rate_limit_exceeded"}],
         "balance": [{"status": 403, "field": "error.code", "equals": "account_overdue"}],
         "window": "厂商未提供",
@@ -30,7 +32,7 @@
           {"status": 400, "field": "error.code", "equals": "characters_too_long"}
         ]
       },
-      "src": ["chat", "usage", "thinking", "prompt-cache", "errors-api"]
+      "src": ["chat", "usage", "thinking", "prompt-cache", "errors-api", "search"]
     },
     {
       "format": "AnthropicMessages",
@@ -40,7 +42,7 @@
       "output_limit_field": "max_tokens",
       "cache": {"mode": "未知", "marker": "未知"},
       "usage": {"fresh": "未知", "cache_read": "未知", "output": "未知", "thinking": "未知"},
-      "errors": {"rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知"},
+      "errors": {"order": ["window", "balance", "context_too_long", "rate_limit"], "rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知"},
       "src": ["anthropic", "errors-api"]
     }
   ],
@@ -55,6 +57,7 @@
       "tools": true,
       "web_search": ["ChatCompletions"],
       "cache_min_tokens": "未知",
+      "web_search_tool": [{ "format": "ChatCompletions", "field": "web_search" }],
       "legacy": false,
       "src": ["list", "thinking", "tools", "search", "anthropic", "list2", "prompt-cache"]
     },
@@ -102,7 +105,7 @@
     }
   ],
   "model_list": {"url": "https://qianfan.baidubce.com/v2/models", "format": "ChatCompletions", "src": ["models-api"]},
-  "balance": {"url": "未知", "src": ["balance-api"]},
+  "balance": {"url": "模型密钥查不了", "src": ["balance-api"]},
   "sources": {
     "list": {"url": "https://cloud.baidu.com/doc/qianfan-docs/s/7m95lyy43", "read": "2026-12-27"},
     "list2": {"url": "https://cloud.baidu.com/doc/qianfan/s/rmh4stp0j", "read": "2026-12-27"},
@@ -141,10 +144,6 @@
     "/models/2/effort/1/field": {"pages": ["anthropic", "thinking"]},
     "/models/2/effort/1/values": {"pages": ["anthropic", "thinking"]},
     "/models/2/effort/1/default": {"pages": ["anthropic", "thinking"]},
-    "/models/2/cache_min_tokens": {"pages": ["prompt-cache", "chat"]},
-    "/balance/url": {
-      "pages": ["balance-api", "price", "errors-api"],
-      "note": "财务中心有查余额的接口，但要用云账号的 AccessKey，千帆的密钥查不了"
-    }
+    "/models/2/cache_min_tokens": {"pages": ["prompt-cache", "chat"]}
   }
 }

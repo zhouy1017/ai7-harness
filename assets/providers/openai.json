@@ -22,6 +22,7 @@
         "thinking": ["completion_tokens_details.reasoning_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           { "status": 429, "field": "error.code", "equals": "rate_limit_exceeded" },
           { "status": 429, "field": "error.code", "equals": "slow_down" }
@@ -43,6 +44,7 @@
       "auth": { "header": "authorization", "prefix": "Bearer " },
       "headers": [],
       "output_limit_field": "max_output_tokens",
+      "web_search_tool": { "type": "web_search" },
       "cache": { "mode": "两者", "marker": "prompt_cache_breakpoint" },
       "usage": {
         "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
@@ -51,6 +53,7 @@
         "thinking": ["output_tokens_details.reasoning_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           { "status": 429, "field": "error.code", "equals": "rate_limit_exceeded" },
           { "status": 429, "field": "error.code", "equals": "slow_down" }
@@ -64,7 +67,7 @@
         ],
         "context_too_long": [{"status": 400, "field": "error.code", "equals": "context_length_exceeded"}]
       },
-      "src": ["reasoning", "cache", "errors", "list"]
+      "src": ["reasoning", "cache", "errors", "list", "web"]
     }
   ],
   "models": [
@@ -88,7 +91,7 @@
           "default": "medium"
         }
       ],
-      "tools": true,
+      "tools": ["Responses"],
       "web_search": ["Responses"],
       "cache_min_tokens": 1024,
       "legacy": false,
@@ -114,11 +117,11 @@
           "default": "未知"
         }
       ],
-      "tools": true,
+      "tools": ["Responses"],
       "web_search": ["Responses"],
       "cache_min_tokens": 1024,
       "legacy": false,
-      "src": ["sol", "models", "reasoning", "cache"]
+      "src": ["sol", "models", "reasoning", "cache", "changelog"]
     },
     {
       "id": "gpt-6.1-terra",
@@ -140,7 +143,7 @@
           "default": "medium"
         }
       ],
-      "tools": true,
+      "tools": ["Responses"],
       "web_search": ["Responses"],
       "cache_min_tokens": 1024,
       "legacy": false,
@@ -166,7 +169,7 @@
           "default": "medium"
         }
       ],
-      "tools": true,
+      "tools": ["Responses"],
       "web_search": ["Responses"],
       "cache_min_tokens": 1024,
       "legacy": false,
@@ -197,6 +200,8 @@
       "url": "https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs/",
       "read": "2026-12-27"
     },
+    "web": { "url": "https://developers.openai.com/api/docs/guides/tools-web-search", "read": "2026-12-27" },
+    "changelog": { "url": "https://developers.openai.com/api/docs/changelog", "read": "2026-12-27" },
     "terms": { "url": "https://openai.com/policies/services-agreement/", "read": "2026-12-27" }
   },
   "unknown": {

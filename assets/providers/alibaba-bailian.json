@@ -17,6 +17,7 @@
       "auth": {"header": "authorization", "prefix": "Bearer "},
       "headers": [],
       "output_limit_field": "max_completion_tokens",
+      "web_search_tool": { "field": "enable_search" },
       "cache": {"mode": "两者", "marker": "cache_control"},
       "usage": {
         "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
@@ -25,6 +26,7 @@
         "thinking": ["completion_tokens_details.reasoning_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{"status": 429}],
         "balance": [
           {"status": 400, "field": "error.code", "equals": "Arrearage"},
@@ -39,7 +41,7 @@
           {"status": 400, "field": "error.message", "starts_with": "Range of input length should be"}
         ]
       },
-      "src": ["base-url", "chat", "cache", "cache-qwen4", "errors"]
+      "src": ["base-url", "chat", "cache", "cache-qwen4", "errors", "web"]
     },
     {
       "format": "AnthropicMessages",
@@ -47,6 +49,7 @@
       "auth": {"header": "x-api-key", "prefix": ""},
       "headers": [],
       "output_limit_field": "max_tokens",
+      "web_search_tool": { "type": "web_search_20250305", "name": "web_search" },
       "cache": {"mode": "两者", "marker": "cache_control"},
       "usage": {
         "fresh": ["input_tokens", "cache_creation_input_tokens"],
@@ -54,8 +57,8 @@
         "output": ["output_tokens"],
         "thinking": "未知"
       },
-      "errors": {"rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知"},
-      "src": ["base-url", "messages", "cache", "cache-qwen4", "errors"]
+      "errors": {"order": ["window", "balance", "context_too_long", "rate_limit"], "rate_limit": [{"status": 429}], "balance": "未知", "window": "未知", "context_too_long": "未知"},
+      "src": ["base-url", "messages", "cache", "cache-qwen4", "errors", "web"]
     },
     {
       "format": "Responses",
@@ -63,6 +66,7 @@
       "auth": {"header": "authorization", "prefix": "Bearer "},
       "headers": [],
       "output_limit_field": "max_output_tokens",
+      "web_search_tool": { "type": "web_search" },
       "cache": {"mode": "自动", "marker": "无"},
       "usage": {
         "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
@@ -71,6 +75,7 @@
         "thinking": ["output_tokens_details.reasoning_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{"status": 429}],
         "balance": [
           {"status": 400, "field": "error.code", "equals": "Arrearage"},
@@ -85,7 +90,7 @@
           {"status": 400, "field": "error.message", "starts_with": "Range of input length should be"}
         ]
       },
-      "src": ["base-url", "responses", "cache", "errors"]
+      "src": ["base-url", "responses", "cache", "errors", "web"]
     }
   ],
   "models": [
@@ -118,6 +123,7 @@
       "tools": true,
       "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
       "cache_min_tokens": 1024,
+      "cache": [{ "format": "ChatCompletions", "mode": "两者", "marker": "prompt_cache_breakpoint" }, { "format": "Responses", "mode": "两者", "marker": "prompt_cache_breakpoint" }],
       "legacy": false,
       "src": ["qwen4", "models", "chat", "messages", "responses", "web", "cache", "cache-qwen4"]
     },
@@ -172,7 +178,7 @@
     "format": "ChatCompletions",
     "src": ["list-api", "base-url"]
   },
-  "balance": {"url": "未知", "src": ["balance-api"]},
+  "balance": {"url": "模型密钥查不了", "src": ["balance-api"]},
   "sources": {
     "base-url": {"url": "https://help.aliyun.com/zh/model-studio/base-url", "read": "2026-12-27"},
     "models": {"url": "https://help.aliyun.com/zh/model-studio/text-generation-model/", "read": "2026-12-27"},
@@ -203,10 +209,6 @@
     "/endpoints/1/usage/thinking": {"pages": ["messages", "cache"], "note": "用量字段清单里没有单列思考的一项"},
     "/endpoints/1/errors/balance": {"pages": ["errors", "messages"]},
     "/endpoints/1/errors/window": {"pages": ["errors", "messages"]},
-    "/endpoints/1/errors/context_too_long": {"pages": ["errors", "messages"]},
-    "/balance/url": {
-      "pages": ["balance-api", "base-url", "errors"],
-      "note": "费用中心有 QueryAccountBalance，但要用云账号的 AccessKey，百炼的密钥查不了"
-    }
+    "/endpoints/1/errors/context_too_long": {"pages": ["errors", "messages"]}
   }
 }

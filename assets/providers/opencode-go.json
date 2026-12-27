@@ -57,6 +57,7 @@
         ]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           {
             "status": 429
@@ -142,6 +143,7 @@
         ]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           {
             "status": 429
@@ -227,6 +229,7 @@
         ]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           {
             "status": 429
@@ -312,6 +315,7 @@
         ]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           {
             "status": 429

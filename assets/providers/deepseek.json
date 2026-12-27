@@ -17,6 +17,7 @@
       "auth": { "header": "authorization", "prefix": "Bearer " },
       "headers": [],
       "output_limit_field": "max_tokens",
+      "web_search_tool": { "type": "deepseek_web_search" },
       "cache": { "mode": "自动", "marker": "无" },
       "usage": {
         "fresh": ["prompt_cache_miss_tokens"],
@@ -25,12 +26,13 @@
         "thinking": ["completion_tokens_details.reasoning_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{ "status": 429 }],
         "balance": [{ "status": 402 }],
         "window": "厂商未提供",
         "context_too_long": "未知"
       },
-      "src": ["home", "chat", "cache", "errors", "rate"]
+      "src": ["home", "chat", "cache", "errors", "rate", "web"]
     },
     {
       "format": "AnthropicMessages",
@@ -38,6 +40,7 @@
       "auth": { "header": "x-api-key", "prefix": "" },
       "headers": [],
       "output_limit_field": "max_tokens",
+      "web_search_tool": { "type": "deepseek_web_search", "name": "deepseek_web_search" },
       "cache": { "mode": "自动", "marker": "无" },
       "usage": {
         "fresh": ["input_tokens", "cache_creation_input_tokens"],
@@ -46,12 +49,13 @@
         "thinking": ["output_tokens_details.thinking_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{ "status": 429, "field": "error.type", "equals": "rate_limit_error" }],
         "balance": [{ "status": 402, "field": "error.type", "equals": "billing_error" }],
         "window": "厂商未提供",
         "context_too_long": "未知"
       },
-      "src": ["anthropic", "messages", "cache", "errors"]
+      "src": ["anthropic", "messages", "cache", "errors", "web"]
     },
     {
       "format": "Responses",
@@ -59,6 +63,7 @@
       "auth": { "header": "authorization", "prefix": "Bearer " },
       "headers": [],
       "output_limit_field": "max_output_tokens",
+      "web_search_tool": { "type": "deepseek_web_search" },
       "cache": { "mode": "自动", "marker": "无" },
       "usage": {
         "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
@@ -67,12 +72,13 @@
         "thinking": ["output_tokens_details.reasoning_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{ "status": 429 }],
         "balance": [{ "status": 402 }],
         "window": "厂商未提供",
         "context_too_long": "未知"
       },
-      "src": ["home", "responses", "response-ref", "cache", "errors"]
+      "src": ["home", "responses", "response-ref", "cache", "errors", "web"]
     }
   ],
   "models": [

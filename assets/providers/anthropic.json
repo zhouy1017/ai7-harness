@@ -14,6 +14,7 @@
       "auth": { "header": "x-api-key", "prefix": "" },
       "headers": [{"name": "anthropic-version", "value": "2023-06-01"}],
       "output_limit_field": "max_tokens",
+      "web_search_tool": { "type": "web_search_20250305", "name": "web_search" },
       "cache": { "mode": "显式标记", "marker": "cache_control" },
       "usage": {
         "fresh": ["input_tokens", "cache_creation_input_tokens"],
@@ -22,6 +23,7 @@
         "thinking": ["output_tokens_details.thinking_tokens"]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [{"status": 429, "field": "error.type", "equals": "rate_limit_error"}],
         "balance": [{"status": 402, "field": "error.type", "equals": "billing_error"}],
         "window": [
@@ -34,7 +36,7 @@
           { "status": 413, "field": "error.type", "equals": "request_too_large" }
         ]
       },
-      "src": ["api", "versions", "errors", "limits", "cache", "thinking-bill", "context"]
+      "src": ["api", "versions", "errors", "limits", "cache", "thinking-bill", "context", "search"]
     }
   ],
   "models": [

@@ -46,6 +46,7 @@
         "thinking": "未知"
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": "未知",
         "balance": "未知",
         "window": "未知",
@@ -67,6 +68,7 @@
       },
       "headers": [],
       "output_limit_field": "max_tokens",
+      "web_search_tool": { "type": "web_search_20250305", "name": "web_search" },
       "cache": {
         "mode": "自动",
         "marker": "无"
@@ -85,6 +87,7 @@
         "thinking": "厂商未提供"
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           {
             "status": 429,
@@ -100,7 +103,8 @@
         "messages",
         "anthropic",
         "cache",
-        "errors"
+        "errors",
+        "search"
       ]
     },
     {
@@ -112,6 +116,7 @@
       },
       "headers": [],
       "output_limit_field": "max_output_tokens",
+      "web_search_tool": { "type": "web_search" },
       "cache": {
         "mode": "自动",
         "marker": "无"
@@ -132,6 +137,7 @@
         ]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": "未知",
         "balance": "未知",
         "window": "未知",
@@ -140,7 +146,8 @@
       "src": [
         "responses",
         "cache",
-        "errors"
+        "errors",
+        "search"
       ]
     }
   ],
@@ -374,14 +381,7 @@
     ]
   },
   "balance": {
-    "url": "https://api.minimax.cn/v1/admin/balance",
-    "kind": "minimax-balance",
-    "fields": {
-      "remaining": "available_amount",
-      "currency": "currency",
-      "granted": "voucher_balance",
-      "topped_up": "cash_balance"
-    },
+    "url": "模型密钥查不了",
     "src": [
       "balance",
       "admin"

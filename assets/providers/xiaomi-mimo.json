@@ -27,6 +27,7 @@
       },
       "headers": [],
       "output_limit_field": "max_completion_tokens",
+      "web_search_tool": { "type": "web_search" },
       "cache": {
         "mode": "自动",
         "marker": "无"
@@ -47,6 +48,7 @@
         ]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           {
             "status": 429
@@ -63,7 +65,8 @@
       "src": [
         "chat",
         "errors",
-        "pricing"
+        "pricing",
+        "search"
       ]
     },
     {
@@ -92,6 +95,7 @@
         "thinking": "厂商未提供"
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           {
             "status": 429
@@ -140,6 +144,7 @@
         ]
       },
       "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
           {
             "status": 429
