@@ -753,10 +753,16 @@ impl Draft {
             let author = MarkSource::Author { name: one.author };
             (author, one.body, Some(Which::Comment(nth)))
         };
+        let own = one.own;
         let replies = one.replies.into_iter().map(|reply| export::Reply {
             at: seconds(clock, reply.at.as_deref()).unwrap_or_default(),
             author: reply.author,
-            body: reply.body,
+            // 自己那条下面的回复，再导出时跟着它重写一遍，又添一个短号，所以旧的也去掉。作者的批注留在原件里
+            // 不重写，导出时连回复一字不差才认得是原来那一条，去掉了整份都导不出去；这样的不会再添短号。
+            body: match without_code(&reply.body) {
+                Some(body) if own && reply.own => body.to_owned(),
+                _ => reply.body,
+            },
         });
         let mark = export::Mark {
             body: Some(body),
