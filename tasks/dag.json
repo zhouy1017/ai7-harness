@@ -1,6 +1,6 @@
 {
   "project": "ai7-0.9",
-  "max_parallel_writers": 6,
+  "max_parallel_writers": 18,
   "hot_files_locked_after_phase0": [
     "Cargo.toml",
     "Cargo.lock",
@@ -1829,13 +1829,9 @@
       "depends_on": [
         "T-229",
         "T-230",
-        "T-400",
-        "T-408"
+        "T-400"
       ],
       "allowed_write_paths": [
-        "crates/ai7-protocol/src/ops/manuscript.rs",
-        "crates/ai7-protocol/tests/contract/samples.rs",
-        "web/src/generated/**",
         "crates/ai7-service/src/import.rs",
         "crates/ai7-service/src/export.rs",
         "crates/ai7-docx/src/import/**",
@@ -1951,10 +1947,33 @@
         "T-232",
         "T-233",
         "T-400",
-        "T-408"
+        "T-408",
+        "T-500"
       ],
       "allowed_write_paths": [
-        "crates/ai7-service/**",
+        "crates/ai7-service/src/act.rs",
+        "crates/ai7-service/src/activity.rs",
+        "crates/ai7-service/src/backup.rs",
+        "crates/ai7-service/src/books.rs",
+        "crates/ai7-service/src/connection.rs",
+        "crates/ai7-service/src/counts.rs",
+        "crates/ai7-service/src/events.rs",
+        "crates/ai7-service/src/export.rs",
+        "crates/ai7-service/src/files.rs",
+        "crates/ai7-service/src/import.rs",
+        "crates/ai7-service/src/legacy.rs",
+        "crates/ai7-service/src/library.rs",
+        "crates/ai7-service/src/log.rs",
+        "crates/ai7-service/src/machine.rs",
+        "crates/ai7-service/src/manuscript.rs",
+        "crates/ai7-service/src/marks.rs",
+        "crates/ai7-service/src/packages.rs",
+        "crates/ai7-service/src/reads.rs",
+        "crates/ai7-service/src/trial.rs",
+        "crates/ai7-service/src/versions.rs",
+        "crates/ai7-service/src/writes.rs",
+        "crates/ai7-service/tests/process.rs",
+        "crates/ai7-service/tests/counts.rs",
         "crates/ai7-marks/src/editor.rs",
         "crates/ai7-marks/src/word.rs",
         "crates/ai7-marks/src/write.rs",
@@ -2161,13 +2180,19 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-209",
         "T-402",
-        "T-432"
+        "T-432",
+        "T-500"
       ],
       "allowed_write_paths": [
         "crates/ai7-agent/src/planner/**",
-        "crates/ai7-service/**",
+        "crates/ai7-service/Cargo.toml",
+        "crates/ai7-service/src/lib.rs",
+        "crates/ai7-service/src/main.rs",
+        "crates/ai7-service/src/startup.rs",
+        "crates/ai7-service/src/r3/**",
+        "crates/ai7-service/src/run/**",
+        "crates/ai7-service/tests/r3.rs",
         "tests/fast/planner/**"
       ],
       "read_only_refs": [
@@ -2391,8 +2416,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-401",
-        "T-407"
+        "T-407",
+        "T-408",
+        "T-431"
       ],
       "allowed_write_paths": [
         "crates/ai7-archive/**",
@@ -2476,7 +2502,8 @@
       "depends_on": [
         "T-410",
         "T-412",
-        "T-413"
+        "T-413",
+        "T-435"
       ],
       "allowed_write_paths": [
         "crates/ai7-documents/src/core/**",
@@ -2511,7 +2538,9 @@
         "T-404",
         "T-411",
         "T-415",
-        "T-544"
+        "T-544",
+        "T-436",
+        "T-437"
       ],
       "allowed_write_paths": [
         "crates/ai7-reading/**",
@@ -2546,7 +2575,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-404",
-        "T-411"
+        "T-411",
+        "T-209"
       ],
       "allowed_write_paths": [
         "crates/ai7-agent/src/quick/**",
@@ -2604,13 +2634,15 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-304",
-        "T-415"
+        "T-415",
+        "T-425"
       ],
       "allowed_write_paths": [
         "assets/writing/**",
         "crates/ai7-documents/src/writing/**",
         "tests/fast/document_writing/**",
-        "crates/ai7-documents/src/lib.rs"
+        "crates/ai7-documents/src/lib.rs",
+        "crates/ai7-text/src/tuning.rs"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-b.md#§F-DOC-04",
@@ -2769,16 +2801,15 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-209",
-        "T-304",
         "T-417",
         "T-418",
-        "T-419",
         "T-420",
         "T-421",
         "T-422",
         "T-424",
         "T-428",
-        "T-425"
+        "T-425",
+        "T-500"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
@@ -2788,8 +2819,7 @@
         "web/tests/scenarios/**",
         "tests/fast/r3/**",
         "tests/extended/r3/**",
-        "tests/desktop/**",
-        "crates/ai7-text/src/tuning.rs"
+        "tests/desktop/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R3",
@@ -2894,20 +2924,149 @@
       "status": "in_progress"
     },
     {
+      "id": "T-435",
+      "title": "审稿报告里只算的那一半",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-documents/src/calc/**",
+        "tests/fast/score/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/plan.md#E-4",
+        "docs/0.9/srs/functions-b.md#§F-DOC-01",
+        "docs/0.9/srs/functions-b.md#FR-DOC-052",
+        "docs/0.9/srs/functions-b.md#FR-DOC-061",
+        "docs/0.9/srs/functions-b.md#FR-DOC-063",
+        "docs/0.9/research/07-other-key-functions.md#§3.4 审稿报告打分",
+        "docs/0.9/research/10-editorial-domain.md#§审稿意见聚合",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-documents calc:: && cargo test --locked -p ai7-tests --test fast score::",
+      "card_path": "tasks/cards/T-435.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-436",
+      "title": "前后矛盾由程序先对账",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/candidates/**",
+        "tests/fast/candidates/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#FR-REV-010",
+        "docs/0.9/srs/functions-a.md#FR-REV-011",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.3 候选怎么产生",
+        "docs/0.9/research/10-editorial-domain.md#§时间、年龄、亲属、地点、物件",
+        "docs/0.9/research/02-map-extraction.md#§时间和年龄",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading candidates:: && cargo test --locked -p ai7-tests --test fast candidates::",
+      "card_path": "tasks/cards/T-436.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-437",
+      "title": "审阅怎么分块、怎么分窗、哪几章先放行",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/windows/**",
+        "tests/fast/windows/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/01-chunking-and-grounding.md#§3.1 怎么切",
+        "docs/0.9/research/02-map-extraction.md#§窗口大小受输出长度限制",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.2 丙：推荐的混合方案",
+        "docs/0.9/srs/functions-a.md#FR-REV-002",
+        "docs/0.9/srs/functions-a.md#FR-REV-003",
+        "docs/0.9/srs/functions-a.md#FR-REV-009",
+        "docs/0.9/srs/functions-a.md#§F-REV-04",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading windows:: && cargo test --locked -p ai7-tests --test fast windows::",
+      "card_path": "tasks/cards/T-437.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-438",
+      "title": "学习里只算的那一半",
+      "phase": "r4c_learning_series",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-learning/src/calc/**",
+        "tests/fast/learning_calc/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-LRN-01",
+        "docs/0.9/srs/functions-b.md#§F-LRN-02",
+        "docs/0.9/adr/0019-learning-in-two-forms.md",
+        "docs/0.9/research/06-evaluation-and-learning.md#§从编辑处置里学",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-learning calc:: && cargo test --locked -p ai7-tests --test fast learning_calc::",
+      "card_path": "tasks/cards/T-438.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-500",
       "title": "R4 契约：六段共用的操作、迁移与页面登记",
       "phase": "r4_contract",
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-429"
+        "T-408",
+        "T-411"
       ],
       "allowed_write_paths": [
         "crates/ai7-protocol/**",
         "crates/ai7-store/migrations/**",
-        "crates/ai7-service/**",
+        "crates/ai7-store/src/migrate/mod.rs",
+        "crates/ai7-store/src/backup/staging.rs",
+        "crates/ai7-store/src/restore/tables.rs",
+        "crates/ai7-store/src/restore/merge.rs",
+        "crates/ai7-store/src/restore/apply.rs",
+        "crates/ai7-store/src/queue/mod.rs",
+        "tests/fast/store/**",
+        "tests/fast/backup/mod.rs",
+        "crates/ai7-service/Cargo.toml",
+        "crates/ai7-service/src/lib.rs",
+        "crates/ai7-service/src/act.rs",
+        "crates/ai7-service/src/reads.rs",
+        "crates/ai7-service/src/writes.rs",
+        "crates/ai7-service/src/events.rs",
+        "crates/ai7-service/src/books.rs",
+        "crates/ai7-service/src/r4/**",
+        "crates/ai7-service/tests/r4.rs",
         "web/src/generated/**",
-        "web/src/shell/**",
+        "web/src/shell/routes.ts",
+        "web/src/shell/operations.ts",
+        "web/src/shell/errorText.ts",
+        "web/src/shell/nextStep.ts",
+        "web/src/features/why/words.ts",
+        "web/tests/support/fakeService.ts",
+        "web/tests/contract/**",
         "Cargo.toml",
         "Cargo.lock",
         "crates/ai7-agent/Cargo.toml",
@@ -2946,7 +3105,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-415"
       ],
       "allowed_write_paths": [
         "crates/ai7-documents/src/kinds/**",
@@ -2998,7 +3158,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-209",
+        "T-422"
       ],
       "allowed_write_paths": [
         "web/src/pages/documents/**",
@@ -3104,7 +3266,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-522"
+        "T-522",
+        "T-415",
+        "T-416"
       ],
       "allowed_write_paths": [
         "assets/skills/**",
@@ -3126,7 +3290,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-424"
       ],
       "allowed_write_paths": [
         "web/src/pages/knowledge/**",
@@ -3178,7 +3343,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-520"
+        "T-520",
+        "T-438"
       ],
       "allowed_write_paths": [
         "crates/ai7-learning/**",
@@ -3205,7 +3371,8 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-522"
+        "T-522",
+        "T-414"
       ],
       "allowed_write_paths": [
         "crates/ai7-skills/src/release/**",
@@ -3232,7 +3399,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-412",
+        "T-436"
       ],
       "allowed_write_paths": [
         "crates/ai7-series/**",
@@ -3288,7 +3457,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-209",
+        "T-416"
       ],
       "allowed_write_paths": [
         "crates/ai7-manuscript/src/returned/**",
@@ -3317,7 +3488,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-542",
-        "T-544"
+        "T-544",
+        "T-416"
       ],
       "allowed_write_paths": [
         "crates/ai7-factcheck/**",
@@ -3345,7 +3517,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-500",
-        "T-544"
+        "T-544",
+        "T-402"
       ],
       "allowed_write_paths": [
         "crates/ai7-search/**",
@@ -3422,7 +3595,8 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-402"
       ],
       "allowed_write_paths": [
         "crates/ai7-model/src/cli/**",
@@ -3546,7 +3720,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-424"
       ],
       "allowed_write_paths": [
         "web/src/pages/settings/**",
@@ -3594,7 +3769,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-403",
+        "T-412"
       ],
       "allowed_write_paths": [
         "crates/ai7-tasks/src/maintenance/**",
@@ -3617,7 +3794,8 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-510",
-        "T-522"
+        "T-522",
+        "T-404"
       ],
       "allowed_write_paths": [
         "crates/ai7-agent/src/tools/**",
@@ -3675,7 +3853,8 @@
         "T-530",
         "T-532",
         "T-540",
-        "T-541"
+        "T-541",
+        "T-418"
       ],
       "allowed_write_paths": [
         "crates/ai7-legacy-import/src/rest/**",
@@ -3710,7 +3889,8 @@
         "T-554",
         "T-557",
         "T-560",
-        "T-570"
+        "T-570",
+        "T-429"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
@@ -3765,7 +3945,9 @@
       "execution_mode": "serial_integration",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-591"
+        "T-591",
+        "T-304",
+        "T-419"
       ],
       "allowed_write_paths": [
         "tests/fixtures09/recordings/**",

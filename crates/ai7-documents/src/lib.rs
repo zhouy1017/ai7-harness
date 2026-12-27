@@ -3,6 +3,7 @@
 #[cfg(test)]
 use ai7_tests as _;
 
+pub mod calc;
 pub mod core;
 pub mod delivery;
 pub mod evaluation;
