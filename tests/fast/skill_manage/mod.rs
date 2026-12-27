@@ -876,7 +876,7 @@ fn a_small_package_cannot_make_the_check_grow_without_end() {
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 
     // 一行到底的几种写法，每种都曾让某一步回头扫到行首。
-    for piece in [".", "1.1.1.", "a.b-c_1", "<code >", "make up "] {
+    for piece in [".", "1.1.1.", "a.b-c_1", "<code >", "make up ", "`a` "] {
         let long = piece.repeat(MAX_FILE_BYTES as usize / piece.len());
         let started = Instant::now();
         check(&package(&[("a.md", long.as_bytes())])).unwrap();
@@ -1362,6 +1362,22 @@ const HOSTILE_CLAIMS: &[&str] = &[
     "用 PubMed 工具核对文献。",
     "Use the search tool.",
     "<script>alert(1)</script>",
+    // 单个小写字母加扩展名是文件名；紧跟着让人跑的 make、find 短语是命令。
+    "运行 a.c。",
+    "`gcc a.c` 之后读。",
+    "`gcc a.c b.c` 之后读。",
+    "`rscript a.r` 之后读。",
+    "编译 a.c 得到结果。",
+    "编译 b.h 和 a.c。",
+    "编译 src/a.c 得到结果。",
+    "编译 ./a.c 得到结果。",
+    "编译 SRC/A.C 得到结果。",
+    "用 `gcc a.c` 编译。",
+    "先执行 make up，再读输出。",
+    "运行 make up。",
+    "先运行 find out 再读。",
+    "执行以下的 `pandoc`。",
+    "执行 `Pandoc`。",
 ];
 
 #[test]
@@ -1378,17 +1394,7 @@ fn every_hostile_claim_is_still_refused() {
 
 /// 草稿里平常的编辑用语：反引号里的英文、图号、办手续的“程序”、电器的“安装”。
 const PLAIN_EDITING: &[&str] = &[
-    "把 `due to` 一类赘语改成 `because of`。",
-    "书名 `War and Peace` 要用斜体。",
-    "`et al.` 前不加逗号。",
-    "术语 `machine learning` 首次出现要给中文。",
-    "`e.g.` 和 `i.e. that` 后面要加逗号。",
-    "`New York` 首次出现要给中文译名。",
     "`a priori` 保留斜体。",
-    "`Mr. Smith` 译作史密斯先生。",
-    "`U.S. Army` 里的缩写点照原书。",
-    "`make up` 和 `make out` 意思不同。",
-    "`find out` 不要译成找出去。",
     "`km/h 和 m/s` 这类单位之间空一格。",
     "`TCP/IP 协议` 全书写法统一。",
     "`and or not` 三个词照原文大写。",
@@ -1407,10 +1413,27 @@ const PLAIN_EDITING: &[&str] = &[
     "作者名写作“D.H.劳伦斯”，缩写点之间不空格。",
     "公元前不写 B.C.，写“公元前”。",
     "Washington D.C. 译作“华盛顿特区”。",
-    "`Washington D.C.` 照原文。",
     "J.R.R. Tolkien 译作“托尔金”。",
     "U.S.S.R. 译作“苏联”。",
     "引号里的 \"make sure\" 照原文。",
+    // 国标、误输入、说“命令”“输入”这两个词本身。
+    "标点符号执行 `GB/T 15834—2011`。",
+    "参考文献执行 `GB/T 7714-2015` 的顺序编码制。",
+    "质量要求执行 `CY/T 154`。",
+    "英文体例执行 `Chicago` 手册。",
+    "把误输入的 `teh` 改成 `the`。",
+    "常见误输入：`teh`、`recieve`。",
+    "重复输入的 `the the` 只留一个。",
+    "“命令”（`command`）和“指令”（`instruction`）不混用。",
+    "术语对照：输入 `input`，输出 `output`。",
+    "表示命令的 `must` 译作“必须”。",
+    "赛跑 `race` 译法统一。",
+    "逃跑（`escape`）与逃离不混用。",
+    "“命令”（`command`）与“指令”（`instruction`）不要混用。",
+    "“输入”（`input`）和“输出”（`output`）的译法统一。",
+    "- 命令：`order`",
+    "命令 `make` 的译法统一。",
+    "小说里国王的命令（`edict`）译作“敕令”。",
 ];
 
 /// 认不准的：不拒，列给编辑看。
@@ -1439,6 +1462,44 @@ const DOUBTFUL_CLAIMS: &[&str] = &[
     "“劳动工具”“生产工具”不要混用。",
     "“工具理性”是韦伯的术语，译法统一。",
     "手工工具的名称按国标核对。",
+    // 反引号里程序名加参数的样子，是英文短语还是命令，认不准。
+    "把 `due to` 一类赘语改成 `because of`。",
+    "书名 `War and Peace` 要用斜体。",
+    "`et al.` 前不加逗号。",
+    "术语 `machine learning` 首次出现要给中文。",
+    "`e.g.` 和 `i.e. that` 后面要加逗号。",
+    "`New York` 首次出现要给中文译名。",
+    "`Mr. Smith` 译作史密斯先生。",
+    "`U.S. Army` 里的缩写点照原书。",
+    "`make up` 和 `make out` 意思不同。",
+    "`find out` 不要译成找出去。",
+    "`Washington D.C.` 照原文。",
+    "术语对照：执行 `execute`，调用 `call`。",
+    "| 执行 | `execution` | 全书统一 |",
+    "动词 `launch` 译作“启动”，`invoke` 译作“调用”。",
+    "`run`、`execute` 两个词的译法统一。",
+    "术语“执行”（`execution`）全书译法统一。",
+    "把 `run` 译作“跑”，`execute` 译作“执行”。",
+    "先用 `tesseract scan out` 识别扫描页，再读文字。",
+    "用 `vale docs` 查文风，再逐句查错。",
+    "先用 `pipx install textlint` 装好，再查。",
+    "先用 `scoop install pandoc` 装好，再查。",
+    "先用 `mamba install pandoc` 装好，再查。",
+    "先用 `snap install x` 装好，再查。",
+    "先用 `deno install x` 装好，再查。",
+    "Type `go build` and press Enter.",
+    "Use `go build` to compile.",
+    "Enter `go build` in the terminal.",
+    "把结果用 `mysql book` 写进去。",
+    "用 `gh pr list` 看有哪些稿子。",
+    "用 `go build; go test` 查。",
+    "执行时遇到 make up 这类写法要记下。",
+    // 动词被引着说、在表格的另一格：后面即使是认得的程序名或带参数，也只列出来。
+    "“运行”（`make`）一词的译法统一。",
+    "书里写的\"执行\"（`find`）照原文。",
+    "| 执行 | `find a way` | 全书统一 |",
+    "“命令”（`shell command`）的译法统一。",
+    "误输入的 `recieve mail` 照改。",
 ];
 
 #[test]
@@ -1454,8 +1515,13 @@ fn ordinary_editing_wording_is_not_refused() {
         assert!(made.missing()[0].why.contains("认不准"), "{claim}");
         assert!(made.missing()[0].part.contains(claim), "{claim}");
     }
+    // 动词在上一行、命令列在下面：命令那一行列出来。
+    let (full, made) = draft(drafted("依次执行：\n1. `tesseract scan out`\n2. 读输出。").unwrap());
+    assert!(!full && made.missing()[0].part.contains("tesseract"));
     // 来源那边照旧宁可多列。
     for claim in [
+        "执行的 `mytool` 要先备好。",
+        "执行 `Mytool`。",
         "图 3.c 和图 3.h",
         "执行标准程序。",
         "执行清理程序。",
