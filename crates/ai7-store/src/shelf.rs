@@ -238,7 +238,8 @@ impl Shelf {
         let cleaned = self.library.finish(move |write| abandon(&dir, write, book));
         // 本社库这时写不进去，登记就下次打开时再清。书库的文件要先删：留着它，下次打开会当成建好了，
         // 编辑却以为没有建成，已经另建了一本。整套库这时已经换过的，那里的同一本是恢复回来的，不能动。
-        if cleaned.is_err() && !self.closed() && files::remove(&self.dir.book(book)).is_err() {
+        let path = self.dir.book(book);
+        if cleaned.is_err() && !self.closed() && files::remove(&path).is_err() && path.is_file() {
             // 两样都清不掉：下次打开时会列出来，不能说没有建成。
             return ServiceError {
                 detail: error.detail,

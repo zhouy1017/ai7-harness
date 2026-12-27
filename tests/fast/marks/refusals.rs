@@ -307,8 +307,8 @@ fn what_can_never_be_done_is_not_worth_another_try() {
 }
 
 impl Desk {
-    /// 留一版现在的样子。
-    fn save(&self) -> VersionId {
+    /// 留一版现在的字，不记标记，和旧版软件带来的版本一样。
+    fn save_words(&self, all: &[Paragraph]) -> VersionId {
         let new = NewVersion {
             manuscript: self.0.manuscript,
             base: self.version(Area::Versions),
@@ -321,9 +321,7 @@ impl Desk {
                 round: None,
                 detail: Map::new(),
             },
-            content: versions::Content::Current {
-                text: self.version(Area::Text),
-            },
+            content: versions::Content::Given(all.iter().map(|one| self.text(one)).collect()),
             created_at: None,
         };
         let params = serde_json::to_value(&new).unwrap();
@@ -364,7 +362,7 @@ impl Desk {
     }
 }
 
-/// 整组接受以后恢复旧版，只退回了一处：那一处又开着，另一处还写在稿件里。拒绝开着的，写在稿件里的不动，
+/// 整组接受以后，恢复到没有记过标记的一版，只退回了一部分：退回的又开着，没退回的还写在稿件里。拒绝开着的，写在稿件里的不动，
 /// 一次办成；整组接受不了，也不能只接受剩下的半组。
 #[test]
 fn half_a_group_left_open_by_a_restore_can_be_rejected() {
@@ -383,7 +381,7 @@ fn half_a_group_left_open_by_a_restore_can_be_rejected() {
     // 留的那一版里，后两处是改以前的字。
     desk.typed(&all[1], 2, 4, "枣树");
     desk.typed(&all[2], 2, 3, "雪");
-    let kept = desk.save();
+    let kept = desk.save_words(&all);
     desk.typed(&all[1], 2, 4, "槐树");
     desk.typed(&all[2], 2, 3, "霜");
     desk.restore(kept);

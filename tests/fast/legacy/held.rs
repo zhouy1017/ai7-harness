@@ -6,7 +6,7 @@ use std::{
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use ai7_legacy_import::core::{import, import_watched};
@@ -86,23 +86,24 @@ fn an_old_library_held_for_good_is_said_so_and_waiting_can_be_stopped() {
     let new = Shelved::new();
     for stop in [false, true] {
         let held = Cell::new(None);
-        let since = Cell::new(None);
+        // 开始等以后又问过几回“还要不要做”。
+        let asked = Cell::new(0);
         let alive = || {
             let was = held.take();
             held.set(was.or_else(|| fresh(&new).map(|copy| open(&copy))));
             // 旧库号的文件夹建好了，接着就是改名。
             let waiting = only(&new.data.join("legacy")).is_some();
-            if waiting && since.get().is_none() {
-                since.set(Some(Instant::now()));
-            }
+            asked.set(asked.get() + u32::from(waiting));
             !(stop && waiting)
         };
         let error = import_watched(&new.shelf, &folder, &mut |_| true, &alive).unwrap_err();
-        let waited = since.get().expect("应当等过").elapsed();
+        println!("{stop}：问过 {} 回", asked.get());
         if stop {
+            // 头一回就叫停，不接着等：一直等到头的要问上十几回。不看用了多久，机器忙时说明不了什么。
             assert_eq!(error.code, "LEGACY_CANCELLED");
-            assert!(waited < Duration::from_secs(1), "{waited:?}");
+            assert!((1..=3).contains(&asked.get()), "{}", asked.get());
         } else {
+            assert!(asked.get() > 10, "应当等过：{}", asked.get());
             assert_eq!(error.code, "LEGACY_NO_ACCESS", "{error}");
             assert_eq!(error.detail.as_deref(), Some("os 5"));
         }
