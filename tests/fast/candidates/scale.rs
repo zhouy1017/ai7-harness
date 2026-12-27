@@ -1,0 +1,159 @@
+//! 条数翻倍，用时大致翻倍：哪种形状的书都不会拖成平方。
+
+use std::time::{Duration, Instant};
+
+use ai7_protocol::work::archive::{Attribute::*, Layer};
+use ai7_reading::candidates::{Item, Rule};
+
+use super::{Book, kept};
+
+/// 平常的书：两百个人，各类事实都有，一多半的时间从别处算起。
+fn ordinary(count: usize) -> Book {
+    let mut book = Book::default();
+    for at in 0..count {
+        let (chapter, name) = (
+            1 + at as u32 * 100 / count as u32,
+            format!("人{}", at % 200),
+        );
+        let year = 1930 + at % 17;
+        let time = format!("{year}年{}月{}日", at % 12 + 1, at % 28 + 1);
+        match at % 8 {
+            0 => book.fact(chapter, &name, Age, &format!("{}岁", year - 1910), &time),
+            1 => book.fact(
+                chapter,
+                &name,
+                Whereabouts,
+                ["汉口", "重庆"][at % 3 % 2],
+                &time,
+            ),
+            2 => book.fact(chapter, &name, Role, ["文书", "连长"][at % 2], &time),
+            3 => book.fact(
+                chapter,
+                &name,
+                Possession,
+                ["怀表", "怀表丢了"][at % 5 % 2],
+                &time,
+            ),
+            4 => book.fact(chapter, &name, Health, "左腿骨折", &time),
+            5 => book.kin(chapter, &name, &format!("人{}", at % 200 + 200), "父亲"),
+            _ => {
+                let item = book.event(chapter, "写信", &[&name], "汉口", "三天后");
+                book.after(item, Item::Event((at / 4).saturating_sub(1) % (at / 8 + 1)));
+                item
+            }
+        };
+    }
+    book
+}
+
+/// 一个人占了全部，每条都和别的说不到一块儿；嘴里说的、模型提的、以前存的也都多。
+fn one_person(count: usize) -> Book {
+    let mut book = Book::default();
+    for at in 0..count {
+        let chapter = 1 + at as u32 * 100 / count as u32;
+        match at % 6 {
+            0 => book.fact(
+                chapter,
+                "沈知远",
+                Age,
+                &format!("{}岁", at % 90 + 1),
+                "1937年",
+            ),
+            1 => book.fact(
+                chapter,
+                "沈知远",
+                Whereabouts,
+                &format!("第{at}街"),
+                "1938年3月5日",
+            ),
+            2 => book.fact(chapter, "沈知远", Role, &format!("第{at}号差事"), "1937年"),
+            3 => book.fact(
+                chapter,
+                "沈知远",
+                Possession,
+                ["怀表", "怀表丢了"][at / 6 % 2],
+                &format!("{}年", 1900 + at % 97),
+            ),
+            4 => book.kin(
+                chapter,
+                "沈知远",
+                &format!("人{}", at % 50),
+                ["父亲", "哥哥", "儿子"][at / 6 % 3],
+            ),
+            _ => book.fact(
+                chapter,
+                "沈知远",
+                Alive,
+                ["死了", "活着"][at / 6 % 2],
+                &format!("{}年", 1900 + at % 97),
+            ),
+        };
+        if at % 5 == 0 {
+            book.facts.last_mut().unwrap().layer = Layer::Dialogue;
+        }
+        if at % 10 == 9 {
+            book.propose(
+                Rule::Other,
+                &[Item::Fact(at), Item::Fact(at / 2)],
+                "说不到一块儿",
+            );
+        }
+    }
+    book.known = kept(&book.run());
+    book
+}
+
+/// 一整串“第二天”连到底，末了的日子对不上。
+fn one_chain(count: usize) -> Book {
+    let mut book = Book::default();
+    for at in 0..count {
+        let chapter = 1 + at as u32 * 100 / count as u32;
+        let item = book.event(
+            chapter,
+            "赶路",
+            &["沈知远"],
+            "",
+            if at == 0 {
+                "1900年1月1日"
+            } else {
+                "第二天"
+            },
+        );
+        if at > 0 {
+            book.after(item, Item::Event(at - 1));
+        }
+    }
+    book.dated(Item::Event(count - 1), "1990-01-01");
+    book
+}
+
+/// 算几遍取最快的一遍，免得碰上机器正忙。
+fn spent(book: &Book) -> Duration {
+    let once = || {
+        let start = Instant::now();
+        let report = book.run();
+        assert!(!report.unchecked.is_empty() || !report.candidates.is_empty());
+        start.elapsed()
+    };
+    (0..3).map(|_| once()).min().unwrap()
+}
+
+#[test]
+fn twice_the_facts_take_about_twice_as_long() {
+    for (what, make) in [
+        ("平常", ordinary as fn(usize) -> Book),
+        ("一个人", one_person),
+        ("一长串", one_chain),
+    ] {
+        let (small, large) = (spent(&make(2_500)), spent(&make(10_000)));
+        // 四倍的条数，照翻倍算是四倍的时间，成平方就是十六倍。中间划线，留出机器忙闲的余地。
+        let times = large.as_secs_f64() / small.as_secs_f64();
+        assert!(times < 9.0, "{what}：{small:?} 到 {large:?}，{times:.1} 倍");
+        // 发布版一秒内；这里没有优化，放宽到几倍。
+        assert!(
+            large < Duration::from_secs(5),
+            "{what}：一万条用了 {large:?}"
+        );
+        println!("{what}：{small:?} 到 {large:?}");
+    }
+}
