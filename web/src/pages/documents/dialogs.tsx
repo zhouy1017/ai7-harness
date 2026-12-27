@@ -12,7 +12,7 @@ import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
-import type { Wanted } from "./desk";
+import type { Wanted, Written } from "./desk";
 import { WantedFields } from "./wanted";
 
 const TIERS = { low: "低", medium: "中", high: "高" } as const;
@@ -20,16 +20,20 @@ const TIERS = { low: "低", medium: "中", high: "高" } as const;
 function Dialog({
   label,
   onClose,
+  onLeave = onClose,
   children,
 }: {
   label: string;
+  /** 编辑收起来的。 */
   onClose: () => void;
+  /** 编辑去了别的页，框跟着收。 */
+  onLeave?: () => void;
   children: ComponentChildren;
 }) {
   const box = useRef<HTMLDialogElement>(null);
   const shown = useShown();
   useLayoutEffect(() => {
-    if (!shown) return onClose();
+    if (!shown) return onLeave();
     if (!box.current!.open) box.current!.showModal();
   }, [shown]);
   return (
@@ -162,19 +166,18 @@ export function ConfirmRevise({
   );
 }
 
-/** `asked` 是编辑提的要求。 */
-export type Written = { wanted: Wanted; asked: string };
-
 export function NewDocument({
   manuscript,
   first,
   onClose,
+  onLeave,
   onStart,
 }: {
   manuscript: ManuscriptId;
-  /** 上回没有开始成的，照着再摆出来。 */
+  /** 上回没有开始写的，照着再摆出来。 */
   first: Written | undefined;
   onClose: () => void;
+  onLeave: (written: Written) => void;
   onStart: (written: Written, resend: AttemptId[]) => void;
 }) {
   const [wanted, setWanted] = useState<Wanted>(
@@ -191,7 +194,12 @@ export function NewDocument({
     asked: null,
   });
   return (
-    <Dialog label="新建文档" onClose={onClose}>
+    <Dialog
+      label="新建文档"
+      onClose={onClose}
+      onLeave={() => onLeave({ wanted, asked })}
+    >
+      {first && <p>上回没有开始写，填的都还在。</p>}
       <WantedFields name="new" value={wanted} onChange={setWanted} />
       <label>
         要求

@@ -34,7 +34,9 @@ export function Field({
       }}
       onCompositionEnd={(event) => {
         composing.current = false;
-        onChange(event.currentTarget.value);
+        // 组了一半又不要了的，不算改过。
+        const now = event.currentTarget.value;
+        if (now !== value) onChange(now);
       }}
       onInput={(event) => {
         if (composing.current || (event as InputEvent).isComposing) return;

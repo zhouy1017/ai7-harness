@@ -23,8 +23,14 @@ import type { Session } from "../manuscript/session";
 import { useWhole } from "../versions/reading";
 import { useActions } from "./actions";
 import { Chat } from "./chat";
-import { type Choice, deskOf, type Message, type Wanted } from "./desk";
-import { ConfirmRevise, NewDocument, type Written } from "./dialogs";
+import {
+  type Choice,
+  deskOf,
+  type Message,
+  type Wanted,
+  type Written,
+} from "./desk";
+import { ConfirmRevise, NewDocument } from "./dialogs";
 import { unsaved } from "./edits";
 import { useSteady } from "./fresh";
 import { type Doubt, doubtOf } from "./intent";
@@ -111,8 +117,9 @@ export function Page({ session }: { session: Session }) {
     innerWidth >= WIDE ? "ai" : undefined,
   );
   const railBox = useFit(shown && !!rail && !!doc);
-  /** 正开着“新建”。`first` 是上回没有开始成的。 */
+  /** 正开着“新建”。`first` 是上回没有开始写的。 */
   const [creating, setCreating] = useState<{ first?: Written }>();
+  const openNew = () => setCreating({ first: desk.resume(book) });
   /** 正请编辑确认的。`whole` 是打开时那一版的样子：写着哪一版，开始的就是哪一版。 */
   const [confirming, setConfirming] = useState<{
     doc: DocumentSummary;
@@ -121,6 +128,12 @@ export function Page({ session }: { session: Session }) {
     how: Revision;
   }>();
   const focus = useRef<"box" | "fields" | undefined>(undefined);
+  const unstarted = desk.unstarted(book).length;
+  // 有没开始写的，把框再摆出来。编辑正在打字、开着别的框的不打断：左栏写着，点“新建”就是它。
+  useEffect(() => {
+    if (!unstarted || !shown || document.querySelector("dialog[open]")) return;
+    if (!document.activeElement?.matches("textarea, input")) openNew();
+  }, [unstarted, shown]);
   /** 现在开着哪一篇。等回话的时候编辑可能换了篇。 */
   const open = useRef<DocumentId | undefined>(undefined);
   open.current = doc?.id;
@@ -248,16 +261,13 @@ export function Page({ session }: { session: Session }) {
     );
   };
 
-  /** 另写一篇，照编辑选好的写。没有开始成的，选的和说的都还给他。 */
+  /** 另写一篇，照编辑选好的写。没有开始成的，由 `back` 把选的和说的还回叫它的地方。 */
   const create = async (
     { wanted, asked }: Written,
+    back: () => void,
     resend: AttemptId[] = [],
   ) => {
     const from = doc?.id;
-    const back = () => {
-      if (from) desk.back(from, asked, wanted);
-      else setCreating({ first: { wanted, asked } });
-    };
     const made = await actions.create(
       { book, manuscript },
       tidy(wanted),
@@ -305,7 +315,9 @@ export function Page({ session }: { session: Session }) {
     desk.sent(doc.id, text);
     if (!draft) return consider(doc, text);
     desk.aim(doc.id);
-    void create({ wanted: draft, asked: text });
+    void create({ wanted: draft, asked: text }, () =>
+      desk.back(doc.id, text, draft),
+    );
   };
 
   const consider = (
@@ -406,10 +418,15 @@ export function Page({ session }: { session: Session }) {
       <aside aria-label="这本书的文档">
         <header>
           <h2>这本书的文档</h2>
-          <button type="button" class="primary" onClick={() => setCreating({})}>
+          <button type="button" class="primary" onClick={openNew}>
             新建
           </button>
         </header>
+        {unstarted > 0 && (
+          <p role="status">
+            上回“新建”里填的没有开始写，还留着。点“新建”接着填。
+          </p>
+        )}
         {list.error && <ReadFailed op={op} error={list.error} />}
         {!whole && !list.error && <p>正在读…</p>}
         {whole && docs.length === 0 && (
@@ -535,7 +552,13 @@ export function Page({ session }: { session: Session }) {
           manuscript={manuscript}
           first={creating.first}
           onClose={() => setCreating(undefined)}
-          onStart={(written, resend) => void create(written, resend)}
+          onLeave={(written) => {
+            setCreating(undefined);
+            desk.leave(book, written);
+          }}
+          onStart={(written, resend) =>
+            void create(written, () => desk.leave(book, written), resend)
+          }
         />
       )}
       {confirming && (

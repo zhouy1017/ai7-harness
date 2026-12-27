@@ -18,6 +18,12 @@ export interface Wanted {
   channel: Channel;
 }
 
+/** “新建”里填的。`asked` 是编辑提的要求。 */
+export interface Written {
+  wanted: Wanted;
+  asked: string;
+}
+
 /** 追问里能点的一样。按钮上的字由画的时候照清单现写，写着的是哪一版，做的就是哪一版。 */
 export type Choice =
   | { do: "revise"; document: DocumentId }
@@ -44,6 +50,8 @@ export class Desk {
   readonly #typed = new Map<DocumentId, string>();
   /** 框里要做的是另写一篇。没有的就是改开着的这一篇。 */
   readonly #drafts = new Map<DocumentId, Wanted>();
+  /** “新建”里填好了、没有开始写的，各书各记。不放进哪一篇的框里：那里可能有别的话，也可能没有框。 */
+  readonly #unstarted = new Map<BookId, readonly Written[]>();
   readonly #messages = new Map<DocumentId, Message[]>();
   /** 正在发的那几篇。连点、连着说两句，第二下不收。 */
   readonly #busy = new Set<DocumentId>();
@@ -117,6 +125,25 @@ export class Desk {
     if (this.typed(document) || this.draft(document)) return;
     this.#typed.set(document, text);
     this.aim(document, draft);
+  }
+
+  unstarted(book: BookId): readonly Written[] {
+    return this.#unstarted.get(book) ?? [];
+  }
+
+  /** “新建”没有开始成，或者填到一半离开了这一页：照填的留着。 */
+  leave(book: BookId, written: Written): void {
+    this.#unstarted.set(book, [...this.unstarted(book), written]);
+    this.#changed();
+  }
+
+  /** 留着的头一份，拿去重新摆出来。 */
+  resume(book: BookId): Written | undefined {
+    const [first, ...rest] = this.unstarted(book);
+    if (!first) return undefined;
+    this.#unstarted.set(book, rest);
+    this.#changed();
+    return first;
   }
 
   /** 只清掉真正发出去的字：框里后来又打了别的，留着。 */

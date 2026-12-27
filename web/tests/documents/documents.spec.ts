@@ -1,12 +1,13 @@
 // 文档页：正式的整个界面，服务是假的（`page.ts`）。这里管清单、手改、版本：编辑看得见的和会丢字的地方。
 // 和 AI 说话的在 `talk.spec.ts`，强行结束的在 `crash.spec.ts`。
 
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { LINE_END } from "../support/keys";
 import {
   button,
   calls,
   chat,
+  compose,
   left,
   list,
   main,
@@ -102,6 +103,138 @@ test("输入法组字时不打断，组完了才存", async ({ page }) => {
   await session.send("Input.insertText", { text: "你" });
   await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
   await expect(para(page)).toHaveValue("新闻稿第二版。你");
+});
+
+const conflict = (page: Page) => page.locator(".ai7-doc-conflict");
+/** 服务里“新闻稿”没存成版的手改。 */
+const working = (page: Page) =>
+  page.evaluate(() => window.server.doc("press").working);
+
+for (const [how, now] of [
+  ["AI 写好的新一版", "AI 写好的第三版。"],
+  ["刚恢复的那一版", "新闻稿第一版。"],
+] as const) {
+  test(`正组着字，${how}读到了：框不动；组完说对不上，两份都留着`, async ({
+    page,
+  }) => {
+    await open(page);
+    await openDoc(page, "新闻稿");
+    const restored = how === "刚恢复的那一版";
+    if (restored) {
+      await button(page, "第 2 版 · 版本").click();
+      await versionRow(page, 1).click();
+      await button(page, "恢复到这一版").click();
+      await page.evaluate(() => window.fake.hold("documents.restore"));
+      await button(page, "确认恢复").click();
+      await expect.poll(() => calls(page, "documents.restore")).toHaveLength(1);
+      // 恢复好了，新的内容还没有读到：正文里摆着的是第 2 版的字。
+      await page.evaluate(() => {
+        window.fake.hold("documents.one");
+        window.fake.release("documents.restore");
+      });
+    }
+    await expect(para(page)).toHaveValue("新闻稿第二版。");
+    await para(page).click();
+    await para(page).press(LINE_END);
+    const ime = await compose(page, "ni hao");
+    await page.evaluate((restored) => {
+      const { fake, server } = window;
+      if (restored) return fake.release("documents.one");
+      server.elsewhere("press", "AI 写好的第三版。");
+      // 小节也重排过：照新的画，正组字的框就给拆掉了。
+      const { sections } = server.doc("press").versions.at(-1)!.body;
+      sections[0]!.key = "rewritten";
+      sections.unshift({ ...sections[0]!, key: "added", title: "新的一节" });
+      sections[0]!.blocks = [];
+    }, restored);
+    await expect(row(page, "新闻稿")).toContainText("第 3 版");
+    await page.waitForTimeout(300);
+    await expect(para(page)).toHaveValue("新闻稿第二版。ni hao");
+    await ime.commit("你好");
+    await expect(conflict(page)).toBeVisible();
+    await expect(para(page)).toHaveValue("新闻稿第二版。你好");
+    expect(await working(page)).toBeUndefined();
+    await button(page, "不要我写的，看现在的").click();
+    await expect(para(page)).toHaveValue(now);
+  });
+}
+
+test("正组着字，新的一版读到了，又不打了：当场换成新的，不算改过", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await para(page).click();
+  await para(page).press(LINE_END);
+  const ime = await compose(page, "ni");
+  await page.evaluate(() => window.server.elsewhere("press", "别处的第三版。"));
+  await expect(row(page, "新闻稿")).toContainText("第 3 版");
+  await page.waitForTimeout(300);
+  await expect(para(page)).toHaveValue("新闻稿第二版。ni");
+  await ime.cancel();
+  await expect(para(page)).toHaveValue("别处的第三版。");
+  await page.waitForTimeout(900);
+  await expect(conflict(page)).toHaveCount(0);
+  expect(await calls(page, "documents.save")).toEqual([]);
+});
+
+test("正组着字，给带去看旧版再回来：摆的是现在最新的一版，不是组字那时的", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  const look = (version?: number) =>
+    page.evaluate(
+      (version) =>
+        window.app.go({
+          page: "documents",
+          book: "first" as never,
+          document: "press" as never,
+          ...(version && { version }),
+        }),
+      version,
+    );
+  await look(1);
+  await expect(main(page)).toContainText("新闻稿第一版。");
+  await look();
+  await para(page).click();
+  await para(page).press(LINE_END);
+  await compose(page, "ni");
+  await look(1);
+  await expect(main(page)).toContainText("新闻稿第一版。");
+  await page.evaluate(() => window.server.elsewhere("press", "别处的第三版。"));
+  await expect(row(page, "新闻稿")).toContainText("第 3 版");
+  await look();
+  await expect(para(page)).toHaveValue("别处的第三版。");
+  await expect(conflict(page)).toHaveCount(0);
+});
+
+test("正组着字，这一篇开始写了：不打断；写完了说对不上，两份都留着", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await para(page).click();
+  await para(page).press(LINE_END);
+  const ime = await compose(page, "ni hao");
+  const writing = (task: string | null) =>
+    page.evaluate((task) => {
+      const press = window.server.doc("press");
+      press.summary = { ...press.summary, writing: task as never };
+      window.fake.change("documents", "first");
+    }, task);
+  await writing("somebody");
+  await expect(row(page, "新闻稿")).toContainText("在改…");
+  await expect(para(page)).toHaveValue("新闻稿第二版。ni hao");
+  await ime.commit("你好");
+  // 组完了才不让改。
+  await expect(para(page)).toHaveCount(0);
+  await expect(main(page)).toContainText("新闻稿第二版。你好");
+  await page.evaluate(() => window.server.elsewhere("press", "写好的第三版。"));
+  await writing(null);
+  await expect(conflict(page)).toBeVisible();
+  await expect(para(page)).toHaveValue("新闻稿第二版。你好");
+  expect(await working(page)).toBeUndefined();
 });
 
 test("没存上的字：换篇、换书、重新装入都在，接上只存一次", async ({ page }) => {
@@ -415,6 +548,68 @@ for (const restarts of [true, false]) {
   });
 }
 
+/** 库换成了备份：版本号一样，字不一样。 */
+const backup = () => {
+  const press = window.server.doc("press");
+  const { sections } = press.versions[1]!.body;
+  sections[0]!.blocks[0] = { kind: "paragraph", text: "备份里的第二版。" };
+  press.summary = { ...press.summary, writing: null };
+};
+
+test("还没存上就从备份恢复，服务重启了：人在书库也不拿没存上的盖掉库里的，回来编辑定", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  // 服务说清了不收的，不是没有回音。
+  await page.evaluate(() => {
+    const press = window.server.doc("press");
+    press.summary = { ...press.summary, writing: "somebody" as never };
+  });
+  await type(page, "没存上的");
+  await expect.poll(() => calls(page, "documents.save")).toHaveLength(1);
+  await expect(
+    page.getByRole("alert").filter({ hasText: "手改还没有存上" }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    window.app.go({ page: "library" });
+    window.app.release("first" as never);
+  });
+  await page.evaluate(backup);
+  await page.evaluate(() => {
+    window.app.swapped(true);
+    window.app.cache.missed();
+    window.fake.disconnect();
+  });
+  await page.waitForTimeout(1200);
+  expect(await working(page)).toBeUndefined();
+
+  await page.evaluate(() =>
+    window.app.open(window.fake.books[0]!.summary, "documents"),
+  );
+  await expect(conflict(page)).toBeVisible();
+  await expect(para(page)).toHaveValue("新闻稿第二版。没存上的");
+  expect(await working(page)).toBeUndefined();
+  expect(await calls(page, "documents.save")).toHaveLength(1);
+});
+
+test("软件关着的时候库换成了备份：本机记着没存上的，打开时不盖掉库里的，编辑定", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await page.evaluate(() => window.fake.hold("documents.save"));
+  await type(page, "没存上的");
+  await expect.poll(() => left(page)).toMatchObject([{ stored: true }]);
+  await open(page, backup);
+  await openDoc(page, "新闻稿");
+  await expect(conflict(page)).toBeVisible();
+  await expect(para(page)).toHaveValue("新闻稿第二版。没存上的");
+  await page.waitForTimeout(900);
+  expect(await working(page)).toBeUndefined();
+  expect(await calls(page, "documents.save")).toEqual([]);
+});
+
 test("连着打字不停手，也隔一会儿交一次", async ({ page }) => {
   await open(page);
   await row(page, "新闻稿").first().click();
@@ -470,6 +665,47 @@ test("刚打开时本机记着的一两次读不出来：接着读，不当成�
   await expect(
     page.getByRole("alert").filter({ hasText: "记着的字这次没有读出来" }),
   ).toHaveCount(0);
+});
+
+test("本机记着的还没读回来：正文先不让改；读回来以后，上次没存上的还在", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await page.evaluate(() => window.fake.hold("documents.save"));
+  await type(page, "上次没存上的一大段");
+  await expect.poll(() => left(page)).toMatchObject([{ stored: true }]);
+  // 强行结束以后就是这样：localStorage 没落盘，库打开得又慢。
+  await page.addInitScript(() => {
+    localStorage.clear();
+    const opened = new Promise<void>((resolve) =>
+      Object.assign(window, { letOpen: resolve }),
+    );
+    const real = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (...asked) {
+      const request = real.apply(this, asked);
+      if (asked[0] !== "ai7-document-drafts") return request;
+      Object.defineProperty(request, "onsuccess", {
+        set(tell: () => void) {
+          const ready = new Promise((resolve) =>
+            request.addEventListener("success", resolve),
+          );
+          void Promise.all([ready, opened]).then(tell);
+        },
+      });
+      return request;
+    };
+  });
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await expect(main(page)).toContainText("新闻稿第二版。");
+  await expect(saved(page)).toHaveText("正在重新读这一篇…");
+  await expect(para(page)).toHaveCount(0);
+  await page.evaluate(() =>
+    (window as unknown as { letOpen: () => void }).letOpen(),
+  );
+  await expect(para(page)).toHaveValue("新闻稿第二版。上次没存上的一大段");
+  await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
 });
 
 test("稿件改得要更新的、看旧版时，提醒都在；旧版带来的只能看", async ({
@@ -760,12 +996,7 @@ test("换了服务进程，库也换回了旧的，编辑的光标还在正文�
   await openDoc(page, "新闻稿");
   await para(page).click();
   await para(page).press(LINE_END);
-  // 从备份恢复过：版本号一样，字不一样。
-  await page.evaluate(() => {
-    const press = window.server.doc("press");
-    const { sections } = press.versions[1]!.body;
-    sections[0]!.blocks[0] = { kind: "paragraph", text: "备份里的第二版。" };
-  });
+  await page.evaluate(backup);
   await page.evaluate(restart);
   await expect(saved(page)).toHaveText("正在重新读这一篇…");
   await page.keyboard.type("照旧画面打的");
@@ -773,6 +1004,25 @@ test("换了服务进程，库也换回了旧的，编辑的光标还在正文�
   await page.evaluate(() => window.fake.release("documents.one"));
   await expect(page.locator(".ai7-doc-conflict")).toBeVisible();
   await expect(para(page)).toHaveValue("新闻稿第二版。照旧画面打的");
+  expect(await calls(page, "documents.save")).toEqual([]);
+});
+
+test("换了服务进程，库也换回了旧的，正组着字时读到了：组完的字不盖掉库里的", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await para(page).click();
+  await para(page).press(LINE_END);
+  const ime = await compose(page, "ni hao");
+  await page.evaluate(backup);
+  await page.evaluate(restart);
+  await expect(saved(page)).toHaveText("正在重新读这一篇…");
+  await page.evaluate(() => window.fake.release("documents.one"));
+  await expect(saved(page)).toHaveText("已保存");
+  await ime.commit("你好");
+  await expect(conflict(page)).toBeVisible();
+  await expect(para(page)).toHaveValue("新闻稿第二版。你好");
   expect(await calls(page, "documents.save")).toEqual([]);
 });
 

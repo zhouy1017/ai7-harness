@@ -108,7 +108,14 @@ const typingHere = (): boolean =>
 function Loaded(
   props: ReaderProps & { detail: DocumentDetail; fresh: boolean },
 ) {
-  const { manuscript, desk, doc, detail, fresh, version, rail } = props;
+  const { manuscript, desk, doc, fresh, version, rail } = props;
+  // 正组着字的时候，画面照开始组字那一刻的摆，新到的等组完再换：框不拆，组完的字也还是照那一份改的，
+  // 交的时候服务才说得出它过期了。
+  const composing = useRef(false);
+  const [, settle] = useState({});
+  const drawn = useRef(props.detail);
+  if (!composing.current) drawn.current = props.detail;
+  const detail = drawn.current;
   const [asking, setAsking] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -133,7 +140,12 @@ function Loaded(
     ? (rounds.value?.items.find(({ id }) => id === detail.version.round)
         ?.number ?? null)
     : doc.round_number;
-  const read = { at: atOf(detail), content: contentOf(detail), fresh };
+  const read = {
+    at: atOf(detail),
+    content: contentOf(detail),
+    // 新的已经到了，还照旧画面打的：版本号一样也不能信，交以前先对一次。
+    fresh: fresh && detail === props.detail,
+  };
   const content = old
     ? read.content
     : desk.edits.shown(manuscript, doc.id, read);
@@ -141,13 +153,14 @@ function Loaded(
   const at = entry && desk.edits.ahead(entry, read) ? entry.base : read.at;
   const writing = !!doc.writing;
   const editable =
-    !old &&
-    !doc.read_only &&
-    !writing &&
-    !desk.busy(doc.id) &&
-    desk.edits.loaded &&
-    // 刚换过服务、还没有重读：先不让改。正打着的不拦，交以前会再对一次。
-    (fresh || (!!entry && unsaved(entry)) || typingHere());
+    composing.current ||
+    (!old &&
+      !doc.read_only &&
+      !writing &&
+      !desk.busy(doc.id) &&
+      desk.edits.loaded &&
+      // 刚换过服务、还没有重读：先不让改。正打着的不拦，交以前会再对一次。
+      (fresh || (!!entry && unsaved(entry)) || typingHere()));
   const change = (now: Content) =>
     desk.edits.change(manuscript, doc.id, read, now);
   const revisable = !doc.read_only && !writing && !desk.busy(doc.id);
@@ -228,7 +241,17 @@ function Loaded(
           {checking && <Affected {...props} />}
         </div>
       )}
-      <div class="ai7-doc-in">
+      <div
+        class="ai7-doc-in"
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          // 框自己先把组完的字交了，才轮到这里。
+          composing.current = false;
+          settle({});
+        }}
+      >
         {!old && !doc.read_only ? (
           <Field
             class="ai7-doc-title"

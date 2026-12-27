@@ -26,6 +26,23 @@ export const versionRow = (page: Page, number: number) =>
     .getByRole("list", { name: "全部版本" })
     .getByRole("button", { name: new RegExp(`第 ${number} 版 ·`) });
 
+/** 用输入法打着字，还没有上屏。 */
+export async function compose(page: Page, typed: string) {
+  const ime = await page.context().newCDPSession(page);
+  const set = (text: string) =>
+    ime.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+  await set(typed);
+  return {
+    commit: (text: string) => ime.send("Input.insertText", { text }),
+    /** 打的都删掉，不要了。 */
+    cancel: () => set(""),
+  };
+}
+
 /** 收到过的某种请求。 */
 export const calls = (page: Page, name: string) =>
   page.evaluate(

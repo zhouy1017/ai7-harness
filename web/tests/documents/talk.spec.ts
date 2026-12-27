@@ -7,6 +7,7 @@ import {
   button,
   calls,
   chat,
+  compose,
   main,
   open,
   openDoc,
@@ -517,40 +518,195 @@ test("没有开始成的：说的话、选好的都放回框里，不用重来",
   await expect(aim(page)).toContainText("会另写一篇：书讯，给书店看，对内用。");
   await expect(row(page, "新闻稿")).toHaveAttribute("aria-current", "true");
 
-  // “新建”那个框里填的也一样，还给开着的这一篇。
-  await openDoc(page, "内容简介");
-  await button(page, "新建").click();
-  const box = page.getByRole("dialog", { name: "新建文档" });
-  await box.getByLabel("作者简介").check();
-  await box.getByLabel("要求").fill("两百字");
-  await box.getByRole("button", { name: "开始写" }).click();
-  await expect(chat(page)).toHaveValue("两百字");
-  await expect(aim(page)).toContainText("会另写一篇：作者简介，对外用。");
-
   // 改这一篇的也是。
-  await button(page, "不另写了，改开着的这篇").click();
+  await openDoc(page, "内容简介");
   await say(page, "短一点");
-  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(3);
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
   await expect(chat(page)).toHaveValue("短一点");
 });
 
-test("书里一篇也没有时“新建”没开始成：框再摆出来，填的都在", async ({
+/** 收着的开始，这时才答没有开始成。 */
+const refuse = () => {
+  const { fake } = window;
+  fake.on("tasks.start", () => {
+    throw fake.refusal("TASK_REFUSED", "no_model");
+  });
+  fake.release("tasks.start");
+};
+
+for (const later of ["又打了别的", "又改成另写一篇"] as const) {
+  test(`说了一句，等回话时框里${later}，先前那句没有开始成：后来的不动，先前的看得见`, async ({
+    page,
+  }) => {
+    await open(page);
+    await openDoc(page, "新闻稿");
+    await page.evaluate(() => window.fake.hold("tasks.start"));
+    await say(page, "短一点");
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    const typed = later === "又打了别的" ? "后来又打的一长段" : "";
+    if (typed) await chat(page).fill(typed);
+    else {
+      await swap(page).click();
+      await targets(page).getByRole("button", { name: "另写一篇" }).click();
+      await aim(page).getByLabel("书讯").check();
+    }
+    await page.evaluate(refuse);
+    await expect(
+      talk(page).getByRole("button", { name: "去设置里配模型" }),
+    ).toBeVisible();
+    await expect(chat(page)).toHaveValue(typed);
+    await expect(aim(page)).toContainText(
+      typed ? "会改：新闻稿" : "会另写一篇：书讯，对外用。",
+    );
+    await expect(talk(page).getByRole("listitem").first()).toHaveText("短一点");
+  });
+}
+
+/** “新建”那个框。 */
+const created = (page: Page) => page.getByRole("dialog", { name: "新建文档" });
+/** 把“新建”填好。 */
+const fillNew = async (page: Page): Promise<void> => {
+  await button(page, "新建").click();
+  await created(page).getByLabel("书讯").check();
+  await created(page).getByLabel("给谁看").fill("书店");
+  await created(page).getByLabel("对内").check();
+  await created(page).getByLabel("要求").fill("要突出校注者三十年的功夫");
+};
+/** 框摆着，填的一样不少。 */
+const filled = async (page: Page): Promise<void> => {
+  await expect(created(page).getByLabel("要求")).toHaveValue(
+    "要突出校注者三十年的功夫",
+  );
+  await expect(created(page).getByLabel("书讯")).toBeChecked();
+  await expect(created(page).getByLabel("给谁看")).toHaveValue("书店");
+  await expect(created(page).getByLabel("对内")).toBeChecked();
+};
+
+for (const [where, why] of [
+  ["书里一篇也没有", "没有配模型"],
+  ["右栏的框里空着", "没有配模型"],
+  ["右栏的框里有没发的话", "服务断开了"],
+  ["右栏里正选着另写一篇", "没有配模型"],
+  ["开着的那一篇只能看", "服务断开了"],
+] as const) {
+  test(`“新建”没有开始成（${where}，${why}）：框再摆出来，填的都在，右栏里的不动`, async ({
+    page,
+  }) => {
+    await open(page, () => {
+      window.server.doc("synopsis").summary.read_only = true;
+    });
+    const none = where === "书里一篇也没有";
+    const readOnly = where === "开着的那一篇只能看";
+    if (none) {
+      await page.evaluate(() => {
+        window.server.docs.length = 0;
+        window.fake.change("documents", "first");
+      });
+      await expect(page.getByText("还没有文档。")).toBeVisible();
+    } else await openDoc(page, readOnly ? "内容简介" : "新闻稿");
+    const typed = where === "右栏的框里有没发的话" ? "先记一句" : "";
+    if (typed) await chat(page).fill(typed);
+    const drafting = where === "右栏里正选着另写一篇";
+    if (drafting) {
+      await swap(page).click();
+      await targets(page).getByRole("button", { name: "另写一篇" }).click();
+      await aim(page).getByLabel("编辑推荐语").check();
+    }
+    await fillNew(page);
+    const go = created(page).getByRole("button", { name: "开始写" });
+    await expect(go).toBeEnabled();
+    await page.evaluate((cut) => {
+      const { fake } = window;
+      fake.on("tasks.start", () => {
+        throw fake.refusal("TASK_REFUSED", "no_model");
+      });
+      // 没有接上时交的，真的壳就这样答：没有交出去。
+      const error = {
+        code: "SERVICE_INTERRUPTED",
+        reason: { kind: "nothing_written" },
+        next: "reconnect",
+        retryable: true,
+        scope: "service",
+      };
+      if (cut) fake.send = () => Promise.reject(error);
+    }, why === "服务断开了");
+    await go.click();
+    await expect(created(page)).toContainText("上回没有开始写，填的都还在。");
+    await filled(page);
+    if (!none && !readOnly) {
+      await expect(chat(page)).toHaveValue(typed);
+      await expect(aim(page)).toContainText(
+        drafting ? "会另写一篇：编辑推荐语" : "会改：新闻稿",
+      );
+    }
+    // 编辑说了不要，才算不要。
+    await created(page).getByRole("button", { name: "取消" }).click();
+    await button(page, "新建").click();
+    await expect(created(page).getByLabel("要求")).toHaveValue("");
+  });
+}
+
+test("“新建”叫了以后回正文组着字，才知道没有开始成：不打断；写明还留着，再点“新建”都在", async ({
   page,
 }) => {
-  await open(page, () => {
-    window.server.docs.length = 0;
-    window.fake.on("tasks.start", () => {
-      throw window.fake.refusal("TASK_REFUSED", "no_model");
-    });
-  });
-  await button(page, "新建").click();
-  const box = page.getByRole("dialog", { name: "新建文档" });
-  await box.getByLabel("书讯").check();
-  await box.getByLabel("要求").fill("两百字");
-  await box.getByRole("button", { name: "开始写" }).click();
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await page.evaluate(() => window.fake.hold("tasks.start"));
+  await fillNew(page);
+  await created(page).getByRole("button", { name: "开始写" }).click();
   await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
-  await expect(box.getByLabel("要求")).toHaveValue("两百字");
-  await expect(box.getByLabel("书讯")).toBeChecked();
+  await type(page, "接着改，");
+  const ime = await compose(page, "ni hao");
+  await page.evaluate(refuse);
+  const kept = page.getByText("上回“新建”里填的没有开始写，还留着。");
+  await expect(kept).toBeVisible();
+  await expect(created(page)).toHaveCount(0);
+  await ime.commit("你好");
+  await expect(para(page)).toHaveValue("新闻稿第二版。接着改，你好");
+  await button(page, "新建").click();
+  await filled(page);
+  await expect(kept).toHaveCount(0);
+});
+
+test("“新建”没有开始成的时候人在别的页，或者从框里去了设置：回来框还摆着，填的都在", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await page.evaluate(() => window.fake.hold("tasks.start"));
+  await fillNew(page);
+  await created(page).getByRole("button", { name: "开始写" }).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  await button(page, "稿件").click();
+  await page.evaluate(() => {
+    const sample = window.fake.reply("tasks.preview", "no_model");
+    window.fake.on("tasks.preview", () => ({ ...sample, review: null }));
+  });
+  // 看不见的时候不摆：摆了又收、收了又摆，会一直转下去。
+  const drawn = await page.evaluateHandle(() => {
+    const seen = { dialogs: 0 };
+    new MutationObserver((all) => {
+      for (const { addedNodes } of all) {
+        for (const one of addedNodes) {
+          if (one instanceof HTMLDialogElement) seen.dialogs += 1;
+        }
+      }
+    }).observe(document.querySelector(".ai7-documents")!, { childList: true });
+    return seen;
+  });
+  await page.evaluate(refuse);
+  await expect(button(page, "知道了")).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(await drawn.jsonValue()).toEqual({ dialogs: 0 });
+  await button(page, "文档").click();
+  await filled(page);
+  // 照提示去配模型，配好回来接着写。
+  await created(page).getByRole("button", { name: "去设置里配模型" }).click();
+  await expect(created(page)).toHaveCount(0);
+  await page.evaluate(() =>
+    window.app.go({ page: "documents", book: "first" as never }),
+  );
+  await filled(page);
 });
 
 test("叫另写一篇没有回音：在原来那一篇旁边说清楚，不换篇，查到了再给卡", async ({
