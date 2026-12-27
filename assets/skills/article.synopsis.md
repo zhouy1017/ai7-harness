@@ -6,7 +6,7 @@ summary: 用于版权页旁、书目和网店的内容简介。
 mount: M5
 role: Write
 output: 内容简介
-takes: ArchiveView, ReferenceSlice?, ChapterSample?, EditorBrief?
+takes: ArchiveView, ReferenceSlice?, ChapterSample?, Outline?, ParagraphSet?, ExperienceSlice?, EditorBrief?
 gives: DraftDoc
 triggers: 一律
 not_for: 不写成荐书评论，不用没有依据的赞语。

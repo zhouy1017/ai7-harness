@@ -6,7 +6,7 @@ summary: 依据编辑给的作者资料写简介。
 mount: M5
 role: Write
 output: 作者简介
-takes: ArchiveView, ReferenceSlice?, ChapterSample?, EditorBrief?
+takes: ArchiveView, ReferenceSlice?, ChapterSample?, Outline?, ParagraphSet?, ExperienceSlice?, EditorBrief?
 gives: DraftDoc
 triggers: 一律
 not_for: 没有给作者资料时不写，说明缺什么；不从正文猜作者经历。

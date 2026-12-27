@@ -242,7 +242,7 @@ pub fn check_skill(at: &str, text: &str, ops: &dyn Operators) -> Result<Skill, V
     }
 
     let mut takes = Vec::new();
-    for one in list(&declared.required("takes", &mut report)) {
+    for one in declared.required_list("takes", &mut report) {
         let kind = one.strip_suffix('?');
         match named(&Artifact::ALL, kind.unwrap_or(one)) {
             Some(found) => takes.push(Take {
@@ -257,7 +257,7 @@ pub fn check_skill(at: &str, text: &str, ops: &dyn Operators) -> Result<Skill, V
         }
     }
     let mut gives = Vec::new();
-    for one in list(&declared.required("gives", &mut report)) {
+    for one in declared.required_list("gives", &mut report) {
         match named(&Artifact::ALL, one) {
             Some(found) => gives.push(Output::A(found)),
             None if one == "ReviewStandard" => gives.push(Output::Standard),
@@ -270,7 +270,7 @@ pub fn check_skill(at: &str, text: &str, ops: &dyn Operators) -> Result<Skill, V
     }
 
     let mut triggers = BTreeSet::new();
-    for one in list(&declared.required("triggers", &mut report)) {
+    for one in declared.required_list("triggers", &mut report) {
         match Trigger::ALL.into_iter().find(|known| known.name() == one) {
             Some(found) => {
                 triggers.insert(found);
@@ -393,6 +393,19 @@ fn fences(
     .into_iter()
     .filter(|op| on_mount(ops, *op, mount))
     .collect();
+    // 交稿的算子在这个挂载点上收不收这一样。
+    let delivers = |kind: Artifact| {
+        emits.iter().any(|op| {
+            ops.ports(*op).takes.iter().any(|(when, accepts)| {
+                // 单轮专项只能写条目式报告，不能交正文稿子。
+                let open = *op != Operator::EmitDocument
+                    || mount != Mount::MechanicalPass
+                    || *when == When::ItemizedReport;
+                open && !matches!(when, When::In(only) if *only != mount)
+                    && matches!(accepts, super::Accepts::Of(kinds) if kinds.contains(&kind))
+            })
+        })
+    };
     for give in gives {
         let &Output::A(kind) = give else {
             if role != Role::Standard || mount != Mount::MechanicalPass {
@@ -423,16 +436,11 @@ fn fences(
         let fits = if emits.is_empty() {
             // 提问：没有交稿的算子，只回一段话或几条发现。
             matches!(kind, Artifact::DraftDoc | Artifact::FindingList)
+        } else if kind == Artifact::Outline {
+            // 提纲不交出去，是起草以前的中间产物：能交稿子的地方才用得上。
+            delivers(Artifact::DraftDoc)
         } else {
-            emits.iter().any(|op| {
-                ops.ports(*op).takes.iter().any(|(when, accepts)| {
-                    // 单轮专项只能写条目式报告，不能交正文稿子。
-                    let open = *op != Operator::EmitDocument
-                        || mount != Mount::MechanicalPass
-                        || *when == When::ItemizedReport;
-                    open && matches!(accepts, super::Accepts::Of(kinds) if kinds.contains(&kind))
-                })
-            })
+            delivers(kind)
         };
         if !fits {
             report.add(

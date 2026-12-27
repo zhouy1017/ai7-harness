@@ -6,7 +6,7 @@ summary: 给媒体和书讯渠道的一篇新闻稿。
 mount: M5
 role: Write
 output: 新闻稿
-takes: ArchiveView, ReferenceSlice?, ChapterSample?, EditorBrief?
+takes: ArchiveView, ReferenceSlice?, ChapterSample?, Outline?, ParagraphSet?, ExperienceSlice?, EditorBrief?
 gives: DraftDoc
 triggers: 一律
 not_for: 稿件尚在审读、出版信息未定时不写定价、上市日期和印数。

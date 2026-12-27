@@ -146,6 +146,15 @@ impl Declared {
         }
         value.unwrap_or_default().to_owned()
     }
+
+    /// 必填的几样。整行没写和只写了逗号、顿号一样，都是缺。
+    pub fn required_list(&self, key: &str, report: &mut Report) -> Vec<&str> {
+        let items: Vec<&str> = list(self.get(key).unwrap_or_default()).collect();
+        if items.is_empty() {
+            report.add("E_MISSING_FIELD", format!("缺少 {key}"), "把这一项补上再装");
+        }
+        items
+    }
 }
 
 /// 逗号隔开的几样。

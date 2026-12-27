@@ -6,7 +6,7 @@ summary: 编辑向读者推荐这本书的几段话。
 mount: M5
 role: Write
 output: 编辑推荐语
-takes: ArchiveView, ReferenceSlice?, ChapterSample?, EditorBrief?
+takes: ArchiveView, ReferenceSlice?, ChapterSample?, Outline?, ParagraphSet?, ExperienceSlice?, EditorBrief?
 gives: DraftDoc
 triggers: 一律
 not_for: 不贬低别的书和作者；不编造读者或名家的评价。

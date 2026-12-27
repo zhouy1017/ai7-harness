@@ -87,6 +87,7 @@ fn every_builtin_passes_the_same_check_as_an_outside_skill() {
             ("article.author-bio", DerivedDoc),
             ("article.press", DerivedDoc),
             ("article.recommendation", DerivedDoc),
+            ("article.select", DerivedDoc),
             ("article.synopsis", DerivedDoc),
             ("ask.mark", Ask),
             ("ask.passage", Ask),
@@ -109,7 +110,11 @@ fn every_builtin_passes_the_same_check_as_an_outside_skill() {
             "{} 没写写法出处",
             skill.id()
         );
-        assert!(!skill.body().contains("现行规范为准"), "{}", skill.id());
+        // 只有当代标准那一档按现行规范审，别处提“现行”就是把规范写死了。
+        for line in skill.body().lines().filter(|line| line.contains("现行")) {
+            let line = line.trim_start_matches("- ");
+            assert!(line.starts_with("当代标准："), "{}：{line}", skill.id());
+        }
     }
 }
 
@@ -122,12 +127,25 @@ fn judging_builtins_spell_out_all_three_levels() {
         }
         let body = skill.body();
         assert!(body.contains("以本书的规范程度为准"), "{}", skill.id());
+        // 改这段说的是改不改，其余说的是算不算。
+        let (yes, no) = match skill.role() {
+            Role::Rewrite => ("可改", "。不改"),
+            _ => ("算", "。不算"),
+        };
+        // “算错：”“算矛盾：”这样的开头，后面得有字。
+        let said = |half: &str| {
+            half.split_once('：')
+                .is_some_and(|(_, text)| !text.trim_end_matches('。').is_empty())
+        };
         for level in ["原貌保留：", "轻度规范：", "当代标准："] {
-            assert!(
-                body.lines().any(|line| line.starts_with(level)),
-                "{} 缺 {level}",
-                skill.id()
-            );
+            let halves = body
+                .lines()
+                .find_map(|line| line.strip_prefix(level))
+                .and_then(|line| line.split_once(no));
+            let spelled = halves.is_some_and(|(wrong, fine)| {
+                wrong.split_once(yes).is_some_and(|(_, wrong)| said(wrong)) && said(fine)
+            });
+            assert!(spelled, "{} 的 {level} 没有两半都写", skill.id());
         }
     }
 }
@@ -146,14 +164,23 @@ fn the_standard_skill_asks_for_the_four_things() {
         "体裁",
         "版权页",
         "正文和作者名冲突时信正文",
-        "规范程度",
-        "容许的写法",
-        "从严的项",
-        "依据",
         "本机",
     ] {
         assert!(skill.body().contains(asked), "{asked}");
     }
+    // 要交的东西看交稿格式那一行，不看正文里有没有提到。
+    let line = skill.body().lines().find(|line| line.starts_with('{'));
+    let format: serde_json::Value = serde_json::from_str(line.expect("交稿格式")).unwrap();
+    for key in ["规范程度", "写作年代", "故事年代"] {
+        assert!(format[key].is_string(), "{key}");
+    }
+    for key in ["容许的写法", "从严的项"] {
+        assert!(format[key][0].is_string(), "{key}");
+    }
+    assert!(format["分部分"][0]["部分"].is_string());
+    assert!(format["分部分"][0]["规范程度"].is_string());
+    assert!(format["依据"][0]["段"].is_u64());
+    assert!(format["依据"][0]["引文"].is_string());
 }
 
 #[test]
@@ -195,6 +222,79 @@ fn an_outside_skill_cannot_step_over_its_mount() {
     assert_eq!(codes(&tools), ["E_CAPABILITY_MISMATCH"]);
     let standard = outside(gives, "gives: ReviewStandard");
     assert_eq!(codes(&standard), ["E_UNAUTHORIZED_MOUNT"]);
+}
+
+/// 只写逗号、顿号，拆开来什么都没有，和没写一样。
+#[test]
+fn a_list_of_only_separators_is_missing() {
+    for (line, key) in [
+        ("takes: ParagraphSet, RuleSlice, ArchiveView?", "takes"),
+        ("gives: FindingList", "gives"),
+        ("triggers: 一律", "triggers"),
+    ] {
+        for empty in ["、", ",", "、，", " , "] {
+            let problems = outside(line, &format!("{key}: {empty}"));
+            assert_eq!(codes(&problems), ["E_MISSING_FIELD"], "{key}: {empty}");
+            assert!(problems[0].why.contains(key), "{}", problems[0].why);
+        }
+    }
+}
+
+/// 一项外来的写稿技能。
+fn writer(mount: &str, takes: &str, gives: &str, needs: &str) -> String {
+    format!(
+        "---\nformat: 1\nid: outside\nname: 名\nsummary: 简介\nmount: {mount}\nrole: Write\n\
+         output: 稿\ntakes: {takes}\ngives: {gives}\ntriggers: 一律\nnot_for: 不适用\n\
+         needs: {needs}\n---\n正文\n"
+    )
+}
+
+fn checked(text: &str) -> Result<Skill, Vec<&'static str>> {
+    check_skill("outside.md", text, &Signatures)
+        .map_err(|problems| problems.iter().map(|problem| problem.code).collect())
+}
+
+#[test]
+fn only_the_review_report_gives_scores() {
+    for mount in ["M1", "M2", "M3", "M5", "M6", "M7", "M8"] {
+        for gives in ["ScoreEvidence", "DraftDoc, ScoreEvidence"] {
+            let problems = checked(&writer(mount, "ArchiveView", gives, "")).expect_err(mount);
+            assert!(
+                problems.contains(&"E_UNAUTHORIZED_MOUNT"),
+                "{mount} {gives}"
+            );
+        }
+    }
+    checked(&writer("M4", "ArchiveView", "DraftDoc, ScoreEvidence", "")).unwrap();
+}
+
+/// 提纲是起草以前的中间产物：能交稿子的地方才交得了它。
+#[test]
+fn outlines_are_given_where_a_draft_can_follow() {
+    for mount in ["M4", "M5", "M8"] {
+        checked(&writer(mount, "ArchiveView", "Outline", "")).expect(mount);
+    }
+    for mount in ["M1", "M2", "M3", "M6", "M7"] {
+        let problems = checked(&writer(mount, "ArchiveView", "Outline", "")).expect_err(mount);
+        assert_eq!(problems, ["E_UNAUTHORIZED_MOUNT"], "{mount}");
+    }
+}
+
+/// 先选材，按提纲取原段，再带着原段和表达偏好起草。四种内置文章都走得通。
+#[test]
+fn an_article_can_be_picked_then_drafted() {
+    for article in ["author-bio", "press", "recommendation", "synopsis"] {
+        let steps = format!(
+            "step: archive | fetch.archive
+             step: pick | llm.run_skill | takes=archive | {{article.select}}
+             step: quotes | fetch.paragraphs | takes=pick
+             step: taste | fetch.experience
+             step: write | llm.run_skill | takes=archive,pick,quotes,taste | {{article.{article}}}
+             step: scan | check.fact_scan | takes=write,archive
+             step: doc | emit.document | takes=scan"
+        );
+        recipe("DerivedDocument", &steps).expect(article);
+    }
 }
 
 #[test]
@@ -240,14 +340,18 @@ fn library() -> Library {
 
 /// 把 `{id}` 换成锁了版本的写法。
 fn recipe(work: &str, steps: &str) -> Result<Recipe, Vec<Problem>> {
-    let library = library();
+    recipe_from(&library(), work, steps)
+}
+
+/// `head` 是工作类别，后面可以另起一行接声明。
+fn recipe_from(library: &Library, head: &str, steps: &str) -> Result<Recipe, Vec<Problem>> {
     let mut steps = steps.to_owned();
     for skill in library.iter() {
         let pinned = format!("skill={}@{}", skill.id(), skill.version());
         steps = steps.replace(&format!("{{{}}}", skill.id()), &pinned);
     }
-    let text = format!("---\nformat: 1\nid: r\nname: 起手式\nwork: {work}\n---\n{steps}\n");
-    check_recipe("r.md", &text, &library, &Signatures)
+    let text = format!("---\nformat: 1\nid: r\nname: 起手式\nwork: {head}\n---\n{steps}\n");
+    check_recipe("r.md", &text, library, &Signatures)
 }
 
 fn refused(work: &str, steps: &str) -> Vec<&'static str> {
@@ -347,7 +451,14 @@ fn forged_labels_missing_seals_and_loose_pins_are_refused() {
     assert_eq!(refused("CloseCheck", &forged), ["E_FORGED_LABEL"]);
     let unranked = CLOSE.replace("check.risk_rank", "check.seam_splice");
     assert_eq!(refused("CloseCheck", &unranked), ["E_SEAL_MISSING"]);
-    // 排过序以后模型又改写过，章就没了。
+    // 排过序的清单再交给模型判一遍，章就没了。
+    let judged = CLOSE.replace(
+        "step: out | emit.marks | takes=rank",
+        "step: judge | llm.judge_batch | takes=rank,text
+         step: out | emit.marks | takes=judge",
+    );
+    assert_eq!(refused("CloseCheck", &judged), ["E_SEAL_MISSING"]);
+    // 重新做出来的清单也没有章。
     let rewritten = CLOSE.replace(
         "step: out | emit.marks | takes=rank",
         "step: again | llm.map_windows | takes=text,rules | {mechanical.typos}
@@ -411,4 +522,47 @@ step: again | check.fact_scan | takes=fix,archive
 step: doc | emit.document | takes=again";
     assert_eq!(refused("DerivedDocument", repairs), ["E_MULTIPLE_REPAIR"]);
     assert!(refused("CloseCheck", "step: text | fetch.paragraphs").contains(&"E_MISSING_FIELD"));
+}
+
+#[test]
+fn a_step_gets_what_its_skill_takes_and_nothing_it_does_not() {
+    let nothing = "\
+step: archive | fetch.archive
+step: write | llm.run_skill | {article.synopsis}
+step: scan | check.fact_scan | takes=write,archive
+step: doc | emit.document | takes=scan";
+    assert_eq!(refused("DerivedDocument", nothing), ["E_TYPE_MISMATCH"]);
+    let extra = "\
+step: archive | fetch.archive
+step: marks | fetch.marks
+step: taste | fetch.experience
+step: write | llm.run_skill | takes=archive,marks,taste | {report.author}
+step: scan | check.fact_scan | takes=write,archive
+step: doc | emit.document | takes=scan,write";
+    assert_eq!(refused("Report", extra), ["E_TYPE_MISMATCH"]);
+}
+
+#[test]
+fn a_step_that_goes_online_declares_it_and_reads_nothing_foreign() {
+    let mut library = library();
+    let web = checked(&writer("M8", "ReferenceSlice", "DraftDoc", "WebSearch")).unwrap();
+    let steps = "\
+step: ref | fetch.reference
+step: archive | fetch.archive
+step: write | llm.run_skill | takes=ref | {outside}
+step: scan | check.fact_scan | takes=write,archive
+step: doc | emit.document | takes=scan"
+        .replace("{outside}", &format!("skill=outside@{}", web.version()));
+    library.add(web);
+    let check = |head: &str| {
+        recipe_from(&library, head, &steps)
+            .map(drop)
+            .map_err(|problems| problems.iter().map(|one| one.code).collect::<Vec<_>>())
+    };
+    // 资料是外来的，读了它的步骤不能联网。
+    assert_eq!(check("Plan\nneeds: WebSearch"), Err(vec!["E_TAINT_LEAK"]));
+    assert_eq!(
+        check("Plan"),
+        Err(vec!["E_CAPABILITY_MISMATCH", "E_TAINT_LEAK"])
+    );
 }
