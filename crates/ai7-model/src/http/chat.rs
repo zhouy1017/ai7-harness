@@ -23,7 +23,8 @@ pub(super) struct Reader {
     finish: Option<String>,
     /// 模型用专门的字段表示拒答。
     declined: bool,
-    tokens: Tokens,
+    usage: Value,
+    thinking_chars: Option<u64>,
 }
 
 impl Reader {
@@ -34,7 +35,8 @@ impl Reader {
             text: String::new(),
             finish: None,
             declined: false,
-            tokens: Tokens::default(),
+            usage: Value::Null,
+            thinking_chars: None,
         }
     }
 
@@ -54,7 +56,7 @@ impl Reader {
             _ => return Err(UnknownReason::Malformed),
         }
         if let Some(thinking) = delta["reasoning_content"].as_str() {
-            *self.tokens.thinking_chars.get_or_insert(0) += chars(thinking);
+            *self.thinking_chars.get_or_insert(0) += chars(thinking);
         }
         self.declined |= delta["refusal"]
             .as_str()
@@ -87,25 +89,12 @@ impl Reader {
                     .as_array()
                     .ok_or(UnknownReason::Malformed)?;
                 for text in thought.iter().filter_map(|item| item["text"].as_str()) {
-                    *self.tokens.thinking_chars.get_or_insert(0) += chars(text);
+                    *self.thinking_chars.get_or_insert(0) += chars(text);
                 }
                 Ok(())
             }
             _ => Err(UnknownReason::Malformed),
         }
-    }
-
-    fn usage(&mut self, usage: &Value) {
-        let total = usage["prompt_tokens"].as_u64();
-        let cached = usage["prompt_cache_hit_tokens"]
-            .as_u64()
-            .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64());
-        self.tokens.input_total = total;
-        self.tokens.cache_read = cached;
-        self.tokens.fresh = total
-            .zip(cached)
-            .and_then(|(total, cached)| total.checked_sub(cached));
-        self.tokens.output = usage["completion_tokens"].as_u64();
     }
 }
 
@@ -125,7 +114,7 @@ impl Read for Reader {
             self.model = Some(model.to_owned());
         }
         if chunk["usage"].is_object() {
-            self.usage(&chunk["usage"]);
+            self.usage = chunk["usage"].clone();
         }
         let choices = chunk["choices"]
             .as_array()
@@ -152,11 +141,18 @@ impl Read for Reader {
     }
 
     fn has_content(&self) -> bool {
-        !self.text.is_empty() || self.tokens.thinking_chars > Some(0)
+        !self.text.is_empty() || self.thinking_chars > Some(0)
     }
 
-    fn tokens(mut self) -> Tokens {
-        self.tokens.received_chars = Some(chars(&self.text));
-        self.tokens
+    fn usage(&self) -> &Value {
+        &self.usage
+    }
+
+    fn tokens(&self) -> Tokens {
+        Tokens {
+            received_chars: Some(chars(&self.text)),
+            thinking_chars: self.thinking_chars,
+            ..Tokens::default()
+        }
     }
 }

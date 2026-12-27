@@ -38,11 +38,13 @@
           {"status": 403, "field": "error.code", "equals": "AccountOverdueError"},
           {"status": 403, "field": "error.code", "equals": "OperationDenied.ServiceOverdue"},
           {"status": 429, "field": "error.code", "equals": "SetLimitExceeded"},
-          {"status": 429, "field": "error.message", "starts_with": "Your account ["}
+          {"status": 429, "field": "error.message", "starts_with": "Your account ["},
+          {"status": 429, "field": "error.code", "equals": "QuotaExceeded.AgentPlanQuotaExceeded"}
         ],
         "window": [
           {"status": 429, "field": "error.code", "equals": "ModelAccountTpdRateLimitExceeded"},
-          {"status": 429, "field": "error.message", "starts_with": "You have exceeded the "}
+          {"status": 429, "field": "error.message", "starts_with": "You have exceeded the "},
+          {"status": 429, "field": "error.code", "equals": "AccountQuotaExceeded"}
         ],
         "context_too_long": [{"status": 400, "field": "error.code", "equals": "OutofContextError"}]
       },
@@ -78,11 +80,13 @@
           {"status": 403, "field": "error.code", "equals": "AccountOverdueError"},
           {"status": 403, "field": "error.code", "equals": "OperationDenied.ServiceOverdue"},
           {"status": 429, "field": "error.code", "equals": "SetLimitExceeded"},
-          {"status": 429, "field": "error.message", "starts_with": "Your account ["}
+          {"status": 429, "field": "error.message", "starts_with": "Your account ["},
+          {"status": 429, "field": "error.code", "equals": "QuotaExceeded.AgentPlanQuotaExceeded"}
         ],
         "window": [
           {"status": 429, "field": "error.code", "equals": "ModelAccountTpdRateLimitExceeded"},
-          {"status": 429, "field": "error.message", "starts_with": "You have exceeded the "}
+          {"status": 429, "field": "error.message", "starts_with": "You have exceeded the "},
+          {"status": 429, "field": "error.code", "equals": "AccountQuotaExceeded"}
         ],
         "context_too_long": [{"status": 400, "field": "error.code", "equals": "OutofContextError"}]
       },
@@ -118,11 +122,13 @@
           {"status": 403, "field": "error.code", "equals": "AccountOverdueError"},
           {"status": 403, "field": "error.code", "equals": "OperationDenied.ServiceOverdue"},
           {"status": 429, "field": "error.code", "equals": "SetLimitExceeded"},
-          {"status": 429, "field": "error.message", "starts_with": "Your account ["}
+          {"status": 429, "field": "error.message", "starts_with": "Your account ["},
+          {"status": 429, "field": "error.code", "equals": "QuotaExceeded.AgentPlanQuotaExceeded"}
         ],
         "window": [
           {"status": 429, "field": "error.code", "equals": "ModelAccountTpdRateLimitExceeded"},
-          {"status": 429, "field": "error.message", "starts_with": "You have exceeded the "}
+          {"status": 429, "field": "error.message", "starts_with": "You have exceeded the "},
+          {"status": 429, "field": "error.code", "equals": "AccountQuotaExceeded"}
         ],
         "context_too_long": [{"status": 400, "field": "error.code", "equals": "OutofContextError"}]
       },
@@ -255,6 +261,7 @@
       "tools": true,
       "web_search": ["ChatCompletions", "AnthropicMessages", "Responses"],
       "cache_min_tokens": 1024,
+      "cache": [{ "format": "AnthropicMessages", "mode": "无", "marker": "无" }],
       "legacy": false,
       "src": ["list", "thinking", "cache", "web"]
     }

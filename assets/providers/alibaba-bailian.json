@@ -33,7 +33,8 @@
           {"status": 403, "field": "error.code", "equals": "Arrearage"},
           {"status": 403, "field": "error.code", "equals": "AllocationQuota.FreeTierOnly"},
           {"status": 429, "field": "error.code", "equals": "PrepaidBillOverdue"},
-          {"status": 429, "field": "error.code", "equals": "PostpaidBillOverdue"}
+          {"status": 429, "field": "error.code", "equals": "PostpaidBillOverdue"},
+          {"status": 429, "field": "error.message", "starts_with": "Free allocated quota exceeded"}
         ],
         "window": [{"status": 429, "field": "error.code", "equals": "BudgetLimitExceeded"}],
         "context_too_long": [
@@ -82,7 +83,8 @@
           {"status": 403, "field": "error.code", "equals": "Arrearage"},
           {"status": 403, "field": "error.code", "equals": "AllocationQuota.FreeTierOnly"},
           {"status": 429, "field": "error.code", "equals": "PrepaidBillOverdue"},
-          {"status": 429, "field": "error.code", "equals": "PostpaidBillOverdue"}
+          {"status": 429, "field": "error.code", "equals": "PostpaidBillOverdue"},
+          {"status": 429, "field": "error.message", "starts_with": "Free allocated quota exceeded"}
         ],
         "window": [{"status": 429, "field": "error.code", "equals": "BudgetLimitExceeded"}],
         "context_too_long": [
