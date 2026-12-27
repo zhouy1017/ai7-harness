@@ -16,6 +16,7 @@ mod edit;
 mod entry;
 mod factcheck;
 mod findings;
+mod gate;
 mod http_track;
 mod learning;
 mod legacy;

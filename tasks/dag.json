@@ -2066,7 +2066,8 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-400",
-        "T-408"
+        "T-408",
+        "T-431"
       ],
       "allowed_write_paths": [
         "crates/ai7-runtime/**",
@@ -2134,7 +2135,8 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-402"
+        "T-402",
+        "T-433"
       ],
       "allowed_write_paths": [
         "crates/ai7-tasks/src/recovery/**",
@@ -2159,7 +2161,8 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-209",
-        "T-402"
+        "T-402",
+        "T-432"
       ],
       "allowed_write_paths": [
         "crates/ai7-agent/src/planner/**",
@@ -2815,6 +2818,79 @@
       "acceptance_cmd": "python tools/human-test/run.py self-test",
       "card_path": "tasks/cards/T-430.md",
       "status": "pending"
+    },
+    {
+      "id": "T-431",
+      "title": "运行轻门里只算不落库的那一半",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-runtime/src/gate/**",
+        "tests/fast/gate/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/operators-and-recipes.md#§授权与写权限围栏,§防重复哨兵,§运行轻门、黄金隔离",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2,@7,@12",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§打转和重复的判定",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast gate::",
+      "card_path": "tasks/cards/T-431.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-432",
+      "title": "总管计划的校验、重排和换场材料",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-agent/src/planner/**",
+        "tests/fast/planner/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0033-unified-editorial-task-planning.md",
+        "docs/0.9/srs/functions-c.md#§F-AGT-02",
+        "docs/0.9/architecture.md#§统一执行骨架",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§总管规划,§总管的上下文,§打转和重复的判定",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-agent planner:: && cargo test --locked -p ai7-tests --test fast planner::",
+      "card_path": "tasks/cards/T-432.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-433",
+      "title": "自动继续里只算不落库的那一半",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-tasks/src/recovery/**",
+        "tests/fast/recovery/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0020-model-channel-and-providers.md#@11,@12,@13,@14,@15",
+        "docs/0.9/srs/quality.md#§NFR-REL-06",
+        "docs/0.9/srs/functions-a.md#FR-TSK-050..FR-TSK-053"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-tasks recovery:: && cargo test --locked -p ai7-tests --test fast recovery::",
+      "card_path": "tasks/cards/T-433.md",
+      "status": "in_progress"
     },
     {
       "id": "T-500",
