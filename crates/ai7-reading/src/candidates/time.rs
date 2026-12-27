@@ -1,6 +1,7 @@
 //! 读书中时间：“民国二十六年腊月”“1937-07-07”换成日子的起止，“三天后”“次年正月”换成隔了多久。
 //!
-//! 整句都认得才算认得。剩下的字里还有“前、后、年、天”这类说时间的，就当没认出来，不猜。
+//! 整句都认得才算认得。剩下的字里还有“前、后、年、天”这类说时间的，或者时间词前面紧挨着“大、小、上、下、近”
+//! 这类会改意思、又不知道改成了什么的，就当没认出来，不猜。
 
 use ai7_protocol::work::archive::BookTime;
 
@@ -472,6 +473,10 @@ pub(super) fn parse(text: &str) -> Result<Reading, Reason> {
         let Ok(Reading { at: Some(from), .. }) = first.run() else {
             continue;
         };
+        // “1938年快到中秋”不是从年头到中秋。
+        if first.follows(left.len(), CHANGING) {
+            continue;
+        }
         let mut second = Scan::new(right);
         second.lent = first.year;
         if let Ok(Reading { at: Some(to), .. }) = second.run()
@@ -493,6 +498,8 @@ pub(super) fn parse(text: &str) -> Result<Reading, Reason> {
 struct Scan<'a> {
     chars: &'a [char],
     at: usize,
+    /// 从哪里起的字还没认出来，到 `at` 为止。
+    unread: usize,
     /// 不认识的字，最后看里面有没有说时间的。
     rest: Vec<char>,
     year: Option<Year>,
@@ -546,6 +553,7 @@ const DAY_WORDS: &[(&[&str], i64, i64, Option<Clock>)] = &[
         None,
     ),
     (&["隔天", "隔日"], 1, 2, None),
+    (&["大后天"], 3, 3, None),
     (&["后天"], 2, 2, None),
     (&["前一晚", "昨晚"], -1, -1, Some(EVENING)),
     (&["昨夜"], -1, -1, Some(NIGHT)),
@@ -556,7 +564,11 @@ const DAY_WORDS: &[(&[&str], i64, i64, Option<Clock>)] = &[
         None,
     ),
     (&["前夕", "前夜"], -1, 0, None),
+    (&["大前天"], -3, -3, None),
     (&["前天"], -2, -2, None),
+    // 这个月的月头到下下个月的月头，月尾到月尾。
+    (&["下下个月", "下下月", "大下个月"], 29, 92, None),
+    (&["上上个月", "上上月", "大上个月"], -92, -29, None),
     (&["第二个月", "下个月", "次月", "翌月", "下月"], 1, 62, None),
     (
         &["那个月", "这个月", "当月", "本月", "同月", "那月"],
@@ -571,6 +583,7 @@ const DAY_WORDS: &[(&[&str], i64, i64, Option<Clock>)] = &[
 const YEAR_WORDS: &[(&[&str], i64, i64)] = &[
     (&["第二年", "次年", "翌年", "来年", "转年", "明年"], 1, 1),
     (&["隔年"], 1, 2),
+    (&["大后年"], 3, 3),
     (&["后年"], 2, 2),
     (
         &[
@@ -589,8 +602,16 @@ const YEAR_WORDS: &[(&[&str], i64, i64)] = &[
         0,
     ),
     (&["前一年", "头一年", "上一年", "去年"], -1, -1),
+    (&["大前年"], -3, -3),
     (&["前年"], -2, -2),
 ];
+
+/// 紧挨在隔了多久前面的：最少、最多这么久，差一点到这么久。
+const AT_LEAST: &[&str] = &["至少", "最少", "起码", "少说"];
+const AT_MOST: &[&str] = &["至多", "最多", "顶多"];
+const NEARLY: &[&str] = &["近", "快", "快要"];
+/// 紧挨在时间词前面，会改意思的。没认出来改成了什么，就不能当没看见。
+const CHANGING: &[&str] = &["大", "小", "上", "下", "多", "近", "快", "快到", "快要到"];
 
 /// 只说了先后。
 const LATER: &[&str] = &[
@@ -661,6 +682,7 @@ impl<'a> Scan<'a> {
         Self {
             chars,
             at: 0,
+            unread: 0,
             rest: Vec::new(),
             year: None,
             lent: None,
@@ -680,6 +702,12 @@ impl<'a> Scan<'a> {
         &self.chars[self.at..]
     }
 
+    /// 第 `start` 个字前面紧挨着的、没认出来的那些字，是不是以这些词之一结尾。
+    fn follows(&self, start: usize, words: &[&str]) -> bool {
+        let ahead: String = self.chars[self.unread..start].iter().collect();
+        words.iter().any(|word| ahead.ends_with(word))
+    }
+
     /// 眼前是这些词之一就跳过去。
     fn eat(&mut self, words: &[&str]) -> bool {
         let len = leading(self.left(), words);
@@ -689,19 +717,26 @@ impl<'a> Scan<'a> {
 
     fn run(&mut self) -> Result<Reading, Reason> {
         while self.at < self.chars.len() {
-            let known = self.calendar_name()
+            let start = self.at;
+            let dated = self.calendar_name()
                 || self.dynasty_year()
                 || self.western_year()
                 || self.stem_year()
                 || self.interval()
-                || self.date()
-                || self.season()
-                || self.hour()
-                || self.around();
+                || self.date();
+            // “大冬天”“大半夜”还是冬天、半夜。
+            let season = !dated && self.season();
+            if dated && self.follows(start, CHANGING)
+                || season && self.follows(start, &CHANGING[1..])
+            {
+                self.wrong = Some(Reason::Unread);
+            }
             if self.wrong.is_some() {
                 break;
             }
-            if !known {
+            if dated || season || self.hour() || self.around() {
+                self.unread = self.at;
+            } else {
                 self.rest.push(self.chars[self.at]);
                 self.at += 1;
             }
@@ -730,7 +765,10 @@ impl<'a> Scan<'a> {
                 shift.years = None;
             }
             if self.about {
-                let slack = |days: i64| days.abs() * ABOUT_PERCENT / 100;
+                let slack = |days: i64| match days.abs() {
+                    OPEN => 0,
+                    days => days * ABOUT_PERCENT / 100,
+                };
                 shift.days.from -= slack(shift.days.from);
                 shift.days.to += slack(shift.days.to);
             }
@@ -1071,7 +1109,11 @@ impl<'a> Scan<'a> {
             );
         }
         for (words, (from, to)) in [
-            (&["半年多"][..], OVER_HALF_YEAR_DAYS),
+            (&["大半年"][..], MOST_OF_A_YEAR_DAYS),
+            (&["小半年"], LESS_THAN_HALF_YEAR_DAYS),
+            (&["大半个月", "大半月"], MOST_OF_A_MONTH_DAYS),
+            (&["小半个月", "小半月"], LESS_THAN_HALF_MONTH_DAYS),
+            (&["半年多"], OVER_HALF_YEAR_DAYS),
             (&["半年"], HALF_YEAR_DAYS),
             (&["半个多月", "半月多"], OVER_HALF_MONTH_DAYS),
             (&["半个月", "半月"], HALF_MONTH_DAYS),
@@ -1129,9 +1171,29 @@ impl<'a> Scan<'a> {
             return false;
         }
         self.measured = true;
-        let Span { from, to } = shift.days;
+        let Span { mut from, mut to } = shift.days;
+        // “至少三年后”没有上限，“最多三年后”没有下限；“近三年后”差一点到三年。
+        let (least, most) = (self.follows(start, AT_LEAST), self.follows(start, AT_MOST));
+        let nearly = self.follows(start, NEARLY);
+        if least {
+            to = OPEN;
+        } else if most {
+            from = 0;
+        } else if nearly {
+            from -= from * ABOUT_PERCENT / 100;
+        }
+        let bounded = least || most || nearly;
+        let years = years.filter(|_| !bounded);
+        // 已经算进去了，不再当成没认出来的。
+        if bounded {
+            self.unread = start;
+        }
         self.set_shift(if later {
-            Shift { years, ..shift }
+            Shift {
+                days: Span { from, to },
+                years,
+                ..shift
+            }
         } else {
             Shift {
                 days: Span {
@@ -1621,6 +1683,12 @@ mod tests {
             ("二十多天后", 20, 29),
             ("半年多后", 180, 366),
             ("半个多月后", 15, 31),
+            ("大半年后", 150, 340),
+            ("小半年前", -200, -90),
+            ("近半年后", 120, 200),
+            ("最多三天后", 0, 4),
+            ("起码三天后", 2, OPEN),
+            ("上上个月", -92, -29),
             ("后来", 0, OPEN),
             ("之前", -OPEN, 0),
         ] {

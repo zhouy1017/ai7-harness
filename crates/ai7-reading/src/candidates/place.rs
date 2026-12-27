@@ -8,7 +8,7 @@ use ai7_protocol::work::archive::Attribute;
 
 use super::{
     Kept, Reason, Rule, Tier,
-    ledger::{Draft, Ledger},
+    ledger::{Draft, Ledger, Versus},
     number::tidy,
     table::{Entry, Table, What},
     time::Clock,
@@ -138,8 +138,10 @@ pub(super) fn check(table: &Table, ledger: &mut Ledger) {
                 key: key(table, stay, &items),
                 person: Some(stay.person),
                 items,
-                against: before.all.clone(),
-                side: vec![side],
+                versus: vec![Versus {
+                    against: before.all.clone(),
+                    side: vec![side],
+                }],
                 note,
                 kept,
             });

@@ -4,6 +4,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{Kept, Reason, Rule, Tier, table::Table};
 
+/// 接不上的一回：哪一次死、哪一条腿、哪一处地方、哪一种关系。
+#[derive(Default)]
+pub(super) struct Versus {
+    /// 拿来对照的几条。
+    pub against: Vec<usize>,
+    /// 和参照站在一边的全部事实，在 [`Ledger::sides`] 里的序号。
+    pub side: Vec<usize>,
+}
+
 /// 还没定稿的一条候选。里面的数都是在 [`Table::entries`] 里的序号。
 pub(super) struct Draft {
     pub rule: Rule,
@@ -13,9 +22,8 @@ pub(super) struct Draft {
     /// 说的是谁。同名的两个人算出同样的键时，靠它分开。
     pub person: Option<usize>,
     pub items: Vec<usize>,
-    pub against: Vec<usize>,
-    /// 和参照站在一边的全部事实，在 [`Ledger::sides`] 里的序号。同一条挂过两回的，两边都留着。
-    pub side: Vec<usize>,
+    /// 并进来几回就有几回，各记各的：处置过一回，不等于后来那回也看过。
+    pub versus: Vec<Versus>,
     pub note: String,
     pub kept: BTreeSet<Kept>,
 }
@@ -79,9 +87,7 @@ impl<'t, 'a> Ledger<'t, 'a> {
         if let Some(old) = same {
             let old = &mut self.drafts[old];
             old.items.append(&mut draft.items);
-            old.against.append(&mut draft.against);
-            draft.side.retain(|side| !old.side.contains(side));
-            old.side.append(&mut draft.side);
+            old.versus.append(&mut draft.versus);
             old.kept.append(&mut draft.kept);
             if !old.note.contains(&draft.note) {
                 old.note.push_str(&draft.note);
@@ -117,8 +123,7 @@ impl<'t, 'a> Ledger<'t, 'a> {
             key: entry.tag.clone(),
             person: entry.who.first().copied(),
             items: vec![item],
-            against,
-            side,
+            versus: vec![Versus { against, side }],
             note,
             kept,
         });

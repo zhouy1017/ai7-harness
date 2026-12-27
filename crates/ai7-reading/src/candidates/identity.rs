@@ -9,7 +9,7 @@ use ai7_protocol::work::archive::{Attribute, Fact};
 
 use super::{
     Kept, Reason, Rule, Tier,
-    ledger::{Draft, Ledger},
+    ledger::{Draft, Ledger, Versus},
     native::{Within, located, within},
     number::tidy,
     table::{Entry, Table},
@@ -270,10 +270,19 @@ fn just_changed(
     }
     let names = names(table, all.iter().copied());
     let about = &About::Role;
+    let sides = sides(ledger, &all);
     for (one, against) in overlapping(table, ledger, about, &all) {
         let kept = Some(Kept::LooseTime);
-        let draft = draft((person, about), &names, one, (against.0, kept), &against.1);
-        ledger.hang(draft);
+        let (at, said) = against;
+        let person = (person, about);
+        ledger.hang(draft(
+            person,
+            &names,
+            one,
+            (*at, kept),
+            said,
+            sides[said.as_str()],
+        ));
     }
     all.retain(|one| !ledger.is_hung(Rule::Identity, one.0));
     let known = Known::new(table, about, &all);
@@ -302,6 +311,16 @@ fn names<'a>(table: &'a Table, all: impl Iterator<Item = &'a Said>) -> HashMap<&
     names
 }
 
+/// 每种说法各写在哪几条里。拿来对照的换成同一种说法的另一条，说的还是那一回。
+fn sides<'a>(ledger: &mut Ledger, all: &[&'a Said]) -> HashMap<&'a str, usize> {
+    let mut kinds: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (at, said) in all {
+        kinds.entry(said).or_default().push(*at);
+    }
+    let kinds = kinds.into_iter();
+    kinds.map(|(said, all)| (said, ledger.side(all))).collect()
+}
+
 /// 键：人名、哪一类、这种说法。参照换了，还是这一条。
 fn draft(
     (person, about): (usize, &About),
@@ -309,6 +328,7 @@ fn draft(
     (at, other): &Said,
     (against, kept): (usize, Option<Kept>),
     said: &str,
+    side: usize,
 ) -> Draft {
     Draft {
         rule: Rule::Identity,
@@ -316,8 +336,10 @@ fn draft(
         key: format!("{}|{about:?}|{other}", names[other.as_str()]),
         person: Some(person),
         items: vec![*at],
-        against: vec![against],
-        side: Vec::new(),
+        versus: vec![Versus {
+            against: vec![against],
+            side: vec![side],
+        }],
         note: format!("同一个人有两种说法：“{other}”和“{said}”。后一种只是拿来对照，不表示它对。"),
         kept: kept.into_iter().collect(),
     }
@@ -394,8 +416,9 @@ fn compare(
     };
     let superseded = |at: usize| corrected.is_some_and(|(corrected, _)| at < *corrected);
     let names = names(table, narrated.iter());
-    let draft =
-        |one: &Said, against, said: &str| draft((person, about), &names, one, against, said);
+    let draft = |one: &Said, against, said: &str, side| {
+        draft((person, about), &names, one, against, said, side)
+    };
     let mut standing: Vec<&Said> = Vec::new();
     let mut later: Vec<&Said> = Vec::new();
     for one in narrated {
@@ -408,10 +431,7 @@ fn compare(
             Some(_) if superseded(at) => ledger.skip(Rule::Identity, Reason::Corrected, at),
             Some(against) => {
                 standing.push(one);
-                ledger.hang(Draft {
-                    side: vec![side],
-                    ..draft(one, against, said)
-                });
+                ledger.hang(draft(one, against, said, side));
             }
             None => {
                 standing.push(one);
@@ -420,9 +440,10 @@ fn compare(
         }
     }
     // 换过差事的，每一段日子里各有各的参照。
-    for (one, against) in overlapping(table, ledger, about, &later) {
+    let sides = sides(ledger, &later);
+    for (one, (at, said)) in overlapping(table, ledger, about, &later) {
         let kept = Some(Kept::LooseTime);
-        ledger.hang(draft(one, (against.0, kept), &against.1));
+        ledger.hang(draft(one, (*at, kept), said, sides[said.as_str()]));
     }
     let known = Known::new(table, about, &standing);
     for (at, other) in told {
@@ -458,36 +479,63 @@ fn compare(
 /// 哪一条、说的是什么。
 type Said = (usize, String);
 
+/// 一处，和拿来对照的那处。
+type Pair<'a> = (&'a Said, &'a Said);
+
 /// 时候碰得上、说法又不同的，两处里挂出一处，给出它和拿来对照的那处。已经挂了的不再挂，也不再拿来对照。
 ///
-/// 照开头先后扫过去，手上只留还没完、没挂的：它们都碰着眼下这一天，所以彼此说法都合得上。
-/// 有“三天后”牵着的，碰着同一天也可能是先后两段日子，得两两照实际隔的时间比。
+/// 有“三天后”牵着的，碰着同一天也可能是先后两段日子，得两两照实际隔的时间比。太多了只比前面一些；
+/// 自己写着日子的先照日子扫一遍，再多也一处不漏。
 fn overlapping<'a>(
     table: &Table,
     ledger: &mut Ledger,
     about: &About,
     all: &[&'a Said],
-) -> Vec<(&'a Said, &'a Said)> {
+) -> Vec<Pair<'a>> {
     let times = &table.times;
-    if times.linked(all.iter().map(|one| one.0)) {
-        let mut found = Vec::new();
-        let mut kept: Vec<&Said> = Vec::new();
-        for one in all.iter().take(MAX_TOGETHER) {
-            let clash = |other: &&&Said| {
-                let (one, other) = (*one, **other);
-                let met = times.near(one.0, other.0) && !times.apart(one.0, other.0);
-                met && !same(about, &one.1, &other.1)
-            };
-            match kept.iter().find(clash) {
-                Some(against) => found.push((*one, *against)),
-                None => kept.push(one),
-            }
-        }
-        return found;
+    if !times.linked(all.iter().map(|one| one.0)) {
+        return by_date(times, ledger, about, all.to_vec(), |_, _| false);
     }
+    let mut rest = all.to_vec();
+    let mut found = Vec::new();
+    if all.len() > MAX_TOGETHER {
+        let own = |one: &&Said| {
+            let read = table.entries[one.0].read;
+            read.is_ok_and(|read| read.at.is_some())
+        };
+        let own = all.iter().copied().filter(own).collect();
+        let apart = |one: usize, other: usize| times.apart(one, other);
+        found = by_date(times, ledger, about, own, apart);
+        let hung: HashSet<usize> = found.iter().map(|pair| pair.0.0).collect();
+        rest.retain(|one| !hung.contains(&one.0));
+        rest.truncate(MAX_TOGETHER);
+    }
+    let mut kept: Vec<&Said> = Vec::new();
+    for one in rest {
+        let clash = |other: &&&Said| {
+            let met = times.near(one.0, other.0) && !times.apart(one.0, other.0);
+            met && !same(about, &one.1, &other.1)
+        };
+        match kept.iter().find(clash) {
+            Some(against) => found.push((one, *against)),
+            None => kept.push(one),
+        }
+    }
+    found
+}
+
+/// 照开头先后扫过去，手上只留还没完、没挂的：它们都碰着眼下这一天，所以彼此说法都合得上。
+/// `apart` 是日子碰得上、却另写明了一先一后的。
+fn by_date<'a>(
+    times: &Timeline,
+    ledger: &mut Ledger,
+    about: &About,
+    all: Vec<&'a Said>,
+    apart: impl Fn(usize, usize) -> bool,
+) -> Vec<Pair<'a>> {
     let mut order: Vec<(&Said, Span)> = all
-        .iter()
-        .filter_map(|&one| Some((one, times.span(one.0)?)))
+        .into_iter()
+        .filter_map(|one| Some((one, times.span(one.0)?)))
         .collect();
     order.sort_by_key(|(one, span)| (span.from, one.0));
     let mut open: BTreeMap<&str, BTreeMap<usize, (&Said, i64)>> = BTreeMap::new();
@@ -515,15 +563,23 @@ fn overlapping<'a>(
             .filter(|said| !same(about, said, &one.1))
             .collect();
         // 稿中写在前面的作参照。
-        let first = other.iter().filter_map(|said| open[said].values().next());
-        let first = first.map(|one| one.0).min_by_key(|one| one.0);
+        let meets = |other: &usize| !apart(one.0, *other);
+        let first = other.iter().filter_map(|said| {
+            let mut all = open[said].iter();
+            all.find(|(at, _)| meets(at)).map(|(_, one)| one.0)
+        });
+        let first = first.min_by_key(|one| one.0);
         if let Some(first) = first.filter(|first| first.0 < one.0) {
             found.push((one, first));
             continue;
         }
         for said in other {
-            let hung = open.remove(said).into_iter().flatten();
-            found.extend(hung.map(|(_, (hung, _))| (hung, one)));
+            let all = open.remove(said).into_iter().flatten();
+            let (hung, left): (BTreeMap<_, _>, BTreeMap<_, _>) = all.partition(|(at, _)| meets(at));
+            found.extend(hung.into_values().map(|(hung, _)| (hung, one)));
+            if !left.is_empty() {
+                open.insert(said, left);
+            }
         }
         open.entry(&one.1)
             .or_default()

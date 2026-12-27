@@ -1,6 +1,10 @@
 //! 每条规则各试：该出的出，不该出的不出，不能查的说明为什么。
 
-use ai7_protocol::work::archive::{AgeBasis, Attribute::*, Layer};
+use ai7_protocol::work::archive::{
+    AgeBasis,
+    Attribute::{self, *},
+    Layer,
+};
 use ai7_reading::candidates::{Item, Kept, Reason, Report, Rule, Tier};
 
 use super::{Book, unchecked};
@@ -305,6 +309,142 @@ fn too_many_loops_are_admitted() {
         (report.candidates.len(), &report.unfinished[..]),
         (20, &[Rule::Order][..])
     );
+}
+
+/// 一头一条写着日子，后面的都是从它算起的“三天后”，一共 `count` 条。
+fn all_from_one(count: u32, what: Attribute, first: (&str, &str), rest: &str) -> Book {
+    let mut book = Book::default();
+    let start = book.fact(1, "沈知远", what, first.0, first.1);
+    for at in 1..count {
+        let one = book.fact(1 + at % 50, "沈知远", what, rest, "三天后");
+        book.after(one, start);
+    }
+    book
+}
+
+/// 牵着“三天后”的要两两比，太多了只比前面一些，并说明没比完；刚好没到顶的不说。
+#[test]
+fn too_many_to_compare_are_admitted() {
+    for (what, rule, first, rest) in [
+        (Age, Rule::Age, ("十七岁", "1937年"), "十七岁"),
+        (Possession, Rule::Thing, ("怀表丢了", "1937年"), "掏出怀表"),
+        (Role, Rule::Identity, ("文书", "1937年"), "文书"),
+        (
+            Role,
+            Rule::Identity,
+            ("升任营长", "1937年3月5日"),
+            "升任营长",
+        ),
+    ] {
+        let full = all_from_one(160, what, first, rest).run();
+        assert_eq!(full.unfinished, [], "{rule:?} {rest}");
+        let over = all_from_one(161, what, first, rest).run();
+        assert_eq!(over.unfinished, [rule], "{rule:?} {rest}");
+        // 嘴里说的也算在里面。
+        if rule != Rule::Age {
+            let mut book = all_from_one(160, what, first, rest);
+            book.told(Layer::Dialogue, 60, "沈知远", what, rest, "1937年3月");
+            assert_eq!(book.run().unfinished, [rule], "{rule:?} {rest}");
+        }
+    }
+}
+
+/// 太多了两两比不完，各自写明日子的照样一处不漏：写明同一个月的两份差事还要找出来。
+#[test]
+fn dated_jobs_are_found_however_many_there_are() {
+    for (first, rest, one, other) in [
+        (("文书", "1937年"), "文书", "教员", "连长"),
+        (("校长", "1930年"), "文书", "教员", "连长"),
+        (
+            ("升任营长", "1937年3月5日"),
+            "升任营长",
+            "升任团长",
+            "升任参谋",
+        ),
+        (("校长", "1930年"), "文书", "升任团长", "教员"),
+    ] {
+        for count in [100, 300] {
+            let mut book = all_from_one(count, Role, first, rest);
+            let one = book.fact(60, "沈知远", Role, one, "1945年3月");
+            let two = book.fact(61, "沈知远", Role, other, "1945年3月");
+            let report = book.run();
+            let ends: Vec<_> = report
+                .candidates
+                .iter()
+                .map(|one| [&one.items[..], &one.against].concat())
+                .collect();
+            assert_eq!(ends.len(), 1, "{rest} {count} {ends:?}");
+            assert!(ends[0].contains(&one) && ends[0].contains(&two), "{ends:?}");
+            assert_eq!(report.unfinished.is_empty(), count == 100);
+            // 另写明了是三天以后的，是先后两份差事。
+            book.facts.last_mut().unwrap().time.text = Some("三天后".into());
+            book.dated(two, "1945年3月");
+            book.after(two, one);
+            nothing(&book);
+        }
+    }
+}
+
+/// 同一段日子里的差事有十几种，再多的不逐种看，也要说明。
+#[test]
+fn too_many_jobs_at_once_are_admitted() {
+    let jobs = |count: u32| {
+        let mut book = Book::default();
+        book.fact(1, "沈知远", Role, "文书", "1930年");
+        for at in 0..count {
+            // 都兼着教员，彼此合得上。
+            let value = format!("教员兼第{at}号差事");
+            book.fact(2 + at, "沈知远", Role, &value, "1937年");
+        }
+        book.run()
+    };
+    let (full, over) = (jobs(17), jobs(18));
+    assert!(full.candidates.is_empty() && full.unfinished.is_empty());
+    assert_eq!(over.unfinished, [Rule::Identity]);
+}
+
+/// 一家子里长幼转圈的太多，找到顶就停，并说明。
+#[test]
+fn too_many_circles_of_age_are_admitted() {
+    let circles = |count: u32| {
+        let mut book = Book::default();
+        for at in 0..count {
+            let (one, other) = (format!("甲{at}"), format!("乙{at}"));
+            for (name, of) in [("沈知远", &one), (&one, &other), (&other, &"沈知远".into())] {
+                book.kin(1 + at, name, of, &format!("{of}的哥哥"));
+            }
+        }
+        let report = book.run();
+        (report.candidates.len(), report.unfinished)
+    };
+    assert_eq!(circles(20), (20, vec![]));
+    assert_eq!(circles(21), (20, vec![Rule::Kin]));
+}
+
+/// 一串时间里从两处算起的太多，只绕前面一些路，用得着时间的几条规则都要说明。
+#[test]
+fn too_many_detours_are_admitted() {
+    let forks = |count: u32| {
+        let mut book = Book::default();
+        let start = book.event(1, "启程", &["沈知远"], "", "1937年7月7日");
+        for at in 0..count {
+            let one = book.event(2 + at, "投宿", &["沈知远"], "", "第二天");
+            book.after(one, start);
+            let two = book.event(2 + at, "赶路", &["沈知远"], "", "几天后");
+            book.after(two, start);
+            book.after(two, one);
+        }
+        let report = book.run();
+        assert!(report.candidates.is_empty());
+        report.unfinished
+    };
+    assert_eq!(forks(32), []);
+    let rules = [Rule::Life, Rule::Age, Rule::Thing, Rule::Identity];
+    let mut found = forks(33);
+    found.sort_unstable();
+    let mut rules = rules.to_vec();
+    rules.sort_unstable();
+    assert_eq!(found, rules);
 }
 
 /// “次年”按年头数：年底到下一年正月只隔几天；同一年里的不是次年。

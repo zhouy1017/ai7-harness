@@ -1,6 +1,7 @@
 //! 前后矛盾由程序先对账（T-436）。人、事、书全是自拟的。
 
 mod book;
+mod family;
 mod keys;
 mod merged;
 mod pairs;

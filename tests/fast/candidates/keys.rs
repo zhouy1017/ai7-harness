@@ -2,9 +2,12 @@
 
 use ai7_protocol::{
     ids::ParagraphId,
-    work::archive::{Attribute::*, Place},
+    work::archive::{
+        Attribute::{self, *},
+        Layer, Place,
+    },
 };
-use ai7_reading::candidates::{Candidate, Item, Known, Proposal, Report, Rule};
+use ai7_reading::candidates::{Candidate, Item, Known, Proposal, Report, Rule, Tier};
 
 use super::{Book, Dice, book::novel, kept};
 
@@ -921,4 +924,224 @@ fn a_second_contradiction_does_not_push_the_first_out() {
         book.fact(2, "赵团长", Health, "右腿瘸了", "1937年3月");
     };
     check(book, &add, "两样");
+}
+
+/// 处置过一条以后，同一处又撞上了另一回事：不能当成已经看过。同一回事又写一遍的，不用重看。
+#[test]
+fn another_contradiction_on_the_same_end_is_marked() {
+    type More = Box<dyn Fn(&mut Book, u32)>;
+    let check = |book: &Book, more: &More, marked: bool, why: &str| {
+        let first = book.run();
+        let old: Vec<&str> = first.candidates.iter().map(|one| &one.key[..]).collect();
+        assert!(!old.is_empty(), "{why}");
+        for chapter in 1..=9 {
+            let mut book = book.clone();
+            book.known = kept(&first);
+            more(&mut book, chapter);
+            let report = book.run();
+            assert!(report.gone.is_empty(), "{why} {report:#?}");
+            // 要么另出一条新的，要么原来那条标出要重看。
+            let all = report.candidates.iter();
+            let seen = all.clone().filter(|one| !one.known || one.changed).count();
+            assert_eq!(seen > 0, marked, "{why} {chapter} {:#?}", report.candidates);
+            for key in &old {
+                assert!(all.clone().any(|one| one.key == *key && one.known), "{why}");
+            }
+        }
+    };
+    let fact = |name: &'static str, attribute: Attribute, value: &'static str, time| -> More {
+        Box::new(move |book, chapter| {
+            book.fact(chapter, name, attribute, value, time);
+        })
+    };
+    let kin = |value: &'static str| -> More {
+        Box::new(move |book, chapter| {
+            book.kin(chapter, "周敏", "老魏", value);
+        })
+    };
+    // 哪一次死。
+    let mut life = Book::default();
+    life.fact(3, "老魏", Alive, "战死", "1938年");
+    life.event(5, "老魏和周敏一起喝茶", &["老魏", "周敏"], "", "1940年");
+    // 哪一条腿。
+    let mut legs = Book::default();
+    legs.fact(3, "老魏", Health, "左腿截肢", "1937年");
+    legs.fact(5, "老魏", Health, "双腿健步如飞", "1940年");
+    // 谁在哪里。
+    let mut place = Book::default();
+    place.fact(3, "老魏", Whereabouts, "码头", "1938年3月5日");
+    let both = ["老魏", "周敏"];
+    place.event(5, "老魏和周敏碰头", &both, "茶馆", "1938年3月5日");
+    // 哪一种关系。
+    let mut family = Book::default();
+    family.kin(3, "周敏", "老魏", "老魏的儿子");
+    family.fact(5, "周敏", Address, "大娘", "");
+    for (book, more, marked) in [
+        (&life, fact("周敏", Alive, "病故", "1939年"), true),
+        (&life, fact("老魏", Alive, "战死", "1938年"), false),
+        (&life, fact("老魏", Alive, "战死", "1938年3月"), false),
+        (&legs, fact("老魏", Health, "右腿被炸断", "1938年"), true),
+        (&legs, fact("老魏", Health, "左腿截肢", "1937年"), false),
+        (&legs, fact("老魏", Health, "左腿截肢", "1937年6月"), false),
+        (
+            &place,
+            fact("周敏", Whereabouts, "医院", "1938年3月5日"),
+            true,
+        ),
+        (
+            &place,
+            fact("老魏", Whereabouts, "码头", "1938年3月5日"),
+            false,
+        ),
+        (&family, kin("老魏的妻子"), true),
+        (&family, kin("老魏的儿子"), false),
+    ] {
+        let why = format!("{:?}", {
+            let mut book = Book::default();
+            more(&mut book, 1);
+            (
+                book.facts[0].subject.clone(),
+                book.facts[0].value.clone(),
+                book.facts[0].time.text.clone(),
+            )
+        });
+        check(book, &more, marked, &why);
+    }
+}
+
+/// 随便写的小书，处置过以后又写一条，有时是原样再写一遍，有时是别的：
+/// 原来那条标出要重看的，一定多了没见过的说法；没标的，一定没有多出另一回接不上。
+#[test]
+fn only_what_was_not_there_before_is_marked() {
+    let names = ["老魏", "周敏"];
+    let values = [
+        (Alive, "战死"),
+        (Alive, "战死"),
+        (Whereabouts, "茶馆"),
+        (Whereabouts, "渡口"),
+        (Possession, "怀表丢了"),
+        (Possession, "掏出怀表"),
+        (Health, "左腿截肢"),
+        (Health, "右腿被炸断"),
+        (Health, "双腿健步如飞"),
+        (Address, "大娘"),
+        (Address, "大爷"),
+        (Role, "文书"),
+        (Role, "连长"),
+        (Role, "升任营长"),
+    ];
+    let relations = ["父亲", "叔叔", "儿子", "哥哥", "妻子"];
+    let times = [
+        "1937年",
+        "1938年3月5日",
+        "1938年3月5日",
+        "1940年",
+        "三天后",
+        "当天",
+    ];
+    let add = |book: &mut Book, dice: &mut Dice| {
+        let chapter = dice.between(1, 9) as u32;
+        let (name, other) = (*dice.pick(&names), *dice.pick(&names));
+        let time = *dice.pick(&times);
+        let (attribute, value) = *dice.pick(&values);
+        let item = match dice.below(7) {
+            0 if other != name => {
+                let relation = format!("{other}的{}", dice.pick(&relations));
+                return book.kin(chapter, name, other, &relation);
+            }
+            1 | 2 => {
+                let who = if other == name {
+                    vec![name]
+                } else {
+                    vec![name, other]
+                };
+                book.event(chapter, "碰头", &who, "码头", time)
+            }
+            3 => book.told(Layer::Dialogue, chapter, name, attribute, value, time),
+            _ => book.fact(chapter, name, attribute, value, time),
+        };
+        if ["三天后", "当天"].contains(&time) && !book.events.is_empty() {
+            let from = Item::Event(dice.below(book.events.len()));
+            if from != item {
+                book.after(item, from);
+            }
+        }
+        item
+    };
+    // 哪几个人、说的是什么。
+    let said = |book: &Book, item: &Item| match *item {
+        Item::Fact(at) => {
+            let fact = &book.facts[at];
+            (fact.subject.clone(), fact.value.clone())
+        }
+        Item::Event(at) => (String::new(), book.events[at].place.clone().unwrap()),
+        Item::Proposal(_) => unreachable!(),
+    };
+    let (mut marked, mut quiet) = (0, 0);
+    for seed in 1..=2_000 {
+        let mut dice = Dice::new(seed);
+        let mut book = Book::default();
+        for _ in 0..dice.between(4, 14) {
+            add(&mut book, &mut dice);
+        }
+        let first = book.run();
+        book.known = kept(&first);
+        if dice.below(2) == 0 && !book.facts.is_empty() {
+            let at = dice.below(book.facts.len());
+            let old = book.facts[at].clone();
+            let time = old.time.text.unwrap_or_default();
+            let chapter = *dice.pick(&[1, 5, 10]);
+            let new = book.told(
+                old.layer,
+                chapter,
+                &old.subject,
+                old.attribute,
+                &old.value,
+                &time,
+            );
+            let from = book
+                .since
+                .iter()
+                .find(|one| one.0 == Item::Fact(at))
+                .map(|one| one.1);
+            book.since.extend(from.map(|from| (new, from)));
+            let other = book.kin.iter().find(|one| one.0 == at).map(|one| one.1);
+            let copy = book.facts.len() - 1;
+            book.kin.extend(other.map(|other| (copy, other)));
+        } else {
+            add(&mut book, &mut dice);
+        }
+        let report = book.run();
+        for now in report.candidates.iter().filter(|one| one.known) {
+            let old = first.candidates.iter().find(|one| one.key == now.key);
+            let old = old.unwrap();
+            let before = |item: &Item| old.items.contains(item) || old.against.contains(item);
+            if !now.items.iter().all(before) {
+                assert!(now.changed);
+                continue;
+            }
+            let all: Vec<_> = old.items.iter().chain(&old.against).collect();
+            let all: Vec<_> = all.into_iter().map(|item| said(&book, item)).collect();
+            let fresh = now
+                .against
+                .iter()
+                .any(|item| !all.contains(&said(&book, item)));
+            let why = || {
+                format!(
+                    "第{seed}本 {old:#?} {now:#?} {:#?} {:#?}",
+                    book.facts, book.events
+                )
+            };
+            if now.changed {
+                assert!(fresh, "{}", why());
+                marked += 1;
+            } else {
+                // 嘴里说的死，对照的是后来还在的地方，换一处还是那一回。
+                let same = now.rule == Rule::Kin || now.tier == Tier::Told;
+                assert!(same || !fresh, "{}", why());
+                quiet += 1;
+            }
+        }
+    }
+    assert!(marked > 0 && quiet > 1_000, "{marked} {quiet}");
 }

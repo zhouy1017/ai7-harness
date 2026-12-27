@@ -6,7 +6,7 @@ use ai7_protocol::{ids::ParagraphId, work::archive::Place};
 
 use super::{
     Alarm, Candidate, Item, Kept, Known, Reason, Report, Rule, Tier, Unchecked,
-    ledger::{Draft, Ledger},
+    ledger::{Draft, Ledger, Versus},
     table::{Table, tag},
     tuning::*,
 };
@@ -15,11 +15,14 @@ use super::{
 struct Sifted {
     candidate: Candidate,
     person: Option<usize>,
-    side: Vec<usize>,
     /// 挂出来的那一头。只有模型提的是空的。
     own: Vec<usize>,
     /// 拿来对照的那一头。
     beside: Vec<usize>,
+    /// 参照那一边的全部事实，在哪几份名单里。
+    side: Vec<usize>,
+    /// 接不上的各回，各拿哪几条对照。
+    versus: Vec<Versus>,
 }
 
 pub(super) fn finish(table: &Table, ledger: Ledger) -> Report {
@@ -113,7 +116,11 @@ fn keyed(table: &Table, drafts: Vec<Draft>) -> Vec<Sifted> {
     for draft in drafts {
         let key = tag(&format!("{:?}|{:?}|{}", draft.rule, draft.tier, draft.key));
         let mut items = draft.items;
-        let mut against = draft.against;
+        let versus = || draft.versus.iter();
+        let mut against: Vec<usize> = versus().flat_map(|one| &one.against).copied().collect();
+        let mut side: Vec<usize> = versus().flat_map(|one| &one.side).copied().collect();
+        side.sort_unstable();
+        side.dedup();
         items.sort_unstable();
         items.dedup();
         against.sort_unstable();
@@ -153,9 +160,10 @@ fn keyed(table: &Table, drafts: Vec<Draft>) -> Vec<Sifted> {
                 changed: false,
             },
             person: draft.person,
-            side: draft.side,
             own: items,
             beside: against,
+            side,
+            versus: draft.versus,
         });
     }
     found
@@ -437,9 +445,10 @@ fn group(table: &Table, fresh: Vec<(Vec<&Place>, usize)>, found: &mut Vec<Sifted
                 changed: false,
             },
             person: None,
-            side: Vec::new(),
             own: Vec::new(),
             beside: Vec::new(),
+            side: Vec::new(),
+            versus: Vec::new(),
         });
     }
 }
@@ -539,7 +548,7 @@ impl<'k> Old<'k> {
         covered.count() > 1 && used.count() > 1
     }
 
-    /// 添了新的位置，或者对照的那一头换掉了。
+    /// 添了新的位置，或者有一回接不上是以前没见过的：和它站在一边的，以前一条都不在里面。
     fn changed(&self, ground: &Ground, seats: &Seats, at: usize, one: &Sifted) -> bool {
         if one.own.is_empty() {
             let known = |place: &Place| {
@@ -553,8 +562,16 @@ impl<'k> Old<'k> {
             let circled = |spot: Spot| self.circled.iter().any(|one| one.overlaps(spot));
             self.tags.contains(ground.table.entries[item].tag.as_str()) || spot.is_some_and(circled)
         };
-        let kept = |item: usize| !seats.hung(item, at) && seats.stands(item, at, &one.side);
-        !one.own.iter().all(known) || !one.beside.is_empty() && !self.items().any(kept)
+        let seen: HashSet<usize> = self.items().filter(|&item| !seats.hung(item, at)).collect();
+        let grouped = seen.iter().filter_map(|item| seats.grouped.get(item));
+        let sides: HashSet<usize> = grouped.flatten().copied().collect();
+        let fresh = |one: &Versus| {
+            let mut against = one.against.iter().filter(|&&item| !seats.hung(item, at));
+            against.clone().next().is_some()
+                && !against.any(|item| seen.contains(item))
+                && !one.side.iter().any(|side| sides.contains(side))
+        };
+        !one.own.iter().all(known) || one.versus.iter().any(fresh)
     }
 }
 

@@ -182,6 +182,29 @@ fn one_life_in_a_chain(count: usize) -> Book {
     told_day_by_day(count, count)
 }
 
+/// 一个人有许多样东西，叫法一个套着一个，说不准是哪一样的也多。一半是东西，一半是别的。
+fn many_things(count: usize) -> Book {
+    let mut book = Book::default();
+    for at in 0..count {
+        let chapter = 1 + at as u32 * 100 / count as u32;
+        let name = match at % 5 {
+            0 => "望远镜".to_owned(),
+            1 => "镜".to_owned(),
+            _ => format!("{}号望远镜", at / 10),
+        };
+        let value = match at / 5 % 4 {
+            0 => format!("{name}丢了"),
+            1 => format!("掏出{name}"),
+            2 => format!("端详{name}"),
+            _ => format!("周敏把{name}拿走了"),
+        };
+        let time = format!("{}年", 1900 + at % 97);
+        let what = [Possession, Appearance][at / 20 % 2];
+        book.fact(chapter, "沈知远", what, &value, &time);
+    }
+    book
+}
+
 /// 算一遍要多久。
 fn spent(book: &Book) -> Duration {
     let start = Instant::now();
@@ -199,6 +222,7 @@ fn twice_the_facts_take_about_twice_as_long() {
         ("一长串", one_chain),
         ("一人一串", short_chains),
         ("一个人一长串", one_life_in_a_chain),
+        ("许多样东西", many_things),
     ] {
         let (few, many) = (make(2_500), make(10_000));
         let (mut small, mut large) = (Duration::MAX, Duration::MAX);

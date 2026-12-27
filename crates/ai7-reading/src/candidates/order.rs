@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use super::{
     Kept, Reason, Rule, Tier,
-    ledger::{Draft, Ledger},
+    ledger::{Draft, Ledger, Versus},
     network::{Edge, find_loop},
     table::Table,
     time::{OPEN, Shift, Span},
@@ -274,8 +274,10 @@ fn hearsay(table: &Table, ledger: &mut Ledger, at: usize, from: usize, shift: Sh
             key: entry.tag.clone(),
             person: entry.who.first().copied(),
             items: vec![at],
-            against: vec![from],
-            side: Vec::new(),
+            versus: vec![Versus {
+                against: vec![from],
+                ..Versus::default()
+            }],
             note,
             kept: BTreeSet::from([Kept::Told]),
         });

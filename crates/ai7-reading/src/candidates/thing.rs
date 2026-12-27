@@ -7,12 +7,12 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
 };
 
-use ai7_protocol::work::archive::Attribute;
+use ai7_protocol::work::archive::{Attribute, Fact};
 
 use super::{
     Kept, Reason, Rule, Tier,
-    belongings::{Known, plain_names, possession},
-    ledger::{Draft, Ledger},
+    belongings::{Known, Said, plain_names, possession},
+    ledger::{Draft, Ledger, Versus},
     table::{Table, written},
     time::{Span, Spans},
     timeline::Timeline,
@@ -151,9 +151,6 @@ const PASSING: &[&str] = &[
     "身孕",
 ];
 
-/// 哪一条、叫什么、怎么样了。
-type Named = (usize, String, State);
-
 /// 一样东西、一处身体的一串记录。
 #[derive(Default)]
 struct Track {
@@ -166,22 +163,30 @@ struct Track {
 }
 
 pub(super) fn check(table: &Table, ledger: &mut Ledger) {
-    // 东西先按叫法的末两个字归拢，再看里面有几样。
-    let mut things: BTreeMap<(usize, String), Vec<Named>> = BTreeMap::new();
+    // 各人的东西，照叫法分开。
+    let mut things: BTreeMap<usize, BTreeMap<String, Track>> = BTreeMap::new();
     let mut limbs: BTreeMap<(usize, usize, Side), Track> = BTreeMap::new();
-    let mut names: BTreeMap<usize, Vec<(&str, &str)>> = BTreeMap::new();
+    let mut people: HashMap<&str, usize> = HashMap::new();
+    let mut names: BTreeMap<usize, Vec<(Said, &str)>> = BTreeMap::new();
     for entry in &table.entries {
-        if let Some(fact) = entry.fact()
-            && fact.attribute == Attribute::Possession
-        {
-            let texts = [fact.value.as_str(), written(fact)];
+        let Some(fact) = entry.fact() else {
+            continue;
+        };
+        people.entry(&fact.subject).or_insert(entry.who[0]);
+        if fact.attribute == Attribute::Possession {
+            let said = Said {
+                text: &fact.value,
+                normalized: false,
+            };
             let all = names.entry(entry.who[0]).or_default();
-            all.extend(texts.map(|text| (text, fact.subject.as_str())));
+            let normalized = Some(said_of(fact)).filter(|said| said.normalized);
+            let texts = [said].into_iter().chain(normalized);
+            all.extend(texts.map(|said| (said, fact.subject.as_str())));
         }
     }
     let names: BTreeMap<usize, BTreeSet<String>> = names
         .into_iter()
-        .map(|(who, texts)| (who, plain_names(texts.into_iter())))
+        .map(|(who, texts)| (who, plain_names(texts.into_iter(), who, &people)))
         .collect();
     for (at, entry) in table.entries.iter().enumerate() {
         let Some(fact) = entry.fact() else {
@@ -189,17 +194,19 @@ pub(super) fn check(table: &Table, ledger: &mut Ledger) {
         };
         match fact.attribute {
             Attribute::Possession => {
+                let who = entry.who[0];
                 let known = Known {
                     own: &fact.subject,
-                    things: &names[&entry.who[0]],
+                    who,
+                    people: &people,
+                    things: &names[&who],
                 };
-                let Some((name, state)) = possession(&fact.value, written(fact), &known) else {
+                let Some((name, state)) = possession(&fact.value, said_of(fact), &known) else {
                     ledger.skip(Rule::Thing, Reason::Value, at);
                     continue;
                 };
-                let head = name.chars().rev().take(2).collect();
-                let all = things.entry((entry.who[0], head)).or_default();
-                all.push((at, name, state));
+                let track = things.entry(who).or_default().entry(name).or_default();
+                track.add(entry.narrated, at, state);
             }
             Attribute::Health => {
                 let Some(found) = injury(&fact.value, written(fact)) else {
@@ -234,21 +241,12 @@ pub(super) fn check(table: &Table, ledger: &mut Ledger) {
             _ => {}
         }
     }
-    for ((_, head), facts) in things {
-        // 有两样叫法不同的（金怀表、银怀表），只说“怀表”的不知道是哪一样，只和同样说法的比。
-        let mut names: BTreeSet<&str> = facts.iter().map(|one| one.1.as_str()).collect();
-        let plain: String = head.chars().rev().collect();
-        names.remove(plain.as_str());
-        let single = names.len() <= 1;
-        let mut tracks: BTreeMap<&str, Track> = BTreeMap::new();
-        for (at, name, state) in &facts {
-            let name = if single { "" } else { name.as_str() };
-            tracks
-                .entry(name)
-                .or_default()
-                .add(table.entries[*at].narrated, *at, *state);
+    for all in things.values() {
+        let (tracks, unsure) = same_things(&table.times, all);
+        for at in unsure {
+            ledger.skip(Rule::Thing, Reason::Value, at);
         }
-        for track in tracks.values() {
+        for track in &tracks {
             follow(table, ledger, track);
         }
     }
@@ -266,6 +264,82 @@ impl Track {
         };
         list.push((at, state));
     }
+
+    /// 是这样的有哪几条。
+    fn at(&self, state: State) -> impl Iterator<Item = usize> {
+        let all = self.narrated.iter().chain(&self.told);
+        all.filter(move |one| one.1 == state).map(|one| one.0)
+    }
+}
+
+fn said_of(fact: &Fact) -> Said<'_> {
+    let text = written(fact);
+    Said {
+        text,
+        normalized: text != fact.value,
+    }
+}
+
+/// 有一种短的叫法，叫得更长的那几样：最早什么时候丢的，最晚什么时候还在用，又有了的是哪几条。
+#[derive(Default)]
+struct Longer {
+    lost: Option<i64>,
+    held: Option<i64>,
+    backs: Vec<(usize, State)>,
+}
+
+/// 一个人的几种叫法里，说的是同一样东西的并起来。另给出说不准是哪一样、又可能接不上的那几条。
+///
+/// 一种叫法是另一种的后半截（“怀表”和“金怀表”），只有这一样长的，就是同一样。有两样长的（又有“银怀表”），
+/// 或者短的只有一个字（“枪”和“手枪”、“信”和“介绍信”），不知道是哪一样，只和同样说法的比。
+fn same_things(times: &Timeline, all: &BTreeMap<String, Track>) -> (Vec<Track>, BTreeSet<usize>) {
+    // 每种叫法的后半截里，也是一种叫法的，取最长的那个。
+    let mut shorter: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in all.keys() {
+        let mut ends = name.char_indices().skip(1).map(|one| &name[one.0..]);
+        if let Some(short) = ends.find(|end| all.contains_key(*end)) {
+            shorter.insert(name, short);
+            *counts.entry(short).or_default() += 1;
+        }
+    }
+    let same = |short: &str| counts[short] == 1 && short.chars().nth(1).is_some();
+    let mut roots: BTreeMap<&str, &str> = BTreeMap::new();
+    for name in all.keys() {
+        let mut root = name.as_str();
+        while let Some(short) = shorter.get(root).filter(|short| same(short)) {
+            root = short;
+        }
+        roots.insert(name, root);
+    }
+    let mut tracks: BTreeMap<&str, Track> = BTreeMap::new();
+    for (name, track) in all {
+        let same = tracks.entry(roots[name.as_str()]).or_default();
+        same.narrated.extend(&track.narrated);
+        same.told.extend(&track.told);
+    }
+    let mut others: BTreeMap<&str, Longer> = BTreeMap::new();
+    for (name, short) in shorter.iter().filter(|pair| !same(pair.1)) {
+        let long = &tracks[roots[name]];
+        let lost = long.at(State::Lost).map(|at| times.hours(at).from).min();
+        let held = long.at(State::Held).map(|at| times.hours(at).to).max();
+        let found = others.entry(roots[short]).or_default();
+        found.lost = [found.lost, lost].into_iter().flatten().min();
+        found.held = found.held.max(held);
+        let backs = long.narrated.iter().filter(|one| one.1 == State::Back);
+        found.backs.extend(backs);
+    }
+    let mut unsure = BTreeSet::new();
+    for (name, long) in others {
+        let short = tracks.entry(name).or_default();
+        let after = |&at: &usize| long.lost.is_some_and(|lost| lost <= times.hours(at).to);
+        let before = |&at: &usize| long.held.is_some_and(|held| times.hours(at).from <= held);
+        unsure.extend(short.at(State::Held).filter(after));
+        unsure.extend(short.at(State::Lost).filter(before));
+        // “枪丢了”“买了一把手枪”以后，“掏出枪”就不奇怪。
+        short.narrated.extend(long.backs);
+    }
+    (tracks.into_values().collect(), unsure)
 }
 
 /// 接不上的两处：丢了的，和丢了以后又在用的。
@@ -455,18 +529,18 @@ fn follow(table: &Table, ledger: &mut Ledger, track: &Track) {
         hang(table, ledger, items, (against.collect(), *side), kept);
     }
     // 嘴里说还在用的，和叙述里丢了的比；嘴里说丢了的，和叙述里后来在用的比。
-    let mut told: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+    let mut told: Vec<(usize, usize, usize)> = Vec::new();
     for (at, loss) in clashes(&lost, &told_held, true) {
-        told.push((at, first(loss, at), vec![spells[spell_of[&loss]].1]));
+        told.push((at, first(loss, at), spells[spell_of[&loss]].1));
     }
-    for (at, used) in clashes(&told_lost, &held, false) {
-        told.push((at, used, Vec::new()));
-    }
+    let used = clashes(&told_lost, &held, false);
+    let side = ledger.side(held);
+    told.extend(used.into_iter().map(|(at, used)| (at, used, side)));
     told.sort_unstable();
     for (at, against, side) in told {
         let name = |at: usize| format!("“{}”", table.entries[at].name());
         let note = format!("按书中时间排，{}和{}接不上。", name(at), name(against));
-        ledger.hang_one(Rule::Thing, at, vec![against], side, note, kept);
+        ledger.hang_one(Rule::Thing, at, vec![against], vec![side], note, kept);
     }
 }
 
@@ -516,8 +590,10 @@ fn hang(
             names(&items)
         ),
         items,
-        against: losses,
-        side: vec![side],
+        versus: vec![Versus {
+            against: losses,
+            side: vec![side],
+        }],
         kept: kept.iter().copied().collect(),
     });
 }

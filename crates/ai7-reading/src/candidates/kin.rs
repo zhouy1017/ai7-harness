@@ -9,7 +9,7 @@ use ai7_protocol::work::archive::Attribute;
 
 use super::{
     Reason, Rule, Tier,
-    ledger::{Draft, Ledger},
+    ledger::{Draft, Ledger, Versus},
     network::{Edge, find_loop},
     table::{Entry, Table},
     tuning::{MAX_KIN_STEPS, MAX_LOOPS},
@@ -148,7 +148,7 @@ const TERMS: &[Row] = &[
     (&["女婿"], "女婿", -1, MALE, None),
     (&["儿媳妇", "儿媳"], "儿媳", -1, FEMALE, None),
     (&["外甥女"], "外甥", -1, FEMALE, None),
-    (&["外甥"], "外甥", -1, MALE, None),
+    (&["外甥", "外甥儿"], "外甥", -1, MALE, None),
     (&["侄女"], "侄", -1, FEMALE, None),
     (&["侄子", "侄儿"], "侄", -1, MALE, None),
     (&["嫂子", "嫂嫂", "嫂"], "嫂", 0, FEMALE, Some(true)),
@@ -248,7 +248,7 @@ const TWO_WAYS: &[(&str, &str)] = &[
 
 /// 哪一类，反过来对方可以是这个人的哪几类。
 ///
-/// 平辈的姻亲不止一种：“嫂子”是哥哥的妻子，也是丈夫的嫂子（她叫对方弟媳）、妻子的嫂子（她叫对方妹夫）；
+/// 平辈的姻亲不止一种：“嫂子”是哥哥的妻子，也是丈夫的嫂子（她叫对方弟媳）、妻子的嫂子（她叫对方妹夫），“姐夫”一样；
 /// 跟着丈夫、妻子叫的，对方也可以是弟弟、妹妹。
 const CLASSES: &[(&[&str], &str, &[&str])] = &[
     (&["高祖"], "高祖", &["玄孙"]),
@@ -276,8 +276,8 @@ const CLASSES: &[(&[&str], &str, &[&str])] = &[
         &["同胞", "嫂", "弟媳", "姐夫", "妹夫"],
     ),
     (&["嫂"], "嫂", &["夫弟妹", "弟媳", "妹夫", "同胞"]),
-    (&["弟媳"], "弟媳", &["夫兄姐", "嫂", "同胞"]),
-    (&["姐夫"], "姐夫", &["妻弟妹", "妹夫", "同胞"]),
+    (&["弟媳"], "弟媳", &["夫兄姐", "嫂", "姐夫", "同胞"]),
+    (&["姐夫"], "姐夫", &["妻弟妹", "妹夫", "弟媳", "同胞"]),
     (&["妹夫"], "妹夫", &["妻兄姐", "姐夫", "嫂", "同胞"]),
     (&["夫弟妹"], "夫弟妹", &["嫂"]),
     (&["夫兄姐"], "夫兄姐", &["弟媳"]),
@@ -340,8 +340,11 @@ impl Term {
             self.classes()
                 .any(|one| other.classes().any(|two| one.0 == two.0))
         };
-        // “小叔”也可以是“小叔子”。
-        let or = |one: Self, two: Self| one.or == Some(two.kind) && fits(one.male, two.male);
+        // “小叔”也可以是“小叔子”；“小舅”和“妻舅”都可以是妻子的弟弟。
+        let or = |one: Self, two: Self| {
+            let other = [Some(two.kind), two.or];
+            one.or.is_some() && other.contains(&one.or) && fits(one.male, two.male)
+        };
         let married =
             |one: Self, two: Self| one.cousin && two.kind == "配偶" && fits(one.male, two.male);
         self.kind == other.kind
@@ -377,12 +380,23 @@ impl Term {
 
 /// 句尾的亲属称呼，不管是不是真的亲属；和它前面的话。
 fn suffix(text: &str) -> Option<(&str, Term)> {
-    let words = TERMS
-        .iter()
-        .flat_map(|row| row.0.iter().map(move |word| (*word, row)));
-    let (word, row) = words
-        .filter(|(word, _)| text.ends_with(word))
-        .max_by_key(|(word, _)| word.len())?;
+    let longest = |text: &str| {
+        let words = TERMS
+            .iter()
+            .flat_map(|row| row.0.iter().map(move |word| (*word, row)));
+        words
+            .filter(|(word, _)| text.ends_with(word))
+            .max_by_key(|(word, _)| word.len())
+    };
+    let (mut word, mut row) = longest(text)?;
+    let mut text = text;
+    // “侄女儿”“外孙儿”是侄女、外孙，不是女儿、孙儿。
+    if let Some(bare) = text.strip_suffix('儿')
+        && let Some(found) = longest(bare)
+        && found.0.len() + '儿'.len_utf8() > word.len()
+    {
+        (word, row, text) = (found.0, found.1, bare);
+    }
     let or = TWO_WAYS
         .iter()
         .find(|one| one.0.ends_with(word) && text.ends_with(one.0))
@@ -1050,8 +1064,10 @@ fn sex(table: &Table, ledger: &mut Ledger, person: usize, Sexes { narrated, told
         key: format!("{name}|男女"),
         person: Some(person),
         items,
-        against: vec![against[0]],
-        side: vec![side],
+        versus: vec![Versus {
+            against: vec![against[0]],
+            side: vec![side],
+        }],
         note,
         kept: BTreeSet::new(),
     });

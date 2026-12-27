@@ -9,7 +9,7 @@ use ai7_protocol::work::archive::{Attribute, Fact};
 
 use super::{
     Kept, Reason, Rule, Tier,
-    ledger::{Draft, Ledger},
+    ledger::{Draft, Ledger, Versus},
     presence::{self, Presence},
     table::{Entry, Table, What, written},
     time::{self, OPEN, Span},
@@ -336,9 +336,9 @@ pub(super) fn check(table: &Table, ledger: &mut Ledger) {
 fn present(entry: &Entry, names: Vec<&str>) -> Option<Presence> {
     match entry.what {
         What::Fact(fact) => match fact.attribute {
-            Attribute::Whereabouts => Some(presence::at_place(&fact.value)),
-            Attribute::Health => Some(presence::in_health(&fact.value)),
-            Attribute::Knowledge => Some(presence::in_mind(&fact.value)),
+            Attribute::Whereabouts => Some(presence::at_place(&fact.value, &names)),
+            Attribute::Health => Some(presence::in_health(&fact.value, &names)),
+            Attribute::Knowledge => Some(presence::in_mind(&fact.value, &names)),
             _ => None,
         },
         What::Event(event) => Some(presence::at_event(&event.gist, &names, entry.who.len())),
@@ -413,18 +413,22 @@ fn check_one(table: &Table, ledger: &mut Ledger, who: usize, person: &Person) {
         items.push(late.0);
         against.push(early.0);
     }
+    items.sort_unstable();
+    let versus = &[(against, &deaths[..])];
+    let narrated = items.clone();
     hang(
         table,
         ledger,
-        who,
+        (who, person),
         Tier::Narrated,
-        (&mut items, against),
-        person,
+        narrated,
+        versus,
     );
     // 对白、回忆里的：叙述写他死了，嘴里说后来还在；嘴里说他死了，叙述写后来还在。
     let still = after(times, &deaths, &person.told_present);
     let mut told: Vec<usize> = still.iter().map(|one| one.0).collect();
     let mut against: Vec<usize> = still.iter().map(|one| one.1).collect();
+    let mut living: Vec<usize> = Vec::new();
     // 叙述里已经写他死了的，嘴里也说他死了，说的是一回事，不再出一条。
     let present = person.present.iter().copied();
     let present: Vec<usize> = present
@@ -437,31 +441,32 @@ fn check_one(table: &Table, ledger: &mut Ledger, who: usize, person: &Person) {
         let mut dates = [early, late].into_iter().flatten();
         let other = dates.find(|one| span.is_some_and(|span| !span.touches(one.1)));
         let alive = alive.filter(|alive| alive.0 >= 0).map(|alive| alive.1);
-        let found: Vec<usize> = alive.into_iter().chain(other.map(|one| one.0)).collect();
-        if !found.is_empty() {
+        if alive.is_some() || other.is_some() {
             told.push(death);
-            against.extend(found);
+            living.extend(alive);
+            against.extend(other.map(|one| one.0));
         }
     }
-    hang(table, ledger, who, Tier::Told, (&mut told, against), person);
+    let versus = &[(against, &deaths[..]), (living, &person.present)];
+    hang(table, ledger, (who, person), Tier::Told, told, versus);
 }
 
-/// 一个人在一档里出一条。没有对不上的就不出。
+/// 一个人在一档里出一条。没有对不上的就不出。`versus` 是拿哪几条对照，和同样说他死了、说他还在的全部几条。
 fn hang(
     table: &Table,
     ledger: &mut Ledger,
-    who: usize,
+    (who, person): (usize, &Person),
     tier: Tier,
-    (items, mut against): (&mut Vec<usize>, Vec<usize>),
-    person: &Person,
+    mut items: Vec<usize>,
+    versus: &[(Vec<usize>, &[usize])],
 ) {
     if items.is_empty() {
         return;
     }
     items.sort_unstable();
-    against.retain(|at| items.binary_search(at).is_err());
-    against.sort_unstable();
-    against.dedup();
+    let all: BTreeSet<usize> = versus.iter().flat_map(|one| &one.0).copied().collect();
+    let other = |at: &usize| items.binary_search(at).is_err();
+    let against: Vec<usize> = all.into_iter().filter(other).collect();
     let all = items.iter().chain(&against).copied();
     let deaths = all.filter(|&at| {
         let entry = &table.entries[at];
@@ -486,7 +491,7 @@ fn hang(
     };
     let note = format!(
         "按书中时间，生死接不上：{}；对照{}。",
-        names(items),
+        names(&items),
         names(&against)
     );
     let mut kept = BTreeSet::new();
@@ -498,14 +503,18 @@ fn hang(
     if alive.any(|&at| deaths.iter().any(|&death| !table.times.before(at, death))) {
         kept.insert(Kept::PerhapsNotDead);
     }
+    let versus = versus.iter().map(|(against, all)| Versus {
+        against: against.clone(),
+        side: vec![ledger.side(all.to_vec())],
+    });
+    let versus = versus.collect();
     ledger.hang(Draft {
         rule: Rule::Life,
         tier,
         key,
         person: Some(who),
-        items: items.clone(),
-        against,
-        side: Vec::new(),
+        items,
+        versus,
         note,
         kept,
     });

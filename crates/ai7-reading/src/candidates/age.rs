@@ -600,7 +600,7 @@ const ABOUT: &[&str] = &[
     "左近",
     "边上",
 ];
-/// 隔着别的话写在句末的：“四十岁的人模样”。
+/// 隔着别的话写在句末的：“四十岁的人模样”。数字后面没写着“岁”的不算：“一副老人模样”。
 const LAST: &[&str] = &["模样", "样子", "光景", "上下", "左右", "左近", "前后"];
 const TRAILING: &[&str] = &[
     "要", "有", "了", "的", "还", "都", "也", "早", "就", "刚", "已", "年纪",
@@ -673,7 +673,7 @@ fn read(text: &str) -> Said {
                 .find_map(|(words, from, to)| Some((leading(&chars[at..], words)?, *from, *to)));
             if let Some((len, from, to)) = word {
                 let mut hedge = Hedge::before(&chars[..at]);
-                hedge.after(&chars[at + len..]);
+                hedge.after(&chars[at + len..], true);
                 hedge.word = true;
                 let basis = None;
                 if !hedge.not_his {
@@ -698,9 +698,16 @@ fn read(text: &str) -> Said {
 
 /// 这个数是不是岁数，是就带上前后的“约”“近”“出头”。
 fn counted(chars: &[char], at: usize, mut count: number::Count) -> Option<Years> {
-    let (before, after) = (&chars[..at], &chars[count.end..]);
+    let (before, mut after) = (&chars[..at], &chars[count.end..]);
+    // “四旬”是四十岁上下。“三旬后”是三十天以后。
+    let tens = (2..10).contains(&count.to) && after.first() == Some(&'旬');
+    let tens = tens && !matches!(after.get(1), Some('后' | '前' | '之' | '以' | '内'));
+    if tens {
+        after = &after[1..];
+    }
     // “奔四的人”说的是奔四十。
-    if matches!(before.last(), Some('奔')) && after.first() != Some(&'岁') && count.to < 10 {
+    let short = matches!(before.last(), Some('奔')) && after.first() != Some(&'岁');
+    if tens || short && count.to < 10 {
         (count.from, count.to) = (count.from * 10, count.to * 10);
     }
     // “大他三岁”是差几岁。“约”前面的“大”不是。
@@ -731,11 +738,14 @@ fn counted(chars: &[char], at: usize, mut count: number::Count) -> Option<Years>
         if leading(rest, &open).is_some() {
             return None;
         }
-        hedge.after(rest);
+        hedge.after(rest, true);
         basis = basis.or(said);
+    } else if tens {
+        hedge.after(after, true);
+        hedge.rough |= !(hedge.nearly || hedge.over || hedge.just);
     } else {
-        // 没写“岁”的，要么自己成句，要么跟着“出头”“上下”。
-        let shaded = hedge.after(after);
+        // 没写“岁”的，要么自己成句，要么紧跟着“出头”“上下”。
+        let shaded = hedge.after(after, false);
         let alone = [&[][..], &['了'], &['的', '人'], &['的', '人', '了']].contains(&after);
         if !shaded && !(alone && hedge.plain) {
             return None;
@@ -826,11 +836,11 @@ impl Hedge {
         found
     }
 
-    /// 岁数后面紧跟着的。给出有没有。
-    fn after(&mut self, chars: &[char]) -> bool {
+    /// 岁数后面紧跟着的。`aged` 说明前面写明了是岁数，那么隔着别的话、写在句末的也算。给出有没有。
+    fn after(&mut self, chars: &[char], aged: bool) -> bool {
         let text: String = chars.iter().collect();
         let text = text.trim_end_matches('了');
-        let mut any = LAST.iter().any(|word| text.ends_with(word));
+        let mut any = aged && LAST.iter().any(|word| text.ends_with(word));
         self.rough |= any;
         let mut rest = chars;
         loop {
