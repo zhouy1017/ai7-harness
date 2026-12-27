@@ -32,34 +32,17 @@ pub(crate) const RETURNS: usize = 2;
 pub(crate) const CLASSICAL_PER_THOUSAND: usize = 3;
 pub(crate) const CLASSICAL_TIMES: usize = 5;
 
-/// 这一年以前的落款算早年：五十年代起才推行简化字、整理异体字。
+/// 这一年以前的年份算早年：五十年代起才推行简化字、整理异体字。
 pub(crate) const EARLY_BEFORE: u16 = 1950;
-/// 这一年起的落款算今天的。
+/// 这一年起的算今天的。
 pub(crate) const TODAY_FROM: u16 = 1979;
-
-/// 几篇落了款，才看得出是作者的习惯。一两篇可能是后人的一序一跋。
-pub(crate) const HABIT: usize = 3;
-/// 有这个习惯的，落了款的要占全书百分之几。《呐喊》占百分之九十七，只有一篇没有写。
-pub(crate) const SIGNED_PERCENT: usize = 90;
-/// 前后两篇的落款隔开几年，就算对不上：中间空着一整年。
-pub(crate) const YEARS_APART: u16 = 2;
 
 /// 书名、作者名、题词合起来至多几个字。再多就是正文，哪怕没有一个句号：旧诗、白文都不加标点。
 pub(crate) const TITLE_PAGE_CHARS: usize = 30;
 /// 没有标题样式的，不成句的一行至多几个字才像标题。章回小说的回目最长二十三个字。
 pub(crate) const TITLE_CHARS: usize = 25;
 
-/// 落款一行至多几个字，写得下初稿、改定两个日期和地点。再长就是正文。
-pub(crate) const COLOPHON_CHARS: usize = 80;
-/// 题目认不出的一则说明、附注至多几段话。再多，正文里的“四个字是：……”也会当成它的题目。
-pub(crate) const NOTE_PARAGRAPHS: usize = 2;
-/// 篇末“作者”“（全书完）”这样不成句的行至多几个字；落款后面的几行合起来也不能再多。
+/// 写着日期的一行至多几个字，写得下初稿、改定两个日期和地点。再长就是正文，只看它的末一句。
+pub(crate) const LINE_CHARS: usize = 80;
+/// 篇末“作者”“（全书完）”这样的短行至多几个字。
 pub(crate) const SIGNATURE_CHARS: usize = 12;
-/// 日期旁边没有写明“写于、记于”时至多几个字，像一个人名。再长的看不准，成句的是叙事的话。
-pub(crate) const NAME_CHARS: usize = 3;
-/// 篇末连着几行都是年份开头，就是年表，不是落款。
-pub(crate) const CHRONOLOGY_ROWS: usize = 3;
-/// 一篇里有几行日期带着别的话，就是生卒年表。落款署名只有一行。
-pub(crate) const LIFE_ROWS: usize = 2;
-/// 一行里起止隔了这么多年，像一个人的生卒，不像写一本书的时间。
-pub(crate) const LIFE_YEARS: u16 = 25;
