@@ -3031,7 +3031,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-learning calc:: && cargo test --locked -p ai7-tests --test fast learning_calc::",
       "card_path": "tasks/cards/T-438.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-439",
@@ -3407,7 +3407,8 @@
       "allowed_write_paths": [
         "crates/ai7-learning/**",
         "tests/fast/learning/**",
-        "tests/extended/learning/**"
+        "tests/extended/learning/**",
+        "tests/fast/learning_calc/**"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-b.md#§F-LRN-01",
