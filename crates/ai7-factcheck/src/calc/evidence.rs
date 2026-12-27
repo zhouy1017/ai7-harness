@@ -2,7 +2,9 @@
 //!
 //! 网页里写什么都只是正文：结论只看固定的那几种应答和来源的级别。
 
-use ai7_text::{Grounding, diff, ground_quote, utf16_len};
+use std::collections::HashSet;
+
+use ai7_text::{Grounding, ground_quote};
 use serde::{Deserialize, Serialize};
 
 use super::{SourceTable, Tier, tables};
@@ -213,9 +215,11 @@ fn origins(usable: &[Usable]) -> Vec<usize> {
     origin
 }
 
-/// 正文大段相同，算同一稿。只比文字和数字。
+/// 正文大段相同，算同一稿。只比文字和数字，大段在两页里的位置和先后不论。
+///
+/// 不用 `ai7_text::diff`：它只按先后对齐，前后对调的半篇认不出来。
 pub fn same_article(a: &str, b: &str) -> bool {
-    let plain = |text: &str| -> String {
+    let plain = |text: &str| -> Vec<char> {
         text.chars()
             .filter(|c| c.is_alphanumeric())
             .map(|c| match c {
@@ -224,23 +228,25 @@ pub fn same_article(a: &str, b: &str) -> bool {
             })
             .collect()
     };
-    let (a, b) = (plain(a), plain(b));
-    if a.is_empty() || b.is_empty() {
+    let (mut short, mut long) = (plain(a), plain(b));
+    if short.len() > long.len() {
+        std::mem::swap(&mut short, &mut long);
+    }
+    if short.is_empty() {
         return false;
     }
-    if a == b {
+    if short == long {
         return true;
     }
-    let (mut shared, mut at) = (0, 0);
-    let mut keep = |from: u32, to: u32| {
-        if to - from >= tables::REPRINT_RUN {
-            shared += to - from;
+    // 较短那份里，落在某个两边都有的大段中的字。
+    let runs: HashSet<&[char]> = long.windows(tables::REPRINT_RUN).collect();
+    let (mut shared, mut counted) = (0, 0);
+    for (at, run) in short.windows(tables::REPRINT_RUN).enumerate() {
+        if runs.contains(run) {
+            let end = at + tables::REPRINT_RUN;
+            shared += end - counted.max(at);
+            counted = end;
         }
-    };
-    for edit in diff(&a, &b) {
-        keep(at, edit.old.start);
-        at = edit.old.end;
     }
-    keep(at, utf16_len(&a));
-    shared * 100 >= utf16_len(&a).min(utf16_len(&b)) * tables::REPRINT_PERCENT
+    shared >= tables::REPRINT_CHARS || shared * 100 >= short.len() * tables::REPRINT_PERCENT
 }

@@ -227,6 +227,122 @@ fn old_conclusions_are_reused_only_while_they_hold() {
 }
 
 #[test]
+fn the_default_lines_are_eighty_and_sixty() {
+    // 四项表加不出 79 和 59，分界只能对着数值本身看。
+    assert_eq!(
+        Lines::default(),
+        Lines {
+            high: 80,
+            medium: 60
+        }
+    );
+}
+
+#[test]
+fn what_is_not_the_authors_own_statement_is_not_queued() {
+    use ClaimKind::Date;
+    for attribution in [
+        Attribution::Character,
+        Attribution::Fiction,
+        Attribution::Opinion,
+    ] {
+        let mut grade = grades(Date, Consequence::High, Checkability::Yes);
+        grade.attribution = attribution;
+        assert!(merge(vec![claim("一九五二年", grade, 1)]).is_empty());
+    }
+}
+
+#[test]
+fn any_one_of_the_five_parts_tells_claims_apart() {
+    let base = ClaimKey {
+        time: "1950年代".into(),
+        ..key("1952年")
+    };
+    let changes: [fn(&mut ClaimKey); 5] = [
+        |one| one.subject = "码头".into(),
+        |one| one.relation = "停用时间".into(),
+        |one| one.value = "1953年".into(),
+        |one| one.time = "1960年代".into(),
+        |one| one.place = "白沙洲".into(),
+    ];
+    for change in changes {
+        let mut other = base.clone();
+        change(&mut other);
+        assert!(!base.same(&other), "{other:?}");
+    }
+}
+
+#[test]
+fn a_doubtful_year_is_not_a_certain_one() {
+    for (left, right) in [
+        ("1890年（？）", "1890年"),
+        ("1890年?", "1890年"),
+        ("189?年", "189年"),
+        // 农历年末落在下一个公历年。
+        ("光绪二十六年除夕", "1900年除夕"),
+        ("光绪二十六年底", "1900年底"),
+        ("光绪二十六年末", "1900年末"),
+    ] {
+        assert!(!key(left).same(&key(right)), "{left} {right}");
+    }
+    let stored = Stored {
+        key: key("1890年"),
+        verdict: Verdict::Confirmed,
+        volatility: Volatility::Stable,
+        checked_day: 1,
+        abolished: false,
+    };
+    assert_ne!(stored.reuse(&key("1890年（？）"), 2, true), Reuse::Use);
+}
+
+#[test]
+fn every_reign_from_its_first_to_its_last_year() {
+    for (name, first, last) in [
+        ("民国", 1912, 2111),
+        ("洪武", 1368, 1398),
+        ("建文", 1399, 1402),
+        ("永乐", 1403, 1424),
+        ("洪熙", 1425, 1425),
+        ("宣德", 1426, 1435),
+        ("正统", 1436, 1449),
+        ("景泰", 1450, 1457),
+        ("天顺", 1457, 1464),
+        ("成化", 1465, 1487),
+        ("弘治", 1488, 1505),
+        ("正德", 1506, 1521),
+        ("嘉靖", 1522, 1566),
+        ("隆庆", 1567, 1572),
+        ("万历", 1573, 1620),
+        ("泰昌", 1620, 1620),
+        ("天启", 1621, 1627),
+        ("崇祯", 1628, 1644),
+        ("顺治", 1644, 1661),
+        ("康熙", 1662, 1722),
+        ("雍正", 1723, 1735),
+        ("乾隆", 1736, 1795),
+        ("嘉庆", 1796, 1820),
+        ("道光", 1821, 1850),
+        ("咸丰", 1851, 1861),
+        ("同治", 1862, 1874),
+        ("光绪", 1875, 1908),
+        ("宣统", 1909, 1911),
+        ("明治", 1868, 1912),
+        ("大正", 1912, 1926),
+        ("昭和", 1926, 1989),
+        ("平成", 1989, 2019),
+        ("令和", 2019, 2118),
+    ] {
+        let years = last - first + 1;
+        for (written, year) in [("元".to_owned(), first), (years.to_string(), last)] {
+            let reign = key(&format!("{name}{written}年"));
+            assert!(reign.same(&key(&format!("{year}年"))), "{name}{written}");
+        }
+        let beyond = key(&format!("{name}{}年", years + 1));
+        assert!(!beyond.same(&key(&format!("{}年", last + 1))), "{name}");
+    }
+}
+
+#[test]
 fn domains_are_matched_by_whole_labels() {
     let table = SourceTable::built_in();
     let tier = |url: &str| table.grade(url).tier;
@@ -252,6 +368,17 @@ fn domains_are_matched_by_whole_labels() {
         "https://bbs.people.com.cn/post",
         "https://blog.chinadaily.com.cn/post",
         "https://someone.gov.cn/",
+        // 谁都能发言的地方。
+        "https://lists.w3.org/Archives/Public/public-x/2026Jan/0001.html",
+        "https://www.w3.org/wiki/Main_Page",
+        "https://mailarchive.ietf.org/arch/msg/x/abc/",
+        "https://wiki.ietf.org/group/x",
+        "https://datatracker.ietf.org/doc/draft-someone-idea/",
+        "https://www.ietf.org/archive/id/draft-someone-idea-00.txt",
+        "https://liuyan.people.com.cn/threads/content?tid=1",
+        "https://my-forum.nasa.gov/t/1",
+        "https://listserv.loc.gov/cgi-bin/wa",
+        "https://community.worldbank.org/x",
     ] {
         assert_eq!(tier(url), Tier::C, "{url}");
     }
@@ -340,6 +467,22 @@ fn every_row_of_the_synthesis_table() {
         verdict(&[found(A, Supports), found(D, Refutes)], false),
         Verdict::Confirmed
     );
+    for (ours, theirs) in [(Supports, Refutes), (Refutes, Supports)] {
+        for other in [B1, C] {
+            assert_eq!(
+                verdict(&[found(A, ours), found(other, theirs)], false),
+                undecided(Conflict)
+            );
+        }
+    }
+    // 两个 C，或一个 B 加一个 C，都还是弱。
+    for first in [C, B1] {
+        let pair = [
+            found(first, Supports),
+            found("https://example.org/b", Supports),
+        ];
+        assert_eq!(verdict(&pair, false), undecided(Weak));
+    }
     assert_eq!(verdict(&[], false), undecided(NotFound));
     assert_eq!(verdict(&[found(A, Unrelated)], false), undecided(NotFound));
     assert_eq!(verdict(&[], true), undecided(SourceDown));
@@ -410,6 +553,41 @@ fn reprints_of_one_article_count_once() {
     // 两篇各写各的，只是引了同一句。
     let independent = [found(B1, Stance::Supports), found(B2, Stance::Supports)];
     assert_eq!(verdict(&independent, false), Verdict::Confirmed);
+}
+
+/// 一串互不重复的合成汉字，用来摆出确定比例的相同段落。
+fn glyphs(from: u32, count: u32) -> String {
+    (from..from + count)
+        .filter_map(|at| char::from_u32(0x4E00 + at))
+        .collect()
+}
+
+#[test]
+fn the_same_article_in_another_frame_is_one_article() {
+    let article = glyphs(0, 227);
+    let frame = |from: u32, body: &str| {
+        format!("{}。{body}。{}", glyphs(from, 150), glyphs(from + 200, 150))
+    };
+    assert!(same_article(&frame(1000, &article), &frame(2000, &article)));
+    // 只转了一大段，另加自己的话。
+    let part = format!("{}{}", glyphs(0, 110), glyphs(3000, 100));
+    assert!(same_article(&article, &part));
+    // 前后两半对调。
+    let turned = format!("{}{}", glyphs(75, 75), glyphs(0, 75));
+    assert!(same_article(&glyphs(0, 150), &turned));
+}
+
+#[test]
+fn where_the_line_for_the_same_article_is() {
+    // 短稿看比例：较短那份的六成。
+    let short = glyphs(0, 80);
+    let sharing = |count| format!("{}{}", glyphs(0, count), glyphs(1000, 80 - count));
+    assert!(same_article(&short, &sharing(48)));
+    assert!(!same_article(&short, &sharing(47)));
+    // 长页面看字数：九十个字。
+    let page = |count, own| format!("{}{}", glyphs(0, count), glyphs(own, 200));
+    assert!(same_article(&page(90, 1000), &page(90, 2000)));
+    assert!(!same_article(&page(89, 1000), &page(89, 2000)));
 }
 
 #[test]

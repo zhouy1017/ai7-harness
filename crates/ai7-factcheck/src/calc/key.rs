@@ -76,9 +76,9 @@ fn normalize(text: &str) -> String {
     percent(&reigns(&multipliers(&plain)))
 }
 
-/// 去掉空白和不改变意思的标点。夹在两个数字中间的留着，千分位的逗号除外。
+/// 去掉空白和不改变意思的标点。问号不去：它说的是这个值存疑。夹在两个数字中间的留着，千分位的逗号除外。
 fn strip(text: &[char]) -> Vec<char> {
-    const MARKS: &str = "\"'“”‘’「」『』《》〈〉【】（）()、,，。;；!！?？·•";
+    const MARKS: &str = "\"'“”‘’「」『』《》〈〉【】（）()、,，。;；!！·•";
     let digit = |c: Option<&char>| c.is_some_and(char::is_ascii_digit);
     let mut out: Vec<char> = Vec::with_capacity(text.len());
     for (at, &c) in text.iter().enumerate() {
@@ -275,7 +275,8 @@ fn multipliers(text: &[char]) -> Vec<char> {
     out
 }
 
-/// 年号、元年的公历年份、年数上限、是不是公历纪月（不是的，带月份时不换算）。
+/// 年号、元年的公历年份、年数上限、是不是公历纪年。
+/// 不是的（农历），“年”字后面还有字就不换算：月份对不上公历，年底和除夕落在下一个公历年。
 const REIGNS: &[(&str, u32, u32, bool)] = &[
     ("民国", 1912, 200, true),
     ("洪武", 1368, 31, false),
@@ -342,10 +343,8 @@ fn reign(text: &[char]) -> Option<(u32, usize)> {
         (digits.parse::<u32>().ok()?, digits.len())
     };
     let used = 2 + digits + 1;
-    let month = text
-        .get(used)
-        .is_some_and(|c| c.is_ascii_digit() || "正腊冬闰".contains(*c));
-    (text.get(used - 1) == Some(&'年') && (1..=years).contains(&year) && (solar || !month))
+    let goes_on = text.len() > used;
+    (text.get(used - 1) == Some(&'年') && (1..=years).contains(&year) && (solar || !goes_on))
         .then(|| (first + year - 1, used))
 }
 

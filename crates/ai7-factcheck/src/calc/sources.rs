@@ -39,8 +39,22 @@ pub struct Graded {
 
 pub struct SourceTable(Vec<Source>);
 
-/// 用户自己发帖的下级域名，不沿用上级的级别。
-const USER_POSTS: [&str; 4] = ["bbs", "blog", "club", "forum"];
+/// 下级域名的某一段含有这些词，是谁都能发言的地方，不沿用上级的级别。
+const USER_POSTS: [&str; 13] = [
+    "bbs",
+    "blog",
+    "boke",
+    "club",
+    "community",
+    "discuss",
+    "forum",
+    "list",
+    "liuyan",
+    "luntan",
+    "mail",
+    "tousu",
+    "wiki",
+];
 
 impl SourceTable {
     /// 随程序打包的那张表。
@@ -69,9 +83,9 @@ impl SourceTable {
                             .strip_suffix(&one.domain)
                             .and_then(|rest| rest.strip_suffix('.'))
                             .is_some_and(|rest| {
-                                !rest.split('.').any(|label| {
-                                    USER_POSTS.iter().any(|post| label.starts_with(post))
-                                })
+                                !rest
+                                    .split('.')
+                                    .any(|label| USER_POSTS.iter().any(|post| label.contains(post)))
                             })
             })
             .max_by_key(|one| one.domain.len());

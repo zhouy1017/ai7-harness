@@ -31,7 +31,7 @@ const MAX_QUOTED: usize = 20;
 const COUNTED_PIECE: usize = 4;
 /// 看稿件里多长的一片被带出去了。
 const PASSAGE: u32 = 40;
-/// 夹字时，相邻两个对上的字之间最多隔几个字还算连着。
+/// 夹字时，两个字之间最多隔几个字还算挨着。
 const GAP: usize = 2;
 
 /// 查的是什么。
@@ -100,7 +100,6 @@ impl std::error::Error for Blocked {}
 pub struct Guard {
     manuscript: Vec<char>,
     letters: HashMap<char, Vec<u32>>,
-    pairs: HashMap<(char, char), Vec<u32>>,
     titles: Vec<Vec<char>>,
     authors: Vec<Vec<char>>,
 }
@@ -110,17 +109,12 @@ impl Guard {
         // 段落接着排：跨段抄的也是照抄。
         let manuscript: Vec<char> = paragraphs.iter().flat_map(|one| fold(one)).collect();
         let mut letters: HashMap<_, Vec<u32>> = HashMap::new();
-        let mut pairs: HashMap<_, Vec<u32>> = HashMap::new();
         for (at, &c) in manuscript.iter().enumerate() {
             letters.entry(c).or_default().push(at as u32);
-            if let Some(&next) = manuscript.get(at + 1) {
-                pairs.entry((c, next)).or_default().push(at as u32);
-            }
         }
         Self {
             manuscript,
             letters,
-            pairs,
             titles: names(titles),
             authors: names(authors),
         }
@@ -203,12 +197,29 @@ impl Guard {
     }
 
     /// 稿件任何一片 [`PASSAGE`] 个字里，被这几条带出去的字最多有多少。
+    ///
+    /// 检索词里隔不过 [`GAP`] 个字的两个字，在稿件里也隔不过 [`GAP`] 个字，这两个字就算带出去了。
+    /// 两边都不论先后，所以夹字、隔字抽取、换序、倒写和拆成几条都记在同一本账上。
     fn exposed(&self, queries: &[&Vec<char>]) -> usize {
-        let mut covered = BTreeSet::new();
+        let reach = GAP + 1;
+        let mut pairs = BTreeSet::new();
         for query in queries {
-            for pair in query.windows(2) {
-                for &at in self.pairs.get(&(pair[0], pair[1])).into_iter().flatten() {
-                    covered.extend([at, at + 1]);
+            for (i, &a) in query.iter().enumerate() {
+                for &b in query[i + 1..].iter().take(reach) {
+                    pairs.insert((a.min(b), a.max(b)));
+                }
+            }
+        }
+        let mut covered = BTreeSet::new();
+        for (a, b) in pairs {
+            for &at in self.letters.get(&a).into_iter().flatten() {
+                let here = at as usize;
+                let start = here.saturating_sub(reach);
+                let end = self.manuscript.len().min(here + reach + 1);
+                for (near, &c) in (start..).zip(&self.manuscript[start..end]) {
+                    if near != here && c == b {
+                        covered.extend([at, near as u32]);
+                    }
                 }
             }
         }

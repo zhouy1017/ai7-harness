@@ -36,6 +36,8 @@ pub const PASSAGES_CAP: usize = 8;
 pub const CLAIMS_PER_JUDGEMENT: usize = 5;
 
 /// 两份正文里连着相同不短于这么多字的才算“大段”。【待验】
-pub const REPRINT_RUN: u32 = 12;
+pub const REPRINT_RUN: usize = 12;
 /// 大段相同的字占较短那份百分之几以上算同一稿。【待验】
-pub const REPRINT_PERCENT: u32 = 60;
+pub const REPRINT_PERCENT: usize = 60;
+/// 大段相同的字合计这么多，不论占几成都算同一稿：网页外框会把比例冲低。【待验】
+pub const REPRINT_CHARS: usize = 90;

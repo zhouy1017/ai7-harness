@@ -138,3 +138,89 @@ fn a_refusal_says_which_rule() {
         assert!(!blocked.to_string().is_empty());
     }
 }
+
+const STORY: &str = "他想起一九六三年冬天的那场大雪，全镇的人都挤在祠堂里听收音机，播音员念得很慢，一句一句地停顿。";
+
+/// 字几乎不重复的长句，隔着取字时不会碰巧对上别处。
+const VILLAGE: &str = "春耕时节村口老槐树下摆开三张木桌会计拿着账本挨户登记种子化肥数量妇女们坐条凳上缝补麻袋孩童追逐黄狗绕过晒谷场远处传来铁匠铺叮当声响河水涨到石桥第二级台阶渡船暂停摆渡";
+
+fn letters(text: &str) -> Vec<char> {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// 依次发给同一条断言，有没有哪一条被拦。
+fn stopped(text: &str, purpose: Purpose, queries: &[String]) -> bool {
+    let guard = Guard::new(&[text], &[], &[]);
+    let mut claim = guard.claim(purpose);
+    queries
+        .iter()
+        .any(|query| copied(claim.clear(query).map(|_| ())))
+}
+
+fn padded(part: &[char]) -> String {
+    part.iter().flat_map(|&c| [c, 'x']).collect()
+}
+
+#[test]
+fn padded_pieces_of_one_passage_add_up() {
+    let story = letters(STORY);
+    for size in [8, 6] {
+        let queries: Vec<String> = story[..24].chunks(size).map(padded).collect();
+        assert!(stopped(STORY, Purpose::Fact, &queries), "{queries:?}");
+    }
+    let quoted: Vec<String> = story[..40].chunks(10).map(padded).collect();
+    assert!(stopped(STORY, Purpose::Quote, &quoted));
+}
+
+#[test]
+fn every_other_character_in_two_queries_adds_up() {
+    let story = letters(STORY);
+    let half = |from: usize| story[from..24].iter().step_by(2).collect::<String>();
+    assert!(stopped(STORY, Purpose::Fact, &[half(0), half(1)]));
+}
+
+#[test]
+fn swapped_and_backwards_copies_are_copies() {
+    let story = letters(STORY);
+    let swapped: String = story[..24]
+        .chunks(2)
+        .flat_map(|two| two.iter().rev())
+        .collect();
+    assert!(stopped(STORY, Purpose::Fact, &[swapped]));
+    let backwards: String = story[..40].iter().rev().collect();
+    assert!(stopped(STORY, Purpose::Fact, &[backwards]));
+}
+
+#[test]
+fn a_thinned_sentence_split_in_two_is_still_one_chain() {
+    // 每三个字取一个：一片里带出去的不多，接起来才看得出是在顺着抄。
+    let village = letters(VILLAGE);
+    let thin = |from: usize| {
+        village[from..]
+            .iter()
+            .step_by(3)
+            .take(11)
+            .collect::<String>()
+    };
+    assert!(!stopped(VILLAGE, Purpose::Quote, &[thin(0)]));
+    assert!(!stopped(VILLAGE, Purpose::Quote, &[thin(33)]));
+    assert!(stopped(VILLAGE, Purpose::Quote, &[thin(0), thin(33)]));
+}
+
+#[test]
+fn copies_from_two_far_places_are_added_up() {
+    let village = letters(VILLAGE);
+    let cut = |from: usize| village[from..from + 8].iter().collect::<String>();
+    assert!(!stopped(VILLAGE, Purpose::Fact, &[cut(60)]));
+    assert!(stopped(VILLAGE, Purpose::Fact, &[cut(0), cut(60)]));
+}
+
+#[test]
+fn a_copy_across_two_paragraphs_is_a_copy() {
+    let guard = Guard::new(&["傍晚他们回到了渡口", "船老大已经收起缆绳"], &[], &[]);
+    let mut claim = guard.claim(Purpose::Fact);
+    assert_eq!(
+        claim.clear("们回到了渡口船老大已经收起").map(|_| ()),
+        Err(Blocked::Copied)
+    );
+}
