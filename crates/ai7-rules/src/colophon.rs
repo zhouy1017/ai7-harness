@@ -5,10 +5,10 @@ use std::ops::Range;
 use ai7_text::Lexicon;
 
 use crate::{
-    context::{Form, Paragraph},
+    context::{Form, OPENERS, Paragraph, closer_of},
     tuning::{
         CHRONOLOGY_ROWS, COLOPHON_CHARS, LIFE_ROWS, LIFE_YEARS, NAME_CHARS, SIGNATURE_CHARS,
-        TITLE_PAGE_CHARS,
+        TITLE_CHARS,
     },
 };
 
@@ -20,7 +20,7 @@ pub(crate) struct Dated {
     /// 在篇末，后面没有成句的正文。
     pub closing: bool,
     pub stands: Stands,
-    /// 在序跋、说明、附录里，见 [`beside`]。
+    /// 在序跋、说明、附录里。由 `assess` 填。
     pub beside: bool,
 }
 
@@ -35,7 +35,7 @@ impl Dated {
 pub(crate) enum Stands {
     /// 是这一篇的落款。
     Colophon,
-    /// 是落款，但是写着编者、校者，或者重印、再版：正文不是这时候写的。
+    /// 是编者、校者、出版社的落款，或者写着出版、重印：正文不是这时候写的。
     Edited,
     /// 看不准。
     Unclear,
@@ -54,7 +54,8 @@ pub(crate) struct Line {
     /// 日期旁边的话比一个名字长，又没有写着“写于、记于”：“沈从文于北平”。也可能是一个题目：
     /// “民国二十六年的汉口码头”。
     pub loose: bool,
-    edited: bool,
+    /// 编者、校者、出版社写的，或者出版、重印时写的。
+    pub edited: bool,
     words: Words,
 }
 
@@ -96,8 +97,9 @@ pub(crate) fn dates(held: &[&Paragraph]) -> Vec<Dated> {
     // “编者”两个字常常自己占一行。
     let mut signatures = held[begins..].iter().map(|one| one.text.as_str());
     let editor = signatures.any(|one| read(one).years.is_empty() && edited(one));
-    // 扉页、作者小传上的不是写作时间。
-    let page = chars(held) <= TITLE_PAGE_CHARS;
+    // 一句成句的话也没有的是扉页、目录，不管写了几行：上面的不是写作时间。
+    let sentence = |text: &str| prose(text) && read(text).years.is_empty();
+    let page = !held.iter().any(|one| sentence(&one.text));
     for one in &mut found {
         let last = last.contains(&one.nth);
         one.stands = match one.line.words {
@@ -117,8 +119,21 @@ pub(crate) fn chars(held: &[&Paragraph]) -> usize {
     held.iter().map(|one| one.text.chars().count()).sum()
 }
 
-/// 编者、校者（校点者、编选者）、编辑部写的，或者重印、再版时写的。
+/// 成句的，话没有说完的，或者太长的，不是题目，哪怕没有标点。
+pub(crate) fn prose(text: &str) -> bool {
+    let text = text.trim();
+    text.contains(['。', '！', '？', '…', '；', '!', '?', ';'])
+        || text.ends_with(['.', '：', ':', '，', ','])
+        || text.chars().count() > TITLE_CHARS
+}
+
+/// 编者、校者（校点者、编选者）、编辑部、出版社写的，或者出版、重印时写的。
 fn edited(text: &str) -> bool {
+    let imprint = ["版", "印刷", "印行", "ISBN"];
+    imprint.iter().any(|word| tight(text).contains(word)) || by_editor(text)
+}
+
+fn by_editor(text: &str) -> bool {
     let text = tight(text);
     text.contains("编辑部") || by_others(&text)
 }
@@ -148,6 +163,25 @@ pub(crate) fn beside(title: &str) -> bool {
 fn tight(text: &str) -> String {
     let text = text.chars().filter(|one| !one.is_whitespace());
     text.map(plain).collect()
+}
+
+/// 整行是一句引来的话，或者对白。地名、书斋名自己带着引号的不是。
+fn is_quote(text: &str) -> bool {
+    let mut rest = text.trim().trim_end_matches(['。', '，']).chars();
+    let open = rest
+        .next()
+        .filter(|one| *one == '"' || OPENERS.contains(one));
+    let rest = rest.as_str();
+    open.map(closer_of).is_some_and(|close| {
+        let end = rest.find(close);
+        end.is_none_or(|at| at + close.len_utf8() == rest.len())
+    })
+}
+
+/// 引号外面的话。书斋名里是什么字不要紧：“写于‘说剑楼’”。
+fn unquoted(text: &str) -> String {
+    let marks = ['"', '“', '”', '‘', '’', '「', '」', '『', '』'];
+    text.split(marks).step_by(2).collect()
 }
 
 /// 只写着日期的一行，前后另起一行的短话说的可能是别的事：“逝世”“病逝于北京”。词典里就是一个词的，
@@ -185,7 +219,8 @@ fn begins(held: &[&Paragraph]) -> usize {
         .rposition(|one| {
             let text = one.text.trim();
             let short = text.chars().count() <= SIGNATURE_CHARS
-                && !text.contains(['。', '！', '？', '…', '，', '；', '”'])
+                && !text.contains(['。', '！', '？', '…', '，', '；'])
+                && !is_quote(text)
                 && !text.chars().any(|one| digit(one).is_some());
             !short && read(text).years.is_empty()
         })
@@ -213,11 +248,10 @@ fn last(held: &[&Paragraph], begins: usize) -> Range<usize> {
     found.unwrap_or_default()
 }
 
-/// 叙述的话里带着年份的、版权页的行，不是一行日期，读不出年份。
+/// 叙述的话里带着年份的，和整行是一句引语的，不是一行日期，读不出年份。别的短行只要写着年份就读出来：
+/// 说不准的由 [`Stands`] 分开，不能一个字也不留。
 pub(crate) fn read(text: &str) -> Line {
-    let imprint = ["版", "印刷", "印行", "ISBN"];
-    let named = tight(text).replace("再版", "").replace("出版社编辑部", "");
-    if text.chars().count() > COLOPHON_CHARS || imprint.iter().any(|word| named.contains(word)) {
+    if text.chars().count() > COLOPHON_CHARS || is_quote(text) {
         return Line::default();
     }
     let line: Vec<char> = text.trim().chars().map(plain).collect();
@@ -300,14 +334,19 @@ pub(crate) fn read(text: &str) -> Line {
     let signing = SIGNING.iter().any(|word| said.contains(word))
         || said.starts_with('于')
         || said.ends_with(['记', '识', '序', '志', '稿']);
-    let told = said.contains(['他', '她', '它', '你', '们', '是', '了', '说', '“', '「']);
+    let told = unquoted(text).contains(['他', '她', '它', '你', '们', '是', '了', '说']);
     let words = said.chars().count();
     found.edited = edited(text);
-    found.loose = !signing && !found.edited && words > NAME_CHARS;
+    found.loose = !signing && !by_editor(text) && words > NAME_CHARS;
     let lexicon = Lexicon::new([""; 0]);
-    // 成句的是叙事的话：“一九三七年冬，日军攻占南京。”落款也收句号，可是日期以外只有人名、地名。
+    // 成句的是叙事的话：“一九三七年冬，日军攻占南京。”落款也收句号，可是日期以外只有人名、地名、
+    // 出版社、编辑部的名字。
     let sentence = text.contains(['。', '！', '？', '…', '；', '!', '?', ';']);
-    let named = |part: &String| part.contains('于') || self::words(&lexicon, part).len() <= 2;
+    let named = |part: &String| {
+        part.contains('于')
+            || part.ends_with(['社', '部', '局', '馆', '店'])
+            || self::words(&lexicon, &unquoted(part)).len() <= 2
+    };
     if told || found.loose && sentence && !parts.iter().all(named) {
         return Line::default();
     }
@@ -336,7 +375,11 @@ pub(crate) fn read(text: &str) -> Line {
 const WRITING: &str = "写作书改记识序志稿于";
 
 /// 整截都是落款的话：谁，写、记或改定，在哪里。只写“于上海”也算；“于上海逝世”多说了一件事，不算。
+/// 带着引号的，是书斋名还是文章名看不出，也不算。
 fn signs(lexicon: &Lexicon, part: &str) -> bool {
+    if part.contains('"') || part.contains(OPENERS) {
+        return false;
+    }
     let place = part.split_once('于').or_else(|| part.split_once('在'));
     let who = words(lexicon, place.map_or(part, |(who, _)| who));
     let place = place.map(|(_, place)| words(lexicon, place));
@@ -463,7 +506,7 @@ fn numeral(line: &[char]) -> usize {
 }
 
 /// “二十六”“廿六”“一〇二”“元”。
-fn number(text: &[char]) -> Option<u32> {
+pub(crate) fn number(text: &[char]) -> Option<u32> {
     let (mut total, mut last) = (0, 0);
     for one in text {
         match one {

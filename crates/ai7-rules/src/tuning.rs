@@ -37,6 +37,13 @@ pub(crate) const EARLY_BEFORE: u16 = 1950;
 /// 这一年起的落款算今天的。
 pub(crate) const TODAY_FROM: u16 = 1979;
 
+/// 几篇落了款，才看得出是作者的习惯。一两篇可能是后人的一序一跋。
+pub(crate) const HABIT: usize = 3;
+/// 有这个习惯的，落了款的要占全书百分之几。《呐喊》占百分之九十七，只有一篇没有写。
+pub(crate) const SIGNED_PERCENT: usize = 90;
+/// 前后两篇的落款隔开几年，就算对不上：中间空着一整年。
+pub(crate) const YEARS_APART: u16 = 2;
+
 /// 书名、作者名、题词合起来至多几个字。再多就是正文，哪怕没有一个句号：旧诗、白文都不加标点。
 pub(crate) const TITLE_PAGE_CHARS: usize = 30;
 /// 没有标题样式的，不成句的一行至多几个字才像标题。章回小说的回目最长二十三个字。
