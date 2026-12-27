@@ -20,8 +20,8 @@ use super::{
 /// 按段落永久编号加段内位置记，连同当时那一段的文字：段落改过，以前核的就不算；改回去，又算。
 /// 所以该更新而没有更新的，混不成核过的。
 ///
-/// 它认得出稿件改过，认不出结果作废：来源过期、技能退版、要重做的，它们核过的地方不要放进来，
-/// 见 [`Kept::still_counts`](super::Kept::still_counts)。
+/// 它认得出哪几段改过，认不出结果作废，也认不出正文以外凭的东西变了：来源过期、技能退版、要重做的，
+/// 它们核过的地方不要放进来，放哪些见 [`Kept::still_counts`](super::Kept::still_counts)。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Checked {
     purpose: String,

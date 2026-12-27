@@ -12,18 +12,24 @@
 //!
 //! 参考性输入变了，发送键跟着变，但是放行先看结果键：同一把结果键下正在发的、结果不明的，照样等着、
 //! 照样挂起（见 [`decide`](super::decide)），所以多不出一次外发。
+//!
+//! 稿件一改，两把键都会变。旧结论还是不是这件事的、没有改的段落还算不算核过，看另外两样：
+//! [`Keys::purpose`] 和 [`Keys::grounds`]。决定性输入分三种，各算各的：
+//!
+//! | | 算在哪里 | 变了怎么办 |
+//! |---|---|---|
+//! | 编辑定的：标准、原话、豁免、简报 | `purpose` | 是另一件事，没有旧结论 |
+//! | 从稿件别处、别的步骤来的：事实、某人、某词、没搜到、章节清单、别的结果、这几处以外的段落 | `grounds` | 还是那件事，旧结论算不算数由比对说 |
+//! | 从这几处正文里算出来的：命中的规则 | 都不算 | 那几段的文字已经变了，认得出来 |
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    iter,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use ai7_protocol::{
     ids::ParagraphId,
     work::{
         inputs::{Input, ResultRef, Seen, Weight},
         keys::{Digest, ResultKey, SendKey, Vote},
-        order::{GapWhy, Span, WorkOrder},
+        order::{GapWhy, Span, WorkKind, WorkOrder},
     },
 };
 use serde::Serialize;
@@ -47,10 +53,15 @@ pub struct Question<'a> {
     pub spans: &'a [Span],
     /// 正文以外还读了什么：命中的规则、豁免、简报、事实、别的步骤的结果、查过的清单和没搜到的词，
     /// 以及只作参考的底账和邻句。标准和编辑的原话由这里补上。
+    ///
+    /// 豁免和简报照整份工作的给，裁小了也不跟着少给：少一条，问的就是另一件事。复审哪几条候选、
+    /// 核哪几处矛盾、专项查哪几个词，要放进来（候选和矛盾算别的步骤的结果），不然两条分不开。
     pub read: &'a [Input],
     /// 照改动更新旧结论的才有。
     pub update: Option<Update<'a>>,
     /// 用到的技能和规则，每份的摘要。技能用 `ai7_skills::core::version_of` 的那个数。
+    ///
+    /// 规则给启用的整套的，不是只给命中的那几条的：命中的跟着正文变，加了一条新规则要靠整套才认得出来。
     pub versions: &'a BTreeSet<Digest>,
     pub vote: Vote,
 }
@@ -85,10 +96,15 @@ pub struct Via<'a> {
 pub struct Keys {
     pub result: ResultKey,
     pub send: SendKey,
-    /// 问的是不是同一件事：不看问的是哪几段，也不看是从头问还是照改动更新。和结果一起存下。
+    /// 问的是不是同一件事：不看问的是哪几段、稿件现在怎么写，也不看是从头问还是照改动更新。
+    /// 和结果一起存下。
     ///
     /// 改稿以前的结论，它相同的才能拿来用；核过的地方按它分开记，见 [`Checked`](super::Checked)。
     pub purpose: String,
+    /// 这几处正文以外，还凭了稿件别处的什么。和结果一起存下。
+    ///
+    /// 它变了，没有改过的段落也可能要重查，不能只发改过的那几段，见 [`Kept::grounds`](super::Kept)。
+    pub grounds: String,
     /// 读过的全部输入，参考性的也在内，每样一条。照着写进输入表。
     pub read: Vec<Input>,
 }
@@ -132,19 +148,32 @@ impl Question<'_> {
         }
         // 给谁看、写哪种文档不同，写出来的就不是一样东西，不能互相顶替。
         let made_for = digest("made_for", &(order.channel, order.document));
-        let about = |decisive: &Heap| -> Vec<Digest> {
-            let decisive = decisive.digests("decisive");
-            iter::once(made_for).chain(decisive).collect()
-        };
+        let mut asks = vec![made_for];
+        let mut grounds = Vec::new();
+        let mut items = BTreeSet::new();
+        for seen in decisive.0.values() {
+            match role(seen) {
+                Role::Asked => asks.push(digest("decisive", seen)),
+                Role::Hit => {}
+                Role::Ground => {
+                    grounds.push(digest("decisive", seen));
+                    items.extend(item(seen));
+                }
+            }
+        }
+        if by_item(order.work.kind()) {
+            asks.extend(items);
+        }
         let mut result = ResultKey {
             scope: order.grant.scope.clone(),
             work: order.work.kind(),
             target: order.target,
-            decisive: about(&decisive),
+            decisive: asks,
             versions: self.versions.clone(),
             vote: self.vote,
         };
         let purpose = written("purpose", &result);
+        let grounds = written("grounds", &grounds);
 
         // 照改动更新的是同一件事的另一次：目的不变，键要变。
         let mut changes = BTreeSet::new();
@@ -167,7 +196,8 @@ impl Question<'_> {
             inputs.push(digest("spans", &spans));
         }
         inputs.extend(text.iter().map(|seen| digest("decisive", seen)));
-        inputs.extend(about(&decisive));
+        inputs.push(made_for);
+        inputs.extend(decisive.digests("decisive"));
         inputs.extend(changes);
 
         result.decisive.clone_from(&inputs);
@@ -193,8 +223,67 @@ impl Question<'_> {
             result,
             send,
             purpose,
+            grounds,
             read: read.collect(),
         })
+    }
+}
+
+/// 一样决定性输入，算在哪里。见这个文件开头的表。
+enum Role {
+    /// 编辑定的。
+    Asked,
+    /// 从这几处正文里算出来的。
+    Hit,
+    /// 从稿件别处、别的步骤来的。
+    Ground,
+}
+
+const fn role(seen: &Seen) -> Role {
+    match seen {
+        Seen::Standard { .. }
+        | Seen::Request { .. }
+        | Seen::Exemption { .. }
+        | Seen::Brief { .. } => Role::Asked,
+        Seen::Rule { .. } => Role::Hit,
+        Seen::Paragraph { .. }
+        | Seen::Fact { .. }
+        | Seen::Result { .. }
+        | Seen::ChapterList { .. }
+        | Seen::Person { .. }
+        | Seen::Word { .. }
+        | Seen::NotFound { .. } => Role::Ground,
+    }
+}
+
+/// 一条条问的：哪几条候选、哪几处矛盾、哪几个词，也算“问的是什么”，不然这一条会拿到另一条的答案。
+///
+/// 别的工作不算：同一份报告，采纳一条建议就少凭一条发现，还是那份报告。
+const fn by_item(work: WorkKind) -> bool {
+    match work {
+        WorkKind::Recheck | WorkKind::Reconcile | WorkKind::Scan => true,
+        WorkKind::LocalCheck
+        | WorkKind::CloseCheck
+        | WorkKind::DeepRead
+        | WorkKind::Report
+        | WorkKind::RewriteSelection
+        | WorkKind::Ask
+        | WorkKind::SetStandard
+        | WorkKind::BuildArchive
+        | WorkKind::RewriteComments
+        | WorkKind::DerivedDocument
+        | WorkKind::Plan => false,
+    }
+}
+
+/// 是哪一条，不看它现在的内容。同一个词，搜到了和没搜到是同一条。
+fn item(seen: &Seen) -> Option<Digest> {
+    match seen {
+        Seen::Fact { fact, .. } => Some(digest("fact", fact)),
+        Seen::Person { name, .. } => Some(digest("person", name)),
+        Seen::Word { word, .. } | Seen::NotFound { word } => Some(digest("word", word)),
+        Seen::Result { result, .. } => Some(digest("result", result)),
+        _ => None,
     }
 }
 

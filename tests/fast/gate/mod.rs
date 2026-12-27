@@ -113,6 +113,7 @@ fn the_gate_and_the_send_ledger_agree() {
         decide(&Ask {
             task,
             purpose: "细查第七章",
+            grounds: "",
             redo,
             frozen: &grant,
             now: &grant,
@@ -290,6 +291,7 @@ fn one_close_check_from_question_to_the_next_round() {
         decide(&Ask {
             task: order.task,
             purpose: &first.purpose,
+            grounds: &first.grounds,
             redo,
             frozen: &order.grant,
             now: &order.grant,
@@ -308,6 +310,7 @@ fn one_close_check_from_question_to_the_next_round() {
     let kept = Kept {
         same_key: true,
         purpose: first.purpose.clone(),
+        grounds: first.grounds.clone(),
         task: order.task,
         scope: order.grant.scope.clone(),
         standing: None,

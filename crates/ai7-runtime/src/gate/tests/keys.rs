@@ -1,7 +1,7 @@
 use ai7_protocol::{
     ids::{BookId, ChapterId, DocumentId, MarkId, RoundId, RuleId, TaskId, VersionId},
     work::{
-        inputs::{Input, ResultRef, Seen, Weight},
+        inputs::{Input, InputKind, ResultRef, Seen, Weight},
         keys::{Digest, ResultKey, SendKey, Vote},
         order::{AuthScope, GapWhy, OrderKey, Target, Work, WorkKind},
         terms::{Channel, DocumentKind},
@@ -10,13 +10,6 @@ use ai7_protocol::{
 
 use super::*;
 use crate::gate::{Change, Update, result_text, send_text};
-
-fn decisive(read: Seen) -> Input {
-    Input {
-        read,
-        weight: Weight::Decisive,
-    }
-}
 
 fn reference(read: Seen) -> Input {
     Input {
@@ -218,9 +211,12 @@ fn who_does_it_is_only_in_the_send_key() {
     }
 }
 
-/// 正文以外的决定性输入，每一种变了都是另一件事；底账、邻句这些变了，还是那件事，只记一笔。
+/// 正文以外的决定性输入，每一种变了结果键都不同；底账、邻句这些变了，还是那把键，只记一笔。
+///
+/// 是不是另一件事、凭的东西变没变，分开看：编辑定的变了是另一件事；从稿件别处来的变了，还是那件事，
+/// 凭的不同了；命中的规则跟着这几段的文字走，两样都不算。
 #[test]
-fn only_decisive_inputs_make_it_another_thing() {
+fn what_is_asked_and_what_it_rests_on_are_kept_apart() {
     let (one, two) = (text_digest("一"), text_digest("二"));
     let mark = MarkId::random();
     let result = |name: &str| ResultRef::Artifact {
@@ -256,14 +252,34 @@ fn only_decisive_inputs_make_it_another_thing() {
             },
         ]
     };
-    let mut seen = BTreeSet::new();
+    let (mut seen, mut purposes, mut rests) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut setup = Setup::new();
     let bare = setup.keys();
     let not_found = ["怀表", "旧怀表", ""].map(|word| Seen::NotFound { word: word.into() });
     for read in every(one).into_iter().chain(every(two)).chain(not_found) {
         setup.read = vec![decisive(read.clone())];
         let keys = setup.keys();
-        assert_ne!(keys.purpose, bare.purpose, "{read:?}");
+        let (asked, grounds) = match read.kind() {
+            InputKind::Exemption | InputKind::Standard | InputKind::Brief | InputKind::Request => {
+                (true, false)
+            }
+            InputKind::Rule => (false, false),
+            InputKind::Paragraph
+            | InputKind::Fact
+            | InputKind::Result
+            | InputKind::ChapterList
+            | InputKind::Person
+            | InputKind::Word
+            | InputKind::NotFound => (false, true),
+        };
+        assert_eq!(keys.purpose != bare.purpose, asked, "{read:?}");
+        assert_eq!(keys.grounds != bare.grounds, grounds, "{read:?}");
+        if asked {
+            assert!(purposes.insert(keys.purpose), "{read:?}");
+        }
+        if grounds {
+            assert!(rests.insert(keys.grounds), "{read:?}");
+        }
         assert!(seen.insert(result_text(&keys.result)), "{read:?}");
         assert!(keys.read.contains(&decisive(read.clone())));
 
@@ -271,8 +287,85 @@ fn only_decisive_inputs_make_it_another_thing() {
         let keys = setup.keys();
         assert_eq!(result_text(&keys.result), result_text(&bare.result));
         assert_eq!(keys.purpose, bare.purpose);
+        assert_eq!(keys.grounds, bare.grounds);
         // 只记录，不丢。
         assert_eq!(keys.read.last(), Some(&reference(read)));
+    }
+}
+
+/// 一条条问的（复审、核对、专项），问的是哪几条也算“问的是什么”，那几条现在的内容不算；
+/// 别的工作不看是哪几条。
+#[test]
+fn for_work_done_item_by_item_which_items_is_part_of_the_question() {
+    let standard = Setup::new().order.work.standard().unwrap().clone();
+    let every = |name: &str, digest| {
+        let result = ResultRef::Conflict {
+            conflict: name.into(),
+        };
+        let (fact, word) = (name.to_owned(), name.to_owned());
+        [
+            Seen::Fact { fact, digest },
+            Seen::Result { result, digest },
+            Seen::Word { word, digest },
+            Seen::Person {
+                name: name.into(),
+                digest,
+            },
+        ]
+    };
+    for (work, by_item) in [
+        (
+            Work::Recheck {
+                standard: standard.clone(),
+            },
+            true,
+        ),
+        (
+            Work::Reconcile {
+                standard: standard.clone(),
+            },
+            true,
+        ),
+        (
+            Work::Scan {
+                standard: standard.clone(),
+            },
+            true,
+        ),
+        (
+            Work::CloseCheck {
+                standard: standard.clone(),
+            },
+            false,
+        ),
+        (Work::Report { standard }, false),
+    ] {
+        let mut setup = Setup::new();
+        setup.order.work = work;
+        let mut purpose = |read: &[Seen]| {
+            setup.read = read.iter().cloned().map(decisive).collect();
+            setup.keys().purpose
+        };
+        let (old, new) = (text_digest("旧"), text_digest("新"));
+        let mut seen = BTreeSet::from([purpose(&[])]);
+        let all = every("一", old).into_iter().zip(every("一", new));
+        for ((one, edited), other) in all.zip(every("二", old)) {
+            let what = format!("{one:?}");
+            let both = purpose(&[one.clone(), other.clone()]);
+            assert_eq!(purpose(&[other.clone(), one.clone()]), both, "{what}");
+            let first = purpose(&[one]);
+            assert_eq!(purpose(&[edited]), first, "内容变了，还是那一条：{what}");
+            for purpose in [first, purpose(&[other]), both] {
+                assert_eq!(seen.insert(purpose), by_item, "{what}");
+            }
+        }
+        // 当时没有搜到、现在搜到了，查的还是那个词。
+        let word = "一".to_owned();
+        let found = Seen::Word {
+            word: word.clone(),
+            digest: new,
+        };
+        assert_eq!(purpose(&[Seen::NotFound { word }]), purpose(&[found]));
     }
 }
 
@@ -479,6 +572,7 @@ fn an_update_is_known_by_the_old_conclusion_and_the_change() {
         assert!(seen.insert(result_text(&keys.result)), "{changes:?}");
         // 问的还是那件事：更新出来的这一份，以后稿件小改，照样算它的旧结论。
         assert_eq!(keys.purpose, setup.keys().purpose);
+        assert_eq!(keys.grounds, setup.keys().grounds);
         // 写进输入表，以后旧结论再变，查得到这一份要跟着变。
         for (result, digest) in old {
             let read = Seen::Result {
@@ -587,7 +681,11 @@ fn the_way_keys_are_written_stays_the_same() {
     );
     assert_eq!(
         keys.purpose,
-        "purpose:1:bde364f467b68b1af4f42c3ddbd43f03ac7d2f1c856a4ac249416764f3211cfb"
+        "purpose:1:54a568110ea099483af32c80e0d2daf21a272bc2aa5c8386f5554443afd12319"
+    );
+    assert_eq!(
+        keys.grounds,
+        "grounds:1:f001bf3d7d647f237893645d6b96c59c8796ae16c6c2428e476d1400254f2670"
     );
 }
 

@@ -22,6 +22,8 @@ pub struct Ask<'a> {
     pub task: TaskId,
     /// 问的是哪件事，见 [`Keys::purpose`](super::Keys)。
     pub purpose: &'a str,
+    /// 正文以外凭的是什么，见 [`Keys::grounds`](super::Keys)。
+    pub grounds: &'a str,
     /// 编辑明确要重做（全部重读）：只有这个任务自己做出来的才算数。
     pub redo: bool,
     /// 工单里冻结的授权，和现在的。
@@ -45,11 +47,15 @@ pub struct Kept {
     pub same_key: bool,
     /// 当时的 [`Keys::purpose`](super::Keys)。和这一次的不同，就是另一件事的结果，当作没有。
     pub purpose: String,
+    /// 当时的 [`Keys::grounds`](super::Keys)。
+    pub grounds: String,
     /// 哪个任务做的。
     pub task: TaskId,
     /// 里面用了哪几本书的材料。
     pub scope: AuthScope,
     /// 稿件改动以后还算不算数。空的是还没有比过。
+    ///
+    /// 照它的整份输入表比，正文以外凭的东西变了没有也在内：那些变了这里只当作还是那件事，不另外拦。
     pub standing: Option<Standing>,
     /// 里面说的位置，在现在的稿件里都还指得准。
     pub placed: bool,
@@ -111,7 +117,7 @@ pub enum Verdict {
         /// 有旧结果而没有用上的，为什么。
         not_reused: Option<Refused>,
         /// 整份发，不许裁，原样交给 [`Checked::cut`](super::Checked::cut)。编辑要重做，或者旧结果作废了：
-        /// 以前核过的地方也就不算核过。只是照改动更新的不在内，没有改的段落还算。
+        /// 以前核过的地方也就不算核过。只因为改了几段、要照改动更新的不在内，没有改的段落还算。
         whole: bool,
     },
     Refused(Refused),
@@ -239,7 +245,7 @@ enum Old {
     /// 这件事没有旧结果。
     Missing,
     Good,
-    /// 改过稿，要照改动更新。没有改的段落还算核过。
+    /// 改了几段，要照改动更新。没有改的段落还算核过。
     Edited,
     /// 作废了，它核过的地方也不算。编辑要重做的不说为什么：不是旧结果有什么不对。
     Void(Option<Refused>),
@@ -271,6 +277,8 @@ fn old(ask: &Ask<'_>) -> Old {
     } else {
         match kept.standing {
             Some(Standing::Redo) => STALE,
+            // 正文以外凭的东西也变了：没有改过的段落一样要重查，裁剪看不出来。
+            Some(Standing::Update) if kept.grounds != ask.grounds => STALE,
             // 要更新的不看位置：改过的段落里那几条本来就指不准，反正要重查。
             Some(Standing::Update) => return Old::Edited,
             _ if !kept.placed => Refused::told(Denial::StaleResult, GapWhy::Unplaced {}),

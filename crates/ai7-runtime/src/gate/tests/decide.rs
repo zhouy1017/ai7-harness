@@ -1,13 +1,14 @@
 use ai7_protocol::{
-    ids::{AttemptId, BookId, RoundId, TaskId, VersionId},
+    ids::{AttemptId, BookId, FindingId, RoundId, RuleId, TaskId, VersionId},
     ops::findings::Standing,
     work::{
-        order::{AuthScope, GapWhy, Grant},
+        inputs::{Input, ResultRef, Seen},
+        order::{AuthScope, GapWhy, Grant, Work},
         status::{AttemptStage, Denial, Refusal, SendOutcome, UnknownWhy},
     },
 };
 
-use super::{OTHER_THINGS, Setup, sample, span, text_digest};
+use super::{Keys, OTHER_THINGS, Setup, all, decisive, sample, span, text_digest};
 use crate::gate::{Answer, Ask, Checked, Cut, Kept, Refused, Sent, Verdict, decide};
 
 const NOW: i64 = 1_800_000_000;
@@ -15,6 +16,7 @@ const NOW: i64 = 1_800_000_000;
 struct Case {
     task: TaskId,
     purpose: String,
+    grounds: String,
     redo: bool,
     grant: Grant,
     now: Grant,
@@ -28,6 +30,7 @@ fn case() -> Case {
     Case {
         task: TaskId::random(),
         purpose: "细查第七章".into(),
+        grounds: "没有凭别的".into(),
         redo: false,
         now: grant.clone(),
         grant,
@@ -42,6 +45,7 @@ impl Case {
         Ask {
             task: self.task,
             purpose: &self.purpose,
+            grounds: &self.grounds,
             redo: self.redo,
             frozen: &self.grant,
             now: &self.now,
@@ -61,6 +65,7 @@ impl Case {
         self.kept = Some(Kept {
             same_key: true,
             purpose: self.purpose.clone(),
+            grounds: self.grounds.clone(),
             task: TaskId::random(),
             scope: self.grant.scope.clone(),
             standing: None,
@@ -73,6 +78,27 @@ impl Case {
 
     fn old(&mut self) -> &mut Kept {
         self.kept.as_mut().unwrap()
+    }
+
+    /// 改稿以前做成一份，比过了；现在问的是改过以后的。
+    fn edited(before: &Keys, after: &Keys, standing: Standing) -> Self {
+        let mut case = case();
+        case.purpose.clone_from(&before.purpose);
+        case.grounds.clone_from(&before.grounds);
+        let mut case = case.with_old();
+        case.old().same_key = before.result == after.result;
+        case.old().standing = Some(standing);
+        case.purpose.clone_from(&after.purpose);
+        case.grounds.clone_from(&after.grounds);
+        case
+    }
+
+    /// 可以发的，整份发不发。
+    fn whole(&self) -> bool {
+        match self.verdict() {
+            Verdict::Send { whole, .. } => whole,
+            other => panic!("{other:?}"),
+        }
     }
 
     /// 这个任务以前发过一次。
@@ -234,6 +260,125 @@ fn what_a_void_result_had_checked_is_not_trimmed() {
     // 改过的段落里那几条，位置本来就指不准了，反正要重查；没有改的段落不受牵连。
     let unplaced = cut(Some(update), false, |it| it.old().placed = false);
     assert_eq!(unplaced, edited);
+}
+
+/// 核过的地方算不算数，和判旧结果是同一个答案：没有和现在的稿件比过的、该更新却原样又问的、
+/// 问的是另一件事的，都不算。从库里排核过的账只有这一道筛子。
+#[test]
+fn only_a_result_that_still_stands_counts_as_checked() {
+    let mut case = case().with_old();
+    let mut counts = |same_key, standing| {
+        case.old().same_key = same_key;
+        case.old().standing = standing;
+        let old = case.kept.clone().unwrap();
+        let here = old.still_counts(&case.ask());
+        let elsewhere = Ask {
+            purpose: "细查第八章",
+            ..case.ask()
+        };
+        assert!(!old.still_counts(&elsewhere), "{same_key} {standing:?}");
+        here
+    };
+    let (keep, update, redo) = (Standing::Keep, Standing::Update, Standing::Redo);
+    assert!(counts(true, None));
+    assert!(counts(true, Some(keep)));
+    assert!(counts(false, Some(keep)));
+    assert!(counts(false, Some(update)));
+    assert!(!counts(false, None));
+    assert!(!counts(true, Some(update)));
+    assert!(!counts(true, Some(redo)));
+    assert!(!counts(false, Some(redo)));
+}
+
+fn rule(text: &str) -> Input {
+    decisive(Seen::Rule {
+        rule: RuleId::random(),
+        digest: text_digest(text),
+    })
+}
+
+/// 采纳了一条错别字，旧写法不再命中那条规则：问的还是那件事。仍然有效的照用，
+/// 要照改动更新的也只发改过的那一段，不会整章重发。
+#[test]
+fn a_rule_that_no_longer_hits_does_not_send_the_whole_chapter() {
+    let mut setup = Setup::new();
+    setup.read = vec![rule("“座”不写成“坐”"), rule("年份用数字")];
+    let before = setup.keys();
+    let mut checked = Checked::of(before.purpose.clone());
+    checked.add(&setup.draft, &setup.spans).unwrap();
+
+    setup.draft[6].text = text_digest("第6天，渡船来了呀。");
+    setup.read.remove(0);
+    let after = setup.keys();
+    assert_ne!(after.result, before.result);
+    let kept = Case::edited(&before, &after, Standing::Keep);
+    assert_eq!(kept.verdict(), Verdict::Reuse);
+    let update = Case::edited(&before, &after, Standing::Update);
+    let cut = checked.cut(&setup.question(), &after, update.whole());
+    let only = vec![span(&setup.draft, (6, 0), (6, 10))];
+    assert_eq!(cut, Ok(Cut::Only(only.clone())));
+
+    // 只问那一段，命中的又少一条，核完记的还是同一本账：再问整章，一处不剩。
+    setup.spans = only.clone();
+    setup.read.clear();
+    assert_eq!(setup.keys().purpose, before.purpose);
+    checked.add(&setup.draft, &only).unwrap();
+    setup.spans = all(&setup.draft);
+    let cut = checked.cut(&setup.question(), &setup.keys(), false);
+    assert_eq!(cut, Ok(Cut::Nothing));
+}
+
+/// 正文以外凭的东西变了，这几段一个字没有改：比过、仍然有效的照用；要更新的整份重查，
+/// 不能因为一段都没有改过，就裁成“都核过了，用旧的”。
+#[test]
+fn an_update_for_something_outside_these_paragraphs_is_sent_whole() {
+    let fact = |value: &str| {
+        decisive(Seen::Fact {
+            fact: "3/12".into(),
+            digest: text_digest(value),
+        })
+    };
+    let mut setup = Setup::new();
+    setup.read = vec![fact("二姐十七岁")];
+    let before = setup.keys();
+    let mut checked = Checked::of(before.purpose.clone());
+    checked.add(&setup.draft, &setup.spans).unwrap();
+
+    setup.read = vec![fact("二姐十九岁")];
+    let after = setup.keys();
+    let kept = Case::edited(&before, &after, Standing::Keep);
+    assert_eq!(kept.verdict(), Verdict::Reuse);
+    assert!(kept.kept.as_ref().unwrap().still_counts(&kept.ask()));
+
+    let update = Case::edited(&before, &after, Standing::Update);
+    assert_eq!(update.verdict(), sends_because(Denial::StaleResult, None));
+    assert!(!update.kept.as_ref().unwrap().still_counts(&update.ask()));
+    let cut = checked.cut(&setup.question(), &after, update.whole());
+    assert_eq!(cut, Ok(Cut::Whole));
+}
+
+/// 同一段里两条候选，分两次复审：第二条拿不到第一条的答案。
+#[test]
+fn one_candidate_never_gets_the_answer_of_another() {
+    let mut setup = Setup::new();
+    let standard = setup.order.work.standard().unwrap().clone();
+    setup.order.work = Work::Recheck { standard };
+    let candidate = || {
+        decisive(Seen::Result {
+            result: ResultRef::Finding {
+                finding: FindingId::random(),
+            },
+            digest: text_digest("“坐”疑是“座”"),
+        })
+    };
+    setup.read = vec![candidate()];
+    let first = setup.keys();
+    setup.read = vec![candidate()];
+    let second = setup.keys();
+    let other = Case::edited(&first, &second, Standing::Keep);
+    assert_eq!(other.verdict(), SEND);
+    let same = Case::edited(&second, &second, Standing::Keep);
+    assert_eq!(same.verdict(), Verdict::Reuse);
 }
 
 /// 旧结果不能直接用的每一种，各说各的原因，然后接着看能不能发。

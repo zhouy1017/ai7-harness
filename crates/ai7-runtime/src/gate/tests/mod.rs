@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use ai7_protocol::{
     ids::ParagraphId,
     work::{
-        inputs::Input,
+        inputs::{Input, Seen, Weight},
         keys::{Digest, Vote},
         order::{Span, Spot, Work, WorkOrder},
         samples::sample,
@@ -27,6 +27,13 @@ const VIA: Via<'static> = Via {
     line: "cn",
     model: "glm-5",
 };
+
+fn decisive(read: Seen) -> Input {
+    Input {
+        read,
+        weight: Weight::Decisive,
+    }
+}
 
 /// 照这几句话排出一稿。
 fn draft(text: &[&str]) -> Vec<Para> {
