@@ -2256,7 +2256,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-skills core:: && cargo test --locked -p ai7-tests --test fast skills::",
       "card_path": "tasks/cards/T-413.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-414",
@@ -2297,7 +2297,9 @@
       ],
       "allowed_write_paths": [
         "crates/ai7-documents/src/core/**",
-        "tests/fast/documents/**"
+        "tests/fast/documents/**",
+        "assets/skills/report.author.md",
+        "assets/skills/report.editorial.md"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-9",
@@ -2331,7 +2333,8 @@
         "crates/ai7-reading/**",
         "crates/ai7-factcheck/src/extract/**",
         "tests/fast/reading/**",
-        "tests/extended/reading/**"
+        "tests/extended/reading/**",
+        "assets/skills/standard.determine.md"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-6,R3-7",
@@ -2793,7 +2796,9 @@
       "allowed_write_paths": [
         "crates/ai7-skills/src/manage/**",
         "crates/ai7-skills/src/convert/**",
-        "tests/fast/skill_manage/**"
+        "tests/fast/skill_manage/**",
+        "crates/ai7-skills/src/core/**",
+        "tests/fast/skills/**"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-b.md#§F-SKL-03",
