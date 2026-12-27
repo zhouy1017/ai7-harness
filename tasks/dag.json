@@ -2543,7 +2543,11 @@
         "T-437"
       ],
       "allowed_write_paths": [
-        "crates/ai7-reading/**",
+        "crates/ai7-reading/Cargo.toml",
+        "crates/ai7-reading/src/lib.rs",
+        "crates/ai7-reading/src/review/**",
+        "crates/ai7-reading/src/candidates/**",
+        "crates/ai7-reading/src/windows/**",
         "crates/ai7-factcheck/src/extract/**",
         "tests/fast/reading/**",
         "tests/extended/reading/**",
@@ -3030,6 +3034,59 @@
       "status": "in_progress"
     },
     {
+      "id": "T-439",
+      "title": "返稿里只算的那一半：作者的批注、修订和改动对回标记",
+      "phase": "r4d_returned_factcheck",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/returned/**",
+        "tests/fast/returned_calc/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
+        "docs/0.9/srs/functions-a.md#FR-REV-063",
+        "docs/0.9/srs/functions-a.md#FR-REV-064",
+        "docs/0.9/srs/functions-a.md#FR-REV-066",
+        "docs/0.9/srs/functions-a.md#FR-REV-067",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
+      "card_path": "tasks/cards/T-439.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-440",
+      "title": "技能核心和外来包转换的补漏",
+      "phase": "r4b_rules_library_skills",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-525",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-skills/src/core/**",
+        "crates/ai7-skills/src/convert/**",
+        "tests/fast/skill_manage/**",
+        "tests/fast/skills/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-SKL-04",
+        "docs/0.9/adr/0015-no-executable-third-party-plugins.md",
+        "docs/0.9/adr/0014-skills-and-mount-points.md",
+        "docs/0.9/srs/quality.md#§NFR-SEC-05",
+        "docs/0.9/research/11-gaps.md#§3.6 技能"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-skills && cargo test --locked -p ai7-tests --test fast skill_manage:: && cargo test --locked -p ai7-tests --test fast skills::",
+      "card_path": "tasks/cards/T-440.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-500",
       "title": "R4 契约：六段共用的操作、迁移与页面登记",
       "phase": "r4_contract",
@@ -3237,7 +3294,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-500",
-        "T-525"
+        "T-525",
+        "T-440"
       ],
       "allowed_write_paths": [
         "crates/ai7-skills/src/manage/**",
@@ -3459,7 +3517,8 @@
       "depends_on": [
         "T-500",
         "T-209",
-        "T-416"
+        "T-416",
+        "T-439"
       ],
       "allowed_write_paths": [
         "crates/ai7-manuscript/src/returned/**",
