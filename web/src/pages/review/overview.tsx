@@ -9,19 +9,21 @@ import type { Page } from "../../generated/Page";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import { acceptable, decide } from "../../features/marks/actions";
 import { modelOf } from "../../features/marks/model";
-import { useApp, useRead } from "../../shell/context";
-import { ReadFailed } from "../../shell/pieces";
+import { useApp } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
-import { type All, type Chapters, titlesOf } from "./data";
+import { type Chapters, titlesOf } from "./data";
+import { type Got, inHand, type List, useGot } from "./reads";
+import { Say } from "./say";
 import { CATEGORIES, FATES, MARK_STATES, SURENESS, VIEWS } from "./words";
 
 /** 一次摆这么多条，点一次多摆这么多。条目一条不少，只是分批画。 */
 const FEW = 200;
+const NONE: readonly Finding[] = [];
 
 interface Props {
   session: Session;
-  findings: All<Finding> | undefined;
+  findings: Got<List<Finding>>;
   chapters: Chapters;
 }
 
@@ -31,12 +33,12 @@ export function Overview({ session, findings, chapters }: Props) {
   const [view, setView] = useState<FindingView>("with_author");
   const [shown, setShown] = useState(FEW);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const countsOp = {
+  const counts = useGot({
     name: "findings.counts",
     params: { manuscript, task: null },
-  } as const;
-  const counts = useRead(countsOp);
-  const items = findings?.items ?? [];
+  });
+  const counted = inHand(counts);
+  const items = inHand(findings)?.value.items ?? NONE;
   const texts = useMemo(
     () =>
       new Map<string, string>(
@@ -44,15 +46,15 @@ export function Overview({ session, findings, chapters }: Props) {
       ),
     [items, status === "正在打开…"],
   );
-  const title = titlesOf(chapters);
+  const titles = titlesOf(chapters);
   const seen = items.filter((one) => one.views.includes(view));
-  const tally = counts.value?.views.find((one) => one.view === view);
+  const tally = counted?.value.views.find((one) => one.view === view);
   return (
     <div>
       <div class="ai7-row">
         <div class="ai7-tabs" role="group" aria-label="看法">
           {VIEWS.map(([key, word]) => {
-            const count = counts.value?.views.find((one) => one.view === key);
+            const count = counted?.value.views.find((one) => one.view === key);
             return (
               <button
                 key={key}
@@ -73,29 +75,24 @@ export function Overview({ session, findings, chapters }: Props) {
           页签上是还等着处置的条数。三种看法有重叠，条数不相加。
         </span>
       </div>
-      {counts.error && <ReadFailed op={countsOp} error={counts.error} />}
-      {!findings && <p role="status">正在读批注…</p>}
+      <Say got={counts} of="counts" />
       {tally && (
         <p>
+          {!counted!.sure && "上一次读到："}
           这种看法里共 {tally.total} 条，还等着处置的 {tally.open} 条。
         </p>
       )}
-      {findings && !findings.whole && !findings.error && (
-        <p role="status">还在往下读…</p>
-      )}
-      {findings && findings.unreadable > 0 && (
-        <p>有 {findings.unreadable} 条读不出来，没有列在这里。</p>
-      )}
-      {findings?.whole && seen.length === 0 && (
+      <Say got={findings} of="findings" />
+      {findings.state === "sure" && seen.length === 0 && (
         <p class="ai7-soon">这一类没有了。</p>
       )}
       {chaptersIn(seen.slice(0, shown)).map(([chapter, all]) => (
         <section
           key={chapter ?? "front"}
           class="ai7-panel ai7-group"
-          aria-label={title(chapter)}
+          aria-label={titles.of(chapter)}
         >
-          <h3>{title(chapter)}</h3>
+          <h3>{titles.of(chapter)}</h3>
           <ul>
             {sentences(all, texts).map(({ key, sentence, list }) =>
               list.length < 2 ? (

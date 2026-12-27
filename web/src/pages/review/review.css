@@ -99,6 +99,11 @@
   background: var(--surface-subdued);
 }
 
+/* 重算的时候里面先空着，下面的按钮不要跟着跳。 */
+.ai7-review .ai7-scope {
+  min-height: 9em;
+}
+
 .ai7-review fieldset {
   margin: 10px 0;
   border: 1px solid var(--boundary-soft);

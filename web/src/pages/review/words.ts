@@ -89,3 +89,46 @@ export const TIERS: Record<ModelTier, string> = {
   medium: "中档",
   high: "高档",
 };
+
+interface ReadWords {
+  /** 拼在“没有核对成”“没有读全”前面。 */
+  name: string;
+  reading: string;
+  /** 头一次就没读成。 */
+  failed: string;
+  /** 有几条读不出来。只有分页的清单会这样。 */
+  lost: (count: number) => string;
+}
+
+const plain = (name: string, unit = "条"): ReadWords => ({
+  name,
+  reading: `正在读${name}…`,
+  failed: `${name}没有读出来。`,
+  lost: (count) => `有 ${count} ${unit}读不出来，没有算在里面。`,
+});
+
+/** 这一页用到的每一份读取怎么称呼。情形和按钮在 `say.tsx`。 */
+export const READS = {
+  reviews: {
+    ...plain("这本书的审阅任务", "个任务"),
+    lost: (count: number) => `有 ${count} 个任务读不出来，里面可能有审阅。`,
+  },
+  orders: {
+    ...plain("停在哪一章", "步"),
+    reading: "正在看停在哪一章…",
+    lost: (count: number) => `有 ${count} 步读不出来，说不准停在哪一章。`,
+  },
+  brief: plain("审阅标准"),
+  detail: plain("这一次按什么标准审"),
+  preview: {
+    ...plain("这一次要做多少"),
+    reading: "正在算这一次要做多少…",
+    failed: "这一次要做多少，没有算出来。",
+  },
+  schemes: plain("审阅方案"),
+  chapters: plain("各章", "章"),
+  whole: plain("全书查到了哪里"),
+  gaps: plain("缺口", "处缺口"),
+  findings: plain("批注", "条批注"),
+  counts: plain("条数"),
+} satisfies Record<string, ReadWords>;

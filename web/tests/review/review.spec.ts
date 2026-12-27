@@ -1,311 +1,42 @@
 import { expect, type Page, test } from "@playwright/test";
 import type { BriefNow } from "../../src/generated/BriefNow";
-import type { ChapterCoverage } from "../../src/generated/ChapterCoverage";
 import type { Coverage } from "../../src/generated/Coverage";
-import type { CoverageGap } from "../../src/generated/CoverageGap";
 import type { CoverageState } from "../../src/generated/CoverageState";
 import type { Finding } from "../../src/generated/Finding";
-import type { FindingCounts } from "../../src/generated/FindingCounts";
 import type { Mark } from "../../src/generated/Mark";
-import type { OrderStatus } from "../../src/generated/OrderStatus";
-import { FAILURES, REPLIES } from "../../src/generated/replies";
+import { FAILURES } from "../../src/generated/replies";
 import type { Schemes } from "../../src/generated/Schemes";
 import type { ServiceError } from "../../src/generated/ServiceError";
 import type { TaskDetail } from "../../src/generated/TaskDetail";
-import type { TaskPreview } from "../../src/generated/TaskPreview";
 import type { TaskSummary } from "../../src/generated/TaskSummary";
 import { gapWords } from "../../src/features/why/words";
 import { errorText } from "../../src/shell/errorText";
-
-const BOOK = "first";
-const MANUSCRIPT = "first-manuscript";
-// 第一段开头：“院子里的桂花开了一半，风一过就落在石阶上。”
-const QUOTE = "桂花开了一半";
-
-const sample = <Value>(name: string, which: string): Value =>
-  structuredClone(
-    REPLIES.find((one) => one.data.name === name && one.which === which)!.data
-      .value,
-  ) as Value;
-
-const at = (paragraph: string, start: number, end: number) => ({
-  paragraph: paragraph as never,
-  start,
-  end,
-});
-
-function finding(
-  id: string,
-  over: Partial<Finding> & Pick<Finding, "views">,
-): Finding {
-  const base = sample<{ items: Finding[] }>("findings.page", "every_kind")
-    .items[0]!;
-  return {
-    ...base,
-    id: id as never,
-    chapter: "c1" as never,
-    seen: { at: at("first-p0", 4, 10), quote: QUOTE },
-    reason: `理由${id}`,
-    fix: null,
-    ...over,
-  };
-}
-
-const landed = (mark: string): Partial<Finding> => ({
-  fate: "landed",
-  mark: mark as never,
-  mark_state: "open",
-});
-
-const FINDINGS: Finding[] = [
-  finding("f1", { views: ["with_author", "by_chapter"], ...landed("m1") }),
-  finding("f2", {
-    views: ["by_chapter", "batch"],
-    ...landed("m2"),
-    seen: { at: at("first-p0", 0, 2), quote: "院子" },
-  }),
-  finding("f3", {
-    views: ["by_chapter"],
-    fate: "listed",
-    chapter: "c2" as never,
-    seen: null,
-  }),
-];
-
-const COUNTS: FindingCounts = {
-  views: [
-    { view: "with_author", total: 1, open: 1 },
-    { view: "by_chapter", total: 3, open: 2 },
-    { view: "batch", total: 1, open: 1 },
-  ],
-  categories: [],
-  fates: [],
-  unsourced: 1,
-  low: 2,
-};
-
-const chapter = (
-  id: string | null,
-  title: string | null,
-  state: CoverageState,
-): ChapterCoverage => ({
-  chapter: id as never,
-  title,
-  stages: [
-    {
-      stage: "close_check",
-      unit: "paragraph",
-      counts: [{ state, count: 30 }],
-    },
-  ],
-  findings: 1,
-  open: id === "c1" ? 2 : 0,
-});
-
-const CHAPTERS = [
-  chapter(null, null, "checked"),
-  chapter("c1", "一　桂花", "checked"),
-  chapter("c2", "二　渡口", "unchecked"),
-  chapter("c3", "三　信", "changed"),
-];
-
-const span = (paragraph: string, from: number, to: number) => ({
-  from: { paragraph: paragraph as never, offset: from },
-  to: { paragraph: paragraph as never, offset: to },
-});
-
-const gap = (over: Partial<CoverageGap>): CoverageGap => ({
-  stage: "close_check",
-  state: "unchecked",
-  chapter: "c2" as never,
-  spans: [span("first-p1", 0, 5)],
-  why: null,
-  task: "t1" as never,
-  finding: null,
-  mark: null,
-  next: "fill",
-  ...over,
-});
-
-const GAPS = [
-  gap({ why: { kind: "same_error" } }),
-  gap({ state: "changed", chapter: "c3" as never, task: null }),
-  gap({ state: "low", next: "fill_low" }),
-];
-
-const COVERAGE_BOOK: Coverage = {
-  whole: "kept_unchecked",
-  stages: [
-    {
-      stage: "read",
-      unit: "paragraph",
-      counts: [
-        { state: "checked", count: 40 },
-        { state: "changed", count: 7 },
-      ],
-    },
-  ],
-  changed: 7,
-  collate: 0,
-  merged: 0,
-  dropped: 0,
-};
-
-const task: TaskSummary = {
-  ...sample<TaskDetail>("tasks.one", "running").summary,
-  task: "t1" as never,
-  book: BOOK as never,
-  manuscript: MANUSCRIPT as never,
-  state: "interrupted",
-  group: "needs_editor",
-  now: null,
-  actions: ["continue", "cancel"],
-};
-
-const order = (
-  key: string,
-  chapterId: string,
-  state: OrderStatus["state"],
-): OrderStatus => ({
-  order: key as never,
-  work: "close_check",
-  chapter: chapterId as never,
-  state,
-  why: null,
-  stalled: 0,
-  steps: { done: 1, total: 2 },
-});
-
-const MARK: Mark = {
-  id: "m1" as never,
-  kind: "comment",
-  position: at("first-p0", 4, 10),
-  placed: true,
-  conflict: null,
-  quote: QUOTE,
-  replacement: null,
-  body: "看一下",
-  state: "open",
-  source: { from: "editor" } as Mark["source"],
-  finding: null,
-  round: null,
-  bundle: null,
-  returned: null,
-  replies: 0,
-  created_at: 0,
-};
-
-const preview = (which: string) => sample<TaskPreview>("tasks.preview", which);
-
-interface Setup {
-  tasks: TaskSummary[];
-  preview: string;
-  standard: boolean;
-}
-
-/**
- * 打开整个界面，服务照这里的答，到这本书的审阅页。
- * `arrange` 在去审阅页以前做：改服务的答法，或者先在稿件里动一动。
- */
-async function mount(
-  page: Page,
-  over: Partial<Setup> = {},
-  arrange?: () => Promise<unknown>,
-) {
-  const setup: Setup = {
-    tasks: [task],
-    preview: "review_again",
-    standard: true,
-    ...over,
-  };
-  const detail = sample<TaskDetail>("tasks.one", "done");
-  detail.summary = task;
-  if (!setup.standard) detail.standard = null;
-  const data = {
-    setup,
-    detail,
-    findings: FINDINGS,
-    counts: COUNTS,
-    chapters: CHAPTERS,
-    gaps: GAPS,
-    coverage: COVERAGE_BOOK,
-    orders: [
-      order("check-1", "c1", "done"),
-      order("check-2", "c2", "interrupted"),
-      order("check-3", "c3", "waiting"),
-    ],
-    brief: sample<BriefNow>("brief.read", "nothing_written"),
-    schemes: sample<Schemes>("review.schemes", "house"),
-    preview: preview(setup.preview),
-    mark: MARK,
-  };
-  await page.addInitScript((data) => {
-    window.beforeOpen = (fake) => {
-      const list = <Item>(items: Item[]) => ({
-        items,
-        unreadable: [],
-        next: null,
-      });
-      fake.on("findings.page", () => list(data.findings));
-      fake.on("findings.counts", () => data.counts);
-      fake.on("coverage.chapters", () => list(data.chapters));
-      fake.on("coverage.book", () => data.coverage);
-      fake.on("coverage.gaps", () => list(data.gaps));
-      fake.on("tasks.page", ({ group }) =>
-        list(data.setup.tasks.filter((one) => one.group === group)),
-      );
-      fake.on("tasks.orders", () => list(data.orders));
-      fake.on("tasks.one", () => data.detail);
-      fake.on("brief.read", () => data.brief);
-      fake.on("review.schemes", () => data.schemes);
-      fake.on("tasks.preview", ({ request }) => {
-        const scope = data.preview.review!;
-        const gaps =
-          request.kind === "review" && request.range.kind === "gaps" ? 2 : 0;
-        return { ...data.preview, review: { ...scope, gaps } };
-      });
-      fake.on("tasks.start", () => {});
-      fake.on("tasks.change", () => {});
-      fake.on("brief.set_standard", () => {});
-      fake.on("marks.page", () => list([data.mark]));
-      fake.on("marks.counts", () => ({
-        marks: [],
-        unplaced: 0,
-        conflicts: 0,
-        unreviewed: 0,
-      }));
-      fake.on("marks.change", () => {
-        data.mark.state = "resolved";
-      });
-      fake.on("manuscript.changes", () => ({ kind: "everything" as const }));
-    };
-  }, data);
-  await page.goto("/tests/support/app.html");
-  await expect(page.getByRole("status")).toHaveText("已保存");
-  await arrange?.();
-  await page.evaluate(() => {
-    window.app.showsUnfinished.set(true);
-    window.app.go({ page: "review", book: "first" as never });
-  });
-  await expect(page.locator(".ai7-review")).toBeVisible();
-}
-
-const button = (page: Page, name: string | RegExp) =>
-  page.getByRole("button", { name, exact: true });
-const dialog = (page: Page) => page.getByRole("dialog");
-
-/** 交给服务的某一种操作，按先后。 */
-const sent = (page: Page, name: string) =>
-  page.evaluate(
-    (name) =>
-      window.fake.calls
-        .filter((call) => call.op.name === name)
-        .map((call) => ({
-          id: call.mode === "write" ? call.write_id : undefined,
-          params: "params" in call.op ? (call.op.params as any) : undefined,
-        })),
-    name,
-  );
+import {
+  BOOK,
+  button,
+  chapter,
+  chapterList,
+  CHAPTERS,
+  COVERAGE_BOOK,
+  dialog,
+  DONE_TASK,
+  EARLIER,
+  finding,
+  FINDINGS,
+  gap,
+  GAPS,
+  headTitle,
+  landed,
+  MANUSCRIPT,
+  MARK,
+  mount,
+  order,
+  preview,
+  QUOTE,
+  sample,
+  sent,
+  task,
+} from "./page";
 
 test("三种看法不发请求、不丢条目、条数不相加", async ({ page }) => {
   await mount(page);
@@ -483,7 +214,7 @@ test("开始以后显示一行按什么标准审，点开就能改", async ({ pa
   await mount(page);
   const line = page.getByRole("button", { name: /^审阅标准：/ });
   await expect(line).toHaveText(
-    "审阅标准：轻度规范（AI7 判断的），因为：通篇用旧译名，前后一致。",
+    "审阅标准：这一次照的是轻度规范（AI7 判断的），因为：通篇用旧译名，前后一致。以后的还没有定，下次开工先定。",
   );
   await expect(dialog(page)).toHaveCount(0);
   await line.click();
@@ -701,16 +432,6 @@ test("同意重发只认看过的那几次，换了范围要重新同意", async
   ]);
 });
 
-const headTitle = (page: Page) =>
-  page.getByRole("region", { name: "审阅进度" }).locator("h2");
-const chapterList = (page: Page) => page.getByRole("region", { name: "各章" });
-const DONE_TASK: TaskSummary = {
-  ...task,
-  state: "done",
-  group: "finished",
-  actions: ["see_result"],
-};
-
 test("有读不出来的章：页头和覆盖页都说没算在里面", async ({ page }) => {
   await mount(page, { tasks: [DONE_TASK] }, () =>
     page.evaluate(
@@ -727,8 +448,8 @@ test("有读不出来的章：页头和覆盖页都说没算在里面", async ({
   const region = page.getByRole("region", { name: "审阅进度" });
   await expect(region).toContainText("有 1 章读不出来，没有算在里面");
   await button(page, "覆盖与缺口").click();
-  await expect(chapterList(page)).toContainText(
-    "有 1 章读不出来，没有算在里面",
+  await expect(chapterList(page).locator("h3")).toHaveText(
+    "读得出来的 1 章里已审 1 章（有 1 章读不出来）",
   );
 });
 
@@ -872,7 +593,7 @@ test("每种覆盖状态：算不算审完，覆盖行写全", async ({ page }) 
     ),
   );
   const region = page.getByRole("region", { name: "审阅进度" });
-  await expect(region).toContainText("已审 4 章");
+  await expect(region).toContainText("已审 4 / 13 章。");
   for (const [nth, [state, word]] of COVERAGE_STATES.entries()) {
     await expect(
       region.getByRole("listitem", {
@@ -1173,13 +894,13 @@ test("停在哪一章后面一页没读成：再试一次接着读全", async ({
       order("check-2", "c2", "interrupted"),
     ]),
   );
-  await retryUntilRead(page, "停在哪一章还没读全");
+  await retryUntilRead(page, "停在哪一章没有读全");
   await expect(headTitle(page)).toHaveText("已审 1 / 3 章 · 停在《二　渡口》");
 });
 
 for (const [name, op, says, tab] of [
-  ["批注", "findings.page", "批注没有读全", "批注总览"],
-  ["缺口", "coverage.gaps", "缺口没有读全", "覆盖与缺口"],
+  ["批注", "findings.page", "批注没有读出来", "批注总览"],
+  ["缺口", "coverage.gaps", "缺口没有读出来", "覆盖与缺口"],
 ] as const) {
   test(`${name}头一页就读不出来：说清楚，再试一次能读到`, async ({ page }) => {
     await mount(page, {}, () =>
@@ -1315,7 +1036,7 @@ test("几页里读不出来的条数要报总数", async ({ page }) => {
       }
     }),
   );
-  await expect(page.getByText("有 3 条读不出来")).toBeVisible();
+  await expect(page.getByText("有 3 条批注读不出来")).toBeVisible();
   await button(page, "覆盖与缺口").click();
   await expect(page.getByText("有 3 处缺口读不出来")).toBeVisible();
   await expect(chapterList(page)).toContainText("有 3 章读不出来");
@@ -1384,8 +1105,6 @@ test("确认框写明缺的能力和没配的模型", async ({ page }) => {
   ).toBeVisible();
 });
 
-const EARLIER: TaskSummary = { ...DONE_TASK, task: "t0" as never };
-
 /** `tasks.page` 里这几组先读不成；`heal` 以后照常答。 */
 const brokenGroups = (
   page: Page,
@@ -1414,7 +1133,7 @@ const brokenGroups = (
   );
 
 const reviewsFailed = (page: Page) =>
-  page.locator(".ai7-failed").filter({ hasText: "审阅任务没有读全" });
+  page.locator(".ai7-failed").filter({ hasText: "这本书的审阅任务没有" });
 
 /** 框里选“续审”时，不能断定没有停下的。 */
 async function resumeUnsure(page: Page) {

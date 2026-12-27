@@ -3,6 +3,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AttemptId } from "../../generated/AttemptId";
+import type { BriefNow } from "../../generated/BriefNow";
 import type { ChapterId } from "../../generated/ChapterId";
 import type { CoverageState } from "../../generated/CoverageState";
 import type { Reread } from "../../generated/Reread";
@@ -13,14 +14,15 @@ import type { TaskRequest } from "../../generated/TaskRequest";
 import type { TaskSummary } from "../../generated/TaskSummary";
 import type { WriteOp } from "../../generated/WriteOp";
 import { gapWords, TASK_ACTIONS, unknownWords } from "../../features/why/words";
-import { useApp, useRead } from "../../shell/context";
-import { ReadFailed } from "../../shell/pieces";
+import { useApp } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import type { Act } from "./act";
-import { type Chapters, titlesOf } from "./data";
+import { type Chapters, progressWords, titlesOf } from "./data";
+import { type Got, inHand, type Review, useFresh, useGot } from "./reads";
+import { Say } from "./say";
 import { LEVELS, TIERS } from "./words";
 
 export type Range = "book" | "chapters" | "changes" | "gaps" | "continue";
@@ -47,15 +49,14 @@ interface Props {
   session: Session;
   preset: Preset;
   chapters: Chapters;
-  task: TaskSummary | undefined;
-  /** 审阅任务读全了。 */
-  whole: boolean;
+  reviews: Got<Review>;
+  brief: Got<BriefNow>;
   act: Act;
   close: () => void;
 }
 
 export function StartBox(props: Props) {
-  const { session, preset, chapters, act, close } = props;
+  const { session, preset, chapters, reviews, brief, act, close } = props;
   const { manuscript, id: book, info } = useStore(session.book);
   const [range, setRange] = useState(preset.range);
   const [picked, setPicked] = useState<ChapterId[]>(preset.chapters ?? []);
@@ -65,22 +66,28 @@ export function StartBox(props: Props) {
   // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
   const [agreed, setAgreed] = useState<readonly AttemptId[]>();
   const [unsaved, setUnsaved] = useState(false);
-  const schemesOp = { name: "review.schemes", params: { book } } as const;
-  const schemes = useRead(schemesOp);
-  const chosen = scheme ?? schemes.value?.current;
+  const schemes = useGot({ name: "review.schemes", params: { book } });
+  const choices = inHand(schemes)?.value;
+  // 摆得出来的才交：选过的方案、勾过的章后来没有了，就不算选了。
+  const chosen =
+    choices?.schemes.find(({ id }) => id === scheme)?.id ?? choices?.current;
+  const titles = titlesOf(chapters);
+  const picks = picked.filter((one) => titles.find(one) !== undefined);
   const place = useRef<HTMLElement>(null);
   useEffect(() => place.current!.focus(), []);
   // 框收起来了，或者换成了另一个：还在等存盘的那一次不再交。
   useEffect(() => () => act.abandon(), []);
   const locked = act.state !== "idle";
 
+  // 补查只补缺口，没有“全部重读”；在别的范围里勾过的，到这里不算。
+  const all = everything && range !== "gaps";
   const request: TaskRequest | undefined = (() => {
     if (range === "continue" || !chosen) return undefined;
     let of: ReviewRange;
     switch (range) {
       case "chapters":
-        if (picked.length === 0) return undefined;
-        of = { kind: "chapters", chapters: picked };
+        if (picks.length === 0) return undefined;
+        of = { kind: "chapters", chapters: picks };
         break;
       case "gaps":
         of = {
@@ -92,19 +99,25 @@ export function StartBox(props: Props) {
       default:
         of = { kind: range };
     }
-    const reread: Reread = everything ? "everything" : "reuse";
+    const reread: Reread = all ? "everything" : "reuse";
     return { kind: "review", range: of, scheme: chosen, reread };
   })();
-  const previewOp = request && {
-    name: "tasks.preview" as const,
-    params: { manuscript, request },
-  };
-  const preview = useRead(previewOp);
-  const scope = preview.value?.review;
-  const major = !!scope?.major && !everything;
-  const unknown = preview.value?.unknown ?? [];
+  // 标准、方案、覆盖、这个审阅变了一样，或者刚办完一件事（改了标准，开始被拒绝），都要重算。
+  // 别的任务往下走一步，任务那几组也会重读，不为它重算。
+  const mine = JSON.stringify(inHand(reviews)?.value.task);
+  const preview = useFresh(
+    request && { name: "tasks.preview", params: { manuscript, request } },
+    [brief, schemes, chapters, mine, act.settled],
+  );
+  const seen = preview.state === "sure" ? preview.value : undefined;
+  const scope = seen?.review;
+  // 头一次审没有旧结果，用不着问重不重读。重算的时候照上一次的，免得勾选框闪一下。
+  const first = useRef(true);
+  if (scope) first.current = scope.first;
+  const major = !!scope?.major && !all;
+  const unknown = seen?.unknown ?? [];
   const resend = unknown.map(({ attempt }) => attempt);
-  const seen =
+  const allowed =
     agreed?.length === resend.length &&
     resend.every((one) => agreed.includes(one));
   const nothing = range === "gaps" && scope?.gaps === 0;
@@ -113,7 +126,7 @@ export function StartBox(props: Props) {
     !!scope &&
     !nothing &&
     (!major || !!big) &&
-    (resend.length === 0 || seen);
+    (resend.length === 0 || allowed);
   const title = range === "gaps" ? "补查缺口" : "开始审阅";
 
   const go = () => {
@@ -180,29 +193,29 @@ export function StartBox(props: Props) {
       {range === "chapters" && (
         <fieldset disabled={locked}>
           <legend>选哪几章</legend>
-          {!chapters?.whole && <p>各章还没有读全，下面只是读到的。</p>}
-          {!!chapters?.unreadable && (
-            <p>有 {chapters.unreadable} 章读不出来，这里选不了。</p>
+          {chapters.state !== "sure" && (
+            <p>{progressWords(chapters)}。这里只能选读到的。</p>
           )}
-          {(chapters?.items ?? []).flatMap(({ chapter, title: name }) =>
-            chapter === null
-              ? []
-              : [
-                  <label key={chapter}>
-                    <input
-                      type="checkbox"
-                      checked={picked.includes(chapter)}
-                      onChange={() =>
-                        setPicked(
-                          picked.includes(chapter)
-                            ? picked.filter((one) => one !== chapter)
-                            : [...picked, chapter],
-                        )
-                      }
-                    />
-                    {name ?? "（无标题）"}
-                  </label>,
-                ],
+          {(inHand(chapters)?.value.items ?? []).flatMap(
+            ({ chapter, title: name }) =>
+              chapter === null
+                ? []
+                : [
+                    <label key={chapter}>
+                      <input
+                        type="checkbox"
+                        checked={picked.includes(chapter)}
+                        onChange={() =>
+                          setPicked(
+                            picked.includes(chapter)
+                              ? picked.filter((one) => one !== chapter)
+                              : [...picked, chapter],
+                          )
+                        }
+                      />
+                      {name ?? "（无标题）"}
+                    </label>,
+                  ],
           )}
         </fieldset>
       )}
@@ -215,14 +228,14 @@ export function StartBox(props: Props) {
               只补
               {preset.chapters.length > 0
                 ? preset.chapters
-                    .map((one) => `《${titlesOf(chapters)(one)}》`)
+                    .map((one) => `《${titles.of(one)}》`)
                     .join("、")
                 : "全书里这一类"}
               。
             </p>
           )}
-          {schemes.error && <ReadFailed op={schemesOp} error={schemes.error} />}
-          {schemes.value && (
+          <Say got={schemes} of="schemes" />
+          {choices && (
             <label class="ai7-row">
               审阅方案
               <select
@@ -232,14 +245,14 @@ export function StartBox(props: Props) {
                   setScheme(event.currentTarget.value as SchemeId)
                 }
               >
-                {schemes.value.schemes.map((one) => (
+                {choices.schemes.map((one) => (
                   <option key={one.id} value={one.id}>
                     {one.name}（第 {one.version} 版）
-                    {one.id === schemes.value!.current ? "，本书默认" : ""}
+                    {one.id === choices.current ? "，本书默认" : ""}
                   </option>
                 ))}
               </select>
-              {chosen !== schemes.value.current && (
+              {schemes.state === "sure" && chosen !== choices.current && (
                 <button
                   type="button"
                   disabled={locked}
@@ -247,7 +260,7 @@ export function StartBox(props: Props) {
                     act.run({
                       name: "review.choose_scheme",
                       params: {
-                        base: schemes.version!,
+                        base: schemes.version,
                         choice: { for: "book", book, scheme: chosen! },
                       },
                     })
@@ -258,13 +271,10 @@ export function StartBox(props: Props) {
               )}
             </label>
           )}
-          {previewOp && preview.error && (
-            <ReadFailed op={previewOp} error={preview.error} />
-          )}
-          {previewOp && !preview.value && !preview.error && (
-            <p role="status">正在算这一次要做多少…</p>
-          )}
-          {preview.value && <Seen preview={preview.value} range={range} />}
+          <div class="ai7-scope">
+            {request && <Say got={preview} of="preview" />}
+            {seen && <Seen preview={seen} range={range} />}
+          </div>
           {nothing && <p>没有要补的缺口。</p>}
           {major && (
             <fieldset disabled={locked}>
@@ -287,7 +297,7 @@ export function StartBox(props: Props) {
               ))}
             </fieldset>
           )}
-          {!scope?.first && (
+          {range !== "gaps" && !first.current && (
             <label>
               <input
                 type="checkbox"
@@ -309,9 +319,9 @@ export function StartBox(props: Props) {
               <label>
                 <input
                   type="checkbox"
-                  checked={seen}
+                  checked={allowed}
                   disabled={locked}
-                  onChange={() => setAgreed(seen ? undefined : resend)}
+                  onChange={() => setAgreed(allowed ? undefined : resend)}
                 />
                 我看过了，同意重发，可能多算一次钱
               </label>
@@ -355,7 +365,7 @@ function Seen({ preview, range }: { preview: TaskPreview; range: Range }) {
   const { review: scope, routes, missing } = preview;
   const unset = routes.filter((one) => !one.route);
   return (
-    <div class="ai7-scope">
+    <>
       {scope && (
         <p>
           {range === "gaps"
@@ -392,15 +402,16 @@ function Seen({ preview, range }: { preview: TaskPreview; range: Range }) {
           去设置里配模型
         </button>
       )}
-    </div>
+    </>
   );
 }
 
 /** 续审：接着做原来那个任务，不另起一个。 */
-function Resume({ task, whole, ...rest }: Props) {
+function Resume({ reviews, ...rest }: Props) {
+  const task = inHand(reviews)?.value.task;
   const none = (
     <p>
-      {whole
+      {reviews.state === "sure"
         ? "没有停下的审阅可以接着做。"
         : "这本书的审阅任务还没读全，还看不出有没有停下的审阅。"}
     </p>
@@ -414,7 +425,7 @@ function ResumeTask({
   close,
   session,
   none,
-}: Omit<Props, "task" | "whole"> & {
+}: Omit<Props, "reviews"> & {
   task: TaskSummary;
   none: ComponentChildren;
 }) {

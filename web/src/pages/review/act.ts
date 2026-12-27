@@ -11,6 +11,8 @@ export interface Act {
    * `unsure` 是说不准办成没有：提示里可以查结果。
    */
   state: "idle" | "preparing" | "sending" | "unsure";
+  /** 了结过几件：办成了、被拒绝了、编辑说不查了都算。照着现算的东西，过了一件就要重算。 */
+  settled: number;
   /**
    * 从点下去起就占着，正忙着时不接新的：点两下只算一下，也不自己再点。办成了才叫 `done`。
    * 要先等一等才能交的，`op` 给一个函数；它答空的就不交。
@@ -29,14 +31,17 @@ export function useAct(): Act {
   const app = useApp();
   const sure = useSureWrite();
   const [state, setState] = useState<Act["state"]>("idle");
+  const [settled, setSettled] = useState(0);
   // 占没占着看这个，不看 `state`：连着点的第二下，来的时候页面还没有重画。
   const turn = useRef<{ sent: boolean } | undefined>(undefined);
   const release = () => {
+    if (turn.current?.sent) setSettled((now) => now + 1);
     turn.current = undefined;
     setState("idle");
   };
   return {
     state,
+    settled,
     run(op, done) {
       if (turn.current) return;
       const mine: { sent: boolean } = { sent: false };
