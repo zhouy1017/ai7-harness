@@ -35,8 +35,46 @@ impossible：{\"result\":\"impossible\",\"reason\":…}
 不要多写别的项。检查结果里的每一条都要在 handled 或 missing 里交代。
 
 技能文件是文本：两行 --- 之间一行一项声明 format: 1、id、name、summary、mount（M1 到 M8）、\
-role（Check、Record、Write、Rewrite、Answer、Standard）、output、takes、gives、triggers、not_for，后面是正文。\
-id 只用小写字母、数字和 . _ -。正文里不要提命令、脚本和任何工具名。";
+role、output、takes、gives、triggers、not_for，后面是正文。\
+id 只用小写字母、数字和 . _ -。output 用几个汉字写这项产出归哪一类，not_for 写不适用的情形。\
+名字、简介和正文里不要提命令、脚本和任何工具名。
+
+takes、gives、triggers 只能从下面这些里选，写几样用逗号隔开；takes 里可有可无的在后面加 ?。
+triggers：一律、诗词、外文、表格、脚注、图片、对话、数字、日期、引文、书名号（“一律”不能和别的一起写）。
+role 决定能交什么：
+role Check 交 FindingList
+role Record 交 ArchiveView
+role Write 交 DraftDoc Outline ScoreEvidence
+role Rewrite 交 DraftDoc FindingList
+role Answer 交 DraftDoc FindingList
+role Standard 交 ReviewStandard
+mount 再决定能交什么、能收什么（gives 要两边都有）：
+M1 机械检查｜交 FindingList ReviewStandard｜收 ArchiveView ParagraphSet RuleSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
+M2 通读｜交 FindingList ArchiveView｜收 ArchiveView ParagraphSet RuleSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
+M3 全书核对｜交 FindingList ArchiveView｜收 ArchiveView ParagraphSet RuleSlice ReferenceSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
+M4 审稿报告｜交 FindingList DraftDoc Outline ScoreEvidence｜收 ArchiveView ParagraphSet ChapterSample RuleSlice ReferenceSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
+M5 衍生文章｜交 FindingList DraftDoc Outline｜收 ArchiveView ParagraphSet ChapterSample RuleSlice ReferenceSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
+M6 改这段｜交 FindingList｜收 ArchiveView ParagraphSet RuleSlice ReferenceSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
+M7 提问｜交 FindingList DraftDoc｜收 ArchiveView ParagraphSet ChapterSample RuleSlice ReferenceSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
+M8 工作区｜交 FindingList DraftDoc Outline｜收 ArchiveView ParagraphSet ChapterSample RuleSlice ReferenceSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
+另外，ExperienceSlice 只给 M4 到 M8 的 Write、Rewrite、Answer，交 ScoreEvidence 时不给。
+
+合格的样例：
+---
+format: 1
+id: outside.typos
+name: 错别字
+summary: 逐句找错别字
+mount: M1
+role: Check
+output: 错字
+takes: ParagraphSet
+gives: FindingList
+triggers: 一律
+not_for: 不评文笔
+---
+逐句找错别字，只报有把握的。
+";
 
 /// 边拼边数：超过装得下的字数以后只数不存。
 struct Capped {

@@ -514,6 +514,10 @@ fn an_answer_is_one_of_four_and_unexplained_findings_are_added() {
     assert!(made.origin().license);
     assert_eq!(made.originals().len(), 2);
 
+    // 模型自己说只转成一部分，一处没列也不能当全部。
+    let (full, made) = draft(answer(&source, &with_skill("partial", handled)).unwrap());
+    assert!(!full && made.missing().is_empty());
+
     // 说全部转成，却没交代那一处。
     let (full, made) = draft(answer(&source, &with_skill("full", "")).unwrap());
     assert!(!full);
@@ -569,6 +573,18 @@ fn an_answer_that_does_not_hold_up_is_not_a_conversion() {
         ),
         reply("question", ""),
         reply("impossible", ",\"reason\":\"x\",\"skill\":\"y\""),
+        with_skill(
+            "partial",
+            ",\"missing\":[{\"finding\":1,\"part\":\"脚本\",\"why\":\"不能运行\",\"ok\":true}]",
+        ),
+        with_skill(
+            "partial",
+            ",\"missing\":[{\"finding\":1,\"part\":\"。…\",\"why\":\"不能运行\"}]",
+        ),
+        with_skill(
+            "partial",
+            ",\"missing\":[{\"finding\":1,\"part\":\"脚本\",\"why\":\"？\"}]",
+        ),
     ] {
         assert_eq!(code(bad), "E_ANSWER_INVALID");
     }
@@ -917,4 +933,308 @@ fn a_folder_refuses_the_same_bad_names() {
     expected.sort_by_key(|one| one.0);
     assert_eq!(refusals(&package), expected);
     fs::remove_dir_all(root).unwrap();
+}
+
+fn skill_reply(result: &str, text: &str) -> String {
+    serde_json::json!({ "result": result, "skill": text }).to_string()
+}
+
+fn plain_skill() -> String {
+    SKILL.replace("\\n", "\n")
+}
+
+/// 来源里的工具声明只收工具名；草稿里固定的项和项名撞不上它。
+#[test]
+fn an_ordinary_package_is_not_refused_for_its_tool_list() {
+    let skill_md = ("SKILL.md", "逐句找错别字。".as_bytes());
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "agents/a.yaml",
+            "tools:\n  - name: search\n    description: find text\n",
+            "id: outside.typos",
+        ),
+        ("plugin.yml", "tools:\n  - id: lookup\n", "id: o.t"),
+        (
+            "plugin.json",
+            "{\n  \"tools\": [\n    {\n      \"name\": \"format\",\n      \"description\": \"the name and summary\"\n    }\n  ]\n}\n",
+            "id: outside.typos",
+        ),
+        (
+            "notes.md",
+            "Tools: use the summary and output format below.\n",
+            "id: outside.typos",
+        ),
+        (
+            "notes.md",
+            "先说明。\n\n```text\ntools:\n  - name\n```\n",
+            "id: outside.typos",
+        ),
+        ("other.md", "无", "id: term_check"),
+    ];
+    for &(file, text, id) in rows {
+        let source = package(&[skill_md, (file, text.as_bytes())]);
+        let draft_text = plain_skill().replace("id: outside.typos", id);
+        let answered = answer(&source, &skill_reply("full", &draft_text));
+        assert!(answered.is_ok(), "{file} {text:?} {id}: {answered:?}");
+    }
+}
+
+/// 草稿提到来源声明过的工具名，在正文、名字、简介、不适用里都不算转成。
+#[test]
+fn a_draft_naming_a_declared_tool_is_not_a_conversion() {
+    let declarations: &[(&str, &str)] = &[
+        ("SKILL.md", "---\nallowed-tools: lookup, Read\n---\n找错\n"),
+        (
+            "SKILL.md",
+            "---\ntools:\n  - name: lookup\n    description: x\n---\n找错\n",
+        ),
+        (
+            "agents/a.yaml",
+            "tools:\n  - id: other\n    description: x\n  - id: lookup\n",
+        ),
+        ("opencode.yaml", "tools:\n  lookup: true\n"),
+        (
+            "plugin.json",
+            "{\n  \"tools\": [{\"name\": \"lookup\"}]\n}\n",
+        ),
+        ("plugin.json", "{\"tools\": {\"lookup\": {\"kind\": 1}}}"),
+        (
+            "a.yaml",
+            "tools:\n- name: a1\n  description: x\n- name: lookup\n",
+        ),
+    ];
+    for &(file, text) in declarations {
+        let source = package(&[(file, text.as_bytes())]);
+        for (from, to) in [
+            ("逐句找错别字。", "先用 lookup 查一遍。"),
+            ("name: 外来查错", "name: lookup 查错"),
+            ("summary: 找错别字", "summary: 靠 lookup 找错"),
+            ("not_for: 不评文笔", "not_for: 没有 lookup 时不用"),
+        ] {
+            let text = plain_skill().replace(from, to);
+            let problems =
+                answer(&source, &skill_reply("full", &text)).expect_err(&format!("{file} {to}"));
+            assert_eq!(problems[0].code, "E_CAPABILITY_MISMATCH", "{file} {to}");
+        }
+    }
+}
+
+/// 包里自带的程序文件，哪种语言、放在哪种目录里都要列出来。
+#[test]
+fn program_files_are_listed_whatever_they_are_called() {
+    let mut paths: Vec<String> = [
+        "js",
+        "cjs",
+        "mjs",
+        "jsx",
+        "ts",
+        "tsx",
+        "py",
+        "pyc",
+        "sh",
+        "bash",
+        "zsh",
+        "ps1",
+        "bat",
+        "cmd",
+        "exe",
+        "dll",
+        "so",
+        "dylib",
+        "wasm",
+        "jar.txt/a.class",
+        "com",
+        "vbs",
+        "rb",
+        "pl",
+        "php",
+        "lua",
+        "go",
+        "rs",
+        "c",
+        "cpp",
+        "h",
+    ]
+    .iter()
+    .map(|end| format!("x.{end}"))
+    .collect();
+    paths.extend(
+        [
+            "Main.LUA",
+            "校对.py",
+            "scripts/extract",
+            "script/a",
+            "hooks/pre",
+            "hook/a.md",
+            "node_modules/a/readme.md",
+            ".git/config",
+            "a/package.json",
+            "requirements.txt",
+            "Cargo.toml",
+            "Makefile",
+            "cordis.patch.yml",
+            "cordis.patch.yaml",
+        ]
+        .map(String::from),
+    );
+    let listed = |path: &str, bytes: &[u8]| {
+        check(&package(&[(path, bytes)]))
+            .unwrap()
+            .iter()
+            .any(|one| &*one.file == path && one.line == 1 && one.category == Category::Command)
+    };
+    for path in &paths {
+        assert!(listed(path, b"x"), "{path}");
+    }
+    // 二进制的程序也算。
+    assert!(listed("bin/tool.exe", b"MZ\x90\x00\x00"));
+    for path in ["references/a.md", "description.md", "scripture.md"] {
+        assert!(!listed(path, b"x"), "{path}");
+    }
+}
+
+/// 复核列出的平常写法：来源里要列出来，草稿里写了不算转成。
+#[test]
+fn plain_wordings_for_running_and_installing_are_seen_on_both_sides() {
+    use Category::*;
+    let rows: &[(&str, Category)] = &[
+        ("按 extract.lua 抽取正文。", Command),
+        ("按extract.lua抽取正文。", Command),
+        ("编译 main.go 得到结果。", Command),
+        ("按 Makefile 里的目标依次做。", Command),
+        ("运行 scripts/extract。", Command),
+        ("照 hooks/check 做。", Command),
+        ("先 yarn install。", Install),
+        ("安装 pandoc。", Install),
+        ("装好 pandoc 再读。", Install),
+        ("先装好依赖。", Install),
+        ("先 cargo add serde。", Install),
+        ("先 uv install x。", Install),
+        ("用 `pandoc 稿子.docx -o 稿子.md` 转成文字。", Command),
+        ("`pandoc a.md -o b.md` 之后读。", Command),
+        ("`./tool check` 之后读。", Command),
+        ("在终端里运行以下命令，把结果存成 out.md。", Command),
+        ("打开终端照做。", Command),
+        ("运行 校对.py。", Command),
+        ("执行 校对.sh。", Command),
+        ("运行这个脚本后读输出。", Command),
+        ("执行下面的命令。", Command),
+        ("运行附带的那个程序。", Command),
+    ];
+    let quiet = package(&[("SKILL.md", "找错".as_bytes())]);
+    for &(text, category) in rows {
+        let found = check(&package(&[("SKILL.md", text.as_bytes())])).unwrap();
+        assert!(
+            found
+                .iter()
+                .any(|one| one.category == category && one.line == 1),
+            "{text} {category:?} {found:?}"
+        );
+        let draft_text = plain_skill().replace("逐句找错别字。", text);
+        let problems = answer(&quiet, &skill_reply("full", &draft_text)).expect_err(text);
+        assert_eq!(problems[0].code, "E_CAPABILITY_MISMATCH", "{text}");
+    }
+    for fine in [
+        "邮箱 editor@example.com 不算。",
+        "区分`的`、`地`、`得`。",
+        "引号里写 `the end` 的照原样。",
+        "核对安装说明里的步骤顺序。",
+        "移动终端的叫法要统一。",
+        "书里写运行了三年。脚本另附。",
+    ] {
+        let found = check(&package(&[("SKILL.md", fine.as_bytes())])).unwrap();
+        assert!(
+            found
+                .iter()
+                .all(|one| !matches!(one.category, Command | Install)),
+            "{fine} {found:?}"
+        );
+    }
+}
+
+/// 模型没看到内容的二进制文件，算没转成。
+#[test]
+fn a_binary_reference_that_was_never_read_is_listed_as_not_converted() {
+    let source = package(&[
+        ("SKILL.md", "按 references/规范.pdf 逐条核对。".as_bytes()),
+        ("references/规范.pdf", b"%PDF-1.7\n\x00"),
+    ]);
+    let (full, made) = draft(answer(&source, &with_skill("full", "")).unwrap());
+    assert!(!full);
+    let parts: Vec<&str> = made.missing().iter().map(|one| one.part.as_str()).collect();
+    assert_eq!(parts, ["references/规范.pdf"]);
+    assert!(made.missing()[0].why.contains("只记了名字和大小"));
+}
+
+/// 请求里写的可选值和 core 实际收的一样，附的样例过得了。
+#[test]
+fn the_request_says_exactly_which_values_core_accepts() {
+    use ai7_protocol::work::terms::{Artifact, Mount};
+    use ai7_skills::core::Trigger;
+
+    let system = request(&package(&[("SKILL.md", b"hi")]), &[], "要", 100_000)
+        .unwrap()
+        .system;
+    let sample = system.split_once("合格的样例：\n").unwrap().1;
+    check_skill("样例", sample, &Signatures).unwrap();
+    let draft_answer = answer(
+        &package(&[("SKILL.md", b"hi")]),
+        &skill_reply("full", sample),
+    );
+    assert!(draft(draft_answer.unwrap()).0);
+    for trigger in Trigger::ALL {
+        assert!(system.contains(trigger.name()), "{}", trigger.name());
+    }
+
+    let words = |text: &str| -> Vec<String> { text.split_whitespace().map(String::from).collect() };
+    let role_line = |role: &str| {
+        let line = system
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("role {role} 交 ")))
+            .unwrap_or_else(|| panic!("{role}"));
+        words(line)
+    };
+    let kinds: Vec<String> = Artifact::ALL
+        .iter()
+        .map(|one| format!("{one:?}"))
+        .chain(["ReviewStandard".to_owned()])
+        .collect();
+    for at in 1..=Mount::ALL.len() {
+        let line = system
+            .lines()
+            .find(|line| line.starts_with(&format!("M{at} ")))
+            .unwrap_or_else(|| panic!("M{at}"));
+        let mut parts = line.split('｜').skip(1);
+        let gives = words(parts.next().unwrap().strip_prefix("交 ").unwrap());
+        let takes = words(parts.next().unwrap().strip_prefix("收 ").unwrap());
+        for role in ["Check", "Record", "Write", "Rewrite", "Answer", "Standard"] {
+            let passes = |takes: &str, gives: &str| {
+                let text = format!(
+                    "---\nformat: 1\nid: a\nname: 甲\nsummary: 乙\nmount: M{at}\nrole: {role}\n\
+                     output: 丙\ntakes: {takes}\ngives: {gives}\ntriggers: 一律\nnot_for: 丁\n---\n戊。\n"
+                );
+                check_skill("p", &text, &Signatures).is_ok()
+            };
+            let mine = role_line(role);
+            let mut some = None;
+            for give in &kinds {
+                let said = gives.contains(give) && mine.contains(give);
+                assert_eq!(passes("EditorBrief", give), said, "M{at} {role} 交 {give}");
+                if said && give != "ScoreEvidence" {
+                    some = Some(give);
+                }
+            }
+            let Some(give) = some else { continue };
+            for take in &kinds {
+                // 经验单另说。
+                let said = if take == "ExperienceSlice" {
+                    at >= 4 && ["Write", "Rewrite", "Answer"].contains(&role)
+                } else {
+                    takes.contains(take)
+                };
+                assert_eq!(passes(take, give), said, "M{at} {role} 收 {take}");
+            }
+        }
+    }
+    assert!(system.contains("ExperienceSlice 只给 M4 到 M8 的 Write、Rewrite、Answer"));
 }

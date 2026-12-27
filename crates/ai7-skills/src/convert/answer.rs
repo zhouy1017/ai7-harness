@@ -305,13 +305,16 @@ pub fn accept(
         });
     }
     for one in &package.files {
-        if matches!(one.content, Content::UnknownEncoding(_)) {
-            missing.push(Missing {
-                part: one.path.clone(),
-                why: "没有读进来：文字编码认不出".into(),
-                at: None,
-            });
-        }
+        let why = match one.content {
+            Content::Text(_) => continue,
+            Content::Binary(_) => "不是文字，只记了名字和大小，内容没有读",
+            Content::UnknownEncoding(_) => "没有读进来：文字编码认不出",
+        };
+        missing.push(Missing {
+            part: one.path.clone(),
+            why: why.into(),
+            at: None,
+        });
     }
     // 草稿自己还提到联网、写库、网址、路径、密钥，或带着看不见的字的，照列。
     for one in &claims {
