@@ -1931,7 +1931,15 @@
         "crates/ai7-service/Cargo.toml",
         "crates/ai7-skills/Cargo.toml",
         "crates/ai7-tasks/Cargo.toml",
-        "tools/deps/rust.tsv"
+        "tools/deps/rust.tsv",
+        "crates/ai7-service/src/writes.rs",
+        "crates/ai7-service/src/books.rs",
+        "crates/ai7-store/src/queue/mod.rs",
+        "crates/ai7-store/src/restore/apply.rs",
+        "web/src/transport/client.ts",
+        "web/src/pages/manuscript/session.ts",
+        "web/tests/support/fakeService.ts",
+        "web/tests/shell/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-1",
@@ -2422,7 +2430,10 @@
         "crates/ai7-agent/src/quick/**",
         "web/src/features/ask/**",
         "web/tests/ask/**",
-        "tests/fast/ask/**"
+        "tests/fast/ask/**",
+        "web/src/pages/manuscript/index.tsx",
+        "web/src/pages/manuscript/session.ts",
+        "web/src/pages/manuscript/editor.ts"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-10",
@@ -2476,7 +2487,8 @@
       "allowed_write_paths": [
         "assets/writing/**",
         "crates/ai7-documents/src/writing/**",
-        "tests/fast/document_writing/**"
+        "tests/fast/document_writing/**",
+        "crates/ai7-documents/src/lib.rs"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-b.md#§F-DOC-04",
