@@ -27,8 +27,8 @@ pub(crate) struct Alignment {
     pub(crate) groups: Vec<Group>,
     /// 分不清的：这些旧段和这些新段之间有对应，但不止一种说法。
     pub(crate) unclear: Vec<Unclear>,
-    /// 太多段都长得差不多、只比了附近的：这些旧段和这些新段之间，还有像的没有比。
-    pub(crate) skipped: Vec<Unclear>,
+    /// 太多段都长得差不多、只比了附近的：这些旧段、这些新段还有像的没有比。
+    pub(crate) skipped: Unclear,
 }
 
 /// `old_break`、`new_break` 是接起来的两截之间的分界，拆段并段不跨过它。`spare` 是比较次数的余量，见 [`Gap::options`]。
@@ -53,9 +53,7 @@ pub(crate) fn align(
     }
     links.sort_unstable_by_key(|link| (link.old, link.new));
     let mut result = choose(old, new, &links, ties);
-    if !skipped.is_empty() {
-        result.skipped.push((skipped, (0..new.len()).collect()));
-    }
+    result.skipped = skipped;
     result
 }
 
@@ -114,6 +112,21 @@ impl Link {
         }
     }
 
+    /// 一条线索：第 `old` 段大约在对面第 `new` 段里。对面同一段可以接连装着好几段。
+    pub(crate) fn clue(old: usize, new: usize, weight: u32) -> Self {
+        Self {
+            old: Span::new(old..old + 1),
+            new: Span::new(new..new),
+            weight,
+            exact: false,
+        }
+    }
+
+    /// 旧段、新段各从第几段起。
+    pub(crate) fn starts(&self) -> (usize, usize) {
+        (self.old.start as usize, self.new.start as usize)
+    }
+
     /// 另一种说法和这一种矛盾：同一段给了不同的去处。只是少认了一小段的不算矛盾。
     fn contradicts(&self, other: &Link) -> bool {
         self.old.shares(other.old) && !other.new.within(self.new)
@@ -156,39 +169,69 @@ fn best_before(
     best
 }
 
-/// `links` 按旧段、新段的先后排好。
-fn choose(old: &[&Item], new: &[&Item], links: &[Link], mut ties: Ties) -> Alignment {
-    let (height, width) = (old.len(), new.len());
-    let by_start = 0..links.len() as u32;
-    let mut by_end: Vec<u32> = by_start.clone().collect();
-    by_end.sort_by_key(|&at| links[at as usize].old.end);
-    let ends = || by_end.iter().copied();
-    let before = best_before(links, by_start.clone(), ends(), width, |link| {
-        (link.old, link.new)
-    });
-    let after = best_before(links, ends().rev(), by_start.rev(), width, |link| {
-        (link.old.turned(height), link.new.turned(width))
-    });
-    drop(by_end);
-    // 用上某一种配法时，整体最多有多少字相同。
-    let through = |at: usize| (before[at] + links[at].weight + after[at]) as usize;
-    let Some(most) = (0..links.len()).map(through).max() else {
-        return Alignment::default();
-    };
+/// 先后不交叉的配法能接成许多条线，挑分量最多的一条。
+pub(crate) struct Lines<'l> {
+    links: &'l [Link],
+    before: Vec<u32>,
+    after: Vec<u32>,
+    /// 最好的一条一共有多少分量。
+    pub(crate) most: usize,
+}
 
-    let mut chosen: Vec<usize> = Vec::new();
-    let (mut gained, mut old_from, mut new_from) = (0, 0, 0);
-    for (at, link) in links.iter().enumerate() {
-        let fits = link.old.start >= old_from && link.new.start >= new_from;
-        if fits && before[at] == gained && through(at) == most {
-            gained += link.weight;
-            (old_from, new_from) = (link.old.end, link.new.end);
-            chosen.push(at);
-        }
+impl<'l> Lines<'l> {
+    /// `links` 按旧段、新段的先后排好；`height`、`width` 是两边各有几段。
+    pub(crate) fn new(links: &'l [Link], height: usize, width: usize) -> Self {
+        let by_start = 0..links.len() as u32;
+        let mut by_end: Vec<u32> = by_start.clone().collect();
+        by_end.sort_by_key(|&at| links[at as usize].old.end);
+        let ends = || by_end.iter().copied();
+        let before = best_before(links, by_start.clone(), ends(), width, |link| {
+            (link.old, link.new)
+        });
+        let after = best_before(links, ends().rev(), by_start.rev(), width, |link| {
+            (link.old.turned(height), link.new.turned(width))
+        });
+        let mut lines = Self {
+            links,
+            before,
+            after,
+            most: 0,
+        };
+        lines.most = (0..links.len())
+            .map(|at| lines.through(at))
+            .max()
+            .unwrap_or(0);
+        lines
     }
 
-    let by_old = Touching::new(links, |link| link.old, height);
-    let by_new = Touching::new(links, |link| link.new, width);
+    /// 经过某一种配法的，最多有多少分量。
+    pub(crate) fn through(&self, at: usize) -> usize {
+        (self.before[at] + self.links[at].weight + self.after[at]) as usize
+    }
+
+    /// 最好的一条经过哪些配法。
+    pub(crate) fn best(&self) -> Vec<usize> {
+        let mut chosen: Vec<usize> = Vec::new();
+        let (mut gained, mut old_from, mut new_from) = (0, 0, 0);
+        for (at, link) in self.links.iter().enumerate() {
+            let fits = link.old.start >= old_from && link.new.start >= new_from;
+            if fits && self.before[at] == gained && self.through(at) == self.most {
+                gained += link.weight;
+                (old_from, new_from) = (link.old.end, link.new.end);
+                chosen.push(at);
+            }
+        }
+        chosen
+    }
+}
+
+/// `links` 按旧段、新段的先后排好。
+fn choose(old: &[&Item], new: &[&Item], links: &[Link], mut ties: Ties) -> Alignment {
+    // 分量是相同的字数。
+    let lines = Lines::new(links, old.len(), new.len());
+    let chosen = lines.best();
+    let by_old = Touching::new(links, |link| link.old, old.len());
+    let by_new = Touching::new(links, |link| link.new, new.len());
     for &at in &chosen {
         let link = &links[at];
         let length = |items: &[&Item]| items.iter().map(|item| item.key().len()).sum::<usize>();
@@ -196,7 +239,8 @@ fn choose(old: &[&Item], new: &[&Item], links: &[Link], mut ties: Ties) -> Align
         let rivals = by_old.of(link.old).iter().chain(by_new.of(link.new));
         for &rival in rivals {
             let other = &links[rival as usize];
-            let close = (most - through(rival as usize)) * 100 <= UNCLEAR_PERCENT * total * 2;
+            let short = lines.most - lines.through(rival as usize);
+            let close = short * 100 <= UNCLEAR_PERCENT * total * 2;
             if close && (other.exact || !link.exact) && link.contradicts(other) {
                 ties.tie(link.old.range(), link.new.range());
                 ties.tie(other.old.range(), other.new.range());
@@ -214,7 +258,7 @@ fn choose(old: &[&Item], new: &[&Item], links: &[Link], mut ties: Ties) -> Align
     Alignment {
         groups,
         unclear,
-        skipped: Vec::new(),
+        skipped: Unclear::default(),
     }
 }
 

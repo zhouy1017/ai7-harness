@@ -3,19 +3,14 @@
 //! 平常全都列。大片段落都长得差不多时，配法多得比不完也放不下：先估出每一段照先后大约该在对面的哪里
 //! （[`Course`]），每段只和离那里最近的几段比。封顶按次数算，不按时间，结果和机器快慢无关。
 
-use std::ops::Range;
-
 use crate::{
-    align::Link,
+    align::{Link, Unclear},
     course::{Course, Home},
-    diff::matching,
-    like::{Counter, Item, count_work, least_similar, mostly_from, same_in_order, similar_enough},
+    like::{Item, count_work, least_similar, mostly_from, same_in_order, similar_enough},
     nearby::{Common, Letters, Nearby, Numbers, Seen},
+    pieces::Whole,
     quick::QuickMap,
-    tuning::{
-        EXACT_COUNT_WORK, EXACT_DIFF_WORK, MAX_PIECES, MAX_REPEATS, MAX_WORK_PER_CHAR,
-        OPTIONS_PER_CHAR, SIMILAR_PERCENT, SWAP_REACH,
-    },
+    tuning::{MAX_REPEATS, MAX_WORK_PER_CHAR, NARROW_WORK_PER_CHAR, OPTIONS_PER_CHAR, SWAP_REACH},
 };
 
 /// 各种活抵得上几次比较，一个机器字比一次算一：查一处表、筛一眼一段、记下一种配法。
@@ -67,11 +62,11 @@ impl<'a> Gap<'a> {
             left: self.chars * MAX_WORK_PER_CHAR + *spare,
             each: false,
         };
-        effort.spend(lookups * LOOKUP);
+        effort.charge(lookups * LOOKUP);
         let all = self.list(None, &mut effort);
         *spare = effort.left.min(*spare);
         all.unwrap_or_else(|| {
-            let course = Course::new(self.old, &self.nearby);
+            let course = Course::new(self.old, self.new, &self.nearby);
             effort.each = true;
             self.list(Some(&course), &mut effort).unwrap_or_default()
         })
@@ -81,13 +76,10 @@ impl<'a> Gap<'a> {
     fn list(&self, course: Option<&Course>, effort: &mut Effort) -> Option<Options> {
         let (old, new) = (self.old, self.new);
         let too_many = |effort: &Effort| course.is_none() && effort.left == 0;
-        if too_many(effort) {
-            return None;
-        }
         let mut options = Options::default();
         self.twins(course, &mut options, effort);
 
-        let mut common = Common::new(&self.letters);
+        let mut common = Common::new(&self.letters, &self.new_letters);
         let mut seen = Seen::default();
         // 每个新段里可能装着哪些旧段。
         let mut inside = vec![Vec::new(); new.len()];
@@ -98,17 +90,21 @@ impl<'a> Gap<'a> {
             common.set(self.old_letters.of(at));
             let own = item.key().len();
             let home = course.map(|course| course.old[at]);
-            let (near, cut) = self.nearby.near(item, home, &mut seen);
+            let (mut near, cut) = self.nearby.near(item, home, &mut seen);
             effort.spend(near.len() * GLANCE);
+            // 一对一、拆段、并段都至少要短的那段有这么多字出自长的那段。
+            near.retain(|&other| {
+                let least = own.min(self.nearby.length(other as usize));
+                mostly_from(self.nearby.most_shared(item, other as usize), least)
+            });
+            effort.begin(item, home);
+            let mut left_out = LeftOut(cut);
+            left_out.keep_countable(&mut near, home, &mut common, effort);
             let (mut likely, mut pieces) = (Vec::new(), Vec::new());
             for other in near {
                 let other = other as usize;
-                // 一对一、拆段、并段都至少要短的那段有这么多字出自长的那段。
                 let their = self.nearby.length(other);
-                if !mostly_from(self.nearby.most_shared(item, other), own.min(their)) {
-                    continue;
-                }
-                let same = common.with(self.new_letters.of(other));
+                let same = common.with(other);
                 if mostly_from(same, their) {
                     pieces.push(other);
                 }
@@ -120,10 +116,8 @@ impl<'a> Gap<'a> {
                 }
             }
 
-            let mut left_out = LeftOut(cut);
             left_out.keep_closest(&mut likely, home, own);
             let first = options.links.len();
-            effort.begin(item, home);
             let mut counter = None;
             for (done, &other) in likely.iter().enumerate() {
                 if !effort.allows(done) {
@@ -141,16 +135,18 @@ impl<'a> Gap<'a> {
 
             left_out.keep_closest(&mut pieces, home, own);
             effort.begin(item, home);
-            let shared = |piece: usize| common.with(self.new_letters.of(piece));
-            for (many, same) in divided(item, new, self.new_break, &pieces, shared, effort) {
+            let mut whole = Whole::new(item, new, self.new_break, &mut common);
+            whole.divided(&pieces, effort, |many, same| {
                 options.links.push(Link::new(at..at + 1, many, same));
-            }
+            });
+            left_out.add_all(whole.unread, home);
+            options.close(first, home, &left_out);
             if left_out.0.is_some() {
-                options.skipped.push(at);
+                options.skipped.0.push(at);
             }
-            options.doubt(first, home, &left_out);
             effort.spend((options.links.len() - first) * RECORD);
         }
+        let mut common = Common::new(&self.letters, &self.old_letters);
         for (at, item) in new.iter().enumerate() {
             if too_many(effort) {
                 return None;
@@ -161,12 +157,15 @@ impl<'a> Gap<'a> {
             left_out.keep_closest(&mut inside[at], home, item.key().len());
             let first = options.links.len();
             effort.begin(item, home);
-            let shared = |piece: usize| common.with(self.old_letters.of(piece));
-            let pieces = &inside[at];
-            for (many, same) in divided(item, old, self.old_break, pieces, shared, effort) {
+            let mut whole = Whole::new(item, old, self.old_break, &mut common);
+            whole.divided(&inside[at], effort, |many, same| {
                 options.links.push(Link::new(many, at..at + 1, same));
+            });
+            left_out.add_all(whole.unread, home);
+            options.close(first, home, &left_out);
+            if left_out.0.is_some() {
+                options.skipped.1.push(at);
             }
-            options.doubt(first, home, &left_out);
             effort.spend((options.links.len() - first) * RECORD);
         }
         (!too_many(effort)).then_some(options)
@@ -191,9 +190,6 @@ impl<'a> Gap<'a> {
                 continue;
             }
             effort.spend(found.len() * RECORD);
-            if course.is_none() && effort.left == 0 {
-                return;
-            }
             let mut found = found.clone();
             let home = course.map(|course| course.old[at]);
             let mut left_out = LeftOut(None);
@@ -208,7 +204,7 @@ impl<'a> Gap<'a> {
                     options.links.push(link);
                 }
             }
-            options.doubt(first, home, &left_out);
+            options.close(first, home, &left_out);
         }
     }
 }
@@ -219,13 +215,13 @@ pub(crate) struct Options {
     pub(crate) links: Vec<Link>,
     /// `links` 里靠不住的：收窄以后，真正的去处可能不在比过的里面。
     pub(crate) doubtful: Vec<usize>,
-    /// 哪些旧段还有像的没有比。
-    pub(crate) skipped: Vec<usize>,
+    /// 哪些旧段、哪些新段还有像的没有比。
+    pub(crate) skipped: Unclear,
 }
 
 impl Options {
     /// 从第 `first` 种起都是给同一段列的。没比的里面有可能是真正的去处时，它们都靠不住。
-    fn doubt(&mut self, first: usize, home: Option<Home>, left_out: &LeftOut) {
+    fn close(&mut self, first: usize, home: Option<Home>, left_out: &LeftOut) {
         if let (Some(home), LeftOut(Some(away))) = (home, left_out)
             && *away <= home.doubt
         {
@@ -243,16 +239,52 @@ impl LeftOut {
         self.0 = self.0.into_iter().chain(away).min();
     }
 
-    /// 太多时只留离 `home` 最近的几段，近的在前。
+    fn add_all(&mut self, others: Option<usize>, home: Option<Home>) {
+        others.into_iter().for_each(|other| self.add(other, home));
+    }
+
+    /// 数不过来时只留离 `home` 最近的几段。对面多是长段时，一起数更省。
+    fn keep_countable(
+        &mut self,
+        near: &mut Vec<u32>,
+        home: Option<Home>,
+        common: &mut Common,
+        effort: &mut Effort,
+    ) {
+        let cost = |at: &u32| common.cost(*at as usize);
+        let each: usize = near.iter().map(cost).sum();
+        let together = common.sweep_cost();
+        if let Some(home) = home
+            && each.min(together) > effort.left
+        {
+            let away = |at: u32| (at as usize).abs_diff(home.at);
+            near.sort_unstable_by_key(|&at| (away(at), at));
+            let mut kept = 0;
+            while kept < near.len() && effort.allows(kept) {
+                effort.charge(cost(&near[kept]));
+                kept += 1;
+            }
+            if let Some(&next) = near.get(kept) {
+                self.add(next as usize, Some(home));
+                near.truncate(kept);
+            }
+            return;
+        }
+        effort.charge(each.min(together));
+        if together < each {
+            common.sweep();
+        }
+    }
+
+    /// 只留可能是真正去处的，和附近的几段，近的在前。太多时再少留。
     fn keep_closest(&mut self, list: &mut Vec<usize>, home: Option<Home>, length: usize) {
-        let Some(Home {
-            at: middle, scale, ..
-        }) = home
-        else {
+        let Some(Home { at, doubt, scale }) = home else {
             return;
         };
-        list.sort_unstable_by_key(|&at| (at.abs_diff(middle), at));
-        let most = (length * scale * OPTIONS_PER_CHAR).max(2 * SWAP_REACH);
+        let away = |other: usize| other.abs_diff(at);
+        list.sort_unstable_by_key(|&other| (away(other), other));
+        let close = list.partition_point(|&other| away(other) <= doubt + SWAP_REACH);
+        let most = close.min((length * scale * OPTIONS_PER_CHAR).max(2 * SWAP_REACH));
         if let Some(&next) = list.get(most) {
             self.add(next, home);
             list.truncate(most);
@@ -261,7 +293,7 @@ impl LeftOut {
 }
 
 /// 还能比多少，按一个机器字比一次算一。
-struct Effort {
+pub(crate) struct Effort {
     left: usize,
     /// 每一段各算各的；不然是全部加在一起。
     each: bool,
@@ -270,145 +302,44 @@ struct Effort {
 impl Effort {
     fn begin(&mut self, item: &Item, home: Option<Home>) {
         if let Some(home) = home {
-            self.left = item.key().len() * home.scale * MAX_WORK_PER_CHAR;
+            self.left = item.key().len() * home.scale * NARROW_WORK_PER_CHAR;
         }
     }
 
-    fn spend(&mut self, work: usize) {
-        let work = work.min(self.left);
+    pub(crate) fn spend(&mut self, work: usize) {
         count_work(work);
-        self.left -= work;
+        self.charge(work);
+    }
+
+    /// 干活的那一头自己记过数的，这里只扣。
+    pub(crate) fn charge(&mut self, work: usize) {
+        self.left = self.left.saturating_sub(work);
     }
 
     /// 已经比了 `done` 段，还能不能再比一段。各算各的时，附近的几段再长也要比。
-    fn allows(&self, done: usize) -> bool {
+    pub(crate) fn allows(&self, done: usize) -> bool {
         self.left > 0 || self.each && done < 2 * SWAP_REACH
     }
 }
 
-/// 一段对 `many` 里相连的几段。`near` 是可能出自这一段的，拆开的第一小段从里面找；
-/// `shared` 数一小段有几个字也在这一段里，不看次序。
-fn divided(
-    one: &Item,
-    many: &[&Item],
-    wall: Option<usize>,
-    near: &[usize],
-    shared: impl Fn(usize) -> usize,
-    effort: &mut Effort,
-) -> Vec<(Range<usize>, usize)> {
-    let mut found = Vec::new();
-    let own = one.key().len();
-    let length = |piece: usize| many[piece].key().len();
-    // 只有一个字的段没有“连着的两个字”，由它后面那段带出来。
-    let short = near.iter().filter_map(|start| start.checked_sub(1));
-    let short = short.filter(|&start| length(start) == 1);
-    let mut counter = None;
-    for (done, start) in near.iter().copied().chain(short).enumerate() {
-        if !effort.allows(done) {
-            break;
-        }
-        // 已经按先后数过的有几小段、几个字。
-        let (mut fed, mut fed_length) = (start, 0);
-        let (mut total, mut most) = (own, 0);
-        'pieces: for end in start + 1..=many.len().min(start + MAX_PIECES) {
-            total += length(end - 1);
-            // 每一小段都要有这么多字出自这一段，合起来太长就不可能了。先看两小段的长短，不够格的最多。
-            let next = if end - start < 2 && end < many.len() {
-                length(end)
-            } else {
-                0
-            };
-            if end - start > 1 && wall == Some(end - 1)
-                || many[end - 1].wordless
-                || !mostly_from(own, total + next - own)
-            {
-                break;
-            }
-            let same = shared(end - 1);
-            if !mostly_from(same, length(end - 1)) {
-                break;
-            }
-            most += same;
-            if end - start < 2 || !similar_enough(most, total) {
-                continue;
-            }
-            if own.saturating_mul(total - own) <= EXACT_COUNT_WORK {
-                let counter = counter.get_or_insert_with(|| Counter::new(one.key()));
-                if fed == start {
-                    counter.restart();
-                }
-                while fed < end {
-                    fed_length += length(fed);
-                    effort.spend(own.div_ceil(64) * length(fed));
-                    let least = (fed_length * SIMILAR_PERCENT).div_ceil(100);
-                    if !counter.feed_for(many[fed].key(), least) {
-                        break 'pieces;
-                    }
-                    fed += 1;
-                }
-                most = counter.same();
-                if !similar_enough(most, total) {
-                    continue;
-                }
-            }
-            if let Some(same) =
-                pieces_match(one.key(), &many[start..end], most, &mut counter, effort)
-            {
-                found.push((start..end, same));
-            }
-            // 上面另外数过，再接下一小段要从头数起。
-            (fed, fed_length) = (start, 0);
-        }
-    }
-    found
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// 合起来够像，而且每一小段都确实出自这一段，才算拆开的。返回相同的字数，最多是 `most`。
-fn pieces_match(
-    one: &[char],
-    pieces: &[&Item],
-    most: usize,
-    counter: &mut Option<Counter>,
-    effort: &mut Effort,
-) -> Option<usize> {
-    let length: usize = pieces.iter().map(|piece| piece.key().len()).sum();
-    if one.len().saturating_mul(length) <= EXACT_DIFF_WORK
-        && let Some(counter) = counter
-    {
-        // 逐字比对慢，先估每一小段至少有几个字对得上：别的小段最多各占去这么多，剩下的都是它的。
-        effort.spend(one.len().div_ceil(64) * length);
-        let own: Vec<_> = pieces
-            .iter()
-            .map(|piece| counter.count(piece.key()))
-            .collect();
-        let all: usize = own.iter().sum();
-        let sure = |(piece, own): (&&Item, &usize)| {
-            mostly_from((most + own).saturating_sub(all), piece.key().len())
+    /// 到处一样的长段每八段并成一段，数不了几处次数就用完了：没看完的都要记下来，配上的都不算数。
+    #[test]
+    fn running_out_is_never_silent() {
+        let clause = "本条所称的事项由主管部门按规定的程序办理登记和备案，".repeat(20);
+        let (old, new) = (vec![clause.clone(); 96], vec![clause.repeat(8); 12]);
+        let items = |texts: &[String]| -> Vec<Item<'static>> {
+            let texts = texts.iter();
+            texts.map(|text| Item::new(text.clone().leak())).collect()
         };
-        if pieces.iter().zip(&own).all(sure) {
-            return Some(most);
-        }
+        let (old, new) = (items(&old), items(&new));
+        let (old, new): (Vec<_>, Vec<_>) = (old.iter().collect(), new.iter().collect());
+        let options = Gap::new(&old, &new, None, None).options(&mut 0);
+        assert_eq!(options.skipped.1, (0..new.len()).collect::<Vec<_>>());
+        assert!(!options.links.is_empty());
+        assert!(options.doubtful.into_iter().eq(0..options.links.len()));
     }
-    let total = one.len() + length;
-    effort.spend(total * (total - 2 * most) / 2);
-    let joined: Vec<char> = pieces
-        .iter()
-        .flat_map(|piece| piece.key())
-        .copied()
-        .collect();
-    let blocks = matching(one, &joined);
-    let mut start = 0;
-    for piece in pieces {
-        let end = start + piece.key().len();
-        let same = blocks
-            .iter()
-            .map(|&(_, at, len)| end.min(at + len).saturating_sub(start.max(at)))
-            .sum();
-        if !mostly_from(same, piece.key().len()) {
-            return None;
-        }
-        start = end;
-    }
-    let same = blocks.iter().map(|block| block.2).sum();
-    similar_enough(same, total).then_some(same)
 }

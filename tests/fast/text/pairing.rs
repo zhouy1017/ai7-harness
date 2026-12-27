@@ -539,3 +539,17 @@ fn a_directory_with_every_entry_changed_is_still_recognised() {
     let (right, _) = pair_look_alikes(old, new, home.collect());
     assert!(right >= 2_400, "{right}");
 }
+
+/// 普通稿子每几段并成一段、并好的又各改一个字：一段都不能丢，也不能因为比的次数不够就说不清。
+#[test]
+fn ordinary_paragraphs_run_together_are_all_found() {
+    let mut dice = Dice(42_500);
+    let old = paragraphs(&mut dice, 6_000);
+    for size in [4, 8] {
+        let joined = old.chunks(size).map(|some| some.concat());
+        let new = joined.map(|text| change_one(&mut dice, &text)).collect();
+        let home = (0..old.len()).map(|at| Some(at / size)).collect();
+        let (right, waiting) = pair_look_alikes(old.clone(), new, home);
+        assert_eq!((right, waiting), (old.len(), 0), "{size} 段并一段");
+    }
+}

@@ -15,12 +15,13 @@ use crate::{
 
 /// 核一遍 `groups`，换过来的直接改在里面，说不清的加进 `unclear`，由调用方归到一起。
 ///
-/// 文字和数字一个没变的一对不参加：逐字相同的胜过只是像的。
+/// 文字和数字一个没变的一对不参加：逐字相同的胜过只是像的。`lookups_per_char` 见 [`Search`]。
 pub(crate) fn recheck(
     old: &[Item],
     new: &[Item],
     groups: &mut Vec<Group>,
     unclear: &mut Vec<Unclear>,
+    lookups_per_char: usize,
 ) {
     let (sure, open): (Vec<_>, Vec<_>) = groups.iter().cloned().partition(|group| {
         let single = group.old.len() == 1 && group.new.len() == 1;
@@ -57,7 +58,7 @@ pub(crate) fn recheck(
     }
 
     let first = table.partner_of_old.clone();
-    let edges = table.edges(&old_homes, &new_homes);
+    let edges = table.edges(&old_homes, &new_homes, lookups_per_char);
     let blocked = |one: usize, other: usize| {
         stuck.0[table.old_ranges[one].start] || stuck.1[table.new_ranges[other].start]
     };
@@ -280,9 +281,14 @@ impl Table<'_> {
     }
 
     /// 每个旧的可以配谁。现在的对家也列在里面：换开以后，还要回头比一比原来的配法是不是也差不多。
-    fn edges(&mut self, old_homes: &[usize], new_homes: &[usize]) -> Vec<Vec<Edge>> {
+    fn edges(
+        &mut self,
+        old_homes: &[usize],
+        new_homes: &[usize],
+        lookups_per_char: usize,
+    ) -> Vec<Vec<Edge>> {
         let news = self.news.clone();
-        let mut search = Search::new(&news);
+        let mut search = Search::new(&news, lookups_per_char);
         let within = |ranges: &[Range<usize>], home: usize| {
             let from = ranges.partition_point(|one| one.start + SWAP_REACH < home);
             from..ranges.partition_point(|one| one.start <= home + SWAP_REACH)
@@ -337,7 +343,7 @@ impl Table<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::like::WORK;
+    use crate::{like::WORK, tuning::MAX_LOOKUPS_PER_CHAR};
 
     /// 每段都改过、都要核一遍：段落多三倍，比较次数也只该多三倍左右。数次数，不计时。
     #[test]
@@ -354,7 +360,7 @@ mod tests {
             let expected: Vec<Group> = (0..count as usize).map(straight).collect();
             let (mut groups, mut unclear) = (expected.clone(), Vec::new());
             WORK.set(0);
-            recheck(&old, &new, &mut groups, &mut unclear);
+            recheck(&old, &new, &mut groups, &mut unclear, MAX_LOOKUPS_PER_CHAR);
             assert_eq!((groups, unclear), (expected, vec![]));
             WORK.get()
         };
@@ -375,7 +381,7 @@ mod tests {
         };
         let count = 2_000;
         let each = work(count, &alike) / count as usize;
-        let most = 16 * crate::tuning::MAX_LOOKUPS_PER_CHAR + 2 * crate::tuning::MAX_RIVALS + 100;
+        let most = 16 * MAX_LOOKUPS_PER_CHAR + 2 * crate::tuning::MAX_RIVALS + 100;
         assert!(each <= most, "{each}");
     }
 }

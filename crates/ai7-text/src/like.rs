@@ -1,5 +1,7 @@
 //! 两段像不像：只比文字和数字，先看记号、再数字数，够像了才按先后细比。
 
+use std::mem;
+
 use crate::{
     diff::matching,
     quick::{QuickSet, scatter},
@@ -233,7 +235,16 @@ impl Counter {
         self.open.fill(u64::MAX);
     }
 
-    pub(crate) fn feed(&mut self, key: &[char]) {
+    /// 数到一半先另外数一件事，数完接着原来的数。
+    pub(crate) fn aside<T>(&mut self, count: impl FnOnce(&mut Self) -> T) -> T {
+        let fresh = vec![u64::MAX; self.open.len()];
+        let kept = mem::replace(&mut self.open, fresh);
+        let found = count(self);
+        self.open = kept;
+        found
+    }
+
+    pub(crate) fn feed<'k>(&mut self, key: impl IntoIterator<Item = &'k char>) {
         for &c in key {
             let place = self.places[self.slot(c)].1;
             if place == Self::NONE {
@@ -248,21 +259,23 @@ impl Counter {
         }
     }
 
-    /// 从头数一段。
-    pub(crate) fn count(&mut self, key: &[char]) -> usize {
+    /// 从头数一段，看相同的能不能有 `least` 个。眼看凑不够就停，返回 `None`；第二项是喂了几个字。
+    pub(crate) fn count(&mut self, key: &[char], least: usize) -> (Option<usize>, usize) {
         self.restart();
-        self.feed(key);
-        self.same()
+        let mut fed = 0;
+        for part in key.chunks(16) {
+            self.feed(part);
+            fed += part.len();
+            if self.same() + key.len() - fed < least {
+                return (None, fed);
+            }
+        }
+        (Some(self.same()), fed)
     }
 
-    /// 接着喂一截，看相同的能不能有 `least` 个。眼看凑不够就不喂了，返回 `false`。
-    pub(crate) fn feed_for(&mut self, key: &[char], least: usize) -> bool {
-        let mut left = key.len();
-        key.chunks(16).all(|part| {
-            self.feed(part);
-            left -= part.len();
-            self.same() + left >= least
-        })
+    /// 数到现在的样子：第几位是 0，头几个字里相同的就在那里多一个。
+    pub(crate) fn marks(&self) -> &[u64] {
+        &self.open
     }
 
     pub(crate) fn same(&self) -> usize {
@@ -287,11 +300,7 @@ pub(crate) fn same_in_order(
         blocks.iter().map(|block| block.2).sum()
     } else {
         let counter = counter.get_or_insert_with(|| Counter::new(&one.key));
-        counter.restart();
-        if !counter.feed_for(&other.key, least) {
-            return None;
-        }
-        counter.same()
+        counter.count(&other.key, least).0?
     };
     (same >= least).then_some(same)
 }
@@ -365,7 +374,7 @@ mod tests {
             counter.feed(&two[..right / 2]);
             counter.feed(&two[right / 2..]);
             assert_eq!(counter.same(), expected, "{left} {right}");
-            assert_eq!(counter.count(&two), expected);
+            assert_eq!(counter.count(&two, 0), (Some(expected), right));
         }
     }
 

@@ -9,9 +9,42 @@ use crate::{
     tuning::{MAX_NEARBY, MAX_NEARBY_PER_CHAR, NARROW_LOOKUPS_PER_CHAR},
 };
 
-/// 一批段，和其中每一种“连着的两个字”出现在哪些段。没有任何两个连着的字相同的，不算像。
+/// 每一种“连着的 `N` 个字”出现在哪些段。
+pub(crate) struct Index<const N: usize>(QuickMap<[char; N], Vec<u32>>);
+
+impl<const N: usize> Index<N> {
+    pub(crate) fn new(items: &[&Item]) -> Self {
+        let mut index: QuickMap<_, Vec<u32>> = QuickMap::default();
+        for (number, item) in items.iter().enumerate() {
+            let number = number as u32;
+            for run in item.key().array_windows::<N>().filter(|_| !item.wordless) {
+                let found = index.entry(*run).or_default();
+                if found.last() != Some(&number) {
+                    found.push(number);
+                }
+            }
+        }
+        Self(index)
+    }
+
+    /// `item` 里每一种各出现在哪些段。
+    pub(crate) fn lists(&self, item: &Item) -> impl Iterator<Item = &[u32]> {
+        let mut runs: Vec<_> = item.key().array_windows::<N>().collect();
+        runs.sort_unstable();
+        runs.dedup();
+        runs.into_iter()
+            .map(|run| self.of(run))
+            .filter(|list| !list.is_empty())
+    }
+
+    fn of(&self, run: &[char; N]) -> &[u32] {
+        self.0.get(run).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// 一批段，按“连着的两个字”查。没有任何两个连着的字相同的，不算像。
 pub(crate) struct Nearby {
-    index: QuickMap<(char, char), Vec<u32>>,
+    pub(crate) index: Index<2>,
     /// 每一段有几个字、它的记号在 `sketches` 里到哪里为止；最前面多一项。挨着存，连着看很多段时才快。
     briefs: Vec<(u32, u32)>,
     sketches: Vec<u64>,
@@ -19,25 +52,14 @@ pub(crate) struct Nearby {
 
 impl Nearby {
     pub(crate) fn new(items: &[&Item]) -> Self {
-        let mut index: QuickMap<_, Vec<u32>> = QuickMap::default();
         let mut briefs = vec![(0, 0)];
         let mut sketches = Vec::new();
-        for (number, item) in items.iter().enumerate() {
-            let number = number as u32;
+        for item in items {
             sketches.extend(item.sketch.words());
             briefs.push((item.key().len() as u32, sketches.len() as u32));
-            if item.wordless {
-                continue;
-            }
-            for two in item.key().windows(2) {
-                let found = index.entry((two[0], two[1])).or_default();
-                if found.last() != Some(&number) {
-                    found.push(number);
-                }
-            }
         }
         Self {
-            index,
+            index: Index::new(items),
             briefs,
             sketches,
         }
@@ -66,20 +88,15 @@ impl Nearby {
 
     /// `item` 里每一种“连着的两个字”各出现在哪些段，短的在前。
     pub(crate) fn lists(&self, item: &Item) -> Vec<&[u32]> {
-        let mut twos: Vec<_> = item.key().windows(2).map(|two| (two[0], two[1])).collect();
-        twos.sort_unstable();
-        twos.dedup();
-        let lists = twos.iter().filter_map(|two| self.index.get(two));
-        let mut lists: Vec<_> = lists.map(Vec::as_slice).collect();
+        let mut lists: Vec<_> = self.index.lists(item).collect();
         lists.sort_by_key(|list| list.len());
         lists
     }
 
     /// 查一遍 `item` 的字要看多少处。
     pub(crate) fn lookups(&self, item: &Item) -> usize {
-        let twos = item.key().windows(2);
-        let list = |two: &[char]| self.index.get(&(two[0], two[1])).map_or(0, Vec::len);
-        twos.map(list).sum()
+        let twos = item.key().array_windows();
+        twos.map(|two| self.index.of(two).len()).sum()
     }
 
     /// 和 `item` 有两字相连相同的段，不保证排好次序。
@@ -117,10 +134,8 @@ impl Nearby {
         let mut found = Vec::new();
         seen.now += 1;
         seen.times.resize(self.len(), 0);
-        for two in item.key().windows(2) {
-            let Some(mut list) = self.index.get(&(two[0], two[1])).map(Vec::as_slice) else {
-                continue;
-            };
+        for two in item.key().array_windows() {
+            let mut list = self.index.of(two);
             if range.len() < self.len() {
                 let place = |at: usize| list.partition_point(|&other| (other as usize) < at);
                 list = &list[place(range.start)..place(range.end)];
@@ -193,35 +208,107 @@ impl Numbers {
     pub(crate) fn of(&self, at: usize) -> &[u32] {
         &self.all[self.ends[at] as usize..self.ends[at + 1] as usize]
     }
+
+    /// 反过来：`count` 个编号各出现在哪些段。
+    fn turned(&self, count: usize) -> Self {
+        let mut ends = vec![0; count + 1];
+        self.all.iter().for_each(|&one| ends[one as usize + 1] += 1);
+        for at in 0..count {
+            ends[at + 1] += ends[at];
+        }
+        let mut next = ends.clone();
+        let mut all = vec![0; self.all.len()];
+        for at in 0..self.ends.len() - 1 {
+            for &one in self.of(at) {
+                let place = &mut next[one as usize];
+                all[*place as usize] = at as u32;
+                *place += 1;
+            }
+        }
+        Self { ends, all }
+    }
 }
 
-/// 拿一段和许多段比，不看次序各有几个字相同。
-pub(crate) struct Common {
+/// 拿一段和对面的许多段比，不看次序各有几个字相同。每一对只数一次。
+pub(crate) struct Common<'n> {
+    theirs: &'n Numbers,
+    /// 每个编号在对面哪些段里。
+    owners: Numbers,
+    /// 正在比的这一段的编号。
+    own: &'n [u32],
     /// 每个编号最近一次出现在第几轮的那一段里。
     rounds: Vec<u32>,
     now: u32,
+    /// 对面每一段最近是第几轮数的，数出来多少。
+    known: Vec<(u32, u32)>,
+    /// 最近是第几轮把对面一起数完的。
+    swept: u32,
 }
 
-impl Common {
-    pub(crate) fn new(letters: &Letters) -> Self {
+impl<'n> Common<'n> {
+    pub(crate) fn new(letters: &Letters, theirs: &'n Numbers) -> Self {
+        let count = letters.0.len();
         Self {
-            rounds: vec![0; letters.0.len()],
+            theirs,
+            owners: theirs.turned(count),
+            own: &[],
+            rounds: vec![0; count],
             now: 0,
+            known: vec![(0, 0); theirs.ends.len() - 1],
+            swept: 0,
         }
     }
 
-    pub(crate) fn set(&mut self, one: &[u32]) {
+    pub(crate) fn set(&mut self, own: &'n [u32]) {
         self.now += 1;
-        one.iter()
+        self.own = own;
+        own.iter()
             .for_each(|&at| self.rounds[at as usize] = self.now);
     }
 
-    pub(crate) fn with(&self, other: &[u32]) -> usize {
-        count_work(1);
-        let same = other
-            .iter()
-            .filter(|&&at| self.rounds[at as usize] == self.now);
-        same.count()
+    /// 数第几段要看多少个字。
+    pub(crate) fn cost(&self, at: usize) -> usize {
+        if self.swept == self.now || self.known[at].0 == self.now {
+            0
+        } else {
+            self.theirs.of(at).len()
+        }
+    }
+
+    /// 对面全部一起数要看多少处。短段对很多长段时，比一段段数省得多。
+    pub(crate) fn sweep_cost(&self) -> usize {
+        let owners = |&one: &u32| self.owners.of(one as usize).len();
+        self.own.iter().map(owners).sum()
+    }
+
+    /// 对面全部一起数。
+    pub(crate) fn sweep(&mut self) {
+        count_work(self.sweep_cost());
+        self.swept = self.now;
+        for &one in self.own {
+            for &at in self.owners.of(one as usize) {
+                let (round, same) = &mut self.known[at as usize];
+                if *round != self.now {
+                    (*round, *same) = (self.now, 0);
+                }
+                *same += 1;
+            }
+        }
+    }
+
+    pub(crate) fn with(&mut self, at: usize) -> usize {
+        count_work(self.cost(at));
+        let (round, same) = &mut self.known[at];
+        if *round != self.now {
+            let shared = |&&one: &&u32| self.rounds[one as usize] == self.now;
+            *round = self.now;
+            *same = if self.swept == self.now {
+                0
+            } else {
+                self.theirs.of(at).iter().filter(shared).count() as u32
+            };
+        }
+        *same as usize
     }
 }
 
@@ -247,7 +334,7 @@ mod tests {
         let nearby = Nearby::new(&items);
         let mut letters = Letters::default();
         let numbers = letters.number(&items);
-        let (mut common, mut seen) = (Common::new(&letters), Seen::default());
+        let (mut common, mut seen) = (Common::new(&letters, &numbers), Seen::default());
         for (at, item) in items.iter().enumerate() {
             let twos: Vec<_> = item.key().windows(2).collect();
             let linked = |other: &&Item| other.key().windows(2).any(|two| twos.contains(&two));
@@ -256,9 +343,16 @@ mod tests {
             let mut found: Vec<_> = found.into_iter().map(|at| at as usize).collect();
             found.sort_unstable();
             assert_eq!((found, cut), (expected, None));
-            common.set(numbers.of(at));
+            for sweep in [false, true] {
+                common.set(numbers.of(at));
+                if sweep {
+                    common.sweep();
+                }
+                for (other, them) in items.iter().enumerate() {
+                    assert_eq!(common.with(other), most_in_common(item, them));
+                }
+            }
             for (other, them) in items.iter().enumerate() {
-                assert_eq!(common.with(numbers.of(other)), most_in_common(item, them));
                 assert_eq!(nearby.length(other), them.key().len());
                 assert_eq!(nearby.most_shared(item, other), item.most_shared(them));
             }
