@@ -49,8 +49,10 @@ pub(crate) const TITLE_PAGE_CHARS: usize = 30;
 /// 没有标题样式的，不成句的一行至多几个字才像标题。章回小说的回目最长二十三个字。
 pub(crate) const TITLE_CHARS: usize = 25;
 
-/// 落款一行至多几个字。再长就是正文。
-pub(crate) const COLOPHON_CHARS: usize = 40;
+/// 落款一行至多几个字，写得下初稿、改定两个日期和地点。再长就是正文。
+pub(crate) const COLOPHON_CHARS: usize = 80;
+/// 题目认不出的一则说明、附注至多几段话。再多，正文里的“四个字是：……”也会当成它的题目。
+pub(crate) const NOTE_PARAGRAPHS: usize = 2;
 /// 篇末“作者”“（全书完）”这样不成句的行至多几个字；落款后面的几行合起来也不能再多。
 pub(crate) const SIGNATURE_CHARS: usize = 12;
 /// 日期旁边没有写明“写于、记于”时至多几个字，像一个人名。再长的看不准，成句的是叙事的话。

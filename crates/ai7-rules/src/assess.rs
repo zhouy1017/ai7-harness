@@ -9,9 +9,11 @@
 //! 3. 今天才有的东西（1979 年以后的落款，民国时还没有的事物）都写进依据，写明在哪一章，不改变档位。
 //!    只防着一件事：今人加的章再长，也不能把旧作的旧痕迹冲淡。除开这些章再看一遍，看得出是旧作的，
 //!    剩下的几章都照原貌保留。
-//! 4. 写作年代只看书末、篇末写明的落款，拿不准就空着，看到的年份都写进依据。落款是作者的还是后人序跋的，
+//! 4. 写作年代只看书末、篇末写明的落款，拿不准就空着；篇末读得出的年份都写进依据。落款是作者的还是后人序跋的，
 //!    题目上不一定看得出，所以：
 //!    - 落款要管得到差不多全书。一两篇落了款的，别的只能有一张扉页；三篇以上看得出是作者的习惯，九成就算。
+//!      没有落款的序跋也算在“别的”里，旧作可能就夹在它那一章。
+//!    - 落款前几段里有一个题目（“按：……”），或者旁边另起一行写着认不出的名字，说不准是谁的，空着。
 //!    - 几处年份要连得上，最晚的一年不能只有一两篇写着。
 //!    - 别处还有一行日期对不上，序跋写得比正文还早，或者正文说到了那时没有的事物，就空着。
 //!    - 有回目、文言的书，落款多半是后人写的，空着。
@@ -38,8 +40,8 @@ use crate::{
     context::{Context, Form, Paragraph, is_verse, spans},
     matching::{Edges, Text},
     tuning::{
-        CLASSICAL_PER_THOUSAND, CLASSICAL_TIMES, EARLY_BEFORE, HABIT, OLD_KINDS, OLD_TIMES,
-        RETURNS, SIGNED_PERCENT, TITLE_CHARS, TITLE_PAGE_CHARS, TODAY_FROM, YEARS_APART,
+        CLASSICAL_PER_THOUSAND, CLASSICAL_TIMES, EARLY_BEFORE, HABIT, NOTE_PARAGRAPHS, OLD_KINDS,
+        OLD_TIMES, RETURNS, SIGNED_PERCENT, TITLE_CHARS, TITLE_PAGE_CHARS, TODAY_FROM, YEARS_APART,
     },
 };
 
@@ -342,8 +344,9 @@ fn written(sections: &[Section], work: &Seen, todays: bool) -> Option<RangeInclu
     };
     // 别处还有一行日期对不上的，也空着。
     let agree = |(one, year): (&Dated, u16)| {
-        // 今天写的书里，正文里早年的日期是故事里的，除非它也像落款。
-        let told = today && year < TODAY_FROM && !one.closing && !one.line.signed;
+        // 叙述里的不算；今天写的书里，正文里早年的日期是故事里的，除非它也像落款。
+        let told = one.line.told || today && year < TODAY_FROM && !one.line.signed;
+        let told = told && !one.closing;
         told || !one.line.partial && years.contains(&year)
     };
     let dates = sections.iter().flat_map(Section::years);
@@ -373,8 +376,8 @@ fn signed(
     for (section, piece) in pieces {
         let dates = section.years();
         let dates = dates.filter(|(one, _)| piece.at.contains(&one.nth) && one.is_colophon());
-        // 不分章的，看到序跋的落款才知道它完了：后面可能接着正文，题目认不出，或者没有题目。
-        if piece.beside && (section.chapter.is_some() || dates.clone().next().is_some()) {
+        // 看到序跋的落款才知道它完了：后面可能接着正文，题目认不出，或者没有题目，分了章也一样。
+        if piece.beside && dates.clone().next().is_some() {
             next = None;
             continue;
         }
@@ -484,11 +487,17 @@ fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
         let mut from: Vec<usize> = (0..held.len()).filter(title).collect();
         from.push(held.len());
         for two in from.windows(2) {
-            let (at, title) = (two[0]..two[1], held[two[0]]);
-            let beside = is_beside(held[0]) || is_beside(title);
+            let (at, title) = (two[0]..two[1], &held[two[0]].text);
+            let beside = is_beside(held, 0) || is_beside(held, two[0]);
             let lines = held[at.clone()].iter().filter(|one| !blank(one));
-            appendix |= beside && title.text.contains("附") && lines.count() == 1;
+            appendix |= beside && !prose(title) && title.contains("附") && lines.count() == 1;
             let beside = beside || appendix;
+            // 带着年份的叙述，只留篇末的，后面至多还有一两段附注。
+            let ends = at.start + colophon::begins(&held[at.clone()]);
+            section.dates.retain(|one| {
+                let inside = at.start <= one.nth && one.nth + NOTE_PARAGRAPHS + 1 < ends;
+                !inside || !one.line.told || one.closing
+            });
             for one in &mut section.dates {
                 one.beside |= beside && at.contains(&one.nth);
             }
@@ -498,10 +507,17 @@ fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
     sections
 }
 
-/// 是序跋、说明、附录的题目。
-fn is_beside(title: &Paragraph) -> bool {
+/// 是序跋、说明、附录的题目，或者题目和话写在一段里：“重印说明：……”
+fn is_beside(held: &[&Paragraph], nth: usize) -> bool {
+    let title = held[nth];
     let text = title.text.as_str();
-    (title.form == Form::Heading || !prose(text)) && !is_chapter(text) && colophon::beside(text)
+    let text = if title.form == Form::Heading || !prose(text) {
+        text
+    } else {
+        let next = held.get(nth + 1).map_or("", |one| &one.text);
+        colophon::label(text, next).unwrap_or_default()
+    };
+    !is_chapter(text) && colophon::beside(text)
 }
 
 /// 编了号的章总是正文，哪怕是“第一章　序”。
@@ -510,29 +526,33 @@ fn is_chapter(title: &str) -> bool {
 }
 
 /// 不知道分章时，这一段是不是一篇的开头：标题，或者正文前后的一行短话。旧诗、白文一行一行都不像正文，
-/// 它的题目要看前面那一段。带着年份的一行，后面接着正文的才像题目：“民国二十六年的汉口码头”。
+/// 它的题目要看前面那一段。带着年份的一行，后面接着正文的才像题目：“民国二十六年的汉口码头”。写明是说明、附记的，
+/// 和话写在一段里也算。
 fn starts(held: &[&Paragraph], nth: usize) -> bool {
     let title = held[nth];
     if title.form == Form::Heading {
         return true;
     }
-    if blank(title) || prose(&title.text) {
+    if blank(title) {
         return false;
     }
-    let dated = |one: &Paragraph| !colophon::read(&one.text).years.is_empty();
+    if prose(&title.text) {
+        return is_beside(held, nth);
+    }
+    let dated = |one: &Paragraph| colophon::is_date(&one.text);
     let before = held[..nth].iter().rfind(|one| !blank(one));
     let Some(next) = held[nth + 1..].iter().find(|one| !blank(one)) else {
         return false;
     };
     let line = colophon::read(&title.text);
-    // “一九三五年重印说明”是题目，“一九三五年六月”是落款。
-    let title = line.loose || line.edited || colophon::beside(&title.text);
-    if dated(next) || !line.years.is_empty() && !title {
+    // “一九三五年重印说明”“鲁迅的一九三五年”是题目，“一九三五年六月”是落款。
+    let years = !line.years.is_empty();
+    let title = colophon::beside(&title.text)
+        || years && (line.loose || line.edited || title.text.contains('的'));
+    if dated(next) || years && !title {
         return false;
     }
-    prose(&next.text)
-        || line.years.is_empty()
-            && before.is_some_and(|one| prose(&one.text) || dated(one) && title)
+    prose(&next.text) || !years && before.is_some_and(|one| prose(&one.text) || dated(one) && title)
 }
 
 fn blank(one: &Paragraph) -> bool {
