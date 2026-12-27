@@ -51,7 +51,8 @@ fn a_second_try_has_its_own_name() {
 
     // 没开始就作废了的，名字也用过了。
     room.standard = sample("normal").order.work.standard().cloned();
-    let plan = room.plan(json!([order("a", "close-check", "ch1", "E1")]));
+    let check = order("a", "close-check", "ch1", "E1");
+    let plan = room.plan(json!({"orders": [check], "drop": ["standard"]}));
     assert_eq!(plan.withdrawn, [OrderKey("standard".into())]);
     room.keep(plan);
     room.standard = None;

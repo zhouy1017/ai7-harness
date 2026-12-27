@@ -98,7 +98,7 @@ impl Layout {
     }
 
     pub fn overlap(&self, one: &[Span], other: &[Span]) -> bool {
-        !self.common(one, other).is_empty()
+        touching(&self.ranges(one), &self.ranges(other))
     }
 
     /// `inner` 是不是整个在 `outer` 里。有一处不在这一版里的不算。
@@ -185,7 +185,7 @@ impl Layout {
     }
 
     /// 排好、并好、不重叠的几段。
-    fn ranges(&self, spans: &[Span]) -> Vec<Range<u64>> {
+    pub(super) fn ranges(&self, spans: &[Span]) -> Vec<Range<u64>> {
         merged(spans.iter().filter_map(|span| self.range(span)).collect())
     }
 
@@ -206,6 +206,20 @@ impl Layout {
             })
             .collect()
     }
+}
+
+/// 两列排好的，有没有碰着的。
+pub(super) fn touching(mut one: &[Range<u64>], mut other: &[Range<u64>]) -> bool {
+    while let ([mine, rest @ ..], [theirs, others @ ..]) = (one, other) {
+        if mine.end <= theirs.start {
+            one = rest;
+        } else if theirs.end <= mine.start {
+            other = others;
+        } else {
+            return true;
+        }
+    }
+    false
 }
 
 /// 排好，挨着的、重叠的并成一段。空的不要。

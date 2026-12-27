@@ -1,10 +1,10 @@
-//! 重排：只有四种情况，不动发出去的和做完的；没有进展先提醒，再重排，第三次停下。
+//! 重排：什么时候叫，旧单照模块说明里的表怎么办，数从几起，谁等谁，什么也不悄悄丢。
 
-use ai7_agent::planner::{Basis, Lack, Ref, first_standard};
-use ai7_protocol::work::{
-    order::GapWhy,
-    status::{Refusal, ReplanWhy},
+use ai7_agent::planner::{
+    Basis, Halt, Ref, first_standard,
+    tuning::{SEND_BACK_CHARS, STALL_REPLANS},
 };
+use ai7_protocol::work::status::{Refusal, ReplanWhy};
 
 use super::*;
 
@@ -22,54 +22,60 @@ fn started() -> Room {
     room
 }
 
-fn stop(room: &mut Room, key: &str, why: GapWhy) {
+/// 停着，因为这个。`begun` 是开始做过没有。
+fn stop(room: &mut Room, key: &str, begun: bool, why: GapWhy) {
     let old = room.order(key);
-    old.begun = true;
+    old.begun = begun;
     old.status.state = TaskState::Interrupted;
     old.status.why = Some(why);
 }
 
-/// 这张单答坏了、被拦下了：没核的写成缺口，排在后面。
-fn give_up(room: &mut Room, key: &str, why: GapWhy) {
-    stop(room, key, why.clone());
-    leave(room, key, why);
-}
-
-/// 把这张单没核的写成缺口。
-fn leave(room: &mut Room, key: &str, why: GapWhy) {
-    let old = &room.order(key).order;
-    let (order, spans) = (old.key.clone(), old.spans.clone());
-    let step = None;
-    let gap = Gap { step, spans, why };
-    room.gaps.push(OpenGap { order, gap });
-}
-
-/// 照看出来的停下：没有进展的那几张，和等着它们、还没有做过的。返回停了哪几支。
-fn halt(room: &mut Room) -> Vec<String> {
+/// 照看出来的停下：没有进展的那几张，和等着它们的。
+fn halt(room: &mut Room) -> Vec<Halt> {
     let halts = room.look().stop;
-    for halt in &halts {
-        give_up(room, &halt.order.0, GapWhy::NoProgress {});
-        for key in &halt.behind {
-            let order = halt.order.clone();
-            let begun = room.order(&key.0).begun;
-            give_up(room, &key.0, GapWhy::Blocked { order });
-            room.order(&key.0).begun = begun;
+    for Halt { order, gap, behind } in &halts {
+        stop(room, &order.0, true, GapWhy::NoProgress {});
+        room.leave(&order.0, std::slice::from_ref(gap));
+        for key in behind {
+            let old = room.order(&key.0);
+            let (begun, spans) = (old.begun, old.order.spans.clone());
+            let why = GapWhy::Blocked {
+                order: order.clone(),
+            };
+            stop(room, &key.0, begun, why.clone());
+            let step = None;
+            room.leave(&key.0, &[Gap { step, spans, why }]);
         }
     }
-    halts.into_iter().map(|one| one.order.0).collect()
+    halts
 }
 
-/// 这张新单接着哪几张没有进展的做。
+fn refused() -> GapWhy {
+    let refusal = Refusal::WindowExhausted;
+    GapWhy::Refused { refusal }
+}
+
+/// 退回来的几条，各是为什么。
 #[track_caller]
-fn goes_on(room: &Room, orders: &Value, key: &str) -> Vec<String> {
-    let plan = room.plan(orders.clone());
-    let from = named(&plan, key).continues.iter();
-    from.map(|key| key.0.clone()).collect()
+fn whys(room: &Room, said: Value) -> Vec<String> {
+    let found = problems(room.check(said)).into_iter();
+    found.map(|one| one.why).collect()
 }
 
-fn refs(room: &Room, key: &str) -> Vec<Ref> {
-    let refs = &room.basis.refs[&OrderKey(key.into())];
-    refs.iter().copied().collect()
+fn names(keys: &[OrderKey]) -> Vec<&str> {
+    keys.iter().map(|key| key.0.as_str()).collect()
+}
+
+/// 这张单现在等谁：新排的，或者留着的旧单里要改的。
+fn waits(plan: &Plan, key: &str) -> Vec<String> {
+    let new = plan.orders.iter().map(|one| &one.order);
+    let mut new = new.filter(|one| one.key.0 == key);
+    let mut old = plan.waits.iter().filter(|one| one.order.0 == key);
+    let on = match new.next() {
+        Some(one) => &one.depends_on,
+        None => &old.next().unwrap().depends_on,
+    };
+    names(on).into_iter().map(str::to_owned).collect()
 }
 
 /// 照计划往下做的时候，什么也不用动。
@@ -86,34 +92,25 @@ fn nothing_happens_while_the_plan_holds() {
     assert_eq!(room.look(), Look::default());
 }
 
-/// 停放的单后面有单等着才重排；等额度、存不下的处理完还会接着做，不算。
+/// 停放的单后面有单等着才重排；等额度、存不下的处理完还会接着做，不算；开不了工的一样挡着后面。
 #[test]
 fn a_parked_order_that_blocks_others_replans() {
-    for (key, why, replan) in [
-        ("b", GapWhy::SameError {}, true),
-        ("b", GapWhy::NoModel {}, true),
-        ("b", GapWhy::BadAnswer {}, true),
+    let need = Need::ToolLoop;
+    for (key, begun, why, replan) in [
+        ("b", true, GapWhy::SameError {}, true),
+        ("b", true, GapWhy::NoModel {}, true),
+        ("b", true, GapWhy::BadAnswer {}, true),
+        ("b", false, GapWhy::ToolMissing { need }, true),
         // 没有单等着 c。
-        ("c", GapWhy::SameError {}, false),
-        (
-            "b",
-            GapWhy::Refused {
-                refusal: Refusal::RateLimited,
-            },
-            false,
-        ),
-        (
-            "b",
-            GapWhy::Refused {
-                refusal: Refusal::BalanceExhausted,
-            },
-            false,
-        ),
-        ("b", GapWhy::ModelMissing {}, false),
-        ("b", GapWhy::StorageFailed {}, false),
+        ("c", true, GapWhy::SameError {}, false),
+        ("b", true, refused(), false),
+        ("b", false, refused(), false),
+        ("b", true, GapWhy::StorageFailed {}, false),
+        // 编辑已经知道了。
+        ("b", true, GapWhy::NoProgress {}, false),
     ] {
         let mut room = started();
-        stop(&mut room, key, why.clone());
+        stop(&mut room, key, begun, why.clone());
         let expected: &[_] = if replan { &[ReplanWhy::Blocked] } else { &[] };
         assert_eq!(room.look().replan, expected, "{key} {why:?}");
     }
@@ -122,32 +119,6 @@ fn a_parked_order_that_blocks_others_replans() {
         room.order("b").status.state = state;
         assert_eq!(room.look().replan, [ReplanWhy::Blocked], "{state:?}");
     }
-}
-
-/// 为停放的单重排过一次，同一张不再叫重排。
-#[test]
-fn the_same_stop_does_not_replan_twice() {
-    let mut room = started();
-    stop(&mut room, "b", GapWhy::SameError {});
-    let plan = room.plan(json!([
-        order("d-2", "reconcile", "book", "E1"),
-        after("r-2", "report", "book", "E1", &["a", "d-2"]),
-    ]));
-    assert_eq!(plan.basis.replanned, [ReplanWhy::Blocked]);
-    let gone: Vec<_> = plan.withdrawn.iter().map(|key| key.0.as_str()).collect();
-    assert_eq!(gone, ["c", "d", "r"]);
-    let waiting = room.order("d").order.clone();
-    room.keep(plan);
-    assert_eq!(room.look(), Look::default());
-    // 作废的那张还没有收掉，还挂着等 b，也不为它再排一次。
-    let mut left = room.order("d-2").clone();
-    left.order = waiting;
-    room.orders.push(left);
-    assert_eq!(room.look(), Look::default());
-    room.orders.pop();
-    // 换一张停放了，再重排。
-    stop(&mut room, "d-2", GapWhy::NoModel {});
-    assert_eq!(room.look().replan, [ReplanWhy::Blocked]);
 }
 
 /// 新的没有定的事：计划里没有人会去定的才重排；已经排了核对、说的又在它的范围里的不用。
@@ -171,7 +142,7 @@ fn a_new_question_outside_the_plan_replans() {
     assert_eq!(room.look().replan, [ReplanWhy::NewQuestions]);
 
     // 照着它重排过，就不再是新的，哪怕模型没有接。
-    let mut again = room.with(json!([after("r-2", "report", "book", "E1", &["d"])]));
+    let mut again = room.with(json!([]));
     assert_eq!(again.basis.replanned, [ReplanWhy::NewQuestions]);
     assert_eq!(again.look(), Look::default());
     again.wonder(2, &two, Some("a"));
@@ -204,6 +175,17 @@ fn a_question_out_of_reach_replans() {
                 &[]
             };
             assert_eq!(room.look().replan, expected, "{name} {at:?}");
+        }
+        if name == "reread" {
+            // 核过了的不会回头再看；记着缺口的不算核过，等额度回来还要去。
+            room.questions.clear();
+            room.wonder(1, &[chapter(1)], None);
+            room.run("a", 0);
+            room.order("a").checked = vec![chapter(1)];
+            assert_eq!(room.look().replan, [ReplanWhy::NewQuestions]);
+            let (step, spans, why) = (None, vec![chapter(1)], refused());
+            room.leave("a", &[Gap { step, spans, why }]);
+            assert_eq!(room.look().replan, []);
         }
     }
 }
@@ -248,20 +230,51 @@ fn the_first_plan_is_not_a_replan() {
     assert_eq!(room.look().replan, [ReplanWhy::RequestChanged]);
 }
 
+/// 停滞的、跟着别的一起停的、开不了工的核对，都不会去定，别等它。
+#[test]
+fn an_order_that_will_not_run_settles_nothing() {
+    let key = || OrderKey("b".into());
+    let need = Need::ToolLoop;
+    type Break = fn(&mut Room);
+    let going: [(Break, bool); 4] = [
+        (|_| {}, false),
+        (|room| stop(room, "d", false, refused()), false),
+        (|room| room.run("d", 1), false),
+        (|room| room.run("d", 2), true),
+    ];
+    for (at, (change, asks)) in going.into_iter().enumerate() {
+        let mut room = started();
+        room.wonder(1, &[chapter(2)], None);
+        change(&mut room);
+        let asked = room.look().replan.contains(&ReplanWhy::NewQuestions);
+        assert_eq!(asked, asks, "{at}");
+    }
+    for why in [
+        GapWhy::Blocked { order: key() },
+        GapWhy::ToolMissing { need },
+    ] {
+        let mut room = started();
+        room.wonder(1, &[chapter(2)], None);
+        stop(&mut room, "d", false, why.clone());
+        assert!(
+            room.look().replan.contains(&ReplanWhy::NewQuestions),
+            "{why:?}"
+        );
+    }
+}
+
 /// 编辑加了一条、改了一条、撤回一条，都重排；重排完就不再叫。
 #[test]
 fn a_changed_request_replans() {
     let mut room = started();
     room.say("标点也看看。");
     assert_eq!(room.look().replan, [ReplanWhy::RequestChanged]);
-    let left = room.refused(json!([]));
-    assert_eq!(left, [("E_REQUEST_LEFT_OUT", "orders".to_owned())]);
     let mut room = room.with(json!([order("e", "scan", "book", "E1 E2")]));
     assert_eq!(room.look(), Look::default());
 
     room.requests[1].withdrawn = true;
     assert_eq!(room.look().replan, [ReplanWhy::RequestChanged]);
-    let mut room = room.with(json!([order("f", "scan", "ch3", "E1")]));
+    let mut room = room.with(json!([]));
     assert_eq!(room.look(), Look::default());
 
     // 还没重排就又撤回的，等于没有说过。
@@ -275,164 +288,605 @@ fn a_changed_request_replans() {
     assert_eq!(room.look().replan, [ReplanWhy::RequestChanged]);
 }
 
-/// 重排不动在做的和做完的；没开始的全作废；新单不同名，也不能换个名字重做一遍。
+/// 停滞：1 提醒，2 重排，3 停下。提醒说得出核过了哪里、还剩什么没有定。
 #[test]
-fn a_replan_leaves_what_has_begun_alone() {
+fn no_progress_reminds_then_replans_then_stops() {
     let mut room = started();
-    room.say("第四章也查。");
-    let kept: Vec<_> = room.orders[..2]
-        .iter()
-        .map(|old| old.order.clone())
-        .collect();
-    let before = [refs(&room, "a"), refs(&room, "b")];
+    room.order("b").checked = vec![span((5, 0), (6, 10))];
+    room.wonder(4, &[chapter(2)], Some("b"));
+    room.basis.questions.insert(4);
 
-    for (orders, code) in [
-        // 和旧单同名，没开始的也不行。
-        (
-            json!([order("a", "close-check", "ch4", "E2")]),
-            "E_DUP_ORDER_KEY",
-        ),
-        (
-            json!([order("c", "close-check", "ch4", "E2")]),
-            "E_DUP_ORDER_KEY",
-        ),
-        // 等一张作废了的。
-        (
-            json!([after("x", "close-check", "ch4", "E2", &["c"])]),
-            "E_DEPENDS_ON",
-        ),
-    ] {
-        let found = room.refused(orders.clone());
-        assert_eq!(found[0].0, code, "{orders}");
-    }
-    let fourth = || order("x", "close-check", "ch4", "E2");
-    for (what, again) in [
-        ("做过的", order("y", "close-check", "ch1", "E1")),
-        ("在做的", order("y", "close-check", "ch2", "E1")),
-    ] {
-        let found = room.refused(json!([fourth(), again]));
-        assert_eq!(found[0].0, "E_REPEATED", "{what}");
-    }
-    // 做完的那张忘了记“开始过”，也一样。
-    room.order("a").begun = false;
-    let again = order("y", "close-check", "ch1", "E1");
-    assert_eq!(room.refused(json!([fourth(), again]))[0].0, "E_REPEATED");
-    // 换一种做法、换一处，都行。
-    room.plan(json!([fourth(), order("y", "deep-read", "ch1", "E1")]));
-    let plan = room.plan(json!([
-        fourth(),
-        after("c-2", "close-check", "ch3", "E1", &["a", "b"]),
-    ]));
-    assert_eq!(plan.ended, []);
-    room.keep(plan);
-    assert!(unchanged(&kept, &room));
-    assert_eq!(room.orders.len(), 4);
-    assert_eq!([refs(&room, "a"), refs(&room, "b")], before);
-    // 编辑新提的要求，可以叫人把查过的再查一遍。
-    room.say("第一章再查一遍。");
-    room.plan(json!([
-        order("a-2", "close-check", "ch1", "E3"),
-        order("x-2", "close-check", "ch4", "E2"),
-    ]));
-}
-
-/// 作废的单不用再给回来，名字也永远不能再用：库里删不掉它。状态卡写明用过哪些，免得撞上。
-#[test]
-fn a_withdrawn_name_is_never_used_again() {
-    let mut room = Room::new(&["查前三章。"]).with(json!([
-        order("a", "close-check", "ch1", "E1"),
-        order("b", "close-check", "ch2", "E1"),
-        order("c", "close-check", "ch3", "E1"),
-    ]));
-    room.finish("a");
-    let next = |time: u32, refs: &str| {
-        json!([
-            order(&format!("b-{time}"), "close-check", "ch2", refs),
-            order(&format!("c-{time}"), "close-check", "ch3", refs),
-        ])
+    room.run("b", 1);
+    // 这一张的数是接过来的，自己还没有数过一次，不提醒。
+    room.order("c").status.stalled = 1;
+    let first = room.look();
+    let [remind] = &first.remind[..] else {
+        panic!("提醒一次：{first:#?}")
     };
-    room.say("标点也看看。");
-    let mut room = room.with(next(2, "E1 E2"));
-    room.say("人名也看看。");
-    for used in ["b", "c", "b-2", "c-2"] {
-        let mut orders = next(3, "E1 E2 E3");
-        orders[0]["key"] = json!(used);
-        let at = format!("orders[0]（“{used}”）.key");
-        assert_eq!(room.refused(orders), [("E_DUP_ORDER_KEY", at)]);
+    assert_eq!((first.replan.len(), first.stop.len()), (0, 0));
+    assert_eq!(remind.order.0, "b");
+    for part in ["第 2 章第 1 段到第 2 段", "单号 b", "Q4 第 4 件没有定的事"] {
+        assert!(remind.text.contains(part), "{}", remind.text);
     }
-    let mut room = room.with(next(3, "E1 E2 E3"));
-    room.say("数字也看看。");
-    let room = room.with(next(4, "E1 E2 E3 E4"));
-    assert_eq!(room.orders.len(), 3);
+
+    room.run("b", 2);
+    let second = room.look();
+    assert_eq!(second.replan, [ReplanWhy::Stalled]);
+    assert_eq!((second.remind.len(), second.stop.len()), (0, 0));
+
+    room.run("b", 3);
+    let third = room.look();
+    assert_eq!((third.replan.len(), third.remind.len()), (0, 0));
+    let halts = halt(&mut room);
+    let [stopped] = &halts[..] else {
+        panic!("停一支：{third:#?}")
+    };
+    assert_eq!(stopped.order.0, "b");
+    let gap = Gap {
+        step: None,
+        spans: vec![span((7, 0), (8, 10))],
+        why: GapWhy::NoProgress {},
+    };
+    assert_eq!(stopped.gap, gap);
+    // 等着它的、等着等它的一起停；不相干的 c 照做。
+    assert_eq!(names(&stopped.behind), ["d", "r"]);
+    // 停下以后，不再为它、也不为跟着停的几张重排。
     assert_eq!(room.look(), Look::default());
-    let card = super::cards::page(&room);
-    assert!(card.contains("b、b-2、b-3、c、c-2、c-3"), "{card}");
-    assert!(card.contains("共 3 张单，没开始 2，做完 1"), "{card}");
 }
 
-/// 一条要求只有没开始的单接着，那张作废了，就要有人另接：不然编辑的话悄悄丢了。
+/// 表里的一行：旧单 x 是哪一种，怎么弄成这样，没有提到它、去掉、新单顶替、说做不到、有新单等着它，各怎么样。
+/// “收”是合格而它不变，“作废”“收尾”是合格而它不再做，别的是退回的代码。
+type Row = (&'static str, fn(&mut Room), [&'static str; 5]);
+
+const OLD: &str = "E_OLD_ORDER";
+const LEFT: &str = "E_ORDER_LEFT_OUT";
+const DEAD: &str = "E_DEPENDS_ON";
+
+const TABLE: [Row; 16] = [
+    ("没开始", |_| {}, ["收", "作废", "作废", "收尾", "收"]),
+    (
+        "没开始，等额度",
+        |room| stop(room, "x", false, refused()),
+        ["收", "作废", "作废", "收尾", "收"],
+    ),
+    (
+        "跟着 z 一起停的",
+        |room| {
+            room.order("x").order.depends_on = vec![OrderKey("z".into())];
+            room.run("z", 3);
+            assert_eq!(names(&halt(room)[0].behind), ["x"]);
+        },
+        [DEAD, "作废", "作废", "收尾", DEAD],
+    ),
+    (
+        "开不了工",
+        |room| {
+            let need = Need::ToolLoop;
+            stop(room, "x", false, GapWhy::ToolMissing { need });
+        },
+        ["收", "收尾", "作废", "收尾", DEAD],
+    ),
+    ("在做", |room| room.run("x", 0), ["收", OLD, OLD, OLD, "收"]),
+    (
+        "没有进展一次",
+        |room| room.run("x", 1),
+        ["收", OLD, OLD, OLD, "收"],
+    ),
+    (
+        "在做，等额度",
+        |room| stop(room, "x", true, refused()),
+        ["收", OLD, OLD, OLD, "收"],
+    ),
+    (
+        "数是接来的，头一批还没有回来",
+        |room| {
+            room.run("x", 2);
+            room.order("x").counted = false;
+        },
+        ["收", OLD, OLD, OLD, "收"],
+    ),
+    (
+        "停滞",
+        |room| room.run("x", 2),
+        [LEFT, OLD, "收尾", "收尾", LEFT],
+    ),
+    (
+        "停放",
+        |room| stop(room, "x", true, GapWhy::SameError {}),
+        ["收", OLD, "收尾", "收尾", DEAD],
+    ),
+    (
+        "第三次停下",
+        |room| {
+            room.run("x", 3);
+            halt(room);
+        },
+        ["收", OLD, "收尾", "收尾", DEAD],
+    ),
+    (
+        "没做成",
+        |room| room.order("x").status.state = TaskState::Failed,
+        ["收", OLD, "收", "收", DEAD],
+    ),
+    (
+        "没做成，第三次",
+        |room| {
+            room.run("x", 3);
+            room.order("x").status.state = TaskState::Failed;
+        },
+        ["收", OLD, "收", "收", DEAD],
+    ),
+    (
+        "取消",
+        |room| room.order("x").status.state = TaskState::Cancelled,
+        ["收", OLD, "收", "收", DEAD],
+    ),
+    ("做完", |room| room.finish("x"), ["收", OLD, OLD, OLD, "收"]),
+    (
+        "做完，有缺口",
+        |room| {
+            room.run("x", 1);
+            room.end("x");
+        },
+        ["收", OLD, OLD, OLD, "收"],
+    ),
+];
+
+/// 旧单的每一种 × 新计划提到它的每一种，照表办；没有提到的别的旧单，不管收了什么，一样不变。
 #[test]
-fn a_request_does_not_leave_with_a_withdrawn_order() {
+fn old_orders_are_treated_as_the_table_says() {
+    let n = || order("n", "deep-read", "ch2", "E1");
+    let cannot =
+        json!([{"need": "看原稿", "why": "字认不出", "gap_ref": ["E1"], "instead_of": ["x"]}]);
+    let said = [
+        json!([]),
+        json!({"drop": ["x"]}),
+        json!([instead(n(), &["x"])]),
+        json!({"cannot_do": cannot}),
+        json!([after("n", "report", "ch2", "E1", &["x"])]),
+    ];
+    for (what, change, expected) in TABLE {
+        let mut room = Room::new(&["查全书。"]).with(json!([
+            order("k", "scan", "book", "E1"),
+            order("x", "close-check", "ch2", "E1"),
+            order("z", "close-check", "ch4", "E1"),
+        ]));
+        change(&mut room);
+        for (said, expected) in said.iter().zip(expected) {
+            let got = match room.check(said.clone()) {
+                Outcome::Planned(plan) => {
+                    let x = [OrderKey("x".into())];
+                    let got = match (&plan.withdrawn[..], &plan.ended[..]) {
+                        ([], []) => "收",
+                        (gone, []) if gone == x => "作废",
+                        ([], gone) if gone == x => "收尾",
+                        other => panic!("{what} {said}：{other:?}"),
+                    };
+                    assert_eq!(plan.waits, [], "{what} {said}");
+                    let mut now = Room::new(&["查全书。"]);
+                    (now.orders, now.gaps) = (room.orders.clone(), room.gaps.clone());
+                    now.keep(*plan);
+                    let others = |room: &Room| -> Vec<_> {
+                        let kept = |old: &&Existing| got == "收" || old.order.key.0 != "x";
+                        let old = room.orders.iter().filter(kept);
+                        old.filter(|old| old.order.key.0 != "n").cloned().collect()
+                    };
+                    assert_eq!(others(&now), others(&room), "{what} {said}");
+                    let refs = |basis: &Basis, key: &str| basis.refs[&OrderKey(key.into())].clone();
+                    for key in ["k", "z"] {
+                        assert_eq!(refs(&now.basis, key), refs(&room.basis, key));
+                    }
+                    got
+                }
+                other => {
+                    let found = problems(other);
+                    assert_eq!(found.len(), 1, "{what} {said}：{found:#?}");
+                    found[0].code
+                }
+            };
+            assert_eq!(got, expected, "{what} {said}");
+        }
+    }
+}
+
+/// 不认识的、写重了的旧单退回；一张旧单又去掉又顶替，照顶替的接，不要求接全。
+#[test]
+fn an_old_order_is_named_as_it_is() {
+    let room = started();
+    let found = problems(room.check(json!({"drop": ["c", "zz", "c"]})));
+    let found: Vec<_> = found.iter().map(|one| (one.code, &*one.at)).collect();
+    let zz = ("E_OLD_ORDER", "drop[1]");
+    assert_eq!(found, [("E_UNKNOWN_FIELD", "drop[2]"), zz]);
+    // 作废了的不在了，新单也不能用它的名字。
+    let plan = room.plan(json!({"drop": ["c"]}));
+    let mut room = room;
+    room.keep(plan);
+    assert_eq!(room.refused(json!({"drop": ["c"]}))[0].0, "E_OLD_ORDER");
+    let again = json!([order("c", "scan", "ch3", "E1")]);
+    let at = "orders[0]（“c”）.key".to_owned();
+    assert_eq!(room.refused(again), [("E_DUP_ORDER_KEY", at)]);
+    let page = super::cards::page(&room);
+    assert!(page.contains("不能再用的名字：c。"), "{page}");
+}
+
+/// 没开始的有人顶替，它管的几章要接全：几张合起来接全也行；不要了的写明去掉。
+#[test]
+fn a_chapter_does_not_leave_with_a_replaced_order() {
+    let mut room = Room::new(&["查全书。"]).with(json!([
+        order("k", "scan", "book", "E1"),
+        order("x", "close-check", "ch1 ch2 ch3", "E1"),
+        order("y", "reconcile", "book", "E1"),
+    ]));
+    let n = |key: &str, scope: &str| instead(order(key, "deep-read", scope, "E1"), &["x"]);
+    let left = "x 还没有开始，顶替它的没有接全：第 1 章第 1 段到第 4 段、第 3 章第 1 段到第 4 段";
+    assert_eq!(whys(&room, json!([n("n", "ch2")])), [left]);
+    let plan = room.plan(json!([n("n", "ch2"), n("m", "ch1 ch3")]));
+    assert_eq!(names(&plan.withdrawn), ["x"]);
+    let plan = room.plan(json!({"orders": [n("n", "ch2")], "drop": ["x"]}));
+    assert_eq!(names(&plan.withdrawn), ["x"]);
+    assert_eq!(names(&named(&plan, "n").instead_of), ["x"]);
+    // 不按段读的，管的是它对着的那一整样。
+    let part = instead(order("n", "reconcile", "ch1", "E1"), &["y"]);
+    assert_eq!(room.refused(json!([part]))[0].0, "E_ORDER_LEFT_OUT");
+    // 做过几步的不用接全，说了做不到的也不用：到此为止，没核的几章是它的缺口。
+    let cannot = json!({"cannot_do":
+        [{"need": "看原稿", "why": "字认不出", "gap_ref": ["E1"], "instead_of": ["x"]}]});
+    assert_eq!(names(&room.plan(cannot).ended), ["x"]);
+    room.run("x", 2);
+    room.order("x").checked = vec![chapter(1)];
+    let mut room = room.with(json!([n("n", "ch2")]));
+    let gaps: Vec<_> = room.gaps.iter().map(|one| &one.gap.spans[..]).collect();
+    assert_eq!(gaps, [[span((5, 0), (12, 10))]]);
+    assert_eq!(room.order("x").status.state, TaskState::DoneWithGaps);
+}
+
+/// 等着旧单的都改等顶替它的那几张：一张换几张、几张换一张、隔着一张、新单写着旧单的名字，都换。
+#[test]
+fn whoever_waited_for_an_old_order_waits_for_its_heirs() {
+    let mut room = started();
+    room.run("b", 2);
+    room.order("d").order.depends_on = ["a", "b", "c"].map(|key| OrderKey(key.into())).to_vec();
+    let read =
+        |key: &str, scope: &str, olds: &[&str]| instead(order(key, "deep-read", scope, "E1"), olds);
+    let plan = room.plan(json!([read("m", "ch2 ch3", &["b", "c"])]));
+    assert_eq!(waits(&plan, "d"), ["a", "m"]);
+    assert_eq!(plan.waits.len(), 1, "r 等的还是 d，不用改");
+    let plan = room.plan(json!([
+        read("m", "ch2", &["b"]),
+        instead(order("n", "scan", "ch2 ch3", "E1"), &["b", "c"]),
+        after("p", "archive", "book", "E1", &["b", "m"]),
+    ]));
+    assert_eq!(waits(&plan, "d"), ["a", "m", "n"]);
+    assert_eq!(waits(&plan, "p"), ["m", "n"]);
+
+    // d 自己也换了，它写着等 b：两头都换。
+    let mut d = after("d-2", "reconcile-and-keep", "book", "E1", &["a", "b"]);
+    d["instead_of"] = json!(["d"]);
+    let plan = room.plan(json!([read("m", "ch2", &["b"]), d]));
+    assert_eq!(
+        (waits(&plan, "d-2"), waits(&plan, "r")),
+        (vec!["a".to_owned(), "m".to_owned()], vec!["d-2".to_owned()],)
+    );
+    room.keep(plan);
+    let on = &room.order("r").order.depends_on;
+    assert_eq!(names(on), ["d-2"]);
+
+    // 换完绕成了圈，说得出是哪几张。
+    let mut room = started();
+    room.run("b", 2);
+    let mut m = after("m", "deep-read", "ch2", "E1", &["r"]);
+    m["instead_of"] = json!(["b"]);
+    let found = problems(room.check(json!([m])));
+    assert_eq!(found[0].code, "E_CYCLE_OR_RECURSION");
+    assert_eq!(found[0].why, "d、r、m 互相等着，谁也开不了头");
+}
+
+/// 还等着一张不会做完的，退回，等着的几张一次说全：换掉它、去掉等的、另排，都行。
+#[test]
+fn nothing_waits_for_an_order_that_will_not_finish() {
+    let mut room = started();
+    stop(&mut room, "b", true, GapWhy::SameError {});
+    let told = "b 停下了，不会再往下做，d、r 还等着它";
+    let found = problems(room.check(json!([])));
+    assert_eq!(found[0].why, told);
+    assert!(found[0].next.contains("drop") && found[0].next.contains("instead_of"));
+    let cannot = |olds: &[&str]| json!([{"need": "看原稿", "why": "字认不出", "gap_ref": ["E1"], "instead_of": olds}]);
+    let left = whys(&room, json!({"cannot_do": cannot(&["b"])}));
+    assert_eq!(left, ["b 这次不再做了，d、r 还等着它"]);
+    assert_eq!(
+        whys(&room, json!({"drop": ["d"]})),
+        ["d 这次不再做了，r 还等着它"]
+    );
+
+    let read = || instead(order("b-2", "deep-read", "ch2", "E1"), &["b"]);
+    for (said, left) in [
+        (json!({"drop": ["d", "r"]}), vec![]),
+        (
+            json!({"cannot_do": cannot(&["b", "d", "r"])}),
+            vec!["b", "d", "r"],
+        ),
+        (json!([read()]), vec!["b"]),
+    ] {
+        let mut room = started();
+        stop(&mut room, "b", true, GapWhy::SameError {});
+        let plan = room.plan(said.clone());
+        assert_eq!(plan.basis.replanned, [ReplanWhy::Blocked]);
+        assert_eq!(names(&plan.ended), left, "{said}");
+        room.keep(plan);
+        // 为它重排过，不再叫。
+        assert_eq!(room.look(), Look::default(), "{said}");
+    }
+}
+
+/// 跟着停的几张：等的那张有人顶替了，回到没开始，那时写的缺口拿掉；没有的，去掉也行。
+#[test]
+fn an_order_stopped_along_goes_on_when_its_wait_is_replaced() {
+    let mut room = started();
+    room.run("b", 3);
+    halt(&mut room);
+    room.say("第四章也查。");
+    let fourth = || order("x", "close-check", "ch4", "E2");
+    let told = "b 停下了，不会再往下做，d、r 还等着它";
+    assert_eq!(whys(&room, json!([fourth()])), [told]);
+    room.plan(json!({"orders": [fourth()], "drop": ["d", "r"]}));
+    let read = instead(order("b-2", "deep-read", "ch2", "E1"), &["b"]);
+    let plan = room.plan(json!([fourth(), read]));
+    assert_eq!(
+        (waits(&plan, "d"), waits(&plan, "r")),
+        (vec!["a".to_owned(), "b-2".to_owned()], vec!["d".to_owned()],)
+    );
+    room.keep(plan);
+    for key in ["d", "r"] {
+        assert_eq!(room.order(key).status.state, TaskState::Waiting);
+    }
+    let left: Vec<_> = room.gaps.iter().map(|one| one.order.0.as_str()).collect();
+    assert_eq!(left, ["b"], "没核的那几段还在");
+}
+
+/// 数从几起：写了顶替的，接最大的那个，最多接 2；没有写的从 0，哪怕同一章、同一条要求。
+#[test]
+fn a_count_is_taken_over_only_when_it_is_said() {
+    let mut room = Room::new(&["查全书。"]).with(json!([
+        order("k", "scan", "book", "E1"),
+        order("none", "close-check", "ch1", "E1"),
+        order("two", "close-check", "ch2", "E1"),
+        order("three", "close-check", "ch3", "E1"),
+        order("one", "close-check", "ch4", "E1"),
+    ]));
+    room.run("two", 2);
+    room.run("three", 3);
+    halt(&mut room);
+    room.run("one", 1);
+    stop(&mut room, "one", true, GapWhy::BadAnswer {});
+    for (olds, count) in [
+        (&["two"][..], 2),
+        (&["two", "three"], 2),
+        (&["two", "none"], 2),
+        (&["two", "one"], 2),
+        (&["one", "none"], 1),
+        (&["none"], 0),
+        (&[], 0),
+    ] {
+        let n = instead(order("n", "deep-read", "book", "E1"), olds);
+        let mut said = vec![n];
+        if !olds.contains(&"two") {
+            said.push(instead(order("rest", "scan", "ch2", "E1"), &["two"]));
+        }
+        let plan = room.plan(json!(said));
+        assert_eq!(named(&plan, "n").stalled, count, "{olds:?}");
+    }
+}
+
+/// 接过来的数，头一批没有回来以前不算自己的：不提醒、不叫重排、不停，别的事叫的重排也不逼着交代。
+/// 自己有了进展就清零；还是没有，停下，不再重排。
+#[test]
+fn an_heir_gets_one_batch_of_its_own() {
+    let mut room = started();
+    room.run("b", 2);
+    let mut room = room.with(json!([instead(
+        order("b-2", "deep-read", "ch2", "E1"),
+        &["b"]
+    )]));
+    assert_eq!(room.basis.stalls, 1);
+    assert_eq!(room.look(), Look::default());
+    room.run("b-2", 2);
+    room.order("b-2").counted = false;
+    assert_eq!(room.look(), Look::default());
+    room.plan(json!([]));
+
+    room.run("b-2", 0);
+    assert_eq!(room.look(), Look::default());
+    room.run("b-2", 3);
+    let halts = halt(&mut room);
+    assert_eq!(
+        (&*halts[0].order.0, names(&halts[0].behind)),
+        ("b-2", vec!["d", "r"])
+    );
+    assert_eq!(room.look(), Look::default());
+    // 答坏了、没做成的，数到了也停：不然换一张再答坏，永远停不下来。
+    for state in [TaskState::Failed, TaskState::Interrupted] {
+        let mut room = started();
+        room.run("b", 3);
+        stop(&mut room, "b", true, GapWhy::BadAnswer {});
+        room.order("b").status.state = state;
+        // 叫停的同时不为它重排，哪怕还有单等着它。
+        assert_eq!(room.look().replan, [], "{state:?}");
+        assert_eq!(halt(&mut room).len(), 1, "{state:?}");
+        assert_eq!(room.look(), Look::default(), "{state:?}");
+    }
+}
+
+/// 停滞的每一张都要交代，一张也不漏；别的事叫的重排，次数用完了的，一样。
+#[test]
+fn every_stalled_order_is_accounted_for() {
+    let mut room = started();
+    for key in ["b", "c"] {
+        room.run(key, 2);
+    }
+    let read = |olds: &[&str]| instead(order("m", "deep-read", "ch2 ch3", "E1"), olds);
+    let left = |key: &str| format!("{key} 连着 2 次没有进展，还没有交代");
+    assert_eq!(whys(&room, json!([])), [left("b"), left("c")]);
+    assert_eq!(whys(&room, json!([read(&["b"])])), [left("c")]);
+    room.plan(json!([read(&["b", "c"])]));
+    room.basis.stalls = STALL_REPLANS;
+    assert_eq!(whys(&room, json!([read(&["c"])])), [left("b")]);
+}
+
+/// 为停滞重排的次数有上限：用完以后只提醒，写明再这样就停，数到 3 照停。清了零的再叫。
+#[test]
+fn replans_for_no_progress_run_out() {
+    let one = |time: u32| {
+        let name = ["close-check", "deep-read"][time as usize / 5];
+        order(
+            &format!("a-{time}"),
+            name,
+            &format!("ch{}", time % 5 + time / 5),
+            "E1",
+        )
+    };
+    let all: Vec<_> = (1..=STALL_REPLANS + 1).map(one).collect();
+    let mut room = Room::new(&["查全书。"]).with(json!(all));
+    for time in 1..=STALL_REPLANS {
+        let key = format!("a-{time}");
+        room.run(&key, 2);
+        assert_eq!(room.look().replan, [ReplanWhy::Stalled], "{time}");
+        let next = order(&format!("n-{time}"), "ask", "book", "E1");
+        room = room.with(json!([instead(next, &[&key])]));
+        room.finish(&format!("n-{time}"));
+        assert_eq!(room.basis.stalls, time);
+    }
+    let last = format!("a-{}", STALL_REPLANS + 1);
+    room.run(&last, 2);
+    let look = room.look();
+    assert_eq!((look.replan.len(), look.stop.len()), (0, 0));
+    assert!(look.remind[0].text.contains("次数用完了"), "{look:?}");
+    // 别的事叫的重排不算在里面。
+    room.say("标点也看看。");
+    let ask = instead(order("n", "ask", "book", "E1 E2"), &[&last]);
+    let plan = room.plan(json!([ask]));
+    assert_eq!(plan.basis.replanned, [ReplanWhy::RequestChanged]);
+    assert_eq!(plan.basis.stalls, STALL_REPLANS);
+    room.basis.stalls = 0;
+    assert!(room.look().replan.contains(&ReplanWhy::Stalled));
+    room.run(&last, 3);
+    assert_eq!(room.look().stop.len(), 1);
+}
+
+/// 撤回了的要求：没开始的单接的全撤回了，要去掉，一张一张说；还接着别的、已经开始的不用管。
+#[test]
+fn an_order_nobody_asked_for_any_more_is_dropped() {
+    let mut room = Room::new(&["查标点。", "查人名。"]);
+    room.can.clear();
+    let mut room = room.with(json!([
+        order("a", "scan", "ch1", "E1"),
+        order("b", "scan", "ch2", "E1"),
+        order("c", "scan", "ch3", "E1 E2"),
+        order("d", "scan", "ch4", "E1"),
+        order("q", "ask", "book", "E1"),
+    ]));
+    room.run("d", 0);
+    room.requests[0].withdrawn = true;
+    let gone = |key: &str| format!("{key} 接的要求编辑都撤回了");
+    assert_eq!(whys(&room, json!([])), [gone("a"), gone("b"), gone("q")]);
+    let plan = room.plan(json!({"drop": ["a", "b", "q"]}));
+    assert_eq!(names(&plan.withdrawn), ["a", "b", "q"]);
+    room.keep(plan);
+    assert_eq!(room.gaps, [], "作废的，缺口一起拿掉");
+    assert_eq!(room.look(), Look::default());
+
+    // 全撤回了，停滞的那张也交代得了：没有编号可写，就不写。
+    room.requests[1].withdrawn = true;
+    room.run("d", 2);
+    let cannot = |olds: &[&str]| {
+        let cannot = json!([{"need": "不用做了", "why": "编辑撤回了", "instead_of": olds}]);
+        json!({"drop": ["c"], "cannot_do": cannot})
+    };
+    let plan = room.plan(cannot(&["d"]));
+    assert_eq!((names(&plan.ended), plan.basis.lacks.len()), (vec!["d"], 0));
+    let at = "cannot_do[0].gap_ref".to_owned();
+    assert_eq!(room.refused(cannot(&[]))[0], ("E_MISSING_FIELD", at));
+}
+
+/// 每条还有效的要求都要有单接着，留着的旧单也算；只有它接着的那张去掉了、没做成的，要另有人接。
+/// 编辑自己取消的，不逼着再排一遍。
+#[test]
+fn a_request_does_not_leave_with_its_order() {
     let mut room = Room::new(&["查第一章。", "查第二章。"]).with(json!([
         order("a", "close-check", "ch1", "E1"),
         order("b", "close-check", "ch2", "E2"),
     ]));
     room.finish("a");
     room.say("查第三章。");
-    let found = problems(room.check(json!([order("c", "close-check", "ch3", "E3")])));
-    let found: Vec<_> = found.iter().map(|one| (one.code, &*one.why)).collect();
-    let why = "编辑的要求 E2 没有一张单接着";
-    assert_eq!(found, [("E_REQUEST_LEFT_OUT", why)]);
+    let third = || order("c", "close-check", "ch3", "E3");
+    let left = |number: u32| format!("编辑的要求 E{number} 没有一张单接着");
+    assert_eq!(whys(&room, json!([])), [left(3)]);
+    room.plan(json!([third()]));
+    let dropped = json!({"orders": [third()], "drop": ["b"]});
+    assert_eq!(whys(&room, dropped), [left(2)]);
+    for (state, found) in [
+        (TaskState::Cancelled, vec![]),
+        (TaskState::Failed, vec![left(2)]),
+    ] {
+        room.order("b").status.state = state;
+        match found.is_empty() {
+            true => drop(room.plan(json!([third()]))),
+            false => assert_eq!(whys(&room, json!([third()])), found),
+        }
+    }
+    // 顶替它的没有写 E2，也照接，编辑的原话带得到；自己又去掉了，原来那张收了尾，也不算还有人接。
+    let other = instead(order("b-2", "deep-read", "ch2", "E1"), &["b"]);
+    let plan = room.plan(json!([third(), other]));
+    let asked = named(&plan, "b-2").order.asked.as_deref();
+    assert_eq!(asked, Some("查第一章。\n查第二章。"));
+    room.keep(plan);
+    assert_eq!(whys(&room, json!({"drop": ["b-2"]})), [left(2)]);
 }
 
-/// 等额度的处理完自己会接着做：可以等它，不能把它的活另排一遍，它接的要求也算有人接。
+/// 重做只拦一种：和留着的、还没收尾的那张一模一样。换一样就行，写明顶替它也行，做完的不拦。
 #[test]
-fn an_order_waiting_for_quota_is_still_going() {
-    let mut room = Room::new(&["查第一章。", "查第二章。"]).with(json!([
-        order("a", "close-check", "ch1", "E1"),
-        order("b", "close-check", "ch2", "E2"),
-    ]));
-    room.finish("a");
-    let refusal = Refusal::WindowExhausted;
-    stop(&mut room, "b", GapWhy::Refused { refusal });
-    room.say("都查完了写份报告。");
-    let plan = room.plan(json!([after("r", "report", "book", "E3", &["a", "b"])]));
-    assert_eq!((plan.withdrawn.len(), plan.ended.len()), (0, 0));
-    let found = room.refused(json!([
-        after("r", "report", "book", "E3", &["a", "b"]),
-        order("b-2", "close-check", "ch2", "E2"),
-    ]));
-    assert_eq!(found[0].0, "E_REPEATED");
-}
-
-/// 在做的单会自己做完，还没有核到的一截也不用另排；多挂一条旧要求，也不算换了一件事。
-#[test]
-fn the_same_work_is_not_done_twice() {
+fn only_an_exact_copy_is_refused() {
+    let scan = |key: &str, words: Value, scope: &str, refs: &str| {
+        let mut order = order(key, "scan", scope, refs);
+        order["params"] = json!({"words": {"words": words}});
+        order
+    };
+    let lamp = || json!(["灯"]);
+    type Break = fn(&mut Room);
+    let open: [Break; 4] = [
+        |_| {},
+        |room| room.run("a", 1),
+        |room| stop(room, "a", true, GapWhy::SameError {}),
+        |room| stop(room, "a", false, refused()),
+    ];
+    for (at, change) in open.into_iter().enumerate() {
+        let room = Room::new(&["灯是谁修的？", "查全书。"]);
+        let mut room = room.with(json!([
+            scan("a", lamp(), "ch1 ch2", "E1"),
+            order("k", "close-check", "book", "E1 E2"),
+        ]));
+        change(&mut room);
+        let copy = scan("b", lamp(), "ch1 ch2", "E1");
+        let found = problems(room.check(json!([copy])));
+        assert_eq!((found.len(), found[0].code), (1, "E_REPEATED"), "{at}");
+        assert_eq!(found[0].why, "和 a 一模一样，那张还没有收尾");
+        for other in [
+            scan("b", json!(["灯泡"]), "ch1 ch2", "E1"),
+            scan("b", lamp(), "ch1", "E1"),
+            scan("b", lamp(), "ch1 ch3", "E1"),
+            scan("b", lamp(), "ch1 ch2", "E1 E2"),
+            order("b", "deep-read", "ch1 ch2", "E1"),
+        ] {
+            room.plan(json!([other]));
+        }
+        room.finish("a");
+        room.plan(json!([copy]));
+    }
+    // 停放的照原样再来一次，写明顶替它：数接着，三次还不行就停。
     let mut room = started();
-    room.order("b").checked = vec![span((5, 0), (6, 10))];
-    let target = room.places[2].target;
-    let rest = span((7, 0), (8, 10));
-    room.places.push(place("rest", target, vec![rest]));
-    let found = problems(room.check(json!([order("b-2", "close-check", "rest", "E1")])));
-    assert_eq!(found[0].code, "E_REPEATED");
-    assert!(!found[0].next.contains("还没核"), "{}", found[0].next);
-
-    let mut room = Room::new(&["查第一章。", "找找写错的字。"]).with(json!([
-        order("a", "close-check", "ch1", "E1"),
-        order("s", "scan", "ch1", "E1"),
-        order("x", "close-check", "ch2", "E2"),
-    ]));
-    room.finish("a");
-    room.finish("s");
-    room.finish("x");
-    // 收尾以前两次没有进展的，全核过了也还是做完。
-    room.order("a").status.stalled = 2;
-    let again = json!([order("a-2", "close-check", "ch1", "E1 E2")]);
-    let found = problems(room.check(again));
-    assert_eq!(found[0].code, "E_REPEATED");
-    assert!(found[0].why.contains("做过"), "{}", found[0].why);
-    // 专项做的就是编辑那句话，换了一句是另一件事。
-    room.plan(json!([order("s-2", "scan", "ch1", "E1 E2")]));
+    room.run("b", 1);
+    stop(&mut room, "b", true, GapWhy::BadAnswer {});
+    let again = instead(order("b-2", "close-check", "ch2", "E1"), &["b"]);
+    assert_eq!(room.plan(json!([again])).orders[0].stalled, 1);
 }
 
 /// 还在写同一片档案的，新单要等它：哪一张读正文、哪一张不读，谁大谁小，都一样。
@@ -498,30 +952,65 @@ fn a_new_order_waits_for_the_one_still_writing() {
     room.plan(json!([order("b", "reconcile-and-keep", "ch2", "E2")]));
 }
 
-/// 缺口可以补：只排没核的那几段，不算重做。
+/// 换了等谁，原来排好的先后可能没了：两张旧单写同一片档案，也要说。
+#[test]
+fn an_order_lost_with_its_replaced_wait_is_said() {
+    let mut room = Room::new(&["记档案。"]).with(json!([
+        order("a", "archive", "ch1", "E1"),
+        after("m", "close-check", "ch1", "E1", &["a"]),
+        after("z", "reconcile-and-keep", "ch1", "E1", &["m"]),
+    ]));
+    room.run("a", 0);
+    let read = |before: &[&str]| {
+        let read = after("n", "deep-read", "ch1", "E1", before);
+        json!([instead(read, &["m"])])
+    };
+    let found = problems(room.check(read(&[])));
+    assert_eq!((found.len(), found[0].code), (1, "E_WRITE_CONFLICT"));
+    assert_eq!(found[0].why, "z 和 a 写同一片档案");
+    room.plan(read(&["a"]));
+}
+
+/// 撞在一起的再多，一张单也只报一条；退回的话有长短，说不完的写明还有几处。
+#[test]
+fn a_send_back_stays_short() {
+    let mut room = Room::new(&["记档案。"]).with(json!([order("a1", "archive", "ch1", "E1")]));
+    for number in 2..=12 {
+        let mut next = room.order("a1").clone();
+        next.order.key.0 = format!("a{number}");
+        next.order.depends_on = vec![OrderKey(format!("a{}", number - 1))];
+        room.orders.push(next);
+    }
+    let found = problems(room.check(json!([order("n", "archive", "ch1 ch2", "E1")])));
+    assert_eq!(found.len(), 1);
+    let some = "和 a1、a2、a3、a4、a5、a6、a7、a8、a9、a10等 12 个 写同一片档案";
+    assert_eq!(found[0].why, some);
+    let many = (1..=400).map(|number| order(&format!("n{number}"), "archive", "ch1", "E1"));
+    let many = json!(many.collect::<Vec<_>>());
+    let Outcome::SendBack { problems, say } = room.check(many) else {
+        panic!("应当退回")
+    };
+    assert_eq!(problems.len(), 400);
+    let size = say.chars().count();
+    assert!(
+        (SEND_BACK_CHARS / 2..SEND_BACK_CHARS + 100).contains(&size),
+        "{size}"
+    );
+    assert!(say.starts_with("计划没有通过，有 400 处要改。"), "{say}");
+    assert!(say.contains("处没有列出来，先改这些。"), "{say}");
+}
+
+/// 缺口可以补：只排没核的那几段，原来那张不用动。
 #[test]
 fn a_gap_can_be_filled() {
     let mut room = started();
     let left = span((7, 0), (8, 10));
-    stop(&mut room, "b", GapWhy::BadAnswer {});
+    room.run("b", 0);
     room.order("b").checked = vec![span((5, 0), (6, 10))];
-    room.gaps = vec![OpenGap {
-        order: OrderKey("b".into()),
-        gap: Gap {
-            step: Some("find".into()),
-            spans: vec![left],
-            why: GapWhy::BadAnswer {},
-        },
-    }];
+    room.order("b").status.why = Some(GapWhy::BadAnswer {});
+    room.end("b");
     let target = room.places[2].target;
     room.places.push(place("gap-1", target, vec![left]));
-    let found = room.refused(json!([order("b-2", "close-check", "ch2", "E1 G1")]));
-    assert_eq!(found[0].0, "E_REPEATED", "整章再来一遍不行");
-    // 只挑核过了的一截再来，也不行。
-    let done = span((5, 0), (6, 2));
-    room.places.push(place("part", target, vec![done]));
-    let found = room.refused(json!([order("b-2", "close-check", "part", "E1")]));
-    assert_eq!(found[0].0, "E_REPEATED");
     let plan = room.plan(json!([order("b-2", "close-check", "gap-1", "E1 G1")]));
     let one = &plan.orders[0].order;
     assert_eq!(one.spans, [left]);
@@ -537,1082 +1026,147 @@ fn filling_a_gap_takes_over_what_was_asked() {
         order("b", "close-check", "ch2", "E1 E2"),
     ]));
     room.finish("a");
-    give_up(&mut room, "b", GapWhy::BadAnswer {});
-    room.requests[1].withdrawn = true;
-    let both = |refs: &str| {
-        json!([
-            order("b-2", "close-check", "ch2", refs),
-            order("o", "scan", "ch1", "E1"),
-        ])
+    stop(&mut room, "b", true, GapWhy::BadAnswer {});
+    let gap = Gap {
+        step: None,
+        spans: vec![chapter(2)],
+        why: GapWhy::BadAnswer {},
     };
+    room.leave("b", &[gap]);
+    room.requests[1].withdrawn = true;
     for refs in ["G1", "E1 G1"] {
-        let plan = room.plan(both(refs));
-        let asked = named(&plan, "b-2").order.asked.as_deref();
+        let plan = room.plan(json!([order("b-2", "close-check", "ch2", refs)]));
+        let asked = plan.orders[0].order.asked.as_deref();
         assert_eq!(asked, Some("细查第二章。"), "{refs}");
     }
-    let mut room = room.with(both("G1"));
-    assert_eq!(refs(&room, "b-2"), [Ref::Request(1)]);
+    let room = room.with(json!([order("b-2", "close-check", "ch2", "G1")]));
+    let refs: Vec<_> = room.basis.refs[&OrderKey("b-2".into())].iter().collect();
+    assert_eq!(refs, [&Ref::Request(1)]);
     let page = super::cards::page(&room);
     let line = "- b-2｜分段细查（分段细查）｜第 2 章第 1 段到第 4 段｜接 E1｜没开始";
     assert!(page.contains(line), "{page}");
-    // 它做完了，那条要求就有人接过。
-    room.finish("b-2");
-    room.say("标点也看看。");
-    room.plan(json!([order("p", "scan", "book", "E4")]));
 }
 
-/// 一处也没有核成的，照缺口原样再排不算重做。停滞的、同样的错连着出的、编辑取消了的，不能照原样再来。
+/// 每张单都要守的原话，写过一次以后的新单都带着；留着的旧单不动，编辑撤回了的不再带。
 #[test]
-fn an_order_that_checked_nothing_can_be_done_again() {
-    use TaskState::{Cancelled, DoneWithGaps, Failed, Interrupted, Running};
-    let ended = |key: &str, state, why: GapWhy, stalled| {
-        let mut room = started();
-        let old = room.order(key);
-        old.begun = true;
-        old.status.state = state;
-        old.status.why = Some(why.clone());
-        old.status.stalled = stalled;
-        let spans = old.order.spans.clone();
-        let order = OrderKey(key.into());
-        let gap = Gap {
-            step: None,
-            spans,
-            why,
-        };
-        room.gaps = vec![OpenGap { order, gap }];
-        let target = room.places[2].target;
-        room.places.push(place("gap-1", target, vec![chapter(2)]));
+fn what_every_order_keeps_to_is_kept() {
+    let mut room = Room::new(&["查全书。", "人名别改。"]);
+    let first = [order("a", "close-check", "ch1", "E1 E2")];
+    let mut room = {
+        let plan = room.plan(json!({"orders": first, "constraints": ["E2"]}));
+        room.keep(plan);
         room
     };
-    let again = |refs| json!([order("b-2", "close-check", "gap-1", refs)]);
-    for (state, why) in [
-        (DoneWithGaps, GapWhy::BadAnswer {}),
-        (DoneWithGaps, GapWhy::RolledBack {}),
-        (Failed, GapWhy::BadAnswer {}),
-        (Interrupted, GapWhy::NoModel {}),
-        (Interrupted, GapWhy::Restored {}),
-    ] {
-        let mut room = ended("b", state, why.clone(), 0);
-        let plan = room.plan(again("E1 G1"));
-        assert_eq!(
-            plan.orders[0].order.spans,
-            [chapter(2)],
-            "{state:?} {why:?}"
-        );
-        // 没有写是补哪个缺口的，还算重做；退回时说得出该怎么写。
-        let found = problems(room.check(again("E1")));
-        assert_eq!(found[0].code, "E_REPEATED", "{state:?} {why:?}");
-        assert!(found[0].next.contains("gap_ref"), "{}", found[0].next);
-        // 核过以后又记成缺口的，如技能退了版，就不算核过。
-        room.order("b").checked = vec![chapter(2)];
-        let plan = room.plan(again("E1 G1"));
-        // 补的那一张也没有核成，缺口只剩它的：照样能再补。
-        let mut twice = ended("b", state, why.clone(), 0);
-        twice.keep(plan);
-        twice.order("b").checked = vec![chapter(2)];
-        let old = twice.order("b-2");
-        old.begun = true;
-        old.status.state = state;
-        old.status.why = Some(why.clone());
-        twice.gaps[0].order = OrderKey("b-2".into());
-        twice.plan(json!([order("b-3", "close-check", "gap-1", "E1 G1")]));
-        // 不读正文的也一样。
-        let room = ended("d", state, why, 0);
-        room.plan(json!([order("d-2", "reconcile", "book", "E1 G1")]));
-    }
-    for (state, why, stalled) in [
-        (Interrupted, GapWhy::SameError {}, 0),
-        (DoneWithGaps, GapWhy::SameError {}, 0),
-        (Interrupted, GapWhy::NoProgress {}, 3),
-        (Running, GapWhy::BadAnswer {}, 2),
-        // 停滞的收了尾，也还是停滞过。
-        (DoneWithGaps, GapWhy::BadAnswer {}, 2),
-    ] {
-        let mut room = ended("b", state, why.clone(), stalled);
-        // 没有写是补哪个缺口的，也不能叫它写上再来：写上了一样要退。
-        for refs in ["E1", "E1 G1", "G1 E1"] {
-            let found = problems(room.check(again(refs)));
-            assert_eq!(found[0].code, "E_REPEATED", "{state:?} {why:?}");
-            let next = "换一种做法，或者写进 cannot_do";
-            assert_eq!(found[0].next, next, "{state:?} {why:?} {refs}");
-            // 原因只写在缺口上的，也认得出。
-            if refs == "E1 G1" {
-                room.order("b").status.why = None;
-            }
-        }
-    }
-    // 拿别处的缺口当理由，不能把做完的再做一遍。
-    let mut room = Room::new(&["核对前两章。"]).with(json!([
-        order("a", "reconcile", "ch1", "E1"),
-        order("b", "reconcile", "ch2", "E1"),
-    ]));
-    room.finish("a");
-    stop(&mut room, "b", GapWhy::BadAnswer {});
-    room.gaps = ended("d", Failed, GapWhy::BadAnswer {}, 0).gaps;
-    room.gaps[0].order = OrderKey("b".into());
-    room.plan(json!([order("b-2", "reconcile", "ch2", "E1 G1")]));
-    let found = room.refused(json!([order("a-2", "reconcile", "ch1", "E1 G1")]));
-    assert_eq!(found[0].0, "E_REPEATED");
-
-    let room = ended("b", Cancelled, GapWhy::Withdrawn {}, 0);
-    let found = problems(room.check(again("E1 G1")));
-    assert_eq!(found[0].code, "E_REPEATED");
-    assert!(found[0].why.contains("编辑取消"), "{}", found[0].why);
-}
-
-/// 停滞：1 提醒，2 重排，3 停下。提醒说得出核过了哪里、还剩什么没有定。
-#[test]
-fn no_progress_reminds_then_replans_then_stops() {
-    let mut room = started();
-    room.order("b").checked = vec![span((5, 0), (6, 10))];
-    room.wonder(4, &[chapter(2)], Some("b"));
-    room.basis.questions.insert(4);
-
-    // 数是接过来的、自己还没有开始的，没有“上一批”可说。
-    room.order("c").status.stalled = 1;
-    room.run("b", 1);
-    let first = room.look();
-    let [remind] = &first.remind[..] else {
-        panic!("提醒一次：{first:#?}")
+    let asked = |room: &Room| {
+        let plan = room.plan(json!([order("b", "close-check", "ch2", "E1")]));
+        assert_eq!(plan.waits, []);
+        plan.orders[0].order.asked.clone().unwrap()
     };
-    assert_eq!((first.replan.len(), first.stop.len()), (0, 0));
-    assert_eq!(remind.order.0, "b");
-    for part in ["第 2 章第 1 段到第 2 段", "单号 b", "Q4 第 4 件没有定的事"] {
-        assert!(remind.text.contains(part), "{}", remind.text);
-    }
-
-    room.run("b", 2);
-    let second = room.look();
-    assert_eq!(second.replan, [ReplanWhy::Stalled]);
-    assert_eq!((second.remind.len(), second.stop.len()), (0, 0));
-
-    room.run("b", 3);
-    let third = room.look();
-    let [halt] = &third.stop[..] else {
-        panic!("停一支：{third:#?}")
-    };
-    assert_eq!((third.replan.len(), third.remind.len()), (0, 0));
-    assert_eq!(halt.order.0, "b");
-    let gap = Gap {
-        step: None,
-        spans: vec![span((7, 0), (8, 10))],
-        why: GapWhy::NoProgress {},
-    };
-    assert_eq!(halt.gap, gap);
-    // 等着它的、等着等它的一起停；不相干的 c 照做。
-    let behind: Vec<_> = halt.behind.iter().map(|key| key.0.as_str()).collect();
-    assert_eq!(behind, ["d", "r"]);
-
-    // 停下以后，不再为它、也不为跟着停的几张重排；它接的要求算接过。
-    stop(&mut room, "b", GapWhy::NoProgress {});
-    for key in ["d", "r"] {
-        let order = OrderKey("b".into());
-        stop(&mut room, key, GapWhy::Blocked { order });
-        room.order(key).begun = false;
-    }
-    assert_eq!(room.look(), Look::default());
-    room.orders.retain(|old| old.order.key.0 != "a");
-    assert!(room.plan(json!([])).orders.is_empty());
+    assert_eq!(asked(&room), "查全书。\n人名别改。");
+    room.requests[1].withdrawn = true;
+    assert_eq!(asked(&room), "查全书。");
 }
 
-/// 停滞的单重排以后换新单接着做，数接着数：不再为同一支重排第二次，再没有进展就停。
-#[test]
-fn a_stalled_branch_replans_only_once() {
-    let mut room = started();
-    room.run("b", 2);
-    room.order("b").checked = vec![span((5, 0), (5, 10))];
-    room.say("第四章也查。");
-    let orders = json!([
-        order("b-2", "deep-read", "ch2", "E1"),
-        order("c-2", "close-check", "ch3", "E1"),
-        order("x", "close-check", "ch4", "E2"),
-    ]);
-    let plan = room.plan(orders);
-    assert_eq!(plan.ended, [OrderKey("b".into())]);
-    let continues = |key| &named(&plan, key).continues;
-    assert_eq!(*continues("b-2"), [OrderKey("b".into())]);
-    // 接的是它查出来的事，也还是那一支。管得比它大的不是；只写了要求的核对也不是：
-    // 核对不读正文，接不了它没读完的那几段，自己也从来没有停滞过。
-    room.wonder(9, &[chapter(2)], Some("b"));
-    for (scope, refs, from) in [
-        ("ch2", "Q9", &["b"][..]),
-        ("book", "Q9", &[]),
-        ("ch2", "E1", &[]),
-        ("book", "E1", &[]),
-    ] {
-        let other = json!([
-            order("w", "reconcile", scope, refs),
-            order("x", "close-check", "ch4", "E1 E2"),
-        ]);
-        assert_eq!(goes_on(&room, &other, "w"), from, "{scope} {refs}");
-    }
-    room.questions.clear();
-    assert!(continues("c-2").is_empty() && continues("x").is_empty());
-    let why = [ReplanWhy::RequestChanged, ReplanWhy::Stalled];
-    assert_eq!(plan.basis.replanned, why);
-    room.keep(plan);
-    assert_eq!(room.look(), Look::default());
-
-    // 还没有开始，又因为别的事重排了，换不换做法，都还是那一支。
-    for name in ["scan", "deep-read"] {
-        let again = room.plan(json!([
-            order("b-3", name, "ch2", "E1"),
-            order("x-2", "close-check", "ch4", "E2"),
-        ]));
-        let from = &named(&again, "b-3").continues;
-        assert_eq!(*from, [OrderKey("b-2".into())], "{name}");
-        assert_eq!(named(&again, "x-2").continues, []);
-    }
-
-    // 停滞的旧单还没收完尾，也不为它再排一次。
-    let state = &mut room.order("b").status.state;
-    let ended = std::mem::replace(state, TaskState::Running);
-    assert_eq!(room.look(), Look::default());
-    room.order("b").status.state = ended;
-
-    // 接过来的 2 不再叫重排；到 3 就停。没有停滞过的 c-2 到 2 照样重排。
-    room.run("b-2", 2);
-    assert_eq!(room.look(), Look::default());
-    room.run("c-2", 2);
-    assert_eq!(room.look().replan, [ReplanWhy::Stalled]);
-    room.run("c-2", 0);
-    room.run("b-2", 3);
-    let look = room.look();
-    assert_eq!((look.replan.len(), look.stop.len()), (0, 1));
-
-    // 停下以后，新计划也不能换个名字从零再来。
-    stop(&mut room, "b-2", GapWhy::NoProgress {});
-    room.say("标点也看看。");
-    let next = json!([
-        order("b-3", "scan", "ch2", "E1"),
-        order("y", "reconcile", "ch2", "E1 E3"),
-        order("z", "close-check", "ch4", "E2"),
-    ]);
-    let plan = room.plan(next);
-    let from: Vec<_> = named(&plan, "b-3").continues.iter().collect();
-    assert_eq!(from, [&OrderKey("b-2".into())]);
-    // 编辑新提的要求，重新数起。
-    assert_eq!(named(&plan, "y").continues, []);
-}
-
-/// 停滞只算到停滞的那一支。没有停滞过的，哪怕接的是同一条要求、碰得到同一章，也从自己的 0 数起：
-/// 不然一步没做就按“第三次没有进展”停掉，报告永远写不出来。
-#[test]
-fn an_order_that_never_stalled_counts_from_zero() {
-    // 第二章停下以后，又因为第三章停放重排：整本的核对和报告照做。
-    let mut room = Room::new(&["查前三章，写份报告。"]).with(json!([
-        order("a", "close-check", "ch1", "E1"),
-        order("b", "close-check", "ch2", "E1"),
-        order("c", "close-check", "ch3", "E1"),
-        after("d", "reconcile", "book", "E1", &["c"]),
-        after("r", "report", "book", "E1", &["d"]),
-    ]));
-    room.finish("a");
-    stop(&mut room, "b", GapWhy::NoProgress {});
-    room.order("b").status.stalled = 3;
-    stop(&mut room, "c", GapWhy::NotReadWhole {});
-    assert_eq!(room.look().replan, [ReplanWhy::Blocked]);
-    let mut room = room.with(json!([
-        order("c-2", "deep-read", "ch3", "E1"),
-        after("d-2", "reconcile", "book", "E1", &["c-2"]),
-        after("r-2", "report", "book", "E1", &["d-2"]),
-    ]));
-    assert_eq!(room.look(), Look::default());
-    room.finish("c-2");
-    room.run("d-2", 1);
-    let look = room.look();
-    assert_eq!((look.remind.len(), look.stop.len()), (1, 0));
-
-    // 第二章停滞重排：接着它的只有那一章的新单，整本核对头一次没有进展只提醒。
-    let mut room = started();
-    room.run("b", 2);
-    let plan = room.plan(json!([
-        order("b-2", "deep-read", "ch2", "E1"),
-        after("d-2", "reconcile", "book", "E1", &["a", "b-2"]),
-        after("r-2", "report", "book", "E1", &["d-2"]),
-    ]));
-    let from = |key| &named(&plan, key).continues[..];
-    assert_eq!(from("b-2"), [OrderKey("b".into())]);
-    assert_eq!([from("d-2"), from("r-2")], [&[][..]; 2]);
-    room.keep(plan);
-    room.finish("b-2");
-    room.run("d-2", 1);
-    let look = room.look();
-    assert_eq!((look.remind.len(), look.stop.len()), (1, 0));
-
-    // 停滞的那张自己就管着整本：原来就排着、还没有开始的几张换个名字再排，合成一张、分成几张也好，都不算接着它。
-    let names = vec![text(), model("find", Operator::LlmMapWindows, "人名专项")];
-    let mut room = Room::new(&["通读全书，查人名，写份报告。"]);
-    room.fragments
-        .push(fragment("names", WorkKind::Scan, names));
-    let mut room = room.with(json!([
-        order("read", "deep-read", "book", "E1"),
-        order("c", "close-check", "ch1 ch2", "E1"),
-        order("e", "close-check", "ch3", "E1"),
-        order("f", "close-check", "ch4", "E1"),
-        order("n", "names", "book", "E1"),
-        after("d", "reconcile", "book", "E1", &["read"]),
-        after("r", "report", "book", "E1", &["d"]),
-    ]));
-    room.run("read", 2);
-    let plan = room.plan(json!([
-        order("read-2", "scan", "book", "E1"),
-        order("c-2", "close-check", "ch1", "E1"),
-        order("c-3", "close-check", "ch2", "E1"),
-        order("e-2", "close-check", "ch3 ch4", "E1"),
-        order("n-2", "names", "book", "E1"),
-        after("d-2", "reconcile", "book", "E1", &["read-2"]),
-        after("r-2", "report", "book", "E1", &["d-2"]),
-        order("w", "archive", "ch1", "E1"),
-    ]));
-    let counted = plan.orders.iter().filter(|one| !one.continues.is_empty());
-    let counted: Vec<_> = counted.map(|one| &*one.order.key.0).collect();
-    // 原来没有排过、又整个在它里面的，是接着它做。
-    assert_eq!(counted, ["read-2", "w"]);
-}
-
-/// 细查三章都完了一半：整本通读停滞，重排过一次还是不行，停下了；第三章答坏了，核对和报告等着它。
-fn read_stopped() -> Room {
-    let mut room = Room::new(&["通读全书，细查前三章，写份报告。"]).with(json!([
-        order("read", "deep-read", "book", "E1"),
-        order("c1", "close-check", "ch1", "E1"),
-        order("c2", "close-check", "ch2", "E1"),
-        order("c3", "close-check", "ch3", "E1"),
-        after("d", "reconcile", "book", "E1", &["c1", "c2", "c3"]),
-        after("r", "report", "book", "E1", &["d"]),
-    ]));
-    for key in ["c1", "c2"] {
-        room.finish(key);
-    }
-    room.run("c3", 0);
-    room.run("read", 2);
-    let plan = room.plan(json!([
-        order("read-2", "scan", "book", "E1"),
-        after("d-2", "reconcile", "book", "E1", &["c1", "c2", "c3"]),
-        after("r-2", "report", "book", "E1", &["d-2"]),
-    ]));
-    assert_eq!(named(&plan, "read-2").continues, [OrderKey("read".into())]);
-    room.keep(plan);
-    room.run("read-2", 3);
-    assert_eq!(halt(&mut room), ["read-2"]);
-    room
-}
-
-/// 整本通读停下以后，补别的单、答新的未决项、头一次排的，都不是接着它：从 0 数起，不会一排出来就停。
-#[test]
-fn one_stopped_read_does_not_stop_the_whole_book() {
-    let mut room = read_stopped();
-    give_up(&mut room, "c3", GapWhy::BadAnswer {});
-    assert_eq!(room.look().replan, [ReplanWhy::Blocked]);
-    let rest = |name: &str, scope: &str, refs: &str| {
-        json!([
-            order("c3-2", name, scope, refs),
-            after("d-3", "reconcile", "book", "E1", &["c3-2"]),
-            after("r-3", "report", "book", "E1", &["d-3"]),
-        ])
-    };
-    // G1 是 read-2 的，G2 是 c3 的。换了做法、忘了写是补哪个缺口的，也看得出是补刚停下的 c3。
-    for (name, refs) in [
-        ("close-check", "E1 G2"),
-        ("deep-read", "E1 G2"),
-        ("deep-read", "G2 E1"),
-        ("deep-read", "E1"),
-    ] {
-        let plan = room.plan(rest(name, "ch3", refs));
-        for one in &plan.orders {
-            let key = &one.order.key.0;
-            assert_eq!(one.continues, [], "{name} {refs} {key}");
-        }
-        let mut again = read_stopped();
-        give_up(&mut again, "c3", GapWhy::BadAnswer {});
-        again.keep(plan);
-        assert_eq!(again.look(), Look::default(), "{name} {refs}");
-    }
-    // 写明补的是 read-2 的，或者借着 c3 的缺口把全书再读一遍，还是接着 read-2。
-    for (scope, refs) in [("ch3", "E1 G1"), ("ch3", "E1 G1 G2"), ("book", "E1 G2")] {
-        let from = goes_on(&room, &rest("archive", scope, refs), "c3-2");
-        assert_eq!(from, ["read-2"], "{scope} {refs}");
-    }
-
-    // 补 c3 的那一张自己停滞了，再来补的就是接着它：c3 的缺口还挂着，也不能一直拿它当理由。
-    room.places.push(place(
-        "c3-rest",
-        room.places[3].target,
-        vec![span((9, 0), (10, 10))],
-    ));
-    for first in ["E1", "E1 G2"] {
-        for (part, second) in [
-            ("ch3", "E1"),
-            ("ch3", "E1 G2"),
-            ("ch3", "G2"),
-            ("c3-rest", "E1 G2"),
-        ] {
-            let mut room = read_stopped();
-            give_up(&mut room, "c3", GapWhy::BadAnswer {});
-            room.places.push(place(
-                "c3-rest",
-                room.places[3].target,
-                vec![span((9, 0), (10, 10))],
-            ));
-            let mut room = room.with(rest("deep-read", part, first));
-            room.run("c3-2", 2);
-            assert_eq!(room.look().replan, [ReplanWhy::Stalled]);
-            let next = json!([
-                order("c3-3", "archive", "ch3", second),
-                after("d-4", "reconcile", "book", "E1", &["c3-3"]),
-                after("r-4", "report", "book", "E1", &["d-4"]),
-            ]);
-            let from = goes_on(&room, &next, "c3-3");
-            let from: Vec<_> = from.iter().map(String::as_str).collect();
-            assert!(from.contains(&"c3-2"), "{first} {part} {second} {from:?}");
-            assert_eq!(goes_on(&room, &next, "d-4"), [""; 0]);
-        }
-    }
-
-    // 中间隔着一张也一样：补的那一张又答坏了，或者没有开始就又重排了一次。
-    let only = |key: &str, name: &str, refs: &str| json!([order(key, name, "ch3", refs)]);
-    for failed in [true, false] {
-        let mut room = read_stopped();
-        give_up(&mut room, "c3", GapWhy::BadAnswer {});
-        let mut room = room.with(only("c3-2", "deep-read", "E1 G2"));
-        let refs = if failed {
-            give_up(&mut room, "c3-2", GapWhy::BadAnswer {});
-            "E1 G3"
-        } else {
-            "E1"
-        };
-        let mut room = room.with(only("c3-3", "deep-read", refs));
-        assert_eq!(room.order("c3-3").status.stalled, 0, "{failed}");
-        // 作废的不留着。
-        let kept = room.basis.taken.contains_key(&OrderKey("c3-2".into()));
-        assert_eq!(kept, failed);
-        room.run("c3-3", 2);
-        let next = only("c3-4", "archive", "E1 G2");
-        assert_eq!(goes_on(&room, &next, "c3-4"), ["c3-3"], "{failed}");
-    }
-}
-
-/// 答新的未决项，也写着编辑那条要求的：查出来的、接过它的都没有停滞过，就从 0 数起；
-/// 是停滞那一支的，或者说的不是这一处的，照旧。
-#[test]
-fn answering_a_new_question_counts_from_zero() {
-    let mut room = read_stopped();
-    room.finish("c3");
-    room.wonder(5, &[], Some("c1"));
-    assert_eq!(room.look().replan, [ReplanWhy::NewQuestions]);
-    room.wonder(6, &[], Some("read-2"));
-    room.wonder(7, &[chapter(1), chapter(3)], Some("c1"));
-    let after_all = |name: &str, scope: &str, refs: &str| {
-        json!([
-            order("n", name, scope, refs),
-            after("r-3", "report", "book", "E1", &["c1"]),
-        ])
-    };
-    for name in ["archive", "scan-report", "ask", "press"] {
-        for (refs, from) in [("E1 Q5", &[][..]), ("Q5", &[]), ("E1 Q6", &["read-2"])] {
-            let orders = after_all(name, "book", refs);
-            assert_eq!(goes_on(&room, &orders, "n"), from, "{name} {refs}");
-        }
-    }
-    // 原来就排着的核对，换个名字、多答一件，也还是从 0 数起。
-    for refs in ["E1 Q5", "E1 Q6"] {
-        let orders = after_all("reconcile", "book", refs);
-        assert_eq!(goes_on(&room, &orders, "n"), [""; 0], "{refs}");
-    }
-    // 说的是第一、三章的事，不能拿来当再查第四章的理由。
-    for (scope, from) in [("ch3", &[][..]), ("ch4", &["read-2"])] {
-        let orders = after_all("archive", scope, "E1 Q7");
-        assert_eq!(goes_on(&room, &orders, "n"), from, "{scope}");
-    }
-
-    let mut room = room.with(after_all("scan-report", "book", "E1 Q5"));
-    assert_eq!(room.look(), Look::default());
-    // 它自己停滞了再换做法，接着数的是它，不是早先停下的那一张。
-    room.run("n", 2);
-    assert_eq!(room.look().replan, [ReplanWhy::Stalled]);
-    let with_report = |key: &str, name: &str, refs: &str| {
-        let report = format!("r-{key}");
-        json!([
-            order(key, name, "book", refs),
-            after(&report, "report", "book", "E1", &["c1"]),
-        ])
-    };
-    let next = with_report("n-2", "archive", "E1 Q5");
-    assert_eq!(goes_on(&room, &next, "n-2"), ["n"]);
-    // 接着它的那一张没有写是答哪一件，再拿那一件当理由，也还是这一支。
-    let mut room = room.with(with_report("n-2", "archive", "E1"));
-    room.run("n-2", 3);
-    assert_eq!(halt(&mut room), ["n-2"]);
-    let next = with_report("n-3", "close-check", "E1 Q5");
-    assert_eq!(goes_on(&room, &next, "n-3"), ["n-2"]);
-
-    // 文档不在正文里，说不出碰不碰得到那一处的，也算答它。
-    let mut room = Room::new(&["重写审读意见里的评语。"]);
-    let paper = Target::Document { document: id(0xd0) };
-    room.places.push(place("paper", paper, vec![]));
-    let mut room = room.with(json!([order("w", "rewrite-comments", "paper", "E1")]));
-    room.run("w", 3);
-    assert_eq!(halt(&mut room), ["w"]);
-    room.wonder(1, &[chapter(1)], None);
-    for (refs, from) in [("E1", &["w"][..]), ("E1 Q1", &[])] {
-        let next = json!([order("w-2", "report", "paper", refs)]);
-        assert_eq!(goes_on(&room, &next, "w-2"), from, "{refs}");
-    }
-}
-
-/// 同一章两件活，停的是一件，补的是另一件：另一件从 0 数起。
-#[test]
-fn two_jobs_on_one_chapter_are_counted_apart() {
-    let names = vec![text(), model("find", Operator::LlmMapWindows, "人名专项")];
-    let mut room = Room::new(&["细查第二章，查人名，写份报告。"]);
-    room.fragments
-        .push(fragment("names", WorkKind::Scan, names));
-    let mut room = room.with(json!([
-        order("c", "close-check", "ch2", "E1"),
-        order("n", "names", "ch2", "E1"),
-        after("r", "report", "book", "E1", &["n"]),
-    ]));
-    room.run("n", 0);
-    room.run("c", 2);
-    let mut room = room.with(json!([
-        order("c-2", "deep-read", "ch2", "E1"),
-        after("r-2", "report", "book", "E1", &["n"]),
-    ]));
-    room.run("c-2", 3);
-    assert_eq!(halt(&mut room), ["c-2"]);
-    give_up(&mut room, "n", GapWhy::BadAnswer {});
-    assert_eq!(room.look().replan, [ReplanWhy::Blocked]);
-    let next = |name: &str, refs: &str| {
-        json!([
-            order("n-2", name, "ch2", refs),
-            after("r-3", "report", "book", "E1", &["n-2"]),
-        ])
-    };
-    for (name, refs, from) in [
-        ("names", "E1 G2", &[][..]),
-        ("scan", "E1 G2", &[]),
-        ("scan", "E1", &[]),
-        ("scan", "E1 G1", &["c-2"]),
-    ] {
-        let orders = next(name, refs);
-        assert_eq!(goes_on(&room, &orders, "n-2"), from, "{name} {refs}");
-    }
-    let mut room = room.with(next("names", "E1 G2"));
-    assert_eq!(room.look(), Look::default());
-    room.run("n-2", 1);
-    assert_eq!((room.look().remind.len(), room.look().stop.len()), (1, 0));
-}
-
-/// 第一份计划只有通读。它停滞以后才头一次排的：读它没读到的，是接着它；它读过的那一章、
-/// 整本的核对和报告，都不是。
-#[test]
-fn only_what_was_left_unread_goes_on() {
-    let mut room = Room::new(&["通读全书，写份报告。"]);
-    room = room.with(json!([order("read", "deep-read", "book", "E1")]));
-    let next = |c: &str| {
-        json!([
-            order("c", "close-check", c, "E1"),
-            after("d", "reconcile", "book", "E1", &["c"]),
-            after("r", "report", "book", "E1", &["d"]),
-        ])
-    };
-    room.run("read", 2);
-    for (checked, scope, from) in [
-        (vec![], "ch1", &["read"][..]),
-        (vec![chapter(1)], "ch1", &[]),
-        (vec![chapter(1)], "ch1 ch2", &["read"]),
-        (vec![chapter(1)], "ch3", &["read"]),
-        // 全读完了还在打转的，说不出还差哪里，都算。
-        (vec![whole()], "ch1", &["read"]),
-    ] {
-        room.order("read").checked = checked.clone();
-        let orders = next(scope);
-        assert_eq!(goes_on(&room, &orders, "c"), from, "{checked:?} {scope}");
-        for key in ["d", "r"] {
-            assert_eq!(goes_on(&room, &orders, key), [""; 0], "{key}");
-        }
-    }
-
-    // 重排时分成了几张：读完了的那一章，不算停下的那一张没做完的；谁也没有接的一章，还是接着整本的那一张。
-    room.order("read").checked = vec![];
-    let split = json!([
-        order("c", "close-check", "ch1", "E1"),
-        order("e", "close-check", "ch2 ch3", "E1"),
-    ]);
-    let mut parts = room.with(split);
-    parts.finish("c");
-    parts.run("e", 3);
-    assert_eq!(halt(&mut parts), ["e"]);
-    for (scope, refs, from) in [
-        ("ch1", "E1", &[][..]),
-        ("ch2", "E1", &["e"]),
-        ("ch4", "E1", &["read"]),
-        // 缺口是 e 的，说的又不是它那一处。
-        ("ch4", "E1 G1", &["read"]),
-    ] {
-        let again = json!([order("n", "archive", scope, refs)]);
-        assert_eq!(goes_on(&parts, &again, "n"), from, "{scope} {refs}");
-    }
-
-    // 停下以后才排的也一样。
-    let mut room = Room::new(&["通读全书，写份报告。"]);
-    room = room.with(json!([order("read", "deep-read", "book", "E1")]));
-    room.order("read").checked = vec![chapter(1), chapter(2)];
-    room.run("read", 3);
-    assert_eq!(halt(&mut room), ["read"]);
-    room.say("标点也看看。");
-    let mut orders = next("ch2");
-    orders[2]["gap_ref"] = json!(["E1", "E2"]);
-    let mut room = room.with(orders);
-    for key in ["c", "d", "r"] {
-        assert_eq!(room.order(key).status.stalled, 0, "{key}");
-    }
-    room.run("d", 1);
-    assert_eq!((room.look().remind.len(), room.look().stop.len()), (1, 0));
-}
-
-/// 接过来的数再大，自己一步还没有做过的，也不能说“还是没有进展”：做一次再看，没有进展就停。
-#[test]
-fn an_order_is_not_stopped_before_it_starts() {
-    let mut room = started();
-    room.run("b", 3);
-    assert_eq!(halt(&mut room), ["b"]);
-    room.say("第四章也查。");
-    let mut room = room.with(json!([
-        order("b-2", "deep-read", "ch2", "E1 G1"),
-        after("d-2", "reconcile", "book", "E1 G2", &["b-2"]),
-        after("r-2", "report", "book", "E1 G3", &["d-2"]),
-        order("x", "close-check", "ch3 ch4", "E1 E2"),
-    ]));
-    assert_eq!(room.order("b-2").status.stalled, 3);
-    assert_eq!(room.look(), Look::default());
-    // 还没有开始就又重排的，是作废，不是收尾。
-    room.say("标点也看看。");
-    let again = room.plan(json!([
-        order("b-3", "deep-read", "ch2", "E1"),
-        order("x-2", "close-check", "ch3 ch4", "E1 E2 E3"),
-    ]));
-    assert_eq!(again.withdrawn.len(), 4);
-    assert_eq!(again.ended, []);
-    assert_eq!(named(&again, "b-3").continues, [OrderKey("b-2".into())]);
-    // 有了进展，接着做，不再重排；没有进展，就停下它和等着它的。
-    room.requests.pop();
-    room.run("b-2", 2);
-    assert_eq!(room.look(), Look::default());
-    room.run("b-2", 4);
-    assert_eq!(halt(&mut room), ["b-2"]);
-    for key in ["d-2", "r-2"] {
-        assert_eq!(room.order(key).status.state, TaskState::Interrupted);
-    }
-}
-
-/// 重排过的单在做，又因为别的事重排了一次：它还是只到第三次就停，不会再叫重排。
-#[test]
-fn a_second_replan_does_not_forget_the_first() {
-    let mut room = started();
-    room.run("b", 2);
-    let mut room = room.with(json!([order("b-2", "deep-read", "ch2", "E1")]));
-    room.run("b-2", 1);
-    room.say("第四章也查。");
-    let mut room = room.with(json!([order("x", "close-check", "ch4", "E2")]));
-    assert_eq!(room.orders.len(), 4);
-    room.run("b-2", 2);
-    assert_eq!(room.look(), Look::default());
-    room.run("b-2", 3);
-    let look = room.look();
-    assert_eq!((look.replan.len(), look.stop.len()), (0, 1));
-
-    // 有了进展，又答坏了，再来补的数从 0 起，可是为这一支重排的那一次已经用过了。
-    room.run("b-2", 0);
-    give_up(&mut room, "b-2", GapWhy::BadAnswer {});
-    let mut room = room.with(json!([
-        order("b-3", "archive", "ch2", "E1 G1"),
-        order("x-2", "close-check", "ch4", "E2"),
-    ]));
-    room.run("b-3", 2);
-    assert_eq!(room.look(), Look::default());
-}
-
-/// 停滞的一支怎么认：写明补它的缺口的是；同一章另一条要求的另一件活不是；
-/// 没有重排过就停下的、停滞着收了尾没有人接的，以后再排还是接着它。
-#[test]
-fn what_goes_on_from_a_stalled_order() {
-    let two = || {
-        let mut room = Room::new(&["细查第二章。", "第二章记档案。"]).with(json!([
-            order("a", "ask", "book", "E2"),
-            order("b", "close-check", "ch2", "E1"),
-        ]));
-        room.finish("a");
-        room
-    };
-    for (refs, from) in [
-        ("E1", &["b"][..]),
-        ("G1", &["b"]),
-        ("E2 G1", &["b"]),
-        ("E2", &[]),
-    ] {
-        // 停滞的那一张到此为止，E1 总要有人接。
-        let orders = json!([
-            order("n", "archive", "ch2", refs),
-            order("o", "scan", "ch1", "E1"),
-        ]);
-        let mut room = two();
-        room.run("b", 2);
-        leave(&mut room, "b", GapWhy::NoProgress {});
-        assert_eq!(goes_on(&room, &orders, "n"), from, "{refs}");
-        // 头一回就数到 3、没有来得及重排的。
-        let mut room = two();
-        room.run("b", 3);
-        assert_eq!(halt(&mut room), ["b"]);
-        assert_eq!(room.basis.retried.len(), 0);
-        assert_eq!(goes_on(&room, &orders, "n"), from, "{refs}");
-        // 数没有带过来，看停下的原因也认得出。
-        room.order("b").status.stalled = 0;
-        assert_eq!(goes_on(&room, &orders, "n"), from, "{refs}");
-    }
-
-    // 停滞着收了尾，那一次重排没有人接它；换成不读正文的核对，不算接过去了。
-    let mut room = started();
-    room.run("b", 2);
-    let mut room = room.with(json!([order("w", "reconcile", "ch2", "E1")]));
-    assert_eq!(room.order("w").status.stalled, 0);
-    room.run("w", 2);
-    let next = json!([order("b-2", "deep-read", "ch2", "E1")]);
-    assert_eq!(goes_on(&room, &next, "b-2"), ["b"]);
-    // 接过去的做完了，那一支就走通了。
-    let mut room = room.with(next);
-    room.finish("b-2");
-    room.finish("w");
-    let more = json!([order("b-3", "archive", "ch2", "E1")]);
-    assert_eq!(goes_on(&room, &more, "b-3"), [""; 0]);
-}
-
-/// 写了编辑同一条要求的，未必是同一件事：核对停滞了，报告照写，问的照答。
-#[test]
-fn a_stalled_check_does_not_stop_the_report() {
-    let mut room = Room::new(&["核对全书，写份报告，答一答灯是谁修的。"]).with(json!([order(
-        "d",
-        "reconcile",
-        "book",
-        "E1"
-    )]));
-    let next = |key: &str, name: &str, refs: &str| json!([order(key, name, "book", refs)]);
-    room.run("d", 2);
-    for (name, from) in [
-        ("reconcile-and-keep", &["d"][..]),
-        ("report", &[]),
-        ("ask", &[]),
-    ] {
-        let orders = next("n", name, "E1");
-        assert_eq!(goes_on(&room, &orders, "n"), from, "{name}");
-    }
-    // 写明了补它的缺口，换成读正文的也是接着它；那一张也停下了，再拿核对来，还是这一支。
-    leave(&mut room, "d", GapWhy::NoProgress {});
-    let mut room = room.with(next("n", "deep-read", "E1 G1"));
-    room.run("n", 3);
-    assert_eq!(halt(&mut room), ["n"]);
-    let orders = next("d-2", "reconcile-and-keep", "E1");
-    assert_eq!(goes_on(&room, &orders, "d-2"), ["n"]);
-}
-
-/// 理由写得不对的，不能从 0 数起：拿停滞那一支的事去做更大的，接过去的时候没有写编辑的要求，
-/// 缺口没有写明，刚停下的是另一条要求。写得对的，各算各的。
-#[test]
-fn a_wrong_reason_does_not_count_from_zero() {
-    let mut room = Room::new(&["通读全书，细查第二章。", "人名专看第三章。"]).with(json!([
-        order("read", "deep-read", "book", "E1"),
-        order("b", "close-check", "ch2", "E1"),
-        order("c", "close-check", "ch3 ch4", "E1"),
-        order("n", "scan", "ch3", "E2"),
-    ]));
-    // 两章核成了一章。
-    let c = room.order("c");
-    c.begun = true;
-    c.checked = vec![chapter(3)];
-    c.status.state = TaskState::DoneWithGaps;
-    for key in ["read", "b"] {
-        room.run(key, 3);
-    }
-    room.run("n", 0);
-    assert_eq!(halt(&mut room), ["read", "b"]);
-    let gap = Gap {
-        step: None,
-        spans: vec![chapter(4)],
-        why: GapWhy::BadAnswer {},
-    };
-    let order_of = OrderKey("c".into());
-    room.gaps.push(OpenGap {
-        order: order_of,
-        gap,
-    });
-    give_up(&mut room, "n", GapWhy::BadAnswer {});
-    room.wonder(9, &[chapter(2)], Some("b"));
-    for (name, scope, refs, from) in [
-        ("archive", "book", "E1 Q9", &["read"][..]),
-        ("archive", "ch2", "E1 Q9", &["b"]),
-        // G3 是 c 的，G4 是 n 的。
-        ("close-check", "ch4", "E1", &["read"]),
-        ("close-check", "ch4", "E1 G3", &[]),
-        ("archive", "ch3", "E1", &["read"]),
-        ("archive", "ch3", "E1 G4", &[]),
-        ("archive", "ch3", "E2", &[]),
-    ] {
-        let orders = json!([
-            order("x", name, scope, refs),
-            order("y", "scan", "ch1", "E1 E2")
-        ]);
-        assert_eq!(goes_on(&room, &orders, "x"), from, "{name} {scope} {refs}");
-    }
-
-    // 只写了答哪一件的接过去，也停下了：再拿编辑的要求来，还是这一支。
-    let mut room = started();
-    room.run("b", 2);
-    room.wonder(9, &[chapter(2)], Some("b"));
-    let mut room = room.with(json!([order("b-2", "deep-read", "ch2", "Q9")]));
-    assert_eq!(room.order("b-2").status.stalled, 2);
-    room.run("b-2", 3);
-    assert_eq!(halt(&mut room), ["b-2"]);
-    let next = json!([order("b-3", "archive", "ch2", "E1")]);
-    assert_eq!(goes_on(&room, &next, "b-3"), ["b-2"]);
-
-    // 两张一起答坏了，只重排了一张，它停滞了：另一张的缺口没有停滞过，合成一张也不算。
-    let mut room = started();
-    give_up(&mut room, "b", GapWhy::BadAnswer {});
-    room.run("c", 0);
-    give_up(&mut room, "c", GapWhy::BadAnswer {});
-    let mut room = room.with(json!([order("b-2", "deep-read", "ch2", "E1")]));
-    room.run("b-2", 2);
-    for (scope, refs, from) in [("ch2", "E1 G1", &["b-2"][..]), ("ch2 ch3", "E1 G2", &[])] {
-        let next = json!([order("m", "archive", scope, refs)]);
-        assert_eq!(goes_on(&room, &next, "m"), from, "{scope} {refs}");
-    }
-}
-
-/// 停着、一步没做的，重排时作废。它的缺口要有人接：不然查出来的缺工具、编辑要的报告，都悄悄没了。
-#[test]
-fn a_gap_does_not_leave_with_a_withdrawn_order() {
-    // 缺工具，开不了工。
-    let mut room = Room::new(&["细查全书，再答一答灯是谁修的。"]);
-    room.can.clear();
-    let mut room = room.with(json!([
-        order("a", "close-check", "book", "E1"),
-        order("q", "ask", "book", "E1"),
-    ]));
-    let lost = "G1：q 的 answer，缺工具：没有多轮取材料";
-    assert!(super::cards::page(&room).contains(lost));
-    room.finish("a");
-    room.say("标点也看看。");
-    let scan = |key: &str, refs: &str| order(key, "scan", "book", refs);
-    let marks = || scan("p", "E2");
-    let found = problems(room.check(json!([marks()])));
-    let [one] = &found[..] else {
-        panic!("只差一处：{found:#?}")
-    };
-    assert_eq!((one.code, &*one.at), ("E_REQUEST_LEFT_OUT", "orders"));
-    let why = "q 还没有开始，重排以后作废，它的缺口 G1 没有人接";
-    assert_eq!(one.why, why);
-    assert!(one.next.contains("gap_ref") && one.next.contains("cannot_do"));
-    // 另排一张，还是开不了工，缺口照样在。
-    let mut again = room.plan(json!([marks(), order("q-2", "ask", "book", "E1 G1")]));
-    let gaps = again.orders.remove(1).stopped.unwrap();
-    assert_eq!(gaps.ending.gaps().len(), 1);
-    // 写明做不到，以后再重排，忘了写也还在；存下的是编辑那句话，不是过后就变的缺口号。
-    let cannot = json!({
-        "intent": "看标点", "orders": [marks()],
-        "cannot_do": [{"need": "tool_loop", "why": "要来回取原文", "gap_ref": ["G1"]}],
-    });
-    let Outcome::Planned(plan) = check(&cannot.to_string(), 0, &room.desk()) else {
-        panic!("说了做不到，应当合格")
-    };
-    room.keep(*plan);
-    let said =
-        "【缺口】1 处。没有核过，不能说没有问题。\n做不到：要tool_loop，要来回取原文（E1）\n";
-    for (key, refs) in [("p-3", "E1 E2 E3"), ("p-4", "E1 E2 E3 E4")] {
-        room.say("再看一样。");
-        room = room.with(json!([scan(key, refs)]));
-        let text = super::cards::page(&room);
-        assert!(text.contains(said), "{text}");
-    }
-    // 工具有了，还没有人去做的，照样写着；排了用得上它的才去掉。
-    room.can.insert(Need::ToolLoop);
-    room.say("还看一样。");
-    let more = || scan("p-5", "E1 E2 E3 E4 E5");
-    assert_eq!(room.plan(json!([more()])).basis.lacks.len(), 1);
-    let text = super::cards::page(&room);
-    assert!(text.contains("现在有了，还没有人做：要tool_loop"), "{text}");
-    for (refs, left) in [("E2", 1), ("E1", 0)] {
-        let plan = room.plan(json!([more(), order("q-3", "ask", "book", refs)]));
-        assert_eq!(plan.basis.lacks.len(), left, "{refs}");
-    }
-
-    // 跟着停滞那一支停下的核对和报告。
-    let mut room = Room::new(&["查前三章，写份报告。"]).with(json!([
-        order("a", "close-check", "ch1", "E1"),
-        order("b", "close-check", "ch2", "E1"),
-        after("c", "close-check", "ch3 ch4", "E1", &["b"]),
-        after("r", "report", "book", "E1", &["c"]),
-    ]));
-    room.finish("a");
-    room.run("b", 3);
-    assert_eq!(halt(&mut room), ["b"]);
-    room.say("第一章记档案。");
-    let x = || order("x", "archive", "ch1", "E2");
-    let whys = |orders: Value| -> Vec<String> {
-        let found = problems(room.check(orders)).into_iter();
-        found.map(|one| one.why).collect()
-    };
-    let lost =
-        |key: &str, what: &str| format!("{key} 还没有开始，重排以后作废，它的缺口 {what}没有人接");
-    assert_eq!(whys(json!([x()])), [lost("c", "G2 "), lost("r", "G3 ")]);
-    // 只接了一半，剩下的也说得出是哪里。
-    let half = order("c-2", "close-check", "ch3", "E1 G2");
-    let r = order("r-2", "report", "book", "E1 G3");
-    let rest = "G2 还有第 4 章第 1 段到第 4 段";
-    assert_eq!(whys(json!([x(), half, r])), [lost("c", rest)]);
-    let other = order("c-3", "deep-read", "ch4", "E1 G2");
-    let plan = room.plan(json!([x(), half, other, r]));
-    assert_eq!(plan.withdrawn.len(), 2);
-    // 接它的那一张别处写错了的，只说错的那一处。
-    let wrong = order("c-4", "close-chek", "ch3 ch4", "E1 G2");
-    let found = room.refused(json!([x(), wrong, r]));
-    let codes: Vec<_> = found.iter().map(|(code, _)| *code).collect();
-    assert_eq!(codes, ["E_UNKNOWN_FRAGMENT"]);
-    // 做过几步才停的不作废，不用另外接。
-    room.order("r").begun = true;
-    room.plan(json!([x(), half, other]));
-    room.order("r").begun = false;
-    // 编辑撤回了那条要求，就不用再接。
-    room.requests[0].withdrawn = true;
-    room.plan(json!([x()]));
-
-    // 定标准的那一张是程序排的，它停着不挡计划：标准还没有，要判断对错的单会叫人再定一次。
-    let mut room = Room::new(&["第一章记档案。"]);
-    room.standard = None;
-    room.how.steps[1].needs = vec![Need::WebSearch];
-    room.can.clear();
-    let set = first_standard(&room.desk()).unwrap();
-    let gap = set.stopped.as_ref().unwrap().ending.gaps()[0].clone();
-    let order_of = set.order.key.clone();
-    room.gaps.push(OpenGap {
-        order: order_of,
-        gap,
-    });
-    room.orders.push(existing(set));
-    room.plan(json!([order("x", "archive", "ch1", "E1")]));
-}
-
-/// 换个大小也躲不掉：只补一截的停下了，不能又拿整章从零再来；几张停滞的合成一张，数也接着。
-#[test]
-fn a_stalled_branch_cannot_be_dressed_up() {
-    let [b, b2, c] = ["b", "b-2", "c"].map(|key| OrderKey(key.into()));
-    let mut room = started();
-    room.run("b", 2);
-    room.order("b").checked = vec![span((5, 0), (6, 10))];
-    let target = room.places[2].target;
-    let rest = span((7, 0), (8, 10));
-    room.places.push(place("rest", target, vec![rest]));
-    let mut room = room.with(json!([order("b-2", "deep-read", "rest", "E1")]));
-    // 还没有开始就又重排了一次，名字换了，也还是那一支。
-    room.say("第四章也查。");
-    let fourth = |key| order(key, "close-check", "ch4", "E2");
-    let plan = room.plan(json!([order("b-3", "scan", "rest", "E1"), fourth("x")]));
-    assert_eq!(named(&plan, "b-3").continues, [b2]);
-    room.keep(plan);
-    room.run("b-3", 3);
-    assert_eq!(room.look().stop.len(), 1);
-    stop(&mut room, "b-3", GapWhy::NoProgress {});
-    room.say("标点也看看。");
-    let next = |scope| {
-        json!([
-            order("b-4", "archive", scope, "E1"),
-            order("y", "scan", "ch4", "E2 E3")
-        ])
-    };
-    for (scope, from) in [("ch2", &[OrderKey("b-3".into())][..]), ("ch2 ch3", &[])] {
-        let plan = room.plan(next(scope));
-        assert_eq!(named(&plan, "b-4").continues, from, "{scope}");
-    }
-
-    let mut room = started();
-    room.run("b", 2);
-    room.run("c", 2);
-    let plan = room.plan(json!([order("m", "deep-read", "ch2 ch3", "E1")]));
-    assert_eq!(plan.orders[0].continues, [b, c]);
-    // 多带一章没有停滞过的，就不是那几支了。
-    let plan = room.plan(json!([order("m", "deep-read", "ch2 ch3 ch4", "E1")]));
-    assert_eq!(plan.orders[0].continues, []);
-}
-
-/// 编辑自己取消的，不逼着再排一遍；没做成的还要有人接。
-#[test]
-fn what_the_editor_cancelled_is_not_planned_again() {
-    for (state, asked_again) in [(TaskState::Cancelled, false), (TaskState::Failed, true)] {
-        let mut room = Room::new(&["查第一章。", "查第二章。"]).with(json!([
-            order("a", "close-check", "ch1", "E1"),
-            order("b", "close-check", "ch2", "E2"),
-        ]));
-        room.finish("a");
-        room.order("b").status.state = state;
-        room.say("查第三章。");
-        let outcome = room.check(json!([order("c", "close-check", "ch3", "E3")]));
-        let refused = matches!(outcome, Outcome::SendBack { .. });
-        assert_eq!(refused, asked_again, "{outcome:#?}");
-    }
-}
-
-/// 停滞的旧单不会再往下做，新单不能等它，也不能照原样再来一遍没有核出来的那几段。
-#[test]
-fn a_stalled_order_is_over() {
-    let mut room = started();
-    room.run("b", 2);
-    let found = room.refused(json!([after("x", "report", "book", "E1", &["b"])]));
-    assert_eq!(found[0].0, "E_DEPENDS_ON");
-    let found = room.refused(json!([order("x", "close-check", "ch2", "E1")]));
-    assert_eq!(found[0].0, "E_REPEATED");
-}
-
-/// 为了答新的未决项，换一批词再找不算重做；词没有换的算。
-#[test]
-fn a_new_question_allows_a_new_search() {
-    let scan = |key: &str, words: Value, refs: &str| {
-        let mut order = order(key, "scan", "book", refs);
-        order["params"] = json!({"words": {"words": words}});
-        order
-    };
-    let mut room = Room::new(&["灯是谁修的？"]).with(json!([scan("a", json!(["灯"]), "E1")]));
-    room.finish("a");
-    let again = room.refused(json!([scan("b", json!(["灯泡"]), "E1")]));
-    assert_eq!(again[0].0, "E_REPEATED", "没有新的事由，换词也是重做");
-    room.wonder(1, &[chapter(2)], Some("a"));
-    let again = room.refused(json!([scan("b", json!(["灯"]), "Q1")]));
-    assert_eq!(again[0].0, "E_REPEATED");
-    let plan = room.plan(json!([scan("b", json!(["灯泡"]), "Q1")]));
-    assert_eq!(plan.orders[0].order.why, "第 1 件没有定的事");
-}
-
-/// 说过做不到的，下次重排模型忘了写也还在；有能力了、有单接了、编辑撤回了才去掉。
+/// 说过做不到的，几条是几条，都编进缺口的号里；下次忘了写也还在。有单写上它的号、接了只有它接着的要求，
+/// 编辑撤回了，才去掉；能力有了，就得有人去做。
 #[test]
 fn what_could_not_be_done_is_not_forgotten() {
-    let lack = Lack {
-        need: Some(Need::WebSearch),
-        what: "web_search".into(),
-        why: "要查这首诗的出处".into(),
-        refs: [Ref::Request(2)].into(),
+    let cannot = |need: &str, refs: &str| {
+        let refs: Vec<_> = refs.split(' ').collect();
+        json!({"need": need, "why": "要查出处", "gap_ref": refs})
     };
-    let mut room = Room::new(&["查全书。", "这首诗是谁写的？"]);
+    let mut room = Room::new(&["查全书。", "这首诗是谁写的？", "封面的字对不对？"]);
     room.can.remove(&Need::WebSearch);
-    room.basis.lacks = vec![lack.clone()];
-    room.basis.requests = room.requests.clone();
-    let orders = || json!([order("a", "close-check", "book", "E1")]);
-    assert_eq!(room.plan(orders()).basis.lacks, [lack]);
-    let both = json!([order("a", "close-check", "book", "E1 E2")]);
-    assert_eq!(room.plan(both).basis.lacks, []);
+    let mut room = room.with(json!({
+        "orders": [order("a", "close-check", "book", "E1")],
+        "cannot_do": [cannot("web_search", "E2"), cannot("看封面图", "E1 E3")],
+    }));
+    let page = super::cards::page(&room);
+    for line in [
+        "【缺口】2 处。没有核过，不能说没有问题。\n",
+        "G1：做不到：要web_search，要查出处（E2）\n",
+        "G2：做不到：要看封面图，要查出处（E1、E3）\n",
+    ] {
+        assert!(page.contains(line), "{page}");
+    }
+    let lacks = |room: &Room, said: Value| -> Vec<String> {
+        let lacks = room.plan(said).basis.lacks.into_iter();
+        lacks.map(|one| one.what).collect()
+    };
+    let both = ["web_search", "看封面图"];
+    let new = |refs: &str| json!([order("n", "scan", "ch1", refs)]);
+    assert_eq!(lacks(&room, json!([])), both);
+    // 接的是大家都接着的那一条，说不上是去做它。
+    assert_eq!(lacks(&room, new("E1")), both);
+    assert_eq!(lacks(&room, new("E2")), ["看封面图"]);
+    assert_eq!(lacks(&room, new("G1")), ["看封面图"]);
+    assert_eq!(lacks(&room, new("G2")), ["web_search"]);
+    // 写上号的，接着它原来接的那几条，也说得出补的是什么。
+    let plan = room.plan(new("G2"));
+    let one = &plan.orders[0].order;
+    assert_eq!(one.asked.as_deref(), Some("查全书。\n封面的字对不对？"));
+    assert_eq!(one.why, "原来做不到的：要看封面图");
+    // 又说了一遍的不添第二条。
+    let again = json!({"cannot_do": [cannot("web_search", "E2")]});
+    assert_eq!(lacks(&room, again), both);
+
     room.can.insert(Need::WebSearch);
-    let left = room.refused(orders());
-    assert_eq!(left[0].0, "E_REQUEST_LEFT_OUT", "有能力了，就得去做");
+    let page = super::cards::page(&room);
+    assert!(
+        page.contains("G1：原来做不到，现在有了，还没有人做：要web_search"),
+        "{page}"
+    );
+    assert_eq!(whys(&room, json!([])), ["编辑的要求 E2 没有一张单接着"]);
     room.requests[1].withdrawn = true;
-    room.can.remove(&Need::WebSearch);
-    assert_eq!(room.plan(orders()).basis.lacks, []);
+    assert_eq!(lacks(&room, json!([])), ["看封面图"]);
+
+    // 只有做不到的，又撤回了：没有什么可排，也合格。
+    let mut room = Room::new(&["封面的字对不对？"]).with(json!({
+        "cannot_do": [cannot("看封面图", "E1")],
+    }));
+    room.requests[0].withdrawn = true;
+    assert_eq!(lacks(&room, json!([])), [""; 0]);
+
+    // 它的要求别的单也接着：写上它的号才算有人去做。那张单作废了，要求就只有它接着。
+    let room = Room::new(&["查全书。"]).with(json!({
+        "orders": [order("x", "close-check", "book", "E1")],
+        "cannot_do": [cannot("看封面图", "E1")],
+    }));
+    assert_eq!(lacks(&room, new("E1")), ["看封面图"]);
+    assert_eq!(lacks(&room, new("G1")), [""; 0]);
+    let room = room.with(json!({"drop": ["x"]}));
+    assert_eq!(lacks(&room, new("E1")), [""; 0]);
+}
+
+/// 说做不到了的旧单，它接的要求算在那一条上：能力有了，照样叫人去做，旧单收过尾也不算接着。
+/// 开不了工的，一去掉了事也一样：要求要有人接，缺口留着。
+#[test]
+fn a_given_up_order_does_not_hold_its_request() {
+    let asking = || {
+        let mut room = Room::new(&["查全书。", "灯是谁修的？"]);
+        room.can.clear();
+        room.with(json!([
+            order("a", "close-check", "book", "E1"),
+            order("q", "ask", "book", "E2"),
+        ]))
+    };
+    let left = ["编辑的要求 E2 没有一张单接着"];
+    let mut room = asking().with(json!({"cannot_do":
+        [{"need": "tool_loop", "why": "要来回取原文", "gap_ref": ["E1"], "instead_of": ["q"]}]}));
+    let both = [Ref::Request(1), Ref::Request(2)].into();
+    assert_eq!(room.basis.lacks[0].refs, both);
+    room.plan(json!([]));
+    room.can.insert(Need::ToolLoop);
+    assert_eq!(whys(&room, json!([])), left);
+    let plan = room.plan(json!([order("q-2", "ask", "book", "E2")]));
+    assert_eq!(plan.basis.lacks, []);
+
+    let dropped = |refs: &str| json!({"orders": [order("s", "scan", "ch1", refs)], "drop": ["q"]});
+    let room = asking();
+    assert_eq!(whys(&room, dropped("E1")), left);
+    let gaps = room.gaps.clone();
+    let room = room.with(dropped("E2"));
+    assert_eq!(room.gaps, gaps);
 }
 
 /// 计划照什么排的，存进库里再取出来一字不差。
@@ -1621,7 +1175,10 @@ fn what_a_plan_was_based_on_survives_the_store() {
     let mut room = started();
     room.run("b", 2);
     room.wonder(1, &[chapter(1)], Some("a"));
-    let plan = room.plan(json!([order("b-2", "deep-read", "ch2", "E1 Q1")]));
+    let plan = room.plan(json!([instead(
+        order("b-2", "deep-read", "ch2", "E1 Q1"),
+        &["b"]
+    )]));
     let text = serde_json::to_string(&plan.basis).unwrap();
     assert_eq!(serde_json::from_str::<Basis>(&text).unwrap(), plan.basis);
     assert!(text.contains(r#""b-2":["E1","Q1"]"#), "{text}");

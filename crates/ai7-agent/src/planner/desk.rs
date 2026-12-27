@@ -16,7 +16,7 @@ use ai7_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Fragment, Layout};
+use super::{Fragment, Layout, slip::checked};
 
 /// 验计划、看要不要重排、拼状态卡用的是同一份：三处的编号要对得上。
 #[derive(Debug, Clone, Copy)]
@@ -34,12 +34,11 @@ pub struct Desk<'a> {
     pub requests: &'a [Request],
     /// 还没有定下来的，`Q` 加它自己的号。
     pub questions: &'a [Question],
-    /// 现在的缺口，`G1`、`G2`……这一轮里不变就行。
+    /// 现在的缺口，`G1`、`G2`……这一轮里不变就行，接着往下编的是 [`Basis::lacks`]。
     ///
     /// [`Desk::orders`] 里每一张的都放进来，还没开始就停着的也要：开不了工的
     /// （[`Planned::stopped`](super::Planned::stopped)）、跟着别的一起停的
-    /// （[`Halt::behind`](super::Halt::behind)）。作废的单拿掉时，它的缺口一起拿掉：
-    /// 那份计划里一定有新单，或者 [`Basis::lacks`] 接着它，没有的 [`check`](super::check) 已经退回了。
+    /// （[`Halt::behind`](super::Halt::behind)）。什么时候拿掉见[模块说明](super)。
     pub gaps: &'a [OpenGap],
     /// 现在配好的线路有哪几样能力。
     pub can: &'a BTreeSet<Need>,
@@ -47,7 +46,7 @@ pub struct Desk<'a> {
     pub layout: &'a Layout,
     /// 已经有的单，照计划的先后。第一次排计划时是空的，或者只有定标准的那一张。
     ///
-    /// 作废了的以后都不要再放进来，库里删不掉就照 [`Basis::withdrawn`] 滤掉：它们没有做过，放进来会被当成停下的。
+    /// 作废了的以后都不要再放进来，库里删不掉就照 [`Basis::withdrawn`] 滤掉。
     pub orders: &'a [Existing],
     /// 上次排好计划时存下的 [`Basis`]。第一次用 `Basis::default()`。
     pub basis: &'a Basis,
@@ -115,53 +114,66 @@ pub struct Existing {
     pub status: OrderStatus,
     /// 开始做了没有：有一步做过、发过就算。
     pub begun: bool,
+    /// 自己数过停滞没有：有一批收齐、数过一次就算。数是接过来的，头一批还没有回来，不算。
+    pub counted: bool,
     /// 核过了的地方。
     pub checked: Vec<Span>,
 }
 
-/// 一张旧单，重排时怎么待它。
+/// 一张旧单，重排时怎么待它。照[模块说明](super)里的表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stand {
-    /// 没开始：由新计划顶替。
+    /// 没开始，做得了。
     Unbegun,
-    /// 在做，或者等额度、等编辑处理完接着做：不动。
+    /// 跟着它等的那一张一起停的。
+    Behind,
+    /// 没开始，缺工具、越权，开不了工。
+    Stuck,
+    /// 在做，或者等额度、等编辑处理完接着做。
     Going,
-    /// 做完了：不动。
+    /// 停滞：在做，自己数到了 2。
+    Stalled,
+    /// 停放、没做成、取消：不会自己再做。
+    Parked,
+    /// 第三次没有进展停下的。那是止损，不再为它重排。
+    Third,
     Done,
-    /// 停放、停滞、取消、没做成：不会再往下做。
-    Over,
 }
 
 impl Existing {
+    pub(super) fn stand(&self) -> Stand {
+        use TaskState::{Cancelled, Done, DoneWithGaps, Failed, Interrupted, Running, Waiting};
+        let why = self.status.why.as_ref();
+        let third =
+            why == Some(&GapWhy::NoProgress {}) || (self.counted && self.status.stalled >= STOP);
+        match self.status.state {
+            Done | DoneWithGaps => Stand::Done,
+            Cancelled => Stand::Parked,
+            Failed | Interrupted if third => Stand::Third,
+            Failed => Stand::Parked,
+            // 服务商那边的事、本机存不下，处理好就能接着做。
+            Interrupted
+                if !matches!(
+                    why.and_then(GapWhy::pause),
+                    Some(Pause::Refused | Pause::StorageFailed)
+                ) =>
+            {
+                match why {
+                    Some(GapWhy::Blocked { .. }) => Stand::Behind,
+                    _ if self.begun => Stand::Parked,
+                    _ => Stand::Stuck,
+                }
+            }
+            Waiting | Interrupted if !self.begun => Stand::Unbegun,
+            Waiting | Running if self.counted && self.status.stalled >= REPLAN => Stand::Stalled,
+            Waiting | Running | Interrupted => Stand::Going,
+        }
+    }
+
     /// 一步也没有做过、发过。
     pub(super) fn unbegun(&self) -> bool {
-        matches!(
-            self.status.state,
-            TaskState::Waiting | TaskState::Interrupted
-        ) && !self.begun
-    }
-
-    /// 停下了，但是处理好就能接着做：服务商那边的事，和本机存不下。
-    fn resumes(&self) -> bool {
-        let pause = self.status.why.as_ref().and_then(GapWhy::pause);
-        matches!(pause, Some(Pause::Refused | Pause::StorageFailed))
-    }
-
-    /// 停放：不会自己再做，接着做也没有用。
-    ///
-    /// 第三次没有进展停下的不算，那是止损，不再为它重排；跟着别的单一起停的也不算，要看的是那一张。
-    pub(super) fn parked(&self) -> bool {
-        match self.status.state {
-            TaskState::Cancelled | TaskState::Failed => true,
-            TaskState::Interrupted => {
-                let followed = matches!(
-                    self.status.why,
-                    Some(GapWhy::NoProgress {} | GapWhy::Blocked { .. })
-                );
-                !followed && !self.resumes()
-            }
-            _ => false,
-        }
+        use TaskState::{Interrupted, Waiting};
+        matches!(self.status.state, Waiting | Interrupted) && !self.begun
     }
 
     /// 还没有收尾。
@@ -170,9 +182,9 @@ impl Existing {
         matches!(self.status.state, Waiting | Running | Interrupted)
     }
 
-    /// 还在往下做，停滞数算数。
-    pub(super) fn live(&self) -> bool {
-        matches!(self.status.state, TaskState::Waiting | TaskState::Running)
+    /// 还在等别的单做完才开始。
+    pub(super) fn waiting(&self) -> bool {
+        self.status.state == TaskState::Waiting || self.unbegun() || self.stand() == Stand::Behind
     }
 }
 
@@ -185,19 +197,17 @@ pub struct Basis {
     pub requests: Vec<Request>,
     /// 当时已经知道的未决项。
     pub questions: BTreeSet<u32>,
-    /// 当时已经停放、停滞的单。同一张不会再叫重排一次。
-    pub stopped: BTreeSet<OrderKey>,
-    /// 接着停滞的单做的几张，和各自一路接下来的是哪几张。它们不再因为停滞重排，再没有进展就停，
-    /// 不然永远停不下来。
-    pub retried: BTreeMap<OrderKey, BTreeSet<OrderKey>>,
-    /// 照着没有停滞过的单排的几张（补它的缺口、重排时换了名字），和各自一路接下来的是哪几张。
-    /// 它们从 0 数起；自己停滞了，再来补同一处的就是接着它们，不能又从 0 数起。
-    pub taken: BTreeMap<OrderKey, BTreeSet<OrderKey>>,
+    /// 因为停滞重排过几次。编辑点“继续试”由调用方清零。
+    pub stalls: u32,
     /// 历次重排作废的单。它们不再放进 [`Desk::orders`]，名字也不能再用。
     pub withdrawn: BTreeSet<OrderKey>,
+    /// 历次重排里有人顶替的、说了做不到的：它们接的要求交给了别人，不再算它们接着。
+    pub ended: BTreeSet<OrderKey>,
+    /// 每张新单都要带上的编辑原话。以后加的单也带。
+    pub constraints: BTreeSet<u32>,
     /// 每张单接的是哪几条。补缺口的，存的是那张单原来接的：缺口的号每一轮重排，存不住。
     pub refs: BTreeMap<OrderKey, BTreeSet<Ref>>,
-    /// 总管说做不到的。
+    /// 总管说做不到的。它们也是缺口，号接在 [`Desk::gaps`] 后面。
     pub lacks: Vec<Lack>,
     /// 这份计划是因为什么重排出来的。第一次排的空着。
     pub replanned: Vec<ReplanWhy>,
@@ -257,31 +267,11 @@ impl TryFrom<String> for Ref {
 }
 
 impl Desk<'_> {
-    pub(super) fn stand(&self, old: &Existing) -> Stand {
-        match old.status.state {
-            TaskState::Done | TaskState::DoneWithGaps => Stand::Done,
-            TaskState::Cancelled | TaskState::Failed => Stand::Over,
-            _ if old.unbegun() => Stand::Unbegun,
-            TaskState::Waiting | TaskState::Running if self.stalled(old) => Stand::Over,
-            TaskState::Waiting | TaskState::Running => Stand::Going,
-            TaskState::Interrupted if old.resumes() => Stand::Going,
-            TaskState::Interrupted => Stand::Over,
-        }
-    }
-
-    /// 还在做，但是数到头了：没有重排过的到 2，重排过的到 3。数是接过来的、自己还没有开始的不算。
-    pub(super) fn stalled(&self, old: &Existing) -> bool {
-        let most = match self.basis.retried.contains_key(&old.order.key) {
-            true => STOP,
-            false => REPLAN,
-        };
-        old.live() && old.begun && old.status.stalled >= most
-    }
-
-    /// 照原样再来一遍也没有用的：停滞过，或者同样的错连着出。全做完了的不算。
-    pub(super) fn no_use(&self, old: &Existing) -> bool {
-        let failing = old.status.why == Some(GapWhy::SameError {});
-        self.spent(old) || (failing && old.status.state != TaskState::Done)
+    /// 一张旧单真核过的几处。
+    pub(super) fn checked(&self, old: &Existing) -> Vec<Span> {
+        let mine = self.gaps.iter().filter(|one| one.order == old.order.key);
+        let gaps = mine.map(|one| &one.gap);
+        checked(&old.order, &old.checked, gaps, self.layout)
     }
 
     /// 这个名字用过没有，作废了的也算。
@@ -346,14 +336,14 @@ impl Desk<'_> {
         self.gaps.get(number.checked_sub(1)? as usize)
     }
 
-    pub(super) fn question(&self, number: u32) -> Option<&Question> {
-        self.questions.iter().find(|one| one.number == number)
+    /// 总管说做不到的，号接在缺口后面。
+    pub(super) fn lack(&self, number: u32) -> Option<&Lack> {
+        let at = (number as usize).checked_sub(self.gaps.len() + 1)?;
+        self.basis.lacks.get(at)
     }
 
-    /// 上次排计划时已经有这句话，后来没有改过、没有撤回过。
-    pub(super) fn knew(&self, number: u32, said: &Request) -> bool {
-        let before = self.basis.requests.get(number as usize - 1);
-        before == Some(said)
+    pub(super) fn question(&self, number: u32) -> Option<&Question> {
+        self.questions.iter().find(|one| one.number == number)
     }
 
     /// 还算数的几句话，连同编号。
@@ -361,5 +351,27 @@ impl Desk<'_> {
         (1..)
             .zip(self.requests)
             .filter(|(_, request)| !request.withdrawn)
+    }
+
+    /// 编辑撤回了的，定下来了的，不用再管。缺口的号过后就变，也留不住。
+    pub(super) fn gone(&self, one: &Ref) -> bool {
+        match one {
+            Ref::Request(number) => self.request(*number).is_none_or(|one| one.withdrawn),
+            Ref::Question(number) => self.question(*number).is_none(),
+            Ref::Gap(_) => true,
+        }
+    }
+
+    /// 一张旧单接的编辑要求，编辑全撤回了。
+    pub(super) fn unasked(&self, old: &Existing) -> bool {
+        let asked = self.refs(old).filter(|one| matches!(one, Ref::Request(_)));
+        let asked: Vec<_> = asked.collect();
+        !asked.is_empty() && asked.iter().all(|one| self.gone(one))
+    }
+
+    /// 一张旧单接的几条。
+    pub(super) fn refs(&self, old: &Existing) -> impl Iterator<Item = &Ref> {
+        let refs = self.basis.refs.get(&old.order.key);
+        refs.into_iter().flatten()
     }
 }

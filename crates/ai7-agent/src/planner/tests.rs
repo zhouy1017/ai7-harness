@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{
     Block, Layout, PLAN_RETURNS,
     read::{Found, echo, read},
-    tuning::ECHO_CHARS,
+    tuning::{ECHO_CHARS, SAID_CHARS},
     words::{has_words, one_line},
 };
 
@@ -195,6 +195,11 @@ fn the_example_reads_as_it_is_written() {
     assert_eq!(order.params.len(), 1);
     assert_eq!(order.gap_ref.len(), 2);
     assert_eq!(draft.lacks[0].need.as_deref(), Some("tool_loop"));
+    let olds = [&draft.drop, &order.instead_of, &draft.lacks[0].instead_of];
+    assert_eq!(
+        olds.map(|olds| olds[0].text.as_str()),
+        ["scan-1", "check-2", "ask-1"]
+    );
     // 例子里每一项都写着，去掉哪一项必写的都会说。
     let Value::Object(example) = serde_json::from_str(example).unwrap() else {
         panic!("例子不是一个对象");
@@ -205,6 +210,22 @@ fn the_example_reads_as_it_is_written() {
         let problems = read_problems(&Value::Object(without).to_string());
         assert_eq!(problems, [("E_MISSING_FIELD", must.to_owned())]);
     }
+}
+
+/// 模型写的话以后每一轮都在卡上，太长的退回去写短；上限和约定的返回里说的是同一个数。
+#[test]
+fn long_words_are_sent_back() {
+    let reply = |count: usize| {
+        let said = "字".repeat(count);
+        let lack = format!(r#"{{"need":"{said}","why":"{said}","gap_ref":["E1"]}}"#);
+        read_problems(&format!(
+            r#"{{"intent":"{said}","orders":[],"cannot_do":[{lack}]}}"#
+        ))
+    };
+    assert_eq!(reply(SAID_CHARS), []);
+    let at: Vec<_> = reply(SAID_CHARS + 1).into_iter().map(|one| one.1).collect();
+    assert_eq!(at, ["intent", "cannot_do[0].need", "cannot_do[0].why"]);
+    assert!(PLAN_RETURNS.contains(&format!("各最多 {SAID_CHARS} 个字")));
 }
 
 /// 写重了的不挑一个用，两种写法都报。

@@ -90,11 +90,10 @@ pub fn slip(order: &WorkOrder, facts: &Facts, layout: &Layout) -> Result<Slip, N
         return Err(NoSlip::OtherVersion);
     }
     let mut gaps = facts.gaps.clone();
-    // 说了没核的，就不算核过。
-    let told: Vec<_> = gaps.iter().flat_map(|gap| gap.spans.clone()).collect();
-    let checked = layout.common(&order.spans, &facts.checked);
-    let checked = layout.minus(&checked, &told);
-    let left = layout.minus(&layout.minus(&order.spans, &checked), &told);
+    let checked = checked(order, &facts.checked, &gaps, layout);
+    let told = gaps.iter().flat_map(|gap| &gap.spans);
+    let told: Vec<_> = told.chain(&checked).copied().collect();
+    let left = layout.minus(&order.spans, &told);
     let stopped = match facts.state {
         TaskState::Waiting | TaskState::Running => return Err(NoSlip::NotEnded),
         TaskState::Done => None,
@@ -145,6 +144,19 @@ pub fn slip(order: &WorkOrder, facts: &Facts, layout: &Layout) -> Result<Slip, N
         notes,
         notes_refused,
     })
+}
+
+/// 真核过的几处：在单子的范围里，又没有记成缺口的。说了没核的，就算发过也不算。
+/// 回单、状态卡、提醒说的是同一个。
+pub(super) fn checked<'a>(
+    order: &WorkOrder,
+    done: &[Span],
+    gaps: impl IntoIterator<Item = &'a Gap>,
+    layout: &Layout,
+) -> Vec<Span> {
+    let told = gaps.into_iter().flat_map(|gap| gap.spans.iter().copied());
+    let told: Vec<_> = told.collect();
+    layout.minus(&layout.common(&order.spans, done), &told)
 }
 
 /// 开工以前就查出来做不了的，回执只有缺口：什么也没核，什么也没交，一次也没有发。

@@ -6,6 +6,8 @@ use ai7_protocol::work::{
     terms::{DocumentKind, Operator},
 };
 
+use super::tuning::{ECHO_CHARS, NAMES_SAID};
+
 pub(super) const fn work(work: WorkKind) -> &'static str {
     match work {
         WorkKind::LocalCheck => "本地规则检查",
@@ -127,6 +129,16 @@ pub(super) fn why(why: &GapWhy) -> String {
         GapWhy::Restored {} => "从备份恢复的，不知道做到了哪里",
     };
     fixed.to_owned()
+}
+
+/// 几个名字排在一起，太长的截短，太多的只说前面几个，写明一共几个。
+pub(super) fn few(names: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    let short = |name: &str| -> String { one_line(name).chars().take(ECHO_CHARS).collect() };
+    let names: Vec<_> = names.into_iter().map(|name| short(name.as_ref())).collect();
+    match names.len() {
+        ..=NAMES_SAID => names.join("、"),
+        count => format!("{}等 {count} 个", names[..NAMES_SAID].join("、")),
+    }
 }
 
 /// 压成一行：模型写的字和材料里的字不许自己起一行，冒充别的栏目。

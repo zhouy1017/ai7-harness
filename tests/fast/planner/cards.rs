@@ -1,18 +1,13 @@
 //! 状态卡和换场材料：编辑的话、未决项和缺口永远在，装不下就说装不下。
 
-use ai7_agent::planner::{
-    Counts, Facts, Lack, Material, More, Note, PLAN_RETURNS, Ref, Slip, card, slip,
-};
+use ai7_agent::planner::{Lack, Material, More, Note, PLAN_RETURNS, Ref, Slip, card};
 use ai7_protocol::{
     ops::{
         import::HiddenWhy,
         manuscript::{Anchor, Anchored, Paragraph},
     },
     position::Position,
-    work::{
-        order::GapWhy,
-        status::{Refusal, ReplanWhy},
-    },
+    work::status::{Refusal, ReplanWhy},
 };
 use ai7_runtime::ops::shown::Shown;
 
@@ -66,21 +61,15 @@ fn ended(room: &mut Room, key: &str, checked: &[Span], counts: [u32; 4], said: &
     let [found, unsourced, repeated, bad_quotes] = counts;
     let old = room.order(key);
     let facts = Facts {
-        state: old.status.state,
         why: old.status.why.clone(),
-        step: None,
-        gaps: vec![],
-        checked: checked.to_vec(),
         counts: Some(Counts {
             found,
             unsourced,
             repeated,
             bad_quotes,
         }),
-        products: vec![],
-        instructions: vec![],
-        open: vec![],
         notes: said.to_vec(),
+        ..facts(old.status.state, checked)
     };
     let order = old.order.clone();
     slip(&order, &facts, &room.layout).unwrap()
@@ -168,7 +157,7 @@ fn must_have(text: &str, room: &Room) {
         "【未决项】60 条，全在这里",
         "G1：c 的 find，模型服务连不上（第 3 章第 1 段；第 3 章第 3 段；第 4 章第 1 段；第 4 章第 3 段到第 4 段）",
         "【缺口】2 处。没有核过，不能说没有问题。",
-        "做不到：要看封面图，编辑问了封面（E2）",
+        "G2：做不到：要看封面图，编辑问了封面（E2）",
         PLAN_RETURNS,
     ] {
         assert!(text.contains(part), "少了 {part}\n{text}");
@@ -360,7 +349,7 @@ fn an_unfinished_order_is_said_in_full() {
     }
 }
 
-/// 停着的单有两种，重排时正好相反：一步没做过的作废，要另排；做过的不动。卡上分得开。
+/// 停着的单有两种，重排时正好相反：一步没做过的可以去掉，做过的不行。卡上分得开。
 #[test]
 fn a_stopped_order_says_whether_it_had_begun() {
     let mut room = Room::new(&["查第二章。"]).with(json!([order("x", "close-check", "ch2", "E1")]));
@@ -374,11 +363,84 @@ fn a_stopped_order_says_whether_it_had_begun() {
         let text = page(&room);
         let line = format!("｜接 E1｜{said}，0/3 步｜这一时段的额度用尽｜");
         assert!(text.contains(&line), "{text}");
-        let plan = room.plan(json!([order("y", "scan", "ch3", "E1")]));
-        assert_eq!(plan.withdrawn.is_empty(), begun);
+        let other = order("y", "scan", "ch3", "E1");
+        let outcome = room.check(json!({"orders": [other], "drop": ["x"]}));
+        assert_eq!(matches!(outcome, Outcome::SendBack { .. }), begun);
     }
     // 约定的返回用的是同一个说法。
     assert!(PLAN_RETURNS.contains("写着“停着，还没开始”的"));
+}
+
+/// 没收尾的单，要顶替它时用得上的都写着：等谁，要不要交代，调过的参数。收了尾的不写参数。
+#[test]
+fn an_unfinished_order_says_what_an_heir_needs() {
+    let mut scan = order("s", "scan", "ch1", "E1");
+    scan["params"] = json!({"words": {"words": ["陆沉", "陆\n沈"]}});
+    let mut room = Room::new(&["查全书。"]).with(json!([
+        scan,
+        order("p", "press", "book", "E1"),
+        after("r", "report", "book", "E1", &["s"]),
+    ]));
+    let text = page(&room);
+    for part in [
+        r#"｜参数 words：words ["陆沉","陆\n沈"]｜"#,
+        r#"｜参数 chapters：by ["first_chapter"]，chapters 2｜"#,
+        "｜没开始，0/2 步｜等 s｜",
+    ] {
+        assert!(text.contains(part), "少了 {part}\n{text}");
+    }
+    for (stalled, counted, said) in [
+        (2, true, "｜连着 2 次没有进展，要交代｜"),
+        (2, false, "｜连着 2 次没有进展｜"),
+        (1, true, "｜连着 1 次没有进展｜"),
+    ] {
+        room.run("s", stalled);
+        room.order("s").counted = counted;
+        assert!(page(&room).contains(said), "{said}");
+    }
+    // 做过一步又在等的，不能去掉，不写“没开始”。
+    room.order("r").begun = true;
+    assert!(page(&room).contains("｜在等，0/2 步｜等 s｜"));
+    let old = room.order("r");
+    old.begun = false;
+    old.status.state = TaskState::Interrupted;
+    old.status.why = Some(GapWhy::Blocked {
+        order: OrderKey("s".into()),
+    });
+    let line = "｜停着，还没开始，0/2 步｜等着的 s 没有做成｜等 s｜";
+    assert!(page(&room).contains(line), "{}", page(&room));
+    room.finish("s");
+    assert!(!page(&room).contains("陆沉"));
+}
+
+/// 说了没核的几处，状态卡、提醒和回单都不算核过，三处说的是同一个。
+#[test]
+fn what_is_checked_is_said_the_same_everywhere() {
+    let mut room = Room::new(&["查第二章。"]).with(json!([order("b", "close-check", "ch2", "E1")]));
+    room.run("b", 1);
+    // 多核了别的章的一截，不算这张单的。
+    room.order("b").checked = vec![span((3, 0), (7, 10))];
+    let gap = Gap {
+        step: None,
+        spans: vec![span((6, 0), (6, 10))],
+        why: GapWhy::QuoteNotFound {},
+    };
+    room.leave("b", &[gap]);
+    let text = page(&room);
+    let said = "｜已核 第 2 章第 1 段；第 2 章第 3 段｜";
+    assert!(text.contains(said), "{text}");
+    let remind = room.look().remind.remove(0).text;
+    let said = "第 2 章第 1 段、第 2 章第 3 段已经核过";
+    assert!(remind.contains(said), "{remind}");
+    let before = room.orders[0].clone();
+    room.end("b");
+    let facts = Facts {
+        gaps: room.gaps.iter().map(|one| one.gap.clone()).collect(),
+        ..facts(TaskState::DoneWithGaps, &before.checked)
+    };
+    let receipt = slip(&before.order, &facts, &room.layout).unwrap().receipt;
+    let checked = [5, 7].map(|number| span((number, 0), (number, 10)));
+    assert_eq!(receipt.checked, checked);
 }
 
 /// 没有别的缺口，只有做不到的：也是缺口，不能写成没有。
@@ -393,7 +455,7 @@ fn what_cannot_be_done_is_a_gap_on_the_card() {
         refs: [Ref::Request(1)].into(),
     }];
     let text = page(&room);
-    let said = "【缺口】1 处。没有核过，不能说没有问题。\n做不到：要看封面图，字在图里（E1）\n";
+    let said = "【缺口】1 处。没有核过，不能说没有问题。\nG1：做不到：要看封面图，字在图里（E1）\n";
     assert!(text.contains(said), "{text}");
 }
 

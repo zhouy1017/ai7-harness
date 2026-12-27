@@ -75,16 +75,9 @@ fn planned(sample: &Sample, room: &Room, orders: Value) -> Plan {
 fn all_done(order: &WorkOrder, counts: Counts) -> Facts {
     let said = order.steps.iter().flat_map(|step| &step.instructions);
     Facts {
-        state: TaskState::Done,
-        why: None,
-        step: None,
-        gaps: vec![],
-        checked: order.spans.clone(),
         counts: Some(counts),
-        products: vec![],
         instructions: said.cloned().collect(),
-        open: vec![],
-        notes: vec![],
+        ..facts(TaskState::Done, &order.spans)
     }
 }
 

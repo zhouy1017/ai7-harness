@@ -10,13 +10,13 @@ mod stages;
 use std::{collections::BTreeSet, fmt::Debug, str::FromStr};
 
 use ai7_agent::planner::{
-    Basis, Block, Desk, Existing, Fragment, Layout, Look, OnStandard, OpenGap, Outcome, Place,
-    Plan, Planned, Question, Request, check, look,
+    Basis, Block, Counts, Desk, Existing, Facts, Fragment, Layout, Look, OnStandard, OpenGap,
+    Outcome, Place, Plan, Planned, Question, Request, Waits, check, look, slip,
 };
 use ai7_protocol::work::{
     order::{
-        Gap, Grant, Instruction, Need, OrderKey, Params, Span, Spot, Step, Target, WorkKind,
-        WorkOrder,
+        Gap, GapWhy, Grant, Instruction, Need, OrderKey, Params, Span, Spot, Step, Target,
+        WorkKind, WorkOrder,
     },
     samples::sample,
     standard::ReviewStandard,
@@ -324,8 +324,8 @@ impl Room {
         }
     }
 
-    fn check(&self, orders: Value) -> Outcome {
-        check(&reply(orders), 0, &self.desk())
+    fn check(&self, said: Value) -> Outcome {
+        check(&reply(said), 0, &self.desk())
     }
 
     /// 合格的计划。
@@ -344,44 +344,58 @@ impl Room {
         problems.map(|one| (one.code, one.at)).collect()
     }
 
-    /// 计划存下：作废的连同它的缺口拿掉，停滞的收尾，新单排在后面，等着开始，停滞数照写明的接过来。
-    /// 开不了工的，回执里的缺口留着。
+    /// 照模块说明里“存下一份计划”存。
     fn keep(&mut self, plan: Plan) {
-        let count = |key: &OrderKey| {
-            let mut orders = self.orders.iter();
-            orders
-                .find(|old| old.order.key == *key)
-                .unwrap()
-                .status
-                .stalled
-        };
-        let stopped = plan.orders.iter().filter_map(|one| one.stopped.as_ref());
-        let left = stopped.flat_map(|receipt| {
-            let gap = |gap: &Gap| OpenGap {
-                order: receipt.order.clone(),
-                gap: gap.clone(),
-            };
-            receipt.ending.gaps().iter().map(gap)
-        });
-        let left: Vec<_> = left.collect();
-        let new = plan.orders.into_iter().map(|one| {
-            let stalled = one.continues.iter().map(count).max().unwrap_or(0);
-            let mut new = existing(one);
-            new.status.stalled = stalled;
-            new
-        });
-        let new: Vec<_> = new.collect();
         self.orders
             .retain(|old| !plan.withdrawn.contains(&old.order.key));
         self.gaps.retain(|one| !plan.withdrawn.contains(&one.order));
-        self.gaps.extend(left);
-        for old in &mut self.orders {
-            if plan.ended.contains(&old.order.key) {
-                old.status.state = TaskState::DoneWithGaps;
+        for key in &plan.ended {
+            self.end(&key.0);
+        }
+        for Waits { order, depends_on } in plan.waits {
+            let old = self.order(&order.0);
+            old.order.depends_on = depends_on;
+            if matches!(old.status.why, Some(GapWhy::Blocked { .. })) {
+                old.status.state = TaskState::Waiting;
+                old.status.why = None;
+                self.gaps.retain(|one| one.order != order);
             }
         }
-        self.orders.extend(new);
+        for one in plan.orders {
+            if let Some(receipt) = &one.stopped {
+                self.leave(&receipt.order.0, receipt.ending.gaps());
+            }
+            self.orders.push(existing(one));
+        }
         self.basis = plan.basis;
+    }
+
+    /// 到此为止：照常算回单，没核的都是它的缺口。
+    fn end(&mut self, key: &str) {
+        let mine = self.gaps.iter().filter(|one| one.order.0 == key);
+        let gaps = mine.map(|one| one.gap.clone()).collect();
+        self.gaps.retain(|one| one.order.0 != key);
+        let old = self.order(key);
+        old.status.state = TaskState::DoneWithGaps;
+        if old.status.stalled > 1 {
+            old.status.why = Some(GapWhy::NoProgress {});
+        }
+        let facts = Facts {
+            why: old.status.why.clone(),
+            gaps,
+            ..facts(old.status.state, &old.checked)
+        };
+        let order = old.order.clone();
+        let slip = slip(&order, &facts, &self.layout).unwrap();
+        self.leave(key, slip.receipt.ending.gaps());
+    }
+
+    /// 这张单的几处缺口，排在后面。
+    fn leave(&mut self, key: &str, gaps: &[Gap]) {
+        self.gaps.extend(gaps.iter().map(|gap| OpenGap {
+            order: OrderKey(key.into()),
+            gap: gap.clone(),
+        }));
     }
 
     /// 排好这份计划并存下。
@@ -401,14 +415,16 @@ impl Room {
     fn finish(&mut self, key: &str) {
         let old = self.order(key);
         old.begun = true;
+        old.counted = true;
         old.checked = old.order.spans.clone();
         old.status.state = TaskState::Done;
     }
 
-    /// 这张单在做，停滞数是几。
+    /// 这张单在做，收齐过一批，停滞数是几。
     fn run(&mut self, key: &str, stalled: u32) {
         let old = self.order(key);
         old.begun = true;
+        old.counted = true;
         old.status.state = TaskState::Running;
         old.status.stalled = stalled;
     }
@@ -434,7 +450,7 @@ fn existing(planned: Planned) -> Existing {
         },
         state,
         why,
-        stalled: 0,
+        stalled: planned.stalled,
         steps: StepCount {
             done: 0,
             total: Some(planned.order.steps.len() as u32),
@@ -444,13 +460,35 @@ fn existing(planned: Planned) -> Existing {
         order: planned.order,
         status,
         begun: false,
+        counted: false,
         checked: vec![],
     }
 }
 
-/// 模型的答复：只写几张单，别的照常。
-fn reply(orders: Value) -> String {
-    json!({"intent": "照编辑的要求查", "orders": orders}).to_string()
+/// 收在这个状态，核过这几处，一处发现也没有。
+fn facts(state: TaskState, checked: &[Span]) -> Facts {
+    Facts {
+        state,
+        why: None,
+        step: None,
+        gaps: vec![],
+        checked: checked.to_vec(),
+        counts: Some(Counts::default()),
+        products: vec![],
+        instructions: vec![],
+        open: vec![],
+        notes: vec![],
+    }
+}
+
+/// 模型的答复：只写几张单，或者写明 `drop`、`cannot_do` 这几项，别的照常。
+fn reply(said: Value) -> String {
+    let mut whole = json!({"intent": "照编辑的要求查", "orders": []});
+    match said {
+        Value::Object(said) => whole.as_object_mut().unwrap().extend(said),
+        orders => whole["orders"] = orders,
+    }
+    whole.to_string()
 }
 
 /// 一张单。`scope`、`refs` 有几样的用空格隔开。
@@ -463,6 +501,12 @@ fn order(key: &str, fragment: &str, scope: &str, refs: &str) -> Value {
 fn after(key: &str, fragment: &str, scope: &str, refs: &str, before: &[&str]) -> Value {
     let mut order = order(key, fragment, scope, refs);
     order["depends_on"] = json!(before);
+    order
+}
+
+/// 同上，顶替这几张旧单。
+fn instead(mut order: Value, olds: &[&str]) -> Value {
+    order["instead_of"] = json!(olds);
     order
 }
 
@@ -482,11 +526,4 @@ fn keys(orders: &[Planned]) -> Vec<&str> {
 fn named<'a>(plan: &'a Plan, key: &str) -> &'a Planned {
     let mut orders = plan.orders.iter();
     orders.find(|one| one.order.key.0 == key).unwrap()
-}
-
-/// 几张单除了名字，还留着什么。
-fn unchanged(before: &[WorkOrder], room: &Room) -> bool {
-    before
-        .iter()
-        .all(|old| room.orders.iter().any(|now| now.order == *old))
 }

@@ -1,12 +1,12 @@
 //! 回单：核了哪里、没核哪里、为什么，都由程序算；工人的话只当材料。
 
 use ai7_agent::planner::{
-    Counts, Facts, NoSlip, Note, Slip, slip,
+    Counts, NoSlip, Note, Slip,
     tuning::{NOTE_CHARS, NOTES},
 };
 use ai7_protocol::{
     position::Position,
-    work::order::{Ending, Gap, GapWhy, Product},
+    work::order::{Ending, Product},
 };
 
 use super::*;
@@ -18,21 +18,6 @@ fn checking() -> (Room, WorkOrder) {
     let order = plan.orders[0].order.clone();
     assert_eq!(order.spans, [span((5, 0), (12, 10))]);
     (room, order)
-}
-
-fn facts(state: TaskState, checked: &[Span]) -> Facts {
-    Facts {
-        state,
-        why: None,
-        step: None,
-        gaps: vec![],
-        checked: checked.to_vec(),
-        counts: Some(Counts::default()),
-        products: vec![],
-        instructions: vec![],
-        open: vec![],
-        notes: vec![],
-    }
 }
 
 #[track_caller]

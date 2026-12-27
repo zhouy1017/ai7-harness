@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use ai7_protocol::work::{
-    order::{Product, Span, Target, WorkOrder},
+    order::{Product, Span, Step, Target, WorkOrder},
     status::TaskState,
     terms::Operator,
 };
@@ -13,6 +13,8 @@ use ai7_runtime::ops::shown::Shown;
 
 use super::{
     Counts, Desk, Existing, Ref, Slip,
+    desk::Stand,
+    fragment::tunable,
     tuning::PLACES_SAID,
     words::{self, breaks_line, one_line},
 };
@@ -71,8 +73,8 @@ struct Piece {
 /// 拼一页，最多 `room` 个字。换场就是 `taken` 给空的再拼一次。
 ///
 /// 装不下时依次去掉：取回的材料（先取的先去，留一行句柄）、工人留言、收了尾的单、材料的句柄。
-/// 编辑的原话、全部未决项、全部缺口、做到哪一步、没收尾的每一张单、计数和约定的返回一直都在。
-/// 重排照这一页排，没收尾的少写一张、少写一处，那一处就悄悄没人做了。
+/// 编辑的原话、全部未决项、全部缺口、做到哪一步、没收尾的每一张单、计数和约定的返回一直都在：
+/// 重排时哪一张要顶替、要去掉，总管只能照这一页看。
 pub fn card(desk: &Desk<'_>, more: &More<'_>, room: usize) -> Result<Page, TooLong> {
     let mut pieces = Vec::new();
     let mut must = |text: String| {
@@ -192,25 +194,26 @@ const fn over(old: &Existing) -> bool {
     matches!(old.status.state, Done | DoneWithGaps | Cancelled)
 }
 
-/// 一张单一行。换场以后只剩这一行可看，所以是哪一件、对着哪里、接哪几条都要写。
-/// 没收尾的，管的地方和核过的地方一处不少。
+/// 一张单一行。换场以后只剩这一行可看，所以是哪一件、对着哪里、接哪几条、等谁、为什么停着都要写。
+/// 没收尾的，管的地方和核过的地方一处不少，调得动的参数也写：总管顶替它时照着写。
 fn order(old: &Existing, desk: &Desk<'_>) -> String {
     let (order, status) = (&old.order, &old.status);
     let most = if over(old) { PLACES_SAID } else { usize::MAX };
     let mut text = format!("- {}｜{}", order.key.0, words::work(status.work));
     text += &format!("（{}）｜{}", which(order), aim(order, desk, most));
     // 缺口的号每一轮重排，过后就指到别处去了，不写。
-    let refs = desk.basis.refs.get(&order.key).into_iter().flatten();
-    let refs = refs.filter(|one| !matches!(one, Ref::Gap(_)));
+    let refs = desk.refs(old).filter(|one| !matches!(one, Ref::Gap(_)));
     let refs: Vec<_> = refs.map(Ref::to_string).collect();
     if !refs.is_empty() {
         text += &format!("｜接 {}", refs.join("、"));
     }
-    text += &format!("｜{}", words::state(status.state));
-    if status.state == TaskState::Interrupted && old.unbegun() {
-        // 重排时和做过几步的正好相反：它要作废。约定的返回里写的是同一个说法。
-        text += "，还没开始";
-    }
+    // 能不能去掉，看开始过没有。约定的返回里写的是同一个说法。
+    let state = match status.state {
+        TaskState::Waiting if old.begun => "在等",
+        TaskState::Interrupted if old.unbegun() => "停着，还没开始",
+        state => words::state(state),
+    };
+    text += &format!("｜{state}");
     text += &format!("，{}", status.steps.done);
     match status.steps.total {
         Some(total) => text += &format!("/{total} 步"),
@@ -219,15 +222,23 @@ fn order(old: &Existing, desk: &Desk<'_>) -> String {
     if let Some(why) = &status.why {
         text += &format!("｜{}", words::why(why));
     }
-    if old.live() && status.stalled > 0 {
+    if !over(old) && status.stalled > 0 {
         text += &format!("｜连着 {} 次没有进展", status.stalled);
+        if old.stand() == Stand::Stalled {
+            text += "，要交代";
+        }
     }
-    if status.state != TaskState::Done && !old.checked.is_empty() {
-        text += &format!("｜已核 {}", places(&old.checked, desk, most));
+    let checked = desk.checked(old);
+    if status.state != TaskState::Done && !checked.is_empty() {
+        text += &format!("｜已核 {}", places(&checked, desk, most));
     }
-    if !order.depends_on.is_empty() && status.state == TaskState::Waiting {
+    if !order.depends_on.is_empty() && old.waiting() {
         let keys: Vec<_> = order.depends_on.iter().map(|key| key.0.as_str()).collect();
         text += &format!("｜等 {}", keys.join("、"));
+    }
+    let tuned: Vec<_> = order.steps.iter().filter_map(tuned).collect();
+    if !over(old) && !tuned.is_empty() {
+        text += &format!("｜参数 {}", tuned.join("；"));
     }
     let gives = |op: Operator| words::delivers(op, order.document);
     let gives: Vec<_> = order
@@ -253,6 +264,15 @@ fn which(order: &WorkOrder) -> String {
     }
     let steps: Vec<_> = order.steps.iter().map(|step| step.op.name()).collect();
     steps.join("、")
+}
+
+/// 这一步调得动的几样，现在是什么：留着的旧单自己带着，顶替它的要照着写，不然就没了。
+fn tuned(step: &Step) -> Option<String> {
+    let names = tunable(step.params.as_ref());
+    let all = serde_json::to_value(step.params.as_ref()?).ok()?;
+    let said = names.iter().map(|&name| format!("{name} {}", all[name]));
+    let said = one_line(&said.collect::<Vec<_>>().join("，"));
+    (!names.is_empty()).then(|| format!("{}：{said}", step.id))
 }
 
 /// 对着哪里，最多说 `most` 处。标记和文档光说位置分不清，写上它在范围里的名字。
@@ -362,14 +382,15 @@ fn gaps(desk: &Desk<'_>) -> String {
         }
         text.push('\n');
     }
-    for one in lacks {
+    for (number, one) in (desk.gaps.len() as u32 + 1..).zip(lacks) {
         let refs: Vec<_> = one.refs.iter().map(Ref::to_string).collect();
         let now = one.need.is_some_and(|need| desk.can.contains(&need));
-        text += match now {
-            true => "原来做不到，现在有了，还没有人做：",
-            false => "做不到：",
+        let now = match now {
+            true => "原来做不到，现在有了，还没有人做",
+            false => "做不到",
         };
-        text += &format!("要{}，{}（{}）\n", one.what, one.why, refs.join("、"));
+        let (number, what, why, refs) = (Ref::Gap(number), &one.what, &one.why, refs.join("、"));
+        text += &format!("{number}：{now}：要{what}，{why}（{refs}）\n");
     }
     text
 }

@@ -11,7 +11,7 @@ use serde::{
 };
 
 use super::{
-    tuning::ECHO_CHARS,
+    tuning::{ECHO_CHARS, SAID_CHARS},
     words::{has_words, one_line},
 };
 
@@ -126,6 +126,7 @@ pub(super) struct Draft {
     pub intent: String,
     pub constraints: Vec<Said>,
     pub orders: Vec<DraftOrder>,
+    pub drop: Vec<Said>,
     pub lacks: Vec<DraftLack>,
 }
 
@@ -146,6 +147,7 @@ pub(super) struct DraftOrder {
     pub scope: Vec<Said>,
     pub depends_on: Vec<Said>,
     pub gap_ref: Vec<Said>,
+    pub instead_of: Vec<Said>,
 }
 
 #[derive(Debug)]
@@ -154,6 +156,7 @@ pub(super) struct DraftLack {
     pub need: Option<String>,
     pub why: Option<String>,
     pub gap_ref: Vec<Said>,
+    pub instead_of: Vec<Said>,
 }
 
 /// 有的模型爱在外面套一层代码框。
@@ -180,7 +183,7 @@ pub(super) fn read(reply: &str, found: &mut Found) -> Option<Draft> {
             return None;
         }
     };
-    let known = ["intent", "constraints", "orders", "cannot_do"];
+    let known = ["intent", "constraints", "orders", "drop", "cannot_do"];
     let mut top = Fields::of(&json, "", &known, found)?;
     Some(Draft {
         intent: top.text("intent", found).unwrap_or_default(),
@@ -190,6 +193,7 @@ pub(super) fn read(reply: &str, found: &mut Found) -> Option<Draft> {
             .into_iter()
             .filter_map(|(at, one)| order(one, &at, found))
             .collect(),
+        drop: top.texts("drop", false, found),
         lacks: top
             .list("cannot_do", false, found)
             .into_iter()
@@ -206,6 +210,7 @@ fn order(json: &Json, at: &str, found: &mut Found) -> Option<DraftOrder> {
         "scope",
         "depends_on",
         "gap_ref",
+        "instead_of",
     ];
     let mut fields = Fields::of(json, at, &known, found)?;
     let params = match fields.take("params") {
@@ -223,16 +228,21 @@ fn order(json: &Json, at: &str, found: &mut Found) -> Option<DraftOrder> {
         scope: fields.texts("scope", true, found),
         depends_on: fields.texts("depends_on", false, found),
         gap_ref: fields.texts("gap_ref", true, found),
+        instead_of: fields.texts("instead_of", false, found),
         at: at.to_owned(),
     })
 }
 
 fn lack(json: &Json, at: &str, found: &mut Found) -> Option<DraftLack> {
-    let mut fields = Fields::of(json, at, &["need", "why", "gap_ref"], found)?;
+    let known = ["need", "why", "gap_ref", "instead_of"];
+    let mut fields = Fields::of(json, at, &known, found)?;
+    let instead_of = fields.texts("instead_of", false, found);
     Some(DraftLack {
         need: fields.text("need", found),
         why: fields.text("why", found),
-        gap_ref: fields.texts("gap_ref", true, found),
+        // 说哪张旧单做不到的，接的就是它那几条。编辑全撤回了的，也没有编号可写。
+        gap_ref: fields.texts("gap_ref", instead_of.is_empty(), found),
+        instead_of,
         at: at.to_owned(),
     })
 }
@@ -299,7 +309,13 @@ impl<'a> Fields<'a> {
     /// 必写的一段字。
     fn text(&mut self, name: &str, found: &mut Found) -> Option<String> {
         match self.take(name) {
-            Some(Json::Text(text)) if has_words(text) => return Some(text.clone()),
+            Some(Json::Text(text)) if has_words(text) => {
+                if text.chars().count() > SAID_CHARS {
+                    let why = format!("太长，最多 {SAID_CHARS} 个字");
+                    found.add("E_TYPE_MISMATCH", self.place(name), why, "写短一些");
+                }
+                return Some(text.clone());
+            }
             Some(Json::Text(_)) | None => self.missing(name, found),
             Some(other) => wrong(&self.place(name), "文字", other, found),
         }
