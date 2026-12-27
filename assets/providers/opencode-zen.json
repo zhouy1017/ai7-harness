@@ -64,7 +64,22 @@
           {
             "status": 429,
             "field": "error.type",
+            "equals": "GoUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
             "equals": "BudgetLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeLimitGoActiveError"
           },
           {
             "status": 429,
@@ -136,7 +151,22 @@
           {
             "status": 429,
             "field": "error.type",
+            "equals": "GoUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
             "equals": "BudgetLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeLimitGoActiveError"
           },
           {
             "status": 429,
@@ -208,7 +238,22 @@
           {
             "status": 429,
             "field": "error.type",
+            "equals": "GoUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
             "equals": "BudgetLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeLimitGoActiveError"
           },
           {
             "status": 429,
@@ -280,7 +325,22 @@
           {
             "status": 429,
             "field": "error.details[].reason",
+            "equals": "GoUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.details[].reason",
             "equals": "BudgetLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.details[].reason",
+            "equals": "FreeUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.details[].reason",
+            "equals": "FreeLimitGoActiveError"
           }
         ],
         "context_too_long": "未知"

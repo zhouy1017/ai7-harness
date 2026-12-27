@@ -430,6 +430,34 @@ fn only_a_provider_that_asks_gets_the_session() {
     }
 }
 
+/// 版本头照各家官方页面带（2026-12-27 查）：腾讯写明必填，百度的示例带着。
+/// 别家没写要带，DeepSeek 写明不看。
+#[test]
+fn the_version_header_goes_to_those_who_document_it() {
+    let mut carrying = Vec::new();
+    for (profile, endpoint) in sendable() {
+        let id = text(&profile["id"]);
+        let format = format_of(&endpoint["format"]);
+        let by_profile = prepare_for(ask(id, format, "m-1")).unwrap();
+        let by_address = prepare(Request {
+            session: Session::new("x-opencode-session", "session-1"),
+            ..request(format, by_profile.request.url().as_str())
+        });
+        let version = |prepared: &Prepared| {
+            let version = prepared.request.headers().get("anthropic-version");
+            version.map(|version| version.to_str().unwrap().to_owned())
+        };
+        let version_sent = version(&by_profile);
+        assert_eq!(version(&by_address.unwrap()), version_sent, "{id}");
+        if let Some(sent) = version_sent {
+            assert_eq!(sent, "2023-06-01", "{id}");
+            assert_eq!(format, Format::AnthropicMessages, "{id}");
+            carrying.push(id.to_owned());
+        }
+    }
+    assert_eq!(carrying, ["anthropic", "baidu-qianfan", "tencent-hunyuan"]);
+}
+
 /// 域名像不等于是那一家：两站的家各有各的地址和凭据名，差一点的地址都按网关办。
 #[test]
 fn a_similar_address_is_not_taken_for_a_provider() {
@@ -509,7 +537,7 @@ async fn every_refusal_a_profile_names_is_recognised() {
     for (profile, endpoint) in sendable() {
         let (id, format) = (text(&profile["id"]), format_of(&endpoint["format"]));
         let errors = &endpoint["errors"];
-        // 没写清额度或余额用完是什么样，限流又只写了状态码：光看状态码分不开。
+        // 没写清额度或余额用完是什么样的，和短时限流分不开。
         let vague = errors["window"] == "未知" || errors["balance"] == "未知";
         for class in ["window", "balance", "context_too_long", "rate_limit"] {
             for rule in list(&errors[class]) {
@@ -537,7 +565,7 @@ async fn every_refusal_a_profile_names_is_recognised() {
                             ("balance", _) => got == Refusal::BalanceExhausted,
                             ("context_too_long", _) => got == Refusal::ContextTooLong,
                             (_, Some(7200)) => resets_later(&got),
-                            (_, None) if vague && rule["field"].is_null() => got == other(status),
+                            (_, None) if vague => got == other(status),
                             _ => got == limited(wait),
                         };
                         assert!(right, "{at} 认成了 {got:?}");
@@ -586,7 +614,7 @@ async fn what_a_profile_does_not_name_is_unknown() {
 async fn documented_refusals_are_told_apart() {
     let chat = Format::ChatCompletions;
     let claude = Format::AnthropicMessages;
-    let cases = [
+    let mut cases = vec![
         // Mistral 的错误码在最外层；402 有的是额度，有的是余额。
         (
             "mistral",
@@ -626,24 +654,6 @@ async fn documented_refusals_are_told_apart() {
             json!({"error":{"code":"project_spend_limit_exceeded","type":"insufficient_quota","message":"x"}}),
             window(None),
         ),
-        // OpenCode 官方测试里的样例。
-        (
-            "opencode-go",
-            claude,
-            429,
-            json!({"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}),
-            window(None),
-        ),
-        (
-            "opencode-go",
-            Format::Gemini,
-            429,
-            json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED",
-                "message":"A budget policy for this model has been reached.",
-                "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo",
-                    "reason":"BudgetLimitError","domain":"opencode.ai"}]}}),
-            window(None),
-        ),
         // 免费额度用完又不许按量付费，等多久都没用。
         (
             "alibaba-bailian",
@@ -668,12 +678,65 @@ async fn documented_refusals_are_told_apart() {
             Refusal::BalanceExhausted,
         ),
     ];
+    // OpenCode 官方仓库里归为额度的 429 就这四个名字。Gemini 格式的名字在 `ErrorInfo` 里，
+    // 那里只给了 `BudgetLimitError` 的原样，另三个照它写。
+    for (name, message) in [
+        ("GoUsageLimitError", "Go usage limit exceeded"),
+        (
+            "BudgetLimitError",
+            "A budget policy for this model has been reached.",
+        ),
+        (
+            "FreeUsageLimitError",
+            "Rate limit exceeded. Please try again later.",
+        ),
+        (
+            "FreeLimitGoActiveError",
+            "Free usage limit reached. This workspace has OpenCode Go: \
+             switch to an OpenCode Go model to keep going.",
+        ),
+    ] {
+        let plain = json!({"type":"error","error":{"type":name,"message":message}});
+        let google = json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":message,
+            "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo",
+                "reason":name,"domain":"opencode.ai"}]}});
+        for provider in ["opencode-go", "opencode-zen"] {
+            for format in [chat, claude, Format::Responses] {
+                cases.push((provider, format, 429, plain.clone(), window(None)));
+            }
+            cases.push((provider, Format::Gemini, 429, google.clone(), window(None)));
+        }
+    }
     for (provider, format, status, body, expected) in cases {
         for header in ["", "retry-after: 120\r\n"] {
             let reply = error(status, header, &body.to_string());
             let (settled, _) = receive_from(ask(provider, format, "m-1"), reply).await;
             let expected = Outcome::Refused(expected.clone());
             assert_eq!(settled.outcome, expected, "{provider} {body} {header}");
+        }
+    }
+}
+
+/// Kimi 按天的量（TPD）用完，和短时限流用同一个错误类型：
+/// <https://platform.kimi.com/docs/api/errors>，2026-12-27 查。没说等多久就分不开。
+#[tokio::test]
+async fn a_daily_limit_named_like_throttling_is_not_waited_out() {
+    let body = json!({"error":{"type":"rate_limit_reached_error",
+        "message":"Your request reached organization TPD rate limit"}});
+    for format in [
+        Format::ChatCompletions,
+        Format::AnthropicMessages,
+        Format::Responses,
+    ] {
+        for (header, expected) in [
+            ("", other(429)),
+            // 说了等多久的照旧认，正常限流不受影响。
+            ("retry-after: 5\r\n", limited(Some(5))),
+        ] {
+            let reply = error(429, header, &body.to_string());
+            let (settled, _) = receive_from(ask("moonshot-kimi", format, "kimi-k3"), reply).await;
+            let at = format!("{format:?} {header}");
+            assert_eq!(settled.outcome, Outcome::Refused(expected), "{at}");
         }
     }
 }

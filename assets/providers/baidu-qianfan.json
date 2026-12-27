@@ -38,7 +38,7 @@
       "format": "AnthropicMessages",
       "base_url": "https://qianfan.baidubce.com/anthropic",
       "auth": {"header": "x-api-key", "prefix": ""},
-      "headers": [],
+      "headers": [{"name": "anthropic-version", "value": "2023-06-01"}],
       "output_limit_field": "max_tokens",
       "cache": {"mode": "未知", "marker": "未知"},
       "usage": {"fresh": "未知", "cache_read": "未知", "output": "未知", "thinking": "未知"},

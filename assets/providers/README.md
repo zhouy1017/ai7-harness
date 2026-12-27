@@ -24,7 +24,7 @@
   - `format`：`ChatCompletions` `AnthropicMessages` `Responses` `Gemini`。
   - `base_url`：后面程序接 `chat/completions`、`v1/messages`、`responses`、`v1beta/models/...`，照此决定带不带版本段。
   - `auth`：请求头名（小写）和密钥前的字（`"Bearer "`，没有写 `""`）。
-  - `headers`：固定要带的 `{name, value}`；每个对话一个编号写 `"{session}"`，程序名写 `"{program}"`。
+  - `headers`：固定要带的 `{name, value}`，官方写明必填的和示例里带的都写上（如 `anthropic-version`），程序不另外补；每个对话一个编号写 `"{session}"`，程序名写 `"{program}"`。
   - `output_limit_field`：输出上限的参数名，嵌套用点。
   - `cache`：`mode` 为 `自动`、`显式标记`、`两者` 或 `无`；`marker` 是请求里要写的字段名，不用标写 `"无"`。
   - `usage`：`fresh`（新读，含写缓存）、`cache_read`、`output`（含思考）、`thinking`。值是相对应答 `usage`（Gemini 是 `usageMetadata`）的字段名数组，相加；前面带 `-` 的减掉。
@@ -38,7 +38,7 @@
 
 - 按 `errors.order` 一类一类比，先中的算数：几类常常同是 429，`rate_limit` 有时只写了状态码；装不下和余额也可能同一个状态码。
 - `equals`、`starts_with` 比对前把应答里的值转成文字（腾讯、智谱的错误码可能是整数）。`starts_with` 不分大小写。
-- `rate_limit` 只写了状态码，`window` 或 `balance` 又是“未知”的，光凭状态码分不开：服务商说了等多久才当限流，没说就按结果不明。
+- `window` 或 `balance` 是“未知”的，额度用完和短时限流分不开，`rate_limit` 写了 `field` 也一样：服务商说了等多久才当限流，没说就按结果不明。所以官方归为额度的名字没收全之前，不要把“未知”改掉。
 - 应答里有、档案没写的不猜：错误按结果不明，用量记未知。
 - 缓存标记：`显式标记` 都写；`两者` 只给 `models` 里登记过的模型写；其余不写。火山的 `caching` 要服务商存下内容，稿件不让存，也不写。
 - `field` 相对应答整体；Mistral 的错误码在最外层的 `code`。`[]` 表示数组里任意一项。
