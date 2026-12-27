@@ -1,0 +1,66 @@
+{
+  "format": "ai7.fault/1",
+  "id": "crash/cr-04-receipt-window-refusal",
+  "category": "三步发送态崩溃",
+  "subcategory": "回执已落盘（明确未受理，通知前崩溃）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "明确未受理的窗口用尽拒单已落盘，并已同事务写入恢复计划；进程在通知订阅方之前崩溃。",
+  "input": {
+    "attempt": {
+      "key": "合成-发送键-1",
+      "step": "合成-步骤-1",
+      "process": "p1",
+      "number": 1
+    },
+    "stage_on_disk": {
+      "stage": "received",
+      "outcome": {
+        "kind": "refused",
+        "class": "window_exhausted",
+        "resets_at": 1787191200
+      }
+    },
+    "sender_is_gone": true,
+    "notified": false,
+    "recovery_plan_written_same_transaction": true
+  },
+  "expected": {
+    "summary": "仅补投回执；拒单已同事务落盘并排程，到点再续明确未受理项，不立即重发。",
+    "after_restart": "deliver_only",
+    "may_register": true,
+    "can_continue": true,
+    "continue_via": "recovery_plan",
+    "local_redelivery_only": true,
+    "recovery_plan": {
+      "state": "已排程",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false
+    },
+    "handling": [
+      "明确未受理拒单同样先落盘；恢复计划与回执同事务写稳。",
+      "重启先本机补投回执，再由恢复计划在 continue_at 到点触发；不立即发新请求。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 11 条",
+      "point": "明确未受理的拒单同样须落盘，排程时与恢复计划同事务写入。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ②b、第 14 条",
+      "point": "带 ≤31 天重置时间的窗口用尽写入持久恢复计划。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

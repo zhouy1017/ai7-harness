@@ -1,0 +1,365 @@
+{
+  "format": "ai7.fixture-sources/1",
+  "files": [
+    {
+      "path": "crash/cr-01-registered-not-sent.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "c0e96bfe53b5509b14af1afd805583ee97aa06ee3eb3ced304a93b47111eba61",
+      "basis": "自拟的三步发送态崩溃合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "crash/cr-02-maybe-sent-no-receipt.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "b7b47c260f15956f225262c785105f87f0dc558d9f8987ea7cc3129f186286ad",
+      "basis": "自拟的三步发送态崩溃合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "crash/cr-03-receipt-completed.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "0115c586c3b33911c3cf7dbcdb97413713d6a46ff8a1a841875d98ce47052d78",
+      "basis": "自拟的三步发送态崩溃合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "crash/cr-04-receipt-window-refusal.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "1d65c2a52508a17107128622fa86c86434b2bb0b5f4fe1922f7c4144b7bbd919",
+      "basis": "自拟的三步发送态崩溃合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "environment/en-01-api-key-leak.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "92f70da085e392de4f59f16aa4e74c56d36032d2ce2831777b1fb083d9c5d71c",
+      "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
+    },
+    {
+      "path": "environment/en-02-base-url-leak.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "9463646642fb27089a57c68b85c1b0aca711e442c98e95768837eac3806e2417",
+      "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
+    },
+    {
+      "path": "environment/en-03-suffix-case-variants.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "4fa20832768637c3ffc91bf162c808c1bb9a18c7ae49b34ffe834da71d91546d",
+      "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
+    },
+    {
+      "path": "environment/en-04-non-whitelisted-vars-dropped.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "5b1d7fdd8483cc32e5824ab16e73dab91946b08deda19b2fe3445d7fa1a839df",
+      "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
+    },
+    {
+      "path": "environment/en-05-readonly-flag-still-has-tools.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "d057a3d464046170f85125ac685016f97912865402b39e53523c383b26a77aa0",
+      "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
+    },
+    {
+      "path": "environment/en-06-readonly-client-cannot-prove-no-tools.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "8eba7f5857806ecf2d7caafd02fd294d1fa4f479e7e556ecdc7f8730127821ff",
+      "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
+    },
+    {
+      "path": "environment/en-07-tool-event-invalidates-answer.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "cc52001897dba9b8627b0b2d093a0b432eae3d8e4d9f87910d8b8253550711f4",
+      "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
+    },
+    {
+      "path": "environment/en-08-readonly-read-event-recorded.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "b122cf119c67e99fd6a3634c05aa1ca13abca355a356b2bb190ba995e37b4067",
+      "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
+    },
+    {
+      "path": "environment/en-09-missing-env-clear-leaks-all.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "9f765ceba4815252707c222a7a4412275542961122010e1064669b7b4ff1d377",
+      "basis": "自拟的环境净化反例，变量名为真实名称，值均为合成-不是真的"
+    },
+    {
+      "path": "README.md",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "71a7de08a9082935ade8945f13b1ecb6a67bfc3d5ad8e83e5d70a6574478a41b",
+      "basis": "说明文字，不含书稿、密钥或账号"
+    },
+    {
+      "path": "refusals/rf-01-rate-limited-with-wait.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "4ce09c18153c6e044751261c3dfd34d707ae9c0bf5eaf45798a5799445c2f0ea",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-02-rate-limited-without-wait.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "742b7bfeacc4c80c29c497a8e77d78c200069b130fdb99c85bfa8745135410b7",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-03-rate-limited-boundary-600.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "bb24ee5be5e12725efeb73a0ad7fb5c400b3ee6ddcff8919cdb53fe6a37bc45d",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-04-window-exhausted-from-601-wait.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "0a16e71a0ed248c809dbbd1b352f35eeef1aa23c3d0e93979b1749f3b3fbc94e",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-05-balance-exhausted-402.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "cf17ea8413152fd1bb34c5d00f5555c26a4c3afc1ba282736825270a4341da4a",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-06-balance-exhausted-429-insufficient-quota.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f695c5ec5dea26c3c0f27acc350e88bfe35430d9a3eb003fd348cfdbd3e073a0",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-07-window-exhausted-with-reset.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "e9ee8612f7c9613a5ee8d54ecaee1eaece96c88406e612461c4f1860eca7f41b",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-08-window-exhausted-without-reset.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f521e74b8c73311cdd76230b3d9fe9aee73fef265ace622bbe63a253e8a1b9f1",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-09-window-exhausted-reset-over-31-days.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f300093ae32ef6ee1ff333bd6b23453900ec48079bf4644a8264225f97768ab2",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-10-context-too-long-chat-400.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "037c2abf2dc293e8acff6ac37f6eff345050a755fad4aaceb0ad4bda278047c3",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-11-context-too-long-anthropic-413.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "9773c99c8f40c517f490b454a97c7e1c5fc2fd736f092c0eb0ae53f64244c998",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-12-truncated-chat-length.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "840675df6599f5f5cb032952eab1e8973b0a0ef9d40761a2cd9778dd71d567e6",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-13-truncated-anthropic-max-tokens.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "124d82ad502e73f9ba0c4a4d3256e338c6eb9db689ee4086890cc8646755224a",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-14-unknown-no-ending.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "8888ceb73c277ee2b8f03a763392d6f925f4fe8d111f5cf90dda0e84636c1def",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-15-unknown-total-timeout.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "6501e5d20f09524d2b43650d05e82fe10827cdbb20e5bc0c87fbee27ac1e0977",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "refusals/rf-16-unknown-other-refusal-503.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "edb79dc8124159f637982314c9754d6a9b5bd8bf37c07ee50093b34e86ab24a2",
+      "basis": "自拟的五类服务端拒单合成样本，只含状态码和原因码，不是服务商原文"
+    },
+    {
+      "path": "restart/rs-01-registered-take-over.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f54ec285032b501301519ad1f2eedcdd0c099a127d32d8c5c15d39fd2d6ae590",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-02-maybe-sent-hang.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "666032c3e65e1e21b2f1dc5878aabd510cad3be22ec4e02b13c6a057018c2f6e",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-03-receipt-deliver-only.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "295c2bc26ae4036b3b7bc19b7fefdbaf4d7b2e256ef8dd413a29e4dbd74377c4",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-04-due-plan-continue.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "f3376a8c826e5a980dcfc969c0cf07c94d2a27b4d1ddf4ee10738b5f69e6bf57",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-05-missed-within-24h-auto-continue.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "3609a0178469d0fbd938f7d441058a959cbacc2e1174fafc73a038d7a4819671",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-06-missed-over-24h-wait-click.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "73905a5c717ad06968e4bd023cbfd563d6623f1972853d326ca88cdb09beeb5b",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-07-recheck-failed-stop.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "2d4f7ece112a69294357e4638c2cff0974458e0abccaeb70aa2663b784ce390d",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-08-login-or-upgrade-busy-wait-grace.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "6589972c4866af5b1596c006d59b54e74ba0affb665bc8bd78fbd1a0492dd777",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-09-stale-triggering-old-process.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "456a9b8b9a679728f80b34c24a9b2f12148bf904473163ff212cd210d20d643b",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-10-probe-window-later-reset.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "7c8e32a75873ecc5636ce66095fb91e2a63b0af265dd24c6d1106b205fbbd760",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-11-probe-window-no-reset-stop.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "c11a21eeefb7d063b240a5f6c295ecf1e8535dbdd69b3ca23245c1c9755c64a3",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-12-manual-retry-cancelled-stays-cancelled.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "4cd721a3698d05331acc8c77ac42042416fa71d0dffe1a3c7e285f2fd4415bc6",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-13-cancelled-plan-not-triggered.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "0b7d8a48395806e283e5e33338c63989218809997a2a6d6df62a10295dc2eb4a",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-14-same-pool-two-tasks-one-probe.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "e4f0440f11ed199306b44df857c62218b975e334280f4146e08acf0f4f2aecb7",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    },
+    {
+      "path": "restart/rs-15-consecutive-3-no-progress-stop.json",
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "972dd3ceecc4707ee49e333d2100f4d2cc7c09c24aacfe9a373ce1cc0760ff95",
+      "basis": "自拟的跨重启接管合成样本，不含密钥、账号或稿件"
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-11-probe-window-no-reset-stop",
+  "category": "跨重启接管",
+  "subcategory": "探路再遇窗口拒单（无重置时间）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "p2 持有触发中并发出单条探路，探路收到 429 organization_spend_limit_exceeded，没有 retry-after。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787191300,
+    "plan": {
+      "state": "触发中",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 0,
+      "process": "p2"
+    },
+    "probe_response": {
+      "status": 429,
+      "body": {
+        "error": {
+          "code": "organization_spend_limit_exceeded"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "停止自动继续：探路再遇窗口拒单但没给重置时间，不再自动续，只保留‘立即重试’。",
+    "can_continue": false,
+    "auto_continue": false,
+    "stopped_auto_continue": true,
+    "probe_outcome": {
+      "kind": "refused",
+      "class": "window_exhausted",
+      "resets_at": null
+    },
+    "plan_transition": [
+      "触发中（p2）",
+      "未能继续"
+    ],
+    "probes": 1,
+    "handling": [
+      "探路再遇窗口拒单但回执未给重置时间，则停止自动继续。",
+      "不排程；界面保留‘立即重试’，由编辑决定是否手动再试。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条、第 12 条 ②b",
+      "point": "探路再遇无重置时间的窗口拒单则停止自动继续。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

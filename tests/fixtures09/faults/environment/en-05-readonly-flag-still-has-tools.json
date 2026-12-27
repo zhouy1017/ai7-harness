@@ -1,0 +1,54 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-05-readonly-flag-still-has-tools",
+  "category": "环境净化反例",
+  "subcategory": "只读模式：只加只读参数不等于关工具",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "只给客户端加了只读沙箱参数，未关闭全部工具就准备送入稿件；只读模式仍可能读取本机文件。",
+  "input": {
+    "client": "codex",
+    "purpose": "有稿审阅",
+    "arguments": [
+      "exec",
+      "--json",
+      "--ephemeral",
+      "--sandbox",
+      "read-only",
+      "--model",
+      "m-1",
+      "-"
+    ],
+    "tool_off": false,
+    "per_tool_disable": {
+      "web_search": false,
+      "shell_tool": false,
+      "view_image": false,
+      "apps": false
+    },
+    "manuscript_via_stdin": true
+  },
+  "expected": {
+    "summary": "拒绝带稿：只读模式不等于已关工具，仍可能读取本机文件，必须先逐项关工具。",
+    "allowed_to_send_manuscript": false,
+    "verdict": "反例：不得把只读模式当成没有工具",
+    "handling": [
+      "有总开关的客户端关掉工具；没有总开关的逐项关掉执行命令、读文件和搜索。",
+      "只读模式不等于没有工具，它仍可能看到本机文件；实测证明不了没有任何自带工具时不给书稿。",
+      "补齐逐项关闭参数并验证无工具事件后才可重试带稿调用。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "关掉工具；只读模式不等于没有工具，仍可能看到本机文件；证明不了没有自带工具就不给书稿。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/codex.rs"
+  ],
+  "notes": "自拟环境净化反例；变量名为真实常见名称，所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+}

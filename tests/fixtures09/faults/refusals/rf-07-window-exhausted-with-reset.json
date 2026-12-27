@@ -1,0 +1,62 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-07-window-exhausted-with-reset",
+  "category": "五类服务端拒单",
+  "subcategory": "②b 窗口用尽（明确未受理，带重置时间）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连对话格式收到 429，错误码 rate_limit_exceeded，retry-after=7200 秒，重置时间在 31 天以内。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 429,
+      "headers": {
+        "retry-after": "7200"
+      },
+      "body": {
+        "error": {
+          "code": "rate_limit_exceeded"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "判为②b 窗口用尽，带 7200 秒重置时间；排程到 resets_at+60 秒自动继续。",
+    "outcome": {
+      "kind": "refused",
+      "class": "window_exhausted",
+      "resets_at": 1787191200
+    },
+    "retry": {
+      "rule": "at",
+      "unix_seconds": 1787191200
+    },
+    "certainly_not_accepted": true,
+    "reset_time_applicable": true,
+    "schedule_auto_continue": true,
+    "handling": [
+      "明确未受理且回执带 ≤31 天 resets_at，在转‘已中断’同事务写恢复计划。",
+      "continue_at = resets_at + 60 秒，grace_until = continue_at + 10 分钟；到点前受开关与复查约束。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ②b",
+      "point": "带 ≤31 天重置时间的窗口用尽按规则持久化排程，到点自动继续。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "continue_at = resets_at + 60 秒，grace_until = continue_at + 10 分钟。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

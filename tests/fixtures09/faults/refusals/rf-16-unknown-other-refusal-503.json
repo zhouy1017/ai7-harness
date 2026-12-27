@@ -1,0 +1,56 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-16-unknown-other-refusal-503",
+  "category": "五类服务端拒单",
+  "subcategory": "⑤ 结果不明（不属于前四类）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连对话格式收到 503，错误码 service_unavailable，不属于前四类的明确拒单。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "service_unavailable"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "判为⑤ 结果不明（其他服务端拒单，状态 503）；挂起，永不自动盲重发。",
+    "outcome": {
+      "kind": "refused",
+      "class": "unknown",
+      "reason": {
+        "kind": "other_refusal",
+        "status": 503
+      }
+    },
+    "retry": {
+      "rule": "never"
+    },
+    "certainly_not_accepted": false,
+    "reset_time_applicable": false,
+    "schedule_auto_continue": false,
+    "handling": [
+      "不属于前四类的服务端拒单（密钥不对、模型不存在、服务过载等）归⑤结果不明。",
+      "服务商支持查询回执的先查，仍不明则永不自动盲重发、不换号、不换轨。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ⑤",
+      "point": "无法归入前四类的服务端错误按结果不明挂起处理。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

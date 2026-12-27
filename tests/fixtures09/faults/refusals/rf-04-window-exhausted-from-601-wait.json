@@ -1,0 +1,62 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-04-window-exhausted-from-601-wait",
+  "category": "五类服务端拒单",
+  "subcategory": "②b 窗口用尽（明确未受理，带重置时间）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连对话格式收到 429，错误码 rate_limit_exceeded，retry-after 为 601 秒，跨过短时限流上限。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 429,
+      "headers": {
+        "retry-after": "601"
+      },
+      "body": {
+        "error": {
+          "code": "rate_limit_exceeded"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "超过 600 秒改判为带重置时间的窗口用尽，重置时间为 now+601，可排程到点继续。",
+    "outcome": {
+      "kind": "refused",
+      "class": "window_exhausted",
+      "resets_at": 1787184601
+    },
+    "retry": {
+      "rule": "at",
+      "unix_seconds": 1787184601
+    },
+    "certainly_not_accepted": true,
+    "reset_time_applicable": true,
+    "schedule_auto_continue": true,
+    "handling": [
+      "超过 600 秒不算短时限流，按②b 窗口用尽处理。",
+      "重置时间在 31 天以内时，在转‘已中断’同事务写恢复计划，到点自动继续。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ①、②b",
+      "point": "超过短时上限的等待按带重置时间的窗口用尽处理。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "明确未受理、窗口用尽、回执带 ≤31 天 resets_at 时写入恢复计划。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本；边界值用于区分 600 秒与 601 秒两侧。"
+}

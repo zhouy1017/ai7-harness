@@ -1,0 +1,81 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-05-missed-within-24h-auto-continue",
+  "category": "跨重启接管",
+  "subcategory": "到期恢复计划（关闭期间错过 ≤24 小时）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "计划已到期 2 小时（≤24 小时）后才重启；本机复查通过。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787198460,
+    "plan": {
+      "state": "已排程",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 0
+    },
+    "missed_seconds": 7200,
+    "pending_items": [
+      {
+        "id": "item-1",
+        "send_state": "未发"
+      }
+    ],
+    "unknown_items": []
+  },
+  "expected": {
+    "summary": "可接着做：关闭期间错过 ≤24 小时，重启后自动按到期计划续（仍需复查与探路）。",
+    "can_continue": true,
+    "auto_continue": true,
+    "plan_transition": [
+      "已排程",
+      "触发中（p2）"
+    ],
+    "local_recheck": "通过",
+    "probe": {
+      "concurrency": 1,
+      "probes": 1
+    },
+    "continue_items": [
+      "item-1"
+    ],
+    "handling": [
+      "关闭期间错过的计划在 ≤24 小时内，重启后按到期计划自动续。",
+      "自动续仍先抢锁、本机复查并通过单条探路恢复并发。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "重启先恢复在途尝试，再处理到期计划；关闭期间错过 ≤24 小时自动续。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

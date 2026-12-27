@@ -1,0 +1,57 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-14-same-pool-two-tasks-one-probe",
+  "category": "跨重启接管",
+  "subcategory": "同池原子探路锁（两任务同时到期）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "同一额度池的两个待续任务同时到期，连到同一个重启后的进程 p2。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787191300,
+    "quota_pool_id": "合成额度池-1",
+    "tasks": [
+      {
+        "task": "job-a",
+        "plan_state": "已排程",
+        "continue_at": 1787191260
+      },
+      {
+        "task": "job-b",
+        "plan_state": "已排程",
+        "continue_at": 1787191260
+      }
+    ]
+  },
+  "expected": {
+    "summary": "只探一次：两任务同池同时到期，原子抢锁只许一条探路，另一任务按队序共用结果。",
+    "can_continue": true,
+    "lock": "同池原子探路锁",
+    "probe_owner": "job-a",
+    "probes": 1,
+    "waiting_task": "job-b 等待并按队序共用探路结果",
+    "on_probe_success": "恢复并发；两边仍只续未发和明确未受理项，结果不明继续挂起。",
+    "handling": [
+      "精确定时器、分钟巡检与手动‘立即重试’共用同池/同槽探路锁。",
+      "同池多待续任务按队序共用探路结果，不能各发一条。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "双定时与手动立即重试共用同池/同槽探路锁。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "同池多待续任务按队序共用探路结果。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

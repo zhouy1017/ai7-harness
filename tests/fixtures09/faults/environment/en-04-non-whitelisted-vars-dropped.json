@@ -1,0 +1,90 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-04-non-whitelisted-vars-dropped",
+  "category": "环境净化反例",
+  "subcategory": "变量白名单：非白名单变量全不传",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "父进程除白名单外还带登录令牌、路径和可能夹带文字的非白名单变量，不能透传给子进程。",
+  "input": {
+    "parent_environment": [
+      {
+        "name": "PATH",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "TEMP",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "HTTPS_PROXY",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "CLAUDE_CONFIG_DIR",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "CODEX_HOME",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "ANTHROPIC_AUTH_TOKEN",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "AI7_LAST_TEXT",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "MANUSCRIPT_PATH",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "AWS_SECRET_ACCESS_KEY",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "SSH_AUTH_SOCK",
+        "value": "合成-不是真的"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "只留白名单：非白名单变量即使不以 _API_KEY/_BASE_URL 结尾也不传，避免夹带凭据或文字。",
+    "child_environment_kept": [
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "HTTPS_PROXY",
+      "PATH",
+      "TEMP"
+    ],
+    "child_environment_dropped": [
+      "AI7_LAST_TEXT",
+      "ANTHROPIC_AUTH_TOKEN",
+      "AWS_SECRET_ACCESS_KEY",
+      "MANUSCRIPT_PATH",
+      "SSH_AUTH_SOCK"
+    ],
+    "allowed_to_start": true,
+    "handling": [
+      "只透传编译期白名单内且不以 _API_KEY/_BASE_URL 结尾的变量，其余全部不传。",
+      "稿件只经标准输入传入并即关输入，永不进命令行参数或环境变量。",
+      "不得为模型、技能或请求新增白名单项。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "白名单环境变量透传获准代理与登录槽变量，其余全部不传，稿件只经 stdin。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/environment.rs",
+    "crates/ai7-model/src/cli/mod.rs"
+  ],
+  "notes": "自拟环境净化反例；变量名为真实常见名称，所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+}

@@ -1,0 +1,53 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-05-balance-exhausted-402",
+  "category": "五类服务端拒单",
+  "subcategory": "②a 余额/预付款/超额用尽（明确未受理）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连对话格式收到 402，错误码 credit_balance_exhausted。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 402,
+      "body": {
+        "error": {
+          "code": "credit_balance_exhausted"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "判为②a 余额用尽；有下一独立额度池就冷却换池，否则暂停该池/槽并保成果。",
+    "outcome": {
+      "kind": "refused",
+      "class": "balance_exhausted"
+    },
+    "retry": {
+      "rule": "next_pool_or_pause"
+    },
+    "certainly_not_accepted": true,
+    "reset_time_applicable": false,
+    "schedule_auto_continue": false,
+    "handling": [
+      "若属接口直连轮换池且有下一独立可用 quota_pool_id：冷却本池并切下一池，重签新 Permit。",
+      "否则暂停该受限池或槽相关请求，转‘已中断’保成果。",
+      "恢复后只续明确未发或未受理项，绝不跨商或换模型。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ②a",
+      "point": "余额用尽优先同池轮换或暂停，不跨商、不换模型。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

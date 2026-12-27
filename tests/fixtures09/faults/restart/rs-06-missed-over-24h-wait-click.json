@@ -1,0 +1,75 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-06-missed-over-24h-wait-click",
+  "category": "跨重启接管",
+  "subcategory": "到期恢复计划（关闭期间错过 >24 小时）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "计划已到期 25 小时（超过 24 小时）后才重启。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787281260,
+    "plan": {
+      "state": "已排程",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 0
+    },
+    "missed_seconds": 90000,
+    "pending_items": [
+      {
+        "id": "item-1",
+        "send_state": "未发"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "不自动续：关闭期间错过超过 24 小时，只提示等编辑点击。",
+    "can_continue": false,
+    "auto_continue": false,
+    "requires_manual_click": true,
+    "presentation": "提示待点",
+    "plan_transition": [
+      "已排程",
+      "已排程"
+    ],
+    "probes": 0,
+    "handling": [
+      "错过超过 24 小时不自动触发，也不发探路。",
+      "保持原计划状态并提示待编辑点击；编辑可手动‘立即重试’。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "关闭期间错过 ≤24 小时自动续，超过 24 小时改提示待点。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

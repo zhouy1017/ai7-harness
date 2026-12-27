@@ -1,0 +1,83 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-12-manual-retry-cancelled-stays-cancelled",
+  "category": "跨重启接管",
+  "subcategory": "手动立即重试（原计划已取消）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "计划原为‘已取消’，编辑点‘立即重试’发一条探路，探路收到带 retry-after=3600 秒的窗口拒单。",
+  "input": {
+    "trigger": "manual_immediate_retry",
+    "process_now": "p2",
+    "now": 1787191300,
+    "master_switch_on": true,
+    "plan": {
+      "state": "已取消",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 0
+    },
+    "probe_response": {
+      "status": 429,
+      "headers": {
+        "retry-after": "3600"
+      },
+      "body": {
+        "error": {
+          "code": "rate_limit_exceeded"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "保持已取消：手动立即重试遇带重置时间的窗口拒单，只更新重置时间展示，不悄悄重开自动继续。",
+    "can_continue": false,
+    "auto_continue": false,
+    "plan_transition": [
+      "已取消",
+      "已取消"
+    ],
+    "display_updated": {
+      "resets_at": 1787194900
+    },
+    "probes": 1,
+    "handling": [
+      "手动‘立即重试’同样抢占池锁并发一条探路。",
+      "原计划为已取消或总开关关闭时，遇窗口拒单只更新重置时间展示并保持已取消。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "手动立即重试遇窗口拒单，原计划已取消则只更新时间展示并保持已取消。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

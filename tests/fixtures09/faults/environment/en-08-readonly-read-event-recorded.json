@@ -1,0 +1,42 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-08-readonly-read-event-recorded",
+  "category": "环境净化反例",
+  "subcategory": "只读模式：读取事件记入运行记录",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "只读模式运行中客户端读取了本机文件，输出里出现读取事件；只读不等于看不见本机文件。",
+  "input": {
+    "client": "codex",
+    "mode": "read_only",
+    "observed_events": [
+      {
+        "kind": "read",
+        "target": "本机文件（路径省略）"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "记入运行记录：只读模式仍可能读取本机文件，读取事件如实记入运行记录。",
+    "verdict": "记入运行记录",
+    "record_in_run_log": true,
+    "invalidate_answer": false,
+    "handling": [
+      "只读模式不等于没有工具，它仍可能看到本机文件；读取事件记入运行记录。",
+      "不得因只读参数而对外宣称全程未接触本机文件。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条及验收",
+      "point": "只读模式不等于没有工具，仍可能看到本机文件；只读模式读取事件记入运行记录。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/codex.rs"
+  ],
+  "notes": "自拟环境净化反例；变量名为真实常见名称，所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+}

@@ -1,0 +1,59 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-03-receipt-deliver-only",
+  "category": "跨重启接管",
+  "subcategory": "在途尝试崩溃恢复",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "重启发现回执已落盘，还有订阅未收到通知；发送进程已不在。",
+  "input": {
+    "process_now": "p2",
+    "attempt": {
+      "key": "合成-发送键-1",
+      "step": "合成-步骤-1",
+      "process": "p1",
+      "number": 1
+    },
+    "stage_on_disk": {
+      "stage": "received",
+      "outcome": {
+        "kind": "completed",
+        "text": "合成样例文字。",
+        "model": "m-1"
+      }
+    },
+    "sender_is_gone": true,
+    "pending_subscriptions": [
+      "订阅-1"
+    ]
+  },
+  "expected": {
+    "summary": "不重发：回执已在盘，只对未收活跃订阅本机补投。",
+    "after_restart": "deliver_only",
+    "can_continue": false,
+    "may_register": false,
+    "local_redelivery_only": true,
+    "handling": [
+      "只在本机补投给未收的活跃订阅；绝不重发模型请求。",
+      "补投只写‘已收’，已取消的订阅不复活。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 11 条",
+      "point": "回执落盘后不再重发。"
+    },
+    {
+      "file": "docs/0.9/plan.md",
+      "clause": "E-1 共用轨迹",
+      "point": "回执落盘后、通知前崩溃，重启只对未收活跃订阅本机补投。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

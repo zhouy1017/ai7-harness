@@ -1,0 +1,43 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-07-tool-event-invalidates-answer",
+  "category": "环境净化反例",
+  "subcategory": "只读模式：已关工具却出现工具事件",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "启动参数已要求关掉工具，但客户端输出里仍出现工具事件（如执行命令或读文件）。",
+  "input": {
+    "client": "claude",
+    "tools_off_requested": true,
+    "observed_events": [
+      {
+        "kind": "tool_used",
+        "tool": "read_file",
+        "target": "本机文件（路径省略）"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "作废并提示：已要求关工具却出现工具事件，本次结果不算完成，不落稿。",
+    "verdict": "作废并提示",
+    "accept_answer": false,
+    "handling": [
+      "已关工具的客户端出现工具事件则作废并提示编辑，结果不落稿。",
+      "事件只记种类等脱敏信息，不记稿件文字或本机路径。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条（验收）",
+      "point": "已关工具客户端出现工具事件则作废并提示。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/claude.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "自拟环境净化反例；变量名为真实常见名称，所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+}

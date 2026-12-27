@@ -1,0 +1,56 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-03-rate-limited-boundary-600",
+  "category": "五类服务端拒单",
+  "subcategory": "① 短时限流（明确未受理）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连对话格式收到 429，错误码 rate_limit_exceeded，retry-after 正好是 600 秒。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 429,
+      "headers": {
+        "retry-after": "600"
+      },
+      "body": {
+        "error": {
+          "code": "rate_limit_exceeded"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "retry-after=600 秒仍属短时限流，不算窗口用尽。",
+    "outcome": {
+      "kind": "refused",
+      "class": "rate_limited",
+      "wait_seconds": 600
+    },
+    "retry": {
+      "rule": "once_after",
+      "wait_seconds": 600
+    },
+    "certainly_not_accepted": true,
+    "reset_time_applicable": true,
+    "schedule_auto_continue": false,
+    "handling": [
+      "600 秒是短时限流上限，含 600 秒；超过 600 秒才归②b 窗口用尽（见 rf-04）。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ①",
+      "point": "短时限流与窗口用尽的分界：等待不超过 600 秒仍算短时限流。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本；边界值来自模型代码的短时上限 600 秒。"
+}

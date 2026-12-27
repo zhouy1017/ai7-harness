@@ -1,0 +1,76 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-09-stale-triggering-old-process",
+  "category": "跨重启接管",
+  "subcategory": "到期恢复计划（遗留触发中）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "旧进程 p1 停在‘触发中’，关联尝试在盘上是‘可能已出站’；新进程 p2 重启时计划已到期。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787191300,
+    "plan": {
+      "state": "触发中",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 0,
+      "process": "p1"
+    },
+    "associated_attempt": {
+      "attempt": {
+        "key": "合成-发送键-1",
+        "step": "合成-步骤-1",
+        "process": "p1",
+        "number": 3
+      },
+      "stage_on_disk": {
+        "stage": "maybe_sent"
+      },
+      "sender_is_gone": true
+    }
+  },
+  "expected": {
+    "summary": "挂起并先核对：旧进程遗留的‘触发中’关联尝试可能已出站，按结果不明处理，不重复探路。",
+    "can_continue": false,
+    "in_flight_recovery": "hang_as_unknown",
+    "probes": 0,
+    "plan_action": "先完成在途尝试崩溃恢复；遗留触发中（p1）不得由新进程直接当作探路凭据",
+    "handling": [
+      "重启先做在途尝试崩溃恢复，再核对遗留‘触发中（旧进程代号）’关联的尝试。",
+      "关联尝试停在‘可能已出站’，挂起为结果不明；不自动盲重发、不重复探路。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条、第 15 条",
+      "point": "重启先恢复在途尝试并核对遗留触发中关联尝试，再处理到期计划。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}
