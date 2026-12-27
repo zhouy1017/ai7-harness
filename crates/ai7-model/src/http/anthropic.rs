@@ -9,9 +9,6 @@ use serde_json::Value;
 use super::{Read, body_text};
 use crate::send::{Outcome, Tokens, UnknownReason, chars, same_model};
 
-/// 兼容网关普遍认这一版。更新的 2026-10-21 版没有改流式格式。
-pub(super) const VERSION: &str = "2023-06-01";
-
 pub(super) struct Reader {
     asked: String,
     model: Option<String>,
@@ -143,11 +140,16 @@ impl Read for Reader {
         !self.text.is_empty() || self.thinking_chars > Some(0)
     }
 
-    fn tokens(self) -> Tokens {
+    fn usage(&self) -> &Value {
+        &self.usage
+    }
+
+    fn tokens(&self) -> Tokens {
         Tokens {
             received_chars: Some(chars(&self.text)),
             thinking_chars: self.thinking_chars,
-            ..tokens(&self.usage)
+            searches: self.usage["server_tool_use"]["web_search_requests"].as_u64(),
+            ..Tokens::default()
         }
     }
 }
@@ -162,7 +164,7 @@ pub(crate) fn by_stop_reason(stop: &str, text: String, model: Option<String>) ->
     }
 }
 
-/// 这家报的 `input_tokens` 不含缓存，三项加起来才是总数。
+/// 官方客户端报的用量。`input_tokens` 不含缓存，三项加起来才是总数。
 pub(crate) fn tokens(usage: &Value) -> Tokens {
     let fresh = usage["input_tokens"]
         .as_u64()

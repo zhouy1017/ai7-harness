@@ -15,8 +15,8 @@ use ai7_lab::{
 };
 use ai7_model::{
     http::{
-        ConfirmedAddress, Format, ListFailure, ListRequest, Listing, ModelList, Request, Secret,
-        prepare, refresh_models,
+        ConfirmedAddress, Format, ListFailure, ListRequest, Listing, ModelList, NotSendable,
+        ProviderListRequest, Request, Secret, prepare, refresh_models, refresh_provider_models,
     },
     send::{Attempt, SendKey, Timeouts, register},
 };
@@ -242,6 +242,33 @@ async fn a_failed_refresh_keeps_the_last_list_and_its_time() {
     assert_eq!(list(&address, Format::Gemini, None).await.list, None);
 }
 
+/// 有档案的家没有列表接口、或者没有这家，都不出站，上次的列表还在。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_without_a_list_keeps_the_last_one() {
+    let last = ModelList {
+        models: vec!["old".into()],
+        fetched_at: 1_787_184_000,
+    };
+    for (provider, why) in [
+        ("zhipu-bigmodel", ListFailure::NotOffered),
+        ("zhipu-zai", ListFailure::NotOffered),
+        (
+            "no-such-provider",
+            ListFailure::NotSendable(NotSendable::NotOffered),
+        ),
+    ] {
+        let listing = refresh_provider_models(ProviderListRequest {
+            provider: provider.into(),
+            key: Secret::new("fake-no-key".into()),
+            timeout: Duration::from_secs(20),
+            previous: Some(last.clone()),
+        })
+        .await;
+        assert_eq!(listing.failed, Some(why), "{provider}");
+        assert_eq!(listing.list, Some(last.clone()), "{provider}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_redirect_never_carries_the_key_elsewhere() {
     let formats = [
@@ -287,9 +314,9 @@ async fn an_unrecognized_error_leaves_no_manuscript_on_disk() {
         number: 1,
     };
     let departure = register(&ledger, attempt).await.unwrap().depart().await;
-    let (arrived, note) = prepared.send_noting(departure.unwrap()).await;
+    let (arrived, noted) = prepared.send_noting(departure.unwrap()).await;
     arrived.settle().await.unwrap();
-    let note = serde_json::to_string(&note.unwrap()).unwrap();
+    let note = serde_json::to_string(&noted.error.unwrap()).unwrap();
     assert_eq!(
         note,
         r#"{"status":400,"code":"odd_thing","request_id":"req_9"}"#
