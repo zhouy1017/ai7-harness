@@ -2108,6 +2108,7 @@
         "crates/ai7-model/src/http/**",
         "crates/ai7-model/src/cli/**",
         "crates/ai7-model/src/probe/**",
+        "crates/ai7-model/src/profile/gateway.rs",
         "crates/ai7-replay/src/**",
         "tests/fast/tasks/**",
         "tests/extended/tasks/**",
@@ -2324,7 +2325,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-model profile:: && cargo test --locked -p ai7-tests --test fast http_track:: && cargo test --locked -p ai7-tests --test fast providers::",
       "card_path": "tasks/cards/T-409.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-410",
