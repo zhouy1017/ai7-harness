@@ -5,7 +5,8 @@
 //!
 //! 分两步走，段落配对在中间，由调用方决定什么时候做（整本书要几十秒）：
 //!
-//! 1. [`Draft::new`] 从返稿排出新稿次的段落：我们导出去、作者还没处理的建议不采纳，别的修订都采纳。
+//! 1. [`Draft::new`] 从返稿排出新稿次的段落：我们导出去、作者还没处理的建议不采纳（只点了一半的，删
+//!    的那一半也不采纳），别的修订都采纳。紧挨着的几条建议在文件里合成一处，照账拆开各算各的。
 //! 2. 用 `ai7_text::pair` 配旧稿和 [`Draft::texts`]。
 //! 3. [`reconcile`] 出结果。所有位置都是 [`Draft::texts`] 里第几段的第几个 UTF-16 码元。
 //!
@@ -202,8 +203,8 @@ pub enum CommentFate {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RevisionFate {
-    /// 我们导出去的。`mark` 空的是编辑直接改的字。
-    Own { mark: Option<MarkId> },
+    /// 我们导出去的。`marks` 是这一处里的几条建议（紧挨着的会合成一处），空的是编辑直接改的字。
+    Own { marks: Vec<MarkId> },
     /// 作者的修改，和它重叠的标记。
     Author { marks: Vec<MarkId>, at: Option<At> },
     /// 待对回。

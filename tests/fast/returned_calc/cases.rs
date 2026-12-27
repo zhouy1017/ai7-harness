@@ -228,7 +228,7 @@ fn each_way_an_author_can_answer_a_suggestion() {
     assert_eq!(report.responses[0].answer, Answer::Pending);
     assert_eq!(
         report.revisions,
-        [RevisionFate::Own { mark: Some(mark) }; 1]
+        [RevisionFate::Own { marks: vec![mark] }; 1]
     );
     assert!(matches!(report.held[0].place, Place::Kept(_)));
 
@@ -322,13 +322,13 @@ fn revisions_by_us_and_by_the_author_are_told_apart() {
     assert_eq!(new[0], HARBOR);
     assert_eq!(new[2], SCHOOL);
     let found = &report.revisions;
-    assert_eq!(found[0], RevisionFate::Own { mark: Some(mark) });
+    assert_eq!(found[0], RevisionFate::Own { marks: vec![mark] });
     let RevisionFate::Author { marks, at } = &found[1] else {
         panic!("{found:?}")
     };
     assert_eq!(marks, &[note]);
     assert_eq!(at.unwrap().paragraph, 1);
-    assert_eq!(found[2], RevisionFate::Own { mark: None });
+    assert_eq!(found[2], RevisionFate::Own { marks: vec![] });
 
     // 署着我们的名、账上和旧稿里都没有。
     let strange = [
@@ -366,7 +366,7 @@ fn an_author_editing_inside_our_suggestion_is_another_change() {
         report.responses[0]
     );
     assert_eq!(report.revisions.len(), 3);
-    assert_eq!(report.revisions[0], RevisionFate::Own { mark: Some(mark) });
+    assert_eq!(report.revisions[0], RevisionFate::Own { marks: vec![mark] });
 }
 
 #[test]
@@ -606,7 +606,7 @@ fn a_direct_edit_spelled_like_a_suggestion_is_not_that_suggestion() {
     let (report, new) = case.run(&document(&pieces, Vec::new()));
     assert_eq!(new[2], lamp);
     assert_eq!(report.responses[0].answer, Answer::Done);
-    assert_eq!(report.revisions, [RevisionFate::Own { mark: None }; 1]);
+    assert_eq!(report.revisions, [RevisionFate::Own { marks: vec![] }; 1]);
 }
 
 /// 两处一样的字删掉一处，删的是哪一处看不出来：不说没有改。

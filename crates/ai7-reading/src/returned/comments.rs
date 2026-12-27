@@ -107,7 +107,7 @@ pub(super) fn fates(carry: &Carry<'_>, digest: fn(&str) -> Vec<u8>) -> Vec<Comme
                         By::CodeAndText => code(&one.text) == Some(sent.code.as_str()),
                         By::TextAndAuthor => written.signed_by == one.author,
                         By::Paragraph => anchors[comment]
-                            .is_some_and(|at| carry.follows(row.paragraph, at.paragraph)),
+                            .is_some_and(|at| carry.follows_surely(row.paragraph, at.paragraph)),
                     }
             })
         };

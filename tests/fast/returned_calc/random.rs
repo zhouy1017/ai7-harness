@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use ai7_docx::model::Comment;
+use ai7_docx::model::{Comment, Inline};
 use ai7_protocol::ids::MarkId;
 use ai7_reading::returned::{Answer, CommentFate, HeldId, Place, RevisionFate};
 use ai7_text::utf16_len;
@@ -22,18 +22,23 @@ impl Dice {
     fn chance(&mut self, percent: usize) -> bool {
         self.roll(100) < percent
     }
-    /// 从 `from` 起的 `span` 个汉字里取 `count` 个。几类字不重叠，改出来的字不会碰巧等于引文。
-    fn words(&mut self, from: u32, span: usize, count: usize) -> String {
+    /// 原文、换上的字和作者打的字都从同一套常用字里取，会碰上叠字。
+    fn words(&mut self, count: usize) -> String {
         (0..count)
-            .map(|_| char::from_u32(from + self.roll(span) as u32).unwrap())
+            .map(|_| match self.roll(20) {
+                0 => '了',
+                1 => '，',
+                _ => common(self.roll(COMMON)),
+            })
             .collect()
     }
 }
 
-const PLAIN: u32 = 0x4e00;
-const REPLACEMENT: u32 = 0x6000;
-const MODIFIED: u32 = 0x7000;
-const TYPED: u32 = 0x8000;
+const COMMON: usize = 150;
+
+fn common(nth: usize) -> char {
+    char::from_u32(0x4e00 + nth as u32).unwrap()
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action {
@@ -42,6 +47,9 @@ enum Action {
     Reject,
     Modify,
     Tracked,
+    /// 只点了一半：删的那一半还挂着（插的被拒绝），或者插的那一半还挂着（删的被接受）。
+    KeptDeletion,
+    KeptInsertion,
 }
 
 struct Marked {
@@ -70,12 +78,12 @@ fn text_of(bit: &Bit, marks: &[Marked]) -> String {
         Bit::Spot(mark) => {
             let one = &marks[*mark];
             match one.action {
-                Action::Leave | Action::Reject => one.quote.clone(),
-                Action::Accept => one.replacement.clone().unwrap(),
+                Action::Leave | Action::Reject | Action::KeptDeletion => one.quote.clone(),
+                Action::Accept | Action::KeptInsertion => one.replacement.clone().unwrap(),
                 Action::Modify | Action::Tracked => {
                     format!("改{}", one.quote.chars().rev().collect::<String>())
                         .chars()
-                        .map(|c| char::from_u32(MODIFIED + (c as u32 % 0x400)).unwrap())
+                        .map(|c| common((c as usize * 7 + 3) % COMMON))
                         .collect()
                 }
             }
@@ -108,7 +116,7 @@ fn one_case(seed: u64, tally: &mut Tally) {
             old.push(again);
         } else {
             let length = 8 + dice.roll(20);
-            old.push(format!("{}。", dice.words(PLAIN, 300, length)));
+            old.push(format!("{}。", dice.words(length)));
         }
     }
 
@@ -121,14 +129,23 @@ fn one_case(seed: u64, tally: &mut Tally) {
         while from + 4 < letters.len() && marks.len() < 8 && dice.chance(45) {
             let length = 2 + dice.roll(2);
             let quote: String = letters[from..from + length].iter().collect();
-            let replacement = dice
-                .chance(60)
-                .then(|| dice.words(REPLACEMENT, 200, 1 + length));
+            let replacement = dice.chance(60).then(|| {
+                let next = letters[from + length];
+                match dice.roll(6) {
+                    // 只删。
+                    0 => String::new(),
+                    // 换上的字和旁边的字一样。
+                    1 => format!("{quote}{next}"),
+                    2 => format!("{next}{quote}"),
+                    3 => format!("{quote}了"),
+                    _ => dice.words(1 + length),
+                }
+            });
             code += 1;
             let body = match dice.roll(4) {
                 0 => "请核实".to_string(),
                 1 => "这里语气偏重".to_string(),
-                _ => dice.words(PLAIN, 300, 6),
+                _ => dice.words(6),
             };
             // 有时账里是两次导出，短号撞在一起。
             let shown = match dice.chance(8) {
@@ -138,13 +155,19 @@ fn one_case(seed: u64, tally: &mut Tally) {
             let number = 0x1000_0000 + 17 * code;
             let sent = comment(number, EDITOR, &format!("{body}〔{shown}〕"));
             let action = match replacement {
-                Some(_) => [
-                    Action::Leave,
-                    Action::Accept,
-                    Action::Reject,
-                    Action::Modify,
-                    Action::Tracked,
-                ][dice.roll(5)],
+                Some(ref words) => {
+                    let all = [
+                        Action::Leave,
+                        Action::Accept,
+                        Action::Reject,
+                        Action::Modify,
+                        Action::Tracked,
+                        Action::KeptDeletion,
+                        Action::KeptInsertion,
+                    ];
+                    // 只删的建议没有“一半”。
+                    all[dice.roll(if words.is_empty() { 5 } else { 7 })]
+                }
                 None => Action::Reject,
             };
             marks.push(Marked {
@@ -156,7 +179,7 @@ fn one_case(seed: u64, tally: &mut Tally) {
                 action,
                 sent,
             });
-            from += length + 2 + dice.roll(4);
+            from += length + dice.roll(5);
         }
     }
 
@@ -184,7 +207,7 @@ fn one_case(seed: u64, tally: &mut Tally) {
         // 标记以外打几个字。
         if dice.chance(25) {
             let length = 1 + dice.roll(3);
-            let typed = Bit::Plain(dice.words(TYPED, 200, length));
+            let typed = Bit::Plain(dice.words(length));
             match dice.chance(50) {
                 true => bits.insert(0, typed),
                 false => bits.push(typed),
@@ -257,6 +280,21 @@ fn one_case(seed: u64, tally: &mut Tally) {
         order.insert(dice.roll(order.len() + 1), copy);
     }
 
+    // 照改过的那一段，原来那一句在别处又原样出现一次。
+    let done: Vec<usize> = (0..count)
+        .filter(|&at| {
+            let mine = || marks.iter().filter(move |one| one.paragraph == at);
+            !removed.contains(&at)
+                && mine().any(|one| one.action == Action::Accept)
+                && mine().all(|one| matches!(one.action, Action::Accept | Action::Reject))
+        })
+        .collect();
+    if !done.is_empty() && dice.chance(10) {
+        let of = done[dice.roll(done.len())];
+        let at = dice.roll(order.len() + 1);
+        order.insert(at, vec![Bit::Plain(old[of].clone())]);
+    }
+
     // 批注：换编号、去掉编号、改署名、删掉、复制、作者自己写的。
     let ids = dice.roll(4);
     let mut comments: Vec<Comment> = Vec::new();
@@ -316,7 +354,7 @@ fn one_case(seed: u64, tally: &mut Tally) {
         if dice.chance(30) {
             let text = match dice.chance(50) {
                 true => "请核实".to_string(),
-                false => dice.words(TYPED, 200, 5),
+                false => dice.words(5),
             };
             let nth = comments.len();
             comments.push(comment(88, "作者", &text));
@@ -333,8 +371,8 @@ fn one_case(seed: u64, tally: &mut Tally) {
     let mut texts: Vec<String> = Vec::new();
     let mut spots: Vec<Vec<(usize, u32)>> = vec![Vec::new(); marks.len()];
     let mut pending: Vec<usize> = Vec::new();
-    // 带着修订的每一处是哪条标记的，照 `document` 编修订的先后。
-    let mut revisions: Vec<Option<usize>> = Vec::new();
+    // 带着修订的每一截是哪条标记的，作者自己改的空着；照先后。
+    let mut signed: Vec<Option<usize>> = Vec::new();
     for bits in &order {
         let mut mine = Vec::new();
         let mut text = String::new();
@@ -351,19 +389,32 @@ fn one_case(seed: u64, tally: &mut Tally) {
                 Bit::Spot(nth) => {
                     let mark = &marks[*nth];
                     let new = mark.replacement.clone().unwrap();
+                    let mut sides: Vec<(Piece, Option<usize>)> = Vec::new();
                     match mark.action {
                         Action::Leave => {
-                            mine.push(del(EDITOR, &mark.quote));
-                            mine.push(ins(EDITOR, &new));
-                            revisions.push(Some(*nth));
+                            sides.push((del(EDITOR, &mark.quote), Some(*nth)));
+                            sides.push((ins(EDITOR, &new), Some(*nth)));
                             pending.push(*nth);
                         }
+                        Action::KeptDeletion => {
+                            sides.push((del(EDITOR, &mark.quote), Some(*nth)));
+                        }
+                        Action::KeptInsertion => {
+                            sides.push((ins(EDITOR, &new), Some(*nth)));
+                        }
                         Action::Tracked => {
-                            mine.push(del("作者", &mark.quote));
-                            mine.push(ins("作者", &text_of(bit, &marks)));
-                            revisions.push(None);
+                            sides.push((del("作者", &mark.quote), None));
+                            sides.push((ins("作者", &text_of(bit, &marks)), None));
                         }
                         _ => mine.push(t(&text_of(bit, &marks))),
+                    }
+                    for (piece, whose) in sides {
+                        // 一个字也没有的不成一截修订。
+                        if matches!(&piece, Piece::Del(_, x) | Piece::Ins(_, x) if x.is_empty()) {
+                            continue;
+                        }
+                        mine.push(piece);
+                        signed.push(whose);
                     }
                 }
             }
@@ -407,26 +458,77 @@ fn one_case(seed: u64, tally: &mut Tally) {
             },
         ));
     }
-    let (report, new) = case.run(&document(&pieces, comments.clone()));
-    assert!(texts.iter().all(|one| !one.is_empty()), "seed {seed}");
+    let file = document(&pieces, comments.clone());
+    let mut revisions: Vec<Vec<Option<usize>>> = vec![Vec::new(); file.revisions.len()];
+    let runs = file.paragraphs.iter().flat_map(|one| &one.content);
+    let revised = runs.filter_map(|one| match one {
+        Inline::Text(run) => run.revised.deleted.or(run.revised.inserted),
+        Inline::Anchor(_) => None,
+    });
+    for (revision, whose) in revised.zip(&signed) {
+        revisions[revision].push(*whose);
+    }
+    let (report, new) = case.run(&file);
+    // 拆出来的一截照删完一个字不剩，排出来就没有这一段，下面按段对不上，这样的不算。
+    if texts.iter().any(String::is_empty) {
+        return;
+    }
     // 建议的两边都被改掉、挪走时认不出它还没处理：那一处按采纳排出来。这样的必须说成说不准。
     let stray = new != texts;
     if stray {
         tally.stray += 1;
         let lost = report.responses.iter().any(|response| {
-            let waiting = marks
-                .iter()
-                .any(|mark| mark.id == response.mark && mark.action == Action::Leave);
+            let waiting = marks.iter().any(|mark| {
+                let waiting = matches!(mark.action, Action::Leave | Action::KeptDeletion);
+                mark.id == response.mark && waiting
+            });
             waiting && response.answer == Answer::Unsure
         });
+        if !lost {
+            let diff: Vec<_> = new.iter().zip(&texts).filter(|(a, b)| a != b).collect();
+            let shown: Vec<_> = marks
+                .iter()
+                .map(|m| (m.paragraph, m.from, &m.quote, &m.replacement, m.action))
+                .collect();
+            for one in &pieces {
+                let shown: Vec<String> = one
+                    .iter()
+                    .map(|p| match p {
+                        Piece::Text(x) => format!("t:{x}"),
+                        Piece::Del(b, x) => format!("-{b}:{x}"),
+                        Piece::Ins(b, x) => format!("+{b}:{x}"),
+                        _ => String::new(),
+                    })
+                    .filter(|x| !x.is_empty() && x != "t:")
+                    .collect();
+                println!("{shown:?}");
+            }
+            println!(
+                "seed {seed}\n diff {diff:?}\n {shown:?}\n {:?}",
+                report.responses
+            );
+        }
         assert!(lost, "seed {seed}: 排出来的段不对，却没有一条说不准");
     }
 
     let wrong = |tally: &mut Tally, what: String| tally.wrong.push(format!("seed {seed}: {what}"));
-    // 一条标记的字在新稿哪几处（抄过整段的不带批注锚点，按整段文字认）。
+    // 一条标记的字在新稿哪几处（抄过整段的不带批注锚点，按整段文字认）。那一处改过以后
+    // 引文还原样在里面的（换上的字包着原文），落在它上面也对。
     let true_place = |mark: usize, at: ai7_reading::returned::At| {
+        let one = &marks[mark];
+        let written: Vec<u16> = text_of(&Bit::Spot(mark), &marks).encode_utf16().collect();
+        let quote: Vec<u16> = one.quote.encode_utf16().collect();
+        let within = one.replacement.is_some();
         spots[mark].iter().any(|&(paragraph, start)| {
-            new[at.paragraph] == texts[paragraph] && at.range.start == start
+            let Some(offset) = at.range.start.checked_sub(start) else {
+                return false;
+            };
+            new[at.paragraph] == texts[paragraph]
+                && (offset == 0
+                    || within
+                        && written
+                            .get(offset as usize..)
+                            .is_some_and(|x| x.starts_with(&quote)))
         })
     };
     let mut claimed = HashSet::new();
@@ -478,15 +580,26 @@ fn one_case(seed: u64, tally: &mut Tally) {
         tally.answers += 1;
         let right = match &response.answer {
             Answer::Unsure => {
-                tally.answers_missed += 1;
+                // 只点了一半的，说不准就是对的。
+                let half = matches!(mark.action, Action::KeptDeletion | Action::KeptInsertion);
+                tally.answers_missed += usize::from(!half);
                 true
             }
             Answer::Gone => gone,
             Answer::Pending => !gone && mark.action == Action::Leave,
             Answer::Done => !gone && mark.action == Action::Accept,
-            Answer::Kept => !gone && mark.action == Action::Reject,
-            Answer::Other { .. } => {
-                !gone && matches!(mark.action, Action::Modify | Action::Tracked)
+            Answer::Kept => {
+                // 作者自己改的字里原样包着引文的，看起来就是紧挨着打了字。
+                let wrapped = matches!(mark.action, Action::Modify | Action::Tracked)
+                    && text_of(&Bit::Spot(nth), &marks).contains(&mark.quote);
+                !gone && (mark.action == Action::Reject || wrapped)
+            }
+            Answer::Other { now, .. } => {
+                // 照删了、又在原地另打了字，看起来和另改一样。
+                let retyped = mark.action == Action::Accept
+                    && mark.replacement.as_deref() == Some("")
+                    && !now.is_empty();
+                !gone && (matches!(mark.action, Action::Modify | Action::Tracked) || retyped)
             }
         };
         if !right {
@@ -509,11 +622,17 @@ fn one_case(seed: u64, tally: &mut Tally) {
         let gone = removed.contains(&mark.paragraph);
         let there = !gone
             && (mark.replacement.is_none()
-                || matches!(mark.action, Action::Leave | Action::Reject));
+                || matches!(
+                    mark.action,
+                    Action::Leave | Action::Reject | Action::KeptDeletion
+                ));
+        let holds = !gone
+            && mark.replacement.is_some()
+            && text_of(&Bit::Spot(nth), &marks).contains(&mark.quote);
         tally.held += usize::from(there);
         match carried.place {
             Place::Kept(at) => {
-                if !there || !stray && !true_place(nth, at) {
+                if !there && !holds || !stray && !true_place(nth, at) {
                     wrong(tally, format!("标记 {nth} 带错了地方 {at:?}"));
                 }
             }
@@ -529,11 +648,23 @@ fn one_case(seed: u64, tally: &mut Tally) {
     assert_eq!(report.revisions.len(), revisions.len(), "seed {seed}");
     for (fate, truth) in report.revisions.iter().zip(&revisions) {
         tally.revisions += 1;
-        match (fate, truth) {
-            (RevisionFate::Unsettled { .. }, _) => tally.revisions_missed += 1,
-            (RevisionFate::Own { mark: Some(found) }, Some(nth)) if *found == marks[*nth].id => {}
-            (RevisionFate::Author { .. }, None) => {}
-            _ => wrong(tally, format!("修订 {truth:?} 认成 {fate:?}")),
+        let ours: Vec<MarkId> = truth.iter().flatten().map(|&nth| marks[nth].id).collect();
+        let right = match fate {
+            RevisionFate::Unsettled { .. } => {
+                tally.revisions_missed += 1;
+                true
+            }
+            RevisionFate::Own { marks: found } => {
+                // 原样没处理的一条都不能漏。
+                let all = truth.iter().flatten().all(|&nth| {
+                    marks[nth].action != Action::Leave || found.contains(&marks[nth].id)
+                });
+                !ours.is_empty() && found.iter().all(|one| ours.contains(one)) && all
+            }
+            RevisionFate::Author { .. } => ours.is_empty(),
+        };
+        if !right {
+            wrong(tally, format!("修订 {truth:?} 认成 {fate:?}"));
         }
     }
 }

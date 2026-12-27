@@ -12,13 +12,31 @@ use super::support::*;
 const PARAGRAPHS: usize = 100_000;
 const MARKS: usize = 2_000;
 
-/// 每段不同的一句自拟话。
-fn sentence(number: usize) -> String {
-    let each = (0..8).map(|at| {
-        let one = (number.wrapping_mul(31).wrapping_add(at * 977)) % 2_000;
+fn mixed(one: usize) -> usize {
+    let mut x = (one as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x ^= x >> 29;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (x ^ (x >> 32)) as usize
+}
+
+fn letters(seed: usize, count: usize) -> String {
+    let each = (0..count).map(|at| {
+        let one = mixed(seed * 64 + at) % 3_000;
         char::from_u32(0x4e00 + one as u32).unwrap()
     });
-    format!("第{number}条记录说{}。", each.collect::<String>())
+    each.collect()
+}
+
+/// 一成是翻来覆去的短对白，别的每段不同。句子自拟。
+fn sentence(number: usize) -> String {
+    match number % 10 {
+        3 => format!("{}。", letters(1_000_000 + mixed(number) % 300, 3)),
+        _ => format!(
+            "{}说{}。",
+            letters(number * 2, 6),
+            letters(number * 2 + 1, 9)
+        ),
+    }
 }
 
 #[test]
@@ -61,7 +79,22 @@ fn a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing() {
         comments.push(sent);
         pieces[at] = [vec![t(&head)], middle, vec![t(&tail)]].concat();
     }
-    let document = document(&pieces, comments);
+    // 约百分之五新加、百分之五删掉、百分之十改了字。带标记的段不动。
+    let mut returned = Vec::with_capacity(PARAGRAPHS);
+    for (at, mine) in pieces.into_iter().enumerate() {
+        let marked = at % (PARAGRAPHS / MARKS) == 0;
+        match at % 20 {
+            7 if !marked => {}
+            _ if !marked && mixed(at).is_multiple_of(10) => {
+                returned.push(vec![t(&format!("{}又{}", letters(at, 2), old[at]))]);
+            }
+            _ => returned.push(mine),
+        }
+        if at % 20 == 11 {
+            returned.push(vec![t(&sentence(PARAGRAPHS + at))]);
+        }
+    }
+    let document = document(&returned, comments);
     let chapters: Vec<Chapter> = (0..PARAGRAPHS / 100)
         .map(|nth| Chapter {
             number: Some(nth as u32 + 1),

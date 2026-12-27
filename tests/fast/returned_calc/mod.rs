@@ -2,5 +2,6 @@
 
 mod cases;
 mod random;
+mod regress;
 mod support;
 mod volume;

@@ -44,7 +44,8 @@ fn revision(document: &mut Document, author: &str, kind: RevisionKind) -> usize 
     document.revisions.len() - 1
 }
 
-/// 由一段一段的片拼出返稿。紧挨着的一删一插、同一个人的算同一处修订，和读文件的一样。
+/// 由一段一段的片拼出返稿。同一个人紧挨着的几处修订合成一处，和读文件的一样；一个人插入、
+/// 另一个人又删掉的各算各的。
 pub fn document(paragraphs: &[Vec<Piece>], comments: Vec<Comment>) -> Document {
     let mut document = Document {
         comments,
@@ -52,39 +53,37 @@ pub fn document(paragraphs: &[Vec<Piece>], comments: Vec<Comment>) -> Document {
     };
     for (number, pieces) in paragraphs.iter().enumerate() {
         let mut content = Vec::new();
-        let mut last: Option<(String, usize, bool)> = None;
+        // 紧挨着的前一截是谁的哪一处。
+        let mut last: Option<(String, usize)> = None;
         for piece in pieces {
+            let mut joined = |document: &mut Document, by: &str, kind: RevisionKind| match &last {
+                Some((name, one)) if name == by => {
+                    let into = &mut document.revisions[*one].kind;
+                    if *into != kind {
+                        *into = RevisionKind::Replace;
+                    }
+                    *one
+                }
+                _ => {
+                    let one = revision(document, by, kind);
+                    last = Some((by.to_string(), one));
+                    one
+                }
+            };
             let (text, revised) = match piece {
                 Piece::Text(text) => {
                     last = None;
                     (text, Revised::default())
                 }
                 Piece::Del(by, text) => {
-                    let one = revision(&mut document, by, RevisionKind::Delete);
-                    last = Some((by.clone(), one, true));
-                    let deleted = Some(one);
-                    (
-                        text,
-                        Revised {
-                            deleted,
-                            inserted: None,
-                        },
-                    )
+                    let deleted = Some(joined(&mut document, by, RevisionKind::Delete));
+                    let inserted = None;
+                    (text, Revised { inserted, deleted })
                 }
                 Piece::Ins(by, text) => {
-                    let one = match &last {
-                        Some((name, one, true)) if name == by => *one,
-                        _ => revision(&mut document, by, RevisionKind::Insert),
-                    };
-                    last = None;
-                    let inserted = Some(one);
-                    (
-                        text,
-                        Revised {
-                            inserted,
-                            deleted: None,
-                        },
-                    )
+                    let inserted = Some(joined(&mut document, by, RevisionKind::Insert));
+                    let deleted = None;
+                    (text, Revised { inserted, deleted })
                 }
                 Piece::Both(inserter, deleter, text) => {
                     let inserted = Some(revision(&mut document, inserter, RevisionKind::Insert));
@@ -214,6 +213,8 @@ pub struct Case {
     pub old_chapters: Vec<Chapter>,
     pub new_chapters: Vec<Chapter>,
     pub grade: Grade,
+    /// 导出时用过的署名。
+    pub signers: Vec<String>,
 }
 
 impl Case {
@@ -226,12 +227,12 @@ impl Case {
             old_chapters: Vec::new(),
             new_chapters: Vec::new(),
             grade: Grade::Changed,
+            signers: vec![EDITOR.to_string()],
         }
     }
 
     pub fn run(&self, document: &Document) -> (Report, Vec<String>) {
-        let signers = [EDITOR.to_string()];
-        let draft = Draft::new(document, &self.ledger, &signers);
+        let draft = Draft::new(document, &self.ledger, &self.signers);
         let new: Vec<&str> = draft.texts();
         let old: Vec<&str> = self.old.iter().map(String::as_str).collect();
         let pairing = pair(&old, &new);
