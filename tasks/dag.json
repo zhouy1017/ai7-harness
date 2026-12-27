@@ -2638,7 +2638,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/tasks",
       "card_path": "tasks/cards/T-420.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-421",
