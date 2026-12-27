@@ -52,14 +52,6 @@ impl Spans {
             .map_or(Context::Narration, |(_, context)| *context)
     }
 
-    /// 句子中间第一处这一种，连着引号。
-    pub fn first(&self, context: Context) -> Option<Range<usize>> {
-        let mut quoted = self.quoted.iter();
-        quoted
-            .find(|(_, one)| *one == context)
-            .map(|(range, _)| range.clone())
-    }
-
     pub fn has(&self, context: Context) -> bool {
         self.whole == Some(context) || self.quoted.iter().any(|(_, one)| *one == context)
     }

@@ -6,7 +6,10 @@ use ai7_text::Lexicon;
 
 use crate::{
     context::{Form, Paragraph},
-    tuning::{CHRONOLOGY_ROWS, COLOPHON_CHARS, LIFE_ROWS, LIFE_YEARS, NAME_CHARS, SIGNATURE_CHARS},
+    tuning::{
+        CHRONOLOGY_ROWS, COLOPHON_CHARS, LIFE_ROWS, LIFE_YEARS, NAME_CHARS, SIGNATURE_CHARS,
+        TITLE_PAGE_CHARS,
+    },
 };
 
 /// 一篇里的一行日期。
@@ -19,11 +22,19 @@ pub(crate) struct Dated {
     pub stands: Stands,
 }
 
+impl Dated {
+    pub fn is_colophon(&self) -> bool {
+        matches!(self.stands, Stands::Colophon | Stands::Edited)
+    }
+}
+
 /// 这一行日期说的是不是写作时间。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stands {
     /// 是这一篇的落款。
     Colophon,
+    /// 是落款，但是写着编者、校者，或者重印、再版：正文不是这时候写的。
+    Edited,
     /// 看不准。
     Unclear,
     /// 不是，是年表里的一行。
@@ -38,6 +49,7 @@ pub(crate) struct Line {
     pub signed: bool,
     /// 有年份没读出来，如“1926—27年”“一九三四年十月至次年三月”。
     pub partial: bool,
+    edited: bool,
     words: Words,
 }
 
@@ -70,21 +82,44 @@ pub(crate) fn dates(held: &[&Paragraph]) -> Vec<Dated> {
             });
         }
     }
-    let told = |one: &&Dated| one.line.words != Words::Colophon;
+    let told = |one: &&Dated| one.line.words != Words::Colophon && !one.line.edited;
     let life = found.iter().filter(told).count() >= LIFE_ROWS;
     let bare = |one: &&Dated| last.contains(&one.nth) && !one.line.signed;
     let rows = found.iter().filter(bare).count() >= CHRONOLOGY_ROWS;
     let doubtful = !last.is_empty() && doubtful(&held[begins..last.start], &held[last.end..]);
+    // “编者”两个字常常自己占一行。
+    let mut signatures = held[begins..].iter().map(|one| one.text.as_str());
+    let editor = signatures.any(|one| read(one).years.is_empty() && edited(one));
+    // 扉页、作者小传上的不是写作时间。
+    let page = chars(held) <= TITLE_PAGE_CHARS;
     for one in &mut found {
+        let last = last.contains(&one.nth);
         one.stands = match one.line.words {
+            _ if one.line.edited || editor && last => Stands::Edited,
             Words::Other if life => Stands::Life,
             Words::Colophon if doubtful && !one.line.signed => Stands::Unclear,
             // 生卒年表里的“1926年 于厦门”说的是人在哪里。
-            Words::Colophon if last.contains(&one.nth) && !rows && !life => Stands::Colophon,
+            Words::Colophon if last && !rows && !life && !page => Stands::Colophon,
             _ => Stands::Unclear,
         };
     }
     found
+}
+
+/// 这几段一共多少字。
+pub(crate) fn chars(held: &[&Paragraph]) -> usize {
+    held.iter().map(|one| one.text.chars().count()).sum()
+}
+
+/// 编者、校者（校点者、编选者）写的，或者重印、再版时写的。
+fn edited(text: &str) -> bool {
+    let text = text.chars().filter(|one| !one.is_whitespace());
+    let text: String = text.map(plain).collect();
+    let who = |(at, _)| {
+        let mut before = text[..at].chars().rev().take(2);
+        before.any(|one| "编校".contains(one))
+    };
+    text.contains("重印") || text.contains("再版") || text.match_indices('者').any(who)
 }
 
 /// 只写着日期的一行，前后另起一行的短话说的可能是别的事：“逝世”“病逝于北京”。词典里就是一个词的，
@@ -152,8 +187,9 @@ fn last(held: &[&Paragraph], begins: usize) -> Range<usize> {
 
 /// 叙述的话里带着年份的、版权页的行，不是一行日期，读不出年份。
 pub(crate) fn read(text: &str) -> Line {
-    let imprint = ["版", "印刷", "重印", "印行", "ISBN"];
-    if text.chars().count() > COLOPHON_CHARS || imprint.iter().any(|word| text.contains(word)) {
+    let imprint = ["版", "印刷", "印行", "ISBN"];
+    let named = text.replace("再版", "");
+    if text.chars().count() > COLOPHON_CHARS || imprint.iter().any(|word| named.contains(word)) {
         return Line::default();
     }
     let line: Vec<char> = text.trim().chars().map(plain).collect();
@@ -238,7 +274,8 @@ pub(crate) fn read(text: &str) -> Line {
         || said.ends_with(['记', '识', '序', '志', '稿']);
     let told = said.contains(['他', '她', '它', '你', '们', '是', '了', '说', '“', '「']);
     let words = said.chars().count();
-    if told || !(signing || words <= NAME_CHARS) {
+    found.edited = edited(text);
+    if told || !(signing || found.edited || words <= NAME_CHARS) {
         return Line::default();
     }
     let years = found.years.iter();
@@ -426,6 +463,7 @@ fn plain(one: char) -> char {
         '識' => '识',
         '於' => '于',
         '書' => '书',
+        '編' => '编',
         '０'..='９' => char::from(b'0' + (one as u32 - '０' as u32) as u8),
         _ => one,
     }

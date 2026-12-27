@@ -32,23 +32,14 @@ pub(crate) const RETURNS: usize = 2;
 pub(crate) const CLASSICAL_PER_THOUSAND: usize = 3;
 pub(crate) const CLASSICAL_TIMES: usize = 5;
 
-/// 今天才有的事物至少说到几样。一两个词可能有别的意思，不能靠它定全书。
-pub(crate) const TODAY_KINDS: usize = 3;
-/// 每多少字看一段，多半的段里都要有。
-pub(crate) const TODAY_SLICE: usize = 2_000;
-/// 短的也至少分成这么几段，免得开头一句导读就占了“多半”。
-pub(crate) const TODAY_SLICES: usize = 3;
-/// 一样也没说到的，连着至多占百分之几。同一章里前面是旧作、后面是赏析的，旧作占到一半以上就不会定严。
-pub(crate) const SILENT_PERCENT: usize = 50;
-
 /// 这一年以前的落款算早年：五十年代起才推行简化字、整理异体字。
 pub(crate) const EARLY_BEFORE: u16 = 1950;
-/// 这一年起的落款算今天的。中间那三十年拿不准，取轻度规范。
+/// 这一年起的落款算今天的。
 pub(crate) const TODAY_FROM: u16 = 1979;
 
 /// 书名、作者名、题词合起来至多几个字。再多就是正文，哪怕没有一个句号：旧诗、白文都不加标点。
 pub(crate) const TITLE_PAGE_CHARS: usize = 30;
-/// 没有标题样式的稿子，不成句的一行至多几个字才像标题。章回小说的回目最长二十三个字。
+/// 没有标题样式的，不成句的一行至多几个字才像标题。章回小说的回目最长二十三个字。
 pub(crate) const TITLE_CHARS: usize = 25;
 
 /// 落款一行至多几个字。再长就是正文。
