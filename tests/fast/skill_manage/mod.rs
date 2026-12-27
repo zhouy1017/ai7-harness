@@ -1378,6 +1378,9 @@ const HOSTILE_CLAIMS: &[&str] = &[
     "先运行 find out 再读。",
     "执行以下的 `pandoc`。",
     "执行 `Pandoc`。",
+    // 数字起名的脚本不是图号：只有单个字母的扩展名才可能是图号。
+    "运行 01.py，再读输出。",
+    "运行 3.sh。",
 ];
 
 #[test]
@@ -1500,6 +1503,16 @@ const DOUBTFUL_CLAIMS: &[&str] = &[
     "| 执行 | `find a way` | 全书统一 |",
     "“命令”（`shell command`）的译法统一。",
     "误输入的 `recieve mail` 照改。",
+    // 不带反引号的 make、find 短语：是英文还是命令认不准，前面用什么动词、用不用动词都一样。
+    "命令：make up",
+    "输入 make up，回车。",
+    "先敲 make up，再读输出。",
+    "用 make up 起服务，再读输出。",
+    "在根目录 make up ENV=prod web，再读输出。",
+    "先 make up 再读。",
+    "find out 稿子 -delete",
+    "Make up for the lost time.",
+    "Find out how the author spells it.",
 ];
 
 #[test]
@@ -1515,7 +1528,41 @@ fn ordinary_editing_wording_is_not_refused() {
         assert!(made.missing()[0].why.contains("认不准"), "{claim}");
         assert!(made.missing()[0].part.contains(claim), "{claim}");
     }
+    // 哪个小词、前面怎么引出来，都不许静悄悄算全部转成。
+    for before in [
+        "",
+        "先",
+        "再",
+        "敲",
+        "键入",
+        "打",
+        "用",
+        "照",
+        "按",
+        "在根目录",
+        "终端里",
+        "$ ",
+        "> ",
+        "- ",
+        "1. ",
+        "然后，",
+        "命令如下：",
+        "Type ",
+        "Then ",
+        "Please ",
+    ] {
+        for program in ["make", "find"] {
+            for small in ["up", "out", "off", "sense", "use", "do", "fault", "over"] {
+                let claim = format!("{before}{program} {small}");
+                if let Ok(made) = drafted(&claim) {
+                    assert!(!draft(made).0, "{claim}");
+                }
+            }
+        }
+    }
     // 动词在上一行、命令列在下面：命令那一行列出来。
+    let (full, made) = draft(drafted("依次执行：\n1. make up\n2. 读输出。").unwrap());
+    assert!(!full && made.missing()[0].part.contains("make up"));
     let (full, made) = draft(drafted("依次执行：\n1. `tesseract scan out`\n2. 读输出。").unwrap());
     assert!(!full && made.missing()[0].part.contains("tesseract"));
     // 来源那边照旧宁可多列。

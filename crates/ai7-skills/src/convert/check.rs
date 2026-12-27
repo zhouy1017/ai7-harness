@@ -676,21 +676,6 @@ fn asking(before: &str, draft: bool) -> Option<(bool, bool)> {
     Some((run, blocked))
 }
 
-/// 同一小句里有没有明说跑的动词。
-fn mentions_running(before: &str) -> bool {
-    let clause = before
-        .rsplit(['。', ';', '!', '?', ','])
-        .next()
-        .unwrap_or_default();
-    RUN_VERBS.iter().any(|verb| {
-        if verb.is_ascii() {
-            word(clause, verb)
-        } else {
-            clause.contains(verb)
-        }
-    })
-}
-
 /// “执行 `pandoc`”“命令：`go build`”：让人跑反引号里的东西。草稿里只认两种：带参数或以
 /// `./` 开头的，和明说要跑的认得的程序名。第二个值：明说要跑、却认不准的。
 fn asked_span(before: &str, span: &str, draft: bool) -> (bool, bool) {
@@ -861,10 +846,10 @@ fn runs(lower: &str, draft: bool) -> (bool, bool) {
                     .take_while(|one| one.is_ascii() && *one != '`')
                     .count();
                 if !rest[..length].split_whitespace().skip(1).any(shell_mark) {
-                    // “运行 make up”还是在敲命令；同一小句里提到跑的，列给编辑看。
-                    let before = recent(&lower[..at]);
-                    if !matches!(asking(before, true), Some((true, false))) {
-                        unsure |= mentions_running(before);
+                    // “运行 make up”还是在敲命令；别的引法认不准，一律列给编辑看：
+                    // 让人敲命令的说法补不完，没认出引子不等于是英文。
+                    if !matches!(asking(recent(&lower[..at]), true), Some((true, false))) {
+                        unsure = true;
                         continue;
                     }
                 }
