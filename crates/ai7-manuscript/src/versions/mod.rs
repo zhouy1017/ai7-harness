@@ -52,7 +52,9 @@ use crate::{
 pub use compare::{compare, compare_chapter};
 pub use recorded::{MarkThen, record_marks};
 pub use removal::{remove_round, round_removal};
-pub use restore::{Change, finish, keep, marks_once_restored, restore, restore_preview, restores};
+pub use restore::{
+    Change, finish, keep, keep_seen, marks_once_restored, restore, restore_preview, restores,
+};
 pub use returning::{return_back, return_preview};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -152,7 +154,7 @@ impl Content {
             Self::Current { text } => {
                 expect(write, Area::Text, *text)?;
                 let all = paragraphs::all(write, manuscript)?;
-                let marks = recorded::now(write, manuscript, &all)?;
+                let marks = recorded::now(write, manuscript)?;
                 Ok((Cow::Owned(all), Some(marks)))
             }
             Self::Given(all) => Ok((Cow::Borrowed(all), None)),

@@ -18,14 +18,6 @@ fn three_chapters() -> Vec<Paragraph> {
     all
 }
 
-fn at(paragraph: ParagraphId, start: u32, end: u32) -> Position {
-    Position {
-        paragraph,
-        start,
-        end,
-    }
-}
-
 /// 记的就是那时的样子：段和起止、认没认得位置、处置、原文、和哪一条冲突、改上去的是哪几个字。
 /// 标记在哪一章的段上就记在哪一章，停用的段、注文上的归最后一章。
 #[test]
@@ -602,8 +594,6 @@ fn nothing_new_is_not_kept_twice() {
     let all = body(&["第一章", "他在秋夜里走着。"]);
     let book = Book::new(&all);
     let received = book.received(&[(MarkId::random(), at(all[1].id, 4, 4), "的风".into())]);
-    let round = book.versions(None)[0].round;
-    assert!(round.is_some());
     let count = || book.versions(None).len();
     let manuscript = book.manuscript;
     let keep = |kind: VersionKind, name: &'static str| {
@@ -641,9 +631,9 @@ fn nothing_new_is_not_kept_twice() {
     book.undo_last().unwrap();
     replace_all(&book, "秋夜", "春夜");
     assert_eq!((count(), book.versions(None)[0].id), (3, before));
-    for one in book.versions(None) {
-        assert_eq!(one.round, round, "{:?}", one.kind);
-    }
+    // 直接查存下的：版本列表会给没有写是哪一稿的补上一个。
+    let elsewhere = "SELECT count(*) FROM versions WHERE round IS NOT (SELECT id FROM rounds)";
+    assert_eq!(book.count(elsewhere), 0);
 
     // 起名的照旧总会存。
     let first = book.save("送审");

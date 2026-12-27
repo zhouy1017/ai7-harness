@@ -4,11 +4,8 @@
 //! 对照的是存版那一刻从库里另抄的一份：恢复以后，那时就有的标记逐条和它一样。种子固定。
 
 use std::{
-    collections::HashMap,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    collections::{HashMap, HashSet},
+    sync::Mutex,
 };
 
 use super::{random::Random, *};
@@ -18,6 +15,8 @@ const ROUNDS: u64 = 240;
 const STEPS: usize = 24;
 /// 两台电脑的，另走这么多轮。打包、合并要写好多文件，一轮抵得上单机的十几轮。
 const MERGED: u64 = 32;
+/// 合并以后要对着稿面去猜改上去的是哪几个字的时候，这几个里恢复错过。
+const APART: [u64; 5] = [150, 157, 201, 235, 279];
 /// 时间多半花在等写稳，不在算。
 const THREADS: usize = 16;
 
@@ -69,6 +68,8 @@ struct Round {
     restores: Vec<Restored>,
     /// 每条建议最近一次接受，改上去的是哪几个字。
     written: HashMap<MarkId, String>,
+    /// 每条建议接受时用过的每一样字。
+    used: HashMap<MarkId, HashSet<String>>,
     /// 走到过的每个样子，和那时改上去的字。撤销、重做回到的在这里找。
     been: Vec<(Everything, HashMap<MarkId, String>)>,
     /// 走到过的每一步，报错时好照着重来。
@@ -95,6 +96,7 @@ impl Round {
             copies: Vec::new(),
             restores: Vec::new(),
             written: HashMap::new(),
+            used: HashMap::new(),
             been: Vec::new(),
             story: vec![format!("种子 {seed}")],
             seen: [0; 3],
@@ -322,6 +324,7 @@ impl Round {
         self.book.decide(mark, state, own.as_deref()).unwrap();
         if state == State::Accepted {
             let words = own.or(replacement).unwrap_or_default();
+            self.used.entry(mark).or_default().insert(words.clone());
             self.written.insert(mark, words);
         }
         let nth = &mark.to_string()[..4];
@@ -371,15 +374,16 @@ impl Round {
         }
         let foreseen = self.book.foreseen(version);
         let id = self.book.restore(version);
-        // 照记录回来的，改上去的字也是那时的。那一版里没有、仍接受着的，还是原来那几个字。没有记过的一版，
-        // 两边都接受着、用的字又不一样的，说不准。
+        // 照记录回来的，改上去的字也是那时的。那一版里没有、仍接受着的，还是原来那几个字。没有记过的一版，用过
+        // 不止一样字的，说不准。
         let copied = &self.copies[nth];
         let written = now.iter().filter_map(|(mark, now)| {
             let then = copied.marks.get(mark);
             let then = then.filter(|then| then.state == State::Accepted);
+            let many = || self.used.get(mark).is_some_and(|used| used.len() > 1);
             match then {
                 Some(then) if !copied.forgotten => Some((*mark, then.words.clone()?)),
-                Some(then) if then.words != now.words => None,
+                _ if copied.forgotten && many() => None,
                 _ => Some((*mark, now.words.clone()?)),
             }
         });
@@ -428,11 +432,18 @@ impl Round {
     }
 
     /// 不管那一版记没记过：那时没有接受、改上去的字原来在稿面上、恢复以后全书都没有了的，不能还算接受着，
-    /// 不管字后来剪到了哪一段；只加字的建议两条不挤在一处，除非原来就在一处；放好了的原文都对得上。
+    /// 不管字后来剪到了哪一段（没有记过的一版，字早就不在它自己那一段的，说不准是剪走的还是删掉的，不算）；
+    /// 只加字的建议两条不挤在一处，除非原来就在一处；放好了的原文都对得上。
     fn check_new(&self, nth: usize, before: &[Paragraph], now: &Looks, after: &Looks) {
         let mut taken = HashMap::new();
         let copied = &self.copies[nth];
         let recorded = |mark: &MarkId| !copied.forgotten && copied.marks.contains_key(mark);
+        let still = |mark: &MarkId, words: &str| {
+            let own = before
+                .iter()
+                .find(|one| one.id == now[mark].position.paragraph);
+            own.is_some_and(|one| one.text.contains(words))
+        };
         for (mark, one) in after {
             let was = &now[mark];
             if let Some(words) = &was.words
@@ -440,6 +451,7 @@ impl Round {
                     .marks
                     .get(mark)
                     .is_none_or(|then| then.state != State::Accepted)
+                && (!copied.forgotten || still(mark, words))
                 && before.iter().any(|one| one.text.contains(words))
                 && !copied.paragraphs.iter().any(|one| one.text.contains(words))
             {
@@ -582,6 +594,7 @@ impl Round {
             copies: self.copies.clone(),
             restores: self.restores.clone(),
             written: self.written.clone(),
+            used: self.used.clone(),
             been: self.been.clone(),
             story: self.story.clone(),
             seen: [0; 3],
@@ -623,6 +636,9 @@ impl Round {
                     .then(|| (*mark, words.clone()))
             })
             .collect();
+        for (mark, used) in there.used {
+            self.used.entry(mark).or_default().extend(used);
+        }
         let known: Vec<_> = self.copies.iter().map(|one| one.version).collect();
         let theirs = there.copies.into_iter();
         self.copies
@@ -649,17 +665,20 @@ impl Round {
 }
 
 /// 走这么多轮，数一数走到了多少。
-fn all_rounds(rounds: u64, walk: impl Fn(Round) -> [u32; 3] + Sync) -> [u32; 3] {
-    let next = AtomicU64::new(0);
+fn all_rounds(
+    seeds: impl Iterator<Item = u64> + Send,
+    walk: impl Fn(Round) -> [u32; 3] + Sync,
+) -> [u32; 3] {
+    let seeds = Mutex::new(seeds);
     let seen = Mutex::new([0; 3]);
     std::thread::scope(|scope| {
         for _ in 0..THREADS {
             scope.spawn(|| {
                 loop {
-                    let seed = next.fetch_add(1, Ordering::Relaxed);
-                    if seed >= rounds {
+                    let next = seeds.lock().unwrap().next();
+                    let Some(seed) = next else {
                         return;
-                    }
+                    };
                     let one = walk(Round::new(seed));
                     let mut all = seen.lock().unwrap();
                     *all = std::array::from_fn(|nth| all[nth] + one[nth]);
@@ -672,7 +691,7 @@ fn all_rounds(rounds: u64, walk: impl Fn(Round) -> [u32; 3] + Sync) -> [u32; 3] 
 
 #[test]
 fn every_recorded_mark_comes_back_as_it_was() {
-    let [restored, compared, turned] = all_rounds(ROUNDS, Round::walk);
+    let [restored, compared, turned] = all_rounds(0..ROUNDS, Round::walk);
     assert!(
         restored > 1000 && compared > 3000 && turned > 500,
         "没有走到要查的地方：{restored} {compared} {turned}"
@@ -681,7 +700,7 @@ fn every_recorded_mark_comes_back_as_it_was() {
 
 #[test]
 fn marks_come_back_as_they_were_after_two_machines_merge() {
-    let [restored, compared, turned] = all_rounds(MERGED, Round::walk_apart);
+    let [restored, compared, turned] = all_rounds((0..MERGED).chain(APART), Round::walk_apart);
     assert!(
         restored > 200 && compared > 500 && turned > 100,
         "没有走到要查的地方：{restored} {compared} {turned}"

@@ -224,7 +224,29 @@ pub fn keep(
     name: &str,
 ) -> Result<VersionId, ServiceError> {
     let now = paragraphs::all(write, manuscript)?;
-    keep_as(write, manuscript, kind, name, &now)
+    keep_now(write, manuscript, kind, name, &now)
+}
+
+/// 自动留一版早先读到的样子：导出时写文件要一会儿，编辑可能又改过。`text` 是读到的那些段，`round` 是那时的
+/// 那一稿，`seen` 是那时“正文与结构”分区的版本。标记照那以后的账退回到那时的样子，一起记；退不到的，那一版
+/// 不记标记。别的和 [`keep`] 一样。
+pub fn keep_seen(
+    write: &mut Write<'_>,
+    manuscript: ManuscriptId,
+    (kind, name): (VersionKind, &str),
+    round: Option<RoundId>,
+    text: &[Paragraph],
+    seen: DataVersion,
+) -> Result<VersionId, ServiceError> {
+    let marks = recorded::as_of(write, manuscript, seen)?;
+    keep_as(
+        write,
+        manuscript,
+        (kind, name),
+        round,
+        text,
+        marks.as_deref(),
+    )
 }
 
 /// 恢复、返回以前留的。`now` 是现在的正文。
@@ -234,21 +256,36 @@ pub(super) fn keep_before(
     now: &[Paragraph],
 ) -> Result<VersionId, ServiceError> {
     let kind = VersionKind::BeforeRestore;
-    keep_as(write, manuscript, kind, "恢复以前", now)
+    keep_now(write, manuscript, kind, "恢复以前", now)
 }
 
-fn keep_as(
+fn keep_now(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
     kind: VersionKind,
     name: &str,
     now: &[Paragraph],
 ) -> Result<VersionId, ServiceError> {
-    let marks = recorded::now(write, manuscript, now)?;
-    let laid = laid_out(manuscript, now);
-    let by_chapter = recorded::by_chapter(&laid, &marks);
-    if let Some(same) = twin(write, manuscript, &laid, &by_chapter)? {
-        return Ok(same);
+    let marks = recorded::now(write, manuscript)?;
+    let round = round(write, manuscript)?;
+    keep_as(write, manuscript, (kind, name), round, now, Some(&marks))
+}
+
+/// `marks` 空的是不知道，和哪一版都不算一样。
+fn keep_as(
+    write: &mut Write<'_>,
+    manuscript: ManuscriptId,
+    (kind, name): (VersionKind, &str),
+    round: Option<RoundId>,
+    all: &[Paragraph],
+    marks: Option<&[MarkThen]>,
+) -> Result<VersionId, ServiceError> {
+    if let Some(marks) = marks {
+        let laid = laid_out(manuscript, all);
+        let by_chapter = recorded::by_chapter(&laid, marks);
+        if let Some(same) = twin(write, manuscript, &laid, &by_chapter)? {
+            return Ok(same);
+        }
     }
     let kept = VersionInfo {
         id: VersionId::random(),
@@ -256,10 +293,10 @@ fn keep_as(
         name: name.into(),
         note: None,
         previous: None,
-        round: round(write, manuscript)?,
+        round,
         detail: Map::new(),
     };
-    store(write, manuscript, &kept, now, Some(&marks), None)?;
+    store(write, manuscript, &kept, all, marks, None)?;
     let book = book_of(write, manuscript)?;
     write.touch(book, Area::Versions)?;
     Ok(kept.id)
@@ -295,7 +332,7 @@ fn plan(
     let made = made_at(connection, manuscript, target)?;
     let now = paragraphs::all(connection, manuscript)?;
     let then = whole(connection, target)?;
-    let current = recorded::now(connection, manuscript, &now)?;
+    let current = recorded::now(connection, manuscript)?;
     if now == then {
         // 没有可恢复的，标记也不动。
         let marks = Vec::new();
@@ -339,7 +376,6 @@ pub fn marks_once_restored(
     if plan.now == plan.then {
         return Ok(marks);
     }
-    let written = recorded::applied(connection, version)?.unwrap_or_default();
     let mut changed: std::collections::HashMap<_, _> = plan
         .marks
         .iter()
@@ -351,8 +387,6 @@ pub fn marks_once_restored(
         }
         if one.state != MarkState::Accepted {
             one.applied = None;
-        } else if let Some(words) = written.get(&one.mark) {
-            one.applied = Some(words.clone());
         }
     }
     Ok(marks)

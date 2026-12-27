@@ -123,11 +123,71 @@ impl<'a> Look<'a> {
         (before != self.quote()).then(|| before.to_owned())
     }
 
+    /// 写进了稿件的是哪几个字，和 `recorded` 里读的是同一处：接受着的建议才有，转成了批注、字还在稿面上的也有。
+    /// 早先的程序接受的没有记着，是空的。
+    pub(super) fn words(&self) -> Option<String> {
+        let accepted = self.text("state") == Some("accepted");
+        if self.text("replacement").is_some() {
+            if !accepted {
+                return None;
+            }
+            if self.before().is_some() {
+                return Some(self.quote().to_owned());
+            }
+        }
+        Some(self.source().get("words")?.as_str()?.to_owned())
+    }
+
+    /// 这条标记的字写进了稿件。早先的程序接受的没有记着是哪几个，也算。
+    pub(super) fn wrote(&self) -> bool {
+        let accepted = self.text("state") == Some("accepted");
+        accepted && self.text("replacement").is_some() || self.words().is_some()
+    }
+
+    /// 建议转成了批注，字还在稿面上：当作接受着的建议。不是这样的是空的。
+    fn as_accepted(&self) -> Option<Value> {
+        if self.text("replacement").is_some() {
+            return None;
+        }
+        let words = self.words()?;
+        let mut accepted = self.0.clone();
+        accepted["replacement"] = json!(words);
+        accepted["state"] = json!("accepted");
+        Some(accepted)
+    }
+
     /// 读不懂的来源当作没有写，标记照样跟着走。
     pub(super) fn source(&self) -> Map<String, Value> {
         let text = self.text("source").unwrap_or_default();
         serde_json::from_str(text).unwrap_or_default()
     }
+}
+
+/// [`Look::as_accepted`] 认完以后换回批注：`now` 是批注现在的样子。字退掉了的重新打开，没有退掉的处置不变；
+/// 拒绝过的仍是拒绝。
+fn as_comment(now: &Value, mut then: Value) -> Value {
+    then["replacement"] = Value::Null;
+    if then["state"] == "accepted" || now["state"] == "rejected" {
+        then["state"] = now["state"].clone();
+    }
+    then
+}
+
+/// 写进稿件的是哪几个字，记在 `source.words`，和 `ai7_marks` 处置时写的是同一处。`None` 是去掉。来源读不懂的不动。
+pub(super) fn say(look: &mut Value, words: Option<&str>) {
+    let text = Look(look).text("source").unwrap_or_default();
+    let Ok(mut source) = serde_json::from_str::<Map<String, Value>>(text) else {
+        return;
+    };
+    let now = source.get("words").and_then(Value::as_str);
+    if now == words || (words.is_some() && Look(look).words().as_deref() == words) {
+        return;
+    }
+    match words {
+        Some(words) => source.insert("words".into(), json!(words)),
+        None => source.remove("words"),
+    };
+    look["source"] = json!(Value::Object(source).to_string());
 }
 
 /// 放到新的一处，原文是 `quote`。冲突说的是“这处字被另一条改掉了”，字回来了就不算了。
@@ -148,6 +208,8 @@ pub(super) fn put(look: &mut Value, spot: Spot, quote: &str) {
 pub(super) struct Decided {
     pub applied: Option<String>,
     pub when: When,
+    /// 改上去的字准知道是跟着那一段退掉了。空的不等于还在，只是还不知道。
+    pub gone: bool,
 }
 
 /// 要恢复到的那一版。
@@ -196,7 +258,24 @@ impl<'a> Settling<'a> {
     ///
     /// `decided` 是现在这个处置是什么时候定的，后定的在前，空的是没有处置过，或者说不清。恢复旧版时，稿面上是
     /// 哪几个字已经知道，头一个就是；返回时不知道，看稿面上有的是哪一次的。
+    ///
+    /// 建议转成了批注、字还在稿面上的，照接受着的建议去认，认完再换回批注。
     pub(super) fn settle(
+        &mut self,
+        now: &Value,
+        decided: impl Fn(&Value) -> Result<Vec<Decided>, ServiceError>,
+    ) -> Result<Option<(Value, Effect)>, ServiceError> {
+        if let Some(accepted) = Look(now).as_accepted() {
+            let decided = decided(&accepted)?;
+            if !decided.is_empty() {
+                let settled = self.settle_one(&accepted, &decided)?;
+                return Ok(settled.map(|(then, effect)| (as_comment(now, then), effect)));
+            }
+        }
+        self.settle_one(now, &decided(now)?)
+    }
+
+    fn settle_one(
         &mut self,
         now: &Value,
         decided: &[Decided],
@@ -214,12 +293,18 @@ impl<'a> Settling<'a> {
         };
         let returning = self.returning;
         let undone = undone(self.places, &look, last, decided, taken, returning);
-        if let Some((spot, quote, effect)) = undone {
+        // 换成的是它以前另一种接受过的样子，字也就是那一次的。
+        let mut now_says = now.clone();
+        if let Some(Undone::Other(words)) = &undone {
+            say(&mut now_says, Some(words));
+        }
+        if let Some(Undone::Back(spot, quote, effect)) = undone {
             // 两条一样的建议只找得到一处的，后一条不硬放。
             let alone = suggests && !returning;
             let spot = spot.filter(|spot| !(alone && taken.contains(spot)));
             let mut then = now.clone();
             then["state"] = json!("open");
+            say(&mut then, None);
             then["quote"] = json!(quote);
             match spot {
                 Some(spot) => {
@@ -244,10 +329,10 @@ impl<'a> Settling<'a> {
             Some(around) if look.placed() || !settled(&look) => {
                 around.follow(last, look.placed(), look.quote())
             }
-            _ => return Ok(None),
+            _ => return Ok(changed(now, now_says)),
         };
         let there = there.filter(|there| !adds || self.vacant(*there, last));
-        let mut then = now.clone();
+        let mut then = now_says;
         match there {
             Some(spot) => put(&mut then, spot, look.quote()),
             None => then["placed"] = json!(0),
@@ -296,6 +381,9 @@ impl<'a> Settling<'a> {
         if when == When::Before && matches!(added, Added::Gone(_)) {
             added = self.carried_off(last, words).unwrap_or(added);
         }
+        if insertion.gone && matches!(added, Added::Still(_)) {
+            added = Added::Gone(None);
+        }
         let mut then = now.clone();
         match added {
             Added::Still(Some(mut spot)) => {
@@ -321,7 +409,7 @@ impl<'a> Settling<'a> {
         let words = insertion.tried[0].0;
         let taken_back =
             !self.returning && insertion.when(words) != When::Before && self.places.vanished(words);
-        if !taken_back {
+        if !(taken_back || insertion.gone) {
             return None;
         }
         let gap = Spot {
@@ -343,6 +431,7 @@ impl<'a> Settling<'a> {
     ) -> (Value, Effect) {
         let mut then = now.clone();
         then["state"] = json!("open");
+        say(&mut then, None);
         then["quote"] = json!("");
         match spot.filter(|spot| !self.gaps.contains_key(spot)) {
             Some(spot) => {
@@ -406,6 +495,8 @@ struct Insertion<'a> {
     old: bool,
     /// 用过的每一种字，后用的在前，和那是在换成的样子以前还是以后。
     tried: Vec<(&'a str, When)>,
+    /// 见 [`Decided::gone`]。
+    gone: bool,
 }
 
 impl<'a> Insertion<'a> {
@@ -428,6 +519,7 @@ impl<'a> Insertion<'a> {
             replacement,
             old,
             tried,
+            gone: latest.gone,
         })
     }
 
@@ -452,10 +544,10 @@ impl<'a> Insertion<'a> {
     }
 }
 
-/// 那一版记着的一条：位置、原文、冲突照记录。处置照稿面定：
+/// 那一版记着的一条：位置、原文、冲突、改上去的字照记录。处置照稿面定：
 ///
 /// - 那时还没有接受、现在接受了的，字已经退掉，转回待处置；照批注自己动手改过的也一样；
-/// - 那时接受了、现在不是的，字又在稿面上，算已接受，免得同一处改两遍；
+/// - 那时接受了、现在不是的，字又在稿面上，算已接受，免得同一处改两遍。后来转成了批注的也一样，转回来还是接受着的；
 /// - 其余不变，拒绝过的仍是拒绝。
 ///
 /// `written` 是现在改上去的字。
@@ -476,11 +568,13 @@ fn as_recorded(now: &Value, was: &MarkThen, written: Option<&str>) -> Option<(Va
         };
         then["source"] = json!(Value::Object(source).to_string());
     }
-    let accepted = was.state == MarkState::Accepted;
+    // 那一版的稿面上有没有它改上去的字。
+    let there = was.applied.is_some();
     let by_hand = was.state == MarkState::Open && was.placed && !look.placed();
-    let turned = match (look.text("state"), look.text("replacement")) {
-        (Some("accepted"), Some(replacement)) if !accepted => {
-            let own = written.is_some_and(|written| written != replacement);
+    let replacement = look.text("replacement");
+    let turned = match look.text("state") {
+        Some("accepted") if !there && (replacement.is_some() || written.is_some()) => {
+            let own = replacement.is_some_and(|words| written.is_some_and(|own| own != words));
             Some((
                 "open",
                 if own {
@@ -490,18 +584,35 @@ fn as_recorded(now: &Value, was: &MarkThen, written: Option<&str>) -> Option<(Va
                 },
             ))
         }
-        (Some("open" | "rejected"), Some(_)) if accepted => Some(("accepted", Effect::Moved)),
-        (Some("accepted" | "resolved"), None) if by_hand => Some(("open", Effect::Edited)),
+        Some(state) if there && state != "accepted" => {
+            // 那时已经转成批注、编辑又重新打开了的，字虽然在，处置还照编辑的。
+            let accepted = replacement.is_some() || was.state == MarkState::Accepted;
+            accepted.then_some(("accepted", Effect::Moved))
+        }
+        Some("accepted" | "resolved") if replacement.is_none() && !there && by_hand => {
+            Some(("open", Effect::Edited))
+        }
         _ => None,
     };
-    let Some((state, effect)) = turned else {
-        return changed(now, then);
-    };
-    then["state"] = json!(state);
-    Some((then, effect))
+    if let Some((state, _)) = turned {
+        then["state"] = json!(state);
+    }
+    say(&mut then, was.applied.as_deref());
+    match turned {
+        Some((_, effect)) => Some((then, effect)),
+        None => changed(now, then),
+    }
 }
 
-/// 处置时改过的字是不是退掉了：原来的字现在在哪里，原文是什么，算哪一种。
+/// 处置时改过的字怎么了。
+enum Undone {
+    /// 退掉了：原来的字现在在哪里，原文是什么，算哪一种。
+    Back(Option<Spot>, String, Effect),
+    /// 没有退掉，换成了它以前接受时用的另外几个字。
+    Other(String),
+}
+
+/// 没有变的是空的。
 fn undone(
     places: &Places<'_>,
     look: &Look<'_>,
@@ -509,7 +620,7 @@ fn undone(
     decided: &[Decided],
     taken: &[Spot],
     returning: bool,
-) -> Option<(Option<Spot>, String, Effect)> {
+) -> Option<Undone> {
     let latest = decided.first()?;
     let quote = look.quote();
     match (look.text("state")?, look.text("replacement")) {
@@ -549,26 +660,35 @@ fn undone(
                 // 一个字的到处都有，说明不了什么。
                 elsewhere: now == 1 && then > 0 && text.chars().nth(1).is_some(),
             };
-            // 换成的是它以前另一种接受过的样子，仍是接受着。那以后才这样接受过的，碰巧有这几个字，不算。
-            let other = |one: &Decided| {
+            // 换成的是它以前另一种接受过的样子，仍是接受着。那以后才这样接受过的，碰巧有这几个字，不算；回来的是
+            // 原文、那几个字本来就是原文里的，也不算。
+            let whole = || {
+                let mut near = places.kin(last.paragraph);
+                near.any(|one| one.has(quote) && !one.had(quote))
+            };
+            let other = |one: &&Decided| {
                 if one.when == When::After && !returning {
                     return false;
                 }
                 let other = one.applied.as_deref().unwrap_or(replacement);
                 let mut near = places.kin(last.paragraph);
-                other != text && near.any(|one| one.has(other) && !one.had(other))
+                other != text
+                    && near.any(|one| one.has(other) && !one.had(other))
+                    && !(quote.contains(other) && whole())
             };
-            if decided.iter().any(other) {
-                return None;
+            if let Some(other) = decided.iter().find(other) {
+                let words = other.applied.as_deref().unwrap_or(replacement);
+                return Some(Undone::Other(words.to_owned()));
             }
             let mut near = places.kin(last.paragraph);
             let spot = match near.find_map(|around| around.taken_back(&applied, taken)) {
                 Some(spot) => spot,
                 // 附近看不出来，字却是这一次从全书里退掉的：剪到了别的段，见 `settle_moved_out`。
-                None if !returning
-                    && latest.when != When::Before
-                    && !text.is_empty()
-                    && places.vanished(text) =>
+                None if latest.gone
+                    || !returning
+                        && latest.when != When::Before
+                        && !text.is_empty()
+                        && places.vanished(text) =>
                 {
                     Some(last).filter(|last| places.reads(*last, quote))
                 }
@@ -579,15 +699,18 @@ fn undone(
             } else {
                 Effect::Reopened
             };
-            Some((spot, quote.to_owned(), effect))
+            Some(Undone::Back(spot, quote.to_owned(), effect))
         }
         ("accepted" | "resolved", None) if latest.when != When::Before => {
             let spot = places.around(last.paragraph)?.retyped(quote, last, taken)?;
-            Some((Some(spot), quote.to_owned(), Effect::Edited))
+            Some(Undone::Back(Some(spot), quote.to_owned(), Effect::Edited))
         }
         _ => None,
     }
 }
+
+/// 一条条标记：在哪一段，是什么样子。
+pub(super) type Marks = Vec<(MarkId, ParagraphId, Value)>;
 
 const MARKS: &str = "SELECT id, paragraph, json_object(
          'kind', kind, 'paragraph', paragraph, 'range_start', range_start, 'range_end', range_end,
@@ -604,7 +727,7 @@ pub(super) fn marks(
     connection: &Connection,
     manuscript: ManuscriptId,
     wanted: impl Fn(MarkId, ParagraphId) -> bool,
-) -> Result<Vec<(MarkId, ParagraphId, Value)>, ServiceError> {
+) -> Result<Marks, ServiceError> {
     let mut query = connection.prepare_cached(MARKS).map_err(unreadable)?;
     let mut rows = query.query([manuscript.to_string()]).map_err(unreadable)?;
     let mut found = Vec::new();
@@ -636,6 +759,7 @@ pub(super) fn decided(
             Ok(Decided {
                 applied: row.get(0)?,
                 when: when(row.get(1)?, row.get(2)?),
+                gone: false,
             })
         })
         .map_err(unreadable)?;
@@ -659,6 +783,7 @@ fn known_first(now: &Value, words: &str, mut decided: Vec<Decided>, unknown: Whe
         let one = Decided {
             applied,
             when: unknown,
+            gone: false,
         };
         decided.insert(0, one);
     }
@@ -682,7 +807,7 @@ pub(super) fn settle_all(
     let mut all = marks(connection, manuscript, wanted)?;
     // 说得准的先放：照记录的，再是一直待处置、跟着字走的，最后是接受过又退回来的。
     all.sort_by_key(|(mark, _, now)| {
-        let accepted = Look(now).text("state") == Some("accepted");
+        let accepted = Look(now).text("state") == Some("accepted") || Look(now).words().is_some();
         (recorded(mark).is_none(), accepted)
     });
     let mut settling = Settling::new(places);
@@ -694,17 +819,16 @@ pub(super) fn settle_all(
             settling.keep(&now, settled.as_ref().map_or(&now, |(then, _)| then))?;
             settled
         } else {
-            let decided = match (Look(&now).text("state"), target) {
-                (None | Some("open"), _) | (_, None) => Vec::new(),
+            settling.settle(&now, |now| match (Look(now).text("state"), target) {
+                (None | Some("open"), _) | (_, None) => Ok(Vec::new()),
                 (Some(state), Some(target)) => {
                     let decided = decided(connection, mark, state, target.when)?;
-                    match target.written.get(&mark) {
-                        Some(words) => known_first(&now, words, decided, target.unknown),
+                    Ok(match target.written.get(&mark) {
+                        Some(words) => known_first(now, words, decided, target.unknown),
                         None => decided,
-                    }
+                    })
                 }
-            };
-            settling.settle(&now, &decided)?
+            })?
         };
         let settled = settled.or_else(|| {
             // 字换过，标记碰巧还是原来那样，也记下来：返回的时候才放得回一样的位置。

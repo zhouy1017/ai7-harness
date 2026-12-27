@@ -14,6 +14,8 @@ use super::*;
 const SEEDS: [u64; 6] = [132, 568, 753, 1148, 2080, 2244];
 /// 这几个会恢复到“已接受、字却早被编辑改掉了”的一版。别处走到多少次不论，这种情形每个都要走到。
 const REWORDED: [u64; 4] = [42, 368, 520, 590];
+/// 只加字的一条，恢复以前在拆出来的一段里接受，恢复以后又在前一段接受，返回时那几个字来过两份。
+const TWICE: u64 = 2743;
 const BOOKS: usize = 3;
 const STEPS: usize = 60;
 
@@ -624,43 +626,97 @@ fn state_of(line: &str) -> String {
     mark[9].as_str().unwrap().to_owned()
 }
 
-/// 恢复以前的样子，之后改判过的那几处换成后来定的字。换过字的段另列出来，它的锚点不逐个对。
+/// 这条标记记着的写进稿件的字。
+fn words_of(line: &str) -> Option<String> {
+    let mark: Value = serde_json::from_str(line).unwrap();
+    let source: Value = serde_json::from_str(mark[10].as_str().unwrap()).unwrap();
+    source["words"].as_str().map(str::to_owned)
+}
+
+/// 恢复以后，写进稿件的字剪到了另一段的那两段，也一起定：只退一段的，字没了，顶掉的原文却没有回来，或者两样都在。
+fn followed(target: &[Paragraph], now: &Everything) -> Vec<(ParagraphId, ParagraphId)> {
+    let mut found = Vec::new();
+    for line in &now.marks {
+        let mark: Value = serde_json::from_str(line).unwrap();
+        let Some(words) = words_of(line) else {
+            continue;
+        };
+        let words = words.as_str();
+        let home: ParagraphId = mark[2].as_str().unwrap().parse().unwrap();
+        // 标记所在的那一段里还有的，就在那里；别处要只有一处的才算。
+        let holder = |side: &[Paragraph]| {
+            let count = |one: &Paragraph| one.text.matches(words).count();
+            if get(side, home).is_some_and(|one| count(one) > 0) {
+                return Some(home);
+            }
+            let only = side.iter().map(count).sum::<usize>() == 1;
+            let there = side.iter().find(|one| count(one) > 0);
+            there.filter(|_| only).map(|one| one.id)
+        };
+        let from = holder(target).unwrap_or(home);
+        found.extend(holder(&now.paragraphs).map(|to| (from, to)));
+    }
+    found
+}
+
+/// 恢复以前的样子，恢复动过、之后又换过字的那几处换成现在的字。换过字的段另列出来，它的锚点不逐个对。
+///
+/// 后来定的字在另一段里、返回又不动那一段的，这里只去掉：同一条建议的字不能有两份。
 fn reworded(
     last: &Restored,
     now: &Everything,
     tokens: &Tokens,
+    joined: &[(ParagraphId, ParagraphId)],
 ) -> (Vec<Paragraph>, Vec<ParagraphId>, Vec<ParagraphId>) {
+    let sides = [
+        &last.after.paragraphs[..],
+        &last.before.paragraphs,
+        &now.paragraphs,
+    ];
+    let stays = |id| {
+        let group = together(id, sides, joined);
+        let mut group = group.iter();
+        group.all(|id| get(sides[0], *id) == get(sides[1], *id))
+    };
     let mut kept = last.before.paragraphs.clone();
     let mut changed = Vec::new();
     let mut twice = Vec::new();
-    for id in &last.decided {
+    for (id, tokens) in tokens {
         let lines = [&last.before, &last.after, now].map(|side| line(side, *id));
         let [Some(was), Some(restored), Some(current)] = lines else {
             continue;
         };
-        if state_of(was) != "accepted" || state_of(restored) != "open" {
+        let [was_words, restored_words, current_words] =
+            [was, restored, current].map(|line| words_of(line));
+        // 恢复没有退掉它、字也没有变过的，和恢复以后没有再定过的，都照恢复以前。
+        if was_words.is_none()
+            || restored_words == current_words
+                && (restored_words.is_some() || state_of(restored) == state_of(current))
+        {
             continue;
         }
         let restored: Value = serde_json::from_str(restored).unwrap();
-        let Some(tokens) = tokens.get(id) else {
-            continue;
-        };
-        let words = match state_of(current).as_str() {
-            "open" => continue,
-            "accepted" => tokens.last().unwrap().as_str(),
-            _ => restored[6].as_str().unwrap(),
-        };
+        let words = current_words.as_deref();
+        let words = words.unwrap_or(restored[6].as_str().unwrap());
+        let current: Value = serde_json::from_str(current).unwrap();
+        let there = now.paragraphs.iter().find(|one| match &current_words {
+            Some(words) => one.text.contains(words),
+            None => !words.is_empty() && current[5] == 1 && current[2] == one.id.to_string(),
+        });
+        let there = there.map(|one| one.id).filter(|id| stays(*id));
         // 换过几种改法的，那时算数的是稿面上还有的最后一种。
         let shown = tokens.iter().rev().find(|token| has(&kept, token));
         for one in &mut kept {
+            let away = there.is_some_and(|there| there != one.id);
             if let Some(token) = shown
-                && token != words
+                && (token != words || away)
                 && one.text.contains(token)
             {
                 // 同一样改法的字有两份的，说不清哪一份是这一条的。
                 if one.text.matches(token).count() > 1 {
                     twice.push(one.id);
                 }
+                let words = if away { "" } else { words };
                 one.text = one.text.replace(token, words);
                 changed.push(one.id);
                 // 换完和恢复到的样子一样的，锚点也该一样，这里没有挪它们。
@@ -766,9 +822,17 @@ fn check_return(
     numbered: &mut Numbered,
 ) {
     let result = book.everything();
-    let (kept, changed, twice) = reworded(last, now, tokens);
-    let (target, kept) = (&last.after.paragraphs, &kept);
-    let (old, new) = (&now.paragraphs, &result.paragraphs);
+    let (target, old, new) = (&last.after.paragraphs, &now.paragraphs, &result.paragraphs);
+    let mut joined = last.seams.clone();
+    joined.extend(carried(target, old, &last.typed));
+    joined.extend(followed(target, now));
+    let effects = book.effects(last.id).into_iter();
+    let touched: HashSet<MarkId> = effects.map(|one| one.0).collect();
+    let mut applied = tokens.clone();
+    // 恢复没有动过的，它那一段照现在的，没有字要换。
+    applied.retain(|mark, _| touched.contains(mark));
+    let (kept, changed, twice) = reworded(last, now, &applied, &joined);
+    let kept = &kept;
     let mut named: HashSet<ParagraphId> = HashSet::new();
     let mut decisions: HashSet<MarkId> = HashSet::new();
     for one in conflicts {
@@ -786,8 +850,6 @@ fn check_return(
         .flatten()
         .map(|one| one.id)
         .collect();
-    let mut joined = last.seams.clone();
-    joined.extend(carried(target, old, &last.typed));
     let mut all_reverted = HashSet::new();
     for id in ids {
         let group = together(id, [target, kept, old], &joined);
@@ -1184,5 +1246,6 @@ fn restores_and_returns_follow_the_simple_rules() {
                 assert!(reworded > 0, "种子 {seed} 没有走到要查的地方");
             });
         }
+        scope.spawn(|| mixed_up(TWICE));
     });
 }

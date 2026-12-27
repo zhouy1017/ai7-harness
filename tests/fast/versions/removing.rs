@@ -177,7 +177,7 @@ impl Book {
         .unwrap();
     }
 
-    fn count(&self, sql: &str) -> i64 {
+    pub(super) fn count(&self, sql: &str) -> i64 {
         let reader = self.fixture.book.read().unwrap();
         reader.query_row(sql, [], |row| row.get(0)).unwrap()
     }

@@ -3,6 +3,7 @@
 //! 随机序列在 `random` 和 `recorded`，种子是固定的。
 
 mod comparing;
+mod exported;
 mod following;
 mod merged;
 mod random;
@@ -12,6 +13,8 @@ mod removing;
 mod restoring;
 mod returning;
 mod saving;
+mod turning;
+mod words;
 
 use std::{cell::Cell, sync::Arc};
 
@@ -235,7 +238,12 @@ impl Book {
 
     /// 改写一条建议的改法，处置不动。
     fn rewrite(&self, mark: MarkId, words: &str) {
-        let (manuscript, words) = (self.manuscript, words.to_owned());
+        self.turn(mark, Some(words));
+    }
+
+    /// 改成换成 `words` 的建议；空的是改成批注。
+    fn turn(&self, mark: MarkId, words: Option<&str>) {
+        let (manuscript, words) = (self.manuscript, words.map(str::to_owned));
         self.write(move |write| {
             let now = ai7_marks::get(write, mark)?;
             let before = ai7_marks::snapshot(write, mark)?;
@@ -245,8 +253,11 @@ impl Book {
                 base: version(write, None, Area::Marks)?,
                 changes: vec![MarkChange::Rewrite {
                     mark,
-                    kind: now.kind,
-                    replacement: Some(words.clone()),
+                    kind: match words {
+                        Some(_) => ai7_marks::Kind::Suggestion,
+                        None => ai7_marks::Kind::Comment,
+                    },
+                    replacement: words.clone(),
                     body: now.body,
                 }],
             };
@@ -724,6 +735,14 @@ impl Book {
 fn look(mark: &ai7_marks::Mark) -> (State, bool, u32, u32) {
     let Position { start, end, .. } = mark.position;
     (mark.state, mark.placed, start, end)
+}
+
+fn at(paragraph: ParagraphId, start: u32, end: u32) -> Position {
+    Position {
+        paragraph,
+        start,
+        end,
+    }
 }
 
 /// 几段普通的正文，头一段开一章。

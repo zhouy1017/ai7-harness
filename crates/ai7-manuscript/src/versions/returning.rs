@@ -17,22 +17,22 @@ use ai7_protocol::{
     error::{ErrorKind, NotFound, ServiceError},
     ids::{ChapterId, ManuscriptId, MarkId, ParagraphId, RestoreId, VersionId},
     ops::{
-        manuscript::{Anchor, Anchored},
+        manuscript::Anchored,
         versions::{ReadReturnPreview, ReturnConflict, ReturnFromRestore, ReturnPreview},
     },
 };
 use ai7_store::{parse, queue::Write, unreadable};
-use ai7_text::utf16_len;
+use ai7_text::{TextRange, utf16_len};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use super::{
     order::{Arranging, Groups, Held, moved},
     places::{Places, Spot, When},
-    recorded,
+    recorded::{self, MarkThen},
     restore::{Change, Plan, What, basis, keep_before, made_at, open_restores, unchanged},
-    reworded::{Reworded, Rewordings},
-    settling::{self, Effect, Look, Settled, Settling},
+    reworded::{Quoted, Reworded, Rewordings},
+    settling::{self, Decided, Effect, Look, Marks, Settled, Settling},
     whole,
 };
 use crate::{
@@ -65,6 +65,9 @@ impl Done {
         }
     }
 }
+
+/// 哪两段要合在一起看。
+type Pairs = Vec<(ParagraphId, ParagraphId)>;
 
 /// 要从最后一次恢复开始返回，别的都不行。
 fn done(
@@ -104,7 +107,7 @@ fn seams_since(
     connection: &Connection,
     manuscript: ManuscriptId,
     text_version: i64,
-) -> Result<Vec<(ParagraphId, ParagraphId)>, ServiceError> {
+) -> Result<Pairs, ServiceError> {
     let mut query = connection.prepare_cached(SEAMS_SINCE).map_err(unreadable)?;
     let mut rows = query
         .query(params![manuscript.to_string(), text_version])
@@ -123,10 +126,7 @@ const WHOLE_OF: &str = "SELECT kept_paragraph FROM seams WHERE other_paragraph =
 /// 有的样子里没有的段，和哪一段曾经是一段。恢复以前拆过、并过的也在里面：操作日志清空了，这笔账还在。
 ///
 /// 拆出来的、并没了的都记在“另一段”上，顺着它找整段用的号，找到每个样子里都有的一段为止。
-fn seams_between(
-    connection: &Connection,
-    sides: [&[Paragraph]; 3],
-) -> Result<Vec<(ParagraphId, ParagraphId)>, ServiceError> {
+fn seams_between(connection: &Connection, sides: [&[Paragraph]; 3]) -> Result<Pairs, ServiceError> {
     let sides = sides.map(|side| -> HashSet<_> { side.iter().map(|one| one.id).collect() });
     let always = |id: &ParagraphId| sides.iter().all(|side| side.contains(id));
     let mut seen: HashSet<_> = sides.iter().flatten().copied().collect();
@@ -265,9 +265,7 @@ struct Shape<'a> {
 }
 
 /// 正文里的注号各指哪一段。
-fn references<'a>(
-    all: impl IntoIterator<Item = &'a Paragraph>,
-) -> Result<Vec<(ParagraphId, ParagraphId)>, ServiceError> {
+fn references<'a>(all: impl IntoIterator<Item = &'a Paragraph>) -> Result<Pairs, ServiceError> {
     let mut found = Vec::new();
     for one in all {
         // 绝大多数段没有锚点，不用逐段拆 JSON。
@@ -466,14 +464,11 @@ impl<'a> Index<'a> {
 
 /// 只逆转从 `kept` 到 `target` 的变化，`now` 里别的都留着。返回换成的样子，和说不圆的那几段。
 fn reversed(
-    target: &[Paragraph],
-    kept: &[Paragraph],
-    now: &[Paragraph],
-    [seams, between]: [&[(ParagraphId, ParagraphId)]; 2],
+    [target, kept, now]: [&Shape<'_>; 3],
+    [seams, between, words]: [&Pairs; 3],
     pasted: &[(String, [ParagraphId; 2])],
 ) -> Result<(Vec<Paragraph>, Vec<ParagraphId>), ServiceError> {
-    let (target, kept, now) = (Shape::new(target)?, Shape::new(kept)?, Shape::new(now)?);
-    let sides = [&target, &kept, &now];
+    let sides = [target, kept, now];
     let mut groups = Groups::new();
     // 只算拆过并过的，排先后时用。
     let mut pieces = Groups::new();
@@ -481,7 +476,8 @@ fn reversed(
         groups.join(*one, *other);
         pieces.join(*one, *other);
     }
-    let carried = carried(&target, &now, pasted);
+    let mut carried = carried(target, now, pasted);
+    carried.extend(words.iter().map(|(one, other)| [*one, *other]));
     for [one, other] in &carried {
         groups.join(*one, *other);
     }
@@ -597,12 +593,12 @@ fn reversed(
         held = self::held(&between, &returned, &present);
         // 恢复自己挪过的，后来改碎了也还是挪过。
         for from in [&now, &target] {
-            let pairs = self::carried(from, &kept, &[]).into_iter();
+            let pairs = self::carried(from, kept, &[]).into_iter();
             shared.extend(pairs.flat_map(|[one, other]| [(one, other), (other, one)]));
         }
         for side in [&target, &kept] {
             let pairs = side.all.windows(2).map(|two| (two[0].id, two[1].id));
-            shared.extend(pairs.filter(|(front, rear)| nudged(&target, &kept, *front, *rear)));
+            shared.extend(pairs.filter(|(front, rear)| nudged(target, kept, *front, *rear)));
         }
     }
     let mut result = Vec::with_capacity(all.len());
@@ -660,6 +656,8 @@ fn redecided(
 /// 恢复以后改判过的，和它们的字在恢复以前的稿面上要换成什么。
 struct Later {
     marks: HashSet<MarkId>,
+    /// 改判过，字却照恢复以前的：转成了批注的，怎么处置都不动稿面。
+    only_said: HashSet<MarkId>,
     words: Rewordings,
 }
 
@@ -668,34 +666,41 @@ impl Later {
         connection: &Connection,
         manuscript: ManuscriptId,
         done: &Done,
-        touched: &BeforeAndAfter,
-        [target, kept, now]: [&[Paragraph]; 3],
+        (marked, touched): (&Marks, &BeforeAndAfter),
+        [target, kept, now]: [&Shape<'_>; 3],
+        written: &HashMap<MarkId, Written>,
     ) -> Result<Self, ServiceError> {
         let mut marks = HashSet::new();
+        let mut only_said = HashSet::new();
         let mut words = Vec::new();
         let mut places = None;
         // 恢复以前的稿面上是哪几个字，那时留的一版记着。
         let applied = recorded::applied(connection, done.kept)?.unwrap_or_default();
-        let found = settling::marks(connection, manuscript, |mark, _| {
-            touched.contains_key(&mark)
-        })?;
-        for (mark, _, look) in &found {
-            let (before, after) = &touched[mark];
+        for (mark, _, look) in marked {
+            let Some((before, after)) = touched.get(mark) else {
+                continue;
+            };
             let look = Look(look);
             let states = [Look(before), Look(after), Look(look.0)].map(|one| one.text("state"));
             let mut again = redecided(connection, done, *mark, states)?;
-            // 恢复退掉的接受，才有字要换。
-            if let ([Some("accepted"), Some("open"), state], Some(replacement)) =
-                (states, Look(before).text("replacement"))
-            {
+            let comment = look.text("replacement").is_none() && !look.wrote();
+            // 恢复退掉的接受，要改判过；恢复到的那时也接受着的，要字变过。
+            let changed = match Look(after) {
+                then if then.wrote() => !look.wrote() || look.words() != then.words(),
+                _ => again || look.wrote(),
+            };
+            if comment && states[2] != Some("rejected") {
+                only_said.insert(*mark);
+            } else if Look(before).wrote() && changed {
+                again |= !look.wrote();
                 let decided = settling::decided(connection, *mark, "accepted", done.when())?;
+                let replacement = Look(before).text("replacement").unwrap_or_default();
                 let quote = Look(after).quote();
-                let since = decided.iter().find(|one| one.when == When::After);
-                let own = since.map(|one| one.applied.as_deref().or(look.text("replacement")));
-                let text = match state {
-                    Some("accepted") => own.flatten().unwrap_or(replacement),
-                    _ => quote,
-                };
+                // 现在写进了稿件的。恢复以后另选了一处再接受的，不在原来这里。
+                let own = written.get(mark);
+                let same_place = look.quote() == quote;
+                let text = own.filter(|_| same_place);
+                let text = text.map_or(quote, |own| own.words.as_str());
                 let was = match applied.get(mark) {
                     Some(words) => vec![words.as_str()],
                     // 没有记过的，看稿面上有的是哪一次用的。从恢复返回过的，可能还是更早一种改法。
@@ -710,29 +715,36 @@ impl Later {
                         was
                     }
                 };
-                let accepted = state == Some("accepted") && since.is_some();
-                if again || accepted {
-                    if places.is_none() {
-                        places = Some(settling::places(connection, manuscript, target, kept)?);
-                    }
-                    let places = places.as_ref().expect("刚算好");
-                    let found = was
-                        .iter()
-                        .find_map(|was| Some((*was, written(kept, places, before, after, was)?)));
-                    again |= accepted && found.map_or(was[0], |found| found.0) != text;
-                    if let Some((_, at)) = found.filter(|found| found.0 != text) {
-                        words.push(Reworded {
-                            mark: *mark,
-                            at,
-                            text: text.to_owned(),
-                            // 后来又在这几个字里打过字的，标记没了位置，看恢复刚做完的时候。
-                            inside: if look.placed() {
-                                inside(now, &look)?
-                            } else {
-                                inside(target, &Look(after))?
-                            },
-                        });
-                    }
+                if places.is_none() {
+                    places = Some(settling::places(
+                        connection, manuscript, target.all, kept.all,
+                    )?);
+                }
+                let places = places.as_ref().expect("刚算好");
+                let found = was
+                    .iter()
+                    .find_map(|was| Some((*was, shown(kept.all, places, before, after, was)?)));
+                again |= found.map_or(was[0], |found| found.0) != text;
+                if let Some((was, at)) = found {
+                    let here = quoted(now, &look, quote)?;
+                    let last = look.spot()?.paragraph;
+                    let there = match own {
+                        Some(own) => own.to,
+                        None => here.as_ref().filter(|_| !quote.is_empty()).map(|_| last),
+                    };
+                    words.push(Reworded {
+                        mark: *mark,
+                        at,
+                        text: text.to_owned(),
+                        changes: was != text,
+                        back: text == quote,
+                        // 后来又在这几个字里打过字的，标记没了位置，看恢复刚做完的时候。
+                        quoted: match here {
+                            Some(here) => Some(here),
+                            None => quoted(target, &Look(after), quote)?,
+                        },
+                        elsewhere: there.filter(|there| same_place && *there != at.paragraph),
+                    });
                 }
             }
             if again {
@@ -741,6 +753,7 @@ impl Later {
         }
         Ok(Self {
             marks,
+            only_said,
             words: Rewordings::new(words),
         })
     }
@@ -748,7 +761,7 @@ impl Later {
 
 /// 接受时改上去的字 `text`，在恢复以前的稿面上是哪一处。原来那一段里没有的，可能剪到了别处，
 /// 全书只有一处的才算。
-fn written(
+fn shown(
     kept: &[Paragraph],
     places: &Places<'_>,
     before: &Value,
@@ -779,19 +792,79 @@ fn written(
         })
 }
 
-/// 夹在这条标记的原文里面的注号和图。
-fn inside(now: &[Paragraph], look: &Look<'_>) -> Result<Vec<Anchor>, ServiceError> {
-    let spot = look.spot()?;
-    let one = now.iter().find(|one| one.id == spot.paragraph);
-    let Some(one) = one.filter(|_| look.placed()) else {
-        return Ok(Vec::new());
+/// 接受着的一条写进稿件的字。
+struct Written {
+    words: String,
+    /// 恢复刚做完时在哪一段，那时还没有的是标记所在的那一段；现在在哪一段，找不到的是空的。不是同一段的，是
+    /// 剪过去的。
+    from: ParagraphId,
+    to: Option<ParagraphId>,
+}
+
+fn written(target: &Shape<'_>, now: &Shape<'_>, marks: Vec<MarkThen>) -> HashMap<MarkId, Written> {
+    let all = marks.into_iter();
+    let all = all.filter_map(|one| Some((one.mark, one.position.paragraph, one.applied?)));
+    let all: Vec<_> = all.collect();
+    let places = [now, target].map(|side| {
+        let wanted: Vec<_> = all.iter().map(|one| (one.1, one.2.as_str())).collect();
+        holders(side, &wanted)
+    });
+    let [to, from] = places.map(Vec::into_iter);
+    let all = all.into_iter().zip(to.zip(from));
+    all.map(|((mark, home, words), (to, from))| {
+        let from = from.unwrap_or(home);
+        (mark, Written { words, from, to })
+    })
+    .collect()
+}
+
+/// 写进稿件的这几个字各在哪一段：先看标记所在的那一段，剪到了别处的，全书只有一处的才算。
+fn holders(side: &Shape<'_>, wanted: &[(ParagraphId, &str)]) -> Vec<Option<ParagraphId>> {
+    let home = |(last, words): &(ParagraphId, &str)| {
+        let there = !words.is_empty() && side.text(*last).contains(words);
+        there.then_some(*last)
     };
-    let mut anchors = one.anchors()?;
-    anchors.retain(|anchor| spot.start < anchor.at && anchor.at < spot.end);
-    for anchor in &mut anchors {
-        anchor.at -= spot.start;
+    let mut found: Vec<_> = wanted.iter().map(home).collect();
+    // 剪走了的一起找，全书只过一遍：先对头两个字。只有一个字的到处都有，说明不了什么。
+    let mut away: HashMap<[char; 2], Vec<usize>> = HashMap::new();
+    for (nth, (_, words)) in wanted.iter().enumerate() {
+        let mut few = words.chars();
+        if let (None, Some(one), Some(two)) = (found[nth], few.next(), few.next()) {
+            away.entry([one, two]).or_default().push(nth);
+        }
     }
-    Ok(anchors)
+    if away.is_empty() {
+        return found;
+    }
+    let mut times = vec![0; wanted.len()];
+    for one in side.all {
+        let starts = one.text.char_indices();
+        for ((at, first), (_, second)) in starts.clone().zip(starts.skip(1)) {
+            for nth in away.get(&[first, second]).into_iter().flatten() {
+                if one.text[at..].starts_with(wanted[*nth].1) {
+                    times[*nth] += 1;
+                    found[*nth] = Some(one.id);
+                }
+            }
+        }
+    }
+    for nth in away.into_values().flatten() {
+        found[nth] = found[nth].filter(|_| times[nth] == 1);
+    }
+    found
+}
+
+/// 原文现在在 `now` 的哪里，和碰到它的锚点。那里已经不是原文的，是空的。
+fn quoted(now: &Shape<'_>, look: &Look<'_>, quote: &str) -> Result<Option<Quoted>, ServiceError> {
+    let spot = look.spot()?;
+    let one = now.get(spot.paragraph);
+    let reads = |one: &&Paragraph| {
+        let there = TextRange::new(spot.start, spot.end).slice(&one.text);
+        look.placed() && !look.wrote() && there == Ok(quote)
+    };
+    one.filter(reads)
+        .map(|one| Quoted::new(one, spot))
+        .transpose()
 }
 
 struct Return {
@@ -810,26 +883,66 @@ fn plan(
         made_at(connection, manuscript, version)?;
     }
     let now = paragraphs::all(connection, manuscript)?;
-    let mut kept = whole(connection, done.kept)?;
+    let before = whole(connection, done.kept)?;
     let target = whole(connection, done.target)?;
     let mut touched = marks_of(connection, restore)?;
-    let later = {
-        let sides = [&target[..], &kept, &now];
-        Later::read(connection, manuscript, &done, &touched, sides)?
-    };
-    later.words.apply(&mut kept)?;
+    let (restored, present) = (Shape::new(&target)?, Shape::new(&now)?);
+    let sides = [&restored, &Shape::new(&before)?, &present];
+    let marked = settling::marks(connection, manuscript, |_, _| true)?;
+    let written = written(&restored, &present, recorded::now(connection, manuscript)?);
+    let told = (&marked, &touched);
+    let mut later = Later::read(connection, manuscript, &done, told, sides, &written)?;
     let seams = seams_since(connection, manuscript, done.text_version)?;
-    let between = seams_between(connection, [&target, &kept, &now])?;
+    let between = seams_between(connection, [&target, &before, &now])?;
     let pasted = pasted_since(connection, manuscript, done.text_version)?;
-    let (then, conflicts) = reversed(&target, &kept, &now, [&seams, &between], &pasted)?;
+    // 剪过的两段一起定。只退一段的，字跟着没了，顶掉的原文却没有回来。
+    let moved = written.values().filter_map(|one| Some((one.from, one.to?)));
+    let moved: Pairs = moved.filter(|(from, to)| from != to).collect();
+    let reverse = |words: &Rewordings| {
+        let mut kept = before.clone();
+        words.apply(&mut kept)?;
+        let pairs = [&seams, &between, &moved];
+        let sides = [&restored, &Shape::new(&kept)?, &present];
+        let reversed = reversed(sides, pairs, &pasted)?;
+        Ok::<_, ServiceError>((kept, reversed))
+    };
+    let (mut kept, (mut then, mut conflicts)) = reverse(&later.words)?;
+    // 这一段返回以后还是现在这样，或者正是恢复以前那样。
+    let same = |one: &[Paragraph], id| {
+        let [one, then] = [one, &then].map(|side| side.iter().find(|one| one.id == id));
+        one.is_some() && one == then
+    };
+    let back = |id| same(&kept, id) && !same(&now, id);
+    let left = later.words.leave(|id| same(&now, id), back);
+    if !left.is_empty() {
+        (kept, (then, conflicts)) = reverse(&later.words)?;
+    }
     let mut conflicts: Vec<_> = conflicts
         .into_iter()
         .map(|paragraph| ReturnConflict::Text { paragraph })
         .collect();
 
+    // 改上去的字现在在的那一段，返回以后里头少了的：跟着那一段退掉了，或者回到了恢复以前的那一处。
+    let after = Shape::new(&then)?;
+    let gone = written.iter().filter_map(|(mark, one)| {
+        let to = one.to?;
+        let count = |side: &Shape<'_>| side.text(to).matches(&one.words).count();
+        (count(&after) < count(&present)).then_some(*mark)
+    });
+    let gone: HashSet<MarkId> = gone.collect();
+    let fewer = |mark: &MarkId| {
+        let words = &written[mark].words;
+        let count = |side: &Shape<'_>| -> usize {
+            let all = side.all.iter();
+            all.map(|one| one.text.matches(words).count()).sum()
+        };
+        count(&after) < count(&present)
+    };
     let places = settling::places(connection, manuscript, &now, &then)?;
-    let near = |mark, paragraph| touched.contains_key(&mark) || places.near(paragraph);
-    let found = settling::marks(connection, manuscript, near)?;
+    let mut found = marked;
+    found.retain(|(mark, paragraph, _)| {
+        touched.contains_key(mark) || gone.contains(mark) || places.near(*paragraph)
+    });
     // 恢复以前的样子，在哪几段里可以原样放回去。
     let old: HashMap<ParagraphId, &str> =
         kept.iter().map(|one| (one.id, one.text.as_str())).collect();
@@ -838,48 +951,67 @@ fn plan(
         .filter(|one| old.get(&one.id) == Some(&one.text.as_str()))
         .map(|one| one.id)
         .collect();
+    let spots = later.words.places();
     let mut settling = Settling::returning(&places);
     let mut marks = Vec::new();
-    for (mark, paragraph, now) in found {
-        let state = Look(&now).text("state");
+    for (mark, paragraph, look) in found {
         let before = touched.remove(&mark);
-        let again = later.marks.contains(&mark);
-        let reworded = later.words.of(mark);
-        let reworded = reworded.filter(|spot| whole_again.contains(&spot.paragraph));
+        let again = later.marks.contains(&mark) || left.contains_key(&mark);
+        let spot = spots.get(&mark).copied();
+        let reworded = spot.filter(|spot| whole_again.contains(&spot.paragraph));
+        // 写进稿件的字是恢复以后才有的。恢复以前就写着同样几个的，没有再改判就照那时的，那时稿面上没有也一样。
+        let came = before.as_ref().is_some_and(|(before, _)| {
+            let before = Look(before);
+            !before.wrote() || before.words() != Look(&look).words()
+        });
         let settled = match (before, reworded) {
-            (Some((before, after)), _) if !again => {
+            (Some((before, after)), _) if !again || later.only_said.contains(&mark) => {
                 let back = Back {
                     places: &places,
                     words: &later.words,
                     whole_again: &whole_again,
                 };
-                let then = back.put(&now, &before, &after)?;
-                (then != now).then_some((then, Effect::Back))
+                let then = back.put(&look, &before, &after)?;
+                (then != look).then_some((then, Effect::Back))
             }
+            // 后来定的字和标记都在留着的那一段里，不用动。
+            (Some(_), Some(_)) if left.get(&mark) == Some(&paragraph) => None,
             // 字照后来的处置换过了：接受着的，字已经是改后的，只跟着走；别的指着那几个字。
-            (Some(_), Some(_)) if state == Some("accepted") => settling.settle(&now, &[])?,
-            (Some((_, after)), Some(spot)) if now["quote"] == after["quote"] => {
-                let mut then = now.clone();
-                settling::put(&mut then, spot, Look(&now).quote());
-                (then != now).then_some((then, Effect::Moved))
+            (Some(_), Some(_)) if Look(&look).wrote() || left.contains_key(&mark) => {
+                settling.settle(&look, |_| Ok(Vec::new()))?
+            }
+            (Some((_, after)), Some(spot)) if look["quote"] == after["quote"] => {
+                let mut then = look.clone();
+                settling::put(&mut then, spot, Look(&look).quote());
+                (then != look).then_some((then, Effect::Moved))
             }
             // 恢复没有动过它，或者以后来的处置为准：只对着新的稿面过一遍。恢复以前就定下的处置，
             // 说的就是恢复以前的稿面，回去以后不用再判。
-            _ => {
-                let decided = match state {
+            _ => settling.settle(&look, |look| {
+                let decided = match Look(look).text("state") {
                     None | Some("open") => Vec::new(),
                     Some(state) => settling::decided(connection, mark, state, done.when())?,
                 };
                 let since = decided.first().is_some_and(|last| last.when == When::After);
-                let decided = if since { decided } else { Vec::new() };
-                settling.settle(&now, &decided)?
-            }
+                // 恢复以前也写着这几个字的，可能是回到了那时的那一处，全书少了才算。
+                let gone = gone.contains(&mark) && (came || fewer(&mark));
+                Ok(match Look(look).words() {
+                    _ if !since && !(came && gone) => Vec::new(),
+                    // 早先的程序接受的，没有记着是哪几个字。
+                    None => decided,
+                    Some(words) => vec![Decided {
+                        applied: Some(words),
+                        when: When::After,
+                        gone,
+                    }],
+                })
+            })?,
         };
         // 后来接受的，改上去的字跟着那一段退掉了，就不能还说它接受着，也就没有以谁为准的事；
         // 那一段的字在上面已经说过了。
         let reopened = settled
             .as_ref()
-            .is_some_and(|(then, _)| then["state"] != now["state"]);
+            .is_some_and(|(then, _)| then["state"] != look["state"]);
         if again && !reopened {
             conflicts.push(ReturnConflict::Decision { mark });
         }
@@ -887,7 +1019,7 @@ fn plan(
             marks.push(Settled {
                 mark,
                 paragraph,
-                now,
+                now: look,
                 then: Some(then),
                 effect,
             });
@@ -930,6 +1062,22 @@ impl Back<'_> {
         for key in ["state", "source"] {
             if now[key] == after[key] {
                 then[key] = before[key].clone();
+            }
+        }
+        // 稿面回到恢复以前，写进稿件的字也是那时的，不管来源里别的变没变。早先的程序接受的没有记着，看现在的。
+        let wrote = Look(before).wrote();
+        let words = Look(before).words();
+        let words = words.or_else(|| Look(now).words().filter(|_| wrote));
+        settling::say(&mut then, words.as_deref());
+        // 批注转成了建议的，字在稿面上就是接受着的，字跟着退掉了的不是。
+        if Look(now).text("replacement").is_some() {
+            if words.is_some() {
+                then["state"] = "accepted".into();
+            } else if Look(now).wrote() && !wrote {
+                then["state"] = match before["state"].as_str() {
+                    Some("accepted") => "open".into(),
+                    _ => before["state"].clone(),
+                };
             }
         }
         let was: Spot = Look(before).spot()?;
