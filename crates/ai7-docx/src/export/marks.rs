@@ -138,6 +138,29 @@ pub(super) struct Placed {
     pub point: bool,
 }
 
+/// 写好的正文和注文里，还有记号的批注是哪几个号。
+#[derive(Default)]
+pub(super) struct Pointed {
+    /// 有引用的。
+    cited: HashSet<String>,
+    /// 起、止、引用有一样就算。
+    pub any: HashSet<String>,
+}
+
+impl Pointed {
+    /// 加上这个部件里的。
+    pub(super) fn learn(&mut self, root: &El) {
+        root.walk(&mut |one| {
+            if let Some(id) = one.attr("w:id").filter(|_| comment_mark(&one.name)) {
+                self.any.insert(id.to_string());
+                if one.name == "w:commentReference" {
+                    self.cited.insert(id.to_string());
+                }
+            }
+        });
+    }
+}
+
 pub(super) struct Marks<'a> {
     /// 头一个是编辑自己。
     pub signers: Vec<Signer>,
@@ -156,6 +179,8 @@ pub(super) struct Marks<'a> {
     spots: Vec<Vec<usize>>,
     /// 哪几条有范围，不只是一个引用点。
     ranged: HashSet<usize>,
+    /// 哪几条有引用。没有引用的，Word 里看不见。
+    cited: HashSet<usize>,
     /// 每条原有批注归到最上面的哪一条。
     tops: Vec<usize>,
     pub dropped: HashSet<usize>,
@@ -492,6 +517,7 @@ impl<'a> Marks<'a> {
             touched: HashSet::new(),
             spots: vec![Vec::new(); doc.comments.len()],
             ranged: HashSet::new(),
+            cited: HashSet::new(),
             tops: tops(&doc.comments),
             dropped: HashSet::new(),
             moved_away: HashSet::new(),
@@ -525,8 +551,10 @@ impl<'a> Marks<'a> {
                     && let Some(&comment) = one.attr("w:id").and_then(|id| numbers.get(id))
                 {
                     self.spots[comment].push(at);
-                    if one.name == "w:commentRangeEnd" {
-                        self.ranged.insert(comment);
+                    match one.name.as_str() {
+                        "w:commentRangeEnd" => _ = self.ranged.insert(comment),
+                        "w:commentReference" => _ = self.cited.insert(comment),
+                        _ => {}
                     }
                 }
             });
@@ -1402,11 +1430,19 @@ impl<'a> Marks<'a> {
         }
     }
 
-    /// 都写好以后，正文和注文里已经没有哪一处指着的原有批注：它在的文本框、那一行没有了。
-    /// 连同回复一起去掉，说一声。`pointed` 是还有人指着的号。
-    pub(super) fn orphaned(&mut self, book: &Book<'_>, pointed: &HashSet<String>) {
+    /// 都写好以后，正文和注文里已经没有引用的原有批注：它的引用在的文本框、那一行没有了。只剩起止的，
+    /// Word 里看不见也点不到，一样是没了。连同回复一起去掉，说一声。原件里就没有引用的，记号一个也
+    /// 不剩才算。返回去掉的是哪几个号。
+    pub(super) fn orphaned(&mut self, book: &Book<'_>, left: &Pointed) -> HashSet<String> {
         let all = &book.doc.comments;
-        let there = |at: usize| pointed.contains(&all[at].id);
+        let there: Vec<bool> = (0..all.len())
+            .map(|at| match self.cited.contains(&at) {
+                true => left.cited.contains(&all[at].id),
+                false => left.any.contains(&all[at].id),
+            })
+            .collect();
+        let there = |at: usize| there[at];
+        let mut out = HashSet::new();
         let gone: Vec<usize> = (0..all.len())
             .filter(|&at| !self.spots[at].is_empty() && !self.dropped.contains(&at) && !there(at))
             .collect();
@@ -1418,6 +1454,7 @@ impl<'a> Marks<'a> {
             }
             let family = (0..all.len()).filter(|&one| self.tops[one] == at && !there(one));
             let family: Vec<usize> = family.chain([at]).collect();
+            out.extend(family.iter().map(|&one| all[one].id.clone()));
             self.dropped.extend(family);
             self.lost.push(Lost {
                 author: all[at].author.clone().unwrap_or_default(),
@@ -1425,6 +1462,7 @@ impl<'a> Marks<'a> {
             });
             self.forget(book, at, false);
         }
+        out
     }
 
     /// 文件里的这一条批注，起止和引用不成一套：说清是哪一条标记，没有标记的说在哪一段。

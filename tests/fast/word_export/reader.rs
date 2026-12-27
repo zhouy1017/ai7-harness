@@ -321,7 +321,7 @@ pub fn laid(docx: &[u8], view: View) -> Vec<String> {
 }
 
 /// 正文和注文写得合规矩：每个部件里修订号不重复，修订的套法对，删掉的字用删掉的写法，格子以段落收尾，
-/// 批注的起、止、引用成一套，先后没有颠倒。
+/// run 里不直接套 run，批注的起、止、引用成一套，先后没有颠倒。
 pub fn lawful(docx: &[u8]) {
     fn walk(one: &Node, within: &mut Vec<String>, ids: &mut Vec<String>, seen: &mut Vec<String>) {
         let inside = |name: &str| within.iter().any(|one| one == name);
@@ -335,6 +335,17 @@ pub fn lawful(docx: &[u8]) {
             "w:pPrChange" | "w:rPrChange" | "w:sectPrChange" => ids.push(id()),
             "w:t" => assert!(!inside("w:del"), "删掉的字写成了留着的：{}", one.text),
             "w:delText" => assert!(inside("w:del"), "留着的字写成了删掉的：{}", one.text),
+            // 只有注音的上下两行在 run 里另有 run（ISO/IEC 29500-1 §17.3.3.25），公式的 run 里没有。
+            "w:r" | "m:r" => {
+                let run = |one: &String| matches!(&**one, "w:r" | "m:r" | "w:rt" | "w:rubyBase");
+                let outer = within.iter().rev().find(|one| run(one));
+                assert!(
+                    !outer.is_some_and(|one| one.ends_with(":r")),
+                    "{} 套在 {} 里",
+                    one.name,
+                    outer.unwrap()
+                );
+            }
             "w:tc" => assert_eq!(one.kids.last().map(|one| &*one.name), Some("w:p")),
             "w:commentRangeStart" => seen.push(format!("起{}", id())),
             "w:commentRangeEnd" => seen.push(format!("止{}", id())),

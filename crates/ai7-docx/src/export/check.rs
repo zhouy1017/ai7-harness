@@ -13,6 +13,7 @@ use ai7_text::{diff, fingerprint, utf16_len};
 use super::{
     BlockedWhy, Failed,
     compose::{Book, rank},
+    flatten::is_run,
     leaves::{
         End, Kind, Leaves, Reading, Role, comment_mark, is_deletion, is_insertion, kept, model_key,
     },
@@ -85,6 +86,8 @@ pub(super) struct Stream {
     pub(super) all: Vec<(bool, bool, Option<u128>)>,
     /// 每一个注号和图在哪个元素里，用那个元素里的头一个记。文本框和图可以在同一个图形里。
     pub(super) shapes: Vec<u32>,
+    /// 每一个注号和图连着里面的字是什么样子：一样的两个，互相换了也看不出来。
+    pub(super) looks: Vec<u128>,
 }
 
 /// 公式和图形里面写了什么：长得一样的两个，靠它分开。
@@ -99,6 +102,51 @@ fn print(element: &El) -> Option<u128> {
         }
     });
     (!revised).then(|| fingerprint(&words))
+}
+
+/// 一个注号、图、公式连着它的样子写了什么，编号不算。图认得出是哪一张，里面没有字的都算一样。
+fn look(key: &str, element: &El) -> u128 {
+    // 这些每个都不同，不管样子。批注、书签的号要算：指着的是两样东西。
+    const IDS: [&str; 6] = [
+        "paraId",
+        "textId",
+        "anchorId",
+        "editId",
+        "relativeHeight",
+        "gfxdata",
+    ];
+    fn local(name: &str) -> &str {
+        name.rsplit(':').next().unwrap_or(name)
+    }
+    fn write(element: &El, out: &mut String) {
+        let kind = local(&element.name);
+        let numbered = matches!(kind, "docPr" | "cNvPr") || element.name.starts_with("v:");
+        out.push('<');
+        out.push_str(&element.name);
+        for (name, value) in &element.attrs {
+            let short = local(name);
+            let revision = kind == "ins" || kind == "del" || kind.ends_with("Change");
+            let skipped = match short {
+                "id" | "name" => numbered && !name.starts_with("r:") || revision,
+                "spid" | "ObjectID" | "ShapeID" => true,
+                _ => short.starts_with("rsid") || IDS.contains(&short),
+            };
+            if !skipped {
+                out.push_str(&format!(" {name}={}:{value}", value.len()));
+            }
+        }
+        out.push_str(&format!(">{}:{}", element.text.len(), element.text));
+        for one in &element.kids {
+            write(one, out);
+        }
+        out.push('/');
+    }
+    if key.starts_with("i:") && !element.has("w:txbxContent") {
+        return 0;
+    }
+    let mut out = String::new();
+    write(element, &mut out);
+    fingerprint(&out)
 }
 
 pub(super) type Elements<'a> = [(&'a El, (bool, bool))];
@@ -162,6 +210,9 @@ impl Stream {
                             shape = (tok.leaf, out.all.len() as u32);
                         }
                         out.shapes.push(shape.1);
+                        // 作者插的、删的，和别的不是一回事。
+                        let revised = u128::from(leaf.inserted) | u128::from(leaf.deleted) << 1;
+                        out.looks.push(look(&key, leaf.el) ^ revised);
                         out.all.push((leaf.inserted, leaf.deleted, print));
                         if kept(view, leaf.inserted, leaf.deleted) {
                             let at = out.text.len();
@@ -743,15 +794,15 @@ fn comments(
         .iter()
         .map(|one| one.number.to_string())
         .collect();
-    // 回的是文本框里的批注的，和它在同一个框里，写法一样。
+    // 回的是整套都在一个文本框里的批注的，和它在同一个框里，写法一样。只有一半在框里的，回复写在正文里，
+    // 和别的一样看。
+    let boxed = book.boxed.iter().map(|&at| &*book.doc.comments[at].id);
+    let boxed: HashSet<&str> = boxed.collect();
     let mut within = HashSet::new();
     for one in &marks.comments {
         let id = one.number.to_string();
-        let parent = one
-            .parent
-            .as_ref()
-            .filter(|id| found.boxed.contains_key(*id));
-        if let Some(parent) = parent {
+        let parent = one.parent.as_ref();
+        if let Some(parent) = parent.filter(|id| boxed.contains(&***id)) {
             if shape(found, parent).is_none() || shape(found, parent) != shape(found, &id) {
                 return Err(marks.torn(book, &id));
             }
@@ -855,4 +906,16 @@ pub(super) fn traces(root: &El, revisions: bool, comments: bool) -> Result<(), F
         false => Ok(()),
         true => Err(Failed::broken("净稿里还留着修订或批注")),
     }
+}
+
+/// 有没有 run 直接套着 run：Word 不认。只有注音的上下两行（ISO/IEC 29500-1 §17.3.3.25）和文本框里的
+/// 段落在 run 里面另有 run。
+pub(super) fn nested(element: &El, within: bool) -> bool {
+    let within = match element.name.as_str() {
+        name if is_run(name) && within => return true,
+        name if is_run(name) => true,
+        "w:rt" | "w:rubyBase" | "w:txbxContent" => false,
+        _ => within,
+    };
+    element.kids.iter().any(|one| nested(one, within))
 }

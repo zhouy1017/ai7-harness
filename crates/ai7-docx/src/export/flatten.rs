@@ -67,37 +67,48 @@ fn row_goes(row: &El, accept: bool) -> bool {
             .is_some_and(|one| one.child(tag).is_some())
 }
 
-/// 文本框里的这一个批注记号，后面该跟着的回复的。
-fn answers(part: &Part, mark: &El, how: How<'_>) -> String {
+/// 装字的 run：正文的，或者公式自己的。
+pub(super) fn is_run(name: &str) -> bool {
+    matches!(name, "w:r" | "m:r")
+}
+
+/// 文本框、公式里的这一个批注记号，后面该跟着的回复的。引用占着一个 `run` 的，回复的各占一个
+/// 一样的：公式里的是公式的 run，不能写成正文的。
+fn answers(part: &Part, mark: &El, run: Option<&El>, how: How<'_>) -> String {
     let replies = mark.attr("w:id").and_then(|id| how.replies.get(id));
     let name = part.raw_name(mark);
     let prefix = &name[..name.find(':').map_or(0, |at| at + 1)];
-    let one = |id: &u32| match mark.name.as_str() {
-        "w:commentReference" => format!("<{prefix}r><{name} {prefix}id=\"{id}\"/></{prefix}r>"),
-        _ => format!("<{name} {prefix}id=\"{id}\"/>"),
-    };
+    let one = |id: &u32| alone(part, run, &format!("<{name} {prefix}id=\"{id}\"/>"));
     replies.into_iter().flatten().map(one).collect()
+}
+
+/// 套上和 `run` 一样的一层，只装这一个记号。
+fn alone(part: &Part, run: Option<&El>, mark: &str) -> String {
+    match run {
+        Some(run) => format!("{}{mark}</{}>", part.open_tag(run), part.raw_name(run)),
+        None => mark.to_string(),
+    }
 }
 
 /// 框里的一处修订整个不要了，套在里面的批注记号留下：不然起止还在、引用没了，批注就打不开了。
 fn left(part: &Part, gone: &El, how: How<'_>) -> String {
+    fn walk(part: &Part, element: &El, run: Option<&El>, how: How<'_>, out: &mut String) {
+        for one in &element.kids {
+            let run = run.or(is_run(&one.name).then_some(one));
+            let dropped = |id| how.dropped.contains(id);
+            if comment_mark(&one.name) && !one.attr("w:id").is_some_and(dropped) {
+                let run = run.filter(|_| one.name == "w:commentReference");
+                *out += &alone(part, run, part.slice(one.range()));
+                *out += &answers(part, one, run, how);
+            }
+            walk(part, one, run, how, out);
+        }
+    }
     let mut out = String::new();
     // 套着整段的，段落以外没有地方放。
-    if gone.has("w:p") {
-        return out;
+    if !gone.has("w:p") {
+        walk(part, gone, None, how, &mut out);
     }
-    gone.walk(&mut |one| {
-        if comment_mark(&one.name) && !one.attr("w:id").is_some_and(|id| how.dropped.contains(id)) {
-            let name = part.raw_name(one);
-            let prefix = &name[..name.find(':').map_or(0, |at| at + 1)];
-            let mark = part.slice(one.range());
-            out += &match one.name == "w:commentReference" {
-                true => format!("<{prefix}r>{mark}</{prefix}r>"),
-                false => mark.to_string(),
-            };
-            out += &answers(part, one, how);
-        }
-    });
     out
 }
 
@@ -125,11 +136,12 @@ pub(super) fn flatten(
                 patches.replace(one.range(), "");
                 continue;
             }
-            let answers = answers(part, one, how);
+            let run = name == "w:commentReference" && is_run(&element.name);
+            let run = run.then_some(element);
+            let answers = answers(part, one, run, how);
             if !answers.is_empty() {
-                // 引用自己占一个 run，回复的排在它后面。
-                let run = name == "w:commentReference" && element.name == "w:r";
-                patches.insert(if run { element.end } else { one.end }, answers);
+                // run 里不能再套 run：回复的排在引用占着的那个 run 后面。
+                patches.insert(run.unwrap_or(one).end, answers);
             }
             continue;
         }

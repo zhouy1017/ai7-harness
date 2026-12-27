@@ -22,7 +22,7 @@ use ai7_text::{TextRange, diff, utf16_len};
 use super::{
     Blocked, BlockedWhy, Failed, Lost, Mark, Paragraph, Request,
     leaves::{End, Kind, Leaves, Reading, Role, Tok, kept, model_key},
-    pair::{self, Anchors, Side},
+    pair::{self, Anchors, Now, Olds},
     plan::{self, Ed, Fresh, Item, New, Old, What},
     xml::El,
 };
@@ -42,6 +42,8 @@ pub(super) struct Original<'a> {
     pub deleted: &'a [bool],
     /// 见 [`Stream::shapes`](super::check::Stream::shapes)。
     pub shapes: &'a [u32],
+    /// 见 [`Stream::looks`](super::check::Stream::looks)。
+    pub looks: &'a [u128],
     /// 整套记号都在一个文本框里的批注，和记号不成一套的批注。
     pub boxed: &'a HashSet<usize>,
     pub torn: &'a HashSet<usize>,
@@ -264,7 +266,7 @@ impl<'a> Book<'a> {
             renewed: Vec::new(),
             noted: HashMap::new(),
         };
-        book.pair_anchors(&note_ids)?;
+        book.pair_anchors(&note_ids, original.looks)?;
         book.gather(original.shapes);
         book.wordless_notes();
         book.places = book.in_place();
@@ -324,7 +326,30 @@ impl<'a> Book<'a> {
         self.settle();
     }
 
-    fn pair_anchors(&mut self, note_ids: &HashMap<ParagraphId, usize>) -> Result<(), Failed> {
+    fn pair_anchors(
+        &mut self,
+        note_ids: &HashMap<ParagraphId, usize>,
+        looks: &[u128],
+    ) -> Result<(), Failed> {
+        let laids = &self.base.paragraphs;
+        // 作者的标记原来在哪一段、现在在哪一段。
+        let born = |mark: &Mark, nth: usize| match mark.kind {
+            MarkKind::Suggestion => self.base.suggestions[nth].paragraph,
+            _ => self.base.comments[nth].paragraph,
+        };
+        let marks = self.request.marks.iter().zip(&self.originals);
+        let marks: Vec<(usize, Option<usize>)> = marks
+            .filter_map(|(mark, &nth)| {
+                let current = self.index.get(&mark.paragraph).copied();
+                Some((born(mark, nth?), current.filter(|_| mark.placed)))
+            })
+            .collect();
+        let mut brought = vec![HashSet::new(); self.request.paragraphs.len()];
+        for &(born, current) in &marks {
+            if let Some(current) = current {
+                brought[current].insert(born);
+            }
+        }
         let mut now = Vec::with_capacity(self.request.paragraphs.len());
         for (at, paragraph) in self.request.paragraphs.iter().enumerate() {
             let end = utf16_len(&paragraph.text);
@@ -350,14 +375,28 @@ impl<'a> Book<'a> {
                 placed.push((anchor.at.min(end), key));
             }
             placed.sort_by_key(|one| one.0);
-            now.push(placed);
+            now.push(Now {
+                base: self.base_of[at],
+                part: rank(paragraph.part),
+                text: &paragraph.text,
+                anchors: placed,
+                brought: std::mem::take(&mut brought[at]),
+            });
         }
-        let ids = pair::anchors(&self.known, &self.sides(), &now)
-            .map_err(|at| self.blocked(BlockedWhy::Stranger, at))?;
-        self.anchors = now
-            .into_iter()
-            .zip(ids)
-            .map(|(places, ids)| places.into_iter().map(|one| one.0).zip(ids).collect())
+        let olds = Olds {
+            known: &self.known,
+            looks,
+            texts: laids
+                .iter()
+                .map(|one| (rank(one.part), &*one.text))
+                .collect(),
+            marked: marks.iter().map(|one| one.0).collect(),
+        };
+        let ids = pair::anchors(&olds, &now)
+            .map_err(|(at, detail)| self.mismatch(BlockedWhy::Stranger, detail, Some(at)))?;
+        let all = now.into_iter().zip(ids);
+        self.anchors = all
+            .map(|(one, ids)| one.anchors.into_iter().map(|one| one.0).zip(ids).collect())
             .collect();
         Ok(())
     }
@@ -612,16 +651,6 @@ impl<'a> Book<'a> {
         let (current, before) = best?;
         let to = before.iter().map(|one| one.len_utf16() as u32).sum();
         Some((current, to))
-    }
-
-    pub(super) fn sides(&self) -> Vec<Side<'a>> {
-        let all = self.request.paragraphs.iter().zip(&self.base_of);
-        all.map(|(paragraph, &base)| Side {
-            base,
-            old: base.map_or("", |base| &self.base.paragraphs[base].text),
-            new: &paragraph.text,
-        })
-        .collect()
     }
 
     pub(super) fn paragraph(&self, current: usize) -> &'a Paragraph {

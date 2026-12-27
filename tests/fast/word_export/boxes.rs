@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use ai7_docx::{
-    export::{Built, ExportOptions, LeftOut, Reply},
+    export::{Blocked, BlockedWhy, Built, ExportOptions, Failed, LeftOut, Reply},
     import::RevisionChoice::{self, AsMarks, IntoText},
 };
 use ai7_protocol::ops::marks::{MarkKind, MarkState};
@@ -15,7 +15,8 @@ use super::{
     AT, Book,
     make::{para, plain, run},
     places::{
-        ALL, BODY, HIDDEN, SHOWN, comments, del, export, image, ins, named, noted, open, part,
+        ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, noted, open,
+        part,
     },
     reader::{self, Node, View},
     stuck::table,
@@ -609,5 +610,435 @@ fn a_comment_marked_between_paragraphs_can_be_answered() {
             assert_eq!(named(&built, View::Accept), wanted);
             assert_eq!(said(&built).len(), 2);
         }
+    }
+}
+
+/// 一个公式，`inner` 接在 `x+` 后面。
+fn sum(inner: &str) -> String {
+    formula("x+").replace("</m:oMath>", &format!("{inner}</m:oMath>"))
+}
+
+fn math(text: &str) -> String {
+    format!("<m:r><m:t>{text}</m:t></m:r>")
+}
+
+/// 公式里圈着 `y` 的批注。引用在公式自己的 run 里，Word 就这样写。
+fn summed() -> String {
+    sum(&format!(
+        "<w:commentRangeStart w:id=\"0\"/>{}<w:commentRangeEnd w:id=\"0\"/><m:r><w:rPr>\
+         <w:rStyle w:val=\"a\"/></w:rPr><w:commentReference w:id=\"0\"/></m:r>{}",
+        math("y"),
+        math("z")
+    ))
+}
+
+/// 每个公式里的字，连着批注的记号。
+fn formulas(built: &Built, view: View) -> Vec<String> {
+    fn show(one: &Node, view: View, out: &mut String) {
+        for kid in &one.kids {
+            let id = kid.attr("w:id").unwrap_or_default();
+            match (kid.name.as_str(), view) {
+                ("w:del", View::Accept) | ("w:ins", View::Reject) => {}
+                ("m:t", _) => out.push_str(&kid.text),
+                ("w:commentRangeStart", _) => *out += &format!("‹{id}"),
+                ("w:commentRangeEnd", _) => *out += &format!("{id}›"),
+                ("w:commentReference", _) => *out += &format!("^{id}"),
+                _ => show(kid, view, out),
+            }
+        }
+    }
+    let body = reader::parse(part(built, BODY).as_bytes());
+    let new: Vec<String> = built
+        .ledger
+        .iter()
+        .filter_map(|one| Some(one.comment.as_ref()?.number.to_string()))
+        .collect();
+    let one = |one: &Node| {
+        let mut out = String::new();
+        show(one, view, &mut out);
+        let mut each = new.iter().enumerate();
+        each.by_ref().fold(out, |text, (nth, one)| {
+            text.replace(one, &format!("新{}", nth + 1))
+        })
+    };
+    body.every("m:oMath").into_iter().map(one).collect()
+}
+
+/// 公式里的批注：回复自己占一个公式的 run，不塞进原来那个 run 里。
+#[test]
+fn a_reply_goes_into_the_formula() {
+    let single = summed();
+    let block = format!(
+        "<m:oMathPara xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">\
+         {single}</m:oMathPara>"
+    );
+    for inner in [&single, &block] {
+        for options in [SHOWN, HIDDEN] {
+            for edited in [false, true] {
+                let mut book = open(&body(1, inner), &[("comments", &asked())], AsMarks);
+                answer(&mut book, 0, "照原稿。");
+                answer(&mut book, 0, "已核对。");
+                if edited {
+                    book.replace(1, "二段的", "这一段的");
+                }
+                let built = export(&book, options);
+                let wanted = "x+‹0‹新1‹新2y0›新1›新2›^0^新1^新2z";
+                assert_eq!(formulas(&built, View::Accept), [wanted]);
+                // 写的是公式的 run，不是正文的。
+                let body = reader::parse(part(&built, BODY).as_bytes());
+                let formula = body.every("m:oMath")[0];
+                assert!(formula.every("w:r").is_empty());
+                assert!(built.lost.is_empty() && built.left_out.is_empty());
+                assert_eq!(said(&built).len(), 3);
+            }
+        }
+    }
+}
+
+/// 公式里引用套在作者的删除里：不要那处修订时，引用留下，还是公式的 run。
+#[test]
+fn a_reference_the_author_deleted_in_a_formula_stays() {
+    let inner = sum(&format!(
+        "<w:commentRangeStart w:id=\"0\"/>{}<w:commentRangeEnd w:id=\"0\"/>{}{}",
+        math("y"),
+        ins(
+            9,
+            "乙",
+            "<m:r><m:t>+w</m:t></m:r><m:r><w:commentReference w:id=\"0\"/></m:r>"
+        )
+        .replace("w:ins", "w:del"),
+        math("z")
+    ));
+    for choice in [AsMarks, IntoText] {
+        let mut book = open(&body(1, &inner), &[("comments", &asked())], choice);
+        if choice == AsMarks {
+            answer(&mut book, 0, "照原稿。");
+        }
+        let built = export(&book, HIDDEN);
+        assert!(built.lost.is_empty() && built.left_out.is_empty());
+        let body = reader::parse(part(&built, BODY).as_bytes());
+        let formula = body.every("m:oMath")[0];
+        assert!(formula.every("w:r").is_empty(), "公式里没有正文的 run");
+        let marks = formula.every("w:commentReference").len();
+        assert_eq!(marks, if choice == AsMarks { 2 } else { 1 });
+        for options in [SHOWN, ExportOptions::CLEAN] {
+            export(&book, options);
+        }
+    }
+}
+
+/// 起止和引用分在框里框外两边的批注，回复了也写得出去，不说它“不成一套”。
+#[test]
+fn a_comment_half_in_a_box_can_be_answered() {
+    let start = "<w:commentRangeStart w:id=\"0\"/>";
+    let end = "<w:commentRangeEnd w:id=\"0\"/>";
+    let reference = "<w:r><w:commentReference w:id=\"0\"/></w:r>";
+    let framed = |inner: String| frame(&para(&inner));
+    let ranged = format!("{start}{}{end}", run("话"));
+    // 正文里只有引用：回复跟着它走。正文里有别的一半：整套另写在它挂着的那个字上。
+    let whole = "‹0‹新1字0›^0新1›^新1";
+    let cases = [
+        (
+            framed(run("框里的") + &ranged) + reference,
+            "[图形]^0^新1字".to_string(),
+        ),
+        (
+            reference.to_string() + &framed(ranged),
+            "^0^新1[图形]字".into(),
+        ),
+        (
+            sum(&format!("{start}{}{end}", math("y"))) + reference,
+            "{x+y}^0^新1字".into(),
+        ),
+        (
+            start.to_string() + &framed(run("话")) + end + &framed(reference.into()),
+            format!("[图形][图形]{whole}"),
+        ),
+        (
+            start.to_string() + &framed(run("话") + end) + reference,
+            format!("[图形]{whole}"),
+        ),
+        (
+            start.to_string() + &framed(run("话") + end + reference),
+            format!("[图形]{whole}"),
+        ),
+        (
+            framed(start.to_string() + &run("话")) + end + reference,
+            format!("[图形]{whole}"),
+        ),
+        (
+            framed(start.to_string() + &run("话") + end) + &framed(reference.into()),
+            format!("[图形][图形]{whole}"),
+        ),
+    ];
+    for (nth, (inner, wanted)) in cases.iter().enumerate() {
+        for (at, text) in PLAIN.iter().enumerate() {
+            for options in [SHOWN, HIDDEN] {
+                let mut book = open(&body(at, inner), &[("comments", &asked())], AsMarks);
+                // 没动过的照原样。
+                assert_eq!(part(&book.export(options), BODY), original(&book, BODY));
+                answer(&mut book, 0, "照原稿。");
+                let built = book.export(options);
+                reader::sound(&built.bytes);
+                // 原件自己就把引用写在起止前面的那一种，先后不看。
+                if nth != 1 {
+                    reader::lawful(&built.bytes);
+                }
+                assert!(built.lost.is_empty() && built.left_out.is_empty(), "{nth}");
+                assert_eq!(said(&built).len(), 2, "{nth}");
+                let shown = text.replace("字", wanted);
+                assert_eq!(named(&built, View::Accept)[at], shown, "{nth}");
+                let marks = part(&built, BODY).matches("<w:commentReference ").count();
+                assert_eq!(marks, 2, "{nth}");
+            }
+        }
+    }
+}
+
+/// 引用没了，只剩起止的批注，Word 里看不见也点不到：和整套都没了一样列出来，剩下的记号一起拿掉。
+#[test]
+fn a_comment_that_lost_its_reference_is_reported() {
+    let start = "<w:commentRangeStart w:id=\"0\"/>";
+    let end = "<w:commentRangeEnd w:id=\"0\"/>";
+    let reference = "<w:r><w:commentReference w:id=\"0\"/></w:r>";
+    let framed = |inner: String| frame(&para(&inner));
+    let word = || run("话");
+    let within = [
+        // 起在外面，止和引用在框里。
+        start.to_string() + &framed(word() + end + reference),
+        // 起止在外面，引用在框里、公式里。
+        start.to_string() + &run("词") + end + &framed(word() + reference),
+        start.to_string() + &run("词") + end + &sum("<m:r><w:commentReference w:id=\"0\"/></m:r>"),
+    ];
+    type Change = fn(&mut Book, usize);
+    let changes: [Change; 2] = [
+        |book, at| book.remove(at),
+        |book, at| book.paragraphs[at].anchors.clear(),
+    ];
+    // `marked`：起止都在正文里、圈着的跟着这一段一起删光了，和别的批注一样，在标记那一栏里说。
+    let check = |book: &Book, built: &Built, marked: bool, case: &str| {
+        if marked {
+            let mark = book.marks[0].id;
+            assert_eq!(built.left_out, [(mark, LeftOut::NoParagraph)], "{case}");
+            assert!(built.lost.is_empty(), "{case}");
+        } else {
+            assert_eq!(lost(built), [("甲", "框里写什么？")], "{case}");
+            assert!(built.left_out.is_empty(), "{case}");
+        }
+        assert!(said(built).is_empty(), "{case}");
+        let written = part(built, BODY);
+        assert!(!written.contains("w:comment"), "{case}：{written}");
+    };
+    for (nth, inner) in within.iter().enumerate() {
+        for (how, change) in changes.iter().enumerate() {
+            for choice in [AsMarks, IntoText] {
+                let mut book = open(&body(2, inner), &[("comments", &asked())], choice);
+                change(&mut book, 2);
+                let case = format!("{nth} {how} {choice:?}");
+                let marked = nth > 0 && how == 0 && choice == AsMarks;
+                check(&book, &export(&book, HIDDEN), marked, &case);
+                // 显示改动的，框还在删掉的里面。
+                let built = export(&book, SHOWN);
+                assert!(built.lost.is_empty(), "{case}");
+                assert_eq!(said(&built).len(), 1, "{case}");
+                export(&book, ExportOptions::CLEAN);
+            }
+        }
+    }
+    // 起在前一段，止和引用在后一段的框里，只有后一段动了。后一段没了，转为标记的那一条就只剩前一段的字，
+    // 整套另写在那里；别的都列出来，前一段里剩下的起也拿掉。
+    let mut all = body(2, &framed(word() + end + reference));
+    all[1] = para(&(run("二段的") + start + &run("字。")));
+    for choice in [AsMarks, IntoText] {
+        for (how, change) in changes.iter().enumerate() {
+            let mut book = open(&all, &[("comments", &asked())], choice);
+            change(&mut book, 2);
+            let built = export(&book, HIDDEN);
+            if choice == IntoText || how == 1 {
+                check(&book, &built, false, "前一段");
+                continue;
+            }
+            assert!(built.lost.is_empty() && built.left_out.is_empty());
+            assert_eq!(named(&built, View::Accept)[1], "二段的‹0字0›^0。");
+            assert_eq!(said(&built).len(), 1);
+        }
+        // 没动过的照原样，一个字节也不变。
+        let book = open(&all, &[("comments", &asked())], choice);
+        assert_eq!(part(&export(&book, HIDDEN), BODY), original(&book, BODY));
+    }
+}
+
+/// 原件自己就把 run 套着写的，照抄过去，不拦。
+#[test]
+fn runs_the_original_nested_are_left_alone() {
+    let inner = sum("<m:r><m:r><m:t>y</m:t></m:r></m:r>");
+    for options in ALL {
+        let mut book = open(&body(1, &inner), &[], IntoText);
+        book.replace(0, "首段", "头一段");
+        let built = book.export(options);
+        assert_eq!(formulas(&built, View::Accept), ["x+y"]);
+    }
+}
+
+/// 一个文本框，里面一句话，作者在上面批了第 `id` 条。
+fn noted_frame(id: u32, words: &str) -> String {
+    frame(&para(&noted(id, &run(words))))
+}
+
+/// 全书的框里各写着什么。
+fn framed_words(built: &Built, view: View) -> Vec<String> {
+    let all = boxes(built, view).into_iter();
+    all.flat_map(|one| one.1).collect()
+}
+
+/// 长得一样的两个框：前一个跟着它那一段删了，后一个跟着它那一段并进了前面。留下的是后一个，
+/// 它的批注也在；删掉的那一个的批注列出来。
+#[test]
+fn the_box_that_was_merged_in_is_not_the_deleted_one() {
+    let body = [
+        plain("甲段的字"),
+        para(&(noted_frame(0, "头一个框") + &run("乙段的话"))),
+        para(&(run("丙段") + &noted_frame(1, "后一个框") + &run("的句"))),
+        plain("丁段收尾"),
+    ];
+    let asked = comments(&[(0, "甲", "头一个？"), (1, "乙", "后一个？")]);
+    for choice in [AsMarks, IntoText] {
+        for options in [HIDDEN, ExportOptions::CLEAN] {
+            let mut book = open(&body, &[("comments", &asked)], choice);
+            book.remove(1);
+            book.merge(0);
+            let built = export(&book, options);
+            let words = match options == HIDDEN {
+                true => "‹1后一个框1›^1",
+                false => "后一个框",
+            };
+            let wanted = vec![words.to_string(); 2];
+            let all = boxes(&built, View::Accept);
+            assert_eq!(all.len(), 2, "{choice:?}");
+            assert_eq!(all[0].1, wanted, "{choice:?}");
+            assert!(all[1].1.is_empty());
+            if options == HIDDEN {
+                assert_eq!(lost(&built), [("甲", "头一个？")], "{choice:?}");
+                assert_eq!(said(&built).len(), 1);
+            }
+        }
+        // 显示改动的：接受了是后一个，不接受还是两段各有各的。
+        let mut book = open(&body, &[("comments", &asked)], choice);
+        book.remove(1);
+        book.merge(0);
+        let built = export(&book, SHOWN);
+        let (one, two) = ("‹0头一个框0›^0", "‹1后一个框1›^1");
+        let all = framed_words(&built, View::Reject);
+        assert_eq!(all, [one, one, two, two], "{choice:?}");
+        let all = framed_words(&built, View::Accept);
+        assert_eq!(all, [two, two], "{choice:?}");
+    }
+}
+
+/// 框单独成段，周围一个字也没有：看批注跟到了哪里。批注没带进稿子的，看不出来，拦下。
+#[test]
+fn a_box_without_words_around_it_is_told_by_its_comment() {
+    let body = [
+        plain("甲段的字"),
+        para(&noted_frame(0, "头一个框")),
+        para(&noted_frame(1, "后一个框")),
+        plain("丁段收尾"),
+    ];
+    let asked = comments(&[(0, "甲", "头一个？"), (1, "乙", "后一个？")]);
+    for options in [SHOWN, HIDDEN] {
+        for (gone, left, words) in [
+            (1, ("甲", "头一个？"), "‹1后一个框1›^1"),
+            (2, ("乙", "后一个？"), "‹0头一个框0›^0"),
+        ] {
+            let mut book = open(&body, &[("comments", &asked)], AsMarks);
+            book.remove(gone);
+            book.merge(0);
+            let built = export(&book, options);
+            assert_eq!(framed_words(&built, View::Accept), [words, words]);
+            if options == HIDDEN {
+                assert_eq!(lost(&built), [left]);
+            }
+            let mut book = open(&body, &[("comments", &asked)], IntoText);
+            book.remove(gone);
+            book.merge(0);
+            let Err(Failed::Blocked(blocked)) = book.build(options) else {
+                panic!("分不清的两个框，悄悄选了一个");
+            };
+            assert_eq!(blocked.why, BlockedWhy::Stranger);
+        }
+    }
+}
+
+/// 公式也一样，哪一段的公式跟哪一段的字走。
+#[test]
+fn the_formula_that_was_merged_in_is_not_the_deleted_one() {
+    let body = [
+        plain("甲段的字"),
+        para(&(formula("x+1") + &run("乙段的话"))),
+        para(&(run("丙段") + &formula("y+2") + &run("的句"))),
+        plain("丁段收尾"),
+    ];
+    for options in ALL {
+        let mut book = open(&body, &[], IntoText);
+        book.remove(1);
+        book.merge(0);
+        let built = export(&book, options);
+        let wanted = ["甲段的字丙段{y+2}的句", "丁段收尾"];
+        assert_eq!(named(&built, View::Accept), wanted);
+        if options == SHOWN {
+            let wanted = ["甲段的字", "{x+1}乙段的话", "丙段{y+2}的句", "丁段收尾"];
+            assert_eq!(named(&built, View::Reject), wanted);
+        }
+    }
+}
+
+/// 单独成段的两个公式，删了一个，剩下的一个并进前一段：从稿子里看不出剩下的是哪一个。
+fn halved(formulas: [&str; 2]) -> Book {
+    let own = |text: &str| para(&formula(text));
+    let body = [
+        plain("由此得到"),
+        own(formulas[0]),
+        own(formulas[1]),
+        plain("证毕。"),
+    ];
+    let mut book = open(&body, &[], IntoText);
+    book.remove(1);
+    book.merge(0);
+    book
+}
+
+/// 分不清的不猜：拦下来，说出在哪一段、怎么办。撤销合并就能导出，留下的是对的那一个。
+#[test]
+fn a_formula_nobody_can_tell_is_refused() {
+    let mut book = halved(["x+1", "y+2"]);
+    for options in ALL {
+        let Err(Failed::Blocked(blocked)) = book.build(options) else {
+            panic!("分不清的两个公式，悄悄选了一个");
+        };
+        let Blocked { why, paragraph, .. } = &blocked;
+        assert_eq!(*why, BlockedWhy::Stranger);
+        assert_eq!(*paragraph, Some(book.paragraphs[0].id));
+        assert!(blocked.message().contains("分不清是哪一个"));
+        assert!(blocked.detail.contains("分不清"));
+    }
+    // 写的一样的两个公式，留哪个都对。
+    for options in ALL {
+        let built = export(&halved(["x+1", "x+1"]), options);
+        assert_eq!(named(&built, View::Accept)[0], "由此得到{x+1}");
+    }
+    // 并进来以前。
+    book = open(
+        &[
+            plain("由此得到"),
+            para(&formula("x+1")),
+            para(&formula("y+2")),
+            plain("证毕。"),
+        ],
+        &[],
+        IntoText,
+    );
+    book.remove(1);
+    for options in ALL {
+        assert_eq!(named(&export(&book, options), View::Accept)[1], "{y+2}");
     }
 }

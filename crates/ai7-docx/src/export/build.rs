@@ -8,8 +8,8 @@ use super::{
     compose::{Book, Original, Place, Region, Renewed},
     copies::Copies,
     flatten::{self, How},
-    leaves::{Kind, Leaves, comment_mark, is_deletion, is_insertion},
-    marks::Marks,
+    leaves::{Kind, Leaves, is_deletion, is_insertion},
+    marks::{Marks, Pointed},
     package::{self, Package, Rel},
     plan::{Ed, What},
     write::{Ids, Source, Writer},
@@ -143,6 +143,7 @@ fn build_with(
     // 对起来，排好先后。
     let deleted: Vec<bool> = before.all.iter().map(|one| one.1).collect();
     let shapes = std::mem::take(&mut before.shapes);
+    let looks = std::mem::take(&mut before.looks);
     let (boxed, torn) = before.odd(doc);
     let original = Original {
         doc,
@@ -150,6 +151,7 @@ fn build_with(
         elements: &elements,
         deleted: &deleted,
         shapes: &shapes,
+        looks: &looks,
         boxed: &boxed,
         torn: &torn,
         adjacent: &|one, two| adjacent(&located[one], &located[two]),
@@ -276,7 +278,7 @@ fn build_with(
 
     let options = request.options;
     // 没重写的地方：整行、节和表的记录、段落的格式记录、页眉页脚。
-    let mut pointed = HashSet::new();
+    let mut pointed = Pointed::default();
     for (number, mut inner) in patches.into_iter().enumerate() {
         let (Some(source), Some(name)) = (sources[number], &texts.names[number]) else {
             continue;
@@ -302,15 +304,29 @@ fn build_with(
             let written = outer.apply(&part.source, 0..part.source.len())?;
             if options.comments && !doc.comments.is_empty() {
                 let part = xml::Part::parse(written.clone().into_bytes())?;
-                commented(&part.root, &mut pointed);
+                pointed.learn(&part.root);
             }
             package.write(name, written)?;
         } else {
-            commented(&part.root, &mut pointed);
+            pointed.learn(&part.root);
         }
     }
     if options.comments {
-        marks.orphaned(&book, &pointed);
+        let orphans = marks.orphaned(&book, &pointed);
+        // 引用没了、起止还在别处的，剩下的也拿掉。
+        if !orphans.is_disjoint(&pointed.any) {
+            let rest = How {
+                revisions: None,
+                records: true,
+                moves: true,
+                deleted: None,
+                dropped: &orphans,
+                replies: &HashMap::new(),
+            };
+            for name in texts.names.iter().flatten() {
+                clean(&mut package, name, rest)?;
+            }
+        }
     }
     let aside = How {
         revisions: how.revisions.map(|_| true),
@@ -321,24 +337,7 @@ fn build_with(
             if rel.external || !matches!(rel.kind.as_str(), "header" | "footer") {
                 continue;
             }
-            let Some(bytes) = package.read(&rel.target)? else {
-                continue;
-            };
-            let part = xml::Part::parse(bytes)?;
-            let mut patches = Patches::default();
-            let none = HashSet::new();
-            flatten::flatten(
-                &part,
-                &part.root,
-                aside,
-                &none,
-                &mut patches,
-                &mut Vec::new(),
-            );
-            if !patches.is_empty() {
-                let written = patches.apply(&part.source, 0..part.source.len())?;
-                package.write(&rel.target, written)?;
-            }
+            clean(&mut package, &rel.target, aside)?;
         }
     }
     go_on(cancelled)?;
@@ -350,7 +349,9 @@ fn build_with(
     let bytes = after(package.finish()?);
     go_on(cancelled)?;
 
-    let digests = verify(&bytes, &book, &marks, &before)?;
+    // 原件自己就写错了层的，照抄过去不算我们的。
+    let nested = nested(&texts);
+    let digests = verify(&bytes, &book, &marks, &before, nested)?;
     go_on(cancelled)?;
 
     let mut ledger = std::mem::take(&mut marks.ledger);
@@ -577,13 +578,21 @@ fn settled_before(parent: &El, table: &El) -> bool {
     before.filter(|one| one.name == "w:tbl").count() > 0
 }
 
-/// 这个部件里有哪几条批注的记号。
-fn commented(root: &El, found: &mut HashSet<String>) {
-    root.walk(&mut |one| {
-        if comment_mark(&one.name) {
-            found.extend(one.attr("w:id").map(str::to_string));
-        }
-    });
+/// 一个部件从头到尾收拾一遍。没有要改的不动。
+fn clean(package: &mut Package<'_>, name: &str, how: How<'_>) -> Result<(), Failed> {
+    let Some(bytes) = package.read(name)? else {
+        return Ok(());
+    };
+    let part = xml::Part::parse(bytes)?;
+    let mut patches = Patches::default();
+    let none = HashSet::new();
+    let removed = &mut Vec::new();
+    flatten::flatten(&part, &part.root, how, &none, &mut patches, removed);
+    if !patches.is_empty() {
+        let written = patches.apply(&part.source, 0..part.source.len())?;
+        package.write(name, written)?;
+    }
+    Ok(())
 }
 
 /// 批注部件：原有的删改、新的写进去。
@@ -642,12 +651,20 @@ fn comments(
     package::comments(package, main, &what)
 }
 
+const NESTED: &str = "写出来的 run 里又套着 run";
+
+fn nested(texts: &Texts) -> bool {
+    let mut parts = texts.parts.iter().flatten();
+    parts.any(|part| check::nested(&part.root, false))
+}
+
 /// 自检。返回写出来的每条批注按导入读出来的摘要。
 fn verify(
     bytes: &[u8],
     book: &Book<'_>,
     marks: &Marks<'_>,
     original: &Stream,
+    was_nested: bool,
 ) -> Result<HashMap<String, Vec<u8>>, Failed> {
     let written =
         import::open("导出.docx", bytes).map_err(|_| Failed::broken("写出来的文件读不回来"))?;
@@ -662,6 +679,9 @@ fn verify(
     let comments = options.comments || options.notes;
     for part in texts.parts.iter().flatten() {
         check::traces(&part.root, revisions, comments)?;
+    }
+    if !was_nested && nested(&texts) {
+        return Err(Failed::broken(NESTED));
     }
     for rel in rels.iter().filter(|one| !one.external) {
         if matches!(rel.kind.as_str(), "header" | "footer")
@@ -936,6 +956,15 @@ mod tests {
                 )
             });
             assert_eq!(failed.why(), Some(ExportFailed::CheckFailed));
+            // 字一个不错，run 里又套了 run：Word 不认。框里的段落本来就在 run 里，不算。
+            for old in ["<w:t>灯塔</w:t>", "<w:t>框里</w:t>"] {
+                let inner = format!("{old}<w:r><w:rPr/></w:r>");
+                let failed = book.broken(SHOWN, |_| (old.into(), inner));
+                assert!(
+                    matches!(&failed, Failed::Refused { detail, .. } if detail == NESTED),
+                    "{failed:?}"
+                );
+            }
         }
     }
 
