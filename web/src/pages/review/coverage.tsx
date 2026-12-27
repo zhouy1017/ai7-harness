@@ -23,7 +23,7 @@ import {
 } from "./data";
 import { Row } from "./overview";
 import type { Preset } from "./start";
-import { Unread } from "./unread";
+import { ListFailed, Unread } from "./unread";
 import { STAGES, UNITS, WHOLE } from "./words";
 
 interface Props {
@@ -115,7 +115,7 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
           </ul>
         </section>
       )}
-      {gaps?.error && <ReadFailed op={gapOp} error={gaps.error} />}
+      <ListFailed says="缺口没有读全。" op={gapOp} list={gaps} />
       {gaps && gaps.unreadable > 0 && (
         <p>有 {gaps.unreadable} 处缺口读不出来，没有列在这里。</p>
       )}

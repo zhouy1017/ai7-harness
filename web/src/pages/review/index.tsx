@@ -3,7 +3,6 @@ import type { ChapterCoverage } from "../../generated/ChapterCoverage";
 import type { Finding } from "../../generated/Finding";
 import type { TaskSummary } from "../../generated/TaskSummary";
 import { useApp, useRead } from "../../shell/context";
-import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
 import { useAct } from "./act";
@@ -12,6 +11,7 @@ import { useAll } from "./data";
 import { Head } from "./head";
 import { Overview } from "./overview";
 import { type Preset, StartBox } from "./start";
+import { ListFailed } from "./unread";
 import "./review.css";
 
 type Tab = "overview" | "coverage";
@@ -82,7 +82,7 @@ export function Page({ session }: { session: Session }) {
         open={(preset) => setStart(preset)}
         see={() => setTab("overview")}
       />
-      {chapters?.error && <ReadFailed op={chapterOp} error={chapters.error} />}
+      <ListFailed says="各章没有读全。" op={chapterOp} list={chapters} />
       {act.state === "unsure" && (
         <p role="alert">
           刚才那一步还不知道办成没有。上面的提示里可以查一下结果。
@@ -119,9 +119,7 @@ export function Page({ session }: { session: Session }) {
       </nav>
       {tab === "overview" ? (
         <>
-          {findings?.error && (
-            <ReadFailed op={findingOp} error={findings.error} />
-          )}
+          <ListFailed says="批注没有读全。" op={findingOp} list={findings} />
           <Overview session={session} findings={findings} chapters={chapters} />
         </>
       ) : (

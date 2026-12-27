@@ -29,7 +29,7 @@ import {
   titlesOf,
   useAll,
 } from "./data";
-import { Unread } from "./unread";
+import { ListFailed, Unread } from "./unread";
 import type { Preset } from "./start";
 import { LEVELS } from "./words";
 
@@ -217,7 +217,10 @@ function Running({
       </div>
       <Unread chapters={chapters} />
       <Segments chapters={chapters} now={now} stopped={stopped} />
-      {orders?.error && <ReadFailed op={orderOp} error={orders.error} />}
+      {/* 只有要说停在哪一章时才读工单。 */}
+      {!running && !finished && (
+        <ListFailed says="停在哪一章还没读全。" op={orderOp} list={orders} />
+      )}
       {why && (
         <p>
           {why.what}

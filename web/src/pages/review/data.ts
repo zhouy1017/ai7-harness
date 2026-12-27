@@ -1,6 +1,6 @@
 // 审阅页读的几份清单，和由它们算出来的数。每个数只在这里算一次，几处用同一份。
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { ChapterCoverage } from "../../generated/ChapterCoverage";
 import type { ChapterId } from "../../generated/ChapterId";
 import type { CoverageState } from "../../generated/CoverageState";
@@ -17,6 +17,8 @@ export interface All<Item> {
   /** 读到底了。 */
   whole: boolean;
   error: ServiceError | undefined;
+  /** 后面某一页没读成时才有：从断的地方接着读。头一页的错归缓存去重新核对。 */
+  again?: (() => void) | undefined;
 }
 
 /**
@@ -31,39 +33,62 @@ export function useAll<Item>(
 ): All<Item> | undefined {
   const { value, version, error } = first;
   const [kept, setKept] = useState<All<Item>>();
+  const [tries, setTries] = useState(0);
+  // 读到哪里了。同一份头一页再来读的时候，从这里接着。
+  const sofar = useRef<{
+    from: Page<Item>;
+    items: Item[];
+    unreadable: number;
+    next: Cursor | null;
+  }>(undefined);
   useEffect(() => {
     if (!value) return;
+    if (sofar.current?.from !== value) {
+      sofar.current = {
+        from: value,
+        items: [...value.items],
+        unreadable: value.unreadable.length,
+        next: value.next,
+      };
+    }
+    const at = sofar.current;
     let current = true;
-    const items = [...value.items];
-    let unreadable = value.unreadable.length;
-    const give = (whole: boolean, failed?: ServiceError) =>
-      current &&
+    const give = (failed?: ServiceError) => {
+      const whole = !at.next;
       setKept((last) =>
         !whole && !failed && last?.whole
           ? last
-          : { items: [...items], unreadable, whole, error: failed },
+          : {
+              items: [...at.items],
+              unreadable: at.unreadable,
+              whole,
+              error: failed,
+            },
       );
+    };
     const readOn = async () => {
-      let { next } = value;
-      give(!next);
-      while (next && current) {
-        const page = await read(next);
-        // 读到一半变了：头一页会跟着换，那时再从头来。
-        if (page?.version !== version) return;
-        items.push(...page!.value.items);
-        unreadable += page!.value.unreadable.length;
-        next = page!.value.next;
-        give(!next);
+      give();
+      while (at.next && current) {
+        const page = await read(at.next);
+        // 换了一份头一页，或者读到一半变了（头一页会跟着换）：那时再从头来。
+        if (!current || page?.version !== version) return;
+        at.items.push(...page!.value.items);
+        at.unreadable += page!.value.unreadable.length;
+        at.next = page!.value.next;
+        give();
       }
     };
-    readOn().catch((caught) => give(false, toFailure(caught).error));
+    readOn().catch((caught) => current && give(toFailure(caught).error));
     return () => {
       current = false;
     };
-  }, [value]);
+  }, [value, tries]);
   // 头一页没核对成：手里有旧份的照摆，同时说清楚。
-  if (!error) return kept;
-  return { items: [], unreadable: 0, whole: false, ...kept, error };
+  if (error) {
+    const held = kept ?? { items: [], unreadable: 0, whole: false };
+    return { ...held, error, again: undefined };
+  }
+  return kept?.error ? { ...kept, again: () => setTries(tries + 1) } : kept;
 }
 
 export type ChapterState = "done" | "gap" | "none";
