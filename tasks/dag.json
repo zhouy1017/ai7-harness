@@ -3255,16 +3255,13 @@
       "allowed_write_paths": [
         "crates/ai7-store/migrations/**",
         "crates/ai7-store/src/migrate/mod.rs",
-        "crates/ai7-store/src/backup/staging.rs",
-        "crates/ai7-store/src/restore/tables.rs",
-        "crates/ai7-store/src/restore/merge.rs",
-        "crates/ai7-store/src/restore/apply.rs",
-        "crates/ai7-store/src/restore/words.rs",
+        "crates/ai7-store/src/backup/**",
+        "crates/ai7-store/src/restore/**",
         "crates/ai7-store/src/lib.rs",
         "crates/ai7-store/src/shelf.rs",
         "crates/ai7-store/src/house.rs",
         "tests/fast/store/**",
-        "tests/fast/backup/mod.rs"
+        "tests/fast/backup/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#§R4a,§R4b,§R4c,§R4d,§R4e,§R4f,~R4 各段之间的交界",
