@@ -2,7 +2,7 @@
 
 use ai7_documents::calc::{Answer, Fine, Method, Note, Scored, change, score};
 use ai7_protocol::{
-    ops::documents::{Conclusion, Grade, RiskLevel, ScoreChange, ScoreEvidence},
+    ops::documents::{Conclusion, Grade, RiskLevel, ScoreChange, ScoreEvidence, UnmatchedScore},
     position::Position,
     work::standard::{Quoted, SetBy},
 };
@@ -636,4 +636,228 @@ fn an_item_answered_twice_counts_as_not_answered() {
     assert!(scored.notes.contains(&Note::MissingGrade {
         item: FIRST.to_owned()
     }));
+}
+
+#[test]
+fn a_new_deduction_next_to_the_overruled_one_is_another_deduction() {
+    let long = || said(2, "这一段太长", &[(2, 0, "他走了很久。他才三岁。")]);
+    let rest = || said(3, "结尾仓促", &[]);
+    let base = answer(
+        Grade::Adequate,
+        Fine::Low,
+        vec![evidence(1, true), long(), rest()],
+    );
+    let after = overrule(&fresh(&base), &[2], true);
+    let good = answer(Grade::Good, Fine::Low, base.items[0].evidence.clone());
+    let rejudged = rewrite(&good, &after);
+    assert_eq!(computed(&rejudged), Some(140));
+    let added = said(4, "年龄前后矛盾", &[(2, 6, "他才三岁。")]);
+    let more = answer(
+        Grade::Weak,
+        Fine::Low,
+        vec![evidence(1, true), long(), rest(), added],
+    );
+    let again = rewrite(&more, &rejudged);
+    assert_eq!(overruled(&again), [false, true, false, false]);
+    assert_eq!(computed(&again), Some(60));
+    assert!(unsure(&again, 4));
+
+    // 引同一句、说另一件事的也一样。
+    let age = said(2, "年龄矛盾", &[(2, 0, "张三今年三岁。")]);
+    let base = with(Grade::Adequate, Fine::Low, age.clone());
+    let after = overrule(&fresh(&base), &[2], true);
+    let mut two = base.clone();
+    two.items[0]
+        .evidence
+        .push(said(3, "人名写错", &[(2, 0, "张三今年三岁。")]));
+    let again = rewrite(&two, &after);
+    assert_eq!(overruled(&again), [false, true, false]);
+    assert_eq!(computed(&again), Some(100));
+    assert!(unsure(&again, 3));
+}
+
+/// 引同一句的两条扣分依据。
+fn crossing(second: &str, third: &str, swapped: bool) -> Vec<ScoreEvidence> {
+    let one = |number, says| said(number, says, &[(2, 0, "他三岁那年独自渡河。")]);
+    let mut pair = vec![one(2, second), one(3, third)];
+    if swapped {
+        pair.reverse();
+    }
+    pair.insert(0, evidence(1, true));
+    pair
+}
+
+const RIVER: &str = "这么小的孩子独自渡河说不通";
+const YEAR: &str = "年份和前一章对不上";
+
+#[test]
+fn rewording_two_deductions_on_the_same_words_moves_no_points() {
+    for (grade, capped_at, lifted_at) in [(Grade::Good, 135, 155), (Grade::Outstanding, 135, 180)] {
+        let fine = if grade == Grade::Good {
+            Fine::Mid
+        } else {
+            Fine::Low
+        };
+        let mut base = answer(grade, fine, crossing(RIVER, YEAR, false));
+        base.items[0].crucial = vec![crucial("q1", &[2])];
+        let first = fresh(&base);
+        assert_eq!(computed(&first), Some(capped_at));
+        let after = overrule(&first, &[2], true);
+        assert_eq!(computed(&after), Some(lifted_at));
+
+        // 一字不差重写，没有什么要记“沿用”的。
+        let same = rewrite(&base, &after);
+        assert_eq!(computed(&same), Some(lifted_at));
+        assert!(!held(&same));
+
+        for swapped in [false, true] {
+            let mut reworded = base.clone();
+            reworded.items[0].evidence = crossing(
+                "三岁的孩子一个人过河，不可信",
+                "和上文写的年份矛盾",
+                swapped,
+            );
+            let again = rewrite(&reworded, &after);
+            assert_eq!(computed(&again), Some(lifted_at), "{grade:?} {swapped}");
+            assert_eq!(overruled(&again).iter().filter(|one| **one).count(), 1);
+            let twice = rewrite(&reworded, &again);
+            assert_eq!(computed(&twice), Some(lifted_at), "{grade:?} {swapped}");
+        }
+
+        // 推翻的那一条这次不列了，留下的那条不替它封顶。
+        let mut alone = base.clone();
+        alone.items[0].evidence.remove(1);
+        let again = rewrite(&alone, &after);
+        assert_eq!(computed(&again), Some(lifted_at), "{grade:?}");
+        assert!(!held(&again));
+    }
+}
+
+#[test]
+fn rewording_after_a_rejudge_keeps_the_points() {
+    let base = answer(Grade::Adequate, Fine::Low, crossing(RIVER, YEAR, false));
+    let after = overrule(&fresh(&base), &[2], true);
+    let good = answer(Grade::Good, Fine::Low, crossing(RIVER, YEAR, false));
+    let rejudged = rewrite(&good, &after);
+    assert_eq!(computed(&rejudged), Some(140));
+    for swapped in [false, true] {
+        let lower = answer(
+            Grade::Weak,
+            Fine::Low,
+            crossing(
+                "三岁的孩子一个人过河，不可信",
+                "和上文写的年份矛盾",
+                swapped,
+            ),
+        );
+        let again = rewrite(&lower, &rejudged);
+        assert_eq!(computed(&again), Some(140), "{swapped}");
+        assert!(!needs_rejudge(&again, FIRST));
+    }
+}
+
+#[test]
+fn a_quote_that_grows_and_then_shrinks_moves_no_points() {
+    let quoting = |start, quote| {
+        with(
+            Grade::Good,
+            Fine::Mid,
+            said(2, "这一段太长", &[(2, start, quote)]),
+        )
+    };
+    let mut scored = fresh(&quoting(0, "他走了很久。"));
+    for next in [
+        quoting(0, "他走了很久。他才三岁。"),
+        quoting(6, "他才三岁。"),
+    ] {
+        scored = rewrite(&next, &scored);
+        assert_eq!(computed(&scored), Some(155));
+        assert!(!needs_rejudge(&scored, FIRST));
+    }
+}
+
+#[test]
+fn an_overruled_reason_that_returns_on_someone_elses_words_is_pointed_out() {
+    let gone = |quotes: &[(u32, u32, &str)]| said(2, "全书没交代凶器去向", quotes);
+    let rushed = said(3, "结尾仓促", &[(4, 0, "天亮了")]);
+    let base = answer(
+        Grade::Adequate,
+        Fine::Low,
+        vec![evidence(1, true), gone(&[]), rushed.clone()],
+    );
+    let after = overrule(&fresh(&base), &[2], true);
+    let back = gone(&[(4, 0, "天亮了")]);
+    for cited in [
+        vec![evidence(1, true), back.clone(), rushed],
+        vec![evidence(1, true), back],
+    ] {
+        let again = rewrite(&answer(Grade::Adequate, Fine::Low, cited), &after);
+        assert_eq!(overruled(&again)[1], false);
+        assert!(unsure(&again, 2));
+    }
+}
+
+#[test]
+fn quoting_only_part_of_an_overruled_deduction_is_pointed_out() {
+    let both = said(
+        2,
+        "两处对不上",
+        &[(2, 0, "他才三岁。"), (3, 0, "他已成年。")],
+    );
+    let after = overrule(&fresh(&with(Grade::Adequate, Fine::Low, both)), &[2], true);
+    let one = said(2, "年龄写错", &[(2, 0, "他才三岁。")]);
+    let again = rewrite(&with(Grade::Adequate, Fine::Low, one), &after);
+    assert_eq!(overruled(&again), [false, false]);
+    assert!(unsure(&again, 2));
+}
+
+#[test]
+fn a_third_listing_between_an_overruled_and_a_standing_twin_is_pointed_out() {
+    let base = answer(
+        Grade::Adequate,
+        Fine::Low,
+        vec![evidence(1, true), evidence(2, false), {
+            let mut twin = evidence(2, false);
+            twin.number = 3;
+            twin
+        }],
+    );
+    let after = overrule(&fresh(&base), &[2], true);
+    let mut more = base.clone();
+    let mut third = evidence(2, false);
+    third.number = 4;
+    more.items[0].evidence.push(third);
+    let again = rewrite(&more, &after);
+    assert_eq!(overruled(&again), [false, true, false, false]);
+    assert!(unsure(&again, 4));
+}
+
+#[test]
+fn the_editors_score_survives_a_change_of_format() {
+    let method = Method::builtin();
+    let edited = change(
+        &method,
+        &fresh(&e4()),
+        &[ScoreChange::Score {
+            item: FIRST.to_owned(),
+            score: Some(165),
+        }],
+    )
+    .unwrap();
+    let mut newer = method.clone();
+    newer.format += 1;
+    let again = score(&newer, &e4(), Some(&edited));
+    assert_eq!(of(&again, FIRST).edited, Some(165));
+}
+
+#[test]
+fn an_unplaced_score_stays_listed_through_later_rewrites() {
+    let mut old = fresh(&e4());
+    old.sheet.unmatched = vec![UnmatchedScore {
+        name: "旧版的一项".to_owned(),
+        score: Some("8".to_owned()),
+        comment: None,
+    }];
+    let again = rewrite(&e4(), &rewrite(&e4(), &old));
+    assert_eq!(again.sheet.unmatched, old.sheet.unmatched);
 }

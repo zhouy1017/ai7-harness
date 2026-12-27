@@ -340,3 +340,41 @@ fn a_missing_or_lone_mark_does_not_hide_words() {
     let filled = fill("他写“渡口很冷。\n\n他又写“船要绕到对岸”。", &source());
     assert!(filled.unverified.is_empty(), "{:?}", filled.unverified);
 }
+
+#[test]
+fn words_after_the_last_straight_mark_of_a_line_are_checked() {
+    for sign in ['"', '＂'] {
+        let filled = fill(&format!("他写{sign}灯灭了。"), &source());
+        assert!(
+            filled.unverified.iter().any(|one| one.contains("灯灭了")),
+            "{sign}"
+        );
+    }
+}
+
+#[test]
+fn the_same_quote_used_again_after_other_words_is_filled_both_times() {
+    let one = mark(1, "s1");
+    let filled = fill(&format!("开头写{one}，结尾又写{one}。"), &source());
+    assert_eq!(filled.text, "开头写渡口很冷。，结尾又写渡口很冷。。");
+    assert_eq!((filled.quotes.len(), filled.dropped), (2, 0));
+}
+
+#[test]
+fn a_blank_line_ends_a_broken_placeholder() {
+    let id = paragraph(1);
+    let draft = format!("甲{{{{quote:{id}:s1\n\n中间这一段是正文。\n\n又一段}}}}乙");
+    let filled = fill(&draft, &source());
+    assert!(
+        filled.text.contains("中间这一段是正文。"),
+        "{}",
+        filled.text
+    );
+}
+
+#[test]
+fn ordinary_single_braces_stay_in_the_text() {
+    let filled = fill("他列了{甲、乙}两样。", &source());
+    assert_eq!(filled.text, "他列了{甲、乙}两样。");
+    assert_eq!(filled.dropped, 0);
+}

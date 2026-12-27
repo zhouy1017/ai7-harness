@@ -6,11 +6,11 @@ use ai7_documents::calc::{
     Method, Relies, Update, affected, change, changed, recomment, splice, updated,
 };
 use ai7_protocol::{
-    ops::documents::{Block, Conclusion, DocumentBody, ScoreChange, Section},
+    ops::documents::{Block, Conclusion, DocumentBody, RiskLevel, ScoreChange, Section},
     work::standard::SetBy,
 };
 
-use super::{KEYS, e4, fresh};
+use super::{KEYS, e4, fresh, risk};
 
 fn section(key: &str, text: &str, set_by: SetBy) -> Section {
     Section {
@@ -237,4 +237,39 @@ fn an_edited_section_is_never_spliced_and_blank_comments_do_not_count() {
     let (sheet, missing) = recomment(&scored.sheet, &wanted, &reply);
     assert_eq!(sheet, scored.sheet);
     assert_eq!(missing, [KEYS[0], KEYS[1]]);
+}
+
+#[test]
+fn a_change_inside_one_grade_still_counts() {
+    let method = Method::builtin();
+    let before = fresh(&e4());
+    // 180 改成 185：总分变了，总档没变。
+    let after = change(
+        &method,
+        &before,
+        &[ScoreChange::Score {
+            item: KEYS[0].to_owned(),
+            score: Some(185),
+        }],
+    )
+    .unwrap();
+    assert_eq!(after.sheet.grade, before.sheet.grade);
+    assert!(changed(&before.sheet, &after.sheet).total);
+
+    // 风险从低变高，复核与否都没变。
+    let mut answer = e4();
+    answer.risks[0] = risk("facts-and-sources", RiskLevel::High);
+    let risky = fresh(&answer);
+    assert_eq!(
+        changed(&before.sheet, &risky.sheet).risks,
+        BTreeSet::from(["facts-and-sources".to_owned()])
+    );
+
+    // 旧评分里没有的项也算改了。
+    let mut fewer = before.sheet.clone();
+    fewer.items.remove(0);
+    assert_eq!(
+        changed(&fewer, &before.sheet).items,
+        BTreeSet::from([KEYS[0].to_owned()])
+    );
 }
