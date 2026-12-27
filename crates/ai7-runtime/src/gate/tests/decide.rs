@@ -1,8 +1,11 @@
+use std::collections::BTreeSet;
+
 use ai7_protocol::{
     ids::{AttemptId, BookId, FindingId, RoundId, RuleId, TaskId, VersionId},
     ops::findings::Standing,
     work::{
         inputs::{Input, ResultRef, Seen},
+        keys::Digest,
         order::{AuthScope, GapWhy, Grant, Work},
         status::{AttemptStage, Denial, Refusal, SendOutcome, UnknownWhy},
     },
@@ -290,11 +293,36 @@ fn only_a_result_that_still_stands_counts_as_checked() {
     assert!(!counts(false, Some(redo)));
 }
 
+/// 一次问好几份旧结果，各判各的，不看这一次找到的是哪一份。
+#[test]
+fn each_old_result_is_judged_on_its_own() {
+    let mut case = case().with_old();
+    let good = case.kept.clone().unwrap();
+    let expired = Kept {
+        valid_until: Some(NOW),
+        ..good.clone()
+    };
+    for found in [None, Some(good.clone()), Some(expired.clone())] {
+        case.kept = found;
+        assert!(good.still_counts(&case.ask()));
+        assert!(!expired.still_counts(&case.ask()));
+    }
+}
+
 fn rule(text: &str) -> Input {
     decisive(Seen::Rule {
         rule: RuleId::random(),
         digest: text_digest(text),
     })
+}
+
+/// 分到的就是这几条。
+fn allot(rules: &[Input]) -> BTreeSet<Digest> {
+    let digest = |one: &Input| match one.read {
+        Seen::Rule { digest, .. } => digest,
+        _ => panic!("{one:?}"),
+    };
+    rules.iter().map(digest).collect()
 }
 
 /// 采纳了一条错别字，旧写法不再命中那条规则：问的还是那件事。仍然有效的照用，
@@ -303,6 +331,7 @@ fn rule(text: &str) -> Input {
 fn a_rule_that_no_longer_hits_does_not_send_the_whole_chapter() {
     let mut setup = Setup::new();
     setup.read = vec![rule("“座”不写成“坐”"), rule("年份用数字")];
+    setup.rules = allot(&setup.read);
     let before = setup.keys();
     let mut checked = Checked::of(before.purpose.clone());
     checked.add(&setup.draft, &setup.spans).unwrap();
@@ -326,6 +355,52 @@ fn a_rule_that_no_longer_hits_does_not_send_the_whole_chapter() {
     setup.spans = all(&setup.draft);
     let cut = checked.cut(&setup.question(), &setup.keys(), false);
     assert_eq!(cut, Ok(Cut::Nothing));
+}
+
+/// 规则一次带不完，同一章分两次问：头一次核过、仍然有效，后几条照样要问，不能说成都核过了。
+/// 只差查哪几条规则的两张专项单也一样，哪怕一条都没有命中；技能的版本里顺手写上了启用的整套，也分得开。
+#[test]
+fn rules_asked_in_another_round_are_not_taken_as_checked() {
+    let rules: Vec<Input> = (0..24).map(|at| rule(&format!("第{at}条"))).collect();
+    let (early, late) = rules.split_at(12);
+    let close = Setup::new();
+    let mut scan = close.clone();
+    let standard = close.order.work.standard().unwrap().clone();
+    scan.order.work = Work::Scan { standard };
+    let mut both = close.clone();
+    both.versions.extend(allot(&rules));
+    for (mut setup, hits) in [(close, 12), (both, 12), (scan.clone(), 1), (scan, 0)] {
+        let ask = |setup: &mut Setup, rules: &[Input], hits: usize| {
+            setup.rules = allot(rules);
+            setup.read = rules[..hits].to_vec();
+            setup.keys()
+        };
+        let checked = |setup: &Setup| {
+            let mut checked = Checked::of(setup.keys().purpose);
+            checked.add(&setup.draft, &setup.spans).unwrap();
+            checked
+        };
+        let first = ask(&mut setup, early, hits);
+        let done = checked(&setup);
+        let second = ask(&mut setup, late, hits);
+        assert_ne!(second.result, first.result);
+        assert_ne!(second.send, first.send);
+        let other = Case::edited(&first, &second, Standing::Keep);
+        assert_eq!(other.verdict(), SEND);
+        assert!(!other.kept.as_ref().unwrap().still_counts(&other.ask()));
+        let cut = done.cut(&setup.question(), &second, false);
+        assert_eq!(cut, Ok(Cut::Whole));
+
+        // 后几条也核过了，编辑采纳了一条，旧写法不再命中：还是那件事，只发改过的那一段。
+        let done = checked(&setup);
+        setup.draft[6].text = text_digest("第6天，渡船来了呀。");
+        let after = ask(&mut setup, late, hits.saturating_sub(1));
+        assert_eq!(after.purpose, second.purpose);
+        let update = Case::edited(&second, &after, Standing::Update);
+        let cut = done.cut(&setup.question(), &after, update.whole());
+        let only = vec![span(&setup.draft, (6, 0), (6, 10))];
+        assert_eq!(cut, Ok(Cut::Only(only)));
+    }
 }
 
 /// 正文以外凭的东西变了，这几段一个字没有改：比过、仍然有效的照用；要更新的整份重查，

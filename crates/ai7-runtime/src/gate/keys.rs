@@ -18,9 +18,11 @@
 //!
 //! | | 算在哪里 | 变了怎么办 |
 //! |---|---|---|
-//! | 编辑定的：标准、原话、豁免、简报 | `purpose` | 是另一件事，没有旧结论 |
+//! | 编辑定的：标准、原话、豁免、简报；没有说分到这一次、却命中了的规则 | `purpose` | 是另一件事，没有旧结论 |
 //! | 从稿件别处、别的步骤来的：事实、某人、某词、没搜到、章节清单、别的结果、这几处以外的段落 | `grounds` | 还是那件事，旧结论算不算数由比对说 |
-//! | 从这几处正文里算出来的：命中的规则 | 都不算 | 那几段的文字已经变了，认得出来 |
+//! | 从这几处正文里算出来的：分到这一次的规则，命中了哪几条 | 都不算 | 那几段的文字已经变了，认得出来 |
+//!
+//! 分到这一次的是哪几条规则（[`Question::rules`]），和技能的版本、第几票一样算在 `purpose` 里。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,13 +58,18 @@ pub struct Question<'a> {
     ///
     /// 豁免和简报照整份工作的给，裁小了也不跟着少给：少一条，问的就是另一件事。复审哪几条候选、
     /// 核哪几处矛盾、专项查哪几个词，要放进来（候选和矛盾算别的步骤的结果），不然两条分不开。
+    /// 查的是哪几条规则，不靠命中的分，靠 `rules`。
     pub read: &'a [Input],
     /// 照改动更新旧结论的才有。
     pub update: Option<Update<'a>>,
-    /// 用到的技能和规则，每份的摘要。技能用 `ai7_skills::core::version_of` 的那个数。
-    ///
-    /// 规则给启用的整套的，不是只给命中的那几条的：命中的跟着正文变，加了一条新规则要靠整套才认得出来。
+    /// 用到的技能，每份的摘要，用 `ai7_skills::core::version_of` 的那个数。
     pub versions: &'a BTreeSet<Digest>,
+    /// 这一次查的是哪几条规则，每条的摘要，正文命中没命中都给。和命中时写进 [`Seen::Rule`] 的是同一个数，
+    /// 管哪里、什么情况下用、让给哪几条，也都要算在这个数里。
+    ///
+    /// 一次查全的，给启用的整套。规则多、同一处分几次查的，或者专项只查几条的，只给分到这一次的：给了整套，
+    /// 没有查过的那几条会当成核过。分好以后，改了稿、裁小了都不重分：多一条少一条，就是另一件事，要整份重发。
+    pub rules: &'a BTreeSet<Digest>,
     pub vote: Vote,
 }
 
@@ -97,7 +104,7 @@ pub struct Keys {
     pub result: ResultKey,
     pub send: SendKey,
     /// 问的是不是同一件事：不看问的是哪几段、稿件现在怎么写，也不看是从头问还是照改动更新。
-    /// 和结果一起存下。
+    /// 同一处分几次查规则的，每一次是一件事。和结果一起存下。
     ///
     /// 改稿以前的结论，它相同的才能拿来用；核过的地方按它分开记，见 [`Checked`](super::Checked)。
     pub purpose: String,
@@ -146,13 +153,18 @@ impl Question<'_> {
             decisive.drop(seen);
             reference.drop(seen);
         }
+        // 查过这几条规则，不等于也查过别的几条。合成一份，混不进技能的那些里去。
+        let mut versions = self.versions.clone();
+        if !self.rules.is_empty() {
+            versions.insert(digest("rules", self.rules));
+        }
         // 给谁看、写哪种文档不同，写出来的就不是一样东西，不能互相顶替。
         let made_for = digest("made_for", &(order.channel, order.document));
         let mut asks = vec![made_for];
         let mut grounds = Vec::new();
         let mut items = BTreeSet::new();
         for seen in decisive.0.values() {
-            match role(seen) {
+            match role(seen, self.rules) {
                 Role::Asked => asks.push(digest("decisive", seen)),
                 Role::Hit => {}
                 Role::Ground => {
@@ -169,7 +181,7 @@ impl Question<'_> {
             work: order.work.kind(),
             target: order.target,
             decisive: asks,
-            versions: self.versions.clone(),
+            versions,
             vote: self.vote,
         };
         let purpose = written("purpose", &result);
@@ -231,21 +243,22 @@ impl Question<'_> {
 
 /// 一样决定性输入，算在哪里。见这个文件开头的表。
 enum Role {
-    /// 编辑定的。
+    /// 编辑定的，和没有说分到这一次、却命中了的规则：说不清以前查过没有，当作另问的。
     Asked,
-    /// 从这几处正文里算出来的。
+    /// 从这几处正文里算出来的：分到这一次的规则里命中了的。
     Hit,
     /// 从稿件别处、别的步骤来的。
     Ground,
 }
 
-const fn role(seen: &Seen) -> Role {
+fn role(seen: &Seen, rules: &BTreeSet<Digest>) -> Role {
     match seen {
         Seen::Standard { .. }
         | Seen::Request { .. }
         | Seen::Exemption { .. }
         | Seen::Brief { .. } => Role::Asked,
-        Seen::Rule { .. } => Role::Hit,
+        Seen::Rule { digest, .. } if rules.contains(digest) => Role::Hit,
+        Seen::Rule { .. } => Role::Asked,
         Seen::Paragraph { .. }
         | Seen::Fact { .. }
         | Seen::Result { .. }

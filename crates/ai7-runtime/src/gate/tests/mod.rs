@@ -81,6 +81,7 @@ struct Setup {
     spans: Vec<Span>,
     read: Vec<Input>,
     versions: BTreeSet<Digest>,
+    rules: BTreeSet<Digest>,
     vote: Vote,
 }
 
@@ -94,6 +95,7 @@ impl Setup {
             draft,
             read: vec![],
             versions: [text_digest("分段细查，第一版")].into(),
+            rules: BTreeSet::new(),
             vote: Vote::FIRST,
         }
     }
@@ -106,6 +108,7 @@ impl Setup {
             read: &self.read,
             update: None,
             versions: &self.versions,
+            rules: &self.rules,
             vote: self.vote,
         }
     }
@@ -115,9 +118,10 @@ impl Setup {
     }
 }
 
-/// 换一样，就不是同一件事了：技能版本、第几票、编辑问的话、审阅标准。
-const OTHER_THINGS: [fn(&mut Setup); 4] = [
+/// 换一样，就不是同一件事了：技能版本、分到哪几条规则、第几票、编辑问的话、审阅标准。
+const OTHER_THINGS: [fn(&mut Setup); 5] = [
     |it| it.versions = BTreeSet::new(),
+    |it| it.rules = [text_digest("年份用数字")].into(),
     |it| it.vote = it.vote.next().unwrap(),
     |it| it.order.asked = Some("专查年份".into()),
     |it| {

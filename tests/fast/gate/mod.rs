@@ -263,6 +263,7 @@ fn one_close_check_from_question_to_the_next_round() {
 
     let mut draft = draft(&CHAPTER);
     let versions = BTreeSet::from([text_digest("细查，第一版")]);
+    let rules = BTreeSet::from(["年份用数字", "书名号不漏"].map(text_digest));
     let trim = |order: &WorkOrder, draft: &[Para], spans: &[Span], checked: &Checked, whole| {
         let question = Question {
             order,
@@ -271,6 +272,7 @@ fn one_close_check_from_question_to_the_next_round() {
             read: &[],
             update: None,
             versions: &versions,
+            rules: &rules,
             vote: Vote::FIRST,
         };
         let keys = question.keys(&VIA).unwrap();
@@ -400,6 +402,9 @@ fn threads_and_order_of_arrival_do_not_change_the_answer() {
         })
         .collect();
     let versions: Vec<Digest> = ["细查", "标点", "体例"].map(text_digest).into();
+    let rules: Vec<Digest> = ["年份用数字", "书名号不漏", "“晓得”照旧"]
+        .map(text_digest)
+        .into();
     let compute = |turn: usize| -> Keys {
         let mut read = read.clone();
         read.rotate_left(turn);
@@ -411,19 +416,15 @@ fn threads_and_order_of_arrival_do_not_change_the_answer() {
             read.reverse();
             spans.reverse();
         }
+        let turned = |all: &[Digest]| all.iter().cycle().skip(turn).take(3).copied().collect();
         Question {
             order: &order,
             draft: &draft,
             spans: &spans,
             read: &read,
             update: None,
-            versions: &versions
-                .iter()
-                .cycle()
-                .skip(turn)
-                .take(3)
-                .copied()
-                .collect(),
+            versions: &turned(&versions),
+            rules: &turned(&rules),
             vote: Vote::FIRST,
         }
         .keys(&VIA)

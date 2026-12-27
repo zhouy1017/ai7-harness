@@ -83,7 +83,9 @@ fn everything_that_decides_the_answer_changes_both_keys() {
     let versions = |setup: &mut Setup| {
         setup.versions = [text_digest("分段细查，第二版")].into();
     };
-    assert_eq!(changed(versions), ANOTHER, "技能和规则的版本");
+    assert_eq!(changed(versions), ANOTHER, "技能的版本");
+    let rules = |setup: &mut Setup| setup.rules = [text_digest("年份用数字")].into();
+    assert_eq!(changed(rules), ANOTHER, "分到哪几条规则");
     let vote = |setup: &mut Setup| setup.vote = setup.vote.next().unwrap();
     assert_eq!(changed(vote), ANOTHER, "第几票");
     let channel = |setup: &mut Setup| setup.order.channel = Channel::Author;
@@ -214,7 +216,7 @@ fn who_does_it_is_only_in_the_send_key() {
 /// 正文以外的决定性输入，每一种变了结果键都不同；底账、邻句这些变了，还是那把键，只记一笔。
 ///
 /// 是不是另一件事、凭的东西变没变，分开看：编辑定的变了是另一件事；从稿件别处来的变了，还是那件事，
-/// 凭的不同了；命中的规则跟着这几段的文字走，两样都不算。
+/// 凭的不同了；分到的规则命中没命中，跟着这几段的文字走，两样都不算。
 #[test]
 fn what_is_asked_and_what_it_rests_on_are_kept_apart() {
     let (one, two) = (text_digest("一"), text_digest("二"));
@@ -254,6 +256,7 @@ fn what_is_asked_and_what_it_rests_on_are_kept_apart() {
     };
     let (mut seen, mut purposes, mut rests) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut setup = Setup::new();
+    setup.rules = [text_digest("年份用数字")].into();
     let bare = setup.keys();
     let not_found = ["怀表", "旧怀表", ""].map(|word| Seen::NotFound { word: word.into() });
     for read in every(one).into_iter().chain(every(two)).chain(not_found) {
@@ -291,6 +294,28 @@ fn what_is_asked_and_what_it_rests_on_are_kept_apart() {
         // 只记录，不丢。
         assert_eq!(keys.read.last(), Some(&reference(read)));
     }
+}
+
+/// 命中了却没有说分到这一次的规则，不当作早就核过：多一条、换一条，都是另一件事。
+#[test]
+fn a_rule_nobody_said_was_asked_is_part_of_the_question() {
+    let mut setup = Setup::new();
+    let mut purpose = |allotted: &[&str], hit: &[Seen]| {
+        setup.rules = allotted.iter().map(|text| text_digest(text)).collect();
+        setup.read = hit.iter().cloned().map(decisive).collect();
+        setup.keys().purpose
+    };
+    let (years, titles) = (rule("年份用数字"), rule("书名号不漏"));
+    let hits = [years.clone(), titles.clone()];
+    let mut seen = BTreeSet::new();
+    for hit in [&hits[..0], &hits[..1], &hits[1..], &hits] {
+        assert!(seen.insert(purpose(&[], hit)), "{hit:?}");
+    }
+    // 只说分到了一条，另一条照样算。
+    let one = purpose(&["年份用数字"], &[]);
+    assert_eq!(purpose(&["年份用数字"], &[years]), one);
+    assert_ne!(purpose(&["年份用数字"], &[titles]), one);
+    assert_ne!(purpose(&["年份用数字"], &hits), one);
 }
 
 /// 一条条问的（复审、核对、专项），问的是哪几条也算“问的是什么”，那几条现在的内容不算；
@@ -686,6 +711,21 @@ fn the_way_keys_are_written_stays_the_same() {
     assert_eq!(
         keys.grounds,
         "grounds:1:f001bf3d7d647f237893645d6b96c59c8796ae16c6c2428e476d1400254f2670"
+    );
+    // 分到几条规则的，先给哪一条都一样。
+    setup.rules = [[8; 32].into(), [7; 32].into()].into();
+    let keys = setup.keys();
+    assert_eq!(
+        result_text(&keys.result),
+        "result:1:269cfd8935a9de4b003704a920807dd0b6fcd1184fff4be97cb8e84e898aa065"
+    );
+    assert_eq!(
+        send_text(&keys.send),
+        "send:1:8483f7f535766ac133857e747d9bfdc684ced40d8b505ce69e4eb97801896f84"
+    );
+    assert_eq!(
+        keys.purpose,
+        "purpose:1:8c9460d6379ea539793ac115e3f20bddf6fbbf25bfa90954be678246700f81de"
     );
 }
 
