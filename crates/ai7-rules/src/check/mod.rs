@@ -12,7 +12,7 @@ mod tables;
 pub(crate) use rules::{Precedence, taken};
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
     ops::Range,
 };
 
@@ -27,7 +27,7 @@ use crate::{
     Condition, Kind, Rules,
     context::{Context, Form, Paragraph, Spans, spans},
     level::{allows, effective},
-    matching::{Text, conditions},
+    matching::{Edges, Text, conditions},
     repeat::{Duplicate, duplicates},
     tables::Table,
 };
@@ -309,7 +309,7 @@ pub fn run(job: &Job<'_>, cancelled: &dyn Fn() -> bool) -> Option<Report> {
         .filter(|one| matches!(one.basis, Basis::Rule(_)))
         .map(|one| (one.nth, one.bytes.start, one.bytes.end))
         .collect();
-    let mut boundaries: BTreeMap<usize, BTreeSet<u32>> = BTreeMap::new();
+    let mut boundaries: BTreeMap<usize, Edges> = BTreeMap::new();
     let mut candidates = Vec::new();
     for mut one in raw {
         if cancelled() {
@@ -351,14 +351,9 @@ pub fn run(job: &Job<'_>, cancelled: &dyn Fn() -> bool) -> Option<Report> {
             one.basis,
             Basis::Table { entry: Some(_), .. } | Basis::Rule(_)
         ) && {
-            let edges = boundaries.entry(one.nth).or_insert_with(|| {
-                lexicon
-                    .words(&view.paragraph.text)
-                    .iter()
-                    .flat_map(|word| [word.start, word.end])
-                    .collect()
-            });
-            !edges.contains(&at.start) || !edges.contains(&at.end)
+            let edges = boundaries.entry(one.nth);
+            let edges = edges.or_insert_with(|| Edges::new(&lexicon, &view.paragraph.text));
+            !edges.hold(&at)
         };
         let collapsed = ruled
             .kept(one.nth, &one.bytes)

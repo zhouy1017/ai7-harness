@@ -1,9 +1,9 @@
 //! 规则管不管得到一处，和几处都要用的位置换算。
 
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 
 use ai7_protocol::position::Position;
-use ai7_text::utf16_len;
+use ai7_text::{Lexicon, utf16_len};
 
 use crate::{
     Condition, Kind, Rule,
@@ -36,6 +36,27 @@ impl<'a> Text<'a> {
             start: self.units[range.start],
             end: self.units[range.end],
         }
+    }
+}
+
+/// 一段里每个词的两头。
+pub(crate) struct Edges(BTreeSet<u32>);
+
+impl Edges {
+    pub fn new(lexicon: &Lexicon, text: &str) -> Self {
+        let words = lexicon.words(text);
+        let edges = words.iter().flat_map(|word| [word.start, word.end]);
+        Self(edges.collect())
+    }
+
+    /// 两头都在词的边界上。
+    pub fn hold(&self, at: &Position) -> bool {
+        self.0.contains(&at.start) && self.0.contains(&at.end)
+    }
+
+    /// 跨在两个词上，只是几个字碰巧连在一起：“两手机械地”里的“手机”。“手机短信”是一个词，不算。
+    pub fn cross(&self, at: &Position) -> bool {
+        !self.hold(at) && self.0.range(at.start + 1..at.end).next().is_some()
     }
 }
 

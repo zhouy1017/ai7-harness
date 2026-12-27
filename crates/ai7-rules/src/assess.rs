@@ -5,9 +5,10 @@
 //! 1. 当代标准要有正面证据：1979 年以后的落款，或者民国时还没有的事物说得够多；又没有旧痕迹。
 //!    落款只管它所在的那一章。只有“她、它、吗、哪”的，最多定到轻度规范。
 //! 2. 两样以上旧痕迹，或者回目、文言，或者篇末写明的早年落款，定原貌保留。一样旧痕迹取轻度规范。
-//! 3. 写作年代只看书末、篇末的落款；几处对不上就空着，都写进依据。
-//! 4. 自己有正面证据的章另定当代标准，剩下的合起来看，定的就是全书那一份。全书定得比较严时，
-//!    自己有旧痕迹的章也另定。
+//! 3. 写作年代只看书末、篇末写明的落款。别处还有对不上的日期，或者正文说到了那时没有的事物，
+//!    就空着；看到的年份都写进依据。
+//! 4. 自己有正面证据的章另定当代标准，剩下的合起来看，定的就是全书那一份：只剩一张扉页的，
+//!    全书就是今天写的。全书定得比较严时，自己有旧痕迹的章也另定。
 //!
 //! 作者是谁不看，注释不看：注释常是后人加的。数都在 `tuning.rs`。
 
@@ -23,14 +24,15 @@ use ai7_protocol::{
         Basis, Level, PartStandard, Quoted, ReviewStandard, SetBy, Standard, StandardPart,
     },
 };
+use ai7_text::Lexicon;
 
 use crate::{
-    colophon::{self, digit},
+    colophon::{self, Stands, digit},
     context::{Context, Form, Paragraph, is_verse, spans},
-    matching::Text,
+    matching::{Edges, Text},
     tuning::{
         CLASSICAL_PER_THOUSAND, CLASSICAL_TIMES, EARLY_BEFORE, OLD_KINDS, OLD_TIMES, RETURNS,
-        TITLE_CHARS, TODAY_FROM, TODAY_KINDS, TODAY_SLICE,
+        TITLE_CHARS, TITLE_PAGE_CHARS, TODAY_FROM, TODAY_KINDS, TODAY_SLICE, TODAY_SLICES,
     },
 };
 
@@ -132,14 +134,17 @@ struct Trace {
     at: Quoted,
 }
 
-/// 一行日期。
+/// 一行日期里的一个年份。
 #[derive(Clone)]
 struct Dated {
     year: u16,
-    /// 在篇末，后面再没有正文。
+    /// 在篇末，后面没有成句的正文。
     closing: bool,
-    /// 括起来的，或者写着“写于、记于、改定”：不在篇末，也可能是哪一篇的落款。
+    /// 不在篇末，也像是哪一篇的落款。
     signed: bool,
+    /// 这一行里还有年份没读出来。
+    partial: bool,
+    stands: Stands,
     at: Quoted,
 }
 
@@ -152,8 +157,8 @@ struct Seen {
     todays: Vec<(&'static str, Quoted)>,
     /// 说得够多：样数够，又散在大半的正文里。
     todays_enough: bool,
-    /// 有正文，不只是书名、作者名。
-    prose: bool,
+    /// 一共多少字。
+    chars: usize,
 }
 
 impl Seen {
@@ -172,7 +177,8 @@ impl Seen {
 
     /// 单看这一章，是不是今天写的。
     fn written_today(&self) -> bool {
-        self.nothing_old() && (self.todays_enough || self.dates.iter().any(|one| one.closing))
+        let signed = |one: &Dated| one.stands == Stands::Colophon;
+        self.nothing_old() && (self.todays_enough || self.dates.iter().any(signed))
     }
 
     /// 没有单独成立的章以后，剩下的合起来定哪一档。落款各管各的章，在这里只有早年的还算数。
@@ -192,20 +198,29 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
     let sections = sections(paragraphs);
     let each: Vec<Seen> = sections.iter().map(|one| look([one])).collect();
     let today: Vec<bool> = each.iter().map(Seen::written_today).collect();
-    // 除了今天写的章，只剩书名、作者名，全书就是今天写的。
-    let left = |(one, today): (&Seen, &bool)| one.prose && !today;
-    let wholly = today.contains(&true) && !each.iter().zip(&today).any(left);
+    let left = (0..sections.len()).filter(|nth| !today[*nth]);
+    let left = look(left.map(|nth| &sections[nth]));
+    // 除了今天写的章，只剩一张扉页，全书就是今天写的。
+    let wholly = today.contains(&true) && left.nothing_old() && left.chars <= TITLE_PAGE_CHARS;
     let alone = |nth: usize| !wholly && today[nth];
-    let rest = (0..sections.len()).filter(|nth| !alone(*nth));
-    let rest = look(rest.map(|nth| &sections[nth]));
-    let level = if wholly {
-        Level::Contemporary
+    let (level, rest) = if wholly {
+        (Level::Contemporary, look(&sections))
     } else {
-        rest.level()
+        (left.level(), left)
     };
 
-    let dates: Vec<Dated> = each.iter().flat_map(|one| one.dates.clone()).collect();
-    let written = written(&dates, level, rest.plainly_old());
+    let dates = each.iter().flat_map(|one| {
+        one.dates.iter().map(|date| match date.stands {
+            // 扉页、作者小传上的不是写作时间。
+            Stands::Colophon if one.chars <= TITLE_PAGE_CHARS => Dated {
+                stands: Stands::Unclear,
+                ..date.clone()
+            },
+            _ => date.clone(),
+        })
+    });
+    let dates: Vec<Dated> = dates.collect();
+    let written = written(&dates, level, &rest);
     let mut basis = old_basis(&rest);
     basis.extend(date_basis(&dates, written.as_ref()));
     basis.extend(today_basis(&rest));
@@ -234,7 +249,8 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
         }
         let basis = apart.iter().flat_map(|(_, seen)| {
             let mut basis = old_basis(seen);
-            let signed = seen.dates.iter().filter(|one| one.closing);
+            let signed = seen.dates.iter();
+            let signed = signed.filter(|one| one.stands == Stands::Colophon);
             basis.extend(
                 signed.map(|one| seen_at(format!("这一章落款写于 {} 年", one.year), &one.at)),
             );
@@ -308,40 +324,41 @@ fn seen_at(says: String, at: &Quoted) -> Basis {
     }
 }
 
-/// 落款写明的写作年份。今人的落款只在全书都是今天写的时才算；正文是旧作的，它是别人加的。
-/// 正文自己看不出新旧时，几处落款要是同一个时期的才给，不替看的人挑。
-fn written(dates: &[Dated], level: Level, plainly_old: bool) -> Option<RangeInclusive<u16>> {
-    let mut years: Vec<u16> = dates
+/// 落款写明的写作年份。别处还有一行日期对不上，就空着，不替看的人挑。
+fn written(dates: &[Dated], level: Level, rest: &Seen) -> Option<RangeInclusive<u16>> {
+    // 今天写的书里，早年的日期是故事里的；旧作里，今天的日期是别人加的。
+    let todays = level == Level::Contemporary;
+    let others = |year: u16| match year >= TODAY_FROM {
+        true => !todays && rest.plainly_old(),
+        false => todays,
+    };
+    let dates = dates
         .iter()
-        .filter(|one| one.closing)
-        .map(|one| one.year)
-        .collect();
-    if level != Level::Contemporary {
-        let period = |year: u16| (year < EARLY_BEFORE, year < TODAY_FROM);
-        if plainly_old {
-            years.retain(|year| *year < EARLY_BEFORE);
-        } else if years
-            .iter()
-            .any(|year| *year >= TODAY_FROM || period(*year) != period(years[0]))
-        {
-            return None;
-        }
-    }
-    Some(*years.iter().min()?..=*years.iter().max()?)
+        .filter(|one| one.stands != Stands::Life && !others(one.year));
+    let signed = dates.clone().filter(|one| one.stands == Stands::Colophon);
+    let signed: Vec<u16> = signed.map(|one| one.year).collect();
+    let years = *signed.iter().min()?..=*signed.iter().max()?;
+    let agree = |one: &Dated| !one.partial && years.contains(&one.year);
+    // 1950 到 1978 年的，正文有旧痕迹时，可能是作者改定，也可能是别人校订。
+    let early = *years.end() < EARLY_BEFORE;
+    let between = *years.start() >= EARLY_BEFORE && *years.end() < TODAY_FROM;
+    let sound = todays || rest.todays.is_empty() && (early || between && !rest.plainly_old());
+    (sound && dates.clone().all(agree)).then_some(years)
 }
 
-/// 看到的年份都写出来，同一年的只写一处，先写篇末的。
+/// 看到的年份都写出来，同一年的只写一处，先写落款。
 fn date_basis(dates: &[Dated], written: Option<&RangeInclusive<u16>>) -> Vec<Basis> {
     let mut known = BTreeSet::new();
     let mut basis = Vec::new();
-    for closing in [true, false] {
-        for one in dates.iter().filter(|one| one.closing == closing) {
+    for signed in [true, false] {
+        let same = |one: &&Dated| (one.stands == Stands::Colophon) == signed;
+        for one in dates.iter().filter(same) {
             if !known.insert(one.year) {
                 continue;
             }
             let year = one.year;
-            let says = if !closing {
-                format!("正文中间有一行日期是 {year} 年，不当作写作时间")
+            let says = if !signed {
+                format!("有一行日期是 {year} 年，看不准是不是写作时间")
             } else if written.is_some_and(|years| years.contains(&year)) {
                 format!("落款写于 {year} 年")
             } else if year >= TODAY_FROM {
@@ -390,15 +407,20 @@ fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
 
 /// 不知道分章时，这一段是不是一篇的开头。
 fn starts(held: &[&Paragraph]) -> bool {
-    let ends = |text: &str| text.contains(['。', '！', '？', '…', '；']);
+    let ends = |text: &str| {
+        text.contains(['。', '！', '？', '…', '；', '!', '?', ';']) || text.trim().ends_with('.')
+    };
+    // 太长的不是标题，哪怕没有标点。
+    let long = |text: &str| text.trim().chars().count() > TITLE_CHARS;
+    let dated = |text: &str| !colophon::read(text).years.is_empty();
     let title = held[0].text.trim();
     let next = held[1..].iter().find(|one| !one.text.trim().is_empty());
     held[0].form == Form::Heading
         || (!title.is_empty()
             && !ends(title)
-            && title.chars().count() <= TITLE_CHARS
-            && colophon::read(title).0.is_empty()
-            && next.is_some_and(|one| ends(&one.text) && colophon::read(&one.text).0.is_empty()))
+            && !long(title)
+            && !dated(title)
+            && next.is_some_and(|one| (ends(&one.text) || long(&one.text)) && !dated(&one.text)))
 }
 
 /// 一样东西出现了几处，第一处在哪。
@@ -433,11 +455,26 @@ fn look<'a>(sections: impl IntoIterator<Item = &'a Section<'a>>) -> Seen {
     let (mut returns, mut classical) = (Found::default(), Found::default());
     // 每一种写法：旧的，和今天的有几处。
     let mut ways = [(); WAYS.len()].map(|()| (Found::default(), 0));
-    // 第几段里说到了今天的事物。
-    let mut slices = BTreeSet::new();
+    // 在第几个字说到了今天的事物。
+    let mut told = Vec::new();
+    let lexicon = Lexicon::new([""; 0]);
     for section in sections {
-        let end = colophon::begins(&section.held);
-        for (nth, paragraph) in section.held.iter().enumerate() {
+        for date in colophon::dates(&section.held) {
+            let text = section.held[date.nth].text.as_str();
+            let at = Text::new(section.held[date.nth]).position(0..text.len());
+            seen.dates.extend(date.line.years.iter().map(|year| Dated {
+                year: *year,
+                closing: date.closing,
+                signed: date.line.signed,
+                partial: date.line.partial,
+                stands: date.stands,
+                at: Quoted {
+                    at,
+                    quote: text.to_owned(),
+                },
+            }));
+        }
+        for paragraph in &section.held {
             let text = paragraph.text.as_str();
             let view = LazyCell::new(|| Text::new(paragraph));
             let quoted = |range: Range<usize>| Quoted {
@@ -467,29 +504,26 @@ fn look<'a>(sections: impl IntoIterator<Item = &'a Section<'a>>) -> Seen {
             if is_return(text) {
                 returns.add(|| quoted(0..text.len()));
             }
+            let edges = LazyCell::new(|| Edges::new(&lexicon, text));
             for word in TODAYS {
                 for (byte, _) in text.match_indices(word) {
-                    slices.insert((chars + text[..byte].chars().count()) / TODAY_SLICE);
+                    if edges.cross(&view.position(byte..byte + word.len())) {
+                        continue;
+                    }
+                    told.push(chars + text[..byte].chars().count());
                     if !seen.todays.iter().any(|(known, _)| *known == word) {
                         seen.todays.push((word, quoted(clause(text, byte))));
                     }
                 }
             }
-            if paragraph.form == Form::Prose {
-                let (years, signed) = colophon::read(text);
-                seen.dates.extend(years.into_iter().map(|year| Dated {
-                    year,
-                    closing: nth >= end,
-                    signed,
-                    at: quoted(0..text.len()),
-                }));
-            }
-            seen.prose |= paragraph.form != Form::Heading && text.contains(['。', '！', '？']);
             chars += text.chars().count();
         }
     }
+    seen.chars = chars;
+    let slice = TODAY_SLICE.min(chars.div_ceil(TODAY_SLICES)).max(1);
+    let slices: BTreeSet<usize> = told.iter().map(|at| at / slice).collect();
     seen.todays_enough =
-        seen.todays.len() >= TODAY_KINDS && slices.len() * 2 > chars.div_ceil(TODAY_SLICE);
+        seen.todays.len() >= TODAY_KINDS && slices.len() * 2 > chars.div_ceil(slice);
 
     let dense = CLASSICAL_TIMES.max((chars * CLASSICAL_PER_THOUSAND).div_ceil(1000));
     let returns = returns.trace(RETURNS, "章回小说的回目", None);

@@ -143,10 +143,163 @@ fn things_of_today_said_all_through_the_book_are_proof() {
         assert_eq!(judged(&texts).0, Level::Light, "{places:?}");
         assert!(titles(&texts).is_empty(), "{places:?}");
     }
+    // 中间夹着一处像落款的早年日期，看不准，不定当代。
+    for early in ["（一九三七年十月。）", "一九三七年十月三日。"] {
+        let texts = after(&enough, &[(60, early)]);
+        assert_eq!(judged(&texts), (Level::Light, None), "{early}");
+    }
     // 去掉落了款的最后一章，前面的照样够，那行落款就是全书的。
     let texts = signed(after(&enough, &[(40, one)]), TODAY);
     assert_eq!(judged(&texts), (Level::Contemporary, Some(2022..=2022)));
     assert!(titles(&texts).is_empty());
+}
+
+#[test]
+fn a_thing_of_today_counts_only_as_a_word_of_its_own() {
+    let texts = book(ZHAOHUA);
+    let joined = "他两手机械地搓着。她稍微信了几分。这里要提高铁路的运价。";
+    let found = assess(&after(&texts, &[(20, joined)]));
+    for word in ["手机", "微信", "高铁"] {
+        assert!(!says(&found, word), "{word}");
+    }
+    // “手机短信”在词典里是一个词。
+    let found = assess(&after(&texts, &[(20, "他看完手机短信，坐高铁走了。")]));
+    assert!(says(&found, "手机") && says(&found, "高铁"));
+}
+
+/// 自拟的三首旧诗，一句一行，不加标点，也没有数字。
+fn poems() -> Vec<Paragraph> {
+    let poems = [
+        [
+            "夜泊",
+            "江上孤舟夜未眠",
+            "渔灯数点隔寒烟",
+            "故人书到无来处",
+            "几片芦花落枕边",
+        ],
+        [
+            "秋砧",
+            "谁家砧杵送秋声",
+            "月过中庭分外明",
+            "欲寄寒衣无觅处",
+            "雁行远去不堪听",
+        ],
+        [
+            "旧宅",
+            "门前老柳半枯黄",
+            "燕子归来认短墙",
+            "多少年来人事改",
+            "苔痕依旧上回廊",
+        ],
+    ];
+    poems.map(|one| chapter(one[0], &one[1..])).concat()
+}
+
+/// 开头几章，每个字换一换，换成空的就是去掉。
+fn recast(name: &str, change: impl Fn(char) -> Option<char>) -> Vec<Paragraph> {
+    let mut texts: Vec<_> = chapters(&book(name))
+        .into_iter()
+        .take(8)
+        .flatten()
+        .collect();
+    for one in &mut texts {
+        one.text = one.text.chars().filter_map(&change).collect();
+    }
+    texts
+}
+
+#[test]
+fn an_old_work_without_full_stops_is_still_the_text_of_the_book() {
+    const RULIN: &str = "wujingzi-rulin-waishi.docx";
+    let bare = |one| (!"，。！？；：、…—“”‘’（）《》".contains(one)).then_some(one);
+    let half = |one| {
+        Some(match one {
+            '，' => ',',
+            '。' => '.',
+            '！' => '!',
+            '？' => '?',
+            _ => one,
+        })
+    };
+    let front = chapter("前言", &["这本书初版于许多年前。", "文字一律照旧。", TODAY]);
+    let back = chapter("编后记", &["手机、电脑、网络都有了。", "编者", TODAY]);
+    // 没有写日期的导读，说到今天的事物。
+    let guide = chapter("导读", &["放下手机，关掉电脑，离开网络，读一读他。"]);
+    for (name, old, level) in [
+        ("儒林外史，白文", recast(RULIN, bare), Level::Original),
+        ("儒林外史，半角", recast(RULIN, half), Level::Original),
+        ("朝花夕拾，半角", recast(ZHAOHUA, half), Level::Original),
+        ("旧诗", poems(), Level::Light),
+    ] {
+        let alone = assess(&old);
+        assert_eq!(alone.standard.book.level, level, "{name}");
+        let count = |found: &Assessment| {
+            let none = rules(Vec::new());
+            let report = check_with(&old, &found.standard, &none, &usual_tables(), &[]);
+            report.candidates.len()
+        };
+        let wanted = count(&alone);
+        for (added, texts) in [
+            ("前言", [front.clone(), old.clone()].concat()),
+            ("编后记", [old.clone(), back.clone()].concat()),
+            ("两头", [front.clone(), old.clone(), back.clone()].concat()),
+            ("导读", [guide.clone(), old.clone()].concat()),
+        ] {
+            let found = assess(&texts);
+            assert_eq!(
+                judged(&texts),
+                (level, alone.written.clone()),
+                "{name} {added}"
+            );
+            assert_eq!(count(&found), wanted, "{name} {added}");
+            assert_eq!(judged(&flat(&texts)).0, level, "{name} {added} 没有章号");
+        }
+    }
+}
+
+#[test]
+fn what_is_added_after_an_old_piece_does_not_reach_back_over_it() {
+    // 只留整段的：短短一句对白，没有章号时会当成标题，把这一篇切碎。
+    let mut piece = respelled(only(undated(), "五猖会"), "");
+    piece.retain(|one| one.form == Form::Heading || one.text.chars().count() > 40);
+    let long = "这一回的校订到此为止，凡是与初版不同的地方都写在各篇的后面。";
+    // 没有章号；连编后记也没有标点，或者全是半角的。
+    for (note, comma, stop) in [
+        (long, "，", "。"),
+        (long, "", ""),
+        ("校订到此为止。", ",", "."),
+    ] {
+        let back = chapter("编后记", &[note, "编者", TODAY]);
+        let mut texts = flat(&[piece.clone(), back].concat());
+        for one in &mut texts {
+            one.text = one.text.replace('，', comma);
+            one.text = one.text.replace(['。', '！', '？', '…', '；'], stop);
+        }
+        assert_eq!(judged(&texts), (Level::Light, None), "{note}{stop}");
+    }
+    // 篇末提到今天的一年，说的不是写作。
+    for line in ["1990年 逝世", "二〇〇五年 校"] {
+        let texts = signed(piece.clone(), line);
+        assert_eq!(judged(&texts), (Level::Light, None), "{line}");
+    }
+}
+
+#[test]
+fn a_book_of_today_may_have_a_title_page_but_not_an_early_date_on_it() {
+    let sample = book("sample1.docx");
+    let each = after(&sample, &[(49, "二〇二二年五月，写于武汉。")]);
+    let texts = signed(each, "二〇二三年三月，写于北京。");
+    let page = chapter("旧事", &["长篇小说", "某某 著"]);
+    let found = judged(&[page, texts.clone()].concat());
+    assert_eq!(found, (Level::Contemporary, Some(2022..=2023)));
+
+    let page = chapter("题词", &["献给外祖父", "一九三七年冬"]);
+    let texts = [page, texts].concat();
+    let found = assess(&texts);
+    assert_eq!(judged(&texts), (Level::Original, None));
+    assert_eq!(titles(&texts), ["壹", "贰"]);
+    let years = ["1937", "2022", "2023"];
+    assert!(years.iter().all(|year| says(&found, year)));
 }
 
 #[test]
@@ -353,6 +506,15 @@ fn a_colophon_is_read_in_the_ways_people_write_it() {
         ("１９３２年秋，于上海", 1932, 1932),
         ("一九四〇年十二月二十日，香港完稿。", 1940, 1940),
         ("一九三二年初稿，一九三六年改定。", 1932, 1936),
+        ("一九三二年十月八日晚", 1932, 1932),
+        ("1926-1936", 1926, 1936),
+        ("一九二六—一九二七", 1926, 1927),
+        ("（1926——1936。）", 1926, 1936),
+        ("1926～1936年", 1926, 1936),
+        ("1926 至 1936 年间", 1926, 1936),
+        ("1926.10-1927.3", 1926, 1927),
+        ("民国十五年至二十五年，写于上海。", 1926, 1936),
+        ("民国十五至十六年", 1926, 1927),
     ] {
         assert_eq!(read(line), Some(from..=to), "{line}");
     }
@@ -366,6 +528,20 @@ fn a_colophon_is_read_in_the_ways_people_write_it() {
         "一九三二年十月初版。",
         "共1932字。",
         "编号21932.10",
+        "书号 978710000000012345",
+        // 说的不一定是写作。
+        "1936年 逝世",
+        "1936年10月19日 逝世",
+        "逝世于1936年10月19日",
+        "卒于 1936年",
+        "逝世1936年",
+        "（1881—1936）",
+        "鲁迅（1881—1936）",
+        // 起止年份没有读全。
+        "1926—27年",
+        "1926-27",
+        "写于一九二六、二七年",
+        "民国十五、六年",
         "一九三七年冬，工厂内迁，机器拆成零件，装船溯江而上，沿途炸沉三艘，到重庆时只剩一半，厂史里写在头一页",
     ] {
         assert_eq!(read(line), None, "{line}");
@@ -397,6 +573,103 @@ fn a_chronology_is_not_a_colophon() {
 }
 
 #[test]
+fn the_dates_of_a_life_are_not_the_years_of_writing() {
+    let laocan = book("liue-laocan-youji.docx");
+    let zhaohua = book(ZHAOHUA);
+    let life = [
+        "1881年 出生",
+        "1909年 回国教书",
+        "1918年 发表小说，开始用笔名。",
+        "1936年10月19日 逝世",
+    ];
+    let [born, _, _, died] = life;
+    for rows in [
+        [&life[..], &["（编者辑）"]].concat(),
+        [&life[..], &["编者辑于二〇二二年三月"]].concat(),
+        vec![born, died],
+        vec!["生于1881年", "卒于1936年"],
+        vec!["出生 1881年", "逝世 1936年"],
+        vec!["1881年", "出生", "1936年", "逝世"],
+        vec!["1881年", "1909年", "1936年", "（编者辑）"],
+        vec!["鲁迅（1881—1936）"],
+        vec!["鲁迅", "（1881—1936）"],
+        vec![
+            "鲁迅先生的一生，这里只记首尾两件事，别的见全集。",
+            "卒于 1936年",
+        ],
+        vec![died],
+    ] {
+        let table = chapter("附录年表", &rows);
+        let texts = [laocan.clone(), table.clone()].concat();
+        for texts in [flat(&texts), texts] {
+            assert_eq!(judged(&texts), (Level::Original, None), "{rows:?}");
+            assert!(says(&assess(&texts), "1936"), "{rows:?}");
+        }
+        // 正文写明的照给，或者空着，不把生卒年并进去。
+        let texts = [zhaohua.clone(), table].concat();
+        for texts in [flat(&texts), texts] {
+            let years = judged(&texts).1;
+            assert!(
+                years.is_none() || years == Some(1926..=1927),
+                "{rows:?} {years:?}"
+            );
+        }
+    }
+    // 扉页上的是出版的日子。
+    let page = chapter("呐喊", &["鲁迅", "一九二三年八月"]);
+    let texts = [page, book("luxun-nahan.docx")].concat();
+    assert_eq!(judged(&texts), (Level::Original, None));
+}
+
+#[test]
+fn a_colophon_that_is_no_longer_at_the_end_leaves_the_years_empty() {
+    let note = "注：这里说的是当时的情形，后来的读者未必知道。";
+    // 《呐喊》一九一八、一九一九年的几篇，《朝花夕拾》唯一写着一九二六年的一篇。
+    for (name, years) in [
+        ("luxun-nahan.docx", ["1918", "1919"]),
+        (ZHAOHUA, ["1926"; 2]),
+    ] {
+        let texts = book(name);
+        let places: Vec<(usize, &str)> = (0..texts.len())
+            .filter(|at| {
+                let line = texts[*at].text.trim_start_matches('（');
+                ["一九一八年", "一九一九年", "一九二六年"]
+                    .iter()
+                    .any(|year| line.starts_with(year) && line.chars().count() < 20)
+            })
+            .map(|at| (at, note))
+            .collect();
+        assert!(!places.is_empty(), "{name}");
+        let noted = after(&texts, &places);
+        for texts in [flat(&noted), noted] {
+            let found = assess(&texts);
+            assert_eq!(judged(&texts), (Level::Original, None), "{name}");
+            assert!(years.iter().all(|year| says(&found, year)), "{name}");
+            assert!(!says(&found, "不当作写作时间"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn an_early_colophon_on_a_text_that_knows_today_leaves_the_years_empty() {
+    let sample = book("sample1.docx");
+    let line = "民国二十六年十月三日，写于汉口。";
+    let modern = [(20, "他放下手机，打开电脑。"), (60, "网络断了，高铁停了。")];
+    for texts in [
+        after(&sample, &[(49, line)]),
+        signed(sample.clone(), line),
+        signed(after(&sample, &modern), line),
+        signed(sample, "一九六五年三月，写于汉口。"),
+    ] {
+        let found = assess(&texts);
+        assert_eq!(found.written, None);
+        assert_ne!(found.standard.book.level, Level::Contemporary);
+        assert!(says(&found, "手机"));
+        assert!(says(&found, "1937") || says(&found, "1965"));
+    }
+}
+
+#[test]
 fn years_that_disagree_are_all_shown_and_none_is_picked() {
     // 看不出新旧的正文，一处早年落款，一处今人的。
     let old = respelled(book(ZHAOHUA), "");
@@ -409,9 +682,19 @@ fn years_that_disagree_are_all_shown_and_none_is_picked() {
             .all(|year| says(&found, year))
     );
 
-    let texts = signed(old, "一九五六年三月，改定于北京。");
+    // 有旧痕迹也一样：一九五六年可能是作者改定，也可能是别人校订。
+    for old in [old, book(ZHAOHUA)] {
+        for line in ["一九五六年三月，改定于北京。", "1956年 北京"] {
+            let texts = signed(old.clone(), line);
+            assert_eq!(judged(&texts), (Level::Original, None), "{line}");
+            let found = assess(&texts);
+            assert!(says(&found, "1956") && says(&found, "1927"), "{line}");
+        }
+    }
+
+    // 有旧痕迹、只有这么一处的，也说不准是谁写的。
+    let texts = signed(undated(), "一九五六年三月，改定于北京。");
     assert_eq!(judged(&texts), (Level::Original, None));
-    assert!(says(&assess(&texts), "1956"));
 
     // 当代稿里夹着早年的信：不说它写于 1937 年，也不替人定成 2022 年。
     let sample = book("sample1.docx");
