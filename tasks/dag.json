@@ -1565,6 +1565,9 @@
         "tests/fast/r2/marks.rs",
         "tests/fast/versions/**",
         "tests/fast/r2/versions.rs",
+        "web/tests/scenarios/editing.spec.ts",
+        "web/src/shell/errorText.ts",
+        "crates/ai7-protocol/src/ops/manuscript.rs",
         "tasks/cards/T-214.md"
       ],
       "read_only_refs": [
@@ -1572,7 +1575,7 @@
         "docs/0.9/srs/functions-a.md#§F-MS-03",
         "docs/0.9/adr/0008-text-positions-owned-by-the-service.md"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast versions:: && pnpm --dir web exec playwright test --project=chromium tests/marks tests/manuscript tests/channel/marks.spec.ts",
+      "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast versions:: && pnpm --dir web exec playwright test --project=chromium tests/marks tests/manuscript tests/channel/marks.spec.ts tests/scenarios/editing.spec.ts",
       "card_path": "tasks/cards/T-223.md",
       "status": "in_progress"
     },
