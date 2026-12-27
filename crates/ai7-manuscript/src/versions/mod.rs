@@ -1,6 +1,7 @@
 //! 稿次、版本与比较。
 //!
-//! 版本是整部稿件在某一刻的样子。段落内容和没动过的章只存一份，存下就不改。
+//! 版本是整部稿件在某一刻的样子，连同当时每条标记在哪里、处置到哪一步。段落内容和没动过的章只存一份，
+//! 存下就不改。
 //! 每一稿（[`rounds`]）收到时的样子也是一个版本。
 //!
 //! 恢复、返回和删掉导错的稿次怎么接，见 [`Change`] 所在的模块。
@@ -8,6 +9,7 @@
 mod compare;
 mod order;
 mod places;
+mod recorded;
 mod removal;
 mod restore;
 mod returning;
@@ -48,8 +50,9 @@ use crate::{
     },
 };
 pub use compare::{compare, compare_chapter};
+pub use recorded::{MarkThen, record_marks};
 pub use removal::{remove_round, round_removal};
-pub use restore::{Change, finish, restore, restore_preview, restores};
+pub use restore::{Change, finish, marks_once_restored, restore, restore_preview, restores};
 pub use returning::{return_back, return_preview};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -80,9 +83,10 @@ pub struct NewVersion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Content {
-    /// 现在的稿件。`text` 是看到的“正文与结构”分区版本，变了就不存，免得存下的不是编辑看到的。
+    /// 现在的稿件，连同现在的标记。`text` 是看到的“正文与结构”分区版本，变了就不存，免得存下的不是编辑
+    /// 看到的。
     Current { text: DataVersion },
-    /// 给出全部的段，按先后，正文和脚注各排各的。旧库的版本用它。
+    /// 给出全部的段，按先后，正文和脚注各排各的。旧库的版本用它。那时的标记是什么样子不知道，不记。
     Given(Vec<Paragraph>),
 }
 
@@ -99,8 +103,16 @@ pub struct Version {
 pub fn save(write: &mut Write<'_>, new: &NewVersion) -> Result<(), ServiceError> {
     let book = book_of(write, new.manuscript)?;
     expect(write, Area::Versions, new.base)?;
-    let all = new.content.read(write, new.manuscript)?;
-    store(write, new.manuscript, &new.info, &all, new.created_at)?;
+    let (all, marks) = new.content.read(write, new.manuscript)?;
+    let marks = marks.as_deref();
+    store(
+        write,
+        new.manuscript,
+        &new.info,
+        &all,
+        marks,
+        new.created_at,
+    )?;
     write.touch(book, Area::Versions)
 }
 
@@ -127,18 +139,23 @@ pub fn save_named(write: &mut Write<'_>, asked: &SaveVersion) -> Result<(), Serv
     save(write, &new)
 }
 
+/// 要存的段，和知道的话，那时的标记。
+type Read<'a> = (Cow<'a, [Paragraph]>, Option<Vec<MarkThen>>);
+
 impl Content {
     fn read<'a>(
         &'a self,
         write: &Write<'_>,
         manuscript: ManuscriptId,
-    ) -> Result<Cow<'a, [Paragraph]>, ServiceError> {
+    ) -> Result<Read<'a>, ServiceError> {
         match self {
             Self::Current { text } => {
                 expect(write, Area::Text, *text)?;
-                paragraphs::all(write, manuscript).map(Cow::Owned)
+                let all = paragraphs::all(write, manuscript)?;
+                let marks = recorded::now(write, manuscript, &all)?;
+                Ok((Cow::Owned(all), Some(marks)))
             }
-            Self::Given(all) => Ok(Cow::Borrowed(all)),
+            Self::Given(all) => Ok((Cow::Borrowed(all), None)),
         }
     }
 }
@@ -171,12 +188,13 @@ fn laid_out(manuscript: ManuscriptId, all: &[Paragraph]) -> Vec<Laid<'_>> {
     laid.collect()
 }
 
-/// 返回每一段的内容摘要。
+/// 返回每一段的内容摘要。`marks` 是这时的标记，空的是不知道。
 fn store(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
     info: &VersionInfo,
     all: &[Paragraph],
+    marks: Option<&[MarkThen]>,
     created_at: Option<i64>,
 ) -> Result<HashMap<ParagraphId, Hash>, ServiceError> {
     let (characters, count) = paragraphs::count(all);
@@ -202,7 +220,9 @@ fn store(
         .map_err(not_written)?;
 
     let mut hashes = HashMap::with_capacity(all.len());
-    for (place, laid) in laid_out(manuscript, all).into_iter().enumerate() {
+    let chapters = laid_out(manuscript, all);
+    let marks = marks.map(|marks| recorded::by_chapter(&chapters, marks));
+    for (place, laid) in chapters.into_iter().enumerate() {
         for (paragraph, hash) in &laid.items {
             if hashes.insert(paragraph.id, *hash).is_some() {
                 return Err(refused("the same paragraph twice in one version"));
@@ -250,14 +270,15 @@ fn store(
         }
         write
             .execute(
-                "INSERT INTO version_chapters (version, place, chapter, title, list)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO version_chapters (version, place, chapter, title, list, marks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     info.id.to_string(),
                     place as i64 + 1,
                     laid.chapter,
                     laid.title,
-                    laid.list
+                    laid.list,
+                    marks.as_ref().map(|marks| &marks[place])
                 ],
             )
             .map_err(not_written)?;
@@ -268,11 +289,11 @@ fn store(
 const CHAPTERS_OF: &str =
     "SELECT chapter, title, list FROM version_chapters WHERE version = ?1 ORDER BY place";
 
-/// 一个版本的每一章：章号、章名和内容摘要。两个版本的都相同，就是一模一样。
-fn chapters_of(
-    connection: &Connection,
-    version: VersionId,
-) -> Result<Vec<(String, Option<String>, Hash)>, ServiceError> {
+/// 存下的一章：章号、章名和内容摘要。
+type Kept = (String, Option<String>, Hash);
+
+/// 一个版本的每一章。两个版本的都相同，字就是一模一样。
+fn chapters_of(connection: &Connection, version: VersionId) -> Result<Vec<Kept>, ServiceError> {
     let mut query = connection.prepare_cached(CHAPTERS_OF).map_err(unreadable)?;
     let rows = query
         .query_map([version.to_string()], |row| {
@@ -282,15 +303,24 @@ fn chapters_of(
     rows.collect::<Result<_, _>>().map_err(unreadable)
 }
 
+fn same_text(kept: &[Kept], laid: &[Laid<'_>]) -> bool {
+    let same = |(kept, laid): (&Kept, &Laid<'_>)| {
+        (kept.0.as_str(), kept.1.as_deref(), kept.2)
+            == (laid.chapter.as_str(), laid.title, laid.list)
+    };
+    kept.len() == laid.len() && kept.iter().zip(laid).all(same)
+}
+
 const STARTS_LIKE: &str = "SELECT v.id FROM versions AS v
      JOIN version_chapters AS c ON c.version = v.id AND c.place = 1
      WHERE v.manuscript = ?1 AND c.list = ?2 ORDER BY v.created_at DESC, v.seq DESC";
 
-/// 和这个样子一模一样的一版，有几版的给最近的。
+/// 和这个样子一模一样的一版，连标记也一样，有几版的给最近的。`marks` 是每一章要记下的标记。
 fn twin(
     connection: &Connection,
     manuscript: ManuscriptId,
     laid: &[Laid<'_>],
+    marks: &[String],
 ) -> Result<Option<VersionId>, ServiceError> {
     let alike: Vec<String> = {
         let mut query = connection.prepare_cached(STARTS_LIKE).map_err(unreadable)?;
@@ -303,11 +333,8 @@ fn twin(
     };
     for id in alike {
         let id = parse(&id)?;
-        let chapters = chapters_of(connection, id)?;
-        let same = |(old, new): (&(String, Option<String>, Hash), &Laid<'_>)| {
-            (old.0.as_str(), old.1.as_deref(), old.2) == (new.chapter.as_str(), new.title, new.list)
-        };
-        if chapters.len() == laid.len() && chapters.iter().zip(laid).all(same) {
+        if same_text(&chapters_of(connection, id)?, laid) && recorded::same(connection, id, marks)?
+        {
             return Ok(Some(id));
         }
     }

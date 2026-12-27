@@ -26,7 +26,7 @@ use ai7_manuscript::{
     paragraphs::{self, ChangeParagraphs, Paragraph, ParagraphChange},
     record, tally,
     versions::{
-        Content,
+        self, Content,
         rounds::{self, NewRound, Origin, RoundInfo, Source},
     },
 };
@@ -858,6 +858,7 @@ impl Draft {
         let Value::Object(report) = report else {
             unreachable!("回执是一个对象");
         };
+        let received = VersionId::random();
         let round = NewRound {
             manuscript,
             base: version(write, None, Area::Versions)?,
@@ -869,7 +870,7 @@ impl Draft {
                     converted: kept.converted,
                     ..self.source.clone()
                 }),
-                version: VersionId::random(),
+                version: received,
                 report,
             },
             number: None,
@@ -899,7 +900,8 @@ impl Draft {
             };
             ai7_marks::change(write, &change)?;
         }
-        Ok(())
+        // 收稿那一版先存，标记要指着它的稿次，只能后写。写齐了再补记进去。
+        versions::record_marks(write, manuscript, received)
     }
 }
 

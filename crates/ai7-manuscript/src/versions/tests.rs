@@ -24,6 +24,7 @@ fn no_query_scans_a_whole_table() {
     let queries = [
         QUERIES,
         compare::QUERIES,
+        recorded::QUERIES,
         removal::QUERIES,
         restore::QUERIES,
         returning::QUERIES,

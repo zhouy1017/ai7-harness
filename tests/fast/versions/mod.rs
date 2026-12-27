@@ -1,20 +1,27 @@
 //! 稿次、版本、比较、恢复、返回和删除导错的稿次：字不丢，处置对得上，只逆转该逆转的。
 //!
-//! 随机序列在 `random`，种子是固定的。
+//! 随机序列在 `random` 和 `recorded`，种子是固定的。
 
 mod comparing;
+mod following;
+mod merged;
 mod random;
+mod recorded;
+mod recording;
 mod removing;
 mod restoring;
 mod returning;
 mod saving;
 
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
 use ai7_manuscript::{
     edit::{self, Edited},
     paragraphs::{Paragraph, Part},
-    versions::{self, Change, VersionKind},
+    versions::{
+        self, Change, Content, MarkThen, VersionKind,
+        rounds::{self, NewRound, RoundInfo},
+    },
 };
 use ai7_marks::{Anchor as Place, Decision, MarkChange, NewMark, Source, State};
 use ai7_protocol::{
@@ -22,10 +29,12 @@ use ai7_protocol::{
     ids::*,
     message::{Area, DataVersion},
     ops::{
+        backup::BackupScope,
         manuscript::{
             Anchor, Anchored, Chapter, CommitEdit, EditChange, EditHistory, EditKind, Half,
             NewParagraph, ReadEditHistory, TextChange, UndoEdit,
         },
+        restore::MergeSide,
         versions::{
             self as wire, ReadRestorePreview, ReadRestores, ReadReturnPreview, ReadVersions,
             RestorePreview, RestoreVersion, ReturnFromRestore, ReturnPreview, SaveVersion,
@@ -33,10 +42,19 @@ use ai7_protocol::{
     },
     position::Position,
 };
-use ai7_store::queue::{Write, version};
+use ai7_store::{
+    backup::{self, IfDamaged, Scope},
+    not_written,
+    queue::{DataDir, Write, version},
+    restore::Package,
+    shelf::Shelf,
+};
 use serde_json::Value;
 
-use crate::manuscript::Fixture;
+use crate::{
+    manuscript::Fixture,
+    restore::{WORK, go},
+};
 
 /// 一本书，照服务的样子写：正文、标记和账在同一次写入里。
 struct Book {
@@ -131,7 +149,15 @@ impl Book {
     }
 
     fn undo_last(&self) -> Result<(), ErrorKind> {
-        let (manuscript, undoes) = (self.manuscript, self.history().undo.unwrap().intent);
+        self.step_back(self.history().undo.unwrap().intent)
+    }
+
+    fn redo_last(&self) -> Result<(), ErrorKind> {
+        self.step_back(self.history().redo.unwrap().intent)
+    }
+
+    fn step_back(&self, undoes: IntentId) -> Result<(), ErrorKind> {
+        let manuscript = self.manuscript;
         self.write(move |write| {
             let asked = UndoEdit {
                 manuscript,
@@ -205,6 +231,35 @@ impl Book {
             Ok(id)
         })
         .unwrap()
+    }
+
+    /// 改写一条建议的改法，处置不动。
+    fn rewrite(&self, mark: MarkId, words: &str) {
+        let (manuscript, words) = (self.manuscript, words.to_owned());
+        self.write(move |write| {
+            let now = ai7_marks::get(write, mark)?;
+            let before = ai7_marks::snapshot(write, mark)?;
+            let edited = Edited::marks_only(write, manuscript, IntentId::random(), EditKind::Mark)?;
+            let change = ai7_marks::ChangeMarks {
+                manuscript,
+                base: version(write, None, Area::Marks)?,
+                changes: vec![MarkChange::Rewrite {
+                    mark,
+                    kind: now.kind,
+                    replacement: Some(words.clone()),
+                    body: now.body,
+                }],
+            };
+            ai7_marks::change(write, &change)?;
+            let step = edit::MarkStep {
+                mark,
+                paragraph: now.position.paragraph,
+                before,
+                after: ai7_marks::snapshot(write, mark)?,
+            };
+            edit::log(write, &edited, &[step])
+        })
+        .unwrap();
     }
 
     /// 处置一条。接受修改建议的，在同一次写入里改稿，和标记栏将来的做法一样。
@@ -445,6 +500,183 @@ impl Book {
         })
     }
 
+    /// 照导入的次序收下现在的稿件：先记这一稿和收到时的那一版，再写作者带来的修订，
+    /// 最后把标记补记到那一版里。返回那一版。
+    fn received(&self, revisions: &[(MarkId, Position, String)]) -> VersionId {
+        let (manuscript, id) = (self.manuscript, VersionId::random());
+        let round = RoundId::random();
+        let marks: Vec<_> = revisions
+            .iter()
+            .map(|(mark, position, words)| NewMark {
+                id: *mark,
+                kind: ai7_marks::Kind::Suggestion,
+                anchor: Place::At(*position),
+                replacement: Some(words.clone()),
+                body: None,
+                finding: None,
+                round: Some(round),
+                source: Source::Author {
+                    name: "自拟".into(),
+                },
+                created_at: None,
+            })
+            .collect();
+        self.write(move |write| {
+            let text = version(write, None, Area::Text)?;
+            let new = NewRound {
+                manuscript,
+                base: version(write, None, Area::Versions)?,
+                info: RoundInfo {
+                    id: round,
+                    name: None,
+                    source: None,
+                    version: id,
+                    report: serde_json::Map::new(),
+                },
+                number: None,
+                content: Content::Current { text },
+                received_at: None,
+                origins: vec![],
+            };
+            rounds::add(write, &new)?;
+            let add = ai7_marks::AddMarks {
+                manuscript,
+                text,
+                marks: marks.clone(),
+            };
+            ai7_marks::add(write, &add)?;
+            versions::record_marks(write, manuscript, id)
+        })
+        .unwrap();
+        id
+    }
+
+    /// 这台现在的整个库，打成一个包。
+    fn package(&self) -> std::path::PathBuf {
+        let to = ai7_tests::new_data_dir().join("包.zip");
+        let shelf = &self.fixture.shelf;
+        backup::write(shelf, Scope::Library, &to, IfDamaged::Stop, &mut |_| {
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        to
+    }
+
+    /// 另一台电脑：把这台现在的库整个恢复过去。
+    fn copy(&self) -> Self {
+        let path = ai7_tests::new_data_dir();
+        let shelf = Shelf::open(Arc::new(DataDir::lock(&path).unwrap()), |_| Ok(()));
+        let package = self.package();
+        let opened = Package::open(&shelf, &package, PackageId::random(), &mut go).unwrap();
+        let done = opened.restore(&shelf, BackupScope::Library, &mut go);
+        done.unwrap();
+        let there = Fixture {
+            path,
+            book: shelf.book(self.fixture.id),
+            shelf,
+            id: self.fixture.id,
+            manuscript: self.manuscript,
+        };
+        drop(opened);
+        Self::of(there).restarted()
+    }
+
+    /// 合并另一台的备份，两边都改过的照 `side` 选。
+    fn merged(self, other: &Self, side: MergeSide) -> Self {
+        let (shelf, package) = (&self.fixture.shelf, other.package());
+        let opened = Package::open(shelf, &package, PackageId::random(), &mut go).unwrap();
+        let seen = opened.preview_merge(shelf, &mut go).unwrap();
+        let done = opened.apply_merge(shelf, &seen, &[], Some(side), WORK, &mut go);
+        done.unwrap();
+        drop(opened);
+        self.restarted()
+    }
+
+    /// 换过整套以后，像服务重启那样重新打开。
+    fn restarted(self) -> Self {
+        let Fixture {
+            path,
+            shelf,
+            book,
+            id,
+            manuscript,
+        } = self.fixture;
+        drop((book, shelf));
+        let shelf = Shelf::open(Arc::new(DataDir::lock(&path).unwrap()), |_| Ok(()));
+        Self::of(Fixture {
+            path,
+            book: shelf.book(id),
+            shelf,
+            id,
+            manuscript,
+        })
+    }
+
+    /// 装作过了这么多秒：已经写下的处置、恢复、版本和稿次都往前挪。
+    fn wait(&self, seconds: i64) {
+        self.write(move |write| {
+            for (table, column) in [
+                ("mark_decisions", "at"),
+                ("restores", "at"),
+                ("versions", "created_at"),
+                ("rounds", "received_at"),
+            ] {
+                // 账不能改，先把拦着的触发器拿掉，改完照原样装回去。
+                let guards: Vec<(String, String)> = write
+                    .prepare(
+                        "SELECT name, sql FROM sqlite_master
+                         WHERE type = 'trigger' AND tbl_name = ?1 AND sql LIKE '%BEFORE UPDATE%'",
+                    )
+                    .and_then(|mut query| {
+                        let rows =
+                            query.query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                        rows.collect()
+                    })
+                    .map_err(not_written)?;
+                for (name, _) in &guards {
+                    write
+                        .execute_batch(&format!("DROP TRIGGER {name}"))
+                        .map_err(not_written)?;
+                }
+                write
+                    .execute_batch(&format!(
+                        "UPDATE {table} SET {column} = {column} - {seconds}"
+                    ))
+                    .map_err(not_written)?;
+                for (_, guard) in &guards {
+                    write.execute_batch(guard).map_err(not_written)?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 装作这一版是早先的程序存的：没有记过标记。
+    fn forget(&self, version: VersionId) {
+        self.fixture.sql(&format!(
+            "UPDATE version_chapters SET marks = NULL WHERE version = '{version}'"
+        ));
+    }
+
+    /// 这一版每一章记着的标记，照章的先后。没有记过的是空的。
+    fn records(&self, version: VersionId) -> Vec<Option<Vec<Value>>> {
+        let reader = self.fixture.book.read().unwrap();
+        let sql = "SELECT marks FROM version_chapters WHERE version = ?1 ORDER BY place";
+        let mut query = reader.prepare(sql).unwrap();
+        let rows = query
+            .query_map([version.to_string()], |row| row.get::<_, Option<String>>(0))
+            .unwrap();
+        let read = |text: String| serde_json::from_str(&text).unwrap();
+        rows.map(|row| row.unwrap().map(read)).collect()
+    }
+
+    /// 恢复到这一版以后每条标记会是什么样子，只看不做。
+    fn foreseen(&self, version: VersionId) -> Vec<MarkThen> {
+        let reader = self.fixture.book.read().unwrap();
+        versions::marks_once_restored(&reader, self.manuscript, version).unwrap()
+    }
+
     /// 那一次恢复或返回以前留下的一版。
     fn kept(&self, restore: RestoreId) -> VersionId {
         let reader = self.fixture.book.read().unwrap();
@@ -486,6 +718,12 @@ impl Book {
         let all = self.effects(restore).into_iter();
         all.into_iter().find(|one| one.0 == mark).map(|one| one.1)
     }
+}
+
+/// 一条标记的样子：处置、认没认得位置、在哪里。
+fn look(mark: &ai7_marks::Mark) -> (State, bool, u32, u32) {
+    let Position { start, end, .. } = mark.position;
+    (mark.state, mark.placed, start, end)
 }
 
 /// 几段普通的正文，头一段开一章。
