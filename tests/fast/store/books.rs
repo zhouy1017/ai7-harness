@@ -244,6 +244,36 @@ fn a_library_held_at_the_last_step_does_not_leave_a_second_book() {
     }
 }
 
+/// 本社库写不进去，书库的文件又被别的程序开着、删不掉：两样都清不掉，重新打开以后会列出来，所以只能说
+/// 说不准，不能说没有建成。
+#[cfg(windows)]
+#[test]
+fn a_book_that_cannot_be_cleared_is_not_said_to_be_missing() {
+    let dir = Arc::new(DataDir::lock(&ai7_tests::new_data_dir()).unwrap());
+    let shelf = Shelf::open(dir.clone(), |_| Ok(()));
+    let at_once = |write: &mut Write<'_>| write.busy_timeout(Duration::ZERO).map_err(not_written);
+    shelf.library().run(at_once).unwrap();
+    let other = Connection::open(dir.library()).unwrap();
+    let id = BookId::random();
+    let error = interrupted(&shelf, id, Making::BookPlaced, || {
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        drop(super::paths::hold(&dir.book(id), Duration::from_secs(4)));
+    })
+    .unwrap_err();
+    assert!(
+        matches!(error.kind, ErrorKind::OutcomeUnknown(_)),
+        "{error:?}"
+    );
+    drop(other);
+    shelf.close(|_| Ok(())).unwrap();
+    let shelf = Shelf::open(dir, |_| Ok(()));
+    let listed: String = one(
+        shelf.library(),
+        "SELECT group_concat(id || state) FROM books",
+    );
+    assert_eq!(listed, format!("{id}ready"));
+}
+
 /// 最后一步说不准写没写成的：不当成没有建，文件留着。再来一次从头建，不多出一本；没有再来，重新打开时补上。
 #[test]
 fn a_book_whose_last_step_is_uncertain_is_never_doubled_or_lost() {

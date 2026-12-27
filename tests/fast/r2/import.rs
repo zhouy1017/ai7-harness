@@ -1443,7 +1443,9 @@ async fn a_failure_between_any_two_steps_leaves_no_half_book() {
         "CREATE TRIGGER broken BEFORE INSERT ON original_uses
          WHEN (SELECT count(*) FROM original_uses) > 0 {REFUSE}"
     );
-    for broken in [&register, &first, &second] {
+    // 什么都放好了，只差在书目里露面。
+    let last = format!("CREATE TRIGGER broken BEFORE UPDATE OF state ON books {REFUSE}");
+    for broken in [&register, &first, &second, &last] {
         let dir = ai7_tests::new_data_dir();
         let mut client = Client::open(options(&dir)).await;
         let path = fixture("word-doc/sample.doc");
@@ -1456,6 +1458,9 @@ async fn a_failure_between_any_two_steps_leaves_no_half_book() {
         library.execute_batch("DROP TRIGGER broken").unwrap();
         drop(library);
         confirm(&mut client, &asked).await.unwrap();
+        assert_eq!(listed(&mut client).await.len(), 1);
+        client.close().await;
+        let mut client = Client::open(options(&dir)).await;
         assert_eq!(listed(&mut client).await.len(), 1);
         client.close().await;
     }
@@ -1492,12 +1497,19 @@ async fn a_book_cut_off_before_it_shows_is_finished_on_the_next_start() {
     let path = fixture("word/revised.docx");
     let preview = open(&mut client, &path).await.unwrap();
     let asked = new_book(preview.import, "断", RevisionChoice::AsMarks);
+    // 改的时候没有事，提交的时候才断，写没写成说不准，和正好在那里被杀一样。
     let library = fail(
         &dir,
-        "CREATE TRIGGER broken BEFORE UPDATE OF state ON books
-         BEGIN SELECT RAISE(ABORT, 'x'); END;",
+        "CREATE TABLE there (id PRIMARY KEY);
+         CREATE TABLE here (id REFERENCES there DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER broken AFTER UPDATE OF state ON books
+         BEGIN INSERT INTO here VALUES (1); END;",
     );
-    assert!(confirm(&mut client, &asked).await.is_err());
+    let error = confirm(&mut client, &asked).await.unwrap_err();
+    assert!(
+        matches!(error.kind, ErrorKind::OutcomeUnknown(_)),
+        "{error:?}"
+    );
     assert!(listed(&mut client).await.is_empty());
     client.close().await;
     library.execute_batch("DROP TRIGGER broken").unwrap();

@@ -19,7 +19,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{ErrorKind, ServiceError, ServiceInterrupted, StorageFailed},
+    error::{ErrorKind, OutcomeUnknown, ServiceError, ServiceInterrupted, StorageFailed},
     ids::BookId,
     message::Area,
 };
@@ -221,27 +221,31 @@ impl Shelf {
         on(Making::Registered);
 
         let placed = self.place_files(book, original.zip(hash), fill, on);
-        placed.inspect_err(|_| self.give_up(book))?;
+        placed.map_err(|error| self.give_up(book, error))?;
         let published = self.library.finish(move |write| publish(write, book));
-        published.inspect_err(|error| {
+        published.map_err(|error| match error.kind {
             // 说不准写没写成的，书可能已经列出来了，不能删它的文件。没有列出来的，下次打开时补上。
-            if !matches!(error.kind, ErrorKind::OutcomeUnknown(_)) {
-                self.give_up(book);
-            }
+            ErrorKind::OutcomeUnknown(_) => error,
+            _ => self.give_up(book, error),
         })?;
         on(Making::Published);
         Ok(())
     }
 
-    /// 没有建成的，当场清掉。
-    fn give_up(&self, book: BookId) {
+    /// 没有建成的，当场清掉，再照 `error` 报。
+    fn give_up(&self, book: BookId, error: ServiceError) -> ServiceError {
         let dir = self.dir.clone();
         let cleaned = self.library.finish(move |write| abandon(&dir, write, book));
         // 本社库这时写不进去，登记就下次打开时再清。书库的文件要先删：留着它，下次打开会当成建好了，
-        // 编辑却以为没有建成，已经另建了一本。
-        if cleaned.is_err() {
-            let _ = files::remove(&self.dir.book(book));
+        // 编辑却以为没有建成，已经另建了一本。整套库这时已经换过的，那里的同一本是恢复回来的，不能动。
+        if cleaned.is_err() && !self.closed() && files::remove(&self.dir.book(book)).is_err() {
+            // 两样都清不掉：下次打开时会列出来，不能说没有建成。
+            return ServiceError {
+                detail: error.detail,
+                ..ErrorKind::OutcomeUnknown(OutcomeUnknown::NoReceipt).into()
+            };
         }
+        error
     }
 
     fn place_files(

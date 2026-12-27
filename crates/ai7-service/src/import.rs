@@ -210,6 +210,8 @@ pub(crate) fn open(
 }
 
 /// 另开一条线程读，这边让进度动着：几百兆的稿子要读好几秒。
+///
+/// 这条线程不起名字：读坏文件出了错，只回“文件损坏”，有名字的线程出错会带走整个服务（main.rs 的 `failed`）。
 fn read_beating(job: &mut Job, file: &Path) -> Result<OpenFile, ServiceError> {
     thread::scope(|scope| {
         let (tell, told) = mpsc::channel();
