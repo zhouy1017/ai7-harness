@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ids::{MarkId, ParagraphId},
+    ids::{MarkId, ParagraphId, TaskId},
     message::{Area, DataVersion},
+    ops::{documents::DocumentAt, marks::ModelTier},
+    work::order::Need,
 };
 
 /// 错误码和原因。
@@ -65,6 +67,14 @@ pub enum ErrorKind {
     CredentialFailed(CredentialFailed),
     /// 导入旧库停下了。
     LegacyImport(LegacyImport),
+    /// 任务现在不能这样开始或改动，什么也没有做。
+    TaskRefused(TaskRefused),
+    /// 文档现在不能这样改或交出去，原来的不变。
+    DocumentRefused(DocumentRefused),
+    /// 改这段的草稿不能采用，稿件没有动。
+    AsideRefused(AsideRefused),
+    /// 设置不能这样改，原来的不变。
+    SettingsRefused(SettingsRefused),
 }
 
 macro_rules! reasons {
@@ -98,6 +108,10 @@ reasons! {
         VersionsChanged { base: DataVersion, current: DataVersion },
         RulesChanged { base: DataVersion, current: DataVersion },
         CatalogChanged { base: DataVersion, current: DataVersion },
+        TasksChanged { base: DataVersion, current: DataVersion },
+        FindingsChanged { base: DataVersion, current: DataVersion },
+        DocumentsChanged { base: DataVersion, current: DataVersion },
+        SettingsChanged { base: DataVersion, current: DataVersion },
         /// 撤销用：正文或者标记变了，最后一步可能已经不是看到的那一步。
         HistoryChanged { base: DataVersion, current: DataVersion },
     }
@@ -132,6 +146,14 @@ reasons! {
         Import,
         /// 打开的备份包已经不在，原因同上。
         Package,
+        Task,
+        Document,
+        /// 改这段的草稿或者回答，已经丢弃了。
+        Aside,
+        /// 审阅方案。
+        Scheme,
+        /// 模型账号。
+        Account,
     }
     MarkRefused {
         /// 位置待确认，不能套用。先重新定位。
@@ -176,6 +198,8 @@ reasons! {
         OldFormat,
         /// 选来装它的那本空书已经有内容了。文件没有毛病，要换的是书。
         BookNotEmpty,
+        /// 这本书正在审，审完或者停下以后才能收新的一稿。
+        ReviewRunning { task: TaskId },
     }
     ExportFailed {
         /// 选的地方不让写。
@@ -305,6 +329,60 @@ reasons! {
         /// 里面没有路径和稿件文字。
         Stopped { code: String, why: String, next: String },
     }
+    TaskRefused {
+        /// 已经有一个同样的在做。
+        AlreadyRunning { task: TaskId },
+        /// 还在做，不用接着做。
+        StillRunning,
+        /// 已经结束了，不能再续做、取消。
+        AlreadyEnded,
+        /// 自动继续的安排已经不是看到的那样：正在继续、已经接上，或者不再继续了。
+        PlanMoved,
+        /// 有结果不明的，编辑还没有看过说明。`sends` 是几次。
+        ResendUnconfirmed { sends: u32 },
+        /// 要用的那一档还没有配模型。
+        NoModel { tier: ModelTier },
+        /// 现在的线路没有这个能力，如提问要多轮查找，而没有配接口直连。
+        ToolMissing { need: Need },
+        /// 全书大改过，还没有选重新通读还是沿用。
+        ChooseReread,
+        /// 选的范围里没有要做的：没有改动，或者没有缺口。
+        NothingToDo,
+        /// 稿件换了一稿，这个任务做的是以前那一稿，不能接着做。
+        DraftReplaced,
+    }
+    DocumentRefused {
+        /// AI 正在写这一篇，写完以前不收新的要求，也不收手改。
+        Writing { task: TaskId },
+        /// 要改的已经不是最新的那一版。`current` 是现在到了哪里。
+        Moved { current: DocumentAt },
+        /// 有几处引文回稿件核不上。
+        QuoteNotFound { quotes: u32 },
+        /// 会泄底，不能交给外面看。
+        Spoiler { places: u32 },
+        /// 有高风险还没有复核，不能定成推荐出版。
+        RiskNotReviewed,
+        /// 从旧版带来的，只能看和导出。
+        FromOldVersion,
+        /// 没有手改，不用存成一版。
+        NothingChanged,
+    }
+    AsideRefused {
+        /// 对着的那段原文变了。
+        SourceChanged,
+        /// 已经采用过了。
+        AlreadyAdopted,
+        /// 是一条回答，不是改稿。
+        NotARewrite,
+    }
+    SettingsRefused {
+        /// 还有这几档在用这个账号。
+        AccountInUse { tiers: Vec<ModelTier> },
+        /// 服务商档案里没有这一家，或者它没有这个模型、这种思考强度。
+        UnknownRoute,
+        /// 填的地址不是一个能用的网址。
+        BadAddress,
+    }
 }
 
 /// 稿件里的哪一处写不回 Word。错误会进日志，所以只有号，没有那一处的字。
@@ -359,6 +437,12 @@ pub enum NextStep {
     ChooseAnotherPlace,
     /// 换一本书。
     ChooseAnotherBook,
+    /// 去设置里配模型。
+    SetUpModel,
+    /// 看正在做的那个任务。
+    SeeTask,
+    /// 先看发送记录，再决定要不要重发。
+    SeeSends,
 }
 
 /// 错误影响的范围。
@@ -405,10 +489,17 @@ impl From<ErrorKind> for ServiceError {
                 (N::ChooseAnotherFile, false, S::Request)
             }
             K::NotFound(NotFound::Package) => (N::ChooseAnotherPackage, false, S::Request),
-            // 标记和版本是在列表里点到的，列表旧了。
-            K::NotFound(NotFound::Mark | NotFound::Version | NotFound::Round) => {
-                (N::RefreshCompare, false, S::Window)
-            }
+            // 这几样是在列表里点到的，列表旧了。
+            K::NotFound(
+                NotFound::Mark
+                | NotFound::Version
+                | NotFound::Round
+                | NotFound::Task
+                | NotFound::Document
+                | NotFound::Aside
+                | NotFound::Scheme
+                | NotFound::Account,
+            ) => (N::RefreshCompare, false, S::Window),
             K::NotFound(_) => (N::Dismiss, false, S::Window),
             K::MarkRefused(MarkRefused::HiddenText) => (N::Dismiss, false, S::Request),
             K::MarkRefused(_) => (N::RefreshCompare, false, S::Request),
@@ -417,6 +508,9 @@ impl From<ErrorKind> for ServiceError {
             K::VersionRefused(_) => (N::Dismiss, false, S::Request),
             K::ImportRefused(ImportRefused::BookNotEmpty) => {
                 (N::ChooseAnotherBook, false, S::Request)
+            }
+            K::ImportRefused(ImportRefused::ReviewRunning { .. }) => {
+                (N::SeeTask, false, S::Request)
             }
             K::ImportRefused(_) => (N::ChooseAnotherFile, false, S::Request),
             K::ExportFailed(ExportFailed::FileInUse) => (N::Retry, true, S::Request),
@@ -471,6 +565,34 @@ impl From<ErrorKind> for ServiceError {
                 | "LEGACY_COUNT_MISMATCH" => (N::Dismiss, false, S::Request),
                 _ => (N::Retry, true, S::Request),
             },
+            K::TaskRefused(reason) => {
+                use TaskRefused as T;
+                let next = match reason {
+                    T::AlreadyRunning { .. } => N::SeeTask,
+                    T::PlanMoved | T::StillRunning | T::AlreadyEnded => N::RefreshCompare,
+                    T::ResendUnconfirmed { .. } => N::SeeSends,
+                    T::NoModel { .. } | T::ToolMissing { .. } => N::SetUpModel,
+                    // 确认框还开着，就在那里选；没有要做的，知道就行。
+                    T::ChooseReread | T::NothingToDo | T::DraftReplaced => N::Dismiss,
+                };
+                (next, false, S::Task)
+            }
+            K::DocumentRefused(reason) => {
+                use DocumentRefused as D;
+                let next = match reason {
+                    D::Writing { .. } => N::SeeTask,
+                    D::Moved { .. } => N::RefreshCompare,
+                    D::QuoteNotFound { .. }
+                    | D::Spoiler { .. }
+                    | D::RiskNotReviewed
+                    | D::FromOldVersion
+                    | D::NothingChanged => N::Dismiss,
+                };
+                (next, false, S::Window)
+            }
+            K::AsideRefused(AsideRefused::NotARewrite) => (N::Dismiss, false, S::Request),
+            K::AsideRefused(_) => (N::RefreshCompare, false, S::Window),
+            K::SettingsRefused(_) => (N::Dismiss, false, S::Request),
         };
         Self {
             kind,
@@ -491,6 +613,10 @@ impl EditStale {
             Area::Versions => Self::VersionsChanged { base, current },
             Area::Rules => Self::RulesChanged { base, current },
             Area::Catalog => Self::CatalogChanged { base, current },
+            Area::Tasks => Self::TasksChanged { base, current },
+            Area::Findings => Self::FindingsChanged { base, current },
+            Area::Documents => Self::DocumentsChanged { base, current },
+            Area::Settings => Self::SettingsChanged { base, current },
         }
     }
 }

@@ -67,6 +67,8 @@
         ]
       }
     },
+    "channel": "internal",
+    "document": "itemized_report",
     "target": {
       "on": "manuscript",
       "manuscript": "00000000-0000-4000-8000-0000000000b5"
@@ -89,13 +91,15 @@
       ],
       "epoch": 4,
       "revocation": 1,
-      "round": "00000000-0000-4000-8000-0000000000b7"
+      "round": "00000000-0000-4000-8000-0000000000b7",
+      "version": "00000000-0000-4000-8000-0000000000e4"
     },
     "steps": [
       {
         "id": "rules",
         "op": "fetch.rules",
         "takes": [],
+        "params": null,
         "instructions": [],
         "needs": []
       },
@@ -105,6 +109,10 @@
         "takes": [
           "rules"
         ],
+        "params": {
+          "for": "fetch.sentence_scan",
+          "words": []
+        },
         "instructions": [],
         "needs": []
       },
@@ -112,6 +120,12 @@
         "id": "text",
         "op": "fetch.paragraphs",
         "takes": [],
+        "params": {
+          "for": "fetch.paragraphs",
+          "select": "window",
+          "spans": [],
+          "around": 1
+        },
         "instructions": [],
         "needs": []
       },
@@ -122,6 +136,7 @@
           "text",
           "rules"
         ],
+        "params": null,
         "instructions": [
           {
             "name": "年代用语专项",
@@ -137,6 +152,7 @@
         "takes": [
           "find"
         ],
+        "params": null,
         "instructions": [],
         "needs": []
       },
@@ -146,6 +162,7 @@
         "takes": [
           "rank"
         ],
+        "params": null,
         "instructions": [],
         "needs": []
       },
@@ -155,6 +172,7 @@
         "takes": [
           "rank"
         ],
+        "params": null,
         "instructions": [],
         "needs": []
       }
@@ -228,6 +246,8 @@
       "on": "manuscript",
       "manuscript": "00000000-0000-4000-8000-0000000000b5"
     },
+    "round": "00000000-0000-4000-8000-0000000000b7",
+    "version": "00000000-0000-4000-8000-0000000000e4",
     "ending": {
       "state": "done"
     },
@@ -251,7 +271,8 @@
       },
       {
         "kind": "document",
-        "document": "00000000-0000-4000-8000-0000000000d1"
+        "document": "00000000-0000-4000-8000-0000000000d1",
+        "version": 1
       }
     ],
     "instructions": [

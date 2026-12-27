@@ -1,7 +1,23 @@
 //! 算子声明：每个算子收什么、交什么、能用在哪里。
 //!
 //! 照 `docs/0.9/operators-and-recipes.md` 第 3.4 节的目录表，测试逐行去比。算子还没有实现。
+//!
+//! # 自动做的决定看不到用量和额度
+//!
+//! 派发、重试、冷却、到点继续、选版和放行都不看用了多少、还剩多少（ADR 0033）。读这两样的句柄在
+//! `ai7-service` 里，那个包在这个包和 `ai7-tasks`、`ai7-model`、`ai7-agent` 上面，这边引不到：
+//!
+//! ```compile_fail,E0432
+//! use ai7_service::UsageJournal;
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use ai7_service::QuotaSnapshot;
+//! ```
+//!
+//! 谁能依赖谁由 `tools/deps/check.py` 看着，不能为了读它倒过来依赖。
 
+pub mod shown;
 #[cfg(test)]
 mod tests;
 

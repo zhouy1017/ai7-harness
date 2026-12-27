@@ -7,9 +7,11 @@ use ai7_tests as _;
 
 pub mod error;
 pub mod exit;
+pub mod fixed;
 pub mod frame;
 pub mod handshake;
 pub mod ids;
+pub mod initial;
 pub mod message;
 pub mod operation;
 pub mod ops;
@@ -19,4 +21,4 @@ pub mod work;
 pub mod write;
 
 /// 协议版本。消息的形状有任何变化就加一，握手时两边必须相同。
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;

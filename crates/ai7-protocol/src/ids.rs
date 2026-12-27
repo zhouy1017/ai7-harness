@@ -131,6 +131,14 @@ ids! {
     DocumentId;
     /// 一个根任务。
     TaskId;
+    /// 发给模型服务的一次尝试。
+    AttemptId;
+    /// 一份“额度到点自动继续”的安排。
+    PlanId;
+    /// 一份改这段的草稿，或者一条提问和它的回答。
+    AsideId;
+    /// 一个审阅方案。
+    SchemeId;
     /// 一次长操作。
     OperationId;
     /// 一次请求。重发时换新的。

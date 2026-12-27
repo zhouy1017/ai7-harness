@@ -477,17 +477,10 @@ fn rows(path: &Path, table: &str, which: &str) -> (Vec<String>, Vec<Vec<Value>>)
 
 /// 分区版本提到比现在用着的和换上来的都高，本机草稿不会误以为基线没变。
 fn raise(incoming: &Path, current: Option<&Path>) -> Result<(), ServiceError> {
-    const AREAS: [Area; 5] = [
-        Area::Text,
-        Area::Marks,
-        Area::Versions,
-        Area::Rules,
-        Area::Catalog,
-    ];
     let raise = || -> rusqlite::Result<()> {
         let connection = open(incoming)?;
         let current = current.map(read_only);
-        for area in AREAS {
+        for area in Area::ALL {
             let name = serde_json::to_value(area).expect("分区名能写成 JSON");
             let name = name.as_str().expect("分区名是字符串");
             let read = |connection: &Connection| {

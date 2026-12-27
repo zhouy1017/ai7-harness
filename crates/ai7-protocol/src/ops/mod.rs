@@ -2,22 +2,29 @@
 //!
 //! 还没有做的操作由服务答 `NOT_IMPLEMENTED`，形状在这里已经定好：做的时候只换服务那一边。
 
+pub mod asides;
 pub mod backup;
 pub mod credential;
+pub mod documents;
 pub mod export;
+pub mod findings;
 pub mod import;
 pub mod legacy;
 pub mod library;
 pub mod manuscript;
 pub mod marks;
 pub mod restore;
+pub mod review;
+pub mod rules;
+pub mod settings;
 pub mod system;
+pub mod tasks;
 pub mod versions;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::page::Page;
+use crate::{page::Page, work::status::OrderStatus};
 
 /// 一种操作在协议里的名字只写一遍：在线上的、日志里的都是它。
 macro_rules! operations {
@@ -103,6 +110,36 @@ operations! {
         "credential.status" CredentialStatus(credential::CredentialAccount),
         /// 找旧版的库，连同上次有没有没导完的。版本号恒为 0。
         "legacy.find" LegacyFind(legacy::FindLegacy),
+
+        "tasks.page" Tasks(tasks::ReadTasks),
+        "tasks.counts" TaskCounts(tasks::ReadTaskCounts),
+        "tasks.one" Task(tasks::ReadTask),
+        "tasks.orders" TaskOrders(tasks::ReadTaskOrders),
+        /// 开始以前看一眼，见 [`tasks::TaskPreview`]。
+        "tasks.preview" PreviewTask(tasks::PreviewTask),
+        "tasks.sends" Sends(tasks::ReadSends),
+        "tasks.usage" Usage(tasks::ReadUsage),
+
+        "review.schemes" Schemes(review::ReadSchemes),
+
+        "findings.page" Findings(findings::ReadFindings),
+        "findings.counts" FindingCounts(findings::ReadFindingCounts),
+        "coverage.book" Coverage(findings::ReadCoverage),
+        "coverage.chapters" ChapterCoverage(findings::ReadChapterCoverage),
+        "coverage.gaps" Gaps(findings::ReadGaps),
+
+        "documents.page" Documents(documents::ReadDocuments),
+        "documents.one" Document(documents::ReadDocument),
+        "documents.versions" DocumentVersions(documents::ReadDocumentVersions),
+        "documents.affected" Affected(documents::ReadAffected),
+
+        "asides.page" Asides(asides::ReadAsides),
+
+        "brief.read" Brief(rules::ReadBrief),
+        "rules.book" BookRules(rules::ReadBookRules),
+
+        "settings.read" Settings,
+        "settings.providers" Providers,
     }
 }
 
@@ -151,6 +188,35 @@ results! {
 
         "credential.status" CredentialStatus(credential::CredentialStatus),
         "legacy.find" LegacyFind(legacy::LegacyFound),
+
+        "tasks.page" Tasks(Page<tasks::TaskSummary>),
+        "tasks.counts" TaskCounts(tasks::TaskCounts),
+        "tasks.one" Task(Box<tasks::TaskDetail>),
+        "tasks.orders" TaskOrders(Page<OrderStatus>),
+        "tasks.preview" PreviewTask(tasks::TaskPreview),
+        "tasks.sends" Sends(Page<tasks::SendRecord>),
+        "tasks.usage" Usage(tasks::UsageSummary),
+
+        "review.schemes" Schemes(review::Schemes),
+
+        "findings.page" Findings(Page<findings::Finding>),
+        "findings.counts" FindingCounts(findings::FindingCounts),
+        "coverage.book" Coverage(findings::Coverage),
+        "coverage.chapters" ChapterCoverage(Page<findings::ChapterCoverage>),
+        "coverage.gaps" Gaps(Page<findings::CoverageGap>),
+
+        "documents.page" Documents(Page<documents::DocumentSummary>),
+        "documents.one" Document(Box<documents::DocumentDetail>),
+        "documents.versions" DocumentVersions(Page<documents::DocumentVersion>),
+        "documents.affected" Affected(Page<documents::AffectedPlace>),
+
+        "asides.page" Asides(Page<asides::Aside>),
+
+        "brief.read" Brief(rules::BriefNow),
+        "rules.book" BookRules(Page<rules::BookRule>),
+
+        "settings.read" Settings(settings::Settings),
+        "settings.providers" Providers(settings::Providers),
     }
 }
 
@@ -175,6 +241,28 @@ operations! {
 
         "marks.add" AddMarks(marks::AddMarks),
         "marks.change" ChangeMarks(marks::ChangeMarks),
+
+        /// 记下一个新任务就算写成，做由服务接着做。
+        "tasks.start" StartTask(tasks::StartTask),
+        /// 续做、立即继续、取消、换线路、确认重发。
+        "tasks.change" ChangeTask(tasks::ChangeTask),
+
+        "review.choose_scheme" ChooseScheme(review::ChooseScheme),
+
+        "documents.save" SaveDocument(documents::SaveDocument),
+        "documents.save_version" SaveDocumentVersion(documents::SaveDocumentVersion),
+        "documents.restore" RestoreDocument(documents::RestoreDocument),
+        "documents.score" ChangeScore(documents::ChangeScore),
+
+        "asides.adopt" AdoptRewrite(asides::AdoptRewrite),
+        "asides.discard" DiscardAside(asides::DiscardAside),
+
+        "brief.save" SaveBrief(rules::SaveBrief),
+        "brief.set_standard" SetStandard(rules::SetStandard),
+        "rules.save" SaveBookRules(rules::SaveBookRules),
+        "rules.remove" RemoveBookRules(rules::RemoveBookRules),
+
+        "settings.change" ChangeSettings(settings::ChangeSettings),
     }
 }
 
@@ -219,6 +307,11 @@ operations! {
         "legacy.preview" LegacyPreview(legacy::LegacyFolder),
         /// 导入。停下或者断了以后再叫一次，接着做。
         "legacy.import" LegacyImport(legacy::LegacyFolder),
+
+        /// 导出一版文档。很快，不报进度。
+        "documents.export" ExportDocument(documents::ExportDocument),
+        /// 测一个账号能不能用。只问不写，随便重来几次。
+        "settings.test" TestConnection(settings::TestConnection),
     }
 }
 
@@ -249,5 +342,8 @@ results! {
 
         "legacy.preview" LegacyPreview(legacy::LegacyPreview),
         "legacy.import" LegacyImport(legacy::LegacyReport),
+
+        "documents.export" ExportDocument,
+        "settings.test" TestConnection(settings::ConnectionReport),
     }
 }

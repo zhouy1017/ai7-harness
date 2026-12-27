@@ -3,8 +3,10 @@ use std::{collections::BTreeSet, fmt::Debug, fs};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::{keys::*, order::*, samples::*, standard::*, terms::*};
-use crate::ids::{BookId, ChapterId};
+use super::{
+    archive::*, inputs::*, keys::*, order::*, samples::*, standard::*, status::*, terms::*,
+};
+use crate::ids::{BookId, ChapterId, DocumentId, ParagraphId};
 
 const DESIGN: &str = include_str!("../../../../docs/0.9/operators-and-recipes.md");
 
@@ -311,8 +313,8 @@ fn the_samples_are_written_the_way_the_types_write_them() {
         let read = sample(name);
         assert_eq!(serde_json::to_value(&read).unwrap(), written, "{name}");
         assert!(seen.insert((read.order.task, read.order.key.clone())));
-        assert_eq!(read.order.format, WORK_FORMAT, "{name}");
-        assert_eq!(read.receipt.format, WORK_FORMAT, "{name}");
+        assert_eq!(written["order"]["format"], WORK_FORMAT, "{name}");
+        assert_eq!(written["receipt"]["format"], WORK_FORMAT, "{name}");
     }
     assert_eq!(seen.len(), 4);
 }
@@ -329,6 +331,9 @@ fn every_receipt_answers_its_order() {
         assert_eq!(receipt.order, order.key, "{name}");
         assert_eq!(receipt.work, order.work, "{name}");
         assert_eq!(receipt.target, order.target, "{name}");
+        // 说得出做的是哪一稿、哪一版，就是开工时冻结的那一份。
+        assert_eq!(receipt.round, order.grant.round, "{name}");
+        assert_eq!(receipt.version, order.grant.version, "{name}");
 
         // 步骤只收排在前面的，步骤号不重。
         let mut before = BTreeSet::new();
@@ -339,8 +344,18 @@ fn every_receipt_answers_its_order() {
             let calls = step.op.name().starts_with("llm.");
             assert_eq!(calls, !step.instructions.is_empty(), "{name}");
             assert!(step.instructions.iter().all(|one| !one.text.is_empty()));
+            // 参数是给这个算子的。
+            let fits = |params: &Params| params.op() == step.op;
+            assert!(step.params.as_ref().is_none_or(fits), "{name}");
         }
         assert!(!order.depends_on.contains(&order.key), "{name}");
+
+        // 交文档的说得出是哪一种，不交的不写。
+        let writes = order
+            .steps
+            .iter()
+            .any(|step| step.op == Operator::EmitDocument);
+        assert_eq!(writes, order.document.is_some(), "{name}");
 
         // 没核的地方都写明了，不会不声不响地少一块。
         let gaps = receipt.ending.gaps();
@@ -372,7 +387,7 @@ fn the_four_samples_are_the_four_cases() {
     let found = |sample: &Sample| {
         let mut counts = sample.receipt.products.iter().filter_map(|one| match one {
             Product::Findings { found, unsourced } => Some((*found, *unsourced)),
-            Product::Document { .. } => None,
+            _ => None,
         });
         counts.next()
     };
@@ -432,4 +447,251 @@ fn an_order_with_something_unknown_is_not_read() {
     let mut unknown = kept.clone();
     unknown["steps"][0]["op"] = "fetch.web_search".into();
     refused::<WorkOrder>(unknown);
+}
+
+/// 四个去向就是设计里那四个，先后也一样。
+#[test]
+fn the_channels_are_the_ones_in_the_design() {
+    let line = DESIGN
+        .lines()
+        .find(|line| line.starts_with("四通道对调模型步输入的限制"))
+        .unwrap();
+    let mut rest = line;
+    for channel in Channel::ALL {
+        let name = serde_json::to_value(channel).unwrap();
+        let written = format!("`{}`（", name.as_str().unwrap());
+        (_, rest) = rest.split_once(&written).expect("设计里没有这个去向");
+    }
+    let rows = table("### 3.3");
+    let written: Vec<_> = rows.iter().map(|row| row[0].clone()).collect();
+    assert_eq!(names(Seal::ALL), written);
+}
+
+/// 以后的写法、以前的写法，都不猜着读。
+#[test]
+fn a_record_in_another_format_is_refused_whole() {
+    let one = sample("normal");
+    for record in [
+        serde_json::to_value(&one.order).unwrap(),
+        serde_json::to_value(&one.receipt).unwrap(),
+    ] {
+        let order = record.get("order").is_none();
+        for format in [json!(0), json!(2), json!("1"), json!(null)] {
+            let mut other = record.clone();
+            other["format"] = format;
+            if order {
+                refused::<WorkOrder>(other);
+            } else {
+                refused::<Receipt>(other);
+            }
+        }
+        let mut without = record.clone();
+        without.as_object_mut().unwrap().remove("format").unwrap();
+        if order {
+            refused::<WorkOrder>(without);
+        } else {
+            refused::<Receipt>(without);
+        }
+    }
+}
+
+/// 取消了、没有做成的，都不会读成做完了；每一种原因都说得进缺口里。
+#[test]
+fn every_way_to_stop_says_what_was_left() {
+    let mut seen = BTreeSet::new();
+    for why in GapWhy::every() {
+        let gap = Gap {
+            step: None,
+            spans: vec![],
+            why,
+        };
+        for ending in [
+            Ending::DoneWithGaps {
+                gaps: vec![gap.clone()],
+            },
+            Ending::Interrupted {
+                gaps: vec![gap.clone()],
+            },
+            Ending::Cancelled {
+                gaps: vec![gap.clone()],
+            },
+            Ending::Failed {
+                gaps: vec![gap.clone()],
+            },
+        ] {
+            assert_eq!(ending.gaps(), std::slice::from_ref(&gap));
+            assert_ne!(ending.state(), TaskState::Done);
+            let kept = serde_json::to_value(&ending).unwrap();
+            // 收尾的名字就是状态的名字。
+            assert_eq!(kept["state"], serde_json::to_value(ending.state()).unwrap());
+            assert_eq!(serde_json::from_value::<Ending>(kept).unwrap(), ending);
+            seen.insert(format!("{:?}", ending.state()));
+        }
+    }
+    assert_eq!(seen.len(), 4);
+    for state in ["cancelled", "failed", "done_with_gaps"] {
+        refused::<Ending>(json!({ "state": state }));
+    }
+    // 三类暂停和本机存储故障，每一类都有原因归得进去。
+    let paused: BTreeSet<_> = GapWhy::every().iter().filter_map(GapWhy::pause).collect();
+    assert_eq!(paused, Pause::ALL.into());
+}
+
+/// 步骤的参数只认写明的几种：给错了地方、多带一项都读不进来。
+#[test]
+fn step_params_are_only_the_ones_written_down() {
+    let params =
+        json!({ "for": "fetch.paragraphs", "select": "changed", "spans": [], "around": 0 });
+    let read: Params = serde_json::from_value(params.clone()).unwrap();
+    assert_eq!(read.op(), Operator::FetchParagraphs);
+    let mut more = params.clone();
+    more["regex"] = ".*".into();
+    refused::<Params>(more);
+    refused::<Params>(json!({ "for": "llm.run_skill", "select": "window" }));
+    // 条件不许写表达式。
+    refused::<Params>(json!({ "for": "control.when", "when": "findings > 3" }));
+    let mut names = BTreeSet::new();
+    for one in [
+        read,
+        Params::ChapterSample {
+            by: SampleBy::ALL.to_vec(),
+            chapters: 3,
+            avoid_spoilers: true,
+        },
+        Params::SentenceScan { words: vec![] },
+        Params::When {
+            when: When::HasInput,
+        },
+    ] {
+        let kept = serde_json::to_value(&one).unwrap();
+        assert_eq!(kept["for"], one.op().name());
+        assert_eq!(serde_json::from_value::<Params>(kept).unwrap(), one);
+        names.insert(one.op());
+    }
+    assert_eq!(names.len(), 4);
+}
+
+/// 输入表里说得出哪些变了要重判，也记得下“当时没有搜到”。
+#[test]
+fn an_input_table_remembers_what_was_not_there() {
+    let one = |read, weight| Input { read, weight };
+    let table = ResultInputs {
+        result: ResultRef::Document {
+            document: DocumentId::random(),
+            version: 2,
+        },
+        inputs: vec![
+            one(
+                Seen::Paragraph {
+                    paragraph: ParagraphId::random(),
+                    digest: digest(1),
+                },
+                Weight::Decisive,
+            ),
+            one(
+                Seen::Fact {
+                    fact: "3/12".into(),
+                    digest: digest(2),
+                },
+                Weight::Reference,
+            ),
+            one(
+                Seen::NotFound {
+                    word: "旧怀表".into(),
+                },
+                Weight::Decisive,
+            ),
+        ],
+    };
+    let kept = serde_json::to_value(&table).unwrap();
+    assert_eq!(kept["inputs"][2]["read"]["kind"], "not_found");
+    assert_eq!(
+        serde_json::from_value::<ResultInputs>(kept.clone()).unwrap(),
+        table
+    );
+    // 没搜到的没有内容可摘；读到了的一定有。
+    let with = json!({ "kind": "not_found", "word": "旧怀表", "digest": digest(3) });
+    refused::<Seen>(with);
+    refused::<Seen>(json!({ "kind": "word", "word": "旧怀表" }));
+    // 决定性还是参考性，不许空着。
+    let mut unsaid = kept["inputs"][0].clone();
+    unsaid.as_object_mut().unwrap().remove("weight").unwrap();
+    refused::<Input>(unsaid);
+    // 种类的名字和存的一样。
+    for input in &table.inputs {
+        let kind = serde_json::to_value(input.read.kind()).unwrap();
+        assert_eq!(serde_json::to_value(&input.read).unwrap()["kind"], kind);
+    }
+}
+
+/// 五种档案条目各存各的，取不到的写“不明”，读回来一样。
+#[test]
+fn archive_entries_survive_being_stored() {
+    fn kept<T: serde::Serialize + DeserializeOwned + PartialEq + Debug>(one: T) {
+        let value = serde_json::to_value(&one).unwrap();
+        assert_eq!(serde_json::from_value::<T>(value.clone()).unwrap(), one);
+        let mut more = value;
+        more["score"] = 95.into();
+        refused::<T>(more);
+    }
+    let chapter = ChapterId::random();
+    let who = |number| MentionKey { chapter, number };
+    let at = || Place {
+        chapter,
+        paragraph: ParagraphId::random(),
+        start: 0,
+        end: 6,
+        fingerprint: "ab12".into(),
+    };
+    kept(Fact {
+        mention: who(1),
+        subject: "周家二姐".into(),
+        attribute: Attribute::Age,
+        value: "十九".into(),
+        normalized: Some("19".into()),
+        time: BookTime::default(),
+        said_by: None,
+        layer: Layer::Unknown,
+        age_basis: AgeBasis::Nominal,
+        at: Some(at()),
+    });
+    kept(Event {
+        gist: "渡船误了时辰".into(),
+        who: vec![who(1), who(2)],
+        place: None,
+        time: BookTime {
+            text: Some("入伏那天".into()),
+            ..BookTime::default()
+        },
+        at: None,
+    });
+    kept(Thread {
+        gist: "怀表在谁手里".into(),
+        opened: Some(at()),
+        closed: None,
+    });
+    kept(Reveal {
+        secret: "摆渡人就是当年的学徒".into(),
+        chapter,
+        at: None,
+    });
+    kept(MergeDecision {
+        id: 0,
+        first: who(1),
+        second: who(2),
+        verdict: Verdict::Unsure,
+        by: DecidedBy::Model,
+        basis: "称呼不同，拿不准".into(),
+        revoked: false,
+    });
+}
+
+/// 没有把握分：协议里只有三档，多写一个分数读不进筛选条件。
+#[test]
+fn there_is_no_score_for_how_sure() {
+    use crate::ops::findings::{FindingFilter, Sureness};
+    assert_eq!(json!(Sureness::ALL), json!(["certain", "likely", "doubt"]));
+    let mut filter = serde_json::to_value(FindingFilter::default()).unwrap();
+    filter["min_confidence"] = 80.into();
+    refused::<FindingFilter>(filter);
 }
