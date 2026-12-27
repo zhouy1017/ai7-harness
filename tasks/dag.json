@@ -1821,6 +1821,40 @@
       "status": "in_progress"
     },
     {
+      "id": "T-231",
+      "title": "图、公式和文本框自己带着编号",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-229",
+        "T-230",
+        "T-400"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-protocol/src/ops/manuscript.rs",
+        "crates/ai7-protocol/tests/contract/samples.rs",
+        "web/src/generated/**",
+        "crates/ai7-service/src/import.rs",
+        "crates/ai7-service/src/export.rs",
+        "crates/ai7-docx/src/import/**",
+        "crates/ai7-docx/src/export/**",
+        "crates/ai7-docx/examples/word_wps.rs",
+        "tests/fast/word_export/**",
+        "tests/fast/word_import/**",
+        "tests/fast/edit/random.rs",
+        "tests/fast/r2/import.rs",
+        "tests/fast/r2/export.rs",
+        "docs/0.9/srs/interfaces-and-data.md"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-docx && cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec tsc --noEmit",
+      "card_path": "tasks/cards/T-231.md",
+      "status": "pending"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1847,6 +1881,7 @@
         "T-228",
         "T-229",
         "T-230",
+        "T-231",
         "T-400",
         "T-408"
       ],
