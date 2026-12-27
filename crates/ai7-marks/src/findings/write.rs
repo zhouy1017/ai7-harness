@@ -1,6 +1,6 @@
 //! 写：记下发现、复审答复、去向、落稿、查过哪里。
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use ai7_manuscript::{
     books::book_of,
@@ -23,7 +23,7 @@ use ai7_store::{digest::Digest, not_written, parse, queue::Write};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
-use super::{Layout, digest_of, digest_over};
+use super::{Layout, coverage::volume_span, digest_of, digest_over};
 use crate::{AddMarks, Anchor, Kind, NewMark, Source};
 
 /// 一步核验完交来的一批发现。
@@ -267,7 +267,9 @@ fn add_fate(
 
 /// 记下一条发现去了哪里。和现在的一样就什么也不做。
 ///
-/// 已经转成标记的只能撤销（稿件改动以后不成立），别的去向由编辑处置那条标记。
+/// 已经转成标记的只能撤销（稿件改动以后不成立），别的去向由编辑处置那条标记。撤销落过稿的那一条时，
+/// **调用方在同一次写入里**把它那条还没处置的标记删掉（[`MarkChange::Remove`](crate::MarkChange::Remove)）：
+/// 这里只记去向，不动标记。处置过的标记留着，这条发现重新成立、再 [`land`] 时认回它。
 pub fn dispose(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
@@ -314,9 +316,13 @@ const TO_LAND: &str = "SELECT f.paragraph, f.range_start, f.range_end, f.quote, 
          (SELECT verdict FROM finding_checks WHERE finding = f.id ORDER BY at DESC, seq DESC LIMIT 1)
      FROM findings AS f JOIN tasks AS t ON t.id = f.task WHERE f.id = ?1";
 
+const MARK_OF: &str =
+    "SELECT id FROM marks WHERE finding = ?1 ORDER BY created_at DESC, id LIMIT 1";
+
 /// 经核对和裁定、要落稿的，转成一条标记：有建议改法的是修改建议，别的是批注，说明用它的理由。
 ///
-/// 加标记和记去向在同一次写入里。落过的交回那一条（编辑删掉了也不再加）。没能定位的、复审说不用改的、
+/// 加标记和记去向在同一次写入里。落过的交回那一条（编辑删掉了也不再加）。撤销以后又成立的，原来那条
+/// 标记还在就认回它，删掉了的另加一条。没能定位的、复审说不用改的、
 /// 并掉和舍弃的落不了。稿件这期间改过、原文对不上的，标记照加，是待重定位的。
 pub fn land(
     write: &mut Write<'_>,
@@ -364,6 +370,25 @@ pub fn land(
     if verdict.as_deref() == Some("keep") {
         return Err(refused("the recheck said nothing needs changing"));
     }
+    let there: Option<String> = write
+        .prepare_cached(MARK_OF)
+        .and_then(|mut query| {
+            query
+                .query_row([finding.to_string()], |row| row.get(0))
+                .optional()
+        })
+        .map_err(not_written)?;
+    if let Some(there) = there {
+        add_fate(
+            write,
+            finding,
+            FindingFate::Landed,
+            Some(there.clone()),
+            None,
+        )?;
+        write.touch(book, Area::Findings)?;
+        return parse(&there);
+    }
     let mark = MarkId::random();
     let position = Position {
         paragraph: parse(&paragraph)?,
@@ -401,8 +426,18 @@ pub fn land(
     Ok(mark)
 }
 
-/// 记的是哪一处，连同**当时发出去的文字**。整章、整卷、整本的文字是里面每一段（含空段、该章的脚注），
-/// 按稿件先后。
+/// 记的是哪一处，连同**查的时候稿件里的文字**：交冻结的那一版稿件里这一段的全文（段落的 `text`，连
+/// 看不见的字），不是经 `Shown` 去掉以后发出去的那一份。
+///
+/// 整章、整卷、整本的是里面每一段的全文（连空段），次序是：
+///
+/// - 一章：这一章的正文段，再是算在这一章的脚注、尾注。注算在引用它的那一章里，一条注有几段的跟着
+///   头一段，没有哪里引用的放在最后一章。
+/// - 一卷：里面各章依次，每章照上面排。
+/// - 整本：全部正文，再全部脚注，再全部尾注。
+///
+/// 跨卷疑点的卷按整章分，彼此不共用一章；一章分在几个窗口里的，这几个窗口合成一卷记。记一卷或整本时，
+/// 和它范围重叠的旧卷、旧整本在同一次写入里收掉。
 #[derive(Debug, Clone, Copy)]
 pub enum Unit<'a> {
     Paragraph {
@@ -435,6 +470,44 @@ pub struct Covered<'a> {
     pub why: Option<GapWhy>,
 }
 
+fn overlap(one: &Range<usize>, other: &Range<usize>) -> bool {
+    one.start < other.end && other.start < one.end
+}
+
+const SPLITS: &str = "SELECT unit_kind, unit FROM coverage
+     WHERE stage = ?1 AND unit_kind IN ('volume', 'manuscript')";
+const RETIRE: &str = "DELETE FROM coverage WHERE stage = ?1 AND unit_kind = ?2 AND unit = ?3";
+
+/// 收掉早先分法里和这一处范围重叠的跨卷疑点行，单位完全相同的留给 [`COVER`] 照旧更新。返回收了几行。
+fn retire_split(
+    write: &Write<'_>,
+    ids: &[String],
+    keep: (CoverageUnit, &str),
+    span: &Range<usize>,
+) -> Result<usize, ServiceError> {
+    let stage = name(&CoverageStage::CrossCheck);
+    let rows: Vec<(String, String)> = write
+        .prepare_cached(SPLITS)
+        .and_then(|mut query| {
+            query
+                .query_map([&stage], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(not_written)?;
+    let mut gone = 0;
+    for (kind, unit) in rows {
+        let volume = kind == name(&CoverageUnit::Volume);
+        let same = kind == name(&keep.0) && unit == keep.1;
+        if !same && (!volume || overlap(&volume_span(ids, &unit).0, span)) {
+            gone += write
+                .prepare_cached(RETIRE)
+                .and_then(|mut delete| delete.execute([&stage, &kind, &unit]))
+                .map_err(not_written)?;
+        }
+    }
+    Ok(gone)
+}
+
 // 同一份文字查成过的，后来一次没查成不抹掉它。一样的不重写。
 const COVER: &str =
     "INSERT INTO coverage (stage, unit_kind, unit, chapter, state, content, why, task)
@@ -458,6 +531,8 @@ pub fn cover(
     let layout = Layout::read(write, manuscript)?;
     let front = manuscript.to_string();
     let chapter_id = |chapter: Option<ChapterId>| chapter.map_or(front.clone(), |c| c.to_string());
+    let ids: Vec<String> = layout.chapters().into_iter().map(chapter_id).collect();
+    let mut volumes: Vec<Range<usize>> = Vec::new();
     let mut changed = 0;
     for one in covered {
         if one.state == CoverageState::Changed
@@ -501,6 +576,19 @@ pub fn cover(
             .why
             .as_ref()
             .map(|why| serde_json::to_string(why).expect("原因都能写成 JSON"));
+        if one.stage == CoverageStage::CrossCheck
+            && matches!(kind, CoverageUnit::Volume | CoverageUnit::Manuscript)
+        {
+            let span = match kind {
+                CoverageUnit::Volume => volume_span(&ids, &unit).0,
+                _ => 0..ids.len(),
+            };
+            if volumes.iter().any(|other| overlap(other, &span)) {
+                return Err(refused("volumes do not share a chapter"));
+            }
+            changed += retire_split(write, &ids, (kind, &unit), &span)?;
+            volumes.push(span);
+        }
         changed += write
             .prepare_cached(COVER)
             .and_then(|mut insert| {
@@ -524,4 +612,6 @@ pub fn cover(
 }
 
 #[cfg(test)]
-pub(super) const LOOKUPS: &[&str] = &[SAME_CHECK, ADD_CHECK, NOW, ADD_FATE, TO_LAND, COVER];
+pub(super) const LOOKUPS: &[&str] = &[
+    SAME_CHECK, ADD_CHECK, NOW, ADD_FATE, TO_LAND, MARK_OF, SPLITS, RETIRE, COVER,
+];

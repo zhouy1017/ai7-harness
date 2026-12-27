@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use ai7_manuscript::paragraphs::{Chapter, Paragraph, ParagraphChange};
+use ai7_manuscript::{
+    edit,
+    paragraphs::{Chapter, Paragraph, ParagraphChange, Part},
+};
 use ai7_marks::{
-    Filter, Source,
+    ChangeMarks, Decision, Filter, MarkChange, Source,
     findings::{self, Batch, Covered, Disposal, NewFinding, Unit},
     get, page as mark_page,
 };
@@ -14,11 +17,12 @@ use ai7_protocol::{
     message::Area,
     ops::{
         findings::*,
+        manuscript::{Anchor, Anchored, CommitEdit, EditChange, Half, TextChange},
         marks::{MarkKind, MarkState},
     },
     position::Position,
     work::{
-        order::{GapWhy, WorkKind},
+        order::{GapWhy, Span, WorkKind},
         standard::Quoted,
         status::Refusal,
     },
@@ -44,11 +48,14 @@ struct Desk {
 
 impl Desk {
     fn new() -> Self {
+        let paragraphs = [FRONT, OPENS, ONE, TWO, THREE].map(Paragraph::body);
+        Self::of(paragraphs.to_vec(), [1, 3])
+    }
+
+    /// 两章各从 `opens` 里的那一段开始。
+    fn of(mut paragraphs: Vec<Paragraph>, opens: [usize; 2]) -> Self {
         let chapters = [ChapterId::random(), ChapterId::random()];
-        let mut paragraphs: Vec<Paragraph> = [FRONT, OPENS, ONE, TWO, THREE]
-            .map(Paragraph::body)
-            .to_vec();
-        for (at, chapter) in [(1, chapters[0]), (3, chapters[1])] {
+        for (at, chapter) in opens.into_iter().zip(chapters) {
             paragraphs[at].chapter = Some(Chapter {
                 id: chapter,
                 title: None,
@@ -115,9 +122,13 @@ impl Desk {
     }
 
     fn record(&self, findings: Vec<NewFinding>) -> Vec<FindingId> {
+        self.record_as(self.task, "check-1/read/0", findings)
+    }
+
+    fn record_as(&self, task: TaskId, step: &str, findings: Vec<NewFinding>) -> Vec<FindingId> {
         let batch = Batch {
-            task: self.task,
-            step: "check-1/read/0".into(),
+            task,
+            step: step.into(),
             work: WorkKind::CloseCheck,
             model: Some("sample".into()),
             version: self.version,
@@ -295,10 +306,116 @@ impl Desk {
             .unwrap();
     }
 
+    /// 照服务的样子改稿：改字和挪标记在同一次写入里。
+    fn edit(&self, changes: Vec<EditChange>) {
+        let manuscript = self.f.manuscript;
+        self.run(move |write| {
+            let asked = CommitEdit {
+                manuscript,
+                base: ai7_store::queue::version(write, None, Area::Text)?,
+                intent: IntentId::random(),
+                changes: changes.clone(),
+            };
+            let edited = edit::commit_edit(write, &asked)?;
+            let marks = ai7_marks::follow(write, &edited)?;
+            edit::log(write, &edited, &marks)
+        })
+        .unwrap();
+    }
+
+    fn change_mark(&self, change: MarkChange) {
+        let manuscript = self.f.manuscript;
+        self.run(move |write| {
+            let base = ai7_store::queue::version(write, None, Area::Marks)?;
+            let asked = ChangeMarks {
+                manuscript,
+                base,
+                changes: vec![change.clone()],
+            };
+            ai7_marks::change(write, &asked)
+        })
+        .unwrap();
+    }
+
+    /// 现在的一段的文字。
+    fn read_text(&self, paragraph: ParagraphId) -> String {
+        let reader = self.f.book.read().unwrap();
+        reader
+            .query_row(
+                "SELECT text FROM paragraphs WHERE id = ?1",
+                [paragraph.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// 记跨卷疑点：各卷从哪一章到哪一章、当时的文字、查得怎样。没有头尾的是整本。
+    fn cross(&self, units: &[Cross]) -> Result<(), ServiceError> {
+        let (m, task, units) = (self.f.manuscript, self.task, units.to_vec());
+        self.run(move |write| {
+            let texts: Vec<Vec<&str>> = units
+                .iter()
+                .map(|one| one.texts.iter().map(String::as_str).collect())
+                .collect();
+            let covered: Vec<Covered<'_>> = units
+                .iter()
+                .zip(&texts)
+                .map(|(one, texts)| Covered {
+                    stage: CoverageStage::CrossCheck,
+                    unit: match one.volume {
+                        Some((first, last)) => Unit::Volume { first, last, texts },
+                        None => Unit::Manuscript { texts },
+                    },
+                    state: one.state,
+                    why: (one.state == CoverageState::Unknown).then_some(GapWhy::ResultUnknown {}),
+                })
+                .collect();
+            findings::cover(write, m, task, &covered)
+        })
+    }
+
     fn marks(&self) -> usize {
         let mut reader = self.f.book.read().unwrap();
         let (counts, _) = ai7_marks::counts(&mut reader, self.f.manuscript).unwrap();
         counts.marks.iter().map(|one| one.3 as usize).sum()
+    }
+}
+
+#[derive(Clone)]
+struct Cross {
+    volume: Option<(Option<ChapterId>, Option<ChapterId>)>,
+    texts: Vec<String>,
+    state: CoverageState,
+}
+
+fn cross(
+    volume: Option<(Option<ChapterId>, Option<ChapterId>)>,
+    texts: &[&str],
+    state: CoverageState,
+) -> Cross {
+    Cross {
+        volume,
+        texts: texts.iter().map(|one| (*one).to_owned()).collect(),
+        state,
+    }
+}
+
+fn quoted(paragraph: ParagraphId, text: &str, part: &str) -> Quoted {
+    let start = text[..text.find(part).unwrap()].encode_utf16().count() as u32;
+    Quoted {
+        at: Position {
+            paragraph,
+            start,
+            end: start + part.encode_utf16().count() as u32,
+        },
+        quote: part.into(),
+    }
+}
+
+fn found(at: Quoted) -> NewFinding {
+    NewFinding {
+        seen: Some(at),
+        ..finding(FindingCategory::Wording, "自拟的理由。")
     }
 }
 
@@ -927,4 +1044,516 @@ fn each_filter_narrows_the_same_list() {
         ids[0], desk.version
     ));
     assert_eq!(desk.all()[0].standing, Some(Standing::Redo));
+}
+
+#[test]
+fn only_the_latest_way_of_splitting_is_counted() {
+    let desk = Desk::new();
+    let [one, two] = desk.chapters;
+    use CoverageStage::CrossCheck as S;
+    use CoverageState as C;
+    let first = Some((None, Some(one)));
+    let second = Some((Some(two), Some(two)));
+    let head = [FRONT, OPENS, ONE];
+    let tail = [TWO, THREE];
+    let all = [FRONT, OPENS, ONE, TWO, THREE];
+    desk.cross(&[
+        cross(first, &head, C::Unknown),
+        cross(second, &tail, C::Checked),
+    ])
+    .unwrap();
+    assert_eq!(
+        desk.stage(S),
+        BTreeMap::from([count(C::Checked, 1), count(C::Unknown, 1)])
+    );
+    // 重审整本一个窗口：旧卷和它们的缺口一起没有了。
+    desk.cross(&[cross(None, &all, C::Skipped)]).unwrap();
+    assert_eq!(desk.stage(S), BTreeMap::from([count(C::Skipped, 1)]));
+    assert_eq!(desk.gaps(S), []);
+
+    desk.cross(&[
+        cross(first, &head, C::Checked),
+        cross(second, &tail, C::Checked),
+    ])
+    .unwrap();
+    assert_eq!(desk.stage(S), BTreeMap::from([count(C::Checked, 2)]));
+    let new = "船要绕到对岸才能靠岸。";
+    desk.text(2, new);
+    let all = [FRONT, OPENS, new, TWO, THREE];
+    desk.cross(&[cross(None, &all, C::Checked)]).unwrap();
+    assert_eq!(desk.stage(S), BTreeMap::from([count(C::Checked, 1)]));
+    assert_eq!(desk.gaps(S), []);
+    // 又改成一卷到底。
+    desk.cross(&[cross(Some((None, Some(two))), &all, C::Checked)])
+        .unwrap();
+    assert_eq!(desk.stage(S), BTreeMap::from([count(C::Checked, 1)]));
+    assert_eq!(desk.gaps(S), []);
+
+    // 一次交来的两卷不能共用一章。
+    assert!(
+        desk.cross(&[
+            cross(first, &head, C::Checked),
+            cross(Some((Some(one), Some(two))), &tail, C::Checked),
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn a_volume_nobody_recorded_is_a_gap_and_checking_one_keeps_the_others() {
+    let desk = Desk::new();
+    let [one, two] = desk.chapters;
+    use CoverageStage::CrossCheck as S;
+    use CoverageState as C;
+    let head = [FRONT, OPENS, ONE];
+    // 记了卷首，后两章还没有轮到。
+    desk.cross(&[cross(Some((None, None)), &[FRONT], C::Checked)])
+        .unwrap();
+    assert_eq!(
+        desk.stage(S),
+        BTreeMap::from([count(C::Checked, 1), count(C::Unchecked, 1)])
+    );
+    let gaps = desk.gaps(S);
+    assert_eq!(gaps.len(), 1);
+    assert_eq!((gaps[0].state, gaps[0].next), (C::Unchecked, GapNext::Fill));
+    let span = gaps[0].spans[0];
+    assert_eq!(
+        (span.from.paragraph, span.to.paragraph),
+        (desk.p[1], desk.p[4])
+    );
+
+    desk.cross(&[cross(Some((None, Some(one))), &head, C::Checked)])
+        .unwrap();
+    desk.cross(&[cross(
+        Some((Some(two), Some(two))),
+        &[TWO, THREE],
+        C::Unknown,
+    )])
+    .unwrap();
+    assert_eq!(
+        desk.stage(S),
+        BTreeMap::from([count(C::Checked, 1), count(C::Unknown, 1)])
+    );
+}
+
+#[test]
+fn a_finding_that_holds_again_goes_back_to_the_mark_it_had() {
+    let desk = Desk::new();
+    let ids = desk.record(vec![desk.typo()]);
+    let mark = desk.land(ids[0]).unwrap();
+    desk.dispose(ids[0], Disposal::Withdrawn { reason: None })
+        .unwrap();
+    assert!(desk.counts().views.iter().all(|one| one.total == 0));
+    desk.dispose(ids[0], Disposal::Listed).unwrap();
+    assert_eq!(desk.land(ids[0]).unwrap(), mark);
+    assert_eq!(desk.marks(), 1);
+    assert_eq!(desk.all()[0].mark, Some(mark));
+
+    // 撤销时照规矩删掉了标记的，重新成立时另加一条。
+    desk.dispose(ids[0], Disposal::Withdrawn { reason: None })
+        .unwrap();
+    desk.change_mark(MarkChange::Remove(mark));
+    desk.dispose(ids[0], Disposal::Listed).unwrap();
+    assert_ne!(desk.land(ids[0]).unwrap(), mark);
+    assert_eq!(desk.marks(), 1);
+}
+
+#[test]
+fn the_same_words_found_by_another_step_or_task_are_another_finding() {
+    let desk = Desk::new();
+    let first = desk.record_as(desk.task, "check-1/read/0", vec![desk.typo()]);
+    let other_step = desk.record_as(desk.task, "check-1/read/1", vec![desk.typo()]);
+    let task = TaskId::random();
+    desk.f.sql(&format!(
+        r#"INSERT INTO tasks (id, kind, title, state, frozen)
+           VALUES ('{task}', 'review', '再审', 'running', '{{"round":"{}"}}')"#,
+        desk.round
+    ));
+    let other_task = desk.record_as(task, "check-1/read/0", vec![desk.typo()]);
+    assert_eq!(desk.all().len(), 3);
+    assert!(first != other_step && first != other_task && other_step != other_task);
+    // 倒着重放，一条不添。
+    desk.record_as(task, "check-1/read/0", vec![desk.typo()]);
+    desk.record_as(desk.task, "check-1/read/1", vec![desk.typo()]);
+    desk.record_as(desk.task, "check-1/read/0", vec![desk.typo()]);
+    assert_eq!(desk.all().len(), 3);
+}
+
+#[test]
+fn a_footnote_belongs_to_the_chapter_that_refers_to_it() {
+    let note = |part, text| Paragraph {
+        part,
+        ..Paragraph::body(text)
+    };
+    let foot = note(Part::Footnote, "注一：渡口旧称。");
+    let more = note(Part::Footnote, "注一的第二段。");
+    let end = note(Part::Endnote, "没有人引的尾注。");
+    let mut first = Paragraph::body(ONE);
+    first
+        .set_anchors(&[Anchor {
+            at: 1,
+            what: Anchored::Note { note: foot.id },
+        }])
+        .unwrap();
+    let paragraphs = vec![
+        Paragraph::body(OPENS),
+        first,
+        Paragraph::body(TWO),
+        Paragraph::body(THREE),
+        foot.clone(),
+        more.clone(),
+        end.clone(),
+    ];
+    let desk = Desk::of(paragraphs, [0, 2]);
+    let ids = desk.record(vec![found(quoted(foot.id, &foot.text, "旧称"))]);
+    desk.land(ids[0]).unwrap();
+    assert_eq!(desk.all()[0].chapter, Some(desk.chapters[0]));
+    let chapters = desk.chapters();
+    let numbers: Vec<(u32, u32)> = chapters.iter().map(|c| (c.findings, c.open)).collect();
+    assert_eq!(numbers, [(1, 1), (0, 0)]);
+
+    let (m, task, [one, two]) = (desk.f.manuscript, desk.task, desk.chapters);
+    let texts = [
+        vec![OPENS.to_owned(), ONE.to_owned(), foot.text, more.text],
+        vec![TWO.to_owned(), THREE.to_owned(), end.text],
+    ];
+    desk.run(move |write| {
+        let texts: Vec<Vec<&str>> = texts
+            .iter()
+            .map(|all| all.iter().map(String::as_str).collect())
+            .collect();
+        let covered: Vec<Covered<'_>> = [one, two]
+            .into_iter()
+            .zip(&texts)
+            .map(|(chapter, texts)| Covered {
+                stage: CoverageStage::Read,
+                unit: Unit::Chapter {
+                    chapter: Some(chapter),
+                    texts,
+                },
+                state: CoverageState::Checked,
+                why: None,
+            })
+            .collect();
+        findings::cover(write, m, task, &covered)
+    })
+    .unwrap();
+    assert_eq!(
+        desk.stage(CoverageStage::Read),
+        BTreeMap::from([count(CoverageState::Checked, 7)])
+    );
+    let by_chapter: Vec<u32> = desk
+        .chapters()
+        .iter()
+        .map(|c| {
+            let read = c.stages.iter().find(|s| s.stage == CoverageStage::Read);
+            read.unwrap().counts[0].count
+        })
+        .collect();
+    assert_eq!(by_chapter, [4, 3], "注算在引它的那一章");
+}
+
+#[test]
+fn positions_follow_the_words_as_they_are_now() {
+    let text = "那天大雪封了渡口，船要绕到对岸才能靠。";
+    let paragraphs = [OPENS, text, TWO].map(Paragraph::body).to_vec();
+    let desk = Desk::of(paragraphs, [0, 2]);
+    let p = desk.p[1];
+    let ids = desk.record(vec![
+        found(quoted(p, text, "大雪")),
+        NewFinding {
+            sureness: Sureness::Doubt,
+            related: vec![quoted(p, text, "渡口")],
+            ..found(quoted(p, text, "靠"))
+        },
+        NewFinding {
+            sureness: Sureness::Doubt,
+            ..found(quoted(p, text, "对岸"))
+        },
+    ]);
+    desk.land(ids[0]).unwrap();
+    let mark = desk.land(ids[1]).unwrap();
+    let snow = quoted(p, text, "大雪").at;
+    desk.edit(vec![EditChange::Text(TextChange {
+        paragraph: p,
+        start: snow.start,
+        end: snow.end,
+        text: "好大的一场雪".into(),
+        before_anchors: false,
+    })]);
+    let cut = |seen: &Quoted| {
+        let text: Vec<u16> = desk.read_text(seen.at.paragraph).encode_utf16().collect();
+        String::from_utf16_lossy(&text[seen.at.start as usize..seen.at.end as usize])
+    };
+    let seen = |id| {
+        let one = desk.all().into_iter().find(|one| one.id == id).unwrap();
+        (one.seen.unwrap(), one.related)
+    };
+    for id in [ids[1], ids[2]] {
+        let (at, related) = seen(id);
+        assert_eq!(cut(&at), at.quote);
+        for one in &related {
+            assert_eq!(cut(one), one.quote);
+        }
+    }
+    // 缺口指的也是现在的那几个字。
+    let spans: Vec<Span> = desk
+        .gaps(CoverageStage::CloseCheck)
+        .into_iter()
+        .filter(|gap| gap.finding == Some(ids[2]))
+        .flat_map(|gap| gap.spans)
+        .collect();
+    let at = seen(ids[2]).0.at;
+    assert_eq!(
+        (spans[0].from.offset, spans[0].to.offset),
+        (at.start, at.end)
+    );
+
+    let split = desk.read_text(p).find('，').unwrap();
+    let split = desk.read_text(p)[..split].encode_utf16().count() as u32 + 1;
+    let new = ParagraphId::random();
+    desk.edit(vec![EditChange::Split {
+        paragraph: p,
+        at: split,
+        new,
+        kept: Half::Front,
+        before_anchors: false,
+    }]);
+    let (at, _) = seen(ids[1]);
+    assert_eq!(at.at.paragraph, new, "跟着标记走到后一段");
+    assert_eq!(cut(&at), "靠");
+    let marked = get(&desk.f.book.read().unwrap(), mark).unwrap();
+    assert_eq!(marked.position, at.at);
+}
+
+#[test]
+fn chapter_numbers_follow_the_chapters_as_they_are_now() {
+    let desk = Desk::new();
+    let ids = desk.record(vec![
+        found(desk.quoted(2, ONE, "靠")),
+        found(desk.quoted(4, THREE, "大雪")),
+    ]);
+    desk.land(ids[0]).unwrap();
+    desk.land(ids[1]).unwrap();
+    let numbers = || -> Vec<(Option<ChapterId>, u32, u32)> {
+        let chapters = desk.chapters();
+        chapters
+            .iter()
+            .map(|c| (c.chapter, c.findings, c.open))
+            .collect()
+    };
+    let in_chapter = |chapter| {
+        desk.page(
+            None,
+            FindingFilter {
+                chapters: vec![chapter],
+                ..FindingFilter::default()
+            },
+        )
+    };
+    let [one, two] = desk.chapters;
+    assert_eq!(
+        numbers(),
+        [(None, 0, 0), (Some(one), 1, 1), (Some(two), 1, 1)]
+    );
+    // 第二章并进第一章。
+    desk.edit(vec![EditChange::Chapter {
+        paragraph: desk.p[3],
+        chapter: None,
+    }]);
+    assert_eq!(numbers(), [(None, 0, 0), (Some(one), 2, 2)]);
+    assert!(desk.all().iter().all(|f| f.chapter == Some(one)));
+    assert_eq!(in_chapter(one).len(), 2);
+    assert_eq!(in_chapter(two).len(), 0);
+    // 从中间另起一章。
+    let new = ChapterId::random();
+    desk.edit(vec![EditChange::Chapter {
+        paragraph: desk.p[2],
+        chapter: Some(Chapter {
+            id: new,
+            title: None,
+        }),
+    }]);
+    assert_eq!(
+        numbers(),
+        [(None, 0, 0), (Some(one), 0, 0), (Some(new), 2, 2)]
+    );
+    assert_eq!(in_chapter(new).len(), 2);
+    // 段停用了的按它原处归。
+    desk.edit(vec![EditChange::Remove {
+        paragraph: desk.p[4],
+    }]);
+    // 标记成了待重定位，还是等着处置。
+    assert_eq!(numbers()[2], (Some(new), 2, 2));
+}
+
+#[test]
+fn each_chapter_keeps_its_own_numbers() {
+    let desk = Desk::new();
+    use CoverageStage::CloseCheck as S;
+    use CoverageState as C;
+    let ids = desk.record(vec![desk.typo(), desk.plot(), desk.unlocated()]);
+    desk.land(ids[0]).unwrap();
+    let mark = desk.land(ids[1]).unwrap();
+    desk.cover(S, &[(1, OPENS), (2, ONE)], C::Checked);
+    desk.cover_why(S, &[(3, TWO)], C::Refused, Some(GapWhy::NoModel {}));
+    let numbers = || -> Vec<(u32, u32, BTreeMap<String, u32>)> {
+        let chapters = desk.chapters();
+        chapters
+            .iter()
+            .map(|c| {
+                let stage = c.stages.iter().find(|one| one.stage == S).unwrap();
+                let counts = stage
+                    .counts
+                    .iter()
+                    .map(|one| count(one.state, one.count))
+                    .collect();
+                (c.findings, c.open, counts)
+            })
+            .collect()
+    };
+    // 没能定位的那一条哪一章都不算，第一章以前也不算。
+    assert_eq!(
+        numbers(),
+        [
+            (0, 0, BTreeMap::from([count(C::Unchecked, 1)])),
+            (1, 1, BTreeMap::from([count(C::Checked, 2)])),
+            (
+                1,
+                1,
+                BTreeMap::from([count(C::Refused, 1), count(C::Unchecked, 1)])
+            ),
+        ]
+    );
+    let open = || -> Vec<u32> { desk.counts().views.iter().map(|one| one.open).collect() };
+    assert_eq!(open(), [1, 2, 1]);
+    // 处置过的不再等着。
+    desk.change_mark(MarkChange::Decide(Decision {
+        id: DecisionId::random(),
+        mark,
+        state: MarkState::Rejected,
+        reason: None,
+        applied: None,
+        at: None,
+    }));
+    assert_eq!(open(), [0, 1, 1]);
+    assert_eq!((numbers()[2].0, numbers()[2].1), (1, 0));
+    // 撤销的哪种看法里都没有。
+    desk.dispose(ids[2], Disposal::Withdrawn { reason: None })
+        .unwrap();
+    let totals: Vec<u32> = desk.counts().views.iter().map(|one| one.total).collect();
+    assert_eq!(totals, [1, 2, 1]);
+    for view in FindingView::ALL {
+        let page = desk.page(Some(view), FindingFilter::default());
+        assert!(page.iter().all(|one| one.id != ids[2]));
+    }
+}
+
+#[test]
+fn every_state_that_is_not_done_is_a_gap_with_a_next_step() {
+    use CoverageState as C;
+    use GapNext as N;
+    // 每一种写得进去的情形占一段，中间用查过的隔开。
+    let writable = [
+        (C::Checked, None),
+        (C::Updated, None),
+        (C::MinorKept, None),
+        (C::Skipped, None),
+        (C::KeptUnchecked, Some(N::Fill)),
+        (C::Low, Some(N::Fill)),
+        (C::Refused, Some(N::Continue)),
+        (C::Unknown, Some(N::SeeSends)),
+        (C::Unplaced, Some(N::Fill)),
+        (C::NotReadWhole, Some(N::Fill)),
+        (C::ToRecheck, Some(N::Fill)),
+    ];
+    let mut paragraphs: Vec<Paragraph> = (0..writable.len())
+        .map(|at| Paragraph::body(format!("第{at}段。")))
+        .collect();
+    paragraphs.push(Paragraph::body("　"));
+    paragraphs.push(Paragraph::body("认不得的一段。"));
+    paragraphs.push(Paragraph::body("要配模型的一段。"));
+    let desk = Desk::of(paragraphs, [0, 1]);
+    let stage = CoverageStage::CloseCheck;
+    for (at, (state, _)) in writable.iter().enumerate() {
+        desk.cover_why(stage, &[(at, &format!("第{at}段。"))], *state, None);
+    }
+    let odd = writable.len() + 1;
+    desk.cover(stage, &[(odd, "认不得的一段。")], C::Checked);
+    desk.f
+        .sql("UPDATE coverage SET state = 'new_kind' WHERE content = ai7_digest('认不得的一段。')");
+    desk.cover_why(
+        stage,
+        &[(odd + 1, "要配模型的一段。")],
+        C::Unchecked,
+        Some(GapWhy::NoModel {}),
+    );
+    let mut expected: BTreeMap<String, u32> =
+        writable.iter().map(|(state, _)| count(*state, 1)).collect();
+    expected.insert(format!("{:?}", C::Unchecked), 2);
+    assert_eq!(desk.stage(stage), expected, "空白段不数");
+
+    let gaps = desk.gaps(stage);
+    let listed: Vec<(ParagraphId, CoverageState, GapNext)> = gaps
+        .iter()
+        .map(|gap| (gap.spans[0].from.paragraph, gap.state, gap.next))
+        .collect();
+    let mut wanted: Vec<(ParagraphId, CoverageState, GapNext)> = writable
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (state, next))| next.map(|next| (desk.p[at], *state, next)))
+        .collect();
+    // 做这次审阅的任务还没有结束，认不得的接着做就是。
+    wanted.push((desk.p[odd], C::Unchecked, N::Continue));
+    wanted.push((desk.p[odd + 1], C::Unchecked, N::SetUpModel));
+    assert_eq!(listed, wanted);
+}
+
+#[test]
+fn a_long_list_of_gaps_loses_nothing_and_can_be_narrowed() {
+    let texts: Vec<String> = (0..500).map(|at| format!("第{at}段。")).collect();
+    let paragraphs = texts.iter().map(|t| Paragraph::body(t.as_str())).collect();
+    let desk = Desk::of(paragraphs, [0, 1]);
+    let stage = CoverageStage::CloseCheck;
+    let done: Vec<(usize, &str)> = (1..500)
+        .step_by(2)
+        .map(|at| (at, texts[at].as_str()))
+        .collect();
+    desk.cover(stage, &done, CoverageState::Checked);
+    desk.cover(stage, &[(2, &texts[2])], CoverageState::Unknown);
+    let gaps = desk.gaps(stage);
+    assert_eq!(gaps.len(), 250);
+    let mut at: Vec<ParagraphId> = gaps.iter().map(|g| g.spans[0].from.paragraph).collect();
+    at.dedup();
+    assert_eq!(at.len(), 250);
+    let narrowed = |task, states: Vec<CoverageState>| {
+        let asked = ReadGaps {
+            manuscript: desk.f.manuscript,
+            task,
+            states,
+            after: None,
+        };
+        let mut reader = desk.f.book.read().unwrap();
+        let page = findings::gaps(&mut reader, &asked).unwrap().0;
+        (page.items.len(), page.next.is_some())
+    };
+    assert_eq!(narrowed(None, vec![]), (200, true));
+    assert_eq!(narrowed(None, vec![CoverageState::Unknown]), (1, false));
+    assert_eq!(narrowed(Some(desk.task), vec![]), (1, false));
+    assert_eq!(narrowed(Some(TaskId::random()), vec![]), (0, false));
+}
+
+#[test]
+fn a_book_with_nothing_left_still_reads_its_old_volumes() {
+    let desk = Desk::new();
+    desk.cross(&[cross(Some((None, None)), &[FRONT], CoverageState::Checked)])
+        .unwrap();
+    desk.edit(
+        desk.p
+            .iter()
+            .map(|p| EditChange::Remove { paragraph: *p })
+            .collect(),
+    );
+    assert_eq!(desk.stage(CoverageStage::CrossCheck), BTreeMap::new());
+    assert_eq!(desk.gaps(CoverageStage::CrossCheck), []);
 }

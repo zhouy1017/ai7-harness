@@ -6,6 +6,7 @@ use ai7_manuscript::{
 };
 use ai7_protocol::{
     error::ServiceError,
+    ids::ParagraphId,
     message::{Area, DataVersion},
     ops::findings::{
         CategoryCount, FateCount, Finding, FindingCategory, FindingCounts, FindingFate,
@@ -18,7 +19,7 @@ use ai7_store::{parse, unreadable};
 use rusqlite::{Connection, Row, params};
 use serde::Serialize;
 
-use super::{live, versions};
+use super::{Layout, Marked, live, versions};
 
 /// 最后一次复审怎么说。
 macro_rules! verdict {
@@ -51,6 +52,17 @@ macro_rules! place {
         "CASE WHEN f.quote IS NULL THEN 0 ELSE coalesce(p.place, r.place, 0) END"
     };
 }
+/// 现在在哪一段、第几个字：落了稿的跟着标记。
+macro_rules! paragraph {
+    () => {
+        "coalesce(m.paragraph, f.paragraph)"
+    };
+}
+macro_rules! start {
+    () => {
+        "coalesce(m.range_start, f.range_start, 0)"
+    };
+}
 
 const PAGE: &str = concat!(
     "SELECT f.id, f.task, f.category, f.chapter, f.paragraph, f.range_start, f.range_end, f.quote,
@@ -70,15 +82,22 @@ const PAGE: &str = concat!(
     rank!(),
     ", ",
     place!(),
-    " FROM findings AS f
+    ", ",
+    paragraph!(),
+    ", ",
+    start!(),
+    ", m.paragraph, m.range_start, m.range_end, m.quote, m.placed
+     FROM findings AS f
      JOIN tasks AS t ON t.id = f.task
-     LEFT JOIN paragraphs AS p ON p.id = f.paragraph
-     LEFT JOIN retired_paragraphs AS r ON r.id = f.paragraph
      LEFT JOIN finding_fates AS x ON x.seq = (SELECT seq FROM finding_fates
          WHERE finding = f.id ORDER BY at DESC, seq DESC LIMIT 1)
      LEFT JOIN marks AS m ON x.fate = 'landed' AND m.id = x.went
+     LEFT JOIN paragraphs AS p ON p.id = coalesce(m.paragraph, f.paragraph)
+     LEFT JOIN retired_paragraphs AS r ON r.id = coalesce(m.paragraph, f.paragraph)
      WHERE (?2 IS NULL OR f.id IN (SELECT value FROM json_each(?2)))
-         AND (?3 IS NULL OR f.chapter IN (SELECT value FROM json_each(?3)))
+         AND (?3 IS NULL OR f.quote IS NOT NULL AND ",
+    paragraph!(),
+    " IN (SELECT value FROM json_each(?3)))
          AND (?4 IS NULL OR f.category IN (SELECT value FROM json_each(?4)))
          AND (?5 IS NULL OR f.sureness IN (SELECT value FROM json_each(?5)))
          AND (?6 IS NULL OR f.fate IN (SELECT value FROM json_each(?6)))
@@ -100,12 +119,20 @@ const PAGE: &str = concat!(
     rank!(),
     ", ",
     place!(),
-    ", coalesce(f.paragraph, ''), coalesce(f.range_start, 0), f.id) > (?12, ?13, ?14, ?15, ?16)
+    ", coalesce(",
+    paragraph!(),
+    ", ''), ",
+    start!(),
+    ", f.id) > (?12, ?13, ?14, ?15, ?16)
      ORDER BY ",
     rank!(),
     ", ",
     place!(),
-    ", coalesce(f.paragraph, ''), coalesce(f.range_start, 0), f.id LIMIT ?17"
+    ", coalesce(",
+    paragraph!(),
+    ", ''), ",
+    start!(),
+    ", f.id LIMIT ?17"
 );
 
 /// 空的是都要。
@@ -125,14 +152,24 @@ pub fn page(
         asked.after.as_ref(),
         (-1, 0, String::new(), 0, String::new()),
     )?;
+    let layout = Layout::read(&now, asked.manuscript)?;
     let filter = &asked.filter;
+    // 按现在的章筛：要哪几章，就是要那几章里现在的段。
+    let inside: Vec<ParagraphId> = layout
+        .paragraphs
+        .iter()
+        .filter(|p| p.chapter.is_some_and(|c| filter.chapters.contains(&c)))
+        .map(|p| p.id)
+        .collect();
+    let inside = (!filter.chapters.is_empty())
+        .then(|| serde_json::to_string(&inside).expect("编号都能写成 JSON"));
     let states: Vec<String> = filter.states.iter().map(name).collect();
     let mut query = now.prepare_cached(PAGE).map_err(unreadable)?;
     let rows = query
         .query(params![
             asked.manuscript.to_string(),
             any_of(&filter.ids),
-            any_of(&filter.chapters),
+            inside,
             any_of(&filter.categories),
             any_of(&filter.sureness),
             any_of(&filter.fates),
@@ -153,8 +190,8 @@ pub fn page(
         Ok((
             row.get::<_, i64>(29)?,
             row.get::<_, i64>(30)?,
-            row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-            row.get::<_, Option<i64>>(5)?.unwrap_or_default(),
+            row.get::<_, Option<String>>(31)?.unwrap_or_default(),
+            row.get::<_, i64>(32)?,
             row.get::<_, String>(0)?,
         ))
     };
@@ -162,11 +199,11 @@ pub fn page(
         let quoted = one.seen.iter().chain(&one.related);
         one.reason.len() + quoted.map(|q| q.quote.len()).sum::<usize>()
     };
-    let page = record::page(rows, read, key, bytes)?;
+    let page = record::page(rows, |row| read(row, &layout), key, bytes)?;
     Ok((page, version))
 }
 
-fn read(row: &Row<'_>) -> Result<Finding, ServiceError> {
+fn read(row: &Row<'_>, layout: &Layout) -> Result<Finding, ServiceError> {
     known_format(row.get(26).map_err(unreadable)?)?;
     let text = |at: usize| row.get::<_, String>(at).map_err(unreadable);
     let maybe = |at: usize| row.get::<_, Option<String>>(at).map_err(unreadable);
@@ -183,6 +220,28 @@ fn read(row: &Row<'_>) -> Result<Finding, ServiceError> {
         }),
         None => None,
     };
+    let marked = match maybe(33)? {
+        Some(paragraph) => Some(Marked {
+            at: Position {
+                paragraph: parse(&paragraph)?,
+                start: number(34)?,
+                end: number(35)?,
+            },
+            quote: text(36)?,
+            placed: flag(37)?,
+        }),
+        None => None,
+    };
+    // 没能定位的不说在哪一章。
+    let chapter = match &seen {
+        Some(_) => {
+            let at: ParagraphId = parse(&text(31)?)?;
+            layout.get(at).and_then(|p| p.chapter)
+        }
+        None => None,
+    };
+    let related: Vec<Quoted> = json(&text(8)?)?;
+    let seen = seen.map(|seen| layout.current(seen, marked.as_ref()));
     let fate: FindingFate = named(&text(17)?)?;
     let went = maybe(18)?;
     // 标记撤销掉、删掉了的，当作没有转成标记。
@@ -199,9 +258,12 @@ fn read(row: &Row<'_>) -> Result<Finding, ServiceError> {
         task: parse(&text(1)?)?,
         category: named(&text(2)?)?,
         views: views.collect(),
-        chapter: maybe(3)?.as_deref().map(parse).transpose()?,
+        chapter,
         seen,
-        related: json(&text(8)?)?,
+        related: related
+            .into_iter()
+            .map(|one| layout.current(one, None))
+            .collect(),
         reason: text(9)?,
         fix: maybe(10)?,
         basis: maybe(11)?,

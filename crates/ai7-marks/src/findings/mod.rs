@@ -17,7 +17,8 @@
 //! - 细查、通读、本地检查、复审按段数。一段没有自己那一行，就看它那一章的整章结论；都没有是“未核”。
 //!   用不着查的段（如复审时没有候选的）要记“跳过”，不记就算没查。空白段不数。
 //! - 通读和细查、汇总这三样总是列出来；别的阶段有一行才列。
-//! - 跨卷疑点按卷数（有一卷记了就每一卷都要记），没有分卷的和汇总一样整本算一个。
+//! - 跨卷疑点按卷数，没有分卷的和汇总一样整本算一个。只算最近一次的分法：记一卷或整本时，和它范围重叠的
+//!   旧卷、旧整本一起收掉。有卷的行而哪一卷都没包进去的章，挨着的算一处“未核”。
 //! - 记的时候的文字和现在的对不上，一律按“改动后未查”。
 
 mod coverage;
@@ -30,10 +31,16 @@ use ai7_protocol::{
     error::ServiceError,
     ids::{ChapterId, ManuscriptId, ParagraphId},
     message::{Area, DataVersion},
+    ops::manuscript::{Anchor, Anchored},
+    position::Position,
+    work::standard::Quoted,
 };
 use ai7_store::{digest::Digest, parse, queue::version, unreadable};
 use ai7_text::utf16_len;
 use rusqlite::Connection;
+use serde_json::Value;
+
+use crate::still_there;
 
 pub use coverage::{chapters, coverage, gaps};
 pub use read::{counts, page};
@@ -42,7 +49,10 @@ pub use write::{Batch, Covered, Disposal, NewFinding, Unit, check, cover, dispos
 /// 稿件里的一段。
 struct Para {
     id: ParagraphId,
-    /// 第一章以前的是空的。脚注、尾注不知道属于哪一章，算在最后一章。
+    /// 正文、脚注、尾注是 0、1、2。
+    part: u8,
+    /// 现在在哪一章，空的是第一章以前。脚注、尾注算在引用它的那一章里，一条注有几段的跟着头一段，没有哪里
+    /// 引用它的放在最后一章。停用的段按它原处归。
     chapter: Option<ChapterId>,
     text: String,
     /// 停用了。占着原处，不算在覆盖账里。
@@ -58,10 +68,36 @@ struct Layout {
     titles: HashMap<ChapterId, String>,
 }
 
-const PARAGRAPHS: &str = "SELECT p.id, p.part, p.place, p.text, c.id, coalesce(c.title, p.text), 0
+const PARAGRAPHS: &str =
+    "SELECT p.id, p.part, p.place, p.text, c.id, coalesce(c.title, p.text), 0, p.attrs
      FROM paragraphs AS p LEFT JOIN chapters AS c ON c.opens = p.id WHERE p.manuscript = ?1
      UNION ALL
-     SELECT id, part, place, text, NULL, NULL, 1 FROM retired_paragraphs WHERE manuscript = ?1";
+     SELECT id, part, place, text, NULL, NULL, 1, attrs FROM retired_paragraphs
+     WHERE manuscript = ?1";
+
+/// 这一段里引了哪几条注。读不出来的当作没有引。
+fn notes_in(attrs: &str) -> Vec<ParagraphId> {
+    if !attrs.contains("note") {
+        return Vec::new();
+    }
+    let anchors = serde_json::from_str::<Value>(attrs).ok().and_then(|attrs| {
+        serde_json::from_value::<Vec<Anchor>>(attrs.get("anchors")?.clone()).ok()
+    });
+    let notes = anchors.into_iter().flatten();
+    notes
+        .filter_map(|anchor| match anchor.what {
+            Anchored::Note { note } => Some(note),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 一条标记现在记着的位置和原文。
+struct Marked {
+    at: Position,
+    quote: String,
+    placed: bool,
+}
 
 impl Layout {
     fn read(connection: &Connection, manuscript: ManuscriptId) -> Result<Self, ServiceError> {
@@ -69,6 +105,8 @@ impl Layout {
         let mut rows = query.query([manuscript.to_string()]).map_err(unreadable)?;
         let mut found = Vec::new();
         let mut titles = HashMap::new();
+        // 哪条注被哪一段引用。在用的段说了算，没有在用的引它才看停用的。
+        let mut refers: HashMap<ParagraphId, (ParagraphId, bool)> = HashMap::new();
         while let Some(row) = rows.next().map_err(unreadable)? {
             let text = |at: usize| row.get::<_, String>(at).map_err(unreadable);
             let part = match text(1)?.as_str() {
@@ -84,22 +122,53 @@ impl Layout {
             }
             let id: ParagraphId = parse(&text(0)?)?;
             let gone: bool = row.get(6).map_err(unreadable)?;
+            for note in notes_in(&text(7)?) {
+                if gone {
+                    refers.entry(note).or_insert((id, gone));
+                } else {
+                    refers.insert(note, (id, gone));
+                }
+            }
             found.push(((part, place, id), chapter, text(3)?, gone));
         }
         found.sort_by_key(|one| one.0);
         let mut current = None;
-        let paragraphs: Vec<Para> = found
+        // 正文排在前面：走到注的时候，引用它的那一段在哪一章已经知道了。
+        let mut of: HashMap<ParagraphId, Option<ChapterId>> = HashMap::new();
+        let mut before: Option<(u8, Option<ChapterId>)> = None;
+        let mut paragraphs: Vec<Para> = found
             .into_iter()
-            .map(|((_, _, id), opens, text, gone)| {
-                current = opens.or(current);
+            .map(|((part, _, id), opens, text, gone)| {
+                let chapter = if part == 0 {
+                    current = opens.or(current);
+                    of.insert(id, current);
+                    current
+                } else {
+                    let referred = refers.get(&id).and_then(|(from, _)| of.get(from)).copied();
+                    let follows = before.filter(|one| one.0 == part).map(|one| one.1);
+                    let chapter = referred.or(follows).unwrap_or(current);
+                    if !gone {
+                        before = Some((part, chapter));
+                    }
+                    chapter
+                };
                 Para {
                     id,
-                    chapter: current,
+                    part,
+                    chapter,
                     text,
                     gone,
                 }
             })
             .collect();
+        // 第一章以前的内容全停用了的，原处就是现在的第一章。
+        let first = paragraphs.iter().find(|p| !p.gone).and_then(|p| p.chapter);
+        let front = paragraphs.iter().any(|p| !p.gone && p.chapter.is_none());
+        if !front && first.is_some() {
+            for p in paragraphs.iter_mut().filter(|p| p.chapter.is_none()) {
+                p.chapter = first;
+            }
+        }
         let at = paragraphs.iter().enumerate().map(|(at, p)| (p.id, at));
         Ok(Self {
             at: at.collect(),
@@ -124,6 +193,46 @@ impl Layout {
             .map(|(_, p)| p.chapter)
             .filter(|chapter| seen.insert(*chapter))
             .collect()
+    }
+
+    /// 引文现在在哪里。
+    ///
+    /// 落了稿、标记还对得上的，用标记现在的段、起止和原文：标记是跟着改稿挪的。别的照找到时的位置核一遍，
+    /// 对不上而引文在那一段里只有一处的用那一处；再不然原样交回，说的是早先的位置。
+    fn current(&self, seen: Quoted, mark: Option<&Marked>) -> Quoted {
+        if let Some(mark) = mark.filter(|mark| mark.placed)
+            && self.get(mark.at.paragraph).is_some_and(|there| {
+                !there.gone && still_there(&there.text, mark.at.start, mark.at.end, &mark.quote)
+            })
+        {
+            return Quoted {
+                at: mark.at,
+                quote: mark.quote.clone(),
+            };
+        }
+        let Some(there) = self.get(seen.at.paragraph) else {
+            return seen;
+        };
+        let (text, quote) = (&there.text, seen.quote.as_str());
+        if quote.is_empty() || still_there(text, seen.at.start, seen.at.end, quote) {
+            return seen;
+        }
+        let Some(first) = text.find(quote) else {
+            return seen;
+        };
+        let next = first + text[first..].chars().next().map_or(1, char::len_utf8);
+        if text[next..].contains(quote) {
+            return seen;
+        }
+        let start = utf16_len(&text[..first]);
+        Quoted {
+            at: Position {
+                paragraph: seen.at.paragraph,
+                start,
+                end: start + utf16_len(quote),
+            },
+            quote: seen.quote,
+        }
     }
 
     /// 整段。

@@ -1,6 +1,9 @@
 //! 覆盖账：全书、各章查到了哪里，还缺哪里。三样读法从同一份清单里算，数对得上。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+};
 
 use ai7_manuscript::{
     books::book_of,
@@ -15,12 +18,17 @@ use ai7_protocol::{
         CoverageUnit, GapNext, ReadChapterCoverage, ReadCoverage, ReadGaps, StageCoverage,
         WholeBook,
     },
-    work::order::{GapWhy, Span, Spot, WorkKind},
+    position::Position,
+    work::{
+        order::{GapWhy, Span, Spot, WorkKind},
+        standard::Quoted,
+    },
 };
 use ai7_store::{parse, unreadable};
 use rusqlite::{Connection, Row};
 
-use super::{Layout, digest_of, digest_over, live, versions};
+use super::{Layout, Marked, digest_of, digest_over, live, versions};
+use crate::still_there;
 
 const ROWS: &str = "SELECT stage, unit_kind, unit, state, content, why, task FROM coverage";
 
@@ -88,6 +96,21 @@ fn standing(
     }
 }
 
+/// 一卷现在包哪几章（在 `ids` 里的位置），和它头尾两章是不是都还在、次序没有颠倒。
+/// 头尾有一章没有了的，还在的那一头挂着；两头都没有了的算全书。
+pub(super) fn volume_span(ids: &[String], volume: &str) -> (Range<usize>, bool) {
+    let (first, last) = volume.split_once("..").unwrap_or((volume, volume));
+    let from = ids.iter().position(|id| id == first);
+    let to = ids.iter().position(|id| id == last);
+    match (from, to) {
+        (Some(from), Some(to)) if from <= to => (from..to + 1, true),
+        _ => match from.or(to) {
+            Some(at) => (at..at + 1, false),
+            None => (0..ids.len(), false),
+        },
+    }
+}
+
 fn account(connection: &Connection, manuscript: ManuscriptId) -> Result<Account, ServiceError> {
     use CoverageStage as S;
     use CoverageUnit as U;
@@ -111,7 +134,10 @@ fn account(connection: &Connection, manuscript: ManuscriptId) -> Result<Account,
     // 整卷、整本的一个单位。
     let spanning = |stage, row: Option<&Written>, all: &[usize], now: [u8; 32]| {
         let (state, why, task) = standing(row, || now);
-        let (Some(first), Some(last)) = (all.first(), all.last()) else {
+        // 指的是正文里从哪到哪：脚注排在全书正文后面，拿它当一头会把后面各章也圈进去。
+        let body = |at: &&usize| layout.paragraphs[**at].part == 0;
+        let (Some(first), Some(last)) = (all.first(), all.iter().rev().find(body).or(all.last()))
+        else {
             return None;
         };
         Some(Item {
@@ -124,6 +150,7 @@ fn account(connection: &Connection, manuscript: ManuscriptId) -> Result<Account,
             last: *last,
         })
     };
+    let ids: Vec<String> = chapters.iter().map(|c| id_of(*c)).collect();
     let mut stages = Vec::new();
     for stage in CoverageStage::ALL {
         let written = rows.keys().any(|key| key.0 == stage);
@@ -137,31 +164,37 @@ fn account(connection: &Connection, manuscript: ManuscriptId) -> Result<Account,
             .collect();
         let (unit, items) = match stage {
             S::CrossCheck if !volumes.is_empty() => {
-                let ids: Vec<String> = chapters.iter().map(|c| id_of(*c)).collect();
+                let mut covered = vec![false; ids.len()];
                 let mut items: Vec<Item> = volumes
                     .into_iter()
                     .filter_map(|volume| {
-                        let (first, last) = volume.split_once("..")?;
-                        let from = ids.iter().position(|id| id == first);
-                        let to = ids.iter().position(|id| id == last);
-                        let all: Vec<usize> = match (from, to) {
-                            (Some(from), Some(to)) if from <= to => ids[from..=to]
-                                .iter()
-                                .flat_map(|id| within[id].iter().copied())
-                                .collect(),
-                            // 头尾那一章没有了：还在的那一头挂着，算改动过。
-                            _ => from
-                                .or(to)
-                                .map_or_else(|| everything.clone(), |at| within[&ids[at]].clone()),
-                        };
-                        let now = match (from, to) {
-                            (Some(from), Some(to)) if from <= to => digest(&all),
-                            _ => [0; 32],
-                        };
+                        let (span, whole) = volume_span(&ids, volume);
+                        covered[span.clone()].fill(true);
+                        let all: Vec<usize> = ids[span]
+                            .iter()
+                            .flat_map(|id| within[id].iter().copied())
+                            .collect();
+                        let now = if whole { digest(&all) } else { [0; 32] };
                         let row = rows.get(&(stage, U::Volume, volume.clone()));
                         spanning(stage, row, &all, now)
                     })
                     .collect();
+                // 哪一卷都没包进去的章，挨着的算一处。只有空白段的不算。
+                let written = |at: usize| {
+                    let all = &within[&ids[at]];
+                    all.iter()
+                        .any(|p| !layout.paragraphs[*p].text.trim().is_empty())
+                };
+                let left: Vec<usize> = (0..ids.len()).filter(|at| !covered[*at]).collect();
+                for run in left.chunk_by(|one, next| one + 1 == *next) {
+                    if run.iter().any(|at| written(*at)) {
+                        let all: Vec<usize> = run
+                            .iter()
+                            .flat_map(|at| within[&ids[*at]].iter().copied())
+                            .collect();
+                        items.extend(spanning(stage, None, &all, [0; 32]));
+                    }
+                }
                 items.sort_by_key(|item| item.first);
                 (U::Volume, items)
             }
@@ -289,15 +322,16 @@ pub fn coverage(
     Ok((coverage, version))
 }
 
-// 没能定位的不知道在哪一章，不算在第一章以前里。
+// 没能定位的不知道在哪一章，不算在第一章以前里。章按现在的段推，不看找到时记的。
 const BY_CHAPTER: &str = concat!(
-    "SELECT f.chapter, count(*), count(CASE WHEN m.state = 'open' THEN 1 END) FROM findings AS f
+    "SELECT coalesce(m.paragraph, f.paragraph), count(*),
+         count(CASE WHEN m.state = 'open' THEN 1 END) FROM findings AS f
      LEFT JOIN finding_fates AS x ON x.seq = (SELECT seq FROM finding_fates
          WHERE finding = f.id ORDER BY at DESC, seq DESC LIMIT 1)
      LEFT JOIN marks AS m ON x.fate = 'landed' AND m.id = x.went
      WHERE f.quote IS NOT NULL AND ",
     live!(),
-    " GROUP BY f.chapter"
+    " GROUP BY 1"
 );
 
 /// 一页清单。清单是现算的，接着取用的是第几个；版本号变了，页面整个重读。
@@ -324,14 +358,13 @@ pub fn chapters(
     let mut query = now.prepare_cached(BY_CHAPTER).map_err(unreadable)?;
     let mut rows = query.query([]).map_err(unreadable)?;
     while let Some(row) = rows.next().map_err(unreadable)? {
-        let chapter: Option<String> = row.get(0).map_err(unreadable)?;
-        found.insert(
-            chapter.as_deref().map(parse).transpose()?,
-            (
-                row.get(1).map_err(unreadable)?,
-                row.get(2).map_err(unreadable)?,
-            ),
-        );
+        let paragraph: String = row.get(0).map_err(unreadable)?;
+        let Some(there) = account.layout.get(parse(&paragraph)?) else {
+            continue;
+        };
+        let (findings, open) = found.entry(there.chapter).or_default();
+        *findings += row.get::<_, u32>(1).map_err(unreadable)?;
+        *open += row.get::<_, u32>(2).map_err(unreadable)?;
     }
     let all = account
         .layout
@@ -386,15 +419,14 @@ fn next_step(state: CoverageState, why: Option<&GapWhy>, unfinished: bool) -> Ga
 
 /// 还要有人管的发现：没复核的低把握、没能定位的、落成标记以后原文对不上的。
 const PENDING: &str = concat!(
-    "SELECT f.id, f.task, f.work, f.chapter, f.paragraph, f.range_start, f.range_end,
+    "SELECT f.id, f.task, f.work, f.quote, f.paragraph, f.range_start, f.range_end,
          f.low AND NOT EXISTS (SELECT 1 FROM finding_checks WHERE finding = f.id),
          m.id, m.paragraph, m.range_start, m.range_end,
-         m.placed, m.quote, p.text, m.state = 'open' AND m.conflict IS NULL
+         m.placed, m.quote, m.state = 'open' AND m.conflict IS NULL
      FROM findings AS f
      LEFT JOIN finding_fates AS x ON x.seq = (SELECT seq FROM finding_fates
          WHERE finding = f.id ORDER BY at DESC, seq DESC LIMIT 1)
      LEFT JOIN marks AS m ON x.fate = 'landed' AND m.id = x.went
-     LEFT JOIN paragraphs AS p ON p.id = m.paragraph
      WHERE ",
     live!(),
     " AND (f.low OR f.quote IS NULL OR f.fate = 'landed') ORDER BY f.id"
@@ -456,7 +488,9 @@ fn unchecked(connection: &Connection, account: &Account) -> Result<Vec<Listed>, 
                     if !broken
                         && *unit == CoverageUnit::Paragraph
                         && (run.state, &run.why, run.task, run.chapter)
-                            == (item.state, &item.why, item.task, item.chapter) =>
+                            == (item.state, &item.why, item.task, item.chapter)
+                        && layout.paragraphs[run.last].part
+                            == layout.paragraphs[item.last].part =>
                 {
                     run.last = item.last;
                 }
@@ -527,19 +561,51 @@ fn one_pending(row: &Row<'_>, layout: &Layout, all: &mut Vec<Listed>) -> Result<
     let finding: FindingId = parse(&text(0)?)?;
     let task: TaskId = parse(&text(1)?)?;
     let stage = stage_of(&text(2)?);
-    let chapter = maybe(3)?.as_deref().map(parse).transpose()?;
     let paragraph: Option<ParagraphId> = maybe(4)?.as_deref().map(parse).transpose()?;
-    // 有引文的指那几个字，没能定位的指大概的那一段。
-    let spans: Vec<Span> = paragraph
-        .and_then(|paragraph| match (number(5), number(6)) {
-            (Ok(Some(start)), Ok(Some(end))) => Some(span(paragraph, start, end)),
-            _ => layout
-                .at
-                .get(&paragraph)
-                .map(|at| span(paragraph, 0, layout.end_of(*at))),
-        })
-        .into_iter()
-        .collect();
+    let marked = match maybe(9)? {
+        Some(at) => Some(Marked {
+            at: Position {
+                paragraph: parse(&at)?,
+                start: number(10)?.unwrap_or_default(),
+                end: number(11)?.unwrap_or_default(),
+            },
+            quote: maybe(13)?.unwrap_or_default(),
+            placed: flag(12)? == Some(true),
+        }),
+        None => None,
+    };
+    let seen = match (maybe(3)?, paragraph, number(5)?, number(6)?) {
+        (Some(quote), Some(paragraph), Some(start), Some(end)) => Some(Quoted {
+            at: Position {
+                paragraph,
+                start,
+                end,
+            },
+            quote,
+        }),
+        _ => None,
+    };
+    // 章和发现清单里的算法一样：落了稿的跟着标记，没能定位的不说在哪一章。
+    let chapter = seen.as_ref().and_then(|seen| {
+        let now = marked
+            .as_ref()
+            .map_or(seen.at.paragraph, |m| m.at.paragraph);
+        layout.get(now).and_then(|p| p.chapter)
+    });
+    // 有引文的指现在的那几个字，没能定位的指大概的那一段。
+    let spans: Vec<Span> = match seen {
+        Some(seen) => {
+            let at = layout.current(seen, marked.as_ref()).at;
+            vec![span(at.paragraph, at.start, at.end)]
+        }
+        None => paragraph
+            .and_then(|paragraph| {
+                let at = layout.at.get(&paragraph)?;
+                Some(span(paragraph, 0, layout.end_of(*at)))
+            })
+            .into_iter()
+            .collect(),
+    };
     let mut add = |state, next, spans: Vec<Span>, why, mark| {
         all.push(Listed {
             order: order_of(layout, spans.first(), stage),
@@ -565,7 +631,7 @@ fn one_pending(row: &Row<'_>, layout: &Layout, all: &mut Vec<Listed>) -> Result<
             None,
         );
     }
-    if number(5)?.is_none() {
+    if maybe(3)?.is_none() {
         let why = Some(GapWhy::QuoteNotFound {});
         add(
             CoverageState::Unplaced,
@@ -574,20 +640,18 @@ fn one_pending(row: &Row<'_>, layout: &Layout, all: &mut Vec<Listed>) -> Result<
             why,
             None,
         );
-    } else if flag(15)? == Some(true) {
+    } else if flag(14)? == Some(true)
+        && let Some(marked) = &marked
+    {
         let mark: MarkId = parse(&text(8)?)?;
-        let at: ParagraphId = parse(&text(9)?)?;
-        let (start, end) = (
-            number(10)?.unwrap_or_default(),
-            number(11)?.unwrap_or_default(),
-        );
-        let placed = flag(12)? == Some(true)
-            && maybe(14)?.is_some_and(|now| {
-                crate::still_there(&now, start, end, &text(13).unwrap_or_default())
+        let at = marked.at;
+        let placed = marked.placed
+            && layout.get(at.paragraph).is_some_and(|there| {
+                !there.gone && still_there(&there.text, at.start, at.end, &marked.quote)
             });
         if !placed {
             let why = Some(GapWhy::Unplaced {});
-            let spans = vec![span(at, start, end)];
+            let spans = vec![span(at.paragraph, at.start, at.end)];
             add(
                 CoverageState::Unplaced,
                 GapNext::Place,
