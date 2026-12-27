@@ -792,7 +792,7 @@ fn an_overruled_reason_that_returns_on_someone_elses_words_is_pointed_out() {
         vec![evidence(1, true), back],
     ] {
         let again = rewrite(&answer(Grade::Adequate, Fine::Low, cited), &after);
-        assert_eq!(overruled(&again)[1], false);
+        assert!(!overruled(&again)[1]);
         assert!(unsure(&again, 2));
     }
 }
