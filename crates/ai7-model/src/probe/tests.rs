@@ -1,0 +1,232 @@
+use super::*;
+use crate::send::{Answer, Refusal, Text, UnknownReason};
+
+const NOW: u64 = 1_000_000;
+
+fn same() -> Same {
+    Same {
+        provider: "p".into(),
+        site: "s".into(),
+        recipient: "org".into(),
+        deployment: "m".into(),
+        billing: "payg".into(),
+    }
+}
+
+fn member(account: &str, pool: &str) -> Member {
+    Member {
+        account: account.into(),
+        same: same(),
+        quota_pool_id: Some(PoolId(pool.into())),
+    }
+}
+
+/// `a`、`b` 共享一份额度，`c`、`d` 各自独立。
+fn pool() -> RotationPool {
+    RotationPool::new(vec![
+        member("a", "1"),
+        member("b", "1"),
+        member("c", "2"),
+        member("d", "3"),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn off_by_default() {
+    let mut setting = RotationSetting::default();
+    assert!(!setting.enabled);
+    setting.members = vec![member("a", "1"), member("c", "2")];
+    assert_eq!(setting.freeze(), Ok(None));
+    setting.enabled = true;
+    assert!(setting.freeze().unwrap().is_some());
+}
+
+#[test]
+fn every_one_of_the_five_must_match_and_be_known() {
+    let changes: [fn(&mut Same) -> &mut String; 5] = [
+        |s| &mut s.provider,
+        |s| &mut s.site,
+        |s| &mut s.recipient,
+        |s| &mut s.deployment,
+        |s| &mut s.billing,
+    ];
+    for field in changes {
+        let mut other = member("b", "2");
+        *field(&mut other.same) = "别的".into();
+        assert_eq!(
+            RotationPool::new(vec![member("a", "1"), other.clone()]),
+            Err(PoolError::Differs {
+                account: "b".into()
+            })
+        );
+        // 两边都空着也不算相同。
+        let (mut first, mut second) = (member("a", "1"), member("b", "2"));
+        field(&mut first.same).clear();
+        field(&mut second.same).clear();
+        assert!(matches!(
+            RotationPool::new(vec![first, second]),
+            Err(PoolError::Unknown { .. })
+        ));
+    }
+    for pool in [None, Some(PoolId(" ".into()))] {
+        let mut unsure = member("b", "2");
+        unsure.quota_pool_id = pool;
+        assert_eq!(
+            RotationPool::new(vec![member("a", "1"), unsure]),
+            Err(PoolError::Unknown {
+                account: "b".into()
+            })
+        );
+    }
+}
+
+#[test]
+fn shared_quota_is_not_something_to_rotate_between() {
+    assert_eq!(
+        RotationPool::new(vec![member("a", "1"), member("b", "1")]),
+        Err(PoolError::NothingToRotate)
+    );
+    assert_eq!(
+        RotationPool::new(vec![member("a", "1"), member("a", "2")]),
+        Err(PoolError::Repeated {
+            account: "a".into()
+        })
+    );
+    // 存下来的读回时照样核一遍。
+    let stored = serde_json::to_string(&[member("a", "1"), member("b", "1")]).unwrap();
+    assert!(serde_json::from_str::<RotationPool>(&stored).is_err());
+}
+
+#[test]
+fn only_certain_exhaustion_cools_and_switches() {
+    let pool = pool();
+    let partial = Answer {
+        text: Text("半截".into()),
+        model: None,
+    };
+    for refusal in [
+        Refusal::RateLimited {
+            wait_seconds: Some(3),
+        },
+        Refusal::ContextTooLong,
+        Refusal::Truncated { partial },
+        Refusal::Unknown {
+            reason: UnknownReason::NoEnding,
+        },
+        Refusal::Unknown {
+            reason: UnknownReason::ClientSaysLimit,
+        },
+    ] {
+        let mut cooling = Cooling::default();
+        let step = Recovery::new(&pool).after("a", &refusal, &mut cooling, NOW);
+        assert_eq!(step, Step::Stop(StopReason::NotExhausted), "{refusal:?}");
+        assert_eq!(cooling, Cooling::default(), "{refusal:?}");
+    }
+}
+
+#[test]
+fn each_pool_is_tried_once_in_one_recovery() {
+    let pool = pool();
+    let mut cooling = Cooling::default();
+    let mut recovery = Recovery::new(&pool);
+    let empty = Refusal::BalanceExhausted;
+    // `b` 和 `a` 是一份额度，跳过。
+    assert_eq!(
+        recovery.after("a", &empty, &mut cooling, NOW),
+        Step::SwitchTo("c".into())
+    );
+    assert_eq!(
+        recovery.after("c", &empty, &mut cooling, NOW),
+        Step::SwitchTo("d".into())
+    );
+    // 中途解除了冷却，这一次恢复里也不回头。
+    cooling.clear(&PoolId("1".into()));
+    assert_eq!(
+        recovery.after("d", &empty, &mut cooling, NOW),
+        Step::Stop(StopReason::AllExhausted { resets_at: None })
+    );
+    assert_eq!(
+        recovery.after("x", &empty, &mut cooling, NOW),
+        Step::Stop(StopReason::NotAMember)
+    );
+}
+
+#[test]
+fn cooling_is_per_quota_pool_and_reset_times_come_from_refusals() {
+    let pool = pool();
+    let mut cooling = Cooling::default();
+    let mut recovery = Recovery::new(&pool);
+    let window = |at| Refusal::WindowExhausted {
+        resets_at: Some(at),
+    };
+    recovery.after("a", &window(NOW + 500), &mut cooling, NOW);
+    assert_eq!(pool.pick("b", &cooling, NOW), Some("c"));
+    recovery.after("c", &window(NOW + 100), &mut cooling, NOW);
+    assert_eq!(
+        recovery.after("d", &Refusal::BalanceExhausted, &mut cooling, NOW),
+        Step::Stop(StopReason::AllExhausted {
+            resets_at: Some(NOW + 100)
+        })
+    );
+    assert_eq!(pool.pick("a", &cooling, NOW), None);
+    // 到点的回来，余额用尽的不自己回来。
+    assert_eq!(pool.pick("a", &cooling, NOW + 100), Some("c"));
+    assert_eq!(pool.pick("a", &cooling, NOW + 500), Some("a"));
+    assert_eq!(pool.pick("d", &cooling, NOW + 10_000), Some("a"));
+    // 迟到的短时间不盖掉更久的冷却。
+    Recovery::new(&pool).after("d", &window(NOW + 1), &mut cooling, NOW);
+    assert!(cooling.is_cooling(&PoolId("3".into()), NOW + 10_000));
+    let stored = serde_json::to_string(&cooling).unwrap();
+    assert_eq!(serde_json::from_str::<Cooling>(&stored).unwrap(), cooling);
+}
+
+/// 换号和冷却从类型上就收不到额度。改了签名这里编不过，引进查额那一块这里会红。
+#[test]
+fn dispatch_cannot_see_quota() {
+    fn after<'p>(_: &'p RotationPool) {
+        let _: fn(&mut Recovery<'p>, &str, &Refusal, &mut Cooling, u64) -> Step = Recovery::after;
+    }
+    after(&pool());
+    let _: for<'a> fn(&'a RotationPool, &str, &Cooling, u64) -> Option<&'a str> =
+        RotationPool::pick;
+    let source = include_str!("pool.rs");
+    for word in ["quota::", "QuotaSnapshot", "QuotaReading", "super::"] {
+        assert!(!source.contains(word), "{word}");
+    }
+}
+
+#[test]
+fn the_key_only_goes_to_the_vendors_own_domain() {
+    use crate::http::ConfirmedAddress;
+    let url = |kind: &str, base: &str| {
+        QuotaApi::named(kind)
+            .unwrap()
+            .url(&ConfirmedAddress::confirm(base).unwrap())
+    };
+    assert_eq!(
+        url("deepseek-balance", "https://api.deepseek.com/anthropic").unwrap(),
+        "https://api.deepseek.com/user/balance"
+    );
+    assert_eq!(
+        url("moonshot-kimi-balance", "https://api.moonshot.ai/v1").unwrap(),
+        "https://api.moonshot.ai/v1/users/me/balance"
+    );
+    assert_eq!(
+        url("minimax-balance", "https://api.minimax.cn/v1").unwrap(),
+        "https://api.minimax.cn/backend/account/token_plan/remains_percent"
+    );
+    assert_eq!(
+        url("opencode-go-balance", "https://opencode.ai/zen/go/v1").unwrap(),
+        "https://opencode.ai/inference/go/v1/usage"
+    );
+    for base in [
+        "https://api.deepseek.com.example.test",
+        "https://deepseek.example.test/api.deepseek.com",
+        "https://api.deepseek.com:8443",
+        "https://api.moonshot.cn/v1",
+    ] {
+        assert_eq!(url("deepseek-balance", base), None, "{base}");
+    }
+    assert_eq!(QuotaApi::named("openai-balance"), None);
+}
