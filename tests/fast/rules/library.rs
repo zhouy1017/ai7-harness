@@ -78,6 +78,25 @@ fn a_disabled_list_is_not_checked_with_and_the_built_in_one_can_be_switched_off(
 }
 
 #[test]
+fn only_the_table_whose_licence_is_known_ships_with_the_program() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/wordlists");
+    let found = fs::read_dir(&dir).unwrap();
+    let mut names: Vec<_> = found
+        .map(|one| one.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["LICENSE-Unicode.txt", "README.md", "tgh-2013.json"]);
+    // 另外三张为什么没有放，说明里逐张写着。
+    let readme = fs::read_to_string(dir.join("README.md")).unwrap();
+    for table in ["附表 1", "GF 1001-2001", "《现代汉语常用词表（第 2 版）》"] {
+        let row = readme
+            .lines()
+            .find(|one| one.starts_with('|') && one.contains(table));
+        assert!(row.is_some_and(|one| one.contains("没有")), "{table}");
+    }
+}
+
+#[test]
 fn a_brief_goes_to_work_and_back_without_losing_what_came_from_the_old_library() {
     let mut kept = Brief {
         period: Some("民国初年".to_owned()),

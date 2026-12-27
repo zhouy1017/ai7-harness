@@ -9,8 +9,11 @@ mod quotes;
 mod report;
 mod samples;
 
+use std::{fs, path::PathBuf};
+
+use ai7_docx::import::{self, RevisionChoice};
 use ai7_protocol::{
-    ids::{ParagraphId, RuleId},
+    ids::{ChapterId, ParagraphId, RuleId},
     message::DataVersion,
     work::standard::{Level, PartStandard, ReviewStandard, SetBy, Standard, StandardPart},
 };
@@ -31,6 +34,60 @@ fn paragraph(text: &str) -> Paragraph {
 
 fn paragraphs(texts: &[&str]) -> Vec<Paragraph> {
     texts.iter().map(|one| paragraph(one)).collect()
+}
+
+/// 公开样书里的四本旧作。
+const OLD_BOOKS: [&str; 4] = [
+    "luxun-nahan.docx",
+    "luxun-zhaohua-xishi.docx",
+    "liue-laocan-youji.docx",
+    "wujingzi-rulin-waishi.docx",
+];
+
+/// 一本公开样书，标题段起新的一章。
+fn book(name: &str) -> Vec<Paragraph> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../SampleBooks")
+        .join(name);
+    let preview = import::open(name, &fs::read(path).unwrap()).unwrap();
+    let stored = preview.manuscript(RevisionChoice::AsMarks);
+    let mut chapter = None;
+    stored
+        .paragraphs
+        .iter()
+        .map(|one| {
+            let heading = one.level > 0;
+            if heading {
+                chapter = Some(ChapterId::random());
+            }
+            Paragraph {
+                chapter,
+                form: if heading { Form::Heading } else { Form::Prose },
+                ..paragraph(&one.text)
+            }
+        })
+        .collect()
+}
+
+/// 自拟的一章。
+fn chapter(title: &str, body: &[&str]) -> Vec<Paragraph> {
+    let chapter = Some(ChapterId::random());
+    let heading = Paragraph {
+        form: Form::Heading,
+        ..paragraph(title)
+    };
+    let mut texts = vec![heading];
+    texts.extend(paragraphs(body));
+    for one in &mut texts {
+        one.chapter = chapter;
+    }
+    texts
+}
+
+/// 按章切开。
+fn chapters(texts: &[Paragraph]) -> Vec<Vec<Paragraph>> {
+    let same = texts.chunk_by(|one, next| one.chapter == next.chapter);
+    same.map(<[Paragraph]>::to_vec).collect()
 }
 
 fn standard_of(level: Level, set_by: SetBy) -> Standard {

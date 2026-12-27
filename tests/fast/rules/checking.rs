@@ -198,6 +198,18 @@ fn repeated_runs_of_thirty_characters_are_listed_with_both_places() {
     assert_eq!(one.kind, Repeat::Text);
     assert!(one.chars >= 30);
 
+    for (chars, found) in [(29, 0), (30, 1)] {
+        let run: String = long
+            .chars()
+            .filter(|one| !"，。".contains(*one))
+            .take(chars)
+            .collect();
+        let texts = paragraphs(&[&format!("甲{run}乙"), &format!("丙{run}丁")]);
+        let original = standard(Level::Original);
+        let report = check_with(&texts, &original, &rules(Vec::new()), &[], &[]);
+        assert_eq!(report.duplicates.len(), found, "{chars} 个字相同");
+    }
+
     let short = &long.chars().take(20).collect::<String>();
     let poems = paragraphs(&[short, short, &verse, "又一段。", &verse]);
     let report = check_with(

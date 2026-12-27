@@ -18,3 +18,38 @@ pub(crate) const REPEAT_CHARS: usize = 30;
 pub(crate) fn rare_limit(main: usize) -> usize {
     RARE_TIMES.max(main * RARE_PERCENT / 100)
 }
+
+// 不调模型定标准（`assess`）。往宽里错不要紧，往严里错是大错，数都按这个取。
+
+/// 一种旧写法至少几处才算一样旧痕迹。一处可能是排错的字，或者引来的一句。
+pub(crate) const OLD_TIMES: usize = 2;
+/// 几样旧痕迹就定原貌保留。一样可能是作者的习惯，几样凑在一起才是那个时候的写法。
+pub(crate) const OLD_KINDS: usize = 2;
+/// 几条“第几回”算章回小说。只有一条，可能是打比方。
+pub(crate) const RETURNS: usize = 2;
+/// 句末的“矣焉哉乎也”每千字几处、至少几处算文言。样书里白话的篇章都不到千分之二，
+/// 《儒林外史》末回是千分之三点八。
+pub(crate) const CLASSICAL_PER_THOUSAND: usize = 3;
+pub(crate) const CLASSICAL_TIMES: usize = 5;
+
+/// 今天才有的事物至少说到几样。一两个词可能有别的意思，不能靠它定全书。
+pub(crate) const TODAY_KINDS: usize = 3;
+/// 每多少字看一段，多半的段里都要有。前言、后记、赏析占不到一半，说明不了正文。
+pub(crate) const TODAY_SLICE: usize = 2_000;
+
+/// 这一年以前的落款算早年：五十年代起才推行简化字、整理异体字。
+pub(crate) const EARLY_BEFORE: u16 = 1950;
+/// 这一年起的落款算今天的。中间那三十年拿不准，取轻度规范。
+pub(crate) const TODAY_FROM: u16 = 1979;
+
+/// 没有标题样式的稿子，不成句的一行至多几个字才像标题。章回小说的回目最长二十三个字。
+pub(crate) const TITLE_CHARS: usize = 25;
+
+/// 落款一行至多几个字。再长就是正文。
+pub(crate) const COLOPHON_CHARS: usize = 40;
+/// 篇末“作者”“（全书完）”这样不成句的行至多几个字。
+pub(crate) const SIGNATURE_CHARS: usize = 12;
+/// 日期旁边只有人名或地名时至多几个字。再长的要写明“写于、记于”，免得把叙事的话当落款。
+pub(crate) const NAME_CHARS: usize = 3;
+/// 篇末连着几行都是年份开头，就是年表，不是落款。
+pub(crate) const CHRONOLOGY_ROWS: usize = 3;

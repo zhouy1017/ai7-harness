@@ -12,6 +12,7 @@ use ai7_tests as _;
 mod assess;
 pub mod briefs;
 mod check;
+mod colophon;
 mod context;
 mod layers;
 mod level;
