@@ -139,20 +139,62 @@ test("备份写完、结果还没取到：角上先不说写好了", async ({ pa
   await expect(corner(page)).toContainText("备份已经写好。");
 });
 
-test("建书时断开，点“查一下现在的情况”真的查出结果", async ({ page }) => {
+test("建书时断开，点“查一下现在的情况”只查不建，查到了进那本书", async ({
+  page,
+}) => {
   await createThenDrop(page);
-  await page.evaluate(() => window.fake.release("library.create_book"));
   await button(page, "查一下现在的情况").click();
-  // 用原来那两个号再建一次：建成过的服务认得是同一本，没建成的这次建上。
-  await expect.poll(() => asked(page, "library.create_book")).toBe(2);
-  const [first, second] = await page.evaluate(() =>
-    window.fake.calls
-      .filter(({ op }) => op.name === "library.create_book")
-      .map(({ op }) => ("params" in op ? op.params : null)),
-  );
-  expect(second).toEqual(first);
   await expect(page.getByRole("heading", { name: "《渡口》" })).toBeVisible();
   await expect(page.locator(".ai7-notice")).toBeHidden();
+  expect(await asked(page, "library.create_book")).toBe(1);
+});
+
+test("查下来没有建成：照实说，不替编辑建", async ({ page }) => {
+  await createThenDrop(page);
+  await page.evaluate(() =>
+    window.fake.on("library.book", () => {
+      throw window.failure({ code: "NOT_FOUND", reason: { kind: "book" } });
+    }),
+  );
+  await button(page, "查一下现在的情况").click();
+  await expect(alert(page)).toContainText("《新书》没有建成，可以再建一次");
+  await expect(button(page, "建这本书")).toBeEnabled();
+  expect(await asked(page, "library.create_book")).toBe(1);
+});
+
+test("说了不建了，那条提示和按钮一起收走，重建只多一本", async ({ page }) => {
+  await createThenDrop(page);
+  await page.evaluate(() => window.fake.release("library.create_book"));
+  await button(page, "不建了").click();
+  await expect(page.locator(".ai7-notice")).toBeHidden();
+  await button(page, "新建一本书").click();
+  await page.getByLabel("书名").fill("新书");
+  await button(page, "建这本书").click();
+  await expect.poll(() => asked(page, "library.create_book")).toBe(2);
+  await expect(page.locator(".ai7-notice")).toBeHidden();
+});
+
+test("还在建就说不建了，随后断开：不摆会再建一次的按钮", async ({ page }) => {
+  await page.goto("/tests/support/app.html");
+  await expect(bar(page)).toHaveText("已保存");
+  await page.evaluate(() => {
+    window.fake.on("library.series", () => ({
+      items: [],
+      unreadable: [],
+      next: null,
+    }));
+    window.fake.on("library.create_book", () => {});
+    window.fake.hold("library.create_book");
+  });
+  await button(page, "书库").click();
+  await button(page, "新建一本书").click();
+  await page.getByLabel("书名").fill("新书");
+  await button(page, "建这本书").click();
+  await expect.poll(() => asked(page, "library.create_book")).toBe(1);
+  await button(page, "不建了").click();
+  await page.evaluate(() => window.fake.disconnect());
+  await expect(alert(page)).toContainText("还不知道刚才那件事办成了没有");
+  await expect(button(page, "查一下现在的情况")).toHaveCount(0);
 });
 
 test("这一处没有办法查的，不摆“查一下现在的情况”", async ({ page }) => {

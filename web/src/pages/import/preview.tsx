@@ -14,9 +14,10 @@ import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { Page } from "../../generated/Page";
 import type { RevisionChoice } from "../../generated/RevisionChoice";
 import { useApp } from "../../shell/context";
-import type { Notice, Steps } from "../../shell/nextStep";
+import type { Steps } from "../../shell/nextStep";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
+import { useTold } from "../library/told";
 import { askAboutUnsaved } from "./unsaved";
 import { issueLine, itemLine } from "./words";
 
@@ -69,21 +70,32 @@ export function Preview({
   const shown = useRef(skip);
   shown.current = skip;
 
-  /** 上一次确认没成时说的话。办成了要收走。 */
-  const told = useRef<Notice>(undefined);
+  /** 上一次没办成时说的话。办成了、这一份不在眼前了都要收走。 */
+  const told = useTold();
 
   /** `cut` 是这件事什么都不写的，被断开打断时说的话。 */
   const failed = (caught: unknown, steps: Steps = {}, cut?: string): void => {
     const { error } = toFailure(caught);
+    const closed = error.code === "NOT_FOUND" && error.reason.kind === "import";
+    // 这一份已经不在眼前了：什么都不写的事不用说，确认没成的照说，不带按钮。
+    if (told.gone) {
+      if (!cut && !closed) app.fail(caught);
+      return;
+    }
+    // 预览没了，回去重新选。这句话要留在那一页上，不带这一份的按钮。
+    if (closed) {
+      app.fail(caught);
+      onGone();
+      return;
+    }
     const offered: Steps = {
       choose_another_file: onCancel,
       ...(onOtherBook && { choose_another_book: onOtherBook }),
       ...steps,
     };
-    told.current = cut
+    told.notice = cut
       ? app.failReading(caught, cut, offered)
       : app.fail(caught, offered);
-    if (error.code === "NOT_FOUND" && error.reason.kind === "import") onGone();
   };
 
   const all = async <Item,>(
@@ -152,11 +164,11 @@ export function Preview({
         : { kind: "new_book" as const, ...ids, title: title.trim() };
       const params = { import: id, into, revisions };
       const receipt = await app.client.act({ name: "import.confirm", params });
-      app.withdraw(told.current);
+      app.withdraw(told.notice);
       onDone(receipt);
     } catch (caught) {
       setConfirming(false);
-      // 说不准导成了没有的，照样再确认一次：同一个导入号，服务只会给出同一本书。
+      // 说不准导成了没有的，照样再确认一次：服务换过一个，预览没有了，导过的答那一份回执，没导过的导不了。
       failed(caught, { retry: confirm, check_status: confirm });
     }
   };

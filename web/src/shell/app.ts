@@ -315,12 +315,22 @@ export class App {
    * 照 `cut` 说，留到编辑收起或者下回做成（`readAgain`）。别的失败和 `fail` 一样。
    */
   failReading(caught: unknown, cut: string, steps: Steps = {}): Notice {
+    const notice = this.failAs(caught, cut, steps);
+    if (toFailure(caught).error.code === "OUTCOME_UNKNOWN") this.#cut = notice;
+    return notice;
+  }
+
+  /**
+   * 被断开打断的事，照这一处自己的话 `unsure` 说，不带按钮，留到编辑收起。
+   * 别的失败和 `fail` 一样。
+   */
+  failAs(caught: unknown, unsure: string, steps: Steps = {}): Notice {
     if (toFailure(caught).error.code !== "OUTCOME_UNKNOWN") {
       return this.fail(caught, steps);
     }
-    this.#cut = this.#say(cut);
-    this.#unsettled = this.#cut.buttons;
-    return this.#cut;
+    const notice = this.#say(unsure);
+    this.#unsettled = notice.buttons;
+    return notice;
   }
 
   /** 读成了、比好了：上回说没做完的那一句收走。 */

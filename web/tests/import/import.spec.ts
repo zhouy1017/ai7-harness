@@ -608,6 +608,25 @@ test("确认时断开，再确认导成了，那句“还不知道”收走", as
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+test("确认时断开又取消、另选一份：旧提示收走，新的预览不受影响", async ({
+  page,
+}) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await page.evaluate(() => window.fake.hold("import.confirm"));
+  await button(page, "确认导入").click();
+  await expect
+    .poll(async () => (await calls(page, "import.confirm")).length)
+    .toBe(1);
+  await restartService(page);
+  await expect(unsure(page)).toBeVisible();
+  await button(page, "取消").click();
+  await expect(unsure(page)).toHaveCount(0);
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await expect(button(page, "查一下现在的情况")).toHaveCount(0);
+});
+
 test("放弃预览时断开：预览跟着旧服务没了，不用再说什么", async ({ page }) => {
   await button(page, "选择文件").click();
   await expect(chapters(page)).toHaveCount(3);

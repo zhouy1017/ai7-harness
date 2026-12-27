@@ -520,8 +520,11 @@ test("比较两边时断开：说没比完，再比成了就收走", async ({ pa
   );
   await expect(page.getByRole("alert")).toContainText("这次没有比完");
   await expect(page.getByText("还不知道刚才那件事")).toHaveCount(0);
+  // 打开的回话一到，那句话就收走；收着回话，看点下去的这一会儿。
+  await page.evaluate(() => window.fake.hold("backup.open"));
   await button(page, "选择备份包").click();
   await expect(page.getByRole("alert")).toContainText("这次没有比完");
+  await page.evaluate(() => window.fake.release("backup.open"));
   await button(page, "合并进现在的书库").click();
   await expect(button(page, "开始合并")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
