@@ -701,3 +701,29 @@ fn moving_a_title_off_a_cut_paragraph_does_not_cut_the_rest_again() {
     // 只有标题原来那一块和接了它的末一块变了。
     assert_eq!(kept, old.len() - 2, "{} 块", old.len());
 }
+
+#[test]
+fn merging_chapters_with_the_old_table_backwards_keeps_every_block() {
+    let uneven = |first: u32| -> Vec<(u32, Role, String)> {
+        (0..40)
+            .map(|at| (first + at, Role::Body, prose(200 + at as usize * 137 % 600)))
+            .collect()
+    };
+    let mut draft = Draft {
+        chapters: vec![uneven(0), uneven(100)],
+    };
+    let first = chunk(&draft.view(), &[]);
+    // 加过字以后的旧表，和从头切出来的不一样。
+    draft.chapters[0].insert(1, (500, Role::Body, prose(1300)));
+    draft.chapters[1].insert(1, (501, Role::Body, prose(1300)));
+    let mut old = chunk(&draft.view(), &first);
+    let owns = |blocks: &[Block]| blocks.iter().map(|one| one.own.clone()).collect::<Vec<_>>();
+    let merged = Draft {
+        chapters: vec![draft.chapters.concat()],
+    };
+    let wanted = owns(&old);
+    old.reverse();
+    let new = chunk(&merged.view(), &old);
+    check(&merged, &new);
+    assert_eq!(owns(&new), wanted);
+}

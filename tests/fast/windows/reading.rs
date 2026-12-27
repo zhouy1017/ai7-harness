@@ -3,7 +3,7 @@ use ai7_reading::windows::{
     count, plan, release,
 };
 
-use super::{Draft, cid, even};
+use super::{Draft, cid, even, pid};
 
 /// 一本书，每章 `chars` 字。
 fn book(chapters: u32, chars: usize) -> Draft {
@@ -406,5 +406,43 @@ fn a_chapter_that_fits_is_never_split_and_a_part_counts_what_it_holds() {
             let held: u32 = part.own.iter().map(|&at| count(draft.text_of(at))).sum();
             assert_eq!(part.chars, held);
         }
+    }
+}
+
+#[test]
+fn a_chapter_that_fits_one_window_stays_together_when_the_book_needs_several() {
+    let draft = Draft {
+        chapters: (0..3).map(|at| even(at * 100, 50, 1000)).collect(),
+    };
+    let windows = plan(&draft.view(), limits(32_000), Calibration::default()).unwrap();
+    assert_eq!(windows.len(), 3);
+    assert_eq!(covered(&draft, &windows), draft.body());
+    for part in windows.iter().flat_map(|window| &window.parts) {
+        assert_eq!(part.split, None, "装得下的章拆开了");
+        assert!(part.whole);
+    }
+}
+
+#[test]
+fn the_scraps_of_a_split_chapter_never_join_the_chapter_before() {
+    let mut long: Vec<_> = even(100, 5, 40);
+    long.extend(even(200, 60, 1000));
+    let draft = Draft {
+        chapters: vec![vec![(0, Role::Heading, "第一章".to_owned())], long],
+    };
+    let windows = plan(&draft.view(), limits(10_000), Calibration::default()).unwrap();
+    assert_eq!(covered(&draft, &windows), draft.body());
+    for part in windows.iter().flat_map(|window| &window.parts) {
+        let chapter = usize::from(part.chapter == Some(cid(1)));
+        let own: String = part.own.iter().map(|&at| draft.text_of(at)).collect();
+        let all = &draft.chapters[chapter];
+        assert!(
+            part.own
+                .iter()
+                .all(|at| all.iter().any(|(id, ..)| pid(*id) == at.paragraph)),
+            "别的章的段记到了第 {chapter} 章：{own}"
+        );
+        // 只有装在一截里的章才算整章。
+        assert_eq!(part.whole, chapter == 0);
     }
 }

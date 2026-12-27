@@ -101,7 +101,10 @@ pub struct Part {
     pub chapter: Option<ChapterId>,
     pub own: Vec<Position>,
     pub chars: u32,
-    /// 这一章分过：(第几截, 共几截)，从 1 数。整章的是空的。
+    /// 这一片盖满了现在的整章。不是的只能当这一章的一部分记，认 `own`。
+    pub whole: bool,
+    /// 这一次把这一章要读的分成几截：(第几截, 共几截)，从 1 数；只有一截的是空的。
+    /// 只补缺的那几处时也从 1 数，不能拿来当存库的键。
     pub split: Option<(u32, u32)>,
 }
 
@@ -131,6 +134,8 @@ struct Unit {
     chapter: usize,
     own: Vec<Position>,
     chars: u64,
+    /// 这一章全部的字数，不管这一次读多少。
+    of: u64,
 }
 
 struct Budget {
@@ -243,29 +248,35 @@ fn arrange(
     let mut windows: Vec<Window> = Vec::new();
     let mut start = 0;
     for end in cuts {
-        let mut parts: Vec<(usize, Part)> = Vec::new();
+        // (第几章, 全章字数, 这一片)
+        let mut parts: Vec<(usize, u64, Part)> = Vec::new();
         for unit in &units[start..end] {
             let chars = u32::try_from(unit.chars).unwrap_or(u32::MAX);
             match parts.last_mut() {
-                Some((chapter, part)) if *chapter == unit.chapter => {
+                Some((chapter, _, part)) if *chapter == unit.chapter => {
                     part.own.extend_from_slice(&unit.own);
                     part.chars += chars;
                 }
                 _ => parts.push((
                     unit.chapter,
+                    unit.of,
                     Part {
                         chapter: chapters[unit.chapter].id,
                         own: unit.own.clone(),
                         chars,
+                        whole: false,
                         split: None,
                     },
                 )),
             }
         }
-        let chars = parts.iter().map(|(_, part)| u64::from(part.chars)).sum();
+        for (_, of, part) in &mut parts {
+            part.whole = u64::from(part.chars) == *of;
+        }
+        let chars = parts.iter().map(|(.., part)| u64::from(part.chars)).sum();
         windows.push(Window {
             oversize: budget.load(chars, parts.len() as u64) > 1000,
-            parts: parts.into_iter().map(|(_, part)| part).collect(),
+            parts: parts.into_iter().map(|(.., part)| part).collect(),
         });
         start = end;
     }
@@ -284,11 +295,18 @@ fn units(chapters: &[Chapter<'_>], only: &[Option<&[Position]>], most: u32) -> V
         if whole == 0 {
             continue;
         }
+        let of = if only.is_empty() {
+            whole
+        } else {
+            let all = self::pieces(chapter, &[], most);
+            all.iter().map(|&(_, chars)| chars).sum()
+        };
         if whole <= u64::from(most) {
             units.push(Unit {
                 chapter: number,
                 own: pieces.into_iter().map(|(at, _)| at).collect(),
                 chars: whole,
+                of,
             });
             continue;
         }
@@ -304,6 +322,7 @@ fn units(chapters: &[Chapter<'_>], only: &[Option<&[Position]>], most: u32) -> V
                     chapter: number,
                     own: vec![at],
                     chars,
+                    of,
                 }),
             }
         }

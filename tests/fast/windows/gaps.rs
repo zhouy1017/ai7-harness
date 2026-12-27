@@ -133,6 +133,14 @@ fn the_grade_decides_how_each_chapter_is_read() {
     assert_eq!(modes(&filled), [full(1), update(2), full(3), full(4)]);
     assert_eq!(filled.kept, [Some(cid(0))]);
 
+    // 乙级的章带“小改沿用”的缺口：读过，照样沿用。
+    let minor = [read_gap(CoverageState::MinorKept, 1, Vec::new())];
+    scope.gaps = &minor;
+    let filled = work(&EVERY_GAP, &scope);
+    assert!(filled.reading.is_empty());
+    assert_eq!(filled.kept, [Some(cid(1))]);
+    scope.gaps = &gaps;
+
     // 编辑选了重新通读，一律整章读。
     scope.reread_book = true;
     let again = work(&ReviewRange::Book {}, &scope);
@@ -273,9 +281,16 @@ fn a_gap_whose_end_paragraph_is_gone_falls_back_to_the_whole_chapter() {
             9,
             vec![span((999, 0), (998, 1))],
         );
-        let out = ask(lost.clone());
-        assert_eq!(out.unmatched, [lost], "{stage:?}");
-        assert!(out.is_empty() && !out.confirm_unknown);
+        // 整章没查、章已经没有了的缺口不带位置。
+        let unplaced = CoverageGap {
+            spans: Vec::new(),
+            ..lost.clone()
+        };
+        for lost in [lost, unplaced] {
+            let out = ask(lost.clone());
+            assert_eq!(out.unmatched, [lost], "{stage:?}");
+            assert!(out.is_empty() && !out.confirm_unknown);
+        }
     }
     let low = CoverageGap {
         next: GapNext::FillLow,
@@ -343,8 +358,9 @@ fn a_gap_of_one_window_reads_only_that_window() {
         limits(10_000),
         Calibration::default(),
     );
+    let again = again.unwrap();
+    assert!(again[0].parts.iter().all(|part| !part.whole));
     let again: Vec<Position> = again
-        .unwrap()
         .iter()
         .flat_map(|window| &window.parts)
         .flat_map(|part| part.own.clone())
@@ -698,11 +714,14 @@ fn fill(long: &Long, gaps: &[CoverageGap], grade: Option<Grade>, reread: bool) -
     work(&EVERY_GAP, &scope)
 }
 
-fn sent(long: &Long, reading: &[Reading]) -> Vec<Position> {
+fn replan(long: &Long, reading: &[Reading]) -> Vec<Window> {
     let mut view = long.draft.view();
     view[0].id = None;
-    plan_reading(&view, reading, limits(10_000), Calibration::default())
-        .unwrap()
+    plan_reading(&view, reading, limits(10_000), Calibration::default()).unwrap()
+}
+
+fn sent(long: &Long, reading: &[Reading]) -> Vec<Position> {
+    replan(long, reading)
         .iter()
         .flat_map(|window| &window.parts)
         .flat_map(|part| part.own.clone())
@@ -730,6 +749,27 @@ fn a_gap_in_the_middle_of_a_paragraph_is_read_from_end_to_end_and_no_further() {
         let out = sent(&long, &filled.reading);
         assert_eq!((out[0].start, out.last().unwrap().end), (start, end));
     }
+    // 只读中间一截时，字数是这一截的，这一片也不算整章。
+    let few = Reading {
+        chapter: None,
+        mode: ReadingMode::Full,
+        own: vec![at(100, 300)],
+    };
+    let windows = replan(&long, &[few]);
+    let part = &windows[0].parts[0];
+    assert_eq!((part.chars, part.split, part.whole), (200, None, false));
+    // 点了几处而盖满全章的：一窗装得下算整章，分了几窗的哪一截都不算。
+    let all = Reading {
+        chapter: None,
+        mode: ReadingMode::Full,
+        own: vec![at(0, 30_000), at(30_000, 60_000)],
+    };
+    let narrow = replan(&long, std::slice::from_ref(&all));
+    assert!(narrow.iter().all(|window| !window.parts[0].whole));
+    let mut view = long.draft.view();
+    view[0].id = None;
+    let wide = plan_reading(&view, &[all], limits(128_000), Calibration::default()).unwrap();
+    assert!(wide[0].parts[0].whole);
     // 清单里重叠的位置只发一遍。
     let twice = Reading {
         chapter: None,
@@ -744,9 +784,12 @@ fn two_gaps_in_one_chapter_add_up() {
     let long = long();
     let one = long_read(CoverageState::Unchecked, vec![span((0, 100), (0, 200))]);
     let two = long_read(CoverageState::Unchecked, vec![span((0, 500), (0, 600))]);
-    let both = fill(&long, &[one.clone(), two], None, false);
-    let own = &both.reading[0].own;
-    assert!(own[0].start <= 100 && own.last().unwrap().end >= 600);
+    // 缺口倒着给，一样都读到。
+    for pair in [[one.clone(), two.clone()], [two, one.clone()]] {
+        let both = fill(&long, &pair, None, false);
+        let own = &both.reading[0].own;
+        assert!(own[0].start <= 100 && own.last().unwrap().end >= 600);
+    }
     // 后一处要整章，整章读。
     let whole = long_read(CoverageState::Unchecked, Vec::new());
     let all = fill(&long, &[one, whole], None, false);
@@ -821,6 +864,9 @@ fn carrying_on_twice_sends_only_what_is_still_missing() {
         let left = remaining(&planned, &done(&planned.reading[..1]), &none).todo;
         let again = replan(&left.reading, calibration);
         assert_eq!(chars(&again), chars(&windows[1..]));
+        // 补的那几截都不是整章，哪怕这一次没再分。
+        let mut parts = again.iter().flat_map(|window| &window.parts);
+        assert!(parts.all(|part| !part.whole));
         // 记回清单：一窗一项，不重复。
         let listed = by_window(&left.reading, &again);
         assert_eq!(listed.len(), again.len());
@@ -935,4 +981,34 @@ fn changes_only_redoes_the_book_for_a_rewrite_and_skips_chapters_without_words()
 fn a_chapter_listed_window_by_window_is_counted_once() {
     let (planned, _) = windowed();
     assert_eq!(planned.counts().reread, 1);
+}
+
+#[test]
+fn every_place_of_one_gap_is_read() {
+    let draft = draft();
+    let blocks = chunk(&draft.view(), &[]);
+    let all = chapters();
+    // 一处缺口带同一章里两处位置，落在两个块里。
+    let spans = vec![span((101, 0), (101, 500)), span((110, 0), (110, 500))];
+    let ask = |gap: CoverageGap| {
+        let gaps = [gap];
+        let mut scope = scope(&blocks, &all);
+        scope.gaps = &gaps;
+        work(&EVERY_GAP, &scope)
+    };
+    let close = ask(gap(
+        CoverageStage::CloseCheck,
+        CoverageState::Unchecked,
+        1,
+        spans.clone(),
+    ));
+    assert_eq!(blocks_of(&blocks, &close), [2, 3]);
+    assert!(close.unmatched.is_empty());
+    let read = ask(read_gap(CoverageState::Unchecked, 1, spans));
+    let at = |paragraph| Position {
+        paragraph: pid(paragraph),
+        start: 0,
+        end: 500,
+    };
+    assert_eq!(read.reading[0].own, [at(101), at(110)]);
 }
