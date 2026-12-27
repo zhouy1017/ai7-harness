@@ -59,7 +59,8 @@ export function NewBook({
       app.withdraw(told.current);
       onDone(ids.book);
     } catch (caught) {
-      told.current = app.fail(caught, { retry: create });
+      // 说不准建成了没有的，照样再建一次就知道：两个号没变，服务认得是同一本。
+      told.current = app.fail(caught, { retry: create, check_status: create });
     } finally {
       setBusy(false);
     }

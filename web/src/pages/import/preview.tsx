@@ -72,13 +72,17 @@ export function Preview({
   /** 上一次确认没成时说的话。办成了要收走。 */
   const told = useRef<Notice>(undefined);
 
-  const failed = (caught: unknown, steps: Steps = {}): void => {
+  /** `cut` 是这件事什么都不写的，被断开打断时说的话。 */
+  const failed = (caught: unknown, steps: Steps = {}, cut?: string): void => {
     const { error } = toFailure(caught);
-    told.current = app.fail(caught, {
+    const offered: Steps = {
       choose_another_file: onCancel,
       ...(onOtherBook && { choose_another_book: onOtherBook }),
       ...steps,
-    });
+    };
+    told.current = cut
+      ? app.failReading(caught, cut, offered)
+      : app.fail(caught, offered);
     if (error.code === "NOT_FOUND" && error.reason.kind === "import") onGone();
   };
 
@@ -127,9 +131,10 @@ export function Preview({
       try {
         const params = { import: id, changes: [change] };
         setPreview(await app.client.act({ name: "import.adjust", params }));
+        app.readAgain();
         await reload();
       } catch (caught) {
-        failed(caught);
+        failed(caught, {}, "刚才这处章节没有改成，什么都没有存。");
       }
     });
     return queue.current;

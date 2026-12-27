@@ -177,13 +177,18 @@ export class PackageSession {
         name: "backup.open",
         params,
       });
+      this.app.readAgain();
       this.#set({ step: { at: "preview" }, opened: { path, preview } });
     } catch (caught) {
       this.#set({ step: { at: "choose" } });
-      this.app.fail(caught, {
-        choose_another_package: this.choose,
-        choose_another_file: this.choose,
-      });
+      this.app.failReading(
+        caught,
+        "这次没有读完，现在的书稿没有变。再选一次备份包。",
+        {
+          choose_another_package: this.choose,
+          choose_another_file: this.choose,
+        },
+      );
     } finally {
       this.#asking = false;
     }
@@ -259,10 +264,15 @@ export class PackageSession {
       const params = { package: this.state.value.opened!.preview.package };
       this.#asking = true;
       const merge = await this.app.client.act({ name: "merge.open", params });
+      this.app.readAgain();
       this.#set({ step: { at: "merge", merge }, picks: NO_PICKS });
     } catch (caught) {
       this.#set({ step: back });
-      this.app.fail(caught, { retry: this.compare });
+      this.app.failReading(
+        caught,
+        "这次没有比完，现在的书稿没有变。重新选一次备份包，再比一次。",
+        { retry: this.compare },
+      );
     } finally {
       this.#asking = false;
     }

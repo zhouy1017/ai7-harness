@@ -563,3 +563,108 @@ test("点进去发现那本书已经有稿了：也能重新选一本", async ({
   await button(page, "重新选一本").click();
   await expect(button(page, "新建一本书")).toBeVisible();
 });
+
+/** 服务没了、又起了一个新的，页面接上了。 */
+async function restartService(page: Page): Promise<void> {
+  const before = (await calls(page, "system.status")).length;
+  await page.evaluate(() => window.fake.disconnect());
+  await expect
+    .poll(async () => (await calls(page, "system.status")).length)
+    .toBeGreaterThan(before);
+}
+
+const unsure = (page: Page) => page.getByText("还不知道刚才那件事办成了没有");
+
+test("读文件时断开：说没读完，不说可能办了；重选读成就收走", async ({
+  page,
+}) => {
+  await page.evaluate(() => window.fake.hold("import.open"));
+  await button(page, "选择文件").click();
+  await expect
+    .poll(async () => (await calls(page, "import.open")).length)
+    .toBe(1);
+  await restartService(page);
+  await expect(page.getByRole("alert")).toContainText("这次没有读完");
+  await expect(unsure(page)).toHaveCount(0);
+  await page.evaluate(() => window.fake.release("import.open"));
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("确认时断开，再确认导成了，那句“还不知道”收走", async ({ page }) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await page.evaluate(() => window.fake.hold("import.confirm"));
+  await button(page, "确认导入").click();
+  await expect
+    .poll(async () => (await calls(page, "import.confirm")).length)
+    .toBe(1);
+  await restartService(page);
+  await expect(unsure(page)).toBeVisible();
+  await page.evaluate(() => window.fake.release("import.confirm"));
+  await button(page, "确认导入").click();
+  await expect(page.getByText("导进来了")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("放弃预览时断开：预览跟着旧服务没了，不用再说什么", async ({ page }) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await page.evaluate(() => window.fake.hold("import.close"));
+  await button(page, "取消").click();
+  await expect
+    .poll(async () => (await calls(page, "import.close")).length)
+    .toBe(1);
+  await restartService(page);
+  await expect(button(page, "选择文件")).toBeVisible();
+  await page.waitForTimeout(200);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("改章节时断开：说这处没改成，不说可能办了", async ({ page }) => {
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await page.evaluate(() => window.fake.hold("import.adjust"));
+  await button(page, "并到上一章").last().click();
+  await expect
+    .poll(async () => (await calls(page, "import.adjust")).length)
+    .toBe(1);
+  await restartService(page);
+  await expect(page.getByRole("alert")).toContainText("这处章节没有改成");
+  await expect(unsure(page)).toHaveCount(0);
+});
+
+test("拖进来的稿件读到一半断开：同样照实说，重选读成就收走", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const before = window.beforeOpen!;
+    window.beforeOpen = (fake) => {
+      before(fake);
+      const connect = fake.connect.bind(fake);
+      fake.connect = (onFrame, onCloseAsked, ...rest: unknown[]) => {
+        Object.assign(window, { dropIn: rest[0] });
+        return connect(onFrame, onCloseAsked);
+      };
+      fake.hold("import.open");
+    };
+  });
+  await page.reload();
+  await expect(page.getByRole("status")).toHaveText("已保存");
+  await page.evaluate(() =>
+    (window as unknown as { dropIn: (dropped: unknown) => void }).dropIn({
+      file: { token: "t-2", path: "C:/样稿.docx" },
+    }),
+  );
+  await expect
+    .poll(async () => (await calls(page, "import.open")).length)
+    .toBe(1);
+  await restartService(page);
+  await expect(page.getByRole("alert")).toContainText("这次没有读完");
+  await expect(unsure(page)).toHaveCount(0);
+  await page.evaluate(() => window.fake.release("import.open"));
+  await button(page, "选择文件").click();
+  await expect(chapters(page)).toHaveCount(3);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});

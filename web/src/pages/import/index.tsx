@@ -6,8 +6,10 @@ import type { BookSummary } from "../../generated/BookSummary";
 import type { ImportId } from "../../generated/ImportId";
 import type { ImportPreview } from "../../generated/ImportPreview";
 import type { ImportReceipt } from "../../generated/ImportReceipt";
+import { FILE_NOT_READ } from "../../shell/app";
 import { useApp } from "../../shell/context";
 import { useStore } from "../../shell/store";
+import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import "./import.css";
 import { Preview } from "./preview";
@@ -85,12 +87,13 @@ export function ImportPage({
       const params = { import: id, file: picked.token };
       const preview = await app.client.act({ name: "import.open", params });
       if (dropped.current.has(id)) return;
+      app.readAgain();
       setStep({ at: "preview", preview });
     } catch (caught) {
       // 自己说了不导的，服务答“已经取消”，不用再说一遍。
       if (dropped.current.has(id)) return;
       setStep((now) => (now.at === "reading" ? { at: "choose" } : now));
-      app.fail(caught, { choose_another_file: choose });
+      app.failReading(caught, FILE_NOT_READ, { choose_another_file: choose });
     }
   };
 
@@ -100,7 +103,11 @@ export function ImportPage({
     setStep({ at: "choose" });
     void app.client
       .act({ name: "import.close", params: { import: id } })
-      .catch((caught) => app.fail(caught));
+      .catch((caught) => {
+        // 服务断开了，这份预览跟着没了，本来就是要放弃的，不用说。
+        if (toFailure(caught).error.code !== "OUTCOME_UNKNOWN")
+          app.fail(caught);
+      });
   };
 
   const stop = (id: ImportId): void => {

@@ -138,3 +138,34 @@ test("备份写完、结果还没取到：角上先不说写好了", async ({ pa
   });
   await expect(corner(page)).toContainText("备份已经写好。");
 });
+
+test("建书时断开，点“查一下现在的情况”真的查出结果", async ({ page }) => {
+  await createThenDrop(page);
+  await page.evaluate(() => window.fake.release("library.create_book"));
+  await button(page, "查一下现在的情况").click();
+  // 用原来那两个号再建一次：建成过的服务认得是同一本，没建成的这次建上。
+  await expect.poll(() => asked(page, "library.create_book")).toBe(2);
+  const [first, second] = await page.evaluate(() =>
+    window.fake.calls
+      .filter(({ op }) => op.name === "library.create_book")
+      .map(({ op }) => ("params" in op ? op.params : null)),
+  );
+  expect(second).toEqual(first);
+  await expect(page.getByRole("heading", { name: "《渡口》" })).toBeVisible();
+  await expect(page.locator(".ai7-notice")).toBeHidden();
+});
+
+test("这一处没有办法查的，不摆“查一下现在的情况”", async ({ page }) => {
+  await page.goto("/tests/support/app.html");
+  await expect(bar(page)).toHaveText("已保存");
+  await page.evaluate(() => {
+    window.app.fail(
+      window.failure(
+        { code: "OUTCOME_UNKNOWN", reason: { kind: "unanswered" } },
+        { next: "check_status" },
+      ),
+    );
+  });
+  await expect(alert(page)).toContainText("还不知道刚才那件事办成了没有");
+  await expect(button(page, "查一下现在的情况")).toHaveCount(0);
+});

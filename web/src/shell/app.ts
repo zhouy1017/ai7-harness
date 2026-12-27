@@ -44,6 +44,8 @@ const PREPARING_MS = 1000;
 const KEPT_BOOKS = 3;
 const KEPT_MB = 60;
 
+export const FILE_NOT_READ = "这次没有读完，原文件没有动。再选一次文件。";
+
 const STAYING =
   "窗口先不关了。眼前的字都会接着存，刚才说不要的也在内，不想要的可以撤销。";
 
@@ -89,10 +91,12 @@ export class App {
   /** 重新接上以后也不收走的提示。 */
   #sticky: Notice | undefined;
   /**
-   * 说着“还不知道办成了没有”的那条提示的按钮：重新接上也不收。
+   * 说着被断开打断的那件事的提示的按钮：重新接上也不收。
    * 记按钮不记整条：前面拼了别的话，还是这一条。
    */
-  #unsure: Button[] | undefined;
+  #unsettled: Button[] | undefined;
+  /** 读、比的时候被断开，说着“没做完”的那一条。下回做成了收走。 */
+  #cut: Notice | undefined;
   /** 接上过几次。 */
   #linked = 0;
   #unread: Unread | undefined;
@@ -300,13 +304,33 @@ export class App {
         return act();
       };
     }
-    const { text, buttons } = errorNotice(error, {
-      check_status: () => void this.operations.sync(),
-      ...again,
-    });
+    const { text, buttons } = errorNotice(error, again);
+    const notice = this.#say(text, buttons);
+    if (error.code === "OUTCOME_UNKNOWN") this.#unsettled = notice.buttons;
+    return notice;
+  }
+
+  /**
+   * 读文件、比较这类什么都不写的事没做成。被断开打断的就是没做成，不说“可能已经办了”，
+   * 照 `cut` 说，留到编辑收起或者下回做成（`readAgain`）。别的失败和 `fail` 一样。
+   */
+  failReading(caught: unknown, cut: string, steps: Steps = {}): Notice {
+    if (toFailure(caught).error.code !== "OUTCOME_UNKNOWN") {
+      return this.fail(caught, steps);
+    }
+    this.#cut = this.#say(cut);
+    this.#unsettled = this.#cut.buttons;
+    return this.#cut;
+  }
+
+  /** 读成了、比好了：上回说没做完的那一句收走。 */
+  readAgain(): void {
+    this.withdraw(this.#cut);
+  }
+
+  #say(text: string, buttons: Button[] = []): Notice {
     const close = (): void => this.notice.set(undefined);
     const notice: Notice = { text, buttons: [...buttons, ["知道了", close]] };
-    if (error.code === "OUTCOME_UNKNOWN") this.#unsure = notice.buttons;
     this.notice.set(notice);
     return notice;
   }
@@ -321,7 +345,8 @@ export class App {
   /** 这条提示，重新接上以后要不要留着。 */
   #lasts(notice: Notice | undefined): boolean {
     return (
-      !!notice && (notice === this.#sticky || notice.buttons === this.#unsure)
+      !!notice &&
+      (notice === this.#sticky || notice.buttons === this.#unsettled)
     );
   }
 
@@ -554,13 +579,14 @@ export class App {
       const params = { import: id, file: token };
       const value = await this.client.act({ name: "import.open", params });
       if (turn === this.#droppedIn) {
+        this.readAgain();
         this.operations.hand({ name: "import.open", value });
         return;
       }
       // 没读完编辑就换了一份，晚到的不要了，也不留在服务里。
       await this.client.act({ name: "import.close", params: { import: id } });
     } catch (caught) {
-      if (turn === this.#droppedIn) this.fail(caught);
+      if (turn === this.#droppedIn) this.failReading(caught, FILE_NOT_READ);
     }
   }
 
