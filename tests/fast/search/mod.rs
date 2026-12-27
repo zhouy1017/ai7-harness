@@ -285,3 +285,75 @@ fn leaving_out_a_character_now_and_then_does_not_open_the_way() {
     assert!(stopped(VILLAGE, Purpose::Fact, &queries));
     assert!(stopped(VILLAGE, Purpose::Quote, &queries));
 }
+
+#[test]
+fn everyday_variant_forms_do_not_hide_a_name() {
+    let guard = Guard::new(&[SENTENCE], &["老残游记"], &["周文净", "岳占峰"]);
+    let refused = |query: &str| guard.claim(Purpose::Fact).clear(query).map(|_| ());
+    for query in ["老殘遊記", "《老殘遊記》 作者", "老殘遊記 版本"] {
+        assert_eq!(refused(query), Err(Blocked::Title), "{query}");
+    }
+    for query in ["周文淨 生平", "岳佔峯 访谈"] {
+        assert_eq!(refused(query), Err(Blocked::Author), "{query}");
+    }
+}
+
+/// 每条单独发给一条新断言，都应放行。
+fn all_pass(manuscript: &[&str], queries: &[&str]) {
+    let guard = Guard::new(manuscript, &[], &[]);
+    for query in queries {
+        let result = guard.claim(Purpose::Fact).clear(query).map(|_| ());
+        assert_eq!(result, Ok(()), "{query}");
+    }
+}
+
+const FIGURES: &str = "1978年到1985年，全县棉纺产值由3678.7万元增至12456.3万元，年均增长18.9%。";
+
+const UNRELATED_FIGURES: [&str; 4] = [
+    "唐山地震 1976年 死亡人数 242769",
+    "1937年7月7日 卢沟桥",
+    "西安事变 1936年12月12日",
+    "联合国大会 第2758号决议",
+];
+
+#[test]
+fn numbers_in_the_manuscript_do_not_stop_unrelated_numbers() {
+    all_pass(&[FIGURES], &UNRELATED_FIGURES);
+    let table = [
+        "一九四九 3520 1187 602 45.8",
+        "一九五七 4013 1356 779 52.3",
+        "一九六五 4688 1502 914 60.7",
+    ];
+    all_pass(&table, &UNRELATED_FIGURES);
+    // 直接照抄数字照样拦。
+    let guard = Guard::new(&[FIGURES], &[], &[]);
+    let copy = "3678.7万元增至12456.3万元";
+    assert!(copied(guard.claim(Purpose::Fact).clear(copy).map(|_| ())));
+}
+
+#[test]
+fn a_foreign_sentence_in_the_manuscript_does_not_stop_unrelated_words() {
+    let sentence = "The harbour keeper wrote that every lamp must be trimmed before dusk.";
+    all_pass(
+        &[SENTENCE, sentence],
+        &[
+            "Titanic sinking date April 1912",
+            "Marie Curie Nobel Prize 1903",
+        ],
+    );
+    let guard = Guard::new(&[sentence], &[], &[]);
+    let copy = "every lamp must be trimmed";
+    assert!(copied(guard.claim(Purpose::Fact).clear(copy).map(|_| ())));
+}
+
+#[test]
+fn a_long_stretch_with_every_character_sent_is_refused() {
+    // 一片里不到三十个字，只有“连着发出去过多少”这一条拦得住。
+    let village = letters(VILLAGE);
+    let queries = |upto: usize, size: usize| -> Vec<String> {
+        village[..upto].chunks(size).map(padded_wide).collect()
+    };
+    assert!(stopped(VILLAGE, Purpose::Fact, &queries(20, 10)));
+    assert!(stopped(VILLAGE, Purpose::Quote, &queries(24, 8)));
+    assert!(!stopped(VILLAGE, Purpose::Quote, &queries(20, 10)));
+}

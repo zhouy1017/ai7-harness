@@ -1,6 +1,6 @@
 //! 检索词能不能发出去。搜索出口只收这里放行的 [`Cleared`]，没过检的在类型上就发不出去。
 //!
-//! 比之前两边都折一遍：去掉空格和标点，全角折半角，大写折小写，繁体折简体，汉字数字折成阿拉伯数字。
+//! 比之前两边都折一遍：去掉空格和标点，全角折半角，大写折小写，繁体和常见异体折成一个字，汉字数字折成阿拉伯数字。
 //! 依次看：
 //!
 //! 1. 总长。
@@ -10,6 +10,10 @@
 //! 5. 同一条断言发过的和这一条合起来算：从稿件各处抄走的字，和稿件某一片里被带出去的字。
 //! 6. 同样合起来算，不看字在检索词里隔多远、排什么先后：稿件里有没有一截每个字都发出去过，
 //!    或者一片里大半的字都发出去过。
+//!
+//! 第 5 条里的“一片”和第 6 条是一个字一个字记账的，只记汉字这类字数多的文字。数字只有十个、字母只有
+//! 二三十个，逐个记的话，稿件里一句数字或外文就能让无关的年份和词“碰巧对上”。数字和字母记账时跳过，
+//! 不算带出去，也不打断前后；照抄它们仍由第 3、4 条和第 5 条里的总数拦。
 //!
 //! 拦下只说是哪一条，不改写后放行。过检只挡照抄和改头换面的照抄，换一种说法转述的挡不住。
 
@@ -100,10 +104,36 @@ impl fmt::Display for Blocked {
 
 impl std::error::Error for Blocked {}
 
+/// 一个字单拿出来认不认得出是哪里的。U+2E80 以前的数字和字母表认不出。
+fn telling(c: &char) -> bool {
+    *c >= '\u{2E80}'
+}
+
+/// 折好的稿件，和每个字出现在哪些位置。
+struct Text {
+    chars: Vec<char>,
+    places: HashMap<char, Vec<u32>>,
+}
+
+impl Text {
+    fn new(chars: Vec<char>) -> Self {
+        let mut places: HashMap<_, Vec<u32>> = HashMap::new();
+        for (at, &c) in chars.iter().enumerate() {
+            places.entry(c).or_default().push(at as u32);
+        }
+        Self { chars, places }
+    }
+
+    fn places(&self, c: char) -> &[u32] {
+        self.places.get(&c).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// 一本书的过检依据：稿件、书名和作者名，由调用方传入。
 pub struct Guard {
-    manuscript: Vec<char>,
-    letters: HashMap<char, Vec<u32>>,
+    manuscript: Text,
+    /// 只留 [`telling`] 的字，逐字记账用。
+    telling: Text,
     titles: Vec<Vec<char>>,
     authors: Vec<Vec<char>>,
 }
@@ -112,13 +142,10 @@ impl Guard {
     pub fn new(paragraphs: &[&str], titles: &[&str], authors: &[&str]) -> Self {
         // 段落接着排：跨段抄的也是照抄。
         let manuscript: Vec<char> = paragraphs.iter().flat_map(|one| fold(one)).collect();
-        let mut letters: HashMap<_, Vec<u32>> = HashMap::new();
-        for (at, &c) in manuscript.iter().enumerate() {
-            letters.entry(c).or_default().push(at as u32);
-        }
+        let telling = manuscript.iter().copied().filter(telling).collect();
         Self {
-            manuscript,
-            letters,
+            manuscript: Text::new(manuscript),
+            telling: Text::new(telling),
             titles: names(titles),
             authors: names(authors),
         }
@@ -143,13 +170,14 @@ impl Guard {
 
     /// 和稿件连着相同的最长一截。
     fn longest(&self, query: &[char], from: usize) -> usize {
-        let Some(starts) = query.get(from).and_then(|c| self.letters.get(c)) else {
+        let Some(&first) = query.get(from) else {
             return 0;
         };
-        starts
+        self.manuscript
+            .places(first)
             .iter()
             .map(|&start| {
-                self.manuscript[start as usize..]
+                self.manuscript.chars[start as usize..]
                     .iter()
                     .zip(&query[from..])
                     .take_while(|(a, b)| a == b)
@@ -166,7 +194,7 @@ impl Guard {
         let mut best = 0;
         for (at, c) in query.iter().enumerate() {
             let mut row = HashMap::new();
-            for &here in self.letters.get(c).map_or(&[][..], Vec::as_slice) {
+            for &here in self.manuscript.places(*c) {
                 let before = rows[at.saturating_sub(step)..at]
                     .iter()
                     .flat_map(|row| {
@@ -206,12 +234,13 @@ impl Guard {
     fn given(&self, queries: &[&Vec<char>]) -> (usize, usize) {
         let sent: HashSet<char> = queries.iter().copied().flatten().copied().collect();
         let (mut run, mut longest, mut within, mut most) = (0, 0, 0, 0);
-        for (at, c) in self.manuscript.iter().enumerate() {
+        let manuscript = &self.telling.chars;
+        for (at, c) in manuscript.iter().enumerate() {
             let hit = sent.contains(c);
             run = if hit { run + 1 } else { 0 };
             within += usize::from(hit);
             if let Some(left) = at.checked_sub(PASSAGE as usize) {
-                within -= usize::from(sent.contains(&self.manuscript[left]));
+                within -= usize::from(sent.contains(&manuscript[left]));
             }
             longest = longest.max(run);
             most = most.max(within);
@@ -227,6 +256,7 @@ impl Guard {
         let reach = GAP + 1;
         let mut pairs = BTreeSet::new();
         for query in queries {
+            let query: Vec<char> = query.iter().copied().filter(telling).collect();
             for (i, &a) in query.iter().enumerate() {
                 for &b in query[i + 1..].iter().take(reach) {
                     pairs.insert((a.min(b), a.max(b)));
@@ -234,12 +264,13 @@ impl Guard {
             }
         }
         let mut covered = BTreeSet::new();
+        let manuscript = &self.telling.chars;
         for (a, b) in pairs {
-            for &at in self.letters.get(&a).into_iter().flatten() {
+            for &at in self.telling.places(a) {
                 let here = at as usize;
                 let start = here.saturating_sub(reach);
-                let end = self.manuscript.len().min(here + reach + 1);
-                for (near, &c) in (start..).zip(&self.manuscript[start..end]) {
+                let end = manuscript.len().min(here + reach + 1);
+                for (near, &c) in (start..).zip(&manuscript[start..end]) {
                     if near != here && c == b {
                         covered.extend([at, near as u32]);
                     }
@@ -414,6 +445,11 @@ mod tests {
             );
         }
         assert_eq!(fold("臺灣，髮１９"), fold("台湾发一九"));
+        // 脚本里手写补的异体字。
+        assert_eq!(
+            fold("遊淨佔週佈託歎臥兇巖喫祕僱脣湧姪洩倖砲菸牀羣峯唸"),
+            fold("游净占周布托叹卧凶岩吃秘雇唇涌侄泄幸炮烟床群峰念")
+        );
     }
 
     #[test]
