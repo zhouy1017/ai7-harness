@@ -20,6 +20,7 @@ mod factcheck;
 mod findings;
 mod gate;
 mod http_track;
+mod inspect;
 mod learning;
 mod learning_calc;
 mod legacy;
