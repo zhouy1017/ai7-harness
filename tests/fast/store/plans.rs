@@ -1,7 +1,7 @@
 //! 很大的一本书：10 万条事实、5 万条发现、2 万次外发。后面的任务要用的查法都走索引，不把整张表翻一遍。
 
 use ai7_store::migrate::{BOOK, LIBRARY};
-use rusqlite::{Connection, StatementStatus};
+use rusqlite::{Connection, StatementStatus, config::DbConfig};
 
 use super::tables::open;
 
@@ -12,9 +12,9 @@ CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 F
 INSERT INTO tasks (id, kind, title, state, page, frozen)
     SELECT 'T' || i, 'review', '审', 'done', 'finished', '{}' FROM n WHERE i < 200;
 INSERT INTO tasks (id, kind, title, state, frozen) VALUES ('在做', 'review', '审', 'running', '{}');
-INSERT INTO work_orders (task, key, kind, target, state, body, receipt)
-    SELECT 'T' || i, 'o', 'close_check', 'C', 'done', '{}', '{}' FROM n WHERE i < 200;
-INSERT INTO work_orders (task, key, kind, target, state, body) VALUES ('在做', 'o', 'close_check', 'C1', 'running', '{}');
+INSERT INTO work_orders (task, key, place, kind, target, state, body, receipt)
+    SELECT 'T' || i, 'o', 0, 'close_check', 'C', 'done', '{}', '{}' FROM n WHERE i < 200;
+INSERT INTO work_orders (task, key, place, kind, target, state, body) VALUES ('在做', 'o', 0, 'close_check', 'C1', 'running', '{}');
 INSERT INTO artifacts (id, task, step, kind, result_key, version, tags, digest, body)
     SELECT 'A' || i, 'T' || (i % 200), 'T' || (i % 200) || '/o/s/' || i, 'finding_list',
         CASE WHEN i % 4 = 0 THEN 'R' || i END, 'V', '[]', x'01', '{}' FROM n WHERE i < 20000;
@@ -71,91 +71,299 @@ INSERT INTO asides (id, kind, task, paragraph, range_start, range_end, quote, as
 DROP TABLE n;
 ";
 
+/// 该走哪几个索引，照先后，隔一个空格，和这条查询。索引没有了、换成了别的，都要看得出来。
+type Query = (&'static str, &'static str);
+
 /// 一处的：查一件事、一段、一章、一个人、一个任务的，或者没做完的那几件。
-const POINT: &[&str] = &[
+const POINT: &[Query] = &[
     // 重启以后收拾现场，每次打开书都要问。
-    "SELECT id FROM tasks WHERE state IN ('waiting', 'running')",
-    "SELECT id, send_key, stage, process FROM attempts WHERE stage IN ('registered', 'maybe_sent')",
-    "SELECT id FROM run_steps WHERE state IN ('ready', 'running', 'held') AND state = 'running'",
-    "SELECT id FROM recovery_plans WHERE state IN ('scheduled', 'triggering') AND continue_at <= 5",
+    (
+        "tasks_open",
+        "SELECT id FROM tasks WHERE state IN ('waiting', 'running')",
+    ),
+    (
+        "attempts_in_flight",
+        "SELECT id, send_key, stage, process FROM attempts WHERE stage IN ('registered', 'maybe_sent')",
+    ),
+    (
+        "run_steps_open",
+        "SELECT id FROM run_steps WHERE state IN ('ready', 'running', 'held') AND state = 'running'",
+    ),
+    (
+        "recovery_plans_due",
+        "SELECT id FROM recovery_plans WHERE state IN ('scheduled', 'triggering') AND continue_at <= 5",
+    ),
     // 排下一步：等的都做完了没有，谁在等它。
-    "SELECT id FROM run_steps WHERE state IN ('ready', 'running', 'held') AND state = 'held' AND not_before <= 9",
-    "SELECT need.required, step.state FROM step_needs AS need JOIN run_steps AS step ON step.id = need.needs
+    (
+        "run_steps_open",
+        "SELECT id FROM run_steps WHERE state IN ('ready', 'running', 'held') AND state = 'held' AND not_before <= 9",
+    ),
+    (
+        "主键 sqlite_autoindex_run_steps_1",
+        "SELECT need.required, step.state FROM step_needs AS need JOIN run_steps AS step ON step.id = need.needs
      WHERE need.step = 'T1/o/s/801'",
-    "SELECT step FROM step_needs WHERE needs = 'T1/o/s/801'",
-    "SELECT state, count(*) FROM run_steps WHERE task = '在做' GROUP BY state",
-    "SELECT key FROM work_orders WHERE target = 'C1' AND state IN ('waiting', 'running')",
+    ),
+    (
+        "step_needs_waiting",
+        "SELECT step FROM step_needs WHERE needs = 'T1/o/s/801'",
+    ),
+    (
+        "run_steps_by_state",
+        "SELECT state, count(*) FROM run_steps WHERE task = '在做' GROUP BY state",
+    ),
+    (
+        "work_orders_open",
+        "SELECT key FROM work_orders WHERE target = 'C1' AND state IN ('waiting', 'running')",
+    ),
+    // 一个任务的单，照计划的先后。
+    (
+        "sqlite_autoindex_work_orders_1",
+        "SELECT key, state FROM work_orders WHERE task = 'T7' ORDER BY place, key",
+    ),
     // 做过没有、能不能发、谁在等回执。
-    "SELECT id FROM artifacts WHERE result_key = 'R40' ORDER BY at DESC LIMIT 1",
-    "SELECT stage, outcome FROM attempts WHERE send_key = 'K7' ORDER BY number DESC LIMIT 1",
-    "SELECT last.id FROM repeat_guard_keys AS same JOIN attempts AS last ON last.send_key = same.key
+    (
+        "artifacts_by_key",
+        "SELECT id FROM artifacts WHERE result_key = 'R40' ORDER BY at DESC LIMIT 1",
+    ),
+    (
+        "sqlite_autoindex_attempts_2",
+        "SELECT stage, outcome FROM attempts WHERE send_key = 'K7' ORDER BY number DESC LIMIT 1",
+    ),
+    (
+        "repeat_guard_keys_by_result attempts_unknown attempts_resent",
+        "SELECT last.id FROM repeat_guard_keys AS same JOIN attempts AS last ON last.send_key = same.key
      WHERE same.result_key = 'R7' AND last.outcome = 'unknown'
          AND NOT EXISTS (SELECT 1 FROM attempts_replaced AS again WHERE again.id = last.id)",
-    "SELECT step FROM subscriptions WHERE send_key = 'K7' AND delivery = 'waiting'",
-    "SELECT send_key FROM subscriptions WHERE step = 'T7/o/s/7'",
-    "SELECT id FROM attempts WHERE step = 'T7/o/s/7' ORDER BY seq",
-    "SELECT resets_at FROM recovery_plans WHERE task = 'T7' ORDER BY at DESC LIMIT 1",
-    "SELECT body FROM checkpoints WHERE task = 'T7' AND order_key = 'o' AND kind = 'plan' ORDER BY at DESC, seq DESC LIMIT 1",
-    "SELECT sum(output) FROM usage_journal WHERE task = 'T7'",
+    ),
+    (
+        "subscriptions_waiting",
+        "SELECT step FROM subscriptions WHERE send_key = 'K7' AND delivery = 'waiting'",
+    ),
+    (
+        "subscriptions_by_step",
+        "SELECT send_key FROM subscriptions WHERE step = 'T7/o/s/7'",
+    ),
+    (
+        "attempts_by_step",
+        "SELECT id FROM attempts WHERE step = 'T7/o/s/7' ORDER BY seq",
+    ),
+    (
+        "recovery_plans_by_task",
+        "SELECT resets_at FROM recovery_plans WHERE task = 'T7' ORDER BY at DESC LIMIT 1",
+    ),
+    // 重启接手时，哪一次外发是探路。
+    (
+        "sqlite_autoindex_recovery_plans_1 sqlite_autoindex_attempts_1 run_steps_by_state attempts_by_step",
+        "SELECT max(probe.seq) FROM recovery_plans AS plan JOIN attempts AS refused ON refused.id = plan.attempt
+         JOIN run_steps AS step ON step.task = plan.task
+         JOIN attempts AS probe ON probe.step = step.id AND probe.seq > refused.seq AND probe.process = plan.process
+     WHERE plan.id = 'N7'",
+    ),
+    (
+        "checkpoints_latest",
+        "SELECT body FROM checkpoints WHERE task = 'T7' AND order_key = 'o' AND kind = 'plan' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "usage_journal_by_task",
+        "SELECT sum(output) FROM usage_journal WHERE task = 'T7'",
+    ),
     // 一章里的发现、一条发现的来龙去脉。
-    "SELECT id FROM findings WHERE chapter = 'C7' AND fate = 'open'",
-    "SELECT id FROM findings WHERE task = 'T7' AND fate = 'dropped'",
-    "SELECT fate, reason FROM finding_fates WHERE finding = 'F7' ORDER BY at, seq",
-    "SELECT verdict FROM finding_checks WHERE finding = 'F7' ORDER BY at DESC, seq DESC LIMIT 1",
-    "SELECT input, digest FROM result_inputs WHERE result = 'F7' AND weight = 'decisive'",
+    (
+        "findings_by_chapter",
+        "SELECT id FROM findings WHERE chapter = 'C7' AND fate = 'open'",
+    ),
+    (
+        "findings_by_task",
+        "SELECT id FROM findings WHERE task = 'T7' AND fate = 'dropped'",
+    ),
+    (
+        "finding_fates_latest",
+        "SELECT fate, reason FROM finding_fates WHERE finding = 'F7' ORDER BY at, seq",
+    ),
+    (
+        "finding_checks_latest",
+        "SELECT verdict FROM finding_checks WHERE finding = 'F7' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "主键",
+        "SELECT input, digest FROM result_inputs WHERE result = 'F7' AND weight = 'decisive'",
+    ),
     // 这一段、这条规则变了，哪些结论受影响。
-    "SELECT result, result_kind FROM result_inputs WHERE input_kind = 'paragraph' AND input = 'P7' AND weight = 'decisive'",
-    "SELECT fate FROM standings WHERE result = 'F7'",
-    "SELECT result FROM standings WHERE result_kind = 'finding' AND fate = 'redo' AND fate <> 'keep' LIMIT 20",
-    "SELECT stage, unit_kind, state, count(*) FROM coverage WHERE chapter = 'C7' GROUP BY stage, unit_kind, state",
+    (
+        "result_inputs_used",
+        "SELECT result, result_kind FROM result_inputs WHERE input_kind = 'paragraph' AND input = 'P7' AND weight = 'decisive'",
+    ),
+    (
+        "主键",
+        "SELECT fate FROM standings WHERE result = 'F7'",
+    ),
+    (
+        "standings_to_redo",
+        "SELECT result FROM standings WHERE result_kind = 'finding' AND fate = 'redo' AND fate <> 'keep' LIMIT 20",
+    ),
+    (
+        "coverage_by_chapter",
+        "SELECT stage, unit_kind, state, count(*) FROM coverage WHERE chapter = 'C7' GROUP BY stage, unit_kind, state",
+    ),
     // 一个任务留下的缺口，用过某个包的任务查过哪里。
-    "SELECT stage, unit FROM coverage WHERE task = '在做' AND state = 'refused'",
-    "SELECT max(at) FROM task_events WHERE task = 'T7'",
-    "SELECT body FROM change_reports WHERE version = 'V7' ORDER BY at DESC, seq DESC LIMIT 1",
-    "SELECT state FROM coverage WHERE stage = 'read' AND unit_kind = 'paragraph' AND unit = 'P7'",
-    "SELECT seal FROM checks WHERE digest = x'01' AND version = 'V'",
+    (
+        "coverage_by_task",
+        "SELECT stage, unit FROM coverage WHERE task = '在做' AND state = 'refused'",
+    ),
+    (
+        "task_events_in_order",
+        "SELECT max(at) FROM task_events WHERE task = 'T7'",
+    ),
+    (
+        "change_reports_latest",
+        "SELECT body FROM change_reports WHERE version = 'V7' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "主键",
+        "SELECT state FROM coverage WHERE stage = 'read' AND unit_kind = 'paragraph' AND unit = 'P7'",
+    ),
+    (
+        "主键",
+        "SELECT seal FROM checks WHERE digest = x'01' AND version = 'V'",
+    ),
     // 一章现在用哪一条、一个人的事实、按组对账。
-    "SELECT id, body FROM archive_entries WHERE kind = 'chapter' AND chapter = 'C7' ORDER BY at DESC, seq DESC LIMIT 1",
-    "SELECT attribute, value FROM facts WHERE entry = 'E7'",
-    "SELECT value, entry FROM facts WHERE person = 'H7-1' AND attribute = 'a3'",
-    "SELECT entry FROM facts WHERE subject = 'N7' AND attribute = 'a3'",
-    "SELECT entry FROM archive_people WHERE person = 'H7-1'",
-    "SELECT verdict FROM person_links WHERE first = 'H7-1' OR second = 'H7-1'",
-    "SELECT verdict FROM conflict_verdicts WHERE conflict = 'X7' ORDER BY at DESC, seq DESC LIMIT 1",
-    "SELECT claim FROM claims WHERE entry = 'E7'",
-    "SELECT id FROM claims WHERE key = 'Y7'",
-    "SELECT id FROM claims ORDER BY need DESC LIMIT 20",
+    (
+        "archive_entries_latest",
+        "SELECT id, body FROM archive_entries WHERE kind = 'chapter' AND chapter = 'C7' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "主键",
+        "SELECT attribute, value FROM facts WHERE entry = 'E7'",
+    ),
+    (
+        "facts_by_person",
+        "SELECT value, entry FROM facts WHERE person = 'H7-1' AND attribute = 'a3'",
+    ),
+    (
+        "facts_by_subject",
+        "SELECT entry FROM facts WHERE subject = 'N7' AND attribute = 'a3'",
+    ),
+    (
+        "archive_people_by_person",
+        "SELECT entry FROM archive_people WHERE person = 'H7-1'",
+    ),
+    (
+        "person_links_first person_links_second",
+        "SELECT verdict FROM person_links WHERE first = 'H7-1' OR second = 'H7-1'",
+    ),
+    (
+        "conflict_verdicts_latest",
+        "SELECT verdict FROM conflict_verdicts WHERE conflict = 'X7' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "claims_by_entry",
+        "SELECT claim FROM claims WHERE entry = 'E7'",
+    ),
+    (
+        "claims_by_key",
+        "SELECT id FROM claims WHERE key = 'Y7'",
+    ),
+    (
+        "claims_by_need",
+        "SELECT id FROM claims ORDER BY need DESC LIMIT 20",
+    ),
     // 文档现在的一版、这一版的分，这一段上改过什么。
-    "SELECT id, title FROM document_versions WHERE document = 'O7' ORDER BY at DESC, seq DESC LIMIT 1",
-    "SELECT body FROM scores WHERE version = 'B7' ORDER BY at DESC, seq DESC LIMIT 1",
-    "SELECT id FROM asides WHERE paragraph = 'P7' AND discarded_at IS NULL ORDER BY at",
-    "SELECT id FROM asides WHERE discarded_at IS NULL ORDER BY at DESC, id DESC LIMIT 20",
+    (
+        "document_versions_latest",
+        "SELECT id, title FROM document_versions WHERE document = 'O7' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "scores_latest",
+        "SELECT body FROM scores WHERE version = 'B7' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "asides_by_place",
+        "SELECT id FROM asides WHERE paragraph = 'P7' AND discarded_at IS NULL ORDER BY at",
+    ),
+    (
+        "asides_in_order",
+        "SELECT id FROM asides WHERE discarded_at IS NULL ORDER BY at DESC, id DESC LIMIT 20",
+    ),
 ];
 
 /// 整本书的一览：数得完整就要走到头，但只走索引，不读每一行的正文。
-const WHOLE: &[&str] = &[
-    "SELECT chapter, stage, unit_kind, state, count(*) FROM coverage GROUP BY chapter, stage, unit_kind, state",
-    "SELECT fate, category, count(*) FROM findings GROUP BY fate, category",
+const WHOLE: &[Query] = &[
+    (
+        "coverage_by_chapter",
+        "SELECT chapter, stage, unit_kind, state, count(*) FROM coverage GROUP BY chapter, stage, unit_kind, state",
+    ),
+    (
+        "findings_by_fate",
+        "SELECT fate, category, count(*) FROM findings GROUP BY fate, category",
+    ),
 ];
 
 /// 本社库的：任务页、启动时该打开哪几本、撤回时找谁用过。
-const IN_LIBRARY: &[&str] = &[
-    "SELECT task, title FROM task_list WHERE page = 'running' ORDER BY changed_at DESC, task DESC LIMIT 50",
-    "SELECT page, count(*) FROM task_list WHERE page = 'needs_editor'",
-    "SELECT task FROM task_list WHERE book = 'B7' AND page = 'finished' ORDER BY changed_at DESC, task DESC LIMIT 50",
-    "SELECT page, count(*) FROM task_list WHERE book = 'B7' GROUP BY page",
-    "SELECT book FROM task_list WHERE continue_at IS NOT NULL AND continue_at <= 9",
-    "SELECT revocation FROM repair_queue WHERE book = 'B7' AND state = 'waiting'",
-    "SELECT id, step FROM revocations WHERE finished_at IS NULL",
-    "SELECT seq FROM revocations WHERE kind = 'recipe' AND target = '配'",
-    "SELECT bundle FROM bundle_skills WHERE version = '一'",
-    "SELECT bundle FROM bundle_recipes WHERE version = '一'",
-    "SELECT bundle FROM bundle_versions WHERE purpose = 'full_review' ORDER BY at DESC LIMIT 20",
-    "SELECT from_bundle FROM switch_events WHERE purpose = 'full_review' ORDER BY epoch DESC LIMIT 1",
-    "SELECT max(number) FROM skill_versions WHERE skill = '技'",
-    "SELECT body FROM experience_events WHERE kind = 'decided' ORDER BY seq DESC LIMIT 20",
-    "SELECT id FROM experience_events WHERE revokes = '经'",
-    "SELECT snapshot FROM snapshot_members WHERE event = '经'",
+const IN_LIBRARY: &[Query] = &[
+    (
+        "task_list_by_page",
+        "SELECT task, title FROM task_list WHERE page = 'running' ORDER BY changed_at DESC, task DESC LIMIT 50",
+    ),
+    (
+        "task_list_by_page",
+        "SELECT page, count(*) FROM task_list WHERE page = 'needs_editor'",
+    ),
+    (
+        "task_list_by_book",
+        "SELECT task FROM task_list WHERE book = 'B7' AND page = 'finished' ORDER BY changed_at DESC, task DESC LIMIT 50",
+    ),
+    (
+        "task_list_by_book",
+        "SELECT page, count(*) FROM task_list WHERE book = 'B7' GROUP BY page",
+    ),
+    (
+        "task_list_to_continue",
+        "SELECT book FROM task_list WHERE continue_at IS NOT NULL AND continue_at <= 9",
+    ),
+    (
+        "repair_queue_waiting",
+        "SELECT revocation FROM repair_queue WHERE book = 'B7' AND state = 'waiting'",
+    ),
+    (
+        "revocations_open",
+        "SELECT id, step FROM revocations WHERE finished_at IS NULL",
+    ),
+    (
+        "revocations_of",
+        "SELECT seq FROM revocations WHERE kind = 'recipe' AND target = '配'",
+    ),
+    (
+        "bundle_skills_used",
+        "SELECT bundle FROM bundle_skills WHERE version = '一'",
+    ),
+    (
+        "bundle_recipes_used",
+        "SELECT bundle FROM bundle_recipes WHERE version = '一'",
+    ),
+    (
+        "bundle_versions_by_purpose",
+        "SELECT bundle FROM bundle_versions WHERE purpose = 'full_review' ORDER BY at DESC LIMIT 20",
+    ),
+    (
+        "sqlite_autoindex_switch_events_2",
+        "SELECT from_bundle FROM switch_events WHERE purpose = 'full_review' ORDER BY epoch DESC LIMIT 1",
+    ),
+    (
+        "sqlite_autoindex_skill_versions_2",
+        "SELECT max(number) FROM skill_versions WHERE skill = '技'",
+    ),
+    (
+        "experience_events_by_kind",
+        "SELECT body FROM experience_events WHERE kind = 'decided' ORDER BY seq DESC LIMIT 20",
+    ),
+    (
+        "experience_events_revoked",
+        "SELECT id FROM experience_events WHERE revokes = '经'",
+    ),
+    (
+        "snapshot_members_used",
+        "SELECT snapshot FROM snapshot_members WHERE event = '经'",
+    ),
 ];
 
 /// 查询计划里每一步怎么走。
@@ -196,6 +404,30 @@ fn effort(connection: &Connection, sql: &str) -> i32 {
     query.get_status(StatementStatus::VmStep)
 }
 
+/// 计划里走的索引，照先后。没有走索引的，写那一步的原话。
+fn indexes(plan: &[String]) -> String {
+    plan.iter()
+        .filter(|step| step.starts_with("SCAN ") || step.starts_with("SEARCH "))
+        .map(|step| match step.split_once(" INDEX ") {
+            Some((_, index)) => index.split(' ').next().unwrap(),
+            None if step.contains(" USING PRIMARY KEY ") => "主键",
+            None => step,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 每条查询走的都是写着的那几个索引。
+fn use_their_indexes(connection: &Connection, queries: &[Query]) {
+    let wrong: Vec<_> = queries
+        .iter()
+        .map(|(expected, sql)| (indexes(&plan(connection, sql)), expected, sql))
+        .filter(|(used, expected, _)| used != *expected)
+        .map(|(used, expected, sql)| format!("走的是 {used}\n该走 {expected}\n{sql}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 #[test]
 fn a_big_book_is_read_by_its_indexes() {
     let book = open(&BOOK);
@@ -213,7 +445,9 @@ fn a_big_book_is_read_by_its_indexes() {
             .unwrap();
         assert_eq!(found, rows, "{table}");
     }
-    for sql in POINT {
+    use_their_indexes(&book, POINT);
+    use_their_indexes(&book, WHOLE);
+    for (_, sql) in POINT {
         for step in plan(&book, sql) {
             assert!(!whole_table(&book, sql, &step), "{step}\n{sql}");
             // 只要最晚的一条，索引的先后就是要的先后，不用先取一堆再排。
@@ -223,7 +457,9 @@ fn a_big_book_is_read_by_its_indexes() {
         let steps = effort(&book, sql);
         assert!(steps < 10_000, "走了 {steps} 步\n{sql}");
     }
-    for sql in WHOLE {
+    let steps = effort(&book, REGISTER);
+    assert!(steps < 10_000, "登记一次走了 {steps} 步");
+    for (_, sql) in WHOLE {
         for step in plan(&book, sql) {
             assert!(step.contains("COVERING INDEX"), "{step}\n{sql}");
         }
@@ -233,9 +469,39 @@ fn a_big_book_is_read_by_its_indexes() {
 #[test]
 fn the_library_is_read_by_its_indexes() {
     let library = open(&LIBRARY);
-    for sql in IN_LIBRARY {
+    use_their_indexes(&library, IN_LIBRARY);
+    for (_, sql) in IN_LIBRARY {
         for step in plan(&library, sql) {
             assert!(!whole_table(&library, sql, &step), "{step}\n{sql}");
         }
     }
+}
+
+/// 登记一次外发，写明替哪一次重发。
+const REGISTER: &str =
+    "INSERT INTO attempts (id, send_key, number, resends, step, process, stage, route, sent)
+     VALUES ('新', 'K7', 2, 'S7', 'T7/o/s/7', 'P', 'registered', '{}', '[]')";
+
+/// 登记以前要查的都在触发器里，每发一次查一遍：也都走索引。
+#[test]
+fn registering_a_send_is_checked_by_indexes() {
+    let book = open(&BOOK);
+    book.set_db_config(DbConfig::SQLITE_DBCONFIG_TRIGGER_EQP, true)
+        .unwrap();
+    let plan = plan(&book, REGISTER);
+    // 最前面的是外键的，没有欠着的外键时不走。
+    let triggers = plan.iter().position(|step| step.starts_with("-- TRIGGER"));
+    let expected = [
+        // 这个键在路上没有。
+        "attempts_in_flight",
+        // 同一件事发过没有，发过的替掉了没有。
+        "sqlite_autoindex_repeat_guard_keys_1 repeat_guard_keys_by_result sqlite_autoindex_attempts_2",
+        "attempts_resent",
+        // 替的那一次在不在、是不是同一件事、替掉了没有。
+        "sqlite_autoindex_attempts_1 attempts_resent sqlite_autoindex_repeat_guard_keys_1",
+        "sqlite_autoindex_repeat_guard_keys_1",
+        // 号用过没有。
+        "sqlite_autoindex_attempts_1 sqlite_autoindex_attempts_2",
+    ];
+    assert_eq!(indexes(&plan[triggers.unwrap()..]), expected.join(" "));
 }

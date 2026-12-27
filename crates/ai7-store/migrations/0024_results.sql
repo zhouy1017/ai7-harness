@@ -106,7 +106,8 @@ CREATE TABLE coverage (
     -- 协议的 CoverageUnit。
     unit_kind TEXT NOT NULL CHECK (unit_kind IN ('paragraph', 'chapter', 'volume', 'manuscript')),
     unit TEXT NOT NULL,
-    -- 在哪一章，按章数数用。整卷、整本的没有。
+    -- 在哪一章，按章数数用。第一章以前的内容没有章号，写稿件自己的号，和 version_chapters 一样；它整个算一章的
+    -- 那一行，unit 也写这个号。整卷、整本的没有。
     chapter TEXT,
     -- 协议的 CoverageState。两种平时不用写：没有这一行就是 unchecked（说得出为什么没查成的，才写一行带上 why）；
     -- content 和现在的正文对不上就是 changed，不管这里写的什么。checked、updated 是查成了的；minor_kept 小改

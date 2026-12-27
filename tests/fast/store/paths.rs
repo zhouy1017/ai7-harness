@@ -152,12 +152,18 @@ fn any_folder_can_be_asked_how_much_room_is_left() {
     assert!(asked.abs_diff(free_mb) < 1024, "{asked} {free_mb}");
 }
 
-/// 像杀毒软件那样把文件开着，不许改名、不许删，过 `long` 才放开。
+/// 像杀毒软件那样把文件开着，不许改名、不许删。丢掉它就是放开。
 #[cfg(windows)]
-pub(super) fn hold(path: &Path, long: std::time::Duration) -> std::thread::JoinHandle<()> {
+pub(super) fn grip(path: &Path) -> fs::File {
     use std::os::windows::fs::OpenOptionsExt;
     let mut open = fs::OpenOptions::new();
-    let held = open.read(true).share_mode(3).open(path).unwrap();
+    open.read(true).share_mode(3).open(path).unwrap()
+}
+
+/// 同上，过 `long` 就放开。
+#[cfg(windows)]
+fn hold(path: &Path, long: std::time::Duration) -> std::thread::JoinHandle<()> {
+    let held = grip(path);
     std::thread::spawn(move || {
         std::thread::sleep(long);
         drop(held);
@@ -169,7 +175,10 @@ pub(super) fn hold(path: &Path, long: std::time::Duration) -> std::thread::JoinH
 #[cfg(windows)]
 #[test]
 fn a_file_held_for_a_moment_is_waited_for() {
-    use std::time::{Duration, Instant};
+    use std::{
+        cell::RefCell,
+        time::{Duration, Instant},
+    };
 
     use super::books::interrupted;
     use ai7_store::shelf::Making;
@@ -194,13 +203,19 @@ fn a_file_held_for_a_moment_is_waited_for() {
 
     let id = BookId::random();
     let new = path.join("books").join(format!("{id}.new"));
+    // 占到它报错为止。按秒数占的话，电脑忙的时候会在它试完以前就放开。
+    let held = RefCell::new(None);
     let begun = Instant::now();
-    let error = interrupted(&shelf, id, at, || drop(hold(&new, 10 * moment))).unwrap_err();
+    let error = interrupted(&shelf, id, at, || {
+        held.replace(Some(grip(&new)));
+    })
+    .unwrap_err();
+    let waited = begun.elapsed();
+    drop(held);
     assert_eq!(
         error.kind,
         ErrorKind::StorageFailed(StorageFailed::NothingWritten)
     );
     assert_eq!(error.detail.as_deref(), Some("os 32"));
-    let waited = begun.elapsed();
     assert!(waited > Duration::from_secs(1), "{waited:?}");
 }
