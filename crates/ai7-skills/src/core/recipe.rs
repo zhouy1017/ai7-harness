@@ -405,7 +405,30 @@ fn flow(
         let gives = outputs(step, mount, &ports.gives, &used, &sources, skill);
         done.push((at, gives));
     }
-    if !steps.iter().any(|step| step.op.name().starts_with("emit.")) {
+    // 提问没有交稿的算子：最后一步模型步交出答复或发现清单，就算交了稿。
+    // 写稿、写标记、外发的算子在提问上一律用不了，上面已经按算子表挡掉。
+    if mount == Mount::Ask {
+        let answered = steps.last().is_some_and(|step| is_model(step.op))
+            && done.last().is_some_and(|(_, gives)| {
+                gives
+                    .iter()
+                    .any(|one| matches!(one.kind, Artifact::DraftDoc | Artifact::FindingList))
+            });
+        if !answered {
+            report.add(
+                "E_MISSING_FIELD",
+                "最后一步没有交出答复或发现清单",
+                "让最后一步是交答复或发现清单的模型步",
+            );
+        }
+        if steps.iter().any(|step| step.op.name().starts_with("emit.")) {
+            report.add(
+                "E_WRITE_SCOPE_VIOLATION",
+                "提问只回话，不能写稿、写标记或外发",
+                "删掉 emit 步骤",
+            );
+        }
+    } else if !steps.iter().any(|step| step.op.name().starts_with("emit.")) {
         report.add("E_MISSING_FIELD", "没有交稿的一步", "末尾加 emit 步骤");
     }
 }
@@ -498,6 +521,17 @@ fn accepts_one(accepts: &Accepts, material: &Material) -> bool {
     }
 }
 
+/// 要调模型的算子。
+fn is_model(op: Operator) -> bool {
+    matches!(
+        op,
+        Operator::LlmRunSkill
+            | Operator::LlmMapWindows
+            | Operator::LlmJudgeBatch
+            | Operator::ControlRepairOnce
+    )
+}
+
 /// 这一步交出来的材料和它们的标签。
 fn outputs(
     step: &RecipeStep,
@@ -507,13 +541,7 @@ fn outputs(
     sources: &[&[Material]],
     skill: Option<&Skill>,
 ) -> Vec<Material> {
-    let model = matches!(
-        step.op,
-        Operator::LlmRunSkill
-            | Operator::LlmMapWindows
-            | Operator::LlmJudgeBatch
-            | Operator::ControlRepairOnce
-    );
+    let model = is_model(step.op);
     let tags: Vec<&Tags> = used.iter().map(|one| &one.tags).collect();
     let inherited = match step.op {
         Operator::FetchParagraphs | Operator::FetchChapterSample | Operator::FetchSentenceScan => {

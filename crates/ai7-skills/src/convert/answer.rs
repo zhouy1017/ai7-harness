@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
-use ai7_protocol::work::{keys::Digest, terms::Mount};
+use ai7_protocol::work::{keys::Digest, order::Need, terms::Mount};
 
 use super::{
     Problem,
@@ -234,7 +234,7 @@ pub fn accept(
     let skill = check_skill("草稿", &text, ops)?;
 
     // 说明里自称会用工具、跑命令、装东西的，不算转成。
-    let claims = draft_findings(&text, &declared_tools(package));
+    let (claims, doubtful) = draft_findings(&text, &declared_tools(package));
     let claimed: Vec<Problem> = claims
         .iter()
         .filter(|one| {
@@ -317,10 +317,30 @@ pub fn accept(
         });
     }
     // 草稿自己还提到联网、写库、网址、路径、密钥，或带着看不见的字的，照列。
+    let listed = |one: &Finding, why: String| Missing {
+        part: format!("草稿第 {} 行：{}", one.line, one.excerpt),
+        why,
+        at: None,
+    };
     for one in &claims {
+        missing.push(listed(one, one.category.why().into()));
+    }
+    for one in &doubtful {
+        let why = format!(
+            "认不准，请看一下是不是要电脑去做的事。{}",
+            one.category.why()
+        );
+        missing.push(listed(one, why));
+    }
+    // 要搜索、要多轮查找的做法，让编辑看见。
+    for need in skill.needs() {
+        let (part, why) = match need {
+            Need::WebSearch => ("needs: WebSearch", "这份草稿要联网搜索"),
+            Need::ToolLoop => ("needs: ToolLoop", "这份草稿要多轮查找"),
+        };
         missing.push(Missing {
-            part: format!("草稿第 {} 行：{}", one.line, one.excerpt),
-            why: one.category.why().into(),
+            part: part.into(),
+            why: format!("{why}，是否做得到要看启用时选的模型和授权"),
             at: None,
         });
     }
