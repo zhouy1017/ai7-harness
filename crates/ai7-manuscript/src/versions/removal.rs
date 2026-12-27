@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{
     LISTED, chapters_of,
     restore::{Change, Plan, What, basis, round, unchanged},
-    settling::{self, Effect, Look, Settled},
+    settling::{self, Effect, Settled},
     whole,
 };
 use crate::{books::book_of, paragraphs};
@@ -138,10 +138,10 @@ fn plan(
 
     let then = whole(connection, back_to)?;
     let places = settling::places(connection, manuscript, &now, &then)?;
-    let round = wanted.to_string();
-    let mut marks = settling::settle_all(connection, manuscript, &places, None)?;
-    marks.retain(|one| Look(&one.now).text("round") != Some(&round));
+    // 先认出跟着稿次删的，再给剩下的定位置：要删的不占地方。
     let gone = with_round(connection, manuscript, wanted)?;
+    let leaving = gone.iter().map(|one| one.mark).collect();
+    let mut marks = settling::settle_all(connection, manuscript, &places, None, &leaving)?;
     let count = gone.len() as u32;
     marks.extend(gone);
     Ok(Removal {

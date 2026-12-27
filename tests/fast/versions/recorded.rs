@@ -427,24 +427,20 @@ impl Round {
         });
     }
 
-    /// 不管那一版记没记过：那时没有接受、改上去的字也退掉了的，不能还算接受着；只加字的建议两条不挤在
-    /// 一处，除非原来就在一处；放好了的原文都对得上。
+    /// 不管那一版记没记过：那时没有接受、改上去的字原来在稿面上、恢复以后全书都没有了的，不能还算接受着，
+    /// 不管字后来剪到了哪一段；只加字的建议两条不挤在一处，除非原来就在一处；放好了的原文都对得上。
     fn check_new(&self, nth: usize, before: &[Paragraph], now: &Looks, after: &Looks) {
         let mut taken = HashMap::new();
         let copied = &self.copies[nth];
         let recorded = |mark: &MarkId| !copied.forgotten && copied.marks.contains_key(mark);
         for (mark, one) in after {
             let was = &now[mark];
-            let here = |one: &&Paragraph| one.id == was.position.paragraph;
             if let Some(words) = &was.words
                 && copied
                     .marks
                     .get(mark)
                     .is_none_or(|then| then.state != State::Accepted)
-                && before
-                    .iter()
-                    .find(here)
-                    .is_some_and(|one| one.text.contains(words))
+                && before.iter().any(|one| one.text.contains(words))
                 && !copied.paragraphs.iter().any(|one| one.text.contains(words))
             {
                 let told = || format!("恢复到 {nth}，{mark}：{}", self.told());

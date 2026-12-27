@@ -17,11 +17,11 @@ use ai7_manuscript::{
     books::book_of,
     edit::{self, Edited, MarkStep},
     record::{expect, json, name},
-    versions::{self, Content, NewVersion, VersionInfo, VersionKind},
+    versions::{self, VersionKind},
 };
 use ai7_protocol::{
     error::{EditInvalid, EditStale, ErrorKind, MarkRefused, ServiceError, WriteIdReused},
-    ids::{DecisionId, IntentId, ManuscriptId, MarkId, VersionId},
+    ids::{DecisionId, IntentId, ManuscriptId, MarkId},
     message::{Area, DataVersion},
     ops::{
         manuscript::{CommitEdit, EditChange, EditKind, TextChange},
@@ -34,11 +34,11 @@ use ai7_store::{
 };
 use ai7_text::{TextRange, utf16_len};
 use rusqlite::{OptionalExtension, params};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::{
     AddMarks, Anchor, ChangeMarks, Decision, Kind, Mark, MarkChange, NewMark, Reply, Source, State,
-    add as insert, bundle, change as alter, clash, follow, from_word, get, snapshot,
+    add as insert, bundle, change as alter, clash, follow, from_word, get, snapshot, word,
 };
 
 /// 编辑署在回复上的名字。
@@ -64,7 +64,7 @@ pub fn add(write: &mut Write<'_>, asked: &ops::AddMarks) -> Result<(), ServiceEr
     });
     let marks: Vec<NewMark> = marks.collect();
     for one in &marks {
-        one_line(one.replacement.as_deref())?;
+        one_line(one.replacement.as_deref(), None)?;
     }
     insert(
         write,
@@ -260,7 +260,13 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
         }
     }
     if accepts && handled.len() > 1 {
-        keep_a_version(write, asked)?;
+        // 和处置在同一次写入里，处置不成，它也不在。
+        versions::keep(
+            write,
+            asked.manuscript,
+            VersionKind::BeforeAccept,
+            "批量接受以前",
+        )?;
     }
     let mut decided = HashSet::new();
     for one in changes {
@@ -318,7 +324,6 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
                 replacement,
                 body,
             } => {
-                one_line(replacement.as_deref())?;
                 let members = together(write, asked.manuscript, *mark)?;
                 for &member in &members {
                     let now = mine(write, asked.manuscript, member)?;
@@ -327,8 +332,13 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
                     if members.len() > 1 && now.kind != *kind {
                         return Err(ErrorKind::MarkRefused(MarkRefused::NotASuggestion).into());
                     }
-                    if replacement.is_some() && *replacement != now.replacement {
-                        nothing_hidden(write, member)?;
+                    if *replacement != now.replacement
+                        && let Some(words) = replacement
+                    {
+                        one_line(Some(words), Some(&now))?;
+                        if !word::may_say(write, member, words)? {
+                            return Err(hidden_text());
+                        }
                     }
                     let alteration = MarkChange::Rewrite {
                         mark: member,
@@ -364,26 +374,6 @@ pub fn change(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), Ser
     }
     write.touch(book, Area::Marks)?;
     doing.flush(write)
-}
-
-/// 批量接受以前自动留的一版。和处置在同一次写入里，处置不成，它也不在。
-fn keep_a_version(write: &mut Write<'_>, asked: &ops::ChangeMarks) -> Result<(), ServiceError> {
-    let kept = NewVersion {
-        manuscript: asked.manuscript,
-        base: current(write, Area::Versions)?,
-        info: VersionInfo {
-            id: VersionId::random(),
-            kind: VersionKind::BeforeAccept,
-            name: "批量接受以前".into(),
-            note: None,
-            previous: None,
-            round: None,
-            detail: Map::new(),
-        },
-        content: Content::Current { text: asked.text },
-        created_at: None,
-    };
-    versions::save(write, &kept)
 }
 
 #[derive(Clone, Copy)]
@@ -432,9 +422,11 @@ impl Doing {
         if accepts && !now.placed {
             return Err(ErrorKind::MarkRefused(MarkRefused::Unplaced).into());
         }
-        one_line(verdict.applied)?;
-        if accepts {
-            nothing_hidden(write, mark)?;
+        one_line(verdict.applied, Some(&now))?;
+        // 换上去的字里有原来就看不见的，不写进稿件：它们会变成看得见的。编辑接受时改过几个字的也一样，没动到
+        // 的那几个还在里面。
+        if accepts && !from_word(write, mark)?.hidden.is_empty() {
+            return Err(hidden_text());
         }
         let decision = MarkChange::Decide(Decision {
             id: verdict.decision,
@@ -544,24 +536,26 @@ fn known(write: &Write<'_>, decision: DecisionId) -> Result<bool, ServiceError> 
         .map_err(not_written)
 }
 
-/// 换上去的字里有原来就看不见的，不写进稿件：它们会变成看得见的。
-///
-/// 编辑改过几个字的也一样，接受时改的、事先改写的都算：没动到的那几个还在里面，编辑看不出它们原来
-/// 看不见；哪几个字看不见是照原来那句话记的，字一改就对不上了。
-fn nothing_hidden(write: &Write<'_>, mark: MarkId) -> Result<(), ServiceError> {
-    if from_word(write, mark)?.hidden.is_empty() {
-        return Ok(());
-    }
-    Err(ErrorKind::MarkRefused(MarkRefused::HiddenText).into())
+fn hidden_text() -> ServiceError {
+    ErrorKind::MarkRefused(MarkRefused::HiddenText).into()
 }
 
 /// 编辑写的改法要落进一段里，不能带换行。标记栏交来以前都换成了空格；还带着的，编辑在框里看不见它，
 /// 和换上去的字里有看不见的一样拦下。
-fn one_line(text: Option<&str>) -> Result<(), ServiceError> {
-    if text.is_some_and(|text| text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])) {
-        return Err(ErrorKind::MarkRefused(MarkRefused::HiddenText).into());
+///
+/// `mark` 是在哪一条上改。它的原文或者改法里本来就有换行的，框里显示着、编辑看得见，照稿件里的写法（`\n`）收。
+fn one_line(text: Option<&str>, mark: Option<&Mark>) -> Result<(), ServiceError> {
+    const BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+    let broken = |mark: &Mark| {
+        let replacement = mark.replacement.as_deref().unwrap_or_default();
+        mark.quote.contains(BREAKS) || replacement.contains(BREAKS)
+    };
+    let seen = mark.is_some_and(broken);
+    let unseen = |one: char| BREAKS.contains(&one) && !(seen && one == '\n');
+    match text {
+        Some(text) if text.contains(unseen) => Err(hidden_text()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn current(write: &Write<'_>, area: Area) -> Result<DataVersion, ServiceError> {

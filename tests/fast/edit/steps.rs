@@ -249,23 +249,116 @@ fn words_go_on_the_side_of_the_note_the_caret_is_on() {
     }
 }
 
-/// 拆开时截到接缝为止，并起来时跟着后一段挪。撤销和重做由随机序列查。
+/// 从中间拆开：域截到接缝为止；看不见的字两半都还标着，不然后一半就成了看得见的普通字。
+/// 并起来时跟着后一段挪。撤销和重做由随机序列查。
 #[test]
 fn a_covered_stretch_is_cut_at_the_break_and_moves_with_the_rear() {
-    for over in COVERS {
+    for (over, left) in [
+        (field as fn(u32, u32) -> Anchor, vec![]),
+        (hidden, vec![hidden(0, 1)]),
+    ] {
         let all = [Paragraph::body("丁"), anchored("甲乙丙", &[over(0, 2)])];
-        let book = Book::new(&all);
-        let (change, rear) = split(all[1].id, 1, Half::Front);
-        book.step(vec![change]);
-        let anchors = |id| book.now(id).unwrap().anchors().unwrap();
-        assert_eq!(anchors(all[1].id), [over(0, 1)]);
-        assert_eq!(anchors(rear), []);
+        for kept in [Half::Front, Half::Rear] {
+            let book = Book::new(&all);
+            let (change, new) = split(all[1].id, 1, kept);
+            book.step(vec![change]);
+            let anchors = |id| book.now(id).unwrap().anchors().unwrap();
+            let (front, rear) = match kept {
+                Half::Front => (all[1].id, new),
+                Half::Rear => (new, all[1].id),
+            };
+            assert_eq!(anchors(front), [over(0, 1)]);
+            assert_eq!(anchors(rear), left);
+        }
 
         let book = Book::new(&all);
         book.step(vec![merge(all[0].id, all[1].id, Half::Rear)]);
         let whole = book.now(all[1].id).unwrap();
         assert_eq!(whole.anchors().unwrap(), [over(1, 3)]);
     }
+}
+
+/// 看不见的字拆成几截再并回去，还是原来那一截；藏法不一样的、中间隔着看得见的字的，各是各的。
+#[test]
+fn hidden_words_come_back_as_one_stretch() {
+    let words = "看𠮷藏着的字看";
+    let whole = anchored(words, &[note(0), hidden(1, 7), note(7)]);
+    for kept in [Half::Front, Half::Rear] {
+        let book = Book::new(std::slice::from_ref(&whole));
+        let before = book.now(whole.id).unwrap();
+        // 拆成三截，每一截都标着。
+        let (first, one) = split(whole.id, 5, Half::Front);
+        let (second, two) = split(whole.id, 3, Half::Front);
+        book.step(vec![first]);
+        book.step(vec![second]);
+        assert_eq!(book.texts(), ["看𠮷", "藏着", "的字看"]);
+        let covered = |id| {
+            let now = book.now(id).unwrap().anchors().unwrap();
+            let hidden = now.into_iter().filter_map(|anchor| match anchor.what {
+                Anchored::Hidden { end, .. } => Some((anchor.at, end)),
+                _ => None,
+            });
+            hidden.collect::<Vec<_>>()
+        };
+        assert_eq!(covered(whole.id), [(1, 3)]);
+        assert_eq!(covered(two), [(0, 2)]);
+        assert_eq!(covered(one), [(0, 2)]);
+
+        let last = match kept {
+            Half::Front => two,
+            Half::Rear => one,
+        };
+        book.step(vec![merge(two, one, kept)]);
+        assert_eq!(covered(last), [(0, 4)]);
+        book.step(vec![merge(whole.id, last, Half::Front)]);
+        assert_eq!(book.now(whole.id).unwrap(), before);
+        // 一步步退回去、再重做，和当时一样。
+        for _ in 0..4 {
+            book.undo(book.history().undo.unwrap().intent).unwrap();
+        }
+        assert_eq!(book.now(whole.id).unwrap(), before);
+        for _ in 0..4 {
+            book.undo(book.history().redo.unwrap().intent).unwrap();
+        }
+        assert_eq!(book.now(whole.id).unwrap(), before);
+    }
+
+    let apart = |front: Anchor, rear: Anchor| {
+        let all = [anchored("甲乙", &[front]), anchored("丙丁", &[rear])];
+        let book = Book::new(&all);
+        book.step(vec![merge(all[0].id, all[1].id, Half::Front)]);
+        book.now(all[0].id).unwrap().anchors().unwrap()
+    };
+    let other = Anchor {
+        at: 0,
+        what: Anchored::Hidden {
+            end: 1,
+            why: HiddenWhy::Hidden,
+        },
+    };
+    let moved = Anchor {
+        at: 2,
+        what: Anchored::Hidden {
+            end: 3,
+            why: HiddenWhy::Hidden,
+        },
+    };
+    assert_eq!(apart(hidden(1, 2), hidden(0, 1)), [hidden(1, 3)]);
+    assert_eq!(apart(hidden(1, 2), other), [hidden(1, 2), moved]);
+    assert_eq!(
+        apart(hidden(0, 1), hidden(0, 1)),
+        [hidden(0, 1), hidden(2, 3)]
+    );
+    assert_eq!(
+        apart(hidden(1, 2), hidden(1, 2)),
+        [hidden(1, 2), hidden(3, 4)]
+    );
+    // 一个字也不剩了的，不拿来接。
+    assert_eq!(
+        apart(hidden(2, 2), hidden(0, 1)),
+        [hidden(2, 2), hidden(2, 3)]
+    );
+    assert_eq!(apart(field(1, 2), field(0, 1)), [field(1, 2), field(2, 3)]);
 }
 
 #[test]
