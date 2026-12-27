@@ -80,6 +80,15 @@ export const WORKS: Record<WorkKind, string> = {
   rewrite_comments: "改写批注",
   derived_document: "写文章",
   plan: "安排任务",
+  fact_check: "联网核查",
+  compare_document: "核对文档和稿件",
+  compare_volumes: "各卷对照",
+  sample_review: "抽样复核",
+  series_archive: "整理书系资料",
+  translate: "翻译资料",
+  draft_skill: "拟技能草稿",
+  learn: "归纳规则建议和习惯",
+  converse: "工作区对话",
 };
 
 export const CONTENTS: Record<ContentKind, string> = {

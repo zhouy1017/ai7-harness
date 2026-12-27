@@ -252,6 +252,26 @@ fn what_is_asked_and_what_it_rests_on_are_kept_apart() {
                 paragraph: ParagraphId::random(),
                 digest,
             },
+            Seen::Claim {
+                claim: "生年".into(),
+                digest,
+            },
+            Seen::Excerpt {
+                excerpt: "e-1".into(),
+                digest,
+            },
+            Seen::Material {
+                material: "m-1".into(),
+                digest,
+            },
+            Seen::Habit {
+                habit: "少用被字句".into(),
+                digest,
+            },
+            Seen::Feedback {
+                event: "f-1".into(),
+                digest,
+            },
         ]
     };
     let (mut seen, mut purposes, mut rests) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -263,9 +283,11 @@ fn what_is_asked_and_what_it_rests_on_are_kept_apart() {
         setup.read = vec![decisive(read.clone())];
         let keys = setup.keys();
         let (asked, grounds) = match read.kind() {
-            InputKind::Exemption | InputKind::Standard | InputKind::Brief | InputKind::Request => {
-                (true, false)
-            }
+            InputKind::Exemption
+            | InputKind::Standard
+            | InputKind::Brief
+            | InputKind::Request
+            | InputKind::Habit => (true, false),
             InputKind::Rule => (false, false),
             InputKind::Paragraph
             | InputKind::Fact
@@ -273,7 +295,11 @@ fn what_is_asked_and_what_it_rests_on_are_kept_apart() {
             | InputKind::ChapterList
             | InputKind::Person
             | InputKind::Word
-            | InputKind::NotFound => (false, true),
+            | InputKind::NotFound
+            | InputKind::Claim
+            | InputKind::Excerpt
+            | InputKind::Material
+            | InputKind::Feedback => (false, true),
         };
         assert_eq!(keys.purpose != bare.purpose, asked, "{read:?}");
         assert_eq!(keys.grounds != bare.grounds, grounds, "{read:?}");
@@ -294,6 +320,49 @@ fn what_is_asked_and_what_it_rests_on_are_kept_apart() {
         // 只记录，不丢。
         assert_eq!(keys.read.last(), Some(&reference(read)));
     }
+}
+
+/// 核查问的是哪一条断言：换一条是另一件事；多搜到一段摘录、多取回一段资料，还是那一条，凭的不同了。
+/// 译资料问的是哪一段：换一段是另一件事，那一段改了还是它。
+#[test]
+fn checking_asks_about_a_claim_and_translating_about_a_piece() {
+    let standard = Setup::new().order.work.standard().unwrap().clone();
+    let (old, new) = (text_digest("旧"), text_digest("新"));
+    let claim = |claim: &str, digest| Seen::Claim {
+        claim: claim.into(),
+        digest,
+    };
+    let excerpt = |digest| Seen::Excerpt {
+        excerpt: "e-1".into(),
+        digest,
+    };
+    let material = |material: &str, digest| Seen::Material {
+        material: material.into(),
+        digest,
+    };
+    let mut setup = Setup::new();
+    let mut ask = |work: &Work, read: &[Seen]| {
+        setup.order.work = work.clone();
+        setup.read = read.iter().cloned().map(decisive).collect();
+        let keys = setup.keys();
+        (keys.purpose, keys.grounds)
+    };
+
+    let check = Work::FactCheck { standard };
+    let first = ask(&check, &[claim("生年", old)]);
+    assert_ne!(ask(&check, &[claim("卒年", old)]).0, first.0);
+    for more in [excerpt(old), excerpt(new), material("m-1", old)] {
+        let (purpose, grounds) = ask(&check, &[claim("生年", old), more.clone()]);
+        assert_eq!(purpose, first.0, "{more:?}");
+        assert_ne!(grounds, first.1, "{more:?}");
+    }
+
+    let translate = Work::Translate {};
+    let first = ask(&translate, &[material("m-1", old)]);
+    assert_ne!(ask(&translate, &[material("m-2", old)]).0, first.0);
+    let edited = ask(&translate, &[material("m-1", new)]);
+    assert_eq!(edited.0, first.0);
+    assert_ne!(edited.1, first.1);
 }
 
 /// 命中了却没有说分到这一次的规则，不当作早就核过：多一条、换一条，都是另一件事。

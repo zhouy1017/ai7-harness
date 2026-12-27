@@ -207,12 +207,29 @@ fn deep_reading_and_reports_are_never_trimmed() {
         Work::RewriteSelection {
             standard: standard.clone(),
         },
+        Work::FactCheck {
+            standard: standard.clone(),
+        },
+        Work::CompareDocument {
+            standard: standard.clone(),
+        },
+        Work::CompareVolumes {
+            standard: standard.clone(),
+        },
+        Work::SampleReview {
+            standard: standard.clone(),
+        },
         Work::Ask { standard },
         Work::SetStandard {},
         Work::BuildArchive {},
         Work::RewriteComments {},
         Work::DerivedDocument {},
         Work::Plan {},
+        Work::SeriesArchive {},
+        Work::Translate {},
+        Work::DraftSkill {},
+        Work::Learn {},
+        Work::Converse {},
     ] {
         let kind = work.kind();
         match with(work) {

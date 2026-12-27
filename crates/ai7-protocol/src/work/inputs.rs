@@ -36,6 +36,16 @@ named! {
         Word,
         /// 搜过，当时没有搜到。
         NotFound,
+        /// 要核实的一条断言。
+        Claim,
+        /// 从网上取回的一段摘录。
+        Excerpt,
+        /// 资料库里取回的一段：资料、模板、范例，和要译、要转的原文。
+        Material,
+        /// 学到的一条习惯。只有拟改能读。
+        Habit,
+        /// 编辑的一次处置或修改，学习归纳时读。
+        Feedback,
     }
 }
 
@@ -49,6 +59,8 @@ named! {
         Archive,
         /// 文档的一版。
         Document,
+        /// 文档里的一条，如人物表的一行。
+        Entry,
         /// 一处前后矛盾。
         Conflict,
         /// 改这段的草稿、提问的回答。
@@ -72,6 +84,7 @@ pub enum ResultRef {
     Finding { finding: FindingId },
     Archive { entry: String },
     Document { document: DocumentId, version: u32 },
+    Entry { document: DocumentId, entry: String },
     Conflict { conflict: String },
     Aside { aside: AsideId },
 }
@@ -143,6 +156,27 @@ pub enum Seen {
     NotFound {
         word: String,
     },
+    Claim {
+        claim: String,
+        digest: Digest,
+    },
+    /// 摘要算的是取回来的那段文字。网页后来改了，旧结论凭的还是它。
+    Excerpt {
+        excerpt: String,
+        digest: Digest,
+    },
+    Material {
+        material: String,
+        digest: Digest,
+    },
+    Habit {
+        habit: String,
+        digest: Digest,
+    },
+    Feedback {
+        event: String,
+        digest: Digest,
+    },
 }
 
 impl Seen {
@@ -160,6 +194,11 @@ impl Seen {
             Self::Person { .. } => InputKind::Person,
             Self::Word { .. } => InputKind::Word,
             Self::NotFound { .. } => InputKind::NotFound,
+            Self::Claim { .. } => InputKind::Claim,
+            Self::Excerpt { .. } => InputKind::Excerpt,
+            Self::Material { .. } => InputKind::Material,
+            Self::Habit { .. } => InputKind::Habit,
+            Self::Feedback { .. } => InputKind::Feedback,
         }
     }
 }

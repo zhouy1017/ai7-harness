@@ -43,6 +43,18 @@ fn every_work() -> Vec<(Work, bool)> {
         Work::RewriteSelection {
             standard: standard.clone(),
         },
+        Work::FactCheck {
+            standard: standard.clone(),
+        },
+        Work::CompareDocument {
+            standard: standard.clone(),
+        },
+        Work::CompareVolumes {
+            standard: standard.clone(),
+        },
+        Work::SampleReview {
+            standard: standard.clone(),
+        },
         Work::Ask { standard },
     ];
     let other = [
@@ -51,6 +63,11 @@ fn every_work() -> Vec<(Work, bool)> {
         Work::RewriteComments {},
         Work::DerivedDocument {},
         Work::Plan {},
+        Work::SeriesArchive {},
+        Work::Translate {},
+        Work::DraftSkill {},
+        Work::Learn {},
+        Work::Converse {},
     ];
     let works: Vec<_> = judging
         .map(|work| (work, true))
