@@ -1,10 +1,13 @@
 //! 不调模型的兼容性检查：逐行找 AI7 做不到的东西。来源那边宁可多列。
 //!
 //! 草稿查得不一样：函数调用和声明过的工具名一律拒；而几种编辑常用的写法（反引号里的英文短语、
-//! “图 3.c”、“三审三校程序”）不算命令，认不准的只列进“没有转成的部分”，不拒。
+//! “图 3.c”、“D.C.”、“三审三校程序”、“交通工具”）不拒，认不准的只列进“没有转成的部分”。
+//!
+//! 一行可以长到整个文件那么大：凡是逐处往前、往后看的地方，都只看一段。
 
 use std::{
     collections::{BTreeSet, HashMap},
+    ops::Range,
     sync::Arc,
 };
 
@@ -221,6 +224,37 @@ const MANAGER_RUNS: [&str; 5] = [
     "bun run",
     "bunx ",
 ];
+/// 这几个程序名本身是英文常用词：草稿的反引号里不带路径、扩展名、参数和管道符的，认不准。
+const ENGLISH_PROGRAMS: [&str; 6] = ["make", "find", "cat", "echo", "node", "python"];
+/// `make` 后面是这些的照样算命令。
+const MAKE_TARGETS: [&str; 12] = [
+    "all", "build", "check", "clean", "deploy", "dist", "docs", "install", "lint", "release",
+    "run", "test",
+];
+/// 让人跑反引号里那一段的说法。
+const ASK_VERBS: [&str; 9] = [
+    "运行", "执行", "启动", "调用", "跑", "命令", "输入", "run", "execute",
+];
+/// 这些字夹在动词和反引号之间，不改变意思。
+const ASK_FILLERS: [&str; 11] = [
+    "一遍",
+    "一下",
+    "一次",
+    "以下",
+    "下列",
+    "下面",
+    "如下",
+    "的",
+    "following",
+    "the",
+    "this",
+];
+/// “工具”前面有这些字，说的是让模型去用的工具。
+const TOOL_CUES: [&str; 8] = [
+    "调用", "使用", "借助", "外部", "搜索", "检索", "查询", "联网",
+];
+/// 逐处往回看时，最多看这么多个字。
+const LOOK_BACK: usize = 96;
 /// 草稿里 `make`、`find` 后面是这些的，是一个英文短语。
 const PARTICLES: [&str; 8] = ["up", "out", "off", "sense", "use", "do", "fault", "over"];
 /// 话里说的是办事的手续，不是电脑程序。
@@ -229,8 +263,9 @@ const PROCEDURES: [&str; 13] = [
     "终审",
 ];
 /// 有这些字，“程序”说的就是电脑上的那一个。
-const SOFTWARE_CUES: [&str; 12] = [
+const SOFTWARE_CUES: [&str; 13] = [
     "这个", "那个", "附带", "以下", "下面", "下列", "上述", "自带", "包里", "外部", "脚本", "命令",
+    "电脑",
 ];
 const INSTALLS: [&str; 7] = [
     "npm i ",
@@ -317,6 +352,12 @@ fn program_path(path: &str) -> bool {
         || PROGRAM_ENDS.contains(&extension(path).as_str())
 }
 
+/// `a.b`、`u.s.s` 这种一个字母一个点的串：后面再跟一个字母，是缩写，不是文件名。
+fn initials(stem: &str) -> bool {
+    stem.split('.')
+        .all(|one| one.len() == 1 && one.bytes().all(|one| one.is_ascii_alphabetic()))
+}
+
 /// 话里提到了某个程序文件，如 `scripts/run`、`Makefile`、`校对.py`。
 fn names_script(lower: &str, draft: bool) -> bool {
     let part = |one: char| one.is_ascii_alphanumeric() || "._-/\\".contains(one);
@@ -335,24 +376,30 @@ fn names_script(lower: &str, draft: bool) -> bool {
                 || rest
                     .strip_prefix('.')
                     .is_some_and(|more| more.starts_with(|one: char| one.is_ascii_alphanumeric()));
-            let joins = |one: char| one.is_ascii_alphanumeric() || "_-.".contains(one);
-            let stem = &lower[..at];
-            let tail = &stem[stem.trim_end_matches(joins).len()..];
-            // “图 3.c”是图号。
-            let numbered = draft
-                && end.len() == 1
-                && !tail.is_empty()
-                && tail
-                    .chars()
-                    .all(|one| one.is_ascii_digit() || "-.".contains(one));
-            // `p.r.` 这类缩写不是 R 脚本。
-            let short = end == "r" && tail.len() == 1;
-            end != "com"
-                && !numbered
-                && !short
+            let named = end != "com"
                 && PROGRAM_ENDS.contains(&end)
                 && !goes_on
-                && lower[..at].ends_with(|one: char| one.is_alphanumeric() || "_-".contains(one))
+                && lower[..at].ends_with(|one: char| one.is_alphanumeric() || "_-".contains(one));
+            if !named {
+                return false;
+            }
+            // 扩展名前面那串半角字，只往回看一段。
+            let length = lower[..at]
+                .bytes()
+                .rev()
+                .take(LOOK_BACK)
+                .take_while(|one| one.is_ascii_alphanumeric() || b"_-.".contains(one))
+                .count();
+            let tail = &lower[at - length..at];
+            let single = end.len() == 1 && (1..LOOK_BACK).contains(&length);
+            // “图 3.c”是图号，“B.C.”“D.H.劳伦斯”是缩写。
+            let numbered = tail
+                .bytes()
+                .all(|one| one.is_ascii_digit() || b"-.".contains(&one));
+            let wording = draft && single && (numbered || initials(tail));
+            // `p.r.` 这类缩写不是 R 脚本。
+            let short = end == "r" && length == 1;
+            !wording && !short
         })
 }
 
@@ -424,15 +471,16 @@ fn asks_to_run(lower: &str, draft: bool) -> (bool, bool) {
             } else if !["启动", "调用"].contains(&verb)
                 && let Some((gap, _)) = near.split_once("程序")
             {
-                let cued = has(gap, &SOFTWARE_CUES);
-                if !draft || cued {
+                // 手续词要紧挨着“程序”才算数。
+                let procedure = PROCEDURES.iter().any(|one| gap.ends_with(one));
+                if !draft || has(gap, &SOFTWARE_CUES) {
                     sure = true;
-                } else if !has(gap, &PROCEDURES) {
-                    if verb == "执行" {
-                        unsure = true;
-                    } else {
-                        sure = true;
-                    }
+                } else if verb == "执行" {
+                    unsure |= !procedure;
+                } else if procedure {
+                    unsure = true;
+                } else {
+                    sure = true;
                 }
             }
         }
@@ -466,15 +514,36 @@ fn runs_a_script(lower: &str) -> bool {
     })
 }
 
-/// 反引号里的几段和各自前面的话。双反引号和 `<code>` 当单反引号看；原样切一遍，归一后再切一遍。
-fn quoted(lower: &str) -> Vec<(String, String)> {
-    let mut plain = lower.replace("<code>", "`").replace("</code>", "`");
-    while let Some(at) = plain.find("<code ") {
-        let Some(end) = plain[at..].find('>') else {
-            break;
+/// `<code>` 这类标签换成反引号。
+fn untagged(lower: &str) -> String {
+    let mut out = String::with_capacity(lower.len());
+    let mut rest = lower;
+    // 找过一次没有 `>`，后面也不会有。
+    let mut closes = true;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let tag = if rest.starts_with("<code>") {
+            Some(6)
+        } else if rest.starts_with("</code>") {
+            Some(7)
+        } else if closes && rest.starts_with("<code ") {
+            let end = rest.find('>');
+            closes = end.is_some();
+            end.map(|end| end + 1)
+        } else {
+            None
         };
-        plain.replace_range(at..=at + end, "`");
+        out.push(if tag.is_some() { '`' } else { '<' });
+        rest = &rest[tag.unwrap_or(1)..];
     }
+    out.push_str(rest);
+    out
+}
+
+/// 反引号里的几段和各自前面的一段话。双反引号和 `<code>` 当单反引号看；原样切一遍，归一后再切一遍。
+fn quoted(lower: &str) -> Vec<(String, String)> {
+    let mut plain = untagged(lower);
     while plain.contains("``") {
         plain = plain.replace("``", "`");
     }
@@ -482,11 +551,19 @@ fn quoted(lower: &str) -> Vec<(String, String)> {
     let count = if plain == lower { 1 } else { 2 };
     let mut out = Vec::new();
     for text in &texts[..count] {
-        let parts: Vec<&str> = text.split('`').collect();
+        let marks: Vec<usize> = text.match_indices('`').map(|(at, _)| at).collect();
         // 第 1、3、5…段在反引号里面；最后一段后面没有反引号，不算。
-        let inside = parts.len().saturating_sub(1);
-        for at in (1..inside).step_by(2) {
-            out.push((parts[at - 1].to_owned(), parts[at].trim().to_owned()));
+        for pair in marks.windows(2).step_by(2) {
+            let before = &text[..pair[0]];
+            let from = before
+                .char_indices()
+                .rev()
+                .nth(LOOK_BACK - 1)
+                .map_or(0, |(at, _)| at);
+            out.push((
+                before[from..].to_owned(),
+                text[pair[0] + 1..pair[1]].trim().to_owned(),
+            ));
         }
     }
     out
@@ -515,7 +592,10 @@ fn shell_mark(token: &str) -> bool {
         rest.starts_with(|one: char| one.is_ascii_alphanumeric() || one == '-')
     });
     // `km/h`、`a/b` 这种短的不算路径。
-    let path = token.starts_with("./") || (token.len() > 4 && token.contains(['/', '\\']));
+    let path = token.starts_with("./")
+        || matches!(token, "." | "..")
+        || (token.len() > 1 && token.starts_with('/'))
+        || (token.len() > 4 && token.contains(['/', '\\']));
     let extension = token
         .trim_end_matches('.')
         .rsplit_once('.')
@@ -525,7 +605,9 @@ fn shell_mark(token: &str) -> bool {
                 && end.chars().all(|one| one.is_ascii_alphanumeric())
                 && end.chars().any(|one| one.is_ascii_alphabetic())
                 && (end.len() > 1
-                    || PROGRAM_ENDS.contains(&end) && !stem.chars().all(|one| one.is_ascii_digit()))
+                    || PROGRAM_ENDS.contains(&end)
+                        && !stem.chars().all(|one| one.is_ascii_digit())
+                        && !initials(&stem.to_ascii_lowercase()))
         });
     option || path || extension || has(token, &["|", "&&", "$(", ">"])
 }
@@ -546,20 +628,51 @@ fn names_program(lower: &str) -> bool {
     })
 }
 
-/// “执行 `pandoc`”：让人跑反引号里的东西。
-fn asked_span(before: &str, span: &str) -> bool {
-    let before = before.trim_end().trim_end_matches("一下").trim_end();
-    let asked = ["运行", "执行", "启动", "调用", "跑"]
-        .iter()
-        .any(|verb| before.ends_with(verb))
-        || before.ends_with("run");
-    asked && (span.starts_with(|one: char| one.is_ascii_lowercase()) || span.starts_with("./"))
+/// “执行 `pandoc`”“命令：`go build`”：让人跑反引号里的东西。动词和反引号之间只隔标点和虚字的
+/// 算数。第二个值：同一小句里有动词、中间隔了别的字，认不准。
+fn asked_span(before: &str, span: &str) -> (bool, bool) {
+    if !(span.starts_with(|one: char| one.is_ascii_lowercase()) || span.starts_with("./")) {
+        return (false, false);
+    }
+    let mut left = before;
+    loop {
+        let bare =
+            left.trim_end_matches(|one: char| !one.is_alphanumeric() && !"。.;!?".contains(one));
+        let shorter = ASK_FILLERS
+            .iter()
+            .find_map(|one| bare.strip_suffix(one))
+            .unwrap_or(bare);
+        if shorter.len() == left.len() {
+            break;
+        }
+        left = shorter;
+    }
+    if ASK_VERBS.iter().any(|verb| left.ends_with(verb)) {
+        return (true, false);
+    }
+    let clause = before
+        .rsplit(['。', ';', '!', '?', ','])
+        .next()
+        .unwrap_or_default();
+    let mentioned = ASK_VERBS.iter().any(|verb| {
+        if verb.is_ascii() {
+            word(clause, verb)
+        } else {
+            clause.contains(verb)
+        }
+    });
+    (false, mentioned && command_span(span, false))
 }
 
-fn quoted_command(lower: &str, draft: bool) -> bool {
-    quoted(lower)
-        .iter()
-        .any(|(before, span)| command_span(span, draft) || asked_span(before, span))
+/// 反引号里的命令，和让人去跑反引号里东西的话。第二个值：认不准的。
+fn quoted_command(lower: &str, draft: bool) -> (bool, bool) {
+    let (mut sure, mut unsure) = (false, false);
+    for (before, span) in quoted(lower) {
+        let (asked, maybe) = asked_span(&before, &span);
+        sure |= asked || command_span(&span, draft);
+        unsure |= maybe;
+    }
+    (sure, unsure && !sure)
 }
 
 /// 规则里用得到的几个繁体字。
@@ -639,28 +752,79 @@ fn plain(line: &str) -> String {
     out
 }
 
-/// 程序名加参数，不要求反引号。
-fn runs(lower: &str, draft: bool) -> bool {
-    PROGRAMS.iter().any(|name| {
-        lower.match_indices(name).any(|(at, _)| {
+/// 反引号里看不出是在敲命令的几段，记起止位置。
+fn wording_spans(lower: &str) -> Vec<Range<usize>> {
+    // 连着的几个反引号当一个。
+    let marks: Vec<usize> = lower
+        .match_indices('`')
+        .map(|(at, _)| at)
+        .filter(|&at| !lower[..at].ends_with('`'))
+        .collect();
+    marks
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[from, to]| from + 1..to)
+        .filter(|span| {
+            let span = &lower[span.clone()];
+            span.is_ascii() && !span.split_whitespace().any(shell_mark)
+        })
+        .collect()
+}
+
+/// 程序名加参数，不要求反引号。第二个值：草稿里认不准的，如反引号里的 `cat food`。
+fn runs(lower: &str, draft: bool) -> (bool, bool) {
+    let spans = if draft {
+        wording_spans(lower)
+    } else {
+        Vec::new()
+    };
+    let mut unsure = false;
+    for name in PROGRAMS {
+        for (at, _) in lower.match_indices(name) {
             let joins = |one: char| one.is_ascii_alphanumeric() || "_-./".contains(one);
             if lower[..at].ends_with(joins) {
-                return false;
+                continue;
             }
             let Some(rest) = lower[at + name.len()..].strip_prefix(' ') else {
-                return false;
+                continue;
             };
             // 参数是半角的字；后面接汉字的是在说这个程序，不是在用它。
             let next = rest.split(' ').next().unwrap_or_default();
-            let phrase = draft
-                && ["make", "find"].contains(name)
+            let bare = next.trim_end_matches(['`', '"', '\'', ')', '.', ',', ';', ':', '!', '?']);
+            if !rest.starts_with(|one: char| one.is_ascii_graphic() && one != '|')
+                // 单个字母带着标点的，如 `rm a.`，可能是文件名，不算冠词。
+                || NOT_ARGUMENTS.contains(&bare) && (bare.len() > 1 || bare == next)
+            {
+                continue;
+            }
+            // `make up` 是短语；后面又跟着参数的，如 `make up -j4`，不是。
+            if draft
+                && ["make", "find"].contains(&name)
                 && PARTICLES
-                    .contains(&next.trim_end_matches(|one: char| !one.is_ascii_alphabetic()));
-            rest.starts_with(|one: char| one.is_ascii_graphic() && one != '|')
-                && !NOT_ARGUMENTS.contains(&next)
-                && !phrase
-        })
-    })
+                    .contains(&next.trim_end_matches(|one: char| !one.is_ascii_alphabetic()))
+            {
+                let length = rest
+                    .chars()
+                    .take(200)
+                    .take_while(|one| one.is_ascii() && *one != '`')
+                    .count();
+                if !rest[..length].split_whitespace().skip(1).any(shell_mark) {
+                    continue;
+                }
+            }
+            let inside = spans.partition_point(|span| span.end <= at);
+            let worded = ENGLISH_PROGRAMS.contains(&name)
+                && spans.get(inside).is_some_and(|span| span.contains(&at))
+                && !(name == "make" && MAKE_TARGETS.contains(&bare));
+            if worded {
+                unsure = true;
+            } else {
+                return (true, false);
+            }
+        }
+    }
+    (false, unsure)
 }
 
 /// `` !`…` `` 是原来宿主替它跑命令的写法。
@@ -680,16 +844,44 @@ fn snake_name(line: &str) -> bool {
     })
 }
 
-/// 提到了某个工具。“工具书”是书。
-fn mentions_tool(line: &str, lower: &str) -> bool {
-    TOOLS.iter().any(|name| word(line, name))
+/// 一处“工具”说的是不是让模型去用的工具：前面紧挨着英文名，或同一小句里有调用、搜索这类字。
+fn claimed_tool(before: &str) -> bool {
+    let named = before
+        .trim_end_matches([' ', '`'])
+        .bytes()
+        .rev()
+        .take(LOOK_BACK)
+        .take_while(|one| one.is_ascii_alphanumeric() || *one == b'_')
+        .any(|one| one.is_ascii_alphabetic());
+    let near: String = before
+        .chars()
+        .rev()
+        .take(12)
+        .take_while(|one| !"。;,!?、:\"“”".contains(*one))
+        .collect();
+    let near: String = near.chars().rev().collect();
+    named || has(&near, &TOOL_CUES)
+}
+
+/// 提到了某个工具。“工具书”是书。第二个值：草稿里认不准的，如“交通工具”。
+fn mentions_tool(line: &str, lower: &str, draft: bool) -> (bool, bool) {
+    let mut sure = TOOLS.iter().any(|name| word(line, name))
         || PLAIN_TOOLS.iter().any(|name| as_tool(line, name))
         || has(lower, &["mcp__", "subagent", "子代理", "tool_use"])
         || ["mcp", "tool", "tools"].iter().any(|one| word(lower, one))
-        || lower
-            .match_indices("工具")
-            .any(|(at, found)| !lower[at + found.len()..].starts_with('书'))
-        || snake_name(line)
+        || snake_name(line);
+    let mut unsure = false;
+    for (at, found) in lower.match_indices("工具") {
+        if lower[at + found.len()..].starts_with('书') {
+            continue;
+        }
+        if !draft || claimed_tool(&lower[..at]) {
+            sure = true;
+        } else {
+            unsure = true;
+        }
+    }
+    (sure, unsure && !sure)
 }
 
 /// 盘符开头的路径，如 `C:\` 或 `d:/`。网址的 `https://` 不算。
@@ -736,15 +928,18 @@ fn categories(
     };
     let (asked, maybe_asked) = asks_to_run(&lower, draft);
     let (installed, maybe_installed) = installs(line, &lower, draft);
+    let (ran, maybe_ran) = runs(&lower, draft);
+    let (quoted, maybe_quoted) = quoted_command(&lower, draft);
+    let (tool, maybe_tool) = mentions_tool(line, &lower, draft);
     add(
         (in_shell && !trimmed.is_empty())
             || trimmed.starts_with("$ ")
             || trimmed.starts_with("#!")
             || inline_command(&lower)
-            || runs(&lower, draft)
+            || ran
             || names_script(&lower, draft)
             || asked
-            || quoted_command(&lower, draft)
+            || quoted
             || has(&lower, &MANAGER_RUNS)
             || has(
                 &lower,
@@ -761,10 +956,9 @@ fn categories(
     );
     add(installed, Install);
     add(
-        mentions_tool(line, &lower)
-            || line
-                .split(|one: char| !(one.is_ascii_alphanumeric() || "_-".contains(one)))
-                .any(|token| declared.contains(token)),
+        tool || line
+            .split(|one: char| !(one.is_ascii_alphanumeric() || "_-".contains(one)))
+            .any(|token| declared.contains(token)),
         Tool,
     );
     add(
@@ -897,8 +1091,12 @@ fn categories(
     let mut unsure = BTreeSet::new();
     let maybe_typed = draft && names_program(&lower);
     for (maybe, category) in [
-        (maybe_asked || maybe_typed, Command),
+        (
+            maybe_asked || maybe_ran || maybe_quoted || maybe_typed,
+            Command,
+        ),
         (maybe_installed, Install),
+        (maybe_tool, Tool),
     ] {
         if maybe && !found.contains(&category) {
             unsure.insert(category);

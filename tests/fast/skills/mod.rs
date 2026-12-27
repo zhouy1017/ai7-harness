@@ -788,6 +788,18 @@ step: answer | llm.run_skill | takes=marks,text,rules | {ask.mark}";
         refused("Ask", "step: text | fetch.paragraphs"),
         ["E_MISSING_FIELD"]
     );
+    // 交得出发现清单或文稿的算子步，也不能顶替模型步。
+    assert_eq!(
+        refused("Ask", "step: marks | fetch.marks"),
+        ["E_MISSING_FIELD"]
+    );
+    for after in [
+        "step: more | fetch.marks",
+        "step: scan | check.fact_scan | takes=answer",
+    ] {
+        let codes = refused("Ask", &format!("{answered}\n{after}"));
+        assert!(codes.contains(&"E_MISSING_FIELD"), "{after} {codes:?}");
+    }
     for emit in [
         "step: out | emit.marks | takes=answer",
         "step: out | emit.document | takes=answer",
