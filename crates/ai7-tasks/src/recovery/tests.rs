@@ -349,6 +349,8 @@ fn every_way_of_stopping_is_reached() {
             PlanStopped::NoResetTime => after(window(None), true),
             PlanStopped::ProbeRefused => after(Outcome::Refused(Refusal::BalanceExhausted), true),
             PlanStopped::ResultUnknown => after(no_ending(), false),
+            // 不从这张表里来：装备份时写下的，见 ai7-store 的 backup/staging.rs。
+            PlanStopped::Restored => continue,
         };
         assert_eq!(updated(turn).standing, Standing::Stopped(why));
     }

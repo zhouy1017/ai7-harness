@@ -75,16 +75,28 @@ pub struct Aside {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AsideContent {
     Rewrite {
-        /// 改稿。
+        /// 模型写的改稿。
         text: String,
         reason: Option<String>,
         state: DraftState,
+        /// 编辑动过笔的，见 [`SaveRewrite`]。没动过的空着；有就接着它改，不看上面那一份。
+        edited: Option<EditedRewrite>,
     },
     Answer {
         text: String,
         /// 引到的稿件原文，都是程序取回来的。
         sources: Vec<AnswerSource>,
     },
+}
+
+/// 编辑在改稿上动到一半留下的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EditedRewrite {
+    pub text: String,
+    /// 改过、还没有再发的要求。
+    pub asked: Option<String>,
+    /// 存过几次。下一次存带着它来，见 [`SaveRewrite`]。
+    pub edits: u32,
 }
 
 /// 草稿现在能不能采用。
@@ -103,6 +115,22 @@ pub enum DraftState {
 pub struct AnswerSource {
     pub seen: Quoted,
     pub chapter: Option<ChapterId>,
+}
+
+/// 改稿动到一半的字和改过的要求，随时自动保存。稿件不变，也不算采用。原文变了、置灰了的也照样存。
+///
+/// 别处先存过就不存，编辑写的留在界面上，报 `DOCUMENT_REFUSED` 的 `moved`，和手改文档一样说：`current` 的
+/// `version` 总是 1（改稿不分版），`edits` 是现在存过几次。采用过的报 `ASIDE_REFUSED` 的 `already_adopted`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SaveRewrite {
+    pub manuscript: ManuscriptId,
+    pub aside: AsideId,
+    /// 看到的是存过几次的：[`EditedRewrite`] 的 `edits`，没有存过的写 0。
+    pub base: u32,
+    pub text: String,
+    /// 没有写要求的空着。
+    pub asked: Option<String>,
 }
 
 /// 采用一份改稿：换掉稿件里那一段文字，记成一条来自“改这段”、已接受的修改建议，算一步，可以撤销。

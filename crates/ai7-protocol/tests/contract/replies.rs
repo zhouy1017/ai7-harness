@@ -1406,6 +1406,12 @@ fn rewrites() -> Vec<Aside> {
             text: "船得绕到对岸，才靠得上。".into(),
             reason: (at == 0).then(|| "原句缺了宾语。".into()),
             state,
+            // 采用以前动过笔的：一份改过要求，一份只改了字，一份没动过。
+            edited: (at != 1).then(|| EditedRewrite {
+                text: "船得绕到对岸，那边才靠得上。".into(),
+                asked: (at == 0).then(|| "再短一些。".into()),
+                edits: 3,
+            }),
         };
         Aside {
             asked: (at == 0).then(|| "口气松一点。".into()),
@@ -2231,6 +2237,16 @@ pub fn calls() -> Vec<(&'static str, Call)> {
                         conclusion: Conclusion::Recommend,
                     },
                 ],
+            }),
+        ),
+        (
+            "save_rewrite",
+            W::SaveRewrite(SaveRewrite {
+                manuscript,
+                aside: n(50),
+                base: 3,
+                text: "船得绕到对岸，那边才".into(),
+                asked: Some("再短一些。".into()),
             }),
         ),
         (

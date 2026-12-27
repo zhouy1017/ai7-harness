@@ -254,6 +254,7 @@ operations! {
         "documents.restore" RestoreDocument(documents::RestoreDocument),
         "documents.score" ChangeScore(documents::ChangeScore),
 
+        "asides.save" SaveRewrite(asides::SaveRewrite),
         "asides.adopt" AdoptRewrite(asides::AdoptRewrite),
         "asides.discard" DiscardAside(asides::DiscardAside),
 

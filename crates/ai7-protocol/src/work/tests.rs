@@ -680,8 +680,19 @@ fn archive_entries_survive_being_stored() {
         first: who(1),
         second: who(2),
         verdict: Verdict::Unsure,
+        revealed: None,
         by: DecidedBy::Model,
         basis: "称呼不同，拿不准".into(),
+        revoked: false,
+    });
+    kept(MergeDecision {
+        id: 7,
+        first: who(1),
+        second: who(2),
+        verdict: Verdict::SameFrom,
+        revealed: Some(at()),
+        by: DecidedBy::Model,
+        basis: "摆渡人自己说破了身份".into(),
         revoked: false,
     });
 }

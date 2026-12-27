@@ -432,15 +432,23 @@ fn size(path: &Path) -> u64 {
 /// 不能为了它们恢复不成。
 fn carry_local(library: &Path, here: &Path) -> Result<(), ServiceError> {
     let connection = open(library).map_err(sql)?;
-    for (table, which) in [("settings", "local = 1"), ("service_runs", "1")] {
-        let (columns, rows) = rows(here, table, which);
+    for (table, key, which) in [
+        ("settings", "id", "local = 1"),
+        ("service_runs", "epoch", "1"),
+    ] {
+        let select = format!("SELECT * FROM {table} WHERE {which}");
+        let (Rows { columns, rows }, _) = read_rows(here, &select);
         if rows.is_empty() {
             continue;
         }
+        let set: Vec<_> = columns
+            .iter()
+            .map(|column| format!("{column} = excluded.{column}"))
+            .collect();
         let insert = format!(
-            "INSERT OR REPLACE INTO {table} ({}) VALUES ({})",
-            columns.join(", "),
-            vec!["?"; columns.len()].join(", ")
+            "{} ON CONFLICT ({key}) DO UPDATE SET {}",
+            insert_into(table, &columns),
+            set.join(", ")
         );
         connection
             .execute_batch("BEGIN")
@@ -456,23 +464,111 @@ fn carry_local(library: &Path, here: &Path) -> Result<(), ServiceError> {
     connection.close().map_err(|(_, error)| sql(error))
 }
 
-/// 一张表里读得出来的行。
-fn rows(path: &Path, table: &str, which: &str) -> (Vec<String>, Vec<Vec<Value>>) {
-    let (mut columns, mut found) = (Vec::new(), Vec::new());
+/// 加一次撤回，已经记着的不动。没有写的几列从头来：第一步还没有做，也没有做完。
+const NOTE_REVOKED: &str = "INSERT INTO revocations (id, kind, target, reason, at, format)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO NOTHING";
+const REVOKED: &str = "SELECT id, kind, target, reason, at, format FROM revocations ORDER BY seq";
+
+/// 备份以后在这台上撤回过的，恢复以后仍算撤回，从头处理，每本书都排上待修。指着撤回了的包的指针换掉：换成
+/// 这台上现在用着的那个，它要的东西一起带过去；没有就用备份里最近一个没有撤回的，再没有就停用。
+///
+/// 现在的库坏了，读得出几条算几条，不能为了它们恢复不成。
+fn keep_revoked(library: &Path, here: &Path) -> Result<(), ServiceError> {
+    let (revoked, _) = read_rows(here, REVOKED);
+    if revoked.rows.is_empty() {
+        return Ok(());
+    }
+    let connection = open(library).map_err(sql)?;
+    let note = || -> rusqlite::Result<Vec<String>> {
+        connection.execute_batch("BEGIN")?;
+        for one in revoked.rows {
+            if connection.execute(NOTE_REVOKED, params_from_iter(&one))? > 0 {
+                connection.execute(
+                    "INSERT INTO repair_queue (revocation, book) SELECT ?1, id FROM books",
+                    [&one[0]],
+                )?;
+            }
+        }
+        connection.execute_batch("COMMIT")?;
+        connection
+            .prepare(
+                "SELECT purpose FROM recipe_pointers
+                 WHERE bundle IN (SELECT bundle FROM revoked_bundles)",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    };
+    let stale = note().map_err(sql)?;
+    if stale.is_empty() {
+        return Ok(());
+    }
+    let (in_use, _) = read_rows(here, "SELECT purpose, bundle FROM recipe_pointers");
+    // 带不过来就不用它，后面往回找。
+    let _ = merge::bring_bundles(library, here);
+    let switch = || -> rusqlite::Result<()> {
+        connection.execute_batch("BEGIN")?;
+        for purpose in &stale {
+            let mut used = in_use.rows.iter();
+            let used = used.find(|row| row[0] == Value::Text(purpose.clone()));
+            let used = used.map_or(&Value::Null, |row| &row[1]);
+            connection.execute(
+                "UPDATE recipe_pointers SET epoch = epoch + 1, at = unixepoch(), bundle = coalesce(
+                     (SELECT bundle FROM bundle_versions
+                      WHERE bundle = ?2 AND bundle NOT IN (SELECT bundle FROM revoked_bundles)),
+                     (SELECT to_bundle FROM switch_events
+                      WHERE purpose = ?1 AND to_bundle IN (SELECT bundle FROM bundle_versions)
+                          AND to_bundle NOT IN (SELECT bundle FROM revoked_bundles)
+                      ORDER BY epoch DESC LIMIT 1))
+                 WHERE purpose = ?1",
+                params![purpose, used],
+            )?;
+            connection.execute(
+                "INSERT INTO switch_events (id, purpose, from_bundle, to_bundle, epoch, reason)
+                 SELECT lower(hex(randomblob(16))), purpose,
+                     (SELECT to_bundle FROM switch_events WHERE purpose = ?1 ORDER BY epoch DESC LIMIT 1),
+                     bundle, epoch, '恢复了备份，备份里用着的这一版后来撤回了'
+                 FROM recipe_pointers WHERE purpose = ?1",
+                [purpose],
+            )?;
+        }
+        connection.execute_batch("COMMIT")
+    };
+    switch().map_err(sql)
+}
+
+/// 一条查询的行。
+#[derive(Default)]
+struct Rows {
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
+}
+
+/// 读到坏的地方就停，前面的照样给，另说读全了没有。
+fn read_rows(path: &Path, select: &str) -> (Rows, rusqlite::Result<()>) {
+    let mut found = Rows::default();
     let mut read = || -> rusqlite::Result<()> {
         let connection = read_only(path)?;
-        let mut query = connection.prepare(&format!("SELECT * FROM {table} WHERE {which}"))?;
-        columns = query.column_names().map(str::to_owned).collect();
-        let count = columns.len();
+        let mut query = connection.prepare(select)?;
+        found.columns = query.column_names().map(str::to_owned).collect();
+        let count = found.columns.len();
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
-            found.push((0..count).map(|at| row.get(at)).collect::<Result<_, _>>()?);
+            let row = (0..count).map(|at| row.get(at)).collect::<Result<_, _>>()?;
+            found.rows.push(row);
         }
         Ok(())
     };
-    // 读到坏的地方就停，前面的留着。
-    let _ = read();
-    (columns, found)
+    let whole = read();
+    (found, whole)
+}
+
+/// 把读来的行加进一张表。
+fn insert_into(table: &str, columns: &[String]) -> String {
+    let places = vec!["?"; columns.len()].join(", ");
+    format!(
+        "INSERT INTO {table} ({}) VALUES ({places})",
+        columns.join(", ")
+    )
 }
 
 /// 分区版本提到比现在用着的和换上来的都高，本机草稿不会误以为基线没变。
@@ -627,6 +723,7 @@ impl Package {
             let here = dir.book(book);
             raise(&path, here.exists().then_some(&*here))?;
         }
+        keep_revoked(&staging.library(), &here)?;
         staging.switch_all(on)?;
         let replaced = if strays {
             staging.folder()
@@ -681,6 +778,9 @@ impl Package {
         keep_originals(shelf, self)?;
         if alone {
             self.register_originals(shelf, book)?;
+            // 换以前先排上：做到一半断了，只会多修一遍，不会漏。
+            self.requeue_repairs(shelf, book)?;
+            let tasks = self.listed(book)?;
             report(on, Step::Preparing { done: 1, total: 1 })?;
             // 换在那本书的写线程上做，进度收回到这里报，报完它才接着做。
             let (send, steps) = mpsc::channel();
@@ -719,6 +819,8 @@ impl Package {
             // 换上去了、接着打不开的（多半是正被别的程序占着），也是恢复好了：报错的话编辑会以为没有恢复。
             // 用到这本书时会再打开，打不开的原因那时照实说。
             staging.finish(if switched { Ok(()) } else { opened })?;
+            // 书已经换好了，摘要没有写成也不算没有恢复：它以后照书库重算就对上了。
+            let _ = relist(shelf, book, tasks);
         } else {
             raise(&staging.book(book), here.exists().then_some(&*here))?;
             let library = staging.library();
@@ -755,6 +857,35 @@ impl Package {
             }
             Ok(())
         })
+    }
+
+    /// 退回来的是旧内容，里面可能有撤回以前做的结果：包里记着、这里没有的撤回补上，每一次撤回都给这本书重新
+    /// 排上待修。
+    fn requeue_repairs(&self, shelf: &Shelf, book: BookId) -> Result<(), ServiceError> {
+        let (theirs, whole) = read_rows(&self.library(), REVOKED);
+        whole.map_err(unreadable)?;
+        shelf.library().run(move |write| {
+            let queue = || -> rusqlite::Result<()> {
+                for one in &theirs.rows {
+                    write.execute(NOTE_REVOKED, params_from_iter(one))?;
+                }
+                write.execute(
+                    "INSERT INTO repair_queue (revocation, book) SELECT id, ?1 FROM revocations WHERE 1
+                     ON CONFLICT DO UPDATE SET state = excluded.state, body = excluded.body,
+                         at = excluded.at",
+                    [book.to_string()],
+                )?;
+                Ok(())
+            };
+            queue().map_err(not_written)
+        })
+    }
+
+    /// 包里的任务页上，这本书的那几行。
+    fn listed(&self, book: BookId) -> Result<Rows, ServiceError> {
+        let select = format!("SELECT * FROM task_list WHERE book = '{book}'");
+        let (tasks, whole) = read_rows(&self.library(), &select);
+        whole.map(|()| tasks).map_err(unreadable)
     }
 
     /// 比出合并会改什么。只读，现在的库不动。
@@ -937,6 +1068,21 @@ impl Package {
     }
 }
 
+/// 任务页上这本书的那几行，换成 `tasks`。
+fn relist(shelf: &Shelf, book: BookId, tasks: Rows) -> Result<(), ServiceError> {
+    shelf.library().run(move |write| {
+        let relist = || -> rusqlite::Result<()> {
+            write.execute("DELETE FROM task_list WHERE book = ?1", [book.to_string()])?;
+            let mut insert = write.prepare(&insert_into("task_list", &tasks.columns))?;
+            for row in &tasks.rows {
+                insert.execute(params_from_iter(row))?;
+            }
+            Ok(())
+        };
+        relist().map_err(not_written)
+    })
+}
+
 fn strings(connection: &Connection, sql: &str) -> Result<Vec<String>, ServiceError> {
     connection
         .prepare(sql)
@@ -1086,6 +1232,12 @@ fn keep_entry(library: &Path, here: Option<&Path>, book: BookId) -> Result<(), S
         connection.execute(
             "INSERT OR IGNORE INTO main.original_uses
              SELECT * FROM here.original_uses WHERE book = ?1",
+            [book.to_string()],
+        )?;
+        // 包里记着的撤回，没有给它排过的都排上。
+        connection.execute(
+            "INSERT INTO main.repair_queue (revocation, book) SELECT id, ?1 FROM main.revocations WHERE 1
+             ON CONFLICT DO NOTHING",
             [book.to_string()],
         )?;
         Ok(())
