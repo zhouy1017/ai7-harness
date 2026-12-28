@@ -1,6 +1,9 @@
-//! 占位。做这一块的任务把它换成真的测试。
+//! 返稿里只算的那一半（T-439）。句子全部自拟。
 
-#[test]
-fn placeholder() {
-    assert!(ai7_tests::task_id().is_some());
-}
+mod cases;
+mod mixed;
+mod random;
+mod regress;
+mod second;
+mod support;
+mod volume;
