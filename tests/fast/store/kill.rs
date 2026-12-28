@@ -17,6 +17,7 @@ use ai7_protocol::{
     ops::backup::BackupScope,
 };
 use ai7_store::{
+    house,
     migrate::{self, Format, LIBRARY, Stage, Target},
     not_written,
     queue::{self, DataDir, Request, Store, Write},
@@ -45,6 +46,10 @@ fn child() {
             });
         }
         "make" => make(dir, at),
+        "house" => {
+            let mut on = |step| stop_if(&format!("{step:?}"), at);
+            house::open_watched(&shelf(dir), &mut on).unwrap();
+        }
         "relay" => send_events(dir, at),
         "queue" => write_two(dir, at),
         "replace all" => shelf(dir)
@@ -153,7 +158,7 @@ pub fn migration_killed(at: &str) {
     assert_eq!(kinds(&copy, "kind"), "一二");
 }
 
-/// 真的脚本，书库升到第三阶段的一半被杀：原来的格式和内容都在，再打开就升完。
+/// 真的脚本，书库升到第三、第四阶段的一半被杀：原来的格式和内容都在，再打开就升完。
 #[test]
 fn a_book_killed_halfway_through_stage_three_is_finished_next_time() {
     let all = migrate::BOOK.migrations;
@@ -184,7 +189,7 @@ fn a_book_killed_halfway_through_stage_three_is_finished_next_time() {
             .unwrap()
     };
     let was = text(&open(&dir, &before, &mut |_| {}));
-    for at in ["Applied(24)", "Applied(27)", "Checked"] {
+    for at in ["Applied(24)", "Applied(27)", "Applied(37)", "Checked"] {
         kill_at(&dir, &format!("stage three:{at}"));
         let old = open(&dir, &before, &mut |_| {});
         assert_eq!(

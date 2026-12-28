@@ -6,10 +6,16 @@ use std::{
 };
 
 use ai7_store::migrate::{self, BOOK, Format, LIBRARY, Target};
-use rusqlite::{Connection, types::FromSql};
+use rusqlite::{
+    Connection,
+    types::{FromSql, Value},
+};
 
-use super::tables::{before_stage_three, dump, tables};
-use crate::restore::{Machine, shelf};
+use super::{
+    rows,
+    tables::{before_stage_three, dump, tables},
+};
+use crate::restore::{BOOKS, Machine, shelf};
 
 /// R1 结束时的两种库。
 const OLD_LIBRARY: Format = Format {
@@ -235,8 +241,13 @@ fn a_restore_is_returned_from_once() {
 
 /// 把 `source` 里的内容照第三阶段以前的格式装一份，放在 `one.sqlite`。
 pub fn older(source: &Path, format: &Format) -> (PathBuf, Connection) {
+    in_format(source, &before_stage_three(format))
+}
+
+/// 把 `source` 里的内容照 `format` 装一份，放在 `one.sqlite`。
+fn in_format(source: &Path, format: &Format) -> (PathBuf, Connection) {
     let dir = ai7_tests::new_data_dir();
-    let old = open(&dir, &before_stage_three(format));
+    let old = open(&dir, format);
     let triggers = "SELECT 'DROP TRIGGER \"' || name || '\"', sql FROM main.sqlite_schema
                     WHERE type = 'trigger'";
     let triggers: Vec<(String, String)> = old
@@ -273,9 +284,19 @@ pub fn older(source: &Path, format: &Format) -> (PathBuf, Connection) {
     (dir, old)
 }
 
-/// 照以前的格式装一份再升上来：原有的表一行不变，新表都空着，样子和从头新建的一样。
-fn stage_three_leaves_everything(source: &Path, format: &Format) {
-    let (dir, old) = older(source, format);
+/// 第四阶段的脚本从 31 号起。这是 R3 的库：本社库到 30 号，书库到 27 号。
+fn before_stage_four(format: &Format) -> Format {
+    let old = format.migrations.partition_point(|one| one.0 <= 30);
+    Format {
+        kind: format.kind,
+        application_id: format.application_id,
+        migrations: &format.migrations[..old],
+    }
+}
+
+/// 照 `before` 的格式装一份再升上来：原有的表一行不变，新表都空着，样子和从头新建的一样，旁边留着升级以前的一份。
+fn upgrading_leaves_everything(source: &Path, before: &Format, format: &Format) {
+    let (dir, old) = in_format(source, before);
     let kept = tables(&old);
     // 升级时自己记一笔留过副本，不算内容。
     let contents = |connection: &Connection| -> Vec<_> {
@@ -283,13 +304,28 @@ fn stage_three_leaves_everything(source: &Path, format: &Format) {
         kept.map(|table| (table.clone(), dump(connection, table)))
             .collect()
     };
-    let before = contents(&old);
+    let was = contents(&old);
     old.close().unwrap();
 
     let new = open(&dir, format);
-    for ((table, was), (_, now)) in before.iter().zip(contents(&new)) {
-        assert!(*was == now, "{} 的 {table} 变了", source.display());
+    for ((table, was), (_, now)) in was.iter().zip(contents(&new)) {
+        // 旧表上新加的列，原有的行都空着。
+        let columns = was.first().map_or(0, Vec::len);
+        let same = was.len() == now.len()
+            && was.iter().zip(&now).all(|(was, now)| {
+                now[..columns] == was[..] && now[columns..].iter().all(|new| *new == Value::Null)
+            });
+        assert!(same, "{} 的 {table} 变了", source.display());
     }
+    let copies: Vec<_> = fs::read_dir(dir.join("copies"))
+        .unwrap()
+        .map(|copy| copy.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1, "升级以前的留一份");
+    let copy = Connection::open(&copies[0]).unwrap();
+    let version = "SELECT user_version FROM pragma_user_version";
+    assert_eq!(one::<u32>(&copy, version), before.latest());
+    assert!(contents(&copy) == was, "留的那一份不是原来的");
     for table in tables(&new).iter().filter(|table| !kept.contains(table)) {
         assert!(dump(&new, table).is_empty(), "{table} 不是空的");
     }
@@ -300,24 +336,26 @@ fn stage_three_leaves_everything(source: &Path, format: &Format) {
     assert_eq!(one::<String>(&new, shape), one::<String>(&fresh, shape));
 }
 
-/// 一个数据目录里的本社库和每一本书。返回升了几本。
-fn a_whole_folder(dir: &Path) -> usize {
-    stage_three_leaves_everything(&dir.join("library.sqlite"), &LIBRARY);
+/// 一个数据目录里的本社库和每一本书，从 `before` 的格式升上来。返回升了几本。
+fn a_whole_folder(dir: &Path, before: fn(&Format) -> Format) -> usize {
+    upgrading_leaves_everything(&dir.join("library.sqlite"), &before(&LIBRARY), &LIBRARY);
     let books = fs::read_dir(dir.join("books")).unwrap();
     books
         .map(|book| book.unwrap().path())
         .filter(|path| path.extension().is_some_and(|end| end == "sqlite"))
-        .map(|path| stage_three_leaves_everything(&path, &BOOK))
+        .map(|path| upgrading_leaves_everything(&path, &before(&BOOK), &BOOK))
         .count()
 }
 
-/// 空的库、有几本书的、从 0.8.2 导来的，升到第三阶段都不丢不改。
+/// 空的库、有几本书的、从 0.8.2 导来的，从第三阶段以前的格式、从 R3 的格式升上来，都不丢不改。
 #[test]
-fn stage_three_only_adds_tables() {
+fn upgrading_only_adds_tables() {
     for format in [&LIBRARY, &BOOK] {
-        let dir = ai7_tests::new_data_dir();
-        open(&dir, format).close().unwrap();
-        stage_three_leaves_everything(&dir.join("one.sqlite"), format);
+        for before in [before_stage_three, before_stage_four] {
+            let dir = ai7_tests::new_data_dir();
+            open(&dir, format).close().unwrap();
+            upgrading_leaves_everything(&dir.join("one.sqlite"), &before(format), format);
+        }
     }
 
     let mut machine = Machine::with_two_books();
@@ -328,8 +366,13 @@ fn stage_three_only_adds_tables() {
          INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, body)
              VALUES ('标0', '稿0', 'note', '段0-2', 0, 1, '第', '便签')",
     );
+    // R3 的各表也有内容，正做到一半。
+    machine.edit(0, &rows::book(0, "自拟"));
+    machine.catalog(&rows::library("自拟"));
+    machine.catalog(&rows::listed(0, BOOKS[0], "自拟"));
     machine.close();
-    assert_eq!(a_whole_folder(&machine.dir), 2);
+    assert_eq!(a_whole_folder(&machine.dir, before_stage_three), 2);
+    assert_eq!(a_whole_folder(&machine.dir, before_stage_four), 2);
 
     let (old, dir) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
     let archive = fs::File::open(ai7_tests::fixture("legacy/0.8.2.zip")).unwrap();
@@ -340,5 +383,35 @@ fn stage_three_only_adds_tables() {
     let imported = shelf(&dir, None);
     ai7_legacy_import::core::import(&imported, &old).unwrap();
     drop(imported);
-    assert!(a_whole_folder(&dir) > 0);
+    for before in [before_stage_three, before_stage_four] {
+        assert!(a_whole_folder(&dir, before) > 0);
+    }
+}
+
+/// R3 的库升上来，接着就能放资料、查得到，正在做的任务也还接得下去。
+#[test]
+fn work_goes_on_in_an_upgraded_book() {
+    let mut machine = Machine::with_two_books();
+    machine.edit(0, &rows::book(0, "自拟"));
+    machine.close();
+    let source = machine.dir.join(format!("books/{}.sqlite", BOOKS[0]));
+    let (dir, old) = in_format(&source, &before_stage_four(&BOOK));
+    old.close().unwrap();
+    let new = open(&dir, &BOOK);
+    new.execute_batch(
+        "INSERT INTO materials (id, layer, use_state, title, kind) VALUES ('新', 'book', 'in_use', '自拟', 'text');
+         INSERT INTO material_chunks (id, material, place, text, words, digest)
+             VALUES ('新块', '新', 0, '王冕', '王 冕', x'01');
+         INSERT INTO claim_verdicts (id, key, verdict, body, volatility, checked_day, task)
+             VALUES ('结论', '说法键0', 'confirmed', '{}', 'stable', 1, '任务0');
+         INSERT INTO conversations (id, title) VALUES ('对话', '自拟');
+         INSERT INTO documents (id, kind, channel, conversation) VALUES ('新文档', 'press', 'external', '对话');",
+    )
+    .unwrap();
+    let found = "SELECT count(*) FROM material_index WHERE material_index MATCH '\"王 冕\"'";
+    assert_eq!(one::<i64>(&new, found), 1);
+    let refused = "INSERT INTO attempts (id, send_key, number, step, process, stage, route, sent)
+         VALUES ('再发', '键收到0', 2, '任务0/check-1/read/1', '进程', 'registered', '{}', '[]')";
+    assert!(new.execute_batch(refused).is_err());
+    migrate::check(&new).unwrap();
 }

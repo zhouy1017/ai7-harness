@@ -12,6 +12,7 @@ use ai7_store::{
     shelf::{Making, Shelf},
 };
 use rusqlite::Connection;
+use sha2::Digest as _;
 
 use super::{failure, fill, kill, make_book, one, register};
 
@@ -46,6 +47,38 @@ fn one_original_shared_by_two_books_is_stored_once() {
     let uses: i64 = one(shelf.library(), "SELECT count(*) FROM original_uses");
     assert_eq!(uses, 2);
     assert_eq!(fs::read_dir(path.join("books")).unwrap().count(), 2);
+}
+
+/// 规范文件、资料也用着同一份原件：书没有建成，不能把它带走。没有别处用的才删。
+#[test]
+fn an_original_a_material_uses_is_not_taken_away() {
+    let used = [
+        "INSERT INTO materials (id, use_state, title, kind, original) VALUES ('资料', 'undecided', '自拟', 'word', ?1)",
+        "INSERT INTO standard_versions (id, standard, original) VALUES ('一版', '规范', ?1)",
+        "DELETE FROM materials WHERE original = ?1",
+    ];
+    for (sql, kept) in used.into_iter().zip([1, 1, 0]) {
+        let path = ai7_tests::new_data_dir();
+        let shelf = Shelf::open(Arc::new(DataDir::lock(&path).unwrap()), |_| Ok(()));
+        let original = path.join("原件.docx");
+        fs::write(&original, "自拟的原件").unwrap();
+        in_library(
+            &shelf,
+            "INSERT INTO standards (id, layer, title) VALUES ('规范', 'house', '自拟')",
+        );
+        let digest = sha2::Sha256::digest("自拟的原件").to_vec();
+        let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        fs::create_dir_all(path.join("originals")).unwrap();
+        fs::copy(&original, path.join("originals").join(name)).unwrap();
+        shelf
+            .library()
+            .run(move |write| write.execute(sql, [&digest]).map(drop).map_err(not_written))
+            .unwrap();
+        let id = BookId::random();
+        make_book(&shelf, id, Some(&original), |_| Err(failure())).unwrap_err();
+        let found = fs::read_dir(path.join("originals")).unwrap().count();
+        assert_eq!(found, kept, "{sql}");
+    }
 }
 
 #[test]

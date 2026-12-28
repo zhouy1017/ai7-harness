@@ -65,7 +65,25 @@ pub(super) const LIBRARY: &[Mutable] = &[
     ),
     mutable("rules", "rule", MergeWhat::Rules, &[]),
     mutable("settings", "setting", MergeWhat::Settings, &[]),
+    STANDARDS,
+    MATERIALS,
+    mutable("exemplars", "exemplar", MergeWhat::Records, &[]),
+    SKILL_USES,
+    RULE_SUGGESTIONS,
+    mutable("habits", "habit", MergeWhat::Records, &[]),
+    mutable("skill_drafts", "skill_draft", MergeWhat::Records, &[]),
 ];
+
+// 两种库都有的，本社和书系的在本社库，一本书自己的在书库。
+const STANDARDS: Mutable = mutable("standards", "standard", MergeWhat::Records, &[]);
+const MATERIALS: Mutable = mutable("materials", "material", MergeWhat::Records, &[]);
+const SKILL_USES: Mutable = mutable("skill_uses", "skill_use", MergeWhat::Records, &[]);
+const RULE_SUGGESTIONS: Mutable = mutable(
+    "rule_suggestions",
+    "rule_suggestion",
+    MergeWhat::Records,
+    &[],
+);
 
 /// 书库会改的记录里，合成正文一个整体的：`body.rs` 管。次序不能动。
 pub(super) const BODY: &[Mutable] = &[
@@ -84,6 +102,13 @@ pub(super) const BOOK: &[Mutable] = &[
     // 下面两样两边都改过也不问编辑，两份都留着，见 `merge.rs`。
     mutable("document_drafts", "document_draft", MergeWhat::Records, &[]),
     mutable("asides", "aside", MergeWhat::Records, &[]),
+    STANDARDS,
+    MATERIALS,
+    SKILL_USES,
+    RULE_SUGGESTIONS,
+    mutable("agreements", "agreement", MergeWhat::Rounds, &[]),
+    mutable("conversations", "conversation", MergeWhat::Records, &[]),
+    mutable("work_files", "work_file", MergeWhat::Records, &[]),
 ];
 
 const fn append(name: &'static str, keys: &'static [&'static str]) -> Append {
@@ -108,6 +133,14 @@ const fn counted(name: &'static str, keys: &'static [&'static str], what: MergeW
     Append {
         what: Some(what),
         ..append(name, keys)
+    }
+}
+
+/// `strict` 的，预览里也数。
+const fn told(name: &'static str, keys: &'static [&'static str], what: MergeWhat) -> Append {
+    Append {
+        what: Some(what),
+        ..strict(name, keys)
     }
 }
 
@@ -156,6 +189,29 @@ macro_rules! same_step {
     };
 }
 
+/// 看的是这边删没删掉那一份：那一份也是新来的，比的时候这边还没有它，它的各版一样要数进去。
+const STANDARD_VERSIONS: Append = Append {
+    only: Some("t.standard NOT IN (SELECT record FROM main.tombstones)"),
+    ..told("standard_versions", &["id"], MergeWhat::Records)
+};
+const STANDARD_CLAUSES: Append = under(
+    "standard_clauses",
+    &["version", "place"],
+    "t.version IN (SELECT id FROM main.standard_versions)",
+);
+/// 一份资料切成的几块是一个整体，两种切法不掺在一起：这边有了就用这边的。照那边的改的那几份，这边的先清掉，
+/// 见 `merge.rs`。
+const MATERIAL_CHUNKS: Append = under(
+    "material_chunks",
+    &["id"],
+    "t.material IN (SELECT id FROM main.materials)
+         AND NOT EXISTS (SELECT 1 FROM main.material_chunks AS own WHERE own.material = t.material)",
+);
+const MATERIAL_TRANSLATIONS: Append = Append {
+    only: Some("t.chunk IN (SELECT id FROM main.material_chunks)"),
+    ..strict("material_translations", &["id"])
+};
+
 pub(super) const LIBRARY_APPEND: &[Append] = &[
     counted("series_changes", &["id"], MergeWhat::Records),
     under(
@@ -203,6 +259,36 @@ pub(super) const LIBRARY_APPEND: &[Append] = &[
         )),
         ..strict("task_list", &["task"])
     },
+    strict("search_services", &["id"]),
+    STANDARD_VERSIONS,
+    STANDARD_CLAUSES,
+    MATERIAL_CHUNKS,
+    MATERIAL_TRANSLATIONS,
+    told(
+        "evaluation_versions",
+        &["scheme", "version"],
+        MergeWhat::Settings,
+    ),
+    told("outcomes", &["id"], MergeWhat::Settings),
+    told("learning_switches", &["id"], MergeWhat::Records),
+    strict("comparisons", &["id"]),
+    // 那边的卡说的是那边的指针，这边只看得到，不能批准，见 `merge.rs`。
+    strict("release_cards", &["id"]),
+    strict("release_decisions", &["id"]),
+    // 一卷并进来的是一个整体，可以重算：这边有的用这边的。事实要先抄，抄了卷再看就都算有了。
+    under(
+        "series_facts",
+        &["series", "book", "number"],
+        "NOT EXISTS (SELECT 1 FROM main.series_volumes AS own
+                     WHERE own.series = t.series AND own.book = t.book)",
+    ),
+    append("series_volumes", &["series", "book"]),
+    told("series_links", &["id"], MergeWhat::Series),
+    strict("series_conflicts", &["key"]),
+    told("series_verdicts", &["id"], MergeWhat::Series),
+    told("series_corrections", &["id"], MergeWhat::Series),
+    told("series_exclusions", &["id"], MergeWhat::Series),
+    told("reuse_grants", &["id"], MergeWhat::Series),
 ];
 
 /// 跟着正文走的只追加记录：用哪一边的正文，就带哪一边的，见 `body.rs`。
@@ -247,11 +333,8 @@ pub(super) const BOOK_APPEND: &[Append] = &[
         &["round", "part", "number", "piece"],
         "t.round IN (SELECT id FROM main.rounds)",
     ),
-    under(
-        "final_versions",
-        &["id"],
-        "t.version IN (SELECT id FROM main.versions)",
-    ),
+    // 它指的版本这边删掉了的，从包里补回来，见 `merge.rs` 的 `mend`。
+    append("final_versions", &["id"]),
     counted("exports", &["id"], MergeWhat::Records),
     under(
         "export_entries",
@@ -356,6 +439,47 @@ pub(super) const BOOK_APPEND: &[Append] = &[
     strict("documents", &["id"]),
     strict("document_versions", &["id"]),
     strict("scores", &["id"]),
+    STANDARD_VERSIONS,
+    STANDARD_CLAUSES,
+    MATERIAL_CHUNKS,
+    MATERIAL_TRANSLATIONS,
+    told("document_checks", &["id"], MergeWhat::Records),
+    told("claim_verdicts", &["id"], MergeWhat::Records),
+    strict("claim_evidence", &["id"]),
+    told("claim_decisions", &["id"], MergeWhat::Records),
+    strict("search_tries", &["id"]),
+    Append {
+        only: Some("t.round IN (SELECT id FROM main.rounds)"),
+        ..strict("returned_notes", &["id"])
+    },
+    Append {
+        only: Some("t.note IN (SELECT id FROM main.returned_notes)"),
+        ..strict("returned_note_fates", &["id"])
+    },
+    under(
+        "round_changes",
+        &["round", "chapter"],
+        "t.round IN (SELECT id FROM main.rounds)",
+    ),
+    told("delivery_packages", &["id"], MergeWhat::Records),
+    append("delivery_items", &["package", "place"]),
+    Append {
+        // 那边删掉、这边已经放进交付包的，这边不跟着删。
+        only: Some(
+            "(t.shelf <> 'deleted' OR NOT EXISTS (
+                 SELECT 1 FROM main.document_versions AS version
+                 JOIN main.delivery_items AS item ON item.ref = version.id
+                 WHERE version.document = t.document AND item.included = 1))",
+        ),
+        ..told("document_shelves", &["id"], MergeWhat::Records)
+    },
+    told("maintenance_records", &["id"], MergeWhat::Records),
+    told("messages", &["id"], MergeWhat::Records),
+    strict("conversation_steps", &["id"]),
+    strict("scenes", &["id"]),
+    told("proposals", &["id"], MergeWhat::Records),
+    strict("proposal_fates", &["id"]),
+    strict("asked_questions", &["id"]),
 ];
 
 /// 正文并好以后才能并的：查过哪里，要看查的是不是现在这样写的一段。
@@ -399,6 +523,8 @@ mod tests {
     use super::*;
     use crate::migrate::{self, Target};
 
+    const INDEX: &str = "跟着资料的各块走，触发器管";
+
     /// 不并的表，和为什么。
     const NOT_MERGED: [&[(&str, &str)]; 2] = [
         &[
@@ -417,6 +543,17 @@ mod tests {
             ("recipe_pointers", "现在用哪个包，各台自己定"),
             ("switch_events", "说的是自己的指针"),
             ("repair_queue", "并完按这里记过的撤回重新排"),
+            ("login_slots", "官方客户端登录在这台电脑上"),
+            ("material_index", INDEX),
+            ("material_index_data", INDEX),
+            ("material_index_idx", INDEX),
+            ("material_index_docsize", INDEX),
+            ("material_index_config", INDEX),
+            ("translation_index", INDEX),
+            ("translation_index_data", INDEX),
+            ("translation_index_idx", INDEX),
+            ("translation_index_docsize", INDEX),
+            ("translation_index_config", INDEX),
         ],
         &[
             ("store_identity", "两边是同一本"),
@@ -431,6 +568,16 @@ mod tests {
             ("edits", "撤销只管自己这边的"),
             ("edit_steps", "撤销只管自己这边的"),
             ("standings", "并完按现在的稿子重新比"),
+            ("material_index", INDEX),
+            ("material_index_data", INDEX),
+            ("material_index_idx", INDEX),
+            ("material_index_docsize", INDEX),
+            ("material_index_config", INDEX),
+            ("translation_index", INDEX),
+            ("translation_index_data", INDEX),
+            ("translation_index_idx", INDEX),
+            ("translation_index_docsize", INDEX),
+            ("translation_index_config", INDEX),
         ],
     ];
 

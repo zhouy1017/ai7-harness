@@ -5,7 +5,9 @@
 mod books;
 mod bypass;
 mod carry;
+mod full_text;
 mod history;
+mod house;
 mod kill;
 mod listing;
 mod lossy;
@@ -19,6 +21,7 @@ mod replace;
 mod revoked;
 pub mod rows;
 mod runs;
+mod stage_four;
 mod tables;
 mod upgrades;
 mod values;

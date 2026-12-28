@@ -1,4 +1,4 @@
-//! 第三阶段的表自己拦得住的事：同一件不发两次、三步只往前走、恢复计划只有一条、做完的不改。
+//! 第三阶段起的表自己拦得住的事：同一件不发两次、三步只往前走、恢复计划只有一条、做完的不改，说不通的写不进来。
 
 use ai7_protocol::{
     ids::{ChapterId, ParagraphId},
@@ -416,9 +416,13 @@ pub fn dump(connection: &Connection, table: &str) -> Vec<Vec<Value>> {
         .unwrap()
 }
 
+/// 存内容的表。全文索引自己带的那几张不算，它们照资料的各块重算得出来。
 pub fn tables(connection: &Connection) -> Vec<String> {
     connection
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .prepare(
+            "SELECT name FROM pragma_table_list
+             WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()
@@ -472,6 +476,13 @@ fn what_is_only_added_to_cannot_be_changed_or_taken_away() {
     let (book, library) = (open(&BOOK), open(&LIBRARY));
     done(&book, &rows::book(0, "自拟"));
     done(&library, &rows::library("自拟"));
+    done(
+        &library,
+        &format!(
+            "INSERT INTO books (id, manuscript, title, state) VALUES ('哪本', '哪稿', '自拟', 'ready'); {}",
+            rows::listed(0, "哪本", "自拟")
+        ),
+    );
     let kept_in_book = [
         "task_events",
         "checkpoints",
@@ -486,6 +497,20 @@ fn what_is_only_added_to_cannot_be_changed_or_taken_away() {
         "documents",
         "document_versions",
         "scores",
+        "document_shelves",
+        "document_checks",
+        "claim_verdicts",
+        "claim_evidence",
+        "claim_decisions",
+        "search_tries",
+        "delivery_packages",
+        "maintenance_records",
+        "messages",
+        "conversation_steps",
+        "scenes",
+        "proposals",
+        "proposal_fates",
+        "asked_questions",
     ];
     let kept_in_library = [
         "skill_versions",
@@ -493,6 +518,18 @@ fn what_is_only_added_to_cannot_be_changed_or_taken_away() {
         "bundle_versions",
         "switch_events",
         "experience_events",
+        "evaluation_versions",
+        "outcomes",
+        "learning_switches",
+        "comparisons",
+        "release_cards",
+        "release_decisions",
+        "series_links",
+        "series_conflicts",
+        "series_verdicts",
+        "series_corrections",
+        "series_exclusions",
+        "reuse_grants",
     ];
     for (connection, table) in kept_in_book
         .iter()
@@ -512,8 +549,59 @@ fn what_is_only_added_to_cannot_be_changed_or_taken_away() {
         ("events", "gist"),
         ("threads", "gist"),
         ("reveals", "secret"),
+        ("delivery_items", "checks"),
     ] {
         refused(&book, &format!("UPDATE {table} SET {column} = 0"));
+    }
+    refused(&book, "DELETE FROM delivery_items");
+    // 跟着规范文件、资料、稿次走的：不能改，那一份删了就一起没有。
+    done(
+        &library,
+        "INSERT INTO books (id, manuscript, title, series) VALUES ('书', '稿', '自拟', NULL);
+         INSERT INTO series (id, name) VALUES ('书系', '自拟');
+         INSERT INTO series_volumes (series, book, entries) VALUES ('书系', '书', '[]');
+         INSERT INTO series_facts (series, book, number, kind, subject, value)
+             VALUES ('书系', '书', 1, 'fact', '甲', '乙');",
+    );
+    for (connection, table, column) in [
+        (&book, "standard_versions", "missed"),
+        (&book, "standard_clauses", "text"),
+        (&book, "material_chunks", "text"),
+        (&book, "material_translations", "text"),
+        (&book, "returned_notes", "text"),
+        (&book, "returned_note_fates", "fate"),
+        (&book, "round_changes", "grade"),
+        (&library, "series_facts", "value"),
+    ] {
+        refused(connection, &format!("UPDATE {table} SET {column} = '改了'"));
+    }
+    refused(&book, "DELETE FROM conversations");
+    for (connection, gone, left) in [
+        (
+            &book,
+            "DELETE FROM standards",
+            "SELECT (SELECT count(*) FROM standard_versions) + (SELECT count(*) FROM standard_clauses)",
+        ),
+        (
+            &book,
+            "DELETE FROM materials",
+            "SELECT (SELECT count(*) FROM material_chunks) + (SELECT count(*) FROM material_translations)",
+        ),
+        (
+            &book,
+            "DELETE FROM rounds",
+            "SELECT (SELECT count(*) FROM returned_notes) + (SELECT count(*) FROM returned_note_fates)
+                 + (SELECT count(*) FROM round_changes)",
+        ),
+        (
+            &library,
+            "DELETE FROM series_volumes",
+            "SELECT count(*) FROM series_facts",
+        ),
+    ] {
+        assert!(one::<i64>(connection, left) > 0);
+        done(connection, gone);
+        assert_eq!(one::<i64>(connection, left), 0, "{gone}");
     }
     for table in ["bundle_skills", "bundle_recipes"] {
         refused(&library, &format!("UPDATE {table} SET version = '换'"));
@@ -1011,4 +1099,412 @@ fn a_task_is_listed_to_continue_only_while_its_plan_is_on() {
     refused(&library, &set(cancelled));
     done(&library, &set(&format!("{cancelled}, continue_at = NULL")));
     refused(&library, &set("continue_at = 1060"));
+}
+
+/// 第四阶段的每张表，说不通的写不进来。前一句是说得通的，好看出拦下的是后面改坏的那一处。
+#[test]
+fn what_does_not_add_up_is_not_written() {
+    type Case = (&'static str, &'static [(&'static str, &'static str)]);
+    // 每一条：能写进去的一句，和换掉哪几个字就写不进去。
+    const IN_BOOK: &[Case] = &[
+        (
+            "INSERT INTO standards (id, layer, title) VALUES ('新', 'book', '自拟')",
+            &[
+                ("'book'", "'series'"),
+                ("'book'", "'哪一层'"),
+                ("'book'", "NULL"),
+                ("'自拟'", "NULL"),
+            ],
+        ),
+        (
+            "INSERT INTO standard_versions (id, standard) VALUES ('新', '规范0')",
+            &[("'规范0'", "'没有'"), ("'新'", "'规范版0'")],
+        ),
+        (
+            "INSERT INTO standard_clauses (version, place, text) VALUES ('规范版0', 7, '自拟')",
+            &[
+                ("'规范版0'", "'没有'"),
+                ("7", "-1"),
+                ("7", "0"),
+                ("'自拟'", "NULL"),
+            ],
+        ),
+        (
+            "INSERT INTO materials (id, layer, use_state, title, kind) VALUES ('新', 'book', 'in_use', '自拟', 'text')",
+            &[
+                ("'book'", "NULL"),
+                ("'book'", "'series'"),
+                ("'book'", "'哪一层'"),
+            ],
+        ),
+        (
+            "INSERT INTO materials (id, layer, use_state, title, kind) VALUES ('没定', NULL, 'undecided', '自拟', 'text')",
+            &[("'undecided'", "'in_use'"), ("'undecided'", "NULL")],
+        ),
+        (
+            "INSERT INTO material_chunks (id, material, place, text, words, digest)
+             VALUES ('新', '资料0', 5, '自拟', '自 拟', x'01')",
+            &[
+                ("'资料0'", "'没有'"),
+                ("5", "0"),
+                ("5", "-1"),
+                ("'新'", "'块0'"),
+                ("'自 拟'", "NULL"),
+            ],
+        ),
+        (
+            "INSERT INTO material_translations (id, chunk, language, task, model, text, words)
+             VALUES ('新', '块0', 'zh', '任务0', '模型', '自拟', '自 拟')",
+            &[("'块0'", "'没有'"), ("'自拟'", "NULL")],
+        ),
+        (
+            // 找回是另写一行。放进交付包的不能删。
+            "INSERT INTO document_shelves (id, document, shelf) VALUES ('新', '文档0', 'active')",
+            &[("'文档0'", "'没有'"), ("'active'", "'deleted'")],
+        ),
+        (
+            "INSERT INTO document_checks (id, document, version, entry, task, verdict)
+             VALUES ('新', '文档0', '文版0', '条', '任务0', 'agrees')",
+            &[
+                ("'文档0'", "'没有'"),
+                ("'文版0'", "'没有'"),
+                ("'任务0'", "'没有'"),
+            ],
+        ),
+        (
+            "INSERT INTO skill_uses (id, layer, skill, version, mode) VALUES ('book//甲', 'book', '甲', '一', 'automatic')",
+            &[
+                ("'book//甲'", "'随便'"),
+                ("'book//甲'", "'house//甲'"),
+                ("'book', ", "'series', "),
+            ],
+        ),
+        (
+            "INSERT INTO rule_suggestions (id, layer, subject, offer, words, rejected, accepted, evidence, origin,
+                 state, rule, decided_at)
+             VALUES ('新', 'book', '{}', 'keep_wording', '自拟', 3, 0, '[]', 'learning', 'accepted', '规', 1)",
+            &[
+                ("'规'", "NULL"),
+                ("1)", "NULL)"),
+                ("'accepted'", "'waiting'"),
+                (" 3,", " -1,"),
+                ("'book'", "'series'"),
+            ],
+        ),
+        (
+            "INSERT INTO claim_verdicts (id, key, verdict, why, body, volatility, checked_day, task)
+             VALUES ('新', '键', 'undecided', '\"weak\"', '{}', 'slow', 1, '任务0')",
+            &[
+                ("'undecided'", "'confirmed'"),
+                ("'\"weak\"'", "'weak'"),
+                ("'\"weak\"'", "'{}'"),
+                ("'任务0'", "'没有'"),
+            ],
+        ),
+        (
+            "INSERT INTO claim_evidence (id, verdict, url, tier, stance, fetched_at)
+             VALUES ('新', '结论0', 'https://example.com/', 'a', 'supports', 1)",
+            &[
+                ("'https://example.com/'", "NULL"),
+                ("'结论0'", "'没有'"),
+            ],
+        ),
+        (
+            "INSERT INTO claim_decisions (id, key, verdict, decision) VALUES ('新', '键', '结论0', 'recheck')",
+            &[("'结论0'", "'没有'")],
+        ),
+        (
+            "INSERT INTO search_tries (id, key, task, round, query, blocked) VALUES ('新', '键', '任务0', 1, '词', 'copied')",
+            &[("1,", "0,"), ("'任务0'", "'没有'")],
+        ),
+        (
+            "INSERT INTO search_tries (id, key, task, round, query, blocked, attempt, found)
+             VALUES ('发了', '键', '任务0', 1, '词', NULL, '收到0', 0)",
+            &[
+                // 拦下的没有发出去，也没有搜到几条。
+                ("NULL, '收到0', 0", "'copied', '收到0', NULL"),
+                ("NULL, '收到0', 0", "'copied', NULL, 0"),
+                ("'收到0'", "'没有'"),
+                (", 0)", ", -1)"),
+            ],
+        ),
+        (
+            "INSERT INTO returned_notes (id, round, kind, text, mark, how)
+             VALUES ('新', (SELECT id FROM rounds), 'comment', '自拟', '标', 'number')",
+            &[
+                ("'number'", "NULL"),
+                ("'标'", "NULL"),
+                ("(SELECT id FROM rounds)", "'没有'"),
+            ],
+        ),
+        (
+            "INSERT INTO returned_note_fates (id, note, fate) VALUES ('新', '返批0', 'seen')",
+            &[("'seen'", "'assigned'"), ("'返批0'", "'没有'")],
+        ),
+        (
+            "INSERT INTO round_changes (round, chapter, grade) VALUES ((SELECT id FROM rounds), '章', 'same')",
+            &[("(SELECT id FROM rounds)", "'没有'"), ("'章'", "'章0'")],
+        ),
+        (
+            "INSERT INTO agreements (id, text, state) VALUES ('新', '自拟', 'kept')",
+            &[("'自拟'", "NULL"), ("'kept'", "NULL")],
+        ),
+        (
+            "INSERT INTO delivery_packages (id, final, version, reviewed, digest)
+             VALUES ('新', '发稿0', '版', 'never', x'01')",
+            &[("'发稿0'", "'没有'"), ("'never'", "NULL")],
+        ),
+        (
+            "INSERT INTO delivery_items (package, place, kind, ref, digest, included)
+             VALUES ('交付0', 7, 'report', '文版0', x'01', 1)",
+            &[
+                ("'文版0'", "NULL"),
+                ("x'01'", "NULL"),
+                (", 1)", ", 0)"),
+                ("'交付0'", "'没有'"),
+            ],
+        ),
+        (
+            "INSERT INTO delivery_items (package, place, kind, included, reason)
+             VALUES ('交付0', 8, 'report', 0, 'missing')",
+            &[("'missing'", "NULL"), (" 0,", " 1,")],
+        ),
+        (
+            "INSERT INTO maintenance_records (id, matter, kind, from_final, to_final, body, state)
+             VALUES ('新', '事', 'reprint', '发稿0', '发稿0', '{}', 'active')",
+            &[
+                ("'发稿0', '发稿0'", "'没有', '发稿0'"),
+                ("'发稿0', '发稿0'", "'发稿0', '没有'"),
+                ("'发稿0', '发稿0'", "NULL, '发稿0'"),
+            ],
+        ),
+        (
+            "INSERT INTO messages (id, conversation, role, body) VALUES ('新', '对话0', 'ai7', '{}')",
+            &[("'对话0'", "'没有'"), ("'{}'", "NULL")],
+        ),
+        (
+            "INSERT INTO conversation_steps (id, conversation, message, tool, body)
+             VALUES ('新', '对话0', '话0', 'read', '{}')",
+            &[("'对话0'", "'没有'"), ("'话0'", "'没有'")],
+        ),
+        (
+            "INSERT INTO scenes (id, conversation, upto, body, tainted) VALUES ('新', '对话0', '话0', '{}', 1)",
+            &[("'话0'", "'没有'"), ("1)", "2)")],
+        ),
+        (
+            "INSERT INTO work_files (id, conversation, path, content) VALUES ('对话0/甲', '对话0', '甲', '自拟')",
+            &[
+                ("'对话0/甲'", "'随便'"),
+                ("'对话0/甲', '对话0', '甲'", "'对话0/', '对话0', ''"),
+                ("'对话0/甲', '对话0'", "'没有/甲', '没有'"),
+                ("'对话0/甲', '对话0', '甲'", "'对话0/草稿.md', '对话0', '草稿.md'"),
+            ],
+        ),
+        (
+            "INSERT INTO proposals (id, conversation, batch, place, quote, becomes, finding)
+             VALUES ('新', '对话0', '组', '{}', '甲', '乙', '发现0')",
+            &[("'发现0'", "'没有'"), ("'对话0'", "'没有'")],
+        ),
+        (
+            "INSERT INTO proposal_fates (id, proposal, fate) VALUES ('新', '提议0', 'dropped')",
+            &[("'dropped'", "'agreed'"), ("'提议0'", "'没有'")],
+        ),
+        (
+            "INSERT INTO asked_questions (id, conversation, question, digest, allowed)
+             VALUES ('新', '对话0', '自拟', x'01', 0)",
+            &[("0)", "2)"), ("x'01'", "NULL"), ("'对话0'", "'没有'")],
+        ),
+    ];
+    const IN_LIBRARY: &[Case] = &[
+        (
+            "INSERT INTO exemplars (id, kind, title, content) VALUES ('新', 'press', '自拟', '自拟')",
+            &[("'自拟')", "NULL)")],
+        ),
+        (
+            "INSERT INTO evaluation_versions (scheme, version, number, body, origin)
+             VALUES ('方案', '案二', 2, '{}', '{}')",
+            &[("'案二'", "'案一'"), (" 2,", " 1,"), (" 2,", " 0,")],
+        ),
+        (
+            "INSERT INTO outcomes (id, book, kind, value) VALUES ('新', '书', 'sales', '一千')",
+            &[("'一千'", "NULL"), ("'书'", "NULL")],
+        ),
+        (
+            "INSERT INTO skill_drafts (id, name, text, result) VALUES ('新', '自拟', '自拟', 'whole')",
+            &[("'whole'", "NULL")],
+        ),
+        (
+            "INSERT INTO habits (id, category, text, rejected, accepted, evidence, state, retired)
+             VALUES ('新', 'typo', '自拟', 3, 0, '[]', 'stopped', '又被改掉了')",
+            &[("'又被改掉了'", "NULL"), (" 3,", " -3,")],
+        ),
+        (
+            "INSERT INTO learning_switches (id, book, is_on) VALUES ('新', '书', 0)",
+            &[("0)", "2)"), ("0)", "NULL)")],
+        ),
+        (
+            "INSERT INTO comparisons (id, purpose, candidate, incumbent, book, tasks, tried, looks, body)
+             VALUES ('新', 'full_review', '整包', '整包', '书', '[]', 1, 0, '{}')",
+            &[
+                ("'整包', '整包'", "'没有', '整包'"),
+                ("'整包', '整包'", "'整包', '没有'"),
+                (" 1,", " 0,"),
+                (" 0,", " -1,"),
+            ],
+        ),
+        (
+            "INSERT INTO release_cards (id, bundle, purpose, seen_epoch, comparison, body, expires_at)
+             VALUES ('新', '整包', 'full_review', 1, NULL, '{}', 9)",
+            &[
+                ("'整包'", "'没有'"),
+                ("NULL", "'没有'"),
+                (" 1,", " -1,"),
+                ("9)", "NULL)"),
+            ],
+        ),
+        (
+            "INSERT INTO release_decisions (id, card, decision, event) VALUES ('新', '卡', 'later', NULL)",
+            &[
+                ("'later'", "'approved'"),
+                ("NULL", "'切换'"),
+                ("'卡'", "'没有'"),
+            ],
+        ),
+        (
+            "INSERT INTO series_volumes (series, book, entries) VALUES ('书系', '书', '[]')",
+            &[("'书系'", "'没有'"), ("'书'", "'没有'"), ("'[]'", "NULL")],
+        ),
+        (
+            "INSERT INTO series_facts (series, book, number, kind, subject, value)
+             VALUES ('书系', '书', 1, 'fact', '甲', '乙')",
+            &[("'书'", "'没有'"), ("'书系'", "'没有'")],
+        ),
+        (
+            "INSERT INTO series_links (id, series, first, second, verdict, revealed, decided_by, basis, revokes)
+             VALUES ('新', '书系', '甲', '乙', 'same', NULL, 'model', '自拟', NULL)",
+            &[
+                ("'same'", "'same_from'"),
+                ("'same'", "NULL"),
+                ("'same', NULL", "'same', '{}'"),
+                ("'same', NULL", "'same_from', '第三章'"),
+                ("'自拟', NULL", "'自拟', '卷归并'"),
+            ],
+        ),
+        (
+            "INSERT INTO series_conflicts (key, series, rule, sides) VALUES ('新', '书系', 'age', '{}')",
+            &[("'新'", "'卷冲突'"), ("'{}'", "NULL")],
+        ),
+        (
+            "INSERT INTO series_verdicts (id, conflict, verdict, settled, book, finding, model)
+             VALUES ('新', '卷冲突', 'contradiction', NULL, '书', '发现', '模型')",
+            &[
+                ("'卷冲突'", "'没有'"),
+                ("'发现'", "NULL"),
+                ("'书'", "NULL"),
+                ("NULL", "'fix_here'"),
+            ],
+        ),
+        (
+            "INSERT INTO series_exclusions (id, series, book, is_on) VALUES ('新', '书系', '书', 1)",
+            &[("1)", "2)")],
+        ),
+        (
+            "INSERT INTO reuse_grants (id, series, from_book, to_book, what, is_on)
+             VALUES ('新', '书系', '甲', '乙', 'materials', 1)",
+            &[("1)", "3)"), ("'乙'", "NULL")],
+        ),
+        (
+            "INSERT INTO search_services (id, name, provider, address) VALUES ('新', '自拟', 'x', 'https://example.com/')",
+            &[("'https://example.com/'", "''"), ("'自拟'", "NULL")],
+        ),
+        (
+            "INSERT INTO login_slots (id, client, own, name, folder) VALUES ('新', 'agy', 0, '自拟', '夹')",
+            &[("'夹'", "NULL"), (" 0,", " 1,"), (" 0,", " 2,")],
+        ),
+    ];
+    let (book, library) = (open(&BOOK), open(&LIBRARY));
+    done(&book, &rows::book(0, "自拟"));
+    done(&library, &rows::library("自拟"));
+    done(
+        &library,
+        "INSERT INTO books (id, manuscript, title) VALUES ('书', '稿', '自拟');
+         INSERT INTO series (id, name) VALUES ('书系', '自拟')",
+    );
+    let mut tried: Vec<&str> = Vec::new();
+    for (connection, cases) in [(&book, IN_BOOK), (&library, IN_LIBRARY)] {
+        for (good, bad) in cases {
+            for (was, instead) in *bad {
+                assert!(good.contains(was), "{was}\n{good}");
+                refused(connection, &good.replacen(was, instead, 1));
+            }
+            done(connection, good);
+            tried.extend(good.split(' ').nth(2));
+        }
+        migrate::check(connection).unwrap();
+    }
+    // 没有可违反的：只有一个必填的标题，和只追加的两段文字。
+    tried.extend(["conversations", "series_corrections"]);
+    let new = |format: &'static Format, since: u32| {
+        let old = format.migrations.partition_point(|one| one.0 < since);
+        let old = tables(&open(&Format {
+            migrations: &format.migrations[..old],
+            ..*format
+        }));
+        let mut all = tables(&open(format));
+        all.retain(|table| !old.contains(table));
+        all
+    };
+    for table in new(&BOOK, 31).iter().chain(&new(&LIBRARY, 31)) {
+        assert!(tried.contains(&table.as_str()), "{table} 没有试过");
+    }
+}
+
+/// 一篇文档归档、删除、找回都是另写一行，看时刻最晚的；放进过交付包的只能归档。
+#[test]
+fn a_delivered_document_can_be_put_away_but_not_deleted() {
+    let book = open(&BOOK);
+    done(&book, &rows::book(0, "自拟"));
+    let shelve = |id: &str, document: &str, shelf: &str, at: u32| {
+        format!(
+            "INSERT INTO document_shelves (id, document, shelf, at) VALUES ('{id}', '{document}', '{shelf}', {at})"
+        )
+    };
+    done(
+        &book,
+        "INSERT INTO documents (id, kind, channel) VALUES ('没交付', 'press', 'external');
+         INSERT INTO document_versions (id, document, made_by, title, digest, content)
+             VALUES ('没交付一', '没交付', 'editor', '自拟', x'01', '{}');
+         INSERT INTO delivery_items (package, place, kind, ref, included, reason)
+             VALUES ('交付0', 2, 'document', '没交付一', 0, 'not_chosen');",
+    );
+    for how in ["INSERT", "INSERT OR IGNORE", "INSERT OR REPLACE"] {
+        let delete = shelve("删", "文档0", "deleted", 9).replace("INSERT", how);
+        refused(&book, &delete);
+    }
+    done(&book, &shelve("放起来", "文档0", "archived", 4_000_000_000));
+    // 清单里写着没有放进去的，不算交付过。
+    done(&book, &shelve("删", "没交付", "deleted", 10));
+    done(&book, &shelve("找回", "没交付", "active", 11));
+    let now = "SELECT shelf FROM document_shelves WHERE document = '没交付'
+               ORDER BY at DESC, seq DESC LIMIT 1";
+    assert_eq!(one::<String>(&book, now), "active");
+}
+
+/// 改过几次的习惯，每一版都留着，说得出一份草稿当时受的是哪一版影响。
+#[test]
+fn every_version_of_a_habit_is_kept() {
+    let library = open(&LIBRARY);
+    done(&library, &rows::library("自拟"));
+    done(&library, "UPDATE habits SET text = '改过的'");
+    done(&library, "UPDATE habits SET state = 'off'");
+    // 学到的时刻不算内容。
+    done(&library, "UPDATE habits SET at = at + 1");
+    done(&library, "DELETE FROM habits");
+    let kept =
+        "SELECT group_concat(coalesce(content ->> 'text' || (content ->> 'state'), '删了'), ' ')
+                FROM (SELECT content FROM record_history WHERE record = '习惯' ORDER BY seq)";
+    assert_eq!(
+        one::<String>(&library, kept),
+        "自拟on 改过的on 改过的off 删了"
+    );
 }

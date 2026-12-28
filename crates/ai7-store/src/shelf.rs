@@ -23,7 +23,7 @@ use ai7_protocol::{
     ids::BookId,
     message::Area,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use crate::{
     digest::Hash,
@@ -56,6 +56,8 @@ pub struct Shelf {
     /// 只换这一本，换到一半：换不完，也退不回去。换库的标记还在，下次占住数据目录时会接着换完，
     /// 这以前再写进去的字都会被换走，所以不再打开它。
     half_switched: Arc<OnceLock<BookId>>,
+    /// 正在建本社那一本。
+    pub(crate) house: Mutex<()>,
 }
 
 impl Shelf {
@@ -78,6 +80,7 @@ impl Shelf {
             library,
             books: Mutex::new(Some(HashMap::new())),
             half_switched: Arc::default(),
+            house: Mutex::default(),
         }
     }
 
@@ -371,7 +374,17 @@ fn recover(dir: &DataDir, library: &mut Writer) -> Result<(), ServiceError> {
     Ok(())
 }
 
-fn publish(write: &mut Write<'_>, book: BookId) -> Result<(), ServiceError> {
+pub(crate) fn publish(write: &mut Write<'_>, book: BookId) -> Result<(), ServiceError> {
+    if book == BookId::HOUSE {
+        // 书目里不列它，也就没有变。
+        return write
+            .execute(
+                "UPDATE books SET state = 'house' WHERE id = ?1",
+                [book.to_string()],
+            )
+            .map(drop)
+            .map_err(not_written);
+    }
     write
         .execute(
             "UPDATE books SET state = 'ready' WHERE id = ?1",
@@ -392,14 +405,14 @@ fn abandon(dir: &DataDir, write: &mut Write<'_>, book: BookId) -> Result<(), Ser
         let kept = dir.original(&original);
         files::remove(&temporary(&kept)).map_err(files::failed)?;
         let shared = write
-            .query_row(
-                "SELECT 1 FROM original_uses WHERE original = ?1 AND book <> ?2",
-                params![original, id],
-                |_| Ok(()),
+            .prepare(
+                "SELECT 1 FROM original_uses WHERE original = ?1 AND book <> ?2
+                 UNION ALL SELECT 1 FROM standard_versions WHERE original = ?1
+                 UNION ALL SELECT 1 FROM materials WHERE original = ?1",
             )
-            .optional()
+            .and_then(|mut query| query.exists(params![original, id]))
             .map_err(not_written)?;
-        if shared.is_none() {
+        if !shared {
             files::remove(&kept).map_err(files::failed)?;
         }
     }

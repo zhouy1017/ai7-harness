@@ -12,6 +12,7 @@ pub mod backup;
 pub mod digest;
 mod files;
 pub mod history;
+pub mod house;
 pub mod migrate;
 pub mod queue;
 pub mod relay;

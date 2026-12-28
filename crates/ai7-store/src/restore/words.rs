@@ -64,6 +64,50 @@ fn one(
                     WHEN 'rejected' THEN '（不采纳）' ELSE '（已处理）' END
              FROM {s}.marks WHERE id = ?1"
         ),
+        "standards" => format!(
+            "SELECT '规范文件《' || title || '》' || CASE enabled WHEN 0 THEN '（停用）' ELSE '（启用）' END
+             FROM {s}.standards WHERE id = ?1"
+        ),
+        "materials" => format!(
+            "SELECT '资料《' || title || '》' || CASE use_state WHEN 'in_use' THEN '（在用）'
+                 WHEN 'not_now' THEN '（暂不使用）' ELSE '（还没有定给谁用）' END
+             FROM {s}.materials WHERE id = ?1"
+        ),
+        "exemplars" => format!(
+            "SELECT '范例《' || title || '》' || CASE usable WHEN 0 THEN '（不再参考）' ELSE '（可以参考）' END
+             FROM {s}.exemplars WHERE id = ?1"
+        ),
+        "skill_uses" => format!(
+            "SELECT '技能“' || skill || '”：' || CASE WHEN retired THEN '停用'
+                 WHEN mode = 'on_request' THEN '点名才用' ELSE '自动用' END
+             FROM {s}.skill_uses WHERE id = ?1"
+        ),
+        "rule_suggestions" => format!(
+            "SELECT '规则建议：' || words || CASE state WHEN 'waiting' THEN '（等你确认）'
+                 WHEN 'accepted' THEN '（已成为规则）' WHEN 'excluded' THEN '（已排除）'
+                 ELSE '（已撤回）' END
+             FROM {s}.rule_suggestions WHERE id = ?1"
+        ),
+        "habits" => format!(
+            "SELECT '习惯：' || text || CASE state WHEN 'on' THEN '（在用）' WHEN 'off' THEN '（你停用了）'
+                 WHEN 'stopped' THEN '（自动停用了）' ELSE '（已撤销）' END
+             FROM {s}.habits WHERE id = ?1"
+        ),
+        "skill_drafts" => format!(
+            "SELECT '技能草稿“' || name || '”：' || text FROM {s}.skill_drafts WHERE id = ?1"
+        ),
+        "agreements" => format!(
+            "SELECT '和作者的约定：' || text || CASE state WHEN 'kept' THEN '（照旧保留）'
+                 WHEN 'compromised' THEN '（折中）' ELSE '（不作数了）' END
+             FROM {s}.agreements WHERE id = ?1"
+        ),
+        "conversations" => format!(
+            "SELECT '对话“' || title || '”' || CASE WHEN closed_at IS NULL THEN '（开着）' ELSE '（收起了）' END
+             FROM {s}.conversations WHERE id = ?1"
+        ),
+        "work_files" => format!(
+            "SELECT '工作文件“' || path || '”：' || content FROM {s}.work_files WHERE id = ?1"
+        ),
         _ => return Ok(None),
     };
     let found: Option<Option<String>> = connection
@@ -166,6 +210,32 @@ fn label(table: &str, column: &str) -> (&'static str, Option<&'static str>) {
             "",
             Some("CASE x.enabled WHEN 0 THEN '停用' ELSE '启用' END"),
         ),
+        ("standards" | "materials" | "skill_uses" | "rule_suggestions", "series") => {
+            ("给哪个书系用", None)
+        }
+        ("rule_suggestions", "layer") => ("放在哪一层", None),
+        ("standards" | "materials", "layer") => ("给谁用", None),
+        ("materials", "cross_book") => (
+            "",
+            Some("CASE x.cross_book WHEN 0 THEN '别的书不能用' ELSE '别的书也能用' END"),
+        ),
+        ("materials", "language") => ("语种：", Some("x.language")),
+        ("materials", "source") => ("出处和许可", None),
+        ("materials", "missed") => ("没读出来的部分", None),
+        ("skill_uses", "version") => ("用的是哪一版", None),
+        ("exemplars", "content") => ("里面的内容", None),
+        ("exemplars", "book_title") => ("书名：", Some("x.book_title")),
+        ("exemplars", "author") => ("作者：", Some("x.author")),
+        (
+            "rule_suggestions" | "habits",
+            "rejected" | "accepted" | "evidence" | "overturned" | "total",
+        ) => ("凭的是哪几次处理", None),
+        ("habits", "retired") => ("停用的原因：", Some("x.retired")),
+        ("agreements", "round" | "checked_round") => ("对着哪一稿", None),
+        ("agreements", "basis") => ("凭据", None),
+        ("skill_drafts", "checks" | "seen" | "missing" | "result") => ("检查的结果", None),
+        ("conversations", "closed_at") => ("收起的时间", None),
+        ("work_files", "tainted") => ("是不是照外来的文字写的", None),
         (_, "note") => ("备注：", Some("x.note")),
         (_, "topic") => ("主题：", Some("x.topic")),
         (_, "scope") => ("适用范围：", Some("x.scope")),

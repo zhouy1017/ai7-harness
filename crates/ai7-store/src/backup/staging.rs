@@ -107,6 +107,25 @@ pub const LIBRARY_TABLES: &[(&str, InPackage)] = &[
         InPackage::ByBook("id IN (SELECT revocation FROM repair_queue WHERE book = ?1)"),
     ),
     ("repair_queue", InPackage::ByBook("book = ?1")),
+    // 编辑录的实际结果，这本书让不让学。
+    ("outcomes", InPackage::ByBook("book = ?1")),
+    ("learning_switches", InPackage::ByBook("book = ?1")),
+    // 这一卷并进书系的，只有它自己的内容。不在这个书系了、还没清掉的不带。
+    (
+        "series_volumes",
+        InPackage::ByBook("book = ?1 AND series IN (SELECT series FROM books WHERE id = ?1)"),
+    ),
+    (
+        "series_facts",
+        InPackage::ByBook("book = ?1 AND series IN (SELECT series FROM books WHERE id = ?1)"),
+    ),
+    // 两卷之间的说到了别的书。
+    ("series_links", InPackage::LibraryOnly),
+    ("series_conflicts", InPackage::LibraryOnly),
+    ("series_verdicts", InPackage::LibraryOnly),
+    ("series_corrections", InPackage::LibraryOnly),
+    ("series_exclusions", InPackage::LibraryOnly),
+    ("reuse_grants", InPackage::LibraryOnly),
     // 导完了哪些类是整库的事，带上会让另一台电脑以为别的书也导过了。
     ("legacy_domains", InPackage::LibraryOnly),
     // 回执里有别的书的号。
@@ -129,10 +148,39 @@ pub const LIBRARY_TABLES: &[(&str, InPackage)] = &[
     ("snapshot_members", InPackage::LibraryOnly),
     // 只有说明，没有密钥。到了那边要重新填密钥才能用。
     ("model_accounts", InPackage::LibraryOnly),
+    ("search_services", InPackage::LibraryOnly),
+    ("standards", InPackage::LibraryOnly),
+    ("standard_versions", InPackage::LibraryOnly),
+    ("standard_clauses", InPackage::LibraryOnly),
+    ("materials", InPackage::LibraryOnly),
+    ("material_chunks", InPackage::LibraryOnly),
+    ("material_translations", InPackage::LibraryOnly),
+    ("material_index", InPackage::LibraryOnly),
+    ("material_index_data", InPackage::LibraryOnly),
+    ("material_index_idx", InPackage::LibraryOnly),
+    ("material_index_docsize", InPackage::LibraryOnly),
+    ("material_index_config", InPackage::LibraryOnly),
+    ("translation_index", InPackage::LibraryOnly),
+    ("translation_index_data", InPackage::LibraryOnly),
+    ("translation_index_idx", InPackage::LibraryOnly),
+    ("translation_index_docsize", InPackage::LibraryOnly),
+    ("translation_index_config", InPackage::LibraryOnly),
+    // 范例里有别的书的文字。
+    ("exemplars", InPackage::LibraryOnly),
+    ("evaluation_versions", InPackage::LibraryOnly),
+    ("skill_drafts", InPackage::LibraryOnly),
+    ("skill_uses", InPackage::LibraryOnly),
+    ("rule_suggestions", InPackage::LibraryOnly),
+    ("habits", InPackage::LibraryOnly),
+    ("comparisons", InPackage::LibraryOnly),
+    ("release_cards", InPackage::LibraryOnly),
+    ("release_decisions", InPackage::LibraryOnly),
     ("service_runs", InPackage::Never),
     // 断路器数的是这台电脑连出去的错。
     ("failure_counts", InPackage::Never),
     ("quota_snapshots", InPackage::Never),
+    // 官方客户端登录在这台电脑上。
+    ("login_slots", InPackage::Never),
 ];
 
 /// 书库的每一张表。书库里只有这一本书，两种包都整个带上。
@@ -210,6 +258,46 @@ pub const BOOK_TABLES: &[&str] = &[
     "document_versions",
     "document_drafts",
     "scores",
+    "standards",
+    "standard_versions",
+    "standard_clauses",
+    "materials",
+    "material_chunks",
+    "material_translations",
+    "material_index",
+    "material_index_data",
+    "material_index_idx",
+    "material_index_docsize",
+    "material_index_config",
+    "translation_index",
+    "translation_index_data",
+    "translation_index_idx",
+    "translation_index_docsize",
+    "translation_index_config",
+    "document_shelves",
+    "document_checks",
+    "skill_uses",
+    "rule_suggestions",
+    // 沿用别的卷查过的，写的是那本书的号，没有它的字。
+    "claim_verdicts",
+    "claim_evidence",
+    "claim_decisions",
+    "search_tries",
+    "returned_notes",
+    "returned_note_fates",
+    "round_changes",
+    "agreements",
+    "delivery_packages",
+    "delivery_items",
+    "maintenance_records",
+    "conversations",
+    "messages",
+    "conversation_steps",
+    "scenes",
+    "work_files",
+    "proposals",
+    "proposal_fates",
+    "asked_questions",
 ];
 
 /// 包里没有正在做的事：装包时在做的，到了别处都是停下的，要编辑来继续。原来的库不动，照样往下做。
@@ -240,6 +328,13 @@ UPDATE work_orders SET state = 'interrupted', why = '{"kind":"restored"}' WHERE 
 /// 书库从几号格式起才有上面这几张表。升级以后还没有打开过的书是更旧的格式，没有正在做的事；
 /// 包里的它到了那边，打开时自己升级。
 const TASKS_SINCE: u32 = 23;
+
+/// 书库从几号格式起有规范文件和资料。
+const MATERIALS_SINCE: u32 = 31;
+
+/// 规范文件和资料的原件，两种库都有。
+const MATERIAL_ORIGINALS: &str = "SELECT original FROM standard_versions WHERE original IS NOT NULL
+     UNION SELECT original FROM materials WHERE original IS NOT NULL";
 
 /// 每个任务有几次外发，装进包就成了结果不明的。
 const IN_FLIGHT: &str = "
@@ -418,19 +513,21 @@ fn book_snapshot(dir: &DataDir, book: BookId) -> Result<(Snapshot, Vec<digest::H
         let error = ErrorKind::StorageFailed(StorageFailed::UnknownFormat).into();
         return Err(Fault::Damaged(Why::Unreadable, error));
     }
-    let originals = snapshot
-        .connection
-        .prepare(
-            "SELECT original FROM sources
-             UNION SELECT converted FROM sources WHERE converted IS NOT NULL",
-        )
-        .and_then(|mut query| {
-            query
-                .query_map([], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()
-        })
-        .map_err(fault)?;
+    let mut used = "SELECT original FROM sources
+             UNION SELECT converted FROM sources WHERE converted IS NOT NULL"
+        .to_owned();
+    if snapshot.version >= MATERIALS_SINCE {
+        used = format!("{used} UNION {MATERIAL_ORIGINALS}");
+    }
+    let originals = originals(&snapshot.connection, &used).map_err(fault)?;
     Ok((snapshot, originals))
+}
+
+fn originals(connection: &Connection, used: &str) -> rusqlite::Result<Vec<digest::Hash>> {
+    connection
+        .prepare(used)?
+        .query_map([], |row| row.get(0))?
+        .collect()
 }
 
 /// 抄出一本书的库，核完整。返回哪几个任务有几次外发停成了结果不明。
@@ -483,8 +580,9 @@ pub(super) fn take(
     let listed: Vec<(String, String, String)> = library
         .connection
         .prepare(
-            "SELECT id, title, state FROM books
-             WHERE state <> 'preparing' AND (?1 IS NULL OR id = ?1) ORDER BY id",
+            // 本社那一本跟着整库走，不单独备份。
+            "SELECT id, title, state FROM books WHERE state <> 'preparing'
+                 AND (?1 IS NULL OR (id = ?1 AND state <> 'house')) ORDER BY id",
         )
         .and_then(|mut query| {
             query
@@ -552,7 +650,10 @@ pub(super) fn take(
                 unsure.extend(tasks);
                 files.push((name, staged));
                 sources.push((Some(id), book.seq));
-                books.push(included);
+                // 清单的 `books` 是给编辑数本数的，本社那一本不算。
+                if id != BookId::HOUSE {
+                    books.push(included);
+                }
             }
             Err(Fault::Damaged(why, _)) if only.is_none() => {
                 broken.insert(id, why);
@@ -601,6 +702,13 @@ pub(super) fn take(
         let one = wanted.entry(hash).or_default();
         one.0 = true;
         one.1.insert(id);
+    }
+    if only.is_none() {
+        // 本社和书系的资料不是哪本书的。
+        let shared = originals(&library.connection, MATERIAL_ORIGINALS).map_err(unreadable)?;
+        for hash in shared {
+            wanted.entry(hash).or_default().0 = true;
+        }
     }
     let mut others = 0;
     for (hash, (needed, users)) in wanted {
@@ -693,9 +801,16 @@ fn copy(from: &Snapshot, to: &Path, on: &mut On<'_>, progress: Step) -> Result<C
     Ok(copy)
 }
 
-/// 记下来历写到哪里，清掉删过的内容占的空页，核完整，关掉。
+/// 删掉的资料，字还留在全文索引里，整个并一遍才没有。
+const CLEAR_INDEXES: &str = "
+INSERT INTO material_index (material_index) VALUES ('optimize');
+INSERT INTO translation_index (translation_index) VALUES ('optimize');";
+
+/// 记下来历写到哪里，清掉删过的内容留下的和占的空页，核完整，关掉。
 fn finish(copy: Connection, seq: i64) -> Result<(), ServiceError> {
     history::note_copy(&copy, seq)
+        .and_then(|()| copy.table_exists(None, "material_index"))
+        .and_then(|indexed| copy.execute_batch(if indexed { CLEAR_INDEXES } else { "" }))
         .and_then(|()| copy.execute_batch("VACUUM"))
         .and_then(|()| migrate::check(&copy))
         .map_err(not_written)?;
@@ -727,6 +842,7 @@ fn whole_library(
          DELETE FROM service_runs;
          DELETE FROM failure_counts;
          DELETE FROM quota_snapshots;
+         DELETE FROM login_slots;
          DELETE FROM settings WHERE local = 1;
          DELETE FROM books WHERE state = 'preparing';",
     )

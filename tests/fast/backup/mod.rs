@@ -274,12 +274,18 @@ fn a_library_package_holds_everything_but_what_stays_on_this_machine() {
     assert_eq!(files.keys().cloned().collect::<Vec<_>>(), expected);
     for (name, bytes) in &files {
         assert!(!holds(bytes, LOCAL), "{name} 里有只留本机的设置");
+        assert!(!holds(bytes, rows::LOGIN), "{name} 里有这台上的登录");
         assert!(!holds(bytes, "不该进包"));
     }
 
     let into = unpacked(&package);
     let library = Connection::open(into.join("library.sqlite")).unwrap();
-    for local in ["service_runs", "failure_counts", "quota_snapshots"] {
+    for local in [
+        "service_runs",
+        "failure_counts",
+        "quota_snapshots",
+        "login_slots",
+    ] {
         let left = format!("SELECT count(*) FROM {local}");
         assert_eq!(one::<i64>(&library, &left), 0, "{local}");
     }
@@ -338,10 +344,11 @@ fn a_book_package_carries_nothing_of_the_other_book() {
         let files = contents(&package);
         assert_eq!(files.len(), 4, "清单、本社库、书库、原件");
         for (name, bytes) in &files {
-            for text in OWN[other]
-                .iter()
-                .chain(&SHARED)
-                .chain([&LOCAL, &BOOKS[other]])
+            for text in
+                OWN[other]
+                    .iter()
+                    .chain(&SHARED)
+                    .chain([&LOCAL, &BOOKS[other], &rows::LOGIN])
             {
                 assert!(!holds(bytes, text), "{name} 里有 {text}");
             }
@@ -379,7 +386,8 @@ fn a_book_package_carries_nothing_of_the_other_book() {
         }
         assert_eq!(
             one::<i64>(&library, "SELECT count(*) FROM record_history"),
-            4
+            5,
+            "这本书、它的作者、任职、署名和它的书系"
         );
         assert_eq!(
             one::<i64>(&library, "SELECT count(*) FROM legacy_objects"),
@@ -408,6 +416,114 @@ fn a_book_package_carries_nothing_of_the_other_book() {
                 "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'"
             )
         );
+    }
+}
+
+/// 规范文件和资料的原件：书里的跟着书走，本社的只进整库包；用着的一份不在了，和 Word 原件一样要说出来。
+#[test]
+fn the_files_of_standards_and_materials_come_along() {
+    let fixture = Fixture::new();
+    let keep = |text: &str| {
+        let hash = sha256(text.as_bytes());
+        let name = format!("originals/{}", hex(&hash));
+        fs::write(fixture.dir.join(&name), text).unwrap();
+        (name, format!("x'{}'", hex(&hash)))
+    };
+    let (own, own_hash) = keep("书里资料的原件");
+    let (clauses, clauses_hash) = keep("书里规范文件的原件");
+    let (shared, shared_hash) = keep("本社资料的原件");
+    run(
+        &fixture.shelf.book(fixture.books[0]),
+        format!(
+            "UPDATE materials SET original = {own_hash};
+             INSERT INTO standard_versions (id, standard, original) VALUES ('又一版', '规范0', {clauses_hash});"
+        ),
+    );
+    run(
+        fixture.shelf.library(),
+        format!("UPDATE materials SET original = {shared_hash};"),
+    );
+    let packed = |scope: Scope| {
+        let package = fixture.package();
+        fixture.write(scope, &package);
+        let files = contents(&package);
+        [&own, &clauses, &shared].map(|name| files.contains_key(name))
+    };
+    let [first, second] = fixture.books.map(|book| Scope::Book { book });
+    assert_eq!(packed(Scope::Library), [true, true, true]);
+    assert_eq!(packed(first), [true, true, false]);
+    assert_eq!(packed(second), [false, false, false]);
+
+    fs::remove_file(fixture.dir.join(&shared)).unwrap();
+    fs::remove_file(fixture.dir.join(&own)).unwrap();
+    let outcome = fixture.try_write(Scope::Library, &fixture.package(), IfDamaged::Stop);
+    let Outcome::Damaged(damage) = outcome.unwrap() else {
+        panic!("缺了两份原件，没有说");
+    };
+    let lost: Vec<_> = damage
+        .iter()
+        .map(|one| match one {
+            backup::Damage::Original { sha256, books, .. } => {
+                (format!("originals/{sha256}"), books.len())
+            }
+            backup::Damage::Book { .. } => panic!("{one:?}"),
+        })
+        .collect();
+    let mut expected = [(own, 1), (shared, 0)];
+    expected.sort();
+    assert_eq!(lost, expected);
+}
+
+/// 删掉的资料，它的字在包里一处也不留，全文索引里也没有。没有删的照样搜得到。
+#[test]
+fn a_deleted_material_leaves_no_words_in_the_package() {
+    let fixture = Fixture::new();
+    let add = |id: &str, word: &str| {
+        format!(
+            "INSERT INTO materials (id, use_state, title, kind) VALUES ('{id}', 'waiting', '{word}', 'text');
+             INSERT INTO material_chunks (id, material, place, text, words, digest)
+                 VALUES ('{id}块', '{id}', 0, '{word}', '{word}', x'01');
+             INSERT INTO material_translations (id, chunk, language, task, model, text, words)
+                 VALUES ('{id}译', '{id}块', 'zh', '任务0', '模型', '{word}', '{word}');"
+        )
+    };
+    let gone = "zqxjkvanish";
+    let all = [
+        add("留着", "zqxjkremain"),
+        add("删掉", gone),
+        "DELETE FROM materials WHERE id = '删掉'".into(),
+    ];
+    let book = fixture.shelf.book(fixture.books[0]);
+    for sql in all {
+        run(&book, sql.clone());
+        run(fixture.shelf.library(), sql);
+    }
+    for scope in [
+        Scope::Library,
+        Scope::Book {
+            book: fixture.books[0],
+        },
+    ] {
+        let package = fixture.package();
+        fixture.write(scope, &package);
+        for (name, bytes) in contents(&package) {
+            assert!(!holds(&bytes, gone), "{name}");
+        }
+        let into = unpacked(&package);
+        let mut databases = vec![format!("books/{}.sqlite", BOOKS[0])];
+        if scope == Scope::Library {
+            databases.push("library.sqlite".into());
+        }
+        for name in databases {
+            let copy = Connection::open(into.join(name)).unwrap();
+            for index in ["material_index", "translation_index"] {
+                let found = |word: &str| -> i64 {
+                    let sql = format!("SELECT count(*) FROM {index} WHERE {index} MATCH '{word}'");
+                    one(&copy, &sql)
+                };
+                assert_eq!((found("zqxjkremain"), found(gone)), (1, 0), "{index}");
+            }
+        }
     }
 }
 

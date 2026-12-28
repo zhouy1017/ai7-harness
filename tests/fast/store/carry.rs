@@ -315,6 +315,11 @@ fn what_both_machines_did_is_kept_and_merging_twice_changes_nothing() {
     let there = here.copy();
     here.edit(0, &rows::book(8, "这边的字"));
     there.edit(0, &rows::book(9, "那边的字"));
+    let mine = |rows: Vec<(String, String)>| -> Vec<_> {
+        let mine = rows.into_iter().filter(|row| row.1.contains("这边的字"));
+        mine.collect()
+    };
+    let before = mine(contents(&mut here, &book_file()));
     // 从头恢复一遍，在做的先停稳，好逐行比。
     let mut there = there.copy();
     let package = there.backup(Scope::Library);
@@ -324,10 +329,9 @@ fn what_both_machines_did_is_kept_and_merging_twice_changes_nothing() {
     let records = seen.preview.lines.iter();
     let records = records.clone().find(|line| line.what == MergeWhat::Records);
     let added = records.unwrap().added;
-    assert_eq!(
-        added, 5,
-        "预览里数三个任务、一份文档草稿和一份改稿，不数每一条事实"
-    );
+    // 三个任务、文档草稿、改稿、规范文件和它的一版、资料、技能的启用、规则建议、文档的收起和核对、断言的结论和处置、
+    // 交付包、维护记录、对话、一句话、一个工作文件、一条提议。
+    assert_eq!(added, 20, "不数每一条事实");
     here.merge(&package, None);
     let (ours, theirs) = (
         contents(&mut here, &book_file()),
@@ -343,9 +347,7 @@ fn what_both_machines_did_is_kept_and_merging_twice_changes_nothing() {
     for row in &theirs {
         assert!(ours.contains(row), "没有并过来：{row:?}");
     }
-    let mine =
-        |rows: &[(String, String)]| rows.iter().filter(|row| row.1.contains("这边的字")).count();
-    assert_eq!(mine(&ours), 25, "这边自己的一处不少");
+    assert_eq!(mine(ours), before, "这边自己的一处不少");
 
     assert!(!here.preview(&package).changes);
     let back = here.backup(Scope::Library);
