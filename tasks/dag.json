@@ -4627,7 +4627,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model cli:: && cargo test --locked -p ai7-tests --test fast cli_track::",
       "card_path": "tasks/cards/T-447.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-448",
@@ -4657,7 +4657,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
       "card_path": "tasks/cards/T-448.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-449",
@@ -4685,7 +4685,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/framework tests/marks && pnpm --dir web build",
       "card_path": "tasks/cards/T-449.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-450",
@@ -4730,7 +4730,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && python -B tools/novel-tests/run.py daily",
       "card_path": "tasks/cards/T-450.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-451",
@@ -4763,7 +4763,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
       "card_path": "tasks/cards/T-451.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-452",
@@ -4798,7 +4798,21 @@
         "tasks/cards/T-540.md",
         "tasks/cards/T-543.md",
         "tasks/cards/T-308.md",
-        "crates/ai7-runtime/src/lib.rs"
+        "crates/ai7-runtime/src/lib.rs",
+        "crates/ai7-reading/Cargo.toml",
+        "crates/ai7-archive/src/lib.rs",
+        "crates/ai7-archive/src/types.rs",
+        "crates/ai7-archive/src/assess.rs",
+        "crates/ai7-archive/src/refresh.rs",
+        "crates/ai7-text/src/identity.rs",
+        "crates/ai7-text/src/position.rs",
+        "crates/ai7-protocol/src/ids.rs",
+        "crates/ai7-protocol/src/work/keys.rs",
+        "crates/ai7-protocol/src/work/order.rs",
+        "crates/ai7-protocol/src/work/inputs.rs",
+        "crates/ai7-runtime/src/gate/keys.rs",
+        "crates/ai7-runtime/src/gate/mod.rs",
+        "tests/fast/text/novels.rs"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && python -B tools/novel-tests/run.py daily",
       "card_path": "tasks/cards/T-452.md",
