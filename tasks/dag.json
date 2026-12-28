@@ -2781,7 +2781,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
       "card_path": "tasks/cards/T-425.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-428",
