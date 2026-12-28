@@ -371,7 +371,7 @@ fn locked_token(directory: &Path) -> Option<fs::File> {
     #[cfg(unix)]
     let held = {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
         None
     };
     assert!(fs::read(&file).is_err());
