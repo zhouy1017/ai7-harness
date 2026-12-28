@@ -1,6 +1,14 @@
 # Public SampleBooks
 
-The repository admits exactly five manuscript files: `sample1.docx`, and the four public-domain
+## 0.9 新增的离线公版小说
+
+见 [十本小说的版本和指纹](novels/catalog.json) 与 [改稿、参考答案和计分办法](../tools/novels/README.md)。
+这些 UTF-8 底稿仅供离线测试。每本各有两份完整改稿，按书隔离开发集和留出集。
+原有的实调、录制、首次导入和打包范围不变。参见 [0.9 ADR 0023 第 9 条](../docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md)。
+
+## Original five DOCX files
+
+The original provider policy admits exactly five manuscript files: `sample1.docx`, and the four public-domain
 works [ADR 0091](../docs/adr/0091-admit-four-public-domain-works-as-public-samplebooks.md) admits —
 `luxun-zhaohua-xishi.docx` 《朝花夕拾》, `luxun-nahan.docx` 《呐喊》, `liue-laocan-youji.docx`
 《老残游记》 and `wujingzi-rulin-waishi.docx` 《儒林外史》, the long-book case — each by the exact

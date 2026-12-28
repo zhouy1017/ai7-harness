@@ -1,0 +1,445 @@
+{
+  "format": "ai7.fixture-sources/1",
+  "files": [
+    {
+      "path": "pg23818/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23818"
+        ]
+      },
+      "sha256": "bb0ef2e5323bbe208af9de6887f69287f9bdc6c8e32a91144c56eb23625203e8",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23818 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg23818/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23818"
+        ]
+      },
+      "sha256": "1b94308b95280b22f8737d36a478e453d87afe57399db76f57716693f9e90405",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23818 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg23818/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23818"
+        ]
+      },
+      "sha256": "9cd6bad55f2c34e9decbb888663155c5e980acf6ce8b14a413926ea12d9050df",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23818 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg23818/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23818"
+        ]
+      },
+      "sha256": "98f0a57090d66fe320fbc3793f6bbe8e5a088a71b07f8a612c707364bfd02413",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23818 生成 v2 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg23950/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23950"
+        ]
+      },
+      "sha256": "928ab9c75b1f13a153b9000ab079b6022bf5d9942e93cc104e19621804a0ea2e",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23950 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg23950/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23950"
+        ]
+      },
+      "sha256": "d59e0711a8cc6c0ccf3b7d6469a7070c69935943743f50330f7e920ec7240023",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23950 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg23950/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23950"
+        ]
+      },
+      "sha256": "8bc3cbfd7d743e49b90ea7f346c1208ed47b9016a9efe6204f471be6bb2dcf9f",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23950 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg23950/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23950"
+        ]
+      },
+      "sha256": "7c15be8760b7cc37d967e8a6218bc972166f14911fc275395189523d80024a3b",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23950 生成 v2 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg23962/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23962"
+        ]
+      },
+      "sha256": "4c5d3e348ce70b7d9bbc0dcba7607e4b3acfc2bbf34e3562d91e9198be81d30c",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23962 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg23962/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23962"
+        ]
+      },
+      "sha256": "99ef6070e1f9b0b734a75025f97aa43915b05e431efae23747ba35c3944b93b5",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23962 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg23962/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23962"
+        ]
+      },
+      "sha256": "c7f13347736dbd48a2d2ef01146d53f1f6ca199d4b5630afdef83e54bb3a906c",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23962 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg23962/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg23962"
+        ]
+      },
+      "sha256": "dc0ac2ee621c170068d3aad65192a43907fa69755173a810fd320d745070c930",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg23962 生成 v2 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg24042/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24042"
+        ]
+      },
+      "sha256": "6a59ea339dc89da2bc530868ef317ecc2c2c41ee153763f885b72b5df72d7c56",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24042 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg24042/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24042"
+        ]
+      },
+      "sha256": "7c1cd58526648237843ec71545df3ebca8ced01963f62e2aa6171a437b867a9f",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24042 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg24042/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24042"
+        ]
+      },
+      "sha256": "c98dd7c2e3e6d182bcac557d312977f53d0ffa979905897f58f6d94ac6a37a68",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24042 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg24042/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24042"
+        ]
+      },
+      "sha256": "c4055cabe52a923175a93921505521cd0c1568f71d7b286f9d4d4d75baa27683",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24042 生成 v2 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg24099/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24099"
+        ]
+      },
+      "sha256": "a87d938452cb85f233ec361af735e4cdcf5e668468ba6ee6e12197fc6b579f60",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24099 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg24099/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24099"
+        ]
+      },
+      "sha256": "72e46d357274d66206ae39fc7deda07e706134aa435e19b66f91088237b22358",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24099 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg24099/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24099"
+        ]
+      },
+      "sha256": "db1ce39894ab718aa8a0ab95dcf4cf8130f0768c5c77893557bdfd3debbaf46a",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24099 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg24099/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24099"
+        ]
+      },
+      "sha256": "581a9cf8513300606773b5413d19b0db31dcc1a6099463c87436c0ba034d7bff",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24099 生成 v2 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg24141/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24141"
+        ]
+      },
+      "sha256": "9034431917e3f375989066a83375e516f27092a9e03007d85b74d39648a18441",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24141 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg24141/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24141"
+        ]
+      },
+      "sha256": "6d0f6cfb087d36a6e16556544e81aaa4a1f6b5cdef7afb5f8fe092bdede25894",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24141 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg24141/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24141"
+        ]
+      },
+      "sha256": "c76d6e590e6cd358a0b52d3bdb17c857e7cabe14b6200fe1804fa73bd2a5003d",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24141 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg24141/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24141"
+        ]
+      },
+      "sha256": "ec6e330c3d5955996e4e1d5c6f464cd7484577606e6dd35f510339d1dfe21265",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24141 生成 v2 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg24264/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24264"
+        ]
+      },
+      "sha256": "7e5668f336477110cc9f940c5e89daece8ab0bcf03f1acee067df3a5ac0c4ffc",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24264 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg24264/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24264"
+        ]
+      },
+      "sha256": "ad2736d887d9450b6d44414452b5fcc00f52df65a8c7086107f07c163eea5ea5",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24264 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg24264/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24264"
+        ]
+      },
+      "sha256": "c8c1434700e0f881f61e8bf8b69adfa7ff60338d1091b12e4024b3e186ffa4d6",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24264 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg24264/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg24264"
+        ]
+      },
+      "sha256": "ff110353f600c022c207385ec5f9fe6642bcfd5aec1b721dacc1f8510042dc31",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg24264 生成 v2 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg25327/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg25327"
+        ]
+      },
+      "sha256": "3968524a23465b03ea5c018d9b8869b0be4ebac9fe1da753a874070797755758",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg25327 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg25327/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg25327"
+        ]
+      },
+      "sha256": "4a83f821e4cb605f742b003666bd94ef908ea14034f0f56cf2e371d9f6692e33",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg25327 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg25327/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg25327"
+        ]
+      },
+      "sha256": "83319dbb6e6928d81a99e447a0503553e941733f326889179a9ba53ccee740e8",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg25327 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg25327/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg25327"
+        ]
+      },
+      "sha256": "f021e6aa1eedc3c20f34a522d6b9aad71505a40dab48c290ff63bdcb24402f6f",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg25327 生成 v2 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg25376/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg25376"
+        ]
+      },
+      "sha256": "f9042c7119590ecb0988afa5378c3cf91aa73cd730155941218443255baea63e",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg25376 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg25376/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg25376"
+        ]
+      },
+      "sha256": "37f06477d1a92dcb46a1083433ebf64f47bca21d5ed3e51be052d5c20ecfb2c1",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg25376 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg25376/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg25376"
+        ]
+      },
+      "sha256": "ae471e6629240ecc0d16402850673ac63d07eadbd662bfa356e6085bf61e7ddc",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg25376 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg25376/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg25376"
+        ]
+      },
+      "sha256": "df2a0a7e8e30cfc939a18b8ad6e71a45fd1758a3e549a59fb2c351fb3972371d",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg25376 生成 v2 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg26872/v1.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg26872"
+        ]
+      },
+      "sha256": "6c5d68a892b619648249d69b3300f5e8340645cc2e44870ded69d5b491df0c08",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg26872 生成 v1 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg26872/v1.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg26872"
+        ]
+      },
+      "sha256": "f68d8745e99ee76d59b8a14d88e5f98f02e628523aac4451358a942b16119ab9",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg26872 生成 v1 改动答案，仅供离线测试。"
+    },
+    {
+      "path": "pg26872/v2.zip",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg26872"
+        ]
+      },
+      "sha256": "0642c4e9000cdd18bcfd0035facd48efe9228ffebc8e965c00edd2c89e3f37a2",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg26872 生成 v2 完整改稿，仅供离线测试。"
+    },
+    {
+      "path": "pg26872/v2.jsonl",
+      "source": {
+        "kind": "derived",
+        "works": [
+          "pg26872"
+        ]
+      },
+      "sha256": "fb7b1ebe987a26211c01a103cd852bfeb597fd179fd22dd9862b6abfbfb7fa28",
+      "basis": "ADR 0023 第 9 条。用 tools/novels/mutate.py 从 pg26872 生成 v2 改动答案，仅供离线测试。"
+    }
+  ]
+}

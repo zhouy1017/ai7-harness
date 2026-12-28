@@ -11,15 +11,24 @@
 *.rtf
 *.pdf
 
-# `SampleBooks/` admits exactly seven paths: the README, the ADR 0091
-# designation manifest, `sample1.docx` and the four ADR 0091 works. Any other
-# manuscript, derivative, or subdirectory under it is refused, so a file that
-# lands there is never committed by accident. Widening this list is an Owner
-# decision through its own ADR, Issue and pull request.
+# Only the exact files below are admitted (ADR 0023 §9). Keep other paths private.
 /SampleBooks/*
 !/SampleBooks/README.md
 !/SampleBooks/sample1.docx
 !/SampleBooks/public-samplebooks.json
+!/SampleBooks/novels/
+/SampleBooks/novels/**
+!/SampleBooks/novels/catalog.json
+!/SampleBooks/novels/pg23818.txt
+!/SampleBooks/novels/pg23950.txt
+!/SampleBooks/novels/pg23962.txt
+!/SampleBooks/novels/pg24042.txt
+!/SampleBooks/novels/pg24099.txt
+!/SampleBooks/novels/pg24141.txt
+!/SampleBooks/novels/pg24264.txt
+!/SampleBooks/novels/pg25327.txt
+!/SampleBooks/novels/pg25376.txt
+!/SampleBooks/novels/pg26872.txt
 !/SampleBooks/luxun-zhaohua-xishi.docx
 !/SampleBooks/luxun-nahan.docx
 !/SampleBooks/liue-laocan-youji.docx

@@ -1,0 +1,8 @@
+{"id":"pg24042-v2-68","base":"pg24042","version":"v2","set":"dev","origin":"公开样书","decile":1,"cat":"颠倒","para":68,"range":[28,30],"variant_range":[28,30],"old":"知道","new":"道知","expect":"相邻两字次序颠倒，按底稿还原。","evidence":[]}
+{"id":"pg24042-v2-147","base":"pg24042","version":"v2","set":"dev","origin":"公开样书","decile":3,"cat":"漏引号","para":147,"range":[105,106],"variant_range":[105,105],"old":"”","new":"","expect":"本段原本成对的引号少了右半边。","evidence":[]}
+{"id":"pg24042-v2-231","base":"pg24042","version":"v2","set":"dev","origin":"公开样书","decile":4,"cat":"重字","para":231,"range":[67,67],"variant_range":[67,70],"old":"","new":"是多麼","expect":"相邻两份同样的文字有一份是后来多打的。","evidence":[]}
+{"id":"pg24042-v2-293","base":"pg24042","version":"v2","set":"dev","origin":"公开样书","decile":5,"cat":"标点重复","para":293,"range":[72,72],"variant_range":[72,73],"old":"","new":"，","expect":"同一标点多打了一次。","evidence":[]}
+{"id":"pg24042-v2-392","base":"pg24042","version":"v2","set":"dev","origin":"公开样书","decile":6,"cat":"错别字","para":392,"range":[83,85],"variant_range":[83,85],"old":"自己","new":"自已","expect":"核实词中的错字，按底稿恢复。","evidence":[]}
+{"id":"pg24042-v2-480","base":"pg24042","version":"v2","set":"dev","origin":"公开样书","decile":7,"cat":"错别字","para":480,"range":[85,87],"variant_range":[85,87],"old":"什麼","new":"什磨","expect":"核实词中的错字，按底稿恢复。","evidence":[]}
+{"id":"pg24042-v2-605","base":"pg24042","version":"v2","set":"dev","origin":"公开样书","decile":9,"cat":"错别字","para":605,"range":[38,40],"variant_range":[38,40],"old":"什麼","new":"什磨","expect":"核实词中的错字，按底稿恢复。","evidence":[]}
+{"id":"pg24042-v2-700","base":"pg24042","version":"v2","set":"dev","origin":"公开样书","decile":10,"cat":"颠倒","para":700,"range":[28,30],"variant_range":[28,30],"old":"便是","new":"是便","expect":"相邻两字次序颠倒，按底稿还原。","evidence":[]}

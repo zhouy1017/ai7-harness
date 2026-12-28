@@ -39,7 +39,11 @@ ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "ai7.fixture-sources/1"
 MANIFEST = "sources.json"
 
-# 只认这五本（ADR 0023 第 9 条）。摘要写死在这里：把别的稿子粘进样书文件，会被认出来。
+# 原五本可作实调输入。新增的书只能在专属离线目录下作为派生来源。
+sys.path.insert(0, str(ROOT / "tools" / "novels"))
+from edition import verify_files
+
+# ADR 0023 第 9 条。原件摘要固定，不能只信登记文件。
 SAMPLES = {
     "sample1": ("sample1.docx", "b8a3dbde0aa8a1ec7265f9ae3fe47877759e7947c5ab69682cd0a8f424a8d483"),
     "luxun-zhaohua-xishi": ("luxun-zhaohua-xishi.docx", "9d515a2245a158bbbcbdb8139e3877d5ee36437ce25a0924b92516c90f973cc7"),
@@ -101,7 +105,7 @@ def read_manifest(path: Path) -> list:
     return data["files"]
 
 
-def entry_reasons(entry: dict) -> list[str]:
+def entry_reasons(entry: dict, offline=()) -> list[str]:
     """登记的内容本身对不对（不看文件）。"""
     reasons = [f"多了不认识的字段 {k}" for k in sorted(set(entry) - {"path", "source", "sha256", "basis"})]
     if blank(entry.get("basis")):
@@ -121,6 +125,11 @@ def entry_reasons(entry: dict) -> list[str]:
         return reasons
     if not isinstance(works, list) or not works or not all(isinstance(w, str) for w in works):
         return [*reasons, "没写出自哪本公开样书（source.works）"]
+    if offline:
+        book = entry["path"].split("/", 1)[0]
+        if kind != "derived" or works != [book] or book not in offline:
+            reasons.append("离线改稿必须逐本声明派生来源")
+        return reasons
     if unknown := [w for w in works if w not in SAMPLES]:
         reasons.append(f"清单外的书：{'、'.join(unknown)}")
     elif kind == "sample":
@@ -131,7 +140,7 @@ def entry_reasons(entry: dict) -> list[str]:
     return reasons
 
 
-def check_fixture(folder: Path) -> list[tuple[str, list[str]]]:
+def check_fixture(folder: Path, offline=()) -> list[tuple[str, list[str]]]:
     present = files_under(folder)
     if not present:
         return []  # 空目录进不了仓库，不算数
@@ -145,7 +154,7 @@ def check_fixture(folder: Path) -> list[tuple[str, list[str]]]:
         if blank(name):
             results.append((f"{folder.name}/{MANIFEST} 第 {number} 条", ["没写 path"]))
             continue
-        reasons = entry_reasons(entry)
+        reasons = entry_reasons(entry, offline)
         # 只和实际走到的文件名逐字比，所以 ..、绝对路径、反斜杠、大小写不一致都对不上。
         if name == MANIFEST or name not in present:
             reasons.append("登记的文件不在本夹具目录里（相对路径，用 /，大小写要一致）")
@@ -161,7 +170,7 @@ def check_fixture(folder: Path) -> list[tuple[str, list[str]]]:
     return results + [(f"{folder.name}/{n}", [f"来源不明：{MANIFEST} 里没有登记"]) for n in unlisted]
 
 
-def check(fixtures: Path, samples: Path) -> list[tuple[str, list[str]]]:
+def check(fixtures: Path, samples: Path, offline=()) -> list[tuple[str, list[str]]]:
     """返回 (项目, 拒绝原因)；原因为空表示通过。只读，不写任何文件。"""
     results = [
         (f"SampleBooks/{name}", ["样书文件和认定的摘要不一致，被改过"])
@@ -176,7 +185,7 @@ def check(fixtures: Path, samples: Path) -> list[tuple[str, list[str]]]:
         if is_link(child) or not child.is_dir():
             results.append((child.name, ["根目录下只放夹具目录，不直接放文件或链接"]))
         else:
-            results += check_fixture(child)
+            results += check_fixture(child, offline if child.name == "novels" else ())
     return results
 
 
@@ -287,7 +296,12 @@ def selftest() -> int:
 def main() -> int:
     if sys.argv[1:] == ["--selftest"]:
         return selftest()
-    results = check(ROOT / "tests" / "fixtures09", ROOT / "SampleBooks")
+    try:
+        offline = verify_files()
+    except (OSError, ValueError) as error:
+        print(f"离线公版小说拒绝准入：{error}", file=sys.stderr)
+        return 1
+    results = check(ROOT / "tests" / "fixtures09", ROOT / "SampleBooks", offline)
     bad = 0
     for item, reasons in results:
         if reasons:
