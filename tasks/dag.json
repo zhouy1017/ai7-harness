@@ -1890,7 +1890,8 @@
       "depends_on": [
         "T-230",
         "T-232",
-        "T-400"
+        "T-400",
+        "T-449"
       ],
       "allowed_write_paths": [
         "crates/ai7-manuscript/src/books/**",
@@ -3130,7 +3131,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-425",
-        "T-446"
+        "T-446",
+        "T-450"
       ],
       "allowed_write_paths": [
         "crates/ai7-text/**",
@@ -3810,7 +3812,8 @@
         "T-416",
         "T-439",
         "T-501",
-        "T-446"
+        "T-446",
+        "T-452"
       ],
       "allowed_write_paths": [
         "crates/ai7-manuscript/src/returned/**",
@@ -3826,7 +3829,8 @@
         "docs/0.9/srs/functions-a.md#FR-REV-068",
         "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
         "docs/0.9/research/01-chunking-and-grounding.md#§返稿配对",
-        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+        "docs/0.9/research/00-selection-proposal.md#§落地约定",
+        "governance/assumptions.md#~194. 返稿确认,~195. 新版本"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript returned:: && cargo test --locked -p ai7-tests --test fast returned::",
       "card_path": "tasks/cards/T-540.md",
@@ -3898,7 +3902,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-452"
       ],
       "allowed_write_paths": [
         "web/src/pages/returned/**",
@@ -3909,7 +3914,8 @@
       "read_only_refs": [
         "docs/0.9/srs/functions-a.md#§F-REV-06",
         "docs/0.9/srs/functions-a.md#§F-REV-03",
-        "docs/0.9/srs/functions-a.md#FR-TSK-036"
+        "docs/0.9/srs/functions-a.md#FR-TSK-036",
+        "governance/assumptions.md#~194. 返稿确认,~195. 新版本"
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/returned && pnpm --dir web exec playwright test --project=chromium tests/factcheck",
       "card_path": "tasks/cards/T-543.md",
@@ -3981,7 +3987,8 @@
         "T-500",
         "T-402",
         "T-501",
-        "T-559"
+        "T-559",
+        "T-447"
       ],
       "allowed_write_paths": [
         "crates/ai7-model/src/cli/**",
@@ -4600,6 +4607,198 @@
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && python -B tools/novel-tests/run.py daily",
       "card_path": "tasks/cards/T-446.md",
       "status": "done"
+    },
+    {
+      "id": "T-447",
+      "title": "修复 Unix 权限夹具的静态检查",
+      "phase": "r4e_models_settings",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-559"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-model/src/cli/tests/seats.rs"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~193. Owner,~196. 远端",
+        "tasks/cards/T-559.md"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-model cli:: && cargo test --locked -p ai7-tests --test fast cli_track::",
+      "card_path": "tasks/cards/T-447.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-448",
+      "title": "恢复十万段返稿的默认计时预算",
+      "phase": "r4d_returned_factcheck",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-446"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/returned/**",
+        "tests/fast/returned_calc/**"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~187. T-439,~193. Owner,~194. 返稿确认,~195. 新版本",
+        "docs/0.9/srs/functions-a.md#FR-REV-063,FR-REV-064,FR-REV-066,FR-REV-067,FR-REV-068",
+        "docs/0.9/adr/0012-archive-refresh-rules.md",
+        "tasks/cards/T-439.md",
+        "tasks/cards/T-446.md",
+        "crates/ai7-reading/src/lib.rs",
+        "crates/ai7-text/src/lib.rs",
+        "Cargo.toml",
+        "tests/Cargo.toml",
+        "tools/novel-tests/README.md",
+        "governance/assumptions.md#~193. Owner,~196. 远端"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
+      "card_path": "tasks/cards/T-448.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-449",
+      "title": "稳定大量标记下的输入和组字响应",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-232",
+        "T-400"
+      ],
+      "allowed_write_paths": [
+        "web/src/pages/manuscript/**",
+        "web/src/features/marks/**",
+        "web/tests/framework/**",
+        "web/tests/marks/**"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~193. Owner,~196. 远端",
+        "docs/0.9/srs/quality.md#§NFR-PERF-02",
+        "tasks/cards/T-205.md",
+        "tasks/cards/T-207.md",
+        "web/playwright.config.ts",
+        "web/package.json"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/framework tests/marks && pnpm --dir web build",
+      "card_path": "tasks/cards/T-449.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-450",
+      "title": "区分改稿的原件、复制件和摘录",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-446",
+        "T-448"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-text/src/**",
+        "tests/fast/text/**",
+        "tools/novel-tests/**"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~187. T-439,~193. Owner,~194. 返稿确认,~195. 新版本",
+        "tools/novel-tests/README.md",
+        "governance/assumptions.md#~190. T-446,~187. T-439",
+        "docs/0.9/research/01-chunking-and-grounding.md#§返稿配对",
+        "docs/0.9/srs/functions-a.md#FR-REV-063,FR-REV-064,FR-REV-066",
+        "tasks/cards/T-425.md",
+        "tasks/cards/T-439.md",
+        "tasks/cards/T-308.md",
+        "tests/fixtures09/text/README.md",
+        "tests/fast/main.rs",
+        "tests/Cargo.toml",
+        "crates/ai7-lab/src/score.rs",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2",
+        "SampleBooks/novels/catalog.json",
+        "tools/novels/README.md",
+        "tools/novels/edition.py",
+        "tools/novels/check.py",
+        "tests/fixtures09/novels/sources.json",
+        "crates/ai7-text/Cargo.toml",
+        "crates/ai7-reading/src/lib.rs",
+        "crates/ai7-rules/src/lib.rs",
+        "Cargo.toml",
+        "tests/fast/support/lib.rs",
+        "tests/fast/word_export/round_trip.rs"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && python -B tools/novel-tests/run.py daily",
+      "card_path": "tasks/cards/T-450.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-451",
+      "title": "三方对照只加字建议与作者返稿",
+      "phase": "r4d_returned_factcheck",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-448"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/returned/**",
+        "tests/fast/returned_calc/**"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~187. T-439,~193. Owner,~194. 返稿确认,~195. 新版本",
+        "docs/0.9/srs/functions-a.md#FR-REV-063,FR-REV-064,FR-REV-066,FR-REV-067,FR-REV-068",
+        "docs/0.9/adr/0012-archive-refresh-rules.md",
+        "tasks/cards/T-439.md",
+        "tasks/cards/T-446.md",
+        "crates/ai7-reading/src/lib.rs",
+        "crates/ai7-text/src/lib.rs",
+        "Cargo.toml",
+        "tests/Cargo.toml",
+        "tools/novel-tests/README.md",
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
+        "crates/ai7-text/src/pair.rs"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
+      "card_path": "tasks/cards/T-451.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-452",
+      "title": "按组确认返稿和只复用确定相同的模型产物",
+      "phase": "r4d_returned_factcheck",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-450",
+        "T-451"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/returned/**",
+        "tests/fast/returned_calc/**",
+        "tools/novel-tests/**"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~187. T-439,~193. Owner,~194. 返稿确认,~195. 新版本",
+        "docs/0.9/srs/functions-a.md#FR-REV-063,FR-REV-064,FR-REV-066,FR-REV-067,FR-REV-068",
+        "docs/0.9/adr/0012-archive-refresh-rules.md",
+        "tasks/cards/T-439.md",
+        "tasks/cards/T-446.md",
+        "crates/ai7-reading/src/lib.rs",
+        "crates/ai7-text/src/lib.rs",
+        "Cargo.toml",
+        "tests/Cargo.toml",
+        "tools/novel-tests/README.md",
+        "docs/0.9/srs/quality.md#§NFR-COST-02",
+        "docs/0.9/srs/functions-a.md#FR-REV-065,FR-REV-130",
+        "tasks/cards/T-540.md",
+        "tasks/cards/T-543.md",
+        "tasks/cards/T-308.md",
+        "crates/ai7-text/src/pair.rs",
+        "crates/ai7-runtime/src/lib.rs"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && python -B tools/novel-tests/run.py daily",
+      "card_path": "tasks/cards/T-452.md",
+      "status": "pending"
     }
   ]
 }
