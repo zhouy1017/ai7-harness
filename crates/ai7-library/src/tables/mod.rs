@@ -281,22 +281,25 @@ fn continues(rows: &[Vec<String>], at: usize, numbered_table: bool) -> bool {
         || (!direction::has_cue(&line) && CONDITIONS.iter().any(|word| line.contains(word)))
 }
 
-/// 一行连同它的续行。
-struct Group {
-    rows: std::ops::Range<usize>,
-    text: String,
-    /// 行首序号占几个字节，是几号。
-    number: Option<(usize, u32)>,
-}
-
-fn groups(rows: &[Vec<String>]) -> Vec<Group> {
+/// 整张表带不带序号。
+fn numbered_table(rows: &[Vec<String>]) -> bool {
     let lines: Vec<String> = rows.iter().map(|row| row.join("\t")).collect();
     let with_numbers = lines
         .iter()
         .filter(|one| direction::numbered(one).is_some())
         .count();
     let filled = lines.iter().filter(|one| !one.trim().is_empty()).count();
-    let numbered_table = with_numbers >= 2 && with_numbers * 2 >= filled;
+    with_numbers >= 2 && with_numbers * 2 >= filled
+}
+
+/// 一行连同它的续行。
+struct Group {
+    rows: std::ops::Range<usize>,
+    text: String,
+}
+
+fn groups(rows: &[Vec<String>], numbered_table: bool) -> Vec<Group> {
+    let lines: Vec<String> = rows.iter().map(|row| row.join("\t")).collect();
     let mut groups: Vec<Group> = Vec::new();
     for (at, line) in lines.iter().enumerate() {
         match groups.last_mut() {
@@ -308,7 +311,6 @@ fn groups(rows: &[Vec<String>]) -> Vec<Group> {
             _ => groups.push(Group {
                 rows: at..at + 1,
                 text: line.clone(),
-                number: direction::numbered(line),
             }),
         }
     }
@@ -323,12 +325,12 @@ struct Checked {
     trouble: Option<RowTrouble>,
 }
 
-fn check(group: &Group, reversed: bool, proposals: &[&Proposal]) -> Checked {
+fn check(group: &Group, numbered_table: bool, reversed: bool, proposals: &[&Proposal]) -> Checked {
     let row = number(group.rows.start);
     let mut checked = Checked::default();
     let mut spans = Vec::new();
     for one in proposals {
-        let (wrong, right) = (one.wrong.trim(), one.right.trim());
+        let (wrong, right) = (regular::bare(&one.wrong), regular::bare(&one.right));
         let trouble = if wrong.is_empty() {
             Some(RowTrouble::NoWrong)
         } else if right.is_empty() {
@@ -340,16 +342,13 @@ fn check(group: &Group, reversed: bool, proposals: &[&Proposal]) -> Checked {
             checked.trouble = trouble;
             continue;
         }
-        let arrow = ["→", "⇒", "->", "=>"]
-            .iter()
-            .any(|arrow| group.text.contains(arrow));
         let found = direction::find(&group.text, wrong, right, &one.evidence)
-            // 写法里带着括号、标点、“除外”的，是把条件抄进来了，照它改会写坏稿子。
-            .filter(|_| regular::clean(wrong) && regular::clean(right))
-            // 反过来也对得上的，原行自己打架。
-            .filter(|_| {
+            // 写法里带着括号、标点、附注、条件的，照它改会写坏稿子。
+            .filter(|_| regular::usable(wrong, right))
+            // 反过来也对得上的，原行自己打架。表里写着可能反着用时，只靠约定的凭据不算数。
+            .filter(|found| {
                 let back = direction::find(&group.text, right, wrong, &one.evidence);
-                back.is_none() && !(reversed && arrow)
+                back.is_none() && !(reversed && found.strength == Strength::Weak)
             });
         match found {
             Some(found) => {
@@ -370,7 +369,7 @@ fn check(group: &Group, reversed: bool, proposals: &[&Proposal]) -> Checked {
             }),
         }
     }
-    let skip = group.number.map_or(0, |one| one.0);
+    let skip = direction::marker(&group.text, numbered_table);
     if direction::says_more(&group.text, &spans, skip) {
         let held = checked.entries.drain(..).map(|one| Pending {
             row: one.row,
@@ -440,7 +439,8 @@ pub fn arrange(rows: &[Vec<String>], progress: &Progress) -> Arranged {
         }
     } else {
         finished = next(rows, progress).is_none();
-        groups = self::groups(rows);
+        let numbered = numbered_table(rows);
+        groups = self::groups(rows, numbered);
         let reversed = direction::arrows_reversed(rows);
         let mut by_row: BTreeMap<u32, Vec<&Proposal>> = BTreeMap::new();
         for one in progress.batches.iter().flat_map(|batch| &batch.proposals) {
@@ -460,7 +460,7 @@ pub fn arrange(rows: &[Vec<String>], progress: &Progress) -> Arranged {
                 }
             }
             if let Some(proposals) = by_row.get(&row) {
-                let checked = check(group, reversed, proposals);
+                let checked = check(group, numbered, reversed, proposals);
                 entries.extend(checked.entries);
                 pending.extend(checked.pending);
                 if let Some(trouble) = checked.trouble {

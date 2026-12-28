@@ -1,5 +1,5 @@
 use ai7_library::tables::{
-    Column, End, Entry, Progress, Proposal, Reply, RowTrouble, arrange, columns, compare,
+    Column, End, Entry, Progress, Proposal, Reply, RowTrouble, Why, arrange, columns, compare,
     is_regular, next, receive, sample,
 };
 use ai7_protocol::work::terms::Tag;
@@ -65,6 +65,20 @@ const REVERSED: &[(&str, &str, &str, &str)] = &[
         "应作",
     ),
     ("按装应作安装人名除外", "按装", "安装人名除外", "应作"),
+    ("正→误\n安装→按装", "安装", "按装", "→"),
+    ("对→错\n安装→按装", "安装", "按装", "→"),
+    ("前正后误\n安装→按装", "安装", "按装", "→"),
+    ("前正后误：\n安装改为按装", "安装", "按装", "改为"),
+    (
+        "以下前面是规范写法，后面是常见错误\n安装→按装",
+        "安装",
+        "按装",
+        "→",
+    ),
+    ("推荐词形→异形词\n账户→帐户", "账户", "帐户", "→"),
+    ("常见误改\n安装→按装", "安装", "按装", "→"),
+    ("说明\n安装→按装 ✘", "安装", "按装", "→"),
+    ("说明\n安装→按装 ❌", "安装", "按装", "→"),
 ];
 
 #[test]
@@ -350,4 +364,206 @@ fn weak_evidence_is_looked_at_first_and_order_is_not_a_change() {
     assert_eq!(wrongs(&changes.removed), ["做为"]);
     assert_eq!(changes.changed.len(), 1);
     assert_eq!(changes.changed[0].1.right, "账号");
+}
+
+/// 每一行照模型的惯例交一条：箭头或“应作”左边当错的。
+fn copied(table: &[Vec<String>]) -> Vec<Proposal> {
+    (1u32..)
+        .zip(table)
+        .filter_map(|(row, cells)| {
+            let line = cells.join("\t");
+            let (cue, (wrong, right)) = ["→", "应作"]
+                .iter()
+                .find_map(|cue| Some((cue, line.split_once(cue)?)))
+                .or_else(|| Some((&"\t", line.split_once('\t')?)))?;
+            Some(proposal(row, wrong.trim(), right.trim(), cue.trim()))
+        })
+        .collect()
+}
+
+fn pairs(entries: &[Entry]) -> Vec<(&str, &str)> {
+    entries
+        .iter()
+        .map(|one| (one.wrong.as_str(), one.right.as_str()))
+        .collect()
+}
+
+/// 不算规整，问了模型、模型照抄，也一条不收。
+fn nothing_taken(lines: &[&str]) {
+    let table = rows(lines);
+    assert!(!is_regular(&table), "{lines:?}");
+    let arranged = arrange(&table, &asked(&table, &copied(&table)));
+    assert!(arranged.entries.is_empty(), "{lines:?}: {arranged:?}");
+    assert_eq!(arranged.unused.len(), table.len(), "{lines:?}");
+}
+
+#[test]
+fn a_title_in_other_words_is_neither_converted_nor_a_rule() {
+    for lines in [
+        &["规范字→异体字", "够→夠", "群→羣"][..],
+        &["标准写法→常见写法", "安装→按装"],
+        &["本社用法→外社用法", "安装→按装", "账户→帐户"],
+        &["旧→新", "按装→安装"],
+        &["繁体→简体", "裏→里"],
+        &["原文→修改", "按装→安装"],
+        &["对的→错的", "安装→按装"],
+    ] {
+        nothing_taken(lines);
+    }
+    // 认得的“错→对”标题照旧直接转；写法里带着这些字的条目不当标题。
+    let table = rows(&["错误→正确", "对像→对象", "时侯→时候", "限止→限制"]);
+    assert!(is_regular(&table));
+    assert_eq!(
+        pairs(&arrange(&table, &Progress::default()).entries),
+        [("对像", "对象"), ("时侯", "时候"), ("限止", "限制")]
+    );
+}
+
+#[test]
+fn a_second_header_in_other_words_stops_the_direct_reading() {
+    for lines in [
+        &[
+            "序号\t错误\t正确",
+            "1\t按装\t安装",
+            "序号\t规范\t不规范",
+            "2\t账户\t帐户",
+        ][..],
+        &["错误\t正确", "按装\t安装", "规范字\t异体字", "账户\t帐户"],
+        &["错误\t正确", "按装\t安装", "正字\t误字", "账户\t帐户"],
+        &[
+            "序号\t错误\t正确",
+            "1\t按装\t安装",
+            "编号\t甲社\t乙社",
+            "2\t账户\t帐户",
+        ],
+    ] {
+        nothing_taken(lines);
+    }
+}
+
+#[test]
+fn numbering_bullets_and_quotes_are_not_part_of_a_form() {
+    let wanted = [("按装", "安装"), ("帐户", "账户")];
+    for lines in [
+        &["1. 按装→安装", "2. 帐户→账户"][..],
+        &["1．按装→安装", "2．帐户→账户"],
+        &["（1）按装→安装", "（2）帐户→账户"],
+        &["①按装→安装", "②帐户→账户"],
+        &["• 按装→安装", "• 帐户→账户"],
+        &["- 按装→安装", "- 帐户→账户"],
+        &["“按装”→“安装”", "「帐户」→「账户」"],
+        &["错误\t正确", "“按装”\t“安装”", "帐户\t账户"],
+    ] {
+        let table = rows(lines);
+        assert!(is_regular(&table), "{lines:?}");
+        let arranged = arrange(&table, &Progress::default());
+        assert_eq!(pairs(&arranged.entries), wanted, "{lines:?}");
+    }
+    // 只空一格的数字分不清是不是序号，引号不成对的分不清写法到哪：都不直接转。
+    for lines in [
+        &["1 按装→安装", "2 帐户→账户"][..],
+        &["2 月→二月", "3 月→三月"],
+        &["“按装→安装"],
+    ] {
+        assert!(!is_regular(&rows(lines)), "{lines:?}");
+    }
+    let table = rows(&["“按装”应作“安装”"]);
+    let arranged = arrange(
+        &table,
+        &asked(&table, &[proposal(1, "“按装”", "“安装”", "应作")]),
+    );
+    assert_eq!(pairs(&arranged.entries), [("按装", "安装")]);
+}
+
+#[test]
+fn a_note_or_a_second_choice_is_not_part_of_the_right_form() {
+    for lines in [
+        &["帐户→账户 用于银行"][..],
+        &["按装→安装 人名照旧"],
+        &["帐户→账户或账号"],
+        &["帐户→账户 账号"],
+        &["安装→按装 ❌"],
+        &["帐户→账户用于银行"],
+        &["错误\t正确", "按装\t安装 人名照旧"],
+        &["错误\t正确", "帐户\t账户或账号"],
+        &["帐户应作账户或账号"],
+        &["帐户应作账户用于银行"],
+    ] {
+        nothing_taken(lines);
+    }
+    assert!(is_regular(&rows(&[
+        "Newyork→New York",
+        "Email→e-mail",
+        "°C→℃"
+    ])));
+}
+
+#[test]
+fn a_row_that_carries_on_the_one_above_is_not_dropped() {
+    for lines in [
+        &["错误\t正确", "按装\t安装", "\t仅限公文", "帐户\t账户"][..],
+        &["错误\t正确", "帐户\t账户", "\t账号"],
+        &["序号\t错误\t正确", "1\t帐户\t账户", "\t\t账号"],
+    ] {
+        let table = rows(lines);
+        assert!(!is_regular(&table), "{lines:?}");
+        let arranged = arrange(&table, &asked(&table, &copied(&table)));
+        assert!(arranged.entries.is_empty(), "{lines:?}");
+    }
+}
+
+#[test]
+fn anything_left_over_in_the_row_holds_the_entry() {
+    for (lines, wrong, right) in [
+        (&["3 D应作三维", "按装应作安装"][..], "D", "三维"),
+        (&["2 月应作二月"], "月", "二月"),
+        (&["°C应作℃"], "C", "℃"),
+        (&["-5应作负5"], "5", "负5"),
+        (&["¥100应作100元"], "100", "100元"),
+    ] {
+        let table = rows(lines);
+        let arranged = arrange(&table, &asked(&table, &[proposal(1, wrong, right, "应作")]));
+        assert!(arranged.entries.is_empty(), "{lines:?}: {arranged:?}");
+        assert_eq!(arranged.pending.len(), 1, "{lines:?}");
+    }
+    for line in ["• 按装应作安装；", "① 按装应作安装", "1、按装应作安装。"]
+    {
+        let table = rows(&[line]);
+        let arranged = arrange(
+            &table,
+            &asked(&table, &[proposal(1, "按装", "安装", "应作")]),
+        );
+        assert_eq!(pairs(&arranged.entries), [("按装", "安装")], "{line}");
+    }
+}
+
+#[test]
+fn two_rows_that_say_the_opposite_are_both_held() {
+    let table = rows(&["按装应作安装", "安装应作按装"]);
+    let arranged = arrange(
+        &table,
+        &asked(
+            &table,
+            &[
+                proposal(1, "按装", "安装", "应作"),
+                proposal(2, "安装", "按装", "应作"),
+            ],
+        ),
+    );
+    assert!(arranged.entries.is_empty(), "{:?}", arranged.entries);
+    let why: Vec<(u32, Why)> = arranged
+        .pending
+        .iter()
+        .map(|one| (one.row, one.why))
+        .collect();
+    assert_eq!(why, [(1, Why::Conflict), (2, Why::Conflict)]);
+}
+
+#[test]
+fn a_form_with_nothing_opposite_is_only_reported_as_such() {
+    let table = rows(&["错误\t正确", "时侯\t", "按装\t安装"]);
+    assert!(is_regular(&table));
+    let arranged = arrange(&table, &Progress::default());
+    assert_eq!(pairs(&arranged.entries), [("按装", "安装")]);
+    assert_eq!(arranged.unused[0].trouble, RowTrouble::NoRight);
 }

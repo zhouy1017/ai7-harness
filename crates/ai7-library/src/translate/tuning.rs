@@ -14,6 +14,15 @@ pub(super) const RATIO_FROM_CHARS: usize = 80;
 /// 长度比低于中位数的百分之几算短，高于百分之几算长。
 pub(super) const RATIO_LOW_PERCENT: usize = 50;
 pub(super) const RATIO_HIGH_PERCENT: usize = 200;
+/// 够长的段，译文字数不到原文的百分之几就算漏，不看别的段：汉字、假名的原文和拼音文字的原文。
+pub(super) const FLOOR_IDEOGRAPHIC_PERCENT: usize = 30;
+pub(super) const FLOOR_ALPHABETIC_PERCENT: usize = 15;
+/// 译文里的假名达到这么多个算没翻；不到这么多、但不少于下一个数且占比过线的也算。
+pub(super) const KANA_CHARS: usize = 10;
+pub(super) const KANA_FEW: usize = 5;
+pub(super) const KANA_PERCENT: usize = 30;
+/// 书目里小写开头的词最多占百分之几，再多就是正文。
+pub(super) const BIBLIOGRAPHY_LOWERCASE_PERCENT: usize = 30;
 /// 译文里连着这么多个字没有汉字，算大段没翻。
 pub(super) const FOREIGN_RUN_CHARS: usize = 60;
 /// 原文有这么多个字母、译文一个汉字也没有，算没翻。

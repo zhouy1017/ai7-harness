@@ -3,7 +3,7 @@
 //! 只认三类写法：凭据词夹在中间（“错应作对”“对不作错”），记号跟在后面（“错（误）对（正）”），
 //! 标签写在前面（“误：错 正：对”）。两个写法要紧挨着凭据，前后不能贴着别的字。
 
-use super::{Strength, tuning::*};
+use super::{Column, Strength, regular, tuning::*};
 
 #[derive(Clone, Copy)]
 enum Token<'a> {
@@ -154,7 +154,30 @@ pub(super) fn find(text: &str, wrong: &str, right: &str, evidence: &str) -> Opti
     None
 }
 
-/// 表里有没有说明箭头是反着用的。
+const ARROWS: [&str; 4] = ["→", "⇒", "->", "=>"];
+
+/// 这一行是不是在举一个条目：有凭据，凭据后面还跟着字。
+fn states_a_pair(line: &str) -> bool {
+    FORWARD
+        .iter()
+        .chain(&REVERSE)
+        .chain(&WRONG_MARKS)
+        .chain(LABELS.iter().map(|one| &one.0))
+        .any(|cue| {
+            line.split_once(cue)
+                .is_some_and(|one| one.1.chars().any(char::is_alphanumeric))
+        })
+}
+
+/// 各列写明了、而且错的在前的表头。
+fn column_header(row: &[String]) -> bool {
+    let found = regular::columns(row);
+    let at = |column| found.iter().position(|&one| one == column);
+    !found.contains(&Column::Unsure)
+        && matches!((at(Column::Wrong), at(Column::Right)), (Some(wrong), Some(right)) if wrong < right)
+}
+
+/// 表里有没有写着箭头一类的约定可能是反着用的：图例，或认不出的标题。
 pub(super) fn arrows_reversed(rows: &[Vec<String>]) -> bool {
     let has = |text: &str, words: &[&str]| words.iter().any(|word| text.contains(word));
     rows.iter().any(|row| {
@@ -164,22 +187,56 @@ pub(super) fn arrows_reversed(rows: &[Vec<String>]) -> bool {
         if line.contains("箭头") || (legend && has(&line, &["正", "对", "误", "错"])) {
             return true;
         }
-        ["→", "⇒", "->", "=>"].iter().any(|arrow| {
-            line.split_once(arrow).is_some_and(|(left, right)| {
-                has(left, &["正确", "规范", "推荐", "现写", "应"])
-                    && has(right, &["错", "误", "不", "原", "旧"])
-            })
-        })
+        let sides = ARROWS
+            .iter()
+            .find_map(|arrow| line[marker(&line, false)..].split_once(arrow))
+            .map(|(left, right)| (regular::bare(left), regular::bare(right)));
+        if let Some((left, right)) = sides {
+            if has(left, &["正确", "规范", "推荐", "现写", "应"])
+                && has(right, &["错", "误", "不", "原", "旧"])
+            {
+                return true;
+            }
+            if regular::titled(left) && regular::titled(right) {
+                return !regular::heading(left, right);
+            }
+        }
+        !column_header(row) && !states_a_pair(&line) && has(&line, &LEGEND)
     })
 }
 
 /// 原行里除了对上的几处和行首的序号，有没有别的话或别的记号。
-pub(super) fn says_more(text: &str, spans: &[(usize, usize)], number: usize) -> bool {
+pub(super) fn says_more(text: &str, spans: &[(usize, usize)], skip: usize) -> bool {
     text.char_indices().any(|(at, one)| {
-        at >= number
+        at >= skip
             && !spans.iter().any(|&(from, to)| from <= at && at < to)
-            && (one.is_alphanumeric() || "→←⇒⇐×√✓✗><=".contains(one))
+            && !one.is_whitespace()
+            && !HARMLESS.contains(one)
     })
+}
+
+/// 行首的序号或项目符号占几个字节，不是内容。只空一格的数字（“2 月”）要整张表带序号才算。
+pub(super) fn marker(text: &str, numbered_table: bool) -> usize {
+    if let Some((length, _)) = numbered(text) {
+        let punctuated = text[..length].ends_with(['.', '、', '）', ')', '．']);
+        return if punctuated || numbered_table {
+            length
+        } else {
+            0
+        };
+    }
+    let rest = text.trim_start();
+    let mut chars = rest.chars();
+    let bulleted = match chars.next() {
+        Some('\u{2460}'..='\u{24ff}' | '\u{2776}'..='\u{2793}') => true,
+        Some('-' | '*') => chars.next().is_some_and(char::is_whitespace),
+        Some(one) => BULLETS.contains(one),
+        None => false,
+    };
+    match rest.chars().next() {
+        Some(one) if bulleted => text.len() - rest.len() + one.len_utf8(),
+        _ => 0,
+    }
 }
 
 /// 行首的序号：占几个字节，是几号。
@@ -194,7 +251,7 @@ pub(super) fn numbered(text: &str) -> Option<(usize, u32)> {
     let after = &rest[digits..];
     let end = after.strip_prefix(['.', '、', '）', ')', '\t', ' ', '．'])?;
     // “3.5 亿”不是序号。
-    if after.starts_with('.') && end.starts_with(|one: char| one.is_ascii_digit()) {
+    if after.starts_with(['.', '．']) && end.starts_with(|one: char| one.is_ascii_digit()) {
         return None;
     }
     Some((text.len() - end.len(), number))

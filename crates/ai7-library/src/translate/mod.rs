@@ -227,8 +227,11 @@ pub fn receive(
         End::CutOff => &reply.items[..reply.items.len().saturating_sub(1)],
         End::Refused => &[],
     };
-    // 多出没发过的段号，多半是拆了段或错了位，整批都不能认准。
-    let misaligned = items.iter().any(|(label, _)| !sent.contains(label));
+    // 多出没发过的段号，多半是拆了段；正常写完却缺了末尾的号，多半是并了段、后面往前挪了。
+    // 两种都错了位，整批都不能认准。中间缺号的没挪位，只重发缺的。
+    let given = |wanted: &String| items.iter().any(|(label, _)| label == wanted);
+    let misaligned = items.iter().any(|(label, _)| !sent.contains(label))
+        || (reply.end == End::Done && sent.last().is_some_and(|last| !given(last)));
     for label in sent {
         let mut given = items.iter().filter(|(one, _)| one == label);
         // 同一个号给了两次，不知道哪个对。
@@ -281,13 +284,9 @@ pub struct Line {
 }
 
 impl Line {
-    /// 有译文，而且没有漏或没翻的迹象。数字、专名的疑问另外标着。
+    /// 有译文，而且没有会引起重发的疑问。只有专名的疑问可以算完成。
     pub fn complete(&self) -> bool {
-        self.translation.is_some()
-            && !self
-                .doubts
-                .iter()
-                .any(|one| matches!(one, Doubt::Missing | Doubt::Untranslated | Doubt::Repeated))
+        self.translation.is_some() && !resends(&self.doubts)
     }
 }
 

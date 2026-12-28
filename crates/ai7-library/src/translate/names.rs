@@ -2,7 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Name, tuning::NAME_TIMES};
+use super::{
+    Name,
+    check::{chinese, kana},
+    tuning::NAME_TIMES,
+};
 
 /// 句首常见、单独不成名称的词。
 const STOPWORDS: [&str; 34] = [
@@ -81,11 +85,24 @@ fn phrases(text: &str) -> Vec<String> {
     found
 }
 
-/// 一个名称在原文里出现了没有。前后贴着字母数字的不算。
+/// 靠空格分词的文字（拉丁、西里尔一类）里的字母数字。汉字、假名、谚文不是。
+fn spaced(one: char) -> bool {
+    let hangul =
+        matches!(one, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7af}');
+    one.is_alphanumeric() && !hangul && !chinese(one) && !kana(one) && one != 'ー' && one != '々'
+}
+
+/// 一个名称在原文里出现了没有。西文名称前后贴着西文字母数字的不算（“Ann”不是“Annex”）；
+/// 日文、韩文里助词紧贴着人名，名称是这类文字的直接找。
 pub(super) fn occurs(text: &str, name: &str) -> bool {
-    let edge = |one: Option<char>| !one.is_some_and(char::is_alphanumeric);
+    let glued =
+        |own: Option<char>, next: Option<char>| own.is_some_and(spaced) && next.is_some_and(spaced);
     !name.is_empty()
         && text.match_indices(name).any(|(at, hit)| {
-            edge(text[..at].chars().next_back()) && edge(text[at + hit.len()..].chars().next())
+            !glued(name.chars().next(), text[..at].chars().next_back())
+                && !glued(
+                    name.chars().next_back(),
+                    text[at + hit.len()..].chars().next(),
+                )
         })
 }

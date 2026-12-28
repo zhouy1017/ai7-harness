@@ -35,17 +35,91 @@ pub fn columns(header: &[String]) -> Vec<Column> {
         .collect()
 }
 
-/// 一格里只有一个干净的写法：没有括号、并列、标点和凭据词。
-pub(super) fn clean(form: &str) -> bool {
-    let banned = "（）()【】[]/／、，,；;：:。？！?!→←⇒⇐<>=×√✓✗\t\n";
-    !form.chars().any(|one| banned.contains(one))
-        && !form.starts_with('-')
-        && !form.ends_with('-')
-        && !["->", "=>", "除外", "例外"]
+/// 中日韩的字：旁边不该有空白。
+fn wide(one: char) -> bool {
+    one >= '\u{2e80}'
+}
+
+fn letter(one: Option<char>) -> bool {
+    // 圈号在 Unicode 里也算数字，这里不算字。
+    one.is_some_and(|one| {
+        one.is_alphanumeric() && !matches!(one, '\u{2460}'..='\u{24ff}' | '\u{2776}'..='\u{2793}')
+    })
+}
+
+/// 剥掉写法外面成对的引号。
+pub(super) fn bare(form: &str) -> &str {
+    let form = form.trim();
+    QUOTE_PAIRS
+        .iter()
+        .find_map(|&(open, close)| form.strip_prefix(open)?.strip_suffix(close))
+        .map_or(form, str::trim)
+}
+
+/// 一格里只有一个干净的写法：字母、数字、汉字和少数记号，没有括号、并列、标点和凭据词。
+fn clean(form: &str) -> bool {
+    let around = |at: usize, one: char| {
+        (
+            form[..at].chars().next_back(),
+            form[at + one.len_utf8()..].chars().next(),
+        )
+    };
+    let allowed = form.char_indices().all(|(at, one)| {
+        if letter(Some(one)) || UNIT_SIGNS.contains(one) || "《》".contains(one) {
+            return true;
+        }
+        let (before, after) = around(at, one);
+        if one == ' ' {
+            // 只有两个西文词之间的空格算写法的一部分。
+            letter(before) && letter(after) && !before.is_some_and(wide) && !after.is_some_and(wide)
+        } else {
+            INNER_SIGNS.contains(one) && letter(before) && letter(after)
+        }
+    });
+    allowed
+        && !["除外", "例外"]
             .iter()
             .chain(&FORWARD)
             .chain(&REVERSE)
             .any(|cue| form.contains(cue))
+}
+
+/// 这一对能不能照着改稿子：两个写法都干净，也没有哪一边多带了条件或第二种说法。
+pub(super) fn usable(wrong: &str, right: &str) -> bool {
+    let one_side = wrong.is_empty() || right.is_empty();
+    clean(wrong)
+        && clean(right)
+        && (one_side
+            || ADDED
+                .iter()
+                .all(|word| wrong.matches(word).count() == right.matches(word).count()))
+}
+
+/// 这一格像不像标题，而不是一个写法。
+pub(super) fn titled(cell: &str) -> bool {
+    let cell = squeezed(cell);
+    let cell = bare(&cell);
+    if TITLE_NOUNS.iter().any(|word| cell.contains(word)) {
+        return true;
+    }
+    // 从头起能不能整个用标题词拼出来。
+    let mut reached = vec![false; cell.len() + 1];
+    reached[0] = true;
+    for at in 0..cell.len() {
+        if reached[at] {
+            for part in TITLE_PARTS {
+                if cell[at..].starts_with(part) {
+                    reached[at + part.len()] = true;
+                }
+            }
+        }
+    }
+    !cell.is_empty() && reached[cell.len()]
+}
+
+/// 认得的“错→对”标题。
+pub(super) fn heading(wrong: &str, right: &str) -> bool {
+    WRONG_HEADS.contains(&wrong) && RIGHT_HEADS.contains(&right)
 }
 
 fn blank(row: &[String]) -> bool {
@@ -63,6 +137,7 @@ fn by_header(rows: &[Vec<String>]) -> Option<Regular> {
     if found.contains(&Column::Unsure) {
         return None;
     }
+    let numbering = only(Column::Unused);
     let mut entries = Vec::new();
     for (row, cells) in (1u32..).zip(rows).skip(at + 1) {
         if blank(cells) {
@@ -77,19 +152,24 @@ fn by_header(rows: &[Vec<String>]) -> Option<Regular> {
             .map(cell)
             .filter(|one| !one.is_empty())
             .collect();
+        // 错的那格空着、这一行又没有自己的序号，是接着上一行说的，直接转会把它丢掉。
+        if cell(wrong).is_empty() && numbering.is_none_or(|at| cell(at).is_empty()) {
+            return None;
+        }
         let entry = Entry {
             row,
-            wrong: cell(wrong),
-            right: cell(right),
+            wrong: bare(&cell(wrong)).to_owned(),
+            right: bare(&cell(right)).to_owned(),
             note: (!note.is_empty()).then(|| note.join("；")),
             strength: Strength::Marked,
         };
         // 中途又来一行表头，多半是接了另一张表，列的左右可能换了。
-        let head = |form: &str| WRONG_HEADS.contains(&form) || RIGHT_HEADS.contains(&form);
-        if head(&entry.wrong) && head(&entry.right) {
+        if titled(&entry.wrong) && titled(&entry.right)
+            || numbering.is_some_and(|at| NUMBER_HEADS.contains(&cell(at).as_str()))
+        {
             return None;
         }
-        if !clean(&entry.wrong) || !clean(&entry.right) {
+        if !usable(&entry.wrong, &entry.right) {
             return None;
         }
         entries.push(entry);
@@ -114,6 +194,7 @@ fn by_arrow(rows: &[Vec<String>]) -> Option<Regular> {
             continue;
         }
         let line = cells.join("\t");
+        let line = &line[direction::marker(&line, false)..];
         let mut arrows = ["→", "⇒", "->", "=>"]
             .iter()
             .flat_map(|arrow| line.match_indices(arrow));
@@ -121,23 +202,23 @@ fn by_arrow(rows: &[Vec<String>]) -> Option<Regular> {
         if arrows.next().is_some() {
             return None;
         }
-        let (wrong, right) = (line[..at].trim(), line[at + arrow.len()..].trim());
-        if wrong.is_empty() && right.is_empty() || !clean(wrong) || !clean(right) {
+        let (wrong, right) = (bare(&line[..at]), bare(&line[at + arrow.len()..]));
+        if wrong.is_empty() && right.is_empty() {
             return None;
         }
-        if wrong.contains('\t') || right.contains('\t') {
-            return None;
-        }
+        let first = regular.header.is_none() && regular.rows.is_empty();
         // 第一行是“错误→正确”这样的标题。
-        if regular.header.is_none()
-            && regular.rows.is_empty()
-            && WRONG_HEADS.contains(&wrong)
-            && RIGHT_HEADS.contains(&right)
-        {
+        if first && heading(wrong, right) {
             regular.header = Some(row);
             continue;
         }
-        if WRONG_HEADS.contains(&right) || RIGHT_HEADS.contains(&wrong) {
+        // 别的标题认不出哪边对；第一行有一边像标题就当它是。
+        let title = if first {
+            titled(wrong) || titled(right)
+        } else {
+            titled(wrong) && titled(right)
+        };
+        if title || !usable(wrong, right) {
             return None;
         }
         regular.rows.push(Entry {
