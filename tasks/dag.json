@@ -2376,7 +2376,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks findings:: && cargo test --locked -p ai7-tests --test fast findings::",
       "card_path": "tasks/cards/T-410.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-411",
