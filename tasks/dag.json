@@ -3564,7 +3564,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-library translate:: && cargo test --locked -p ai7-library tables:: && cargo test --locked -p ai7-tests --test fast library_calc::",
       "card_path": "tasks/cards/T-527.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-522",
