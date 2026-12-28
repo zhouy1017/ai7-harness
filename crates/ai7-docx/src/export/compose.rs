@@ -643,6 +643,7 @@ impl<'a> Book<'a> {
         // 对上的字最多、一样多的离得最近的。
         let mut most = (0, Reverse(usize::MAX));
         let mut best = None;
+        let mut singles = 0;
         for Added {
             current,
             all,
@@ -657,13 +658,29 @@ impl<'a> Book<'a> {
                     let tail = all[at..].iter().zip(after);
                     let size = head.take_while(same).count() + tail.take_while(same).count();
                     let whole = size == before.len() + after.len() || size == all.len();
+                    // 拆出的一整段或并入的原段只有一个字时，须恰好是新增的那一个字，
+                    // 且只有一处能对上。注号优先跟前面的字，段首才跟后面的字。
+                    let single = size == 1
+                        && whole
+                        && part.len() == 1
+                        && if before.is_empty() {
+                            at == part.start && all.get(at) == after.first()
+                        } else {
+                            at == part.end && all.get(part.start) == before.last()
+                        };
+                    if single {
+                        singles += 1;
+                    }
                     let key = (size, Reverse(near.abs_diff(*current)));
-                    if (size >= 4 || size >= 2 && whole) && key > most {
+                    if (size >= 4 || size >= 2 && whole || single) && key > most {
                         most = key;
                         best = Some((*current, &all[..at]));
                     }
                 }
             }
+        }
+        if most.0 == 1 && singles > 1 {
+            return None;
         }
         let (current, before) = best?;
         let to = before.iter().map(|one| one.len_utf16() as u32).sum();

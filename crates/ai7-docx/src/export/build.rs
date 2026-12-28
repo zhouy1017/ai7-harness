@@ -837,6 +837,8 @@ mod tests {
                 crate::model::Anchor::Other { source } => {
                     let what = ai7_protocol::ops::manuscript::Anchored::Other {
                         source: source.clone(),
+                        nth: None,
+                        original: None,
                     };
                     Some(ai7_protocol::ops::manuscript::Anchor { at: *at, what })
                 }

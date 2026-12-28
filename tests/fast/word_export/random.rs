@@ -304,7 +304,7 @@ fn named(book: &mut Book) -> HashMap<SourceId, String> {
                     *original = SourceId::random();
                     names.insert(*original, images.next().unwrap());
                 }
-                Anchored::Other { source } if source == SUM => *source += &sums.next().unwrap(),
+                Anchored::Other { source, .. } if source == SUM => *source += &sums.next().unwrap(),
                 _ => {}
             }
         }
@@ -317,7 +317,7 @@ fn named(book: &mut Book) -> HashMap<SourceId, String> {
 fn built(book: &mut Book, options: ExportOptions) -> Result<Built, Failed> {
     let kept = book.paragraphs.clone();
     for one in book.paragraphs.iter_mut().flat_map(|one| &mut one.anchors) {
-        if let Anchored::Other { source } = &mut one.what
+        if let Anchored::Other { source, .. } = &mut one.what
             && source.starts_with(SUM)
         {
             source.truncate(SUM.len());
@@ -402,7 +402,7 @@ fn edit(book: &mut Book, dice: &mut Dice, again: bool) {
             let place = dice.under(size + 1);
             // 图和框是一个图形，跟着框走。拆到两段里、又删了一段的，本来就要拦，不在这里试。
             let anchors = &book.paragraphs[at].anchors;
-            let framed = |one: &Anchor| matches!(&one.what, Anchored::Other { source } if source == "textbox");
+            let framed = |one: &Anchor| matches!(&one.what, Anchored::Other { source, .. } if source == "textbox");
             let before = match anchors.iter().any(framed) {
                 true => {
                     let text: String = book.paragraphs[at].text.chars().take(place).collect();
@@ -594,7 +594,9 @@ fn wanted(
     let name = |one: &Anchor| match &one.what {
         Anchored::Note { note } => Some(format!("[{}]", numbers[note])),
         Anchored::Image { original, .. } => Some(images[original].clone()),
-        Anchored::Other { source } if source.starts_with(SUM) => Some(source[SUM.len()..].into()),
+        Anchored::Other { source, .. } if source.starts_with(SUM) => {
+            Some(source[SUM.len()..].into())
+        }
         // 和图是一个图形，认图就行。
         Anchored::Other { source, .. } if source == "textbox" => None,
         other => panic!("没有拼过这种：{other:?}"),

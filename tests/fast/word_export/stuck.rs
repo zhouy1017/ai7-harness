@@ -732,6 +732,54 @@ fn a_note_without_a_word_keeps_its_number() {
     }
 }
 
+fn check_single_char_note(body: &[String], change: fn(&mut Book), expected: [&str; 2]) {
+    let mark = para("<w:r><w:footnoteRef/></w:r>");
+    let notes = format!("<w:footnote w:id=\"2\">{mark}</w:footnote>");
+    let mut book = open(body, &[("footnotes", &notes)], IntoText);
+    change(&mut book);
+    for options in ALL {
+        let built = export(&book, options);
+        assert!(built.lost.is_empty(), "{options:?}");
+        let mut found = laid(&built.bytes, View::Accept);
+        if options.show_edits {
+            for line in &mut found {
+                *line = line.replace("[3]", "[2]");
+            }
+            assert_eq!(
+                laid(&built.bytes, View::Reject),
+                laid(&book.original, View::Reject)
+            );
+        }
+        assert_eq!(found, expected, "{options:?}");
+    }
+}
+
+#[test]
+fn single_char_split_moves_with_its_wordless_note() {
+    let body = [para(&(run("甲乙") + &note(2)))];
+    check_single_char_note(
+        &body,
+        |book| {
+            let rear = book.split(0, "乙");
+            book.shift(rear, 0);
+        },
+        ["乙[2]", "甲"],
+    );
+}
+
+#[test]
+fn single_char_merge_keeps_its_wordless_note() {
+    let body = [plain("甲"), plain("乙"), para(&(run("丙") + &note(2)))];
+    check_single_char_note(
+        &body,
+        |book| {
+            book.shift(2, 1);
+            book.merge(0);
+        },
+        ["甲丙[2]", "乙"],
+    );
+}
+
 /// 没有字的注，连做几步以后注号还跟着原来的字。每一例第一段里有一个，第三段里有一个。
 #[test]
 fn a_wordless_note_follows_its_words_through_several_steps() {
