@@ -47,6 +47,14 @@ pub(super) const fn document(kind: DocumentKind) -> &'static str {
         DocumentKind::AuthorBio => "作者简介",
         DocumentKind::Recommendation => "编辑推荐语",
         DocumentKind::BookNews => "书讯",
+        DocumentKind::Outline => "给作者的提纲",
+        DocumentKind::CastList => "人物表",
+        DocumentKind::SettingsBook => "设定集",
+        DocumentKind::Recap => "前情提要",
+        DocumentKind::CoverCopy => "封面文案",
+        DocumentKind::SocialPost => "社交媒体文案",
+        DocumentKind::ChapterSynopsis => "分章梗概",
+        DocumentKind::Custom => "本社自定的文档",
     }
 }
 
@@ -137,6 +145,13 @@ pub(super) fn why(why: &GapWhy) -> String {
         GapWhy::RolledBack {} => "用的技能退了版，要重查",
         GapWhy::DraftReplaced {} => "稿件换了一稿",
         GapWhy::Restored {} => "从备份恢复的，不知道做到了哪里",
+        GapWhy::ForeignText {} => "读过外来材料，不能再做这一步",
+        GapWhy::PersonalTaste {} => "找错和判断对错时不能用个人偏好",
+        GapWhy::OldNotUpdated {} => "旧结论还没更新，不能算作已核",
+        GapWhy::SourceStale {} => "作为依据的来源已过期，需要重新核实",
+        GapWhy::MustRedo {} => "之前的结果已作废，这部分要重做",
+        GapWhy::NotCompared {} => "新旧结果还没比过，暂时不能换用新的",
+        GapWhy::ToolsNotProvenOff {} => "还不能确认这个客户端的工具已全部关闭，不能把稿件发给它",
     };
     fixed.to_owned()
 }
