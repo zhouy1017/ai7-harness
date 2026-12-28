@@ -64,10 +64,7 @@ impl Evidence<'_> {
         let prefixed = |k: usize, at: usize| {
             let one = self.old[k].key();
             let two = self.new[at].key();
-            !self.used[at]
-                && self.old[k].words() >= COINCIDENCE_CHARS
-                && two.len() > one.len()
-                && two.ends_with(one)
+            self.old[k].words() >= COINCIDENCE_CHARS && two.len() > one.len() && two.ends_with(one)
         };
         prefixed(i, j)
             && ((i > 0 && j > 0 && prefixed(i - 1, j - 1))
@@ -127,27 +124,152 @@ impl Evidence<'_> {
             && identical * 100 >= one.chars().count().max(two.chars().count()) * SIMILAR_PERCENT
     }
 
+    fn copied(&self, i: usize) -> Option<usize> {
+        let r = self.here.get(i)?.as_ref()?;
+        (r.len() == 1 && self.old[i].key() == self.new[r.start].key()).then_some(r.start)
+    }
+
+    /// 空隙里可能只剩一段改写，其余已删或完全重写。异处连续同文不能
+    /// 互相证明去向。在这一列中只留去向单调的改写，
+    /// 避免把一整列相似条款串到同一段上。
+    fn abridged(
+        &self,
+        i: usize,
+        j: usize,
+        step: isize,
+        rewritten: &[bool],
+        hold: &mut impl FnMut(usize, Range<usize>),
+    ) {
+        if self.used.get(j) != Some(&false) {
+            return;
+        }
+        let Some(mut copy) = self.copied(i) else {
+            return;
+        };
+        let mut last = i;
+        while let (Some(p), Some(q)) =
+            (last.checked_add_signed(step), copy.checked_add_signed(step))
+        {
+            if self.copied(p) != Some(q) {
+                break;
+            }
+            (last, copy) = (p, q);
+        }
+        if last == i {
+            return;
+        }
+        let block = i.min(last)..=i.max(last);
+        // 每列同文、每段空隙都只从两端各进入一次。近端至多
+        // SWAP_REACH 行与整列试比，远处仅补查原段距附近，工作量随两列之和增长。
+        let mut edge = j;
+        while let Some(at) = edge.checked_add_signed(step) {
+            if self.used.get(at) != Some(&false) {
+                break;
+            }
+            edge = at;
+        }
+        let size = j.abs_diff(edge) + 1;
+        let mut candidates = Vec::new();
+        for k in block.clone() {
+            let old = &self.old[k];
+            if old.words() < MOVED_CHARS {
+                continue;
+            }
+            let offset = k.abs_diff(i);
+            let limit = if offset < SWAP_REACH {
+                size
+            } else {
+                SWAP_REACH.min(size)
+            };
+            let diagonal =
+                offset.saturating_sub(SWAP_REACH).max(limit)..size.min(offset + SWAP_REACH + 1);
+            let found = (0..limit).chain(diagonal).find_map(|n| {
+                let at = if step > 0 { j + n } else { j - n };
+                let target = &self.new[at];
+                (rewritten[at]
+                    && old.most_shared(target) * 2 > old.words().max(target.words())
+                    && old.key() != target.key()
+                    && !self.cited(k, at)
+                    && crate::like::most_in_common(old, target) * 2
+                        > old.words().max(target.words())
+                    && self.resembles(k, at))
+                .then_some(at)
+            });
+            if let Some(at) = found {
+                if candidates.last().is_some_and(|&(_, old_at)| old_at >= at) {
+                    return;
+                }
+                candidates.push((k, at));
+            }
+        }
+        // 两处改写之间有些段只在抄本保留。即使没有第二处可以
+        // 列出来，也不能给抄本发段号。短对白也不借长段强指去向。
+        for two in candidates.windows(2) {
+            let ((a, x), (b, y)) = (two[0], two[1]);
+            if b - a > y - x && b - a <= SWAP_REACH {
+                for (offset, row) in self.here[a + 1..b].iter().enumerate() {
+                    if let Some(here) = row {
+                        hold(a + 1 + offset, here.clone());
+                    }
+                }
+            }
+        }
+        for (k, at) in candidates {
+            hold(k, at..at + 1);
+            for neighbour in [k.saturating_sub(1), k + 1] {
+                if block.contains(&neighbour)
+                    && self.old[neighbour].words() < MOVED_CHARS
+                    && let Some(here) = &self.here[neighbour]
+                {
+                    hold(neighbour, here.clone());
+                }
+            }
+        }
+    }
+
     /// 相邻几段一起改写时，原文可能整块对到了别处，不能拿块内相邻的
     /// 两个旧位置互相证明。由空隙两端向里对两列，只让同向改写互证。
     /// 可以跳过新稿插段，不能越过已有去向的旧段找后面的摘录。
-    /// 每个空位两向各至多检查一次，空隙中间的新段不会绑到旧段上。
+    /// 每个空隙只从两头进入，跳过的无关新段不会绑到旧段上。
     fn rewritten_run(&self, intact: bool, mut hold: impl FnMut(usize, Range<usize>)) {
+        if self.old.is_empty() || self.used.iter().all(|b| *b) {
+            return;
+        }
+        // 原样重抄的段落不能单独作为另一段被改写的证据。不复制正文。
+        let original = self
+            .old
+            .iter()
+            .map(|p| p.text)
+            .collect::<std::collections::HashSet<_>>();
+        let rewritten = self
+            .new
+            .iter()
+            .zip(&self.used)
+            .map(|(p, used)| !used && !original.contains(p.text))
+            .collect::<Vec<_>>();
         let mut scan = |mut i: usize, mut j: usize, step: isize| {
-            let mut previous = None;
+            if !intact {
+                self.abridged(i, j, step, &rewritten, &mut hold);
+            }
+            let mut previous: Option<(usize, usize, bool)> = None;
             while i < self.old.len() && j < self.new.len() && !self.used[j] {
                 let Some(known) = &self.here[i] else { break };
                 let from = &self.old[i];
-                if known.len() != 1 || from.words() < MOVED_CHARS {
+                if known.len() != 1 || from.words() == 0 {
                     break;
                 }
                 let target = &self.new[j];
-                if from.most_shared(target) * 2 > from.words().max(target.words())
+                if (rewritten[j] || from.key() == target.key())
+                    && from.most_shared(target) * 2 > from.words().max(target.words())
                     && from.key() == self.new[known.start].key()
+                    && crate::like::most_in_common(from, target) * 2
+                        > from.words().max(target.words())
                     && self.resembles(i, j)
                 {
                     let edited = from.key() != target.key() && !(intact && self.cited(i, j));
                     if let Some((last, at, changed)) = previous
                         && (edited || changed)
+                        && self.old[last].words() + from.words() >= MOVED_CHARS
                     {
                         hold(last, at..at + 1);
                         hold(i, j..j + 1);
@@ -164,9 +286,6 @@ impl Evidence<'_> {
                 j = next;
             }
         };
-        if self.old.is_empty() || self.new.is_empty() {
-            return;
-        }
         scan(0, 0, 1);
         scan(self.old.len() - 1, self.new.len() - 1, -1);
         for (i, r) in self.here.iter().enumerate() {
