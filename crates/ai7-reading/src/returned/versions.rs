@@ -9,7 +9,7 @@ use ai7_protocol::{
     work::{
         inputs::{Input as Read, ResultRef},
         keys::{Digest, Vote},
-        order::{Grant, Span, WorkOrder},
+        order::{Grant, Span, Target, WorkOrder},
     },
 };
 use ai7_runtime::gate::{Keys, text_digest};
@@ -195,6 +195,20 @@ impl Transfer<'_> {
                 destinations.insert(self.preview.input.old[i].id, &link.new);
             }
         }
+        // 待更新的旧记录可能恰好少了输入表。窗口跨章时，中间各章也与这项重叠。
+        let mut ranges = HashMap::new();
+        let mut next_chapters = vec![HashSet::new(); self.input.previous.chapters.len()];
+        for (i, c) in self.input.previous.chapters.iter().enumerate() {
+            for para in &c.paragraphs {
+                ranges.insert(para.id, i);
+                if let Some(js) = destinations.get(&para.id) {
+                    next_chapters[i]
+                        .extend(js.iter().filter_map(|&j| owners[j].map(|n| current[n].id)));
+                }
+            }
+        }
+        let home_index: HashMap<_, _> =
+            current.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
         let mut items = HashMap::new();
         for product in self.input.products {
             let one = product.conclusion;
@@ -205,17 +219,52 @@ impl Transfer<'_> {
                 .copied()
                 .collect();
             let mut paragraphs = one.paragraphs.clone();
-            for proof in [&product.previous, &product.current].into_iter().flatten() {
-                if let ai7_protocol::work::order::Target::Chapter { chapter } =
-                    proof.keys.result.target
-                    && chapters.contains(&chapter)
-                {
-                    parts.insert(chapter);
+            for (prior, record) in [(true, &product.previous), (false, &product.current)] {
+                let Some(proof) = record else {
+                    continue;
+                };
+                for target in [
+                    proof.order.target,
+                    proof.keys.result.target,
+                    proof.keys.send.target,
+                ] {
+                    if let Target::Chapter { chapter } = target
+                        && chapters.contains(&chapter)
+                    {
+                        parts.insert(chapter);
+                    }
                 }
-                for seen in &proof.keys.read {
+                for seen in proof.keys.read.iter().chain(&proof.inputs) {
                     if let ai7_protocol::work::inputs::Seen::Paragraph { paragraph, .. } = seen.read
                     {
                         paragraphs.push(paragraph);
+                    }
+                }
+                for span in proof
+                    .window
+                    .iter()
+                    .chain(&proof.keys.send.spans)
+                    .chain(&proof.order.spans)
+                {
+                    let (a, b) = (span.from.paragraph, span.to.paragraph);
+                    paragraphs.extend([a, b]);
+                    let chapter = |id| {
+                        if prior {
+                            ranges.get(id).copied()
+                        } else {
+                            homes.get(id).map(|c| home_index[c])
+                        }
+                    };
+                    if let (Some(start), Some(end)) = (chapter(&a), chapter(&b))
+                        && start < end
+                    {
+                        if prior {
+                            for ch in &next_chapters[start + 1..end] {
+                                parts.extend(ch.iter().copied());
+                            }
+                        } else {
+                            parts.extend(current[start + 1..end].iter().map(|c| c.id));
+                        }
                     }
                 }
             }
@@ -298,7 +347,7 @@ fn receipt(
         .pairing
         .links()
         .iter()
-        .map(|l| (&l.old, &l.new, l.kind as u8))
+        .map(|l| (&l.old, &l.new, l.kind as u8, l.moved))
         .collect();
     let snapshot = serde_json::to_string(&(
         a.book,
@@ -317,8 +366,10 @@ fn receipt(
         (
             text_digest(&format!("{:?}", p.input.held)),
             text_digest(&format!("{:?}", p.draft.ledger)),
-            text_digest(&format!("{:?}", p.draft.document.comments)),
-            text_digest(&format!("{:?}", p.draft.document.revisions)),
+            text_digest(&format!("{:?}", p.draft.document)),
+            text_digest(&format!("{:?}", p.draft.signers)),
+            text_digest(&format!("{:?}", p.draft.bounded)),
+            text_digest(&format!("{:?}", p.report())),
             text_digest(&format!("{:?}", p.draft.anchors)),
             text_digest(&format!("{:?}", p.input.old_chapters)),
             text_digest(&format!("{:?}", p.input.new_chapters)),

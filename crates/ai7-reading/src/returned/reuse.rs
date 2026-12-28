@@ -70,8 +70,8 @@ fn check_book(p: &Preview<'_>, e: Edition<'_>, old: bool) -> Result<(), ReviewEr
 
 /// 不以相同的摘要寻找位置。先确定段号确实从原处过来，再核对整段和两边相邻段。
 struct Positions<'a> {
-    before: OrderDraft,
-    after: OrderDraft,
+    before: OrderDraft<'a>,
+    after: OrderDraft<'a>,
     good: HashMap<ParagraphId, (usize, &'a str, Digest, ChapterId)>,
     chapters: HashSet<ChapterId>,
     marks: HashMap<ai7_protocol::ids::MarkId, Vec<ParagraphId>>,
@@ -80,7 +80,7 @@ struct Positions<'a> {
 }
 
 impl<'a> Positions<'a> {
-    fn new(p: &'a Preview<'_>, v: &VersionInput<'_>) -> Self {
+    fn new(p: &'a Preview<'_>, v: &VersionInput<'a>) -> Self {
         let before = v.previous.chapters;
         let after = v.current.chapters;
         let previous = p.input.old;
@@ -244,13 +244,14 @@ impl Baseline {
 }
 
 // 只把经当前正文和章表核过的段落交给工单。每版建一次索引，单次按实际窗口取连续切片。
-struct OrderDraft {
+struct OrderDraft<'a> {
+    text: Vec<&'a str>,
     paragraphs: Vec<Para>,
     at: HashMap<ParagraphId, usize>,
 }
 
-impl OrderDraft {
-    fn new(edition: Edition<'_>) -> Self {
+impl<'a> OrderDraft<'a> {
+    fn new(edition: Edition<'a>) -> Self {
         let paragraphs: Vec<_> = edition
             .chapters
             .iter()
@@ -266,32 +267,94 @@ impl OrderDraft {
             .enumerate()
             .map(|(i, p)| (p.id, i))
             .collect();
-        Self { paragraphs, at }
+        let text = edition
+            .chapters
+            .iter()
+            .flat_map(|c| c.paragraphs.iter().map(|p| p.text))
+            .collect();
+        Self {
+            paragraphs,
+            at,
+            text,
+        }
+    }
+
+    // 实际读过的每一处都必须在工单指定的范围内。只查首尾会把两段范围之间的空隙漏掉。
+    fn covered(
+        &self,
+        granted: &[ai7_protocol::work::order::Span],
+        windows: &[ai7_protocol::work::order::Span],
+    ) -> Option<std::ops::RangeInclusive<usize>> {
+        type Point = (usize, u32);
+        if granted.is_empty() || windows.is_empty() {
+            return None;
+        }
+        let point = |spot: ai7_protocol::work::order::Spot| {
+            let &i = self.at.get(&spot.paragraph)?;
+            let cut = TextRange::new(spot.offset, spot.offset);
+            (cut.expand(self.text[i]).ok()? == cut).then_some((i, spot.offset))
+        };
+        let span = |s: &ai7_protocol::work::order::Span| {
+            let mut start = point(s.from)?;
+            let mut end = point(s.to)?;
+            if start > end {
+                return None;
+            }
+            // 左闭右开。跨段时段尾起点和段首终点不占正文，真正的空段仍须有权限。
+            if start.0 < end.0 {
+                if start.1 != 0 && start.1 == self.paragraphs[start.0].len {
+                    start = (start.0 + 1, 0);
+                }
+                if end.1 == 0 && self.paragraphs[end.0].len != 0 {
+                    end = (end.0 - 1, self.paragraphs[end.0 - 1].len);
+                }
+            }
+            (start < end || (start == end && self.paragraphs[start.0].len == 0))
+                .then_some((start, end))
+        };
+        let mut listed = granted.iter().map(span).collect::<Option<Vec<_>>>()?;
+        listed.sort_unstable();
+        let mut union: Vec<(Point, Point)> = Vec::new();
+        for (start, end) in listed {
+            if let Some((_, last)) = union.last_mut()
+                && (start <= *last
+                    || (last.0 + 1 == start.0
+                        && last.1 == self.paragraphs[last.0].len
+                        && start.1 == 0))
+            {
+                *last = (*last).max(end);
+            } else {
+                union.push((start, end));
+            }
+        }
+        let mut first = self.paragraphs.len();
+        let mut last = 0;
+        for window in windows {
+            let (start, end) = span(window)?;
+            let at = union
+                .partition_point(|(from, _)| *from <= start)
+                .checked_sub(1)?;
+            if end > union[at].1 {
+                return None;
+            }
+            // 算键仍要能找到原始端点，哪怕该端在相邻段里不占字。
+            first = first.min(self.at[&window.from.paragraph]);
+            last = last.max(self.at[&window.to.paragraph]);
+        }
+        (first <= last).then_some(first..=last)
     }
 
     fn confirms(&self, proof: &Proof) -> bool {
-        let mut first = self.paragraphs.len();
-        let mut last = 0;
-        for span in &proof.window {
-            let (Some(&a), Some(&b)) = (
-                self.at.get(&span.from.paragraph),
-                self.at.get(&span.to.paragraph),
-            ) else {
-                return false;
-            };
-            if a > b {
-                return false;
-            }
-            first = first.min(a);
-            last = last.max(b);
-        }
-        if proof.skills.is_empty() || proof.window.is_empty() {
+        if proof.skills.is_empty() {
             return false;
         }
+        let Some(range) = self.covered(&proof.order.spans, &proof.window) else {
+            return false;
+        };
         // 不从混合后的键猜技能、规则或隐藏输入。缺原始更新依据时，不认增量键。
         let q = Question {
             order: &proof.order,
-            draft: &self.paragraphs[first..=last],
+            draft: &self.paragraphs[range],
             spans: &proof.window,
             read: &proof.inputs,
             update: None,
@@ -382,7 +445,11 @@ impl Positions<'_> {
         }
         match y.result.target {
             Target::Manuscript { manuscript }
-                if manuscript == old.manuscript && manuscript == new.manuscript => {}
+                if manuscript == old.manuscript
+                    && manuscript == new.manuscript
+                    && (!c.paragraphs.is_empty()
+                        || !c.chapters.is_empty()
+                        || (self.whole && baseline.entire)) => {}
             Target::Chapter { chapter }
                 if !c.paragraphs.is_empty()
                     && c.paragraphs.iter().all(|id| self.good[id].3 == chapter) => {}
@@ -543,4 +610,68 @@ pub(super) fn assess(
         }
     }
     Ok((archive, review))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ai7_protocol::work::order::{Span, Spot};
+
+    #[test]
+    fn an_empty_book_and_empty_window_give_no_permission() {
+        let draft = OrderDraft {
+            paragraphs: vec![],
+            at: HashMap::new(),
+            text: vec![],
+        };
+        assert!(draft.covered(&[], &[]).is_none());
+    }
+
+    #[test]
+    fn coverage_keeps_empty_paragraphs_and_never_splits_a_character() {
+        let text = vec!["😀天地", "", "远e\u{301}山"];
+        let paragraphs = text
+            .iter()
+            .map(|t| Para {
+                id: ParagraphId::random(),
+                text: text_digest(t),
+                len: ai7_text::utf16_len(t),
+            })
+            .collect::<Vec<_>>();
+        let at = paragraphs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id, i))
+            .collect();
+        let draft = OrderDraft {
+            text,
+            paragraphs,
+            at,
+        };
+        let cut = |i: usize, offset| Spot {
+            paragraph: draft.paragraphs[i].id,
+            offset,
+        };
+        let span = |i, j| Span {
+            from: cut(i, 0),
+            to: cut(j, draft.paragraphs[j].len),
+        };
+        let empty = span(1, 1);
+        assert!(draft.covered(&[span(0, 0), span(2, 2)], &[empty]).is_none());
+        assert!(draft.covered(&[empty], &[empty]).is_some());
+        assert!(draft.covered(&[span(0, 2)], &[empty]).is_some());
+        assert!(
+            draft
+                .covered(&[span(0, 0), empty, span(2, 2)], &[span(0, 2)])
+                .is_some()
+        );
+        for split in [cut(0, 1), cut(2, 2)] {
+            let bad = Span {
+                from: cut(0, 0),
+                to: split,
+            };
+            assert!(draft.covered(&[span(0, 2)], &[bad]).is_none());
+            assert!(draft.covered(&[bad, span(0, 2)], &[span(2, 2)]).is_none());
+        }
+    }
 }

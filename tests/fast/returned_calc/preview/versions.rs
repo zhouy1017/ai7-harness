@@ -1024,3 +1024,184 @@ fn each_edition_must_reproduce_the_real_order_including_its_skill_list_and_batch
         );
     })
 }
+
+#[test]
+fn a_key_does_not_authorize_text_outside_the_original_order() {
+    use ai7_protocol::work::order::{Span, Spot};
+    use ai7_runtime::gate::{Para, Question, Via};
+    edition(None, |p, b| {
+        let ch = &b.before.chapters[0];
+        let para = ch.paragraphs[5];
+        let span = |i: usize, start, end| Span {
+            from: Spot {
+                paragraph: ch.paragraphs[i].id,
+                offset: start,
+            },
+            to: Spot {
+                paragraph: ch.paragraphs[i].id,
+                offset: end,
+            },
+        };
+        let original = b.product(&b.evidence);
+        let receipt = p.prepare_version(b.inputs(&[original])).unwrap().expected();
+        for old in [false, true] {
+            for permitted in [
+                vec![],
+                vec![span(4, 0, 116)],
+                vec![span(5, 1, 116)],
+                vec![span(5, 0, 115)],
+                vec![span(5, 0, 70), span(5, 71, 116)],
+                vec![span(5, 116, 0)],
+                vec![span(5, 0, 117)],
+            ] {
+                let mut product = b.product(&b.evidence);
+                let proof = if old {
+                    product.previous.as_mut()
+                } else {
+                    product.current.as_mut()
+                }
+                .unwrap();
+                proof.order.spans = permitted;
+                let items = [product];
+                let plan = p.prepare_version(b.inputs(&items)).unwrap();
+                assert_eq!(plan.review()[0].status, Status::Unchecked(Reason::Basis));
+                assert!(plan.recorded(receipt).is_err());
+            }
+        }
+        // 工单只读第六段。以相邻两段的空白边界表示时，实际所读文字和工单键相同。
+        let mut across = b.evidence.clone();
+        across.window = vec![Span {
+            from: span(4, 116, 116).from,
+            to: span(6, 0, 0).to,
+        }];
+        let products = [b.product(&across)];
+        assert_eq!(
+            p.prepare_version(b.inputs(&products)).unwrap().review()[0].status,
+            Status::Reusable
+        );
+
+        let mut proof = b.evidence.clone();
+        proof.window = vec![span(5, 21, 95)];
+        let draft = [Para {
+            id: para.id,
+            text: text_digest(para.text),
+            len: 116,
+        }];
+        proof.keys = Question {
+            order: &proof.order,
+            draft: &draft,
+            spans: &proof.window,
+            read: &proof.inputs,
+            update: None,
+            versions: &proof.skills,
+            rules: &proof.rules,
+            vote: proof.vote,
+        }
+        .keys(&Via {
+            provider: "test",
+            line: "test",
+            model: "test",
+        })
+        .unwrap();
+        for permitted in [
+            vec![span(5, 0, 116)],
+            vec![span(5, 40, 100), span(5, 0, 40)],
+            vec![span(5, 0, 55), span(5, 20, 95)],
+            vec![Span {
+                from: span(4, 22, 40).from,
+                to: span(6, 0, 12).to,
+            }],
+        ] {
+            proof.order.spans = permitted;
+            let mut product = b.product(&proof);
+            product.previous = Some(proof.clone());
+            let items = [product];
+            let plan = p.prepare_version(b.inputs(&items)).unwrap();
+            assert_eq!(plan.review()[0].status, Status::Reusable);
+        }
+    });
+}
+
+#[test]
+fn a_receipt_is_bound_to_the_actual_source_and_export_signers() {
+    edition(None, |p, b| {
+        let old = &b.before.chapters[0].paragraphs;
+        let words = old.iter().map(|s| s.text).collect::<Vec<_>>();
+        let mut case = Case::new(&words);
+        case.ids = old.iter().map(|s| s.id).collect();
+        case.old_chapters = vec![chapter(1, 0..old.len())];
+        case.new_chapters = case.old_chapters.clone();
+        let products = [b.product(&b.evidence)];
+        let receipt = p.prepare_version(b.inputs(&products)).unwrap().expected();
+        for variant in 0..3 {
+            let mut content = words.iter().map(|s| vec![t(s)]).collect::<Vec<_>>();
+            if variant == 1 {
+                let (left, right) = words[5].split_at(12);
+                content[5] = vec![t(left), t(right)];
+            }
+            if variant == 2 {
+                case.signers.push("另一位编辑".into());
+            }
+            let file = document(&content, vec![]);
+            with_book(&case, &file, |was, draft| {
+                let second = preview(&case, was, draft);
+                assert_eq!(p.draft_texts(), second.draft_texts());
+                let plan = second.prepare_version(b.inputs(&products)).unwrap();
+                assert_eq!(plan.recorded(receipt).is_ok(), variant == 0, "{variant}");
+            });
+        }
+    });
+}
+
+#[test]
+fn an_unanchored_manuscript_finding_cannot_use_just_its_unchanged_window() {
+    for change in [None, Some(10)] {
+        edition(change, |p, b| {
+            b.evidence.order.target = Target::Manuscript {
+                manuscript: b.before.manuscript,
+            };
+            b.evidence = rebuilt(b, &b.evidence);
+            b.conclusion.paragraphs.clear();
+            let products = [b.product(&b.evidence)];
+            let plan = p.prepare_version(b.inputs(&products)).unwrap();
+            assert_eq!(
+                plan.review()[0].status == Status::Reusable,
+                change.is_none()
+            );
+        });
+    }
+}
+
+#[test]
+fn an_unchecked_result_must_not_duplicate_its_chapter_when_reads_are_missing() {
+    edition(None, |p, b| {
+        b.conclusion.paragraphs.clear();
+        let ch = b.before.chapters[0].id;
+        let mut key = b.evidence.clone();
+        key.keys.read.clear();
+        key.keys.result.target = Target::Manuscript {
+            manuscript: b.before.manuscript,
+        };
+        key.keys.send.target = key.keys.result.target;
+        for target in [Target::Chapter { chapter: ch }, key.keys.result.target] {
+            key.order.target = target;
+            let mut row = b.product(&key);
+            row.previous = Some(key.clone());
+            let choice = Scope::Result(row.result.clone());
+            let items = [row];
+            let plan = p.prepare_version(b.inputs(&items)).unwrap();
+            assert_ne!(plan.review()[0].status, Status::Reusable);
+            let receipt = plan.expected();
+            let saved = plan.recorded(receipt).unwrap();
+            assert!(
+                saved
+                    .request(receipt, std::slice::from_ref(&choice))
+                    .is_ok()
+            );
+            assert!(matches!(
+                saved.request(receipt, &[Scope::Chapter(ch), choice]),
+                Err(ReviewError::InvalidScope)
+            ));
+        }
+    });
+}
