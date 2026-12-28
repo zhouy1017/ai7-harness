@@ -94,7 +94,7 @@ fn an_answer_already_here_is_collected_not_asked_again() {
     let store = desk.store();
     let answer = guard::answer(&store.read().unwrap(), sent).unwrap();
     assert_eq!(answer, Some(receipt(SendOutcome::Completed)));
-    desk.keep(&piece, &line, sent, None);
+    desk.keep(&piece, sent, None);
     let reused = desk.register(&piece, &other);
     assert!(matches!(reused, Answered::Reuse { artifact, .. } if artifact == sent.to_string()));
     assert_eq!(desk.count("SELECT count(*) FROM attempts"), 1);

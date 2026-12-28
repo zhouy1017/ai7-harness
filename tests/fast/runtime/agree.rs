@@ -8,15 +8,20 @@
 //! 3. 有结果不明、还没有处理的，表的视图和轻门说的一样。
 //! 4. 上一个进程没收尾的，收拾以前和收拾以后，轻门说的一样。
 //! 5. 从库里取出来判的，和照手里这份历史直接判的一样。
-//! 6. 同一步换了分窗再问，两把键都变了，表一概肯收，全靠轻门：没有收尾的一样等着、挂起、先取用。
+//! 6. 同一步换了分窗、重新分了批再问，两把键都变了，表一概肯收，全靠轻门：问到过一样的，没有收尾的一样等着、
+//!    挂起、先取用；一样的也没有的，不管前一次怎么样都照发。
 
 use ai7_protocol::{
     ids::{AttemptId, TaskId},
     ops::findings::Standing,
-    work::status::{AttemptStage, Denial, SendOutcome, UnknownWhy},
+    work::{
+        inputs::{Input, ResultRef, Seen, Weight},
+        order::Work,
+        status::{AttemptStage, Denial, SendOutcome, UnknownWhy},
+    },
 };
 use ai7_runtime::{
-    gate::{Answer, Ask, Kept, Keys, Sent, Verdict, decide, send_text},
+    gate::{Answer, Ask, Kept, Keys, Sent, Verdict, decide, send_text, text_digest},
     guard::{self, Answered, Now, Open, Piece, Through},
 };
 use ai7_store::queue::Write;
@@ -439,20 +444,60 @@ fn elsewhere(sent: &[Sent], agreed: bool) -> &'static str {
     "发"
 }
 
-/// 同一步还是这一窗，少问几段、不多问；发它的模型换不换都一样。
+/// 换了分窗：还是这一窗少问几段，另一窗沾着几段，另一窗一段也不沾。
 #[test]
 fn new_windows_do_not_slip_past_what_is_unfinished() {
     let desk = Desk::new();
     let order = desk.open(2);
-    let whole = desk.whole(&order);
+    let window = |place, first, last| desk.window(&order, place, first, last);
+    let again = [
+        (window(0, 0, 6), true),
+        (window(1, 5, 9), true),
+        (window(1, 8, 9), false),
+    ];
+    never_slips(&desk, &window(0, 0, 7), again);
+}
+
+/// 重新分了批：还是这一批换了几条，另一批沾着几条，另一批引着同样的几段、问的一条也不一样。
+#[test]
+fn new_batches_do_not_slip_past_what_is_unfinished() {
+    let desk = Desk::new();
+    let order = desk.open_as(2, |order| {
+        let standard = order.work.standard().unwrap().clone();
+        order.work = Work::Recheck { standard };
+    });
+    let batch = |place, first: usize, last: usize| {
+        let candidate = |at| Input {
+            read: Seen::Result {
+                result: ResultRef::Artifact {
+                    artifact: format!("候选{at}"),
+                },
+                digest: text_digest("候选的内容"),
+            },
+            weight: Weight::Decisive,
+        };
+        let mut piece = desk.window(&order, place, 2, 5);
+        piece.read = (first..=last).map(candidate).collect();
+        piece
+    };
+    let again = [
+        (batch(0, 4, 11), true),
+        (batch(1, 7, 14), true),
+        (batch(1, 8, 15), false),
+    ];
+    never_slips(&desk, &batch(0, 0, 7), again);
+}
+
+/// 前一次问的是 `whole`，走过每一种历史以后再问这几种，各问到过一样的没有。发它的模型换不换都一样。
+fn never_slips(desk: &Desk, whole: &Piece, pieces: [(Piece, bool); 3]) {
+    let whole = whole.clone();
     let lines = ["甲模型", "乙模型"].map(through);
     for line in &lines {
         let permit = go(desk.register(&whole, line));
         permit.cancel(&desk.store()).unwrap();
     }
-    let pieces = [desk.window(&order, 0, 0, 6), desk.window(&order, 1, 5, 9)];
     let now = desk.now();
-    let step = format!("{}/check-1/find/0", order.task);
+    let step = format!("{}/check-1/find/0", whole.order.task);
     let (compared, wrong) = desk.write(move |write| {
         let scene = Scene {
             other_task: false,
@@ -470,7 +515,9 @@ fn new_windows_do_not_slip_past_what_is_unfinished() {
                 let Some(sent) = scene.lay(write, &history).unwrap() else {
                     return;
                 };
-                for (piece, agreed) in pieces.iter().flat_map(|one| [(one, false), (one, true)]) {
+                for ((piece, same), agreed) in
+                    pieces.iter().flat_map(|one| [(one, false), (one, true)])
+                {
                     let mut piece = piece.clone();
                     if agreed {
                         piece.agreed = sent.iter().map(|one| one.attempt).collect();
@@ -478,7 +525,11 @@ fn new_windows_do_not_slip_past_what_is_unfinished() {
                     let look = |write: &Write<'_>| {
                         told(&guard::look(write, &piece, &scene.lines[0], &scene.now).unwrap())
                     };
-                    let wanted = elsewhere(&sent, agreed);
+                    let wanted = if *same {
+                        elsewhere(&sent, agreed)
+                    } else {
+                        "发"
+                    };
                     let before = look(write);
                     let after = apart(write, |write| {
                         guard::settle(write, scene.now.process).unwrap();

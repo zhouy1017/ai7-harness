@@ -21,12 +21,12 @@ use rusqlite::{Connection, params};
 use serde::Deserialize;
 
 use super::{
-    all, broken, changed, counts,
-    facts::{Body, input_id, task_of},
+    Piece, all, broken, changed, counts,
+    facts::{Body, Mine, input_id, task_of},
     go, json, name, named, one, read_json,
 };
 use crate::{
-    gate::{Asked, Checked, Failure, Keys, Para, paragraphs_in, result_text, text_digest},
+    gate::{Asked, Checked, Failure, Place, Via, paragraphs_in, text_digest},
     listing,
 };
 
@@ -46,9 +46,8 @@ pub struct Receipt {
 #[derive(Debug, Clone, Copy)]
 pub struct Made<'a> {
     pub kind: Artifact,
-    /// 依据哪个稿件版本。
-    pub version: VersionId,
-    /// 进过那次请求的每一份材料，各带什么标签。做出来的带什么，由这里算。
+    /// 来存的这一步手里的材料，各带什么标签。发出去的那一次带过的，登记时已经记下，不用再给；这里给的并进去算，
+    /// 只会多，不会少。
     pub seen: &'a [&'a Tags],
     /// 正文，JSON。里面有书稿文字和由它写出来的。
     pub body: &'a str,
@@ -210,38 +209,62 @@ pub fn answer(book: &Connection, attempt: AttemptId) -> Result<Option<Receipt>, 
         .transpose()
 }
 
-/// 那一次问的是稿件的哪几处。不读正文的是空的。
+/// 那一次问的是什么。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enquiry {
+    /// 做的是稿件的哪一版。
+    pub version: VersionId,
+    /// 稿件的哪几处。不读正文的是空的。
+    pub spans: Vec<Span>,
+    /// 这几处以外读了什么，一条条问的是哪几条也在里面。先后和 [`Keys::read`](crate::gate::Keys) 里的一样。
+    ///
+    /// 只作参考的称呼和词，来取的这一步手里没有的，这里也没有：它们是稿件里的字，发送记录里只有摘要。
+    pub read: Vec<Input>,
+}
+
+/// 那一次问的是什么。`piece` 是来取的这一步；和它不相干的那几次，问不出来。
 ///
-/// [`register`](super::register) 叫人去取的，不一定是手里这一窗问的：软件重启以后分窗可能变了。解析它、把它
-/// 存成结果，都要照它那一次问的这几处来。
-pub fn asked(book: &Connection, attempt: AttemptId) -> Result<Vec<Span>, ServiceError> {
-    Ok(Sent::of(book, attempt)?.body.key.spans)
+/// [`register`](super::register) 叫人去取的，不一定是手里这一窗、这一批问的：软件重启以后分法可能变了。解析它的
+/// 应答，要照它那一次问的来。
+pub fn asked(
+    book: &Connection,
+    attempt: AttemptId,
+    piece: &Piece,
+) -> Result<Enquiry, ServiceError> {
+    let sent = Sent::of(book, attempt)?;
+    Ok(Enquiry {
+        read: sent.read_for(piece)?,
+        version: sent.route.version,
+        spans: sent.body.key.spans,
+    })
 }
 
 /// 把那一次的应答存成结果：材料、读过的每一样输入，和“这类工作做成了一次”。交回材料的号，就是那一次外发的号。
 ///
-/// `keys` 的结果键要和登记时的一样，也就是问的是同一件事、同样几处（[`asked`]）。换了模型、只作参考的输入
-/// 后来变了，都不要紧：订着这次回执的另一单、重启以后重做的同一步，用自己手里的键就存得成。步骤自己的状态、
-/// 覆盖和订阅，由调用方在同一个事务里接着写。
+/// `piece` 是来存的这一步，不一定是发它的那一步：订着这次回执的另一单、重启以后重新分过窗的同一步，都存得成；
+/// 问的事不相干的存不成。读过什么、依据哪一版、带着什么标签，一律照登记时记下的写，不照手里的写：换了模型、
+/// 改了稿、凭的事实后来变了，都不要紧。步骤自己的状态、覆盖和订阅，由调用方在同一个事务里接着写。
 pub fn keep(
     write: &mut Write<'_>,
     attempt: AttemptId,
-    keys: &Keys,
+    piece: &Piece,
     made: &Made<'_>,
 ) -> Result<String, ServiceError> {
     let sent = Sent::of(write, attempt)?;
     let cut_off = sent.outcome == Some(SendOutcome::Truncated);
     let whole = sent.outcome == Some(SendOutcome::Completed);
-    let same = result_text(&keys.result) == sent.result_key;
-    if !(whole || cut_off) || cut_off != made.checked.is_some() || !same {
+    if !(whole || cut_off) || cut_off != made.checked.is_some() {
         return Err(broken());
     }
+    let read = sent.read_for(piece)?;
     let unfinished = match made.checked {
         Some(checked) => sent.body.unfinished(checked)?,
         None => HashSet::new(),
     };
     let id = attempt.to_string();
     let task = task_of(&sent.step)?;
+    let mut seen = vec![&sent.route.tags];
+    seen.extend(made.seen);
     go(
         write,
         "INSERT INTO artifacts (id, task, step, kind, result_key, version, model, tags, digest, body)
@@ -252,18 +275,29 @@ pub fn keep(
             sent.step,
             name(&made.kind),
             sent.result_key,
-            made.version.to_string(),
-            sent.route.model,
-            json(&Tags::after_model(made.seen)),
+            sent.route.version.to_string(),
+            sent.route.route.model,
+            json(&Tags::after_model(&seen)),
             text_digest(made.body).to_string(),
             made.body,
         ],
     )?;
-    for Input { read, weight } in keys.read_by(&sent.body.key) {
+    let text = sent.body.paragraphs.iter().map(|one| {
         // 没有写完的那几段不算核过，照记，只是不作数。
-        let missed =
-            matches!(read, Seen::Paragraph { paragraph, .. } if unfinished.contains(paragraph));
-        let weight = if missed { Weight::Reference } else { *weight };
+        let missed = unfinished.contains(&one.id);
+        Input {
+            read: Seen::Paragraph {
+                paragraph: one.id,
+                digest: one.text,
+            },
+            weight: if missed {
+                Weight::Reference
+            } else {
+                Weight::Decisive
+            },
+        }
+    });
+    for Input { read, weight } in text.chain(read) {
         go(
             write,
             "INSERT INTO result_inputs (result, result_kind, input_kind, input, digest, weight)
@@ -271,8 +305,8 @@ pub fn keep(
             params![
                 id,
                 name(&read.kind()),
-                input_id(write, read)?,
-                digest_of(read).map(|one| one.to_string()),
+                input_id(write, &read)?,
+                digest_of(&read).map(|one| one.to_string()),
                 name(&weight),
             ],
         )?;
@@ -333,7 +367,7 @@ pub(super) const fn digest_of(seen: &Seen) -> Option<Digest> {
 struct Sent {
     step: String,
     result_key: String,
-    route: Route,
+    route: Went,
     outcome: Option<SendOutcome>,
     /// 现在记着结果不明。
     unknown: bool,
@@ -342,12 +376,37 @@ struct Sent {
     body: Body,
 }
 
+/// `attempts.route` 里，存结果时要用的几样。
+#[derive(Deserialize)]
+struct Went {
+    route: Route,
+    /// 发的那张单做的是稿件的哪一版。
+    version: VersionId,
+    /// 那一次带的材料，经过模型写出来的东西带什么标签。
+    tags: Tags,
+}
+
 impl Sent {
+    /// 那几段以外读过的每一样。`piece` 是来取的这一步，和它不相干的不给。
+    fn read_for(&self, piece: &Piece) -> Result<Vec<Input>, ServiceError> {
+        let key = &self.body.key;
+        let via = Via {
+            provider: &key.provider,
+            line: &key.line,
+            model: &key.model,
+        };
+        let keys = piece.keys_via(&via).map_err(|_| broken())?;
+        let place = Place::of(Asked {
+            paras: &piece.draft,
+            spans: &keys.send.spans,
+        });
+        let place = place.ok_or_else(broken)?;
+        let mine = Mine::new(piece, &keys, &place);
+        let read = mine.takes(&self.step, &self.result_key, &self.body);
+        read.ok_or_else(broken)
+    }
+
     fn of(book: &Connection, attempt: AttemptId) -> Result<Self, ServiceError> {
-        #[derive(Deserialize)]
-        struct Went {
-            route: Route,
-        }
         let found = one(
             book,
             "SELECT sent.step, key.result_key, sent.route, sent.outcome, sent.resends IS NOT NULL, key.body
@@ -365,7 +424,7 @@ impl Sent {
         Ok(Self {
             step,
             result_key,
-            route: read_json::<Went>(&route)?.route,
+            route: read_json(&route)?,
             outcome,
             unknown: outcome == Some(SendOutcome::Unknown),
             resends,
@@ -377,7 +436,7 @@ impl Sent {
 impl Body {
     /// 写到上限、只写完了 `checked` 这几处的，问到的哪几段没有写完。沾着一点没有写完的，整段不算。
     fn unfinished(&self, checked: &[Span]) -> Result<HashSet<ParagraphId>, ServiceError> {
-        let paras: Vec<Para> = self.paragraphs.iter().copied().map(Para::from).collect();
+        let paras = self.paras();
         let mut done = Checked::default();
         done.add(&paras, checked).map_err(|_| broken())?;
         let left = done.left(&paras, &self.key.spans).map_err(|_| broken())?;

@@ -137,7 +137,7 @@ fn once_done_nobody_sends_it_again() {
     let first = (desk.whole(&desk.open(1)), through("甲模型"));
     let attempt = desk.send(&first.0, &first.1).attempt();
     desk.receive(attempt, receipt(SendOutcome::Completed));
-    desk.keep(&first.0, &first.1, attempt, None);
+    desk.keep(&first.0, attempt, None);
     let asked: Vec<_> = (0..6)
         .map(|_| (desk.whole(&desk.open(1)), through("乙模型")))
         .collect();

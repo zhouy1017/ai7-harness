@@ -11,7 +11,7 @@ use ai7_protocol::{
 };
 
 use super::{
-    Keys, Question, limits,
+    Items, Keys, Question, limits,
     places::{Para, Ranges, expand, join, minus, size, tidy},
 };
 
@@ -85,11 +85,13 @@ impl Checked {
     /// 从这一次要问的里减去核过的。`whole` 照 [`Verdict::Send`](super::Verdict::Send) 里的那一项给。
     ///
     /// 只有逐段独立的检查能裁；目的不同的不裁；一处都没有读的没有什么可裁。照改动更新的也不裁：
-    /// 它问的是旧结论还站不站得住，不是哪几段还没有核。
+    /// 它问的是旧结论还站不站得住，不是哪几段还没有核。一批批答的也一样，问的是那几条。
     pub fn cut(&self, question: &Question<'_>, keys: &Keys, whole: bool) -> Result<Cut, GapWhy> {
         let draft = question.draft;
         let mut asked = expand(draft, question.spans)?;
-        let trims = by_paragraph(question.order.work.kind()) && question.update.is_none();
+        let trims = by_paragraph(question.order.work.kind())
+            && question.update.is_none()
+            && !matches!(keys.items, Items::Batch(_));
         if whole || !trims || self.purpose != keys.purpose {
             return Ok(Cut::Whole);
         }

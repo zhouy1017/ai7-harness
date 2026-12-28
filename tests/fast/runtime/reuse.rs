@@ -351,17 +351,15 @@ fn only_its_own_answer_becomes_a_result() {
     let order = desk.open(2);
     let (piece, other) = (desk.window(&order, 0, 0, 4), desk.window(&order, 1, 5, 9));
     let keep = |attempt, piece: &Piece, checked: Option<Vec<Span>>| {
-        let keys = piece.keys(&line).unwrap();
-        let version = piece.order.grant.version;
+        let piece = piece.clone();
         desk.store().run(move |write| {
             let made = guard::Made {
                 kind: Artifact::FindingList,
-                version,
                 seen: &[],
                 body: "[]",
                 checked: checked.as_deref(),
             };
-            guard::keep(write, attempt, &keys, &made)
+            guard::keep(write, attempt, &piece, &made)
         })
     };
     let answered = desk.send(&piece, &line).attempt();
@@ -369,6 +367,10 @@ fn only_its_own_answer_becomes_a_result() {
     keep(answered, &piece, None).unwrap_err();
     desk.receive(answered, receipt(SendOutcome::Completed));
     keep(answered, &other, None).unwrap_err();
+    let store = desk.store();
+    guard::asked(&store.read().unwrap(), answered, &other).unwrap_err();
+    // 另一单来存，也只认正好一样的那件事，沾着几段不行。
+    keep(answered, &desk.window(&desk.open(1), 0, 0, 5), None).unwrap_err();
     keep(answered, &piece, Some(piece.spans.clone())).unwrap_err();
     let unknown = desk.send(&other, &line).attempt();
     desk.receive(unknown, receipt(SendOutcome::Unknown));
@@ -558,7 +560,7 @@ fn a_cut_off_answer_is_only_filled_in() {
     // 写完了三段，第四段写了一半。
     let draft = desk.draft();
     let written = vec![span(&draft, (0, 0), (3, 5))];
-    desk.keep(&piece, &line, sent, Some(written));
+    desk.keep(&piece, sent, Some(written));
     let Answered::Refused { refused, old } = desk.register(&piece, &line) else {
         panic!("原样再问也是半截");
     };
@@ -622,7 +624,7 @@ fn half_a_report_is_never_handed_out_as_a_whole_one() {
         let order = open();
         let half = desk.send(&ask(&order), &line).attempt();
         desk.receive(half, receipt(SendOutcome::Truncated));
-        desk.keep(&ask(&order), &line, half, Some(vec![]));
+        desk.keep(&ask(&order), half, Some(vec![]));
         let Answered::Refused { refused, .. } = desk.register(&ask(&order), &line) else {
             panic!("{work:?} 原样再问也是半截");
         };

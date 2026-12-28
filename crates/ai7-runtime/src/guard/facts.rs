@@ -21,21 +21,109 @@ use serde::{Deserialize, Serialize};
 
 use super::{Now, Piece, all, broken, json, name, named, one, read_json};
 use crate::gate::{
-    Answer, Asked, Checked, Kept, Keys, Para, Place, Refused, Sent, by_paragraph, only_in,
-    overlaps, paragraphs_in, result_text, same_place, send_text,
+    Answer, Asked, Checked, Items, Kept, Keys, Para, Place, Refused, Sent, by_paragraph, only_in,
+    overlaps, paragraphs_in, result_text, same_place, send_text, text_digest,
 };
 
 /// `repeat_guard_keys.body`。`purpose` 放在最前面。没有稿件文字。
+///
+/// 里面的每一样都由发送键定下，键一样的写出来也一样：一把键只记一次。随每一次外发变的，记在 `attempts.route`。
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Body {
     pub purpose: String,
+    pub series: String,
     pub grounds: String,
     pub key: SendKey,
     /// 分到这一次的是哪几条规则。
     pub rules: Vec<Digest>,
     /// 问到的那几段，当时的长度和摘要。问的是哪几处，看 `key.spans`。
     pub paragraphs: Vec<Was>,
+    /// 一条条问的，问的是哪几条。
+    pub items: Items,
+    /// 这几段以外还读了什么。称呼和词是稿件里的字，这里换成了它的摘要，见 [`hidden`]。
+    pub read: Vec<Input>,
+}
+
+impl Body {
+    pub fn of(piece: &Piece, keys: Keys) -> Self {
+        let paragraphs = paragraphs_in(Asked {
+            paras: &piece.draft,
+            spans: &keys.send.spans,
+        });
+        let text: HashSet<(ParagraphId, Digest)> =
+            paragraphs.iter().map(|one| (one.id, one.text)).collect();
+        let is_text = |one: &Input| match &one.read {
+            Seen::Paragraph { paragraph, digest } => text.contains(&(*paragraph, *digest)),
+            _ => false,
+        };
+        let read = keys.read.into_iter().filter(|one| !is_text(one));
+        Self {
+            purpose: keys.purpose,
+            series: keys.series,
+            grounds: keys.grounds,
+            read: read.map(hidden).collect(),
+            items: keys.items,
+            key: keys.send,
+            rules: piece.rules.iter().copied().collect(),
+            paragraphs: paragraphs.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    pub fn paras(&self) -> Vec<Para> {
+        self.paragraphs.iter().copied().map(Into::into).collect()
+    }
+
+    /// 那几段以外读过的每一样，写得回输入表的样子。称呼和词从 `mine` 里找回来：只作参考的找不回就略过，决定性的
+    /// 找不回，就说不清那一次凭的是什么，没有。
+    fn read_with(&self, mine: &[Input]) -> Option<Vec<Input>> {
+        let mut words = HashMap::new();
+        for one in mine {
+            let mut one = one.read.clone();
+            if let Some(word) = word_in(&mut one) {
+                words.insert(text_digest(word).to_string(), word.clone());
+            }
+        }
+        let mut read = Vec::new();
+        for one in &self.read {
+            let mut one = one.clone();
+            if let Some(word) = word_in(&mut one.read) {
+                match words.get(word) {
+                    Some(known) => word.clone_from(known),
+                    None if one.weight == Weight::Reference => continue,
+                    None => return None,
+                }
+            }
+            read.push(one);
+        }
+        Some(read)
+    }
+}
+
+/// 读过的一样里夹着的稿件里的字：查的称呼、词。
+const fn word_in(seen: &mut Seen) -> Option<&mut String> {
+    match seen {
+        Seen::Person { name: word, .. } | Seen::Word { word, .. } | Seen::NotFound { word } => {
+            Some(word)
+        }
+        Seen::Paragraph { .. }
+        | Seen::Rule { .. }
+        | Seen::Exemption { .. }
+        | Seen::Standard { .. }
+        | Seen::Brief { .. }
+        | Seen::Fact { .. }
+        | Seen::Result { .. }
+        | Seen::Request { .. }
+        | Seen::ChapterList { .. } => None,
+    }
+}
+
+/// 把夹着的字换成它的摘要。
+fn hidden(mut one: Input) -> Input {
+    if let Some(word) = word_in(&mut one.read) {
+        *word = text_digest(word).to_string();
+    }
+    one
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -114,7 +202,7 @@ pub(super) fn allowed(
 const SENT: &str = "SELECT sent.id, sent.step, sent.send_key = ?1, sent.stage, sent.outcome, sent.why,
         sent.process <> ?2, sent.resends, EXISTS (SELECT 1 FROM artifacts WHERE id = sent.id),
         (SELECT what FROM failure_counts WHERE scope = substr(sent.step, 1, instr(sent.step, '/') - 1)
-            AND what IN ('unusable ' || sent.id, 'forgiven ' || sent.id)), key.body
+            AND what IN ('unusable ' || sent.id, 'forgiven ' || sent.id)), key.body, key.result_key
      FROM attempts AS sent JOIN repeat_guard_keys AS key ON key.key = sent.send_key WHERE ";
 
 struct Went {
@@ -179,22 +267,79 @@ pub(super) fn sent(
     all(book, &sql, params, went, Went::read)
 }
 
-/// 两把键都变了的：同一张工单的这一步，在沾着的地方还没有收尾的那几次，在路上的、结果不明的、应答还没有取用的。
+/// 来问的这一次。
+pub(super) struct Mine<'a> {
+    piece: &'a Piece,
+    keys: &'a Keys,
+    place: &'a Place,
+    step: String,
+}
+
+impl<'a> Mine<'a> {
+    pub fn new(piece: &'a Piece, keys: &'a Keys, place: &'a Place) -> Self {
+        let step = step_id(&piece.order, &piece.step, piece.place);
+        Self {
+            piece,
+            keys,
+            place,
+            step,
+        }
+    }
+
+    /// 问的那几段，和那一次的沾没沾着。
+    fn touches(&self, body: &Body) -> bool {
+        let before = Place::of(Asked {
+            paras: &body.paras(),
+            spans: &body.key.spans,
+        });
+        // 指不准的，当作沾着。
+        before.is_none_or(|before| overlaps(self.place, &before))
+    }
+
+    /// 同一步的那一次，问到的和这一次有没有一样的。
+    ///
+    /// 一步要问好几次，只为三样：分窗或者分批、规则分几批查、多问一票。所以只看这三样沾没沾着；别的变了，是这
+    /// 一步重新展开过，问的还是那几处。不能只认 `purpose`：批里多一条少一条，它就变。
+    fn meets(&self, body: &Body) -> bool {
+        let rules = &self.piece.rules;
+        let same_rules = if rules.is_empty() {
+            body.rules.is_empty()
+        } else {
+            body.rules.iter().any(|one| rules.contains(one))
+        };
+        body.key.vote == self.piece.vote
+            && same_rules
+            && self.keys.items.meet(&body.items, self.touches(body))
+    }
+
+    /// 那一次的应答，这一步取来存不存得成。存得成的，交回那几段以外读过的每一样。
+    ///
+    /// 问的是同一件事的，哪一单都行。不然要是同一步里问法一样、问到了一样的几处几条；问法变了的（改了简报、
+    /// 停用了一条规则），那份应答存下来也用不到这一次上，不必取。[`nearby`] 叫人去取以前、[`keep`](super::keep)
+    /// 存的时候，看的都是它：叫取的一定存得成。
+    pub fn takes(&self, step: &str, result_key: &str, body: &Body) -> Option<Vec<Input>> {
+        let place = |id: &str| id.rfind('/');
+        let same_step = step[..=place(step)?] == self.step[..=place(&self.step)?];
+        let same_way = same_step && body.series == self.keys.series && self.meets(body);
+        let ours = same_way || result_text(&self.keys.result) == result_key;
+        ours.then(|| body.read_with(&self.piece.read)).flatten()
+    }
+}
+
+/// 两把键都变了的：同一张工单的这一步，问到过一样的、还没有收尾的那几次，在路上的、结果不明的、应答还没有取用的。
 ///
-/// 换了分窗、改了稿，问的还是那件事，照键认不出来，只认得出步骤号。
+/// 换了分窗、重新分了批、改了稿，问的还是那件事，照键认不出来，只认得出步骤号。
 ///
-/// - 同一步里另一窗问的是另一件事的（规则分几批查、另一票），各走各的。
-/// - 还是这一窗，问的事变了的，它重新展开过：前一次没有答复的照算。答了的不算，受理没受理是清楚的，那份应答
-///   存下来也用不到这一次上。
+/// - 同一步里问的没有一样的（别的几条候选、另一批规则、另一票），各走各的。
+/// - 还是这一窗、问的那几段沾着，问的事却变了的：前一次没有答复的照算，同一窗不会同时在问两件事。
+/// - 答了还没有取用的，这一步存得成才算：存不成的叫它去取，就再也走不下去。
 pub(super) fn nearby(
     book: &Connection,
-    piece: &Piece,
-    here: &Place,
-    keys: &Keys,
+    mine: &Mine<'_>,
     now: &Now,
 ) -> Result<Vec<Sent>, ServiceError> {
-    let this = step_id(&piece.order, &piece.step, piece.place);
-    let step = this.trim_end_matches(|one: char| one.is_ascii_digit());
+    let keys = mine.keys;
+    let step = mine.step.trim_end_matches(|one: char| one.is_ascii_digit());
     // “0”紧跟在“/”后面，所以这一段正好是以它打头的全部。
     let end = format!("{}0", step.trim_end_matches('/'));
     // 上一个进程登记了没有发的，收拾的时候就取消，替不掉原来那一次。
@@ -213,20 +358,26 @@ pub(super) fn nearby(
         book,
         &sql,
         [&send_text(&keys.send), &process, step, &end, &result_key],
-        |row| Ok((went(row)?, row.get::<_, String>(10)?)),
-        |(went, body)| Ok((went.step == this, went.read()?, read_json::<Body>(&body)?)),
+        |row| {
+            Ok((
+                went(row)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, String>(11)?,
+            ))
+        },
+        |(went, body, result_key)| {
+            let body: Body = read_json(&body)?;
+            let step = went.step.clone();
+            let sent = went.read()?;
+            let counts = if sent.answered() {
+                mine.takes(&step, &result_key, &body).is_some()
+            } else {
+                mine.meets(&body) || (step == mine.step && mine.touches(&body))
+            };
+            Ok(counts.then_some(sent))
+        },
     )?;
-    let unfinished = found.into_iter().filter(|(same_step, sent, body)| {
-        let paras: Vec<Para> = body.paragraphs.iter().copied().map(Para::from).collect();
-        let before = Place::of(Asked {
-            paras: &paras,
-            spans: &body.key.spans,
-        });
-        (body.purpose == keys.purpose || (*same_step && !sent.answered()))
-            // 指不准的，当作沾着。
-            && before.is_none_or(|before| overlaps(here, &before))
-    });
-    Ok(unfinished.map(|(_, sent, _)| sent).collect())
+    Ok(found.into_iter().flatten().collect())
 }
 
 /// 以前做成的一份结果。
@@ -395,7 +546,7 @@ impl<'a> Shelf<'a> {
     /// 写到上限、又说不出写完了哪几处的，当作没有：给了出去，会当成整份的用。不读正文的写到上限都是这样。
     fn past(&self, raw: Raw, grounds: Option<&str>) -> Result<Option<Past>, ServiceError> {
         let body: Body = read_json(&raw.body)?;
-        let paragraphs: Vec<Para> = body.paragraphs.into_iter().map(Para::from).collect();
+        let paragraphs = body.paras();
         let asked = body.key.spans;
         let mut spans = asked.clone();
         if raw.cut_off {

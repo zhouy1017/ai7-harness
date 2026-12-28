@@ -22,7 +22,8 @@
 //! | 从稿件别处、别的步骤来的：事实、某人、某词、没搜到、章节清单、别的结果、这几处以外的段落 | `grounds` | 还是那件事，旧结论算不算数由比对说 |
 //! | 从这几处正文里算出来的：分到这一次的规则，命中了哪几条 | 都不算 | 那几段的文字已经变了，认得出来 |
 //!
-//! 分到这一次的是哪几条规则（[`Question::rules`]），和技能的版本、第几票一样算在 `purpose` 里。
+//! 分到这一次的是哪几条规则（[`Question::rules`]），和技能的版本、第几票一样算在 `purpose` 里。一条条问的，问的是
+//! 哪几条也算在里面，另外单列一份 [`Keys::items`]。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +35,7 @@ use ai7_protocol::{
         order::{GapWhy, Span, WorkKind, WorkOrder},
     },
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::places::{Para, expand, join};
 
@@ -57,7 +58,9 @@ pub struct Question<'a> {
     /// 以及只作参考的底账和邻句。标准和编辑的原话由这里补上。
     ///
     /// 豁免和简报照整份工作的给，裁小了也不跟着少给：少一条，问的就是另一件事。复审哪几条候选、
-    /// 核哪几处矛盾、专项查哪几个词，要放进来（候选和矛盾算别的步骤的结果），不然两条分不开。
+    /// 核哪几处矛盾、专项查哪几个词，要一条一条放进来（候选、矛盾和别的分批判定的条目算别的步骤的结果，词算
+    /// 查过的词），不然两条分不开，重新分批以后也认不出哪几条已经问过。判它们时凭的不要也放成别的步骤的结果：
+    /// 几批都带着同一份，会当成问了同一条，这一批要等那一批。
     /// 查的是哪几条规则，不靠命中的分，靠 `rules`。
     pub read: &'a [Input],
     /// 照改动更新旧结论的才有。
@@ -108,27 +111,61 @@ pub struct Keys {
     ///
     /// 改稿以前的结论，它相同的才能拿来用；核过的地方按它分开记，见 [`Checked`](super::Checked)。
     pub purpose: String,
+    /// 不看问的是哪几条的 `purpose`：一条条问的分成几批，各批的 `purpose` 不同，它一样。别的工作两样说的是一回事。
+    pub series: String,
     /// 这几处正文以外，还凭了稿件别处的什么。和结果一起存下。
     ///
     /// 它变了，没有改过的段落也可能要重查，不能只发改过的那几段，见 [`Kept::grounds`](super::Kept)。
     pub grounds: String,
-    /// 读过的全部输入，参考性的也在内，每样一条。照着写进输入表。
+    /// 一条条问的，问的是哪几条。和发送记录一起存下：重新分批以后 `purpose` 就变了，靠它认出沾着的那几条。
+    pub items: Items,
+    /// 读过的全部输入，参考性的也在内，每样一条。正文那几段排在最前面。
     pub read: Vec<Input>,
 }
 
-impl Keys {
-    /// 照 `sent` 发出去的那一次，真的读过的是哪几样。两边的结果键要一样，所以决定性的都在。只作参考的后来可能
-    /// 变了：现在手里的这一份，那时候没有发出去，不算读过。
-    pub(crate) fn read_by(&self, sent: &SendKey) -> impl Iterator<Item = &Input> {
-        self.read.iter().filter(|one| {
-            one.weight == Weight::Decisive || sent.inputs.contains(&digest("reference", &one.read))
-        })
+/// 一条条问的，问的是哪几条。只看是哪一条，不看它现在的内容。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Items {
+    /// 不是一条条问的：问的就是那几段。
+    No,
+    /// 一批批答的：哪几条候选、哪几处矛盾。给看哪几段原文，问的都是那几条。
+    Batch(BTreeSet<Digest>),
+    /// 一窗窗找的：哪几个词。同样的词，换一窗就是另一处。
+    Words(BTreeSet<Digest>),
+}
+
+impl Items {
+    /// 同一步的两次，问到的有没有一样的。`touch` 是问的那几段沾没沾着，见 [`overlaps`](super::overlaps)。
+    ///
+    /// 说不出是哪几条的，只看那几段。
+    pub fn meet(&self, other: &Self, touch: bool) -> bool {
+        let same = |one: &BTreeSet<_>, other: &BTreeSet<_>| {
+            (!one.is_empty() && !other.is_empty()).then(|| !one.is_disjoint(other))
+        };
+        match (self, other) {
+            (Self::Batch(one), Self::Batch(other)) => same(one, other).unwrap_or(touch),
+            (Self::Words(one), Self::Words(other)) => touch && same(one, other).unwrap_or(true),
+            _ => touch,
+        }
     }
 }
 
 impl Question<'_> {
     /// 算两把键。这一次要读的地方在稿件里指不准，算不出来。
+    ///
+    /// 分批判定的一步不用它，用 [`batch_keys`](Self::batch_keys)。
     pub fn keys(&self, via: &Via<'_>) -> Result<Keys, GapWhy> {
+        self.keys_by(via, by_item(self.order.work.kind()))
+    }
+
+    /// 分批判定的一步（`llm.judge_batch`）的两把键。不管是哪一类工作，问的都是那几条，不是给它看的那几段：
+    /// 用了 [`keys`](Self::keys)，这一批会拿到另一批的答案。
+    pub fn batch_keys(&self, via: &Via<'_>) -> Result<Keys, GapWhy> {
+        self.keys_by(via, Some(ByItem::Batch))
+    }
+
+    fn keys_by(&self, via: &Via<'_>, by_item: Option<ByItem>) -> Result<Keys, GapWhy> {
         let order = self.order;
         let pieces = expand(self.draft, self.spans)?;
         let spans = join(self.draft, &pieces);
@@ -172,20 +209,32 @@ impl Question<'_> {
         let made_for = digest("made_for", &(order.channel, order.document));
         let mut asks = vec![made_for];
         let mut grounds = Vec::new();
-        let mut items = BTreeSet::new();
+        let mut every = BTreeSet::new();
+        let mut asked = BTreeSet::new();
         for seen in decisive.0.values() {
             match role(seen, self.rules) {
                 Role::Asked => asks.push(digest("decisive", seen)),
                 Role::Hit => {}
                 Role::Ground => {
                     grounds.push(digest("decisive", seen));
-                    items.extend(item(seen));
+                    every.extend(item(seen));
+                    if by_item.is_some_and(|by| by.asks_about(seen)) {
+                        asked.extend(item(seen));
+                    }
                 }
             }
         }
-        if by_item(order.work.kind()) {
-            asks.extend(items);
-        }
+        // 分不出哪几样是问的、哪几样只是凭据，就都算：宁可多等一次。
+        let asked = if asked.is_empty() {
+            every.clone()
+        } else {
+            asked
+        };
+        let items = match by_item {
+            None => Items::No,
+            Some(ByItem::Batch) => Items::Batch(asked),
+            Some(ByItem::Words) => Items::Words(asked),
+        };
         let mut result = ResultKey {
             scope: order.grant.scope.clone(),
             work: order.work.kind(),
@@ -194,6 +243,10 @@ impl Question<'_> {
             versions,
             vote: self.vote,
         };
+        let series = written("series", &result);
+        if by_item.is_some() {
+            result.decisive.extend(every);
+        }
         let purpose = written("purpose", &result);
         let grounds = written("grounds", &grounds);
 
@@ -245,7 +298,9 @@ impl Question<'_> {
             result,
             send,
             purpose,
+            series,
             grounds,
+            items,
             read: read.collect(),
         })
     }
@@ -279,12 +334,31 @@ fn role(seen: &Seen, rules: &BTreeSet<Digest>) -> Role {
     }
 }
 
+/// 一条条问的是哪一种。
+#[derive(Clone, Copy)]
+enum ByItem {
+    Batch,
+    Words,
+}
+
+impl ByItem {
+    /// 读进来的这一样，是问的那几条里的一条，还是判它的时候凭的。照 [`Question::read`] 说的放法认：几批候选凭着
+    /// 同一条事实，还是各问各的。
+    const fn asks_about(self, seen: &Seen) -> bool {
+        match self {
+            Self::Batch => matches!(seen, Seen::Result { .. }),
+            Self::Words => matches!(seen, Seen::Word { .. } | Seen::NotFound { .. }),
+        }
+    }
+}
+
 /// 一条条问的：哪几条候选、哪几处矛盾、哪几个词，也算“问的是什么”，不然这一条会拿到另一条的答案。
 ///
-/// 别的工作不算：同一份报告，采纳一条建议就少凭一条发现，还是那份报告。
-const fn by_item(work: WorkKind) -> bool {
+/// 别的工作不算：同一份报告，采纳一条建议就少凭一条发现，还是那份报告。它们里头分批判定的那一步算。
+const fn by_item(work: WorkKind) -> Option<ByItem> {
     match work {
-        WorkKind::Recheck | WorkKind::Reconcile | WorkKind::Scan => true,
+        WorkKind::Recheck | WorkKind::Reconcile => Some(ByItem::Batch),
+        WorkKind::Scan => Some(ByItem::Words),
         WorkKind::LocalCheck
         | WorkKind::CloseCheck
         | WorkKind::DeepRead
@@ -295,7 +369,7 @@ const fn by_item(work: WorkKind) -> bool {
         | WorkKind::BuildArchive
         | WorkKind::RewriteComments
         | WorkKind::DerivedDocument
-        | WorkKind::Plan => false,
+        | WorkKind::Plan => None,
     }
 }
 

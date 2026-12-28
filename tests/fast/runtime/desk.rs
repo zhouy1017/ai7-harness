@@ -289,24 +289,16 @@ impl Desk {
     }
 
     /// 把应答存成结果。写到上限的，`checked` 是写完的那几处。
-    pub fn keep(
-        &self,
-        piece: &Piece,
-        through: &Through,
-        attempt: AttemptId,
-        checked: Option<Vec<Span>>,
-    ) -> String {
-        let keys = piece.keys(through).unwrap();
-        let (version, seen) = (piece.order.grant.version, piece.seen.clone());
+    pub fn keep(&self, piece: &Piece, attempt: AttemptId, checked: Option<Vec<Span>>) -> String {
+        let piece = piece.clone();
         self.write(move |write| {
             let made = Made {
                 kind: Artifact::FindingList,
-                version,
-                seen: &seen.iter().collect::<Vec<_>>(),
+                seen: &piece.seen.iter().collect::<Vec<_>>(),
                 body: "[]",
                 checked: checked.as_deref(),
             };
-            guard::keep(write, attempt, &keys, &made)
+            guard::keep(write, attempt, &piece, &made)
         })
     }
 
@@ -314,7 +306,7 @@ impl Desk {
     pub fn done(&self, piece: &Piece, through: &Through) -> AttemptId {
         let attempt = self.send(piece, through).attempt();
         self.receive(attempt, receipt(SendOutcome::Completed));
-        self.keep(piece, through, attempt, None);
+        self.keep(piece, attempt, None);
         attempt
     }
 }

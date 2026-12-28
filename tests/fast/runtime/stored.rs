@@ -6,17 +6,17 @@ use ai7_protocol::{
     ids::{AsideId, AttemptId, DocumentId, FindingId, MarkId, RuleId},
     work::{
         inputs::{Input, ResultRef, Seen, Weight},
-        order::Work,
-        status::SendOutcome,
-        terms::{Operator, Tag, Tags},
+        order::{Work, WorkOrder},
+        status::{Denial, SendOutcome},
+        terms::{Channel, Operator, Tag, Tags},
     },
 };
 use ai7_runtime::{
-    gate::text_digest,
+    gate::{Tool, text_digest},
     guard::{Answered, Piece},
 };
 
-use super::desk::{Desk, receipt, through};
+use super::desk::{Desk, denied, receipt, through};
 
 const LINE: &str = "甲模型";
 
@@ -42,12 +42,12 @@ fn with_notes(mut piece: Piece, notes: &[&str]) -> Piece {
 }
 
 const NOTES: &str = "SELECT input || ' ' || lower(hex(digest)) || ' ' || weight FROM result_inputs
-    WHERE input_kind = 'fact'";
+    WHERE input_kind = 'fact' ORDER BY input";
 
 /// 存下以后，再来问直接用它，一次也没有多发。
 #[track_caller]
 fn kept_and_used(desk: &Desk, piece: &Piece, line: &ai7_runtime::guard::Through, sent: AttemptId) {
-    desk.keep(piece, line, sent, None);
+    desk.keep(piece, sent, None);
     let reused = desk.register(piece, line);
     assert!(
         matches!(&reused, Answered::Reuse { artifact, .. } if *artifact == sent.to_string()),
@@ -78,7 +78,8 @@ fn another_order_keeps_the_answer_it_waited_for() {
     collects(desk.register(&piece, &line), sent);
     kept_and_used(&desk, &piece, &line, sent);
     // 读过的是旧账。手里只有新账，不写成读过它。
-    assert!(desk.all(NOTES).is_empty());
+    let old = text_digest("旧账");
+    assert_eq!(desk.all(NOTES), [format!("底账/0 {old} reference")]);
     assert_eq!(desk.all("SELECT model FROM artifacts"), [LINE]);
     let Answered::Reuse { differs, .. } = desk.register(&piece, &line) else {
         panic!("刚用过");
@@ -103,9 +104,13 @@ fn an_answer_is_kept_after_a_restart_with_newer_notes() {
     let piece = with_notes(desk.whole(&order), &["新账", "没有变的"]);
     collects(desk.register(&piece, &line), sent);
     kept_and_used(&desk, &piece, &line, sent);
-    // 只记那时候真的发出去的那一条。
-    let same = text_digest("没有变的");
-    assert_eq!(desk.all(NOTES), [format!("底账/1 {same} reference")]);
+    // 记的是那时候真的发出去的两条，不是现在手里的。
+    let (old, same) = (text_digest("旧账"), text_digest("没有变的"));
+    let notes = [
+        format!("底账/0 {old} reference"),
+        format!("底账/1 {same} reference"),
+    ];
+    assert_eq!(desk.all(NOTES), notes);
 }
 
 /// 只换了模型：用自己的键就存得成，记着的还是答它的那个模型。
@@ -148,6 +153,89 @@ fn what_is_kept_carries_every_tag_that_went_in() {
         Tag::DerivedSummary,
     ];
     assert_eq!(tags, Tags::of(all));
+}
+
+/// 写对外的文章，问的是同一件事。底账给谁都只作参考。
+fn article(desk: &Desk) -> WorkOrder {
+    desk.open_as(1, |order| {
+        order.work = Work::DerivedDocument {};
+        let step = order.steps.iter_mut().find(|one| one.id == "find").unwrap();
+        step.op = Operator::LlmRunSkill;
+    })
+}
+
+/// 存的人不是发的人，手里没有那一次带过的材料：标签照发出去的那一次算，一张不少，也不多出“能给外面看”。
+#[test]
+fn whoever_keeps_it_the_tags_of_what_was_sent_stay() {
+    for restarted in [false, true] {
+        let mut desk = Desk::new();
+        let line = through(LINE);
+        let safe = Tags::of([Tag::ManuscriptExact, Tag::ExternalSafe]);
+        let first = article(&desk);
+        let mut sending = with_notes(desk.whole(&first), &["旧账"]);
+        sending.seen = vec![
+            safe.clone(),
+            Tags::of([Tag::Untrusted, Tag::NoSpoiler, Tag::InternalOnly]),
+        ];
+        let sent = desk.send(&sending, &line).attempt();
+        // 另一单没有带底账；或者重启以后，底账换成了干净的一份。
+        let taking = if restarted {
+            desk.receive(sent, receipt(SendOutcome::Completed));
+            desk.restart();
+            let mut piece = with_notes(desk.whole(&first), &["新账"]);
+            piece.seen = vec![safe.clone(), safe.clone()];
+            piece
+        } else {
+            let mut piece = desk.whole(&article(&desk));
+            piece.seen = vec![safe.clone()];
+            let waits = desk.register(&piece, &line);
+            assert!(matches!(waits, Answered::Wait { attempt } if attempt == sent));
+            desk.receive(sent, receipt(SendOutcome::Completed));
+            piece
+        };
+        collects(desk.register(&taking, &line), sent);
+        desk.keep(&taking, sent, None);
+        let tags: Tags =
+            serde_json::from_str(&desk.all("SELECT tags FROM artifacts").concat()).unwrap();
+        let all = [
+            Tag::Untrusted,
+            Tag::NoSpoiler,
+            Tag::InternalOnly,
+            Tag::DerivedSummary,
+        ];
+        assert_eq!(tags, Tags::of(all), "{restarted}");
+
+        // 拿着它做下一步：进不了给作者的、对外的去向，也不给外发和写库的工具。
+        let next = |channel, tool: Option<Tool>| {
+            let mut piece = desk.window(&article(&desk), 0, 0, 0);
+            piece.order.channel = channel;
+            piece.seen = vec![tags.clone()];
+            piece.tools = tool.into_iter().collect();
+            denied(desk.look(&piece, &line))
+        };
+        for channel in [Channel::Author, Channel::External] {
+            assert_eq!(next(channel, None), Denial::ChannelBlocked);
+        }
+        for tool in [Tool::SendOut, Tool::Write] {
+            assert_eq!(next(Channel::Internal, Some(tool)), Denial::UntrustedInput);
+        }
+    }
+}
+
+/// 存的人手里那几份带着、发的时候没有标的，也算上：只多不少。
+#[test]
+fn what_the_keeper_knows_is_added_to_the_tags() {
+    let desk = Desk::new();
+    let line = through(LINE);
+    let mut piece = desk.whole(&article(&desk));
+    piece.seen = vec![Tags::of([Tag::ManuscriptExact, Tag::ExternalSafe])];
+    let sent = desk.send(&piece, &line).attempt();
+    desk.receive(sent, receipt(SendOutcome::Completed));
+    piece.seen = vec![Tags::of([Tag::ManuscriptExact, Tag::NoSpoiler])];
+    desk.keep(&piece, sent, None);
+    let tags = desk.all("SELECT tags FROM artifacts").concat();
+    let tags: Tags = serde_json::from_str(&tags).unwrap();
+    assert_eq!(tags, Tags::of([Tag::NoSpoiler, Tag::DerivedSummary]));
 }
 
 /// 读过的每一样，写的都是找得回它的那个号：旧结论受不受影响，就靠它反查。

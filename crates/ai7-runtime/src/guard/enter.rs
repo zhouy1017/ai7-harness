@@ -23,16 +23,16 @@ use rusqlite::{Connection, params};
 
 use super::{
     all, broken, changed, counts,
-    facts::{self, Body, Past, Shelf, input_id, step_id},
+    facts::{self, Body, Mine, Past, Shelf, input_id, step_id},
     go, journal, json,
     ledger::{self, relist},
     name, one,
     permit::Permit,
 };
 use crate::gate::{
-    Ask, Asked, Change, Checked, Cut, Para, Place, Question, Refused, Tool, Update, Verdict, Via,
-    channel_allowed, decide, op_allowed, overlaps, paragraphs_in, result_text, send_text,
-    standard_first, taste_allowed, tool_allowed,
+    Ask, Asked, Change, Checked, Cut, Keys, Para, Place, Question, Refused, Tool, Update, Verdict,
+    Via, channel_allowed, decide, op_allowed, overlaps, result_text, send_text, standard_first,
+    taste_allowed, tool_allowed,
 };
 
 /// 要问模型的一步：工单、哪一步的第几窗、读什么。
@@ -123,12 +123,12 @@ pub enum Answered<T> {
         artifacts: Vec<String>,
     },
     /// 不发，同一件事正在发。已经替这一步订上那一次的回执。它的应答存成结果以后，重新来问：等的可能是同一步
-    /// 换分窗以前的那一次，和这一次问的不是正好一样的几处。
+    /// 换分窗、重新分批以前的那一次，和这一次问的不是正好一样的几处、几条。
     Wait {
         attempt: AttemptId,
     },
-    /// 不发，那一次的应答已经在本机：用 [`answer`](super::answer) 取来，照 [`asked`](super::asked) 说的那几处
-    /// 存下，再重新来问。
+    /// 不发，那一次的应答已经在本机：用 [`answer`](super::answer) 取来，照 [`asked`](super::asked) 说的问了什么
+    /// 解析，用 [`keep`](super::keep) 存下，再重新来问。一条条问的，先去掉那一次答了的几条。
     Collect {
         attempt: AttemptId,
     },
@@ -243,28 +243,20 @@ fn enter(
     };
 
     let keys = piece.keys(through).map_err(|_| broken())?;
-    let key = send_text(&keys.send);
-    let asked = Asked {
-        paras: &piece.draft,
-        spans: &keys.send.spans,
-    };
-    let body = Body {
-        purpose: keys.purpose,
-        grounds: keys.grounds,
-        paragraphs: paragraphs_in(asked).into_iter().map(Into::into).collect(),
-        key: keys.send,
-        rules: piece.rules.iter().copied().collect(),
-    };
+    let (key, result_key) = (send_text(&keys.send), result_text(&keys.result));
     go(
         write,
         "INSERT INTO repeat_guard_keys (key, result_key, body) SELECT ?1, ?2, ?3
             WHERE NOT EXISTS (SELECT 1 FROM repeat_guard_keys WHERE key = ?1)",
-        [&key, &result_text(&keys.result), &json(&body)],
+        [&key, &result_key, &json(&Body::of(piece, keys))],
     )?;
-    // 来源的期限跟着每一次外发：同一把键过一阵重做，凭的可能是另一个期限的来源，而键只记一次。
+    // 键里没有的，跟着每一次外发记：同一把键过一阵重做，来源的期限、材料的标签可能都不一样，而键只记一次。存结果
+    // 的不一定是发它的那一步，这几样只有这时候说得清。
+    let seen: Vec<&Tags> = piece.seen.iter().collect();
     let route = serde_json::json!({
         "route": through.route, "site": through.site, "pool": through.pool, "epoch": through.credential,
-        "valid_until": piece.valid_until,
+        "valid_until": piece.valid_until, "version": piece.order.grant.version,
+        "tags": Tags::after_model(&seen),
     });
     go(
         write,
@@ -329,18 +321,30 @@ impl Piece {
         }
     }
 
-    /// 这一步走这条线路，两把键是什么。存结果的时候照它写输入表。
-    pub fn keys(&self, through: &Through) -> Result<crate::gate::Keys, GapWhy> {
-        self.question().keys(&Via {
+    /// 这一步走这条线路，两把键是什么。
+    pub fn keys(&self, through: &Through) -> Result<Keys, GapWhy> {
+        self.keys_via(&Via {
             provider: &through.route.provider,
             line: &through.site,
             model: &through.route.model,
         })
     }
 
+    pub(super) fn keys_via(&self, via: &Via<'_>) -> Result<Keys, GapWhy> {
+        let batch = |step: &Step| step.op == Operator::LlmJudgeBatch;
+        if self.found_step().is_some_and(batch) {
+            self.question().batch_keys(via)
+        } else {
+            self.question().keys(via)
+        }
+    }
+
+    fn found_step(&self) -> Option<&Step> {
+        self.order.steps.iter().find(|one| one.id == self.step)
+    }
+
     fn step(&self) -> Result<&Step, ServiceError> {
-        let found = self.order.steps.iter().find(|one| one.id == self.step);
-        found.ok_or_else(broken)
+        self.found_step().ok_or_else(broken)
     }
 
     /// 不用查库就知道不行的：这类工作准不准做这一步，材料准不准进，线路做不做得了。
@@ -475,8 +479,8 @@ fn judge(
         } => (resends, not_reused, whole),
     };
 
-    // 换了分窗、改了稿，上面照键认不出前一次。照步骤号找出来，用同一套判断核清了再说。
-    let near = facts::nearby(book, piece, &place, &keys, now)?;
+    // 换了分窗、重新分了批、改了稿，上面照键认不出前一次。照步骤号找出来，用同一套判断核清了再说。
+    let near = facts::nearby(book, &Mine::new(piece, &keys, &place), now)?;
     let ask_near = Ask {
         kept: None,
         sent: &near,

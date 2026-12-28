@@ -15,9 +15,11 @@
 //!
 //! # 库里怎么记
 //!
-//! - `repeat_guard_keys.body`：键的各项，另有用途、凭据、分到这一次的是哪几条规则、当时问的那几段的长度和
-//!   摘要。只有编号和摘要，没有稿件文字。
-//! - `attempts.route`：走哪条线路、哪个登录，另有 `valid_until`，这一次凭的来源管到什么时候。
+//! - `repeat_guard_keys.body`：键的各项，另有用途、凭据、分到这一次的是哪几条规则、问的是哪几条、当时问的那几段的
+//!   长度和摘要、那几段以外读了什么。只有编号和摘要，没有稿件文字：查的称呼和词也换成摘要。
+//! - `attempts.route`：走哪条线路、哪个登录，另有每一次各不相同的三样：`valid_until` 凭的来源管到什么时候，
+//!   `version` 做的是稿件的哪一版，`tags` 带的材料让应答带上什么标签。
+//! - 存结果的不一定是发它的那一步，所以读过什么、哪一版、什么标签都照上面两处记下的写，不向来存的人要。
 //! - 一次外发的应答做成的材料，号和那一次外发的号一样（[`keep`]）。“取用过没有”就看有没有它。
 //! - 应答没能存成结果的，记在 `failure_counts`，和这个任务“同样的错”在一起：编辑点“继续试”一起放开。
 //! - “哪几次不明、还没处理”，一律看视图 `attempts_replaced`。
@@ -49,7 +51,7 @@ pub use enter::{
     Answered, NOT_SAVED, Now, Open, Piece, Sending, Through, Updating, look, register,
 };
 pub use facts::nth;
-pub use ledger::{Made, Receipt, answer, asked, keep, receive, settle, unusable};
+pub use ledger::{Enquiry, Made, Receipt, answer, asked, keep, receive, settle, unusable};
 pub use permit::{Departed, Held, Permit};
 
 /// 表里只写名字的，就是协议里的那个名字。

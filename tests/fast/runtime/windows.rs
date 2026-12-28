@@ -3,11 +3,15 @@
 use ai7_protocol::{
     ids::AttemptId,
     work::{
+        inputs::{Input, Seen, Weight},
         keys::Vote,
         status::{Denial, SendOutcome},
     },
 };
-use ai7_runtime::guard::{self, Answered, Piece};
+use ai7_runtime::{
+    gate::text_digest,
+    guard::{self, Answered},
+};
 
 use super::desk::{Desk, denied, go, receipt, request, through};
 
@@ -110,15 +114,12 @@ fn an_answer_already_here_is_collected_before_other_windows_go() {
     }
     go(desk.look(&desk.window(&order, 1, 5, 9), &line));
 
-    // 手里只有新的分窗，也说得出那一次问的是哪几处，照着存得成。
+    // 手里只有新的分窗，也说得出那一次问的是哪几处，存得成。
     let store = desk.store();
-    let spans = guard::asked(&store.read().unwrap(), sent).unwrap();
-    assert_eq!(spans, asked.spans);
-    let then = Piece {
-        spans,
-        ..desk.window(&order, 0, 0, 5)
-    };
-    desk.keep(&then, &line, sent, None);
+    let new = desk.window(&order, 0, 0, 5);
+    let then = guard::asked(&store.read().unwrap(), sent, &new).unwrap();
+    assert_eq!((then.spans, then.version), (asked.spans, desk.version));
+    desk.keep(&new, sent, None);
     let Answered::Narrow { spans } = desk.register(&desk.window(&order, 0, 0, 5), &line) else {
         panic!("只剩一段没有核过");
     };
@@ -136,9 +137,18 @@ fn an_answer_that_cannot_help_does_not_hold_other_windows() {
     desk.receive(sent, receipt(SendOutcome::Truncated));
     let wider = desk.window(&order, 0, 0, 7);
     collects(desk.look(&wider, &line), sent);
-    let mut other = wider.clone();
-    other.vote = Vote::FIRST.next().unwrap();
-    go(desk.look(&other, &line));
+    let mut voted = wider.clone();
+    voted.vote = Vote::FIRST.next().unwrap();
+    let mut briefed = wider.clone();
+    briefed.read = vec![Input {
+        read: Seen::Brief {
+            digest: text_digest("改过的简报"),
+        },
+        weight: Weight::Decisive,
+    }];
+    for other in [voted, briefed] {
+        go(desk.look(&other, &line));
+    }
     desk.write(move |write| guard::unusable(write, sent));
     go(desk.look(&wider, &line));
 }

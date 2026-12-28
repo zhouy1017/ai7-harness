@@ -9,7 +9,7 @@ use ai7_protocol::{
 };
 
 use super::*;
-use crate::gate::{Change, Update, result_text, send_text};
+use crate::gate::{Change, Items, Update, result_text, send_text};
 
 fn reference(read: Seen) -> Input {
     Input {
@@ -754,4 +754,112 @@ fn a_paragraph_given_twice_is_written_down_once() {
     }
     let times = bare.read.iter().filter(|one| one.read == again).count();
     assert_eq!(times, 1);
+}
+
+/// 分批判定的一步，不管是哪一类工作，问的是哪几条都算“问的是什么”；别的步骤照工作类别来。
+#[test]
+fn a_batch_is_known_by_its_items_in_any_work() {
+    let standard = Setup::new().order.work.standard().unwrap().clone();
+    let result = |name: &str| {
+        decisive(Seen::Result {
+            result: ResultRef::Conflict {
+                conflict: name.into(),
+            },
+            digest: text_digest("内容"),
+        })
+    };
+    for work in [
+        Work::Report {
+            standard: standard.clone(),
+        },
+        Work::DeepRead {
+            standard: standard.clone(),
+        },
+        Work::Recheck { standard },
+    ] {
+        let mut setup = Setup::new();
+        setup.order.work = work;
+        let mut keys = |read: &[Input]| {
+            setup.read = read.to_vec();
+            let question = setup.question();
+            (question.batch_keys(&VIA).unwrap(), question.keys(&VIA))
+        };
+        let (one, plain) = keys(&[result("一")]);
+        let (two, _) = keys(&[result("二")]);
+        assert_ne!(one.purpose, two.purpose);
+        assert_eq!(one.series, two.series, "只有问的那几条不同");
+        // 发送账认的两把键，两种算法是同一把。
+        let plain = plain.unwrap();
+        assert_eq!((one.result, one.send), (plain.result, plain.send));
+    }
+}
+
+/// 两次问的有没有一样的：候选、矛盾看有没有同一条，专项查词另要那几段沾着，别的只看那几段。
+#[test]
+fn what_two_batches_have_in_common() {
+    let standard = Setup::new().order.work.standard().unwrap().clone();
+    let words = |names: &[&str]| -> Vec<Seen> {
+        let word = |name: &&str| Seen::NotFound {
+            word: (*name).into(),
+        };
+        names.iter().map(word).collect()
+    };
+    let conflicts = |names: &[&str]| -> Vec<Seen> {
+        let conflict = |name: &&str| Seen::Result {
+            result: ResultRef::Conflict {
+                conflict: (*name).into(),
+            },
+            digest: text_digest(name),
+        };
+        names.iter().map(conflict).collect()
+    };
+    let facts = |names: &[&str]| -> Vec<Seen> {
+        let fact = |name: &&str| Seen::Fact {
+            fact: (*name).into(),
+            digest: text_digest(name),
+        };
+        names.iter().map(fact).collect()
+    };
+    let items = |work: Work, read: &[Vec<Seen>]| {
+        let mut setup = Setup::new();
+        setup.order.work = work;
+        setup.read = read.concat().into_iter().map(decisive).collect();
+        setup.keys().items
+    };
+    let recheck = |read: &[Vec<Seen>]| {
+        let standard = standard.clone();
+        items(Work::Recheck { standard }, read)
+    };
+    let scan = |read: &[Vec<Seen>]| {
+        let standard = standard.clone();
+        items(Work::Scan { standard }, read)
+    };
+    let check = |read: &[Vec<Seen>]| {
+        let standard = standard.clone();
+        items(Work::CloseCheck { standard }, read)
+    };
+    // 沾着几段时、不沾时，各算不算有一样的。
+    let meets = |one: &Items, other: &Items| {
+        let both = [true, false].map(|touch| one.meet(other, touch));
+        assert_eq!([true, false].map(|touch| other.meet(one, touch)), both);
+        both
+    };
+    let old = recheck(&[conflicts(&["一", "二"]), facts(&["林舟/3"])]);
+    let same = recheck(&[conflicts(&["二", "三"])]);
+    let apart = recheck(&[conflicts(&["三", "四"]), facts(&["林舟/3"])]);
+    assert_eq!(meets(&old, &same), [true, true]);
+    assert_eq!(meets(&old, &apart), [false, false], "凭着同一条事实");
+    assert_eq!(meets(&old, &recheck(&[])), [true, false], "说不出哪几条");
+    // 没有照着放的，都算是问的。
+    let loose = recheck(&[facts(&["林舟/3"])]);
+    assert_eq!(meets(&loose, &recheck(&[facts(&["林舟/3"])])), [true, true]);
+
+    let old = scan(&[words(&["怀表", "渡船"]), conflicts(&["一"])]);
+    let same = scan(&[words(&["渡船"])]);
+    let apart = scan(&[words(&["灯"]), conflicts(&["一"])]);
+    assert_eq!(meets(&old, &same), [true, false], "同一个词，另一处");
+    assert_eq!(meets(&old, &apart), [false, false]);
+
+    let one = check(&[conflicts(&["一"])]);
+    assert_eq!(meets(&one, &check(&[conflicts(&["二"])])), [true, false]);
 }
