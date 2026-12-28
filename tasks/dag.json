@@ -3192,7 +3192,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
       "card_path": "tasks/cards/T-439.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-440",
