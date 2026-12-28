@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ai7_text::{LinkKind, Pairing, diff};
+use ai7_text::{LinkKind, Pairing, retained_chars};
 
 use super::{Chapter, ChapterChange, ChapterKind, Draft, Grade, Input, Numbering};
 
@@ -48,47 +48,6 @@ fn rising(all: &[usize]) -> Vec<bool> {
 
 fn content<'a, 'b>(all: &'a [&'b str], chapter: &Chapter) -> &'a [&'b str] {
     all.get(chapter.paragraphs.clone()).unwrap_or_default()
-}
-
-/// 只数逐字比对保留下来的字。按新稿的 UTF-16 坐标扣掉新增或替换部分，
-/// 前一段增删几个字不会影响后一段。即使重复，旧字也最多计一次。
-fn shared(old: &str, rows: &[&str]) -> Vec<usize> {
-    // 长章有可能两头都修改了。分窗后仍逐字比较中间部分，不把首尾
-    // 都对不上当作整章被删。窗口不重叠，新旧稿的同一个字都只用一次。
-    let a = old.chars().count();
-    let b = rows.iter().map(|line| line.chars().count()).sum::<usize>();
-    let limit = if a.saturating_mul(b) > 4_000_000 {
-        1024
-    } else {
-        a.max(b)
-    };
-    let mut before = old.chars();
-    let mut after = rows.iter().flat_map(|line| line.chars());
-    let mut kept = Vec::with_capacity(b);
-    while kept.len() < b {
-        let left: String = before.by_ref().take(limit).collect();
-        let right: String = after.by_ref().take(limit).collect();
-        let mut edits = diff(&left, &right).into_iter().peekable();
-        let mut offset = 0;
-        for c in right.chars() {
-            while edits.peek().is_some_and(|edit| edit.new.end <= offset) {
-                edits.next();
-            }
-            kept.push(
-                !c.is_whitespace() && edits.peek().is_none_or(|edit| offset < edit.new.start),
-            );
-            offset += c.len_utf16() as u32;
-        }
-    }
-    let mut kept = kept.into_iter();
-    rows.iter()
-        .map(|line| {
-            kept.by_ref()
-                .take(line.chars().count())
-                .filter(|&v| v)
-                .count()
-        })
-        .collect()
 }
 
 pub(super) fn changes(
@@ -165,7 +124,7 @@ pub(super) fn changes(
         }
         let original: String = link.old.iter().map(|&i| old[i]).collect();
         let rows: Vec<_> = link.new.iter().map(|&j| new[j]).collect();
-        for (&j, n) in link.new.iter().zip(shared(&original, &rows)) {
+        for (&j, n) in link.new.iter().zip(retained_chars(&original, &rows)) {
             if let Some(b) = in_new[j] {
                 credit(a, b, n);
             }

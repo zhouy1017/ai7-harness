@@ -107,7 +107,7 @@ mod swapped;
 mod tuning;
 
 pub use crate::{
-    diff::{Edit, carry, diff},
+    diff::{Edit, carry, diff, retained_chars},
     ground::{Grounding, QuoteForm, ground_quote},
     identity::{Half, Seam, fingerprint},
     lexicon::{KeywordKind, Lexicon, Touch, Version},

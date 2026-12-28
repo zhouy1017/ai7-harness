@@ -276,3 +276,36 @@ fn a_long_chapter_can_split_after_independent_edits_at_both_ends() {
         );
     }
 }
+
+#[test]
+fn resync_after_an_insertion_keeps_a_majority_by_one_character() {
+    use ai7_reading::returned::{Chapter, ChapterKind};
+    let original: String = (0..2100)
+        .map(|i| char::from_u32(0x4e00 + i).unwrap())
+        .collect();
+    let chapter = |n, paragraphs| Chapter {
+        number: Some(n),
+        volume: 0,
+        paragraphs,
+    };
+    let mut case = Case::new(&[&original]);
+    case.old_chapters.push(chapter(1, 0..1));
+    case.new_chapters = vec![chapter(1, 0..1), chapter(2, 1..2)];
+    let (x, y) = original.split_at(1049 * '中'.len_utf8());
+    for first in [
+        format!("新{x}"),
+        format!("🪶{x}"),
+        x.chars().skip(1).collect(),
+    ] {
+        let pieces = [vec![t(&first)], vec![t(y)]];
+        let (report, _) = case.run(&document(&pieces, vec![]));
+        let observed: Vec<_> = report.chapters.iter().map(|c| (c.new, c.kind)).collect();
+        assert_eq!(
+            observed,
+            [
+                (Some(1), ChapterKind::Changed),
+                (Some(0), ChapterKind::Added)
+            ]
+        );
+    }
+}

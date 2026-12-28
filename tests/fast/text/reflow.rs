@@ -548,3 +548,23 @@ fn a_crossing_can_include_additions_on_both_sides_of_the_seam() {
         assert!(l.kind == LinkKind::Unclear && l.old == [0, 1] && l.new == [0, 1]);
     }
 }
+
+#[test]
+fn resync_after_a_large_insertion_before_a_shared_seam() {
+    let original: String = (0..2100)
+        .map(|i| char::from_u32(0x4e00 + i).unwrap())
+        .collect();
+    let (a, b) = original.split_at(1050 * '中'.len_utf8());
+    let (x, y) = original.split_at(1048 * '中'.len_utf8());
+    for n in [300, 512, 600] {
+        let head = format!("{}{x}", "新".repeat(n));
+        let old = [a, b];
+        let new = [head.as_str(), y];
+        for p in [pair(&old, &new), pair(&new, &old)] {
+            assert_eq!(p.links().len(), 1, "{n} {:?}", p.links());
+            let l = &p.links()[0];
+            assert!(l.kind == LinkKind::Unclear && l.old == [0, 1] && l.new == [0, 1]);
+            assert_eq!(p.heir(0), None);
+        }
+    }
+}
