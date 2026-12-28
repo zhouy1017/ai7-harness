@@ -4553,7 +4553,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh && python -B tools/novels/check.py && python -B -m unittest discover -s tools/novels",
       "card_path": "tasks/cards/T-308.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-446",
@@ -4584,11 +4584,22 @@
         "tests/fast/main.rs",
         "tests/Cargo.toml",
         "crates/ai7-lab/src/score.rs",
-        "docs/0.9/adr/0012-archive-refresh-rules.md#@2"
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2",
+        "SampleBooks/novels/catalog.json",
+        "tools/novels/README.md",
+        "tools/novels/edition.py",
+        "tools/novels/check.py",
+        "tests/fixtures09/novels/sources.json",
+        "crates/ai7-text/Cargo.toml",
+        "crates/ai7-reading/src/lib.rs",
+        "crates/ai7-rules/src/lib.rs",
+        "Cargo.toml",
+        "tests/fast/support/lib.rs",
+        "tests/fast/word_export/round_trip.rs"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && python -B tools/novel-tests/run.py daily",
       "card_path": "tasks/cards/T-446.md",
-      "status": "pending"
+      "status": "in_progress"
     }
   ]
 }
