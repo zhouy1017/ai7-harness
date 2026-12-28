@@ -3962,7 +3962,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model cli:: && cargo test --locked -p ai7-tests --test fast cli_track::",
       "card_path": "tasks/cards/T-559.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-550",
