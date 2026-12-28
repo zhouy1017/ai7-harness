@@ -140,6 +140,32 @@ fn hidden_web_text_is_listed_and_the_next_paragraph_still_shows() {
 }
 
 #[test]
+fn standalone_html_fragments_and_in_document_styles_are_read_as_html() {
+    assert_eq!(sniff(b"<main><pre>text</pre></main>"), Format::Html);
+    assert_eq!(sniff(b"<pre>text</pre>"), Format::Html);
+    assert_eq!(sniff(b"<mainland> plain text"), Format::Text);
+    let page = r#"<main><div class="scene"><p class="hide">藏一</p>
+<p data-state="closed">藏二</p><p class="show">正文</p></div>
+<p id="quiet">藏三</p><style>
+/* <p>不是正文</p> */ .scene > p.hide, p[data-state=closed] { display: none }
+#quiet { opacity: 0 } .show { color: red }
+</style></main>"#;
+    let of = html(page);
+    assert_eq!(of.kind, Kind::Web);
+    assert_eq!(texts(&of), ["正文"]);
+    assert_eq!(hidden(&of).concat(), "藏一藏二藏三");
+}
+
+#[test]
+fn zip_sniffing_obeys_the_archive_entry_bound_even_for_unknown_packages() {
+    let bytes = zip(&[("a.txt", b"a"), ("b.txt", b"b")]);
+    assert_eq!(
+        refusal(&bytes, &small(|l| l.entries = 1)),
+        Some(Reason::TooLarge)
+    );
+}
+
+#[test]
 fn line_breaks_part_paragraphs_and_a_long_run_of_them_stays_quick() {
     assert_eq!(
         texts(&html(
@@ -348,6 +374,21 @@ fn an_epub_reads_its_chapters_in_spine_order_with_the_printed_pages() {
         read.fetch(&span),
         Some(read.body().chars().skip(4).take(5).collect())
     );
+}
+
+#[test]
+fn an_epub_uses_local_stylesheets_to_keep_hidden_text_out_of_the_body() {
+    let source = chapter(
+        "<link rel='stylesheet' href='../style.css'/><p class='hide'>藏起来</p><p>看得见</p>",
+    );
+    let bytes = epub(&[
+        ("OEBPS/text/ch2.xhtml", source.as_bytes()),
+        ("OEBPS/style.css", b".hide { visibility: hidden }"),
+    ]);
+    let of = read(&bytes);
+    assert_eq!(texts(&of)[0], "看得见");
+    assert!(!of.body().contains("藏起来"));
+    assert_eq!(hidden(&of), ["藏起来"]);
 }
 
 #[test]

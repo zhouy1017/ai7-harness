@@ -4,6 +4,7 @@
 //! 一份资料在单独的线程里读，接得住崩溃；错误里只有原因和页码，没有资料内容。
 
 mod chunk;
+mod css;
 mod decode;
 mod html;
 mod isolate;
@@ -184,7 +185,8 @@ pub struct Paragraph {
     pub printed: Option<String>,
 }
 
-/// 一个字的位置：PDF 是页码加页内字序，其余是段序加段内字序。都指向这个字本身。
+/// 一个字的位置：PDF 是页码加页内字序，其余是段序加段内字序。
+/// `Paragraph` 的 `index` 等于该段字数时，指向该段之后的换行（PDF 也一样）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Position {
     Page { page: u32, index: usize },
@@ -226,8 +228,7 @@ impl Extracted {
         body
     }
 
-    /// 正文里第 `from` 到第 `to`（不含）个字的位置；两端落在段间换行上的往里收。
-    /// 一个正文字都不含时没有位置。
+    /// 正文里第 `from` 到第 `to`（不含）个字的位置，段间换行也有自己的位置。
     pub fn span(&self, from: usize, to: usize) -> Option<Span> {
         Places::new(self).span(from, to)
     }
@@ -273,17 +274,22 @@ impl<'a> Places<'a> {
         }
     }
 
-    /// 正文偏移落在哪一段的第几个字；换行上没有。
+    /// 段间换行记在前一段末尾。
     fn within(&self, offset: usize) -> Option<(usize, usize)> {
         let paragraph = self
             .starts
             .partition_point(|&start| start <= offset)
             .checked_sub(1)?;
         let index = offset - self.starts[paragraph];
-        (index < self.lengths[paragraph]).then_some((paragraph, index))
+        (index < self.lengths[paragraph]
+            || (index == self.lengths[paragraph] && paragraph + 1 < self.lengths.len()))
+        .then_some((paragraph, index))
     }
 
     fn position(&self, paragraph: usize, mut index: usize) -> Position {
+        if index == self.lengths[paragraph] {
+            return Position::Paragraph { paragraph, index };
+        }
         for part in &self.of.paragraphs[paragraph].pages {
             if index < part.len {
                 return Position::Page {
@@ -297,8 +303,11 @@ impl<'a> Places<'a> {
     }
 
     pub(crate) fn span(&self, from: usize, to: usize) -> Option<Span> {
-        let first = (from..to).find_map(|at| self.within(at))?;
-        let last = (from..to).rev().find_map(|at| self.within(at))?;
+        if from >= to {
+            return None;
+        }
+        let first = self.within(from)?;
+        let last = self.within(to - 1)?;
         Some(Span {
             first: self.position(first.0, first.1),
             last: self.position(last.0, last.1),
@@ -309,7 +318,9 @@ impl<'a> Places<'a> {
     fn offset(&self, position: Position) -> Option<usize> {
         match position {
             Position::Paragraph { paragraph, index } => {
-                (index < *self.lengths.get(paragraph)?).then(|| self.starts[paragraph] + index)
+                let length = *self.lengths.get(paragraph)?;
+                (index < length || (index == length && paragraph + 1 < self.lengths.len()))
+                    .then(|| self.starts[paragraph] + index)
             }
             Position::Page { page, index } => {
                 for (paragraph, one) in self.of.paragraphs.iter().enumerate() {
@@ -390,10 +401,12 @@ pub fn extract(bytes: &[u8], limits: &Limits) -> Result<Extracted, Refused> {
     }
     let bytes = Arc::new(bytes.to_vec());
     let limits = *limits;
-    match sniff(&bytes) {
+    if bytes.starts_with(b"%PDF-") {
         // 每页自己限时，外面这一层只接崩溃。
-        Format::Pdf => isolate::run(None, move || pdf::read(bytes, &limits))?,
-        format => isolate::run(Some(limits.file_time), move || {
+        isolate::run(None, move || pdf::read(bytes, &limits))?
+    } else {
+        isolate::run(Some(limits.file_time), move || {
+            let format = package::inspect(&bytes, &limits)?;
             let kind = match format {
                 Format::Epub => Kind::Epub,
                 Format::Html => Kind::Web,
@@ -421,7 +434,7 @@ pub fn extract(bytes: &[u8], limits: &Limits) -> Result<Extracted, Refused> {
                 }
             };
             sink.finish(kind, title)
-        })?,
+        })?
     }
 }
 

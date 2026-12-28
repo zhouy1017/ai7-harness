@@ -1,9 +1,13 @@
 //! PDF 的版面：藏字和乱码页已经在前面分走，这里去页眉页脚、断横竖、拼行、分栏、接段、分脚注。
 //! 只看字和坐标（页面坐标，y 向上）。
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use super::{Why, screen, tuning};
+use super::{PageFail, Reason, Refused, Unread, Why, isolate, screen, tuning};
 
 /// 页上的一个字。
 #[derive(Debug, Clone)]
@@ -21,6 +25,83 @@ pub(super) struct Glyph {
 pub(super) struct Page {
     pub number: u32,
     pub glyphs: Vec<Glyph>,
+    pub remaining: Duration,
+}
+
+pub(super) struct Arranged {
+    pub blocks: Vec<Block>,
+    pub taken: Vec<Taken>,
+    pub unread: Vec<Unread>,
+}
+
+pub(super) struct Stage<T> {
+    pub page: u32,
+    pub remaining: Duration,
+    pub value: T,
+}
+
+impl<T: Send + 'static> Stage<T> {
+    pub(super) fn run<U: Send + 'static>(
+        self,
+        work: impl FnOnce(T) -> U + Send + 'static,
+    ) -> Result<Stage<U>, Unread> {
+        let Self {
+            page,
+            remaining,
+            value,
+        } = self;
+        let failed = |why| Unread { page, why };
+        if remaining.is_zero() {
+            return Err(failed(PageFail::Timeout));
+        }
+        let start = Instant::now();
+        let value = isolate::run(Some(remaining), move || work(value)).map_err(|error| {
+            failed(if error.reason == Reason::TooLarge {
+                PageFail::Timeout
+            } else {
+                PageFail::Broken
+            })
+        })?;
+        let remaining = remaining
+            .checked_sub(start.elapsed())
+            .ok_or_else(|| failed(PageFail::Timeout))?;
+        Ok(Stage {
+            page,
+            remaining,
+            value,
+        })
+    }
+}
+
+struct Failures {
+    pages: Vec<Unread>,
+    stuck: usize,
+    limit: usize,
+}
+
+impl Failures {
+    fn run<T: Send + 'static, U: Send + 'static>(
+        &mut self,
+        stage: Stage<T>,
+        work: impl FnOnce(T) -> U + Send + 'static,
+    ) -> Option<Stage<U>> {
+        let result = if self.stuck > 0 && self.stuck >= self.limit {
+            Err(Unread {
+                page: stage.page,
+                why: PageFail::Timeout,
+            })
+        } else {
+            stage.run(work)
+        };
+        match result {
+            Ok(page) => Some(page),
+            Err(failed) => {
+                self.stuck += usize::from(failed.why == PageFail::Timeout);
+                self.pages.push(failed);
+                None
+            }
+        }
+    }
 }
 
 /// 从页上拿掉的字。
@@ -293,78 +374,59 @@ fn bands(
     out
 }
 
-/// 页眉页脚拿掉。单双页分开数。
-fn strip_heads(pages: &mut [Page], vertical: &[bool], body_size: f32, taken: &mut Vec<Taken>) {
-    let mut pitches = [Vec::new(), Vec::new()];
-    let found: Vec<Vec<Band>> = pages
-        .iter()
-        .zip(vertical)
-        .map(|(page, &vertical)| bands(&page.glyphs, vertical, body_size, &mut pitches))
-        .collect();
-    let pitches = pitches.map(|all| median(all).unwrap_or(0.0));
-    // （哪一边，单双）→ 有哪些候选（页，条）。
-    let mut groups: BTreeMap<(Side, u32), Vec<(usize, usize)>> = BTreeMap::new();
-    let mut sides = [0usize; 2];
-    for (page, one) in pages.iter().enumerate() {
-        sides[(one.number % 2) as usize] += 1;
-        for (at, band) in found[page].iter().enumerate() {
-            if band.length <= tuning::HEAD_CHARACTERS && !band.note && !band.heading {
-                groups
-                    .entry((band.side, one.number % 2))
-                    .or_default()
-                    .push((page, at));
-            }
+struct Heads {
+    bands: Vec<Vec<Band>>,
+    groups: BTreeMap<(Side, u32), Vec<(usize, usize)>>,
+    sides: [usize; 2],
+    pitches: [f32; 2],
+}
+
+impl Heads {
+    fn repeated(&self, band: &Band, parity: u32) -> bool {
+        if band.length > tuning::HEAD_CHARACTERS || band.note || band.heading {
+            return false;
         }
+        let mut same: Vec<usize> = self.groups[&(band.side, parity)]
+            .iter()
+            .filter_map(|&(page, at)| {
+                let other = &self.bands[page][at];
+                ((other.at - band.at).abs() <= band.size.max(1.0) && alike(&other.key, &band.key))
+                    .then_some(page)
+            })
+            .collect();
+        same.dedup();
+        same.len() >= tuning::HEAD_PAGES
+            && same.len() as f32 >= self.sides[parity as usize] as f32 * tuning::HEAD_SHARE
     }
-    let repeated: Vec<Vec<bool>> = found
-        .iter()
-        .enumerate()
-        .map(|(page, bands)| {
-            let parity = pages[page].number % 2;
-            bands
-                .iter()
-                .map(|band| {
-                    if band.length > tuning::HEAD_CHARACTERS || band.note || band.heading {
-                        return false;
-                    }
-                    let mut same: Vec<usize> = groups[&(band.side, parity)]
-                        .iter()
-                        .filter(|&&(other, at)| {
-                            let other = &found[other][at];
-                            (other.at - band.at).abs() <= band.size.max(1.0)
-                                && alike(&other.key, &band.key)
-                        })
-                        .map(|&(other, _)| other)
-                        .collect();
-                    same.dedup();
-                    same.len() >= tuning::HEAD_PAGES
-                        && same.len() as f32 >= sides[parity as usize] as f32 * tuning::HEAD_SHARE
-                })
-                .collect()
-        })
-        .collect();
-    for (page, one) in pages.iter_mut().enumerate() {
-        let mut gone = vec![false; one.glyphs.len()];
+
+    /// 页眉页脚拿掉。紧靠正文的一行如与正文同字号，留给正文。
+    fn strip(
+        &self,
+        page: usize,
+        number: u32,
+        glyphs: &mut Vec<Glyph>,
+        body_size: f32,
+    ) -> Vec<Taken> {
+        let mut taken = Vec::new();
+        let mut gone = vec![false; glyphs.len()];
         for side in [Side::Top, Side::Bottom, Side::Left, Side::Right] {
-            let mine: Vec<usize> = (0..found[page].len())
-                .filter(|&at| found[page][at].side == side)
+            let mine: Vec<&Band> = self.bands[page]
+                .iter()
+                .filter(|band| band.side == side)
                 .collect();
-            let pitch = pitches[usize::from(matches!(side, Side::Left | Side::Right))];
+            let pitch = self.pitches[usize::from(matches!(side, Side::Left | Side::Right))];
             // 从边上往里数，取最深的一条：它和外面的都重复，而且和正文分得开。
             let mut deepest = 0;
-            for (depth, &at) in mine.iter().enumerate() {
-                if !repeated[page][at] {
+            for (depth, band) in mine.iter().enumerate() {
+                let small = body_size - band.size > body_size * tuning::HEAD_SIZE_DIFFERS;
+                if (depth > 0 && !small) || !self.repeated(band, number % 2) {
                     break;
                 }
-                let band = &found[page][at];
-                if band.gap > pitch * tuning::HEAD_APART
-                    || body_size - band.size > body_size * tuning::HEAD_SIZE_DIFFERS
-                {
+                if band.gap > pitch * tuning::HEAD_APART || small {
                     deepest = depth + 1;
                 }
             }
-            for &at in &mine[..deepest] {
-                let band = &found[page][at];
+            for band in &mine[..deepest] {
                 if band.glyphs.iter().all(|&g| gone[g]) {
                     continue;
                 }
@@ -372,7 +434,7 @@ fn strip_heads(pages: &mut [Page], vertical: &[bool], body_size: f32, taken: &mu
                     .glyphs
                     .iter()
                     .filter(|&&g| !gone[g])
-                    .map(|&g| one.glyphs[g].c)
+                    .map(|&g| glyphs[g].c)
                     .collect();
                 for &g in &band.glyphs {
                     gone[g] = true;
@@ -383,13 +445,14 @@ fn strip_heads(pages: &mut [Page], vertical: &[bool], body_size: f32, taken: &mu
                     } else {
                         Why::RunningHead
                     },
-                    page: one.number,
+                    page: number,
                     text,
                 });
             }
         }
         let mut gone = gone.into_iter();
-        one.glyphs.retain(|_| !gone.next().unwrap_or(false));
+        glyphs.retain(|_| !gone.next().unwrap_or(false));
+        taken
     }
 }
 
@@ -697,15 +760,23 @@ fn margins(lines: &[Line], size: f32) -> Vec<(f32, Option<f32>)> {
         }
         of[at] = found.len() - 1;
     }
-    // 这一侧的行太少时，借靠得近、行多的那条左边界。
+    // 这一侧的行太少时，借靠得近、行多的那条左边界。按位置查，
+    // 避免整份资料的每个孤立行都重扫一遍所有边界。
+    let mut dense: [[Vec<(f32, usize)>; 2]; 2] = Default::default();
+    for (at, &((vertical, parity), left, count)) in found.iter().enumerate() {
+        if count >= 3 {
+            dense[usize::from(vertical)][parity as usize].push((left, at));
+        }
+    }
     for at in 0..lines.len() {
         let (mine, left, count) = found[of[at]];
         if count < 3
-            && let Some(near) = found.iter().position(|&(g, other, many)| {
-                g.0 == mine.0
-                    && many >= 3
-                    && other <= left
-                    && left - other <= size * tuning::MARGIN_GROUP
+            && let Some(near) = dense[usize::from(mine.0)].iter().find_map(|side| {
+                let index =
+                    side.partition_point(|&(at, _)| at < left - size * tuning::MARGIN_GROUP);
+                side.get(index)
+                    .filter(|&&(at, _)| at <= left)
+                    .map(|&(_, index)| index)
             })
         {
             of[at] = near;
@@ -779,104 +850,271 @@ fn join(text: &mut String, next: &str, last_page: u32, taken: &mut Vec<Taken>) -
 }
 
 /// 整份排版。
-pub(super) fn arrange(mut pages: Vec<Page>) -> (Vec<Block>, Vec<Taken>) {
-    let mut taken = Vec::new();
-    let mut aside: Vec<(u32, Vec<Glyph>)> = Vec::new();
-    for page in &mut pages {
-        let (main, other) = upright(std::mem::take(&mut page.glyphs));
-        page.glyphs = main;
-        if !other.is_empty() {
-            aside.push((page.number, other));
+struct Oriented {
+    glyphs: Vec<Glyph>,
+    aside: Vec<Glyph>,
+    votes: (usize, usize),
+    vertical: bool,
+}
+
+struct Framed {
+    oriented: Oriented,
+    bands: Vec<Band>,
+    pitches: [Vec<f32>; 2],
+}
+
+struct PageLines {
+    lines: Vec<Line>,
+    notes: Vec<bool>,
+    taken: Vec<Taken>,
+    blocks: usize,
+}
+
+fn arrange_page(
+    number: u32,
+    page: Oriented,
+    hint: Option<(f32, f32)>,
+    body_size: f32,
+    mut taken: Vec<Taken>,
+) -> PageLines {
+    let vertical = page.vertical;
+    let mut blocks = Vec::new();
+    columns(
+        page.glyphs.iter().map(|g| mark(g, vertical)).collect(),
+        0,
+        hint,
+        &mut blocks,
+    );
+    // 页上少数转着的字：按自己的方向排在后面。
+    for turn in [90, 180, 270] {
+        let turned = page
+            .aside
+            .iter()
+            .filter(|g| g.turn == turn)
+            .cloned()
+            .collect();
+        let (turned, _) = upright(turned);
+        if !turned.is_empty() {
+            blocks.push(rows(turned.iter().map(|g| mark(g, false)).collect()));
         }
     }
-    let votes: Vec<(usize, usize)> = pages.iter().map(|p| vertical_votes(&p.glyphs)).collect();
-    let document = votes
+    let made: Vec<Vec<Line>> = blocks
         .iter()
-        .fold((0, 0), |sum, v| (sum.0 + v.0, sum.1 + v.1));
-    let vertical: Vec<bool> = votes
-        .iter()
-        .map(|&(down, across)| {
-            if down + across >= 6 {
-                down > across
-            } else {
-                document.0 > document.1
-            }
+        .enumerate()
+        .map(|(block, rows)| {
+            rows.iter()
+                .filter_map(|row| line(row, number, block, vertical, &mut taken))
+                .collect()
         })
         .collect();
-    // 竖排页里横放的西文和数字本来就在列里，跟着列走。
-    for (page, _) in pages.iter_mut().zip(&vertical).filter(|p| *p.1) {
-        if let Some((_, other)) = aside.iter_mut().find(|a| a.0 == page.number) {
-            page.glyphs.extend(other.extract_if(.., |g| g.turn != 180));
-        }
+    let (top, bottom) = made
+        .iter()
+        .flatten()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), l| {
+            (a.min(l.v), b.max(l.v))
+        });
+    let mut stats = PageLines {
+        lines: Vec::new(),
+        notes: Vec::new(),
+        taken,
+        blocks: made.len(),
+    };
+    for one in made {
+        let from = notes_from(&one, body_size, top + (bottom - top) * 0.5);
+        stats.notes.extend((0..one.len()).map(|at| at >= from));
+        stats.lines.extend(one);
+    }
+    stats
+}
+
+pub(super) fn arrange(pages: Vec<Page>, stuck_limit: usize) -> Result<Arranged, Refused> {
+    let mut failures = Failures {
+        pages: Vec::new(),
+        stuck: 0,
+        limit: stuck_limit,
+    };
+    let mut oriented: Vec<_> = pages
+        .into_iter()
+        .filter_map(|page| {
+            let stage = Stage {
+                page: page.number,
+                remaining: page.remaining,
+                value: page.glyphs,
+            };
+            failures.run(stage, |glyphs| {
+                let (glyphs, aside) = upright(glyphs);
+                let votes = vertical_votes(&glyphs);
+                Oriented {
+                    glyphs,
+                    aside,
+                    votes,
+                    vertical: false,
+                }
+            })
+        })
+        .collect();
+    let document = oriented.iter().fold((0, 0), |(down, across), p| {
+        (down + p.value.votes.0, across + p.value.votes.1)
+    });
+    for one in &mut oriented {
+        let (down, across) = one.value.votes;
+        one.value.vertical = if down + across >= 6 {
+            down > across
+        } else {
+            document.0 > document.1
+        };
     }
     let body_size = median(
-        pages
+        oriented
             .iter()
-            .flat_map(|p| p.glyphs.iter().map(|g| g.size))
+            .flat_map(|p| {
+                p.value
+                    .glyphs
+                    .iter()
+                    .chain(
+                        p.value
+                            .aside
+                            .iter()
+                            .filter(|g| p.value.vertical && g.turn != 180),
+                    )
+                    .map(|g| g.size)
+            })
             .collect(),
     )
     .unwrap_or(0.0);
-    strip_heads(&mut pages, &vertical, body_size, &mut taken);
-
-    // 拼行、分栏。每页的行连同它的脚注起点。
-    let mut lines: Vec<Line> = Vec::new();
-    let mut notes: Vec<bool> = Vec::new();
-    let mut block = 0;
-    // 每页自己量到的分栏空白，末页两栏都只剩一两行时照别的页分。
-    let hints: Vec<(bool, u32, (f32, f32))> = pages
-        .iter()
-        .zip(&vertical)
-        .filter_map(|(page, &vertical)| {
-            let marks = page.glyphs.iter().map(|g| mark(g, vertical)).collect();
-            gutter(&rows(marks)).map(|found| (vertical, page.number % 2, found))
+    let framed: Vec<_> = oriented
+        .into_iter()
+        .filter_map(|page| {
+            failures.run(page, move |mut oriented| {
+                if oriented.vertical {
+                    // 竖排页里横放的西文和数字跟着本列走。
+                    oriented
+                        .glyphs
+                        .extend(oriented.aside.extract_if(.., |g| g.turn != 180));
+                }
+                let mut pitches = [Vec::new(), Vec::new()];
+                let bands = bands(&oriented.glyphs, oriented.vertical, body_size, &mut pitches);
+                Framed {
+                    oriented,
+                    bands,
+                    pitches,
+                }
+            })
         })
         .collect();
-    for (page, &vertical) in pages.iter().zip(&vertical) {
-        let hint = hints
-            .iter()
-            .find(|h| h.0 == vertical && h.1 == page.number % 2)
-            .or_else(|| hints.iter().find(|h| h.0 == vertical))
-            .map(|h| h.2);
-        let mut blocks = Vec::new();
-        columns(
-            page.glyphs.iter().map(|g| mark(g, vertical)).collect(),
-            0,
-            hint,
-            &mut blocks,
-        );
-        if let Some((_, other)) = aside.iter().find(|(number, _)| *number == page.number) {
-            // 页上少数转着的字：按自己的方向排在后面。
-            for turn in [90, 180, 270] {
-                let turned: Vec<Glyph> = other.iter().filter(|g| g.turn == turn).cloned().collect();
-                let (turned, _) = upright(turned);
-                let marks: Vec<Mark> = turned.iter().map(|g| mark(g, false)).collect();
-                if !marks.is_empty() {
-                    blocks.push(rows(marks));
+    let mut heads = Heads {
+        bands: Vec::new(),
+        groups: BTreeMap::new(),
+        sides: [0; 2],
+        pitches: [0.0; 2],
+    };
+    let mut all_pitches = [Vec::new(), Vec::new()];
+    let pages: Vec<_> = framed
+        .into_iter()
+        .enumerate()
+        .map(|(page, stage)| {
+            let parity = stage.page % 2;
+            let Framed {
+                oriented,
+                bands,
+                pitches,
+            } = stage.value;
+            heads.sides[parity as usize] += 1;
+            for (at, band) in bands.iter().enumerate() {
+                if band.length <= tuning::HEAD_CHARACTERS && !band.note && !band.heading {
+                    heads
+                        .groups
+                        .entry((band.side, parity))
+                        .or_default()
+                        .push((page, at));
                 }
             }
-        }
-        let made: Vec<Vec<Line>> = blocks
-            .iter()
-            .map(|rows| {
-                block += 1;
-                rows.iter()
-                    .filter_map(|row| line(row, page.number, block, vertical, &mut taken))
-                    .collect()
+            heads.bands.push(bands);
+            for (all, pitches) in all_pitches.iter_mut().zip(pitches) {
+                all.extend(pitches);
+            }
+            Stage {
+                page: stage.page,
+                remaining: stage.remaining,
+                value: oriented,
+            }
+        })
+        .collect();
+    heads.pitches = all_pitches.map(|one| median(one).unwrap_or(0.0));
+    let heads = Arc::new(heads);
+    let pages: Vec<_> = pages
+        .into_iter()
+        .enumerate()
+        .filter_map(|(page, stage)| {
+            let (heads, number) = (Arc::clone(&heads), stage.page);
+            failures.run(stage, move |mut oriented| {
+                let taken = heads.strip(page, number, &mut oriented.glyphs, body_size);
+                let marks = oriented
+                    .glyphs
+                    .iter()
+                    .map(|g| mark(g, oriented.vertical))
+                    .collect();
+                let hint = gutter(&rows(marks));
+                (oriented, taken, hint)
             })
-            .collect();
-        let (top, bottom) = made
-            .iter()
-            .flatten()
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), l| {
-                (a.min(l.v), b.max(l.v))
-            });
-        for one in made {
-            let from = notes_from(&one, body_size, top + (bottom - top) * 0.5);
-            notes.extend((0..one.len()).map(|at| at >= from));
-            lines.extend(one);
+        })
+        .collect();
+    drop(heads);
+    // 末页两栏都只剩一两行时，可以借用同侧别页的分栏空白。
+    let mut first = [None; 2];
+    let mut same_side = [[None; 2]; 2];
+    for page in &pages {
+        let (oriented, _, hint) = &page.value;
+        if let Some(hint) = hint {
+            let axis = usize::from(oriented.vertical);
+            first[axis].get_or_insert(*hint);
+            same_side[axis][page.page as usize % 2].get_or_insert(*hint);
         }
     }
+    let mut lines = Vec::new();
+    let mut notes = Vec::new();
+    let mut taken = Vec::new();
+    let mut block = 0;
+    let mut remaining = Duration::ZERO;
+    for page in pages {
+        let number = page.page;
+        let axis = usize::from(page.value.0.vertical);
+        let hint = same_side[axis][number as usize % 2].or(first[axis]);
+        if let Some(done) = failures.run(page, move |(oriented, taken, _)| {
+            arrange_page(number, oriented, hint, body_size, taken)
+        }) {
+            let mut result = done.value;
+            for line in &mut result.lines {
+                line.block += block;
+            }
+            block += result.blocks;
+            lines.extend(result.lines);
+            notes.extend(result.notes);
+            taken.extend(result.taken);
+            remaining = remaining.saturating_add(done.remaining);
+        }
+    }
+    // 接段需要跨页的信息，计入已排好各页剩下的时间。
+    let (blocks, taken) = if lines.is_empty() {
+        (Vec::new(), taken)
+    } else {
+        isolate::run(Some(remaining), move || {
+            join_lines(lines, notes, taken, body_size)
+        })?
+    };
+    Ok(Arranged {
+        blocks,
+        taken,
+        unread: failures.pages,
+    })
+}
 
+fn join_lines(
+    lines: Vec<Line>,
+    notes: Vec<bool>,
+    mut taken: Vec<Taken>,
+    body_size: f32,
+) -> (Vec<Block>, Vec<Taken>) {
     let pitch = median(
         lines
             .windows(2)

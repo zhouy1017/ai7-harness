@@ -8,9 +8,14 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    time::{Duration, Instant},
 };
 
-use pdf_oxide::{PdfDocument, object::Object};
+use pdf_oxide::{
+    PdfDocument,
+    content::{Operator, TextElement, parse_content_stream},
+    object::Object,
+};
 
 use super::{
     Extracted, Kind, Limits, PageFail, PagePart, Paragraph, Reason, Refused, Removed, Unread, Why,
@@ -19,6 +24,9 @@ use super::{
     refused, screen, tuning,
 };
 
+// Both this crate and pdf_oxide use the locked log crate (ruling 186).
+const _: () = assert!(matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Off));
+
 /// 一页读出来的东西。
 #[derive(Default)]
 pub(super) struct Read {
@@ -26,6 +34,7 @@ pub(super) struct Read {
     /// 藏字，按画的先后。
     pub hidden: Vec<(Why, String)>,
     pub recognised: bool,
+    elapsed: Duration,
 }
 
 pub(super) type Reader = Box<dyn FnMut(u32) -> Result<Read, PageFail>>;
@@ -73,8 +82,13 @@ fn worker(
             if stopped.load(Ordering::Relaxed) {
                 return;
             }
+            let start = Instant::now();
             let read = panic::catch_unwind(AssertUnwindSafe(|| (opened.read)(page)))
-                .unwrap_or(Err(PageFail::Broken));
+                .unwrap_or(Err(PageFail::Broken))
+                .map(|mut read| {
+                    read.elapsed = start.elapsed();
+                    read
+                });
             if send.send(Message::Page(page, read)).is_err() {
                 return;
             }
@@ -176,14 +190,8 @@ pub(super) fn drive(open: Open, limits: &Limits) -> Result<Driven, Refused> {
 }
 
 /// 页面和它用到的表单里，绘制指令解开后一共多大。
-fn content_size(document: &PdfDocument, page: usize, limit: usize) -> usize {
-    let mut size = document
-        .get_page_content_data(page)
-        .map_or(0, |data| data.len());
-    let resolve = |object: &Object| match object.as_reference() {
-        Some(at) => document.load_object(at).ok(),
-        None => Some(object.clone()),
-    };
+fn content_size(document: &PdfDocument, page: usize, bytes: usize, limit: usize) -> usize {
+    let mut size = bytes;
     let mut seen = HashSet::new();
     let mut resources: Vec<Object> = document
         .get_page(page)
@@ -192,9 +200,9 @@ fn content_size(document: &PdfDocument, page: usize, limit: usize) -> usize {
         .into_iter()
         .collect();
     while let Some(one) = resources.pop() {
-        let Some(forms) = resolve(&one)
+        let Some(forms) = resolve(document, &one)
             .and_then(|r| r.as_dict().and_then(|d| d.get("XObject").cloned()))
-            .and_then(|x| resolve(&x))
+            .and_then(|x| resolve(document, &x))
         else {
             continue;
         };
@@ -220,26 +228,170 @@ fn content_size(document: &PdfDocument, page: usize, limit: usize) -> usize {
     size
 }
 
-/// 页上有没有盖住大半页的图。
-fn big_image(document: &PdfDocument, page: usize) -> bool {
-    let Ok((x0, y0, x1, y1)) = document.get_page_media_box(page) else {
-        return false;
+fn resolve(document: &PdfDocument, object: &Object) -> Option<Object> {
+    match object.as_reference() {
+        Some(at) => document.load_object(at).ok(),
+        None => Some(object.clone()),
+    }
+}
+
+/// 图片序号和字序各自计数。走同一份绘制指令，才知道图片是否真的在字下方。
+struct PaintOrder<'a> {
+    document: &'a PdfDocument,
+    bytes_left: usize,
+    before_text: Vec<bool>,
+    saw_text: bool,
+}
+
+impl PaintOrder<'_> {
+    fn scan(
+        &mut self,
+        content: &[u8],
+        resources: &Object,
+        depth: usize,
+        clipped: bool,
+    ) -> Option<()> {
+        if depth > tuning::FORM_PAINT_DEPTH {
+            return None;
+        }
+        self.bytes_left = self.bytes_left.checked_sub(content.len())?;
+        let objects = resources
+            .as_dict()
+            .and_then(|d| d.get("XObject"))
+            .and_then(|object| resolve(self.document, object));
+        let mut clips = vec![clipped];
+        for op in parse_content_stream(content).ok()? {
+            match op {
+                Operator::Tj { text }
+                | Operator::Quote { text }
+                | Operator::DoubleQuote { text, .. } => {
+                    self.saw_text |= !text.is_empty();
+                }
+                Operator::TJ { array } => {
+                    self.saw_text |= array
+                        .iter()
+                        .any(|one| matches!(one, TextElement::String(text) if !text.is_empty()));
+                }
+                Operator::SaveState => clips.push(*clips.last()?),
+                Operator::RestoreState if clips.len() > 1 => {
+                    clips.pop();
+                }
+                Operator::ClipNonZero | Operator::ClipEvenOdd => *clips.last_mut()? = true,
+                Operator::InlineImage { .. } => {
+                    self.before_text.push(!self.saw_text && !*clips.last()?)
+                }
+                Operator::Do { name } => {
+                    let object = objects.as_ref()?.as_dict()?.get(&name)?;
+                    let object = resolve(self.document, object)?;
+                    let dictionary = object.as_dict()?;
+                    match dictionary.get("Subtype").and_then(Object::as_name) {
+                        Some("Image") => self.before_text.push(!self.saw_text && !*clips.last()?),
+                        Some("Form") => {
+                            let data = object.decode_stream_data().ok()?;
+                            let own = dictionary
+                                .get("Resources")
+                                .and_then(|r| resolve(self.document, r));
+                            // 表单自带裁剪框，不能把其中的图当成这张纸的扫描底图。
+                            self.scan(&data, own.as_ref().unwrap_or(resources), depth + 1, true)?;
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(())
+    }
+}
+
+/// 计算变换后的图片与页面可见边界相交的面积（也适用于倾斜的图片）。
+fn visible_area(matrix: [f32; 6], bounds: (f32, f32, f32, f32)) -> f32 {
+    let [a, b, c, d, e, f] = matrix;
+    let (x0, y0, x1, y1) = bounds;
+    let mut polygon = vec![
+        [e, f],
+        [a + e, b + f],
+        [a + c + e, b + d + f],
+        [c + e, d + f],
+    ];
+    for (axis, edge, sign) in [(0, x0, 1.0), (0, x1, -1.0), (1, y0, 1.0), (1, y1, -1.0)] {
+        let Some(mut old) = polygon.last().copied() else {
+            return 0.0;
+        };
+        let distance = |point: [f32; 2]| (point[axis] - edge) * sign;
+        for next in std::mem::take(&mut polygon) {
+            let (before, after) = (distance(old), distance(next));
+            if (before >= 0.0) != (after >= 0.0) {
+                let t = before / (before - after);
+                polygon.push([
+                    old[0] + t * (next[0] - old[0]),
+                    old[1] + t * (next[1] - old[1]),
+                ]);
+            }
+            if after >= 0.0 {
+                polygon.push(next);
+            }
+            old = next;
+        }
+    }
+    0.5 * polygon
+        .iter()
+        .zip(polygon.iter().cycle().skip(1))
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum::<f32>()
+        .abs()
+}
+
+/// 大图在页内，且先于文字绘制。
+fn scan_background(
+    document: &PdfDocument,
+    page: usize,
+    content: &[u8],
+    limit: usize,
+) -> Option<bool> {
+    let bounds = document.get_page_visible_box(page).ok()?;
+    let (x0, y0, x1, y1) = bounds;
+    let needed = (x1 - x0) * (y1 - y0) * tuning::BIG_IMAGE;
+    if !needed.is_finite() || needed <= 0.0 {
+        return Some(false);
+    }
+    let images = document.page_image_handles(page).ok()?;
+    let eligible = |one: &pdf_oxide::extractors::images::PdfImageHandle<'_>| {
+        !one.image_mask
+            && !one.has_mask
+            && !one.has_smask
+            && visible_area(one.matrix(), bounds) >= needed
     };
-    let whole = ((x1 - x0) * (y1 - y0)).abs();
-    document.page_image_handles(page).is_ok_and(|images| {
-        images
-            .iter()
-            .any(|i| (i.bbox.width * i.bbox.height).abs() >= whole * tuning::BIG_IMAGE)
-    })
+    if !images.iter().any(eligible) {
+        return Some(false);
+    }
+    let page_object = document.get_page(page).ok()?;
+    let resources = page_object.as_dict()?.get("Resources")?;
+    let resources = resolve(document, resources)?;
+    let mut order = PaintOrder {
+        document,
+        bytes_left: limit,
+        before_text: Vec::new(),
+        saw_text: false,
+    };
+    order.scan(content, &resources, 0, false)?;
+    Some(
+        order.before_text.len() == images.len()
+            && images
+                .iter()
+                .any(|one| order.before_text.get(one.paint_order) == Some(&true) && eligible(one)),
+    )
 }
 
 fn read_page(document: &PdfDocument, page: u32, limits: &Limits) -> Result<Read, PageFail> {
     let at = page as usize - 1;
     // 解不开的绘制指令取字库只记一条告警、当空页交回，这里要当这一页坏了。
-    document
+    let content = document
         .get_page_content_data(at)
         .map_err(|_| PageFail::Broken)?;
-    if content_size(document, at, limits.page_content_bytes) > limits.page_content_bytes {
+    if content_size(document, at, content.len(), limits.page_content_bytes)
+        > limits.page_content_bytes
+    {
         return Err(PageFail::TooLarge);
     }
     let mut chars = document.extract_chars(at).map_err(|_| PageFail::Broken)?;
@@ -254,7 +406,7 @@ fn read_page(document: &PdfDocument, page: u32, limits: &Limits) -> Result<Read,
         && chars
             .iter()
             .all(|c| c.char.is_whitespace() || unpainted(c.render_mode))
-        && big_image(document, at);
+        && scan_background(document, at, &content, limits.page_content_bytes).unwrap_or(false);
     let mut read = Read {
         recognised,
         ..Read::default()
@@ -274,6 +426,10 @@ fn read_page(document: &PdfDocument, page: u32, limits: &Limits) -> Result<Read,
             None
         } else if let Some(why) = screen::unseen(c.char) {
             Some(why)
+        } else if !finite || c.font_size.abs() < tuning::TINY_POINTS {
+            Some(Why::Tiny)
+        } else if c.clipped {
+            Some(Why::Clipped)
         } else if recognised {
             None
         } else if unpainted(c.render_mode) {
@@ -284,10 +440,6 @@ fn read_page(document: &PdfDocument, page: u32, limits: &Limits) -> Result<Read,
             _ => white(&c.color),
         } {
             Some(Why::White)
-        } else if !finite || c.font_size.abs() < tuning::TINY_POINTS {
-            Some(Why::Tiny)
-        } else if c.clipped {
-            Some(Why::Clipped)
         } else {
             None
         };
@@ -365,6 +517,7 @@ fn assemble(driven: Driven, limits: &Limits) -> Result<Extracted, Refused> {
     let mut recognised = Vec::new();
     let mut letters = 0;
     for (number, one) in read {
+        let start = Instant::now();
         for (why, text) in one.hidden {
             remove(&mut removed, why, number, text);
         }
@@ -390,38 +543,56 @@ fn assemble(driven: Driven, limits: &Limits) -> Result<Extracted, Refused> {
         pages.push(layout::Page {
             number,
             glyphs: one.glyphs,
+            remaining: limits
+                .page_time
+                .saturating_sub(one.elapsed.saturating_add(start.elapsed())),
         });
     }
-    unread.sort_by_key(|u| u.page);
-    let whole = |reason, detail| Refused {
+    let whole = |reason, detail, unread: &[Unread]| Refused {
         reason,
         detail,
-        unread: unread.clone(),
+        unread: unread.to_vec(),
     };
+    unread.sort_by_key(|u| u.page);
     let fails = |why: PageFail| unread.iter().filter(|u| u.why == why).count();
     if fails(PageFail::Garbled) > 0 && pages.iter().all(|p| p.glyphs.is_empty()) {
-        return Err(whole(Reason::Garbled, "no page decodes"));
+        return Err(whole(Reason::Garbled, "no page decodes", &unread));
     }
     if unread.len() == count as usize {
         return Err(if fails(PageFail::Broken) == unread.len() {
-            whole(Reason::Damaged, "no page can be read")
+            whole(Reason::Damaged, "no page can be read", &unread)
         } else {
-            whole(Reason::TooLarge, "no page can be read within the bounds")
+            whole(
+                Reason::TooLarge,
+                "no page can be read within the bounds",
+                &unread,
+            )
         });
     }
     if letters
         < tuning::SCAN_LETTERS_PER_PAGE
             * (count as usize - (unread.len() - fails(PageFail::Garbled)))
     {
-        return Err(whole(Reason::Scanned, "there is no text layer to speak of"));
+        return Err(whole(
+            Reason::Scanned,
+            "there is no text layer to speak of",
+            &unread,
+        ));
     }
-    let (blocks, taken) = layout::arrange(pages);
+    let layout::Arranged {
+        blocks,
+        taken,
+        unread: failed_layout,
+    } = layout::arrange(pages, limits.stuck_pages)?;
+    unread.extend(failed_layout);
+    unread.sort_by_key(|u| u.page);
+    recognised.retain(|page| unread.binary_search_by_key(page, |u| u.page).is_err());
     for one in taken {
         remove(&mut removed, one.why, one.page, one.text);
     }
     removed.sort_by_key(|r| r.page);
     if blocks.len() > limits.paragraphs {
-        return Err(whole(Reason::TooLarge, "too many paragraphs"));
+        return Err(whole(Reason::TooLarge, "too many paragraphs", &unread));
     }
     let mut at = vec![0usize; count as usize + 1];
     let paragraphs: Vec<Paragraph> = blocks
@@ -449,7 +620,15 @@ fn assemble(driven: Driven, limits: &Limits) -> Result<Extracted, Refused> {
         })
         .collect();
     if paragraphs.is_empty() {
-        return Err(whole(Reason::Empty, "no visible text"));
+        return Err(if unread.len() == count as usize {
+            whole(
+                Reason::TooLarge,
+                "no page can be arranged within the bounds",
+                &unread,
+            )
+        } else {
+            whole(Reason::Empty, "no visible text", &unread)
+        });
     }
     Ok(Extracted {
         kind: Kind::Pdf,

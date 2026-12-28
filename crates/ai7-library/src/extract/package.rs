@@ -13,10 +13,32 @@ use quick_xml::{
 };
 use zip::{CompressionMethod, ZipArchive};
 
-use super::{Format, Limits, Reason, Refused, html, refused, sink::Sink};
+use super::{Format, Limits, Reason, Refused, html, isolate, refused, sink::Sink};
 
 /// 认格式看内容，不看扩展名。
 pub fn sniff(bytes: &[u8]) -> Format {
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return flat_format(bytes);
+    }
+    let limits = Limits::default();
+    if bytes.len() > limits.file_bytes {
+        return Format::Unknown;
+    }
+    let bytes = bytes.to_vec();
+    isolate::run(Some(limits.file_time), move || inspect(&bytes, &limits))
+        .and_then(|format| format)
+        .unwrap_or(Format::Unknown)
+}
+
+pub(super) fn inspect(bytes: &[u8], limits: &Limits) -> Result<Format, Refused> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        directory(bytes, limits)?;
+        return zipped(bytes, limits);
+    }
+    Ok(flat_format(bytes))
+}
+
+fn flat_format(bytes: &[u8]) -> Format {
     if bytes.starts_with(b"%PDF-") {
         return Format::Pdf;
     }
@@ -25,9 +47,6 @@ pub fn sniff(bytes: &[u8]) -> Format {
     }
     if bytes.starts_with(b"{\\rtf") {
         return Format::Rtf;
-    }
-    if bytes.starts_with(b"PK\x03\x04") {
-        return zipped(bytes);
     }
     let marked = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
     let head = &bytes[..bytes.len().min(64 * 1024)];
@@ -40,7 +59,7 @@ pub fn sniff(bytes: &[u8]) -> Format {
     Format::Text
 }
 
-fn zipped(bytes: &[u8]) -> Format {
+fn zipped(bytes: &[u8], limits: &Limits) -> Result<Format, Refused> {
     // 规范要求 `mimetype` 是第一个条目、不压缩。
     let media = bytes
         .get(30..38)
@@ -49,17 +68,18 @@ fn zipped(bytes: &[u8]) -> Format {
     let starts =
         |value: &[u8]| media.is_some_and(|m| m.windows(value.len()).take(20).any(|w| w == value));
     if starts(b"application/vnd.oasis.opendocument.text") {
-        return Format::Odt;
+        return Ok(Format::Odt);
     }
     if starts(b"application/epub+zip") {
-        return Format::Epub;
+        return Ok(Format::Epub);
     }
-    let Ok(archive) = ZipArchive::new(Cursor::new(bytes)) else {
-        // 打不开的压缩包按电子书的路走，在那里答“损坏”。
-        return Format::Epub;
-    };
+    let archive =
+        ZipArchive::new(Cursor::new(bytes)).map_err(|_| damaged("the archive cannot be read"))?;
+    if archive.len() > limits.entries {
+        return Err(too_large("too many archive entries"));
+    }
     let has = |name: &str| archive.index_for_name(name).is_some();
-    if has("word/document.xml") {
+    Ok(if has("word/document.xml") {
         Format::Word
     } else if has("META-INF/container.xml") {
         Format::Epub
@@ -67,7 +87,7 @@ fn zipped(bytes: &[u8]) -> Format {
         Format::Odt
     } else {
         Format::Unknown
-    }
+    })
 }
 
 fn looks_html(head: &[u8]) -> bool {
@@ -92,33 +112,17 @@ fn looks_html(head: &[u8]) -> bool {
             None => break,
         }
     }
-    [
-        "<!doctype",
-        "<html",
-        "<head",
-        "<body",
-        "<meta",
-        "<title",
-        "<p>",
-        "<p ",
-        "<div",
-        "<h1",
-        "<h2",
-        "<h3",
-        "<h4",
-        "<h5",
-        "<h6",
-        "<table",
-        "<ul",
-        "<ol",
-        "<span",
-        "<section",
-        "<article",
-        "<br",
-        "<!entity",
-    ]
-    .iter()
-    .any(|start| rest.starts_with(start))
+    let Some(tag) = rest.strip_prefix('<') else {
+        return false;
+    };
+    let name = tag
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
+        .next()
+        .unwrap_or_default();
+    matches!(
+        name,
+        "!doctype" | "!entity" | "!element" | "!attlist" | "!notation"
+    ) || html::known_tag(name.rsplit(':').next().unwrap_or_default())
 }
 
 fn damaged(detail: &'static str) -> Refused {
@@ -435,8 +439,7 @@ const FONT_OBFUSCATION: &[&str] = &[
 ];
 const BINARY: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "ttf", "otf", "woff",
-    "woff2", "eot", "mp3", "mp4", "m4a", "m4v", "aac", "ogg", "oga", "webm", "wav", "css", "js",
-    "pdf",
+    "woff2", "eot", "mp3", "mp4", "m4a", "m4v", "aac", "ogg", "oga", "webm", "wav", "js", "pdf",
 ];
 
 fn percent_decoded(href: &str) -> Option<String> {
@@ -636,7 +639,22 @@ pub(super) fn epub(
         if let Some(ids) = pages.get(&file) {
             reader.page_ids = ids.clone();
         }
-        reader.read(&source)?;
+        // A chapter may refer to a stylesheet shipped in this archive. The
+        // resolver only returns contained parts, and never follows external URLs.
+        reader.read_with_sheets(
+            &source,
+            Some(&|href| {
+                let href = href.trim();
+                if href.starts_with('/') || href.split('/').next()?.contains(':') {
+                    return None;
+                }
+                let (path, _) = target(&file, href)?;
+                if !path.rsplit_once('.')?.1.eq_ignore_ascii_case("css") {
+                    return None;
+                }
+                html::decoded(entries.get(&path)?).ok()
+            }),
+        )?;
         reader.finish()?;
     }
     Ok(title)

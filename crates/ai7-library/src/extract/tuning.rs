@@ -49,6 +49,8 @@ pub(super) const TINY_POINTS: f32 = 2.0;
 pub(super) const WHITE: f32 = 0.98;
 /// 图盖住页面的几成算大图（扫描件的底图）。
 pub(super) const BIG_IMAGE: f32 = 0.5;
+/// 核实图文绘制顺序时，表单最多嵌套这么多层。
+pub(super) const FORM_PAINT_DEPTH: usize = 32;
 
 /// 平均每页不到这么多字按扫描件（0.8.2 的数）。
 pub(super) const SCAN_LETTERS_PER_PAGE: usize = 8;
@@ -57,5 +59,5 @@ pub(super) const GARBLED_SHARE: f32 = 0.2;
 pub(super) const PRIVATE_SHARE: f32 = 0.01;
 
 /// 切块：块边界之间至少这么多字，最多这么多字。
-pub(super) const CHUNK_MIN: usize = 250;
+pub(super) const CHUNK_MIN: usize = 300;
 pub(super) const CHUNK_MAX: usize = 500;

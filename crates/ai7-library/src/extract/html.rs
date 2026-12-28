@@ -2,7 +2,12 @@
 
 use std::collections::HashMap;
 
-use super::{Limits, Reason, Refused, decode, refused, sink::Sink};
+use super::{
+    Limits, Reason, Refused,
+    css::{self, Element, Styles},
+    decode, refused,
+    sink::Sink,
+};
 
 const BLOCKS: &[&str] = &[
     "address",
@@ -90,6 +95,20 @@ const RAW: &[&str] = &[
     "script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title",
 ];
 const PREFORMATTED: &[&str] = &["pre", "listing", "plaintext"];
+const INLINE: &[&str] = &[
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "dfn", "em", "i", "kbd", "label", "mark", "q",
+    "rp", "rt", "ruby", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var",
+];
+
+pub(super) fn known_tag(name: &str) -> bool {
+    BLOCKS.contains(&name)
+        || UNREAD.contains(&name)
+        || RAW.contains(&name)
+        || VOID.contains(&name)
+        || INLINE.contains(&name)
+        || PREFORMATTED.contains(&name)
+        || name == "head"
+}
 const SCOPE: &[&str] = &[
     "html", "table", "td", "th", "caption", "template", "object", "button", "marquee", "applet",
 ];
@@ -107,7 +126,7 @@ fn implied(name: &str) -> Option<(&'static [&'static str], &'static [&'static st
 }
 
 struct Open {
-    name: String,
+    element: Element,
     unread: bool,
     hidden: bool,
     footnote: bool,
@@ -119,10 +138,13 @@ pub(super) struct Html<'a> {
     stack: Vec<Open>,
     unread: usize,
     hidden: usize,
+    styles: Styles,
     pub(super) title: Option<String>,
     /// 电子书的页码表：本章里哪个 id 是纸书第几页。
     pub(super) page_ids: HashMap<String, String>,
 }
+
+type ReadSheet<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 fn heading(name: &str) -> Option<u8> {
     let level = name.strip_prefix('h')?.parse::<u8>().ok()?;
@@ -137,13 +159,18 @@ impl<'a> Html<'a> {
             stack: Vec::new(),
             unread: 0,
             hidden: 0,
+            styles: Styles::default(),
             title: None,
             page_ids: HashMap::new(),
         }
     }
 
     fn flush(&mut self) -> Result<(), Refused> {
-        let level = self.stack.iter().rev().find_map(|o| heading(&o.name));
+        let level = self
+            .stack
+            .iter()
+            .rev()
+            .find_map(|o| heading(&o.element.name));
         self.sink.footnote = self.stack.iter().any(|o| o.footnote);
         let done = self.sink.flush(level);
         self.sink.footnote = false;
@@ -159,7 +186,7 @@ impl<'a> Html<'a> {
             && self
                 .stack
                 .last()
-                .is_some_and(|o| BLOCKS.contains(&o.name.as_str()))
+                .is_some_and(|o| BLOCKS.contains(&o.element.name.as_str()))
         {
             self.flush()?;
         }
@@ -175,11 +202,11 @@ impl<'a> Html<'a> {
 
     fn end_implied(&mut self, closes: &[&str], stops: &[&str]) -> Result<(), Refused> {
         let found = self.stack.iter().rposition(|o| {
-            let name = o.name.as_str();
+            let name = o.element.name.as_str();
             closes.contains(&name) || stops.contains(&name) || UNREAD.contains(&name)
         });
         if let Some(at) = found
-            && closes.contains(&self.stack[at].name.as_str())
+            && closes.contains(&self.stack[at].element.name.as_str())
         {
             while self.stack.len() > at {
                 self.pop()?;
@@ -192,19 +219,27 @@ impl<'a> Html<'a> {
         &mut self,
         name: &str,
         closed: bool,
-        attributes: &[(String, String)],
+        attributes: Vec<(String, String)>,
     ) -> Result<(), Refused> {
-        let get = |key: &str| attributes.iter().find(|a| a.0 == key).map(|a| a.1.as_str());
+        let element = Element {
+            name: name.to_owned(),
+            attributes,
+        };
+        let get = |key: &str| element.attribute(key);
         if name == "br" {
-            if !self.quiet() {
+            if !self.quiet()
+                || self
+                    .styles
+                    .hides(&element, self.stack.iter().rev().map(|o| &o.element))
+            {
                 return Ok(());
             }
             let holds = self
                 .stack
                 .iter()
                 .rev()
-                .find(|o| BLOCKS.contains(&o.name.as_str()))
-                .is_some_and(|o| LINE_HOLDERS.contains(&o.name.as_str()));
+                .find(|o| BLOCKS.contains(&o.element.name.as_str()))
+                .is_some_and(|o| LINE_HOLDERS.contains(&o.element.name.as_str()));
             if self.sink.line_empty() {
                 if self.sink.holds_text() {
                     self.flush()?;
@@ -247,23 +282,26 @@ impl<'a> Html<'a> {
             return Err(refused(Reason::TooLarge, "markup nests too deep"));
         }
         let unread = UNREAD.contains(&name);
-        let hidden = hides(attributes);
+        let hidden = self
+            .styles
+            .hides(&element, self.stack.iter().rev().map(|o| &o.element));
         self.unread += usize::from(unread);
         self.hidden += usize::from(hidden);
+        let footnote = get("epub:type").is_some_and(|t| {
+            t.split_whitespace()
+                .any(|t| matches!(t, "footnote" | "endnote" | "rearnote"))
+        }) || matches!(get("role"), Some("doc-footnote" | "doc-endnote"));
         self.stack.push(Open {
-            name: name.to_owned(),
+            element,
             unread,
             hidden,
-            footnote: get("epub:type").is_some_and(|t| {
-                t.split_whitespace()
-                    .any(|t| matches!(t, "footnote" | "endnote" | "rearnote"))
-            }) || matches!(get("role"), Some("doc-footnote" | "doc-endnote")),
+            footnote,
         });
         Ok(())
     }
 
     fn end(&mut self, name: &str) -> Result<(), Refused> {
-        match self.stack.iter().rposition(|o| o.name == name) {
+        match self.stack.iter().rposition(|o| o.element.name == name) {
             Some(at) => {
                 while self.stack.len() > at {
                     self.pop()?;
@@ -286,7 +324,7 @@ impl<'a> Html<'a> {
         if self
             .stack
             .iter()
-            .any(|o| PREFORMATTED.contains(&o.name.as_str()))
+            .any(|o| PREFORMATTED.contains(&o.element.name.as_str()))
         {
             for (at, line) in text.replace("\r\n", "\n").split(['\r', '\n']).enumerate() {
                 if at > 0 {
@@ -300,6 +338,32 @@ impl<'a> Html<'a> {
     }
 
     pub(super) fn read(&mut self, source: &str) -> Result<(), Refused> {
+        self.read_with_sheets(source, None)
+    }
+
+    pub(super) fn read_with_sheets(
+        &mut self,
+        source: &str,
+        load: Option<&ReadSheet<'_>>,
+    ) -> Result<(), Refused> {
+        let has = |tag: &[u8]| {
+            source
+                .as_bytes()
+                .windows(tag.len())
+                .any(|w| w.eq_ignore_ascii_case(tag))
+        };
+        if has(b"<style") || (load.is_some() && has(b"<link")) {
+            self.scan(source, true, load)?;
+        }
+        self.scan(source, false, None)
+    }
+
+    fn scan(
+        &mut self,
+        source: &str,
+        styles_only: bool,
+        load: Option<&ReadSheet<'_>>,
+    ) -> Result<(), Refused> {
         let bytes = source.as_bytes();
         let find = |token: &str, from: usize| {
             source[from..]
@@ -307,10 +371,12 @@ impl<'a> Html<'a> {
                 .map_or(source.len(), |at| from + at)
         };
         let too_long = || refused(Reason::TooLarge, "a tag is over its bound");
-        let mut at = 0;
+        let (mut at, mut template_depth, mut sheet_bytes) = (0, 0usize, 0usize);
         while at < source.len() {
             let open = find("<", at);
-            self.text(&source[at..open])?;
+            if !styles_only {
+                self.text(&source[at..open])?;
+            }
             at = open;
             if at >= source.len() {
                 break;
@@ -322,7 +388,9 @@ impl<'a> Html<'a> {
             }
             if rest.starts_with("<![CDATA[") {
                 let end = find("]]>", at + 9);
-                self.text(&source[at + 9..end].replace('&', "&amp;"))?;
+                if !styles_only {
+                    self.text(&source[at + 9..end].replace('&', "&amp;"))?;
+                }
                 at = (end + 3).min(source.len());
                 continue;
             }
@@ -350,7 +418,9 @@ impl<'a> Html<'a> {
                 .take_while(|b| b.is_ascii_alphanumeric() || b":_.-".contains(b))
                 .count();
             if length == 0 || !bytes[from].is_ascii_alphabetic() {
-                self.text("&lt;")?;
+                if !styles_only {
+                    self.text("&lt;")?;
+                }
                 at += 1;
                 continue;
             }
@@ -378,19 +448,66 @@ impl<'a> Html<'a> {
             let closed = bytes[cursor - 1] == b'/';
             let attributes = attributes(&source[from + length..cursor]);
             at = (cursor + 1).min(source.len());
+            let get = |key| {
+                attributes
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.as_str())
+            };
+            if styles_only && name == "template" {
+                if closing {
+                    template_depth = template_depth.saturating_sub(1);
+                } else if !closed {
+                    template_depth += 1;
+                }
+            }
             if closing {
-                self.end(&name)?;
+                if !styles_only {
+                    self.end(&name)?;
+                }
                 continue;
             }
             if RAW.contains(&name.as_str()) && !closed {
                 let (end, after) = raw_end(source, at, &name);
-                if name == "title" && self.title.is_none() && self.unread == 0 {
+                if styles_only
+                    && name == "style"
+                    && template_depth == 0
+                    && get("media").is_none_or(css::screen_media)
+                    && get("type").is_none_or(|t| t.eq_ignore_ascii_case("text/css"))
+                {
+                    self.styles.read(&source[at..end]);
+                }
+                if !styles_only && name == "title" && self.title.is_none() && self.unread == 0 {
                     self.title = Some(references(&source[at..end]));
                 }
                 at = after;
                 continue;
             }
-            self.start(&name, closed, &attributes)?;
+            if styles_only
+                && template_depth == 0
+                && name == "link"
+                && get("rel").is_some_and(|rel| {
+                    let words = rel.split_ascii_whitespace();
+                    words
+                        .clone()
+                        .any(|word| word.eq_ignore_ascii_case("stylesheet"))
+                        && !words
+                            .clone()
+                            .any(|word| word.eq_ignore_ascii_case("alternate"))
+                })
+                && get("disabled").is_none()
+                && get("media").is_none_or(css::screen_media)
+                && let Some(sheet) = get("href").and_then(|href| load.and_then(|read| read(href)))
+            {
+                sheet_bytes += sheet.len();
+                if sheet_bytes > self.limits.expanded_bytes {
+                    return Err(refused(Reason::TooLarge, "the stylesheets are too large"));
+                }
+                self.styles.read(&sheet);
+            }
+            if !styles_only {
+                self.start(&name, closed, attributes)?;
+            }
         }
         Ok(())
     }
@@ -465,33 +582,6 @@ fn attributes(mut rest: &str) -> Vec<(String, String)> {
         }
         out.push((name, references(value)));
     }
-}
-
-/// `hidden` 属性，或者行内样式把它藏起来。
-fn hides(attributes: &[(String, String)]) -> bool {
-    attributes.iter().any(|(name, value)| match name.as_str() {
-        "hidden" => true,
-        "style" => value.split(';').any(|declaration| {
-            let Some((property, value)) = declaration.split_once(':') else {
-                return false;
-            };
-            let value = value.to_ascii_lowercase();
-            let value = value.split('!').next().unwrap_or_default().trim();
-            let zero = || {
-                value
-                    .trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%')
-                    .parse::<f32>()
-                    .is_ok_and(|v| v == 0.0)
-            };
-            match property.trim().to_ascii_lowercase().as_str() {
-                "display" => value == "none",
-                "visibility" => value == "hidden",
-                "font-size" | "opacity" => zero(),
-                _ => false,
-            }
-        }),
-        _ => false,
-    })
 }
 
 fn collapse(text: &str) -> String {

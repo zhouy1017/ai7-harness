@@ -195,7 +195,7 @@ fn running_heads_that_differ_by_side_and_page_numbers_are_listed_not_quoted() {
 #[test]
 fn a_line_of_the_text_that_happens_to_repeat_is_not_taken_for_a_running_head() {
     let refrain = "河水还是那样流着";
-    let pages: Vec<Page> = (1..=4)
+    let pages: Vec<Page> = (1..=6)
         .map(|n| {
             // 每页头一行和末一行都是同一句，和下一行是正常的行距、同样的字号。
             let mut rows = vec![(0usize, refrain.to_owned())];
@@ -205,8 +205,24 @@ fn a_line_of_the_text_that_happens_to_repeat_is_not_taken_for_a_running_head() {
         })
         .collect();
     let read = read(&pdf(pages));
-    assert_eq!(read.body().matches(refrain).count(), 8, "{}", read.body());
+    assert_eq!(read.body().matches(refrain).count(), 12, "{}", read.body());
     assert!(read.removed.is_empty(), "{:?}", read.removed);
+}
+
+#[test]
+fn a_repeated_first_line_next_to_a_running_head_is_body_text() {
+    let refrain = "河水还是那样流着";
+    let pages = (1..=6)
+        .map(|n| {
+            let mut content = cn(40.0, 575.0, 9.0, "河上旧事");
+            content.push_str(&cn(40.0, 554.0, 12.0, refrain));
+            content.extend(column(40.0, 512.0, 20.0, &lines(&paras(n, n, 90), 28)));
+            content.into()
+        })
+        .collect();
+    let of = read(&pdf(pages));
+    assert_eq!(removed(&of, Why::RunningHead), ["河上旧事"; 6]);
+    assert_eq!(of.body().matches(refrain).count(), 6);
 }
 
 #[test]
@@ -349,6 +365,89 @@ fn a_scan_with_a_recognised_layer_is_body_text_marked_as_such() {
     assert_eq!(texts(&read), [text.as_str()]);
     assert_eq!(read.recognised, [1]);
     assert!(read.removed.is_empty());
+}
+
+#[test]
+fn a_scan_image_must_cover_the_page_and_be_painted_before_the_text() {
+    let layer = |text: &str| format!("q 3 Tr {} Q\n", cn(40.0, 500.0, 12.0, text));
+    let off_page = Page {
+        content: layer("页外图上的字"),
+        image: true,
+        image_transform: Some([420, 0, 0, 595, 400, 0]),
+        ..Page::default()
+    };
+    let reversed = Page {
+        content: layer("先于图画的字"),
+        image: true,
+        image_after_text: true,
+        ..Page::default()
+    };
+    let visible = para(2, 80);
+    let rows = lines(std::slice::from_ref(&visible), 28);
+    let of = read(&pdf(vec![
+        off_page,
+        reversed,
+        column(40.0, 500.0, 20.0, &rows).concat().into(),
+    ]));
+    assert!(of.recognised.is_empty());
+    assert_eq!(of.body(), visible);
+    assert!(removed(&of, Why::Clipped).is_empty());
+    assert_eq!(
+        removed(&of, Why::Invisible),
+        ["页外图上的字", "先于图画的字"]
+    );
+}
+
+#[test]
+fn normal_lines_keep_every_character() {
+    let text = para(2, 80);
+    let [normal, _, _] = super::files::page_boundary_samples(&text);
+    let of = read(&normal);
+    assert_eq!(of.body(), text);
+    assert!(of.removed.is_empty());
+}
+
+#[test]
+fn off_page_characters_are_absent_from_both_body_and_hidden_text() {
+    let text = para(2, 80);
+    let [_, overflow, _] = super::files::page_boundary_samples(&text);
+    let of = read(&overflow);
+    assert_eq!(of.body(), text.chars().take(32).collect::<String>());
+    assert!(of.removed.is_empty());
+}
+
+#[test]
+fn explicit_clipping_inside_the_page_lists_the_entire_hidden_tail() {
+    let text = para(2, 80);
+    let [_, _, cropped] = super::files::page_boundary_samples(&text);
+    let of = read(&cropped);
+    let (visible, clipped) = text.split_at(text.char_indices().nth(32).unwrap().0);
+    assert_eq!(clipped.chars().count(), 49);
+    assert_eq!(of.body(), visible);
+    assert_eq!(removed(&of, Why::Clipped), [clipped]);
+    assert_eq!(of.removed.len(), 1);
+    assert_eq!(of.removed[0].page, Some(1));
+    assert_eq!(of.body() + &of.removed[0].text, text);
+}
+
+#[test]
+fn tiny_and_clipped_text_stay_out_of_a_recognised_layer() {
+    let text = para(1, 28);
+    let content = format!(
+        "3 Tr\n{}{}q 0 0 1 1 re W n\n{}Q\n",
+        cn(40.0, 500.0, 12.0, &text),
+        cn(40.0, 450.0, 1.0, "极小字"),
+        cn(40.0, 400.0, 12.0, "裁掉的字")
+    );
+    let of = read(&pdf(vec![Page {
+        content,
+        image: true,
+        ..Page::default()
+    }]));
+    assert_eq!(of.body(), text);
+    assert_eq!(of.recognised, [1]);
+    assert_eq!(removed(&of, Why::Tiny), ["极小字"]);
+    assert_eq!(removed(&of, Why::Clipped), ["裁掉的字"]);
 }
 
 #[test]

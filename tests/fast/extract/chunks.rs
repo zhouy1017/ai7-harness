@@ -49,7 +49,7 @@ fn check(of: &Extracted) -> Vec<Chunk> {
     );
     for piece in &pieces {
         let span = piece.span.as_ref().expect("有字的块都有位置");
-        assert_eq!(of.fetch(span).unwrap(), piece.text.trim_matches('\n'));
+        assert_eq!(of.fetch(span).unwrap(), piece.text);
     }
     pieces
 }
@@ -92,6 +92,47 @@ fn the_same_bytes_cut_the_same_and_one_change_leaves_the_other_ids_alone() {
     all.sort_unstable();
     all.dedup();
     assert_eq!(all.len(), ids.len(), "编号不重");
+}
+
+#[test]
+fn identical_chunks_keep_their_content_id_after_an_edit_or_deletion() {
+    let text = "甲".repeat(500);
+    let original = check(&document(&[text.repeat(6)]));
+    assert_eq!(original.len(), 6);
+    assert!(
+        original
+            .iter()
+            .all(|one| one.text == text && one.id == original[0].id)
+    );
+    for pair in original.windows(2) {
+        assert_ne!(pair[0].span, pair[1].span);
+    }
+    let edited = check(&document(&[format!("乙{}", "甲".repeat(2999))]));
+    assert_eq!(edited.len(), 6);
+    assert_ne!(edited[0].id, original[0].id);
+    assert!(edited[1..].iter().all(|one| one.id == original[0].id));
+    let deleted = check(&document(&[text.repeat(5)]));
+    assert_eq!(deleted.len(), 5);
+    assert!(deleted.iter().all(|one| one.id == original[0].id));
+}
+
+#[test]
+fn intermediate_lengths_can_be_split_without_a_short_chunk() {
+    let pieces = check(&document(&["甲".repeat(749)]));
+    assert_eq!(pieces.len(), 2);
+    assert!(
+        pieces
+            .iter()
+            .all(|one| (300..=500).contains(&one.text.chars().count()))
+    );
+}
+
+#[test]
+fn a_paragraph_separator_has_an_exact_position_of_its_own() {
+    let of = document(&["甲".repeat(399), "乙".repeat(400)]);
+    let pieces = check(&of);
+    assert_eq!(pieces[0].text.chars().last(), Some('\n'));
+    assert_eq!(of.fetch(&of.span(399, 400).unwrap()).as_deref(), Some("\n"));
 }
 
 /// 正文加上列出的（页眉、藏字、乱码），等于取到的全部字。

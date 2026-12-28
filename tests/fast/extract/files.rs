@@ -83,6 +83,8 @@ pub struct Page {
     pub content: String,
     /// 盖住整页的一张图。
     pub image: bool,
+    pub image_transform: Option<[i32; 6]>,
+    pub image_after_text: bool,
     pub rotate: u16,
     /// 页里画一次的表单的内容。
     pub form: Option<Vec<u8>>,
@@ -159,7 +161,13 @@ pub fn pdf_with(pages: Vec<Page>, trailer: &str) -> Vec<u8> {
         let mut content = page.content;
         let mut xobjects = String::new();
         if page.image {
-            content = format!("q 420 0 0 595 0 0 cm /Im0 Do Q\n{content}");
+            let [a, b, c, d, x, y] = page.image_transform.unwrap_or([420, 0, 0, 595, 0, 0]);
+            let drawing = format!("q {a} {b} {c} {d} {x} {y} cm /Im0 Do Q\n");
+            if page.image_after_text {
+                content.push_str(&drawing);
+            } else {
+                content.insert_str(0, &drawing);
+            }
             xobjects.push_str("/Im0 8 0 R");
         }
         if let Some(form) = page.form {
@@ -212,6 +220,23 @@ pub fn pdf_with(pages: Vec<Page>, trailer: &str) -> Vec<u8> {
 /// 只有一页文字的 PDF。
 pub fn one(content: Vec<String>) -> Vec<u8> {
     pdf(vec![content.concat().into()])
+}
+
+/// 第 188 条的三份对照。页宽 420，分行时每行最多 32 字，右端在 402。
+pub fn page_boundary_samples(text: &str) -> [Vec<u8>; 3] {
+    assert_eq!(text.chars().count(), 81);
+    let rows: Vec<_> = text
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(32)
+        .map(|row| (0, row.iter().collect()))
+        .collect();
+    let wrapped = column(18.0, 500.0, 20.0, &rows).concat();
+    // 裁剪框只让首行露出。后两行仍画在页内，和正常排版逐字同位。
+    let clipped = format!("q 0 495 420 100 re W n\n{wrapped}Q\n");
+    // 单行时第 32 字从 412 开始，第 33 字从 424 开始，完全在页外。
+    let overflow = cn(40.0, 500.0, 12.0, text);
+    [wrapped, overflow, clipped].map(|content| one(vec![content]))
 }
 
 pub fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {

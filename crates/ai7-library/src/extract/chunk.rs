@@ -1,6 +1,6 @@
 //! 切块。边界只看它前后一小段的内容，所以改了一处只影响附近的块。
 
-use std::collections::{HashMap, VecDeque};
+use std::{cmp::Reverse, collections::VecDeque};
 
 use ai7_store::digest::{Digest, Hash};
 
@@ -9,11 +9,11 @@ use super::{Extracted, Places, Span, tuning};
 /// 检索用的一块。全部块的 `text` 首尾相接就是 [`Extracted::body`]。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
-    /// 由内容算出；一模一样的块按出现先后带序号。
+    /// 由内容算出。同一版资料里的各个出现处用 `span` 区分。
     pub id: String,
     pub digest: Hash,
     pub text: String,
-    /// 首尾两个字的位置；整块只有换行时没有。
+    /// 首尾两处的位置，包含段间换行。
     pub span: Option<Span>,
 }
 
@@ -88,6 +88,12 @@ fn boundaries(text: &[char]) -> Vec<usize> {
     }
     // 开头不足下限的不算。
     chosen.retain(|&at| at >= tuning::CHUNK_MIN);
+    if chosen
+        .last()
+        .is_some_and(|&at| text.len() - at < tuning::CHUNK_MIN)
+    {
+        chosen.pop();
+    }
     chosen.push(text.len());
     // 太长的再从中间挑最好的一刀，直到每块不超过上限。
     let mut all = Vec::new();
@@ -96,27 +102,26 @@ fn boundaries(text: &[char]) -> Vec<usize> {
         split(text, from, to, &mut all);
         from = to;
     }
-    // 结尾太短就并进前一块。
-    let count = all.len();
-    if count >= 2 {
-        let before = if count >= 3 { all[count - 3] } else { 0 };
-        if all[count - 1] - all[count - 2] < tuning::CHUNK_MIN
-            && all[count - 1] - before <= tuning::CHUNK_MAX
-        {
-            all.remove(count - 2);
-        }
-    }
     all
 }
 
 fn split(text: &[char], mut from: usize, to: usize, out: &mut Vec<usize>) {
     while to - from > tuning::CHUNK_MAX {
-        // 两边都不短于下限；剩下的不够长时就让前一刀靠前些。
-        let low = from + tuning::CHUNK_MIN;
-        let high = (from + tuning::CHUNK_MAX).min(to - tuning::CHUNK_MIN);
+        let length = to - from;
+        let rest = length.div_ceil(tuning::CHUNK_MAX) - 1;
+        let low = from + tuning::CHUNK_MIN.max(length - rest * tuning::CHUNK_MAX);
+        let high = from + tuning::CHUNK_MAX.min(length - rest * tuning::CHUNK_MIN);
+        // 501–599 个字必须拆开，又不够两块各 300。只在这时均分到下限以下。
+        let middle = from + length / 2;
         let at = (low..=high)
-            .max_by_key(|&at| (level(text, at), scatter(text, at)))
-            .unwrap_or(high);
+            .max_by_key(|&at| {
+                (
+                    level(text, at),
+                    scatter(text, at),
+                    Reverse(at.abs_diff(middle)),
+                )
+            })
+            .unwrap_or(middle);
         out.push(at);
         from = at;
     }
@@ -131,18 +136,14 @@ pub fn chunks(of: &Extracted) -> Vec<Chunk> {
         return Vec::new();
     }
     let places = Places::new(of);
-    let mut seen: HashMap<Hash, usize> = HashMap::new();
     let mut from = 0;
     boundaries(&text)
         .into_iter()
         .map(|to| {
             let piece: String = text[from..to].iter().collect();
             let digest = Digest::default().text(&piece).done();
-            let nth = seen.entry(digest).or_insert(0);
-            *nth += 1;
-            let hex: String = digest[..12].iter().map(|b| format!("{b:02x}")).collect();
             let chunk = Chunk {
-                id: format!("{hex}-{nth}"),
+                id: digest.iter().map(|b| format!("{b:02x}")).collect(),
                 digest,
                 text: piece,
                 span: places.span(from, to),
