@@ -425,20 +425,110 @@ test("滚正文时右栏跟着走；指针在右栏里时不动", async ({ page 
   expect(Math.abs((await where()) - before)).toBeLessThan(40);
 });
 
+const offsets = (page: Page, nth: number) =>
+  line(page, nth).evaluate((paragraph) =>
+    Array.from(paragraph.querySelectorAll("[data-mark]"), (mark) => {
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      range.setEndBefore(mark);
+      const start = range.toString().length;
+      return [start, start + mark.textContent!.length];
+    }),
+  );
+
+const markReads = (page: Page) =>
+  page.evaluate(() =>
+    window.marksService.calls.flatMap(({ op }) =>
+      op.name === "marks.page" ? [op.params.which.by] : [],
+    ),
+  );
+
+test("全书列表旧回包晚于保存，不把底色挪回同名词，重读后仍对准原字", async ({
+  page,
+}) => {
+  await open(page, [comment(0), comment(299)]);
+  await expect.poll(() => offsets(page, 0)).toEqual([[4, 6]]);
+  const reads = () => markReads(page);
+  const before = await reads();
+  const near = [...before, "paragraphs"];
+  const both = [...near, "matching"];
+  await page.evaluate(() => window.marksService.hold("marks.page"));
+  await press(page, "全书").click();
+  await expect.poll(reads).toEqual(near);
+  // 放过眼前几段，列表也已经查好，但把回包留到编辑保存以后。
+  await page.evaluate(() => {
+    window.marksService.release("marks.page");
+    window.marksService.hold("marks.page", { answered: true });
+  });
+  await expect.poll(reads).toEqual(both);
+  await line(page, 0).click({ position: { x: 3, y: 12 } });
+  await page.keyboard.press(LINE_START);
+  await page.keyboard.type("abcd院子");
+  await expect.poll(() => names(page)).toContain("manuscript.commit_edit");
+  await expect(status(page)).toHaveText("已保存");
+  await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  // 扣住补读，排除旧位置被下一次正确读取迅速遮住。
+  await page.evaluate(() => {
+    window.marksService.release("marks.page");
+    window.marksService.hold("marks.page");
+  });
+  await expect.poll(reads).toEqual([...both, "paragraphs"]);
+  expect(await offsets(page, 0)).toEqual([[10, 12]]);
+  await expect(card(page, "第299条批注")).toHaveCount(0);
+  await page.evaluate(() => window.marksService.release("marks.page"));
+  await expect(card(page, "第299条批注")).toBeAttached();
+  await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  expect(await reads()).toEqual([...both, "paragraphs", "matching"]);
+});
+
+test("补读途中第二次改字，保存后才按新范围重读", async ({ page }) => {
+  await open(page, [comment(0), comment(299)]);
+  await expect.poll(() => offsets(page, 0)).toEqual([[4, 6]]);
+  const reads = () => markReads(page);
+  const before = await reads();
+  const hold = () =>
+    page.evaluate(() =>
+      window.marksService.hold("marks.page", { answered: true }),
+    );
+  await hold();
+  await press(page, "全书").click();
+  await expect.poll(reads).toEqual([...before, "paragraphs"]);
+  // 第一次在标记后加字，不会收到标记变化通知，仍要识别出正文已经换过。
+  await line(page, 0).click({ position: { x: 3, y: 12 } });
+  await page.keyboard.press(LINE_START);
+  for (let i = 0; i < 7; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.type("x");
+  await expect.poll(() => names(page)).toEqual(["manuscript.commit_edit"]);
+  await expect(status(page)).toHaveText("已保存");
+  await page.evaluate(() => {
+    window.marksService.release("marks.page");
+    window.marksService.hold("marks.page", { answered: true });
+    window.marksService.hold("manuscript.commit_edit");
+  });
+  const pending = [...before, "paragraphs", "paragraphs"];
+  await expect.poll(reads).toEqual(pending);
+  await page.keyboard.press(LINE_START);
+  await page.keyboard.type("abcd院子");
+  await expect
+    .poll(() => names(page))
+    .toEqual(["manuscript.commit_edit", "manuscript.commit_edit"]);
+  await press(page, "跟着正文").click();
+  await page.evaluate(() => window.marksService.release("marks.page"));
+  await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  expect(await reads()).toEqual(pending);
+  await page.evaluate(() =>
+    window.marksService.release("manuscript.commit_edit"),
+  );
+  await expect(status(page)).toHaveText("已保存");
+  await expect.poll(reads).toEqual([...pending, "paragraphs"]);
+  await expect(card(page, "第0条批注")).toBeAttached();
+  await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  await expect(card(page, "第299条批注")).toHaveCount(0);
+});
+
 test.describe("全书列表存盘前", () => {
   // 同样的字出现在旧位置，单看底色里的字不能发现错位。
   const prefix = "abcd院子";
-  const offsets = (page: Page, nth: number) =>
-    line(page, nth).evaluate((paragraph) =>
-      Array.from(paragraph.querySelectorAll("[data-mark]"), (mark) => {
-        const range = document.createRange();
-        range.selectNodeContents(paragraph);
-        range.setEndBefore(mark);
-        const start = range.toString().length;
-        return [start, start + mark.textContent!.length];
-      }),
-    );
-
   test.beforeEach(async ({ page }) => {
     await open(page, [comment(0), comment(299)]);
     await press(page, "全书").click();

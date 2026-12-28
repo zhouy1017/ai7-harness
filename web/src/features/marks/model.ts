@@ -106,6 +106,8 @@ type Where = MarkId | typeof NEW;
 export interface Text {
   /** 稿件摆在页面上。收起来的不读任何东西。 */
   shown(): boolean;
+  /** 本次编辑器里的不可变正文。改字或换稿就换一份，与库里版本号无关。 */
+  revision(): object;
   /** 视野附近的段，按先后。没摆出来就是空的。 */
   visible(): ParagraphId[];
   selection(): Omit<HalfPlace, "whole">[];
@@ -211,12 +213,14 @@ export class Model {
 
   detach(): void {
     this.show(false);
+    this.#dirty = true;
     this.text = undefined;
   }
 
   /** 稿件摆出来了、收起来了。收起来就不再看计数，通知来了也不读。 */
   show(shown: boolean): void {
     if (!shown) {
+      if (this.#reading) this.#dirty = true;
       this.#stop?.();
       this.#stop = undefined;
       clearTimeout(this.#retry);
@@ -273,7 +277,6 @@ export class Model {
   async #fetch(): Promise<void> {
     if (this.#reading) return;
     this.#reading = true;
-    let again = false;
     try {
       // 头一次计数还没回话就不读：它一到总要读一遍，抢在前面读的就白读了。
       while (this.#dirty && this.text?.shown() && this.#answered) {
@@ -286,32 +289,55 @@ export class Model {
           return;
         }
         this.#dirty = false;
-        const paragraphs = this.text.visible();
+        // 两次读取共用发起时的正文、视野和右栏范围。回话前可能已经打字又存好了，
+        // 甚至恢复过同版本号的备份，不能只看现在有没有欠着的字。
+        const text = this.text;
+        const revision = text.revision();
+        const state = this.state.value;
+        const manuscript = this.#manuscript;
+        const paragraphs = text.visible();
         this.#asked = new Set(paragraphs);
-        const near =
-          paragraphs.length > 0
-            ? await this.#all({ by: "paragraphs", paragraphs })
+        const current = () => {
+          const now = this.state.value;
+          return (
+            !this.#dirty &&
+            this.text === text &&
+            text.shown() &&
+            text.revision() === revision &&
+            !this.session.unsaved &&
+            manuscript === this.#manuscript &&
+            state.scope === now.scope &&
+            state.filter === now.filter &&
+            state.pages === now.pages
+          );
+        };
+        try {
+          const near = paragraphs.length
+            ? await this.#all({ by: "paragraphs", paragraphs }, current)
             : [];
-        const page = await this.#page();
-        // 读的途中又打了字：读到的位置可能对不上眼前的，不用它。
-        if (this.session.unsaved) this.#dirty = true;
-        else {
-          this.#read = new Set(paragraphs);
+          if (!current()) {
+            this.#dirty = true;
+            continue;
+          }
+          const page = await this.#page(state);
+          if (!current()) {
+            this.#dirty = true;
+            continue;
+          }
+          this.#read = this.#asked;
           this.handled.clear();
           this.set({ near, ...page, failed: false });
           this.going = undefined;
           this.#sweep();
+        } catch {
+          // 旧请求的失败不盖住新的范围。当前请求失败则等下一次变动或手动重试。
+          if (!current()) this.#dirty = true;
+          else this.set({ failed: true });
         }
       }
-    } catch {
-      // 没读成的不记成欠着：收起来再摆出来不自己重读，等下一次变动，或者编辑点“再试一次”。
-      // 读的途中来过新的变动，那一次还是要读。
-      again = this.#dirty;
-      this.set({ failed: true });
     } finally {
       this.#reading = false;
     }
-    if (again) void this.#fetch();
   }
 
   async #ask(which: WhichMarks, after: string | null) {
@@ -324,20 +350,23 @@ export class Model {
   }
 
   /** 一种要法的全部标记。 */
-  async #all(which: WhichMarks): Promise<Mark[]> {
+  async #all(which: WhichMarks, current?: () => boolean): Promise<Mark[]> {
     const all: Mark[] = [];
     let after: string | null = null;
     do {
       const page = await this.#ask(which, after);
       all.push(...page.items);
       after = page.next;
-    } while (after !== null);
+    } while (after !== null && (!current || current()));
     return all;
   }
 
   /** 右栏那一页。跟着正文时用不着。 */
-  async #page(): Promise<Pick<State, "listed" | "next">> {
-    const { scope, filter, pages } = this.state.value;
+  async #page({
+    scope,
+    filter,
+    pages,
+  }: State): Promise<Pick<State, "listed" | "next">> {
     if (scope === "follow") return { listed: [], next: null };
     const which: WhichMarks =
       scope === "all" ? { by: "matching", filter } : { by: scope };

@@ -331,6 +331,7 @@ function watch(model: Model, view: EditorView) {
   addEventListener("resize", later);
   model.attach({
     shown: shows,
+    revision: () => view.state.doc,
     visible: () => visible(view),
     selection: () => selection(view),
     show(paragraph) {
