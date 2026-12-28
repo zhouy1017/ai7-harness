@@ -238,3 +238,48 @@ fn an_event_with_other_people_another_place_or_another_time_is_a_change() {
     assert!(save(104, happened(2, "乡下", "秋天")), "时间");
     book.done();
 }
+
+#[test]
+fn a_conflict_review_is_atomic_and_bound_to_its_sides() {
+    use ai7_archive::{ConflictReview, conflict_review, review_conflict};
+    let book = Book::new();
+    let save = |now, rule: &'static str, side: &'static str, finding: Option<String>| {
+        book.store.run(move |write| {
+            review_conflict(
+                write,
+                now,
+                &ConflictReview {
+                    key: "pair".into(),
+                    rule: rule.into(),
+                    sides: serde_json::json!([side, "乙"]),
+                    verdict: "consistent".into(),
+                    reason: "依据".into(),
+                    finding: finding.clone(),
+                    step: "核对".into(),
+                    model: "自拟".into(),
+                },
+            )
+        })
+    };
+    let read = || conflict_review(&book.store.read().unwrap(), &super::reading(), "pair").unwrap();
+    save(100, "原规则", "甲", None).unwrap();
+    assert!(save(101, "新规则", "丙", Some("无此发现".into())).is_err());
+    assert_eq!(
+        read().get().as_ref().unwrap().sides,
+        serde_json::json!(["甲", "乙"])
+    );
+    save(10, "新规则", "丙", None).unwrap();
+    assert_eq!(book.one::<String>("SELECT rule FROM conflicts"), "原规则");
+    assert_eq!(
+        book.one::<i64>("SELECT at FROM conflict_verdicts ORDER BY seq DESC LIMIT 1"),
+        100
+    );
+    let result = read();
+    let current = result.get().as_ref().unwrap();
+    assert_eq!(current.rule, "新规则");
+    assert_eq!(current.reason, "依据");
+    assert_eq!(current.sides, serde_json::json!(["丙", "乙"]));
+    book.run("UPDATE conflicts SET sides=json_set(sides,'$.rule','原规则')".into());
+    assert!(read().get().is_none());
+    book.done();
+}

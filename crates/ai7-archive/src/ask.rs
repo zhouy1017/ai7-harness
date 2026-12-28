@@ -563,6 +563,9 @@ pub struct ListChange {
 /// 只发旧结论、改动段落的旧文新文、增删了哪几章和挪动前后的章序，不发没改的正文。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UpdateQuestion {
+    /// 交给 gate::Question::read 的决定性输入，不发给模型。
+    #[serde(skip)]
+    pub read: Vec<Input>,
     pub items: Vec<UpdateItem>,
     pub changes: Vec<ParagraphChange>,
     pub listed: Vec<ListChange>,
@@ -755,13 +758,16 @@ pub fn plan_update(
                     && !base.listed.is_empty();
 
                 // 问题里带得出的：章序和章节清单，改动里写着的那个词。
-                let carried: &[InputKind] = match found {
-                    true => &[InputKind::ChapterList, InputKind::NotFound],
-                    false => &[InputKind::ChapterList],
-                };
+                let mut carried = Vec::new();
+                if relisted || !judged.order.is_empty() {
+                    carried.push(InputKind::ChapterList);
+                }
+                if found {
+                    carried.push(InputKind::NotFound);
+                }
                 // 事实变了的，问题里带不出新旧事实，模型答维持不能算核过；别的结果、标准这些也一样。
                 if because(Reason::FactChanged)
-                    || beyond(carried)
+                    || beyond(&carried)
                     || found && !scope.iter().any(|one| has(one))
                 {
                     plan.review.push(one.key);
@@ -819,6 +825,9 @@ pub fn plan_update(
     for mut ask in asks {
         if !ask.items.is_empty() {
             ask.order.sort_by_key(|one| one.after);
+            if !ask.order.is_empty() || !ask.listed.is_empty() {
+                ask.read.push(crate::chapter_list_input(after));
+            }
             plan.ask.push(ask);
         }
     }

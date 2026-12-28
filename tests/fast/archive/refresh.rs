@@ -272,12 +272,24 @@ fn two_ways_of_moving_chapters_give_two_keys() {
     let chapters = book();
     let order = sample("normal").order;
     let key = |arranged: &[Draft]| {
-        let read = [chapter_list_input(&borrowed(arranged))];
+        let mut item = Conclusion::new(3, ConclusionKind::BookLayer);
+        item.ordered = true;
+        item.chapters = ids(&chapters);
+        let plan = planned(
+            &Baselines::all(&borrowed(&chapters)),
+            arranged,
+            &[item],
+            (&[], &[]),
+        );
+        let read = &one(&plan).read;
+        assert_eq!(read, &[chapter_list_input(&borrowed(arranged))]);
+        assert!(matches!(read[0].read, Seen::ChapterList { .. }));
+        assert_eq!(read[0].weight, Weight::Decisive);
         let question = Question {
             order: &order,
             draft: &[],
             spans: &[],
-            read: &read,
+            read,
             update: None,
             versions: &BTreeSet::new(),
             rules: &BTreeSet::new(),
@@ -290,7 +302,7 @@ fn two_ways_of_moving_chapters_give_two_keys() {
         };
         question.keys(&via).unwrap().result
     };
-    let [a, b, c, d] = <[Draft; 4]>::try_from(chapters).unwrap();
+    let [a, b, c, d] = <[Draft; 4]>::try_from(chapters.clone()).unwrap();
     let one = [b.clone(), a.clone(), c.clone(), d.clone()];
     let two = [a.clone(), b.clone(), d.clone(), c.clone()];
     assert_ne!(key(&one), key(&two));
@@ -350,7 +362,7 @@ fn each_decisive_input_that_changed_is_found_and_reference_ones_are_not() {
     now.set(InputKind::Result, "archive/别的", digest("结果"));
     let changed = |now: &Now| {
         let reader = book.store.read().unwrap();
-        changed_inputs(&reader, &saved.id, now).unwrap()
+        changed_inputs(&reader, &super::reading(), &saved.id, now).unwrap()
     };
     assert!(changed(&now).is_empty());
     let mut gone = now.clone();
@@ -756,7 +768,7 @@ fn what_reading_a_chapter_saw_is_all_decisive() {
     }
     let reader = held.store.read().unwrap();
     assert_eq!(
-        changed_inputs(&reader, &saved.id, &now).unwrap(),
+        changed_inputs(&reader, &super::reading(), &saved.id, &now).unwrap(),
         [(InputKind::Paragraph, draft.paragraphs[1].0.to_string())]
     );
     drop(reader);
@@ -854,4 +866,24 @@ fn facts_that_changed_because_of_a_merge_reach_the_old_conclusion() {
         );
         assert_eq!(plan.review.contains(&1), reviewed, "{kind:?} {plan:?}");
     }
+}
+
+#[test]
+fn a_local_shuffle_does_not_cover_a_decisive_change_of_order() {
+    let before = book();
+    let mut after = before.clone();
+    after[1].paragraphs.swap(0, 1);
+    after.swap(2, 3);
+    let items = &conclusions(&before)[..1];
+    let report = judge(&before, &after, items, &[]);
+    assert_eq!(report.conclusions[0].fate, Fate::Update);
+    let plan = plan_update(
+        items,
+        &texts(),
+        &report.conclusions,
+        &Baselines::all(&borrowed(&before)),
+        &borrowed(&after),
+        &BTreeMap::from([(1, vec![(InputKind::ChapterList, String::new())])]),
+    );
+    assert_eq!(plan.review, [1]);
 }

@@ -1025,7 +1025,27 @@ fn row_of(seen: &Seen) -> (String, String, Option<Digest>) {
         Seen::Paragraph { paragraph, digest } => (paragraph.to_string(), Some(*digest)),
         Seen::Rule { rule, digest } => (rule.to_string(), Some(*digest)),
         Seen::Exemption { mark, digest } => (mark.to_string(), Some(*digest)),
-        Seen::Fact { fact, digest } => (fact.clone(), Some(*digest)),
+        Seen::Claim {
+            claim: fact,
+            digest,
+        }
+        | Seen::Excerpt {
+            excerpt: fact,
+            digest,
+        }
+        | Seen::Material {
+            material: fact,
+            digest,
+        }
+        | Seen::Habit {
+            habit: fact,
+            digest,
+        }
+        | Seen::Feedback {
+            event: fact,
+            digest,
+        }
+        | Seen::Fact { fact, digest } => (fact.clone(), Some(*digest)),
         Seen::Result { result, digest } => (result_name(result), Some(*digest)),
         Seen::Person { name, digest } => (name.clone(), Some(*digest)),
         Seen::Word { word, digest } => (word.clone(), Some(*digest)),
@@ -1045,6 +1065,7 @@ fn result_name(result: &ResultRef) -> String {
         ResultRef::Archive { entry } => format!("archive/{entry}"),
         ResultRef::Document { document, version } => format!("document/{document}/{version}"),
         ResultRef::Conflict { conflict } => format!("conflict/{conflict}"),
+        ResultRef::Entry { document, entry } => format!("entry/{document}/{entry}"),
         ResultRef::Aside { aside } => format!("aside/{aside}"),
     }
 }
@@ -1092,4 +1113,85 @@ pub fn names(
         .flat_map(|person| person.names)
         .collect();
     Ok(Held::new(names.into_iter().collect()))
+}
+
+/// 一次对账。rule 是这次使用的规则，原始规则留在 conflicts.rule。
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConflictReview {
+    pub key: String,
+    pub rule: String,
+    pub sides: Value,
+    pub verdict: String,
+    pub reason: String,
+    pub finding: Option<String>,
+    pub step: String,
+    pub model: String,
+}
+
+/// 两边的内容和重看结论共用书库写事务。写失败交给队列回滚。
+pub fn review_conflict(
+    write: &Write<'_>,
+    now: i64,
+    review: &ConflictReview,
+) -> Result<(), ServiceError> {
+    let sides = json(&serde_json::json!({"rule":review.rule,"sides":review.sides}));
+    let reason =
+        json(&serde_json::json!({"sides_digest":text_digest(&sides),"reason":review.reason}));
+    let id = new_id(write)?;
+    write
+        .execute(
+            "INSERT INTO conflicts(key,rule,sides,at) VALUES (?1,?2,?3,?4)
+        ON CONFLICT(key) DO UPDATE SET sides=excluded.sides",
+            params![review.key, review.rule, sides, now],
+        )
+        .map_err(not_written)?;
+    write.execute("INSERT INTO conflict_verdicts(id,conflict,verdict,reason,finding,step,model,at)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,max(?8,coalesce((SELECT max(at) FROM conflict_verdicts WHERE conflict=?2),?8)))",
+        params![id,review.key,review.verdict,reason,review.finding,review.step,review.model,now]).map_err(not_written)?;
+    Ok(())
+}
+
+/// 只看最新一次结论。合并后摘要不合、旧结论没有摘要，都要重看。
+pub fn conflict_review(
+    connection: &Connection,
+    _reading: &Reading,
+    key: &str,
+) -> Result<Held<Option<ConflictReview>>, ServiceError> {
+    let found = connection
+        .query_row(
+            "SELECT c.sides,v.verdict,v.reason,v.finding,v.step,v.model
+        FROM conflicts c JOIN conflict_verdicts v ON v.conflict=c.key
+        WHERE c.key=?1 ORDER BY v.at DESC,v.seq DESC LIMIT 1",
+            [key],
+            |row| {
+                let sides: String = row.get(0)?;
+                let reason: String = row.get(2)?;
+                let parsed = serde_json::from_str::<Value>(&reason).ok();
+                if parsed.as_ref().and_then(|v| v.get("sides_digest"))
+                    != Some(&serde_json::json!(text_digest(&sides)))
+                {
+                    return Ok(None);
+                }
+                let content = serde_json::from_str::<Value>(&sides).ok();
+                let verdict = row.get(1)?;
+                let finding = row.get(3)?;
+                let step = row.get(4)?;
+                let model = row.get(5)?;
+                Ok(content.and_then(|data| {
+                    Some(ConflictReview {
+                        key: key.into(),
+                        rule: data.get("rule")?.as_str()?.into(),
+                        sides: data.get("sides")?.clone(),
+                        verdict,
+                        reason: parsed?.get("reason")?.as_str()?.into(),
+                        finding,
+                        step,
+                        model,
+                    })
+                }))
+            },
+        )
+        .optional()
+        .map_err(unreadable)?;
+    Ok(Held::new(found.flatten()))
 }

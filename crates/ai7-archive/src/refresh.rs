@@ -239,8 +239,16 @@ impl Now {
 }
 
 /// 一条结果的决定性输入里变了的。参考性的不看。空的就是凭的东西都没变。
+///
+/// 普通调用不能凭结果号读出人名和查询词。
+/// ```compile_fail,E0061
+/// fn read(db: &rusqlite::Connection) {
+///     let _ = ai7_archive::changed_inputs(db, "known", &ai7_archive::Now::default());
+/// }
+/// ```
 pub fn changed_inputs(
     connection: &Connection,
+    _reading: &crate::Reading,
     result: &str,
     now: &Now,
 ) -> Result<Vec<(InputKind, String)>, ServiceError> {

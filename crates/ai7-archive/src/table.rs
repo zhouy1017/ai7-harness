@@ -23,7 +23,7 @@ use serde::Serialize;
 use crate::{
     Candidate, Chapter, DecidedBy, Fact, Held, Hints, Mention, MentionKey, MergeDecision, Place,
     Reading, Resolution, Verdict, aliases,
-    book::{EntryKind, Linked, NewLink, Row, decide, either_way, live_entries, rows, words},
+    book::{EntryKind, Linked, NewLink, Row, current_entries, decide, either_way, rows, words},
     merge::{SAME_NAME, name_of, resolve_reopening},
     names::{NameKind, classify_all, normal_name},
     people::Who,
@@ -108,7 +108,11 @@ fn compute(
     standard: &[String],
 ) -> Result<Computed, ServiceError> {
     let live: Vec<ChapterId> = book.iter().map(|one| one.id).collect();
-    let entries = live_entries(connection, EntryKind::Chapter, &live)?;
+    let order: HashMap<_, _> = live.iter().copied().zip(0..).collect();
+    let (mut entries, deleted): (Vec<_>, Vec<_>) = current_entries(connection, EntryKind::Chapter)?
+        .into_iter()
+        .partition(|e| e.chapter.is_some_and(|id| order.contains_key(&id)));
+    entries.sort_by_key(|entry| entry.chapter.map(|id| order[&id]));
 
     let mut mentions = Vec::new();
     let mut facts = Vec::new();
@@ -146,13 +150,23 @@ fn compute(
         together.extend(scenes.map(|one| one.1.who.clone()));
     }
 
-    let paragraphs: HashMap<ParagraphId, &str> = book
+    let paragraphs: HashMap<ParagraphId, (ChapterId, &str)> = book
         .iter()
-        .flat_map(|one| &one.paragraphs)
-        .map(|one| (one.id, one.text))
+        .flat_map(|chapter| {
+            chapter
+                .paragraphs
+                .iter()
+                .map(move |p| (p.id, (chapter.id, p.text)))
+        })
         .collect();
-    let text = |id: &ParagraphId| paragraphs.get(id).copied();
-    let decided = rows(connection)?;
+    let text = |id: &ParagraphId| paragraphs.get(id).map(|p| p.1);
+    let mut decided = rows(connection)?;
+    decided.retain(|row| row.by != SaidBy::Editor || row.verdict != Said::Unsure);
+    for at in decided.iter_mut().filter_map(|row| row.revealed.as_mut()) {
+        if let Some(&(chapter, _)) = paragraphs.get(&at.paragraph) {
+            at.chapter = chapter;
+        }
+    }
 
     // 决定里提到、现在各章没有的号。没撤的话和账要认回来：说过“不是”的挡着人，说过“同一人”的连着人；
     // 撤掉的程序合并也要认回来，撤掉它就是要分开。编辑和模型撤掉的话当没有过。
@@ -166,6 +180,33 @@ fn compute(
             }
         }
     }
+    // 另一台读同一章给出的新号，可能已经被重建的章沿用。沿旧章最后一条
+    // 追到这个号，只认现稿实际沿用的号，不跨章凭称呼猜。
+    let mut inherited = HashMap::new();
+    for entry in deleted {
+        let Some(chapter) = entry.chapter else {
+            continue;
+        };
+        if !entry.people.iter().any(|p| keys.contains_key(&p.person)) {
+            continue;
+        }
+        let mut people: Vec<_> = entry
+            .people
+            .iter()
+            .map(|p| {
+                Who::new(
+                    &p.names,
+                    entry
+                        .facts
+                        .iter()
+                        .filter(|(id, _)| id.as_ref() == Some(&p.person))
+                        .map(|(_, fact)| fact),
+                )
+            })
+            .collect();
+        Who::crowd(&mut people);
+        inherited.insert(chapter, (entry.people, people));
+    }
     let mut ghosts = Vec::new();
     for id in wanted {
         let Some(ghost) = last_seen(connection, id)? else {
@@ -173,7 +214,12 @@ fn compute(
         };
         let found = present
             .get(&ghost.chapter)
-            .and_then(|(at, others)| Some(at[ghost.who.best(others, true)?]));
+            .and_then(|(at, others)| Some(at[ghost.who.best(others, true)?]))
+            .or_else(|| {
+                let (records, others) = inherited.get(&ghost.chapter)?;
+                let record = &records[ghost.who.best(others, true)?];
+                keys.get(&record.person)?.first().copied()
+            });
         ghosts.push((id, ghost, found));
     }
     // 现在算数的话。依据过时的“同一人”当没有；过时的身份揭示照旧把两个人分着。
@@ -451,8 +497,7 @@ fn revealed<'t>(
     };
     let mut said: BTreeMap<(usize, usize), &Row> = BTreeMap::new();
     for row in decided {
-        let unsaid = row.by == SaidBy::Editor && row.verdict == Said::Unsure;
-        if row.revoked || row.by == SaidBy::Program || unsaid || row.outdated(text) {
+        if row.revoked || row.by == SaidBy::Program || row.outdated(text) {
             continue;
         }
         let (Some(first), Some(second)) = (of(&row.first), of(&row.second)) else {

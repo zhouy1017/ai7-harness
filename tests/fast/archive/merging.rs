@@ -551,7 +551,7 @@ fn a_merge_changes_what_is_known_about_a_name_and_old_conclusions_notice() {
             ai7_archive::person_digest(table.get(), "沈知远"),
         );
         let reader = book.store.read().unwrap();
-        changed_inputs(&reader, &saved.id, &now).unwrap()
+        changed_inputs(&reader, &super::reading(), &saved.id, &now).unwrap()
     };
     assert!(changed().is_empty());
     book.link(110, &people[0], &people[1], Verdict::Same);
@@ -1096,5 +1096,33 @@ fn an_outdated_reveal_does_not_let_the_namesakes_merge_by_themselves() {
     rewritten[1].paragraphs[0].1 = "两个张伟到底是不是一个，没人说得准。".to_owned();
     assert_eq!(it.book.table(&rewritten).get().people.len(), 2);
     assert!(it.reopened(&rewritten));
+    it.book.done();
+}
+
+#[test]
+fn another_computers_id_survives_rebuilding_the_chapter() {
+    let book = Book::new();
+    let mut chapters = drafts(2);
+    let people = read_each(&book, &chapters, &[&["沈知远"], &["墨生"]]);
+    book.link(110, &people[0], &people[1], Verdict::Same);
+    let other = other_computer(&book, chapters[1].id, "墨生", 200);
+    chapters[1] = Draft::new(&["墨生写字。"]);
+    let saved = book.save(
+        210,
+        &ids(&chapters),
+        book.entry(chapters[1].id, &[&["墨生"]]),
+    );
+    assert_eq!(saved.people[&1], other);
+    assert!(together(&book, &chapters, 0, 1));
+    book.done();
+}
+
+#[test]
+fn a_reveal_follows_its_paragraph_to_a_new_chapter() {
+    let mut it = Unmasked::new();
+    let moved = it.chapters.remove(1);
+    it.chapters[0].paragraphs.extend(moved.paragraphs);
+    let table = it.book.table(&it.chapters);
+    assert_eq!(table.get().revealed[0].from.chapter, it.chapters[0].id);
     it.book.done();
 }

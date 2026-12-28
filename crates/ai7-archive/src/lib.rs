@@ -35,8 +35,8 @@ pub use crate::{
     },
     assess::{assess, assess_chapters},
     book::{
-        Entry, EntryKind, NewEntry, NewLink, NewPerson, Saved, StoredPerson, decide, entries,
-        names, revoke, save,
+        ConflictReview, Entry, EntryKind, NewEntry, NewLink, NewPerson, Saved, StoredPerson,
+        conflict_review, decide, entries, names, review_conflict, revoke, save,
     },
     compare::counted_change,
     merge::{resolve, resolve_with},

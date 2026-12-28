@@ -2,7 +2,7 @@
 //!
 //! 只认两边都只有这一个对得上的：称呼有重合（全半角、简繁归成一种写法以后），身份没有说反。拿不准的不认。
 //!
-//! - 代词、无姓称谓和整个是一个现成词的叫法（“老头”“女人”）不是名字。只有同一章、两边都只剩这些时才凭
+//! - 带姓称谓只在同章辅助认人。代词、无姓称谓和整个是一个现成词的叫法（“老头”“女人”）不是名字。只有同一章、两边都只剩这些时才凭
 //!   它们认。
 //! - 两边各有姓加名的称呼、没有一个相同的，不认。
 //! - 身份和出生、籍贯多是自由文字，同一章两次读法不同很常见，作者也会改。同一章里有一个称呼两边都只有一个人
@@ -21,6 +21,8 @@ use crate::{
 pub(crate) struct Who {
     /// 当名字用的称呼。
     names: BTreeSet<String>,
+    /// 带姓称谓可在同章区分同名者，不能跨章继承旧号。
+    local: BTreeSet<String>,
     /// 无姓称谓和现成的词。
     titles: BTreeSet<String>,
     /// `names` 里姓加名的。
@@ -35,11 +37,16 @@ impl Who {
         let written: Vec<String> = names.iter().map(|name| normal_name(name)).collect();
         let kinds = classify_all(written.iter().map(String::as_str));
         let (mut names, mut titles, mut full) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let mut local = BTreeSet::new();
         for (&name, &kind) in &kinds {
             let held = match kind {
                 NameKind::Pronoun => continue,
                 NameKind::Title => &mut titles,
-                NameKind::Other if worded(name) && !is_ranked_surname(name) => &mut titles,
+                _ if matches!(kind, NameKind::Titled { .. }) || is_ranked_surname(name) => {
+                    local.insert(name.to_owned());
+                    &mut names
+                }
+                NameKind::Other if worded(name) => &mut titles,
                 NameKind::Full { .. } => {
                     full.insert(name.to_owned());
                     &mut names
@@ -50,6 +57,7 @@ impl Who {
         }
         Self {
             names,
+            local,
             titles,
             full,
             crowded: BTreeSet::new(),
@@ -89,7 +97,12 @@ impl Who {
         };
         match apart {
             true => Vec::new(),
-            false => mine.intersection(theirs).collect(),
+            false => mine
+                .intersection(theirs)
+                .filter(|name| {
+                    same_chapter || !self.local.contains(*name) && !other.local.contains(*name)
+                })
+                .collect(),
         }
     }
 

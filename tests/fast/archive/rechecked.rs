@@ -437,3 +437,38 @@ fn two_new_chapters_do_not_share_an_id_left_by_a_deleted_one() {
     assert_ne!(two, one);
     book.done();
 }
+
+#[test]
+fn a_surname_title_alone_cannot_transfer_a_decision() {
+    for (name, title, new) in [("张建国", "张总", "张伟"), ("王建国", "老王", "王伟")]
+    {
+        let book = Book::new();
+        let mut chapters = drafts(2);
+        let a = read(&book, &chapters, 0, &[&[name]]);
+        let b = read(&book, &chapters, 1, &[&[title]]);
+        book.link(110, &a[0], &b[0], Verdict::Same);
+        chapters[1] = Draft::new(&["甲。"]);
+        let c = read(&book, &chapters, 1, &[&[new, title]]);
+        assert_ne!(b, c);
+        let table = book.table(&chapters);
+        assert_eq!(table.get().people.len(), 2);
+        assert_eq!(table.get().candidates.len(), 1);
+        book.done();
+    }
+}
+
+#[test]
+fn unsure_cannot_restore_a_deleted_identity() {
+    let book = Book::new();
+    let chapters = drafts(3);
+    let mut people = Vec::new();
+    for (chapter, role) in chapters.iter().zip(["木匠", "县令", ""]) {
+        let entry = with_roles(&book, chapter.id, &[(&["张伟"], role)]);
+        people.push(book.save(100, &ids(&chapters), entry).people[&1].clone());
+    }
+    let live = &chapters[1..];
+    assert!(together(&book, live, 0, 1));
+    book.link(110, &people[0], &people[1], Verdict::Unsure);
+    assert!(together(&book, live, 0, 1));
+    book.done();
+}
