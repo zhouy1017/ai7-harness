@@ -3242,7 +3242,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-documents check:: && cargo test --locked -p ai7-tests --test fast document_check::",
       "card_path": "tasks/cards/T-441.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-442",
