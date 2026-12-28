@@ -1,10 +1,12 @@
 //! 稿次、版本、比较、恢复、返回和删除导错的稿次：字不丢，处置对得上，只逆转该逆转的。
 //!
-//! 随机序列在 `random` 和 `recorded`，种子是固定的。
+//! 随机序列在 `random`、`recorded`、`turning` 和 `letters`，种子是固定的。
 
 mod comparing;
+mod exact;
 mod exported;
 mod following;
+mod letters;
 mod merged;
 mod random;
 mod recorded;
@@ -40,7 +42,8 @@ use ai7_protocol::{
         restore::MergeSide,
         versions::{
             self as wire, ReadRestorePreview, ReadRestores, ReadReturnPreview, ReadVersions,
-            RestorePreview, RestoreVersion, ReturnFromRestore, ReturnPreview, SaveVersion,
+            RestorePreview, RestoreVersion, ReturnConflict, ReturnFromRestore, ReturnPreview,
+            SaveVersion,
         },
     },
     position::Position,

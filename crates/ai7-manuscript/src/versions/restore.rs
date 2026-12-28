@@ -41,6 +41,7 @@ use super::{
     rewrite::rewrite,
     settling::{self, Effect, Look, Settled, Target},
     store, twin, whole,
+    written::{self, Where},
 };
 use crate::{
     books::book_of,
@@ -55,7 +56,7 @@ use crate::{
 pub struct Change {
     manuscript: ManuscriptId,
     marks: Vec<MarkStep>,
-    effects: Vec<(MarkId, Effect)>,
+    effects: Vec<(MarkId, Effect, Option<Where>)>,
     paragraphs: Vec<ParagraphId>,
     what: What,
 }
@@ -121,13 +122,11 @@ impl Plan {
             let book = book_of(write, manuscript)?;
             write.touch(book, Area::Text)?;
         }
+        let effects = self.marks.iter();
+        let effects = effects.map(|one| (one.mark, one.effect, one.wrote.clone()));
         Ok(Change {
             manuscript,
-            effects: self
-                .marks
-                .iter()
-                .map(|one| (one.mark, one.effect))
-                .collect(),
+            effects: effects.collect(),
             marks: self.marks.into_iter().map(Settled::step).collect(),
             paragraphs,
             what,
@@ -238,7 +237,7 @@ pub fn keep_seen(
     text: &[Paragraph],
     seen: DataVersion,
 ) -> Result<VersionId, ServiceError> {
-    let marks = recorded::as_of(write, manuscript, seen)?;
+    let marks = recorded::as_of(write, manuscript, seen, text)?;
     keep_as(
         write,
         manuscript,
@@ -266,7 +265,7 @@ fn keep_now(
     name: &str,
     now: &[Paragraph],
 ) -> Result<VersionId, ServiceError> {
-    let marks = recorded::now(write, manuscript)?;
+    let marks = recorded::now(write, manuscript, now)?;
     let round = round(write, manuscript)?;
     keep_as(write, manuscript, (kind, name), round, now, Some(&marks))
 }
@@ -332,7 +331,7 @@ fn plan(
     let made = made_at(connection, manuscript, target)?;
     let now = paragraphs::all(connection, manuscript)?;
     let then = whole(connection, target)?;
-    let current = recorded::now(connection, manuscript)?;
+    let current = recorded::now(connection, manuscript, &now)?;
     if now == then {
         // 没有可恢复的，标记也不动。
         let marks = Vec::new();
@@ -348,14 +347,14 @@ fn plan(
         std::cmp::Ordering::Equal => When::SameSecond,
         std::cmp::Ordering::Greater => When::After,
     };
-    let written = current.iter();
-    let written = written.filter_map(|one| Some((one.mark, one.applied.clone()?)));
+    let written = current.iter().filter(|one| one.applied.is_some());
     let target = Target {
         recorded: recorded.unwrap_or_default(),
-        written: written.collect(),
+        written: written.map(|one| (one.mark, one)).collect(),
         when: &when,
         // 接受是在别的电脑上做的，没有时间可比：那一版没有记过标记的，说不清先后。
         unknown: if since { When::After } else { When::SameSecond },
+        whole: since,
     };
     let leaving = Default::default();
     let marks = settling::settle_all(connection, manuscript, &places, Some(&target), &leaving)?;
@@ -468,15 +467,19 @@ pub fn finish(
                     ],
                 )
                 .map_err(not_written)?;
-            let effects: std::collections::HashMap<_, _> = change.effects.into_iter().collect();
+            let effects = change.effects.into_iter();
+            let effects: std::collections::HashMap<_, _> = effects
+                .map(|(mark, effect, wrote)| (mark, (effect, wrote)))
+                .collect();
             for step in marks {
-                let (Some(before), Some(after), Some(effect)) = (
+                let (Some(before), Some(mut after), Some((effect, wrote))) = (
                     &step.before,
                     snapshot(write, step.mark)?,
                     effects.get(&step.mark),
                 ) else {
                     return Err(refused("a restore neither adds nor removes marks"));
                 };
+                written::note(&mut after, wrote.as_ref());
                 write
                     .prepare_cached(
                         "INSERT INTO restore_marks (restore, mark, effect, before, after)

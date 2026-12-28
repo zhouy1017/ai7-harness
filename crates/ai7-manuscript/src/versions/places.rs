@@ -232,6 +232,48 @@ impl<'a> Places<'a> {
             && !self.then.iter().any(|one| one.text.contains(words))
     }
 
+    /// 现在的这一处，连着两边一个字也没有变，换过以后在哪里。碰到、挨着改动的说不清，是空的。
+    pub(super) fn stays(&self, spot: Spot) -> Option<Spot> {
+        let Some(around) = self.around(spot.paragraph) else {
+            return Some(spot);
+        };
+        let here = around.now.whole(spot)?;
+        match around.region(here) {
+            Some(_) => None,
+            None => around
+                .then
+                .spot(carry(around.edits(), here)?, spot.paragraph),
+        }
+    }
+
+    /// 换过以后，这几个字全书在哪几处。
+    pub(super) fn all(&self, words: &str) -> Vec<Spot> {
+        let all = self.then.iter().flat_map(|one| {
+            let found = one.text.match_indices(words);
+            found.map(|(at, _)| {
+                let start = utf16_len(&one.text[..at]);
+                Spot {
+                    paragraph: one.id,
+                    start,
+                    end: start + utf16_len(words),
+                }
+            })
+        });
+        all.collect()
+    }
+
+    /// 换过以后，头一处多了这几个字的，在哪一段。
+    pub(super) fn grown(&self, words: &str) -> Option<ParagraphId> {
+        let mut all = self.stretches.iter().filter(|one| {
+            let (now, then) = one.counts(words);
+            now < then
+        });
+        let there = all.next()?;
+        let first = *there.then.all(words).first()?;
+        let home = there.then.paragraphs.first()?.0;
+        there.then.spot(first, home).map(|one| one.paragraph)
+    }
+
     /// 换过以后，这一处正好是这几个字。
     pub(super) fn reads(&self, spot: Spot, words: &str) -> bool {
         let there = self.then.iter().find(|one| one.id == spot.paragraph);
@@ -615,18 +657,64 @@ impl Stretch {
         hull(self.edits().iter().map(|edit| (edit.new, edit.old)), range)
     }
 
-    /// 现在的这一处，换过以后换成了 `text`：是哪一处。附近没有这几个字的是空的。
-    pub(super) fn turned(&self, last: Spot, text: &str) -> Option<Spot> {
-        let there = self.forward(self.now.whole(last)?);
-        if text.is_empty() {
-            let at = TextRange::new(there.start, there.start);
-            return self.then.spot(at, last.paragraph);
-        }
-        let near = self.then.all(text).into_iter();
-        let found = near
+    /// 现在的这一处，换过以后换成了 `text`：可能是哪几处，是不是认准了。换的正好是它，或者两边挨着的字都没有变的，
+    /// 只有一处才算认准。
+    pub(super) fn turned(&self, last: Spot, text: &str) -> (Vec<Spot>, bool) {
+        let Some(now) = self.now.whole(last) else {
+            return (Vec::new(), false);
+        };
+        let there = self.forward(now);
+        // 一个也没有多出来的，挨着的那个本来就在，不是换来的。
+        let own = self
+            .now
+            .slice(now)
+            .map_or(0, |quote| quote.matches(text).count());
+        let (before, after) = self.counts(text);
+        let found = match text {
+            "" => vec![TextRange::new(there.start, there.start)],
+            _ if after + own <= before => Vec::new(),
+            text => self.then.all(text),
+        };
+        let near: Vec<_> = found
+            .into_iter()
             .filter(|one| beside(*one, there))
-            .min_by_key(|one| one.start.abs_diff(there.start))?;
-        self.then.spot(found, last.paragraph)
+            .collect();
+        let around = |side: &Side, one: TextRange| {
+            let units = side.units();
+            let front = one.start.checked_sub(1).map(|at| units[at as usize]);
+            (front, units.get(one.end as usize).copied())
+        };
+        let here = around(&self.now, now);
+        let exact = near.iter().filter(|one| {
+            let within = one.start <= there.start && there.end <= one.end;
+            within && !text.is_empty() || around(&self.then, **one) == here
+        });
+        let exact: Vec<_> = exact.copied().collect();
+        let sure = exact.len() == 1;
+        let found = if sure { exact } else { near };
+        (self.spots(found.into_iter(), last), sure)
+    }
+
+    /// 换过以后才有、现在没有的 `text`，可能是哪几处。
+    pub(super) fn came(&self, text: &str, last: Spot) -> Vec<Spot> {
+        self.spots(self.returned(text), last)
+    }
+
+    /// 换过以后有的 `text`，在哪几处。
+    pub(super) fn there(&self, text: &str, last: Spot) -> Vec<Spot> {
+        self.spots(self.then.all(text).into_iter(), last)
+    }
+
+    fn spots(&self, found: impl Iterator<Item = TextRange>, last: Spot) -> Vec<Spot> {
+        found
+            .filter_map(|one| self.then.spot(one, last.paragraph))
+            .collect()
+    }
+
+    /// 换过以后的一处，现在在哪里。
+    pub(super) fn from(&self, there: Spot) -> Option<Spot> {
+        let now = self.backward(self.then.whole(there)?);
+        self.now.spot(now, there.paragraph)
     }
 
     /// 现在的一处原文，换过以后在哪里。`placed` 为假的，现在就对不上，看是不是换过以后又有了。
@@ -696,12 +784,15 @@ impl Stretch {
     }
 
     /// 原来的字回来了、现在没有的那一处。
-    pub(super) fn nearest(&self, quote: &str, last: Spot, taken: &[Spot]) -> Option<Spot> {
-        let gone = |there: &TextRange| {
+    fn nearest(&self, quote: &str, last: Spot, taken: &[Spot]) -> Option<Spot> {
+        self.pick(self.returned(quote), last, taken)
+    }
+
+    fn returned(&self, quote: &str) -> impl Iterator<Item = TextRange> {
+        self.back(quote).filter(move |there| {
             let from = self.now.slice(self.backward(*there));
             !from.unwrap_or_default().contains(quote)
-        };
-        self.pick(self.back(quote).filter(gone), last, taken)
+        })
     }
 
     /// 原文在这一片里的哪几处。加字的建议没有原文，就是这一片的开头。

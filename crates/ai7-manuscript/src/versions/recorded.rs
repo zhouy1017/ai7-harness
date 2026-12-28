@@ -14,14 +14,19 @@ use ai7_protocol::{
 };
 use ai7_store::{not_written, parse, queue::Write, unreadable};
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Laid, chapters_of, laid_out, places::Spot, restore::known_from, same_text, settling::Look,
+    Laid, chapters_of, laid_out,
+    places::Spot,
+    restore::known_from,
+    same_text,
+    settling::Look,
+    written::{Where, Written},
 };
 use crate::{
-    paragraphs,
+    paragraphs::{self, Paragraph},
     record::{json, named, refused},
 };
 
@@ -42,6 +47,9 @@ pub struct MarkThen {
     /// 接受着的建议，改上去的是哪几个字。后来转成了批注、字还在稿面上的也记。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied: Option<String>,
+    /// 那几个字在稿面上的哪里。不知道的是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) wrote: Option<Where>,
 }
 
 impl MarkThen {
@@ -74,6 +82,7 @@ impl MarkThen {
             quote: then.quote().to_owned(),
             conflict,
             applied: then.words().or(applied),
+            wrote: None,
         })
     }
 }
@@ -86,13 +95,88 @@ fn is_yes(placed: &bool) -> bool {
     *placed
 }
 
-/// 全部标记现在的样子，照段和段里的先后。
-///
-/// 读不懂的一条（更新的程序写的处置、坏了的号）跳过，不拦着存版；恢复时它当作没有记过，跟着字走。
+/// 全部标记现在的样子，照段和段里的先后。`text` 是现在的正文。
 pub(super) fn now(
     connection: &Connection,
     manuscript: ManuscriptId,
+    text: &[Paragraph],
 ) -> Result<Vec<MarkThen>, ServiceError> {
+    let mut all = marks(connection, manuscript)?;
+    locate(connection, manuscript, &mut all, text, i64::MAX)?;
+    Ok(all)
+}
+
+/// 写进稿件的字各在哪里，照操作日志推，推到“正文与结构”分区的 `until` 那一版，那时的正文是 `text`。
+fn locate(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    marks: &mut [MarkThen],
+    text: &[Paragraph],
+    until: i64,
+) -> Result<(), ServiceError> {
+    if marks.iter().all(|one| one.applied.is_none()) {
+        return Ok(());
+    }
+    let mut written = Written::replayed(connection, manuscript, until)?;
+    // 旧库带来的，标记自己的位置就盖着那几个字。
+    for one in marks
+        .iter()
+        .filter(|one| one.placed && !one.quote.is_empty())
+    {
+        if let Some(words) = one.applied.as_ref().filter(|words| **words == one.quote)
+            && written.place(one.mark, words).is_none()
+        {
+            let Position {
+                paragraph,
+                start,
+                end,
+            } = one.position;
+            let spot = Spot {
+                paragraph,
+                start,
+                end,
+            };
+            written.put(one.mark, words, Where::on(spot));
+        }
+    }
+    written.check(text);
+    for one in marks {
+        let words = one.applied.as_ref();
+        one.wrote = words.and_then(|words| written.place(one.mark, words).cloned());
+    }
+    Ok(())
+}
+
+/// 恢复以前的标记，和写进稿件的字各在哪里：`version` 是那时留的一版，正文是 `text`，“正文与结构”分区是 `until`
+/// 那一版。早先的程序留的没有记，照操作日志退回去、推过来。
+pub(super) fn before(
+    connection: &Connection,
+    manuscript: ManuscriptId,
+    version: VersionId,
+    text: &[Paragraph],
+    until: DataVersion,
+) -> Result<(HashMap<MarkId, MarkThen>, Written), ServiceError> {
+    let marks = match of(connection, version)? {
+        Some(marks) => marks,
+        None => {
+            let marks = as_of(connection, manuscript, until, text)?.into_iter();
+            marks.flatten().map(|one| (one.mark, one)).collect()
+        }
+    };
+    let mut written = Written::of(marks.values());
+    let missing = |one: &MarkThen| one.applied.is_some() && one.wrote.is_none();
+    if marks.values().any(missing) {
+        let mut replayed = Written::replayed(connection, manuscript, until.0 as i64)?;
+        replayed.check(text);
+        written.fill(replayed);
+    }
+    Ok((marks, written))
+}
+
+/// 不说写进稿件的字在哪里。
+///
+/// 读不懂的一条（更新的程序写的处置、坏了的号）跳过，不拦着存版；恢复时它当作没有记过，跟着字走。
+fn marks(connection: &Connection, manuscript: ManuscriptId) -> Result<Vec<MarkThen>, ServiceError> {
     let mut query = connection.prepare_cached(NOW).map_err(unreadable)?;
     let mut rows = query.query([manuscript.to_string()]).map_err(unreadable)?;
     let mut found = Vec::new();
@@ -115,17 +199,19 @@ pub(super) fn now(
             quote: text(6)?,
             conflict: maybe(7)?.as_deref().map(parse).transpose()?,
             applied: maybe(8)?,
+            wrote: None,
         });
     }
     Ok(found)
 }
 
 /// “正文与结构”分区还是 `seen` 那一版的时候，全部标记的样子，和 [`now`] 一样排：从现在的样子，照那以后的
-/// 操作日志和恢复的账一步步退回去。账接不上的（删过稿次、合并过备份、收过下一稿），是空的。
+/// 操作日志和恢复的账一步步退回去。`text` 是那时的正文。账接不上的（删过稿次、合并过备份、收过下一稿），是空的。
 pub(super) fn as_of(
     connection: &Connection,
     manuscript: ManuscriptId,
     seen: DataVersion,
+    text: &[Paragraph],
 ) -> Result<Option<Vec<MarkThen>>, ServiceError> {
     let seen = seen.0 as i64;
     if known_from(connection, manuscript, seen)? > seen {
@@ -145,7 +231,7 @@ pub(super) fn as_of(
         }
     }
     since.sort_by_key(|one| one.0);
-    let all = now(connection, manuscript)?.into_iter();
+    let all = marks(connection, manuscript)?.into_iter();
     let mut all: HashMap<MarkId, MarkThen> = all.map(|one| (one.mark, one)).collect();
     for (_, mark, before) in since.into_iter().rev() {
         let mark = parse(&mark)?;
@@ -170,26 +256,8 @@ pub(super) fn as_of(
         } = one.position;
         (paragraph.to_string(), start, one.mark.to_string())
     });
+    locate(connection, manuscript, &mut all, text, seen)?;
     Ok(Some(all))
-}
-
-/// 接受着的建议，改上去的各是哪几个字。
-pub(super) type Applied = HashMap<MarkId, String>;
-
-/// 这一版记着的改上去的字。没有记过的是空的。
-pub(super) fn applied(
-    connection: &Connection,
-    version: VersionId,
-) -> Result<Option<Applied>, ServiceError> {
-    /// 只要这两样，别的不读：每存一版都可能要读。
-    #[derive(Deserialize)]
-    struct Words {
-        mark: MarkId,
-        applied: Option<String>,
-    }
-    let all = read::<Words>(connection, version)?;
-    let words = |one: Words| Some((one.mark, one.applied?));
-    Ok(all.map(|all| all.into_iter().filter_map(words).collect()))
 }
 
 /// 每一章要记下的那一段文字，和 `laid` 一章对一章。
@@ -215,23 +283,16 @@ pub(super) fn of(
     connection: &Connection,
     version: VersionId,
 ) -> Result<Option<HashMap<MarkId, MarkThen>>, ServiceError> {
-    let all = read::<MarkThen>(connection, version)?;
-    Ok(all.map(|all| all.into_iter().map(|one| (one.mark, one)).collect()))
-}
-
-/// 每一章记着的，接成一串。有一章没有记过的，整版都算没有记过。
-fn read<T: DeserializeOwned>(
-    connection: &Connection,
-    version: VersionId,
-) -> Result<Option<Vec<T>>, ServiceError> {
+    // 有一章没有记过的，整版都算没有记过。
     let mut query = connection.prepare_cached(MARKS_OF).map_err(unreadable)?;
     let mut rows = query.query([version.to_string()]).map_err(unreadable)?;
-    let mut found = Vec::new();
+    let mut found = HashMap::new();
     while let Some(row) = rows.next().map_err(unreadable)? {
         let Some(marks) = row.get::<_, Option<String>>(0).map_err(unreadable)? else {
             return Ok(None);
         };
-        found.extend(json::<Vec<T>>(&marks)?);
+        let all = json::<Vec<MarkThen>>(&marks)?.into_iter();
+        found.extend(all.map(|one| (one.mark, one)));
     }
     Ok(Some(found))
 }
@@ -264,7 +325,7 @@ pub fn record_marks(
     if !same_text(&chapters_of(write, version)?, &laid) {
         return Err(refused("the manuscript is not what this version holds"));
     }
-    let marks = now(write, manuscript)?;
+    let marks = now(write, manuscript, &all)?;
     for (place, marks) in by_chapter(&laid, &marks).iter().enumerate() {
         write
             .execute(

@@ -11,16 +11,19 @@ use ai7_protocol::{
 };
 use ai7_text::{TextRange, utf16_len};
 
-use super::places::Spot;
+use super::{
+    places::Spot,
+    written::{Where, Written},
+};
 use crate::{edit::end_of, paragraphs::Paragraph, record::corrupt};
 
-/// 恢复以前的稿面上，有一处要换成别的字。
+/// 恢复以前写进稿件的一条，要换成别的字。
 pub(super) struct Reworded {
     pub mark: MarkId,
-    pub at: Spot,
+    /// 那几个字在哪里，见 [`Written`]。
+    pub at: Where,
+    pub words: String,
     pub text: String,
-    /// 已经是这几个字的不用换，只看要不要去掉，见 [`Rewordings::leave`]。
-    pub changes: bool,
     /// 换成的就是原文。
     pub back: bool,
     /// 原文还在稿面上时的那一处。找不到的是空的。
@@ -44,35 +47,29 @@ impl Quoted {
     }
 }
 
-/// 每一段里要换的几处，按先后排，不重叠。
+/// 要换的各处。
 #[derive(Default)]
-pub(super) struct Rewordings(HashMap<ParagraphId, Vec<Reworded>>);
+pub(super) struct Rewordings {
+    asked: Vec<Reworded>,
+    /// 恢复以前，写进稿件的字各在哪里；换过以后各在哪里。
+    kept: Written,
+    then: Written,
+    /// 每一段里依次换掉的是哪一处，换成了多长。
+    done: HashMap<ParagraphId, Vec<(Spot, u32)>>,
+    /// 退不掉的，和它们在哪几段里。
+    stuck: HashMap<MarkId, Vec<ParagraphId>>,
+}
 
 impl Rewordings {
-    pub(super) fn new(all: Vec<Reworded>) -> Self {
-        let mut found: HashMap<ParagraphId, Vec<Reworded>> = HashMap::new();
-        for one in all {
-            found.entry(one.at.paragraph).or_default().push(one);
+    pub(super) fn new(mut kept: Written, asked: Vec<Reworded>) -> Self {
+        for one in &asked {
+            kept.put(one.mark, &one.words, one.at.clone());
         }
-        for some in found.values_mut() {
-            some.sort_by_key(|one| (one.at.start, one.at.end));
-            // 叠在一起的，换了前一处，后一处的字就不在了。
-            let mut end = 0;
-            some.retain(|one| {
-                let apart = one.at.start >= end;
-                if apart {
-                    end = one.at.end;
-                }
-                apart
-            });
+        Self {
+            asked,
+            kept,
+            ..Self::default()
         }
-        Self(found)
-    }
-
-    /// 这一段里真要换的几处。
-    fn within(&self, paragraph: ParagraphId) -> impl DoubleEndedIterator<Item = &Reworded> {
-        let some = self.0.get(&paragraph).into_iter().flatten();
-        some.filter(|one| one.changes)
     }
 
     /// 后来定的字在另外一段里、那一段留着，这一段又退了回去的，这里的只去掉，不然同一条建议的字要出现两份。
@@ -83,11 +80,11 @@ impl Rewordings {
         back: impl Fn(ParagraphId) -> bool,
     ) -> HashMap<MarkId, ParagraphId> {
         let mut left = HashMap::new();
-        for one in self.0.values_mut().flatten() {
+        for one in &mut self.asked {
             let there = one.elsewhere.filter(|there| stays(*there));
-            if let Some(there) = there.filter(|_| back(one.at.paragraph)) {
+            if let Some(there) = there.filter(|_| one.at.paragraphs().iter().copied().any(&back)) {
                 one.text.clear();
-                (one.changes, one.back) = (true, false);
+                one.back = false;
                 left.insert(one.mark, there);
             }
         }
@@ -95,50 +92,71 @@ impl Rewordings {
     }
 
     /// 把恢复以前的样子里的这几处换掉。
-    pub(super) fn apply(&self, before: &mut [Paragraph]) -> Result<(), ServiceError> {
-        for one in before {
-            for change in self.within(one.id).rev() {
-                reword(one, change)?;
+    ///
+    /// 后一条建议改到了前一条写进去的字的，倒着一条一条退：后一条退掉了，前一条的字才又完整。后一条不退的，
+    /// 前一条也退不了。
+    pub(super) fn apply(&mut self, before: &mut [Paragraph]) -> Result<(), ServiceError> {
+        self.then = self.kept.clone();
+        self.done.clear();
+        let nth = before.iter().enumerate();
+        let nth: HashMap<_, _> = nth.map(|(nth, one)| (one.id, nth)).collect();
+        let mut waiting: Vec<&Reworded> = self.asked.iter().collect();
+        waiting.retain(|one| one.words != one.text);
+        loop {
+            let count = waiting.len();
+            let mut left = Vec::new();
+            for one in waiting {
+                let Some(spot) = self.then.reword(one.mark, &one.text) else {
+                    left.push(one);
+                    continue;
+                };
+                let there = *nth.get(&spot.paragraph).ok_or_else(corrupt)?;
+                reword(&mut before[there], spot, one)?;
+                let done = self.done.entry(spot.paragraph).or_default();
+                done.push((spot, utf16_len(&one.text)));
+            }
+            waiting = left;
+            if waiting.is_empty() || waiting.len() == count {
+                break;
             }
         }
+        let stuck = waiting.into_iter();
+        self.stuck = stuck
+            .map(|one| (one.mark, one.at.paragraphs().to_vec()))
+            .collect();
         Ok(())
     }
 
     /// 恢复以前的一处，换过以后在哪里。碰到换掉的字的是空的。
     pub(super) fn shifted(&self, spot: Spot) -> Option<Spot> {
         let mut shifted = spot;
-        for one in self.within(spot.paragraph) {
-            if one.at.end <= spot.start {
-                let to = |at: u32| at + utf16_len(&one.text) - (one.at.end - one.at.start);
+        for (at, length) in self.done.get(&spot.paragraph).into_iter().flatten() {
+            if at.end <= shifted.start {
+                let to = |one: u32| one - at.end + at.start + length;
                 shifted.start = to(shifted.start);
                 shifted.end = to(shifted.end);
-            } else if one.at.start < spot.end {
+            } else if at.start < shifted.end {
                 return None;
             }
         }
         Some(shifted)
     }
 
-    /// 要换的各条，换过以后在哪里。
-    pub(super) fn places(&self) -> HashMap<MarkId, Spot> {
-        let mut found = HashMap::new();
-        for paragraph in self.0.keys() {
-            // 前面换过的几处，一共长出来多少、缩回去多少。
-            let (mut longer, mut shorter) = (0, 0);
-            for one in self.within(*paragraph) {
-                let length = utf16_len(&one.text);
-                let start = one.at.start + longer - shorter;
-                let spot = Spot {
-                    start,
-                    end: start + length,
-                    ..one.at
-                };
-                found.insert(one.mark, spot);
-                longer += length;
-                shorter += one.at.end - one.at.start;
-            }
-        }
-        found
+    /// 写进稿件的字，换过以后各在哪里。换成了原文的，是原文在哪里。
+    pub(super) fn places(&self) -> &Written {
+        &self.then
+    }
+
+    /// 换掉了的，在哪一段。
+    pub(super) fn reworded(&self, mark: MarkId) -> Option<ParagraphId> {
+        let one = self.asked.iter().find(|one| one.mark == mark)?;
+        let changed = one.words != one.text && !self.stuck.contains_key(&mark);
+        one.at.paragraphs().first().copied().filter(|_| changed)
+    }
+
+    /// 退不掉的，在哪几段里。
+    pub(super) fn stuck(&self, mark: MarkId) -> &[ParagraphId] {
+        self.stuck.get(&mark).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -164,8 +182,8 @@ fn kind(anchor: &Anchor) -> Anchored {
 ///
 /// 接受时夹在原文里的都靠到了改上去的字后面（见 `edit`），看不见的几个字也缩成了一点。换回原文的，照原文还在
 /// 时的样子放回去；换成别的字的，仍旧靠在后面。
-fn reword(one: &mut Paragraph, change: &Reworded) -> Result<(), ServiceError> {
-    let old = TextRange::new(change.at.start, change.at.end);
+fn reword(one: &mut Paragraph, at: Spot, change: &Reworded) -> Result<(), ServiceError> {
+    let old = TextRange::new(at.start, at.end);
     let front = TextRange::new(0, old.start);
     let bytes = |range: TextRange| range.slice(&one.text).map(str::len).map_err(|_| corrupt());
     let (start, length) = (bytes(front)?, bytes(old)?);

@@ -432,8 +432,10 @@ impl Round {
     }
 
     /// 不管那一版记没记过：那时没有接受、改上去的字原来在稿面上、恢复以后全书都没有了的，不能还算接受着，
-    /// 不管字后来剪到了哪一段（没有记过的一版，字早就不在它自己那一段的，说不准是剪走的还是删掉的，不算）；
-    /// 只加字的建议两条不挤在一处，除非原来就在一处；放好了的原文都对得上。
+    /// 不管字后来剪到了哪一段；只加字的建议两条不挤在一处，除非原来就在一处；放好了的原文都对得上。
+    ///
+    /// 没有记过的一版，有两种本来就说不准，不算：字早就不在它自己那一段的，分不出是剪走的还是删掉的；那一版比
+    /// 现在多出来的字，正好是它以前另一次接受时用过的，分不出是那时接受着，还是编辑自己打的。
     fn check_new(&self, nth: usize, before: &[Paragraph], now: &Looks, after: &Looks) {
         let mut taken = HashMap::new();
         let copied = &self.copies[nth];
@@ -444,6 +446,14 @@ impl Round {
                 .find(|one| one.id == now[mark].position.paragraph);
             own.is_some_and(|one| one.text.contains(words))
         };
+        let many = |all: &[Paragraph], words: &str| -> usize {
+            all.iter().map(|one| one.text.matches(words).count()).sum()
+        };
+        let typed = |mark: &MarkId, words: &str| {
+            let more = |one: &str| many(&copied.paragraphs, one) > many(before, one);
+            let mut used = self.used.get(mark).into_iter().flatten();
+            used.any(|one| one != words && more(one))
+        };
         for (mark, one) in after {
             let was = &now[mark];
             if let Some(words) = &was.words
@@ -451,7 +461,7 @@ impl Round {
                     .marks
                     .get(mark)
                     .is_none_or(|then| then.state != State::Accepted)
-                && (!copied.forgotten || still(mark, words))
+                && (!copied.forgotten || still(mark, words) && !typed(mark, words))
                 && before.iter().any(|one| one.text.contains(words))
                 && !copied.paragraphs.iter().any(|one| one.text.contains(words))
             {

@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use super::{
     places::{Added, Applied, Places, Spot, Stretch, When},
     recorded::MarkThen,
+    written::Where,
 };
 use crate::{
     edit::MarkStep,
@@ -65,6 +66,8 @@ pub(super) struct Settled {
     /// 要变成的样子。空的是删掉。
     pub then: Option<Value>,
     pub effect: Effect,
+    /// 变完以后还接受着的，写进稿件的字在哪里。不知道的是空的。
+    pub wrote: Option<Where>,
 }
 
 impl Settled {
@@ -163,6 +166,11 @@ impl<'a> Look<'a> {
     }
 }
 
+/// 建议原来要改的那几个字。
+pub(super) fn original(look: &Look<'_>) -> String {
+    look.before().unwrap_or_else(|| look.quote().to_owned())
+}
+
 /// [`Look::as_accepted`] 认完以后换回批注：`now` 是批注现在的样子。字退掉了的重新打开，没有退掉的处置不变；
 /// 拒绝过的仍是拒绝。
 fn as_comment(now: &Value, mut then: Value) -> Value {
@@ -216,12 +224,38 @@ pub(super) struct Decided {
 pub(super) struct Target<'a> {
     /// 那一版记着的标记，照它办。
     pub recorded: HashMap<MarkId, MarkThen>,
-    /// 接受着的建议现在改上去的是哪几个字。
-    pub written: HashMap<MarkId, String>,
+    /// 现在有字写进了稿件的各条。
+    pub written: HashMap<MarkId, &'a MarkThen>,
     /// 没有记着的，看处置在那一版以前还是以后。
     pub when: &'a dyn Fn(i64, i64) -> When,
     /// 这台没有处置记录的接受，算在那一版以前还是以后。
     pub unknown: When,
+    /// 那一版记过标记。记过的一版里没有的标记，那时还没有，它写进去的字恢复过去一定不在了。
+    pub whole: bool,
+}
+
+impl Target<'_> {
+    /// 换过以后还接受着的一条，写进稿件的字在哪里：照那一版记着的；没有记的，看原来那一处有没有变。
+    fn wrote(&self, mark: MarkId, then: &Value, places: &Places<'_>) -> Option<Where> {
+        let then = Look(then);
+        let now = self.written.get(&mark);
+        let own = || now?.applied.clone().filter(|_| then.wrote());
+        let words = then.words().or_else(own)?;
+        // 那时还没有这一条，它写进去的字不会在那一版的稿面上。
+        if self.whole && !self.recorded.contains_key(&mark) {
+            return Some(Where::Gone);
+        }
+        let same = |one: &&MarkThen| one.applied.as_ref() == Some(&words);
+        let there = self.recorded.get(&mark).filter(same);
+        let there = there.and_then(|one| one.wrote.clone());
+        there.or_else(|| {
+            now.copied()
+                .filter(same)?
+                .wrote
+                .as_ref()?
+                .stays(&words, places)
+        })
+    }
 }
 
 /// 没有记着的标记，一条一条对着换过的稿面过。
@@ -551,7 +585,11 @@ impl<'a> Insertion<'a> {
 /// - 其余不变，拒绝过的仍是拒绝。
 ///
 /// `written` 是现在改上去的字。
-fn as_recorded(now: &Value, was: &MarkThen, written: Option<&str>) -> Option<(Value, Effect)> {
+pub(super) fn as_recorded(
+    now: &Value,
+    was: &MarkThen,
+    written: Option<&str>,
+) -> Option<(Value, Effect)> {
     let look = Look(now);
     let mut then = now.clone();
     then["paragraph"] = json!(was.position.paragraph.to_string());
@@ -813,9 +851,10 @@ pub(super) fn settle_all(
     let mut settling = Settling::new(places);
     let mut found = Vec::new();
     for (mark, paragraph, now) in all {
+        let written = target.and_then(|target| target.written.get(&mark));
+        let words = written.and_then(|one| one.applied.as_deref());
         let settled = if let Some(was) = recorded(&mark) {
-            let written = target.and_then(|target| target.written.get(&mark));
-            let settled = as_recorded(&now, was, written.map(String::as_str));
+            let settled = as_recorded(&now, was, words);
             settling.keep(&now, settled.as_ref().map_or(&now, |(then, _)| then))?;
             settled
         } else {
@@ -823,17 +862,30 @@ pub(super) fn settle_all(
                 (None | Some("open"), _) | (_, None) => Ok(Vec::new()),
                 (Some(state), Some(target)) => {
                     let decided = decided(connection, mark, state, target.when)?;
-                    Ok(match target.written.get(&mark) {
-                        Some(words) => known_first(now, words, decided, target.unknown),
-                        None => decided,
-                    })
+                    let Some(words) = words else {
+                        return Ok(decided);
+                    };
+                    let mut decided = known_first(now, words, decided, target.unknown);
+                    // 早就被编辑删掉、改掉了的，和这一次恢复不相干。不知道在哪里的，那一版里也一定没有。
+                    let there = written.and_then(|one| one.wrote.as_ref());
+                    if let Some(last) = decided.first_mut() {
+                        last.gone = target.whole && there != Some(&Where::Gone);
+                    }
+                    Ok(decided)
                 }
             })?
         };
+        let then = settled.as_ref().map_or(&now, |(then, _)| then);
+        let wrote = target.and_then(|target| target.wrote(mark, then, places));
         let settled = settled.or_else(|| {
-            // 字换过，标记碰巧还是原来那样，也记下来：返回的时候才放得回一样的位置。
-            let changed = || places.around(paragraph).is_some_and(|one| one.changed());
-            (target.is_some() && changed()).then(|| (now.clone(), Effect::Moved))
+            // 字换过，标记碰巧还是原来那样，也记下来：返回的时候才放得回一样的位置。写进稿件的字不在自己那一段
+            // 里的，看它们在的那一段；换了一处的也记。
+            let here = written.and_then(|one| one.wrote.as_ref());
+            let homes = [here, wrote.as_ref()].into_iter().flatten();
+            let mut homes = homes.flat_map(Where::paragraphs).chain([&paragraph]);
+            let changed = |id: &ParagraphId| places.around(*id).is_some_and(|one| one.changed());
+            let changed = target.is_some() && (here != wrote.as_ref() || homes.any(changed));
+            changed.then(|| (now.clone(), Effect::Moved))
         });
         if let Some((then, effect)) = settled {
             found.push(Settled {
@@ -842,6 +894,7 @@ pub(super) fn settle_all(
                 now,
                 then: Some(then),
                 effect,
+                wrote,
             });
         }
     }

@@ -30,6 +30,7 @@ fn no_query_scans_a_whole_table() {
         returning::QUERIES,
         rewrite::QUERIES,
         settling::QUERIES,
+        written::QUERIES,
     ];
     for sql in queries.concat() {
         let mut query = reader

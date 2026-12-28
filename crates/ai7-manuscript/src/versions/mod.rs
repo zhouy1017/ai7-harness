@@ -19,6 +19,7 @@ pub mod rounds;
 mod settling;
 #[cfg(test)]
 mod tests;
+mod written;
 
 use std::{borrow::Cow, collections::HashMap};
 
@@ -154,7 +155,7 @@ impl Content {
             Self::Current { text } => {
                 expect(write, Area::Text, *text)?;
                 let all = paragraphs::all(write, manuscript)?;
-                let marks = recorded::now(write, manuscript)?;
+                let marks = recorded::now(write, manuscript, &all)?;
                 Ok((Cow::Owned(all), Some(marks)))
             }
             Self::Given(all) => Ok((Cow::Borrowed(all), None)),
@@ -229,21 +230,6 @@ fn store(
             if hashes.insert(paragraph.id, *hash).is_some() {
                 return Err(refused("the same paragraph twice in one version"));
             }
-            write
-                .prepare_cached(
-                    "INSERT INTO paragraph_contents (hash, part, level, text, attrs)
-                     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
-                )
-                .and_then(|mut insert| {
-                    insert.execute(params![
-                        hash,
-                        name(&paragraph.part),
-                        paragraph.level,
-                        paragraph.text,
-                        paragraph.attrs
-                    ])
-                })
-                .map_err(not_written)?;
         }
         let new = write
             .execute(
@@ -253,6 +239,24 @@ fn store(
             )
             .map_err(not_written)?;
         if new > 0 {
+            // 章的清单按段号和内容摘要去重。已有清单的段和内容也都在，不必把整章正文再交给数据库。
+            let mut contents = write
+                .prepare_cached(
+                    "INSERT INTO paragraph_contents (hash, part, level, text, attrs)
+                     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+                )
+                .map_err(not_written)?;
+            for (paragraph, hash) in &laid.items {
+                contents
+                    .execute(params![
+                        hash,
+                        name(&paragraph.part),
+                        paragraph.level,
+                        paragraph.text,
+                        paragraph.attrs
+                    ])
+                    .map_err(not_written)?;
+            }
             let mut insert = write
                 .prepare_cached(
                     "INSERT INTO chapter_list_items (list, place, paragraph, content)
