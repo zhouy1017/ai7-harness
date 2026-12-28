@@ -133,8 +133,10 @@ export interface Fold {
 
 /** 写之前等手头的字存好，最多等这么久。 */
 const SETTLE_MS = 5000;
-/** 前一步过了这么久还没有做完，才说。 */
+/** 前一步过了这么久还没有做完，才说。连着点的在这以内排着等。 */
 const BUSY_MS = 300;
+/** 说了哪一下没有做，至少摆这么久：前一步紧接着就做完了，话一闪就没，等于没说。 */
+const SEEN_MS = 3000;
 
 const FILTER: MarkFilter = { states: ["open"], kinds: [], origins: [] };
 
@@ -175,8 +177,13 @@ export class Model {
   /** 服务说这个号早就收下过别的内容的。再交要换一个号，不然怎么交都不收。 */
   readonly #used = new Set<string>();
   #storing: Promise<unknown> = Promise.resolve();
-  /** 正摆着的“上一步还没有做完”。 */
+  /** 正摆着的“上一步还没有做完”，和最早什么时候收。 */
   #told: Notice | undefined;
+  #toldUntil = 0;
+  /** 正在写的那一下：做的是哪几件，见 `#write`；`done` 写完了才有回音。 */
+  #doing: { what: ReadonlySet<string>; done: Promise<void> } | undefined;
+  /** 刚处置完、列表还没有重读的，手里的那份还摆着它们。 */
+  readonly handled = new Set<MarkId>();
   /** 正往视野外的这一条走，它还没读出来。 */
   going: MarkId | undefined;
   #dirty = false;
@@ -288,6 +295,7 @@ export class Model {
         if (this.session.unsaved) this.#dirty = true;
         else {
           this.#read = new Set(paragraphs);
+          this.handled.clear();
           this.set({ near, ...page, failed: false });
           this.going = undefined;
           this.#sweep();
@@ -342,8 +350,10 @@ export class Model {
     if (!typed) return this.drop(id);
     this.session.app.edited();
     const { form } = typed;
-    const draft = { form, value: fitting(form, typed.value) };
-    const start = form === "edit" ? fitting(form, replacement ?? "") : "";
+    const breaks = hasBreaks(mark);
+    const draft = { form, value: fitting(form, typed.value, breaks) };
+    const start =
+      form === "edit" ? fitting(form, replacement ?? "", breaks) : "";
     const goesOn = this.#goesOn(old, draft);
     this.drafts.set(id, {
       ...draft,
@@ -378,7 +388,7 @@ export class Model {
     }
     this.session.app.edited();
     const { kind } = adding;
-    const value = fitting(kind, adding.value);
+    const value = fitting(kind, adding.value, false);
     const goesOn = this.#goesOn(old && { ...old, form: old.kind }, {
       form: kind,
       value,
@@ -562,7 +572,8 @@ export class Model {
     const all = await this.#local.halfComments(this.session.book.value.id);
     for (const one of all) {
       const { mark, form, places } = one;
-      const value = fitting(form, one.value);
+      // 记下以前就理过了，还有换行的是本来就许有的。
+      const value = fitting(form, one.value, true);
       if (!this.#kept.has(mark)) this.#kept.set(mark, one);
       // 让出了位置的那一条，字都已经在接着写的那一条里了。
       const again =
@@ -701,10 +712,13 @@ export class Model {
   #put(one: HalfComment): void {
     const { mark } = one;
     // 同一条再记一次也要是新的一份：排在清掉前面的旧的那次不能顶掉它。
-    const kept = this.#local.keepHalf({ ...one });
+    const kept = this.#local.keepHalf({ ...one }, () => {
+      this.#unstored.delete(mark);
+    });
     this.#storing = kept.then((stored) => {
       if (stored) this.#unstored.delete(mark);
-      else this.#unstored.add(mark);
+      // 结果回来时这一条可能已经清掉了：再记上就没有哪次写能去掉它。
+      else if (this.#kept.has(mark)) this.#unstored.add(mark);
     });
   }
 
@@ -872,29 +886,37 @@ export class Model {
   /**
    * 处置和改动，一次写。`seen` 是编辑看着点的那几条：轮到它时再读一次，和看到的不一样了就不做。
    * `places` 是点下去时选中的，轮到它时还认得准才做，`changes` 拿到的是那时的位置。`id` 是写好的字
-   * 的号，等的时候取消了就不做。做成了返回 `true`。
+   * 的号，等的时候取消了就不做。`verb` 是对 `seen` 做什么：手抖点的第二下照它认出来。做成了返回 `true`。
    */
   async change(
     changes: (places: readonly HalfPlace[]) => MarkChange[],
     seen: readonly Mark[],
-    { places = [], id }: { places?: readonly HalfPlace[]; id?: string } = {},
+    {
+      places = [],
+      id,
+      verb = "",
+    }: { places?: readonly HalfPlace[]; id?: string; verb?: string } = {},
   ): Promise<boolean> {
-    return this.#write(async (base, text) => {
-      if (await this.#rewritten(seen)) {
-        this.session.say("这一条刚才在别处改过了，看一下现在的样子再决定。");
-        return undefined;
-      }
-      const now = places.length > 0 ? this.#placesToWrite(places) : places;
-      if (!now) return undefined;
-      const params = {
-        manuscript: this.#manuscript,
-        base,
-        text,
-        intent: randomId<never>(),
-        changes: changes(now),
-      };
-      return { name: "marks.change", params };
-    }, id);
+    const what = verb ? seen.map((one) => `${verb} ${one.id}`) : [];
+    return this.#write(
+      async (base, text) => {
+        if (await this.#rewritten(seen)) {
+          this.session.say("这一条刚才在别处改过了，看一下现在的样子再决定。");
+          return undefined;
+        }
+        const now = places.length > 0 ? this.#placesToWrite(places) : places;
+        if (!now) return undefined;
+        const params = {
+          manuscript: this.#manuscript,
+          base,
+          text,
+          intent: randomId<never>(),
+          changes: changes(now),
+        };
+        return { name: "marks.change", params };
+      },
+      { id, what },
+    );
   }
 
   /**
@@ -906,19 +928,28 @@ export class Model {
     marks: (places: readonly HalfPlace[]) => NewMark[],
     id?: string,
   ): Promise<boolean> {
-    return this.#write(async (_, text) => {
-      const now = this.#placesToWrite(places);
-      if (!now) return undefined;
-      const made = marks(now);
-      const params = {
-        manuscript: this.#manuscript,
-        text,
-        intent: randomId<never>(),
-        bundle: made.length > 1 ? randomId<never>() : null,
-        marks: made,
-      };
-      return { name: "marks.add", params };
-    }, id);
+    // 写了字的有自己的号，交过的不会再交一遍；高亮没有写字，看是不是同一处。
+    const what = id
+      ? []
+      : places.map(({ position: { paragraph, start, end } }) =>
+          ["add", paragraph, start, end].join(" "),
+        );
+    return this.#write(
+      async (_, text) => {
+        const now = this.#placesToWrite(places);
+        if (!now) return undefined;
+        const made = marks(now);
+        const params = {
+          manuscript: this.#manuscript,
+          text,
+          intent: randomId<never>(),
+          bundle: made.length > 1 ? randomId<never>() : null,
+          marks: made,
+        };
+        return { name: "marks.add", params };
+      },
+      { id, what },
+    );
   }
 
   /** 这几处在要写的那一版稿件里的位置。后来又打的字还没交，不能算进去。 */
@@ -970,32 +1001,68 @@ export class Model {
     });
   }
 
-  /**
-   * 前一步还在等，刚点的没有做。断开那条提示会盖住书自己的，所以放在它上面；等着的做完了就收掉。
-   * 马上就好的不提：多半是手抖点了两下。
-   */
+  /** 同一下又点了一回，头一下还在做。马上就好的不提：多半是手抖点了两下。 */
   tellBusy(text: string): void {
-    const { notice } = this.session.app;
-    setTimeout(() => {
-      if (!this.state.value.busy) return;
-      if (notice.value && notice.value !== this.#told) return;
-      this.#told = {
-        text,
-        buttons: [["知道了", () => notice.set(undefined)]],
-      };
-      notice.set(this.#told);
-    }, BUSY_MS);
+    setTimeout(() => this.state.value.busy && this.#tell(text, 0), BUSY_MS);
   }
 
+  /**
+   * 断开那条提示会盖住书自己的，所以放在它上面；至少摆 `least` 毫秒，等着的做完了就收掉。
+   * 正摆着别的，不顶掉它，返回 `false`。
+   */
+  #tell(text: string, least: number): boolean {
+    const { notice } = this.session.app;
+    if (notice.value && notice.value !== this.#told) return false;
+    this.#told = {
+      text,
+      buttons: [["知道了", () => notice.set(undefined)]],
+    };
+    this.#toldUntil = performance.now() + least;
+    notice.set(this.#told);
+    return true;
+  }
+
+  /** 等着的做完了，那句话收掉。 */
+  #untell(): void {
+    const told = this.#told;
+    if (!told) return;
+    const { notice } = this.session.app;
+    const close = () => notice.value === told && notice.set(undefined);
+    const left = this.#toldUntil - performance.now();
+    if (left > 0) setTimeout(close, left);
+    else close();
+  }
+
+  /**
+   * 一次只写一下。前一下还在写，后点的排着，照点的先后接着做；等久了就说清楚没有做，不悄悄丢掉。
+   * `what` 是这一下做的哪几件：和正在写的一样，就是手抖点了两下，不再做一遍。
+   */
   async #write(
     make: (base: never, text: never) => Promise<WriteOp | undefined>,
-    id = "",
+    { id = "", what }: { id: string | undefined; what: readonly string[] },
   ): Promise<boolean> {
     this.session.app.edited();
-    if (this.state.value.busy) {
-      this.tellBusy(BUSY);
-      return false;
+    if (this.#doing) {
+      let late = false;
+      const long = new Promise<void>((done) => {
+        setTimeout(() => done(void (late = true)), BUSY_MS);
+      });
+      while (this.#doing) {
+        const { what: now, done } = this.#doing;
+        if (what.length > 0 && what.every((one) => now.has(one))) {
+          this.tellBusy(AGAIN);
+          return false;
+        }
+        if (late) {
+          if (!this.#tell(BUSY, SEEN_MS)) this.session.say(BUSY);
+          return false;
+        }
+        await Promise.race([done, long]);
+      }
     }
+    let finish = () => {};
+    const done = new Promise<void>((resolve) => (finish = resolve));
+    this.#doing = { what: new Set(what), done };
     this.set({ busy: true });
     const { session } = this;
     try {
@@ -1030,9 +1097,10 @@ export class Model {
       session.fail(caught);
       return false;
     } finally {
+      this.#doing = undefined;
+      finish();
       this.set({ busy: false });
-      const { notice } = session.app;
-      if (this.#told && notice.value === this.#told) notice.set(undefined);
+      this.#untell();
       this.stale();
     }
   }
@@ -1061,11 +1129,20 @@ export const AGAIN = "刚才那一下还没有做完，做完了会自己收起�
 /** 换行，和编辑看不见的行分隔符、段分隔符。 */
 const LINE_BREAKS = /\r\n|[\n\r\u2028\u2029]/g;
 
-/** 改法要落进一段里，不能换行：换成空格，编辑在框里看得见。批注和回复里的不动。 */
-const fitting = (form: string, value: string): string =>
-  form === "edit" || form === "rewrite" || form === "suggestion"
-    ? value.replace(LINE_BREAKS, " ")
-    : value;
+/** 原文或改法里本来就有软回车的：改的时候留着，也能再添。 */
+export const hasBreaks = ({ quote, replacement }: Mark): boolean =>
+  `${quote}${replacement ?? ""}`.search(LINE_BREAKS) >= 0;
+
+/**
+ * 框里的字交上去以前理一遍，编辑在框里看得见。改法要落进一段里，换行换成空格；`breaks` 是这一条本来就
+ * 有软回车，照样留成软回车。批注和回复里的换行不动。落单的半个字符存不进去，和稿件里粘贴时一样先换掉。
+ */
+function fitting(form: string, value: string, breaks: boolean): string {
+  const whole = value.replace(/\p{Surrogate}/gu, "\ufffd");
+  return form === "edit" || form === "rewrite" || form === "suggestion"
+    ? whole.replace(LINE_BREAKS, breaks ? "\n" : " ")
+    : whole;
+}
 
 /** 真写了字，不只是开着。 */
 const isWritten = ({ value, start }: { value: string; start?: string }) =>

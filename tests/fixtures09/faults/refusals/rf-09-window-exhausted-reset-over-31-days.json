@@ -1,0 +1,60 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-09-window-exhausted-reset-over-31-days",
+  "category": "五类服务端拒单",
+  "subcategory": "②b 窗口用尽（明确未受理，重置时间不可信）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连对话格式收到 429，错误码 rate_limit_exceeded，retry-after 为 31 天加 1 秒。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 429,
+      "headers": {
+        "retry-after": "2678401"
+      },
+      "body": {
+        "error": {
+          "code": "rate_limit_exceeded"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "超过 31 天的重置时间不可信，按没有重置时间处理：不排程，只给‘立即重试’。",
+    "outcome": {
+      "kind": "refused",
+      "class": "window_exhausted",
+      "resets_at": null
+    },
+    "retry": {
+      "rule": "editor_only"
+    },
+    "certainly_not_accepted": true,
+    "schedule_auto_continue": false,
+    "handling": [
+      "只相信未来 31 天以内的重置时间；超过 31 天当不知道。",
+      "不排程，显示‘重置时间未知’，只给‘立即重试’。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "只有回执带 ≤31 天 resets_at 才写恢复计划。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ②b",
+      "point": "超过 31 天的重置时间整个丢掉、当作没有重置时间：条文没写，来自代码（send/outcome.rs 的 Refusal::window）。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本；边界为 31 天整可信、31 天加 1 秒按未知处理。"
+}

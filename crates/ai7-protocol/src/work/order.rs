@@ -11,14 +11,41 @@ use ts_rs::TS;
 
 use super::{
     standard::ReviewStandard,
-    terms::{Mount, Operator},
+    status::{Pause, Refusal, TaskState},
+    terms::{Channel, DocumentKind, Mount, Operator, SampleBy, Select, When},
 };
-use crate::ids::{
-    BookId, ChapterId, DocumentId, ManuscriptId, MarkId, ParagraphId, RoundId, TaskId,
+use crate::{
+    fixed::{named, tagged},
+    ids::{
+        AsideId, BookId, ChapterId, DocumentId, ManuscriptId, MarkId, ParagraphId, RoundId, TaskId,
+        VersionId,
+    },
 };
 
-/// 工单和回执现在是第几版写法。认不得的写法不能猜着读。
+/// 工单和回执现在是第几版写法。
 pub const WORK_FORMAT: u32 = 1;
+
+/// 第几版写法。存着的时候是一个数，只认 [`WORK_FORMAT`]：别的版本整张读不进来，不猜着读。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(try_from = "u32", into = "u32")]
+#[ts(type = "number")]
+pub struct Format;
+
+impl TryFrom<u32> for Format {
+    type Error = String;
+
+    fn try_from(found: u32) -> Result<Self, Self::Error> {
+        (found == WORK_FORMAT)
+            .then_some(Self)
+            .ok_or_else(|| format!("认不得第 {found} 版的工单写法"))
+    }
+}
+
+impl From<Format> for u32 {
+    fn from(_: Format) -> Self {
+        WORK_FORMAT
+    }
+}
 
 macro_rules! works {
     (
@@ -27,7 +54,7 @@ macro_rules! works {
     ) => {
         /// 工作类别。工单按它分派，防重键按它认是不是同一件事，所以是定死的几种，换个说法造不出新的。
         ///
-        /// 这里是 R3 要做的几种，后面的随做随加。
+        /// R3、R4 要做的都在这里。
         #[derive(
             Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS,
         )]
@@ -119,6 +146,14 @@ works! {
         RewriteSelection,
         /// 提问。
         Ask,
+        /// 联网核查：依据取回的摘录判断一条断言。
+        FactCheck,
+        /// 文档里的一条条和稿件核对。
+        CompareDocument,
+        /// 跨卷核对：两卷说法对不上的，判是不是真矛盾。
+        CompareVolumes,
+        /// 抽样复核：不看原来的结论，重新独立判断一次，只用来估计准确率。
+        SampleReview,
     }
     other {
         /// 定审阅标准。先于上面的每一种。
@@ -131,6 +166,18 @@ works! {
         DerivedDocument,
         /// 总管排计划。
         Plan,
+        /// 把这一卷的事实并入书系档案。不读任何一卷的正文。
+        SeriesArchive,
+        /// 把外文资料译成中文。发的是资料，不是书稿。
+        Translate,
+        /// 把不规整的字表整理成一条一条。发的是字表，不是书稿。
+        ArrangeWords,
+        /// 把外来的说明转成技能草稿。
+        DraftSkill,
+        /// 从处置和修改里归纳规则建议和习惯。只发短片段和理由。
+        Learn,
+        /// Agent 工作区里的一轮对话。
+        Converse,
     }
 }
 
@@ -142,14 +189,24 @@ impl WorkKind {
             | Self::Recheck
             | Self::CloseCheck
             | Self::Scan
+            | Self::SampleReview
             | Self::SetStandard => Mount::MechanicalPass,
             Self::DeepRead | Self::BuildArchive => Mount::ReadingPass,
-            Self::Reconcile => Mount::Reconcile,
+            Self::Reconcile
+            | Self::FactCheck
+            | Self::CompareDocument
+            | Self::CompareVolumes
+            | Self::SeriesArchive => Mount::Reconcile,
             Self::Report | Self::RewriteComments => Mount::ReviewReport,
             Self::DerivedDocument => Mount::DerivedDoc,
             Self::RewriteSelection => Mount::RewriteSelection,
             Self::Ask => Mount::Ask,
-            Self::Plan => Mount::AgentWorkspace,
+            Self::Plan
+            | Self::Translate
+            | Self::ArrangeWords
+            | Self::DraftSkill
+            | Self::Learn
+            | Self::Converse => Mount::AgentWorkspace,
         }
     }
 }
@@ -158,8 +215,7 @@ impl WorkKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct WorkOrder {
-    /// 见 [`WORK_FORMAT`]。
-    pub format: u32,
+    pub format: Format,
     pub task: TaskId,
     pub key: OrderKey,
     /// 等哪几张做完才能开始。停下一张，只挡住等着它的。
@@ -169,6 +225,10 @@ pub struct WorkOrder {
     /// 编辑的原话：提的问题、专项要查什么。逐字，没有说就空着。
     pub asked: Option<String>,
     pub work: Work,
+    /// 做出来的东西交给谁看。什么材料不能给模型，由它定。
+    pub channel: Channel,
+    /// 写哪一种文档。不写文档的没有。
+    pub document: Option<DocumentKind>,
     pub target: Target,
     /// 读稿件的哪几处。整章、整本也写明头尾；空的是不读正文。
     pub spans: Vec<Span>,
@@ -219,6 +279,8 @@ pub struct Grant {
     pub revocation: u32,
     /// 稿次。
     pub round: RoundId,
+    /// 开工那一刻稿件的哪一版。以后稿件再改，这张单做的还是它。
+    pub version: VersionId,
 }
 
 /// 授权域：准用哪几本书的材料。书系里别的卷没有列进来，就不能带出去。
@@ -234,10 +296,53 @@ pub struct Step {
     pub op: Operator,
     /// 收哪几步的产出，每步取它用得上的那一样。只能是排在它前面的。
     pub takes: Vec<String>,
+    /// 怎么取、怎么抽、什么时候才做。照算子的默认做法就空着。
+    pub params: Option<Params>,
     /// 给模型的说明，按先后。不调模型的步骤没有。
     pub instructions: Vec<Instruction>,
     /// 除了一问一答还要什么能力。空的，两条轨都能做。
     pub needs: Vec<Need>,
+}
+
+/// 一步的参数。每一种只给一个算子用，见 [`Params::op`]。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "for", deny_unknown_fields)]
+pub enum Params {
+    #[serde(rename = "fetch.paragraphs")]
+    Paragraphs {
+        select: Select,
+        /// 点名的那几处。空的就是整张单的 `spans`。
+        spans: Vec<Span>,
+        /// 前后各多带几段，只给看，不算核过。
+        around: u32,
+    },
+    #[serde(rename = "fetch.chapter_sample")]
+    ChapterSample {
+        /// 按先后各抽一些，凑够为止。
+        by: Vec<SampleBy>,
+        chapters: u32,
+        /// 避开泄底的那几章。对外的一定要避。
+        avoid_spoilers: bool,
+    },
+    #[serde(rename = "fetch.sentence_scan")]
+    SentenceScan {
+        /// 找哪些词。空的照收到的规则和字表找。
+        words: Vec<String>,
+    },
+    #[serde(rename = "control.when")]
+    When { when: When },
+}
+
+impl Params {
+    /// 给哪个算子用的。给错了的那一步不能做。
+    pub const fn op(&self) -> Operator {
+        match self {
+            Self::Paragraphs { .. } => Operator::FetchParagraphs,
+            Self::ChapterSample { .. } => Operator::FetchChapterSample,
+            Self::SentenceScan { .. } => Operator::FetchSentenceScan,
+            Self::When { .. } => Operator::ControlWhen,
+        }
+    }
 }
 
 /// 给模型的一份说明：技能或固定的提示词。
@@ -251,27 +356,29 @@ pub struct Instruction {
     pub text: String,
 }
 
-/// 只有接口直连才有的能力。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum Need {
-    /// 让模型自己多轮取材料。
-    ToolLoop,
-    /// 联网搜索。
-    WebSearch,
+named! {
+    /// 只有接口直连才有的能力。
+    Need {
+        /// 让模型自己多轮取材料。
+        ToolLoop,
+        /// 联网搜索。
+        WebSearch,
+    }
 }
 
 /// 回执：一张工单做成了什么。由程序从库里算，不听模型自己说。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
-    /// 见 [`WORK_FORMAT`]。
-    pub format: u32,
+    pub format: Format,
     pub task: TaskId,
     pub order: OrderKey,
     /// 做的是什么，照的哪一份标准。
     pub work: Work,
     pub target: Target,
+    /// 做的是哪一稿、稿件的哪一版。和开工时冻结的一样，不是做完那一刻的。
+    pub round: RoundId,
+    pub version: VersionId,
     pub ending: Ending,
     /// 核过了的地方。查完没有发现的也算。
     pub checked: Vec<Span>,
@@ -288,8 +395,16 @@ pub enum Ending {
     DoneWithGaps {
         gaps: Vec<Gap>,
     },
-    /// 停下了。已经交出来的照留。
+    /// 停下了，可以接着做。已经交出来的照留。
     Interrupted {
+        gaps: Vec<Gap>,
+    },
+    /// 编辑取消了。迟到的结果不再收。
+    Cancelled {
+        gaps: Vec<Gap>,
+    },
+    /// 没有做成，接着做也不行。
+    Failed {
         gaps: Vec<Gap>,
     },
 }
@@ -298,7 +413,21 @@ impl Ending {
     pub fn gaps(&self) -> &[Gap] {
         match self {
             Self::Done {} => &[],
-            Self::DoneWithGaps { gaps } | Self::Interrupted { gaps } => gaps,
+            Self::DoneWithGaps { gaps }
+            | Self::Interrupted { gaps }
+            | Self::Cancelled { gaps }
+            | Self::Failed { gaps } => gaps,
+        }
+    }
+
+    /// 收了这个尾，工单落在哪个状态。
+    pub const fn state(&self) -> TaskState {
+        match self {
+            Self::Done {} => TaskState::Done,
+            Self::DoneWithGaps { .. } => TaskState::DoneWithGaps,
+            Self::Interrupted { .. } => TaskState::Interrupted,
+            Self::Cancelled { .. } => TaskState::Cancelled,
+            Self::Failed { .. } => TaskState::Failed,
         }
     }
 }
@@ -314,19 +443,98 @@ pub struct Gap {
     pub why: GapWhy,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum GapWhy {
-    /// 这一类工作不准用这个算子，如单轮专项写档案。
-    OpNotAllowed { op: Operator },
-    /// 要用的材料不在授权里。
-    OutsideGrant {},
-    /// 现在配好的通道没有这个能力。
-    ToolMissing { need: Need },
+tagged! {
+    /// 为什么没有做到。缺口、停下的工单和任务都用这一份。
+    GapWhy {
+        /// 这一类工作不准用这个算子，如单轮专项写档案。
+        OpNotAllowed { op: Operator = Operator::EmitArchive }
+        /// 要用的材料不在授权里。
+        OutsideGrant {}
+        /// 现在配好的线路没有这个能力。
+        ToolMissing { need: Need = Need::ToolLoop }
+        /// 要用的那一档还没有配模型。
+        NoModel {}
+        /// 同样的错连着出。
+        SameError {}
+        /// 一直没有进展：提醒过、重排过，第三次停下。
+        NoProgress {}
+        /// 服务商没有受理，或者只写出半截。
+        Refused { refusal: Refusal = Refusal::WindowExhausted }
+        /// 模型服务连着连不上。
+        ServiceDown {}
+        /// 答得不合格式，原样重问过一次还是不行。
+        BadAnswer {}
+        /// 发出去了，不知道服务商收没收到。编辑看过说明才能重发。
+        ///
+        /// 知道是怎么回事的，用下面四种，不说成“不知道”。能不能重发一样：不自动重发，要编辑同意。
+        ResultUnknown {}
+        /// 密钥被拒，或者登录失效了。要去设置里换，不换再发也一样。
+        KeyRejected {}
+        /// 服务商没有这个模型，或者这个账号用不了它。要去设置里换。
+        ModelMissing {}
+        /// 模型不肯答这一段。
+        WouldNotAnswer {}
+        /// 服务商报了别的错。只带状态码，没有给就空着；原话不留，里面可能夹着稿件文字。
+        ProviderError { status: Option<u16> = Some(500) }
+        /// 客户端半路压缩了前文，这一遍不算读过。
+        NotReadWhole {}
+        /// 本机存不下发送记录，停住不发。
+        StorageFailed {}
+        /// 跳过了：条件不成立，或者是没有复核的低把握。
+        Skipped {}
+        /// 说的那一处在现在的稿件里认不准，要先重新定位。
+        Unplaced {}
+        /// 引文回稿件核不上。
+        QuoteNotFound {}
+        /// 写出来的会泄底，交不出去。
+        Spoiler {}
+        /// 等着的那一张没有做成。
+        Blocked { order: OrderKey = OrderKey("read-1".into()) }
+        /// 做到一半，编辑改了授权或者取消了这一部分。
+        Withdrawn {}
+        /// 用的技能退了版，这一部分要重查。
+        RolledBack {}
+        /// 稿件换了一稿。
+        DraftReplaced {}
+        /// 从备份恢复的，那边做到了哪里不知道。
+        Restored {}
+    }
+}
+
+impl GapWhy {
+    /// 归到三类暂停里的哪一类。不是停下来等人处理的，没有。
+    pub const fn pause(&self) -> Option<Pause> {
+        match self {
+            Self::OpNotAllowed { .. }
+            | Self::OutsideGrant {}
+            | Self::ToolMissing { .. }
+            | Self::NoModel {} => Some(Pause::OutOfBounds),
+            Self::SameError {} | Self::NoProgress {} => Some(Pause::SentinelStop),
+            Self::Refused { .. }
+            | Self::ServiceDown {}
+            | Self::ResultUnknown {}
+            | Self::KeyRejected {}
+            | Self::ModelMissing {}
+            | Self::WouldNotAnswer {}
+            | Self::ProviderError { .. } => Some(Pause::Refused),
+            Self::StorageFailed {} => Some(Pause::StorageFailed),
+            Self::BadAnswer {}
+            | Self::NotReadWhole {}
+            | Self::Skipped {}
+            | Self::Unplaced {}
+            | Self::QuoteNotFound {}
+            | Self::Spoiler {}
+            | Self::Blocked { .. }
+            | Self::Withdrawn {}
+            | Self::RolledBack {}
+            | Self::DraftReplaced {}
+            | Self::Restored {} => None,
+        }
+    }
 }
 
 /// 交出来的一样东西。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Product {
     /// 落进原始发现的。查过而一条也没有，写 0；没有查成的不列这一样，免得读成“没有发现”。
@@ -335,6 +543,14 @@ pub enum Product {
         /// 其中没有来源、标了“未核实”的。
         unsourced: u32,
     },
-    /// 一份文档的新版本。
-    Document { document: DocumentId },
+    /// 一份文档的第几版。
+    Document { document: DocumentId, version: u32 },
+    /// 定下来的审阅标准，全文。
+    Standard { standard: ReviewStandard },
+    /// 更新了哪几章的档案。
+    Archive { chapters: Vec<ChapterId> },
+    /// 那一版报告的评分依据和分数。
+    Score { document: DocumentId, version: u32 },
+    /// 改这段的草稿，或者提问的答复。
+    Aside { aside: AsideId },
 }

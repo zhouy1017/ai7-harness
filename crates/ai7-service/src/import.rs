@@ -26,7 +26,7 @@ use ai7_manuscript::{
     paragraphs::{self, ChangeParagraphs, Paragraph, ParagraphChange},
     record, tally,
     versions::{
-        Content,
+        self, Content,
         rounds::{self, NewRound, Origin, RoundInfo, Source},
     },
 };
@@ -210,6 +210,8 @@ pub(crate) fn open(
 }
 
 /// 另开一条线程读，这边让进度动着：几百兆的稿子要读好几秒。
+///
+/// 这条线程不起名字：读坏文件出了错，只回“文件损坏”，有名字的线程出错会带走整个服务（main.rs 的 `failed`）。
 fn read_beating(job: &mut Job, file: &Path) -> Result<OpenFile, ServiceError> {
     thread::scope(|scope| {
         let (tell, told) = mpsc::channel();
@@ -751,10 +753,16 @@ impl Draft {
             let author = MarkSource::Author { name: one.author };
             (author, one.body, Some(Which::Comment(nth)))
         };
+        let own = one.own;
         let replies = one.replies.into_iter().map(|reply| export::Reply {
             at: seconds(clock, reply.at.as_deref()).unwrap_or_default(),
             author: reply.author,
-            body: reply.body,
+            // 自己那条下面的回复，再导出时跟着它重写一遍，又添一个短号，所以旧的也去掉。作者的批注留在原件里
+            // 不重写，导出时连回复一字不差才认得是原来那一条，去掉了整份都导不出去；这样的不会再添短号。
+            body: match without_code(&reply.body) {
+                Some(body) if own && reply.own => body.to_owned(),
+                _ => reply.body,
+            },
         });
         let mark = export::Mark {
             body: Some(body),
@@ -856,6 +864,7 @@ impl Draft {
         let Value::Object(report) = report else {
             unreachable!("回执是一个对象");
         };
+        let received = VersionId::random();
         let round = NewRound {
             manuscript,
             base: version(write, None, Area::Versions)?,
@@ -867,7 +876,7 @@ impl Draft {
                     converted: kept.converted,
                     ..self.source.clone()
                 }),
-                version: VersionId::random(),
+                version: received,
                 report,
             },
             number: None,
@@ -897,7 +906,8 @@ impl Draft {
             };
             ai7_marks::change(write, &change)?;
         }
-        Ok(())
+        // 收稿那一版先存，标记要指着它的稿次，只能后写。写齐了再补记进去。
+        versions::record_marks(write, manuscript, received)
     }
 }
 
@@ -1047,7 +1057,14 @@ fn anchors(
             }
             model::Anchor::Image { source } => {
                 let source = source.clone();
-                add(*at, Anchored::Image { source, original });
+                add(
+                    *at,
+                    Anchored::Image {
+                        source,
+                        original,
+                        nth: None,
+                    },
+                );
             }
             // 域可以跨段：在这一段没有结尾的到段末，没有开头的从段首起。
             model::Anchor::FieldStart => {
@@ -1099,7 +1116,14 @@ fn anchors(
             }
             model::Anchor::Other { source } => {
                 let source = source.clone();
-                add(*at, Anchored::Other { source });
+                add(
+                    *at,
+                    Anchored::Other {
+                        source,
+                        original: None,
+                        nth: None,
+                    },
+                );
             }
         }
     }

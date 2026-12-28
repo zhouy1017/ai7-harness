@@ -10,7 +10,8 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{ErrorKind, FrameMalformed, NotFound, ServiceError, ServiceStopped},
+    error::{ErrorKind, FrameMalformed, NotFound, ServiceError, ServiceStopped, StorageFailed},
+    exit,
     frame::FrameDecoder,
     ids::FileToken,
     message::{ClientMessage, FileAccess, FileGrant},
@@ -20,7 +21,7 @@ pub use crate::service::{Launch, Sink};
 use crate::{
     limits::Limits,
     log::{Entry, Log},
-    service::{Ending, Gone, Phase, Service, not_connected},
+    service::{Ending, Gone, Phase, Service, Why, not_connected},
 };
 
 pub struct Shell {
@@ -56,7 +57,9 @@ impl Shell {
     /// 给页面接上服务，服务没有启动就启动它。
     ///
     /// 连上后页面先收到 `Welcome`，断了会收到空的一帧，那时再来接一次：服务刚没了会自动重启一次，
-    /// 重启后不久又没了就不再启动，返回 `SERVICE_STOPPED`。页面重新载入也走这里，服务不重启。
+    /// 重启后不久又没了就不再启动，返回 `SERVICE_STOPPED`；是因为数据目录里的文件被别的程序占着起不来的，
+    /// 返回 `STORAGE_FAILED`，请编辑关掉那个程序。它自己请求重启的不算。
+    /// 页面重新载入也走这里，服务不重启。
     pub async fn connect(&self, to_page: Sink) -> Result<(), ServiceError> {
         let mut care = self.connecting.lock().await;
         if let Some(error) = &care.given_up {
@@ -101,19 +104,32 @@ impl Shell {
 
     /// 服务没了，还能不能再启动。能就返回要告诉新服务的话。
     fn after(&self, ending: Ending, care: &mut Care) -> Result<Option<Gone>, ServiceError> {
+        let mut stopped = ErrorKind::ServiceStopped(ServiceStopped::KeepsFailing);
         let gone = match ending {
             Ending::Refused(error) => {
                 self.log.write(&Entry::OtherVersion);
                 return Err(give_up(care, error));
             }
-            Ending::Gone(gone) => gone,
+            Ending::Gone(gone) => {
+                self.log.write(&Entry::Gone(&gone));
+                // 恢复、合并换过了库，是它自己收好尾、请人再启动一次的：不是出错，也不占自动重启的那一次。
+                if gone.why == Why::AskedToRestart {
+                    return Ok(Some(gone));
+                }
+                Some(gone)
+            }
+            Ending::NeverUp(code) => {
+                self.log.write(&Entry::NeverUp(code));
+                if code == Some(exit::DATA_DIR_IN_USE) {
+                    stopped = ErrorKind::StorageFailed(StorageFailed::InUse);
+                }
+                None
+            }
         };
-        self.log.write(&Entry::Gone(gone.as_ref()));
         let window = self.limits.restart_window;
         if care.restarted.is_some_and(|at| at.elapsed() < window) {
             self.log.write(&Entry::GaveUp);
-            let error = ErrorKind::ServiceStopped(ServiceStopped::KeepsFailing);
-            return Err(give_up(care, error.into()));
+            return Err(give_up(care, stopped.into()));
         }
         care.restarted = Some(Instant::now());
         Ok(gone)

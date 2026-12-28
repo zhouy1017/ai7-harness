@@ -1,0 +1,56 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-01-rate-limited-with-wait",
+  "category": "五类服务端拒单",
+  "subcategory": "① 短时限流（明确未受理）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连对话格式收到 429，错误码 rate_limit_exceeded，带 retry-after=20 秒。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 429,
+      "headers": {
+        "retry-after": "20"
+      },
+      "body": {
+        "error": {
+          "code": "rate_limit_exceeded"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "判为短时限流，记等待 20 秒并共用退避，自动重试至多 1 次，仍失败挂起。",
+    "outcome": {
+      "kind": "refused",
+      "class": "rate_limited",
+      "wait_seconds": 20
+    },
+    "retry": {
+      "rule": "once_after",
+      "wait_seconds": 20
+    },
+    "certainly_not_accepted": true,
+    "schedule_auto_continue": false,
+    "handling": [
+      "相关队列共用退避等待，等待不算重试。",
+      "按提示自动重试至多 1 次；仍失败挂起，重启不重置失败记录。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ①",
+      "point": "短时限流共用退避，按提示自动重试至多 1 次，仍失败挂起，重启不重置失败记录。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

@@ -41,6 +41,8 @@
         "parts": []
       }
     },
+    "channel": "internal",
+    "document": null,
     "target": {
       "on": "manuscript",
       "manuscript": "00000000-0000-4000-8000-0000000000b1"
@@ -63,13 +65,20 @@
       ],
       "epoch": 1,
       "revocation": 0,
-      "round": "00000000-0000-4000-8000-0000000000b2"
+      "round": "00000000-0000-4000-8000-0000000000b2",
+      "version": "00000000-0000-4000-8000-0000000000e2"
     },
     "steps": [
       {
         "id": "text",
         "op": "fetch.paragraphs",
         "takes": [],
+        "params": {
+          "for": "fetch.paragraphs",
+          "select": "window",
+          "spans": [],
+          "around": 1
+        },
         "instructions": [],
         "needs": []
       },
@@ -77,6 +86,7 @@
         "id": "rules",
         "op": "fetch.rules",
         "takes": [],
+        "params": null,
         "instructions": [],
         "needs": []
       },
@@ -87,6 +97,7 @@
           "text",
           "rules"
         ],
+        "params": null,
         "instructions": [
           {
             "name": "年代用语专项",
@@ -102,6 +113,7 @@
         "takes": [
           "find"
         ],
+        "params": null,
         "instructions": [],
         "needs": []
       },
@@ -111,6 +123,7 @@
         "takes": [
           "rank"
         ],
+        "params": null,
         "instructions": [],
         "needs": []
       },
@@ -118,6 +131,7 @@
         "id": "notes",
         "op": "fetch.archive",
         "takes": [],
+        "params": null,
         "instructions": [],
         "needs": []
       },
@@ -128,6 +142,7 @@
           "notes",
           "rank"
         ],
+        "params": null,
         "instructions": [],
         "needs": []
       }
@@ -175,6 +190,8 @@
       "on": "manuscript",
       "manuscript": "00000000-0000-4000-8000-0000000000b1"
     },
+    "round": "00000000-0000-4000-8000-0000000000b2",
+    "version": "00000000-0000-4000-8000-0000000000e2",
     "ending": {
       "state": "interrupted",
       "gaps": [

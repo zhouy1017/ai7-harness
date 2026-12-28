@@ -26,7 +26,9 @@ const OLD_BYTES: u64 = 40 * 1024 * 1024;
 pub(crate) enum Entry<'a> {
     CannotStart(io::ErrorKind),
     OtherVersion,
-    Gone(Option<&'a Gone>),
+    Gone(&'a Gone),
+    /// 没有握手就没了。自己退出的有退出码。
+    NeverUp(Option<i32>),
     /// 服务没了时还没有回音的一个请求。
     Unanswered(&'a Unanswered),
     GaveUp,
@@ -150,8 +152,9 @@ impl Display for Entry<'_> {
         match self {
             Self::CannotStart(kind) => write!(f, "服务启动不了：{kind:?}"),
             Self::OtherVersion => f.write_str("服务和壳的版本不同"),
-            Self::Gone(None) => f.write_str("服务没了：还没有握手"),
-            Self::Gone(Some(gone)) => {
+            Self::NeverUp(Some(code)) => write!(f, "服务没了：还没有握手，自己退出 {code}"),
+            Self::NeverUp(None) => f.write_str("服务没了：还没有握手，被结束"),
+            Self::Gone(gone) => {
                 write!(f, "服务没了：{} {}", gone.exit.epoch, gone.why)?;
                 match gone.status {
                     Some(status) => write!(f, " {status}")?,

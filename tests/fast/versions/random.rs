@@ -5,18 +5,20 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ai7_protocol::ops::versions::ReturnConflict;
+use ai7_protocol::ops::{marks::MarkState, versions::ReturnConflict};
 
 use super::*;
 
 /// 从一万多个里挑的：恢复、返回、套着恢复、两头都动过、剪贴，每个都走到好多次；早先的写法在其中几个里错过。
 /// 故意弄坏先后、剪贴、改判的主要规则，这几个里都有会失败的；走不到的少见情形另有单独的测试。
 const SEEDS: [u64; 6] = [132, 568, 753, 1148, 2080, 2244];
+/// 这几个会恢复到“已接受、字却早被编辑改掉了”的一版。别处走到多少次不论，这种情形每个都要走到。
+const REWORDED: [u64; 4] = [42, 368, 520, 590];
 const BOOKS: usize = 3;
 const STEPS: usize = 60;
 
 /// SplitMix64。同一个种子在哪台机器上都是同一串数。
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
     fn next(&mut self) -> u64 {
@@ -27,15 +29,15 @@ impl Random {
         mixed ^ (mixed >> 31)
     }
 
-    fn below(&mut self, end: usize) -> usize {
+    pub(super) fn below(&mut self, end: usize) -> usize {
         (self.next() % end.max(1) as u64) as usize
     }
 
-    fn one_in(&mut self, many: usize) -> bool {
+    pub(super) fn one_in(&mut self, many: usize) -> bool {
         self.below(many) == 0
     }
 
-    fn uuid(&mut self) -> String {
+    pub(super) fn uuid(&mut self) -> String {
         let (one, two) = (self.next(), self.next());
         format!(
             "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
@@ -47,12 +49,12 @@ impl Random {
         )
     }
 
-    fn id(&mut self) -> ParagraphId {
+    pub(super) fn id(&mut self) -> ParagraphId {
         self.uuid().parse().unwrap()
     }
 
     /// 自拟的几个字：重复的多，才容易认错地方。
-    fn words(&mut self, least: usize, most: usize) -> String {
+    pub(super) fn words(&mut self, least: usize, most: usize) -> String {
         const WORDS: [&str; 10] = ["春", "春", "风", "的", "𠮷", "，", "a", "夜", "绿", "灯"];
         (0..least + self.below(most - least + 1))
             .map(|_| WORDS[self.below(WORDS.len())])
@@ -60,7 +62,7 @@ impl Random {
     }
 
     /// 段里的一处，不落在接受过的那几个独一份的字中间：编辑自己把它改掉一半的，没有对错可说。
-    fn spot(&mut self, text: &str) -> u32 {
+    pub(super) fn spot(&mut self, text: &str) -> u32 {
         let nth = self.below(text.chars().count() + 1);
         let mut end: u32 = 0;
         let mut inside = false;
@@ -74,7 +76,7 @@ impl Random {
         end
     }
 
-    fn range(&mut self, text: &str) -> (u32, u32) {
+    pub(super) fn range(&mut self, text: &str) -> (u32, u32) {
         let (one, two) = (self.spot(text), self.spot(text));
         (one.min(two), one.max(two))
     }
@@ -87,7 +89,7 @@ impl Random {
     }
 
     /// 一部小稿件：几章，几段带注，注文都在。
-    fn manuscript(&mut self) -> Vec<Paragraph> {
+    pub(super) fn manuscript(&mut self) -> Vec<Paragraph> {
         let mut notes = Vec::new();
         let mut all: Vec<_> = (0..10)
             .map(|nth| {
@@ -111,7 +113,7 @@ impl Random {
         all
     }
 
-    fn change(&mut self, all: &[Paragraph]) -> Vec<EditChange> {
+    pub(super) fn change(&mut self, all: &[Paragraph]) -> Vec<EditChange> {
         let bodies: Vec<_> = all.iter().filter(|one| one.part == Part::Body).collect();
         let nth = self.below(bodies.len());
         let one = bodies[nth];
@@ -569,8 +571,25 @@ fn any(all: &[Paragraph], tokens: &[String]) -> bool {
     tokens.iter().any(|token| has(all, token))
 }
 
-/// 放好的标记，原文都对得上；接受着的，改上去的字原来在，现在也在。
-fn check_marks(book: &Book, before: &Everything, tokens: &Tokens, now: &Everything) {
+/// 这一版记着已经接受了的。
+fn accepted_in(book: &Book, version: VersionId) -> HashSet<MarkId> {
+    let all = book.records(version).into_iter().flatten().flatten();
+    let all = all.map(|one| serde_json::from_value::<MarkThen>(one).unwrap());
+    all.filter(|one| one.state == MarkState::Accepted)
+        .map(|one| one.mark)
+        .collect()
+}
+
+/// 放好的标记，原文都对得上；接受着的，改上去的字原来在，现在也在。`recorded` 是恢复到的那一版本来就
+/// 记着已接受的：那时字已经被编辑改掉了，恢复过去也没有，不算错。交回这样的有几条。
+fn check_marks(
+    book: &Book,
+    before: &Everything,
+    tokens: &Tokens,
+    now: &Everything,
+    recorded: &HashSet<MarkId>,
+) -> u32 {
+    let mut reworded = 0;
     for line in &now.marks {
         let mark: Value = serde_json::from_str(line).unwrap();
         let id: MarkId = mark[0].as_str().unwrap().parse().unwrap();
@@ -581,16 +600,16 @@ fn check_marks(book: &Book, before: &Everything, tokens: &Tokens, now: &Everythi
         let Some(tokens) = tokens.get(&id) else {
             continue;
         };
-        if one.state == State::Accepted && any(&before.paragraphs, tokens) {
+        let gone = any(&before.paragraphs, tokens) && !any(&now.paragraphs, tokens);
+        if one.state == State::Accepted && gone {
             let was = before.paragraphs.iter();
             let was = was.filter(|one| tokens.iter().any(|token| one.text.contains(token)));
             let was: Vec<_> = was.map(|one| (one, get(&now.paragraphs, one.id))).collect();
-            assert!(
-                any(&now.paragraphs, tokens),
-                "接受着，字却不在：{line}\n{was:?}"
-            );
+            assert!(recorded.contains(&id), "接受着，字却不在：{line}\n{was:?}");
+            reworded += 1;
         }
     }
+    reworded
 }
 
 fn line(all: &Everything, mark: MarkId) -> Option<&String> {
@@ -847,7 +866,7 @@ fn check_return(
         let was = line(&last.before, *mark).is_some_and(|line| state_of(line) == "accepted");
         last.decided.contains(mark) && !(was && !any(kept, tokens))
     });
-    check_marks(book, now, &since, &result);
+    check_marks(book, now, &since, &result, &HashSet::new());
     for current in &now.marks {
         let mark: Value = serde_json::from_str(current).unwrap();
         let id: MarkId = mark[0].as_str().unwrap().parse().unwrap();
@@ -873,10 +892,12 @@ fn check_return(
     }
 }
 
-fn mixed_up(seed: u64) {
+/// 走完一个种子，交回走到要查的几种地方各多少次：恢复、返回、套着恢复、说不准的、剪贴，和恢复到
+/// “已接受、字却早被改掉了”的。
+fn mixed_up(seed: u64) -> ([usize; 5], u32) {
     let mut random = Random(seed);
     let (mut restored, mut returned, mut nested, mut clashed) = (0, 0, 0, 0);
-    let mut pasted = 0;
+    let (mut pasted, mut reworded) = (0, 0);
     for nth in 0..BOOKS {
         let book = Book::new(&random.manuscript());
         // 有的书每一步都在同一秒里，有的一步一秒。
@@ -978,7 +999,8 @@ fn mixed_up(seed: u64) {
                     assert_eq!(book.content(book.kept(id)), now.paragraphs);
                     assert_eq!(after.marks.len(), now.marks.len());
                     let tokens = in_place(&tokens, &cut);
-                    check_marks(&book, &now, &tokens, &after);
+                    let recorded = accepted_in(&book, version);
+                    reworded += check_marks(&book, &now, &tokens, &after, &recorded);
                     for (mark, token) in &tokens {
                         // 加上标记的那一步撤销过的，没有了。
                         let Some(was) = line(&now, *mark) else {
@@ -1005,7 +1027,7 @@ fn mixed_up(seed: u64) {
                     let was = numbered.now.clone();
                     numbered.settle(&after.paragraphs, &[&letters]);
                     restored += 1;
-                    nested += u32::from(!stack.is_empty());
+                    nested += usize::from(!stack.is_empty());
                     for one in &mut stack {
                         one.untouched = false;
                         one.settle_origins(&after.paragraphs, None);
@@ -1129,13 +1151,11 @@ fn mixed_up(seed: u64) {
                 one.untouched &= !moved;
             }
             // 自己改稿时把接受过的字改掉，是编辑的事，只核位置。
-            check_marks(&book, &now, &Tokens::new(), &book.everything());
+            let now_is = book.everything();
+            check_marks(&book, &now, &Tokens::new(), &now_is, &HashSet::new());
         }
     }
-    assert!(
-        restored > 8 && returned > 4 && nested > 2 && clashed > 2 && pasted > 4,
-        "种子没有走到要查的地方：{restored} {returned} {nested} {clashed} {pasted}"
-    );
+    ([restored, returned, nested, clashed, pasted], reworded)
 }
 
 /// 版本的时间也照这里的钟走。
@@ -1149,7 +1169,20 @@ fn settle_clock(book: &Book, clock: i64) {
 fn restores_and_returns_follow_the_simple_rules() {
     std::thread::scope(|scope| {
         for seed in SEEDS {
-            scope.spawn(move || mixed_up(seed));
+            scope.spawn(move || {
+                let (seen, _) = mixed_up(seed);
+                let least = [8, 4, 2, 2, 4];
+                assert!(
+                    seen.iter().zip(least).all(|(seen, least)| *seen > least),
+                    "种子 {seed} 没有走到要查的地方：{seen:?}"
+                );
+            });
+        }
+        for seed in REWORDED {
+            scope.spawn(move || {
+                let (_, reworded) = mixed_up(seed);
+                assert!(reworded > 0, "种子 {seed} 没有走到要查的地方");
+            });
         }
     });
 }

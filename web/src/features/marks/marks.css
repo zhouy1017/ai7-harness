@@ -115,6 +115,11 @@
   background: var(--status-attention-surface);
 }
 
+.ai7-marks del,
+.ai7-marks ins {
+  white-space: pre-wrap;
+}
+
 .ai7-marks del {
   color: var(--deleted);
 }
@@ -125,7 +130,8 @@
   text-decoration: none;
 }
 
-.ai7-marks input {
+.ai7-marks input,
+.ai7-marks textarea {
   width: 100%;
 }
 

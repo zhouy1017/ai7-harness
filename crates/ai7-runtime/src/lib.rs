@@ -3,4 +3,5 @@
 #[cfg(test)]
 use ai7_tests as _;
 
+pub mod gate;
 pub mod ops;

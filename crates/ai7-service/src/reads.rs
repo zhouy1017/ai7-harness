@@ -34,6 +34,7 @@ use crate::{
     machine::{Machine, credential_status, recorded},
     manuscript, marks,
     packages::{self, Packages},
+    r3::{asides, documents, findings, review, rules, settings, tasks, usage::UsageJournal},
     trial::Trial,
     versions,
 };
@@ -46,6 +47,14 @@ pub(crate) async fn opened(mut ready: Ready) -> Result<Arc<Books>, ServiceError>
     let opened = ready.wait_for(Option::is_some).await;
     let opened = opened.expect("分发线程一定会说库开没开");
     opened.clone().expect("等到有了才过来")
+}
+
+/// 总库坏了，只收恢复用的几件事：别的为什么不行。库还没有开好时不知道，等开好了再说。
+pub(crate) fn refused(ready: &Ready) -> Option<ServiceError> {
+    match &*ready.borrow() {
+        Some(Ok(books)) => books.usable().err(),
+        _ => None,
+    }
 }
 
 /// 每个读都要用的。
@@ -178,6 +187,9 @@ impl Reads {
             let (data, version) = self.status();
             return Outcome::Read { data, version };
         }
+        if let Some(error) = refused(&self.ready) {
+            return Outcome::Failed { error };
+        }
         let stopped = |why| interrupted_write(WriteProgress::NotWritten, why);
         if let ReadOp::CredentialStatus(asked) = op {
             // 查状态要等系统保险箱，是异步的，不进读线程。
@@ -233,20 +245,21 @@ impl Reads {
     }
 
     fn status(&self) -> (ReadData, DataVersion) {
-        let data = match &*self.ready.borrow() {
-            None => DataState::Preparing,
-            Some(Ok(_)) => DataState::Ready,
-            Some(Err(_)) => DataState::Unavailable,
+        let (data, unlisted) = match &*self.ready.borrow() {
+            None => (DataState::Preparing, None),
+            Some(Ok(books)) if books.usable().is_err() => (DataState::RestoreOnly, None),
+            Some(Ok(books)) => (DataState::Ready, books.unlisted.clone()),
+            Some(Err(_)) => (DataState::Unavailable, None),
         };
         let (operations, changes) = self.events.operations();
         let status = SystemStatus {
             service_version: env!("CARGO_PKG_VERSION").into(),
             library_format: LIBRARY.latest(),
             data,
-            unlisted: None,
+            unlisted,
             operations,
         };
-        // `data` 只会从“正在准备”变成另外两种之一，长操作的清单每变一次加一，所以只增不减。
+        // `data` 只会从“正在准备”变成另外几种之一，长操作的清单每变一次加一，所以只增不减。
         let opened = u64::from(data != DataState::Preparing);
         let version = DataVersion(1 + opened + changes);
         (ReadData::SystemStatus(status), version)
@@ -272,7 +285,9 @@ impl Reads {
 
     /// 等本社库开好。
     async fn books(&self) -> Result<Arc<Books>, ServiceError> {
-        opened(self.ready.clone()).await
+        let books = opened(self.ready.clone()).await?;
+        books.usable()?;
+        Ok(books)
     }
 
     /// 把要用的库开好，只差读。
@@ -408,6 +423,53 @@ impl Reads {
             ),
 
             R::LegacyFind(asked) => library(asked, legacy::look, D::LegacyFind),
+
+            // 看任务不等于在编那本书：任务页列着各本书的，点开一个不把它算成刚处理过。
+            R::Tasks(asked) => match asked.book {
+                Some(book) => glance(book, asked, tasks::page, D::Tasks),
+                None => library(asked, tasks::everywhere, D::Tasks),
+            },
+            R::TaskCounts(asked) => match asked.book {
+                Some(book) => glance(book, asked, tasks::counts, D::TaskCounts),
+                None => library(asked, tasks::counts_everywhere, D::TaskCounts),
+            },
+            R::Task(asked) => glance(asked.book, asked, tasks::one, |one| D::Task(Box::new(one))),
+            R::TaskOrders(asked) => glance(asked.book, asked, tasks::orders, D::TaskOrders),
+            R::PreviewTask(asked) => book(asked.manuscript, asked, tasks::preview, D::PreviewTask),
+            R::Sends(asked) => glance(asked.book, asked, tasks::sends, D::Sends),
+            R::Usage(asked) => glance(asked.book, asked, UsageJournal::summary, D::Usage),
+
+            R::Schemes(asked) => library(asked, review::schemes, D::Schemes),
+            R::Findings(asked) => book(asked.manuscript, asked, findings::page, D::Findings),
+            R::FindingCounts(asked) => {
+                book(asked.manuscript, asked, findings::counts, D::FindingCounts)
+            }
+            R::Coverage(asked) => book(asked.manuscript, asked, findings::coverage, D::Coverage),
+            R::ChapterCoverage(asked) => book(
+                asked.manuscript,
+                asked,
+                findings::chapters,
+                D::ChapterCoverage,
+            ),
+            R::Gaps(asked) => book(asked.manuscript, asked, findings::gaps, D::Gaps),
+
+            R::Documents(asked) => book(asked.manuscript, asked, documents::page, D::Documents),
+            R::Document(asked) => book(asked.manuscript, asked, documents::one, |one| {
+                D::Document(Box::new(one))
+            }),
+            R::DocumentVersions(asked) => book(
+                asked.manuscript,
+                asked,
+                documents::versions,
+                D::DocumentVersions,
+            ),
+            R::Affected(asked) => book(asked.manuscript, asked, documents::affected, D::Affected),
+            R::Asides(asked) => book(asked.manuscript, asked, asides::page, D::Asides),
+
+            R::Brief(asked) => book(asked.manuscript, asked, rules::brief, D::Brief),
+            R::BookRules(asked) => book(asked.manuscript, asked, rules::page, D::BookRules),
+            R::Settings => library((), settings::read, D::Settings),
+            R::Providers => library((), settings::providers, D::Providers),
         }
     }
 }

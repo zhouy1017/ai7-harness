@@ -2,6 +2,7 @@
 //!
 //! 每个功能域一个文件，一种操作一个函数：读的收下开好的库，写的在一次写入里做，长的在自己的线程里做。
 //! 找库、排队、叫停和回话在 `reads.rs`、`writes.rs`、`act.rs`，加一种操作才改它们。
+//! 第三阶段的各域在 `r3/`。
 //!
 //! [`serve`] 只认一对读写口，正式程序里是标准输入输出，测试里是内存管道。
 //!
@@ -31,6 +32,7 @@ mod machine;
 mod manuscript;
 mod marks;
 mod packages;
+mod r3;
 mod reads;
 mod startup;
 mod trial;
@@ -41,4 +43,5 @@ pub use activity::Activity;
 pub use ai7_store::queue::DataDirError;
 pub use connection::{Options, Stopped, serve};
 pub use legacy::default_old_libraries;
+pub use r3::usage::{QuotaSnapshot, UsageJournal};
 pub use trial::Trial;

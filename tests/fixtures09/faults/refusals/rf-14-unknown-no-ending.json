@@ -1,0 +1,53 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-14-unknown-no-ending",
+  "category": "五类服务端拒单",
+  "subcategory": "⑤ 结果不明（已受理状态无法确认）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连流在 200 后断开，已收到几行文字但没有结束状态。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 200,
+      "stream_done": false,
+      "finish_reason": null,
+      "partial_text": "合成样例文字。",
+      "failure": "no_ending"
+    }
+  },
+  "expected": {
+    "summary": "判为⑤ 结果不明（没有结束状态）；挂起，永不自动盲重发，不凭已收几行去补。",
+    "outcome": {
+      "kind": "refused",
+      "class": "unknown",
+      "reason": {
+        "kind": "no_ending"
+      }
+    },
+    "retry": {
+      "rule": "never"
+    },
+    "certainly_not_accepted": false,
+    "schedule_auto_continue": false,
+    "handling": [
+      "没有可信结束状态或连接断开，一律归“结果不明”挂起。",
+      "不凭已收到几行去补；服务商支持查询回执的先查，仍不明则永不自动盲重发、不换号、不换轨。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ⑤",
+      "point": "断线、没有结束状态或无法确认受理一律归结果不明挂起，永不自动盲重发。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/mod.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

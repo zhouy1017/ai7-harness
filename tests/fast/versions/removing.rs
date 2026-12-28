@@ -232,6 +232,53 @@ fn a_wrong_round_is_removed_and_the_text_comes_back() {
     assert_eq!(book.removal(one).unwrap_err(), only);
 }
 
+/// 作者带来的加字，和编辑先前的一条加字，回到导入以前会落在同一处：作者那条是要跟着稿次删的，不许占住
+/// 位置，把编辑的那条挤成位置待确认。
+#[test]
+fn a_mark_that_goes_with_the_round_does_not_take_the_place_of_one_that_stays() {
+    let first = body(&["第一章", "天黑人散。"]);
+    let book = Book::new(&first);
+    import(&book, &first, vec![]);
+    let paragraph = first[1].id;
+    let gap = move |start| Position {
+        paragraph,
+        start,
+        end: start,
+    };
+    let own = book.mark_at(gap(2), Some("了".into()));
+    let mut wrong = first.clone();
+    wrong[1].text = "黑，人散。".into();
+    let two = import(&book, &wrong, vec![]);
+    let manuscript = book.manuscript;
+    book.write(move |write| {
+        let add = ai7_marks::AddMarks {
+            manuscript,
+            text: version(write, None, Area::Text)?,
+            marks: vec![NewMark {
+                id: MarkId::random(),
+                kind: ai7_marks::Kind::Suggestion,
+                anchor: Place::At(gap(1)),
+                replacement: Some("透".into()),
+                body: None,
+                finding: None,
+                round: Some(two),
+                source: Source::Author {
+                    name: "自拟".into(),
+                },
+                created_at: None,
+            }],
+        };
+        ai7_marks::add(write, &add).map(drop)
+    })
+    .unwrap();
+    let found = book.removal(two).unwrap();
+    assert_eq!(found.marks, 1);
+    book.remove(two, found.basis).unwrap();
+    let now = book.everything();
+    assert_eq!((now.texts()[1], now.marks.len()), ("天黑人散。", 1));
+    assert_eq!(look(&book.get(own)), (State::Open, true, 2, 2));
+}
+
 /// 收下以后做过的事，一件也不能跟着删没了。
 #[test]
 fn a_round_that_was_worked_on_cannot_be_removed() {

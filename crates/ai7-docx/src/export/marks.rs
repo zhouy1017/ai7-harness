@@ -268,7 +268,9 @@ fn export_number(request: &Request<'_>) -> String {
         for anchor in &one.anchors {
             let (kind, what) = match &anchor.what {
                 Anchored::Note { note } => ("note", note.to_string()),
-                Anchored::Image { source, original } => ("image", format!("{original} {source}")),
+                Anchored::Image {
+                    source, original, ..
+                } => ("image", format!("{original} {source}")),
                 Anchored::Field { end } => ("field", end.to_string()),
                 Anchored::Hidden { end, why } => {
                     let why = match why {
@@ -283,7 +285,7 @@ fn export_number(request: &Request<'_>) -> String {
                 Anchored::BookmarkEnd { source } => ("bookmark end", source.clone()),
                 Anchored::CommentStart { source } => ("comment start", source.clone()),
                 Anchored::CommentEnd { source } => ("comment end", source.clone()),
-                Anchored::Other { source } => ("other", source.clone()),
+                Anchored::Other { source, .. } => ("other", source.clone()),
             };
             add(&format!("{} {kind} {what}", anchor.at));
         }

@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test as base, expect, type Page } from "@playwright/test";
+import {
+  test as base,
+  expect,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import { bookIds, query } from "../scenarios/support/database";
 import { LINE_END } from "../support/keys";
 import { buildShell, DataDir, Shell } from "../support/shell";
@@ -193,6 +198,26 @@ async function write(
   await rail(page).getByRole("textbox", { name: box }).fill(text);
 }
 
+/**
+ * 往框里放带半个字符的字，`half` 是那半个的码。只能在页面里造：从这边传过去的（`fill`、键盘），路上就先
+ * 换成了 U+FFFD，页面换没换都看不出来。
+ */
+async function writeHalf(
+  box: Locator,
+  before: string,
+  half: number,
+  after: string,
+): Promise<void> {
+  await box.evaluate(
+    (input, [before, half, after]) => {
+      (input as HTMLInputElement).value =
+        before + String.fromCharCode(half) + after;
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    },
+    [before, half, after] as const,
+  );
+}
+
 async function openRail(page: Page): Promise<void> {
   const button = page.getByRole("button", { name: "批注", exact: true });
   // 重开的窗口照上次的来，右栏可能已经开着：再点一下就收起来了。上次关窗口以前记没记下，说不准。
@@ -246,6 +271,8 @@ test("加建议、加批注、回复、接受，库里和稿面一样", async ({
   await expect
     .poll(() => office.rows("SELECT body FROM mark_replies"))
     .toEqual([{ body: "想过了" }]);
+  // 库里有了，页面可能还没听到回音：等框收起来，这一步才算做完。
+  await expect(comment.getByRole("textbox")).toHaveCount(0);
 
   await card(page, "改过的两字")
     .getByRole("button", { name: "接受", exact: true })
@@ -317,7 +344,7 @@ test("批量接受以后接着打字，稿面每一段的字都是库里的字",
   await expect(notice(page)).toBeHidden();
 });
 
-test("建议里有原来看不见的字：直接接受、改一改再接受都不写进稿件", async ({
+test("建议里有原来看不见的字：标出是哪几个，不摆出接受；转成批注再转回来也一样", async ({
   office,
 }) => {
   const first = await office.open();
@@ -336,25 +363,30 @@ test("建议里有原来看不见的字：直接接受、改一改再接受都�
   await openRail(page);
   const before = await page.locator(".ai7-editor p").allTextContents();
   const one = card(page, "不可外传");
-  const refused = async () => {
-    await expect(notice(page)).toContainText("有原来就看不见的字");
-    await expect(notice(page)).toContainText("自己在稿件里改");
-    await notice(page).getByRole("button", { name: "知道了" }).click();
-    await same(office, page);
-    expect(await page.locator(".ai7-editor p").allTextContents()).toEqual(
-      before,
-    );
-    expect(office.count("mark_decisions")).toBe(0);
+  const shown = async () => {
+    await expect(one.locator("ins .ai7-hidden")).toHaveText("不可外传");
+    await expect(one).toContainText("设成了隐藏");
+    await expect(one).toContainText("自己在稿件里改");
+    await expect(one.getByRole("button", { name: /接受/ })).toHaveCount(0);
   };
-  await one.getByRole("button", { name: "接受", exact: true }).click();
-  await refused();
-  await one.getByRole("button", { name: "改一改再接受" }).click();
-  await one.getByRole("textbox").fill("新的两字不可外传。");
-  await one.getByRole("button", { name: "照这样接受" }).click();
-  await refused();
+  await shown();
+  // 快捷键也不替编辑去撞一下。
+  await one.click();
+  await rail(page).getByRole("listbox").press("a");
+  await press(page, "全书").click();
+  await press(page, "批量接受建议").click();
+  const batch = rail(page).getByRole("region", { name: "批量处理" });
+  await expect(batch).toContainText("下面这 0 条");
+  await expect(batch).toContainText("1 条换上去的字里有原件里看不见的");
+  await batch.getByRole("button", { name: "先不做" }).click();
+  await press(page, "跟着正文").click();
+  await expect(notice(page)).toBeHidden();
+  await same(office, page);
+  expect(await page.locator(".ai7-editor p").allTextContents()).toEqual(before);
+  expect(office.count("mark_decisions")).toBe(0);
+  await shown();
 
-  // 照提示说的做：自己在稿件里改，再拒绝掉。
-  await one.getByRole("button", { name: "取消" }).click();
+  // 照卡片上说的做：自己在稿件里改，再拒绝掉。
   await typeAt(page, 1, 0, "自己写的");
   await one.getByRole("button", { name: "拒绝", exact: true }).click();
   await expect(one).toHaveCount(0);
@@ -414,7 +446,7 @@ for (const [name, sign] of [
   ["换行", "\n"],
   ["行分隔符", "\u2028"],
 ] as const) {
-  test(`旧版带来的改法里有${name}：不改字就照这样接受，写进去的是框里看到的`, async ({
+  test(`旧版带来的改法里有${name}：框里看得见，改一改再接受也还在`, async ({
     office,
   }) => {
     const first = await office.open();
@@ -433,18 +465,69 @@ for (const [name, sign] of [
     await openRail(page);
     const one = card(page, "前半句");
     await one.getByRole("button", { name: "改一改再接受" }).click();
-    await expect(one.getByRole("textbox")).toHaveValue("前半句 后半句");
+    const box = one.getByRole("textbox");
+    await expect(box).toHaveValue("前半句\n后半句");
+    await box.press(LINE_END);
+    await page.keyboard.insertText("！");
+    const applied = "前半句\n后半句！";
+    await expect(box).toHaveValue(applied);
     await one.getByRole("button", { name: "照这样接受" }).click();
-    await expect(line(page, 1)).toHaveText(`前半句 后半句${before.slice(2)}`);
     await expect(one).toHaveCount(0);
+    // 稿件里就是软回车，不是空格。
+    expect(await line(page, 1).textContent()).toBe(applied + before.slice(2));
     await goesOn(office, page, 1);
     expect(office.rows("SELECT applied FROM mark_decisions")).toEqual([
-      { applied: "前半句 后半句" },
+      { applied },
     ]);
   });
 }
 
-test("一组里一条已经写进稿件、一条还开着：接受说清为什么不行，拒绝一次办成，后面的字照样存", async ({
+test("原文里有软回车：改一改再接受，框里能换行；批注框里落单的半个字符换成看得见的", async ({
+  office,
+}) => {
+  const first = await office.open();
+  const id = await line(first.page, 1).getAttribute("data-id");
+  await office.close();
+  // 软回车在这里打不出来，只有原件里带来的。
+  office.arrange(
+    `UPDATE paragraphs SET text = '头一行' || char(10) || '第二行' WHERE id = '${id}'`,
+  );
+  const { page } = await office.open();
+  await openRail(page);
+  await same(office, page);
+  const text = (await line(page, 1).textContent())!;
+  expect(text).toBe("头一行\n第二行");
+  await select(page, 1, 0, 1, text.length);
+  await write(page, "加建议", "整段换掉");
+  await press(page, "记下").click();
+  const one = card(page, "整段换掉");
+  await one.getByRole("button", { name: "改一改再接受" }).click();
+  const box = one.getByRole("textbox", { name: "改后的文字" });
+  await box.fill("第一行\n第二行");
+  await expect(box).toHaveValue("第一行\n第二行");
+  await one.getByRole("button", { name: "照这样接受" }).click();
+  await expect(one).toHaveCount(0);
+  expect(await line(page, 1).textContent()).toBe("第一行\n第二行");
+  await goesOn(office, page, 2);
+
+  await select(page, 2, 0, 2, 2);
+  await press(page, "加批注").click();
+  const adding = rail(page).getByRole("textbox", { name: "批注内容" });
+  await writeHalf(adding, "半个", 0xd83d, "字");
+  await expect(adding).toHaveValue("半个\ufffd字");
+  await press(page, "记下").click();
+  const remark = card(page, "半个\ufffd字");
+  await remark.getByRole("button", { name: "回复", exact: true }).click();
+  await writeHalf(remark.getByRole("textbox"), "好", 0xdc00, "");
+  await remark.getByRole("textbox").press("Enter");
+  await expect(remark.getByRole("textbox")).toHaveCount(0);
+  await goesOn(office, page, 2);
+  expect(office.rows("SELECT body FROM mark_replies")).toEqual([
+    { body: "好\ufffd" },
+  ]);
+});
+
+test("一组里一条已经写进稿件、一条还开着：说清能做什么，不摆出接受，拒绝一次办成，后面的字照样存", async ({
   office,
 }) => {
   const first = await office.open();
@@ -475,17 +558,16 @@ test("一组里一条已经写进稿件、一条还开着：接受说清为什�
   await openRail(page);
   const text = await line(page, 1).textContent();
   const one = card(page, "还开着的");
-  await one.getByRole("button", { name: "接受", exact: true }).click();
-  const group = rail(page).getByRole("region", { name: "整组接受" });
-  await expect(group).toContainText("其中一条已经处理过了");
-  await expect(group).toContainText("自己在稿件里改");
-  await expect(group.getByRole("button", { name: /接受整组/ })).toBeDisabled();
-  await group.getByRole("button", { name: "先不做" }).click();
+  await expect(one).toContainText("一组 2 条，1 条已经写进稿件");
+  await expect(one).toContainText("自己在稿件里改");
+  await expect(one).not.toContainText("再接受一次");
+  await expect(one.getByRole("button", { name: /接受/ })).toHaveCount(0);
   await press(page, "全书").click();
   await press(page, "批量接受建议").click();
   const batch = rail(page).getByRole("region", { name: "批量处理" });
   await expect(batch).toContainText("下面这 0 条");
   await expect(batch).toContainText("另有 1 条不在里面");
+  await expect(batch).not.toContainText("看不见的");
   await batch.getByRole("button", { name: "先不做" }).click();
   await goesOn(office, page, 2);
 

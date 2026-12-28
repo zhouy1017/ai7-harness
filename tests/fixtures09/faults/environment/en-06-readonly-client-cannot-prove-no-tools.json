@@ -1,0 +1,46 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-06-readonly-client-cannot-prove-no-tools",
+  "category": "环境净化反例",
+  "subcategory": "只读模式：无法证实没有自带工具",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "客户端没有关工具的总开关，且未证实能逐项关掉读文件和搜索；仅给只读/沙箱参数不能证明没有自带工具。",
+  "input": {
+    "client": "agy",
+    "purpose": "有稿审阅",
+    "arguments": [
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--sandbox",
+      "--model",
+      "m-1"
+    ],
+    "tool_off_switch": false,
+    "all_tools_disabled_verified": false
+  },
+  "expected": {
+    "summary": "不给书稿：无法证实没有自带工具时，只读模式只能用于无稿自测，不接稿件。",
+    "allowed_to_send_manuscript": false,
+    "verdict": "反例：无法证明没有自带工具就不给书稿",
+    "handling": [
+      "没有总开关的客户端必须逐项关掉执行命令、读文件和搜索；关不全就不给书稿。",
+      "只拿它做无稿自测；实测证明不了没有任何自带工具的客户端，不给书稿。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "实测证明不了没有任何自带工具的客户端，不给书稿。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-tasks/src/engine/mod.rs"
+  ],
+  "notes": "自拟反例，不是任何客户端的真实输出；不含密钥、账号或书稿。"
+}

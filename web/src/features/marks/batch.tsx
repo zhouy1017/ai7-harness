@@ -5,6 +5,7 @@ import type { BundleId } from "../../generated/BundleId";
 import type { Mark } from "../../generated/Mark";
 import { randomId } from "../../transport/id";
 import { inTable } from "./actions";
+import { Words } from "./card";
 import type { Model, Review } from "./model";
 
 export type Verb = "accepted" | "rejected";
@@ -12,18 +13,20 @@ export type Verb = "accepted" | "rejected";
 interface Plan {
   take: readonly Mark[];
   left: number;
+  /** 没放进来的里头，换上去的字有原件里看不见的有几条。 */
+  unseen: number;
 }
 
-/** 位置认不准的、表格里的接受不了。 */
+/** 位置认不准的、表格里的、换上去的字里有原件里看不见的，接受不了。 */
 const blocked = (model: Model, mark: Mark): boolean =>
-  !mark.placed || !!mark.conflict || inTable(model, mark);
+  !mark.placed || !!mark.conflict || !!mark.hidden || inTable(model, mark);
 
 /**
  * 接受时，接受不了的、和别的建议抢同一处的不放进来；同一组的有一条进不来，整组不进，没有列全的也一样：
  * 写进稿件的不能有编辑没看到的。拒绝不改字，全部都行。
  */
 function plan(model: Model, all: readonly Mark[], verb: Verb): Plan {
-  if (verb === "rejected") return { take: all, left: 0 };
+  if (verb === "rejected") return { take: all, left: 0, unseen: 0 };
   const out = new Set<Mark>(all.filter((one) => blocked(model, one)));
   // 读回来是按稿件顺序的：抢同一处的挨在一起。
   let reach: Mark | undefined;
@@ -50,7 +53,8 @@ function plan(model: Model, all: readonly Mark[], verb: Verb): Plan {
   const take = all.filter(
     (one) => !out.has(one) && !(one.bundle && groups.has(one.bundle.id)),
   );
-  return { take, left: all.length - take.length };
+  const unseen = all.filter((one) => one.hidden).length;
+  return { take, left: all.length - take.length, unseen };
 }
 
 /** 这几条各在第几段、改什么。段号从 1 数起。 */
@@ -71,7 +75,11 @@ function Lines({
       {marks.map((one) => (
         <li key={one.id}>
           第 {at.get(one.position.paragraph)} 段：
-          <del>{one.quote}</del> → <ins>{written(one)}</ins>
+          <del>{one.quote}</del> →{" "}
+          <Words
+            text={written(one)}
+            hidden={written(one) === one.replacement ? one.hidden : undefined}
+          />
         </li>
       ))}
     </ul>
@@ -122,7 +130,8 @@ export function Batch({
   }, [model, verb, counts, round]);
   const word = verb === "accepted" ? "接受" : "拒绝";
   const run = async (take: readonly Mark[]) => {
-    const done = await model.change(() => decisions(take, verb), take);
+    const changes = () => decisions(take, verb);
+    const done = await model.change(changes, take, { verb });
     if (done) onDone();
     else setRound(round + 1);
   };
@@ -138,6 +147,8 @@ export function Batch({
             ，撤销一次整批退回。
             {found.left > 0 &&
               `另有 ${found.left} 条不在里面：位置认不准、在表格里、和别的建议改同一处，或者同一组的没有列全，请一条条看。`}
+            {found.unseen > 0 &&
+              `其中 ${found.unseen} 条换上去的字里有原件里看不见的，要单独看。`}
           </p>
           <Lines model={model} marks={found.take} />
           <button
@@ -163,6 +174,7 @@ export function Group({ model, review }: { model: Model; review: Review }) {
   const close = () => model.set({ review: undefined });
   const open = members.filter((one) => one.state === "open");
   const cannot = open.some((one) => blocked(model, one));
+  const unseen = open.some((one) => one.hidden);
   const { size } = mark.bundle!;
   // 一组要么一起办，列不全就不让办：写进去的不能有没看到的。
   const short = open.length !== size;
@@ -174,6 +186,7 @@ export function Group({ model, review }: { model: Model; review: Review }) {
     const done = await model.change(
       () => decisions([mark], "accepted", () => applied),
       open,
+      { verb: "accepted" },
     );
     if (!done) return model.review(mark, applied);
     // 写成了，卡片里那份写好的才用不着了。
@@ -201,7 +214,9 @@ export function Group({ model, review }: { model: Model; review: Review }) {
       )}
       {cannot && (
         <p class="ai7-card-flag">
-          其中有位置认不准或在表格里的，整组接受不了。
+          {unseen
+            ? "换上去的字里有原件里看不见的，下面标出来了，整组接受不了。想照着改，就自己在稿件里改，再把这一组拒绝掉。"
+            : "其中有位置认不准或在表格里的，整组接受不了。"}
         </p>
       )}
       <Lines model={model} marks={open} written={written} />

@@ -1,0 +1,218 @@
+{
+  "id": "openai",
+  "display_name": "OpenAI 官方",
+  "site": "不分站",
+  "credential": "openai",
+  "billing": { "mode": "按量", "src": ["astra", "errors"] },
+  "terms": { "url": "https://openai.com/policies/services-agreement/", "src": ["terms"] },
+  "note": "按用量计费，和 ChatGPT 订阅是两笔账。一次送入超过约 27 万个计费单位时，整单单价更高。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://api.openai.com/v1",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_completion_tokens",
+      "cache": { "mode": "两者", "marker": "prompt_cache_breakpoint" },
+      "usage": {
+        "fresh": ["prompt_tokens", "-prompt_tokens_details.cached_tokens"],
+        "cache_read": ["prompt_tokens_details.cached_tokens"],
+        "output": ["completion_tokens"],
+        "thinking": ["completion_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
+        "rate_limit": [
+          { "status": 429, "field": "error.code", "equals": "rate_limit_exceeded", "needs_wait": true },
+          { "status": 429, "field": "error.code", "equals": "slow_down" }
+        ],
+        "balance": [{"status": 429, "field": "error.code", "equals": "credit_balance_exhausted"}],
+        "window": [
+          { "status": 429, "field": "error.code", "equals": "organization_spend_limit_exceeded" },
+          { "status": 429, "field": "error.code", "equals": "project_spend_limit_exceeded" },
+          { "status": 429, "field": "error.code", "equals": "api_key_spend_limit_exceeded" },
+          { "status": 429, "field": "error.code", "equals": "organization_usage_limit_exceeded" }
+        ],
+        "context_too_long": [{"status": 400, "field": "error.code", "equals": "context_length_exceeded"}]
+      },
+      "src": ["chat", "cache", "errors", "limits", "list"]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://api.openai.com/v1",
+      "auth": { "header": "authorization", "prefix": "Bearer " },
+      "headers": [],
+      "output_limit_field": "max_output_tokens",
+      "web_search_tool": { "type": "web_search" },
+      "cache": { "mode": "两者", "marker": "prompt_cache_breakpoint" },
+      "usage": {
+        "fresh": ["input_tokens", "-input_tokens_details.cached_tokens"],
+        "cache_read": ["input_tokens_details.cached_tokens"],
+        "output": ["output_tokens"],
+        "thinking": ["output_tokens_details.reasoning_tokens"]
+      },
+      "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
+        "rate_limit": [
+          { "status": 429, "field": "error.code", "equals": "rate_limit_exceeded", "needs_wait": true },
+          { "status": 429, "field": "error.code", "equals": "slow_down" }
+        ],
+        "balance": [{"status": 429, "field": "error.code", "equals": "credit_balance_exhausted"}],
+        "window": [
+          { "status": 429, "field": "error.code", "equals": "organization_spend_limit_exceeded" },
+          { "status": 429, "field": "error.code", "equals": "project_spend_limit_exceeded" },
+          { "status": 429, "field": "error.code", "equals": "api_key_spend_limit_exceeded" },
+          { "status": 429, "field": "error.code", "equals": "organization_usage_limit_exceeded" }
+        ],
+        "context_too_long": [{"status": 400, "field": "error.code", "equals": "context_length_exceeded"}]
+      },
+      "src": ["reasoning", "cache", "errors", "limits", "list", "web"]
+    }
+  ],
+  "models": [
+    {
+      "id": "gpt-6.3-astra",
+      "display_name": "GPT-6.3 Astra",
+      "formats": ["ChatCompletions", "Responses"],
+      "context_tokens": 1050000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "medium", "high", "xhigh"],
+          "default": "medium"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["low", "medium", "high", "xhigh", "max"],
+          "default": "medium"
+        }
+      ],
+      "tools": ["Responses"],
+      "web_search": ["Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["astra", "models", "reasoning", "cache"]
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "display_name": "GPT-6.2 Sol",
+      "formats": ["ChatCompletions", "Responses"],
+      "context_tokens": 1050000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["low", "medium", "high", "xhigh", "max"],
+          "default": "未知"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["low", "medium", "high", "xhigh", "max"],
+          "default": "未知"
+        }
+      ],
+      "tools": ["Responses"],
+      "web_search": ["Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["sol", "models", "reasoning", "cache", "changelog"]
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "display_name": "GPT-6.1 Terra",
+      "formats": ["ChatCompletions", "Responses"],
+      "context_tokens": 1050000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["none", "low", "medium", "high", "xhigh", "max"],
+          "default": "medium"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["none", "low", "medium", "high", "xhigh", "max"],
+          "default": "medium"
+        }
+      ],
+      "tools": ["Responses"],
+      "web_search": ["Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["terra", "models", "reasoning", "cache"]
+    },
+    {
+      "id": "gpt-6-luna",
+      "display_name": "GPT-6 Luna",
+      "formats": ["ChatCompletions", "Responses"],
+      "context_tokens": 1050000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": ["none", "low", "medium", "high", "xhigh", "max"],
+          "default": "medium"
+        },
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": ["none", "low", "medium", "high", "xhigh", "max"],
+          "default": "medium"
+        }
+      ],
+      "tools": ["Responses"],
+      "web_search": ["Responses"],
+      "cache_min_tokens": 1024,
+      "legacy": false,
+      "src": ["luna", "models", "reasoning", "cache"]
+    }
+  ],
+  "model_list": { "url": "https://api.openai.com/v1/models", "format": "ChatCompletions", "src": ["list"] },
+  "balance": { "url": "厂商未提供", "src": ["errors", "costs"] },
+  "sources": {
+    "models": { "url": "https://developers.openai.com/api/docs/models", "read": "2026-12-27" },
+    "astra": { "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra", "read": "2026-12-27" },
+    "sol": { "url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol", "read": "2026-12-27" },
+    "terra": { "url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra", "read": "2026-12-27" },
+    "luna": { "url": "https://developers.openai.com/api/docs/models/gpt-6-luna", "read": "2026-12-27" },
+    "reasoning": { "url": "https://developers.openai.com/api/docs/guides/reasoning", "read": "2026-12-27" },
+    "selection": { "url": "https://developers.openai.com/api/docs/guides/model-selection", "read": "2026-12-27" },
+    "cache": { "url": "https://developers.openai.com/api/docs/guides/prompt-caching", "read": "2026-12-27" },
+    "errors": { "url": "https://developers.openai.com/api/docs/guides/error-codes", "read": "2026-12-27" },
+    "limits": { "url": "https://developers.openai.com/api/docs/guides/rate-limits", "read": "2026-12-27" },
+    "chat": {
+      "url": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create",
+      "read": "2026-12-27"
+    },
+    "list": {
+      "url": "https://developers.openai.com/api/reference/resources/models/methods/list",
+      "read": "2026-12-27"
+    },
+    "costs": {
+      "url": "https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs/",
+      "read": "2026-12-27"
+    },
+    "web": { "url": "https://developers.openai.com/api/docs/guides/tools-web-search", "read": "2026-12-27" },
+    "changelog": { "url": "https://developers.openai.com/api/docs/changelog", "read": "2026-12-27" },
+    "terms": { "url": "https://openai.com/policies/services-agreement/", "read": "2026-12-27" }
+  },
+  "unknown": {
+    "/models/1/effort/0/default": {
+      "pages": ["sol", "reasoning", "models", "selection"],
+      "note": "只建议从 medium 起步，没写不填时用哪档"
+    },
+    "/models/1/effort/1/default": {
+      "pages": ["sol", "reasoning", "models", "selection"],
+      "note": "只建议从 medium 起步，没写不填时用哪档"
+    }
+  }
+}

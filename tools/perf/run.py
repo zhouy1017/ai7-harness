@@ -23,12 +23,12 @@ import time
 from pathlib import Path
 
 import service
+from budgets import BUDGETS
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.stderr.reconfigure(encoding="utf-8")
 ROOT = Path(__file__).resolve().parents[2]
 CHECK = "快慢和内存"
-BUDGETS = json.loads((Path(__file__).parent / "budgets.json").read_text(encoding="utf-8"))
 
 # 驱动把每本书写成一句话。认不出来就算没量成，不能当成没超。
 NUMBER = r"([\d.]+)"

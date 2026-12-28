@@ -5,9 +5,11 @@ import _gov as g
 
 
 def own_entry(allowed: list[str], path: str) -> bool:
-    """整个包都归这个任务时，包的入口 `lib.rs` 不算热点：并发任务的写路径零交集，没有别人会改它。"""
+    """整个包或整个 `src` 都归这个任务时，包的入口 `lib.rs` 不算热点：并发任务的写路径零交集，没有别人会改它。"""
     parts = path.split("/")
-    return len(parts) == 4 and parts[0] == "crates" and parts[2:] == ["src", "lib.rs"] and f"crates/{parts[1]}/**" in allowed
+    if len(parts) != 4 or parts[0] != "crates" or parts[2:] != ["src", "lib.rs"]:
+        return False
+    return f"crates/{parts[1]}/**" in allowed or f"crates/{parts[1]}/src/**" in allowed
 
 
 def main() -> int:

@@ -1,17 +1,23 @@
 //! 标记：加、处置、批量、重发。
 
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
+use ai7_docx::{export::ExportOptions, import::RevisionChoice};
 use ai7_manuscript::paragraphs::Paragraph;
 use ai7_marks::{FromWord, Hidden};
 use ai7_protocol::{
     error::{ErrorKind, MarkRefused, ServiceError, WriteIdReused},
     ids::*,
-    message::{Area, Call, DataVersion, EventBody, ServerMessage, ServiceEvent, WriteReceipt},
+    message::{
+        Area, Call, DataVersion, EventBody, FileAccess, ServerMessage, ServiceEvent, WriteReceipt,
+    },
     ops::{
-        ReadData, ReadOp, WriteOp,
+        ActData, ActOp, ReadData, ReadOp, WriteOp,
+        export::{ExportWord, PreviewExport},
         import::HiddenWhy,
-        manuscript::{CommitEdit, EditChange, Part, ReadParagraphs, TextChange},
+        manuscript::{
+            Anchor, Anchored, CommitEdit, EditChange, Half, Part, ReadParagraphs, TextChange,
+        },
         marks::*,
     },
     page::Page,
@@ -20,8 +26,16 @@ use ai7_protocol::{
 use ai7_store::{not_written, queue::Write};
 use rusqlite::Connection;
 
-use super::support::{Client, options};
-use crate::manuscript::Fixture;
+use super::support::{Client, choose, options};
+use crate::{
+    manuscript::Fixture,
+    word_export::{
+        Book,
+        library::stock,
+        make::{docx, para, run},
+        reader::{parse, unzip},
+    },
+};
 
 #[tokio::test]
 async fn a_missing_manuscript_is_said_so() {
@@ -567,6 +581,53 @@ async fn the_same_id_with_other_words_is_refused_without_blocking_the_next_save(
     desk.client.close().await;
 }
 
+/// 有看不见的字的建议转成批注，再转回来：字一样，看不见的几处跟着回来，仍接受不了；字不一样的不收，编辑看不出
+/// 里面有几个原来看不见。
+#[tokio::test]
+async fn hidden_words_are_remembered_through_a_comment() {
+    let mark = MarkId::random();
+    let mut desk = Desk::with(&["秋夜的后园"], |write, manuscript, paragraphs| {
+        old_suggestion(write, manuscript, paragraphs[0], mark)?;
+        let hidden = vec![Hidden {
+            start: 0,
+            end: 1,
+            why: HiddenWhy::Hidden,
+        }];
+        let from = FromWord {
+            imported: None,
+            hidden,
+        };
+        ai7_marks::set_from_word(write, manuscript, &[(mark, from)])
+    })
+    .await;
+    let refused = ErrorKind::MarkRefused(MarkRefused::HiddenText);
+    let before = desk.all().await;
+    assert!(before[0].hidden.is_some());
+    let remark = MarkChange::Rewrite {
+        mark,
+        kind: MarkKind::Comment,
+        replacement: None,
+        body: Some("这里要不要改".into()),
+    };
+    desk.change(vec![remark]).await.unwrap();
+    let comment = desk.all().await;
+    assert_eq!(
+        (&comment[0].replacement, &comment[0].hidden),
+        (&None, &None)
+    );
+    for words in ["院子。", "院", ""] {
+        let error = desk.change(vec![rewrite(mark, words)]).await.unwrap_err();
+        assert_eq!((error.kind, error.retryable), (refused.clone(), false));
+    }
+    assert_eq!(desk.all().await, comment);
+    desk.change(vec![rewrite(mark, "院子")]).await.unwrap();
+    assert_eq!(desk.all().await, before);
+    let accepted = desk.change(vec![decide(mark, MarkState::Accepted)]).await;
+    assert_eq!(accepted.unwrap_err().kind, refused);
+    assert_eq!(desk.words().await.0, ["秋夜的后园"]);
+    desk.client.close().await;
+}
+
 /// 换上去的字里有原来就看不见的：接受了它们会露出来，所以不接受，一个字、一条记录也不写。
 /// 改过再接受、先改写再接受都一样：没动到的那几个字还在里面，编辑不知道它们原来看不见。
 #[tokio::test]
@@ -589,6 +650,19 @@ async fn hidden_words_never_turn_into_plain_ones() {
     let plain = suggestion(desk.at(0, 0, 2), "冬夜");
     desk.add(vec![plain.clone()]).await.unwrap();
     let before = (desk.words().await, desk.all().await);
+    // 接受以前就说得出是哪几个字、怎么藏的；没有的那一项不带。
+    let told: Vec<_> = before.1.iter().map(|one| one.hidden.clone()).collect();
+    let words = HiddenWords {
+        start: 1,
+        end: 2,
+        why: HiddenWhy::SameColour,
+    };
+    assert_eq!(told, [None, Some(vec![words])]);
+    assert!(
+        !serde_json::to_string(&before.1[0])
+            .unwrap()
+            .contains("hidden")
+    );
     let hidden = ErrorKind::MarkRefused(MarkRefused::HiddenText);
     let applying = |text: &str| MarkChange::Decide {
         decision: DecisionId::random(),
@@ -623,4 +697,124 @@ async fn hidden_words_never_turn_into_plain_ones() {
         .unwrap();
     assert_eq!(desk.words().await.0, ["很冷的秋夜的后园"]);
     desk.client.close().await;
+}
+
+/// 这份 Word 里每一段的字，和是不是设成了隐藏。挨着的、一样的接成一截。
+fn hidden_or_not(word: &[u8]) -> Vec<Vec<(String, bool)>> {
+    let body = parse(&unzip(word)["word/document.xml"]);
+    let paragraph = |one: &crate::word_export::reader::Node| {
+        let mut pieces: Vec<(String, bool)> = Vec::new();
+        for run in one.every("w:r") {
+            let text: String = run.every("w:t").iter().map(|one| &*one.text).collect();
+            let hidden = !run.every("w:vanish").is_empty();
+            match pieces.last_mut() {
+                Some(last) if last.1 == hidden => last.0 += &text,
+                _ => pieces.push((text, hidden)),
+            }
+        }
+        pieces
+    };
+    body.every("w:p").into_iter().map(paragraph).collect()
+}
+
+/// 藏着的字从中间拆成两段，再并回去：稿面上一直标着，导出来也一直藏着，一个字也没有悄悄变成看得见的。
+#[tokio::test]
+async fn hidden_words_cut_in_two_stay_hidden_in_word() {
+    let secret = "<w:r><w:rPr><w:vanish/></w:rPr><w:t>不可外传</w:t></w:r>";
+    let body = para(&format!("{}{secret}{}", run("看得见"), run("末了。")));
+    let mut book = Book::open(docx(&body, &[]), RevisionChoice::IntoText);
+    let why = HiddenWhy::Hidden;
+    book.paragraphs[0].anchors = vec![Anchor {
+        at: 3,
+        what: Anchored::Hidden { end: 7, why },
+    }];
+    let library = stock(&book);
+    let (front, rear) = (book.paragraphs[0].id, ParagraphId::random());
+    let split = EditChange::Split {
+        paragraph: front,
+        at: 5,
+        new: rear,
+        kept: Half::Front,
+        before_anchors: false,
+    };
+    let merge = EditChange::Merge {
+        front,
+        rear,
+        kept: Half::Front,
+    };
+    let two: &[&[_]] = &[
+        &[("看得见", false), ("不可", true)],
+        &[("外传", true), ("末了。", false)],
+    ];
+    let one: &[&[_]] = &[&[("看得见", false), ("不可外传", true), ("末了。", false)]];
+    let steps = [
+        ("拆开", split, two, vec![(3, 5), (0, 2)]),
+        ("并回去", merge, one, vec![(3, 7)]),
+    ];
+    let mut client = Client::open(options(&library.dir)).await;
+    let paragraphs = || {
+        ReadOp::Paragraphs(ReadParagraphs {
+            manuscript: library.manuscript,
+            part: Part::Body,
+            skip: 0,
+        })
+    };
+    for (what, edit, words, places) in steps {
+        let (_, base) = client.read_at(paragraphs()).await.unwrap();
+        let edit = WriteOp::CommitEdit(CommitEdit {
+            manuscript: library.manuscript,
+            base,
+            intent: IntentId::random(),
+            changes: vec![edit],
+        });
+        client.write(WriteId::random(), edit).await.unwrap();
+        let Ok(ReadData::Paragraphs(page)) = client.read(paragraphs()).await else {
+            panic!("应当读到段落");
+        };
+        let anchors = page.paragraphs.iter().flat_map(|one| &one.anchors);
+        let marked: Vec<_> = anchors
+            .filter_map(|one| match one.what {
+                Anchored::Hidden { end, why } => Some(((one.at, end), why)),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = places.into_iter().map(|at| (at, why)).collect();
+        assert_eq!(marked, expected, "{what}");
+
+        for (nth, options) in [ExportOptions::CLEAN, ExportOptions::default()]
+            .into_iter()
+            .enumerate()
+        {
+            let look = ActOp::ExportPreview(PreviewExport {
+                manuscript: library.manuscript,
+                version: None,
+                options,
+            });
+            let Ok(ActData::ExportPreview(seen)) = client.act(look).await else {
+                panic!("应当先看得到");
+            };
+            let to = library.out.join(format!("{what}{nth}.docx"));
+            let export = ActOp::ExportWord(ExportWord {
+                export: ExportId::random(),
+                manuscript: library.manuscript,
+                version: None,
+                to: choose(&mut client, &to, FileAccess::Write).await,
+                options,
+                seen: seen.number,
+                utc_offset: 0,
+            });
+            client.act(export).await.unwrap();
+            let found = hidden_or_not(&fs::read(&to).unwrap());
+            let found: Vec<Vec<_>> = found
+                .iter()
+                .map(|one| {
+                    one.iter()
+                        .map(|(text, hidden)| (&**text, *hidden))
+                        .collect()
+                })
+                .collect();
+            assert_eq!(found, words, "{what}，第 {nth} 种导出");
+        }
+    }
+    client.close().await;
 }

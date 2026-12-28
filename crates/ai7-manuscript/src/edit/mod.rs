@@ -28,9 +28,9 @@
 //! # 原样退回
 //!
 //! 日志里的每件事都照做、反着做同一套（`step`），做以前核对稿件正是该有的样子。
-//! 有些改动会把两处锚点挤到一起，或者截短一个域（看不见的字也一样），反着做分不出原来各在哪里；
+//! 有些改动会把两处锚点挤到一起，截短一个域，或者把看不见的字拆成两截，反着做分不出原来各在哪里；
 //! 这时先另记一件 `attrs`，把锚点挪到反着做也分得出的地方，再改字。加的字要写在注号前面的，加好以后
-//! 也另记一件，把注号挪到后面，退的时候不用知道光标在哪一边。
+//! 也另记一件，把注号挪到后面，退的时候不用知道光标在哪一边；并段接上的两截看不见的字也这样记。
 
 mod find;
 mod history;
@@ -251,15 +251,29 @@ fn plan(
                 other: *new,
                 before_anchors: *before_anchors,
             };
-            // 跨过接缝的域和看不见的字截到接缝为止。停在接缝上的，归前一半的排在前面：并回去就是这个次序。
+            // 跨过接缝的域截到接缝为止；看不见的字两半都还标着，不然后一半就成了看得见的普通字。
+            // 停在接缝上的，归前一半的排在前面：并回去就是这个次序。
             let mut steps = rearranged(&whole, |anchors| {
-                for anchor in anchors.iter_mut() {
+                let mut both = Vec::with_capacity(anchors.len());
+                for mut anchor in anchors.drain(..) {
+                    let mut left = None;
                     if anchor.at < *at
                         && let Some(end) = end_of(&mut anchor.what)
+                        && *end > *at
                     {
-                        *end = (*end).min(*at);
+                        left = Some(std::mem::replace(end, *at));
                     }
+                    let rear = match (left, &anchor.what) {
+                        (Some(end), Anchored::Hidden { why, .. }) => {
+                            let what = Anchored::Hidden { end, why: *why };
+                            Some(Anchor { at: *at, what })
+                        }
+                        _ => None,
+                    };
+                    both.push(anchor);
+                    both.extend(rear);
                 }
+                *anchors = both;
                 anchors.sort_by_key(|anchor| (anchor.at, !joint.in_front(anchor)));
             })?;
             steps.push(Step::Split(joint));
@@ -461,14 +475,39 @@ fn plan_merge(
     if !front.anchors()?.is_empty() || !rear.anchors()?.is_empty() {
         steps.extend(rearranged(whole, |_| ())?);
     }
-    steps.push(Step::Merge(Joint {
+    let joint = Joint {
         at: utf16_len(&front.text),
         kept,
         whole: whole.id,
         other: other.id,
         before_anchors: false,
-    }));
+    };
+    steps.push(Step::Merge(joint));
+    // 并好以后另记一件：撤销并段时，两半的锚点要分得开。
+    let merged = step::merged(front, rear, joint)?;
+    steps.extend(rearranged(&merged, |anchors| rejoin(anchors, joint.at))?);
     Ok(steps)
+}
+
+/// 看不见的字被拆成两截的，并回来接成一截。前一截到接缝为止、后一截从接缝开始，藏法又一样的才接。
+fn rejoin(anchors: &mut Vec<Anchor>, seam: u32) {
+    let mut nth = 0;
+    while nth < anchors.len() {
+        let one = &anchors[nth];
+        if let Anchored::Hidden { end, why } = one.what
+            && one.at < seam
+            && end == seam
+            && let Some(rear) = anchors.iter().position(|other| {
+                other.at == seam
+                    && matches!(other.what, Anchored::Hidden { end, why: same }
+                        if end > seam && same == why)
+            })
+        {
+            // 后一截总在它后面，拿走了不挪它的位置。
+            anchors[nth].what = anchors.remove(rear).what;
+        }
+        nth += 1;
+    }
 }
 
 /// 从 `opens` 开始的那一章，改从 `last` 的下一段开始，名字留着。下一段自己就开着一章的，这一章没有内容了。

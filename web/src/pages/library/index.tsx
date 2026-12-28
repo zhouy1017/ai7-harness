@@ -7,7 +7,6 @@ import { LegacyOffer } from "../../features/data";
 import { useApp, useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
-import { randomId } from "../../transport/id";
 import { ImportPage } from "../import";
 import { Book, NewBook } from "./book";
 import { Find } from "./find";
@@ -15,6 +14,8 @@ import "./library.css";
 import { booksOp, Pages, type Query } from "./list";
 import { Package } from "./package";
 import { packageSession } from "./session";
+import { WhyShut } from "./shut";
+import { useSureWrite } from "./sureWrite";
 import { Unlisted } from "./unlisted";
 import { STAGES, when } from "./words";
 
@@ -57,9 +58,7 @@ export function LibraryPage() {
   if (useStore(app.operations.system)?.data === "unavailable") {
     return (
       <div class="ai7-sheet ai7-library">
-        <p class="ai7-attention">
-          书库现在打不开，导入、新建、恢复和合并都做不了。
-        </p>
+        <WhyShut cannot="书库现在打不开，导入、新建、恢复和合并都做不了。" />
       </div>
     );
   }
@@ -129,21 +128,18 @@ function Books({
   // 只为知道书库是不是空的；和下面列表要的是同一份，只问一次。
   const { value, version } = useRead(op);
 
+  const sure = useSureWrite();
   const bringBack = async (book: BookSummary): Promise<void> => {
-    try {
-      const params = {
-        base: version!,
-        book: book.id,
-        shelf: "in_use",
-      } as const;
-      await app.client.write(
-        { name: "library.shelve_book", params },
-        randomId(),
-      );
-      app.cache.changed("catalog");
-    } catch (caught) {
-      app.fail(caught, { refresh_compare: () => app.cache.changed("catalog") });
-    }
+    const params = { base: version!, book: book.id, shelf: "in_use" } as const;
+    const catalog = () => app.cache.changed("catalog");
+    await sure.write(
+      { name: "library.shelve_book", params },
+      {
+        done: catalog,
+        failed: (caught) => app.fail(caught, { refresh_compare: catalog }),
+        unsure: `还不知道《${book.info.title}》找回来了没有。看看书库里有没有它。`,
+      },
+    );
   };
 
   const row = (book: BookSummary) => {
@@ -258,10 +254,15 @@ function Into({ book, onBack }: { book: BookId; onBack: () => void }) {
       </button>
       {error && !first && <ReadFailed op={op} error={error} />}
       {first && first.paragraphs === 0 && (
-        <ImportPage into={first} key={first.id} />
+        <ImportPage into={first} key={first.id} onOtherBook={onBack} />
       )}
       {first && first.paragraphs !== 0 && (
-        <p>《{first.info.title}》已经有稿件了。</p>
+        <p>
+          《{first.info.title}》已经有稿件了。{" "}
+          <button type="button" onClick={onBack}>
+            重新选一本
+          </button>
+        </p>
       )}
     </>
   );

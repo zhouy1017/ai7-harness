@@ -15,10 +15,12 @@ use super::*;
 
 /// 故意弄坏撤销里的几处规矩，每一处都至少有一个抓得到。
 const UNDO_SEEDS: [u64; 4] = [103, 205, 506, 606];
+/// 这几个种子多半在看不见的字中间拆，再并回来。
+const HIDING_SEEDS: [u64; 2] = [223, 224];
 /// 每个种子几部小稿件。再多也没有抓到新的，只是更慢。
 const BOOKS: usize = 4;
 const TRIALS: usize = 14;
-const CARRY_SEED: u64 = 201_002;
+const CARRY_SEED: u64 = 223_004;
 
 /// SplitMix64。同一个种子在哪台机器上都是同一串数。
 struct Random(u64);
@@ -105,6 +107,7 @@ impl Random {
                     1 => Anchored::Image {
                         source,
                         original: self.uuid().parse::<SourceId>().unwrap(),
+                        nth: Some(nth as u32),
                     },
                     // 看不见的字和域走法一样，两种轮着来。
                     2 if nth % 2 == 1 => Anchored::Hidden {
@@ -112,7 +115,11 @@ impl Random {
                         why: HiddenWhy::Hidden,
                     },
                     2 => Anchored::Field { end },
-                    _ => Anchored::Other { source },
+                    _ => Anchored::Other {
+                        source,
+                        original: Some(self.uuid().parse::<SourceId>().unwrap()),
+                        nth: Some(nth as u32),
+                    },
                 };
                 Anchor { at, what }
             })
@@ -225,6 +232,53 @@ impl Random {
             .collect()
     }
 
+    /// 从看不见的字中间拆开，或者把拆开的两截并回去。没有这样的地方就没有。
+    fn through_hidden(&mut self, all: &[Paragraph]) -> Option<EditChange> {
+        let hidden = |one: &Paragraph| -> Vec<(u32, u32)> {
+            let anchors = one.anchors().unwrap().into_iter();
+            let covered = anchors.filter_map(|anchor| match anchor.what {
+                Anchored::Hidden { end, .. } if end > anchor.at => Some((anchor.at, end)),
+                _ => None,
+            });
+            covered.collect()
+        };
+        let free: Vec<_> = all
+            .iter()
+            .map(|one| one.cell().unwrap().is_none().then(|| hidden(one)))
+            .collect();
+        let halves = (1..all.len()).filter(|&nth| {
+            let (Some(front), Some(rear)) = (&free[nth - 1], &free[nth]) else {
+                return false;
+            };
+            let seam = ai7_text::utf16_len(&all[nth - 1].text);
+            front.iter().any(|one| one.1 == seam) && rear.iter().any(|one| one.0 == 0)
+        });
+        let halves: Vec<_> = halves.collect();
+        if !halves.is_empty() && self.one_in(2) {
+            let nth = halves[self.below(halves.len())];
+            return Some(merge(all[nth - 1].id, all[nth].id, self.half()));
+        }
+        let mut inside = Vec::new();
+        for (one, covered) in all.iter().zip(&free) {
+            let mut at = 0;
+            for letter in one.text.chars() {
+                at += letter.len_utf16() as u32;
+                let covered = covered.iter().flatten();
+                if { covered }.any(|&(start, end)| start < at && at < end) {
+                    inside.push((one.id, at));
+                }
+            }
+        }
+        let &(paragraph, at) = inside.get(self.below(inside.len()))?;
+        Some(EditChange::Split {
+            paragraph,
+            at,
+            new: self.id(),
+            kept: self.half(),
+            before_anchors: self.one_in(2),
+        })
+    }
+
     /// 随便改一处。可能用不上，那就该整个被拒。
     fn change(&mut self, all: &[Paragraph]) -> EditChange {
         let nth = self.below(all.len());
@@ -282,9 +336,10 @@ fn assert_same(now: &Everything, then: &Everything) {
 /// 随便改、随便撤、随便重做，每退一步都和当时一样不差：文字、锚点、章、标记。
 ///
 /// 撤和重做对着一叠存下的样子核对；用不上的改动被拒以后，稿件一样不动。
-fn undone_and_redone(seed: u64) {
+fn undone_and_redone(seed: u64, hiding: bool) {
     let mut random = Random(seed);
     let (mut steps, mut undos, mut refused) = (0, 0, 0);
+    let (mut cut, mut joined) = (0, 0);
     for _ in 0..BOOKS {
         let book = Book::new(&random.manuscript(14));
         let start = book.everything().paragraphs;
@@ -305,7 +360,20 @@ fn undone_and_redone(seed: u64) {
                     let mut committed = false;
                     for _ in 0..=random.below(3) {
                         let all = book.everything().paragraphs;
-                        let changes = random.changes(&all);
+                        let through = if hiding && random.one_in(2) {
+                            random.through_hidden(&all)
+                        } else {
+                            None
+                        };
+                        match &through {
+                            Some(EditChange::Split { .. }) => cut += 1,
+                            Some(_) => joined += 1,
+                            None => (),
+                        }
+                        let changes = match through {
+                            Some(change) => vec![change],
+                            None => random.changes(&all),
+                        };
                         let before = book.everything();
                         match book.commit(intent, changes) {
                             Ok(_) => committed = true,
@@ -347,6 +415,7 @@ fn undone_and_redone(seed: u64) {
         steps > 60 && undos > 30 && refused > 5,
         "{steps} {undos} {refused}"
     );
+    assert!(!hiding || (cut > 10 && joined > 10), "{cut} {joined}");
 }
 
 /// 越过后来的几步，撤前面的一步：要么整步退掉，再重做就和没有撤过一样；要么说动过了，一样不动。
@@ -393,7 +462,10 @@ fn undone_out_of_turn(seed: u64) {
 fn any_sequence_can_be_undone_and_redone_exactly() {
     thread::scope(|scope| {
         for seed in UNDO_SEEDS {
-            scope.spawn(move || undone_and_redone(seed));
+            scope.spawn(move || undone_and_redone(seed, false));
+        }
+        for seed in HIDING_SEEDS {
+            scope.spawn(move || undone_and_redone(seed, true));
         }
     });
 }
@@ -429,9 +501,24 @@ fn the_front_end_checks_itself_against_these_positions() {
     let apart = Book::new(&start);
     let mut rounds = Vec::new();
     let mut kinds = HashMap::new();
+    let (mut cut, mut joined) = (0, 0);
     while rounds.len() < 200 {
         let all = book.everything().paragraphs;
-        let changes = random.changes(&all);
+        // 每几轮专门在看不见的字中间拆一回，或者并回来：随手抽的，两百轮里一次也碰不上。
+        let through = if rounds.len() % 5 == 4 {
+            random.through_hidden(&all)
+        } else {
+            None
+        };
+        match &through {
+            Some(EditChange::Split { .. }) => cut += 1,
+            Some(_) => joined += 1,
+            None => (),
+        }
+        let changes = match through {
+            Some(change) => vec![change],
+            None => random.changes(&all),
+        };
         let asked: Vec<_> = (0..6)
             .map(|_| {
                 let one = &all[random.below(all.len())];
@@ -468,6 +555,7 @@ fn the_front_end_checks_itself_against_these_positions() {
     // 每一种都要抽到，不然对拍有空子。
     assert_eq!(kinds.len(), 8, "{kinds:?}");
     assert!(kinds.values().all(|count| *count > 2), "{kinds:?}");
+    assert!(cut > 5 && joined > 5, "拆 {cut} 回，并 {joined} 回");
     let answer = json!({
         "seed": CARRY_SEED,
         "start": start.iter().map(shown).collect::<Vec<_>>(),

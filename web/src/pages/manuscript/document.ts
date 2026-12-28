@@ -366,9 +366,12 @@ export function apply(
       for (const one of old) {
         const stays = one.at === seam ? stopsInFront(one) : one.at < seam;
         if (!stays) rear.push(one);
-        else if (!covers(one)) front.push(one);
-        // 跨过接缝的截到接缝为止。
-        else front.push({ ...one, end: Math.min(one.end, seam) });
+        else if (!covers(one) || one.end <= seam) front.push(one);
+        else {
+          // 跨过接缝的域截到接缝为止；看不见的字两半都还标着，不然后一半就成了看得见的普通字。
+          front.push({ ...one, end: seam });
+          if (one.what === "hidden") rear.push({ ...one, at: seam });
+        }
       }
       put(anchors, kept === "front" ? paragraph : id, front);
       const moved = shifted(rear, (spot) => spot - seam);
@@ -394,10 +397,11 @@ export function apply(
           tr.setNodeAttribute(front.position, name, kept.attrs[name]);
         }
       }
-      const all = [
-        ...(anchors.get(change.front) ?? []),
-        ...shifted(anchors.get(change.rear) ?? [], (spot) => spot + seam),
-      ];
+      const all = rejoined(
+        anchors.get(change.front) ?? [],
+        shifted(anchors.get(change.rear) ?? [], (spot) => spot + seam),
+        seam,
+      );
       anchors.delete(change.front);
       anchors.delete(change.rear);
       put(anchors, idOf(kept), all);
@@ -481,7 +485,10 @@ export function moveAnchors(anchors: Anchors, change: TextChange): void {
 export const isSeen = ({ what }: Anchor): boolean =>
   what === "note" || what === "image";
 
-/** 盖着一截字的锚点：域，和原件里看不见的字。两种跟着编辑走的规矩一样，别的只停在一处。 */
+/**
+ * 盖着一截字的锚点：域，和原件里看不见的字。改字时两种的规矩一样，从中间拆开、再并回来时不一样，
+ * 见 `apply`。别的只停在一处。
+ */
 export const covers = (
   one: Anchor,
 ): one is Extract<Anchor, { what: "field" | "hidden" }> =>
@@ -510,6 +517,32 @@ export function anchorsAfter(
     });
   }
   return moved.sort((one, other) => one.at - other.at);
+}
+
+/**
+ * 两段的锚点并到一起。看不见的字被拆成两截的，接成一截：前一截到接缝为止、后一截从接缝开始，藏法又
+ * 一样的才接。
+ */
+function rejoined(
+  front: readonly Anchor[],
+  rear: readonly Anchor[],
+  seam: number,
+): Anchor[] {
+  const left = [...rear];
+  const all = front.map((one) => {
+    if (one.what !== "hidden" || one.at === seam || one.end !== seam) {
+      return one;
+    }
+    const nth = left.findIndex(
+      (other) =>
+        other.what === "hidden" &&
+        other.at === seam &&
+        other.end > seam &&
+        other.why === one.why,
+    );
+    return nth < 0 ? one : { ...left.splice(nth, 1)[0]!, at: one.at };
+  });
+  return [...all, ...left];
 }
 
 function put(anchors: Anchors, id: ParagraphId, all: Anchor[]): void {

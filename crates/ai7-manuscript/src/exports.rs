@@ -6,7 +6,7 @@
 use ai7_protocol::{
     error::{ErrorKind, NotFound, ServiceError},
     ids::{ExportId, ManuscriptId, MarkId, ParagraphId, ReplyId, RoundId, VersionId},
-    message::Area,
+    message::{Area, DataVersion},
     ops::{
         export::ExportOptions,
         versions::{ReadVersions, Version},
@@ -41,8 +41,6 @@ pub struct Subject {
     pub round: Option<Round>,
     /// 那一稿的原件里第几段是哪一段。
     pub origins: Vec<Origin>,
-    /// 存下的一版是什么时候存的，Unix 秒。现在的稿件没有。
-    pub saved_at: Option<i64>,
 }
 
 /// 现在的稿件，或者存下的一版。旧的一版照它所属那一稿的原件写，不照最后一稿的。
@@ -54,14 +52,14 @@ pub fn subject(
     version: Option<VersionId>,
 ) -> Result<Subject, ServiceError> {
     let mut rounds = every(|after| rounds::page(connection, manuscript, after).map(|one| one.0))?;
-    let (paragraphs, round, saved_at) = match version {
-        None => (paragraphs::all(connection, manuscript)?, rounds.pop(), None),
+    let (paragraphs, round) = match version {
+        None => (paragraphs::all(connection, manuscript)?, rounds.pop()),
         Some(version) => {
             let saved = saved(connection, manuscript, version)?;
             let text = every(|after| versions::content(connection, version, after))?;
             let mut rounds = rounds.into_iter();
             let round = rounds.find(|one| Some(one.info.id) == saved.round);
-            (text, round, Some(saved.created_at))
+            (text, round)
         }
     };
     let origins = match &round {
@@ -72,7 +70,6 @@ pub fn subject(
         paragraphs,
         round,
         origins: origins.into_iter().map(|one| one.0).collect(),
-        saved_at,
     })
 }
 
@@ -231,12 +228,15 @@ pub fn record(
 /// 导出的是现在的稿件：同一次写入里先把导出的那些字留成一版（FR-MS-070），账上记的就是它。
 /// 已经有一模一样的一版，就记那一版，不另存。记过的和 [`record`] 一样，什么都不再写。
 ///
-/// `text` 是导出时读到的，不重新读：写文件的时候编辑可能又改过。新留了一版的，“稿次与版本”分区会变。
+/// `text` 是导出时读到的，不重新读：写文件的时候编辑可能又改过。`seen` 是读的时候“正文与结构”分区的版本，
+/// 没有变过的，那时的标记也一起记进那一版，以后导它、恢复它都照记录；变过了，写出去的那些字上标记是什么
+/// 样子已经说不准，不记。新留了一版的，“稿次与版本”分区会变。
 pub fn record_current(
     write: &mut Write<'_>,
     export: &Export,
     entries: &[Entry],
     text: &[Paragraph],
+    seen: DataVersion,
 ) -> Result<Export, ServiceError> {
     if get(write, export.id)?.is_some() {
         return record(write, export, entries);
@@ -244,6 +244,10 @@ pub fn record_current(
     let kept = match alike(write, export.manuscript, text)? {
         Some(version) => version,
         None => {
+            let content = match version(write, None, Area::Text)? == seen {
+                true => Content::Current { text: seen },
+                false => Content::Given(text.to_vec()),
+            };
             let new = NewVersion {
                 manuscript: export.manuscript,
                 base: version(write, None, Area::Versions)?,
@@ -256,7 +260,7 @@ pub fn record_current(
                     round: export.round,
                     detail: Map::new(),
                 },
-                content: Content::Given(text.to_vec()),
+                content,
                 created_at: export.at,
             };
             versions::save(write, &new)?;
@@ -550,35 +554,47 @@ mod tests {
             let mut reader = store.read().unwrap();
             subject(&mut reader, manuscript, version).unwrap()
         };
-        let record = |export: &Export, text: &[Paragraph]| {
+        let seen = version(&store.read().unwrap(), None, Area::Text).unwrap();
+        let later = DataVersion(seen.0 + 1);
+        let record = |export: &Export, text: &[Paragraph], seen: DataVersion| {
             let (export, text) = (export.clone(), text.to_vec());
             store
-                .run(move |write| record_current(write, &export, &[], &text))
+                .run(move |write| record_current(write, &export, &[], &text, seen))
                 .unwrap()
+        };
+        // 那一版里有没有记下标记。
+        let marks = |version: Option<VersionId>| -> bool {
+            let sql = "SELECT count(marks) = count(*) FROM version_chapters WHERE version = ?1";
+            let reader = store.read().unwrap();
+            let id = [version.unwrap().to_string()];
+            reader.query_row(sql, id, |row| row.get(0)).unwrap()
         };
         let now = text(None).paragraphs;
         let first = export(manuscript, 5);
-        let kept = record(&first, &now);
+        let kept = record(&first, &now, seen);
+        assert!(marks(kept.version));
         let all = versions_of(&store, manuscript);
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].info.kind, VersionKind::BeforeExport);
         assert_eq!((kept.version, all[0].created_at), (Some(all[0].info.id), 5));
         assert_eq!(text(kept.version).paragraphs, now);
 
-        // 编辑在写文件的时候又改过：留下的是写出去的那些字，不是现在的。
+        // 编辑在写文件的时候又改过：留下的是写出去的那些字，不是现在的。现在的标记不是那些字上的，不记。
         let mut changed = now.clone();
         changed[0].text = "春夜。".into();
-        assert_eq!(record(&first, &changed), kept);
+        assert_eq!(record(&first, &changed, seen), kept);
         assert_eq!(versions_of(&store, manuscript).len(), 1);
-        let second = record(&export(manuscript, 6), &changed);
+        let second = record(&export(manuscript, 6), &changed, later);
         assert_ne!(second.version, kept.version);
+        assert!(!marks(second.version));
         assert_eq!(text(second.version).paragraphs, changed);
         // 字一样，层级不一样，也是另一版。
         let mut level = now.clone();
         level[0].level = 1;
-        assert_ne!(record(&export(manuscript, 7), &level).version, kept.version);
+        let third = record(&export(manuscript, 7), &level, later);
+        assert_ne!(third.version, kept.version);
         assert_eq!(
-            record(&export(manuscript, 8), &now).version,
+            record(&export(manuscript, 8), &now, seen).version,
             kept.version,
             "和早先的一版一样，就记那一版"
         );

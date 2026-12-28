@@ -4,12 +4,15 @@ import re
 import sys
 
 import _gov as g
+from progress_issue import STAGES
 
 FIELDS = {"id", "title", "phase", "execution_mode", "model_tier", "depends_on",
           "allowed_write_paths", "read_only_refs", "acceptance_cmd", "card_path", "status"}
 MODES = {"serial_main", "serial_chain", "parallel_worktree", "serial_integration"}
 TIERS = {"T0_SCRIPT", "T1_FLAGSHIP", "T2_STANDARD", "T3_FAST"}
 STATUS = {"pending", "in_progress", "blocked", "done"}
+# 进度清单认不出的阶段会让整张清单停更
+PHASES = {phase for _, phases in STAGES for phase in phases}
 SECTIONS = ["目标与非目标", "写权限白名单", "只读引用", "硬契约与边界条件", "验收命令", "交付自检"]
 
 
@@ -24,7 +27,7 @@ def analyse(dag: dict) -> tuple[list[str], dict]:
         if tid in tasks:
             err.append(f"{tid}: 编号重复")
         tasks[tid] = t
-        for key, legal in (("execution_mode", MODES), ("model_tier", TIERS), ("status", STATUS)):
+        for key, legal in (("execution_mode", MODES), ("model_tier", TIERS), ("status", STATUS), ("phase", PHASES)):
             if t[key] not in legal:
                 err.append(f"{tid}: {key} 取值非法 {t[key]}")
         if not t["allowed_write_paths"] or not t["acceptance_cmd"].strip():
@@ -109,19 +112,35 @@ def analyse(dag: dict) -> tuple[list[str], dict]:
         if f"tasks/cards/{f.name}" not in known:
             err.append(f"多余的任务卡 {f.name}")
 
-    # 最大可并发宽度：可并发关系下的最大团（分支限界）
-    best: list[str] = []
+    # 最大可并发宽度：先后关系是偏序，互不相干的最大一组等于总数减去二分图最大匹配（Dilworth）
+    after = {i: [j for j in tasks if i in anc[j]] for i in tasks}
+    to_left: dict[str, str] = {}
 
-    def grow(chosen: list[str], cand: list[str]) -> None:
-        nonlocal best
-        if len(chosen) > len(best):
-            best = chosen
-        for k, i in enumerate(cand):
-            if len(chosen) + len(cand) - k <= len(best):
-                return
-            grow(chosen + [i], [j for j in cand[k + 1:] if j in free[i]])
+    def match(i: str, seen: set[str]) -> bool:
+        for j in after[i]:
+            if j not in seen:
+                seen.add(j)
+                if j not in to_left or match(to_left[j], seen):
+                    to_left[j] = i
+                    return True
+        return False
 
-    grow([], sorted(tasks, key=lambda i: -len(free[i])))
+    matched = {i for i in tasks if match(i, set())}
+    # 从没配上的一侧交替走，走得到的左点和走不到的右点合起来就是那一组（König）
+    left_seen, right_seen, stack = set(), set(), [i for i in tasks if i not in set(to_left.values())]
+    while stack:
+        i = stack.pop()
+        if i in left_seen:
+            continue
+        left_seen.add(i)
+        for j in after[i]:
+            if j not in right_seen:
+                right_seen.add(j)
+                if j in to_left:
+                    stack.append(to_left[j])
+    best = [i for i in tasks if i in left_seen and i not in right_seen]
+    if len(best) != len(tasks) - len(matched) or any(b not in free[a] for a, b in itertools.combinations(best, 2)):
+        err.append("最大可并发宽度算错了，查 scripts/validate_dag.py")
     tiers: dict[str, int] = {}
     for t in tasks.values():
         tiers[t["model_tier"]] = tiers.get(t["model_tier"], 0) + 1

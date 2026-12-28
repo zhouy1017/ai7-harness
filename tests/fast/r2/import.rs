@@ -21,14 +21,17 @@ use ai7_marks::{Filter, ImportedKind};
 use ai7_protocol::{
     error::{Cancelled, EditInvalid, ErrorKind, ImportRefused, NotFound, ServiceError},
     ids::*,
-    message::{Area, CancelTarget, EventBody, FileAccess, ServerMessage, ServiceEvent},
+    message::{
+        Area, CancelTarget, DataVersion, EventBody, FileAccess, ServerMessage, ServiceEvent,
+    },
     operation::{OperationEnd, OperationKind, OperationStatus},
     ops::{
-        ActData, ActOp, ReadData, ReadOp,
+        ActData, ActOp, ReadData, ReadOp, WriteOp,
         import::*,
         library::{BookInfo, BookShelf, BookSummary, CreateBook, ReadBook, ReadBooks},
-        manuscript::{Anchor, Anchored, Part},
+        manuscript::{Anchor, Anchored, CommitEdit, EditChange, Part, TextChange},
         marks::{MarkFilter, MarkKind, MarkSource, MarkState},
+        versions::{ReadRestorePreview, RestoreVersion},
     },
 };
 use ai7_store::{queue::DataDir, shelf::Shelf};
@@ -378,6 +381,7 @@ impl Stored {
                     model::Anchor::Image { source } => add(Anchored::Image {
                         source: source.clone(),
                         original: self.source.id,
+                        nth: None,
                     }),
                     model::Anchor::FieldStart => add(Anchored::Field {
                         end: ends.next().unwrap(),
@@ -405,6 +409,8 @@ impl Stored {
                     }
                     model::Anchor::Other { source } => add(Anchored::Other {
                         source: source.clone(),
+                        original: None,
+                        nth: None,
                     }),
                 }
             }
@@ -670,6 +676,117 @@ async fn a_revised_manuscript_goes_in_whole() {
     let built = stored.export(&dir);
     assert!(built.left_out.is_empty() && built.lost.is_empty());
     assert_same_word(&built.bytes, &untouched(original, RevisionChoice::AsMarks));
+}
+
+/// 收稿那一版先存、标记后写，写完要补记进去：条数、位置、处置、原文和进库的一样，记在各自那一章。
+/// 恢复到收稿时照它放回去。没有标记的稿子也算记过，和早先没有记的分得开。
+#[tokio::test]
+async fn the_received_version_records_its_marks() {
+    let dir = ai7_tests::new_data_dir();
+    let mut client = Client::open(options(&dir)).await;
+    let path = fixture("word/revised.docx");
+    let mut books = Vec::new();
+    for choice in [RevisionChoice::AsMarks, RevisionChoice::IntoText] {
+        let preview = open(&mut client, &path).await.unwrap();
+        let asked = new_book(preview.import, "记", choice);
+        books.push(confirm(&mut client, &asked).await.unwrap().book);
+    }
+    client.close().await;
+    let [with, without] = [0, 1].map(|nth| store(&dir, books[nth]));
+    let one = |book: &Connection, sql: &str| -> i64 {
+        let read = book.query_row(sql, [], |row| row.get(0));
+        read.unwrap_or_else(|error| panic!("{error}\n{sql}"))
+    };
+    let recorded = "version_chapters AS c, json_each(c.marks) AS r";
+    let marks = one(&with, "SELECT count(*) FROM marks");
+    assert!(marks > 5);
+    assert_eq!(
+        one(&with, &format!("SELECT count(*) FROM {recorded}")),
+        marks
+    );
+    let same = format!(
+        "SELECT count(*) FROM marks AS m JOIN {recorded} ON r.value ->> '$.mark' = m.id
+         WHERE r.value ->> '$.at.paragraph' = m.paragraph
+           AND r.value ->> '$.at.start' = m.range_start AND r.value ->> '$.at.end' = m.range_end
+           AND r.value ->> '$.state' = m.state AND r.value ->> '$.quote' = m.quote
+           AND (c.place = (SELECT max(place) FROM version_chapters)
+                OR m.paragraph IN (SELECT paragraph FROM chapter_list_items WHERE list = c.list))"
+    );
+    assert_eq!(one(&with, &same), marks);
+    let empty = "SELECT count(*) = sum(marks = '[]') FROM version_chapters";
+    assert_eq!(one(&without, empty), 1);
+}
+
+/// 作者加的字原来在哪两个字中间，收稿时记下了：编辑把那一片整个改写过，恢复到收稿仍放回原处，照样能接受。
+#[tokio::test]
+async fn restoring_the_received_version_puts_an_insertion_back() {
+    let dir = ai7_tests::new_data_dir();
+    let mut client = Client::open(options(&dir)).await;
+    let file = docx(
+        &dir.join("加字.docx"),
+        "<w:p><w:r><w:t>他来</w:t></w:r>\
+         <w:ins w:id=\"1\" w:author=\"甲\"><w:r><w:t>了</w:t></w:r></w:ins>\
+         <w:r><w:t>。海上起了雾，船没有回来。</w:t></w:r></w:p>",
+    );
+    let preview = open(&mut client, &file).await.unwrap();
+    let asked = new_book(preview.import, "加字", RevisionChoice::AsMarks);
+    let receipt = confirm(&mut client, &asked).await.unwrap();
+    let manuscript = receipt.manuscript;
+    let look = || -> (String, u32, bool, String) {
+        let sql = "SELECT p.text, m.range_start, m.placed AND m.range_start = m.range_end, m.state
+                   FROM marks AS m JOIN paragraphs AS p ON p.id = m.paragraph";
+        store(&dir, receipt.book)
+            .query_row(sql, [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+    };
+    let received = look();
+    assert_eq!(received.0, "他来。海上起了雾，船没有回来。");
+    assert_eq!((received.1, received.2, &received.3[..]), (2, true, "open"));
+
+    let (paragraph, version, text): (String, String, i64) = store(&dir, receipt.book)
+        .query_row(
+            "SELECT (SELECT paragraph FROM marks), (SELECT id FROM versions),
+                    (SELECT version FROM partition_versions WHERE area = 'text')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let edit = WriteOp::CommitEdit(CommitEdit {
+        manuscript,
+        base: DataVersion(text as u64),
+        intent: IntentId::random(),
+        changes: vec![EditChange::Text(TextChange {
+            paragraph: paragraph.parse().unwrap(),
+            start: 1,
+            end: 5,
+            text: "走近了，岸边".into(),
+            before_anchors: false,
+        })],
+    });
+    client.write(WriteId::random(), edit).await.unwrap();
+    assert!(!look().2, "加字的地方改写掉了，位置待确认");
+
+    let version = version.parse().unwrap();
+    let ask = ReadRestorePreview {
+        manuscript,
+        version,
+    };
+    let Ok(ReadData::RestorePreview(preview)) = client.read(ReadOp::RestorePreview(ask)).await
+    else {
+        panic!("应当看得到恢复会怎样");
+    };
+    assert_eq!((preview.paragraphs, preview.unplaced), (1, 0));
+    let restore = WriteOp::RestoreVersion(RestoreVersion {
+        manuscript,
+        restore: RestoreId::random(),
+        version,
+        basis: preview.basis,
+    });
+    client.write(WriteId::random(), restore).await.unwrap();
+    assert_eq!(look(), received);
+    client.close().await;
 }
 
 /// 批注上的时间和 Word 里看到的一样：Word 把当地时间写成带 `Z` 的。
@@ -1443,7 +1560,9 @@ async fn a_failure_between_any_two_steps_leaves_no_half_book() {
         "CREATE TRIGGER broken BEFORE INSERT ON original_uses
          WHEN (SELECT count(*) FROM original_uses) > 0 {REFUSE}"
     );
-    for broken in [&register, &first, &second] {
+    // 什么都放好了，只差在书目里露面。
+    let last = format!("CREATE TRIGGER broken BEFORE UPDATE OF state ON books {REFUSE}");
+    for broken in [&register, &first, &second, &last] {
         let dir = ai7_tests::new_data_dir();
         let mut client = Client::open(options(&dir)).await;
         let path = fixture("word-doc/sample.doc");
@@ -1456,6 +1575,9 @@ async fn a_failure_between_any_two_steps_leaves_no_half_book() {
         library.execute_batch("DROP TRIGGER broken").unwrap();
         drop(library);
         confirm(&mut client, &asked).await.unwrap();
+        assert_eq!(listed(&mut client).await.len(), 1);
+        client.close().await;
+        let mut client = Client::open(options(&dir)).await;
         assert_eq!(listed(&mut client).await.len(), 1);
         client.close().await;
     }
@@ -1492,12 +1614,19 @@ async fn a_book_cut_off_before_it_shows_is_finished_on_the_next_start() {
     let path = fixture("word/revised.docx");
     let preview = open(&mut client, &path).await.unwrap();
     let asked = new_book(preview.import, "断", RevisionChoice::AsMarks);
+    // 改的时候没有事，提交的时候才断，写没写成说不准，和正好在那里被杀一样。
     let library = fail(
         &dir,
-        "CREATE TRIGGER broken BEFORE UPDATE OF state ON books
-         BEGIN SELECT RAISE(ABORT, 'x'); END;",
+        "CREATE TABLE there (id PRIMARY KEY);
+         CREATE TABLE here (id REFERENCES there DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER broken AFTER UPDATE OF state ON books
+         BEGIN INSERT INTO here VALUES (1); END;",
     );
-    assert!(confirm(&mut client, &asked).await.is_err());
+    let error = confirm(&mut client, &asked).await.unwrap_err();
+    assert!(
+        matches!(error.kind, ErrorKind::OutcomeUnknown(_)),
+        "{error:?}"
+    );
     assert!(listed(&mut client).await.is_empty());
     client.close().await;
     library.execute_batch("DROP TRIGGER broken").unwrap();

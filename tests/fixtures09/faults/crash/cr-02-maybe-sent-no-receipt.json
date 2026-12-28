@@ -1,0 +1,51 @@
+{
+  "format": "ai7.fault/1",
+  "id": "crash/cr-02-maybe-sent-no-receipt",
+  "category": "三步发送态崩溃",
+  "subcategory": "可能已出站且无回执",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "尝试已写稳‘可能已出站’并发出请求或启动客户端，进程在回执落盘前被强杀。",
+  "input": {
+    "attempt": {
+      "key": "合成-发送键-1",
+      "step": "合成-步骤-1",
+      "process": "p1",
+      "number": 1
+    },
+    "stage_on_disk": {
+      "stage": "maybe_sent"
+    },
+    "sender_is_gone": true,
+    "network_or_process_started": true
+  },
+  "expected": {
+    "summary": "挂起为结果不明：可能已出站且无回执，永不自动盲重发。",
+    "after_restart": "hang_as_unknown",
+    "may_register": false,
+    "can_continue": false,
+    "handling": [
+      "可能已出站且回执未落盘，一律按‘结果不明’挂起。",
+      "服务商支持查询回执的先查；仍不明则永不自动盲重发、不换号、不换轨。",
+      "官方客户端一次尝试记‘内部请求数未知’。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 11 条",
+      "point": "可能已出站写稳后才交网络或启动进程，回执写稳才算第三步。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ⑤",
+      "point": "强杀或无法确认受理归结果不明挂起，永不自动盲重发。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

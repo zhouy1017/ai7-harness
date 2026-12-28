@@ -58,8 +58,10 @@ pub(crate) enum Phase {
 
 #[derive(Debug, Clone)]
 pub(crate) enum Ending {
-    /// 退出了，或者被结束了。握手过的才说得出是哪一个。
-    Gone(Option<Gone>),
+    /// 握过手，后来退出了，或者被结束了。
+    Gone(Gone),
+    /// 没有握手就没了。自己退出的有退出码。
+    NeverUp(Option<i32>),
     /// 两边版本不同，再启动也一样。
     Refused(ServiceError),
 }
@@ -78,6 +80,8 @@ pub(crate) struct Gone {
 pub(crate) enum Why {
     /// 自己退出的，不论正常不正常。
     Exited,
+    /// 恢复或者合并换过了库，自己收好尾，请壳再启动一次。不是出错。
+    AskedToRestart,
     /// 被系统或者别的程序结束的。
     Terminated,
     /// 没有心跳，由壳结束的。
@@ -90,6 +94,7 @@ impl Display for Why {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Exited => "自己退出",
+            Self::AskedToRestart => "换过了书库，请求重新启动",
             Self::Terminated => "被系统结束",
             Self::Unresponsive => "没有回应，被壳结束",
             Self::Broken => "通道坏了，被壳结束",
@@ -285,8 +290,13 @@ impl Service {
                     Lost::Unresponsive(silent) => Some(silent),
                     _ => None,
                 };
-                let gone = link.welcome.as_ref();
-                Ending::Gone(gone.map(|welcome| link.gone(welcome, left, silent, status)))
+                match &link.welcome {
+                    Some(welcome) => Ending::Gone(link.gone(welcome, left, silent, status)),
+                    None => {
+                        let own = status.filter(|_| left);
+                        Ending::NeverUp(own.and_then(|status| status.code()))
+                    }
+                }
             }
         };
         // 和 `forward` 用同一把锁：在这之前转出去的都会得到回话，之后的转不出去。
@@ -321,7 +331,7 @@ impl Service {
         let mut beat = interval(limits.heartbeat_every);
         // 电脑睡过去再醒来，不补问睡着时漏掉的。睡着的时间怎么算，见 `Pulse`。
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut pulse = Pulse::new(Instant::now());
+        let mut pulse = Pulse::starting(Instant::now());
         loop {
             tokio::select! {
                 read = stdout.read(&mut chunk) => {
@@ -335,6 +345,9 @@ impl Service {
                                 pulse.heard(number, Instant::now());
                             }
                             Ok(Some(message)) => {
+                                if matches!(message, ServerMessage::Welcome(_)) {
+                                    pulse = Pulse::new(Instant::now());
+                                }
                                 if let Err(lost) = self.receive(message) {
                                     return lost;
                                 }
@@ -350,6 +363,7 @@ impl Service {
                         Beat::Ask(number) => {
                             self.tell(ClientMessage::Ping(Heartbeat { number }));
                         }
+                        Beat::Wait => {}
                         Beat::Lost(silent) => return Lost::Unresponsive(silent),
                     }
                 }
@@ -413,6 +427,7 @@ impl Link {
             (Some(_), _) => (Why::Unresponsive, code),
             // Windows 上被结束的也有退出码，不是服务自己会给的就是它。
             (None, true) if own.is_none() => (Why::Terminated, None),
+            (None, true) if own == Some(exit::RESTART) => (Why::AskedToRestart, own),
             (None, true) => (Why::Exited, own),
             // 退出码是壳结束它时给的，说明不了什么。
             (None, false) => (Why::Broken, Some(exit::CHANNEL_BROKEN)),
@@ -443,7 +458,7 @@ impl Link {
 enum Lost {
     /// 服务关上了输出，多半是退出了。
     Closed,
-    /// 心跳这么久没有回应。
+    /// 这么久没有握手，或者心跳没有回应。
     Unresponsive(Duration),
     /// 发来的内容读不懂。
     Broken,

@@ -3,4 +3,4 @@
 /**
  * 版本是怎么来的。库里存的就是这些名字。
  */
-export type VersionKind = "milestone" | "received" | "before_accept" | "before_replace" | "before_export" | "before_restore";
+export type VersionKind = "milestone" | "received" | "before_accept" | "before_replace" | "before_export" | "before_restore" | "before_task";

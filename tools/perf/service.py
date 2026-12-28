@@ -18,6 +18,8 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
+import budgets
+
 # 每次改协议都会变，从源码里取，免得这里忘了跟着改。
 PROTOCOL = int(re.search(r"PROTOCOL_VERSION: u32 = (\d+);",
                          (Path(__file__).parents[2] / "crates/ai7-protocol/src/lib.rs").read_text("utf-8"))[1])
@@ -104,7 +106,9 @@ def unpack(path):
 
 
 def self_test():
-    """不开服务：四份合成稿的字数对、段长对、文件解得开，同样的要求两次一样。造的文件当场删掉。"""
+    """不开服务：四份合成稿的字数对、段长对、文件解得开，同样的要求两次一样。造的文件当场删掉。
+    另核对 budgets.json 和 quality.md 对得上。"""
+    budgets.self_test()
     with tempfile.TemporaryDirectory() as folder:
         for characters in (100_000, 1_000_000):
             for length in (370, 45):

@@ -596,7 +596,7 @@ fn wanted(
         Anchored::Image { original, .. } => Some(images[original].clone()),
         Anchored::Other { source } if source.starts_with(SUM) => Some(source[SUM.len()..].into()),
         // 和图是一个图形，认图就行。
-        Anchored::Other { source } if source == "textbox" => None,
+        Anchored::Other { source, .. } if source == "textbox" => None,
         other => panic!("没有拼过这种：{other:?}"),
     };
     let mut out = Vec::new();

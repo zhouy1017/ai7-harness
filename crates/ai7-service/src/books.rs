@@ -14,9 +14,10 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{ErrorKind, ServiceError, ServiceInterrupted},
+    error::{ErrorKind, ServiceError, ServiceInterrupted, StorageFailed},
     ids::BookId,
     message::{Area, PartitionVersion},
+    ops::system::UnlistedBooks,
 };
 use ai7_store::{
     queue::{Store, Write, version},
@@ -32,7 +33,11 @@ use crate::{
 };
 
 pub(crate) struct Books {
+    /// 总库坏了的话，只拿它来恢复整个书库，别的都不要碰，见 [`usable`](Self::usable)。
     pub shelf: Shelf,
+    broken: bool,
+    /// 文件在、书目里却没有列的书。
+    pub unlisted: Option<UnlistedBooks>,
     /// 建书一次只建一本：同一本来了两次，后一次要看得到前一次建好的。
     pub creating: Mutex<()>,
     events: Arc<Events>,
@@ -99,14 +104,32 @@ impl Drop for Using {
 }
 
 impl Books {
-    pub(crate) fn new(shelf: Shelf, events: Arc<Events>) -> Self {
+    pub(crate) fn new(shelf: Shelf, events: Arc<Events>, unlisted: Option<UnlistedBooks>) -> Self {
         Self {
             shelf,
+            broken: false,
+            unlisted,
             creating: Mutex::default(),
             events,
             state: Mutex::default(),
             settled: Condvar::new(),
         }
+    }
+
+    /// 总库坏了的书库，留着好从备份恢复。
+    pub(crate) fn broken(shelf: Shelf, events: Arc<Events>) -> Self {
+        Self {
+            broken: true,
+            ..Self::new(shelf, events, None)
+        }
+    }
+
+    /// 能不能照常读写。总库坏了就不能，只收恢复用的几件事。
+    pub(crate) fn usable(&self) -> Result<(), ServiceError> {
+        if self.broken {
+            return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
+        }
+        Ok(())
     }
 
     /// 书开好以后做 `work`，已经开着就当场做。同一本书先来的先做。打不开就把原因给它。
@@ -180,6 +203,29 @@ impl Books {
         Ok(())
     }
 
+    /// 这本书的库刚换成了备份里的：通知界面把它全部重读，书目上的字数也重新数。
+    ///
+    /// 书已经换好了，这里没做成的只记日志：下次打开、离开这本书时会补上。
+    pub(crate) fn replaced(self: &Arc<Self>, book: BookId) {
+        let told = self.wait(book).and_then(|using| {
+            let store = using.store();
+            let reader = store.read()?;
+            for area in Area::ALL.into_iter().filter(|area| area.in_book()) {
+                self.events.data_changed(PartitionVersion {
+                    book: Some(book),
+                    area,
+                    version: version(&reader, Some(book), area)?,
+                });
+            }
+            drop(reader);
+            self.count(book);
+            Ok(())
+        });
+        if let Err(error) = told {
+            log::write(&Line::NotCounted(Some(book), &error));
+        }
+    }
+
     /// 编辑在用这本书。刚换过来的，记下时间，并更新刚离开的那一本的字数。
     fn visit(self: &Arc<Self>, book: BookId) {
         let mut state = self.state.lock().unwrap();
@@ -223,11 +269,23 @@ impl Books {
         }
     }
 
-    /// `Shelf` 自己开库时不报进度，所以先开一次：要换格式的在这时换好，随后就关掉。
+    /// 等它开好，要换格式的一路报进度。
     fn open(self: &Arc<Self>, book: BookId) {
-        let dir = self.shelf.dir();
-        let opened = upgrading(&self.events, Some(book), |on| dir.open_book(book, on));
-        self.settle(book, opened.map(drop));
+        // 有一本换到了一半：要重启了，换完以前不去碰书库的文件。
+        let opened = if self.shelf.must_restart() {
+            Err(ErrorKind::ServiceInterrupted(ServiceInterrupted::NothingWritten).into())
+        } else {
+            upgrading(&self.events, Some(book), |on| {
+                // 在写线程里开，进度收回到这里报。
+                let (tell, stages) = mpsc::channel();
+                let store = self.shelf.open_book(book, move |stage| {
+                    let _ = tell.send(stage);
+                });
+                stages.into_iter().for_each(on);
+                store.opened()
+            })
+        };
+        self.settle(book, opened);
     }
 
     /// 开好了，或者关好了：排着的按先后做，做完才让后来的直接用。没开成的，下次再试。
@@ -290,6 +348,10 @@ impl Books {
         state.closed = true;
         let busy = |state: &mut State| state.homes.values().any(|home| home.waiting.is_some());
         let state = self.settled.wait_while(state, busy).unwrap();
+        // 整套换过了，都已经关好。这个进程怎么结束的，由重新启动它的壳来说明。
+        if self.shelf.closed() {
+            return Ok(());
+        }
         let open = state.homes.iter().filter(|(_, home)| home.open);
         let open: Vec<_> = open.map(|(book, _)| *book).collect();
         drop(state);
@@ -297,5 +359,98 @@ impl Books {
             self.count(book);
         }
         self.shelf.close(last)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path, sync::atomic::AtomicBool, sync::atomic::Ordering};
+
+    use ai7_protocol::{
+        ids::ServiceEpoch,
+        message::{EventBody, ServerMessage, ServiceEvent},
+        operation::OperationKind,
+    };
+    use ai7_store::{
+        migrate::{self, BOOK, Format, Target},
+        queue::DataDir,
+    };
+    use rusqlite::Connection;
+
+    use super::*;
+
+    fn make(path: &Path, format: &Format, id: BookId, sql: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target = Target {
+            path,
+            copies: &path.with_extension("copies"),
+            low_water: 0,
+        };
+        let book = migrate::open(&target, format, Some(&id.to_string()), &mut |_| {}).unwrap();
+        book.execute_batch(sql).unwrap();
+        book.close().unwrap();
+    }
+
+    /// 头一次用到的书正在换成新格式，这时只恢复它：等它开完、关掉了才换。Mac 上开着的文件也挪得动，
+    /// 不等的话，那条连接会接着去写换上来的那一本旁边的日志。
+    #[test]
+    fn a_book_being_opened_for_use_is_closed_before_it_is_replaced() {
+        const OLD: Format = Format {
+            migrations: BOOK.migrations.split_at(BOOK.migrations.len() - 1).0,
+            ..BOOK
+        };
+        let dir = ai7_tests::new_data_dir();
+        let data = Arc::new(DataDir::lock(&dir).unwrap().with_low_water(0));
+        let id = BookId::random();
+        let path = data.book(id);
+        // 大一点，抄副本要花一会儿，来得及在它改格式以前占住写锁。
+        let big = "CREATE TABLE before (a); INSERT INTO before VALUES (randomblob(60000000));";
+        make(&path, &OLD, id, big);
+        let incoming = data.incoming().join("books");
+        make(&incoming.join(path.file_name().unwrap()), &BOOK, id, "");
+        let busy = Connection::open(&path).unwrap();
+
+        let (out, mut told) = tokio::sync::mpsc::unbounded_channel();
+        let events = Events::new(ServiceEpoch::random(), out, Default::default());
+        let shelf = Shelf::open(data, |_| Ok(()));
+        let books = Arc::new(Books::new(shelf, Arc::new(events), None));
+        let (tell, opened) = mpsc::channel();
+        books.with(id, move |using| {
+            let _ = tell.send(using.map(|using| using.store()));
+        });
+        let upgrade = OperationKind::UpgradeStore { book: Some(id) };
+        let begun = |message: ServerMessage| {
+            matches!(message,
+            ServerMessage::Event(ServiceEvent { body: EventBody::Operation(operation), .. })
+                if operation.kind() == upgrade)
+        };
+        assert!(begun(told.blocking_recv().unwrap()));
+        busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(opened.try_recv().is_err(), "应当还在换格式");
+
+        let switching = Arc::new(AtomicBool::new(false));
+        let seen = switching.clone();
+        let store = books
+            .shelf
+            .replace_book(id, move |_| seen.store(true, Ordering::Relaxed));
+        thread::sleep(Duration::from_millis(300));
+        let early = switching.load(Ordering::Relaxed);
+        drop(busy);
+        assert!(!early, "还开着就换了");
+        assert_eq!(store.opened(), Ok(()));
+        let store = opened.recv().unwrap().unwrap();
+        let left: i64 = store
+            .read()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'before'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "用的是换上来的那一本");
+        books.close(|_| Ok(())).unwrap();
+        drop((store, books));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

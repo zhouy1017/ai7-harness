@@ -7,8 +7,13 @@
 //! - `die`：服务突然没了。
 //! - `swallow`：等到下一次写入写稳了，不把应答转出去，服务就没了。
 //! - `hang`：还在，但什么也不回。
+//! - `die_at <长操作> <格数>`：等到这个长操作的进度到了这么多格，服务就没了。
 //!
-//! 这两个不删，每次启动都照办：`always_die`、`old_protocol`。
+//! 这几个不删，每次启动都照办：
+//!
+//! - `always_die`、`old_protocol`。
+//! - `mute`：在，但一直不握手。
+//! - `slow_start <毫秒>`：过这么久才启动真的服务。
 
 use std::{
     env, fs,
@@ -24,7 +29,7 @@ use ai7_protocol::{
     frame::{FrameDecoder, encode},
     handshake::Welcome,
     ids::ServiceEpoch,
-    message::{Outcome, ServerMessage},
+    message::{EventBody, Outcome, ServerMessage, ServiceEvent},
 };
 
 fn main() {
@@ -32,8 +37,13 @@ fn main() {
     let service = args.next().expect("要写真的服务");
     let fault = args.next().expect("要写吩咐文件");
     let fault = Path::new(&fault).to_owned();
-    match told(&fault).as_str() {
+    let order = told(&fault);
+    match order.as_str() {
         "always_die" => exit(1),
+        "mute" => {
+            let _ = copy(&mut stdin(), &mut std::io::sink());
+            exit(0);
+        }
         "old_protocol" => {
             show(&ServerMessage::Welcome(Welcome {
                 protocol: 1,
@@ -45,6 +55,9 @@ fn main() {
             exit(0);
         }
         _ => {}
+    }
+    if let Some(wait) = order.strip_prefix("slow_start ") {
+        sleep(Duration::from_millis(wait.parse().unwrap()));
     }
 
     let mut child = Command::new(service)
@@ -96,6 +109,20 @@ fn main() {
                 && told(&fault) == "swallow"
             {
                 die(&child, &fault);
+            }
+            if let ServerMessage::Event(ServiceEvent {
+                body: EventBody::Operation(operation),
+                ..
+            }) = &message
+            {
+                let order = told(&fault);
+                let at = order.strip_prefix("die_at ");
+                if let Some((name, done)) = at.and_then(|at| at.split_once(' '))
+                    && name == operation.kind().name()
+                    && operation.progress().done >= done.parse().unwrap()
+                {
+                    die(&child, &fault);
+                }
             }
             show(&message);
         }

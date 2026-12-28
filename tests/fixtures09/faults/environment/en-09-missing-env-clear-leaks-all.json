@@ -1,0 +1,66 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-09-missing-env-clear-leaks-all",
+  "category": "环境净化反例",
+  "subcategory": "变量白名单：漏掉 env_clear 或过滤",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "启动子进程时省略清空环境或漏做白名单过滤，父进程全部变量都会被带进子进程。",
+  "input": {
+    "client": "claude",
+    "startup": "未调用 env_clear，也未做白名单过滤",
+    "parent_environment": [
+      {
+        "name": "PATH",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "TEMP",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "ANTHROPIC_API_KEY",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "OPENAI_BASE_URL",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "AI7_LAST_TEXT",
+        "value": "合成-不是真的"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "反例：不清环境就启动会把密钥、地址和非白名单变量带进子进程；必须先清空再只传白名单。",
+    "verdict": "反例：不允许这样启动",
+    "child_environment_kept": [
+      "PATH",
+      "TEMP"
+    ],
+    "child_environment_dropped": [
+      "AI7_LAST_TEXT",
+      "ANTHROPIC_API_KEY",
+      "OPENAI_BASE_URL"
+    ],
+    "required": [
+      "每次请求新建进程，先 env_clear，再只传入编译期白名单过滤后的变量。",
+      "子进程环境不得含 *_API_KEY、*_BASE_URL 或任何非白名单变量。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "每次请求新进程、白名单环境变量并强制清零全部 *_API_KEY 与 *_BASE_URL。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/environment.rs",
+    "crates/ai7-model/src/cli/mod.rs"
+  ],
+  "notes": "自拟环境净化反例；部分变量名是自拟的：AI7_LAST_TEXT；所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+}

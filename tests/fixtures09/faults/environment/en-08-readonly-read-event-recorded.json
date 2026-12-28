@@ -1,0 +1,79 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-08-readonly-read-event-recorded",
+  "category": "环境净化反例",
+  "subcategory": "只读模式：读取事件记入运行记录",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "没有关工具开关的客户端在只读模式下做无稿自测，输出里出现读本机文件的事件。",
+  "input": {
+    "client": "agy",
+    "mode": "read_only",
+    "purpose": "无稿自测",
+    "model": "m-1",
+    "output_lines": [
+      {
+        "event": "init",
+        "init": {
+          "model": "m-1"
+        }
+      },
+      {
+        "event": "step_update",
+        "step_update": {
+          "step_type": "tool",
+          "tool_name": "read_file"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "summary": "结果作废，并在运行记录里记一条；只读模式不等于看不见本机文件。",
+    "verdict": "作废并记一条",
+    "accept_answer": false,
+    "record_in_run_log": true,
+    "outcome": {
+      "kind": "refused",
+      "class": "unknown",
+      "reason": {
+        "kind": "tool_used"
+      }
+    },
+    "retry": {
+      "rule": "never"
+    },
+    "handling": [
+      "只读客户端出现读取事件：这次结果作废，不落稿。",
+      "同时在运行记录里记一条读取事件。",
+      "不得因为只给了只读参数就对外说全程没碰本机文件。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "只读模式不等于没有工具，仍可能看到本机文件。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条（验收）",
+      "point": "只读模式读取事件记入运行记录。"
+    },
+    {
+      "file": "governance/assumptions.md",
+      "clause": "第 138 条",
+      "point": "只读客户端出现读取事件时结果作废并记一条。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条（验收）",
+      "point": "作废在发送结局里记成结果不明（tool_used）、不自动重发：条文没写，来自代码。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/agy.rs"
+  ],
+  "notes": "自拟反例，不是任何客户端的真实输出；不含密钥、账号或书稿。现在的代码只作废、不记运行记录（归 T-550）。"
+}

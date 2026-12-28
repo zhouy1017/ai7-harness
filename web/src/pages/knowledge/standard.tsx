@@ -1,0 +1,257 @@
+// 现在用的审阅标准、依据和是谁定的。AI7 定的已经生效，不用确认；改过以后以编辑的为准。
+
+import { useId, useState } from "preact/hooks";
+import type { BookSummary } from "../../generated/BookSummary";
+import type { DataVersion } from "../../generated/DataVersion";
+import type { Level } from "../../generated/Level";
+import type { ReviewStandard } from "../../generated/ReviewStandard";
+import type { Standard } from "../../generated/Standard";
+import type { StandardPart } from "../../generated/StandardPart";
+import { useApp, useRead } from "../../shell/context";
+import { useWrite } from "./write";
+import { LEVELS } from "./words";
+
+export function StandardPanel({
+  book,
+  standard,
+  version,
+}: {
+  book: BookSummary;
+  standard: ReviewStandard | null;
+  version: DataVersion;
+}) {
+  const { write, busy } = useWrite();
+  const set = (next: ReviewStandard | null, done?: () => unknown) =>
+    write(
+      {
+        name: "brief.set_standard",
+        params: {
+          manuscript: book.manuscript,
+          base: version,
+          standard: next,
+        },
+      },
+      done,
+    );
+  // 编辑动过哪一份，那一份就是编辑定的。
+  const edited = (one: Standard, change: Partial<Standard>): Standard => ({
+    ...one,
+    ...change,
+    set_by: "editor",
+  });
+  const byEditor =
+    !!standard &&
+    [standard.book, ...standard.parts.map((one) => one.standard)].some(
+      (one) => one.set_by === "editor",
+    );
+
+  return (
+    <section class="ai7-set" aria-label="审阅标准">
+      <h2>审阅标准</h2>
+      {!standard && (
+        <>
+          <p>还没有定。开始审阅时 AI7 会自己判断并直接用上，不用你确认。</p>
+          <p>想自己定，点一档：</p>
+          {(Object.keys(LEVELS) as Level[]).map((level) => (
+            <button
+              key={level}
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void set({
+                  book: {
+                    level,
+                    allowed: [],
+                    strict: [],
+                    basis: [],
+                    set_by: "editor",
+                  },
+                  parts: [],
+                })
+              }
+            >
+              {LEVELS[level]}
+            </button>
+          ))}
+        </>
+      )}
+      {standard && (
+        <>
+          <p>改了以后，按旧标准提的问题会注明；要不要重审由你决定。</p>
+          <One
+            title="全书"
+            book={book}
+            standard={standard.book}
+            busy={busy}
+            change={(change, done) =>
+              set({ ...standard, book: edited(standard.book, change) }, done)
+            }
+          />
+          {standard.parts.map(({ part, standard: one }, index) => (
+            <One
+              key={index}
+              title={<PartName book={book} part={part} />}
+              book={book}
+              standard={one}
+              busy={busy}
+              change={(change, done) =>
+                set(
+                  {
+                    ...standard,
+                    parts: standard.parts.map((old, at) =>
+                      at === index
+                        ? { part, standard: edited(one, change) }
+                        : old,
+                    ),
+                  },
+                  done,
+                )
+              }
+            />
+          ))}
+          {byEditor && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void set(null)}
+            >
+              不用我定的，下次审阅让 AI7 重新判断
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function PartName({ book, part }: { book: BookSummary; part: StandardPart }) {
+  const { value } = useRead(
+    part.part === "chapters"
+      ? {
+          name: "manuscript.outline",
+          params: { manuscript: book.manuscript, after: null },
+        }
+      : undefined,
+  );
+  if (part.part === "quotations") return <>引文</>;
+  if (part.part === "verse") return <>诗词</>;
+  const titles = part.chapters.flatMap(
+    (chapter) =>
+      value?.items.find((one) => one.chapter === chapter)?.title ?? [],
+  );
+  return titles.length === part.chapters.length ? (
+    <>{titles.join("、")}</>
+  ) : (
+    <>指定的 {part.chapters.length} 章</>
+  );
+}
+
+function One({
+  title,
+  book,
+  standard,
+  busy,
+  change,
+}: {
+  title: preact.ComponentChildren;
+  book: BookSummary;
+  standard: Standard;
+  busy: boolean;
+  change: (next: Partial<Standard>, done?: () => unknown) => unknown;
+}) {
+  const app = useApp();
+  const [word, setWord] = useState("");
+  const name = useId();
+  const { level, allowed, strict, basis, set_by } = standard;
+  return (
+    <fieldset class="ai7-panel">
+      <legend>
+        {title} · {set_by === "ai7" ? "AI7 定的" : "你定的"}
+      </legend>
+      <div role="radiogroup" aria-label="规范程度">
+        {(Object.keys(LEVELS) as Level[]).map((one) => (
+          <label key={one}>
+            <input
+              type="radio"
+              name={name}
+              checked={one === level}
+              disabled={busy}
+              onClick={(event) => {
+                // 照读到的摆：存上了才跟着变。
+                event.preventDefault();
+                if (one !== level) void change({ level: one });
+              }}
+            />
+            {LEVELS[one]}
+          </label>
+        ))}
+      </div>
+      <p>容许的写法：{!allowed.length && "没有"}</p>
+      <ul class="ai7-rows">
+        {allowed.map((one, index) => (
+          <li key={index}>
+            {one}{" "}
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={`删去“${one}”`}
+              onClick={() =>
+                void change({
+                  allowed: allowed.filter((_, at) => at !== index),
+                })
+              }
+            >
+              删去
+            </button>
+          </li>
+        ))}
+      </ul>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const next = word.trim();
+          if (!next || allowed.includes(next)) return;
+          // 存的途中接着打的字留着。
+          void change({ allowed: [...allowed, next] }, () =>
+            setWord((now) => (now === word ? "" : now)),
+          );
+        }}
+      >
+        <label>
+          再容许一种写法
+          <input
+            value={word}
+            onInput={(event) => setWord(event.currentTarget.value)}
+          />
+        </label>
+        <button type="submit" disabled={busy || !word.trim()}>
+          加上
+        </button>
+      </form>
+      {!!strict.length && <p>从严的项：{strict.join("、")}</p>}
+      {!!basis.length && (
+        <>
+          <p>依据：</p>
+          <ul class="ai7-rows">
+            {basis.map(({ says, seen }, index) => (
+              <li key={index}>
+                {says}
+                {seen && (
+                  <>
+                    <blockquote>{seen.quote}</blockquote>
+                    <button
+                      type="button"
+                      onClick={() => void app.showPlace(book.id, seen.at)}
+                    >
+                      看原文
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </fieldset>
+  );
+}

@@ -55,10 +55,12 @@ pub struct DataDir {
     pub(crate) reworking: Mutex<()>,
 }
 
-/// 另一个服务正在用这个数据目录，或者目录建不出来。
+/// 占不住数据目录。
 #[derive(Debug)]
 pub enum DataDirError {
+    /// 另一个服务正在用；或者上次换库换到一半，要接着挪的文件一直被别的程序占着。
     InUse,
+    /// 目录建不出来，或者上次换到一半的换不完。
     Io(std::io::Error),
 }
 
@@ -73,10 +75,13 @@ impl Drop for DataDir {
 
 impl DataDir {
     /// 占住。上次换库换到一半的，先接着换完；换不完就占不住，免得有人打开半新半旧的一套。
+    ///
+    /// 正被占着就等一等：上一个服务刚被结束，系统可能过一会儿才放开它的锁。
     pub fn lock(path: &Path) -> Result<Self, DataDirError> {
         fs::create_dir_all(path).map_err(DataDirError::Io)?;
         let lock = File::create(path.join("service.lock")).map_err(DataDirError::Io)?;
-        match lock.try_lock() {
+        let busy = |error: &TryLockError| matches!(error, TryLockError::WouldBlock);
+        match files::patiently(busy, || lock.try_lock()) {
             Ok(()) => {
                 let held = Self {
                     path: path.to_owned(),
@@ -86,7 +91,10 @@ impl DataDir {
                     backing_up: Mutex::default(),
                     reworking: Mutex::default(),
                 };
-                switch::resume(path).map_err(DataDirError::Io)?;
+                switch::resume(path).map_err(|error| match files::held(&error) {
+                    true => DataDirError::InUse,
+                    false => DataDirError::Io(error),
+                })?;
                 Ok(held)
             }
             Err(TryLockError::WouldBlock) => Err(DataDirError::InUse),
@@ -413,6 +421,10 @@ fn area_name(area: Area) -> &'static str {
         Area::Versions => "versions",
         Area::Rules => "rules",
         Area::Catalog => "catalog",
+        Area::Tasks => "tasks",
+        Area::Findings => "findings",
+        Area::Documents => "documents",
+        Area::Settings => "settings",
     }
 }
 

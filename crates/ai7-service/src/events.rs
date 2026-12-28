@@ -6,11 +6,11 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::ServiceError,
+    error::{ErrorKind, ServiceError},
     ids::{OperationId, RequestId, ServiceEpoch},
     message::{EventBody, Outcome, PartitionVersion, ServerMessage, ServiceEvent, ServiceResponse},
     operation::{Operation, OperationEnd, OperationKind, OperationStatus, Progress},
-    ops::{ActData, system::OperationReport},
+    ops::{ActData, system::OperationReport, tasks::TaskSummary},
 };
 use ai7_store::queue::Committed;
 use tokio::sync::mpsc;
@@ -114,6 +114,14 @@ impl Events {
         self.tell([EventBody::DataChanged(changed)]);
     }
 
+    /// 一个任务走到了这一步，清单里那一行跟着动，不用重读。增减、换组的另外算“任务”分区变了。
+    ///
+    /// 只告诉对方，不记下来：漏了的，对方重读清单就有。
+    #[expect(dead_code, reason = "任务真的跑起来以后才有人叫，那时去掉这一行")]
+    pub(crate) fn task(&self, task: TaskSummary) {
+        self.tell([EventBody::Task(task)]);
+    }
+
     fn tell(&self, bodies: impl IntoIterator<Item = EventBody>) {
         self.tell_with(&mut self.told.lock().unwrap(), bodies);
     }
@@ -182,7 +190,10 @@ impl Running {
         let cancelled = self.events.activity.finish_own(self.operation.id());
         let (end, result) = match done {
             Ok(result) => (OperationEnd::Succeeded, result),
-            Err(_) if cancelled => (OperationEnd::Cancelled, None),
+            // 叫停得太晚，换库换到了一半：做没做成说不准，不能说成停下了、什么都没有动。
+            Err(error) if cancelled && !matches!(error.kind, ErrorKind::OutcomeUnknown(_)) => {
+                (OperationEnd::Cancelled, None)
+            }
             Err(error) => (OperationEnd::Failed { error }, None),
         };
         let (kind, took) = (self.operation.kind(), self.since.elapsed());

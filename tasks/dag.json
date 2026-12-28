@@ -1,6 +1,6 @@
 {
   "project": "ai7-0.9",
-  "max_parallel_writers": 6,
+  "max_parallel_writers": 18,
   "hot_files_locked_after_phase0": [
     "Cargo.toml",
     "Cargo.lock",
@@ -1334,13 +1334,16 @@
       "depends_on": [
         "T-210",
         "T-213",
-        "T-215"
+        "T-215",
+        "T-224"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/src/export.rs",
         "crates/ai7-manuscript/src/exports.rs",
         "tests/fast/r2/export.rs",
-        "tests/fast/word_export/library.rs"
+        "tests/fast/word_export/library.rs",
+        "crates/ai7-service/src/import.rs",
+        "tests/fast/r2/import.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R2-5",
@@ -1350,9 +1353,9 @@
         "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
         "docs/0.9/srs/interfaces-and-data.md#§其余跨库动作"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast r2::export::",
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast r2::export:: && cargo test --locked -p ai7-tests --test fast r2::import::",
       "card_path": "tasks/cards/T-216.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-217",
@@ -1426,7 +1429,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::recovery:: && cargo test --locked -p ai7-tests --test fast r2::startup:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
       "card_path": "tasks/cards/T-218.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-219",
@@ -1553,12 +1556,18 @@
         "crates/ai7-manuscript/src/edit/**",
         "crates/ai7-manuscript/src/versions/**",
         "web/src/features/marks/**",
+        "web/src/pages/manuscript/document.ts",
+        "web/tests/manuscript/hidden.spec.ts",
         "web/tests/marks/**",
         "web/tests/channel/marks.spec.ts",
         "tests/fast/marks/**",
         "tests/fast/edit/**",
         "tests/fast/r2/marks.rs",
         "tests/fast/versions/**",
+        "tests/fast/r2/versions.rs",
+        "web/tests/scenarios/editing.spec.ts",
+        "web/src/shell/errorText.ts",
+        "crates/ai7-protocol/src/ops/manuscript.rs",
         "tasks/cards/T-214.md"
       ],
       "read_only_refs": [
@@ -1566,9 +1575,9 @@
         "docs/0.9/srs/functions-a.md#§F-MS-03",
         "docs/0.9/adr/0008-text-positions-owned-by-the-service.md"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast versions:: && pnpm --dir web exec playwright test --project=chromium tests/marks tests/channel/marks.spec.ts",
+      "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast versions:: && pnpm --dir web exec playwright test --project=chromium tests/marks tests/manuscript tests/channel/marks.spec.ts tests/scenarios/editing.spec.ts",
       "card_path": "tasks/cards/T-223.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-224",
@@ -1600,7 +1609,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast versions:: && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast r2::import::",
       "card_path": "tasks/cards/T-224.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-225",
@@ -1630,16 +1639,21 @@
         "tests/fast/store/kill.rs",
         "tests/fast/restore/**",
         "tests/fast/legacy/**",
-        "tests/fast/r2/startup.rs"
+        "tests/fast/r2/startup.rs",
+        "crates/ai7-store/src/switch.rs",
+        "crates/ai7-service/src/packages.rs",
+        "crates/ai7-service/src/books.rs",
+        "crates/ai7-service/tests/process.rs",
+        "tests/fast/r2/recovery.rs"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-a.md#§F-LIB-05",
         "docs/0.9/adr/0003-separate-rust-service-process.md",
         "docs/0.9/srs/quality.md#§NFR-DATA-05"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::startup:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
+      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-service && cargo test --locked -p ai7-tests --test fast r2::startup:: && cargo test --locked -p ai7-tests --test fast r2::recovery:: && bash desktop/prepare.sh && cargo test --locked -p ai7-desktop --test shell",
       "card_path": "tasks/cards/T-225.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-226",
@@ -1679,6 +1693,230 @@
       "status": "in_progress"
     },
     {
+      "id": "T-227",
+      "title": "页面上说得不准的话",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_integration",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-215",
+        "T-217",
+        "T-219",
+        "T-222",
+        "T-225"
+      ],
+      "allowed_write_paths": [
+        "web/src/shell/app.ts",
+        "web/src/shell/corner.tsx",
+        "web/src/shell/operations.ts",
+        "web/src/shell/nextStep.ts",
+        "web/src/shell/page.tsx",
+        "web/src/shell/cache.ts",
+        "web/src/pages/library/**",
+        "web/src/pages/import/**",
+        "web/src/pages/delivery/**",
+        "web/src/pages/settings/**",
+        "web/src/features/data/**",
+        "web/tests/shell/**",
+        "web/tests/library/**",
+        "web/tests/import/**",
+        "web/tests/delivery/**",
+        "web/tests/data/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#§F-LIB-05",
+        "docs/0.9/srs/functions-a.md#FR-LIB-029",
+        "docs/0.9/adr/0026-interface-organization-and-kept-alive-pages.md"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/shell tests/library tests/import tests/delivery tests/data",
+      "card_path": "tasks/cards/T-227.md",
+      "status": "done"
+    },
+    {
+      "id": "T-228",
+      "title": "真窗口和真 Word 工具跑之前的修补",
+      "phase": "r2_manuscript",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-212",
+        "T-220",
+        "T-221",
+        "T-225"
+      ],
+      "allowed_write_paths": [
+        "tools/desktop-driver/src/**",
+        "tools/desktop-driver/run.py",
+        "tools/desktop-driver/suite_r2.py",
+        "tools/desktop-driver/remote.py",
+        "tools/desktop-driver/mac.py",
+        "tools/perf/**",
+        "tools/word-wps/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/trials/r2-long-manuscript.md#§欠着的",
+        "docs/0.9/srs/quality.md#§NFR-PERF-04",
+        "docs/0.9/verification.md#§Windows 与 Mac 分工"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-desktop --example driver && python tools/perf/service.py self-test && python tools/desktop-driver/run.py self-test && python tools/word-wps/run.py self-test",
+      "card_path": "tasks/cards/T-228.md",
+      "status": "done"
+    },
+    {
+      "id": "T-229",
+      "title": "导出去、收回来、再导出去",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-216",
+        "T-226"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-docx/src/export/**",
+        "crates/ai7-docx/src/import/**",
+        "crates/ai7-docx/examples/word_wps.rs",
+        "crates/ai7-service/src/import.rs",
+        "crates/ai7-service/src/export.rs",
+        "tests/fast/word_export/**",
+        "tests/fast/word_import/**",
+        "tests/fast/r2/export.rs",
+        "tests/fast/r2/import.rs"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r2:: && cargo run --locked -p ai7-docx --example word_wps -- self-test",
+      "card_path": "tasks/cards/T-229.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-230",
+      "title": "接受时写进稿子的字记在标记上",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-216",
+        "T-223",
+        "T-225"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-marks/src/write.rs",
+        "crates/ai7-manuscript/src/versions/**",
+        "crates/ai7-manuscript/src/exports.rs",
+        "tests/fast/versions/**",
+        "tests/fast/marks/**",
+        "tests/fast/restore/**",
+        "tests/fast/edit/**",
+        "docs/0.9/srs/interfaces-and-data.md"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#§F-MS-02",
+        "docs/0.9/srs/functions-a.md#§F-MS-03"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast versions:: && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::",
+      "card_path": "tasks/cards/T-230.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-231",
+      "title": "图、公式和文本框自己带着编号",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-229",
+        "T-230",
+        "T-400"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-service/src/import.rs",
+        "crates/ai7-service/src/export.rs",
+        "crates/ai7-docx/src/import/**",
+        "crates/ai7-docx/src/export/**",
+        "crates/ai7-docx/examples/word_wps.rs",
+        "tests/fast/word_export/**",
+        "tests/fast/word_import/**",
+        "tests/fast/edit/random.rs",
+        "tests/fast/r2/import.rs",
+        "tests/fast/r2/export.rs",
+        "docs/0.9/srs/interfaces-and-data.md"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-docx && cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec tsc --noEmit",
+      "card_path": "tasks/cards/T-231.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-232",
+      "title": "真窗口头一遍查出的毛病，工具的和页面的",
+      "phase": "r2_manuscript",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-223",
+        "T-227",
+        "T-228"
+      ],
+      "allowed_write_paths": [
+        "web/src/pages/manuscript/drafts.ts",
+        "web/src/pages/manuscript/localDrafts.ts",
+        "web/src/pages/manuscript/editor.ts",
+        "web/src/features/marks/model.ts",
+        "web/src/pages/versions/**",
+        "web/tests/keepalive/**",
+        "web/tests/versions/**",
+        "web/tests/manuscript/**",
+        "tools/desktop-driver/src/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#FR-MS-003..FR-MS-004",
+        "docs/0.9/trials/r2-long-manuscript.md#§欠着的"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/keepalive tests/versions tests/manuscript tests/marks && cargo test --locked -p ai7-desktop --example driver && python tools/desktop-driver/run.py self-test",
+      "card_path": "tasks/cards/T-232.md",
+      "status": "done"
+    },
+    {
+      "id": "T-233",
+      "title": "百万字短段稿开得快一点，崩了以后说一声，量数要挑电脑闲的时候",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-230",
+        "T-232",
+        "T-400"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-manuscript/src/books/**",
+        "web/src/pages/manuscript/**",
+        "web/src/features/marks/model.ts",
+        "web/src/shell/app.ts",
+        "web/tests/manuscript/**",
+        "web/tests/keepalive/**",
+        "tests/fast/manuscript/**",
+        "tools/desktop-driver/src/**",
+        "tools/desktop-driver/run.py",
+        "tools/desktop-driver/suite_r2.py",
+        "tools/desktop-driver/remote.py",
+        "tools/perf/budgets.json",
+        "tools/perf/budgets.py"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/quality.md#§NFR-PERF-04",
+        "docs/0.9/srs/functions-a.md#FR-MS-003..FR-MS-004",
+        "docs/0.9/trials/r2-long-manuscript.md#§欠着的"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-manuscript books:: && cargo test --locked -p ai7-tests --test fast manuscript:: && pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/manuscript tests/keepalive && cargo test --locked -p ai7-desktop --example driver && python tools/desktop-driver/run.py self-test && python tools/perf/service.py self-test",
+      "card_path": "tasks/cards/T-233.md",
+      "status": "pending"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1700,19 +1938,50 @@
         "T-223",
         "T-224",
         "T-225",
-        "T-226"
+        "T-226",
+        "T-227",
+        "T-228",
+        "T-229",
+        "T-230",
+        "T-231",
+        "T-232",
+        "T-233",
+        "T-400",
+        "T-408",
+        "T-500",
+        "T-501",
+        "T-434"
       ],
       "allowed_write_paths": [
-        "crates/ai7-service/**",
-        "crates/ai7-marks/**",
+        "crates/ai7-service/src/act.rs",
+        "crates/ai7-service/src/activity.rs",
+        "crates/ai7-service/src/backup.rs",
+        "crates/ai7-service/src/books.rs",
+        "crates/ai7-service/src/connection.rs",
+        "crates/ai7-service/src/counts.rs",
+        "crates/ai7-service/src/events.rs",
+        "crates/ai7-service/src/export.rs",
+        "crates/ai7-service/src/files.rs",
+        "crates/ai7-service/src/import.rs",
+        "crates/ai7-service/src/legacy.rs",
+        "crates/ai7-service/src/library.rs",
+        "crates/ai7-service/src/log.rs",
+        "crates/ai7-service/src/machine.rs",
+        "crates/ai7-service/src/manuscript.rs",
+        "crates/ai7-service/src/marks.rs",
+        "crates/ai7-service/src/packages.rs",
+        "crates/ai7-service/src/reads.rs",
+        "crates/ai7-service/src/trial.rs",
+        "crates/ai7-service/src/versions.rs",
+        "crates/ai7-service/src/writes.rs",
+        "crates/ai7-service/tests/process.rs",
+        "crates/ai7-service/tests/counts.rs",
+        "crates/ai7-marks/src/editor.rs",
+        "crates/ai7-marks/src/word.rs",
+        "crates/ai7-marks/src/write.rs",
         "crates/ai7-store/**",
         "crates/ai7-manuscript/**",
         "crates/ai7-docx/**",
-        "crates/ai7-protocol/src/ops/**",
-        "crates/ai7-protocol/src/error.rs",
-        "crates/ai7-protocol/src/lib.rs",
-        "crates/ai7-protocol/tests/**",
-        "web/src/generated/**",
         "web/src/shell/**",
         "web/src/pages/delivery/**",
         "web/src/pages/library/**",
@@ -1721,7 +1990,12 @@
         "web/src/pages/versions/**",
         "web/src/features/data/**",
         "web/src/features/marks/**",
-        "web/tests/**",
+        "web/tests/channel/**",
+        "web/tests/library/**",
+        "web/tests/manuscript/**",
+        "web/tests/marks/**",
+        "web/tests/scenarios/**",
+        "web/tests/shell/**",
         "desktop/**",
         "tests/fast/r2/**",
         "tests/extended/r2/**",
@@ -1748,22 +2022,26 @@
     },
     {
       "id": "T-400",
-      "title": "R3 契约：工单、算子声明、迁移与页面登记",
+      "title": "R3 契约：工单、操作、事件与页面登记",
       "phase": "r3_core",
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-209",
-        "T-304",
+        "T-223",
+        "T-225",
+        "T-227",
         "T-405"
       ],
       "allowed_write_paths": [
         "crates/ai7-protocol/**",
-        "crates/ai7-store/migrations/**",
-        "crates/ai7-service/**",
+        "crates/ai7-service/src/lib.rs",
+        "crates/ai7-service/src/act.rs",
+        "crates/ai7-service/src/reads.rs",
+        "crates/ai7-service/src/events.rs",
+        "crates/ai7-service/src/r3/**",
+        "crates/ai7-service/tests/**",
         "web/src/generated/**",
         "crates/ai7-runtime/src/ops/**",
-        "crates/ai7-text/src/tuning.rs",
         "web/src/shell/**",
         "Cargo.toml",
         "Cargo.lock",
@@ -1771,23 +2049,21 @@
         "crates/ai7-archive/Cargo.toml",
         "crates/ai7-documents/Cargo.toml",
         "crates/ai7-factcheck/Cargo.toml",
-        "crates/ai7-legacy-import/Cargo.toml",
-        "crates/ai7-marks/Cargo.toml",
         "crates/ai7-model/Cargo.toml",
         "crates/ai7-reading/Cargo.toml",
         "crates/ai7-runtime/Cargo.toml",
+        "crates/ai7-service/Cargo.toml",
         "crates/ai7-skills/Cargo.toml",
         "crates/ai7-tasks/Cargo.toml",
-        "web/package.json",
-        "web/pnpm-lock.yaml",
         "tools/deps/rust.tsv",
-        "tools/deps/web.tsv",
-        "crates/ai7-store/src/migrate/mod.rs",
-        "crates/ai7-store/src/backup/staging.rs",
-        "crates/ai7-store/src/restore/tables.rs",
-        "crates/ai7-store/src/restore/merge.rs",
-        "tests/fast/backup/mod.rs",
-        "tests/fast/store/**"
+        "crates/ai7-service/src/writes.rs",
+        "crates/ai7-service/src/books.rs",
+        "crates/ai7-store/src/queue/mod.rs",
+        "crates/ai7-store/src/restore/apply.rs",
+        "web/src/transport/client.ts",
+        "web/src/pages/manuscript/session.ts",
+        "web/tests/support/fakeService.ts",
+        "web/tests/shell/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-1",
@@ -1801,7 +2077,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-runtime ops:: && cargo build --locked -p ai7-service && pnpm --dir web build",
       "card_path": "tasks/cards/T-400.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-401",
@@ -1810,7 +2086,9 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-400"
+        "T-400",
+        "T-408",
+        "T-431"
       ],
       "allowed_write_paths": [
         "crates/ai7-runtime/**",
@@ -1830,7 +2108,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast runtime::",
       "card_path": "tasks/cards/T-401.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-402",
@@ -1840,15 +2118,21 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-401",
-        "T-406"
+        "T-406",
+        "T-552",
+        "T-409",
+        "T-554"
       ],
       "allowed_write_paths": [
         "crates/ai7-tasks/src/engine/**",
         "crates/ai7-model/src/send/**",
         "crates/ai7-model/src/http/**",
-        "crates/ai7-model/src/cli/**",
+        "crates/ai7-model/src/probe/**",
+        "crates/ai7-model/src/profile/gateway.rs",
+        "crates/ai7-replay/src/**",
         "tests/fast/tasks/**",
-        "tests/extended/tasks/**"
+        "tests/extended/tasks/**",
+        "tests/fast/quota/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-3",
@@ -1872,7 +2156,8 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-402"
+        "T-402",
+        "T-433"
       ],
       "allowed_write_paths": [
         "crates/ai7-tasks/src/recovery/**",
@@ -1896,11 +2181,19 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-402"
+        "T-402",
+        "T-432",
+        "T-500"
       ],
       "allowed_write_paths": [
         "crates/ai7-agent/src/planner/**",
-        "crates/ai7-service/**",
+        "crates/ai7-service/Cargo.toml",
+        "crates/ai7-service/src/lib.rs",
+        "crates/ai7-service/src/main.rs",
+        "crates/ai7-service/src/startup.rs",
+        "crates/ai7-service/src/r3/**",
+        "crates/ai7-service/src/run/**",
+        "crates/ai7-service/tests/r3.rs",
         "tests/fast/planner/**"
       ],
       "read_only_refs": [
@@ -1968,13 +2261,107 @@
       "status": "done"
     },
     {
+      "id": "T-407",
+      "title": "本书档案的计算部分",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-306",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-archive/src/**",
+        "tests/fast/archive_calc/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#§F-REV-08",
+        "docs/0.9/adr/0012-archive-refresh-rules.md",
+        "docs/0.9/research/02-map-extraction.md#§数据结构,§时间和年龄",
+        "docs/0.9/research/03-resolution-and-retrieval.md#§归并：步骤",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive_calc::",
+      "card_path": "tasks/cards/T-407.md",
+      "status": "done"
+    },
+    {
+      "id": "T-408",
+      "title": "R3 的表：迁移、备份与合并归类",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-224",
+        "T-225",
+        "T-405",
+        "T-400"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-store/migrations/**",
+        "crates/ai7-store/src/migrate/mod.rs",
+        "crates/ai7-store/src/backup/staging.rs",
+        "crates/ai7-store/src/restore/tables.rs",
+        "crates/ai7-store/src/restore/merge.rs",
+        "crates/ai7-store/src/restore/apply.rs",
+        "tests/fast/backup/mod.rs",
+        "tests/fast/store/**",
+        "crates/ai7-protocol/src/**",
+        "crates/ai7-protocol/tests/contract/**",
+        "web/src/generated/**",
+        "crates/ai7-service/src/r3/**",
+        "crates/ai7-service/src/writes.rs",
+        "crates/ai7-service/tests/r3.rs",
+        "web/src/features/why/words.ts"
+      ],
+      "read_only_refs": [
+        "docs/0.9/operators-and-recipes.md#§SQLite 增量表",
+        "docs/0.9/architecture.md#§八块随书常驻",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定",
+        "docs/0.9/research/02-map-extraction.md#§数据结构",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-service --test r3",
+      "card_path": "tasks/cards/T-408.md",
+      "status": "done"
+    },
+    {
+      "id": "T-409",
+      "title": "发送照服务商档案办",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-552",
+        "T-553"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-model/src/http/**",
+        "crates/ai7-model/src/profile/**",
+        "crates/ai7-model/src/lib.rs",
+        "tests/fast/http_track/**",
+        "assets/providers/**",
+        "tests/fast/providers/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0020-model-channel-and-providers.md#@11,@12,@13",
+        "docs/0.9/srs/functions-b.md#FR-SET-001..FR-SET-010",
+        "docs/0.9/srs/interfaces-and-data.md#§接口直连"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-model profile:: && cargo test --locked -p ai7-tests --test fast http_track:: && cargo test --locked -p ai7-tests --test fast providers::",
+      "card_path": "tasks/cards/T-409.md",
+      "status": "done"
+    },
+    {
       "id": "T-410",
       "title": "原始发现与覆盖账",
       "phase": "r3_core",
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-400"
+        "T-400",
+        "T-408"
       ],
       "allowed_write_paths": [
         "crates/ai7-marks/src/findings/**",
@@ -1989,7 +2376,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks findings:: && cargo test --locked -p ai7-tests --test fast findings::",
       "card_path": "tasks/cards/T-410.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-411",
@@ -2030,7 +2417,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-401"
+        "T-407",
+        "T-408",
+        "T-431"
       ],
       "allowed_write_paths": [
         "crates/ai7-archive/**",
@@ -2049,7 +2438,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive::",
       "card_path": "tasks/cards/T-412.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-413",
@@ -2058,7 +2447,7 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-401"
+        "T-405"
       ],
       "allowed_write_paths": [
         "crates/ai7-skills/src/core/**",
@@ -2077,7 +2466,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-skills core:: && cargo test --locked -p ai7-tests --test fast skills::",
       "card_path": "tasks/cards/T-413.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-414",
@@ -2114,11 +2503,17 @@
       "depends_on": [
         "T-410",
         "T-412",
-        "T-413"
+        "T-413",
+        "T-435",
+        "T-441"
       ],
       "allowed_write_paths": [
         "crates/ai7-documents/src/core/**",
-        "tests/fast/documents/**"
+        "tests/fast/documents/**",
+        "assets/skills/report.author.md",
+        "assets/skills/report.editorial.md",
+        "crates/ai7-documents/src/calc/**",
+        "tests/fast/score/**"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-9",
@@ -2146,13 +2541,23 @@
         "T-403",
         "T-404",
         "T-411",
-        "T-415"
+        "T-415",
+        "T-544",
+        "T-436",
+        "T-437",
+        "T-443",
+        "T-444"
       ],
       "allowed_write_paths": [
-        "crates/ai7-reading/**",
+        "crates/ai7-reading/Cargo.toml",
+        "crates/ai7-reading/src/lib.rs",
+        "crates/ai7-reading/src/review/**",
+        "crates/ai7-reading/src/candidates/**",
+        "crates/ai7-reading/src/windows/**",
         "crates/ai7-factcheck/src/extract/**",
         "tests/fast/reading/**",
-        "tests/extended/reading/**"
+        "tests/extended/reading/**",
+        "assets/skills/standard.determine.md"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-6,R3-7",
@@ -2180,13 +2585,18 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-404",
-        "T-411"
+        "T-411",
+        "T-209",
+        "T-441"
       ],
       "allowed_write_paths": [
         "crates/ai7-agent/src/quick/**",
         "web/src/features/ask/**",
         "web/tests/ask/**",
-        "tests/fast/ask/**"
+        "tests/fast/ask/**",
+        "web/src/pages/manuscript/index.tsx",
+        "web/src/pages/manuscript/session.ts",
+        "web/src/pages/manuscript/editor.ts"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-10",
@@ -2228,6 +2638,33 @@
       "status": "pending"
     },
     {
+      "id": "T-419",
+      "title": "审稿报告和衍生文章怎么写",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-304",
+        "T-415",
+        "T-425",
+        "T-445"
+      ],
+      "allowed_write_paths": [
+        "assets/writing/**",
+        "crates/ai7-documents/src/writing/**",
+        "tests/fast/document_writing/**",
+        "crates/ai7-documents/src/lib.rs",
+        "crates/ai7-text/src/tuning.rs"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-DOC-04",
+        "docs/0.9/research/07-other-key-functions.md#§3.4 审稿报告打分"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-documents writing:: && cargo test --locked -p ai7-tests --test fast document_writing::",
+      "card_path": "tasks/cards/T-419.md",
+      "status": "blocked"
+    },
+    {
       "id": "T-420",
       "title": "任务页、开始确认与用量页",
       "phase": "r3_core",
@@ -2249,7 +2686,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/tasks",
       "card_path": "tasks/cards/T-420.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-421",
@@ -2272,7 +2709,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/review",
       "card_path": "tasks/cards/T-421.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-422",
@@ -2295,7 +2732,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/documents",
       "card_path": "tasks/cards/T-422.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-424",
@@ -2322,7 +2759,28 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/settings && pnpm --dir web exec playwright test --project=chromium tests/knowledge",
       "card_path": "tasks/cards/T-424.md",
-      "status": "pending"
+      "status": "done"
+    },
+    {
+      "id": "T-425",
+      "title": "整本配对遇到成片相似的段落也不能慢",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-306"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-text/src/**",
+        "tests/fast/text/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/01-chunking-and-grounding.md#§返稿配对",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
+      "card_path": "tasks/cards/T-425.md",
+      "status": "in_progress"
     },
     {
       "id": "T-428",
@@ -2354,13 +2812,18 @@
       "execution_mode": "serial_integration",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
+        "T-209",
         "T-417",
         "T-418",
         "T-420",
         "T-421",
         "T-422",
         "T-424",
-        "T-428"
+        "T-428",
+        "T-425",
+        "T-500",
+        "T-434",
+        "T-445"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
@@ -2402,20 +2865,446 @@
       "status": "pending"
     },
     {
+      "id": "T-431",
+      "title": "运行轻门里只算不落库的那一半",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-runtime/src/gate/**",
+        "tests/fast/gate/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/operators-and-recipes.md#§授权与写权限围栏,§防重复哨兵,§运行轻门、黄金隔离",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2,@7,@12",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§打转和重复的判定",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast gate::",
+      "card_path": "tasks/cards/T-431.md",
+      "status": "done"
+    },
+    {
+      "id": "T-432",
+      "title": "总管计划的校验、重排和换场材料",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-agent/src/planner/**",
+        "tests/fast/planner/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0033-unified-editorial-task-planning.md",
+        "docs/0.9/srs/functions-c.md#§F-AGT-02",
+        "docs/0.9/architecture.md#§统一执行骨架",
+        "docs/0.9/research/08-agent-planning-and-prompts.md#§总管规划,§总管的上下文,§打转和重复的判定",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-agent planner:: && cargo test --locked -p ai7-tests --test fast planner::",
+      "card_path": "tasks/cards/T-432.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-433",
+      "title": "自动继续里只算不落库的那一半",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-tasks/src/recovery/**",
+        "tests/fast/recovery/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0020-model-channel-and-providers.md#@11,@12,@13,@14,@15",
+        "docs/0.9/srs/quality.md#§NFR-REL-06",
+        "docs/0.9/srs/functions-a.md#FR-TSK-050..FR-TSK-053"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-tasks recovery:: && cargo test --locked -p ai7-tests --test fast recovery::",
+      "card_path": "tasks/cards/T-433.md",
+      "status": "done"
+    },
+    {
+      "id": "T-434",
+      "title": "R3 前端四页与外壳收尾",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-232",
+        "T-233",
+        "T-420",
+        "T-421",
+        "T-422",
+        "T-424",
+        "T-500"
+      ],
+      "allowed_write_paths": [
+        "web/src/shell/**",
+        "web/src/features/marks/**",
+        "web/src/features/why/**",
+        "web/src/pages/tasks/**",
+        "web/src/pages/review/**",
+        "web/src/pages/documents/**",
+        "web/src/pages/knowledge/**",
+        "web/src/pages/settings/**",
+        "web/src/pages/versions/**",
+        "web/src/pages/library/**",
+        "web/tests/shell/**",
+        "web/tests/tasks/**",
+        "web/tests/review/**",
+        "web/tests/documents/**",
+        "web/tests/knowledge/**",
+        "web/tests/settings/**",
+        "web/tests/versions/**",
+        "web/tests/marks/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/ui-template.md",
+        "docs/0.9/adr/0026-interface-organization-and-kept-alive-pages.md",
+        "docs/0.9/srs/functions-a.md#FR-REV-055,FR-REV-058",
+        "docs/0.9/srs/functions-b.md#FR-DOC-051",
+        "docs/0.9/verification.md#§从样稿提取的回归规则"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/shell/parts.spec.ts",
+      "card_path": "tasks/cards/T-434.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-435",
+      "title": "审稿报告里只算的那一半",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-documents/src/calc/**",
+        "tests/fast/score/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/plan.md#E-4",
+        "docs/0.9/srs/functions-b.md#§F-DOC-01",
+        "docs/0.9/srs/functions-b.md#FR-DOC-052",
+        "docs/0.9/srs/functions-b.md#FR-DOC-061",
+        "docs/0.9/srs/functions-b.md#FR-DOC-063",
+        "docs/0.9/research/07-other-key-functions.md#§3.4 审稿报告打分",
+        "docs/0.9/research/10-editorial-domain.md#§审稿意见聚合",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-documents calc:: && cargo test --locked -p ai7-tests --test fast score::",
+      "card_path": "tasks/cards/T-435.md",
+      "status": "done"
+    },
+    {
+      "id": "T-436",
+      "title": "前后矛盾由程序先对账",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/candidates/**",
+        "tests/fast/candidates/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-a.md#FR-REV-010",
+        "docs/0.9/srs/functions-a.md#FR-REV-011",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.3 候选怎么产生",
+        "docs/0.9/research/10-editorial-domain.md#§时间、年龄、亲属、地点、物件",
+        "docs/0.9/research/02-map-extraction.md#§时间和年龄",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading candidates:: && cargo test --locked -p ai7-tests --test fast candidates::",
+      "card_path": "tasks/cards/T-436.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-437",
+      "title": "审阅怎么分块、怎么分窗、哪几章先放行",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/windows/**",
+        "tests/fast/windows/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/01-chunking-and-grounding.md#§3.1 怎么切",
+        "docs/0.9/research/02-map-extraction.md#§窗口大小受输出长度限制",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.2 丙：推荐的混合方案",
+        "docs/0.9/srs/functions-a.md#FR-REV-002",
+        "docs/0.9/srs/functions-a.md#FR-REV-003",
+        "docs/0.9/srs/functions-a.md#FR-REV-009",
+        "docs/0.9/srs/functions-a.md#§F-REV-04",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading windows:: && cargo test --locked -p ai7-tests --test fast windows::",
+      "card_path": "tasks/cards/T-437.md",
+      "status": "done"
+    },
+    {
+      "id": "T-443",
+      "title": "审阅分块分窗接库前的补漏",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-437"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/windows/**",
+        "tests/fast/windows/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/01-chunking-and-grounding.md#§3.1 怎么切",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.2 丙：推荐的混合方案",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@5,@6",
+        "docs/0.9/srs/functions-a.md#FR-REV-009",
+        "docs/0.9/srs/functions-a.md#§F-REV-04",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading windows:: && cargo test --locked -p ai7-tests --test fast windows::",
+      "card_path": "tasks/cards/T-443.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-444",
+      "title": "读一章交回什么：固定写法、格式说明和更正",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-412",
+        "T-413"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-archive/**",
+        "assets/skills/reading.cast.md",
+        "assets/skills/reading.plot.md",
+        "tests/fast/archive/**",
+        "tests/fast/builtin_skills/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/02-map-extraction.md#§一次请求进什么、出什么,§数据结构,§时间和年龄",
+        "docs/0.9/adr/0011-archive-three-layers-for-the-model-only.md",
+        "docs/0.9/srs/functions-a.md#FR-REV-125",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive:: && cargo test --locked -p ai7-tests --test fast builtin_skills::",
+      "card_path": "tasks/cards/T-444.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-445",
+      "title": "修复句号加汉字数字误认小数点",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-425"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-text/**",
+        "tests/fast/text/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0012-archive-refresh-rules.md",
+        "docs/0.9/srs/functions-a.md#§F-REV-06"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
+      "card_path": "tasks/cards/T-445.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-438",
+      "title": "学习里只算的那一半",
+      "phase": "r4c_learning_series",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-learning/src/calc/**",
+        "tests/fast/learning_calc/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-LRN-01",
+        "docs/0.9/srs/functions-b.md#§F-LRN-02",
+        "docs/0.9/adr/0019-learning-in-two-forms.md",
+        "docs/0.9/research/06-evaluation-and-learning.md#§从编辑处置里学",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-learning calc:: && cargo test --locked -p ai7-tests --test fast learning_calc::",
+      "card_path": "tasks/cards/T-438.md",
+      "status": "done"
+    },
+    {
+      "id": "T-439",
+      "title": "返稿里只算的那一半：作者的批注、修订和改动对回标记",
+      "phase": "r4d_returned_factcheck",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-reading/src/returned/**",
+        "tests/fast/returned_calc/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
+        "docs/0.9/srs/functions-a.md#FR-REV-063",
+        "docs/0.9/srs/functions-a.md#FR-REV-064",
+        "docs/0.9/srs/functions-a.md#FR-REV-066",
+        "docs/0.9/srs/functions-a.md#FR-REV-067",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
+      "card_path": "tasks/cards/T-439.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-440",
+      "title": "技能核心和外来包转换的补漏",
+      "phase": "r4b_knowledge",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-525",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-skills/src/core/**",
+        "crates/ai7-skills/src/convert/**",
+        "tests/fast/skill_manage/**",
+        "tests/fast/skills/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-SKL-04",
+        "docs/0.9/adr/0015-no-executable-third-party-plugins.md",
+        "docs/0.9/adr/0014-skills-and-mount-points.md",
+        "docs/0.9/srs/quality.md#§NFR-SEC-05",
+        "docs/0.9/research/11-gaps.md#§3.6 技能"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-skills && cargo test --locked -p ai7-tests --test fast skill_manage:: && cargo test --locked -p ai7-tests --test fast skills::",
+      "card_path": "tasks/cards/T-440.md",
+      "status": "done"
+    },
+    {
+      "id": "T-441",
+      "title": "文章和改写交出去以前的核对，只算的那一半",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-400",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-documents/src/check/**",
+        "tests/fast/document_check/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#FR-DOC-024",
+        "docs/0.9/srs/functions-b.md#FR-DOC-027",
+        "docs/0.9/srs/functions-b.md#FR-DOC-063",
+        "docs/0.9/srs/functions-b.md#§F-DOC-05",
+        "docs/0.9/research/07-other-key-functions.md#§3.5 改这段、衍生文章的检查",
+        "docs/0.9/research/11-gaps.md#§夹带指令",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-documents check:: && cargo test --locked -p ai7-tests --test fast document_check::",
+      "card_path": "tasks/cards/T-441.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-442",
+      "title": "第三阶段的表冻结前收尾",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-408"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-store/migrations/0022_tasks.sql",
+        "crates/ai7-store/migrations/0023_sends.sql",
+        "crates/ai7-store/migrations/0024_results.sql",
+        "crates/ai7-store/migrations/0025_findings.sql",
+        "crates/ai7-store/migrations/0026_archive.sql",
+        "crates/ai7-store/migrations/0027_documents.sql",
+        "crates/ai7-store/src/restore/apply.rs",
+        "crates/ai7-store/src/backup/staging.rs",
+        "tests/fast/store/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/interfaces-and-data.md#3.5　两库边界与提交顺序",
+        "docs/0.9/srs/functions-a.md#FR-MS-076",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup::",
+      "card_path": "tasks/cards/T-442.md",
+      "status": "done"
+    },
+    {
       "id": "T-500",
-      "title": "R4 契约：六段共用的操作、迁移与页面登记",
+      "title": "R4 契约：六段共用的操作与页面登记",
       "phase": "r4_contract",
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-429"
+        "T-408",
+        "T-442",
+        "T-420",
+        "T-422",
+        "T-424"
       ],
       "allowed_write_paths": [
         "crates/ai7-protocol/**",
-        "crates/ai7-store/migrations/**",
-        "crates/ai7-service/**",
+        "crates/ai7-store/src/queue/mod.rs",
+        "crates/ai7-service/Cargo.toml",
+        "crates/ai7-service/src/lib.rs",
+        "crates/ai7-service/src/act.rs",
+        "crates/ai7-service/src/reads.rs",
+        "crates/ai7-service/src/writes.rs",
+        "crates/ai7-service/src/events.rs",
+        "crates/ai7-service/src/books.rs",
+        "crates/ai7-service/src/r4/**",
+        "crates/ai7-service/tests/r4.rs",
         "web/src/generated/**",
-        "web/src/shell/**",
+        "web/src/shell/routes.ts",
+        "web/src/shell/page.tsx",
+        "web/src/shell/operations.ts",
+        "web/src/shell/errorText.ts",
+        "web/src/shell/nextStep.ts",
+        "web/src/features/why/words.ts",
+        "web/tests/support/fakeService.ts",
+        "web/tests/contract/**",
         "Cargo.toml",
         "Cargo.lock",
         "crates/ai7-agent/Cargo.toml",
@@ -2427,7 +3316,6 @@
         "crates/ai7-manuscript/Cargo.toml",
         "crates/ai7-model/Cargo.toml",
         "crates/ai7-reading/Cargo.toml",
-        "crates/ai7-rules/Cargo.toml",
         "crates/ai7-search/Cargo.toml",
         "crates/ai7-series/Cargo.toml",
         "crates/ai7-skills/Cargo.toml",
@@ -2435,17 +3323,58 @@
         "web/package.json",
         "web/pnpm-lock.yaml",
         "tools/deps/rust.tsv",
-        "tools/deps/web.tsv"
+        "tools/deps/web.tsv",
+        "web/src/shell/cache.ts",
+        "web/src/shell/corner.tsx",
+        "web/tests/shell/parts.spec.ts",
+        "web/src/pages/documents/words.ts",
+        "web/src/pages/tasks/words.ts",
+        "web/src/pages/tasks/row.tsx",
+        "web/src/pages/settings/words.ts",
+        "web/src/pages/library/words.ts"
       ],
       "read_only_refs": [
+        "governance/assumptions.md#~186. T-526",
         "docs/0.9/plan.md#§R4a,§R4b,§R4c,§R4d,§R4e,§R4f,~R4 各段之间的交界",
         "docs/0.9/srs/interfaces-and-data.md#§数据对象",
         "docs/0.9/research/11-gaps.md#§资料库提取文字",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo build --locked -p ai7-service && pnpm --dir web build && cargo test --locked -p ai7-store",
+      "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-service --test r4 && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/contract && pnpm --dir web exec playwright test --project=chromium tests/shell/parts.spec.ts",
       "card_path": "tasks/cards/T-500.md",
-      "status": "pending"
+      "status": "in_progress"
+    },
+    {
+      "id": "T-501",
+      "title": "R4 的表：迁移、备份与合并归类",
+      "phase": "r4_contract",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-408",
+        "T-442"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-store/migrations/**",
+        "crates/ai7-store/src/migrate/mod.rs",
+        "crates/ai7-store/src/backup/**",
+        "crates/ai7-store/src/restore/**",
+        "crates/ai7-store/src/lib.rs",
+        "crates/ai7-store/src/shelf.rs",
+        "crates/ai7-store/src/house.rs",
+        "tests/fast/store/**",
+        "tests/fast/backup/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/plan.md#§R4a,§R4b,§R4c,§R4d,§R4e,§R4f,~R4 各段之间的交界",
+        "docs/0.9/srs/interfaces-and-data.md#§数据对象",
+        "docs/0.9/operators-and-recipes.md#§SQLite 增量表",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定",
+        "docs/0.9/research/11-gaps.md#§资料库提取文字"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-store && cargo test --locked -p ai7-tests --test fast store:: && cargo test --locked -p ai7-tests --test fast backup::",
+      "card_path": "tasks/cards/T-501.md",
+      "status": "in_progress"
     },
     {
       "id": "T-510",
@@ -2454,7 +3383,10 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-415",
+        "T-441",
+        "T-501"
       ],
       "allowed_write_paths": [
         "crates/ai7-documents/src/kinds/**",
@@ -2506,7 +3438,10 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-209",
+        "T-422",
+        "T-434"
       ],
       "allowed_write_paths": [
         "web/src/pages/documents/**",
@@ -2531,7 +3466,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-411",
+        "T-501"
       ],
       "allowed_write_paths": [
         "crates/ai7-rules/**",
@@ -2557,13 +3494,16 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-500",
-        "T-305"
+        "T-501",
+        "T-526",
+        "T-527"
       ],
       "allowed_write_paths": [
         "crates/ai7-library/**",
         "tests/fast/library/**"
       ],
       "read_only_refs": [
+        "governance/assumptions.md#~186. T-526",
         "docs/0.9/srs/functions-b.md#§F-REF-04",
         "docs/0.9/srs/functions-b.md#§F-REF-05",
         "docs/0.9/srs/functions-b.md#§F-REF-08",
@@ -2576,18 +3516,70 @@
       "status": "pending"
     },
     {
+      "id": "T-526",
+      "title": "资料里的文字：取出来、分段、看能不能用",
+      "phase": "r4b_knowledge",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-200",
+        "T-223"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-library/src/extract/**",
+        "tests/fast/extract/**"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~186. T-526",
+        "docs/0.9/srs/functions-b.md#§F-REF-04",
+        "docs/0.9/research/11-gaps.md#§资料库提取文字,§夹带指令",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-library extract:: && cargo test --locked -p ai7-tests --test fast extract::",
+      "card_path": "tasks/cards/T-526.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-527",
+      "title": "译文和字表：程序逐条回查",
+      "phase": "r4b_knowledge",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-301"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-library/src/translate/**",
+        "crates/ai7-library/src/tables/**",
+        "tests/fast/library_calc/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-REF-04",
+        "docs/0.9/research/11-gaps.md#§外文资料的译文,§拆条款和整理字表",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-library translate:: && cargo test --locked -p ai7-library tables:: && cargo test --locked -p ai7-tests --test fast library_calc::",
+      "card_path": "tasks/cards/T-527.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-522",
       "title": "技能管理与转换",
       "phase": "r4b_knowledge",
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-525",
+        "T-440",
+        "T-501"
       ],
       "allowed_write_paths": [
         "crates/ai7-skills/src/manage/**",
         "crates/ai7-skills/src/convert/**",
-        "tests/fast/skill_manage/**"
+        "tests/fast/skill_manage/**",
+        "crates/ai7-skills/src/core/**",
+        "tests/fast/skills/**"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-b.md#§F-SKL-03",
@@ -2609,7 +3601,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-522"
+        "T-522",
+        "T-415",
+        "T-416"
       ],
       "allowed_write_paths": [
         "assets/skills/**",
@@ -2631,7 +3625,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-424",
+        "T-434"
       ],
       "allowed_write_paths": [
         "web/src/pages/knowledge/**",
@@ -2651,18 +3647,46 @@
       "status": "pending"
     },
     {
+      "id": "T-525",
+      "title": "外来技能包：收进来、查一遍、转成草稿",
+      "phase": "r4b_knowledge",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-413"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-skills/src/convert/**",
+        "crates/ai7-skills/src/core/**",
+        "tests/fast/skill_manage/**",
+        "tests/fast/skills/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-SKL-04",
+        "docs/0.9/adr/0015-no-executable-third-party-plugins.md",
+        "docs/0.9/srs/quality.md#§NFR-SEC-05",
+        "docs/0.9/research/11-gaps.md#§3.6 技能",
+        "docs/0.9/research/11-gaps.md#§夹带指令"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-skills && cargo test --locked -p ai7-tests --test fast skill_manage:: && cargo test --locked -p ai7-tests --test fast skills::",
+      "card_path": "tasks/cards/T-525.md",
+      "status": "done"
+    },
+    {
       "id": "T-530",
       "title": "学习：规则建议与习惯",
       "phase": "r4c_learning_series",
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-520"
+        "T-520",
+        "T-438"
       ],
       "allowed_write_paths": [
         "crates/ai7-learning/**",
         "tests/fast/learning/**",
-        "tests/extended/learning/**"
+        "tests/extended/learning/**",
+        "tests/fast/learning_calc/**"
       ],
       "read_only_refs": [
         "docs/0.9/srs/functions-b.md#§F-LRN-01",
@@ -2684,7 +3708,8 @@
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-522"
+        "T-522",
+        "T-414"
       ],
       "allowed_write_paths": [
         "crates/ai7-skills/src/release/**",
@@ -2711,7 +3736,10 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-412",
+        "T-436",
+        "T-501"
       ],
       "allowed_write_paths": [
         "crates/ai7-series/**",
@@ -2767,7 +3795,11 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-209",
+        "T-416",
+        "T-439",
+        "T-501"
       ],
       "allowed_write_paths": [
         "crates/ai7-manuscript/src/returned/**",
@@ -2795,7 +3827,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-542"
+        "T-542",
+        "T-544",
+        "T-416"
       ],
       "allowed_write_paths": [
         "crates/ai7-factcheck/**",
@@ -2822,7 +3856,10 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-544",
+        "T-402",
+        "T-501"
       ],
       "allowed_write_paths": [
         "crates/ai7-search/**",
@@ -2867,13 +3904,72 @@
       "status": "pending"
     },
     {
+      "id": "T-544",
+      "title": "查证里只算不发的那一半",
+      "phase": "r4d_returned_factcheck",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-factcheck/src/calc/**",
+        "crates/ai7-search/src/query/**",
+        "assets/sources/**",
+        "tests/fast/factcheck/**",
+        "tests/fast/search/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0021-web-fact-check-by-necessity-and-tier.md",
+        "docs/0.9/research/07-other-key-functions.md#§3.2 联网事实核查",
+        "docs/0.9/srs/functions-a.md#§F-REV-03",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-factcheck calc:: && cargo test --locked -p ai7-search query:: && cargo test --locked -p ai7-tests --test fast factcheck:: && cargo test --locked -p ai7-tests --test fast search::",
+      "card_path": "tasks/cards/T-544.md",
+      "status": "done"
+    },
+    {
+      "id": "T-559",
+      "title": "官方客户端：检测、自检和看住它（不接引擎）",
+      "phase": "r4e_models_settings",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-300",
+        "T-405"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-model/src/cli/**",
+        "tests/fast/cli_track/**",
+        "tests/extended/cli_track/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/plan.md#R4e-1",
+        "docs/0.9/adr/0020-model-channel-and-providers.md",
+        "docs/0.9/srs/quality.md#§NFR-SEC-02",
+        "docs/0.9/srs/quality.md#§NFR-SEC-05",
+        "docs/0.9/srs/interfaces-and-data.md#§官方客户端",
+        "docs/0.9/research/11-gaps.md#§夹带指令",
+        "docs/0.9/research/04-reduce-and-long-document.md#§3.2 丙：推荐的混合方案",
+        "docs/0.9/research/05-orchestration-and-incremental.md#§节流、退避、断路",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-model cli:: && cargo test --locked -p ai7-tests --test fast cli_track::",
+      "card_path": "tasks/cards/T-559.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-550",
       "title": "官方客户端轨",
       "phase": "r4e_models_settings",
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-402",
+        "T-501",
+        "T-559"
       ],
       "allowed_write_paths": [
         "crates/ai7-model/src/cli/**",
@@ -2925,7 +4021,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-300",
+        "T-405"
       ],
       "allowed_write_paths": [
         "crates/ai7-model/src/http/**",
@@ -2943,7 +4040,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model http:: && cargo test --locked -p ai7-tests --test fast http_track::",
       "card_path": "tasks/cards/T-552.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-553",
@@ -2965,7 +4062,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast providers::",
       "card_path": "tasks/cards/T-553.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-554",
@@ -2987,7 +4084,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model probe:: && cargo test --locked -p ai7-tests --test fast quota::",
       "card_path": "tasks/cards/T-554.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-555",
@@ -2996,7 +4093,9 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-424",
+        "T-434"
       ],
       "allowed_write_paths": [
         "web/src/pages/settings/**",
@@ -3044,7 +4143,10 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-500"
+        "T-500",
+        "T-403",
+        "T-412",
+        "T-501"
       ],
       "allowed_write_paths": [
         "crates/ai7-tasks/src/maintenance/**",
@@ -3060,6 +4162,31 @@
       "status": "pending"
     },
     {
+      "id": "T-558",
+      "title": "开发者模式的后端：看档案、诊断包、抽样复核",
+      "phase": "r4e_models_settings",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-500",
+        "T-501",
+        "T-402",
+        "T-412"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-tasks/src/inspect/**",
+        "tests/fast/inspect/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/srs/functions-b.md#§F-SET-05",
+        "docs/0.9/srs/functions-a.md#FR-REV-079,FR-REV-123,FR-REV-124",
+        "docs/0.9/srs/quality.md#§NFR-SEC-06"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-tasks inspect:: && cargo test --locked -p ai7-tests --test fast inspect::",
+      "card_path": "tasks/cards/T-558.md",
+      "status": "pending"
+    },
+    {
       "id": "T-560",
       "title": "工作区工具与子代理",
       "phase": "r4f_workspace",
@@ -3067,7 +4194,8 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-510",
-        "T-522"
+        "T-522",
+        "T-404"
       ],
       "allowed_write_paths": [
         "crates/ai7-agent/src/tools/**",
@@ -3125,7 +4253,8 @@
         "T-530",
         "T-532",
         "T-540",
-        "T-541"
+        "T-541",
+        "T-418"
       ],
       "allowed_write_paths": [
         "crates/ai7-legacy-import/src/rest/**",
@@ -3160,11 +4289,15 @@
         "T-554",
         "T-557",
         "T-560",
-        "T-570"
+        "T-570",
+        "T-429",
+        "T-558",
+        "T-444"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
         "crates/ai7-protocol/**",
+        "crates/ai7-agent/src/quick/**",
         "web/src/generated/**",
         "tests/fast/r4/**",
         "tests/extended/r4/**",
@@ -3172,7 +4305,8 @@
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#~R4 各段之间的交界",
-        "docs/0.9/srs/functions-a.md#§F-LIB-03"
+        "docs/0.9/srs/functions-a.md#§F-LIB-03,FR-MS-055",
+        "docs/0.9/srs/functions-b.md#FR-DOC-023,FR-REF-058"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r4:: && cargo test --locked -p ai7-tests --test extended r4:: && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-590.md",
@@ -3196,13 +4330,16 @@
       ],
       "allowed_write_paths": [
         "web/src/shell/**",
+        "web/src/pages/review/**",
+        "web/src/pages/library/**",
         "web/tests/scenarios/**",
         "crates/ai7-service/**",
         "tests/desktop/**"
       ],
       "read_only_refs": [
         "docs/0.9/verification.md#§八个场景,§样稿接近度",
-        "docs/0.9/srs/quality.md#§NFR-UX-02"
+        "docs/0.9/srs/quality.md#§NFR-UX-02",
+        "docs/0.9/srs/functions-a.md#FR-LIB-003,FR-TSK-036"
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/scenarios && pnpm --dir web build",
       "card_path": "tasks/cards/T-591.md",
@@ -3215,7 +4352,9 @@
       "execution_mode": "serial_integration",
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
-        "T-591"
+        "T-591",
+        "T-304",
+        "T-419"
       ],
       "allowed_write_paths": [
         "tests/fixtures09/recordings/**",
@@ -3237,7 +4376,7 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T3_FAST",
       "depends_on": [
-        "T-591"
+        "T-301"
       ],
       "allowed_write_paths": [
         "tests/fixtures09/faults/**"
@@ -3248,7 +4387,7 @@
       ],
       "acceptance_cmd": "bash tools/admission/check.sh",
       "card_path": "tasks/cards/T-801.md",
-      "status": "pending"
+      "status": "done"
     },
     {
       "id": "T-802",
@@ -3350,7 +4489,8 @@
       "execution_mode": "serial_integration",
       "model_tier": "T0_SCRIPT",
       "depends_on": [
-        "T-902"
+        "T-902",
+        "T-305"
       ],
       "allowed_write_paths": [
         "docs/**",

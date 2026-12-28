@@ -29,16 +29,16 @@ use ai7_protocol::{
             ExportPreview, ExportWord, ExportedWord, LeftOutMark, LeftOutWhy, LostComment,
             PreviewExport,
         },
-        import::{self, ConfirmImport, HiddenWhy, ImportInto, OpenImport},
+        import::{self, ConfirmImport, HiddenWhy, ImportInto, ImportReceipt, OpenImport},
         manuscript::{Anchor, Anchored, CommitEdit, EditChange, TextChange},
-        marks::{MarkFilter, MarkKind, MarkState},
+        marks::{MarkKind, MarkSource, MarkState},
     },
 };
 
 use super::support::{Client, choose, options};
 use crate::word_export::{
     AT, Book,
-    library::{Library, stock, stock_with},
+    library::{Desk, Library, stock, stock_with},
     make::{docx, para, plain, run},
     reader::{self, View},
     sample,
@@ -363,8 +363,8 @@ async fn real_files_come_back_through_the_library_the_same() {
 
 /// 库里这条标记下面的回复，照先后。
 fn reply_ids(library: &Library, mark: MarkId) -> Vec<ReplyId> {
-    library.within(|store| {
-        let reader = store.read().unwrap();
+    library.within(|desk| {
+        let reader = desk.store.read().unwrap();
         let page = ai7_marks::replies(&reader, mark, None).unwrap();
         page.items
             .iter()
@@ -590,6 +590,43 @@ async fn an_edit_halfway_through_the_reading_is_read_again() {
     assert!(found == after || found == whole, "{found:?}");
 }
 
+/// 照界面上的几步，把一份 Word 收成一本新书。
+async fn take_in(
+    dir: PathBuf,
+    out: PathBuf,
+    from: &Path,
+    title: &'static str,
+) -> (Library, ImportReceipt) {
+    let mut client = Client::open(options(&dir)).await;
+    let import = ImportId::random();
+    let file = choose(&mut client, from, FileAccess::Read).await;
+    let open = ActOp::ImportOpen(OpenImport { import, file });
+    client.act(open).await.unwrap();
+    let confirm = ActOp::ImportConfirm(ConfirmImport {
+        import,
+        into: ImportInto::NewBook {
+            book: BookId::random(),
+            manuscript: ManuscriptId::random(),
+            title: title.into(),
+        },
+        revisions: import::RevisionChoice::AsMarks,
+    });
+    let ActData::ImportConfirm(receipt) = client.act(confirm).await.unwrap() else {
+        panic!("应当是回执");
+    };
+    client.close().await;
+    let library = Library {
+        dir,
+        out,
+        manuscript: receipt.manuscript,
+        book: receipt.book,
+        round: receipt.round,
+        received: VersionId::random(),
+        title,
+    };
+    (library, receipt)
+}
+
 /// 真的导入一遍再导出：格子里作者只动了半个字的几处，确认导入时补成了整个字；一个字也没有的脚注，
 /// 导入没有记。都不能挡住整本，注号也还在。
 #[tokio::test]
@@ -620,43 +657,12 @@ async fn what_the_import_changed_or_skipped_does_not_stop_a_table() {
     let (dir, out) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
     let from = out.join("原稿.docx");
     fs::write(&from, &original).unwrap();
-    let mut client = Client::open(options(&dir)).await;
-    let import = ImportId::random();
-    let file = choose(&mut client, &from, FileAccess::Read).await;
-    let open = ActOp::ImportOpen(OpenImport { import, file });
-    client.act(open).await.unwrap();
-    let title = "半个字";
-    let confirm = ActOp::ImportConfirm(ConfirmImport {
-        import,
-        into: ImportInto::NewBook {
-            book: BookId::random(),
-            manuscript: ManuscriptId::random(),
-            title: title.into(),
-        },
-        revisions: import::RevisionChoice::AsMarks,
-    });
-    let ActData::ImportConfirm(receipt) = client.act(confirm).await.unwrap() else {
-        panic!("应当是回执");
-    };
-    client.close().await;
+    let (library, receipt) = take_in(dir, out, &from, "半个字").await;
     assert_eq!(receipt.suggestions, 3);
-    let library = Library {
-        dir,
-        out,
-        manuscript: receipt.manuscript,
-        book: receipt.book,
-        round: receipt.round,
-        received: VersionId::random(),
-        title,
-    };
-    let marks = library.within(|store| {
-        let (all, any) = (MarkFilter::default(), &mut store.read().unwrap());
-        let filter = ai7_marks::Filter::Matching(&all);
-        ai7_marks::page(any, receipt.manuscript, filter, None).unwrap()
-    });
+    let marks = library.within(Desk::marks);
     // 采纳以后认不认得出，`word_export::stuck` 里照这几条试过；补法变了，那边要跟着改。
-    let marks = marks.0.items.iter();
     let mut marks: Vec<_> = marks
+        .iter()
         .map(|one| (&*one.quote, one.replacement.as_deref().unwrap()))
         .collect();
     marks.sort();
@@ -686,6 +692,65 @@ async fn what_the_import_changed_or_skipped_does_not_stop_a_table() {
         reader::laid(&fs::read(&to).unwrap(), View::Reject),
         reader::laid(&original, View::Reject)
     );
+}
+
+/// 导出去、收回来，来回三遍：批注和回复一条不多，末尾的短号至多一个，写着的话还是原来的。
+#[tokio::test]
+async fn comments_do_not_grow_when_they_go_round() {
+    /// 末尾的短号去掉一个。
+    fn bare(text: &str) -> &str {
+        let code = text
+            .strip_suffix('〕')
+            .and_then(|text| text.rsplit_once('〔'));
+        code.map_or(text, |one| one.0)
+    }
+    let mut book = edited();
+    let theirs = book.marks.iter_mut();
+    let theirs = theirs.filter(|one| one.kind == MarkKind::Comment);
+    let theirs: Vec<_> = theirs.take(1).collect();
+    for one in theirs {
+        one.replies = vec![reply("乙", "三丈。", 7), reply("乙", "三丈。", 8)];
+    }
+    let mut library = stock(&book);
+    let mut first = None;
+    for (nth, title) in ["第一遍", "第二遍", "第三遍"].into_iter().enumerate() {
+        let to = library.out.join(format!("{title}.docx"));
+        let mut client = Client::open(options(&library.dir)).await;
+        export(&mut client, &library, ExportOptions::default(), &to).await;
+        client.close().await;
+        let part = reader::unzip(&fs::read(&to).unwrap()).remove("word/comments.xml");
+        let part = reader::parse(&part.unwrap());
+        let sent = part.kids.iter().map(|one| {
+            let words = one.every("w:t").into_iter().map(|one| &*one.text);
+            let words = bare(&words.collect::<String>()).to_owned();
+            assert_eq!(bare(&words), words, "第 {nth} 遍有两个短号");
+            words
+        });
+        let mut sent: Vec<_> = sent.collect();
+        sent.sort();
+        // 作者的一条、编辑的一条，下面各有两句回复，还有一条是建议的说明。
+        assert_eq!(sent.len(), 7);
+        assert_eq!(*first.get_or_insert_with(|| sent.clone()), sent);
+        (library, _) = take_in(library.dir, library.out, &to, title).await;
+        let kept = library.within(|desk| {
+            let reader = desk.store.read().unwrap();
+            let own = desk
+                .marks()
+                .into_iter()
+                .filter(|one| one.kind == MarkKind::Comment && one.source == MarkSource::Editor);
+            let own = own.map(|one| {
+                let replies = ai7_marks::replies(&reader, one.id, None).unwrap().items;
+                let replies = replies.into_iter().map(|one| one.body);
+                (one.body.unwrap(), replies.collect::<Vec<_>>())
+            });
+            own.collect::<Vec<_>>()
+        });
+        let answered = (
+            "几点？".into(),
+            vec!["天黑以后。".into(), "写明白些。".into()],
+        );
+        assert!(kept.contains(&answered), "{kept:?}");
+    }
 }
 
 /// 没有原件、旧版带来的、原件丢了的，各说各的，不猜，也不说成内部错误。
@@ -844,6 +909,12 @@ fn ids(found: &ExportPreview) -> Vec<(MarkId, LeftOutWhy)> {
     all.map(|one| (one.mark, one.why)).collect()
 }
 
+fn suggestions(book: &Book) -> Vec<MarkId> {
+    let all = book.marks.iter();
+    let all = all.filter(|one| one.kind == MarkKind::Suggestion);
+    all.map(|one| one.id).collect()
+}
+
 /// 存版以后才接受的，那一版里还是原来的字：照旧作为修订带出去，作者的修订还是他自己的那一处。
 /// 拒绝了的不再带。
 #[tokio::test]
@@ -924,8 +995,8 @@ async fn what_was_accepted_later_is_still_a_suggestion_in_an_old_version() {
     assert_eq!(theirs(&after), theirs(&before));
 }
 
-/// 接受以后存的一版，后来又恢复到接受以前，建议都转回了待处置。导出那一版时字已经改过了，再写一遍就重了：
-/// 不写，列出来。
+/// 接受以后存的一版，后来又恢复到接受以前，建议都转回了待处置。导出那一版时字已经改过了：照存版时记下的算
+/// 接受过，不再写一遍，也没有要说的。
 #[tokio::test]
 async fn words_already_changed_in_an_old_version_are_not_written_twice() {
     let mut book = source(AsMarks);
@@ -937,14 +1008,10 @@ async fn words_already_changed_in_an_old_version_are_not_written_twice() {
     book.suggest(5, "灯", "点灯");
     book.insert(6, "他笑了，哈哈。");
     book.suggest(6, "哈哈", "哈哈哈");
-    let of = |kind| {
-        let mine = book.marks.iter().filter(move |one| one.kind == kind);
-        mine.map(|one| one.id).collect::<Vec<_>>()
-    };
-    let all = of(MarkKind::Suggestion);
-    assert_eq!(all.len(), 6);
+    let suggested = suggestions(&book);
+    assert_eq!(suggested.len(), 6);
     let library = stock(&book);
-    for one in &all {
+    for one in &suggested {
         library.decide(*one, MarkState::Accepted);
     }
     let changed = library.save_version("都接受了");
@@ -958,40 +1025,46 @@ async fn words_already_changed_in_an_old_version_are_not_written_twice() {
         "他笑了，哈哈哈。",
     ];
     // 还接受着的时候导，和那一版一样，没有什么要说的。
-    let (found, _, to) = export_old(&library, changed, "恢复以前.docx").await;
-    assert_eq!((ids(&found), found.suggestions), (vec![], 0));
-    assert_eq!(texts(&to, View::Accept), expected);
-
+    let (before, _, first) = export_old(&library, changed, "恢复以前.docx").await;
+    assert_eq!((ids(&before), before.suggestions), (vec![], 0));
+    assert_eq!(texts(&first, View::Accept), expected);
     library.restore(library.received);
-    let (found, done, to) = export_old(&library, changed, "恢复以后.docx").await;
+    let (found, _, to) = export_old(&library, changed, "恢复以后.docx").await;
+    assert_eq!(found, before);
     assert_eq!(texts(&to, View::Accept), expected);
-    assert_eq!((done.suggestions, found.unplaced), (0, 6));
-    let mut left = ids(&found);
-    left.sort_by_key(|one| one.0);
-    let mut all: Vec<_> = all.iter().map(|one| (*one, LeftOutWhy::NoPlace)).collect();
-    all.sort_by_key(|one| one.0);
-    assert_eq!(left, all);
 }
 
-/// 接受以后编辑又把那几个字改了样：在那一版里认得出原处的照样带，认不出的列出来，不能一声不吭。
+/// 接受以后编辑又把那几个字改了样。那一版记过标记的，照记录写回原处；没有记过、又认不出原处的列出来，
+/// 不能一声不吭，也不能硬挂。
 #[tokio::test]
 async fn an_accepted_suggestion_that_cannot_be_found_is_listed() {
     let mut book = source(AsMarks);
-    let theirs = book
-        .marks
-        .iter()
-        .find(|one| one.kind == MarkKind::Suggestion);
-    let theirs = theirs.unwrap().id;
-    let own = book.suggest(2, "点灯", "点着灯").id;
+    book.suggest(2, "点灯", "点着灯");
+    // 在“有”后面加一个逗号。
+    let lost = book.suggest(2, "人", "，");
+    lost.end = lost.start;
+    let lost = lost.id;
     let library = stock(&book);
-    for one in [theirs, own] {
+    for one in suggestions(&book) {
         library.decide(one, MarkState::Accepted);
     }
     library.retype(book.paragraphs[1].id, "又退了", "不久退去");
-    library.retype(book.paragraphs[2].id, "点着灯", "举着火");
-    let (found, done, to) = export_old(&library, library.received, "收稿.docx").await;
-    assert_eq!(ids(&found), [(theirs, LeftOutWhy::NoPlace)]);
-    assert_eq!(done.suggestions, 1);
+    library.retype(book.paragraphs[2].id, "点着灯", "点着火");
+    library.retype(book.paragraphs[2].id, "有，人", "没见");
+    let (found, done, to) = export_old(&library, library.received, "记过.docx").await;
+    assert_eq!((ids(&found), done.suggestions), (vec![], 3));
+    let text = [
+        "灯塔很高。",
+        "潮水来了，又退了。",
+        "岸上有，人点着灯。",
+        "末段。",
+    ];
+    assert_eq!(texts(&to, View::Accept), text);
+
+    library.within(|desk| desk.forget(library.received));
+    let (found, done, to) = export_old(&library, library.received, "没有记过.docx").await;
+    assert_eq!(ids(&found), [(lost, LeftOutWhy::NoPlace)]);
+    assert_eq!((found.unplaced, done.suggestions), (1, 2));
     assert_eq!(texts(&to, View::Accept)[2], "岸上有人点着灯。");
 }
 
@@ -1353,4 +1426,818 @@ fn nothing_of_the_manuscript_is_in_the_log() {
     assert!(log.contains("ExportFailed("), "{log}");
     assert!(!log.contains(|one| SECRET.contains(one)), "{log}");
     assert!(!log.contains("早先"), "{log}");
+}
+
+/// 导出旧的一版，等于先恢复到那一版再导现稿（FR-MS-071）。
+mod older {
+    use std::collections::{BTreeMap, HashMap};
+
+    use ai7_protocol::{
+        error::EditInvalid,
+        ids::{DecisionId, ParagraphId},
+        ops::{
+            manuscript::{Half, NewParagraph, Part},
+            marks::{MarkChange, NewMark},
+            restore::MergeSide,
+        },
+        position::Position,
+    };
+
+    use super::*;
+
+    /// 导出来的一份：看到的、账上的、文件里各部件写着的。
+    ///
+    /// 导出的时间抹掉，两次导出不在同一秒。导出号和从它算出来的批注号换成第几条：编辑改过再接受的，直接导
+    /// 那一版时交的是改上去的那几个字，现稿交的是建议的改法，号因此不同，写出来的一样。
+    #[derive(Debug, Clone, PartialEq)]
+    struct Out {
+        found: ExportPreview,
+        rows: Vec<Entry>,
+        parts: BTreeMap<String, String>,
+    }
+
+    impl Out {
+        fn texts(&self, view: View) -> Vec<String> {
+            let body = reader::parse(self.parts[BODY].as_bytes());
+            reader::paragraphs(&body, view)
+        }
+
+        /// 带出去的是什么，写在哪里。标记的时间不算。
+        fn written(&self) -> (&[Entry], &str, Vec<(MarkId, LeftOutWhy)>) {
+            (&self.rows, &self.parts[BODY], ids(&self.found))
+        }
+
+        /// 正文里每一处修订：前面是哪几个字、加还是删、谁动的、动的什么。
+        fn revisions(&self) -> Vec<String> {
+            let mut found = Vec::new();
+            let body = reader::parse(self.parts[BODY].as_bytes());
+            for paragraph in body.every("w:p") {
+                let mut before = String::new();
+                for one in &paragraph.kids {
+                    let words = [one.every("w:t"), one.every("w:delText")].concat();
+                    let words: String = words.iter().map(|one| &*one.text).collect();
+                    if let "w:ins" | "w:del" = &*one.name {
+                        let who = one.attr("w:author").unwrap();
+                        found.push(format!("{before}|{} {who} {words}", &one.name[2..]));
+                    }
+                    before += &words;
+                }
+            }
+            found
+        }
+    }
+
+    /// 一样一样地导，都带上备注。
+    async fn outs(
+        library: &Library,
+        versions: &[Option<VersionId>],
+    ) -> Vec<Result<Out, ErrorKind>> {
+        let all = ExportOptions {
+            notes: true,
+            ..ExportOptions::default()
+        };
+        let mut client = Client::open(options(&library.dir)).await;
+        let mut done = Vec::new();
+        for version in versions {
+            let found = match preview(&mut client, library, *version, all).await {
+                Ok(found) => found,
+                Err(error) => {
+                    done.push(Err(error.kind));
+                    continue;
+                }
+            };
+            let seen = Seen {
+                version: *version,
+                ..Seen::of(&found, all)
+            };
+            let to = library.out.join(format!("{}.docx", seen.export));
+            word(&mut client, library, &seen, &to).await.unwrap();
+            let bytes = fs::read(&to).unwrap();
+            fs::remove_file(to).unwrap();
+            done.push(Ok((found, seen.export, bytes)));
+        }
+        client.close().await;
+        let clock = rusqlite::Connection::open_in_memory().unwrap();
+        let outs = done.into_iter().map(|one| {
+            let (mut found, export, bytes) = one?;
+            let (kept, mut rows) = library.record(export).unwrap();
+            let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')";
+            let local = kept.at.unwrap() + i64::from(OFFSET);
+            let at: String = clock.query_row(sql, [local], |row| row.get(0)).unwrap();
+            let mut own = vec![
+                (at, "导出的时候".to_owned()),
+                (std::mem::take(&mut found.number), "导出号".to_owned()),
+            ];
+            let comments = rows.iter_mut().filter_map(|one| one.comment.as_mut());
+            for (nth, one) in comments.enumerate() {
+                own.push((one.number.to_string(), format!("第{nth}条")));
+                own.push((one.para_id.clone(), format!("第{nth}条的段")));
+                (one.number, one.para_id, one.durable_id) = (0, String::new(), String::new());
+            }
+            let parts = reader::unzip(&bytes).into_iter();
+            let parts = parts.map(|(name, bytes)| {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let own = own.iter();
+                (
+                    name,
+                    own.fold(text, |text, one| text.replace(&one.0, &one.1)),
+                )
+            });
+            Ok(Out {
+                found,
+                rows,
+                parts: parts.collect(),
+            })
+        });
+        outs.collect()
+    }
+
+    /// 每一版都走两条路：直接导那一版；抄一份书库，真的恢复到那一版，再导现稿。两份要一模一样：看到的数和
+    /// 列出来的、账上的每一行、文件里的每个部件。导不出来的，说的也要是同一个原因。给出直接导的。
+    async fn both_ways(
+        library: &Library,
+        versions: &[VersionId],
+        what: &str,
+    ) -> Vec<Result<Out, ErrorKind>> {
+        // 先放一放，标记上的时间就不会和导出的时间是同一秒，抹的时候才分得开。
+        library.within(|desk| desk.wait(1000));
+        let mut restored = Vec::new();
+        for version in versions {
+            let copy = library.copy();
+            copy.within(|desk| match desk.restore(*version) {
+                // 字已经和那一版一样的，没有什么要恢复。
+                Ok(()) | Err(ErrorKind::EditInvalid(EditInvalid::NoChanges)) => {}
+                Err(error) => panic!("{what}：恢复不了 {error:?}"),
+            });
+            restored.append(&mut outs(&copy, &[None]).await);
+            fs::remove_dir_all(&copy.dir).unwrap();
+        }
+        let asked: Vec<_> = versions.iter().copied().map(Some).collect();
+        let direct = outs(library, &asked).await;
+        for (nth, (direct, restored)) in direct.iter().zip(&restored).enumerate() {
+            let what = format!("{what}，第 {nth} 版");
+            let (Ok(direct), Ok(restored)) = (direct, restored) else {
+                assert_eq!(direct, restored, "{what}");
+                continue;
+            };
+            assert_eq!(direct.found, restored.found, "{what}");
+            assert_eq!(direct.rows, restored.rows, "{what}");
+            assert!(direct.parts.keys().eq(restored.parts.keys()), "{what}");
+            for (name, part) in &direct.parts {
+                assert_eq!(part, &restored.parts[name], "{what}：{name}");
+            }
+        }
+        direct
+    }
+
+    async fn one_way(library: &Library, version: VersionId, what: &str) -> Out {
+        let mut out = both_ways(library, &[version], what).await;
+        out.remove(0).unwrap()
+    }
+
+    /// 两次动作之间隔几秒。时间只记到秒，同一秒里的先后分不出。
+    const GAPS: [i64; 2] = [0, 10];
+
+    /// 只有一段的稿子，作者在里面加过几处字。
+    struct Walk {
+        library: Library,
+        paragraph: ParagraphId,
+        marks: Vec<MarkId>,
+        gap: i64,
+    }
+
+    impl Walk {
+        /// 单数的几截是原有的字，双数的是作者加的。
+        fn new(gap: i64, pieces: &[&str]) -> Self {
+            let pieces = pieces.iter().enumerate().map(|(nth, one)| match nth % 2 {
+                0 => run(one),
+                _ => format!(
+                    "<w:ins w:id=\"{nth}\" w:author=\"甲\" {DATE}>{}</w:ins>",
+                    run(one)
+                ),
+            });
+            let body = para(&pieces.collect::<String>());
+            let book = Book::open(docx(&body, &[]), AsMarks);
+            let walk = Self {
+                library: stock(&book),
+                paragraph: book.paragraphs[0].id,
+                marks: suggestions(&book),
+                gap,
+            };
+            walk.library.within(|desk| desk.wait(gap));
+            walk
+        }
+
+        /// 全接受，再把几处字改了样。
+        fn accept(&self, typed: &[(&str, &str)]) {
+            self.library.within(|desk| {
+                for mark in &self.marks {
+                    desk.decide(*mark, MarkState::Accepted, None).unwrap();
+                }
+                desk.wait(self.gap);
+                for (old, new) in typed {
+                    desk.retype(self.paragraph, old, new);
+                    desk.wait(self.gap);
+                }
+            });
+        }
+
+        async fn out(&self, version: VersionId) -> Out {
+            one_way(&self.library, version, &format!("隔 {}", self.gap)).await
+        }
+    }
+
+    /// 收稿以后全接受了，又改过字。导收稿那一版，和一点没动的时候导的一样：作者的修订一条不少，
+    /// 都在原来加字的地方，署名还是他的，也没有写两遍。
+    async fn the_received_version_is_as_it_came(
+        pieces: &[&str],
+        typed: &[(&str, &str)],
+        revisions: &[&str],
+    ) {
+        for gap in GAPS {
+            let walk = Walk::new(gap, pieces);
+            let received = walk.library.received;
+            let before = walk.out(received).await;
+            assert_eq!(before.revisions(), revisions);
+            walk.accept(typed);
+            let after = walk.out(received).await;
+            assert_eq!(after.written(), before.written(), "隔 {gap}");
+        }
+    }
+
+    /// 一：接受以后把加上的字剪到了句末。
+    #[tokio::test]
+    async fn words_cut_to_the_end_of_the_sentence_are_written_where_they_were_added() {
+        the_received_version_is_as_it_came(
+            &["他来", "了", "。海上起了雾，船没有回来。"],
+            &[("来了", "来"), ("回来", "回来了")],
+            &["他来|ins 甲 了"],
+        )
+        .await;
+    }
+
+    /// 二：加了两个一样的逗号，接受以后头一个改成了顿号。
+    #[tokio::test]
+    async fn two_equal_insertions_are_written_in_their_own_places() {
+        the_received_version_is_as_it_came(
+            &["天黑", "，", "灯亮", "，", "人散。"],
+            &[("黑，", "黑、")],
+            &["天黑|ins 甲 ，", "天黑，灯亮|ins 甲 ，"],
+        )
+        .await;
+    }
+
+    /// 三：接受以后改了紧挨着的标点。
+    #[tokio::test]
+    async fn a_changed_mark_beside_the_words_does_not_hide_them() {
+        the_received_version_is_as_it_came(
+            &["潮水来了，", "又退了。"],
+            &[("了，又", "了、又")],
+            &["潮水来了，|ins 甲 又退了。"],
+        )
+        .await;
+    }
+
+    /// 四：接受以后存一版，又恢复到收稿。建议现在待处置，可是存的那一版里字已经改上去了，不再写一遍。
+    #[tokio::test]
+    async fn an_accepted_version_is_not_written_twice_after_going_back() {
+        for gap in GAPS {
+            let walk = Walk::new(gap, &["潮水来了，", "又退了。"]);
+            walk.accept(&[]);
+            let kept = walk.library.save_version("接受以后");
+            let before = walk.out(kept).await;
+            walk.library.restore(walk.library.received);
+            walk.library.within(|desk| desk.wait(gap));
+            let after = walk.out(kept).await;
+            assert_eq!(after.written(), before.written(), "隔 {gap}");
+            // 只有编辑接受时加上的那一处。
+            assert_eq!(after.revisions(), ["潮水来了，|ins 编辑 又退了。"]);
+            assert_eq!((after.found.suggestions, ids(&after.found)), (0, vec![]));
+        }
+    }
+
+    /// 五：接受以后把加上的那几个字改写了。
+    #[tokio::test]
+    async fn rewritten_words_do_not_hide_what_the_author_added() {
+        the_received_version_is_as_it_came(
+            &["潮水来了，", "又退了。"],
+            &[("又退了", "不久退去")],
+            &["潮水来了，|ins 甲 又退了。"],
+        )
+        .await;
+    }
+
+    /// 六：接受和存版落在同一秒里。存的那一版里有这几个字，导的时候不能再写一遍。
+    #[tokio::test]
+    async fn a_version_kept_in_the_same_second_is_not_written_twice() {
+        for gap in GAPS {
+            let walk = Walk::new(gap, &["他来", "了", "。"]);
+            walk.accept(&[]);
+            let kept = walk.library.save_version("接受以后");
+            let desk = |desk: &Desk| {
+                desk.wait(gap);
+                desk.retype(walk.paragraph, "他来", "天黑了，他来");
+            };
+            walk.library.within(desk);
+            let out = walk.out(kept).await;
+            assert_eq!(out.texts(View::Accept), ["他来了。"], "隔 {gap}");
+            assert_eq!((out.found.suggestions, ids(&out.found)), (0, vec![]));
+        }
+    }
+
+    /// 导出现稿时自动留的那一版也记下了标记：以后处置过、改过字，再导那一版，还是头一回写出去的那一份。
+    #[tokio::test]
+    async fn the_version_kept_by_an_export_goes_out_the_same_again() {
+        let book = edited();
+        let library = stock(&book);
+        library.retype(book.paragraphs[1].id, "来了", "退了");
+        let first = outs(&library, &[None]).await.remove(0).unwrap();
+        let kept = library.within(|desk| {
+            let kept = *desk.versions().last().unwrap();
+            let sql = "SELECT count(*) = count(marks) FROM version_chapters WHERE version = ?1";
+            let reader = desk.store.read().unwrap();
+            let recorded = reader.query_row(sql, [kept.to_string()], |row| row.get::<_, bool>(0));
+            assert!(recorded.unwrap());
+            kept
+        });
+        assert_ne!(kept, library.received);
+        library.within(|desk| {
+            for one in desk.marks() {
+                if one.kind == MarkKind::Suggestion && one.state == MarkState::Open {
+                    desk.decide(one.id, MarkState::Accepted, None).unwrap();
+                }
+            }
+            desk.retype(book.paragraphs[2].id, "点灯", "收网");
+        });
+        let again = outs(&library, &[Some(kept)]).await.remove(0).unwrap();
+        assert_eq!(again, first);
+    }
+
+    /// 平时只走这两个种子：故意弄坏位置、处置、原文、先后，两条测试里都有会失败的。改过导出、恢复或者存版的，
+    /// 把它换成 `0..1000` 另跑一遍。
+    const SEEDS: [u64; 2] = [0, 4];
+
+    /// SplitMix64，同一个种子在哪台机器上都是同一串数。
+    struct Dice(u64);
+
+    impl Dice {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            mixed ^ (mixed >> 31)
+        }
+
+        fn under(&mut self, end: usize) -> usize {
+            (self.next() % end.max(1) as u64) as usize
+        }
+
+        fn one_in(&mut self, many: usize) -> bool {
+            self.under(many) == 0
+        }
+
+        fn pick<'a, T>(&mut self, all: &'a [T]) -> Option<&'a T> {
+            all.get(self.under(all.len()))
+        }
+
+        /// 段和标记的号也照种子来：同一处的两条谁先谁后看的是号，不然重走一遍就不一样了。
+        fn id<T: std::str::FromStr<Err: std::fmt::Debug>>(&mut self) -> T {
+            let (one, two) = (self.next(), self.next());
+            let id = format!(
+                "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+                one >> 32,
+                one >> 16 & 0xffff,
+                one & 0xfff,
+                two >> 52,
+                two & 0xffff_ffff_ffff
+            );
+            id.parse().unwrap()
+        }
+
+        /// 自拟的几个字。重复的多，才容易认错地方。
+        fn words(&mut self, least: usize, most: usize) -> String {
+            const WORDS: [&str; 10] = ["春", "春", "风", "的", "𠮷", "，", "a", "夜", "绿", "灯"];
+            let count = least + self.under(most - least + 1);
+            (0..count).map(|_| WORDS[self.under(WORDS.len())]).collect()
+        }
+
+        /// 字和字之间的一处，按 UTF-16 码元数。
+        fn spot(&mut self, text: &str) -> u32 {
+            let count = self.under(text.chars().count() + 1);
+            let front: String = text.chars().take(count).collect();
+            Book::units(&front)
+        }
+
+        fn range(&mut self, text: &str) -> (u32, u32) {
+            let (one, two) = (self.spot(text), self.spot(text));
+            (one.min(two), one.max(two))
+        }
+    }
+
+    /// 带修订的一份稿子：加的、删的、换掉的字，批注和它的回复，一条脚注，有的还有一张表。
+    struct Maker<'a> {
+        dice: &'a mut Dice,
+        id: u32,
+        comments: String,
+        threads: String,
+    }
+
+    impl Maker<'_> {
+        fn revision(&mut self, name: &str) -> String {
+            self.id += 1;
+            let words = self.dice.words(1, 3);
+            let run = match name {
+                "ins" => run(&words),
+                _ => format!("<w:r><w:delText>{words}</w:delText></w:r>"),
+            };
+            let who = ["甲", "丙"][self.dice.under(2)];
+            let id = self.id;
+            format!("<w:{name} w:id=\"{id}\" w:author=\"{who}\" {DATE}>{run}</w:{name}>")
+        }
+
+        fn comment(&mut self, answers: Option<u32>) -> [String; 2] {
+            self.id += 1;
+            let id = self.id;
+            let text = run(&format!("原批{id}。"));
+            self.comments += &format!(
+                "<w:comment w:id=\"{id}\" w:author=\"甲\" {DATE}><w:p \
+                 xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" \
+                 w14:paraId=\"{id:08X}\">{text}</w:p></w:comment>"
+            );
+            let parent = answers.map(|one| format!(" w15:paraIdParent=\"{one:08X}\""));
+            self.threads += &format!(
+                "<w15:commentEx xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" \
+                 w15:paraId=\"{id:08X}\"{} w15:done=\"0\"/>",
+                parent.unwrap_or_default()
+            );
+            [
+                format!("<w:commentRangeStart w:id=\"{id}\"/>"),
+                format!(
+                    "<w:commentRangeEnd w:id=\"{id}\"/>\
+                     <w:r><w:commentReference w:id=\"{id}\"/></w:r>"
+                ),
+            ]
+        }
+
+        fn paragraph(&mut self) -> String {
+            let mut inner = String::new();
+            for _ in 0..1 + self.dice.under(3) {
+                let words = run(&self.dice.words(1, 5));
+                inner += &match self.dice.under(7) {
+                    0 | 1 => words + &self.revision("ins"),
+                    2 => words + &self.revision("del"),
+                    3 => words + &self.revision("del") + &self.revision("ins"),
+                    4 => {
+                        let [start, end] = self.comment(None);
+                        let parent = self.id;
+                        let answer = self.dice.one_in(3).then(|| self.comment(Some(parent)));
+                        let [from, to] = answer.unwrap_or_default();
+                        format!("{start}{from}{words}{end}{to}")
+                    }
+                    _ => words,
+                };
+            }
+            para(&inner)
+        }
+
+        fn book(&mut self) -> Book {
+            let mut body: Vec<_> = (0..4).map(|_| self.paragraph()).collect();
+            let words = run(&self.dice.words(2, 6));
+            let foot = "<w:r><w:footnoteReference w:id=\"2\"/></w:r>";
+            body.push(para(&format!("{words}{foot}{}", self.revision("ins"))));
+            let foot = run(&self.dice.words(2, 6)) + &self.revision("ins");
+            let foot = para(&format!("<w:r><w:footnoteRef/></w:r>{foot}"));
+            let foot = format!("<w:footnote w:id=\"2\">{foot}</w:footnote>");
+            if self.dice.one_in(3) {
+                let cells = [self.paragraph(), self.paragraph()];
+                let cells = cells.map(|one| format!("<w:tc><w:tcPr/>{one}</w:tc>"));
+                body.push(format!(
+                    "<w:tbl><w:tblPr/><w:tblGrid/><w:tr>{}</w:tr></w:tbl>",
+                    cells.concat()
+                ));
+            }
+            body.push(plain("末段。"));
+            let parts = [
+                ("footnotes", &*foot),
+                ("comments", &*self.comments),
+                ("commentsExtended", &*self.threads),
+            ];
+            let choice = if self.dice.one_in(6) {
+                IntoText
+            } else {
+                AsMarks
+            };
+            let mut book = Book::open(docx(&body.concat(), &parts), choice);
+            let ids: HashMap<ParagraphId, ParagraphId> = book
+                .paragraphs
+                .iter()
+                .map(|one| (one.id, self.dice.id()))
+                .collect();
+            for one in &mut book.paragraphs {
+                one.id = ids[&one.id];
+                for anchor in &mut one.anchors {
+                    if let Anchored::Note { note } = &mut anchor.what {
+                        *note = ids[note];
+                    }
+                }
+            }
+            for one in &mut book.origins {
+                one.paragraph = ids[&one.paragraph];
+            }
+            for one in &mut book.marks {
+                (one.id, one.paragraph) = (self.dice.id(), ids[&one.paragraph]);
+            }
+            book
+        }
+    }
+
+    /// 编辑做一件事。挑中的做不了（两段不挨着、已经处置过）就什么也没有发生，和界面上一样。
+    fn step(dice: &mut Dice, desk: &Desk) {
+        let (all, marks) = (desk.paragraphs(), desk.marks());
+        let bodies: Vec<_> = all.iter().filter(|one| one.part == Part::Body).collect();
+        let nth = dice.under(bodies.len());
+        let (one, any) = (bodies[nth], bodies[dice.under(bodies.len())]);
+        let half = [Half::Front, Half::Rear][dice.under(2)];
+        let typed = |paragraph, start, end, text| {
+            EditChange::Text(TextChange {
+                paragraph,
+                start,
+                end,
+                text,
+                before_anchors: false,
+            })
+        };
+        let slice = |text: &str, (start, end): (u32, u32)| {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            String::from_utf16(&units[start as usize..end as usize]).unwrap()
+        };
+        let edit = |changes| drop(desk.edit(changes));
+        let change = |changes| drop(desk.change(changes));
+        match dice.under(30) {
+            // 多半改在标记的跟前。
+            0..=5 => {
+                let mark = dice.pick(&marks).map(|one| one.position);
+                let here = |at: &Position| all.iter().find(|one| one.id == at.paragraph);
+                let near = mark.and_then(|at| Some((at, here(&at)?)));
+                let (one, start, end) = match near.filter(|_| !dice.one_in(4)) {
+                    Some((at, here)) => {
+                        let text: Vec<char> = here.text.chars().collect();
+                        let edge = [at.start, at.end][dice.under(2)];
+                        let mut units = 0;
+                        let before = text.iter().take_while(|one| {
+                            units += one.len_utf16() as u32;
+                            units <= edge
+                        });
+                        let from = before.count().saturating_sub(dice.under(3));
+                        let to = (from + dice.under(4)).min(text.len());
+                        let units = |end: usize| Book::units(&String::from_iter(&text[..end]));
+                        (here, units(from), units(to))
+                    }
+                    None => {
+                        let one = &all[dice.under(all.len())];
+                        let (start, end) = dice.range(&one.text);
+                        (one, start, end)
+                    }
+                };
+                edit(vec![typed(one.id, start, end, dice.words(0, 3))]);
+            }
+            // 剪下来，粘到另一处。
+            6 | 7 => {
+                let cut = dice.range(&one.text);
+                let words = slice(&one.text, cut);
+                edit(vec![typed(one.id, cut.0, cut.1, String::new())]);
+                let now = desk.paragraphs();
+                let to = now.iter().find(|one| one.id == any.id).unwrap();
+                let at = dice.spot(&to.text);
+                edit(vec![typed(to.id, at, at, words)]);
+            }
+            8 => edit(vec![EditChange::Split {
+                paragraph: one.id,
+                at: dice.spot(&one.text),
+                new: dice.id(),
+                kept: half,
+                before_anchors: false,
+            }]),
+            9 => edit(vec![EditChange::Merge {
+                front: one.id,
+                rear: bodies.get(nth + 1).unwrap_or(&one).id,
+                kept: half,
+            }]),
+            10 => edit(vec![EditChange::Insert {
+                after: Some(one.id),
+                paragraphs: vec![NewParagraph {
+                    id: dice.id(),
+                    text: dice.words(1, 6),
+                    level: 0,
+                }],
+            }]),
+            11 if bodies.len() > 3 => edit(vec![EditChange::Remove { paragraph: one.id }]),
+            11 | 12 => edit(vec![EditChange::Move {
+                paragraph: one.id,
+                after: Some(any.id),
+            }]),
+            13..=17 => {
+                let suggested = marks.iter().filter(|one| one.kind == MarkKind::Suggestion);
+                let suggested: Vec<_> = suggested.collect();
+                if let Some(mark) = dice.pick(&suggested) {
+                    let state = match dice.under(5) {
+                        0 => MarkState::Rejected,
+                        _ => MarkState::Accepted,
+                    };
+                    let own = state == MarkState::Accepted && dice.one_in(4);
+                    let own = own.then(|| dice.words(1, 3));
+                    // 成组的多半一起处置。
+                    let group = mark.bundle.map(|one| one.id).filter(|_| !dice.one_in(4));
+                    let together = suggested.iter().filter(|one| match group {
+                        Some(group) => one.bundle.is_some_and(|one| one.id == group),
+                        None => one.id == mark.id,
+                    });
+                    let decide = |mark: &&ai7_marks::Mark| MarkChange::Decide {
+                        decision: DecisionId::random(),
+                        mark: mark.id,
+                        state,
+                        reason: None,
+                        applied: own.clone(),
+                    };
+                    change(together.map(decide).collect());
+                }
+            }
+            18 | 19 => {
+                if let Some(mark) = dice.pick(&marks) {
+                    let words = dice.words(1, 3);
+                    let suggestion = mark.kind == MarkKind::Suggestion;
+                    change(vec![match dice.under(4) {
+                        0 => MarkChange::Reply {
+                            reply: ReplyId::random(),
+                            mark: mark.id,
+                            body: words,
+                        },
+                        1 if !suggestion => MarkChange::Decide {
+                            decision: DecisionId::random(),
+                            mark: mark.id,
+                            state: [MarkState::Resolved, MarkState::Open][dice.under(2)],
+                            reason: None,
+                            applied: None,
+                        },
+                        2 => MarkChange::Place {
+                            mark: mark.id,
+                            position: {
+                                let (start, end) = dice.range(&any.text);
+                                Position {
+                                    paragraph: any.id,
+                                    start,
+                                    end,
+                                }
+                            },
+                        },
+                        _ => MarkChange::Rewrite {
+                            mark: mark.id,
+                            kind: mark.kind,
+                            replacement: suggestion.then_some(words),
+                            body: mark.body.clone().or_else(|| Some("改过。".into())),
+                        },
+                    }]);
+                }
+            }
+            20 | 21 => {
+                let (start, end) = dice.range(&one.text);
+                let position = Position {
+                    paragraph: one.id,
+                    start,
+                    end,
+                };
+                let mark = |id, kind, position, replacement| NewMark {
+                    id,
+                    kind,
+                    position,
+                    replacement,
+                    body: Some("为什么。".into()),
+                };
+                match dice.under(5) {
+                    0 | 1 => {
+                        let words = Some(dice.words(1, 3));
+                        desk.add(
+                            vec![mark(dice.id(), MarkKind::Suggestion, position, words)],
+                            None,
+                        );
+                    }
+                    2 if nth + 1 < bodies.len() => {
+                        // 跨两段的一条批注。
+                        let next = Position {
+                            paragraph: bodies[nth + 1].id,
+                            start: 0,
+                            end: dice.spot(&bodies[nth + 1].text),
+                        };
+                        let both = [position, next];
+                        let both = both.map(|at| mark(dice.id(), MarkKind::Comment, at, None));
+                        desk.add(both.into(), Some(BundleId::random()));
+                    }
+                    3 => {
+                        // 几处要一起改的建议。
+                        let (from, to) = dice.range(&any.text);
+                        let other = Position {
+                            paragraph: any.id,
+                            start: from,
+                            end: to,
+                        };
+                        let both = [position, other];
+                        let both = both.map(|at| (dice.id(), at, dice.words(1, 3)));
+                        desk.suggest_together(BundleId::random(), &both);
+                    }
+                    kind => {
+                        let kind = [MarkKind::Comment, MarkKind::Note][kind % 2];
+                        desk.add(vec![mark(dice.id(), kind, position, None)], None);
+                    }
+                }
+            }
+            22..=24 => {
+                if desk.undo() && dice.one_in(2) {
+                    desk.redo();
+                }
+            }
+            25 | 26 => {
+                let kept = desk.save("存的");
+                if dice.one_in(5) {
+                    desk.forget(kept);
+                }
+            }
+            27 => {
+                let version = *dice.pick(&desk.versions()).unwrap();
+                let _ = desk.restore(version);
+            }
+            28 => drop(desk.go_back()),
+            _ => desk.note_export(),
+        }
+        desk.wait([0, 0, 1, 10][dice.under(4)]);
+    }
+
+    /// 挑几版两条路都走一遍，收稿那一版总在里面。一条测试反复建的目录只留三十来个，不能都走。
+    async fn some_versions(dice: &mut Dice, library: &Library, what: &str) {
+        let mut all = library.within(Desk::versions);
+        while all.len() > 8 {
+            let nth = 1 + dice.under(all.len() - 1);
+            all.remove(nth);
+        }
+        both_ways(library, &all, what).await;
+    }
+
+    /// 收带修订的稿以后随便走一阵，每一版直接导出来，都和真恢复到它以后导出来的一样。
+    #[tokio::test]
+    async fn any_version_goes_out_as_if_it_had_been_restored() {
+        for seed in SEEDS {
+            let mut dice = Dice(seed);
+            let mut maker = Maker {
+                dice: &mut dice,
+                id: 2,
+                comments: String::new(),
+                threads: String::new(),
+            };
+            let library = stock(&maker.book());
+            library.within(|desk| {
+                for _ in 0..40 {
+                    step(&mut dice, desk);
+                }
+            });
+            some_versions(&mut dice, &library, &format!("种子 {seed}")).await;
+        }
+    }
+
+    /// 两台电脑各走各的，合并以后又走一阵，也一样。
+    #[tokio::test]
+    async fn versions_of_two_merged_machines_go_out_the_same_way() {
+        for seed in SEEDS {
+            let mut dice = Dice(!seed);
+            let mut maker = Maker {
+                dice: &mut dice,
+                id: 2,
+                comments: String::new(),
+                threads: String::new(),
+            };
+            let library = stock(&maker.book());
+            let there = Library {
+                dir: ai7_tests::new_data_dir(),
+                out: library.out.clone(),
+                ..library
+            };
+            let desk = library.desk();
+            for _ in 0..8 {
+                step(&mut dice, &desk);
+            }
+            desk.hand_over(&there.dir);
+            let other = there.desk();
+            for _ in 0..16 {
+                step(&mut dice, &desk);
+                step(&mut dice, &other);
+            }
+            let side = [MergeSide::Ours, MergeSide::Theirs][dice.under(2)];
+            desk.merge(&other, side);
+            other.close();
+            library.within(|desk| {
+                for _ in 0..10 {
+                    step(&mut dice, desk);
+                }
+            });
+            some_versions(&mut dice, &library, &format!("种子 {seed} 合并")).await;
+        }
+    }
 }

@@ -104,7 +104,7 @@ export const sent = (page: Page) =>
   );
 
 /** 本机现在存着几份草稿。 */
-const stored = (page: Page) =>
+export const stored = (page: Page) =>
   page.evaluate(
     () =>
       new Promise<unknown[]>((resolve) => {
@@ -151,6 +151,40 @@ export const slowDisk = (page: Page, ms: number) =>
       return put.apply(this, asked);
     };
   }, ms);
+
+/**
+ * 往后本机每写一样，拖 `ms` 这么久；记的东西里带着 `fail` 这几个字的，拖完了写不进去。
+ * 轮到写的时候看的是最近一次的吩咐；`fail` 是空串就什么都写不进去。
+ */
+export const disk = (page: Page, how: { ms?: number; fail?: string }) =>
+  page.evaluate((how) => {
+    type Patched = typeof IDBObjectStore.prototype & {
+      real?: IDBObjectStore["put"];
+      how?: typeof how;
+    };
+    const store = IDBObjectStore.prototype as Patched;
+    store.how = how;
+    if (store.real) return;
+    const real = (store.real = store.put);
+    store.put = function (...asked) {
+      const { ms = 0, fail } = store.how!;
+      const failing =
+        fail !== undefined && JSON.stringify(asked[0]).includes(fail);
+      const until = performance.now() + ms;
+      window.writing = JSON.stringify(asked[0]);
+      window.puts = (window.puts ?? 0) + 1;
+      const done = real.apply(this, asked);
+      const wait = (): void => {
+        if (performance.now() < until) this.count().onsuccess = wait;
+        else if (failing) this.transaction.abort();
+      };
+      wait();
+      return done;
+    };
+  }, how);
+
+/** 装了 `disk` 以后，本机开始写过几样。 */
+export const puts = (page: Page) => page.evaluate(() => window.puts ?? 0);
 
 /** 用输入法打字：`write` 是还没选定的，`choose` 是选定了。 */
 export async function composing(page: Page) {

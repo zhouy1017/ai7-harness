@@ -131,6 +131,14 @@ ids! {
     DocumentId;
     /// 一个根任务。
     TaskId;
+    /// 发给模型服务的一次尝试。
+    AttemptId;
+    /// 一份“额度到点自动继续”的安排。
+    PlanId;
+    /// 一份改这段的草稿，或者一条提问和它的回答。
+    AsideId;
+    /// 一个审阅方案。
+    SchemeId;
     /// 一次长操作。
     OperationId;
     /// 一次请求。重发时换新的。
@@ -143,4 +151,22 @@ ids! {
     LibraryId;
     /// 服务进程的代号。每次启动换新的，前端靠它丢掉上一个进程的事件。
     ServiceEpoch;
+}
+
+/// 不属于哪本书的活（译本社的资料、转技能、跨书归纳）记在这一本里：一本固定编号、正文空着的书，
+/// 任务、外发和防重照别的书一样做。书目、计数、合并的清单里都不出现它。
+macro_rules! house {
+    ($($name:ident = $last:literal;)+) => {$(
+        impl $name {
+            pub const HOUSE: Self =
+                Self(uuid::Uuid::from_u128(0x0a17_0000_0000_4000_8000_0000_0000_0000 + $last));
+        }
+    )+};
+}
+
+house! {
+    BookId = 1;
+    ManuscriptId = 2;
+    RoundId = 3;
+    VersionId = 4;
 }

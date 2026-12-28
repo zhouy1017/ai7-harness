@@ -209,3 +209,23 @@ test("刷新以后状态还没读回来就点了，也不会发第二次", async
   await expect(backup(page)).toContainText("正在写备份…");
   expect(await sent(page, "backup.write")).toEqual([]);
 });
+
+test("书库打不开时：备份和导入的按钮收起来，写一句为什么", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.beforeOpen = (fake) => {
+      fake.data = { data: "unavailable", unlisted: null };
+      fake.on("library.books", () => {
+        throw window.failure(
+          { code: "STORAGE_FAILED", reason: { kind: "in_use" } },
+          { next: "restart_app" },
+        );
+      });
+    };
+  });
+  await page.goto("/tests/support/app.html");
+  await button(page, "设置").click();
+  const sheet = page.locator(".ai7-sheet:visible");
+  await expect(sheet).toContainText("备份和从旧版导入都做不了");
+  await expect(sheet).toContainText("正被别的软件占着");
+  await expect(sheet.getByRole("button")).toHaveCount(0);
+});

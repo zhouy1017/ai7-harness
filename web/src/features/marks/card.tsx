@@ -1,11 +1,23 @@
+import type { TargetedInputEvent } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import type { HiddenWhy } from "../../generated/HiddenWhy";
+import type { HiddenWords } from "../../generated/HiddenWords";
 import type { Mark } from "../../generated/Mark";
 import type { MarkDecision } from "../../generated/MarkDecision";
 import type { MarkReply } from "../../generated/MarkReply";
 import type { MarkSource } from "../../generated/MarkSource";
 import type { ReplyId } from "../../generated/ReplyId";
-import { acceptable, decide, inTable, no, relocate, remove } from "./actions";
-import { AGAIN, type Draft, type Model } from "./model";
+import {
+  acceptable,
+  decide,
+  grouped,
+  half,
+  inTable,
+  no,
+  relocate,
+  remove,
+} from "./actions";
+import { AGAIN, type Draft, hasBreaks, type Model } from "./model";
 
 export const KINDS = {
   suggestion: "建议",
@@ -37,18 +49,63 @@ function sourceName(source: MarkSource): string {
 }
 
 const RETURNED = {
-  accepted: "接受过，恢复旧版时退回了。要改就再接受一次。",
+  accepted: "接受过，恢复旧版时退回了。",
   edited: "这里手改过，恢复旧版后回到了原样。手改过的字还在恢复前那一版里。",
 } as const;
 
+const HIDDEN: Record<HiddenWhy, string> = {
+  hidden: "设成了隐藏",
+  same_colour: "颜色和底色一样",
+  too_small: "字小得看不见",
+  zero_width: "夹着看不见的字符",
+};
+
+/** 换上去的字。原件里看不见的几处标出来，样子和稿件里的一样。 */
+export function Words({
+  text,
+  hidden = [],
+}: {
+  text: string | null;
+  hidden?: readonly HiddenWords[] | undefined;
+}) {
+  const words = text ?? "";
+  let from = 0;
+  const parts = hidden.flatMap(({ start, end, why }) => {
+    const plain = words.slice(from, start);
+    from = end;
+    return [
+      plain,
+      <span
+        key={start}
+        class={`ai7-hidden ai7-hidden-${why}`}
+        title={`在原件里看不见：${HIDDEN[why]}`}
+      >
+        {words.slice(start, end)}
+      </span>,
+    ];
+  });
+  return (
+    <ins>
+      {parts}
+      {words.slice(from)}
+    </ins>
+  );
+}
+
+/** 这几处各是怎么藏的，一样的只说一遍。 */
+const waysOf = (hidden: readonly HiddenWords[]): string =>
+  [...new Set(hidden.map(({ why }) => HIDDEN[why]))].join("、");
+
+type Box = HTMLInputElement | HTMLTextAreaElement;
+
 /** 光标放到写好的字后面，接着写。 */
-export function goOn(input: HTMLInputElement): void {
+export function goOn(input: Box): void {
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
 }
 
-/** 记下的和框里的不一样了（换行换成了空格）：框里当场换过来，光标留在原处。 */
-export function showKept(input: HTMLInputElement, kept: string): void {
+/** 记下的和框里的不一样了（见模型里的 `fitting`）：框里当场换过来，光标留在原处。 */
+export function showKept(input: Box, kept: string): void {
   if (input.value === kept) return;
   const at = input.selectionStart;
   input.value = kept;
@@ -71,7 +128,7 @@ export function Card({
 }) {
   // 卡片里点开的小表单。写到一半的记在模型里，卡片拆了再装回来还在。
   const [, redraw] = useState(0);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<Box | null>(null);
   const draft = model.drafts.get(mark.id);
   const keep = (next: Pick<Draft, "form" | "value"> | undefined) => {
     model.keep(mark, next);
@@ -121,6 +178,24 @@ export function Card({
   };
   const waiting = mark.state === "open";
   const lost = waiting && !mark.placed && !mark.conflict;
+  const can = acceptable(model, mark);
+  const partly = half(mark);
+  const box = {
+    ref: (one: Box | null) => {
+      input.current = one;
+    },
+    "aria-label":
+      form === "edit"
+        ? "改后的文字"
+        : form === "reply"
+          ? "回复内容"
+          : "建议改成",
+    value,
+    onInput: ({ currentTarget }: TargetedInputEvent<Box>) => {
+      setValue(currentTarget.value);
+      showKept(currentTarget, model.drafts.get(mark.id)!.value);
+    },
+  };
   return (
     <div
       id={`ai7-card-${mark.id}`}
@@ -140,7 +215,12 @@ export function Card({
         <b>{KINDS[mark.kind]}</b>
         <span>{sourceName(mark.source)}</span>
         {!waiting && <span>{STATES[mark.state]}</span>}
-        {mark.bundle && <span>一组 {mark.bundle.size} 条，一起处理</span>}
+        {mark.bundle && (
+          <span>
+            一组 {mark.bundle.size} 条，
+            {partly ? `${mark.bundle.written} 条已经写进稿件` : "一起处理"}
+          </span>
+        )}
         {mark.replies > 0 && <span>{mark.replies} 条回复</span>}
       </p>
       {lost && <p class="ai7-card-flag">位置待确认：原来的字找不准了。</p>}
@@ -159,11 +239,38 @@ export function Card({
           </p>
         )}
       {mark.returned && (
-        <p class="ai7-card-flag">{RETURNED[mark.returned.why]}</p>
+        <p class="ai7-card-flag">
+          {RETURNED[mark.returned.why]}
+          {mark.returned.why === "accepted" && can && "要改就再接受一次。"}
+        </p>
       )}
+      {partly && waiting && (
+        <p class="ai7-card-flag">
+          这一组有的已经写进稿件，剩下的不能再接受。想照着改，就自己在稿件里改；拒绝只办没写进去的那几条。
+        </p>
+      )}
+      {partly && mark.state === "rejected" && (
+        <p class="ai7-card-flag">
+          这一组有的已经写进稿件，重新打开只办没写进去的那几条。
+        </p>
+      )}
+      {waiting &&
+        (mark.hidden ? (
+          <p class="ai7-card-flag">
+            换上去的字里，标出来的在原件里看不见（{waysOf(mark.hidden)}
+            ），这一条不能接受。想照着改，就自己在稿件里改，再把它拒绝掉。
+          </p>
+        ) : (
+          grouped(model, mark).some((one) => one.hidden) && (
+            <p class="ai7-card-flag">
+              同一组里，有一条换上去的字里有原件里看不见的，整组不能接受。想照着改，就自己在稿件里改，再把这一组拒绝掉。
+            </p>
+          )
+        ))}
       {mark.kind === "suggestion" ? (
         <p class="ai7-card-quote">
-          <del>{mark.quote}</del> → <ins>{mark.replacement}</ins>
+          <del>{mark.quote}</del> →{" "}
+          <Words text={mark.replacement} hidden={mark.hidden} />
         </p>
       ) : (
         <p class="ai7-card-quote">{mark.quote}</p>
@@ -178,21 +285,12 @@ export function Card({
             void submit();
           }}
         >
-          <input
-            ref={input}
-            aria-label={
-              form === "edit"
-                ? "改后的文字"
-                : form === "reply"
-                  ? "回复内容"
-                  : "建议改成"
-            }
-            value={value}
-            onInput={({ currentTarget }) => {
-              setValue(currentTarget.value);
-              showKept(currentTarget, model.drafts.get(mark.id)!.value);
-            }}
-          />
+          {/* 单行的框会把软回车悄悄吃掉。 */}
+          {form !== "reply" && hasBreaks(mark) ? (
+            <textarea rows={3} {...box} />
+          ) : (
+            <input {...box} />
+          )}
           <button type="submit" class="primary">
             {form === "edit"
               ? "照这样接受"
@@ -211,7 +309,7 @@ export function Card({
         >
           {waiting ? (
             <>
-              {acceptable(model, mark) && (
+              {can && (
                 <>
                   <button
                     type="button"

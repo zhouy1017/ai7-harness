@@ -27,7 +27,38 @@ const LABELS: Record<NextStep, string> = {
   choose_another_file: "换一个文件",
   choose_another_place: "换个地方存",
   choose_another_book: "重新选一本书",
+  set_up_model: "去设置里配模型",
+  see_task: "看那个任务",
+  see_sends: "看发送记录",
 };
+
+type Unopened = Extract<ServiceError, { code: "STORAGE_FAILED" }>["reason"];
+
+/**
+ * 书库没能打开时，和平常说法不一样的几种：服务不会再试第二次，都要重新打开软件才算数，
+ * 恢复这时也做不了。没有列的照平常的说。
+ */
+const UNOPENED: Partial<Record<Unopened["kind"], string>> = {
+  nothing_written:
+    "书库这次没有打开成，内容都还在。关掉软件，看看磁盘还有没有空间，再重新打开。",
+  unreadable:
+    "本机保存的内容读不出来。暂时打不开稿件，软件没有去改动它。关掉软件，重新打开；还是这样，看看本机账号能不能读写软件放书稿的文件夹。",
+  unknown_format:
+    "认不出这份内容是什么软件存的。为了不弄坏它，这里没有打开。关掉软件，重新打开；还是这样，先不要动那些文件，请人看一看。",
+  disk_low:
+    "磁盘快满了，书库没有打开，内容都还在。清理一下磁盘，再重新打开软件。",
+  damaged:
+    "保存的内容有损坏。软件没有去改动它。关掉软件，重新打开；打开以后只让从备份恢复的话，照着做。",
+};
+
+/** 书库打不开的原因和下一步。提示和书库页、设置页说的是这同一句。 */
+export function unopened(error: ServiceError): string {
+  const own =
+    error.code === "STORAGE_FAILED" ? UNOPENED[error.reason.kind] : undefined;
+  if (own) return own;
+  const { what, impact, action } = errorText(error);
+  return what + impact + action;
+}
 
 /** 各种下一步在这里怎么做。没有给的，说明这一处做不了，不出按钮，只留文案里的话。 */
 export type Steps = Partial<Record<NextStep, () => unknown>>;

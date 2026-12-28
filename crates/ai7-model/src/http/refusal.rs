@@ -1,92 +1,102 @@
-//! 按服务商报的错误分类。
+//! 照档案认服务商报的错。
 //!
-//! 只认文档写明的状态码加错误码。文档没写的、应答读不懂的，一律归结果不明。
-//!
-//! 依据（均为 2026-12-25 查）：
-//! - <https://platform.claude.com/docs/en/api/errors>
-//! - <https://platform.claude.com/docs/en/api/rate-limits>
-//! - <https://platform.claude.com/docs/en/build-with-claude/context-windows>
-//! - <https://developers.openai.com/api/docs/guides/error-codes>
-//! - <https://developers.openai.com/api/docs/guides/rate-limits>
-//! - <https://api-docs.deepseek.com/quick_start/error_codes>
+//! 按档案写的先后一类一类比，先中的算数。档案没写的、应答读不懂的，一律归结果不明。
+//! 编辑自己填的网关用 [`crate::profile`] 里那份保守的默认。
 
 use serde_json::Value;
 
-use super::{Format, unknown};
-use crate::send::{Refusal, UnknownReason};
+use super::unknown;
+use crate::{
+    profile::{Class, Errors, Rule, Stated},
+    send::{Refusal, UnknownReason},
+};
 
 pub(super) fn classify(
-    format: Format,
+    errors: &Errors,
     status: u16,
     retry_after: Option<u64>,
     body: &[u8],
     now: u64,
 ) -> Refusal {
+    // 不是服务商那种应答的，比如半路代理回的网页，只看状态码说明不了什么。
     let body: Value = serde_json::from_slice(body).unwrap_or_default();
-    let error = &body["error"];
-    let known = error.is_object().then(|| match format {
-        Format::ChatCompletions => chat(status, retry_after, error, now),
-        Format::AnthropicMessages => anthropic(status, retry_after, error, now),
+    let class = errors.order.iter().find(|class| {
+        body.is_object() && rules(errors, **class).any(|rule| hit(rule, status, &body))
     });
-    known
-        .flatten()
-        .unwrap_or(unknown(UnknownReason::OtherRefusal {
-            status: Some(status),
-        }))
-}
-
-fn chat(status: u16, retry_after: Option<u64>, error: &Value, now: u64) -> Option<Refusal> {
-    let code = error["code"].as_str().unwrap_or("");
-    match (status, code) {
-        (402, _) | (429, "credit_balance_exhausted") => Some(Refusal::BalanceExhausted),
-        // 按月的花费上限。应答里不说哪天恢复。
-        (
-            429,
-            "organization_spend_limit_exceeded"
-            | "project_spend_limit_exceeded"
-            | "api_key_spend_limit_exceeded"
-            | "organization_usage_limit_exceeded",
-        ) => Some(Refusal::window(None, now)),
-        (429, _) if code == "insufficient_quota" || error["type"] == "insufficient_quota" => {
-            Some(Refusal::BalanceExhausted)
-        }
-        (429, "rate_limit_exceeded" | "slow_down") => Some(Refusal::wait(retry_after, now)),
-        // 不认得错误码，但明说了等多久再来。欠费不会带这一项。
-        (429, _) if retry_after.is_some() => Some(Refusal::wait(retry_after, now)),
-        (400 | 413, "context_length_exceeded") => Some(Refusal::ContextTooLong),
-        _ => None,
-    }
-}
-
-fn anthropic(status: u16, retry_after: Option<u64>, error: &Value, now: u64) -> Option<Refusal> {
-    let message = error["message"].as_str().unwrap_or("");
-    match (status, error["type"].as_str()?) {
-        (402, "billing_error") => Some(Refusal::BalanceExhausted),
-        (429, "rate_limit_error") => {
-            if error["details"]["error_code"] == "enforced_spend_limit_reached" {
-                Some(Refusal::window(regain_time(message), now))
-            } else {
-                Some(Refusal::wait(retry_after, now))
+    match class {
+        Some(Class::Balance) => Refusal::BalanceExhausted,
+        Some(Class::ContextTooLong) => Refusal::ContextTooLong,
+        Some(Class::Window) => {
+            let told = regain_time(body["error"]["message"].as_str().unwrap_or(""));
+            match Refusal::wait(retry_after, now) {
+                long @ Refusal::WindowExhausted { .. } if told.is_none() => long,
+                // 只说过几秒再来的不采信：额度没了，过几秒再发还是被拒。
+                _ => Refusal::window(told, now),
             }
         }
-        // 编辑自己设的花费上限走 400，文档写明了开头这两种说法。
-        (400, "invalid_request_error")
-            if message.starts_with("You have reached your specified API usage limits")
-                || message
-                    .starts_with("You have reached your specified workspace API usage limits") =>
-        {
-            Some(Refusal::window(regain_time(message), now))
+        Some(Class::RateLimit) if retry_after.is_some() || told_apart(errors, status, &body) => {
+            Refusal::wait(retry_after, now)
         }
-        (400, "invalid_request_error")
-            if message
-                .to_ascii_lowercase()
-                .starts_with("prompt is too long") =>
-        {
-            Some(Refusal::ContextTooLong)
-        }
-        (413, "request_too_large") => Some(Refusal::ContextTooLong),
-        _ => None,
+        _ => unknown(UnknownReason::OtherRefusal {
+            status: Some(status),
+        }),
     }
+}
+
+fn rules(errors: &Errors, class: Class) -> impl Iterator<Item = &Rule> {
+    errors.rules(class).known().into_iter().flatten()
+}
+
+/// 服务商没说等多久，也能断定是短时限流：额度和余额用完各是什么样，档案都写清了，
+/// 中的这条限流规则也没写明按天、按月的量用完同样报它。
+fn told_apart(errors: &Errors, status: u16, body: &Value) -> bool {
+    let listed = [Class::Window, Class::Balance]
+        .iter()
+        .all(|class| !matches!(errors.rules(*class), Stated::Unknown));
+    listed
+        && !rules(errors, Class::RateLimit).any(|rule| rule.needs_wait && hit(rule, status, body))
+}
+
+fn hit(rule: &Rule, status: u16, body: &Value) -> bool {
+    rule.status == status
+        && rule.field.as_deref().is_none_or(|field| {
+            texts(body, field).iter().any(|text| {
+                rule.equals.as_ref() == Some(text)
+                    // 是给人看的句子，开头的大小写不较真。
+                    || rule.starts_with.as_ref().is_some_and(|start| {
+                        text.get(..start.len())
+                            .is_some_and(|head| head.eq_ignore_ascii_case(start))
+                    })
+            })
+        })
+}
+
+/// `field` 指到的值，数字也转成文字。`[]` 是数组里的每一项。
+fn texts(body: &Value, field: &str) -> Vec<String> {
+    let mut found = vec![body];
+    for name in field.split('.') {
+        let (name, each) = match name.strip_suffix("[]") {
+            Some(name) => (name, true),
+            None => (name, false),
+        };
+        found = found
+            .into_iter()
+            .filter_map(|value| value.get(name))
+            .flat_map(|value| match value {
+                Value::Array(items) if each => items.iter().collect(),
+                _ if each => Vec::new(),
+                _ => vec![value],
+            })
+            .collect();
+    }
+    found
+        .into_iter()
+        .filter_map(|value| match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// 从 `You will regain access on 2026-09-01 at 00:00 UTC.` 里取时间。取不出就当不知道。
