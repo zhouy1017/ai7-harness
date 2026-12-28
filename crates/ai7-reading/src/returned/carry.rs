@@ -10,7 +10,7 @@ use ai7_protocol::ids::{MarkId, ParagraphId};
 use ai7_text::{Edit, Link, LinkKind, Pairing, QuoteMatch, TextRange, diff, find_quote, utf16_len};
 
 use super::{
-    Answer, At, Carried, CommentFate, Draft, Held, HeldId, Lost, OldParagraph, Place, Response,
+    Answer, At, By, Carried, CommentFate, Draft, Held, HeldId, Lost, OldParagraph, Place, Response,
     RevisionFate, Row, Span, Why, draft::Hunk,
 };
 
@@ -1036,12 +1036,83 @@ impl<'a> Carry<'a> {
         })
     }
 
+    /// 同段的完整批注范围还要与旧稿插入点独立吻合。先反向去掉圈内文字，
+    /// 整段还原，或逐字差异恰好是这处插入且两边唯一拼回，才可认领。
+    fn insertion(&self, row: &Row, region: &Region, at: At, neighbours: &[&str]) -> Option<Answer> {
+        let proposal = row.inserted.as_deref()?;
+        let link = &self.pairing.links()[region.link];
+        if proposal.is_empty()
+            || link.old.len() != 1
+            || link.new.as_slice() != [at.paragraph]
+            || region.joined.old.is_empty()
+            || !self.follows_surely(row.paragraph, at.paragraph)
+        {
+            return None;
+        }
+        let old = &region.joined.old;
+        let new = &region.joined.new;
+        let now = at.range.slice(new).ok()?;
+        if !now.is_empty() && neighbours.iter().any(|word| now.contains(word)) {
+            return None;
+        }
+        let exact = at.range.start == region.exact.start && replaced(new, at.range, "") == *old;
+        if !exact {
+            if region.old != region.exact || region.at != at {
+                return None;
+            }
+            // 旁边也改了字时，两边各取仍然连续相同的部分。不能跨过
+            // 不同的字再找相似片段，段首段尾则须仍是同一边界。
+            let head = cut(new, TextRange::new(0, at.range.start));
+            let tail = &new[head.len() + now.len()..];
+            fn common(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+                a.zip(b)
+                    .take(12)
+                    .take_while(|(a, b)| a == b)
+                    .map(|(c, _)| c.len_utf8())
+                    .sum()
+            }
+            let left = common(row.before.chars().rev(), head.chars().rev());
+            let right = common(row.after.chars(), tail.chars());
+            if left == 0 && !(row.before.is_empty() && head.is_empty())
+                || right == 0 && !(row.after.is_empty() && tail.is_empty())
+            {
+                return None;
+            }
+            let before = &head[head.len() - left..];
+            let after = &tail[..right];
+            let unique =
+                |text: &str, words: &str| matches!(find_quote(text, words), QuoteMatch::Once(_));
+            let original = format!("{before}{after}");
+            if !unique(old, &original)
+                || !unique(new, &format!("{before}{now}{after}"))
+                || !now.is_empty() && new.contains(&original)
+                || now != proposal && new.contains(&format!("{before}{proposal}{after}"))
+            {
+                return None;
+            }
+        }
+        if now.is_empty() {
+            Some(Answer::Kept)
+        } else if now == proposal {
+            Some(Answer::Done)
+        } else if now.contains(proposal) {
+            None
+        } else {
+            Some(Answer::Other {
+                was: String::new(),
+                suggested: proposal.to_owned(),
+                now: now.to_owned(),
+            })
+        }
+    }
+
     /// 没有原样修订的一条建议，看新稿那个位置的字。`neighbours` 是挨着它的建议换上的字。
     fn answer(
         &self,
         row: &Row,
         parsed: Option<&Parsed>,
         neighbours: &[&str],
+        anchor: Option<At>,
     ) -> (Answer, Option<At>) {
         let unsure = (Answer::Unsure, None);
         let Some(&old) = self.number.get(&row.paragraph) else {
@@ -1053,6 +1124,9 @@ impl<'a> Carry<'a> {
         };
         let removed = row.removed.as_deref().unwrap_or_default();
         let inserted = row.inserted.as_deref().unwrap_or_default();
+        if removed.is_empty() && (text.is_empty() || parsed.is_some_and(|p| p.at.is_none())) {
+            return unsure;
+        }
         let region = match self.region(old, range) {
             Spot::Gone => return (Answer::Gone, None),
             Spot::Unsure => return unsure,
@@ -1067,6 +1141,22 @@ impl<'a> Carry<'a> {
         }
         if removed != inserted && self.astray(&region, removed, inserted) {
             return unsure;
+        }
+        if removed.is_empty()
+            && let Some(at) = anchor
+        {
+            if let Some(parsed) = parsed {
+                // 已有的拼法和批注不一致，不能靠其中一边裁决。
+                if parsed
+                    .at
+                    .and_then(|range| self.within(&self.pairing.links()[region.link], range))
+                    != Some(at)
+                {
+                    return unsure;
+                }
+            } else if let Some(answer) = self.insertion(row, &region, at, neighbours) {
+                return (answer, Some(at));
+            }
         }
         if let Some(parsed) = parsed
             && removed != inserted
@@ -1443,10 +1533,106 @@ impl<'a> Carry<'a> {
         out
     }
 
+    fn insertion_bounds(
+        &self,
+        suggestions: &[(MarkId, Vec<&Row>)],
+        groups: &Sites,
+        comments: &[CommentFate],
+        digest: fn(&str) -> Vec<u8>,
+    ) -> Vec<Option<At>> {
+        if !suggestions.iter().any(|(_, rows)| {
+            rows.last()
+                .is_some_and(|r| r.removed.as_deref().unwrap_or_default().is_empty())
+        }) {
+            return vec![None; suggestions.len()];
+        }
+        // 只用独立认出的原批注，不能拿段落位置证明自身。再次核对末次导出账，
+        // 避免同一标记早先的批注替后来换过的建议作证。
+        let mut bounds = HashMap::new();
+        let mut occupied = HashMap::new();
+        let mut shared = HashSet::new();
+        for (i, fate) in comments.iter().enumerate() {
+            let CommentFate::Own {
+                mark,
+                reply: None,
+                by,
+            } = fate
+            else {
+                continue;
+            };
+            let Some(at) = self.draft.anchors[i] else {
+                continue;
+            };
+            if let Some(other) =
+                occupied.insert((at.paragraph, at.range.start, at.range.end), *mark)
+            {
+                shared.extend([other, *mark]);
+            }
+            if self.draft.bounded[i] && matches!(by, By::IdAndText | By::CodeAndText) {
+                bounds.insert(*mark, (i, at));
+            }
+        }
+        // 两条建议在原稿共用一个端点，不能将旁边那一条的改字当作本条另写。
+        for sites in groups.values() {
+            for pair in sites.windows(2) {
+                if pair[0].0.end >= pair[1].0.start {
+                    shared.extend(pair.iter().map(|&(_, i)| suggestions[i].0));
+                }
+            }
+        }
+        let mut revisions = HashMap::<usize, Vec<&Hunk>>::new();
+        for hunk in &self.draft.hunks {
+            if let Some(at) = hunk.at {
+                revisions.entry(at.paragraph).or_default().push(hunk);
+            }
+        }
+        let proof = |mark: &MarkId, row: &Row| {
+            if !row.removed.as_deref().unwrap_or_default().is_empty() || shared.contains(mark) {
+                return None;
+            }
+            let &(i, at) = bounds.get(mark)?;
+            let sent = row.comment.as_ref()?;
+            let comment = &self.draft.document.comments[i];
+            if digest(&comment.text) != sent.written.digest
+                || !(sent.written.same_id(comment)
+                    || super::comments::code(&comment.text) == Some(sent.code.as_str()))
+            {
+                return None;
+            }
+            for hunk in revisions.get(&at.paragraph).into_iter().flatten() {
+                let place = hunk.at?;
+                if touches(place, at)
+                    && (hunk.ours
+                        || hunk.renamed
+                        || hunk.suggested
+                        || hunk.echo
+                        || !hunk.removed.is_empty()
+                        || place != at
+                        || cut(self.new[at.paragraph], at.range) != hunk.inserted
+                        || hunk.revisions.iter().any(|&r| {
+                            self.draft.pending_revisions().binary_search(&r).is_ok()
+                                || self.draft.document.revisions[r]
+                                    .author
+                                    .as_deref()
+                                    .is_none_or(str::is_empty)
+                        }))
+                {
+                    return None;
+                }
+            }
+            Some(at)
+        };
+        suggestions
+            .iter()
+            .map(|(mark, rows)| proof(mark, rows.last()?))
+            .collect()
+    }
+
     pub fn settle(
         &self,
         held: &[Held],
         comments: &[CommentFate],
+        digest: fn(&str) -> Vec<u8>,
     ) -> (Vec<Response>, Vec<RevisionFate>, Vec<Carried>) {
         let suggestions = self.suggestions();
         let mut assigned = self.assign(&suggestions);
@@ -1475,7 +1661,8 @@ impl<'a> Carry<'a> {
             .flat_map(|hunk| &hunk.dropped)
             .copied()
             .collect();
-        let responses: Vec<Response> = suggestions
+        let proofs = self.insertion_bounds(&suggestions, &groups, comments, digest);
+        let mut responses: Vec<Response> = suggestions
             .iter()
             .enumerate()
             .map(|(at, (mark, rows))| {
@@ -1497,7 +1684,7 @@ impl<'a> Carry<'a> {
                     // 作者连它一起删了：段没了的说原处已删，别的说不准，不说照改。
                     None if dropped.contains(mark) => {
                         let row = rows[rows.len() - 1];
-                        match self.answer(row, None, &neighbours[at]) {
+                        match self.answer(row, None, &neighbours[at], None) {
                             (Answer::Gone, _) => (Answer::Gone, None),
                             _ => (Answer::Unsure, None),
                         }
@@ -1506,7 +1693,7 @@ impl<'a> Carry<'a> {
                     // 导出过几次的，看最后记的那一行。
                     None => {
                         let row = rows[rows.len() - 1];
-                        self.answer(row, parsed[at].as_ref(), &neighbours[at])
+                        self.answer(row, parsed[at].as_ref(), &neighbours[at], proofs[at])
                     }
                 };
                 // 碰着署着我们的名、又说不出来历的修订：不说已照改、另改；字没采纳的，
@@ -1538,6 +1725,31 @@ impl<'a> Carry<'a> {
                 }
             })
             .collect();
+
+        // 各自局部拼得通也可能用到同一段新字。只有一份证据时，
+        // 撤下与其他回应重合的纯插字判断，保留独立的未处理修订。
+        let mut claims = HashMap::new();
+        for i in 0..responses.len() {
+            let Some(At { paragraph, range }) = responses[i].at else {
+                continue;
+            };
+            if range.start == range.end {
+                continue;
+            }
+            if let Some(other) = claims.insert((paragraph, range.start, range.end), i) {
+                for index in [other, i] {
+                    let response = &mut responses[index];
+                    if matches!(response.answer, Answer::Done | Answer::Other { .. })
+                        && suggestions[index].1.last().is_some_and(|row| {
+                            row.removed.as_deref().unwrap_or_default().is_empty()
+                        })
+                    {
+                        response.answer = Answer::Unsure;
+                        response.at = None;
+                    }
+                }
+            }
+        }
 
         // 原样的修订还在的标记，它那一段就没有删。
         let mut alive: HashMap<MarkId, At> = HashMap::new();

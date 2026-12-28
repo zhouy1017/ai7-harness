@@ -367,3 +367,93 @@ fn real_paragraphs_keep_one_mark_through_edits_or_ask_for_its_place() {
         );
     });
 }
+
+// 只计答案中明确植入的漏字。每处同一本导出账，分别交回四种正文。
+// INSERTIONS 版本 分母 正确 待核 误认 正文差异 照补正确 未补正确 平写正确 修订正确
+#[test]
+fn missing_words_have_four_distinct_returns() {
+    use ai7_text::utf16_len;
+    each_book(|label, original, variant, changes, daily| {
+        let mut right = [0usize; 4];
+        let (mut total, mut unsure, mut wrong, mut different) = (0, 0, 0, 0);
+        for c in changes
+            .iter()
+            .filter(|c| c.changed.start == c.changed.end && c.original.start < c.original.end)
+            .take(if daily { 2 } else { changes.len() })
+        {
+            let i = c.paragraph;
+            let old = variant[i];
+            let proposal = c.original.slice(original[i]).unwrap();
+            let left = TextRange::new(0, c.changed.start).slice(old).unwrap();
+            let right_side = TextRange::new(c.changed.end, utf16_len(old))
+                .slice(old)
+                .unwrap();
+            let start = i.saturating_sub(2);
+            let end = (i + 3).min(variant.len());
+            let paragraph = i - start;
+            let mut case = Case::new(&variant[start..end]);
+            let mark = MarkId::random();
+            let id = case.ids[paragraph];
+            let sent = comment(531, EDITOR, "补漏字〔93〕");
+            let mut row = suggested(mark, id, old, left.chars().count(), "", proposal);
+            row.comment = noted(mark, id, &sent).comment;
+            case.ledger.push(row);
+            let typed = ["另补", "增写", "新填"]
+                .into_iter()
+                .find(|s| !s.contains(proposal) && !proposal.contains(s))
+                .unwrap();
+            for (kind, word) in [proposal, "", typed, typed].into_iter().enumerate() {
+                let mut pieces: Vec<_> = variant[start..end].iter().map(|s| vec![t(s)]).collect();
+                let middle = if kind == 3 {
+                    ins("作者", word)
+                } else {
+                    t(word)
+                };
+                pieces[paragraph] = vec![
+                    t(left),
+                    Piece::Start(0),
+                    middle,
+                    Piece::End(0),
+                    t(right_side),
+                ];
+                let (report, body) = case.run(&document(&pieces, vec![sent.clone()]));
+                let expected = format!("{left}{word}{right_side}");
+                let mut all = variant[start..end].to_vec();
+                all[paragraph] = &expected;
+                different += usize::from(body != all);
+                let answer = match kind {
+                    0 => Answer::Done,
+                    1 => Answer::Kept,
+                    _ => Answer::Other {
+                        was: String::new(),
+                        suggested: proposal.into(),
+                        now: word.into(),
+                    },
+                };
+                let at = At {
+                    paragraph,
+                    range: TextRange::new(c.changed.start, c.changed.start + utf16_len(word)),
+                };
+                total += 1;
+                match report.responses.as_slice() {
+                    [r] if r.mark == mark && r.answer == answer && r.at == Some(at) => {
+                        right[kind] += 1
+                    }
+                    [r] if r.mark == mark && r.answer == Answer::Unsure && r.at.is_none() => {
+                        unsure += 1
+                    }
+                    _ => wrong += 1,
+                }
+            }
+        }
+        println!(
+            "INSERTIONS {label} {total} {} {unsure} {wrong} {different} {} {} {} {}",
+            right.iter().sum::<usize>(),
+            right[0],
+            right[1],
+            right[2],
+            right[3]
+        );
+        assert_eq!((wrong, different, unsure), (0, 0, 0), "{label}");
+    });
+}
