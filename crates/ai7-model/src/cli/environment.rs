@@ -1,6 +1,12 @@
 //! 交给客户端的环境变量。
 
-use std::ffi::OsString;
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    path::Path,
+};
+
+use super::OfficialClient;
 
 /// 只有这些能传下去，比较时不分大小写。其余全部不传。
 const ALLOWED: &[&str] = &[
@@ -43,16 +49,67 @@ const ALLOWED: &[&str] = &[
     "NODE_EXTRA_CA_CERTS",
 ];
 
-pub(super) fn keep_allowed(all: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
-    all.into_iter()
-        .filter(|(name, _)| {
-            name.to_str().is_some_and(|name| {
-                let name = name.to_ascii_uppercase();
-                // 白名单以后不管怎么加，这两类都不放行。
-                !name.ends_with("_API_KEY")
-                    && !name.ends_with("_BASE_URL")
-                    && ALLOWED.contains(&name.as_str())
-            })
-        })
-        .collect()
+/// 这家客户端启动时拿到的全部环境变量。
+pub(super) fn for_client(
+    client: OfficialClient,
+    program: &Path,
+    all: &[(OsString, OsString)],
+) -> Option<Vec<(OsString, OsString)>> {
+    let mut kept = normalize(all)?;
+    also_look_beside(program, &mut kept);
+    let fixed = client.extra_environment().iter();
+    kept.extend(fixed.map(|(name, value)| (name.into(), value.into())));
+    Some(kept)
+}
+
+/// 把程序自己的目录加在 `PATH` 末尾。npm 装的那种要用旁边的 `node`，
+/// 而 Mac 上从图标打开的程序，`PATH` 里没有那个目录。
+fn also_look_beside(program: &Path, kept: &mut [(OsString, OsString)]) {
+    let path = kept.iter_mut().find(|(name, _)| is(name, "PATH"));
+    if let (Some((_, path)), Some(beside)) = (path, program.parent())
+        && env::split_paths(path).all(|one| one != beside)
+        && let Ok(longer) = env::join_paths(
+            env::split_paths(path)
+                .chain([beside.to_owned()])
+                .collect::<Vec<_>>(),
+        )
+    {
+        *path = longer;
+    }
+}
+
+pub(super) fn value<'a>(all: &'a [(OsString, OsString)], wanted: &str) -> Option<&'a OsStr> {
+    all.iter()
+        .find(|(name, value)| is(name, wanted) && !value.is_empty())
+        .map(|(_, value)| value.as_os_str())
+}
+
+/// 换掉一个，原来有几个都去掉。
+pub(super) fn replace(all: &mut Vec<(OsString, OsString)>, wanted: &str, value: &OsStr) {
+    all.retain(|(name, _)| !is(name, wanted));
+    all.push((wanted.into(), value.into()));
+}
+
+fn is(name: &OsStr, wanted: &str) -> bool {
+    name.eq_ignore_ascii_case(wanted)
+}
+
+/// 锁和进程只用同一份大写键。不同系统对同名变量的取舍不同，值冲突时不猜。
+pub(super) fn normalize(all: &[(OsString, OsString)]) -> Option<Vec<(OsString, OsString)>> {
+    let mut kept = Vec::new();
+    for &name in ALLOWED {
+        if name.ends_with("_API_KEY") || name.ends_with("_BASE_URL") {
+            continue;
+        }
+        let mut values = all.iter().filter(|(key, _)| is(key, name)).map(|(_, v)| v);
+        if let Some(first) = values.next() {
+            if values.any(|other| other != first) {
+                return None;
+            }
+            if !first.is_empty() {
+                kept.push((name.into(), first.clone()));
+            }
+        }
+    }
+    Some(kept)
 }
