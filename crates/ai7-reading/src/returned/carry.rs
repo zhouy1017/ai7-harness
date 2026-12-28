@@ -133,6 +133,30 @@ fn touches(one: At, two: At) -> bool {
         && two.range.start <= one.range.end
 }
 
+/// 在同段按起点扫一遍，保留已见的最远右端。与它相交的当前项必有争用，
+/// 之前被它包含的项在遇到它时就已经记过。半开区间相接和空锚都不占同一个字。
+fn overlapping<T: Copy + Eq + std::hash::Hash>(spans: impl Iterator<Item = (At, T)>) -> HashSet<T> {
+    let mut spans: Vec<_> = spans
+        .filter(|(at, _)| at.range.start < at.range.end)
+        .collect();
+    spans.sort_unstable_by_key(|(at, _)| (at.paragraph, at.range.start));
+    let mut conflicts = HashSet::new();
+    let mut furthest: Option<(At, T)> = None;
+    for (at, id) in spans {
+        if let Some((prior, other)) = furthest
+            && prior.paragraph == at.paragraph
+            && at.range.start < prior.range.end
+        {
+            conflicts.extend([id, other]);
+            if at.range.end <= prior.range.end {
+                continue;
+            }
+        }
+        furthest = Some((at, id));
+    }
+    conflicts
+}
+
 /// 一处建议照整组文字拼出来是哪一边。两边都拼得通的两个都是。
 #[derive(Clone)]
 struct Parsed {
@@ -210,6 +234,42 @@ fn parse(old: &str, new: &str, sites: &[(TextRange, &str)], whole: bool) -> Opti
     }
     out.reverse();
     Some(out)
+}
+
+/// 局部拼法只查附近。整段还有另一处能用导出时的完整前后文拼出
+/// 没改或照改，即使离得很远，也不能只认近处。这里仅作反证。
+fn rival_insertion(row: &Row, new: &str, at: TextRange) -> bool {
+    let before = &row.before[row
+        .before
+        .char_indices()
+        .rev()
+        .nth(11)
+        .map_or(0, |(i, _)| i)..];
+    let after = &row.after[..row
+        .after
+        .char_indices()
+        .nth(12)
+        .map_or(row.after.len(), |(i, _)| i)];
+    ["", row.inserted.as_deref().unwrap_or_default()]
+        .into_iter()
+        .any(|word| {
+            let window = format!("{before}{word}{after}");
+            let Some(start) = new.find(&window) else {
+                return false;
+            };
+            let from = utf16_len(&new[..start]) + utf16_len(before);
+            if new.rfind(&window) != Some(start) {
+                return true;
+            }
+            // 段首补字后，原后文自然紧跟在补字后面；段末同理。
+            if word.is_empty()
+                && (before.is_empty() && at.start == 0 && from == at.end
+                    || after.is_empty() && at.end == utf16_len(new) && from == at.start)
+            {
+                return false;
+            }
+            at != TextRange::new(from, from + utf16_len(word))
+        })
 }
 
 /// 挨得这么近（UTF-16 码元）的几处建议算一片。
@@ -430,6 +490,12 @@ fn quoted(text: &str, row: &Row) -> Option<TextRange> {
             },
         }
     };
+    // 纯插字没有可回退的原字。只有段落端点才允许缺少该侧的导出依据。
+    if removed.is_empty()
+        && (row.before.is_empty() && start != 0 || row.after.is_empty() && start != utf16_len(text))
+    {
+        return None;
+    }
     Some(TextRange::new(start, start + utf16_len(removed)))
 }
 
@@ -1008,6 +1074,17 @@ impl<'a> Carry<'a> {
                 }
                 start = end;
             }
+            for &(range, i) in sites {
+                if range.start == range.end
+                    && let Some(one) = &mut out[i]
+                    && let Some(at) = one.at
+                    && let Some(row) = suggestions[i].1.last()
+                    && rival_insertion(row, &joined.new, at)
+                {
+                    // 保留有歧义的拼法，不能退回单一批注再认一次。
+                    one.at = None;
+                }
+            }
         }
         out
     }
@@ -1143,20 +1220,11 @@ impl<'a> Carry<'a> {
             return unsure;
         }
         if removed.is_empty()
+            && parsed.is_none()
             && let Some(at) = anchor
+            && let Some(answer) = self.insertion(row, &region, at, neighbours)
         {
-            if let Some(parsed) = parsed {
-                // 已有的拼法和批注不一致，不能靠其中一边裁决。
-                if parsed
-                    .at
-                    .and_then(|range| self.within(&self.pairing.links()[region.link], range))
-                    != Some(at)
-                {
-                    return unsure;
-                }
-            } else if let Some(answer) = self.insertion(row, &region, at, neighbours) {
-                return (answer, Some(at));
-            }
+            return (answer, Some(at));
         }
         if let Some(parsed) = parsed
             && removed != inserted
@@ -1539,17 +1607,18 @@ impl<'a> Carry<'a> {
         groups: &Sites,
         comments: &[CommentFate],
         digest: fn(&str) -> Vec<u8>,
-    ) -> Vec<Option<At>> {
+        parsed: &[Option<Parsed>],
+    ) -> (Vec<Option<At>>, HashSet<MarkId>) {
         if !suggestions.iter().any(|(_, rows)| {
             rows.last()
                 .is_some_and(|r| r.removed.as_deref().unwrap_or_default().is_empty())
         }) {
-            return vec![None; suggestions.len()];
+            return (vec![None; suggestions.len()], HashSet::new());
         }
         // 只用独立认出的原批注，不能拿段落位置证明自身。再次核对末次导出账，
         // 避免同一标记早先的批注替后来换过的建议作证。
         let mut bounds = HashMap::new();
-        let mut occupied = HashMap::new();
+        let mut occupied = Vec::new();
         let mut shared = HashSet::new();
         for (i, fate) in comments.iter().enumerate() {
             let CommentFate::Own {
@@ -1563,13 +1632,31 @@ impl<'a> Carry<'a> {
             let Some(at) = self.draft.anchors[i] else {
                 continue;
             };
-            if let Some(other) =
-                occupied.insert((at.paragraph, at.range.start, at.range.end), *mark)
-            {
-                shared.extend([other, *mark]);
-            }
+            occupied.push((at, *mark));
             if self.draft.bounded[i] && matches!(by, By::IdAndText | By::CodeAndText) {
                 bounds.insert(*mark, (i, at));
+            }
+        }
+        let mut conflicts = overlapping(occupied.into_iter());
+        // 同点拼法必须与每条可信批注一致。共用端点不支持另写的正向认定，
+        // 但不能丢掉反证，否则一条的圈字可能被判给另一条。
+        for (&number, sites) in groups {
+            let link = &self.pairing.links()[number];
+            for group in sites.chunk_by(|a, b| a.0 == b.0) {
+                if group[0].0.start != group[0].0.end {
+                    continue;
+                }
+                if group.iter().any(|&(_, i)| {
+                    let mark = suggestions[i].0;
+                    conflicts.contains(&mark)
+                        || bounds.get(&mark).is_some_and(|&(_, at)| {
+                            parsed[i].as_ref().is_some_and(|p| {
+                                p.at.and_then(|r| self.within(link, r)) != Some(at)
+                            })
+                        })
+                }) {
+                    conflicts.extend(group.iter().map(|&(_, i)| suggestions[i].0));
+                }
             }
         }
         // 两条建议在原稿共用一个端点，不能将旁边那一条的改字当作本条另写。
@@ -1622,10 +1709,11 @@ impl<'a> Carry<'a> {
             }
             Some(at)
         };
-        suggestions
+        let proofs = suggestions
             .iter()
             .map(|(mark, rows)| proof(mark, rows.last()?))
-            .collect()
+            .collect();
+        (proofs, conflicts)
     }
 
     pub fn settle(
@@ -1661,7 +1749,8 @@ impl<'a> Carry<'a> {
             .flat_map(|hunk| &hunk.dropped)
             .copied()
             .collect();
-        let proofs = self.insertion_bounds(&suggestions, &groups, comments, digest);
+        let (proofs, conflicts) =
+            self.insertion_bounds(&suggestions, &groups, comments, digest, &parsed);
         let mut responses: Vec<Response> = suggestions
             .iter()
             .enumerate()
@@ -1688,6 +1777,13 @@ impl<'a> Carry<'a> {
                             (Answer::Gone, _) => (Answer::Gone, None),
                             _ => (Answer::Unsure, None),
                         }
+                    }
+                    None if conflicts.contains(mark)
+                        && rows.last().is_some_and(|r| {
+                            r.removed.as_deref().unwrap_or_default().is_empty()
+                        }) =>
+                    {
+                        (Answer::Unsure, None)
                     }
                     None if assigned.doubtful[at] => (Answer::Unsure, None),
                     // 导出过几次的，看最后记的那一行。
@@ -1728,26 +1824,20 @@ impl<'a> Carry<'a> {
 
         // 各自局部拼得通也可能用到同一段新字。只有一份证据时，
         // 撤下与其他回应重合的纯插字判断，保留独立的未处理修订。
-        let mut claims = HashMap::new();
-        for i in 0..responses.len() {
-            let Some(At { paragraph, range }) = responses[i].at else {
-                continue;
-            };
-            if range.start == range.end {
-                continue;
-            }
-            if let Some(other) = claims.insert((paragraph, range.start, range.end), i) {
-                for index in [other, i] {
-                    let response = &mut responses[index];
-                    if matches!(response.answer, Answer::Done | Answer::Other { .. })
-                        && suggestions[index].1.last().is_some_and(|row| {
-                            row.removed.as_deref().unwrap_or_default().is_empty()
-                        })
-                    {
-                        response.answer = Answer::Unsure;
-                        response.at = None;
-                    }
-                }
+        let claims = responses
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| Some((r.at?, i)));
+        for index in overlapping(claims) {
+            let response = &mut responses[index];
+            if matches!(response.answer, Answer::Done | Answer::Other { .. })
+                && suggestions[index]
+                    .1
+                    .last()
+                    .is_some_and(|row| row.removed.as_deref().unwrap_or_default().is_empty())
+            {
+                response.answer = Answer::Unsure;
+                response.at = None;
             }
         }
 

@@ -688,7 +688,21 @@ fn one_case(seed: u64, tally: &mut Tally) {
         }
     }
 
+    // 从生成的建议取分母。每个标记恰好返回一次，不能少一个又重一个。
+    let mut expected_marks: HashSet<_> = marks
+        .iter()
+        .filter(|m| m.replacement.is_some())
+        .map(|m| m.id)
+        .collect();
+    tally.added += marks
+        .iter()
+        .filter(|m| m.replacement.is_some() && m.quote.is_empty())
+        .count();
     for response in &report.responses {
+        assert!(
+            expected_marks.remove(&response.mark),
+            "seed {seed} 重复或意外回应"
+        );
         let nth = marks
             .iter()
             .position(|one| one.id == response.mark)
@@ -697,7 +711,6 @@ fn one_case(seed: u64, tally: &mut Tally) {
         let gone = removed.contains(&mark.paragraph);
         let added = mark.quote.is_empty();
         tally.answers += usize::from(!added);
-        tally.added += usize::from(added);
         let right = match &response.answer {
             Answer::Unsure => {
                 // 只点了一半的、换过署名还挂着的，说不准就是对的。
@@ -787,6 +800,8 @@ fn one_case(seed: u64, tally: &mut Tally) {
             );
         }
     }
+
+    assert!(expected_marks.is_empty(), "seed {seed} 建议缺少回应");
 
     for carried in &report.held {
         let HeldId::Mark(id) = carried.id else {
