@@ -752,6 +752,19 @@ export class Model {
     if (mark !== this.state.value.current) this.set({ current: mark });
   }
 
+  /** 正文只画读过的这几段。未复审的标记只在列表页里有。 */
+  forText(): readonly Mark[] {
+    const { near, listed } = this.state.value;
+    if (!listed.length) return near;
+    const known = new Set(near.map((one) => one.id));
+    return [
+      ...near,
+      ...listed.filter(
+        (one) => this.#read.has(one.position.paragraph) && !known.has(one.id),
+      ),
+    ];
+  }
+
   /** 右栏这时列出来的。 */
   cards(state = this.state.value): readonly Mark[] {
     return this.listing(state).cards;

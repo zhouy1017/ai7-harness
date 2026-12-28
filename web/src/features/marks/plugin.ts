@@ -168,18 +168,34 @@ function moved(
   old: Drawn,
   mapping: Mapping,
 ): Pick<Drawn, "marks" | "set"> & { lost: boolean } {
-  const marks = new Map(old.marks);
+  let set = old.set.map(mapping, doc);
+  let marks: Map<ParagraphId, readonly Mark[]> | undefined;
   let lost = false;
   const touched = new Set<ParagraphId>();
-  let set = old.set.map(mapping, doc);
   for (const change of changes) {
+    const current = marks ?? old.marks;
+    // 在所有底色后面打字，段内位置没变，后面各段的偏移已由 map 更新。
+    // 空标记和段末的待确认记号仍走下面的重画。
+    if (change.kind === "text") {
+      const group = current.get(change.paragraph);
+      if (
+        !group ||
+        group.every(
+          ({ placed, position: { start, end } }) =>
+            placed && start < end && end <= change.start,
+        )
+      )
+        continue;
+    }
     const ids = paragraphsOf(change);
-    const held = ids.flatMap((id) => marks.get(id) ?? []);
+    const held = ids.flatMap((id) => current.get(id) ?? []);
     if (held.length === 0) continue;
+    marks ??= new Map(old.marks);
     for (const id of ids) {
       marks.delete(id);
       touched.add(id);
     }
+    const groups = new Map<ParagraphId, Mark[]>();
     for (const mark of held) {
       // 碰到了原文的先不画，存好以后再读：改回去了的还是原样。位置待确认的画在段末，不用挪。
       const position = mark.placed
@@ -189,11 +205,14 @@ function moved(
         lost = true;
         continue;
       }
-      const list = marks.get(position.paragraph) ?? [];
-      marks.set(position.paragraph, [...list, { ...mark, position }]);
+      const list = groups.get(position.paragraph) ?? [];
+      list.push({ ...mark, position });
+      groups.set(position.paragraph, list);
       touched.add(position.paragraph);
     }
+    for (const [id, group] of groups) marks.set(id, group);
   }
+  if (!marks) return { marks: old.marks, set, lost };
   for (const paragraph of touched) {
     const whole = placeOf(doc, { paragraph, start: 0, end: 0 });
     if (!whole) continue;
@@ -259,12 +278,11 @@ function watch(model: Model, view: EditorView) {
       setTimeout(push, 200);
       return;
     }
-    const { near, listed, current } = model.state.value;
+    const { current } = model.state.value;
     const given: Given = { current };
     if (fresh) {
       fresh = false;
-      const known = new Set(near.map((one) => one.id));
-      given.marks = [...near, ...listed.filter((one) => !known.has(one.id))];
+      given.marks = model.forText();
     }
     view.dispatch(view.state.tr.setMeta(key, given));
   };

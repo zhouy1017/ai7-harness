@@ -61,6 +61,57 @@ test("只画视野附近的标记，滚过去了再画那里的", async ({ page 
   await expect(line(page, 0).locator("[data-mark]")).toHaveCount(0);
 });
 
+test("全书列表只给视野内的段画底色，编辑、撤销和来回滚动后仍对准原字", async ({
+  page,
+}) => {
+  await open(page, [comment(1), comment(299)]);
+  await press(page, "全书").click();
+  await expect(card(page, "第299条批注")).toBeAttached();
+  const here = line(page, 1).locator("[data-mark]");
+  const far = line(page, 299).locator("[data-mark]");
+  await expect(here).toHaveText("院子");
+  await expect(far).toHaveCount(0);
+  const before = await line(page, 1).innerText();
+  await line(page, 1).click();
+  await page.keyboard.press(LINE_START);
+  await page.keyboard.type("abc");
+  await expect(line(page, 1)).toHaveText("abc" + before);
+  await expect(here).toHaveText("院子");
+  await expect(status(page)).toHaveText("已保存");
+
+  // 假服务只回放这一次撤销，页面走正常的历史查询和重读。
+  await page.evaluate((original) => {
+    const service = window.marksService;
+    const edit = service.calls.find(
+      ({ op }) => op.name === "manuscript.commit_edit",
+    );
+    if (edit?.op.name !== "manuscript.commit_edit")
+      throw new Error("编辑还没有提交");
+    const { intent } = edit.op.params;
+    service.on("manuscript.history", () => ({
+      undo: { intent, kind: "type" as const, at: 1 },
+      redo: null,
+    }));
+    service.on("manuscript.undo", () => {
+      service.paragraphs[1]!.text = original;
+      const at = service.marks[0]!.position;
+      const start = original.indexOf("院子");
+      service.marks[0]!.position = { ...at, start, end: start + 2 };
+      service.change("text", "book", false);
+      service.change("marks", "book");
+    });
+  }, before);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(line(page, 1)).toHaveText(before);
+  await expect(here).toHaveText("院子");
+  await line(page, 299).scrollIntoViewIfNeeded();
+  await expect(far).toHaveText("院子");
+  await expect(here).toHaveCount(0);
+  await line(page, 1).scrollIntoViewIfNeeded();
+  await expect(here).toHaveText("院子");
+  await expect(far).toHaveCount(0);
+});
+
 test("接受一条，稿件换了字，卡片和底色一起没了", async ({ page }) => {
   await open(page, [suggestion(1), comment(2)]);
   const one = card(page, "第1条建议");
