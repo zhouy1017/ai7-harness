@@ -1949,7 +1949,8 @@
         "T-400",
         "T-408",
         "T-500",
-        "T-501"
+        "T-501",
+        "T-434"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/src/act.rs",
@@ -2645,7 +2646,8 @@
       "depends_on": [
         "T-304",
         "T-415",
-        "T-425"
+        "T-425",
+        "T-445"
       ],
       "allowed_write_paths": [
         "assets/writing/**",
@@ -2819,7 +2821,9 @@
         "T-424",
         "T-428",
         "T-425",
-        "T-500"
+        "T-500",
+        "T-434",
+        "T-445"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
@@ -2932,6 +2936,52 @@
       "acceptance_cmd": "cargo test --locked -p ai7-tasks recovery:: && cargo test --locked -p ai7-tests --test fast recovery::",
       "card_path": "tasks/cards/T-433.md",
       "status": "done"
+    },
+    {
+      "id": "T-434",
+      "title": "R3 前端四页与外壳收尾",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-232",
+        "T-233",
+        "T-420",
+        "T-421",
+        "T-422",
+        "T-424",
+        "T-500"
+      ],
+      "allowed_write_paths": [
+        "web/src/shell/**",
+        "web/src/features/marks/**",
+        "web/src/features/why/**",
+        "web/src/pages/tasks/**",
+        "web/src/pages/review/**",
+        "web/src/pages/documents/**",
+        "web/src/pages/knowledge/**",
+        "web/src/pages/settings/**",
+        "web/src/pages/versions/**",
+        "web/src/pages/library/**",
+        "web/tests/shell/**",
+        "web/tests/tasks/**",
+        "web/tests/review/**",
+        "web/tests/documents/**",
+        "web/tests/knowledge/**",
+        "web/tests/settings/**",
+        "web/tests/versions/**",
+        "web/tests/marks/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/ui-template.md",
+        "docs/0.9/adr/0026-interface-organization-and-kept-alive-pages.md",
+        "docs/0.9/srs/functions-a.md#FR-REV-055,FR-REV-058",
+        "docs/0.9/srs/functions-b.md#FR-DOC-051",
+        "docs/0.9/verification.md#§从样稿提取的回归规则"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/shell/parts.spec.ts",
+      "card_path": "tasks/cards/T-434.md",
+      "status": "pending"
     },
     {
       "id": "T-435",
@@ -3065,6 +3115,27 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive:: && cargo test --locked -p ai7-tests --test fast builtin_skills::",
       "card_path": "tasks/cards/T-444.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-445",
+      "title": "修复句号加汉字数字误认小数点",
+      "phase": "r3_core",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-425"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-text/**",
+        "tests/fast/text/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/adr/0012-archive-refresh-rules.md",
+        "docs/0.9/srs/functions-a.md#§F-REV-06"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
+      "card_path": "tasks/cards/T-445.md",
       "status": "pending"
     },
     {
@@ -3367,7 +3438,8 @@
       "depends_on": [
         "T-500",
         "T-209",
-        "T-422"
+        "T-422",
+        "T-434"
       ],
       "allowed_write_paths": [
         "web/src/pages/documents/**",
@@ -3550,7 +3622,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-500",
-        "T-424"
+        "T-424",
+        "T-434"
       ],
       "allowed_write_paths": [
         "web/src/pages/knowledge/**",
@@ -4017,7 +4090,8 @@
       "model_tier": "T2_STANDARD",
       "depends_on": [
         "T-500",
-        "T-424"
+        "T-424",
+        "T-434"
       ],
       "allowed_write_paths": [
         "web/src/pages/settings/**",
@@ -4219,6 +4293,7 @@
       "allowed_write_paths": [
         "crates/ai7-service/**",
         "crates/ai7-protocol/**",
+        "crates/ai7-agent/src/quick/**",
         "web/src/generated/**",
         "tests/fast/r4/**",
         "tests/extended/r4/**",
@@ -4226,7 +4301,8 @@
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#~R4 各段之间的交界",
-        "docs/0.9/srs/functions-a.md#§F-LIB-03"
+        "docs/0.9/srs/functions-a.md#§F-LIB-03,FR-MS-055",
+        "docs/0.9/srs/functions-b.md#FR-DOC-023,FR-REF-058"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r4:: && cargo test --locked -p ai7-tests --test extended r4:: && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-590.md",
@@ -4250,13 +4326,16 @@
       ],
       "allowed_write_paths": [
         "web/src/shell/**",
+        "web/src/pages/review/**",
+        "web/src/pages/library/**",
         "web/tests/scenarios/**",
         "crates/ai7-service/**",
         "tests/desktop/**"
       ],
       "read_only_refs": [
         "docs/0.9/verification.md#§八个场景,§样稿接近度",
-        "docs/0.9/srs/quality.md#§NFR-UX-02"
+        "docs/0.9/srs/quality.md#§NFR-UX-02",
+        "docs/0.9/srs/functions-a.md#FR-LIB-003,FR-TSK-036"
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/scenarios && pnpm --dir web build",
       "card_path": "tasks/cards/T-591.md",

@@ -210,3 +210,18 @@
     - 表和字段都不用改。没有拿真模型试过填得准不准，和别的提示词一起等样例来了再试【待验】。
     - 这和第 166 条（写作年代）、第 173 条（技能里的话）是同一个教训：要读懂中文意思的活交给模型，程序不用词表去猜。以后的卡照此。
 179. T-500 查出没人认领的三样（2026-12-28）：按看法导出 Word（FR-DLV-009）归 T-511；编辑否定跨章发现以后记进更正（FR-REV-125）的存取归 T-444、接操作归 T-590、表归 T-501；外来技能的公开网址由 T-542 出一个只发地址的函数去取。
+180. 接手换模高并发推进（2026-12-28，Owner 指示）：Claude 额度用尽后，由 Gemini 系列（`antigravity`：`gemini-4-neon`、`gemini-4-carbon`）与 ChatGPT（`codex`：`gpt-6.3-astra`、`gpt-6.2-sol`）双线高并发接力，必要时辅以 `opencode-go/deepseek-v4.1-flash`。实现与独立复核尽量跨模型交叉（一方写、另一方审）。
+181. T-226 停止在无编号相似对象上追加启发式猜配（2026-12-28）：提交 `adafca626` 已完成卡上全部 7 项交付与 XML 修正且通过验收；未提交的 `steps.rs`/`probe.rs` 四十万状态两步反推器与脏改丢弃，不再把 `pair.rs` 继续膨胀，治本由 `T-231` 用显式编号（`nth`/`original`，协议字段已进 `0.9`）接手并瘦身 `pair.rs`，立刻放行 `T-229`（修 131/400 藏字泄露）和 `T-231`。
+182. T-441 与 T-411 按第 166、173、178 条原则刹住中文语义词表陷阱（2026-12-28）：
+    - `T-441` 回归调研 07 第 3.5 节原设计：程序确凿拦交（`Block`）只认**同一句**出现“该人物（含别名，不含常规主角名与书名本身）＋显式结果词（小而封闭的常见结果同义词表）”（含全半角、繁简、空格与零宽字符归一）；拆成相邻两句或换说法一律算疑似只提示（`Hint`），语义级泄底交 `T-415` 模型审阅核对；删除手写的中文依存/指代解析器（`whose.rs`、`people.rs`、`roles.rs` 及 60 张词表）。`figures.rs` 直接复用 `ai7-text` 与基础数字折算，不在 `ai7-documents` 里给分词打补丁。
+    - `T-411` 的本地年代/语体判断只作模型不可用时的离线兜底（只在原貌保留和轻度规范间二选一）：只认**已知分章（`ChapterId`、标题样式或全书末尾）**最后的独立短落款行，且只认明确纪年或四位年份（1600–1950、1979–2100），删掉无分章猜界与正文语法判断（`tells`/`spoken`/`signs`/`happens`），其余日期行原样抄进依据交 `T-416` 模型。
+183. T-500 与 T-501 对齐修补（2026-12-28）：
+    - `T-500` 的 `web/src/shell/routes.ts` 恢复符合 ADR 0026 第 1 条与 PRD 第 5 节：全局导航保持 4 个一级入口（书库、规范资料、任务、设置），子页挂在 `under` 下或作页内标签，`developer` 严守普通模式无入口（仅 `settings.developer` 开启时可见）；书内 6 个入口为稿件、审阅（返稿与联网核查挂其下，不另占独立顶层书页）、文档、交付、对话与专项（改掉“工作区”）、本书设置；同时修完第一轮复核指出的 6 处协议缺口，并同步刷新 `tools/deps/rust.tsv`。
+    - `T-501` 补建 `0042_archive_corrections.sql`（书库只追加表，承接 FR-REV-125 编辑否定跨章发现的理由），纳入备份/恢复/合并与测试，并在 `T-500` 合入后同步 `MergeWhat` 与 `tests/fast/store/values.rs`。
+184. 封死核心安全与架构不变量（2026-12-28）：
+    - `T-500` 在 `crates/ai7-model/Cargo.toml` 声明 `lab-raw-cli = []`，由 `T-550` 将裸 `ai7_model::cli::prepare()` 收入 `#[cfg(any(test, feature = "lab-raw-cli"))]`（仅 `ai7-lab` 启用并在 `tools/deps/check.py` 禁进 `ai7-service`），生产代码不可绕过登录槽锁、身份核对、`proven.json` 无工具证明与 `check_room`。
+    - `T-402` 将 `ai7-model` 生产发送入口（`http::Prepared::send`、`cli::Prepared::run_and_watch`）封死为消费 `ai7_runtime::guard::Departed`（关闭公开 `Ledger` 绕过口），自定义网关类型强制 `ConfirmedAddress`，`ai7_tasks::engine::Permit` 改名 `ThrottleSlot` 避免重名，统一 `LONGEST_SHORT_WAIT = 120`；协同 `T-428` 与 `tools/deps/check.py` 封死自动决策路径读取 `QuotaSnapshot`/`UsageEntry`/`usage_journal`/`quota_snapshots`，补齐黄金观测隔离完整反例。
+185. 补全 DAG 漏账与交界需求（2026-12-28）：
+    - 立卡 `T-434`（R3 前端收尾，排在 `T-429` 前）：收拢 `.runtime/coord/pages-left.md` 全部欠账（含 `T-421` 缺的 FR-REV-055 筛选、FR-REV-058 全书一键补查、机械类批量接受、确认框当场换模型；`documents/body.tsx` 分数 ÷10；`app.ts` 接入文档/简报/规则/设置/书目未保存保护；`tasks/dialogs.tsx` 按账号+模型标识选中；`useWhole` 分页修复；删账号结果不明时残留密钥清理；全局 `:disabled` 样式、`.ai7-notice` 不跳版、未选中标记仅画下划线）。
+    - 立卡 `T-445`（`ai7-text` 句号加汉字数字误认小数点修复，排在 `T-425` 后、`T-429` 前，承接 `.runtime/coord/text-left.md`）。
+    - 补认 4 处漏网 SRS 交界：`FR-REF-058`（报告导出附引用证据）、`FR-DOC-023`（返稿带入上轮提纲历史版与谈定结果）、`FR-MS-055`（提问检索资料库）归 `T-590`（含 `crates/ai7-agent/src/quick/**`）；`FR-LIB-003`（书库按书系分组显示）与 `FR-TSK-036`（全面审阅确认框接必要度选择器）归 `T-591`（白名单加 `web/src/pages/library/**`、`web/src/pages/review/**`）。
