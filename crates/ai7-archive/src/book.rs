@@ -1071,20 +1071,18 @@ fn result_name(result: &ResultRef) -> String {
 }
 
 fn record_inputs(write: &Write<'_>, result: &str, inputs: &[Input]) -> Result<(), ServiceError> {
-    for one in inputs {
-        let (kind, input, digest) = row_of(&one.read);
+    // 只合并完全相同的依据。同一输入给了不同的摘要或权重，让主键冲突中止整个事务。
+    let rows: BTreeSet<_> = inputs
+        .iter()
+        .map(|one| (row_of(&one.read), written(&one.weight)))
+        .collect();
+    for ((kind, input, digest), weight) in rows {
         write
             .execute(
-                "INSERT OR IGNORE INTO result_inputs
+                "INSERT INTO result_inputs
                      (result, result_kind, input_kind, input, digest, weight)
                  VALUES (?1, 'archive', ?2, ?3, ?4, ?5)",
-                params![
-                    result,
-                    kind,
-                    input,
-                    digest.map(digest_bytes),
-                    written(&one.weight)
-                ],
+                params![result, kind, input, digest.map(digest_bytes), weight],
             )
             .map_err(not_written)?;
     }
