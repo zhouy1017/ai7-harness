@@ -80,9 +80,11 @@ pub(super) fn changes(
     // 不能从剩下的几句里挑一个得分最高的新章。
     let size = |line: &str| line.chars().filter(|c| !c.is_whitespace()).count();
     let mut total = vec![0; input.old_chapters.len()];
-    for (row, &owner) in old.iter().zip(&in_old) {
+    let mut sizes = vec![0; old.len()];
+    for (at, &owner) in in_old.iter().enumerate() {
         if let Some(chapter) = owner {
-            total[chapter] += size(row)
+            sizes[at] = size(old[at]);
+            total[chapter] += sizes[at];
         }
     }
     let mut forward = vec![BTreeMap::new(); input.old_chapters.len()];
@@ -109,7 +111,7 @@ pub(super) fn changes(
         {
             for &i in &link.old {
                 if let Some(a) = in_old[i] {
-                    credit(a, b, size(old[i]));
+                    credit(a, b, sizes[i]);
                 }
             }
             continue;

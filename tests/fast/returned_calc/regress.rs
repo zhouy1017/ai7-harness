@@ -11,6 +11,104 @@ use ai7_reading::returned::{Answer, Place, Report, RevisionFate, Row, Sent};
 use super::support::*;
 use crate::word_export::{Book, make};
 
+#[test]
+fn draft_keeps_import_layout_across_plain_and_joined_paragraphs() {
+    use ai7_docx::model::{Part, TableCell};
+    use ai7_reading::returned::Draft;
+    let mut source = document(
+        &[
+            vec![t("甲"), t("乙")],
+            vec![del("作者", "旧"), ins("作者", "新")],
+            vec![t("𠀀"), Piece::Start(0)],
+            vec![t("丙"), Piece::End(0)],
+            vec![],
+            vec![],
+            vec![Piece::Start(1), Piece::End(1)],
+            vec![
+                t("丁𠀀\u{200b}"),
+                Piece::Start(2),
+                t("\u{301}"),
+                Piece::End(2),
+            ],
+            vec![t("左")],
+            vec![t("右")],
+            vec![t("注一")],
+            vec![t("注二")],
+        ],
+        vec![
+            comment(1, "作者", "核对"),
+            comment(2, "作者", "留锚"),
+            comment(3, "作者", "位置"),
+        ],
+    );
+    source.paragraphs[2].mark.deleted = Some(0);
+    source.paragraphs[5].numbering = Some("第三章".into());
+    source.paragraphs[7].level = 2;
+    for column in 0..2 {
+        source.paragraphs[8 + column].cell = Some(TableCell {
+            table: 0,
+            rows: 1,
+            columns: 2,
+            row: 0,
+            column: column as u32,
+            row_span: 1,
+            column_span: 1,
+        });
+        let note = &mut source.paragraphs[10 + column];
+        note.part = Part::Footnote;
+        note.note = Some((column + 1).to_string());
+    }
+    source.paragraphs[8].mark.deleted = Some(0);
+    source.paragraphs[10].mark.deleted = Some(0);
+    let expected = source.lay_out(View::Clean);
+    let draft = Draft::new(&source, &[], &[], &[]);
+    assert_eq!(draft.laid(), expected);
+    assert_eq!(source.lay_out(View::Clean), expected);
+}
+
+#[test]
+fn unresolved_deletion_in_joined_paragraph_preserves_original_and_anchor_offsets() {
+    use ai7_docx::model::{Anchor, Inline};
+    use ai7_reading::returned::{Draft, OldParagraph};
+    let text = "小船靠岸。";
+    let case = Case::new(&[text]);
+    let id = case.ids[0];
+    let ledger = [suggested(MarkId::random(), id, text, 1, "船", "艇")];
+    let mut source = document(
+        &[
+            vec![t("𠀀\u{200b}")],
+            vec![
+                t("小"),
+                del("匿名", "船"),
+                Piece::Start(0),
+                t("靠岸。"),
+                Piece::End(0),
+            ],
+        ],
+        vec![comment(1, "作者", "位置")],
+    );
+    source.revisions[0].author = None;
+    source.paragraphs[0].mark.deleted = Some(0);
+    // 删除来源不明，预览保留原字。段落标记仍按正常采纳处理。
+    let mut preview = source.clone();
+    let Inline::Text(run) = &mut preview.paragraphs[1].content[1] else {
+        unreachable!()
+    };
+    run.revised.deleted = None;
+    let draft = Draft::new(
+        &source,
+        &[OldParagraph { id, text }],
+        &ledger,
+        &case.signers,
+    );
+    assert_eq!(draft.pending_revisions(), [0]);
+    assert_eq!(draft.laid(), preview.lay_out(View::Clean));
+    assert_eq!(
+        draft.laid()[0].anchors,
+        [(5, Anchor::CommentStart(0)), (8, Anchor::CommentEnd(0))]
+    );
+}
+
 const HARBOR: &str = "渡口的船工每天天不亮就起来修补渔网。";
 const BRIDGE: &str = "石桥头的老樟树下摆着一张旧棋盘。";
 const SCHOOL: &str = "放学的孩子沿着河堤一路追着风筝跑。";

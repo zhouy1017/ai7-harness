@@ -3,11 +3,12 @@
 //! 紧挨着的几条建议在文件里会合成一处，这里照账上的行拆回去，一条一项。
 
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
 };
 
-use ai7_docx::model::{Anchor, Document, Inline, Laid, Revised, Run, View};
+use ai7_docx::model::{Anchor, Document, Inline, Laid, Paragraph, Place, Revised, Run, View};
 use ai7_protocol::ids::{MarkId, ParagraphId};
 use ai7_text::{TextRange, utf16_len};
 
@@ -71,16 +72,125 @@ pub struct Draft<'a> {
     pending_revisions: Vec<usize>,
 }
 
-fn runs(document: &Document, paragraph: usize) -> impl Iterator<Item = &Run> {
-    let content = document.paragraphs[paragraph].content.iter();
+/// 只有切开文字、换修订号的段才需要副本。新修订号只用于区分采纳范围，署名沿用原件。
+struct Parted<'a> {
+    paragraphs: &'a [Paragraph],
+    content: Vec<Cow<'a, [Inline]>>,
+    authors: Vec<Option<&'a str>>,
+}
+
+type Start = Option<(usize, u32)>;
+
+impl<'a> Parted<'a> {
+    fn new(document: &'a Document) -> Self {
+        Self {
+            paragraphs: &document.paragraphs,
+            content: document
+                .paragraphs
+                .iter()
+                .map(|p| Cow::Borrowed(p.content.as_slice()))
+                .collect(),
+            authors: document
+                .revisions
+                .iter()
+                .map(|r| r.author.as_deref())
+                .collect(),
+        }
+    }
+
+    /// 独立的普通段直接收留下的字和锚点。删过段落标记的整组和自动编号段
+    /// 仍由导入模块处理，组内段号再换回原件段号。
+    fn layout(self, pending: &HashSet<usize>) -> (Vec<Laid>, Vec<Start>) {
+        let mut laid = Vec::with_capacity(self.paragraphs.len());
+        let mut starts = vec![None; self.paragraphs.len()];
+        let mut group = Document::default();
+        let mut first = 0;
+        for (at, content) in self.content.into_iter().enumerate() {
+            let p = &self.paragraphs[at];
+            let joins = p.mark.deleted.is_some();
+            if !joins && group.paragraphs.is_empty() && p.numbering.is_none() {
+                let mut text = String::new();
+                let mut anchors = Vec::new();
+                for one in content.iter() {
+                    match one {
+                        Inline::Text(run) if kept(run, pending) => text.push_str(&run.text),
+                        Inline::Text(_) => {}
+                        Inline::Anchor(anchor) => anchors.push((utf16_len(&text), anchor.clone())),
+                    }
+                }
+                if !text.is_empty() || !anchors.is_empty() {
+                    starts[at] = Some((laid.len(), 0));
+                    laid.push(Laid {
+                        part: p.part,
+                        place: Place {
+                            number: p.number,
+                            piece: 1,
+                            starts_at: 0,
+                        },
+                        from: vec![at],
+                        level: p.level,
+                        cell: p.cell,
+                        text,
+                        anchors,
+                    });
+                }
+                continue;
+            }
+            if group.paragraphs.is_empty() {
+                first = at;
+            }
+            let mut content = content.into_owned();
+            content.retain_mut(|one| match one {
+                Inline::Text(run) if kept(run, pending) => {
+                    run.revised.deleted = None;
+                    true
+                }
+                Inline::Text(_) => false,
+                Inline::Anchor(_) => true,
+            });
+            group.paragraphs.push(Paragraph {
+                part: p.part,
+                number: p.number,
+                note: p.note.clone(),
+                cell: p.cell,
+                level: p.level,
+                numbering: p.numbering.clone(),
+                content,
+                mark: p.mark,
+                ..Default::default()
+            });
+            if joins && at + 1 < self.paragraphs.len() {
+                continue;
+            }
+            for mut one in group.lay_out(View::Clean) {
+                let mut offset = 0;
+                for index in &mut one.from {
+                    starts[first + *index] = Some((laid.len(), offset));
+                    for item in &group.paragraphs[*index].content {
+                        if let Inline::Text(run) = item {
+                            offset += utf16_len(&run.text);
+                        }
+                    }
+                    *index += first;
+                }
+                laid.push(one);
+            }
+            group.paragraphs.clear();
+        }
+        (laid, starts)
+    }
+}
+
+fn runs<'a>(document: &'a Parted<'_>, paragraph: usize) -> impl Iterator<Item = &'a Run> {
+    let content = document.content[paragraph].iter();
     content.filter_map(|one| match one {
         Inline::Text(run) => Some(run),
         Inline::Anchor(_) => None,
     })
 }
 
-fn author(document: &Document, revision: usize) -> Option<&str> {
-    document.revisions[revision].author.as_deref()
+fn author<'a>(document: &Parted<'a>, revision: usize) -> Option<&'a str> {
+    document.authors[revision]
 }
 
 /// 一段里各署名的修订，一处一项。`breaks` 里的那一截另起一处。
@@ -88,7 +198,7 @@ fn author(document: &Document, revision: usize) -> Option<&str> {
 /// 我们署名的几处，不被编辑自己删掉的字隔开（旧稿和新稿里都没有它）；作者在我们插的字中间打了字，
 /// 后面接着还是我们插的，算一处。
 fn hunks(
-    document: &Document,
+    document: &Parted<'_>,
     paragraph: usize,
     breaks: &HashSet<usize>,
     signers: &[String],
@@ -194,7 +304,7 @@ fn hunks(
 }
 
 /// 一处最后留下来的字：这个署名插的和别人插在中间的，没被删掉的。
-fn now_of(document: &Document, hunk: &Hunk) -> String {
+fn now_of(document: &Parted<'_>, hunk: &Hunk) -> String {
     let all = runs(document, hunk.paragraph).take(hunk.runs.1 + 1);
     let live = all
         .skip(hunk.runs.0)
@@ -415,7 +525,7 @@ impl<'a> Words<'a> {
 
 /// 整段是编辑删掉的、或者编辑添的：段落标记和每一截字都是我们同一个署名的删除（插入），没有别的
 /// 修订。建议从不增删段落标记。整段增删时标记可能记在自己身上，也可能记在前一段上。
-fn whole_edit(document: &Document, paragraph: usize, signers: &[String]) -> bool {
+fn whole_edit(document: &Parted<'_>, paragraph: usize, signers: &[String]) -> bool {
     let name = |one: Option<usize>| one.and_then(|one| author(document, one));
     let mark = |at: usize| document.paragraphs[at].mark;
     let written = || runs(document, paragraph).filter(|run| !run.text.is_empty());
@@ -456,7 +566,7 @@ struct Cutting<'a> {
 
 /// 把一段里我们的修订照账上的行切开。返回从哪几截起另算一处。
 fn split(
-    document: &mut Document,
+    document: &mut Parted<'_>,
     paragraph: usize,
     found: &[Hunk],
     cutting: &Cutting,
@@ -512,8 +622,8 @@ fn split(
     if cuts.is_empty() {
         return breaks;
     }
-    let content = std::mem::take(&mut document.paragraphs[paragraph].content);
-    let out = &mut document.paragraphs[paragraph].content;
+    let out = document.content[paragraph].to_mut();
+    let content = std::mem::take(out);
     let (mut nth, mut made) = (0, 0);
     for one in content {
         let Inline::Text(mut run) = one else {
@@ -550,18 +660,17 @@ fn split(
 
 /// 给一处修订的字换上只属于它的修订号：文件里合成一处的几条建议，采纳与否各算各的。
 /// 返回删、插两个新号。
-fn renumber(document: &mut Document, hunk: &Hunk) -> Vec<usize> {
-    let name = document.revisions[hunk.revisions[0]].author.clone();
+fn renumber(document: &mut Parted<'_>, hunk: &Hunk) -> Vec<usize> {
+    let name = document.authors[hunk.revisions[0]];
     let mut fresh: [Option<usize>; 2] = [None, None];
-    let content = document.paragraphs[hunk.paragraph].content.iter_mut();
+    let content = document.content[hunk.paragraph].to_mut().iter_mut();
     let all = content.filter_map(|one| match one {
         Inline::Text(run) => Some(run),
         Inline::Anchor(_) => None,
     });
     for run in all.take(hunk.runs.1 + 1).skip(hunk.runs.0) {
         // 我们署名下又插又删的（建议盖着编辑自己打的字），只换删的那一半：打的字要留着。
-        let theirs =
-            |one: Option<usize>| one.is_some_and(|one| document.revisions[one].author == name);
+        let theirs = |one: Option<usize>| one.is_some_and(|one| document.authors[one] == name);
         let both = hunk.ours && theirs(run.revised.deleted) && theirs(run.revised.inserted);
         let sides = [
             Some(&mut run.revised.deleted),
@@ -570,13 +679,12 @@ fn renumber(document: &mut Document, hunk: &Hunk) -> Vec<usize> {
         for (side, place) in sides.into_iter().zip(&mut fresh) {
             let Some(side) = side else { continue };
             let Some(old) = *side else { continue };
-            if document.revisions[old].author != name {
+            if document.authors[old] != name {
                 continue;
             }
             let new = *place.get_or_insert_with(|| {
-                let copy = document.revisions[old].clone();
-                document.revisions.push(copy);
-                document.revisions.len() - 1
+                document.authors.push(name);
+                document.authors.len() - 1
             });
             *side = Some(new);
         }
@@ -592,8 +700,9 @@ fn kept(run: &Run, pending: &HashSet<usize>) -> bool {
 }
 
 /// 一段里第几截字以前、以后各有多长的字。
-fn offsets(document: &Document, paragraph: usize, pending: &HashSet<usize>) -> Vec<u32> {
-    let mut all = vec![0];
+fn offsets(document: &Parted<'_>, paragraph: usize, pending: &HashSet<usize>) -> Vec<u32> {
+    let mut all = Vec::with_capacity(document.content[paragraph].len() + 1);
+    all.push(0);
     let mut at = 0;
     for run in runs(document, paragraph) {
         if kept(run, pending) {
@@ -615,7 +724,7 @@ struct Around {
 }
 
 fn around(
-    document: &Document,
+    document: &Parted<'_>,
     paragraph: usize,
     hunk: (usize, usize),
     waiting: &HashSet<usize>,
@@ -646,28 +755,35 @@ fn around(
     }
 }
 
+fn four(mut text: impl Iterator<Item = char>) -> [char; 4] {
+    std::array::from_fn(|_| text.next().unwrap_or('\0'))
+}
+
+fn last_four(text: impl DoubleEndedIterator<Item = char>) -> [char; 4] {
+    let mut last = four(text.rev());
+    last.reverse();
+    last
+}
+
 /// 一处的两边各两个字夹着 `middle`，段首段末垫空字。返回两头接缝上的四个字。
 fn grams(head: &str, middle: &str, tail: &str) -> [[char; 4]; 2] {
-    let mut all = vec!['\0'; 2];
-    all.extend(head.chars());
-    let mut all = all.split_off(all.len() - 2);
-    all.extend(middle.chars());
-    all.extend(tail.chars().chain(['\0', '\0']).take(2));
-    let four = |at: usize| [all[at], all[at + 1], all[at + 2], all[at + 3]];
-    [four(0), four(all.len() - 4)]
+    let mut left = head.chars().rev();
+    let mut right = tail.chars();
+    let [b, a] = std::array::from_fn(|_| left.next().unwrap_or('\0'));
+    let [c, d] = std::array::from_fn(|_| right.next().unwrap_or('\0'));
+    let text = [a, b].into_iter().chain(middle.chars()).chain([c, d]);
+    [four(text.clone()), last_four(text)]
 }
 
 /// 只带一边前后文的四个字：另一边作者动过时看这一对。一个字也没有的不算。
-fn flanks(head: &str, middle: &str, tail: &str) -> Vec<[char; 4]> {
+fn flanks(head: &str, middle: &str, tail: &str) -> Option<[[char; 4]; 2]> {
     if middle.is_empty() {
-        return Vec::new();
+        return None;
     }
-    let four = |all: &[char]| [all[0], all[1], all[2], all[3]];
-    let mut after: Vec<char> = middle.chars().chain(tail.chars()).take(4).collect();
-    after.resize(4, '\0');
-    let mut before: Vec<char> = head.chars().chain(middle.chars()).collect();
-    before.splice(0..0, ['\0'; 4]);
-    vec![four(&after), four(&before[before.len() - 4..])]
+    Some([
+        four(middle.chars().chain(tail.chars())),
+        last_four(head.chars().chain(middle.chars())),
+    ])
 }
 
 /// 每段两头各补两个空字。查修订归属和找候选段使用同样的四字窗口。
@@ -714,7 +830,7 @@ impl GramFilter {
 
 /// 旧稿里本来就是这一处改完的样子、而不是改之前的样子的几处。所有要查的一起扫一遍旧稿。
 fn proven(
-    document: &Document,
+    document: &Parted<'_>,
     old: &[OldParagraph<'_>],
     hunks: &[Hunk],
     waiting: &HashSet<usize>,
@@ -737,7 +853,7 @@ fn proven(
             let undone = grams(&head, &hunk.removed, &tail);
             let done_side = flanks(&head, &hunk.inserted, &tail);
             let undone_side = flanks(&head, &hunk.removed, &tail);
-            let sides = done_side.iter().chain(&undone_side);
+            let sides = done_side.iter().chain(&undone_side).flatten();
             for &gram in done.iter().chain(&undone).chain(sides) {
                 found.insert(gram, false);
             }
@@ -767,9 +883,11 @@ fn proven(
         let (done, undone, done_side, undone_side) = (&one.1, &one.2, &one.3, &one.4);
         all(done) && !all(undone)
             || sided
-                && (any(done) || !hunk.inserted.contains(&hunk.removed) && any(done_side))
+                && (any(done)
+                    || !hunk.inserted.contains(&hunk.removed)
+                        && done_side.as_ref().is_some_and(|side| any(side)))
                 && !any(undone)
-                && !any(undone_side)
+                && !undone_side.as_ref().is_some_and(|side| any(side))
     });
     right.map(|one| one.0).collect()
 }
@@ -780,7 +898,7 @@ const COMMON: usize = 16;
 /// 返稿里带修订的每一段，可能对着账上的哪几行：和它有四个连着的字相同的旧段上的行。哪一段都
 /// 认不出的不在里面，整本账都算可能。
 fn local<'a>(
-    document: &Document,
+    document: &Parted<'_>,
     old: &[OldParagraph<'_>],
     ledger: &'a [Row],
     original: &[Hunk],
@@ -820,14 +938,16 @@ fn local<'a>(
     // 旧段只用来判断这四个字是否常见，只有带账的段才需要保存段号。
     #[derive(Default)]
     struct Hits {
-        last: Option<usize>,
+        last: usize,
         count: usize,
-        marked: Vec<usize>,
+        marked: usize,
     }
     // 每一段两种样子的字：修订全采纳的、全不采纳的。
     let mut asked = Vec::with_capacity(revised.len());
     let mut found = HashMap::with_capacity(capacity);
     let mut hits = Vec::with_capacity(capacity);
+    // 下标 0 共用空表，没碰到账上段落的四字组只存一个下标。
+    let mut marked_hits = vec![Vec::new()];
     for (paragraph, length) in revised {
         let mut mine = Vec::with_capacity(length * 2);
         for accepted in [true, false] {
@@ -853,11 +973,15 @@ fn local<'a>(
                 continue;
             };
             let hit = &mut hits[index];
-            if hit.count <= COMMON && hit.last != Some(at) {
-                hit.last = Some(at);
+            if hit.count <= COMMON && (hit.count == 0 || hit.last != at) {
+                hit.last = at;
                 hit.count += 1;
                 if marked {
-                    hit.marked.push(at);
+                    if hit.marked == 0 {
+                        hit.marked = marked_hits.len();
+                        marked_hits.push(Vec::new());
+                    }
+                    marked_hits[hit.marked].push(at);
                 }
             }
         }
@@ -866,12 +990,14 @@ fn local<'a>(
     for (paragraph, mine) in asked {
         let mut matches = mine
             .into_iter()
-            .map(|index| &hits[index])
-            .filter(|hit| (1..=COMMON).contains(&hit.count))
+            .filter(|&index| (1..=COMMON).contains(&hits[index].count))
             .peekable();
         // 能认出原段但没有账，与完全认不出原段要分开。
         if matches.peek().is_some() {
-            let near: BTreeSet<usize> = matches.flat_map(|hit| &hit.marked).copied().collect();
+            let near: BTreeSet<usize> = matches
+                .flat_map(|index| &marked_hits[hits[index].marked])
+                .copied()
+                .collect();
             let mine = near.iter().flat_map(|at| &rows[at]);
             out.insert(paragraph, mine.copied().collect());
         }
@@ -881,7 +1007,7 @@ fn local<'a>(
 
 /// 只删的一处旁边紧挨着打上去的字，只插的一处旁边紧挨着删掉的字。账上哪条建议要删、要换上的
 /// 那几个字不算；只有一个字的到处都是，照算。
-fn rewritten(document: &Document, hunk: &Hunk, ledger: &[&Row]) -> bool {
+fn rewritten(document: &Parted<'_>, hunk: &Hunk, ledger: &[&Row]) -> bool {
     let all: Vec<&Run> = runs(document, hunk.paragraph).collect();
     let other = |run: &&&Run| match hunk.inserted.is_empty() {
         true => run.revised.inserted.is_some() && run.revised.deleted.is_none(),
@@ -932,7 +1058,7 @@ fn side<'a>(runs: impl Iterator<Item = &'a Run>) -> Side<'a> {
 /// 作者连这一处要留着的原字一起删了：两边紧挨着的字都被他删了；整段只剩这一处；或者这一处在句首、
 /// 句末，这一句别的字都被他删了。
 fn swallowed(
-    document: &Document,
+    document: &Parted<'_>,
     hunk: &Hunk,
     signers: &[String],
     proposed: &HashSet<&str>,
@@ -984,7 +1110,7 @@ fn swallowed(
 /// 我们署名的、会被账上的字切开又拼不全的几处里，整处就查得出是编辑直接改的：不拿账上的短字去
 /// 切它。返回它们在第几段、从第几截起。
 fn uncut<'a, 'w>(
-    document: &Document,
+    document: &Parted<'_>,
     old: &[OldParagraph<'_>],
     all: &[Hunk],
     signers: &[String],
@@ -1159,23 +1285,35 @@ impl<'a> Draft<'a> {
                 .nth(1)
                 .is_some();
         // 先按原件归拢一次，查直接修改、找切口共用。只有切开过的段需要重算。
-        let mut original = Vec::new();
+        let mut parted = Parted::new(document);
+        let mut original =
+            Vec::with_capacity(document.revisions.len().min(document.paragraphs.len()));
         let no_breaks = HashSet::new();
         for paragraph in 0..document.paragraphs.len() {
-            hunks(document, paragraph, &no_breaks, signers, &mut original);
+            hunks(&parted, paragraph, &no_breaks, signers, &mut original);
         }
-        let local = local(document, old, ledger, &original);
+        let local = local(&parted, old, ledger, &original);
+        let empty = Words::new(std::iter::empty());
         let nearby: HashMap<usize, Words> = local
             .iter()
+            .filter(|(_, rows)| !rows.is_empty())
             .map(|(&at, rows)| (at, Words::new(rows.iter().copied())))
             .collect();
-        let near_words = |paragraph: usize| nearby.get(&paragraph).unwrap_or(&words);
+        let near_words = |paragraph: usize| {
+            nearby.get(&paragraph).unwrap_or_else(|| {
+                if local.contains_key(&paragraph) {
+                    &empty
+                } else {
+                    &words
+                }
+            })
+        };
         let cutting = Cutting {
             signers,
             stripped,
-            directly: uncut(document, old, &original, signers, &near_words),
+            directly: uncut(&parted, old, &original, signers, &near_words),
         };
-        let mut parted = document.clone();
+
         let mut found = Vec::with_capacity(original.len());
         let mut original = original.into_iter();
         while let Some(first) = original.as_slice().first() {
@@ -1186,7 +1324,7 @@ impl<'a> Draft<'a> {
                 .take_while(|one| one.paragraph == paragraph)
                 .count();
             // 整段增删的是编辑自己改的：原样采纳，不拿账上的字去切。
-            if whole_edit(document, paragraph, signers) {
+            if whole_edit(&parted, paragraph, signers) {
                 for mut hunk in original.by_ref().take(count) {
                     hunk.direct = true;
                     found.push(hunk);
@@ -1571,14 +1709,6 @@ impl<'a> Draft<'a> {
             });
         }
         let pending = waiting;
-        let lengths: Vec<u32> = (0..parted.paragraphs.len())
-            .map(|paragraph| {
-                runs(&parted, paragraph)
-                    .filter(|run| kept(run, &pending))
-                    .map(|run| utf16_len(&run.text))
-                    .sum()
-            })
-            .collect();
         let mut previous = None;
         let mut at = Vec::new();
         for hunk in &mut found {
@@ -1591,37 +1721,7 @@ impl<'a> Draft<'a> {
                 range: TextRange::new(at[hunk.runs.0], at[hunk.runs.1 + 1]),
             });
         }
-        let mut base = parted;
-        for paragraph in &mut base.paragraphs {
-            paragraph.content.retain(|one| match one {
-                Inline::Text(run) => !run
-                    .revised
-                    .inserted
-                    .is_some_and(|one| pending.contains(&one)),
-                Inline::Anchor(_) => true,
-            });
-            for one in &mut paragraph.content {
-                if let Inline::Text(run) = one
-                    && run
-                        .revised
-                        .deleted
-                        .is_some_and(|one| pending.contains(&one))
-                {
-                    run.revised.deleted = None;
-                }
-            }
-        }
-        let laid = base.lay_out(View::Clean);
-
-        // 原件的每一段排在新稿哪一段的哪里起。
-        let mut starts: Vec<Option<(usize, u32)>> = vec![None; document.paragraphs.len()];
-        for (number, one) in laid.iter().enumerate() {
-            let mut at = 0;
-            for &from in &one.from {
-                starts[from] = Some((number, at));
-                at += lengths[from];
-            }
-        }
+        let (laid, starts) = parted.layout(&pending);
         for hunk in &mut found {
             hunk.at = starts[hunk.paragraph]
                 .zip(hunk.at)
