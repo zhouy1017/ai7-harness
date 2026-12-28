@@ -10,7 +10,10 @@ use ai7_protocol::{
     ids::{OperationId, RequestId, ServiceEpoch},
     message::{EventBody, Outcome, PartitionVersion, ServerMessage, ServiceEvent, ServiceResponse},
     operation::{Operation, OperationEnd, OperationKind, OperationStatus, Progress},
-    ops::{ActData, system::OperationReport, tasks::TaskSummary},
+    ops::{
+        ActData, clients::OperationOutput, system::OperationReport, tasks::TaskSummary,
+        workspace::TalkPiece,
+    },
 };
 use ai7_store::queue::Committed;
 use tokio::sync::mpsc;
@@ -120,6 +123,18 @@ impl Events {
     #[expect(dead_code, reason = "任务真的跑起来以后才有人叫，那时去掉这一行")]
     pub(crate) fn task(&self, task: TaskSummary) {
         self.tell([EventBody::Task(task)]);
+    }
+
+    /// 官方客户端安装、登录时说的一行，要先脱敏。只告诉对方，不记下来。
+    #[expect(dead_code, reason = "装客户端、登录做好以后才有人叫，那时去掉这一行")]
+    pub(crate) fn output(&self, line: OperationOutput) {
+        self.tell([EventBody::Output(line)]);
+    }
+
+    /// 工作区里正在说的一段。以库里的为准，漏了的对方重读对话就有。
+    #[expect(dead_code, reason = "工作区做好以后才有人叫，那时去掉这一行")]
+    pub(crate) fn talk(&self, piece: TalkPiece) {
+        self.tell([EventBody::Talk(piece)]);
     }
 
     fn tell(&self, bodies: impl IntoIterator<Item = EventBody>) {

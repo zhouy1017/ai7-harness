@@ -23,7 +23,8 @@ pub struct SendKey {
     pub spans: Vec<Span>,
     /// 发出去的内容和它依据的东西，每份的摘要。只作参考的也算。
     pub inputs: Vec<Digest>,
-    /// 用到的技能和规则，每份的摘要。
+    /// 用到的技能和规则。技能一项一份摘要；规则不逐条放，这一次用上的全部规则合成一份摘要，
+    /// 少一条、多一条、改一条都不同。
     pub versions: BTreeSet<Digest>,
     pub vote: Vote,
 }
@@ -79,7 +80,8 @@ pub struct ResultKey {
     /// 决定性输入的摘要，按读的先后：正文段落、命中的规则、编辑确认的豁免、审阅标准这些，变了要重判的。
     /// 只作参考的（本章底账、只读的邻句）不放进来，放了，底账一更新全书就要重查。
     pub decisive: Vec<Digest>,
-    /// 用到的技能和规则，每份的摘要。
+    /// 用到的技能和规则。技能一项一份摘要；规则不逐条放，这一次用上的全部规则合成一份摘要，
+    /// 少一条、多一条、改一条都不同。
     pub versions: BTreeSet<Digest>,
     pub vote: Vote,
 }

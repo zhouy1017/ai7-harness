@@ -44,6 +44,7 @@ ctor = { version = "1.0.15", default-features = false, features = ["proc_macro",
 encoding_rs = "0.8.44"
 jieba-rs = "0.12.1"
 keyring-core = "1.1.0"
+log = "=0.4.35"
 # 只用来取资料里 PDF 的逐字和坐标，不用它拼好的整页文字：竖排分栏会乱。钉死版本，换一版要重新复验。
 pdf_oxide = { version = "=0.3.82", default-features = false, features = ["legacy-crypto"] }
 # 只用来按拼音排书名。

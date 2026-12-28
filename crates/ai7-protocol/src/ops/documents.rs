@@ -9,7 +9,8 @@ use ts_rs::TS;
 use crate::{
     fixed::named,
     ids::{
-        ChapterId, DocumentId, ExportId, FileToken, FindingId, ManuscriptId, RoundId, TaskId,
+        BookId, ChapterId, ConversationId, DeliveryId, DocumentId, EvaluationId, ExampleId,
+        ExportId, FileToken, FindingId, ManuscriptId, MaterialId, RoundId, SeriesId, TaskId,
         VersionId,
     },
     page::Cursor,
@@ -29,6 +30,8 @@ named! {
         Author,
         /// 宣传文案。
         Publicity,
+        /// 资料表：人物表、设定集、前情提要。
+        Sheet,
     }
 }
 
@@ -70,11 +73,26 @@ pub struct DocumentAt {
     pub edits: u32,
 }
 
+named! {
+    /// 文档在用、收起来，还是删了。
+    DocumentShelf {
+        Active,
+        /// 归档：默认收起来，看得到，也能放回来。
+        Archived,
+        /// 删了，还能找回来。进过交付包的不能删。
+        Deleted,
+    }
+}
+
 /// 取一页文档，按组再按新旧。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ReadDocuments {
     pub manuscript: ManuscriptId,
+    /// 不写就是在用的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shelf: Option<DocumentShelf>,
     pub after: Option<Cursor>,
 }
 
@@ -99,6 +117,18 @@ pub struct DocumentSummary {
     pub writing: Option<TaskId>,
     /// 旧版带来的：只能看和导出，不能接着写。
     pub read_only: bool,
+    /// 不写就是在用的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shelf: Option<DocumentShelf>,
+    /// 最近放进了哪一版交付包。有的不能删，只能归档。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivered: Option<DeliveryId>,
+    /// 在工作区的哪段对话里写的，点得回去。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conversation: Option<ConversationId>,
     pub changed_at: i64,
 }
 
@@ -171,6 +201,24 @@ pub struct Section {
     /// 编辑改定的，重写时原样留着。
     pub set_by: SetBy,
     pub blocks: Vec<Block>,
+    /// 提纲的一条、人物表的一个人这些，才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entry: Option<EntryDetail>,
+}
+
+/// 一条条目，除了交出去的正文以外还带着什么。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct EntryDetail {
+    /// 只给内部看的几块，如定级和对内的话。导出、给作者的，由程序整块去掉。
+    pub internal: Vec<Block>,
+    /// 来自哪几条发现。
+    pub findings: Vec<FindingId>,
+    /// 出处，程序回稿件取的。
+    pub seen: Vec<Quoted>,
+    /// 是哪几条合并来的，撤销合并时照它拆回去。没有合并过是空的。
+    pub merged: Vec<Section>,
 }
 
 /// 一节里的一块。
@@ -289,9 +337,41 @@ pub enum Revision {
     Rewrite { asked: Option<String> },
     /// 照编辑改过的分数和依据重写评语，不重新打分。只有审稿报告能用。
     Comments {},
+    /// 只重写这几条，别的一个字不动。编辑改定的条目不收。
+    Entries { entries: Vec<String> },
+}
+
+/// 新写一篇时，另外指定用什么写。都可以不写，不写的照平常的来。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct WriteWith {
+    /// 用哪一项技能写。`custom` 一种一定要写。
+    pub skill: Option<String>,
+    /// 审稿报告照哪一套评估方案打分。空的用现在的默认。
+    pub evaluation: Option<EvaluationId>,
+    /// 点名要参考的资料和范例。
+    pub materials: Vec<MaterialId>,
+    pub examples: Vec<ExampleId>,
+    /// 前情提要这些书系文档，用哪几卷。
+    pub series: Option<SeriesRange>,
+    /// 提纲收哪几条发现。空的是“要和作者谈的”全部。
+    pub findings: Vec<FindingId>,
+}
+
+/// 书系的哪几卷。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SeriesRange {
+    pub series: SeriesId,
+    /// 写到第几卷为止。空的是到这本书的前一卷。
+    pub through: Option<u32>,
+    /// 还在编、没有定论的卷也用。
+    pub tentative: bool,
 }
 
 /// 一份报告的评分。换打分方式，换的是方法名、格式号和里面的项目，类型不变。
+///
+/// 里面的分数全是十分之一分的整数，网页上除以十再显示。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ScoreSheet {
@@ -302,7 +382,7 @@ pub struct ScoreSheet {
     pub items: Vec<ScoreItem>,
     /// 只标高低、不计分的风险。
     pub risks: Vec<Risk>,
-    /// 程序加起来的。有一项还没有分就是空的。
+    /// 程序加起来的（十分之一分）。有一项还没有分就是空的。
     pub total: Option<u32>,
     pub grade: Option<Grade>,
     pub conclusion: Option<Conclusion>,
@@ -319,12 +399,12 @@ pub struct ScoreItem {
     /// 这种打分方法里的代号。
     pub key: String,
     pub name: String,
-    /// 满分多少。
+    /// 满分多少。分数都按十分之一分记，20 分写 200。
     pub full: u32,
-    /// 模型给的档位，和程序照固定刻度算出的分。
+    /// 模型给的档位，和程序照固定刻度算出的分（十分之一分）。
     pub grade: Option<Grade>,
     pub computed: Option<u32>,
-    /// 编辑定的分。有它就以它为准，重写以后也留着。
+    /// 编辑定的分（十分之一分）。有它就以它为准，重写以后也留着。
     pub edited: Option<u32>,
     pub comment: String,
     pub evidence: Vec<ScoreEvidence>,
@@ -414,7 +494,7 @@ pub struct ChangeScore {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScoreChange {
-    /// `score` 空的是退回程序算的。
+    /// `score` 空的是退回程序算的。十分之一分。
     Score {
         item: String,
         score: Option<u32>,
@@ -456,4 +536,155 @@ pub struct ExportDocument {
     pub to: FileToken,
     /// 编辑所在的地方比世界时早几秒，国内是 28800。
     pub utc_offset: i32,
+    /// 后面附上核查过的断言和证据。
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub evidence: bool,
+}
+
+named! {
+    /// 这一种现在为什么写不了。
+    KindMissing {
+        /// 还没有全书资料，先做全面审阅。
+        NoArchive,
+        /// 这本书不在书系里，或者书系还没有资料。
+        NoSeries,
+        /// 还没有标成“要和作者谈”的发现。
+        NoFindings,
+    }
+}
+
+/// 这本书能写哪几种文档，哪几种标了“本书不做”。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadDocumentKinds {
+    pub manuscript: ManuscriptId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DocumentKinds {
+    pub kinds: Vec<KindChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct KindChoice {
+    pub kind: DocumentKind,
+    pub group: DocumentGroup,
+    /// 给编辑看的名字。本社自己定的几种，写的是那项技能的名字。
+    pub title: String,
+    /// 本社自己定的，是哪一项技能。自带的几种没有。
+    pub skill: Option<String>,
+    /// 写过几篇。
+    pub written: u32,
+    /// 标了“本书不做”，清单里不再提醒。
+    pub skipped: bool,
+    pub missing: Option<KindMissing>,
+}
+
+/// 标成“本书不做”，或者取消。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SkipKind {
+    pub book: BookId,
+    pub kind: DocumentKind,
+    pub skipped: bool,
+}
+
+named! {
+    /// 一条条目写成以后，它的来源变了没有。
+    EntryStanding {
+        Current,
+        /// 来源改过，要刷新或者重核。
+        SourceChanged,
+        /// 那段原文找不到了。
+        NotFound,
+    }
+}
+
+named! {
+    /// 一条和稿件核下来怎样。
+    CheckVerdict {
+        /// 和原文一致。
+        Agrees,
+        /// 和原文不符。
+        Differs,
+        /// 原文里找不到依据。
+        NotFound,
+        /// 拿不准。
+        Unsure,
+    }
+}
+
+/// 提纲、人物表、设定集一条条的，一次一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadEntries {
+    pub manuscript: ManuscriptId,
+    pub document: DocumentId,
+    pub after: Option<Cursor>,
+}
+
+/// 一条现在怎样。写着什么在文档的正文里，按 `key` 对。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EntryNow {
+    pub key: String,
+    pub title: Option<String>,
+    pub standing: EntryStanding,
+    /// 编辑改定的，刷新时不动它。
+    pub hand_edited: bool,
+    /// 来自哪几条发现。
+    pub findings: Vec<FindingId>,
+    /// 空的是还没有核过。
+    pub check: Option<EntryCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EntryCheck {
+    pub verdict: CheckVerdict,
+    pub reason: Option<String>,
+    /// 凭的是哪几处原文。
+    pub seen: Vec<Quoted>,
+    pub at: i64,
+    /// 核过以后，条目或者那几处原文又改了，要重核。
+    pub outdated: bool,
+}
+
+/// 合并、拆开、挪动条目。只换摆法，不调模型，另存成一版。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ArrangeEntries {
+    pub manuscript: ManuscriptId,
+    pub document: DocumentId,
+    pub base: DocumentAt,
+    pub change: Arrangement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Arrangement {
+    /// 几条合成一条。`key` 是发起方定的新条目号。
+    Merge { entries: Vec<String>, key: String },
+    /// 撤销合并，拆回原来的几条。
+    Unmerge { entry: String },
+    /// 拆成两条，这几条发现归到新的一条里。
+    Split {
+        entry: String,
+        findings: Vec<FindingId>,
+        key: String,
+    },
+    /// 挪到哪一条前面。空的是最后。
+    Move {
+        entry: String,
+        before: Option<String>,
+    },
+}
+
+/// 归档、删除，或者放回来。版本和内容都在。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ShelveDocument {
+    pub manuscript: ManuscriptId,
+    pub document: DocumentId,
+    pub base: DocumentAt,
+    pub shelf: DocumentShelf,
 }

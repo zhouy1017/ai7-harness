@@ -3,4 +3,4 @@ import type { AttemptId } from "./AttemptId";
 import type { PlanId } from "./PlanId";
 import type { TierRoute } from "./TierRoute";
 
-export type TaskChange = { "kind": "continue", } | { "kind": "continue_now", plan: PlanId, } | { "kind": "cancel_plan", plan: PlanId, } | { "kind": "restore_plan", plan: PlanId, } | { "kind": "switch_route", routes: Array<TierRoute>, } | { "kind": "resend", attempts: Array<AttemptId>, } | { "kind": "cancel", };
+export type TaskChange = { "kind": "continue", } | { "kind": "continue_now", plan: PlanId, } | { "kind": "cancel_plan", plan: PlanId, } | { "kind": "restore_plan", plan: PlanId, } | { "kind": "switch_route", routes: Array<TierRoute>, } | { "kind": "resend", attempts: Array<AttemptId>, } | { "kind": "cancel", } | { "kind": "say", asked: string, };

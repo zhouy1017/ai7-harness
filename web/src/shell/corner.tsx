@@ -30,6 +30,19 @@ const WORDS: Record<Name, [doing: string, done?: string]> = {
   "backup.restore": ["正在从备份恢复", "已经从备份恢复。"],
   "merge.open": ["正在比较两边"],
   "merge.apply": ["正在合并", "已经合并好。"],
+  "delivery.prepare": ["正在准备交付包", "交付包已经准备好。"],
+  "delivery.export": ["正在导出交付包", "交付包已经写好。"],
+  "findings.export": ["正在导出审稿意见", "导出的文件已经写好。"],
+  "norms.open": ["正在读规范文件", "规范文件已经收下，等你确认条款。"],
+  "words.open": ["正在读字表", "字表已经读好，等你确认。"],
+  "materials.add": ["正在收资料", "资料已经收下。"],
+  "skills.open": ["正在收技能", "技能已经收成草稿，还没有启用。"],
+  "returned.open": ["正在拿返稿和现在的一稿比"],
+  "returned.confirm": ["正在把返稿收成新的一稿", "返稿已经收成新的一稿。"],
+  "clients.sign_in": ["正在等你登录官方客户端", "官方客户端已经登录。"],
+  "clients.check": ["正在试用官方客户端，不带稿件", "官方客户端试过了。"],
+  "clients.install": ["正在安装官方客户端", "官方客户端的安装做完了。"],
+  "inspect.export_archive": ["正在导出全书资料", "全书资料已经导出。"],
 };
 
 /** 这几件的结果在哪一页上看得到。编辑不在那一页时，做完了角上说一句。 */

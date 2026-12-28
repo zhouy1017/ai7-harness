@@ -3,6 +3,7 @@ import type { Need } from "./Need";
 import type { Product } from "./Product";
 import type { ReviewStandard } from "./ReviewStandard";
 import type { RoundId } from "./RoundId";
+import type { Scheme } from "./Scheme";
 import type { TaskSummary } from "./TaskSummary";
 import type { TierRoute } from "./TierRoute";
 import type { VersionId } from "./VersionId";
@@ -19,6 +20,10 @@ round: RoundId, version: VersionId,
  * 按什么标准审、为什么，在任务里显示一行。还没有定下来，或者用不着，是空的。
  */
 standard: ReviewStandard | null, 
+/**
+ * 审阅时冻结的方案、实际技能版本和三档线路。另存方案用这一份，不读现在的默认值。
+ */
+scheme: Scheme | null, 
 /**
  * 走哪些线路。换过的是现在的。
  */

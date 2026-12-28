@@ -3,15 +3,25 @@ import type { AsideId } from "./AsideId";
 import type { AskAbout } from "./AskAbout";
 import type { Channel } from "./Channel";
 import type { ChapterId } from "./ChapterId";
+import type { ComparisonId } from "./ComparisonId";
+import type { ConversationId } from "./ConversationId";
 import type { DataVersion } from "./DataVersion";
 import type { DocumentAt } from "./DocumentAt";
 import type { DocumentId } from "./DocumentId";
 import type { DocumentKind } from "./DocumentKind";
+import type { LayerOf } from "./LayerOf";
+import type { MaterialId } from "./MaterialId";
+import type { Necessity } from "./Necessity";
 import type { Position } from "./Position";
 import type { Reread } from "./Reread";
 import type { ReviewRange } from "./ReviewRange";
 import type { Revision } from "./Revision";
 import type { SchemeId } from "./SchemeId";
+import type { SeriesId } from "./SeriesId";
+import type { SkillChoice } from "./SkillChoice";
+import type { SkillDraftId } from "./SkillDraftId";
+import type { WordListId } from "./WordListId";
+import type { WriteWith } from "./WriteWith";
 
 /**
  * 要做什么。
@@ -20,7 +30,16 @@ export type TaskRequest = { "kind": "review", range: ReviewRange,
 /**
  * 空的用这本书现在的默认方案。
  */
-scheme: SchemeId | null, reread: Reread, } | { "kind": "scan", asked: string, 
+scheme: SchemeId | null, reread: Reread, 
+/**
+ * 随审阅一起联网核查，查到哪一档。不写就是不查。
+ */
+necessity?: Necessity, 
+/**
+ * 方案里有问题的几项技能，编辑选的办法。没有问题的不用写；有问题又没有写，
+ * 报 `TASK_REFUSED` 的 `choose_skills`。
+ */
+skills?: Array<SkillChoice>, } | { "kind": "scan", asked: string, 
 /**
  * 空的是全书。
  */
@@ -32,7 +51,11 @@ audience: string | null, channel: Channel,
 /**
  * 有什么要求，编辑的原话。
  */
-asked: string | null, } | { "kind": "revise", document: DocumentId, 
+asked: string | null, 
+/**
+ * 用哪项技能、哪套评估方案、哪几份资料。不写照平常的来。
+ */
+with?: WriteWith, } | { "kind": "revise", document: DocumentId, 
 /**
  * 看到的是哪一版。已经不是它了就不动，报 `DOCUMENT_REFUSED` 的 `moved`。
  */
@@ -44,4 +67,28 @@ text: DataVersion,
 /**
  * 改写方式，是哪一项技能的名字。空的是润色。
  */
-skill: string | null, asked: string | null, } | { "kind": "ask", aside: AsideId, about: AskAbout, asked: string, };
+skill: string | null, asked: string | null, } | { "kind": "ask", aside: AsideId, about: AskAbout, asked: string, } | { "kind": "check", document: DocumentId, base: DocumentAt, 
+/**
+ * 只核这几条。空的是全部。
+ */
+entries: Array<string>, } | { "kind": "fact_check", necessity: Necessity, 
+/**
+ * 只查这几条。空的是够得上这一档的全部。
+ */
+claims: Array<string>, 
+/**
+ * 有结论的也重新查。
+ */
+again: boolean, } | { "kind": "translate", of: LayerOf, material: MaterialId, } | { "kind": "draft_skill", draft: SkillDraftId, asked: string | null, } | { "kind": "arrange_words", list: WordListId, } | { "kind": "sample_review", } | { "kind": "converse", conversation: ConversationId, said: string, 
+/**
+ * 点名用哪一项技能。
+ */
+skill: string | null, } | { "kind": "compare", comparison: ComparisonId, 
+/**
+ * 比哪一件事、比哪一个，照 [`Candidate`](super::release::Candidate) 给的。
+ */
+purpose: string, bundle: string, 
+/**
+ * 用哪几章来比。
+ */
+chapters: Array<ChapterId>, } | { "kind": "series_archive", series: SeriesId, } | { "kind": "series_check", series: SeriesId, } | { "kind": "learn", } | { "kind": "upkeep", };

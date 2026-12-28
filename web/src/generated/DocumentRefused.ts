@@ -2,4 +2,4 @@
 import type { DocumentAt } from "./DocumentAt";
 import type { TaskId } from "./TaskId";
 
-export type DocumentRefused = { "kind": "writing", task: TaskId, } | { "kind": "moved", current: DocumentAt, } | { "kind": "quote_not_found", quotes: number, } | { "kind": "spoiler", places: number, } | { "kind": "risk_not_reviewed" } | { "kind": "from_old_version" } | { "kind": "nothing_changed" };
+export type DocumentRefused = { "kind": "writing", task: TaskId, } | { "kind": "moved", current: DocumentAt, } | { "kind": "quote_not_found", quotes: number, } | { "kind": "spoiler", places: number, } | { "kind": "risk_not_reviewed" } | { "kind": "from_old_version" } | { "kind": "nothing_changed" } | { "kind": "in_package" } | { "kind": "entry_gone" };

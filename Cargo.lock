@@ -129,6 +129,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]
@@ -163,6 +164,7 @@ dependencies = [
  "ai7-tasks",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
  "serde",
  "serde_json",
 ]
@@ -218,6 +220,9 @@ dependencies = [
  "ai7-tasks",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -260,6 +265,7 @@ dependencies = [
  "ai7-tests",
  "ai7-text",
  "encoding_rs",
+ "log",
  "pdf_oxide",
  "quick-xml 0.43.0",
  "rusqlite",
@@ -307,6 +313,7 @@ dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
  "reqwest",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -405,7 +412,11 @@ dependencies = [
  "ai7-store",
  "ai7-tests",
  "ai7-text",
+ "reqwest",
+ "rusqlite",
  "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -428,6 +439,9 @@ dependencies = [
  "ai7-tasks",
  "ai7-tests",
  "ai7-text",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -508,6 +522,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "zip",
 ]
 
 [[package]]

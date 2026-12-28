@@ -62,6 +62,45 @@ pub enum OperationKind {
     /// 合并。换上去以前可以取消，现在的库不变。
     #[serde(rename = "merge.apply")]
     MergeApply,
+    /// 重查一遍、冻结交付包的一版。可以取消，什么也不留下。
+    #[serde(rename = "delivery.prepare")]
+    DeliveryPrepare,
+    /// 把冻结的一版交付包导出成文件。可以取消，不留下半个包。
+    #[serde(rename = "delivery.export")]
+    DeliveryExport,
+    /// 按一种看法导出 Word。可以取消，不留下写了一半的文件。
+    #[serde(rename = "findings.export")]
+    FindingsExport,
+    /// 读一份规范文件，切成条款。可以取消，什么也不留下。
+    #[serde(rename = "norms.open")]
+    NormsOpen,
+    /// 读一份字表文件，出草稿。可以取消，什么也不留下。
+    #[serde(rename = "words.open")]
+    WordsOpen,
+    /// 收一份资料，提取文字、建索引。可以取消，什么也不留下。
+    #[serde(rename = "materials.add")]
+    MaterialsAdd,
+    /// 从外面收一份技能，成为草稿。可以取消，什么也不留下。
+    #[serde(rename = "skills.open")]
+    SkillsOpen,
+    /// 读一份返稿，和现在的一稿比。可以取消，什么也不留下。
+    #[serde(rename = "returned.open")]
+    ReturnedOpen,
+    /// 把返稿收成新的一稿。写成以前可以取消，什么也不留下。
+    #[serde(rename = "returned.confirm")]
+    ReturnedConfirm,
+    /// 打开官方客户端登录，等编辑在浏览器里登完。可以取消。
+    #[serde(rename = "clients.sign_in")]
+    ClientsSignIn,
+    /// 不带稿件试一次官方客户端。可以取消。
+    #[serde(rename = "clients.check")]
+    ClientsCheck,
+    /// 照看过的计划装或者升级官方客户端。可以取消，装到一半的由它自己的安装程序收拾。
+    #[serde(rename = "clients.install")]
+    ClientsInstall,
+    /// 导出档案。可以取消，不留下写了一半的文件。
+    #[serde(rename = "inspect.export_archive")]
+    InspectExportArchive,
 }
 
 impl OperationKind {
@@ -82,6 +121,19 @@ impl OperationKind {
             Self::BackupRestore => "backup.restore",
             Self::MergeOpen => "merge.open",
             Self::MergeApply => "merge.apply",
+            Self::DeliveryPrepare => "delivery.prepare",
+            Self::DeliveryExport => "delivery.export",
+            Self::FindingsExport => "findings.export",
+            Self::NormsOpen => "norms.open",
+            Self::WordsOpen => "words.open",
+            Self::MaterialsAdd => "materials.add",
+            Self::SkillsOpen => "skills.open",
+            Self::ReturnedOpen => "returned.open",
+            Self::ReturnedConfirm => "returned.confirm",
+            Self::ClientsSignIn => "clients.sign_in",
+            Self::ClientsCheck => "clients.check",
+            Self::ClientsInstall => "clients.install",
+            Self::InspectExportArchive => "inspect.export_archive",
         }
     }
 }

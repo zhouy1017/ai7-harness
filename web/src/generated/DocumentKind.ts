@@ -3,4 +3,4 @@
 /**
  * 哪一种文档。
  */
-export type DocumentKind = "editorial_report" | "author_report" | "itemized_report" | "press" | "synopsis" | "author_bio" | "recommendation" | "book_news";
+export type DocumentKind = "editorial_report" | "author_report" | "itemized_report" | "press" | "synopsis" | "author_bio" | "recommendation" | "book_news" | "outline" | "cast_list" | "settings_book" | "recap" | "cover_copy" | "social_post" | "chapter_synopsis" | "custom";
