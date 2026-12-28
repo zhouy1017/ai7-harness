@@ -1818,7 +1818,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks && cargo test --locked -p ai7-manuscript && cargo test --locked -p ai7-tests --test fast versions:: && cargo test --locked -p ai7-tests --test fast marks:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast restore:: && cargo test --locked -p ai7-tests --test fast r2::",
       "card_path": "tasks/cards/T-230.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-231",
