@@ -265,6 +265,7 @@ dependencies = [
  "ai7-tests",
  "ai7-text",
  "encoding_rs",
+ "log",
  "pdf_oxide",
  "quick-xml 0.43.0",
  "rusqlite",

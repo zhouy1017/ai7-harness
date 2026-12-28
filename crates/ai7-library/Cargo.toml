@@ -11,6 +11,8 @@ ai7-protocol.workspace = true
 ai7-store.workspace = true
 ai7-text.workspace = true
 encoding_rs.workspace = true
+# PDF 解析日志可能含原文。升级时核对 pdf_oxide 仍与本库共用同一份 log。
+log = { workspace = true, features = ["max_level_off"] }
 pdf_oxide.workspace = true
 quick-xml.workspace = true
 rusqlite.workspace = true
