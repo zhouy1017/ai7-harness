@@ -425,6 +425,70 @@ test("滚正文时右栏跟着走；指针在右栏里时不动", async ({ page 
   expect(Math.abs((await where()) - before)).toBeLessThan(40);
 });
 
+test.describe("全书列表存盘前", () => {
+  // 同样的字出现在旧位置，单看底色里的字不能发现错位。
+  const prefix = "abcd院子";
+  const offsets = (page: Page, nth: number) =>
+    line(page, nth).evaluate((paragraph) =>
+      Array.from(paragraph.querySelectorAll("[data-mark]"), (mark) => {
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        range.setEndBefore(mark);
+        const start = range.toString().length;
+        return [start, start + mark.textContent!.length];
+      }),
+    );
+
+  test.beforeEach(async ({ page }) => {
+    await open(page, [comment(0), comment(299)]);
+    await press(page, "全书").click();
+    await expect(card(page, "第299条批注")).toBeAttached();
+    await expect.poll(() => offsets(page, 0)).toEqual([[4, 6]]);
+    await page.evaluate(() =>
+      window.marksService.hold("manuscript.commit_edit"),
+    );
+    await line(page, 0).click({ position: { x: 3, y: 12 } });
+    await page.keyboard.press(LINE_START);
+    await page.keyboard.type(prefix);
+    await expect
+      .poll(() =>
+        line(page, 0).evaluate(
+          (p, value) => p.textContent!.startsWith(value),
+          prefix,
+        ),
+      )
+      .toBe(true);
+    await expect.poll(() => names(page)).toContain("manuscript.commit_edit");
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  });
+
+  test("滚到远处再回来，两处底色都在原字上", async ({ page }) => {
+    await line(page, 299).scrollIntoViewIfNeeded();
+    await expect(card(page, "第299条批注")).toBeAttached();
+    await expect.poll(() => offsets(page, 299)).toEqual([[6, 8]]);
+    await expect.poll(() => offsets(page, 0)).toEqual([]);
+    await line(page, 0).scrollIntoViewIfNeeded();
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+    await expect.poll(() => offsets(page, 299)).toEqual([]);
+    await page.evaluate(() =>
+      window.marksService.release("manuscript.commit_edit"),
+    );
+    await expect(status(page)).toHaveText("已保存");
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  });
+
+  test("切回跟着正文，不跳到新加的同名词上", async ({ page }) => {
+    await press(page, "跟着正文").click();
+    await expect(card(page, "第299条批注")).toHaveCount(0);
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+    await page.evaluate(() =>
+      window.marksService.release("manuscript.commit_edit"),
+    );
+    await expect(status(page)).toHaveText("已保存");
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  });
+});
+
 test("打字和回车时，底色跟着原来的字走", async ({ page }) => {
   await open(page, [comment(1), suggestion(1)]);
   const here = page.locator(".ai7-editor [data-mark]");

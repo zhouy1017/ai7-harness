@@ -21,6 +21,7 @@ import type { Model } from "./model";
 interface Drawn {
   /** 按段放，打字时只看改到的那一段。 */
   marks: ReadonlyMap<ParagraphId, readonly Mark[]>;
+  visible: ReadonlySet<ParagraphId>;
   current: MarkId | undefined;
   set: DecorationSet;
   /** 手里的几次不作数了：稿件整个换过，或者改字碰到了标记。不作数了就要重新读。 */
@@ -37,6 +38,7 @@ export function plugin(model: Model): Plugin<Drawn> {
     state: {
       init: () => ({
         marks: new Map(),
+        visible: new Set<ParagraphId>(),
         current: undefined,
         set: DecorationSet.empty,
         stale: 0,
@@ -46,12 +48,26 @@ export function plugin(model: Model): Plugin<Drawn> {
         const old = { ...was, moved: movedIn(tr) };
         const given = tr.getMeta(key) as Given | undefined;
         if (given) {
-          // 只换了选中的：照现在挪好了的位置重画，不用模型手里那份旧的。
-          const marks = given.marks ? byParagraph(given.marks) : old.marks;
-          const set = drawn(tr.doc, marks.values(), given.current);
+          // 只有重新读到位置才覆盖。换视野、换选中项、清空列表都沿用已经挪好的位置。
+          let marks = old.marks;
+          const { keep } = given;
+          if (given.marks) marks = byParagraph(given.marks);
+          else if (keep) {
+            const kept = Array.from(marks.values())
+              .flat()
+              .filter((one) => keep.has(one.id));
+            marks = byParagraph(kept);
+          }
+          const groups = [];
+          for (const id of given.visible) {
+            const group = marks.get(id);
+            if (group) groups.push(group);
+          }
+          const set = drawn(tr.doc, groups, given.current);
           return {
             ...old,
             marks,
+            visible: given.visible,
             current: given.current,
             set: DecorationSet.create(tr.doc, set),
           };
@@ -86,9 +102,11 @@ export function plugin(model: Model): Plugin<Drawn> {
 
 type Held = Drawn["marks"];
 
-/** 模型交给插件的。没有 `marks` 就是只换了选中的那一条。 */
+/** 模型交给插件的。没有 `marks` 时不重新定位。 */
 interface Given {
   marks?: readonly Mark[];
+  keep?: ReadonlySet<MarkId>;
+  visible: ReadonlySet<ParagraphId>;
   current: MarkId | undefined;
 }
 
@@ -219,7 +237,8 @@ function moved(
     const end = whole.from + doc.resolve(whole.from).parent.content.size;
     set = set.remove(set.find(whole.from, end));
     const held = marks.get(paragraph);
-    if (held) set = set.add(doc, drawn(doc, [held], old.current));
+    if (held && old.visible.has(paragraph))
+      set = set.add(doc, drawn(doc, [held], old.current));
   }
   return { marks, set, lost };
 }
@@ -263,35 +282,57 @@ const AROUND = 1;
 function watch(model: Model, view: EditorView) {
   let frame = 0;
   let stale = 0;
+  let shown = model.state.value;
+  let fresh: ProseMirrorNode | undefined;
+  let cleared = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const push = (area?: ReadonlySet<ParagraphId>) => {
+    if (view.isDestroyed) return;
+    if (view.composing) {
+      retry ??= setTimeout(() => {
+        retry = undefined;
+        push();
+      }, 200);
+      return;
+    }
+    clearTimeout(retry);
+    retry = undefined;
+    const { current, near } = model.state.value;
+    const given: Given = { current, visible: area ?? new Set(visible(view)) };
+    // 等组字结束的途中，正文又变过就丢掉这份旧坐标。
+    if (fresh === view.state.doc) given.marks = model.forText();
+    else {
+      if (fresh) model.stale();
+      if (cleared) given.keep = new Set(near.map((one) => one.id));
+    }
+    fresh = undefined;
+    cleared = false;
+    view.dispatch(view.state.tr.setMeta(key, given));
+  };
   const later = () => {
     frame ||= requestAnimationFrame(() => {
       frame = 0;
-      model.looked();
+      const paragraphs = model.looked();
+      if (!paragraphs) return;
+      const old = key.getState(view.state)!;
+      const area = new Set(paragraphs);
+      // 保存未回话时还不能重读，但列表页里已有的标记可以立即画。
+      for (const id of old.marks.keys()) {
+        if (area.has(id) !== old.visible.has(id)) {
+          push(area);
+          break;
+        }
+      }
     });
   };
-  let shown = model.state.value;
-  let fresh = false;
-  const push = () => {
-    if (view.isDestroyed) return;
-    // 正在组字时不碰编辑器。
-    if (view.composing) {
-      setTimeout(push, 200);
-      return;
-    }
-    const { current } = model.state.value;
-    const given: Given = { current };
-    if (fresh) {
-      fresh = false;
-      given.marks = model.forText();
-    }
-    view.dispatch(view.state.tr.setMeta(key, given));
-  };
   const stop = model.state.subscribe((state) => {
-    const marks = state.near !== shown.near || state.listed !== shown.listed;
+    const read = state.near !== shown.near;
+    const list = state.listed !== shown.listed;
     const current = state.current !== shown.current;
     shown = state;
-    fresh ||= marks;
-    if (marks || current) push();
+    if (read) fresh = view.state.doc;
+    else if (list) cleared = true;
+    if (read || list || current) push();
   });
   const shows = () => model.session.shown && view.dom.offsetHeight > 0;
   const sizes = new ResizeObserver(() => {
@@ -315,8 +356,16 @@ function watch(model: Model, view: EditorView) {
     },
   });
   return {
-    update(_: EditorView, { doc, selection }: EditorState) {
-      const { stale: now, moved } = key.getState(view.state)!;
+    update(_: EditorView, before: EditorState) {
+      const { doc, selection } = before;
+      const { stale: now, moved, marks } = key.getState(view.state)!;
+      // 拆段后新段可能在视野里，但整页高度未必改变。
+      if (
+        doc !== view.state.doc &&
+        marks.size &&
+        marks !== key.getState(before)?.marks
+      )
+        later();
       const same = view.state.doc === doc && view.state.selection.eq(selection);
       if (!same) model.moved(moved);
       if (now === stale) return;
@@ -328,6 +377,7 @@ function watch(model: Model, view: EditorView) {
       sizes.disconnect();
       removeEventListener("scroll", later);
       removeEventListener("resize", later);
+      clearTimeout(retry);
       cancelAnimationFrame(frame);
       model.detach();
     },

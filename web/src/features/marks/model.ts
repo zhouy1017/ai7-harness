@@ -258,9 +258,11 @@ export class Model {
    * 视野可能换了地方。露出了没读过的段才读：段变少了不算，比如打开时字体晚换上，每段变高，
    * 看得见的段比头一次少。
    */
-  looked(): void {
+  looked(): ParagraphId[] | undefined {
     if (!this.text?.shown()) return;
-    if (this.text.visible().some((one) => !this.#asked.has(one))) this.stale();
+    const paragraphs = this.text.visible();
+    if (paragraphs.some((one) => !this.#asked.has(one))) this.stale();
+    return paragraphs;
   }
 
   get #answered(): boolean {
@@ -752,17 +754,12 @@ export class Model {
     if (mark !== this.state.value.current) this.set({ current: mark });
   }
 
-  /** 正文只画读过的这几段。未复审的标记只在列表页里有。 */
+  /** 列表这一页也交给编辑器跟着改字挪位置，滚到那几段才画。 */
   forText(): readonly Mark[] {
     const { near, listed } = this.state.value;
     if (!listed.length) return near;
     const known = new Set(near.map((one) => one.id));
-    return [
-      ...near,
-      ...listed.filter(
-        (one) => this.#read.has(one.position.paragraph) && !known.has(one.id),
-      ),
-    ];
+    return [...near, ...listed.filter((one) => !known.has(one.id))];
   }
 
   /** 右栏这时列出来的。 */
