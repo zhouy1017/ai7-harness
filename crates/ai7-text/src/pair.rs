@@ -15,6 +15,7 @@ use crate::{
     find_quote,
     like::Item,
     moved::{self, Search},
+    quick::QuickMap,
     swapped,
     tuning::{
         COINCIDENCE_CHARS, LOOSE_ANCHOR_CHARS, MAX_LOOKUPS_PER_CHAR, NARROW_LOOKUPS_PER_CHAR,
@@ -341,10 +342,14 @@ fn find_moved(
     let numbers =
         |left: &[bool]| -> Vec<usize> { (0..left.len()).filter(|&at| left[at]).collect() };
     let (olds, news) = (numbers(&left_old), numbers(&left_new));
+    let mut crowded = Unclear::default();
     let (moved, doubtful) = moved::find(
         &olds.iter().map(|&at| &old.items[at]).collect::<Vec<_>>(),
         &news.iter().map(|&at| &new.items[at]).collect::<Vec<_>>(),
+        &mut crowded,
     );
+    narrowed.0.extend(crowded.0.into_iter().map(|at| olds[at]));
+    narrowed.1.extend(crowded.1.into_iter().map(|at| news[at]));
     unclear.extend(doubtful.into_iter().map(|(old, new)| {
         let old = old.into_iter().map(|at| olds[at]).collect();
         (old, new.into_iter().map(|at| news[at]).collect())
@@ -631,7 +636,7 @@ impl Gaps {
 /// 收窄过的地方（`narrowed`），没有去处的段不能就说是删了、新加的：真正的去处可能没有比过，也可能在别处被归进了
 /// 分不清的里面。所以拿全书还没有配准的段再找一遍，找得到像的就归到那一处分不清里。
 fn tie_whereabouts(old: &Side, new: &Side, groups: &[Group], narrowed: &Unclear, ties: &mut Ties) {
-    if narrowed.0.is_empty() {
+    if narrowed.0.is_empty() && narrowed.1.is_empty() {
         return;
     }
     let marked = |numbers: &[usize], length: usize| -> Vec<bool> {
@@ -644,17 +649,51 @@ fn tie_whereabouts(old: &Side, new: &Side, groups: &[Group], narrowed: &Unclear,
     let (left_old, left_new) = leftovers(old, new, groups, &[]);
     let open = |left: &[bool]| -> Vec<usize> { (0..left.len()).filter(|&at| left[at]).collect() };
     let (olds, news) = (open(&left_old), open(&left_new));
-    let lost_old: Vec<_> = olds.iter().filter(|&&at| !ties.has_old(at)).collect();
-    let lost_new: Vec<_> = news.iter().filter(|&&at| !ties.has_new(at)).collect();
-    let find = |lost: &[&usize], own: (&Side, &[bool]), other: (&Side, &[bool], &[usize])| {
+    let lost_old: Vec<_> = olds
+        .iter()
+        .copied()
+        .filter(|&at| !ties.has_old(at))
+        .collect();
+    let lost_new: Vec<_> = news
+        .iter()
+        .copied()
+        .filter(|&at| !ties.has_new(at))
+        .collect();
+    let find = |lost: &[usize], own: (&Side, &[bool]), other: (&Side, &[bool], &[usize])| {
         let theirs: Vec<_> = other.2.iter().map(|&at| &other.0.items[at]).collect();
         let mut search = Search::new(&theirs, NARROW_LOOKUPS_PER_CHAR);
         let mut found = Vec::new();
-        for &&at in lost {
-            let places = search.whereabouts(&own.0.items[at], |place| {
-                own.1[at] || other.1[other.2[place]]
-            });
+        let mut unseen: QuickMap<_, Vec<usize>> = QuickMap::default();
+        for &at in lost {
+            let item = &own.0.items[at];
+            let (places, crowded) =
+                search.whereabouts(item, |place| own.1[at] || other.1[other.2[place]]);
+            // 连第一张表都可能超过预算。没查完又没找到的，按共有的二字组保留歧义，不拿它认挪动。
+            if crowded && places.is_empty() {
+                for &two in item.key().array_windows::<2>() {
+                    unseen.entry((two, own.1[at])).or_default().push(at);
+                }
+            }
             found.extend(places.into_iter().map(|place| (at, other.2[place])));
+        }
+        // 一类段只连成一组：头一次连上本方全部，以后只需连到其中一个，避免两两展开。
+        if !unseen.is_empty() {
+            for &place in other.2 {
+                let item = &other.0.items[place];
+                if item.wordless {
+                    continue;
+                }
+                for &two in item.key().array_windows::<2>() {
+                    for narrowed in [true, false] {
+                        if (narrowed || other.1[place])
+                            && let Some(list) = unseen.get_mut(&(two, narrowed))
+                        {
+                            found.extend(list.iter().map(|&at| (at, place)));
+                            list.truncate(1);
+                        }
+                    }
+                }
+            }
         }
         found
     };

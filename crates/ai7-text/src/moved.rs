@@ -30,8 +30,12 @@ pub(crate) fn surely_moved(likeness: usize) -> bool {
 
 /// 找到的挪动，和分不清的。`old`、`new` 是两稿里还没有去处的段，返回的是在这两个列表里的序号。
 ///
-/// 短段自己不参加认，但它要是和某个长段更像，也算一个对手。
-pub(crate) fn find(old: &[&Item], new: &[&Item]) -> (Vec<(usize, usize)>, Vec<Unclear>) {
+/// 短段自己不参加认，但它要是和某个长段更像，也算一个对手。两头没查完的记入 `crowded`，留给最后找去向。
+pub(crate) fn find(
+    old: &[&Item],
+    new: &[&Item],
+    crowded: &mut Unclear,
+) -> (Vec<(usize, usize)>, Vec<Unclear>) {
     if old.is_empty() || new.is_empty() {
         return Default::default();
     }
@@ -42,10 +46,20 @@ pub(crate) fn find(old: &[&Item], new: &[&Item]) -> (Vec<(usize, usize)>, Vec<Un
     let mut found = Vec::new();
     let mut old_left = vec![true; old.len()];
     let mut new_left = vec![true; new.len()];
+    let mut reverse = vec![None; new.len()];
     for (at, near) in from_old.iter().enumerate() {
-        if let Some(other) = near.only()
-            && among_old.near(new[other], 0).only() == Some(at)
-        {
+        if near.crowded {
+            crowded.0.push(at);
+        }
+        let Some(other) = near.only() else { continue };
+        let back = reverse[other].get_or_insert_with(|| {
+            let back = among_old.near(new[other], 0);
+            if back.crowded {
+                crowded.1.push(other);
+            }
+            back.only()
+        });
+        if *back == Some(at) {
             found.push((at, other));
             old_left[at] = false;
             new_left[other] = false;
@@ -146,16 +160,16 @@ impl<'a> Search<'a> {
     }
 
     /// `item` 可能在哪几段：短的那段有六成的字按先后出自长的那段，和配段、拆并用的是同一条线。
-    /// `counts` 说哪几段算数。最多列 [`SWAP_REACH`] 段。
+    /// `counts` 说哪几段算数。最多列 [`SWAP_REACH`] 段。第二项是有没有因为候选太多没查完。
     /// 只用来说明它还在、分不清是哪一段，不拿来认挪动，所以多短都找。
     pub(crate) fn whereabouts(
         &mut self,
         item: &Item,
         counts: impl Fn(usize) -> bool,
-    ) -> Vec<usize> {
+    ) -> (Vec<usize>, bool) {
         let own = item.key().len();
         let least = |their: usize| (SIMILAR_PERCENT * own.min(their)).div_ceil(100);
-        let (worth, _) = self.likely(item, |_| true);
+        let (worth, crowded) = self.likely(item, |_| true);
         let mut counter = None;
         let alike = |&at: &usize| {
             let least = least(self.nearby.length(at));
@@ -163,7 +177,10 @@ impl<'a> Search<'a> {
                 && self.nearby.most_shared(item, at) >= least
                 && same_in_order(&mut counter, item, self.items[at], least).is_some()
         };
-        worth.into_iter().filter(alike).take(SWAP_REACH).collect()
+        (
+            worth.into_iter().filter(alike).take(SWAP_REACH).collect(),
+            crowded,
+        )
     }
 
     /// 和 `item` 共有的“连着的两个字”够多的段，共有得多的在前。`fits` 看对面的长短合不合格。
@@ -230,6 +247,7 @@ mod tests {
         find(
             &old.iter().collect::<Vec<_>>(),
             &new.iter().collect::<Vec<_>>(),
+            &mut Unclear::default(),
         )
     }
 

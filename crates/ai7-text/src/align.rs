@@ -44,10 +44,14 @@ pub(crate) fn align(
     }
     let Options {
         mut links,
+        copies,
         narrowed,
         doubtful,
     } = Gap::new(old, new, old_break, new_break).options(spare);
     let mut ties = Ties::new(old.len(), new.len());
+    for (olds, news) in copies {
+        ties.tie(olds, news);
+    }
     for at in doubtful {
         ties.tie(links[at].old.range(), links[at].new.range());
     }

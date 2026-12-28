@@ -104,7 +104,9 @@ impl<'w, 'n> Whole<'w, 'n> {
             if !mostly_from(same, self.length(piece)) {
                 return;
             }
-            most += same;
+            // 各小段单独数会重复用到同一批字。合起来的上界最多是整段的字数，
+            // 尤其是太长、跳过 count_heads 时，不能拿虚高的数去估改动量。
+            most = own.min(most + same);
             if end - start < 2 || !similar_enough(most, total) {
                 continue;
             }

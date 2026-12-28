@@ -7,7 +7,7 @@
 use std::{mem, ops::Range};
 
 use crate::{
-    align::Link,
+    align::{Link, Unclear},
     course::{Course, Home},
     like::{Item, count_work, least_similar, mostly_from, same_in_order, similar_enough},
     nearby::{Common, Letters, Nearby, Numbers, Seen},
@@ -99,8 +99,9 @@ impl<'a> Gap<'a> {
         let mut missed = Missed {
             old: vec![false; old.len()],
             new: vec![false; new.len()],
+            until: vec![0; new.len()],
         };
-        self.twins(course, &mut options, effort);
+        self.twins(course, &mut options, effort)?;
 
         let mut common = Common::new(&self.letters, &self.new_letters);
         let mut seen = Seen::default();
@@ -126,7 +127,7 @@ impl<'a> Gap<'a> {
                     if cut {
                         missed.old[at] = true;
                         for spot in &home.spots {
-                            missed.new[spot.range.clone()].fill(true);
+                            missed.mark(&spot.range);
                         }
                     }
                     self.nearby.near(item, &ranges, &mut seen)
@@ -232,6 +233,7 @@ impl<'a> Gap<'a> {
             return None;
         }
         options.narrowed = course.is_some();
+        missed.finish();
         options.doubt(&missed);
         Some(options)
     }
@@ -248,35 +250,79 @@ impl<'a> Gap<'a> {
     }
 
     /// 只看文字和数字一字不差的，一对一。
-    fn twins(&self, course: Option<&Course>, options: &mut Options, effort: &mut Effort) {
-        let mut same_key: QuickMap<&[char], (usize, Vec<usize>)> = QuickMap::default();
+    fn twins(
+        &self,
+        course: Option<&Course>,
+        options: &mut Options,
+        effort: &mut Effort,
+    ) -> Option<()> {
+        let mut same_key: QuickMap<&[char], Unclear> = QuickMap::default();
         for (number, item) in self.new.iter().enumerate() {
             same_key.entry(item.key()).or_default().1.push(number);
         }
-        for item in self.old {
-            if let Some((count, _)) = same_key.get_mut(item.key()) {
-                *count += 1;
+        for (number, item) in self.old.iter().enumerate() {
+            if let Some((olds, _)) = same_key.get_mut(item.key()) {
+                olds.push(number);
             }
         }
-        for (at, item) in self.old.iter().enumerate() {
-            let Some((count, found)) = same_key.get(item.key()) else {
-                continue;
-            };
-            if count * found.len() > MAX_REPEATS {
+        // 单种文字没超限，合起来仍可能有几千万种配法。先算总数，再分配第一条。
+        let pairs = |(old, new): &Unclear| old.len() * new.len();
+        if course.is_none() {
+            let count: usize = same_key
+                .values()
+                .map(pairs)
+                .filter(|&n| n <= MAX_REPEATS)
+                .sum();
+            if count * RECORD >= effort.left {
+                effort.charge(effort.left);
+                return None;
+            }
+        }
+        // 整片逐字相同，按先后一一对应已经取到满分，不必展开重复段的所有组合。
+        let identical = course.is_some()
+            && self
+                .old
+                .iter()
+                .map(|i| i.text)
+                .eq(self.new.iter().map(|i| i.text));
+        for (olds, news) in same_key.into_values() {
+            if olds.is_empty() || olds.len() * news.len() > MAX_REPEATS {
                 continue;
             }
-            effort.spend(found.len() * RECORD);
-            for &other in found {
-                let exact = item.text == self.new[other].text;
-                let close = course.is_none_or(|course| course.old[at].covers(other));
-                if close && (exact || !item.wordless) {
-                    let mut link = Link::new(at..at + 1, other..other + 1, item.key().len());
-                    link.weight += u32::from(exact);
-                    link.exact = exact;
-                    options.links.push(link);
+            let first = options.links.len();
+            // 有了附近段落的线索，先看窗口里还有多少。仍然太多才整组保留。
+            let limit = (olds.len() + news.len()) * FEW;
+            let mut too_many = false;
+            'copies: for &at in &olds {
+                let item = self.old[at];
+                let found: &[usize] = if identical {
+                    std::slice::from_ref(&at)
+                } else {
+                    &news
+                };
+                effort.spend(found.len() * RECORD);
+                for &other in found {
+                    let exact = item.text == self.new[other].text;
+                    let close =
+                        identical || course.is_none_or(|course| course.old[at].covers(other));
+                    if close && (exact || !item.wordless) {
+                        if course.is_some() && options.links.len() - first == limit {
+                            too_many = true;
+                            break 'copies;
+                        }
+                        let mut link = Link::new(at..at + 1, other..other + 1, item.key().len());
+                        link.weight += u32::from(exact);
+                        link.exact = exact;
+                        options.links.push(link);
+                    }
                 }
             }
+            if too_many {
+                options.links.truncate(first);
+                options.copies.push((olds, news));
+            }
         }
+        Some(())
     }
 }
 
@@ -294,6 +340,8 @@ fn closest_first(list: &mut [usize], away: impl Fn(usize) -> usize) {
 #[derive(Default)]
 pub(crate) struct Options {
     pub(crate) links: Vec<Link>,
+    /// 重复太多的同文段，整组记下，不展开为两两配法。
+    pub(crate) copies: Vec<Unclear>,
     /// 只比了估的那几处，不是全都比。
     pub(crate) narrowed: bool,
     /// `links` 里靠不住的：碰到的旧段或新段还有该比的没有比，真正的去处可能就在那里面。
@@ -318,9 +366,26 @@ impl Options {
 struct Missed {
     old: Vec<bool>,
     new: Vec<bool>,
+    /// 从每一处起没查完的范围，最远到哪里。
+    until: Vec<usize>,
 }
 
 impl Missed {
+    // 大量相同的段往往漏看同一大片。只记起止，最后一次扫完。
+    fn mark(&mut self, range: &Range<usize>) {
+        count_work(1);
+        self.until[range.start] = self.until[range.start].max(range.end);
+    }
+
+    fn finish(&mut self) {
+        let mut end = 0;
+        count_work(self.new.len());
+        for (at, &until) in self.until.iter().enumerate() {
+            end = end.max(until);
+            self.new[at] |= at < end;
+        }
+    }
+
     /// 旧稿第 `at` 段只和前 `kept` 段比，后面的不比了。
     fn cut(&mut self, at: usize, list: &mut Vec<usize>, kept: usize) {
         for other in list.drain(kept.min(list.len())..) {
@@ -369,6 +434,70 @@ impl Effort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::like::WORK;
+
+    /// 每一种都刚好够格逐一比，但全部展开得存 16 万条。试比时先查预算，收窄后也不能再全存。
+    #[test]
+    fn repeated_single_letters_do_not_expand_before_the_limit() {
+        let letters = ["甲", "乙", "丙", "丁"].map(Item::new);
+        let items: Vec<_> = letters
+            .iter()
+            .flat_map(|one| std::iter::repeat_n(one, 200))
+            .collect();
+        let gap = Gap::new(&items, &items, None, None);
+        let budget = 2 * items.len() * MAX_WORK_PER_CHAR;
+        let mut effort = Effort {
+            left: budget,
+            each: false,
+        };
+        WORK.set(0);
+        assert!(gap.list(None, &mut effort).is_none());
+        let tried = WORK.get();
+        let options = gap.options(&mut 0);
+        assert!(options.narrowed);
+        assert!(
+            tried <= budget && options.links.len() <= items.len() * FEW,
+            "试比 {tried}，预算 {budget}，收窄后仍存了 {} 条",
+            options.links.len()
+        );
+        assert_eq!(options.links.len(), items.len());
+        let mut shuffled = items.clone();
+        shuffled.rotate_left(200);
+        let mixed = Gap::new(&items, &shuffled, None, None).options(&mut 0);
+        assert!(mixed.links.len() <= items.len() * 2 * FEW);
+        assert_eq!(mixed.copies.len(), letters.len());
+        for (old, new) in mixed.copies {
+            assert_eq!((old.len(), new.len()), (200, 200));
+            assert!(
+                old.iter()
+                    .zip(new)
+                    .all(|(&a, b)| items[a].text == shuffled[b].text)
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_windows_are_marked_in_one_pass() {
+        let mut missed = Missed {
+            old: Vec::new(),
+            new: vec![false; 1_000],
+            until: vec![0; 1_000],
+        };
+        WORK.set(0);
+        for at in 0..500 {
+            missed.mark(&(at..at + 400));
+        }
+        missed.mark(&(970..990));
+        missed.finish();
+        assert!(WORK.get() <= 1_501);
+        assert!(
+            missed
+                .new
+                .iter()
+                .enumerate()
+                .all(|(at, &flag)| flag == (at < 899 || (970..990).contains(&at)))
+        );
+    }
 
     /// 到处一样的长段每八段并成一段，数不了几处次数就用完了：没看完的都要记下来，配上的都不算数。
     #[test]
