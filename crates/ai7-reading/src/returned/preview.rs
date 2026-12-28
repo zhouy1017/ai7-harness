@@ -5,8 +5,9 @@ use std::{
     rc::Rc,
 };
 
-use ai7_protocol::ids::{MarkId, ReplyId};
-use ai7_text::{Pairing, pair};
+use super::draft::BodySource;
+use ai7_protocol::ids::{MarkId, ParagraphId, ReplyId};
+use ai7_text::{Pairing, TextRange, pair};
 
 use super::{
     Answer, At, CommentFate, Draft, Input, Place, Report, RevisionFate, RevisionOrigin, originals,
@@ -47,7 +48,7 @@ pub enum ManualAnswer {
     Pending,
     Done,
     Kept,
-    Other,
+    Other(At),
     Gone,
 }
 
@@ -130,6 +131,18 @@ pub struct Preview<'a> {
 impl<'a> Preview<'a> {
     /// 以这一份排稿为准。先做纯文本配对，再用导出账和章、段、批注位置消歧。
     pub fn new(input: Input<'a>, draft: &'a Draft<'a>) -> Result<Self, ReviewError> {
+        let decisions = match &draft.source {
+            BodySource::Fresh => vec![],
+            BodySource::Checked { old, choices }
+                if old
+                    .iter()
+                    .map(|p| (p.id, p.text))
+                    .eq(input.old.iter().map(|p| (p.id, p.text))) =>
+            {
+                choices.iter().map(|&(i, d)| Decision::Body(i, d)).collect()
+            }
+            _ => return Err(ReviewError::Stale),
+        };
         let mut ids = HashSet::new();
         let old: Vec<_> = input.old.iter().map(|p| p.text).collect();
         let new = draft.texts();
@@ -160,11 +173,7 @@ impl<'a> Preview<'a> {
             report,
             round: Rc::new(()),
             questions: vec![],
-            decisions: draft
-                .decisions
-                .iter()
-                .map(|&(i, d)| Decision::Body(i, d))
-                .collect(),
+            decisions,
             unchecked: vec![],
             superseded: false,
         };
@@ -232,12 +241,15 @@ impl<'a> Preview<'a> {
         if !next.pending_revisions().is_empty() {
             return Err(ReviewError::BodyPending);
         }
-        next.decisions = self
-            .report
-            .pending_revisions
-            .iter()
-            .map(|&i| (i, choices[&i]))
-            .collect();
+        next.source = BodySource::Checked {
+            old: self.input.old,
+            choices: self
+                .report
+                .pending_revisions
+                .iter()
+                .map(|&i| (i, choices[&i]))
+                .collect(),
+        };
         self.superseded = true;
         Ok(next)
     }
@@ -312,6 +324,25 @@ impl<'a> Preview<'a> {
         Ok(())
     }
 
+    fn original(&self, source: ParagraphId, to: usize) -> Option<&str> {
+        let link = self
+            .pairing
+            .links()
+            .iter()
+            .find(|link| link.new.contains(&to))?;
+        if matches!(
+            link.kind,
+            ai7_text::LinkKind::Unclear | ai7_text::LinkKind::Removed
+        ) {
+            return None;
+        }
+        link.old
+            .iter()
+            .map(|&i| self.input.old[i])
+            .find(|p| p.id == source)
+            .map(|p| p.text)
+    }
+
     /// 对仍说不清位置的标记，编辑只能选回同一处完整引文。不会替编辑改引文或改处置。
     pub fn locate(&mut self, q: &Question, at: At) -> Result<(), ReviewError> {
         self.current(q)?;
@@ -320,23 +351,13 @@ impl<'a> Preview<'a> {
         };
         let source = &self.input.held[i].at;
         let quote = &source.quote;
-        let in_link = self.pairing.links().iter().any(|link| {
-            !matches!(
-                link.kind,
-                ai7_text::LinkKind::Unclear | ai7_text::LinkKind::Removed
-            ) && link.new.contains(&at.paragraph)
-                && link
-                    .old
-                    .iter()
-                    .any(|&old| self.input.old[old].id == source.paragraph)
-        });
         let text = &self
             .draft
             .laid()
             .get(at.paragraph)
             .ok_or(ReviewError::InvalidChoice)?
             .text;
-        if !in_link
+        if self.original(source.paragraph, at.paragraph).is_none()
             || quote.is_empty()
             || at.range.slice(text).ok() != Some(quote)
             || at.range.expand(text).ok() != Some(at.range)
@@ -403,6 +424,57 @@ impl<'a> Preview<'a> {
         Ok(())
     }
 
+    // 手选另改也必须能从末次导出账找到原处。允许一侧旁改，但不能越过仍在的原文。
+    fn actual_change(&self, mark: MarkId, at: At) -> Option<()> {
+        let row = self.draft.ledger.iter().rev().find(|r| {
+            r.mark == Some(mark)
+                && r.reply.is_none()
+                && (r.removed.is_some() || r.inserted.is_some())
+        })?;
+        let old = self.original(row.paragraph, at.paragraph)?;
+        let text = &self.draft.laid().get(at.paragraph)?.text;
+        let was = row.removed.as_deref().unwrap_or_default();
+        let suggested = row.inserted.as_deref().unwrap_or_default();
+        let now = at.range.slice(text).ok()?;
+        if at.range.expand(text).ok()? != at.range || now == was || now == suggested {
+            return None;
+        }
+        let before = &row.before;
+        let after = &row.after;
+        let full = format!("{before}{was}{after}");
+        if full.is_empty()
+            || !matches!(
+                ai7_text::find_quote(old, &full),
+                ai7_text::QuoteMatch::Once(_)
+            )
+            || (before.is_empty() && !old.starts_with(&full))
+            || (after.is_empty() && !old.ends_with(&full))
+        {
+            return None;
+        }
+        let left = TextRange::new(0, at.range.start).slice(text).ok()?;
+        let right = &text[left.len() + now.len()..];
+        let first = if before.is_empty() {
+            left.is_empty()
+        } else {
+            left.ends_with(before)
+        };
+        let last = if after.is_empty() {
+            right.is_empty()
+        } else {
+            right.starts_with(after)
+        };
+        // 前后无字只可作段界。若一侧文本已变，至少保留紧挨所选范围的原字。
+        if (!first
+            && (text.contains(before) || before.chars().next_back() != left.chars().next_back()))
+            || (!last && (text.contains(after) || after.chars().next() != right.chars().next()))
+        {
+            return None;
+        }
+        ((first && !before.is_empty()) || (last && !after.is_empty()) || (first && last))
+            .then_some(())
+    }
+
     /// 记录编辑对单条回应的判断。只对当前问题有效，不改正文或标记处置。
     pub fn confirm_response(
         &mut self,
@@ -421,6 +493,10 @@ impl<'a> Preview<'a> {
                 .any(|q| matches!(q.issue, Issue::Origin { .. } | Issue::Copies { .. }))
         {
             return Err(ReviewError::InvalidChoice);
+        }
+        if let ManualAnswer::Other(at) = answer {
+            self.actual_change(row.mark, at)
+                .ok_or(ReviewError::InvalidChoice)?;
         }
         self.decisions.push(Decision::Response {
             mark: row.mark,

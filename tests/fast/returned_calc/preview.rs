@@ -19,6 +19,13 @@ fn with_book(case: &Case, doc: &Document, check: impl FnOnce(&[OldParagraph<'_>]
     check(&old, &draft);
 }
 fn preview<'a>(case: &'a Case, old: &'a [OldParagraph<'a>], draft: &'a Draft<'a>) -> Preview<'a> {
+    try_preview(case, old, draft).unwrap()
+}
+fn try_preview<'a>(
+    case: &'a Case,
+    old: &'a [OldParagraph<'a>],
+    draft: &'a Draft<'a>,
+) -> Result<Preview<'a>, ai7_reading::returned::ReviewError> {
     Preview::new(
         Input {
             old,
@@ -30,7 +37,6 @@ fn preview<'a>(case: &'a Case, old: &'a [OldParagraph<'a>], draft: &'a Draft<'a>
         },
         draft,
     )
-    .unwrap()
 }
 
 fn chapter(number: u32, paragraphs: std::ops::Range<usize>) -> Chapter {
@@ -393,4 +399,86 @@ fn locating_a_quote_cannot_borrow_a_different_paragraph() {
         assert!(p.locate(&q, wrong).is_err());
         assert_eq!(p.operations(), 0);
     });
+}
+
+#[test]
+fn bare_revision_numbers_do_not_authorize_another_preview() {
+    let mut case = Case::new(&["小船靠岸。"]);
+    case.ledger.push(suggested(
+        MarkId::random(),
+        case.ids[0],
+        "小船靠岸。",
+        1,
+        "船",
+        "艇",
+    ));
+    let mut doc = document(&[vec![t("小"), del("匿名", "船"), t("靠岸。")]], vec![]);
+    doc.revisions[0].author = None;
+    with_book(&case, &doc, |old, draft| {
+        assert_eq!(draft.pending_revisions(), &[0]);
+        let raw = Draft::with_confirmed(
+            &doc,
+            old,
+            &case.ledger,
+            &case.signers,
+            &[(0, RevisionOrigin::Author)].into(),
+        );
+        assert_eq!(raw.texts(), ["小靠岸。"]);
+        assert!(try_preview(&case, old, &raw).is_err());
+    });
+}
+
+#[test]
+fn the_editor_records_the_actual_changed_range_without_changing_the_original_report() {
+    use ai7_reading::returned::{Answer, At, Decision, Impact, ManualAnswer};
+    use ai7_text::TextRange;
+    let mark = MarkId::random();
+    let original = "松林里的夜色格外寂静。";
+    let other = "第二处写的也是松林，风声穿过了树梢。";
+    let mut case = Case::new(&[original, other]);
+    case.ledger
+        .push(suggested(mark, case.ids[0], original, 4, "", "还很"));
+    for changed in ["松林里的尤😀夜色格外寂静。", "松林里的尤😀夜色格外安静。"]
+    {
+        let file = document(&[vec![t(changed)], vec![t(other)]], vec![]);
+        with_book(&case, &file, |old, draft| {
+            let mut p = preview(&case, old, draft);
+            let q = p
+                .questions()
+                .iter()
+                .find(|q| matches!(q.issue(), Issue::Check(Impact::Response(0))))
+                .unwrap()
+                .clone();
+            let answer = |paragraph, start, end| {
+                ManualAnswer::Other(At {
+                    paragraph,
+                    range: TextRange::new(start, end),
+                })
+            };
+            for wrong in [
+                answer(1, 4, 7),
+                answer(0, 4, 6),
+                answer(0, 5, 7),
+                answer(0, 0, 1),
+                answer(0, 4, 8),
+                answer(0, 7, 4),
+                answer(0, 4, 4),
+            ] {
+                assert!(p.confirm_response(&q, wrong).is_err());
+            }
+            assert_eq!(p.operations(), 0);
+            let choice = answer(0, 4, 7);
+            p.confirm_response(&q, choice).unwrap();
+            assert_eq!(
+                p.decisions(),
+                &[Decision::Response {
+                    mark,
+                    answer: choice
+                }]
+            );
+            assert!(p.confirm_response(&q, choice).is_err());
+            assert_eq!(p.report().responses[0].answer, Answer::Unsure);
+            assert_eq!(draft.texts()[0], changed);
+        });
+    }
 }

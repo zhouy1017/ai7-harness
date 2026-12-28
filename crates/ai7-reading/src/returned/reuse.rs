@@ -239,6 +239,84 @@ impl Baseline {
     }
 }
 
+// 与 gate::Question::keys 的输入顺序一致。两份清单同时缺一项时，
+// 仅比对两边是否相同会让旧结果漏过上游依赖检查。
+fn digest(kind: &str, value: &impl serde::Serialize) -> Digest {
+    let form = serde_json::to_string(value).expect("工单输入可写成 JSON");
+    ai7_store::digest::Digest::default()
+        .text(kind)
+        .text(&form)
+        .done()
+        .into()
+}
+
+// 给谁看、写哪种文档不单列在 read 中。这个位置只能是实际工单能写出的值。
+fn purposes() -> &'static HashSet<Digest> {
+    use ai7_protocol::work::terms::{Channel, DocumentKind};
+    static KNOWN: std::sync::OnceLock<HashSet<Digest>> = std::sync::OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let mut known = HashSet::new();
+        for channel in Channel::ALL {
+            for document in std::iter::once(None).chain(DocumentKind::ALL.into_iter().map(Some)) {
+                let value = digest("made_for", &(channel, document));
+                known.insert(value);
+                known.insert(digest("judge_batch", &value));
+            }
+        }
+        known
+    })
+}
+
+fn complete(keys: &ai7_runtime::gate::Keys) -> bool {
+    let inputs = &keys.send.inputs;
+    let decisive = &keys.result.decisive;
+    let n = keys
+        .read
+        .iter()
+        .take_while(|i| i.weight == Weight::Decisive)
+        .count();
+    // 正文范围和用途各一格。含额外的增量更新依据而没有原始记录时，只保留历史。
+    if n == 0
+        || inputs.len() != keys.read.len() + 2
+        || decisive.len() != n + 2
+        || !inputs.starts_with(decisive)
+        || inputs[0] != digest("spans", &keys.send.spans)
+        || (keys.result.work.judges()
+            && !keys.read[..n]
+                .iter()
+                .any(|i| matches!(i.read, Seen::Standard { .. })))
+    {
+        return false;
+    }
+    let Some(text) = decisive[1..].iter().position(|v| purposes().contains(v)) else {
+        return false;
+    };
+    if text == 0 {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    for (i, input) in keys.read.iter().enumerate() {
+        if (i < text && !matches!(input.read, Seen::Paragraph { .. }))
+            || (i >= n && input.weight != Weight::Reference)
+        {
+            return false;
+        }
+        let key = digest("decisive", &input.read);
+        if !seen.insert(key) {
+            return false;
+        }
+        let expected = if i < n {
+            key
+        } else {
+            digest("reference", &input.read)
+        };
+        if inputs[1 + i + usize::from(i >= text)] != expected {
+            return false;
+        }
+    }
+    true
+}
+
 impl Positions<'_> {
     fn verify(
         &self,
@@ -289,13 +367,7 @@ impl Positions<'_> {
             || y.send.target != y.result.target
             || y.send.scope != y.result.scope
             || y.send.work != y.result.work
-            || !y.send.inputs.starts_with(&y.result.decisive)
-            || y.send.inputs.len()
-                != y.result.decisive.len()
-                    + y.read
-                        .iter()
-                        .filter(|i| i.weight == Weight::Reference)
-                        .count()
+            || !complete(y)
         {
             return Err(Reason::Basis);
         }

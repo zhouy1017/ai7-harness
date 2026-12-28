@@ -27,6 +27,22 @@ pub(super) fn work_keys(
     basis: &ai7_runtime::gate::Keys,
     work: Work,
 ) -> ai7_runtime::gate::Keys {
+    build_keys(
+        grant,
+        chapter,
+        paragraph,
+        &[basis.read[1].clone(), basis.read[3].clone()],
+        work,
+    )
+}
+
+pub(super) fn build_keys(
+    grant: &ai7_protocol::work::order::Grant,
+    chapter: ChapterId,
+    paragraph: Paragraph<'_>,
+    extra: &[ai7_protocol::work::inputs::Input],
+    work: Work,
+) -> ai7_runtime::gate::Keys {
     use ai7_protocol::{
         ids::TaskId,
         work::{
@@ -69,7 +85,7 @@ pub(super) fn work_keys(
         draft: &[para],
         spans: &order.spans,
         // 规则、简报和正文之外的说明。工单有审阅标准时由 gate 补入标准与编辑原话。
-        read: &[basis.read[1].clone(), basis.read[3].clone()],
+        read: extra,
         update: None,
         versions: &[text_digest("skill 1")].into(),
         rules: &[text_digest("r1")].into(),

@@ -6,13 +6,12 @@ use ai7_protocol::{
     ids::{BookId, ChapterId, ManuscriptId, RoundId, RuleId, VersionId},
     work::{
         inputs::{Input, ResultRef, Seen, Weight},
-        keys::{ResultKey, SendKey, Vote},
-        order::{AuthScope, Grant, Span, Spot, Target, WorkKind},
+        order::{AuthScope, Grant, Target, Work},
     },
 };
 use ai7_reading::returned::{Preview, ReviewError, versions::*};
-use ai7_runtime::gate::{Items, Keys, text_digest};
-use ai7_text::{Lexicon, utf16_len};
+use ai7_runtime::gate::{Keys, text_digest};
+use ai7_text::Lexicon;
 
 pub(super) fn grant(book: BookId) -> Grant {
     Grant {
@@ -26,84 +25,44 @@ pub(super) fn grant(book: BookId) -> Grant {
 
 // 用已登记的一次审阅做对照。正文和参考性上下文分开记。
 pub(super) fn keys(book: BookId, chapter: ChapterId, para: Paragraph<'_>) -> Keys {
-    let work = WorkKind::BuildArchive;
-    let target = Target::Chapter { chapter };
-    let scope = AuthScope([book].into());
-    let vote = Vote::FIRST;
-    let versions =
-        std::collections::BTreeSet::from([text_digest("skill 1"), text_digest("rules 1")]);
-    let read = vec![
-        Input {
-            read: Seen::Paragraph {
-                paragraph: para.id,
-                digest: text_digest(para.text),
+    super::novels::build_keys(
+        &grant(book),
+        chapter,
+        para,
+        &[
+            Input {
+                read: Seen::Rule {
+                    rule: RuleId::random(),
+                    digest: text_digest("r1"),
+                },
+                weight: Weight::Decisive,
             },
-            weight: Weight::Decisive,
-        },
-        Input {
-            read: Seen::Rule {
-                rule: RuleId::random(),
-                digest: text_digest("r1"),
+            Input {
+                read: Seen::Standard {
+                    digest: text_digest("s1"),
+                },
+                weight: Weight::Decisive,
             },
-            weight: Weight::Decisive,
-        },
-        Input {
-            read: Seen::Standard {
-                digest: text_digest("s1"),
+            Input {
+                read: Seen::Brief {
+                    digest: text_digest("b1"),
+                },
+                weight: Weight::Reference,
             },
-            weight: Weight::Decisive,
-        },
-        Input {
-            read: Seen::Brief {
-                digest: text_digest("b1"),
-            },
-            weight: Weight::Reference,
-        },
-    ];
-    let from = Spot {
-        paragraph: para.id,
-        offset: 0,
-    };
-    let to = Spot {
-        paragraph: para.id,
-        offset: utf16_len(para.text),
-    };
-    let decisive = vec![
-        text_digest("span"),
-        text_digest("paragraph"),
-        text_digest("purpose"),
-        text_digest("rule"),
-        text_digest("standard"),
-    ];
-    let mut inputs = decisive.clone();
-    inputs.push(text_digest("reference"));
-    Keys {
-        result: ResultKey {
-            scope: scope.clone(),
-            work,
-            target,
-            decisive,
-            versions: versions.clone(),
-            vote,
-        },
-        send: SendKey {
-            scope,
-            work,
-            target,
-            vote,
-            versions,
-            spans: vec![Span { from, to }],
-            inputs,
-            provider: "test".into(),
-            line: "test".into(),
-            model: "test".into(),
-        },
-        purpose: "entry".into(),
-        series: "entry".into(),
-        grounds: "material".into(),
-        items: Items::No,
-        read,
-    }
+        ],
+        Work::BuildArchive {},
+    )
+}
+
+fn rebuilt(b: &Book<'_>, key: &Keys) -> Keys {
+    let ch = &b.before.chapters[0];
+    super::novels::build_keys(
+        b.before.grant,
+        ch.id,
+        ch.paragraphs[5],
+        &key.read[1..],
+        Work::BuildArchive {},
+    )
 }
 
 struct Book<'a> {
@@ -401,6 +360,7 @@ fn missing_or_invalid_upstream_results_are_unchecked_even_as_references() {
                 },
                 digest: upstream.digest,
             };
+            key = rebuilt(b, &key);
             let second = || {
                 let mut row = b.product(&key);
                 row.previous.as_mut().unwrap().keys = &key;
@@ -432,6 +392,7 @@ fn a_previously_absent_word_is_looked_up_in_the_new_book() {
         keys.read[3].read = Seen::NotFound {
             word: "阅".to_owned(),
         };
+        let keys = rebuilt(b, &keys);
         let mut row = b.product(&keys);
         row.previous.as_mut().unwrap().keys = &keys;
         let products = [row];
@@ -475,6 +436,7 @@ fn a_saved_word_or_person_digest_cannot_prove_a_new_search() {
         ] {
             let mut basis = b.evidence.clone();
             basis.read[3].read = reference;
+            let basis = rebuilt(b, &basis);
             let mut item = b.product(&basis);
             item.previous.as_mut().unwrap().keys = &basis;
             let plan = p
@@ -494,6 +456,7 @@ fn use_the_actual_review_baseline_even_when_the_return_is_identical() {
         key.read[3].read = Seen::ChapterList {
             digest: text_digest("目录"),
         };
+        let key = rebuilt(b, &key);
         let mut item = b.product(&key);
         item.previous.as_mut().unwrap().keys = &key;
         let mut input = b.inputs(std::slice::from_ref(&item));
@@ -599,6 +562,7 @@ fn a_pending_note_cannot_certify_its_mark_or_an_exemption() {
                             mark,
                             digest: text_digest("约定"),
                         };
+                        b.evidence = rebuilt(b, &b.evidence);
                     }
                     let products = [b.product(&b.evidence)];
                     let result = p.prepare_version(b.inputs(&products)).unwrap().review()[0].status;
@@ -743,6 +707,10 @@ fn body_choice_still_counts_after_relayout_and_invalidates_a_different_save() {
                     .unwrap()
                     .clone();
                 let next = pending.decide_body(&[(&q, origin)]).unwrap();
+                assert!(pending.decide_body(&[(&q, origin)]).is_err());
+                let mut other = old.to_vec();
+                other[0].text = "同一段号的另一份导出正文";
+                assert!(super::try_preview(&case, &other, &next).is_err());
                 let mut p = preview(&case, old, &next);
                 assert_eq!(p.operations(), 1);
                 // 认出只处理一半的编辑修订，不代表作者已经答复了原建议。
@@ -838,6 +806,16 @@ fn body_choice_still_counts_after_relayout_and_invalidates_a_different_save() {
                         .unwrap()
                         .clone();
                     assert!(p.confirm_response(&note, ManualAnswer::Kept).is_err());
+                    assert!(
+                        p.confirm_response(
+                            &response,
+                            ManualAnswer::Other(ai7_reading::returned::At {
+                                paragraph: 0,
+                                range: ai7_text::TextRange::new(1, 2)
+                            })
+                        )
+                        .is_err()
+                    );
                     p.confirm_response(&response, ManualAnswer::Kept).unwrap();
                     assert!(
                         matches!(p.decisions().last(),Some(Decision::Response{mark,answer:ManualAnswer::Kept}) if Some(*mark)==case.ledger[0].mark)
@@ -859,4 +837,79 @@ fn body_choice_still_counts_after_relayout_and_invalidates_a_different_save() {
             }
         });
     }
+}
+
+#[test]
+fn a_missing_decisive_result_is_not_proved_by_the_unchanged_digest() {
+    edition(None, |p, b| {
+        let ch = &b.before.chapters[0];
+        let mut basis = b.evidence.clone();
+        basis.read[1].read = Seen::Result {
+            result: ResultRef::Artifact {
+                artifact: "parent".into(),
+            },
+            digest: text_digest("上游"),
+        };
+        let mut key = super::novels::work_keys(
+            b.before.grant,
+            ch.id,
+            ch.paragraphs[5],
+            &basis,
+            ai7_protocol::work::order::Work::BuildArchive {},
+        );
+        let count = key.read.len();
+        key.read.retain(|v| !matches!(v.read, Seen::Result { .. }));
+        assert_eq!(key.read.len() + 1, count);
+        b.evidence = key;
+        let products = [b.product(&b.evidence)];
+        assert_ne!(
+            p.prepare_version(b.inputs(&products)).unwrap().review()[0].status,
+            Status::Reusable
+        );
+    });
+}
+
+#[test]
+fn two_equally_incomplete_input_tables_are_not_evidence() {
+    edition(None, |p, b| {
+        for fault in 0..7 {
+            let mut key = b.evidence.clone();
+            match fault {
+                0 => {
+                    key.read.remove(1);
+                }
+                1 => {
+                    key.read[2] = key.read[1].clone();
+                }
+                2 => {
+                    key.read[3].read = key.read[1].read.clone();
+                }
+                3 => {
+                    // 不得把漏交的决定性材料藏到本应记录文档用途的位置。
+                    key.result.decisive[2] = key.result.decisive[3];
+                    key.send.inputs[2] = key.result.decisive[2];
+                }
+                4 => {
+                    key.send.spans[0].to.offset -= 1;
+                }
+                5 => {
+                    key.read[3].read = Seen::Brief {
+                        digest: text_digest("误用另一份简报"),
+                    };
+                }
+                _ => {
+                    let tail = key.result.decisive.len();
+                    key.result.decisive.push(text_digest("缺失的增量依据"));
+                    key.send.inputs.insert(tail, key.result.decisive[tail]);
+                }
+            }
+            let mut product = b.product(&key);
+            product.previous.as_mut().unwrap().keys = &key;
+            assert_eq!(
+                p.prepare_version(b.inputs(&[product])).unwrap().review()[0].status,
+                Status::Unchecked(Reason::Basis),
+                "{fault}"
+            );
+        }
+    });
 }

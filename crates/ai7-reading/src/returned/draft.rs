@@ -60,6 +60,16 @@ pub(super) struct Hunk {
     pub at: Option<At>,
 }
 
+/// 旧排稿接口接收裸修订下标。只有本份预览逐项核准的选择可以交给下一轮预览。
+pub(super) enum BodySource<'a> {
+    Fresh,
+    External,
+    Checked {
+        old: &'a [OldParagraph<'a>],
+        choices: Vec<(usize, RevisionOrigin)>,
+    },
+}
+
 /// 返稿排出来的新稿次。
 pub struct Draft<'a> {
     pub(super) document: &'a Document,
@@ -73,7 +83,7 @@ pub struct Draft<'a> {
     pub(super) bounded: Vec<bool>,
     pending_revisions: Vec<usize>,
     /// 从本次预览中逐条确认的正文取舍，重排后仍随原件保存。
-    pub(super) decisions: Vec<(usize, RevisionOrigin)>,
+    pub(super) source: BodySource<'a>,
 }
 
 /// 只有切开文字、换修订号的段才需要副本。新修订号只用于区分采纳范围，署名沿用原件。
@@ -1868,7 +1878,11 @@ impl<'a> Draft<'a> {
             anchors,
             bounded,
             pending_revisions,
-            decisions: Vec::new(),
+            source: if confirmed.is_empty() {
+                BodySource::Fresh
+            } else {
+                BodySource::External
+            },
         }
     }
 
