@@ -4,6 +4,10 @@ import type { MaterialId } from "./MaterialId";
 
 export type MaterialHit = { material: MaterialId, of: LayerOf, title: string, place: number, located: string | null, 
 /**
+ * 本段涉及的识别页，引用时提醒对照原图。
+ */
+ocr_pages: Array<number>, 
+/**
  * 命中的那一段原文。
  */
 text: string, 

@@ -5,6 +5,7 @@ import type { MaterialKind } from "./MaterialKind";
 import type { MaterialSource } from "./MaterialSource";
 import type { MaterialUse } from "./MaterialUse";
 import type { NotRead } from "./NotRead";
+import type { StrippedPage } from "./StrippedPage";
 
 export type Material = { id: MaterialId, 
 /**
@@ -22,4 +23,12 @@ language: string | null, characters: number, chunks: number,
 /**
  * 译好了几段。中文的资料是 0。
  */
-translated: number, not_read: Array<NotRead>, added_at: number, };
+translated: number, not_read: Array<NotRead>, 
+/**
+ * 仅供本机查阅，不进正文、索引、译文或外发材料。
+ */
+stripped: Array<StrippedPage>, 
+/**
+ * 来自文字识别，可能有错。页码从 1 起。
+ */
+ocr_pages: Array<number>, added_at: number, };

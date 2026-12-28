@@ -77,6 +77,11 @@ const FOLLOWS: [op: ReadOp, reply: string, areas: Area[]][] = [
     "some_not_reported",
     ["tasks"],
   ],
+  [
+    { name: "review.corrections", params: { manuscript, after } },
+    "every_kind",
+    ["findings"],
+  ],
   [{ name: "review.schemes", params: { book } }, "house", ["settings"]],
   [
     {
@@ -499,6 +504,7 @@ const names = FOLLOWS.map(([{ name }]) => name);
 
 /** 有样例应答、但不是读的：办完了说点什么的。 */
 const DONE: ActData["name"][] = [
+  "review.correct",
   "settings.test",
   "settings.refresh_quota",
   "settings.refresh_models",
@@ -622,10 +628,30 @@ test("页面按目录取：各页各接各的目录，没有做的先空着，�
   const found = await page.evaluate(() => Object.keys(window.pages.MADE));
   expect(found.sort()).toEqual(written.map((one) => `../pages/${one}`).sort());
 
+  const parents = await page.evaluate(() => {
+    const { global, book } = window.pages.pagesIn({});
+    return Object.fromEntries(
+      Object.entries({ ...global, ...book })
+        .filter(([, entry]) => entry.under)
+        .map(([name, entry]) => [name, entry.under]),
+    );
+  });
+  expect(parents).toEqual({
+    import: "library",
+    series: "library",
+    skills: "knowledge",
+    learning: "knowledge",
+    appearance: "settings",
+    help: "settings",
+    developer: "settings",
+    returned: "review",
+    factcheck: "review",
+  });
   const own = [
     ...["tasks", "knowledge", "skills", "series", "learning", "appearance"],
     ...["developer", "help", "review", "factcheck", "documents", "returned"],
     "workspace",
+    "book-settings",
   ];
   const joined = await page.evaluate((own) => {
     const Page = () => null;
@@ -680,4 +706,76 @@ test("不属于哪本书的活写“本社”，不给去稿件的按钮；别�
   await expect(other).toContainText("核实了 14 条，其中 2 条有误");
   await expect(other).toContainText("归纳出 2 条规则建议、1 条习惯");
   await expect(other).not.toContainText("undefined");
+});
+
+test("全局四个入口，书内六个入口，返稿和联网核查都选中审阅", async ({
+  page,
+}) => {
+  await page.goto("/tests/support/app.html");
+  const global = page.getByRole("navigation", { name: "全局" });
+  const book = page.getByRole("navigation", { name: "书内" });
+  await expect(book).toBeVisible();
+  await page.evaluate(() => window.app.showsUnfinished.set(true));
+  await expect(global.getByRole("button")).toHaveText([
+    "书库",
+    "规范资料",
+    "任务",
+    "设置",
+  ]);
+  await expect(book.getByRole("button")).toHaveText([
+    "稿件",
+    "审阅",
+    "文档",
+    "交付",
+    "对话与专项",
+    "本书设置",
+  ]);
+  for (const sub of ["returned", "factcheck"] as const) {
+    await page.evaluate(
+      (page) => window.app.go({ page, book: window.fake.books[0]!.summary.id }),
+      sub,
+    );
+    await expect(book.locator('[aria-current="page"]')).toHaveText("审阅");
+  }
+});
+
+test("设置里的开发者入口随开关出现和消失", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.beforeOpen = (fake) => {
+      fake.on("settings.read", () => fake.reply("settings.read", "one_model"));
+      fake.on("settings.providers", () =>
+        fake.reply("settings.providers", "every_kind"),
+      );
+    };
+  });
+  await page.goto("/tests/support/app.html");
+  const global = page.getByRole("navigation", { name: "全局" });
+  const developer = global.getByRole("button", { name: "开发者", exact: true });
+  await expect(page.getByRole("navigation", { name: "书内" })).toBeVisible();
+  await page.evaluate(() => window.app.showsUnfinished.set(true));
+  await global.getByRole("button", { name: "设置" }).click();
+  await expect(
+    page.getByRole("heading", { name: "设置", exact: true }).first(),
+  ).toBeVisible();
+  await expect(developer).toHaveCount(0);
+  const toggle = (on: boolean) =>
+    page.evaluate((on) => {
+      const fake = window.fake;
+      fake.on("settings.read", () => ({
+        ...fake.reply("settings.read", "one_model"),
+        developer: on,
+      }));
+      fake.change("settings", null);
+    }, on);
+  await toggle(true);
+  await expect(developer).toBeVisible();
+  await developer.click();
+  await expect(
+    global.getByRole("button", { name: "设置", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await toggle(false);
+  await expect(developer).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "开发者", exact: true }),
+  ).toHaveCount(0);
 });

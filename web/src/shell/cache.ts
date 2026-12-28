@@ -123,6 +123,7 @@ const AREAS: Record<
   "skills.impact": undefined,
   "skills.drafts": ["skills"],
   "skills.draft": ["skills"],
+  "review.corrections": ["findings"],
   "review.scheme_issues": ["settings", "skills"],
   "learning.state": ["learning"],
   "learning.suggestions": ["learning"],

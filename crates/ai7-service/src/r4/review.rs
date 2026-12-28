@@ -2,12 +2,19 @@
 
 use ai7_protocol::{
     error::ServiceError,
-    ops::review::{ReadSchemeIssues, RemoveScheme, SaveScheme, SchemeIssues},
+    ops::review::{
+        ArchiveCorrection, CorrectArchive, CorrectionReceipt, ReadArchiveCorrections,
+        ReadSchemeIssues, RemoveScheme, SaveScheme, SchemeIssues, UndoCorrection,
+    },
+    page::Page,
 };
 use ai7_store::queue::Write;
 
 use super::stub;
-use crate::reads::{Found, Reading};
+use crate::{
+    books::Books,
+    reads::{Found, InBook, Reading},
+};
 
 pub(crate) fn scheme_issues(_: &Reading, _: &ReadSchemeIssues) -> Found<SchemeIssues> {
     stub()
@@ -18,5 +25,20 @@ pub(crate) fn save_scheme(_: &mut Write<'_>, _: &SaveScheme) -> Result<(), Servi
 }
 
 pub(crate) fn remove_scheme(_: &mut Write<'_>, _: &RemoveScheme) -> Result<(), ServiceError> {
+    stub()
+}
+
+pub(crate) fn corrections(
+    _: &InBook,
+    _: &ReadArchiveCorrections,
+) -> Found<Page<ArchiveCorrection>> {
+    stub()
+}
+
+pub(crate) fn correct(_: &Books, _: &CorrectArchive) -> Result<CorrectionReceipt, ServiceError> {
+    stub()
+}
+
+pub(crate) fn undo_correction(_: &mut Write<'_>, _: &UndoCorrection) -> Result<(), ServiceError> {
     stub()
 }

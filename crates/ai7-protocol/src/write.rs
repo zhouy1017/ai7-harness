@@ -79,6 +79,7 @@ pub fn interrupted_act(op: &ActOp) -> ServiceError {
         | ActOp::AddExample(_)
         | ActOp::OpenSkill(_)
         | ActOp::ExportSkill(_)
+        | ActOp::CorrectArchive(_)
         | ActOp::CaptureSkill(_)
         | ActOp::OpenReturned(_)
         | ActOp::AdjustReturned(_)

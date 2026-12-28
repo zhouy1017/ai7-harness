@@ -9,4 +9,8 @@ place: number, heading: string | null,
 /**
  * 在原件的哪里，如“第 12 页”。
  */
-located: string | null, text: string, translation: Translation | null, };
+located: string | null, 
+/**
+ * 本段涉及的识别页，引用时提醒对照原图。
+ */
+ocr_pages: Array<number>, text: string, translation: Translation | null, };

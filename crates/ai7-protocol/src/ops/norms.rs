@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     fixed::named,
-    ids::{FileToken, NormId, RuleId},
+    ids::{BookId, FileToken, NormId, RuleId},
     message::DataVersion,
     page::Cursor,
 };
@@ -75,10 +75,18 @@ pub struct Norm {
     pub at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Behind {
     pub skills: u32,
     pub books: u32,
+    pub affected_skills: Vec<super::review::SchemeSkill>,
+    pub affected_books: Vec<AffectedBook>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AffectedBook {
+    pub book: BookId,
+    pub title: String,
 }
 
 named! {

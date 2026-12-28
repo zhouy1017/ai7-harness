@@ -96,6 +96,10 @@ pub struct Model {
     pub web_search: bool,
     /// 旧模型，默认收起来。
     pub legacy: bool,
+    /// 官方客户端的最低版本。接口直连没有。
+    pub min_client_version: Option<String>,
+    /// 当前版本不够时提示先升级，不能选这个模型。
+    pub upgrade_hint: Option<String>,
 }
 
 /// 设置里的全部，不多，一次给完。

@@ -12,7 +12,7 @@ use super::{
     factcheck::{Necessity, SearchPath},
     layers::LayerOf,
     marks::ModelTier,
-    review::{Reread, ReviewRange, ReviewScope, SchemeIssue, SkillChoice},
+    review::{Reread, ReviewRange, ReviewScope, Scheme, SchemeIssue, SkillChoice},
     settings::Route,
 };
 use crate::{
@@ -214,6 +214,8 @@ pub struct TaskDetail {
     pub version: VersionId,
     /// 按什么标准审、为什么，在任务里显示一行。还没有定下来，或者用不着，是空的。
     pub standard: Option<ReviewStandard>,
+    /// 审阅时冻结的方案、实际技能版本和三档线路。另存方案用这一份，不读现在的默认值。
+    pub scheme: Option<Scheme>,
     /// 走哪些线路。换过的是现在的。
     pub routes: Vec<TierRoute>,
     /// 编辑说过的要求，逐字，按先后。
@@ -393,6 +395,7 @@ pub enum TaskRequest {
     /// 抽样复核，估一估准不准。只在开发者模式里能开。
     SampleReview {},
     /// 在工作区说一句。上一句还在做的不收，报 `TALK_REFUSED` 的 `running`。
+    /// 这句话不授权后续新工单外发。总管用 TurnBody::ConfirmOrders 逐批请编辑确认。
     Converse {
         conversation: ConversationId,
         said: String,

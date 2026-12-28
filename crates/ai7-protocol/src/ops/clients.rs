@@ -82,6 +82,7 @@ pub struct ClientNow {
     /// 空的是没有找到。
     pub version: Option<String>,
     pub installed_by: Option<InstalledBy>,
+    pub install_location: Option<String>,
     /// 有更新的版本。没有查过、查不到是空的。
     pub newest: Option<String>,
     pub logins: Vec<ClientLogin>,
@@ -167,6 +168,13 @@ pub struct ClientPlan {
     /// 会执行的命令，照样列给编辑看。
     pub command: String,
     pub to_version: Option<String>,
+    pub install_location: Option<String>,
+    /// 新版尚未实测。
+    pub untested: bool,
+    /// 当前渠道还没有官方的最新版。
+    pub channel_lags: bool,
+    /// 仅供编辑自行切换到更快的渠道，不能交给安装器执行。
+    pub switch_command: Option<String>,
     /// AI7 能不能替编辑做。不能的照 `by_hand` 自己做。
     pub can_run: bool,
     pub by_hand: Option<String>,

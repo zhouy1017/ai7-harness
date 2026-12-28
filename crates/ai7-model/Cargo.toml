@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+lab-raw-cli = []
+
 [dependencies]
 ai7-protocol.workspace = true
 ai7-runtime.workspace = true

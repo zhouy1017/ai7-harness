@@ -21,4 +21,4 @@ pub mod work;
 pub mod write;
 
 /// 协议版本。消息的形状有任何变化就加一，握手时两边必须相同。
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;

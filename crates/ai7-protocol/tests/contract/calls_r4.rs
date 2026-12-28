@@ -462,6 +462,13 @@ fn reads() -> Vec<(&'static str, ReadOp)> {
                 book: Some(n(7)),
             }),
         ),
+        (
+            "read_archive_corrections",
+            R::ArchiveCorrections(ReadArchiveCorrections {
+                manuscript,
+                after: after.clone(),
+            }),
+        ),
         ("read_learning", R::Learning),
         (
             "read_suggestions",
@@ -1433,6 +1440,37 @@ fn writes() -> Vec<(&'static str, WriteOp)> {
             }),
         ),
         (
+            "undo_correction",
+            W::UndoCorrection(UndoCorrection {
+                manuscript,
+                base,
+                id: n(0x9c01),
+            }),
+        ),
+        (
+            "confirm_orders",
+            W::ConfirmOrders(ConfirmOrders {
+                manuscript,
+                conversation: n(0x9b01),
+                task: n(0x4507),
+                turn: n(0x9b29),
+                routes: vec![],
+            }),
+        ),
+        (
+            "confirm_other_route",
+            W::ConfirmOrders(ConfirmOrders {
+                manuscript,
+                conversation: n(0x9b01),
+                task: n(0x4507),
+                turn: n(0x9b29),
+                routes: vec![TierRoute {
+                    tier: ai7_protocol::ops::marks::ModelTier::High,
+                    route: Some(crate::replies::route("sample-other")),
+                }],
+            }),
+        ),
+        (
             "allow_search",
             W::AllowSearch(AllowSearch {
                 manuscript,
@@ -1455,6 +1493,30 @@ fn acts() -> Vec<(&'static str, ActOp)> {
         account: n(80),
     };
     vec![
+        (
+            "correct_archive",
+            A::CorrectArchive(CorrectArchive {
+                manuscript,
+                base: DataVersion(3),
+                id: n(0x9c01),
+                source: CorrectionSource {
+                    mark: Some(n(31)),
+                    finding: Some(n(32)),
+                    conflict: Some("ferry".into()),
+                },
+                reason: "船主和老周是同一个人。".into(),
+                decision: ArchiveDecision::SamePerson {
+                    first: ai7_protocol::work::archive::MentionKey {
+                        chapter: n(10),
+                        number: 1,
+                    },
+                    second: ai7_protocol::work::archive::MentionKey {
+                        chapter: n(11),
+                        number: 2,
+                    },
+                },
+            }),
+        ),
         (
             "prepare_delivery",
             A::PrepareDelivery(PrepareDelivery {

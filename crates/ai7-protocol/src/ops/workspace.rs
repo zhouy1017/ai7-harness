@@ -7,6 +7,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::{
+    settings::Route,
+    tasks::{SentContent, TierRoute},
+};
 use crate::{
     fixed::named,
     ids::{
@@ -14,7 +18,10 @@ use crate::{
     },
     message::DataVersion,
     page::Cursor,
-    work::{order::GapWhy, standard::Quoted},
+    work::{
+        order::{GapWhy, OrderKey},
+        standard::Quoted,
+    },
 };
 
 /// 取一页对话，新动过的在前。
@@ -137,6 +144,15 @@ pub enum TurnBody {
     Proposals { batch: TurnId, count: u32 },
     /// 读了外来的文字以后冒出来的问题，编辑确认了才联网查。
     Questions { questions: Vec<WebQuestion> },
+    /// 总管排好的新工单。确认只对本轮这批有效，换了内容或收件方必须重新请示。
+    ConfirmOrders {
+        orders: Vec<OrderKey>,
+        summary: String,
+        sending: Vec<SentContent>,
+        routes: Vec<TierRoute>,
+        others: Vec<Route>,
+        confirmed: bool,
+    },
     /// 停下了。
     Stopped { why: Option<GapWhy> },
 }
@@ -147,6 +163,18 @@ pub struct WebQuestion {
     pub text: String,
     /// 空的是编辑还没有说。
     pub allowed: Option<bool>,
+}
+
+/// 编辑说“可以开始”。服务核实对话、任务、轮和工单仍匹配。不能替代联网或重发确认。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmOrders {
+    pub manuscript: ManuscriptId,
+    pub conversation: ConversationId,
+    pub task: TaskId,
+    pub turn: TurnId,
+    /// 空的照本轮展示的线路。改选限于本轮列出的备选，只管这批工单。
+    pub routes: Vec<TierRoute>,
 }
 
 /// 边写边推的一截。

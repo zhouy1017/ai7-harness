@@ -589,6 +589,12 @@ impl Reads {
             R::SkillDraft(asked) => {
                 library(asked, r4::skills::draft, |one| D::SkillDraft(Box::new(one)))
             }
+            R::ArchiveCorrections(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::review::corrections,
+                D::ArchiveCorrections,
+            ),
             R::SchemeIssues(asked) => library(asked, r4::review::scheme_issues, D::SchemeIssues),
 
             R::Learning => library((), r4::learning::state, D::Learning),

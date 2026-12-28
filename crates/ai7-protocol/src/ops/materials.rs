@@ -73,7 +73,20 @@ pub struct Material {
     /// 译好了几段。中文的资料是 0。
     pub translated: u32,
     pub not_read: Vec<NotRead>,
+    /// 仅供本机查阅，不进正文、索引、译文或外发材料。
+    pub stripped: Vec<StrippedPage>,
+    /// 来自文字识别，可能有错。页码从 1 起。
+    pub ocr_pages: Vec<u32>,
     pub added_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct StrippedPage {
+    pub page: u32,
+    pub header: Option<String>,
+    pub footer: Option<String>,
+    /// 只交代藏字的数量、位置等，不把藏字当正文交出。
+    pub hidden: Option<String>,
 }
 
 /// 取一页资料，新的在前。
@@ -122,6 +135,8 @@ pub struct MaterialChunk {
     pub heading: Option<String>,
     /// 在原件的哪里，如“第 12 页”。
     pub located: Option<String>,
+    /// 本段涉及的识别页，引用时提醒对照原图。
+    pub ocr_pages: Vec<u32>,
     pub text: String,
     pub translation: Option<Translation>,
 }
@@ -164,6 +179,8 @@ pub struct MaterialHit {
     pub title: String,
     pub place: u32,
     pub located: Option<String>,
+    /// 本段涉及的识别页，引用时提醒对照原图。
+    pub ocr_pages: Vec<u32>,
     /// 命中的那一段原文。
     pub text: String,
     /// 是在译文里找到的。

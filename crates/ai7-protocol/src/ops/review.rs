@@ -6,9 +6,11 @@ use ts_rs::TS;
 use super::tasks::TierRoute;
 use crate::{
     fixed::named,
-    ids::{BookId, ChapterId, SchemeId, SeriesId},
+    ids::{BookId, ChapterId, CorrectionId, FindingId, ManuscriptId, MarkId, SchemeId, SeriesId},
     message::DataVersion,
     ops::findings::CoverageState,
+    page::Cursor,
+    work::archive::MentionKey,
     work::standard::{Level, SetBy},
 };
 
@@ -141,6 +143,7 @@ pub enum SchemeChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct SaveScheme {
+    // 另存一次审阅时，取 TaskDetail.scheme 的 skills 和 routes，另给新编号和名字。
     /// 改之前看到的“设置”分区版本。
     pub base: DataVersion,
     pub scheme: SchemeId,
@@ -200,4 +203,72 @@ pub struct SkillChoice {
     pub skill: String,
     /// 用第几版。空的是这一次不用它。
     pub version: Option<u32>,
+}
+
+/// 编辑否定跨章发现时明确指定，不能从理由猜测两个称呼是不是同一个人。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ArchiveDecision {
+    SamePerson {
+        first: MentionKey,
+        second: MentionKey,
+    },
+    DifferentPeople {
+        first: MentionKey,
+        second: MentionKey,
+    },
+    ReasonOnly {},
+}
+
+/// 哪一条发现。至少给一处，服务核实各处都属于本稿、指向同一件事。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectionSource {
+    pub mark: Option<MarkId>,
+    pub finding: Option<FindingId>,
+    pub conflict: Option<String>,
+}
+
+/// 只追加。结果不明时按 id 查列表，不自动重发。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectArchive {
+    pub manuscript: ManuscriptId,
+    /// 编辑看到的发现分区版本。
+    pub base: DataVersion,
+    pub id: CorrectionId,
+    pub source: CorrectionSource,
+    pub reason: String,
+    pub decision: ArchiveDecision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CorrectionReceipt {
+    pub id: CorrectionId,
+    pub recorded: ArchiveDecision,
+    pub can_undo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UndoCorrection {
+    pub manuscript: ManuscriptId,
+    pub base: DataVersion,
+    pub id: CorrectionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadArchiveCorrections {
+    pub manuscript: ManuscriptId,
+    pub after: Option<Cursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ArchiveCorrection {
+    pub receipt: CorrectionReceipt,
+    pub source: CorrectionSource,
+    pub reason: String,
+    pub at: i64,
+    pub undone: bool,
 }

@@ -301,6 +301,8 @@ fn home_of(
         WriteOp::DecideClaims(asked) => asked.manuscript,
         WriteOp::ChangeConversation(asked) => asked.manuscript,
         WriteOp::SettleProposals(asked) => asked.manuscript,
+        WriteOp::ConfirmOrders(asked) => asked.manuscript,
+        WriteOp::UndoCorrection(asked) => asked.manuscript,
         WriteOp::AllowSearch(asked) => asked.manuscript,
     };
     if let Some(book) = homes.get(&manuscript) {
@@ -388,6 +390,8 @@ fn change(write: &mut Write<'_>, op: &WriteOp, trial: &Trial) -> Result<(), Serv
         WriteOp::SwitchUpkeep(asked) => r4::upkeep::switch(write, asked),
         WriteOp::ChangeConversation(asked) => r4::workspace::change(write, asked),
         WriteOp::SettleProposals(asked) => r4::workspace::settle(write, asked),
+        WriteOp::ConfirmOrders(asked) => r4::workspace::confirm_orders(write, asked),
+        WriteOp::UndoCorrection(asked) => r4::review::undo_correction(write, asked),
         WriteOp::AllowSearch(asked) => r4::workspace::allow_search(write, asked),
     }
 }

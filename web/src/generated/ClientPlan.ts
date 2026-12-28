@@ -17,7 +17,19 @@ from: string,
 /**
  * 会执行的命令，照样列给编辑看。
  */
-command: string, to_version: string | null, 
+command: string, to_version: string | null, install_location: string | null, 
+/**
+ * 新版尚未实测。
+ */
+untested: boolean, 
+/**
+ * 当前渠道还没有官方的最新版。
+ */
+channel_lags: boolean, 
+/**
+ * 仅供编辑自行切换到更快的渠道，不能交给安装器执行。
+ */
+switch_command: string | null, 
 /**
  * AI7 能不能替编辑做。不能的照 `by_hand` 自己做。
  */

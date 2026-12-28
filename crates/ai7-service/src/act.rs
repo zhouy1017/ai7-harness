@@ -306,6 +306,15 @@ impl Acts {
                 }
             }
 
+            ActOp::CorrectArchive(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let work =
+                    move || r4::review::correct(&books, &request).map(ActData::CorrectArchive);
+                return self.short(id, work).await;
+            }
             ActOp::PrepareDelivery(request) => {
                 let work = move |job: &mut Job| {
                     r4::delivery::prepare(job, &request).map(ActData::PrepareDelivery)

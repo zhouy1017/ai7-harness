@@ -707,6 +707,20 @@ fn norm(at: usize, of: LayerOf) -> Norm {
         behind: Behind {
             skills: 1,
             books: 2,
+            affected_skills: vec![SchemeSkill {
+                name: text("close-check"),
+                version: 3,
+            }],
+            affected_books: vec![
+                AffectedBook {
+                    book: n(7),
+                    title: text("渡口"),
+                },
+                AffectedBook {
+                    book: n(8),
+                    title: text("山路"),
+                },
+            ],
         },
         at: NOON,
     }
@@ -810,6 +824,21 @@ fn material(at: usize, kind: MaterialKind) -> Material {
         characters: 42_000,
         chunks: 60,
         translated: 0,
+        stripped: if kind == MaterialKind::Pdf {
+            vec![StrippedPage {
+                page: 12,
+                header: some("渡口篇"),
+                footer: some("第 12 页"),
+                hidden: some("页边有 3 个不可见字。"),
+            }]
+        } else {
+            vec![]
+        },
+        ocr_pages: if kind == MaterialKind::Pdf {
+            vec![12]
+        } else {
+            vec![]
+        },
         not_read: vec![],
         added_at: NOON,
     }
@@ -837,6 +866,7 @@ fn material_text() -> Vec<MaterialChunk> {
     let chunk = |place, translation| MaterialChunk {
         place,
         heading: some("The Ferry"),
+        ocr_pages: vec![12],
         located: some("第 12 页"),
         text: text("The ferry crossed at dawn."),
         translation,
@@ -1557,6 +1587,7 @@ fn client(client: ClientName, title: &str) -> ClientNow {
         client,
         title: title.into(),
         version: found.then(|| text("2.1.0")),
+        install_location: found.then(|| text("应用程序目录")),
         installed_by: found.then_some(InstalledBy::Official),
         newest: found.then(|| text("2.2.0")),
         logins: match client {
@@ -1591,6 +1622,11 @@ fn client_plan(action: PlanAction, can_run: bool) -> ClientPlan {
         from: text("从官方网站下载"),
         command: text("winget install --id Example.Client --exact"),
         to_version: some("2.2.0"),
+        install_location: some("应用程序目录"),
+        untested: action == PlanAction::Upgrade,
+        channel_lags: action == PlanAction::Upgrade,
+        switch_command: (action == PlanAction::Upgrade)
+            .then(|| text("example-client channel stable")),
         can_run,
         by_hand: (!can_run).then(|| text("在终端里自己运行上面那一行。")),
     }
@@ -1790,6 +1826,17 @@ fn turns() -> Vec<Turn> {
                     },
                 ],
             },
+            TurnBody::ConfirmOrders {
+                orders: vec![OrderKey(text("compare-7"))],
+                summary: text("核对第二章和第七章的年份。"),
+                sending: vec![SentContent {
+                    kind: ContentKind::Manuscript,
+                    characters: 240,
+                }],
+                routes: tiers(),
+                others: vec![route("sample-other")],
+                confirmed: false,
+            },
             TurnBody::Stopped {
                 why: Some(GapWhy::NoProgress {}),
             },
@@ -1833,11 +1880,54 @@ fn proposals() -> Vec<Proposal> {
     all
 }
 
+fn corrections() -> Vec<ArchiveCorrection> {
+    use ai7_protocol::work::archive::MentionKey;
+    let first = MentionKey {
+        chapter: n(10),
+        number: 1,
+    };
+    let second = MentionKey {
+        chapter: n(11),
+        number: 2,
+    };
+    [
+        (
+            ArchiveDecision::SamePerson { first, second },
+            "船主和老周是同一个人。",
+        ),
+        (
+            ArchiveDecision::DifferentPeople { first, second },
+            "同姓的两个人。",
+        ),
+        (ArchiveDecision::ReasonOnly {}, "这里说的是回忆。"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(at, (recorded, reason))| ArchiveCorrection {
+        receipt: CorrectionReceipt {
+            id: n(0x9c01 + at),
+            recorded,
+            can_undo: at != 1,
+        },
+        source: CorrectionSource {
+            mark: Some(n(31)),
+            finding: Some(n(32)),
+            conflict: some("ferry"),
+        },
+        reason: text(reason),
+        at: NOON - i64::from(count(at)),
+        undone: at == 1,
+    })
+    .collect()
+}
+
 /// 读操作的样例应答：哪一份，和它的内容。名字不和第三阶段的重。
 pub fn read_replies() -> Vec<(&'static str, ReadData)> {
     use ReadData as R;
     let nothing: BookId = n(7);
     let mut all = vec![
+        ("every_kind", R::ArchiveCorrections(page(corrections()))),
+        ("empty", R::ArchiveCorrections(page(vec![]))),
         ("fourth_stage", R::Tasks(page(new_kinds()))),
         ("fourth_stage", R::Task(Box::new(new_products()))),
         ("fourth_stage", R::Documents(page(new_documents()))),
@@ -1942,6 +2032,7 @@ pub fn read_replies() -> Vec<(&'static str, ReadData)> {
                         place: 3,
                         located: some("第 12 页"),
                         text: text("渡口距县城十三里。"),
+                        ocr_pages: vec![12],
                         in_translation,
                     })
                     .to_vec(),
@@ -2313,6 +2404,10 @@ pub fn act_replies() -> Vec<(&'static str, ActData)> {
         result,
     };
     vec![
+        (
+            "same_person",
+            A::CorrectArchive(corrections().remove(0).receipt),
+        ),
         ("some", A::PrepareDelivery(package(2))),
         (
             "some",
@@ -2404,6 +2499,8 @@ pub fn act_replies() -> Vec<(&'static str, ActData)> {
                     efforts: texts(&["high"]),
                     tool_loop: true,
                     web_search: false,
+                    min_client_version: None,
+                    upgrade_hint: None,
                     legacy: false,
                 }],
                 skipped: 1,

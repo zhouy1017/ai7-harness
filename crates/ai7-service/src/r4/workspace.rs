@@ -3,9 +3,9 @@
 use ai7_protocol::{
     error::ServiceError,
     ops::workspace::{
-        AllowSearch, ChangeConversation, Conversation, FolderNow, Proposal, ReadConversations,
-        ReadFolders, ReadProposals, ReadTurns, ReadWorkFile, ReadWorkFiles, SettleProposals, Turn,
-        WorkFile, WorkFileText,
+        AllowSearch, ChangeConversation, ConfirmOrders, Conversation, FolderNow, Proposal,
+        ReadConversations, ReadFolders, ReadProposals, ReadTurns, ReadWorkFile, ReadWorkFiles,
+        SettleProposals, Turn, WorkFile, WorkFileText,
     },
     page::Page,
 };
@@ -48,5 +48,9 @@ pub(crate) fn settle(_: &mut Write<'_>, _: &SettleProposals) -> Result<(), Servi
 }
 
 pub(crate) fn allow_search(_: &mut Write<'_>, _: &AllowSearch) -> Result<(), ServiceError> {
+    stub()
+}
+
+pub(crate) fn confirm_orders(_: &mut Write<'_>, _: &ConfirmOrders) -> Result<(), ServiceError> {
     stub()
 }

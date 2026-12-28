@@ -390,6 +390,17 @@ fn many_tasks(from: usize, how_many: usize) -> Vec<TaskSummary> {
 
 pub fn detail(summary: TaskSummary) -> TaskDetail {
     TaskDetail {
+        scheme: (summary.kind == TaskKind::Review).then(|| Scheme {
+            id: n(61),
+            name: "旧籍整理".into(),
+            version: 2,
+            built_in: false,
+            skills: vec![SchemeSkill {
+                name: "close-check".into(),
+                version: 3,
+            }],
+            routes: tiers(),
+        }),
         summary,
         round: n(25),
         version: n(11),
@@ -1614,6 +1625,8 @@ fn providers() -> Providers {
         tool_loop: true,
         web_search: true,
         legacy,
+        min_client_version: None,
+        upgrade_hint: None,
     };
     let provider = Provider {
         id: "sample-metered".into(),
@@ -1655,6 +1668,8 @@ fn providers() -> Providers {
                     efforts: vec![],
                     tool_loop: false,
                     web_search: false,
+                    min_client_version: Some("2.2.0".into()),
+                    upgrade_hint: Some("请先把客户端升级到 2.2.0。".into()),
                     ..model("sample-large", false)
                 }],
                 ..provider.clone()

@@ -11,7 +11,7 @@ title: string,
 /**
  * 空的是没有找到。
  */
-version: string | null, installed_by: InstalledBy | null, 
+version: string | null, installed_by: InstalledBy | null, install_location: string | null, 
 /**
  * 有更新的版本。没有查过、查不到是空的。
  */

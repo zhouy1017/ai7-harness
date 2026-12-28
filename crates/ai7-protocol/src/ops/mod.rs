@@ -200,6 +200,7 @@ operations! {
         "skills.drafts" SkillDrafts(skills::ReadSkillDrafts),
         "skills.draft" SkillDraft(skills::ReadSkillDraft),
         "review.scheme_issues" SchemeIssues(review::ReadSchemeIssues),
+        "review.corrections" ArchiveCorrections(review::ReadArchiveCorrections),
 
         // 学习、对照、升级卡。
         "learning.state" Learning,
@@ -371,6 +372,7 @@ results! {
         "skills.drafts" SkillDrafts(Page<skills::SkillDraftSummary>),
         "skills.draft" SkillDraft(Box<skills::SkillDraft>),
         "review.scheme_issues" SchemeIssues(review::SchemeIssues),
+        "review.corrections" ArchiveCorrections(Page<review::ArchiveCorrection>),
 
         "learning.state" Learning(learning::LearningNow),
         "learning.suggestions" Suggestions(Page<learning::Suggestion>),
@@ -492,6 +494,7 @@ operations! {
         "skills.keep" KeepSkill(skills::KeepSkill),
         "skills.set_use" SetSkillUse(skills::SetSkillUse),
         "skills.change" ChangeSkill(skills::ChangeSkill),
+        "review.undo_correction" UndoCorrection(review::UndoCorrection),
         "review.save_scheme" SaveScheme(review::SaveScheme),
         "review.remove_scheme" RemoveScheme(review::RemoveScheme),
 
@@ -521,6 +524,7 @@ operations! {
         "workspace.change" ChangeConversation(workspace::ChangeConversation),
         /// 同意的成为稿件上的标记，接受还是在标记上做。
         "workspace.settle" SettleProposals(workspace::SettleProposals),
+        "workspace.confirm_orders" ConfirmOrders(workspace::ConfirmOrders),
         "workspace.allow_search" AllowSearch(workspace::AllowSearch),
     }
 }
@@ -532,6 +536,7 @@ operations! {
     /// 做完才回话。没等到回话时，先查现在的状态，再决定要不要重来。页面刷新以后没等到的回话，
     /// 在 [`system::SystemStatus::operations`] 里。
     ActOp {
+        "review.correct" CorrectArchive(review::CorrectArchive),
         /// 新建一本书。同一个书号再来一次，只有一本。
         "library.create_book" CreateBook(library::CreateBook),
 
@@ -641,6 +646,7 @@ results! {
         "legacy.preview" LegacyPreview(legacy::LegacyPreview),
         "legacy.import" LegacyImport(legacy::LegacyReport),
 
+        "review.correct" CorrectArchive(review::CorrectionReceipt),
         "documents.export" ExportDocument,
         "settings.test" TestConnection(settings::ConnectionReport),
 
