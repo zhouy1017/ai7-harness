@@ -499,6 +499,22 @@ fn local_check_and_recheck_keep_their_own_places() {
     let left = remaining(&book, &done, &Work::default()).todo;
     assert_eq!(left.local_check, [all[1], all[2]]);
     assert_eq!(left.recheck, [all[0], all[1]]);
+    // 两样要做的章不一样时，各减各的。
+    let left = remaining(&filled, &Work::default(), &Work::default()).todo;
+    assert_eq!(left.local_check, [all[0]]);
+    assert_eq!(left.recheck, [all[2]]);
+    // 结果不明的也是各归各的：本地检查不明的和复审不明的是不同的章。
+    let unknown = Work {
+        local_check: vec![all[0]],
+        recheck: vec![all[1]],
+        ..Work::default()
+    };
+    let left = remaining(&book, &Work::default(), &unknown);
+    assert_eq!(left.todo.local_check, [all[1], all[2]]);
+    assert_eq!(left.todo.recheck, [all[0], all[2]]);
+    assert_eq!(left.held.local_check, [all[0]]);
+    assert_eq!(left.held.recheck, [all[1]]);
+    assert!(left.held.confirm_unknown);
 }
 
 #[test]
@@ -777,6 +793,59 @@ fn a_gap_in_the_middle_of_a_paragraph_is_read_from_end_to_end_and_no_further() {
         own: vec![at(100, 300), at(200, 400), at(100, 300)],
     };
     assert_eq!(sent(&long, &[twice.clone(), twice]), [at(100, 400)]);
+    // 清单不按先后给，或者一处包着另一处，一个字也不少读。
+    let listed = |own| Reading {
+        chapter: None,
+        mode: ReadingMode::Full,
+        own,
+    };
+    let backwards = listed(vec![at(300, 400), at(100, 200)]);
+    assert_eq!(sent(&long, &[backwards]), [at(100, 200), at(300, 400)]);
+    let nested = listed(vec![at(100, 400), at(200, 300)]);
+    assert_eq!(sent(&long, &[nested]), [at(100, 400)]);
+}
+
+#[test]
+fn two_missing_windows_apart_leave_the_one_between_alone() {
+    let long = long();
+    let whole = Reading {
+        chapter: None,
+        mode: ReadingMode::Full,
+        own: Vec::new(),
+    };
+    let listed = by_window(&[whole], &long.windows);
+    let missing = [listed[0].clone(), listed[2].clone()];
+    // 第一、三窗各是一处。
+    let ends = |one: &Reading| Position {
+        end: one.own.last().unwrap().end,
+        ..one.own[0]
+    };
+    let wanted = [ends(&missing[0]), ends(&missing[1])];
+    assert!(wanted[0].end < wanted[1].start);
+
+    // 续审按清单补、补查按缺口补，发的都正好是这两处：窗口窄的和一窗装得下的一样。
+    let gaps = wanted.map(|at| {
+        long_read(
+            CoverageState::Unchecked,
+            vec![span((0, at.start), (0, at.end))],
+        )
+    });
+    let filled = fill(&long, &gaps, None, false);
+    assert_eq!(filled.reading[0].own, wanted);
+    let mut view = long.draft.view();
+    view[0].id = None;
+    for reading in [&missing[..], &filled.reading] {
+        for output in [10_000, 128_000] {
+            let windows =
+                plan_reading(&view, reading, limits(output), Calibration::default()).unwrap();
+            let out: Vec<_> = windows
+                .iter()
+                .flat_map(|window| &window.parts)
+                .flat_map(|part| part.own.clone())
+                .collect();
+            assert_eq!(out, wanted);
+        }
+    }
 }
 
 #[test]
