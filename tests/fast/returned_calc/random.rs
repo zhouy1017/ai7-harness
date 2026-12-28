@@ -114,6 +114,10 @@ struct Tally {
     /// 只加字的建议另数：没有原字可认，作者在旁边动过手的只能说不准。
     added: usize,
     added_missed: usize,
+    added_unsure: usize,
+    added_wrong: usize,
+    // 原段已删单列，余下按实际动作拆分漏认。
+    missed_by_action: [usize; 6],
     held: usize,
     held_missed: usize,
     revisions: usize,
@@ -684,7 +688,21 @@ fn one_case(seed: u64, tally: &mut Tally) {
         }
     }
 
+    // 从生成的建议取分母。每个标记恰好返回一次，不能少一个又重一个。
+    let mut expected_marks: HashSet<_> = marks
+        .iter()
+        .filter(|m| m.replacement.is_some())
+        .map(|m| m.id)
+        .collect();
+    tally.added += marks
+        .iter()
+        .filter(|m| m.replacement.is_some() && m.quote.is_empty())
+        .count();
     for response in &report.responses {
+        assert!(
+            expected_marks.remove(&response.mark),
+            "seed {seed} 重复或意外回应"
+        );
         let nth = marks
             .iter()
             .position(|one| one.id == response.mark)
@@ -693,7 +711,6 @@ fn one_case(seed: u64, tally: &mut Tally) {
         let gone = removed.contains(&mark.paragraph);
         let added = mark.quote.is_empty();
         tally.answers += usize::from(!added);
-        tally.added += usize::from(added);
         let right = match &response.answer {
             Answer::Unsure => {
                 // 只点了一半的、换过署名还挂着的，说不准就是对的。
@@ -703,6 +720,19 @@ fn one_case(seed: u64, tally: &mut Tally) {
                 ) || renamed && mark.action == Action::Leave;
                 tally.answers_missed += usize::from(!half && !added);
                 tally.added_missed += usize::from(!half && added);
+                tally.added_unsure += usize::from(added);
+                if !half && added {
+                    let group = match mark.action {
+                        _ if gone => 0,
+                        Action::Accept => 1,
+                        Action::Reject => 2,
+                        Action::Leave => 3,
+                        Action::Tracked => 4,
+                        Action::Modify => 5,
+                        _ => unreachable!(),
+                    };
+                    tally.missed_by_action[group] += 1;
+                }
                 true
             }
             Answer::Gone => gone,
@@ -724,6 +754,28 @@ fn one_case(seed: u64, tally: &mut Tally) {
                 !gone && (matches!(mark.action, Action::Modify | Action::Tracked) || retyped)
             }
         };
+        // 另写必须连圈住的字和坐标一起命中，不能只对上动作。
+        let right = right
+            && match &response.answer {
+                Answer::Other {
+                    was,
+                    suggested,
+                    now,
+                } if added => {
+                    was.is_empty()
+                        && Some(suggested) == mark.replacement.as_ref()
+                        && *now == text_of(&Bit::Spot(nth), &marks)
+                        && response.at.is_some_and(|at| {
+                            spots[nth].iter().any(|&(paragraph, start)| {
+                                laid_number[paragraph] == Some(at.paragraph)
+                                    && at.range.start == start
+                                    && at.range.end == start + utf16_len(now)
+                            })
+                        })
+                }
+                _ => true,
+            };
+        tally.added_wrong += usize::from(added && !right);
         if !right {
             let kind = match &response.answer {
                 Answer::Other { .. } => "Other",
@@ -748,6 +800,8 @@ fn one_case(seed: u64, tally: &mut Tally) {
             );
         }
     }
+
+    assert!(expected_marks.is_empty(), "seed {seed} 建议缺少回应");
 
     for carried in &report.held {
         let HeldId::Mark(id) = carried.id else {
@@ -840,6 +894,15 @@ fn ten_thousand_returned_manuscripts_are_never_matched_wrongly() {
     println!(
         "无锚空段及留锚空段合计 {}，同号异文列待对回 {}",
         tally.empty_paragraphs, tally.conflicts
+    );
+    println!(
+        "INSERTIONS synthetic {} {} {} {} {} missed[deleted,accept,reject,leave,tracked,modify]={:?}",
+        tally.added,
+        tally.added - tally.added_unsure - tally.added_wrong,
+        tally.added_unsure,
+        tally.added_wrong,
+        tally.text_errors.len(),
+        tally.missed_by_action
     );
     let few: Vec<_> = tally.text_errors.iter().take(8).collect();
     let shown: Vec<_> = tally.wrong.iter().take(15).collect();

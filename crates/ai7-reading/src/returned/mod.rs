@@ -299,7 +299,7 @@ pub fn reconcile(input: &Input<'_>, draft: &Draft<'_>, pairing: &Pairing<'_>) ->
     let chapters = chapters::changes(input, &carry.new, pairing);
     let numbering = chapters::numbering(input.new_chapters);
     let comments = comments::fates(&carry, input.digest);
-    let (responses, revisions, held) = carry.settle(input.held, &comments);
+    let (responses, revisions, held) = carry.settle(input.held, &comments, input.digest);
     Report {
         chapters,
         numbering,

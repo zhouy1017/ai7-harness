@@ -69,6 +69,8 @@ pub struct Draft<'a> {
     pub(super) hunks: Vec<Hunk>,
     /// 第几条批注锚在哪里。跨段的取开头那一段。
     pub(super) anchors: Vec<Option<At>>,
+    /// 只有一对同段起止符。单点和跨段截断的位置不能证明圈定了哪些字。
+    pub(super) bounded: Vec<bool>,
     pending_revisions: Vec<usize>,
 }
 
@@ -1804,6 +1806,7 @@ impl<'a> Draft<'a> {
         }
 
         let mut anchors: Vec<Option<At>> = vec![None; document.comments.len()];
+        let mut bounded = vec![false; anchors.len()];
         let mut open: HashSet<usize> = HashSet::new();
         for (number, one) in laid.iter().enumerate() {
             for (at, anchor) in &one.anchors {
@@ -1825,18 +1828,26 @@ impl<'a> Draft<'a> {
                         });
                         if start {
                             open.insert(comment);
+                            bounded[comment] = true;
                         }
                     }
                     Some(place) if !start && open.remove(&comment) => {
+                        bounded[comment] &= place.paragraph == number
+                            && matches!(anchor, Anchor::CommentEnd(_))
+                            && at >= place.range.start;
                         let end = match place.paragraph == number {
                             true => at,
                             false => utf16_len(&laid[place.paragraph].text),
                         };
                         place.range = TextRange::new(place.range.start, end.max(place.range.start));
                     }
-                    Some(_) => {}
+                    Some(_) => bounded[comment] = false,
                 }
             }
+        }
+
+        for comment in open {
+            bounded[comment] = false;
         }
 
         let mut pending_revisions: Vec<usize> = found
@@ -1853,6 +1864,7 @@ impl<'a> Draft<'a> {
             laid,
             hunks: found,
             anchors,
+            bounded,
             pending_revisions,
         }
     }

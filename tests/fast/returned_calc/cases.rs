@@ -723,3 +723,472 @@ fn our_edited_comments_are_listed_not_taken_as_new() {
     assert_eq!(why(&fates(&report)[0]), Some(Why::TextChanged));
     assert_eq!(why(&fates(&report)[1]), Some(Why::LooksOurs));
 }
+
+#[test]
+fn insertion_requires_the_original_comment_around_the_new_words() {
+    use ai7_text::utf16_len;
+    for (left, right) in [
+        ("", HARBOR),
+        (BRIDGE, ""),
+        ("旧桥𠀀e\u{301}边", "升起了一片白雾。"),
+    ] {
+        let old = format!("{left}{right}");
+        let mut case = Case::new(&[&old]);
+        let mark = MarkId::random();
+        let sent = comment(826, EDITOR, "补时间〔42〕");
+        let mut row = suggested(mark, case.ids[0], &old, left.chars().count(), "", "已经");
+        row.comment = noted(mark, case.ids[0], &sent).comment;
+        case.ledger.push(row);
+        let typed = "刚才𠀀";
+        for piece in [t(typed), ins("作者", typed)] {
+            for (middle, proven) in [
+                (vec![Piece::Start(0), piece.clone(), Piece::End(0)], true),
+                (vec![piece.clone()], false),
+                (vec![Piece::Start(0), Piece::End(0), piece.clone()], false),
+                (vec![piece.clone(), Piece::Start(0), Piece::End(0)], false),
+                (vec![Piece::Start(0), piece.clone()], false),
+            ] {
+                let mut pieces = vec![t(left)];
+                pieces.extend(middle);
+                pieces.push(t(right));
+                let (report, text) = case.run(&document(&[pieces], vec![sent.clone()]));
+                assert_eq!(text, [format!("{left}{typed}{right}")]);
+                let response = &report.responses[0];
+                if proven {
+                    assert!(
+                        matches!(&response.answer,Answer::Other{was,suggested,now} if was.is_empty() && suggested=="已经" && now==typed)
+                    );
+                    assert_eq!(
+                        response.at.unwrap().range,
+                        TextRange::new(utf16_len(left), utf16_len(left) + utf16_len(typed))
+                    );
+                } else {
+                    assert_eq!(response.answer, Answer::Unsure);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn one_inserted_span_cannot_answer_two_suggestions() {
+    let mut case = Case::new(&[BRIDGE]);
+    let mut comments = vec![];
+    for (id, proposal) in [(71, "还"), (72, "又")] {
+        let mark = MarkId::random();
+        let sent = comment(id, EDITOR, &format!("补字〔{id}〕"));
+        let mut row = suggested(mark, case.ids[0], BRIDGE, 8, "", proposal);
+        row.comment = noted(mark, case.ids[0], &sent).comment;
+        case.ledger.push(row);
+        comments.push(sent);
+    }
+    let pieces = vec![
+        t("石桥头的老樟树下"),
+        Piece::Start(0),
+        Piece::Start(1),
+        ins("作者", "曾经"),
+        Piece::End(1),
+        Piece::End(0),
+        t("摆着一张旧棋盘。"),
+    ];
+    let (report, text) = case.run(&document(&[pieces], comments));
+    assert_eq!(text, ["石桥头的老樟树下曾经摆着一张旧棋盘。"]);
+    assert!(
+        report
+            .responses
+            .iter()
+            .all(|r| r.answer == Answer::Unsure && r.at.is_none())
+    );
+}
+
+#[test]
+fn insertion_checks_both_sides_and_the_entire_anchor() {
+    let left = "院里的梨树";
+    let right = "开花了，正好赶上周末。";
+    let old = format!("{left}{right}");
+    let mut case = Case::new(&[&old]);
+    let sent = comment(801, EDITOR, "补时间〔37〕");
+    let mark = MarkId::random();
+    let mut row = suggested(mark, case.ids[0], &old, left.chars().count(), "", "开始");
+    row.comment = noted(mark, case.ids[0], &sent).comment;
+    case.ledger.push(row);
+    let run = |head: &str, middle: &str, tail: &str| {
+        let parts = vec![t(head), Piece::Start(0), t(middle), Piece::End(0), t(tail)];
+        let (report, text) = case.run(&document(&[parts], vec![sent.clone()]));
+        assert_eq!(text, [format!("{head}{middle}{tail}")]);
+        report.responses[0].answer.clone()
+    };
+    // 两边附近各改一处，紧贴插入点的两边仍能唯一核实。
+    for (middle, answer) in [
+        ("", Answer::Kept),
+        ("开始", Answer::Done),
+        (
+            "早已",
+            Answer::Other {
+                was: String::new(),
+                suggested: "开始".into(),
+                now: "早已".into(),
+            },
+        ),
+    ] {
+        assert_eq!(run("园中的梨树", middle, "开花啦，正好赶上周末。"), answer);
+    }
+    for (head, middle, tail) in [
+        (left, "开始开始", right),
+        (left, "早", "已开花了，正好赶上周末。"),
+        ("院里的梨树开花了，", "早已", "正好赶上周末。"),
+        ("院里的桃花", "早已", right),
+        (left, "早已", "结果了，正好赶上周末。"),
+    ] {
+        assert_eq!(run(head, middle, tail), Answer::Unsure);
+    }
+}
+
+#[test]
+fn insertion_without_a_unique_old_site_is_uncertain() {
+    for old in [
+        "",
+        "甲乙丙丁甲乙丙丁甲乙丙丁甲乙丙丁甲乙丙丁甲乙丙丁甲乙丙丁甲乙丙丁",
+    ] {
+        let mut case = Case::new(&[old]);
+        let sent = comment(941, EDITOR, "补字〔125〕");
+        let mark = MarkId::random();
+        let from = old.chars().count() / 2;
+        let mut row = suggested(mark, case.ids[0], old, from, "", "再");
+        row.comment = noted(mark, case.ids[0], &sent).comment;
+        case.ledger.push(row);
+        let (head, tail) = old.split_at(old.len() / 2);
+        let parts = vec![t(head), Piece::Start(0), t("又"), Piece::End(0), t(tail)];
+        let (report, text) = case.run(&document(&[parts], vec![sent]));
+        assert_eq!(text, [format!("{head}又{tail}")]);
+        assert_eq!(report.responses[0].answer, Answer::Unsure);
+    }
+}
+
+#[test]
+fn insertion_conflict_between_spelling_and_the_other_anchor() {
+    let mut case = Case::new(&[BRIDGE]);
+    let mut comments = vec![];
+    for (id, word) in [(211, "还"), (212, "又")] {
+        let mark = MarkId::random();
+        let sent = comment(id, EDITOR, &format!("补字〔{id}〕"));
+        let mut row = suggested(mark, case.ids[0], BRIDGE, 8, "", word);
+        row.comment = noted(mark, case.ids[0], &sent).comment;
+        case.ledger.push(row);
+        comments.push(sent);
+    }
+    for (empty, word) in [(0, "还"), (1, "又")] {
+        let other = 1 - empty;
+        let parts = vec![
+            t("石桥头的老樟树下"),
+            Piece::Start(empty),
+            Piece::End(empty),
+            Piece::Start(other),
+            t(word),
+            Piece::End(other),
+            t("摆着一张旧棋盘。"),
+        ];
+        let (report, text) = case.run(&document(&[parts], comments.clone()));
+        assert_eq!(text, [format!("石桥头的老樟树下{word}摆着一张旧棋盘。")]);
+        assert_eq!(report.responses.len(), 2);
+        assert!(
+            report
+                .responses
+                .iter()
+                .all(|r| r.answer == Answer::Unsure && r.at.is_none())
+        );
+    }
+}
+
+#[test]
+fn insertion_conflict_missing_context_inside_a_paragraph() {
+    let mark = MarkId::random();
+    let sent = comment(863, EDITOR, "补字〔86〕");
+    for missing_left in [true, false] {
+        let mut case = Case::new(&[BRIDGE]);
+        let mut row = suggested(mark, case.ids[0], BRIDGE, 8, "", "还");
+        row.comment = noted(mark, case.ids[0], &sent).comment;
+        if missing_left {
+            row.before.clear()
+        } else {
+            row.after.clear()
+        }
+        case.ledger.push(row);
+        for word in ["曾经", "还", ""] {
+            let parts = vec![
+                t("石桥头的老樟树下"),
+                Piece::Start(0),
+                t(word),
+                Piece::End(0),
+                t("摆着一张旧棋盘。"),
+            ];
+            let (report, text) = case.run(&document(&[parts], vec![sent.clone()]));
+            assert_eq!(text, [format!("石桥头的老樟树下{word}摆着一张旧棋盘。")]);
+            assert!(
+                matches!(report.responses.as_slice(),[r] if r.mark==mark && r.answer==Answer::Unsure && r.at.is_none())
+            );
+        }
+    }
+}
+
+#[test]
+fn insertion_ownership_checks_intersections_but_not_touching_ends() {
+    let mut case = Case::new(&[BRIDGE]);
+    let comments = vec![
+        comment(612, EDITOR, "补字〔612〕"),
+        comment(613, EDITOR, "核实〔613〕"),
+    ];
+    let mark = MarkId::random();
+    let mut row = suggested(mark, case.ids[0], BRIDGE, 8, "", "还");
+    row.comment = noted(mark, case.ids[0], &comments[0]).comment;
+    case.ledger.push(row);
+    case.ledger
+        .push(noted(MarkId::random(), case.ids[0], &comments[1]));
+    for (middle, overlap) in [
+        (
+            vec![
+                Piece::Start(0),
+                t("多年"),
+                Piece::Start(1),
+                t("以前"),
+                Piece::End(0),
+                t("摆着"),
+                Piece::End(1),
+            ],
+            true,
+        ),
+        (
+            vec![
+                Piece::Start(0),
+                t("多"),
+                Piece::Start(1),
+                t("年以"),
+                Piece::End(1),
+                t("前"),
+                Piece::End(0),
+                t("摆着"),
+            ],
+            true,
+        ),
+        (
+            vec![
+                Piece::Start(0),
+                t("多年以前"),
+                Piece::End(0),
+                Piece::Start(1),
+                t("摆着"),
+                Piece::End(1),
+            ],
+            false,
+        ),
+    ] {
+        let mut parts = vec![t("石桥头的老樟树下")];
+        parts.extend(middle);
+        parts.push(t("一张旧棋盘。"));
+        let (report, text) = case.run(&document(&[parts], comments.clone()));
+        assert_eq!(text, ["石桥头的老樟树下多年以前摆着一张旧棋盘。"]);
+        let answer = &report.responses[0].answer;
+        if overlap {
+            assert_eq!(answer, &Answer::Unsure)
+        } else {
+            assert!(matches!(answer,Answer::Other{now,..} if now=="多年以前"))
+        }
+    }
+}
+
+#[test]
+fn insertion_ownership_rejects_two_local_matches_using_the_same_letters() {
+    let old = "一排整齐的书柜abcXYZ，另abcpqXYZ，后面是书桌。";
+    let new = "一排整齐的书柜abcpqrsXYZ，另处已经搬走，后面是书桌。";
+    let mut case = Case::new(&[old]);
+    for (context, word) in [("abc", "pqrs"), ("abcpq", "rs")] {
+        let from = old.split_once(context).unwrap().0.chars().count() + context.len();
+        case.ledger.push(suggested(
+            MarkId::random(),
+            case.ids[0],
+            old,
+            from,
+            "",
+            word,
+        ));
+    }
+    let (report, text) = case.run(&document(&[vec![t(new)]], vec![]));
+    assert_eq!(text, [new]);
+    assert_eq!(report.responses.len(), 2);
+    assert!(
+        report
+            .responses
+            .iter()
+            .all(|r| r.answer == Answer::Unsure && r.at.is_none())
+    );
+}
+
+#[test]
+fn insertion_ownership_without_a_matched_comment_uses_only_text() {
+    let mut case = Case::new(&[BRIDGE]);
+    let sent = comment(800, EDITOR, "补字〔16〕");
+    let mark = MarkId::random();
+    let mut row = suggested(mark, case.ids[0], BRIDGE, 8, "", "还");
+    row.comment = noted(mark, case.ids[0], &sent).comment;
+    case.ledger.push(row);
+    for (word, answer) in [
+        ("还", Answer::Done),
+        ("", Answer::Kept),
+        ("曾经", Answer::Unsure),
+    ] {
+        let new = format!("石桥头的老樟树下{word}摆着一张旧棋盘。");
+        for comments in [vec![], vec![comment(800, EDITOR, "另一个问题〔16〕")]] {
+            let (report, text) = case.run(&document(&[vec![t(&new)]], comments));
+            assert_eq!(text, [new.as_str()]);
+            assert_eq!(report.responses[0].answer, answer);
+        }
+    }
+}
+
+#[test]
+fn unanchored_local_spelling_must_not_ignore_a_distant_rival() {
+    let old = format!("{BRIDGE}{HARBOR}{SCHOOL}");
+    let mut case = Case::new(&[&old]);
+    case.ledger
+        .push(suggested(MarkId::random(), case.ids[0], &old, 8, "", "还"));
+    let done = "石桥头的老樟树下还摆着一张旧棋盘。";
+    // 相隔超过局部拼法的查找距离，导出账的两侧上下文在两处都完整。
+    let tail = HARBOR;
+    for (first, last) in [(BRIDGE, done), (done, BRIDGE), (done, done)] {
+        let new = format!("{first}{HARBOR}{last}{tail}");
+        let (report, text) = case.run(&document(&[vec![t(&new)]], vec![]));
+        assert_eq!(text, [new]);
+        assert_eq!(report.responses[0].answer, Answer::Unsure);
+        assert!(report.responses[0].at.is_none());
+    }
+}
+
+#[test]
+fn two_disjoint_insertions_at_one_point_can_be_spelled_together() {
+    let mut case = Case::new(&[BRIDGE]);
+    let mut comments = vec![];
+    let mut parts = vec![t("石桥头的老樟树下")];
+    for (i, word) in ["先前", "还"].into_iter().enumerate() {
+        let mark = MarkId::random();
+        let sent = comment(415 + i as u32, EDITOR, &format!("补字〔{i}〕"));
+        let mut row = suggested(mark, case.ids[0], BRIDGE, 8, "", word);
+        row.comment = noted(mark, case.ids[0], &sent).comment;
+        case.ledger.push(row);
+        comments.push(sent);
+        parts.extend([Piece::Start(i), t(word), Piece::End(i)]);
+    }
+    parts.push(t("摆着一张旧棋盘。"));
+    let (report, text) = case.run(&document(&[parts], comments));
+    assert_eq!(text, ["石桥头的老樟树下先前还摆着一张旧棋盘。"]);
+    assert_eq!(report.responses.len(), 2);
+    assert!(report.responses.iter().all(|r| r.answer == Answer::Done));
+    assert_eq!(
+        report.responses[0].at.unwrap().range.end,
+        report.responses[1].at.unwrap().range.start
+    );
+}
+
+#[test]
+fn local_insertion_must_not_borrow_another_sites_spelling() {
+    for (prior, returned) in [
+        ("abcpqXYZ", "abcpqXYZ"),
+        ("abcXYZ", "abcXYZ"),
+        ("abcXYZ", "abcpqXYZ"),
+        ("abcMNXYZ", "abcpqXYZ"),
+        ("abcXYZ", "abcXYZ别"),
+    ] {
+        let old = format!("前文abcXYZ，另{prior}后文");
+        let new = format!("前文abc别XYZ，另{returned}后文");
+        let mut case = Case::new(&[&old]);
+        let mark = MarkId::random();
+        let sent = comment(906, EDITOR, "补充〔105〕");
+        let mut row = suggested(mark, case.ids[0], &old, 5, "", "pq");
+        row.comment = noted(mark, case.ids[0], &sent).comment;
+        case.ledger.push(row);
+        // 原批注丢失、同号异文、原批注被移到另一处，都不能证明原处照改或没改。
+        let other = if returned.contains("pq") { "pq" } else { "" };
+        let parts = vec![
+            t("前文abc别XYZ，另abc"),
+            Piece::Start(0),
+            t(other),
+            Piece::End(0),
+            t(&format!("{}后文", &returned[3 + other.len()..])),
+        ];
+        for doc in [
+            document(&[vec![t(&new)]], vec![]),
+            document(
+                std::slice::from_ref(&parts),
+                vec![comment(906, EDITOR, "异文〔105〕")],
+            ),
+            document(std::slice::from_ref(&parts), vec![sent.clone()]),
+        ] {
+            let (report, body) = case.run(&doc);
+            assert_eq!(body, [new.as_str()]);
+            assert!(
+                matches!(report.responses.as_slice(),[r] if r.mark==mark && r.answer==Answer::Unsure && r.at.is_none())
+            );
+        }
+    }
+}
+
+#[test]
+fn local_insertion_checks_a_repeated_neighbour_in_both_directions() {
+    for (old, new) in [
+        ("一二abcXYZabcXYZ结尾", "一二abc别XYZabcXYZ结尾"),
+        ("一二abcpqXYZabcXYZ结尾", "一二abcpqXYZabc别XYZ结尾"),
+        ("一二abcXYZabcXYZ结尾", "一二abcpqXYZabc别XYZ结尾"),
+    ] {
+        let from = if new.starts_with("一二abc别") {
+            5
+        } else {
+            old.rfind("XYZ").map(|i| old[..i].chars().count()).unwrap()
+        };
+        let mut case = Case::new(&[old]);
+        case.ledger.push(suggested(
+            MarkId::random(),
+            case.ids[0],
+            old,
+            from,
+            "",
+            "pq",
+        ));
+        let (report, body) = case.run(&document(&[vec![t(new)]], vec![]));
+        assert_eq!(body, [new]);
+        assert_eq!(report.responses[0].answer, Answer::Unsure);
+        assert_eq!(report.responses[0].at, None);
+    }
+}
+
+#[test]
+fn local_insertion_keeps_edges_when_only_distant_words_change() {
+    let old = format!("{BRIDGE}{HARBOR}{SCHOOL}");
+    for (left, right) in [
+        ("", old.as_str()),
+        (BRIDGE, &old[BRIDGE.len()..]),
+        (old.as_str(), ""),
+    ] {
+        let mut case = Case::new(&[&old]);
+        let from = left.chars().count();
+        case.ledger.push(suggested(
+            MarkId::random(),
+            case.ids[0],
+            &old,
+            from,
+            "",
+            "𠀀",
+        ));
+        for (word, answer) in [("𠀀", Answer::Done), ("", Answer::Kept)] {
+            let prefix = left.replace("起来修补", "赶去修补");
+            let suffix = right.replace("起来修补", "赶去修补");
+            let new = format!("{prefix}{word}{suffix}");
+            let (report, body) = case.run(&document(&[vec![t(&new)]], vec![]));
+            assert_eq!(body, [new]);
+            assert_eq!(report.responses[0].answer, answer);
+            let start = ai7_text::utf16_len(&prefix);
+            assert_eq!(
+                report.responses[0].at.unwrap().range,
+                TextRange::new(start, start + ai7_text::utf16_len(word))
+            );
+        }
+    }
+}
