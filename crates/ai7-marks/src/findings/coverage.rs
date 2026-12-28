@@ -158,11 +158,13 @@ fn account(connection: &Connection, manuscript: ManuscriptId) -> Result<Account,
         if !written && !matches!(stage, S::CloseCheck | S::Read | S::Reconcile) {
             continue;
         }
-        let volumes: Vec<&String> = rows
+        let mut volumes: Vec<&String> = rows
             .keys()
             .filter(|key| key.0 == stage && key.1 == U::Volume)
             .map(|key| &key.2)
             .collect();
+        // 从同一段到同一段的几卷按单位号排。后面几次排序都不打乱一样的，每次读次序相同。
+        volumes.sort_unstable();
         let (unit, items) = match stage {
             S::CrossCheck if !volumes.is_empty() => {
                 let mut covered = vec![false; ids.len()];
@@ -433,9 +435,12 @@ const PENDING: &str = concat!(
     " AND (f.low OR f.quote IS NULL OR f.fate = 'landed') ORDER BY f.id"
 );
 
+/// 从哪一段第几个字起，哪个阶段，到哪一段。
+type Order = (usize, u32, usize, usize);
+
 /// 清单里的一处，连同排在哪里。
 struct Listed {
-    order: (usize, u32, usize),
+    order: Order,
     gap: CoverageGap,
 }
 
@@ -449,13 +454,16 @@ fn stage_of(work: &str) -> CoverageStage {
     }
 }
 
-fn order_of(layout: &Layout, span: Option<&Span>, stage: CoverageStage) -> (usize, u32, usize) {
-    let (at, offset) = span.map_or((usize::MAX, 0), |span| {
-        let at = layout.at.get(&span.from.paragraph).copied();
-        (at.unwrap_or(usize::MAX), span.from.offset)
-    });
+fn order_of(layout: &Layout, span: Option<&Span>, stage: CoverageStage) -> Order {
+    let place = |spot: &Spot| layout.at.get(&spot.paragraph).copied();
     let stage = CoverageStage::ALL.iter().position(|one| *one == stage);
-    (at, offset, stage.unwrap_or_default())
+    (
+        span.and_then(|span| place(&span.from))
+            .unwrap_or(usize::MAX),
+        span.map_or(0, |span| span.from.offset),
+        stage.unwrap_or_default(),
+        span.and_then(|span| place(&span.to)).unwrap_or(usize::MAX),
+    )
 }
 
 fn span(paragraph: ParagraphId, start: u32, end: u32) -> Span {

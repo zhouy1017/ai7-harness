@@ -33,7 +33,7 @@ use crate::{AddMarks, Anchor, Kind, NewMark, Source};
 #[derive(Debug, Clone)]
 pub struct Batch {
     pub task: TaskId,
-    /// 哪一步找到的。
+    /// 哪一步找到的：`run_steps` 里的完整编号，带着任务号。
     pub step: String,
     pub work: WorkKind,
     /// 本地规则找到的没有。
@@ -177,6 +177,9 @@ const ADD_CHECK: &str = "INSERT INTO finding_checks (id, finding, verdict, reaso
          coalesce((SELECT max(at) FROM finding_checks WHERE finding = ?2), 0)))";
 
 /// 记下一次复审答复。漏答的由调用方记成 [`Recheck::Unsure`]。三种都留着，最后一次算数。
+///
+/// `step` 传 `run_steps` 里的完整编号，带着任务号的那个：重放只认步骤号和答复，不看任务。只传短名，另一个任务的
+/// 一样的答复会当成重放略过。
 pub fn check(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
@@ -270,9 +273,15 @@ fn add_fate(
 
 /// 记下一条发现去了哪里。和现在的一样就什么也不做。
 ///
+/// 去向和存盘点要在**同一次写入**里交：这里只和现在的去向比，不认早先记过的。分开交的，中途断了再重放，会把
+/// 早先的去向当成新的决定写回去。
+///
+/// 只能并进还留着的发现，并掉、舍弃、撤销了的不行，不然两条都看不到了。
+///
 /// 已经转成标记的只能撤销（稿件改动以后不成立），别的去向由编辑处置那条标记。撤销落过稿的那一条时，
 /// **调用方在同一次写入里**把它那条还没处置的标记删掉（[`MarkChange::Remove`](crate::MarkChange::Remove)）：
-/// 这里只记去向，不动标记。处置过的标记留着，这条发现重新成立、再 [`land`] 时认回它。
+/// 这里只记去向，不动标记。处置过的标记留着，这条发现重新成立、先 [`dispose`] 成 [`Disposal::Listed`] 再
+/// [`land`] 时认回它。
 pub fn dispose(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
@@ -306,7 +315,11 @@ pub fn dispose(
         ));
     }
     if let Disposal::Merged { into, .. } = disposal
-        && (*into == finding || stored(write, *into)?.0 == FindingFate::Merged)
+        && (*into == finding
+            || matches!(
+                stored(write, *into)?.0,
+                FindingFate::Merged | FindingFate::Dropped | FindingFate::Withdrawn
+            ))
     {
         return Err(refused("merge into a finding that is itself still there"));
     }
@@ -324,9 +337,11 @@ const MARK_OF: &str =
 
 /// 经核对和裁定、要落稿的，转成一条标记：有建议改法的是修改建议，别的是批注，说明用它的理由。
 ///
-/// 加标记和记去向在同一次写入里。落过的交回那一条（编辑删掉了也不再加）。撤销以后又成立的，原来那条
-/// 标记还在就认回它，删掉了的另加一条。没能定位的、复审说不用改的、
-/// 并掉和舍弃的落不了。稿件这期间改过、原文对不上的，标记照加，是待重定位的。
+/// 加标记和记去向在同一次写入里。落过的交回那一条（编辑删掉了也不再加）。没能定位的、复审说不用改的、
+/// 并掉和舍弃的都落不了。稿件这期间改过、原文对不上的，标记照加，是待重定位的。
+///
+/// 对仍处于 [`FindingFate::Withdrawn`] 的发现直接调用 `land` 会被拒绝。撤销后又成立的，先用 [`dispose`]
+/// 把去向改回 [`Disposal::Listed`]，再调用 `land`。原来的标记还在就认回它，删掉了的另加一条。
 pub fn land(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
@@ -446,6 +461,9 @@ pub fn land(
 /// 和它范围重叠的旧卷、旧整本在同一次写入里收掉，同一次交来的互相不收。分法是冻结那一版的，查的时候
 /// 稿件改了章次的也照记，和记完以后才改读出来一样：头尾有一章没有了、次序颠倒了的卷是“改动后未查”，
 /// 不收别的卷；因此重叠的也是。
+///
+/// 账上这一处已经照现在的文字记过、这次交来的说的却是别的文字，是旧结果晚到，不写，也不收别的行。一段没有
+/// 自己那一行的，看它那一章的整章结论。只比同一处：跨卷疑点换过分法的，早先分法的一卷晚到，照旧收掉和它重叠的。
 #[derive(Debug, Clone, Copy)]
 pub enum Unit<'a> {
     Paragraph {
@@ -504,6 +522,8 @@ struct Split {
     unit: String,
     /// 现在包哪几章。头尾有一章没有了、次序颠倒了的卷说不出来。
     span: Option<Range<usize>>,
+    /// 现在的文字。说不出包哪几章的没有。
+    now: Option<[u8; 32]>,
     /// 交来的文字和现在的对得上。
     fresh: bool,
 }
@@ -523,7 +543,7 @@ fn split_of(
         let (span, whole) = volume_span(ids, unit);
         whole.then_some(span)
     };
-    let fresh = span.as_ref().is_some_and(|span| {
+    let now = span.as_ref().map(|span| {
         let all: Vec<usize> = if kind == CoverageUnit::Manuscript {
             layout.everything()
         } else {
@@ -532,13 +552,14 @@ fn split_of(
             all.flat_map(|chapter| within[chapter].iter().copied())
                 .collect()
         };
-        content == layout.digest(&all)
+        layout.digest(&all)
     });
     Split {
         kind: name(&kind),
         unit: unit.to_owned(),
         span,
-        fresh,
+        now,
+        fresh: now == Some(content),
     }
 }
 
@@ -578,6 +599,30 @@ fn retire_splits(
     Ok(gone)
 }
 
+const WRITTEN: &str =
+    "SELECT content FROM coverage WHERE stage = ?1 AND unit_kind = ?2 AND unit = ?3";
+
+/// 账上这一处照的是不是 `now` 这份文字。没有这一行就是空的。
+fn written_for(
+    write: &Write<'_>,
+    stage: CoverageStage,
+    kind: CoverageUnit,
+    unit: &str,
+    now: [u8; 32],
+) -> Result<Option<bool>, ServiceError> {
+    write
+        .prepare_cached(WRITTEN)
+        .and_then(|mut query| {
+            query
+                .query_row([&name(&stage), &name(&kind), unit], |row| {
+                    row.get::<_, Vec<u8>>(0)
+                })
+                .optional()
+        })
+        .map(|content| content.map(|content| content == now))
+        .map_err(not_written)
+}
+
 // 同一份文字查成过的，后来一次没查成不抹掉它。一样的不重写。
 const COVER: &str =
     "INSERT INTO coverage (stage, unit_kind, unit, chapter, state, content, why, task)
@@ -590,7 +635,8 @@ const COVER: &str =
          AND NOT (state IN ('checked', 'updated') AND content = excluded.content
              AND excluded.state IN ('unchecked', 'refused', 'unknown', 'not_read_whole'))";
 
-/// 记查过哪里。已经删掉的段不记。“改动后未查”不用记，读的时候照文字算。
+/// 记查过哪里。已经删掉的段不记，晚到的旧结果不盖掉照现在的文字记的（见 [`Unit`]）。“改动后未查”不用记，
+/// 读的时候照文字算。
 pub fn cover(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
@@ -655,11 +701,30 @@ pub fn cover(
             .why
             .as_ref()
             .map(|why| serde_json::to_string(why).expect("原因都能写成 JSON"));
+        let split = matches!(kind, CoverageUnit::Volume | CoverageUnit::Manuscript)
+            .then(|| split_of(&layout, &within, &ids, kind, &unit, content));
+        let now = match one.unit {
+            Unit::Paragraph { id, .. } => layout.get(id).map(|there| digest_of(&there.text)),
+            Unit::Chapter { chapter, .. } => within.get(&chapter).map(|all| layout.digest(all)),
+            Unit::Volume { .. } | Unit::Manuscript { .. } => split.as_ref().and_then(|s| s.now),
+        };
+        let mut late = false;
+        if let Some(now) = now.filter(|now| *now != content) {
+            let mut standing = written_for(write, one.stage, kind, &unit, now)?;
+            // 没有自己那一行的段读的是整章的结论。
+            if let (None, Unit::Paragraph { id, .. }) = (standing, one.unit)
+                && let Some(chapter) = layout.get(id).map(|there| there.chapter)
+            {
+                let now = layout.digest(&within[&chapter]);
+                let (kind, unit) = (CoverageUnit::Chapter, chapter_id(chapter));
+                standing = written_for(write, one.stage, kind, &unit, now)?;
+            }
+            late = standing == Some(true);
+        }
         if one.stage == CoverageStage::CrossCheck
-            && matches!(kind, CoverageUnit::Volume | CoverageUnit::Manuscript)
+            && let Some(mut split) = split
         {
             // 头尾对不上了的卷照记，账上才看得见它改过；它说不出包哪几章，不收别的卷。
-            let split = split_of(&layout, &within, &ids, kind, &unit, content);
             // 两卷的文字都是现在的还重叠，是调用方分错了；因为稿件后来改了章次才重叠的不算。
             let clashes = |other: &Split| {
                 let both = other.span.as_ref().zip(split.span.as_ref());
@@ -668,7 +733,14 @@ pub fn cover(
             if split.fresh && splits.iter().any(clashes) {
                 return Err(refused("volumes do not share a chapter"));
             }
+            if late {
+                // 没有写的不收别的卷；账上它那一行留着，这次交来的别的卷也不收它。
+                split.span = None;
+            }
             splits.push(split);
+        }
+        if late {
+            continue;
         }
         let concluded = !matches!(
             one.state,
@@ -680,7 +752,7 @@ pub fn cover(
         if let Unit::Chapter { chapter, .. } = one.unit
             && concluded
             && let Some(all) = within.get(&chapter)
-            && content == layout.digest(all)
+            && now == Some(content)
         {
             for id in all.iter().map(|at| layout.paragraphs[*at].id) {
                 if !named.contains(&(one.stage, id)) {
@@ -714,5 +786,5 @@ pub fn cover(
 
 #[cfg(test)]
 pub(super) const LOOKUPS: &[&str] = &[
-    SAME_CHECK, ADD_CHECK, NOW, ADD_FATE, TO_LAND, MARK_OF, SPLITS, RETIRE, COVER,
+    SAME_CHECK, ADD_CHECK, NOW, ADD_FATE, TO_LAND, MARK_OF, SPLITS, RETIRE, WRITTEN, COVER,
 ];

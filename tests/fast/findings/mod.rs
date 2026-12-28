@@ -560,6 +560,62 @@ fn replaying_the_same_results_adds_nothing() {
 }
 
 #[test]
+fn replaying_answers_fates_and_marks_adds_nothing() {
+    let desk = Desk::new();
+    let ids = desk.record(vec![desk.typo(), desk.plot()]);
+    let replay = || {
+        desk.check(ids[0], Recheck::Change);
+        let into = ids[0];
+        desk.dispose(ids[1], Disposal::Merged { into, reason: None })
+            .unwrap();
+        desk.land(ids[0]).unwrap()
+    };
+    let mark = replay();
+    let before = desk.page_versions();
+    assert_eq!(replay(), mark);
+    assert_eq!(desk.page_versions(), before, "重放什么也不添");
+    // 编辑删掉的标记，重放也不再加。
+    desk.change_mark(MarkChange::Remove(mark));
+    let before = desk.page_versions();
+    assert_eq!(replay(), mark);
+    assert_eq!((desk.marks(), desk.page_versions()), (0, before));
+}
+
+#[test]
+fn a_finding_is_only_merged_into_one_that_is_still_there() {
+    let desk = Desk::new();
+    let ids = desk.record(vec![
+        desk.typo(),
+        desk.plot(),
+        desk.unlocated(),
+        desk.typo(),
+        desk.plot(),
+    ]);
+    let merge = |into| desk.dispose(ids[0], Disposal::Merged { into, reason: None });
+    let reason = "核不上".to_owned();
+    desk.dispose(ids[1], Disposal::Dropped { reason }).unwrap();
+    desk.dispose(ids[2], Disposal::Withdrawn { reason: None })
+        .unwrap();
+    let into = ids[3];
+    desk.dispose(ids[4], Disposal::Merged { into, reason: None })
+        .unwrap();
+    for gone in [ids[0], ids[1], ids[2], ids[4]] {
+        assert!(merge(gone).is_err());
+    }
+    let shown = desk.page(Some(FindingView::ByChapter), FindingFilter::default());
+    assert!(shown.iter().any(|one| one.id == ids[0]), "还看得到");
+
+    // 落了稿的还留着，可以并进去。它后来撤销了，重放照样什么也不添。
+    desk.land(ids[3]).unwrap();
+    merge(ids[3]).unwrap();
+    desk.dispose(ids[3], Disposal::Withdrawn { reason: None })
+        .unwrap();
+    let before = desk.page_versions();
+    merge(ids[3]).unwrap();
+    assert_eq!(desk.page_versions(), before);
+}
+
+#[test]
 fn only_what_is_settled_and_located_becomes_a_mark() {
     let desk = Desk::new();
     let ids = desk.record(vec![
@@ -726,6 +782,37 @@ fn a_clock_set_back_does_not_bring_back_an_older_answer() {
     assert_eq!(all[&ids[0]].recheck, Some(Recheck::Change));
     assert_eq!(all[&ids[1]].fate, FindingFate::Collate);
     assert_eq!(desk.coverage().collate, 1);
+}
+
+#[test]
+fn the_latest_answer_and_fate_are_by_time_not_by_row() {
+    // 合并两台电脑以后，时刻早的一行可能排在后面。
+    let desk = Desk::new();
+    let ids = desk.record(vec![desk.typo(), desk.plot(), desk.typo()]);
+    let mark = desk.land(ids[2]).unwrap();
+    desk.f.sql(&format!(
+        "INSERT INTO finding_checks (id, finding, verdict, step, model, at) VALUES
+             ('甲', '{0}', 'keep', 's', 'm', 2000), ('乙', '{0}', 'change', 's', 'm', 1000);
+         INSERT INTO finding_fates (id, finding, fate, reason, at) VALUES
+             ('甲', '{1}', 'dropped', '晚的', 2000), ('乙', '{1}', 'dropped', '早的', 1000),
+             ('丙', '{2}', 'listed', NULL, 1000);",
+        ids[0], ids[1], ids[2]
+    ));
+    let all: BTreeMap<FindingId, Finding> =
+        desk.all().into_iter().map(|one| (one.id, one)).collect();
+    assert_eq!(all[&ids[0]].recheck, Some(Recheck::Keep));
+    assert!(desk.land(ids[0]).is_err(), "最晚的一次说不用改");
+    assert_eq!(all[&ids[1]].fate_reason.as_deref(), Some("晚的"));
+    assert_eq!(
+        (all[&ids[2]].fate, all[&ids[2]].mark),
+        (FindingFate::Landed, Some(mark))
+    );
+    assert_eq!(desk.land(ids[2]).unwrap(), mark);
+    assert_eq!(desk.counts().views[1].open, 1);
+    assert_eq!(desk.chapters()[1].open, 1);
+    desk.text(2, "船绕过去。");
+    let gaps = desk.gaps(CoverageStage::CloseCheck);
+    assert!(gaps.iter().any(|gap| gap.mark == Some(mark)));
 }
 
 #[test]
@@ -948,6 +1035,47 @@ fn findings_that_still_need_someone_are_gaps_with_a_next_step() {
     assert_eq!(of(ids[2]), [(C::Unplaced, GapNext::Place, Some(mark))]);
     let low = gaps.iter().filter(|gap| gap.state == C::Low).count();
     assert_eq!(low as u32, desk.counts().low);
+    // 没查到的段和要人管的发现排在一起，按稿件先后。
+    let place = |gap: &CoverageGap| {
+        desk.p
+            .iter()
+            .position(|p| *p == gap.spans[0].from.paragraph)
+    };
+    assert!(gaps.iter().map(place).is_sorted());
+
+    // 接受另一条建议把这处改掉了的，是冲突，不说成要重定位。
+    desk.f.sql(&format!(
+        "UPDATE marks SET source = json_set(source, '$.conflict', '{}') WHERE id = '{mark}'",
+        MarkId::random()
+    ));
+    let gaps = desk.gaps(CoverageStage::CloseCheck);
+    assert!(gaps.iter().all(|gap| gap.finding != Some(ids[2])));
+
+    // 哪一种工作找到的，就算在哪个阶段。
+    for (work, stage) in [
+        (WorkKind::LocalCheck, CoverageStage::LocalCheck),
+        (WorkKind::DeepRead, CoverageStage::Read),
+        (WorkKind::Recheck, CoverageStage::Recheck),
+        (WorkKind::Reconcile, CoverageStage::Reconcile),
+    ] {
+        let batch = Batch {
+            task: desk.task,
+            step: "read-1/read/0".into(),
+            work,
+            model: Some("sample".into()),
+            version: desk.version,
+            findings: vec![NewFinding {
+                sureness: Sureness::Doubt,
+                ..desk.plot()
+            }],
+        };
+        let m = desk.f.manuscript;
+        let id = desk
+            .run(move |write| findings::record(write, m, &batch))
+            .unwrap()[0];
+        let of = |stage| desk.gaps(stage).iter().any(|gap| gap.finding == Some(id));
+        assert!(of(stage) && !of(CoverageStage::CloseCheck), "{stage:?}");
+    }
 }
 
 #[test]
@@ -1204,6 +1332,10 @@ fn a_finding_that_holds_again_goes_back_to_the_mark_it_had() {
     desk.dispose(ids[0], Disposal::Withdrawn { reason: None })
         .unwrap();
     assert!(desk.counts().views.iter().all(|one| one.total == 0));
+    assert!(
+        desk.land(ids[0]).is_err(),
+        "撤销中的不能直接落稿，须先记回在列"
+    );
     desk.dispose(ids[0], Disposal::Listed).unwrap();
     assert_eq!(desk.land(ids[0]).unwrap(), mark);
     assert_eq!(desk.marks(), 1);
@@ -1311,6 +1443,12 @@ fn a_footnote_belongs_to_the_chapter_that_refers_to_it() {
         })
         .collect();
     assert_eq!(by_chapter, [4, 3], "注算在引它的那一章");
+    // 整本的缺口指的是正文从哪到哪，不指到注上。
+    let span = desk.gaps(CoverageStage::Reconcile)[0].spans[0];
+    assert_eq!(
+        (span.from.paragraph, span.to.paragraph),
+        (desk.p[0], desk.p[3])
+    );
 }
 
 #[test]
@@ -1567,6 +1705,21 @@ fn every_state_that_is_not_done_is_a_gap_with_a_next_step() {
     wanted.push((desk.p[odd], C::Unchecked, N::Continue));
     wanted.push((desk.p[odd + 1], C::Unchecked, N::SetUpModel));
     assert_eq!(listed, wanted);
+
+    // 任务做完了就没有“接着做”，要另外补查。
+    desk.f
+        .sql("UPDATE tasks SET state = 'done', page = 'finished'");
+    for one in &mut wanted {
+        if one.2 == N::Continue {
+            one.2 = N::Fill;
+        }
+    }
+    let listed: Vec<_> = desk
+        .gaps(stage)
+        .iter()
+        .map(|gap| (gap.spans[0].from.paragraph, gap.state, gap.next))
+        .collect();
+    assert_eq!(listed, wanted);
 }
 
 #[test]
@@ -1739,6 +1892,260 @@ fn chapters_merged_or_moved_while_being_checked_do_not_fail_the_write() {
         desk.stage(S),
         BTreeMap::from([count(C::Changed, 2), count(C::Checked, 1)])
     );
+
+    // 反过来：前一卷一个字没改，第二章挪到了它前面，后一卷因此和它重叠。
+    let (desk, [one, two, three], texts) = three_chapters();
+    desk.edit(vec![
+        EditChange::Move {
+            paragraph: desk.p[2],
+            after: None,
+        },
+        EditChange::Move {
+            paragraph: desk.p[3],
+            after: Some(desk.p[2]),
+        },
+    ]);
+    let all: Vec<&str> = texts.iter().map(String::as_str).collect();
+    desk.cross(&[
+        cross(Some((Some(one), Some(one))), &all[..2], C::Checked),
+        cross(Some((Some(two), Some(three))), &all[2..], C::Checked),
+    ])
+    .unwrap();
+    assert_eq!(
+        desk.stage(S),
+        BTreeMap::from([count(C::Changed, 1), count(C::Checked, 1)])
+    );
+}
+
+#[test]
+fn volumes_over_the_same_paragraphs_come_in_one_order_every_time() {
+    use CoverageStage::CrossCheck as S;
+    use CoverageState as C;
+    // 第一章的号最大：只按单位号排，它的卷就到了最后。
+    let one: ChapterId = "ffffffff-ffff-4fff-bfff-ffffffffffff".parse().unwrap();
+    let texts = ["一", "船靠了岸。", "二", "天很热。", "三", "叶子黄了。"];
+    let mut paragraphs = texts.map(Paragraph::body).to_vec();
+    paragraphs[0].chapter = Some(Chapter {
+        id: one,
+        title: None,
+    });
+    let desk = Desk::of(paragraphs, [2, 4]);
+    let [two, three] = desk.chapters;
+    let volume =
+        |chapter, texts: &[&str], state| cross(Some((Some(chapter), Some(chapter))), texts, state);
+    // 每次读都另排一遍，多读几次。
+    let listed = |wanted: &[C]| {
+        for _ in 0..16 {
+            let states: Vec<C> = desk.gaps(S).iter().map(|gap| gap.state).collect();
+            assert_eq!(states, wanted);
+        }
+    };
+    // 第二章并进第一章，它那一卷挂在全书上：从同一段开始，先到头的在前。
+    desk.edit(vec![unchapter(&desk, 2)]);
+    desk.cross(&[
+        volume(one, &texts[..4], C::Unknown),
+        volume(two, &texts[2..4], C::Checked),
+        volume(three, &texts[4..], C::Checked),
+    ])
+    .unwrap();
+    listed(&[C::Unknown, C::Changed]);
+    // 第三章也并进来：三卷都是从头到尾，按单位号排。
+    desk.edit(vec![unchapter(&desk, 4)]);
+    desk.cross(&[
+        volume(one, &texts, C::Unknown),
+        volume(two, &texts[2..4], C::Checked),
+        volume(three, &texts[4..], C::Checked),
+    ])
+    .unwrap();
+    listed(&[C::Changed, C::Changed, C::Unknown]);
+}
+
+#[test]
+fn a_late_result_about_older_words_does_not_replace_a_newer_one() {
+    use CoverageStage as S;
+    use CoverageState as C;
+    let desk = Desk::new();
+    let [one, two] = desk.chapters;
+    let new = "船要绕到对岸才能靠岸。";
+    let book = |text| [FRONT, OPENS, text, TWO, THREE];
+    let first = Some((None, Some(one)));
+    let whole_book = |stage, text: &'static str, state| {
+        let (m, task) = (desk.f.manuscript, desk.task);
+        desk.run(move |write| {
+            let texts = [FRONT, OPENS, text, TWO, THREE];
+            let covered = [Covered {
+                stage,
+                unit: Unit::Manuscript { texts: &texts },
+                state,
+                why: None,
+            }];
+            findings::cover(write, m, task, &covered)
+        })
+        .unwrap();
+    };
+    let deliver = |text: &'static str, state| {
+        desk.cover(S::CloseCheck, &[(2, text)], state);
+        desk.whole_chapter(S::Read, Some(one), &[OPENS, text], state);
+        desk.cross(&[cross(first, &book(text)[..3], state)])
+            .unwrap();
+        whole_book(S::Reconcile, text, state);
+        whole_book(S::Read, text, state);
+    };
+    // 每个阶段里不是“没查”的有几处。
+    let said = || {
+        [S::CloseCheck, S::Read, S::CrossCheck, S::Reconcile].map(|stage| {
+            let mut all = desk.stage(stage);
+            all.remove(&format!("{:?}", C::Unchecked));
+            all
+        })
+    };
+    let each = |state| {
+        [
+            BTreeMap::from([count(state, 1)]),
+            BTreeMap::from([count(state, 2)]),
+            BTreeMap::from([count(state, 1)]),
+            BTreeMap::from([count(state, 1)]),
+        ]
+    };
+    // 账上没有照现在的文字记的，早先文字的结果照记，说成改动后未查。
+    desk.text(2, new);
+    deliver(ONE, C::Checked);
+    assert_eq!(said(), each(C::Changed));
+    // 照现在的文字查过了，早先文字的结果再来，什么也不动。
+    deliver(new, C::Updated);
+    let before = desk.page_versions();
+    deliver(ONE, C::Checked);
+    assert_eq!(said(), each(C::Updated));
+    assert_eq!(desk.coverage().whole, WholeBook::Updated);
+    assert_eq!(desk.page_versions(), before);
+    // 没有自己那一行的段读的是整章的结论，也不拿旧的一段盖在上面。
+    desk.cover(S::Read, &[(2, ONE)], C::Checked);
+    assert_eq!(said(), each(C::Updated));
+    assert_eq!(desk.page_versions(), before);
+    // 照现在的文字另查的一段照旧盖在上面；照现在文字查的卷也还能换掉早先的。
+    desk.cover(S::Read, &[(2, new)], C::Skipped);
+    desk.cross(&[cross(first, &book(new)[..3], C::Skipped)])
+        .unwrap();
+    assert_eq!(desk.stage(S::Read)[&format!("{:?}", C::Skipped)], 1);
+    assert_eq!(desk.stage(S::CrossCheck)[&format!("{:?}", C::Skipped)], 1);
+
+    // 整章的旧结论没有写进去的地方，也不收掉里面照现在文字查过的段。
+    desk.cover(S::Recheck, &[(4, THREE)], C::Checked);
+    desk.whole_chapter(S::Recheck, Some(two), &[TWO, "早先的话。"], C::Checked);
+    assert_eq!(
+        desk.stage(S::Recheck),
+        BTreeMap::from([
+            count(C::Checked, 1),
+            count(C::Changed, 1),
+            count(C::Unchecked, 3)
+        ])
+    );
+}
+
+#[test]
+fn a_result_finished_while_words_moved_on_still_replaces_an_older_stale_row() {
+    use CoverageStage as S;
+    use CoverageState as C;
+    let desk = Desk::new();
+    let one = desk.chapters[0];
+    let second = "船要绕到对岸才能靠岸。";
+    let third = "船要绕到对岸才能稳稳靠岸。";
+    let whole_book = |text: &'static str, state, why: Option<GapWhy>| {
+        let (m, task) = (desk.f.manuscript, desk.task);
+        desk.run(move |write| {
+            let texts = [FRONT, OPENS, text, TWO, THREE];
+            let covered = [Covered {
+                stage: S::Read,
+                unit: Unit::Manuscript { texts: &texts },
+                state,
+                why: why.clone(),
+            }];
+            findings::cover(write, m, task, &covered)
+        })
+        .unwrap();
+    };
+
+    // 第一版记过，改到第二版重查；结果回来以前又改成了第三版：账上旧行也对不上第三版，不是晚到，照写。
+    desk.cover_why(
+        S::CloseCheck,
+        &[(2, ONE)],
+        C::Unchecked,
+        Some(GapWhy::NoModel {}),
+    );
+    desk.whole_chapter(S::Read, Some(one), &[OPENS, ONE], C::Unknown);
+    desk.whole_chapter(S::Recheck, Some(one), &[OPENS, ONE], C::Checked);
+    desk.cross(&[cross(
+        Some((None, Some(one))),
+        &[FRONT, OPENS, ONE],
+        C::Unknown,
+    )])
+    .unwrap();
+    whole_book(ONE, C::Unchecked, Some(GapWhy::NoModel {}));
+
+    desk.text(2, third);
+    assert_eq!(desk.coverage().whole, WholeBook::None);
+
+    desk.cover(S::CloseCheck, &[(2, second)], C::Checked);
+    desk.whole_chapter(S::Read, Some(one), &[OPENS, second], C::Checked);
+    desk.cover(S::Recheck, &[(2, second)], C::Skipped);
+    desk.cross(&[cross(
+        Some((None, Some(one))),
+        &[FRONT, OPENS, second],
+        C::Checked,
+    )])
+    .unwrap();
+    whole_book(second, C::Checked, None);
+
+    // 对第三版来说仍是改动后未查，全书结论则是沿用旧稿未复核。
+    assert_eq!(desk.coverage().whole, WholeBook::KeptUnchecked);
+    assert_eq!(desk.stage(S::CloseCheck)[&format!("{:?}", C::Changed)], 1);
+    assert_eq!(desk.stage(S::Read)[&format!("{:?}", C::Changed)], 2);
+    assert_eq!(desk.stage(S::CrossCheck)[&format!("{:?}", C::Changed)], 1);
+
+    // 第二版也已过时，但同一版迟到的失败答复仍不能抹掉查成的记录。
+    let before = desk.page_versions();
+    desk.cover(S::CloseCheck, &[(2, second)], C::Unknown);
+    assert_eq!(desk.page_versions(), before);
+
+    // 撤回第三版那次改动，第二版查过的结果还在。
+    desk.text(2, second);
+    assert_eq!(desk.coverage().whole, WholeBook::Read);
+    assert_eq!(desk.stage(S::CloseCheck)[&format!("{:?}", C::Checked)], 1);
+    assert_eq!(desk.stage(S::Read)[&format!("{:?}", C::Checked)], 2);
+    assert_eq!(desk.stage(S::Recheck)[&format!("{:?}", C::Skipped)], 1);
+    assert_eq!(desk.stage(S::CrossCheck)[&format!("{:?}", C::Checked)], 1);
+}
+
+#[test]
+fn a_late_volume_that_is_not_written_retires_nothing() {
+    use CoverageStage::CrossCheck as S;
+    use CoverageState as C;
+    // 冻结时前两章一卷、第三章一卷。查的时候第三章挪到了第二章前面，前一卷照新的次序重查过。
+    let (desk, [one, two, three], texts) = three_chapters();
+    let old: Vec<&str> = texts.iter().map(String::as_str).collect();
+    desk.edit(vec![
+        EditChange::Move {
+            paragraph: desk.p[4],
+            after: Some(desk.p[1]),
+        },
+        EditChange::Move {
+            paragraph: desk.p[5],
+            after: Some(desk.p[4]),
+        },
+    ]);
+    let front = Some((Some(one), Some(two)));
+    let now = [old[0], old[1], old[4], old[5], old[2], old[3]];
+    desk.cross(&[cross(front, &now, C::Checked)]).unwrap();
+    let late = cross(front, &old[..4], C::Checked);
+    let third = cross(Some((Some(three), Some(three))), &old[4..], C::Checked);
+    // 冻结那一版的两卷晚到：前一卷不盖掉重查过的，后一卷一个字没改，照记。
+    desk.cross(&[late.clone(), third]).unwrap();
+    assert_eq!(desk.stage(S), BTreeMap::from([count(C::Checked, 2)]));
+    // 没有写的那一卷再来，不收掉和它重叠的。
+    let before = desk.page_versions();
+    desk.cross(&[late]).unwrap();
+    assert_eq!(desk.stage(S), BTreeMap::from([count(C::Checked, 2)]));
+    assert_eq!(desk.page_versions(), before);
 }
 
 #[test]
@@ -1915,14 +2322,14 @@ fn a_change_of_words_alone_moves_the_version_of_every_page_that_shows_them() {
 fn what_cannot_be_placed_has_no_chapter_and_leaves_the_gaps_once_settled() {
     let desk = Desk::new();
     let ids = desk.record(vec![desk.unlocated()]);
-    let stored: Option<String> = desk
-        .f
-        .book
-        .read()
-        .unwrap()
-        .query_row("SELECT chapter FROM findings", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(stored, None);
+    let stored = |id: FindingId| -> Option<String> {
+        let sql = "SELECT chapter FROM findings WHERE id = ?1";
+        let reader = desk.f.book.read().unwrap();
+        reader
+            .query_row(sql, [id.to_string()], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(stored(ids[0]), None);
     let by_chapter = FindingFilter {
         chapters: desk.chapters.to_vec(),
         ..FindingFilter::default()
@@ -1961,6 +2368,8 @@ fn what_cannot_be_placed_has_no_chapter_and_leaves_the_gaps_once_settled() {
             ..desk.typo()
         },
     ]);
+    let [one, two] = desk.chapters.map(|chapter| Some(chapter.to_string()));
+    assert_eq!((stored(doubts[0]), stored(doubts[1])), (two, one));
     desk.check(doubts[0], Recheck::Change);
     desk.dispose(doubts[1], Disposal::Withdrawn { reason: None })
         .unwrap();
