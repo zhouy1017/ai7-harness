@@ -101,9 +101,18 @@ pub fn change(write: &mut Write<'_>, change: &ChangeMarks) -> Result<(), Service
                 body,
             } => {
                 check_content(*kind, replacement.as_ref())?;
+                // 批注转回建议，它的字已经在稿面上的，就是接受着的：说成待处置，再接受就写了两遍。不在的，不能
+                // 说接受过。
                 let done = write.execute(
                     concat!(
-                        "UPDATE marks SET kind = ?3, replacement = ?4, body = ?5, source = ",
+                        "UPDATE marks SET kind = ?3, replacement = ?4, body = ?5,
+                             state = CASE WHEN replacement IS NOT NULL OR ?4 IS NULL THEN state
+                                          WHEN json_valid(source)
+                                               AND json_type(source, '$.words') IS NOT NULL
+                                              THEN 'accepted'
+                                          WHEN state = 'accepted' THEN 'open'
+                                          ELSE state END,
+                             source = ",
                         source_after_rewrite!(),
                         " WHERE id = ?1 AND manuscript = ?2"
                     ),
@@ -121,8 +130,10 @@ pub fn change(write: &mut Write<'_>, change: &ChangeMarks) -> Result<(), Service
                 let done = write.execute(
                     "UPDATE marks SET paragraph = ?3, range_start = ?4, range_end = ?5,
                             quote = ?6, placed = 1,
-                            source = CASE WHEN conflict IS NULL THEN source
-                                          ELSE json_remove(source, '$.conflict') END
+                            source = CASE WHEN NOT json_valid(source) THEN source
+                                WHEN conflict IS NOT NULL OR json_type(source, '$.words') IS NOT NULL
+                                    THEN json_remove(source, '$.conflict', '$.words')
+                                ELSE source END
                      WHERE id = ?1 AND manuscript = ?2",
                     params![
                         mark.to_string(),
@@ -149,15 +160,26 @@ pub fn change(write: &mut Write<'_>, change: &ChangeMarks) -> Result<(), Service
     write.touch(book, Area::Marks)
 }
 
+/// 接受修改建议的，写进稿件的是哪几个字记在标记的 `source.words` 里，别的处置把它去掉。撤销、恢复、合并备份
+/// 带着标记走，字也就跟着走，不用事后对着稿面去猜。
+///
+/// 批注上也可能记着：建议恢复旧版时退回来、转成了批注，再回到接受以后，字又在稿面上了。这时怎么处置都没有动
+/// 稿面，记着的留着，见 [`change`] 里的改写。
 fn decide(write: &Write<'_>, manuscript: &str, decision: &Decision) -> Result<(), ServiceError> {
     let state = name(&decision.state);
     let mark = decision.mark.to_string();
     let done = write.execute(
         "UPDATE marks SET state = ?3,
-                source = CASE WHEN unreviewed THEN json_remove(source, '$.unreviewed')
-                              ELSE source END
+                source = CASE WHEN NOT json_valid(source) THEN source
+                    WHEN ?3 = 'accepted' AND replacement IS NOT NULL
+                        THEN json_set(json_remove(source, '$.unreviewed'),
+                                      '$.words', coalesce(?4, replacement))
+                    WHEN replacement IS NOT NULL AND json_type(source, '$.words') IS NOT NULL
+                        THEN json_remove(source, '$.unreviewed', '$.words')
+                    WHEN unreviewed THEN json_remove(source, '$.unreviewed')
+                    ELSE source END
          WHERE id = ?1 AND manuscript = ?2",
-        params![mark, manuscript, state],
+        params![mark, manuscript, state, decision.applied],
     );
     one_mark(done)?;
     write

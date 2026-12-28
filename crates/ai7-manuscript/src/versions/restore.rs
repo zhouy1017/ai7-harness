@@ -41,6 +41,7 @@ use super::{
     rewrite::rewrite,
     settling::{self, Effect, Look, Settled, Target},
     store, twin, whole,
+    written::{self, Where},
 };
 use crate::{
     books::book_of,
@@ -55,7 +56,7 @@ use crate::{
 pub struct Change {
     manuscript: ManuscriptId,
     marks: Vec<MarkStep>,
-    effects: Vec<(MarkId, Effect)>,
+    effects: Vec<(MarkId, Effect, Option<Where>)>,
     paragraphs: Vec<ParagraphId>,
     what: What,
 }
@@ -121,13 +122,11 @@ impl Plan {
             let book = book_of(write, manuscript)?;
             write.touch(book, Area::Text)?;
         }
+        let effects = self.marks.iter();
+        let effects = effects.map(|one| (one.mark, one.effect, one.wrote.clone()));
         Ok(Change {
             manuscript,
-            effects: self
-                .marks
-                .iter()
-                .map(|one| (one.mark, one.effect))
-                .collect(),
+            effects: effects.collect(),
             marks: self.marks.into_iter().map(Settled::step).collect(),
             paragraphs,
             what,
@@ -224,7 +223,29 @@ pub fn keep(
     name: &str,
 ) -> Result<VersionId, ServiceError> {
     let now = paragraphs::all(write, manuscript)?;
-    keep_as(write, manuscript, kind, name, &now)
+    keep_now(write, manuscript, kind, name, &now)
+}
+
+/// 自动留一版早先读到的样子：导出时写文件要一会儿，编辑可能又改过。`text` 是读到的那些段，`round` 是那时的
+/// 那一稿，`seen` 是那时“正文与结构”分区的版本。标记照那以后的账退回到那时的样子，一起记；退不到的，那一版
+/// 不记标记。别的和 [`keep`] 一样。
+pub fn keep_seen(
+    write: &mut Write<'_>,
+    manuscript: ManuscriptId,
+    (kind, name): (VersionKind, &str),
+    round: Option<RoundId>,
+    text: &[Paragraph],
+    seen: DataVersion,
+) -> Result<VersionId, ServiceError> {
+    let marks = recorded::as_of(write, manuscript, seen, text)?;
+    keep_as(
+        write,
+        manuscript,
+        (kind, name),
+        round,
+        text,
+        marks.as_deref(),
+    )
 }
 
 /// 恢复、返回以前留的。`now` 是现在的正文。
@@ -234,10 +255,10 @@ pub(super) fn keep_before(
     now: &[Paragraph],
 ) -> Result<VersionId, ServiceError> {
     let kind = VersionKind::BeforeRestore;
-    keep_as(write, manuscript, kind, "恢复以前", now)
+    keep_now(write, manuscript, kind, "恢复以前", now)
 }
 
-fn keep_as(
+fn keep_now(
     write: &mut Write<'_>,
     manuscript: ManuscriptId,
     kind: VersionKind,
@@ -245,10 +266,25 @@ fn keep_as(
     now: &[Paragraph],
 ) -> Result<VersionId, ServiceError> {
     let marks = recorded::now(write, manuscript, now)?;
-    let laid = laid_out(manuscript, now);
-    let by_chapter = recorded::by_chapter(&laid, &marks);
-    if let Some(same) = twin(write, manuscript, &laid, &by_chapter)? {
-        return Ok(same);
+    let round = round(write, manuscript)?;
+    keep_as(write, manuscript, (kind, name), round, now, Some(&marks))
+}
+
+/// `marks` 空的是不知道，和哪一版都不算一样。
+fn keep_as(
+    write: &mut Write<'_>,
+    manuscript: ManuscriptId,
+    (kind, name): (VersionKind, &str),
+    round: Option<RoundId>,
+    all: &[Paragraph],
+    marks: Option<&[MarkThen]>,
+) -> Result<VersionId, ServiceError> {
+    if let Some(marks) = marks {
+        let laid = laid_out(manuscript, all);
+        let by_chapter = recorded::by_chapter(&laid, marks);
+        if let Some(same) = twin(write, manuscript, &laid, &by_chapter)? {
+            return Ok(same);
+        }
     }
     let kept = VersionInfo {
         id: VersionId::random(),
@@ -256,10 +292,10 @@ fn keep_as(
         name: name.into(),
         note: None,
         previous: None,
-        round: round(write, manuscript)?,
+        round,
         detail: Map::new(),
     };
-    store(write, manuscript, &kept, now, Some(&marks), None)?;
+    store(write, manuscript, &kept, all, marks, None)?;
     let book = book_of(write, manuscript)?;
     write.touch(book, Area::Versions)?;
     Ok(kept.id)
@@ -311,14 +347,14 @@ fn plan(
         std::cmp::Ordering::Equal => When::SameSecond,
         std::cmp::Ordering::Greater => When::After,
     };
-    let written = current.iter();
-    let written = written.filter_map(|one| Some((one.mark, one.applied.clone()?)));
+    let written = current.iter().filter(|one| one.applied.is_some());
     let target = Target {
         recorded: recorded.unwrap_or_default(),
-        written: written.collect(),
+        written: written.map(|one| (one.mark, one)).collect(),
         when: &when,
         // 接受是在别的电脑上做的，没有时间可比：那一版没有记过标记的，说不清先后。
         unknown: if since { When::After } else { When::SameSecond },
+        whole: since,
     };
     let leaving = Default::default();
     let marks = settling::settle_all(connection, manuscript, &places, Some(&target), &leaving)?;
@@ -339,7 +375,6 @@ pub fn marks_once_restored(
     if plan.now == plan.then {
         return Ok(marks);
     }
-    let written = recorded::applied(connection, version)?.unwrap_or_default();
     let mut changed: std::collections::HashMap<_, _> = plan
         .marks
         .iter()
@@ -351,8 +386,6 @@ pub fn marks_once_restored(
         }
         if one.state != MarkState::Accepted {
             one.applied = None;
-        } else if let Some(words) = written.get(&one.mark) {
-            one.applied = Some(words.clone());
         }
     }
     Ok(marks)
@@ -434,15 +467,19 @@ pub fn finish(
                     ],
                 )
                 .map_err(not_written)?;
-            let effects: std::collections::HashMap<_, _> = change.effects.into_iter().collect();
+            let effects = change.effects.into_iter();
+            let effects: std::collections::HashMap<_, _> = effects
+                .map(|(mark, effect, wrote)| (mark, (effect, wrote)))
+                .collect();
             for step in marks {
-                let (Some(before), Some(after), Some(effect)) = (
+                let (Some(before), Some(mut after), Some((effect, wrote))) = (
                     &step.before,
                     snapshot(write, step.mark)?,
                     effects.get(&step.mark),
                 ) else {
                     return Err(refused("a restore neither adds nor removes marks"));
                 };
+                written::note(&mut after, wrote.as_ref());
                 write
                     .prepare_cached(
                         "INSERT INTO restore_marks (restore, mark, effect, before, after)

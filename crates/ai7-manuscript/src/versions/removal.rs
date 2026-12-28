@@ -178,6 +178,7 @@ fn with_round(
         now,
         then: None,
         effect: Effect::Moved,
+        wrote: None,
     });
     Ok(gone.collect())
 }

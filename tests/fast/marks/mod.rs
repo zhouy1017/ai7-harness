@@ -18,6 +18,7 @@ use ai7_protocol::{
     position::Position,
 };
 use rusqlite::Connection;
+use serde_json::Value;
 
 use super::manuscript::{Fixture, send, stale, submit};
 
@@ -385,6 +386,51 @@ fn remembered_marks_are_checked_and_none_is_lost() {
         ["秋夜", "春夜", "后园", "早就"].map(String::from)
     );
     assert_eq!(fixture.unplaced().1, 3);
+}
+
+/// 接受时写进稿件的是哪几个字，跟着标记记一份：编辑没有改过的是建议自己的字。别的处置去掉它，来历不动。
+#[test]
+fn the_words_an_acceptance_writes_stay_on_the_mark() {
+    let paragraph = Paragraph::body("秋夜的后园");
+    let fixture = Fixture::new(std::slice::from_ref(&paragraph));
+    let mark = NewMark {
+        kind: Kind::Suggestion,
+        replacement: Some("院子".into()),
+        ..comment(&paragraph, 3, 5)
+    };
+    fixture.add(1, vec![mark.clone()]).unwrap();
+    let source = || -> Value {
+        let reader = fixture.book.read().unwrap();
+        let source: String = reader
+            .query_row("SELECT source FROM marks", [], |row| row.get(0))
+            .unwrap();
+        serde_json::from_str(&source).unwrap()
+    };
+    let plain = source();
+    let states = [
+        (State::Accepted, None, Some("院子")),
+        (State::Accepted, Some("小院"), Some("小院")),
+        (State::Rejected, None, None),
+        (State::Accepted, Some(""), Some("")),
+        (State::Open, None, None),
+    ];
+    for (nth, (state, applied, words)) in states.into_iter().enumerate() {
+        let decision = MarkChange::Decide(Decision {
+            id: DecisionId::random(),
+            mark: mark.id,
+            state,
+            reason: None,
+            applied: applied.map(str::to_owned),
+            at: None,
+        });
+        fixture
+            .change_marks(nth as u64 + 1, vec![decision])
+            .unwrap();
+        let mut now = source();
+        let kept = now.as_object_mut().unwrap().remove("words");
+        assert_eq!(kept, words.map(Value::from), "{state:?} {applied:?}");
+        assert_eq!(now, plain);
+    }
 }
 
 #[test]
