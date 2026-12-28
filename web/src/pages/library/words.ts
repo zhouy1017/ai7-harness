@@ -48,6 +48,14 @@ export const WHAT: Record<MergeWhat, string> = {
   word_lists: "词表",
   settings: "设置",
   records: "处理记录",
+  documents: "文档",
+  findings: "找到的问题和核查结果",
+  archive: "全书资料",
+  materials: "规范文件、资料和范例",
+  skills: "技能",
+  learning: "规则建议和习惯",
+  delivery: "发稿、交付和维护记录",
+  talks: "工作区的对话",
 };
 
 const WHY: Record<BackupWhy, string> = {

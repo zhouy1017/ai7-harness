@@ -4,7 +4,7 @@ import type { RuleId } from "./RuleId";
 import type { RuleKind } from "./RuleKind";
 
 /**
- * 本书的一条规则。
+ * 一条规则。三层写的都是它。
  */
 export type BookRule = { id: RuleId, kind: RuleKind, 
 /**

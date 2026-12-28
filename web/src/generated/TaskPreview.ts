@@ -2,7 +2,10 @@
 import type { Need } from "./Need";
 import type { ReviewScope } from "./ReviewScope";
 import type { Route } from "./Route";
+import type { SchemeIssue } from "./SchemeIssue";
+import type { SearchReach } from "./SearchReach";
 import type { SendRecord } from "./SendRecord";
+import type { SentContent } from "./SentContent";
 import type { TaskKind } from "./TaskKind";
 import type { TierRoute } from "./TierRoute";
 
@@ -29,4 +32,16 @@ unknown: Array<SendRecord>,
 /**
  * 审阅才有：更新几章、重读几章、沿用几章。
  */
-review: ReviewScope | null, };
+review: ReviewScope | null, 
+/**
+ * 要发给模型的是哪几类内容、各多少字。发给谁看 `routes`。算不出来是空的。
+ */
+sending?: Array<SentContent>, 
+/**
+ * 要联网查的才有：检索词发给谁、要查几条。
+ */
+search?: SearchReach, 
+/**
+ * 审阅方案里有停用的、删了的、换了版本的技能，要编辑先选。没有问题是空的。
+ */
+scheme_issues?: Array<SchemeIssue>, };

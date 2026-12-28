@@ -17,9 +17,10 @@ use super::{
 use crate::{
     fixed::{named, tagged},
     ids::{
-        AsideId, BookId, ChapterId, DocumentId, ManuscriptId, MarkId, ParagraphId, RoundId, TaskId,
-        VersionId,
+        AsideId, BookId, ChapterId, ComparisonId, ConversationId, DocumentId, ManuscriptId, MarkId,
+        MaterialId, ParagraphId, RoundId, SeriesId, SkillDraftId, TaskId, VersionId, WordListId,
     },
+    ops::layers::LayerOf,
 };
 
 /// 工单和回执现在是第几版写法。
@@ -498,6 +499,20 @@ tagged! {
         DraftReplaced {}
         /// 从备份恢复的，那边做到了哪里不知道。
         Restored {}
+        /// 读了外来的材料，这一步不许做。
+        ForeignText {}
+        /// 个人口味不能用在找错和判断对错上。
+        PersonalTaste {}
+        /// 旧结论该更新还没有更新，不能当成查过的用。
+        OldNotUpdated {}
+        /// 依据的来源过期了。
+        SourceStale {}
+        /// 前面的结果作废了，这一部分要重做。
+        MustRedo {}
+        /// 新旧还没有比过，不能换过去。
+        NotCompared {}
+        /// 这家官方客户端没有证明过工具全关，稿件不能发给它。
+        ToolsNotProvenOff {}
     }
 }
 
@@ -508,7 +523,10 @@ impl GapWhy {
             Self::OpNotAllowed { .. }
             | Self::OutsideGrant {}
             | Self::ToolMissing { .. }
-            | Self::NoModel {} => Some(Pause::OutOfBounds),
+            | Self::NoModel {}
+            | Self::ForeignText {}
+            | Self::PersonalTaste {}
+            | Self::ToolsNotProvenOff {} => Some(Pause::OutOfBounds),
             Self::SameError {} | Self::NoProgress {} => Some(Pause::SentinelStop),
             Self::Refused { .. }
             | Self::ServiceDown {}
@@ -528,7 +546,11 @@ impl GapWhy {
             | Self::Withdrawn {}
             | Self::RolledBack {}
             | Self::DraftReplaced {}
-            | Self::Restored {} => None,
+            | Self::Restored {}
+            | Self::OldNotUpdated {}
+            | Self::SourceStale {}
+            | Self::MustRedo {}
+            | Self::NotCompared {} => None,
         }
     }
 }
@@ -553,4 +575,35 @@ pub enum Product {
     Score { document: DocumentId, version: u32 },
     /// 改这段的草稿，或者提问的答复。
     Aside { aside: AsideId },
+    /// 把一份文档的第几版和稿件核对过：几条不一样，几条在稿件里找不到。
+    Checked {
+        document: DocumentId,
+        version: u32,
+        differs: u32,
+        not_found: u32,
+    },
+    /// 联网核查了几条断言，其中几条有误、几条没有定论。
+    Claims {
+        checked: u32,
+        wrong: u32,
+        undecided: u32,
+    },
+    /// 一份资料的译文。
+    Translation { of: LayerOf, material: MaterialId },
+    /// 转成、改成的技能草稿。还没有存，也没有启用。
+    SkillDraft { draft: SkillDraftId },
+    /// 整理好的字表草稿，等编辑确认。
+    WordDraft { list: WordListId },
+    /// 抽样复核了几条。
+    SampleReview { reviewed: u32 },
+    /// 工作区里的一段对话。
+    Conversation { conversation: ConversationId },
+    /// 新旧对照的对照单。
+    Comparison { comparison: ComparisonId },
+    /// 这一卷并进了书系资料。
+    SeriesArchive { series: SeriesId },
+    /// 和书系里别的卷核对过，新找出几处对不上的。
+    SeriesConflicts { series: SeriesId, found: u32 },
+    /// 归纳出几条规则建议、几条习惯。
+    Learned { suggestions: u32, habits: u32 },
 }

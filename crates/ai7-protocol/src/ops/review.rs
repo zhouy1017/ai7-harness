@@ -6,9 +6,11 @@ use ts_rs::TS;
 use super::tasks::TierRoute;
 use crate::{
     fixed::named,
-    ids::{BookId, ChapterId, SchemeId},
+    ids::{BookId, ChapterId, CorrectionId, FindingId, ManuscriptId, MarkId, SchemeId, SeriesId},
     message::DataVersion,
     ops::findings::CoverageState,
+    page::Cursor,
+    work::archive::MentionKey,
     work::standard::{Level, SetBy},
 };
 
@@ -105,6 +107,7 @@ pub struct Scheme {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct SchemeSkill {
     pub name: String,
     pub version: u32,
@@ -129,4 +132,143 @@ pub enum SchemeChoice {
     },
     /// 本社的。
     House { scheme: SchemeId },
+    /// 一个书系的。`scheme` 空的是取消书系自己选的，跟着本社。
+    Series {
+        series: SeriesId,
+        scheme: Option<SchemeId>,
+    },
+}
+
+/// 新建方案，或者改一套：没有见过的号就加上，见过的另起一版。自带的不能改，要改先另存。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SaveScheme {
+    // 另存一次审阅时，取 TaskDetail.scheme 的 skills 和 routes，另给新编号和名字。
+    /// 改之前看到的“设置”分区版本。
+    pub base: DataVersion,
+    pub scheme: SchemeId,
+    pub name: String,
+    pub skills: Vec<SchemeSkill>,
+    /// 空的照设置里的三档。
+    pub routes: Vec<TierRoute>,
+}
+
+/// 删掉自己的一套方案。选了它作默认的书和书系，跟着本社。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveScheme {
+    pub base: DataVersion,
+    pub scheme: SchemeId,
+}
+
+/// 一套方案里的技能，在这本书上还能不能照用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadSchemeIssues {
+    pub scheme: SchemeId,
+    pub book: Option<BookId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SchemeIssues {
+    pub issues: Vec<SchemeIssue>,
+}
+
+named! {
+    /// 方案里的一项技能哪里不对。
+    SchemeTrouble {
+        /// 停用了。
+        Disabled,
+        /// 删了。
+        Removed,
+        /// 有新的一版。
+        NewVersion,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SchemeIssue {
+    pub skill: String,
+    /// 方案里写的是第几版。
+    pub version: u32,
+    pub trouble: SchemeTrouble,
+    /// 现在第几版。删了的没有。
+    pub newest: Option<u32>,
+}
+
+/// 方案里有问题的一项技能，这一次怎么办。只管这一次，不改方案。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SkillChoice {
+    pub skill: String,
+    /// 用第几版。空的是这一次不用它。
+    pub version: Option<u32>,
+}
+
+/// 编辑否定跨章发现时明确指定，不能从理由猜测两个称呼是不是同一个人。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ArchiveDecision {
+    SamePerson {
+        first: MentionKey,
+        second: MentionKey,
+    },
+    DifferentPeople {
+        first: MentionKey,
+        second: MentionKey,
+    },
+    ReasonOnly {},
+}
+
+/// 哪一条发现。至少给一处，服务核实各处都属于本稿、指向同一件事。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectionSource {
+    pub mark: Option<MarkId>,
+    pub finding: Option<FindingId>,
+    pub conflict: Option<String>,
+}
+
+/// 只追加。结果不明时按 id 查列表，不自动重发。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectArchive {
+    pub manuscript: ManuscriptId,
+    /// 编辑看到的发现分区版本。
+    pub base: DataVersion,
+    pub id: CorrectionId,
+    pub source: CorrectionSource,
+    pub reason: String,
+    pub decision: ArchiveDecision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CorrectionReceipt {
+    pub id: CorrectionId,
+    pub recorded: ArchiveDecision,
+    pub can_undo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UndoCorrection {
+    pub manuscript: ManuscriptId,
+    pub base: DataVersion,
+    pub id: CorrectionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadArchiveCorrections {
+    pub manuscript: ManuscriptId,
+    pub after: Option<Cursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ArchiveCorrection {
+    pub receipt: CorrectionReceipt,
+    pub source: CorrectionSource,
+    pub reason: String,
+    pub at: i64,
+    pub undone: bool,
 }

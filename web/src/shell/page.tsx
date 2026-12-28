@@ -6,7 +6,7 @@ import { VersionsEntry } from "../pages/versions/entry";
 import { wearLast } from "../theme/theme";
 import type { Host } from "../transport/host";
 import { App } from "./app";
-import { AppContext, ShownContext, useApp } from "./context";
+import { AppContext, ShownContext, useApp, useRead } from "./context";
 import { OperationsCorner } from "./corner";
 import "./page.css";
 import {
@@ -65,11 +65,19 @@ function Frame() {
   );
 }
 
+function useDeveloper(enabled: boolean) {
+  const settings = useRead<"settings.read">(
+    enabled ? { name: "settings.read" } : undefined,
+  );
+  return enabled && !settings.error && settings.value?.developer === true;
+}
+
 function GlobalNav() {
   const app = useApp();
   const route = useStore(app.route);
   useStore(app.showsUnfinished);
   const page = route && !("book" in route) ? route.page : undefined;
+  const developer = useDeveloper(page === "settings" || page === "developer");
   return (
     <nav class="ai7-nav" aria-label="全局">
       {(Object.keys(GLOBAL_PAGES) as GlobalPage[])
@@ -89,6 +97,17 @@ function GlobalNav() {
             {title}
           </button>
         ))}
+      {developer && app.offers(GLOBAL_PAGES.developer) && (
+        <div role="group" aria-label="设置子页">
+          <button
+            type="button"
+            aria-current={page === "developer" ? "page" : undefined}
+            onClick={() => app.go({ page: "developer" })}
+          >
+            {GLOBAL_PAGES.developer.title}
+          </button>
+        </div>
+      )}
     </nav>
   );
 }
@@ -98,10 +117,16 @@ export function Bar() {
   const app = useApp();
   const route = useStore(app.route);
   const session = app.current;
+  const developer = useDeveloper(route?.page === "developer");
   if (route && "book" in route && session) {
     return <BookBar session={session} page={route.page} />;
   }
-  const title = route && !("book" in route) && GLOBAL_PAGES[route.page].title;
+  const title =
+    route &&
+    !("book" in route) &&
+    GLOBAL_PAGES[
+      route.page === "developer" && !developer ? "settings" : route.page
+    ].title;
   return (
     <header class="ai7-bar">
       <h1>{title || "AI7"}</h1>
@@ -122,12 +147,16 @@ function BookBar({ session, page }: { session: Session; page: BookPage }) {
       <VersionsEntry session={session} />
       <nav aria-label="书内">
         {(Object.keys(BOOK_PAGES) as BookPage[])
-          .filter((name) => app.offers(BOOK_PAGES[name]))
+          .filter(
+            (name) => !BOOK_PAGES[name].under && app.offers(BOOK_PAGES[name]),
+          )
           .map((name) => (
             <button
               key={name}
               type="button"
-              aria-current={name === page ? "page" : undefined}
+              aria-current={
+                name === (BOOK_PAGES[page].under ?? page) ? "page" : undefined
+              }
               onClick={() => app.go({ page: name, book: book.id })}
             >
               {BOOK_PAGES[name].title}
@@ -262,7 +291,9 @@ function Pages() {
 
 function Content({ route }: { route: Route }) {
   const app = useApp();
+  const developer = useDeveloper(route.page === "developer");
   if (!("book" in route)) {
+    if (route.page === "developer" && !developer) return null;
     const { Page } = GLOBAL_PAGES[route.page];
     return <Page />;
   }

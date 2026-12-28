@@ -16,6 +16,7 @@ fn section(key: &str, text: &str, set_by: SetBy) -> Section {
     Section {
         key: key.to_owned(),
         title: None,
+        entry: None,
         set_by,
         blocks: vec![Block::Paragraph {
             text: text.to_owned(),

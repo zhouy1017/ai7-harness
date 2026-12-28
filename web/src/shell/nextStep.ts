@@ -30,6 +30,8 @@ const LABELS: Record<NextStep, string> = {
   set_up_model: "去设置里配模型",
   see_task: "看那个任务",
   see_sends: "看发送记录",
+  set_up_search: "去设置里配联网搜索",
+  start_review: "去做全面审阅",
 };
 
 type Unopened = Extract<ServiceError, { code: "STORAGE_FAILED" }>["reason"];

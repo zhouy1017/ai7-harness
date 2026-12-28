@@ -4,6 +4,7 @@ import {
   TASK_ACTIONS,
   TASK_STATES,
 } from "../../features/why/words";
+import { HOUSE_BOOK } from "../../generated/constants";
 import type { Product } from "../../generated/Product";
 import type { TaskAction } from "../../generated/TaskAction";
 import type { TaskSummary } from "../../generated/TaskSummary";
@@ -63,7 +64,10 @@ export function Row({
   const words = why && gapWords(why);
   const line = planLine(task);
   const going = state === "running" || state === "waiting";
-  const title = `${task.title} · 《${task.book_title}》`;
+  // 不属于哪本书的，写“本社”，没有稿件可去。
+  const house = task.book === HOUSE_BOOK;
+  const where = house ? "本社" : `《${task.book_title}》`;
+  const title = `${task.title} · ${where}`;
   return (
     <article
       class="ai7-task"
@@ -73,7 +77,7 @@ export function Row({
     >
       <h4>
         {task.title}
-        <small>《{task.book_title}》</small>
+        <small>{where}</small>
       </h4>
       <span class="ai7-pill" data-state={state}>
         {TASK_STATES[state]}
@@ -105,23 +109,27 @@ export function Row({
         )}
       </div>
       <div class="ai7-task-acts">
-        {actions.map((action) => (
-          <button
-            key={action}
-            type="button"
-            disabled={
-              action === "set_up_model" || action === "see_result"
-                ? false
-                : busy || offline
-            }
-            onClick={() => onAct(task, action)}
-          >
-            {TASK_ACTIONS[action]}
+        {actions
+          .filter((action) => !house || action !== "see_result")
+          .map((action) => (
+            <button
+              key={action}
+              type="button"
+              disabled={
+                action === "set_up_model" || action === "see_result"
+                  ? false
+                  : busy || offline
+              }
+              onClick={() => onAct(task, action)}
+            >
+              {TASK_ACTIONS[action]}
+            </button>
+          ))}
+        {!house && (
+          <button type="button" onClick={() => onVisit(task)}>
+            去这本书
           </button>
-        ))}
-        <button type="button" onClick={() => onVisit(task)}>
-          去这本书
-        </button>
+        )}
         <button type="button" aria-expanded={open} onClick={onToggle}>
           详情和用量
         </button>
@@ -145,6 +153,28 @@ const productLine = (product: Product): string => {
       return `整理了 ${product.chapters.length} 章的全书资料。`;
     case "aside":
       return "给了一份回答或改写草稿。";
+    case "checked":
+      return `把文档第 ${product.version} 版和稿件核对过：${product.differs} 条不一样，${product.not_found} 条在稿件里找不到。`;
+    case "claims":
+      return `核实了 ${product.checked} 条，其中 ${product.wrong} 条有误，${product.undecided} 条没有定论。`;
+    case "translation":
+      return "译好了一份资料。";
+    case "skill_draft":
+      return "写好了一份技能草稿，还没有存，也没有启用。";
+    case "word_draft":
+      return "整理好了一张字表，等你确认。";
+    case "sample_review":
+      return `抽样复核了 ${product.reviewed} 条。`;
+    case "conversation":
+      return "在工作区里答了一句。";
+    case "comparison":
+      return "出了一份新旧对照。";
+    case "series_archive":
+      return "把这一卷并进了书系资料。";
+    case "series_conflicts":
+      return `和书系里别的卷核对过，新找出 ${product.found} 处对不上的。`;
+    case "learned":
+      return `归纳出 ${product.suggestions} 条规则建议、${product.habits} 条习惯。`;
   }
 };
 

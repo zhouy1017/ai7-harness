@@ -2505,7 +2505,8 @@
         "T-412",
         "T-413",
         "T-435",
-        "T-441"
+        "T-441",
+        "T-500"
       ],
       "allowed_write_paths": [
         "crates/ai7-documents/src/core/**",
@@ -3177,6 +3178,7 @@
         "tests/fast/returned_calc/**"
       ],
       "read_only_refs": [
+        "governance/assumptions.md#~187. T-439",
         "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
         "docs/0.9/srs/functions-a.md#FR-REV-063",
         "docs/0.9/srs/functions-a.md#FR-REV-064",
@@ -3282,10 +3284,12 @@
         "T-442",
         "T-420",
         "T-422",
-        "T-424"
+        "T-424",
+        "T-435"
       ],
       "allowed_write_paths": [
         "crates/ai7-protocol/**",
+        "tests/fast/score/rewrite.rs",
         "crates/ai7-store/src/queue/mod.rs",
         "crates/ai7-service/Cargo.toml",
         "crates/ai7-service/src/lib.rs",
@@ -3342,7 +3346,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-service --test r4 && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/contract && pnpm --dir web exec playwright test --project=chromium tests/shell/parts.spec.ts",
       "card_path": "tasks/cards/T-500.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-501",
@@ -3808,6 +3812,7 @@
         "tests/extended/returned/**"
       ],
       "read_only_refs": [
+        "governance/assumptions.md#~187. T-439",
         "docs/0.9/srs/functions-a.md#§F-REV-06",
         "docs/0.9/srs/quality.md#§NFR-COST-02",
         "docs/0.9/adr/0012-archive-refresh-rules.md",

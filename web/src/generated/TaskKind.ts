@@ -3,4 +3,4 @@
 /**
  * 任务是哪一种。
  */
-export type TaskKind = "review" | "scan" | "report" | "article" | "rewrite" | "ask";
+export type TaskKind = "review" | "scan" | "report" | "article" | "rewrite" | "ask" | "check" | "fact_check" | "translate" | "draft_skill" | "arrange_words" | "sample_review" | "converse" | "compare" | "series_archive" | "series_check" | "learn" | "upkeep";

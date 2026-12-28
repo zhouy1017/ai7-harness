@@ -101,6 +101,26 @@ const ERROR_TEXTS: {
       impact: "没有撤销，稿件没有变。",
       action: "看看最后改了什么，再撤销一次。",
     },
+    materials_changed: {
+      what: "资料刚刚在别处改过。",
+      impact: "刚才的修改没有存进去。",
+      action: "看看现在的资料，再改一次。",
+    },
+    skills_changed: {
+      what: "技能刚刚在别处改过。",
+      impact: "刚才的修改没有存进去。",
+      action: "看看现在的技能，再改一次。",
+    },
+    learning_changed: {
+      what: "规则建议或者习惯刚刚有了变化。",
+      impact: "刚才这一步没有做。",
+      action: "看看现在的样子，再决定。",
+    },
+    talks_changed: {
+      what: "工作区刚刚有了变化。",
+      impact: "刚才这一步没有做，对话都在。",
+      action: "看看现在的对话，再做一次。",
+    },
   },
   EDIT_INVALID: {
     bad_position: {
@@ -216,6 +236,121 @@ const ERROR_TEXTS: {
       what: "这个账号已经移除了。",
       impact: "什么都没有改动。",
       action: "看看现在有哪些账号，再选一次。",
+    },
+    evaluation: {
+      what: "这套评估方案已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些方案，再选一次。",
+    },
+    final_version: {
+      what: "这一次发稿的记录找不到了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪几次发稿，再选一次。",
+    },
+    delivery: {
+      what: "这一版交付包已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪几版，再选一次。",
+    },
+    maintenance: {
+      what: "这条维护记录已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的记录，再选一次。",
+    },
+    norm: {
+      what: "这份规范文件已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些规范文件，再选一次。",
+    },
+    clause: {
+      what: "这一条在规范文件里找不到了。",
+      impact: "什么都没有改动。",
+      action: "重新打开这份规范文件，再选一次。",
+    },
+    word_list: {
+      what: "这张字表已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些字表，再选一次。",
+    },
+    material: {
+      what: "这份资料已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些资料，再选一次。",
+    },
+    example: {
+      what: "这篇范例已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些范例，再选一次。",
+    },
+    skill: {
+      what: "这项技能已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些技能，再选一次。",
+    },
+    skill_draft: {
+      what: "这份技能草稿已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些草稿，再选一次。",
+    },
+    suggestion: {
+      what: "这条规则建议已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的建议，再处理一次。",
+    },
+    habit: {
+      what: "这条习惯已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的习惯，再选一次。",
+    },
+    comparison: {
+      what: "这次对照的结果找不到了。",
+      impact: "什么都没有改动。",
+      action: "重新对照一次。",
+    },
+    card: {
+      what: "这张升级卡已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪几张，再选一次。",
+    },
+    series: {
+      what: "这个书系已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些书系，再选一次。",
+    },
+    conflict: {
+      what: "两卷对不上的这一处已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的清单，再处理一次。",
+    },
+    note: {
+      what: "返稿里的这一条已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的清单，再处理一次。",
+    },
+    agreement: {
+      what: "和作者说好的这件事已经不在记录里了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的记录，再选一次。",
+    },
+    claim: {
+      what: "这一条说法已经不在稿件里，或者重新抽取过。",
+      impact: "什么都没有改动。",
+      action: "看看现在的核查清单，再选一次。",
+    },
+    conversation: {
+      what: "这段对话已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些对话，再选一次。",
+    },
+    proposal: {
+      what: "这条修改建议已经不在了。",
+      impact: "稿件没有变。",
+      action: "看看现在的建议，再处理一次。",
+    },
+    work_file: {
+      what: "这份工作文件已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些文件，再选一次。",
     },
   },
   MARK_REFUSED: {
@@ -670,6 +805,36 @@ const ERROR_TEXTS: {
       impact: "没有接着做，已经交出来的都在。",
       action: "按新的一稿另开一个任务。",
     },
+    no_archive: {
+      what: "写这一种要用到全书资料，这本书还没有。",
+      impact: "任务没有开始，稿件没有动。",
+      action: "先做一次全面审阅，再来写。",
+    },
+    no_search: {
+      what: "还没有能用的联网搜索。",
+      impact: "任务没有开始，什么也没有发出去。",
+      action: "到设置里配好搜索服务，或者换一个自带搜索的模型。",
+    },
+    choose_skills: {
+      what: "审阅方案里有几项技能停用了、删了，或者换过版本。",
+      impact: "任务还没有开始。",
+      action: "先选好这几项怎么办，再开始。",
+    },
+    address_unconfirmed: {
+      what: "这个账号的网址是恢复或者导入带来的，还没有核对过。",
+      impact: "任务没有开始，密钥和稿件都没有发过去。",
+      action: "到设置里核对网址，再开始。",
+    },
+    tools_not_proven_off: {
+      what: "这家官方客户端没有证明自带的工具全关掉了。",
+      impact: "稿件没有发给它，任务没有开始。",
+      action: "到设置里换用密钥接入的模型，或者换一家客户端。",
+    },
+    service_only: {
+      what: "这件事由软件在空闲的时候自己做。",
+      impact: "没有另外开始。",
+      action: "不用处理；想关掉它，到设置里关。",
+    },
   },
   DOCUMENT_REFUSED: {
     writing: {
@@ -707,6 +872,16 @@ const ERROR_TEXTS: {
       impact: "没有另存一版。",
       action: "改过以后再存。",
     },
+    in_package: {
+      what: "这一篇进过交付包。",
+      impact: "没有删除，文档还在。",
+      action: "不想再看到它，就把它归档。",
+    },
+    entry_gone: {
+      what: "要改的那一条已经不在了，可能合并过、拆开过，或者重写掉了。",
+      impact: "刚才的没有存进去。",
+      action: "看看现在的样子，再决定怎么改。",
+    },
   },
   ASIDE_REFUSED: {
     source_changed: {
@@ -740,6 +915,301 @@ const ERROR_TEXTS: {
       what: "填的地址不对。",
       impact: "设置没有变。",
       action: "照服务商给的网址重新填一遍。",
+    },
+    service_in_use: {
+      what: "这一家搜索服务还设着默认或者备用。",
+      impact: "没有移除，设置没有变。",
+      action: "先把默认和备用换成别的，再移除。",
+    },
+    unknown_service: {
+      what: "选的搜索服务认不出来。",
+      impact: "设置没有变。",
+      action: "重新选一家。",
+    },
+    pool_differs: {
+      what: "这几个账号不是同一家、同一种计费的，不能轮着用。",
+      impact: "设置没有变。",
+      action: "只把同一家、同样计费的账号放在一起。",
+    },
+    built_in: {
+      what: "这一套是随软件带来的，不能改，也不能删。",
+      impact: "原来的没有变。",
+      action: "先另存一份，再改那一份。",
+    },
+    still_default: {
+      what: "这一套正设成默认。",
+      impact: "没有停用，也没有删除。",
+      action: "先把默认换成别的，再来停用或者删除。",
+    },
+  },
+  DELIVERY_REFUSED: {
+    no_final: {
+      what: "还没有设发稿的那一版。",
+      impact: "交付包没有准备，稿件没有动。",
+      action: "先设好发的是哪一版，再准备。",
+    },
+    nothing_chosen: {
+      what: "一项也没有选。",
+      impact: "交付包没有准备。",
+      action: "选好要放进去的，再准备。",
+    },
+    spoiler: {
+      what: "选进来的文档里有会泄底的内容。",
+      impact: "交付包没有准备，什么也没有留下。",
+      action: "把泄底的地方改掉，或者不放那一篇，再准备。",
+    },
+    changed: {
+      what: "看过以后，稿件或者文档又变了。",
+      impact: "交付包没有准备。",
+      action: "把现在的内容重新看一遍，再准备。",
+    },
+    check_failed: {
+      what: "有几处引文、人名或者数字和稿件对不上。",
+      impact: "交付包没有准备，什么也没有留下。",
+      action: "把对不上的几处改对，再准备。",
+    },
+  },
+  MATERIAL_REFUSED: {
+    scanned: {
+      what: "这是扫描件，里面只有图，没有能读的字。",
+      impact: "没有收进来，原来的文件没有动。",
+      action: "找一份有文字的，或者先用别的软件认成文字，再收。",
+    },
+    garbled: {
+      what: "读出来的多半是乱码。",
+      impact: "没有收进来，原来的文件没有动。",
+      action: "换一份文件，或者把文字复制出来，直接贴进来。",
+    },
+    damaged: {
+      what: "这个文件不完整，或者已经损坏。",
+      impact: "没有收进来，原来的文件没有动。",
+      action: "换一份完整的文件。",
+    },
+    encrypted: {
+      what: "这个文件设了密码。",
+      impact: "没有收进来，原来的文件没有动。",
+      action: "先去掉密码另存一份，再收那一份。",
+    },
+    too_large: {
+      what: "这个文件太大。",
+      impact: "没有收进来，原来的文件没有动。",
+      action: "分成几个文件，再一个个收。",
+    },
+    unsupported: {
+      what: "认不出这是哪一种文件。",
+      impact: "没有收进来，原来的文件没有动。",
+      action: "换成文档、电子书或者纯文字的文件。",
+    },
+    empty: {
+      what: "这个文件里没有文字。",
+      impact: "没有收进来，原来的文件没有动。",
+      action: "换一个文件。",
+    },
+  },
+  SKILL_REFUSED: {
+    not_seen: {
+      what: "标出来要你看的，还有几处没有看过。",
+      impact: "没有存，草稿还在。",
+      action: "把标出来的都看一遍，再存。",
+    },
+    built_in: {
+      what: "这一项是随软件带来的，不能改，也不能删。",
+      impact: "原来的没有变。",
+      action: "先抄一份，再改抄的那一份。",
+    },
+    name_taken: {
+      what: "已经有一项同名的技能。",
+      impact: "没有存，草稿还在。",
+      action: "换一个名字再存。",
+    },
+    not_valid: {
+      what: "这一项缺名字或者说明，或者要做技能不准做的事。",
+      impact: "没有存，草稿还在。",
+      action: "照草稿上写的几处改好，再存。",
+    },
+    not_text: {
+      what: "里面没有能读的文字。",
+      impact: "没有收进来。",
+      action: "换一份有文字说明的。",
+    },
+    too_large: {
+      what: "这一份太大。",
+      impact: "没有收进来。",
+      action: "只留下说明文字，再收一次。",
+    },
+    bad_address: {
+      what: "这不是公开的代码托管网址。",
+      impact: "没有去取，什么也没有发出去。",
+      action: "换一个公开的网址，或者先下载下来，从文件收。",
+    },
+    not_reached: {
+      what: "那个网址连不上，或者里面没有东西。",
+      impact: "没有收进来。",
+      action: "看看网络和网址，再试一次；也可以先下载下来，从文件收。",
+    },
+    needs_answer: {
+      what: "草稿里还有一个问题等你回答。",
+      impact: "没有存，草稿还在。",
+      action: "先答那个问题，再存。",
+    },
+  },
+  LEARNING_REFUSED: {
+    already_decided: {
+      what: "这一条已经处理过了，或者已经收回了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的清单。",
+    },
+    off: {
+      what: "学习关着，或者这本书设成了不学。",
+      impact: "什么都没有改动。",
+      action: "要用的话，先把学习打开。",
+    },
+  },
+  RELEASE_REFUSED: {
+    expired: {
+      what: "这张升级卡过期了。",
+      impact: "没有换，现在用的不变。",
+      action: "重新对照一次，再决定。",
+    },
+    moved: {
+      what: "看过以后，现在用的已经换过了。",
+      impact: "没有换，现在用的不变。",
+      action: "看看现在用的是哪一版，再决定。",
+    },
+    needs_grant: {
+      what: "要另外同意的几样，还没有都同意。",
+      impact: "没有换，现在用的不变。",
+      action: "逐样看过，都同意了再批准。",
+    },
+    not_compared: {
+      what: "还没有对照过，或者对照的样本不够。",
+      impact: "没有换，现在用的不变。",
+      action: "先做一次对照，再决定。",
+    },
+    nothing_before: {
+      what: "没有更早的一版可以退回去。",
+      impact: "现在用的不变。",
+      action: "可以退回随软件带来的，或者先停用。",
+    },
+  },
+  SERIES_REFUSED: {
+    in_another: {
+      what: "这本书已经在别的书系里，一本书只能在一个书系。",
+      impact: "没有加进来，两个书系都没有变。",
+      action: "先把它从那个书系移出来，再加。",
+    },
+    not_a_member: {
+      what: "这本书已经不在这个书系里。",
+      impact: "书系没有变。",
+      action: "看看现在有哪几卷，再做一次。",
+    },
+    no_text: {
+      what: "这一卷没有稿件，只有以前的资料。",
+      impact: "没有做，书系没有变。",
+      action: "先导入这一卷的稿件。",
+    },
+    volume_taken: {
+      what: "这个卷次已经有一卷了。",
+      impact: "书系没有变。",
+      action: "换一个卷次，或者先改那一卷的。",
+    },
+    not_final: {
+      what: "两卷都还在编，谁也不能当依据。",
+      impact: "没有定，两处都还在清单里。",
+      action: "等其中一卷定稿，再来处理。",
+    },
+  },
+  RETURNED_REFUSED: {
+    same_file: {
+      what: "这份返稿以前收过，就是已经有的那一稿。",
+      impact: "没有再收一稿，稿件没有动。",
+      action: "换一份文件，或者去看那一稿。",
+    },
+    history_not_confirmed: {
+      what: "收下返稿以后，以前的改动就不能一步步撤销了，这一点还没有确认。",
+      impact: "没有收，稿件没有动。",
+      action: "看过说明，确认以后再收。",
+    },
+    nothing_before: {
+      what: "这本书还没有稿件，没有可以比的。",
+      impact: "没有收，什么都没有改动。",
+      action: "选对那本书；第一稿请用导入。",
+    },
+  },
+  CLIENT_REFUSED: {
+    busy: {
+      what: "还有任务正在用这个官方客户端。",
+      impact: "没有动它，任务照常做。",
+      action: "等任务做完，再来一次。",
+    },
+    not_installed: {
+      what: "这台电脑上没有装这个官方客户端。",
+      impact: "什么都没有改动。",
+      action: "先装好它，再来一次。",
+    },
+    not_signed_in: {
+      what: "这个官方客户端还没有登录。",
+      impact: "什么都没有改动。",
+      action: "先登录，再来一次。",
+    },
+    signed_in_changed: {
+      what: "官方客户端现在登录的，不是原来那个账号。",
+      impact: "先停住了，没有用它发送。",
+      action: "看看是不是你要用的账号，再重新登记。",
+    },
+    already_signing_in: {
+      what: "已经有一个登录在等着。",
+      impact: "没有再开一个。",
+      action: "先把那一个登完，或者取消它。",
+    },
+    plan_changed: {
+      what: "看过以后，要做的事变了。",
+      impact: "没有安装，这台电脑没有变。",
+      action: "重新看一遍要做什么，再开始。",
+    },
+    by_hand: {
+      what: "这台电脑上的这一种，软件不能替你装。",
+      impact: "没有安装，这台电脑没有变。",
+      action: "照页面上写的办法，自己装好。",
+    },
+    failed: {
+      what: "官方客户端自己没有做成。",
+      impact: "软件里的设置没有变。",
+      action: "看看它说了什么，再试一次。",
+    },
+    too_old: {
+      what: "这个官方客户端的版本太旧，不能用。",
+      impact: "没有用它发送。",
+      action: "先升级，再来一次。",
+    },
+  },
+  INSPECT_REFUSED: {
+    developer_off: {
+      what: "这些内容要打开开发者模式才看得到。",
+      impact: "什么都没有改动。",
+      action: "要看的话，到设置里打开开发者模式。",
+    },
+  },
+  TALK_REFUSED: {
+    running: {
+      what: "上一句还在做。",
+      impact: "这一句没有开始，写的字还在。",
+      action: "等上一句做完，或者先停下它。",
+    },
+    archived: {
+      what: "这段对话收起来了。",
+      impact: "这一句没有开始。",
+      action: "先把它重新打开，或者另开一段。",
+    },
+    already_settled: {
+      what: "这几条已经处理过了。",
+      impact: "稿件没有变。",
+      action: "看看现在的建议。",
+    },
+    source_changed: {
+      what: "这条建议对着的原文，后来又改过。",
+      impact: "没有采用，稿件没有变。",
+      action: "看看现在的原文，需要的话再问一次。",
     },
   },
 };
