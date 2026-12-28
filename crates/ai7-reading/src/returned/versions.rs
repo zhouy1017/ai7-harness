@@ -1,12 +1,16 @@
 //! 新版本交接。先计算分档和复用依据。只有持久层确认已另存，才能按编辑的选择形成更新请求。
 //! 此处不存库、不把历史写成新稿已核、不发请求。
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ai7_archive::{self as archive, Baselines, Conclusion, Fact, Harmless};
 use ai7_docx::model::Document;
 use ai7_protocol::{
     ids::{BookId, ChapterId, ManuscriptId, VersionId},
-    work::{inputs::ResultRef, keys::Digest, order::Grant},
+    work::{
+        inputs::{Input as Read, ResultRef},
+        keys::{Digest, Vote},
+        order::{Grant, Span, WorkOrder},
+    },
 };
 use ai7_runtime::gate::{Keys, text_digest};
 use ai7_text::Lexicon;
@@ -22,11 +26,20 @@ pub struct Edition<'a> {
     pub chapters: &'a [archive::Chapter<'a>],
 }
 
-/// 按当时工单保存或按现稿重建的整套依据。包含参考输入、技能与规则版本、原文范围及授权。
-#[derive(Clone, Copy)]
-pub struct Proof<'a> {
-    pub grant: &'a Grant,
-    pub keys: &'a Keys,
+/// 保存的工单资料和当时记下的键。两者各自完整才能复核。缺资料的产物仍留在 Product 中。
+#[derive(Clone)]
+pub struct Proof {
+    pub keys: Keys,
+    pub order: WorkOrder,
+    /// 本次实际问的窗口，可能只是工单的一部分。
+    pub window: Vec<Span>,
+    /// 当时交给算键入口的正文外输入，不能从结果键反推。
+    pub inputs: Vec<Read>,
+    /// 规则集合的摘要会与技能混在同一把结果键里，必须保留原来的两个清单。
+    pub skills: BTreeSet<Digest>,
+    pub rules: BTreeSet<Digest>,
+    pub vote: Vote,
+    pub batch: bool,
 }
 
 /// 保留原结果身份和内容摘要，不复制产物。缺任一侧的完整依据也应交进来，列为未复核。
@@ -34,8 +47,8 @@ pub struct Product<'a> {
     pub result: ResultRef,
     pub digest: Digest,
     pub conclusion: &'a Conclusion,
-    pub previous: Option<Proof<'a>>,
-    pub current: Option<Proof<'a>>,
+    pub previous: Option<Proof>,
+    pub current: Option<Proof>,
 }
 
 pub struct VersionInput<'a> {
@@ -192,7 +205,7 @@ impl Transfer<'_> {
                 .copied()
                 .collect();
             let mut paragraphs = one.paragraphs.clone();
-            for proof in [product.previous, product.current].into_iter().flatten() {
+            for proof in [&product.previous, &product.current].into_iter().flatten() {
                 if let ai7_protocol::work::order::Target::Chapter { chapter } =
                     proof.keys.result.target
                     && chapters.contains(&chapter)
@@ -234,10 +247,19 @@ fn receipt(
     archive: &archive::Report,
     review: &[Reviewed],
 ) -> Receipt {
-    fn proof(x: Proof<'_>) -> Digest {
-        let k = x.keys;
+    fn proof(x: &Proof) -> Digest {
+        let k = &x.keys;
         let raw = serde_json::to_string(&(
-            x.grant, &k.result, &k.send, &k.purpose, &k.series, &k.grounds, &k.items, &k.read,
+            (
+                &x.order, &x.window, &x.inputs, &x.skills, &x.rules, x.vote, x.batch,
+            ),
+            &k.result,
+            &k.send,
+            &k.purpose,
+            &k.series,
+            &k.grounds,
+            &k.items,
+            &k.read,
         ))
         .expect("工单依据可以编码");
         text_digest(&raw)
@@ -267,8 +289,8 @@ fn receipt(
                 &x.result,
                 x.digest,
                 x.conclusion,
-                x.previous.map(proof),
-                x.current.map(proof),
+                x.previous.as_ref().map(proof),
+                x.current.as_ref().map(proof),
             )
         })
         .collect();

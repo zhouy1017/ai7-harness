@@ -7,7 +7,7 @@ use super::{
 };
 use crate::text::novels::each_book;
 use ai7_archive::{Baselines, Chapter, Conclusion, ConclusionKind, Paragraph};
-use ai7_protocol::work::order::Work;
+use ai7_protocol::work::order::{Target, Work};
 use ai7_protocol::{
     ids::{BookId, ChapterId, ManuscriptId, MarkId},
     work::inputs::ResultRef,
@@ -24,30 +24,30 @@ pub(super) fn work_keys(
     grant: &ai7_protocol::work::order::Grant,
     chapter: ChapterId,
     paragraph: Paragraph<'_>,
-    basis: &ai7_runtime::gate::Keys,
+    basis: &Proof,
     work: Work,
-) -> ai7_runtime::gate::Keys {
+) -> Proof {
     build_keys(
         grant,
-        chapter,
+        Target::Chapter { chapter },
         paragraph,
-        &[basis.read[1].clone(), basis.read[3].clone()],
+        &[basis.keys.read[1].clone(), basis.keys.read[3].clone()],
         work,
     )
 }
 
 pub(super) fn build_keys(
     grant: &ai7_protocol::work::order::Grant,
-    chapter: ChapterId,
+    target: Target,
     paragraph: Paragraph<'_>,
     extra: &[ai7_protocol::work::inputs::Input],
     work: Work,
-) -> ai7_runtime::gate::Keys {
+) -> Proof {
     use ai7_protocol::{
         ids::TaskId,
         work::{
             keys::Vote,
-            order::{OrderKey, Span as OrderSpan, Spot, Target, WorkOrder},
+            order::{OrderKey, Span as OrderSpan, Spot, WorkOrder},
             terms::Channel,
         },
     };
@@ -70,7 +70,7 @@ pub(super) fn build_keys(
         work,
         channel: Channel::Internal,
         document: None,
-        target: Target::Chapter { chapter },
+        target,
         spans: vec![OrderSpan { from, to }],
         grant: grant.clone(),
         steps: vec![],
@@ -80,15 +80,17 @@ pub(super) fn build_keys(
         text: text_digest(paragraph.text),
         len: to.offset,
     };
-    Question {
+    let skills = [text_digest("skill 1")].into();
+    let rules = [text_digest("r1")].into();
+    let keys = Question {
         order: &order,
         draft: &[para],
         spans: &order.spans,
         // 规则、简报和正文之外的说明。工单有审阅标准时由 gate 补入标准与编辑原话。
         read: extra,
         update: None,
-        versions: &[text_digest("skill 1")].into(),
-        rules: &[text_digest("r1")].into(),
+        versions: &skills,
+        rules: &rules,
         vote: Vote::FIRST,
     }
     .keys(&Via {
@@ -96,7 +98,17 @@ pub(super) fn build_keys(
         line: "test",
         model: "test",
     })
-    .unwrap()
+    .unwrap();
+    Proof {
+        window: order.spans.clone(),
+        order,
+        keys,
+        inputs: extra.to_vec(),
+        skills,
+        rules,
+        vote: Vote::FIRST,
+        batch: false,
+    }
 }
 
 /// 版本交接使用模拟的审阅记录，逐条对照已知的修改位置，不读或生成任何模型内容。
@@ -142,7 +154,7 @@ fn check_version(p: &Preview<'_>, case: &Case, sites: &[usize]) -> (usize, usize
     let evidence: Vec<_> = sites
         .iter()
         .map(|&i| {
-            let basis = keys(book, chapter, old[0].paragraphs[i]);
+            let basis = keys(&a, chapter, old[0].paragraphs[i]);
             (
                 work_keys(
                     &a,
@@ -171,7 +183,7 @@ fn check_version(p: &Preview<'_>, case: &Case, sites: &[usize]) -> (usize, usize
         })
         .collect();
     let products: Vec<_> = evidence
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(i, key)| Product {
             result: ResultRef::Artifact {
@@ -179,14 +191,8 @@ fn check_version(p: &Preview<'_>, case: &Case, sites: &[usize]) -> (usize, usize
             },
             digest: text_digest(&format!("record-{i}")),
             conclusion: &items[i],
-            previous: Some(Proof {
-                grant: &a,
-                keys: &key.0,
-            }),
-            current: Some(Proof {
-                grant: &b,
-                keys: &key.1,
-            }),
+            previous: Some(key.0),
+            current: Some(key.1),
         })
         .collect();
     let lexicon = Lexicon::new(Vec::<String>::new());

@@ -10,7 +10,7 @@ use ai7_protocol::{
     },
 };
 use ai7_reading::returned::{Preview, ReviewError, versions::*};
-use ai7_runtime::gate::{Keys, text_digest};
+use ai7_runtime::gate::text_digest;
 use ai7_text::Lexicon;
 
 pub(super) fn grant(book: BookId) -> Grant {
@@ -24,10 +24,10 @@ pub(super) fn grant(book: BookId) -> Grant {
 }
 
 // 用已登记的一次审阅做对照。正文和参考性上下文分开记。
-pub(super) fn keys(book: BookId, chapter: ChapterId, para: Paragraph<'_>) -> Keys {
+pub(super) fn keys(grant: &Grant, chapter: ChapterId, para: Paragraph<'_>) -> Proof {
     super::novels::build_keys(
-        &grant(book),
-        chapter,
+        grant,
+        Target::Chapter { chapter },
         para,
         &[
             Input {
@@ -54,13 +54,13 @@ pub(super) fn keys(book: BookId, chapter: ChapterId, para: Paragraph<'_>) -> Key
     )
 }
 
-fn rebuilt(b: &Book<'_>, key: &Keys) -> Keys {
+fn rebuilt(b: &Book<'_>, key: &Proof) -> Proof {
     let ch = &b.before.chapters[0];
     super::novels::build_keys(
         b.before.grant,
-        ch.id,
+        key.order.target,
         ch.paragraphs[5],
-        &key.read[1..],
+        &key.keys.read[1..],
         Work::BuildArchive {},
     )
 }
@@ -68,27 +68,23 @@ fn rebuilt(b: &Book<'_>, key: &Keys) -> Keys {
 struct Book<'a> {
     before: Edition<'a>,
     after: Edition<'a>,
-    evidence: Keys,
+    evidence: Proof,
     conclusion: Conclusion,
     lexicon: Lexicon,
     largest: std::collections::BTreeMap<ChapterId, usize>,
 }
 impl Book<'_> {
-    fn product<'a>(&'a self, now: &'a Keys) -> Product<'a> {
+    fn product<'a>(&'a self, now: &Proof) -> Product<'a> {
+        let mut current = now.clone();
+        current.order.grant = self.after.grant.clone();
         Product {
             result: ResultRef::Artifact {
                 artifact: "entry".into(),
             },
             digest: text_digest("旧产物"),
             conclusion: &self.conclusion,
-            previous: Some(Proof {
-                grant: self.before.grant,
-                keys: &self.evidence,
-            }),
-            current: Some(Proof {
-                grant: self.after.grant,
-                keys: now,
-            }),
+            previous: Some(self.evidence.clone()),
+            current: Some(current),
         }
     }
     fn inputs<'a>(&'a self, products: &'a [Product<'a>]) -> VersionInput<'a> {
@@ -169,7 +165,7 @@ fn with_ledger(
             grant: &new_grant,
             chapters: &current,
         };
-        let evidence = keys(book, chapter, previous[0].paragraphs[5]);
+        let evidence = keys(&old_grant, chapter, previous[0].paragraphs[5]);
         let mut conclusion = Conclusion::new(41, ConclusionKind::Finding);
         conclusion.paragraphs.push(case.ids[5]);
         let mut b = Book {
@@ -194,30 +190,30 @@ fn only_a_complete_comparison_reuses_a_result() {
             match failure {
                 0 | 1 => {}
                 2 => {
-                    now.read.pop();
+                    now.keys.read.pop();
                 }
                 3 => {
-                    now.read[3].read = Seen::Brief {
+                    now.keys.read[3].read = Seen::Brief {
                         digest: text_digest("其他"),
                     };
                 }
                 4 => {
-                    now.read[2].read = Seen::Standard {
+                    now.keys.read[2].read = Seen::Standard {
                         digest: text_digest("另一种标准"),
                     };
                 }
                 5 => {
-                    now.read[1].read = Seen::Rule {
+                    now.keys.read[1].read = Seen::Rule {
                         rule: RuleId::random(),
                         digest: text_digest("其他规则"),
                     };
                 }
                 6 => {
-                    now.result.versions.clear();
-                    now.send.versions.clear();
+                    now.keys.result.versions.clear();
+                    now.keys.send.versions.clear();
                 }
                 7 => {
-                    now.read.clear();
+                    now.keys.read.clear();
                 }
                 8 => {
                     grant.revocation += 1;
@@ -226,17 +222,18 @@ fn only_a_complete_comparison_reuses_a_result() {
                     grant.epoch += 1;
                 }
                 10 => {
-                    now.send.spans[0].to.offset -= 1;
+                    now.keys.send.spans[0].to.offset -= 1;
                 }
                 _ => {
-                    now.result.versions.insert(text_digest("新技能"));
+                    now.keys.result.versions.insert(text_digest("新技能"));
                 }
             }
             let mut one = b.product(&now);
-            one.current = (failure != 1).then_some(Proof {
-                grant: &grant,
-                keys: &now,
-            });
+            if failure == 1 {
+                one.current = None;
+            } else {
+                one.current.as_mut().unwrap().order.grant = grant;
+            }
             let products = [one];
             let plan = p.prepare_version(b.inputs(&products)).unwrap();
             assert_eq!(plan.archive().verdict, ai7_archive::BookVerdict::Keep);
@@ -247,9 +244,9 @@ fn only_a_complete_comparison_reuses_a_result() {
             );
         }
         let mut lacking = b.evidence.clone();
-        lacking.read.clear();
+        lacking.keys.read.clear();
         let mut one = b.product(&lacking);
-        one.previous.as_mut().unwrap().keys = &lacking;
+        one.previous = Some(lacking.clone());
         assert_ne!(
             p.prepare_version(b.inputs(&[one])).unwrap().review()[0].status,
             Status::Reusable
@@ -352,7 +349,7 @@ fn missing_or_invalid_upstream_results_are_unchecked_even_as_references() {
             let result = ResultRef::Artifact {
                 artifact: "next".into(),
             };
-            key.read[3].read = Seen::Result {
+            key.keys.read[3].read = Seen::Result {
                 result: if cycle {
                     result.clone()
                 } else {
@@ -363,7 +360,7 @@ fn missing_or_invalid_upstream_results_are_unchecked_even_as_references() {
             key = rebuilt(b, &key);
             let second = || {
                 let mut row = b.product(&key);
-                row.previous.as_mut().unwrap().keys = &key;
+                row.previous = Some(key.clone());
                 row.result = result.clone();
                 row.conclusion = &conclusion;
                 row
@@ -389,12 +386,12 @@ fn missing_or_invalid_upstream_results_are_unchecked_even_as_references() {
 fn a_previously_absent_word_is_looked_up_in_the_new_book() {
     edition(Some(10), |p, b| {
         let mut keys = b.evidence.clone();
-        keys.read[3].read = Seen::NotFound {
+        keys.keys.read[3].read = Seen::NotFound {
             word: "阅".to_owned(),
         };
         let keys = rebuilt(b, &keys);
         let mut row = b.product(&keys);
-        row.previous.as_mut().unwrap().keys = &keys;
+        row.previous = Some(keys.clone());
         let products = [row];
         let plan = p.prepare_version(b.inputs(&products)).unwrap();
         assert_ne!(plan.review()[0].status, Status::Reusable);
@@ -435,10 +432,10 @@ fn a_saved_word_or_person_digest_cannot_prove_a_new_search() {
             },
         ] {
             let mut basis = b.evidence.clone();
-            basis.read[3].read = reference;
+            basis.keys.read[3].read = reference;
             let basis = rebuilt(b, &basis);
             let mut item = b.product(&basis);
-            item.previous.as_mut().unwrap().keys = &basis;
+            item.previous = Some(basis.clone());
             let plan = p
                 .prepare_version(b.inputs(std::slice::from_ref(&item)))
                 .unwrap();
@@ -453,12 +450,12 @@ fn use_the_actual_review_baseline_even_when_the_return_is_identical() {
         let mut baseline = b.before.chapters.to_vec();
         baseline[0].paragraphs[9].text = "更早的一版";
         let mut key = b.evidence.clone();
-        key.read[3].read = Seen::ChapterList {
+        key.keys.read[3].read = Seen::ChapterList {
             digest: text_digest("目录"),
         };
         let key = rebuilt(b, &key);
         let mut item = b.product(&key);
-        item.previous.as_mut().unwrap().keys = &key;
+        item.previous = Some(key.clone());
         let mut input = b.inputs(std::slice::from_ref(&item));
         input.baselines.updated = &baseline;
         let plan = p.prepare_version(input).unwrap();
@@ -510,7 +507,7 @@ fn changing_the_review_basis_invalidates_the_receipt_even_with_the_same_version_
         let previous = [b.product(&b.evidence)];
         let receipt = p.prepare_version(b.inputs(&previous)).unwrap().expected();
         let mut now = b.evidence.clone();
-        now.read[3].read = Seen::Brief {
+        now.keys.read[3].read = Seen::Brief {
             digest: text_digest("补交的新简报"),
         };
         let updated = [b.product(&now)];
@@ -555,15 +552,14 @@ fn a_pending_note_cannot_certify_its_mark_or_an_exemption() {
                         chapter: b.before.chapters[0].id,
                     },
                 ] {
-                    b.evidence.result.target = target;
-                    b.evidence.send.target = target;
+                    b.evidence.order.target = target;
                     if matches!(target, Target::Chapter { .. }) {
-                        b.evidence.read[3].read = Seen::Exemption {
+                        b.evidence.keys.read[3].read = Seen::Exemption {
                             mark,
                             digest: text_digest("约定"),
                         };
-                        b.evidence = rebuilt(b, &b.evidence);
                     }
+                    b.evidence = rebuilt(b, &b.evidence);
                     let products = [b.product(&b.evidence)];
                     let result = p.prepare_version(b.inputs(&products)).unwrap().review()[0].status;
                     assert_eq!(result == Status::Reusable, !changed);
@@ -608,19 +604,21 @@ fn the_actual_review_order_binds_the_standard_and_the_reference_brief() {
         b.evidence = work_keys(b.before.grant, chapter, para, &basis, check(Degree::Light));
         assert!(
             b.evidence
+                .keys
                 .read
                 .iter()
                 .any(|r| matches!(r.read, Seen::Standard { .. }))
         );
         assert!(
             b.evidence
+                .keys
                 .read
                 .iter()
                 .any(|r| matches!(r.read, Seen::Request { .. }))
         );
         for k in 0..3 {
             if k == 2 {
-                basis.read[3].read = Seen::Brief {
+                basis.keys.read[3].read = Seen::Brief {
                     digest: text_digest("简报已修改"),
                 };
             }
@@ -844,7 +842,7 @@ fn a_missing_decisive_result_is_not_proved_by_the_unchanged_digest() {
     edition(None, |p, b| {
         let ch = &b.before.chapters[0];
         let mut basis = b.evidence.clone();
-        basis.read[1].read = Seen::Result {
+        basis.keys.read[1].read = Seen::Result {
             result: ResultRef::Artifact {
                 artifact: "parent".into(),
             },
@@ -857,9 +855,11 @@ fn a_missing_decisive_result_is_not_proved_by_the_unchanged_digest() {
             &basis,
             ai7_protocol::work::order::Work::BuildArchive {},
         );
-        let count = key.read.len();
-        key.read.retain(|v| !matches!(v.read, Seen::Result { .. }));
-        assert_eq!(key.read.len() + 1, count);
+        let count = key.keys.read.len();
+        key.keys
+            .read
+            .retain(|v| !matches!(v.read, Seen::Result { .. }));
+        assert_eq!(key.keys.read.len() + 1, count);
         b.evidence = key;
         let products = [b.product(&b.evidence)];
         assert_ne!(
@@ -876,35 +876,38 @@ fn two_equally_incomplete_input_tables_are_not_evidence() {
             let mut key = b.evidence.clone();
             match fault {
                 0 => {
-                    key.read.remove(1);
+                    key.keys.read.remove(1);
                 }
                 1 => {
-                    key.read[2] = key.read[1].clone();
+                    key.keys.read[2] = key.keys.read[1].clone();
                 }
                 2 => {
-                    key.read[3].read = key.read[1].read.clone();
+                    key.keys.read[3].read = key.keys.read[1].read.clone();
                 }
                 3 => {
                     // 不得把漏交的决定性材料藏到本应记录文档用途的位置。
-                    key.result.decisive[2] = key.result.decisive[3];
-                    key.send.inputs[2] = key.result.decisive[2];
+                    key.keys.result.decisive[2] = key.keys.result.decisive[3];
+                    key.keys.send.inputs[2] = key.keys.result.decisive[2];
                 }
                 4 => {
-                    key.send.spans[0].to.offset -= 1;
+                    key.keys.send.spans[0].to.offset -= 1;
                 }
                 5 => {
-                    key.read[3].read = Seen::Brief {
+                    key.keys.read[3].read = Seen::Brief {
                         digest: text_digest("误用另一份简报"),
                     };
                 }
                 _ => {
-                    let tail = key.result.decisive.len();
-                    key.result.decisive.push(text_digest("缺失的增量依据"));
-                    key.send.inputs.insert(tail, key.result.decisive[tail]);
+                    let tail = key.keys.result.decisive.len();
+                    key.keys.result.decisive.push(text_digest("缺失的增量依据"));
+                    key.keys
+                        .send
+                        .inputs
+                        .insert(tail, key.keys.result.decisive[tail]);
                 }
             }
             let mut product = b.product(&key);
-            product.previous.as_mut().unwrap().keys = &key;
+            product.previous = Some(key.clone());
             assert_eq!(
                 p.prepare_version(b.inputs(&[product])).unwrap().review()[0].status,
                 Status::Unchecked(Reason::Basis),
@@ -912,4 +915,112 @@ fn two_equally_incomplete_input_tables_are_not_evidence() {
             );
         }
     });
+}
+
+#[test]
+fn a_rules_digest_does_not_replace_missing_skill_versions() {
+    edition(None, |p, b| {
+        let mut key = b.evidence.clone();
+        let skill = text_digest("skill 1");
+        assert!(key.keys.result.versions.remove(&skill));
+        assert!(key.keys.send.versions.remove(&skill));
+        assert!(!key.keys.result.versions.is_empty());
+        let mut row = b.product(&key);
+        row.previous = Some(key.clone());
+        assert_eq!(
+            p.prepare_version(b.inputs(&[row])).unwrap().review()[0].status,
+            Status::Unchecked(Reason::Basis)
+        );
+    });
+}
+
+#[test]
+fn each_edition_must_reproduce_the_real_order_including_its_skill_list_and_batch_mode() {
+    use ai7_runtime::gate::{Para, Question, Via};
+    edition(None, |p, b| {
+        let para = b.before.chapters[0].paragraphs[5];
+        let draft = [Para {
+            id: para.id,
+            text: text_digest(para.text),
+            len: ai7_text::utf16_len(para.text),
+        }];
+        let via = Via {
+            provider: "test",
+            line: "test",
+            model: "test",
+        };
+        let build = |proof: &Proof| {
+            let request = Question {
+                order: &proof.order,
+                draft: &draft,
+                spans: &proof.window,
+                read: &proof.inputs,
+                update: None,
+                versions: &proof.skills,
+                rules: &proof.rules,
+                vote: proof.vote,
+            };
+            if proof.batch {
+                request.batch_keys(&via)
+            } else {
+                request.keys(&via)
+            }
+            .unwrap()
+        };
+        let good = [b.product(&b.evidence)];
+        let receipt = p.prepare_version(b.inputs(&good)).unwrap().expected();
+        for i in 0..10 {
+            let mut basis = b.evidence.clone();
+            match i {
+                0 => {
+                    basis.batch = true;
+                    basis.keys = build(&basis);
+                }
+                1 => {
+                    basis.skills.clear();
+                    basis.keys = build(&basis);
+                }
+                2 => {
+                    basis.rules.clear();
+                }
+                3 => {
+                    basis.skills.insert(text_digest("另有技能"));
+                }
+                4 => {
+                    basis.batch = true;
+                }
+                5 => {
+                    basis.inputs.pop();
+                }
+                6 => {
+                    basis.order.asked = Some("再问一处".into());
+                }
+                7 => {
+                    basis.keys.purpose.push_str("-old");
+                }
+                8 => {
+                    basis.keys.series.push_str("-old");
+                }
+                _ => {
+                    basis.window.clear();
+                }
+            }
+            let mut product = b.product(&basis);
+            product.previous = Some(basis);
+            let both = [product];
+            let plan = p.prepare_version(b.inputs(&both)).unwrap();
+            assert_eq!(plan.review()[0].status == Status::Reusable, i == 0, "{i}");
+            assert!(plan.recorded(receipt).is_err());
+        }
+        // 换了发送通道不改变这件事本身。
+        let mut other = b.evidence.clone();
+        other.keys.send.provider = "另一家".into();
+        other.keys.send.model = "新模型".into();
+        other.keys.send.line = "备用".into();
+        let products = [b.product(&other)];
+        assert_eq!(
+            p.prepare_version(b.inputs(&products)).unwrap().review()[0].status,
+            Status::Reusable
+        );
+    })
 }

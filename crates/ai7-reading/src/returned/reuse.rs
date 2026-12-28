@@ -11,12 +11,12 @@ use ai7_protocol::{
         order::Target,
     },
 };
-use ai7_runtime::gate::text_digest;
+use ai7_runtime::gate::{Para, Question, Via, text_digest};
 use ai7_text::{LinkKind, TextRange};
 
 use super::{
     HeldId, Place, Preview, ReviewError,
-    versions::{Edition, Product, Reason, Reviewed, Status, VersionInput},
+    versions::{Edition, Product, Proof, Reason, Reviewed, Status, VersionInput},
 };
 
 /// 用当前排稿逐段验号。不能把另一版章表、歧义段的旧号或预览时的文字拿来分档。
@@ -70,6 +70,8 @@ fn check_book(p: &Preview<'_>, e: Edition<'_>, old: bool) -> Result<(), ReviewEr
 
 /// 不以相同的摘要寻找位置。先确定段号确实从原处过来，再核对整段和两边相邻段。
 struct Positions<'a> {
+    before: OrderDraft,
+    after: OrderDraft,
     good: HashMap<ParagraphId, (usize, &'a str, Digest, ChapterId)>,
     chapters: HashSet<ChapterId>,
     marks: HashMap<ai7_protocol::ids::MarkId, Vec<ParagraphId>>,
@@ -190,6 +192,8 @@ impl<'a> Positions<'a> {
             .collect();
         let whole = before.len() == after.len() && before.len() == chapters.len();
         Self {
+            before: OrderDraft::new(v.previous),
+            after: OrderDraft::new(v.current),
             good,
             chapters,
             marks,
@@ -239,84 +243,76 @@ impl Baseline {
     }
 }
 
-// 与 gate::Question::keys 的输入顺序一致。两份清单同时缺一项时，
-// 仅比对两边是否相同会让旧结果漏过上游依赖检查。
-fn digest(kind: &str, value: &impl serde::Serialize) -> Digest {
-    let form = serde_json::to_string(value).expect("工单输入可写成 JSON");
-    ai7_store::digest::Digest::default()
-        .text(kind)
-        .text(&form)
-        .done()
-        .into()
+// 只把经当前正文和章表核过的段落交给工单。每版建一次索引，单次按实际窗口取连续切片。
+struct OrderDraft {
+    paragraphs: Vec<Para>,
+    at: HashMap<ParagraphId, usize>,
 }
 
-// 给谁看、写哪种文档不单列在 read 中。这个位置只能是实际工单能写出的值。
-fn purposes() -> &'static HashSet<Digest> {
-    use ai7_protocol::work::terms::{Channel, DocumentKind};
-    static KNOWN: std::sync::OnceLock<HashSet<Digest>> = std::sync::OnceLock::new();
-    KNOWN.get_or_init(|| {
-        let mut known = HashSet::new();
-        for channel in Channel::ALL {
-            for document in std::iter::once(None).chain(DocumentKind::ALL.into_iter().map(Some)) {
-                let value = digest("made_for", &(channel, document));
-                known.insert(value);
-                known.insert(digest("judge_batch", &value));
+impl OrderDraft {
+    fn new(edition: Edition<'_>) -> Self {
+        let paragraphs: Vec<_> = edition
+            .chapters
+            .iter()
+            .flat_map(|c| &c.paragraphs)
+            .map(|p| Para {
+                id: p.id,
+                text: text_digest(p.text),
+                len: ai7_text::utf16_len(p.text),
+            })
+            .collect();
+        let at = paragraphs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id, i))
+            .collect();
+        Self { paragraphs, at }
+    }
+
+    fn confirms(&self, proof: &Proof) -> bool {
+        let mut first = self.paragraphs.len();
+        let mut last = 0;
+        for span in &proof.window {
+            let (Some(&a), Some(&b)) = (
+                self.at.get(&span.from.paragraph),
+                self.at.get(&span.to.paragraph),
+            ) else {
+                return false;
+            };
+            if a > b {
+                return false;
             }
+            first = first.min(a);
+            last = last.max(b);
         }
-        known
-    })
-}
-
-fn complete(keys: &ai7_runtime::gate::Keys) -> bool {
-    let inputs = &keys.send.inputs;
-    let decisive = &keys.result.decisive;
-    let n = keys
-        .read
-        .iter()
-        .take_while(|i| i.weight == Weight::Decisive)
-        .count();
-    // 正文范围和用途各一格。含额外的增量更新依据而没有原始记录时，只保留历史。
-    if n == 0
-        || inputs.len() != keys.read.len() + 2
-        || decisive.len() != n + 2
-        || !inputs.starts_with(decisive)
-        || inputs[0] != digest("spans", &keys.send.spans)
-        || (keys.result.work.judges()
-            && !keys.read[..n]
-                .iter()
-                .any(|i| matches!(i.read, Seen::Standard { .. })))
-    {
-        return false;
-    }
-    let Some(text) = decisive[1..].iter().position(|v| purposes().contains(v)) else {
-        return false;
-    };
-    if text == 0 {
-        return false;
-    }
-    let mut seen = HashSet::new();
-    for (i, input) in keys.read.iter().enumerate() {
-        if (i < text && !matches!(input.read, Seen::Paragraph { .. }))
-            || (i >= n && input.weight != Weight::Reference)
-        {
+        if proof.skills.is_empty() || proof.window.is_empty() {
             return false;
         }
-        let key = digest("decisive", &input.read);
-        if !seen.insert(key) {
-            return false;
-        }
-        let expected = if i < n {
-            key
-        } else {
-            digest("reference", &input.read)
+        // 不从混合后的键猜技能、规则或隐藏输入。缺原始更新依据时，不认增量键。
+        let q = Question {
+            order: &proof.order,
+            draft: &self.paragraphs[first..=last],
+            spans: &proof.window,
+            read: &proof.inputs,
+            update: None,
+            versions: &proof.skills,
+            rules: &proof.rules,
+            vote: proof.vote,
         };
-        if inputs[1 + i + usize::from(i >= text)] != expected {
-            return false;
-        }
+        let sent = &proof.keys.send;
+        let via = Via {
+            provider: &sent.provider,
+            line: &sent.line,
+            model: &sent.model,
+        };
+        let rebuilt = if proof.batch {
+            q.batch_keys(&via)
+        } else {
+            q.keys(&via)
+        };
+        rebuilt.is_ok_and(|keys| keys == proof.keys)
     }
-    true
 }
-
 impl Positions<'_> {
     fn verify(
         &self,
@@ -324,21 +320,21 @@ impl Positions<'_> {
         item: &Product<'_>,
         baseline: &Baseline,
     ) -> Result<(), Reason> {
-        let a = item.previous.ok_or(Reason::Missing)?;
-        let b = item.current.ok_or(Reason::Missing)?;
+        let a = item.previous.as_ref().ok_or(Reason::Missing)?;
+        let b = item.current.as_ref().ok_or(Reason::Missing)?;
         let (old, new) = (v.previous, v.current);
-        if a.grant != old.grant
-            || b.grant != new.grant
-            || !b.grant.scope.0.contains(&new.book)
-            || a.grant.scope != b.grant.scope
-            || a.grant.epoch != b.grant.epoch
-            || a.grant.revocation != b.grant.revocation
-            || b.keys.result.scope != b.grant.scope
+        if &a.order.grant != old.grant
+            || &b.order.grant != new.grant
+            || !b.order.grant.scope.0.contains(&new.book)
+            || a.order.grant.scope != b.order.grant.scope
+            || a.order.grant.epoch != b.order.grant.epoch
+            || a.order.grant.revocation != b.order.grant.revocation
+            || b.keys.result.scope != b.order.grant.scope
         {
             return Err(Reason::Permission);
         }
-        let x = a.keys;
-        let y = b.keys;
+        let x = &a.keys;
+        let y = &b.keys;
         if y.read.is_empty()
             || y.result.decisive.is_empty()
             || y.result.versions.is_empty()
@@ -357,17 +353,9 @@ impl Positions<'_> {
             || x.grounds != y.grounds
             || x.send.spans != y.send.spans
             || x.send.inputs != y.send.inputs
-            || x.send.versions != x.result.versions
-            || y.send.versions != y.result.versions
-            || x.send.scope != x.result.scope
-            || x.send.work != x.result.work
-            || x.send.target != x.result.target
-            || x.send.vote != x.result.vote
-            || y.send.vote != y.result.vote
-            || y.send.target != y.result.target
-            || y.send.scope != y.result.scope
-            || y.send.work != y.result.work
-            || !complete(y)
+            || a.skills != b.skills
+            || a.rules != b.rules
+            || a.batch != b.batch
         {
             return Err(Reason::Basis);
         }
@@ -403,6 +391,10 @@ impl Positions<'_> {
             Target::Mark { mark } if mark_ok(&mark) => {}
             // 没有文档快照和确切目标位置的跨版结果只留历史。
             _ => return Err(Reason::Context),
+        }
+        // 正文或相邻段已变时先告知语境变化，保留可定位的原因。
+        if !self.before.confirms(a) || !self.after.confirms(b) {
+            return Err(Reason::Basis);
         }
         let mut read = HashSet::new();
         let mut positions = std::collections::BTreeSet::new();
@@ -472,7 +464,7 @@ pub(super) fn assess(
         .map(|item| {
             let mut c = item.conclusion.clone();
             // 把先前搜不到的词也交给档案，按现稿全文重查，参考输入也不例外。
-            if let Some(record) = item.previous {
+            if let Some(record) = &item.previous {
                 for input in &record.keys.read {
                     if let Seen::NotFound { word } = &input.read
                         && !word.trim().is_empty()
@@ -519,7 +511,7 @@ pub(super) fn assess(
             .err()
             .or_else(|| (archive.conclusions[i].fate != Fate::Keep).then_some(Reason::Archive));
         if reason.is_none()
-            && let Some(current) = item.current
+            && let Some(current) = &item.current
         {
             for input in &current.keys.read {
                 if let Seen::Result { result, digest } = &input.read {
