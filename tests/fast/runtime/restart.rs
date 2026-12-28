@@ -38,6 +38,31 @@ fn registered_and_not_sent_is_let_go() {
     assert!(matches!(held, Held::Refused(refused) if refused.denial == Denial::GrantChanged));
 }
 
+/// 旧号只指向同一把发送键下未发出的登记，才可以忽略。实际写账也不能算代重发。
+#[test]
+fn consent_for_an_unsent_attempt_does_not_create_a_resend() {
+    let mut desk = Desk::new();
+    let (mut piece, line) = (desk.whole(&desk.open(1)), through("甲模型"));
+    let left = go(desk.register(&piece, &line));
+    desk.restart();
+    piece.agreed.push(left.attempt());
+    assert_eq!(
+        denied(desk.register(&piece, &through("乙模型"))),
+        Denial::ResultUnknown
+    );
+    let mut mixed = piece.clone();
+    mixed.agreed.push(ai7_protocol::ids::AttemptId::random());
+    assert_eq!(denied(desk.register(&mixed, &line)), Denial::ResultUnknown);
+    let permit = go(desk.register(&piece, &line));
+    assert!(permit.open().resends.is_none());
+    assert_eq!(
+        desk.count("SELECT count(*) FROM attempts WHERE resends IS NOT NULL"),
+        0
+    );
+    assert_eq!(desk.count("SELECT count(*) FROM attempts_replaced"), 0);
+    assert_eq!(desk.count("SELECT count(*) FROM attempts"), 2);
+}
+
 /// 可能已经发出去了才关掉：重启后收成“结果不明”，换模型、换账号、换任务都挂着，编辑同意才重发，写明替哪一次。
 #[test]
 fn maybe_sent_hangs_until_the_editor_agrees() {

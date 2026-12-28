@@ -188,7 +188,14 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
         };
     }
     // 同意只管仍在等处理的原请求。迟到的回执可以取，不能再据此登记一次。
-    if !ask.agreed.is_empty() && agreed.is_none() {
+    // 全部确定未受理时，发送键仍空着。只认得出本键的旧号才忽略它们，照常登记，不记代重发。
+    let only_unaccepted = went.is_empty()
+        && ask.agreed.iter().all(|id| {
+            ask.sent
+                .iter()
+                .any(|one| one.same_send && one.attempt == *id)
+        });
+    if !ask.agreed.is_empty() && agreed.is_none() && !only_unaccepted {
         return Verdict::Refused(Refused::told(
             Denial::ResultUnknown,
             GapWhy::ResultUnknown {},
