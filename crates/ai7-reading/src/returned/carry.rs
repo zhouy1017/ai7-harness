@@ -32,7 +32,7 @@ pub(super) struct Carry<'a> {
     /// 段号按旧稿顺序排列，只收新稿里还有段可对应的。
     surviving: Vec<usize>,
     /// 新稿第几段在哪一组认得清的配对里。
-    from: HashMap<usize, usize>,
+    from: Vec<Option<&'a Link>>,
     joined: RefCell<HashMap<usize, Rc<Joined>>>,
     /// 配不上任何旧段的新段。
     added: HashSet<usize>,
@@ -346,14 +346,14 @@ fn spelled(region: &Region, words: &str, context: usize) -> bool {
 fn copied(
     old: &[OldParagraph<'_>],
     ledger: &[Row],
-    pairing: &Pairing<'_>,
+    (links, by_old): (&[Link], &[usize]),
     new: &[&str],
     number: &HashMap<ParagraphId, usize>,
-    from: &HashMap<usize, usize>,
+    from: &[Option<&Link>],
     strays: &HashSet<&str>,
 ) -> Vec<usize> {
     let stray = |new: usize| {
-        let link = from.get(&new).map(|&at| &pairing.links()[at]);
+        let link = from[new];
         link.is_none_or(|link| link.old.is_empty())
     };
     if strays.is_empty() {
@@ -370,12 +370,6 @@ fn copied(
         if let Some(range) = quoted(old[at].text, row) {
             let words = row.inserted.as_deref().unwrap_or_default();
             suggested.entry(at).or_default().push((range, words));
-        }
-    }
-    let mut place: HashMap<usize, usize> = HashMap::new();
-    for link in pairing.links() {
-        if let (LinkKind::Same, [one], [two]) = (link.kind, &link.old[..], &link.new[..]) {
-            place.insert(*one, *two);
         }
     }
     let mut out = Vec::new();
@@ -395,7 +389,11 @@ fn copied(
             }
         }
         done |= every != text && strays.contains(every.as_str());
-        if let Some(&mine) = place.get(&at) {
+        if let Some(link) = links.get(by_old[at])
+            && link.kind == LinkKind::Same
+            && link.old == [at]
+            && let [mine] = link.new[..]
+        {
             done |= [mine.checked_sub(1), Some(mine + 1)]
                 .into_iter()
                 .flatten()
@@ -420,15 +418,23 @@ fn quoted(text: &str, row: &Row) -> Option<TextRange> {
     if whole.is_empty() {
         return text.is_empty().then(|| TextRange::new(0, 0));
     }
-    let start = match find_quote(text, &whole) {
-        QuoteMatch::Once(found) => found.start + utf16_len(&row.before),
-        _ => match find_quote(text, removed) {
-            QuoteMatch::Once(found) => found.start,
-            _ => return None,
-        },
+    // 前后文连同原字正好是整段时只可能有一处，无须再为这段建查找表。
+    let start = if whole == text {
+        utf16_len(&row.before)
+    } else {
+        match find_quote(text, &whole) {
+            QuoteMatch::Once(found) => found.start + utf16_len(&row.before),
+            _ => match find_quote(text, removed) {
+                QuoteMatch::Once(found) => found.start,
+                _ => return None,
+            },
+        }
     };
     Some(TextRange::new(start, start + utf16_len(removed)))
 }
+
+/// 按配对分组，每组按原文位置列出建议和它在回应清单里的序号。
+type Sites = BTreeMap<usize, Vec<(TextRange, usize)>>;
 
 impl<'a> Carry<'a> {
     pub fn new(
@@ -440,8 +446,15 @@ impl<'a> Carry<'a> {
         for (at, one) in old.iter().enumerate() {
             number.entry(one.id).or_insert(at);
         }
+        let new = draft.texts();
+        let mut from = vec![None; new.len()];
         let mut link = vec![usize::MAX; old.len()];
         for (at, one) in pairing.links().iter().enumerate() {
+            if one.kind != LinkKind::Unclear {
+                for &paragraph in &one.new {
+                    from[paragraph] = Some(one);
+                }
+            }
             for &paragraph in &one.old {
                 if let Some(place) = link.get_mut(paragraph) {
                     *place = at;
@@ -456,13 +469,6 @@ impl<'a> Carry<'a> {
                 (!matched.new.is_empty()).then_some(old)
             })
             .collect();
-        let new = draft.texts();
-        let mut from = HashMap::with_capacity(new.len());
-        for (at, one) in pairing.links().iter().enumerate() {
-            if one.kind != LinkKind::Unclear {
-                from.extend(one.new.iter().map(|&new| (new, at)));
-            }
-        }
         let mut changed: HashMap<(char, char), Vec<usize>> = HashMap::new();
         let mut grown: HashMap<(char, char), u32> = HashMap::new();
         for one in pairing.links() {
@@ -533,7 +539,7 @@ impl<'a> Carry<'a> {
         doubled.extend(copied(
             old,
             draft.ledger,
-            pairing,
+            (pairing.links(), &link),
             &new,
             &number,
             &from,
@@ -643,7 +649,7 @@ impl<'a> Carry<'a> {
         let after = self.surviving.get(split).and_then(paired);
         // 前邻后面、后邻前面两个空当分开看：邻段换过次序时，它们不是同一处。
         let stray = |new: &usize| {
-            let link = self.from.get(new).map(|&at| &self.pairing.links()[at]);
+            let link = self.from[*new];
             link.is_none_or(|link| link.old.is_empty())
         };
         // 也可能并进了前后改过的那一段：短段看有没有相同的两字，长段看那一段是不是长出了一截。
@@ -707,7 +713,7 @@ impl<'a> Carry<'a> {
     fn strayed_beside(&self, region: &Region) -> bool {
         let link = &self.pairing.links()[region.link];
         let stray = |new: usize| {
-            let link = self.from.get(&new).map(|&at| &self.pairing.links()[at]);
+            let link = self.from.get(new).copied().flatten();
             new < self.new.len() && link.is_none_or(|link| link.old.is_empty())
         };
         let first = link.new.first().and_then(|&new| new.checked_sub(1));
@@ -920,22 +926,28 @@ impl<'a> Carry<'a> {
         Some((number, range))
     }
 
-    /// 只照改、没改别的字时，每一处点了哪一边：整组文字和“各处或原样或照改”的拼法逐字对。
-    /// 不靠逐字比对去猜边界，换上的字和旁边的字一样也认得。
-    fn parsed(&self, suggestions: &[(MarkId, Vec<&Row>)]) -> Vec<Option<Parsed>> {
-        let mut groups: BTreeMap<usize, Vec<(TextRange, usize)>> = BTreeMap::new();
+    fn sites(&self, suggestions: &[(MarkId, Vec<&Row>)]) -> Sites {
+        let mut groups = Sites::new();
         for (at, (_, rows)) in suggestions.iter().enumerate() {
             if let Some((number, range)) = self.site(rows[rows.len() - 1]) {
                 groups.entry(number).or_default().push((range, at));
             }
         }
+        for sites in groups.values_mut() {
+            sites.sort_by_key(|(range, at)| (range.start, range.end, *at));
+        }
+        groups
+    }
+
+    /// 只照改、没改别的字时，每一处点了哪一边：整组文字和“各处或原样或照改”的拼法逐字对。
+    /// 不靠逐字比对去猜边界，换上的字和旁边的字一样也认得。
+    fn parsed(&self, suggestions: &[(MarkId, Vec<&Row>)], groups: &Sites) -> Vec<Option<Parsed>> {
         let mut out = vec![None; suggestions.len()];
-        for (number, mut sites) in groups {
+        for (&number, sites) in groups {
             let link = &self.pairing.links()[number];
             if link.new.is_empty() || link.kind == LinkKind::Unclear {
                 continue;
             }
-            sites.sort_by_key(|(range, at)| (range.start, range.end, *at));
             if sites.windows(2).any(|two| two[1].0.start < two[0].0.end) {
                 continue;
             }
@@ -948,7 +960,7 @@ impl<'a> Carry<'a> {
                 })
                 .collect();
             if let Some(found) = parse(&joined.old, &joined.new, &each, true) {
-                for ((_, at), one) in sites.into_iter().zip(found) {
+                for (&(_, at), one) in sites.iter().zip(found) {
                     out[at] = Some(one);
                 }
                 continue;
@@ -1174,20 +1186,13 @@ impl<'a> Carry<'a> {
     }
 
     /// 每条建议挨着的别的建议换上的字。
-    fn neighbours(&self, suggestions: &[(MarkId, Vec<&'a Row>)]) -> Vec<Vec<&'a str>> {
-        let mut groups: BTreeMap<usize, Vec<(TextRange, usize)>> = BTreeMap::new();
-        for (at, (_, rows)) in suggestions.iter().enumerate() {
-            if let Some((number, range)) = self.site(rows[rows.len() - 1]) {
-                groups.entry(number).or_default().push((range, at));
-            }
-        }
+    fn neighbours(suggestions: &[(MarkId, Vec<&'a Row>)], groups: &Sites) -> Vec<Vec<&'a str>> {
         let mut out = vec![Vec::new(); suggestions.len()];
         let words = |at: usize| {
             let row: &'a Row = suggestions[at].1[suggestions[at].1.len() - 1];
             row.inserted.as_deref().unwrap_or_default()
         };
-        for mut sites in groups.into_values() {
-            sites.sort_by_key(|(range, at)| (range.start, range.end, *at));
+        for sites in groups.values() {
             for two in sites.windows(2) {
                 let ((one, a), (other, b)) = (two[0], two[1]);
                 if other.start <= one.end + CLUSTER {
@@ -1278,8 +1283,8 @@ impl<'a> Carry<'a> {
                         _ => {
                             // 这一段明摆着是另一段旧文字的，也不认。
                             let other = hunk.at.is_some_and(|at| {
-                                let link = self.from.get(&at.paragraph);
-                                link.is_some_and(|&one| !self.pairing.links()[one].old.is_empty())
+                                let link = self.from[at.paragraph];
+                                link.is_some_and(|one| !one.old.is_empty())
                                     && !fits(hunk, one, false)
                             });
                             let rows = suggestions[one].1.iter();
@@ -1399,9 +1404,8 @@ impl<'a> Carry<'a> {
             return false;
         };
         let around = cut(text, around);
-        let link = self.from.get(&at.paragraph);
-        link.is_some_and(|&one| {
-            let link = &self.pairing.links()[one];
+        let link = self.from[at.paragraph];
+        link.is_some_and(|link| {
             let old: String = link.old.iter().map(|&one| self.old[one].text).collect();
             old.contains(around)
         })
@@ -1438,8 +1442,9 @@ impl<'a> Carry<'a> {
                 waiting.insert(*one, at);
             }
         }
-        let parsed = self.parsed(&suggestions);
-        let neighbours = self.neighbours(&suggestions);
+        let groups = self.sites(&suggestions);
+        let parsed = self.parsed(&suggestions, &groups);
+        let neighbours = Self::neighbours(&suggestions, &groups);
         let anchored = self.anchored(comments);
         let unknown = self.unknown(!suggestions.is_empty());
         let hunks = &self.draft.hunks;

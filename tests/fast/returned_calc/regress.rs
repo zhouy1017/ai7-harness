@@ -193,6 +193,33 @@ fn suggesting(old: &[&str], at: usize, quote: &str, replacement: &str, new: &[&s
     case.run(&document(&pieces, Vec::new())).0
 }
 
+/// 两条建议的引文相同，前后文连起来都是原段。第二处的位置要算上开头的增补平面汉字。
+#[test]
+fn whole_paragraph_context_distinguishes_repeated_quotes_in_utf16() {
+    let text = "𠀀旧灯门前旧灯。";
+    let mut case = Case::new(&[text]);
+    for from in [1, 5] {
+        case.ledger.push(suggested(
+            MarkId::random(),
+            case.ids[0],
+            text,
+            from,
+            "旧灯",
+            "新灯",
+        ));
+    }
+    let (report, _) = case.run(&document(&[vec![t("𠀀新灯门前旧灯。")]], vec![]));
+    let responses = &report.responses;
+    assert_eq!(responses.len(), 2);
+    assert_eq!(responses[0].answer, Answer::Done);
+    assert_eq!(responses[1].answer, Answer::Kept);
+    for (answer, start) in responses.iter().zip([2, 6]) {
+        let at = answer.at.unwrap();
+        assert_eq!(at.paragraph, 0);
+        assert_eq!(at.range, ai7_text::TextRange::new(start, start + 2));
+    }
+}
+
 fn not_gone(old: &[&str], new: &[&str], at: usize, quote: &str, replacement: &str) {
     let report = suggesting(old, at, quote, replacement, new);
     let answer = &report.responses[0].answer;

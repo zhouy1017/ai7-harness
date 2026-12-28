@@ -458,6 +458,7 @@ struct Cutting<'a> {
 fn split(
     document: &mut Document,
     paragraph: usize,
+    found: &[Hunk],
     cutting: &Cutting,
     words: &Words,
     rows: &[&Row],
@@ -468,11 +469,9 @@ fn split(
         stripped,
         ref directly,
     } = cutting;
-    let mut found = Vec::new();
-    hunks(document, paragraph, &HashSet::new(), signers, &mut found);
     // (第几截, 截内第几个字节)
     let mut cuts = BTreeSet::new();
-    for hunk in &found {
+    for hunk in found {
         if directly.contains(&(paragraph, hunk.runs.0)) {
             continue;
         }
@@ -671,6 +670,48 @@ fn flanks(head: &str, middle: &str, tail: &str) -> Vec<[char; 4]> {
     vec![four(&after), four(&before[before.len() - 4..])]
 }
 
+/// 每段两头各补两个空字。查修订归属和找候选段使用同样的四字窗口。
+fn windows(text: impl Iterator<Item = char>) -> impl Iterator<Item = [char; 4]> {
+    let mut four = ['\0'; 4];
+    text.chain(['\0', '\0'])
+        .map(move |next| {
+            four.rotate_left(1);
+            four[3] = next;
+            four
+        })
+        .skip(1)
+}
+
+/// 扫旧稿时绝大多数四字组都不在查询表里。用位图排除肯定不在的，
+/// 命中的仍用完整的四个 Unicode 字符查表，碰撞不会改变判断。
+struct GramFilter(Vec<u64>);
+
+impl GramFilter {
+    fn new(keys: impl ExactSizeIterator<Item = [char; 4]>) -> Self {
+        let mut filter = Self(vec![0; keys.len().div_ceil(4).next_power_of_two()]);
+        for key in keys {
+            let (at, bit) = filter.slot(key);
+            filter.0[at] |= bit;
+        }
+        filter
+    }
+
+    fn slot(&self, [a, b, c, d]: [char; 4]) -> (usize, u64) {
+        let pair = |a: char, b: char| (u64::from(a) << 21) | u64::from(b);
+        let value = pair(a, b).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ pair(c, d).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        (
+            (value >> 32) as usize & (self.0.len() - 1),
+            1 << (value >> 58),
+        )
+    }
+
+    fn may_contain(&self, key: [char; 4]) -> bool {
+        let (at, bit) = self.slot(key);
+        self.0[at] & bit != 0
+    }
+}
+
 /// 旧稿里本来就是这一处改完的样子、而不是改之前的样子的几处。所有要查的一起扫一遍旧稿。
 fn proven(
     document: &Document,
@@ -680,7 +721,7 @@ fn proven(
     wanted: &[usize],
     known: &HashSet<usize>,
 ) -> HashSet<usize> {
-    let mut found: HashMap<[char; 4], bool> = HashMap::new();
+    let mut found: HashMap<[char; 4], bool> = HashMap::with_capacity(wanted.len() * 8);
     let asked: Vec<_> = wanted
         .iter()
         .map(|&at| {
@@ -706,13 +747,10 @@ fn proven(
     if found.is_empty() {
         return HashSet::new();
     }
+    let filter = GramFilter::new(found.keys().copied());
     for one in old {
-        let mut four = ['\0'; 4];
-        let padded = ['\0', '\0'].into_iter().chain(one.text.chars());
-        for (nth, next) in padded.chain(['\0', '\0']).enumerate() {
-            four.rotate_left(1);
-            four[3] = next;
-            if nth >= 3
+        for four in windows(one.text.chars()) {
+            if filter.may_contain(four)
                 && let Some(seen) = found.get_mut(&four)
             {
                 *seen = true;
@@ -745,7 +783,11 @@ fn local<'a>(
     document: &Document,
     old: &[OldParagraph<'_>],
     ledger: &'a [Row],
+    original: &[Hunk],
 ) -> HashMap<usize, Vec<&'a Row>> {
+    if original.is_empty() || ledger.is_empty() {
+        return HashMap::new();
+    }
     let number: HashMap<ParagraphId, usize> = old
         .iter()
         .enumerate()
@@ -760,17 +802,21 @@ fn local<'a>(
             rows.entry(at).or_default().push(row);
         }
     }
-    let grams = |text: &mut dyn Iterator<Item = char>, out: &mut dyn FnMut([char; 4])| {
-        let mut four = ['\0'; 4];
-        let padded = ['\0', '\0'].into_iter().chain(text).chain(['\0', '\0']);
-        for (nth, next) in padded.enumerate() {
-            four.rotate_left(1);
-            four[3] = next;
-            if nth >= 3 {
-                out(four);
-            }
-        }
-    };
+    if rows.is_empty() {
+        return HashMap::new();
+    }
+    // 只读带修订的段。两种排法有许多相同的字，按一份的大小预留索引。
+    let revised = original
+        .chunk_by(|a, b| a.paragraph == b.paragraph)
+        .map(|group| {
+            let paragraph = group[0].paragraph;
+            let length = runs(document, paragraph)
+                .map(|run| run.text.chars().count())
+                .sum::<usize>();
+            (paragraph, length + 1)
+        })
+        .collect::<Vec<_>>();
+    let capacity = revised.iter().map(|&(_, length)| length).sum();
     // 旧段只用来判断这四个字是否常见，只有带账的段才需要保存段号。
     #[derive(Default)]
     struct Hits {
@@ -779,50 +825,44 @@ fn local<'a>(
         marked: Vec<usize>,
     }
     // 每一段两种样子的字：修订全采纳的、全不采纳的。
-    let mut asked = Vec::new();
-    let mut found = HashMap::new();
-    let mut hits = Vec::new();
-    for paragraph in 0..document.paragraphs.len() {
-        let revised = |run: &Run| run.revised.deleted.is_some() || run.revised.inserted.is_some();
-        if rows.is_empty() || !runs(document, paragraph).any(revised) {
-            continue;
-        }
-        let mut mine = Vec::new();
+    let mut asked = Vec::with_capacity(revised.len());
+    let mut found = HashMap::with_capacity(capacity);
+    let mut hits = Vec::with_capacity(capacity);
+    for (paragraph, length) in revised {
+        let mut mine = Vec::with_capacity(length * 2);
         for accepted in [true, false] {
             let kept = runs(document, paragraph).filter(|run| match accepted {
                 true => run.revised.deleted.is_none(),
                 false => run.revised.inserted.is_none(),
             });
-            let mut text = kept.flat_map(|run| run.text.chars());
-            grams(&mut text, &mut |gram| {
+            for gram in windows(kept.flat_map(|run| run.text.chars())) {
                 let index = found.entry(gram).or_insert_with(|| {
                     hits.push(Hits::default());
                     hits.len() - 1
                 });
                 mine.push(*index);
-            });
+            }
         }
         asked.push((paragraph, mine));
     }
-    if !asked.is_empty() {
-        for (at, one) in old.iter().enumerate() {
-            let marked = rows.contains_key(&at);
-            grams(&mut one.text.chars(), &mut |gram| {
-                let Some(&index) = found.get(&gram) else {
-                    return;
-                };
-                let hit = &mut hits[index];
-                if hit.count <= COMMON && hit.last != Some(at) {
-                    hit.last = Some(at);
-                    hit.count += 1;
-                    if marked {
-                        hit.marked.push(at);
-                    }
+    let filter = GramFilter::new(found.keys().copied());
+    for (at, one) in old.iter().enumerate() {
+        let marked = rows.contains_key(&at);
+        for gram in windows(one.text.chars()).filter(|&gram| filter.may_contain(gram)) {
+            let Some(&index) = found.get(&gram) else {
+                continue;
+            };
+            let hit = &mut hits[index];
+            if hit.count <= COMMON && hit.last != Some(at) {
+                hit.last = Some(at);
+                hit.count += 1;
+                if marked {
+                    hit.marked.push(at);
                 }
-            });
+            }
         }
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::with_capacity(asked.len());
     for (paragraph, mine) in asked {
         let mut matches = mine
             .into_iter()
@@ -946,16 +986,13 @@ fn swallowed(
 fn uncut<'a, 'w>(
     document: &Document,
     old: &[OldParagraph<'_>],
+    all: &[Hunk],
     signers: &[String],
     words: &impl Fn(usize) -> &'w Words<'a>,
 ) -> HashSet<(usize, usize)>
 where
     'a: 'w,
 {
-    let mut all = Vec::new();
-    for paragraph in 0..document.paragraphs.len() {
-        hunks(document, paragraph, &HashSet::new(), signers, &mut all);
-    }
     // 账上的字拼得全的是建议，算前后文时照没处理看。
     let mut waiting = HashSet::new();
     let mut asked = Vec::new();
@@ -974,7 +1011,7 @@ where
     if asked.is_empty() {
         return HashSet::new();
     }
-    let shown = proven(document, old, &all, &waiting, &asked, &HashSet::new());
+    let shown = proven(document, old, all, &waiting, &asked, &HashSet::new());
     let keys = shown.iter().map(|&at| (all[at].paragraph, all[at].runs.0));
     keys.collect()
 }
@@ -1121,7 +1158,13 @@ impl<'a> Draft<'a> {
                 .filter(|one| code(&one.text).is_some_and(|code| codes.contains(code)))
                 .nth(1)
                 .is_some();
-        let local = local(document, old, ledger);
+        // 先按原件归拢一次，查直接修改、找切口共用。只有切开过的段需要重算。
+        let mut original = Vec::new();
+        let no_breaks = HashSet::new();
+        for paragraph in 0..document.paragraphs.len() {
+            hunks(document, paragraph, &no_breaks, signers, &mut original);
+        }
+        let local = local(document, old, ledger, &original);
         let nearby: HashMap<usize, Words> = local
             .iter()
             .map(|(&at, rows)| (at, Words::new(rows.iter().copied())))
@@ -1130,17 +1173,23 @@ impl<'a> Draft<'a> {
         let cutting = Cutting {
             signers,
             stripped,
-            directly: uncut(document, old, signers, &near_words),
+            directly: uncut(document, old, &original, signers, &near_words),
         };
         let mut parted = document.clone();
-        let mut found = Vec::new();
-        for paragraph in 0..document.paragraphs.len() {
+        let mut found = Vec::with_capacity(original.len());
+        let mut original = original.into_iter();
+        while let Some(first) = original.as_slice().first() {
+            let paragraph = first.paragraph;
+            let count = original
+                .as_slice()
+                .iter()
+                .take_while(|one| one.paragraph == paragraph)
+                .count();
             // 整段增删的是编辑自己改的：原样采纳，不拿账上的字去切。
             if whole_edit(document, paragraph, signers) {
-                let from = found.len();
-                hunks(&parted, paragraph, &HashSet::new(), signers, &mut found);
-                for hunk in &mut found[from..] {
+                for mut hunk in original.by_ref().take(count) {
                     hunk.direct = true;
+                    found.push(hunk);
                 }
                 continue;
             }
@@ -1148,12 +1197,19 @@ impl<'a> Draft<'a> {
             let breaks = split(
                 &mut parted,
                 paragraph,
+                &original.as_slice()[..count],
                 &cutting,
                 near_words(paragraph),
                 rows.map_or(&every[..], |rows| rows),
                 rows.is_some(),
             );
-            hunks(&parted, paragraph, &breaks, signers, &mut found);
+            let group = original.by_ref().take(count);
+            if breaks.is_empty() {
+                found.extend(group);
+            } else {
+                group.for_each(drop);
+                hunks(&parted, paragraph, &breaks, signers, &mut found);
+            }
         }
         let here = |paragraph: usize| local.get(&paragraph).unwrap_or(&every);
         // 删掉的字可能是某条建议要删的一截。作者改过那一段前后的字时可能认错段，不止一个字又
