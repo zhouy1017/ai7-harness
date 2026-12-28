@@ -169,7 +169,10 @@ pub(crate) fn mostly_from(same: usize, piece: usize) -> bool {
 /// 不看次序时两段有几个字相同。
 pub(crate) fn most_in_common(one: &Item, other: &Item) -> usize {
     count_work(1);
-    let (a, b) = (&one.sorted, &other.sorted);
+    common_sorted(&one.sorted, &other.sorted)
+}
+
+pub(crate) fn common_sorted(a: &[char], b: &[char]) -> usize {
     let (mut i, mut j, mut same) = (0, 0, 0);
     while i < a.len() && j < b.len() {
         match a[i].cmp(&b[j]) {

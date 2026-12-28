@@ -184,7 +184,10 @@ fn changes(old: &[&str], new: &[&str]) -> Vec<Change> {
 }
 
 /// 相同的片段：`(旧起点, 新起点, 长度)`。
-pub(crate) fn matching(old: &[char], new: &[char]) -> Vec<(usize, usize, usize)> {
+pub(crate) fn matching<T: Eq + std::hash::Hash>(
+    old: &[T],
+    new: &[T],
+) -> Vec<(usize, usize, usize)> {
     operations(old, new)
         .into_iter()
         .filter_map(|op| match op {
@@ -196,6 +199,47 @@ pub(crate) fn matching(old: &[char], new: &[char]) -> Vec<(usize, usize, usize)>
             _ => None,
         })
         .collect()
+}
+
+/// 按字核对长稿的跨界证据，只返回不重叠的相同区间，不用这些近似结果直接发段号。
+/// 每个窗口用末尾的一段连续同文接到下一窗，不因篇首先插入一个字而漏掉后面的段界。
+pub(crate) fn bounded_matches(old: &[char], new: &[char]) -> Vec<(usize, usize, usize)> {
+    if old.len().saturating_mul(new.len()) <= EXACT_DIFF_WORK {
+        return matching(old, new);
+    }
+    const WINDOW: usize = 512;
+    let mut found: Vec<(usize, usize, usize)> = Vec::new();
+    let (mut a, mut b) = (0, 0);
+    while a < old.len() && b < new.len() {
+        let x = &old[a..(a + WINDOW).min(old.len())];
+        let y = &new[b..(b + WINDOW).min(new.len())];
+        let mut kept = matching(x, y);
+        // 至少向前走半窗。两边都不是最后一窗，才需要找接续点。
+        let mut step = (x.len(), y.len());
+        if x.len() == WINDOW
+            && y.len() == WINDOW
+            && let Some((at, &(i, j, n))) = kept
+                .iter()
+                .enumerate()
+                .rfind(|&(_, &(i, j, n))| n >= COINCIDENCE_CHARS && i.min(j) + n >= WINDOW / 2)
+        {
+            step = (i + n, j + n);
+            kept.truncate(at + 1);
+        }
+        for (i, j, n) in kept {
+            if let Some((u, v, len)) = found.last_mut()
+                && *u + *len == a + i
+                && *v + *len == b + j
+            {
+                *len += n;
+            } else {
+                found.push((a + i, b + j, n));
+            }
+        }
+        a += step.0;
+        b += step.1;
+    }
+    found
 }
 
 /// 不设时限：有时限的比对在快慢不同的机器上结果会不同。

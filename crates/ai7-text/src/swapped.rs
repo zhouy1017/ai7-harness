@@ -15,17 +15,20 @@ use crate::{
 
 /// 核一遍 `groups`，换过来的直接改在里面，说不清的加进 `unclear`，由调用方归到一起。
 ///
-/// 文字和数字一个没变的一对不参加：逐字相同的胜过只是像的。`lookups_per_char` 见 [`Search`]。
+/// 已有独立的连续移动证据或逐字相同的对不在这里重排。原地改写的冲突另在 evidence 复查。`lookups_per_char` 见 [`Search`]。
 pub(crate) fn recheck(
     old: &[Item],
     new: &[Item],
     groups: &mut Vec<Group>,
     unclear: &mut Vec<Unclear>,
     lookups_per_char: usize,
+    runs: &[Option<usize>],
 ) {
     let (sure, open): (Vec<_>, Vec<_>) = groups.iter().cloned().partition(|group| {
         let single = group.old.len() == 1 && group.new.len() == 1;
-        single && old[group.old.start].key() == new[group.new.start].key()
+        single
+            && (old[group.old.start].key() == new[group.new.start].key()
+                || runs.get(group.old.start) == Some(&Some(group.new.start)))
     });
     if open.is_empty() {
         return;
@@ -38,6 +41,10 @@ pub(crate) fn recheck(
     }
     let mut stuck = (vec![false; old.len()], vec![false; new.len()]);
     for (olds, news) in unclear.iter() {
+        if bounded(old, new, olds, news, runs) {
+            olds.iter().for_each(|&i| taken.0[i] = true);
+            news.iter().for_each(|&j| taken.1[j] = true);
+        }
         olds.iter().for_each(|&at| stuck.0[at] = true);
         news.iter().for_each(|&at| stuck.1[at] = true);
     }
@@ -123,6 +130,50 @@ pub(crate) fn recheck(
             });
         }
     }
+}
+
+/// 被框在同一段连续改写中的几行已经保留为一组疑问，不能把其中一段
+/// 当作空闲的行去和全书换位。核实它们至少共享一侧的邻段和实质文字。
+fn bounded(old: &[Item], new: &[Item], a: &[usize], b: &[usize], runs: &[Option<usize>]) -> bool {
+    if runs.is_empty() || a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let follows = a.iter().any(|&i| {
+        [1isize, -1].into_iter().any(|step| {
+            (1..=SWAP_REACH as isize).any(|n| {
+                let Some(j) = i
+                    .checked_add_signed(step * n)
+                    .and_then(|p| runs.get(p).copied().flatten())
+                else {
+                    return false;
+                };
+                let k = b.partition_point(|&q| q < j);
+                if step > 0 {
+                    k > 0 && j - b[k - 1] <= SWAP_REACH
+                } else {
+                    b.get(k).is_some_and(|&q| q > j && q - j <= SWAP_REACH)
+                }
+            })
+        })
+    });
+    if !follows {
+        return false;
+    }
+    let group = |side: &[Item], ids: &[usize]| {
+        let mut words: Vec<_> = ids
+            .iter()
+            .map(|&i| &side[i])
+            .filter(|item| !item.wordless)
+            .flat_map(|item| item.key().iter().copied())
+            .collect();
+        words.sort_unstable();
+        words
+    };
+    let (left, right) = (group(old, a), group(new, b));
+    !left.is_empty()
+        && !right.is_empty()
+        && crate::like::common_sorted(&left, &right) * 100
+            >= left.len().min(right.len()) * crate::tuning::MOVED_PERCENT
 }
 
 /// 照先后，每一段本该在对面的哪里。没配上的跟在前一段后面。
@@ -360,7 +411,14 @@ mod tests {
             let expected: Vec<Group> = (0..count as usize).map(straight).collect();
             let (mut groups, mut unclear) = (expected.clone(), Vec::new());
             WORK.set(0);
-            recheck(&old, &new, &mut groups, &mut unclear, MAX_LOOKUPS_PER_CHAR);
+            recheck(
+                &old,
+                &new,
+                &mut groups,
+                &mut unclear,
+                MAX_LOOKUPS_PER_CHAR,
+                &[],
+            );
             assert_eq!((groups, unclear), (expected, vec![]));
             WORK.get()
         };

@@ -13,6 +13,15 @@ pub(crate) const UNCLEAR_PERCENT: usize = 10;
 /// 短于这么多字的相同文字可能是碰巧：单独挪了位置的短段、夹在两处改动之间的短片段，都不作依据。
 pub(crate) const COINCIDENCE_CHARS: usize = 8;
 
+/// 考虑孤立短段改写时，两处有依据的段之间最多容纳几段。
+pub(crate) const SHORT_GAP: usize = 4;
+
+/// 保留段界的局部逐字复核，每行至多取这么多字。
+pub(crate) const STREAM_LIMIT: usize = 256;
+
+/// 成片模板的移动旁证索引最多收这么多种四字线索。超出时仍由原来的有界配对核实。
+pub(crate) const MAX_WITNESS_CHARS: usize = 512_000;
+
 /// 只留文字和数字以后相同的两段，不短于这么多字、又只有这一处，才直接认作同一段。
 pub(crate) const LOOSE_ANCHOR_CHARS: usize = 8;
 
@@ -45,7 +54,7 @@ pub(crate) const MAX_LOOKUPS_PER_CHAR: usize = 1_000;
 /// 旧文字附近改得对不上时，在新旧两边都只出现一次、又不短于这么多字的原文，可以直接按原文找回。
 pub(crate) const UNIQUE_QUOTE_CHARS: usize = 2;
 
-/// 一段最多认成拆成（或并自）几段。
+/// 模糊拆并时一段最多向相邻几段试比。只改分段且全文逐字相同的情况直接按共同段界核实。
 pub(crate) const MAX_PIECES: usize = 8;
 
 /// 同一段文字在一处待配的新旧两边重复得太多（两边段数的乘积超过它），不再逐一比较，直接列为待重定位。

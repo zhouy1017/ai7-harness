@@ -1,0 +1,132 @@
+"""公版小说回放入口，日常仅抽查开发集，大规模对照由主指挥单独运行。"""
+import argparse
+from contextlib import contextmanager, nullcontext
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/novels"))
+from edition import regular, require, verify_files
+
+WORK = ROOT / ".runtime/T-446"
+
+
+def prepare():
+    os.chdir(ROOT)
+    sys.dont_write_bytecode = True
+    os.environ["CARGO_NET_OFFLINE"] = "true"
+    os.environ["AI7_TASK_ID"] = "T-446"
+    os.environ.setdefault("CARGO_BUILD_JOBS", "4")
+    require(regular(WORK.parent) and regular(WORK), "任务目录不能是链接")
+    for subdir in ["data", "tmp"]:
+        folder = WORK / subdir
+        require(regular(folder), "运行目录不能是链接")
+        folder.mkdir(parents=True, exist_ok=True)
+    os.environ["AI7_DATA_DIR"] = str(WORK / "data")
+    for key in ["TMP", "TMPDIR", "TEMP"]:
+        os.environ[key] = str(WORK / "tmp")
+    return verify_files()
+
+
+def clean_version():
+    require(not subprocess.check_output(["git","status","--porcelain","--untracked-files=all"]),
+            "留出验收须使用已提交的干净工作区")
+    return subprocess.check_output(["git","rev-parse","HEAD"], encoding="ascii").strip()
+
+
+@contextmanager
+def register_holdout(books):
+    """仅本次调用有效，登记时间、版本及清单，失败也保留登记。"""
+    from datetime import datetime, timezone
+    path = WORK / "holdout.jsonl"
+    require(regular(path) and (not path.exists() or path.is_file() and path.stat().st_nlink == 1),
+            "留出记录路径异常")
+    revision = clean_version()
+    at = datetime.now(timezone.utc).isoformat()
+    row = json.dumps({"at": at, "commit": revision, "versions": sorted(versions(books, "holdout"))})
+    active = WORK / "tmp/active-view.json"
+    with active.open("x", encoding="utf-8") as current:
+        current.write(row)
+    try:
+        with path.open("a", encoding="utf-8", newline="\n") as out:
+            out.write(row + "\n")
+        os.environ["AI7_NOVEL_VIEW"] = at
+        os.environ["AI7_NOVEL_COMMIT"] = revision
+        yield
+        require(clean_version() == revision, "验收中版本发生变化")
+    finally:
+        os.environ.pop("AI7_NOVEL_VIEW", None)
+        os.environ.pop("AI7_NOVEL_COMMIT", None)
+        active.unlink()
+
+
+def versions(books, group):
+    return {f"{k}-{v}" for k, book in books.items() if book["set"] == group
+            for v in ("v1", "v2")}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("level", choices=["daily", "algorithm", "four", "performance"])
+    parser.add_argument("--holdout", action="store_true", help="算法定案后看留出集，自动登记")
+    args = parser.parse_args()
+    if args.holdout and args.level != "algorithm":
+        parser.error("仅 algorithm 支持 --holdout")
+    books = prepare()
+    if args.level in {"performance", "four"}:
+        from benchmark import run
+        return run(WORK, args.level)
+    suite = "holdout" if args.holdout else "dev" if args.level == "algorithm" else "daily"
+    expected = versions(books, "holdout" if args.holdout else "dev")
+    with register_holdout(books) if args.holdout else nullcontext():
+        check_suite(suite, expected)
+
+
+def check_suite(suite, expected):
+    os.environ["AI7_NOVEL_SUITE"] = suite
+    # 每次只跑明确列出的模块。日常检查保留反例和真挪动对照。
+    cmd = ["cargo", "test", "--locked", "-p", "ai7-tests", "--test", "fast", "--",
+           "text::identity::", "returned_calc::identity::", "text::reflow::", "text::novels::",
+           "returned_calc::novels::", "--nocapture"]
+    columns = {
+        "paragraphs": ["marks"],
+        "structure": ["structural_groups", "seams"],
+        "breaks": ["locate_ms", "all_seams", "break_groups"],
+        "copies": ["copy_confirmed", "copy_pending"],
+        "rivals": ["rival_rows", "rival_groups"],
+        "returned": [],
+        "chapters": ["explicit_chapters"],
+        "handling": ["held", "relocate", "gone", "response_windows"],
+    }
+    seen = {key: set() for key in columns}
+    totals = {k: 0 for k in [*seen, *(name for fields in columns.values() for name in fields)]}
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, encoding="utf-8") as child:
+        for line in child.stdout:
+            print(line, end="")
+            if "NOVEL " in line:
+                kind, book, count, *more = line.partition("NOVEL ")[2].split()
+                require(book not in seen[kind], "同一版本重复计数")
+                seen[kind].add(book)
+                totals[kind] += int(count)
+                for col, value in zip(columns[kind], more, strict=True):
+                    totals[col] += int(value)
+        if child.wait():
+            raise SystemExit(child.returncode)
+    require(all(ids == expected for ids in seen.values()), "验收版本缺失或与登记不一致")
+    # 六段原件齐全和真搬走每例核六组，缺原件每例只核一组。
+    # 成功运行才有汇总。单条判错或漏掉去向时，Rust 断言会直接中止。
+    require(6 * (totals["copies"] - totals["copy_pending"]) == totals["copy_confirmed"]
+            and totals["handling"] == totals["held"] + totals["relocate"] + totals["gone"],
+            "实书分项计数不一致")
+    groups = dict(
+        confirmed=(totals["paragraphs"] + totals["structural_groups"] +
+                   totals["break_groups"] + totals["copy_confirmed"]),
+        pending=totals["copy_pending"] + totals["rival_groups"], wrong=0, missing=0)
+    print(json.dumps({"suite": suite, **totals, "groups": groups}))
+
+
+if __name__ == "__main__":
+    main()

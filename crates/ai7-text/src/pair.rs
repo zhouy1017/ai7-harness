@@ -61,6 +61,7 @@ pub struct Pairing<'a> {
     links: Vec<Link>,
     /// 旧段在 `links` 里的位置。
     place: Vec<usize>,
+    flow: Option<crate::reflow::Flow>,
 }
 
 impl Pairing<'_> {
@@ -88,8 +89,13 @@ impl Pairing<'_> {
         range: TextRange,
     ) -> Result<Option<(usize, TextRange)>, PositionError> {
         let text = self.old.get(old).ok_or(PositionError::OutOfBounds)?;
-        let range = range.expand(text)?;
         let link = &self.links[self.place[old]];
+        if let Some(flow) = &self.flow
+            && matches!(link.kind, LinkKind::Merged | LinkKind::Split)
+        {
+            return flow.locate(old, range, &link.new);
+        }
+        let range = range.expand(text)?;
         match link.kind {
             LinkKind::Same => return Ok(Some((link.new[0], range))),
             LinkKind::Edited | LinkKind::Split | LinkKind::Merged => {}
@@ -143,9 +149,21 @@ pub fn pair<'a>(old: &[&'a str], new: &[&'a str]) -> Pairing<'a> {
 
 /// `spare` 是比较次数的余量，见 [`SPARE_WORK`]。测试里给得少，段数不多也能看出封没封住。
 fn pair_within<'a>(old: &[&'a str], new: &[&'a str], mut spare: usize) -> Pairing<'a> {
+    if let Some(mut links) = crate::reflow::exact(old, new) {
+        pair_blanks(old, new, &mut links);
+        let mut combined = finish(old, new, links);
+        combined.flow = Some(crate::reflow::Flow::new(old, new));
+        return combined;
+    }
     let (olds, news) = (Side::new(old), Side::new(new));
-    let mut anchors = anchors(&olds, &news);
-    anchors.extend(loose_anchors(&olds, &news, &anchors));
+    let mut ties = Ties::new(olds.items.len(), news.items.len());
+    let mut anchors = anchors(&olds, &news, &mut ties);
+    anchors.extend(
+        loose_anchors(&olds, &news, &anchors)
+            .into_iter()
+            .filter(|&(i, j)| !ties.has_old(i) && !ties.has_new(j)),
+    );
+    let runs = crate::runs::add(&olds.items, &news.items, &mut anchors, &mut ties);
     let Alignment {
         mut groups,
         unclear,
@@ -153,7 +171,7 @@ fn pair_within<'a>(old: &[&'a str], new: &[&'a str], mut spare: usize) -> Pairin
     } = fill(&olds, &news, &anchors, None, &mut spare);
     groups.extend(anchors.into_iter().map(one_to_one));
     let (mut groups, mut unclear) = settle(&olds, &news, groups, unclear);
-    recheck(&olds, &news, &mut groups, &mut unclear, &narrowed);
+    recheck(&olds, &news, &mut groups, &mut unclear, &narrowed, &runs);
     if find_moved(
         &olds,
         &news,
@@ -163,15 +181,17 @@ fn pair_within<'a>(old: &[&'a str], new: &[&'a str], mut spare: usize) -> Pairin
         &mut spare,
     ) {
         // 又配上了一些，再核一遍。
-        recheck(&olds, &news, &mut groups, &mut unclear, &narrowed);
+        recheck(&olds, &news, &mut groups, &mut unclear, &narrowed, &runs);
     }
 
-    let mut ties = Ties::new(olds.items.len(), news.items.len());
     for (old, new) in unclear {
         ties.tie(old, new);
     }
     tie_whereabouts(&olds, &news, &groups, &narrowed, &mut ties);
     tie_leftover_copies(&olds, &news, &groups, &mut ties);
+    crate::evidence::check(&olds.items, &news.items, &mut groups, &mut ties);
+    crate::reflow::crossings(&olds.items, &news.items, &groups, &runs, &mut ties);
+    crate::copies::check(&olds.items, &news.items, &groups, &mut ties);
     let (mut groups, unclear) = ties.settle(groups);
     groups.sort_by_key(|group| group.old.start);
     let starts: Vec<_> = groups.iter().map(|group| group.new.start).collect();
@@ -241,12 +261,19 @@ fn blank(text: &str) -> bool {
 }
 
 /// 第一步：两稿里都只出现一次的相同文字。单独挪了位置的短段可能是碰巧相同，不算。
-fn anchors(old: &Side, new: &Side) -> Vec<(usize, usize)> {
+fn anchors(old: &Side, new: &Side, ties: &mut Ties) -> Vec<(usize, usize)> {
     let (in_old, in_new) = (old.unique(|item| item.text), new.unique(|item| item.text));
     let mut found = vec![None; old.items.len()];
     for (at, item) in old.items.iter().enumerate() {
         if in_old.get(item.text) == Some(&Some(at)) {
             found[at] = in_new.get(item.text).copied().flatten();
+        }
+    }
+    // 先排除有原地改字解释的同文，避免它抢走相邻的短标题在顺序里的位置。
+    crate::evidence::alternatives(&old.items, &new.items, &found, ties);
+    for (i, p) in found.iter_mut().enumerate() {
+        if ties.has_old(i) {
+            *p = None
         }
     }
     let all: Vec<_> = (0..found.len())
@@ -315,13 +342,21 @@ fn recheck(
     groups: &mut Vec<Group>,
     unclear: &mut Vec<Unclear>,
     narrowed: &Unclear,
+    runs: &[Option<usize>],
 ) {
     let lookups_per_char = if narrowed.0.is_empty() {
         MAX_LOOKUPS_PER_CHAR
     } else {
         NARROW_LOOKUPS_PER_CHAR
     };
-    swapped::recheck(&old.items, &new.items, groups, unclear, lookups_per_char);
+    swapped::recheck(
+        &old.items,
+        &new.items,
+        groups,
+        unclear,
+        lookups_per_char,
+        runs,
+    );
     let (kept, doubtful) = settle(old, new, mem::take(groups), mem::take(unclear));
     (*groups, *unclear) = (kept, doubtful);
 }
@@ -805,6 +840,7 @@ fn finish<'a>(old: &[&'a str], new: &[&'a str], mut links: Vec<Link>) -> Pairing
         new: new.to_vec(),
         links,
         place,
+        flow: None,
     }
 }
 
@@ -834,6 +870,48 @@ pub(crate) fn longest_rise(values: &[usize]) -> Vec<bool> {
 mod tests {
     use super::*;
     use crate::like::WORK;
+    /// T-425 的八段候选按逐字比对打分，不能用最长公共子序列长度冒充。
+    /// 在补查遗漏段之前直接看候选。完整配对还要认出第九和第十段，另在集成测试核对。
+    #[test]
+    fn long_partial_merges_use_the_same_score_as_the_character_diff() {
+        let mut seed = 12_345_u32;
+        let text: Vec<char> = (0..2_600)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                char::from_u32(0x4E00 + (seed >> 16) % 128).unwrap()
+            })
+            .collect();
+        let joined: String = text.iter().collect();
+        let whole = [joined.as_str()];
+        let check = |sizes: [usize; 10], ambiguous: bool| {
+            let mut from = 0;
+            let lines = sizes.map(|n| {
+                let start = from;
+                from += n;
+                text[start..from].iter().collect::<String>()
+            });
+            assert_eq!(from, text.len());
+            let parts = lines.each_ref().map(String::as_str);
+            let (a, b) = (Side::new(&parts), Side::new(&whole));
+            for (left, right, reverse) in [(&a, &b, false), (&b, &a, true)] {
+                let mut spare = SPARE_WORK;
+                let raw = fill(left, right, &[], None, &mut spare);
+                let (groups, unclear) = settle(left, right, raw.groups, raw.unclear);
+                if ambiguous {
+                    let ten: Vec<_> = (0..10).collect();
+                    let one = vec![0];
+                    assert!(groups.is_empty(), "{groups:?}");
+                    assert_eq!(unclear, [if reverse { (one, ten) } else { (ten, one) }]);
+                } else {
+                    let (old, new) = if reverse { (0..1, 0..8) } else { (0..8, 0..1) };
+                    assert_eq!(groups, [Group { old, new }]);
+                    assert!(unclear.is_empty());
+                }
+            }
+        };
+        check([440, 760, 50, 50, 50, 50, 50, 60, 590, 500], true);
+        check([440, 900, 25, 25, 25, 25, 25, 45, 590, 500], false);
+    }
 
     /// 段落多一倍，比较次数也只该多一倍左右。数次数，不计时。
     #[test]
