@@ -2092,24 +2092,20 @@ fn the_usual_ways_of_declaring_a_tool_are_all_read() {
     }
 }
 
-/// 空行、很短的行：用时随字节数走，不随行数平方。比的是两种大小的用时，和机器快慢无关：
-/// 大小差四倍，照字节数走是四倍上下，照行数平方走是十六倍。
+/// 空行、反复出现的短行只查一次。跟同样多、行行不同的短行比快慢，不看时钟：机器再忙，两边一起慢。
 #[test]
 fn many_empty_or_short_lines_are_checked_quickly() {
-    let quickest = |line: &str, bytes: usize| {
-        let text = line.repeat(bytes / line.len());
+    const LINES: usize = 200_000;
+    let took = |text: String| {
         let source = package(&[("a.md", text.as_bytes())]);
-        let once = || {
-            let started = Instant::now();
-            assert!(check(&source).unwrap().is_empty());
-            started.elapsed()
-        };
-        (0..3).map(|_| once()).min().unwrap()
+        let started = Instant::now();
+        assert!(check(&source).unwrap().is_empty());
+        started.elapsed()
     };
+    let different = took((0..LINES).map(|at| format!("{at}\n")).collect());
     for line in ["\n", "x\n", " \r\n"] {
-        let whole = MAX_FILE_BYTES as usize;
-        let (small, large) = (quickest(line, whole / 4), quickest(line, whole));
-        assert!(large < small * 9, "{line:?} {small:?} {large:?}");
+        let same = took(line.repeat(LINES));
+        assert!(same * 4 < different, "{line:?} {same:?} {different:?}");
     }
     // 短行记下来的结果，照样分代码框里外。
     let source = package(&[("a.md", "x\n```\nx\n```\nx\n".as_bytes())]);
