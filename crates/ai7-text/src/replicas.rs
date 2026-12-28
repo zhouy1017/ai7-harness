@@ -52,31 +52,37 @@ impl Evidence<'_> {
         if rows.len() != 1 || from != self.new[rows.start].key() {
             return None;
         }
-        let before = if i == 0 {
+        let mut before = if i == 0 {
             0
         } else {
             self.here[i - 1].as_ref()?.end
         };
-        let after = if i + 1 == self.old.len() {
+        let mut after = if i + 1 == self.old.len() {
             self.new.len()
         } else {
             self.here[i + 1].as_ref()?.start
         };
-        if before >= after
-            || after - before > SWAP_REACH
-            || rows.start >= before && rows.start < after
-        {
+        // 复制件可能就贴在原段前面或后面。只排除已经占用的那一段。
+        if rows.start == before {
+            before = rows.end;
+        }
+        if rows.end == after {
+            after = rows.start;
+        }
+        if before >= after || after - before > SWAP_REACH {
             return None;
         }
         if after - before > 1 {
             return self.alternate(i, before..after);
         }
-        if self.used[before] {
-            return None;
-        }
-        let candidate = &self.new[before];
+        (!self.used[before] && self.resembles(i, before)).then_some(before..after)
+    }
+
+    fn resembles(&self, i: usize, j: usize) -> bool {
+        let from = self.old[i].key();
+        let candidate = &self.new[j];
         if plausible(from, candidate.key()) {
-            return Some(before..after);
+            return true;
         }
         // 标点也可能被改成字，去标点后整段偏移。按原段字位能直接证明
         // 有六成相同且不是标点凑数时，也只记为另一处候选。
@@ -87,10 +93,58 @@ impl Evidence<'_> {
             .filter(|(a, b)| a == b && a.is_alphanumeric())
             .count();
         let identical = one.chars().zip(two.chars()).filter(|(a, b)| a == b).count();
-        (same >= COINCIDENCE_CHARS
+        same >= COINCIDENCE_CHARS
             && same * 2 > from.len().max(candidate.words())
-            && identical * 100 >= one.chars().count().max(two.chars().count()) * SIMILAR_PERCENT)
-            .then_some(before..after)
+            && identical * 100 >= one.chars().count().max(two.chars().count()) * SIMILAR_PERCENT
+    }
+
+    /// 相邻几段一起改写时，原文可能整块对到了别处，不能拿块内相邻的
+    /// 两个旧位置互相证明。由空隙两端实际已配的段向里试，另有至少两段
+    /// 连续相似才留下第二套去向。每个未配位置从两头各至多检查一次。
+    fn rewritten_run(&self, mut hold: impl FnMut(usize, Range<usize>)) {
+        let mut scan = |mut i: usize, mut j: usize, step: isize| {
+            let mut previous = None;
+            while i < self.old.len() && j < self.new.len() && !self.used[j] {
+                let key = self.old[i].key();
+                let target = self.new[j].key();
+                if self.old[i].words() >= MOVED_CHARS
+                    && self.here[i]
+                        .as_ref()
+                        .is_some_and(|r| r.len() == 1 && key == self.new[r.start].key())
+                    && self.resembles(i, j)
+                {
+                    let edited = key != target;
+                    if let Some((k, at, changed)) = previous
+                        && (edited || changed)
+                    {
+                        hold(k, at..at + 1);
+                        hold(i, j..j + 1);
+                    }
+                    previous = Some((i, j, edited));
+                } else {
+                    previous = None;
+                }
+                let (Some(a), Some(b)) = (i.checked_add_signed(step), j.checked_add_signed(step))
+                else {
+                    break;
+                };
+                (i, j) = (a, b);
+            }
+        };
+        if self.old.is_empty() || self.new.is_empty() {
+            return;
+        }
+        scan(0, 0, 1);
+        scan(self.old.len() - 1, self.new.len() - 1, -1);
+        for (i, r) in self.here.iter().enumerate() {
+            let Some(r) = r else { continue };
+            if r.end < self.new.len() && !self.used[r.end] {
+                scan(i + 1, r.end, 1);
+            }
+            if i > 0 && r.start > 0 && !self.used[r.start - 1] {
+                scan(i - 1, r.start - 1, -1);
+            }
+        }
     }
 
     /// 两处抄本中间各有缺行。按实际段界试空隙里的行，避免把旁边一段
@@ -728,6 +782,7 @@ pub(crate) fn review(
                 hold(i, j);
             }
         }
+        index.rewritten_run(&mut hold);
         index.between(&unclear, reverse, &mut hold);
         index.extracts(hold);
     }

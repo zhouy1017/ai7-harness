@@ -43,7 +43,7 @@ fn excerpts_changed_original_competes_with_a_verbatim_copy() {
             .map(|(i, c)| if i % 3 == 1 { '勘' } else { c })
             .collect();
         for rewritten in [continuous.as_str(), spread.as_str()] {
-            for at in [1, 21] {
+            for at in [1, 6, 7, 21] {
                 let mut new = old.to_vec();
                 new[6] = rewritten;
                 new.insert(at, line);
@@ -467,6 +467,40 @@ fn shortening_one_end_does_not_grant_authority_to_a_copy() {
             }
             old.reverse();
             new.reverse();
+        }
+    });
+}
+
+/// 两段一起改写，重抄本在书末，两个位置都要保留，且问题按段分开。
+#[test]
+fn consecutive_edits_do_not_confirm_the_copy() {
+    excerpts(|book, part, text| {
+        let old = &text[..24];
+        let restated: Vec<String> = old[6..8]
+            .iter()
+            .map(|s| {
+                s.chars()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        if i % 3 == 1 && c.is_alphanumeric() {
+                            '改'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut new = old.to_vec();
+        new.splice(6..8, restated.iter().map(String::as_str));
+        new.extend_from_slice(&old[6..8]);
+        let p = pair(old, &new);
+        for i in [6, 7] {
+            let l = p.links().iter().find(|l| l.old.contains(&i)).unwrap();
+            assert!(
+                l.kind == LinkKind::Unclear && l.old == [i] && l.new == [i, i + 18],
+                "{book} {part} {i} {l:?}"
+            );
         }
     });
 }
