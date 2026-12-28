@@ -2710,7 +2710,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/review",
       "card_path": "tasks/cards/T-421.md",
-      "status": "done"
+      "status": "in_progress"
     },
     {
       "id": "T-422",
