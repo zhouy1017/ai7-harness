@@ -96,7 +96,7 @@ impl Book {
             subject: name.split('#').next().unwrap().to_owned(),
             attribute,
             value: value.to_owned(),
-            normalized: None,
+            normalized: (!value.is_empty()).then(|| value.to_owned()),
             time: written(time),
             said_by: None,
             layer: Layer::Narration,
@@ -141,7 +141,27 @@ impl Book {
         Item::Event(self.events.len() - 1)
     }
 
-    /// 换算好的日子也写上：原话还是“三天后”，另写明是哪一天。
+    /// 同一处既提到间隔又交代了日子，分别记录，用“同一天”连接两个锚点。
+    pub fn also_on(&mut self, item: Item, date: &str) -> Item {
+        let place = self.place_of(item);
+        let mut add = |time| {
+            self.events.push(Event {
+                gist: "同日".into(),
+                who: vec![],
+                place: None,
+                time: written(time),
+                at: Some(place.clone()),
+            });
+            Item::Event(self.events.len() - 1)
+        };
+        let day = add(date);
+        let link = add("+0天");
+        self.after(link, item);
+        self.after(link, day);
+        day
+    }
+
+    /// 改写某条记录的日期。
     pub fn dated(&mut self, item: Item, date: &str) {
         let time = match item {
             Item::Fact(at) => &mut self.facts[at].time,
@@ -168,7 +188,13 @@ impl Book {
 
     /// `name` 是 `other` 的什么人。
     pub fn kin(&mut self, chapter: u32, name: &str, other: &str, value: &str) -> Item {
-        let item = self.fact(chapter, name, Attribute::Kinship, value, "");
+        let item = self.fact(
+            chapter,
+            name,
+            Attribute::Kinship,
+            &format!("{value}|{other}"),
+            "",
+        );
         let mention = self.who(chapter, other);
         self.kin.push((self.facts.len() - 1, mention));
         item
@@ -212,16 +238,18 @@ impl Book {
 }
 
 pub(crate) fn written(text: &str) -> BookTime {
+    let (from, to) = text.split_once("..").unwrap_or((text, text));
     BookTime {
         text: (!text.is_empty()).then(|| text.to_owned()),
-        from: None,
-        to: None,
+        from: (!from.is_empty()).then(|| from.into()),
+        to: (!to.is_empty()).then(|| to.into()),
     }
 }
 
 /// 存起来，下回重算时传回去。
 pub(crate) fn kept(report: &Report) -> Vec<Known> {
     let known = |one: &Candidate| Known {
+        settled: true,
         key: one.key.clone(),
         ends: one.ends.clone(),
     };

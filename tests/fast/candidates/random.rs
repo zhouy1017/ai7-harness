@@ -11,25 +11,20 @@ use super::{Book, Dice, unchecked};
 const CITIES: [&str; 8] = [
     "汉口", "重庆", "长沙", "宜昌", "上海", "南京", "昆明", "桂林",
 ];
-const HOMES: [(&str, &str); 4] = [
-    ("苏州", "江苏苏州"),
-    ("宁波", "浙江宁波"),
-    ("湘潭", "湖南湘潭"),
-    ("巴县", "四川巴县"),
-];
+const HOMES: [&str; 4] = ["籍贯|苏州", "籍贯|宁波", "籍贯|湘潭", "籍贯|巴县"];
 const JOBS: [&str; 6] = ["学徒", "账房", "教员", "报社编辑", "药铺掌柜", "邮差"];
 const THINGS: [&str; 6] = ["怀表", "钢笔", "皮箱", "口琴", "手摇留声机", "枪"];
 
 /// 人人查得到的几个农历日子，和它们在公历的哪一天。
 const LUNAR_DAYS: [(&str, (i64, i64, i64)); 8] = [
-    ("农历1937年八月十五", (1937, 9, 19)),
-    ("1938年正月初一", (1938, 1, 31)),
-    ("1938年闰七月初一", (1938, 8, 25)),
-    ("农历丁丑年除夕（1937年）", (1938, 1, 30)),
-    ("农历1937年五月廿九", (1937, 7, 7)),
-    ("1939年春节", (1939, 2, 19)),
-    ("1940年端午", (1940, 6, 10)),
-    ("1941年中秋节", (1941, 10, 5)),
+    ("农历1937-08-15", (1937, 9, 19)),
+    ("农历1938-01-01", (1938, 1, 31)),
+    ("农历1938-闰07-01", (1938, 8, 25)),
+    ("1938-01-30", (1938, 1, 30)),
+    ("农历1937-05-29", (1937, 7, 7)),
+    ("农历1939-01-01", (1939, 2, 19)),
+    ("农历1940-05-05", (1940, 6, 10)),
+    ("农历1941-08-15", (1941, 10, 5)),
 ];
 
 /// 最早从哪一年数起。
@@ -63,34 +58,6 @@ fn date(at: i64) -> (i64, i64, i64) {
     (year, month, at - day(year, month, 1) + 1)
 }
 
-/// 九十九以内的数用汉字写。
-fn han(number: i64) -> String {
-    let digit = |at: i64| {
-        "零一二三四五六七八九"
-            .chars()
-            .nth(at as usize)
-            .unwrap()
-            .to_string()
-    };
-    match (number / 10, number % 10) {
-        (0, one) => digit(one),
-        (1, 0) => "十".into(),
-        (1, one) => format!("十{}", digit(one)),
-        (ten, 0) => format!("{}十", digit(ten)),
-        (ten, one) => format!("{}十{}", digit(ten), digit(one)),
-    }
-}
-
-fn han_year(year: i64) -> String {
-    let one = |digit: char| {
-        "零一二三四五六七八九"
-            .chars()
-            .nth(digit as usize - '0' as usize)
-            .unwrap()
-    };
-    year.to_string().chars().map(one).collect()
-}
-
 /// 用当时的年号写。
 fn reign(year: i64) -> String {
     let (name, before) = match year {
@@ -99,10 +66,7 @@ fn reign(year: i64) -> String {
         1875..=1908 => ("光绪", 1874),
         _ => ("同治", 1861),
     };
-    match year - before {
-        1 => format!("{name}元年"),
-        nth => format!("{name}{}年", han(nth)),
-    }
+    format!("{name}{}", year - before)
 }
 
 struct Person {
@@ -168,8 +132,10 @@ impl World {
         // 丢了又找回来的，书里总要交代一句。
         for who in 0..world.people.len() {
             let one = &world.people[who];
-            if let Some((_, Some(found))) = one.lost {
-                let (name, value) = (one.name.clone(), format!("{}找回来了", one.thing));
+            if let Some((_, Some(found))) = one.lost
+                && one.alive(found)
+            {
+                let (name, value) = (one.name.clone(), format!("{}|失而复得", one.thing));
                 world.exact(20, &name, Possession, &value, found);
             }
         }
@@ -201,8 +167,8 @@ impl World {
             true,
         ];
         for (nth, (year, male)) in births.into_iter().zip(males).enumerate() {
-            // 生日避开正二月，虚岁就是差几年加一。
-            let born = day(year, self.dice.between(3, 12), self.dice.between(1, 28));
+            // 全年随机抽取，包含春节以前和年末。
+            let born = self.dice.between(day(year, 1, 1), day(year + 1, 1, 1) - 1);
             let mut jobs = vec![(0, *self.dice.pick(&JOBS))];
             if self.dice.below(2) == 0 {
                 // 年头换的差事：只写到哪一年的也说得清。
@@ -232,7 +198,7 @@ impl World {
         let (grand, father, mother, uncle) = (first, first + 1, first + 2, first + 3);
         self.kin.extend([
             (grand, father, "父亲"),
-            (grand, uncle, "爸爸"),
+            (grand, uncle, "父亲"),
             (father, grand, "儿子"),
             (father, mother, "丈夫"),
             (mother, father, "妻子"),
@@ -249,9 +215,9 @@ impl World {
             (father, great, "孙子"),
             (father, uncle, "兄弟"),
             (uncle, father, "兄弟"),
-            (father, mother, "夫妻"),
-            (mother, father, "夫妻"),
-            (uncle, mother, "小叔"),
+            (father, mother, "丈夫"),
+            (mother, father, "妻子"),
+            (uncle, mother, "小叔子"),
             (mother, uncle, "嫂子"),
         ]);
         for child in first + 4..great {
@@ -260,16 +226,16 @@ impl World {
             self.kin.extend([
                 (father, child, "父亲"),
                 (mother, child, "母亲"),
-                (grand, child, "爷爷"),
-                (uncle, child, "叔叔"),
+                (grand, child, "祖父"),
+                (uncle, child, "叔父"),
                 (child, father, by("儿子", "女儿")),
                 (child, grand, by("孙子", "孙女")),
                 (child, uncle, by("侄子", "侄女")),
-                (uncle, child, "小叔"),
+                (uncle, child, "叔父"),
                 (great, child, "曾祖父"),
-                (great, child, "太爷爷"),
+                (great, child, "曾祖父"),
                 (child, great, by("曾孙", "曾孙女")),
-                (child, great, by("重孙子", "重孙女")),
+                (child, great, by("曾孙", "曾孙女")),
             ]);
             for younger in child + 1..great {
                 let elder = by("哥哥", "姐姐");
@@ -278,17 +244,19 @@ impl World {
                 } else {
                     "妹妹"
                 };
-                let both = match (male, self.people[younger].male) {
-                    (true, true) => "兄弟",
-                    (true, false) => "兄妹",
-                    (false, true) => "姐弟",
-                    (false, false) => "姐妹",
-                };
                 self.kin.extend([
                     (child, younger, elder),
                     (younger, child, small),
-                    (child, younger, both),
-                    (younger, child, both),
+                    (child, younger, by("兄弟", "姐妹")),
+                    (
+                        younger,
+                        child,
+                        if self.people[younger].male {
+                            "兄弟"
+                        } else {
+                            "姐妹"
+                        },
+                    ),
                 ]);
             }
         }
@@ -301,85 +269,29 @@ impl World {
             return (*text).into();
         }
         match self.dice.below(12) {
-            0 | 1 => format!("{year}年{month}月{date}日"),
-            2 => format!("{}年{}月{}日", han_year(year), han(month), han(date)),
-            3 => format!("{year}-{month:02}-{date:02}"),
-            4 => format!("民国{}年{}月{}日", han(year - 1911), han(month), han(date)),
-            5 => format!(
-                "{year}年{month}月{date}日{}",
-                self.dice.pick(&["上午", "傍晚", "夜里", ""])
+            0..=5 => format!("{year}-{month:02}-{date:02}"),
+            6 => format!("{year}-{month:02}"),
+            7 => year.to_string(),
+            8 => format!("民国{}", year - 1911),
+            9 => format!("{year}-01..{year}-12"),
+            10 => format!(
+                "{year}-{month:02}-{date:02} {}",
+                self.dice.pick(&["上午", "下午", "晚上"])
             ),
-            6 => format!("{year}年{month}月"),
-            7 => format!("{year}年"),
-            8 => format!("民国{}年", han(year - 1911)),
-            9 => {
-                let (year, season) = match month {
-                    3..=5 => (year, "春"),
-                    6..=8 => (year, "夏天"),
-                    9..=11 => (year, "秋"),
-                    12 => (year, "冬"),
-                    _ => (year - 1, "冬天"),
-                };
-                format!("{year}年{season}")
-            }
-            10 => format!("{}年代", year / 10 * 10),
-            _ => format!("{year}年前后"),
+            _ => format!("民国{}-{month:02}-{date:02}", year - 1911),
         }
     }
 
-    /// 从 `from` 到 `at` 隔了多久，挑一种说得通的说法。
-    fn gap(&mut self, from: i64, at: i64) -> Option<String> {
+    fn gap(&mut self, from: i64, at: i64) -> String {
         let days = at - from;
-        let mut ways = vec![if days >= 0 {
-            "后来".to_owned()
+        let months = (days.abs() + 15) / 30;
+        if (2..=11).contains(&months) && self.dice.below(2) == 0 {
+            format!("{:+}个月", months * days.signum())
+        } else if days.abs() > 365 && self.dice.below(3) == 0 {
+            format!("{:+}年", date(at).0 - date(from).0)
         } else {
-            "此前".to_owned()
-        }];
-        match days {
-            0 => ways.extend(["当天".into(), "同一天".into(), "那天晚上".into()]),
-            1 => ways.extend(["第二天".into(), "次日".into(), "翌日清晨".into()]),
-            -1 => ways.push("前一天".into()),
-            _ => {}
+            format!("{days:+}天")
         }
-        let (count, side) = (days.abs(), if days > 0 { "后" } else { "前" });
-        if (2..=20).contains(&count) {
-            ways.push(format!("{}天{side}", han(count)));
-        }
-        if (2..=9).contains(&days) {
-            ways.push("过了几天".into());
-        }
-        let months = (count + 15) / 30;
-        if (2..=11).contains(&months) && (count - months * 30).abs() <= 10 {
-            ways.push(format!("{}个月{side}", han(months)));
-        }
-        let years = (count + 182) / 365;
-        if (1..=12).contains(&years) && (count - years * 365).abs() <= 170 {
-            ways.push(format!("{}年{side}", han(years)));
-        }
-        if (155..=195).contains(&count) {
-            ways.push(format!("半年{side}"));
-        }
-        let ((one, ..), (other, month, _)) = (date(from), date(at));
-        match other - one {
-            1 => {
-                ways.push("次年".into());
-                ways.push("第二年".into());
-                if (4..=5).contains(&month) {
-                    ways.push("次年春天".into());
-                }
-            }
-            0 => ways.push("那年".into()),
-            -1 => ways.push("前一年".into()),
-            _ => {}
-        }
-        // 只说“后来”的没有多少话，少挑。
-        let last = ways.len();
-        let at = if last > 1 {
-            self.dice.between(1, last as i64 - 1) as usize
-        } else {
-            0
-        };
-        Some(ways.swap_remove(at))
     }
 
     /// 给刚写的这一条配上时间：写日子，或者从写过的哪一条算起，或者两样都写，或者不写。
@@ -396,12 +308,7 @@ impl World {
                     }
                 }
                 self.book.after(item, pick.0);
-                if self.dice.below(3) == 0 {
-                    let (year, month, date) = date(at);
-                    self.book
-                        .dated(item, &format!("{year}-{month:02}-{date:02}"));
-                }
-                self.gap(pick.1, at).unwrap()
+                self.gap(pick.1, at)
             }
             _ => self.spell(at),
         };
@@ -410,7 +317,7 @@ impl World {
             Item::Event(at) => &mut self.book.events[at].time,
             Item::Proposal(_) => unreachable!(),
         };
-        time.text = (!text.is_empty()).then_some(text);
+        *time = super::written(&text);
         if narrated {
             self.written.push((item, at));
         }
@@ -431,7 +338,7 @@ impl World {
 
     /// 写一条：谁、哪一天、哪一章都随便挑，章和日子没有关系，倒叙到处都是。
     fn write(&mut self) {
-        let at = self.moment();
+        let mut at = self.moment();
         let chapter = self.dice.between(1, 40) as u32;
         let who = self.dice.below(self.people.len());
         let layer = *self.dice.pick(&[
@@ -449,74 +356,64 @@ impl World {
             0 | 1 if alive && at > person.born + 800 => {
                 let ((year, month, date_), (first, born, birthday)) = (date(at), date(person.born));
                 let full = year - first - i64::from((month, date_) < (born, birthday));
-                let nominal = year - first + 1;
-                let lunar_new_year = month < 3;
                 let value = match self.dice.below(6) {
-                    0 if !lunar_new_year => format!("虚岁{}", han(nominal)),
+                    0 if month >= 3 && born >= 3 => {
+                        basis = AgeBasis::Nominal;
+                        (year - first + 1).to_string()
+                    }
                     1 => {
                         basis = AgeBasis::Full;
-                        format!("{full}岁")
+                        full.to_string()
                     }
-                    2 if (20..=60).contains(&full) && full % 10 != 0 => {
-                        format!("{}多岁", han(full / 10 * 10))
-                    }
-                    3 if (20..=60).contains(&full) && (1..=4).contains(&(full % 10)) => {
-                        format!("{}出头", han(full / 10 * 10))
-                    }
-                    4 if full > 10 => format!("约{}岁", han(full + 1)),
-                    _ => format!("{}岁", han(full)),
+                    2 => format!("{}-{}", full / 10 * 10, full / 10 * 10 + 9),
+                    3 => format!("{}-{}", full - 1, full + 2),
+                    4 => format!("{}-{}", full, full + 1),
+                    _ => full.to_string(),
                 };
                 (Age, value)
             }
             2 => {
                 let (year, month, date) = date(person.born);
                 let value = match self.dice.below(3) {
-                    0 => format!("{year}年"),
-                    1 => format!("生于{year}年{month}月{date}日"),
+                    0 => year.to_string(),
+                    1 => format!("{year}-{month:02}-{date:02}"),
+                    _ if year < 1912 && month <= 2 => format!("{year}-{month:02}"),
                     _ => reign(year),
                 };
                 (Birth, value)
             }
             3 | 4 if alive => (Whereabouts, city(who, at).to_owned()),
-            5 => (Role, person.job(at).to_owned()),
+            5 if alive => (Role, person.job(at).to_owned()),
             6 => {
                 let home = HOMES[person.home];
-                (
-                    Origin,
-                    if self.dice.below(2) == 0 {
-                        home.0
-                    } else {
-                        home.1
-                    }
-                    .to_owned(),
-                )
+                (Origin, home.to_owned())
             }
             7 if alive => {
                 let thing = person.thing;
                 let value = match person.lost {
-                    Some((lost, _)) if at == lost => format!("{thing}丢了"),
-                    Some((lost, None)) if at > lost => format!("{thing}丢了"),
+                    Some((lost, _)) if at == lost => format!("{thing}|失去"),
+                    Some((lost, None)) if at > lost => format!("{thing}|失去"),
                     Some((lost, Some(found))) if at > lost && at < found => {
-                        format!("{thing}早就丢了")
+                        format!("{thing}|失去")
                     }
                     Some((_, Some(found))) if at >= found && at < found + 60 => {
-                        format!("{thing}找回来了")
+                        format!("{thing}|失而复得")
                     }
-                    _ => format!("掏出{thing}"),
+                    _ => format!("{thing}|在手"),
                 };
                 (Possession, value)
             }
             8 if alive => {
                 let value = match person.leg {
-                    Some(lost) if at >= lost => "左腿截肢",
-                    _ => *self.dice.pick(&["双腿健步如飞", "左腿骨折", "双目完好"]),
+                    Some(lost) if at >= lost => "左腿|失去",
+                    _ => *self.dice.pick(&["左腿|完好", "左腿|伤病", "双目|完好"]),
                 };
                 (Health, value.to_owned())
             }
-            9 => (Address, if male { "大爷" } else { "大娘" }.to_owned()),
+            9 => (Address, if male { "男|不明" } else { "女|不明" }.to_owned()),
             _ if alive => {
                 if self.dice.below(3) == 0 {
-                    (Alive, "活着".to_owned())
+                    (Alive, "在世".to_owned())
                 } else {
                     let place = if self.dice.below(2) == 0 {
                         city(who, at)
@@ -533,10 +430,11 @@ impl World {
                 if self.dice.below(2) == 0 {
                     let item = self
                         .book
-                        .event(chapter, &format!("给{name}上坟"), &[&name], "", "");
+                        .event(chapter, &format!("给{name}上坟"), &[], "", "");
                     return self.time(item, at, true);
                 }
-                (Alive, "已经去世".to_owned())
+                at = person.died.unwrap();
+                (Alive, "死亡".to_owned())
             }
         };
         let item = if self.dice.below(6) == 0 {
@@ -545,16 +443,21 @@ impl World {
                 self.people[one].name.clone(),
                 self.people[other].name.clone(),
             );
-            self.book
-                .kin(chapter, &one, &other, &format!("{other}的{term}"))
+            self.book.kin(chapter, &one, &other, term)
         } else {
             self.book.fact(chapter, &name, attribute, &value, "")
         };
         let fact = self.book.facts.last_mut().unwrap();
         (fact.layer, fact.age_basis) = (layer, basis);
-        // 换过差事的写清是哪一年：光说“四十年代”“那几年”，规则分不清是换了还是写错了，会留着。
-        if fact.attribute == Role && !steady {
-            fact.time.text = Some(format!("{}年", date(at).0));
+        // 岁数和物件精确到日，写过死期的人在场也写清日子。换过差事的写清是哪一年：光说“四十年代”“那几年”，规则分不清是换了还是写错了，会留着。
+        if fact.attribute == Age
+            || matches!(fact.attribute, Alive | Possession | Health | Whereabouts)
+                && (!alive || person.died.is_some() || fact.attribute == Possession)
+        {
+            let (y, m, d) = date(at);
+            fact.time = super::written(&format!("{y}-{m:02}-{d:02}"));
+        } else if fact.attribute == Role && !steady {
+            fact.time = super::written(&date(at).0.to_string());
         } else {
             self.time(item, at, layer == Layer::Narration);
         }
@@ -575,7 +478,7 @@ impl World {
             name,
             attribute,
             value,
-            &format!("{year}年{month}月{date}日"),
+            &format!("{year}-{month:02}-{date:02}"),
         )
     }
 }
@@ -602,7 +505,6 @@ fn a_consistent_book_has_no_candidates() {
                 Reason::Unread
                     | Reason::Uncertain
                     | Reason::Backwards
-                    | Reason::Mismatch
                     | Reason::Value
                     | Reason::NoAnchor
             );
@@ -647,14 +549,14 @@ fn one_planted_contradiction_is_the_only_candidate() {
         let mut world = World::new(seed, 400);
         let who = world.dice.below(world.people.len());
         let name = world.people[who].name.clone();
-        let at = day(1938, 6, 15);
+        let at = day(1937, 6, 15);
         let (rule, items): (Rule, Vec<Item>) = match seed % 7 {
             0 => {
                 // 写明哪年生的有两处，参照就是它。
-                let born = format!("{}年", date(world.people[who].born).0);
+                let born = date(world.people[who].born).0.to_string();
                 world.exact(1, &name, Birth, &born, at);
                 world.exact(2, &name, Birth, &born, at);
-                let wrong = world.exact(33, &name, Age, "九十九岁", at);
+                let wrong = world.exact(33, &name, Age, "99", at);
                 (Rule::Age, vec![wrong])
             }
             1 => {
@@ -663,14 +565,13 @@ fn one_planted_contradiction_is_the_only_candidate() {
                 (Rule::Place, vec![known, other])
             }
             2 => {
-                let start = world.exact(2, &name, Origin, HOMES[world.people[who].home].0, at);
-                let late =
-                    world.exact(12, &name, Origin, HOMES[world.people[who].home].1, at + 100);
-                world.book.facts.last_mut().unwrap().time.text = Some("五天后".into());
+                let start = world.exact(2, &name, Origin, HOMES[world.people[who].home], at);
+                let late = world.exact(12, &name, Origin, HOMES[world.people[who].home], at + 100);
+                world.book.facts.last_mut().unwrap().time = super::written("+5天");
                 let (year, month, date) = date(at + 100);
                 world
                     .book
-                    .dated(late, &format!("{year}-{month:02}-{date:02}"));
+                    .also_on(late, &format!("{year}-{month:02}-{date:02}"));
                 world.book.after(late, start);
                 (Rule::Order, vec![start, late])
             }
@@ -678,8 +579,8 @@ fn one_planted_contradiction_is_the_only_candidate() {
                 // 祖父先死，三年后又听说了什么。书里可能早写过他死了，对照的是最早那一处。
                 let grand = who / FAMILY * FAMILY;
                 let name = world.people[grand].name.clone();
-                world.exact(5, &name, Alive, "病故", day(LAST + 1, 5, 5));
-                let back = world.exact(6, &name, Knowledge, "听说了这件事", day(LAST + 4, 5, 5));
+                world.exact(5, &name, Alive, "死亡", world.people[grand].died.unwrap());
+                let back = world.exact(6, &name, Alive, "在世", day(LAST + 4, 5, 5));
                 (Rule::Life, vec![back])
             }
             4 => {
@@ -688,28 +589,25 @@ fn one_planted_contradiction_is_the_only_candidate() {
                     world.people[grand].name.clone(),
                     world.people[grand + 4].name.clone(),
                 );
-                world.book.kin(7, &one, &other, &format!("{other}的爷爷"));
-                world.book.kin(8, &one, &other, &format!("{other}的爷爷"));
-                (
-                    Rule::Kin,
-                    vec![world.book.kin(9, &one, &other, &format!("{other}的舅舅"))],
-                )
+                world.book.kin(7, &one, &other, "祖父");
+                world.book.kin(8, &one, &other, "祖父");
+                (Rule::Kin, vec![world.book.kin(9, &one, &other, "舅父")])
             }
             5 => {
-                let lost = world.exact(7, &name, Possession, "玉佩丢了", at);
+                let lost = world.exact(7, &name, Possession, "玉佩|失去", at);
                 (
                     Rule::Thing,
                     vec![
                         lost,
-                        world.exact(4, &name, Possession, "戴着玉佩", at + 700),
+                        world.exact(4, &name, Possession, "玉佩|在手", at + 700),
                     ],
                 )
             }
             _ => {
-                world.exact(3, &name, Origin, HOMES[world.people[who].home].0, at);
+                world.exact(1, &name, Origin, HOMES[world.people[who].home], at);
                 (
                     Rule::Identity,
-                    vec![world.exact(14, &name, Origin, "天水", at)],
+                    vec![world.exact(14, &name, Origin, "籍贯|天水", at)],
                 )
             }
         };
@@ -733,33 +631,33 @@ fn one_planted_contradiction_is_the_only_candidate() {
 #[test]
 fn a_hopeless_book_stays_within_bounds() {
     let words: [(ai7_protocol::work::archive::Attribute, &[&str]); 10] = [
-        (
-            Age,
-            &["十七岁", "四十岁", "虚岁三十", "二十出头", "其实五十岁"],
-        ),
-        (Birth, &["1920年", "民国九年腊月", "光绪二十年", "1899"]),
-        (Alive, &["死了", "活着", "误传", "1940年去世"]),
+        (Age, &["17", "40", "30", "20-24", "更正|50"]),
+        (Birth, &["1920", "农历民国9-12", "光绪20", "1899"]),
+        (Alive, &["死亡", "在世", "原来没死", "传闻已死"]),
         (Whereabouts, &["汉口", "重庆", "长沙"]),
-        (Health, &["左腿截肢", "双腿健步如飞", "双目失明", "看得见"]),
+        (
+            Health,
+            &["左腿|失去", "左腿|完好", "双目|失去", "双目|完好"],
+        ),
         (
             Possession,
-            &["怀表丢了", "怀表", "怀表找回来了", "掏出金怀表"],
+            &["怀表|失去", "怀表|在手", "怀表|失而复得", "金怀表|在手"],
         ),
         (Role, &["文书", "连长", "教员"]),
-        (Address, &["二姐", "三姐", "大爷", "大娘"]),
-        (Origin, &["苏州人", "宁波人", "祖籍绍兴"]),
-        (Kinship, &["父亲", "舅舅", "哥哥", "儿子", "祖父"]),
+        (Address, &["女|2", "女|3", "男|不明", "女|不明"]),
+        (Origin, &["籍贯|苏州", "籍贯|宁波", "籍贯|绍兴"]),
+        (Kinship, &["父亲", "舅父", "哥哥", "儿子", "祖父"]),
     ];
     let times = [
-        "1937年",
-        "1938年3月5日",
-        "三天后",
-        "次年",
-        "前一天",
+        "1937",
+        "1938-03-05",
+        "+3天",
+        "+1年",
+        "-1天",
         "",
-        "1938年3月5日上午",
-        "1940年秋",
-        "甲午年",
+        "1938-03-05 上午",
+        "1940-10",
+        "未知1",
     ];
     for seed in 1..=40 {
         let mut dice = Dice::new(seed);
@@ -778,7 +676,7 @@ fn a_hopeless_book_stays_within_bounds() {
             };
             let fact = book.facts.last_mut().unwrap();
             fact.layer = layer;
-            fact.time.text = Some(time.to_owned());
+            fact.time = super::written(time);
             if dice.below(3) > 0 {
                 let from = Item::Fact(dice.below(book.facts.len()));
                 book.after(item, from);
@@ -861,7 +759,7 @@ fn nonsense_never_breaks_it() {
         for value in [
             "99999999999999999999年",
             "九千九百九十九万亿年后",
-            "9999年12月31日",
+            "9999-12-31",
             "1年1月1日",
             "公元前9999年",
             "第9999999999年",
@@ -889,8 +787,8 @@ fn nonsense_never_breaks_it() {
 #[test]
 fn a_fact_without_a_place_is_counted() {
     let mut book = Book::default();
-    let death = book.fact(3, "老魏", Alive, "战死", "1939年");
-    let back = book.fact(5, "老魏", Whereabouts, "茶馆", "1942年");
+    let death = book.fact(3, "老魏", Alive, "死亡", "1939");
+    let back = book.fact(5, "老魏", Whereabouts, "茶馆", "1942");
     book.facts[1].at = None;
     let report = book.run();
     let one = &report.candidates[0];

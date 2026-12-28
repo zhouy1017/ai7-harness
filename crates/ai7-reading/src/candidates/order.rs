@@ -3,11 +3,11 @@
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use super::{
-    Kept, Reason, Rule, Tier,
-    ledger::{Draft, Ledger, Versus},
+    Reason, Rule,
+    ledger::Ledger,
     network::{Edge, find_loop},
-    table::Table,
-    time::{OPEN, Shift, Span},
+    table::{Table, listed},
+    time::{OPEN, Reading, Shift, Span},
     tuning::{MAX_CUTS, MAX_LOOPS},
 };
 
@@ -89,17 +89,26 @@ pub(super) fn tangles(table: &Table) -> Tangles {
 
 pub(super) fn check(table: &Table, tangles: &Tangles, ledger: &mut Ledger) {
     let mut usable = vec![false; table.entries.len()];
-    for (at, from, shift) in table.gaps() {
+    let mut told_shifts: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (at, from, _) in table.gaps() {
         usable[at] = true;
         if !table.entries[at].narrated {
-            hearsay(table, ledger, at, from, shift);
+            told_shifts.insert((at, from));
+        }
+    }
+    let mut seen_told = HashSet::new();
+    for (at, _) in told_shifts {
+        if seen_told.insert(at)
+            && let Ok(Reading::After(shift)) = table.entries[at].read
+        {
+            hearsay(table, ledger, at, shift);
         }
     }
     for (at, entry) in table.entries.iter().enumerate() {
         match entry.read {
             Err(Reason::NoTime) => {}
             Err(reason) => ledger.skip(Rule::Order, reason, at),
-            Ok(reading) if reading.shift.is_some() => {
+            Ok(reading) if reading.shift().is_some() => {
                 if entry.since.is_empty() {
                     ledger.skip(Rule::Order, Reason::NoAnchor, at);
                 } else if !usable[at] {
@@ -128,7 +137,7 @@ fn untangle(table: &Table, bunch: &[usize], gaps: &Gaps, tangles: &mut Tangles) 
     }
     let mut statements: Vec<Statement> = Vec::new();
     let mut edges: Vec<Edge<Why>> = Vec::new();
-    let own = |at: usize| table.entries[at].read.ok().and_then(|reading| reading.at);
+    let own = |at: usize| table.entries[at].read.ok().and_then(Reading::at);
     let mut dated = vec![usize::MAX; bunch.len() + 1];
     for &at in bunch {
         if let Some(span) = own(at) {
@@ -147,8 +156,6 @@ fn untangle(table: &Table, bunch: &[usize], gaps: &Gaps, tangles: &mut Tangles) 
             edges.extend(bind(0, place[&at], span, (number, number)));
         }
     }
-    // 只隔着一句“三天后”、两头又都写着日子的，先单独看：两处原文就说得清，不绕到别处去。
-    let mut short: VecDeque<Vec<Why>> = VecDeque::new();
     for &at in bunch {
         for &(from, shift) in &gaps[at] {
             let number = statements.len();
@@ -156,33 +163,20 @@ fn untangle(table: &Table, bunch: &[usize], gaps: &Gaps, tangles: &mut Tangles) 
                 owner: at,
                 since: Some(from),
                 number,
-                doubt: if shift.days.to - shift.days.from <= 2 {
+                doubt: if shift.days.from == shift.days.to {
+                    3
+                } else if shift.days.to - shift.days.from <= 2 {
                     4
                 } else {
                     5
                 },
             });
             let (early, late) = (place[&from], place[&at]);
-            let mut around: Vec<Edge<Why>> =
-                bind(early, late, shift.days, (number, number)).collect();
+            edges.extend(bind(early, late, shift.days, (number, number)));
             // “次年”：前一件写着日子的，照年头算得更准。
             if let Some(span) = own(from).and_then(|span| shift.by_calendar(span)) {
-                around.extend(bind(0, late, span, (number, dated[early])));
+                edges.extend(bind(0, late, span, (number, dated[early])));
             }
-            edges.extend(&around);
-            for (end, at) in [(early, from), (late, at)] {
-                let written = own(at).map(|span| bind(0, end, span, (dated[end], dated[end])));
-                around.extend(written.into_iter().flatten());
-            }
-            for edge in &mut around {
-                let near = |node: usize| match node {
-                    0 => 0,
-                    node if node == early => 1,
-                    _ => 2,
-                };
-                (edge.from, edge.to) = (near(edge.from), near(edge.to));
-            }
-            short.extend(find_loop(3, &around));
         }
     }
     let doubt = |number: usize| {
@@ -190,10 +184,7 @@ fn untangle(table: &Table, bunch: &[usize], gaps: &Gaps, tangles: &mut Tangles) 
         (one.doubt, table.entries[one.owner].tag.as_str(), number)
     };
     let mut rounds = 0;
-    while let Some(found) = short
-        .pop_front()
-        .or_else(|| find_loop(bunch.len() + 1, &edges))
-    {
+    while let Some(found) = find_loop(bunch.len() + 1, &edges) {
         // 到了顶的不再出候选，剩下的接着去掉，免得整串的时间都不能用。
         tangles.unfinished |= rounds == MAX_LOOPS;
         if rounds == MAX_CUTS {
@@ -229,20 +220,17 @@ fn hang(table: &Table, ledger: &mut Ledger, item: usize, circle: &[Statement]) {
         .flatten()
         .collect();
     others.remove(&item);
-    let quote = |at: usize| format!("“{}”", table.entries[at].name());
-    let said: Vec<String> = circle
-        .iter()
-        .map(|one| {
-            let time = table.entries[one.owner].time();
-            match one.since {
-                Some(since) => format!("{}写着“{time}”，从{}算起", quote(one.owner), quote(since)),
-                None => format!("{}写着“{time}”", quote(one.owner)),
-            }
-        })
-        .collect();
+    let quote = |at: usize| table.entries[at].name();
+    let said = circle.iter().map(|one| {
+        let time = table.entries[one.owner].time();
+        match one.since {
+            Some(since) => format!("{}写着“{time}”，从{}算起", quote(one.owner), quote(since)),
+            None => format!("{}写着“{time}”", quote(one.owner)),
+        }
+    });
     let note = format!(
         "这几处的时间连起来说不通：{}。也可能是“从哪件事算起”认错了。",
-        said.join("；")
+        listed(said, "；")
     );
     ledger.hang_one(
         Rule::Order,
@@ -254,32 +242,37 @@ fn hang(table: &Table, ledger: &mut Ledger, item: usize, circle: &[Statement]) {
     );
 }
 
-/// 对白、回忆里又写了日子、又说了从叙述里哪件事算起的，直接拿来对。
-fn hearsay(table: &Table, ledger: &mut Ledger, at: usize, from: usize, shift: Shift) {
+/// 对白、回忆里从叙述里两件凑不到一起的事算起，直接拿来对。
+fn hearsay(table: &Table, ledger: &mut Ledger, at: usize, shift: Shift) {
     let entry = &table.entries[at];
-    let anchor = &table.entries[from];
-    let own = entry.read.ok().and_then(|reading| reading.at);
-    if let (Some(own), Some(when)) = (own, table.times.span(from))
-        && anchor.narrated
-        && !own.touches(shift.after(when, true))
-    {
-        let note = format!(
-            "“{}”的时间，和从“{}”算起的对不上。",
-            entry.name(),
-            anchor.name()
-        );
-        ledger.hang(Draft {
-            rule: Rule::Order,
-            tier: Tier::Told,
-            key: entry.tag.clone(),
-            person: entry.who.first().copied(),
-            items: vec![at],
-            versus: vec![Versus {
-                against: vec![from],
-                ..Versus::default()
-            }],
-            note,
-            kept: BTreeSet::from([Kept::Told]),
-        });
+    let anchors: Vec<usize> = entry
+        .since
+        .iter()
+        .copied()
+        .filter(|&from| table.entries[from].narrated)
+        .collect();
+    if anchors.len() < 2 {
+        return;
+    }
+    let max_diff = shift.days.to.saturating_sub(shift.days.from);
+    let clash = |one: usize, other: usize| {
+        let spans = match (table.times.span(one), table.times.span(other)) {
+            (Some(a), Some(b)) => !shift.after(a).touches(shift.after(b)),
+            _ => false,
+        };
+        let far = |a: usize, b: usize| table.times.least(a, b).is_some_and(|days| days > max_diff);
+        spans || (shift.days.closed() && (far(one, other) || far(other, one)))
+    };
+    for (nth, &one) in anchors.iter().enumerate() {
+        if let Some(&other) = anchors[nth + 1..].iter().find(|&&other| clash(one, other)) {
+            let note = format!(
+                "{}的时间，和从{}、{}算起的对不上。",
+                entry.name(),
+                table.entries[one].name(),
+                table.entries[other].name()
+            );
+            ledger.hang_one(Rule::Order, at, vec![one, other], Vec::new(), note, &[]);
+            return;
+        }
     }
 }

@@ -1,10 +1,8 @@
-//! 公历、农历、年号、民国和干支，全部换成连着数的日子。
+//! 公历、农历、年号和民国，全部换成连着数的日子。
 //!
 //! 农历 1901 至 2100 年有表，换得准到日；更早的只给一定盖得住的起止，不猜是哪一天。
 //! 年号只收隋唐以后用得多的，元旦和今天的正月初一对不上的几个（武周、唐肃宗末年）不收。
 //! 同一个年号用过几次、又没写朝代的，换不准。
-
-use super::number::starts_with;
 
 /// 从公历 1970 年 1 月 1 日数起的第几天。1582 年以前也按今天的公历往回推。
 pub(super) type Day = i64;
@@ -155,12 +153,6 @@ pub(super) fn lunar_day(year: i64, month: i64, leap: bool, date: i64) -> Option<
     }
     let (from, to) = lunar_start_bounds(year, month, leap);
     Some((from + date - 1, to + date - 1))
-}
-
-/// 除夕。
-pub(super) fn lunar_last_day(year: i64) -> (Day, Day) {
-    let (from, to) = new_year(year + 1);
-    (from - 1, to - 1)
 }
 
 /// 没有表的年份，这个月的初一最早、最晚在哪一天：前面有没有闰月也不知道。
@@ -317,65 +309,34 @@ const ERAS: &[(&str, &str, i64, i64)] = &[
     ("清", "宣统", 1909, 3),
 ];
 
-/// 民国用到哪一年为止，干支只在这中间找。
+/// 民国用到哪一年为止。
 const MINGUO: (i64, i64) = (1912, 38);
 
-/// 开头是年号（可以带着朝代）的，占几个字，用过它的各是哪几年到哪几年。
-pub(super) fn era(chars: &[char]) -> Option<(usize, Vec<(i64, i64)>)> {
-    // “元祐”也常写成“元佑”。
-    let chars: Vec<char> = chars
-        .iter()
-        .take(8)
-        .map(|&c| if c == '佑' { '祐' } else { c })
-        .collect();
-    let mut best: Option<(usize, &str, &str)> = None;
-    for &(dynasty, name, ..) in ERAS {
-        let mut lead = 0;
-        if starts_with(&chars, dynasty) {
-            lead = dynasty.chars().count();
-            lead += usize::from(chars.get(lead) == Some(&'朝'));
-        }
-        let long = lead + name.chars().count();
-        if starts_with(&chars[lead..], name) && best.is_none_or(|best| long > best.0) {
-            best = Some((long, if lead > 0 { dynasty } else { "" }, name));
-        }
+/// 跨朝代重名时，缺朝代就不推断。一个朝代重复用过的可以按年数排除。
+pub(super) fn ambiguous(name: &str) -> bool {
+    let mut dynasties = ERAS.iter().filter(|one| one.1 == name).map(|one| one.0);
+    let first = dynasties.next();
+    dynasties.any(|other| Some(other) != first)
+}
+
+/// 用过这个年号的，元年各是公历哪一年、用了几年；头上可以带着朝代。是不是民国。
+pub(super) fn era(name: &str) -> (Vec<(i64, i64)>, bool) {
+    if name == "民国" {
+        return (vec![MINGUO], true);
     }
-    let (len, dynasty, name) = best?;
-    let used = ERAS
-        .iter()
-        .filter(|one| one.1 == name && (dynasty.is_empty() || one.0 == dynasty))
-        .map(|one| (one.2, one.3))
-        .collect();
-    Some((len, used))
-}
-
-pub(super) fn minguo() -> Vec<(i64, i64)> {
-    vec![MINGUO]
-}
-
-/// 干支排第几（甲子是 0）。
-pub(super) fn sexagenary(chars: &[char]) -> Option<i64> {
-    let place = |list: &str, at: usize| {
-        let c = chars.get(at)?;
-        list.chars().position(|one| one == *c).map(|at| at as i64)
+    // “元祐”也常写成“元佑”。
+    let name = name.replace('佑', "祐");
+    let named = |dynasty: &str, era: &str| {
+        let bare = name.strip_prefix(dynasty).unwrap_or(&name);
+        name == era || bare == era || bare.strip_prefix('朝') == Some(era)
     };
-    let stem = place("甲乙丙丁戊己庚辛壬癸", 0)?;
-    let branch = place("子丑寅卯辰巳午未申酉戌亥", 1)?;
-    (0..60).find(|at| at % 10 == stem && at % 12 == branch)
-}
-
-/// 这一年的干支排第几。
-pub(super) fn sexagenary_of(year: i64) -> i64 {
-    (year - 4).rem_euclid(60)
+    let used = ERAS.iter().filter(|one| named(one.0, one.1));
+    (used.map(|one| (one.2, one.3)).collect(), false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn found(text: &str) -> Option<(usize, Vec<(i64, i64)>)> {
-        era(&text.chars().collect::<Vec<_>>())
-    }
 
     #[test]
     fn days_and_back() {
@@ -434,7 +395,6 @@ mod tests {
         let one = |year, month, date| lunar_day(year, month, false, date).unwrap().0;
         assert_eq!(one(1937, 8, 15), day(1937, 9, 19));
         assert_eq!(one(2020, 5, 5), day(2020, 6, 25));
-        assert_eq!(lunar_last_day(1937).0, day(1938, 1, 30));
         assert_eq!(one(1937, 12, 29), day(1938, 1, 30));
         assert_eq!(lunar_day(1937, 12, false, 30), None, "那个月只有二十九天");
     }
@@ -476,14 +436,16 @@ mod tests {
     }
 
     #[test]
-    fn eras_and_stems() {
-        assert_eq!(found("光绪二十年"), Some((2, vec![(1875, 34)])));
-        assert_eq!(found("清光绪二十年"), Some((3, vec![(1875, 34)])));
-        assert_eq!(found("大中祥符元年"), Some((4, vec![(1008, 9)])));
-        assert_eq!(found("至元三年").unwrap().1.len(), 2);
-        assert_eq!(found("唐元和三年").unwrap().1, [(806, 15)]);
-        assert_eq!(found("元佑元年").unwrap().1, [(1086, 9)]);
-        assert_eq!(found("怀表"), None);
+    fn eras_by_name() {
+        assert_eq!(era("光绪"), (vec![(1875, 34)], false));
+        assert_eq!(era("清光绪"), (vec![(1875, 34)], false));
+        assert_eq!(era("大中祥符"), (vec![(1008, 9)], false));
+        assert_eq!(era("民国"), (vec![(1912, 38)], true));
+        assert_eq!(era("至元").0.len(), 2);
+        assert_eq!(era("元和").0.len(), 2);
+        assert_eq!(era("唐朝元和").0, [(806, 15)]);
+        assert_eq!(era("元佑").0, [(1086, 9)]);
+        assert_eq!(era("昭和").0, []);
         // 年号一个接一个，同一朝里不留空、不重叠太多：抄错一个数就会露出来。
         for pair in ERAS.windows(2) {
             let ((dynasty, _, first, years), (next, name, start, _)) = (pair[0], pair[1]);
@@ -494,18 +456,6 @@ mod tests {
                     "{name}"
                 );
             }
-        }
-        let at = |text: &str| sexagenary(&text.chars().collect::<Vec<_>>());
-        assert_eq!(at("甲子"), Some(0));
-        assert_eq!(at("癸亥"), Some(59));
-        assert_eq!(at("甲丑"), None);
-        for (year, name) in [
-            (1894, "甲午"),
-            (1911, "辛亥"),
-            (1937, "丁丑"),
-            (1984, "甲子"),
-        ] {
-            assert_eq!(at(name), Some(sexagenary_of(year)), "{name}");
         }
     }
 }

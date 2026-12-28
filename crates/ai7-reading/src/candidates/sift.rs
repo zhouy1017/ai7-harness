@@ -7,7 +7,7 @@ use ai7_protocol::{ids::ParagraphId, work::archive::Place};
 use super::{
     Alarm, Candidate, Item, Kept, Known, Reason, Report, Rule, Tier, Unchecked,
     ledger::{Draft, Ledger, Versus},
-    table::{Table, tag},
+    table::{Table, listed, tag},
     tuning::*,
 };
 
@@ -15,6 +15,8 @@ use super::{
 struct Sifted {
     candidate: Candidate,
     person: Option<usize>,
+    /// 处置过又没有变：排在最后，不再占核对批次。
+    settled: bool,
     /// 挂出来的那一头。只有模型提的是空的。
     own: Vec<usize>,
     /// 拿来对照的那一头。
@@ -29,21 +31,10 @@ pub(super) fn finish(table: &Table, ledger: Ledger) -> Report {
     let Ledger {
         drafts,
         sides,
-        mut unchecked,
+        unchecked,
         unfinished,
         ..
     } = ledger;
-    for (at, entry) in table.entries.iter().enumerate() {
-        if entry
-            .fact()
-            .is_some_and(|fact| WITHOUT_RULE.contains(&fact.attribute))
-        {
-            unchecked
-                .entry((Rule::Other, Reason::NoRule))
-                .or_default()
-                .insert(at);
-        }
-    }
     let mut unchecked: BTreeMap<(Rule, Reason), Vec<Item>> = unchecked
         .into_iter()
         .map(|(why, all)| {
@@ -61,9 +52,10 @@ pub(super) fn finish(table: &Table, ledger: Ledger) -> Report {
         unchecked.entry(why).or_default().push(Item::Proposal(lone));
     }
     let gone = recall(&ground, &sides, &mut found);
-    let mut candidates: Vec<Candidate> = found.into_iter().map(|one| one.candidate).collect();
-    sort(table, &mut candidates);
-    let batches = batches(table, &candidates);
+    sort(table, &mut found);
+    let active = found.iter().take_while(|one| !one.settled).count();
+    let candidates: Vec<Candidate> = found.into_iter().map(|one| one.candidate).collect();
+    let batches = batches(table, &candidates[..active]);
     Report {
         candidates,
         batches,
@@ -143,6 +135,7 @@ fn keyed(table: &Table, drafts: Vec<Draft>) -> Vec<Sifted> {
             }
         }
         let original = |all: &[usize]| all.iter().map(|&at| table.entries[at].item).collect();
+        let note = listed(draft.notes, " ");
         found.push(Sifted {
             candidate: Candidate {
                 key,
@@ -153,13 +146,14 @@ fn keyed(table: &Table, drafts: Vec<Draft>) -> Vec<Sifted> {
                 proposals: Vec::new(),
                 places,
                 unplaced,
-                note: draft.note,
+                note,
                 kept: draft.kept.into_iter().collect(),
                 ends,
                 known: false,
                 changed: false,
             },
             person: draft.person,
+            settled: false,
             own: items,
             beside: against,
             side,
@@ -445,6 +439,7 @@ fn group(table: &Table, fresh: Vec<(Vec<&Place>, usize)>, found: &mut Vec<Sifted
                 changed: false,
             },
             person: None,
+            settled: false,
             own: Vec::new(),
             beside: Vec::new(),
             side: Vec::new(),
@@ -463,6 +458,7 @@ struct End {
 /// 存着的一条。
 struct Old<'k> {
     key: &'k str,
+    settled: bool,
     /// 各条的指纹，和照哪条规则出的。
     tags: HashSet<&'k str>,
     /// 模型圈过的各处。
@@ -513,6 +509,7 @@ impl<'k> Old<'k> {
         }
         Self {
             key: &known.key,
+            settled: known.settled,
             tags,
             circled,
             exact,
@@ -580,7 +577,9 @@ impl<'k> Old<'k> {
 /// 同名的两个人会算出一样的键，所以不能见键就认：先看两头还是不是那几条事实、那几处原文。
 fn recall(ground: &Ground, sides: &[Vec<usize>], found: &mut [Sifted]) -> Vec<String> {
     let mut known: Vec<&Known> = ground.table.input.known.iter().collect();
-    known.sort_by(|one, other| (&one.key, &one.ends).cmp(&(&other.key, &other.ends)));
+    known.sort_by(|one, other| {
+        (&one.key, !one.settled, &one.ends).cmp(&(&other.key, !other.settled, &other.ends))
+    });
     known.dedup_by(|one, other| one.key == other.key);
     let old: Vec<Old> = known.iter().map(|one| Old::new(ground, one)).collect();
     let keys: HashMap<&str, usize> = old
@@ -615,21 +614,14 @@ fn recall(ground: &Ground, sides: &[Vec<usize>], found: &mut [Sifted]) -> Vec<St
     let seats = Seats::new(sides, found);
     // 只有模型提的那些，圈的各处在哪一段。
     let mut circled: HashMap<ParagraphId, BTreeSet<usize>> = HashMap::new();
-    // 叫这个名字的有哪几个人。
-    let mut names: HashMap<&str, HashSet<usize>> = HashMap::new();
     if !old.is_empty() {
         for (at, one) in found.iter().enumerate().filter(|one| one.1.own.is_empty()) {
             for place in &one.candidate.places {
                 circled.entry(place.paragraph).or_default().insert(at);
             }
         }
-        for entry in &ground.table.entries {
-            if let Some(fact) = entry.fact() {
-                names.entry(&fact.subject).or_default().extend(&entry.who);
-            }
-        }
     }
-    // 两头的原文都重写过、一条旧的都认不出：只有一个人叫这个名字，才敢说还是他。
+    // 已经找不到旧位置时，只有带明确人物编号的键才能沿用。
     let alone = |old: &Old, at: usize| {
         let Some(person) = found[at].person else {
             return false;
@@ -639,9 +631,10 @@ fn recall(ground: &Ground, sides: &[Vec<usize>], found: &mut [Sifted]) -> Vec<St
         if left.peek().is_some() {
             return left.all(|item| entries[item].who.contains(&person));
         }
-        let own = found[at].own.iter().chain(&found[at].beside);
-        let mut subjects = own.filter_map(|&item| entries[item].fact());
-        subjects.all(|fact| names[fact.subject.as_str()].len() == 1)
+        matches!(
+            found[at].candidate.rule,
+            Rule::Life | Rule::Identity | Rule::Kin
+        )
     };
     // 一遍比一遍宽：前面几遍认定了的，后面不再动。
     let look = |pass: usize, nth: usize| -> Vec<usize> {
@@ -717,6 +710,7 @@ fn recall(ground: &Ground, sides: &[Vec<usize>], found: &mut [Sifted]) -> Vec<St
             candidate.key = old[nth].key.to_owned();
             candidate.known = true;
             candidate.changed = changed[at];
+            one.settled = old[nth].settled && !candidate.changed;
             continue;
         }
         // 同名的两个人出了一模一样的一条，键也一样：从第二个起加上序号。
@@ -734,9 +728,10 @@ fn numbered(key: &str, count: usize) -> String {
     tag(&format!("{key}|{count}"))
 }
 
-/// 叙述对叙述的在前；两路都提了的在前；规则拿不太准的在后；再照规则和稿中先后。
-fn sort(table: &Table, candidates: &mut [Candidate]) {
-    candidates.sort_by_cached_key(|one| {
+/// 没处置或变了的在前，处置过又没变的排最后；叙述对叙述的在前；两路都提了的在前；规则拿不太准的在后；再照规则和稿中先后。
+fn sort(table: &Table, found: &mut [Sifted]) {
+    found.sort_by_cached_key(|sifted| {
+        let one = &sifted.candidate;
         let first = one.places.iter().map(|place| {
             let known = table.paragraphs.get(&place.paragraph).copied();
             (
@@ -748,6 +743,7 @@ fn sort(table: &Table, candidates: &mut [Candidate]) {
         let both = !one.items.is_empty() && !one.proposals.is_empty();
         let unsure = one.kept.iter().any(|kept| *kept != Kept::Told);
         (
+            sifted.settled,
             one.tier,
             !both,
             unsure,

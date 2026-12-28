@@ -75,7 +75,7 @@ impl Clan {
         let male = self.male[one];
         let by = |man: &'static str, woman: &'static str| -> Vec<&'static str> {
             let all = if male { man } else { woman };
-            all.split(' ').collect()
+            vec![all]
         };
         // 谁比谁先出生。
         let older = |one: usize, other: usize| one < other;
@@ -83,50 +83,47 @@ impl Clan {
         let up = |of: usize| self.parents[of].into_iter().flatten();
         let wed = |of: usize| self.spouse[of].into_iter();
         if self.spouse[of] == Some(one) {
-            return by("丈夫 老公 爱人 夫妻", "妻子 太太 爱人 夫妻");
+            return by("丈夫", "妻子");
         }
         if self.parent(one, of) {
-            return by("父亲 爸爸 爹", "母亲 妈妈 娘");
+            return by("父亲", "母亲");
         }
         if self.parent(of, one) {
-            return by("儿子 次子 独子", "女儿 闺女 次女");
+            return by("儿子", "女儿");
         }
         if self.sibling(one, of) {
             return if older(one, of) {
-                by("哥哥 大哥 兄长 兄弟", "姐姐 二姐 姐妹")
+                by("哥哥", "姐姐")
             } else {
-                by("弟弟 二弟 兄弟", "妹妹 小妹 姐妹")
+                by("弟弟", "妹妹")
             };
         }
         if let Some(middle) = up(of).find(|&middle| self.parent(one, middle)) {
             return if self.male[middle] {
-                by("爷爷 祖父", "奶奶 祖母")
+                by("祖父", "祖母")
             } else {
-                by("外公 姥爷 外祖父", "外婆 姥姥 外祖母")
+                by("外祖父", "外祖母")
             };
         }
         if let Some(middle) = up(one).find(|&middle| self.parent(of, middle)) {
             return if self.male[middle] {
-                by("孙子 孙儿", "孙女 孙女儿")
+                by("孙子", "孙女")
             } else {
-                by("外孙 外孙子 外孙儿", "外孙女 外孙女儿")
+                by("外孙", "外孙女")
             };
         }
         if up(of).flat_map(up).any(|old| self.parent(one, old)) {
-            return by("曾祖父 太爷爷 曾外祖父", "曾祖母 太奶奶 太姥姥");
+            return by("曾祖父", "曾祖母");
         }
         if up(one).flat_map(up).any(|old| self.parent(of, old)) {
-            return by(
-                "曾孙 重孙子 曾孙儿 重外孙",
-                "曾孙女 重孙女儿 曾孙女儿 重外孙女儿",
-            );
+            return by("曾孙", "曾孙女");
         }
         if let Some(middle) = up(of).find(|&middle| self.sibling(one, middle)) {
             return match (self.male[middle], older(one, middle)) {
-                (true, true) => by("伯父 大伯 伯伯", "姑姑 大姑 姑妈"),
-                (true, false) => by("叔叔 小叔 叔父", "姑姑 小姑 姑母"),
-                (false, true) => by("舅舅 大舅", "姨妈 大姨"),
-                (false, false) => by("舅舅 小舅 舅父", "姨妈 小姨 阿姨"),
+                (true, true) => by("伯父", "姑母"),
+                (true, false) => by("叔父", "姑母"),
+                (false, true) => by("舅父", "姨母"),
+                (false, false) => by("舅父", "姨母"),
             };
         }
         // 姑、叔的配偶，也从自己这头叫。
@@ -139,18 +136,18 @@ impl Clan {
         };
         if let Some((father, elder, brother)) = aunt(one, of) {
             return match (father, brother) {
-                (true, true) if elder => vec!["伯母", "大妈"],
-                (true, true) => vec!["婶婶", "婶子"],
-                (true, false) => vec!["姑父", "姑丈"],
-                (false, true) => vec!["舅妈", "舅母"],
-                (false, false) => vec!["姨父", "姨丈"],
+                (true, true) if elder => vec!["伯母"],
+                (true, true) => vec!["婶母"],
+                (true, false) => vec!["姑父"],
+                (false, true) => vec!["舅母"],
+                (false, false) => vec!["姨父"],
             };
         }
         let nephew = |brother: bool| {
             if brother {
-                by("侄子 侄儿 二侄子", "侄女 侄女儿 小侄女儿")
+                by("侄子", "侄女")
             } else {
-                by("外甥 外甥儿", "外甥女 外甥女儿")
+                by("外甥", "外甥女")
             }
         };
         if let Some(middle) = up(one).find(|&middle| self.sibling(of, middle)) {
@@ -163,23 +160,23 @@ impl Clan {
             return if self.male[middle] {
                 by("公公", "婆婆")
             } else {
-                by("岳父 丈人", "岳母 丈母娘")
+                by("岳父", "岳母")
             };
         }
         if wed(one).any(|middle| self.parent(of, middle)) {
-            return by("女婿 二女婿", "儿媳 儿媳妇");
+            return by("女婿", "儿媳");
         }
-        let wives = by("姐夫 二姐夫", "嫂子 大嫂");
-        let young = by("妹夫", "弟媳 弟妹 弟媳妇");
+        let wives = by("姐夫", "嫂子");
+        let young = by("妹夫", "弟媳");
         if let Some(middle) = wed(one).find(|&middle| self.sibling(middle, of)) {
             return if older(middle, of) { wives } else { young };
         }
         if let Some(middle) = wed(of).find(|&middle| self.sibling(one, middle)) {
             return match (self.male[middle], older(one, middle)) {
-                (true, true) => by("大伯子 夫兄 大伯", "大姑子 夫姐 大姑"),
-                (true, false) => by("小叔子 夫弟 小叔", "小姑子 夫妹 小姑"),
-                (false, true) => by("大舅子 内兄 大舅哥 妻舅", "大姨子 妻姐 大姨"),
-                (false, false) => by("小舅子 内弟 小舅 妻舅", "小姨子 妻妹 小姨"),
+                (true, true) => by("大伯子", "大姑子"),
+                (true, false) => by("小叔子", "小姑子"),
+                (false, true) => by("大舅子", "大姨子"),
+                (false, false) => by("小舅子", "小姨子"),
             };
         }
         // 妯娌、连襟、小舅子的媳妇：跟着自己的那一位叫。
@@ -196,10 +193,10 @@ impl Clan {
             Some(self.male[two] && self.male[middle])
         });
         match (cousin, older(one, of)) {
-            (Some(true), true) => by("堂哥 堂兄", "堂姐"),
-            (Some(true), false) => by("堂弟", "堂妹"),
-            (Some(false), true) => by("表哥 表兄", "表姐"),
-            (Some(false), false) => by("表弟", "表妹"),
+            (Some(true), true) => by("堂表兄", "堂表姐"),
+            (Some(true), false) => by("堂表弟", "堂表妹"),
+            (Some(false), true) => by("堂表兄", "堂表姐"),
+            (Some(false), false) => by("堂表弟", "堂表妹"),
             (None, _) => Vec::new(),
         }
     }
@@ -217,7 +214,11 @@ fn nothing_is_wrong_with_these_families() {
         for one in 0..all {
             for other in (0..all).filter(|other| *other != one) {
                 let called = clan.called(one, other);
-                for _ in 0..called.len().min(1 + dice.below(2)) {
+                for _ in 0..if called.is_empty() {
+                    0
+                } else {
+                    1 + dice.below(2)
+                } {
                     let [who, whose] = [one, other].map(|at| format!("甲{at}"));
                     let said = dice.pick(&called);
                     let value = match dice.below(3) {
@@ -225,12 +226,20 @@ fn nothing_is_wrong_with_these_families() {
                         1 => (*said).into(),
                         _ => format!("{whose}的{said}"),
                     };
-                    book.kin(1 + dice.below(9) as u32, &who, &whose, &value);
+                    book.kin(1 + dice.below(9) as u32, &who, &whose, said);
+                    book.facts.last_mut().unwrap().value = value;
                     count += 1;
                 }
             }
         }
-        // 书里不会人人都交代，去掉一些。
+        // 先从两头核对全部，再模拟有些关系没给另一头。
+        let full = book.run();
+        assert!(
+            full.candidates.is_empty(),
+            "第{seed}家 {:#?}",
+            full.candidates.first()
+        );
+
         let mut kin = std::mem::take(&mut book.kin);
         kin.retain(|_| dice.below(4) > 0);
         book.kin = kin;

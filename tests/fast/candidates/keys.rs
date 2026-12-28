@@ -148,27 +148,21 @@ fn unrelated_facts_leave_the_keys_alone() {
     let mut more = book.clone();
     for chapter in 1..=30 {
         let name = format!("路人{}", chapter % 4);
-        more.fact(
-            chapter,
-            &name,
-            Age,
-            &format!("{}岁", 20 + chapter * 3),
-            "1937年",
-        );
+        more.fact(chapter, &name, Age, &(20 + chapter * 3).to_string(), "1937");
         more.fact(
             chapter,
             &name,
             Whereabouts,
             ["汉口", "重庆"][chapter as usize % 2],
-            "1938年3月5日",
+            "1938-03-05",
         );
-        more.event(chapter, "开会", &["周敏", &name], "", "1941年");
+        more.event(chapter, "开会", &["周敏", &name], "", "1941");
     }
     // 原来那几个人也多写了几处，都合得上。
-    more.fact(1, "沈知远", Age, "十八岁", "1938年");
-    more.fact(2, "沈知远", Age, "十九岁", "1939年");
-    more.fact(1, "周敏", Age, "二十岁", "1940年");
-    more.fact(1, "孙二", Role, "文书", "1941年");
+    more.fact(1, "沈知远", Age, "18", "1938");
+    more.fact(2, "沈知远", Age, "19", "1939");
+    more.fact(1, "周敏", Age, "20", "1940");
+    more.fact(1, "孙二", Role, "文书", "1941");
     let keys: Vec<String> = more
         .run()
         .candidates
@@ -185,21 +179,21 @@ fn unrelated_facts_leave_the_keys_alone() {
 #[test]
 fn a_new_reference_does_not_change_the_key() {
     let mut book = Book::default();
-    book.fact(5, "沈知远", Age, "十七岁", "1937年");
-    book.fact(6, "沈知远", Age, "十八岁", "1938年");
-    book.fact(7, "沈知远", Age, "三十岁", "1937年");
-    book.kin(5, "周老爷", "周敏", "周敏的父亲");
-    book.kin(6, "周老爷", "周敏", "周敏的父亲");
-    book.kin(7, "周老爷", "周敏", "周敏的舅舅");
-    book.fact(5, "孙二", Role, "文书", "1941年");
-    book.fact(7, "孙二", Role, "炊事班长", "1941年");
+    book.fact(5, "沈知远", Age, "17", "1937");
+    book.fact(6, "沈知远", Age, "18", "1938");
+    book.fact(7, "沈知远", Age, "30", "1937");
+    book.kin(5, "周老爷", "周敏", "父亲");
+    book.kin(6, "周老爷", "周敏", "父亲");
+    book.kin(7, "周老爷", "周敏", "舅父");
+    book.fact(5, "孙二", Role, "文书", "1941");
+    book.fact(7, "孙二", Role, "炊事班长", "1941");
     let first = book.run();
     assert_eq!(first.candidates.len(), 3);
     // 各添一条写在前头的，参照就换成它。
     let added = [
-        book.fact(1, "沈知远", Birth, "1920年6月", ""),
-        book.kin(1, "周老爷", "周敏", "周敏的爸爸"),
-        book.fact(1, "孙二", Role, "学徒", "1941年"),
+        book.fact(1, "沈知远", Birth, "1920-06", ""),
+        book.kin(1, "周老爷", "周敏", "父亲"),
+        book.fact(1, "孙二", Role, "学徒", "1941"),
     ];
     for known in [Vec::new(), kept(&first)] {
         book.known = known;
@@ -220,15 +214,15 @@ fn a_new_reference_does_not_change_the_key() {
 #[test]
 fn the_key_survives_when_the_reference_flips() {
     let mut book = Book::default();
-    let one = book.fact(1, "沈知远", Age, "十七岁", "1937年");
-    book.fact(2, "沈知远", Age, "十八岁", "1938年");
-    let other = book.fact(3, "沈知远", Age, "三十岁", "1937年");
+    let one = book.fact(1, "沈知远", Age, "17", "1937");
+    book.fact(2, "沈知远", Age, "18", "1938");
+    let other = book.fact(3, "沈知远", Age, "30", "1937");
     let first = book.run();
     assert_eq!(first.candidates[0].items, [other]);
     assert!(!first.candidates[0].known);
     book.known = kept(&first);
-    book.fact(4, "沈知远", Age, "三十一岁", "1938年");
-    book.fact(5, "沈知远", Age, "三十二岁", "1939年");
+    book.fact(4, "沈知远", Age, "31", "1938");
+    book.fact(5, "沈知远", Age, "32", "1939");
     let flipped = book.run();
     let old: Vec<&Candidate> = flipped.candidates.iter().filter(|one| one.known).collect();
     assert_eq!((flipped.candidates.len(), old.len()), (2, 1));
@@ -239,20 +233,25 @@ fn the_key_survives_when_the_reference_flips() {
     book.known = kept(&flipped);
     let again = book.run();
     assert!(again.candidates.iter().all(|one| one.known && !one.changed));
-    assert_eq!(fixed(&again), fixed(&flipped));
+    // 新旧都处置以后不再按待办优先，按键比较内容。
+    let (mut now, mut old) = (fixed(&again), fixed(&flipped));
+    now.sort();
+    old.sort();
+    assert_eq!(now, old);
+    assert!(again.batches.is_empty());
 }
 
 /// 同一条又添了一处，键不变，但要重看。
 #[test]
 fn a_known_candidate_with_a_new_place_is_marked() {
     let mut book = Book::default();
-    book.fact(3, "老魏", Alive, "战死", "1939年");
-    book.fact(5, "老魏", Whereabouts, "茶馆", "1942年");
+    book.fact(3, "老魏", Alive, "死亡", "1939");
+    book.fact(5, "老魏", Whereabouts, "茶馆", "1942");
     let first = book.run();
     book.known = kept(&first);
     let same = book.run();
     assert!(same.candidates[0].known && !same.candidates[0].changed);
-    book.fact(8, "老魏", Whereabouts, "渡口", "1943年");
+    book.fact(8, "老魏", Whereabouts, "渡口", "1943");
     let more = book.run();
     assert_eq!(more.candidates.len(), 1);
     assert!(more.candidates[0].known && more.candidates[0].changed);
@@ -263,21 +262,22 @@ fn a_known_candidate_with_a_new_place_is_marked() {
 #[test]
 fn a_fixed_contradiction_is_reported_gone() {
     let mut book = Book::default();
-    book.fact(1, "沈知远", Age, "十七岁", "1937年");
-    book.fact(2, "沈知远", Age, "十八岁", "1938年");
-    book.fact(3, "沈知远", Age, "三十岁", "1937年");
+    book.fact(1, "沈知远", Age, "17", "1937");
+    book.fact(2, "沈知远", Age, "18", "1938");
+    book.fact(3, "沈知远", Age, "30", "1937");
     let first = book.run();
     book.known = kept(&first);
-    let wrong = std::mem::replace(&mut book.facts[2].value, "十七岁".into());
+    let wrong = std::mem::replace(book.facts[2].normalized.as_mut().unwrap(), "17".into());
     let fixed = book.run();
     assert!(fixed.candidates.is_empty());
     assert_eq!(fixed.gone, [first.candidates[0].key.clone()]);
-    book.facts[2].value = wrong;
+    *book.facts[2].normalized.as_mut().unwrap() = wrong;
     let back = book.run();
     assert_eq!(back.candidates[0].key, first.candidates[0].key);
     assert!(back.candidates[0].known && back.gone.is_empty());
     // 压根不是这里的键，照样说一声。
     book.known.push(Known {
+        settled: true,
         key: "没见过".into(),
         ends: vec!["甲".into(), "乙".into()],
     });
@@ -289,10 +289,10 @@ fn a_fixed_contradiction_is_reported_gone() {
 fn two_people_with_one_name_have_two_keys() {
     let mut book = Book::default();
     for name in ["李明", "李明#二"] {
-        book.fact(1, name, Alive, "战死", "1939年");
-        book.fact(5, name, Whereabouts, "茶馆", "1942年");
-        book.fact(2, name, Origin, "苏州人", "");
-        book.fact(6, name, Origin, "宁波人", "");
+        book.fact(1, name, Alive, "死亡", "1939");
+        book.fact(5, name, Whereabouts, "茶馆", "1942");
+        book.fact(2, name, Origin, "籍贯|苏州", "");
+        book.fact(6, name, Origin, "籍贯|宁波", "");
     }
     let first = book.run();
     let mut keys: Vec<&String> = first.candidates.iter().map(|one| &one.key).collect();
@@ -399,8 +399,8 @@ fn from_the_model_to_the_program_and_back() {
     book.propose(Rule::Other, &[one, other], "两处说得不一样");
     let first = book.run();
     book.known = kept(&first);
-    let suzhou = beside(&mut book, one, "周敏", Origin, "苏州人", (14, 24));
-    let ningbo = beside(&mut book, other, "周敏", Origin, "宁波人", (14, 24));
+    let suzhou = beside(&mut book, one, "周敏", Origin, "籍贯|苏州", (14, 24));
+    let ningbo = beside(&mut book, other, "周敏", Origin, "籍贯|宁波", (14, 24));
     let report = still(&book, &first);
     assert_eq!(
         (
@@ -462,19 +462,19 @@ fn another_spot_does_not_take_the_disposition() {
 #[test]
 fn the_same_loss_told_again_keeps_the_key() {
     for (when, again) in [
-        ("1938年5月26日", "1938年"),
-        ("1938年5月26日", "1938年5月20日"),
-        ("1938年5月26日", "1938年8月"),
-        ("1938年", "1938年5月26日"),
+        ("1938-05-26", "1938"),
+        ("1938-05-26", "1938-05-20"),
+        ("1938-05-26", "1938-08"),
+        ("1938", "1938-05-26"),
     ] {
         let mut book = Book::default();
-        book.fact(3, "沈知远", Possession, "怀表丢了", when);
-        let used = book.fact(5, "沈知远", Possession, "掏出怀表", "1939年8月14日");
+        book.fact(3, "沈知远", Possession, "怀表|失去", when);
+        let used = book.fact(5, "沈知远", Possession, "怀表|在手", "1939-08-14");
         let first = book.run();
         book.known = kept(&first);
         for chapter in [1, 9] {
             let mut book = book.clone();
-            book.fact(chapter, "沈知远", Possession, "怀表丢了", again);
+            book.fact(chapter, "沈知远", Possession, "怀表|失去", again);
             let report = still(&book, &first);
             assert_eq!(report.candidates[0].items, [used]);
         }
@@ -486,10 +486,10 @@ fn the_same_loss_told_again_keeps_the_key() {
 fn a_namesake_does_not_take_the_disposition() {
     let trouble = |book: &mut Book, chapter: u32, name: &str| {
         [
-            book.fact(chapter, name, Alive, "战死", "1939年"),
-            book.fact(chapter, name, Whereabouts, "茶馆", "1942年"),
-            book.fact(chapter, name, Origin, "苏州人", ""),
-            book.fact(chapter, name, Origin, "宁波人", ""),
+            book.fact(chapter, name, Alive, "死亡", "1939"),
+            book.fact(chapter, name, Whereabouts, "茶馆", "1942"),
+            book.fact(chapter, name, Origin, "籍贯|苏州", ""),
+            book.fact(chapter, name, Origin, "籍贯|宁波", ""),
         ]
     };
     let mut book = Book::default();
@@ -521,9 +521,9 @@ fn a_namesake_does_not_take_the_disposition() {
     book.known = kept(&report);
     for (fixed, left) in [(other, own), (own, other)] {
         let mut book = book.clone();
-        for (item, value) in [(fixed[0], "活着"), (fixed[3], "苏州人")] {
+        for (item, value) in [(fixed[0], "在世"), (fixed[3], "籍贯|苏州")] {
             let Item::Fact(at) = item else { unreachable!() };
-            book.facts[at].value = value.into();
+            book.facts[at].normalized = Some(value.into());
         }
         let after = book.run();
         assert_eq!(after.candidates.len(), 2, "{after:#?}");
@@ -544,16 +544,16 @@ fn a_namesake_does_not_take_the_disposition() {
 #[test]
 fn a_new_namesake_after_the_old_one_is_fixed() {
     let mut book = Book::default();
-    let death = book.fact(1, "王强", Alive, "战死", "1939年");
-    book.fact(2, "王强", Whereabouts, "茶馆", "1942年");
+    let death = book.fact(1, "王强", Alive, "死亡", "1939");
+    book.fact(2, "王强", Whereabouts, "茶馆", "1942");
     let first = book.run();
     book.known = kept(&first);
     let Item::Fact(at) = death else {
         unreachable!()
     };
-    book.facts[at].value = "活着".into();
-    book.fact(10, "王强#二", Alive, "战死", "1939年");
-    book.fact(11, "王强#二", Whereabouts, "渡口", "1942年");
+    book.facts[at].normalized = Some("在世".into());
+    book.fact(10, "王强#二", Alive, "死亡", "1939");
+    book.fact(11, "王强#二", Whereabouts, "渡口", "1942");
     let report = book.run();
     assert_eq!(report.candidates.len(), 1);
     assert!(!report.candidates[0].known, "{report:#?}");
@@ -565,16 +565,16 @@ fn a_new_namesake_after_the_old_one_is_fixed() {
 #[test]
 fn both_ends_in_one_sentence_are_two_ends() {
     let mut book = Book::default();
-    let suzhou = book.fact(3, "周敏", Origin, "苏州人", "");
-    let ningbo = beside(&mut book, suzhou, "周敏", Origin, "宁波人", (14, 24));
-    let again = book.fact(5, "周敏", Origin, "苏州人", "");
+    let suzhou = book.fact(3, "周敏", Origin, "籍贯|苏州", "");
+    let ningbo = beside(&mut book, suzhou, "周敏", Origin, "籍贯|宁波", (14, 24));
+    let again = book.fact(5, "周敏", Origin, "籍贯|苏州", "");
     book.propose(Rule::Identity, &[suzhou, again], "籍贯两样");
     let first = book.run();
     assert_eq!(first.candidates[0].items, [ningbo]);
     book.known = kept(&first);
     book.proposals.clear();
     book.facts.pop();
-    book.fact(1, "周敏", Origin, "宁波人", "");
+    book.fact(1, "周敏", Origin, "籍贯|宁波", "");
     let report = still(&book, &first);
     assert_eq!(report.candidates[0].items, [suzhou]);
 }
@@ -583,12 +583,12 @@ fn both_ends_in_one_sentence_are_two_ends() {
 #[test]
 fn both_ends_rewritten_is_still_the_same_person() {
     let mut book = Book::default();
-    book.fact(1, "王强", Alive, "战死", "1939年");
-    book.fact(2, "王强", Whereabouts, "茶馆", "1942年");
+    book.fact(1, "王强", Alive, "死亡", "1939");
+    book.fact(2, "王强", Whereabouts, "茶馆", "1942");
     let first = book.run();
     book.known = kept(&first);
-    book.facts[0].value = "中弹身亡".into();
-    book.facts[1].value = "渡口".into();
+    book.facts[0].normalized = Some("死亡".into());
+    book.facts[1].normalized = Some("渡口".into());
     let report = book.run();
     let now = &report.candidates[0];
     assert_eq!(now.key, first.candidates[0].key);
@@ -599,8 +599,8 @@ fn both_ends_rewritten_is_still_the_same_person() {
 #[test]
 fn the_untouched_end_is_enough_for_the_same_person() {
     let mut book = Book::default();
-    let death = book.fact(1, "王强", Alive, "战死", "1939年");
-    let present = book.fact(2, "王强", Whereabouts, "茶馆", "1942年");
+    let death = book.fact(1, "王强", Alive, "死亡", "1939");
+    let present = book.fact(2, "王强", Whereabouts, "茶馆", "1942");
     beside(&mut book, death, "周敏", Appearance, "圆脸", (14, 24));
     book.propose(Rule::Life, &[death, present], "死了又在");
     let first = book.run();
@@ -619,28 +619,21 @@ fn the_untouched_end_is_enough_for_the_same_person() {
 fn dispositions_stay_with_their_people() {
     let names = ["王强", "王强#二", "王强#三", "李明", "李明#二"];
     let values = [
-        (Alive, "战死"),
-        (Alive, "活着"),
+        (Alive, "死亡"),
+        (Alive, "在世"),
         (Whereabouts, "茶馆"),
         (Whereabouts, "渡口"),
-        (Origin, "苏州人"),
-        (Origin, "宁波人"),
-        (Possession, "怀表丢了"),
-        (Possession, "掏出怀表"),
+        (Origin, "籍贯|苏州"),
+        (Origin, "籍贯|宁波"),
+        (Possession, "怀表|失去"),
+        (Possession, "怀表|在手"),
         (Role, "文书"),
         (Role, "连长"),
-        (Age, "十八岁"),
-        (Age, "四十岁"),
+        (Age, "18"),
+        (Age, "40"),
     ];
-    let relations = ["父亲", "叔叔", "儿子", "哥哥"];
-    let times = [
-        "",
-        "1937年",
-        "1938年3月5日",
-        "1938年3月",
-        "1940年",
-        "1942年",
-    ];
+    let relations = ["父亲", "叔父", "儿子", "哥哥"];
+    let times = ["", "1937", "1938-03-05", "1938-03", "1940", "1942"];
     let add = |book: &mut Book, dice: &mut Dice| {
         let (chapter, name) = (dice.between(1, 6) as u32, *dice.pick(&names));
         let other = *dice.pick(&names);
@@ -673,7 +666,7 @@ fn dispositions_stay_with_their_people() {
                 .map(|one| one.1)
                 .find(|one| *one != book.facts[at].value)
             {
-                book.facts[at].value = other.into();
+                book.facts[at].normalized = Some(other.into());
             }
         }
         for _ in 0..dice.below(4) {
@@ -748,17 +741,17 @@ const TOWNS: [&str; 10] = [
     "茶馆", "渡口", "汉口", "重庆", "长沙", "宜昌", "上海", "南京", "昆明", "桂林",
 ];
 
-/// 同一天在两个地方，处置过了；哪一处又写了一遍、写成一件事、写明是上午，都还是那一条。
+/// 同一天在两个地方，处置过了；哪一处又写了一遍、写成一件事、换一种历法，都还是那一条。
 #[test]
 fn the_same_place_told_again_keeps_the_key() {
     for place in TOWNS.into_iter().filter(|place| *place != "码头") {
         let mut book = Book::default();
-        book.fact(5, "老魏", Whereabouts, place, "1938年3月5日");
-        book.fact(6, "老魏", Whereabouts, "码头", "1938年3月5日");
+        book.fact(5, "老魏", Whereabouts, place, "1938-03-05");
+        book.fact(6, "老魏", Whereabouts, "码头", "1938-03-05");
         let first = book.run();
         assert_eq!(first.candidates.len(), 1);
         for (again, time) in [place, "码头"].into_iter().flat_map(|place| {
-            let times = ["1938年3月5日", "1938-03-05"];
+            let times = ["1938-03-05", "民国27-03-05"];
             times.map(|time| (place, time))
         }) {
             for chapter in 1..=9 {
@@ -792,8 +785,7 @@ fn the_same_place_told_again_keeps_the_key() {
 fn the_same_place_on_an_unknown_day_keeps_the_key() {
     use ai7_protocol::work::archive::Layer;
     for place in TOWNS {
-        for (date, gap) in [("", "当天"), ("1938年", "第二天"), ("1938年3月5日", "当天")]
-        {
+        for (date, gap) in [("", "+0天"), ("1938", "+1天"), ("1938-03-05", "+0天")] {
             for layer in [Layer::Narration, Layer::Dialogue] {
                 let mut book = Book::default();
                 let ferry = book.event(5, "渡江", &["周敏"], "", date);
@@ -832,7 +824,7 @@ fn the_same_place_on_an_unknown_day_keeps_the_key() {
 fn another_rule_does_not_take_the_disposition() {
     let change = |book: &mut Book, at: usize, date: &str| {
         let time = &mut book.facts[at].time;
-        time.text = Some(date.into());
+        *time = super::written(date);
     };
     let check = |mut book: Book, at: usize, date: &str, rule: Rule| {
         let first = book.run();
@@ -856,23 +848,23 @@ fn another_rule_does_not_take_the_disposition() {
         assert_eq!(lone[0].key, old[0].key);
     };
     let mut book = Book::default();
-    let death = book.fact(3, "老魏", Alive, "战死", "1940年");
-    let later = book.fact(5, "老魏", Whereabouts, "长沙", "三天后");
+    let death = book.fact(3, "老魏", Alive, "死亡", "1940");
+    let later = book.fact(5, "老魏", Whereabouts, "长沙", "+3天");
     book.after(later, death);
-    book.dated(later, "1939-03-05");
-    check(book, 0, "1939年3月2日", Rule::Life);
+    book.also_on(later, "1939-03-05");
+    check(book, 0, "1939-03-02", Rule::Life);
     let mut book = Book::default();
-    let young = book.fact(3, "沈知远", Age, "十七岁", "1930年");
-    let grown = book.fact(5, "沈知远", Age, "二十五岁", "第二天");
+    let young = book.fact(3, "沈知远", Age, "17", "1930");
+    let grown = book.fact(5, "沈知远", Age, "25", "+1天..+4天");
     book.after(grown, young);
-    book.dated(grown, "1938-03-05");
-    check(book, 0, "1938年3月4日", Rule::Age);
+    book.also_on(grown, "1938-03-05");
+    check(book, 0, "1938-03-04", Rule::Age);
     let mut book = Book::default();
-    let lost = book.fact(3, "沈知远", Possession, "怀表丢了", "1940年");
-    let used = book.fact(5, "沈知远", Possession, "掏出怀表", "三天后");
+    let lost = book.fact(3, "沈知远", Possession, "怀表|失去", "1940");
+    let used = book.fact(5, "沈知远", Possession, "怀表|在手", "+4天");
     book.after(used, lost);
-    book.dated(used, "1939-03-05");
-    check(book, 0, "1939年3月2日", Rule::Thing);
+    book.also_on(used, "1939-03-05");
+    check(book, 0, "1939-03-02", Rule::Thing);
 }
 
 /// 一处接不上的，又添了一处和它也接不上：原来那一头还算在里面，处置不丢。
@@ -889,26 +881,26 @@ fn a_second_contradiction_does_not_push_the_first_out() {
         let now = now.unwrap_or_else(|| panic!("{why} {report:#?}"));
         assert_eq!(now.key, first.candidates[0].key, "{why}");
     };
-    for relative in ["哥哥", "父亲", "弟弟", "舅舅"] {
+    for relative in ["哥哥", "父亲", "弟弟", "舅父"] {
         for times in 1..=3 {
             for chapter in 1..=9 {
                 let mut book = Book::default();
-                book.kin(5, "周敏", "阿兰", "阿兰的姐姐");
-                book.fact(6, "周敏", Address, "大爷", "");
+                book.kin(5, "周敏", "阿兰", "姐姐");
+                book.fact(6, "周敏", Address, "男|不明", "");
                 let more = |book: &mut Book| {
                     for _ in 0..times {
-                        book.kin(chapter, "周敏", "阿兰", &format!("阿兰的{relative}"));
+                        book.kin(chapter, "周敏", "阿兰", relative);
                     }
                 };
                 check(book, &more, &format!("{relative} {times} {chapter}"));
             }
         }
     }
-    for (more, date) in [("左腿截肢", "1938年"), ("右腿瘸了", "1937年3月")] {
+    for (more, date) in [("左腿|失去", "1938"), ("右腿|伤病", "1937-03")] {
         for chapter in 1..=9 {
             let mut book = Book::default();
-            book.fact(5, "赵团长", Health, "右腿瘸了", "1937年6月");
-            book.fact(6, "赵团长", Health, "双腿健步如飞", "1940年");
+            book.fact(5, "赵团长", Health, "左腿|失去", "1937-06");
+            book.fact(6, "赵团长", Health, "左腿|完好", "1940");
             let add = |book: &mut Book| {
                 book.fact(chapter, "赵团长", Health, more, date);
             };
@@ -917,11 +909,11 @@ fn a_second_contradiction_does_not_push_the_first_out() {
     }
     // 两样都添上。
     let mut book = Book::default();
-    book.fact(5, "赵团长", Health, "右腿瘸了", "1937年6月");
-    book.fact(6, "赵团长", Health, "双腿健步如飞", "1940年");
+    book.fact(5, "赵团长", Health, "左腿|失去", "1937-06");
+    book.fact(6, "赵团长", Health, "左腿|完好", "1940");
     let add = |book: &mut Book| {
-        book.fact(1, "赵团长", Health, "左腿截肢", "1938年");
-        book.fact(2, "赵团长", Health, "右腿瘸了", "1937年3月");
+        book.fact(1, "赵团长", Health, "左腿|失去", "1938");
+        book.fact(2, "赵团长", Health, "右腿|伤病", "1937-03");
     };
     check(book, &add, "两样");
 }
@@ -961,40 +953,41 @@ fn another_contradiction_on_the_same_end_is_marked() {
     };
     // 哪一次死。
     let mut life = Book::default();
-    life.fact(3, "老魏", Alive, "战死", "1938年");
-    life.event(5, "老魏和周敏一起喝茶", &["老魏", "周敏"], "", "1940年");
+    life.fact(3, "老魏", Alive, "死亡", "1938");
+    life.event(5, "老魏和周敏一起喝茶", &["老魏", "周敏"], "", "1940");
     // 哪一条腿。
     let mut legs = Book::default();
-    legs.fact(3, "老魏", Health, "左腿截肢", "1937年");
-    legs.fact(5, "老魏", Health, "双腿健步如飞", "1940年");
+    legs.fact(3, "老魏", Health, "左腿|失去", "1937");
+    legs.fact(5, "老魏", Health, "左腿|完好", "1940");
+    legs.fact(5, "老魏", Health, "右腿|完好", "1940");
     // 谁在哪里。
     let mut place = Book::default();
-    place.fact(3, "老魏", Whereabouts, "码头", "1938年3月5日");
+    place.fact(3, "老魏", Whereabouts, "码头", "1938-03-05");
     let both = ["老魏", "周敏"];
-    place.event(5, "老魏和周敏碰头", &both, "茶馆", "1938年3月5日");
+    place.event(5, "老魏和周敏碰头", &both, "茶馆", "1938-03-05");
     // 哪一种关系。
     let mut family = Book::default();
-    family.kin(3, "周敏", "老魏", "老魏的儿子");
-    family.fact(5, "周敏", Address, "大娘", "");
+    family.kin(3, "周敏", "老魏", "儿子");
+    family.fact(5, "周敏", Address, "女|不明", "");
     for (book, more, marked) in [
-        (&life, fact("周敏", Alive, "病故", "1939年"), true),
-        (&life, fact("老魏", Alive, "战死", "1938年"), false),
-        (&life, fact("老魏", Alive, "战死", "1938年3月"), false),
-        (&legs, fact("老魏", Health, "右腿被炸断", "1938年"), true),
-        (&legs, fact("老魏", Health, "左腿截肢", "1937年"), false),
-        (&legs, fact("老魏", Health, "左腿截肢", "1937年6月"), false),
+        (&life, fact("周敏", Alive, "死亡", "1939"), true),
+        (&life, fact("老魏", Alive, "死亡", "1938"), false),
+        (&life, fact("老魏", Alive, "死亡", "1938-03"), false),
+        (&legs, fact("老魏", Health, "右腿|失去", "1938"), true),
+        (&legs, fact("老魏", Health, "左腿|失去", "1937"), false),
+        (&legs, fact("老魏", Health, "左腿|失去", "1937-06"), false),
         (
             &place,
-            fact("周敏", Whereabouts, "医院", "1938年3月5日"),
+            fact("周敏", Whereabouts, "医院", "1938-03-05"),
             true,
         ),
         (
             &place,
-            fact("老魏", Whereabouts, "码头", "1938年3月5日"),
+            fact("老魏", Whereabouts, "码头", "1938-03-05"),
             false,
         ),
-        (&family, kin("老魏的妻子"), true),
-        (&family, kin("老魏的儿子"), false),
+        (&family, kin("妻子"), true),
+        (&family, kin("儿子"), false),
     ] {
         let why = format!("{:?}", {
             let mut book = Book::default();
@@ -1015,30 +1008,23 @@ fn another_contradiction_on_the_same_end_is_marked() {
 fn only_what_was_not_there_before_is_marked() {
     let names = ["老魏", "周敏"];
     let values = [
-        (Alive, "战死"),
-        (Alive, "战死"),
+        (Alive, "死亡"),
+        (Alive, "死亡"),
         (Whereabouts, "茶馆"),
         (Whereabouts, "渡口"),
-        (Possession, "怀表丢了"),
-        (Possession, "掏出怀表"),
-        (Health, "左腿截肢"),
-        (Health, "右腿被炸断"),
-        (Health, "双腿健步如飞"),
-        (Address, "大娘"),
-        (Address, "大爷"),
+        (Possession, "怀表|失去"),
+        (Possession, "怀表|在手"),
+        (Health, "左腿|失去"),
+        (Health, "右腿|失去"),
+        (Health, "左腿|完好"),
+        (Address, "女|不明"),
+        (Address, "男|不明"),
         (Role, "文书"),
         (Role, "连长"),
-        (Role, "升任营长"),
+        (Role, "营长|新任"),
     ];
-    let relations = ["父亲", "叔叔", "儿子", "哥哥", "妻子"];
-    let times = [
-        "1937年",
-        "1938年3月5日",
-        "1938年3月5日",
-        "1940年",
-        "三天后",
-        "当天",
-    ];
+    let relations = ["父亲", "叔父", "儿子", "哥哥", "妻子"];
+    let times = ["1937", "1938-03-05", "1938-03-05", "1940", "+3天", "+0天"];
     let add = |book: &mut Book, dice: &mut Dice| {
         let chapter = dice.between(1, 9) as u32;
         let (name, other) = (*dice.pick(&names), *dice.pick(&names));
@@ -1046,8 +1032,8 @@ fn only_what_was_not_there_before_is_marked() {
         let (attribute, value) = *dice.pick(&values);
         let item = match dice.below(7) {
             0 if other != name => {
-                let relation = format!("{other}的{}", dice.pick(&relations));
-                return book.kin(chapter, name, other, &relation);
+                let relation = dice.pick(&relations);
+                return book.kin(chapter, name, other, relation);
             }
             1 | 2 => {
                 let who = if other == name {
@@ -1060,7 +1046,7 @@ fn only_what_was_not_there_before_is_marked() {
             3 => book.told(Layer::Dialogue, chapter, name, attribute, value, time),
             _ => book.fact(chapter, name, attribute, value, time),
         };
-        if ["三天后", "当天"].contains(&time) && !book.events.is_empty() {
+        if ["+3天", "+0天"].contains(&time) && !book.events.is_empty() {
             let from = Item::Event(dice.below(book.events.len()));
             if from != item {
                 book.after(item, from);
@@ -1072,7 +1058,10 @@ fn only_what_was_not_there_before_is_marked() {
     let said = |book: &Book, item: &Item| match *item {
         Item::Fact(at) => {
             let fact = &book.facts[at];
-            (fact.subject.clone(), fact.value.clone())
+            (
+                fact.subject.clone(),
+                format!("{:?}|{:?}", fact.layer, fact.normalized),
+            )
         }
         Item::Event(at) => (String::new(), book.events[at].place.clone().unwrap()),
         Item::Proposal(_) => unreachable!(),

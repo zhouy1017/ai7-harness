@@ -8,9 +8,9 @@ use super::{Book, kept, unchecked};
 /// 一个人前后说了两个岁数。
 fn quarrel() -> (Book, Item, Item) {
     let mut book = Book::default();
-    let one = book.fact(1, "沈知远", Age, "十七岁", "1937年");
-    book.fact(2, "沈知远", Age, "十八岁", "1938年");
-    let other = book.fact(3, "沈知远", Age, "三十岁", "1937年");
+    let one = book.fact(1, "沈知远", Age, "17", "1937");
+    book.fact(2, "沈知远", Age, "18", "1938");
+    let other = book.fact(3, "沈知远", Age, "30", "1937");
     (book, one, other)
 }
 
@@ -107,14 +107,14 @@ fn what_only_the_model_noticed_is_kept_once() {
 #[test]
 fn what_to_check_first() {
     let (mut book, ..) = quarrel();
-    let lie = book.told(Layer::Dialogue, 1, "周敏", Origin, "宁波人", "");
-    book.fact(1, "周敏", Origin, "苏州人", "");
+    let lie = book.told(Layer::Dialogue, 1, "周敏", Origin, "籍贯|宁波", "");
+    book.fact(1, "周敏", Origin, "籍贯|苏州", "");
     let clerk = book.fact(1, "孙二", Role, "文书", "");
     let cook = book.fact(2, "孙二", Role, "炊事班长", "");
-    let death = book.fact(20, "老魏", Alive, "战死", "1939年");
-    let back = book.fact(21, "老魏", Whereabouts, "茶馆", "1942年");
-    let lost = book.fact(25, "周敏", Possession, "怀表丢了", "1937年");
-    let used = book.fact(26, "周敏", Possession, "掏出怀表", "1942年");
+    let death = book.fact(20, "老魏", Alive, "死亡", "1939");
+    let back = book.fact(21, "老魏", Whereabouts, "茶馆", "1942");
+    let lost = book.fact(25, "周敏", Possession, "怀表|失去", "1937");
+    let used = book.fact(26, "周敏", Possession, "怀表|在手", "1942");
     book.propose(Rule::Thing, &[lost, used], "怀表丢过了");
     let report = book.run();
     let order: Vec<Item> = report.candidates.iter().map(|one| one.items[0]).collect();
@@ -126,7 +126,7 @@ fn crowd(count: u32, value: impl Fn(u32) -> &'static str) -> Book {
     let mut book = Book::default();
     for at in 0..count {
         let name = format!("路人{at}");
-        book.fact(1 + at % 30, &name, Origin, "苏州人", "");
+        book.fact(1 + at % 30, &name, Origin, "籍贯|苏州", "");
         book.fact(1 + (at + 7) % 30, &name, Origin, value(at), "");
     }
     book
@@ -149,7 +149,7 @@ fn batches_cover_everything_in_order() {
             .map(|batch| batch.len())
             .collect::<Vec<_>>()
     };
-    let mut book = crowd(25, |_| "宁波人");
+    let mut book = crowd(25, |_| "籍贯|宁波");
     book.fill(2_000);
     assert_eq!(whole(&book.run()), [10, 10, 5]);
     // 每段一千字，每处带上前后几段，一条就有八千字以上，两条放不进一批。
@@ -173,7 +173,7 @@ fn batches_cover_everything_in_order() {
 fn a_flood_says_to_look_at_normalizing_first() {
     // 十万字预计十条，三倍是三十条。
     let sized = |count: u32| {
-        let mut book = crowd(count, |_| "宁波人");
+        let mut book = crowd(count, |_| "籍贯|宁波");
         book.paragraph(30);
         book.fill(3_400);
         let chars: usize = book
@@ -211,16 +211,16 @@ fn a_flood_says_to_look_at_normalizing_first() {
     assert!(sized(9).alarms.is_empty());
     // 正好一半也标；不到一半的不标。
     let mixed = |origins: u32, others: u32| {
-        let mut book = crowd(origins, |_| "宁波人");
+        let mut book = crowd(origins, |_| "籍贯|宁波");
         for at in 0..others {
             let name = format!("别人{at}");
             let place = if at % 2 == 0 { "汉口" } else { "重庆" };
             if at % 2 == 0 {
-                book.fact(1, &name, Whereabouts, place, "1938年3月5日");
-                book.fact(2, &name, Whereabouts, "长沙", "1938年3月5日");
+                book.fact(1, &name, Whereabouts, place, "1938-03-05");
+                book.fact(2, &name, Whereabouts, "长沙", "1938-03-05");
             } else {
-                book.fact(1, &name, Alive, "战死", "1938年3月5日");
-                book.fact(2, &name, Whereabouts, place, "1940年3月5日");
+                book.fact(1, &name, Alive, "死亡", "1938-03-05");
+                book.fact(2, &name, Whereabouts, place, "1940-03-05");
             }
         }
         book.fill(5_000);
@@ -237,4 +237,21 @@ fn a_flood_says_to_look_at_normalizing_first() {
         }]
     );
     assert!(mixed(6, 8).is_empty());
+}
+
+#[test]
+fn settled_and_pending_are_batched_separately() {
+    let mut book = crowd(2, |_| "籍贯|宁波");
+    book.known = super::kept(&book.run());
+    book.known[0].settled = false;
+    let report = book.run();
+    assert_eq!(report.candidates[0].key, book.known[0].key);
+    assert!(
+        report
+            .candidates
+            .iter()
+            .all(|one| one.known && !one.changed)
+    );
+    assert_eq!(report.batches.len(), 1);
+    assert_eq!(report.batches[0], 0..1);
 }

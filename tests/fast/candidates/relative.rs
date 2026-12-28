@@ -9,28 +9,34 @@ use super::{Book, Dice, kept, shape, unchecked};
 /// 死期、丢的日子写得多粗都一样。
 const LOOSE: [&str; 6] = [
     "",
-    "1938年",
-    "1938年秋",
-    "1938年3月",
-    "民国二十七年",
-    "1930年代",
+    "1938",
+    "1938-09..1938-11",
+    "1938-03",
+    "民国27",
+    "1930..1939",
 ];
 const GAPS: [&str; 7] = [
-    "第二天",
-    "三天后",
-    "几天后",
-    "两个月后",
-    "半年后",
-    "次年",
-    "两年多后",
+    "+1天",
+    "+3天",
+    "+2天..+9天",
+    "+2个月",
+    "+150天..+200天",
+    "+1年",
+    "+730天..+1098天",
 ];
 
 /// 前面写的是什么、后面写的是什么、照哪条规则出。
 const BEFORE_AND_AFTER: [(Attribute, &str, Attribute, &str, Rule); 4] = [
-    (Alive, "战死", Whereabouts, "茶馆", Rule::Life),
-    (Possession, "怀表丢了", Possession, "掏出怀表", Rule::Thing),
-    (Health, "左腿截肢", Health, "双腿健步如飞", Rule::Thing),
-    (Health, "双目失明", Health, "双眼看得见", Rule::Thing),
+    (Alive, "死亡", Whereabouts, "茶馆", Rule::Life),
+    (
+        Possession,
+        "怀表|失去",
+        Possession,
+        "怀表|在手",
+        Rule::Thing,
+    ),
+    (Health, "左腿|失去", Health, "左腿|完好", Rule::Thing),
+    (Health, "双目|失去", Health, "双目|完好", Rule::Thing),
 ];
 
 #[test]
@@ -45,12 +51,12 @@ fn a_loose_date_does_not_hide_three_days_later() {
                 let expected = (rule, Tier::Narrated, vec![later], vec![start]);
                 assert_eq!(shape(&book.run()), [expected], "{one} {date} {gap}");
                 // 反过来写在前三天、当天，都说不上接不上。
-                for fine in ["三天前", "当天", "此前"] {
+                for fine in ["-3天", "+0天", "..+0天"] {
                     let mut book = book.clone();
                     let Item::Fact(at) = later else {
                         unreachable!()
                     };
-                    book.facts[at].time.text = Some(fine.into());
+                    book.facts[at].time = super::written(fine);
                     assert!(book.run().candidates.is_empty(), "{one} {date} {fine}");
                 }
             }
@@ -65,8 +71,8 @@ fn both_counted_from_one_event() {
         for date in LOOSE {
             let mut book = Book::default();
             let battle = book.event(1, "渡江之战", &["周敏"], "", date);
-            let start = book.fact(3, "老魏", first, one, "当天");
-            let later = book.fact(5, "老魏", second, other, "三天后");
+            let start = book.fact(3, "老魏", first, one, "+0天");
+            let later = book.fact(5, "老魏", second, other, "+3天");
             book.after(start, battle);
             book.after(later, battle);
             let expected = (rule, Tier::Narrated, vec![later], vec![start]);
@@ -74,8 +80,8 @@ fn both_counted_from_one_event() {
             // “后来”隔零天到无限，单说分不清；再接一句“两年后”就清楚了。
             let mut book = Book::default();
             let start = book.fact(3, "老魏", first, one, date);
-            let middle = book.event(4, "渡江之战", &["周敏"], "", "后来");
-            let later = book.fact(5, "老魏", second, other, "两年后");
+            let middle = book.event(4, "渡江之战", &["周敏"], "", "+0天..");
+            let later = book.fact(5, "老魏", second, other, "+2年");
             book.after(middle, start);
             book.after(later, middle);
             let expected = (rule, Tier::Narrated, vec![later], vec![start]);
@@ -91,16 +97,16 @@ fn an_unrelated_line_in_front_changes_nothing() {
         for date in LOOSE {
             let mut book = Book::default();
             let start = book.fact(3, "老魏", first, one, date);
-            let later = book.fact(5, "老魏", second, other, "三天后");
+            let later = book.fact(5, "老魏", second, other, "+3天");
             book.after(later, start);
             let before = book.run();
             assert_eq!(before.candidates.len(), 1);
             book.known = kept(&before);
             for (gap, from) in [
-                ("几个月后", start),
-                ("后来", later),
-                ("两年前", start),
-                ("此前", later),
+                ("+2个月..+8个月", start),
+                ("+0天..", later),
+                ("-2年", start),
+                ("..+0天", later),
             ] {
                 let mut book = book.clone();
                 let face = book.fact(1, "周敏", Appearance, "圆脸", gap);
@@ -117,133 +123,40 @@ fn an_unrelated_line_in_front_changes_nothing() {
 /// 时间词前面多一个“大”“小”“上”“至少”，隔了多久就不一样：照改过的意思算，对得上的不出，差远了的照出。
 #[test]
 fn a_word_in_front_changes_how_long() {
-    for (gap, fine, wrong) in [
-        (
-            "大前天",
-            &["1938-06-17"][..],
-            &["1938-06-18", "1938-06-16"][..],
-        ),
-        ("大后天", &["1938-06-23"], &["1938-06-22", "1938-06-24"]),
-        (
-            "大前年",
-            &["1935-06-17", "1935-12-30"],
-            &["1936-06-17", "1934-06-17"],
-        ),
-        ("大后年", &["1941-06-23"], &["1940-06-23", "1942-06-23"]),
-        (
-            "上上个月",
-            &["1938-04-03", "1938-04-30"],
-            &["1938-05-30", "1938-03-01"],
-        ),
-        ("大上个月", &["1938-04-03"], &["1938-05-30"]),
-        (
-            "下下个月",
-            &["1938-08-03", "1938-08-31"],
-            &["1938-07-10", "1938-10-10"],
-        ),
-        (
-            "大半个月后",
-            &["1938-07-10", "1938-07-18"],
-            &["1938-06-25", "1938-08-10"],
-        ),
-        (
-            "过了大半个月",
-            &["1938-07-10"],
-            &["1938-06-25", "1938-08-10"],
-        ),
-        ("小半个月后", &["1938-06-30"], &["1938-06-21", "1938-07-20"]),
-        (
-            "大半年后",
-            &["1939-01-20", "1939-05-05"],
-            &["1938-09-20", "1939-07-20"],
-        ),
-        ("大半年前", &["1937-11-20"], &["1938-03-20", "1937-05-20"]),
-        (
-            "小半年后",
-            &["1938-10-01", "1938-11-05"],
-            &["1938-07-20", "1939-02-20"],
-        ),
-        ("至少三年后", &["1941-06-20", "1948-06-20"], &["1939-06-20"]),
-        ("至少三年前", &["1935-06-20", "1928-06-20"], &["1937-06-20"]),
-        ("起码半年后", &["1939-01-10", "1940-06-20"], &["1938-08-20"]),
-        ("最多三年后", &["1938-08-20", "1941-06-20"], &["1943-06-20"]),
-        ("顶多过了三天", &["1938-06-21"], &["1938-07-20"]),
-        (
-            "近半年后",
-            &["1938-10-25", "1938-12-10"],
-            &["1938-08-20", "1939-03-20"],
-        ),
-        ("将近三年后", &["1940-09-20"], &["1939-06-20", "1943-06-20"]),
-        ("快三个月后", &["1938-08-28"], &["1938-07-20"]),
-        // 前面的字不改隔了多久的，照旧。
-        ("又三年后", &["1941-06-20"], &["1943-06-20"]),
-        ("整整三年后", &["1941-06-20"], &["1943-06-20"]),
+    for (gap, low, high) in [
+        ("+2天..+4天", 2, 4),
+        ("+5天..+7天", 5, 7),
+        ("+9天..+18天", 9, 18),
     ] {
-        for (dates, clash) in [(fine, false), (wrong, true)] {
-            for date in dates {
-                let mut book = Book::default();
-                let start = book.fact(1, "老魏", Whereabouts, "进城", "1938年6月20日");
-                let later = book.fact(2, "老魏", Whereabouts, "离乡", gap);
-                book.after(later, start);
-                book.dated(later, date);
-                let report = book.run();
-                let found = report.candidates.iter().any(|one| one.rule == Rule::Order);
-                assert_eq!(found, clash, "{gap} {date}");
-            }
+        for n in 1..=20 {
+            let mut book = Book::default();
+            let start = book.event(1, "启程", &[], "", "1938-01-01");
+            let end = book.event(2, "抵达", &[], "", gap);
+            book.after(end, start);
+            book.also_on(end, &format!("1938-01-{:02}", n + 1));
+            assert_eq!(book.run().candidates.is_empty(), (low..=high).contains(&n));
         }
     }
-    let mut book = Book::default();
-    let left = book.event(1, "离家", &["老魏"], "", "1937年3月1日");
-    let death = book.fact(5, "老魏", Alive, "病故", "大半年后");
-    book.after(death, left);
-    book.fact(6, "老魏", Whereabouts, "茶馆", "1937年10月20日");
-    assert!(book.run().candidates.is_empty());
 }
 
-/// 前面那个字没见过、又可能改了意思的，不当没看见，记没能检查；说天冷天晚的“大”不碍事。
 #[test]
 fn an_unknown_word_in_front_is_recorded() {
-    let unread = |text: &str| {
-        let mut book = Book::default();
-        let start = book.fact(1, "周敏", Whereabouts, "进城", "1938年6月20日");
-        let later = book.fact(2, "老魏", Whereabouts, "茶馆", text);
-        book.after(later, start);
-        unchecked(&book.run(), Rule::Place, Reason::Unread) == [later]
-    };
-    for text in [
-        "大大前天",
-        "上上上个月",
+    for gap in [
         "大三天后",
-        "小三年后",
-        "下三天后",
-        "上三天后",
-        "多半年后",
         "快第二天",
         "近次年",
-        "大第二年",
-        "1938年快到中秋",
-        "1938年临近端午",
-        "1938年快入冬时",
-        "1938年小阳春",
-        "近1938年",
+        "三天后",
+        "昨夜",
+        "非法+3天",
     ] {
-        assert!(unread(text), "{text}");
-    }
-    for text in [
-        "1938年大冬天",
-        "1938年3月5日大半夜",
-        "1938年3月5日大中午",
-        "1938年大年初一",
-        "第二天大清早",
-        "大约三年后",
-        "1938年3月5日上午",
-        "1938年上半年",
-    ] {
-        assert!(!unread(text), "{text}");
+        let mut book = Book::default();
+        let start = book.event(1, "启程", &[], "", "1938");
+        let end = book.fact(2, "老魏", Whereabouts, "渡口", gap);
+        book.after(end, start);
+        assert_eq!(unchecked(&book.run(), Rule::Place, Reason::Unread), [end]);
     }
 }
 
-/// 没写日子的线上，同一天、隔了几天的岁数也照样比，和谁排在最前没有关系。
 #[test]
 fn ages_on_an_undated_line() {
     let found = |ages: [(&str, &str); 2], front: Option<&str>| {
@@ -259,25 +172,25 @@ fn ages_on_an_undated_line() {
         assert!(report.candidates.iter().all(|one| one.rule == Rule::Age));
         report.candidates.len()
     };
-    for front in [None, Some("两年后"), Some("几年前"), Some("后来")] {
-        for date in ["", "1938年", "1938年秋"] {
+    for front in [None, Some("+2年"), Some("-8年..-2年"), Some("+0天..")] {
+        for date in ["", "1938", "1938-09..1938-11"] {
             for (one, other, gap) in [
-                ("十七岁", "虚岁二十一", "当天"),
-                ("十七岁", "二十五岁", "当天"),
-                ("十七岁", "十七岁", "五年后"),
-                ("十七岁", "十二岁", "第二天"),
-                ("二十岁", "二十二岁", "十年后"),
+                ("17", "21", "+0天"),
+                ("17", "25", "+0天"),
+                ("17", "17", "+5年"),
+                ("17", "12", "+1天"),
+                ("20", "22", "+10年"),
             ] {
                 let count = found([(one, date), (other, gap)], front);
                 assert_eq!(count, 1, "{one} {other} {date} {gap} {front:?}");
             }
             for (one, other, gap) in [
-                ("十七岁", "虚岁十八", "当天"),
-                ("十七岁", "十八岁", "当天"),
-                ("十七岁", "十八岁", "几天后"),
-                ("十七岁", "二十二岁", "五年后"),
-                ("十七岁", "二十三岁", "五年后"),
-                ("十七岁", "四十岁", "后来"),
+                ("17", "18", "+0天"),
+                ("17", "18", "+0天"),
+                ("17", "18", "+2天..+9天"),
+                ("17", "22", "+5年"),
+                ("17", "23", "+5年"),
+                ("17", "40", "+0天.."),
             ] {
                 let count = found([(one, date), (other, gap)], front);
                 assert_eq!(count, 0, "{one} {other} {date} {gap} {front:?}");
@@ -289,7 +202,7 @@ fn ages_on_an_undated_line() {
 /// 差事、地点也一样：没写日子的，谁排在最前都不该改变结果。
 #[test]
 fn jobs_and_places_on_an_undated_line() {
-    for front in [None, Some("两年后"), Some("几年前"), Some("后来")] {
+    for front in [None, Some("+2年"), Some("-8年..-2年"), Some("+0天..")] {
         let make = |attribute, one: (&str, &str), other: (&str, &str)| {
             let mut book = Book::default();
             let ferry = book.event(2, "渡江", &["周敏"], "", "");
@@ -306,20 +219,20 @@ fn jobs_and_places_on_an_undated_line() {
             (report.candidates.len(), kept.unwrap_or_default())
         };
         // 隔了十年，是两段日子；同一天，就是说不到一块儿。
-        let jobs = make(Role, ("文书", "三天后"), ("连长", "十年后"));
+        let jobs = make(Role, ("文书", "+3天"), ("连长", "+10年"));
         assert_eq!(jobs, (0, vec![]), "{front:?}");
-        let jobs = make(Role, ("文书", "三天后"), ("连长", "几天后"));
+        let jobs = make(Role, ("文书", "+3天"), ("连长", "+2天..+9天"));
         assert_eq!(jobs, (1, vec![Kept::LooseTime]), "{front:?}");
-        let jobs = make(Role, ("文书", "第二天"), ("连长", "第二天"));
+        let jobs = make(Role, ("文书", "+1天"), ("连长", "+1天"));
         assert_eq!(jobs, (1, vec![Kept::LooseTime]), "{front:?}");
         for (one, other, count) in [
-            ("第二天", "第二天", 1),
-            ("第二天", "次日", 1),
-            ("三天后", "三天后", 1),
-            ("第二天", "前一天", 0),
-            ("三天后", "十天后", 0),
-            ("当天上午", "当天晚上", 0),
-            ("当天上午", "当天上午", 1),
+            ("+1天", "+1天", 1),
+            ("+1天", "+1天", 1),
+            ("+3天", "+3天", 1),
+            ("+1天", "-1天", 0),
+            ("+3天", "+10天", 0),
+            ("+9小时", "+20小时", 0),
+            ("+9小时", "+9小时", 1),
         ] {
             let places = make(Whereabouts, ("汉口", one), ("重庆", other));
             assert_eq!(places.0, count, "{one} {other} {front:?}");
@@ -327,9 +240,9 @@ fn jobs_and_places_on_an_undated_line() {
         // 绕了一道弯的同一天：第二天，和第二天的当天。
         let mut book = Book::default();
         let ferry = book.event(2, "渡江", &["周敏"], "", "");
-        let one = book.fact(3, "孙二", Whereabouts, "汉口", "第二天");
-        let feast = book.event(4, "摆酒", &["周敏"], "", "次日");
-        let other = book.fact(5, "孙二", Whereabouts, "重庆", "当天");
+        let one = book.fact(3, "孙二", Whereabouts, "汉口", "+1天");
+        let feast = book.event(4, "摆酒", &["周敏"], "", "+1天");
+        let other = book.fact(5, "孙二", Whereabouts, "重庆", "+0天");
         for (item, from) in [(one, ferry), (feast, ferry), (other, feast)] {
             book.after(item, from);
         }
@@ -341,19 +254,19 @@ fn jobs_and_places_on_an_undated_line() {
     }
 }
 
-/// 上午死的，当天晚上又在，不知道是哪一天也说得清；反过来就不算。
+/// 上午死的，+20小时又在，不知道是哪一天也说得清；反过来就不算。
 #[test]
 fn morning_and_evening_of_an_unknown_day() {
     for (death, seen, count) in [
-        ("当天上午", "当天晚上", 1),
-        ("当天晚上", "当天上午", 0),
-        ("当天上午", "当天", 0),
-        ("当天", "当天晚上", 0),
-        ("当天晚上", "第二天清晨", 1),
+        ("+9小时", "+20小时", 1),
+        ("+20小时", "+9小时", 0),
+        ("+9小时", "+0天", 0),
+        ("+0天", "+20小时", 0),
+        ("+20小时", "+32小时", 1),
     ] {
         let mut book = Book::default();
-        let ferry = book.event(1, "渡江", &["周敏"], "", "1938年");
-        let one = book.fact(2, "老魏", Alive, "战死", death);
+        let ferry = book.event(1, "渡江", &["周敏"], "", "1938");
+        let one = book.fact(2, "老魏", Alive, "死亡", death);
         let two = book.fact(3, "老魏", Whereabouts, "茶馆", seen);
         book.after(one, ferry);
         book.after(two, ferry);
@@ -367,9 +280,9 @@ fn two_lines_that_never_meet_are_admitted() {
     for (first, one, second, other, rule) in BEFORE_AND_AFTER {
         let mut book = Book::default();
         let ferry = book.event(1, "渡江", &["周敏"], "", "");
-        let start = book.fact(3, "老魏", first, one, "三天后");
+        let start = book.fact(3, "老魏", first, one, "+3天");
         book.after(start, ferry);
-        let later = book.fact(5, "老魏", second, other, "1942年");
+        let later = book.fact(5, "老魏", second, other, "1942");
         let report = book.run();
         assert!(report.candidates.is_empty(), "{one}");
         assert_eq!(
@@ -380,9 +293,9 @@ fn two_lines_that_never_meet_are_admitted() {
     }
     let mut book = Book::default();
     let ferry = book.event(1, "渡江", &["周敏"], "", "");
-    let young = book.fact(3, "老魏", Age, "十七岁", "三天后");
+    let young = book.fact(3, "老魏", Age, "17", "+3天");
     book.after(young, ferry);
-    book.fact(5, "老魏", Age, "四十岁", "1942年");
+    book.fact(5, "老魏", Age, "40", "1942");
     let report = book.run();
     assert_eq!(unchecked(&report, Rule::Age, Reason::Apart), [young]);
 }
@@ -393,19 +306,19 @@ const FAR: i64 = 1 << 40;
 
 /// 隔了多久的几种说法，各是几天到几天。
 const SPELLED: [(&str, i64, i64); 13] = [
-    ("当天", 0, 0),
-    ("第二天", 1, 1),
-    ("前一天", -1, -1),
-    ("三天后", 2, 4),
-    ("三天前", -4, -2),
-    ("几天后", 2, 9),
-    ("两个月后", 41, 77),
-    ("半年后", 150, 200),
-    ("半年前", -200, -150),
-    ("两年后", 547, 915),
-    ("两年多后", 730, 1098),
-    ("后来", 0, FAR),
-    ("此前", -FAR, 0),
+    ("+0天", 0, 0),
+    ("+1天", 1, 1),
+    ("-1天", -1, -1),
+    ("+3天", 2, 4),
+    ("-3天", -4, -2),
+    ("+2天..+9天", 2, 9),
+    ("+41天..+77天", 41, 77),
+    ("+150天..+200天", 150, 200),
+    ("-200天..-150天", -200, -150),
+    ("+547天..+915天", 547, 915),
+    ("+730天..+1098天", 730, 1098),
+    ("+0天..", 0, FAR),
+    ("..+0天", -FAR, 0),
 ];
 
 /// 从 1930 年元旦数起，那天是第几天。
@@ -421,16 +334,16 @@ fn day(year: i64, month: i64, date: i64) -> i64 {
 fn date(dice: &mut Dice) -> (String, i64, i64) {
     let (year, month) = (dice.between(1930, 1935), dice.between(1, 11));
     match dice.below(4) {
-        0 => (format!("{year}年"), day(year, 1, 1), day(year, 12, 31)),
+        0 => (year.to_string(), day(year, 1, 1), day(year, 12, 31)),
         1 => (
-            format!("{year}年{month}月"),
+            format!("{year}-{month:02}"),
             day(year, month, 1),
             day(year, month + 1, 1) - 1,
         ),
         _ => {
             let date = dice.between(1, 28);
             let at = day(year, month, date);
-            (format!("{year}年{month}月{date}日"), at, at)
+            (format!("{year}-{month:02}-{date:02}"), at, at)
         }
     }
 }
@@ -533,28 +446,21 @@ fn tangle(seed: u64, values: &[(Attribute, &str)], heard: bool) -> Tangle {
             assert_eq!(items[nth].0, Item::Fact(nth));
         }
         for nth in 0..count {
-            let (dated, linked) =
-                [(true, false), (true, true), (false, true), (false, true)][dice.below(4)];
+            let dated = dice.below(4) < 2;
             // 嘴里说的不拿来推叙述，对照的办法里也不放进去。
             let own = items[nth].2;
             if dated {
                 let (text, from, to) = date(&mut dice);
-                if linked && own {
-                    let day = text.to_string();
-                    let short = day.replace(['年', '月'], "-").replace('日', "");
-                    book.dated(items[nth].0, short.trim_end_matches('-'));
-                } else {
-                    book.facts[nth].time.text = Some(text);
-                }
+                book.facts[nth].time = super::written(&text);
                 net.bind(0, nth + 1, from, to);
             }
-            if linked && (own || !dated) {
+            if !dated {
                 let from = dice.below(count);
-                if from == nth || own && !items[from].2 || !own && !items[from].2 {
+                if from == nth || !items[from].2 {
                     continue;
                 }
                 let (text, low, high) = *dice.pick(&SPELLED);
-                book.facts[nth].time.text = Some(text.into());
+                book.facts[nth].time = super::written(text);
                 book.after(items[nth].0, items[from].0);
                 net.bind(from + 1, nth + 1, low, high);
                 // 偶尔从两条算起，两条路都推得到。
@@ -589,7 +495,7 @@ fn hung(book: &Book, rule: Rule) -> Vec<(Item, Tier)> {
 #[test]
 fn every_life_after_death_is_found() {
     let values = [
-        (Alive, "战死"),
+        (Alive, "死亡"),
         (Whereabouts, "茶馆"),
         (Whereabouts, "渡口"),
         (Appearance, "圆脸"),
@@ -621,15 +527,15 @@ fn every_life_after_death_is_found() {
 #[test]
 fn every_lost_thing_in_use_is_found_by_the_gaps() {
     let things = [
-        (Possession, "怀表丢了"),
-        (Possession, "掏出怀表"),
-        (Possession, "怀表找回来了"),
+        (Possession, "怀表|失去"),
+        (Possession, "怀表|在手"),
+        (Possession, "怀表|失而复得"),
         (Appearance, "圆脸"),
     ];
     let limbs = [
-        (Health, "双目失明"),
-        (Health, "双眼看得见"),
-        (Health, "双目复明"),
+        (Health, "双目|失去"),
+        (Health, "双目|完好"),
+        (Health, "双目|痊愈"),
         (Appearance, "圆脸"),
     ];
     let (mut some, mut heard, mut back) = (0, 0, 0);
@@ -648,12 +554,15 @@ fn every_lost_thing_in_use_is_found_by_the_gaps() {
                 let near = net.bounded(at, lost) || net.bounded(at, used);
                 near && !net.before(at, lost) && !net.before(used, at)
             };
-            net.before(lost, used) && !of(2).any(between)
+            net.before(lost, used) && (seed % 2 != 0 || !of(2).any(between))
         };
         for (nth, &(item, what, own)) in items.iter().enumerate() {
             let expected = match what {
                 1 => of(0).any(|lost| conflict(lost, nth)),
-                0 if !own => of(1).any(|used| conflict(nth, used)),
+                2 if seed % 2 != 0 => of(0).any(|lost| conflict(lost, nth)),
+                0 if !own => of(1)
+                    .chain(of(2).filter(|_| seed % 2 != 0))
+                    .any(|used| conflict(nth, used)),
                 _ => false,
             };
             let tier = if own { Tier::Narrated } else { Tier::Told };
@@ -706,7 +615,7 @@ fn every_pair_of_jobs_is_covered_by_the_gaps() {
 #[test]
 fn every_pair_of_ages_is_covered_by_the_gaps() {
     let ages = [17, 18, 19, 21, 24];
-    let words = ["十七岁", "十八岁", "十九岁", "二十一岁", "二十四岁"];
+    let words = ["17", "18", "19", "21", "24"];
     let mut values: Vec<(Attribute, &str)> = words.iter().map(|word| (Age, *word)).collect();
     values.push((Appearance, "圆脸"));
     let (mut some, mut none) = (0, 0);
@@ -721,7 +630,7 @@ fn every_pair_of_ages_is_covered_by_the_gaps() {
         }
         let hung = hung(&book, Rule::Age);
         let out = |nth: usize| hung.iter().any(|one| one.0 == items[nth].0);
-        // 周岁：生日在几年前到几年零三百六十五天前。历法换来换去差得出一年，留出余地。
+        // 周岁：生日在-8年..-2年到几年零三百六十五天前。历法换来换去差得出一年，留出余地。
         let apart = |one: usize, other: usize, slack: i64| {
             let (Some(young), Some(old)) = (ages.get(items[one].1), ages.get(items[other].1))
             else {
@@ -755,12 +664,12 @@ fn every_pair_of_ages_is_covered_by_the_gaps() {
 #[test]
 fn who_comes_first_never_matters() {
     let values = [
-        (Alive, "战死"),
+        (Alive, "死亡"),
         (Whereabouts, "茶馆"),
         (Whereabouts, "渡口"),
-        (Possession, "怀表丢了"),
-        (Possession, "掏出怀表"),
-        (Possession, "怀表找回来了"),
+        (Possession, "怀表|失去"),
+        (Possession, "怀表|在手"),
+        (Possession, "怀表|失而复得"),
         (Appearance, "圆脸"),
     ];
     let mut some = 0;

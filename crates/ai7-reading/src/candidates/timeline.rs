@@ -13,7 +13,7 @@ use std::{
 
 use super::{
     table::Table,
-    time::{Clock, OPEN, Shift, Span},
+    time::{Clock, OPEN, Reading, Shift, Span},
     tuning::MAX_DETOURS,
 };
 
@@ -28,11 +28,15 @@ pub(super) const ANY: Span = Span {
 
 /// 同一个时候。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum Moment {
+pub(super) enum When {
     /// 真的哪一天。
     Day(i64),
+    /// 写到了哪一天，换算出来却是一段（早年的农历）：写的一样，换出来的也一样，不一样的不会一样。
+    Written(i64, i64),
     /// 不知道是哪一天，只知道比哪一条晚几天到几天。
     Since(usize, i64, i64),
+    /// 比哪一条晚几个钟头。
+    Hour(usize, i64),
 }
 
 /// `to` 比 `from` 晚这么久。
@@ -120,7 +124,9 @@ pub(super) struct Timeline {
     /// 几点到几点，没写的是整天。
     hours: Vec<(i64, i64)>,
     clocks: Vec<Option<Clock>>,
-    moments: Vec<Option<Moment>>,
+    moments: Vec<Option<When>>,
+    /// 一串“两个小时后”连着的：从哪一条算起，晚几个钟头。
+    chains: Vec<Option<(usize, i64)>>,
     knots: Vec<Option<Knot>>,
     webs: Vec<Web>,
     /// 有一串里绕路的太多，只看了前面一些。
@@ -136,18 +142,22 @@ impl Timeline {
         let entries = &table.entries;
         let count = entries.len();
         let read = |at: usize| entries[at].read.ok();
-        let clocks: Vec<Option<Clock>> = (0..count).map(|at| read(at)?.clock).collect();
+        let clock = |at: usize| match read(at)? {
+            Reading::At { clock, .. } => clock,
+            Reading::After(_) => None,
+        };
+        let clocks: Vec<Option<Clock>> = (0..count).map(clock).collect();
         let hours = clocks.iter().map(|clock| {
-            clock.map_or((0, HOURS), |clock| {
-                (clock.from.min(HOURS), clock.to.min(HOURS))
-            })
+            let clock = clock.unwrap_or(Clock::ALL_DAY);
+            (clock.from, clock.to)
         });
-        let own = |at: usize| read(at).and_then(|reading| reading.at).unwrap_or(ANY);
+        let own = |at: usize| read(at).and_then(Reading::at).unwrap_or(ANY);
         let mut line = Self {
             spans: (0..count).map(own).collect(),
             hours: hours.collect(),
             clocks,
             moments: vec![None; count],
+            chains: vec![None; count],
             knots: vec![None; count],
             ..Self::default()
         };
@@ -173,16 +183,48 @@ impl Timeline {
             line.narrow(web);
         }
         line.hear(&heard, &anchored);
+        line.count_hours();
         for web in 0..line.webs.len() {
             line.detour(web);
             line.meet(web);
         }
-        for (moment, span) in line.moments.iter_mut().zip(&line.spans) {
-            if span.from == span.to {
-                *moment = Some(Moment::Day(span.from));
-            }
+        for (at, span) in line.spans.iter().enumerate() {
+            let hour = line.chains[at].map(|(first, hours)| When::Hour(first, hours));
+            line.moments[at] = match read(at) {
+                _ if span.from == span.to => Some(When::Day(span.from)),
+                Some(Reading::At {
+                    span, day: true, ..
+                }) => Some(When::Written(span.from, span.to)),
+                _ => line.moments[at].or(hour),
+            };
         }
         line
+    }
+
+    /// 写着正好几个钟头的，另连成一串，同一天里也分得出先后。
+    fn count_hours(&mut self) {
+        let mut near: BTreeMap<usize, Vec<(usize, i64)>> = BTreeMap::new();
+        for link in self.webs.iter().flat_map(|web| &web.links) {
+            if let Some(hours) = link.shift.hours {
+                near.entry(link.from).or_default().push((link.to, hours));
+                near.entry(link.to).or_default().push((link.from, -hours));
+            }
+        }
+        for &start in near.keys() {
+            let mut waiting = Vec::new();
+            if self.chains[start].is_none() {
+                self.chains[start] = Some((start, 0));
+                waiting.push((start, 0));
+            }
+            while let Some((at, hours)) = waiting.pop() {
+                for &(next, more) in &near[&at] {
+                    if self.chains[next].is_none() {
+                        self.chains[next] = Some((start, hours + more));
+                        waiting.push((next, hours + more));
+                    }
+                }
+            }
+        }
     }
 
     /// 从头一条起一层层往外连。
@@ -279,7 +321,7 @@ impl Timeline {
             for _ in 0..=any.len() {
                 let mut changed = false;
                 for link in links.iter().rev().chain(&links) {
-                    let after = link.shift.after(self.spans[link.from], true);
+                    let after = link.shift.after(self.spans[link.from]);
                     changed |= self.shrink(link.to, after);
                     let before = link.shift.before(self.spans[link.to]);
                     changed |= self.shrink(link.from, before);
@@ -310,7 +352,7 @@ impl Timeline {
                     if std::mem::replace(&mut done[link.to], true) {
                         continue;
                     }
-                    let after = link.shift.after(self.spans[from], true);
+                    let after = link.shift.after(self.spans[from]);
                     if let Some(span) = self.spans[link.to].common(after) {
                         self.spans[link.to] = span;
                         self.hook(link.to, from, link);
@@ -404,7 +446,7 @@ impl Timeline {
             if from == to {
                 fixed.entry(link.from).or_default().push((link.to, from));
                 fixed.entry(link.to).or_default().push((link.from, -from));
-            } else if to - from <= 2 {
+            } else if to - from <= 2 && link.shift.hours.is_none() {
                 narrow.push((link, from, to));
             }
         }
@@ -441,7 +483,7 @@ impl Timeline {
             let sure = met.contains(&own).then_some((own, 0, 0));
             let found = since.get(&own).copied().or(sure);
             self.moments[at] =
-                found.map(|(above, from, to)| Moment::Since(above, from + days, to + days));
+                found.map(|(above, from, to)| When::Since(above, from + days, to + days));
         }
     }
 
@@ -469,7 +511,7 @@ impl Timeline {
         self.clocks[at]
     }
 
-    pub fn moment(&self, at: usize) -> Option<Moment> {
+    pub fn moment(&self, at: usize) -> Option<When> {
         self.moments[at]
     }
 
@@ -497,7 +539,11 @@ impl Timeline {
     /// 一定在前面。
     pub fn before(&self, one: usize, other: usize) -> bool {
         let days = self.least(one, other);
-        days.is_some_and(|days| self.margin(days, one, other) >= 0)
+        let sooner = match (self.chains[one], self.chains[other]) {
+            (Some(one), Some(other)) => one.0 == other.0 && one.1 < other.1,
+            _ => false,
+        };
+        sooner || days.is_some_and(|days| self.margin(days, one, other) >= 0)
     }
 
     /// 写明了一先一后。
@@ -508,6 +554,11 @@ impl Timeline {
     /// 说得上隔了多久，哪怕只有一头。
     pub fn near(&self, one: usize, other: usize) -> bool {
         self.least(one, other).is_some() || self.least(other, one).is_some()
+    }
+
+    /// 最少、最多隔多久都说得上。
+    pub fn bounded(&self, one: usize, other: usize) -> bool {
+        self.least(one, other).is_some() && self.least(other, one).is_some()
     }
 
     /// 后一条开头比前一条完的时候至少晚几个钟点。
@@ -583,6 +634,30 @@ impl Timeline {
                 Some((most + own, start))
             })
             .collect();
+        let mut add = |nth: usize, hours: i64, start: usize| {
+            let old = found[nth].map(|(hours, start)| (hours, Reverse(start)));
+            if old.is_none_or(|old| (hours, Reverse(start)) > old) {
+                found[nth] = Some((hours, start));
+            }
+        };
+        // 隔着几个钟头的，拿一串里最靠边的那处来比。
+        let sign = if later { 1 } else { -1 };
+        let mut edges: HashMap<usize, (i64, usize)> = HashMap::new();
+        for &at in starts {
+            if let Some((first, hours)) = self.chains[at] {
+                let one = (hours * sign, at);
+                let edge = edges.entry(first).or_insert(one);
+                *edge = one.min(*edge);
+            }
+        }
+        for (nth, &at) in ends.iter().enumerate() {
+            if let Some((first, hours)) = self.chains[at]
+                && let Some(&(start_hours, start)) = edges.get(&first)
+                && hours * sign > start_hours
+            {
+                add(nth, hours * sign - start_hours, start);
+            }
+        }
         // 再顺着网走。
         let mut webs: BTreeMap<usize, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
         for &at in starts {
@@ -595,12 +670,6 @@ impl Timeline {
                 all.1.push(nth);
             }
         }
-        let mut add = |nth: usize, hours: i64, start: usize| {
-            let old = found[nth].map(|(hours, start)| (hours, Reverse(start)));
-            if old.is_none_or(|old| (hours, Reverse(start)) > old) {
-                found[nth] = Some((hours, start));
-            }
-        };
         for (web, (starts, all)) in webs {
             let web = &self.webs[web];
             // 两两看比整串推一遍还慢的，整串推。

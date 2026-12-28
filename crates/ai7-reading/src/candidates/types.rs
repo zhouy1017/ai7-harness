@@ -6,9 +6,11 @@ use ai7_protocol::{
     ids::{ChapterId, ParagraphId},
     work::archive::{Event, Fact, MentionKey, Place},
 };
+use serde::{Deserialize, Serialize};
 
 /// 一条事实、一件事，或者模型提的一条：在传进来的那张表里的序号。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Item {
     Fact(usize),
     Event(usize),
@@ -42,7 +44,8 @@ pub struct Input<'a> {
 }
 
 /// 照哪条规则对的。先后就是排列的先后。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Rule {
     /// 生死。
     Life,
@@ -71,16 +74,20 @@ pub struct Proposal {
 }
 
 /// 以前出过的一条候选。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Known {
     /// [`Candidate::key`]
     pub key: String,
     /// [`Candidate::ends`]
     pub ends: Vec<String>,
+    /// 已经有了处置。没有变的话，这回不再占批次。
+    pub settled: bool,
 }
 
 /// 排在哪一档。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Tier {
     /// 叙述和叙述对不上。
     Narrated,
@@ -89,24 +96,30 @@ pub enum Tier {
 }
 
 /// 规则排除不了、为什么还留着。核对时照着看。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kept {
     /// 有一头是人物说的、回忆或梦里的，可能是说谎、记错。
     Told,
     /// 书里没写这两处隔了多久，中间可能变过。
     NoTime,
-    /// 两处写的是同一段日子，不是同一刻，中间可能变过。
+    /// 两处写的是同一段日子，不是同一刻，中间可能变过，也可能两样都是。
     LooseTime,
     /// 两个地方可能一个在另一个里面。
     PerhapsInside,
-    /// 书里写过找回来、治好了，但没写在什么时候。
+    /// 书里写过找回来、又有了一件，但没写在什么时候，或者只是人物说的。
     PerhapsRecovered,
-    /// 书里交代过没死（误传、假死），但分不清说的是不是这一回。
+    /// 书里交代过原来没死，但分不清说的是不是这一回。
     PerhapsNotDead,
+    /// 后一处写着死亡，可能只是说那时候他已经不在了。
+    PerhapsDeadAlready,
+    /// 两种说法可能说的是一回事：一种说得更细，换了个叫法，或者两个人其实是一个。
+    PerhapsSame,
 }
 
 /// 一条候选。只说这几处可能说不到一块儿。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Candidate {
     /// 去重键。重算以后不变。
     pub key: String,
@@ -136,26 +149,27 @@ pub struct Candidate {
 }
 
 /// 为什么没能检查。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Reason {
     /// 没写书中时间。
     NoTime,
-    /// 书中时间没认出来。
+    /// 书中时间空着，或者不合写法。
     Unread,
-    /// 年号有重名、干支没写朝代、没有这个闰月这一天：换不准。
+    /// 年号不认得、有重名，没有这个闰月、这一天：换不准。
     Uncertain,
     /// 起止倒了。
     Backwards,
-    /// 原话和换算出来的对不上，先查归一。
-    Mismatch,
     /// 没给出是从哪件事算起。
     NoAnchor,
     /// 有时间，但和要对的那几条不在一条时间线上，或者只写了一头。
     Apart,
     /// 时间没写到哪一天，比不出是不是同时。
     Coarse,
-    /// 说的是什么没认出来；或者说的不是眼下的样子：从前的差事、冒充的身份。
+    /// 规范值空着，或者不合写法；写他死了以后又写到他的，看不出是不是说他还在。
     Value,
+    /// 说的不是眼下的职务：曾任、将任、冒充的。
+    NotNow,
     /// 没给出亲属的另一头是谁。
     NoOther,
     /// 要绕太多条关系，两头放在一起也看不出来。
@@ -164,12 +178,15 @@ pub enum Reason {
     Corrected,
     /// 这一类没有规则。
     NoRule,
+    /// 只有人物嘴里的、回忆里的说法，没有一条叙述可以对。
+    NoNarration,
     /// 模型只给了一头，或者两头是同一处。
     OneEnd,
 }
 
 /// 这几条在这条规则下没能检查。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Unchecked {
     pub rule: Rule,
     pub reason: Reason,
@@ -193,7 +210,7 @@ pub enum Alarm {
 pub struct Report {
     /// 照先核哪条排好。
     pub candidates: Vec<Candidate>,
-    /// 分成几批核，每批是 `candidates` 里连着的一段。
+    /// 分成几批核，每批是 `candidates` 里连着的一段。处置过又没有变的排在最后，不在哪一批里。
     pub batches: Vec<Range<usize>>,
     pub unchecked: Vec<Unchecked>,
     pub alarms: Vec<Alarm>,

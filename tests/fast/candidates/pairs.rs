@@ -14,14 +14,14 @@ fn time(dice: &mut Dice) -> (String, Range) {
     let (month, date) = (dice.between(1, 12), dice.between(1, 28));
     let day = |month: i64, date: i64| ((year - 1930) * 12 + month - 1) * 31 + date;
     match dice.below(3) {
-        0 => (format!("{year}年"), (day(1, 1), day(12, 31))),
+        0 => (year.to_string(), (day(1, 1), day(12, 31))),
         1 => (
-            format!("{year}年{month}月"),
+            format!("{year}-{month:02}"),
             (day(month, 1), day(month, 31)),
         ),
         _ => {
             let at = day(month, date);
-            (format!("{year}年{month}月{date}日"), (at, at))
+            (format!("{year}-{month:02}-{date:02}"), (at, at))
         }
     }
 }
@@ -53,11 +53,11 @@ fn hung(book: &Book, rule: Rule) -> Vec<(Item, Tier)> {
 #[test]
 fn every_lost_thing_in_use_is_found() {
     let states = [
-        "怀表丢了",
-        "怀表丢了",
-        "掏出怀表",
-        "掏出怀表",
-        "怀表找回来了",
+        "怀表|失去",
+        "怀表|失去",
+        "怀表|在手",
+        "怀表|在手",
+        "怀表|失而复得",
     ];
     let (mut some, mut heard) = (0, 0);
     for seed in 1..=3_000 {
@@ -74,7 +74,7 @@ fn every_lost_thing_in_use_is_found() {
         let hung = hung(&book, Rule::Thing);
         let conflict = |lost: Range, used: Range| {
             let back = |one: &&(Item, &str, Range, bool)| {
-                one.3 && one.1 == "怀表找回来了" && touch(one.2, (lost.0, used.1))
+                one.3 && one.1 == "怀表|失而复得" && touch(one.2, (lost.0, used.1))
             };
             lost.1 < used.0 && !all.iter().any(|one| back(&one))
         };
@@ -84,9 +84,9 @@ fn every_lost_thing_in_use_is_found() {
         };
         for (item, value, range, own) in &all {
             let expected = match *value {
-                "掏出怀表" => narrated("丢了").iter().any(|lost| conflict(*lost, *range)),
-                "怀表丢了" if !own => {
-                    narrated("掏出").iter().any(|used| conflict(*range, *used))
+                "怀表|在手" => narrated("失去").iter().any(|lost| conflict(*lost, *range)),
+                "怀表|失去" if !own => {
+                    narrated("在手").iter().any(|used| conflict(*range, *used))
                 }
                 _ => false,
             };
@@ -146,11 +146,11 @@ fn every_pair_of_relatives_is_covered() {
     let words = [
         ("父亲", 1, 2),
         ("女儿", 2, 1),
-        ("叔叔", 3, 4),
+        ("叔父", 3, 4),
         ("侄女", 4, 3),
-        ("舅舅", 5, 6),
+        ("舅父", 5, 6),
         ("外甥女", 6, 5),
-        ("爷爷", 7, 8),
+        ("祖父", 7, 8),
         ("孙女", 8, 7),
         ("妹妹", 9, 10),
         ("哥哥", 10, 9),
@@ -164,7 +164,7 @@ fn every_pair_of_relatives_is_covered() {
         for _ in 0..dice.between(2, 5) {
             let (word, kind, back) = *dice.pick(&words);
             // 甲是男的，乙是女的：男的称呼都写甲。
-            let male = ["父亲", "叔叔", "舅舅", "爷爷", "哥哥"].contains(&word);
+            let male = ["父亲", "叔父", "舅父", "祖父", "哥哥"].contains(&word);
             let (one, other, seen) = if male {
                 ("甲", "乙", kind)
             } else {
