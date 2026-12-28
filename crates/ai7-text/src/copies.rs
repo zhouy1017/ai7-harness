@@ -162,15 +162,7 @@ impl Stream {
     /// 不能让书后两处短引文争走正文的批注。
     fn plausible(&self, key: &[char], rows: &Range<usize>) -> bool {
         let other = &self.text[self.span(rows)];
-        let longest = key.len().max(other.len());
-        if key.len().min(other.len()) * 100 < longest * SIMILAR_PERCENT {
-            return false;
-        }
-        let same: usize = crate::diff::bounded_matches(key, other)
-            .iter()
-            .map(|m| m.2)
-            .sum();
-        same * 100 >= longest * SIMILAR_PERCENT
+        crate::replicas::plausible(key, other)
     }
 
     /// 一枚少见的连续片段作索引。向两端核实到实际段界，另一处是一段或几段

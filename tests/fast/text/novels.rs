@@ -87,6 +87,7 @@ pub(crate) fn each_book(mut test: impl FnMut(&str, &[&str], &[&str], &[Change], 
         "" | "daily" => ("dev", true),
         "dev" => ("dev", false),
         "holdout" => {
+            assert_eq!(std::env::var("AI7_TASK_ID").as_deref(), Ok("T-446"));
             let view = std::env::var("AI7_NOVEL_VIEW")
                 .expect("留出集应经过 run.py algorithm --holdout 登记");
             let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -645,3 +646,5 @@ fn novels_distinguish_copies_from_a_moved_passage() {
         println!("NOVEL copies {label} {checked} {confirmed} {pending}");
     });
 }
+
+mod excerpts;

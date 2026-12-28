@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from admission.check import SAMPLES
 
 BASELINE = "48239281636accd2a4eaeade84c1ef09671cf445"
+FIRST = "c46334c4cd7687389b7870bb1900233dd38a66e8"
 TITLES = ("wujingzi-rulin-waishi", "liue-laocan-youji", "luxun-nahan", "luxun-zhaohua-xishi")
 METRICS = ("ms old new exact partial wrong pending removed missed_delete ghost outside "
            "incomplete added missed_add blank max_new max_old sources_off groups legacy_wrong right_groups off_groups "
@@ -56,25 +57,27 @@ def compile_tools(folder, compare):
     rust = ["rustc", "--edition=2024", "-C", "opt-level=3", *flags]
     suffix = ".exe" if os.name == "nt" else ""
     bins = []
-    for label in (["base", "current"] if compare else ["current"]):
+    for label in (["base", "first", "current"] if compare else ["current"]):
         lib = libraries["ai7_text"]
-        if label == "base":
+        if label != "current":
+            revision = BASELINE if label == "base" else FIRST
+            source = folder / ("src-" + label)
             # 旧版只取文字包源码，依赖、工具链和测量程序完全共用。
             prefix = "crates/ai7-text/src/"
-            buf = sp.check_output(["git", "archive", "--format=zip", BASELINE, "--", prefix])
+            buf = sp.check_output(["git", "archive", "--format=zip", revision, "--", prefix])
             with ZipFile(io.BytesIO(buf)) as z:
                 for name in z.namelist():
                     if not name.startswith(prefix) or not name.endswith(".rs"):
                         continue
-                    path = (folder / name).resolve()
-                    require(path.is_relative_to(folder), "基线源码路径越界")
+                    path = (source / name).resolve()
+                    require(path.is_relative_to(source), "基线源码路径越界")
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(z.read(name))
-            lib = str(folder / "libai7_text.rlib")
+            lib = str(source / "libai7_text.rlib")
             deps = [x for k in ("aho_corasick", "jieba_rs", "similar")
                     for x in ("--extern", k + "=" + libraries[k])]
             sp.run([*rust, "--crate-name", "ai7_text", "--crate-type", "rlib",
-                    *deps, folder / prefix / "lib.rs", "-o", lib], check=True)
+                    *deps, source / prefix / "lib.rs", "-o", lib], check=True)
         if label == "current":
             test = folder / ("answers" + suffix)
             sp.run([*rust, "--test", "--extern", "ai7_text=" + lib,
@@ -182,9 +185,22 @@ def audit(changes):
     return dict(edges, affected=sum(transitions.values()), transitions=transitions)
 
 
+def copy_errors(raw):
+    """按旧段计，拆到几处仍只算一次。重抄错接和真身已删分开。"""
+    links = list(read_links(raw))
+    home = {ids[0]: js for k, flag, ids, js in links if k == 0 and flag == 0}
+    copied = {js[0]: ids for k, flag, ids, js in links if k == 0 and flag == 1}
+    errors = {"deleted": [], "surviving": []}
+    for k, _, ids, js in links:
+        if 1 <= k <= 4:
+            for i in ids:
+                if i in home and any(j not in home[i] and i in copied.get(j, ()) for j in js):
+                    errors["surviving" if home[i] else "deleted"].append(i)
+    return errors
+
+
 def four(folder, bins):
-    scores = []
-    ledgers = []
+    scores, ledgers = [], []
     for exe in bins:
         directory = folder / (exe.stem + "-links")
         directory.mkdir()
@@ -194,15 +210,35 @@ def four(folder, bins):
         require(set(rows) == set(map(str, range(1200))), "四书回放缺轮次")
         scores.append(rows)
         ledgers.append(directory)
-    changed = []
+    old, first, current = scores
+    changed, incremental = [], []
+    copies = {key: {} for key in ("first", "current")}
     for i in range(1200):
-        a, b = [(d / f"{i}.bin").read_bytes() for d in ledgers]
-        if a != b:
-            changed.append({"title": TITLES[i // 300], "seed": i % 300, **difference(a, b)})
-    summary = audit(changed)
-    print(f"四书 1200 轮，{len(changed)} 轮有逐条差异", summary)
+        a, b, c = [(d / f"{i}.bin").read_bytes() for d in ledgers]
+        trial = {"title": TITLES[i // 300], "seed": i % 300}
+        if a != c:
+            changed.append({**trial, **difference(a, c)})
+        if b != c:
+            incremental.append({**trial, **difference(b, c)})
+        for key, raw, row in (("first", b, first[str(i)]), ("current", c, current[str(i)])):
+            if row["copies"]:
+                errors = copy_errors(raw)
+                if any(errors.values()):
+                    copies[key][i] = errors
+    totals = {key: {field: sum(len(row[field]) for row in table.values())
+                    for field in ("deleted", "surviving")} for key, table in copies.items()}
+    require(totals["first"] == {"deleted": 94, "surviving": 80}, "第一阶段重抄错认数与冻结记录不符")
+    summary, second = audit(changed), audit(incremental)
+    print(f"四书 1200 轮对旧版，{len(changed)} 轮有逐条差异", summary)
+    print(f"四书 1200 轮对第一阶段，{len(incremental)} 轮有逐条差异", second)
+    print("四书重抄错认，按原件已删和原件还在的旧段数分别统计", totals)
+    for name, scores in (("第一阶段", first), ("本次", current)):
+        print("四书" + name, {k: sum(v[k] for v in scores.values()) for k in
+                           ("exact", "partial", "wrong", "ghost", "missed_delete",
+                            "pending", "groups", "outside", "incomplete")})
     return {"baseline": BASELINE, "books": TITLES, "changes": changed, "audit": summary,
-            "before": scores[0], "current": scores[1]}
+            "before": old, "current": current, "first_commit": FIRST, "first": first,
+            "incremental": incremental, "second": second, "copy_errors": copies, "copy_totals": totals}
 
 
 def sample(exe, scenario, seed):
@@ -285,5 +321,6 @@ def run(work, level):
         data = four(folder, bins) if level == "four" else performance(bins[0])
         result.write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")
         if level == "four":
-            require(all(data["audit"][k] == 0 for k in ("lost", "new_wrong", "new_incomplete_auto")),
+            require(all(data[stage][k] == 0 for stage in ("audit", "second")
+                        for k in ("lost", "new_wrong", "new_incomplete_auto")),
                     "新增错误或不完整的继承，或漏掉原先找到的真实位置，请逐条核实 four.json")

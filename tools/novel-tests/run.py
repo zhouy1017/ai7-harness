@@ -9,16 +9,41 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/novels"))
-from edition import regular, require, verify_files
+from edition import BASE, FIXTURES, SOURCES, load_books, regular, require, trusted, verify_files
 
-WORK = ROOT / ".runtime/T-446"
+TASK = os.environ.get("AI7_TASK_ID", "T-446")
+require(TASK in {"T-446", "T-450", "T-451", "T-452"}, "请指定公版小说验收任务号")
+WORK = ROOT / ".runtime" / TASK
+
+
+def development_files():
+    """第二阶段不打开留出书和改稿。仍核两份固定清单、目录和开发集的每个文件。"""
+    books = load_books()
+    require({p.name for p in BASE.iterdir()} == {"catalog.json"} | {b + ".txt" for b in books},
+            "底稿目录多件或缺件")
+    for folder in (FIXTURES.parent.parent, FIXTURES.parent, FIXTURES):
+        require(regular(folder) and folder.is_dir(), "改稿目录缺失或为链接")
+    entries = json.loads(trusted(FIXTURES / "sources.json", SOURCES))["files"]
+    require({p.name for p in FIXTURES.iterdir()} == {"sources.json"} | set(books),
+            "改稿目录多件或缺件")
+    for book, meta in books.items():
+        folder = FIXTURES / book
+        require(regular(folder) and folder.is_dir(), "改稿目录缺失或为链接")
+        require({p.name for p in folder.iterdir()} == {"v1.zip", "v2.zip", "v1.jsonl", "v2.jsonl"},
+                "改稿文件多件或缺件")
+        if meta["set"] == "dev":
+            trusted(BASE / (book + ".txt"), meta["sha256"])
+    for file in entries:
+        if books[file["path"].split("/")[0]]["set"] == "dev":
+            trusted(FIXTURES / file["path"], file["sha256"])
+    return books
 
 
 def prepare():
     os.chdir(ROOT)
     sys.dont_write_bytecode = True
     os.environ["CARGO_NET_OFFLINE"] = "true"
-    os.environ["AI7_TASK_ID"] = "T-446"
+    os.environ["AI7_TASK_ID"] = TASK
     os.environ.setdefault("CARGO_BUILD_JOBS", "4")
     require(regular(WORK.parent) and regular(WORK), "任务目录不能是链接")
     for subdir in ["data", "tmp"]:
@@ -28,7 +53,7 @@ def prepare():
     os.environ["AI7_DATA_DIR"] = str(WORK / "data")
     for key in ["TMP", "TMPDIR", "TEMP"]:
         os.environ[key] = str(WORK / "tmp")
-    return verify_files()
+    return verify_files() if TASK == "T-446" else development_files()
 
 
 def clean_version():
@@ -75,6 +100,8 @@ def main():
     args = parser.parse_args()
     if args.holdout and args.level != "algorithm":
         parser.error("仅 algorithm 支持 --holdout")
+    if args.holdout and TASK != "T-446":
+        parser.error("第二阶段不使用第一阶段的留出集")
     books = prepare()
     if args.level in {"performance", "four"}:
         from benchmark import run

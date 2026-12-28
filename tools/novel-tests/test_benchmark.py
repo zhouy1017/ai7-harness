@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "novels"))
-from benchmark import audit, difference
+from benchmark import audit, copy_errors, difference
 
 
 def pack(entries):
@@ -54,6 +54,14 @@ class Difference(unittest.TestCase):
             [(1, 0, [0], [0]), (7, 0, [], [1])],
         )
         self.assertEqual((result["lost"], result["new_wrong"]), (1, 1))
+
+    def test_copy_owners_are_counted_once_per_source_even_after_splitting(self):
+        raw = pack([(0, 0, [0], []), (0, 0, [1], [2]), (0, 0, [2], [3]), (0, 2, [3], []),
+                    (0, 1, [0], [0]), (0, 1, [0], [1]), (0, 1, [1], [4]), (0, 1, [2], [5]),
+                    (0, 1, [3], [6]), (0, 1, [1], [2]),
+                    (3, 1, [0], [0, 1]), (1, 1, [1], [4]), (5, 0, [2], [3, 5]),
+                    (1, 0, [3], [6]), (7, 0, [], [2])])
+        self.assertEqual(copy_errors(raw), {"deleted": [0], "surviving": [1]})
 
     def test_a_blank_follows_its_neighbor(self):
         result = self.check_change(
