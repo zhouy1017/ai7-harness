@@ -3129,7 +3129,8 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-425"
+        "T-425",
+        "T-446"
       ],
       "allowed_write_paths": [
         "crates/ai7-text/**",
@@ -3808,7 +3809,8 @@
         "T-209",
         "T-416",
         "T-439",
-        "T-501"
+        "T-501",
+        "T-446"
       ],
       "allowed_write_paths": [
         "crates/ai7-manuscript/src/returned/**",
@@ -4516,6 +4518,76 @@
       ],
       "acceptance_cmd": "python scripts/validate_dag.py",
       "card_path": "tasks/cards/T-903.md",
+      "status": "pending"
+    },
+    {
+      "id": "T-308",
+      "title": "公版小说底本、两版带错稿与待判计分",
+      "phase": "e_trials",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-001",
+        "T-009",
+        "T-302",
+        "T-303"
+      ],
+      "allowed_write_paths": [
+        ".gitignore",
+        ".gitattributes",
+        "SampleBooks/README.md",
+        "SampleBooks/novels/**",
+        "tests/fixtures09/novels/**",
+        "tools/admission/**",
+        "tools/novels/**"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~189. T-308",
+        "docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md#@9",
+        "docs/0.9/adr/0022-recording-replay-and-evaluation.md#@12,@14,@16",
+        "docs/0.9/research/06-evaluation-and-learning.md#§素材：埋什么,§怎么数",
+        "tests/fixtures09/eval/README.md",
+        "crates/ai7-lab/src/score.rs",
+        "crates/ai7-lab/src/materials.rs",
+        "docs/0.9/verification.md#~Owner 2026-12-28 决定以真实材料为主,~一处植错只计一次"
+      ],
+      "acceptance_cmd": "bash tools/admission/check.sh && python -B tools/novels/check.py && python -B -m unittest discover -s tools/novels",
+      "card_path": "tasks/cards/T-308.md",
+      "status": "in_progress"
+    },
+    {
+      "id": "T-446",
+      "title": "按真实改稿复核段落对应和标记继承",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-308",
+        "T-425",
+        "T-439"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-text/src/**",
+        "crates/ai7-reading/src/returned/**",
+        "tests/fast/text/**",
+        "tests/fast/returned_calc/**",
+        "tools/novel-tests/**"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~190. T-446,~187. T-439",
+        "docs/0.9/research/01-chunking-and-grounding.md#§返稿配对",
+        "docs/0.9/srs/functions-a.md#FR-REV-063,FR-REV-064,FR-REV-066",
+        "tasks/cards/T-425.md",
+        "tasks/cards/T-439.md",
+        "tasks/cards/T-308.md",
+        "tests/fixtures09/text/README.md",
+        "tests/fast/main.rs",
+        "tests/Cargo.toml",
+        "crates/ai7-lab/src/score.rs",
+        "docs/0.9/adr/0012-archive-refresh-rules.md#@2"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
+      "card_path": "tasks/cards/T-446.md",
       "status": "pending"
     }
   ]
