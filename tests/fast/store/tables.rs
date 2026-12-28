@@ -511,6 +511,7 @@ fn what_is_only_added_to_cannot_be_changed_or_taken_away() {
         "proposals",
         "proposal_fates",
         "asked_questions",
+        "archive_corrections",
     ];
     let kept_in_library = [
         "skill_versions",
@@ -1314,6 +1315,21 @@ fn what_does_not_add_up_is_not_written() {
              VALUES ('新', '对话0', '自拟', x'01', 0)",
             &[("0)", "2)"), ("x'01'", "NULL"), ("'对话0'", "'没有'")],
         ),
+        (
+            "INSERT INTO archive_corrections (id, finding, conflict, reason, revokes)
+             VALUES ('新更正', '发现0', NULL, '这是同一个人的两个称呼', NULL)",
+            &[
+                ("'发现0'", "NULL"),
+                ("'发现0'", "'没有'"),
+                ("'这是同一个人的两个称呼'", "NULL"),
+                ("NULL)", "'新更正')"),
+            ],
+        ),
+        (
+            "INSERT INTO archive_corrections (id, finding, conflict, reason, revokes)
+             VALUES ('撤更正', '发现0', '冲突0', '', '更正0')",
+            &[("'冲突0'", "NULL"), ("'冲突0'", "'没有'")],
+        ),
     ];
     const IN_LIBRARY: &[Case] = &[
         (
@@ -1507,4 +1523,84 @@ fn every_version_of_a_habit_is_kept() {
         one::<String>(&library, kept),
         "自拟on 改过的on 改过的off 删了"
     );
+}
+
+/// 档案更正记录只追加：至少指明发现或冲突之一，撤回另写一行，读有效更正时跳过被撤回的。
+#[test]
+fn an_archive_correction_is_append_only_and_can_be_revoked() {
+    let book = open(&BOOK);
+    done(&book, &rows::book(0, "自拟"));
+    done(
+        &book,
+        "INSERT INTO archive_corrections (id, finding, conflict, reason, at)
+             VALUES ('只指发现', '发现0', NULL, '作者有意安排的倒叙', 100);
+         INSERT INTO archive_corrections (id, finding, conflict, reason, at)
+             VALUES ('只指冲突', NULL, '冲突0', '此人先用旧名后改现名', 101);
+         INSERT INTO archive_corrections (id, finding, conflict, reason, revokes, at)
+             VALUES ('撤掉旧条', '发现0', '冲突0', '编辑复核后收回', '更正0', 102);",
+    );
+    let active = "SELECT group_concat(id, ',') FROM (
+        SELECT one.id FROM archive_corrections AS one
+        WHERE one.revokes IS NULL
+            AND NOT EXISTS (SELECT 1 FROM archive_corrections AS later WHERE later.revokes = one.id)
+        ORDER BY one.at, one.seq
+    )";
+    assert_eq!(one::<String>(&book, active), "只指发现,只指冲突");
+    for bad in [
+        "INSERT INTO archive_corrections (id, finding, conflict, reason)
+             VALUES ('都空', NULL, NULL, '理由')",
+        "INSERT INTO archive_corrections (id, finding, conflict, reason, revokes)
+             VALUES ('自撤', '发现0', NULL, '理由', '自撤')",
+        "INSERT INTO archive_corrections (id, finding, conflict, reason)
+             VALUES ('坏发现', '不存在', NULL, '理由')",
+        "INSERT INTO archive_corrections (id, finding, conflict, reason)
+             VALUES ('坏冲突', NULL, '不存在', '理由')",
+        "INSERT INTO archive_corrections (id, mark, reason) VALUES ('空标记', ' ', '理由')",
+        "INSERT INTO archive_corrections (id, finding, reason, revokes)
+             VALUES ('错来源', '发现0', '', '只指冲突')",
+        "INSERT INTO archive_corrections (id, finding, reason, revokes)
+             VALUES ('悬空', '发现0', '', '不存在')",
+        "INSERT INTO archive_corrections (id, finding, conflict, reason, revokes)
+             VALUES ('撤销撤销', '发现0', '冲突0', '', '撤掉旧条')",
+        "INSERT OR REPLACE INTO archive_corrections (id, mark, reason) VALUES ('只指发现', '甲', '覆盖')",
+        "UPDATE archive_corrections SET reason = '改了' WHERE id = '只指发现'",
+        "DELETE FROM archive_corrections WHERE id = '只指发现'",
+    ] {
+        refused(&book, bad);
+    }
+    migrate::check(&book).unwrap();
+}
+
+/// 同一标记上的两项人物决定各自撤销，只记理由的更正不碰人物关系。
+#[test]
+fn a_correction_undo_matches_the_exact_person_decision() {
+    let book = open(&BOOK);
+    done(
+        &book,
+        "INSERT INTO person_links (id, first, second, verdict, decided_by, basis, revokes) VALUES
+        ('同', '甲', '乙', 'same', 'editor', '化名', NULL),
+        ('异', '甲', '乙', 'different', 'editor', '同名', NULL),
+        ('撤同', '甲', '乙', NULL, 'editor', '', '同');
+        INSERT INTO archive_corrections (id, mark, reason, person_link) VALUES
+        ('一', '记', '化名', '同'), ('二', '记', '同名', '异'), ('三', '记', '另有原因', NULL)",
+    );
+    let undo = "INSERT INTO archive_corrections (id, mark, reason, person_link, revokes)
+        VALUES ('撤一', '记', '', '撤同', '一')";
+    refused(&book, &undo.replace("'一'", "'二'"));
+    refused(&book, &undo.replace("'一'", "'三'"));
+    refused(&book, &undo.replace("'撤同'", "NULL"));
+    refused(&book, &undo.replace("'记'", "'别处'"));
+    done(&book, undo);
+    refused(&book, undo);
+    assert_eq!(
+        one::<String>(
+            &book,
+            "SELECT group_concat(id, ',') FROM (
+        SELECT c.id FROM archive_corrections AS c WHERE c.mark = '记' AND c.revokes IS NULL
+        AND NOT EXISTS (SELECT 1 FROM archive_corrections AS u WHERE u.revokes = c.id)
+        ORDER BY c.seq)"
+        ),
+        "二,三"
+    );
+    migrate::check(&book).unwrap();
 }

@@ -739,6 +739,77 @@ fn a_book_from_a_newer_program_is_not_packed() {
     ));
 }
 
+/// 档案更正和只追加撤销随整库包与单书包完整往返，触发器照旧拦改删，另一本书的单书包绝不夹带。
+#[test]
+fn archive_corrections_survive_backup_and_restore_roundtrip() {
+    let fixture = Fixture::new();
+    let book0 = fixture.shelf.book(fixture.books[0]);
+    run(
+        &book0,
+        "INSERT INTO archive_corrections (id, mark, reason, at)
+             VALUES ('更正甲独有', '记0', '甲书独有更正理由', 200);
+         DELETE FROM marks WHERE id = '记0';
+         INSERT INTO archive_corrections (id, finding, conflict, reason, revokes, at)
+             VALUES ('撤回甲更正', '发现0', '冲突0', '撤销说明', '更正0', 201);"
+            .into(),
+    );
+    for scope in [
+        Scope::Library,
+        Scope::Book {
+            book: fixture.books[0],
+        },
+    ] {
+        let package = fixture.package();
+        fixture.write(scope, &package);
+        let into = unpacked(&package);
+        let restored = Connection::open(into.join(format!("books/{}.sqlite", BOOKS[0]))).unwrap();
+        let active: String = one(
+            &restored,
+            "SELECT group_concat(id || ':' || reason, ';') FROM (
+                SELECT one.id, one.reason FROM archive_corrections AS one
+                WHERE one.revokes IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM archive_corrections AS later WHERE later.revokes = one.id)
+                ORDER BY one.at, one.seq
+            )",
+        );
+        assert_eq!(active, "更正甲独有:甲书独有更正理由");
+        assert_eq!(
+            one::<String>(
+                &restored,
+                "SELECT id FROM archive_corrections WHERE mark = '记0'"
+            ),
+            "更正甲独有"
+        );
+        assert_eq!(
+            one::<i64>(&restored, "SELECT count(*) FROM marks WHERE id = '记0'"),
+            0
+        );
+        assert!(
+            restored
+                .execute_batch("UPDATE archive_corrections SET reason = '篡改'")
+                .is_err()
+        );
+        assert!(
+            restored
+                .execute_batch("DELETE FROM archive_corrections")
+                .is_err()
+        );
+    }
+    let other_package = fixture.package();
+    fixture.write(
+        Scope::Book {
+            book: fixture.books[1],
+        },
+        &other_package,
+    );
+    for (name, bytes) in contents(&other_package) {
+        assert!(
+            !holds(&bytes, "甲书独有更正理由"),
+            "{name} 夹带了甲书的档案更正"
+        );
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

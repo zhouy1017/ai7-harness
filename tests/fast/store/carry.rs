@@ -326,12 +326,26 @@ fn what_both_machines_did_is_kept_and_merging_twice_changes_nothing() {
 
     let seen = here.preview(&package);
     assert_eq!(seen.preview.conflicts, 0);
-    let records = seen.preview.lines.iter();
-    let records = records.clone().find(|line| line.what == MergeWhat::Records);
-    let added = records.unwrap().added;
-    // 三个任务、文档草稿、改稿、规范文件和它的一版、资料、技能的启用、规则建议、文档的收起和核对、断言的结论和处置、
-    // 交付包、维护记录、对话、一句话、一个工作文件、一条提议。
-    assert_eq!(added, 20, "不数每一条事实");
+    // 逐类核对，不把每一条事实算成一份档案。
+    for (what, added) in [
+        (MergeWhat::Records, 4),
+        (MergeWhat::Documents, 6),
+        (MergeWhat::Findings, 10),
+        (MergeWhat::Archive, 5),
+        (MergeWhat::Materials, 3), // 规范、规范版本、资料。资料下的块和译文不单数。
+        (MergeWhat::Skills, 1),
+        (MergeWhat::Learning, 1),
+        (MergeWhat::Delivery, 2),
+        (MergeWhat::Talks, 8),
+    ] {
+        let line = seen
+            .preview
+            .lines
+            .iter()
+            .find(|line| line.what == what)
+            .unwrap();
+        assert_eq!(line.added, added, "{what:?}");
+    }
     here.merge(&package, None);
     let (ours, theirs) = (
         contents(&mut here, &book_file()),

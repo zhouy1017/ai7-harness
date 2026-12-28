@@ -214,10 +214,13 @@ fn what_both_machines_changed_is_put_to_the_editor() {
                     "{table}：{said}"
                 );
             }
-            let what = if table == "agreements" {
-                MergeWhat::Rounds
-            } else {
-                MergeWhat::Records
+            let what = match table {
+                "agreements" => MergeWhat::Rounds,
+                "standards" | "materials" | "exemplars" => MergeWhat::Materials,
+                "skill_uses" | "skill_drafts" => MergeWhat::Skills,
+                "rule_suggestions" | "habits" => MergeWhat::Learning,
+                "conversations" | "work_files" => MergeWhat::Talks,
+                _ => panic!("未归类的表 {table}"),
             };
             assert_eq!(conflict.what, what, "{table}");
         }
@@ -491,7 +494,7 @@ fn one_new_line_in_the_book_is_something_new() {
         (
             "结论",
             "INSERT INTO claim_verdicts (id, key, verdict, body, volatility, checked_day, task)
-                 VALUES ('又查', '说法键0', 'supported', '{}', 'slow', 20001, '任务0')",
+                 VALUES ('又查', '说法键0', 'confirmed', '{}', 'slow', 20001, '任务0')",
         ),
         (
             "证据",
@@ -508,7 +511,7 @@ fn one_new_line_in_the_book_is_something_new() {
         ),
         (
             "说了一句话",
-            "INSERT INTO messages (id, conversation, role, body) VALUES ('又说', '对话0', 'steward', '{}')",
+            "INSERT INTO messages (id, conversation, role, body) VALUES ('又说', '对话0', 'ai7', '{}')",
         ),
         (
             "又一条提议",
@@ -519,6 +522,11 @@ fn one_new_line_in_the_book_is_something_new() {
             "一次交付",
             "INSERT INTO delivery_packages (id, final, version, reviewed, digest)
                  SELECT '又交', id, version, 'done', x'01' FROM final_versions",
+        ),
+        (
+            "一条档案更正",
+            "INSERT INTO archive_corrections (id, finding, conflict, reason)
+                 VALUES ('又更正', '发现0', NULL, '作者有意安排')",
         ),
     ];
     for (what, sql) in steps {
@@ -533,5 +541,98 @@ fn one_new_line_in_the_book_is_something_new() {
             rows_of(&there, Some(0), table, &[]),
             "{what}"
         );
+    }
+}
+
+/// 两台电脑各自写下档案更正和撤销：合并按 id 取并集、不出冲突，两边最终看到同一组有效更正。
+#[test]
+fn archive_corrections_and_revocations_merge_across_machines() {
+    let start = at_work().copy();
+    let (mut here, mut there) = (start.copy(), start.copy());
+    here.edit(
+        0,
+        "INSERT INTO archive_corrections (id, mark, reason, person_link, at)
+             VALUES ('这边更正', '已删标记', '两处写的是同一个人', '归并0', 100)",
+    );
+    there.edit(
+        0,
+        "INSERT INTO archive_corrections (id, finding, conflict, reason, at)
+             VALUES ('那边更正', NULL, '冲突0', '此系回忆倒叙', 101);
+         INSERT INTO archive_corrections (id, finding, conflict, reason, revokes, at)
+             VALUES ('那边撤回', '发现0', '冲突0', '复核后撤回', '更正0', 102);",
+    );
+    let (ours, theirs) = (here.backup(Scope::Library), there.backup(Scope::Library));
+    let seen = here.preview(&theirs);
+    assert!(seen.changes);
+    assert_eq!(seen.preview.conflicts, 0);
+    here.merge(&theirs, None);
+    there.merge(&ours, None);
+    assert!(!here.preview(&theirs).changes);
+    assert!(!there.preview(&ours).changes);
+
+    assert_eq!(
+        there.in_book(
+            0,
+            "SELECT p.verdict FROM archive_corrections c
+        JOIN person_links p ON p.id = c.person_link WHERE c.mark = '已删标记'"
+        ),
+        ["same"]
+    );
+    let active = "SELECT one.id || ':' || one.reason FROM archive_corrections AS one
+        WHERE one.revokes IS NULL
+            AND NOT EXISTS (SELECT 1 FROM archive_corrections AS later WHERE later.revokes = one.id)
+        ORDER BY one.at, one.id";
+    let expected = ["这边更正:两处写的是同一个人", "那边更正:此系回忆倒叙"];
+    assert_eq!(here.in_book(0, active), expected);
+    assert_eq!(there.in_book(0, active), expected);
+    assert_eq!(
+        rows_of(&here, Some(0), "archive_corrections", &[]),
+        rows_of(&there, Some(0), "archive_corrections", &[])
+    );
+}
+
+/// 两台都撤销同一决定，撤销历史都保留，两边都不再采用原更正。
+#[test]
+fn concurrent_person_undos_survive_restore_and_merge() {
+    let start = at_work();
+    start.edit(
+        0,
+        "INSERT INTO person_links (id, first, second, verdict, decided_by, basis)
+        VALUES ('两人', '甲', '乙', 'different', 'editor', '同名');
+        INSERT INTO archive_corrections (id, mark, reason, person_link)
+        VALUES ('同名', '旧标记', '同名', '两人')",
+    );
+    let (mut here, there) = (start.copy(), start.copy());
+    for (machine, id) in [(&here, "甲撤"), (&there, "乙撤")] {
+        machine.edit(
+            0,
+            &format!(
+                "INSERT INTO person_links (id, first, second, decided_by, basis, revokes)
+            VALUES ('{id}', '甲', '乙', 'editor', '', '两人');
+            INSERT INTO archive_corrections (id, mark, reason, person_link, revokes)
+            VALUES ('{id}', '旧标记', '', '{id}', '同名')"
+            ),
+        );
+    }
+    let package = there.backup(Scope::Library);
+    here.merge(&package, None);
+    assert!(!here.preview(&package).changes);
+    let package = here.backup(Scope::Book { book: book(0) });
+    let mut restored = Machine::empty();
+    restored
+        .restore(&package, BackupScope::Book { book: book(0) })
+        .unwrap();
+    for machine in [&here, &restored] {
+        assert_eq!(
+            machine.in_book(
+                0,
+                "SELECT c.id FROM archive_corrections c JOIN person_links p
+            ON p.id = c.person_link WHERE c.mark = '旧标记' AND c.revokes = '同名'
+            AND p.revokes = '两人' ORDER BY c.id"
+            ),
+            ["乙撤", "甲撤"]
+        );
+        assert!(machine.in_book(0, "SELECT c.id FROM archive_corrections c WHERE c.mark = '旧标记'
+            AND c.revokes IS NULL AND NOT EXISTS (SELECT 1 FROM archive_corrections u WHERE u.revokes = c.id)").is_empty());
     }
 }

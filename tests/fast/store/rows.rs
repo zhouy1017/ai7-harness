@@ -88,6 +88,8 @@ INSERT INTO person_links (id, first, second, verdict, revealed, decided_by, basi
 INSERT INTO conflicts (key, rule, sides) VALUES ('冲突{n}', 'age', '{text}');
 INSERT INTO conflict_verdicts (id, conflict, verdict, reason, step, model) VALUES
     ('核过{n}', '冲突{n}', 'consistent', '{text}', '{first}', '模型');
+INSERT INTO archive_corrections (id, finding, conflict, reason) VALUES
+    ('更正{n}', '发现{n}', '冲突{n}', '{text}');
 INSERT INTO documents (id, kind, channel) VALUES ('文档{n}', 'editorial_report', 'internal');
 INSERT INTO document_versions (id, document, made_by, title, version, task, model, digest, content) VALUES
     ('文版{n}', '文档{n}', 'ai7', '审稿报告', '版{n}', '{task}', '模型', x'04', '{text}');

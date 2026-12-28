@@ -64,6 +64,7 @@ pub const BOOK: Format = Format {
         "0026_archive" "0027_documents"
         "0031_materials" "0033_document_shelves" "0034_skill_uses_and_suggestions"
         "0037_factcheck" "0038_returned" "0039_delivery" "0040_talks"
+        "0042_archive_corrections"
     },
 };
 

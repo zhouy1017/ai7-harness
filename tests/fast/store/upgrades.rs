@@ -308,6 +308,12 @@ fn upgrading_leaves_everything(source: &Path, before: &Format, format: &Format) 
     old.close().unwrap();
 
     let new = open(&dir, format);
+    if format.kind == BOOK.kind {
+        assert_eq!(
+            one::<i64>(&new, "SELECT count(*) FROM archive_corrections"),
+            0
+        );
+    }
     for ((table, was), (_, now)) in was.iter().zip(contents(&new)) {
         // 旧表上新加的列，原有的行都空着。
         let columns = was.first().map_or(0, Vec::len);
@@ -405,11 +411,27 @@ fn work_goes_on_in_an_upgraded_book() {
          INSERT INTO claim_verdicts (id, key, verdict, body, volatility, checked_day, task)
              VALUES ('结论', '说法键0', 'confirmed', '{}', 'stable', 1, '任务0');
          INSERT INTO conversations (id, title) VALUES ('对话', '自拟');
-         INSERT INTO documents (id, kind, channel, conversation) VALUES ('新文档', 'press', 'external', '对话');",
+         INSERT INTO documents (id, kind, channel, conversation) VALUES ('新文档', 'press', 'external', '对话');
+         INSERT INTO archive_corrections (id, finding, conflict, reason)
+             VALUES ('升后更正', '发现0', '冲突0', '这是同一个人的旧称');
+         INSERT INTO archive_corrections (id, finding, conflict, reason, revokes)
+             VALUES ('升后撤回', '发现0', '冲突0', '', '升后更正');",
     )
     .unwrap();
     let found = "SELECT count(*) FROM material_index WHERE material_index MATCH '\"王 冕\"'";
     assert_eq!(one::<i64>(&new, found), 1);
+    assert_eq!(
+        one::<i64>(&new, "SELECT count(*) FROM archive_corrections"),
+        2
+    );
+    assert!(
+        new.execute_batch("UPDATE archive_corrections SET reason = '改'")
+            .is_err()
+    );
+    assert!(
+        new.execute_batch("DELETE FROM archive_corrections")
+            .is_err()
+    );
     let refused = "INSERT INTO attempts (id, send_key, number, step, process, stage, route, sent)
          VALUES ('再发', '键收到0', 2, '任务0/check-1/read/1', '进程', 'registered', '{}', '[]')";
     assert!(new.execute_batch(refused).is_err());

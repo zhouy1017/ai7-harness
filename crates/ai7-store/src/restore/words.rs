@@ -108,6 +108,11 @@ fn one(
         "work_files" => format!(
             "SELECT '工作文件“' || path || '”：' || content FROM {s}.work_files WHERE id = ?1"
         ),
+        "archive_corrections" => format!(
+            "SELECT CASE WHEN revokes IS NOT NULL THEN '撤销一条档案更正'
+                 ELSE '档案更正：' || reason END
+             FROM {s}.archive_corrections WHERE id = ?1"
+        ),
         _ => return Ok(None),
     };
     let found: Option<Option<String>> = connection
@@ -236,6 +241,12 @@ fn label(table: &str, column: &str) -> (&'static str, Option<&'static str>) {
         ("skill_drafts", "checks" | "seen" | "missing" | "result") => ("检查的结果", None),
         ("conversations", "closed_at") => ("收起的时间", None),
         ("work_files", "tainted") => ("是不是照外来的文字写的", None),
+        ("archive_corrections", "mark") => ("对着哪条标记", None),
+        ("archive_corrections", "person_link") => ("这两个称呼是不是同一个人", None),
+        ("archive_corrections", "finding") => ("对着哪条发现", None),
+        ("archive_corrections", "conflict") => ("对着哪处前后矛盾", None),
+        ("archive_corrections", "reason") => ("理由：", Some("x.reason")),
+        ("archive_corrections", "revokes") => ("撤掉的是哪一条", None),
         (_, "note") => ("备注：", Some("x.note")),
         (_, "topic") => ("主题：", Some("x.topic")),
         (_, "scope") => ("适用范围：", Some("x.scope")),

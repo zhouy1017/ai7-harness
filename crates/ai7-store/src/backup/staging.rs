@@ -298,6 +298,7 @@ pub const BOOK_TABLES: &[&str] = &[
     "proposals",
     "proposal_fates",
     "asked_questions",
+    "archive_corrections",
 ];
 
 /// 包里没有正在做的事：装包时在做的，到了别处都是停下的，要编辑来继续。原来的库不动，照样往下做。

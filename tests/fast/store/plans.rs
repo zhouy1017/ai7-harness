@@ -124,6 +124,13 @@ INSERT INTO proposals (id, conversation, batch, place, quote, becomes)
 INSERT INTO proposal_fates (id, proposal, fate) SELECT 'PF' || i, 'PR' || (i % 50000), 'dropped' FROM n;
 INSERT INTO asked_questions (id, conversation, question, digest, allowed)
     SELECT 'AQ' || i, 'CO' || (i % 1000), '问', ai7_digest(i / 1000), 1 FROM n;
+INSERT INTO archive_corrections (id, mark, finding, conflict, reason, revokes)
+    SELECT 'AC' || i, 'M' || (i % 18000),
+        CASE WHEN i % 3 <> 1 THEN 'F' || (i % 18000) END,
+        CASE WHEN i % 3 <> 0 THEN 'X' || (i % 18000 % 5000) END,
+        '由',
+        CASE WHEN i >= 18000 THEN 'AC' || (i - 18000) END
+    FROM n WHERE i < 20000;
 DROP TABLE n;
 ";
 
@@ -569,6 +576,26 @@ const POINT: &[Query] = &[
     (
         "asked_questions_latest",
         "SELECT allowed FROM asked_questions WHERE conversation = 'CO7' AND digest = x'07' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    // 编辑否定跨章发现写下的更正记录：按发现、按冲突，和列出未撤回的有效更正。
+    (
+        "archive_corrections_by_mark",
+        "SELECT id, reason FROM archive_corrections WHERE mark = 'M6' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "archive_corrections_by_finding",
+        "SELECT id, reason FROM archive_corrections WHERE finding = 'F6' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "archive_corrections_by_conflict",
+        "SELECT id, reason FROM archive_corrections WHERE conflict = 'X7' ORDER BY at DESC, seq DESC LIMIT 1",
+    ),
+    (
+        "archive_corrections_in_order archive_corrections_revoked",
+        "SELECT one.id, one.reason FROM archive_corrections AS one
+         WHERE one.revokes IS NULL AND NOT EXISTS (
+             SELECT 1 FROM archive_corrections AS later WHERE later.revokes = one.id)
+         ORDER BY one.at DESC, one.seq DESC LIMIT 50",
     ),
 ];
 

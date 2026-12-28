@@ -12,7 +12,7 @@ CREATE TABLE claim_verdicts (
     why TEXT CHECK (why IS NULL OR json_type(why) = 'text'),
     -- 哪几条证据、各算几分、怎么合成的（JSON）。
     body TEXT NOT NULL,
-    -- 会不会变：stable 不变、slow 慢慢变、fast 变得快。
+    -- ai7_factcheck::calc::Volatility 的序列化名称：stable 不变、slow 慢慢变、fast 变得快。
     volatility TEXT NOT NULL,
     -- 核查那一天，从 1970-01-01 数第几天；结论管到什么时候，一直管用的空着。
     checked_day INTEGER NOT NULL,
