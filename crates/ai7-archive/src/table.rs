@@ -1,8 +1,11 @@
 //! 人物表：现稿各章条目里的人，照记过的归并决定重算。事实不动。
 //!
 //! 决定记的是档案里的人号。重读以后号换了、两台电脑各给了一个号的，照称呼和身份认回来；认不回来的
-//! （章删了、章里同名的两个分不清）留作一个不露面的记录，带着原来的称呼和身份参加归并：说过“不是”的
-//! 照样挡着，挂在它上面的几章照样连着，同名的新来者不会悄悄合回去。
+//! （章删了、章里同名的两个分不清）留作一个不露面的记录，带着原来的称呼参加归并：
+//!
+//! - 编辑和模型说过的话照样算：“不是”挡着，“同一人”连着；章还在的，“不是”也落到这一章同名的新号上。
+//!   身份和同一场里出现过的人跟着它走，同名的新来者不会悄悄合回去。
+//! - 程序自己的账只替它凭的那一个全名连着：没人说过“同一人”的，按全名拆成几个记录，互不相连。
 //!
 //! 删章以后号给新章接着用、后来又撤销删章的，同一个号在几章里：当同一个人，决定作用到每一处。
 
@@ -20,8 +23,9 @@ use serde::Serialize;
 use crate::{
     Candidate, Chapter, DecidedBy, Fact, Held, Hints, Mention, MentionKey, MergeDecision, Place,
     Reading, Resolution, Verdict, aliases,
-    book::{EntryKind, NewLink, Row, decide, live_entries, rows},
-    merge::{name_of, resolve_reopening},
+    book::{EntryKind, Linked, NewLink, Row, decide, either_way, live_entries, rows, words},
+    merge::{SAME_NAME, name_of, resolve_reopening},
+    names::{NameKind, classify_all, normal_name},
     people::Who,
 };
 
@@ -172,17 +176,28 @@ fn compute(
             .and_then(|(at, others)| Some(at[ghost.who.best(others, true)?]));
         ghosts.push((id, ghost, found));
     }
-    // 看得出是两个人的两个号：同一条里出现过，说过不是同一个，或撤过程序的合并。
+    // 现在算数的话。依据过时的“同一人”当没有；过时的身份揭示照旧把两个人分着。
+    let said = words(
+        decided
+            .iter()
+            .filter(|row| !(row.verdict == Said::Same && row.outdated(text))),
+    );
+    let same = Linked::new(&said);
+    // 看得出是两个人的两个号：说过不是同一个；没人把它们说成一个人的，撤过程序的合并，或同一条里出现过。
     let apart = |one: &str, other: &str| -> Result<bool, ServiceError> {
-        let told = decided.iter().filter(counts).any(|row| {
-            let no = match row.by {
-                SaidBy::Program => row.revoked,
-                _ => matches!(row.verdict, Said::Different | Said::SameFrom),
-            };
-            no && (row.first == one && row.second == other
-                || row.first == other && row.second == one)
-        });
-        Ok(told || met(connection, one, other)?)
+        let pair = either_way(one, other);
+        Ok(match said.get(&pair) {
+            Some(Said::Different | Said::SameFrom) => true,
+            _ if same.holds(one, other) => false,
+            _ => {
+                let undone = decided.iter().any(|row| {
+                    row.by == SaidBy::Program
+                        && row.revoked
+                        && either_way(&row.first, &row.second) == pair
+                });
+                undone || met(connection, one, other)?
+            }
+        })
     };
     // 认到同一处的几个旧号，和那里现在的号、彼此之间有看得出是两个人的，都不认。
     let mut refused = BTreeSet::new();
@@ -201,26 +216,90 @@ fn compute(
     }
     let mut unseen = Vec::new();
     let mut unseen_facts = Vec::new();
+    // 按全名拆开的号：每个记录凭哪个名字。
+    let mut split: HashMap<&str, Vec<(String, MentionKey)>> = HashMap::new();
+    // 认不回来、那一章还在的号：这一章里可能就是它的新记录。
+    let mut shadows: HashMap<&str, Vec<MentionKey>> = HashMap::new();
+    let mut scenes = Vec::new();
     for (number, (id, ghost, found)) in ghosts.into_iter().enumerate() {
-        let key = found
-            .filter(|_| !refused.contains(&number))
-            .unwrap_or_else(|| {
-                let key = MentionKey {
-                    chapter: ghost.chapter,
-                    number: UNSEEN + unseen.len() as u32,
-                };
-                unseen.push(Mention {
-                    key,
-                    names: ghost.names,
-                });
-                // 身份跟着记录走：原来因身份分开的同名人，记录不露面了也还分开。
-                unseen_facts.extend(ghost.facts.into_iter().map(|mut fact| {
+        scenes.push((id, ghost.scene));
+        if let Some(found) = found.filter(|_| !refused.contains(&number)) {
+            keys.insert(id.clone(), vec![found]);
+            continue;
+        }
+        let about = || {
+            decided
+                .iter()
+                .filter(|row| row.first == *id || row.second == *id)
+        };
+        let heard = about().any(|row| !row.revoked && row.by != SaidBy::Program);
+        let whole = said.iter().any(|(pair, &verdict)| {
+            verdict == Said::Same && (pair.0 == id.as_str() || pair.1 == id.as_str())
+        });
+        let kinds = classify_all(ghost.names.iter().map(String::as_str));
+        let mut full: BTreeSet<&str> = kinds
+            .iter()
+            .filter(|one| matches!(one.1, NameKind::Full { sure: true, .. }))
+            .map(|one| *one.0)
+            .collect();
+        full.extend(
+            about()
+                .filter(|row| row.by == SaidBy::Program)
+                .filter_map(|row| row.basis.strip_prefix(SAME_NAME))
+                .filter(|name| ghost.names.iter().any(|one| one == name)),
+        );
+        let parts: Vec<Vec<String>> = match !whole && full.len() > 1 {
+            true => full.iter().map(|&name| vec![name.to_owned()]).collect(),
+            false => vec![ghost.names.clone()],
+        };
+        let mut made = Vec::new();
+        for names in parts {
+            let key = MentionKey {
+                chapter: ghost.chapter,
+                number: UNSEEN + unseen.len() as u32,
+            };
+            made.push((names[0].clone(), key));
+            unseen.push(Mention { key, names });
+            // 身份跟着记录走：原来因身份分开的同名人，记录不露面了也还分开。只因程序的账留下的不带：
+            // 书里已经没有的话不能再把现在的人分开。
+            if heard {
+                unseen_facts.extend(ghost.facts.iter().cloned().map(|mut fact| {
                     fact.mention = key;
                     fact
                 }));
-                key
-            });
-        keys.insert(id.clone(), vec![key]);
+            }
+        }
+        keys.insert(id.clone(), made.iter().map(|one| one.1).collect());
+        if made.len() > 1 {
+            split.insert(id, made);
+        }
+        let called: BTreeSet<String> = ghost.names.iter().map(|one| normal_name(one)).collect();
+        for mention in &mentions {
+            let near = mention.key.chapter == ghost.chapter
+                && mention
+                    .names
+                    .iter()
+                    .any(|one| called.contains(&normal_name(one)));
+            // 和它同一条里出现过的是另一个人。
+            if near && ids[&mention.key] != *id && !met(connection, id, &ids[&mention.key])? {
+                shadows.entry(id).or_default().push(mention.key);
+            }
+        }
+    }
+    // 同一场里出现过的，不露面了也还是两个人。
+    for (id, scene) in scenes {
+        for other in scene {
+            let (Some(mine), Some(theirs)) = (keys.get(id), keys.get(&other)) else {
+                continue;
+            };
+            for &a in mine {
+                for &b in theirs {
+                    if a != b && a.number.max(b.number) >= UNSEEN {
+                        together.push(vec![a, b]);
+                    }
+                }
+            }
+        }
     }
 
     // 同一个号就是同一个人。
@@ -265,8 +344,8 @@ fn compute(
                 !later.revoked
                     && later.by != SaidBy::Program
                     && !later.outdated(text)
-                    && (later.first == row.first && later.second == row.second
-                        || later.first == row.second && later.second == row.first)
+                    && either_way(&later.first, &later.second)
+                        == either_way(&row.first, &row.second)
             })
         };
         if outdated && !row.revoked && !answered() {
@@ -275,19 +354,49 @@ fn compute(
         if outdated && row.verdict == Said::Same {
             continue;
         }
-        // 一个号在几章里的，决定作用到每一处。
-        for &a in first {
-            for &b in second {
+        let decision = |first, second, verdict| MergeDecision {
+            id: row.seq,
+            first,
+            second,
+            verdict,
+            by,
+            basis: row.basis.clone(),
+            revoked: row.revoked,
+        };
+        // 一个号在几章里的，决定作用到每一处；拆开了的号，程序的账只连它凭的那个名字。
+        let side = |id: &str, every: &Vec<MentionKey>| match split.get(id) {
+            Some(parts) if row.by == SaidBy::Program && !row.revoked => {
+                let name = row.basis.strip_prefix(SAME_NAME);
+                let found = parts.iter().filter(|one| Some(&*one.0) == name);
+                found.map(|one| one.1).collect()
+            }
+            _ => every.clone(),
+        };
+        let seconds = side(&row.second, second);
+        for a in side(&row.first, first) {
+            for &b in &seconds {
                 if a != b {
-                    decisions.push(MergeDecision {
-                        id: row.seq,
-                        first: a,
-                        second: b,
-                        verdict,
-                        by,
-                        basis: row.basis.clone(),
-                        revoked: row.revoked,
-                    });
+                    decisions.push(decision(a, b, verdict));
+                }
+            }
+        }
+        // “不是”落到认不回来的号在本章的同名新记录上。
+        let no = match row.by {
+            SaidBy::Program => row.revoked,
+            _ => matches!(row.verdict, Said::Different | Said::SameFrom),
+        };
+        let near = |id: &String| shadows.get(id.as_str()).map_or(&[][..], Vec::as_slice);
+        let (mine, theirs) = (near(&row.first), near(&row.second));
+        if no && !(mine.is_empty() && theirs.is_empty()) {
+            let verdict = match row.by {
+                SaidBy::Program => verdict,
+                _ => Verdict::Different,
+            };
+            for &a in first.iter().chain(mine) {
+                for &b in second.iter().chain(theirs) {
+                    if a != b && (mine.contains(&a) || theirs.contains(&b)) {
+                        decisions.push(decision(a, b, verdict));
+                    }
                 }
             }
         }
@@ -322,29 +431,24 @@ fn compute(
             new.then(|| (first.clone(), second.clone(), one.basis.clone()))
         })
         .collect();
-    let mut table = shown_table(&found, &facts, &by_key, &ids, &hints);
-    table.revealed = revealed(&table, &decided, &keys, text);
+    let (mut table, place) = shown_table(&found, &facts, &by_key, &ids, &hints);
+    table.revealed = revealed(&place, &decided, &keys, text);
     Ok(Computed { table, fresh })
 }
 
 /// 身份揭示只照最后算数的话列：编辑对这两个人有说法的听编辑最后一句，没有的听模型最后一句还作数的。
 /// 说破处改了、删了的不列。
 fn revealed<'t>(
-    table: &Table,
+    place: &HashMap<MentionKey, usize>,
     decided: &[Row],
     keys: &HashMap<String, Vec<MentionKey>>,
     text: impl Fn(&ParagraphId) -> Option<&'t str> + Copy,
 ) -> Vec<Revealed> {
-    let records = table.people.iter().enumerate();
-    let person: HashMap<&str, usize> = records
-        .flat_map(|(at, one)| one.records.iter().map(move |record| (&*record.id, at)))
-        .collect();
-    // 认回来的旧号和那一处现在的号是同一个人。
-    let now: HashMap<MentionKey, usize> = keys
-        .iter()
-        .filter_map(|(id, held)| Some((held[0], *person.get(id.as_str())?)))
-        .collect();
-    let of = |id: &str| now.get(&keys.get(id)?[0]).copied();
+    // 不露面的记录归在它所在的那个人身上：记揭示的那一章删了，人还在，揭示就还在。
+    let of = |id: &str| {
+        let mut held = keys.get(id)?.iter();
+        held.find_map(|key| place.get(key).copied())
+    };
     let mut said: BTreeMap<(usize, usize), &Row> = BTreeMap::new();
     for row in decided {
         let unsaid = row.by == SaidBy::Editor && row.verdict == Said::Unsure;
@@ -375,17 +479,18 @@ fn revealed<'t>(
         .collect()
 }
 
-/// 拿掉不露面的记录，换回人号。
+/// 拿掉不露面的记录，换回人号。另外交出每个记录（连同不露面的）归在表里第几个人。
 fn shown_table(
     found: &Resolution,
     facts: &[Fact],
     mentions: &HashMap<MentionKey, Mention>,
     ids: &BTreeMap<MentionKey, String>,
     hints: &Hints,
-) -> Table {
+) -> (Table, HashMap<MentionKey, usize>) {
     let mut people = Vec::new();
     // 归并结果里的序号换成表里的序号。
     let mut place = HashMap::new();
+    let mut homes = HashMap::new();
     for (at, person) in found.people.iter().enumerate() {
         let members: Vec<&Mention> = person
             .mentions
@@ -396,6 +501,7 @@ fn shown_table(
             continue;
         }
         place.insert(at, people.len());
+        homes.extend(person.mentions.iter().map(|&key| (key, people.len())));
         let records = members
             .iter()
             .map(|one| Record {
@@ -447,11 +553,12 @@ fn shown_table(
             })
         })
         .collect();
-    Table {
+    let table = Table {
         people,
         candidates,
         revealed: Vec::new(),
-    }
+    };
+    (table, homes)
 }
 
 /// 现在各章没有的一个号，最后一次出现时的样子。
@@ -460,6 +567,8 @@ struct Ghost {
     names: Vec<String>,
     facts: Vec<Fact>,
     who: Who,
+    /// 在那一条里和它同一场出现过的号。
+    scene: Vec<String>,
 }
 
 fn last_seen(connection: &Connection, person: &str) -> Result<Option<Ghost>, ServiceError> {
@@ -535,7 +644,23 @@ fn last_seen(connection: &Connection, person: &str) -> Result<Option<Ghost>, Ser
         return Ok(None);
     };
     Who::crowd(&mut all);
+    let mut events = connection
+        .prepare_cached("SELECT who FROM events WHERE entry = ?1")
+        .map_err(unreadable)?;
+    let events = events
+        .query_map([&entry], |row| row.get::<_, String>(0))
+        .map_err(unreadable)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(unreadable)?;
+    let mut scene = BTreeSet::new();
+    for who in events {
+        let who: Vec<String> = serde_json::from_str(&who).unwrap_or_default();
+        if who.iter().any(|one| one == person) {
+            scene.extend(who.into_iter().filter(|one| one != person));
+        }
+    }
     Ok(Some(Ghost {
+        scene: scene.into_iter().collect(),
         chapter,
         names,
         who: all.swap_remove(at),

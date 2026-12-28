@@ -3,8 +3,8 @@
 use std::fs;
 
 use ai7_archive::{
-    Attribute, EntryKind, Layer, NewEntry, Reading, Reveal, Thread, chapter_inputs,
-    chapter_question, entries, names, read_chapter_answer,
+    Attribute, BookTime, EntryKind, Event, Layer, MentionKey, NewEntry, Reading, Reveal, Thread,
+    chapter_inputs, chapter_question, entries, names, read_chapter_answer,
 };
 
 use super::{Book, Draft, ids, reading};
@@ -203,5 +203,38 @@ fn a_new_person_name_thread_or_reveal_is_a_change() {
     });
     assert!(save(105, threaded.clone()), "泄底");
     assert!(!save(106, threaded));
+    book.done();
+}
+
+#[test]
+fn an_event_with_other_people_another_place_or_another_time_is_a_change() {
+    let book = Book::new();
+    let draft = Draft::new(&["甲。"]);
+    let live = ids(std::slice::from_ref(&draft));
+    let happened = |who: u32, place: &str, when: &str| {
+        let mut entry = book.entry(draft.id, &[&["沈知远"], &["墨生"]]);
+        entry.events.push(Event {
+            gist: "自拟".to_owned(),
+            who: vec![MentionKey {
+                chapter: draft.id,
+                number: who,
+            }],
+            place: Some(place.to_owned()),
+            time: BookTime {
+                text: Some(when.to_owned()),
+                from: None,
+                to: None,
+            },
+            at: None,
+        });
+        entry
+    };
+    // 人号沿用上一条的：同一章里同样的称呼。
+    let save = |at, entry| book.save(at, &live, entry).changed;
+    save(100, happened(1, "城里", "春天"));
+    assert!(!save(101, happened(1, "城里", "春天")));
+    assert!(save(102, happened(2, "城里", "春天")), "人");
+    assert!(save(103, happened(2, "乡下", "春天")), "地点");
+    assert!(save(104, happened(2, "乡下", "秋天")), "时间");
     book.done();
 }

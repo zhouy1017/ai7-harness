@@ -26,12 +26,14 @@ const HONORIFICS: &[&str] = &[
     "藩台", "臬台", "制台", "镇台", "押司",
 ];
 
-/// 按职业和身份叫人的泛称，归并时和称谓一样看。只列像“姓加名”、末字又不在 [`GENERIC_ENDS`] 里的。
-/// 它们不是称谓，改动碰到不算碰到关键词。
+/// 按职业、身份、年纪叫人的泛称，归并时和称谓一样看。列像“姓加名”、末字又不在 [`GENERIC_ENDS`] 里的，和
+/// 词典里不是一个现成词也要这样看的。它们不是称谓，改动碰到不算碰到关键词。
 #[rustfmt::skip]
 const CALLINGS: &[&str] = &[
     "和尚", "师太", "居士", "方丈", "童生", "公差", "强盗", "管家", "房东", "门房", "门卫",
-    "司机", "司令", "单身汉", "方士",
+    "司机", "司令", "单身汉", "方士", "掌柜的", "老板娘", "老汉", "老头", "警察", "女人", "男人",
+    "孩子", "老人", "小伙子", "丫头", "丫鬟", "年轻人", "那人", "众人", "老者", "少年", "道士",
+    "店主", "店小二", "伙计", "老伴", "婆婆", "船夫", "车夫", "士兵", "媒婆", "厨子",
 ];
 
 /// 以这些字收尾的像泛称（“车夫”“杭州人”），也可能真是名字（“周树人”）：程序不自己合，只列候选。
@@ -138,6 +140,20 @@ pub(crate) fn is_accidental(text: &str, hit: TextRange) -> bool {
         })
 }
 
+/// 整个是词典里的一个现成词。
+pub(crate) fn worded(text: &str) -> bool {
+    text.chars().count() > 1 && DICTIONARY.words(text).len() == 1
+}
+
+/// “老张”“大张”这样排行加姓的叫法。词典认得，可是叫的是某一个人。
+pub(crate) fn is_ranked_surname(name: &str) -> bool {
+    let mut chars = name.chars();
+    let (Some(rank), Some(surname), None) = (chars.next(), chars.next(), chars.next()) else {
+        return false;
+    };
+    "大小老阿".contains(rank) && SURNAMES.contains(surname)
+}
+
 /// 称呼属于哪一类。看全书的用 [`classify_all`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NameKind<'a> {
@@ -217,8 +233,6 @@ fn classify(name: &str) -> NameKind<'_> {
     }
     let office = given.chars().count() == 1 && OFFICES.contains(given);
     let ranked = given.chars().all(|c| RANKS.contains(c));
-    // 整个是词典里的一个词。
-    let worded = |text: &str| text.chars().count() > 1 && DICTIONARY.words(text).len() == 1;
     let post = given.ends_with(|c| POST_ENDS.contains(c)) && worded(given);
     if is_title(given) || office || ranked || post {
         return NameKind::Titled { surname };

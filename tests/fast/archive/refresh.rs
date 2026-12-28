@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use ai7_archive::{
     AgeBasis, Attribute, Baselines, BookTime, ChapterGrade, Conclusion, ConclusionKind, EntryKind,
     Fact, Fate, Freshness, Layer, Level, ListChange, MentionKey, Now, Plan, Report, Stance,
-    Structured, UpdateAnswer, assess, changed_inputs, chapter_list_input, due, for_model, lexicon,
-    plan_update, settle_update, unplaced,
+    Structured, UpdateAnswer, UpdateQuestion, assess, changed_inputs, chapter_inputs,
+    chapter_list_input, due, for_model, lexicon, plan_update, settle_update, unplaced,
 };
 use ai7_protocol::{
     ids::{ChapterId, ParagraphId},
@@ -88,12 +88,15 @@ fn a_rename_brings_back_what_quoted_or_used_the_name() {
         &report.conclusions,
         &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
+        &BTreeMap::new(),
     );
-    let ask = plan.ask.unwrap();
-    assert_eq!(ask.changes.len(), 1, "只发改过的那一段的旧文新文");
-    assert_eq!(ask.changes[0].before.as_deref(), Some("沈知远今年十七岁。"));
-    assert_eq!(ask.items.len(), 2);
-    assert_eq!(ask.items[0].cited, [before[0].paragraphs[0].0]);
+    assert_eq!(plan.ask.len(), 2, "发现一张，全书判断一张");
+    for ask in &plan.ask {
+        assert_eq!(ask.changes.len(), 1, "只发改过的那一段的旧文新文");
+        assert_eq!(ask.changes[0].before.as_deref(), Some("沈知远今年十七岁。"));
+        assert_eq!(ask.items.len(), 1);
+    }
+    assert_eq!(plan.ask[0].items[0].cited, [before[0].paragraphs[0].0]);
 }
 
 #[test]
@@ -114,10 +117,14 @@ fn swapped_chapters_are_asked_with_their_order_and_no_text() {
         &report.conclusions,
         &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
+        &BTreeMap::new(),
     );
-    let ask = plan.ask.unwrap();
-    assert!(ask.changes.is_empty());
-    assert!(ask.items.iter().any(|one| one.key == 3));
+    assert!(plan.ask.iter().all(|one| one.changes.is_empty()));
+    let ask = plan
+        .ask
+        .iter()
+        .find(|one| one.items.iter().any(|item| item.key == 3));
+    let ask = ask.unwrap();
     let moved: Vec<(u32, u32)> = ask
         .order
         .iter()
@@ -140,8 +147,9 @@ fn nothing_changed_or_only_paragraphs_moved_asks_nothing() {
             &report.conclusions,
             &Baselines::all(&borrowed(&before)),
             &borrowed(&after),
+            &BTreeMap::new(),
         );
-        assert_eq!(plan.ask, None, "没有正文、没有章序就不去问");
+        assert!(plan.ask.is_empty(), "没有正文、没有章序就不去问");
     }
 }
 
@@ -162,14 +170,9 @@ fn a_repeated_line_added_elsewhere_is_what_gets_sent() {
         &report.conclusions,
         &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
+        &BTreeMap::new(),
     );
-    assert!(
-        plan.ask
-            .unwrap()
-            .changes
-            .iter()
-            .any(|one| one.paragraph == id)
-    );
+    assert!(sent(&plan).contains(&id));
 }
 
 #[test]
@@ -224,27 +227,28 @@ fn a_void_conclusion_starts_over_and_missing_answers_are_not_agreement() {
         &report.conclusions,
         &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
+        &BTreeMap::new(),
     );
     assert!(plan.redo.contains(&1), "作废的从头问");
-    let asked = plan.ask.iter().flat_map(|one| &one.items);
-    assert!(
-        asked
-            .map(|one| one.key)
-            .all(|key| !plan.redo.contains(&key))
-    );
+    assert!(asked(&plan).iter().all(|key| !plan.redo.contains(key)));
 
     let mut after = before.clone();
     after[0].paragraphs[0].1 = "沈知远今年十九岁。".to_owned();
     let report = judge(&before, &after, &conclusions, &[]);
-    let ask = plan_update(
+    let asks = plan_update(
         &conclusions,
         &texts(),
         &report.conclusions,
         &Baselines::all(&borrowed(&before)),
         &borrowed(&after),
+        &BTreeMap::new(),
     )
-    .ask
-    .unwrap();
+    .ask;
+    // 发现和全书判断各一张。
+    let settle = |said: &[UpdateAnswer]| {
+        let all = asks.iter().flat_map(|one| settle_update(one, said));
+        all.collect::<BTreeMap<_, _>>()
+    };
     let answer = |key, stance, evidence| UpdateAnswer {
         key,
         stance,
@@ -252,7 +256,7 @@ fn a_void_conclusion_starts_over_and_missing_answers_are_not_agreement() {
     };
     let fresh = after[0].paragraphs[0].0;
     let said = [answer(2, Stance::Keep, Vec::new())];
-    let found: BTreeMap<_, _> = settle_update(&ask, &said).into_iter().collect();
+    let found = settle(&said);
     assert_eq!(
         found[&2],
         Stance::Insufficient,
@@ -260,7 +264,7 @@ fn a_void_conclusion_starts_over_and_missing_answers_are_not_agreement() {
     );
     assert_eq!(found[&4], Stance::Insufficient, "漏答的");
     let said = [answer(2, Stance::Keep, vec![fresh])];
-    assert_eq!(settle_update(&ask, &said)[0], (2, Stance::Keep));
+    assert_eq!(settle(&said)[&2], Stance::Keep);
 }
 
 #[test]
@@ -497,7 +501,20 @@ fn planned(
         conclusions,
         false,
     );
-    plan_update(conclusions, &texts(), &report.conclusions, before, &after)
+    plan_update(
+        conclusions,
+        &texts(),
+        &report.conclusions,
+        before,
+        &after,
+        &BTreeMap::new(),
+    )
+}
+
+/// 只有一张问题。
+fn one(plan: &Plan) -> &UpdateQuestion {
+    assert_eq!(plan.ask.len(), 1, "{plan:?}");
+    &plan.ask[0]
 }
 
 fn asked(plan: &Plan) -> Vec<u64> {
@@ -586,7 +603,10 @@ fn a_chapter_split_in_two_is_told_even_though_no_word_changed() {
         before: None,
         after: Some(2),
     };
-    assert_eq!(plan.ask.unwrap().listed, [added], "带上新增的那一章");
+    assert!(
+        plan.ask.iter().all(|one| one.listed == [added]),
+        "带上新增的那一章"
+    );
 }
 
 #[test]
@@ -641,5 +661,197 @@ fn a_conclusion_whose_facts_changed_is_marked_for_review() {
         let plan = planned(&Baselines::all(&was), &after, &conclusions, (&old, &new));
         assert_eq!(plan.review, [1, 2], "{unrelated} {plan:?}");
         assert!(asked(&plan).is_empty() && plan.keep.is_empty());
+    }
+}
+
+#[test]
+fn a_heading_level_changed_alone_does_not_leave_the_judgment_as_it_was() {
+    let before: Vec<Draft> = (0..20).map(|_| Draft::new(&["甲。", "乙。"])).collect();
+    let judgment = [Conclusion::new(1, ConclusionKind::Judgment)];
+    let was = borrowed(&before);
+    let mut now = borrowed(&before);
+    now[0].level = 2;
+    let report = assess(
+        &Baselines::all(&was),
+        &now,
+        &lexicon(&[]),
+        &[],
+        &BTreeMap::new(),
+        (&[], &[]),
+        &judgment,
+        false,
+    );
+    let plan = plan_update(
+        &judgment,
+        &texts(),
+        &report.conclusions,
+        &Baselines::all(&was),
+        &now,
+        &BTreeMap::new(),
+    );
+    assert!(plan.keep.is_empty(), "{plan:?}");
+    assert_eq!(plan.review, [1]);
+}
+
+#[test]
+fn the_book_layer_is_updated_from_its_own_starting_text() {
+    let before = book();
+    let mut updated = before.clone();
+    updated[0].paragraphs[0].1 = "沈知远今年十九岁。".to_owned();
+    let mut after = updated.clone();
+    after[1].paragraphs[1].1 = "他沿着河走了很久，直到天色黑下来，才想起要回去。".to_owned();
+    let mut layer = Conclusion::new(1, ConclusionKind::BookLayer);
+    layer.paragraphs = vec![before[0].paragraphs[0].0];
+    let (was, mid) = (borrowed(&before), borrowed(&updated));
+    let mut baselines = Baselines::all(&was);
+    baselines.updated = &mid;
+    let plan = planned(&baselines, &after, &[layer], (&[], &[]));
+    let id = before[0].paragraphs[0].0;
+    assert!(sent(&plan).contains(&id), "{plan:?}");
+    let ask = one(&plan);
+    assert_eq!(ask.items[0].cited, [id]);
+    assert_eq!(ask.items[0].text, "旧结论1", "问的时候带着旧结论的话");
+    let said = [UpdateAnswer {
+        key: 1,
+        stance: Stance::Keep,
+        evidence: Vec::new(),
+    }];
+    assert_eq!(settle_update(ask, &said), [(1, Stance::Insufficient)]);
+}
+
+#[test]
+fn a_word_already_written_somewhere_the_changes_do_not_show_is_reviewed() {
+    let mut before = book();
+    before[3]
+        .paragraphs
+        .push((ParagraphId::random(), "柜子里有一把铜锁。".to_owned()));
+    let mut after = before.clone();
+    after[0].paragraphs[1].1 = "他沿着河走了很久，直到天色黑下来，才想起要回去。".to_owned();
+    let mut entry = Conclusion::new(1, ConclusionKind::ChapterEntry);
+    entry.chapters = vec![before[0].id];
+    entry.not_found = vec!["铜锁".to_owned()];
+    let was = borrowed(&before);
+    let plan = planned(&Baselines::all(&was), &after, &[entry], (&[], &[]));
+    assert_eq!(plan.review, [1], "{plan:?}");
+    assert!(asked(&plan).is_empty());
+}
+
+#[test]
+fn what_reading_a_chapter_saw_is_all_decisive() {
+    let held = Book::new();
+    let mut draft = Draft::new(&["甲。", "乙。"]);
+    let mut entry = held.entry(draft.id, &[]);
+    entry.inputs = chapter_inputs(&draft.chapter());
+    assert!(
+        entry
+            .inputs
+            .iter()
+            .all(|one| one.weight == Weight::Decisive)
+    );
+    let saved = held.save(100, &[draft.id], entry);
+    draft.paragraphs[1].1 = "丙。".to_owned();
+    let mut now = Now::default();
+    for (id, text) in &draft.paragraphs {
+        now.set(InputKind::Paragraph, id.to_string(), text_digest(text));
+    }
+    let reader = held.store.read().unwrap();
+    assert_eq!(
+        changed_inputs(&reader, &saved.id, &now).unwrap(),
+        [(InputKind::Paragraph, draft.paragraphs[1].0.to_string())]
+    );
+    drop(reader);
+    held.done();
+}
+
+#[test]
+fn each_layer_is_asked_with_its_own_order_of_chapters() {
+    let before: Vec<Draft> = (0..8).map(|_| Draft::new(&["甲。"])).collect();
+    // 第一稿对调第 3、6 章，全书层更新到这一稿；现稿再对调第 6、8 位。全书判断还停在最初的稿。
+    let mut updated = before.clone();
+    updated.swap(2, 5);
+    let mut after = updated.clone();
+    after.swap(5, 7);
+    let conclusions = [
+        Conclusion::new(1, ConclusionKind::BookLayer),
+        Conclusion::new(2, ConclusionKind::Judgment),
+    ];
+    let (was, mid, now) = (borrowed(&before), borrowed(&updated), borrowed(&after));
+    let mut baselines = Baselines::all(&was);
+    baselines.updated = &mid;
+    baselines.layer_updated = &mid;
+    let report = assess(
+        &baselines,
+        &now,
+        &lexicon(&[]),
+        &[],
+        &BTreeMap::new(),
+        (&[], &[]),
+        &conclusions,
+        false,
+    );
+    let plan = planned(&baselines, &after, &conclusions, (&[], &[]));
+    assert_eq!(plan.ask.len(), 2, "{plan:?}");
+    for (ask, judged) in plan.ask.iter().zip(&report.conclusions) {
+        assert_eq!(ask.items.len(), 1);
+        assert_eq!(ask.items[0].key, judged.key);
+        let mut order = judged.order.clone();
+        order.sort_by_key(|one| one.after);
+        assert_eq!(ask.order, order, "{}", judged.key);
+    }
+}
+
+#[test]
+fn facts_that_changed_because_of_a_merge_reach_the_old_conclusion() {
+    let draft = book().remove(0);
+    let chapters = borrowed(std::slice::from_ref(&draft));
+    let mut entry = Conclusion::new(1, ConclusionKind::ChapterEntry);
+    entry.chapters = vec![draft.id];
+    let conclusions = [entry];
+    let report = judge(
+        std::slice::from_ref(&draft),
+        std::slice::from_ref(&draft),
+        &conclusions,
+        &[],
+    );
+    let planned = |changed: &[(InputKind, &str)]| {
+        let changed = changed
+            .iter()
+            .map(|one| (one.0, one.1.to_owned()))
+            .collect();
+        plan_update(
+            &conclusions,
+            &texts(),
+            &report.conclusions,
+            &Baselines::all(&chapters),
+            &chapters,
+            &BTreeMap::from([(1, changed)]),
+        )
+    };
+    // 正文段落的改动由分级判，判了照旧的照旧。
+    assert_eq!(planned(&[(InputKind::Paragraph, "段")]).keep, [1]);
+    for kind in [InputKind::Person, InputKind::Fact, InputKind::Result] {
+        assert_eq!(planned(&[(kind, "沈知远")]).review, [1], "{kind:?}");
+    }
+
+    // 要更新的也一样：问题里带不出新旧事实。
+    let mut after = draft.clone();
+    after.paragraphs[0].1 = "沈知远回来了。".to_owned();
+    let report = judge(
+        std::slice::from_ref(&draft),
+        std::slice::from_ref(&after),
+        &conclusions,
+        &[],
+    );
+    let after = borrowed(std::slice::from_ref(&after));
+    for (kind, reviewed) in [(InputKind::Paragraph, false), (InputKind::Person, true)] {
+        let plan = plan_update(
+            &conclusions,
+            &texts(),
+            &report.conclusions,
+            &Baselines::all(&chapters),
+            &after,
+            &BTreeMap::from([(1, vec![(kind, "沈知远".to_owned())])]),
+        );
+        assert_eq!(plan.review.contains(&1), reviewed, "{kind:?} {plan:?}");
     }
 }

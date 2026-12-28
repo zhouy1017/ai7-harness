@@ -1,8 +1,11 @@
 //! 归并的账：删章、重读、两台电脑、时钟往回拨、身份揭示，和归并里归这里的几样。
 
+use std::collections::BTreeMap;
+
 use ai7_archive::{
-    AgeBasis, Attribute, BookTime, Fact, Layer, Mention, MentionKey, MergeGroup, NewEntry, Now,
-    Why, apply_merge, changed_inputs, merge_question, read_merge_answer, resolve, revoke,
+    AgeBasis, Attribute, Baselines, BookTime, Conclusion, ConclusionKind, Fact, Layer, Mention,
+    MentionKey, MergeGroup, NewEntry, Now, Why, apply_merge, assess, changed_inputs, lexicon,
+    merge_question, plan_update, read_merge_answer, resolve, revoke,
 };
 use ai7_protocol::{
     ids::{ChapterId, ParagraphId},
@@ -553,7 +556,33 @@ fn a_merge_changes_what_is_known_about_a_name_and_old_conclusions_notice() {
     assert!(changed().is_empty());
     book.link(110, &people[0], &people[1], Verdict::Same);
     assert_eq!(changed(), [(InputKind::Person, "沈知远".to_owned())]);
+    assert_eq!(reviewed(&chapters, changed()), [1]);
     book.done();
+}
+
+/// 稿子一个字没改，一条全书判断的输入表里这几样变了：排更新时哪几条待复核。
+fn reviewed(chapters: &[Draft], changed: Vec<(InputKind, String)>) -> Vec<u64> {
+    let book = borrowed(chapters);
+    let conclusions = [Conclusion::new(1, ConclusionKind::Judgment)];
+    let report = assess(
+        &Baselines::all(&book),
+        &book,
+        &lexicon(&[]),
+        &[],
+        &BTreeMap::new(),
+        (&[], &[]),
+        &conclusions,
+        false,
+    );
+    plan_update(
+        &conclusions,
+        &BTreeMap::new(),
+        &report.conclusions,
+        &Baselines::all(&book),
+        &book,
+        &BTreeMap::from([(1, changed)]),
+    )
+    .review
 }
 
 /// 每章各读一个人，交出各自的号。
@@ -629,18 +658,12 @@ fn a_title_or_a_pronoun_does_not_hand_an_id_to_someone_else() {
 
 #[test]
 fn a_namesake_whose_identity_says_otherwise_gets_a_new_id() {
-    let born = |book: &Book, chapter, year: &str| {
-        let mut entry = book.entry(chapter, &[&["张伟"]]);
-        let mut fact = said(1, chapter, Attribute::Birth, year);
-        fact.normalized = Some(year.to_owned());
-        entry.facts.push(fact);
-        entry
-    };
+    // 同一章换了人：靠称呼也对不上来区分，不靠身份和生年。
     let book = Book::new();
     let chapters = drafts(1);
     let live = ids(&chapters);
-    let first = book.save(100, &live, born(&book, chapters[0].id, "1900"));
-    let second = book.save(110, &live, born(&book, chapters[0].id, "1950"));
+    let first = book.save(100, &live, book.entry(chapters[0].id, &[&["张伟", "先生"]]));
+    let second = book.save(110, &live, book.entry(chapters[0].id, &[&["李强", "先生"]]));
     assert_ne!(first.people[&1], second.people[&1], "同一章换了人");
     book.done();
 
@@ -1012,6 +1035,8 @@ fn taking_namesakes_apart_changes_what_is_known_about_the_name() {
         }
         assert_eq!(book.table(&chapters).get().people.len(), 2);
         assert_ne!(digest(), merged, "{editor}");
+        let apart = vec![(InputKind::Person, "张伟".to_owned())];
+        assert_eq!(reviewed(&chapters, apart), [1]);
         book.done();
     }
 }

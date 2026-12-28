@@ -2,6 +2,7 @@
 
 mod book;
 mod merging;
+mod rechecked;
 mod refresh;
 
 use std::sync::Arc;

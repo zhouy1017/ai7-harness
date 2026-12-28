@@ -401,7 +401,8 @@ fn digest_of(entry: &NewEntry, people: &BTreeMap<u32, String>) -> Digest {
 
 /// 给这一章里的人定号。
 ///
-/// 先和本章上一条配对，配不上的再去删掉的章里找：删过一章以后，重读别的章不会两头打平、号号都换。
+/// 先和本章上一条配对，配不上的再去删掉的章里找：删过一章以后，重读别的章不会两头打平、号号都换。删掉的
+/// 章里几个号并列、编辑早说过是同一个人的，取最后出现的。
 fn numbered(
     write: &Write<'_>,
     live: &[ChapterId],
@@ -442,7 +443,7 @@ fn numbered(
         }
     }
     Who::crowd(&mut mine);
-    let paired = pair_up(&mine, &after, true);
+    let paired = pair_up(&mine, &after, true, |_, _| false);
     let mut found: Vec<Option<String>> = paired
         .into_iter()
         .map(|at| at.map(|at| ids[at].clone()))
@@ -464,7 +465,17 @@ fn numbered(
     }
     let left: Vec<usize> = (0..after.len()).filter(|&at| found[at].is_none()).collect();
     let others: Vec<Who> = left.iter().map(|&at| after[at].clone()).collect();
-    for (&at, old) in left.iter().zip(pair_up(&gone, &others, false)) {
+    let mut seen = Vec::new();
+    for (id, who) in ids.into_iter().zip(gone) {
+        seen.push((last_read(write, &id)?, id, who));
+    }
+    seen.sort_by_key(|one| one.0);
+    let (ids, gone): (Vec<String>, Vec<Who>) = seen.into_iter().map(|one| (one.1, one.2)).unzip();
+    let decided = rows(write)?;
+    let by_editor = decided.iter().filter(|row| row.by == SaidBy::Editor);
+    let same = Linked::new(&words(by_editor));
+    let paired = pair_up(&gone, &others, false, |a, b| same.holds(&ids[a], &ids[b]));
+    for (&at, old) in left.iter().zip(paired) {
         found[at] = old.map(|old| ids[old].clone());
     }
 
@@ -479,6 +490,18 @@ fn numbered(
         }
     }
     Ok(people)
+}
+
+/// 一个号最后一次出现在哪一条：时刻和先后。
+fn last_read(connection: &Connection, person: &str) -> Result<(i64, i64), ServiceError> {
+    connection
+        .query_row(
+            "SELECT e.at, e.seq FROM archive_people p JOIN archive_entries e ON e.id = p.entry
+             WHERE p.person = ?1 ORDER BY e.at DESC, e.seq DESC LIMIT 1",
+            [person],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(unreadable)
 }
 
 /// 每一种、每一章现在用的那一条。
@@ -932,6 +955,64 @@ pub(crate) fn rows(connection: &Connection) -> Result<Vec<Row>, ServiceError> {
         });
     }
     Ok(all)
+}
+
+/// 两个号，小的在前。
+pub(crate) fn either_way<'a>(one: &'a str, other: &'a str) -> (&'a str, &'a str) {
+    (one.min(other), one.max(other))
+}
+
+/// 每一对号现在算数的那句话：编辑的最后一句（“拿不准”当没说过）；编辑没说的听模型的，说过“不是”的一直
+/// 算，别的以最后一句为准。`said` 按说的先后，过时的话由调用方先滤掉。
+pub(crate) fn words<'r>(said: impl Iterator<Item = &'r Row>) -> BTreeMap<(&'r str, &'r str), Said> {
+    let mut held: BTreeMap<(&str, &str), (SaidBy, Said)> = BTreeMap::new();
+    for row in said.filter(|row| !row.revoked && row.by != SaidBy::Program) {
+        if row.by == SaidBy::Editor && row.verdict == Said::Unsure {
+            continue;
+        }
+        let word = held
+            .entry(either_way(&row.first, &row.second))
+            .or_insert((row.by, row.verdict));
+        let newer = match row.by {
+            SaidBy::Editor => true,
+            _ => word.0 != SaidBy::Editor && word.1 != Said::Different,
+        };
+        if newer {
+            *word = (row.by, row.verdict);
+        }
+    }
+    held.into_iter().map(|(pair, one)| (pair, one.1)).collect()
+}
+
+/// 靠“同一人”连在一起的号。
+pub(crate) struct Linked<'r>(HashMap<&'r str, &'r str>);
+
+impl<'r> Linked<'r> {
+    pub(crate) fn new(words: &BTreeMap<(&'r str, &'r str), Said>) -> Self {
+        let mut held = Self(HashMap::new());
+        let same = words.iter().filter(|one| *one.1 == Said::Same);
+        for (&(first, second), _) in same {
+            let (first, second) = (held.root(first), held.root(second));
+            if first != second {
+                held.0.insert(first, second);
+            }
+        }
+        held
+    }
+
+    fn root<'a>(&self, mut id: &'a str) -> &'a str
+    where
+        'r: 'a,
+    {
+        while let Some(&next) = self.0.get(id) {
+            id = next;
+        }
+        id
+    }
+
+    pub(crate) fn holds(&self, one: &str, other: &str) -> bool {
+        self.root(one) == self.root(other)
+    }
 }
 
 // ---- 输入表 ----

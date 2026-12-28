@@ -9,7 +9,7 @@ use ai7_protocol::{
     ids::{ChapterId, ParagraphId},
     work::{
         archive::{DecidedBy, Verdict},
-        inputs::{Input, Seen, Weight},
+        inputs::{Input, InputKind, Seen, Weight},
     },
 };
 use ai7_runtime::gate::text_digest;
@@ -561,7 +561,7 @@ pub struct ListChange {
 }
 
 /// 只发旧结论、改动段落的旧文新文、增删了哪几章和挪动前后的章序，不发没改的正文。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UpdateQuestion {
     pub items: Vec<UpdateItem>,
     pub changes: Vec<ParagraphChange>,
@@ -571,11 +571,12 @@ pub struct UpdateQuestion {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
-    /// 没有可问的就不问。
-    pub ask: Option<UpdateQuestion>,
+    /// 一层一张：章条目和发现、全书层、全书判断各自从自己的起点算，改动和章序不混在一起。没有可问的那层
+    /// 没有；都没有就不问。
+    pub ask: Vec<UpdateQuestion>,
     /// 照旧。
     pub keep: Vec<u64>,
-    /// 凭的事实变了，或要更新却挑不出可发的改动：标待复核。
+    /// 凭的事实或别的输入变了，或要更新却挑不出可发的改动：标待复核。
     pub review: Vec<u64>,
     /// 自己已经作废的，从头问。
     pub redo: Vec<u64>,
@@ -605,6 +606,10 @@ struct Since<'t> {
     /// 改了字的和换了章的，按现稿先后，删掉的跟在后面。
     changes: Vec<Change>,
     listed: Vec<ListChange>,
+    /// 层级没变、还是那几段那些字的章，至多章内换了先后。
+    still: BTreeSet<ChapterId>,
+    /// 全书的章一个不多一个不少，而且都在 `still` 里。
+    all_still: bool,
 }
 
 fn since<'t>(before: &[Chapter<'t>], after: &[Chapter<'t>]) -> Since<'t> {
@@ -647,21 +652,43 @@ fn since<'t>(before: &[Chapter<'t>], after: &[Chapter<'t>]) -> Since<'t> {
         })
         .filter(|one| one.before.is_none() || one.after.is_none())
         .collect();
+    let held = |book: &[Chapter<'t>]| {
+        let chapters = book.iter().map(|one| {
+            let paragraphs = one.paragraphs.iter();
+            let mut paragraphs: Vec<(ParagraphId, &str)> =
+                paragraphs.map(|one| (one.id, one.text)).collect();
+            paragraphs.sort_unstable();
+            (one.id, (one.level, paragraphs))
+        });
+        chapters.collect::<BTreeMap<_, _>>()
+    };
+    let (was, is) = (held(before), held(after));
+    let still: BTreeSet<ChapterId> = is
+        .iter()
+        .filter(|(id, one)| was.get(id) == Some(one))
+        .map(|one| *one.0)
+        .collect();
     Since {
         old,
         changes,
         listed,
+        all_still: still.len() == is.len() && was.len() == is.len(),
+        still,
     }
 }
 
 /// `judged` 是 [`assess`](crate::assess) 给的去留，`texts` 是各条旧结论的话。`baselines` 和判去留时用的是
 /// 同一份：每一种结论的改动从它那一层的起点算。
+///
+/// `changed` 是各条旧结论整份输入表里变了的决定性输入（[`changed_inputs`](crate::changed_inputs) 的结果，按
+/// `key`）。正文段落的改动由 [`assess`](crate::assess) 判过了；别的变了而问题里带不出来的，标待复核。
 pub fn plan_update(
     conclusions: &[Conclusion],
     texts: &BTreeMap<u64, String>,
     judged: &[Judged],
     baselines: &Baselines,
     after: &[Chapter],
+    changed: &BTreeMap<u64, Vec<(InputKind, String)>>,
 ) -> Plan {
     let entries = since(baselines.updated, after);
     let layer = since(baselines.layer_updated, after);
@@ -669,27 +696,34 @@ pub fn plan_update(
     let now = placed(after);
 
     let mut plan = Plan {
-        ask: None,
+        ask: Vec::new(),
         keep: Vec::new(),
         review: Vec::new(),
         redo: Vec::new(),
     };
-    let mut items = Vec::new();
-    let mut changes: Vec<ParagraphChange> = Vec::new();
-    let mut listed: Vec<ListChange> = Vec::new();
-    let mut order: Vec<ChapterOrder> = Vec::new();
+    // 章一级、全书层、全书判断。
+    let mut asks: [UpdateQuestion; 3] = Default::default();
     for judged in judged {
         let Some(one) = conclusions.iter().find(|one| one.key == judged.key) else {
             continue;
         };
+        let moved = changed.get(&one.key).map(Vec::as_slice).unwrap_or_default();
+        // 除了正文段落和 `carried` 以外还有别的输入变了。
+        let beyond = |carried: &[InputKind]| {
+            let mut kinds = moved.iter().map(|one| one.0);
+            kinds.any(|kind| kind != InputKind::Paragraph && !carried.contains(&kind))
+        };
         match judged.fate {
+            Fate::Keep if beyond(&[]) => plan.review.push(one.key),
             Fate::Keep => plan.keep.push(one.key),
             Fate::Redo => plan.redo.push(one.key),
             Fate::Update => {
-                let (base, whole) = match one.kind {
-                    ConclusionKind::ChapterEntry | ConclusionKind::Finding => (&entries, false),
-                    ConclusionKind::BookLayer => (&layer, true),
-                    ConclusionKind::Judgment => (&judgment, true),
+                let (base, whole, ask) = match one.kind {
+                    ConclusionKind::ChapterEntry | ConclusionKind::Finding => {
+                        (&entries, false, &mut asks[0])
+                    }
+                    ConclusionKind::BookLayer => (&layer, true, &mut asks[1]),
+                    ConclusionKind::Judgment => (&judgment, true, &mut asks[2]),
                 };
                 let because = |reason| judged.reasons.contains(&reason);
                 let mut chapters: BTreeSet<ChapterId> = one.chapters.iter().copied().collect();
@@ -720,42 +754,54 @@ pub fn plan_update(
                     && (because(Reason::ChapterList) || because(Reason::ChapterRemoved))
                     && !base.listed.is_empty();
 
-                // 事实变了的，问题里带不出新旧事实，模型答维持不能算核过。
-                if because(Reason::FactChanged) || found && !scope.iter().any(|one| has(one)) {
+                // 问题里带得出的：章序和章节清单，改动里写着的那个词。
+                let carried: &[InputKind] = match found {
+                    true => &[InputKind::ChapterList, InputKind::NotFound],
+                    false => &[InputKind::ChapterList],
+                };
+                // 事实变了的，问题里带不出新旧事实，模型答维持不能算核过；别的结果、标准这些也一样。
+                if because(Reason::FactChanged)
+                    || beyond(carried)
+                    || found && !scope.iter().any(|one| has(one))
+                {
                     plan.review.push(one.key);
                     continue;
                 }
                 if scope.is_empty() && !relisted && judged.order.is_empty() {
-                    // 只有同一章里挪了段的算照旧。
+                    // 只有同一章里挪了段的算照旧：和这一层的起点比，相关各章的段落、文字和层级都没变。
                     let moved = |reason: &Reason| {
                         matches!(reason, Reason::ChapterChanged | Reason::TextChanged)
                     };
-                    match judged.reasons.iter().all(moved) {
+                    let shuffled = match whole {
+                        true => base.all_still,
+                        false => chapters.iter().all(|id| base.still.contains(id)),
+                    };
+                    match shuffled && judged.reasons.iter().all(moved) {
                         true => plan.keep.push(one.key),
                         false => plan.review.push(one.key),
                     }
                     continue;
                 }
                 for change in scope {
-                    if !changes.contains(&change.said) {
-                        changes.push(change.said.clone());
+                    if !ask.changes.contains(&change.said) {
+                        ask.changes.push(change.said.clone());
                     }
                 }
                 if relisted {
                     for change in &base.listed {
-                        if !listed.contains(change) {
-                            listed.push(*change);
+                        if !ask.listed.contains(change) {
+                            ask.listed.push(*change);
                         }
                     }
                 }
                 for moved in &judged.order {
-                    if !order.iter().any(|one| one.chapter == moved.chapter) {
-                        order.push(*moved);
+                    if !ask.order.iter().any(|one| one.chapter == moved.chapter) {
+                        ask.order.push(*moved);
                     }
                 }
                 let text = |id: &ParagraphId| base.old.get(id).map(|one| one.1);
                 let cited = one.paragraphs.iter().copied();
-                items.push(UpdateItem {
+                ask.items.push(UpdateItem {
                     key: one.key,
                     text: texts.get(&one.key).cloned().unwrap_or_default(),
                     chapters: if whole {
@@ -770,14 +816,11 @@ pub fn plan_update(
             }
         }
     }
-    if !items.is_empty() {
-        order.sort_by_key(|one| one.after);
-        plan.ask = Some(UpdateQuestion {
-            items,
-            changes,
-            listed,
-            order,
-        });
+    for mut ask in asks {
+        if !ask.items.is_empty() {
+            ask.order.sort_by_key(|one| one.after);
+            plan.ask.push(ask);
+        }
     }
     plan
 }

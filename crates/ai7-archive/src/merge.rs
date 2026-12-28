@@ -20,6 +20,9 @@ use crate::{
     tuning::MAX_SAME_SURNAME,
 };
 
+/// 程序记账时写的依据，后面跟着凭的那个全名。
+pub(crate) const SAME_NAME: &str = "全名相同：";
+
 /// 记录在 `mentions` 里的序号对，小的在前。
 type Pair = (usize, usize);
 type Pairs = BTreeSet<Pair>;
@@ -246,7 +249,7 @@ pub(crate) fn resolve_reopening(
                 second: mentions[other].key,
                 verdict: Verdict::Same,
                 by: DecidedBy::Program,
-                basis: format!("全名相同：{name}"),
+                basis: format!("{SAME_NAME}{name}"),
                 revoked: false,
             });
         }
