@@ -108,6 +108,37 @@ enum Mark {
     New(usize),
 }
 
+/// 新写的修订和记号用的号：从原件里最大的往上排。原件自己有用到大号的，遇上了绕开。
+pub(super) struct Ids {
+    next: u64,
+    taken: HashSet<u64>,
+}
+
+impl Ids {
+    /// 批注另有一套号，不算。
+    pub(super) fn after<'x>(parts: impl Iterator<Item = &'x Part>) -> Self {
+        let mut taken = HashSet::new();
+        for part in parts {
+            part.root.walk(&mut |one| {
+                if !one.name.starts_with("w:comment") {
+                    taken.extend(one.attr("w:id").and_then(|id| id.parse::<u64>().ok()));
+                }
+            });
+        }
+        let small = taken.iter().filter(|&&id| id < 0x1000_0000);
+        let next = small.max().map_or(1, |id| id + 1);
+        Self { next, taken }
+    }
+
+    fn fresh(&mut self) -> u64 {
+        while self.taken.contains(&self.next) {
+            self.next += 1;
+        }
+        self.next += 1;
+        self.next - 1
+    }
+}
+
 pub(super) struct Writer<'w, 'a, 'x> {
     book: &'w Book<'a>,
     leaves: &'w Leaves<'x>,
@@ -115,7 +146,7 @@ pub(super) struct Writer<'w, 'a, 'x> {
     sources: &'w [Option<Source<'x>>],
     elements: &'w [(&'x El, (bool, bool))],
     how: How<'w>,
-    next_id: u64,
+    ids: Ids,
     pub copies: Copies,
     /// 哪几层外壳写过了。只能有一处的，合上以后不再开。
     opened: HashSet<u32>,
@@ -137,7 +168,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         sources: &'w [Option<Source<'x>>],
         elements: &'w [(&'x El, (bool, bool))],
         how: How<'w>,
-        (next_id, copies): (u64, Copies),
+        (ids, copies): (Ids, Copies),
     ) -> Self {
         let mut out = Self {
             book,
@@ -146,7 +177,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             sources,
             elements,
             how,
-            next_id,
+            ids,
             copies,
             opened: HashSet::new(),
             recorded: HashSet::new(),
@@ -221,13 +252,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         Some((at, self.leaves.leaves.get(at as usize)?, copy))
     }
 
-    fn id(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id - 1
-    }
-
     fn revision(&mut self, prefix: &str, tag: &str, signer: u32) -> Result<String, Failed> {
-        let id = self.id();
+        let id = self.ids.fresh();
         let signer = &self.marks.signers[signer as usize];
         let mut open = format!(
             "<{prefix}{tag} {prefix}id=\"{id}\" {prefix}author=\"{}\"",
@@ -436,7 +462,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                             open = format!("<{prefix}sdt><{prefix}sdtContent>");
                         }
                         Shell::Revision { .. } if !first => {
-                            open = renumber(&open, prefix, self.id());
+                            open = renumber(&open, prefix, self.ids.fresh());
                         }
                         _ => {}
                     }
@@ -996,11 +1022,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         copy: bool,
         xml: String,
     ) -> Result<String, Failed> {
-        let next = &mut self.next_id;
-        let mut id = || {
-            *next += 1;
-            *next - 1
-        };
+        let ids = &mut self.ids;
+        let mut id = || ids.fresh();
         self.copies.written(part, leaf, copy, xml, &mut id)
     }
 
@@ -1023,11 +1046,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                     moves: false,
                     ..self.how
                 };
-                let next = &mut self.next_id;
-                let mut id = || {
-                    *next += 1;
-                    *next - 1
-                };
+                let ids = &mut self.ids;
+                let mut id = || ids.fresh();
                 let xml = whole(part, old, how)?;
                 let inner = xml
                     .strip_prefix(part.open_tag(old))

@@ -3,11 +3,14 @@
 //!
 //! 段落里的字归 [`write`](super::write) 管；这里跳过它重写的段落。
 
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use super::{
     Failed,
-    leaves::{is_deletion, is_insertion},
+    leaves::{comment_mark, is_deletion, is_insertion},
     xml::{El, Part, Patches},
 };
 
@@ -24,11 +27,17 @@ pub(super) struct How<'a> {
     pub deleted: Option<bool>,
     /// 这几条批注的起止和引用拿掉。
     pub dropped: &'a HashSet<String>,
+    /// 文本框里的批注，编辑新加的回复各是几号：紧跟着原批注的起、止、引用放。
+    pub replies: &'a HashMap<String, Vec<u32>>,
 }
 
 impl How<'_> {
     pub(super) fn idle(&self) -> bool {
-        self.revisions.is_none() && self.records && self.moves && self.dropped.is_empty()
+        self.revisions.is_none()
+            && self.records
+            && self.moves
+            && self.dropped.is_empty()
+            && self.replies.is_empty()
     }
 }
 
@@ -58,6 +67,51 @@ fn row_goes(row: &El, accept: bool) -> bool {
             .is_some_and(|one| one.child(tag).is_some())
 }
 
+/// 装字的 run：正文的，或者公式自己的。
+pub(super) fn is_run(name: &str) -> bool {
+    matches!(name, "w:r" | "m:r")
+}
+
+/// 文本框、公式里的这一个批注记号，后面该跟着的回复的。引用占着一个 `run` 的，回复的各占一个
+/// 一样的：公式里的是公式的 run，不能写成正文的。
+fn answers(part: &Part, mark: &El, run: Option<&El>, how: How<'_>) -> String {
+    let replies = mark.attr("w:id").and_then(|id| how.replies.get(id));
+    let name = part.raw_name(mark);
+    let prefix = &name[..name.find(':').map_or(0, |at| at + 1)];
+    let one = |id: &u32| alone(part, run, &format!("<{name} {prefix}id=\"{id}\"/>"));
+    replies.into_iter().flatten().map(one).collect()
+}
+
+/// 套上和 `run` 一样的一层，只装这一个记号。
+fn alone(part: &Part, run: Option<&El>, mark: &str) -> String {
+    match run {
+        Some(run) => format!("{}{mark}</{}>", part.open_tag(run), part.raw_name(run)),
+        None => mark.to_string(),
+    }
+}
+
+/// 框里的一处修订整个不要了，套在里面的批注记号留下：不然起止还在、引用没了，批注就打不开了。
+fn left(part: &Part, gone: &El, how: How<'_>) -> String {
+    fn walk(part: &Part, element: &El, run: Option<&El>, how: How<'_>, out: &mut String) {
+        for one in &element.kids {
+            let run = run.or(is_run(&one.name).then_some(one));
+            let dropped = |id| how.dropped.contains(id);
+            if comment_mark(&one.name) && !one.attr("w:id").is_some_and(dropped) {
+                let run = run.filter(|_| one.name == "w:commentReference");
+                *out += &alone(part, run, part.slice(one.range()));
+                *out += &answers(part, one, run, how);
+            }
+            walk(part, one, run, how, out);
+        }
+    }
+    let mut out = String::new();
+    // 套着整段的，段落以外没有地方放。
+    if !gone.has("w:p") {
+        walk(part, gone, None, how, &mut out);
+    }
+    out
+}
+
 /// `element` 下面要改的。`owned` 是整个重写了的段落（按开头记）。
 pub(super) fn flatten(
     part: &Part,
@@ -77,12 +131,17 @@ pub(super) fn flatten(
         if name == "w:p" && owned.contains(&one.start) {
             continue;
         }
-        if matches!(
-            name,
-            "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference"
-        ) {
+        if comment_mark(name) {
             if one.attr("w:id").is_some_and(|id| how.dropped.contains(id)) {
                 patches.replace(one.range(), "");
+                continue;
+            }
+            let run = name == "w:commentReference" && is_run(&element.name);
+            let run = run.then_some(element);
+            let answers = answers(part, one, run, how);
+            if !answers.is_empty() {
+                // run 里不能再套 run：回复的排在引用占着的那个 run 后面。
+                patches.insert(run.unwrap_or(one).end, answers);
             }
             continue;
         }
@@ -108,7 +167,11 @@ pub(super) fn flatten(
             let emptied =
                 name == "w:tbl" && rows.peek().is_some() && rows.all(|row| row_goes(row, accept));
             if emptied || row_goes(one, accept) || revision && insertion != accept {
-                patches.replace(one.range(), "");
+                let left = match revision {
+                    true => left(part, one, how),
+                    false => String::new(),
+                };
+                patches.replace(one.range(), left);
                 removed.push(one.range());
                 continue;
             }

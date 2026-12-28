@@ -1690,7 +1690,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast word_export:: && cargo run --locked -p ai7-docx --example word_wps -- self-test",
       "card_path": "tasks/cards/T-226.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-227",
@@ -2376,7 +2376,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-marks findings:: && cargo test --locked -p ai7-tests --test fast findings::",
       "card_path": "tasks/cards/T-410.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-411",
@@ -2710,7 +2710,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/review",
       "card_path": "tasks/cards/T-421.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-422",
@@ -3089,7 +3089,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading windows:: && cargo test --locked -p ai7-tests --test fast windows::",
       "card_path": "tasks/cards/T-443.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-444",
@@ -3535,6 +3535,7 @@
       ],
       "read_only_refs": [
         "governance/assumptions.md#~186. T-526",
+        "governance/assumptions.md#~188. T-526",
         "docs/0.9/srs/functions-b.md#§F-REF-04",
         "docs/0.9/research/11-gaps.md#§资料库提取文字,§夹带指令",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
@@ -3564,7 +3565,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-library translate:: && cargo test --locked -p ai7-library tables:: && cargo test --locked -p ai7-tests --test fast library_calc::",
       "card_path": "tasks/cards/T-527.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-522",
@@ -3962,7 +3963,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-model cli:: && cargo test --locked -p ai7-tests --test fast cli_track::",
       "card_path": "tasks/cards/T-559.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-550",

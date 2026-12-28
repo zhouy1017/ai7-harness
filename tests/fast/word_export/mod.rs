@@ -2,6 +2,7 @@
 
 mod again;
 mod book;
+mod boxes;
 mod edits;
 pub mod library;
 pub mod make;

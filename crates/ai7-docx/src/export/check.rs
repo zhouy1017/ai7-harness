@@ -3,14 +3,20 @@
 //! 该是什么直接从交进来的稿件和标记算，不看改写时排的先后；写出来的重新解析一遍，
 //! 字再和导入的读法逐字对过。
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use ai7_text::{diff, fingerprint, utf16_len};
 
 use super::{
     BlockedWhy, Failed,
     compose::{Book, rank},
-    leaves::{End, Kind, Leaves, Reading, Role, is_deletion, is_insertion, kept, model_key},
+    flatten::is_run,
+    leaves::{
+        End, Kind, Leaves, Reading, Role, comment_mark, is_deletion, is_insertion, kept, model_key,
+    },
     marks::{Marks, Placed},
     plan::characters,
     xml::El,
@@ -46,6 +52,26 @@ struct Fixed {
     print: Option<u128>,
 }
 
+/// 一条批注套在文本框这类拆不开的元素里面的记号。
+#[derive(Default)]
+struct Boxed {
+    /// 起、止、引用照先后各是一个字。兼容写法的两份连着。
+    shape: String,
+    /// 在几个元素里。
+    count: usize,
+    /// 这个元素占不占锚点：占的，它在不在书稿里看得出来。
+    anchored: bool,
+    print: Option<u128>,
+}
+
+impl Boxed {
+    /// 每一份里都是一套：起、止、引用，或者只有引用。
+    fn whole(&self) -> bool {
+        let left = self.shape.replace("起止引", "").replace('引', "");
+        left.is_empty() && !self.shape.is_empty()
+    }
+}
+
 /// 照一种读法读出来的整份稿件。没有字也没有图和注号的段不算。
 #[derive(Default)]
 pub(super) struct Stream {
@@ -54,8 +80,14 @@ pub(super) struct Stream {
     lines: Vec<Line>,
     fixed: Vec<Fixed>,
     comments: HashMap<String, [Spot; 3]>,
+    /// 文本框、图形里面的批注。段落里看不见它们。
+    boxed: HashMap<String, Boxed>,
     /// 每一个注号和图，不管这种读法里还在不在：作者插的、作者删的，和它的指纹。
     pub(super) all: Vec<(bool, bool, Option<u128>)>,
+    /// 每一个注号和图在哪个元素里，用那个元素里的头一个记。文本框和图可以在同一个图形里。
+    pub(super) shapes: Vec<u32>,
+    /// 每一个注号和图连着里面的字是什么样子：一样的两个，互相换了也看不出来。
+    pub(super) looks: Vec<u128>,
 }
 
 /// 公式和图形里面写了什么：长得一样的两个，靠它分开。
@@ -70,6 +102,48 @@ fn print(element: &El) -> Option<u128> {
         }
     });
     (!revised).then(|| fingerprint(&words))
+}
+
+/// 一个注号、图、公式连着它的样子写了什么，编号不算。同一张图，大小、裁剪不同的是两样东西。
+fn look(element: &El) -> u128 {
+    // 这些每个都不同，不管样子。批注、书签的号要算：指着的是两样东西。
+    const IDS: [&str; 6] = [
+        "paraId",
+        "textId",
+        "anchorId",
+        "editId",
+        "relativeHeight",
+        "gfxdata",
+    ];
+    fn local(name: &str) -> &str {
+        name.rsplit(':').next().unwrap_or(name)
+    }
+    fn write(element: &El, out: &mut String) {
+        let kind = local(&element.name);
+        let numbered = matches!(kind, "docPr" | "cNvPr") || element.name.starts_with("v:");
+        out.push('<');
+        out.push_str(&element.name);
+        for (name, value) in &element.attrs {
+            let short = local(name);
+            let revision = kind == "ins" || kind == "del" || kind.ends_with("Change");
+            let skipped = match short {
+                "id" | "name" => numbered && !name.starts_with("r:") || revision,
+                "spid" | "ObjectID" | "ShapeID" => true,
+                _ => short.starts_with("rsid") || IDS.contains(&short),
+            };
+            if !skipped {
+                out.push_str(&format!(" {name}={}:{value}", value.len()));
+            }
+        }
+        out.push_str(&format!(">{}:{}", element.text.len(), element.text));
+        for one in &element.kids {
+            write(one, out);
+        }
+        out.push('/');
+    }
+    let mut out = String::new();
+    write(element, &mut out);
+    fingerprint(&out)
 }
 
 pub(super) type Elements<'a> = [(&'a El, (bool, bool))];
@@ -118,6 +192,7 @@ impl Stream {
                 outer,
                 End::Real,
             )?;
+            let mut shape = (u32::MAX, 0);
             for tok in &leaves.toks {
                 let Some(leaf) = leaves.leaves.get(tok.leaf as usize) else {
                     continue;
@@ -128,6 +203,13 @@ impl Stream {
                         let key = keys.next().unwrap_or_default();
                         let print = key.starts_with("o:").then(|| print(leaf.el));
                         let print = print.unwrap_or_default();
+                        if shape.0 != tok.leaf {
+                            shape = (tok.leaf, out.all.len() as u32);
+                        }
+                        out.shapes.push(shape.1);
+                        // 作者插的、删的，和别的不是一回事。
+                        let revised = u128::from(leaf.inserted) | u128::from(leaf.deleted) << 1;
+                        out.looks.push(look(leaf.el) ^ revised);
                         out.all.push((leaf.inserted, leaf.deleted, print));
                         if kept(view, leaf.inserted, leaf.deleted) {
                             let at = out.text.len();
@@ -147,6 +229,13 @@ impl Stream {
                 turn += 1;
                 (spot.count, spot.at, spot.turn) = (spot.count + 1, out.text.len(), turn);
             }
+            if !comments.is_empty() {
+                for leaf in &leaves.leaves {
+                    let toks = &leaves.toks[leaf.toks.start as usize..leaf.toks.end as usize];
+                    let anchored = toks.iter().any(|tok| matches!(tok.kind, Kind::Anchor(_)));
+                    out.inside(leaf.el, anchored);
+                }
+            }
             let mark = paragraph.mark;
             if (out.text.len(), out.fixed.len()) != size {
                 let inserted = view == View::Original && mark.inserted.is_some();
@@ -164,6 +253,49 @@ impl Stream {
             out.end(document, at, fixed, before);
         }
         Ok(out)
+    }
+
+    /// 一个拆不开的元素里面有哪几条批注。
+    fn inside(&mut self, element: &El, anchored: bool) {
+        let mut found: Vec<(&str, char)> = Vec::new();
+        for one in &element.kids {
+            one.walk(&mut |one| {
+                let kind = match one.name.as_str() {
+                    "w:commentRangeStart" => '起',
+                    "w:commentRangeEnd" => '止',
+                    _ => '引',
+                };
+                if comment_mark(&one.name) {
+                    found.push((one.attr("w:id").unwrap_or_default(), kind));
+                }
+            });
+        }
+        let mut here = HashSet::new();
+        for (id, kind) in found {
+            let boxed = self.boxed.entry(id.to_string()).or_default();
+            boxed.shape.push(kind);
+            if here.insert(id) {
+                boxed.count += 1;
+                boxed.anchored = anchored;
+                boxed.print = print(element);
+            }
+        }
+    }
+
+    /// 原件的批注里，整套都在一个文本框里的，和记号不成一套的（一处也没有的也算）。
+    pub(super) fn odd(&self, document: &Document) -> (HashSet<usize>, HashSet<usize>) {
+        let (mut boxed, mut torn) = (HashSet::new(), HashSet::new());
+        for (at, one) in document.comments.iter().enumerate() {
+            let seen = self.comments.get(&one.id).copied().unwrap_or_default();
+            let inside = self.boxed.get(&one.id);
+            let whole = inside.is_some_and(|one| one.count == 1 && one.anchored && one.whole());
+            match seen.map(|one| one.count) {
+                [0, 0, 0] if whole => _ = boxed.insert(at),
+                [1, 1, 1] | [0, 0, 1] => {}
+                _ => _ = torn.insert(at),
+            }
+        }
+        (boxed, torn)
     }
 
     /// 一段收尾。`last` 是它最后的那个原件段落，`fixed` 是它起头时有几个注号和图，
@@ -502,10 +634,7 @@ fn restored(
         let paragraph = line
             .checked_sub(1)
             .map_or(0, |line| original.lines[line].last);
-        let laids = &book.base.paragraphs;
-        let laid = laids.iter().rposition(|one| one.from[0] <= paragraph);
-        let current = laid.and_then(|laid| book.near(laid));
-        book.mismatch(BlockedWhy::Original, "全部拒绝以后", current)
+        book.mismatch(BlockedWhy::Original, "全部拒绝以后", book.around(paragraph))
     };
     if let Some(at) = differs(&found.text, &original.text) {
         return Err(words(at));
@@ -530,6 +659,24 @@ fn restored(
         Some(one) => Err(words(one.at)),
         None => Ok(()),
     }
+}
+
+/// 一处改动碰得到原来的哪一截。加上的、删掉的和旁边的字一样时（“条了”后面又是“条了”），动的是
+/// 前一份还是后一份，单看文字说不准：往两头能挪到哪里，就算到哪里。
+fn reach(old: &[u16], new: &[u16], edit: &ai7_text::Edit) -> Range<u32> {
+    let (text, one) = match (
+        edit.new.start == edit.new.end,
+        edit.old.start == edit.old.end,
+    ) {
+        (true, _) => (old, edit.old),
+        (_, true) => (new, edit.new),
+        _ => return edit.old.start..edit.old.end,
+    };
+    let size = (one.end - one.start) as usize;
+    let same = |at: &usize| text[*at] == text[at + size];
+    let before = (0..one.start as usize).rev().take_while(same).count();
+    let after = (one.start as usize..text.len() - size).take_while(same);
+    edit.old.start - before as u32..edit.old.end + after.count() as u32
 }
 
 /// 并入正文的稿子，作者的批注没有标记可看：圈着的字一个也没动过的，照字算它该在哪里。
@@ -574,17 +721,23 @@ fn untouched(book: &Book<'_>, marks: &Marks<'_>) -> Vec<Placed> {
                 continue;
             }
             let text = &book.paragraph(current).text;
-            let edits = edits.get_or_insert_with(|| diff(&one.text, text));
+            let edits = edits.get_or_insert_with(|| {
+                let [old, new] = [&one.text, text].map(|text| text.encode_utf16().collect());
+                let (old, new): (Vec<u16>, Vec<u16>) = (old, new);
+                let edits = diff(&one.text, text).into_iter();
+                let edits = edits.map(|edit| (reach(&old, &new, &edit), edit));
+                edits.collect::<Vec<_>>()
+            });
             if edits
                 .iter()
-                .any(|edit| edit.old.end >= start && edit.old.start <= *at)
+                .any(|(reach, _)| reach.end >= start && reach.start <= *at)
             {
                 continue;
             }
             let shift: i64 = edits
                 .iter()
-                .take_while(|edit| edit.old.end < start)
-                .map(|edit| {
+                .take_while(|(_, edit)| edit.old.end < start)
+                .map(|(_, edit)| {
                     let length = |range: &ai7_text::TextRange| i64::from(range.end - range.start);
                     length(&edit.new) - length(&edit.old)
                 })
@@ -608,12 +761,29 @@ fn untouched(book: &Book<'_>, marks: &Marks<'_>) -> Vec<Placed> {
 fn comments(
     book: &Book<'_>,
     marks: &Marks<'_>,
+    original: &Stream,
     found: &Stream,
     wanted: &Expected,
 ) -> Result<(), Failed> {
     for at in &marks.dropped {
-        if found.comments.contains_key(&book.doc.comments[*at].id) {
+        let id = &book.doc.comments[*at].id;
+        if found.comments.contains_key(id) || found.boxed.contains_key(id) {
             return Err(Failed::broken("不要的批注还留着记号"));
+        }
+    }
+    let shape = |stream: &Stream, id: &str| {
+        let one = stream.boxed.get(id).filter(|one| one.count == 1);
+        one.map(|one| one.shape.clone())
+    };
+    // 文本框里的还在原来的那个框里，一样不多、一样不少。
+    for &at in book.boxed.iter().filter(|at| !marks.dropped.contains(at)) {
+        let id = &book.doc.comments[at].id;
+        let (one, two) = (original.boxed.get(id), found.boxed.get(id));
+        let prints = [one, two].map(|one| one.and_then(|one| one.print));
+        let moved = prints[0].is_some() && prints[1].is_some() && prints[0] != prints[1];
+        let same = shape(original, id) == shape(found, id) && !found.comments.contains_key(id);
+        if moved || !same {
+            return Err(marks.torn(book, id));
         }
     }
     let new: HashSet<String> = marks
@@ -621,14 +791,29 @@ fn comments(
         .iter()
         .map(|one| one.number.to_string())
         .collect();
-    for id in &new {
+    // 回的是整套都在一个文本框里的批注的，和它在同一个框里，写法一样。只有一半在框里的，回复写在正文里，
+    // 和别的一样看。
+    let boxed = book.boxed.iter().map(|&at| &*book.doc.comments[at].id);
+    let boxed: HashSet<&str> = boxed.collect();
+    let mut within = HashSet::new();
+    for one in &marks.comments {
+        let id = one.number.to_string();
+        let parent = one.parent.as_ref();
+        if let Some(parent) = parent.filter(|id| boxed.contains(&***id)) {
+            if shape(found, parent).is_none() || shape(found, parent) != shape(found, &id) {
+                return Err(marks.torn(book, &id));
+            }
+            within.insert(id);
+        }
+    }
+    for id in new.difference(&within) {
         let [start, end, mark] = found.comments.get(id).copied().unwrap_or_default();
         let ranged = start.count == 1 && end.count == 1;
         // 只有一个引用点的批注，回复也只有引用点。
         let point = start.count == 0 && end.count == 0;
         let ordered = point || ranged && start.turn < end.turn && end.turn < mark.turn;
         if mark.count != 1 || !ordered {
-            return Err(Failed::broken("批注的起止和引用不成一套"));
+            return Err(marks.torn(book, id));
         }
     }
     let originals = match book.marked {
@@ -690,7 +875,7 @@ pub(super) fn check(
     let accepted = Stream::read(document, elements, View::Clean, &|_| false)?;
     let wanted = Expected::new(book, marks, original, &accepted, true);
     same(book, &accepted, &wanted, "全部接受以后")?;
-    comments(book, marks, &accepted, &wanted)?;
+    comments(book, marks, original, &accepted, &wanted)?;
     drop((accepted, wanted));
 
     let rejected = Stream::read(document, elements, View::Original, &|_| false)?;
@@ -718,4 +903,16 @@ pub(super) fn traces(root: &El, revisions: bool, comments: bool) -> Result<(), F
         false => Ok(()),
         true => Err(Failed::broken("净稿里还留着修订或批注")),
     }
+}
+
+/// 有没有 run 直接套着 run：Word 不认。只有注音的上下两行（ISO/IEC 29500-1 §17.3.3.25）和文本框里的
+/// 段落在 run 里面另有 run。
+pub(super) fn nested(element: &El, within: bool) -> bool {
+    let within = match element.name.as_str() {
+        name if is_run(name) && within => return true,
+        name if is_run(name) => true,
+        "w:rt" | "w:rubyBase" | "w:txbxContent" => false,
+        _ => within,
+    };
+    element.kids.iter().any(|one| nested(one, within))
 }

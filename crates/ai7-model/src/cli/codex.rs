@@ -1,16 +1,24 @@
 //! `codex exec --json` 的参数和流式输出。
 //!
-//! 依据（均为 2026-12-25 查）：
+//! 依据（2026-12-25 查，2026-12-28 又核了一遍）：
 //! - 用法：<https://learn.chatgpt.com/docs/non-interactive-mode>
 //! - 配置项：<https://learn.chatgpt.com/docs/config-file/config-reference>
-//! - 消息格式：公开源码 `openai/codex` 的 `codex-rs/exec/src/exec_events.rs`
+//! - 消息格式：公开源码 `openai/codex` 的 `codex-rs/exec/src/exec_events.rs` 和
+//!   `event_processor_with_jsonl_output.rs`
+//! - 登录状态：公开源码 `codex-rs/cli/src/login.rs` 的 `run_login_status`
+//!
+//! 压缩过前文它不说：输出时把那一条丢掉了（同上，`ContextCompaction` 对应 `None`）。
 //!
 //! 它的失败一律归结果不明：断线后第一次重连是不吭声的（公开源码
 //! `codex-rs/core/src/responses_retry.rs`），等它报错时，前一次可能已经受理。
 
 use serde_json::Value;
 
-use super::{Read, unknown};
+use super::{
+    Behaviour, Read,
+    behaviour::{Compaction, Tally, ToolKind},
+    unknown,
+};
 use crate::send::{Outcome, Tokens, UnknownReason, chars};
 
 pub(super) const BEFORE_MODEL: &[&str] = &[
@@ -49,6 +57,9 @@ pub(super) const BEFORE_MODEL: &[&str] = &[
 /// 末尾的 `-` 是让它从标准输入读。
 pub(super) const AFTER_MODEL: &[&str] = &["-"];
 
+/// 断线重连最多这么多次，等于它自己的默认数。自带的服务商改不了这个数，只能在这里看着。
+const MOST_RETRIES: u32 = 5;
+
 #[derive(Default)]
 pub(super) struct Reader {
     /// 模型写的话，和它属于哪个阶段。
@@ -56,6 +67,9 @@ pub(super) struct Reader {
     thinking_chars: Option<u64>,
     usage: Value,
     ending: Option<Ending>,
+    tools: Tally,
+    /// 它自己说重连到第几次。
+    retries: u32,
 }
 
 enum Ending {
@@ -64,9 +78,23 @@ enum Ending {
 }
 
 impl Reader {
+    /// 不是动用工具的，返回它的种类。
+    fn not_a_tool<'a>(&mut self, item: &'a Value) -> Result<&'a str, UnknownReason> {
+        let kind = item["type"].as_str().ok_or(UnknownReason::Malformed)?;
+        match kind {
+            // `error` 是警告，`todo_list` 是计划，不碰本机的东西。
+            "agent_message" | "reasoning" | "error" | "todo_list" => Ok(kind),
+            // 其余都是动用工具。不认得的也这么算。
+            _ => {
+                self.tools.add(item["id"].as_str(), tool_kind(kind, item));
+                Err(UnknownReason::ToolUsed)
+            }
+        }
+    }
+
     fn item(&mut self, item: &Value) -> Result<(), UnknownReason> {
         let text = item["text"].as_str();
-        match item["type"].as_str().ok_or(UnknownReason::Malformed)? {
+        match self.not_a_tool(item)? {
             "agent_message" => {
                 let text = text.ok_or(UnknownReason::Malformed)?.to_owned();
                 let phase = item["phase"].as_str().map(str::to_owned);
@@ -75,10 +103,30 @@ impl Reader {
             "reasoning" => {
                 *self.thinking_chars.get_or_insert(0) += chars(text.unwrap_or(""));
             }
-            // 警告和计划，不碰本机的东西。
-            "error" | "todo_list" => {}
-            // 其余都是动用工具。不认得的也这么算。
-            _ => return Err(UnknownReason::ToolUsed),
+            // 服务商给换了模型。
+            "error"
+                if item["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with("model rerouted: ")) =>
+            {
+                return Err(UnknownReason::WrongModel);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// `Reconnecting... 2/5`。第一次重连它常常不说，但这里的数把那一次也算上了。
+    fn reconnecting(&mut self, message: &str) -> Result<(), UnknownReason> {
+        let Some(rest) = message.strip_prefix("Reconnecting... ") else {
+            return Ok(());
+        };
+        let count = rest.split('/').next().and_then(|count| count.parse().ok());
+        // 没带数的，是网络不通在等。
+        // 序号可能重新从一开始。每条都算一次，跳号时补上没报的次数。
+        self.retries = self.retries.saturating_add(1).max(count.unwrap_or(0));
+        if self.retries > MOST_RETRIES {
+            return Err(UnknownReason::ClientRetried);
         }
         Ok(())
     }
@@ -94,6 +142,17 @@ impl Reader {
             .filter(|(_, phase)| phase.as_deref() == Some("final_answer"));
         let (answer, _) = finals.next()?;
         finals.next().is_none().then_some(answer)
+    }
+}
+
+fn tool_kind(kind: &str, item: &Value) -> ToolKind {
+    match (kind, item["tool"].as_str().unwrap_or_default()) {
+        ("command_execution", _) => ToolKind::Command,
+        ("file_change", _) | ("tool_call", "apply_patch") => ToolKind::ChangeFile,
+        ("tool_call", "view_image") => ToolKind::ReadFile,
+        ("web_search", _) => ToolKind::Web,
+        ("mcp_tool_call", _) => ToolKind::External,
+        _ => ToolKind::Other,
     }
 }
 
@@ -117,11 +176,20 @@ impl Read for Reader {
     fn line(&mut self, line: &Value) -> Result<(), UnknownReason> {
         let kind = line["type"].as_str().ok_or(UnknownReason::Malformed)?;
         let ending = match kind {
+            // 工具一开始用就看得到，不等它用完。
+            "item.started" | "item.updated" => {
+                return self.not_a_tool(&line["item"]).map(|_| ());
+            }
+            // 多半是正在重连，不是结尾。
+            "error" => {
+                return self.reconnecting(line["message"].as_str().unwrap_or_default());
+            }
             "item.completed" => {
+                let item = self.item(&line["item"]);
                 if self.ending.is_some() {
                     return Err(UnknownReason::Malformed);
                 }
-                return self.item(&line["item"]);
+                return item;
             }
             "turn.completed" => {
                 self.usage = line["usage"].clone();
@@ -131,7 +199,6 @@ impl Read for Reader {
                 let message = line["error"]["message"].as_str().unwrap_or("");
                 Ending::Failed(why_failed(message))
             }
-            // `error` 多半是正在重连，不是结尾。
             _ => return Ok(()),
         };
         if self.ending.replace(ending).is_some() {
@@ -164,7 +231,16 @@ impl Read for Reader {
                 .zip(cached)
                 .and_then(|(total, cached)| total.checked_sub(cached)),
             output: self.usage["output_tokens"].as_u64(),
+            internal_requests: (self.retries > 0).then(|| self.retries.saturating_add(1)),
             ..Tokens::default()
+        }
+    }
+
+    fn behaviour(&self) -> Behaviour {
+        Behaviour {
+            tools_left_on: None,
+            tools_used: self.tools.used(),
+            compaction: Compaction::CannotTell,
         }
     }
 }

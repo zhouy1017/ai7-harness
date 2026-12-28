@@ -31,9 +31,9 @@ pub fn save(
     overwrite: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), Failed> {
-    save_with(bytes, to, export, overwrite, cancelled, |file, chunk| {
-        file.write_all(chunk)
-    })
+    let write = |file: &mut File, chunk: &[u8]| file.write_all(chunk);
+    let link = |from: &Path, to: &Path| fs::hard_link(from, to);
+    save_with(bytes, to, export, overwrite, cancelled, write, link)
 }
 
 fn temporary(to: &Path, export: ExportId) -> PathBuf {
@@ -47,6 +47,7 @@ fn save_with(
     overwrite: bool,
     cancelled: &dyn Fn() -> bool,
     mut write: impl FnMut(&mut File, &[u8]) -> io::Result<()>,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), Failed> {
     if !overwrite && to.symlink_metadata().is_ok() {
         return Err(Failed::refused(
@@ -67,7 +68,11 @@ fn save_with(
         }
         file.sync_all().map_err(failed)?;
         drop(file);
-        if fs::read(&temporary).map_err(failed)? != bytes {
+        if cancelled() {
+            return Err(Failed::Cancelled);
+        }
+        let back = patiently(&tries, cancelled, &|| fs::read(&temporary))?;
+        if back.map_err(failed)? != bytes {
             return Err(Failed::broken("写到盘上的和做好的不一样"));
         }
         if cancelled() {
@@ -80,16 +85,25 @@ fn save_with(
             return put(&|| fs::rename(&temporary, to));
         }
         // 硬链接在目标已经有了时会失败，不会盖掉别人刚放进去的文件。
-        match fs::hard_link(&temporary, to) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(failed(error)),
-            // 有的盘不支持硬链接。每次都再看一眼，等的时候冒出来的文件不能盖。
-            Err(_) if to.symlink_metadata().is_err() => put(&|| match to.symlink_metadata() {
-                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-                Err(_) => fs::rename(&temporary, to),
-            }),
-            Err(error) => Err(failed(error)),
+        match link(&temporary, to) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(failed(error));
+            }
+            Err(_) => {}
         }
+        // 有的盘不支持硬链接。先用一个空文件占住名字：同时来的几个，系统只让一个占到。
+        // 占到了再换名盖掉它；空文件里已经有了东西的，是别人放的，不盖。
+        File::create_new(to).map_err(failed)?;
+        let own = || to.symlink_metadata().is_ok_and(|one| one.len() == 0);
+        let done = put(&|| match own() {
+            true => fs::rename(&temporary, to),
+            false => Err(io::ErrorKind::AlreadyExists.into()),
+        });
+        if done.is_err() && own() {
+            let _ = patiently(&tries, &|| false, &|| fs::remove_file(to));
+        }
+        done
     })();
     // 成了的话临时文件已经换了名，或者只是多出来的一个链接。它也可能还被占着。
     let _ = patiently(&tries, &|| false, &|| fs::remove_file(&temporary));
@@ -98,11 +112,11 @@ fn save_with(
 
 /// 刚写好的文件，杀毒软件可能要占住看一眼，过一会儿就放开：隔几十毫秒再试，等不到就照实报。
 /// 等着的时候取消了，就不做了。
-fn patiently(
+fn patiently<T>(
     tries: &Cell<u32>,
     cancelled: &dyn Fn() -> bool,
-    how: &dyn Fn() -> io::Result<()>,
-) -> Result<io::Result<()>, Failed> {
+    how: &dyn Fn() -> io::Result<T>,
+) -> Result<io::Result<T>, Failed> {
     loop {
         let done = how();
         // 拒绝访问、别人开着、别人锁着一段。
@@ -194,6 +208,7 @@ mod tests {
                     _ => file.write_all(chunk),
                 }
             },
+            |from, to| fs::hard_link(from, to),
         );
         assert!(matches!(
             why(result),
@@ -237,6 +252,64 @@ mod tests {
         fs::write(temporary(&to, export), b"half").unwrap();
         save(b"two", &to, export, true, &|| false).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"two");
+        assert_eq!(files(&folder), ["稿.docx"]);
+    }
+
+    /// 不支持硬链接的盘上，同时往一个名字上存：只有一份存得成，另一份说没存成，谁也不盖谁。
+    #[test]
+    fn two_at_once_never_cover_each_other_without_hard_links() {
+        let folder = folder("both");
+        let to = folder.join("稿.docx");
+        for round in 0..10 {
+            let ready = std::sync::Barrier::new(2);
+            let one = |words: &'static [u8]| {
+                let link = |_: &Path, _: &Path| {
+                    // 两边都走到这里了再一起往下。
+                    ready.wait();
+                    Err(io::ErrorKind::Unsupported.into())
+                };
+                let write = |file: &mut File, chunk: &[u8]| file.write_all(chunk);
+                let export = ExportId::random();
+                let done = save_with(words, &to, export, false, &|| false, write, link);
+                done.map(|()| words)
+            };
+            let (one, two) = thread::scope(|scope| {
+                let other = scope.spawn(|| one(b"one"));
+                (one(b"two"), other.join().unwrap())
+            });
+            let words = match (one, two) {
+                (Ok(words), Err(_)) | (Err(_), Ok(words)) => words,
+                both => panic!("第 {round} 回：{both:?}"),
+            };
+            assert_eq!(fs::read(&to).unwrap(), words);
+            assert_eq!(files(&folder), ["稿.docx"]);
+            fs::remove_file(&to).unwrap();
+        }
+    }
+
+    /// 占住名字以后没存成的，占名字的空文件也收走；中间别人放了东西进去的，不动它。
+    #[test]
+    fn a_name_taken_for_nothing_is_given_back() {
+        let folder = folder("placeholder");
+        let to = folder.join("稿.docx");
+        let export = ExportId::random();
+        let temporary = temporary(&to, export);
+        let write = |file: &mut File, chunk: &[u8]| file.write_all(chunk);
+        let link = |from: &Path, _: &Path| {
+            // 换名时临时文件不见了。
+            fs::remove_file(from).unwrap();
+            Err(io::ErrorKind::Unsupported.into())
+        };
+        let result = save_with(b"new", &to, export, false, &|| false, write, link);
+        assert_eq!(why(result), ExportFailed::CannotWrite);
+        assert!(files(&folder).is_empty() && !temporary.exists());
+        let link = |_: &Path, to: &Path| {
+            fs::write(to, b"theirs").unwrap();
+            Err(io::ErrorKind::Unsupported.into())
+        };
+        let result = save_with(b"new", &to, export, false, &|| false, write, link);
+        assert_eq!(why(result), ExportFailed::CannotWrite);
+        assert_eq!(fs::read(&to).unwrap(), b"theirs");
         assert_eq!(files(&folder), ["稿.docx"]);
     }
 
@@ -312,12 +385,43 @@ mod tests {
                     release = Some(hold(&temporary(&to, export)));
                     Ok(())
                 },
+                |from, to| fs::hard_link(from, to),
             )
             .unwrap();
             release.unwrap().join().unwrap();
             assert_eq!(fs::read(&to).unwrap(), b"newer");
             assert_eq!(files(&folder), ["稿.docx"], "{overwrite}");
         }
+    }
+
+    /// 刚写好的临时文件，读回来核对的时候正被杀毒软件独占着：等一等再读。
+    #[cfg(windows)]
+    #[test]
+    fn reading_back_waits_for_a_file_held_for_a_moment() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let folder = folder("back");
+        let to = folder.join("稿.docx");
+        let export = ExportId::random();
+        let release = Cell::new(None);
+        // 我们自己写完、关上了，才独占得到。
+        let cancelled = || {
+            let one = release.take().or_else(|| {
+                let mut alone = OpenOptions::new();
+                let held = alone.read(true).share_mode(0).open(temporary(&to, export));
+                let held = held.ok()?;
+                Some(thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(400));
+                    drop(held);
+                }))
+            });
+            release.set(one);
+            false
+        };
+        save(b"new", &to, export, false, &cancelled).unwrap();
+        release.take().expect("没有占到").join().unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert_eq!(files(&folder), ["稿.docx"]);
     }
 
     /// 等着的时候取消了：原来的文件不动，临时文件也收走。

@@ -180,13 +180,54 @@ pub fn read(docx: &[u8], part: &str, view: View) -> Vec<String> {
         .map_or_else(Vec::new, |bytes| paragraphs(&parse(bytes), view))
 }
 
-/// 包是完整的：每个关系指着的部件都在、每个部件都登记了类型、每个 XML 部件读得出来。
+/// 用到的前缀都声明过，`mc:Ignorable` 里列着的也是；换成命名空间以后，一个元素上没有两个一样的属性。
+/// 不这样的不是合规矩的 XML（Namespaces in XML 1.0 第 5、6 节）。
+fn declared(one: &Node, name: &str, known: &mut Vec<(String, String)>) {
+    let outside = known.len();
+    for (key, value) in &one.attrs {
+        if let Some(prefix) = key.strip_prefix("xmlns") {
+            known.push((prefix.trim_start_matches(':').into(), value.clone()));
+        }
+    }
+    let find = |prefix: &str| {
+        let found = known.iter().rev().find(|one| one.0 == prefix);
+        match found {
+            Some(found) => found.1.clone(),
+            None if ["", "xml"].contains(&prefix) => String::new(),
+            None => panic!(
+                "{name} 里用了没声明的前缀 {prefix}：{} {:?}",
+                one.name, one.attrs
+            ),
+        }
+    };
+    find(one.name.split_once(':').map_or("", |one| one.0));
+    let mut names = Vec::new();
+    for (key, value) in &one.attrs {
+        let Some((prefix, local)) = key.split_once(':').filter(|one| one.0 != "xmlns") else {
+            continue;
+        };
+        names.push((find(prefix), local));
+        if local == "Ignorable" {
+            value.split_whitespace().for_each(|prefix| _ = find(prefix));
+        }
+    }
+    let count = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), count, "{name} 里有重复的属性：{:?}", one.attrs);
+    for kid in &one.kids {
+        declared(kid, name, known);
+    }
+    known.truncate(outside);
+}
+
+/// 包是完整的：每个关系指着的部件都在、每个部件都登记了类型、每个 XML 部件按带命名空间的规矩读得出来。
 pub fn sound(docx: &[u8]) {
     let parts = unzip(docx);
     let types = parse(&parts["[Content_Types].xml"]);
     for (name, bytes) in &parts {
         if name.ends_with(".xml") || name.ends_with(".rels") {
-            parse(bytes);
+            declared(&parse(bytes), name, &mut Vec::new());
         }
         let listed = types.kids.iter().any(|one| {
             one.attr("PartName") == Some(&format!("/{name}"))
@@ -223,8 +264,21 @@ pub fn sound(docx: &[u8]) {
     }
 }
 
-/// 一段连着里面的东西：第几个字以前有什么。注号写成 `[2]`，图写成 `[rI3]`，公式写成 `{x}`，
-/// 批注的起、止、引用写成 `‹0`、`0›`、`^0`。
+/// 一个图形是哪一张图、多宽：同一张图用在两处，大小可以不同。
+pub fn pictured(one: &Node) -> String {
+    let mut found = None;
+    for inner in one.every("a:blip") {
+        found = inner.attr("r:embed").or(found);
+    }
+    let found = found.unwrap_or("图形");
+    match one.every("wp:extent").first() {
+        Some(wide) => format!("[{found}×{}]", wide.attr("cx").unwrap()),
+        None => format!("[{found}]"),
+    }
+}
+
+/// 一段连着里面的东西：第几个字以前有什么。注号写成 `[2]`，图写成 `[rI3]`，写着多宽的写成
+/// `[rI3×100]`，公式写成 `{x}`，批注的起、止、引用写成 `‹0`、`0›`、`^0`。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Line {
     pub text: Vec<char>,
@@ -267,13 +321,7 @@ impl Line {
                 | "w:txbxContent" => {}
                 _ if hidden => self.fill(one, view, true),
                 "w:footnoteReference" | "w:endnoteReference" => self.put(format!("[{}]", id())),
-                "w:drawing" | "w:pict" | "w:object" => {
-                    let mut found = None;
-                    for inner in one.every("a:blip") {
-                        found = inner.attr("r:embed").or(found);
-                    }
-                    self.put(format!("[{}]", found.unwrap_or("图形")));
-                }
+                "w:drawing" | "w:pict" | "w:object" => self.put(pictured(one)),
                 "m:oMath" => {
                     let letters = one.every("m:t");
                     let letters: String = letters.iter().map(|one| &*one.text).collect();
@@ -321,7 +369,7 @@ pub fn laid(docx: &[u8], view: View) -> Vec<String> {
 }
 
 /// 正文和注文写得合规矩：每个部件里修订号不重复，修订的套法对，删掉的字用删掉的写法，格子以段落收尾，
-/// 批注的起、止、引用成一套，先后没有颠倒。
+/// run 里不直接套 run，批注的起、止、引用成一套，先后没有颠倒。
 pub fn lawful(docx: &[u8]) {
     fn walk(one: &Node, within: &mut Vec<String>, ids: &mut Vec<String>, seen: &mut Vec<String>) {
         let inside = |name: &str| within.iter().any(|one| one == name);
@@ -335,6 +383,17 @@ pub fn lawful(docx: &[u8]) {
             "w:pPrChange" | "w:rPrChange" | "w:sectPrChange" => ids.push(id()),
             "w:t" => assert!(!inside("w:del"), "删掉的字写成了留着的：{}", one.text),
             "w:delText" => assert!(inside("w:del"), "留着的字写成了删掉的：{}", one.text),
+            // 只有注音的上下两行在 run 里另有 run（ISO/IEC 29500-1 §17.3.3.25），公式的 run 里没有。
+            "w:r" | "m:r" => {
+                let run = |one: &String| matches!(&**one, "w:r" | "m:r" | "w:rt" | "w:rubyBase");
+                let outer = within.iter().rev().find(|one| run(one));
+                assert!(
+                    !outer.is_some_and(|one| one.ends_with(":r")),
+                    "{} 套在 {} 里",
+                    one.name,
+                    outer.unwrap()
+                );
+            }
             "w:tc" => assert_eq!(one.kids.last().map(|one| &*one.name), Some("w:p")),
             "w:commentRangeStart" => seen.push(format!("起{}", id())),
             "w:commentRangeEnd" => seen.push(format!("止{}", id())),
@@ -346,6 +405,19 @@ pub fn lawful(docx: &[u8]) {
         if one.name == "w:txbxContent" {
             for kid in &one.kids {
                 walk(kid, &mut Vec::new(), ids, seen);
+            }
+            return;
+        }
+        // 兼容写法的两份是同一样东西：批注只算一处，另一份里要么没有，要么一模一样。
+        if one.name == "mc:AlternateContent" {
+            let from = seen.len();
+            for kid in &one.kids {
+                let mut own = Vec::new();
+                walk(kid, within, ids, &mut own);
+                match kid.name == "mc:Fallback" && seen.len() > from {
+                    true => assert!(own.is_empty() || own == seen[from..], "{own:?}"),
+                    false => seen.extend(own),
+                }
             }
             return;
         }
