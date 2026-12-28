@@ -16,6 +16,7 @@ export const GROUPS: Record<DocumentGroup, string> = {
   report: "报告",
   author: "给作者",
   publicity: "宣传文案",
+  sheet: "资料表",
 };
 
 export const KINDS: Record<DocumentKind, string> = {
@@ -27,6 +28,14 @@ export const KINDS: Record<DocumentKind, string> = {
   author_bio: "作者简介",
   recommendation: "编辑推荐语",
   book_news: "书讯",
+  outline: "给作者的提纲",
+  cast_list: "人物表",
+  settings_book: "设定集",
+  recap: "前情提要",
+  cover_copy: "封面文案",
+  social_post: "社交媒体文案",
+  chapter_synopsis: "分章梗概",
+  custom: "本社定的文档",
 };
 
 /** “新建”里能写的，新闻稿在头一个（FR-DOC-064）。 */

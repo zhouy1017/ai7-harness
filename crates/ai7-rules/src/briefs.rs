@@ -7,6 +7,7 @@ use ai7_protocol::{
     error::ServiceError,
     ids::ManuscriptId,
     message::{Area, DataVersion},
+    work::standard::{self, Level, ReviewStandard, SetBy, Standard},
 };
 use ai7_store::{
     not_written,
@@ -37,6 +38,72 @@ pub struct Brief {
     pub more: Map<String, Value>,
     /// 这一版是什么时候记下的，Unix 秒。空的看库里记的时间；旧库带来的版本靠它保住原来的时间。
     pub recorded_at: Option<i64>,
+}
+
+/// `more` 里的三个字段：写作年代、定下的审阅标准，和旧版编辑选的规范程度。
+const WRITTEN: &str = "written_period";
+const STANDARD: &str = "standard";
+const OLD_LEVEL: &str = "规范程度";
+
+impl Brief {
+    /// 工单里用的简报。`period` 在那里叫故事年代；还没有定过标准、而旧版里编辑选过规范程度的，
+    /// 照编辑选的。
+    pub fn to_work(&self) -> standard::Brief {
+        let written = |key: &str| self.more.get(key).and_then(Value::as_str);
+        let chosen = self
+            .more
+            .get(STANDARD)
+            .and_then(|kept| serde_json::from_value(kept.clone()).ok())
+            .or_else(|| {
+                let level = match written(OLD_LEVEL)? {
+                    "原貌保留" => Level::Original,
+                    "轻度规范" => Level::Light,
+                    "当代标准" => Level::Contemporary,
+                    _ => return None,
+                };
+                Some(ReviewStandard {
+                    book: Standard {
+                        level,
+                        allowed: Vec::new(),
+                        strict: Vec::new(),
+                        basis: Vec::new(),
+                        set_by: SetBy::Editor,
+                    },
+                    parts: Vec::new(),
+                })
+            });
+        standard::Brief {
+            genre: self.genre.clone(),
+            written_period: written(WRITTEN).map(str::to_owned),
+            story_period: self.period.clone(),
+            register: self.register.clone(),
+            protected_style: self.protected_style.clone(),
+            stage: self.stage.clone(),
+            standard: chosen,
+        }
+    }
+
+    /// 把工单那边改过的内容写回来。`more` 里别的字段原样留着。
+    pub fn with_work(&self, work: &standard::Brief) -> Self {
+        let mut more = self.more.clone();
+        match &work.written_period {
+            Some(written) => more.insert(WRITTEN.to_owned(), written.clone().into()),
+            None => more.remove(WRITTEN),
+        };
+        if let Some(chosen) = &work.standard {
+            let kept = serde_json::to_value(chosen).expect("审阅标准总能写成 JSON");
+            more.insert(STANDARD.to_owned(), kept);
+        }
+        Self {
+            genre: work.genre.clone(),
+            period: work.story_period.clone(),
+            register: work.register.clone(),
+            protected_style: work.protected_style.clone(),
+            stage: work.stage.clone(),
+            more,
+            recorded_at: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

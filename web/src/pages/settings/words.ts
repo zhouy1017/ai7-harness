@@ -101,6 +101,13 @@ export const CONTENTS: Record<ContentKind, string> = {
   document: "文档",
   reference: "参考资料",
   request: "你的要求",
+  queries: "检索词",
+  claims: "要核实的说法",
+  excerpts: "网页摘录",
+  whole_material: "整份资料",
+  skill_source: "外来技能的文字",
+  feedback: "你处置过的意见和理由",
+  conversation: "对话",
 };
 
 export const USAGE: Record<UsageKind, string> = {

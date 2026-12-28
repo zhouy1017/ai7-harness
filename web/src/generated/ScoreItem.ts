@@ -11,14 +11,14 @@ export type ScoreItem = {
  */
 key: string, name: string, 
 /**
- * 满分多少。
+ * 满分多少。分数都按十分之一分记，20 分写 200。
  */
 full: number, 
 /**
- * 模型给的档位，和程序照固定刻度算出的分。
+ * 模型给的档位，和程序照固定刻度算出的分（十分之一分）。
  */
 grade: Grade | null, computed: number | null, 
 /**
- * 编辑定的分。有它就以它为准，重写以后也留着。
+ * 编辑定的分（十分之一分）。有它就以它为准，重写以后也留着。
  */
 edited: number | null, comment: string, evidence: Array<ScoreEvidence>, };

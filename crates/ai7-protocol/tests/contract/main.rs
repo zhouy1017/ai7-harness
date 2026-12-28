@@ -2,9 +2,12 @@
 //!
 //! 改了协议后重新生成：`AI7_REGENERATE=1 cargo test --locked -p ai7-protocol --test contract`
 
+mod calls_r4;
 mod replies;
+mod replies_r4;
 mod samples;
 mod steps;
+mod steps_r4;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,9 +19,10 @@ use std::{
 use ai7_protocol::{
     PROTOCOL_VERSION,
     error::{
-        AsideRefused, BlockedAt, DocumentRefused, ErrorKind, ErrorScope, ExportFailed,
-        ImportRefused, NextStep, PackageRefused, ProtocolMismatch, ServiceError, SettingsRefused,
-        StorageFailed, TaskRefused,
+        AsideRefused, BlockedAt, ClientRefused, DeliveryRefused, DocumentRefused, ErrorKind,
+        ErrorScope, ExportFailed, ImportRefused, InspectRefused, LearningRefused, MaterialRefused,
+        NextStep, PackageRefused, ProtocolMismatch, ReleaseRefused, ReturnedRefused, SeriesRefused,
+        ServiceError, SettingsRefused, SkillRefused, StorageFailed, TalkRefused, TaskRefused,
     },
     fixed::{self, Values},
     frame::{FrameDecoder, HEADER_BYTES, MAX_FRAME_BYTES, encode},
@@ -29,6 +33,7 @@ use ai7_protocol::{
     },
     operation::OperationKind,
     ops::{
+        ActData, ReadData,
         export::ExportOptions,
         manuscript::{LOCAL_DRAFT_FORMAT, LocalDraft},
     },
@@ -61,15 +66,34 @@ where
 fn every_message_survives_the_wire() {
     check_round_trip(client_messages());
     check_round_trip(server_messages());
-    check_round_trip(replies::read_replies());
-    check_round_trip(replies::act_replies());
+    check_round_trip(read_replies());
+    check_round_trip(act_replies());
+}
+
+/// 第三、第四阶段的样例应答，接在一起。
+fn read_replies() -> Vec<(&'static str, ReadData)> {
+    let mut all = replies::read_replies();
+    all.extend(replies_r4::read_replies());
+    all
+}
+
+fn act_replies() -> Vec<(&'static str, ActData)> {
+    let mut all = replies::act_replies();
+    all.extend(replies_r4::act_replies());
+    all
+}
+
+fn failures() -> Vec<ErrorKind> {
+    let mut all = replies::failures();
+    all.extend(calls_r4::failures());
+    all
 }
 
 /// 前端几块照样例应答做：每种读操作都有，每种状态、原因至少出现一次，名字不重。
 #[test]
 fn the_replies_leave_nothing_out() {
     /// 不会出现在应答里的：只在工单里、只存在库里、只由前端给的。
-    const NOT_SHOWN: [&str; 32] = [
+    const NOT_SHOWN: [&str; 37] = [
         "Operator",
         "Mount",
         "Artifact",
@@ -105,6 +129,13 @@ fn the_replies_leave_nothing_out() {
         "Conclusion",
         // 只在筛选里。应答里看有没有写是哪个模型。
         "FindingOrigin",
+        // 下面几样是编辑选的，只在他说的话里：包导出成什么、看档案的哪一部分、升级卡怎么定、退到哪里、
+        // 删书系时规则和资料怎么办。
+        "PackageFormat",
+        "ArchivePart",
+        "CardDecision",
+        "RollBackTo",
+        "HandDown",
     ];
     fn words(value: &serde_json::Value, found: &mut BTreeSet<String>) {
         match value {
@@ -117,8 +148,8 @@ fn the_replies_leave_nothing_out() {
     let mut found = BTreeSet::new();
     let mut names = BTreeSet::new();
     let mut ops = BTreeSet::new();
-    let reads = replies::read_replies().into_iter();
-    let acts = replies::act_replies().into_iter();
+    let reads = read_replies().into_iter();
+    let acts = act_replies().into_iter();
     let all = reads
         .map(|(which, one)| (which, serde_json::to_value(one).unwrap()))
         .chain(acts.map(|(which, one)| (which, serde_json::to_value(one).unwrap())));
@@ -137,10 +168,11 @@ fn the_replies_leave_nothing_out() {
         }
     }
     // 问得到的，都有样例答得上。没有内容的不用样例。
-    for (sample, call) in replies::calls() {
+    for (sample, call) in replies::calls().into_iter().chain(calls_r4::calls()) {
         let answers = !matches!(call, Call::Write { .. });
-        let nothing = call.name() == "documents.export";
-        assert_eq!(ops.contains(call.name()), answers && !nothing, "{sample}");
+        let name = call.name();
+        let nothing = name == "documents.export" || calls_r4::SAYS_NOTHING.contains(&name);
+        assert_eq!(ops.contains(name), answers && !nothing, "{sample}");
     }
 }
 
@@ -154,6 +186,16 @@ fn every_new_reason_has_a_sample() {
         ("DOCUMENT_REFUSED", DocumentRefused::inline(&cfg)),
         ("ASIDE_REFUSED", AsideRefused::inline(&cfg)),
         ("SETTINGS_REFUSED", SettingsRefused::inline(&cfg)),
+        ("DELIVERY_REFUSED", DeliveryRefused::inline(&cfg)),
+        ("MATERIAL_REFUSED", MaterialRefused::inline(&cfg)),
+        ("SKILL_REFUSED", SkillRefused::inline(&cfg)),
+        ("LEARNING_REFUSED", LearningRefused::inline(&cfg)),
+        ("RELEASE_REFUSED", ReleaseRefused::inline(&cfg)),
+        ("SERIES_REFUSED", SeriesRefused::inline(&cfg)),
+        ("RETURNED_REFUSED", ReturnedRefused::inline(&cfg)),
+        ("CLIENT_REFUSED", ClientRefused::inline(&cfg)),
+        ("INSPECT_REFUSED", InspectRefused::inline(&cfg)),
+        ("TALK_REFUSED", TalkRefused::inline(&cfg)),
     ] {
         let kinds = declared.split(r#""kind": ""#).skip(1);
         for kind in kinds.map(|rest| rest.split_once('"').unwrap().0) {
@@ -161,7 +203,7 @@ fn every_new_reason_has_a_sample() {
         }
     }
     let mut seen = BTreeSet::new();
-    for kind in replies::failures() {
+    for kind in failures() {
         let value = serde_json::to_value(ServiceError::from(kind)).unwrap();
         let word = |one: &serde_json::Value| one.as_str().unwrap().to_owned();
         seen.insert((word(&value["code"]), word(&value["reason"]["kind"])));
@@ -366,6 +408,19 @@ fn an_operation_is_logged_under_its_own_name() {
         OperationKind::BackupRestore,
         OperationKind::MergeOpen,
         OperationKind::MergeApply,
+        OperationKind::DeliveryPrepare,
+        OperationKind::DeliveryExport,
+        OperationKind::FindingsExport,
+        OperationKind::NormsOpen,
+        OperationKind::WordsOpen,
+        OperationKind::MaterialsAdd,
+        OperationKind::SkillsOpen,
+        OperationKind::ReturnedOpen,
+        OperationKind::ReturnedConfirm,
+        OperationKind::ClientsSignIn,
+        OperationKind::ClientsCheck,
+        OperationKind::ClientsInstall,
+        OperationKind::InspectExportArchive,
     ] {
         assert_eq!(serde_json::to_value(kind).unwrap()["name"], kind.name());
     }
@@ -457,7 +512,10 @@ fn write_generated(dir: &Path) {
          export const PROTOCOL_VERSION = {PROTOCOL_VERSION};\n\
          export const HEADER_BYTES = {HEADER_BYTES};\n\
          export const MAX_FRAME_BYTES = {MAX_FRAME_BYTES};\n\
-         export const LOCAL_DRAFT_FORMAT = {LOCAL_DRAFT_FORMAT};\n"
+         export const LOCAL_DRAFT_FORMAT = {LOCAL_DRAFT_FORMAT};\n\
+         /** 不属于哪本书的活记在这一本里。书目里没有它，点不进稿件。 */\n\
+         export const HOUSE_BOOK = \"{}\";\n",
+        ids::BookId::HOUSE
     );
     fs::write(dir.join("constants.ts"), constants).unwrap();
 
@@ -491,14 +549,14 @@ fn replies_text() -> String {
     }
     let mut text = HEADER.to_owned();
     text.push_str("\nexport const REPLIES = [\n");
-    for (which, data) in replies::read_replies() {
+    for (which, data) in read_replies() {
         line(&mut text, which, &data);
     }
-    for (which, data) in replies::act_replies() {
+    for (which, data) in act_replies() {
         line(&mut text, which, &data);
     }
     text.push_str("] as const;\n\nexport const FAILURES = [\n");
-    for kind in replies::failures() {
+    for kind in failures() {
         let error = serde_json::to_string(&ServiceError::from(kind)).unwrap();
         writeln!(text, "  {error},").unwrap();
     }

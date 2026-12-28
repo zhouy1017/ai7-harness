@@ -3,4 +3,4 @@
 /**
  * 文档清单按它分组。
  */
-export type DocumentGroup = "report" | "author" | "publicity";
+export type DocumentGroup = "report" | "author" | "publicity" | "sheet";

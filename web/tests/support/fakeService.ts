@@ -199,6 +199,16 @@ export class FakeService implements Host {
         paragraphs: paragraphs.slice(skip, skip + PAGE_SIZE),
       };
     });
+    this.touches("workspace.confirm_orders", ({ manuscript }) => {
+      const book = this.#find(manuscript).summary.id;
+      return [
+        ["talks", book],
+        ["tasks", book],
+      ];
+    });
+    this.touches("review.undo_correction", ({ manuscript }) => [
+      ["findings", this.#find(manuscript).summary.id],
+    ]);
     this.on("manuscript.commit_edit", (edit) => this.#commit(edit));
   }
 
@@ -408,6 +418,12 @@ export class FakeService implements Host {
     }
     if (call.mode === "act") {
       const value = answer(params as never);
+      if (call.op.name === "review.correct") {
+        this.change(
+          "findings",
+          this.#find(call.op.params.manuscript).summary.id,
+        );
+      }
       return { status: "done", data: { name, value } as ActData };
     }
     // 同一次写入重发，不再做一遍，答原来那份回执：这中间别处又改过的，回执里没有，页面自己去补。

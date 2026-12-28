@@ -2092,21 +2092,20 @@ fn the_usual_ways_of_declaring_a_tool_are_all_read() {
     }
 }
 
-/// 八个 2 MiB 的空行文件、很短的行：用时随字节数走，不随行数平方。
+/// 空行、反复出现的短行只查一次。跟同样多、行行不同的短行比快慢，不看时钟：机器再忙，两边一起慢。
 #[test]
 fn many_empty_or_short_lines_are_checked_quickly() {
-    let names: Vec<String> = (0..8).map(|at| format!("{at}.md")).collect();
-    for line in ["\n", "x\n", " \r\n"] {
-        let text = line.repeat(MAX_FILE_BYTES as usize / line.len());
-        let files: Vec<(&str, &[u8])> = names
-            .iter()
-            .map(|name| (name.as_str(), text.as_bytes()))
-            .collect();
-        let source = package(&files);
+    const LINES: usize = 200_000;
+    let took = |text: String| {
+        let source = package(&[("a.md", text.as_bytes())]);
         let started = Instant::now();
         assert!(check(&source).unwrap().is_empty());
-        let took = started.elapsed();
-        assert!(took.as_secs() < 10, "{line:?} {took:?}");
+        started.elapsed()
+    };
+    let different = took((0..LINES).map(|at| format!("{at}\n")).collect());
+    for line in ["\n", "x\n", " \r\n"] {
+        let same = took(line.repeat(LINES));
+        assert!(same * 4 < different, "{line:?} {same:?} {different:?}");
     }
     // 短行记下来的结果，照样分代码框里外。
     let source = package(&[("a.md", "x\n```\nx\n```\nx\n".as_bytes())]);
