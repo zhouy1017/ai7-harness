@@ -3350,7 +3350,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-service --test r4 && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/contract && pnpm --dir web exec playwright test --project=chromium tests/shell/parts.spec.ts",
       "card_path": "tasks/cards/T-500.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-501",
