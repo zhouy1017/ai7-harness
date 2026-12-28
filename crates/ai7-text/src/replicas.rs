@@ -148,7 +148,7 @@ impl Evidence<'_> {
         for offset in 0..count {
             let k = if step > 0 { i + offset } else { i - offset };
             let old = &self.old[k];
-            if old.words() < MOVED_CHARS {
+            if old.wordless {
                 continue;
             }
             let limit = if offset < SWAP_REACH {
@@ -186,9 +186,72 @@ impl Evidence<'_> {
         candidates
     }
 
+    /// 夹在改写和短对白之间的段落也可能被删掉。每段只查左右各一个近邻窗口。
+    fn corroborated(&self, candidates: &[(usize, usize)], bounded: bool) -> Vec<(usize, usize)> {
+        candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(n, &(k, at))| {
+                if self.old[k].words() >= MOVED_CHARS {
+                    return Some((k, at));
+                }
+                let lo = n.saturating_sub(SWAP_REACH);
+                let hi = candidates.len().min(n + SWAP_REACH + 1);
+                let shared = candidates[lo..hi]
+                    .iter()
+                    .filter(|&&(q, p)| k.abs_diff(q) <= SWAP_REACH && at.abs_diff(p) <= SWAP_REACH)
+                    .map(|&(q, _)| self.old[q].words())
+                    .sum::<usize>();
+                // 旧段和候选都相邻才合看。两侧有独立定位时，
+                // 也保留成对的短改写，不拿孤立的几个字作证。
+                (shared >= MOVED_CHARS || bounded && shared > self.old[k].words())
+                    .then_some((k, at))
+            })
+            .collect()
+    }
+
+    /// 从正文里抽出一整列再插入另一处。扣掉这次插入后，原列以及
+    /// 两边各一段都逐段同文且连续时，不能把整列原件改判为待核。
+    /// 摘录恰好紧贴自己的开头或末尾时，两种改法仍可能相同。
+    fn inserted(&self, gap: Range<usize>, candidates: &[(usize, usize)]) -> bool {
+        if candidates.len() < 2 {
+            return false;
+        }
+        // 用有对应的首尾两行定原文边界，不能把摘录标题和结语算进去。
+        let first = candidates[0];
+        let last = candidates[candidates.len() - 1];
+        let ((start, left), (end, right)) = if first.0 < last.0 {
+            (first, last)
+        } else {
+            (last, first)
+        };
+        if start == 0 || end + 1 >= self.old.len() {
+            return false;
+        }
+        let Some(p) = self.copied(start - 1) else {
+            return false;
+        };
+        let without = |j: usize| if j < gap.start { j } else { j - gap.len() };
+        let base = without(p) + 1;
+        // 若插在被引的几段中间，本次只从一侧查到切口。须在另一侧
+        // 再有接得上的改写，才能排除紧贴首尾的两种解释。
+        let crosses = |i: usize, j: usize| {
+            gap.contains(&j) && self.old[i].words() >= MOVED_CHARS && self.resembles(i, j)
+        };
+        if base == gap.start && (left == gap.start || !crosses(start - 1, left - 1))
+            || base + (end - start) + 1 == gap.start && !crosses(end + 1, right + 1)
+        {
+            return false;
+        }
+        (start..=end + 1).all(|i| {
+            self.copied(i)
+                .is_some_and(|j| without(j) == base + (i - start))
+        })
+    }
+
     /// 空隙里可能只剩一段改写，其余已删或完全重写。异处连续同文不能
     /// 互相证明去向。允许改写段换序，但同一位置不用于证明多处改写，
-    /// 避免把一整列相似条款串到同一段上。
+    /// 避免把一整列相似条款串到同一段上。仅在核实是另插的摘录时返回真。
     fn abridged(
         &self,
         i: usize,
@@ -196,12 +259,12 @@ impl Evidence<'_> {
         step: isize,
         rewritten: &[bool],
         hold: &mut impl FnMut(usize, Range<usize>),
-    ) {
+    ) -> bool {
         if self.used.get(j) != Some(&false) {
-            return;
+            return false;
         }
         let Some(mut copy) = self.copied(i) else {
-            return;
+            return false;
         };
         let mut last = i;
         while let (Some(p), Some(q)) =
@@ -213,7 +276,7 @@ impl Evidence<'_> {
             (last, copy) = (p, q);
         }
         if last == i {
-            return;
+            return false;
         }
         let block = i.min(last)..=i.max(last);
         let mut edge = j;
@@ -227,6 +290,11 @@ impl Evidence<'_> {
         let candidates = self.rewrites(i, j, step, i.abs_diff(last) + 1, size, rewritten);
         let (lo, hi) = (*block.start(), *block.end());
         let (front, back) = (j.min(edge), j.max(edge));
+        if self.copied(i) == edge.checked_add_signed(step)
+            && self.inserted(front..back + 1, &candidates)
+        {
+            return true;
+        }
         let bounded = lo > 0
             && self.here[lo - 1].as_ref().is_some_and(|r| r.end == front)
             && self
@@ -234,6 +302,7 @@ impl Evidence<'_> {
                 .get(hi + 1)
                 .and_then(Option::as_ref)
                 .is_some_and(|r| r.start == back + 1);
+        let candidates = self.corroborated(&candidates, bounded);
         // 仅有连续的段首引语，原段仍可能位于正文。若同列另有改写、
         // 原段序中断，或两侧正文夹着改写本，不能只凭引语忽略删节。
         if candidates.is_empty()
@@ -243,7 +312,7 @@ impl Evidence<'_> {
                     .windows(2)
                     .all(|two| two[0].0.abs_diff(two[1].0) == 1))
         {
-            return;
+            return false;
         }
         let mut hold_copies = |rows: Range<usize>| {
             let first = rows.start;
@@ -254,13 +323,15 @@ impl Evidence<'_> {
             }
         };
         // 两侧均能独立定位时，改写本首尾也可能经过删节。向两边
-        // 各延伸至多有证据的段数，不能因一段相像把整本都拉入待核。
+        // 按有证据的段数延伸。近处若还有别的行，至多再查同样多的旧段。
         if bounded {
             let first = candidates[0].0;
             let last = candidates[candidates.len() - 1].0;
             let start = first.min(last);
             let end = first.max(last);
-            let reach = candidates.len();
+            let reach = candidates
+                .len()
+                .max(size.min(SWAP_REACH).min(2 * candidates.len()));
             hold_copies(start.saturating_sub(reach).max(lo)..start);
             hold_copies(end + 1..hi.min(end.saturating_add(reach)) + 1);
         }
@@ -283,6 +354,7 @@ impl Evidence<'_> {
                 }
             }
         }
+        false
     }
 
     /// 相邻几段一起改写时，原文可能整块对到了别处，不能拿块内相邻的
@@ -312,8 +384,8 @@ impl Evidence<'_> {
             .map(|(p, used)| !used && !original.contains(p.text))
             .collect::<Vec<_>>();
         let mut scan = |mut i: usize, mut j: usize, step: isize| {
-            if !intact {
-                self.abridged(i, j, step, &rewritten, &mut hold);
+            if !intact && self.abridged(i, j, step, &rewritten, &mut hold) {
+                return;
             }
             let mut previous: Option<(usize, usize, bool)> = None;
             while i < self.old.len() && j < self.new.len() && !self.used[j] {
