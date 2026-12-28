@@ -1057,7 +1057,14 @@ fn anchors(
             }
             model::Anchor::Image { source } => {
                 let source = source.clone();
-                add(*at, Anchored::Image { source, original });
+                add(
+                    *at,
+                    Anchored::Image {
+                        source,
+                        original,
+                        nth: None,
+                    },
+                );
             }
             // 域可以跨段：在这一段没有结尾的到段末，没有开头的从段首起。
             model::Anchor::FieldStart => {
@@ -1109,7 +1116,14 @@ fn anchors(
             }
             model::Anchor::Other { source } => {
                 let source = source.clone();
-                add(*at, Anchored::Other { source });
+                add(
+                    *at,
+                    Anchored::Other {
+                        source,
+                        original: None,
+                        nth: None,
+                    },
+                );
             }
         }
     }

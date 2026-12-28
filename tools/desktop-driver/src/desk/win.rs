@@ -392,7 +392,10 @@ pub fn click(to: Window, x: i32, y: i32, button: Button) -> Done {
 }
 
 /// 按住左键从一点拖到另一点。拖的途中系统会在指针下放一张影子，所以只在起点核对窗口。
-pub fn drag(to: Window, from: (i32, i32), end: (i32, i32)) -> Done {
+///
+/// 先只挪几个像素，等 `begun` 说拖起来了（或者等不到了）再走远。页面忙的时候，几下挪动会并成一下；
+/// 一下就跳出十几个像素，内核当成重新选字，不当成拖。
+pub fn drag(to: Window, from: (i32, i32), end: (i32, i32), begun: impl FnOnce()) -> Done {
     move_mouse(to, from.0, from.1)?;
     let button = |flags| {
         let sent = send(&[mouse_event(0, 0, 0, flags)]) == 1;
@@ -401,6 +404,10 @@ pub fn drag(to: Window, from: (i32, i32), end: (i32, i32)) -> Done {
             .ok_or_else(|| "无法输入：系统没有收下鼠标".to_owned())
     };
     button(MOUSEEVENTF_LEFTDOWN)?;
+    for step in 1..=6 {
+        point_at(from.0, from.1 + step);
+    }
+    begun();
     for step in 1..=10 {
         let part = |a: i32, b: i32| a + (b - a) * step / 10;
         point_at(part(from.0, end.0), part(from.1, end.1));

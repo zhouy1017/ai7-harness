@@ -1,8 +1,8 @@
 //! 中断：页面进程、浏览器主进程、服务没了，关窗口时有写到一半的字。清单见 `suite_r2.py` 的“中断”。
 
-use std::fs;
 #[cfg(windows)]
 use std::path::Path;
+use std::{fs, time::Instant};
 
 #[cfg(windows)]
 use crate::desk::hidden;
@@ -43,8 +43,7 @@ fn page_gone(bench: &Bench) -> Done<String> {
     app.put_cursor(&mut page, place, 5)?;
     let pids = renderers(&app)?;
     characters(app.window, "进程前")?;
-    // 等页面收到这几个字，还不到自动保存的时候。
-    pause(100);
+    let kept = recorded(&mut page, "进程前")?;
     kill_all(&pids)?;
     splice(&mut wanted[place], 5, 0, "进程前");
     back_again(&portable, &mut page)?;
@@ -61,12 +60,14 @@ fn page_gone(bench: &Bench) -> Done<String> {
             return Err(format!("第二次结束以后又装了一次，渲染进程 {again:?}"));
         }
         let clicks = shut(app)?;
-        format!("第一次自己重新装入，字都在；第二次不再装，点 {clicks} 次关闭关掉了")
+        format!(
+            "{kept}，马上结束渲染进程，自己重新装入，字都在；第二次不再装，点 {clicks} 次关闭关掉了"
+        )
     };
     #[cfg(target_os = "macos")]
     let seen = {
         app.close()?;
-        "页面进程结束后自己重新装入，字都在".to_owned()
+        format!("{kept}，马上结束页面进程，自己重新装入，字都在")
     };
     bench.library_is(&portable.data(), &wanted)?;
     Ok(seen)
@@ -228,9 +229,48 @@ fn type_into(app: &App, page: &mut Page, label: &str, words: &str) -> Done {
         app.click_at(page, &point, desk::Button::Left).ok()
     })?;
     characters(app.window, words)?;
-    // 本机记下草稿要一小会儿。
-    pause(1000);
-    Ok(())
+    recorded(page, words).map(drop)
+}
+
+/// 打完的字最多等这么久记下来。
+const RECORD_S: u64 = 15;
+
+/// 等到刚打的字有了着落：记进这台电脑上的草稿库，或者服务已经存好。返回是哪一样、等了多久。
+///
+/// 打完到这时候以前页面没了，字本来就保不住（`editor.ts` 的 `SKETCH_MS`，加上写盘的工夫），
+/// 不能拿那一段来说丢字；用了多久写进报告，机器慢不慢一看就知道。
+fn recorded(page: &mut Page, words: &str) -> Done<String> {
+    let begun = Instant::now();
+    let quoted = serde_json::to_string(words).map_err(text)?;
+    let look = format!(
+        "new Promise((resolve, reject) => {{
+           const log = window.ai7Driver.log;
+           const since = log.slice(log.findLastIndex((one) => one.kind === 'beforeinput') + 1);
+           // 字画出来了、状态还没有改的那一下也写着“已保存”，要看到它存过。
+           const saved = since.some((one) => one.status === '正在保存…') && since.at(-1).status === '已保存';
+           const asked = indexedDB.open('ai7-drafts');
+           // 库是软件建的。还没有就不替它建：建出个空的，软件就再也建不成了。
+           asked.onupgradeneeded = () => asked.transaction.abort();
+           asked.onerror = () => reject(asked.error);
+           asked.onsuccess = () => {{
+             const read = asked.result.transaction('drafts').objectStore('drafts').getAll();
+             read.onsuccess = () => {{
+               asked.result.close();
+               const here = JSON.stringify(read.result).includes({quoted});
+               resolve(here ? '记进这台电脑' : saved ? '服务存好' : '');
+             }};
+           }};
+         }})"
+    );
+    let how = wait("", RECORD_S, || {
+        page.string(&look).ok().filter(|how| !how.is_empty())
+    })
+    .map_err(|_| {
+        format!(
+            "“{words}”没有记下来：打完等了 {RECORD_S} 秒，这台电脑的草稿库里没有，服务也没有说存好"
+        )
+    })?;
+    Ok(format!("打完 {} 毫秒{how}", begun.elapsed().as_millis()))
 }
 
 fn gone_while_closing(bench: &Bench) -> Done<String> {
@@ -241,7 +281,7 @@ fn gone_while_closing(bench: &Bench) -> Done<String> {
     // 先找好，关闭一点下去就结束它。
     let pids = renderers(&app)?;
     characters(app.window, "关一")?;
-    pause(100);
+    let kept = recorded(&mut page, "关一")?;
     app.window.close();
     if let Err(why) = kill_all(&pids) {
         return Err(format!("{UNVERIFIED}没赶上结束渲染进程：{why}"));
@@ -264,7 +304,9 @@ fn gone_while_closing(bench: &Bench) -> Done<String> {
     app.wait_gone()?;
     splice(&mut wanted[place], 0, 0, "关二");
     bench.library_is(&portable.data(), &wanted)?;
-    Ok("装好以后过 5 秒再点关闭，刚打的字先存上才关".into())
+    Ok(format!(
+        "{kept}，点关闭马上结束渲染进程，字都在；装好以后过 5 秒再点关闭，刚打的字先存上才关"
+    ))
 }
 
 /// 渲染进程结束以后，等页面自己重新装好。

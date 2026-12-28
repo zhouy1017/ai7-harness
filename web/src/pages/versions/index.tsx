@@ -42,14 +42,18 @@ export function VersionsPanel({ session }: { session: Session }) {
     client.read({ name: roundsOp.name, params: { manuscript, after } }),
   );
   // 存版要带上看到的清单是第几版。头一页就够：变了哪一页，都是同一个版本号。
-  const list = useRead({
+  const listOp = {
     name: "versions.list",
     params: { manuscript, round: null, after: null },
-  });
+  } as const;
+  const list = useRead(listOp);
   const numbers = [...(rounds.whole?.items ?? [])].reverse();
   return (
     <div class="ai7-versions">
       <SaveForm versions={versions} base={list.version} />
+      {list.error && list.version === undefined && (
+        <ReadFailed op={listOp} error={list.error} />
+      )}
       {problem && !asking && <p role="alert">{problem}</p>}
       {asking ? (
         <Confirm
@@ -115,7 +119,12 @@ function SaveForm({
         value={name}
         onInput={(event) => setName(event.currentTarget.value)}
       />
-      <button type="submit" class="primary" disabled={busy}>
+      {/* 清单读回来以前不知道依据哪一版，存不了。 */}
+      <button
+        type="submit"
+        class="primary"
+        disabled={busy || base === undefined}
+      >
         存为版本
       </button>
     </form>

@@ -381,6 +381,7 @@ impl Stored {
                     model::Anchor::Image { source } => add(Anchored::Image {
                         source: source.clone(),
                         original: self.source.id,
+                        nth: None,
                     }),
                     model::Anchor::FieldStart => add(Anchored::Field {
                         end: ends.next().unwrap(),
@@ -408,6 +409,8 @@ impl Stored {
                     }
                     model::Anchor::Other { source } => add(Anchored::Other {
                         source: source.clone(),
+                        original: None,
+                        nth: None,
                     }),
                 }
             }
