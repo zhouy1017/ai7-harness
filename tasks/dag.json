@@ -2408,7 +2408,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-rules && cargo test --locked -p ai7-tests --test fast rules::",
       "card_path": "tasks/cards/T-411.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-412",
@@ -3298,6 +3298,7 @@
         "crates/ai7-service/tests/r4.rs",
         "web/src/generated/**",
         "web/src/shell/routes.ts",
+        "web/src/shell/page.tsx",
         "web/src/shell/operations.ts",
         "web/src/shell/errorText.ts",
         "web/src/shell/nextStep.ts",
@@ -3333,6 +3334,7 @@
         "web/src/pages/library/words.ts"
       ],
       "read_only_refs": [
+        "governance/assumptions.md#~186. T-526",
         "docs/0.9/plan.md#§R4a,§R4b,§R4c,§R4d,§R4e,§R4f,~R4 各段之间的交界",
         "docs/0.9/srs/interfaces-and-data.md#§数据对象",
         "docs/0.9/research/11-gaps.md#§资料库提取文字",
@@ -3501,6 +3503,7 @@
         "tests/fast/library/**"
       ],
       "read_only_refs": [
+        "governance/assumptions.md#~186. T-526",
         "docs/0.9/srs/functions-b.md#§F-REF-04",
         "docs/0.9/srs/functions-b.md#§F-REF-05",
         "docs/0.9/srs/functions-b.md#§F-REF-08",
@@ -3527,6 +3530,7 @@
         "tests/fast/extract/**"
       ],
       "read_only_refs": [
+        "governance/assumptions.md#~186. T-526",
         "docs/0.9/srs/functions-b.md#§F-REF-04",
         "docs/0.9/research/11-gaps.md#§资料库提取文字,§夹带指令",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
