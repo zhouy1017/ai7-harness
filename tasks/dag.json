@@ -3298,6 +3298,7 @@
         "crates/ai7-service/tests/r4.rs",
         "web/src/generated/**",
         "web/src/shell/routes.ts",
+        "web/src/shell/page.tsx",
         "web/src/shell/operations.ts",
         "web/src/shell/errorText.ts",
         "web/src/shell/nextStep.ts",
