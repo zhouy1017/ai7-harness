@@ -184,7 +184,10 @@ fn changes(old: &[&str], new: &[&str]) -> Vec<Change> {
 }
 
 /// 相同的片段：`(旧起点, 新起点, 长度)`。
-pub(crate) fn matching(old: &[char], new: &[char]) -> Vec<(usize, usize, usize)> {
+pub(crate) fn matching<T: Eq + std::hash::Hash>(
+    old: &[T],
+    new: &[T],
+) -> Vec<(usize, usize, usize)> {
     operations(old, new)
         .into_iter()
         .filter_map(|op| match op {
@@ -196,6 +199,105 @@ pub(crate) fn matching(old: &[char], new: &[char]) -> Vec<(usize, usize, usize)>
             _ => None,
         })
         .collect()
+}
+
+/// 跨段核对时，每一新段保留了多少个旧稿的非空白字符。以完整字形为单位比，
+/// 同一旧字只归一处。长稿分窗，计数只供判断章的对应，不用于迁移标记。
+pub fn retained_chars(old: &str, rows: &[&str]) -> Vec<usize> {
+    let original: Vec<_> = grapheme::clusters(old).collect();
+    let mut words = Vec::new();
+    let ranges: Vec<_> = rows
+        .iter()
+        .map(|s| {
+            let start = words.len();
+            words.extend(grapheme::clusters(s));
+            start..words.len()
+        })
+        .collect();
+    let mut retained = vec![false; words.len()];
+    for (_, j, n) in bounded_matches(&original, &words) {
+        retained[j..j + n].fill(true);
+    }
+    ranges
+        .into_iter()
+        .map(|range| {
+            range
+                .filter(|&j| retained[j])
+                .flat_map(|j| words[j].chars())
+                .filter(|c| !c.is_whitespace())
+                .count()
+        })
+        .collect()
+}
+
+/// 按字核对长稿的跨界证据，只返回不重叠的相同区间，不用这些近似结果直接发段号。
+/// 先留下两端连续同文，用窗口核对中间部分。每次从上一窗实际对上的地方接续。
+pub(crate) fn bounded_matches<T: Eq + std::hash::Hash>(
+    old: &[T],
+    new: &[T],
+) -> Vec<(usize, usize, usize)> {
+    if old.len().saturating_mul(new.len()) <= EXACT_DIFF_WORK {
+        return matching(old, new);
+    }
+    const WINDOW: usize = 512;
+    let mut found: Vec<(usize, usize, usize)> = Vec::new();
+    let mut record = |i, j, n| {
+        if let Some((u, v, len)) = found.last_mut()
+            && *u + *len == i
+            && *v + *len == j
+        {
+            *len += n;
+        } else if n > 0 {
+            found.push((i, j, n));
+        }
+    };
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    record(0, 0, head);
+    let (end_a, end_b) = (old.len() - tail, new.len() - tail);
+    let (mut a, mut b) = (head, head);
+    while a < end_a && b < end_b {
+        let x = &old[a..(a + WINDOW).min(end_a)];
+        let y = &new[b..(b + WINDOW).min(end_b)];
+        let mut kept = matching(x, y);
+        // 至少有一侧前进半窗，总窗数仍受两稿总长约束。一侧插入大段时，
+        // 若强求较短的一侧也前进半窗，就会一直错开。
+        let mut step = (x.len(), y.len());
+        if (a + x.len() < end_a || b + y.len() < end_b)
+            && let Some((at, &(i, j, n))) = kept
+                .iter()
+                .enumerate()
+                .rfind(|&(_, &(i, j, n))| n >= COINCIDENCE_CHARS && i.max(j) + n >= WINDOW / 2)
+        {
+            step = (i + n, j + n);
+            kept.truncate(at + 1);
+        } else if kept.iter().all(|t| t.2 < COINCIDENCE_CHARS) {
+            // 插入超过一窗，短侧尚未读到足以对齐的字。两边一起前进会持续
+            // 错位。只让较长侧多读至多一窗，下次仍从同一个短侧起点核实。
+            let (u, v) = (end_a - a, end_b - b);
+            if u.abs_diff(v) >= WINDOW / 2 {
+                let skip = u.abs_diff(v).min(WINDOW);
+                if u > v {
+                    a += skip;
+                } else {
+                    b += skip;
+                }
+                continue;
+            }
+        }
+        for (i, j, n) in kept {
+            record(a + i, b + j, n);
+        }
+        a += step.0;
+        b += step.1;
+    }
+    record(end_a, end_b, tail);
+    found
 }
 
 /// 不设时限：有时限的比对在快慢不同的机器上结果会不同。
@@ -224,6 +326,41 @@ mod tests {
             old: range(old.0, old.1),
             new: range(new.0, new.1),
         }
+    }
+
+    #[test]
+    fn inserted_pages_do_not_displace_the_rest_of_a_long_match() {
+        let old: Vec<_> = (0..3100).collect();
+        for gap in [1, 300, 504, 505, 512, 600, 1024, 1249] {
+            let mut new = vec![-1; gap];
+            new.extend_from_slice(&old);
+            // 末字也变了，不能只靠两端完全相同的部分续接。
+            *new.last_mut().unwrap() = -2;
+            assert_eq!(
+                bounded_matches(&old, &new),
+                [(0, gap, old.len() - 1)],
+                "{gap}"
+            );
+            assert_eq!(
+                bounded_matches(&new, &old),
+                [(gap, 0, old.len() - 1)],
+                "{gap}"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_letters_belong_to_one_row_and_one_complete_cluster() {
+        assert_eq!(
+            retained_chars("甲 🪶e\u{301}乙", &["甲 ", "", "🪶e", "乙"]),
+            [1, 0, 1, 1]
+        );
+        assert_eq!(
+            retained_chars("甲乙", &["甲乙", "甲乙"])
+                .iter()
+                .sum::<usize>(),
+            2
+        );
     }
 
     #[test]

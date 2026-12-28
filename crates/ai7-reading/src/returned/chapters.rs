@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ai7_text::{LinkKind, Pairing};
+use ai7_text::{LinkKind, Pairing, retained_chars};
 
 use super::{Chapter, ChapterChange, ChapterKind, Draft, Grade, Input, Numbering};
 
@@ -76,28 +76,63 @@ pub(super) fn changes(
         }
     }
 
-    // 其余按配上的段落里旧字有多少，两边都认对方最多的才算。
+    // 一段拆成数段也只能贡献一次旧字数。超过旧章一半才有章的对应，
+    // 不能从剩下的几句里挑一个得分最高的新章。
+    let size = |line: &str| line.chars().filter(|c| !c.is_whitespace()).count();
+    let mut total = vec![0; input.old_chapters.len()];
+    for (row, &owner) in old.iter().zip(&in_old) {
+        if let Some(chapter) = owner {
+            total[chapter] += size(row)
+        }
+    }
     let mut forward = vec![BTreeMap::new(); input.old_chapters.len()];
     let mut backward = vec![BTreeMap::new(); input.new_chapters.len()];
+    let mut credit = |a: usize, b: usize, n: usize| {
+        if n > 0 && to[a].is_none() && !taken[b] {
+            *forward[a].entry(b).or_insert(0) += n;
+            *backward[b].entry(a).or_insert(0) += n;
+        }
+    };
+    let one_chapter = |rows: &[usize], owners: &[Option<usize>]| {
+        let first = owners[*rows.first()?]?;
+        rows.iter()
+            .all(|&i| owners[i] == Some(first))
+            .then_some(first)
+    };
     for link in pairing.links() {
-        if matches!(link.kind, LinkKind::Unclear) {
+        if link.new.is_empty() || link.old.is_empty() {
             continue;
         }
-        for &one in &link.old {
-            for &two in &link.new {
-                if let (Some(a), Some(b)) = (in_old[one], in_new[two])
-                    && to[a].is_none()
-                    && !taken[b]
-                {
-                    let weight = old[one].chars().count().max(1);
-                    *forward[a].entry(b).or_insert(0) += weight;
-                    *backward[b].entry(a).or_insert(0) += weight;
+        let target = one_chapter(&link.new, &in_new);
+        if link.kind != LinkKind::Unclear
+            && let Some(b) = target
+        {
+            for &i in &link.old {
+                if let Some(a) = in_old[i] {
+                    credit(a, b, size(old[i]));
                 }
+            }
+            continue;
+        }
+        // 具体段落说不清，但候选去向全在同一章，或有一段真的拆到多章。
+        // 只数连写后仍能逐字对上的部分，不把整组猜给某一章，也不据此迁移标记。
+        let Some(a) = one_chapter(&link.old, &in_old) else {
+            continue;
+        };
+        if link.kind == LinkKind::Unclear && target.is_none() {
+            continue;
+        }
+        let original: String = link.old.iter().map(|&i| old[i]).collect();
+        let rows: Vec<_> = link.new.iter().map(|&j| new[j]).collect();
+        for (&j, n) in link.new.iter().zip(retained_chars(&original, &rows)) {
+            if let Some(b) = in_new[j] {
+                credit(a, b, n);
             }
         }
     }
     for (one, scores) in forward.iter().enumerate() {
         if let Some(two) = best(scores)
+            && scores[&two] > total[one] / 2
             && best(&backward[two]) == Some(one)
         {
             to[one] = Some(two);
